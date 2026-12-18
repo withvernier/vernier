@@ -1,6 +1,13 @@
 import * as React from "react";
+import deMessages from "./locales/de.json";
 import enMessages from "./locales/en.json";
+import esMessages from "./locales/es.json";
+import frMessages from "./locales/fr.json";
+import jaMessages from "./locales/ja.json";
+import koMessages from "./locales/ko.json";
+import ptBRMessages from "./locales/pt-BR.json";
 import ruMessages from "./locales/ru.json";
+import zhCNMessages from "./locales/zh-CN.json";
 import {
   BUNDLED_LOCALES,
   type BundledLocale,
@@ -33,6 +40,27 @@ export const DEFAULT_LOCALE: Locale = "en";
 const CATALOGS: Record<BundledLocale, Messages> = {
   en: enMessages,
   ru: ruMessages,
+  "zh-CN": zhCNMessages,
+  ja: jaMessages,
+  de: deMessages,
+  es: esMessages,
+  fr: frMessages,
+  ko: koMessages,
+  "pt-BR": ptBRMessages,
+};
+
+export const LOCALE_CATALOGS: Readonly<Record<Locale, Messages>> = CATALOGS;
+
+export const INTL_LOCALE_BY_CODE: Readonly<Record<Locale, string>> = {
+  en: "en",
+  ru: "ru",
+  "zh-CN": "zh-CN",
+  ja: "ja",
+  de: "de",
+  es: "es",
+  fr: "fr",
+  ko: "ko",
+  "pt-BR": "pt-BR",
 };
 
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_.-]+)\}/g;
@@ -71,7 +99,8 @@ export function normalizeLocale(
     cleaned === "zh-sg" ||
     cleaned === "zh-hans" ||
     cleaned.startsWith("zh-hans-") ||
-    cleaned.startsWith("zh-cn-")
+    cleaned.startsWith("zh-cn-") ||
+    cleaned.startsWith("zh-sg-")
   ) {
     return "zh-CN";
   }
@@ -250,10 +279,11 @@ export function t(
 }
 
 function getPluralRules(locale: Locale): Intl.PluralRules {
-  const cached = pluralRulesCache.get(locale);
+  const intlTag = INTL_LOCALE_BY_CODE[locale] ?? DEFAULT_LOCALE;
+  const cached = pluralRulesCache.get(intlTag);
   if (cached) return cached;
-  const rules = new Intl.PluralRules(locale);
-  pluralRulesCache.set(locale, rules);
+  const rules = new Intl.PluralRules(intlTag);
+  pluralRulesCache.set(intlTag, rules);
   return rules;
 }
 
@@ -301,10 +331,11 @@ function getCachedDateFormatter(
   locale: Locale,
   options: Intl.DateTimeFormatOptions,
 ): Intl.DateTimeFormat {
-  const cached = cache.get(locale);
+  const intlTag = INTL_LOCALE_BY_CODE[locale] ?? DEFAULT_LOCALE;
+  const cached = cache.get(intlTag);
   if (cached) return cached;
-  const formatter = new Intl.DateTimeFormat(locale, options);
-  cache.set(locale, formatter);
+  const formatter = new Intl.DateTimeFormat(intlTag, options);
+  cache.set(intlTag, formatter);
   return formatter;
 }
 

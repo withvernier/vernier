@@ -8,6 +8,13 @@
   <array>
     <string>en</string>
     <string>ru</string>
+    <string>zh-CN</string>
+    <string>ja</string>
+    <string>de</string>
+    <string>es</string>
+    <string>fr</string>
+    <string>ko</string>
+    <string>pt-BR</string>
   </array>
   <key>CFBundleDisplayName</key>
   <string>Vernier</string>

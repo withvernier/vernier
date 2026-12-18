@@ -122,7 +122,10 @@ describe("i18n dictionary completeness and parity", () => {
 
   it("exposes supported locale metadata with en/ru bundled in tier 1", () => {
     expect(SUPPORTED_LOCALES.length).toBe(9);
-    expect(BUNDLED_LOCALES.map((l) => l.code)).toEqual(["en", "ru"]);
+    expect(BUNDLED_LOCALES.filter((l) => l.tier === 1).map((l) => l.code)).toEqual(["en", "ru"]);
+    expect(BUNDLED_LOCALES.map((l) => l.code)).toEqual([
+      "en", "ru", "zh-CN", "ja", "de", "es", "fr", "ko", "pt-BR",
+    ]);
     expect(DEFAULT_LOCALE).toBe("en");
   });
 });
@@ -155,54 +158,14 @@ describe("normalizeLocale and detectInitialLocale", () => {
     const storageWithRu = { getItem: (k: string) => (k === LOCALE_STORAGE_KEY ? "ru" : null) };
     const emptyStorage = { getItem: () => null };
 
-    expect(
-      detectInitialLocale({
-        storage: storageWithRu,
-        nativeLocale: "en",
-        navigatorLanguage: "en-US",
-      }),
-    ).toBe("ru");
-
-    expect(
-      detectInitialLocale({
-        storage: emptyStorage,
-        nativeLocale: "ru-RU",
-        navigatorLanguage: "en-US",
-      }),
-    ).toBe("ru");
-
-    expect(
-      detectInitialLocale({
-        storage: emptyStorage,
-        nativeLocale: undefined,
-        navigatorLanguage: "ru-RU",
-      }),
-    ).toBe("ru");
-
-    expect(
-      detectInitialLocale({
-        storage: emptyStorage,
-        nativeLocale: undefined,
-        navigatorLanguage: "en-GB",
-      }),
-    ).toBe("en");
-
-    // Unbundled browser locale falls back to English
-    expect(
-      detectInitialLocale({
-        storage: emptyStorage,
-        nativeLocale: undefined,
-        navigatorLanguage: "de-DE",
-      }),
-    ).toBe("en");
-
-    expect(
-      detectInitialLocale({
-        storage: emptyStorage,
-        nativeLocale: undefined,
-        navigatorLanguage: "",
-      }),
-    ).toBe("en");
+    expect(detectInitialLocale({ storage: storageWithRu, nativeLocale: "en", navigatorLanguage: "en-US" })).toBe("ru");
+    expect(detectInitialLocale({ storage: emptyStorage, nativeLocale: "ru-RU", navigatorLanguage: "en-US" })).toBe("ru");
+    expect(detectInitialLocale({ storage: emptyStorage, nativeLocale: undefined, navigatorLanguage: "ru-RU" })).toBe("ru");
+    expect(detectInitialLocale({ storage: emptyStorage, nativeLocale: undefined, navigatorLanguage: "en-GB" })).toBe("en");
+    // Bundled Tier-2 browser locale resolves directly; unsupported falls back to English
+    expect(detectInitialLocale({ storage: emptyStorage, nativeLocale: undefined, navigatorLanguage: "de-DE" })).toBe("de");
+    expect(detectInitialLocale({ storage: emptyStorage, nativeLocale: undefined, navigatorLanguage: "it-IT" })).toBe("en");
+    expect(detectInitialLocale({ storage: emptyStorage, nativeLocale: undefined, navigatorLanguage: "" })).toBe("en");
   });
 });
 
@@ -210,7 +173,8 @@ describe("translation interpolation, pluralization, and Intl formatters", () => 
   it("interpolates placeholders and falls back to en for tier-2 locales", () => {
     expect(t("header.project", { name: "Vernier" }, "en")).toBe("Project: Vernier");
     expect(t("header.project", { name: "Vernier" }, "ru")).toBe("Проект: Vernier");
-    expect(t("header.project", { name: "Vernier" }, "zh-CN")).toBe("Project: Vernier");
+    expect(t("header.project", { name: "Vernier" }, "zh-CN")).toContain("Vernier");
+    expect(t("header.project", { name: "Vernier" }, "zh-CN")).not.toBe("Project: Vernier");
     expect(t("header.project", {}, "en")).toBe("Project: {name}");
   });
 

@@ -432,5 +432,12 @@ enum VernierL10nCatalog {
     nonisolated static let tables: [String: [String: String]] = [
         "en": en,
         "ru": ru,
+        "zh-CN": zhCN,
+        "ja": ja,
+        "de": de,
+        "es": es,
+        "fr": fr,
+        "ko": ko,
+        "pt-BR": ptBR,
     ]
 }

@@ -142,29 +142,54 @@ private func testLocaleNormalizationAndResolution() throws {
 
 private func testCatalogParityAndPlaceholders() throws {
     let en = VernierL10nCatalog.en
-    let ru = VernierL10nCatalog.ru
     let enKeys = Set(en.keys)
-    let ruKeys = Set(ru.keys)
+    let expectedLocales = ["en", "ru", "zh-CN", "ja", "de", "es", "fr", "ko", "pt-BR"]
 
+    try XCTAssertEqual(VernierL10n.supportedLocales, expectedLocales, "all 9 locales registered")
+    try XCTAssertEqual(Set(VernierL10nCatalog.tables.keys), Set(expectedLocales), "all 9 catalog tables wired")
     try XCTAssertTrue(enKeys.count >= 100, "catalog has full macOS coverage")
-    try XCTAssertEqual(enKeys.subtracting(ruKeys), [], "no keys missing from ru catalog")
-    try XCTAssertEqual(ruKeys.subtracting(enKeys), [], "no extra keys in ru catalog")
 
-    for key in enKeys.sorted() {
-        let enVal = try XCTUnwrap(en[key], "en value for \(key)")
-        let ruVal = try XCTUnwrap(ru[key], "ru value for \(key)")
-        try XCTAssertFalse(enVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "non-empty en: \(key)")
-        try XCTAssertFalse(ruVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "non-empty ru: \(key)")
-        try XCTAssertEqual(
-            VernierL10n.placeholders(in: enVal),
-            VernierL10n.placeholders(in: ruVal),
-            "placeholder parity for \(key)"
-        )
+    for locale in expectedLocales {
+        let table = try XCTUnwrap(VernierL10nCatalog.tables[locale], "catalog table for \(locale)")
+        let localeKeys = Set(table.keys)
+        try XCTAssertEqual(enKeys.subtracting(localeKeys), [], "no keys missing from \(locale) catalog")
+        try XCTAssertEqual(localeKeys.subtracting(enKeys), [], "no extra keys in \(locale) catalog")
+
+        for key in enKeys.sorted() {
+            let enVal = try XCTUnwrap(en[key], "en value for \(key)")
+            let locVal = try XCTUnwrap(table[key], "\(locale) value for \(key)")
+            try XCTAssertFalse(locVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "non-empty \(locale): \(key)")
+            try XCTAssertEqual(
+                VernierL10n.placeholders(in: enVal),
+                VernierL10n.placeholders(in: locVal),
+                "placeholder parity for \(locale)::\(key)"
+            )
+            try XCTAssertEqual(
+                VernierL10n.formatSpecifiers(in: enVal),
+                VernierL10n.formatSpecifiers(in: locVal),
+                "format specifier parity for \(locale)::\(key)"
+            )
+        }
     }
+
+    try XCTAssertEqual(
+        VernierL10n.formatSpecifiers(in: "User %@ ran %d of %lld tasks (100%%)"),
+        ["%@", "%d", "%lld"],
+        "formatSpecifier detector handles %@, %d, %lld and ignores %%"
+    )
 
     try XCTAssertEqual(VernierL10n.t("menu.file", locale: "en"), "File")
     try XCTAssertEqual(VernierL10n.t("menu.file", locale: "ru"), "Файл")
-    try XCTAssertEqual(VernierL10n.t("menu.file", locale: "zh-CN"), "File", "Tier 2 falls back to en in Wave 2")
+    for tier2 in ["zh-CN", "ja", "de", "es", "fr", "ko", "pt-BR"] {
+        try XCTAssertTrue(
+            VernierL10n.t("menu.file", locale: tier2) != "File",
+            "\(tier2) menu.file is localized"
+        )
+        try XCTAssertTrue(
+            VernierL10n.t("settings.title", locale: tier2) != "Vernier Settings",
+            "\(tier2) settings.title is localized"
+        )
+    }
     try XCTAssertEqual(VernierL10n.t("unknown.missing.key", locale: "ru"), "unknown.missing.key")
 
     let interpolated = VernierL10n.interpolate("A={a}, B={b}", args: ["a": "{b}", "b": "done"])
@@ -176,8 +201,11 @@ private func testCatalogParityAndPlaceholders() throws {
     try XCTAssertEqual(VernierL10n.formatActiveRunsCount(3, locale: "ru"), "3 активных запуска агентов")
     try XCTAssertEqual(VernierL10n.formatActiveRunsCount(12, locale: "ru"), "12 активных запусков агентов")
     try XCTAssertEqual(VernierL10n.formatActiveRunsCount(21, locale: "ru"), "21 активный запуск агента")
+    for locale in expectedLocales {
+        try XCTAssertTrue(VernierL10n.formatActiveRunsCount(2, locale: locale).contains("2"), "plural count interpolated for \(locale)")
+    }
 
-    print("PASS catalog parity, placeholders, and plurals")
+    print("PASS catalog parity, placeholders, format specifiers, and plurals for all 9 locales")
 }
 
 private func testXCStringsAndInfoPlist(xcstringsPath: String, plistPath: String) throws {
@@ -192,10 +220,20 @@ private func testXCStringsAndInfoPlist(xcstringsPath: String, plistPath: String)
 
     for (key, entry) in strings {
         let localizations = try XCTUnwrap(entry["localizations"] as? [String: [String: Any]], "localizations for \(key)")
-        let enUnit = try XCTUnwrap(localizations["en"]?["stringUnit"] as? [String: Any], "en stringUnit for \(key)")
-        let ruUnit = try XCTUnwrap(localizations["ru"]?["stringUnit"] as? [String: Any], "ru stringUnit for \(key)")
-        try XCTAssertEqual(enUnit["value"] as? String, VernierL10nCatalog.en[key], "xcstrings en match for \(key)")
-        try XCTAssertEqual(ruUnit["value"] as? String, VernierL10nCatalog.ru[key], "xcstrings ru match for \(key)")
+        try XCTAssertEqual(
+            Set(localizations.keys),
+            Set(VernierL10n.supportedLocales),
+            "xcstrings locales parity for \(key)"
+        )
+        for locale in VernierL10n.supportedLocales {
+            let unit = try XCTUnwrap(localizations[locale]?["stringUnit"] as? [String: Any], "\(locale) stringUnit for \(key)")
+            try XCTAssertEqual(unit["state"] as? String, "translated", "xcstrings \(locale) state for \(key)")
+            try XCTAssertEqual(
+                unit["value"] as? String,
+                VernierL10nCatalog.tables[locale]?[key],
+                "xcstrings \(locale) match for \(key)"
+            )
+        }
     }
 
     let plistData = try Data(contentsOf: URL(fileURLWithPath: plistPath))
@@ -203,10 +241,14 @@ private func testXCStringsAndInfoPlist(xcstringsPath: String, plistPath: String)
     let plist = try XCTUnwrap(plistRaw as? [String: Any], "Info.plist root dictionary")
     try XCTAssertEqual(plist["CFBundleDevelopmentRegion"] as? String, "en", "CFBundleDevelopmentRegion must be en")
     let bundleLocalizations = try XCTUnwrap(plist["CFBundleLocalizations"] as? [String], "CFBundleLocalizations array")
+    try XCTAssertEqual(bundleLocalizations.count, VernierL10n.supportedLocales.count, "CFBundleLocalizations count matches supportedLocales")
     try XCTAssertTrue(bundleLocalizations.contains("en"), "CFBundleLocalizations contains en")
     try XCTAssertTrue(bundleLocalizations.contains("ru"), "CFBundleLocalizations contains ru")
+    for locale in VernierL10n.supportedLocales {
+        try XCTAssertTrue(bundleLocalizations.contains(locale), "CFBundleLocalizations contains \(locale)")
+    }
 
-    print("PASS Localizable.xcstrings parity and Info.plist localization")
+    print("PASS Localizable.xcstrings parity and Info.plist localization for all 9 locales")
 }
 
 @MainActor
@@ -272,6 +314,12 @@ private func testWKWebViewLocaleBridgeAndSync() async throws {
     try XCTAssertEqual(VernierL10n.parseLocaleMessage("get"), .query)
     try XCTAssertEqual(VernierL10n.parseLocaleMessage(["locale": "ru"]), .set("ru"))
     try XCTAssertEqual(VernierL10n.parseLocaleMessage(["lang": "zh-Hans"]), .set("zh-CN"))
+    try XCTAssertEqual(VernierL10n.parseLocaleMessage("ja-JP"), .set("ja"))
+    try XCTAssertEqual(VernierL10n.parseLocaleMessage("de-DE"), .set("de"))
+    try XCTAssertEqual(VernierL10n.parseLocaleMessage("es-ES"), .set("es"))
+    try XCTAssertEqual(VernierL10n.parseLocaleMessage("fr-FR"), .set("fr"))
+    try XCTAssertEqual(VernierL10n.parseLocaleMessage("ko-KR"), .set("ko"))
+    try XCTAssertEqual(VernierL10n.parseLocaleMessage("pt-BR"), .set("pt-BR"))
     try XCTAssertEqual(VernierL10n.parseLocaleMessage(["action": "status"]), .query)
     try XCTAssertEqual(VernierL10n.parseLocaleMessage(["locale": NSNull()]), .resetToSystem)
     try XCTAssertNil(VernierL10n.parseLocaleMessage(["locale": "xx-YY"]))
@@ -299,33 +347,35 @@ private func testWKWebViewLocaleBridgeAndSync() async throws {
     let installed = try await controller.webView.evaluateJavaScript(handlerProbe) as? Int
     try XCTAssertEqual(installed, 2, "locale WKScriptMessageHandlers installed")
 
-    let appliedRu = delegate.applyLocaleChange(.set("ru"), from: controller, defaults: defaults)
-    try XCTAssertEqual(appliedRu, "ru")
-    try XCTAssertEqual(defaults.string(forKey: VernierL10n.localeDefaultsKey), "ru")
-    let ruTopMenus = (NSApp.mainMenu?.items ?? []).compactMap { $0.submenu?.title }
-    try XCTAssertTrue(ruTopMenus.contains("Файл"), "applyLocaleChange refreshes main menu to ru")
+    for locale in VernierL10n.supportedLocales {
+        let applied = delegate.applyLocaleChange(.set(locale), from: controller, defaults: defaults)
+        try XCTAssertEqual(applied, locale, "applyLocaleChange for \(locale)")
+        try XCTAssertEqual(defaults.string(forKey: VernierL10n.localeDefaultsKey), locale, "persisted \(locale)")
+        let topMenus = (NSApp.mainMenu?.items ?? []).compactMap { $0.submenu?.title }
+        try XCTAssertTrue(
+            topMenus.contains(VernierL10n.t("menu.file", locale: locale)),
+            "applyLocaleChange refreshes main menu to \(locale)"
+        )
 
-    controller.refreshLocalizedChrome(locale: "ru", notifyWeb: false)
-    try XCTAssertEqual(controller.window.title, "Vernier — Демо", "demo window title updates to ru")
-    let jsLocaleRu = try await controller.webView.evaluateJavaScript("window.__VERNIER_LOCALE__") as? String
-    try XCTAssertEqual(jsLocaleRu, "ru", "WKWebView window.__VERNIER_LOCALE__ synced to ru")
+        controller.refreshLocalizedChrome(locale: locale, notifyWeb: false)
+        try XCTAssertEqual(
+            controller.window.title,
+            "Vernier — \(VernierL10n.t("window.demoName", locale: locale))",
+            "demo window title updates to \(locale)"
+        )
+        let jsLocale = try await controller.webView.evaluateJavaScript("window.__VERNIER_LOCALE__") as? String
+        try XCTAssertEqual(jsLocale, locale, "WKWebView window.__VERNIER_LOCALE__ synced to \(locale)")
+        let htmlAttr = try await controller.webView.evaluateJavaScript(
+            "document.documentElement.getAttribute('data-vrn-macos-locale')"
+        ) as? String
+        try XCTAssertEqual(htmlAttr, locale, "WKWebView data-vrn-macos-locale synced to \(locale)")
 
-    let appliedEn = delegate.applyLocaleChange(.set("en"), from: controller, defaults: defaults)
-    try XCTAssertEqual(appliedEn, "en")
-    try XCTAssertEqual(defaults.string(forKey: VernierL10n.localeDefaultsKey), "en")
-    let enTopMenus = (NSApp.mainMenu?.items ?? []).compactMap { $0.submenu?.title }
-    try XCTAssertTrue(enTopMenus.contains("File"), "applyLocaleChange refreshes main menu to en")
+        let bootstrapScript = VernierL10n.makeLocaleBootstrapScript(locale: locale)
+        try XCTAssertTrue(bootstrapScript.contains("window.__VERNIER_LOCALE__ = \"\(locale)\""))
+        try XCTAssertTrue(bootstrapScript.contains("vrn-macos"))
+    }
 
-    controller.refreshLocalizedChrome(locale: "en", notifyWeb: false)
-    try XCTAssertEqual(controller.window.title, "Vernier — Demo", "demo window title updates to en")
-    let jsLocaleEn = try await controller.webView.evaluateJavaScript("window.__VERNIER_LOCALE__") as? String
-    try XCTAssertEqual(jsLocaleEn, "en", "WKWebView window.__VERNIER_LOCALE__ synced to en")
-
-    let bootstrapScript = VernierL10n.makeLocaleBootstrapScript(locale: "ru")
-    try XCTAssertTrue(bootstrapScript.contains("window.__VERNIER_LOCALE__ = \"ru\""))
-    try XCTAssertTrue(bootstrapScript.contains("vrn-macos"))
-
-    print("PASS WKWebView locale bridge and sync")
+    print("PASS WKWebView locale bridge and sync for all 9 locales")
 }
 
 @main

@@ -11,7 +11,7 @@ export type Locale =
   | "ko"
   | "pt-BR";
 
-export type BundledLocale = "en" | "ru";
+export type BundledLocale = Locale;
 
 export interface LocaleMetadata {
   code: Locale;
@@ -45,7 +45,7 @@ export const SUPPORTED_LOCALES: readonly LocaleMetadata[] = [
     englishName: "Chinese (Simplified)",
     shortLabel: "ZH",
     tier: 2,
-    bundled: false,
+    bundled: true,
   },
   {
     code: "ja",
@@ -53,7 +53,7 @@ export const SUPPORTED_LOCALES: readonly LocaleMetadata[] = [
     englishName: "Japanese",
     shortLabel: "JA",
     tier: 2,
-    bundled: false,
+    bundled: true,
   },
   {
     code: "de",
@@ -61,7 +61,7 @@ export const SUPPORTED_LOCALES: readonly LocaleMetadata[] = [
     englishName: "German",
     shortLabel: "DE",
     tier: 2,
-    bundled: false,
+    bundled: true,
   },
   {
     code: "es",
@@ -69,7 +69,7 @@ export const SUPPORTED_LOCALES: readonly LocaleMetadata[] = [
     englishName: "Spanish",
     shortLabel: "ES",
     tier: 2,
-    bundled: false,
+    bundled: true,
   },
   {
     code: "fr",
@@ -77,7 +77,7 @@ export const SUPPORTED_LOCALES: readonly LocaleMetadata[] = [
     englishName: "French",
     shortLabel: "FR",
     tier: 2,
-    bundled: false,
+    bundled: true,
   },
   {
     code: "ko",
@@ -85,7 +85,7 @@ export const SUPPORTED_LOCALES: readonly LocaleMetadata[] = [
     englishName: "Korean",
     shortLabel: "KO",
     tier: 2,
-    bundled: false,
+    bundled: true,
   },
   {
     code: "pt-BR",
@@ -93,7 +93,7 @@ export const SUPPORTED_LOCALES: readonly LocaleMetadata[] = [
     englishName: "Portuguese (Brazil)",
     shortLabel: "PT",
     tier: 2,
-    bundled: false,
+    bundled: true,
   },
 ] as const;
 
