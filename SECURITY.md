@@ -1,99 +1,99 @@
-# Политика безопасности (SECURITY)
+# Security Policy
 
-## Модель угроз (Local-First)
+## Local-First Threat Model
 
-**Vernier** спроектирован как локальный однопользовательский инструмент разработки:
+**Vernier** is designed as a local, single-operator software development tool:
 
-- Сервер `vrn-desk` привязывается исключительно к loopback-интерфейсу (`127.0.0.1`). **Не выставляйте `vrn-desk` в общую сеть** и не проксируйте его наружу без отдельного шлюза аутентификации.
-- PostgreSQL 17 работает через локальный Unix-сокет внутри каталога данных экземпляра (`~/.vernier` или `~/.vernier-demo`).
-- HTTP-слой (`internal/desk/http.go`) применяет защитные заголовки (`Cache-Control: no-store`, строгий `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`), проверяет `Host`, `Origin`, `Sec-Fetch-Site`, требует заголовок `X-VRN-Desk: 1` (либо Bearer-токен) для `/api/*`, устанавливает субъект через `ResolvePrincipal` и ограничивает размер тела запроса (`128 KiB`).
-- Ключи внешних интеграций (OpenViking, Jira) читаются только из переменных окружения на стороне сервера и никогда не передаются в браузер.
+- The `vrn-desk` server binds exclusively to the loopback interface (`127.0.0.1`). **Do not expose `vrn-desk` on a shared network** or reverse-proxy it externally without an independent authentication gateway.
+- PostgreSQL 17 communicates exclusively over a local Unix socket inside the instance data directory (`~/.vernier` or `~/.vernier-demo`).
+- The HTTP layer (`internal/desk/http.go`) enforces defensive headers (`Cache-Control: no-store`, strict `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`), validates `Host`, `Origin`, and `Sec-Fetch-Site`, requires `X-VRN-Desk: 1` (or a Bearer token) on `/api/*`, derives the caller principal through `ResolvePrincipal`, and caps request bodies at `128 KiB`.
+- External integration credentials (for example, Jira) are read solely from server-side environment variables and are never sent to the browser.
 
-### Сообщение об уязвимостях (Responsible Disclosure)
+### Reporting a Vulnerability (Responsible Disclosure)
 
-Если вы обнаружили уязвимость безопасности в Vernier (обход периметра хуков, утечку секретов, обход `ResolvePrincipal`, инъекцию команд или нарушение изоляции зон):
+If you discover a security vulnerability in Vernier (hook perimeter bypass, secret leak, `ResolvePrincipal` bypass, command injection, or zone isolation breach):
 
-1. **Не публикуйте** детали уязвимости, PoC или реальные секреты в публичных GitHub Issues или Pull Requests.
-2. Если в `withvernier/vernier` доступен пункт `Security → Advisories → Report a vulnerability`, откройте приватный отчёт. Иначе свяжитесь с владельцем репозитория по закрытому каналу.
-3. Укажите затронутый компонент (`vrn`, `vrn hook`, `vrn-desk`, `internal/security`, `internal/eval` и т.д.), точную ревизию (`git rev-parse HEAD`), шаги воспроизведения и оценку влияния.
-4. Исправление готовится в изолированной ветке с регрессионным тестом (под `go test -race`) до публичного раскрытия.
+1. **Do not disclose** vulnerability details, proof-of-concept exploits, or live credentials in public GitHub Issues or Pull Requests.
+2. Use `Security -> Advisories -> Report a vulnerability` on `withvernier/vernier` when available, or contact the repository maintainers through a private channel.
+3. Include the affected component (`vrn`, `vrn hook`, `vrn-desk`, `internal/security`, `internal/eval`, etc.), exact commit SHA (`git rev-parse HEAD`), reproduction steps, and impact assessment.
+4. Fixes are developed on an isolated branch with a regression test (verified under `go test -race`) before public disclosure.
 
-## Разделение привилегий (`ADR-0006`)
+## Privilege Separation (`ADR-0006`)
 
-Подробное обоснование зафиксировано в [`docs/adr/ADR-0006-hooks-and-cli-split.md`](docs/adr/ADR-0006-hooks-and-cli-split.md):
+Full rationale is documented in [`docs/adr/ADR-0006-hooks-and-cli-split.md`](docs/adr/ADR-0006-hooks-and-cli-split.md):
 
-- **Операторский контур (`vrn`):** человеческие команды верхнего уровня (`vrn setup`, `vrn init`, `vrn doctor`, `vrn status`, `vrn open`, `vrn desk`, `vrn backup`, `vrn worktree prune`, `vrn close`) требуют явного намерения разработчика и запрещены для вызова агентом.
-- **Агентский контур (`vrn agent`):** непривилегированный неинтерактивный JSON-интерфейс (и совместимый бинарник `vrn-agent`). Передаёт в `vrn-desk` заголовок `X-VRN-Actor: agent`.
-- **Правила Codex / AGY (`.codex/rules/vrn.rules`):** устанавливаются через `vrn setup`, ограничивая автоматическое выполнение операторских команд `vrn` и защищая конфигурацию harness.
-- **Серверный allowlist (`internal/desk/api.go`):** для субъекта `agent` конечная точка `POST /api/action` работает в режиме **fail-closed** и допускает только ограниченный список агентских действий (`receive`, `ask`, `critical`, `plan`, `start`, `stop`, `submit`, `taint_run`, `consult`, `handoff_*`, `record_input_check`, `sync_input_checks`). Все человеческие решения (`approve`, `return`, `decide`, `decide_critical`, `answer`, `take`, `link`, `dismiss`, `endorse_run`, `verify`, `request_sync`, `close_task`, `create`, `note`) и слияние `POST /api/git/merge` возвращают **`403 Forbidden`**.
+- **Operator plane (`vrn`):** top-level human commands (`vrn setup`, `vrn init`, `vrn doctor`, `vrn status`, `vrn open`, `vrn desk`, `vrn backup`, `vrn worktree prune`, `vrn close`) require explicit developer intent and are off-limits to agents.
+- **Agent plane (`vrn agent`):** unprivileged, non-interactive JSON interface (and compatible `vrn-agent` binary). Sends `X-VRN-Actor: agent` to `vrn-desk`.
+- **Codex / AGY rules (`.codex/rules/vrn.rules`):** installed by `vrn setup` to restrict automatic execution of operator `vrn` commands and protect harness configuration.
+- **Server-side allowlist (`internal/desk/api.go`):** for the `agent` principal, `POST /api/action` operates **fail-closed** and permits only an explicit allowlist of agent actions (`receive`, `ask`, `critical`, `plan`, `start`, `stop`, `submit`, `taint_run`, `consult`, `handoff_*`, `record_input_check`, `sync_input_checks`). All human decisions (`approve`, `return`, `decide`, `decide_critical`, `answer`, `take`, `link`, `dismiss`, `endorse_run`, `verify`, `request_sync`, `close_task`, `create`, `note`) and merges (`POST /api/git/merge`) return **`403 Forbidden`**.
 
-## Граница доверия внешних входящих и утверждений (`ADR-0013`)
+## External Ingress and Claims Trust Boundary (`ADR-0013`)
 
-Подробная модель зафиксирована в [`docs/adr/ADR-0013-external-ingress-provenance-and-claims.md`](docs/adr/ADR-0013-external-ingress-provenance-and-claims.md):
+Full model is documented in [`docs/adr/ADR-0013-external-ingress-provenance-and-claims.md`](docs/adr/ADR-0013-external-ingress-provenance-and-claims.md):
 
-- **Fail-closed аутентификация (`ResolvePrincipal`, `internal/desk/principal.go`):** сервер вычисляет роль вызывающего субъекта (`operator`, `agent`, `connector`, `unknown`) строго по проверяемым транспортным учётным данным. Клиентский заголовок `X-VRN-Actor` **никогда** не выдаёт прав оператора или коннектора:
-  - **`operator`:** браузерная `HttpOnly; SameSite=Strict` cookie `vrn_operator_session` (HMAC-SHA256, привязанный к `host`, в сочетании с `Sec-Fetch-Site: same-origin` и `X-VRN-Desk: 1`) либо `Authorization: Bearer <token>` с файлом `0600` `$DATA_DIR/operator.token`;
-  - **`connector`:** `Authorization: Bearer <token>` с файлом `0600` `$DATA_DIR/connector.token` — допущен **только** к `POST /api/ingest`;
-  - **`agent`:** локальный `vrn agent` / хуки (`X-VRN-Actor: agent` + `X-VRN-Desk: 1`) и loopback `/mcp` — допущен строго к агентскому allowlist маршрутов и публичной проекции;
-  - **`unknown`:** любой неидентифицированный запрос (включая `X-VRN-Actor: operator` без токена/cookie или неверный Bearer) получает **`403 Forbidden`**.
-- **Карантин `POST /api/ingest` (`internal/desk/ingest.go`):** входящие сообщения каналов `eml`, `jira`, `messenger` проходят fail-closed `security.AuditText`, безусловную очистку невидимых символов (`StripIngressUnicode`: BiDi, Unicode Tags, Zero-Width) и редактирование секретов (`security.Redact`) **до** записи очищенной копии (`sanitized_blob_sha256`) в `desk_blobs` и таблицы `letter`. Внешние письма всегда получают `integrity = 'untrusted'`, остаются в статусе `pending` и **не привязываются автоматически** к задачам (хранится только подсказка `suggested_task_id` в неизменяемой таблице `message_provenance`).
-- **Серверная проекция и `body_redacted` (`internal/desk/state_projection.go`):** при отдаче `/api/state` субъекту `agent` сервер исключает все `private`-письма (`private = true` или `provenance.confidentiality = 'private'`), а у публичных `untrusted`-писем обнуляет сырое тело (`body = ""`) и выставляет `body_redacted: true`. Аналогично `GET /api/blobs/{sha256}` проверяет ACL, а поток SSE `/api/events` разведён на независимые каналы `events:operator` и `events:agent`.
-- **Субъектно-вычисляемое `claim_state` (`internal/desk/claims.go`):** утверждения (`claim`) и основания (`claim_evidence`) неизменяемы (триггеры `reject_edit()`). Состояние `claim_state` (`verified`, `stale_input`, `contradicted`, `unverified`) вычисляется сервером **после** фильтрации доступных конкретному субъекту оснований — приватное опровержение оператора не меняет `claim_state` в проекции агента даже косвенно.
-- **Карантин MCP (`sdd_propose_note`):** сервер игнорирует клиентские декларации доверия (`endorsed: true`, `provenance: trusted_local`), всегда фиксирует `channel = 'mcp'` и `integrity = 'untrusted'` в `message_provenance`, сканирует текст на секреты и создаёт письмо со статусом `pending` (`auto_approved: false`) без прямой записи в Git или Jira.
+- **Fail-closed authentication (`ResolvePrincipal`, `internal/desk/principal.go`):** the server derives the caller role (`operator`, `agent`, `connector`, `unknown`) strictly from verifiable transport credentials. A client-supplied `X-VRN-Actor` header **never** grants `operator` or `connector` privileges:
+  - **`operator`:** browser `HttpOnly; SameSite=Strict` cookie `vrn_operator_session` (HMAC-SHA256 bound to `host`, paired with `Sec-Fetch-Site: same-origin` and `X-VRN-Desk: 1`), or `Authorization: Bearer <token>` matching the `0600` file `$DATA_DIR/operator.token`;
+  - **`connector`:** `Authorization: Bearer <token>` matching the `0600` file `$DATA_DIR/connector.token` -- authorized **only** for `POST /api/ingest`;
+  - **`agent`:** local `vrn agent` / hooks (`X-VRN-Actor: agent` + `X-VRN-Desk: 1`) and loopback `/mcp` -- restricted strictly to the agent route allowlist and public projection;
+  - **`unknown`:** any unauthenticated request (including `X-VRN-Actor: operator` without a valid token/cookie or an invalid Bearer token) receives **`403 Forbidden`**.
+- **Quarantine on `POST /api/ingest` (`internal/desk/ingest.go`):** inbound messages from `eml`, `jira`, and `messenger` channels pass through fail-closed `security.AuditText`, unconditional stripping of invisible characters (`StripIngressUnicode`: BiDi, Unicode Tags, Zero-Width), and secret redaction (`security.Redact`) **before** storing the sanitized copy (`sanitized_blob_sha256`) in `desk_blobs` and `letter`. External messages always receive `integrity = 'untrusted'`, remain `pending`, and are **never auto-linked** to tasks (only a hint `suggested_task_id` is recorded in the immutable `message_provenance` table).
+- **Server-side projection and `body_redacted` (`internal/desk/state_projection.go`):** when serving `/api/state` to `agent`, the server excludes all `private` messages (`private = true` or `provenance.confidentiality = 'private'`), clears raw bodies (`body = ""`) on public `untrusted` messages, and sets `body_redacted: true`. Likewise, `GET /api/blobs/{sha256}` enforces ACLs, and SSE `/api/events` separates `events:operator` from `events:agent`.
+- **Principal-scoped `claim_state` (`internal/desk/claims.go`):** `claim` and `claim_evidence` records are immutable (`reject_edit()` triggers). `claim_state` (`verified`, `stale_input`, `contradicted`, `unverified`) is computed server-side **after** filtering evidence visible to the requesting principal -- a private operator refutation never leaks into an agent's `claim_state` projection, even indirectly.
+- **MCP quarantine (`sdd_propose_note`):** the server ignores client-asserted trust fields (`endorsed: true`, `provenance: trusted_local`), always records `channel = 'mcp'` and `integrity = 'untrusted'` in `message_provenance`, scans content for secrets, and creates a `pending` letter (`auto_approved: false`) with zero direct writes to Git or Jira.
 
-## Стена графа для внешних и AI-сигналов (`Graph Firewall`, `ADR-0014`)
+## Graph Firewall for External and AI Signals (`ADR-0014`)
 
-Подробное обоснование см. в [`docs/adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md`](docs/adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md):
+See [`docs/adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md`](docs/adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md):
 
-- Все узлы и рёбра двунаправленного графа реальности (`RealityGraph`, `web/src/lib/reality-graph.ts`) наследуют двумерные IFC-метки: `integrity: "trusted" | "untrusted"` и `confidentiality: "public" | "private"`.
-- **Нулевой 2-hop пробой:** транзитивные 2-hop мосты **никогда** не проходят через узлы с `integrity = "untrusted"` или рёбра уровня `inferred` (`mentions`, `suggested_for`). Внешнее письмо или AI-бот не могут связать два C4-компонента или подменить ограничения задачи простым упоминанием кодов в тексте.
-- **Единственный лифт в архитектуру:** внешний `signal`/`claim` переходит в `verified`/`conflict` только через явные действия оператора **Проверить / Оспорить** (`claim_evidence` с `input_digest`), а в `declared` — только через черновик **Использовать** (`POST /api/claims/{id}/draft`) и штатную приёмку L2/L4.
+- Every node and edge in the bidirectional `RealityGraph` (`web/src/lib/reality-graph.ts`) inherits 2D IFC labels: `integrity: "trusted" | "untrusted"` and `confidentiality: "public" | "private"`.
+- **Zero 2-hop leak:** transitive 2-hop bridges **never** traverse nodes with `integrity = "untrusted"` or `inferred` edges (`mentions`, `suggested_for`). An external email or AI bot cannot join two C4 components or alter task constraints simply by mentioning identifiers in text.
+- **Single elevation path into architecture:** an external `signal`/`claim` transitions to `verified`/`conflict` only via explicit operator actions **Verify / Dispute** (`claim_evidence` with `input_digest`), and enters `declared` only via a **Use** draft (`POST /api/claims/{id}/draft`) followed by standard L2/L4 acceptance.
 
-## 5-событийные хуки жизненного цикла (`vrn hook`)
+## 5-Event Lifecycle Hooks (`vrn hook`)
 
-Модуль `internal/hook` реализует единый протокол для `agy` и `codex` по 5 событиям:
+The `internal/hook` package implements a unified 5-event protocol for `agy` and `codex`:
 
-| Событие | Защитные функции |
+| Event | Security Functions |
 | :--- | :--- |
-| `session_start` | Инъекция не-приватных сигналов очереди Почты (без сдвига `ack`-курсора) и обнаружение расхождений co-edit. |
-| `before_turn` | Актуальные сигналы решений и проверка параллельных ручных правок человека в рабочей копии. |
-| `pre_tool` | Fail-closed проверка shell-команд, путей записи, встроенных секретов, периметра harness, co-edit конфликтов и области записи активного запуска. |
-| `post_tool` | Обновление SHA-256 отпечатков файлов в `CoEditTracker` и запись событий в `TrajectoryTracker` (выявление `edit-thrashing` и `denied-loop`). |
-| `stop` | Авторитетный Stop-gate (`.vrn/checks.json` + проверка OpenSpec/C4) с отправкой результата в `POST /api/check-outcome`. |
+| `session_start` | Injects non-private Desk queue signals (without advancing the `ack` cursor) and detects co-edit drift. |
+| `before_turn` | Delivers fresh decision signals and checks for concurrent manual edits by the human developer in the working tree. |
+| `pre_tool` | Fail-closed validation of shell commands, write paths, embedded secrets, harness perimeter, co-edit conflicts, and active run write scope. |
+| `post_tool` | Updates SHA-256 file fingerprints in `CoEditTracker` and records events in `TrajectoryTracker` (detecting `edit-thrashing` and `denied-loop`). |
+| `stop` | Authoritative stop gate (`.vrn/checks.json` + OpenSpec/C4 checks) reporting outcomes to `POST /api/check-outcome`. |
 
-### Токенизатор shell, read-only Git и периметр harness
+### Shell Tokenizer, Read-Only Git, and Harness Perimeter
 
-- **Токенизация и развёртка обёрток (`internal/hook/shell_*.go`):** парсер разбирает конвейеры, перенаправления, подстановки и итеративно разворачивает обёртки (`env`, `sudo`, `command`, `builtin`, `nohup`, `nice`, `time`, `timeout`, `stdbuf`, `xargs`, вложенные `sh`/`bash`/`zsh`/`dash -c`). Превышение глубины, нераспознанные конструкции, динамические имена команд (`$`, `` ` ``) и `eval`/`exec`/`source`/`.` отклоняются **fail-closed**.
-- **Read-only Git policy (`internal/hook/policy_git.go`):** в фазах `spec` и `review` разрешён только явный allowlist read-only подкоманд `git` (`status`, `log`, `diff`, `show`, `worktree list` и т.д.). Блокируются опасные `git -c` (`core.fsmonitor`, `core.pager`, `core.sshcommand`, `core.editor`, `core.hookspath`, `diff.external`, `credential.helper`, `protocol.ext.allow`) и опасные переменные окружения (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `BASH_ENV`, `GIT_SSH_COMMAND`, `NODE_OPTIONS`, `PYTHONPATH` и др.).
-- **Защита периметра harness (`CheckHarnessPerimeterPath`):** во всех фазах агенту запрещена модификация `.agents/hooks.json`, `.codex/hooks.json`, `.codex/rules/vrn.rules`, `.codex/skills/vernier` и `.gemini/config/skills/vernier`, а также вызов операторских команд `vrn setup|init|hook|backup|desk` и `vrn worktree prune`.
-- **Co-edit guard (`internal/hook/coedit.go`):** хранит SHA-256 отпечатки файлов, записанных агентом, вне Git-дерева (`$XDG_STATE_HOME/vrn-agent/coedit` или `~/.local/state/vrn-agent/coedit`) и блокирует перезапись файла, если человек изменил его на диске между ходами.
+- **Shell tokenization and wrapper unwrapping (`internal/hook/shell_*.go`):** parses pipelines, redirections, and substitutions, iteratively unwrapping `env`, `sudo`, `command`, `builtin`, `nohup`, `nice`, `time`, `timeout`, `stdbuf`, `xargs`, and nested `sh`/`bash`/`zsh`/`dash -c`. Excessive depth, unrecognized constructs, dynamic command names (`$`, `` ` ``), and `eval`/`exec`/`source`/`.` are rejected **fail-closed**.
+- **Read-only Git policy (`internal/hook/policy_git.go`):** in `spec` and `review` phases, only an explicit allowlist of read-only `git` subcommands (`status`, `log`, `diff`, `show`, `worktree list`, etc.) is permitted. Dangerous `git -c` options (`core.fsmonitor`, `core.pager`, `core.sshcommand`, `core.editor`, `core.hookspath`, `diff.external`, `credential.helper`, `protocol.ext.allow`) and dangerous environment variables (`LD_PRELOAD`, `DYLD_INSERT_LIBRARIES`, `BASH_ENV`, `GIT_SSH_COMMAND`, `NODE_OPTIONS`, `PYTHONPATH`, etc.) are blocked.
+- **Harness perimeter protection (`CheckHarnessPerimeterPath`):** in all phases, agents are blocked from modifying `.agents/hooks.json`, `.codex/hooks.json`, `.codex/rules/vrn.rules`, `.codex/skills/vernier`, and `.gemini/config/skills/vernier`, as well as running operator commands `vrn setup|init|hook|backup|desk` and `vrn worktree prune`.
+- **Co-edit guard (`internal/hook/coedit.go`):** stores SHA-256 fingerprints of agent-written files outside the Git tree (`$XDG_STATE_HOME/vrn-agent/coedit` or `~/.local/state/vrn-agent/coedit`) and blocks overwrites if the human edited a file on disk between turns.
 
-## 2D IFC, изоляция зон и контроль секретов (`ADR-0011`)
+## 2D IFC, Zone Isolation, and Secret Scanning (`ADR-0011`)
 
-Подробная модель описана в [`docs/adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md`](docs/adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md):
+Full model is described in [`docs/adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md`](docs/adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md):
 
-- **Зоны контекста (`/api/zones`):** записи разделяются на `confirmed`, `private` и `derived`.
-  - Для субъекта `agent` действует жёсткая fail-closed изоляция:
-    - чтение `GET /api/zones?zone=private` → **`403 Forbidden`** (и из общего `GET /api/zones` приватные записи исключаются);
-    - запись в `POST /api/zones` с `zone: "confirmed"` → **`403 Forbidden`** (подтверждать записи может только разработчик);
-    - экспорт снимка Team Hub `GET /api/sync/snapshot` → **`403 Forbidden`** для агента (для оператора экспортируется строго зона `confirmed`).
-- **Taint tracking (`internal/hook/taint.go`, `internal/desk/taint.go`):** чтение контента с уровнем доверия `untrusted_external` (или неизвестным уровнем — fail-closed) помечает активный `work_run` как tainted (`taint_run`). В tainted-состоянии блокируются операции с побочными эффектами (`check-write`, `submit`, публикация и др.) до явного операторского подтверждения `endorse_run`.
-- **Сканирование секретов и аудит (`internal/security`):**
-  - Единый детектор на базе `gitleaks/v8` сканирует команды и полезную нагрузку хуков, входящие данные, запросы MCP/поиска и файлы проекта (`vrn agent audit`).
-  - Сырые значения секретов никогда не возвращаются в отчётах и логах — они заменяются детерминированным маркером `[REDACTED:<rule_id>]`.
-  - Аудитор `AuditText` дополнительно выявляет невидимые Unicode BiDi-символы (Trojan Source, `unicode-bidi`), блок Unicode Tags (`U+E0000..U+E007F`, `unicode-tag`), символы нулевой ширины (`unicode-zero-width`) и директивы prompt-injection (включая скрытые HTML-комментарии).
+- **Context zones (`/api/zones`):** entries are partitioned into `confirmed`, `private`, and `derived`.
+  - Strict fail-closed isolation applies to `agent`:
+    - `GET /api/zones?zone=private` returns **`403 Forbidden`** (and private entries are omitted from unfiltered `GET /api/zones`);
+    - `POST /api/zones` with `zone: "confirmed"` returns **`403 Forbidden`** (only the operator can confirm entries);
+    - Team Hub snapshot export `GET /api/sync/snapshot` returns **`403 Forbidden`** for agents (for the operator, it exports strictly the `confirmed` zone).
+- **Taint tracking (`internal/hook/taint.go`, `internal/desk/taint.go`):** reading content labeled `untrusted_external` (or an unknown trust level -- fail-closed) marks the active `work_run` as tainted (`taint_run`). Side-effecting actions (`check-write`, `submit`, publish, etc.) remain blocked until explicit operator `endorse_run`.
+- **Secret scanning and content audit (`internal/security`):**
+  - A `gitleaks/v8`-based detector scans hook commands and payloads, inbound data, MCP/search queries, and repository files (`vrn agent audit`).
+  - Raw secret values are never emitted in reports or logs -- they are replaced with deterministic `[REDACTED:<rule_id>]` markers.
+  - `AuditText` additionally detects invisible Unicode BiDi characters (Trojan Source, `unicode-bidi`), the Unicode Tags block (`U+E0000..U+E007F`, `unicode-tag`), zero-width characters (`unicode-zero-width`), and prompt-injection directives (including hidden HTML comments).
 
-## Независимая верификация (`ADR-0008`)
+## Independent Verification (`ADR-0008`)
 
-Подробности см. в [`docs/adr/ADR-0008-isolated-eval-pbt-and-retrace.md`](docs/adr/ADR-0008-isolated-eval-pbt-and-retrace.md):
+Details are in [`docs/adr/ADR-0008-isolated-eval-pbt-and-retrace.md`](docs/adr/ADR-0008-isolated-eval-pbt-and-retrace.md):
 
-- **Изолированный read-only Evaluator (`internal/eval`, `vrn agent evaluate`):**
-  - Резолвит переданную Git-ссылку в точные `commit_sha` и `tree_sha`.
-  - Создаёт временный detached worktree (`git worktree add --detach`) с очищенным Git-окружением (`core.hooksPath=/dev/null`, `GIT_CONFIG_GLOBAL=/dev/null`, без унаследованных `GIT_DIR`/`GIT_WORK_TREE`).
-  - После прогона команд проверяет инвариант неизменности (`git status --porcelain --untracked-files=all` пуст и `HEAD^{tree} == tree_sha`). Любая запись помечает отчёт `dirty_after_eval: true` и `passed: false`.
-  - Вычисляет криптографическую привязку `evidence_sha256` от канонического JSON-отчёта (`commit_sha`, `tree_sha`, `passed`, `dirty_after_eval`, `checks`).
-- **AST-защита тестов (`internal/gitcheck/testguard*.go`, `vrn agent test-guard`):**
-  - Анализирует AST изменённых тестовых файлов для **Go** (`go/ast`), **TypeScript/TSX/JavaScript** и **Python** (`gotreesitter`).
-  - Обнаруживает и блокирует удаление тестов (`test_deleted`), добавление пропусков (`test_skipped`: `t.Skip*`, `.skip`, `pytest.mark.skip` и т.д.) и существенное сокращение проверок (`assertions_reduced`: до 0 или более чем в 2 раза), возвращая структурированный блок `remediation`.
+- **Isolated read-only Evaluator (`internal/eval`, `vrn agent evaluate`):**
+  - Resolves the supplied Git ref to exact `commit_sha` and `tree_sha`.
+  - Creates a temporary detached worktree (`git worktree add --detach`) with a sanitized Git environment (`core.hooksPath=/dev/null`, `GIT_CONFIG_GLOBAL=/dev/null`, stripped inherited `GIT_DIR`/`GIT_WORK_TREE`).
+  - After running check commands, verifies immutability (`git status --porcelain --untracked-files=all` is empty and `HEAD^{tree} == tree_sha`). Any write marks the report `dirty_after_eval: true` and `passed: false`.
+  - Computes a cryptographic `evidence_sha256` digest over the canonical JSON report (`commit_sha`, `tree_sha`, `passed`, `dirty_after_eval`, `checks`).
+- **AST test guard (`internal/gitcheck/testguard*.go`, `vrn agent test-guard`):**
+  - Parses ASTs of modified test files across **Go** (`go/ast`), **TypeScript/TSX/JavaScript**, and **Python** (`gotreesitter`).
+  - Detects and blocks deleted tests (`test_deleted`), newly skipped tests (`test_skipped`: `t.Skip*`, `.skip`, `pytest.mark.skip`, etc.), and major assertion drops (`assertions_reduced`: reduced to 0 or by more than half), returning structured `remediation` guidance.
 
-См. также глубокий технический разбор в [`docs/dev/security-and-hooks.md`](docs/dev/security-and-hooks.md).
+See also the deep engineering reference in [`docs/dev/security-and-hooks.md`](docs/dev/security-and-hooks.md).
