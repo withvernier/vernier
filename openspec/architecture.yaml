@@ -44,9 +44,9 @@ components:
     code: [cmd/vrn, cmd/vrn-agent, internal/agentcli, internal/hook]
     capabilities: [agent-inbox, mail, work-review, worktree-git, spec-governance]
   - id: skill-catalog
-    name: Встроенный каталог скилла skills/vernier и его детерминированный SHA-256
+    name: Встроенный каталог скилла skills/vernier, его детерминированный SHA-256 и каталоги локализации internal/i18n
     container: cli
-    code: [skills]
+    code: [skills, internal/i18n]
     capabilities: [spec-governance]
   - id: desk
     name: HTTP и обработка команд
@@ -187,6 +187,7 @@ traces:
   - {component: gitcheck, file: internal/schedule/schedule.go, symbol: Build, test: internal/schedule/schedule_test.go#TestMWISSelectsOptimalBatchAndRespectsPriority}
   - {component: skill-catalog, file: skills/embed.go, symbol: ListSkillFiles, test: skills/embed_test.go#TestListSkillFilesAndReadFile}
   - {component: skill-catalog, file: skills/embed.go, symbol: SkillSHA256, test: skills/embed_test.go#TestSkillSHA256Deterministic}
+  - {component: skill-catalog, file: internal/i18n/i18n.go, symbol: T, test: internal/i18n/i18n_test.go#TestCatalogCompleteness}
   - {component: ui-kit, file: web/src/components/ui/markdown.tsx, symbol: MarkdownProse, test: "web/test/markdown-mermaid.test.tsx#renders fenced language-mermaid blocks with MermaidBlock controls while leaving other code blocks intact"}
   - {component: ui-api, file: web/src/api/desk/commands.ts, symbol: executeDecideItemsBatch, test: "web/src/api/desk/commands.test.ts#attaches diff_comments to return action and omits them on approve"}
   - {component: ui-hq, file: web/src/features/coordinator/coordinator-chief-chat.tsx, symbol: CoordinatorChiefChat, test: "web/test/coordinator-chief-ui.test.tsx#renders Chief chat session status, reset button, inline Action Cards with foil, and zero LLM percentages"}

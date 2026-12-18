@@ -22,6 +22,7 @@ import (
 	"github.com/alecthomas/kong"
 
 	"vernier/internal/hook"
+	"vernier/internal/i18n"
 	"vernier/internal/openspec"
 	"vernier/internal/security"
 )
@@ -63,12 +64,13 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 	if len(args) == 0 {
 		return errors.New(usage)
 	}
+	loc := ResolveCLILocale(ExtractLangFlag(args))
 	if cmd, rest, pretty := splitCommandFlagsAndArgs(args); cmd != "" {
 		if operatorOnlyCommands[cmd] {
-			return fmt.Errorf("команда %q доступна только оператору; используйте \"vrn %s\"", cmd, cmd)
+			return errors.New(i18n.T(loc, "cli.error.operator_only", "cmd", cmd))
 		}
 		if _, isPassthrough := passthroughCommandHelp[cmd]; isPassthrough && wantsHelp(rest) {
-			return printPassthroughHelp(out, cmd)
+			return printPassthroughHelpLocalized(out, cmd, loc)
 		}
 		if cmd == "search" && isVikingSearchArgs(rest) {
 			res, err := vikingResourceCommand(ctx, rest)
@@ -90,7 +92,7 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 	parser, err := kong.New(
 		&cli,
 		kong.Name(cliName),
-		kong.Description("Непривилегированный CLI агента для работы с vrn-desk."),
+		kong.Description(i18n.T(loc, "cli.agent.description")),
 		kong.Writers(out, io.Discard),
 		kong.WithHyphenPrefixedParameters(true),
 		kong.Exit(func(code int) {
@@ -113,7 +115,7 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 	if err != nil {
 		if cmd := firstCommandToken(args); cmd != "" {
 			if suggestion := SuggestCommand(cmd, publicAgentCommands); suggestion != "" {
-				return fmt.Errorf("%w; возможно, вы имели в виду %q?", err, suggestion)
+				return fmt.Errorf("%w; %s", err, i18n.T(loc, "cli.error.did_you_mean", "suggestion", suggestion))
 			}
 		}
 		return err
