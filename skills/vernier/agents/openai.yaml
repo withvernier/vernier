@@ -1,4 +1,4 @@
 interface:
   display_name: "Vernier"
-  short_description: "Задачи VRN-N, OpenSpec/ADR, worktree, L1-L4, vrn agent code, evaluate и submit -evidence через vrn agent"
-  default_prompt: "Используй $vernier: вызови vrn agent brief и inbox, покажи задачи, где нужно решение человека, и назови готовую к работе часть с учётом schedule.compatible."
+  short_description: "VRN-N tasks, OpenSpec/ADR, worktrees, L1-L4, vrn agent code, evaluate, and submit -evidence via vrn agent"
+  default_prompt: "Use $vernier: run vrn agent brief and inbox, show tasks needing human decisions, and name the next ready part respecting schedule.compatible."

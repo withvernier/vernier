@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"vernier/internal/i18n"
 )
 
 var operatorOnlyCommands = map[string]bool{
@@ -29,6 +31,9 @@ func splitCommandFlagsAndArgs(args []string) (cmd string, rest []string, pretty 
 		case arg == "-port" || arg == "--port":
 			i++
 		case strings.HasPrefix(arg, "-port=") || strings.HasPrefix(arg, "--port="):
+		case arg == "-lang" || arg == "--lang":
+			i++
+		case strings.HasPrefix(arg, "-lang=") || strings.HasPrefix(arg, "--lang="):
 		case arg == "-pretty" || arg == "--pretty":
 			pretty = true
 		case strings.HasPrefix(arg, "-pretty=") || strings.HasPrefix(arg, "--pretty="):
@@ -231,13 +236,13 @@ func WantsHelp(args []string) bool {
 	return wantsHelp(args)
 }
 
-func printPassthroughHelp(out io.Writer, cmd string) error {
+func printPassthroughHelpLocalized(out io.Writer, cmd string, loc i18n.Locale) error {
 	text, ok := passthroughCommandHelp[cmd]
 	if !ok {
 		_, err := fmt.Fprintln(out, usage)
 		return err
 	}
-	_, err := fmt.Fprintln(out, text)
+	_, err := fmt.Fprintln(out, LocalizeUsageHeader(loc, text))
 	return err
 }
 

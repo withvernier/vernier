@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+
+	"vernier/internal/i18n"
 )
 
 const maxUsageErrorBytes = 400
@@ -24,9 +26,10 @@ var subcommandUsage = map[string]string{
 
 // subcommandUsageError builds a compact, single-subcommand usage error capped at 400 bytes.
 func subcommandUsageError(subcmd, reason string) error {
+	loc := ResolveCLILocale("")
 	cleanReason := strings.Join(strings.Fields(reason), " ")
 	if cleanReason == "" {
-		cleanReason = "неверные параметры команды"
+		cleanReason = i18n.T(loc, "cli.error.invalid_command_params")
 	}
 	syntax, ok := subcommandUsage[subcmd]
 	if !ok {
@@ -36,7 +39,7 @@ func subcommandUsageError(subcmd, reason string) error {
 			syntax = "vrn agent --help"
 		}
 	}
-	suffix := "\nИспользование: " + syntax
+	suffix := "\n" + i18n.T(loc, "cli.usage.label") + ": " + syntax
 	if len(cleanReason)+len(suffix) > maxUsageErrorBytes {
 		cleanReason = truncateUTF8Bytes(cleanReason, maxUsageErrorBytes-len(suffix))
 	}
@@ -74,21 +77,23 @@ func decorateStartResult(out object, taskKey, part string, runID int64) {
 }
 
 func validateTaskRevFlags(subcmd, task string, rev int64) error {
+	loc := ResolveCLILocale("")
 	if !taskKey.MatchString(task) {
-		return subcommandUsageError(subcmd, "укажите задачу в виде VRN-N")
+		return subcommandUsageError(subcmd, i18n.T(loc, "cli.error.task_format"))
 	}
 	if rev <= 0 {
-		return subcommandUsageError(subcmd, "укажите актуальную ревизию -rev N из brief")
+		return subcommandUsageError(subcmd, i18n.T(loc, "cli.error.rev_required"))
 	}
 	return nil
 }
 
 func validateParsedFlags(subcmd string, nArg int, rev int64) error {
+	loc := ResolveCLILocale("")
 	if nArg != 0 {
-		return subcommandUsageError(subcmd, "лишние позиционные аргументы")
+		return subcommandUsageError(subcmd, i18n.T(loc, "cli.error.extra_args"))
 	}
 	if rev <= 0 {
-		return subcommandUsageError(subcmd, "укажите актуальную ревизию -rev N из brief")
+		return subcommandUsageError(subcmd, i18n.T(loc, "cli.error.rev_required"))
 	}
 	return nil
 }
@@ -100,7 +105,7 @@ func readTitleBody(subcmd, rawTitle, rawBody string, in io.Reader) (string, stri
 	}
 	title := strings.TrimSpace(rawTitle)
 	if title == "" || body == "" {
-		return "", "", subcommandUsageError(subcmd, "укажите непустые -title и -body")
+		return "", "", subcommandUsageError(subcmd, i18n.T(ResolveCLILocale(""), "cli.error.title_body_required"))
 	}
 	return title, body, nil
 }

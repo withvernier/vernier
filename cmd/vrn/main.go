@@ -13,12 +13,15 @@ import (
 	"github.com/alecthomas/kong"
 
 	"vernier/internal/agentcli"
+	"vernier/internal/i18n"
 )
 
 type ctxRunEnv struct {
 	ctx          context.Context
 	port         int
 	portExplicit bool
+	locale       i18n.Locale
+	langExplicit bool
 	in           io.Reader
 	out          io.Writer
 	errOut       io.Writer
@@ -29,6 +32,7 @@ type ctxRunEnv struct {
 // while unprivileged AI agent commands live strictly under `vrn agent`.
 type CLI struct {
 	Port        int         `default:"8791" env:"VRN_PORT" help:"Порт локального сервера vrn-desk (по умолчанию VRN_PORT или 8791)."`
+	Lang        string      `name:"lang" env:"VRN_LANG" help:"Локаль CLI (en, ru, zh-CN, ja, de, es, fr, ko, pt-BR)."`
 	VersionFlag versionFlag `name:"version" short:"V" help:"Показать версию сборки vrn и выйти."`
 
 	// Operator commands (require human intent; excluded from `vrn agent`).
@@ -50,6 +54,7 @@ type CLI struct {
 	// Diagnostics and shell helpers.
 	Version    VersionCmd    `cmd:"" group:"Диагностика и оболочка:" help:"Показать версию, коммит и параметры сборки vrn."`
 	Completion CompletionCmd `cmd:"" group:"Диагностика и оболочка:" help:"Сгенерировать скрипт автодополнения для bash, zsh или fish."`
+	I18n       I18nCmd       `cmd:"" name:"i18n" group:"Диагностика и оболочка:" help:"Показать активную локаль CLI и встроенные каталоги локализации."`
 
 	// Unprivileged AI agent interface.
 	Agent AgentCmd `cmd:"" passthrough:"" group:"Для ИИ-агентов:" help:"Непривилегированный неинтерактивный JSON-интерфейс ИИ-агента (vrn agent ...)."`
@@ -88,7 +93,7 @@ type InitCmd struct {
 
 func (c *InitCmd) Run(env *ctxRunEnv) error {
 	if agentcli.WantsHelp(c.Args) {
-		return printOperatorHelp(env.out, "init")
+		return printOperatorHelpLocalized(env.out, env.locale, "init")
 	}
 	initArgs := c.Args
 	if env.portExplicit && !hasPortFlag(initArgs) {
@@ -103,7 +108,7 @@ type DoctorCmd struct {
 
 func (c *DoctorCmd) Run(env *ctxRunEnv) error {
 	if agentcli.WantsHelp(c.Args) {
-		return printOperatorHelp(env.out, "doctor")
+		return printOperatorHelpLocalized(env.out, env.locale, "doctor")
 	}
 	return agentcli.RunOperatorDoctor(env.ctx, env.port, c.Args, env.out)
 }
@@ -138,6 +143,9 @@ type DeskCmd struct {
 }
 
 func (c *DeskCmd) Run(env *ctxRunEnv) error {
+	if agentcli.WantsHelp(c.Args) {
+		return printOperatorHelpLocalized(env.out, env.locale, "desk")
+	}
 	return runDeskCommand(env.ctx, env.port, c.Args, env.in, env.out, env.errOut)
 }
 
@@ -146,6 +154,9 @@ type BackupCmd struct {
 }
 
 func (c *BackupCmd) Run(env *ctxRunEnv) error {
+	if agentcli.WantsHelp(c.Args) {
+		return printOperatorHelpLocalized(env.out, env.locale, "backup")
+	}
 	return runBackupCommand(env.ctx, c.Args, env.in, env.out, env.errOut)
 }
 
@@ -155,7 +166,7 @@ type WorktreeCmd struct {
 
 func (c *WorktreeCmd) Run(env *ctxRunEnv) error {
 	if agentcli.WantsHelp(c.Args) {
-		return printOperatorHelp(env.out, "worktree")
+		return printOperatorHelpLocalized(env.out, env.locale, "worktree")
 	}
 	return agentcli.RunOperatorWorktree(env.ctx, c.Args, env.out, env.port)
 }
@@ -195,8 +206,11 @@ type AgentCmd struct {
 }
 
 func (c *AgentCmd) Run(env *ctxRunEnv) error {
-	forwarded := make([]string, 0, len(c.Args)+3)
+	forwarded := make([]string, 0, len(c.Args)+5)
 	forwarded = append(forwarded, "agent")
+	if env.langExplicit && !hasLangFlag(c.Args) {
+		forwarded = append(forwarded, "--lang", env.locale)
+	}
 	if len(c.Args) > 0 && !hasPortFlag(c.Args) && !isTopLevelHelpArg(c.Args) {
 		forwarded = append(forwarded, "-port", fmt.Sprintf("%d", env.port))
 	}
@@ -225,17 +239,28 @@ func hasPortFlag(args []string) bool {
 	return false
 }
 
+func hasLangFlag(args []string) bool {
+	for _, a := range args {
+		if a == "-lang" || a == "--lang" || strings.HasPrefix(a, "-lang=") || strings.HasPrefix(a, "--lang=") {
+			return true
+		}
+	}
+	return false
+}
+
 func runWithProgram(ctx context.Context, prog string, args []string, in io.Reader, out, errOut io.Writer) error {
 	if filepath.Base(prog) == "vrn-agent" {
 		return agentcli.RunAgent(ctx, prog, args, in, out)
 	}
+	explicitLang := agentcli.ExtractLangFlag(args)
+	loc := agentcli.ResolveCLILocale(explicitLang)
 	var cli CLI
 	exited := false
 	exitCode := 0
 	parser, err := kong.New(
 		&cli,
 		kong.Name("vrn"),
-		kong.Description("Единый CLI Vernier: операторские команды (vrn) и непривилегированный интерфейс агента (vrn agent)."),
+		kong.Description(i18n.T(loc, "cli.root.description")),
 		kong.Writers(out, errOut),
 		kong.WithHyphenPrefixedParameters(true),
 		kong.ConfigureHelp(kong.HelpOptions{
@@ -259,25 +284,28 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 		if exitCode == 0 {
 			return nil
 		}
-		return errors.New("некорректные аргументы vrn; выполните \"vrn --help\"")
+		return errors.New(i18n.T(loc, "cli.error.invalid_args"))
 	}
 	if err != nil {
 		if cmd := firstRootCommandToken(args); cmd != "" {
 			if suggestion := agentcli.SuggestCommand(cmd, publicRootCommands); suggestion != "" {
-				return fmt.Errorf("%w; возможно, вы имели в виду %q?", err, suggestion)
+				return fmt.Errorf("%w; %s", err, i18n.T(loc, "cli.error.did_you_mean", "suggestion", suggestion))
 			}
 		}
 		return err
 	}
 	if cli.Port < 1 || cli.Port > 65535 {
-		return errors.New("порт должен быть в диапазоне 1..65535")
+		return errors.New(i18n.T(loc, "cli.error.invalid_port"))
 	}
 	portExplicit := hasExplicitPortFlag(args) && hasKongFlagExplicit(kctx, "port")
+	langExplicit := explicitLang != "" || hasKongFlagExplicit(kctx, "lang")
 	resolvedPort := agentcli.ResolveProjectPort(".", cli.Port, portExplicit)
 	return kctx.Run(&ctxRunEnv{
 		ctx:          ctx,
 		port:         resolvedPort,
 		portExplicit: portExplicit,
+		locale:       loc,
+		langExplicit: langExplicit,
 		in:           in,
 		out:          out,
 		errOut:       errOut,
@@ -302,11 +330,11 @@ func firstRootCommandToken(args []string) string {
 		if arg == "--" {
 			return ""
 		}
-		if arg == "-port" || arg == "--port" {
+		if arg == "-port" || arg == "--port" || arg == "-lang" || arg == "--lang" {
 			i++
 			continue
 		}
-		if strings.HasPrefix(arg, "-port=") || strings.HasPrefix(arg, "--port=") {
+		if strings.HasPrefix(arg, "-port=") || strings.HasPrefix(arg, "--port=") || strings.HasPrefix(arg, "-lang=") || strings.HasPrefix(arg, "--lang=") {
 			continue
 		}
 		if strings.HasPrefix(arg, "-") {
@@ -340,6 +368,22 @@ func normalizeTopFlags(args []string) []string {
 		if strings.HasPrefix(arg, "--port=") {
 			continue
 		}
+		if arg == "-lang" {
+			out[i] = "--lang"
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-lang=") {
+			out[i] = "--" + arg[1:]
+			continue
+		}
+		if arg == "--lang" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "--lang=") {
+			continue
+		}
 		if arg == "-version" {
 			out[i] = "--version"
 			continue
@@ -347,7 +391,7 @@ func normalizeTopFlags(args []string) []string {
 		if !strings.HasPrefix(arg, "-") {
 			// Subcommand reached; normalize single-dash flags for structured subcommands
 			// while leaving passthrough subcommand arguments untouched.
-			if arg == "setup" || arg == "close" || arg == "status" || arg == "open" || arg == "version" || arg == "demo" {
+			if arg == "setup" || arg == "close" || arg == "status" || arg == "open" || arg == "version" || arg == "demo" || arg == "i18n" {
 				normalizeStructuredSubcommandFlags(out[i+1:], arg)
 			}
 			break
@@ -364,7 +408,7 @@ func normalizeStructuredSubcommandFlags(args []string, subcmd string) {
 		boolFlags = map[string]bool{"dry-run": true, "force": true, "install-bin": true, "diff": true}
 	case "close":
 		valueFlags = map[string]bool{"status": true, "by": true, "reason": true}
-	case "status", "version":
+	case "status", "version", "i18n":
 		boolFlags = map[string]bool{"json": true}
 	case "open":
 		boolFlags = map[string]bool{"print": true}

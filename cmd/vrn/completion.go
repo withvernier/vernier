@@ -1,76 +1,39 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"strings"
+
+	"vernier/internal/agentcli"
+	"vernier/internal/i18n"
 )
 
 var publicRootCommands = []string{
 	"setup", "init", "doctor", "status", "open", "desk", "demo", "backup",
-	"worktree", "close", "version", "completion", "agent",
+	"worktree", "close", "version", "completion", "i18n", "agent",
 }
 
-var operatorPassthroughHelp = map[string]string{
-	"init": `Использование:
-  vrn init [--dry-run] [--force]
-
-Инициализирует OpenSpec (openspec/) и хуки жизненного цикла agy/codex в текущем Git-репозитории.
-
-Флаги:
-  --dry-run    Показать план изменений без записи файлов
-  --force      Перезаписать существующие файлы шаблонов`,
-
-	"doctor": `Использование:
-  vrn doctor [--brownfield]
-
-Проверяет состояние среды, хуков agy/codex, правил vrn.rules, OpenSpec и локального vrn-desk.
-
-Флаги:
-  --brownfield  Проверить готовность существующего репозитория к brownfield-переходу`,
-
-	"desk": `Использование:
-  vrn desk start [флаги vrn-desk]
-  vrn desk stop [--port N]
-  vrn desk restart [флаги vrn-desk]
-  vrn desk status
-
-Управление локальным сервером Почты vrn-desk.
-
-Подкоманды:
-  start (serve)  Запустить локальный vrn-desk на выбранном порту (--port / VRN_PORT)
-  stop           Остановить запущенный vrn-desk на выбранном порту
-  restart        Перезапустить vrn-desk (поддерживает --ui-dir и все флаги vrn-desk) и дождаться готовности
-  status         Проверить доступность vrn-desk и текущую ревизию (/api/revision)`,
-
-	"backup": `Использование:
-  vrn backup <create|verify|restore|prune> [флаги]
-
-Делегирует резервное копирование PostgreSQL в бинарник vrn-desk backup.
-
-Подкоманды:
-  create    Создать резервную копию базы данных
-  verify    Проверить целостность снимка
-  restore   Восстановить базу из снимка
-  prune     Удалить устаревшие снимки по политике хранения`,
-
-	"worktree": `Использование:
-  vrn worktree audit [--stale-after 72h]
-  vrn worktree prune [--stale-after 72h] [--dry-run]
-
-Аудит и безопасная очистка неактивных Git worktree.
-
-Подкоманды:
-  audit     Показать все worktree и устаревшие рабочие копии без удаления
-  prune     Удалить безопасные устаревшие worktree (поддерживает --dry-run)`,
+var operatorHelpTopics = map[string]string{
+	"init":     "cli.help.init",
+	"doctor":   "cli.help.doctor",
+	"desk":     "cli.help.desk",
+	"backup":   "cli.help.backup",
+	"worktree": "cli.help.worktree",
+	"i18n":     "cli.help.i18n",
 }
 
 func printOperatorHelp(out io.Writer, cmd string) error {
-	text, ok := operatorPassthroughHelp[cmd]
+	return printOperatorHelpLocalized(out, agentcli.ResolveCLILocale(""), cmd)
+}
+
+func printOperatorHelpLocalized(out io.Writer, loc i18n.Locale, cmd string) error {
+	key, ok := operatorHelpTopics[cmd]
 	if !ok {
 		return nil
 	}
-	_, err := fmt.Fprintln(out, text)
+	_, err := fmt.Fprintln(out, i18n.T(loc, key))
 	return err
 }
 
@@ -79,7 +42,7 @@ type CompletionCmd struct {
 }
 
 func (c *CompletionCmd) Run(env *ctxRunEnv) error {
-	script, err := completionScript(c.Shell)
+	script, err := completionScriptLocalized(env.locale, c.Shell)
 	if err != nil {
 		return err
 	}
@@ -88,6 +51,10 @@ func (c *CompletionCmd) Run(env *ctxRunEnv) error {
 }
 
 func completionScript(shell string) (string, error) {
+	return completionScriptLocalized(agentcli.ResolveCLILocale(""), shell)
+}
+
+func completionScriptLocalized(loc i18n.Locale, shell string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(shell)) {
 	case "bash":
 		return bashCompletionScript, nil
@@ -96,7 +63,7 @@ func completionScript(shell string) (string, error) {
 	case "fish":
 		return fishCompletionScript, nil
 	default:
-		return "", fmt.Errorf("неподдерживаемая оболочка %q (доступны: bash, zsh, fish)", shell)
+		return "", errors.New(i18n.T(loc, "cli.error.unsupported_shell", "shell", shell))
 	}
 }
 

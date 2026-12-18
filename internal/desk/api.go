@@ -69,6 +69,7 @@ func mapAPIError(err error) error {
 }
 
 func (a *App) registerAPI(r chi.Router, host string) huma.API {
+	r.Use(deskLocaleMiddleware)
 	r.Use(a.stateBinaryStaleMiddleware())
 
 	cfg := huma.DefaultConfig("Vernier Desk API", "1.0.0")

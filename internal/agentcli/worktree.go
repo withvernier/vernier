@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"vernier/internal/gitcheck"
+	"vernier/internal/i18n"
 )
 
 const (
@@ -24,7 +25,7 @@ func (c client) worktreeCommand(ctx context.Context, args []string, allowPrune b
 	switch sub {
 	case "prune":
 		if !allowPrune {
-			return nil, errors.New(`команда "worktree prune" доступна только оператору; используйте "vrn worktree prune"`)
+			return nil, errors.New(i18n.T(ResolveCLILocale(""), "cli.error.worktree_prune_operator_only"))
 		}
 		f := flags("worktree prune")
 		staleAfter := f.Duration("stale-after", defaultWorktreeStaleAfter, "")
@@ -43,7 +44,7 @@ func (c client) worktreeCommand(ctx context.Context, args []string, allowPrune b
 			return nil, errors.New(usage)
 		}
 		if *prune && !allowPrune {
-			return nil, errors.New(`очистка worktree (-prune) доступна только оператору; используйте "vrn worktree prune"`)
+			return nil, errors.New(i18n.T(ResolveCLILocale(""), "cli.error.worktree_prune_flag_operator_only"))
 		}
 		return c.runWorktreeOp(ctx, *staleAfter, strings.TrimSpace(*branch), *prune, false)
 	default:

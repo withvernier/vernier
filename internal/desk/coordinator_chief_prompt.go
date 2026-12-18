@@ -37,7 +37,7 @@ func (e *deskChiefEngine) executeMainTurn(
 
 	exec, workDir, turnTimeout := e.resolveExecutor(), e.projectWorkDir(), coordinator.ChiefTurnTimeout(batch, instruction)
 	execRes, execErr := exec.ExecuteTurn(ctx, coordinator.ChiefExecRequest{
-		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPrompt(pktRaw, false),
+		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, deskLocaleFromContext(ctx)),
 		ResumeSessionID: sess.CliSessionID, Port: e.chiefListenPort(), Ephemeral: false, Timeout: turnTimeout,
 	})
 	if execErr != nil && execRes.ResumeFailed && strings.TrimSpace(sess.CliSessionID) != "" {
@@ -122,7 +122,7 @@ func (e *deskChiefEngine) retryAfterResumeFailure(
 	})
 	logNonFatalErrf(insErr, "chief.retry_insert_turn(session=%d)", freshSess.ID)
 	res, runErr := e.resolveExecutor().ExecuteTurn(ctx, coordinator.ChiefExecRequest{
-		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPrompt(pktRaw, false),
+		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, deskLocaleFromContext(ctx)),
 		ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: false, Timeout: coordinator.ChiefTurnTimeout(batch, instruction),
 	})
 	return freshSess, turn, res, runErr
@@ -181,7 +181,7 @@ func (e *deskChiefEngine) runEphemeralIntakeTurn(
 	profileID, profile := e.resolveChiefProfile(snap.chiefSettings, requestedProfile)
 	execRes, execErr := e.resolveExecutor().ExecuteTurn(ctx, coordinator.ChiefExecRequest{
 		ProfileID: profileID, Profile: profile, WorkDir: e.projectWorkDir(),
-		Prompt: coordinator.BuildChiefPrompt(pktRaw, true), ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: true, Timeout: coordinator.DefaultChiefTurnTimeout,
+		Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, true, deskLocaleFromContext(ctx)), ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: true, Timeout: coordinator.DefaultChiefTurnTimeout,
 	})
 	rawBlobSHA := e.storeRawOutputBestEffort(ctx, q, execRes.RawOutput)
 	if execErr != nil {

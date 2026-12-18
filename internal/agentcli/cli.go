@@ -76,8 +76,9 @@ func (r *cliContext) readTask(key string) (state, task, error) {
 // Operator commands (setup, init, hook, worktree prune, desk, backup, open, status, close) are
 // intentionally excluded from this tree and exposed only on the root `vrn` CLI.
 type CLI struct {
-	Port   int  `default:"8791" env:"VRN_PORT" help:"Порт локального сервера vrn-desk (по умолчанию VRN_PORT или 8791)."`
-	Pretty bool `name:"pretty" help:"Форматировать JSON-вывод с отступами для чтения человеком."`
+	Port   int    `default:"8791" env:"VRN_PORT" help:"Порт локального сервера vrn-desk (по умолчанию VRN_PORT или 8791)."`
+	Pretty bool   `name:"pretty" help:"Форматировать JSON-вывод с отступами для чтения человеком."`
+	Lang   string `name:"lang" env:"VRN_LANG" help:"Локаль CLI (en, ru, zh-CN, ja, de, es, fr, ko, pt-BR)."`
 
 	// Read-only commands (cmd_read.go).
 	Brief  BriefCmd  `cmd:"" help:"Сводка по задачам, письмам и очередям."`
