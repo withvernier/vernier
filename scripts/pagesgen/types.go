@@ -132,8 +132,9 @@ type VPGeneratedSidebar struct {
 	Specs      []VPSidebarItem `json:"specs"`
 	ADRs       []VPSidebarItem `json:"adrs"`
 	Dev        []VPSidebarItem `json:"dev"`
-	RuGuide    []VPSidebarItem `json:"ruGuide,omitempty"`
-	RuConcepts []VPSidebarItem `json:"ruConcepts,omitempty"`
+	RuGuide     []VPSidebarItem            `json:"ruGuide,omitempty"`
+	RuConcepts  []VPSidebarItem            `json:"ruConcepts,omitempty"`
+	Tier2Guides map[string][]VPSidebarItem `json:"tier2Guides,omitempty"`
 }
 
 type portalData struct {
@@ -151,8 +152,9 @@ type portalData struct {
 	guideSidebar      []VPSidebarItem
 	conceptsSidebar   []VPSidebarItem
 	researchSidebar   []VPSidebarItem
-	ruGuideSidebar    []VPSidebarItem
-	ruConceptsSidebar []VPSidebarItem
+	ruGuideSidebar     []VPSidebarItem
+	ruConceptsSidebar  []VPSidebarItem
+	tier2GuideSidebars map[string][]VPSidebarItem
 }
 
 var (

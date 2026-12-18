@@ -18,6 +18,7 @@ interface GeneratedSidebar {
   dev?: SidebarItem[]
   ruGuide?: SidebarItem[]
   ruConcepts?: SidebarItem[]
+  tier2Guides?: Record<string, SidebarItem[]>
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -31,7 +32,8 @@ let generated: GeneratedSidebar = {
   adrs: [],
   dev: [],
   ruGuide: [],
-  ruConcepts: []
+  ruConcepts: [],
+  tier2Guides: {}
 }
 if (fs.existsSync(sidebarPath)) {
   generated = JSON.parse(fs.readFileSync(sidebarPath, 'utf8')) as GeneratedSidebar
@@ -135,6 +137,9 @@ function buildRussianSidebar(): DefaultTheme.SidebarItem[] {
 
 interface Tier2NavLabels {
   guide: string
+  gettingStarted: string
+  slidingDesk: string
+  coordinator: string
   downloads: string
   concepts: string
   architecture: string
@@ -143,29 +148,83 @@ interface Tier2NavLabels {
   footer: string
 }
 
+const tier2SupplementalGuideLinks: SidebarItem[] = [
+  { text: 'Downloads & Releases (EN)', link: '/guide/downloads' },
+  { text: 'macOS App (Vernier.app) (EN)', link: '/guide/macos-app' },
+  { text: 'External Signals & Quarantine (EN)', link: '/guide/external-signals' },
+  { text: 'CLI Reference (vrn & vrn agent) (EN)', link: '/guide/cli' }
+]
+
+function buildTier2Sidebar(code: string, labels: Tier2NavLabels): DefaultTheme.SidebarItem[] {
+  const defaultLocalizedGuides: SidebarItem[] = [
+    { text: labels.gettingStarted, link: `/${code}/guide/getting-started` },
+    { text: labels.slidingDesk, link: `/${code}/guide/sliding-desk` },
+    { text: labels.coordinator, link: `/${code}/guide/coordinator` }
+  ]
+  const localizedGuides = generated.tier2Guides?.[code]?.length
+    ? generated.tier2Guides[code]
+    : defaultLocalizedGuides
+
+  return [
+    {
+      text: labels.guide,
+      collapsed: false,
+      items: [...localizedGuides, ...tier2SupplementalGuideLinks]
+    },
+    ...(generated.concepts?.length
+      ? [{ text: `${labels.concepts} (EN)`, collapsed: true, items: generated.concepts }]
+      : []),
+    ...(generated.research?.length
+      ? [{ text: 'Research (EN)', collapsed: true, items: generated.research }]
+      : []),
+    {
+      text: `${labels.architecture} (EN)`,
+      items: [{ text: 'C4 Map, Components & Traces', link: '/architecture/' }]
+    },
+    {
+      text: 'For Developers (EN)',
+      collapsed: true,
+      items: generated.dev ?? []
+    },
+    {
+      text: `${labels.specs} (EN)`,
+      collapsed: true,
+      items: [{ text: 'Specification Catalog', link: '/specs/' }, ...generated.specs]
+    },
+    {
+      text: `${labels.adr} (EN)`,
+      collapsed: true,
+      items: [
+        { text: `ADR Registry (${generated.adrs.length})`, link: '/adr/' },
+        ...generated.adrs
+      ]
+    }
+  ]
+}
+
 function buildTier2Locale(
+  code: string,
   label: string,
   lang: string,
-  link: string,
   description: string,
   labels: Tier2NavLabels
 ): LocaleSpecificConfig<DefaultTheme.Config> & { label: string; link: string } {
   return {
     label,
     lang,
-    link,
+    link: `/${code}/`,
     title: 'Vernier',
     description,
     themeConfig: {
       nav: [
-        { text: labels.guide, link: '/guide/getting-started' },
+        { text: labels.guide, link: `/${code}/guide/getting-started` },
         { text: labels.downloads, link: '/guide/downloads' },
         { text: labels.concepts, link: '/concepts/overview' },
         { text: labels.architecture, link: '/architecture/' },
         { text: labels.specs, link: '/specs/' },
         { text: labels.adr, link: '/adr/' }
       ],
-      sidebar: buildEnglishSidebar(),
+      sidebar: buildTier2Sidebar(code, labels),
       footer: {
         message: labels.footer,
         copyright: 'Vernier · withvernier/vernier'
@@ -247,12 +306,15 @@ export default withMermaid(
       },
 
       zh: buildTier2Locale(
+        'zh',
         '简体中文',
         'zh-CN',
-        '/zh/',
         '面向 AI 编程代理的本地决策工作台与规范驱动开发框架。',
         {
           guide: '指南',
+          gettingStarted: '快速开始',
+          slidingDesk: 'Sliding Desk 与四个核心空间',
+          coordinator: '内置协调器与指挥部 (HQ)',
           downloads: '下载',
           concepts: '核心概念',
           architecture: '架构',
@@ -262,12 +324,15 @@ export default withMermaid(
         }
       ),
       ja: buildTier2Locale(
+        'ja',
         '日本語',
         'ja-JP',
-        '/ja/',
         'AI コーディングエージェント向けのローカル意思決定コックピットと仕様駆動開発ハーネス。',
         {
           guide: 'ガイド',
+          gettingStarted: 'クイックスタート',
+          slidingDesk: 'Sliding Desk と 4 つの空間',
+          coordinator: '内蔵コーディネーターと HQ',
           downloads: 'ダウンロード',
           concepts: 'コンセプト',
           architecture: 'アーキテクチャ',
@@ -277,12 +342,15 @@ export default withMermaid(
         }
       ),
       de: buildTier2Locale(
+        'de',
         'Deutsch',
         'de-DE',
-        '/de/',
         'Lokales Entscheidungscockpit und Spec-Driven Development Harness für KI-Coding-Agenten.',
         {
           guide: 'Leitfaden',
+          gettingStarted: 'Erste Schritte',
+          slidingDesk: 'Sliding Desk und die vier Bereiche',
+          coordinator: 'Integrierter Koordinator und HQ',
           downloads: 'Downloads',
           concepts: 'Konzepte',
           architecture: 'Architektur',
@@ -292,12 +360,15 @@ export default withMermaid(
         }
       ),
       es: buildTier2Locale(
+        'es',
         'Español',
         'es-ES',
-        '/es/',
         'Cabina local de decisiones y harness Spec-Driven Development para agentes de programación IA.',
         {
           guide: 'Guía',
+          gettingStarted: 'Primeros pasos',
+          slidingDesk: 'Sliding Desk y los cuatro espacios',
+          coordinator: 'Coordinador integrado y HQ',
           downloads: 'Descargas',
           concepts: 'Conceptos',
           architecture: 'Arquitectura',
@@ -307,12 +378,15 @@ export default withMermaid(
         }
       ),
       fr: buildTier2Locale(
+        'fr',
         'Français',
         'fr-FR',
-        '/fr/',
         'Poste local de décision et harnais Spec-Driven Development pour agents de développement IA.',
         {
           guide: 'Guide',
+          gettingStarted: 'Démarrage rapide',
+          slidingDesk: 'Sliding Desk et les quatre espaces',
+          coordinator: 'Coordinateur intégré et HQ',
           downloads: 'Téléchargements',
           concepts: 'Concepts',
           architecture: 'Architecture',
@@ -322,12 +396,15 @@ export default withMermaid(
         }
       ),
       ko: buildTier2Locale(
+        'ko',
         '한국어',
         'ko-KR',
-        '/ko/',
         'AI 코딩 에이전트를 위한 로컬 의사결정 콕핏 및 명세 기반 개발 하네스.',
         {
           guide: '가이드',
+          gettingStarted: '시작하기',
+          slidingDesk: 'Sliding Desk와 4가지 공간',
+          coordinator: '내장 코디네이터와 HQ',
           downloads: '다운로드',
           concepts: '핵심 개념',
           architecture: '아키텍처',
@@ -337,12 +414,15 @@ export default withMermaid(
         }
       ),
       pt: buildTier2Locale(
+        'pt',
         'Português',
         'pt-BR',
-        '/pt/',
         'Cockpit local de decisões e harness Spec-Driven Development para agentes de programação IA.',
         {
           guide: 'Guia',
+          gettingStarted: 'Primeiros passos',
+          slidingDesk: 'Sliding Desk e os quatro espaços',
+          coordinator: 'Coordenador integrado e HQ',
           downloads: 'Downloads',
           concepts: 'Conceitos',
           architecture: 'Arquitetura',
