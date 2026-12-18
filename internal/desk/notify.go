@@ -229,6 +229,7 @@ func taskPrefix(num int) string {
 }
 
 func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res actionResult, rev int64) *NotifyEvent {
+	loc := deskLocaleFromContext(ctx)
 	switch c.Action {
 	case "ask":
 		// Private letters must never leak their text into OS notifications.
@@ -246,7 +247,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res actionResul
 		return &NotifyEvent{
 			Level: NotifyLevelL1,
 			Key:   fmt.Sprintf("msg-%d", res.Letter),
-			Title: fmt.Sprintf("%s · L1 Уточнение", taskPrefix(num)),
+			Title: deskNotifyTitle(loc, "ask", taskPrefix(num), ""),
 			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
 			Rev:   rev,
 		}
@@ -260,10 +261,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res actionResul
 		if body == "" {
 			body = taskTitle
 		}
-		title := fmt.Sprintf("%s · L3 Изменение", taskPrefix(num))
-		if c.Part != "" {
-			title = fmt.Sprintf("%s · L3 Изменение %s", taskPrefix(num), c.Part)
-		}
+		title := deskNotifyTitle(loc, "critical", taskPrefix(num), c.Part)
 		return &NotifyEvent{
 			Level: NotifyLevelL3,
 			Key:   fmt.Sprintf("msg-%d", res.Letter),
@@ -284,7 +282,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res actionResul
 		return &NotifyEvent{
 			Level: NotifyLevelL2,
 			Key:   fmt.Sprintf("review-%d", res.Request),
-			Title: fmt.Sprintf("%s · L2 Новый план", taskPrefix(num)),
+			Title: deskNotifyTitle(loc, "plan", taskPrefix(num), ""),
 			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
 			Rev:   rev,
 		}
@@ -294,10 +292,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res actionResul
 			return nil
 		}
 		num, taskTitle := lookupTaskLabel(ctx, tx, res.Task)
-		title := fmt.Sprintf("%s · L2 Результат", taskPrefix(num))
-		if c.Part != "" {
-			title = fmt.Sprintf("%s · L2 Результат %s", taskPrefix(num), c.Part)
-		}
+		title := deskNotifyTitle(loc, "submit", taskPrefix(num), c.Part)
 		body := taskTitle
 		if body == "" {
 			body = c.Body
@@ -335,7 +330,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res actionResul
 		return &NotifyEvent{
 			Level: NotifyLevelL2,
 			Key:   fmt.Sprintf("msg-%d", res.Letter),
-			Title: "Vernier · L2 Новое предложение",
+			Title: deskNotifyTitle(loc, "receive", "", ""),
 			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
 			Rev:   rev,
 		}

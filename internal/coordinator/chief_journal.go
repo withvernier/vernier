@@ -327,18 +327,29 @@ func shrinkJournalStage(pkt *CoordinatorTurnPacket) bool {
 
 // BuildJournalDigestPrompt builds a compact ephemeral prompt grounded strictly in PG17 daily facts.
 func BuildJournalDigestPrompt(entryDate, kind string, factsJSON []byte) string {
-	label := "итог дня (daily_digest)"
+	return BuildJournalDigestPromptForLocale(entryDate, kind, factsJSON, ChiefLocaleFromEnv())
+}
+
+// BuildJournalDigestPromptForLocale builds a compact ephemeral journal digest prompt with operator locale guidance.
+func BuildJournalDigestPromptForLocale(entryDate, kind string, factsJSON []byte, locale string) string {
+	label := "daily digest (daily_digest)"
 	if strings.EqualFold(strings.TrimSpace(kind), JournalKindWaveSummary) {
-		label = "итог волны (wave_summary)"
+		label = "wave summary (wave_summary)"
+	}
+	loc, ok := matchChiefLocale(normalizeChiefLocaleTag(locale))
+	langRule := "Write human-readable prose (`title`, `body_markdown`) in English by default, or match the language of the operator facts when clearly written in another language; keep JSON keys strictly in English."
+	if ok && loc != "en" {
+		langRule = fmt.Sprintf("Write human-readable prose (`title`, `body_markdown`) in %s (%s) unless operator notes clearly request another language; keep JSON keys strictly in English.", chiefLanguageDisplayName(loc), loc)
 	}
 	return fmt.Sprintf(
-		"Сформируй краткий %s для Дневника Шеф-Координатора за %s строго на основе фактов из PostgreSQL ниже.\n"+
-			"Правила:\n"+
-			"- Используй ТОЛЬКО факты и идентификаторы из JSON ниже (не выдумывай задачи, коммиты, карточки или цифры).\n"+
-			"- НИКОГДА не указывай проценты уверенности LLM и не включай приватные данные или секреты.\n"+
-			"- Верни ровно один JSON-блок ```vrn-journal: {\"title\":\"...\",\"body_markdown\":\"...\",\"refs\":[\"VRN-...\"]}.\n\n"+
-			"Факты из PG17:\n```json\n%s\n```\n",
-		label, entryDate, string(factsJSON),
+		"Generate a concise %s for the Chief Coordinator Journal for %s strictly grounded in the PostgreSQL facts below.\n"+
+			"Rules:\n"+
+			"- Use ONLY facts and identifiers from the JSON below (never invent tasks, commits, cards, or counts).\n"+
+			"- NEVER emit LLM confidence percentages or include private data or secrets.\n"+
+			"- %s\n"+
+			"- Return a single ```vrn-journal JSON block: {\"title\":\"...\",\"body_markdown\":\"...\",\"refs\":[\"VRN-...\"]}.\n\n"+
+			"PG17 facts:\n```json\n%s\n```\n",
+		label, entryDate, langRule, string(factsJSON),
 	)
 }
 
