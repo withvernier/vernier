@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as React from "react";
 import { createRoot } from "react-dom/client";
 import { toast } from "sonner";
+import { runDecideItems } from "@/api/desk/use-desk-mutations";
 import { getGetStateQueryKey } from "@/api/generated/desk";
 import {
   BINARY_STALE_TOAST_ID,
@@ -223,32 +225,23 @@ function createMinimalDom() {
     removeEventListener: noop,
   });
 
-  const saved = (
-    ["window", "document", "navigator", "IS_REACT_ACT_ENVIRONMENT"] as const
-  ).map(
+  const globals: Record<string, unknown> = {
+    window: win,
+    document: doc,
+    navigator: win.navigator,
+    IS_REACT_ACT_ENVIRONMENT: true,
+    requestAnimationFrame: (cb: FrameRequestCallback) => {
+      cb(0);
+      return 1;
+    },
+    cancelAnimationFrame: noop,
+  };
+  const saved = Object.keys(globals).map(
     (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
   );
-
-  Object.defineProperty(globalThis, "window", {
-    value: win,
-    writable: true,
-    configurable: true,
-  });
-  Object.defineProperty(globalThis, "document", {
-    value: doc,
-    writable: true,
-    configurable: true,
-  });
-  Object.defineProperty(globalThis, "navigator", {
-    value: win.navigator,
-    writable: true,
-    configurable: true,
-  });
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", {
-    value: true,
-    writable: true,
-    configurable: true,
-  });
+  for (const [key, value] of Object.entries(globals)) {
+    Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+  }
 
   const container = createDomNode(doc, 1, "DIV");
   body.appendChild(container);
@@ -507,5 +500,84 @@ describe("BinaryStaleIndicator persistent toast", () => {
     await React.act(async () => {
       root.unmount();
     });
+  });
+
+  it("configures Toaster with expand, gap, visibleToasts, and semantic sonner.css theme bindings", () => {
+    const mainSrc = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
+    const globalsCss = readFileSync(new URL("../styles/globals.css", import.meta.url), "utf8");
+    const sonnerCss = readFileSync(new URL("../styles/sonner.css", import.meta.url), "utf8");
+
+    expect(mainSrc).toContain("expand");
+    expect(mainSrc).toContain("visibleToasts={6}");
+    expect(mainSrc).toContain("gap={10}");
+    expect(mainSrc).toContain('description: "!text-foreground-secondary"');
+    expect(mainSrc).toContain('title: "!text-foreground !font-medium"');
+    expect(globalsCss).toContain('@import "./sonner.css";');
+    expect(sonnerCss).toContain("[data-description]");
+    expect(sonnerCss).toContain("color: var(--foreground-secondary) !important;");
+    expect(sonnerCss).toContain("[data-title]");
+    expect(sonnerCss).toContain("color: var(--foreground) !important;");
+    expect(sonnerCss).toContain("[data-sonner-toast]:has([data-binary-stale-toast])");
+    expect(sonnerCss).toContain("height: auto !important;");
+    expect(sonnerCss).toContain("overflow: visible !important;");
+  });
+
+  it("preserves BINARY_STALE_TOAST_ID when normal Sonner toasts are triggered alongside it", async () => {
+    const env = createMinimalDom();
+    cleanups.push(env.cleanup, () => toast.dismiss());
+
+    const root = createRoot(env.container);
+    await React.act(async () => {
+      root.render(
+        <BinaryStaleIndicator stale={true} reason="main обновился" headSha="ccc3333" />,
+      );
+    });
+
+    const transientId = toast.success("Подтверждено в vrn-desk (1)");
+    const warningId = toast.warning("Состояние обновилось", {
+      description: "Карточка синхронизирована с сервером",
+    });
+
+    const activeIds = toast.getToasts().map((t) => t.id);
+    expect(activeIds).toContain(BINARY_STALE_TOAST_ID);
+    expect(activeIds).toContain(transientId);
+    expect(activeIds).toContain(warningId);
+
+    toast.dismiss(transientId);
+    toast.dismiss(warningId);
+    expect(toast.getToasts().map((t) => t.id)).toContain(BINARY_STALE_TOAST_ID);
+
+    await React.act(async () => {
+      root.unmount();
+    });
+  });
+
+  it("avoids double trailing period in conflict toast description", async () => {
+    const warnings: Array<{ title: string; description?: string }> = [];
+    const ok = await runDecideItems(
+      {
+        liveReady: true,
+        rev: 1,
+        defaultRepo: "",
+        invalidateAll: () => {},
+        setDemoItems: () => {},
+        setMergeErrorsByCode: () => {},
+        postAction: async () => {
+          throw Object.assign(new Error("Карточка изменилась. Обновите страницу.."), { status: 409 });
+        },
+        postMerge: async () => ({}),
+        notify: {
+          success: () => {},
+          error: () => {},
+          warning: (title, opts) => warnings.push({ title, description: opts?.description }),
+        },
+      },
+      [{ id: "1", task: "VRN-1", title: "T", liveRef: { taskId: "t1", letterId: 1 } } as never],
+      "approved",
+    );
+    expect(ok).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]?.description).not.toContain("..");
+    expect(warnings[0]?.description).toContain("Обновите страницу. Карточка синхронизирована");
   });
 });

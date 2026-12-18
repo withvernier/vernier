@@ -94,7 +94,7 @@ export function MacosRebuildButton({
       aria-busy={rebuilding || undefined}
       disabled={rebuilding}
       onClick={handleClick}
-      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border border-warning-border bg-surface/95 px-2 text-[10.5px] font-medium text-warning-fg hover:bg-surface transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border border-warning-border bg-warning-bg px-2 text-[10.5px] font-medium text-warning-fg hover:border-warning-fg/50 hover:bg-surface-subtle transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
     >
       <RefreshCw className={cn("size-3", rebuilding && "animate-spin")} />
       <span>
@@ -150,7 +150,7 @@ export function BinaryStaleToastCard({
       aria-live="polite"
       data-binary-stale-toast="true"
       data-binary-stale-reason={trimmedReason || undefined}
-      className="w-[356px] max-w-[calc(100vw-24px)] rounded-xl border border-warning-border/80 bg-surface p-3 text-foreground shadow-lg space-y-2"
+      className="w-[356px] max-w-[calc(100vw-24px)] rounded-xl border border-warning-border bg-surface p-3 text-foreground shadow-lg space-y-2"
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-warning-fg">
@@ -162,7 +162,7 @@ export function BinaryStaleToastCard({
           aria-label={t("header.binaryStaleDismiss")}
           data-binary-stale-dismiss="true"
           onClick={onDismiss}
-          className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
+          className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-foreground-secondary hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
         >
           <X className="size-3.5" aria-hidden="true" />
         </button>
@@ -175,7 +175,7 @@ export function BinaryStaleToastCard({
           value={DOGFOOD_COMMAND}
           kind="cmd"
           icon={<Terminal />}
-          className="h-6 border-warning-border/75 bg-surface-subtle/75 text-[10.5px]"
+          className="h-6 border-warning-border bg-surface-subtle text-[10.5px] text-foreground"
         />
         {useMacosBridge ? (
           <MacosRebuildButton />
@@ -184,7 +184,7 @@ export function BinaryStaleToastCard({
             type="button"
             data-binary-stale-refresh="true"
             onClick={handleRefresh}
-            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border border-warning-border bg-warning-bg/60 px-2 text-[10.5px] font-medium text-warning-fg hover:bg-warning-bg transition-colors cursor-pointer"
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border border-warning-border bg-warning-bg px-2 text-[10.5px] font-medium text-warning-fg hover:border-warning-fg/50 hover:bg-surface-subtle transition-colors cursor-pointer"
           >
             <RefreshCw className="size-3" aria-hidden="true" />
             <span>{t("header.binaryStaleRefresh")}</span>
