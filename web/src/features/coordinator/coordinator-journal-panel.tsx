@@ -11,6 +11,7 @@ import { MarkdownProse } from "@/components/ui/markdown";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 import {
   createCoordinatorJournalNote,
   extractJournalFactChips,
@@ -102,27 +103,27 @@ function JournalNoteForm({
       <form onSubmit={(e) => void handleSubmit(e)} className="space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="text-[12px] font-semibold text-foreground">Заметка оператора (operator_note)</span>
+            <span className="text-[12px] font-semibold text-foreground">{t("coordinator.journalNoteTitle")}</span>
             <Badge variant="outline" mono className="text-[10px]">
               <ShieldCheck className="size-2.5" />public · IFC
             </Badge>
           </div>
           {onCancel && (
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="Скрыть форму заметки" onClick={onCancel} className="size-6">
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={t("coordinator.journalHideFormAria")} onClick={onCancel} className="size-6">
               <X className="size-3.5" />
             </Button>
           )}
         </div>
         <Input
           type="text" value={title} onChange={(e) => setTitle(e.target.value)}
-          disabled={disabled || submitting} placeholder="Заголовок заметки (необязательно)"
-          aria-label="Заголовок заметки оператора" data-journal-note-title="true" className="h-8 text-[12px]"
+          disabled={disabled || submitting} placeholder={t("coordinator.journalNoteTitlePlaceholder")}
+          aria-label={t("coordinator.journalNoteTitleAria")} data-journal-note-title="true" className="h-8 text-[12px]"
         />
         <textarea
           rows={2} value={body} onChange={(e) => setBody(e.target.value)}
           disabled={disabled || submitting}
-          placeholder="Зафиксируйте наблюдение, решение или урок для будущих смен Шеф-Координатора…"
-          aria-label="Текст заметки оператора" data-journal-note-body="true"
+          placeholder={t("coordinator.journalNoteBodyPlaceholder")}
+          aria-label={t("coordinator.journalNoteBodyAria")} data-journal-note-body="true"
           className="w-full resize-y rounded-xl border border-border-subtle bg-surface px-3 py-2 text-[12.5px] text-foreground placeholder:text-muted-foreground outline-none focus:border-border-strong"
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -132,13 +133,13 @@ function JournalNoteForm({
               disabled={disabled || submitting} data-journal-note-pin="true"
               className="size-3.5 rounded border-border accent-info-fg"
             />
-            Закрепить как урок для будущих сессий
+            {t("coordinator.journalPinLesson")}
           </label>
           <Button
             type="submit" size="xs" variant="primary"
             disabled={disabled || submitting || !body.trim()} data-journal-note-submit="true"
           >
-            <Plus className="size-3" />{submitting ? "Сохранение…" : "Добавить заметку"}
+            <Plus className="size-3" />{submitting ? t("coordinator.journalSaving") : t("coordinator.journalAddNote")}
           </Button>
         </div>
       </form>
@@ -170,7 +171,7 @@ function JournalEntryCard({
             <Badge variant={kindMeta.variant}>{kindMeta.label}</Badge>
             {entry.pinned && (
               <Badge variant="info" className="text-[10px]" data-journal-pinned-badge="true">
-                <Pin className="size-2.5" />Урок
+                <Pin className="size-2.5" />{t("coordinator.journalLessonBadge")}
               </Badge>
             )}
             {entry.skill_sha && (
@@ -184,12 +185,12 @@ function JournalEntryCard({
           <Button
             type="button" variant={entry.pinned ? "secondary" : "ghost"} size="xs"
             disabled={disabled || pinning} aria-pressed={entry.pinned}
-            aria-label={entry.pinned ? "Открепить запись" : "Закрепить запись как урок"}
+            aria-label={entry.pinned ? t("coordinator.journalUnpinAria") : t("coordinator.journalPinAria")}
             data-journal-pin-toggle={entry.id} onClick={() => void onTogglePin(entry, !entry.pinned)}
             className="shrink-0"
           >
             {entry.pinned ? <PinOff className="size-3" /> : <Pin className="size-3" />}
-            {entry.pinned ? "Открепить" : "Закрепить"}
+            {entry.pinned ? t("coordinator.journalUnpin") : t("coordinator.journalPin")}
           </Button>
         )}
       </div>
@@ -238,14 +239,14 @@ function JournalToolbar({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
       <div className="flex flex-wrap items-center gap-2">
-        <SegmentedTrack role="tablist" aria-label="Фильтр дневника">
+        <SegmentedTrack role="tablist" aria-label={t("coordinator.journalFilterAria")}>
           <SegmentedItem active={!pinnedOnly} role="tab" aria-selected={!pinnedOnly} onClick={() => onSetPinnedOnly(false)}>
-            Все
+            {t("common.all")}
             <span className="font-mono text-[10px] text-muted-foreground">{totalCount}</span>
           </SegmentedItem>
           <SegmentedItem active={pinnedOnly} role="tab" aria-selected={pinnedOnly} data-journal-filter-pinned="true" onClick={() => onSetPinnedOnly(true)}>
             <Pin className="size-2.5" />
-            Закреплённые уроки
+            {t("coordinator.journalPinnedLessons")}
             <span className="font-mono text-[10px] text-muted-foreground">{pinnedCount}</span>
           </SegmentedItem>
         </SegmentedTrack>
@@ -253,7 +254,7 @@ function JournalToolbar({
           <Search className="pointer-events-none absolute left-2.5 size-3 text-muted-foreground" />
           <Input
             type="search" value={searchQuery} onChange={(e) => onChangeSearch(e.target.value)}
-            placeholder="Поиск по дневнику…" aria-label="Поиск по дневнику"
+            placeholder={t("coordinator.journalSearchPlaceholder")} aria-label={t("coordinator.journalSearchAria")}
             data-journal-search="true" className="h-7 w-44 rounded-lg pl-7 text-[11.5px]"
           />
         </div>
@@ -265,13 +266,13 @@ function JournalToolbar({
             data-journal-digest-btn="true" onClick={() => void onTriggerDigest({ kind: "daily_digest" })}
           >
             <Sparkles className={cn("size-3", busyAction === "journal-digest" && "animate-pulse")} />
-            {busyAction === "journal-digest" ? "Итог дня…" : "Подвести итог дня"}
+            {busyAction === "journal-digest" ? t("coordinator.journalDigestRunning") : t("coordinator.journalDigestBtn")}
           </Button>
         )}
         {onRefresh && (
           <Button
             type="button" size="icon-sm" variant="ghost" disabled={!enabled || loading}
-            aria-label="Обновить дневник" data-journal-refresh-btn="true" onClick={() => void onRefresh()}
+            aria-label={t("coordinator.journalRefreshAria")} data-journal-refresh-btn="true" onClick={() => void onRefresh()}
           >
             <RefreshCw className={cn("size-3", loading && "animate-spin")} />
           </Button>
@@ -283,7 +284,7 @@ function JournalToolbar({
             onClick={onToggleForm}
           >
             <Plus className="size-3" />
-            Заметка
+            {t("coordinator.journalNoteBtn")}
           </Button>
         )}
       </div>
@@ -296,6 +297,7 @@ export function CoordinatorJournalPanelView({
   initialPinnedOnly = false, initialSearchQuery = "", initialFormOpen = false,
   onCreateNote, onTogglePin, onTriggerDigest, onRefresh, onOpenTask,
 }: CoordinatorJournalPanelViewProps) {
+  const tr = useT();
   const [pinnedOnly, setPinnedOnly] = React.useState(initialPinnedOnly);
   const [searchQuery, setSearchQuery] = React.useState(initialSearchQuery);
   const [formOpen, setFormOpen] = React.useState(initialFormOpen);
@@ -337,17 +339,17 @@ export function CoordinatorJournalPanelView({
       )}
       {!enabled && entries.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-8 text-center text-[12.5px] text-muted-foreground">
-          Дневник Координатора доступен в Live-режиме при подключении к локальному серверу vrn-desk.
+          {tr("coordinator.journalLiveOnly")}
         </div>
       ) : loading && entries.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-8 text-center text-[12.5px] text-muted-foreground">
-          Загрузка записей дневника…
+          {tr("coordinator.journalLoading")}
         </div>
       ) : groups.length === 0 ? (
         <div data-journal-empty="true" className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-8 text-center text-[12.5px] text-muted-foreground">
           {pinnedOnly
-            ? "Закреплённых уроков пока нет. Закрепите важную запись, чтобы Шеф-Координатор учитывал её в будущих сессиях."
-            : "Записей в дневнике пока нет. Добавьте заметку оператора или нажмите «Подвести итог дня»."}
+            ? tr("coordinator.journalEmptyPinned")
+            : tr("coordinator.journalEmptyAll")}
         </div>
       ) : (
         <div className="space-y-4">
@@ -393,7 +395,7 @@ export function CoordinatorJournalPanel({
     try {
       setLocalEntries(await fetchCoordinatorJournal({ limit: 100 }));
     } catch (err) {
-      setLocalError(err instanceof Error ? err.message : "Не удалось загрузить дневник");
+      setLocalError(err instanceof Error ? err.message : t("coordinator.journalLoadError"));
     } finally {
       setLocalLoading(false);
     }
@@ -409,9 +411,9 @@ export function CoordinatorJournalPanel({
     try {
       const created = await createCoordinatorJournalNote(req);
       setLocalEntries((prev) => [created, ...prev.filter((e) => e.id !== created.id)]);
-      toast.success("Заметка добавлена в дневник");
+      toast.success(t("coordinator.journalNoteSaved"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Не удалось сохранить заметку");
+      toast.error(err instanceof Error ? err.message : t("coordinator.journalNoteSaveError"));
     } finally {
       setLocalBusy(null);
     }
@@ -423,9 +425,9 @@ export function CoordinatorJournalPanel({
     try {
       const updated = await toggleCoordinatorJournalPin(entry.id, pinned);
       setLocalEntries((prev) => prev.map((e) => (e.id === entry.id ? { ...e, ...updated, pinned } : e)));
-      toast.success(pinned ? "Запись закреплена как урок" : "Запись откреплена");
+      toast.success(pinned ? t("coordinator.journalPinnedToast") : t("coordinator.journalUnpinnedToast"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Не удалось обновить закрепление");
+      toast.error(err instanceof Error ? err.message : t("coordinator.journalPinError"));
     } finally {
       setLocalBusy(null);
     }
@@ -437,9 +439,9 @@ export function CoordinatorJournalPanel({
     try {
       const created = await triggerCoordinatorJournalDigest(req);
       setLocalEntries((prev) => [created, ...prev.filter((e) => e.id !== created.id)]);
-      toast.success("Итог дня сформирован");
+      toast.success(t("coordinator.journalDigestToast"));
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Не удалось сформировать итог дня");
+      toast.error(err instanceof Error ? err.message : t("coordinator.journalDigestError"));
     } finally {
       setLocalBusy(null);
     }

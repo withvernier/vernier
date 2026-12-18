@@ -447,7 +447,7 @@ describe("ReviewArtifactsPanel collapsible logs and lazy fetch", () => {
     const loadEffectMatch = logItemSrc.match(/loaderRef\.current\?\.load\([\s\S]*?\}, \[([^\]]+)\]\);/);
     expect(loadEffectMatch).not.toBeNull();
     expect(loadEffectMatch?.[1]).not.toContain("loading");
-    expect(logItemSrc).toContain("Повторить");
+    expect(logItemSrc).toContain('t("common.retry")');
   });
 
   it("renders command_log, http_trace, terminal_capture and highlights PASS/FAIL/ERROR lines", () => {

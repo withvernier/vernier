@@ -5,6 +5,7 @@ import { MarkdownProse } from "@/components/ui/markdown";
 import { TaskTimeline } from "@/features/task-timeline/task-timeline";
 import { hasTimeline } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import { parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
 import type { EntitySheetProps } from "./use-entity-sheet";
 
@@ -89,6 +90,7 @@ function GroupMetricsGrid({
   waitingCount: number;
   doneCount: number;
 }) {
+  const t = useT();
   return (
     <div className="grid grid-cols-3 gap-2">
       <div
@@ -98,7 +100,7 @@ function GroupMetricsGrid({
         <div className="font-mono text-[15px] font-semibold tabular-nums text-info-fg">
           {inProgressCount}
         </div>
-        <div className="text-[11px] text-muted-foreground">В работе</div>
+        <div className="text-[11px] text-muted-foreground">{t("stream.sectionInWork")}</div>
       </div>
       <div
         data-group-metric="waiting"
@@ -107,7 +109,7 @@ function GroupMetricsGrid({
         <div className="font-mono text-[15px] font-semibold tabular-nums text-warning-fg">
           {waitingCount}
         </div>
-        <div className="text-[11px] text-muted-foreground">Ждут решения</div>
+        <div className="text-[11px] text-muted-foreground">{t("stream.sectionWaiting")}</div>
       </div>
       <div
         data-group-metric="done"
@@ -116,7 +118,7 @@ function GroupMetricsGrid({
         <div className="font-mono text-[15px] font-semibold tabular-nums text-success-fg">
           {doneCount}
         </div>
-        <div className="text-[11px] text-muted-foreground">Завершены</div>
+        <div className="text-[11px] text-muted-foreground">{t("sheet.groupDone")}</div>
       </div>
     </div>
   );
@@ -129,6 +131,7 @@ function GroupChildrenList({
   items: StreamEntity[];
   onOpenRelatedTask: EntitySheetProps["onOpenRelatedTask"];
 }) {
+  const t = useT();
   const [showAll, setShowAll] = React.useState(false);
 
   if (items.length === 0) {
@@ -137,7 +140,7 @@ function GroupChildrenList({
         data-group-empty="true"
         className="rounded-xl border border-dashed border-border bg-surface-subtle/35 px-3.5 py-3 text-[12px] text-muted-foreground"
       >
-        В группе пока нет дочерних задач
+        {t("sheet.groupEmpty")}
       </div>
     );
   }
@@ -177,7 +180,7 @@ function GroupChildrenList({
           onClick={() => setShowAll((v) => !v)}
           className="flex w-full items-center justify-center px-3 py-1.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle/60 hover:text-foreground cursor-pointer"
         >
-          {showAll ? "Свернуть" : `Показать все (+${hiddenCount})`}
+          {showAll ? t("common.collapse") : t("sheet.showAllPlus", { count: hiddenCount })}
         </button>
       )}
     </div>
@@ -189,6 +192,7 @@ function GroupSummaryCard({
   allEntities,
   onOpenRelatedTask,
 }: Pick<EntitySheetProps, "entity" | "allEntities" | "onOpenRelatedTask">) {
+  const t = useT();
   const children = React.useMemo(
     () => findGroupChildren(entity, allEntities),
     [entity, allEntities],
@@ -208,8 +212,8 @@ function GroupSummaryCard({
     <section data-group-summary="true" className="space-y-3">
       <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
         <span>
-          Группа задач
-          {total > 0 ? ` · прогресс ${percent}%` : ""}
+          {t("footer.taskGroup")}
+          {total > 0 ? t("sheet.groupProgressSuffix", { percent }) : ""}
         </span>
         <span
           data-group-progress-ratio="true"
@@ -263,6 +267,7 @@ export function EntityOverview({
   passportSlot?: React.ReactNode;
   hideProvenance?: boolean;
 }) {
+  const t = useT();
   const { priority, cleanTitle } = parsePriorityPrefix(entity.title);
 
   return (
@@ -330,7 +335,7 @@ export function EntityOverview({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg/35 px-3.5 py-2 text-[12px]">
             <span className="inline-flex items-center gap-1.5 font-medium text-warning-fg">
               <Terminal className="size-3.5 shrink-0" />
-              Агенту нужен план OpenSpec
+              {t("sheet.needsPlanBanner")}
             </span>
             <CopyChip
               kind="cmd"

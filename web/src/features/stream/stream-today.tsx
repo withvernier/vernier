@@ -10,6 +10,7 @@ import {
 import type { DaySummaryResponse } from "@/api/generated/model";
 import { Status } from "@/components/dice/status";
 import { Button } from "@/components/ui/button";
+import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
@@ -101,7 +102,7 @@ function useTodaySnapshot(
         at: oob.detected_at,
         kind: "oob",
         code: targetCode,
-        title: oob.subject || `Коммит в ${oob.branch || "main"}`,
+        title: oob.subject || t("today.commitInBranch", { branch: oob.branch || "main" }),
         detail: `Git · ${oob.branch || "main"} · ${oob.author || "git"}`,
         tone: "danger",
       });
@@ -184,7 +185,7 @@ function useTodayCollisionSummary(
   const collisionClusters = React.useMemo(() => {
     const byPath = new Map<string, Set<string>>();
     for (const c of insights.activeCollisions) {
-      const key = c.sharedPaths[0] || "общая область";
+      const key = c.sharedPaths[0] || t("today.sharedArea");
       const set = byPath.get(key) ?? new Set<string>();
       set.add(c.aCode);
       set.add(c.bCode);
@@ -216,6 +217,7 @@ function TodayHeader({
   onOpenZones: () => void;
   onRefresh: () => void;
 }) {
+  const tr = useT();
   return (
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="space-y-1">
@@ -226,10 +228,10 @@ function TodayHeader({
             </span>
             <div>
               <h2 className="text-[20px] font-semibold leading-tight text-foreground">
-                Все решения приняты
+                {tr("stream.allDecided")}
               </h2>
               <p className="text-[12.5px] text-muted-foreground">
-                Очередь согласований пуста — ниже живая хроника смены
+                {tr("today.inboxZeroSubtitle")}
               </p>
             </div>
           </div>
@@ -238,14 +240,14 @@ function TodayHeader({
             <div className="flex items-center gap-2">
               <Activity className="size-4 text-muted-foreground" />
               <h2 className="text-[20px] font-semibold leading-tight text-foreground">
-                Сегодня
+                {tr("nav.today")}
               </h2>
               <Status variant={isLive ? "success" : "neutral"} ping={isLive}>
-                {isLive ? "Live" : "Demo"}
+                {isLive ? tr("header.modeLive") : tr("header.modeDemo")}
               </Status>
             </div>
             <p className="text-[12.5px] text-muted-foreground">
-              Следующий лучший ход, хроника смены и нагрузка оператора
+              {tr("today.subtitle")}
             </p>
           </>
         )}
@@ -258,15 +260,15 @@ function TodayHeader({
           ) : (
             <Copy className="size-3" />
           )}
-          {copiedDigest ? "Скопировано" : "Итоги смены"}
+          {copiedDigest ? tr("common.copied") : tr("today.shiftDigest")}
         </Button>
         <Button variant="ghost" size="xs" onClick={onOpenZones}>
           <Database className="size-3.5" />
-          Зоны контекста
+          {tr("today.contextZones")}
         </Button>
         <Button variant="outline" size="xs" onClick={onRefresh}>
           <RefreshCw className="size-3" />
-          Обновить
+          {tr("common.refresh")}
         </Button>
       </div>
     </div>

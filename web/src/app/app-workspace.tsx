@@ -3,6 +3,7 @@ import { DeskOverlayStage } from "@/features/desk/desk-overlay-stage";
 import { SlidingDesk } from "@/features/desk/sliding-desk";
 import { DeskStreamRuntimeContext } from "@/features/desk/stream-sheet";
 import { setHoveredLinkSheet } from "@/lib/hover-link-store";
+import { useT } from "@/lib/i18n";
 
 import type { AppWorkspace, AppWorkspaceControls } from "@/app";
 import { DeskCommands } from "./desk-commands";
@@ -116,6 +117,7 @@ export function AppWorkspaceHeader({
 }
 
 export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
+  const t = useT();
   const {
     kitOpen,
     setKitOpen,
@@ -132,7 +134,7 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
         <React.Suspense
           fallback={
             <div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">
-              Загрузка дизайн-системы…
+              {t("header.loadingDesignSystem")}
             </div>
           }
         >

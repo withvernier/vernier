@@ -18,16 +18,18 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { isProposal } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
 import { RISK_COLOR } from "@/lib/color-coding";
+import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { RiskEvidenceChip } from "./sheet-labels";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
 
-const COMPACT_LEVEL_LABEL: Record<string, string> = {
-  L1: "L1 · Ответ",
-  L2: "L2 · Приёмка",
-  L3: "L3 · Критично",
-  L4: "L4 · Слияние",
-};
+function compactLevelLabel(level: string): string | undefined {
+  if (level === "L1") return t("sheet.levelBadge.L1");
+  if (level === "L2") return t("sheet.levelBadge.L2");
+  if (level === "L3") return t("sheet.levelBadge.L3");
+  if (level === "L4") return t("sheet.levelBadge.L4");
+  return undefined;
+}
 
 function isPlanReviewEntity(entity: StreamEntity): boolean {
   const state = entity.state.trim().toLowerCase();
@@ -56,28 +58,28 @@ export function resolvePendingLevelBadge(
   lc: Pick<EntitySheetState["lc"], "label" | "pill" | "dot">,
 ): { text: string; pillClass: string; dotClass: string } {
   if (isProposal(entity)) {
-    return { text: "Предложение", pillClass: lc.pill, dotClass: lc.dot };
+    return { text: t("stream.statusProposal"), pillClass: lc.pill, dotClass: lc.dot };
   }
   if (entity.level === "L4" && Boolean(entity.liveRef?.merge?.mergeBlocked)) {
     return {
-      text: "L4 · Блок",
+      text: t("sheet.levelBadge.L4Blocked"),
       pillClass: "border-danger-border bg-danger-bg text-danger-fg",
       dotClass: "bg-danger-fg",
     };
   }
   if (entity.level === "L2") {
     if (isPlanReviewEntity(entity)) {
-      return { text: "L2 · План", pillClass: lc.pill, dotClass: lc.dot };
+      return { text: t("sheet.levelBadge.L2Plan"), pillClass: lc.pill, dotClass: lc.dot };
     }
     const part = entity.liveRef?.partKey || entity.part;
     return {
-      text: part ? `L2 · Приёмка ${part}` : COMPACT_LEVEL_LABEL.L2,
+      text: part ? t("sheet.levelBadge.L2Part", { part }) : t("sheet.levelBadge.L2"),
       pillClass: lc.pill,
       dotClass: lc.dot,
     };
   }
   return {
-    text: COMPACT_LEVEL_LABEL[entity.level] ?? lc.label,
+    text: compactLevelLabel(entity.level) ?? lc.label,
     pillClass: lc.pill,
     dotClass: lc.dot,
   };
@@ -106,8 +108,8 @@ function QueueStepper({
             ];
           if (prev) onOpenRelatedTask(prev.code);
         }}
-        title="Предыдущая задача в очереди (K)"
-        aria-label="Предыдущая задача в очереди"
+        title={t("sheet.prevQueueTooltip")}
+        aria-label={t("sheet.prevQueueAria")}
         className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-surface hover:text-foreground cursor-pointer"
       >
         <ChevronLeft className="size-3" />
@@ -121,8 +123,8 @@ function QueueStepper({
           const next = pendingQueue[(queueIndex + 1) % pendingQueue.length];
           if (next) onOpenRelatedTask(next.code);
         }}
-        title="Следующая задача в очереди (J)"
-        aria-label="Следующая задача в очереди"
+        title={t("sheet.nextQueueTooltip")}
+        aria-label={t("sheet.nextQueueAria")}
         className="inline-flex size-5 items-center justify-center rounded text-muted-foreground hover:bg-surface hover:text-foreground cursor-pointer"
       >
         <ChevronRight className="size-3" />
@@ -149,20 +151,21 @@ export function EntityPropertiesContent({
   onOpenSpecSheet: () => void;
   onOpenCloseDialog: () => void;
 }) {
+  const tr = useT();
   return (
     <>
       <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-        Свойства {entity.code}
+        {tr("sheet.propertiesTitle", { code: entity.code })}
       </div>
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-muted-foreground">Риск</span>
+          <span className="text-muted-foreground">{tr("sheet.propRisk")}</span>
           <Status variant={RISK_COLOR[entity.risk].variant}>
             {RISK_COLOR[entity.risk].label}
           </Status>
         </div>
         <div className="flex items-center justify-between gap-2">
-          <span className="text-muted-foreground">Ветка</span>
+          <span className="text-muted-foreground">{tr("sheet.propBranch")}</span>
           <CopyChip
             kind="branch"
             value={entity.branch}
@@ -171,7 +174,7 @@ export function EntityPropertiesContent({
         </div>
         {entity.sha && (
           <div className="flex items-center justify-between gap-2">
-            <span className="text-muted-foreground">Коммит</span>
+            <span className="text-muted-foreground">{tr("sheet.propCommit")}</span>
             <CopyChip
               kind="sha"
               value={entity.sha}
@@ -197,7 +200,7 @@ export function EntityPropertiesContent({
         <div className="space-y-1.5 border-t border-border-subtle pt-3">
           <div className="flex items-center gap-1.5 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
             <FolderGit2 className="size-3" />
-            Область записи ({entity.paths.length})
+            {tr("sheet.writeScope", { count: entity.paths.length })}
           </div>
           <BadgeOverflow
             items={entity.paths}
@@ -217,7 +220,7 @@ export function EntityPropertiesContent({
             onClick={onOpenCloseDialog}
           >
             <ArchiveX className="size-3" />
-            Закрыть задачу {entity.code}
+            {tr("sheet.closeTaskBtn", { code: entity.code })}
           </Button>
         </div>
       )}
@@ -241,8 +244,8 @@ function EntityPropertiesPopover({
           <Button
             variant="ghost"
             size="icon-sm"
-            title="Свойства задачи"
-            aria-label="Свойства задачи"
+            title={t("sheet.propertiesAria")}
+            aria-label={t("sheet.propertiesAria")}
           >
             <Info className="size-3.5" />
           </Button>
@@ -296,6 +299,7 @@ export function EntitySheetHeader({
   lc,
   meta,
 }: EntitySheetHeaderProps) {
+  const tr = useT();
   const pendingQueue =
     entity.isPending && !entity.closedStatus
       ? allEntities.filter(
@@ -325,12 +329,12 @@ export function EntitySheetHeader({
         />
 
         {onFoldSheet && (
-          <Tooltip content="Свернуть в корешок">
+          <Tooltip content={tr("common.foldSheetTooltip")}>
             <Button
               variant="ghost"
               size="icon-sm"
               data-fold-trigger="true"
-              aria-label="Свернуть лист в корешок"
+              aria-label={tr("common.foldSheetAria")}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -343,12 +347,12 @@ export function EntitySheetHeader({
         )}
 
         {canClose && (
-          <Tooltip content="Закрыть лист (W)">
+          <Tooltip content={tr("common.closeSheetTooltip")}>
             <Button
               variant="ghost"
               size="icon-sm"
               data-sheet-close="true"
-              aria-label="Закрыть лист"
+              aria-label={tr("nav.closeSheet")}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -422,15 +426,15 @@ function EntityHeaderIdentity({
         <Tooltip
           content={
             entity.sessionMode === "pair"
-              ? "Парная сессия с оператором (pair)"
-              : "Параллельный воркер волны (wave_worker)"
+              ? t("sheet.sessionPairTooltip")
+              : t("sheet.sessionWaveTooltip")
           }
         >
           <span
             data-session-mode={entity.sessionMode}
             className="hidden @[460px]/head:inline-flex shrink-0 items-center rounded-full border border-border-subtle bg-surface-subtle/80 px-2 py-0.5 text-[10.5px] font-medium leading-4 text-foreground-secondary"
           >
-            {entity.sessionMode === "pair" ? "Pair" : "Волна"}
+            {entity.sessionMode === "pair" ? "Pair" : t("sheet.sessionWaveBadge")}
           </span>
         </Tooltip>
       )}

@@ -10,6 +10,7 @@ import {
 } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { type MessageKey, useT } from "@/lib/i18n";
 import {
   DARK_THEME_PRESETS,
   LIGHT_THEME_PRESETS,
@@ -60,6 +61,7 @@ function ThemePresetGroup({
   preference: ThemePreference;
   onSelect: (preference: ThemePreference) => void;
 }) {
+  const t = useT();
   return (
     <BaseMenu.Group>
       <BaseMenu.GroupLabel className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground select-none">
@@ -67,6 +69,8 @@ function ThemePresetGroup({
       </BaseMenu.GroupLabel>
       {presets.map((preset) => {
         const selected = preference === preset.id;
+        const presetLabel = t(`theme.preset.${preset.id}.label` as MessageKey);
+        const presetDesc = t(`theme.preset.${preset.id}.description` as MessageKey);
         return (
           <MenuItem
             key={preset.id}
@@ -81,10 +85,10 @@ function ThemePresetGroup({
             <ThemeSwatch swatches={preset.swatches} active={selected} />
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-[12px] font-medium leading-4 text-foreground">
-                {preset.label}
+                {presetLabel}
               </span>
               <span className="truncate text-[10.5px] leading-3.5 text-muted-foreground">
-                {preset.description}
+                {presetDesc}
               </span>
             </span>
             <span className="flex size-3.5 shrink-0 items-center justify-center">
@@ -103,8 +107,12 @@ export function ThemeMenuBody({
   systemPreset,
   onSelect,
 }: Omit<ThemeMenuProps, "className">) {
+  const t = useT();
   const isSystem = preference === "system";
-  const resolvedSystemLabel = (systemPreset ?? activePreset).label;
+  const resolvedSystemPreset = systemPreset ?? activePreset;
+  const resolvedSystemLabel = t(
+    `theme.preset.${resolvedSystemPreset.id}.label` as MessageKey,
+  );
 
   return (
     <>
@@ -128,10 +136,10 @@ export function ThemeMenuBody({
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-[12px] font-medium leading-4 text-foreground">
-            Системная
+            {t("theme.system")}
           </span>
           <span className="truncate text-[10.5px] leading-3.5 text-muted-foreground">
-            По настройке ОС · {resolvedSystemLabel}
+            {t("theme.systemHint", { label: resolvedSystemLabel })}
           </span>
         </span>
         <span className="flex size-3.5 shrink-0 items-center justify-center">
@@ -142,7 +150,7 @@ export function ThemeMenuBody({
       <MenuSeparator />
 
       <ThemePresetGroup
-        label="Светлые"
+        label={t("theme.lightGroup")}
         presets={LIGHT_THEME_PRESETS}
         preference={preference}
         onSelect={onSelect}
@@ -151,7 +159,7 @@ export function ThemeMenuBody({
       <MenuSeparator />
 
       <ThemePresetGroup
-        label="Тёмные"
+        label={t("theme.darkGroup")}
         presets={DARK_THEME_PRESETS}
         preference={preference}
         onSelect={onSelect}
@@ -167,15 +175,17 @@ export function ThemeMenu({
   onSelect,
   className,
 }: ThemeMenuProps) {
+  const t = useT();
+  const activeLabel = t(`theme.preset.${activePreset.id}.label` as MessageKey);
   return (
     <Menu>
-      <Tooltip content={`Тема: ${activePreset.label} (T)`}>
+      <Tooltip content={t("theme.tooltip", { label: activeLabel })}>
         <MenuTrigger
           render={
             <Button
               variant="ghost"
               size="icon-sm"
-              aria-label="Выбор темы"
+              aria-label={t("theme.menuAriaLabel")}
               data-theme-menu-trigger="true"
               data-active-theme={activePreset.id}
               className={cn(

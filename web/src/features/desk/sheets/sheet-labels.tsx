@@ -1,5 +1,6 @@
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { t as tr, useT } from "@/lib/i18n";
 import { type StreamEntity } from "@/lib/stream-items";
 
 export interface EntityResultRisk {
@@ -23,31 +24,31 @@ export function runnerStatusMeta(status?: string | null): {
   switch (s) {
     case "running":
       return {
-        label: "Выполняется",
+        label: tr("sheet.runnerRunning"),
         pillClass: "border-warning-border/80 bg-warning-bg/65 text-warning-fg",
         dotClass: "bg-warning-fg animate-pulse",
       };
     case "exited":
       return {
-        label: "Завершён",
+        label: tr("sheet.runnerExited"),
         pillClass: "border-success-border/75 bg-success-bg/60 text-success-fg",
         dotClass: "bg-success-fg",
       };
     case "stopped":
       return {
-        label: "Остановлен",
+        label: tr("sheet.runnerStopped"),
         pillClass: "border-border-subtle bg-surface-subtle/80 text-muted-foreground",
         dotClass: "bg-muted-foreground",
       };
     case "failed":
       return {
-        label: "Ошибка",
+        label: tr("sheet.runnerFailed"),
         pillClass: "border-danger-border/80 bg-danger-bg/70 text-danger-fg",
         dotClass: "bg-danger-fg",
       };
     default:
       return {
-        label: status || "Неизвестно",
+        label: status || tr("common.unknown"),
         pillClass: "border-border-subtle bg-surface-subtle/80 text-muted-foreground",
         dotClass: "bg-muted-foreground",
       };
@@ -80,11 +81,16 @@ export function PolicyProfileBadge({
       ? "bg-warning-fg"
       : "bg-muted-foreground/60";
 
-  const label = lvl ? `Профиль: ${p} · ${lvl}` : `Профиль: ${p}`;
+  const translate = useT();
+  const label = lvl
+    ? translate("sheet.policyProfileWithLevel", { profile: p, level: lvl })
+    : translate("sheet.policyProfileLabel", { profile: p });
   const tooltipParts = [
-    `Профиль риска .vernier/policy.yaml: ${p}`,
-    lvl ? `уровень эскалации: ${lvl}` : "",
-    matchedRules && matchedRules.length > 0 ? `правила: ${matchedRules.join(", ")}` : "",
+    translate("sheet.policyProfileTooltip", { profile: p }),
+    lvl ? translate("sheet.policyEscalationTooltip", { level: lvl }) : "",
+    matchedRules && matchedRules.length > 0
+      ? translate("sheet.policyRulesTooltip", { rules: matchedRules.join(", ") })
+      : "",
   ].filter(Boolean);
 
   const badge = (
@@ -147,42 +153,42 @@ export type ExtendedStreamEntity = StreamEntity & {
 
 export function humanPartStateLabel(state?: string | null): string {
   const s = (state || "").trim().toLowerCase();
-  if (!s) return "открыт";
+  if (!s) return tr("sheet.partOpen");
   switch (s) {
     case "accepted":
     case "approved":
     case "approve":
-      return "принят";
+      return tr("sheet.partAccepted");
     case "open":
-      return "открыт";
+      return tr("sheet.partOpen");
     case "in_progress":
     case "running":
     case "active":
-      return "в работе";
+      return tr("sheet.partInProgress");
     case "review":
     case "review_pending":
     case "pending":
-      return "на проверке";
+      return tr("sheet.partInReview");
     case "stale":
     case "stale_input":
-      return "устарел";
+      return tr("sheet.partStale");
     case "blocked":
-      return "заблокирован";
+      return tr("sheet.partBlocked");
     case "returned":
     case "changes_requested":
-      return "на доработке";
+      return tr("sheet.partReturned");
     default:
-      return state || "открыт";
+      return state || tr("sheet.partOpen");
   }
 }
 
 export function humanDecisionLabel(decision?: string | null): string {
   const d = (decision || "").trim().toLowerCase();
-  if (!d) return "ожидает";
-  if (d === "approve" || d === "approved") return "утверждено";
-  if (d === "return" || d === "returned") return "на доработке";
-  if (d === "rejected" || d === "reject") return "отклонено";
-  return decision || "ожидает";
+  if (!d) return tr("sheet.decisionWaiting");
+  if (d === "approve" || d === "approved") return tr("sheet.decisionApproved");
+  if (d === "return" || d === "returned") return tr("sheet.decisionReturned");
+  if (d === "rejected" || d === "reject") return tr("sheet.decisionRejected");
+  return decision || tr("sheet.decisionWaiting");
 }
 
 export function humanDocStatusMeta(status?: string | null): {
@@ -194,42 +200,42 @@ export function humanDocStatusMeta(status?: string | null): {
   const s = raw.toLowerCase();
   if (s === "accepted" || s === "принято") {
     return {
-      label: "Принято",
-      tooltip: "Решение принято и действует для всех связанных компонентов и задач",
+      label: tr("sheet.docAccepted"),
+      tooltip: tr("sheet.docAcceptedTooltip"),
       variant: "success",
     };
   }
   if (s === "proposed" || s === "draft" || s === "предложено") {
     return {
-      label: "Предложено",
-      tooltip: "Черновик решения на обсуждении — ещё не зафиксировано как стандарт",
+      label: tr("sheet.docProposed"),
+      tooltip: tr("sheet.docProposedTooltip"),
       variant: "warning",
     };
   }
   if (s === "superseded" || s === "заменено") {
     return {
-      label: "Заменено",
-      tooltip: "Решение заменено более новым ADR и сохраняется для истории",
+      label: tr("sheet.docSuperseded"),
+      tooltip: tr("sheet.docSupersededTooltip"),
       variant: "neutral",
     };
   }
   if (s === "deprecated" || s === "устарело") {
     return {
-      label: "Устарело",
-      tooltip: "Решение устарело и больше не рекомендуется к применению",
+      label: tr("sheet.docDeprecated"),
+      tooltip: tr("sheet.docDeprecatedTooltip"),
       variant: "neutral",
     };
   }
   if (s.includes("верифицир") || s.includes("актуал") || s.startsWith("live")) {
     return {
-      label: raw || "Актуально",
-      tooltip: "Актуальный документ базы знаний проекта",
+      label: raw || tr("sheet.docCurrent"),
+      tooltip: tr("sheet.docCurrentTooltip"),
       variant: "success",
     };
   }
   return {
-    label: raw || "Принято",
-    tooltip: "Статус документа в базе знаний проекта",
+    label: raw || tr("sheet.docAccepted"),
+    tooltip: tr("sheet.docStatusTooltip"),
     variant: "neutral",
   };
 }
@@ -242,44 +248,45 @@ export function claimStateMeta(state?: string | null): {
   const s = (state || "").trim().toLowerCase();
   if (s === "contradicted") {
     return {
-      label: "≠ противоречие",
+      label: tr("sheet.claimContradicted"),
       pillClass: "border-danger-border/80 bg-danger-bg/70 text-danger-fg",
       rank: 0,
     };
   }
   if (s === "stale_input" || s === "stale") {
     return {
-      label: "⟳ устарело",
+      label: tr("sheet.claimStale"),
       pillClass: "border-warning-border/80 bg-warning-bg/65 text-warning-fg",
       rank: 1,
     };
   }
   if (s === "verified") {
     return {
-      label: "✓ подтверждено",
+      label: tr("sheet.claimVerified"),
       pillClass: "border-success-border/75 bg-success-bg/60 text-success-fg",
       rank: 3,
     };
   }
   return {
-    label: "? не проверено",
+    label: tr("sheet.claimUnverified"),
     pillClass: "border-border-subtle bg-surface-subtle/80 text-muted-foreground",
     rank: 2,
   };
 }
 
 export function RiskEvidenceChip({ entity }: { entity: StreamEntity }) {
+  const translate = useT();
   if (entity.kind === "group") return null;
   const ext = entity as ExtendedStreamEntity;
   const riskTier = (ext.resultRisk?.tier || entity.risk || "low").toLowerCase();
   const rawRiskLabel =
     ext.resultRisk?.label ||
     (riskTier === "high"
-      ? "Высокий"
+      ? translate("risk.high.short")
       : riskTier === "medium"
-        ? "Средний"
-        : "Низкий");
-  const riskLabel = rawRiskLabel.replace(/\s+риск$/i, "");
+        ? translate("risk.medium.short")
+        : translate("risk.low.short"));
+  const riskLabel = rawRiskLabel.replace(/\s+(риск|risk)$/i, "");
   const failedGuard = entity.parts.some((p) => p.testGuardPassed === false);
   const passedGuard = !failedGuard && entity.parts.some((p) => p.testGuardPassed === true);
 
@@ -289,22 +296,22 @@ export function RiskEvidenceChip({ entity }: { entity: StreamEntity }) {
   if (ext.resultRisk) {
     const parts: string[] = [];
     if (typeof ext.resultRisk.sourceLines === "number") {
-      parts.push(`код: ${ext.resultRisk.sourceLines} стр.`);
+      parts.push(translate("sheet.riskCodeLines", { count: ext.resultRisk.sourceLines }));
     }
     if (typeof ext.resultRisk.generatedLines === "number" && ext.resultRisk.generatedLines > 0) {
-      parts.push(`ген.: ${ext.resultRisk.generatedLines} стр.`);
+      parts.push(translate("sheet.riskGenLines", { count: ext.resultRisk.generatedLines }));
     }
     if (typeof ext.resultRisk.unknownLines === "number" && ext.resultRisk.unknownLines > 0) {
-      parts.push(`прочее: ${ext.resultRisk.unknownLines} стр.`);
+      parts.push(translate("sheet.riskOtherLines", { count: ext.resultRisk.unknownLines }));
     }
     if (parts.length > 0) tooltipLines.push(parts.join(" · "));
   }
   if (ext.resultRisk?.policyProfile || ext.resultRisk?.policyLevel) {
     const profileLabel = [ext.resultRisk.policyProfile, ext.resultRisk.policyLevel].filter(Boolean).join(" · ");
-    tooltipLines.push(`политика: ${profileLabel}`);
+    tooltipLines.push(translate("sheet.riskPolicy", { label: profileLabel }));
   }
-  if (failedGuard) tooltipLines.push("test-guard: есть непрошедшие проверки");
-  else if (passedGuard) tooltipLines.push("test-guard: проверки пройдены");
+  if (failedGuard) tooltipLines.push(translate("sheet.guardFailed"));
+  else if (passedGuard) tooltipLines.push(translate("sheet.guardPassed"));
 
   const isSettled =
     !failedGuard &&

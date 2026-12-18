@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 import type { DeskPaneProps, DeskPaneActionProps } from "./pane-props";
@@ -30,15 +31,16 @@ function AuxSheetFooter({
   isLive: boolean;
   onRefresh: () => void;
 }) {
+  const t = useT();
   if (kind === "knowledge") {
     return (
       <>
         <span className="truncate font-mono text-[11px] text-muted-foreground">
-          {docsCount} документов · ADR · OpenSpec · C4
+          {t("sheet.docsCount", { count: docsCount })}
         </span>
         <Button variant="ghost" size="xs" onClick={onRefresh}>
           <RefreshCw className="size-3" />
-          Обновить
+          {t("common.refresh")}
         </Button>
       </>
     );
@@ -47,11 +49,11 @@ function AuxSheetFooter({
     <>
       <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
         <span className={cn("size-1.5 rounded-full", isLive ? "bg-success-fg" : "bg-warning-fg")} />
-        {isLive ? "Live · vrn-desk" : "Демо-данные"}
+        {isLive ? t("sheet.liveStatus") : t("sheet.demoData")}
       </span>
       <Button variant="outline" size="xs" onClick={onRefresh}>
         <RefreshCw className="size-3" />
-        Обновить
+        {t("common.refresh")}
       </Button>
     </>
   );
@@ -65,17 +67,27 @@ type PaneFooterProps = {
 };
 
 function StreamPaneFooter({ props, state }: Pick<PaneFooterProps, "props" | "state">) {
+  const t = useT();
   const { streamStats } = state;
   return (
     <>
       <span className="truncate text-[11px] text-muted-foreground">
         {streamStats.waiting > 0 && streamStats.external > 0
-          ? `${streamStats.waiting} ждут · ${streamStats.external} внешних`
+          ? t("stream.waitingAndExternal", {
+              waiting: streamStats.waiting,
+              external: streamStats.external,
+            })
           : streamStats.waiting > 0
-            ? `${streamStats.waiting} ждут · ${streamStats.active} в работе`
+            ? t("stream.waitingAndActive", {
+                waiting: streamStats.waiting,
+                active: streamStats.active,
+              })
             : streamStats.active > 0
-              ? `${streamStats.active} в работе · ${streamStats.archived} в архиве`
-              : `${streamStats.archived} в архиве`}
+              ? t("stream.activeAndArchived", {
+                  active: streamStats.active,
+                  archived: streamStats.archived,
+                })
+              : t("stream.archivedOnly", { archived: streamStats.archived })}
       </span>
       {props.onOpenNewTask && (
         <Button
@@ -84,7 +96,7 @@ function StreamPaneFooter({ props, state }: Pick<PaneFooterProps, "props" | "sta
           onClick={props.onOpenNewTask}
         >
           <Plus className="size-3" />
-          Задача
+          {t("header.newTaskShort")}
         </Button>
       )}
     </>
@@ -94,6 +106,7 @@ function StreamPaneFooter({ props, state }: Pick<PaneFooterProps, "props" | "sta
 function ReviewPaneFooter({ props, state, pane, actions, sheetEntity, kind }:
   PaneFooterProps & { sheetEntity: NonNullable<DeskPaneProps["sheetEntity"]>; kind: "diff" | "spec" },
 ) {
+  const t = useT();
   const { sheet } = pane;
   const isDiff = kind === "diff";
   const { sheetRemarks, hasSpecContent, specAlreadyOpen, diffAlreadyOpen } = actions;
@@ -109,7 +122,7 @@ function ReviewPaneFooter({ props, state, pane, actions, sheetEntity, kind }:
               onClick={() => state.requestApprove(sheetEntity)}
             >
               <Check className="size-3" />
-              {isDiff ? "Утвердить" : "Утвердить план"}
+              {isDiff ? t("sheet.approve") : t("sheet.approvePlan")}
             </Button>
             <Button
               variant="outline"
@@ -120,7 +133,7 @@ function ReviewPaneFooter({ props, state, pane, actions, sheetEntity, kind }:
               }
             >
               <RotateCcw className="size-3" />
-              На доработку
+              {t("sheet.returnForRevision")}
             </Button>
           </>
         ) : (
@@ -130,7 +143,7 @@ function ReviewPaneFooter({ props, state, pane, actions, sheetEntity, kind }:
             onClick={() => state.openComposerFor(sheet.id)}
           >
             <MessageSquare className="size-3" />
-            Ответить
+            {t("sheet.reply")}
           </Button>
         )}
         {(isDiff ? hasSpecContent && !specAlreadyOpen : sheetEntity.hasDiff && !diffAlreadyOpen) && (
@@ -142,7 +155,7 @@ function ReviewPaneFooter({ props, state, pane, actions, sheetEntity, kind }:
             }
           >
             {isDiff ? <Layers className="size-3 text-l2-fg" /> : <FileCode2 className="size-3 text-l1-fg" />}
-            {isDiff ? "План" : "Дифф"}
+            {isDiff ? t("nav.plan") : t("nav.diff")}
           </Button>
         )}
       </div>
@@ -163,11 +176,13 @@ function ReviewPaneFooter({ props, state, pane, actions, sheetEntity, kind }:
             className="border-info-border bg-info-bg/70 text-info-fg hover:bg-info-bg"
           >
             <MessageSquareQuote className="size-3" />
-            {sheetRemarks.length} замеч.
+            {t("sheet.remarksShort", { count: sheetRemarks.length })}
           </Button>
         )}
         <span className="font-mono text-[11px] text-muted-foreground">
-          {isDiff ? sheetEntity.branch || "main" : `${sheetEntity.parts.length} критериев`}
+          {isDiff
+            ? sheetEntity.branch || "main"
+            : t("sheet.criteriaCount", { count: sheetEntity.parts.length })}
         </span>
       </div>
     </>
@@ -178,6 +193,7 @@ function C4PaneFooter({ props, sheet }: {
   props: SlidingDeskProps;
   sheet: Extract<DeskPaneProps["sheet"], { kind: "c4" }>;
 }) {
+  const t = useT();
   const c4Meta = props.realityGraph.nodesById.get(`c4:${sheet.nodeId}`)?.meta?.c4Node;
   return (
     <>
@@ -194,11 +210,11 @@ function C4PaneFooter({ props, sheet }: {
           size="xs"
           onClick={() => {
             navigator.clipboard?.writeText(`c4:${sheet.nodeId}`);
-            toast.success("Идентификатор компонента скопирован");
+            toast.success(t("sheet.componentIdCopied"));
           }}
         >
           <Copy className="size-3" />
-          Копия
+          {t("sheet.copy")}
         </Button>
         {!props.sheets.some((s) => s.kind === "knowledge") && (
           <Button
@@ -207,7 +223,7 @@ function C4PaneFooter({ props, sheet }: {
             onClick={() => props.onOpenZones(sheet.id)}
           >
             <BookOpen className="size-3 text-c4-fg" />
-            Знания
+            {t("nav.knowledge")}
           </Button>
         )}
       </div>
@@ -216,6 +232,7 @@ function C4PaneFooter({ props, sheet }: {
 }
 
 function DocumentPaneFooter({ props, pane }: Pick<PaneFooterProps, "props" | "pane">) {
+  const t = useT();
   const { sheet, matchedDoc } = pane;
   if (!matchedDoc) return null;
   return (
@@ -232,11 +249,11 @@ function DocumentPaneFooter({ props, pane }: Pick<PaneFooterProps, "props" | "pa
           size="xs"
           onClick={() => {
             navigator.clipboard?.writeText(matchedDoc.code);
-            toast.success("Идентификатор скопирован");
+            toast.success(t("sheet.idCopied"));
           }}
         >
           <Copy className="size-3" />
-          Копия
+          {t("sheet.copy")}
         </Button>
         {!props.sheets.some((s) => s.kind === "knowledge") && (
           <Button
@@ -245,7 +262,7 @@ function DocumentPaneFooter({ props, pane }: Pick<PaneFooterProps, "props" | "pa
             onClick={() => props.onOpenZones(sheet.id)}
           >
             <BookOpen className="size-3 text-l2-fg" />
-            Знания
+            {t("nav.knowledge")}
           </Button>
         )}
       </div>

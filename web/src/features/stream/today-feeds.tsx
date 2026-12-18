@@ -9,6 +9,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
+import { formatShortDate, formatTime, t, useT } from "@/lib/i18n";
 import { parsePriorityPrefix } from "@/lib/stream-items";
 import type { ShiftEvent } from "@/lib/vernier-insights";
 import type { DayOutOfBandItem } from "./stream-today";
@@ -22,14 +23,14 @@ export function formatLocalTime(iso?: string | null): string {
   const now = Date.now();
   const diffMin = Math.round((now - ts) / 60_000);
   const d = new Date(ts);
-  const hhmm = d.toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-  if (diffMin >= 0 && diffMin < 2) return `только что · ${hhmm}`;
-  if (diffMin >= 2 && diffMin < 60) return `${diffMin} мин назад · ${hhmm}`;
+  const hhmm = formatTime(d);
+  if (diffMin >= 0 && diffMin < 2) return t("today.justNow", { time: hhmm });
+  if (diffMin >= 2 && diffMin < 60) return t("today.minAgo", { min: diffMin, time: hhmm });
   if (diffMin >= 60 && diffMin < 18 * 60) {
     const h = Math.floor(diffMin / 60);
-    return `${h} ч назад · ${hhmm}`;
+    return t("today.hoursAgo", { hours: h, time: hhmm });
   }
-  const day = d.toLocaleDateString("ru-RU", { day: "numeric", month: "short" });
+  const day = formatShortDate(d);
   return `${day}, ${hhmm}`;
 }
 
@@ -109,10 +110,11 @@ export function TodayChronologyCard({
   onSelectEntity: (code: string) => void;
   onSwitchToThreads: () => void;
 }) {
+  const tr = useT();
   const tabs: { id: ChronologyFilter; label: string }[] = [
-    { id: "all", label: "Всё" },
-    { id: "merge", label: "Слияния" },
-    { id: "decision", label: "Решения" },
+    { id: "all", label: tr("today.filterAll") },
+    { id: "merge", label: tr("today.filterMerges") },
+    { id: "decision", label: tr("today.filterDecisions") },
     ...(hasOutOfBand ? [{ id: "oob" as const, label: "Git · main" }] : []),
   ];
 
@@ -121,7 +123,7 @@ export function TodayChronologyCard({
       <CardHeader className="border-b border-border-subtle py-3 flex-wrap gap-2">
         <CardTitle className="flex items-center gap-2">
           <Clock className="size-4 text-muted-foreground" />
-          Хроника смены
+          {tr("today.chronologyTitle")}
           <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
             ({events.length})
           </span>
@@ -143,7 +145,7 @@ export function TodayChronologyCard({
             onClick={onSwitchToThreads}
             className="inline-flex items-center gap-1 text-[11.5px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
           >
-            К потоку
+            {tr("today.toStream")}
             <ArrowRight className="size-3" />
           </button>
         </div>
@@ -155,7 +157,7 @@ export function TodayChronologyCard({
           ))
         ) : (
           <div className="px-4 py-6 text-center text-[12.5px] text-muted-foreground">
-            По выбранному фильтру событий за смену пока нет.
+            {tr("today.chronologyEmpty")}
           </div>
         )}
       </CardContent>
@@ -183,7 +185,7 @@ function OutOfBandRow({
             {shortSha}
           </span>
           <span className="truncate text-[13px] font-medium text-foreground">
-            {oob.subject || `Коммит в ${oob.branch || "main"}`}
+            {oob.subject || t("today.commitInBranch", { branch: oob.branch || "main" })}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -241,13 +243,14 @@ export function TodayOutOfBandCard({
   outOfBandCount: number;
   onSelectEntity: (code: string) => void;
 }) {
+  const tr = useT();
   if (outOfBand.length === 0) return null;
   return (
     <Card data-today-oob-card="true">
       <CardHeader className="border-b border-border-subtle py-3">
         <CardTitle className="flex items-center gap-2">
           <GitCommitHorizontal className="size-4 text-warning-fg" />
-          Прямые коммиты в main (мимо harness)
+          {tr("today.oobTitle")}
         </CardTitle>
         <span className="inline-flex items-center gap-1 rounded-full border border-warning-border/80 bg-warning-bg/50 px-2 py-0.5 font-mono text-[11px] font-medium text-warning-fg">
           <AlertTriangle className="size-3" />

@@ -15,6 +15,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
+import { plural, t } from "@/lib/i18n";
 import { parsePriorityPrefix } from "@/lib/stream-items";
 import {
   canResumeDispatch,
@@ -29,26 +30,18 @@ import {
 
 function formatPathsChipLabel(paths: string[]): string {
   const n = paths.length;
-  const mod10 = n % 10;
-  const mod100 = n % 100;
-  const unit =
-    mod10 === 1 && mod100 !== 11
-      ? "файл"
-      : mod10 >= 2 && mod10 <= 4 && (mod100 < 12 || mod100 > 14)
-        ? "файла"
-        : "файлов";
+  const unit = plural(n, {
+    one: t("coordinator.dispatchFileOne"),
+    few: t("coordinator.dispatchFileFew"),
+    many: t("coordinator.dispatchFileMany"),
+    other: t("coordinator.dispatchFileMany"),
+  });
   const raw = paths[0] ?? "";
   const trimmed = raw.replace(/\/+$/, "");
   const slash = trimmed.lastIndexOf("/");
-  const base = trimmed
-    ? slash >= 0
-      ? trimmed.slice(slash + 1)
-      : trimmed
-    : raw;
+  const base = trimmed ? (slash >= 0 ? trimmed.slice(slash + 1) : trimmed) : raw;
   const first = raw.endsWith("/") && trimmed ? `${base}/` : base;
-  return n > 1
-    ? `${n} ${unit} · ${first} +${n - 1}`
-    : `${n} ${unit} · ${first}`;
+  return n > 1 ? `${n} ${unit} · ${first} +${n - 1}` : `${n} ${unit} · ${first}`;
 }
 
 function resolveDispatchTitle(dispatch: Dispatch) {
@@ -87,7 +80,7 @@ function buildDispatchMetaSummary(dispatch: Dispatch) {
     dispatch.work_run_id ? `run #${dispatch.work_run_id}` : "",
     dispatch.pid ? `PID ${dispatch.pid}` : "",
     dispatch.provider_session_id
-      ? `сессия ${dispatch.provider_session_id}`
+      ? t("coordinator.dispatchSessionId", { id: dispatch.provider_session_id })
       : "",
   ].filter(Boolean);
   return { label: visible.join(" · "), title: tooltip.join(" · ") };
@@ -122,7 +115,7 @@ function PendingConfirmControls(props: {
     <>
       <span className="relative inline-flex items-center">
         <select
-          aria-label={`Профиль для ${row.dispatch.task_key}`}
+          aria-label={t("coordinator.dispatchProfileAria", { task: row.dispatch.task_key })}
           value={chosenProfile}
           onChange={(e) => onChangeProfile(e.target.value)}
           disabled={disabled}
@@ -131,7 +124,7 @@ function PendingConfirmControls(props: {
           {row.runners.map((r) => (
             <option key={r.id} value={r.id}>
               {r.id}
-              {!r.available ? " (не найден)" : ""}
+              {!r.available ? t("coordinator.dispatchRunnerMissing") : ""}
             </option>
           ))}
         </select>
@@ -146,7 +139,7 @@ function PendingConfirmControls(props: {
         className="h-6 px-2 text-[11px]"
       >
         <Play className="size-3" />
-        Запустить
+        {t("coordinator.dispatchStart")}
       </Button>
       <Button
         variant="ghost"
@@ -157,7 +150,7 @@ function PendingConfirmControls(props: {
         className="h-6 px-1.5 text-[11px]"
       >
         <SkipForward className="size-3" />
-        Пропустить
+        {t("coordinator.dispatchSkip")}
       </Button>
     </>
   );
@@ -216,7 +209,7 @@ function DispatchCardActions(props: {
           className="h-6 px-2 text-[11px]"
         >
           <PlayCircle className="size-3" />
-          Продолжить
+          {t("coordinator.dispatchResume")}
         </Button>
       )}
       {showLog && (
@@ -227,7 +220,7 @@ function DispatchCardActions(props: {
           onClick={row.onSelect}
           className="h-6 px-2 text-[11px]"
         >
-          Лог
+          {t("coordinator.dispatchLog")}
         </Button>
       )}
       {canRetry && (
@@ -235,14 +228,14 @@ function DispatchCardActions(props: {
           variant={hasResume ? "ghost" : "outline"}
           size="xs"
           data-dispatch-retry={dispatch.id}
-          title="Повторить"
-          aria-label="Повторить"
+          title={t("common.retry")}
+          aria-label={t("common.retry")}
           disabled={disabled}
           onClick={row.onRetryOne}
           className={cn("h-6 text-[11px]", hasResume ? "px-1.5" : "px-2")}
         >
           <RotateCcw className="size-3" />
-          {hasResume ? <span className="sr-only">Повторить</span> : "Повторить"}
+          {hasResume ? <span className="sr-only">{t("common.retry")}</span> : t("common.retry")}
         </Button>
       )}
       {canStop && (
@@ -250,14 +243,14 @@ function DispatchCardActions(props: {
           variant="destructive-outline"
           size="xs"
           data-dispatch-stop={dispatch.id}
-          title="Остановить"
-          aria-label="Остановить"
+          title={t("coordinator.dispatchStop")}
+          aria-label={t("coordinator.dispatchStop")}
           disabled={disabled}
           onClick={row.onStopOne}
           className="h-6 px-1.5 text-[11px]"
         >
           <Square className="size-3" />
-          <span className="sr-only">Остановить</span>
+          <span className="sr-only">{t("coordinator.dispatchStop")}</span>
         </Button>
       )}
     </div>
@@ -292,7 +285,7 @@ function DispatchCardMeta({
           className="px-1.5 py-0 text-[10px]"
         >
           <Clock className="size-2.5" />
-          простой {idleText}
+          {t("coordinator.dispatchIdle", { idle: idleText })}
         </Badge>
       )}
       {onOpenTask ? (
@@ -321,7 +314,7 @@ function DispatchCardMeta({
           title={metaSummary.title || undefined}
           className="truncate font-mono text-[10.5px] text-muted-foreground"
         >
-          {metaSummary.label || "сессия"}
+          {metaSummary.label || t("coordinator.dispatchSession")}
         </span>
       )}
     </div>
@@ -510,7 +503,7 @@ export function ResumeInterruptedBar({
       className="flex flex-wrap items-center justify-between gap-2 border-info-border/70 bg-info-bg/25 px-3 py-2 text-[11.5px]"
     >
       <div className="min-w-0 text-foreground-secondary">
-        Прерванных запусков с сохранённой сессией:{" "}
+        {t("coordinator.dispatchResumableCount")}{" "}
         <span className="font-mono font-semibold text-foreground">
           {resumable.length}
         </span>
@@ -524,8 +517,8 @@ export function ResumeInterruptedBar({
       >
         <PlayCircle className="size-3" />
         {busyAction === "resume-all"
-          ? "Продолжение…"
-          : `Продолжить прерванные (${resumable.length})`}
+          ? t("coordinator.dispatchResuming")
+          : t("coordinator.dispatchResumeAll", { count: resumable.length })}
       </Button>
     </Card>
   );
@@ -548,7 +541,7 @@ export function WaitingTasksSection({
         onClick={() => setOpen((v) => !v)}
         className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11.5px] font-medium text-foreground-secondary hover:text-foreground cursor-pointer"
       >
-        <span>Ожидают в планировщике ({waiting.length})</span>
+        <span>{t("coordinator.dispatchWaitingHeader", { count: waiting.length })}</span>
         <ChevronDown
           className={cn("size-3.5 transition-transform", open && "rotate-180")}
         />

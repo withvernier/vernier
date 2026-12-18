@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 
 export type RAGAuthority = 1 | 2 | 3 | 4;
@@ -50,10 +51,10 @@ export const RAG_AUTHORITY_META: Record<
   RAGAuthority,
   { label: string; option: string; variant: "info" | "default" | "neutral" | "outline" }
 > = {
-  1: { label: "Норматив", option: "1 - Норматив", variant: "info" },
-  2: { label: "Функц.", option: "2 - Функц.", variant: "default" },
-  3: { label: "Продукт", option: "3 - Продукт", variant: "neutral" },
-  4: { label: "История", option: "4 - История", variant: "outline" },
+  1: { get label() { return t("rag.auth1Label"); }, get option() { return t("rag.auth1Option"); }, variant: "info" },
+  2: { get label() { return t("rag.auth2Label"); }, get option() { return t("rag.auth2Option"); }, variant: "default" },
+  3: { get label() { return t("rag.auth3Label"); }, get option() { return t("rag.auth3Option"); }, variant: "neutral" },
+  4: { get label() { return t("rag.auth4Label"); }, get option() { return t("rag.auth4Option"); }, variant: "outline" },
 };
 
 const selectCls =
@@ -62,12 +63,12 @@ const selectCls =
 export function describeEmbedderStatus(embedder?: RAGEmbedderStatus, runtime?: RAGRuntimeStatus) {
   if (embedder && embedder.mode === "hybrid" && embedder.available) {
     const model = embedder.model.trim() || "qwen3-embedding";
-    return { label: `Гибридный · ${model}`, variant: "success" as const, mode: "hybrid" as const };
+    return { label: t("rag.embedHybrid", { model }), variant: "success" as const, mode: "hybrid" as const };
   }
   if (runtime?.llama_binary_found && !runtime.embed_model.installed) {
-    return { label: "Только лексика · нужна GGUF-модель", variant: "warning" as const, mode: "lexical_only" as const };
+    return { label: t("rag.embedLexicalNeedModel"), variant: "warning" as const, mode: "lexical_only" as const };
   }
-  return { label: "Только лексика · Ollama выкл.", variant: "warning" as const, mode: "lexical_only" as const };
+  return { label: t("rag.embedLexicalOllamaOff"), variant: "warning" as const, mode: "lexical_only" as const };
 }
 
 export function describeRAGRuntime(embedder?: RAGEmbedderStatus, runtime?: RAGRuntimeStatus) {
@@ -77,9 +78,12 @@ export function describeRAGRuntime(embedder?: RAGEmbedderStatus, runtime?: RAGRu
   else if (embedder?.available && embedder.provider === "openai") engine = "OpenAI API";
   else if (runtime?.llama_binary_found) engine = "llama-server (Metal)";
   const fmtModel = (m: RAGLlamaModelStatus) =>
-    m.installed ? `${m.id} · ${m.running ? "активна" : "готова"}` : `${m.id} · нет (${m.size_mb} MB)`;
+    m.installed
+      ? `${m.id} · ${m.running ? t("rag.modelActive") : t("rag.modelReady")}`
+      : `${m.id} · ${t("rag.modelMissing", { size: m.size_mb })}`;
   const ttl = runtime?.idle_ttl_seconds ?? 0;
-  const idleLabel = ttl >= 60 ? `авто-выгрузка ${Math.round(ttl / 60)} мин` : ttl > 0 ? `авто-выгрузка ${ttl} с` : "";
+  const idleLabel =
+    ttl >= 60 ? t("rag.autoUnloadMin", { min: Math.round(ttl / 60) }) : ttl > 0 ? t("rag.autoUnloadSec", { sec: ttl }) : "";
   return {
     engine,
     embedText: runtime ? fmtModel(runtime.embed_model) : "",
@@ -199,23 +203,23 @@ function RAGAddSourceForm({ open, submitting, onSubmit, onCancel }: {
   return (
     <SmoothCollapse open={open}>
       <form onSubmit={handleSubmit} data-rag-add-form="true" className="space-y-2.5 rounded-xl border border-border bg-surface-subtle/50 p-3">
-        <div className="text-[11.5px] font-semibold text-foreground">Добавить источник</div>
+        <div className="text-[11.5px] font-semibold text-foreground">{t("rag.addSourceHeading")}</div>
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-          <Input value={sourceKey} onChange={(e) => setSourceKey(e.target.value)} placeholder="source_key (напр. platform-docs)" aria-label="Ключ источника" className="h-8 font-mono text-[12px]" required />
-          <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Название источника" aria-label="Название источника" className="h-8 text-[12px]" required />
+          <Input value={sourceKey} onChange={(e) => setSourceKey(e.target.value)} placeholder={t("rag.sourceKeyPlaceholder")} aria-label={t("rag.sourceKeyAria")} className="h-8 font-mono text-[12px]" required />
+          <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("rag.sourceTitlePlaceholder")} aria-label={t("rag.sourceTitlePlaceholder")} className="h-8 text-[12px]" required />
         </div>
-        <Input value={rootPath} onChange={(e) => setRootPath(e.target.value)} placeholder="/абсолютный/путь/к/папке" aria-label="Путь к папке" className="h-8 font-mono text-[12px]" required />
+        <Input value={rootPath} onChange={(e) => setRootPath(e.target.value)} placeholder={t("rag.rootPathPlaceholder")} aria-label={t("rag.rootPathAria")} className="h-8 font-mono text-[12px]" required />
         <div className="flex flex-wrap items-center gap-2">
-          <select aria-label="Авторитетность" value={authority} onChange={(e) => setAuthority(Number(e.target.value) as RAGAuthority)} className={selectCls}>
+          <select aria-label={t("rag.authorityAria")} value={authority} onChange={(e) => setAuthority(Number(e.target.value) as RAGAuthority)} className={selectCls}>
             {([1, 2, 3, 4] as const).map((lvl) => <option key={lvl} value={lvl}>{RAG_AUTHORITY_META[lvl].option}</option>)}
           </select>
-          <select aria-label="Доверие" value={trust} onChange={(e) => setTrust(e.target.value as RAGTrust)} className={selectCls}>
+          <select aria-label={t("rag.trustAria")} value={trust} onChange={(e) => setTrust(e.target.value as RAGTrust)} className={selectCls}>
             <option value="trusted">trusted</option>
             <option value="untrusted">untrusted</option>
           </select>
           <div className="ml-auto flex items-center gap-1.5">
-            <Button variant="ghost" size="xs" onClick={onCancel} disabled={submitting}>Отмена</Button>
-            <Button variant="primary" size="xs" type="submit" disabled={submitting || !sourceKey.trim() || !title.trim() || !rootPath.trim()}>Подключить</Button>
+            <Button variant="ghost" size="xs" onClick={onCancel} disabled={submitting}>{t("common.cancel")}</Button>
+            <Button variant="primary" size="xs" type="submit" disabled={submitting || !sourceKey.trim() || !title.trim() || !rootPath.trim()}>{t("rag.connectBtn")}</Button>
           </div>
         </div>
       </form>
@@ -243,18 +247,18 @@ function RAGSourceRow({ source, busyKey, onReindex, onDelete }: {
           </div>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <Button variant="ghost" size="icon-sm" disabled={isBusy} aria-label={`Переиндексировать ${source.source_key}`} title="Переиндексировать источник" onClick={() => onReindex(source.source_key)}>
+          <Button variant="ghost" size="icon-sm" disabled={isBusy} aria-label={t("rag.reindexSourceAria", { key: source.source_key })} title={t("rag.reindexSourceTitle")} onClick={() => onReindex(source.source_key)}>
             <RefreshCw className={cn("size-3.5", isBusy && "animate-spin")} />
           </Button>
-          <Button variant="ghost" size="icon-sm" disabled={isBusy} aria-label={`Удалить ${source.source_key}`} title="Удалить источник" onClick={() => onDelete(source.source_key)}>
+          <Button variant="ghost" size="icon-sm" disabled={isBusy} aria-label={t("rag.deleteSourceAria", { key: source.source_key })} title={t("rag.deleteSourceTitle")} onClick={() => onDelete(source.source_key)}>
             <Trash2 className="size-3.5" />
           </Button>
         </div>
       </div>
       <div className="flex flex-wrap items-center gap-x-2.5 font-mono text-[11px] text-muted-foreground tabular-nums">
-        <span>{source.doc_count} док.</span>
-        <span>{source.chunk_count} чанк.</span>
-        <span>{source.embedded_count} вект.</span>
+        <span>{t("rag.docsShort", { count: source.doc_count })}</span>
+        <span>{t("rag.chunksShort", { count: source.chunk_count })}</span>
+        <span>{t("rag.vectorsShort", { count: source.embedded_count })}</span>
       </div>
     </div>
   );
@@ -288,11 +292,11 @@ function RAGSearchHitCard({ hit, copiedUri, preview, loadingUri, onCopyUri, onTo
         <div className="flex shrink-0 items-center gap-1">
           <Button variant="ghost" size="xs" data-rag-copy-uri={hit.uri} onClick={() => onCopyUri(hit.uri)}>
             {isCopied ? <Check className="size-3" /> : <Copy className="size-3" />}
-            {isCopied ? "Скопировано" : "Копировать URI"}
+            {isCopied ? t("common.copied") : t("rag.copyUri")}
           </Button>
           <Button variant="outline" size="xs" data-rag-read-uri={hit.uri} disabled={isLoading} onClick={() => onToggleRead(hit.uri)}>
             <FileText className="size-3" />
-            {isLoading ? "Загрузка..." : isExpanded ? "Скрыть" : "Секция"}
+            {isLoading ? t("rag.loadingShort") : isExpanded ? t("common.hide") : t("rag.sectionBtn")}
           </Button>
         </div>
       </div>
@@ -303,7 +307,7 @@ function RAGSearchHitCard({ hit, copiedUri, preview, loadingUri, onCopyUri, onTo
             {preview.tainted && <Badge variant="warning">tainted</Badge>}
           </div>
           <div className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-foreground-secondary [overflow-wrap:anywhere]">
-            {preview.content || "(пустое содержимое)"}
+            {preview.content || t("rag.emptyContent")}
           </div>
         </div>
       )}
@@ -327,7 +331,7 @@ function RAGRuntimeBar({ embedder, runtime, pulling, onPullModel }: {
       {info.canPullEmbed && (
         <Button variant="outline" size="xs" data-rag-pull-model="embed" disabled={pulling} onClick={() => onPullModel("embed")}>
           <Download className="size-3" />
-          {pulling ? "Скачивание..." : "Скачать модель"}
+          {pulling ? t("rag.downloading") : t("rag.downloadModel")}
         </Button>
       )}
     </div>
@@ -354,7 +358,7 @@ function useRAGSourcesState(isLive: boolean, initialState?: KnowledgeRAGInitialS
       setEmbedder(res.embedder);
       setRuntime(res.runtime);
     } catch (err) {
-      toast.error("Не удалось загрузить источники RAG", { description: errMsg(err) });
+      toast.error(t("rag.loadError"), { description: errMsg(err) });
     } finally {
       setLoading(false);
     }
@@ -370,10 +374,10 @@ function useRAGSourcesState(isLive: boolean, initialState?: KnowledgeRAGInitialS
       const created = await createRAGSource(payload);
       setSources((prev) => [...prev.filter((s) => s.source_key !== created.source_key), created]);
       setAddFormOpen(false);
-      toast.success(`Источник «${created.title}» подключён`);
+      toast.success(t("rag.sourceConnected", { title: created.title }));
       return true;
     } catch (err) {
-      toast.error("Не удалось добавить источник", { description: errMsg(err) });
+      toast.error(t("rag.sourceAddError"), { description: errMsg(err) });
       return false;
     } finally {
       setSubmitting(false);
@@ -384,10 +388,10 @@ function useRAGSourcesState(isLive: boolean, initialState?: KnowledgeRAGInitialS
     setBusyKey(sourceKey ?? "__all__");
     try {
       const res = await reindexRAGSources(sourceKey);
-      toast.success(`Проиндексировано: ${res.indexed_docs} док., ${res.indexed_chunks} чанк., ${res.embedded_chunks} вект.`);
+      toast.success(t("rag.reindexedToast", { docs: res.indexed_docs, chunks: res.indexed_chunks, embedded: res.embedded_chunks }));
       await reload();
     } catch (err) {
-      toast.error("Ошибка переиндексации", { description: errMsg(err) });
+      toast.error(t("rag.reindexError"), { description: errMsg(err) });
     } finally {
       setBusyKey(null);
     }
@@ -398,9 +402,9 @@ function useRAGSourcesState(isLive: boolean, initialState?: KnowledgeRAGInitialS
     try {
       await deleteRAGSource(sourceKey);
       setSources((prev) => prev.filter((s) => s.source_key !== sourceKey));
-      toast.success(`Источник «${sourceKey}» удалён`);
+      toast.success(t("rag.sourceDeleted", { key: sourceKey }));
     } catch (err) {
-      toast.error("Не удалось удалить источник", { description: errMsg(err) });
+      toast.error(t("rag.sourceDeleteError"), { description: errMsg(err) });
     } finally {
       setBusyKey(null);
     }
@@ -410,10 +414,10 @@ function useRAGSourcesState(isLive: boolean, initialState?: KnowledgeRAGInitialS
     setPulling(true);
     try {
       const res = await pullRAGModel(role);
-      toast.success(`Модель ${res.model.id} установлена`);
+      toast.success(t("rag.modelInstalled", { id: res.model.id }));
       await reload();
     } catch (err) {
-      toast.error("Не удалось скачать модель GGUF", { description: errMsg(err) });
+      toast.error(t("rag.modelPullError"), { description: errMsg(err) });
     } finally {
       setPulling(false);
     }
@@ -439,7 +443,7 @@ function useRAGSearchState(initialState?: KnowledgeRAGInitialState) {
     try {
       setResult(await searchRAGKnowledge({ q: query, source: sourceFilter || undefined, limit: 8 }));
     } catch (err) {
-      toast.error("Ошибка поиска по базе знаний", { description: errMsg(err) });
+      toast.error(t("rag.searchError"), { description: errMsg(err) });
     } finally {
       setSearching(false);
     }
@@ -448,10 +452,10 @@ function useRAGSearchState(initialState?: KnowledgeRAGInitialState) {
   const copyUri = async (uri: string) => {
     if (await copyRAGUri(uri)) {
       setCopiedUri(uri);
-      toast.success("URI скопирован");
+      toast.success(t("rag.uriCopied"));
       setTimeout(() => setCopiedUri((prev) => (prev === uri ? null : prev)), 1500);
     } else {
-      toast.error("Не удалось скопировать URI");
+      toast.error(t("rag.uriCopyError"));
     }
   };
 
@@ -464,7 +468,7 @@ function useRAGSearchState(initialState?: KnowledgeRAGInitialState) {
     try {
       setPreview(await readRAGDocument(uri));
     } catch (err) {
-      toast.error("Не удалось прочитать секцию", { description: errMsg(err) });
+      toast.error(t("rag.readError"), { description: errMsg(err) });
     } finally {
       setLoadingUri(null);
     }
@@ -476,28 +480,28 @@ function useRAGSearchState(initialState?: KnowledgeRAGInitialState) {
 function RAGSearchSection({ sources, search }: { sources: RAGSource[]; search: ReturnType<typeof useRAGSearchState> }) {
   return (
     <section className="space-y-2.5 border-t border-border-subtle pt-3">
-      <div className="px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">Поиск по базе знаний</div>
+      <div className="px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">{t("rag.searchHeading")}</div>
       <form onSubmit={(e) => void search.runSearch(e)} className="flex flex-wrap items-center gap-2">
         <div className="relative min-w-[180px] flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input value={search.query} onChange={(e) => search.setQuery(e.target.value)} placeholder="Поиск по базе знаний..." aria-label="Поиск по базе знаний" className="h-8 pl-8 text-[12px]" />
+          <Input value={search.query} onChange={(e) => search.setQuery(e.target.value)} placeholder={t("rag.searchPlaceholder")} aria-label={t("rag.searchHeading")} className="h-8 pl-8 text-[12px]" />
         </div>
         {sources.length > 0 && (
-          <select aria-label="Фильтр источника" value={search.sourceFilter} onChange={(e) => search.setSourceFilter(e.target.value)} className={selectCls}>
-            <option value="">Все источники</option>
+          <select aria-label={t("rag.sourceFilterAria")} value={search.sourceFilter} onChange={(e) => search.setSourceFilter(e.target.value)} className={selectCls}>
+            <option value="">{t("rag.allSources")}</option>
             {sources.map((src) => <option key={src.source_key} value={src.source_key}>{src.title}</option>)}
           </select>
         )}
-        <Button variant="primary" size="xs" type="submit" disabled={search.searching || !search.query.trim()}>Найти</Button>
+        <Button variant="primary" size="xs" type="submit" disabled={search.searching || !search.query.trim()}>{t("common.find")}</Button>
       </form>
       {search.result && (
         <div className="space-y-2">
           <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>Найдено: {search.result.hits.length}</span>
-            <span className="font-mono">{search.result.mode === "hybrid" ? "гибридный" : "только лексика"}</span>
+            <span>{t("rag.foundCount", { count: search.result.hits.length })}</span>
+            <span className="font-mono">{search.result.mode === "hybrid" ? t("knowledge.searchModeHybrid") : t("rag.lexicalOnly")}</span>
           </div>
           {search.result.hits.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border p-4 text-center text-[12px] text-muted-foreground">По запросу ничего не найдено.</div>
+            <div className="rounded-xl border border-dashed border-border p-4 text-center text-[12px] text-muted-foreground">{t("rag.noSearchHits")}</div>
           ) : (
             search.result.hits.map((hit) => (
               <RAGSearchHitCard
@@ -513,6 +517,7 @@ function RAGSearchSection({ sources, search }: { sources: RAGSource[]; search: R
 }
 
 export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialState }: KnowledgeRAGSectionProps) {
+  const tr = useT();
   const src = useRAGSourcesState(isLive, initialState);
   const search = useRAGSearchState(initialState);
   const pill = describeEmbedderStatus(src.embedder, src.runtime);
@@ -524,7 +529,7 @@ export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialS
           {!isOverlay && (
             <span className="inline-flex items-center gap-1.5 text-[12.5px] font-semibold text-foreground">
               <Database className="size-3.5 text-l1-fg" />
-              База знаний / RAG
+              {tr("rag.headerTitle")}
             </span>
           )}
           {src.available && isLive && <Badge variant={pill.variant} dot data-rag-embedder-mode={pill.mode}>{pill.label}</Badge>}
@@ -533,11 +538,11 @@ export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialS
           <div className="flex items-center gap-1.5">
             <Button variant="outline" size="xs" disabled={src.busyKey !== null || src.loading} onClick={() => void src.reindex()}>
               <RefreshCw className={cn("size-3", src.busyKey === "__all__" && "animate-spin")} />
-              Переиндексировать
+              {tr("rag.reindexAll")}
             </Button>
             <Button variant="primary" size="xs" onClick={() => src.setAddFormOpen((v) => !v)}>
               <FolderPlus className="size-3" />
-              + Источник
+              {tr("rag.addSourceBtn")}
             </Button>
           </div>
         )}
@@ -545,12 +550,12 @@ export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialS
       <ScrollFade className={cn("min-h-0 flex-1 space-y-4 overflow-y-auto", isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5")}>
         {!isLive ? (
           <div data-rag-offline="true" className="rounded-2xl border border-dashed border-border p-6 text-center text-[12.5px] text-muted-foreground">
-            Управление базой знаний RAG доступно при подключении к серверу проекта.
+            {tr("rag.offlineNotice")}
           </div>
         ) : !src.available ? (
           <div data-rag-unavailable="true" className="space-y-1 rounded-2xl border border-dashed border-border p-6 text-center text-[12.5px] text-muted-foreground">
-            <p className="font-medium text-foreground-secondary">База знаний RAG пока недоступна на сервере</p>
-            <p className="text-[11.5px]">Эндпоинт /api/rag/sources вернул 404. Подключите серверный модуль RAG для управления источниками.</p>
+            <p className="font-medium text-foreground-secondary">{tr("rag.unavailableTitle")}</p>
+            <p className="text-[11.5px]">{tr("rag.unavailableDesc")}</p>
           </div>
         ) : (
           <>
@@ -558,14 +563,14 @@ export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialS
             <RAGAddSourceForm open={src.addFormOpen} submitting={src.submitting} onSubmit={src.addSource} onCancel={() => src.setAddFormOpen(false)} />
             <section className="space-y-2">
               <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-                <span>Источники</span>
+                <span>{tr("rag.sourcesHeading")}</span>
                 <span className="font-mono">{src.sources.length}</span>
               </div>
               {src.loading ? (
-                <div className="rounded-xl border border-dashed border-border p-4 text-center text-[12px] text-muted-foreground">Загрузка источников RAG...</div>
+                <div className="rounded-xl border border-dashed border-border p-4 text-center text-[12px] text-muted-foreground">{tr("rag.loadingSources")}</div>
               ) : src.sources.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-border p-5 text-center text-[12px] text-muted-foreground">
-                  Источники ещё не подключены. Нажмите «+ Источник», чтобы добавить локальную папку.
+                  {tr("rag.noSourcesHint")}
                 </div>
               ) : (
                 <div className="space-y-1.5">

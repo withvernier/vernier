@@ -2,6 +2,7 @@ import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 
 export interface OverlayHeaderProps {
   icon?: React.ReactNode;
@@ -29,11 +30,13 @@ export function OverlayHeader({
   tabs,
   actions,
   onClose,
-  closeLabel = "Вернуться",
+  closeLabel,
   framed = false,
   className,
   onClick,
 }: OverlayHeaderProps) {
+  const t = useT();
+  const effectiveCloseLabel = closeLabel ?? t("common.back");
   return (
     <header
       data-slot="overlay-header"
@@ -64,7 +67,7 @@ export function OverlayHeader({
         {actions}
         {onClose && (
           <Button variant="outline" size="xs" onClick={onClose} className="ml-0.5">
-            {closeLabel}
+            {effectiveCloseLabel}
             <Kbd className="ml-1">Esc</Kbd>
           </Button>
         )}

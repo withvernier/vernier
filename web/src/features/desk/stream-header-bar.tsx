@@ -17,14 +17,15 @@ import {
   RISK_COLOR,
   type DecisionLevel,
 } from "@/lib/color-coding";
+import { type MessageKey, useT } from "@/lib/i18n";
 import type { StreamOriginFilter, StreamScope } from "./stream-sheet";
 
 const DECISION_LEVELS: DecisionLevel[] = ["L1", "L2", "L3", "L4"];
 const RISK_LEVELS: RiskLevel[] = ["low", "medium", "high"];
-const ORIGIN_OPTIONS: { id: StreamOriginFilter; label: string }[] = [
-  { id: "all", label: "Все" },
-  { id: "internal", label: "Внутренние" },
-  { id: "external", label: "Внешние" },
+const ORIGIN_OPTIONS: { id: StreamOriginFilter; labelKey: MessageKey }[] = [
+  { id: "all", labelKey: "stream.filterOriginAll" },
+  { id: "internal", labelKey: "stream.filterOriginInternal" },
+  { id: "external", labelKey: "stream.filterOriginExternal" },
 ];
 
 function FilterLevelRiskFields({
@@ -42,11 +43,12 @@ function FilterLevelRiskFields({
   onToggleRisk: (rk: RiskLevel) => void;
   onToggleDiscrepancyOnly: () => void;
 }) {
+  const t = useT();
   return (
     <>
       <div className="space-y-1.5">
         <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Уровень решения
+          {t("stream.filterLevelHeading")}
         </span>
         <div className="grid grid-cols-2 gap-1.5">
           {DECISION_LEVELS.map((lvl) => {
@@ -76,7 +78,7 @@ function FilterLevelRiskFields({
 
       <div className="space-y-1.5">
         <span className="block text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Риск и сверка
+          {t("stream.filterRiskHeading")}
         </span>
         <div className="flex flex-wrap gap-1.5">
           {RISK_LEVELS.map((rk) => {
@@ -112,9 +114,11 @@ function FilterLevelRiskFields({
         >
           <span className="inline-flex items-center gap-1.5">
             <span className="font-mono font-bold text-danger-fg">≠</span>
-            <span>Только с расхождением</span>
+            <span>{t("stream.filterDiscrepancyOnly")}</span>
           </span>
-          <span className="font-mono text-[10px]">{discrepancyOnly ? "вкл" : "выкл"}</span>
+          <span className="font-mono text-[10px]">
+            {discrepancyOnly ? t("stream.toggleOn") : t("stream.toggleOff")}
+          </span>
         </button>
       </div>
     </>
@@ -150,12 +154,13 @@ function StreamFilterPopover({
   onToggleDiscrepancyOnly: () => void;
   onResetAllFilters: () => void;
 }) {
+  const t = useT();
   return (
     <Popover.Root open={filterOpen} onOpenChange={onFilterOpenChange}>
       <Popover.Trigger
         type="button"
         data-stream-filter-trigger="true"
-        aria-label="Фильтры потока"
+        aria-label={t("stream.filtersAriaLabel")}
         onMouseDown={(e) => e.stopPropagation()}
         className={cn(
           "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[11.5px] font-medium transition-colors cursor-pointer select-none",
@@ -165,7 +170,7 @@ function StreamFilterPopover({
         )}
       >
         <SlidersHorizontal className="size-3.5" />
-        <span>Фильтр</span>
+        <span>{t("stream.filterBtn")}</span>
         {activeFilterCount > 0 && (
           <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-foreground px-1 font-mono text-[9.5px] font-semibold text-surface">
             {activeFilterCount}
@@ -188,7 +193,7 @@ function StreamFilterPopover({
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Источник
+                  {t("stream.filterSourceHeading")}
                 </span>
                 {hasActiveFilters && (
                   <button
@@ -196,7 +201,7 @@ function StreamFilterPopover({
                     onClick={onResetAllFilters}
                     className="text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                   >
-                    Сбросить
+                    {t("stream.filterReset")}
                   </button>
                 )}
               </div>
@@ -215,7 +220,7 @@ function StreamFilterPopover({
                           : "text-muted-foreground hover:text-foreground",
                       )}
                     >
-                      {opt.label}
+                      {t(opt.labelKey)}
                     </button>
                   );
                 })}
@@ -237,27 +242,7 @@ function StreamFilterPopover({
   );
 }
 
-export function StreamHeaderBar({
-  internalPendingTotal,
-  pendingOnly,
-  filterOpen,
-  onFilterOpenChange,
-  activeFilterCount,
-  hasActiveFilters,
-  originFilter,
-  onOriginFilterChange,
-  levels,
-  risks,
-  discrepancyOnly,
-  canClose,
-  onScopeChange,
-  onToggleLevel,
-  onToggleRisk,
-  onToggleDiscrepancyOnly,
-  onResetAllFilters,
-  onFoldSheet,
-  onCloseSheet,
-}: {
+interface StreamHeaderBarProps {
   internalPendingTotal: number;
   pendingOnly: boolean;
   filterOpen: boolean;
@@ -277,14 +262,22 @@ export function StreamHeaderBar({
   onResetAllFilters: () => void;
   onFoldSheet?: () => void;
   onCloseSheet: () => void;
-}) {
+}
+
+export function StreamHeaderBar({
+  internalPendingTotal, pendingOnly, filterOpen, onFilterOpenChange, activeFilterCount,
+  hasActiveFilters, originFilter, onOriginFilterChange, levels, risks, discrepancyOnly,
+  canClose, onScopeChange, onToggleLevel, onToggleRisk, onToggleDiscrepancyOnly,
+  onResetAllFilters, onFoldSheet, onCloseSheet,
+}: StreamHeaderBarProps) {
+  const t = useT();
   return (
     <header className="shrink-0 flex h-[48px] items-center justify-between gap-2 border-b border-border-subtle px-4">
       <div className="flex items-center gap-2 min-w-0">
         <Layers className="size-4 text-muted-foreground shrink-0" />
-        <span className="text-[14px] font-semibold text-foreground">Поток</span>
+        <span className="text-[14px] font-semibold text-foreground">{t("nav.stream")}</span>
         {internalPendingTotal > 0 && (
-          <Tooltip content={pendingOnly ? "Показать весь поток" : "Только ждут решения"}>
+          <Tooltip content={pendingOnly ? t("stream.showAllTooltip") : t("stream.onlyPendingTooltip")}>
             <button
               type="button"
               onClick={() => onScopeChange(pendingOnly ? "active" : "pending")}
@@ -319,12 +312,12 @@ export function StreamHeaderBar({
         />
 
         {onFoldSheet && (
-          <Tooltip content="Свернуть в корешок">
+          <Tooltip content={t("common.foldSheetTooltip")}>
             <Button
               variant="ghost"
               size="icon-sm"
               data-fold-trigger="true"
-              aria-label="Свернуть «Поток» в корешок"
+              aria-label={t("stream.foldStreamAria")}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -337,12 +330,12 @@ export function StreamHeaderBar({
         )}
 
         {canClose && (
-          <Tooltip content="Скрыть «Поток» (W)">
+          <Tooltip content={t("stream.hideStreamTooltip")}>
             <Button
               variant="ghost"
               size="icon-sm"
               data-sheet-close="true"
-              aria-label="Скрыть «Поток»"
+              aria-label={t("stream.hideStreamAria")}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -358,22 +351,7 @@ export function StreamHeaderBar({
   );
 }
 
-export function StreamSearchBar({
-  searchInputRef,
-  query,
-  onQueryChange,
-  hasActiveFilters,
-  pendingOnly,
-  originFilter,
-  levels,
-  risks,
-  discrepancyOnly,
-  onScopeChange,
-  onOriginFilterChange,
-  onLevelsChange,
-  onRisksChange,
-  onClearDiscrepancy,
-}: {
+interface StreamSearchBarProps {
   searchInputRef?: React.RefObject<HTMLInputElement | null>;
   query: string;
   onQueryChange: (q: string) => void;
@@ -388,7 +366,14 @@ export function StreamSearchBar({
   onLevelsChange: (next: DecisionLevel[]) => void;
   onRisksChange: (next: RiskLevel[]) => void;
   onClearDiscrepancy: () => void;
-}) {
+}
+
+export function StreamSearchBar({
+  searchInputRef, query, onQueryChange, hasActiveFilters, pendingOnly, originFilter,
+  levels, risks, discrepancyOnly, onScopeChange, onOriginFilterChange, onLevelsChange,
+  onRisksChange, onClearDiscrepancy,
+}: StreamSearchBarProps) {
+  const t = useT();
   return (
     <div className="shrink-0 space-y-2 border-b border-border-subtle px-3.5 py-2.5">
       <div className="relative flex items-center">
@@ -397,7 +382,7 @@ export function StreamSearchBar({
           ref={searchInputRef}
           value={query}
           onChange={(e) => onQueryChange(e.target.value)}
-          placeholder="Поиск по нитям, задачам и истории…"
+          placeholder={t("stream.searchThreadsPlaceholder")}
           className="h-8 w-full rounded-xl border border-border-subtle bg-surface-subtle/55 pl-8 pr-7 text-[12px] text-foreground placeholder:text-muted-foreground focus:border-border-strong focus:bg-surface focus:outline-none transition-colors"
         />
         {query && (
@@ -405,7 +390,7 @@ export function StreamSearchBar({
             type="button"
             onClick={() => onQueryChange("")}
             className="absolute right-2 text-muted-foreground hover:text-foreground cursor-pointer"
-            aria-label="Очистить поиск"
+            aria-label={t("stream.clearSearchAria")}
           >
             <X className="size-3" />
           </button>
@@ -420,7 +405,7 @@ export function StreamSearchBar({
               onClick={() => onScopeChange("active")}
               className="inline-flex items-center gap-1 rounded-full border border-warning-border bg-warning-bg px-2 py-0.5 text-[10.5px] font-medium text-warning-fg cursor-pointer"
             >
-              Только ждут
+              {t("stream.chipPendingOnly")}
               <X className="size-2.5" />
             </button>
           )}
@@ -430,7 +415,9 @@ export function StreamSearchBar({
               onClick={() => onOriginFilterChange("all")}
               className="inline-flex items-center gap-1 rounded-full border border-border bg-surface-subtle px-2 py-0.5 text-[10.5px] font-medium text-foreground cursor-pointer"
             >
-              {originFilter === "internal" ? "Внутренние" : "Внешние"}
+              {originFilter === "internal"
+                ? t("stream.filterOriginInternal")
+                : t("stream.filterOriginExternal")}
               <X className="size-2.5" />
             </button>
           )}
@@ -467,7 +454,7 @@ export function StreamSearchBar({
               onClick={onClearDiscrepancy}
               className="inline-flex items-center gap-1 rounded-full border border-danger-border bg-danger-bg/60 px-2 py-0.5 text-[10.5px] font-medium text-danger-fg cursor-pointer"
             >
-              ≠ Расхождения
+              {t("stream.chipDiscrepancies")}
               <X className="size-2.5" />
             </button>
           )}

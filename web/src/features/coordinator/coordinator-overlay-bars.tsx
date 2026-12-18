@@ -4,6 +4,7 @@ import type { DaySummaryResponse } from "@/api/generated/model";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { QuietMetricItem, QuietMetricStrip } from "@/components/ui/overlay-shell";
+import { t, useT } from "@/lib/i18n";
 import {
   AUTONOMY_MODES, normalizeAutonomyMode, type CoordinatorAutonomyStatus,
 } from "./coordinator-header-pill";
@@ -40,14 +41,14 @@ export function CoordinatorAutonomyBarView({
             <div className="flex flex-wrap items-center gap-1.5 min-w-0">
               <Clock className="size-3.5 shrink-0" />
               <Badge variant="warning" mono data-autonomy-veto-countdown={entry.id} className="h-4 px-1.5 py-0 text-[10px]">
-                {secs !== null ? `Вето ${secs}с` : "Окно вето"}
+                {secs !== null ? t("coordinator.vetoCountdown", { sec: secs }) : t("coordinator.vetoWindow")}
               </Badge>
               <span className="font-mono font-semibold text-foreground">{entry.task_key}</span>
               <span className="font-mono text-[10.5px] opacity-85">{entry.part_key}</span>
               <span className="truncate text-[11px] opacity-90">{entry.source_branch ? `${entry.source_branch} -> ${entry.target_branch || "main"}` : entry.reason}</span>
             </div>
             <Button type="button" variant="destructive-outline" size="xs" disabled={isBusy || !onVetoMerge} data-autonomy-veto-btn={entry.id} onClick={() => void onVetoMerge?.(entry.id)}>
-              <Ban className="size-3" />{busyAction === `veto:${entry.id}` ? "Отмена…" : "Отменить авто-слияние"}
+              <Ban className="size-3" />{busyAction === `veto:${entry.id}` ? t("coordinator.cancelling") : t("coordinator.cancelAutoMerge")}
             </Button>
           </div>
         );
@@ -55,13 +56,13 @@ export function CoordinatorAutonomyBarView({
       {undoable.map((entry) => (
         <div key={`undo-${entry.id}`} data-autonomy-recent-merge={entry.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-success-border/75 bg-success-bg/45 px-3 py-1.5 text-[11.5px] text-success-fg">
           <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-            <Badge variant="success" mono className="h-4 px-1.5 py-0 text-[10px]">L4 слито{entry.merged_sha ? ` · ${entry.merged_sha.slice(0, 7)}` : ""}</Badge>
+            <Badge variant="success" mono className="h-4 px-1.5 py-0 text-[10px]">{t("coordinator.l4MergedBadge", { sha: entry.merged_sha ? ` · ${entry.merged_sha.slice(0, 7)}` : "" })}</Badge>
             <span className="font-mono font-semibold text-foreground">{entry.task_key}</span>
             <span className="font-mono text-[10.5px] opacity-85">{entry.part_key}</span>
-            <span className="text-[11px] text-muted-foreground">Локально · git push вручную</span>
+            <span className="text-[11px] text-muted-foreground">{t("coordinator.localPushManual")}</span>
           </div>
           <Button type="button" variant="outline" size="xs" disabled={isBusy || !onUndoMerge} data-autonomy-undo-btn={entry.id} onClick={() => void onUndoMerge?.(entry.id)}>
-            <RotateCcw className="size-3" />{busyAction === `undo:${entry.id}` ? "Откат…" : "Откатить L4"}
+            <RotateCcw className="size-3" />{busyAction === `undo:${entry.id}` ? t("coordinator.rollingBack") : t("coordinator.rollbackL4")}
           </Button>
         </div>
       ))}
@@ -69,7 +70,7 @@ export function CoordinatorAutonomyBarView({
         <div data-autonomy-audit-strip="true" className="flex flex-wrap items-center gap-1.5 rounded-xl border border-info-border/75 bg-info-bg/45 px-3 py-1.5 text-[11px] text-info-fg">
           {sampled.map((entry) => (
             <span key={`audit-${entry.id}`} data-autonomy-audit-sampled={entry.id} className="inline-flex flex-wrap items-center gap-1.5 rounded-lg bg-surface/80 px-2 py-0.5 text-foreground">
-              <Badge variant="warning" className="h-4 px-1.5 py-0 text-[10px]"><Eye className="size-2.5" />Выборочный аудит</Badge>
+              <Badge variant="warning" className="h-4 px-1.5 py-0 text-[10px]"><Eye className="size-2.5" />{t("coordinator.sampledAudit")}</Badge>
               {onOpenTask ? (
                 <button type="button" onClick={() => onOpenTask(entry.task_key)} className="font-mono font-semibold hover:underline cursor-pointer">{entry.task_key}</button>
               ) : (
@@ -91,6 +92,7 @@ export function CoordinatorAutonomyBar(props: {
   onUndoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onOpenTask?: (taskCode: string) => void;
 }) {
+  useT();
   const [tickMs, setTickMs] = React.useState(() => props.nowMs ?? Date.now());
   const pendingCount = props.autonomy?.pending_merges?.length ?? 0;
   React.useEffect(() => {
@@ -109,6 +111,7 @@ export function CoordinatorQuietTelemetry({
   autonomy: CoordinatorAutonomyStatus | null; enabled: boolean; limitsOpen: boolean; busyAction: string | null;
   onToggleLimits: () => void; onResetWave: () => Promise<unknown> | void; onOpenAutonomySettings: () => void;
 }) {
+  const t = useT();
   if (!status && !daySummary) return null;
   const isUnlimited = status ? status.wave_budget === 0 : false;
   const isExhausted = Boolean(status && status.wave_budget > 0 && status.wave_used >= status.wave_budget);
@@ -123,7 +126,7 @@ export function CoordinatorQuietTelemetry({
           {status && status.stalled_count > 0 && (
             <Badge variant="warning" mono className="h-5 px-1.5 text-[10px]">
               <AlertTriangle className="size-2.5" />
-              Зависли: {status.stalled_count}
+              {t("coordinator.stalledCount", { count: status.stalled_count })}
             </Badge>
           )}
           {enabled && autonomyMode !== "strict" && (
@@ -143,34 +146,38 @@ export function CoordinatorQuietTelemetry({
               size="xs"
               data-coordinator-limits-toggle="true"
               aria-expanded={limitsOpen}
-              aria-label="Изменить лимиты координатора"
+              aria-label={t("coordinator.editLimitsAria")}
               onClick={onToggleLimits}
               className="h-6 px-2 text-[11px] text-muted-foreground hover:text-foreground"
             >
               <SlidersHorizontal className="size-3" />
-              Лимиты
+              {t("coordinator.limitsBtn")}
             </Button>
           )}
         </>
       }
     >
       <QuietMetricItem
-        label="Активных"
+        label={t("coordinator.metricActive")}
         value={status?.active_count ?? daySummary?.active_runs?.length ?? 0}
         tone={(status?.active_count ?? 0) > 0 ? "success" : "default"}
       />
       <QuietMetricItem
-        label="Ждут"
+        label={t("coordinator.metricWaiting")}
         value={status?.ready_count ?? 0}
         tone={(status?.ready_count ?? 0) > 0 ? "info" : "default"}
       />
       {status && (
         <QuietMetricItem
-          label="Волна"
+          label={t("coordinator.metricWave")}
           data-coordinator-wave-card="true"
           data-wave-state={isUnlimited ? "unlimited" : isExhausted ? "exhausted" : "ok"}
-          value={isUnlimited ? "Без лимита" : `${status.wave_used}/${status.wave_budget}`}
-          secondary={isUnlimited ? `использовано ${status.wave_used} · парал. ${status.max_parallel}` : `парал. ${status.max_parallel}`}
+          value={isUnlimited ? t("coordinator.waveUnlimited") : `${status.wave_used}/${status.wave_budget}`}
+          secondary={
+            isUnlimited
+              ? t("coordinator.waveUsedPar", { used: status.wave_used, parallel: status.max_parallel })
+              : t("coordinator.wavePar", { parallel: status.max_parallel })
+          }
           tone={isExhausted ? "warning" : "default"}
           action={
             isExhausted && enabled ? (
@@ -184,14 +191,14 @@ export function CoordinatorQuietTelemetry({
                 className="h-5 border-warning-border/80 px-1.5 text-[10px] text-warning-fg hover:bg-warning-bg/60"
               >
                 <RefreshCw className="size-2.5" />
-                Сбросить волну
+                {t("coordinator.resetWave")}
               </Button>
             ) : undefined
           }
         />
       )}
       <QuietMetricItem
-        label="Слияний сегодня"
+        label={t("coordinator.metricMergesToday")}
         value={completedMerges}
         tone={completedMerges > 0 ? "success" : "default"}
       />

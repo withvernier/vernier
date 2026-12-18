@@ -11,6 +11,7 @@ import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
@@ -107,6 +108,7 @@ function CoordinatorHeaderBar({
   onOpenChat?: () => void;
   onClose: () => void;
 }) {
+  const t = useT();
   const currentMode: CoordinatorDisplayMode = enabled && status ? normalizeCoordinatorMode(status.mode) : "off";
   const modeMeta = getCoordinatorModeMeta(currentMode);
   const activeCount = status?.active_count ?? 0;
@@ -118,23 +120,23 @@ function CoordinatorHeaderBar({
   const waveLimitReached = currentMode === "armed" && Boolean(status) && !status!.paused_by_breaker && status!.wave_budget > 0 && status!.wave_used >= status!.wave_budget;
   const isBusy = Boolean(busyAction);
   const overlayStatusCode = hasFetchError ? "error" : hasConfigError ? "config-error" : isBreakerPaused ? "breaker" : waveLimitReached ? "wave-limit" : currentMode;
-  const overlayStatusLabel = hasFetchError ? "Ошибка связи" : hasConfigError ? "Ошибка конфигурации" : isBreakerPaused ? "Пауза · breaker" : waveLimitReached && status ? `Авто · лимит ${status.wave_used}/${status.wave_budget}` : modeMeta.label;
+  const overlayStatusLabel = hasFetchError ? t("coordinator.statusConnectionError") : hasConfigError ? t("coordinator.statusConfigError") : isBreakerPaused ? t("coordinator.statusBreakerPaused") : waveLimitReached && status ? t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget }) : modeMeta.label;
 
   const tabItems: Array<{ id: CoordinatorOverlayTab; label: string; badge?: number }> = [
-    { id: "dispatches", label: "Запуски" },
-    { id: "chief", label: "Карточки", badge: pendingCardsCount > 0 ? pendingCardsCount : undefined },
-    { id: "intake", label: "Входящие" },
-    { id: "journal", label: "Дневник" },
-    { id: "runners", label: "Настройки" },
+    { id: "dispatches", label: t("coordinator.dispatches") },
+    { id: "chief", label: t("coordinator.tabCards"), badge: pendingCardsCount > 0 ? pendingCardsCount : undefined },
+    { id: "intake", label: t("coordinator.tabIntake") },
+    { id: "journal", label: t("coordinator.tabJournal") },
+    { id: "runners", label: t("coordinator.tabSettings") },
   ];
 
   return (
     <OverlayHeader
       icon={<Layers className="size-4 text-foreground" />}
-      title="Штаб"
+      title={t("coordinator.title")}
       meta={
         <>
-          <span className="sr-only">Сегодня</span>
+          <span className="sr-only">{t("nav.today")}</span>
           <Status
             variant={hasError ? "danger" : isBreakerPaused || stalledCount > 0 || waveLimitReached ? "warning" : modeMeta.variant}
             ping={hasError || isBreakerPaused || activeCount > 0 || stalledCount > 0}
@@ -145,7 +147,7 @@ function CoordinatorHeaderBar({
         </>
       }
       tabs={
-        <SegmentedTrack role="tablist" aria-label="Разделы Штаба" className="max-w-full overflow-x-auto no-scrollbar">
+        <SegmentedTrack role="tablist" aria-label={t("coordinator.tabsAria")} className="max-w-full overflow-x-auto no-scrollbar">
           {tabItems.map((item) => (
             <SegmentedItem
               key={item.id}
@@ -189,20 +191,20 @@ function CoordinatorHeaderBar({
               <MenuSeparator />
               <MenuItem disabled={!enabled || isBusy} onClick={() => void onRefreshPlan()}>
                 <RefreshCw className={cn("size-3.5", busyAction === "refresh" && "animate-spin")} />
-                <span className="flex-1">Обновить план</span>
+                <span className="flex-1">{t("coordinator.refreshPlan")}</span>
               </MenuItem>
               {activeCount > 0 && (
                 <MenuItem variant="destructive" disabled={!enabled || isBusy} onClick={() => void onStopAll()}>
                   <OctagonX className="size-3.5" />
-                  <span className="flex-1">Стоп всем ({activeCount})</span>
+                  <span className="flex-1">{t("coordinator.stopAllCount", { count: activeCount })}</span>
                 </MenuItem>
               )}
             </MenuContent>
           </Menu>
           {onOpenChat && (
-            <Button variant="outline" size="xs" aria-label="Открыть чат" data-coordinator-open-chat="true" onClick={onOpenChat}>
+            <Button variant="outline" size="xs" aria-label={t("coordinator.openChat")} data-coordinator-open-chat="true" onClick={onOpenChat}>
               <MessageSquare className="size-3" />
-              <span className="hidden sm:inline">Открыть чат</span>
+              <span className="hidden sm:inline">{t("coordinator.openChat")}</span>
             </Button>
           )}
         </>
@@ -221,6 +223,7 @@ function CoordinatorDispatchesWorkspace(props: {
   onStopDispatch: (id: number) => Promise<unknown> | void; onRetryDispatch: (id: number, profileId?: string) => Promise<unknown> | void;
   onResumeDispatch?: (id: number, req?: ResumeRequest) => Promise<unknown> | void; onResumeInterrupted?: (dispatches: Dispatch[]) => Promise<unknown> | void;
 }) {
+  const t = useT();
   const {
     status, runners, defaultProfile, enabled, busyAction, selectedId, onSelectId, initialLogs, nowMs,
     onOpenTask, onSetMode, onApprove, onSkip, onStopDispatch, onRetryDispatch, onResumeDispatch, onResumeInterrupted,
@@ -228,7 +231,7 @@ function CoordinatorDispatchesWorkspace(props: {
   if (!enabled) {
     return (
       <div className="rounded-xl border border-dashed border-border bg-surface/75 px-5 py-10 text-center text-[12.5px] text-muted-foreground">
-        Встроенный координатор работает в Live-режиме при подключении к локальному серверу vrn-desk.
+        {t("coordinator.liveModeRequired")}
       </div>
     );
   }
@@ -246,7 +249,7 @@ function CoordinatorDispatchesWorkspace(props: {
         <ResumeInterruptedBar dispatches={dispatches} enabled={enabled} busyAction={busyAction} onResumeAll={onResumeInterrupted} />
         {nonPendingDispatches.length === 0 && grouped.pending.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border bg-surface/70 px-4 py-8 text-center text-[12px] text-muted-foreground">
-            Нет активных или предложенных запусков. Обновите план, чтобы пересчитать очередь MWIS.
+            {t("coordinator.noDispatches")}
           </div>
         ) : (
           <div className="space-y-2">
@@ -311,6 +314,7 @@ function CoordinatorActiveTabBody({
   props: CoordinatorOverlayViewProps; tab: CoordinatorOverlayTab; runnerList: DetectedRunner[];
   selectedId: number | null; setSelectedId: (id: number) => void; handleOpenTask: (code: string) => void;
 }) {
+  const t = useT();
   const {
     status, defaultProfile, enabled, busyAction, initialLogs = null, initialDryRuns, nowMs = Date.now(),
     onOpenTask, onOpenChat, onSetMode, onApprove, onSkip, onStopDispatch, onRetryDispatch, onResumeDispatch,
@@ -347,11 +351,11 @@ function CoordinatorActiveTabBody({
         {onOpenChat && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 coss-panel">
             <span className="text-[12px] text-foreground-secondary">
-              Диалог с агентом-координатором и история сессий доступны в полноэкранном чате.
+              {t("coordinator.chatBannerHint")}
             </span>
             <Button variant="primary" size="xs" onClick={onOpenChat}>
               <MessageSquare className="size-3" />
-              Открыть чат
+              {t("coordinator.openChat")}
             </Button>
           </div>
         )}
@@ -381,7 +385,7 @@ function CoordinatorActiveTabBody({
     <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar pb-8">
       {!enabled ? (
         <div className="rounded-xl border border-dashed border-border bg-surface/75 px-5 py-10 text-center text-[12.5px] text-muted-foreground">
-          Настройки CLI-агентов доступны в Live-режиме.
+          {t("coordinator.runnersLiveOnly")}
         </div>
       ) : (
         <CoordinatorRunnersPanel
@@ -396,6 +400,7 @@ function CoordinatorActiveTabBody({
 }
 
 export function CoordinatorOverlayView(props: CoordinatorOverlayViewProps) {
+  const t = useT();
   const {
     status, runners, enabled, isError = false, busyAction, initialTab, initialLimitsOpen = false, initialSelectedDispatchId = null,
     nowMs, onClose, onOpenTask, onOpenChat, onSetMode, onRefreshPlan, onStopAll, chiefStatus = null, cards = [], onMarkChiefRead,
@@ -411,7 +416,7 @@ export function CoordinatorOverlayView(props: CoordinatorOverlayViewProps) {
 
   return (
     <motion.div
-      key="overlay-coordinator" role="dialog" aria-modal="true" aria-label="Штаб" data-coordinator-overlay="true"
+      key="overlay-coordinator" role="dialog" aria-modal="true" aria-label={t("coordinator.title")} data-coordinator-overlay="true"
       variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
       onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-[1040px] flex-col overflow-hidden"
     >
@@ -426,18 +431,18 @@ export function CoordinatorOverlayView(props: CoordinatorOverlayViewProps) {
       <div className="flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden px-1">
         {enabled && isError && (
           <div role="alert" data-coordinator-fetch-error="true" className="shrink-0 rounded-xl border border-danger-border bg-danger-bg/75 px-3.5 py-2 text-[12px] text-danger-fg">
-            Не удалось загрузить статус координатора. Проверьте соединение с vrn-desk.
+            {t("coordinator.fetchErrorOverlay")}
           </div>
         )}
         {status?.config_error && (
           <div role="alert" data-coordinator-config-error="true" className="shrink-0 rounded-xl border border-danger-border bg-danger-bg/75 px-3.5 py-2 text-[12px] text-danger-fg">
-            Ошибка конфигурации: {status.config_error}
+            {t("coordinator.configErrorPrefix", { error: status.config_error })}
           </div>
         )}
         {enabled && status?.paused_by_breaker && (
           <div role="alert" data-coordinator-overlay-breaker="true" className="shrink-0 flex items-center gap-2 rounded-xl border border-warning-border bg-warning-bg/75 px-3.5 py-2 text-[12px] text-warning-fg">
             <AlertTriangle className="size-3.5 shrink-0" />
-            <span>{status.pause_reason || "Координатор остановлен предохранителем (breaker)"}</span>
+            <span>{status.pause_reason || t("coordinator.breakerOverlayDefault")}</span>
           </div>
         )}
 

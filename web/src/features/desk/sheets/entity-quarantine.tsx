@@ -8,6 +8,7 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { useT } from "@/lib/i18n";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
 
 function SupersededBanner({
@@ -17,6 +18,7 @@ function SupersededBanner({
   supersededTarget: NonNullable<EntitySheetState["supersededTarget"]>;
   onOpenRelatedTask: EntitySheetProps["onOpenRelatedTask"];
 }) {
+  const t = useT();
   return (
     <div
       data-superseded-banner="true"
@@ -25,7 +27,7 @@ function SupersededBanner({
       <div className="flex items-center gap-2 min-w-0">
         <ArrowRight className="size-3.5 shrink-0 text-muted-foreground" />
         <span className="text-foreground-secondary">
-          Заменена на{" "}
+          {t("sheet.supersededBy")}{" "}
           <span className="font-mono font-semibold text-foreground">
             {supersededTarget.code}
           </span>
@@ -37,7 +39,7 @@ function SupersededBanner({
         size="xs"
         onClick={() => onOpenRelatedTask(supersededTarget.code)}
       >
-        Открыть {supersededTarget.code}
+        {t("today.openCode", { code: supersededTarget.code })}
         <ArrowUpRight className="size-3" />
       </Button>
     </div>
@@ -72,6 +74,7 @@ export function EntityQuarantine({
     | "auditFindings"
     | "handleQuarantineClick"
   >) {
+  const t = useT();
   return (
     <>
       {supersededTarget && (
@@ -91,7 +94,7 @@ export function EntityQuarantine({
             <div className="flex items-center gap-1.5 min-w-0">
               <ShieldAlert className="size-3.5 shrink-0 text-warning-fg" />
               <span className="text-[11.5px] font-semibold text-warning-fg">
-                Карантин
+                {t("sheet.quarantine")}
               </span>
               {entity.channelLabel && (
                 <span className="inline-flex items-center rounded-full border border-warning-border/60 bg-surface/85 px-1.5 py-0 text-[10px] font-medium text-foreground-secondary">
@@ -147,20 +150,21 @@ function QuarantineActions({
     | "handleLinkSelectedTask"
     | "handleQuarantineClick"
   >) {
+  const tr = useT();
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {(activeOpenTasks.length > 0 || suggestedTaskTarget) && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="relative inline-flex items-center">
             <select
-              aria-label="Выбрать задачу для привязки"
+              aria-label={tr("sheet.quarantineSelectTaskAria")}
               data-quarantine-task-picker="true"
               value={selectedLinkTask}
               disabled={isMutating || quarantinePending !== null}
               onChange={(e) => setSelectedLinkTask(e.target.value)}
               className="h-6 max-w-[200px] appearance-none rounded-lg border border-warning-border/70 bg-surface pl-2 pr-5 text-[11px] font-medium text-foreground outline-none transition-colors hover:border-border-strong focus:border-border-strong cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <option value="">Выбрать задачу…</option>
+              <option value="">{tr("sheet.quarantineSelectPlaceholder")}</option>
               {suggestedTaskTarget &&
                 !activeOpenTasks.some(
                   (t) =>
@@ -193,8 +197,8 @@ function QuarantineActions({
           >
             <Link2 className="size-3" />
             {selectedLinkTask
-              ? `Привязать к ${selectedLinkTask}`
-              : "Привязать к задаче"}
+              ? tr("sheet.quarantineLinkTo", { code: selectedLinkTask })
+              : tr("sheet.quarantineLinkTask")}
           </Button>
         </div>
       )}
@@ -206,18 +210,18 @@ function QuarantineActions({
         className="h-6 px-2 text-[11px]"
       >
         <Plus className="size-3" />
-        Создать задачу
+        {tr("footer.createTask")}
       </Button>
       <Button
         variant="ghost"
         size="xs"
         disabled={isMutating || quarantinePending !== null}
         onClick={() => handleQuarantineClick("dismiss")}
-        title="Оставить в карантине / отклонить"
-        aria-label="Оставить в карантине / отклонить"
+        title={tr("sheet.quarantineDismissTitle")}
+        aria-label={tr("sheet.quarantineDismissTitle")}
         className="h-6 px-2 text-[11px] text-warning-fg/85 hover:text-foreground"
       >
-        Отклонить
+        {tr("footer.reject")}
       </Button>
     </div>
   );

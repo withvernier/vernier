@@ -10,6 +10,7 @@ import { CoordinatorOverlay } from "@/features/coordinator/coordinator-overlay";
 import { findKnowledgeDoc, normalizeKnowledgeDocQuery, sheetShortLabel, type DeskSheet } from "@/features/desk/sliding-desk";
 import { cn } from "@/lib/cn";
 import { LEVEL_COLOR } from "@/lib/color-coding";
+import { t, useT } from "@/lib/i18n";
 import { EASE, OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS, SPRING, TRANSITION, staggerDelay } from "@/lib/motion";
 import type { GraphLens, GraphNode, RealityGraph } from "@/lib/reality-graph";
 import { entityStateMeta, parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
@@ -57,26 +58,26 @@ function describeOverlaySheet(
   if (sheet.kind === "stream") {
     const pending = entities.filter((e) => e.isPending).length;
     return {
-      kindLabel: "Поток", title: "Задачи, переписка и предложения",
-      summary: `${entities.length} тредов · ${pending} ждут решения`,
-      footerMeta: "Основная лента", dotClass: "bg-info-fg",
+      kindLabel: t("nav.stream"), title: t("overlay.streamTitle"),
+      summary: t("overlay.streamSummary", { total: entities.length, pending }),
+      footerMeta: t("overlay.streamFooter"), dotClass: "bg-info-fg",
     };
   }
   if (sheet.kind === "entity" || sheet.kind === "diff" || sheet.kind === "spec") {
     const ent = entities.find((e) => e.code === sheet.code);
     const parsedTitle = ent ? parsePriorityPrefix(ent.taskItem?.title || ent.title).cleanTitle : sheet.code;
-    const kindLabel = sheet.kind === "diff" ? `Дифф · ${sheet.code}` : sheet.kind === "spec" ? `План · ${sheet.code}` : sheet.code;
+    const kindLabel = sheet.kind === "diff" ? t("nav.diffShort", { code: sheet.code }) : sheet.kind === "spec" ? t("nav.planShort", { code: sheet.code }) : sheet.code;
     const fileCount = ent ? ent.paths.length || ent.openspecFiles.length : 0;
     const summary = sheet.kind === "diff"
-      ? `${fileCount > 0 ? `${fileCount} путей · ` : ""}${ent?.branch || "main"}`
+      ? `${fileCount > 0 ? t("overlay.diffPathsPrefix", { count: fileCount }) : ""}${ent?.branch || "main"}`
       : sheet.kind === "spec"
-        ? `${ent?.parts.length ?? 0} критериев · ${ent?.openspecChange || "OpenSpec"}`
-        : `${ent ? entityStateMeta(ent).label : ""}${ent?.letters.length ? ` · ${ent.letters.length} сообщ.` : ""}`;
+        ? t("overlay.specSummary", { count: ent?.parts.length ?? 0, change: ent?.openspecChange || "OpenSpec" })
+        : `${ent ? entityStateMeta(ent).label : ""}${ent?.letters.length ? t("overlay.entityMessagesSuffix", { count: ent.letters.length }) : ""}`;
     const footerMeta = sheet.kind === "diff"
-      ? ent?.branch || "Изменения кода"
+      ? ent?.branch || t("overlay.codeChanges")
       : sheet.kind === "spec"
-        ? ent?.openspecChange || "Спецификация"
-        : ent?.isPending ? `${ent.level} · ${LEVEL_COLOR[ent.level].short}` : ent?.branch || "Задача";
+        ? ent?.openspecChange || t("overlay.specFallback")
+        : ent?.isPending ? `${ent.level} · ${LEVEL_COLOR[ent.level].short}` : ent?.branch || t("overlay.taskFallback");
     const dotClass = sheet.kind === "diff" ? "bg-l1-bar" : sheet.kind === "spec" ? "bg-l2-bar" : ent?.isPending ? LEVEL_COLOR[ent.level].dot : "bg-muted-foreground/75";
     return { kindLabel, title: parsedTitle, summary, footerMeta, dotClass };
   }
@@ -84,7 +85,7 @@ function describeOverlaySheet(
     const c4 = realityGraph.nodesById.get(`c4:${sheet.nodeId}`)?.meta?.c4Node;
     return {
       kindLabel: `C4 · ${sheet.nodeId}`, title: c4?.label ?? sheet.nodeId,
-      summary: c4?.tech || "Компонент архитектуры C4", footerMeta: c4?.layer || "C4 компонент", dotClass: "bg-c4-bar",
+      summary: c4?.tech || t("overlay.c4SummaryFallback"), footerMeta: c4?.layer || t("overlay.c4FooterFallback"), dotClass: "bg-c4-bar",
     };
   }
   if (sheet.kind === "doc") {
@@ -92,20 +93,23 @@ function describeOverlaySheet(
     const normalized = normalizeKnowledgeDocQuery(sheet.docQuery) || sheet.docQuery;
     return {
       kindLabel: doc?.code ?? sheetShortLabel(sheet), title: doc?.title ?? normalized,
-      summary: doc?.summary || "Документ базы знаний",
+      summary: doc?.summary || t("overlay.docSummaryFallback"),
       footerMeta: doc?.category === "adr" ? doc.status || "ADR" : "OpenSpec", dotClass: "bg-l2-bar",
     };
   }
   if (sheet.kind === "knowledge") {
     return {
-      kindLabel: "Знания", title: "Каталог OpenSpec, ADR и C4",
-      summary: `${docs.length} документов · поиск и зоны контекста`, footerMeta: "База знаний", dotClass: "bg-l1-bar",
+      kindLabel: t("nav.knowledge"), title: t("overlay.knowledgeTitle"),
+      summary: t("overlay.knowledgeSummary", { count: docs.length }), footerMeta: t("nav.knowledgeBase"), dotClass: "bg-l1-bar",
     };
   }
   return {
-    kindLabel: "Сегодня", title: "Сводка дня и активность",
-    summary: `${daySummary?.active_runs?.length ?? 0} активных запусков · ${daySummary?.merges?.completed_count ?? 0} слияний`,
-    footerMeta: "Сводка смены", dotClass: "bg-success-fg",
+    kindLabel: t("nav.today"), title: t("overlay.todayTitle"),
+    summary: t("overlay.todaySummary", {
+      runs: daySummary?.active_runs?.length ?? 0,
+      merges: daySummary?.merges?.completed_count ?? 0,
+    }),
+    footerMeta: t("overlay.todayFooter"), dotClass: "bg-success-fg",
   };
 }
 
@@ -164,7 +168,7 @@ function ExposeSheetCard(props: {
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onCloseSheet(sheet.id); }}
-              aria-label="Закрыть лист"
+              aria-label={t("nav.closeSheet")}
               className="rounded-md p-1 text-muted-foreground opacity-50 hover:bg-surface-hover hover:text-foreground hover:opacity-100 cursor-pointer"
             >
               <X className="size-3.5" />
@@ -179,15 +183,15 @@ function ExposeSheetCard(props: {
           <ExposeSheetIcon kind={sheet.kind} />
           <span className="truncate font-mono text-[10.5px]">{meta.footerMeta}</span>
           {isFocused && (
-            <span className="shrink-0 rounded-md border border-info-border bg-info-bg px-1.5 py-0 font-mono text-[9.5px] font-medium text-info-fg">фокус</span>
+            <span className="shrink-0 rounded-md border border-info-border bg-info-bg px-1.5 py-0 font-mono text-[9.5px] font-medium text-info-fg">{t("overlay.focusBadge")}</span>
           )}
         </span>
         {total > 1 && (
           <div className="inline-flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
-            <button type="button" disabled={idx === 0} onClick={() => onReorderSheet(idx, idx - 1)} title="Сдвинуть левее" className="rounded-md p-1 text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-25 cursor-pointer disabled:cursor-default">
+            <button type="button" disabled={idx === 0} onClick={() => onReorderSheet(idx, idx - 1)} title={t("overlay.moveLeft")} className="rounded-md p-1 text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-25 cursor-pointer disabled:cursor-default">
               <ArrowLeft className="size-3" />
             </button>
-            <button type="button" disabled={idx === total - 1} onClick={() => onReorderSheet(idx, idx + 1)} title="Сдвинуть правее" className="rounded-md p-1 text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-25 cursor-pointer disabled:cursor-default">
+            <button type="button" disabled={idx === total - 1} onClick={() => onReorderSheet(idx, idx + 1)} title={t("overlay.moveRight")} className="rounded-md p-1 text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-25 cursor-pointer disabled:cursor-default">
               <ArrowRight className="size-3" />
             </button>
           </div>
@@ -203,19 +207,20 @@ function ExposeOverlayPanel(props: {
   onFocusSheet: (sheetId: string) => void; onCloseSheet: (sheetId: string) => void;
   onReorderSheet: (fromIdx: number, toIdx: number) => void; onClose: () => void;
 }) {
+  const tr = useT();
   const { sheets, focusedSheetId, entities, docs, daySummary, realityGraph, onFocusSheet, onCloseSheet, onReorderSheet, onClose } = props;
   return (
     <motion.div
-      key="overlay-expose" role="dialog" aria-modal="true" aria-label="Обзор стола"
+      key="overlay-expose" role="dialog" aria-modal="true" aria-label={tr("overlay.exposeTitle")}
       variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
       onClick={(e) => e.stopPropagation()}
       className="flex h-full w-full max-w-[1040px] flex-col overflow-hidden"
     >
       <OverlayHeader
         icon={<LayoutGrid className="size-4 text-muted-foreground" />}
-        title="Обзор стола"
+        title={tr("overlay.exposeTitle")}
         meta={<span className="font-mono text-[11px] text-muted-foreground">{sheets.length}</span>}
-        hint="кликните лист, нажмите 1–6 или измените порядок стрелками"
+        hint={tr("overlay.exposeHint")}
         onClose={onClose}
       />
       <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar px-1 py-1 pb-8">
@@ -310,6 +315,7 @@ export interface DeskOverlayStageProps {
 }
 
 export function DeskOverlayStage(props: DeskOverlayStageProps) {
+  const tr = useT();
   const {
     mode, onClose, onSwitchMode, sheets, focusedSheetId, entities, docs, daySummary,
     isLive, isInboxZero, realityGraph, graphLens, onGraphLensChange, paletteActions,
@@ -372,11 +378,11 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
             )}
             {mode.kind === "knowledge" && (
               <motion.div
-                key="overlay-knowledge" role="dialog" aria-modal="true" aria-label="Знания"
+                key="overlay-knowledge" role="dialog" aria-modal="true" aria-label={tr("nav.knowledge")}
                 variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
                 onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-[1040px] flex-col overflow-hidden"
               >
-                <React.Suspense fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">Загрузка базы знаний…</div>}>
+                <React.Suspense fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">{tr("overlay.loadingKnowledge")}</div>}>
                   <LazyKnowledgeNavigatorSheet
                     layout="overlay" docs={docs} isLive={isLive} initialMode={mode.tab} openDocIds={openDocIds}
                     onOpenDoc={(docQuery) => { onClose(); onOpenDocFromOverlay(docQuery); }} onCloseSheet={onClose}
@@ -389,7 +395,7 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
                 key="overlay-graph" variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
                 className="flex h-full w-full items-center justify-center overflow-hidden"
               >
-                <React.Suspense fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">Загрузка графа реальности…</div>}>
+                <React.Suspense fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">{tr("overlay.loadingGraph")}</div>}>
                   <LazyGraphOverlay
                     embedded open graph={realityGraph} sheets={sheets} focusedSheetId={focusedSheetId}
                     entities={entities} docs={docs} lens={graphLens} onLensChange={onGraphLensChange}
@@ -401,7 +407,7 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
             )}
             {mode.kind === "search" && (
               <motion.div
-                key="overlay-search" role="dialog" aria-modal="true" aria-label="Поиск и палитра команд"
+                key="overlay-search" role="dialog" aria-modal="true" aria-label={tr("nav.searchTitle")}
                 variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
                 onClick={(e) => e.stopPropagation()} className="w-[min(92vw,680px)]"
               >

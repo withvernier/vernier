@@ -1,4 +1,5 @@
 import deskFetch from "@/api/mutator";
+import { t } from "@/lib/i18n";
 import type { DiceStatusVariant } from "./types";
 
 export type CoordinatorJournalKind = "note" | "wave_summary" | "daily_digest" | "operator_note";
@@ -43,15 +44,15 @@ export interface JournalDayGroup {
 }
 
 const KIND_META: Record<string, { label: string; variant: DiceStatusVariant }> = {
-  daily_digest: { label: "Итог дня", variant: "info" },
-  wave_summary: { label: "Итог волны", variant: "success" },
-  note: { label: "Заметка Шефа", variant: "neutral" },
-  operator_note: { label: "Заметка оператора", variant: "warning" },
+  daily_digest: { get label() { return t("coordinator.journalKindDailyDigest"); }, variant: "info" },
+  wave_summary: { get label() { return t("coordinator.journalKindWaveSummary"); }, variant: "success" },
+  note: { get label() { return t("coordinator.journalKindNote"); }, variant: "neutral" },
+  operator_note: { get label() { return t("coordinator.journalKindOperatorNote"); }, variant: "warning" },
 };
 
 export function getJournalKindMeta(kind?: string | null): { label: string; variant: DiceStatusVariant } {
   const key = (kind || "").trim().toLowerCase();
-  return KIND_META[key] ?? { label: key || "Запись", variant: "neutral" };
+  return KIND_META[key] ?? { label: key || t("coordinator.journalKindFallback"), variant: "neutral" };
 }
 
 export function extractJournalRefs(refs?: CoordinatorJournalEntry["refs_json"]): string[] {
@@ -82,8 +83,12 @@ export function extractJournalFactChips(
   if (!facts || typeof facts !== "object") return [];
   const chips: Array<{ label: string; value: string }> = [];
   const pairs: Array<[string, string]> = [
-    ["merged_tasks", "Влито"], ["l4_rollbacks", "Откаты L4"], ["breaker_trips", "Breaker"],
-    ["friction_clusters", "Трение"], ["card_decisions", "Карточки"], ["tokens_total", "Токены"],
+    ["merged_tasks", t("coordinator.journalFactMerged")],
+    ["l4_rollbacks", t("coordinator.journalFactRollbacks")],
+    ["breaker_trips", "Breaker"],
+    ["friction_clusters", t("coordinator.journalFactFriction")],
+    ["card_decisions", t("coordinator.journalFactCards")],
+    ["tokens_total", t("coordinator.journalFactTokens")],
   ];
   for (const [key, label] of pairs) {
     const raw = facts[key];

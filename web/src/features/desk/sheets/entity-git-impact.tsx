@@ -14,20 +14,12 @@ import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { cn } from "@/lib/cn";
+import { plural, t, useT } from "@/lib/i18n";
 import { normalizeSpecSlug } from "@/lib/nav-graph";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
 
 const MAX_INLINE_SPECS = 2;
 const MAX_INLINE_FILES = 4;
-
-function pluralRu(n: number, one: string, few: string, many: string): string {
-  const mod100 = n % 100;
-  const mod10 = n % 10;
-  if (mod100 >= 11 && mod100 <= 14) return many;
-  if (mod10 === 1) return one;
-  if (mod10 >= 2 && mod10 <= 4) return few;
-  return many;
-}
 
 export function EntityGitImpact({
   entity,
@@ -140,7 +132,7 @@ function TaskOverlaps({
       <div className="rounded-xl border border-warning-border/80 bg-warning-bg/35 p-3 space-y-2">
         <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-warning-fg">
           <AlertTriangle className="size-3.5 shrink-0" />
-          Пересечение с активными задачами ({overlaps.length})
+          {t("sheet.gitImpactOverlaps", { count: overlaps.length })}
         </div>
         <div className="space-y-1.5">
           {overlaps.map((ov, idx) => {
@@ -170,7 +162,7 @@ function TaskOverlaps({
                     onClick={() => onOpenRelatedTask(targetCode)}
                     className="h-6 px-2 text-[11px]"
                   >
-                    Открыть {targetCode}
+                    {t("today.openCode", { code: targetCode })}
                     <ArrowUpRight className="size-3" />
                   </Button>
                 )}
@@ -289,7 +281,7 @@ function ImpactLinks({
     <div className="space-y-1.5">
       <div className="flex flex-wrap items-center gap-1.5">
         <span className="mr-0.5 font-mono text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
-          Контур:
+          {t("sheet.gitImpactContour")}
         </span>
         {effectiveC4.map((compId) => (
           <ImpactC4Chip
@@ -316,8 +308,13 @@ function ImpactLinks({
             className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-subtle/75 px-2 py-0.5 font-mono text-[11px] font-medium text-foreground-secondary hover:border-border-strong hover:text-foreground transition-colors cursor-pointer"
           >
             {specsExpanded
-              ? "Свернуть спеки ▴"
-              : `+${extraSpecs.length} ${pluralRu(extraSpecs.length, "спека", "спеки", "спек")} ▾`}
+              ? t("sheet.gitImpactCollapseSpecs")
+              : plural(extraSpecs.length, {
+                  one: t("sheet.gitImpactMoreSpecsOne"),
+                  few: t("sheet.gitImpactMoreSpecsFew"),
+                  many: t("sheet.gitImpactMoreSpecsMany"),
+                  other: t("sheet.gitImpactMoreSpecsMany"),
+                })}
           </button>
         )}
         {adrCodes.length > 0 && (
@@ -331,7 +328,7 @@ function ImpactLinks({
           >
             <BookOpen className="size-3" />
             <span>
-              {adrsExpanded ? "Свернуть ADR ▴" : `ADR (${adrCodes.length}) ▾`}
+              {adrsExpanded ? t("sheet.gitImpactCollapseAdr") : `ADR (${adrCodes.length}) ▾`}
             </span>
           </button>
         )}
@@ -400,10 +397,10 @@ function DriftResult({
             <AlertTriangle className="size-3.5 shrink-0" />
           )}
           {driftResult.reflexion_ok === false
-            ? "Обнаружен архитектурный дрифт"
+            ? t("sheet.gitImpactDriftFound")
             : driftResult.reflexion_ok === true
-              ? "Связи C4 соответствуют архитектуре"
-              : "Статус C4 не подтверждён (нет данных reflexion)"}
+              ? t("sheet.gitImpactDriftOk")
+              : t("sheet.gitImpactDriftUnverified")}
         </span>
         <span className="font-mono text-[10.5px] text-muted-foreground">
           {driftResult.commit_sha?.slice(0, 7) || commitSha.slice(0, 7)}
@@ -414,7 +411,7 @@ function DriftResult({
         driftResult.divergences.length > 0 && (
           <div className="space-y-1">
             <div className="text-[10.5px] font-semibold uppercase tracking-wider text-danger-fg">
-              Незадекларированные связи ({driftResult.divergences.length})
+              {t("sheet.gitImpactDivergences", { count: driftResult.divergences.length })}
             </div>
             <ul className="space-y-0.5 font-mono text-[11px] text-foreground-secondary">
               {driftResult.divergences.map((div, idx) => (
@@ -432,7 +429,7 @@ function DriftResult({
         driftResult.absences.length > 0 && (
           <div className="space-y-1">
             <div className="text-[10.5px] font-semibold uppercase tracking-wider text-warning-fg">
-              Отсутствующие связи ({driftResult.absences.length})
+              {t("sheet.gitImpactAbsences", { count: driftResult.absences.length })}
             </div>
             <ul className="space-y-0.5 font-mono text-[11px] text-foreground-secondary">
               {driftResult.absences.map((abs, idx) => (
@@ -450,14 +447,14 @@ function DriftResult({
         driftResult.stale_claims.length > 0 && (
           <div className="space-y-1">
             <div className="text-[10.5px] font-semibold uppercase tracking-wider text-warning-fg">
-              Устаревшие утверждения ({driftResult.stale_claims.length})
+              {t("sheet.gitImpactStaleClaims", { count: driftResult.stale_claims.length })}
             </div>
             <ul className="space-y-0.5 text-[11.5px] text-foreground-secondary">
               {driftResult.stale_claims.map((cl, idx) => (
                 <li key={`stale-${idx}`}>
                   {typeof cl === "string"
                     ? cl
-                    : cl.statement || cl.id || "Утверждение"}
+                    : cl.statement || cl.id || t("sheet.gitImpactClaimFallback")}
                 </li>
               ))}
             </ul>
@@ -485,7 +482,7 @@ function ChangedFiles({
       <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
         <span className="inline-flex items-center gap-1">
           <FolderGit2 className="size-3" />
-          Затронутые файлы ({files.length})
+          {t("sheet.gitImpactFiles", { count: files.length })}
         </span>
       </div>
       <div className="flex flex-wrap items-center gap-1.5">
@@ -501,8 +498,13 @@ function ChangedFiles({
             className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-subtle/75 px-2 py-0.5 font-mono text-[11px] font-medium text-foreground-secondary hover:border-border-strong hover:text-foreground transition-colors cursor-pointer"
           >
             {oobFilesExpanded
-              ? "Свернуть ▴"
-              : `+${hiddenFilesCount} ${pluralRu(hiddenFilesCount, "файл", "файла", "файлов")} ▾`}
+              ? t("sheet.gitImpactCollapseFiles")
+              : plural(hiddenFilesCount, {
+                  one: t("sheet.gitImpactMoreFilesOne"),
+                  few: t("sheet.gitImpactMoreFilesFew"),
+                  many: t("sheet.gitImpactMoreFilesMany"),
+                  other: t("sheet.gitImpactMoreFilesMany"),
+                })}
           </button>
         )}
       </div>
@@ -518,19 +520,20 @@ function GitImpactHeader({
   EntitySheetState,
   "driftChecking" | "handleCheckOobDrift"
 >) {
+  const tr = useT();
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
       <div className="flex items-center gap-2 min-w-0">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           <GitCommitHorizontal className="size-3.5 text-warning-fg shrink-0" />
-          Прямой коммит мимо harness
+          {tr("sheet.gitImpactTitle")}
         </span>
         {reflexionState === false && (
           <span
             data-oob-reflexion-state="drift"
             className="inline-flex items-center rounded-full border border-danger-border/80 bg-danger-bg/65 px-2 py-0.5 font-mono text-[10px] font-medium text-danger-fg"
           >
-            ≠ C4 дрифт
+            {tr("sheet.gitImpactDriftBadge")}
           </span>
         )}
         {reflexionState === true && (
@@ -546,7 +549,7 @@ function GitImpactHeader({
             data-oob-reflexion-state="unverified"
             className="inline-flex items-center rounded-full border border-warning-border/80 bg-warning-bg/55 px-2 py-0.5 font-mono text-[10px] font-medium text-warning-fg"
           >
-            ? C4 не проверен
+            {tr("sheet.gitImpactUnverifiedBadge")}
           </span>
         )}
       </div>
@@ -558,7 +561,7 @@ function GitImpactHeader({
         onClick={() => void handleCheckOobDrift()}
       >
         <RefreshCw className={cn("size-3", driftChecking && "animate-spin")} />
-        {driftChecking ? "Проверяю…" : "Проверить дрифт"}
+        {driftChecking ? tr("footer.checkingDrift") : tr("footer.checkDrift")}
       </Button>
     </div>
   );

@@ -17,6 +17,7 @@ import { PlanRowsView } from "@/components/ui/plan-rows-view";
 import { ThreadStream } from "@/features/inbox/thread-stream";
 import { hasTimeline, originalLetter } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import { parsePlanRows } from "@/lib/plan-rows";
 import { dedupeUnblocks } from "@/lib/stream-entities";
 import { entityStateMeta } from "@/lib/stream-items";
@@ -82,6 +83,7 @@ function ConversationRemarks({
   | "onDeleteRemark"
   | "onPromoteRemarkToSpec"
 >) {
+  const t = useT();
   return (
     <>
       {/* Unified Remarks Draft (live-synced between Thread, Plan, and Diff sheets!) */}
@@ -90,7 +92,7 @@ function ConversationRemarks({
           <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-info-fg">
             <span className="inline-flex items-center gap-1.5">
               <MessageSquareQuote className="size-3.5" />
-              Черновик замечаний ({remarks.length})
+              {t("sheet.remarksDraftTitle", { count: remarks.length })}
             </span>
             {entity.isPending && !entity.closedStatus && (
               <button
@@ -98,7 +100,7 @@ function ConversationRemarks({
                 onClick={() => onOpenReturnDialog()}
                 className="normal-case font-medium underline underline-offset-2 cursor-pointer"
               >
-                Отправить с возвратом
+                {t("sheet.sendWithReturn")}
               </button>
             )}
           </div>
@@ -127,16 +129,16 @@ function ConversationRemarks({
                         type="button"
                         onClick={() => onPromoteRemarkToSpec(rm)}
                         className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:border-l2-border hover:bg-l2-bg/50 hover:text-l2-fg transition-colors cursor-pointer"
-                        title="Оформить замечание как черновик критерия OpenSpec"
+                        title={t("sheet.promoteRemarkTooltip")}
                       >
                         <Layers className="size-2.5" />
-                        <span>В критерий OpenSpec</span>
+                        <span>{t("sheet.promoteRemarkBtn")}</span>
                       </button>
                     )}
                     <button
                       type="button"
-                      aria-label="Удалить замечание"
-                      title="Удалить замечание"
+                      aria-label={t("sheet.deleteRemarkAria")}
+                      title={t("sheet.deleteRemarkAria")}
                       onClick={() => onDeleteRemark(rm.id)}
                       className="text-muted-foreground hover:text-danger-fg cursor-pointer shrink-0"
                     >
@@ -167,6 +169,7 @@ function ConversationRelations({
   ConversationProps,
   "parentEntity" | "childEntities" | "progress" | "onOpenRelatedTask"
 >) {
+  const t = useT();
   return (
     <>
       {/* Parent / Child Subtasks */}
@@ -178,7 +181,7 @@ function ConversationRelations({
         >
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
-              В группе
+              {t("sheet.inGroup")}
             </span>
             <span className="font-mono text-[11.5px] font-medium text-foreground shrink-0">
               {parentEntity.code}
@@ -196,7 +199,7 @@ function ConversationRelations({
           <CardHeader className="border-b border-border-subtle py-3">
             <CardTitle className="flex items-center gap-2">
               <ListTree className="size-4 text-muted-foreground" />
-              Подзадачи ({childEntities.length})
+              {t("sheet.subtasks", { count: childEntities.length })}
             </CardTitle>
             {progress && (
               <span className="font-mono text-[11px] text-muted-foreground">
@@ -278,6 +281,7 @@ function ConversationCriticalGate({
   isMutating,
   onDecideCritical,
 }: Pick<ConversationProps, "entity" | "isMutating" | "onDecideCritical">) {
+  const t = useT();
   const critical = entity.liveRef?.critical;
   if (!critical || !entity.inboxItem) return null;
   const hasBefore = hasMeaningfulCriticalValue(critical.before);
@@ -290,8 +294,8 @@ function ConversationCriticalGate({
     <div data-slot="critical-gate" className="space-y-3">
       <div className="text-[11px] font-semibold uppercase tracking-wider text-danger-fg">
         {critical.part
-          ? `Критичное отклонение L3 · ${critical.part}`
-          : "Критичное отклонение L3"}
+          ? t("sheet.criticalL3PartTitle", { part: critical.part })
+          : t("sheet.criticalL3Title")}
       </div>
       {(hasBefore || hasChange) && (
         <div
@@ -303,7 +307,7 @@ function ConversationCriticalGate({
           {hasBefore && (
             <div className="rounded-xl border border-border bg-surface-subtle/40 p-3 text-[12.5px]">
               <div className="mb-1 text-[10px] font-semibold uppercase text-muted-foreground">
-                По плану
+                {t("sheet.criticalBefore")}
               </div>
               {critical.before}
             </div>
@@ -311,7 +315,7 @@ function ConversationCriticalGate({
           {hasChange && (
             <div className="rounded-xl border border-warning-border bg-warning-bg/35 p-3 text-[12.5px]">
               <div className="mb-1 text-[10px] font-semibold uppercase text-warning-fg">
-                Отклонение
+                {t("sheet.criticalChange")}
               </div>
               {critical.change}
             </div>
@@ -332,7 +336,7 @@ function ConversationCriticalGate({
             onClick={() => onDecideCritical(entity.inboxItem!, "approve")}
           >
             <Check className="size-3.5" />
-            Разрешить L3
+            {t("footer.allowL3")}
           </Button>
           <Button
             variant="destructive-outline"
@@ -341,7 +345,7 @@ function ConversationCriticalGate({
             onClick={() => onDecideCritical(entity.inboxItem!, "return")}
           >
             <RotateCcw className="size-3.5" />
-            Запретить
+            {t("footer.forbid")}
           </Button>
         </div>
       )}
@@ -406,6 +410,7 @@ function ConversationOptions({
   isMutating,
   onAnswerQuestion,
 }: Pick<ConversationProps, "entity" | "isMutating" | "onAnswerQuestion">) {
+  const t = useT();
   return (
     <>
       {entity.liveRef?.options &&
@@ -413,7 +418,7 @@ function ConversationOptions({
         entity.inboxItem && (
           <div data-slot="question-options" className="space-y-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-l1-fg">
-              Выберите вариант (L1)
+              {t("sheet.chooseOptionL1")}
             </span>
             <div className="grid gap-2">
               {entity.liveRef.options.map((opt, idx) => {
@@ -497,12 +502,13 @@ function ConversationUnblocks({
   entity,
   onOpenRelatedTask,
 }: Pick<ConversationProps, "entity" | "onOpenRelatedTask">) {
+  const t = useT();
   const unblocks = dedupeUnblocks(entity.unblocks);
   if (unblocks.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center gap-1.5 px-1 pt-1">
       <span className="inline-flex items-center gap-1 text-[11px] font-medium text-muted-foreground">
-        <Sparkles className="size-3" /> Разблокирует:
+        <Sparkles className="size-3" /> {t("sheet.unblocksLabel")}
       </span>
       {unblocks.map((u) => {
         const match = u.match(/\b(VRN-\d+)\b(?:\s*[·—:]\s*(.+))?/i);

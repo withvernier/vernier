@@ -22,6 +22,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { type DiffFocusTarget } from "@/features/stream/stream-diff-pane";
 import { extractAffectedPlanContext } from "@/lib/reality-graph";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import { computeEntityProgress, type StreamEntity } from "@/lib/stream-items";
 import { humanPartStateLabel, humanDecisionLabel } from "./sheet-labels";
 import type { SpecSheetProps } from "./plan-sheet";
@@ -38,6 +39,7 @@ export function PlanSheetHeader({
 > & {
   progress: ReturnType<typeof computeEntityProgress>;
 }) {
+  const t = useT();
   return (
     <header className="shrink-0 flex h-[48px] items-center justify-between gap-2 border-b border-border-subtle px-4">
       <div className="flex items-center gap-2 min-w-0 overflow-hidden">
@@ -45,7 +47,7 @@ export function PlanSheetHeader({
           <Layers className="size-3.5" />
         </span>
         <span className="truncate font-mono text-[12.5px] font-semibold text-foreground">
-          План · {entity.code}
+          {t("nav.planShort", { code: entity.code })}
         </span>
         {progress && (
           <Badge variant="outline" mono>
@@ -58,17 +60,17 @@ export function PlanSheetHeader({
         {entity.hasDiff && (
           <Button variant="outline" size="xs" onClick={() => onOpenDiffSheet()}>
             <FileCode2 className="size-3 text-l1-fg" />
-            Дифф
+            {t("nav.diff")}
             <ArrowRight className="size-3" />
           </Button>
         )}
         {onFoldSheet && (
-          <Tooltip content="Свернуть в корешок">
+          <Tooltip content={t("common.foldSheetTooltip")}>
             <Button
               variant="ghost"
               size="icon-sm"
               data-fold-trigger="true"
-              aria-label="Свернуть лист в корешок"
+              aria-label={t("common.foldSheetAria")}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -79,12 +81,12 @@ export function PlanSheetHeader({
             </Button>
           </Tooltip>
         )}
-        <Tooltip content="Закрыть лист (W)">
+        <Tooltip content={t("common.closeSheetTooltip")}>
           <Button
             variant="ghost"
             size="icon-sm"
             data-sheet-close="true"
-            aria-label="Закрыть лист"
+            aria-label={t("nav.closeSheet")}
             onClick={onCloseSheet}
           >
             <X className="size-3.5" />
@@ -102,15 +104,16 @@ export function PlanCriteria({
   entity: StreamEntity;
   progress: ReturnType<typeof computeEntityProgress>;
 }) {
+  const t = useT();
   return (
     <>
       {entity.parts.length > 0 && (
         <section className="space-y-2.5">
           <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground/85">
-            <span>Критерии приёмки ({entity.parts.length})</span>
+            <span>{t("sheet.planCriteriaHeading", { count: entity.parts.length })}</span>
             {progress && (
               <span className="font-mono">
-                {progress.done}/{progress.total} принято
+                {t("sheet.planCriteriaAccepted", { done: progress.done, total: progress.total })}
               </span>
             )}
           </div>

@@ -4,6 +4,7 @@ import { AlertTriangle, Archive, ChevronRight, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { VirtualList } from "@/components/ui/virtual-list";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import type { StreamRowVariant } from "./stream-entity-row";
 import type { StreamGroups } from "./stream-sheet-filters";
@@ -49,6 +50,7 @@ function StreamSectionRows({
 }
 
 function StreamQuietDayBanner({ targetBranch }: { targetBranch?: string }) {
+  const t = useT();
   const branch = targetBranch?.trim();
   return (
     <div
@@ -57,7 +59,7 @@ function StreamQuietDayBanner({ targetBranch }: { targetBranch?: string }) {
     >
       <span className="inline-flex items-center gap-1.5">
         <span className="size-1.5 rounded-full bg-success-fg" />
-        <span>Всё чисто · 0 ждут решения</span>
+        <span>{t("stream.quietDay")}</span>
       </span>
       {branch && (
         <span
@@ -92,6 +94,7 @@ function StreamEmptyOrErrorState({
   onRefresh?: () => void;
   onResetFiltersAndQuery: () => void;
 }) {
+  const t = useT();
   if (loadError) {
     return (
       <div
@@ -101,15 +104,15 @@ function StreamEmptyOrErrorState({
       >
         <div className="inline-flex items-center gap-1.5 text-[12px] font-medium text-danger-fg">
           <AlertTriangle className="size-3.5 shrink-0" />
-          <span>Не удалось загрузить поток задач</span>
+          <span>{t("stream.loadErrorTitle")}</span>
         </div>
         <p className="text-[11px] text-muted-foreground">
-          Проверьте подключение к vrn-desk и повторите попытку
+          {t("stream.loadErrorHint")}
         </p>
         {onRefresh && (
           <Button variant="outline" size="xs" onClick={onRefresh}>
             <RefreshCw className="size-3" />
-            Повторить
+            {t("common.retry")}
           </Button>
         )}
       </div>
@@ -125,8 +128,8 @@ function StreamEmptyOrErrorState({
       >
         <p className="text-[12px] text-muted-foreground">
           {branch
-            ? `В ветке ${branch} пока нет задач и предложений`
-            : "В проекте пока нет задач и предложений"}
+            ? t("stream.emptyBranch", { branch })
+            : t("stream.emptyProject")}
         </p>
       </div>
     );
@@ -141,11 +144,11 @@ function StreamEmptyOrErrorState({
     >
       <p className="text-[12px] text-muted-foreground">
         {allPendingResolved
-          ? "Все решения приняты"
-          : "По запросу ничего не найдено"}
+          ? t("stream.allDecided")
+          : t("stream.noMatches")}
       </p>
       <Button variant="outline" size="xs" onClick={onResetFiltersAndQuery}>
-        Сбросить фильтры
+        {t("stream.resetFilters")}
       </Button>
     </div>
   );
@@ -166,17 +169,19 @@ export function StreamWaitingSection({
   renderRow: RenderStreamRow;
   onOpenEntity: (code: string) => void;
 }) {
+  const t = useT();
   if (items.length === 0) return null;
+  const waitingLabel = t("stream.sectionWaiting");
   return (
     <section
-      aria-label="Ждут решения"
+      aria-label={waitingLabel}
       className="overflow-hidden rounded-2xl border border-warning-border/75 bg-surface shadow-[0_2px_10px_-6px_oklch(0_0_0/10%)]"
     >
       <div className="flex items-center justify-between gap-2 border-b border-warning-border/45 bg-warning-bg/35 px-3.5 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <span className="size-1.5 shrink-0 rounded-full bg-warning-fg" />
           <span className="truncate text-[11px] font-semibold tracking-tight text-warning-fg">
-            Ждут решения
+            {waitingLabel}
           </span>
           <span className="font-mono text-[10.5px] font-medium text-warning-fg/80 tabular-nums">
             {items.length}
@@ -190,7 +195,7 @@ export function StreamWaitingSection({
             onClick={() => onOpenEntity(items[0].code)}
             className="h-[22px] rounded-md border border-warning-border/75 bg-surface/85 px-1.5 py-0 text-[10px] font-medium text-warning-fg transition-colors hover:bg-surface cursor-pointer whitespace-nowrap"
           >
-            Разобрать →
+            {t("stream.triageBtn")}
           </button>
         </div>
       </div>
@@ -215,11 +220,13 @@ function StreamInWorkSection({
   scrollRef?: React.RefObject<HTMLElement | null>;
   renderRow: RenderStreamRow;
 }) {
+  const t = useT();
   if (items.length === 0) return null;
+  const inWorkLabel = t("stream.sectionInWork");
   const liveWorkerCount = items.filter((item) => item.runs.length > 0).length;
   return (
     <section
-      aria-label="В работе"
+      aria-label={inWorkLabel}
       className="overflow-hidden rounded-2xl border border-border/85 bg-surface shadow-[0_1px_3px_oklch(0_0_0/4%)]"
     >
       <div className="flex items-center justify-between border-b border-border-subtle/80 bg-surface-subtle/45 px-3.5 py-2">
@@ -231,11 +238,11 @@ function StreamInWorkSection({
             </span>
           )}
           <span className="text-[11px] font-semibold tracking-tight text-muted-foreground">
-            В работе
+            {inWorkLabel}
           </span>
           {liveWorkerCount > 0 && (
             <span className="rounded-md border border-info-border/70 bg-info-bg/50 px-1.5 py-0 font-mono text-[9.5px] font-medium text-info-fg tabular-nums">
-              {liveWorkerCount} актив.
+              {t("stream.activeCount", { count: liveWorkerCount })}
             </span>
           )}
         </div>
@@ -308,10 +315,12 @@ function StreamArchiveSection({
   renderRow: RenderStreamRow;
   onToggleArchive: () => void;
 }) {
+  const t = useT();
   if (restArchive.length === 0) return null;
+  const archiveLabel = t("stream.sectionArchive");
   return (
     <section
-      aria-label="Архив"
+      aria-label={archiveLabel}
       className="overflow-hidden rounded-2xl border border-border-subtle bg-surface-subtle/35 transition-colors"
     >
       <button
@@ -327,7 +336,7 @@ function StreamArchiveSection({
             )}
           />
           <Archive className="size-3 text-muted-foreground/75" />
-          <span>Архив</span>
+          <span>{archiveLabel}</span>
         </span>
         <span className="font-mono text-[10.5px] text-muted-foreground/80">
           {restArchive.length}
@@ -403,9 +412,10 @@ export function StreamSectionsBody({
   onResetFiltersAndQuery,
   onRefresh,
 }: StreamSectionsBodyProps) {
+  const t = useT();
   const recentLabel = targetBranch?.trim()
-    ? `Недавно в ${targetBranch.trim()}`
-    : "Недавно завершённые";
+    ? t("stream.sectionRecentInBranch", { branch: targetBranch.trim() })
+    : t("stream.sectionRecentCompleted");
   return (
     <>
       {isQuietDay && !loadError && (
@@ -425,7 +435,7 @@ export function StreamSectionsBody({
         onOpenEntity={onOpenEntity}
       />
       <StreamSimpleSection
-        label="Внешние сигналы"
+        label={t("stream.sectionExternal")}
         items={groups.external}
         variant="external"
         scrollRef={scrollRef}
@@ -442,7 +452,7 @@ export function StreamSectionsBody({
         renderRow={renderRow}
       />
       <StreamSimpleSection
-        label="Обслуживание знаний"
+        label={t("stream.sectionMaintenance")}
         items={groups.maintenance}
         variant="maintenance"
         scrollRef={scrollRef}

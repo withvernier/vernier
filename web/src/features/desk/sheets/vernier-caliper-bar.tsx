@@ -4,6 +4,7 @@ import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import type { DiffFocusTarget } from "@/features/stream/stream-diff-pane";
 import { isProposal } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import type {
   EntityBlastRadius,
@@ -77,7 +78,7 @@ function CaliperCompletedRow({
       <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-success-fg">
         <CheckCircle2 className="size-3.5 shrink-0" />
         <span className="truncate">
-          {`Проверки пройдены${countSuffix} · C4 OK`}
+          {t("sheet.caliperChecksPassed", { suffix: countSuffix })}
         </span>
       </span>
       <div className="flex shrink-0 items-center gap-1">
@@ -96,7 +97,7 @@ function CaliperCompletedRow({
             )}
           >
             <Layers className="size-3 text-l2-fg shrink-0" />
-            План
+            {t("nav.plan")}
           </button>
         )}
         {entity.hasDiff && (
@@ -114,7 +115,7 @@ function CaliperCompletedRow({
             )}
           >
             <FileCode2 className="size-3 text-l1-fg shrink-0" />
-            Дифф
+            {t("nav.diff")}
           </button>
         )}
       </div>
@@ -125,17 +126,19 @@ function CaliperCompletedRow({
 function summarizeCalibration(calibration: EntityCalibration): string {
   if (calibration.activeCollisions.length > 0) {
     const n = calibration.activeCollisions.length;
-    return n === 1 ? "Коллизия путей" : `Коллизий: ${n}`;
+    return n === 1
+      ? t("sheet.caliperPathCollision")
+      : t("sheet.caliperCollisionsCount", { count: n });
   }
   const firstDrift = calibration.axes.find((a) => a.status === "drift");
   if (firstDrift) return `${firstDrift.label}: ${firstDrift.reality}`;
   const firstPending = calibration.axes.find((a) => a.status === "pending");
   if (firstPending) return `${firstPending.label}: ${firstPending.reality}`;
   if (calibration.status !== "calibrated") {
-    return "Нет свежих проверок";
+    return t("sheet.caliperNoFreshChecks");
   }
   const passed = calibration.axes.filter((a) => a.status === "aligned").length;
-  return `Сверка пройдена (${passed}/${calibration.axes.length})`;
+  return t("sheet.caliperCalibrated", { passed, total: calibration.axes.length });
 }
 
 function resolveCaliperMode(
@@ -271,6 +274,7 @@ function CaliperExpandedBody({
  * with hairline dividers — zero stacked mini-boxes, zero clipping at 360px.
  */
 export function VernierCaliperBar(props: VernierCaliperBarProps) {
+  const tr = useT();
   const { entity, calibration, blastRadius, hasSpecOrPlan } = props;
   const [expanded, setExpanded] = React.useState(false);
 
@@ -280,7 +284,7 @@ export function VernierCaliperBar(props: VernierCaliperBarProps) {
 
   const summaryPhrase = React.useMemo(
     () => summarizeCalibration(calibration),
-    [calibration],
+    [calibration, tr],
   );
   const showMergeControls = Boolean(
     entity.isPending && !entity.closedStatus && entity.liveRef?.merge,

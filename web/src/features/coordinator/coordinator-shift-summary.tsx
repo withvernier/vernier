@@ -15,6 +15,7 @@ import type { DaySummaryResponse } from "@/api/generated/model";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { formatTime, t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import {
   buildShiftMarkdownDigest,
@@ -33,13 +34,7 @@ export interface CoordinatorShiftSummaryProps {
 }
 
 function formatEventTime(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return "";
-  try {
-    return new Date(ms).toLocaleTimeString("ru-RU", { hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return "";
-  }
+  return formatTime(iso);
 }
 
 function eventToneDot(tone: ShiftEvent["tone"]): string {
@@ -60,7 +55,7 @@ function buildCollisionClusters(
 ) {
   const byPath = new Map<string, Set<string>>();
   for (const c of activeCollisions) {
-    const key = (c.sharedPaths[0] || "общая область").replace(/\/+$/, "");
+    const key = (c.sharedPaths[0] || t("today.sharedArea")).replace(/\/+$/, "");
     const set = byPath.get(key) ?? new Set<string>();
     set.add(c.aCode);
     set.add(c.bCode);
@@ -89,7 +84,7 @@ function ShiftChronologyList({
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-foreground">
           <Clock className="size-3.5 text-muted-foreground" />
-          Хроника смены и слияний
+          {t("coordinator.shiftChronologyTitle")}
         </span>
         {onSwitchToThreads && (
           <button
@@ -97,13 +92,13 @@ function ShiftChronologyList({
             onClick={onSwitchToThreads}
             className="text-[11px] text-info-fg hover:underline cursor-pointer"
           >
-            В поток
+            {t("coordinator.shiftToStream")}
           </button>
         )}
       </div>
       {events.length === 0 ? (
         <p className="text-[11.5px] text-muted-foreground">
-          Событий смены пока нет.
+          {t("coordinator.shiftNoEvents")}
         </p>
       ) : (
         <ul className="space-y-1.5">
@@ -156,7 +151,7 @@ function ShiftCollisionsCard({
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-[11.5px] font-semibold text-foreground">
           <AlertTriangle className={cn("size-3.5", collisionClusters.length > 0 ? "text-warning-fg" : "text-muted-foreground")} />
-          Коллизии путей
+          {t("coordinator.shiftCollisionsTitle")}
         </span>
         <Badge variant={collisionClusters.length > 0 ? "warning" : "neutral"} mono className="h-4 px-1.5 text-[10px]">
           {totalCollisions}
@@ -164,7 +159,7 @@ function ShiftCollisionsCard({
       </div>
       {collisionClusters.length === 0 ? (
         <p className="text-[11.5px] text-muted-foreground">
-          Пересечений путей между активными задачами нет.
+          {t("coordinator.shiftNoCollisions")}
         </p>
       ) : (
         <div className="space-y-1.5">
@@ -205,7 +200,7 @@ function ShiftNextMoveCard({
       <section className="rounded-2xl border border-info-border/70 bg-info-bg/30 p-3 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <span className="text-[10.5px] font-semibold uppercase tracking-wide text-info-fg">
-            Следующий ход
+            {t("coordinator.shiftNextMove")}
           </span>
           <Badge variant="info" mono className="h-4 px-1.5 text-[10px]">
             {nextMove.entity.code}
@@ -217,14 +212,14 @@ function ShiftNextMoveCard({
         <div className="flex items-center justify-between gap-2 pt-0.5">
           <span className="truncate text-[11px] text-muted-foreground">
             {nextMove.unblockCount > 0
-              ? `Разблокирует ${nextMove.unblockCount}`
+              ? t("coordinator.shiftUnblocks", { count: nextMove.unblockCount })
               : nextMove.colCount > 0
-                ? `Коллизий: ${nextMove.colCount}`
-                : "Готово к решению"}
+                ? t("sheet.caliperCollisionsCount", { count: nextMove.colCount })
+                : t("coordinator.shiftReadyForDecision")}
           </span>
           {onOpenTask && (
             <Button variant="outline" size="xs" onClick={() => onOpenTask(nextMove.entity.code)}>
-              Открыть
+              {t("common.open")}
               <ArrowRight className="size-3" />
             </Button>
           )}
@@ -236,7 +231,7 @@ function ShiftNextMoveCard({
   return (
     <div className="flex items-center gap-2 rounded-2xl border border-success-border/70 bg-success-bg/30 px-3 py-2.5 text-[12px] text-success-fg">
       <CheckCircle2 className="size-4 shrink-0" />
-      <span>Все решения приняты — очередь согласований пуста.</span>
+      <span>{t("coordinator.shiftInboxZero")}</span>
     </div>
   );
 }
@@ -250,6 +245,7 @@ export function CoordinatorShiftSummary({
   onSwitchToThreads,
   onOpenZones,
 }: CoordinatorShiftSummaryProps) {
+  const tr = useT();
   const [copiedDigest, setCopiedDigest] = React.useState(false);
   const copyTimerRef = React.useRef<number | null>(null);
   React.useEffect(
@@ -290,26 +286,26 @@ export function CoordinatorShiftSummary({
   return (
     <aside
       data-hq-shift-summary="true"
-      aria-label="Сводка смены «Сегодня»"
+      aria-label={tr("coordinator.shiftSummaryAria")}
       className="flex min-w-0 flex-col gap-2.5 pb-2 lg:min-h-0 lg:overflow-y-auto no-scrollbar"
     >
       <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-2xl border border-border-subtle bg-surface/90 px-3 py-2">
         <div className="flex items-center gap-1.5 min-w-0">
           <Activity className="size-3.5 text-info-fg shrink-0" />
-          <span className="text-[12px] font-semibold text-foreground">Сегодня · Сводка смены</span>
+          <span className="text-[12px] font-semibold text-foreground">{tr("coordinator.shiftSummaryTitle")}</span>
         </div>
         <div className="flex items-center gap-1">
-          <Button variant="ghost" size="xs" onClick={handleCopyDigest} title="Скопировать итоги смены в Markdown">
+          <Button variant="ghost" size="xs" onClick={handleCopyDigest} title={tr("coordinator.shiftCopyTitle")}>
             {copiedDigest ? <Check className="size-3 text-success-fg" /> : <Copy className="size-3" />}
-            <span className="hidden sm:inline">{copiedDigest ? "Скопировано" : "Итоги"}</span>
+            <span className="hidden sm:inline">{copiedDigest ? tr("common.copied") : tr("coordinator.shiftDigestShort")}</span>
           </Button>
           {onOpenZones && (
-            <Button variant="ghost" size="xs" onClick={onOpenZones} title="Зоны контекста">
+            <Button variant="ghost" size="xs" onClick={onOpenZones} title={tr("today.contextZones")}>
               <Database className="size-3" />
             </Button>
           )}
           {onRefresh && (
-            <Button variant="ghost" size="xs" onClick={onRefresh} title="Обновить сводку">
+            <Button variant="ghost" size="xs" onClick={onRefresh} title={tr("coordinator.shiftRefreshTitle")}>
               <RefreshCw className="size-3" />
             </Button>
           )}
@@ -318,17 +314,17 @@ export function CoordinatorShiftSummary({
 
       <div className="grid grid-cols-3 gap-2">
         <div className="rounded-xl border border-border-subtle bg-surface/90 px-2.5 py-2">
-          <div className="text-[10.5px] text-muted-foreground">Ждут</div>
+          <div className="text-[10.5px] text-muted-foreground">{tr("coordinator.metricWaiting")}</div>
           <div className="font-mono text-[15px] font-semibold text-foreground">{pendingCount}</div>
         </div>
         <div className="rounded-xl border border-border-subtle bg-surface/90 px-2.5 py-2">
-          <div className="text-[10.5px] text-muted-foreground">Запуски</div>
+          <div className="text-[10.5px] text-muted-foreground">{tr("coordinator.dispatches")}</div>
           <div className="font-mono text-[15px] font-semibold text-foreground">{activeRunsCount}</div>
         </div>
         <div className="rounded-xl border border-border-subtle bg-surface/90 px-2.5 py-2">
           <div className="flex items-center gap-1 text-[10.5px] text-muted-foreground">
             <GitMerge className="size-3 text-success-fg" />
-            Слияния
+            {tr("today.filterMerges")}
           </div>
           <div className="font-mono text-[15px] font-semibold text-foreground">{completedMerges}</div>
         </div>

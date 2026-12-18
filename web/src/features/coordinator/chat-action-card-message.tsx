@@ -14,14 +14,13 @@ import * as React from "react";
 import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { formatTime, type MessageKey, t, useT } from "@/lib/i18n";
 import type {
   CoordinatorActionCardView,
   CoordinatorCardDecideRequest,
   DiceStatusVariant,
 } from "./types";
 
-const FALLBACK_409 =
-  "Состояние проекта изменилось (409). Нажмите «Пересобрать», чтобы агент пересчитал решение.";
 const CHIP = "h-4 px-1.5 py-0 text-[10px]";
 const LINK =
   "mx-0.5 inline-flex items-center gap-0.5 font-mono text-[11px] font-medium text-foreground underline decoration-border-strong underline-offset-2 hover:decoration-foreground cursor-pointer";
@@ -29,23 +28,23 @@ const SRC =
   "inline-flex shrink-0 items-center gap-0.5 font-mono text-[11px] font-semibold text-foreground";
 const WARN =
   "rounded-xl border border-warning-border/75 bg-warning-bg/30 px-3 py-2 text-[11.5px] text-warning-fg";
-const ST: Record<string, [string, DiceStatusVariant]> = {
-  accepted: ["Принято", "success"],
-  rejected: ["Отклонено", "neutral"],
-  executed: ["Выполнено", "success"],
+const ST_KEYS: Record<string, [MessageKey, DiceStatusVariant]> = {
+  accepted: ["coordinator.cardStatusAccepted", "success"],
+  rejected: ["coordinator.cardStatusRejected", "neutral"],
+  executed: ["coordinator.cardStatusExecuted", "success"],
 };
-const KIND_LABELS: Record<string, string> = {
-  dispatch_batch: "Запуск волны",
-  plan_proposal: "Предложение плана",
-  triage_intake: "Разбор входящего",
-  unblock_conflict: "Разблокировка",
-  recovery_action: "Восстановление",
-  escalation_l3: "Эскалация L3",
-  harness_improvement: "Улучшение harness",
-  plan_draft: "Черновик плана",
-  task_draft: "Новая задача",
-  escalation: "Эскалация",
-  intake_triage: "Разбор Intake",
+const KIND_KEYS: Record<string, MessageKey> = {
+  dispatch_batch: "coordinator.cardKind.dispatch_batch",
+  plan_proposal: "coordinator.cardKind.plan_proposal",
+  triage_intake: "coordinator.cardKind.triage_intake",
+  unblock_conflict: "coordinator.cardKind.unblock_conflict",
+  recovery_action: "coordinator.cardKind.recovery_action",
+  escalation_l3: "coordinator.cardKind.escalation_l3",
+  harness_improvement: "coordinator.cardKind.harness_improvement",
+  plan_draft: "coordinator.cardKind.plan_draft",
+  task_draft: "coordinator.cardKind.task_draft",
+  escalation: "coordinator.cardKind.escalation",
+  intake_triage: "coordinator.cardKind.intake_triage",
 };
 
 export interface ChatActionCardMessageProps {
@@ -85,15 +84,13 @@ function resolveCard(c: CoordinatorActionCardView, expiredReason?: string) {
   const risk = (c.risk_level || "low").toLowerCase();
   const isExp = Boolean(expiredReason) || c.status === "expired";
   const isPend = c.status === "pending" && !isExp;
-  const [rawL, rawV] = ST[(c.status || "").toLowerCase()] ?? [
-    c.status,
-    "neutral",
-  ];
+  const stEntry = ST_KEYS[(c.status || "").toLowerCase()];
+  const rawL = stEntry ? t(stEntry[0]) : c.status;
+  const rawV: DiceStatusVariant = stEntry ? stEntry[1] : "neutral";
   const bg = isPend
     ? `${risk === "high" ? "border-danger-border/75 bg-danger-bg/15" : `${risk === "medium" ? "border-warning-border/65" : "border-border"} bg-surface/95`} px-4 py-3 space-y-2.5`
     : `${isExp ? "border-warning-border/75 bg-warning-bg/15" : "border-border-subtle bg-surface/80"} px-3.5 py-2.5`;
   const ts = Date.parse(c.created_at || c.updated_at || "");
-  const o: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
   return {
     risk,
     isExp,
@@ -101,13 +98,11 @@ function resolveCard(c: CoordinatorActionCardView, expiredReason?: string) {
     isPriv:
       (c.confidentiality || "").trim().toLowerCase() === "private" ||
       Boolean((c as { private?: boolean }).private),
-    time: Number.isFinite(ts)
-      ? new Date(ts).toLocaleTimeString("ru-RU", o)
-      : "",
-    stLabel: isExp ? "Устарело (409)" : rawL,
+    time: Number.isFinite(ts) ? formatTime(ts) : "",
+    stLabel: isExp ? t("coordinator.cardStatusExpired409") : rawL,
     stVar: (isExp ? "warning" : rawV) as DiceStatusVariant,
     tone: `rounded-2xl border coss-panel transition-colors ${bg}`,
-    kind: KIND_LABELS[c.kind] ?? c.kind,
+    kind: KIND_KEYS[c.kind] ? t(KIND_KEYS[c.kind]) : c.kind,
   };
 }
 type Meta = ReturnType<typeof resolveCard>;
@@ -132,7 +127,7 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
       {rat.length > 0 && (
         <div className="space-y-1 rounded-xl border border-border-subtle/80 bg-surface-subtle/40 px-3 py-2 text-[11.5px] text-foreground-secondary">
           <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
-            Обоснование
+            {t("coordinator.cardRationale")}
           </div>
           {rat.map((line, i) => (
             <div key={i} className="leading-snug [overflow-wrap:anywhere]">
@@ -145,11 +140,10 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
         <div data-action-card-foil={card.id} className={`space-y-1 ${WARN}`}>
           <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider">
             <Scale className="size-3 shrink-0" />
-            <span>{foil ? "На что обратить внимание" : "Высокий риск"}</span>
+            <span>{foil ? t("coordinator.cardWhatToCheck") : t("risk.high.label")}</span>
           </div>
           <p className="leading-snug text-foreground-secondary">
-            {foil ||
-              "Проверьте последствия и первоисточники перед подтверждением."}
+            {foil || t("coordinator.cardHighRiskHint")}
           </p>
         </div>
       )}
@@ -160,12 +154,12 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
           className={`flex items-start gap-1.5 ${WARN}`}
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span>{expiredReason || FALLBACK_409}</span>
+          <span>{expiredReason || t("coordinator.cardFallback409")}</span>
         </div>
       )}
       {card.decision_note && !m.isPend && (
         <div className="text-[11px] text-muted-foreground">
-          Итог решения: {card.decision_note}
+          {t("coordinator.cardDecisionNote", { note: card.decision_note })}
         </div>
       )}
     </div>
@@ -188,7 +182,7 @@ function CardHeader(a: {
         {m.isPend ? (
           <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
             <Bot className="size-3.5 text-foreground-secondary" />
-            Агент-координатор · {m.kind}
+            {t("coordinator.agentCoordinator")} · {m.kind}
           </span>
         ) : (
           <>
@@ -221,7 +215,7 @@ function CardHeader(a: {
             className={CHIP}
           >
             {m.risk === "high" && <ShieldAlert className="size-2.5" />}
-            {m.risk === "high" ? "Высокий риск" : "Средний риск"}
+            {m.risk === "high" ? t("risk.high.label") : t("risk.medium.label")}
           </Badge>
         )}
         {!m.isPend && (
@@ -257,7 +251,7 @@ function CardHeader(a: {
             onClick={() => void onRebuildExpired(card)}
           >
             <RefreshCw className={spin} />
-            Пересобрать
+            {t("coordinator.cardRebuild")}
           </Button>
         )}
         {!m.isPend && (
@@ -268,7 +262,7 @@ function CardHeader(a: {
             data-chat-card-toggle={card.id}
             onClick={a.toggle}
           >
-            {exp ? "Свернуть" : "Детали"}
+            {exp ? t("common.collapse") : t("coordinator.cardDetails")}
             <ChevronDown className={exp ? "size-3 rotate-180" : "size-3"} />
           </Button>
         )}
@@ -278,13 +272,14 @@ function CardHeader(a: {
 }
 
 export function ChatActionCardMessage(p: Props) {
+  const tr = useT();
   const [exp, setExp] = React.useState(Boolean(p.initialExpanded));
   const m = resolveCard(p.card, p.expiredReason);
   const dis = !p.enabled || Boolean(p.busyAction);
   const digest = p.card.state_digest || p.stateDigest || undefined;
   const act = [
-    ["accept", "primary", Check, "Принять"],
-    ["reject", "outline", X, "Отклонить"],
+    ["accept", "primary", Check, tr("coordinator.cardAccept")],
+    ["reject", "outline", X, tr("coordinator.cardDismiss")],
   ] as const;
   return (
     <article
