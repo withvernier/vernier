@@ -35,6 +35,9 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$CONTENTS/MacOS" "$HELPERS" "$RESOURCES"
 cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
 cp "$ICON_FILE" "$RESOURCES/Vernier.icns"
+if [[ -f "$MACOS_DIR/Resources/Localizable.xcstrings" ]]; then
+  cp "$MACOS_DIR/Resources/Localizable.xcstrings" "$RESOURCES/Localizable.xcstrings"
+fi
 cp "$ROOT_DIR/bin/vrn-desk" "$HELPERS/vrn-desk"
 cp "$ROOT_DIR/bin/vrn" "$HELPERS/vrn"
 cp "$ROOT_DIR/bin/vrn-agent" "$HELPERS/vrn-agent"

@@ -48,9 +48,9 @@ extension VernierAppDelegate {
         guard let sourceRepo = manager.canRebuildFromRepo(extraCandidates: openCandidates) else {
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "Репозиторий для пересборки не найден"
-            alert.informativeText = "Откройте репозиторий Vernier (с файлом macos/sync-app.sh) через Файл → Открыть репозиторий… (⌘O)."
-            alert.addButton(withTitle: "OK")
+            alert.messageText = VernierL10n.t("alert.rebuild.repoNotFound.title")
+            alert.informativeText = VernierL10n.t("alert.rebuild.repoNotFound.detail")
+            alert.addButton(withTitle: VernierL10n.t("common.ok"))
             presentAlert(alert, over: target?.window)
             return
         }
@@ -78,14 +78,17 @@ extension VernierAppDelegate {
     ) {
         let confirm = NSAlert()
         confirm.alertStyle = .warning
-        confirm.messageText = "Обновить Vernier.app? В работе \(formatActiveRunsCount(activeRunsCount))"
+        confirm.messageText = VernierL10n.t(
+            "alert.rebuild.activeRuns.title",
+            args: ["runs": formatActiveRunsCount(activeRunsCount)]
+        )
         confirm.informativeText = makeActiveRunsRebuildWarningText(
             activeRunsCount: activeRunsCount,
             sourceRepo: sourceRepo
         )
-        let cancelButton = confirm.addButton(withTitle: "Отмена")
+        let cancelButton = confirm.addButton(withTitle: VernierL10n.t("common.cancel"))
         cancelButton.keyEquivalent = "\u{1b}"
-        let rebuildButton = confirm.addButton(withTitle: "Обновить сейчас")
+        let rebuildButton = confirm.addButton(withTitle: VernierL10n.t("alert.rebuild.activeRuns.confirm"))
         rebuildButton.hasDestructiveAction = true
 
         presentAlert(confirm, over: target?.window) { [weak self, weak target] resp in
@@ -106,12 +109,18 @@ extension VernierAppDelegate {
         let activeTasksLine: String
         if !labels.isEmpty {
             let extra = allRuns.count - labels.count
-            let suffix = extra > 0 ? " и ещё \(extra)" : ""
-            activeTasksLine = "\nАктивные задачи: \(labels.joined(separator: ", "))\(suffix).\n"
+            let suffix = extra > 0 ? VernierL10n.t("alert.rebuild.activeRuns.andMore", args: ["count": "\(extra)"]) : ""
+            activeTasksLine = VernierL10n.t(
+                "alert.rebuild.activeRuns.tasksLine",
+                args: ["tasks": labels.joined(separator: ", "), "suffix": suffix]
+            )
         } else {
             activeTasksLine = "\n"
         }
-        return "Обнаружено активных запусков агентов: \(activeRunsCount).\(activeTasksLine)\nПри обновлении встроенный сервер vrn-desk и приложение будут перезапущены, а активные запуски будут поставлены на паузу с сохранением worktree и базы PostgreSQL.\n\nСкрипт: \(sourceRepo)/macos/sync-app.sh"
+        return VernierL10n.t(
+            "alert.rebuild.activeRuns.detail",
+            args: ["count": "\(activeRunsCount)", "tasksLine": activeTasksLine, "repo": sourceRepo]
+        )
     }
 
     private func executeRebuildAndRelaunch(
@@ -121,8 +130,8 @@ extension VernierAppDelegate {
         if let target {
             target.activeDeskURL = nil
             target.renderBootScreen(
-                title: "Пересборка Vernier.app из репозитория…",
-                subtitle: "Обновляю WebUI, Go-бинарники и Swift-оболочку (~5 сек, база PostgreSQL сохраняется).",
+                title: VernierL10n.t("boot.rebuild.title"),
+                subtitle: VernierL10n.t("boot.rebuild.subtitle"),
                 errorLogs: nil
             )
         }
@@ -138,8 +147,8 @@ extension VernierAppDelegate {
             case .failure(let err):
                 self.isRebuilding = false
                 target?.renderBootScreen(
-                    title: "Не удалось пересобрать Vernier.app",
-                    subtitle: "Текущая установка не изменена. Исправьте ошибку и повторите.",
+                    title: VernierL10n.t("boot.rebuild.failedTitle"),
+                    subtitle: VernierL10n.t("boot.rebuild.failedSubtitle"),
                     errorLogs: err.localizedDescription
                 )
             }
@@ -148,14 +157,14 @@ extension VernierAppDelegate {
 
     @objc func menuChooseRepository() {
         presentRepositoryChooser(
-            title: "Выберите Git-репозиторий Vernier",
+            title: VernierL10n.t("dialog.chooseRepo.title"),
             closeDemoIfPresent: true
         )
     }
 
     @objc func openRepositoryInNewWindow(_ sender: Any?) {
         presentRepositoryChooser(
-            title: "Открыть репозиторий в новом окне",
+            title: VernierL10n.t("dialog.openRepoNewWindow.title"),
             closeDemoIfPresent: false
         )
     }
@@ -171,7 +180,7 @@ extension VernierAppDelegate {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = "Открыть"
+        panel.prompt = VernierL10n.t("common.open")
         let currentRepo = activeController?.repoPath ?? DeskProcessManager.defaultRepoPath
         if !currentRepo.isEmpty {
             panel.directoryURL = URL(fileURLWithPath: currentRepo).deletingLastPathComponent()
@@ -205,14 +214,14 @@ extension VernierAppDelegate {
         switch manager.installCLIToLocalBin() {
         case .success(let msg):
             alert.alertStyle = .informational
-            alert.messageText = "CLI Vernier установлен"
-            alert.informativeText = "\(msg)\n\nУбедитесь, что ~/.local/bin добавлен в ваш PATH."
+            alert.messageText = VernierL10n.t("alert.cli.installedTitle")
+            alert.informativeText = VernierL10n.t("alert.cli.installedDetail", args: ["message": msg])
         case .failure(let err):
             alert.alertStyle = .warning
-            alert.messageText = "Не удалось установить CLI"
+            alert.messageText = VernierL10n.t("alert.cli.failedTitle")
             alert.informativeText = err.localizedDescription
         }
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: VernierL10n.t("common.ok"))
         presentAlert(alert, over: hostWindow)
     }
 
@@ -243,10 +252,10 @@ extension VernierAppDelegate {
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
             alert.alertStyle = .informational
-            alert.messageText = "Разрешите автозапуск Vernier в Системных настройках"
-            alert.informativeText = "macOS зарегистрировала Vernier как объект входа, но требуется подтверждение в разделе Основные → Объекты входа."
-            alert.addButton(withTitle: "Открыть настройки входа")
-            alert.addButton(withTitle: "Позже")
+            alert.messageText = VernierL10n.t("alert.login.approvalTitle")
+            alert.informativeText = VernierL10n.t("alert.login.approvalDetail")
+            alert.addButton(withTitle: VernierL10n.t("alert.login.openSettings"))
+            alert.addButton(withTitle: VernierL10n.t("common.later"))
             presentAlert(alert, over: window) { [weak self] resp in
                 if resp == .alertFirstButtonReturn {
                     self?.openLoginItemsSystemSettings()
@@ -256,9 +265,9 @@ extension VernierAppDelegate {
             NSApp.activate(ignoringOtherApps: true)
             let alert = NSAlert()
             alert.alertStyle = .warning
-            alert.messageText = "Автозапуск через SMAppService недоступен"
-            alert.informativeText = "Для локальной неподписанной сборки macOS отклонила SMAppService. Настройка сохранена безопасно.\n\nДетали: \(reason)"
-            alert.addButton(withTitle: "OK")
+            alert.messageText = VernierL10n.t("alert.login.unavailableTitle")
+            alert.informativeText = VernierL10n.t("alert.login.unavailableDetail", args: ["reason": reason])
+            alert.addButton(withTitle: VernierL10n.t("common.ok"))
             presentAlert(alert, over: window)
         }
     }
@@ -273,10 +282,10 @@ extension VernierAppDelegate {
 
         let manager = targetController?.deskManager ?? DeskProcessManager()
         let alert = NSAlert()
-        alert.messageText = "Настройки Vernier"
-        alert.informativeText = "Встроенный режим подключается к уже работающему vrn-desk или запускает свой встроенный сервер (с PostgreSQL 17). Внешний режим — только подключение по URL."
-        alert.addButton(withTitle: "Сохранить и применить")
-        alert.addButton(withTitle: "Отмена")
+        alert.messageText = VernierL10n.t("settings.title")
+        alert.informativeText = VernierL10n.t("settings.info")
+        alert.addButton(withTitle: VernierL10n.t("settings.saveApply"))
+        alert.addButton(withTitle: VernierL10n.t("common.cancel"))
 
         let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 380, height: 172))
         stack.orientation = .vertical
@@ -284,7 +293,7 @@ extension VernierAppDelegate {
         stack.alignment = .leading
 
         let modePicker = NSSegmentedControl(
-            labels: ["Встроенный vrn-desk", "Внешний URL"],
+            labels: [VernierL10n.t("settings.mode.embedded"), VernierL10n.t("settings.mode.external")],
             trackingMode: .selectOne,
             target: nil,
             action: nil
@@ -293,22 +302,22 @@ extension VernierAppDelegate {
         modePicker.selectedSegment = initialMode == .managed ? 0 : 1
 
         let portField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
-        portField.placeholderString = "Порт встроенного сервера (по умолчанию 8791)"
+        portField.placeholderString = VernierL10n.t("settings.port.placeholder")
         let initialPort = manager.port
         portField.stringValue = "\(initialPort)"
 
         let urlField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
-        urlField.placeholderString = "Внешний URL (например http://127.0.0.1:8791)"
+        urlField.placeholderString = VernierL10n.t("settings.url.placeholder")
         let initialURL = manager.externalURL.absoluteString
         urlField.stringValue = initialURL
 
         let repoField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
-        repoField.placeholderString = "Путь к Git-репозиторию (пусто = демо-режим)"
+        repoField.placeholderString = VernierL10n.t("settings.repo.placeholder")
         let initialRepo = targetController?.repoPath ?? manager.repoPath
         repoField.stringValue = initialRepo
 
         let liveUICheck = NSButton(
-            checkboxWithTitle: "Dev: отдавать UI с диска (internal/desk/ui) без пересборки Go",
+            checkboxWithTitle: VernierL10n.t("settings.devLiveUI"),
             target: nil,
             action: nil
         )
@@ -316,7 +325,7 @@ extension VernierAppDelegate {
         liveUICheck.state = initialLiveUI ? .on : .off
 
         let launchAtLoginCheck = NSButton(
-            checkboxWithTitle: "Запускать при входе в macOS",
+            checkboxWithTitle: VernierL10n.t("settings.launchAtLogin"),
             target: nil,
             action: nil
         )
@@ -427,12 +436,12 @@ extension VernierAppDelegate {
         }
     }
 
-    func rebuildRecentReposMenu() {
+    func rebuildRecentReposMenu(locale: String? = nil) {
         guard let menu = recentReposMenu else { return }
         menu.removeAllItems()
         let recents = DeskProcessManager.savedRecentRepos
         if recents.isEmpty {
-            let empty = NSMenuItem(title: "Нет недавних репозиториев", action: nil, keyEquivalent: "")
+            let empty = NSMenuItem(title: VernierL10n.t("menu.file.noRecentRepos", locale: locale), action: nil, keyEquivalent: "")
             empty.isEnabled = false
             menu.addItem(empty)
             return
@@ -449,124 +458,122 @@ extension VernierAppDelegate {
         }
     }
 
-    func buildMainMenu() {
+    func buildMainMenu(locale: String? = nil) {
         let mainMenu = NSMenu()
-        mainMenu.addItem(makeAppMenuItem())
-        mainMenu.addItem(makeFileMenuItem())
-        mainMenu.addItem(makeEditMenuItem())
-        mainMenu.addItem(makeDeskMenuItem())
-        mainMenu.addItem(makeViewMenuItem())
-        let (winItem, winMenu) = makeWindowMenuItem()
+        mainMenu.addItem(makeAppMenuItem(locale: locale))
+        mainMenu.addItem(makeFileMenuItem(locale: locale))
+        mainMenu.addItem(makeEditMenuItem(locale: locale))
+        mainMenu.addItem(makeDeskMenuItem(locale: locale))
+        mainMenu.addItem(makeViewMenuItem(locale: locale))
+        let (winItem, winMenu) = makeWindowMenuItem(locale: locale)
         mainMenu.addItem(winItem)
 
         NSApp.mainMenu = mainMenu
         NSApp.windowsMenu = winMenu
     }
 
-    private func makeAppMenuItem() -> NSMenuItem {
+    private func makeAppMenuItem(locale: String?) -> NSMenuItem {
+        let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Vernier")
-        appMenu.addItem(withTitle: "О программе Vernier", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: t("menu.app.about"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Настройки…", action: #selector(menuOpenSettings), keyEquivalent: ",")
-        let launchAtLoginItem = appMenu.addItem(
-            withTitle: "Запускать при входе в macOS",
-            action: #selector(menuToggleLaunchAtLogin),
-            keyEquivalent: ""
-        )
+        appMenu.addItem(withTitle: t("menu.app.settings"), action: #selector(menuOpenSettings), keyEquivalent: ",")
+        let launchAtLoginItem = appMenu.addItem(withTitle: t("menu.app.launchAtLogin"), action: #selector(menuToggleLaunchAtLogin), keyEquivalent: "")
         launchAtLoginItem.target = self
         launchAtLoginItem.state = isLaunchAtLoginEnabled ? .on : .off
         self.launchAtLoginMenuItem = launchAtLoginItem
-        appMenu.addItem(withTitle: "Установить CLI vrn в ~/.local/bin…", action: #selector(menuInstallCLI), keyEquivalent: "")
+        appMenu.addItem(withTitle: t("menu.app.installCLI"), action: #selector(menuInstallCLI), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Скрыть Vernier", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        let hideOthers = appMenu.addItem(withTitle: "Скрыть остальные", action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        appMenu.addItem(withTitle: t("menu.app.hide"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        let hideOthers = appMenu.addItem(withTitle: t("menu.app.hideOthers"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
-        appMenu.addItem(withTitle: "Показать все", action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: t("menu.app.showAll"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Завершить Vernier", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: t("menu.app.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         return appItem
     }
 
-    private func makeFileMenuItem() -> NSMenuItem {
+    private func makeFileMenuItem(locale: String?) -> NSMenuItem {
+        let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let fileItem = NSMenuItem()
-        let fileMenu = NSMenu(title: "Файл")
-        fileMenu.addItem(withTitle: "Открыть репозиторий…", action: #selector(menuChooseRepository), keyEquivalent: "o")
-        let newWindowItem = fileMenu.addItem(
-            withTitle: "Новое окно для репозитория…",
-            action: #selector(openRepositoryInNewWindow(_:)),
-            keyEquivalent: "n"
-        )
+        let fileMenu = NSMenu(title: t("menu.file"))
+        fileMenu.addItem(withTitle: t("menu.file.openRepo"), action: #selector(menuChooseRepository), keyEquivalent: "o")
+        let newWindowItem = fileMenu.addItem(withTitle: t("menu.file.newWindow"), action: #selector(openRepositoryInNewWindow(_:)), keyEquivalent: "n")
         newWindowItem.target = self
-        let recentItem = NSMenuItem(title: "Недавние репозитории", action: nil, keyEquivalent: "")
-        let recentSub = NSMenu(title: "Недавние репозитории")
+        let recentItem = NSMenuItem(title: t("menu.file.recentRepos"), action: nil, keyEquivalent: "")
+        let recentSub = NSMenu(title: t("menu.file.recentRepos"))
         recentItem.submenu = recentSub
         self.recentReposMenu = recentSub
-        rebuildRecentReposMenu()
+        rebuildRecentReposMenu(locale: locale)
         fileMenu.addItem(recentItem)
-        fileMenu.addItem(withTitle: "Открыть демо-режим", action: #selector(menuOpenDemoMode), keyEquivalent: "")
+        fileMenu.addItem(withTitle: t("menu.file.openDemo"), action: #selector(menuOpenDemoMode), keyEquivalent: "")
         fileMenu.addItem(.separator())
-        let rebuildItem = fileMenu.addItem(withTitle: "Пересобрать и обновить Vernier…", action: #selector(menuRebuildAndRelaunch), keyEquivalent: "B")
+        let rebuildItem = fileMenu.addItem(withTitle: t("menu.file.rebuild"), action: #selector(menuRebuildAndRelaunch), keyEquivalent: "B")
         rebuildItem.keyEquivalentModifierMask = [.command, .shift]
-        fileMenu.addItem(withTitle: "Перезапустить встроенный сервер", action: #selector(menuRestartServer), keyEquivalent: "")
+        fileMenu.addItem(withTitle: t("menu.file.restartServer"), action: #selector(menuRestartServer), keyEquivalent: "")
         fileItem.submenu = fileMenu
         return fileItem
     }
 
-    private func makeEditMenuItem() -> NSMenuItem {
+    private func makeEditMenuItem(locale: String?) -> NSMenuItem {
+        let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let editItem = NSMenuItem()
-        let editMenu = NSMenu(title: "Правка")
-        editMenu.addItem(withTitle: "Отменить", action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(withTitle: "Повторить", action: Selector(("redo:")), keyEquivalent: "Z")
+        let editMenu = NSMenu(title: t("menu.edit"))
+        editMenu.addItem(withTitle: t("menu.edit.undo"), action: Selector(("undo:")), keyEquivalent: "z")
+        editMenu.addItem(withTitle: t("menu.edit.redo"), action: Selector(("redo:")), keyEquivalent: "Z")
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: "Вырезать", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: "Копировать", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: "Вставить", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: "Выделить всё", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addItem(withTitle: t("menu.edit.cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        editMenu.addItem(withTitle: t("menu.edit.copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        editMenu.addItem(withTitle: t("menu.edit.paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        editMenu.addItem(withTitle: t("menu.edit.selectAll"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         editItem.submenu = editMenu
         return editItem
     }
 
-    private func makeDeskMenuItem() -> NSMenuItem {
+    private func makeDeskMenuItem(locale: String?) -> NSMenuItem {
+        let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let deskItem = NSMenuItem()
-        let deskMenu = NSMenu(title: "Стол")
-        deskMenu.addItem(withTitle: "Поток", action: #selector(menuOpenStream), keyEquivalent: "1")
-        deskMenu.addItem(withTitle: "Сегодня", action: #selector(menuOpenToday), keyEquivalent: "2")
-        deskMenu.addItem(withTitle: "Знания", action: #selector(menuOpenKnowledge), keyEquivalent: "3")
-        deskMenu.addItem(withTitle: "Граф реальности", action: #selector(menuOpenGraph), keyEquivalent: "4")
-        deskMenu.addItem(withTitle: "Обзор стола", action: #selector(menuOpenExpose), keyEquivalent: "5")
+        let deskMenu = NSMenu(title: t("menu.desk"))
+        deskMenu.addItem(withTitle: t("menu.desk.stream"), action: #selector(menuOpenStream), keyEquivalent: "1")
+        deskMenu.addItem(withTitle: t("menu.desk.today"), action: #selector(menuOpenToday), keyEquivalent: "2")
+        deskMenu.addItem(withTitle: t("menu.desk.knowledge"), action: #selector(menuOpenKnowledge), keyEquivalent: "3")
+        deskMenu.addItem(withTitle: t("menu.desk.graph"), action: #selector(menuOpenGraph), keyEquivalent: "4")
+        deskMenu.addItem(withTitle: t("menu.desk.expose"), action: #selector(menuOpenExpose), keyEquivalent: "5")
         deskMenu.addItem(.separator())
-        deskMenu.addItem(withTitle: "Поиск и команды", action: #selector(menuOpenSearch), keyEquivalent: "k")
-        let newTaskItem = deskMenu.addItem(withTitle: "Новая задача", action: #selector(menuNewTask), keyEquivalent: "N")
+        deskMenu.addItem(withTitle: t("menu.desk.search"), action: #selector(menuOpenSearch), keyEquivalent: "k")
+        let newTaskItem = deskMenu.addItem(withTitle: t("menu.desk.newTask"), action: #selector(menuNewTask), keyEquivalent: "N")
         newTaskItem.keyEquivalentModifierMask = [.command, .shift]
         deskItem.submenu = deskMenu
         return deskItem
     }
 
-    private func makeViewMenuItem() -> NSMenuItem {
+    private func makeViewMenuItem(locale: String?) -> NSMenuItem {
+        let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let viewItem = NSMenuItem()
-        let viewMenu = NSMenu(title: "Вид")
-        viewMenu.addItem(withTitle: "Перезагрузить", action: #selector(menuReload), keyEquivalent: "r")
+        let viewMenu = NSMenu(title: t("menu.view"))
+        viewMenu.addItem(withTitle: t("menu.view.reload"), action: #selector(menuReload), keyEquivalent: "r")
         viewMenu.addItem(.separator())
-        viewMenu.addItem(withTitle: "Фактический размер", action: #selector(menuZoomReset), keyEquivalent: "0")
-        viewMenu.addItem(withTitle: "Увеличить", action: #selector(menuZoomIn), keyEquivalent: "+")
-        viewMenu.addItem(withTitle: "Уменьшить", action: #selector(menuZoomOut), keyEquivalent: "-")
+        viewMenu.addItem(withTitle: t("menu.view.actualSize"), action: #selector(menuZoomReset), keyEquivalent: "0")
+        viewMenu.addItem(withTitle: t("menu.view.zoomIn"), action: #selector(menuZoomIn), keyEquivalent: "+")
+        viewMenu.addItem(withTitle: t("menu.view.zoomOut"), action: #selector(menuZoomOut), keyEquivalent: "-")
         viewMenu.addItem(.separator())
-        let themeItem = viewMenu.addItem(withTitle: "Переключить тему", action: #selector(menuToggleTheme), keyEquivalent: "T")
+        let themeItem = viewMenu.addItem(withTitle: t("menu.view.toggleTheme"), action: #selector(menuToggleTheme), keyEquivalent: "T")
         themeItem.keyEquivalentModifierMask = [.command, .shift]
-        let fsItem = viewMenu.addItem(withTitle: "Полноэкранный режим", action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        let fsItem = viewMenu.addItem(withTitle: t("menu.view.fullScreen"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
         fsItem.keyEquivalentModifierMask = [.command, .control]
         viewItem.submenu = viewMenu
         return viewItem
     }
 
-    private func makeWindowMenuItem() -> (NSMenuItem, NSMenu) {
+    private func makeWindowMenuItem(locale: String?) -> (NSMenuItem, NSMenu) {
+        let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let winItem = NSMenuItem()
-        let winMenu = NSMenu(title: "Окно")
-        winMenu.addItem(withTitle: "Свернуть", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        winMenu.addItem(withTitle: "Масштаб", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-        winMenu.addItem(withTitle: "Закрыть окно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let winMenu = NSMenu(title: t("menu.window"))
+        winMenu.addItem(withTitle: t("menu.window.minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        winMenu.addItem(withTitle: t("menu.window.zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        winMenu.addItem(withTitle: t("menu.window.close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         winItem.submenu = winMenu
         return (winItem, winMenu)
     }

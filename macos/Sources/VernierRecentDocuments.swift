@@ -159,7 +159,11 @@ enum VernierRecentDocuments {
     // MARK: - Dock Menu
 
     @MainActor
-    static func makeDockMenu(registry: ProjectWindowRegistry, target: VernierAppDelegate) -> NSMenu {
+    static func makeDockMenu(
+        registry: ProjectWindowRegistry,
+        target: VernierAppDelegate,
+        locale: String? = nil
+    ) -> NSMenu {
         let entries = buildDockMenuEntries(
             openRepos: registry.openRepoPaths,
             allRecents: DeskProcessManager.savedRecentRepos
@@ -169,7 +173,7 @@ enum VernierRecentDocuments {
         let menu = NSMenu(title: "Vernier")
 
         appendDockSection(
-            title: "Открытые окна",
+            title: VernierL10n.t("dock.openWindows", locale: locale),
             entries: entries.openWindows,
             activePath: activePath,
             duplicateNames: nameCounts,
@@ -177,7 +181,7 @@ enum VernierRecentDocuments {
             to: menu
         )
         appendDockSection(
-            title: "Недавние репозитории",
+            title: VernierL10n.t("menu.file.recentRepos", locale: locale),
             entries: Array(entries.closedRecents.prefix(10)),
             activePath: nil,
             duplicateNames: nameCounts,
@@ -187,7 +191,7 @@ enum VernierRecentDocuments {
 
         if !menu.items.isEmpty { menu.addItem(.separator()) }
         let openItem = NSMenuItem(
-            title: "Открыть репозиторий…",
+            title: VernierL10n.t("menu.file.openRepo", locale: locale),
             action: #selector(VernierAppDelegate.menuChooseRepository),
             keyEquivalent: ""
         )
@@ -465,11 +469,11 @@ final class VernierRecentLauncherController: NSObject, NSWindowDelegate {
         wordmark.font = .systemFont(ofSize: 11, weight: .semibold)
         wordmark.textColor = VernierLauncherPalette.secondaryText
 
-        let heading = NSTextField(labelWithString: "Недавние проекты")
+        let heading = NSTextField(labelWithString: VernierL10n.t("launcher.heading"))
         heading.font = .systemFont(ofSize: 18, weight: .semibold)
         heading.textColor = VernierLauncherPalette.primaryText
 
-        let subtitle = NSTextField(labelWithString: "Выберите репозиторий или откройте новую папку.")
+        let subtitle = NSTextField(labelWithString: VernierL10n.t("launcher.subtitle"))
         subtitle.font = .systemFont(ofSize: 12.5, weight: .regular)
         subtitle.textColor = VernierLauncherPalette.secondaryText
 
@@ -525,14 +529,14 @@ final class VernierRecentLauncherController: NSObject, NSWindowDelegate {
 
     private func makeFooterView() -> NSView {
         let openFolderButton = NSButton(
-            title: "Открыть папку…",
+            title: VernierL10n.t("launcher.openFolder"),
             target: self,
             action: #selector(chooseFolderClicked)
         )
         openFolderButton.bezelStyle = .rounded
         openFolderButton.keyEquivalent = "\r"
 
-        let demoButton = NSButton(title: "Демо-режим", target: self, action: #selector(openDemoClicked))
+        let demoButton = NSButton(title: VernierL10n.t("launcher.demoMode"), target: self, action: #selector(openDemoClicked))
         demoButton.bezelStyle = .rounded
 
         let spacer = NSView()
@@ -552,7 +556,7 @@ final class VernierRecentLauncherController: NSObject, NSWindowDelegate {
             view.removeFromSuperview()
         }
         if entries.isEmpty {
-            let empty = NSTextField(labelWithString: "Нет недавних репозиториев.")
+            let empty = NSTextField(labelWithString: VernierL10n.t("launcher.empty"))
             empty.font = .systemFont(ofSize: 12.5, weight: .regular)
             empty.textColor = VernierLauncherPalette.secondaryText
             rowsStack.addArrangedSubview(empty)

@@ -104,8 +104,8 @@ final class ProjectWindowRegistry {
 
         guard directoryChecker(trimmed) else {
             presentWarning(
-                title: "Репозиторий не найден",
-                detail: "Каталог \(trimmed) не существует.",
+                title: VernierL10n.t("alert.repoNotFound.title"),
+                detail: VernierL10n.t("alert.repoNotFound.detail", args: ["path": trimmed]),
                 over: mostRecentController?.window
             )
             return nil
@@ -139,8 +139,8 @@ final class ProjectWindowRegistry {
         )
         guard port > 0 else {
             presentWarning(
-                title: "Нет свободного порта",
-                detail: "Все локальные порты 8791 и 8793–8840 заняты. Закройте неиспользуемое окно Vernier.",
+                title: VernierL10n.t("alert.noFreePort.title"),
+                detail: VernierL10n.t("alert.noFreePort.detail"),
                 over: mostRecentController?.window
             )
             return nil
@@ -187,8 +187,8 @@ final class ProjectWindowRegistry {
         )
         guard port > 0 else {
             presentWarning(
-                title: "Нет свободного порта",
-                detail: "Все локальные порты 8791 и 8793–8840 заняты. Закройте неиспользуемое окно Vernier.",
+                title: VernierL10n.t("alert.noFreePort.title"),
+                detail: VernierL10n.t("alert.noFreePort.detail"),
                 over: mostRecentController?.window
             )
             return nil
@@ -491,7 +491,7 @@ final class ProjectWindowRegistry {
         alert.alertStyle = .warning
         alert.messageText = title
         alert.informativeText = detail
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: VernierL10n.t("common.ok"))
         if let window, window.isVisible {
             alert.beginSheetModal(for: window)
         } else {

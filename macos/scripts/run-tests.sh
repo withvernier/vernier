@@ -74,3 +74,19 @@ swiftc \
   -o "$NOTIFICATIONS_BIN"
 
 "$NOTIFICATIONS_BIN"
+
+L10N_BIN="$TMP_DIR/localization-tests"
+swiftc \
+  -parse-as-library \
+  -warnings-as-errors \
+  -target "$SWIFT_TARGET" \
+  -I "$TMP_DIR" \
+  -L "$TMP_DIR" \
+  -lVernierShell \
+  -Xlinker -rpath -Xlinker "$TMP_DIR" \
+  -framework AppKit \
+  -framework WebKit \
+  "$MACOS_DIR/Tests/LocalizationTests.swift" \
+  -o "$L10N_BIN"
+
+"$L10N_BIN" "$MACOS_DIR/Resources/Localizable.xcstrings" "$MACOS_DIR/Info.plist"

@@ -164,8 +164,8 @@ extension DeskProcessManager {
                     }
                 }
                 return .failed(
-                    title: "Встроенный vrn-desk завершился (код \(status))",
-                    detail: "Проверьте выбранный репозиторий или убедитесь, что каталог данных не занят другим процессом Vernier.",
+                    title: VernierL10n.t("desk.error.exitedTitle", args: ["status": "\(status)"]),
+                    detail: VernierL10n.t("desk.error.exitedDetail"),
                     logs: failureLogs
                 )
             }
@@ -190,8 +190,8 @@ extension DeskProcessManager {
         stopIfOwned()
         if let legacyImport { LegacyDataMigrator.rollback(legacyImport) }
         return .failed(
-            title: "Превышено время ожидания запуска vrn-desk",
-            detail: "Сервер не ответил на \(targetURL.absoluteString) за 25 секунд. Запущенный процесс был остановлен.",
+            title: VernierL10n.t("desk.error.timeoutTitle"),
+            detail: VernierL10n.t("desk.error.timeoutDetail", args: ["url": targetURL.absoluteString]),
             logs: timeoutLogs
         )
     }

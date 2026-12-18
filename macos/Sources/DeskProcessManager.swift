@@ -277,8 +277,8 @@ final class DeskProcessManager {
                 return .attached(targetURL)
             }
             return .failed(
-                title: "Внешний vrn-desk недоступен",
-                detail: "Не удалось подключиться к \(targetURL.absoluteString). Запустите сервер или переключитесь на встроенный режим в Настройках (⌘,).",
+                title: VernierL10n.t("desk.error.externalUnavailableTitle"),
+                detail: VernierL10n.t("desk.error.externalUnavailableDetail", args: ["url": targetURL.absoluteString]),
                 logs: ""
             )
         }
@@ -286,8 +286,8 @@ final class DeskProcessManager {
         if await Self.probeDesk(baseURL: targetURL) {
             if forceRestart {
                 return .failed(
-                    title: "Порт \(port) занят внешним vrn-desk",
-                    detail: "Vernier.app подключён к внешнему процессу vrn-desk на порту \(port) и не может перезапустить его автоматически. Остановите его командой «vrn desk stop --port \(port)» или выберите другой порт в Настройках (⌘,).",
+                    title: VernierL10n.t("desk.error.portBusyTitle", args: ["port": "\(port)"]),
+                    detail: VernierL10n.t("desk.error.portBusyDetail", args: ["port": "\(port)"]),
                     logs: ""
                 )
             }
@@ -296,8 +296,8 @@ final class DeskProcessManager {
 
         guard let helperURL = bundledHelperURL("vrn-desk") else {
             return .failed(
-                title: "Не найден встроенный vrn-desk",
-                detail: "Внутри Vernier.app отсутствует Contents/Helpers/vrn-desk. Пересоберите приложение командой make macos-app.",
+                title: VernierL10n.t("desk.error.missingHelperTitle"),
+                detail: VernierL10n.t("desk.error.missingHelperDetail"),
                 logs: ""
             )
         }
@@ -341,8 +341,8 @@ final class DeskProcessManager {
         if !selectedRepo.isEmpty,
            !(FileManager.default.fileExists(atPath: selectedRepo, isDirectory: &isDir) && isDir.boolValue) {
             return .failed(
-                title: "Репозиторий не найден",
-                detail: "Каталог \(selectedRepo) не существует. Выберите другой репозиторий или переключитесь в демо-режим.",
+                title: VernierL10n.t("alert.repoNotFound.title"),
+                detail: VernierL10n.t("desk.error.repoMissingDetail", args: ["path": selectedRepo]),
                 logs: ""
             )
         }
@@ -352,7 +352,7 @@ final class DeskProcessManager {
         do {
             dataDir = try dataDirForRepo(selectedRepo, preferIsolated: effectivePreferIsolated)
         } catch {
-            return .failed(title: "Не удалось подготовить каталог данных Vernier", detail: error.localizedDescription, logs: "")
+            return .failed(title: VernierL10n.t("desk.error.dataDirFailedTitle"), detail: error.localizedDescription, logs: "")
         }
         let defaultDir = "\(FileManager.default.homeDirectoryForCurrentUser.path)/.vernier"
         let usingDefaultDir = !selectedRepo.isEmpty && dataDir == defaultDir
@@ -361,7 +361,7 @@ final class DeskProcessManager {
             do {
                 legacyImport = try LegacyDataMigrator.importLegacyIfNeeded(from: defaultDir, to: dataDir)
             } catch {
-                return .failed(title: "Не удалось перенести локальную базу Vernier", detail: error.localizedDescription, logs: "")
+                return .failed(title: VernierL10n.t("desk.error.migrationFailedTitle"), detail: error.localizedDescription, logs: "")
             }
         } else {
             legacyImport = nil
@@ -395,7 +395,7 @@ final class DeskProcessManager {
             try? pipe.fileHandleForWriting.close()
             try? readHandle.close()
             if let legacyImport { LegacyDataMigrator.rollback(legacyImport) }
-            return .failed(title: "Не удалось запустить встроенный vrn-desk", detail: error.localizedDescription, logs: logs.dump())
+            return .failed(title: VernierL10n.t("desk.error.spawnFailedTitle"), detail: error.localizedDescription, logs: logs.dump())
         }
 
         self.childProcess = proc
@@ -425,7 +425,7 @@ final class DeskProcessManager {
     func installCLIToLocalBin() -> Result<String, Error> {
         if isRunningFromDiskImage() {
             return .failure(NSError(domain: "VernierCLI", code: 2, userInfo: [
-                NSLocalizedDescriptionKey: "Приложение запущено с образа диска (\(Bundle.main.bundlePath)). Перетащите Vernier.app в /Applications, запустите оттуда и повторите установку CLI, иначе симлинки сломаются после извлечения DMG."
+                NSLocalizedDescriptionKey: VernierL10n.t("cli.error.dmg", args: ["path": Bundle.main.bundlePath])
             ]))
         }
         let fm = FileManager.default
@@ -444,10 +444,10 @@ final class DeskProcessManager {
             }
             if installed.isEmpty {
                 return .failure(NSError(domain: "VernierCLI", code: 1, userInfo: [
-                    NSLocalizedDescriptionKey: "Внутри Vernier.app не найдены CLI-бинарники Helpers/{vrn,vrn-agent,vrn-desk}."
+                    NSLocalizedDescriptionKey: VernierL10n.t("cli.error.missingHelpers")
                 ]))
             }
-            return .success("Установлены симлинки в \(binDir.path): \(installed.joined(separator: ", "))")
+            return .success(VernierL10n.t("cli.installedSummary", args: ["dir": binDir.path, "items": installed.joined(separator: ", ")]))
         } catch {
             return .failure(error)
         }
@@ -463,7 +463,7 @@ final class DeskProcessManager {
     func rebuildAndRelaunchFromRepo(extraCandidates: [String] = []) async -> Result<String, Error> {
         guard let sourceRepo = canRebuildFromRepo(extraCandidates: extraCandidates) else {
             return .failure(NSError(domain: "VernierRebuild", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Откройте репозиторий Vernier (с файлом macos/sync-app.sh) через Файл → Открыть репозиторий… (⌘O)."
+                NSLocalizedDescriptionKey: VernierL10n.t("alert.rebuild.repoNotFound.detail")
             ]))
         }
         let scriptPath = URL(fileURLWithPath: sourceRepo).appendingPathComponent("macos/sync-app.sh").path
@@ -496,7 +496,9 @@ final class DeskProcessManager {
                 }
                 let tail = DeskProcessHelpers.tailLines(out)
                 return .failure(NSError(domain: "VernierRebuild", code: Int(proc.terminationStatus), userInfo: [
-                    NSLocalizedDescriptionKey: tail.isEmpty ? "Сборка завершилась с кодом \(proc.terminationStatus)" : tail
+                    NSLocalizedDescriptionKey: tail.isEmpty
+                        ? VernierL10n.t("rebuild.error.exitCode", args: ["code": "\(proc.terminationStatus)"])
+                        : tail
                 ]))
             } catch {
                 return .failure(error)

@@ -87,8 +87,9 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         return max(uiRuns, controller.effectiveCoordinatorState.activeCount)
     }
 
-    private func updateStatusBarButton() {
+    private func updateStatusBarButton(locale: String? = nil) {
         guard let btn = statusItem?.button else { return }
+        let t: (String, [String: String]) -> String = { VernierL10n.t($0, locale: locale, args: $1) }
         let active = activeController
         let pendingCount = active?.menuPendingItems.count ?? 0
         let activeCount = effectiveStatusActiveRunsCount(for: active)
@@ -97,26 +98,26 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         let projectName = active?.menuProjectName ?? "Vernier"
         let modeBadge: String
         if let active {
-            modeBadge = active.deskManager.isOwningChild ? "встроенный" : "подключён"
+            modeBadge = t(active.deskManager.isOwningChild ? "status.mode.embedded" : "status.mode.connected", [:])
         } else {
-            modeBadge = "нет открытых окон"
+            modeBadge = t("status.mode.noWindows", [:])
         }
         let coord = active?.effectiveCoordinatorState ?? CoordinatorMenuState()
-        let breakerNote = coord.pausedByBreaker ? " (предохранитель)" : ""
+        let breakerNote = coord.pausedByBreaker ? t("status.breakerNote", [:]) : ""
         btn.toolTip = [
             "Vernier · \(projectName) (\(modeBadge))",
-            "Координатор: \(coord.mode.displayTitle)\(breakerNote)",
-            "Ждут решения: \(pendingCount)",
-            "Агенты в работе: \(activeCount)",
+            t("status.tooltip.coordinator", ["mode": coord.mode.displayTitle(locale: locale), "breaker": breakerNote]),
+            t("status.tooltip.pending", ["count": "\(pendingCount)"]),
+            t("status.tooltip.activeRuns", ["count": "\(activeCount)"]),
         ].joined(separator: "\n")
     }
 
-    func rebuildStatusBarMenu() {
+    func rebuildStatusBarMenu(locale: String? = nil) {
         guard let item = statusItem else { return }
-        updateStatusBarButton()
+        updateStatusBarButton(locale: locale)
         if isStatusMenuOpen {
             hasDeferredStatusMenuRebuild = true
-            syncOpenStatusMenuCoordinatorItem(in: item.menu)
+            syncOpenStatusMenuCoordinatorItem(in: item.menu, locale: locale)
             return
         }
 
@@ -128,32 +129,32 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         let projectName = active?.menuProjectName ?? "Vernier"
         let headerSuffix: String
         if let active {
-            headerSuffix = active.deskManager.isOwningChild ? "встроенный" : "подключён"
+            headerSuffix = VernierL10n.t(active.deskManager.isOwningChild ? "status.mode.embedded" : "status.mode.connected", locale: locale)
         } else {
-            headerSuffix = "нет открытых окон"
+            headerSuffix = VernierL10n.t("status.mode.noWindows", locale: locale)
         }
         menu.addItem(.sectionHeader(title: "Vernier · \(projectName) (\(headerSuffix))"))
         menu.addItem(.separator())
 
-        appendStatusQueueItems(to: menu, for: active)
-        appendStatusActiveRuns(to: menu, for: active)
-        appendStatusCoordinatorSection(to: menu, for: active)
-        appendStatusOpenWindowsSection(to: menu, active: active)
-        appendStatusActionItems(to: menu)
+        appendStatusQueueItems(to: menu, for: active, locale: locale)
+        appendStatusActiveRuns(to: menu, for: active, locale: locale)
+        appendStatusCoordinatorSection(to: menu, for: active, locale: locale)
+        appendStatusOpenWindowsSection(to: menu, active: active, locale: locale)
+        appendStatusActionItems(to: menu, locale: locale)
         item.menu = menu
     }
 
-    private func appendStatusQueueItems(to menu: NSMenu, for controller: VernierProjectWindowController?) {
+    private func appendStatusQueueItems(to menu: NSMenu, for controller: VernierProjectWindowController?, locale: String?) {
         let pendingItems = controller?.menuPendingItems ?? []
         if pendingItems.isEmpty {
-            menu.addItem(.sectionHeader(title: "Ждут решения"))
-            let empty = NSMenuItem(title: "Очередь решений пуста", action: nil, keyEquivalent: "")
+            menu.addItem(.sectionHeader(title: VernierL10n.t("status.section.pending", locale: locale)))
+            let empty = NSMenuItem(title: VernierL10n.t("status.pendingEmpty", locale: locale), action: nil, keyEquivalent: "")
             empty.isEnabled = false
             empty.image = makeMenuSymbol("checkmark.circle", tint: .secondaryLabelColor, pointSize: 9.5)
             menu.addItem(empty)
             return
         }
-        menu.addItem(.sectionHeader(title: "Ждут решения (\(pendingItems.count))"))
+        menu.addItem(.sectionHeader(title: VernierL10n.t("status.section.pendingCount", locale: locale, args: ["count": "\(pendingItems.count)"])))
         for entry in pendingItems {
             let level = entry.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
             let shortTitle = truncateMenuText(entry.title, limit: 42)
@@ -166,11 +167,11 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         }
     }
 
-    private func appendStatusActiveRuns(to menu: NSMenu, for controller: VernierProjectWindowController?) {
+    private func appendStatusActiveRuns(to menu: NSMenu, for controller: VernierProjectWindowController?, locale: String?) {
         let runs = controller?.menuActiveRunItems ?? []
         guard !runs.isEmpty else { return }
         menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: "Агенты в работе (\(runs.count))"))
+        menu.addItem(.sectionHeader(title: VernierL10n.t("status.section.activeRunsCount", locale: locale, args: ["count": "\(runs.count)"])))
         for run in runs {
             let part = run.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let badge = part.isEmpty ? run.code : "\(run.code) · \(part)"
@@ -184,44 +185,48 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         }
     }
 
-    private func appendStatusCoordinatorSection(to menu: NSMenu, for controller: VernierProjectWindowController?) {
+    private func appendStatusCoordinatorSection(to menu: NSMenu, for controller: VernierProjectWindowController?, locale: String?) {
         menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: "Координатор"))
+        menu.addItem(.sectionHeader(title: VernierL10n.t("status.section.coordinator", locale: locale)))
 
         let coord = controller?.effectiveCoordinatorState ?? CoordinatorMenuState()
         let canControl = controller != nil && controller?.activeDeskURL != nil && controller?.isShowingBootScreen == false
 
-        let modeItem = NSMenuItem(title: "Режим: \(coord.mode.displayTitle)", action: nil, keyEquivalent: "")
+        let modeItem = NSMenuItem(
+            title: VernierL10n.t("status.coordinator.mode", locale: locale, args: ["mode": coord.mode.displayTitle(locale: locale)]),
+            action: nil,
+            keyEquivalent: ""
+        )
         modeItem.tag = coordinatorModeMenuItemTag
         modeItem.image = makeCoordinatorModeSymbol(for: coord.mode)
-        modeItem.toolTip = coord.tooltipText
+        modeItem.toolTip = coord.tooltipText(locale: locale)
 
-        let modeSubmenu = NSMenu(title: "Режим координатора")
+        let modeSubmenu = NSMenu(title: VernierL10n.t("status.coordinator.modeMenuTitle", locale: locale))
         modeSubmenu.autoenablesItems = false
         for mode in CoordinatorModeKind.switchable {
-            let opt = NSMenuItem(title: mode.displayTitle, action: #selector(statusMenuSelectCoordinatorMode(_:)), keyEquivalent: "")
+            let opt = NSMenuItem(title: mode.displayTitle(locale: locale), action: #selector(statusMenuSelectCoordinatorMode(_:)), keyEquivalent: "")
             opt.target = self
             opt.representedObject = mode.rawValue
             opt.image = makeCoordinatorModeSymbol(for: mode)
             opt.state = (coord.mode == mode) ? .on : .off
             opt.isEnabled = canControl
-            opt.toolTip = mode.detailDescription
+            opt.toolTip = mode.detailDescription(locale: locale)
             modeSubmenu.addItem(opt)
         }
         modeItem.submenu = modeSubmenu
         menu.addItem(modeItem)
 
         if effectiveStatusActiveRunsCount(for: controller) > 0 {
-            let stopItem = NSMenuItem(title: "Остановить всех агентов", action: #selector(statusMenuStopAllAgents), keyEquivalent: "")
+            let stopItem = NSMenuItem(title: VernierL10n.t("status.coordinator.stopAll", locale: locale), action: #selector(statusMenuStopAllAgents), keyEquivalent: "")
             stopItem.target = self
             stopItem.isEnabled = canControl
             stopItem.image = makeMenuSymbol("stop.circle.fill", tint: .systemRed, pointSize: 10)
-            stopItem.toolTip = "Поставить координатор на паузу и остановить все активные запуски"
+            stopItem.toolTip = VernierL10n.t("status.coordinator.stopAllTooltip", locale: locale)
             menu.addItem(stopItem)
         }
     }
 
-    private func appendStatusOpenWindowsSection(to menu: NSMenu, active: VernierProjectWindowController?) {
+    private func appendStatusOpenWindowsSection(to menu: NSMenu, active: VernierProjectWindowController?, locale: String?) {
         let openWindows = windowRegistry.orderedControllers
         guard openWindows.count > 1 else { return }
         let openNames = openWindows.map {
@@ -229,7 +234,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         }
         let duplicates = NotificationWindow.duplicateDisplayNames(in: openNames)
         menu.addItem(.separator())
-        menu.addItem(.sectionHeader(title: "Открытые окна (\(openWindows.count))"))
+        menu.addItem(.sectionHeader(title: VernierL10n.t("status.section.openWindowsCount", locale: locale, args: ["count": "\(openWindows.count)"])))
         for controller in openWindows {
             let label = NotificationWindow.makeSubtitle(
                 displayName: controller.displayName,
@@ -248,14 +253,14 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         }
     }
 
-    private func syncOpenStatusMenuCoordinatorItem(in menu: NSMenu?) {
+    private func syncOpenStatusMenuCoordinatorItem(in menu: NSMenu?, locale: String? = nil) {
         guard let modeItem = menu?.item(withTag: coordinatorModeMenuItemTag) else { return }
         let active = activeController
         let coord = active?.effectiveCoordinatorState ?? CoordinatorMenuState()
         let canControl = active != nil && active?.activeDeskURL != nil && active?.isShowingBootScreen == false
-        modeItem.title = "Режим: \(coord.mode.displayTitle)"
+        modeItem.title = VernierL10n.t("status.coordinator.mode", locale: locale, args: ["mode": coord.mode.displayTitle(locale: locale)])
         modeItem.image = makeCoordinatorModeSymbol(for: coord.mode)
-        modeItem.toolTip = coord.tooltipText
+        modeItem.toolTip = coord.tooltipText(locale: locale)
         for sub in modeItem.submenu?.items ?? [] {
             let optMode = CoordinatorModeKind(rawMode: sub.representedObject as? String)
             sub.state = (coord.mode == optMode) ? .on : .off
@@ -278,20 +283,21 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         return item
     }
 
-    private func appendStatusActionItems(to menu: NSMenu) {
+    private func appendStatusActionItems(to menu: NSMenu, locale: String?) {
+        let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         menu.addItem(.separator())
-        menu.addItem(makeActionMenuItem("Показать стол", symbol: "macwindow", action: #selector(statusMenuShowDesk)))
-        menu.addItem(makeActionMenuItem("Открыть Штаб", symbol: "rectangle.3.group", action: #selector(statusMenuOpenCoordinator)))
-        menu.addItem(makeActionMenuItem("Поиск и команды…", symbol: "magnifyingglass", action: #selector(menuOpenSearch), key: "k"))
+        menu.addItem(makeActionMenuItem(t("status.action.showDesk"), symbol: "macwindow", action: #selector(statusMenuShowDesk)))
+        menu.addItem(makeActionMenuItem(t("status.action.openHQ"), symbol: "rectangle.3.group", action: #selector(statusMenuOpenCoordinator)))
+        menu.addItem(makeActionMenuItem(t("status.action.search"), symbol: "magnifyingglass", action: #selector(menuOpenSearch), key: "k"))
 
         menu.addItem(.separator())
-        menu.addItem(makeActionMenuItem("Открыть репозиторий…", symbol: "folder", action: #selector(menuChooseRepository), key: "o"))
-        menu.addItem(makeActionMenuItem("Новое окно для репозитория…", symbol: "macwindow.badge.plus", action: #selector(openRepositoryInNewWindow(_:)), key: "n"))
-        menu.addItem(makeActionMenuItem("Пересобрать и обновить Vernier…", symbol: "arrow.triangle.2.circlepath", action: #selector(menuRebuildAndRelaunch), key: "b", mods: [.command, .shift]))
-        menu.addItem(makeActionMenuItem("Настройки…", symbol: "gearshape", action: #selector(menuOpenSettings), key: ","))
+        menu.addItem(makeActionMenuItem(t("menu.file.openRepo"), symbol: "folder", action: #selector(menuChooseRepository), key: "o"))
+        menu.addItem(makeActionMenuItem(t("menu.file.newWindow"), symbol: "macwindow.badge.plus", action: #selector(openRepositoryInNewWindow(_:)), key: "n"))
+        menu.addItem(makeActionMenuItem(t("menu.file.rebuild"), symbol: "arrow.triangle.2.circlepath", action: #selector(menuRebuildAndRelaunch), key: "b", mods: [.command, .shift]))
+        menu.addItem(makeActionMenuItem(t("menu.app.settings"), symbol: "gearshape", action: #selector(menuOpenSettings), key: ","))
 
         menu.addItem(.separator())
-        menu.addItem(makeActionMenuItem("Завершить Vernier", symbol: "power", action: #selector(NSApplication.terminate(_:)), key: "q", target: NSApp))
+        menu.addItem(makeActionMenuItem(t("menu.app.quit"), symbol: "power", action: #selector(NSApplication.terminate(_:)), key: "q", target: NSApp))
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -458,16 +464,17 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
                 let pending = self.windowRegistry.controller(forNotificationWindow: source)?.menuPendingItems.first
                 self.deliverNotification(
                     id: "vernier-test-\(Int(Date().timeIntervalSince1970))",
-                    title: "Vernier · уведомления работают",
-                    body: pending.map { "\($0.code) ждёт решения: \($0.title)" } ?? "Нативные баннеры macOS подключены.",
+                    title: VernierL10n.t("notify.test.title"),
+                    body: pending.map { VernierL10n.t("notify.test.bodyPending", args: ["code": $0.code, "title": $0.title]) }
+                        ?? VernierL10n.t("notify.test.bodyDefault"),
                     code: pending?.code,
                     force: true,
                     source: source
                 )
-                self.pushNotifyStatusToWeb(toastMessage: "Тестовое уведомление отправлено в macOS", toastKind: "success", source: source)
+                self.pushNotifyStatusToWeb(toastMessage: VernierL10n.t("notify.toast.testSent"), toastKind: "success", source: source)
             } else {
                 self.pushNotifyStatusToWeb(
-                    toastMessage: "Разрешите уведомления для Vernier в Системных настройках → Уведомления",
+                    toastMessage: VernierL10n.t("notify.toast.allowInSettings"),
                     toastKind: "warning",
                     source: source
                 )
@@ -483,7 +490,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
             if settings.authorizationStatus == .denied {
                 self.notificationsAuthorized = false
                 self.pushNotifyStatusToWeb(
-                    toastMessage: "Уведомления запрещены в macOS — открываю Системные настройки",
+                    toastMessage: VernierL10n.t("notify.toast.deniedOpeningSettings"),
                     toastKind: "warning", source: source
                 )
                 self.openNotificationSystemSettings()
@@ -496,14 +503,14 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
                 if granted {
                     self.deliverNotification(
                         id: "vernier-enabled-\(Int(Date().timeIntervalSince1970))",
-                        title: "Уведомления Vernier включены",
-                        body: "Новые задачи и ответы агентов появятся в центре уведомлений macOS.",
+                        title: VernierL10n.t("notify.enabled.title"),
+                        body: VernierL10n.t("notify.enabled.bodyInitial"),
                         code: nil,
                         force: true, source: source
                     )
-                    self.pushNotifyStatusToWeb(toastMessage: "Нативные уведомления macOS включены", toastKind: "success", source: source)
+                    self.pushNotifyStatusToWeb(toastMessage: VernierL10n.t("notify.toast.enabled"), toastKind: "success", source: source)
                 } else {
-                    self.pushNotifyStatusToWeb(toastMessage: "Доступ к уведомлениям macOS отклонён", toastKind: "warning", source: source)
+                    self.pushNotifyStatusToWeb(toastMessage: VernierL10n.t("notify.toast.declined"), toastKind: "warning", source: source)
                 }
                 return
             }
@@ -514,14 +521,15 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
                 let pending = self.windowRegistry.controller(forNotificationWindow: source)?.menuPendingItems.first
                 self.deliverNotification(
                     id: "vernier-enabled-\(Int(Date().timeIntervalSince1970))",
-                    title: "Уведомления Vernier включены",
-                    body: pending.map { "Сейчас ждёт решения: \($0.code) — \($0.title)" } ?? "Новые события появятся в центре уведомлений macOS.",
+                    title: VernierL10n.t("notify.enabled.title"),
+                    body: pending.map { VernierL10n.t("notify.enabled.bodyPending", args: ["code": $0.code, "title": $0.title]) }
+                        ?? VernierL10n.t("notify.enabled.bodyDefault"),
                     code: pending?.code,
                     force: true, source: source
                 )
-                self.pushNotifyStatusToWeb(toastMessage: "Нативные уведомления macOS включены", toastKind: "success", source: source)
+                self.pushNotifyStatusToWeb(toastMessage: VernierL10n.t("notify.toast.enabled"), toastKind: "success", source: source)
             } else {
-                self.pushNotifyStatusToWeb(toastMessage: "Уведомления macOS выключены", toastKind: "info", source: source)
+                self.pushNotifyStatusToWeb(toastMessage: VernierL10n.t("notify.toast.disabled"), toastKind: "info", source: source)
             }
         }
     }
