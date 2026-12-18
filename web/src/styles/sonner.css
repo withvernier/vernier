@@ -1,0 +1,144 @@
+/* Sonner toast theme bindings for all 12 Vernier light and dark presets */
+
+:root [data-sonner-toaster],
+:root [data-sonner-toaster][data-sonner-theme="light"],
+:root [data-sonner-toaster][data-sonner-theme="dark"] {
+  font-family: var(--font-sans);
+  --border-radius: 0.75rem;
+
+  --gray1: var(--surface);
+  --gray2: var(--surface-subtle);
+  --gray3: var(--surface-hover);
+  --gray4: var(--border-subtle);
+  --gray5: var(--border);
+  --gray6: var(--border);
+  --gray7: var(--border-strong);
+  --gray8: var(--border-strong);
+  --gray9: var(--muted-foreground);
+  --gray10: var(--muted-foreground);
+  --gray11: var(--foreground-secondary);
+  --gray12: var(--foreground);
+
+  --normal-bg: var(--surface);
+  --normal-bg-hover: var(--surface-subtle);
+  --normal-border: var(--border);
+  --normal-border-hover: var(--border-strong);
+  --normal-text: var(--foreground);
+
+  /* Inherit root theme tokens so Sonner does not shadow semantic bg/border inside custom toast cards */
+  --success-bg: inherit;
+  --success-border: inherit;
+  --success-text: var(--success-fg);
+
+  --warning-bg: inherit;
+  --warning-border: inherit;
+  --warning-text: var(--warning-fg);
+
+  --error-bg: var(--danger-bg);
+  --error-border: var(--danger-border);
+  --error-text: var(--danger-fg);
+
+  --info-bg: inherit;
+  --info-border: inherit;
+  --info-text: var(--info-fg);
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"] {
+  background: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  color: var(--foreground) !important;
+  box-shadow:
+    0 10px 28px -10px oklch(0 0 0 / 28%),
+    0 2px 6px oklch(0 0 0 / 12%) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"][data-type="warning"] {
+  border-color: var(--warning-border) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"][data-type="error"] {
+  border-color: var(--danger-border) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"][data-type="success"] {
+  border-color: var(--success-border) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-styled="true"][data-type="info"] {
+  border-color: var(--info-border) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-title] {
+  color: var(--foreground) !important;
+  font-weight: 500;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-description] {
+  color: var(--foreground-secondary) !important;
+  opacity: 1 !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="warning"] [data-icon] {
+  color: var(--warning-fg) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="error"] [data-icon] {
+  color: var(--danger-fg) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="success"] [data-icon] {
+  color: var(--success-fg) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast][data-type="info"] [data-icon] {
+  color: var(--foreground-secondary) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-button] {
+  background: var(--primary) !important;
+  color: var(--primary-foreground) !important;
+  border: 1px solid transparent !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-button]:hover {
+  background: var(--primary-hover) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-cancel] {
+  background: var(--surface-subtle) !important;
+  color: var(--foreground) !important;
+  border: 1px solid var(--border) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-cancel]:hover {
+  background: var(--surface-hover) !important;
+  border-color: var(--border-strong) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-close-button] {
+  background: var(--surface) !important;
+  border: 1px solid var(--border) !important;
+  color: var(--muted-foreground) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast] [data-close-button]:hover {
+  background: var(--surface-subtle) !important;
+  border-color: var(--border-strong) !important;
+  color: var(--foreground) !important;
+}
+
+[data-sonner-toaster] [data-sonner-toast]:focus-visible,
+[data-sonner-toaster] [data-sonner-toast] [data-button]:focus-visible,
+[data-sonner-toaster] [data-sonner-toast] [data-close-button]:focus-visible {
+  box-shadow: 0 0 0 2px var(--ring) !important;
+}
+
+/* Prevent double-framing or height clipping on custom persistent binary-stale card */
+[data-sonner-toast]:has([data-binary-stale-toast]) {
+  padding: 0 !important;
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  height: auto !important;
+  overflow: visible !important;
+}

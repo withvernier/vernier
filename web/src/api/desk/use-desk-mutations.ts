@@ -143,9 +143,10 @@ export async function runDecideItems(
     const msg = formatMutationError(err);
     deps.invalidateAll();
     if (isConflictError(err)) {
+      const cleanMsg = msg.replace(/\.+$/, "").trim();
       const description =
-        msg !== DEFAULT_ACTION_ERROR
-          ? `${msg}. Карточка синхронизирована с сервером — повторите действие при необходимости.`
+        cleanMsg && msg !== DEFAULT_ACTION_ERROR
+          ? `${cleanMsg}. Карточка синхронизирована с сервером — повторите действие при необходимости.`
           : "Карточка синхронизирована с сервером — повторите действие при необходимости.";
       notify.warning(
         verdict === "returned"
