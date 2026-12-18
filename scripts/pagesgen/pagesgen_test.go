@@ -381,19 +381,34 @@ traces: []
 		t.Errorf("expected 11 dev sidebar items (including merge-checks), got %d", len(sb.Dev))
 	}
 
+	assertDiataxisHomes(t, outDir)
+
+	// 3. Verify ZERO dead internal links across every generated markdown file.
+	assertDiataxisLinksAndGettingStartedFallback(t, outDir, repo)
+}
+
+func assertDiataxisHomes(t *testing.T, outDir string) {
+	t.Helper()
 	homeRaw, err := os.ReadFile(filepath.Join(outDir, "index.md"))
 	if err != nil {
 		t.Fatalf("read index.md: %v", err)
 	}
 	home := string(homeRaw)
-	for _, needle := range []string{"Стол", "Штаб", "Знания", "Граф", "Vernier.app", "ADR-0021"} {
+	for _, needle := range []string{"Desk", "HQ", "Knowledge", "Graph", "Vernier.app", "ADR-0021"} {
 		if !strings.Contains(home, needle) {
 			t.Errorf("generated home index.md missing %q", needle)
 		}
 	}
-
-	// 3. Verify ZERO dead internal links across every generated markdown file.
-	assertDiataxisLinksAndGettingStartedFallback(t, outDir, repo)
+	ruHomeRaw, err := os.ReadFile(filepath.Join(outDir, "ru", "index.md"))
+	if err != nil {
+		t.Fatalf("read ru/index.md: %v", err)
+	}
+	ruHome := string(ruHomeRaw)
+	for _, needle := range []string{"Стол", "Штаб", "Знания", "Граф", "Vernier.app", "ADR-0021"} {
+		if !strings.Contains(ruHome, needle) {
+			t.Errorf("generated ru/index.md missing %q", needle)
+		}
+	}
 }
 
 func assertDiataxisLinksAndGettingStartedFallback(t *testing.T, outDir, repo string) {

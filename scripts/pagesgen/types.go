@@ -126,29 +126,33 @@ type VPSidebarItem struct {
 }
 
 type VPGeneratedSidebar struct {
-	Guide    []VPSidebarItem `json:"guide"`
-	Concepts []VPSidebarItem `json:"concepts"`
-	Research []VPSidebarItem `json:"research"`
-	Specs    []VPSidebarItem `json:"specs"`
-	ADRs     []VPSidebarItem `json:"adrs"`
-	Dev      []VPSidebarItem `json:"dev"`
+	Guide      []VPSidebarItem `json:"guide"`
+	Concepts   []VPSidebarItem `json:"concepts"`
+	Research   []VPSidebarItem `json:"research"`
+	Specs      []VPSidebarItem `json:"specs"`
+	ADRs       []VPSidebarItem `json:"adrs"`
+	Dev        []VPSidebarItem `json:"dev"`
+	RuGuide    []VPSidebarItem `json:"ruGuide,omitempty"`
+	RuConcepts []VPSidebarItem `json:"ruConcepts,omitempty"`
 }
 
 type portalData struct {
-	cfg             Config
-	arch            archManifest
-	specs           []specDoc
-	adrs            []adrDoc
-	adrReadmeMD     string
-	readmeMD        string
-	agentMD         string
-	c4MD            string
-	changelogMD     string
-	lctx            LinkContext
-	stats           Stats
-	guideSidebar    []VPSidebarItem
-	conceptsSidebar []VPSidebarItem
-	researchSidebar []VPSidebarItem
+	cfg               Config
+	arch              archManifest
+	specs             []specDoc
+	adrs              []adrDoc
+	adrReadmeMD       string
+	readmeMD          string
+	agentMD           string
+	c4MD              string
+	changelogMD       string
+	lctx              LinkContext
+	stats             Stats
+	guideSidebar      []VPSidebarItem
+	conceptsSidebar   []VPSidebarItem
+	researchSidebar   []VPSidebarItem
+	ruGuideSidebar    []VPSidebarItem
+	ruConceptsSidebar []VPSidebarItem
 }
 
 var (

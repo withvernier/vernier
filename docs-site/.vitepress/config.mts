@@ -1,7 +1,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vitepress'
+import { defineConfig, type DefaultTheme, type LocaleSpecificConfig } from 'vitepress'
 import { withMermaid } from 'vitepress-plugin-mermaid'
 
 interface SidebarItem {
@@ -16,6 +16,8 @@ interface GeneratedSidebar {
   specs: SidebarItem[]
   adrs: SidebarItem[]
   dev?: SidebarItem[]
+  ruGuide?: SidebarItem[]
+  ruConcepts?: SidebarItem[]
 }
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -27,153 +29,368 @@ let generated: GeneratedSidebar = {
   research: [],
   specs: [],
   adrs: [],
-  dev: []
+  dev: [],
+  ruGuide: [],
+  ruConcepts: []
 }
 if (fs.existsSync(sidebarPath)) {
   generated = JSON.parse(fs.readFileSync(sidebarPath, 'utf8')) as GeneratedSidebar
 }
 
-const defaultGuideSidebar: SidebarItem[] = [
-  { text: 'Быстрый старт', link: '/guide/getting-started' },
-  { text: 'Приложение macOS (Vernier.app)', link: '/guide/macos-app' },
-  { text: 'Рабочий стол и 4 пространства', link: '/guide/sliding-desk' },
-  { text: 'Координатор и «Штаб»', link: '/guide/coordinator' },
-  { text: 'Внешние сигналы и карантин', link: '/guide/external-signals' },
-  { text: 'Справка CLI (vrn и vrn agent)', link: '/guide/cli' },
-  { text: 'Загрузки и Releases', link: '/guide/downloads' }
+const defaultEnGuideSidebar: SidebarItem[] = [
+  { text: 'Getting Started', link: '/guide/getting-started' },
+  { text: 'macOS App (Vernier.app)', link: '/guide/macos-app' },
+  { text: 'Sliding Desk & Four Spaces', link: '/guide/sliding-desk' },
+  { text: 'Coordinator & HQ', link: '/guide/coordinator' },
+  { text: 'External Signals & Quarantine', link: '/guide/external-signals' },
+  { text: 'CLI Reference (vrn & vrn agent)', link: '/guide/cli' },
+  { text: 'Downloads & Releases', link: '/guide/downloads' }
 ]
+
+const defaultRuGuideSidebar: SidebarItem[] = [
+  { text: 'Быстрый старт', link: '/ru/guide/getting-started' },
+  { text: 'Приложение macOS (Vernier.app)', link: '/ru/guide/macos-app' },
+  { text: 'Рабочий стол и 4 пространства', link: '/ru/guide/sliding-desk' },
+  { text: 'Координатор и «Штаб»', link: '/ru/guide/coordinator' },
+  { text: 'Внешние сигналы и карантин', link: '/ru/guide/external-signals' },
+  { text: 'Справка CLI (vrn и vrn agent)', link: '/ru/guide/cli' },
+  { text: 'Загрузки и Releases', link: '/ru/guide/downloads' }
+]
+
+function buildEnglishSidebar(): DefaultTheme.SidebarItem[] {
+  return [
+    {
+      text: 'Guide',
+      collapsed: false,
+      items: generated.guide?.length ? generated.guide : defaultEnGuideSidebar
+    },
+    ...(generated.concepts?.length
+      ? [{ text: 'Concepts', collapsed: false, items: generated.concepts }]
+      : []),
+    ...(generated.research?.length
+      ? [{ text: 'Research', collapsed: false, items: generated.research }]
+      : []),
+    {
+      text: 'C4 Architecture',
+      items: [{ text: 'C4 Map, Components & Traces', link: '/architecture/' }]
+    },
+    {
+      text: 'For Developers',
+      collapsed: false,
+      items: generated.dev ?? []
+    },
+    {
+      text: 'OpenSpec Specifications',
+      collapsed: false,
+      items: [{ text: 'Specification Catalog', link: '/specs/' }, ...generated.specs]
+    },
+    {
+      text: 'ADR Decisions',
+      collapsed: false,
+      items: [
+        { text: `ADR Registry (${generated.adrs.length})`, link: '/adr/' },
+        ...generated.adrs
+      ]
+    }
+  ]
+}
+
+function buildRussianSidebar(): DefaultTheme.SidebarItem[] {
+  return [
+    {
+      text: 'Руководство',
+      collapsed: false,
+      items: generated.ruGuide?.length ? generated.ruGuide : defaultRuGuideSidebar
+    },
+    ...(generated.ruConcepts?.length
+      ? [{ text: 'Концепции', collapsed: false, items: generated.ruConcepts }]
+      : []),
+    ...(generated.research?.length
+      ? [{ text: 'Исследования', collapsed: false, items: generated.research }]
+      : []),
+    {
+      text: 'Архитектура C4',
+      items: [{ text: 'Карта C4, компоненты и трассы', link: '/architecture/' }]
+    },
+    {
+      text: 'Для разработчиков',
+      collapsed: false,
+      items: generated.dev ?? []
+    },
+    {
+      text: 'Спецификации OpenSpec',
+      collapsed: false,
+      items: [{ text: 'Каталог спецификаций', link: '/specs/' }, ...generated.specs]
+    },
+    {
+      text: 'Решения ADR',
+      collapsed: false,
+      items: [
+        { text: `Реестр ADR (${generated.adrs.length})`, link: '/adr/' },
+        ...generated.adrs
+      ]
+    }
+  ]
+}
+
+interface Tier2NavLabels {
+  guide: string
+  downloads: string
+  concepts: string
+  architecture: string
+  specs: string
+  adr: string
+  footer: string
+}
+
+function buildTier2Locale(
+  label: string,
+  lang: string,
+  link: string,
+  description: string,
+  labels: Tier2NavLabels
+): LocaleSpecificConfig<DefaultTheme.Config> & { label: string; link: string } {
+  return {
+    label,
+    lang,
+    link,
+    title: 'Vernier',
+    description,
+    themeConfig: {
+      nav: [
+        { text: labels.guide, link: '/guide/getting-started' },
+        { text: labels.downloads, link: '/guide/downloads' },
+        { text: labels.concepts, link: '/concepts/overview' },
+        { text: labels.architecture, link: '/architecture/' },
+        { text: labels.specs, link: '/specs/' },
+        { text: labels.adr, link: '/adr/' }
+      ],
+      sidebar: buildEnglishSidebar(),
+      footer: {
+        message: labels.footer,
+        copyright: 'Vernier · withvernier/vernier'
+      }
+    }
+  }
+}
 
 export default withMermaid(
   defineConfig({
     srcDir: './content',
     base: '/vernier/',
     cleanUrls: true,
-    lang: 'ru-RU',
     title: 'Vernier',
-    description: 'Локальная разработка с ИИ-агентами. Установка Vernier, работа с Git, проверка изменений и архитектура проекта.',
+    description:
+      'Local-first Spec-Driven Development harness and Decision Cockpit for AI coding agents.',
     ignoreDeadLinks: false,
     head: [
       ['link', { rel: 'icon', type: 'image/svg+xml', href: '/vernier/logo.svg' }]
     ],
 
+    locales: {
+      root: {
+        label: 'English',
+        lang: 'en-US',
+        title: 'Vernier',
+        description:
+          'Local-first Spec-Driven Development harness and Decision Cockpit for AI coding agents.',
+        themeConfig: {
+          nav: [
+            { text: 'Guide', link: '/guide/getting-started' },
+            { text: 'Concepts', link: '/concepts/overview' },
+            { text: 'Research', link: '/research/' },
+            { text: 'Architecture', link: '/architecture/' },
+            { text: 'OpenSpec', link: '/specs/' },
+            { text: 'ADR', link: '/adr/' },
+            { text: 'Developers', link: '/dev/' }
+          ],
+          sidebar: buildEnglishSidebar(),
+          outline: { level: [2, 3], label: 'On this page' },
+          docFooter: { prev: 'Previous', next: 'Next' },
+          footer: {
+            message: 'Documentation generated from project sources',
+            copyright: 'Vernier · withvernier/vernier'
+          }
+        }
+      },
+
+      ru: {
+        label: 'Русский',
+        lang: 'ru-RU',
+        link: '/ru/',
+        title: 'Vernier',
+        description:
+          'Локальная разработка с ИИ-агентами. Установка Vernier, работа с Git, проверка изменений и архитектура проекта.',
+        themeConfig: {
+          nav: [
+            { text: 'Руководство', link: '/ru/guide/getting-started' },
+            { text: 'Концепции', link: '/ru/concepts/overview' },
+            { text: 'Исследования', link: '/research/' },
+            { text: 'Архитектура', link: '/architecture/' },
+            { text: 'OpenSpec', link: '/specs/' },
+            { text: 'ADR', link: '/adr/' },
+            { text: 'Разработка', link: '/dev/' }
+          ],
+          sidebar: buildRussianSidebar(),
+          outline: { level: [2, 3], label: 'На этой странице' },
+          docFooter: { prev: 'Назад', next: 'Далее' },
+          darkModeSwitchLabel: 'Тема',
+          lightModeSwitchTitle: 'Переключить на светлую тему',
+          darkModeSwitchTitle: 'Переключить на тёмную тему',
+          sidebarMenuLabel: 'Меню',
+          returnToTopLabel: 'Наверх',
+          footer: {
+            message: 'Документация собрана из исходников проекта',
+            copyright: 'Vernier · withvernier/vernier'
+          }
+        }
+      },
+
+      zh: buildTier2Locale(
+        '简体中文',
+        'zh-CN',
+        '/zh/',
+        '面向 AI 编程代理的本地决策工作台与规范驱动开发框架。',
+        {
+          guide: '指南',
+          downloads: '下载',
+          concepts: '核心概念',
+          architecture: '架构',
+          specs: 'OpenSpec',
+          adr: 'ADR',
+          footer: '文档由项目源码自动生成'
+        }
+      ),
+      ja: buildTier2Locale(
+        '日本語',
+        'ja-JP',
+        '/ja/',
+        'AI コーディングエージェント向けのローカル意思決定コックピットと仕様駆動開発ハーネス。',
+        {
+          guide: 'ガイド',
+          downloads: 'ダウンロード',
+          concepts: 'コンセプト',
+          architecture: 'アーキテクチャ',
+          specs: 'OpenSpec',
+          adr: 'ADR',
+          footer: 'プロジェクトのソースから自動生成されたドキュメント'
+        }
+      ),
+      de: buildTier2Locale(
+        'Deutsch',
+        'de-DE',
+        '/de/',
+        'Lokales Entscheidungscockpit und Spec-Driven Development Harness für KI-Coding-Agenten.',
+        {
+          guide: 'Leitfaden',
+          downloads: 'Downloads',
+          concepts: 'Konzepte',
+          architecture: 'Architektur',
+          specs: 'OpenSpec',
+          adr: 'ADR',
+          footer: 'Dokumentation direkt aus den Projektquellen generiert'
+        }
+      ),
+      es: buildTier2Locale(
+        'Español',
+        'es-ES',
+        '/es/',
+        'Cabina local de decisiones y harness Spec-Driven Development para agentes de programación IA.',
+        {
+          guide: 'Guía',
+          downloads: 'Descargas',
+          concepts: 'Conceptos',
+          architecture: 'Arquitectura',
+          specs: 'OpenSpec',
+          adr: 'ADR',
+          footer: 'Documentación generada a partir de las fuentes del proyecto'
+        }
+      ),
+      fr: buildTier2Locale(
+        'Français',
+        'fr-FR',
+        '/fr/',
+        'Poste local de décision et harnais Spec-Driven Development pour agents de développement IA.',
+        {
+          guide: 'Guide',
+          downloads: 'Téléchargements',
+          concepts: 'Concepts',
+          architecture: 'Architecture',
+          specs: 'OpenSpec',
+          adr: 'ADR',
+          footer: 'Documentation générée depuis les sources du projet'
+        }
+      ),
+      ko: buildTier2Locale(
+        '한국어',
+        'ko-KR',
+        '/ko/',
+        'AI 코딩 에이전트를 위한 로컬 의사결정 콕핏 및 명세 기반 개발 하네스.',
+        {
+          guide: '가이드',
+          downloads: '다운로드',
+          concepts: '핵심 개념',
+          architecture: '아키텍처',
+          specs: 'OpenSpec',
+          adr: 'ADR',
+          footer: '프로젝트 소스에서 자동 생성된 문서'
+        }
+      ),
+      pt: buildTier2Locale(
+        'Português',
+        'pt-BR',
+        '/pt/',
+        'Cockpit local de decisões e harness Spec-Driven Development para agentes de programação IA.',
+        {
+          guide: 'Guia',
+          downloads: 'Downloads',
+          concepts: 'Conceitos',
+          architecture: 'Arquitetura',
+          specs: 'OpenSpec',
+          adr: 'ADR',
+          footer: 'Documentação gerada diretamente a partir dos fontes do projeto'
+        }
+      )
+    },
+
     themeConfig: {
       logo: '/logo.svg',
       siteTitle: 'Vernier',
 
-      nav: [
-        { text: 'Руководство', link: '/guide/getting-started' },
-        { text: 'Концепции', link: '/concepts/overview' },
-        { text: 'Исследования', link: '/research/' },
-        { text: 'Архитектура', link: '/architecture/' },
-        { text: 'OpenSpec', link: '/specs/' },
-        { text: 'ADR', link: '/adr/' },
-        { text: 'Разработка', link: '/dev/' }
-      ],
-
-      sidebar: [
-        {
-          text: 'Руководство',
-          collapsed: false,
-          items: generated.guide?.length ? generated.guide : defaultGuideSidebar
-        },
-        ...(generated.concepts?.length
-          ? [
-              {
-                text: 'Концепции',
-                collapsed: false,
-                items: generated.concepts
-              }
-            ]
-          : []),
-        ...(generated.research?.length
-          ? [
-              {
-                text: 'Исследования',
-                collapsed: false,
-                items: generated.research
-              }
-            ]
-          : []),
-        {
-          text: 'Архитектура C4',
-          items: [
-            { text: 'Карта C4, компоненты и трассы', link: '/architecture/' }
-          ]
-        },
-        {
-          text: 'Для разработчиков',
-          collapsed: false,
-          items: generated.dev ?? []
-        },
-        {
-          text: 'Спецификации OpenSpec',
-          collapsed: false,
-          items: [
-            { text: 'Каталог спецификаций', link: '/specs/' },
-            ...generated.specs
-          ]
-        },
-        {
-          text: 'Решения ADR',
-          collapsed: false,
-          items: [
-            { text: `Реестр ADR (${generated.adrs.length})`, link: '/adr/' },
-            ...generated.adrs
-          ]
-        }
-      ],
-
       search: {
         provider: 'local',
         options: {
-          translations: {
-            button: {
-              buttonText: 'Поиск',
-              buttonAriaLabel: 'Поиск по документации'
-            },
-            modal: {
-              displayDetails: 'Показать подробный список',
-              resetButtonTitle: 'Сбросить поиск',
-              backButtonTitle: 'Закрыть поиск',
-              noResultsText: 'Ничего не найдено по запросу',
-              footer: {
-                selectText: 'выбрать',
-                selectKeyAriaLabel: 'Enter',
-                navigateText: 'переход',
-                navigateUpKeyAriaLabel: 'Стрелка вверх',
-                navigateDownKeyAriaLabel: 'Стрелка вниз',
-                closeText: 'закрыть',
-                closeKeyAriaLabel: 'Escape'
+          locales: {
+            ru: {
+              translations: {
+                button: {
+                  buttonText: 'Поиск',
+                  buttonAriaLabel: 'Поиск по документации'
+                },
+                modal: {
+                  displayDetails: 'Показать подробный список',
+                  resetButtonTitle: 'Сбросить поиск',
+                  backButtonTitle: 'Закрыть поиск',
+                  noResultsText: 'Ничего не найдено по запросу',
+                  footer: {
+                    selectText: 'выбрать',
+                    selectKeyAriaLabel: 'Enter',
+                    navigateText: 'переход',
+                    navigateUpKeyAriaLabel: 'Стрелка вверх',
+                    navigateDownKeyAriaLabel: 'Стрелка вниз',
+                    closeText: 'закрыть',
+                    closeKeyAriaLabel: 'Escape'
+                  }
+                }
               }
             }
           }
         }
       },
 
-      outline: {
-        level: [2, 3],
-        label: 'На этой странице'
-      },
-
-      docFooter: {
-        prev: 'Назад',
-        next: 'Далее'
-      },
-
-      darkModeSwitchLabel: 'Тема',
-      lightModeSwitchTitle: 'Переключить на светлую тему',
-      darkModeSwitchTitle: 'Переключить на тёмную тему',
-      sidebarMenuLabel: 'Меню',
-      returnToTopLabel: 'Наверх',
-
       socialLinks: [
         { icon: 'github', link: 'https://github.com/withvernier/vernier' }
-      ],
-
-      footer: {
-        message: 'Документация собрана из исходников проекта',
-        copyright: 'Vernier · withvernier/vernier'
-      }
+      ]
     },
 
     mermaid: {

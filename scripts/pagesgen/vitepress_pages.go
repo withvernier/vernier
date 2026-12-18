@@ -68,9 +68,9 @@ func buildVitePressHomeMD(arch archManifest, stats Stats, lctx LinkContext) stri
 	b.WriteString("</div>\n\n")
 
 	b.WriteString("## Первый запуск\n\n")
-	b.WriteString("Установите [CLI и локальный сервер](/guide/downloads) или соберите [Vernier.app для macOS](/guide/macos-app). Чтобы попробовать работу с задачами и диффами в отдельном учебном репозитории, запустите демо.\n\n")
+	b.WriteString("Установите [CLI и локальный сервер](/ru/guide/downloads) или соберите [Vernier.app для macOS](/ru/guide/macos-app). Чтобы попробовать работу с задачами и диффами в отдельном учебном репозитории, запустите демо.\n\n")
 	b.WriteString("```sh\nvrn demo --open\n```\n\n")
-	b.WriteString("В [пошаговом руководстве](/guide/getting-started) вы пройдёте путь от первой задачи до проверки результата.\n\n")
+	b.WriteString("В [пошаговом руководстве](/ru/guide/getting-started) вы пройдёте путь от первой задачи до проверки результата.\n\n")
 
 	b.WriteString("## Гейты участия L0–L4\n\n")
 	b.WriteString("Рутинные проверки автоматизированы, а критические и необратимые решения выносятся в локальный Стол `vrn-desk` ([ADR-0012](/adr/ADR-0012)).\n\n")
@@ -91,8 +91,8 @@ func buildVitePressHomeMD(arch archManifest, stats Stats, lctx LinkContext) stri
 	b.WriteString("Страницы портала синхронизируются напрямую из `openspec/` и `docs/` при каждой сборке.\n\n")
 	b.WriteString("| Раздел | Актуальный срез | Переход |\n")
 	b.WriteString("| :--- | :--- | :--- |\n")
-	b.WriteString("| **Руководство** | Быстрый старт, `Vernier.app` (.dmg), 4 пространства Sliding Desk, Штаб Координатора, внешние сигналы, CLI и Releases | [Открыть руководство](/guide/getting-started) |\n")
-	b.WriteString("| **Концепции** | Ментальная модель, доверие/утверждения, RealityGraph, пространственная навигация и 3-контурный Chief of Staff | [Открыть концепции](/concepts/overview) |\n")
+	b.WriteString("| **Руководство** | Быстрый старт, `Vernier.app` (.dmg), 4 пространства Sliding Desk, Штаб Координатора, внешние сигналы, CLI и Releases | [Открыть руководство](/ru/guide/getting-started) |\n")
+	b.WriteString("| **Концепции** | Ментальная модель, доверие/утверждения, RealityGraph, пространственная навигация и 3-контурный Chief of Staff | [Открыть концепции](/ru/concepts/overview) |\n")
 	b.WriteString(fmt.Sprintf("| **Исследования** | %s (CaMeL, FIDES, Progent, Magentic-UI, Proactive Agent, Reflexion, IFC, HCI) | [Открыть исследования](/research/) |\n",
 		ruPlural(dossierCount, "научное досье", "научных досье", "научных досье")))
 	b.WriteString(fmt.Sprintf("| **Архитектура C4** | %s · %s · %s · %s код → тест | [Открыть карту C4](/architecture/) |\n",
@@ -107,7 +107,7 @@ func buildVitePressHomeMD(arch archManifest, stats Stats, lctx LinkContext) stri
 	b.WriteString(fmt.Sprintf("| **Реестр ADR** | %s (%d accepted · %d proposed): %s | [Все решения ADR](/adr/) |\n",
 		ruPlural(stats.ADRCount, "решение", "решения", "решений"),
 		stats.AcceptedADRCount, stats.ProposedADRCount, adrHighlight))
-	b.WriteString("| **Справка CLI** | Операторский `vrn`, непривилегированный `vrn agent` и нативные хуки `vrn hook` | [Справка CLI](/guide/cli) |\n")
+	b.WriteString("| **Справка CLI** | Операторский `vrn`, непривилегированный `vrn agent` и нативные хуки `vrn hook` | [Справка CLI](/ru/guide/cli) |\n")
 	b.WriteString("| **Для разработчиков** | Карта кода, HTTP/SSE/Coordinator/MCP API, хуки, проверки L4, Web UI, модель данных (`sqlc`) | [Раздел «Разработка»](/dev/) |\n")
 
 	return b.String()
@@ -125,19 +125,19 @@ func writeVitePressHomeFrontmatter(b *strings.Builder, arch archManifest, stats 
 	b.WriteString("  actions:\n")
 	b.WriteString("    - theme: brand\n")
 	b.WriteString("      text: Быстрый старт\n")
-	b.WriteString("      link: /guide/getting-started\n")
+	b.WriteString("      link: /ru/guide/getting-started\n")
 	b.WriteString("    - theme: alt\n")
 	b.WriteString("      text: Установка\n")
-	b.WriteString("      link: /guide/downloads\n")
+	b.WriteString("      link: /ru/guide/downloads\n")
 	b.WriteString("    - theme: alt\n")
 	b.WriteString("      text: GitHub Releases\n")
 	b.WriteString("      link: " + yamlQuote(releasesURL) + "\n")
 	b.WriteString("features:\n")
 	features := []struct{ Title, Details, Link string }{
-		{"Стол и задачи", "Сравните план с диффом и откройте результаты проверок прямо из карточки задачи.", "/guide/sliding-desk"},
-		{"Приложение macOS", "Соберите Vernier.app со встроенным сервером и PostgreSQL 17. Открывайте проекты из меню приложения.", "/guide/macos-app"},
-		{"Штаб и координатор", "Выберите профиль агента, проверьте предложенные действия и следите за параллельными запусками.", "/guide/coordinator"},
-		{"Граф связей", "Проследите путь от задачи до кода и узнайте, где пересекаются изменения разных агентов.", "/concepts/reality-graph"},
+		{"Стол и задачи", "Сравните план с диффом и откройте результаты проверок прямо из карточки задачи.", "/ru/guide/sliding-desk"},
+		{"Приложение macOS", "Соберите Vernier.app со встроенным сервером и PostgreSQL 17. Открывайте проекты из меню приложения.", "/ru/guide/macos-app"},
+		{"Штаб и координатор", "Выберите профиль агента, проверьте предложенные действия и следите за параллельными запусками.", "/ru/guide/coordinator"},
+		{"Граф связей", "Проследите путь от задачи до кода и узнайте, где пересекаются изменения разных агентов.", "/ru/concepts/reality-graph"},
 		{"Исследования", fmt.Sprintf("Изучите основания проектных решений в подборке из %d исследовательских досье.", dossierCount), "/research/"},
 		{fmt.Sprintf("Архитектура и %d ADR", stats.ADRCount), fmt.Sprintf("Узнайте, как устроена система %s и почему её компоненты разделены именно так.", arch.System.Name), "/adr/"},
 	}
@@ -165,7 +165,7 @@ func buildVitePressGettingStartedMD(stats Stats, lctx LinkContext) string {
 	b.WriteString("- **Go 1.26+** — требуется только при сборке из исходников.\n\n")
 
 	b.WriteString("## 1. Установка бинарников\n\n")
-	b.WriteString("Для сборки из исходников или скачивания конкретных бинарников откройте [Загрузки и установка](/guide/downloads).\n\n")
+	b.WriteString("Для сборки из исходников или скачивания конкретных бинарников откройте [Загрузки и установка](/ru/guide/downloads).\n\n")
 
 	b.WriteString("## 2. Первичная настройка окружения и проекта\n\n")
 	b.WriteString("```sh\n")
@@ -209,7 +209,7 @@ func buildVitePressGettingStartedMD(stats Stats, lctx LinkContext) string {
 	b.WriteString(fmt.Sprintf("- [Реестр ADR](/adr/) — все %s (%d accepted, %d proposed), включая [ADR-0013](/adr/ADR-0013), [ADR-0014](/adr/ADR-0014) и [ADR-0015](/adr/ADR-0015).\n",
 		ruPlural(stats.ADRCount, "архитектурное решение", "архитектурных решения", "архитектурных решений"),
 		stats.AcceptedADRCount, stats.ProposedADRCount))
-	b.WriteString("- [Справка CLI](/guide/cli) — полный справочник операторских команд `vrn` и JSON-интерфейса `vrn agent`.\n")
+	b.WriteString("- [Справка CLI](/ru/guide/cli) — полный справочник операторских команд `vrn` и JSON-интерфейса `vrn agent`.\n")
 
 	return b.String()
 }
@@ -245,7 +245,7 @@ func buildVitePressCLIMD(agentMD string, lctx LinkContext) string {
 
 	if strings.TrimSpace(agentMD) != "" {
 		b.WriteString("## Рабочий цикл `vrn agent` (`docs/agent.md`)\n\n")
-		b.WriteString(rewriteMarkdownForVitePress(stripFirstH1(agentMD), "docs/agent.md", lctx))
+		b.WriteString(rewriteMarkdownForVitePressLocale(stripFirstH1(agentMD), "docs/agent.md", "/ru", lctx))
 		b.WriteString("\n")
 	}
 
@@ -312,13 +312,13 @@ func buildVitePressDownloadsMD(repo, changelogMD string, lctx LinkContext) strin
 	b.WriteString(fmt.Sprintf("Дополнительные файлы релиза: [`checksums.txt`](%s/checksums.txt) · [`install.sh`](%s/install.sh) · [`install.ps1`](%s/install.ps1).\n\n",
 		base, base, base))
 
-	b.WriteString("Для сборки нативного приложения macOS **`Vernier.app`** и установочного образа `.dmg` со встроенным PostgreSQL 17 выполните `make macos-dmg` (см. [Нативное приложение macOS](/guide/macos-app)).\n\n")
+	b.WriteString("Для сборки нативного приложения macOS **`Vernier.app`** и установочного образа `.dmg` со встроенным PostgreSQL 17 выполните `make macos-dmg` (см. [Нативное приложение macOS](/ru/guide/macos-app)).\n\n")
 	b.WriteString("## Первые шаги после установки\n\n")
-	b.WriteString("Откройте учебный стол командой `vrn demo --open`. Для настройки проекта следуйте [руководству](/guide/getting-started). Все команды собраны в [справке CLI](/guide/cli).\n\n")
+	b.WriteString("Откройте учебный стол командой `vrn demo --open`. Для настройки проекта следуйте [руководству](/ru/guide/getting-started). Все команды собраны в [справке CLI](/ru/guide/cli).\n\n")
 
 	if strings.TrimSpace(changelogMD) != "" {
 		b.WriteString("## История изменений (CHANGELOG)\n\n")
-		b.WriteString(rewriteMarkdownForVitePress(stripFirstH1(changelogMD), "CHANGELOG.md", lctx))
+		b.WriteString(rewriteMarkdownForVitePressLocale(stripFirstH1(changelogMD), "CHANGELOG.md", "/ru", lctx))
 		b.WriteString("\n")
 	}
 

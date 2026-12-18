@@ -9,6 +9,10 @@ import (
 )
 
 func rewriteMarkdownForVitePress(md, srcRepoRel string, lctx LinkContext) string {
+	return rewriteMarkdownForVitePressLocale(md, srcRepoRel, "", lctx)
+}
+
+func rewriteMarkdownForVitePressLocale(md, srcRepoRel, localePrefix string, lctx LinkContext) string {
 	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
 	out := make([]string, len(lines))
 	inFence := false
@@ -25,7 +29,7 @@ func rewriteMarkdownForVitePress(md, srcRepoRel string, lctx LinkContext) string
 				out[i] = line
 				continue
 			}
-			rewritten := rewriteLineLinksVitePress(line, srcRepoRel, lctx)
+			rewritten := rewriteLineLinksVitePressLocale(line, srcRepoRel, localePrefix, lctx)
 			out[i] = escapeVueTagsOutsideCodeLine(rewritten)
 		} else {
 			out[i] = line
@@ -68,6 +72,10 @@ func isFenceEnd(trim string, fenceChar byte, fenceLen int) bool {
 }
 
 func rewriteLineLinksVitePress(line, srcRepoRel string, lctx LinkContext) string {
+	return rewriteLineLinksVitePressLocale(line, srcRepoRel, "", lctx)
+}
+
+func rewriteLineLinksVitePressLocale(line, srcRepoRel, localePrefix string, lctx LinkContext) string {
 	var b strings.Builder
 	i := 0
 	for i < len(line) {
@@ -85,7 +93,7 @@ func rewriteLineLinksVitePress(line, srcRepoRel string, lctx LinkContext) string
 					rawURL := line[labelEnd+2 : labelEnd+2+urlEnd]
 					if !strings.ContainsAny(rawURL, " \t") {
 						label := line[i+1 : labelEnd]
-						rewritten := rewriteLinkVitePress(rawURL, srcRepoRel, lctx)
+						rewritten := rewriteLinkVitePressLocale(rawURL, srcRepoRel, localePrefix, lctx)
 						b.WriteByte('[')
 						b.WriteString(label)
 						b.WriteString("](")
@@ -149,12 +157,27 @@ func isVitePressPortalRoute(target string) bool {
 	for _, prefix := range []string{
 		"/guide/", "/concepts/", "/research/", "/architecture/",
 		"/specs/", "/adr/", "/dev/",
+		"/ru/", "/zh/", "/ja/", "/de/", "/es/", "/fr/", "/ko/", "/pt/",
 	} {
 		if strings.HasPrefix(target, prefix) || target == strings.TrimSuffix(prefix, "/") {
 			return true
 		}
 	}
 	return false
+}
+
+func localizeVitePressRoute(route, localePrefix string) string {
+	if localePrefix == "" || strings.HasPrefix(route, localePrefix+"/") || route == localePrefix {
+		return route
+	}
+	if route == "/" {
+		return localePrefix + "/"
+	}
+	if strings.HasPrefix(route, "/guide/") || route == "/guide" ||
+		strings.HasPrefix(route, "/concepts/") || route == "/concepts" {
+		return localePrefix + route
+	}
+	return route
 }
 
 func resolveADRID(base string, lctx LinkContext) (string, bool) {
@@ -173,6 +196,10 @@ func resolveADRID(base string, lctx LinkContext) (string, bool) {
 }
 
 func rewriteLinkVitePress(rawURL, srcRepoRel string, lctx LinkContext) string {
+	return rewriteLinkVitePressLocale(rawURL, srcRepoRel, "", lctx)
+}
+
+func rewriteLinkVitePressLocale(rawURL, srcRepoRel, localePrefix string, lctx LinkContext) string {
 	u := strings.TrimSpace(rawURL)
 	if u == "" || strings.HasPrefix(u, "#") || strings.HasPrefix(u, "mailto:") ||
 		strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
@@ -187,7 +214,7 @@ func rewriteLinkVitePress(rawURL, srcRepoRel string, lctx LinkContext) string {
 	}
 
 	if isVitePressPortalRoute(target) {
-		return u
+		return localizeVitePressRoute(target, localePrefix) + frag
 	}
 
 	var resolved string
@@ -204,7 +231,9 @@ func rewriteLinkVitePress(rawURL, srcRepoRel string, lctx LinkContext) string {
 
 	switch resolved {
 	case "README.md":
-		return "/" + frag
+		return localizeVitePressRoute("/", localePrefix) + frag
+	case "README.ru.md":
+		return "/ru/" + frag
 	case "docs/adr", "docs/adr/README.md":
 		return "/adr/" + frag
 	case "openspec/architecture.yaml", "docs/c4.md", "docs/architecture", "docs/architecture/c4.md":
@@ -212,13 +241,13 @@ func rewriteLinkVitePress(rawURL, srcRepoRel string, lctx LinkContext) string {
 	case "openspec", "openspec/README.md", "openspec/specs":
 		return "/specs/" + frag
 	case "docs/agent.md":
-		return "/guide/cli" + frag
+		return localizeVitePressRoute("/guide/cli", localePrefix) + frag
 	case "CHANGELOG.md":
-		return "/guide/downloads" + frag
+		return localizeVitePressRoute("/guide/downloads", localePrefix) + frag
 	}
 
 	if route, ok := portalRouteForRepoPath(resolved); ok {
-		return route + frag
+		return localizeVitePressRoute(route, localePrefix) + frag
 	}
 
 	if strings.HasPrefix(resolved, "docs/adr/") {

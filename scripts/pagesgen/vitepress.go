@@ -52,6 +52,9 @@ func GenerateVitePressDocs(cfg Config) (Stats, error) {
 	if err := writeVitePressDevPages(data); err != nil {
 		return Stats{}, err
 	}
+	if err := writeVitePressLocalePages(data); err != nil {
+		return Stats{}, err
+	}
 	if err := writeVitePressSidebar(data); err != nil {
 		return Stats{}, err
 	}
@@ -78,7 +81,7 @@ func writeVitePressMD(data *portalData, relPath, content string) error {
 }
 
 func writeVitePressCorePages(data *portalData) error {
-	if err := writeVitePressMD(data, "index.md", buildVitePressHomeMD(data.arch, data.stats, data.lctx)); err != nil {
+	if err := writeVitePressMD(data, "index.md", buildVitePressHomeENMD(data.arch, data.stats, data.lctx)); err != nil {
 		return err
 	}
 	return writeVitePressMD(data, "architecture/index.md", buildVitePressArchitectureMD(data.arch, data.adrs, data.c4MD, data.lctx))
@@ -106,12 +109,14 @@ func writeVitePressCatalogPages(data *portalData) error {
 
 func writeVitePressSidebar(data *portalData) error {
 	sidebar := VPGeneratedSidebar{
-		Guide:    data.guideSidebar,
-		Concepts: data.conceptsSidebar,
-		Research: data.researchSidebar,
-		Specs:    make([]VPSidebarItem, 0, len(data.specs)),
-		ADRs:     make([]VPSidebarItem, 0, len(data.adrs)),
-		Dev:      buildVitePressDevSidebar(),
+		Guide:      data.guideSidebar,
+		Concepts:   data.conceptsSidebar,
+		Research:   data.researchSidebar,
+		Specs:      make([]VPSidebarItem, 0, len(data.specs)),
+		ADRs:       make([]VPSidebarItem, 0, len(data.adrs)),
+		Dev:        buildVitePressDevSidebar(),
+		RuGuide:    data.ruGuideSidebar,
+		RuConcepts: data.ruConceptsSidebar,
 	}
 	for _, s := range data.specs {
 		sidebar.Specs = append(sidebar.Specs, VPSidebarItem{

@@ -161,13 +161,15 @@ func researchPageSpecs() []devPageSpec {
 
 func portalRouteForRepoPath(resolved string) (string, bool) {
 	switch resolved {
-	case "docs/guide", "docs/guide/README.md", "docs/guide/index.md":
+	case "docs/guide", "docs/guide/README.md", "docs/guide/index.md",
+		"docs/en/guide", "docs/en/guide/README.md", "docs/en/guide/index.md":
 		return "/guide/getting-started", true
-	case "docs/guide/cli.md":
+	case "docs/guide/cli.md", "docs/en/guide/cli.md":
 		return "/guide/cli", true
-	case "docs/guide/downloads.md":
+	case "docs/guide/downloads.md", "docs/en/guide/downloads.md":
 		return "/guide/downloads", true
-	case "docs/concepts", "docs/concepts/README.md", "docs/concepts/index.md":
+	case "docs/concepts", "docs/concepts/README.md", "docs/concepts/index.md",
+		"docs/en/concepts", "docs/en/concepts/README.md", "docs/en/concepts/index.md":
 		return "/concepts/overview", true
 	case "docs/research", "docs/research/index.md":
 		return "/research/", true
@@ -180,6 +182,8 @@ func portalRouteForRepoPath(resolved string) (string, bool) {
 	}
 
 	for _, group := range [][]devPageSpec{
+		enGuidePageSpecs(),
+		enConceptPageSpecs(),
 		guidePageSpecs(),
 		conceptPageSpecs(),
 		researchPageSpecs(),
@@ -193,14 +197,33 @@ func portalRouteForRepoPath(resolved string) (string, bool) {
 	return "", false
 }
 
-func writeVitePressGuidePages(data *portalData) error {
-	specs := guidePageSpecs()
-	data.guideSidebar = make([]VPSidebarItem, 0, len(specs)+2)
+func resolveSectionSource(rootDir, primaryRel, fallbackRel string) (string, string) {
+	if raw := readOptionalFile(filepath.Join(rootDir, filepath.FromSlash(primaryRel))); strings.TrimSpace(raw) != "" {
+		return primaryRel, raw
+	}
+	if fallbackRel != "" {
+		if raw := readOptionalFile(filepath.Join(rootDir, filepath.FromSlash(fallbackRel))); strings.TrimSpace(raw) != "" {
+			return fallbackRel, raw
+		}
+	}
+	return "", ""
+}
 
-	for _, spec := range specs {
-		raw := readOptionalFile(filepath.Join(data.cfg.RootDir, filepath.FromSlash(spec.SrcRel)))
-		if strings.TrimSpace(raw) != "" {
-			md := buildVitePressSectionPageMD(spec, "Руководство", "tip", raw, data.lctx)
+func writeVitePressGuidePages(data *portalData) error {
+	enSpecs := enGuidePageSpecs()
+	ruSpecs := guidePageSpecs()
+	data.guideSidebar = make([]VPSidebarItem, 0, len(enSpecs)+2)
+
+	for i, spec := range enSpecs {
+		fallbackRel := ""
+		if i < len(ruSpecs) {
+			fallbackRel = ruSpecs[i].SrcRel
+		}
+		srcRel, raw := resolveSectionSource(data.cfg.RootDir, spec.SrcRel, fallbackRel)
+		if raw != "" {
+			resolvedSpec := spec
+			resolvedSpec.SrcRel = srcRel
+			md := buildVitePressSectionPageMDLocale(resolvedSpec, "Guide", "tip", "Source", "", raw, data.lctx)
 			if err := writeVitePressMD(data, spec.OutRel, md); err != nil {
 				return err
 			}
@@ -210,8 +233,8 @@ func writeVitePressGuidePages(data *portalData) error {
 			})
 			continue
 		}
-		if spec.SrcRel == "docs/guide/getting-started.md" {
-			if err := writeVitePressMD(data, spec.OutRel, buildVitePressGettingStartedMD(data.stats, data.lctx)); err != nil {
+		if spec.OutRel == "guide/getting-started.md" {
+			if err := writeVitePressMD(data, spec.OutRel, buildVitePressGettingStartedENMD(data.stats, data.lctx)); err != nil {
 				return err
 			}
 			data.guideSidebar = append(data.guideSidebar, VPSidebarItem{
@@ -221,19 +244,19 @@ func writeVitePressGuidePages(data *portalData) error {
 		}
 	}
 
-	if err := writeVitePressMD(data, "guide/cli.md", buildVitePressCLIMD(data.agentMD, data.lctx)); err != nil {
+	if err := writeVitePressMD(data, "guide/cli.md", buildVitePressCLIENMD(data.agentMD, data.lctx)); err != nil {
 		return err
 	}
 	data.guideSidebar = append(data.guideSidebar, VPSidebarItem{
-		Text: "Справка CLI (vrn и vrn agent)",
+		Text: "CLI Reference (vrn & vrn agent)",
 		Link: "/guide/cli",
 	})
 
-	if err := writeVitePressMD(data, "guide/downloads.md", buildVitePressDownloadsMD(data.cfg.GitHubRepo, data.changelogMD, data.lctx)); err != nil {
+	if err := writeVitePressMD(data, "guide/downloads.md", buildVitePressDownloadsENMD(data.cfg.GitHubRepo, data.changelogMD, data.lctx)); err != nil {
 		return err
 	}
 	data.guideSidebar = append(data.guideSidebar, VPSidebarItem{
-		Text: "Загрузки и Releases",
+		Text: "Downloads & Releases",
 		Link: "/guide/downloads",
 	})
 
@@ -241,14 +264,21 @@ func writeVitePressGuidePages(data *portalData) error {
 }
 
 func writeVitePressConceptPages(data *portalData) error {
-	specs := conceptPageSpecs()
-	data.conceptsSidebar = make([]VPSidebarItem, 0, len(specs))
-	for _, spec := range specs {
-		raw := readOptionalFile(filepath.Join(data.cfg.RootDir, filepath.FromSlash(spec.SrcRel)))
-		if strings.TrimSpace(raw) == "" {
+	enSpecs := enConceptPageSpecs()
+	ruSpecs := conceptPageSpecs()
+	data.conceptsSidebar = make([]VPSidebarItem, 0, len(enSpecs))
+	for i, spec := range enSpecs {
+		fallbackRel := ""
+		if i < len(ruSpecs) {
+			fallbackRel = ruSpecs[i].SrcRel
+		}
+		srcRel, raw := resolveSectionSource(data.cfg.RootDir, spec.SrcRel, fallbackRel)
+		if raw == "" {
 			continue
 		}
-		md := buildVitePressSectionPageMD(spec, "Концепции", "info", raw, data.lctx)
+		resolvedSpec := spec
+		resolvedSpec.SrcRel = srcRel
+		md := buildVitePressSectionPageMDLocale(resolvedSpec, "Concepts", "info", "Source", "", raw, data.lctx)
 		if err := writeVitePressMD(data, spec.OutRel, md); err != nil {
 			return err
 		}
@@ -281,6 +311,10 @@ func writeVitePressResearchPages(data *portalData) error {
 }
 
 func buildVitePressSectionPageMD(spec devPageSpec, badgeLabel, badgeType, rawMD string, lctx LinkContext) string {
+	return buildVitePressSectionPageMDLocale(spec, badgeLabel, badgeType, "Исходник", "", rawMD, lctx)
+}
+
+func buildVitePressSectionPageMDLocale(spec devPageSpec, badgeLabel, badgeType, sourceWord, localePrefix, rawMD string, lctx LinkContext) string {
 	fmTitle, fmDesc, contentNoFM := stripOptionalDocFrontmatter(rawMD)
 	title := extractFirstHeading(contentNoFM)
 	if title == "" {
@@ -305,8 +339,12 @@ func buildVitePressSectionPageMD(spec devPageSpec, badgeLabel, badgeType, rawMD 
 	b.WriteString("description: " + yamlQuote(desc) + "\n")
 	b.WriteString("---\n\n")
 	b.WriteString("# " + title + "\n\n")
-	b.WriteString(fmt.Sprintf("<Badge type=%q text=%q /> · [Исходник `%s` на GitHub](%s)\n\n", badgeType, badgeLabel, spec.SrcRel, blobURL))
-	b.WriteString(rewriteMarkdownForVitePress(body, spec.SrcRel, lctx))
+	linkText := fmt.Sprintf("%s `%s` on GitHub", sourceWord, spec.SrcRel)
+	if sourceWord == "Исходник" {
+		linkText = fmt.Sprintf("Исходник `%s` на GitHub", spec.SrcRel)
+	}
+	b.WriteString(fmt.Sprintf("<Badge type=%q text=%q /> · [%s](%s)\n\n", badgeType, badgeLabel, linkText, blobURL))
+	b.WriteString(rewriteMarkdownForVitePressLocale(body, spec.SrcRel, localePrefix, lctx))
 	b.WriteString("\n")
 	return b.String()
 }

@@ -306,7 +306,7 @@ func TestGenerateVitePressDocsFromOpenSpecAndADRs(t *testing.T) {
 		}
 	}
 
-	// Verify home page layout, 6 features, L0-L4 table, entry cards, ADR-0014/0015, and demo command.
+	// Verify English root home page and Russian mirror (/ru/index.md).
 	indexMD := mustReadFile(t, filepath.Join(outDir, "index.md"))
 	for _, want := range []string{
 		"layout: home",
@@ -318,10 +318,10 @@ func TestGenerateVitePressDocsFromOpenSpecAndADRs(t *testing.T) {
 		"/specs/",
 		"/adr/ADR-0014",
 		"/adr/ADR-0015",
-		"Руководство",
-		"Концепции",
-		"Исследования",
-		fmt.Sprintf("%d ADR", stats.ADRCount),
+		"Guide",
+		"Concepts",
+		"Research",
+		fmt.Sprintf("%d ADRs", stats.ADRCount),
 		"/guide/downloads",
 		"vrn demo --open",
 		"| **L0** |",
@@ -329,6 +329,12 @@ func TestGenerateVitePressDocsFromOpenSpecAndADRs(t *testing.T) {
 	} {
 		if !strings.Contains(indexMD, want) {
 			t.Errorf("index.md missing expected content %q", want)
+		}
+	}
+	ruIndexMD := mustReadFile(t, filepath.Join(outDir, "ru", "index.md"))
+	for _, want := range []string{"/ru/guide/getting-started", "/ru/concepts/overview", "Руководство", "Концепции", "Исследования"} {
+		if !strings.Contains(ruIndexMD, want) {
+			t.Errorf("ru/index.md missing expected content %q", want)
 		}
 	}
 
@@ -351,19 +357,25 @@ func assertVitePressDownloads(t *testing.T, outDir string) {
 		"::: code-group",
 		"[macOS / Linux (install.sh)]",
 		"[Windows PowerShell (install.ps1)]",
-		"[Из исходников (Go)]",
+		"[From source (Go)]",
 		"vrn-darwin-arm64",
 		"vrn-desk-darwin-arm64",
 		"vrn-linux-amd64",
 		"vrn-desk-linux-amd64",
 		"checksums.txt",
-		"При наличии в выпуске",
+		"When included in release",
 		"gh release download --repo withvernier/vernier",
 		"VRN_BASE_URL=",
 		"SHA-256",
 	} {
 		if !strings.Contains(downloadsMD, want) {
 			t.Errorf("guide/downloads.md missing %q", want)
+		}
+	}
+	ruDownloadsMD := mustReadFile(t, filepath.Join(outDir, "ru", "guide", "downloads.md"))
+	for _, want := range []string{"[Из исходников (Go)]", "При наличии в выпуске", "/ru/guide/getting-started"} {
+		if !strings.Contains(ruDownloadsMD, want) {
+			t.Errorf("ru/guide/downloads.md missing %q", want)
 		}
 	}
 	for _, forbidden := range []string{
