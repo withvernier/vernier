@@ -239,12 +239,17 @@ private func testMakeDockMenuAndEmptyPersistence() throws {
         defer { registry.stopAllForTermination() }
 
         let delegate = VernierAppDelegate()
-        let menu = VernierRecentDocuments.makeDockMenu(registry: registry, target: delegate)
+        let menu = VernierRecentDocuments.makeDockMenu(registry: registry, target: delegate, locale: "ru")
         let titles = menu.items.map(\.title)
         try XCTAssertTrue(titles.contains("Открытые окна"), "dock menu lists open windows section")
         try XCTAssertTrue(titles.contains("service — team-a"), "disambiguates duplicate folder name A")
         try XCTAssertTrue(titles.contains("service — team-b"), "disambiguates duplicate folder name B")
         try XCTAssertTrue(titles.contains("Открыть репозиторий…"), "dock menu includes open repository action")
+
+        let enMenu = VernierRecentDocuments.makeDockMenu(registry: registry, target: delegate, locale: "en")
+        let enTitles = enMenu.items.map(\.title)
+        try XCTAssertTrue(enTitles.contains("Open Windows"), "English dock menu lists open windows section")
+        try XCTAssertTrue(enTitles.contains("Open Repository…"), "English dock menu includes open repository action")
 
         let activeItem = try XCTUnwrap(menu.items.first { ($0.representedObject as? String) == second.repoPath })
         try XCTAssertEqual(activeItem.state, .on, "active window marked in dock menu")

@@ -153,6 +153,15 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
         recentLauncher?.dismiss()
     }
 
+    func resetRecentLauncherForLocaleChange() {
+        let wasVisible = recentLauncher?.isVisible == true
+        recentLauncher?.dismiss()
+        recentLauncher = nil
+        if wasVisible {
+            presentRecentLauncher()
+        }
+    }
+
     private func setupSignalHandlers() {
         signal(SIGTERM, SIG_IGN)
         let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
@@ -280,20 +289,22 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     func launchAtLoginStatusDescription() -> String {
         guard isRunningInsideAppBundle() else {
             return UserDefaults.standard.bool(forKey: kLaunchAtLoginKey)
-                ? "Сохранено в настройках (запуск вне пакета .app)"
-                : "Выключено"
+                ? VernierL10n.t("login.status.outsideAppSaved")
+                : VernierL10n.t("login.status.disabled")
         }
         switch SMAppService.mainApp.status {
         case .enabled:
-            return "Включено через SMAppService"
+            return VernierL10n.t("login.status.enabledSMAppService")
         case .requiresApproval:
-            return "Ожидает разрешения в Системных настройках → Объекты входа"
+            return VernierL10n.t("login.status.requiresApproval")
         case .notRegistered, .notFound:
             return hasFallbackLaunchAgent()
-                ? "Включено через локальный LaunchAgent (неподписанная сборка)"
-                : "Выключено"
+                ? VernierL10n.t("login.status.enabledLaunchAgent")
+                : VernierL10n.t("login.status.disabled")
         @unknown default:
-            return hasFallbackLaunchAgent() ? "Включено" : "Выключено"
+            return hasFallbackLaunchAgent()
+                ? VernierL10n.t("login.status.enabled")
+                : VernierL10n.t("login.status.disabled")
         }
     }
 
@@ -302,7 +313,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
         guard isRunningInsideAppBundle() else {
             return .fallbackPreferenceOnly(
                 enabled: enabled,
-                reason: "Приложение запущено вне пакета Vernier.app — настройка сохранена локально."
+                reason: VernierL10n.t("login.outsideAppReason")
             )
         }
 
@@ -444,13 +455,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
         return max(uiCount, procCount)
     }
 
-    func formatActiveRunsCount(_ count: Int) -> String {
-        let mod100 = count % 100
-        if (11...14).contains(mod100) { return "\(count) активных запусков агентов" }
-        switch count % 10 {
-        case 1: return "\(count) активный запуск агента"
-        case 2, 3, 4: return "\(count) активных запуска агентов"
-        default: return "\(count) активных запусков агентов"
-        }
+    func formatActiveRunsCount(_ count: Int, locale: String? = nil) -> String {
+        VernierL10n.formatActiveRunsCount(count, locale: locale)
     }
 }

@@ -23,23 +23,17 @@ enum CoordinatorModeKind: String, CaseIterable {
         }
     }
 
-    var displayTitle: String {
-        switch self {
-        case .armed: return "Авто"
-        case .suggest: return "Совет"
-        case .paused: return "Пауза"
-        case .off: return "Выкл"
-        }
+    func displayTitle(locale: String? = nil) -> String {
+        VernierL10n.t("coordinator.mode.\(rawValue)", locale: locale)
     }
 
-    var detailDescription: String {
-        switch self {
-        case .armed: return "Автоматически запускает совместимые задачи в пределах лимитов"
-        case .suggest: return "Подбирает задачи и ждёт подтверждения запуска"
-        case .paused: return "Новые запуски приостановлены до ручного возобновления"
-        case .off: return "Координатор недоступен (демо-режим или сервер не отвечает)"
-        }
+    var displayTitle: String { displayTitle(locale: nil) }
+
+    func detailDescription(locale: String? = nil) -> String {
+        VernierL10n.t("coordinator.mode.\(rawValue)Desc", locale: locale)
     }
+
+    var detailDescription: String { detailDescription(locale: nil) }
 
     var symbolSpec: (name: String, tint: NSColor) {
         switch self {
@@ -60,17 +54,22 @@ struct CoordinatorMenuState {
     var pauseReason: String = ""
     var lastSyncAt: Date?
 
-    var tooltipText: String {
-        var lines = ["Режим координатора: \(mode.displayTitle)", mode.detailDescription]
+    func tooltipText(locale: String? = nil) -> String {
+        var lines = [
+            VernierL10n.t("coordinator.tooltip.mode", locale: locale, args: ["mode": mode.displayTitle(locale: locale)]),
+            mode.detailDescription(locale: locale),
+        ]
         if pausedByBreaker {
-            let reason = pauseReason.isEmpty ? "Пауза по предохранителю" : pauseReason
-            lines.append("Предохранитель: \(reason)")
+            let reason = pauseReason.isEmpty ? VernierL10n.t("coordinator.tooltip.breakerDefault", locale: locale) : pauseReason
+            lines.append(VernierL10n.t("coordinator.tooltip.breaker", locale: locale, args: ["reason": reason]))
         }
         if readyCount > 0 || stalledCount > 0 {
-            lines.append("Готовы: \(readyCount) · Зависли: \(stalledCount)")
+            lines.append(VernierL10n.t("coordinator.tooltip.counts", locale: locale, args: ["ready": "\(readyCount)", "stalled": "\(stalledCount)"]))
         }
         return lines.joined(separator: "\n")
     }
+
+    var tooltipText: String { tooltipText(locale: nil) }
 }
 
 extension VernierAppDelegate {
@@ -140,6 +139,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         syncTitlebarMetrics(isFullScreen: isFullScreenEffective)
         if activeDeskURL != nil, !isShowingBootScreen {
+            syncLocaleToWebView(VernierL10n.currentLocale(), notifyWeb: false)
             refreshCoordinatorStatus(force: true)
         }
     }
@@ -258,6 +258,8 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
             applyMenuStatePayload(body)
         case "vernierStatus":
             applyStatusPayload(body)
+        case "vernierSetLocale", "vernierLocale":
+            appDelegate?.handleLocaleMessage(body, from: self)
         case "vernierNotify", "vernierNotifyControl", "vernierNotifyDismiss":
             appDelegate?.handleNotificationMessage(name, body: body, from: notificationWindow)
         default:
@@ -425,7 +427,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
                 contentWorld: .page
             ) as? [String: Any], raw["_error"] == nil else {
                 self.appDelegate?.pushNotifyStatusToWeb(
-                    toastMessage: "Не удалось переключить режим координатора",
+                    toastMessage: VernierL10n.t("coordinator.toast.modeFailed"),
                     toastKind: "error",
                     source: self.notificationWindow
                 )
@@ -434,7 +436,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
             self.updateCoordinatorState(from: raw)
             self.appDelegate?.rebuildStatusBarMenu()
             self.appDelegate?.pushNotifyStatusToWeb(
-                toastMessage: "Режим координатора: \(mode.displayTitle)",
+                toastMessage: VernierL10n.t("coordinator.toast.modeChanged", args: ["mode": mode.displayTitle]),
                 toastKind: "success",
                 source: self.notificationWindow
             )
@@ -461,7 +463,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
                 contentWorld: .page
             ) as? [String: Any], raw["_error"] == nil else {
                 self.appDelegate?.pushNotifyStatusToWeb(
-                    toastMessage: "Не удалось остановить активных агентов",
+                    toastMessage: VernierL10n.t("coordinator.toast.stopFailed"),
                     toastKind: "error",
                     source: self.notificationWindow
                 )
@@ -473,7 +475,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
             }
             self.appDelegate?.rebuildStatusBarMenu()
             self.appDelegate?.pushNotifyStatusToWeb(
-                toastMessage: "Координатор на паузе, активные агенты остановлены",
+                toastMessage: VernierL10n.t("coordinator.toast.stopped"),
                 toastKind: "warning",
                 source: self.notificationWindow
             )
@@ -569,9 +571,9 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
         completionHandler: @escaping @MainActor @Sendable () -> Void
     ) {
         let alert = NSAlert()
-        alert.messageText = displayName == "Vernier" ? "Vernier" : "Vernier — \(displayName)"
+        alert.messageText = localizedWindowTitle()
         alert.informativeText = message
-        alert.addButton(withTitle: "OK")
+        alert.addButton(withTitle: VernierL10n.t("common.ok"))
         alert.beginSheetModal(for: window) { _ in completionHandler() }
     }
 
@@ -582,10 +584,10 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
         completionHandler: @escaping @MainActor @Sendable (Bool) -> Void
     ) {
         let alert = NSAlert()
-        alert.messageText = displayName == "Vernier" ? "Vernier" : "Vernier — \(displayName)"
+        alert.messageText = localizedWindowTitle()
         alert.informativeText = message
-        alert.addButton(withTitle: "Подтвердить")
-        alert.addButton(withTitle: "Отмена")
+        alert.addButton(withTitle: VernierL10n.t("common.confirm"))
+        alert.addButton(withTitle: VernierL10n.t("common.cancel"))
         alert.beginSheetModal(for: window) { resp in
             completionHandler(resp == .alertFirstButtonReturn)
         }
