@@ -12,6 +12,7 @@ import { AgentChatComposer } from "@/components/ui/agent-chat-composer";
 import { Button } from "@/components/ui/button";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { cn } from "@/lib/cn";
+import { formatDateTime, type MessageKey, t, useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
@@ -33,28 +34,18 @@ import {
 import { useChiefCoordinator } from "./use-chief-coordinator";
 import { useCoordinator } from "./use-coordinator";
 
-const STARTERS = [
-  "Статус активных задач и рисков",
-  "Что ждёт моего решения?",
-  "Проверь коллизии и готовность к волне",
-  "Подведи итог последних запусков",
-] as const;
+const STARTER_KEYS: readonly MessageKey[] = [
+  "coordinator.chatStarter1",
+  "coordinator.chatStarter2",
+  "coordinator.chatStarter3",
+  "coordinator.chatStarter4",
+];
 
 const fmtTok = (i: number, o: number) =>
   `${i >= 1000 ? `${(i / 1000).toFixed(1)}k` : i}↑/${o >= 1000 ? `${(o / 1000).toFixed(1)}k` : o}↓`;
 
-const DATE_OPTS: Intl.DateTimeFormatOptions = {
-  day: "2-digit",
-  month: "short",
-  hour: "2-digit",
-  minute: "2-digit",
-};
-
 function fmtSessionDate(iso?: string): string {
-  const ms = iso ? Date.parse(iso) : Number.NaN;
-  return Number.isFinite(ms)
-    ? new Date(ms).toLocaleString("ru-RU", DATE_OPTS)
-    : "";
+  return iso ? formatDateTime(iso) : "";
 }
 
 export interface AgentChatOverlayViewProps {
@@ -176,12 +167,12 @@ function ChatSessionsRail({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   return (
     <aside
       data-agent-chat-sessions-rail="true"
-      aria-label="Сессии чата"
+      aria-label={t("coordinator.chatSessionsAria")}
       className="flex w-full shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-surface/95 coss-panel lg:w-[230px]"
     >
       <div className="shrink-0 flex items-center justify-between border-b border-border-subtle px-3 py-2">
         <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          Сессии
+          {t("coordinator.chatSessionsTitle")}
         </span>
         <span className="font-mono text-[10.5px] text-muted-foreground">
           {p.sessions.length}
@@ -190,7 +181,7 @@ function ChatSessionsRail({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
       <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar p-1.5 space-y-1 max-h-[200px] lg:max-h-none">
         {p.sessions.length === 0 ? (
           <div className="px-2 py-4 text-center text-[11.5px] text-muted-foreground">
-            История сессий появится после первого хода.
+            {t("coordinator.chatSessionsEmpty")}
           </div>
         ) : (
           p.sessions.map((s) => {
@@ -214,7 +205,7 @@ function ChatSessionsRail({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
                     #{s.id}
                   </span>
                   <span className="font-mono text-[10px] text-muted-foreground">
-                    {s.turn_count} ход.
+                    {t("coordinator.chatTurnsShort", { count: s.turn_count })}
                   </span>
                 </div>
                 <div className="flex items-center justify-between gap-1 text-[10.5px] text-muted-foreground">
@@ -222,7 +213,7 @@ function ChatSessionsRail({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
                     {s.profile_id || "auto"}
                   </span>
                   <span className="shrink-0">
-                    {isAct ? "активная" : fmtSessionDate(s.updated_at)}
+                    {isAct ? t("coordinator.chatSessionActiveShort") : fmtSessionDate(s.updated_at)}
                   </span>
                 </div>
               </button>
@@ -245,29 +236,32 @@ function ChatEmptyState({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
       <div className="space-y-1.5 max-w-[440px]">
         <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
           {p.enabled
-            ? "Чат с агентом-координатором"
-            : "Чат доступен в Live-режиме"}
+            ? t("coordinator.chatEmptyTitleLive")
+            : t("coordinator.chatEmptyTitleDemo")}
         </h3>
         <p className="text-[12.5px] leading-relaxed text-muted-foreground">
           {p.enabled
-            ? "Задайте вопрос по проекту, разберите очередь задач или запросите предложения по запуску волны."
-            : "Подключитесь к локальному серверу vrn-desk, чтобы вести диалог с агентом и принимать карточки решений."}
+            ? t("coordinator.chatEmptyDescLive")
+            : t("coordinator.chatEmptyDescDemo")}
         </p>
       </div>
       {p.enabled && (
         <div className="flex max-w-[620px] flex-wrap items-center justify-center gap-2">
-          {STARTERS.map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              disabled={ctl.isBusy}
-              data-agent-chat-starter="true"
-              onClick={() => ctl.sendInstruction(prompt)}
-              className={starterCls}
-            >
-              {prompt}
-            </button>
-          ))}
+          {STARTER_KEYS.map((key) => {
+            const prompt = t(key);
+            return (
+              <button
+                key={key}
+                type="button"
+                disabled={ctl.isBusy}
+                data-agent-chat-starter="true"
+                onClick={() => ctl.sendInstruction(prompt)}
+                className={starterCls}
+              >
+                {prompt}
+              </button>
+            );
+          })}
         </div>
       )}
     </div>
@@ -282,18 +276,18 @@ function ChatComposerToolbar({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
     <>
       <span className="relative inline-flex items-center">
         <select
-          aria-label="Профиль агента"
+          aria-label={t("coordinator.chatProfileAria")}
           data-agent-chat-profile-select="true"
           value={p.chiefProfile}
           disabled={dis}
           onChange={(e) => p.onChangeChiefProfile(e.target.value)}
           className={selCls}
         >
-          <option value="">профиль: авто</option>
+          <option value="">{t("coordinator.chatProfileAuto")}</option>
           {ctl.runnerList.map((r) => (
             <option key={r.id} value={r.id}>
               {r.id}
-              {r.available ? "" : " (нет)"}
+              {r.available ? "" : t("coordinator.chatProfileUnavailable")}
             </option>
           ))}
         </select>
@@ -308,7 +302,7 @@ function ChatComposerToolbar({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
           onChange={(e) => ctl.setIncludeIntake(e.target.checked)}
           className="size-3 rounded border-border accent-foreground"
         />
-        <span>Учитывать входящие</span>
+        <span>{t("coordinator.chatIncludeIntake")}</span>
       </label>
     </>
   );
@@ -319,7 +313,7 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const maxTurns = p.chiefStatus?.settings?.max_turns_per_session ?? 0;
   const meta = sess
     ? [
-        `${sess.turn_count}${maxTurns > 0 ? `/${maxTurns}` : ""} ход.`,
+        t("coordinator.chatTurnsShort", { count: `${sess.turn_count}${maxTurns > 0 ? `/${maxTurns}` : ""}` }),
         sess.tokens_in > 0 || sess.tokens_out > 0
           ? fmtTok(sess.tokens_in, sess.tokens_out)
           : "",
@@ -333,20 +327,20 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
       ? "success"
       : "neutral";
   const stTxt = ctl.isRunning
-    ? "Думает"
+    ? t("coordinator.chatStatusThinking")
     : ctl.isViewingHistory && sess
-      ? `Архив #${sess.id}`
-      : "Активна";
+      ? t("coordinator.chatStatusArchive", { id: sess.id })
+      : t("coordinator.chatStatusActive");
   const reset = () => {
     p.onSelectSession(null);
-    void p.onResetSession("Новая сессия из чата");
+    void p.onResetSession(t("coordinator.chatNewSessionReason"));
   };
   const toggleSess = () => ctl.setSessionsOpen((v) => !v);
   const toggleCards = () => ctl.setOnlyCards((v) => !v);
   return (
     <OverlayHeader
       icon={<MessageSquare className="size-4 text-foreground" />}
-      title="Чат с агентом"
+      title={t("nav.chatAgent")}
       meta={
         <>
           {sess && (
@@ -371,7 +365,7 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
             onClick={toggleSess}
           >
             <History className="size-3" />
-            <span className="hidden sm:inline">Сессии</span>
+            <span className="hidden sm:inline">{t("coordinator.chatSessionsTitle")}</span>
             {p.sessions.length > 0 && (
               <span className="font-mono text-[10px] text-muted-foreground">
                 {p.sessions.length}
@@ -387,7 +381,7 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
           >
             <ListChecks className="size-3" />
             <span className="hidden sm:inline">
-              {ctl.onlyCards ? "Только решения" : "Решения"}
+              {ctl.onlyCards ? t("coordinator.chatOnlyDecisions") : t("coordinator.chatDecisions")}
             </span>
             {ctl.pendingCardsCount > 0 && (
               <span className="font-mono text-[10px] text-info-fg">
@@ -403,7 +397,7 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
             onClick={reset}
           >
             <Plus className="size-3" />
-            <span className="hidden sm:inline">Новая сессия</span>
+            <span className="hidden sm:inline">{t("coordinator.chatNewSession")}</span>
           </Button>
         </>
       }
@@ -422,13 +416,13 @@ function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
         data-agent-chat-cards-filter-empty="true"
         className="flex min-h-[200px] flex-col items-center justify-center gap-3 py-8 text-center text-[12.5px] text-muted-foreground"
       >
-        <span>Карточек решений в этой ленте пока нет.</span>
+        <span>{t("coordinator.chatCardsFilterEmpty")}</span>
         <Button
           variant="outline"
           size="xs"
           onClick={() => ctl.setOnlyCards(false)}
         >
-          Показать всю ленту
+          {t("coordinator.chatShowFullFeed")}
         </Button>
       </div>
     );
@@ -469,16 +463,17 @@ function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
 }
 
 export function AgentChatOverlayView(p: ViewProps) {
+  const tr = useT();
   const ctl = useAgentChatController(p);
   const ph = p.enabled
-    ? "Спросите агента о задачах, коллизиях или попросите подготовить волну…"
-    : "Подключитесь к vrn-desk для отправки сообщений…";
+    ? tr("coordinator.chatPlaceholderLive")
+    : tr("coordinator.chatPlaceholderDemo");
   return (
     <motion.div
       key="overlay-agent-chat"
       role="dialog"
       aria-modal="true"
-      aria-label="Чат с агентом"
+      aria-label={tr("nav.chatAgent")}
       data-agent-chat-overlay="true"
       variants={OVERLAY_PANEL_VARIANTS}
       initial="hidden"
@@ -496,13 +491,13 @@ export function AgentChatOverlayView(p: ViewProps) {
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {ctl.isViewingHistory && (
             <div className="mx-auto mb-2 flex w-full max-w-[820px] shrink-0 items-center justify-between gap-2 rounded-xl border border-border bg-surface/90 px-3.5 py-1.5 text-[11.5px] text-muted-foreground">
-              <span>Просмотр завершённой сессии #{p.selectedSessionId}</span>
+              <span>{tr("coordinator.chatViewingArchive", { id: p.selectedSessionId ?? 0 })}</span>
               <Button
                 variant="outline"
                 size="xs"
                 onClick={() => p.onSelectSession(null)}
               >
-                К активной сессии
+                {tr("coordinator.chatBackToActive")}
               </Button>
             </div>
           )}
@@ -511,7 +506,7 @@ export function AgentChatOverlayView(p: ViewProps) {
               {ctl.viewedSession?.compaction_summary && (
                 <div className="rounded-xl border border-border-subtle bg-surface/75 px-3.5 py-2 text-[11.5px] text-muted-foreground">
                   <span className="font-medium text-foreground-secondary">
-                    Сводка контекста:{" "}
+                    {tr("coordinator.chiefContextSummary")}
                   </span>
                   {ctl.viewedSession.compaction_summary}
                 </div>

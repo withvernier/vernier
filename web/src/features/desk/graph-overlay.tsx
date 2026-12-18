@@ -11,6 +11,7 @@ import {
 } from "@/features/desk/graph-overlay-controls";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import { normalizeShortcutKey } from "@/lib/keyboard";
 import { OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import {
@@ -217,12 +218,13 @@ function GraphOverlayPanel({
   onOpenWaveEntity,
   onClose,
 }: GraphOverlayPanelProps) {
+  const t = useT();
   return (
     <motion.div
       key="graph-overlay-panel"
       role="dialog"
       aria-modal="true"
-      aria-label="Граф реальности"
+      aria-label={t("graph.title")}
       variants={OVERLAY_PANEL_VARIANTS}
       initial="hidden"
       animate="visible"

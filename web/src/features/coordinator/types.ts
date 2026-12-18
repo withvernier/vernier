@@ -26,6 +26,7 @@ import type {
   RunnersResponse,
   Waiting,
 } from "@/api/generated/model";
+import { t } from "@/lib/i18n";
 import { type CoordinatorWorkspaceTab, coordinatorUIStore } from "./ui-store";
 
 export type {
@@ -83,33 +84,33 @@ export interface CoordinatorModeMeta {
 export const COORDINATOR_MODES: Record<CoordinatorDisplayMode, CoordinatorModeMeta> = {
   off: {
     mode: "off",
-    label: "Выкл",
-    shortLabel: "Выкл",
-    description: "Координатор недоступен (демо-режим или сервер не отвечает)",
+    get label() { return t("coordinator.modeOff"); },
+    get shortLabel() { return t("coordinator.modeOff"); },
+    get description() { return t("coordinator.modeOffDesc"); },
     variant: "neutral",
     dotClass: "bg-muted-foreground/60",
   },
   suggest: {
     mode: "suggest",
-    label: "Совет",
-    shortLabel: "Совет",
-    description: "Подбирает задачи и ждёт подтверждения запуска",
+    get label() { return t("coordinator.modeSuggest"); },
+    get shortLabel() { return t("coordinator.modeSuggest"); },
+    get description() { return t("coordinator.modeSuggestDesc"); },
     variant: "info",
     dotClass: "bg-info-fg",
   },
   armed: {
     mode: "armed",
-    label: "Авто",
-    shortLabel: "Авто",
-    description: "Автоматически запускает совместимые задачи в пределах лимитов",
+    get label() { return t("coordinator.modeArmed"); },
+    get shortLabel() { return t("coordinator.modeArmed"); },
+    get description() { return t("coordinator.modeArmedDesc"); },
     variant: "success",
     dotClass: "bg-success-fg",
   },
   paused: {
     mode: "paused",
-    label: "Пауза",
-    shortLabel: "Пауза",
-    description: "Новые запуски приостановлены до ручного возобновления",
+    get label() { return t("coordinator.modePaused"); },
+    get shortLabel() { return t("coordinator.modePaused"); },
+    get description() { return t("coordinator.modePausedDesc"); },
     variant: "warning",
     dotClass: "bg-warning-fg",
   },
@@ -138,7 +139,7 @@ export interface DispatchStatusMeta {
 
 const DISPATCH_STATUS_MAP: Record<string, DispatchStatusMeta> = {
   pending_confirm: {
-    label: "Ждёт запуска",
+    get label() { return t("coordinator.dispatchPendingConfirm"); },
     variant: "info",
     ping: false,
     isActive: false,
@@ -146,7 +147,7 @@ const DISPATCH_STATUS_MAP: Record<string, DispatchStatusMeta> = {
     canRetry: false,
   },
   queued: {
-    label: "В очереди",
+    get label() { return t("coordinator.dispatchQueued"); },
     variant: "info",
     ping: true,
     isActive: true,
@@ -154,7 +155,7 @@ const DISPATCH_STATUS_MAP: Record<string, DispatchStatusMeta> = {
     canRetry: false,
   },
   running: {
-    label: "Выполняется",
+    get label() { return t("coordinator.dispatchRunning"); },
     variant: "success",
     ping: true,
     isActive: true,
@@ -162,7 +163,7 @@ const DISPATCH_STATUS_MAP: Record<string, DispatchStatusMeta> = {
     canRetry: false,
   },
   stalled: {
-    label: "Завис (stalled)",
+    get label() { return t("coordinator.dispatchStalled"); },
     variant: "warning",
     ping: true,
     isActive: true,
@@ -170,7 +171,7 @@ const DISPATCH_STATUS_MAP: Record<string, DispatchStatusMeta> = {
     canRetry: true,
   },
   completed: {
-    label: "Завершён",
+    get label() { return t("coordinator.dispatchCompleted"); },
     variant: "success",
     ping: false,
     isActive: false,
@@ -178,7 +179,7 @@ const DISPATCH_STATUS_MAP: Record<string, DispatchStatusMeta> = {
     canRetry: false,
   },
   failed: {
-    label: "Ошибка",
+    get label() { return t("coordinator.dispatchFailed"); },
     variant: "danger",
     ping: false,
     isActive: false,
@@ -186,7 +187,7 @@ const DISPATCH_STATUS_MAP: Record<string, DispatchStatusMeta> = {
     canRetry: true,
   },
   stopped: {
-    label: "Остановлен",
+    get label() { return t("coordinator.dispatchStopped"); },
     variant: "neutral",
     ping: false,
     isActive: false,
@@ -194,7 +195,7 @@ const DISPATCH_STATUS_MAP: Record<string, DispatchStatusMeta> = {
     canRetry: true,
   },
   skipped: {
-    label: "Пропущен",
+    get label() { return t("coordinator.dispatchSkipped"); },
     variant: "neutral",
     ping: false,
     isActive: false,
@@ -207,7 +208,7 @@ export function getDispatchStatusMeta(status?: string | null): DispatchStatusMet
   const key = (status || "").trim().toLowerCase();
   return (
     DISPATCH_STATUS_MAP[key] ?? {
-      label: key || "Неизвестно",
+      label: key || t("common.unknown"),
       variant: "neutral",
       ping: false,
       isActive: false,
@@ -225,11 +226,11 @@ export interface HookStatusMeta {
 export function getHookStatusMeta(status?: string | null): HookStatusMeta {
   switch ((status || "").trim().toLowerCase()) {
     case "ready":
-      return { label: "Хуки готовы", variant: "success" };
+      return { label: t("coordinator.hooksReady"), variant: "success" };
     case "not_configured":
-      return { label: "Хуки не настроены", variant: "warning" };
+      return { label: t("coordinator.hooksNotConfigured"), variant: "warning" };
     default:
-      return { label: "Без хуков", variant: "neutral" };
+      return { label: t("coordinator.hooksNone"), variant: "neutral" };
   }
 }
 

@@ -15,6 +15,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { KnowledgeAddZoneDialog } from "@/features/desk/knowledge-add-zone-dialog";
 import { KnowledgeRAGSection } from "@/features/desk/knowledge-rag-section";
+import { t, useT } from "@/lib/i18n";
 import {
   KnowledgeCatalogTab,
   KnowledgeSearchTab,
@@ -43,24 +44,25 @@ function KnowledgeSheetHeader({
   onFoldSheet?: () => void;
   onCloseSheet: () => void;
 }) {
+  const tr = useT();
   const tabsNode = (
-    <SegmentedTrack role="tablist" aria-label="Разделы базы знаний">
+    <SegmentedTrack role="tablist" aria-label={tr("knowledge.sectionsAria")}>
       {(
         [
-          { id: "catalog", label: "Каталог" },
-          { id: "search", label: "Поиск" },
-          { id: "zones", label: "Зоны" },
+          { id: "catalog", label: tr("knowledge.catalog") },
+          { id: "search", label: tr("nav.search") },
+          { id: "zones", label: tr("knowledge.zones") },
           { id: "rag", label: "RAG" },
         ] as const
-      ).map((t) => (
+      ).map((item) => (
         <SegmentedItem
-          key={t.id}
-          active={tab === t.id}
+          key={item.id}
+          active={tab === item.id}
           role="tab"
-          aria-selected={tab === t.id}
-          onClick={() => onTabChange(t.id)}
+          aria-selected={tab === item.id}
+          onClick={() => onTabChange(item.id)}
         >
-          {t.label}
+          {item.label}
         </SegmentedItem>
       ))}
     </SegmentedTrack>
@@ -70,9 +72,9 @@ function KnowledgeSheetHeader({
     return (
       <OverlayHeader
         icon={<BookOpen className="size-4 text-l1-fg" />}
-        title="Знания"
+        title={tr("knowledge.title")}
         meta={<span className="font-mono text-[11px] text-muted-foreground">{docsCount}</span>}
-        hint="кликните документ, чтобы открыть листом на столе"
+        hint={tr("knowledge.hintClickDoc")}
         tabs={tabsNode}
         onClose={onCloseSheet}
       />
@@ -83,19 +85,19 @@ function KnowledgeSheetHeader({
     <header className="shrink-0 flex flex-wrap items-center justify-between gap-2 gap-y-1.5 min-h-[48px] border-b border-border-subtle px-4 py-1.5">
       <div className="flex items-center gap-2 min-w-0">
         <BookOpen className="size-4 text-l1-fg shrink-0" />
-        <span className="text-[14px] font-semibold text-foreground">Знания</span>
+        <span className="text-[14px] font-semibold text-foreground">{tr("knowledge.title")}</span>
         <span className="font-mono text-[11px] text-muted-foreground">{docsCount}</span>
       </div>
 
       <div className="flex items-center gap-1.5 shrink-0">
         {tabsNode}
         {onFoldSheet && (
-          <Tooltip content="Свернуть в корешок">
+          <Tooltip content={tr("common.foldSheetTooltip")}>
             <Button
               variant="ghost"
               size="icon-sm"
               data-fold-trigger="true"
-              aria-label="Свернуть лист в корешок"
+              aria-label={tr("common.foldSheetAria")}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => {
                 e.stopPropagation();
@@ -106,12 +108,12 @@ function KnowledgeSheetHeader({
             </Button>
           </Tooltip>
         )}
-        <Tooltip content="Закрыть лист (W)">
+        <Tooltip content={tr("common.closeSheetTooltip")}>
           <Button
             variant="ghost"
             size="icon-sm"
             data-sheet-close="true"
-            aria-label="Закрыть лист"
+            aria-label={tr("nav.closeSheet")}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
@@ -150,7 +152,7 @@ function useKnowledgeZoneDraft(
     const zoneLabel = ZONE_META[zoneKind].label;
     const sourceTrimmed = newZoneSource.trim();
     if (!isLive) {
-      toast.success(`Запись «${newZoneTitle}» добавлена в раздел «${zoneLabel}» (демо)`);
+      toast.success(t("knowledge.zoneSavedDemo", { title: newZoneTitle, label: zoneLabel }));
       resetDraft();
       return;
     }
@@ -166,10 +168,10 @@ function useKnowledgeZoneDraft(
         },
       });
       queryClient.invalidateQueries({ queryKey: getGetContextZonesQueryKey() });
-      toast.success(`Запись сохранена в раздел «${zoneLabel}»`);
+      toast.success(t("knowledge.zoneSaved", { label: zoneLabel }));
       resetDraft();
     } catch (err) {
-      toast.error("Не удалось сохранить запись", {
+      toast.error(t("knowledge.zoneSaveError"), {
         description: err instanceof Error ? err.message : String(err),
       });
     }
@@ -242,13 +244,13 @@ export function KnowledgeNavigatorSheet({
     e.preventDefault();
     if (!searchQuery.trim()) return;
     if (!isLive) {
-      toast.info("Поиск по индексу доступен при подключении к проекту");
+      toast.info(t("knowledge.searchOfflineToast"));
       return;
     }
     try {
       await searchMutation.mutateAsync({ data: { query: searchQuery.trim() } });
     } catch (err) {
-      toast.error("Ошибка поиска", {
+      toast.error(t("knowledge.searchErrorToast"), {
         description: err instanceof Error ? err.message : String(err),
       });
     }

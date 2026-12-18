@@ -9,6 +9,22 @@ import { ThemeMenu } from "@/app/theme-menu";
 import { extractLocaleFromBridgeEvent } from "@/app/use-macos-bridge";
 import { Menu } from "@/components/ui/menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { ChatActionCardMessage } from "@/features/coordinator/chat-action-card-message";
+import { CoordinatorHeaderPillView } from "@/features/coordinator/coordinator-header-pill";
+import { CoordinatorIntakePanel } from "@/features/coordinator/coordinator-intake-panel";
+import { CoordinatorOverlayView } from "@/features/coordinator/coordinator-overlay";
+import { PlanMergeWarnings } from "@/features/desk/components/plan-merge-warnings";
+import { GraphOverlayHeader, GraphOverlayLegendFooter } from "@/features/desk/graph-overlay-controls";
+import { KnowledgeCatalogTab, KnowledgeZonesTab } from "@/features/desk/knowledge-sheet-sections";
+import { EntityProvenanceFooter } from "@/features/desk/sheets/entity-provenance-footer";
+import { DeskAdrStack } from "@/features/desk/sliding/desk-connections-rail";
+import { DeskTaskFooter } from "@/features/desk/sliding/desk-task-footer";
+import type { SlidingDeskProps } from "@/features/desk/sliding/desk-props";
+import type { DeskPaneActionProps, DeskPaneProps } from "@/features/desk/sliding/pane-props";
+import type { SlidingDeskState } from "@/features/desk/sliding/use-sliding-desk";
+import { StreamHeaderBar, StreamSearchBar } from "@/features/desk/stream-header-bar";
+import { StreamWaitingSection } from "@/features/desk/stream-sheet-sections";
+import { LEVEL_COLOR, RISK_COLOR } from "@/lib/color-coding";
 import {
   applyExternalLocale,
   BUNDLED_LOCALES,
@@ -28,7 +44,31 @@ import {
 } from "@/lib/i18n";
 import enMessages from "@/lib/i18n/locales/en.json";
 import ruMessages from "@/lib/i18n/locales/ru.json";
+import { entityStateMeta, type StreamEntity } from "@/lib/stream-items";
 import { withWindow } from "./with-window";
+
+const CYRILLIC_RE = /[А-Яа-яЁё]/;
+
+const noop = () => {};
+const asyncNoop = async () => {};
+
+function makeI18nEntity(overrides: Partial<StreamEntity> = {}): StreamEntity {
+  const reviewItem = {
+    id: "rev-560", kind: "review" as const, level: "L2" as const, risk: "low" as const,
+    taskCode: "VRN-560", title: "Approve plan", summary: "Plan ready for review",
+    sender: "agent", timeLabel: "14:30", status: "pending" as const,
+  };
+  return {
+    id: "VRN-560", code: "VRN-560", number: 560, title: "Localize Sliding Desk surfaces",
+    kind: "review", state: "plan_review", level: "L2", risk: "low", riskReason: "",
+    isPending: true, unread: false, time: "14:30", author: "agent", summary: "Plan ready",
+    branch: "feat/vrn-560-r2", parentTaskId: null, origin: "internal", part: "plan",
+    paths: [], unblocks: [], openspecFiles: [], parts: [], runs: [], inputChecks: [],
+    history: [{ id: 11, decision: "approved", reviewer: "reviewer", key: "plan", timeLabel: "14:00", reason: "ok" }],
+    letters: [], timeline: [], markdownBody: "", inboxItem: reviewItem, reviewItem,
+    hasConversation: true, hasDiff: true, ...overrides,
+  } as StreamEntity;
+}
 
 const PLACEHOLDER_RE = /\{([a-zA-Z0-9_.-]+)\}/g;
 
@@ -342,5 +382,216 @@ describe("LocaleMenu and localized shell components", () => {
     );
     expect(staleHtml).toContain("Update binary");
     expect(staleHtml).toContain("Dismiss notification");
+  });
+});
+
+describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru round-trip)", () => {
+  it("renders Stream header, search, waiting section, and color/state metadata in English and Russian", () => {
+    const entity = makeI18nEntity();
+    setLocale("en", { persist: false, notifyBridge: false });
+    const streamEn = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider, null,
+        React.createElement(StreamHeaderBar, {
+          internalPendingTotal: 2, pendingOnly: false, filterOpen: false, onFilterOpenChange: noop,
+          activeFilterCount: 1, hasActiveFilters: true, originFilter: "external", onOriginFilterChange: noop,
+          levels: ["L2", "L4"], risks: ["high"], discrepancyOnly: true, canClose: true,
+          onScopeChange: noop, onToggleLevel: noop, onToggleRisk: noop,
+          onToggleDiscrepancyOnly: noop, onResetAllFilters: noop, onCloseSheet: noop,
+        }),
+        React.createElement(StreamSearchBar, {
+          query: "", onQueryChange: noop, hasActiveFilters: true, pendingOnly: true,
+          originFilter: "external", levels: ["L2", "L4"], risks: ["high"], discrepancyOnly: true,
+          onScopeChange: noop, onOriginFilterChange: noop, onLevelsChange: noop,
+          onRisksChange: noop, onClearDiscrepancy: noop,
+        }),
+        React.createElement(StreamWaitingSection, {
+          items: [entity],
+          renderRow: (e) => React.createElement("div", { key: e.code }, e.code),
+          onOpenEntity: noop,
+        }),
+      ),
+    );
+    expect(streamEn).toContain("Stream");
+    expect(streamEn).toContain("Search threads, tasks and history");
+    expect(streamEn).toContain("Waiting for decision");
+    expect(streamEn).toContain("External");
+    expect(streamEn).toContain("Discrepancies");
+    expect(LEVEL_COLOR.L2.label).toBe("L2 · Plan & review");
+    expect(LEVEL_COLOR.L4.short).toBe("Merge");
+    expect(RISK_COLOR.high.short).toBe("High");
+    expect(entityStateMeta(entity).label).toBe("Waiting for decision");
+    expect(streamEn).not.toMatch(CYRILLIC_RE);
+
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const streamRu = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider, null,
+        React.createElement(StreamWaitingSection, {
+          items: [entity], renderRow: (e) => React.createElement("div", { key: e.code }, e.code), onOpenEntity: noop,
+        }),
+      ),
+    );
+    expect(streamRu).toContain("Ждут решения");
+    expect(LEVEL_COLOR.L2.short).toBe("План / приёмка");
+  });
+
+  it("renders EntitySheet warnings, provenance history, and DeskTaskFooter in English and Russian", () => {
+    const planEntity = makeI18nEntity();
+    const blockedMerge = makeI18nEntity({
+      kind: "merge", state: "merge_ready", level: "L4",
+      inboxItem: { ...planEntity.inboxItem!, kind: "merge", level: "L4" },
+      liveRef: {
+        taskId: "task-560",
+        merge: {
+          repo: "vernier", target: "main", sha: "a".repeat(40), mergeMode: "fast_forward",
+          commits: ["a".repeat(40)], tasks: ["VRN-560"], canMerge: false, mergeBlocked: "Behind main",
+        },
+      },
+    });
+    const makeFooter = (e: StreamEntity) =>
+      DeskTaskFooter({
+        props: { isMutating: false, onRefresh: noop, onFocusSheet: noop } as unknown as SlidingDeskProps,
+        state: {
+          requestApprove: noop, setReturnTargetCode: noop, openComposerFor: noop,
+          remarksSheetId: null, setRemarksSheetId: noop, setCloseTargetCode: noop,
+          handleQuarantineAction: asyncNoop, handleOpenDiscrepancy: noop,
+          setReplyTextFor: noop, handleUseInPlan: noop,
+        } as unknown as SlidingDeskState,
+        pane: {
+          sheet: { id: "s1", kind: "entity", code: e.code }, idx: 1, isFocused: true,
+          sheetEntity: e, sheetNav: {} as DeskPaneProps["sheetNav"],
+        } as DeskPaneProps,
+        actions: {
+          sheetRemarks: [], showComposer: false, diffAlreadyOpen: false, specAlreadyOpen: false,
+          hasSpecContent: true, groupProg: null, replyValue: "", replySending: false, replyError: null,
+        } as unknown as DeskPaneActionProps,
+      });
+
+    setLocale("en", { persist: false, notifyBridge: false });
+    const sheetEn = renderToStaticMarkup(
+      React.createElement(
+        "div", null,
+        React.createElement(PlanMergeWarnings, {
+          warnings: [{ code: "MERGE_CONFLICT", part: "R2", path: "web/src/lib/i18n/index.ts", message: "Conflict in i18n" }],
+        }),
+        React.createElement(EntityProvenanceFooter, { entity: planEntity }),
+        makeFooter(planEntity),
+        makeFooter(blockedMerge),
+      ),
+    );
+    expect(sheetEn).toContain("L4 preflight warning");
+    expect(sheetEn).toContain("History");
+    expect(sheetEn).toContain("Approve plan");
+    expect(sheetEn).toContain("Request changes");
+    expect(sheetEn).toContain("Merge (blocked)");
+    expect(sheetEn).not.toMatch(CYRILLIC_RE);
+
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const sheetRu = renderToStaticMarkup(
+      React.createElement("div", null, makeFooter(planEntity), makeFooter(blockedMerge)),
+    );
+    expect(sheetRu).toContain("Утвердить план");
+    expect(sheetRu).toContain("Слить (блок)");
+  });
+
+  it("renders Coordinator pill, overlay tabs, action cards, and intake panel in English and Russian", () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const card = {
+      id: 42, session_id: 7, turn_id: 1, title: "Run targeted lint check", kind: "dispatch_action",
+      risk_level: "low", status: "pending", rationale: ["Keeps the working tree clean"],
+      foil: "Confirm zero warnings", created_at: "2026-04-15T14:30:00Z", updated_at: "2026-04-15T14:30:00Z",
+      confidentiality: "public", dedupe_key: "lint-42", priority: 1, proposed_action: "lint",
+      state_digest: "abc", summary: "", target_task: "VRN-560",
+    };
+    const coordEn = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider, null,
+        React.createElement(CoordinatorHeaderPillView, {
+          status: {
+            mode: "suggest", active_count: 1, ready_count: 2, stalled_count: 0, max_parallel: 2,
+            wave_used: 1, wave_budget: 4, default_profile: "codex", dispatches: [], waiting: [],
+            runners: [], paused_by_breaker: false, rev: 1,
+          },
+          enabled: true, busyAction: null, onToggleOverlay: noop, onOpenCoordinator: noop,
+          onSelectMode: noop, onRefreshPlan: noop, onStopAll: noop,
+        }),
+        React.createElement(ChatActionCardMessage, { card, enabled: true, busyAction: null, onDecide: noop }),
+        React.createElement(CoordinatorOverlayView, {
+          status: null, runners: [], defaultProfile: "codex", enabled: false, busyAction: null,
+          onSetMode: noop, onRefreshPlan: noop, onApprove: noop, onSkip: noop, onStopDispatch: noop,
+          onRetryDispatch: noop, onStopAll: noop, onSaveRunners: noop, onDryRun: async () => null, onClose: noop,
+        }),
+        React.createElement(CoordinatorIntakePanel, { jobs: [], enabled: false, busyAction: null, onEnqueue: asyncNoop }),
+      ),
+    );
+    expect(coordEn).toContain("HQ");
+    expect(coordEn).toContain("Advisor");
+    expect(coordEn).toContain("Accept");
+    expect(coordEn).toContain("Dismiss");
+    expect(coordEn).toContain("Rationale");
+    expect(coordEn).toContain("What to check");
+    expect(coordEn).toContain("Dispatches");
+    expect(coordEn).toContain("Cards");
+    expect(coordEn).toContain("Journal");
+    expect(coordEn).toContain("Quarantined Intake");
+    expect(coordEn).not.toMatch(CYRILLIC_RE);
+
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const coordRu = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider, null,
+        React.createElement(ChatActionCardMessage, { card, enabled: true, busyAction: null, onDecide: noop }),
+      ),
+    );
+    expect(coordRu).toContain("Принять");
+    expect(coordRu).toContain("Отклонить");
+  });
+
+  it("renders Knowledge tabs, Reality Graph controls, and ADR rail stack in English and Russian", () => {
+    const graphHeaderProps = {
+      embedded: false, nodeCount: 12, edgeCount: 18, hiddenArchiveCount: 2,
+      viewMode: "horizon" as const, hasWavesData: true, effectiveLens: "architecture" as const,
+      zoom: 1, zoomMin: 0.4, zoomMax: 2, onViewModeChange: noop, onLensChange: noop,
+      onZoomOut: noop, onZoomIn: noop, onResetOrFit: noop, onFit: noop, onClose: noop,
+    };
+    setLocale("en", { persist: false, notifyBridge: false });
+    const kgEn = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider, null,
+        React.createElement(KnowledgeCatalogTab, {
+          filteredDocs: [], openDocIds: [], filter: "", isOverlay: true, onFilterChange: noop, onOpenDoc: noop,
+        }),
+        React.createElement(KnowledgeZonesTab, {
+          zoneKind: "confirmed", zoneRecords: [], isOverlay: true, onZoneKindChange: noop, onOpenAddDialog: noop,
+        }),
+        React.createElement(GraphOverlayHeader, graphHeaderProps),
+        React.createElement(GraphOverlayLegendFooter, { embedded: false, viewMode: "horizon" }),
+        React.createElement(DeskAdrStack, {
+          cards: [{
+            id: "adr-1", badge: "ADR", title: "ADR-001", subtitle: "i18n engine",
+            group: "architecture", tone: "l2", nodeKind: "adr", onOpen: noop,
+          }],
+          expanded: false, onToggleExpanded: noop, onHoverLinkSheet: noop,
+        }),
+      ),
+    );
+    expect(kgEn).toContain("Filter OpenSpec, ADR, C4");
+    expect(kgEn).toContain("Reality Graph");
+    expect(kgEn).toContain("Horizon");
+    expect(kgEn).toContain("Waves");
+    expect(kgEn).toContain("Layers");
+    expect(kgEn).toContain("Work");
+    expect(kgEn).toContain("Architecture");
+    expect(kgEn).toContain("ADR-001");
+    expect(kgEn).not.toMatch(CYRILLIC_RE);
+
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const kgRu = renderToStaticMarkup(
+      React.createElement(TooltipProvider, null, React.createElement(GraphOverlayHeader, graphHeaderProps)),
+    );
+    expect(kgRu).toContain("Граф реальности");
+    expect(kgRu).toContain("Горизонт");
+    expect(kgRu).toContain("Архитектура");
   });
 });

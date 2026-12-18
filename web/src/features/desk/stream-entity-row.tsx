@@ -12,6 +12,7 @@ import { isProposal } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
 import { type DecisionLevel, LEVEL_COLOR } from "@/lib/color-coding";
 import { highlightMatch } from "@/lib/ergonomics";
+import { t, useT } from "@/lib/i18n";
 import { SPRING } from "@/lib/motion";
 import {
   computeEntityProgress,
@@ -66,29 +67,31 @@ function resolveRowStatusText(
   metaLabel: string,
 ): string | null {
   if (variant === "waiting") {
-    if (isProposal(item)) return "Предложение";
+    if (isProposal(item)) return t("stream.statusProposal");
     if (item.level === "L4")
-      return isBlockedMerge ? "Слияние · блок" : "Слияние";
-    if (item.level === "L3") return "Критично";
-    if (item.level === "L1") return "Ответ";
-    if (isPlanReviewEntity(item)) return "План";
+      return isBlockedMerge ? t("stream.statusMergeBlocked") : t("stream.statusMerge");
+    if (item.level === "L3") return t("stream.statusCritical");
+    if (item.level === "L1") return t("stream.statusAnswer");
+    if (isPlanReviewEntity(item)) return t("stream.statusPlan");
     const part = item.liveRef?.partKey?.trim() || item.part?.trim();
-    return part && part.toLowerCase() !== "plan" ? `Приёмка ${part}` : "План";
+    return part && part.toLowerCase() !== "plan"
+      ? t("stream.statusReviewPart", { part })
+      : t("stream.statusPlan");
   }
   if (variant === "external") {
     if (item.channelLabel) return item.channelLabel;
     const author = item.author.split("·")[0]?.trim();
     if (item.origin === "external_ai") {
-      return author && !/^внешний ai/i.test(author)
-        ? `Внешний AI · ${author}`
-        : "Внешний AI";
+      return author && !/^(внешний ai|external ai)/i.test(author)
+        ? t("stream.statusExternalAiWithAuthor", { author })
+        : t("stream.statusExternalAi");
     }
-    return author || "Внешнее";
+    return author || t("stream.statusExternal");
   }
-  if (variant === "maintenance") return "Сверка знаний";
+  if (variant === "maintenance") return t("stream.statusKnowledgeCheck");
   if (variant === "work") {
-    if (item.kind === "group") return "Группа";
-    return metaLabel === "В работе" ? null : metaLabel;
+    if (item.kind === "group") return t("state.group");
+    return metaLabel === t("state.inProgress") ? null : metaLabel;
   }
   return null;
 }
@@ -109,7 +112,7 @@ function StreamRowLeadingIcon({ item, variant, m }: StreamRowSubProps) {
   if (item.discrepancy) {
     return (
       <span
-        title="Обнаружено расхождение с реальностью"
+        title={t("stream.discrepancyTitle")}
         className="shrink-0 font-mono text-[11px] font-bold leading-none text-danger-fg"
       >
         ≠
@@ -144,7 +147,7 @@ function StreamRowLeadingIcon({ item, variant, m }: StreamRowSubProps) {
       <span
         title={m.liveRunTooltip}
         className="relative flex size-2 shrink-0 items-center justify-center"
-        aria-label="Активный агент"
+        aria-label={t("stream.activeAgentAria")}
       >
         <span className="absolute inline-flex size-full animate-ping rounded-full bg-info-fg/65 opacity-75" />
         <span className="relative inline-flex size-1.5 rounded-full bg-info-fg" />
@@ -166,7 +169,7 @@ function StreamRowRightBadges({
     <div className="flex items-center gap-1 shrink-0">
       {m.draftRemarks > 0 && (
         <span
-          title={`Неотправленных замечаний: ${m.draftRemarks}`}
+          title={t("stream.draftRemarksTitle", { count: m.draftRemarks })}
           className="inline-flex items-center gap-0.5 rounded-md border border-warning-border bg-warning-bg px-1.5 py-0 font-mono text-[9.5px] font-medium text-warning-fg"
         >
           <MessageSquareQuote className="size-2.5" />
@@ -175,7 +178,7 @@ function StreamRowRightBadges({
       )}
       {m.savedTrailCount > 1 && !isOpen && (
         <span
-          title={`Сохранённый путь: ${m.savedTrailCount} вкл.`}
+          title={t("stream.savedTrailTitle", { count: m.savedTrailCount })}
           className="inline-flex items-center gap-0.5 rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 font-mono text-[9.5px] text-muted-foreground"
         >
           <Layers className="size-2.5 opacity-70" />
@@ -206,12 +209,12 @@ function StreamRowRightBadges({
         <span
           className={cn(
             "font-mono text-[10px] tabular-nums",
-            item.time.trim().toLowerCase() === "готово"
+            item.time.trim().toLowerCase() === "готово" || item.time.trim().toLowerCase() === "ready"
               ? "font-semibold text-success-fg"
               : "text-muted-foreground/75",
           )}
         >
-          {item.time}
+          {item.time.trim().toLowerCase() === "готово" ? t("stream.ready") : item.time}
         </span>
       ) : null}
     </div>
@@ -325,7 +328,7 @@ function StreamRowTopMeta({ item, variant, m }: StreamRowSubProps) {
                 <span className="relative inline-flex size-1.5 rounded-full bg-info-fg" />
               </span>
             )}
-            <span>{item.runs[0]?.part?.trim() || "агент"}</span>
+            <span>{item.runs[0]?.part?.trim() || t("stream.agentFallback")}</span>
             {item.runs.length > 1 && <span>×{item.runs.length}</span>}
           </span>
         )}
@@ -420,7 +423,9 @@ function deriveStreamRowModel(props: StreamEntityRowProps) {
       : [],
     isLiveWorker,
     liveRunTooltip: isLiveWorker
-      ? `Активный worktree: ${item.runs.map((r) => [r.part, r.branch].filter(Boolean).join(" · ")).join(", ")}`
+      ? t("stream.activeWorktreeTooltip", {
+          runs: item.runs.map((r) => [r.part, r.branch].filter(Boolean).join(" · ")).join(", "),
+        })
       : undefined,
     priority,
     cleanTitle,
@@ -465,7 +470,7 @@ function StreamRowBatchCheckbox({
       <input
         ref={inputRef}
         type="checkbox"
-        aria-label={`Выбрать ${taskCode}${partSuffix} для пакетной приёмки`}
+        aria-label={t("stream.batchSelectAria", { code: taskCode, partSuffix })}
         data-batch-green-checkbox={taskCode}
         data-batch-green-parts={candidates.map((c) => c.partKey).join(",")}
         checked={requestIds.length > 0 && selected === requestIds.length}
@@ -477,6 +482,7 @@ function StreamRowBatchCheckbox({
 }
 
 export function StreamEntityRow(props: StreamEntityRowProps) {
+  useT();
   const { item, variant, batchState } = props;
   const m = deriveStreamRowModel(props);
   const isExternalAI = item.origin === "external_ai";

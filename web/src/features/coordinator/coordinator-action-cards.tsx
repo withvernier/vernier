@@ -14,6 +14,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 import type {
   CoordinatorActionCardView,
   CoordinatorCardDecideRequest,
@@ -41,34 +42,34 @@ export interface CoordinatorActionCardsProps {
 
 const RISK_META: Record<string, { label: string; variant: DiceStatusVariant }> =
   {
-    high: { label: "Высокий риск", variant: "danger" },
-    medium: { label: "Средний риск", variant: "warning" },
-    low: { label: "Низкий риск", variant: "success" },
+    high: { get label() { return t("risk.high.label"); }, variant: "danger" },
+    medium: { get label() { return t("risk.medium.label"); }, variant: "warning" },
+    low: { get label() { return t("risk.low.label"); }, variant: "success" },
   };
 
 const CARD_STATUS_META: Record<
   string,
   { label: string; variant: DiceStatusVariant }
 > = {
-  pending: { label: "Ждёт решения", variant: "info" },
-  accepted: { label: "Принято", variant: "success" },
-  rejected: { label: "Отклонено", variant: "neutral" },
-  expired: { label: "Устарело", variant: "warning" },
-  executed: { label: "Выполнено", variant: "success" },
+  pending: { get label() { return t("coordinator.cardStatusPending"); }, variant: "info" },
+  accepted: { get label() { return t("coordinator.cardStatusAccepted"); }, variant: "success" },
+  rejected: { get label() { return t("coordinator.cardStatusRejected"); }, variant: "neutral" },
+  expired: { get label() { return t("coordinator.cardStatusExpired"); }, variant: "warning" },
+  executed: { get label() { return t("coordinator.cardStatusExecuted"); }, variant: "success" },
 };
 
 const CARD_KIND_LABELS: Record<string, string> = {
-  dispatch_batch: "Запуск волны",
-  plan_proposal: "Предложение плана",
-  triage_intake: "Разбор входящего",
-  unblock_conflict: "Разблокировка",
-  recovery_action: "Восстановление",
-  escalation_l3: "Эскалация L3",
-  harness_improvement: "Улучшение harness",
-  plan_draft: "Черновик плана",
-  task_draft: "Новая задача",
-  escalation: "Эскалация",
-  intake_triage: "Разбор Intake",
+  get dispatch_batch() { return t("coordinator.cardKind.dispatch_batch"); },
+  get plan_proposal() { return t("coordinator.cardKind.plan_proposal"); },
+  get triage_intake() { return t("coordinator.cardKind.triage_intake"); },
+  get unblock_conflict() { return t("coordinator.cardKind.unblock_conflict"); },
+  get recovery_action() { return t("coordinator.cardKind.recovery_action"); },
+  get escalation_l3() { return t("coordinator.cardKind.escalation_l3"); },
+  get harness_improvement() { return t("coordinator.cardKind.harness_improvement"); },
+  get plan_draft() { return t("coordinator.cardKind.plan_draft"); },
+  get task_draft() { return t("coordinator.cardKind.task_draft"); },
+  get escalation() { return t("coordinator.cardKind.escalation"); },
+  get intake_triage() { return t("coordinator.cardKind.intake_triage"); },
 };
 
 function renderRationaleLine(
@@ -148,7 +149,7 @@ function ActionCardDecisionButtons({
               busyAction === "chief-wake" && "animate-spin",
             )}
           />
-          Пересобрать
+          {t("coordinator.cardRebuild")}
         </Button>
       ) : isPending ? (
         <>
@@ -165,7 +166,7 @@ function ActionCardDecisionButtons({
             }
           >
             <Check className="size-3" />
-            Принять
+            {t("coordinator.cardAccept")}
           </Button>
           <Button
             variant="ghost"
@@ -180,7 +181,7 @@ function ActionCardDecisionButtons({
             }
           >
             <X className="size-3" />
-            Отклонить
+            {t("coordinator.cardDismiss")}
           </Button>
         </>
       ) : null}
@@ -256,7 +257,7 @@ function ActionCardHeader(props: ActionCardHeaderProps) {
           )}
           {(isExpired || !isPending) && (
             <Status variant={isExpired ? "warning" : statusMeta.variant}>
-              {isExpired ? "Устарело (409)" : statusMeta.label}
+              {isExpired ? t("coordinator.cardStatusExpired409") : statusMeta.label}
             </Status>
           )}
         </div>
@@ -300,7 +301,7 @@ function ActionCardBody({
       {rationale.length > 0 && (
         <div className="space-y-1 rounded-lg border border-border-subtle/80 bg-surface-subtle/40 px-2.5 py-2">
           <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
-            Обоснование и первоисточники
+            {t("coordinator.cardRationaleSources")}
           </div>
           <ul className="space-y-1 text-[11.5px] text-foreground-secondary">
             {rationale.map((line, idx) => (
@@ -322,7 +323,7 @@ function ActionCardBody({
         >
           <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-wider">
             <Scale className="size-3 shrink-0" />
-            <span>На что обратить внимание</span>
+            <span>{t("coordinator.cardWhatToCheck")}</span>
           </div>
           <p className="leading-snug text-foreground-secondary">{foilText}</p>
         </div>
@@ -332,10 +333,7 @@ function ActionCardBody({
           className="flex items-center gap-1.5 rounded-lg border border-warning-border/70 bg-warning-bg/25 px-2.5 py-1.5 text-[11px] text-warning-fg"
         >
           <Scale className="size-3 shrink-0" />
-          <span>
-            Высокий риск — проверьте последствия и первоисточники перед
-            подтверждением.
-          </span>
+          <span>{t("coordinator.cardHighRiskBanner")}</span>
         </div>
       ) : null}
 
@@ -346,16 +344,13 @@ function ActionCardBody({
           className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg/55 px-2.5 py-1.5 text-[11px] text-warning-fg"
         >
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            {expiredReason ||
-              "Состояние проекта изменилось с момента расчёта карточки. Нажмите «Пересобрать», чтобы Шеф пересчитал предложение."}
-          </span>
+          <span>{expiredReason || t("coordinator.cardFallback409Full")}</span>
         </div>
       )}
 
       {card.decision_note && !isPending && (
         <div className="text-[11px] text-muted-foreground">
-          Итог решения: {card.decision_note}
+          {t("coordinator.cardDecisionNote", { note: card.decision_note })}
         </div>
       )}
     </>
@@ -390,7 +385,7 @@ function ActionCardItem({
 }: ActionCardItemProps) {
   const riskKey = (card.risk_level || "low").toLowerCase();
   const riskMeta = RISK_META[riskKey] ?? {
-    label: card.risk_level || "Риск",
+    label: card.risk_level || t("sheet.propRisk"),
     variant: "neutral" as const,
   };
   const statusMeta = CARD_STATUS_META[(card.status || "").toLowerCase()] ?? {
@@ -470,6 +465,7 @@ export function CoordinatorActionCards({
   onRebuildExpired,
   onOpenTask,
 }: CoordinatorActionCardsProps) {
+  const tr = useT();
   const [filter, setFilter] = React.useState<"pending" | "all">("pending");
   const pendingCards = React.useMemo(
     () =>
@@ -490,10 +486,10 @@ export function CoordinatorActionCards({
         <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
           <div className="flex items-center gap-2">
             <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Карточки решений
+              {tr("coordinator.cardsHeading")}
             </span>
             <span className="font-mono text-[11px] text-muted-foreground">
-              {pendingCards.length} активн.
+              {tr("coordinator.cardsActiveShort", { count: pendingCards.length })}
             </span>
           </div>
           {cards.length > pendingCards.length && (
@@ -503,14 +499,14 @@ export function CoordinatorActionCards({
                 size="xs"
                 onClick={() => setFilter("pending")}
               >
-                Активные ({pendingCards.length})
+                {tr("coordinator.cardsActiveFilter", { count: pendingCards.length })}
               </Button>
               <Button
                 variant={filter === "all" ? "secondary" : "ghost"}
                 size="xs"
                 onClick={() => setFilter("all")}
               >
-                Все ({cards.length})
+                {tr("coordinator.cardsAllFilter", { count: cards.length })}
               </Button>
             </div>
           )}
@@ -519,8 +515,7 @@ export function CoordinatorActionCards({
 
       {visible.length === 0 ? (
         <div className="rounded-xl border border-dashed border-border bg-surface/65 px-4 py-6 text-center text-[12px] text-muted-foreground">
-          Новых карточек решений нет. Напишите инструкцию Шеф-Координатору,
-          чтобы получить предложения.
+          {tr("coordinator.cardsEmpty")}
         </div>
       ) : (
         <div className="space-y-2">

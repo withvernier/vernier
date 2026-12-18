@@ -16,6 +16,7 @@ import type {
   TypedEvidenceCard,
 } from "@/data/mock-desk-types";
 import type { DecisionLevel } from "@/lib/color-coding";
+import { t } from "@/lib/i18n";
 import type { DeskThreadLetter, LetterDiscrepancy } from "@/lib/thread-tree";
 
 import { humanStateLabel } from "./stream-entities";
@@ -111,25 +112,25 @@ export function entityStateMeta(e: StreamEntity): {
 } {
   if (e.closedStatus) {
     return {
-      label: e.closedStatus === "superseded" ? "Заменена" : "Закрыта",
+      label: e.closedStatus === "superseded" ? t("state.superseded") : t("state.closed"),
       variant: "neutral",
     };
   }
-  if (e.kind === "group") return { label: "Группа", variant: "neutral" };
+  if (e.kind === "group") return { label: t("state.group"), variant: "neutral" };
   if (e.isPending) {
-    if (e.level === "L4") return { label: "К слиянию", variant: "success" };
-    if (e.level === "L3") return { label: "Критично L3", variant: "danger" };
-    if (e.level === "L1") return { label: "Ждёт ответа", variant: "info" };
-    return { label: "Ждёт решения", variant: "warning" };
+    if (e.level === "L4") return { label: t("state.toMerge"), variant: "success" };
+    if (e.level === "L3") return { label: t("state.criticalL3"), variant: "danger" };
+    if (e.level === "L1") return { label: t("state.awaitingAnswer"), variant: "info" };
+    return { label: t("state.waitingDecision"), variant: "warning" };
   }
   if (e.state === "evidence_complete" || e.state === "done") {
-    return { label: "Завершена", variant: "success" };
+    return { label: t("state.done"), variant: "success" };
   }
   if (e.state === "needs_plan")
-    return { label: "Ждёт плана", variant: "warning" };
-  if (e.state.includes("review")) return { label: "На ревью", variant: "info" };
-  if (e.state === "dismissed") return { label: "Отклонено", variant: "neutral" };
-  return { label: humanStateLabel(e.state, "В работе"), variant: "info" };
+    return { label: t("state.needsPlan"), variant: "warning" };
+  if (e.state.includes("review")) return { label: t("state.inReview"), variant: "info" };
+  if (e.state === "dismissed") return { label: t("state.dismissed"), variant: "neutral" };
+  return { label: humanStateLabel(e.state, t("state.inProgress")), variant: "info" };
 }
 
 export function computeEntityProgress(

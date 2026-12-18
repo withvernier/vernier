@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { VirtualList } from "@/components/ui/virtual-list";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 
 export type ReviewArtifactKind = "screenshot" | "command_log" | "http_trace" | "terminal_capture";
 export type ReviewArtifactProvenance = "harness_captured" | "agent_uploaded";
@@ -33,9 +34,11 @@ export interface ReviewArtifactsResponse { artifacts: ReviewArtifact[]; }
 export interface BeforeAfterPair { groupKey: string; before: ReviewArtifact; after: ReviewArtifact; }
 export interface PartitionedLogArtifacts { primary: ReviewArtifact[]; superseded: ReviewArtifact[]; }
 
-const VARIANT_LABELS: Record<Exclude<ReviewArtifactVariant, "">, string> = { before: "До", after: "После", desktop: "Desktop", mobile: "Mobile" };
-const LOG_KIND_LABELS: Record<Exclude<ReviewArtifactKind, "screenshot">, string> = { command_log: "Лог проверки", http_trace: "HTTP-трейс", terminal_capture: "CLI-вывод" };
-const LIGHTBOX_TABS = [{ id: "before", label: "До" }, { id: "after", label: "После" }, { id: "compare", label: "До / После" }] as const;
+const variantLabelOf = (v: Exclude<ReviewArtifactVariant, "">) =>
+  v === "before" ? t("sheet.artifactsVariantBefore") : v === "after" ? t("sheet.artifactsVariantAfter") : v === "desktop" ? "Desktop" : "Mobile";
+const logKindLabelOf = (k: Exclude<ReviewArtifactKind, "screenshot">) =>
+  k === "command_log" ? t("sheet.artifactsLogCommand") : k === "http_trace" ? t("sheet.artifactsLogHttp") : t("sheet.artifactsLogTerminal");
+const lightboxTabs = () => [{ id: "before", label: t("sheet.artifactsVariantBefore") }, { id: "after", label: t("sheet.artifactsVariantAfter") }, { id: "compare", label: t("sheet.artifactsCompare") }] as const;
 const EVALUATE_PREFIX_RE = /^\s*evaluate\s+(pass(?:ed)?|fail(?:ed)?)\s*[:-]\s*/i;
 const noopSubscribe = () => () => {};
 
@@ -184,7 +187,7 @@ export async function fetchReviewArtifactsBatch(requestIds: readonly number[]): 
 }
 
 export async function fetchReviewArtifactText(contentUrl: string): Promise<string> {
-  if (!isSafeArtifactUrl(contentUrl)) throw new DeskApiError(400, "Некорректный путь артефакта");
+  if (!isSafeArtifactUrl(contentUrl)) throw new DeskApiError(400, t("sheet.artifactsInvalidPath"));
   const headers = new Headers({ "X-VRN-Desk": "1" });
   let response = await fetch(contentUrl, { method: "GET", headers, credentials: "same-origin" });
   if (response.status === 403) {
@@ -213,7 +216,7 @@ export function createArtifactTextLoader(fetcher: (url: string) => Promise<strin
       onState({ loading: true, error: null });
       void fetcher(url)
         .then((text) => { if (!cancelled) { loadedUrl = url; onState({ content: text, loading: false, error: null }); } })
-        .catch(() => { if (!cancelled) onState({ loading: false, error: "Не удалось загрузить содержимое лога" }); });
+        .catch(() => { if (!cancelled) onState({ loading: false, error: t("sheet.artifactsLoadError") }); });
       return cancel;
     },
   };
@@ -236,7 +239,7 @@ function buildPanelSummary(
   const treePart = staleCount > 0 ? (expectedShort ? `tree:${expectedShort}` : "")
     : trees.length === 1 || trees.length === 2 ? `tree:${trees.join(", ")}`
       : trees.length > 2 ? `${trees.length} tree` : expectedShort ? `tree:${expectedShort}` : "";
-  const headerMeta = [harnessCount > 0 ? `${harnessCount} харнес` : "", agentCount > 0 ? `${agentCount} агент` : "", treePart].filter(Boolean).join(" · ");
+  const headerMeta = [harnessCount > 0 ? t("sheet.artifactsHarnessCount", { count: harnessCount }) : "", agentCount > 0 ? t("sheet.artifactsAgentCount", { count: agentCount }) : "", treePart].filter(Boolean).join(" · ");
   return { headerMeta, staleCount };
 }
 
@@ -252,14 +255,14 @@ function ArtifactMetaRow({ artifact, expectedTreeSha, kindLabel, showTreeAlways 
     <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-4 text-muted-foreground">
       {kindLabel && <><span data-artifact-log-kind={artifact.kind}>{kindLabel}</span>{dot}</>}
       <span data-artifact-provenance={artifact.provenance}
-        title={isHarness ? "Артефакт автоматически зафиксирован харнесом" : "Артефакт загружен агентом без подтверждения харнеса"}
-        className={isHarness ? undefined : "font-medium text-warning-fg"}>{isHarness ? "снято харнесом" : "загружено агентом"}</span>
+        title={isHarness ? t("sheet.artifactsHarnessTooltip") : t("sheet.artifactsAgentTooltip")}
+        className={isHarness ? undefined : "font-medium text-warning-fg"}>{isHarness ? t("sheet.artifactsHarnessLabel") : t("sheet.artifactsAgentLabel")}</span>
       {partKey && <>{dot}<span data-artifact-part={partKey} className="font-mono text-[10.5px] text-foreground-secondary">{partKey}</span></>}
       {showTreeAlways && shortTree && !stale && <>{dot}<span data-artifact-tree={shortTree} title={`tree_sha: ${artifact.tree_sha}`} className="font-mono text-[10.5px]">tree:{shortTree}</span></>}
       {stale && <>{dot}<span data-artifact-stale="true" data-artifact-tree={shortTree || undefined}
-        title={`Ожидался tree_sha ${expectedTreeSha ?? ""}, у артефакта ${artifact.tree_sha}`}
+        title={`tree_sha ${expectedTreeSha ?? ""} vs ${artifact.tree_sha}`}
         className="inline-flex items-center gap-1 rounded bg-warning-bg px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-warning-fg">
-        <AlertTriangle className="size-2.5 shrink-0" />≠ устарело{shortTree ? ` (tree:${shortTree})` : ""}</span></>}
+        <AlertTriangle className="size-2.5 shrink-0" />{t("sheet.artifactsStaleTree")}{shortTree ? ` (tree:${shortTree})` : ""}</span></>}
     </div>
   );
 }
@@ -268,20 +271,20 @@ function ScreenshotThumbnailCard({ artifact, expectedTreeSha, hasPair, onOpen }:
   artifact: ReviewArtifact; expectedTreeSha?: string | null; hasPair: boolean; onOpen: (artifact: ReviewArtifact) => void;
 }) {
   const safeUrl = isSafeArtifactUrl(artifact.content_url) ? artifact.content_url : "";
-  const variantLabel = artifact.variant ? VARIANT_LABELS[artifact.variant] : "";
-  const title = artifact.caption.trim() || `Скриншот #${artifact.id}`;
+  const variantLabel = artifact.variant ? variantLabelOf(artifact.variant) : "";
+  const title = artifact.caption.trim() || t("sheet.artifactsScreenshotNum", { id: artifact.id });
   return (
     <div data-artifact-card={artifact.id} data-artifact-kind="screenshot" className="group overflow-hidden rounded-lg border border-border-subtle bg-surface transition-colors hover:border-border">
-      <button type="button" onClick={() => onOpen(artifact)} data-artifact-open={artifact.id} aria-label={`Открыть скриншот: ${title}`}
+      <button type="button" onClick={() => onOpen(artifact)} data-artifact-open={artifact.id} aria-label={t("sheet.artifactsOpenScreenshotAria", { title })}
         className="relative block aspect-video w-full overflow-hidden bg-surface-subtle/60 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]">
         {safeUrl ? <img src={safeUrl} alt={title} loading="lazy" className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]" />
           : <div className="flex h-full w-full items-center justify-center text-muted-foreground"><ImageIcon className="size-5 opacity-50" /></div>}
         <div className="absolute left-2 top-2 flex flex-wrap items-center gap-1">
           {variantLabel && <Badge variant="default" data-artifact-variant={artifact.variant}>{variantLabel}</Badge>}
-          {hasPair && <Badge variant="info" data-artifact-has-pair="true"><Columns2 className="size-3" />До / После</Badge>}
+          {hasPair && <Badge variant="info" data-artifact-has-pair="true"><Columns2 className="size-3" />{t("sheet.artifactsCompare")}</Badge>}
         </div>
         <span className="pointer-events-none absolute right-2 bottom-2 inline-flex items-center gap-1 rounded-md border border-border/80 bg-surface/90 px-1.5 py-0.5 text-[10.5px] font-medium text-foreground opacity-0 shadow-sm transition-opacity group-hover:opacity-100">
-          <ZoomIn className="size-3" />Увеличить
+          <ZoomIn className="size-3" />{t("sheet.artifactsZoom")}
         </span>
       </button>
       <div className="space-y-0.5 px-2.5 py-2">
@@ -296,7 +299,7 @@ function ScreenshotThumbnailCard({ artifact, expectedTreeSha, hasPair, onOpen }:
 }
 
 function LightboxCompareGrid({ pair, expectedTreeSha }: { pair: BeforeAfterPair; expectedTreeSha?: string | null }) {
-  const columns = [{ label: "До", variant: "neutral" as const, item: pair.before }, { label: "После", variant: "info" as const, item: pair.after }];
+  const columns = [{ label: t("sheet.artifactsVariantBefore"), variant: "neutral" as const, item: pair.before }, { label: t("sheet.artifactsVariantAfter"), variant: "info" as const, item: pair.after }];
   return (
     <div data-before-after-compare={pair.groupKey} className="grid grid-cols-1 gap-3 md:grid-cols-2">
       {columns.map(({ label, variant, item }) => (
@@ -337,7 +340,7 @@ export function ScreenshotLightbox({
   }, [onClose]);
 
   const activeSingle = pair && mode === "before" ? pair.before : pair && mode === "after" ? pair.after : artifact;
-  const heading = activeSingle.caption.trim() || `Скриншот #${activeSingle.id}`;
+  const heading = activeSingle.caption.trim() || t("sheet.artifactsScreenshotNum", { id: activeSingle.id });
   const modal = (
     <div role="dialog" aria-modal="true" aria-label={heading} data-artifact-lightbox={artifact.id} data-lightbox-mode={mode} data-lightbox-portal="body"
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/72 p-4 sm:p-6 backdrop-blur-[3px]"
@@ -353,8 +356,8 @@ export function ScreenshotLightbox({
           </div>
           <div className="flex items-center gap-2">
             {pair && (
-              <div role="group" aria-label="Сравнение До и После" data-before-after-toggle={pair.groupKey} className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-subtle/70 p-0.5">
-                {LIGHTBOX_TABS.map((tab) => (
+              <div role="group" aria-label={t("sheet.artifactsCompareAria")} data-before-after-toggle={pair.groupKey} className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-subtle/70 p-0.5">
+                {lightboxTabs().map((tab) => (
                   <button key={tab.id} type="button" aria-pressed={mode === tab.id} onClick={() => setMode(tab.id)}
                     className={cn("rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer",
                       mode === tab.id ? "bg-surface text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}>
@@ -363,7 +366,7 @@ export function ScreenshotLightbox({
                 ))}
               </div>
             )}
-            <Button variant="ghost" size="icon-sm" aria-label="Закрыть" onClick={onClose}><X className="size-4" /></Button>
+            <Button variant="ghost" size="icon-sm" aria-label={t("common.close")} onClick={onClose}><X className="size-4" /></Button>
           </div>
         </div>
         <div className="min-h-0 flex-1 overflow-auto bg-surface-subtle/35 p-4">
@@ -398,9 +401,9 @@ function LogOutputViewer({ artifactId, mediaType, content, copied, onCopy }: {
   return (
     <>
       <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className="font-mono">{mediaType || "text/plain"} · {lines.length} строк</span>
+        <span className="font-mono">{mediaType || "text/plain"} · {t("sheet.artifactsLinesCount", { count: lines.length })}</span>
         <Button variant="ghost" size="xs" onClick={onCopy}>
-          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}{copied ? "Скопировано" : "Копировать"}
+          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}{copied ? t("common.copied") : t("common.copy")}
         </Button>
       </div>
       <VirtualList as="pre" items={lines} estimateSize={20} threshold={150} overscan={20} measureDynamic
@@ -435,7 +438,7 @@ export function ArtifactLogItem({
   }, [open, artifact.content_url, preloadedText, retrySeq]);
 
   const { content, loading, error } = textState;
-  const kindLabel = artifact.kind !== "screenshot" ? LOG_KIND_LABELS[artifact.kind] : LOG_KIND_LABELS.command_log;
+  const kindLabel = artifact.kind !== "screenshot" ? logKindLabelOf(artifact.kind) : logKindLabelOf("command_log");
   const formatted = formatArtifactCaption(artifact.caption);
   const displayTitle = formatted.text || `${kindLabel} #${artifact.id}`;
   const rawTitle = artifact.caption.trim() || displayTitle;
@@ -467,11 +470,11 @@ export function ArtifactLogItem({
       </button>
       <SmoothCollapse open={open}>
         <div className="space-y-2 border-t border-border-subtle px-3 py-2.5">
-          {loading && <p className="font-mono text-[11.5px] text-muted-foreground">Загрузка вывода...</p>}
+          {loading && <p className="font-mono text-[11.5px] text-muted-foreground">{t("sheet.artifactsLoadingOutput")}</p>}
           {error && (
             <div className="flex items-center justify-between gap-2">
               <p className="text-[12px] text-warning-fg">{error}</p>
-              <Button variant="ghost" size="xs" onClick={() => setRetrySeq((n) => n + 1)}>Повторить</Button>
+              <Button variant="ghost" size="xs" onClick={() => setRetrySeq((n) => n + 1)}>{t("common.retry")}</Button>
             </div>
           )}
           {content !== undefined && <LogOutputViewer artifactId={artifact.id} mediaType={artifact.media_type} content={content} copied={copied} onCopy={handleCopy} />}
@@ -494,9 +497,9 @@ function SupersededAttemptsGroup({ items, renderItem, defaultOpen = false }: {
         className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle/50 hover:text-foreground cursor-pointer">
         <span className="inline-flex items-center gap-1.5">
           {open ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
-          <span>Предыдущие попытки ({items.length})</span>
+          <span>{t("sheet.artifactsSuperseded", { count: items.length })}</span>
         </span>
-        <span className="text-[11px] font-normal text-muted-foreground">перекрыто успешной проверкой</span>
+        <span className="text-[11px] font-normal text-muted-foreground">{t("sheet.artifactsSupersededHint")}</span>
       </button>
       <SmoothCollapse open={open}>
         {open && <div data-artifact-superseded-list="true" className="space-y-1.5 border-t border-border-subtle/70 p-2">{items.map(renderItem)}</div>}
@@ -518,6 +521,7 @@ export const ReviewArtifactsPanel = React.memo(function ReviewArtifactsPanel({
   preloadedContent, defaultExpandedLogIds, defaultSupersededExpanded = false,
   defaultLightboxArtifactId = null, defaultLightboxMode, className,
 }: ReviewArtifactsPanelProps) {
+  const tr = useT();
   const requestIdsKey = React.useMemo(() => normalizeRequestIds(requestId, requestIds).join(","), [requestId, requestIds]);
   const [artifacts, setArtifacts] = React.useState<ReviewArtifact[]>(initialArtifacts ?? []);
   const [lightboxId, setLightboxId] = React.useState<number | null>(defaultLightboxArtifactId);
@@ -541,7 +545,7 @@ export const ReviewArtifactsPanel = React.memo(function ReviewArtifactsPanel({
     [artifacts, expectedTreeSha, expectedTreeShaByRequest],
   );
   const expandedSet = React.useMemo(() => new Set(defaultExpandedLogIds ?? []), [defaultExpandedLogIds]);
-  const summary = React.useMemo(() => buildPanelSummary(artifacts, expectedTreeSha, expectedTreeShaByRequest), [artifacts, expectedTreeSha, expectedTreeShaByRequest]);
+  const summary = React.useMemo(() => buildPanelSummary(artifacts, expectedTreeSha, expectedTreeShaByRequest), [artifacts, expectedTreeSha, expectedTreeShaByRequest, tr]);
   if (artifacts.length === 0) return null;
 
   const lightboxArtifact = lightboxId != null ? screenshots.find((s) => s.id === lightboxId) ?? null : null;
@@ -553,17 +557,17 @@ export const ReviewArtifactsPanel = React.memo(function ReviewArtifactsPanel({
       preloadedText={preloadedContent?.[logItem.id]} defaultExpanded={expandedSet.has(logItem.id)} />
   );
   return (
-    <section aria-label="Доказательства приёмки" data-review-artifacts={requestIdsKey || "static"}
+    <section aria-label={tr("sheet.artifactsTitle")} data-review-artifacts={requestIdsKey || "static"}
       className={cn("space-y-2.5 rounded-xl border border-border-subtle bg-surface-subtle/20 p-3", className)}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5">
           <ShieldCheck className="size-3.5 text-foreground-secondary" />
-          <h3 className="text-[12px] font-semibold text-foreground">Доказательства приёмки</h3>
+          <h3 className="text-[12px] font-semibold text-foreground">{tr("sheet.artifactsTitle")}</h3>
           <span data-artifacts-count={artifacts.length} className="rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-muted-foreground tabular-nums">{artifacts.length}</span>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           {summary.headerMeta && <span data-artifacts-summary="true" className="font-mono text-[10.5px] text-muted-foreground tabular-nums">{summary.headerMeta}</span>}
-          {summary.staleCount > 0 && <Badge variant="warning" data-artifacts-stale-summary="true"><AlertTriangle className="size-3" />≠ tree устарело</Badge>}
+          {summary.staleCount > 0 && <Badge variant="warning" data-artifacts-stale-summary="true"><AlertTriangle className="size-3" />{tr("sheet.artifactsStaleSummary")}</Badge>}
         </div>
       </div>
       {screenshots.length > 0 && (

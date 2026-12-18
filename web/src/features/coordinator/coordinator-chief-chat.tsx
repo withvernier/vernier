@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { Input } from "@/components/ui/input";
+import { t, useT } from "@/lib/i18n";
 import { buildChatTimeline } from "./agent-chat-message";
 import { ChatActionCardMessage } from "./chat-action-card-message";
 import type {
@@ -53,14 +54,15 @@ const ROLE_TONE = {
 } as const;
 
 function ChiefSessionBar(p: CoordinatorChiefChatProps) {
+  const tr = useT();
   const st = p.chiefStatus?.session;
   const set = p.chiefStatus?.settings;
-  const prof = st?.profile_id || p.chiefProfile || set?.chief_profile || "авто";
+  const prof = st?.profile_id || p.chiefProfile || set?.chief_profile || tr("coordinator.chiefAuto");
   const act = st?.status === "active";
   const maxT = set?.max_turns_per_session ?? 0;
   const tok =
     st && (st.tokens_in > 0 || st.tokens_out > 0)
-      ? ` · токены: ${st.tokens_in}↑/${st.tokens_out}↓`
+      ? tr("coordinator.chiefTokens", { inCount: st.tokens_in, outCount: st.tokens_out })
       : "";
   const spin =
     p.busyAction === "chief-reset" ? "size-3 animate-spin" : "size-3";
@@ -74,10 +76,10 @@ function ChiefSessionBar(p: CoordinatorChiefChatProps) {
           variant={act ? "success" : "neutral"}
           ping={p.busyAction === "chief-wake"}
         >
-          {act ? "Сессия активна" : st?.status || "Ожидание"}
+          {act ? tr("coordinator.chiefSessionActive") : st?.status || tr("coordinator.idle")}
         </Status>
         <Badge variant="outline" mono className="text-[10.5px]">
-          профиль: {prof}
+          {tr("coordinator.chiefProfile", { profile: prof })}
         </Badge>
         {st?.cli_session_id ? (
           <CopyChip
@@ -85,13 +87,15 @@ function ChiefSessionBar(p: CoordinatorChiefChatProps) {
             display={`cli:${st.cli_session_id.slice(0, 14)}`}
           />
         ) : (
-          <span className={MONO}>cli_session_id: новая</span>
+          <span className={MONO}>{tr("coordinator.chiefSessionNew")}</span>
         )}
         {st && (
           <span className={MONO}>
-            ходов: {st.turn_count}
-            {maxT > 0 ? `/${maxT}` : ""}
-            {tok}
+            {tr("coordinator.chiefTurns", {
+              count: st.turn_count,
+              max: maxT > 0 ? `/${maxT}` : "",
+              tokens: tok,
+            })}
           </span>
         )}
       </div>
@@ -100,10 +104,10 @@ function ChiefSessionBar(p: CoordinatorChiefChatProps) {
         size="xs"
         data-chief-session-reset="true"
         disabled={!p.enabled || Boolean(p.busyAction)}
-        onClick={() => void p.onResetSession("Ручной сброс сессии оператором")}
+        onClick={() => void p.onResetSession(tr("coordinator.chiefResetReason"))}
       >
         <RotateCcw className={spin} />
-        Сбросить сессию
+        {tr("coordinator.chiefResetBtn")}
       </Button>
     </Card>
   );
@@ -114,10 +118,10 @@ function ChatTimelineEntry({ entry }: { entry: ChiefChatEntry }) {
   const Icon = r === "operator" ? User : r === "system" ? Sparkles : Bot;
   const lbl =
     r === "operator"
-      ? "Оператор"
+      ? t("coordinator.roleOperator")
       : r === "system"
-        ? "Система"
-        : "Шеф-Координатор";
+        ? t("coordinator.roleSystem")
+        : t("coordinator.roleChief");
   const st = entry.turn?.status;
   return (
     <div
@@ -130,7 +134,7 @@ function ChatTimelineEntry({ entry }: { entry: ChiefChatEntry }) {
           {lbl}
         </span>
         <div className="flex items-center gap-1.5 font-mono">
-          {entry.turn?.id ? <span>ход #{entry.turn.id}</span> : null}
+          {entry.turn?.id ? <span>{t("coordinator.turnNum", { id: entry.turn.id })}</span> : null}
           {st && (
             <Badge
               variant={st === "failed" ? "danger" : "neutral"}
@@ -152,7 +156,7 @@ function ChatTimelineEntry({ entry }: { entry: ChiefChatEntry }) {
       )}
       {entry.deferredCount ? (
         <div className="text-[10.5px] text-muted-foreground">
-          Отложено по бюджету вмешательств: {entry.deferredCount}
+          {t("coordinator.deferredBudget", { count: entry.deferredCount })}
         </div>
       ) : null}
     </div>
@@ -160,6 +164,7 @@ function ChatTimelineEntry({ entry }: { entry: ChiefChatEntry }) {
 }
 
 function ChiefChatComposer(p: CoordinatorChiefChatProps) {
+  const tr = useT();
   const [text, setText] = React.useState("");
   const [intake, setIntake] = React.useState(true);
   const busy = Boolean(p.busyAction);
@@ -186,7 +191,7 @@ function ChiefChatComposer(p: CoordinatorChiefChatProps) {
           onChange={(e) => setText(e.target.value)}
           disabled={busy}
           data-chief-chat-input="true"
-          placeholder="Инструкция Шефу (например: разбери очередь и предложи волну)…"
+          placeholder={tr("coordinator.chiefInputPlaceholder")}
           className="h-8 flex-1 text-[12px]"
         />
         <Button
@@ -197,7 +202,7 @@ function ChiefChatComposer(p: CoordinatorChiefChatProps) {
           disabled={busy || !text.trim()}
         >
           <Send className="size-3.5" />
-          {p.busyAction === "chief-wake" ? "Думает…" : "Отправить"}
+          {p.busyAction === "chief-wake" ? tr("coordinator.chiefThinking") : tr("common.send")}
         </Button>
       </div>
       <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
@@ -207,25 +212,25 @@ function ChiefChatComposer(p: CoordinatorChiefChatProps) {
           onChange={(e) => setIntake(e.target.checked)}
           className="rounded border-border"
         />
-        Включать сводки Quarantined Intake в контекст хода
+        {tr("coordinator.chiefIncludeIntake")}
       </label>
     </form>
   );
 }
 
 export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
+  const tr = useT();
   const timeline = buildChatTimeline(p.chatEntries, p.cards);
   if (!p.enabled) {
     return (
       <div className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-10 text-center text-[12.5px] text-muted-foreground">
-        Чат Шеф-Координатора и Action Cards доступны в Live-режиме при
-        подключении к vrn-desk.
+        {tr("coordinator.chiefLiveOnly")}
       </div>
     );
   }
   const summary = p.chiefStatus?.session?.compaction_summary;
   const quick = {
-    instruction: "Проверь текущую очередь и состояние запусков",
+    instruction: tr("coordinator.chiefQuickInstruction"),
     include_intake: true,
   };
   const renderCard = (card: CoordinatorActionCardView) => (
@@ -251,13 +256,14 @@ export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
         <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3 no-scrollbar">
           {summary && (
             <div className="rounded-lg border border-border-subtle bg-surface-subtle/50 px-3 py-2 text-[11px] text-muted-foreground">
-              Сводка контекста: {summary}
+              {tr("coordinator.chiefContextSummary")}
+              {summary}
             </div>
           )}
           {timeline.length === 0 ? (
             <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2 text-center text-[12px] text-muted-foreground">
               <MessageSquare className="size-5 text-muted-foreground/70" />
-              <span>Задайте вопрос или инструкцию Шеф-Координатору.</span>
+              <span>{tr("coordinator.chiefEmptyPrompt")}</span>
               <Button
                 variant="outline"
                 size="xs"
@@ -266,7 +272,7 @@ export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
                 onClick={() => void p.onWake(quick)}
               >
                 <Sparkles className="size-3" />
-                Проверить состояние сейчас
+                {tr("coordinator.chiefCheckNow")}
               </Button>
             </div>
           ) : (

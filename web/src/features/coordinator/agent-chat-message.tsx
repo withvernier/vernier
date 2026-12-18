@@ -11,6 +11,7 @@ import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MarkdownProse } from "@/components/ui/markdown";
+import { formatTime, t, useT } from "@/lib/i18n";
 import { ChatActionCardList } from "./chat-action-card-message";
 import type {
   ChiefChatEntry,
@@ -76,8 +77,7 @@ export function buildChatTimeline(
 
 function formatChatTime(iso?: string): string {
   const ms = parseTs(iso);
-  const o: Intl.DateTimeFormatOptions = { hour: "2-digit", minute: "2-digit" };
-  return Number.isFinite(ms) ? new Date(ms).toLocaleTimeString("ru-RU", o) : "";
+  return Number.isFinite(ms) ? formatTime(ms) : "";
 }
 
 function TurnRawOutputDrawer({ sha256 }: { sha256: string }) {
@@ -101,7 +101,7 @@ function TurnRawOutputDrawer({ sha256 }: { sha256: string }) {
       });
     } catch (err) {
       const msg =
-        err instanceof Error ? err.message : "Не удалось загрузить raw output";
+        err instanceof Error ? err.message : t("coordinator.chatRawOutputError");
       setSt({ loading: false, content: null, error: msg });
     }
   };
@@ -115,7 +115,7 @@ function TurnRawOutputDrawer({ sha256 }: { sha256: string }) {
       >
         <Chevron className="size-3" />
         <FileCode2 className="size-3" />
-        <span>Сырой вывод · {sha256.slice(0, 8)}</span>
+        <span>{t("coordinator.chatRawOutput", { sha: sha256.slice(0, 8) })}</span>
       </button>
       {open && (
         <div
@@ -124,13 +124,13 @@ function TurnRawOutputDrawer({ sha256 }: { sha256: string }) {
         >
           {st.loading ? (
             <div className="text-[11.5px] text-muted-foreground">
-              Загрузка вывода…
+              {t("coordinator.chatRawOutputLoading")}
             </div>
           ) : st.error ? (
             <div className="text-[11.5px] text-danger-fg">{st.error}</div>
           ) : (
             <pre className="max-h-64 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] leading-relaxed text-foreground-secondary">
-              {st.content || "(пустой вывод)"}
+              {st.content || t("coordinator.chatRawOutputEmpty")}
             </pre>
           )}
         </div>
@@ -157,6 +157,7 @@ export interface AgentChatMessageItemProps {
 }
 
 export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
+  const tr = useT();
   const { entry, turnCards, cardsStateDigest, expiredCardIds } = p;
   const timeStr = formatChatTime(entry.timestamp);
 
@@ -178,7 +179,7 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
           <div className="flex items-center justify-between gap-3 text-[10.5px] text-muted-foreground">
             <span className="inline-flex items-center gap-1 font-medium text-foreground-secondary">
               <User className="size-3" />
-              Вы
+              {tr("coordinator.roleYou")}
             </span>
             {timeStr && <span className="font-mono">{timeStr}</span>}
           </div>
@@ -202,17 +203,17 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
             <Bot className="size-3.5 text-foreground-secondary" />
-            Агент-координатор
+            {tr("coordinator.agentCoordinator")}
           </span>
           <div className="flex items-center gap-2 font-mono text-[10.5px]">
-            {entry.turn?.id ? <span>ход #{entry.turn.id}</span> : null}
+            {entry.turn?.id ? <span>{tr("coordinator.turnNum", { id: entry.turn.id })}</span> : null}
             {isFailed && (
               <Badge
                 variant="danger"
                 mono
                 className="h-4 px-1.5 py-0 text-[9.5px]"
               >
-                ошибка
+                {tr("coordinator.chatErrorBadge")}
               </Badge>
             )}
             {timeStr && <span>{timeStr}</span>}
@@ -230,7 +231,7 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
           )}
         {entry.deferredCount ? (
           <div className="text-[11px] text-muted-foreground">
-            Отложено по бюджету вмешательств: {entry.deferredCount}
+            {tr("coordinator.deferredBudget", { count: entry.deferredCount })}
           </div>
         ) : null}
         {rawSha && <TurnRawOutputDrawer sha256={rawSha} />}
@@ -260,6 +261,7 @@ export function AgentChatRunningIndicator({
   startedAtMs: number | null;
   onAbort?: () => void;
 }) {
+  const tr = useT();
   const [elapsedSec, setElapsedSec] = React.useState(0);
 
   React.useEffect(() => {
@@ -278,15 +280,15 @@ export function AgentChatRunningIndicator({
     >
       <span className="inline-flex items-center gap-2">
         <Loader2 className="size-3.5 animate-spin text-foreground" />
-        <span>Агент анализирует состояние проекта…</span>
+        <span>{tr("coordinator.chatAnalyzing")}</span>
         <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-          {elapsedSec}с
+          {elapsedSec}s
         </span>
       </span>
       {onAbort && (
         <Button variant="destructive-outline" size="xs" onClick={onAbort}>
           <Square className="size-2.5 fill-current" />
-          Остановить
+          {tr("common.stop")}
         </Button>
       )}
     </div>

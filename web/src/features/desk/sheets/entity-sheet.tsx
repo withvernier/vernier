@@ -3,6 +3,7 @@ import * as React from "react";
 import { SelectionToolbar } from "@/components/dice/selection-toolbar";
 import { PlanMergeWarnings } from "@/features/desk/components/plan-merge-warnings";
 import { isProposal } from "@/features/task-timeline/timeline";
+import { useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import {
   computeEntityBlastRadius,
@@ -47,6 +48,7 @@ function EntityActiveRunBanner({
   entity: StreamEntity;
   onOpenDiffSheet: EntitySheetProps["onOpenDiffSheet"];
 }) {
+  const t = useT();
   const run = entity.runs[0];
   if (!run) return null;
   return (
@@ -63,7 +65,7 @@ function EntityActiveRunBanner({
           <span className="relative inline-flex size-1.5 rounded-full bg-info-fg" />
         </span>
         <span className="shrink-0 font-medium text-info-fg">
-          Агент работает
+          {t("sheet.agentWorking")}
         </span>
         {run.part && (
           <span className="shrink-0 rounded-md border border-info-border/70 bg-surface/80 px-1.5 py-0 font-mono text-[10.5px] font-medium text-info-fg">
@@ -89,7 +91,7 @@ function EntityActiveRunBanner({
           className="inline-flex shrink-0 items-center gap-1 rounded-md border border-info-border/70 bg-surface/85 px-2 py-0.5 text-[11px] font-medium text-info-fg transition-colors hover:bg-surface cursor-pointer"
         >
           <FileCode2 className="size-3" />
-          Дифф
+          {t("nav.diff")}
         </button>
       )}
     </div>
@@ -119,14 +121,15 @@ function EntityPreviousRemarks({
 }: {
   previousRemarks: EntitySheetProps["previousRemarks"];
 }) {
+  const t = useT();
   if (!previousRemarks?.length) return null;
   return (
     <details className="space-y-2 rounded-xl border border-border-subtle px-3 py-2 text-xs">
       <summary className="cursor-pointer font-medium text-muted-foreground">
-        Замечания других версий и без привязки ({previousRemarks.length})
+        {t("sheet.previousRemarksSummary", { count: previousRemarks.length })}
       </summary>
       <p className="text-muted-foreground">
-        Не будут отправлены с текущей версией.
+        {t("sheet.previousRemarksHint")}
       </p>
       {previousRemarks.map((note) => (
         <div key={note.id} className="[overflow-wrap:anywhere]">

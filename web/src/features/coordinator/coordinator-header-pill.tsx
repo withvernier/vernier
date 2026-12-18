@@ -11,6 +11,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 import {
   COORDINATOR_MODES, getCoordinatorLiveMode, getCoordinatorModeMeta, normalizeCoordinatorMode,
   requestOpenAgentChat, requestOpenCoordinatorOverlay, setPendingCoordinatorWorkspaceTab, subscribeCoordinatorLiveMode,
@@ -47,16 +48,25 @@ export const AUTONOMY_MODE_ORDER: AutonomyMode[] = ["strict", "semi_auto", "gree
 
 export const AUTONOMY_MODES: Record<AutonomyMode, AutonomyModeMeta> = {
   strict: {
-    mode: "strict", label: "Строгий", shortLabel: "Строгий",
-    description: "LOA 5: все решения L1–L4 у оператора", variant: "neutral", dotClass: "bg-muted-foreground",
+    mode: "strict",
+    get label() { return t("coordinator.autonomyStrict"); },
+    get shortLabel() { return t("coordinator.autonomyStrict"); },
+    get description() { return t("coordinator.autonomyStrictDesc"); },
+    variant: "neutral", dotClass: "bg-muted-foreground",
   },
   semi_auto: {
-    mode: "semi_auto", label: "Полу-автопилот", shortLabel: "Полу-авто",
-    description: "Зелёные L2–L3 автоматически, L4 в 1 клик", variant: "info", dotClass: "bg-info-fg",
+    mode: "semi_auto",
+    get label() { return t("coordinator.autonomySemiAuto"); },
+    get shortLabel() { return t("coordinator.autonomySemiAutoShort"); },
+    get description() { return t("coordinator.autonomySemiAutoDesc"); },
+    variant: "info", dotClass: "bg-info-fg",
   },
   green_autopilot: {
-    mode: "green_autopilot", label: "Зелёный автопилот", shortLabel: "Автопилот",
-    description: "Зелёные L2–L4 с окном вето, git push всегда вручную", variant: "success", dotClass: "bg-success-fg",
+    mode: "green_autopilot",
+    get label() { return t("coordinator.autonomyGreen"); },
+    get shortLabel() { return t("coordinator.autonomyGreenShort"); },
+    get description() { return t("coordinator.autonomyGreenDesc"); },
+    variant: "success", dotClass: "bg-success-fg",
   },
 };
 
@@ -156,7 +166,7 @@ export function useCoordinatorAutonomy(enabled: boolean) {
       publishAutonomy(next);
       return next;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Не удалось обновить режим автономии");
+      toast.error(err instanceof Error ? err.message : t("coordinator.autonomyUpdateError"));
       return null;
     } finally { setBusyAction(null); }
   }, [enabled]);
@@ -167,10 +177,10 @@ export function useCoordinatorAutonomy(enabled: boolean) {
     try {
       const entry = await vetoCoordinatorAutoMerge(id, reason);
       await refreshAutonomy();
-      toast.success("Авто-слияние L4 отменено (вето)");
+      toast.success(t("coordinator.vetoSuccess"));
       return entry;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Не удалось отменить авто-слияние");
+      toast.error(err instanceof Error ? err.message : t("coordinator.vetoError"));
       return null;
     } finally { setBusyAction(null); }
   }, [enabled, refreshAutonomy]);
@@ -181,10 +191,10 @@ export function useCoordinatorAutonomy(enabled: boolean) {
     try {
       const entry = await undoCoordinatorAutoMerge(id, reason);
       await refreshAutonomy();
-      toast.success("Локальное слияние L4 откачено");
+      toast.success(t("coordinator.undoSuccess"));
       return entry;
     } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Не удалось откатить слияние L4");
+      toast.error(err instanceof Error ? err.message : t("coordinator.undoError"));
       return null;
     } finally { setBusyAction(null); }
   }, [enabled, refreshAutonomy]);
@@ -208,12 +218,10 @@ function isWaveBudgetLimitReached(
 }
 
 function formatWaveMenuSummary(status: CoordinatorStatusResponse | null): string {
-  if (!status) return "выкл";
-  const wavePart =
-    status.wave_budget === 0
-      ? `волна без лимита (${status.wave_used})`
-      : `волна ${status.wave_used}/${status.wave_budget}`;
-  return `${wavePart} · парал. ${status.max_parallel}`;
+  if (!status) return t("coordinator.waveSummaryOff");
+  return status.wave_budget === 0
+    ? t("coordinator.waveSummaryUnlimited", { used: status.wave_used, parallel: status.max_parallel })
+    : t("coordinator.waveSummaryLimited", { used: status.wave_used, budget: status.wave_budget, parallel: status.max_parallel });
 }
 
 export interface CoordinatorHeaderPillViewProps {
@@ -272,8 +280,8 @@ function CoordinatorMenuItems({
   const waveLimitReached = isWaveBudgetLimitReached(status, currentMode);
   const isBusy = Boolean(busyAction);
   const autonomyMode = enabled && autonomy ? normalizeAutonomyMode(autonomy.autonomy_mode) : "strict";
-  const statusLabel = hasFetchError ? "Ошибка связи" : hasConfigError ? "Ошибка конфигурации"
-    : isBreakerPaused ? "Пауза · breaker" : waveLimitReached && status ? `Авто · лимит ${status.wave_used}/${status.wave_budget}` : modeMeta.label;
+  const statusLabel = hasFetchError ? t("coordinator.statusConnectionError") : hasConfigError ? t("coordinator.statusConfigError")
+    : isBreakerPaused ? t("coordinator.statusBreakerPaused") : waveLimitReached && status ? t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget }) : modeMeta.label;
 
   return (
     <>
@@ -285,31 +293,31 @@ function CoordinatorMenuItems({
       </div>
       {enabled && autonomyMode !== "strict" && (
         <div className="mx-1.5 mb-1 flex items-center justify-between gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle/60 px-2 py-1 text-[10.5px] text-foreground-secondary">
-          <span className="inline-flex items-center gap-1"><ShieldCheck className="size-3 text-success-fg" />Автономия</span>
+          <span className="inline-flex items-center gap-1"><ShieldCheck className="size-3 text-success-fg" />{t("coordinator.autonomyLabel")}</span>
           <Badge variant={AUTONOMY_MODES[autonomyMode].variant} className="h-4 px-1.5 py-0 text-[10px]">{AUTONOMY_MODES[autonomyMode].label}</Badge>
         </div>
       )}
       {hasFetchError && (
         <div data-coordinator-fetch-error="true" className="mx-1.5 mb-1 flex items-start gap-1.5 rounded-lg border border-danger-border bg-danger-bg/75 px-2 py-1.5 text-[11px] text-danger-fg">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span className="leading-snug">Не удалось получить статус координатора</span>
+          <span className="leading-snug">{t("coordinator.fetchErrorBanner")}</span>
         </div>
       )}
       {hasConfigError && status?.config_error && (
         <div data-coordinator-config-error="true" className="mx-1.5 mb-1 flex items-start gap-1.5 rounded-lg border border-danger-border bg-danger-bg/75 px-2 py-1.5 text-[11px] text-danger-fg">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span className="leading-snug">Ошибка конфигурации: {status.config_error}</span>
+          <span className="leading-snug">{t("coordinator.configErrorPrefix", { error: status.config_error })}</span>
         </div>
       )}
       {status?.paused_by_breaker && (
         <div data-coordinator-breaker="true" className="mx-1.5 mb-1 flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg/75 px-2 py-1.5 text-[11px] text-warning-fg">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span className="leading-snug">{status.pause_reason || "Пауза по предохранителю"}</span>
+          <span className="leading-snug">{status.pause_reason || t("coordinator.breakerDefaultReason")}</span>
         </div>
       )}
       {waveLimitReached && status && (
         <MenuItem data-coordinator-menu-reset-wave="true" disabled={!enabled || isBusy} onClick={() => void onSelectMode({ reset_wave: true })} className="text-warning-fg">
-          <RefreshCw className="size-3.5" /><span className="flex-1">Сбросить волну ({status.wave_used}/{status.wave_budget})</span>
+          <RefreshCw className="size-3.5" /><span className="flex-1">{t("coordinator.resetWaveCount", { used: status.wave_used, budget: status.wave_budget })}</span>
         </MenuItem>
       )}
       <MenuSeparator />
@@ -332,22 +340,22 @@ function CoordinatorMenuItems({
       })}
       <MenuSeparator />
       <MenuItem data-coordinator-refresh="true" disabled={!enabled || isBusy} onClick={() => void onRefreshPlan()}>
-        <RefreshCw className={cn(busyAction === "refresh" && "animate-spin")} /><span className="flex-1">Обновить план</span>
+        <RefreshCw className={cn(busyAction === "refresh" && "animate-spin")} /><span className="flex-1">{t("coordinator.refreshPlan")}</span>
       </MenuItem>
       <MenuItem data-coordinator-open-chief="true" onClick={() => { if (onOpenChat) onOpenChat(); else requestOpenAgentChat(); }}>
-        <MessageSquare /><span className="flex-1">Чат с агентом</span>
+        <MessageSquare /><span className="flex-1">{t("nav.chatAgent")}</span>
       </MenuItem>
       <MenuItem data-coordinator-open-overlay="true" onClick={() => onOpenCoordinator("dispatches")}>
-        <ExternalLink /><span className="flex-1">Открыть Штаб</span>
+        <ExternalLink /><span className="flex-1">{t("coordinator.openHq")}</span>
       </MenuItem>
       <MenuItem data-coordinator-open-runners="true" onClick={() => onOpenCoordinator("runners")}>
-        <Settings2 /><span className="flex-1">Настройки агентов</span>
+        <Settings2 /><span className="flex-1">{t("coordinator.agentSettings")}</span>
       </MenuItem>
       {activeCount > 0 && (
         <>
           <MenuSeparator />
           <MenuItem variant="destructive" data-coordinator-stop-all="true" disabled={!enabled || isBusy} onClick={() => void onStopAll()}>
-            <OctagonX /><span className="flex-1">Стоп всем ({activeCount})</span>
+            <OctagonX /><span className="flex-1">{t("coordinator.stopAllCount", { count: activeCount })}</span>
           </MenuItem>
         </>
       )}
@@ -375,22 +383,30 @@ function deriveCoordinatorPillState(
   const autonomyMode: AutonomyMode = enabled && autonomy ? normalizeAutonomyMode(autonomy.autonomy_mode) : "strict";
   const pendingVetoCount = enabled && autonomy ? autonomy.pending_merges.length : 0;
   const isWarning = !hasError && (isBreakerPaused || stalledCount > 0 || waveLimitReached || pendingVetoCount > 0);
-  const effectiveLabel = hasFetchError ? "Ошибка связи" : hasConfigError ? "Ошибка конфигурации"
-    : isBreakerPaused ? "Пауза · breaker" : waveLimitReached && status ? `Авто · лимит ${status.wave_used}/${status.wave_budget}` : modeMeta.label;
-  const pillLabel = hasFetchError ? "Ошибка" : hasConfigError ? "Ошибка конф."
-    : isBreakerPaused ? "Пауза · breaker" : waveLimitReached && status ? `Авто · лимит ${status.wave_used}/${status.wave_budget}` : modeMeta.shortLabel;
+  const effectiveLabel = hasFetchError ? t("coordinator.statusConnectionError") : hasConfigError ? t("coordinator.statusConfigError")
+    : isBreakerPaused ? t("coordinator.statusBreakerPaused") : waveLimitReached && status ? t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget }) : modeMeta.label;
+  const pillLabel = hasFetchError ? t("state.error") : hasConfigError ? t("coordinator.statusConfigErrorShort")
+    : isBreakerPaused ? t("coordinator.statusBreakerPaused") : waveLimitReached && status ? t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget }) : modeMeta.shortLabel;
   const healthState = hasFetchError ? "error" : hasConfigError ? "config-error" : isBreakerPaused ? "breaker" : isWarning ? "warning" : currentMode;
   const autonomySuffix = autonomyMode !== "strict" ? ` · ${AUTONOMY_MODES[autonomyMode].label}` : "";
-  const vetoSuffix = pendingVetoCount > 0 ? ` · вето L4: ${pendingVetoCount}` : "";
+  const vetoSuffix = pendingVetoCount > 0 ? t("coordinator.tooltipVetoSuffix", { count: pendingVetoCount }) : "";
   const tooltipSummary = hasFetchError
-    ? "Штаб (S): ошибка связи с сервером координатора"
+    ? t("coordinator.tooltipError")
     : hasConfigError
-      ? `Штаб (S): ошибка конфигурации — ${status?.config_error}`
+      ? t("coordinator.tooltipConfigError", { error: status?.config_error ?? "" })
       : isBreakerPaused
-        ? `Штаб (S): пауза по предохранителю${status?.pause_reason ? ` — ${status.pause_reason}` : ""}`
+        ? t("coordinator.tooltipBreaker", { reason: status?.pause_reason ? ` — ${status.pause_reason}` : "" })
         : status
-          ? `Штаб (S): ${effectiveLabel}${autonomySuffix}${vetoSuffix} · активн. ${activeCount} · ждут ${readyCount}${unreadChiefCount > 0 ? ` · новых карточек ${unreadChiefCount}` : ""}${stalledCount > 0 ? ` · stalled ${stalledCount}` : ""}`
-          : "Штаб (S): Выкл";
+          ? t("coordinator.tooltipSummary", {
+              label: effectiveLabel,
+              autonomy: autonomySuffix,
+              veto: vetoSuffix,
+              active: activeCount,
+              ready: readyCount,
+              unread: unreadChiefCount > 0 ? t("coordinator.tooltipUnreadSuffix", { count: unreadChiefCount }) : "",
+              stalled: stalledCount > 0 ? ` · stalled ${stalledCount}` : "",
+            })
+          : t("coordinator.tooltipOff");
   const dotClass = hasError ? "bg-danger-fg animate-pulse"
     : isBreakerPaused || stalledCount > 0 || pendingVetoCount > 0 ? "bg-warning-fg animate-pulse"
       : waveLimitReached ? "bg-warning-fg"
@@ -403,6 +419,7 @@ function deriveCoordinatorPillState(
 }
 
 export function CoordinatorHeaderPillView(props: CoordinatorHeaderPillViewProps) {
+  const tr = useT();
   const { status, enabled, isError = false, active = false, unreadChiefCount = 0, autonomy = null, onToggleOverlay, onOpenCoordinator } = props;
   const p = deriveCoordinatorPillState(status, enabled, isError, unreadChiefCount, autonomy);
   const buttonVariant = active || p.hasError || p.isWarning || p.readyCount > 0 || unreadChiefCount > 0 ? "secondary" : "ghost";
@@ -417,14 +434,14 @@ export function CoordinatorHeaderPillView(props: CoordinatorHeaderPillViewProps)
     >
       <Tooltip content={p.tooltipSummary}>
         <Button
-          variant={buttonVariant} size="xs" aria-label={`Штаб · Координатор: ${p.effectiveLabel}`} aria-pressed={active}
+          variant={buttonVariant} size="xs" aria-label={tr("coordinator.triggerAria", { label: p.effectiveLabel })} aria-pressed={active}
           data-coordinator-trigger="true"
           onClick={() => { if (onToggleOverlay) onToggleOverlay(); else { setPendingCoordinatorWorkspaceTab("chief"); onOpenCoordinator("dispatches"); } }}
           className={cn("rounded-r-none active:scale-[0.97]", toneClass)}
         >
           <span aria-hidden="true" className={cn("size-1.5 shrink-0 rounded-full", p.dotClass)} />
           <Cpu className="size-3.5 shrink-0" />
-          <span className="hidden md:inline whitespace-nowrap">Штаб</span>
+          <span className="hidden md:inline whitespace-nowrap">{tr("coordinator.title")}</span>
           <span className="hidden lg:inline whitespace-nowrap text-muted-foreground">· {p.pillLabel}</span>
           {enabled && p.autonomyMode !== "strict" && (
             <Badge variant={AUTONOMY_MODES[p.autonomyMode].variant} data-coordinator-autonomy-badge={p.autonomyMode} className="hidden lg:inline-flex h-4 px-1.5 py-0 text-[10px] leading-none">
@@ -441,9 +458,9 @@ export function CoordinatorHeaderPillView(props: CoordinatorHeaderPillViewProps)
         </Button>
       </Tooltip>
       <Menu>
-        <Tooltip content="Режим и быстрые действия координатора">
+        <Tooltip content={tr("coordinator.menuTooltip")}>
           <MenuTrigger render={
-            <Button variant={buttonVariant} size="xs" aria-label="Меню координатора" data-coordinator-menu-trigger="true" className={cn("rounded-l-none border-l border-border-subtle/70 px-1 active:scale-[0.97]", toneClass)}>
+            <Button variant={buttonVariant} size="xs" aria-label={tr("coordinator.menuAria")} data-coordinator-menu-trigger="true" className={cn("rounded-l-none border-l border-border-subtle/70 px-1 active:scale-[0.97]", toneClass)}>
               <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
             </Button>
           } />

@@ -20,6 +20,7 @@ import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { normalizeKnowledgeDocQuery } from "@/features/desk/sliding-desk";
 import { cn } from "@/lib/cn";
+import { formatDateTime, t, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 
 export type KnowledgeTab = "catalog" | "search" | "zones";
@@ -32,35 +33,35 @@ export const ZONE_META: Record<
   { label: string; hint: string; variant: "neutral" | "success" | "warning" }
 > = {
   private: {
-    label: "Личные",
-    hint: "Видите только вы — агенты не читают эти записи, они не уходят в командный контекст.",
+    get label() { return t("knowledge.zonePrivate"); },
+    get hint() { return t("knowledge.zonePrivateHint"); },
     variant: "neutral",
   },
   confirmed: {
-    label: "Подтверждённые",
-    hint: "Подтверждённые знания проекта — доступны агентам и синхронизации команды.",
+    get label() { return t("knowledge.zoneConfirmed"); },
+    get hint() { return t("knowledge.zoneConfirmedHint"); },
     variant: "success",
   },
   derived: {
-    label: "Черновики",
-    hint: "Производные заметки и гипотезы — остаются локальными до подтверждения.",
+    get label() { return t("knowledge.zoneDerived"); },
+    get hint() { return t("knowledge.zoneDerivedHint"); },
     variant: "warning",
   },
 };
 
 const CAT_META = {
   spec: {
-    label: "Спецификации OpenSpec",
+    get label() { return t("knowledge.catSpec"); },
     icon: FileCode2,
     pill: "border-l1-border bg-l1-bg text-l1-fg",
   },
   adr: {
-    label: "Архитектурные решения (ADR)",
+    get label() { return t("knowledge.catAdr"); },
     icon: BookOpen,
     pill: "border-l2-border bg-l2-bg text-l2-fg",
   },
   c4: {
-    label: "Архитектура C4",
+    get label() { return t("knowledge.catC4"); },
     icon: Network,
     pill: "border-l4-border bg-l4-bg text-l4-fg",
   },
@@ -93,9 +94,9 @@ function zoneDisplayLabel(zone: string): string {
 export function searchModeLabel(mode?: string): string | null {
   const m = (mode || "").trim().toLowerCase();
   if (!m) return null;
-  if (m === "hybrid") return "гибридный";
-  if (m === "lexical" || m === "fts" || m === "bm25") return "лексический";
-  if (m === "semantic" || m === "vector") return "семантический";
+  if (m === "hybrid") return t("knowledge.searchModeHybrid");
+  if (m === "lexical" || m === "fts" || m === "bm25") return t("knowledge.searchModeLexical");
+  if (m === "semantic" || m === "vector") return t("knowledge.searchModeSemantic");
   return m;
 }
 
@@ -108,18 +109,8 @@ export function shortCommitSha(raw?: string): string | null {
 
 function formatZoneTimestamp(iso?: string): string | null {
   if (!iso) return null;
-  const ts = Date.parse(iso);
-  if (!Number.isFinite(ts)) return iso;
-  try {
-    return new Date(ts).toLocaleString("ru-RU", {
-      day: "2-digit",
-      month: "short",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-  } catch {
-    return iso;
-  }
+  const formatted = formatDateTime(iso);
+  return formatted || iso;
 }
 
 function extractZoneSource(metadata: unknown): string | null {
@@ -165,7 +156,7 @@ function KnowledgeCatalogCard({
           {showCodeSeparate ? displayCode : `OpenSpec · ${displayCode}`}
         </span>
         <span className="inline-flex items-center gap-1 text-[10.5px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-          Открыть рядом
+          {t("knowledge.openBeside")}
           <ArrowRight className="size-3" />
         </span>
       </div>
@@ -205,6 +196,7 @@ export function KnowledgeCatalogTab({
   onFilterChange: (next: string) => void;
   onOpenDoc: (docQuery: string) => void;
 }) {
+  const tr = useT();
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div
@@ -223,7 +215,7 @@ export function KnowledgeCatalogTab({
           <Input
             value={filter}
             onChange={(e) => onFilterChange(e.target.value)}
-            placeholder="Фильтр OpenSpec, ADR, C4…"
+            placeholder={tr("knowledge.filterCatalogPlaceholder")}
             className={cn(
               isOverlay
                 ? "h-10 rounded-2xl border-border-strong/80 bg-surface/95 pl-9.5 text-[13px] shadow-[0_8px_24px_-12px_oklch(0_0_0/14%)]"
@@ -322,10 +314,10 @@ function KnowledgeSearchHitCard({
             <span
               title={
                 isVerified
-                  ? "Проверенная редакция источника"
+                  ? t("knowledge.hitVerified")
                   : isUnverified
-                    ? "Неподтверждённая редакция источника"
-                    : "Редакция источника"
+                    ? t("knowledge.hitUnverified")
+                    : t("knowledge.hitRevision")
               }
               className={cn(
                 "inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 font-mono text-[10px] font-medium",
@@ -391,6 +383,7 @@ export function KnowledgeSearchTab({
   onSubmit,
   onOpenDoc,
 }: KnowledgeSearchTabProps) {
+  const tr = useT();
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <form
@@ -410,7 +403,7 @@ export function KnowledgeSearchTab({
           <Input
             value={searchQuery}
             onChange={(e) => onSearchQueryChange(e.target.value)}
-            placeholder="Поиск по спецификациям, ADR и знаниям проекта…"
+            placeholder={tr("knowledge.searchPlaceholder")}
             className={cn(
               isOverlay
                 ? "h-10 rounded-2xl border-border-strong/80 bg-surface/95 pl-9.5 text-[13px] shadow-[0_8px_24px_-12px_oklch(0_0_0/14%)]"
@@ -424,7 +417,7 @@ export function KnowledgeSearchTab({
           type="submit"
           disabled={isPending || !searchQuery.trim()}
         >
-          Найти
+          {tr("common.find")}
         </Button>
       </form>
 
@@ -448,13 +441,13 @@ export function KnowledgeSearchTab({
             )}
             {degraded && (
               <span className="text-warning-fg">
-                {limitation || "Ограниченный режим поиска"}
+                {limitation || tr("knowledge.searchLimitedMode")}
               </span>
             )}
           </div>
           {searchRefSha && (
             <span className="font-mono text-[10.5px] text-muted-foreground">
-              редакция {searchRefSha}
+              {tr("knowledge.revisionShort", { sha: searchRefSha })}
             </span>
           )}
         </div>
@@ -478,8 +471,8 @@ export function KnowledgeSearchTab({
         {searchHits.length === 0 && (
           <div className="rounded-2xl border border-dashed border-border p-8 text-center text-[12.5px] text-muted-foreground">
             {isPending
-              ? "Ищем в индексе проекта…"
-              : "Введите запрос — результаты откроются листами рядом справа."}
+              ? tr("knowledge.searchingIndex")
+              : tr("knowledge.searchEmptyHint")}
           </div>
         )}
       </ScrollFade>
@@ -539,6 +532,7 @@ export function KnowledgeZonesTab({
   onZoneKindChange: (next: ZoneKind) => void;
   onOpenAddDialog: () => void;
 }) {
+  const tr = useT();
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       <div
@@ -548,7 +542,7 @@ export function KnowledgeZonesTab({
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <SegmentedTrack role="tablist" aria-label="Зоны контекста">
+          <SegmentedTrack role="tablist" aria-label={tr("today.contextZones")}>
             {ZONE_ORDER.map((z) => (
               <SegmentedItem
                 key={z}
@@ -563,7 +557,7 @@ export function KnowledgeZonesTab({
           </SegmentedTrack>
           <Button variant="primary" size="xs" onClick={onOpenAddDialog}>
             <Plus className="size-3" />
-            Запись
+            {tr("knowledge.addRecord")}
           </Button>
         </div>
         <p className="flex items-center gap-1.5 text-[11px] leading-snug text-muted-foreground">
@@ -584,7 +578,7 @@ export function KnowledgeZonesTab({
         {zoneRecords.length === 0 && (
           <div className="rounded-2xl border border-dashed border-border p-8 text-center space-y-2 text-[12.5px] text-muted-foreground">
             <Database className="mx-auto size-5 opacity-60" />
-            <p>В разделе «{ZONE_META[zoneKind].label}» пока нет записей</p>
+            <p>{tr("knowledge.zoneEmpty", { label: ZONE_META[zoneKind].label })}</p>
           </div>
         )}
       </ScrollFade>

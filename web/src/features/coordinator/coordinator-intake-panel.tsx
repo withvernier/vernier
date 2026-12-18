@@ -18,6 +18,7 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 import type {
   CoordinatorIntakeEnqueueRequest,
   CoordinatorIntakeJobView,
@@ -35,11 +36,11 @@ export interface CoordinatorIntakePanelProps {
 }
 
 const JOB_STATUS_META: Record<string, { label: string; variant: DiceStatusVariant }> = {
-  queued: { label: "В очереди", variant: "info" },
-  running: { label: "Обработка", variant: "info" },
-  completed: { label: "Готово", variant: "success" },
-  failed: { label: "Ошибка", variant: "danger" },
-  rejected: { label: "Отклонено", variant: "warning" },
+  queued: { get label() { return t("coordinator.intakeStatusQueued"); }, variant: "info" },
+  running: { get label() { return t("coordinator.intakeStatusRunning"); }, variant: "info" },
+  completed: { get label() { return t("coordinator.intakeStatusCompleted"); }, variant: "success" },
+  failed: { get label() { return t("coordinator.intakeStatusFailed"); }, variant: "danger" },
+  rejected: { get label() { return t("coordinator.intakeStatusRejected"); }, variant: "warning" },
 };
 
 const INTEGRITY_META: Record<string, { label: string; variant: DiceStatusVariant }> = {
@@ -112,7 +113,7 @@ function IntakeBriefDetails({
       {claims.length > 0 && (
         <div className="space-y-1">
           <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
-            Извлечённые факты
+            {t("coordinator.intakeExtractedFacts")}
           </div>
           <ul className="space-y-1 text-[11.5px] text-foreground-secondary">
             {claims.map((claim, idx) => (
@@ -146,7 +147,7 @@ function IntakeBriefDetails({
         <div className="rounded-lg border border-warning-border/80 bg-warning-bg/35 px-2.5 py-1.5 text-[11px] text-warning-fg space-y-0.5">
           <div className="flex items-center gap-1 font-semibold">
             <AlertTriangle className="size-3" />
-            Сигналы риска
+            {t("coordinator.intakeRiskSignals")}
           </div>
           <ul className="list-disc pl-4">
             {risks.map((r, idx) => (
@@ -171,27 +172,27 @@ function IntakeFormMetaFields({
   return (
     <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
       <label className="space-y-1">
-        <span className="text-[10.5px] font-medium text-muted-foreground">Источник</span>
+        <span className="text-[10.5px] font-medium text-muted-foreground">{t("stream.filterSourceHeading")}</span>
         <span className="relative flex items-center">
-          <select aria-label="Тип источника Intake" value={sourceKind} onChange={(e) => onChangeKind(e.target.value)} disabled={disabled} className={selectCls}>
-            <option value="eml">eml (письмо)</option>
-            <option value="text">text (заметка)</option>
-            <option value="chat">chat (сообщение)</option>
+          <select aria-label={t("coordinator.intakeSourceKindAria")} value={sourceKind} onChange={(e) => onChangeKind(e.target.value)} disabled={disabled} className={selectCls}>
+            <option value="eml">{t("coordinator.intakeSourceEml")}</option>
+            <option value="text">{t("coordinator.intakeSourceText")}</option>
+            <option value="chat">{t("coordinator.intakeSourceChat")}</option>
             <option value="webhook">webhook</option>
           </select>
           <ChevronDown className="pointer-events-none absolute right-2 size-3 text-muted-foreground" />
         </span>
       </label>
       <label className="space-y-1">
-        <span className="text-[10.5px] font-medium text-muted-foreground">Ссылка / ID источника</span>
+        <span className="text-[10.5px] font-medium text-muted-foreground">{t("coordinator.intakeSourceRefLabel")}</span>
         <Input value={sourceRef} onChange={(e) => onChangeRef(e.target.value)} disabled={disabled} data-intake-source-ref="true" placeholder="mail-2026-12-16" className="h-7.5 font-mono text-[11.5px]" />
       </label>
       <label className="space-y-1">
-        <span className="text-[10.5px] font-medium text-muted-foreground">Конфиденциальность (IFC)</span>
+        <span className="text-[10.5px] font-medium text-muted-foreground">{t("coordinator.intakeConfLabel")}</span>
         <span className="relative flex items-center">
-          <select aria-label="Конфиденциальность IFC" value={confidentiality} onChange={(e) => onChangeConf(e.target.value)} disabled={disabled} className={selectCls}>
-            <option value="private">private (только оператор)</option>
-            <option value="public">public (доступно агентам)</option>
+          <select aria-label={t("coordinator.intakeConfAria")} value={confidentiality} onChange={(e) => onChangeConf(e.target.value)} disabled={disabled} className={selectCls}>
+            <option value="private">{t("coordinator.intakeConfPrivate")}</option>
+            <option value="public">{t("coordinator.intakeConfPublic")}</option>
           </select>
           <ChevronDown className="pointer-events-none absolute right-2 size-3 text-muted-foreground" />
         </span>
@@ -230,11 +231,11 @@ function IntakeEnqueueForm({
       <form onSubmit={(e) => void handleSubmit(e)} data-intake-enqueue-form="true" className="space-y-2.5">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <span className="text-[12px] font-semibold text-foreground">Отправить в Quarantined Intake</span>
-            <Badge variant="outline" mono className="text-[10px]">Контур 1 · без инструментов</Badge>
+            <span className="text-[12px] font-semibold text-foreground">{t("coordinator.intakeFormTitle")}</span>
+            <Badge variant="outline" mono className="text-[10px]">{t("coordinator.intakeContourBadge")}</Badge>
           </div>
           {onCancel && (
-            <Button type="button" variant="ghost" size="icon-sm" aria-label="Скрыть форму" onClick={onCancel} className="size-6">
+            <Button type="button" variant="ghost" size="icon-sm" aria-label={t("coordinator.intakeHideFormAria")} onClick={onCancel} className="size-6">
               <X className="size-3.5" />
             </Button>
           )}
@@ -243,20 +244,20 @@ function IntakeEnqueueForm({
           sourceKind={sourceKind} sourceRef={sourceRef} confidentiality={confidentiality}
           disabled={!enabled || isBusy} onChangeKind={setSourceKind} onChangeRef={setSourceRef} onChangeConf={setConfidentiality}
         />
-        <Input value={header} onChange={(e) => setHeader(e.target.value)} disabled={!enabled || isBusy} placeholder="Тема или заголовок (необязательно)…" className="h-7.5 text-[12px]" />
+        <Input value={header} onChange={(e) => setHeader(e.target.value)} disabled={!enabled || isBusy} placeholder={t("coordinator.intakeHeaderPlaceholder")} className="h-7.5 text-[12px]" />
         <textarea
           value={body} onChange={(e) => setBody(e.target.value)} disabled={!enabled || isBusy} rows={3}
-          data-intake-body-input="true" placeholder="Вставьте внешний текст, письмо или отчёт для карантинного разбора в IntakeBrief…"
+          data-intake-body-input="true" placeholder={t("coordinator.intakeBodyPlaceholder")}
           className="w-full rounded-lg border border-border-subtle bg-canvas/70 px-2.5 py-2 text-[12px] text-foreground placeholder:text-muted-foreground/70 outline-none focus:border-border-strong resize-y"
         />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
             <input type="checkbox" checked={sync} onChange={(e) => setSync(e.target.checked)} className="rounded border-border" />
-            Дождаться синхронного разбора IntakeBrief
+            {t("coordinator.intakeWaitSync")}
           </label>
           <Button type="submit" variant="primary" size="xs" data-intake-submit="true" disabled={!enabled || isBusy || !body.trim()}>
             <Send className="size-3" />
-            {busyAction === "intake-enqueue" ? "Отправка…" : "Отправить в Intake"}
+            {busyAction === "intake-enqueue" ? t("coordinator.intakeSending") : t("coordinator.intakeSubmitBtn")}
           </Button>
         </div>
       </form>
@@ -277,7 +278,7 @@ function IntakeJobsList({
     return (
       <div className="rounded-xl border border-dashed border-border bg-surface/65 px-4 py-8 text-center text-[12px] text-muted-foreground">
         <Inbox className="mx-auto mb-2 size-5 text-muted-foreground/70" />
-        Очередь Intake пуста.
+        {t("coordinator.intakeEmpty")}
       </div>
     );
   }
@@ -305,7 +306,7 @@ function IntakeJobsList({
                 <Badge variant="outline" mono className="text-[10px]">{job.source_kind}</Badge>
                 <span className="font-mono text-[10.5px] text-muted-foreground">#{job.id}</span>
               </div>
-              <span className="font-mono text-[10px] text-muted-foreground">чанков: {job.chunk_count}</span>
+              <span className="font-mono text-[10px] text-muted-foreground">{t("coordinator.intakeChunks", { count: job.chunk_count })}</span>
             </div>
             <div className="truncate font-mono text-[11px] text-foreground-secondary">{job.source_ref}</div>
             <IfcBadges integrity={job.integrity} confidentiality={job.confidentiality} />
@@ -326,7 +327,7 @@ function IntakeSelectedJobCard({
   if (!selectedJob) {
     return (
       <div className="rounded-xl border border-dashed border-border bg-surface/65 px-4 py-10 text-center text-[12px] text-muted-foreground">
-        Выберите задание Intake слева для просмотра валидированного IntakeBrief и меток IFC.
+        {t("coordinator.intakeSelectPrompt")}
       </div>
     );
   }
@@ -342,14 +343,14 @@ function IntakeSelectedJobCard({
       </div>
       {selectedJob.validation_error && (
         <div role="alert" className="rounded-lg border border-danger-border/80 bg-danger-bg/50 px-2.5 py-2 text-[11.5px] text-danger-fg">
-          Ошибка валидации IntakeBrief: {selectedJob.validation_error}
+          {t("coordinator.intakeValidationError", { error: selectedJob.validation_error })}
         </div>
       )}
       {selectedJob.intake_brief ? (
         <IntakeBriefDetails brief={selectedJob.intake_brief} onOpenTask={onOpenTask} />
       ) : (
         <div className="rounded-xl border border-dashed border-border bg-surface-subtle/30 px-4 py-6 text-center text-[12px] text-muted-foreground">
-          IntakeBrief ещё не сформирован (статус: {selectedJob.status}).
+          {t("coordinator.intakePendingBrief", { status: selectedJob.status })}
         </div>
       )}
     </Card>
@@ -364,6 +365,7 @@ export function CoordinatorIntakePanel({
   onEnqueue,
   onOpenTask,
 }: CoordinatorIntakePanelProps) {
+  const tr = useT();
   const [selectedJobId, setSelectedJobId] = React.useState<number | null>(() => jobs[0]?.id ?? null);
   const [formOpen, setFormOpen] = React.useState(initialFormOpen);
   React.useEffect(() => {
@@ -376,7 +378,7 @@ export function CoordinatorIntakePanel({
   if (!enabled) {
     return (
       <div className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-10 text-center text-[12.5px] text-muted-foreground">
-        Панель Quarantined Intake доступна в Live-режиме при подключении к vrn-desk.
+        {tr("coordinator.intakeLiveOnly")}
       </div>
     );
   }
@@ -385,7 +387,7 @@ export function CoordinatorIntakePanel({
     <div data-coordinator-intake-panel="true" className="space-y-3 pb-6">
       <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
         <div className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          <span>Входящие задания карантина</span>
+          <span>{tr("coordinator.intakeHeading")}</span>
           <span className="font-mono">{jobs.length}</span>
         </div>
         <Button
@@ -397,7 +399,7 @@ export function CoordinatorIntakePanel({
           onClick={() => setFormOpen((v) => !v)}
         >
           <Plus className="size-3" />
-          В карантин
+          {tr("coordinator.intakeAddBtn")}
         </Button>
       </div>
 

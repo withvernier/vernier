@@ -6,21 +6,22 @@ import { MarkdownProse } from "@/components/ui/markdown";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { buildTimeline, reviewLabel, type Review } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
+import { plural, t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ReviewArtifactsPanel, type ReviewArtifact } from "./review-artifacts-panel";
 
 function pluralSteps(n: number): string {
-  const mod100 = n % 100;
-  const mod10 = n % 10;
-  if (mod100 >= 11 && mod100 <= 14) return `${n} шагов`;
-  if (mod10 === 1) return `${n} шаг`;
-  if (mod10 >= 2 && mod10 <= 4) return `${n} шага`;
-  return `${n} шагов`;
+  return plural(n, {
+    one: t("sheet.historyStepsOne"),
+    few: t("sheet.historyStepsFew"),
+    many: t("sheet.historyStepsMany"),
+    other: t("sheet.historyStepsMany"),
+  });
 }
 
 function summarizePastSteps(hasSource: boolean, reviews: Review[]): string {
   const parts: string[] = [];
-  if (hasSource) parts.push("Предложение");
+  if (hasSource) parts.push(t("stream.statusProposal"));
   for (const r of reviews) {
     const label = reviewLabel(r);
     const last = parts[parts.length - 1];
@@ -229,7 +230,10 @@ function ProvenanceReviewItem({
               <MarkdownProse content={formatReadableProse(review.reason)} />
             )}
             <p className="font-mono text-[11px] text-muted-foreground">
-              Решение №{review.id} {review.commitSha?.slice(0, 8) || review.ref}
+              {t("sheet.historyDecisionNum", {
+                id: review.id,
+                ref: review.commitSha?.slice(0, 8) || review.ref || "",
+              }).trim()}
             </p>
             {review.evidence && <EvidenceList evidence={review.evidence} />}
             {detailsOpen && review.id > 0 && !shownTopLevel && (
@@ -270,6 +274,7 @@ export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter
   entity: StreamEntity;
   initialArtifacts?: ReviewArtifact[];
 }) {
+  const tr = useT();
   const [open, setOpen] = React.useState(true);
 
   React.useEffect(() => {
@@ -289,38 +294,25 @@ export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter
 
   const summary = React.useMemo(
     () => summarizePastSteps(hasSource, reviews),
-    [hasSource, reviews],
+    [hasSource, reviews, tr],
   );
 
-  // If there are no review steps and no review requests, nothing to display here.
-  if (reviews.length === 0 && !hasReviewRequests) return null;
+  const reviewPanelProps = {
+    requestId: reviewCtx.requestIds[0],
+    requestIds: reviewCtx.requestIds,
+    expectedTreeSha: reviewCtx.expectedTreeSha,
+    expectedTreeShaByRequest: reviewCtx.expectedTreeShaByRequest,
+    initialArtifacts,
+  };
 
+  if (reviews.length === 0 && !hasReviewRequests) return null;
   if (reviews.length === 0 && hasReviewRequests) {
-    return (
-      <ReviewArtifactsPanel
-        requestId={reviewCtx.requestIds[0]}
-        requestIds={reviewCtx.requestIds}
-        expectedTreeSha={reviewCtx.expectedTreeSha}
-        expectedTreeShaByRequest={reviewCtx.expectedTreeShaByRequest}
-        initialArtifacts={initialArtifacts}
-      />
-    );
+    return <ReviewArtifactsPanel {...reviewPanelProps} />;
   }
 
   return (
-    <section
-      data-entity-provenance={entity.code}
-      className="pt-1 space-y-2.5"
-    >
-      {hasReviewRequests && (
-        <ReviewArtifactsPanel
-          requestId={reviewCtx.requestIds[0]}
-          requestIds={reviewCtx.requestIds}
-          expectedTreeSha={reviewCtx.expectedTreeSha}
-          expectedTreeShaByRequest={reviewCtx.expectedTreeShaByRequest}
-          initialArtifacts={initialArtifacts}
-        />
-      )}
+    <section data-entity-provenance={entity.code} className="pt-1 space-y-2.5">
+      {hasReviewRequests && <ReviewArtifactsPanel {...reviewPanelProps} />}
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
@@ -330,7 +322,7 @@ export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter
         <span className="flex min-w-0 items-center gap-1.5">
           <History className="size-3 shrink-0 opacity-75" />
           <span className="shrink-0 font-medium text-foreground-secondary">
-            История · {pluralSteps(pastStepCount)}
+            {tr("sheet.historyLabel", { steps: pluralSteps(pastStepCount) })}
           </span>
           {!open && (
             <span className="min-w-0 truncate text-[11px] text-muted-foreground">
@@ -349,7 +341,7 @@ export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter
         <div className="pt-0.5">
           <div className="rounded-xl border border-border-subtle bg-surface px-3 py-2.5 text-[12.5px]">
             <ol
-              aria-label="История шагов задачи"
+              aria-label={tr("sheet.historyStepsAria")}
               className="relative isolate pl-0.5 space-y-1.5 before:absolute before:inset-y-2.5 before:left-[11.5px] before:-z-10 before:w-px before:bg-border"
             >
               {hasSource && source && (
@@ -361,7 +353,9 @@ export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter
                     <Inbox className="size-3" />
                   </span>
                   <span className="font-medium text-foreground/90">
-                    {source.status === "accepted" ? "Исходное предложение" : "Первое сообщение"}
+                    {source.status === "accepted"
+                      ? tr("sheet.historySourceProposal")
+                      : tr("sheet.historyFirstMessage")}
                   </span>
                   <span className="truncate text-[11px] text-muted-foreground">
                     №{source.id} · {source.sender}

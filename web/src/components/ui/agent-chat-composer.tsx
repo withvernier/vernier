@@ -2,6 +2,7 @@ import * as React from "react";
 import { ArrowUp, Square } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 
 export interface AgentChatComposerProps {
   value: string;
@@ -32,13 +33,16 @@ export function AgentChatComposer({
   onAbort,
   running = false,
   disabled = false,
-  placeholder = "Напишите инструкцию или вопрос агенту…",
+  placeholder,
   leftToolbar,
   hint,
   textareaRef: externalRef,
   className,
-  ariaLabel = "Сообщение агенту",
+  ariaLabel,
 }: AgentChatComposerProps) {
+  const t = useT();
+  const effectivePlaceholder = placeholder ?? t("composer.defaultPlaceholder");
+  const effectiveAriaLabel = ariaLabel ?? t("composer.defaultAriaLabel");
   const internalRef = React.useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalRef ?? internalRef;
 
@@ -80,8 +84,8 @@ export function AgentChatComposer({
           rows={1}
           value={value}
           disabled={disabled}
-          aria-label={ariaLabel}
-          placeholder={placeholder}
+          aria-label={effectiveAriaLabel}
+          placeholder={effectivePlaceholder}
           data-agent-chat-input="true"
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
@@ -101,7 +105,7 @@ export function AgentChatComposer({
             </span>
           ) : (
             <span className="hidden sm:inline font-mono text-[10.5px] text-muted-foreground/75">
-              Enter · Shift+Enter перенос
+              {t("composer.newlineHint")}
             </span>
           )}
 
@@ -110,8 +114,8 @@ export function AgentChatComposer({
               type="button"
               variant="destructive"
               size="icon-sm"
-              aria-label="Остановить генерацию"
-              title="Остановить текущий ход"
+              aria-label={t("composer.stopGenerationAria")}
+              title={t("composer.stopTurnTitle")}
               data-agent-chat-abort="true"
               onClick={onAbort}
               className="rounded-full"
@@ -123,8 +127,8 @@ export function AgentChatComposer({
               type="submit"
               variant="primary"
               size="icon-sm"
-              aria-label="Отправить сообщение"
-              title="Отправить (Enter)"
+              aria-label={t("composer.sendAria")}
+              title={t("composer.sendTitle")}
               data-agent-chat-send="true"
               disabled={!canSend}
               className="rounded-full"

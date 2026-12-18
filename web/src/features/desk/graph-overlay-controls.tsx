@@ -3,6 +3,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import type { GraphLens } from "@/lib/reality-graph";
 
 export type GraphViewMode = "horizon" | "waves" | "layers" | "http";
@@ -24,16 +25,17 @@ export function GraphZoomControls({
   onResetOrFit: () => void;
   onFit: () => void;
 }) {
+  const t = useT();
   return (
     <div
       role="group"
-      aria-label="Масштаб графа"
+      aria-label={t("graph.zoomGroupAria")}
       className="inline-flex items-center rounded-xl border border-border-subtle bg-surface-subtle/70 p-0.5 text-[11px]"
     >
       <button
         type="button"
-        aria-label="Уменьшить масштаб"
-        title="Уменьшить масштаб"
+        aria-label={t("graph.zoomOut")}
+        title={t("graph.zoomOut")}
         disabled={zoom <= zoomMin}
         onClick={onZoomOut}
         className="inline-flex size-6 items-center justify-center rounded-[8px] text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:opacity-40 cursor-pointer disabled:cursor-default"
@@ -42,7 +44,7 @@ export function GraphZoomControls({
       </button>
       <button
         type="button"
-        title={zoom === 1 ? "Вписать граф в окно" : "Сбросить масштаб до 100%"}
+        title={zoom === 1 ? t("graph.fitToWindow") : t("graph.resetZoom")}
         onClick={onResetOrFit}
         className="min-w-[44px] rounded-[8px] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-foreground transition-colors hover:bg-surface cursor-pointer"
       >
@@ -50,8 +52,8 @@ export function GraphZoomControls({
       </button>
       <button
         type="button"
-        aria-label="Увеличить масштаб"
-        title="Увеличить масштаб"
+        aria-label={t("graph.zoomIn")}
+        title={t("graph.zoomIn")}
         disabled={zoom >= zoomMax}
         onClick={onZoomIn}
         className="inline-flex size-6 items-center justify-center rounded-[8px] text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:opacity-40 cursor-pointer disabled:cursor-default"
@@ -60,13 +62,13 @@ export function GraphZoomControls({
       </button>
       <button
         type="button"
-        aria-label="Вписать граф в окно"
-        title="Вписать граф в окно"
+        aria-label={t("graph.fitToWindow")}
+        title={t("graph.fitToWindow")}
         onClick={onFit}
         className="inline-flex items-center gap-1 rounded-[8px] px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:bg-surface hover:text-foreground cursor-pointer"
       >
         <Maximize2 className="size-2.5" />
-        <span className="hidden sm:inline">По экрану</span>
+        <span className="hidden sm:inline">{t("graph.fitShort")}</span>
       </button>
     </div>
   );
@@ -85,16 +87,17 @@ function GraphModeControls({
   onViewModeChange: (next: GraphViewMode) => void;
   onLensChange?: (next: GraphLens) => void;
 }) {
+  const t = useT();
   return (
     <>
-      <SegmentedTrack role="tablist" aria-label="Режим графа">
+      <SegmentedTrack role="tablist" aria-label={t("graph.modeAria")}>
         <SegmentedItem
           active={viewMode === "horizon"}
           role="tab"
           aria-selected={viewMode === "horizon"}
           onClick={() => onViewModeChange("horizon")}
         >
-          Горизонт
+          {t("graph.modeHorizon")}
         </SegmentedItem>
         {hasWavesData && (
           <SegmentedItem
@@ -104,7 +107,7 @@ function GraphModeControls({
             data-graph-mode-tab="waves"
             onClick={() => onViewModeChange("waves")}
           >
-            Волны
+            {t("graph.modeWaves")}
           </SegmentedItem>
         )}
         <SegmentedItem
@@ -113,7 +116,7 @@ function GraphModeControls({
           aria-selected={viewMode === "layers"}
           onClick={() => onViewModeChange("layers")}
         >
-          Слои
+          {t("graph.modeLayers")}
         </SegmentedItem>
         <SegmentedItem
           active={viewMode === "http"}
@@ -129,7 +132,7 @@ function GraphModeControls({
       {viewMode === "horizon" && onLensChange && (
         <SegmentedTrack
           role="tablist"
-          aria-label="Линза графа"
+          aria-label={t("graph.lensAria")}
           className="hidden md:inline-flex"
         >
           <SegmentedItem
@@ -138,7 +141,7 @@ function GraphModeControls({
             aria-selected={effectiveLens === "work"}
             onClick={() => onLensChange("work")}
           >
-            Работа
+            {t("graph.lensWork")}
           </SegmentedItem>
           <SegmentedItem
             active={effectiveLens === "architecture"}
@@ -146,7 +149,7 @@ function GraphModeControls({
             aria-selected={effectiveLens === "architecture"}
             onClick={() => onLensChange("architecture")}
           >
-            Архитектура
+            {t("graph.lensArchitecture")}
           </SegmentedItem>
         </SegmentedTrack>
       )}
@@ -191,19 +194,20 @@ export function GraphOverlayHeader({
   onFit: () => void;
   onClose: () => void;
 }) {
+  const t = useT();
   return (
     <OverlayHeader
       framed={!embedded}
       onClick={(e) => e.stopPropagation()}
       icon={<Network className="size-4 text-l2-fg" />}
-      title="Граф реальности"
+      title={t("graph.title")}
       meta={viewMode !== "http" &&
         <span className="font-mono text-[11px] text-muted-foreground">
           {nodeCount} · {edgeCount}
-          {hiddenArchiveCount > 0 ? ` · +${hiddenArchiveCount} арх.` : ""}
+          {hiddenArchiveCount > 0 ? t("graph.hiddenArchive", { count: hiddenArchiveCount }) : ""}
         </span>
       }
-      hint={viewMode === "http" ? "клик — источники маршрута" : "клик — открыть · Shift+клик — в тропу"}
+      hint={viewMode === "http" ? t("graph.hintHttp") : t("graph.hintDefault")}
       tabs={
         <GraphModeControls
           viewMode={viewMode}
@@ -238,6 +242,7 @@ export function GraphOverlayLegendFooter({
   embedded: boolean;
   viewMode: GraphViewMode;
 }) {
+  const t = useT();
   return (
     <footer
       onClick={(e) => e.stopPropagation()}
@@ -250,30 +255,30 @@ export function GraphOverlayLegendFooter({
     >
       <div className="flex flex-wrap items-center gap-3.5">
         <span className="inline-flex items-center gap-1.5">
-          <span className="size-2 rounded-xs bg-c4-bar" /> C4 Компонент
+          <span className="size-2 rounded-xs bg-c4-bar" /> {t("graph.legendC4")}
         </span>
         <span className="inline-flex items-center gap-1.5">
           <span className="size-2 rounded-full bg-l2-bar" /> ADR / OpenSpec
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-l1-bar" /> Дифф
+          <span className="size-2 rounded-full bg-l1-bar" /> {t("nav.diff")}
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-muted-foreground/75" /> Задача
+          <span className="size-2 rounded-full bg-muted-foreground/75" /> {t("graph.legendTask")}
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="size-2 rounded-full bg-danger-fg" /> Расхождение ≠
+          <span className="size-2 rounded-full bg-danger-fg" /> {t("graph.legendDiscrepancy")}
         </span>
         <span className="inline-flex items-center gap-1.5">
-          <span className="inline-block h-[2px] w-4 rounded-full bg-info-fg/80" /> Ваш путь [1..N]
+          <span className="inline-block h-[2px] w-4 rounded-full bg-info-fg/80" /> {t("graph.legendTrail")}
         </span>
       </div>
       <span className="font-mono text-[10.5px]">
         {viewMode === "horizon"
-          ? "Горизонт стола (прямые связи)"
+          ? t("graph.footerHorizon")
           : viewMode === "waves"
-            ? "Волны и связи (порядок выполнения)"
-            : "Карта слоёв (C4 → ≠)"}
+            ? t("graph.footerWaves")
+            : t("graph.footerLayers")}
       </span>
     </footer>
   );

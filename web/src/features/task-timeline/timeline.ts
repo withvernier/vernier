@@ -3,6 +3,7 @@ import {
   extractProposalPlanDraft,
   type PlanDraftApprovalDecision,
 } from "@/lib/proposal-plan-draft";
+import { t } from "@/lib/i18n";
 import { entityStateMeta, type StreamEntity } from "@/lib/stream-items";
 
 export type Review = StreamEntity["history"][number];
@@ -52,17 +53,19 @@ export function proposalPlanApproval(entity: StreamEntity): PlanDraftApprovalDec
 }
 
 export function reviewLabel(review: Review) {
-  const subject = review.key || "План";
+  const subject = review.key || t("nav.plan");
   switch (review.decision) {
     case "approve":
     case "approved":
-      return review.key ? `Принята часть ${subject}` : "План утверждён";
+      return review.key
+        ? t("timeline.reviewPartApproved", { subject })
+        : t("timeline.reviewPlanApproved");
     case "return":
     case "returned":
-      return `${subject} · на доработку`;
+      return t("timeline.reviewReturned", { subject });
     case "reject":
     case "rejected":
-      return `${subject} · отклонено`;
+      return t("timeline.reviewRejected", { subject });
     default:
       return `${subject} · ${review.decision}`;
   }
@@ -79,27 +82,38 @@ export function isProposal(entity: StreamEntity) {
 function currentStep(entity: StreamEntity, incoming: boolean) {
   const { liveRef, state } = entity;
   if (entity.closedStatus) return entityStateMeta(entity).label;
-  if (needsQuarantine(entity)) return "Входящее сообщение";
+  if (needsQuarantine(entity)) return t("timeline.stepIncomingMail");
   if (entity.isPending) {
     if (liveRef?.merge) {
-      if (liveRef.merge.mergeBlocked || liveRef.merge.canMerge === false) return "Слияние заблокировано";
-      return liveRef.merge.canMerge ? "Готово к слиянию" : "Проверка слияния";
+      if (liveRef.merge.mergeBlocked || liveRef.merge.canMerge === false) {
+        return t("timeline.stepMergeBlocked");
+      }
+      return liveRef.merge.canMerge
+        ? t("timeline.stepMergeReady")
+        : t("timeline.stepMergeCheck");
     }
-    if (liveRef?.critical) return "Критичное отклонение";
-    if (liveRef?.options?.length || entity.kind === "question") return "Нужен ответ";
+    if (liveRef?.critical) return t("timeline.stepCriticalDeviation");
+    if (liveRef?.options?.length || entity.kind === "question") {
+      return t("timeline.stepAnswerNeeded");
+    }
     if (liveRef?.requestId) {
-      return liveRef.partKey ? `Приёмка ${liveRef.partKey}` : "План на согласовании";
+      return liveRef.partKey
+        ? t("timeline.stepPartAcceptance", { part: liveRef.partKey })
+        : t("timeline.stepPlanApproval");
     }
-    if (entity.kind === "merge") return "Ожидает слияния";
-    if (incoming) return "Новое предложение";
+    if (entity.kind === "merge") return t("timeline.stepAwaitingMerge");
+    if (incoming) return t("timeline.stepNewProposal");
     return entityStateMeta(entity).label;
   }
   switch (state) {
-    case "merged": return "Слияние выполнено";
-    case "evidence_complete": return "Проверки завершены";
-    case "results_due": return entity.runs.length ? "В работе" : "Ожидается результат";
-    case "checks_due": return "Ожидаются проверки";
-    case "merge_due": return "Ожидает слияния";
+    case "merged": return t("timeline.stepMerged");
+    case "evidence_complete": return t("timeline.stepChecksComplete");
+    case "results_due":
+      return entity.runs.length
+        ? t("timeline.stepInProgress")
+        : t("timeline.stepAwaitingResult");
+    case "checks_due": return t("timeline.stepAwaitingChecks");
+    case "merge_due": return t("timeline.stepAwaitingMerge");
     default: return entityStateMeta(entity).label;
   }
 }

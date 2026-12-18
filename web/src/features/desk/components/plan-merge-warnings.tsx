@@ -1,6 +1,7 @@
 import { AlertTriangle } from "lucide-react";
 import type { PlanPreflightWarning } from "@/api/generated/model";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 
 export interface PlanMergeWarningsProps {
   warnings?: PlanPreflightWarning[];
@@ -19,11 +20,12 @@ export function PlanMergeWarnings({
   warnings,
   className,
 }: PlanMergeWarningsProps) {
+  const t = useT();
   if (!warnings?.length) return null;
 
   return (
     <section
-      aria-label="Проверки перед слиянием"
+      aria-label={t("sheet.planMergeWarningsAria")}
       data-plan-merge-warnings="true"
       className={cn(
         "space-y-2 rounded-xl border border-warning-border bg-warning-bg/65 px-3.5 py-2.5 text-[12px] text-warning-fg",
@@ -32,7 +34,7 @@ export function PlanMergeWarnings({
     >
       <div className="flex items-center gap-1.5 font-semibold text-warning-fg">
         <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-        <h3>Предупреждение L4 preflight</h3>
+        <h3>{t("sheet.planMergeWarningsTitle")}</h3>
       </div>
       <ul className="space-y-2">
         {warnings.map(({ part, path, message, suggestion, candidates }) => {

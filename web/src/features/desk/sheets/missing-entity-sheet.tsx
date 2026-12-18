@@ -2,6 +2,7 @@ import { AlertTriangle, FileCode2, Layers, MessageSquare, PanelLeftClose, Refres
 import { Status } from "@/components/dice/status";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 
 export function MissingEntitySheet({
   kind,
@@ -18,10 +19,11 @@ export function MissingEntitySheet({
   onCloseSheet: () => void;
   onRefresh: () => void;
 }) {
+  const t = useT();
   const Icon =
     kind === "diff" ? FileCode2 : kind === "spec" ? Layers : MessageSquare;
   const kindLabel =
-    kind === "diff" ? `Дифф · ${code}` : kind === "spec" ? `План · ${code}` : code;
+    kind === "diff" ? t("nav.diffShort", { code }) : kind === "spec" ? t("nav.planShort", { code }) : code;
   const accentClass =
     kind === "diff"
       ? "text-l1-fg"
@@ -38,7 +40,7 @@ export function MissingEntitySheet({
             {kindLabel}
           </span>
           <Status variant={isLoading ? "neutral" : "warning"}>
-            {isLoading ? "Загрузка" : "Не найдена"}
+            {isLoading ? t("sheet.missingLoadingStatus") : t("sheet.missingNotFoundStatus")}
           </Status>
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -46,8 +48,8 @@ export function MissingEntitySheet({
             variant="ghost"
             size="icon-sm"
             data-fold-trigger="true"
-            title="Свернуть в корешок"
-            aria-label="Свернуть лист в корешок"
+            title={t("common.foldSheetTooltip")}
+            aria-label={t("common.foldSheetAria")}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
@@ -60,8 +62,8 @@ export function MissingEntitySheet({
             variant="ghost"
             size="icon-sm"
             data-sheet-close="true"
-            title="Закрыть лист (W)"
-            aria-label="Закрыть лист"
+            title={t("common.closeSheetTooltip")}
+            aria-label={t("nav.closeSheet")}
             onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => {
               e.stopPropagation();
@@ -83,28 +85,21 @@ export function MissingEntitySheet({
         </div>
         <div className="space-y-1">
           <div className="text-[14px] font-semibold text-foreground">
-            {isLoading ? `Загрузка ${code}…` : "Задача не найдена"}
+            {isLoading ? t("sheet.missingLoadingCode", { code }) : t("sheet.missingTaskNotFound")}
           </div>
           <p className="max-w-[340px] text-[12.5px] leading-relaxed text-muted-foreground">
-            {isLoading ? (
-              "Получаем актуальные данные рабочего стола из потока."
-            ) : (
-              <>
-                Элемент <span className="font-mono text-foreground">{code}</span> отсутствует в
-                текущем потоке задач или был перенесён.
-              </>
-            )}
+            {isLoading ? t("sheet.missingLoadingHint") : t("sheet.missingNotFoundHint", { code })}
           </p>
         </div>
         {!isLoading && (
           <div className="flex items-center gap-2 pt-1">
             <Button variant="outline" size="xs" onClick={onRefresh}>
               <RefreshCw className="size-3" />
-              Обновить
+              {t("common.refresh")}
             </Button>
             <Button variant="outline" size="xs" onClick={onCloseSheet}>
               <X className="size-3" />
-              Закрыть лист
+              {t("nav.closeSheet")}
             </Button>
           </div>
         )}

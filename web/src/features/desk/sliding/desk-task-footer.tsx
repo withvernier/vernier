@@ -21,6 +21,7 @@ import { Kbd } from "@/components/ui/kbd";
 import { canApprove } from "@/features/task-timeline/decision";
 import { isProposal, needsQuarantine } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
+import { t } from "@/lib/i18n";
 import { entityStateMeta, type StreamEntity } from "@/lib/stream-items";
 import type { SlidingDeskProps } from "./desk-props";
 import type { DeskPaneActionProps, DeskPaneProps } from "./pane-props";
@@ -84,7 +85,7 @@ function ExternalFooterRight(ctx: TaskActionProps) {
           }
         >
           <FileCode2 className="size-3 text-danger-fg" />
-          Код
+          {t("footer.code")}
         </Button>
       )}
     </div>
@@ -96,14 +97,14 @@ export function notifyOobDriftOutcome(
   notifier: Pick<typeof toast, "success" | "warning"> = toast,
 ): "verified" | "drift" | "unverified" {
   if (reflexionOk === false) {
-    notifier.warning("Обнаружен архитектурный дрифт C4");
+    notifier.warning(t("footer.oobDriftFound"));
     return "drift";
   }
   if (reflexionOk === true) {
-    notifier.success("Проверка дрифта выполнена: связи C4 совпадают");
+    notifier.success(t("footer.oobDriftVerified"));
     return "verified";
   }
-  notifier.warning("Проверка дрифта не подтверждена (нет данных reflexion)");
+  notifier.warning(t("footer.oobDriftUnverified"));
   return "unverified";
 }
 
@@ -128,7 +129,7 @@ function OobEntityFooter(ctx: TaskActionProps) {
       props.onRefresh();
       notifyOobDriftOutcome(res?.reflexion_ok);
     } catch (err) {
-      toast.error("Не удалось проверить дрифт", {
+      toast.error(t("footer.oobDriftError"), {
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -159,7 +160,7 @@ function OobEntityFooter(ctx: TaskActionProps) {
           <RefreshCw
             className={cn("size-3", driftChecking && "animate-spin")}
           />
-          {driftChecking ? "Проверяю…" : "Проверить дрифт"}
+          {driftChecking ? t("footer.checkingDrift") : t("footer.checkDrift")}
         </Button>
         {sheetEntity.quarantined && (
           <>
@@ -171,7 +172,7 @@ function OobEntityFooter(ctx: TaskActionProps) {
               onClick={() => void runQuarantine("take")}
             >
               <Plus className="size-3" />
-              Создать задачу
+              {t("footer.createTask")}
             </Button>
             <Button
               variant="ghost"
@@ -182,7 +183,7 @@ function OobEntityFooter(ctx: TaskActionProps) {
               className="text-muted-foreground hover:text-foreground"
             >
               <Check className="size-3" />
-              Снять расхождение
+              {t("footer.dismissDiscrepancy")}
             </Button>
           </>
         )}
@@ -210,7 +211,7 @@ function ExternalEntityFooter(ctx: TaskActionProps) {
               size="xs"
               onClick={() => applyToPlan(disc.summary, "plan")}
             >
-              <Plus className="size-3" />В задачу (чинить у нас)
+              <Plus className="size-3" />{t("footer.toTaskFixHere")}
             </Button>
             <Button
               variant="outline"
@@ -218,12 +219,12 @@ function ExternalEntityFooter(ctx: TaskActionProps) {
               onClick={() => {
                 state.setReplyTextFor(
                   sheetEntity.code,
-                  `В main всё ещё есть расхождение (${disc.codeRef ?? disc.summary}). Просим не отключать до переноса вызовов.`,
+                  t("footer.disputeReplyTemplate", { ref: disc.codeRef ?? disc.summary }),
                 );
                 state.openComposerFor(sheetId);
               }}
             >
-              Оспорить с кодом
+              {t("footer.disputeWithCode")}
             </Button>
           </>
         ) : (
@@ -238,7 +239,7 @@ function ExternalEntityFooter(ctx: TaskActionProps) {
                 )
               }
             >
-              <Layers className="size-3" />В план / OpenSpec
+              <Layers className="size-3" />{t("footer.toPlanOpenSpec")}
             </Button>
             <Button
               variant="outline"
@@ -246,7 +247,7 @@ function ExternalEntityFooter(ctx: TaskActionProps) {
               onClick={() => state.openComposerFor(sheetId)}
             >
               <MessageSquare className="size-3" />
-              Ответить
+              {t("sheet.reply")}
             </Button>
           </>
         )}
@@ -319,12 +320,12 @@ function approveButtonLabel(
   blockedMerge: boolean,
 ): string {
   if (entity.kind === "merge" || entity.level === "L4")
-    return blockedMerge ? "Слить (блок)" : "Слить";
-  if (proposal) return "Принять предложение";
-  if (entity.level !== "L2") return "Утвердить";
-  if (isPlanReviewEntity(entity)) return "Утвердить план";
+    return blockedMerge ? t("footer.mergeBlocked") : t("footer.merge");
+  if (proposal) return t("footer.acceptProposal");
+  if (entity.level !== "L2") return t("sheet.approve");
+  if (isPlanReviewEntity(entity)) return t("sheet.approvePlan");
   const part = entity.liveRef?.partKey || entity.part;
-  return part ? `Принять ${part}` : "Утвердить";
+  return part ? t("footer.acceptPart", { part }) : t("sheet.approve");
 }
 
 export function disabledApproveTitle(entity: StreamEntity): string | undefined {
@@ -334,13 +335,11 @@ export function disabledApproveTitle(entity: StreamEntity): string | undefined {
     entity.kind === "merge" &&
     (merge?.canMerge === false || merge?.mergeBlocked)
   ) {
-    return merge?.mergeBlocked || "Слияние недоступно: обновите состояние Git";
+    return merge?.mergeBlocked || t("footer.mergeUnavailable");
   }
-  if (needsQuarantine(entity))
-    return "Требуется проверка карантина перед утверждением";
-  if (entity.liveRef?.critical)
-    return "Критичное отклонение L3: примите решение в карточке выше";
-  return merge?.mergeBlocked || "Утверждение сейчас недоступно";
+  if (needsQuarantine(entity)) return t("footer.quarantineRequired");
+  if (entity.liveRef?.critical) return t("footer.criticalDecisionAbove");
+  return merge?.mergeBlocked || t("footer.approveUnavailable");
 }
 
 function TaskReturnButton({
@@ -364,7 +363,7 @@ function TaskReturnButton({
       onClick={() => state.setReturnTargetCode(sheetEntity.code)}
     >
       <RotateCcw className="size-3" />
-      {proposal ? "Отклонить" : "На доработку"}
+      {proposal ? t("footer.reject") : t("sheet.returnForRevision")}
       {count > 0 && (
         <span className="rounded-full bg-info-bg px-1 font-mono text-[10px] text-info-fg">
           {count}
@@ -399,7 +398,7 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
           onClick={() => props.onDecideCritical(item, "approve")}
         >
           <Check className="size-3" />
-          Разрешить L3
+          {t("footer.allowL3")}
         </Button>
         <Button
           variant="destructive-outline"
@@ -410,7 +409,7 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
           onClick={() => props.onDecideCritical(item, "return")}
         >
           <X className="size-3" />
-          Запретить
+          {t("footer.forbid")}
         </Button>
       </>
     );
@@ -438,7 +437,7 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
         onClick={(e) => scrollToQuestionOptions(e.currentTarget)}
       >
         <ArrowDown className="size-3" />
-        {`К вариантам (${optionCount})`}
+        {t("footer.jumpToOptionsCount", { count: optionCount })}
       </Button>
     ) : criticalPending ? (
       <Button
@@ -447,7 +446,7 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
         data-critical-gate-jump="true"
         onClick={(e) => scrollToCriticalGate(e.currentTarget)}
       >
-        <ArrowDown className="size-3" />К решению L3
+        <ArrowDown className="size-3" />{t("footer.jumpToL3")}
       </Button>
     ) : (
       <Button
@@ -494,7 +493,7 @@ function TaskDecisionActions(ctx: TaskActionProps) {
           onClick={() => ctx.state.openComposerFor(ctx.pane.sheet.id)}
         >
           <MessageSquare className="size-3" />
-          Ответить
+          {t("sheet.reply")}
         </Button>
         <RemarksToggleButton ctx={ctx} />
       </div>
@@ -518,7 +517,7 @@ function TaskReplyActions(ctx: TaskActionProps) {
           onClick={() => state.openComposerFor(pane.sheet.id)}
         >
           <MessageSquare className="size-3" />
-          Ответить
+          {t("sheet.reply")}
           {pane.isFocused && <Kbd className="ml-0.5">E</Kbd>}
         </Button>
         {canCloseNeedsPlan && (
@@ -534,12 +533,12 @@ function TaskReplyActions(ctx: TaskActionProps) {
             className="text-muted-foreground hover:border-danger-border hover:text-danger-fg"
           >
             <ArchiveX className="size-3" />
-            Закрыть
+            {t("common.close")}
           </Button>
         )}
       </div>
       <div className="flex items-center gap-1.5 shrink-0">
-        <RemarksToggleButton ctx={ctx} suffix="замеч." />
+        <RemarksToggleButton ctx={ctx} suffix={t("footer.remarksSuffix")} />
         <Status
           variant={meta.variant}
           ping={sheetEntity.runs.length > 0}
@@ -573,11 +572,11 @@ export function DeskTaskFooter(ctx: TaskFooterProps) {
     return (
       <>
         <span className="truncate font-mono text-[11px] text-muted-foreground">
-          {gp ? `Группа · ${gp.done}/${gp.total} завершено` : "Группа задач"}
+          {gp ? t("footer.groupProgress", { done: gp.done, total: gp.total }) : t("footer.taskGroup")}
         </span>
         <Button variant="ghost" size="xs" onClick={props.onRefresh}>
           <RefreshCw className="size-3" />
-          Обновить
+          {t("common.refresh")}
         </Button>
       </>
     );

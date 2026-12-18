@@ -9,6 +9,7 @@ import { motion } from "motion/react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 import { SPRING } from "@/lib/motion";
 import { parsePriorityPrefix } from "@/lib/stream-items";
 import {
@@ -23,10 +24,10 @@ const GROUP_LABELS: Record<
   "conflict" | "artifact" | "architecture" | "work",
   string
 > = {
-  conflict: "Конфликт и расхождения",
-  artifact: "Артефакты задачи",
-  architecture: "Архитектура и контракты",
-  work: "Связанная работа",
+  get conflict() { return t("rail.groupConflict"); },
+  get artifact() { return t("rail.groupArtifact"); },
+  get architecture() { return t("rail.groupArchitecture"); },
+  get work() { return t("rail.groupWork"); },
 };
 
 const ADR_COLLAPSED_LIMIT = 4;
@@ -123,7 +124,7 @@ function buildConnectionRows(
     out.push({
       kind: "header",
       id: "hdr:adr",
-      label: `Решения ADR (${archAdrs.length})`,
+      label: t("rail.adrDecisions", { count: archAdrs.length }),
       estHeight: ESTIMATED_HEADER_HEIGHT,
     });
     const visibleCount = showAllAdrs
@@ -229,11 +230,11 @@ function ConnectionsRailHeader({
           <button
             type="button"
             onClick={onOpenGraph}
-            title="Открыть граф связей (G)"
+            title={t("rail.openGraphTooltip")}
             className="inline-flex h-5 items-center gap-1 rounded-md border border-border/75 bg-surface/80 px-1.5 text-[10px] font-medium text-muted-foreground hover:border-border-strong hover:bg-surface hover:text-foreground transition-colors cursor-pointer"
           >
             <Network className="size-2.5" />
-            <span>Граф</span>
+            <span>{t("nav.graph")}</span>
           </button>
         )}
         <span className="rounded-full border border-border/70 bg-surface/75 px-1.5 py-0.5 font-mono text-[10px] font-medium text-muted-foreground tabular-nums">
@@ -254,11 +255,10 @@ function NoConnections({
   return (
     <div className="rounded-2xl border border-dashed border-border/80 bg-surface/65 p-4 text-center space-y-2.5">
       <p className="text-[12px] font-medium text-foreground/85">
-        У этого объекта пока нет подтверждённых связей
+        {t("rail.noConnectionsTitle")}
       </p>
       <p className="text-[11px] leading-relaxed text-muted-foreground">
-        В графе реальности нет C4-границ, ADR или активных задач, связанных с
-        текущим листом.
+        {t("rail.noConnectionsHint")}
       </p>
       <Button
         variant="outline"
@@ -266,7 +266,7 @@ function NoConnections({
         onClick={() => onOpenZones(anchorSheetId ?? undefined)}
       >
         <BookOpen className="size-3" />
-        Открыть Знания
+        {t("rail.openKnowledge")}
       </Button>
     </div>
   );
@@ -325,7 +325,7 @@ export function DeskAdrStack({
           className="flex w-full items-center justify-between bg-surface-subtle/60 px-2.5 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle hover:text-foreground cursor-pointer"
         >
           <span>
-            {expanded ? "Свернуть ADR ▴" : `Показать ещё ${hiddenCount} ADR ▾`}
+            {expanded ? t("sheet.gitImpactCollapseAdr") : t("rail.showMoreAdr", { count: hiddenCount })}
           </span>
         </button>
       )}
@@ -371,7 +371,7 @@ function ConnectionRailRow({
         onClick={() => state.setShowArchivedConnections((v) => !v)}
         className="flex w-full items-center justify-between rounded-xl border border-border/65 bg-surface-subtle/60 px-3 py-1.5 text-[11px] font-medium text-muted-foreground hover:border-border-strong hover:bg-surface hover:text-foreground transition-colors cursor-pointer"
       >
-        <span className="truncate">Архив · ещё {row.count} закрытых задач</span>
+        <span className="truncate">{t("rail.archiveClosedCount", { count: row.count })}</span>
         {state.showArchivedConnections ? (
           <ChevronDown className="size-3.5 shrink-0" />
         ) : (
@@ -490,6 +490,7 @@ export function DeskConnectionsRail({
   props: SlidingDeskProps;
   state: SlidingDeskState;
 }) {
+  const tr = useT();
   const { ghostContext, showArchivedConnections, flowSyncRef } = state;
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const heightsRef = React.useRef<Map<string, number>>(new Map());
@@ -531,6 +532,7 @@ export function DeskConnectionsRail({
       ghostContext.archived,
       showArchivedConnections,
       showAllAdrs,
+      tr,
     ],
   );
   const { scrollTop, height } = viewport;

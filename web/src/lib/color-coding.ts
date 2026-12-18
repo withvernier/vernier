@@ -1,4 +1,5 @@
 import type { RiskLevel } from "@/data/mock-desk-types";
+import { t } from "@/lib/i18n";
 
 export type DecisionLevel = "L1" | "L2" | "L3" | "L4";
 
@@ -18,24 +19,24 @@ export interface LevelStyle {
  * Filter chips, Reader headers, Review badges, and Timelines.
  *
  * Per ADR-0002:
- * L1 (Sky)     — Уточнение (human question / clarification; plan unchanged)
- * L2 (Violet)  — План и приёмка части (CP1 plan approval & CP2 part review)
- * L3 (Amber)   — Критический гейт / эскалация (explicit critical deviation or guard waiver)
- * L4 (Emerald) — Интеграция / слияние (verified merge into target branch)
+ * L1 (Sky)     — Clarification (human question / clarification; plan unchanged)
+ * L2 (Violet)  — Plan & part review (CP1 plan approval & CP2 part review)
+ * L3 (Amber)   — Critical gate / escalation (explicit critical deviation or guard waiver)
+ * L4 (Emerald) — Integration / merge (verified merge into target branch)
  */
 export const LEVEL_TOOLTIP: Record<DecisionLevel, string> = {
-  L1: "L1 · Уточнение: ответ остаётся в переписке, действующий план сохраняется",
-  L2: "L2 · План и приёмка части (CP1/CP2): утверждение плана, предложения или результата конкретной части",
-  L3: "L3 · Критический гейт / эскалация: явное подтверждение критического изменения или исключения проверки",
-  L4: "L4 · Интеграция / слияние: перенос верифицированной ветки в целевую ветку",
+  get L1() { return t("level.L1.tooltip"); },
+  get L2() { return t("level.L2.tooltip"); },
+  get L3() { return t("level.L3.tooltip"); },
+  get L4() { return t("level.L4.tooltip"); },
 };
 
 export const LEVEL_COLOR: Record<DecisionLevel, LevelStyle> = {
   L1: {
     code: "L1",
-    short: "Уточнение",
-    label: "L1 · Уточнение",
-    description: LEVEL_TOOLTIP.L1,
+    get short() { return t("level.L1.short"); },
+    get label() { return t("level.L1.label"); },
+    get description() { return t("level.L1.tooltip"); },
     pill: "border-l1-border bg-l1-bg text-l1-fg",
     dot: "bg-l1-bar",
     bar: "bg-l1-bar",
@@ -43,9 +44,9 @@ export const LEVEL_COLOR: Record<DecisionLevel, LevelStyle> = {
   },
   L2: {
     code: "L2",
-    short: "План / приёмка",
-    label: "L2 · План и приёмка",
-    description: LEVEL_TOOLTIP.L2,
+    get short() { return t("level.L2.short"); },
+    get label() { return t("level.L2.label"); },
+    get description() { return t("level.L2.tooltip"); },
     pill: "border-l2-border bg-l2-bg text-l2-fg",
     dot: "bg-l2-bar",
     bar: "bg-l2-bar",
@@ -53,9 +54,9 @@ export const LEVEL_COLOR: Record<DecisionLevel, LevelStyle> = {
   },
   L3: {
     code: "L3",
-    short: "Критичный гейт",
-    label: "L3 · Критический гейт",
-    description: LEVEL_TOOLTIP.L3,
+    get short() { return t("level.L3.short"); },
+    get label() { return t("level.L3.label"); },
+    get description() { return t("level.L3.tooltip"); },
     pill: "border-l3-border bg-l3-bg text-l3-fg",
     dot: "bg-l3-bar",
     bar: "bg-l3-bar",
@@ -63,9 +64,9 @@ export const LEVEL_COLOR: Record<DecisionLevel, LevelStyle> = {
   },
   L4: {
     code: "L4",
-    short: "Слияние",
-    label: "L4 · Интеграция",
-    description: LEVEL_TOOLTIP.L4,
+    get short() { return t("level.L4.short"); },
+    get label() { return t("level.L4.label"); },
+    get description() { return t("level.L4.tooltip"); },
     pill: "border-l4-border bg-l4-bg text-l4-fg",
     dot: "bg-l4-bar",
     bar: "bg-l4-bar",
@@ -77,7 +78,22 @@ export const RISK_COLOR: Record<
   RiskLevel,
   { label: string; short: string; variant: "success" | "warning" | "danger"; dot: string }
 > = {
-  low: { label: "Низкий риск", short: "Низкий", variant: "success", dot: "bg-success-fg" },
-  medium: { label: "Средний риск", short: "Средний", variant: "warning", dot: "bg-warning-fg" },
-  high: { label: "Высокий риск", short: "Высокий", variant: "danger", dot: "bg-danger-fg" },
+  low: {
+    get label() { return t("risk.low.label"); },
+    get short() { return t("risk.low.short"); },
+    variant: "success",
+    dot: "bg-success-fg",
+  },
+  medium: {
+    get label() { return t("risk.medium.label"); },
+    get short() { return t("risk.medium.short"); },
+    variant: "warning",
+    dot: "bg-warning-fg",
+  },
+  high: {
+    get label() { return t("risk.high.label"); },
+    get short() { return t("risk.high.short"); },
+    variant: "danger",
+    dot: "bg-danger-fg",
+  },
 };

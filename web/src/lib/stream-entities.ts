@@ -4,6 +4,7 @@ import type {
   DeskReviewItem,
 } from "@/api/use-desk-data";
 import type { DecisionLevel } from "@/lib/color-coding";
+import { t } from "@/lib/i18n";
 import type { DeskThreadLetter, LetterDiscrepancy } from "@/lib/thread-tree";
 import type { StreamEntity } from "./stream-items";
 
@@ -23,22 +24,23 @@ export function dedupeUnblocks(entries: string[]): string[] {
 
 export function humanStateLabel(
   raw?: string | null,
-  fallback = "В работе",
+  fallback?: string,
 ): string {
+  const fb = fallback ?? t("state.inProgress");
   const s = (raw || "").trim().toLowerCase();
-  if (!s) return fallback;
+  if (!s) return fb;
   switch (s) {
     case "evidence_complete":
     case "done":
     case "completed":
     case "merged":
-      return "Завершена";
+      return t("state.done");
     case "needs_plan":
-      return "Ждёт плана";
+      return t("state.needsPlan");
     case "plan_pending":
     case "plan_review":
     case "awaiting_plan":
-      return "План на ревью";
+      return t("state.planReview");
     case "in_progress":
     case "running":
     case "active":
@@ -48,54 +50,54 @@ export function humanStateLabel(
     case "awaiting_results":
     case "awaiting_result":
     case "ready":
-      return "В работе";
+      return t("state.inProgress");
     case "plan_approved":
-      return "План принят";
+      return t("state.planApproved");
     case "awaiting_merge":
     case "merge_ready":
     case "merge_pending":
     case "merge_due":
     case "ready_to_merge":
-      return "Ждёт слияния";
+      return t("state.awaitingMerge");
     case "checks_due":
     case "awaiting_checks":
-      return "Ждёт проверок";
+      return t("state.awaitingChecks");
     case "review":
     case "review_pending":
     case "result_pending":
     case "pending":
-      return "Ждёт решения";
+      return t("state.waitingDecision");
     case "approved":
     case "accepted":
-      return "Принята";
+      return t("state.accepted");
     case "returned":
     case "changes_requested":
-      return "На доработке";
+      return t("state.changesRequested");
     case "cancelled":
     case "canceled":
-      return "Отменена";
+      return t("state.cancelled");
     case "dismissed":
-      return "Отклонено";
+      return t("state.dismissed");
     case "superseded":
-      return "Заменена";
+      return t("state.superseded");
     case "closed":
-      return "Закрыта";
+      return t("state.closed");
     case "open":
     case "new":
     case "draft":
     case "queued":
-      return "Открыта";
+      return t("state.open");
     case "blocked":
-      return "Заблокирована";
+      return t("state.blocked");
     case "failed":
     case "error":
-      return "Ошибка";
+      return t("state.error");
     default:
-      if (s.includes("result")) return "В работе";
-      if (s.includes("review")) return "На ревью";
-      if (s.includes("merge")) return "Ждёт слияния";
-      if (s.includes("plan")) return "Ждёт плана";
-      return raw || fallback;
+      if (s.includes("result")) return t("state.inProgress");
+      if (s.includes("review")) return t("state.inReview");
+      if (s.includes("merge")) return t("state.awaitingMerge");
+      if (s.includes("plan")) return t("state.needsPlan");
+      return raw || fb;
   }
 }
 

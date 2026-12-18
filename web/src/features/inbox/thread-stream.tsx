@@ -9,6 +9,7 @@ import {
 import { Kbd } from "@/components/ui/kbd";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import {
   avatarInitial,
   avatarToneClass,
@@ -177,6 +178,7 @@ function ThreadStreamHeader({ model }: { model: ThreadStreamModel }) {
     flatOrder,
     setFlatOrder,
   } = model;
+  const t = useT();
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-border-subtle">
       <div className="flex items-center gap-2 min-w-0">
@@ -193,7 +195,7 @@ function ThreadStreamHeader({ model }: { model: ThreadStreamModel }) {
             }
             className="hidden @[440px]/thread:inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
           >
-            <span>К последнему</span>
+            <span>{t("thread.toLatest")}</span>
             <ArrowDown className="size-3" />
           </button>
         )}
@@ -206,10 +208,10 @@ function ThreadStreamHeader({ model }: { model: ThreadStreamModel }) {
         >
           <TabsList>
             <TabsTab value="tree" className="px-2 py-0.5 text-[11px]">
-              По веткам
+              {t("thread.byBranch")}
             </TabsTab>
             <TabsTab value="flat" className="px-2 py-0.5 text-[11px]">
-              По времени
+              {t("thread.byTime")}
             </TabsTab>
           </TabsList>
         </Tabs>
@@ -295,6 +297,7 @@ function ThreadMessageList({
  * branch/chronological toggle, folding, per-message reply/quote, and optional task milestone link.
  */
 export function ThreadStream(props: ThreadStreamProps) {
+  const t = useT();
   const model = useThreadStreamModel(props);
   const { letters } = props;
   const { discussionLetters, sourceLetter } = model;
@@ -302,7 +305,7 @@ export function ThreadStream(props: ThreadStreamProps) {
   if (letters.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-border-subtle px-4 py-5 text-center text-[12px] text-muted-foreground">
-        В этой задаче пока нет сообщений — напишите первый ответ в панели ниже.
+        {t("thread.empty")}
       </div>
     );
   }
@@ -346,6 +349,7 @@ function ReplyRecipient({
   StickyReplyComposerProps,
   "topicTitle" | "replyTargetId" | "onSelectReplyTarget" | "onClose"
 > & { activeTarget?: DeskThreadLetter }) {
+  const t = useT();
   return (
     <div className="flex items-center justify-between gap-2 text-[12px]">
       <div className="flex items-center gap-2 min-w-0">
@@ -362,7 +366,7 @@ function ReplyRecipient({
         </span>
         <span className="truncate text-muted-foreground">
           {replyTargetId !== null && activeTarget
-            ? `Ответ на #${activeTarget.id}`
+            ? t("thread.replyToNum", { id: activeTarget.id })
             : topicTitle}
         </span>
       </div>
@@ -374,7 +378,7 @@ function ReplyRecipient({
             onClick={() => onSelectReplyTarget(null)}
             className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-surface-subtle hover:text-foreground cursor-pointer"
           >
-            <span>К треду</span>
+            <span>{t("thread.toThread")}</span>
             <X className="size-3" />
           </button>
         )}
@@ -382,8 +386,8 @@ function ReplyRecipient({
           <button
             type="button"
             onClick={onClose}
-            title="Свернуть (Esc)"
-            aria-label="Свернуть форму ответа"
+            title={t("thread.collapseEsc")}
+            aria-label={t("thread.collapseAria")}
             className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
           >
             <X className="size-3.5" />
@@ -413,6 +417,7 @@ function ReplyEditor({
 > & {
   onSubmit: (event: React.FormEvent) => void;
 }) {
+  const t = useT();
   return (
     <div className="flex items-end gap-2 rounded-xl border border-border bg-surface-subtle/50 px-3 py-1.5 focus-within:border-border-strong focus-within:bg-surface transition-colors">
       <textarea
@@ -429,14 +434,14 @@ function ReplyEditor({
             onClose();
           }
         }}
-        placeholder={`Написать ответ в ${taskCode}…`}
+        placeholder={t("thread.replyPlaceholder", { code: taskCode })}
         className="min-h-[26px] max-h-[120px] flex-1 resize-none bg-transparent py-1 text-[13px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none"
       />
       <button
         type="submit"
         disabled={isMutating || !draft.trim()}
-        title="Отправить (⌘↵)"
-        aria-label="Отправить ответ"
+        title={t("thread.sendShortcut")}
+        aria-label={t("thread.sendAria")}
         className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-foreground/24 bg-surface-subtle text-foreground transition-all hover:border-foreground/38 hover:bg-surface-hover disabled:opacity-35 cursor-pointer disabled:cursor-default"
       >
         <ArrowUp className="size-3.5 stroke-[2.25]" />
@@ -463,6 +468,7 @@ export function StickyReplyComposer({
   topSlot,
   onClose,
 }: StickyReplyComposerProps) {
+  const t = useT();
   const activeTarget =
     letters.find((l) => l.id === replyTargetId) ?? defaultReplyTarget(letters);
 
@@ -502,10 +508,10 @@ export function StickyReplyComposer({
         <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
           <span className="inline-flex items-center gap-1">
             <CornerDownRight className="size-3" />
-            Ответ сохранится только в этом проекте
+            {t("thread.localNote")}
           </span>
           <span className="hidden sm:inline-flex items-center gap-1">
-            <Kbd>⌘↵</Kbd> отправить
+            <Kbd>⌘↵</Kbd> {t("thread.sendHint")}
           </span>
         </div>
       </form>
