@@ -1,0 +1,284 @@
+{
+  "continuity": {
+    "task_id": "00000000-0000-4000-8000-000000000022",
+    "ticket_key": "SDD-1",
+    "task_status": "in_progress",
+    "state": "active_decision",
+    "current_snapshot": {
+      "snapshot_ref": "d3136a915c6c80d5fecd5a9e5f4a3b9bd3ecce0444528c6aea8d8c59a6f9d75e",
+      "short_ref": "d3136a915c6c",
+      "revision": 11,
+      "source": "workflow_draft"
+    },
+    "active_decision": {
+      "status": "active",
+      "verdict": "approved",
+      "snapshot_ref": "d3136a915c6c80d5fecd5a9e5f4a3b9bd3ecce0444528c6aea8d8c59a6f9d75e",
+      "short_ref": "d3136a915c6c",
+      "actor_id": "reviewer",
+      "actor_name": "reviewer",
+      "title": "Workflow approve"
+    },
+    "historical_decision": {
+      "status": "historical",
+      "verdict": "approved",
+      "snapshot_ref": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+      "short_ref": "8627ff3849a5",
+      "actor_id": "reviewer",
+      "actor_name": "reviewer",
+      "title": "Workflow accept"
+    },
+    "next_step": {
+      "code": "implement_approved_spec",
+      "label": "Продолжить реализацию по утверждённому решению",
+      "description": "Действует одобрение снимка d3136a915c6c.",
+      "action_label": "Открыть решение"
+    },
+    "eligible_actors": [
+      {
+        "actor_id": "owner",
+        "display_name": "owner",
+        "role": "admin",
+        "reason": "Автор задачи"
+      }
+    ],
+    "completion_facts": {
+      "acceptance_status": "in_progress",
+      "search_availability": "not_applicable",
+      "retryable": false,
+      "git_commit": {
+        "status": "missing"
+      },
+      "hub_spec_publication": {
+        "status": "missing"
+      },
+      "search_index": {
+        "status": "not_applicable"
+      }
+    }
+  },
+  "task_id": "00000000-0000-4000-8000-000000000022",
+  "traceability": {
+    "task": {
+      "id": "00000000-0000-4000-8000-000000000022",
+      "ticket_key": "SDD-1",
+      "title": "Contract and reader",
+      "status": "in_progress",
+      "phase": "spec"
+    },
+    "missing_spec_link": true,
+    "suggestions": [],
+    "spec_links": [],
+    "admissions": []
+  },
+  "workflow": {
+    "requirement_revisions": {
+      "R1": 2,
+      "R2": 1
+    },
+    "submissions": {
+      "4": {
+        "id": "4",
+        "assignment_id": "contract",
+        "actor": "owner",
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+        "criterion": "Reviewed",
+        "coverage": {
+          "R1": 1
+        },
+        "result": "contract-v1",
+        "check": "passed"
+      },
+      "7": {
+        "id": "7",
+        "assignment_id": "reader",
+        "actor": "owner",
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+        "criterion": "Reviewed",
+        "coverage": {
+          "R2": 1
+        },
+        "result": "reader-v1",
+        "check": "passed"
+      }
+    },
+    "revision": 11,
+    "versions": {
+      "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620": {
+        "requirements": {
+          "R1": "Contract",
+          "R2": "Reader"
+        }
+      },
+      "d3136a915c6c80d5fecd5a9e5f4a3b9bd3ecce0444528c6aea8d8c59a6f9d75e": {
+        "requirements": {
+          "R1": "New contract",
+          "R2": "Reader"
+        }
+      }
+    },
+    "draft": "d3136a915c6c80d5fecd5a9e5f4a3b9bd3ecce0444528c6aea8d8c59a6f9d75e",
+    "approved": "d3136a915c6c80d5fecd5a9e5f4a3b9bd3ecce0444528c6aea8d8c59a6f9d75e",
+    "assignments": {
+      "contract": {
+        "coverage": {
+          "R1": 1
+        },
+        "revisit": {
+          "R1": "changed"
+        },
+        "submission_id": "4",
+        "id": "contract",
+        "assignee": "owner",
+        "requirements": [
+          "R1"
+        ],
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+        "outcome": "contract",
+        "criterion": "Reviewed",
+        "result": "contract-v1",
+        "check": "passed",
+        "status": "revisit"
+      },
+      "reader": {
+        "coverage": {
+          "R2": 1
+        },
+        "submission_id": "7",
+        "id": "reader",
+        "assignee": "owner",
+        "requirements": [
+          "R2"
+        ],
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+        "outcome": "reader",
+        "criterion": "Reviewed",
+        "result": "reader-v1",
+        "check": "passed",
+        "status": "accepted"
+      }
+    },
+    "events": [
+      {
+        "revision": 1,
+        "actor": "owner",
+        "operation": "draft",
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620"
+      },
+      {
+        "requirement_revisions": {
+          "R1": 1,
+          "R2": 1
+        },
+        "revision": 2,
+        "actor": "reviewer",
+        "operation": "approve",
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620"
+      },
+      {
+        "revision": 3,
+        "actor": "owner",
+        "operation": "assign",
+        "assignment": "contract",
+        "plan": {
+          "coverage": {
+            "R1": 1
+          },
+          "id": "contract",
+          "assignee": "owner",
+          "requirements": [
+            "R1"
+          ],
+          "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+          "outcome": "contract",
+          "criterion": "Reviewed",
+          "status": "assigned"
+        },
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620"
+      },
+      {
+        "submission_id": "4",
+        "revision": 4,
+        "actor": "owner",
+        "operation": "submit",
+        "assignment": "contract",
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+        "evidence": "contract-v1",
+        "check": "passed"
+      },
+      {
+        "submission_id": "4",
+        "revision": 5,
+        "actor": "reviewer",
+        "operation": "accept",
+        "assignment": "contract",
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+        "evidence": "contract-v1",
+        "check": "passed"
+      },
+      {
+        "revision": 6,
+        "actor": "owner",
+        "operation": "assign",
+        "assignment": "reader",
+        "plan": {
+          "coverage": {
+            "R2": 1
+          },
+          "id": "reader",
+          "assignee": "owner",
+          "requirements": [
+            "R2"
+          ],
+          "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+          "outcome": "reader",
+          "criterion": "Reviewed",
+          "status": "assigned"
+        },
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620"
+      },
+      {
+        "submission_id": "7",
+        "revision": 7,
+        "actor": "owner",
+        "operation": "submit",
+        "assignment": "reader",
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+        "evidence": "reader-v1",
+        "check": "passed"
+      },
+      {
+        "revision": 8,
+        "actor": "owner",
+        "operation": "request"
+      },
+      {
+        "submission_id": "7",
+        "revision": 9,
+        "actor": "reviewer",
+        "operation": "accept",
+        "assignment": "reader",
+        "version": "8627ff3849a5f48f1e4fc9611e46df2a368f3c2506bf29d233561ec959844620",
+        "evidence": "reader-v1",
+        "check": "passed"
+      },
+      {
+        "revision": 10,
+        "actor": "owner",
+        "operation": "draft",
+        "version": "d3136a915c6c80d5fecd5a9e5f4a3b9bd3ecce0444528c6aea8d8c59a6f9d75e"
+      },
+      {
+        "requirement_revisions": {
+          "R1": 2,
+          "R2": 1
+        },
+        "revision": 11,
+        "actor": "reviewer",
+        "operation": "approve",
+        "version": "d3136a915c6c80d5fecd5a9e5f4a3b9bd3ecce0444528c6aea8d8c59a6f9d75e"
+      }
+    ],
+    "ready": false
+  }
+}

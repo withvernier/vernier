@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Build only, without publishing (e.g. v0.3.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.event.inputs.version || github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate version and extract release notes
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+          awk -v version="[$VERSION]" '
+            /^## / { if (found) exit; found = ($2 == version); next }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Test Web UI
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          bun test
+
+      - name: Vet Go packages
+        run: go vet ./...
+
+      - name: Build cross-platform release binaries and checksums
+        run: |
+          make release VERSION="$VERSION"
+          cd "dist/$VERSION"
+          sha256sum --check checksums.txt
+          for platform in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
+            test -s "vrn-$platform" && test -s "vrn-desk-$platform" || exit 1
+          done
+
+      - name: Upload release preview
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: vernier-${{ env.VERSION }}
+          path: dist/${{ env.VERSION }}/
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.VERSION }}
+          files: |
+            dist/${{ env.VERSION }}/vrn-*
+            dist/${{ env.VERSION }}/LICENSE
+            dist/${{ env.VERSION }}/checksums.txt
+            dist/${{ env.VERSION }}/install.sh
+            dist/${{ env.VERSION }}/install.ps1
+          body_path: ${{ runner.temp }}/notes.md

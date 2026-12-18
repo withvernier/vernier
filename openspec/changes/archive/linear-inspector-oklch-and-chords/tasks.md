@@ -1,0 +1,5 @@
+- [x] Реализовать `web/src/property-inspector.tsx` и подключить сворачиваемый правый Property Inspector в карточках задач и ревью (`web/src/inbox.tsx`).
+- [x] Перевести цветовую лестницу и hairline-границы в `web/src/theme.css` / `web/src/mail-workspace.css` на OKLCH с сохранением всех тестов контраста `dark-theme.test.ts`.
+- [x] Добавить индикатор Work in Motion и компактный табличный ритм (`tabular-nums`) в строках задач (`web/src/sections.tsx`, `web/src/style.css`).
+- [x] Реализовать клавиатурные аккорды `G+I/T/D/K`, `I`, `X` в `web/src/shortcuts.tsx` и `ShortcutsDialog`.
+- [x] Добавить unit-тесты (`property-inspector.test.tsx`, `shortcuts-chords.test.tsx`, `sections.test.tsx`), проверить `tsc --noEmit`, `bun test`, собрать `internal/desk/ui/` и проверить живые скриншоты Chrome (`1440px`, `1024px`, `390px`, светлая и тёмная темы).

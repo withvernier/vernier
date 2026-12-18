@@ -1,0 +1,264 @@
+# work-review Specification
+
+## Purpose
+
+В задаче разработчик утверждает план и проверяет каждый результат по требованиям его версии. Исторические материалы: [письмо и спецификация](../../../docs/specs/task-reader.md), [пример Excel](../../../docs/specs/guide.md), [уточнения](../../../docs/specs/inbox.md).
+
+## Requirements
+
+### Requirement: Двухфазные идемпотентные команды в Desk
+
+Desk SHALL резервировать переданный command_id до изменения данных и связывать его с автором, операцией и хешем параметров. Получение статуса по идентификатору не запускает действие заново.
+
+#### Scenario: Повторная доставка той же команды не создаёт дубль
+
+- **WHEN** клиент повторяет успешно выполненную команду с тем же идентификатором, автором, операцией и содержимым
+- **THEN** Desk возвращает сохранённый результат без повторного изменения проекта
+- Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
+
+#### Scenario: Подмена параметров при том же command_id отклоняется
+
+- **WHEN** клиент повторно использует идентификатор с другими параметрами
+- **THEN** Desk возвращает HTTP 409 и сохраняет исходную запись
+- Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
+
+#### Scenario: Проверка статуса незавершённой команды
+
+- **WHEN** исход команды неизвестен и клиент запрашивает GET /api/commands/{id}
+- **THEN** Desk возвращает состояние сохранённой команды. Повторное выполнение команды в состоянии uncertain отклоняется
+- Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
+
+### Requirement: Задачи и группы
+
+Почта SHALL различать рабочую задачу с собственным планом и группу без самостоятельного результата. Состояние группы в интерфейсе зависит от завершения дочерней работы.
+
+#### Scenario: Задача в группе
+
+- **WHEN** пользователь создаёт рабочую задачу внутри группы из входящего предложения
+- **THEN** задача сохраняет ссылку на группу и ожидает собственного плана
+- Test: `internal/desk/http_test.go#TestDeskPostgres`
+
+#### Scenario: Завершение группы
+
+- **WHEN** завершились дочерние задачи группы
+- **THEN** Почта показывает завершение группы и сохраняет ссылку на исходное предложение
+- Test: `web/test/stream-contracts.test.ts#groups parent and child tasks and computes child completion progress accurately`
+
+### Requirement: Уточнение L1
+
+Desk SHALL принимать один ответ из предложенных вариантов для актуального вопроса. Вопрос связан с редакцией плана на момент создания, в том числе с отсутствием плана.
+
+#### Scenario: Выбор до согласования
+
+- **WHEN** разработчик выбирает Excel в вопросе о формате до предъявления плана
+- **THEN** выбор сохранён, повторный ответ отклонён, задача по-прежнему ждёт плана
+- Test: `internal/desk/features_test.go#TestQuestionRevision`
+
+#### Scenario: Прежний вопрос после замены плана
+
+- **WHEN** у задачи появилась следующая версия плана, а пользователь отвечает на незакрытый вопрос прошлой версии
+- **THEN** Desk отклоняет ответ, сохраняет старый вопрос в истории и помечает его устаревшим
+- Test: `internal/desk/features_test.go#TestQuestionRevision`
+
+### Requirement: Первый чекпоинт L2
+
+Desk SHALL зафиксировать критерии, переданный текст спецификации и приложенные PDF на момент предъявления плана. Решение относится к конкретному запросу и версии. Подача результата требует действующего утверждённого плана.
+
+#### Scenario: Изменение PDF после предъявления
+
+- **WHEN** на диске изменился приложенный документ и создана новая версия плана
+- **THEN** каждый запрос возвращает собственные байты приложения
+- Test: `internal/desk/http_test.go#TestWorkingProject`
+
+#### Scenario: Отсутствие текста
+
+- **WHEN** в старом плане сохранены только критерии
+- **THEN** Почта показывает отсутствие текста и доступные критерии без подстановки другой спецификации
+- Test: `web/test/stream-contracts.test.ts#parses criterion-only JSON plan rows without inventing prose and keeps fallback clean`
+
+#### Scenario: Преждевременная подача
+
+- **WHEN** исполнитель предъявляет результат до решения по первому плану
+- **THEN** Desk отклоняет подачу и оставляет план на рассмотрении
+- Test: `internal/desk/http_test.go#TestDeskPostgres`
+
+### Requirement: Выборочный пересмотр и приёмка L2
+
+Desk SHALL сохранять приёмку независимой части, если её критерий, версия источника и пути прежние и изменение материалов её не затрагивает. При изменении текста спецификации или набора PDF без явного списка затронутых частей Desk SHALL пересмотреть все части.
+
+#### Scenario: Новая точность итогов Excel
+
+- **WHEN** в новой версии плана изменён источник только для итоговой суммы R2, а требования к листам за месяцы R1 прежние
+- **THEN** после утверждения плана R2 требует повторной проверки, у R1 сохранён исходный номер приёмки
+- Test: `internal/desk/http_test.go#TestDeskPostgres`
+
+#### Scenario: Неизвестная область изменения
+
+- **WHEN** в утверждённой версии поменялся текст спецификации без указания затронутых частей
+- **THEN** обе ранее принятые части получают состояние stale
+- Test: `internal/desk/impact_test.go#TestPlanMaterialImpact`
+
+#### Scenario: Чтение независимого результата прошлой версии
+
+- **WHEN** задача уже показывает новую редакцию, а пользователь открывает ранее принятый результат
+- **THEN** Почта открывает исходный снимок плана и критерий этой подачи
+- Test: `web/test/stream-contracts.test.ts#keeps live review evidence pinned to its own task without leaking to sibling tasks`
+
+#### Scenario: Разные решения в одном письме
+
+- **WHEN** разработчик принимает R1 и возвращает R2 с причиной
+- **THEN** Desk сохраняет оба решения отдельно в одной транзакции, причина относится к R2
+- Test: `internal/desk/decisions_test.go#TestDecideParts`
+
+#### Scenario: Некорректный набор решений
+
+- **WHEN** в наборе есть устаревшая подача, повтор запроса, другая задача или возврат без причины
+- **THEN** весь набор отклоняется без частичного изменения результатов
+- Test: `internal/desk/decisions_test.go#TestDecideParts`
+
+### Requirement: Критическое изменение L3
+
+Desk SHALL отдельно запрашивать решение по указанной части утверждённой версии и проверять полномочия владельца, подтверждение последствий и отпечаток письма. Решение L3 разрешает только указанное изменение.
+
+#### Scenario: Новое требование к формату Excel
+
+- **WHEN** запрошено изменение R2 и агент предъявляет независимую R1
+- **THEN** R1 доступна для приёмки, подача R2 блокируется до решения по её запросу
+- Test: `internal/desk/critical_test.go#TestCriticalPartDecisions`
+
+#### Scenario: Подтверждение устаревшей страницы
+
+- **WHEN** клиент присылает другое значение SHA-256 письма или не подтверждает последствия
+- **THEN** Desk отклоняет решение L3 и не снимает ограничение
+- Test: `internal/desk/critical_test.go#TestCriticalPartDecisions`
+
+#### Scenario: Чужая роль
+
+- **WHEN** локальная роль не совпадает с владельцем или назначенным рецензентом
+- **THEN** Desk отклоняет попытку решения L3
+- Test: `internal/desk/critical_test.go#TestCriticalLocalAuthority`
+
+### Requirement: Закрытие и замена задачи
+
+Только оператор SHALL иметь право отменить задачу или пометить её заменённой с сохранением истории.
+
+#### Scenario: Замена дубликата
+
+- **WHEN** оператор указывает основную задачу
+- **THEN** закрытая задача ссылается на основную, агент не может принять это решение
+- Test: `internal/desk/close_task_test.go#TestCloseTaskSupersedeAndAgentForbidden`
+
+#### Scenario: Закрытая работа
+
+- **WHEN** запрошена сводка доступной работы
+- **THEN** закрытые задачи исключены из планирования
+- Test: `internal/agentcli/operator_test.go#TestBriefAndScheduleExcludeClosedTasks`
+
+### Requirement: Риск по фактическому составу результата
+
+Почта SHALL различать предварительную оценку плана, измеренный объём результата и неизвестный объём. Неизвестный объём исключает облегчённую проверку.
+
+#### Scenario: Границы риска
+- **WHEN** в одном файле документации меняются 200, 201, 500 или 501 строка
+- **THEN** для результата показаны соответственно низкий, средний, средний и высокий риск
+- Test: `internal/desk/result_risk_test.go#TestResultRiskLimits`
+
+#### Scenario: Нет измерения
+- **WHEN** diff нельзя измерить полностью
+- **THEN** объём помечен как неизвестный, проверка как минимум стандартная, критичные пути требуют строгой проверки
+- Test: `internal/desk/result_risk_test.go#TestResultRiskLimits`
+
+#### Scenario: История
+- **WHEN** для части подан новый результат
+- **THEN** старое письмо сохраняет свою оценку, план остаётся предварительным
+- Test: `web/test/stream-contracts.test.ts#keeps live review evidence pinned to its own task without leaking to sibling tasks`
+
+### Requirement: Показывать измеренный объём кода отдельно от встроенной сборки
+
+Почта SHALL сохранять измеренные строки исходников при наличии встроенной сборки и отдельно обозначать непроверенные файлы.
+
+#### Scenario: Смешанные изменения
+- **WHEN** изменены исходник и встроенная сборка
+- **THEN** видны добавления и удаления по исходнику и отдельный статус сборки
+- Test: `internal/desk/result_risk_test.go#TestResultRiskMixedBuild`
+
+#### Scenario: Частичное измерение
+- **WHEN** есть неизвестный файл или отсутствует база
+- **THEN** неизмеренная часть обозначена явно и облегчённая проверка не назначается
+- Test: `internal/gitcheck/diff_stats_test.go#TestDiffStatsSeparateBuild`
+
+#### Scenario: Сверка сборки
+- **WHEN** собранный файл отличается от встроенного
+- **THEN** локальная проверка сообщает путь и завершается с ошибкой
+- Test: `internal/openspec/refresh_test.go#TestBrowserAndBackgroundKnowledge`
+
+### Requirement: Калибровка решений по риску и промоушен замечаний в черновик OpenSpec (ADR-0012)
+
+Почта SHALL проецировать серверный `result_risk` и индикатор `Risk & Evidence` в шапке решения, применять конструктивное трение подтверждения при высоком риске или проваленном `test-guard`, а также поддерживать перевод замечания ревьюера в черновик критерия OpenSpec (`draft_link`) без автоматической мутации утверждённого плана и без ложного подтверждения утверждений.
+
+#### Scenario: Проекция result_risk и ограничение при провале test-guard
+
+- **WHEN** подача результата имеет вычисленный сервером `result_risk` или ослабление тестов по `test-guard`
+- **THEN** клиент отображает измеренный риск и метки L2/Evidence по ключу `risks['task:id']`, а ослабление тестов требует явного решения L3 и конструктивного подтверждения
+- Test: `internal/desk/result_risk_test.go#TestStateMeasuredResultRisk`
+- Test: `internal/desk/testguard_test.go#TestSubmitTestWeakeningGuardAndL3Waiver`
+- Test: `web/test/use-desk-data.test.ts#maps live provenance, quarantined, obsolete, superseded_by, result_risk, risks['task:id'], and ADR-0002 L2 labels`
+
+#### Scenario: Промоушен замечания в черновик критерия OpenSpec без ложной верификации
+
+- **WHEN** разработчик переводит замечание или утверждение в черновик критерия плана/OpenSpec (`draft_link`)
+- **THEN** создаётся трассируемая ссылка на черновик без изменения утверждённого плана и без перевода `unverified`-утверждения в статус `verified`, а повторный вызов с тем же `command_id` идемпотентен
+- Test: `internal/desk/claims_test.go#TestClaimsCriterionDraftDoesNotVerifyUnverifiedClaim`
+- Test: `internal/desk/provenance_claims_test.go#TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft`
+
+### Requirement: Предварительная сверка плана с рабочим коммитом
+
+Библиотека `gitcheck`, CLI `vrn agent` и сервер Desk (`GET /api/plan-check/{id}`) SHALL предварительно сверять подготовленный рабочий коммит с утверждаемым планом, разделяя покрытие путей записи (`-path`) и побайтовое совпадение закреплённых документов ADR/C4, корректно обрабатывать план без коммита и сбрасывать результат при смене версии плана или SHA.
+
+#### Scenario: Разделение покрытия путей, закреплённых документов и смены версии при сверке плана
+
+- **WHEN** коммит сравнивается с планом через `gitcheck`, CLI или `GET /api/plan-check/{id}`, включая случай отсутствия коммита и случай расхождения версии/SHA
+- **THEN** отчёт раздельно показывает покрытие разрешённых путей и побайтовые отличия закреплённых ADR/C4, а устаревший SHA или новая версия плана исключают ложное подтверждение
+- Test: `internal/gitcheck/plan_check_test.go#TestCheckPlanSeparatesScopeAndPinnedDocuments`
+- Test: `internal/agentcli/plan_check_test.go#TestReviewPlanCheckCLI`
+- Test: `internal/desk/plan_check_test.go#TestPreparedCommitPlan`
+
+### Requirement: Диагностика команд перед слиянием
+
+Когда агент создаёт план или оператор открывает его для согласования, Desk SHALL проверять настройку L4 для каждого обязательного сценария и указывать часть, точное имя сценария и локальный путь настройки при отсутствии или недоступности разрешённого правила. Диагностика доступна в Desk, `vrn agent plan` и `vrn agent next`.
+
+#### Scenario: Обновляется локальная настройка
+
+- **GIVEN** план содержит два сценария, а локальная настройка содержит только точное имя первого и устаревшее имя второго
+- **WHEN** оператор открывает план, добавляет точное имя второго и обновляет данные Desk
+- **THEN** сначала видит предупреждение только для второго, затем предупреждение исчезает. При чтении и согласовании плана команды не запускаются. При слиянии оператор отдельно подтверждает действие, и Desk повторно проверяет правила L4 и требуемые доказательства.
+- Test: `internal/desk/plan_merge_diagnostics_test.go#TestPlanMergeDiagnosticsRefreshWithoutRunningChecks`
+- Test: `internal/agentcli/next_test.go#TestNextShowsLiveMergeCheckWarnings`
+
+#### Scenario: Правило L4 отсутствует при включённой автоприёмке L2
+
+- **WHEN** агент создаёт план, удовлетворяющий правилам автоматической приёмки L2, пока в настройке L4 отсутствует правило для обязательного сценария
+- **THEN** агент получает предупреждение, решение L2 определяется прежними правилами, а попытка слияния блокируется, пока не настроено подходящее правило L4
+- Test: `internal/desk/plan_merge_diagnostics_test.go#TestPlanMergeDiagnosticsKeepL2AndL4Separate`
+
+### Requirement: Предупреждения по наблюдаемым признакам плана
+
+Компонент `spec-catalog` SHALL проверять владельца нового каталога без вывода о зависимости по совместному редактированию и пропускать явно обозначенные интеграционные тесты при предварительной оценке размера файла.
+
+#### Scenario: Правка независимых компонентов
+
+- **WHEN** план включает два существующих файла из компонентов без объявленного ребра
+- **THEN** проверка не выдаёт `missing_c4_manifest` для этой пары
+- Test: `internal/openspec/plan_preflight_test.go#TestRunPlanPreflightMissingC4Manifest`
+
+#### Scenario: Новый каталог без владельца
+
+- **WHEN** план добавляет новый каталог кода без владельца C4 и не включает манифест
+- **THEN** проверка выдаёт `missing_c4_manifest` для нового каталога
+- Test: `internal/openspec/plan_preflight_test.go#TestRunPlanPreflightMissingC4Manifest`
+
+#### Scenario: Размер интеграционного теста
+
+- **WHEN** план включает файлы `orders_integration_test.go`, `orders_test.go` и `orders.go` по 550 строк без новых соседних файлов
+- **THEN** проверка выдаёт `erosion_headroom_low` только для `orders_test.go` и `orders.go`, а строгая проверка эрозии сохраняет свои лимиты
+- Test: `internal/openspec/plan_preflight_test.go#TestRunPlanPreflightIntegrationSize`

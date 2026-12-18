@@ -1,0 +1,267 @@
+package coordinator
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func makePrivateDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func writeFileMode(t *testing.T, path, content string, mode os.FileMode) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, mode); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestConfigRejectsUnknownKeys(t *testing.T) {
+	t.Parallel()
+	dir := makePrivateDir(t)
+	coordPath := filepath.Join(dir, CoordinatorConfigFilename)
+	writeFileMode(t, coordPath, "mode: suggest\nunknown_setting: true\n", 0o600)
+
+	if _, err := LoadCoordinatorConfig(LoadOptions{ConfigDir: dir}); err == nil {
+		t.Fatal("expected unknown YAML key in coordinator.yaml to be rejected")
+	}
+
+	runnersPath := filepath.Join(dir, RunnersConfigFilename)
+	writeFileMode(t, runnersPath, "default_profile: codex\nprofiles:\n  codex:\n    binary: codex\n    bogus_field: 1\n", 0o600)
+	if _, err := LoadRunnersConfig(LoadOptions{ConfigDir: dir}); err == nil {
+		t.Fatal("expected unknown nested YAML key in runners.yaml to be rejected")
+	}
+}
+
+func TestConfigRejectsInsecurePermissionsAndSymlinks(t *testing.T) {
+	t.Parallel()
+
+	t.Run("rejects_0644_permissions", func(t *testing.T) {
+		dir := makePrivateDir(t)
+		coordPath := filepath.Join(dir, CoordinatorConfigFilename)
+		writeFileMode(t, coordPath, "mode: suggest\n", 0o644)
+
+		_, err := LoadCoordinatorConfig(LoadOptions{ConfigDir: dir})
+		if !errors.Is(err, ErrInsecureConfigPath) {
+			t.Fatalf("expected ErrInsecureConfigPath for 0644 file, got: %v", err)
+		}
+	})
+
+	t.Run("rejects_0640_and_0400_permissions", func(t *testing.T) {
+		for _, mode := range []os.FileMode{0o640, 0o400, 0o660} {
+			dir := makePrivateDir(t)
+			runnersPath := filepath.Join(dir, RunnersConfigFilename)
+			writeFileMode(t, runnersPath, "default_profile: claude\n", mode)
+			_, err := LoadRunnersConfig(LoadOptions{ConfigDir: dir})
+			if !errors.Is(err, ErrInsecureConfigPath) {
+				t.Fatalf("mode %04o: expected ErrInsecureConfigPath, got: %v", mode, err)
+			}
+		}
+	})
+
+	t.Run("rejects_symlink", func(t *testing.T) {
+		dir := makePrivateDir(t)
+		target := filepath.Join(dir, "real.yaml")
+		writeFileMode(t, target, "mode: suggest\n", 0o600)
+		link := filepath.Join(dir, CoordinatorConfigFilename)
+		if err := os.Symlink(target, link); err != nil {
+			t.Fatal(err)
+		}
+		_, err := LoadCoordinatorConfig(LoadOptions{ConfigDir: dir})
+		if !errors.Is(err, ErrInsecureConfigPath) {
+			t.Fatalf("expected ErrInsecureConfigPath for symlink, got: %v", err)
+		}
+		if err := SaveCoordinatorConfig(link, DefaultCoordinatorConfig()); !errors.Is(err, ErrInsecureConfigPath) {
+			t.Fatalf("expected SaveCoordinatorConfig to refuse symlink, got: %v", err)
+		}
+	})
+}
+
+func TestConfigPreservesKeyCasing(t *testing.T) {
+	t.Parallel()
+	dir := makePrivateDir(t)
+	runnersPath := filepath.Join(dir, RunnersConfigFilename)
+	writeFileMode(t, runnersPath, `default_profile: MyCustomClaude
+profiles:
+  MyCustomClaude:
+    label: "Custom Claude"
+    binary: claude
+    parser: claude_jsonl
+    env:
+      ANTHROPIC_BASE_URL: "https://internal.example"
+      MixedCaseFlag: "YesValue"
+`, 0o600)
+
+	cfg, err := LoadRunnersConfig(LoadOptions{ConfigDir: dir})
+	if err != nil {
+		t.Fatalf("LoadRunnersConfig: %v", err)
+	}
+	prof, ok := cfg.Profiles["MyCustomClaude"]
+	if !ok {
+		t.Fatalf("expected case-preserved profile key MyCustomClaude, got keys=%v", cfg.Profiles)
+	}
+	if prof.Env["ANTHROPIC_BASE_URL"] != "https://internal.example" || prof.Env["MixedCaseFlag"] != "YesValue" {
+		t.Fatalf("expected case-preserved env keys, got %+v", prof.Env)
+	}
+}
+
+func TestConfigProjectAndEnvOverrides(t *testing.T) {
+	t.Parallel()
+	dir := makePrivateDir(t)
+	coordPath := filepath.Join(dir, CoordinatorConfigFilename)
+	writeFileMode(t, coordPath, `mode: suggest
+max_parallel: 2
+wave_budget: 6
+projects:
+  MyRepoKey:
+    mode: armed
+    max_parallel: 4
+    default_profile: claude
+`, 0o600)
+
+	projFile := filepath.Join(dir, "project-override.yaml")
+	writeFileMode(t, projFile, "wave_budget: 10\n", 0o600)
+
+	cfg, err := LoadCoordinatorConfig(LoadOptions{
+		ConfigDir:         dir,
+		ProjectKey:        "MyRepoKey",
+		ProjectConfigPath: projFile,
+		Environ: func() []string {
+			return []string{
+				"VRN_COORDINATOR_MAX_PARALLEL=5",
+				"VRN_COORDINATOR_IDLE_TIMEOUT=3m",
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("LoadCoordinatorConfig: %v", err)
+	}
+	if cfg.Mode != ModeArmed {
+		t.Fatalf("expected project override mode=armed, got %q", cfg.Mode)
+	}
+	if cfg.MaxParallel != 5 {
+		t.Fatalf("expected env override max_parallel=5, got %d", cfg.MaxParallel)
+	}
+	if cfg.WaveBudget != 10 {
+		t.Fatalf("expected project file override wave_budget=10, got %d", cfg.WaveBudget)
+	}
+	if cfg.DefaultProfile != "claude" {
+		t.Fatalf("expected project override default_profile=claude, got %q", cfg.DefaultProfile)
+	}
+	if cfg.IdleTimeout != "3m" {
+		t.Fatalf("expected env override idle_timeout=3m, got %q", cfg.IdleTimeout)
+	}
+}
+
+func TestConfigRejectsUnknownEnvAndForbiddenTokens(t *testing.T) {
+	t.Parallel()
+	dir := makePrivateDir(t)
+
+	_, err := LoadCoordinatorConfig(LoadOptions{
+		ConfigDir: dir,
+		Environ: func() []string {
+			return []string{"VRN_COORDINATOR_NOT_A_FIELD=123"}
+		},
+	})
+	if err == nil {
+		t.Fatal("expected unknown VRN_COORDINATOR_* env var to be rejected")
+	}
+
+	runnersPath := filepath.Join(dir, RunnersConfigFilename)
+	writeFileMode(t, runnersPath, `profiles:
+  bad:
+    binary: codex
+    env_allow:
+      - PATH
+      - VRN_OPERATOR_TOKEN
+`, 0o600)
+	if _, err := LoadRunnersConfig(LoadOptions{ConfigDir: dir}); err == nil || !strings.Contains(err.Error(), "VRN_OPERATOR_TOKEN") {
+		t.Fatalf("expected forbidden token rejection, got: %v", err)
+	}
+}
+
+func TestAtomicSaveAndHotReloadWatcher(t *testing.T) {
+	dir := makePrivateDir(t)
+	coordPath := filepath.Join(dir, CoordinatorConfigFilename)
+
+	initial := DefaultCoordinatorConfig()
+	if err := SaveCoordinatorConfig(coordPath, initial); err != nil {
+		t.Fatalf("SaveCoordinatorConfig: %v", err)
+	}
+	info, err := os.Stat(coordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected saved file mode 0600, got %04o", info.Mode().Perm())
+	}
+
+	reloaded := make(chan CoordinatorConfig, 4)
+	watcher, err := NewConfigWatcher(
+		LoadOptions{ConfigDir: dir},
+		func(c CoordinatorConfig, _ RunnersConfig) { reloaded <- c },
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("NewConfigWatcher: %v", err)
+	}
+	defer watcher.Close()
+
+	updated := initial
+	updated.Mode = ModeArmed
+	updated.MaxParallel = 4
+	if err := SaveCoordinatorConfig(coordPath, updated); err != nil {
+		t.Fatalf("SaveCoordinatorConfig update: %v", err)
+	}
+
+	select {
+	case got := <-reloaded:
+		if got.Mode != ModeArmed || got.MaxParallel != 4 {
+			t.Fatalf("unexpected reloaded config: %+v", got)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for fsnotify hot-reload callback")
+	}
+}
+
+func TestValidateCoordinatorConfigWaveBudgetBounds(t *testing.T) {
+	t.Parallel()
+	for _, okVal := range []int{0, 1, 500} {
+		cfg := DefaultCoordinatorConfig()
+		cfg.WaveBudget = okVal
+		if err := ValidateCoordinatorConfig(cfg); err != nil {
+			t.Fatalf("expected wave_budget=%d to be valid, got: %v", okVal, err)
+		}
+		v := okVal
+		cfg2 := DefaultCoordinatorConfig()
+		cfg2.Projects["demo"] = ProjectOverride{WaveBudget: &v}
+		if err := ValidateCoordinatorConfig(cfg2); err != nil {
+			t.Fatalf("expected project override wave_budget=%d to be valid, got: %v", okVal, err)
+		}
+	}
+	for _, badVal := range []int{-1, 501} {
+		cfg := DefaultCoordinatorConfig()
+		cfg.WaveBudget = badVal
+		if err := ValidateCoordinatorConfig(cfg); err == nil {
+			t.Fatalf("expected wave_budget=%d to be rejected", badVal)
+		}
+		v := badVal
+		cfg2 := DefaultCoordinatorConfig()
+		cfg2.Projects["demo"] = ProjectOverride{WaveBudget: &v}
+		if err := ValidateCoordinatorConfig(cfg2); err == nil {
+			t.Fatalf("expected project override wave_budget=%d to be rejected", badVal)
+		}
+	}
+}

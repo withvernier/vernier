@@ -1,0 +1,196 @@
+system: {id: vernier, name: Vernier}
+people:
+  - {id: developer, name: Разработчик}
+external:
+  - {id: executor, name: Агент и внешний harness}
+  - {id: repository, name: Локальный Git и рабочие копии}
+  - {id: maildir, name: Каталог входящих файлов .eml}
+  - {id: tracker, name: Jira}
+  - {id: hub, name: Снимок задач CTX Hub для сверки}
+containers:
+  - {id: mailbox, name: Sliding Desk (браузер и macOS Vernier.app)}
+  - {id: cli, name: Клиент vrn и vrn agent}
+  - {id: server, name: Локальный сервер vrn-desk}
+  - {id: postgres, name: Локальный PostgreSQL 17}
+components:
+  - id: ui-kit
+    name: Дизайн-система, примитивы UI, стили и общие типы
+    container: mailbox
+    code: [web/src/components, web/src/styles, web/src/types, web/src/lib/cn.ts, web/src/lib/ergonomics.ts, web/src/lib/hover-link-store.ts, web/src/lib/keyboard.ts, web/src/lib/motion.ts, web/src/lib/nav-graph.ts, web/src/lib/plan-rows.ts, web/src/lib/proposal-plan-draft.ts, web/src/lib/thread-tree.ts, web/src/lib/use-scroll-fade.ts]
+    capabilities: [mail, work-review]
+  - id: ui-api
+    name: HTTP/SSE-клиент, модели данных и клиентские графы
+    container: mailbox
+    code: [web/src/api, web/src/data, web/src/lib/browser-notifications.ts, web/src/lib/color-coding.ts, web/src/lib/reality-graph, web/src/lib/reality-graph.ts, web/src/lib/stream-items.ts, web/src/lib/vernier-insights, web/src/lib/vernier-insights.ts]
+    capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
+  - id: ui-hq
+    name: Интерфейс Штаба Агента-Координатора и карантинного intake
+    container: mailbox
+    code: [web/src/features/coordinator]
+    capabilities: [work-review, worktree-git, context-sources]
+  - id: ui-desk
+    name: Рабочее пространство Sliding Desk, поток, инбокс и таймлайн
+    container: mailbox
+    code: [web/src/app, web/src/app.tsx, web/src/main.tsx, web/src/features/desk, web/src/features/stream, web/src/features/inbox, web/src/features/task-timeline, web/src/features/design-system]
+    capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
+  - id: macos-shell
+    name: Нативная macOS-оболочка Vernier.app (AppKit и WKWebView)
+    container: mailbox
+    code: [macos]
+    capabilities: [mail, work-review]
+  - id: agent
+    name: Команды CLI, хуки и позиция чтения
+    container: cli
+    code: [cmd/vrn, cmd/vrn-agent, internal/agentcli, internal/hook]
+    capabilities: [agent-inbox, mail, work-review, worktree-git, spec-governance]
+  - id: skill-catalog
+    name: Встроенный каталог скилла skills/vernier и его детерминированный SHA-256
+    container: cli
+    code: [skills]
+    capabilities: [spec-governance]
+  - id: desk
+    name: HTTP и обработка команд
+    container: server
+    code: [cmd/vrn-desk, internal/desk]
+    capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
+  - id: coordinator
+    name: Движок Агента-Координатора, карантинный intake и рантайм CLI-воркеров
+    container: server
+    code: [internal/coordinator]
+    capabilities: [agent-inbox, work-review, worktree-git, context-sources]
+  - id: spec-catalog
+    name: Библиотека проверки OpenSpec и ADR
+    container: cli
+    code: [internal/openspec, internal/langast]
+    capabilities: [spec-governance]
+  - id: security
+    name: Детектор секретов и аудит безопасности
+    container: cli
+    code: [internal/security]
+    capabilities: [worktree-git, context-sources]
+  - id: ctx-compare
+    name: Проекция приёмки и сверка снимков CTX
+    container: cli
+    code: [cmd/vrn-compare, internal/ctx, internal/acceptance]
+    capabilities: [work-review]
+  - id: gitcheck
+    name: Проверки Git и локальное слияние
+    container: server
+    code: [internal/gitcheck, internal/schedule]
+    capabilities: [worktree-git, spec-governance]
+  - id: eval
+    name: Изолированный read-only Evaluator по tree_sha
+    container: cli
+    code: [internal/eval]
+    capabilities: [worktree-git]
+  - id: jira
+    name: Публикация одобренного комментария
+    container: server
+    code: [internal/jira]
+    capabilities: [context-sources]
+  - id: viking
+    name: Локальные типы, валидация URI и BM25-утилиты поиска
+    container: server
+    code: [internal/viking]
+    capabilities: [context-sources]
+  - id: rag
+    name: Локальная RAG-индексация, извлечение форматов, чанкинг и гибридный RRF-поиск
+    container: server
+    code: [internal/rag]
+    capabilities: [context-sources]
+  - id: research
+    name: Канал научного знания arXiv и OpenAlex с SSRF-защитой, IFC-санитизацией и Citation Grounding Gate
+    container: server
+    code: [internal/research]
+    capabilities: [context-sources]
+  - id: model
+    name: Данные задач и представления состояния
+    container: postgres
+    code: [experiments/data-model, internal/desk/tables.sql, internal/desk/extensions.sql, internal/desk/state.sql, internal/desk/sql]
+    capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
+relations:
+  - {from: agent, to: spec-catalog, label: Проверяет каталог через библиотеку Go}
+  - {from: agent, to: skill-catalog, label: Читает и устанавливает встроенные файлы скилла skills/vernier}
+  - {from: desk, to: spec-catalog, label: Проверяет материалы той же библиотекой Go}
+  - {from: desk, to: skill-catalog, label: Вычисляет детерминированный skill_sha для телеметрии оптимизации}
+  - {from: agent, to: security, label: Проверяет секреты и файлы через библиотеку безопасности}
+  - {from: agent, to: eval, label: Запускает изолированный read-only прогон проверок по tree_sha}
+  - {from: agent, to: gitcheck, label: "Читает tree_sha, диффы, worktree и запускает AST test-guard"}
+  - {from: gitcheck, to: spec-catalog, label: Учитывает ограничения и пути OpenSpec при планировании}
+  - {from: eval, to: repository, label: Создаёт временный detached worktree по tree_sha без записи}
+  - {from: desk, to: security, label: Сканирует секреты и вложения той же библиотекой}
+  - {from: ctx-compare, to: hub, label: Читает снимок задачи CTX Hub без записи}
+  - {from: developer, to: mailbox, label: Читает письма и подтверждает решения}
+  - {from: executor, to: cli, label: Вызывает команды от имени исполнителя}
+  - {from: mailbox, to: server, label: Запрашивает состояние и отправляет решения по HTTP}
+  - {from: cli, to: server, label: Читает состояние и предъявляет работу по HTTP}
+  - {from: server, to: postgres, label: Читает и меняет данные через Unix-сокет}
+  - {from: ui-api, to: desk, via: http, label: "Запрашивает состояние, SSE-поток и отправляет команды по HTTP"}
+  - {from: ui-api, to: ui-kit, label: Использует общие типы и утилиты дизайн-системы}
+  - {from: ui-hq, to: desk, via: http, label: Подписывается на SSE-события Агента-Координатора}
+  - {from: ui-hq, to: ui-api, label: Вызывает API и SSE-события Агента-Координатора}
+  - {from: ui-hq, to: ui-kit, label: Использует примитивы дизайн-системы и общие типы}
+  - {from: ui-desk, to: desk, via: http, label: Отправляет решения карантина и черновики claims по HTTP}
+  - {from: ui-desk, to: ui-hq, label: Встраивает оверлей и индикаторы Штаба Координатора}
+  - {from: ui-desk, to: ui-api, label: "Читает состояние, граф реальности и отправляет решения"}
+  - {from: ui-desk, to: ui-kit, label: Собирает листы и панели из примитивов дизайн-системы}
+  - {from: macos-shell, to: ui-desk, via: bridge, label: Обменивается нативными командами и уведомлениями через WKWebView bridge}
+  - {from: agent, to: desk, via: http, label: Сверяет запуск и все пути операции}
+  - {from: agent, to: repository, label: Читает ветку и SHA рабочей копии}
+  - {from: desk, to: model, via: embed, label: Записывает решения и читает вычисленный статус}
+  - {from: desk, to: eval, label: Проверяет итоговое дерево перед трёхсторонним слиянием}
+  - {from: desk, to: coordinator, label: "Вызывает раннер, Event Coalescer, карантинный intake и профили координатора"}
+  - {from: coordinator, to: executor, label: "Запускает процессы Chief Coordinator и CLI-воркеров в изолированных process groups"}
+  - {from: desk, to: gitcheck, label: Проверяет изменения и запрашивает слияние по решению разработчика}
+  - {from: gitcheck, to: repository, label: Сверяет Git и выполняет локальный fast-forward}
+  - {from: desk, to: maildir, label: Импортирует письма при включённом наблюдении}
+  - {from: desk, to: jira, label: Передаёт одобренный комментарий}
+  - {from: jira, to: tracker, label: Публикует один комментарий}
+  - {from: desk, to: viking, label: "Использует локальные типы, валидацию URI и BM25-индекс"}
+  - {from: desk, to: rag, label: "Индексирует локальные каталоги, извлекает текст и выполняет гибридный RRF-поиск"}
+  - {from: desk, to: research, label: "Выполняет безопасный поиск и чтение arXiv/OpenAlex, кэширование и проверку цитат"}
+  - {from: research, to: security, label: "Выполняет двухпроходный AuditText и очистку скрытого Unicode для метаданных статей"}
+traces:
+  - {component: desk, file: internal/desk/work.go, symbol: presentResult, test: internal/desk/openspec_test.go#TestOpenSpecSubmission}
+  - {component: agent, file: cmd/vrn-agent/catalog.go, symbol: trace, test: cmd/vrn-agent/catalog_test.go#TestCatalogCommands}
+  - {component: gitcheck, file: internal/gitcheck/pinned.go, symbol: CheckPinnedFiles, test: internal/gitcheck/pinned_test.go#TestCheckPinnedFile}
+  - {component: spec-catalog, file: internal/openspec/bundle.go, symbol: Validate, test: internal/openspec/bundle_test.go#TestBundle}
+  - {component: spec-catalog, file: internal/langast/registry.go, symbol: DetectByPath, test: internal/langast/langast_test.go#TestDetectAndClassifyPaths}
+  - {component: agent, file: cmd/vrn-agent/inbox.go, symbol: acknowledge, test: cmd/vrn-agent/inbox_test.go#TestInboxDelivery}
+  - {component: agent, file: cmd/vrn-agent/check_write.go, symbol: checkWrite, test: cmd/vrn-agent/check_write_test.go#TestCheckWrite}
+  - {component: desk, file: internal/desk/decisions.go, symbol: decideParts, test: internal/desk/decisions_test.go#TestDecideParts}
+  - {component: desk, file: internal/desk/critical.go, symbol: decideCritical, test: internal/desk/critical_test.go#TestCriticalPartDecisions}
+  - {component: desk, file: internal/desk/writecheck.go, symbol: checkWrite, test: internal/desk/writecheck_test.go#TestWriteCheckTwoWorktrees}
+  - {component: desk, file: internal/desk/merge.go, symbol: mergeFromMail, test: internal/desk/merge_test.go#TestMergeAcceptedChain}
+  - {component: desk, file: internal/desk/gitwatch.go, symbol: observeGit, test: internal/desk/merge_test.go#TestMergeRecoversProof}
+  - {component: gitcheck, file: internal/gitcheck/scope.go, symbol: CheckDiff, test: internal/gitcheck/scope_test.go#TestCheckDiffUsesExactTreesAndBothRenamePaths}
+  - {component: gitcheck, file: internal/gitcheck/fastforward.go, symbol: FastForward, test: internal/gitcheck/fastforward_test.go#TestFastForwardRequiresBothExpectedTips}
+  - {component: jira, file: internal/jira/client.go, symbol: PostComment, test: internal/jira/client_test.go#TestPostOneExactComment}
+  - {component: viking, file: internal/viking/viking.go, symbol: ValidateResourceURI, test: internal/viking/viking_test.go#TestValidateResourceURIPathTraversal}
+  - {component: rag, file: internal/rag/search.go, symbol: FuseRRF, test: internal/rag/rag_test.go#TestMemoryVectorIndexAndFuseRRF}
+  - {component: research, file: internal/research/security.go, symbol: SanitizePaper, test: internal/research/client_test.go#TestTwoPassAuditTextSanitizationAndAbstractClamp}
+  - {component: security, file: internal/security/detector.go, symbol: ScanString, test: internal/security/detector_test.go#TestScanStringDetectsStructuredSecretsWithoutLeakingRawValue}
+  - {component: security, file: internal/security/audit.go, symbol: AuditText, test: internal/security/audit_test.go#TestAuditTextDetectsUnicodeAndPromptInjectionAndSecrets}
+  - {component: ctx-compare, file: internal/acceptance/project.go, symbol: Project, test: internal/acceptance/project_test.go#TestIndependentResults}
+  - {component: ctx-compare, file: internal/ctx/compare.go, symbol: Compare, test: internal/ctx/compare_test.go#TestOriginalWorkflow}
+  - {component: eval, file: internal/eval/evaluator.go, symbol: Evaluate, test: internal/eval/evaluator_test.go#TestEvaluateReadOnlySuccessByTreeSHA}
+  - {component: desk, file: internal/desk/claims_state.go, symbol: CanonicalSourceInputsDigest, test: internal/desk/claims_test.go#TestClaimsDeletedGitFileMarksStaleInput}
+  - {component: desk, file: internal/desk/taint.go, symbol: CheckRunAction, test: internal/desk/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects}
+  - {component: agent, file: internal/hook/policy.go, symbol: EvaluatePreToolPolicy, test: internal/hook/policy_test.go#TestEvaluatePreToolPolicySpecAndReview}
+  - {component: spec-catalog, file: internal/openspec/reflexion.go, symbol: CheckReflexionFS, test: internal/openspec/reflexion_test.go#TestCheckReflexionCurrentRepo}
+  - {component: desk, file: internal/desk/pair.go, symbol: pairStart, test: internal/desk/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge}
+  - {component: desk, file: internal/desk/wave.go, symbol: waveSpawn, test: internal/desk/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus}
+  - {component: desk, file: internal/desk/oob_git.go, symbol: checkOOBDrift, test: internal/desk/oob_git_test.go#TestOOBDirectCommitImpactDriftAndResolution}
+  - {component: gitcheck, file: internal/gitcheck/commits.go, symbol: WalkFirstParentCommits, test: internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsNormalRange}
+  - {component: coordinator, file: internal/coordinator/runner.go, symbol: StartProcess, test: internal/coordinator/runner_test.go#TestStartProcessPassesPromptViaStdinWithStrippedEnvAndStreamsEvents}
+  - {component: desk, file: internal/desk/coordinator_supervisor.go, symbol: StartDispatch, test: internal/desk/coordinator_supervisor_test.go#TestCoordinatorSupervisorWorktreeStrippedEnvLogsAndProcessGroupStop}
+  - {component: gitcheck, file: internal/schedule/schedule.go, symbol: Build, test: internal/schedule/schedule_test.go#TestMWISSelectsOptimalBatchAndRespectsPriority}
+  - {component: skill-catalog, file: skills/embed.go, symbol: ListSkillFiles, test: skills/embed_test.go#TestListSkillFilesAndReadFile}
+  - {component: skill-catalog, file: skills/embed.go, symbol: SkillSHA256, test: skills/embed_test.go#TestSkillSHA256Deterministic}
+  - {component: ui-kit, file: web/src/components/ui/markdown.tsx, symbol: MarkdownProse, test: "web/test/markdown-mermaid.test.tsx#renders fenced language-mermaid blocks with MermaidBlock controls while leaving other code blocks intact"}
+  - {component: ui-api, file: web/src/api/desk/commands.ts, symbol: executeDecideItemsBatch, test: "web/src/api/desk/commands.test.ts#attaches diff_comments to return action and omits them on approve"}
+  - {component: ui-hq, file: web/src/features/coordinator/coordinator-chief-chat.tsx, symbol: CoordinatorChiefChat, test: "web/test/coordinator-chief-ui.test.tsx#renders Chief chat session status, reset button, inline Action Cards with foil, and zero LLM percentages"}
+  - {component: ui-desk, file: web/src/features/desk/desk-overlay-stage.tsx, symbol: DeskOverlayStage, test: "web/test/ui-smoke.test.tsx#renders all 5 blurred DeskOverlayStage panels (expose, today, knowledge, graph, search)"}
+  - {component: ui-desk, file: web/src/app/use-macos-bridge.ts, symbol: createMacosNotificationTracker, test: "web/test/browser-notifications.test.ts#posts vernierNotifyDismiss when pending entities resolve, on scope change, and on reset"}
+  - {component: macos-shell, file: macos/Sources/DeskProcessManager.swift, symbol: DeskProcessManager.validatedHTTPURL, test: "web/test/browser-notifications.test.ts#posts vernierNotifyDismiss when pending entities resolve, on scope change, and on reset"}
+  - {component: macos-shell, file: macos/Sources/VernierWebBridge.swift, symbol: VernierAppDelegate.sendNativeCommand, test: "web/test/browser-notifications.test.ts#posts vernierNotifyDismiss when pending entities resolve, on scope change, and on reset"}

@@ -1,0 +1,17 @@
+export { normalizeSpecSlug } from "@/lib/nav-graph";
+export type {
+  C4ContractStatus, NodeKind, ContextLayer, EpistemicTier, GraphLens, EdgeKind, SheetTarget,
+  GraphNode, GraphEdge, RealityGraph, RealityGraphInputs, HorizonItem, ForwardHorizonResult,
+  LayoutNode, LayoutEdge, GraphLayoutScene,
+} from "./reality-graph/types";
+export {
+  nodeLayerForKind, defaultLensForNode, classifyUnobservedC4Relation, sheetToGraphNodeId,
+} from "./reality-graph/rules";
+export { buildRealityGraph } from "./reality-graph/build-graph";
+export { selectForwardHorizon } from "./reality-graph/forward-horizon";
+export { selectEgoGraph } from "./reality-graph/ego-layout";
+export { selectStratifiedGraph } from "./reality-graph/stratified-layout";
+export { extractAffectedPlanContext } from "./reality-graph/affected-plan";
+export type {
+  AffectedC4Item, AffectedSpecItem, AffectedAdrItem, AffectedPlanContext,
+} from "./reality-graph/affected-plan";

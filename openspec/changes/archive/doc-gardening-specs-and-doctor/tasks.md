@@ -1,0 +1,3 @@
+- [x] R1: Обновить базовые `openspec/specs/*/spec.md`, добавить `internal/security` в `openspec/architecture.yaml`, перевести `ADR-0006`/`ADR-0007` в `accepted`.
+- [x] R1: Реализовать `vrn doctor -garden` в `internal/agentcli/doctor.go` с тестами в `internal/agentcli/doctor_test.go`.
+- [x] R2: Заархивировать завершённые дельты из `openspec/changes/` в `openspec/changes/archive/` и подтвердить `spec validate`.

@@ -1,0 +1,489 @@
+import { afterEach, describe, expect, it } from "bun:test";
+import * as React from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { DeskEventSourceLike } from "@/api/desk/sse";
+import {
+  postCoordinatorCardDecide,
+  postCoordinatorChiefSessionReset,
+  postCoordinatorChiefWake,
+  postCoordinatorDispatchResume,
+  postCoordinatorIntakeEnqueue,
+} from "@/api/generated/desk";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { AgentChatOverlayView } from "@/features/coordinator/agent-chat-overlay";
+import { CoordinatorActionCards } from "@/features/coordinator/coordinator-action-cards";
+import { CoordinatorChiefChat } from "@/features/coordinator/coordinator-chief-chat";
+import {
+  DispatchCardRow,
+  ResumeInterruptedBar,
+} from "@/features/coordinator/coordinator-dispatch-list";
+import { CoordinatorHeaderPillView } from "@/features/coordinator/coordinator-header-pill";
+import { CoordinatorIntakePanel } from "@/features/coordinator/coordinator-intake-panel";
+import {
+  CoordinatorLogViewerView,
+  parseStreamJsonLogEntry,
+} from "@/features/coordinator/coordinator-log-viewer";
+import { CoordinatorOverlayView } from "@/features/coordinator/coordinator-overlay";
+import { CoordinatorRunnersPanel } from "@/features/coordinator/coordinator-runners-panel";
+import {
+  canResumeDispatch,
+  type ChiefChatEntry,
+} from "@/features/coordinator/types";
+import {
+  attachChiefCoordinatorSSE,
+  getChiefUnreadCount,
+  incrementChiefUnread,
+  isConflict409Error,
+  markChiefRead,
+  type ChiefSSEEvent,
+} from "@/features/coordinator/use-chief-coordinator";
+import {
+  buildChatEntriesFromTurns,
+  fetchChiefSessions,
+  fetchChiefTurnsHistory,
+} from "@/features/coordinator/use-chief-chat-history";
+
+import { makeRunners, makeChiefStatus, makeCard, makeIntakeJob, makeResumableDispatch, makeCoordStatus } from "./coordinator-ui-fixtures";
+
+const originalFetch = globalThis.fetch;
+
+afterEach(() => {
+  globalThis.fetch = originalFetch;
+  markChiefRead();
+});
+
+describe("Chief Coordinator Chat, Action Cards, and SSE", () => {
+  it("renders Chief chat session status, reset button, inline Action Cards with foil, and zero LLM percentages", () => {
+    const entries: ChiefChatEntry[] = [
+      { id: "op-1", role: "operator", text: "Проверь очередь задач", timestamp: "2026-12-16T18:00:00Z" },
+      { id: "turn-3", role: "chief", text: "Подготовлена карточка запуска VRN-389.", timestamp: "2026-12-16T18:01:00Z" },
+    ];
+    const html = renderToStaticMarkup(
+      React.createElement(CoordinatorChiefChat, {
+        chiefStatus: makeChiefStatus(),
+        cards: [makeCard()],
+        cardsStateDigest: "digest-sha-v1",
+        chatEntries: entries,
+        chiefProfile: "claude",
+        enabled: true,
+        busyAction: null,
+        onWake: () => {},
+        onResetSession: () => {},
+        onDecideCard: () => {},
+        onOpenTask: () => {},
+      }),
+    );
+
+    expect(html).toContain('data-coordinator-chief-chat="true"');
+    expect(html).toContain("cli:cli-sess-chief");
+    expect(html).toContain('data-chief-session-reset="true"');
+    expect(html).toContain("Сбросить сессию");
+    expect(html).toContain("Проверь очередь задач");
+    expect(html).toContain('data-action-card="11"');
+    expect(html).toContain('data-action-card-accept="11"');
+    expect(html).toContain('data-action-card-reject="11"');
+    expect(html).toContain('data-action-card-foil="11"');
+    expect(html).toContain("На что обратить внимание");
+    expect(html).toContain('data-action-card-source="VRN-389"');
+    const visibleText = html.replace(/<[^>]+>/g, " ");
+    expect(visibleText).not.toMatch(/\b\d{1,3}\s*%/);
+  });
+
+  it("renders 409 expired state with rebuild button and detects conflict errors", () => {
+    expect(isConflict409Error({ status: 409, message: "conflict" })).toBe(true);
+    expect(isConflict409Error(new Error("state_digest устарел"))).toBe(true);
+    expect(isConflict409Error(new Error("network timeout"))).toBe(false);
+
+    const html = renderToStaticMarkup(
+      React.createElement(CoordinatorActionCards, {
+        cards: [makeCard()],
+        expiredCardIds: { 11: "Состояние изменилось (409)" },
+        enabled: true,
+        busyAction: null,
+        onDecide: () => {},
+        onRebuildExpired: () => {},
+      }),
+    );
+
+    expect(html).toContain('data-action-card-expired="11"');
+    expect(html).toContain('data-action-card-rebuild="11"');
+    expect(html).toContain("Пересобрать");
+  });
+
+  it("subscribes to coordinator_turn, coordinator_card, coordinator_intake SSE events and tracks unread pill indicator", () => {
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    let closed = false;
+    const fakeSource: DeskEventSourceLike = {
+      onopen: null,
+      onmessage: null,
+      onerror: null,
+      addEventListener(type, listener) {
+        const set = listeners.get(type) ?? new Set();
+        set.add(listener as (ev: Event) => void);
+        listeners.set(type, set);
+      },
+      removeEventListener(type, listener) {
+        listeners.get(type)?.delete(listener as (ev: Event) => void);
+      },
+      close() {
+        closed = true;
+      },
+    };
+
+    const received: ChiefSSEEvent[] = [];
+    const detach = attachChiefCoordinatorSSE(fakeSource, (ev) => received.push(ev), 0);
+
+    const emit = (type: string, payload: unknown) => {
+      const ev = { data: JSON.stringify(payload) } as unknown as Event;
+      listeners.get(type)?.forEach((fn) => fn(ev));
+    };
+
+    emit("update", { kind: "connected" });
+    emit("update", { kind: "coordinator_turn", rev: 43, request: 4 });
+    emit("update", { kind: "coordinator_card", rev: 44, task: "VRN-389", request: 11 });
+    emit("update", { kind: "coordinator_intake", rev: 45 });
+
+    expect(received.map((e) => e.kind)).toEqual([
+      "coordinator_turn",
+      "coordinator_card",
+      "coordinator_intake",
+    ]);
+
+    detach();
+    expect(closed).toBe(true);
+
+    incrementChiefUnread(2);
+    expect(getChiefUnreadCount()).toBe(2);
+    const pillHtml = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider,
+        null,
+        React.createElement(CoordinatorHeaderPillView, {
+          status: makeCoordStatus(),
+          enabled: true,
+          unreadChiefCount: getChiefUnreadCount(),
+          busyAction: null,
+          onSelectMode: () => {},
+          onRefreshPlan: () => {},
+          onStopAll: () => {},
+          onOpenCoordinator: () => {},
+        }),
+      ),
+    );
+    expect(pillHtml).toContain('data-coordinator-badge="unread-chief"');
+    expect(pillHtml).toContain('data-coordinator-unread="2"');
+  });
+
+  it("calls wake, reset, decide, intake enqueue, and dispatch resume API endpoints", async () => {
+    const calls: Array<{ url: string; method: string; body: string }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({
+        url: String(input),
+        method: String(init?.method ?? "GET"),
+        body: typeof init?.body === "string" ? init.body : "",
+      });
+      return new Response(JSON.stringify({ ok: true }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    }) as unknown as typeof fetch;
+
+    await postCoordinatorChiefWake({ instruction: "проверь", profile_id: "claude", include_intake: true });
+    await postCoordinatorChiefSessionReset({ reason: "reset" });
+    await postCoordinatorCardDecide(11, { decision: "accept", expected_state_digest: "digest-sha-v1" });
+    await postCoordinatorIntakeEnqueue({ source_kind: "eml", source_ref: "m1", body: "hello", confidentiality: "private" });
+    await postCoordinatorDispatchResume(301, { profile_id: "agy" });
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      "POST /api/coordinator/chief/wake",
+      "POST /api/coordinator/chief/session/reset",
+      "POST /api/coordinator/cards/11/decide",
+      "POST /api/coordinator/intake/enqueue",
+      "POST /api/coordinator/dispatches/301/resume",
+    ]);
+    expect(calls[2].body).toContain('"expected_state_digest":"digest-sha-v1"');
+  });
+});
+
+describe("Quarantined Intake, Resume Dispatch, Readable stream-json, and 3 Runner Selectors", () => {
+  it("renders Quarantined Intake enqueue form, IFC labels, and validated IntakeBrief", () => {
+    const collapsedHtml = renderToStaticMarkup(
+      React.createElement(CoordinatorIntakePanel, {
+        jobs: [makeIntakeJob()],
+        enabled: true,
+        busyAction: null,
+        onEnqueue: () => {},
+        onOpenTask: () => {},
+      }),
+    );
+    expect(collapsedHtml).toContain('data-intake-form-toggle="true"');
+    expect(collapsedHtml).not.toContain('data-intake-enqueue-form="true"');
+
+    const html = renderToStaticMarkup(
+      React.createElement(CoordinatorIntakePanel, {
+        jobs: [makeIntakeJob()],
+        enabled: true,
+        busyAction: null,
+        initialFormOpen: true,
+        onEnqueue: () => {},
+        onOpenTask: () => {},
+      }),
+    );
+
+    expect(html).toContain('data-coordinator-intake-panel="true"');
+    expect(html).toContain('data-intake-enqueue-form="true"');
+    expect(html).toContain('data-intake-job="55"');
+    expect(html).toContain("integrity:sanitized");
+    expect(html).toContain("private");
+    expect(html).toContain('data-intake-brief="true"');
+    expect(html).toContain("Прерванные запуски должны восстанавливаться в 1 клик");
+    expect(html).toContain("coordinator-dispatch-list.tsx");
+  });
+
+  it("renders Resume button on interrupted dispatches with provider_session_id and group Resume bar", () => {
+    const resumable = makeResumableDispatch();
+    const nonResumable = makeResumableDispatch({ id: 302, provider_session_id: "", status: "failed" });
+    expect(canResumeDispatch(resumable)).toBe(true);
+    expect(canResumeDispatch(nonResumable)).toBe(false);
+
+    const rowHtml = renderToStaticMarkup(
+      React.createElement(DispatchCardRow, {
+        dispatch: resumable,
+        selected: true,
+        runners: makeRunners(),
+        fallbackProfile: "agy",
+        busyAction: null,
+        enabled: true,
+        nowMs: Date.parse("2026-12-16T18:00:00Z"),
+        onSelect: () => {},
+        onApproveOne: () => {},
+        onSkipOne: () => {},
+        onResumeOne: () => {},
+        onStopOne: () => {},
+        onRetryOne: () => {},
+      }),
+    );
+    expect(rowHtml).toContain('data-dispatch-resume="301"');
+    expect(rowHtml).toContain("Продолжить");
+
+    const barHtml = renderToStaticMarkup(
+      React.createElement(ResumeInterruptedBar, {
+        dispatches: [resumable, nonResumable],
+        enabled: true,
+        busyAction: null,
+        onResumeAll: () => {},
+      }),
+    );
+    expect(barHtml).toContain('data-dispatch-resume-all="true"');
+    expect(barHtml).toContain("Продолжить прерванные (1)");
+  });
+
+  it("parses agy step_update, claude_jsonl, and codex_jsonl into readable log entries and supports Raw JSON toggle", () => {
+    const agyEv = parseStreamJsonLogEntry('{"step_update":{"conversation_id":"conv-1","step":"edit","message":"Обновлён файл"}}');
+    expect(agyEv?.provider).toBe("agy");
+    expect(agyEv?.badge).toBe("Шаг");
+    expect(agyEv?.summary).toBe("edit");
+
+    const claudeTool = parseStreamJsonLogEntry('{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash","input":{"command":"bun test"}}]}}');
+    expect(claudeTool?.provider).toBe("claude");
+    expect(claudeTool?.badge).toBe("Инструмент");
+    expect(claudeTool?.summary).toBe("Bash");
+    expect(claudeTool?.detail).toBe("bun test");
+
+    const codexFail = parseStreamJsonLogEntry('{"type":"item.completed","item":{"type":"command_execution","command":"go test ./...","exit_code":1}}');
+    expect(codexFail?.provider).toBe("codex");
+    expect(codexFail?.tone).toBe("error");
+    expect(codexFail?.summary).toContain("exit=1");
+
+    const streamLines = [
+      '{"type":"step_update","status":"planning"}',
+      '{"type":"result","result":"Все тесты зелёные"}',
+    ].join("\n");
+
+    const readableHtml = renderToStaticMarkup(
+      React.createElement(CoordinatorLogViewerView, {
+        dispatch: makeResumableDispatch(),
+        logData: { dispatch_id: 301, status: "stopped", lines: streamLines },
+        loading: false,
+        error: null,
+        initialViewMode: "readable",
+        onReload: () => {},
+        onResumeDispatch: () => {},
+      }),
+    );
+    expect(readableHtml).toContain('data-log-view-mode="readable"');
+    expect(readableHtml).toContain('data-log-view-mode="raw"');
+    expect(readableHtml).toContain('data-log-stream-json="true"');
+    expect(readableHtml).toContain("Все тесты зелёные");
+    expect(readableHtml).toContain('data-log-resume="301"');
+
+    const rawHtml = renderToStaticMarkup(
+      React.createElement(CoordinatorLogViewerView, {
+        dispatch: makeResumableDispatch(),
+        logData: { dispatch_id: 301, status: "stopped", lines: streamLines },
+        loading: false,
+        error: null,
+        initialViewMode: "raw",
+        onReload: () => {},
+      }),
+    );
+    expect(rawHtml).toContain('data-log-active-mode="raw"');
+    expect(rawHtml).not.toContain('data-log-stream-json="true"');
+
+    const agyToolPrefixed = parseStreamJsonLogEntry(
+      '[out] {"event":"step_update","step_update":{"step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"run_command","tool_info":{"name":"run_command","parameters":{"CommandLine":"bun test"}}}}',
+    );
+    expect(agyToolPrefixed?.provider).toBe("agy");
+    expect(agyToolPrefixed?.badge).toBe("Инструмент");
+    expect(agyToolPrefixed?.summary).toBe("run_command");
+    expect(agyToolPrefixed?.detail).toContain("bun test");
+
+    const agyRespPrefixed = parseStreamJsonLogEntry(
+      '[out] {"event":"step_update","step_update":{"step_index":1,"state":"DONE","step_type":"agent_response","duration_seconds":6.46,"usage":{"input_tokens":10077,"output_tokens":640,"thinking_tokens":225}}}',
+    );
+    expect(agyRespPrefixed?.provider).toBe("agy");
+    expect(agyRespPrefixed?.badge).toBe("Ответ");
+    expect(agyRespPrefixed?.detail).toContain("6.46с");
+    expect(agyRespPrefixed?.detail).toContain("10077↑/640↓");
+
+    const agyResultErr = parseStreamJsonLogEntry(
+      '[err] {"event":"result","result":{"status":"ERROR","error":"interrupted","num_turns":1,"usage":{"input_tokens":500,"output_tokens":42}}}',
+    );
+    expect(agyResultErr?.provider).toBe("agy");
+    expect(agyResultErr?.tone).toBe("error");
+    expect(agyResultErr?.badge).toBe("Ошибка");
+    expect(agyResultErr?.summary).toBe("interrupted");
+  });
+
+  it("renders fullscreen AgentChatOverlayView with MarkdownProse, code copy header, inline Action Cards, and fetches persistent history", async () => {
+    const entries = buildChatEntriesFromTurns([
+      {
+        id: 3,
+        session_id: 7,
+        trigger_batch_id: "b1",
+        trigger_kinds: ["operator"],
+        trigger_rev: 42,
+        input_digest: "d1",
+        packet_bytes: 512,
+        status: "completed",
+        started_at: "2026-12-16T18:00:00Z",
+        ended_at: "2026-12-16T18:01:00Z",
+        operator_instruction: "Проверь готовность VRN-389",
+        turn_summary: "Всё готово.\n\n```ts\nconst ok = true;\n```",
+        raw_output_blob_sha256: "abcdef1234567890",
+      },
+    ]);
+    expect(entries.map((e) => e.role)).toEqual(["operator", "chief"]);
+
+    const chatHtml = renderToStaticMarkup(
+      React.createElement(AgentChatOverlayView, {
+        chiefStatus: makeChiefStatus(),
+        sessions: [makeChiefStatus().session!],
+        selectedSessionId: null,
+        onSelectSession: () => {},
+        cards: [makeCard({ kind: "plan_proposal", turn_id: 3 })],
+        cardsStateDigest: "digest-sha-v1",
+        chatEntries: entries,
+        runners: makeRunners(),
+        chiefProfile: "agy",
+        onChangeChiefProfile: () => {},
+        enabled: true,
+        busyAction: null,
+        draft: "черновик",
+        onDraftChange: () => {},
+        onWake: () => {},
+        onResetSession: () => {},
+        onDecideCard: () => {},
+        onOpenTask: () => {},
+        onClose: () => {},
+      }),
+    );
+    expect(chatHtml).toContain('data-agent-chat-overlay="true"');
+    expect(chatHtml).toContain("Чат с агентом");
+    expect(chatHtml).toContain('data-agent-chat-entry="operator"');
+    expect(chatHtml).toContain("Проверь готовность VRN-389");
+    expect(chatHtml).toContain('data-agent-chat-entry="chief"');
+    expect(chatHtml).toContain('data-slot="markdown-prose"');
+    expect(chatHtml).toContain('data-slot="markdown-code-block"');
+    expect(chatHtml).toContain('data-markdown-code-copy="true"');
+    expect(chatHtml).toContain('data-agent-chat-inline-cards="3"');
+    expect(chatHtml).toContain("Предложение плана");
+    expect(chatHtml).toContain('data-agent-chat-raw-toggle="abcdef1234567890"');
+    expect(chatHtml).toContain('data-slot="agent-chat-composer"');
+    expect(chatHtml).toContain("черновик");
+
+    const calls: string[] = [];
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (url.includes("/turns")) {
+        return new Response(JSON.stringify({ turns: [], cards: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ sessions: [], active_session_id: 7 }), { status: 200 });
+    }) as typeof fetch;
+
+    const turnsRes = await fetchChiefTurnsHistory({ sessionId: 7, limit: 50 });
+    const sessRes = await fetchChiefSessions(10);
+    expect(turnsRes?.turns).toEqual([]);
+    expect(sessRes?.active_session_id).toBe(7);
+    expect(calls).toEqual([
+      "/api/coordinator/chief/turns?session_id=7&limit=50",
+      "/api/coordinator/chief/sessions?limit=10",
+    ]);
+  });
+
+  it("renders 3 independent runner selectors and all 4 CoordinatorOverlay tabs", () => {
+    const runnersHtml = renderToStaticMarkup(
+      React.createElement(CoordinatorRunnersPanel, {
+        runners: makeRunners(),
+        defaultProfile: "codex",
+        chiefProfile: "claude",
+        intakeProfile: "agy",
+        enabled: true,
+        busyAction: null,
+        onSaveRunners: () => {},
+        onChangeChiefProfile: () => {},
+        onChangeIntakeProfile: () => {},
+        onDryRun: async () => null,
+      }),
+    );
+    expect(runnersHtml).toContain('data-coordinator-chief-profile="true"');
+    expect(runnersHtml).toContain('data-coordinator-intake-profile="true"');
+    expect(runnersHtml).toContain('data-coordinator-default-profile="true"');
+    expect(runnersHtml).toContain("Шеф-Координатор");
+    expect(runnersHtml).toContain("Intake Spoke");
+    expect(runnersHtml).toContain("Воркеры");
+
+    const overlayHtml = renderToStaticMarkup(
+      React.createElement(CoordinatorOverlayView, {
+        status: makeCoordStatus([makeResumableDispatch()]),
+        runners: makeRunners(),
+        defaultProfile: "codex",
+        chiefProfile: "claude",
+        intakeProfile: "agy",
+        chiefStatus: makeChiefStatus(),
+        cards: [makeCard()],
+        intakeJobs: [makeIntakeJob()],
+        enabled: true,
+        busyAction: null,
+        initialTab: "chief",
+        onClose: () => {},
+        onSetMode: () => {},
+        onRefreshPlan: () => {},
+        onStopAll: () => {},
+        onApprove: () => {},
+        onSkip: () => {},
+        onStopDispatch: () => {},
+        onRetryDispatch: () => {},
+        onResumeDispatch: () => {},
+        onResumeInterrupted: () => {},
+        onSaveRunners: () => {},
+        onDryRun: async () => null,
+      }),
+    );
+    expect(overlayHtml).toContain('data-coordinator-tab="chief"');
+    expect(overlayHtml).toContain('data-coordinator-tab="dispatches"');
+    expect(overlayHtml).toContain('data-coordinator-tab="intake"');
+    expect(overlayHtml).toContain('data-coordinator-tab="runners"');
+  });
+});

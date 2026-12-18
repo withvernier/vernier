@@ -1,0 +1,5 @@
+- [x] Упростить шапку до 4 вкладок (`Входящие`, `Задачи`, `День`, `Знания`), 1-кнопочной темы и живой точки активных запусков с сохранением `#proposals`/`#mail`.
+- [x] Создать `web/src/risk-badge.tsx` и подключить `RiskPill` / TL;DR-полосу (`state.risks`) в очередь «Входящие» и карточку ревью.
+- [x] Добавить карточку Пульса дня в состоянии Inbox Zero.
+- [x] Исправить рендеринг inline `<code>` в `web/src/markdown.tsx` / `web/src/style.css` и заменить захардкоженные hex в шапке `web/src/mail-workspace.css`.
+- [x] Добавить тесты (`web/test/risk-badge.test.tsx`, `web/test/markdown.test.tsx`, `web/test/sections.test.tsx`), проверить `tsc --noEmit`, `bun test` и пересобрать `internal/desk/ui/`.

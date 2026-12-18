@@ -1,0 +1,229 @@
+{
+  "title": "Атлас Vernier | 19 схем работы",
+  "hero_title": "От письма до слияния",
+  "hero_lead": "Интерактивный атлас рабочего цикла Vernier: роли, уровни участия L0–L4, контракты OpenSpec, хуки безопасности, бесконтактное 3-way слияние и сравнение с исходным CTX.",
+  "journey": [
+    {"label": "1. Входящие", "sub": "Сводка и SSE", "target": "s4"},
+    {"label": "2. Полномочия", "sub": "L0–L4 и хуки", "target": "s5"},
+    {"label": "3. План CP1", "sub": "OpenSpec и C4", "target": "s7"},
+    {"label": "4. Контекст", "sub": "Поиск и MCP", "target": "s11"},
+    {"label": "5. Исполнение", "sub": "Schedule и защита", "target": "s15"},
+    {"label": "6. Приёмка CP2", "sub": "Доказательства", "target": "s14"},
+    {"label": "7. Слияние L4", "sub": "3-way и знания", "target": "s16"}
+  ],
+  "groups": [
+    {"id": "start", "title": "Начало работы", "archive": false},
+    {"id": "tasks", "title": "Задачи и решения", "archive": false},
+    {"id": "mail", "title": "Почта и знания", "archive": false},
+    {"id": "git", "title": "Разработка и Git", "archive": false},
+    {"id": "platform", "title": "Безопасность и платформа", "archive": false},
+    {"id": "archive", "title": "Исходный CTX (архив 653af718)", "archive": true}
+  ],
+  "charts": [
+    {
+      "id": "s4", "chart_index": 4, "num": "05", "group": "start",
+      "status": "part", "status_label": "Частично",
+      "roles": ["dev", "agent"], "components": ["mail-ui", "agent", "desk"],
+      "title": "Что изменилось с прошлого входа",
+      "question": "Как продолжить после перезапуска?",
+      "summary": "В Почте откройте входящие — интерфейс обновляется в реальном времени через SSE /api/events с приоритетом разблокирующих решений. Агент получает сводку по задаче и расхождение веток через context, события проекта через inbox и watch (SSE и адресная подписка по run), а внешний harness запускает сеанс и проверяет хуки. Автоматическое пробуждение закрытой сессии остаётся за внешней средой.",
+      "source_md": "README.md", "mermaid_index": 0, "details_heading": "## 1. Что видит разработчик",
+      "try_commands": ["./bin/vrn-agent brief", "./bin/vrn-agent context VRN-102", "./bin/vrn-agent inbox -consumer editor"],
+      "mail_link": "http://127.0.0.1:8791/#inbox", "mail_label": "Открыть входящие"
+    },
+    {
+      "id": "s5", "chart_index": 5, "num": "06", "group": "start",
+      "status": "live", "status_label": "Работает",
+      "roles": ["dev", "agent"], "components": ["mail-ui", "agent", "desk"],
+      "title": "Кто принимает решение",
+      "question": "Можно ли просто сказать «продолжай»?",
+      "summary": "L0 означает проверку факта, L1 уточняет вопрос (ask -affects). На L2 разработчик утверждает план или принимает конкретный результат (в том числе смешанными решениями по частям). Для критического изменения и исключения AST-guard нужен отдельный L3. На L4 разработчик сам выполняет слияние. Движок политик hook (PreToolUse, Stop-gate, gitleaks/v8, IFC) и запреты внешнего harness сохраняются.",
+      "source_md": "README.md", "mermaid_index": 1, "details_heading": "## 2. Где заканчивается самостоятельность агента",
+      "try_commands": ["./bin/vrn-agent next VRN-102", "./bin/vrn-agent ask VRN-102 -rev 1 -title \"Формат\" -body \"Выбор\" -option A -option B"],
+      "mail_link": "http://127.0.0.1:8792/", "mail_label": "Попробовать в учебной Почте"
+    },
+    {
+      "id": "s6", "chart_index": 6, "num": "07", "group": "tasks",
+      "status": "live", "status_label": "Работает",
+      "roles": ["dev", "arch"], "components": ["mail-ui", "desk", "model"],
+      "title": "Экспорт отчётов",
+      "question": "Когда нужна ещё одна задача?",
+      "summary": "CSV и Excel можно вести как две части плана или как дочерние задачи во вложенных группах. Для совместной сверки версий задайте объявленные входы (plan -input VRN-M:R1) и обязательные проверки (-check): CTX отслеживает пары версий и фиксирует исходы через check.",
+      "source_md": "01-tasks.md", "mermaid_index": 0, "details_heading": "## 1. Как разложить работу",
+      "try_commands": ["./bin/vrn-agent show VRN-101", "./bin/vrn-agent check VRN-104 -rev 1 -check pair-v1 -pass"],
+      "mail_link": "http://127.0.0.1:8792/?editor", "mail_label": "Открыть учебный редактор"
+    },
+    {
+      "id": "s7", "chart_index": 7, "num": "08", "group": "tasks",
+      "status": "live", "status_label": "Работает",
+      "roles": ["dev", "agent"], "components": ["mail-ui", "desk", "spec-catalog", "gitcheck"],
+      "title": "План и результат",
+      "question": "Что именно утверждает разработчик?",
+      "summary": "На первом шаге разработчик проверяет критерии, пути, сравнение редакций OpenSpec (ADR и интерактивную карту C4) и может оставлять построчные замечания (Click-to-Annotate). Критическое изменение требует L3. На приёмке видны inline-предпросмотр плана и треда, доказательства сценариев, результат части и точный коммит; в одном письме доступны смешанные решения по разным частям.",
+      "source_md": "01-tasks.md", "mermaid_index": 1, "details_heading": "## 2. Где требуется разработчик",
+      "try_commands": ["./bin/vrn-agent spec validate", "./bin/vrn-agent review 1"],
+      "mail_link": "http://127.0.0.1:8791/#tasks", "mail_label": "Открыть задачи"
+    },
+    {
+      "id": "s8", "chart_index": 8, "num": "09", "group": "tasks",
+      "status": "live", "status_label": "Работает",
+      "roles": ["dev", "arch"], "components": ["mail-ui", "desk", "model", "spec-catalog"],
+      "title": "Меняется только Excel",
+      "question": "Нужно ли заново принимать CSV?",
+      "summary": "На схеме A соответствует Excel, B соответствует CSV. В context сверьте затронутые части в work.drift и сравнение версий плана. В плане v2 укажите прежний источник CSV и замените критерий даты для Excel: приёмка CSV v1 сохранится, а для зависимой сверки пары Excel v2 и CSV v1 версионные входы (-input) и проверки (check) автоматически запросят перепроверку новой пары.",
+      "source_md": "01-tasks.md", "mermaid_index": 2, "details_heading": "## 3. Какая часть требует повторной приёмки",
+      "try_commands": ["./bin/vrn-agent -port 8792 show VRN-102", "./bin/vrn-agent -port 8792 next VRN-102"],
+      "mail_link": "http://127.0.0.1:8792/", "mail_label": "Проверить на VRN-102"
+    },
+    {
+      "id": "s9", "chart_index": 9, "num": "10", "group": "mail",
+      "status": "part", "status_label": "Частично",
+      "roles": ["dev"], "components": ["mail-ui", "desk"],
+      "title": "Из письма в задачу",
+      "question": "Как не потерять просьбу коллеги?",
+      "summary": "В Почте можно создать задачу из предложения или связать его с существующей; после подтверждённых слияний Desk сам создаёт предложения на обновление знаний проекта. Известный номер CTX в письме и .eml связывает тред автоматически. Разбор всей внешней корпоративной почты и автоматический выбор связи по смыслу остаются целью.",
+      "source_md": "02-mail-knowledge.md", "mermaid_index": 0, "details_heading": "## 1. Как входящее сообщение превращается в работу",
+      "try_commands": ["./bin/vrn-agent proposal -rev 1 -title \"Новая задача\" -body \"Описание\""],
+      "mail_link": "http://127.0.0.1:8791/#proposals", "mail_label": "Открыть предложения"
+    },
+    {
+      "id": "s10", "chart_index": 10, "num": "11", "group": "mail",
+      "status": "model", "status_label": "Модель",
+      "roles": ["dev", "arch"], "components": ["mail-ui", "desk", "model"],
+      "title": "Кто увидит ответ",
+      "question": "Можно ли отправить команде выжимку из личного письма?",
+      "summary": "Ответ в проекте остаётся локальным, личные письма исключены из выдачи агенту, а детектор секретов (gitleaks/v8) и IFC-контроль меток защищают закрытые данные. Для многопользовательской публикации вовне модель требует показать текст, адресатов и канал, получить согласие и повторно проверить права.",
+      "source_md": "02-mail-knowledge.md", "mermaid_index": 1, "details_heading": "## 2. Что можно показывать и отправлять",
+      "try_commands": ["./bin/vrn-agent thread 1"],
+      "mail_link": "http://127.0.0.1:8791/#mail", "mail_label": "Открыть переписку"
+    },
+    {
+      "id": "s11", "chart_index": 11, "num": "12", "group": "mail",
+      "status": "live", "status_label": "Работает",
+      "roles": ["dev", "agent", "arch"], "components": ["agent", "desk", "viking", "spec-catalog"],
+      "title": "Контекст и поиск",
+      "question": "Как отличить действующее требование от подсказки?",
+      "summary": "context собирает материалы с учётом этапа и разрешённых путей, сверяет Git-ссылки, расхождение ветки и git.changed_files. review открывает закреплённый снимок, а inbox и thread дают полную переписку. Поиск (--search, Почта и MCP /mcp на go-sdk) использует устойчивый OpenViking с circuit breaker, диагностикой и BM25 fallback, не подменяя закреплённые версии.",
+      "source_md": "02-mail-knowledge.md", "mermaid_index": 2, "details_heading": "## 3. Как агент собирает контекст",
+      "try_commands": ["./bin/vrn-agent search \"worktree\"", "./bin/vrn-agent arch trace ADR-0005"],
+      "mail_link": "http://127.0.0.1:8791/#knowledge", "mail_label": "Открыть Знания"
+    },
+    {
+      "id": "s12", "chart_index": 12, "num": "13", "group": "git",
+      "status": "live", "status_label": "Работает",
+      "roles": ["agent", "arch"], "components": ["agent", "desk", "gitcheck"],
+      "title": "Параллельная работа",
+      "question": "Достаточно ли разных worktree?",
+      "summary": "У двух задач могут пересекаться пути даже в разных ветках. brief вычисляет совместимые части (schedule.compatible) и причины ожидания (waiting), start атомарно закрепляет ветку и пути, check-write и хуки (hook) проверяют каждую запись, а worktree audit/prune и блокировка gofrs/flock поддерживают порядок на диске.",
+      "source_md": "03-execution.md", "mermaid_index": 0, "details_heading": "## 1. Какие задачи могут идти параллельно",
+      "try_commands": ["./bin/vrn-agent brief", "./bin/vrn-agent worktree audit"],
+      "mail_link": "http://127.0.0.1:8791/#tasks", "mail_label": "Проверить активные запуски"
+    },
+    {
+      "id": "s13", "chart_index": 13, "num": "14", "group": "git",
+      "status": "live", "status_label": "Работает",
+      "roles": ["agent", "arch"], "components": ["agent", "desk", "model"],
+      "title": "Передача задачи",
+      "question": "Что меняется при смене исполнителя?",
+      "summary": "Другой сеанс может читать задачу через read-only consult без права записи. Атомарная передача активного запуска работает через handoff offer / accept / decline / cancel: получатель сверяет условия, подтверждает приём, а прежнее право записи отзывается с повторной проверкой границ.",
+      "source_md": "03-execution.md", "mermaid_index": 1, "details_heading": "## 2. Кто отвечает и кто может писать",
+      "try_commands": ["./bin/vrn-agent consult VRN-102", "./bin/vrn-agent handoff show VRN-102 -run 1 -part R1 -to reviewer"],
+      "mail_link": "http://127.0.0.1:8791/#tasks", "mail_label": "Открыть задачи"
+    },
+    {
+      "id": "s14", "chart_index": 14, "num": "15", "group": "git",
+      "status": "live", "status_label": "Работает",
+      "roles": ["dev", "agent"], "components": ["mail-ui", "desk", "gitcheck", "jira"],
+      "title": "Приёмка и слияние",
+      "question": "Что остаётся после кнопки «Принять»?",
+      "summary": "До ревью Desk проверяет входящую историю и конфликты с целевой веткой. Разработчик выполняет слияние (L4): из Почты доступны локальный fast-forward и бесконтактный 3-way merge (git merge-tree), а при конфликтах — запрос синхронизации (request_sync → vrn-agent merge-sync). CTX сверяет принятые SHA, при согласии отправляет один комментарий Jira и после слияния предлагает обновить знания проекта.",
+      "source_md": "03-execution.md", "mermaid_index": 2, "details_heading": "## 3. Что происходит после приемки",
+      "try_commands": ["./bin/vrn-agent brief", "./bin/vrn-agent doctor"],
+      "mail_link": "http://127.0.0.1:8791/#inbox", "mail_label": "Открыть «К слиянию»"
+    },
+    {
+      "id": "s15", "chart_index": 15, "num": "16", "group": "platform",
+      "status": "live", "status_label": "Работает",
+      "roles": ["agent", "arch"], "components": ["agent", "desk", "gitcheck"],
+      "title": "Контур безопасности и хуков",
+      "question": "Как CTX защищает файлы, секреты и тесты до коммита?",
+      "summary": "Внешний harness вызывает vrn-agent hook на пяти событиях (PreToolUse, PostToolUse, Stop и др.). Shell-токенизатор классифицирует команды, check-write сверяет запуск и пути, gitleaks/v8 и IFC-метки блокируют утечку секретов, а Stop-gate запускает gotreesitter AST-guard против ослабления тестов с возможностью явного L3 waiver.",
+      "source_md": "04-architecture-main.md", "mermaid_index": 0, "details_heading": "## 1. Контур безопасности и хуков",
+      "try_commands": ["./bin/vrn-agent test-guard -worktree", "./bin/vrn-agent doctor"],
+      "mail_link": "http://127.0.0.1:8791/#knowledge/adr/ADR-0003", "mail_label": "Открыть ADR-0003"
+    },
+    {
+      "id": "s16", "chart_index": 16, "num": "17", "group": "platform",
+      "status": "live", "status_label": "Работает",
+      "roles": ["dev", "agent"], "components": ["mail-ui", "desk", "gitcheck", "agent"],
+      "title": "Конвейер слияния и merge-sync",
+      "question": "Как влить ветку при расхождении main или открытом проекте?",
+      "summary": "gitcheck под блокировкой gofrs/flock выбирает безопасный режим: fast-forward, бесконтактный 3-way git merge-tree или обновление открытой main (updateCheckout) с защитой неотслеживаемых файлов. При конфликте Почта отправляет request_sync, агент выполняет vrn-agent merge-sync, а sameReviewedTree подтверждает неизменность принятого дерева.",
+      "source_md": "04-architecture-main.md", "mermaid_index": 1, "details_heading": "## 2. Конвейер слияния и merge-sync",
+      "try_commands": ["./bin/vrn-agent worktree audit", "./bin/vrn-agent next VRN-102"],
+      "mail_link": "http://127.0.0.1:8791/#inbox", "mail_label": "Открыть слияния"
+    },
+    {
+      "id": "s17", "chart_index": 17, "num": "18", "group": "platform",
+      "status": "live", "status_label": "Работает",
+      "roles": ["agent", "arch"], "components": ["desk", "mail-ui", "agent", "viking", "model"],
+      "title": "Живые события, API и устойчивый поиск",
+      "question": "Как связаны Почта, Kong CLI, MCP /mcp и OpenViking?",
+      "summary": "vrn-desk отдаёт типизированный JSON API на Huma v2 + Chi (OpenAPI 3.1, RFC 9457 problem+json), миграции PostgreSQL ведёт goose/v3, Почта и watch получают мгновенные обновления через SSE /api/events, внешние клиенты подключаются к Streamable HTTP MCP /mcp (go-sdk), а OpenViking защищён circuit breaker (gobreaker/v2) с локальным BM25 fallback.",
+      "source_md": "04-architecture-main.md", "mermaid_index": 2, "details_heading": "## 3. Живые события, API и устойчивый поиск",
+      "try_commands": ["./bin/vrn-agent search \"worktree\"", "./bin/vrn-agent watch -timeout 10s"],
+      "mail_link": "http://127.0.0.1:8791/#knowledge/map", "mail_label": "Открыть карту C4"
+    },
+    {
+      "id": "s18", "chart_index": 18, "num": "19", "group": "platform",
+      "status": "live", "status_label": "Работает",
+      "roles": ["dev", "agent", "arch"], "components": ["spec-catalog", "agent", "desk", "mail-ui", "gitcheck"],
+      "title": "Жизненный цикл OpenSpec + C4 + ADR",
+      "question": "Как контракт остаётся привязанным к коммиту от черновика до знаний?",
+      "summary": "Изменение готовится во внешнем черновике (-draft), проверяется spec validate, замораживается по SHA-256 при утверждении плана (CP1) и сравнивается в plan-diff. При submit сервер сверяет точные байты коммита (CheckPinnedFiles), а после слияния создаёт предложение на перенос дельт в базовые спецификации без автоперезаписи ADR.",
+      "source_md": "04-architecture-main.md", "mermaid_index": 3, "details_heading": "## 4. Жизненный цикл контракта OpenSpec + C4 + ADR",
+      "try_commands": ["./bin/vrn-agent spec list", "./bin/vrn-agent adr list", "./bin/vrn-agent arch check -erosion"],
+      "mail_link": "http://127.0.0.1:8791/#knowledge", "mail_label": "Открыть каталог OpenSpec"
+    },
+    {
+      "id": "s0", "chart_index": 0, "num": "01", "group": "archive",
+      "status": "archive", "status_label": "Архив",
+      "roles": ["arch"], "components": ["desk", "viking"],
+      "title": "Откуда берутся треды",
+      "question": "Как восстановить разговор после импорта?",
+      "summary": "Старый клиент получал сообщения из OWA и AChat, сопоставлял их с Jira и строил треды. В Next локальная переписка доступна из карточки задачи. Автоматический сбор из всех каналов остаётся целью.",
+      "source_md": "00-current.md", "mermaid_index": 0, "details_heading": "## 1. Как сведения попадают к исполнителю",
+      "try_commands": [], "mail_link": "", "mail_label": ""
+    },
+    {
+      "id": "s1", "chart_index": 1, "num": "02", "group": "archive",
+      "status": "archive", "status_label": "Архив",
+      "roles": ["arch"], "components": ["model"],
+      "title": "Что хранится в задаче",
+      "question": "Где искать историю согласований?",
+      "summary": "В исходном CTX задачи, состояние workflow в JSONB и допуски хранились отдельно. В Next начните с номера задачи и запроса review. Письмо и решение по версии сохраняют разные номера.",
+      "source_md": "00-current.md", "mermaid_index": 1, "details_heading": "## 2. Где лежат факты задачи",
+      "try_commands": [], "mail_link": "", "mail_label": ""
+    },
+    {
+      "id": "s2", "chart_index": 2, "num": "03", "group": "archive",
+      "status": "archive", "status_label": "Архив",
+      "roles": ["arch"], "components": ["desk", "model"],
+      "title": "Три ответа о готовности",
+      "question": "Почему нельзя доверять одному флагу?",
+      "summary": "Workflow уже мог разрешать финиш, пока Continuity показывал работу, а Traceability не знал результата. В Next проверяйте отдельно решение по части и присутствие её коммита в целевой ветке.",
+      "source_md": "00-current.md", "mermaid_index": 2, "details_heading": "## 3. Почему готовность и карточка расходятся",
+      "try_commands": [], "mail_link": "", "mail_label": ""
+    },
+    {
+      "id": "s3", "chart_index": 3, "num": "04", "group": "archive",
+      "status": "archive", "status_label": "Архив",
+      "roles": ["arch"], "components": ["gitcheck", "agent"],
+      "title": "Завершение в клиенте",
+      "question": "Что означало завершение без слияния?",
+      "summary": "В прежнем клиенте выбор --merge менял ход завершения. Синхронизация с Hub выполнялась отдельно. В Next после приёмки кода открывается отдельный шаг разработчика.",
+      "source_md": "00-current.md", "mermaid_index": 3, "details_heading": "## 4. Что сегодня делает команда завершения",
+      "try_commands": [], "mail_link": "", "mail_label": ""
+    }
+  ]
+}

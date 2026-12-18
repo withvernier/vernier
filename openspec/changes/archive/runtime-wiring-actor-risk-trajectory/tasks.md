@@ -1,0 +1,3 @@
+- [x] Закрыть `X-CTX-Actor: agent` на `/api/zones` и `/api/sync/snapshot` с тестами в `internal/desk/actor_test.go` и `internal/desk/zones_test.go`.
+- [x] Добавить `Risks` в `StateSnapshot` (`internal/desk/api.go`, `internal/desk/risk.go`) с тестами в `internal/desk/risk_test.go`.
+- [x] Подключить персистентный `TrajectoryTracker` в `internal/agentcli/hook.go` с тестами в `internal/agentcli/hook_test.go`.

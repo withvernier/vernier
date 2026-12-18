@@ -1,0 +1,3 @@
+- [x] Реализовать Bounded Read Recovery (`200ms`/`400ms`, `AbortSignal`, `stableObjectIdentity`) в `web/src/model.ts` и покрыть тестами в `web/test/read-recovery.test.ts`.
+- [x] Разделить `readError` и `writeError` и смонтировать вкладку «День» (`DayView`) в `web/src/inbox.tsx` / `web/src/sections.tsx`.
+- [x] Обновить тесты `web/test/day-view.test.tsx`, проверить `tsc --noEmit`, `bun test` и пересобрать `internal/desk/ui/`.

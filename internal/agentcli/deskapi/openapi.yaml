@@ -1,0 +1,227 @@
+openapi: "3.0.3"
+info:
+  title: Vernier desk client
+  version: "1.0.0"
+paths:
+  /api/state:
+    get:
+      operationId: getState
+      responses:
+        "200":
+          description: Mail snapshot
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/revision:
+    get:
+      operationId: getRevision
+      responses:
+        "200":
+          description: Revision
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/action:
+    post:
+      operationId: postAction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JSONObject"
+      responses:
+        "200":
+          description: Action result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/search:
+    post:
+      operationId: postSearch
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JSONObject"
+      responses:
+        "200":
+          description: Search result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/find:
+    post:
+      operationId: postFind
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JSONObject"
+      responses:
+        "200":
+          description: Legacy find result
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/check-write:
+    post:
+      operationId: postCheckWrite
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JSONObject"
+      responses:
+        "200":
+          description: Write check
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/check-outcome:
+    post:
+      operationId: postCheckOutcome
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JSONObject"
+      responses:
+        "200":
+          description: Check outcome
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/hook/binding:
+    get:
+      operationId: getHookBinding
+      parameters:
+        - $ref: "#/components/parameters/Task"
+        - $ref: "#/components/parameters/Run"
+        - $ref: "#/components/parameters/Part"
+        - $ref: "#/components/parameters/Worktree"
+      responses:
+        "200":
+          description: Hook binding
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/pair/start:
+    post:
+      operationId: postPairStart
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JSONObject"
+      responses:
+        "200":
+          description: Pair start
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/pair/finish:
+    post:
+      operationId: postPairFinish
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JSONObject"
+      responses:
+        "200":
+          description: Pair finish
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/pair/abort:
+    post:
+      operationId: postPairAbort
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JSONObject"
+      responses:
+        "200":
+          description: Pair abort
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/waves/spawn:
+    post:
+      operationId: postWaveSpawn
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/JSONObject"
+      responses:
+        "200":
+          description: Wave spawn
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+  /api/waves/{wave_id}:
+    get:
+      operationId: getWave
+      parameters:
+        - in: path
+          name: wave_id
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Wave status
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/JSONObject"
+components:
+  parameters:
+    Task:
+      in: query
+      name: task
+      schema:
+        type: string
+    Run:
+      in: query
+      name: run
+      schema:
+        type: integer
+        format: int64
+    Part:
+      in: query
+      name: part
+      schema:
+        type: string
+    Worktree:
+      in: query
+      name: worktree
+      schema:
+        type: string
+  schemas:
+    JSONObject:
+      type: object
+      additionalProperties: true

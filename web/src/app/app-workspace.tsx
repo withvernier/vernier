@@ -1,0 +1,304 @@
+import * as React from "react";
+import { DeskOverlayStage } from "@/features/desk/desk-overlay-stage";
+import { SlidingDesk } from "@/features/desk/sliding-desk";
+import { DeskStreamRuntimeContext } from "@/features/desk/stream-sheet";
+import { setHoveredLinkSheet } from "@/lib/hover-link-store";
+
+import type { AppWorkspace, AppWorkspaceControls } from "@/app";
+import { DeskCommands } from "./desk-commands";
+import { LiveConnectionFallback } from "./live-connection-fallback";
+import { WorkspaceRail } from "./workspace-rail";
+
+const LazyDesignSystemView = React.lazy(() =>
+  import("@/features/design-system/design-system-view").then((m) => ({
+    default: m.DesignSystemView,
+  })),
+);
+
+type WorkspaceViewProps = {
+  workspace: AppWorkspace;
+  controls: AppWorkspaceControls;
+};
+
+export function AppWorkspaceHeader({
+  workspace,
+  controls,
+}: WorkspaceViewProps) {
+  const {
+    project,
+    setProject,
+    dataMode,
+    setDataMode,
+    kitOpen,
+    setKitOpen,
+    desk,
+    pendingCount,
+    setActiveOverlay,
+    navigation,
+    activeOverlay,
+    toggleOverlay,
+    openOverlay,
+    themePreference,
+    activeThemePreset,
+    systemThemePreset,
+    dark,
+    setThemePreference,
+    toggleTheme,
+    setNewTaskOpen,
+    setShortcutsOpen,
+  } = workspace;
+  const {
+    availableProjects,
+    displayProject,
+    activeBranch,
+    baseBranch,
+    checkoutBranch,
+    checkoutDirty,
+    onBranchChanged,
+    statusDotClass,
+    effectiveNotifyEnabled,
+    toggleNotifications,
+  } = controls;
+  return (
+    <header
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && e.button === 0) {
+          window.webkit?.messageHandlers?.vernierWindow?.postMessage("drag");
+        }
+      }}
+      onDoubleClick={(e) => {
+        if (e.target === e.currentTarget) {
+          window.webkit?.messageHandlers?.vernierWindow?.postMessage("zoom");
+        }
+      }}
+      className="vrn-macos-titlebar shrink-0 z-30 flex items-center justify-between gap-1.5 sm:gap-2 px-3 sm:px-4 pt-2 sm:pt-2.5 pb-0.5 pointer-events-none"
+    >
+      <WorkspaceRail
+        availableProjects={availableProjects}
+        project={project}
+        setProject={setProject}
+        displayProject={displayProject}
+        activeBranch={activeBranch}
+        baseBranch={baseBranch}
+        checkoutBranch={checkoutBranch}
+        checkoutDirty={checkoutDirty}
+        onBranchChanged={onBranchChanged}
+        statusDotClass={statusDotClass}
+        dataMode={dataMode}
+        liveReady={dataMode === "live" && desk.liveReady}
+        setDataMode={setDataMode}
+        kitOpen={kitOpen}
+        setKitOpen={setKitOpen}
+        rev={desk.rev}
+        pendingCount={pendingCount}
+        setLinkedSheetId={setHoveredLinkSheet}
+        setActiveOverlay={setActiveOverlay}
+        navigation={navigation}
+      />
+      <DeskCommands
+        activeOverlay={activeOverlay}
+        toggleOverlay={toggleOverlay}
+        openOverlay={openOverlay}
+        activeRunsCount={desk.activeRunsCount}
+        dark={dark}
+        themePreference={themePreference}
+        activeThemePreset={activeThemePreset}
+        systemThemePreset={systemThemePreset}
+        setThemePreference={setThemePreference}
+        toggleTheme={toggleTheme}
+        notifyEnabled={effectiveNotifyEnabled}
+        toggleNotifications={toggleNotifications}
+        setNewTaskOpen={setNewTaskOpen}
+        setShortcutsOpen={setShortcutsOpen}
+      />
+    </header>
+  );
+}
+
+export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
+  const {
+    kitOpen,
+    setKitOpen,
+    toggleOverlay,
+    dataMode,
+    setDataMode,
+    desk,
+    navigation,
+  } = workspace;
+  const { sheets } = navigation;
+  return (
+    <main className="relative min-h-0 flex-1 w-full overflow-hidden">
+      {kitOpen ? (
+        <React.Suspense
+          fallback={
+            <div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">
+              Загрузка дизайн-системы…
+            </div>
+          }
+        >
+          <LazyDesignSystemView
+            onOpenPalette={() => toggleOverlay({ kind: "search" })}
+            onClose={() => setKitOpen(false)}
+          />
+        </React.Suspense>
+      ) : dataMode === "live" && desk.liveError && sheets.length === 0 ? (
+        <LiveConnectionFallback
+          onRetry={() => desk.refresh()}
+          onOpenDemo={() => setDataMode("demo")}
+        />
+      ) : (
+        <AppDeskCanvas workspace={workspace} controls={controls} />
+      )}
+    </main>
+  );
+}
+
+function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
+  const {
+    navigation, desk, activeOverlay, setActiveOverlay, setNewTaskOpen, entities,
+    realityGraph, graphLens, setGraphLens, scope, query, levels, risks,
+    setQuery, setLevels, setRisks, pendingCount, searchInputRef,
+  } = workspace;
+  const { displayProject, activeBranch, baseBranch, handleScopeChange } = controls;
+  const streamRuntime = React.useMemo(
+    () => ({
+      targetBranch: activeBranch || baseBranch || undefined,
+      loadError: workspace.dataMode === "live" && desk.liveError,
+    }),
+    [activeBranch, baseBranch, workspace.dataMode, desk.liveError],
+  );
+  const {
+    sheets, focusedSheetId, focusSeq, activeTrailRoot, savedTrailCounts,
+    navigator, focusAndUnfold, focusSheetSilent, openPrimaryEntity,
+    stackEntitySheet, stackDiffSheet, stackSpecSheet, stackDocSheet,
+    stackC4Sheet, closeSheet, reorderSheet,
+  } = navigation;
+  return (
+    <DeskStreamRuntimeContext.Provider value={streamRuntime}>
+      <SlidingDesk
+        projectKey={displayProject}
+        entities={entities}
+        docs={desk.knowledgeDocs}
+        realityGraph={realityGraph}
+        graphLens={graphLens}
+        onGraphLensChange={setGraphLens}
+        onOpenGraph={() => setActiveOverlay({ kind: "graph" })}
+        sheets={sheets}
+        focusedSheetId={focusedSheetId}
+        focusSeq={focusSeq}
+        activeTrailRoot={activeTrailRoot}
+        savedTrailCounts={savedTrailCounts}
+        overlayMode={
+          activeOverlay?.kind === "coordinator"
+            ? "today"
+            : (activeOverlay?.kind ?? null)
+        }
+        linkedSheetId={null}
+        scope={scope}
+        query={query}
+        levels={levels}
+        risks={risks}
+        daySummary={desk.daySummary}
+        isLive={desk.liveReady}
+        isInboxZero={scope === "pending" && pendingCount === 0}
+        isMutating={desk.isMutating}
+        mergeErrorsByCode={desk.mergeErrorsByCode}
+        onClearMergeError={desk.clearMergeError}
+        nav={navigator}
+        searchInputRef={searchInputRef}
+        onScopeChange={handleScopeChange}
+        onQueryChange={setQuery}
+        onLevelsChange={setLevels}
+        onRisksChange={setRisks}
+        onFocusSheet={focusAndUnfold}
+        onFocusSheetSilent={focusSheetSilent}
+        onExposeChange={(open) =>
+          setActiveOverlay(open ? { kind: "expose" } : null)
+        }
+        onHoverLinkSheet={setHoveredLinkSheet}
+        onReorderSheet={reorderSheet}
+        onOpenEntitySheet={openPrimaryEntity}
+        onStackEntitySheet={stackEntitySheet}
+        onStackDiffSheet={stackDiffSheet}
+        onStackSpecSheet={stackSpecSheet}
+        onStackDocSheet={stackDocSheet}
+        onStackC4Sheet={stackC4Sheet}
+        onCloseSheet={closeSheet}
+        onSwitchToActive={() => handleScopeChange("active")}
+        onDecide={desk.decideItems}
+        onDecideCritical={desk.decideCritical}
+        onAnswerQuestion={desk.answerQuestion}
+        onReplyInbox={desk.sendReply}
+        onReplyTask={desk.sendTaskReply}
+        onCloseTask={desk.closeTask}
+        onBulkCloseTasks={desk.bulkCloseTasks}
+        onRefresh={desk.refresh}
+        onOpenZones={() =>
+          setActiveOverlay({ kind: "knowledge", tab: "catalog" })
+        }
+        onOpenNewTask={() => setNewTaskOpen(true)}
+      />
+
+      <AppDeskOverlay workspace={workspace} controls={controls} />
+    </DeskStreamRuntimeContext.Provider>
+  );
+}
+
+function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
+  const {
+    activeOverlay,
+    closeOverlay,
+    setActiveOverlay,
+    desk,
+    scope,
+    pendingCount,
+    entities,
+    realityGraph,
+    graphLens,
+    setGraphLens,
+    navigation,
+  } = workspace;
+  const { handleScopeChange, paletteActions } = controls;
+  const {
+    sheets,
+    focusedSheetId,
+    focusAndUnfold,
+    closeSheet,
+    reorderSheet,
+    handleSelectGraphNode,
+    openPrimaryEntity,
+    openKnowledgeSheet,
+    openStreamSheet,
+  } = navigation;
+  return (
+    <DeskOverlayStage
+      mode={activeOverlay}
+      onClose={closeOverlay}
+      onSwitchMode={setActiveOverlay}
+      sheets={sheets}
+      focusedSheetId={focusedSheetId}
+      entities={entities}
+      docs={desk.knowledgeDocs}
+      daySummary={desk.daySummary}
+      isLive={desk.liveReady}
+      isInboxZero={scope === "pending" && pendingCount === 0}
+      realityGraph={realityGraph}
+      graphLens={graphLens}
+      onGraphLensChange={setGraphLens}
+      paletteActions={paletteActions}
+      onFocusSheet={focusAndUnfold}
+      onCloseSheet={closeSheet}
+      onReorderSheet={reorderSheet}
+      onSelectGraphNode={handleSelectGraphNode}
+      onOpenEntityFromOverlay={openPrimaryEntity}
+      onOpenDocFromOverlay={(q) => openKnowledgeSheet("catalog", q)}
+      onSwitchToThreads={() => {
+        handleScopeChange("active");
+        openStreamSheet();
+      }}
+      onRefresh={desk.refresh}
+      chiefChatDraft={navigation.persistedChiefChatDraft}
+      onChiefChatDraftChange={navigation.persistChiefChatDraft}
+    />
+  );
+}

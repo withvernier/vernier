@@ -1,0 +1,448 @@
+import type { C4Node } from "@/data/mock-desk-types";
+import { normalizeSpecSlug } from "@/lib/nav-graph";
+import { type StreamEntity } from "@/lib/stream-items";
+import {
+  type ContextLayer,
+  type EpistemicTier,
+  type ExtendedReflexionEdge,
+  type GraphEdge,
+  type GraphLens,
+  type GraphNode,
+  type NodeKind,
+  type RealityGraph,
+} from "./types";
+
+export const TIER_RANK: Record<EpistemicTier, number> = {
+  inferred: 0,
+  declared: 1,
+  verified: 2,
+  conflict: 3,
+};
+
+export const TIER_WEIGHT: Record<EpistemicTier, number> = {
+  conflict: 1.6,
+  verified: 1.2,
+  declared: 1.0,
+  inferred: 0.42,
+};
+
+export function nodeLayerForKind(kind: NodeKind): ContextLayer {
+  switch (kind) {
+    case "c4_component":
+      return "boundary";
+    case "adr":
+    case "openspec":
+      return "intent";
+    case "task":
+    case "plan":
+      return "work";
+    case "diff":
+      return "proof";
+    case "signal":
+    case "claim":
+      return "signal";
+  }
+}
+
+export function defaultLensForNode(node?: GraphNode | null): GraphLens {
+  if (!node) return "work";
+  if (
+    node.kind === "c4_component" ||
+    node.kind === "adr" ||
+    node.kind === "openspec"
+  ) {
+    return "architecture";
+  }
+  return "work";
+}
+
+const RESOLVED_OOB_STATUSES = new Set([
+  "acknowledged",
+  "dismissed",
+  "resolved",
+]);
+
+export function isOobSignalResolved(e: StreamEntity): boolean {
+  if (!e.oobCommit) return false;
+  const oobStatus = (e.oobCommit.status ?? "").trim().toLowerCase();
+  if (RESOLVED_OOB_STATUSES.has(oobStatus)) return true;
+  if (!e.taskItem && !e.isPending) {
+    const entityState = (e.state ?? "").trim().toLowerCase();
+    if (RESOLVED_OOB_STATUSES.has(entityState)) return true;
+  }
+  return false;
+}
+
+export function isEntityArchived(e: StreamEntity): boolean {
+  if (e.closedStatus) return true;
+  if (!e.taskItem && isOobSignalResolved(e)) return true;
+  if (e.isPending) return false;
+  return (
+    e.state === "evidence_complete" ||
+    e.state === "done" ||
+    e.state === "completed" ||
+    e.state === "closed" ||
+    e.state === "cancelled" ||
+    e.state === "merged" ||
+    e.state === "dismissed"
+  );
+}
+
+export const GENERIC_ROOT_DIRS = new Set([
+  ".",
+  "..",
+  "src",
+  "web",
+  "web/src",
+  "internal",
+  "cmd",
+  "pkg",
+  "docs",
+  "openspec",
+  "test",
+  "tests",
+  "scripts",
+  "config",
+]);
+
+export const KNOWN_EXTENSIONLESS_FILES = new Set([
+  "makefile",
+  "dockerfile",
+  "justfile",
+  "procfile",
+  "gemfile",
+  "rakefile",
+  "vagrantfile",
+  "brewfile",
+]);
+
+export function normalizeCollisionPath(rawPath: string): string | null {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  if (trimmed.endsWith("/") || trimmed.includes("*") || trimmed.includes("?")) {
+    return null;
+  }
+  const norm = trimmed.replace(/^\.?\//, "").replace(/\/+/g, "/");
+  if (!norm || GENERIC_ROOT_DIRS.has(norm.toLowerCase())) {
+    return null;
+  }
+  const deltaSpecMatch = norm.match(
+    /^openspec\/changes\/[^/]+\/specs\/([a-z0-9-]+)\/spec\.md$/i,
+  );
+  if (deltaSpecMatch) {
+    return `openspec/specs/${deltaSpecMatch[1].toLowerCase()}/spec.md`;
+  }
+  const base = norm.slice(norm.lastIndexOf("/") + 1);
+  if (!base || base === "." || base === "..") return null;
+  const hasFileExt = /^[^/]+\.[a-z0-9]{1,12}$/i.test(base);
+  if (!hasFileExt && !KNOWN_EXTENSIONLESS_FILES.has(base.toLowerCase())) {
+    return null;
+  }
+  return norm;
+}
+
+export function isStaleClaimState(status?: string): boolean {
+  return (
+    status === "stale_input" ||
+    status === "stale_conflict" ||
+    status === "resolved_by_change"
+  );
+}
+
+export function isStaleConflict(node: GraphNode, edge?: GraphEdge): boolean {
+  if (isStaleClaimState(node.status)) return true;
+  return Boolean(edge?.provenance?.stale);
+}
+
+/**
+ * ADR-0016 Stage 1 conflict heat ranking:
+ * 2 = live active conflict (contradicted / c4_divergence / concurrent_touch / active test failure)
+ * 1 = cooled/stale conflict edge (provenance.stale === true)
+ * 0 = non-conflict or cooled stale_input / resolved_by_change claim
+ */
+export function conflictHeatRank(node: GraphNode, edge?: GraphEdge): number {
+  if (isStaleClaimState(node.status)) return 0;
+  if (edge?.tier === "conflict") {
+    return edge.provenance.stale ? 1 : 2;
+  }
+  if (node.kind === "claim" && node.status === "contradicted") {
+    return 2;
+  }
+  return 0;
+}
+
+export function isBetterGraphEdge(
+  candidate: Omit<GraphEdge, "id">,
+  current: GraphEdge,
+): boolean {
+  if (TIER_RANK[candidate.tier] !== TIER_RANK[current.tier]) {
+    return TIER_RANK[candidate.tier] > TIER_RANK[current.tier];
+  }
+  const candStale = Boolean(candidate.provenance.stale);
+  const curStale = Boolean(current.provenance.stale);
+  if (candStale !== curStale) {
+    return !candStale;
+  }
+  return candidate.weight > current.weight;
+}
+
+export function recencyDecay(
+  isoDate?: string,
+  halfLifeDays = 14,
+  nowMs = Date.now(),
+): number {
+  if (!isoDate) return 0.35;
+  const ts = Date.parse(isoDate);
+  if (!Number.isFinite(ts)) return 0.35;
+  const ageDays = Math.max(0, (nowMs - ts) / 86_400_000);
+  return 0.2 + 0.8 * Math.exp(-ageDays / halfLifeDays);
+}
+
+export function isRecentArchive(
+  isoDate?: string,
+  windowDays = 14,
+  nowMs = Date.now(),
+): boolean {
+  if (!isoDate) return false;
+  const ts = Date.parse(isoDate);
+  if (!Number.isFinite(ts)) return false;
+  return (nowMs - ts) / 86_400_000 <= windowDays;
+}
+
+export function matchPathToC4Component(
+  filePath: string,
+  c4Nodes: C4Node[],
+): C4Node | null {
+  const norm = filePath.replace(/^\.?\//, "");
+  let best: C4Node | null = null;
+  let bestLen = 0;
+  for (const node of c4Nodes) {
+    for (const prefix of node.codePaths ?? []) {
+      const p = prefix.replace(/^\.?\//, "").replace(/\/$/, "");
+      if (!p) continue;
+      if (norm === p || norm.startsWith(`${p}/`)) {
+        if (p.length > bestLen) {
+          bestLen = p.length;
+          best = node;
+        }
+      }
+    }
+  }
+  return best;
+}
+
+export function extractProposalADRs(body: string): string[] {
+  const fm = body.match(/^---\r?\n([\s\S]*?)\r?\n---/);
+  if (!fm) return [];
+  const line = fm[1].match(/^\s*adrs:\s*\[([^\]]*)\]/m);
+  if (!line) return [];
+  return line[1]
+    .split(",")
+    .map((s) =>
+      s
+        .trim()
+        .replace(/^["']|["']$/g, "")
+        .toUpperCase(),
+    )
+    .filter((s) => /^ADR-\d{3,4}$/.test(s));
+}
+
+export function extractReflexionSignals(
+  edge?: ExtendedReflexionEdge | null,
+): string[] | undefined {
+  if (!edge) return undefined;
+  const out: string[] = [];
+  if (Array.isArray(edge.signals)) {
+    for (const s of edge.signals) {
+      if (typeof s === "string" && s.trim() && !out.includes(s.trim())) {
+        out.push(s.trim());
+      }
+    }
+  }
+  if (
+    typeof edge.via === "string" &&
+    edge.via.trim() &&
+    !out.includes(edge.via.trim())
+  ) {
+    out.push(edge.via.trim());
+  }
+  return out.length > 0 ? out : undefined;
+}
+
+export function isStorageOrSqlC4(
+  node: C4Node | undefined,
+  label: string | undefined,
+): boolean {
+  if (node?.layer === "storage") return true;
+  const container = (node?.container ?? "").toLowerCase();
+  if (
+    container.includes("postgres") ||
+    container.includes("storage") ||
+    container === "db" ||
+    container.endsWith("-db")
+  ) {
+    return true;
+  }
+  const paths = node?.codePaths ?? [];
+  if (paths.length > 0 && paths.every((p) => /\.sql$/i.test(p.trim()))) {
+    return true;
+  }
+  if (
+    paths.some((p) =>
+      /(?:^|\/)(?:tables|schema|extensions)\.sql$/i.test(p.trim()),
+    )
+  ) {
+    return true;
+  }
+  if (label && /\b(sql|postgres|postgresql|unix-сокет)\b/i.test(label)) {
+    return true;
+  }
+  return false;
+}
+
+export function detectC4RuntimeLanguage(
+  node: C4Node | undefined,
+): "ts" | "go" | "other" {
+  if (!node) return "other";
+  const paths = (node.codePaths ?? []).map((p) => p.trim().toLowerCase());
+  const corpus = [...paths, (node.tech ?? "").toLowerCase()].join(" ");
+  const hasTs =
+    paths.some((p) => p.startsWith("web/") || /\.(?:tsx?|jsx?)$/.test(p)) ||
+    /\b(web\/|react|typescript|browser|vite|orval)\b/.test(corpus) ||
+    (node.container ?? "").toLowerCase() === "mailbox";
+  const hasGo =
+    paths.some(
+      (p) =>
+        (p.startsWith("internal/") ||
+          p.startsWith("cmd/") ||
+          p.startsWith("pkg/")) &&
+        !/\.sql$/.test(p),
+    ) || /\bgo\b/.test(corpus);
+  if (hasTs && !hasGo) return "ts";
+  if (hasGo && !hasTs) return "go";
+  return "other";
+}
+
+export function classifyUnobservedC4Relation(
+  from: C4Node | undefined,
+  to: C4Node | undefined,
+  label: string | undefined,
+  containerRelPairs: Set<string>,
+): "runtime" | "missing" {
+  // 1. Explicit cross-container relation declared in architecture.yaml (e.g. mailbox->server, cli->server, server->postgres)
+  if (
+    from?.container &&
+    to?.container &&
+    from.container !== to.container &&
+    containerRelPairs.has(`${from.container}->${to.container}`)
+  ) {
+    return "runtime";
+  }
+
+  // 2. Storage / SQL boundary (e.g. desk -> model / postgres)
+  if (isStorageOrSqlC4(from, label) || isStorageOrSqlC4(to, label)) {
+    return "runtime";
+  }
+
+  // 3. Cross-language TS/Web <-> Go boundary (e.g. mail-ui -> desk)
+  const fromLang = detectC4RuntimeLanguage(from);
+  const toLang = detectC4RuntimeLanguage(to);
+  if (
+    (fromLang === "ts" && toLang === "go") ||
+    (fromLang === "go" && toLang === "ts")
+  ) {
+    return "runtime";
+  }
+
+  // 4. Same-runtime missing static import
+  return "missing";
+}
+
+export function findBestEdgeBetween(
+  graph: RealityGraph,
+  a: string,
+  b: string,
+): GraphEdge | undefined {
+  let best: GraphEdge | undefined;
+  for (const e of graph.adjByNodeId.get(a) ?? []) {
+    if (!((e.from === a && e.to === b) || (e.from === b && e.to === a)))
+      continue;
+    if (!best || isBetterGraphEdge(e, best)) {
+      best = e;
+    }
+  }
+  return best;
+}
+
+export function sheetToGraphNodeId(
+  sheet:
+    | { id: string; kind: "stream" }
+    | { id: string; kind: "entity"; code: string }
+    | { id: string; kind: "diff"; code: string }
+    | { id: string; kind: "spec"; code: string }
+    | { id: string; kind: "doc"; docQuery: string }
+    | { id: string; kind: "c4"; nodeId: string }
+    | { id: string; kind: "knowledge"; mode?: string }
+    | { id: string; kind: "today" }
+    | undefined,
+  graph: RealityGraph,
+): string | null {
+  if (!sheet) return null;
+  if (sheet.kind === "c4") {
+    const id = `c4:${sheet.nodeId}`;
+    return graph.nodesById.has(id) ? id : null;
+  }
+  if (sheet.kind === "entity") {
+    const id = `task:${sheet.code.toUpperCase()}`;
+    return graph.nodesById.has(id) ? id : null;
+  }
+  if (sheet.kind === "diff") {
+    const id = `diff:${sheet.code.toUpperCase()}`;
+    if (graph.nodesById.has(id)) return id;
+    const taskId = `task:${sheet.code.toUpperCase()}`;
+    return graph.nodesById.has(taskId) ? taskId : null;
+  }
+  if (sheet.kind === "spec") {
+    const id = `plan:${sheet.code.toUpperCase()}`;
+    if (graph.nodesById.has(id)) return id;
+    const taskId = `task:${sheet.code.toUpperCase()}`;
+    return graph.nodesById.has(taskId) ? taskId : null;
+  }
+  if (sheet.kind === "doc") {
+    const q = sheet.docQuery.trim();
+    const lower = q.toLowerCase();
+    // Do NOT arbitrarily anchor the full C4 Architecture Map doc onto a single C4 component
+    if (
+      lower === "c4" ||
+      lower === "architecture" ||
+      lower === "live-c4" ||
+      lower.startsWith("c4 ") ||
+      lower.startsWith("c4 ·")
+    ) {
+      return null;
+    }
+    const upper = q.toUpperCase();
+    if (/^ADR-\d{3,4}$/.test(upper)) {
+      const id = `adr:${upper}`;
+      if (graph.nodesById.has(id)) return id;
+    }
+    const slug = normalizeSpecSlug(q);
+    if (graph.nodesById.has(`spec:${slug}`)) {
+      return `spec:${slug}`;
+    }
+    for (const node of graph.nodesById.values()) {
+      if (node.kind === "adr" || node.kind === "openspec") {
+        const doc = node.meta?.doc;
+        if (
+          doc &&
+          (doc.code.toLowerCase() === lower ||
+            doc.id.toLowerCase() === lower ||
+            doc.code.toLowerCase().includes(lower))
+        ) {
+          return node.id;
+        }
+      }
+    }
+  }
+  return null;
+}

@@ -1,0 +1,234 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"strings"
+)
+
+var publicRootCommands = []string{
+	"setup", "init", "doctor", "status", "open", "desk", "demo", "backup",
+	"worktree", "close", "version", "completion", "agent",
+}
+
+var operatorPassthroughHelp = map[string]string{
+	"init": `Использование:
+  vrn init [--dry-run] [--force]
+
+Инициализирует OpenSpec (openspec/) и хуки жизненного цикла agy/codex в текущем Git-репозитории.
+
+Флаги:
+  --dry-run    Показать план изменений без записи файлов
+  --force      Перезаписать существующие файлы шаблонов`,
+
+	"doctor": `Использование:
+  vrn doctor [--brownfield]
+
+Проверяет состояние среды, хуков agy/codex, правил vrn.rules, OpenSpec и локального vrn-desk.
+
+Флаги:
+  --brownfield  Проверить готовность существующего репозитория к brownfield-переходу`,
+
+	"desk": `Использование:
+  vrn desk start [флаги vrn-desk]
+  vrn desk stop [--port N]
+  vrn desk restart [флаги vrn-desk]
+  vrn desk status
+
+Управление локальным сервером Почты vrn-desk.
+
+Подкоманды:
+  start (serve)  Запустить локальный vrn-desk на выбранном порту (--port / VRN_PORT)
+  stop           Остановить запущенный vrn-desk на выбранном порту
+  restart        Перезапустить vrn-desk (поддерживает --ui-dir и все флаги vrn-desk) и дождаться готовности
+  status         Проверить доступность vrn-desk и текущую ревизию (/api/revision)`,
+
+	"backup": `Использование:
+  vrn backup <create|verify|restore|prune> [флаги]
+
+Делегирует резервное копирование PostgreSQL в бинарник vrn-desk backup.
+
+Подкоманды:
+  create    Создать резервную копию базы данных
+  verify    Проверить целостность снимка
+  restore   Восстановить базу из снимка
+  prune     Удалить устаревшие снимки по политике хранения`,
+
+	"worktree": `Использование:
+  vrn worktree audit [--stale-after 72h]
+  vrn worktree prune [--stale-after 72h] [--dry-run]
+
+Аудит и безопасная очистка неактивных Git worktree.
+
+Подкоманды:
+  audit     Показать все worktree и устаревшие рабочие копии без удаления
+  prune     Удалить безопасные устаревшие worktree (поддерживает --dry-run)`,
+}
+
+func printOperatorHelp(out io.Writer, cmd string) error {
+	text, ok := operatorPassthroughHelp[cmd]
+	if !ok {
+		return nil
+	}
+	_, err := fmt.Fprintln(out, text)
+	return err
+}
+
+type CompletionCmd struct {
+	Shell string `arg:"" help:"Целевая оболочка: bash, zsh или fish."`
+}
+
+func (c *CompletionCmd) Run(env *ctxRunEnv) error {
+	script, err := completionScript(c.Shell)
+	if err != nil {
+		return err
+	}
+	_, err = io.WriteString(env.out, script)
+	return err
+}
+
+func completionScript(shell string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(shell)) {
+	case "bash":
+		return bashCompletionScript, nil
+	case "zsh":
+		return zshCompletionScript, nil
+	case "fish":
+		return fishCompletionScript, nil
+	default:
+		return "", fmt.Errorf("неподдерживаемая оболочка %q (доступны: bash, zsh, fish)", shell)
+	}
+}
+
+const bashCompletionScript = `# bash completion for vrn
+_vrn_completions() {
+  local cur prev cmd
+  COMPREPLY=()
+  cur="${COMP_WORDS[COMP_CWORD]}"
+  prev="${COMP_WORDS[COMP_CWORD-1]}"
+  cmd="${COMP_WORDS[1]}"
+
+  local root_cmds="setup init doctor status open desk demo backup worktree close version completion agent"
+  local agent_cmds="brief show next thread review search proposal progress ask critical plan start stop submit inbox watch ack doctor worktree spec adr arch context check check-write test-guard evaluate audit consult handoff wait merge-sync"
+
+  if [[ $COMP_CWORD -eq 1 ]]; then
+    COMPREPLY=( $(compgen -W "$root_cmds --port --version --help" -- "$cur") )
+    return 0
+  fi
+
+  case "$cmd" in
+    agent)
+      if [[ $COMP_CWORD -eq 2 ]]; then
+        COMPREPLY=( $(compgen -W "$agent_cmds --port --pretty --help" -- "$cur") )
+      fi
+      ;;
+    open)
+      COMPREPLY=( $(compgen -W "inbox tasks proposals knowledge threads mail day activity --print" -- "$cur") )
+      ;;
+    desk)
+      COMPREPLY=( $(compgen -W "start stop restart status --ui-dir --pg-mode" -- "$cur") )
+      ;;
+    demo)
+      COMPREPLY=( $(compgen -W "--port --data --pg-mode --ui-dir --open --reset --help" -- "$cur") )
+      ;;
+    backup)
+      COMPREPLY=( $(compgen -W "create verify restore prune" -- "$cur") )
+      ;;
+    worktree)
+      COMPREPLY=( $(compgen -W "audit prune" -- "$cur") )
+      ;;
+    completion)
+      COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
+      ;;
+    status|version)
+      COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
+      ;;
+  esac
+}
+complete -F _vrn_completions vrn
+`
+
+const zshCompletionScript = `#compdef vrn
+
+_vrn() {
+  local -a root_cmds agent_cmds
+  root_cmds=(
+    'setup:Настроить навыки agy/codex, правила vrn.rules и окружение'
+    'init:Инициализировать OpenSpec и хуки agy/codex в репозитории'
+    'doctor:Проверить состояние среды, хуков, правил и vrn-desk'
+    'status:Показать краткую сводку Почты, решений и слияний'
+    'open:Открыть раздел Почты или сущность VRN-N в браузере'
+    'desk:Управление локальным сервером vrn-desk'
+    'demo:Запустить zero-config учебный Sliding Desk на порту 8792'
+    'backup:Резервное копирование PostgreSQL'
+    'worktree:Аудит и безопасная очистка Git worktree'
+    'close:Закрыть одну или несколько задач'
+    'version:Показать версию и метаданные сборки'
+    'completion:Сгенерировать автодополнение для bash, zsh или fish'
+    'agent:Непривилегированный интерфейс ИИ-агента'
+  )
+  agent_cmds=(
+    brief show next thread review search proposal progress ask critical
+    plan start stop submit inbox watch ack doctor worktree spec adr arch
+    context check check-write test-guard evaluate audit consult handoff wait merge-sync
+  )
+
+  if (( CURRENT == 2 )); then
+    _describe 'command' root_cmds
+    return
+  fi
+
+  case "$words[2]" in
+    agent)
+      if (( CURRENT == 3 )); then
+        compadd -- $agent_cmds --port --pretty --help
+      fi
+      ;;
+    open)
+      compadd -- inbox tasks proposals knowledge threads mail day activity --print
+      ;;
+    desk)
+      compadd -- start stop restart status --ui-dir --pg-mode
+      ;;
+    demo)
+      compadd -- --port --data --pg-mode --ui-dir --open --reset --help
+      ;;
+    backup)
+      compadd -- create verify restore prune
+      ;;
+    worktree)
+      compadd -- audit prune
+      ;;
+    completion)
+      compadd -- bash zsh fish
+      ;;
+    status|version)
+      compadd -- --json --help
+      ;;
+  esac
+}
+compdef _vrn vrn
+`
+
+const fishCompletionScript = `# fish completion for vrn
+complete -c vrn -f
+complete -c vrn -n '__fish_use_subcommand' -a 'setup' -d 'Настроить навыки, правила и окружение'
+complete -c vrn -n '__fish_use_subcommand' -a 'init' -d 'Инициализировать OpenSpec и хуки'
+complete -c vrn -n '__fish_use_subcommand' -a 'doctor' -d 'Проверить среду и vrn-desk'
+complete -c vrn -n '__fish_use_subcommand' -a 'status' -d 'Показать сводку Почты, задач и слияний'
+complete -c vrn -n '__fish_use_subcommand' -a 'open' -d 'Открыть раздел Почты или VRN-N в браузере'
+complete -c vrn -n '__fish_use_subcommand' -a 'desk' -d 'Управление сервером vrn-desk'
+complete -c vrn -n '__fish_use_subcommand' -a 'demo' -d 'Запустить zero-config учебный Sliding Desk'
+complete -c vrn -n '__fish_use_subcommand' -a 'backup' -d 'Резервное копирование PostgreSQL'
+complete -c vrn -n '__fish_use_subcommand' -a 'worktree' -d 'Аудит и очистка Git worktree'
+complete -c vrn -n '__fish_use_subcommand' -a 'close' -d 'Закрыть задачи (cancelled/superseded)'
+complete -c vrn -n '__fish_use_subcommand' -a 'version' -d 'Показать версию сборки'
+complete -c vrn -n '__fish_use_subcommand' -a 'completion' -d 'Сгенерировать автодополнение оболочки'
+complete -c vrn -n '__fish_use_subcommand' -a 'agent' -d 'Интерфейс ИИ-агента'
+complete -c vrn -n '__fish_seen_subcommand_from open' -a 'inbox tasks proposals knowledge threads mail day activity'
+complete -c vrn -n '__fish_seen_subcommand_from desk' -a 'start stop restart status'
+complete -c vrn -n '__fish_seen_subcommand_from backup' -a 'create verify restore prune'
+complete -c vrn -n '__fish_seen_subcommand_from worktree' -a 'audit prune'
+complete -c vrn -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
+complete -c vrn -n '__fish_seen_subcommand_from agent' -a 'brief show next thread review search proposal progress ask critical plan start stop submit inbox watch ack doctor worktree spec adr arch context check check-write test-guard evaluate audit consult handoff wait merge-sync'
+`

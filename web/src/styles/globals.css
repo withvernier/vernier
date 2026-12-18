@@ -1,0 +1,577 @@
+@import "tailwindcss";
+@import "./themes.css";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  /* Quiet Luxury — Alabaster Light (crisp paper hierarchy, WCAG AA+ text) */
+  --canvas: oklch(0.968 0.003 85);
+  --surface: oklch(1 0 0);
+  --surface-subtle: oklch(0.948 0.004 85);
+  --surface-hover: oklch(0.932 0.006 85);
+
+  --foreground: oklch(0.165 0.008 260);
+  --foreground-secondary: oklch(0.34 0.009 260);
+  --muted-foreground: oklch(0.47 0.01 260);
+
+  --border-subtle: oklch(0.922 0.004 85);
+  --border: oklch(0.888 0.005 85);
+  --border-strong: oklch(0.805 0.008 85);
+
+  --primary: oklch(0.19 0.008 260);
+  --primary-hover: oklch(0.26 0.009 260);
+  --primary-foreground: oklch(0.985 0.002 85);
+
+  --ring: oklch(0.46 0.115 248 / 26%);
+
+  /* Refined high-contrast semantic tones */
+  --success-bg: oklch(0.958 0.026 155);
+  --success-border: oklch(0.862 0.058 155);
+  --success-fg: oklch(0.375 0.10 155);
+
+  --warning-bg: oklch(0.966 0.034 82);
+  --warning-border: oklch(0.868 0.074 78);
+  --warning-fg: oklch(0.45 0.11 68);
+
+  --danger-bg: oklch(0.962 0.026 22);
+  --danger-border: oklch(0.872 0.066 22);
+  --danger-fg: oklch(0.455 0.15 22);
+  --danger-solid: var(--danger-fg);
+
+  --info-bg: oklch(0.960 0.022 252);
+  --info-border: oklch(0.866 0.052 252);
+  --info-fg: oklch(0.415 0.118 252);
+
+  /* Semantic Decision Level Color-Coding (L1-L4) */
+  --l1-bg: oklch(0.960 0.026 244);
+  --l1-border: oklch(0.858 0.062 244);
+  --l1-fg: oklch(0.405 0.122 245);
+  --l1-bar: oklch(0.555 0.152 245);
+
+  --l2-bg: oklch(0.958 0.028 292);
+  --l2-border: oklch(0.858 0.066 292);
+  --l2-fg: oklch(0.415 0.135 292);
+  --l2-bar: oklch(0.555 0.165 292);
+
+  --l3-bg: oklch(0.966 0.036 80);
+  --l3-border: oklch(0.862 0.078 76);
+  --l3-fg: oklch(0.445 0.114 66);
+  --l3-bar: oklch(0.65 0.15 72);
+
+  --l4-bg: oklch(0.958 0.028 156);
+  --l4-border: oklch(0.858 0.062 156);
+  --l4-fg: oklch(0.375 0.105 156);
+  --l4-bar: oklch(0.55 0.14 156);
+
+  /* Architectural C4 Component Layer (drafting slate-teal) */
+  --c4-bg: oklch(0.958 0.016 215);
+  --c4-border: oklch(0.858 0.036 215);
+  --c4-fg: oklch(0.395 0.068 215);
+  --c4-bar: oklch(0.515 0.074 215);
+
+  /* Diff tones */
+  --diff-add-bg: oklch(0.962 0.030 152);
+  --diff-add-gutter: oklch(0.930 0.046 152);
+  --diff-del-bg: oklch(0.964 0.026 22);
+  --diff-del-gutter: oklch(0.932 0.044 22);
+
+  /* Quiet Luxury Motion Curves */
+  --ease-silk: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-exit: cubic-bezier(0.32, 0, 0.67, 0);
+}
+
+.dark {
+  /* Quiet Luxury — Graphite Dark (4-level depth hierarchy, crisp WCAG AA+ contrast) */
+  --canvas: oklch(0.145 0.006 260);
+  --surface: oklch(0.192 0.007 260);
+  --surface-subtle: oklch(0.232 0.008 260);
+  --surface-hover: oklch(0.272 0.009 260);
+
+  --foreground: oklch(0.945 0.005 85);
+  --foreground-secondary: oklch(0.815 0.008 255);
+  --muted-foreground: oklch(0.675 0.010 255);
+
+  --border-subtle: oklch(1 0 0 / 8%);
+  --border: oklch(1 0 0 / 13%);
+  --border-strong: oklch(1 0 0 / 22%);
+
+  --primary: oklch(0.935 0.005 85);
+  --primary-hover: oklch(0.875 0.007 85);
+  --primary-foreground: oklch(0.155 0.006 260);
+
+  --ring: oklch(0.76 0.125 248 / 38%);
+
+  /* Clean luminous semantic tones */
+  --success-bg: oklch(0.66 0.155 156 / 14%);
+  --success-border: oklch(0.74 0.145 156 / 32%);
+  --success-fg: oklch(0.835 0.13 156);
+
+  --warning-bg: oklch(0.75 0.145 78 / 14%);
+  --warning-border: oklch(0.80 0.135 76 / 34%);
+  --warning-fg: oklch(0.865 0.125 80);
+
+  --danger-bg: oklch(0.65 0.175 24 / 15%);
+  --danger-border: oklch(0.72 0.165 24 / 34%);
+  --danger-fg: oklch(0.825 0.15 24);
+  --danger-solid: oklch(0.60 0.175 24);
+
+  --info-bg: oklch(0.67 0.15 248 / 15%);
+  --info-border: oklch(0.74 0.14 248 / 34%);
+  --info-fg: oklch(0.84 0.12 246);
+
+  /* Semantic Decision Level Color-Coding (L1-L4 Dark) */
+  --l1-bg: oklch(0.67 0.15 246 / 15%);
+  --l1-border: oklch(0.74 0.14 246 / 34%);
+  --l1-fg: oklch(0.84 0.12 246);
+  --l1-bar: oklch(0.73 0.15 246);
+
+  --l2-bg: oklch(0.67 0.155 292 / 15%);
+  --l2-border: oklch(0.74 0.145 292 / 34%);
+  --l2-fg: oklch(0.845 0.125 292);
+  --l2-bar: oklch(0.73 0.155 292);
+
+  --l3-bg: oklch(0.75 0.145 76 / 14%);
+  --l3-border: oklch(0.80 0.135 74 / 34%);
+  --l3-fg: oklch(0.865 0.125 78);
+  --l3-bar: oklch(0.785 0.145 76);
+
+  --l4-bg: oklch(0.66 0.155 156 / 14%);
+  --l4-border: oklch(0.74 0.145 156 / 32%);
+  --l4-fg: oklch(0.835 0.13 156);
+  --l4-bar: oklch(0.73 0.15 156);
+
+  /* Architectural C4 Component Layer (Drafting Teal) */
+  --c4-bg: oklch(0.68 0.095 210 / 14%);
+  --c4-border: oklch(0.75 0.09 210 / 32%);
+  --c4-fg: oklch(0.835 0.085 210);
+  --c4-bar: oklch(0.72 0.098 210);
+
+  /* Airy translucent diff washes */
+  --diff-add-bg: oklch(0.66 0.15 154 / 11%);
+  --diff-add-gutter: oklch(0.66 0.15 154 / 20%);
+  --diff-del-bg: oklch(0.65 0.165 24 / 11%);
+  --diff-del-gutter: oklch(0.65 0.165 24 / 20%);
+}
+
+@theme inline {
+  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-heading: "Instrument Sans", "Inter", -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-background: var(--canvas);
+  --color-canvas: var(--canvas);
+  --color-surface: var(--surface);
+  --color-surface-subtle: var(--surface-subtle);
+  --color-surface-hover: var(--surface-hover);
+
+  --color-foreground: var(--foreground);
+  --color-foreground-secondary: var(--foreground-secondary);
+  --color-muted-foreground: var(--muted-foreground);
+
+  --color-border: var(--border);
+  --color-border-subtle: var(--border-subtle);
+  --color-border-strong: var(--border-strong);
+
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+
+  --color-success-bg: var(--success-bg);
+  --color-success-border: var(--success-border);
+  --color-success-fg: var(--success-fg);
+
+  --color-warning-bg: var(--warning-bg);
+  --color-warning-border: var(--warning-border);
+  --color-warning-fg: var(--warning-fg);
+
+  --color-danger-bg: var(--danger-bg);
+  --color-danger-border: var(--danger-border);
+  --color-danger-fg: var(--danger-fg);
+  --color-danger-solid: var(--danger-solid);
+
+  --color-info-bg: var(--info-bg);
+  --color-info-border: var(--info-border);
+  --color-info-fg: var(--info-fg);
+
+  --color-l1-bg: var(--l1-bg);
+  --color-l1-border: var(--l1-border);
+  --color-l1-fg: var(--l1-fg);
+  --color-l1-bar: var(--l1-bar);
+
+  --color-l2-bg: var(--l2-bg);
+  --color-l2-border: var(--l2-border);
+  --color-l2-fg: var(--l2-fg);
+  --color-l2-bar: var(--l2-bar);
+
+  --color-l3-bg: var(--l3-bg);
+  --color-l3-border: var(--l3-border);
+  --color-l3-fg: var(--l3-fg);
+  --color-l3-bar: var(--l3-bar);
+
+  --color-l4-bg: var(--l4-bg);
+  --color-l4-border: var(--l4-border);
+  --color-l4-fg: var(--l4-fg);
+  --color-l4-bar: var(--l4-bar);
+
+  --color-c4-bg: var(--c4-bg);
+  --color-c4-border: var(--c4-border);
+  --color-c4-fg: var(--c4-fg);
+  --color-c4-bar: var(--c4-bar);
+}
+
+@layer base {
+  * {
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    font-family: var(--font-sans);
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    -webkit-font-smoothing: antialiased;
+  }
+
+  h1,
+  h2,
+  h3 {
+    font-family: var(--font-heading);
+    letter-spacing: -0.02em;
+  }
+
+  ::selection {
+    background: color-mix(in oklch, var(--l2-bar) 22%, transparent);
+    color: var(--foreground);
+  }
+
+  /* Subtle macOS-like scrollbars */
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: color-mix(in oklch, var(--foreground) 14%, transparent);
+    border-radius: 9999px;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background: color-mix(in oklch, var(--foreground) 26%, transparent);
+  }
+}
+
+/* Signature coss ui tactile keycap elevation */
+.coss-keycap-primary {
+  box-shadow:
+    0 1px 2px oklch(0 0 0 / 7%),
+    inset 0 1px 0 oklch(1 0 0 / 80%);
+}
+
+.dark .coss-keycap-primary {
+  box-shadow:
+    0 1px 2px oklch(0 0 0 / 32%),
+    inset 0 1px 0 oklch(1 0 0 / 10%);
+}
+
+.coss-keycap-outline {
+  box-shadow:
+    0 1px 1.5px oklch(0 0 0 / 4%),
+    inset 0 1px 0 oklch(1 0 0 / 60%);
+}
+
+.dark .coss-keycap-outline {
+  box-shadow:
+    0 1px 2px oklch(0 0 0 / 24%),
+    inset 0 1px 0 oklch(1 0 0 / 6%);
+}
+
+.coss-panel {
+  box-shadow:
+    0 1px 2px oklch(0 0 0 / 3%),
+    0 4px 16px -4px oklch(0 0 0 / 4%);
+}
+
+.dark .coss-panel {
+  box-shadow:
+    0 1px 2px oklch(0 0 0 / 22%),
+    0 8px 24px -10px oklch(0 0 0 / 34%),
+    inset 0 1px 0 oklch(1 0 0 / 4%);
+}
+
+/* Subtle architectural dot-grid canvas for Sliding Desk & C4 diagrams */
+.coss-dot-grid,
+.bg-dot-grid {
+  background-color: var(--canvas);
+  background-image:
+    radial-gradient(
+      circle,
+      color-mix(in oklch, var(--foreground) 10%, transparent) 1px,
+      transparent 1px
+    );
+  background-size: 20px 20px;
+}
+
+.dark .coss-dot-grid,
+.dark .bg-dot-grid {
+  background-color: var(--canvas);
+  background-image: radial-gradient(
+    circle,
+    color-mix(in oklch, var(--foreground) 6.5%, transparent) 1px,
+    transparent 1px
+  );
+}
+
+/* Liquid Glass 2.0 floating island capsule */
+.desk-glass-island {
+  background: color-mix(in oklch, var(--surface) 84%, transparent);
+  backdrop-filter: blur(10px) saturate(140%);
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  border: 1px solid color-mix(in oklch, var(--border-strong) 55%, transparent);
+  box-shadow:
+    0 6px 24px -8px oklch(0 0 0 / 10%),
+    0 1px 2px oklch(0 0 0 / 5%),
+    inset 0 1px 0 oklch(1 0 0 / 75%);
+}
+
+.dark .desk-glass-island {
+  background: color-mix(in oklch, var(--surface-subtle) 84%, transparent);
+  backdrop-filter: blur(14px) saturate(150%);
+  -webkit-backdrop-filter: blur(14px) saturate(150%);
+  border-color: var(--border);
+  box-shadow:
+    0 12px 32px -10px oklch(0 0 0 / 52%),
+    0 1px 2px oklch(0 0 0 / 28%),
+    inset 0 1px 0 oklch(1 0 0 / 9%);
+}
+
+/* Tactile Paper Elevation — Active vs Calm Recessed Inactive Sheet */
+.desk-sheet-active {
+  contain: layout style;
+  background-color: var(--surface);
+  border-color: var(--border-strong);
+  box-shadow:
+    0 16px 40px -16px oklch(0 0 0 / 14%),
+    0 4px 12px -4px oklch(0 0 0 / 5%),
+    inset 0 1px 0 oklch(1 0 0 / 90%);
+}
+
+.dark .desk-sheet-active {
+  background-color: color-mix(in oklch, var(--surface) 78%, var(--surface-subtle));
+  border-color: color-mix(in oklch, var(--border-strong) 78%, transparent);
+  box-shadow:
+    0 20px 48px -16px oklch(0 0 0 / 56%),
+    0 2px 10px oklch(0 0 0 / 32%),
+    inset 0 1px 0 oklch(1 0 0 / 8%);
+}
+
+.desk-sheet-idle {
+  contain: layout style;
+  background-color: color-mix(in oklch, var(--surface) 76%, var(--canvas));
+  border-color: var(--border-subtle);
+  box-shadow:
+    0 2px 8px -4px oklch(0 0 0 / 6%),
+    0 1px 2px oklch(0 0 0 / 3%);
+}
+
+.desk-sheet-idle:hover {
+  border-color: var(--border);
+}
+
+.dark .desk-sheet-idle {
+  background-color: color-mix(in oklch, var(--surface) 64%, var(--canvas));
+  border-color: var(--border-subtle);
+  box-shadow:
+    0 4px 14px -6px oklch(0 0 0 / 32%),
+    inset 0 1px 0 oklch(1 0 0 / 3.5%);
+}
+
+.dark .desk-sheet-idle:hover {
+  border-color: var(--border);
+}
+
+/* Architectural Connection Cards in the right rail (zero per-card backdrop-filter GPU thrash!) */
+.desk-connection-card {
+  box-shadow:
+    0 1px 2px oklch(0 0 0 / 4%),
+    0 6px 18px -10px oklch(0 0 0 / 8%),
+    inset 0 1px 0 oklch(1 0 0 / 70%);
+}
+
+.desk-connection-card:hover {
+  box-shadow:
+    0 2px 6px oklch(0 0 0 / 5%),
+    0 14px 30px -14px oklch(0 0 0 / 15%),
+    inset 0 1px 0 oklch(1 0 0 / 85%);
+}
+
+.dark .desk-connection-card {
+  box-shadow:
+    0 1px 2px oklch(0 0 0 / 26%),
+    0 8px 22px -12px oklch(0 0 0 / 40%),
+    inset 0 1px 0 oklch(1 0 0 / 5.5%);
+}
+
+.dark .desk-connection-card:hover {
+  box-shadow:
+    0 4px 10px oklch(0 0 0 / 34%),
+    0 16px 32px -14px oklch(0 0 0 / 52%),
+    inset 0 1px 0 oklch(1 0 0 / 9%);
+}
+
+/* Cross-sheet live link resonance glow (works via imperative data-linked attr with 0 React re-renders!) */
+.desk-sheet-linked,
+[data-sheet-id][data-linked="true"]:not([data-focused="true"]) {
+  border-color: color-mix(in oklch, var(--l1-bar) 68%, var(--border-strong)) !important;
+  box-shadow:
+    0 0 0 2px color-mix(in oklch, var(--l1-bar) 24%, transparent),
+    0 14px 36px -14px color-mix(in oklch, var(--l1-bar) 28%, oklch(0 0 0 / 12%)) !important;
+}
+
+/* Bidirectional hover resonance between Task Passport chips and right ConnectionsRail cards */
+[data-flow-ghost-target][data-linked="true"] {
+  border-color: var(--border-strong) !important;
+  background-color: var(--surface) !important;
+}
+
+[data-passport-link][data-linked="true"] {
+  border-color: var(--border-strong);
+  background-color: color-mix(in oklch, var(--surface-subtle) 90%, transparent);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes desk-flow-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.desk-flow-enter {
+  animation: desk-flow-fade-in 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+[data-dragging="true"] {
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .desk-flow-enter,
+  .animate-pulse {
+    animation: none !important;
+  }
+  [data-sheet-id],
+  [data-desk-track] {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Dynamic scroll-edge fade masks (with scroll-padding so Tab focus & scrollIntoView stay legible!) */
+[data-scroll-fade="x"] {
+  isolation: isolate;
+  scroll-padding-inline: calc(var(--scroll-fade-size, 24px) + 8px);
+}
+
+[data-scroll-fade="y"] {
+  scroll-padding-block: calc(var(--scroll-fade-size, 26px) + 8px);
+}
+[data-scroll-fade="x"][data-fade-start="true"][data-fade-end="false"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--scroll-fade-size, 24px), #000 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 var(--scroll-fade-size, 24px), #000 100%);
+}
+
+[data-scroll-fade="x"][data-fade-start="false"][data-fade-end="true"] {
+  -webkit-mask-image: linear-gradient(to right, #000 0, #000 calc(100% - var(--scroll-fade-size, 24px)), transparent 100%);
+  mask-image: linear-gradient(to right, #000 0, #000 calc(100% - var(--scroll-fade-size, 24px)), transparent 100%);
+}
+
+[data-scroll-fade="x"][data-fade-start="true"][data-fade-end="true"] {
+  -webkit-mask-image: linear-gradient(to right, transparent 0, #000 var(--scroll-fade-size, 24px), #000 calc(100% - var(--scroll-fade-size, 24px)), transparent 100%);
+  mask-image: linear-gradient(to right, transparent 0, #000 var(--scroll-fade-size, 24px), #000 calc(100% - var(--scroll-fade-size, 24px)), transparent 100%);
+}
+
+[data-scroll-fade="y"][data-fade-start="true"][data-fade-end="false"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-size, 26px), #000 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-size, 26px), #000 100%);
+}
+
+[data-scroll-fade="y"][data-fade-start="false"][data-fade-end="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - var(--scroll-fade-size, 26px)), transparent 100%);
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - var(--scroll-fade-size, 26px)), transparent 100%);
+}
+
+[data-scroll-fade="y"][data-fade-start="true"][data-fade-end="true"] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-size, 26px), #000 calc(100% - var(--scroll-fade-size, 26px)), transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--scroll-fade-size, 26px), #000 calc(100% - var(--scroll-fade-size, 26px)), transparent 100%);
+}
+
+/* Smooth right-edge fade mask for overflowing horizontal Sliding Desk track (reveals dot-grid cleanly) */
+@property --desk-right-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+
+.desk-track-fade-shell {
+  --desk-right-fade: 0px;
+  transition: --desk-right-fade 220ms var(--ease-silk);
+}
+
+.desk-track-fade-shell[data-fade-right="true"] {
+  --desk-right-fade: 64px;
+  -webkit-mask-image: linear-gradient(
+    to right,
+    #000 0%,
+    #000 calc(100% - var(--desk-right-fade)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to right,
+    #000 0%,
+    #000 calc(100% - var(--desk-right-fade)),
+    transparent 100%
+  );
+}
+
+/* Native macOS AppKit shell integration (exact runtime traffic-light axis alignment + Liquid Glass capsules) */
+.vrn-macos .vrn-macos-titlebar {
+  padding-left: var(--vrn-mac-inset-left, 88px);
+  padding-right: 16px;
+  padding-top: var(--vrn-mac-bar-top, 8px);
+  padding-bottom: 4px;
+  pointer-events: auto;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: padding-left 180ms var(--ease-silk);
+}
+
+.vrn-macos .vrn-macos-titlebar .desk-glass-island {
+  height: 36px;
+  border-radius: 9999px;
+  padding-inline: 6px;
+}
+
+.vrn-macos .vrn-macos-titlebar [role="tablist"] {
+  border-radius: 9999px;
+}
+
+.vrn-macos .vrn-macos-titlebar [data-active-tab] > div > span:first-child {
+  border-radius: 9999px;
+}
+
+@media (max-width: 639px) {
+  .vrn-macos .vrn-macos-titlebar {
+    padding-left: var(--vrn-mac-inset-left, 80px);
+    padding-right: 12px;
+  }
+}

@@ -1,0 +1,3 @@
+- [x] Добавить `.github/workflows/ci.yml`, `release.yml`, `pages.yml`.
+- [x] Добавить `Makefile`, `scripts/install.sh`, `scripts/install.ps1`.
+- [x] Реализовать `scripts/gen_pages.go` и `scripts/gen_pages_test.go`, проверить локальную генерацию `_site` и `go test -race -tags pagesgen ./scripts`.

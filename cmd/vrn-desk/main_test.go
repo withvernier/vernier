@@ -1,0 +1,335 @@
+package main
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"vernier/internal/desk"
+)
+
+func TestResolveServeAddressesAndLoopbackEnforcement(t *testing.T) {
+	bind, host, err := resolveServeAddresses("", 8791, "")
+	if err != nil || bind != "127.0.0.1:8791" || host != "" {
+		t.Fatalf("unexpected default addresses: bind=%q host=%q err=%v", bind, host, err)
+	}
+
+	bind, host, err = resolveServeAddresses("0.0.0.0", 8791, "")
+	if err != nil || bind != "0.0.0.0:8791" || host != "127.0.0.1:8791" {
+		t.Fatalf("unexpected docker addresses: bind=%q host=%q err=%v", bind, host, err)
+	}
+
+	bind, host, err = resolveServeAddresses("0.0.0.0", 8791, "localhost:8791")
+	if err != nil || bind != "0.0.0.0:8791" || host != "localhost:8791" {
+		t.Fatalf("unexpected explicit localhost public-host: bind=%q host=%q err=%v", bind, host, err)
+	}
+
+	if _, _, err := resolveServeAddresses("192.168.1.5", 8791, ""); err == nil {
+		t.Fatal("expected arbitrary listen interface to be rejected")
+	}
+	if _, _, err := resolveServeAddresses("0.0.0.0", 8791, "evil.example:8791"); err == nil {
+		t.Fatal("expected non-loopback public-host to be rejected")
+	}
+}
+
+func TestDockerLoopbackHostHeaderAndPackagingFiles(t *testing.T) {
+	t.Setenv("VRN_OV_URL", "")
+	t.Setenv("VRN_OV_HUB_REPO", "")
+	t.Setenv("VRN_EMBED_URL", "")
+
+	dataDir, err := os.MkdirTemp("/tmp", "ctx-docker-host-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
+	if err := os.Chmod(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	app, err := desk.Open(t.Context(), dataDir, "", "main")
+	if err != nil {
+		t.Fatalf("desk.Open failed: %v", err)
+	}
+	defer app.Close()
+
+	_, expectedHost, err := resolveServeAddresses("0.0.0.0", 8791, "127.0.0.1:8791")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := app.Handler(expectedHost)
+
+	// Allowed loopback Host header succeeds with operator token.
+	okReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8791/api/state", nil)
+	okReq.Host = "127.0.0.1:8791"
+	okReq.Header.Set("X-VRN-Desk", "1")
+	okReq.Header.Set("Authorization", "Bearer "+app.OperatorToken())
+	okRec := httptest.NewRecorder()
+	handler.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for loopback Host, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+
+	// Foreign Host header is rejected with 403 even when listening on 0.0.0.0.
+	badReq := httptest.NewRequest(http.MethodGet, "http://evil.example:8791/api/state", nil)
+	badReq.Host = "evil.example:8791"
+	badReq.Header.Set("X-VRN-Desk", "1")
+	badRec := httptest.NewRecorder()
+	handler.ServeHTTP(badRec, badReq)
+	if badRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for foreign Host, got %d", badRec.Code)
+	}
+
+	// Verify Dockerfile and docker-compose.yml enforce non-root, loopback port publish, and semantic ollama profile.
+	repoRoot := filepath.Clean(filepath.Join("..", ".."))
+	dockerfile, err := os.ReadFile(filepath.Join(repoRoot, "Dockerfile"))
+	if err != nil {
+		t.Fatalf("read Dockerfile: %v", err)
+	}
+	dfText := string(dockerfile)
+	if !strings.Contains(dfText, "postgres:17") || !strings.Contains(dfText, "USER postgres") {
+		t.Fatalf("Dockerfile must use postgres:17 runtime and non-root USER postgres")
+	}
+
+	compose, err := os.ReadFile(filepath.Join(repoRoot, "docker-compose.yml"))
+	if err != nil {
+		t.Fatalf("read docker-compose.yml: %v", err)
+	}
+	composeText := string(compose)
+	for _, want := range []string{"127.0.0.1:", "profiles:", "semantic", "ollama:", "VRN_EMBED_URL"} {
+		if !strings.Contains(composeText, want) {
+			t.Fatalf("docker-compose.yml missing required token %q", want)
+		}
+	}
+}
+
+func setupStaleBinaryRepo(t *testing.T) (repoDir, deskMain, webApp, headSHA, fakeBin string, older, newer time.Time) {
+	t.Helper()
+	repoDir = t.TempDir()
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", repoDir, "-c", "core.hooksPath=/dev/null", "-c", "user.name=Test", "-c", "user.email=test@example.invalid"}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	runGit("init", "--template=", "-b", "main")
+	deskMain = filepath.Join(repoDir, "cmd", "vrn-desk", "main.go")
+	webApp = filepath.Join(repoDir, "web", "src", "App.tsx")
+	for p, body := range map[string]string{
+		deskMain: "package main\n",
+		webApp:   "export const App = () => null;\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(p), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	runGit("add", ".")
+	runGit("commit", "-m", "initial vernier sources")
+	headSHA = runGit("rev-parse", "HEAD")
+
+	fakeBin = filepath.Join(t.TempDir(), "vrn-desk")
+	if err := os.WriteFile(fakeBin, []byte("bin"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Truncate(time.Second).Add(2 * time.Second)
+	older = now.Add(-10 * time.Minute)
+	newer = now.Add(10 * time.Minute)
+	for _, item := range []struct {
+		path string
+		ts   time.Time
+	}{
+		{fakeBin, now},
+		{deskMain, older},
+		{webApp, older},
+	} {
+		if err := os.Chtimes(item.path, item.ts, item.ts); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return repoDir, deskMain, webApp, headSHA, fakeBin, older, newer
+}
+
+func TestDeskBuildInfoAndAPIStateBinaryStale(t *testing.T) {
+	t.Setenv("VRN_OV_URL", "")
+	t.Setenv("VRN_OV_HUB_REPO", "")
+	t.Setenv("VRN_EMBED_URL", "")
+
+	prevVersion, prevCommit, prevTime := buildVersion, buildCommit, buildTime
+	t.Cleanup(func() {
+		buildVersion, buildCommit, buildTime = prevVersion, prevCommit, prevTime
+		desk.SetBuildInfo(desk.BuildInfo{})
+	})
+
+	buildVersion = "v1.2.3"
+	buildCommit = "abcdef123456"
+	buildTime = "2026-12-15T20:00:00Z"
+	gotInfo := resolveDeskBuildInfo()
+	if gotInfo.Version != "v1.2.3" || gotInfo.Commit != "abcdef123456" || gotInfo.BuildTime != "2026-12-15T20:00:00Z" {
+		t.Fatalf("unexpected resolveDeskBuildInfo: %+v", gotInfo)
+	}
+
+	repoDir, deskMain, webApp, headSHA, fakeBin, older, newer := setupStaleBinaryRepo(t)
+	dataDir, err := os.MkdirTemp("/tmp", "vrn-desk-stale-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
+	if err := os.Chmod(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	app, err := desk.OpenProject(t.Context(), dataDir, repoDir, "main")
+	if err != nil {
+		t.Fatalf("desk.OpenProject failed: %v", err)
+	}
+	defer app.Close()
+	handler := app.Handler("127.0.0.1:8791")
+
+	fetchState := func(asAgent bool) (bool, string, bool) {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8791/api/state", nil)
+		req.Host = "127.0.0.1:8791"
+		req.Header.Set("X-VRN-Desk", "1")
+		if asAgent {
+			req.Header.Set("X-VRN-Actor", "agent")
+		} else {
+			req.Header.Set("Authorization", "Bearer "+app.OperatorToken())
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/state (agent=%v): HTTP %d %s", asAgent, rec.Code, rec.Body.String())
+		}
+		var doc map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+			t.Fatalf("decode /api/state: %v", err)
+		}
+		staleVal, ok := doc["binary_stale"].(bool)
+		if !ok {
+			t.Fatalf("missing boolean binary_stale field in /api/state: %v", doc)
+		}
+		reasonRaw, hasReason := doc["binary_stale_reason"]
+		reasonStr, _ := reasonRaw.(string)
+		return staleVal, reasonStr, hasReason
+	}
+
+	desk.SetBuildInfo(desk.BuildInfo{Version: "v1.0.0", Commit: headSHA[:7], ExePath: fakeBin})
+	if stale, reason, hasReason := fetchState(false); stale || hasReason || reason != "" {
+		t.Fatalf("expected fresh binary_stale=false without reason, got stale=%v hasReason=%v reason=%q", stale, hasReason, reason)
+	}
+
+	desk.SetBuildInfo(desk.BuildInfo{Version: "v1.0.0", Commit: "0000000", ExePath: fakeBin})
+	if stale, reason, _ := fetchState(false); !stale || !strings.Contains(reason, "0000000") {
+		t.Fatalf("expected stale=true on commit mismatch, got stale=%v reason=%q", stale, reason)
+	}
+	if agentStale, _, _ := fetchState(true); !agentStale {
+		t.Fatal("expected agent /api/state to also report binary_stale=true")
+	}
+
+	if err := os.Chtimes(webApp, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	desk.SetBuildInfo(desk.BuildInfo{Version: "v1.0.0", Commit: headSHA[:7], ExePath: fakeBin})
+	if stale, reason, _ := fetchState(false); !stale || !strings.Contains(reason, "web/src/App.tsx") {
+		t.Fatalf("expected stale=true for newer web/src/App.tsx, got stale=%v reason=%q", stale, reason)
+	}
+
+	if err := os.Chtimes(webApp, older, older); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(deskMain, newer, newer); err != nil {
+		t.Fatal(err)
+	}
+	desk.SetBuildInfo(desk.BuildInfo{Version: "v1.0.0", Commit: headSHA[:7], ExePath: fakeBin})
+	if stale, reason, _ := fetchState(false); !stale || !strings.Contains(reason, "cmd/vrn-desk/main.go") {
+		t.Fatalf("expected stale=true for newer cmd/vrn-desk/main.go, got stale=%v reason=%q", stale, reason)
+	}
+}
+
+func TestOpenProjectAutoDetectsDevelopBranch(t *testing.T) {
+	t.Setenv("VRN_OV_URL", "")
+	t.Setenv("VRN_OV_HUB_REPO", "")
+	t.Setenv("VRN_EMBED_URL", "")
+
+	repoDir := t.TempDir()
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{
+			"-C", repoDir,
+			"-c", "core.hooksPath=/dev/null",
+			"-c", "commit.gpgSign=false",
+			"-c", "user.name=Test",
+			"-c", "user.email=test@example.invalid",
+		}, args...)...)
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + os.Getenv("HOME"),
+			"LC_ALL=C",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_NOSYSTEM=1",
+		}
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	runGit("init", "--template=", "-b", "develop")
+	runGit("commit", "--allow-empty", "-m", "init: develop only repo")
+
+	dataDir, err := os.MkdirTemp("/tmp", "vrn-desk-auto-branch-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
+	if err := os.Chmod(dataDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	app, err := desk.OpenProject(t.Context(), dataDir, repoDir, "")
+	if err != nil {
+		t.Fatalf("desk.OpenProject with empty branch on develop-only repo failed: %v", err)
+	}
+	defer app.Close()
+
+	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8791/api/state", nil)
+	req.Host = "127.0.0.1:8791"
+	req.Header.Set("X-VRN-Desk", "1")
+	req.Header.Set("Authorization", "Bearer "+app.OperatorToken())
+	rec := httptest.NewRecorder()
+	app.Handler("127.0.0.1:8791").ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/state: HTTP %d %s", rec.Code, rec.Body.String())
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
+		t.Fatalf("decode /api/state: %v", err)
+	}
+	if !strings.Contains(rec.Body.String(), `"develop"`) {
+		t.Fatalf("expected /api/state to reference auto-detected branch develop, got: %s", rec.Body.String())
+	}
+
+	demoDir, err := os.MkdirTemp("/tmp", "vrn-desk-demo-auto-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(demoDir) })
+	if err := os.Chmod(demoDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	demoApp, err := desk.Open(t.Context(), demoDir, "", "")
+	if err != nil {
+		t.Fatalf("desk.Open demo with empty branch failed: %v", err)
+	}
+	defer demoApp.Close()
+}

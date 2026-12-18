@@ -1,0 +1,104 @@
+package desk
+
+import (
+	_ "embed"
+	"errors"
+	"slices"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/desk/dbgen"
+)
+
+//go:embed extensions.sql
+var extensions string
+
+func (w work) ask(c Command, out *actionResult) (string, error) {
+	if c.Task == "" || c.ID != 0 || len(c.Options) < 2 || len(c.Options) > 8 {
+		return "", problem("Для вопроса нужны задача и от двух до восьми вариантов")
+	}
+	seen := map[string]bool{}
+	for i, value := range c.Options {
+		value = strings.TrimSpace(value)
+		key := strings.ToLower(value)
+		if key == "" || seen[key] || len([]rune(value)) > 120 || strings.ContainsAny(value, "\r\n") {
+			return "", problem("Укажите разные варианты длиной до 120 символов")
+		}
+		seen[key] = true
+		c.Options[i] = value
+	}
+	if err := checkNoSecrets(w.Context, append([]string{c.Title, c.Body}, c.Options...)...); err != nil {
+		return "", err
+	}
+	type impactKey struct{ task, option string }
+	seenImpact := map[impactKey]bool{}
+	impacts := make([]QuestionImpact, 0, len(c.Impacts))
+	for _, imp := range c.Impacts {
+		imp.Task = strings.TrimSpace(imp.Task)
+		imp.Option = strings.TrimSpace(imp.Option)
+		imp.Reason = strings.TrimSpace(imp.Reason)
+		if imp.Task == "" {
+			return "", problem("Для связи ожидания укажите рабочую задачу")
+		}
+		if len([]rune(imp.Reason)) > 240 || strings.ContainsAny(imp.Reason, "\r\n") {
+			return "", problem("Причина ожидания должна быть одной строкой до 240 символов")
+		}
+		if err := checkNoSecrets(w.Context, imp.Reason); err != nil {
+			return "", err
+		}
+		if imp.Option != "" && !slices.Contains(c.Options, imp.Option) {
+			return "", problem("Вариант в связи ожидания должен совпадать с одним из вариантов вопроса")
+		}
+		k := impactKey{imp.Task, imp.Option}
+		if seenImpact[k] {
+			return "", problem("Повторяющаяся связь ожидания для задачи и варианта")
+		}
+		seenImpact[k] = true
+		kind, err := dbgen.New(w.Tx).QuestionGetTaskKind(w.Context, imp.Task)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", problem("Для связи ожидания укажите существующую рабочую задачу")
+		}
+		if err != nil {
+			return "", err
+		}
+		if kind != "work" {
+			return "", problem("Связь ожидания допускается только для рабочей задачи")
+		}
+		impacts = append(impacts, imp)
+	}
+	if c.Sender == "" {
+		c.Sender = "Vernier"
+	}
+	task, id, err := w.receiveID(c, "local", "")
+	if err != nil {
+		return "", err
+	}
+	out.Letter = id
+	q := dbgen.New(w.Tx)
+	if err := q.QuestionInsert(w.Context, dbgen.QuestionInsertParams{
+		LetterID: id,
+		TaskID:   task,
+		Options:  c.Options,
+	}); err != nil {
+		return "", err
+	}
+	for _, imp := range impacts {
+		if err := q.QuestionInsertImpact(w.Context, dbgen.QuestionInsertImpactParams{
+			LetterID:    id,
+			Column2:     imp.Task,
+			OptionValue: imp.Option,
+			Reason:      imp.Reason,
+		}); err != nil {
+			return "", err
+		}
+	}
+	return task, nil
+}
+
+func (w work) answer(c Command) (string, error) {
+	return dbgen.New(w.Tx).QuestionAnswer(w.Context, dbgen.QuestionAnswerParams{
+		Answer:   c.Answer,
+		LetterID: c.ID,
+	})
+}

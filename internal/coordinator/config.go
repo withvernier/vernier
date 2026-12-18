@@ -1,0 +1,444 @@
+package coordinator
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/fsnotify/fsnotify"
+	"github.com/go-viper/mapstructure/v2"
+	"github.com/gofrs/flock"
+	"github.com/google/renameio/v2"
+	"github.com/knadh/koanf/parsers/yaml"
+	"github.com/knadh/koanf/providers/env/v2"
+	"github.com/knadh/koanf/providers/rawbytes"
+	"github.com/knadh/koanf/v2"
+	yamlv3 "gopkg.in/yaml.v3"
+)
+
+const (
+	CoordinatorConfigFilename = "coordinator.yaml"
+	RunnersConfigFilename     = "runners.yaml"
+
+	koanfDelim         = "::"
+	maxConfigFileBytes = 256 << 10
+	watchDebounce      = 100 * time.Millisecond
+)
+
+var (
+	// ErrInsecureConfigPath indicates a symlink, wrong owner, hardlink, or permission != 0600.
+	ErrInsecureConfigPath = errors.New("небезопасный файл конфигурации координатора")
+)
+
+// DefaultConfigDir returns ~/.vernier for operator-owned coordinator configs.
+func DefaultConfigDir() (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", fmt.Errorf("resolve user home dir: %w", err)
+	}
+	return filepath.Join(home, ".vernier"), nil
+}
+
+// ownedCheckPath checks that info belongs to the current effective UID and (for files) has a single link.
+func ownedCheckPath(info os.FileInfo) bool {
+	stat, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(stat.Uid) == os.Geteuid() && (info.IsDir() || stat.Nlink == 1)
+}
+
+// readSecureConfigFile reads a private operator config file without TOCTOU races.
+// It rejects symlinks, non-regular files, wrong ownership, extra hardlinks, and mode != 0600.
+func readSecureConfigFile(path string) ([]byte, bool, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, false, nil
+	}
+	dir := filepath.Dir(path)
+	dirInfo, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", ErrInsecureConfigPath, err)
+	}
+	if !dirInfo.IsDir() || !ownedCheckPath(dirInfo) || dirInfo.Mode().Perm()&0o022 != 0 {
+		return nil, false, fmt.Errorf("%w: каталог %s должен принадлежать оператору без прав записи для group/other", ErrInsecureConfigPath, dir)
+	}
+
+	before, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return nil, false, nil
+	}
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: %v", ErrInsecureConfigPath, err)
+	}
+	if before.Mode()&os.ModeSymlink != 0 || !before.Mode().IsRegular() {
+		return nil, false, fmt.Errorf("%w: %s не является обычным файлом (симлинки запрещены)", ErrInsecureConfigPath, path)
+	}
+	if !ownedCheckPath(before) {
+		return nil, false, fmt.Errorf("%w: %s не принадлежит текущему пользователю или имеет жёсткие ссылки", ErrInsecureConfigPath, path)
+	}
+	if before.Mode().Perm() != 0o600 {
+		return nil, false, fmt.Errorf("%w: %s имеет права %04o (требуется строго 0600)", ErrInsecureConfigPath, path, before.Mode().Perm())
+	}
+
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, false, fmt.Errorf("%w: open %s: %v", ErrInsecureConfigPath, path, err)
+	}
+	defer f.Close()
+
+	opened, err := f.Stat()
+	if err != nil || !os.SameFile(opened, before) || !opened.Mode().IsRegular() || !ownedCheckPath(opened) || opened.Mode().Perm() != 0o600 {
+		return nil, false, fmt.Errorf("%w: файл %s изменился при открытии или нарушает права 0600", ErrInsecureConfigPath, path)
+	}
+
+	data, err := io.ReadAll(io.LimitReader(f, maxConfigFileBytes+1))
+	if err != nil {
+		return nil, false, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(data) > maxConfigFileBytes {
+		return nil, false, fmt.Errorf("%w: %s превышает лимит %d байт", ErrInsecureConfigPath, path, maxConfigFileBytes)
+	}
+	return data, true, nil
+}
+
+func unmarshalStrict(k *koanf.Koanf, dst any) error {
+	return k.UnmarshalWithConf("", dst, koanf.UnmarshalConf{
+		Tag: "koanf",
+		DecoderConfig: &mapstructure.DecoderConfig{
+			Result:           dst,
+			TagName:          "koanf",
+			ErrorUnused:      true,
+			WeaklyTypedInput: true,
+		},
+	})
+}
+
+func resolveConfigDir(opts LoadOptions) (string, error) {
+	if strings.TrimSpace(opts.ConfigDir) != "" {
+		return opts.ConfigDir, nil
+	}
+	return DefaultConfigDir()
+}
+
+// LoadCoordinatorConfig loads defaults, global coordinator.yaml, per-project overrides,
+// and VRN_COORDINATOR_* environment variables via koanf/v2 with strict unknown-key rejection.
+func LoadCoordinatorConfig(opts LoadOptions) (CoordinatorConfig, error) {
+	cfg := DefaultCoordinatorConfig()
+	dir, err := resolveConfigDir(opts)
+	if err != nil {
+		return CoordinatorConfig{}, err
+	}
+
+	k := koanf.New(koanfDelim)
+	globalPath := filepath.Join(dir, CoordinatorConfigFilename)
+	if data, exists, err := readSecureConfigFile(globalPath); err != nil {
+		return CoordinatorConfig{}, err
+	} else if exists && len(strings.TrimSpace(string(data))) > 0 {
+		if err := k.Load(rawbytes.Provider(data), yaml.Parser()); err != nil {
+			return CoordinatorConfig{}, fmt.Errorf("parse %s: %w", globalPath, err)
+		}
+	}
+
+	if err := unmarshalStrict(k, &cfg); err != nil {
+		return CoordinatorConfig{}, fmt.Errorf("invalid %s: %w", CoordinatorConfigFilename, err)
+	}
+
+	if opts.ProjectKey != "" {
+		if ov, ok := cfg.Projects[opts.ProjectKey]; ok {
+			applyProjectOverride(&cfg, ov)
+		}
+	}
+
+	if strings.TrimSpace(opts.ProjectConfigPath) != "" {
+		if err := loadProjectCoordinatorFile(opts.ProjectConfigPath, &cfg); err != nil {
+			return CoordinatorConfig{}, err
+		}
+	}
+
+	if err := loadCoordinatorEnv(opts.Environ, &cfg); err != nil {
+		return CoordinatorConfig{}, err
+	}
+
+	if err := ValidateCoordinatorConfig(cfg); err != nil {
+		return CoordinatorConfig{}, err
+	}
+	return cfg, nil
+}
+
+func applyProjectOverride(cfg *CoordinatorConfig, ov ProjectOverride) {
+	if ov.Mode != "" {
+		cfg.Mode = ov.Mode
+	}
+	if ov.MaxParallel != nil {
+		cfg.MaxParallel = *ov.MaxParallel
+	}
+	if ov.WaveBudget != nil {
+		cfg.WaveBudget = *ov.WaveBudget
+	}
+	if ov.DefaultProfile != "" {
+		cfg.DefaultProfile = ov.DefaultProfile
+	}
+	if ov.IdleTimeout != "" {
+		cfg.IdleTimeout = ov.IdleTimeout
+	}
+	if ov.MaxRuntime != "" {
+		cfg.MaxRuntime = ov.MaxRuntime
+	}
+}
+
+func loadProjectCoordinatorFile(path string, cfg *CoordinatorConfig) error {
+	data, exists, err := readSecureConfigFile(path)
+	if err != nil {
+		return err
+	}
+	if !exists || len(strings.TrimSpace(string(data))) == 0 {
+		return nil
+	}
+	pk := koanf.New(koanfDelim)
+	if err := pk.Load(rawbytes.Provider(data), yaml.Parser()); err != nil {
+		return fmt.Errorf("parse %s: %w", path, err)
+	}
+	var ov ProjectOverride
+	if err := unmarshalStrict(pk, &ov); err != nil {
+		return fmt.Errorf("invalid project override %s: %w", path, err)
+	}
+	applyProjectOverride(cfg, ov)
+	return nil
+}
+
+func loadCoordinatorEnv(environFn func() []string, cfg *CoordinatorConfig) error {
+	ek := koanf.New(koanfDelim)
+	err := ek.Load(env.Provider(koanfDelim, env.Opt{
+		Prefix:      "VRN_COORDINATOR_",
+		EnvironFunc: environFn,
+		TransformFunc: func(k, v string) (string, any) {
+			trimmed := strings.TrimPrefix(k, "VRN_COORDINATOR_")
+			if trimmed == "" {
+				return "", nil
+			}
+			return strings.ToLower(trimmed), v
+		},
+	}), nil)
+	if err != nil {
+		return fmt.Errorf("load VRN_COORDINATOR_* env: %w", err)
+	}
+	if len(ek.Keys()) == 0 {
+		return nil
+	}
+	if err := unmarshalStrict(ek, cfg); err != nil {
+		return fmt.Errorf("invalid VRN_COORDINATOR_* env: %w", err)
+	}
+	return nil
+}
+
+// LoadRunnersConfig loads runners.yaml (+ optional per-project runners override) via koanf/v2,
+// strictly rejecting unknown keys and insecure permissions while preserving key casing.
+func LoadRunnersConfig(opts LoadOptions) (RunnersConfig, error) {
+	cfg := DefaultRunnersConfig()
+	dir, err := resolveConfigDir(opts)
+	if err != nil {
+		return RunnersConfig{}, err
+	}
+
+	k := koanf.New(koanfDelim)
+	globalPath := filepath.Join(dir, RunnersConfigFilename)
+	if data, exists, err := readSecureConfigFile(globalPath); err != nil {
+		return RunnersConfig{}, err
+	} else if exists && len(strings.TrimSpace(string(data))) > 0 {
+		if err := k.Load(rawbytes.Provider(data), yaml.Parser()); err != nil {
+			return RunnersConfig{}, fmt.Errorf("parse %s: %w", globalPath, err)
+		}
+	}
+
+	if strings.TrimSpace(opts.ProjectRunnersPath) != "" {
+		if data, exists, err := readSecureConfigFile(opts.ProjectRunnersPath); err != nil {
+			return RunnersConfig{}, err
+		} else if exists && len(strings.TrimSpace(string(data))) > 0 {
+			if err := k.Load(rawbytes.Provider(data), yaml.Parser()); err != nil {
+				return RunnersConfig{}, fmt.Errorf("parse %s: %w", opts.ProjectRunnersPath, err)
+			}
+		}
+	}
+
+	if err := unmarshalStrict(k, &cfg); err != nil {
+		return RunnersConfig{}, fmt.Errorf("invalid %s: %w", RunnersConfigFilename, err)
+	}
+	if cfg.Profiles == nil {
+		cfg.Profiles = map[string]RunnerProfile{}
+	}
+	if err := ValidateRunnersConfig(cfg); err != nil {
+		return RunnersConfig{}, err
+	}
+	return cfg, nil
+}
+
+func writeSecureConfigFile(path string, v any) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create config dir %s: %w", dir, err)
+	}
+	if info, err := os.Lstat(path); err == nil {
+		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+			return fmt.Errorf("%w: отказ записи в симлинк %s", ErrInsecureConfigPath, path)
+		}
+	}
+	data, err := yamlv3.Marshal(v)
+	if err != nil {
+		return fmt.Errorf("marshal yaml: %w", err)
+	}
+	lockPath := path + ".lock"
+	fileLock := flock.New(lockPath)
+	if err := fileLock.Lock(); err != nil {
+		return fmt.Errorf("lock %s: %w", lockPath, err)
+	}
+	defer func() {
+		_ = fileLock.Unlock()
+		_ = os.Chmod(lockPath, 0o600)
+	}()
+	_ = os.Chmod(lockPath, 0o600)
+	if err := renameio.WriteFile(path, data, 0o600); err != nil {
+		return fmt.Errorf("atomic write %s: %w", path, err)
+	}
+	return nil
+}
+
+// SaveCoordinatorConfig validates and atomically writes coordinator.yaml with mode 0600.
+func SaveCoordinatorConfig(path string, cfg CoordinatorConfig) error {
+	if err := ValidateCoordinatorConfig(cfg); err != nil {
+		return err
+	}
+	return writeSecureConfigFile(path, cfg)
+}
+
+// SaveRunnersConfig validates and atomically writes runners.yaml with mode 0600.
+func SaveRunnersConfig(path string, cfg RunnersConfig) error {
+	if err := ValidateRunnersConfig(cfg); err != nil {
+		return err
+	}
+	return writeSecureConfigFile(path, cfg)
+}
+
+// ConfigWatcher monitors coordinator.yaml and runners.yaml for atomic updates via fsnotify.
+type ConfigWatcher struct {
+	watcher  *fsnotify.Watcher
+	opts     LoadOptions
+	onReload func(CoordinatorConfig, RunnersConfig)
+	onError  func(error)
+	done     chan struct{}
+	once     sync.Once
+}
+
+// NewConfigWatcher starts watching the config directory and triggers onReload after changes.
+func NewConfigWatcher(opts LoadOptions, onReload func(CoordinatorConfig, RunnersConfig), onError func(error)) (*ConfigWatcher, error) {
+	dir, err := resolveConfigDir(opts)
+	if err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, fmt.Errorf("prepare watched config dir: %w", err)
+	}
+	w, err := fsnotify.NewWatcher()
+	if err != nil {
+		return nil, err
+	}
+	if err := w.Add(dir); err != nil {
+		_ = w.Close()
+		return nil, err
+	}
+	cw := &ConfigWatcher{
+		watcher:  w,
+		opts:     opts,
+		onReload: onReload,
+		onError:  onError,
+		done:     make(chan struct{}),
+	}
+	go cw.loop()
+	return cw, nil
+}
+
+func (cw *ConfigWatcher) loop() {
+	defer close(cw.done)
+	var timer *time.Timer
+	var timerCh <-chan time.Time
+	resetDebounce := func() {
+		if timer == nil {
+			timer = time.NewTimer(watchDebounce)
+			timerCh = timer.C
+			return
+		}
+		if !timer.Stop() {
+			select {
+			case <-timer.C:
+			default:
+			}
+		}
+		timer.Reset(watchDebounce)
+	}
+	defer func() {
+		if timer != nil {
+			timer.Stop()
+		}
+	}()
+
+	for {
+		select {
+		case ev, ok := <-cw.watcher.Events:
+			if !ok {
+				return
+			}
+			base := filepath.Base(ev.Name)
+			if base == CoordinatorConfigFilename || base == RunnersConfigFilename {
+				resetDebounce()
+			}
+		case err, ok := <-cw.watcher.Errors:
+			if !ok {
+				return
+			}
+			if cw.onError != nil && err != nil {
+				cw.onError(err)
+			}
+		case <-timerCh:
+			timerCh = nil
+			cw.reload()
+		}
+	}
+}
+
+func (cw *ConfigWatcher) reload() {
+	coordCfg, err := LoadCoordinatorConfig(cw.opts)
+	if err != nil {
+		if cw.onError != nil {
+			cw.onError(err)
+		}
+		return
+	}
+	runnersCfg, err := LoadRunnersConfig(cw.opts)
+	if err != nil {
+		if cw.onError != nil {
+			cw.onError(err)
+		}
+		return
+	}
+	if cw.onReload != nil {
+		cw.onReload(coordCfg, runnersCfg)
+	}
+}
+
+// Close stops watching config changes and waits for the watcher goroutine to exit.
+func (cw *ConfigWatcher) Close() error {
+	if cw == nil {
+		return nil
+	}
+	var err error
+	cw.once.Do(func() {
+		err = cw.watcher.Close()
+		<-cw.done
+	})
+	return err
+}

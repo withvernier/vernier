@@ -1,0 +1,296 @@
+import {
+  Bot,
+  MessageSquare,
+  RotateCcw,
+  Send,
+  Sparkles,
+  User,
+} from "lucide-react";
+import * as React from "react";
+import { Status } from "@/components/dice/status";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Card } from "@/components/ui/card";
+import { CopyChip } from "@/components/ui/copy-chip";
+import { Input } from "@/components/ui/input";
+import { buildChatTimeline } from "./agent-chat-message";
+import { ChatActionCardMessage } from "./chat-action-card-message";
+import type {
+  ChiefChatEntry,
+  CoordinatorActionCardView,
+  CoordinatorCardDecideRequest,
+  CoordinatorChiefStatusResponse,
+  CoordinatorChiefWakeRequest,
+} from "./types";
+
+export interface CoordinatorChiefChatProps {
+  chiefStatus: CoordinatorChiefStatusResponse | null;
+  cards: CoordinatorActionCardView[];
+  cardsStateDigest?: string;
+  chatEntries: ChiefChatEntry[];
+  expiredCardIds?: Record<number, string>;
+  chiefProfile?: string;
+  enabled: boolean;
+  busyAction: string | null;
+  onWake: (req: CoordinatorChiefWakeRequest) => Promise<unknown> | void;
+  onResetSession: (reason?: string) => Promise<unknown> | void;
+  onDecideCard: (
+    id: number,
+    req: CoordinatorCardDecideRequest,
+  ) => Promise<unknown> | void;
+  onRebuildExpiredCard?: (
+    card: CoordinatorActionCardView,
+  ) => Promise<unknown> | void;
+  onOpenTask?: (taskKey: string) => void;
+}
+
+const MONO = "font-mono text-[10.5px] text-muted-foreground";
+const ROLE_TONE = {
+  operator: "ml-6 border-border bg-surface-subtle/75",
+  system:
+    "border-dashed border-border-subtle bg-surface/60 text-muted-foreground",
+  chief: "mr-4 border-border-subtle bg-surface/95",
+} as const;
+
+function ChiefSessionBar(p: CoordinatorChiefChatProps) {
+  const st = p.chiefStatus?.session;
+  const set = p.chiefStatus?.settings;
+  const prof = st?.profile_id || p.chiefProfile || set?.chief_profile || "авто";
+  const act = st?.status === "active";
+  const maxT = set?.max_turns_per_session ?? 0;
+  const tok =
+    st && (st.tokens_in > 0 || st.tokens_out > 0)
+      ? ` · токены: ${st.tokens_in}↑/${st.tokens_out}↓`
+      : "";
+  const spin =
+    p.busyAction === "chief-reset" ? "size-3 animate-spin" : "size-3";
+  return (
+    <Card
+      data-chief-session-bar="true"
+      className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5 text-[11.5px] bg-surface/92"
+    >
+      <div className="flex flex-wrap items-center gap-2 min-w-0">
+        <Status
+          variant={act ? "success" : "neutral"}
+          ping={p.busyAction === "chief-wake"}
+        >
+          {act ? "Сессия активна" : st?.status || "Ожидание"}
+        </Status>
+        <Badge variant="outline" mono className="text-[10.5px]">
+          профиль: {prof}
+        </Badge>
+        {st?.cli_session_id ? (
+          <CopyChip
+            value={st.cli_session_id}
+            display={`cli:${st.cli_session_id.slice(0, 14)}`}
+          />
+        ) : (
+          <span className={MONO}>cli_session_id: новая</span>
+        )}
+        {st && (
+          <span className={MONO}>
+            ходов: {st.turn_count}
+            {maxT > 0 ? `/${maxT}` : ""}
+            {tok}
+          </span>
+        )}
+      </div>
+      <Button
+        variant="outline"
+        size="xs"
+        data-chief-session-reset="true"
+        disabled={!p.enabled || Boolean(p.busyAction)}
+        onClick={() => void p.onResetSession("Ручной сброс сессии оператором")}
+      >
+        <RotateCcw className={spin} />
+        Сбросить сессию
+      </Button>
+    </Card>
+  );
+}
+
+function ChatTimelineEntry({ entry }: { entry: ChiefChatEntry }) {
+  const r = entry.role;
+  const Icon = r === "operator" ? User : r === "system" ? Sparkles : Bot;
+  const lbl =
+    r === "operator"
+      ? "Оператор"
+      : r === "system"
+        ? "Система"
+        : "Шеф-Координатор";
+  const st = entry.turn?.status;
+  return (
+    <div
+      data-chief-chat-entry={r}
+      className={`rounded-xl border px-3 py-2 text-[12px] space-y-1 ${ROLE_TONE[r]}`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5 font-medium text-foreground-secondary">
+          <Icon className={r === "chief" ? "size-3 text-info-fg" : "size-3"} />
+          {lbl}
+        </span>
+        <div className="flex items-center gap-1.5 font-mono">
+          {entry.turn?.id ? <span>ход #{entry.turn.id}</span> : null}
+          {st && (
+            <Badge
+              variant={st === "failed" ? "danger" : "neutral"}
+              mono
+              className="text-[9.5px]"
+            >
+              {st}
+            </Badge>
+          )}
+        </div>
+      </div>
+      <p className="whitespace-pre-wrap leading-relaxed text-foreground [overflow-wrap:anywhere]">
+        {entry.text}
+      </p>
+      {entry.turn?.error_message && entry.turn.error_message !== entry.text && (
+        <div className="rounded-md border border-danger-border/70 bg-danger-bg/50 px-2 py-1 text-[11px] text-danger-fg">
+          {entry.turn.error_message}
+        </div>
+      )}
+      {entry.deferredCount ? (
+        <div className="text-[10.5px] text-muted-foreground">
+          Отложено по бюджету вмешательств: {entry.deferredCount}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function ChiefChatComposer(p: CoordinatorChiefChatProps) {
+  const [text, setText] = React.useState("");
+  const [intake, setIntake] = React.useState(true);
+  const busy = Boolean(p.busyAction);
+  const onSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = text.trim();
+    if (!p.enabled || busy || !trimmed) return;
+    setText("");
+    void p.onWake({
+      instruction: trimmed,
+      include_intake: intake,
+      profile_id: p.chiefProfile || undefined,
+    });
+  };
+  return (
+    <form
+      onSubmit={onSubmit}
+      data-chief-chat-form="true"
+      className="shrink-0 space-y-2 border-t border-border-subtle bg-surface px-3 py-2.5"
+    >
+      <div className="flex items-center gap-2">
+        <Input
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          disabled={busy}
+          data-chief-chat-input="true"
+          placeholder="Инструкция Шефу (например: разбери очередь и предложи волну)…"
+          className="h-8 flex-1 text-[12px]"
+        />
+        <Button
+          type="submit"
+          variant="primary"
+          size="sm"
+          data-chief-chat-send="true"
+          disabled={busy || !text.trim()}
+        >
+          <Send className="size-3.5" />
+          {p.busyAction === "chief-wake" ? "Думает…" : "Отправить"}
+        </Button>
+      </div>
+      <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground cursor-pointer">
+        <input
+          type="checkbox"
+          checked={intake}
+          onChange={(e) => setIntake(e.target.checked)}
+          className="rounded border-border"
+        />
+        Включать сводки Quarantined Intake в контекст хода
+      </label>
+    </form>
+  );
+}
+
+export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
+  const timeline = buildChatTimeline(p.chatEntries, p.cards);
+  if (!p.enabled) {
+    return (
+      <div className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-10 text-center text-[12.5px] text-muted-foreground">
+        Чат Шеф-Координатора и Action Cards доступны в Live-режиме при
+        подключении к vrn-desk.
+      </div>
+    );
+  }
+  const summary = p.chiefStatus?.session?.compaction_summary;
+  const quick = {
+    instruction: "Проверь текущую очередь и состояние запусков",
+    include_intake: true,
+  };
+  const renderCard = (card: CoordinatorActionCardView) => (
+    <ChatActionCardMessage
+      key={card.id}
+      card={card}
+      stateDigest={p.cardsStateDigest}
+      expiredReason={p.expiredCardIds?.[card.id]}
+      enabled={p.enabled}
+      busyAction={p.busyAction}
+      onDecide={p.onDecideCard}
+      onRebuildExpired={p.onRebuildExpiredCard}
+      onOpenTask={p.onOpenTask}
+    />
+  );
+  return (
+    <div
+      data-coordinator-chief-chat="true"
+      className="flex min-w-0 flex-1 flex-col gap-2.5 lg:min-h-0"
+    >
+      <ChiefSessionBar {...p} />
+      <Card className="flex min-h-[300px] flex-1 flex-col overflow-hidden bg-surface/92">
+        <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3 no-scrollbar">
+          {summary && (
+            <div className="rounded-lg border border-border-subtle bg-surface-subtle/50 px-3 py-2 text-[11px] text-muted-foreground">
+              Сводка контекста: {summary}
+            </div>
+          )}
+          {timeline.length === 0 ? (
+            <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2 text-center text-[12px] text-muted-foreground">
+              <MessageSquare className="size-5 text-muted-foreground/70" />
+              <span>Задайте вопрос или инструкцию Шеф-Координатору.</span>
+              <Button
+                variant="outline"
+                size="xs"
+                data-chief-quick-wake="true"
+                disabled={Boolean(p.busyAction)}
+                onClick={() => void p.onWake(quick)}
+              >
+                <Sparkles className="size-3" />
+                Проверить состояние сейчас
+              </Button>
+            </div>
+          ) : (
+            timeline.map((item) =>
+              item.kind === "entry" ? (
+                <div key={item.key} className="space-y-2">
+                  <ChatTimelineEntry entry={item.entry} />
+                  {item.turnCards.length > 0 && (
+                    <div
+                      className="space-y-2"
+                      data-agent-chat-inline-cards={item.entry.turn?.id}
+                    >
+                      {item.turnCards.map(renderCard)}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                renderCard(item.card)
+              ),
+            )
+          )}
+        </div>
+        <ChiefChatComposer {...p} />
+      </Card>
+    </div>
+  );
+}

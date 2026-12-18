@@ -1,0 +1,51 @@
+{
+  "dataset": "synthetic",
+  "runs": [
+    {
+      "participant": "demo-01",
+      "pair": "bug",
+      "cohort": 1,
+      "attempts": [
+        {
+          "mode": "vernier", "variant": "a", "outcome": "accepted",
+          "elapsed_seconds": 540, "active_seconds": 150, "interventions": 1,
+          "returns": 0, "tokens": 2700, "defects": 0
+        },
+        {
+          "mode": "baseline", "variant": "b", "outcome": "accepted",
+          "elapsed_seconds": 480, "active_seconds": 205, "interventions": 2,
+          "returns": 1, "tokens": null, "defects": 1
+        }
+      ]
+    },
+    {
+      "participant": "demo-01",
+      "pair": "feature",
+      "cohort": 1,
+      "attempts": [
+        {
+          "mode": "baseline", "variant": "a", "outcome": "unfinished",
+          "elapsed_seconds": 900, "active_seconds": 285, "interventions": 3,
+          "returns": 1, "tokens": 4100
+        },
+        {
+          "mode": "vernier", "variant": "b", "outcome": "accepted",
+          "elapsed_seconds": 660, "active_seconds": 230, "interventions": 2,
+          "returns": 0, "tokens": 3900, "defects": 0
+        }
+      ]
+    },
+    {
+      "participant": "demo-01",
+      "pair": "merge",
+      "cohort": 1,
+      "attempts": [
+        {
+          "mode": "vernier", "variant": "b", "outcome": "unfinished",
+          "elapsed_seconds": 900, "active_seconds": null, "interventions": 2,
+          "returns": 0
+        }
+      ]
+    }
+  ]
+}

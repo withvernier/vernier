@@ -1,0 +1,441 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Vernier</title>
+    <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+    <script src="/boot-init.js"></script>
+    <style>
+      #vrn-boot-splash {
+        --sp-bg: oklch(0.968 0.003 85);
+        --sp-dot: oklch(0.175 0.006 260 / 9%);
+        --sp-fg: oklch(0.165 0.008 260);
+        --sp-muted: oklch(0.47 0.01 260);
+        --sp-card: oklch(0.19 0.008 260);
+        --sp-card-stroke: oklch(0.985 0.002 85);
+        --sp-card-sub: oklch(0.72 0.006 260);
+        --sp-ring: oklch(0.835 0.006 85);
+        --sp-accent: oklch(0.45 0.11 155);
+        --sp-glint: oklch(0.58 0.13 155);
+        position: fixed;
+        inset: 0;
+        z-index: 9999;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        background-color: var(--sp-bg);
+        background-image:
+          radial-gradient(circle at 50% 48%, transparent 0%, var(--sp-bg) 74%),
+          radial-gradient(var(--sp-dot) 1px, transparent 1px);
+        background-size: 100% 100%, 24px 24px;
+        color: var(--sp-fg);
+        font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", system-ui, sans-serif;
+        transition:
+          opacity 360ms cubic-bezier(0.22, 1, 0.36, 1),
+          transform 360ms cubic-bezier(0.22, 1, 0.36, 1),
+          filter 360ms cubic-bezier(0.22, 1, 0.36, 1);
+        will-change: opacity, transform;
+      }
+
+      html.dark #vrn-boot-splash {
+        --sp-bg: oklch(0.145 0.006 260);
+        --sp-dot: oklch(1 0 0 / 5.5%);
+        --sp-fg: oklch(0.945 0.005 85);
+        --sp-muted: oklch(0.675 0.010 255);
+        --sp-card: oklch(0.232 0.008 260);
+        --sp-card-stroke: oklch(0.92 0.004 85);
+        --sp-card-sub: oklch(0.68 0.006 265);
+        --sp-ring: oklch(1 0 0 / 14%);
+        --sp-accent: oklch(0.76 0.12 156);
+        --sp-glint: oklch(0.83 0.125 156);
+      }
+
+      html[data-theme="alabaster"] #vrn-boot-splash {
+        --sp-bg: oklch(0.968 0.003 85);
+        --sp-fg: oklch(0.165 0.008 260);
+        --sp-muted: oklch(0.47 0.01 260);
+        --sp-card: oklch(0.19 0.008 260);
+      }
+
+      html[data-theme="paper"] #vrn-boot-splash {
+        --sp-bg: oklch(0.955 0.014 82);
+        --sp-fg: oklch(0.20 0.015 65);
+        --sp-muted: oklch(0.48 0.016 68);
+        --sp-card: oklch(0.24 0.022 58);
+      }
+
+      html[data-theme="nordic-light"] #vrn-boot-splash {
+        --sp-bg: oklch(0.962 0.008 242);
+        --sp-fg: oklch(0.185 0.018 252);
+        --sp-muted: oklch(0.475 0.018 248);
+        --sp-card: oklch(0.355 0.092 250);
+      }
+
+      html[data-theme="sage-light"] #vrn-boot-splash {
+        --sp-bg: oklch(0.955 0.012 155);
+        --sp-fg: oklch(0.185 0.018 160);
+        --sp-muted: oklch(0.465 0.016 156);
+        --sp-card: oklch(0.35 0.072 158);
+      }
+
+      html[data-theme="rose-light"] #vrn-boot-splash {
+        --sp-bg: oklch(0.962 0.014 48);
+        --sp-fg: oklch(0.22 0.030 300);
+        --sp-muted: oklch(0.48 0.024 305);
+        --sp-card: oklch(0.38 0.095 345);
+      }
+
+      html[data-theme="graphite"] #vrn-boot-splash {
+        --sp-bg: oklch(0.145 0.006 260);
+        --sp-fg: oklch(0.945 0.005 85);
+        --sp-muted: oklch(0.675 0.010 255);
+        --sp-card: oklch(0.232 0.008 260);
+      }
+
+      html[data-theme="midnight"] #vrn-boot-splash {
+        --sp-bg: oklch(0.145 0.022 256);
+        --sp-fg: oklch(0.94 0.008 240);
+        --sp-muted: oklch(0.675 0.020 248);
+        --sp-card: oklch(0.228 0.026 256);
+      }
+
+      html[data-theme="forest"] #vrn-boot-splash {
+        --sp-bg: oklch(0.152 0.014 155);
+        --sp-fg: oklch(0.935 0.010 95);
+        --sp-muted: oklch(0.67 0.016 145);
+        --sp-card: oklch(0.232 0.018 155);
+      }
+
+      html[data-theme="espresso"] #vrn-boot-splash {
+        --sp-bg: oklch(0.155 0.016 55);
+        --sp-fg: oklch(0.935 0.018 82);
+        --sp-muted: oklch(0.675 0.020 68);
+        --sp-card: oklch(0.242 0.020 55);
+      }
+
+      html[data-theme="velvet"] #vrn-boot-splash {
+        --sp-bg: oklch(0.155 0.026 292);
+        --sp-fg: oklch(0.935 0.012 285);
+        --sp-muted: oklch(0.680 0.022 290);
+        --sp-card: oklch(0.240 0.030 292);
+      }
+
+      html[data-theme="nord"] #vrn-boot-splash {
+        --sp-bg: oklch(0.225 0.018 250);
+        --sp-fg: oklch(0.948 0.008 245);
+        --sp-muted: oklch(0.715 0.018 248);
+        --sp-card: oklch(0.312 0.022 250);
+      }
+
+      html[data-theme="obsidian"] #vrn-boot-splash {
+        --sp-bg: oklch(0.102 0.003 260);
+        --sp-fg: oklch(0.965 0.003 85);
+        --sp-muted: oklch(0.695 0.007 260);
+        --sp-card: oklch(0.188 0.005 260);
+      }
+
+      #vrn-boot-splash.vrn-splash-exit {
+        opacity: 0;
+        transform: scale(1.018);
+        filter: blur(4px);
+        pointer-events: none;
+      }
+
+      .vrn-sp-stage {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 20px;
+        padding: 24px;
+        user-select: none;
+      }
+
+      /* Precision Keycap Emblem */
+      .vrn-sp-emblem {
+        position: relative;
+        width: 76px;
+        height: 76px;
+        border-radius: 20px;
+        background: var(--sp-card);
+        box-shadow:
+          0 1px 0 0 oklch(1 0 0 / 12%) inset,
+          0 0 0 1px var(--sp-ring),
+          0 22px 46px -18px oklch(0 0 0 / 34%),
+          0 6px 16px -6px oklch(0 0 0 / 16%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        animation: vrn-emblem-in 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+
+      html.dark .vrn-sp-emblem {
+        box-shadow:
+          0 1px 0 0 oklch(1 0 0 / 10%) inset,
+          0 0 0 1px var(--sp-ring),
+          0 26px 54px -14px oklch(0 0 0 / 78%),
+          0 0 32px -12px oklch(0.76 0.11 155 / 18%);
+      }
+
+      .vrn-sp-emblem svg {
+        width: 48px;
+        height: 48px;
+        overflow: visible;
+      }
+
+      .vrn-sp-upper {
+        stroke-dasharray: 64;
+        stroke-dashoffset: 64;
+        animation: vrn-draw 420ms cubic-bezier(0.22, 1, 0.36, 1) 90ms forwards;
+      }
+
+      .vrn-sp-lower {
+        transform: translateX(-5.2px);
+        opacity: 0;
+        animation: vrn-vernier-slide 640ms cubic-bezier(0.22, 1, 0.36, 1) 180ms forwards;
+      }
+
+      .vrn-sp-cursor {
+        stroke-dasharray: 22;
+        stroke-dashoffset: 22;
+        transition: stroke 260ms ease, filter 260ms ease;
+        animation: vrn-draw 360ms cubic-bezier(0.22, 1, 0.36, 1) 460ms forwards;
+      }
+
+      #vrn-boot-splash.vrn-splash-locked .vrn-sp-cursor {
+        stroke: var(--sp-glint);
+        filter: drop-shadow(0 0 4px var(--sp-glint));
+      }
+
+      .vrn-sp-brand {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        gap: 10px;
+      }
+
+      .vrn-sp-wordmark {
+        font-size: 14px;
+        font-weight: 600;
+        letter-spacing: 0.28em;
+        padding-left: 0.28em;
+        color: var(--sp-fg);
+        opacity: 0;
+        animation: vrn-word-in 560ms cubic-bezier(0.22, 1, 0.36, 1) 160ms forwards;
+      }
+
+      /* Precision Vernier Scale Bar */
+      .vrn-sp-ruler {
+        width: 196px;
+        height: 22px;
+        opacity: 0;
+        animation: vrn-fade-up 460ms cubic-bezier(0.22, 1, 0.36, 1) 240ms forwards;
+      }
+
+      .vrn-sp-carriage {
+        transform: translateX(-28px);
+        animation: vrn-carriage-align 720ms cubic-bezier(0.22, 1, 0.36, 1) 240ms forwards;
+      }
+
+      .vrn-sp-needle {
+        transition: stroke 260ms ease;
+      }
+
+      #vrn-boot-splash.vrn-splash-locked .vrn-sp-needle {
+        stroke: var(--sp-accent);
+      }
+
+      .vrn-sp-meta {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        font-family: ui-monospace, "SFMono-Regular", "JetBrains Mono", Menlo, monospace;
+        font-size: 11px;
+        font-variant-numeric: tabular-nums;
+        color: var(--sp-muted);
+        opacity: 0;
+        animation: vrn-fade-up 440ms cubic-bezier(0.22, 1, 0.36, 1) 320ms forwards;
+      }
+
+      .vrn-sp-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 999px;
+        background: var(--sp-muted);
+        transition: background-color 220ms ease, box-shadow 220ms ease;
+      }
+
+      #vrn-boot-splash.vrn-splash-locked .vrn-sp-dot {
+        background: var(--sp-accent);
+        box-shadow: 0 0 8px var(--sp-accent);
+      }
+
+      .vrn-sp-delta {
+        color: var(--sp-fg);
+        font-weight: 600;
+        transition: color 220ms ease;
+      }
+
+      #vrn-boot-splash.vrn-splash-locked .vrn-sp-delta {
+        color: var(--sp-accent);
+      }
+
+      @keyframes vrn-emblem-in {
+        from {
+          opacity: 0;
+          transform: translateY(8px) scale(0.92);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+
+      @keyframes vrn-draw {
+        to {
+          stroke-dashoffset: 0;
+        }
+      }
+
+      @keyframes vrn-vernier-slide {
+        0% {
+          opacity: 0;
+          transform: translateX(-5.2px);
+        }
+        25% {
+          opacity: 1;
+        }
+        100% {
+          opacity: 1;
+          transform: translateX(0);
+        }
+      }
+
+      @keyframes vrn-carriage-align {
+        0% {
+          transform: translateX(-28px);
+        }
+        62% {
+          transform: translateX(3px);
+        }
+        100% {
+          transform: translateX(0);
+        }
+      }
+
+      @keyframes vrn-word-in {
+        from {
+          opacity: 0;
+          letter-spacing: 0.36em;
+          padding-left: 0.36em;
+          transform: translateY(4px);
+        }
+        to {
+          opacity: 1;
+          letter-spacing: 0.24em;
+          padding-left: 0.24em;
+          transform: translateY(0);
+        }
+      }
+
+      @keyframes vrn-fade-up {
+        from {
+          opacity: 0;
+          transform: translateY(5px);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0);
+        }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .vrn-sp-emblem,
+        .vrn-sp-upper,
+        .vrn-sp-lower,
+        .vrn-sp-cursor,
+        .vrn-sp-wordmark,
+        .vrn-sp-ruler,
+        .vrn-sp-carriage,
+        .vrn-sp-meta {
+          animation: none !important;
+          opacity: 1 !important;
+          transform: none !important;
+          stroke-dashoffset: 0 !important;
+        }
+      }
+    </style>
+  </head>
+  <body class="bg-background text-foreground antialiased selection:bg-foreground/10 selection:text-foreground">
+    <div id="vrn-boot-splash" role="status" aria-label="Загрузка Vernier">
+      <div class="vrn-sp-stage">
+        <div class="vrn-sp-emblem">
+          <svg viewBox="0 0 32 32" fill="none" aria-hidden="true">
+            <path
+              class="vrn-sp-upper"
+              d="M5.5 12h21M9 7.8v4.2M14 9.5v2.5M19 7.8v4.2M24 9.5v2.5"
+              stroke="var(--sp-card-stroke)"
+              stroke-width="1.75"
+              stroke-linecap="round"
+            />
+            <g class="vrn-sp-lower">
+              <path
+                d="M5.5 20h21M11 20v4.2M16 20v2.5M19 20v4.2M23 20v2.5"
+                stroke="var(--sp-card-sub)"
+                stroke-width="1.7"
+                stroke-linecap="round"
+              />
+            </g>
+            <path
+              class="vrn-sp-cursor"
+              d="M19 7.8v16.4"
+              stroke="var(--sp-card-stroke)"
+              stroke-width="2"
+              stroke-linecap="round"
+            />
+          </svg>
+        </div>
+
+        <div class="vrn-sp-brand">
+          <div class="vrn-sp-wordmark">VERNIER</div>
+
+          <svg class="vrn-sp-ruler" viewBox="0 0 196 22" fill="none" aria-hidden="true">
+            <!-- Fixed upper main scale -->
+            <line x1="8" y1="10" x2="188" y2="10" stroke="var(--sp-ring)" stroke-width="1" />
+            <g stroke="var(--sp-muted)" stroke-width="1" stroke-linecap="round">
+              <line x1="20" y1="4" x2="20" y2="10" />
+              <line x1="39.5" y1="6.5" x2="39.5" y2="10" />
+              <line x1="59" y1="5" x2="59" y2="10" />
+              <line x1="78.5" y1="6.5" x2="78.5" y2="10" />
+              <line x1="98" y1="2.5" x2="98" y2="10" stroke="var(--sp-fg)" stroke-width="1.4" />
+              <line x1="117.5" y1="6.5" x2="117.5" y2="10" />
+              <line x1="137" y1="5" x2="137" y2="10" />
+              <line x1="156.5" y1="6.5" x2="156.5" y2="10" />
+              <line x1="176" y1="4" x2="176" y2="10" />
+            </g>
+            <!-- Sliding lower vernier carriage locking to center zero -->
+            <g class="vrn-sp-carriage">
+              <line x1="52" y1="12.5" x2="144" y2="12.5" stroke="var(--sp-ring)" stroke-width="1" />
+              <g stroke="var(--sp-muted)" stroke-width="1" stroke-linecap="round">
+                <line x1="64" y1="12.5" x2="64" y2="17" />
+                <line x1="81" y1="12.5" x2="81" y2="16" />
+                <line class="vrn-sp-needle" x1="98" y1="12.5" x2="98" y2="19.5" stroke="var(--sp-fg)" stroke-width="1.6" />
+                <line x1="115" y1="12.5" x2="115" y2="16" />
+                <line x1="132" y1="12.5" x2="132" y2="17" />
+              </g>
+            </g>
+          </svg>
+
+          <div class="vrn-sp-meta">
+            <span class="vrn-sp-dot" aria-hidden="true"></span>
+            <span id="vrn-sp-delta" class="vrn-sp-delta">Δ 0.24</span>
+            <span aria-hidden="true">·</span>
+            <span id="vrn-sp-label">калибровка стола</span>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

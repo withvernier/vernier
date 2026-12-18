@@ -1,0 +1,131 @@
+# Трёхконтурный Агент-Координатор (Chief of Staff)
+
+**Агент-Координатор (Chief of Staff)** — это событийная архитектура проактивной оркестрации в Vernier 2.0 ([ADR-0021](../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md)), которая берёт на себя смысловой разбор входящих сигналов, дедупликацию инцидентов и подготовку структурированных развилок решений (**Action Cards**), **не смешивая недоверенные данные с потоком управления** и **не подменяя детерминированный планировщик MWIS**.
+
+Вместо одного «вечного LLM-демона с полными правами» Vernier разделяет координацию на **три изолированных контура** с однонаправленными контрактами данных и серверными барьерами.
+
+---
+
+## Трёхконтурная архитектура и границы доверия
+
+```mermaid
+flowchart TB
+    subgraph K1["Контур 1 · Quarantined Intake"]
+        EXT["Внешние входы (.eml, Jira, MCP)"] --> SEC["Server Sanitizer + redact"]
+        SEC --> C1["Map-Reduce <= 8 KiB (0 тулов)"]
+        C1 --> GATE["Schema + Audit Gate (2D IFC)"]
+    end
+
+    subgraph K2["Контур 2 · Chief Coordinator"]
+        SSE["Desk SSE Broker"] --> COAL["Event Coalescer (P0..P3)"]
+        COAL --> SYNTH["TurnPacket <= 16 KiB"]
+        SYNTH --> C2["Chief CLI (--resume, agent)"]
+        C2 --> CARDS["Action Cards (foil, digest)"]
+    end
+
+    subgraph K3["Контур 3 · MWIS + Supervisor"]
+        OP["Оператор (Accept / Edit)"] --> MWIS["MWIS + Supervisor"]
+        MWIS --> W["CLI-воркеры (worktree, -pgid)"]
+    end
+
+    GATE -->|"IntakeBrief (public)"| SYNTH
+    CARDS --> OP
+```
+
+### Почему монолитный агент-оркестратор не работает
+
+Наивная схема «один долгоживущий чат-агент с доступом к почте, Git и запуску воркеров» неизбежно ломается в четырёх точках:
+
+1. **Indirect Prompt Injection:** вредоносная инструкция в теле письма `.eml`, тикете Jira или стороннем diff напрямую перехватывает control flow привилегированного координатора (*CaMeL*, *AgentDojo*).
+2. **Context Rot и шторм SSE:** непрерывная сессия накапливает сотни устаревших событий, сжигает бюджет токенов и теряет связность после рестарта `vrn-desk` (*NoLiMa*, *Chroma Context Rot*).
+3. **Усталость от подтверждений:** поток однотипных советов и прозаических отчётов с «уверенностью LLM 94%» разрушает бдительность человека и провоцирует слепое одобрение (*Proactive Agent*, [ADR-0012](../adr/ADR-0012-risk-proportional-decision-cockpit.md)).
+4. **Недетерминизм исполнения:** когда LLM сама вычисляет пересечения `paths`, лимиты параллельности или перезапуски, возникают гонки `worktree` и каскадные отказы.
+
+---
+
+## Контур 1: Quarantined Intake Spoke (`0 тулов`, Map-Reduce)
+
+Реализует паттерн **Dual LLM** (Willison), структурное разделение потоков данных и управления **CaMeL** и детерминированный двумерный контроль потоков информации **FIDES** ([ADR-0011](../adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md), [ADR-0013](../adr/ADR-0013-external-ingress-provenance-and-claims.md)):
+
+- **Статически нулевой набор инструментов (`0 тулов`):** процесс intake запускается без доступа к shell, файловой системе, Git, сети и MCP, в очищенном окружении `BuildAgentEnv` без секретов и токенов, с `Setpgid = true` и жёстким таймаутом.
+- **Серверная предочистка до вызова LLM:** `vrn-desk` заранее прогоняет сырой вход через `internal/security` (удаление скрытого bidi/zero-width Unicode и редактирование секретов до записи в `desk_blobs`), фиксирует `input_digest` и выставляет метки `integrity = untrusted` и `confidentiality` (`public` или `private`).
+- **Map-Reduce для больших документов:**
+  - **Map:** длинное письмо или тред детерминированно режется на чанки `<= 8 KiB` с сохранением шапки метаданных; каждый чанк извлекает строго типизированный `ChunkExtract` (`suggested_task_key`, `intent`, кандидаты `claims` с `quote_span`, `risk_signals`, `entities`) по закрытой JSON Schema.
+  - **Reduce:** сервер детерминированно объединяет фрагменты, проверяет границы цитат по очищенному `desk_blob` и при нескольких чанках сворачивает их в `IntakeBrief <= 4 KiB`.
+- **Fail-closed карантинный гейт:** сервер проверяет закрытую JSON Schema (`additionalProperties: false`), лимиты длины и повторно сканирует все строковые поля через `internal/security.AuditText`. Любое нарушение переводит задачу в `failed_validation` — такой артефакт **никогда не попадает в Контур 2**.
+- **Незыблемость 2D IFC:** `IntakeBrief` никогда не получает `integrity = trusted` автоматически, не привязывает письмо к задаче без оператора и при `confidentiality = private` полностью исключается из агентских проекций.
+
+---
+
+## Контур 2: Event Coalescer, Per-Turn CLI Resume и Action Cards
+
+Реализует принципы **Proactive Agent** (событийная тишина и бюджет вмешательств), **Context-Folding** ([ADR-0010](../adr/ADR-0010-context-folding-and-bitemporal-memory.md)), **Progent** (монотонное ограничение прав) и **Magentic-UI** (co-planning через редактируемые Action Cards).
+
+### 1. Event Coalescer и классы приоритетов (`P0..P3`)
+
+Вместо реакции на каждое SSE-событие `internal/coordinator/coalescer.go` схлопывает всплески в один батч, дедуплицируя по `(kind, entity_key, rev)`:
+
+| Приоритет | События | Окно сброса | Поведение |
+| :---: | :--- | :---: | :--- |
+| **`P0`** | `operator_message`, `taint`, `breaker_tripped` | `0 ms` | Немедленный сброс батча и обход cooldown. |
+| **`P1`** | `critical`, `dispatch_stalled`, `dispatch_failed` | `<= 1000 ms` | Укороченное окно для быстрой реакции на сбои. |
+| **`P2`** | `decision`, `intake_ready`, `oob_git`, `pair_finish`, `pair_abort` | `coalesce_window_ms` (по умолч. `3000 ms`, `max_wait: 15000 ms`) | Штатное схлопывание рабочих событий. |
+| **`P3`** | `mail`, `git`, `coordinator`, `revision` | по `state_digest` | Попадают в батч только при изменении канонического `state_digest`. |
+
+**Quiet Rules и Intervention Budget (`10–18%`):** Coalescer отслеживает долю эскалаций (`intervention_budget_pct`, по умолчанию `15%`), удерживает cooldown на однотипные `dedupe_key` и полностью подавляет холостой запуск Chief, если `state_digest` совпадает с последним обработанным ходом и нет прямого сообщения оператора.
+
+### 2. Эфемерный синтез и Per-Turn CLI Resume
+
+```mermaid
+sequenceDiagram
+    participant SSE as Desk SSE Broker
+    participant Coal as Event Coalescer
+    participant Synth as Ephemeral Synthesizer
+    participant Chief as Chief Coordinator (CLI --resume)
+    participant Store as Action Cards Store
+
+    SSE->>Coal: Всплеск событий (mail, decision, oob_git)
+    Coal->>Coal: Дедупликация + проверка Quiet Rules и state_digest
+    Coal->>Synth: Сброс батча (P0..P3)
+    Synth->>Synth: Сборка CoordinatorTurnPacket <= 16 KiB (без сырых .eml и private)
+    Synth->>Chief: Ход (Setpgid, X-VRN-Actor: agent, timeout 90s, --resume cli_session_id)
+    Chief-->>Store: JSON: turn_summary + Action Cards (dedupe_key, foil, rationale)
+    Note over Chief,Store: При достижении max_turns_per_session (20) -> session compaction
+```
+
+- **Компактный пакет (`CoordinatorTurnPacket <= 16 KiB`):** перед ходом сервер детерминированно собирает батч Coalescer, свежий `schedule.Report` (`compatible`, `waiting`, `active`), открытые `pending` Action Cards, публичные `IntakeBrief`, флаги `taint`/`breaker` и `compaction_summary` прошлой сессии.
+- **Живучесть через Per-Turn CLI Resume:** вместо фонового демона каждый ход запускается коротким процессом (`claude --resume`, `codex exec resume`, `agy --resume`) с сохранением `cli_session_id` в таблице `coordinator_session`. При достижении `max_turns_per_session` (по умолчанию `20`), лимита токенов или сбое возобновления сервер выполняет детерминированный **session compaction** и начинает чистую сессию со свёрткой.
+- **Границы прав Progent:** Chief работает строго под `X-VRN-Actor: agent` без операторских токенов и имеет право только на read-only команды `vrn agent` (`brief`, `show`, `context`, `next`, `spec`, `adr`, `arch`, `worktree audit`). Любая попытка записи в Git или вызова операторского API получает `403 Forbidden`.
+
+### 3. Шесть закрытых типов Action Cards
+
+| Тип (`kind`) | Что предлагает Chief | Маршрут при `accept` оператором |
+| :--- | :--- | :--- |
+| **`dispatch_batch`** | Запуск группы MWIS-совместимых частей с выбором профиля | Контур 3 (`approveDispatches` с перепроверкой MWIS, бюджета и `breaker`) |
+| **`plan_proposal`** | Черновик нового предложения или уточнения границ плана | Открытие/создание черновика L1/L2 (без автоутверждения) |
+| **`triage_intake`** | Разбор проверенного `IntakeBrief` (включая расхождения `≠`) | Операторские действия Проверить / В план / Оспорить ([ADR-0013](../adr/ADR-0013-external-ingress-provenance-and-claims.md)) |
+| **`unblock_conflict`** | Разбор причины `waiting`, коллизии путей или `oob_git` дрейфа | Переход в задачу, `check-drift` или предложение узких путей L2 |
+| **`recovery_action`** | Перезапуск `stalled`/`failed`, `handoff` или сброс `breaker` | Контур 3 (`retryDispatch` / `ResetBreaker` / `handoff`) |
+| **`escalation_l3`** | Критическое отклонение L3 или активный `taint` | Конструктивное трение, обязательный `foil` и ссылки на первоисточники |
+
+**Жёсткие инварианты карточек:**
+- Вывод голых «LLM confidence %» запрещён — только проверяемые ссылки (`VRN-N`, `dispatch_id`, `intake_job_id`, `claim_id`, `sha`).
+- Для `risk_level = high` и `escalation_l3` поле **`foil`** (контрастивная альтернатива и цена отката) обязательно проверяется сервером.
+- Частичный уникальный индекс по `dedupe_key WHERE status = 'pending'` исключает дубликаты.
+- При решении оператора (`accept` / `edit`) сервер сверяет `expected_state_digest`: если состояние проекта изменилось, карточка отклоняется с `409 Conflict` (`expired`) вместо слепого исполнения устаревшего совета.
+
+---
+
+## Контур 3: Детерминированное исполнение (MWIS + Supervisor)
+
+Контур 3 (`internal/schedule` + `internal/desk/coordinator.go` + `internal/desk/coordinator_supervisor.go`) остаётся **единственным** слоем, который создаёт `git worktree` и запускает дочерние процессы CLI-воркеров. Ни одна Action Card не способна обойти проверку пересечения путей, `max_parallel`, `wave_budget`, `taint` или `FailFastBreaker`.
+
+---
+
+## Связанные материалы
+
+- [Руководство: Встроенный Координатор и пространство «Штаб»](../guide/coordinator.md)
+- [Исследование: Безопасность координатора и проактивные агенты (6-е досье)](../research/coordinator-security-and-proactive-agents.md)
+- [Доверие, карантин и утверждения (2D IFC)](trust-and-claims.md)
+- [ADR-0021: Трёхконтурная архитектура Агента-Координатора](../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md)
+- [HTTP API `/api/coordinator/*` и политика безопасности](../dev/api-and-mcp.md)

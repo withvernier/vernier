@@ -1,0 +1,13 @@
+.git
+.gitignore
+bin/
+dist/
+_site/
+web/node_modules/
+docs-site/node_modules/
+docs-site/.vitepress/cache/
+docs-site/.vitepress/dist/
+.env
+.env.*
+*.log
+*.tmp

@@ -1,0 +1,3 @@
+- [x] Обновить `README.md` и создать `CHANGELOG.md` для `v0.1.0`.
+- [x] Обновить `docs/agent.md` под все актуальные команды и границы `X-VRN-Actor`.
+- [x] Обновить `docs/c4.md` под 11 C4-компонентов и 12 ADR, проверить `vrn agent spec validate`.

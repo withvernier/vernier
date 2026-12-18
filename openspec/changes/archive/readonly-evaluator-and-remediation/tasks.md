@@ -1,0 +1,3 @@
+- [x] Реализовать пакет `internal/eval` с временным detached worktree по `tree_sha`, проверкой read-only инварианта и `evidence_sha256` + unit-тестами (`-race`).
+- [x] Добавить подкоманду `ctx agent evaluate` (`internal/agentcli/eval.go`, `internal/agentcli/cli.go`, `internal/agentcli/main.go`) + тесты.
+- [x] Добавить единый блок `remediation` в отчёты `test-guard`, `arch check` и `spec validate` с тестами.

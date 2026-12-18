@@ -1,0 +1,421 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+
+	"github.com/alecthomas/kong"
+
+	"vernier/internal/agentcli"
+)
+
+type ctxRunEnv struct {
+	ctx          context.Context
+	port         int
+	portExplicit bool
+	in           io.Reader
+	out          io.Writer
+	errOut       io.Writer
+}
+
+// CLI defines the root Kong command tree for `vrn`.
+// Operator commands live at the top level (not allowed by default in Codex/AGY rules),
+// while unprivileged AI agent commands live strictly under `vrn agent`.
+type CLI struct {
+	Port        int         `default:"8791" env:"VRN_PORT" help:"Порт локального сервера vrn-desk (по умолчанию VRN_PORT или 8791)."`
+	VersionFlag versionFlag `name:"version" short:"V" help:"Показать версию сборки vrn и выйти."`
+
+	// Operator commands (require human intent; excluded from `vrn agent`).
+	Setup    SetupCmd    `cmd:"" group:"Операторские команды:" help:"Настроить навыки agy/codex, правила vrn.rules и окружение."`
+	Init     InitCmd     `cmd:"" passthrough:"" group:"Операторские команды:" help:"Инициализировать OpenSpec и хуки agy/codex в репозитории."`
+	Doctor   DoctorCmd   `cmd:"" passthrough:"" group:"Операторские команды:" help:"Проверить состояние среды, хуков, правил и vrn-desk."`
+	Status   StatusCmd   `cmd:"" group:"Операторские команды:" help:"Показать краткую сводку Почты, решений и слияний."`
+	Open     OpenCmd     `cmd:"" group:"Операторские команды:" help:"Открыть раздел Почты или сущность (VRN-N, review-N, msg-N) в браузере."`
+	Desk     DeskCmd     `cmd:"" passthrough:"" group:"Операторские команды:" help:"Управление локальным сервером vrn-desk (start, stop, restart, status)."`
+	Demo     DemoCmd     `cmd:"" group:"Операторские команды:" help:"Zero-config запуск учебного Sliding Desk без ручной настройки PostgreSQL 17."`
+	Backup   BackupCmd   `cmd:"" passthrough:"" group:"Операторские команды:" help:"Резервное копирование PostgreSQL через vrn-desk backup."`
+	Worktree WorktreeCmd `cmd:"" passthrough:"" group:"Операторские команды:" help:"Аудит и безопасная очистка Git worktree (audit, prune)."`
+	Pair     PairCmd     `cmd:"" passthrough:"" group:"Операторские команды:" help:"Интерактивный операторский режим pair fast-track (start, finish, abort)."`
+	Close    CloseCmd    `cmd:"" group:"Операторские команды:" help:"Закрыть одну или несколько задач (cancelled или superseded)."`
+	Journal  JournalCmd  `cmd:"" passthrough:"" group:"Операторские команды:" help:"Экспорт Дневника Координатора в Markdown/JSON (export)."`
+	Metrics  MetricsCmd  `cmd:"" passthrough:"" group:"Операторские команды:" help:"Метрики оптимизации харнеса и скилла (skill_sha), FPY и экспорт OTel GenAI JSONL."`
+	RAG      RAGCmd      `cmd:"" name:"rag" passthrough:"" group:"Операторские команды:" help:"Управление локальной базой знаний RAG (mount, unmount, reindex, status)."`
+
+	// Diagnostics and shell helpers.
+	Version    VersionCmd    `cmd:"" group:"Диагностика и оболочка:" help:"Показать версию, коммит и параметры сборки vrn."`
+	Completion CompletionCmd `cmd:"" group:"Диагностика и оболочка:" help:"Сгенерировать скрипт автодополнения для bash, zsh или fish."`
+
+	// Unprivileged AI agent interface.
+	Agent AgentCmd `cmd:"" passthrough:"" group:"Для ИИ-агентов:" help:"Непривилегированный неинтерактивный JSON-интерфейс ИИ-агента (vrn agent ...)."`
+
+	// Hidden runtime hook handler invoked by AGY / Codex harnesses.
+	Hook HookCmd `cmd:"" hidden:"" passthrough:"" help:"Системный обработчик хуков жизненного цикла agy/codex."`
+}
+
+type SetupCmd struct {
+	DryRun     bool `name:"dry-run" help:"Показать план изменений без записи файлов."`
+	Force      bool `name:"force" help:"Перезаписать локально изменённые файлы эталоном."`
+	InstallBin bool `name:"install-bin" help:"Создать симлинки vrn и vrn-desk в ~/.local/bin."`
+	Diff       bool `name:"diff" help:"Показать построчный diff для локально изменённых файлов."`
+}
+
+func (c *SetupCmd) Run(env *ctxRunEnv) error {
+	var args []string
+	if c.DryRun {
+		args = append(args, "-dry-run")
+	}
+	if c.Force {
+		args = append(args, "-force")
+	}
+	if c.InstallBin {
+		args = append(args, "-install-bin")
+	}
+	if c.Diff {
+		args = append(args, "-diff")
+	}
+	return agentcli.RunOperatorSetup(args, env.out)
+}
+
+type InitCmd struct {
+	Args []string `arg:"" optional:""`
+}
+
+func (c *InitCmd) Run(env *ctxRunEnv) error {
+	if agentcli.WantsHelp(c.Args) {
+		return printOperatorHelp(env.out, "init")
+	}
+	initArgs := c.Args
+	if env.portExplicit && !hasPortFlag(initArgs) {
+		initArgs = append([]string{"-port", fmt.Sprintf("%d", env.port)}, initArgs...)
+	}
+	return agentcli.RunOperatorInit(env.ctx, initArgs, env.out)
+}
+
+type DoctorCmd struct {
+	Args []string `arg:"" optional:""`
+}
+
+func (c *DoctorCmd) Run(env *ctxRunEnv) error {
+	if agentcli.WantsHelp(c.Args) {
+		return printOperatorHelp(env.out, "doctor")
+	}
+	return agentcli.RunOperatorDoctor(env.ctx, env.port, c.Args, env.out)
+}
+
+type StatusCmd struct {
+	JSON bool `name:"json" help:"Вывести сводку в формате JSON."`
+}
+
+func (c *StatusCmd) Run(env *ctxRunEnv) error {
+	return agentcli.RunOperatorStatus(env.ctx, env.port, c.JSON, env.out)
+}
+
+type OpenCmd struct {
+	Section string `arg:"" optional:"" default:"inbox" help:"Раздел или сущность Почты: inbox, tasks, proposals, knowledge, threads, mail, day, activity, VRN-N, review-N, msg-N."`
+	Print   bool   `name:"print" help:"Только вывести URL без запуска браузера."`
+}
+
+func (c *OpenCmd) Run(env *ctxRunEnv) error {
+	url, err := mailSectionURL(env.port, c.Section)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintln(env.out, url)
+	if c.Print {
+		return nil
+	}
+	return openBrowserURLFn(env.ctx, url)
+}
+
+type DeskCmd struct {
+	Args []string `arg:"" optional:""`
+}
+
+func (c *DeskCmd) Run(env *ctxRunEnv) error {
+	return runDeskCommand(env.ctx, env.port, c.Args, env.in, env.out, env.errOut)
+}
+
+type BackupCmd struct {
+	Args []string `arg:"" optional:""`
+}
+
+func (c *BackupCmd) Run(env *ctxRunEnv) error {
+	return runBackupCommand(env.ctx, c.Args, env.in, env.out, env.errOut)
+}
+
+type WorktreeCmd struct {
+	Args []string `arg:"" optional:""`
+}
+
+func (c *WorktreeCmd) Run(env *ctxRunEnv) error {
+	if agentcli.WantsHelp(c.Args) {
+		return printOperatorHelp(env.out, "worktree")
+	}
+	return agentcli.RunOperatorWorktree(env.ctx, c.Args, env.out, env.port)
+}
+
+type PairCmd struct {
+	Args []string `arg:"" optional:""`
+}
+
+func (c *PairCmd) Run(env *ctxRunEnv) error {
+	return agentcli.RunOperatorPair(env.ctx, env.port, c.Args, env.out)
+}
+
+type CloseCmd struct {
+	Status string   `name:"status" help:"Статус закрытия: cancelled или superseded."`
+	By     string   `name:"by" help:"Основная задача VRN-N (для статуса superseded)."`
+	Reason string   `name:"reason" help:"Причина закрытия задачи."`
+	Tasks  []string `arg:"" optional:"" name:"tasks" help:"Идентификаторы закрываемых задач (VRN-N)."`
+}
+
+func (c *CloseCmd) Run(env *ctxRunEnv) error {
+	var args []string
+	if c.Status != "" {
+		args = append(args, "-status", c.Status)
+	}
+	if c.By != "" {
+		args = append(args, "-by", c.By)
+	}
+	if c.Reason != "" {
+		args = append(args, "-reason", c.Reason)
+	}
+	args = append(args, c.Tasks...)
+	return agentcli.RunOperatorClose(env.ctx, env.port, args, env.out)
+}
+
+type AgentCmd struct {
+	Args []string `arg:"" optional:""`
+}
+
+func (c *AgentCmd) Run(env *ctxRunEnv) error {
+	forwarded := make([]string, 0, len(c.Args)+3)
+	forwarded = append(forwarded, "agent")
+	if len(c.Args) > 0 && !hasPortFlag(c.Args) && !isTopLevelHelpArg(c.Args) {
+		forwarded = append(forwarded, "-port", fmt.Sprintf("%d", env.port))
+	}
+	forwarded = append(forwarded, c.Args...)
+	return agentcli.RunAgent(env.ctx, "vrn", forwarded, env.in, env.out)
+}
+
+func isTopLevelHelpArg(args []string) bool {
+	return len(args) > 0 && (args[0] == "-h" || args[0] == "--help")
+}
+
+type HookCmd struct {
+	Args []string `arg:"" optional:""`
+}
+
+func (c *HookCmd) Run(env *ctxRunEnv) error {
+	return agentcli.RunOperatorHook(env.ctx, env.port, c.Args, env.in, env.out)
+}
+
+func hasPortFlag(args []string) bool {
+	for _, a := range args {
+		if a == "-port" || a == "--port" || strings.HasPrefix(a, "-port=") || strings.HasPrefix(a, "--port=") {
+			return true
+		}
+	}
+	return false
+}
+
+func runWithProgram(ctx context.Context, prog string, args []string, in io.Reader, out, errOut io.Writer) error {
+	if filepath.Base(prog) == "vrn-agent" {
+		return agentcli.RunAgent(ctx, prog, args, in, out)
+	}
+	var cli CLI
+	exited := false
+	exitCode := 0
+	parser, err := kong.New(
+		&cli,
+		kong.Name("vrn"),
+		kong.Description("Единый CLI Vernier: операторские команды (vrn) и непривилегированный интерфейс агента (vrn agent)."),
+		kong.Writers(out, errOut),
+		kong.WithHyphenPrefixedParameters(true),
+		kong.ConfigureHelp(kong.HelpOptions{
+			Compact:             true,
+			NoExpandSubcommands: true,
+		}),
+		kong.Exit(func(code int) {
+			exited = true
+			exitCode = code
+		}),
+	)
+	if err != nil {
+		return err
+	}
+	if len(args) == 0 {
+		args = []string{"--help"}
+	}
+	norm := normalizeTopFlags(args)
+	kctx, err := parser.Parse(norm)
+	if exited {
+		if exitCode == 0 {
+			return nil
+		}
+		return errors.New("некорректные аргументы vrn; выполните \"vrn --help\"")
+	}
+	if err != nil {
+		if cmd := firstRootCommandToken(args); cmd != "" {
+			if suggestion := agentcli.SuggestCommand(cmd, publicRootCommands); suggestion != "" {
+				return fmt.Errorf("%w; возможно, вы имели в виду %q?", err, suggestion)
+			}
+		}
+		return err
+	}
+	if cli.Port < 1 || cli.Port > 65535 {
+		return errors.New("порт должен быть в диапазоне 1..65535")
+	}
+	portExplicit := hasExplicitPortFlag(args) && hasKongFlagExplicit(kctx, "port")
+	resolvedPort := agentcli.ResolveProjectPort(".", cli.Port, portExplicit)
+	return kctx.Run(&ctxRunEnv{
+		ctx:          ctx,
+		port:         resolvedPort,
+		portExplicit: portExplicit,
+		in:           in,
+		out:          out,
+		errOut:       errOut,
+	})
+}
+
+func hasKongFlagExplicit(kctx *kong.Context, name string) bool {
+	if kctx == nil {
+		return false
+	}
+	for _, p := range kctx.Path {
+		if p != nil && p.Flag != nil && p.Flag.Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+func firstRootCommandToken(args []string) string {
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			return ""
+		}
+		if arg == "-port" || arg == "--port" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-port=") || strings.HasPrefix(arg, "--port=") {
+			continue
+		}
+		if strings.HasPrefix(arg, "-") {
+			continue
+		}
+		return arg
+	}
+	return ""
+}
+
+// normalizeTopFlags converts single-dash top-level flags (like -port) before the subcommand
+// while leaving passthrough subcommand arguments untouched for their own parsers.
+func normalizeTopFlags(args []string) []string {
+	out := make([]string, len(args))
+	copy(out, args)
+	for i := 0; i < len(out); i++ {
+		arg := out[i]
+		if arg == "-port" {
+			out[i] = "--port"
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "-port=") {
+			out[i] = "--" + arg[1:]
+			continue
+		}
+		if arg == "--port" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(arg, "--port=") {
+			continue
+		}
+		if arg == "-version" {
+			out[i] = "--version"
+			continue
+		}
+		if !strings.HasPrefix(arg, "-") {
+			// Subcommand reached; normalize single-dash flags for structured subcommands
+			// while leaving passthrough subcommand arguments untouched.
+			if arg == "setup" || arg == "close" || arg == "status" || arg == "open" || arg == "version" || arg == "demo" {
+				normalizeStructuredSubcommandFlags(out[i+1:], arg)
+			}
+			break
+		}
+	}
+	return out
+}
+
+func normalizeStructuredSubcommandFlags(args []string, subcmd string) {
+	valueFlags := map[string]bool{}
+	boolFlags := map[string]bool{}
+	switch subcmd {
+	case "setup":
+		boolFlags = map[string]bool{"dry-run": true, "force": true, "install-bin": true, "diff": true}
+	case "close":
+		valueFlags = map[string]bool{"status": true, "by": true, "reason": true}
+	case "status", "version":
+		boolFlags = map[string]bool{"json": true}
+	case "open":
+		boolFlags = map[string]bool{"print": true}
+	case "demo":
+		boolFlags = map[string]bool{"open": true, "reset": true}
+		valueFlags = map[string]bool{"port": true, "data": true, "pg-mode": true, "ui-dir": true}
+	default:
+		return
+	}
+	for i := 0; i < len(args); i++ {
+		arg := args[i]
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") || len(arg) < 3 {
+			continue
+		}
+		name := arg[1:]
+		hasEq := false
+		if k, _, ok := strings.Cut(name, "="); ok {
+			name = k
+			hasEq = true
+		}
+		if boolFlags[name] {
+			args[i] = "--" + arg[1:]
+			continue
+		}
+		if valueFlags[name] {
+			args[i] = "--" + arg[1:]
+			if !hasEq {
+				i++
+			}
+		}
+	}
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+	if err := runWithProgram(ctx, os.Args[0], os.Args[1:], os.Stdin, os.Stdout, os.Stderr); err != nil {
+		if code, stderr, ok := agentcli.IsHookExit(err); ok {
+			if stderr != "" {
+				fmt.Fprintln(os.Stderr, stderr)
+			}
+			os.Exit(code)
+		}
+		prefix := "vrn:"
+		if filepath.Base(os.Args[0]) == "vrn-agent" {
+			prefix = "vrn-agent:"
+		}
+		fmt.Fprintln(os.Stderr, prefix, err)
+		os.Exit(1)
+	}
+}

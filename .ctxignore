@@ -1,0 +1,7 @@
+# Exclude local temporary/scratch files from erosion and reflexion scans
+tmp/
+# Exclude presentation/atlas print generators from erosion scans
+docs/print/
+
+# Exclude generated VitePress cache from source scans
+docs-site/.vitepress/cache/

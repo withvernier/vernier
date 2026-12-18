@@ -1,0 +1,292 @@
+package desk
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/danielgtaylor/huma/v2"
+
+	"vernier/internal/coordinator"
+	"vernier/internal/desk/dbgen"
+)
+
+type CoordinatorChiefSettingsView struct {
+	ChiefEnabled          bool      `json:"chief_enabled"`
+	ChiefProfile          string    `json:"chief_profile,omitempty"`
+	IntakeProfile         string    `json:"intake_profile,omitempty"`
+	CoalesceWindowMs      int       `json:"coalesce_window_ms"`
+	MaxTurnsPerSession    int       `json:"max_turns_per_session"`
+	InterventionBudgetPct int       `json:"intervention_budget_pct"`
+	UpdatedAt             time.Time `json:"updated_at"`
+}
+type CoordinatorSessionView struct {
+	ID                int64      `json:"id"`
+	ProjectKey        string     `json:"project_key"`
+	ProfileID         string     `json:"profile_id"`
+	CliSessionID      string     `json:"cli_session_id,omitempty"`
+	Status            string     `json:"status"`
+	TurnCount         int        `json:"turn_count"`
+	TokensIn          int64      `json:"tokens_in"`
+	TokensOut         int64      `json:"tokens_out"`
+	CompactionSummary string     `json:"compaction_summary,omitempty"`
+	LastTurnAt        *time.Time `json:"last_turn_at,omitempty"`
+	CreatedAt         time.Time  `json:"created_at"`
+	UpdatedAt         time.Time  `json:"updated_at"`
+}
+type CoordinatorTurnView struct {
+	ID                  int64      `json:"id"`
+	SessionID           int64      `json:"session_id"`
+	TriggerBatchID      string     `json:"trigger_batch_id"`
+	TriggerKinds        []string   `json:"trigger_kinds"`
+	TriggerRev          int64      `json:"trigger_rev"`
+	InputDigest         string     `json:"input_digest"`
+	PacketBytes         int        `json:"packet_bytes"`
+	Status              string     `json:"status"`
+	TurnSummary         string     `json:"turn_summary,omitempty"`
+	OperatorInstruction string     `json:"operator_instruction,omitempty"`
+	RawOutputBlobSHA256 string     `json:"raw_output_blob_sha256,omitempty"`
+	ErrorMessage        string     `json:"error_message,omitempty"`
+	StartedAt           time.Time  `json:"started_at"`
+	EndedAt             *time.Time `json:"ended_at,omitempty"`
+}
+type CoordinatorActionCardView struct {
+	ID              int64           `json:"id"`
+	TurnID          int64           `json:"turn_id"`
+	Kind            string          `json:"kind"`
+	Priority        int             `json:"priority"`
+	RiskLevel       string          `json:"risk_level"`
+	Confidentiality string          `json:"confidentiality"`
+	DedupeKey       string          `json:"dedupe_key"`
+	StateDigest     string          `json:"state_digest"`
+	TaskKey         string          `json:"task_key,omitempty"`
+	PartKey         string          `json:"part_key,omitempty"`
+	Title           string          `json:"title"`
+	Summary         string          `json:"summary,omitempty"`
+	Rationale       []string        `json:"rationale"`
+	ProposedAction  json.RawMessage `json:"proposed_action"`
+	Executable      bool            `json:"executable"`
+	Foil            string          `json:"foil,omitempty"`
+	Status          string          `json:"status"`
+	DecidedBy       string          `json:"decided_by,omitempty"`
+	DecidedAt       *time.Time      `json:"decided_at,omitempty"`
+	DecisionNote    string          `json:"decision_note,omitempty"`
+	ExpiresAt       *time.Time      `json:"expires_at,omitempty"`
+	CreatedAt       time.Time       `json:"created_at"`
+	UpdatedAt       time.Time       `json:"updated_at"`
+}
+type CoordinatorChiefStatusResponse struct {
+	Settings     CoordinatorChiefSettingsView `json:"settings"`
+	Session      *CoordinatorSessionView      `json:"session,omitempty"`
+	LatestTurn   *CoordinatorTurnView         `json:"latest_turn,omitempty"`
+	Coalescer    coordinator.CoalescerStats   `json:"coalescer"`
+	CardCounts   map[string]int               `json:"card_counts"`
+	PendingCards int                          `json:"pending_cards"`
+	StateDigest  string                       `json:"state_digest"`
+	Rev          int64                        `json:"rev"`
+}
+type CoordinatorChiefWakeRequest struct {
+	Instruction   string `json:"instruction,omitempty"`
+	ProfileID     string `json:"profile_id,omitempty"`
+	IncludeIntake bool   `json:"include_intake,omitempty"`
+	Force         bool   `json:"force,omitempty"`
+	skipIntake    bool
+}
+type CoordinatorChiefWakeResponse struct {
+	Session       CoordinatorSessionView      `json:"session"`
+	Turn          CoordinatorTurnView         `json:"turn"`
+	EphemeralTurn *CoordinatorTurnView        `json:"ephemeral_turn,omitempty"`
+	Cards         []CoordinatorActionCardView `json:"cards"`
+	Silent        bool                        `json:"silent"`
+	DeferredCount int                         `json:"deferred_count"`
+	RejectedCards []string                    `json:"rejected_cards,omitempty"`
+	StateDigest   string                      `json:"state_digest"`
+}
+type CoordinatorChiefResetRequest struct {
+	Reason string `json:"reason,omitempty"`
+}
+type CoordinatorCardsListResponse struct {
+	Cards       []CoordinatorActionCardView `json:"cards"`
+	StateDigest string                      `json:"state_digest"`
+	Rev         int64                       `json:"rev"`
+}
+type CoordinatorCardDecideRequest struct {
+	Decision            string          `json:"decision"`
+	ExpectedStateDigest string          `json:"expected_state_digest,omitempty"`
+	Note                string          `json:"note,omitempty"`
+	OverridePayload     json.RawMessage `json:"override_payload,omitempty"`
+}
+type CoordinatorCardDecideResponse struct {
+	Card          CoordinatorActionCardView `json:"card"`
+	Dispatches    []CoordinatorDispatch     `json:"dispatches,omitempty"`
+	ExecutionNote string                    `json:"execution_note,omitempty"`
+	StateDigest   string                    `json:"state_digest"`
+}
+
+type chiefStatusOutput struct {
+	Body CoordinatorChiefStatusResponse
+}
+type chiefWakeInput struct{ Body CoordinatorChiefWakeRequest }
+type chiefWakeOutput struct{ Body CoordinatorChiefWakeResponse }
+type chiefResetInput struct{ Body CoordinatorChiefResetRequest }
+type chiefCardsListInput struct {
+	Status  string `query:"status" required:"false"`
+	Kind    string `query:"kind" required:"false"`
+	TaskKey string `query:"task_key" required:"false"`
+	Limit   int    `query:"limit" required:"false"`
+}
+type chiefCardsListOutput struct{ Body CoordinatorCardsListResponse }
+type chiefCardDecideInput struct {
+	ID   int64 `path:"id" doc:"Coordinator Action Card identifier"`
+	Body CoordinatorCardDecideRequest
+}
+type chiefCardDecideOutput struct{ Body CoordinatorCardDecideResponse }
+
+func (a *App) registerCoordinatorChiefAPI(api huma.API, _ *deskCoordinator, errs []int) {
+	eng := a.chiefEngine()
+	eng.start()
+	opOnly := func(ctx context.Context) error {
+		if !principalFromContext(ctx).IsOperator() {
+			return huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
+		}
+		return nil
+	}
+	huma.Register(api, huma.Operation{
+		OperationID: "get-coordinator-chief-status", Method: http.MethodGet, Path: "/api/coordinator/chief/status",
+		Summary: "Read Chief Coordinator session, coalescer stats, Intervention Budget, and Action Card counts (operator-only)",
+		Errors:  []int{http.StatusForbidden, http.StatusInternalServerError},
+	}, func(ctx context.Context, _ *struct{}) (*chiefStatusOutput, error) {
+		if err := opOnly(ctx); err != nil {
+			return nil, err
+		}
+		res, err := eng.status(ctx)
+		return &chiefStatusOutput{Body: res}, mapChiefErr(err)
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "post-coordinator-chief-wake", Method: http.MethodPost, Path: "/api/coordinator/chief/wake",
+		Summary:      "Trigger an immediate P0 Chief Coordinator turn with optional operator instruction (operator-only)",
+		MaxBodyBytes: maxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
+	}, func(ctx context.Context, in *chiefWakeInput) (*chiefWakeOutput, error) {
+		if err := opOnly(ctx); err != nil {
+			return nil, err
+		}
+		res, err := eng.wake(ctx, in.Body)
+		return &chiefWakeOutput{Body: res}, mapChiefErr(err)
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "post-coordinator-chief-session-reset", Method: http.MethodPost, Path: "/api/coordinator/chief/session/reset",
+		Summary:      "Force compaction and reset of the active Chief Coordinator CLI session (operator-only)",
+		MaxBodyBytes: maxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
+	}, func(ctx context.Context, in *chiefResetInput) (*chiefStatusOutput, error) {
+		if err := opOnly(ctx); err != nil {
+			return nil, err
+		}
+		res, err := eng.resetSession(ctx, in.Body.Reason)
+		return &chiefStatusOutput{Body: res}, mapChiefErr(err)
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "get-coordinator-cards", Method: http.MethodGet, Path: "/api/coordinator/cards",
+		Summary: "List Chief Coordinator Action Cards filtered by status, kind, or task_key (operator-only)", Errors: errs,
+	}, func(ctx context.Context, in *chiefCardsListInput) (*chiefCardsListOutput, error) {
+		if err := opOnly(ctx); err != nil {
+			return nil, err
+		}
+		res, err := eng.listCards(ctx, in.Status, in.Kind, in.TaskKey, in.Limit)
+		if err == nil {
+			res.Cards = enrichActionCardViews(res.Cards)
+		}
+		return &chiefCardsListOutput{Body: res}, mapChiefErr(err)
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "post-coordinator-card-decide", Method: http.MethodPost, Path: "/api/coordinator/cards/{id}/decide",
+		Summary:      "Apply operator decision (accept/reject/edit) to an Action Card with expected_state_digest verification and Contour 3 routing (operator-only)",
+		MaxBodyBytes: maxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
+	}, func(ctx context.Context, in *chiefCardDecideInput) (*chiefCardDecideOutput, error) {
+		if err := opOnly(ctx); err != nil {
+			return nil, err
+		}
+		res, err := eng.decideCard(ctx, in.ID, in.Body)
+		return &chiefCardDecideOutput{Body: res}, mapChiefErr(err)
+	})
+	a.registerCoordinatorChiefHistoryAPI(api, eng, opOnly, errs)
+}
+
+func mapChiefErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, errChiefCardNotFound), errors.Is(err, errChiefSessionNotFound), errors.Is(err, errDispatchNotFound):
+		return huma.Error404NotFound(err.Error())
+	case errors.Is(err, errChiefCardConflict):
+		return huma.Error409Conflict(err.Error())
+	default:
+		return mapAPIError(err)
+	}
+}
+
+func (e *deskChiefEngine) status(ctx context.Context) (CoordinatorChiefStatusResponse, error) {
+	if e.app == nil || e.app.db == nil {
+		return CoordinatorChiefStatusResponse{}, errors.New("база данных не инициализирована")
+	}
+	q := dbgen.New(e.app.db)
+	snap, err := e.buildStateSnapshot(ctx, q)
+	if err != nil {
+		return CoordinatorChiefStatusResponse{}, err
+	}
+	var sessView *CoordinatorSessionView
+	if sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.projectKey()); err == nil {
+		v := mapCoordinatorSessionRow(sess)
+		sessView = &v
+	}
+	var turnView *CoordinatorTurnView
+	if turn, err := q.CoordinatorChiefGetLatestCompletedTurn(ctx, e.projectKey()); err == nil {
+		v := turnViewFromRow(turn)
+		turnView = &v
+	}
+	counts := map[string]int{}
+	if rows, err := q.CoordinatorCardCountByStatus(ctx); err == nil {
+		for _, r := range rows {
+			counts[r.Status] = int(r.Total)
+		}
+	}
+	return CoordinatorChiefStatusResponse{
+		Settings: mapChiefSettingsRow(snap.chiefSettings), Session: sessView, LatestTurn: turnView,
+		Coalescer: e.coalescer.Stats(), CardCounts: counts, PendingCards: counts[coordinator.CardStatusPending],
+		StateDigest: snap.stateDigest, Rev: snap.rev,
+	}, nil
+}
+
+func (e *deskChiefEngine) resetSession(ctx context.Context, reason string) (CoordinatorChiefStatusResponse, error) {
+	if e.app == nil || e.app.db == nil {
+		return CoordinatorChiefStatusResponse{}, errors.New("база данных не инициализирована")
+	}
+	e.turnMu.Lock()
+	q := dbgen.New(e.app.db)
+	snap, snapErr := e.buildStateSnapshot(ctx, q)
+	if sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.projectKey()); err == nil {
+		summary := coordinator.BuildCompactionSummary(snap.openCards, snap.schedule, strings.TrimSpace(reason))
+		_, _ = q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{
+			ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary,
+		})
+		if snapErr == nil {
+			e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_turn", Request: sess.ID, Private: true})
+		}
+	}
+	e.turnMu.Unlock()
+	return e.status(ctx)
+}
+
+func enrichActionCardView(v CoordinatorActionCardView) CoordinatorActionCardView {
+	v.Executable = isCardActionExecutable(v.Kind, v.ProposedAction)
+	return v
+}
+
+func enrichActionCardViews(cards []CoordinatorActionCardView) []CoordinatorActionCardView {
+	for i := range cards {
+		cards[i].Executable = isCardActionExecutable(cards[i].Kind, cards[i].ProposedAction)
+	}
+	return cards
+}

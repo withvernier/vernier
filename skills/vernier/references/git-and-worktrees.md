@@ -1,0 +1,90 @@
+# Git, Worktrees, планирование и кооперация
+
+## Worktrees, ветки и синхронизация
+
+- Для независимой части бери текущую вершину целевой ветки (`main`). Для зависимой части предварительно проверь приёмку каждого родителя вне цели; не начинай от возвращённого результата.
+- **Зависимая ветка `R2` от принятого `R1` (ещё не в `main`)**:
+  1. Создай ветку и worktree от принятого коммита `<R1_SHA>` и зарегистрируй запуск `vrn agent start VRN-N -rev N -part R2`.
+  2. **Не делай `git merge main` внутри запуска `R2` от старого `<R1_SHA>`**: при `submit` сервер сверяет `CheckDiff(base, HEAD)` по точным деревьям, и файлы из `main` окажутся вне `-path`. Если `main` не переносил файлы `R2`, коммить `R2` прямо поверх `<R1_SHA>` (L4 сам выполнит бесконтактный 3-way merge).
+  3. Если `main` уже отрефакторил файлы `R2`, пересобери задачу от актуального `main` обновлённым планом с объединёнными путями `R1 ∪ R2` на свежей базе `main`.
+- `worktree audit [-stale-after 72h]` — read-only проверка состояния Git worktree (команда `vrn worktree prune` доступна только оператору).
+- `start VRN-N -rev N -part R1 [-holder AGENT]` — привязывает запуск к отдельной рабочей ветке и каталогу. При `resume` продолжай существующий запуск, при `locate_checkout` перейди в привязанную копию.
+- `stop VRN-N -rev N -run ID [-holder AGENT]` — явная остановка своего активного запуска.
+- `merge-sync [-branch main] [--continue | --abort]` — безопасное вливание целевой ветки в текущий worktree при отставании или запросе синхронизации из Почты. После ручного разрешения конфликтов вызови `merge-sync --continue`, для отката — `merge-sync --abort`. Не переписывай принятые коммиты (никакого rebase/force-push поверх принятых SHA).
+
+## Интерактивный режим `vrn pair` (только оператор) и волны `vrn agent wave`
+
+- **`vrn pair` (операторский fast-track, `ADR-0017`, недоступен агенту — HTTP `403` для `X-VRN-Actor: agent`)**:
+  - `vrn pair start --title "TITLE" --paths "a,b" [--branch NAME] [--holder NAME]` — создаёт (или переиспользует) изолированный worktree, синтетический план и активный запуск с `session_mode="pair"` без полного круга L1–L3.
+  - `vrn pair finish [--run ID] [--summary "TEXT"] [--sha SHA] [--auto-merge] [--checks-passed=true] [--escalate]` — прогоняет `CheckDiff`, `test-guard`, `Reflexion` и оценку риска. Автоматически **эскалирует в L2/L3 Почту** (`status: "escalated"`), если затронуты защищённые контракты (`openspec/*`, `docs/adr/*`), объём `> 400` строк или `RiskHigh`, не пройден `test-guard`/`checks`/`reflexion`, либо выставлен `--escalate`; при активном IFC taint возвращает `403` (`ErrTaintBlocked`). Флаг `--auto-merge` разрешён только для чистого fast-forward при `status: "accepted"`.
+  - `vrn pair abort [--run ID]` — останавливает парную сессию без слияния.
+- **Монотонные волны Progent (`vrn agent wave spawn|status`, `ADR-0011` + `ADR-0017`)**:
+  - `vrn agent wave spawn --parent-run ID (--workers JSON | --workers-file PATH|-)` — дробит активный родительский запуск (обычный или `pair`) на до 32 дочерних воркеров со **строго монотонным сужением `allowed_paths`** (каждый путь воркера обязан лежать строго внутри `scope` родителя) и **попарно непересекающимися worktree/ветками/путями**.
+  - `vrn agent wave status <wave_id>` (или `--wave <wave_id>`) — возвращает статусы всех воркеров волны и сводку taint по всей линии (`lineage`).
+  - **Lineage-scoped IFC taint**: taint любого воркера или родителя распространяется на связанную линию запусков (`parent_run_id` / `wave_id`) до явного `endorse_run`, не замораживая посторонние независимые задачи в проекте.
+
+## Догфудинг и локальные Git-хуки (`vrn init --git-hooks`, `make dogfood`)
+
+- `vrn init --git-hooks` (вызывается оператором; входит в `make dogfood` вместе с `make build`, `vrn setup --install-bin` и `vrn doctor`) идемпотентно ставит:
+  - нативный Antigravity `.agents/hooks.json` с корневой группой `"vernier"` (`SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`, строгий protojson) и `.codex/hooks.json` в формате Codex;
+  - управляемые Git-хуки `.git/hooks/pre-commit` (блокировка прямого коммита в `main`/`master` без операторского `VRN_ALLOW_DIRECT_MAIN=1` и сканирование staged diff на секреты) и `.git/hooks/pre-push` (блокировка push в `main`/`master` и `openspec.CheckReflexion`).
+- **Сборка Web UI и обновление навыка**: собранный Web UI генерируется в gitignored `internal/desk/ui/dist/` (не включай `internal/desk/ui/` в `-path` UI-задач и не коммить бандлы — `make build`, `make dogfood`, `make macos-app` и `make release` автоматически выполняют `make web-build`). В проектах оператор обновляет навык через `vrn setup --diff` / `vrn setup` (3-way автообновление без `--force`), а свежесть проверяется через `vrn doctor`.
+
+## Обновление плана: `-replace` против `-impact R<N>`
+
+- **`plan ... -replace`** используй **только** для замены ещё не утверждённого плана, находящегося в `plan_review`.
+- При изменении утверждённого плана отправь **все строки** в прежнем порядке. Укажи `-impact` для каждой затронутой части, без `-replace`. Проверь сохранность остальных частей по [порядку ниже](#сужение-путей).
+
+## Границы записи (`check-write` и trailing `/`)
+
+- В плане `plan` каждый каталог в `-path` **обязан оканчиваться на `/`** (например, `internal/agentcli/`), а файл указывается точным путём; glob-шаблоны (`*`, `**`) запрещены.
+- До отправки плана сравни пути с другими частями, активными запусками и невлитыми результатами. Если состав изменений известен, перечисли файлы, включая тесты, новые файлы и общие артефакты сборки.
+- `PreToolUse` уже контролирует `allowed_paths` детерминированно на каждый вызов инструментов записи. Чтобы не тратить лишние ходы на пофайловые проверки, вызывай `check-write` **один раз batch-вызовом** со всеми затрагиваемыми путями перед началом правок:
+  ```text
+  vrn agent check-write VRN-N -run ID -part R1 -path PATH1 -path PATH2 [...]
+  ```
+- Передавай все затрагиваемые пути в одном вызове (при переименовании — оба имени). Повторяй `check-write` только если добавляются пути вне уже проверенного набора или изменились `run`/план. Записывай файлы только после `allowed: true`; при отказе или потере связи оставь файлы нетронутыми и проверь `next VRN-N`.
+
+## Планирование параллелизма (`schedule.compatible`)
+
+Сначала проверь общий `brief`. В `schedule.active` видны зарегистрированные запуски, в `schedule.compatible` — совместимые кандидаты на этот момент. Порядок по номеру задачи не задаёт приоритет. После назначения сверяй `task`, `part`, `run` и `holder`. Один лишь запуск диалога с агентом не подтверждает начало работы в Vernier.
+
+Если часть попала в `schedule.waiting`, проверь **все** `reasons[]`. У `path_conflict` различай `owner.kind`.
+
+| Причина | Следующее действие |
+|---|---|
+| `compatible_part` | Планировщик выбрал другую часть в текущую подборку. Она ещё не заняла файлы. Если она поручена и готова, возьми её. Иначе проверь возможность сужения путей. |
+| `active_run` или `holder_busy` | Сверь исполнителя и запуск. Не создавай второй запуск той же части. Выбери независимую часть для свободного исполнителя. |
+| `pending_result` | По `show`, `next` и `merges` уточни, ждёт ли результат ревью, проверки или включения в целевую ветку. Учитывай `warnings` и `dirty`. |
+| `dependency` или `critical_l3` | Проверь состояние предшественника или запроса L3. Продвигай разрешённые независимые части. Не меняй пути ради обхода зависимости или решения. |
+
+При неизвестной причине сверь `context` и `next`. Запись по ожидающей части не начинай. Если между выбором и `start` получен `409`, перечитай историю, `brief` и `context`. Проверь, не состоялся ли запуск, и заново выбери действие.
+
+### Сужение путей
+
+1. Сверь критерий, реализацию, тесты и результаты сборки с путями обеих частей. Если обе меняют один файл или состав изменений неизвестен, сохрани границы и выбери другую работу.
+2. Если конфликт вызван только каталогом, сравни полный список нужных файлов со всеми пересечениями. Например, при занятом `internal/desk/ui/` часть, меняющая лишь `internal/desk/merge.go` и `internal/desk/run.go`, может запросить эти два пути вместо `internal/desk/`. Если ей нужна пересборка UI, конфликт остаётся.
+3. Возьми последний утверждённый план из `show` и `review`. Сохрани тексты, источники, порядок, зависимости, входы, проверки и вложения. Для сужения R3 замени только её `-path` и предложи полный `plan` с `-impact R3` на свежей ревизии. Если такой проект плана уже ждёт решения, следи за ним без повторной отправки.
+4. Дождись L2 через `wait -request ID`. После одобрения проверь версию, статус, номер ревью и SHA ранее принятых частей. При расхождении останови зависимую работу. Заново проверь `brief` и `context` и только для совместимой части переходи к `start` и `check-write`.
+
+## Кооперация агентов (`consult` и `handoff`)
+
+- `consult VRN-N [-part R1] [-to AGENT] [-rev N -body TEXT [-reply LETTER] [-holder AGENT]]` — точечная консультация с другим агентом по задаче.
+- Передача запуска без накопления дрейфа (clean-slate handoff):
+  - `handoff show VRN-N -run ID -part R1 -to AGENT [-holder AGENT]`
+  - `handoff offer VRN-N -rev N -run ID -part R1 -to AGENT [-holder AGENT] [-body TEXT]`
+  - `handoff accept VRN-N -rev N -handoff ID -holder AGENT -accept [-body TEXT]`
+  - `handoff decline VRN-N -rev N -handoff ID -holder AGENT [-body TEXT]`
+  - `handoff cancel VRN-N -rev N -handoff ID -holder AGENT [-body TEXT]`
+
+## Команды цикла задачи и навигации
+
+- `proposal -rev N -title TEXT -body TEXT` — новая просьба без номера задачи (никогда не упоминай `VRN-N` в теле нового предложения).
+- `ask VRN-N -rev N [-part R1] -title TEXT -body TEXT -option A -option B [-affects VRN-M[=OPTION][:REASON] ...]` — вопрос L1 с вариантами и последствиями (уточнение не заменяет приёмку).
+- `plan VRN-N -rev N -row TEXT [-source ID] [-path PATH ...] [-depends REF ...] [-input VRN-M:R1 ...] [-check SCENARIO ...] [-spec FILE.md | -change SLUG [-draft DIR]] [-pdf NAME.pdf ...] [-impact R1 ...] [-replace]` — план L2. Повторяй критерии в прежнем порядке, `-source` и `-path` указывай после соответствующего `-row`.
+- `critical VRN-N -rev N -part R2 -change TEXT -body CONSEQUENCES` — запрос решения L3 с остановкой зависимой работы до одобрения.
+- `progress VRN-N -rev N -body TEXT [-part R1 | -reply LETTER]` — отчёт о существенных фактах или ответ в ветке.
+- `check VRN-N -rev N -check ID (-pass | -fail) [-body TEXT] [-digest SHA256]` — отчёт по объявленной входной проверке.
+- `submit VRN-N -rev N -part R1 -body TEXT [-run ID] [-sha SHA] [-holder AGENT] [-evidence FILE.json|-] [-issue KEY -jira-body TEXT]` — сдача одного коммита на приёмку; успешная подача завершает запуск.
+- `wave spawn --parent-run ID (--workers JSON | --workers-file PATH)` и `wave status <wave_id>` — запуск и мониторинг подворкеров с монотонным сужением Progent `scope`.
+- Навигация и чтение: `next VRN-N`, `show VRN-N`, `review REQUEST`, `thread LETTER`, `search QUERY`. Для чтения тела из stdin используй `-body -`.

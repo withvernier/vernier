@@ -1,0 +1,209 @@
+import { Menu as BaseMenu } from "@base-ui/react/menu";
+import { Check, Monitor, Palette } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "@/components/ui/menu";
+import { Tooltip } from "@/components/ui/tooltip";
+import { cn } from "@/lib/cn";
+import {
+  DARK_THEME_PRESETS,
+  LIGHT_THEME_PRESETS,
+  type ThemePreference,
+  type ThemePreset,
+} from "./theme";
+
+export interface ThemeMenuProps {
+  preference: ThemePreference;
+  activePreset: ThemePreset;
+  systemPreset?: ThemePreset;
+  onSelect: (preference: ThemePreference) => void;
+  className?: string;
+}
+
+function ThemeSwatch({
+  swatches,
+  active,
+}: {
+  swatches: [string, string, string];
+  active: boolean;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "grid h-4 w-6 shrink-0 grid-cols-3 overflow-hidden rounded-[5px] border transition-colors",
+        active
+          ? "border-foreground/50 shadow-[0_0_0_1px_var(--ring)]"
+          : "border-border-strong/70",
+      )}
+    >
+      <span style={{ backgroundColor: swatches[0] }} />
+      <span style={{ backgroundColor: swatches[1] }} />
+      <span style={{ backgroundColor: swatches[2] }} />
+    </span>
+  );
+}
+
+function ThemePresetGroup({
+  label,
+  presets,
+  preference,
+  onSelect,
+}: {
+  label: string;
+  presets: readonly ThemePreset[];
+  preference: ThemePreference;
+  onSelect: (preference: ThemePreference) => void;
+}) {
+  return (
+    <BaseMenu.Group>
+      <BaseMenu.GroupLabel className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground select-none">
+        {label}
+      </BaseMenu.GroupLabel>
+      {presets.map((preset) => {
+        const selected = preference === preset.id;
+        return (
+          <MenuItem
+            key={preset.id}
+            data-theme-option={preset.id}
+            data-selected={selected ? "true" : "false"}
+            onClick={() => onSelect(preset.id)}
+            className={cn(
+              "py-1.5",
+              selected && "bg-surface-subtle/80 text-foreground dark:bg-surface-hover/50",
+            )}
+          >
+            <ThemeSwatch swatches={preset.swatches} active={selected} />
+            <span className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-[12px] font-medium leading-4 text-foreground">
+                {preset.label}
+              </span>
+              <span className="truncate text-[10.5px] leading-3.5 text-muted-foreground">
+                {preset.description}
+              </span>
+            </span>
+            <span className="flex size-3.5 shrink-0 items-center justify-center">
+              {selected && <Check className="size-3.5 text-foreground" />}
+            </span>
+          </MenuItem>
+        );
+      })}
+    </BaseMenu.Group>
+  );
+}
+
+export function ThemeMenuBody({
+  preference,
+  activePreset,
+  systemPreset,
+  onSelect,
+}: Omit<ThemeMenuProps, "className">) {
+  const isSystem = preference === "system";
+  const resolvedSystemLabel = (systemPreset ?? activePreset).label;
+
+  return (
+    <>
+      <MenuItem
+        data-theme-option="system"
+        data-selected={isSystem ? "true" : "false"}
+        onClick={() => onSelect("system")}
+        className={cn(
+          "py-1.5",
+          isSystem && "bg-surface-subtle/80 text-foreground dark:bg-surface-hover/50",
+        )}
+      >
+        <span
+          aria-hidden="true"
+          className={cn(
+            "flex h-4 w-6 shrink-0 items-center justify-center rounded-[5px] border bg-surface-subtle/80",
+            isSystem ? "border-foreground/50" : "border-border-strong/70",
+          )}
+        >
+          <Monitor className="size-3 text-muted-foreground" />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-[12px] font-medium leading-4 text-foreground">
+            Системная
+          </span>
+          <span className="truncate text-[10.5px] leading-3.5 text-muted-foreground">
+            По настройке ОС · {resolvedSystemLabel}
+          </span>
+        </span>
+        <span className="flex size-3.5 shrink-0 items-center justify-center">
+          {isSystem && <Check className="size-3.5 text-foreground" />}
+        </span>
+      </MenuItem>
+
+      <MenuSeparator />
+
+      <ThemePresetGroup
+        label="Светлые"
+        presets={LIGHT_THEME_PRESETS}
+        preference={preference}
+        onSelect={onSelect}
+      />
+
+      <MenuSeparator />
+
+      <ThemePresetGroup
+        label="Тёмные"
+        presets={DARK_THEME_PRESETS}
+        preference={preference}
+        onSelect={onSelect}
+      />
+    </>
+  );
+}
+
+export function ThemeMenu({
+  preference,
+  activePreset,
+  systemPreset,
+  onSelect,
+  className,
+}: ThemeMenuProps) {
+  return (
+    <Menu>
+      <Tooltip content={`Тема: ${activePreset.label} (T)`}>
+        <MenuTrigger
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label="Выбор темы"
+              data-theme-menu-trigger="true"
+              data-active-theme={activePreset.id}
+              className={cn(
+                "relative hidden sm:inline-flex active:scale-[0.95]",
+                className,
+              )}
+            >
+              <Palette className="size-3.5" />
+              <span
+                aria-hidden="true"
+                className="absolute right-1 bottom-1 size-1.5 rounded-full ring-1 ring-surface"
+                style={{ backgroundColor: activePreset.swatches[2] }}
+              />
+            </Button>
+          }
+        />
+      </Tooltip>
+      <MenuContent
+        align="end"
+        className="w-[252px] max-h-[min(75vh,480px)] overflow-y-auto overscroll-contain"
+      >
+        <ThemeMenuBody
+          preference={preference}
+          activePreset={activePreset}
+          systemPreset={systemPreset}
+          onSelect={onSelect}
+        />
+      </MenuContent>
+    </Menu>
+  );
+}

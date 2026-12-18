@@ -1,0 +1,60 @@
+services:
+  vrn-desk:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:${VRN_PORT:-8791}:8791"
+    volumes:
+      - ctx_next_data:/data
+      - "${VRN_REPO_PATH:-.}:/workspace"
+    environment:
+      VRN_EMBED_URL: "${VRN_EMBED_URL:-}"
+      VRN_EMBED_MODEL: "${VRN_EMBED_MODEL:-bge-m3}"
+      VRN_EMBED_KEY: "${VRN_EMBED_KEY:-}"
+      VRN_EMBED_PROVIDER: "${VRN_EMBED_PROVIDER:-auto}"
+      VRN_EMBED_ALLOW_INSECURE_HTTP: "${VRN_EMBED_ALLOW_INSECURE_HTTP:-0}"
+      VRN_OV_URL: "${VRN_OV_URL:-}"
+      VRN_OV_SCOPE: "${VRN_OV_SCOPE:-}"
+      VRN_OV_KEY: "${VRN_OV_KEY:-}"
+    command:
+      - "-listen"
+      - "0.0.0.0"
+      - "-port"
+      - "8791"
+      - "-public-host"
+      - "127.0.0.1:${VRN_PORT:-8791}"
+      - "-data"
+      - "/data"
+      - "-project"
+      - "-repo"
+      - "/workspace"
+      - "-branch"
+      - "${VRN_BRANCH:-main}"
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama:latest
+    profiles: ["semantic"]
+    ports:
+      - "127.0.0.1:11434:11434"
+    volumes:
+      - ollama_models:/root/.ollama
+    restart: unless-stopped
+
+  ollama-pull:
+    image: ollama/ollama:latest
+    profiles: ["semantic"]
+    depends_on:
+      - ollama
+    environment:
+      OLLAMA_HOST: "http://ollama:11434"
+      VRN_EMBED_MODEL: "${VRN_EMBED_MODEL:-bge-m3}"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - "until ollama list >/dev/null 2>&1; do sleep 1; done && ollama pull \"$${VRN_EMBED_MODEL}\""
+    restart: "no"
+
+volumes:
+  ctx_next_data:
+  ollama_models:

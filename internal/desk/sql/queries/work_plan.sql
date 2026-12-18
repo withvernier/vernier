@@ -1,0 +1,86 @@
+-- Queries from internal/desk/work_plan.go
+
+-- name: PlanHasPendingReview :one
+SELECT EXISTS (
+    SELECT 1 FROM current_plan WHERE task_id = $1 AND verdict IS NULL
+)::boolean AS has_pending;
+
+-- name: PlanGetNextRevContext :one
+SELECT (COALESCE(p.plan_rev, 0) + 1)::int AS next_rev,
+       i.repo,
+       i.branch,
+       (SELECT count(*)::int FROM plan_part x WHERE x.task_id = i.task_id AND x.plan_rev = p.plan_rev) AS prev_part_count,
+       i.number
+FROM item i
+LEFT JOIN current_plan p USING (task_id)
+WHERE i.task_id = $1;
+
+-- name: PlanInsert :exec
+INSERT INTO plan (task_id, rev, body_ref)
+VALUES ($1, $2, $3);
+
+-- name: PlanFindCriterionRevision :one
+SELECT
+    COALESCE((
+        SELECT pc.revision
+        FROM approved_plan p
+        JOIN part_criterion pc USING (task_id, plan_rev)
+        JOIN criterion cr USING (task_id, code, revision)
+        JOIN desk_scope bounds ON (bounds.task_id, bounds.plan_rev, bounds.part) = (pc.task_id, pc.plan_rev, pc.part)
+        JOIN plan_part pp ON (pp.task_id, pp.plan_rev, pp.part) = (pc.task_id, pc.plan_rev, pc.part)
+        LEFT JOIN submission prev_sub ON prev_sub.request_id = p.request_id
+        WHERE p.task_id = sqlc.arg(task_id)::uuid
+          AND pc.code = sqlc.arg(code)::text
+          AND cr.meaning = sqlc.arg(meaning)::text
+          AND COALESCE(cr.source_version_id, 0) = sqlc.arg(source_version_id)::bigint
+          AND COALESCE(bounds.paths, '[]'::jsonb) = sqlc.arg(paths)::jsonb
+          AND COALESCE((prev_sub.body::jsonb -> (substring(pc.part, 2)::int - 1)) -> 'Depends', '[]'::jsonb) = sqlc.arg(depends)::jsonb
+          AND pp.required_checks = sqlc.arg(required_checks)::text[]
+    ), 0)::int AS matched_revision,
+    COALESCE((
+        SELECT max(revision)
+        FROM criterion
+        WHERE task_id = sqlc.arg(task_id)::uuid
+          AND code = sqlc.arg(code)::text
+    ), 0)::int AS latest_revision;
+
+-- name: PlanInsertCriterion :exec
+INSERT INTO criterion (task_id, code, revision, meaning, source_version_id)
+VALUES (
+    sqlc.arg(task_id)::uuid,
+    sqlc.arg(code)::text,
+    sqlc.arg(revision)::int,
+    sqlc.arg(meaning)::text,
+    NULLIF(sqlc.arg(source_version_id)::bigint, 0)
+);
+
+-- name: PlanInsertPart :exec
+INSERT INTO plan_part (task_id, plan_rev, part, target_branches, required_checks)
+VALUES ($1, $2, $3, $4, $5);
+
+-- name: PlanInsertPartCriterion :exec
+INSERT INTO part_criterion (task_id, plan_rev, part, code, revision)
+VALUES (
+    sqlc.arg(task_id)::uuid,
+    sqlc.arg(plan_rev)::int,
+    sqlc.arg(part)::text,
+    sqlc.arg(part)::text,
+    sqlc.arg(revision)::int
+);
+
+-- name: PlanInsertReviewRequest :one
+INSERT INTO review_request (task_id, plan_rev, reviewer, requested_by, artifact_ref)
+VALUES ($1, $2, 'local', 'local', $3)
+RETURNING id;
+
+-- name: PlanInsertDeskSpec :exec
+INSERT INTO desk_spec (request_id, body)
+VALUES ($1, $2);
+
+-- name: PlanInsertDeskOpenSpec :exec
+INSERT INTO desk_openspec (request_id, bundle)
+VALUES ($1, $2);
+
+-- name: PlanInsertDeskPDF :exec
+INSERT INTO desk_pdf (request_id, name, digest, content)
+VALUES ($1, $2, $3, $4);

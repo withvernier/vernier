@@ -1,0 +1,238 @@
+version: "2"
+sql:
+  - engine: "postgresql"
+    queries:
+      - "internal/desk/sql/queries/autonomy.sql"
+      - "internal/desk/sql/queries/claims.sql"
+      - "internal/desk/sql/queries/coordinator.sql"
+      - "internal/desk/sql/queries/coordinator_chief.sql"
+      - "internal/desk/sql/queries/coordinator_journal.sql"
+      - "internal/desk/sql/queries/critical_question.sql"
+      - "internal/desk/sql/queries/day_summary.sql"
+      - "internal/desk/sql/queries/diff_comments.sql"
+      - "internal/desk/sql/queries/evidence.sql"
+      - "internal/desk/sql/queries/friction.sql"
+      - "internal/desk/sql/queries/gitwatch.sql"
+      - "internal/desk/sql/queries/handoff.sql"
+      - "internal/desk/sql/queries/mail_ingest.sql"
+      - "internal/desk/sql/queries/mail_work.sql"
+      - "internal/desk/sql/queries/meta.sql"
+      - "internal/desk/sql/queries/oob_git.sql"
+      - "internal/desk/sql/queries/ops.sql"
+      - "internal/desk/sql/queries/ops_commands.sql"
+      - "internal/desk/sql/queries/pair_wave.sql"
+      - "internal/desk/sql/queries/plan_eval.sql"
+      - "internal/desk/sql/queries/pr_deliveries.sql"
+      - "internal/desk/sql/queries/recheck.sql"
+      - "internal/desk/sql/queries/recheck_eval.sql"
+      - "internal/desk/sql/queries/review_artifacts.sql"
+      - "internal/desk/sql/queries/runs.sql"
+      - "internal/desk/sql/queries/runs_hooks.sql"
+      - "internal/desk/sql/queries/search.sql"
+      - "internal/desk/sql/queries/taint.sql"
+      - "internal/desk/sql/queries/work_apply.sql"
+      - "internal/desk/sql/queries/work_plan.sql"
+      - "internal/desk/sql/queries/work_submit.sql"
+      - "internal/desk/sql/queries/zones.sql"
+      - "internal/desk/sql/queries/rag.sql"
+      - "internal/desk/sql/queries/research.sql"
+    schema:
+      - "experiments/data-model/schema.sql"
+      - "internal/desk/tables.sql"
+      - "internal/desk/sql/migrations/001_reply.sql"
+      - "internal/desk/extensions.sql"
+      - "internal/desk/sql/migrations/002_commands_and_tree_sha.sql"
+      - "internal/desk/sql/migrations/003_desk_blobs.sql"
+      - "internal/desk/sql/migrations/004_zones_and_telemetry.sql"
+      - "internal/desk/sql/migrations/005_task_close_columns.sql"
+      - "internal/desk/sql/migrations/006_provenance_and_claims.sql"
+      - "internal/desk/sql/migrations/007_result_risk.sql"
+      - "internal/desk/sql/migrations/008_hybrid_search.sql"
+      - "internal/desk/sql/migrations/009_work_run_modes_and_waves.sql"
+      - "internal/desk/sql/migrations/010_track3_git_tables.sql"
+      - "internal/desk/sql/migrations/011_trgm_extension.sql"
+      - "internal/desk/sql/migrations/012_search_trgm_index.sql"
+      - "internal/desk/sql/migrations/013_create_desk_project.sql"
+      - "internal/desk/sql/migrations/014_alter_desk_project_ids.sql"
+      - "internal/desk/sql/migrations/015_rebrand_vrn_task_keys.sql"
+      - "internal/desk/sql/migrations/017_review_diff_comments.sql"
+      - "internal/desk/sql/migrations/018_coordinator_tables.sql"
+      - "internal/desk/sql/migrations/019_coordinator_chief_and_intake.sql"
+      - "internal/desk/sql/migrations/020_coordinator_dispatch_resume.sql"
+      - "internal/desk/sql/migrations/022_research_cache.sql"
+      - "internal/desk/sql/migrations/023_agent_friction_reports.sql"
+      - "internal/desk/sql/migrations/025_coordinator_journal.sql"
+      - "internal/desk/sql/migrations/026_unlimited_wave_budget.sql"
+      - "internal/desk/sql/migrations/027_autonomy_dial.sql"
+      - "internal/desk/sql/migrations/extra"
+    gen:
+      go:
+        package: "dbgen"
+        out: "internal/desk/dbgen"
+        sql_package: "pgx/v5"
+        emit_empty_slices: true
+        emit_json_tags: true
+        emit_pointers_for_null_types: true
+        omit_unused_structs: true
+        inflection_exclude_table_names:
+          - "desk_meta"
+        overrides:
+          - db_type: "uuid"
+            go_type: "string"
+          - db_type: "uuid"
+            nullable: true
+            go_type:
+              type: "string"
+              pointer: true
+          - db_type: "timestamptz"
+            go_type:
+              import: "time"
+              type: "Time"
+          - db_type: "timestamptz"
+            nullable: true
+            go_type:
+              import: "time"
+              type: "Time"
+              pointer: true
+          - db_type: "jsonb"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+          - db_type: "jsonb"
+            nullable: true
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+  - engine: "postgresql"
+    queries: "internal/desk/sql/queries/crash_durability.sql"
+    schema:
+      - "experiments/data-model/schema.sql"
+      - "internal/desk/tables.sql"
+      - "internal/desk/sql/migrations/001_reply.sql"
+      - "internal/desk/extensions.sql"
+      - "internal/desk/sql/migrations/002_commands_and_tree_sha.sql"
+      - "internal/desk/sql/migrations/003_desk_blobs.sql"
+      - "internal/desk/sql/migrations/004_zones_and_telemetry.sql"
+      - "internal/desk/sql/migrations/005_task_close_columns.sql"
+      - "internal/desk/sql/migrations/006_provenance_and_claims.sql"
+      - "internal/desk/sql/migrations/007_result_risk.sql"
+      - "internal/desk/sql/migrations/008_hybrid_search.sql"
+      - "internal/desk/sql/migrations/009_work_run_modes_and_waves.sql"
+      - "internal/desk/sql/migrations/010_track3_git_tables.sql"
+      - "internal/desk/sql/migrations/011_trgm_extension.sql"
+      - "internal/desk/sql/migrations/012_search_trgm_index.sql"
+      - "internal/desk/sql/migrations/013_create_desk_project.sql"
+      - "internal/desk/sql/migrations/014_alter_desk_project_ids.sql"
+      - "internal/desk/sql/migrations/015_rebrand_vrn_task_keys.sql"
+      - "internal/desk/sql/migrations/017_review_diff_comments.sql"
+      - "internal/desk/sql/migrations/018_coordinator_tables.sql"
+      - "internal/desk/sql/migrations/019_coordinator_chief_and_intake.sql"
+      - "internal/desk/sql/migrations/020_coordinator_dispatch_resume.sql"
+      - "internal/desk/sql/migrations/024_crash_only_durability.sql"
+      - "internal/desk/sql/migrations/025_coordinator_journal.sql"
+      - "internal/desk/sql/migrations/026_unlimited_wave_budget.sql"
+      - "internal/desk/sql/migrations/027_autonomy_dial.sql"
+      - "internal/desk/sql/migrations/extra"
+    gen:
+      go:
+        package: "crashdb"
+        out: "internal/desk/dbgen/crashdb"
+        sql_package: "pgx/v5"
+        emit_empty_slices: true
+        emit_json_tags: true
+        emit_pointers_for_null_types: true
+        omit_unused_structs: true
+        overrides:
+          - db_type: "uuid"
+            go_type: "string"
+          - db_type: "uuid"
+            nullable: true
+            go_type:
+              type: "string"
+              pointer: true
+          - db_type: "timestamptz"
+            go_type:
+              import: "time"
+              type: "Time"
+          - db_type: "timestamptz"
+            nullable: true
+            go_type:
+              import: "time"
+              type: "Time"
+              pointer: true
+          - db_type: "jsonb"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+          - db_type: "jsonb"
+            nullable: true
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+  - engine: "postgresql"
+    queries: "internal/desk/sql/queries/optimization_metrics.sql"
+    schema:
+      - "experiments/data-model/schema.sql"
+      - "internal/desk/tables.sql"
+      - "internal/desk/sql/migrations/001_reply.sql"
+      - "internal/desk/extensions.sql"
+      - "internal/desk/sql/migrations/002_commands_and_tree_sha.sql"
+      - "internal/desk/sql/migrations/003_desk_blobs.sql"
+      - "internal/desk/sql/migrations/004_zones_and_telemetry.sql"
+      - "internal/desk/sql/migrations/005_task_close_columns.sql"
+      - "internal/desk/sql/migrations/006_provenance_and_claims.sql"
+      - "internal/desk/sql/migrations/007_result_risk.sql"
+      - "internal/desk/sql/migrations/008_hybrid_search.sql"
+      - "internal/desk/sql/migrations/009_work_run_modes_and_waves.sql"
+      - "internal/desk/sql/migrations/010_track3_git_tables.sql"
+      - "internal/desk/sql/migrations/011_trgm_extension.sql"
+      - "internal/desk/sql/migrations/012_search_trgm_index.sql"
+      - "internal/desk/sql/migrations/013_create_desk_project.sql"
+      - "internal/desk/sql/migrations/014_alter_desk_project_ids.sql"
+      - "internal/desk/sql/migrations/015_rebrand_vrn_task_keys.sql"
+      - "internal/desk/sql/migrations/017_review_diff_comments.sql"
+      - "internal/desk/sql/migrations/018_coordinator_tables.sql"
+      - "internal/desk/sql/migrations/019_coordinator_chief_and_intake.sql"
+      - "internal/desk/sql/migrations/020_coordinator_dispatch_resume.sql"
+      - "internal/desk/sql/migrations/021_optimization_metrics.sql"
+      - "internal/desk/sql/migrations/024_crash_only_durability.sql"
+      - "internal/desk/sql/migrations/025_coordinator_journal.sql"
+      - "internal/desk/sql/migrations/026_unlimited_wave_budget.sql"
+      - "internal/desk/sql/migrations/027_autonomy_dial.sql"
+      - "internal/desk/sql/migrations/extra"
+    gen:
+      go:
+        package: "metricsdb"
+        out: "internal/desk/dbgen/metricsdb"
+        sql_package: "pgx/v5"
+        emit_empty_slices: true
+        emit_json_tags: true
+        emit_pointers_for_null_types: true
+        omit_unused_structs: true
+        overrides:
+          - db_type: "uuid"
+            go_type: "string"
+          - db_type: "uuid"
+            nullable: true
+            go_type:
+              type: "string"
+              pointer: true
+          - db_type: "timestamptz"
+            go_type:
+              import: "time"
+              type: "Time"
+          - db_type: "timestamptz"
+            nullable: true
+            go_type:
+              import: "time"
+              type: "Time"
+              pointer: true
+          - db_type: "jsonb"
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"
+          - db_type: "jsonb"
+            nullable: true
+            go_type:
+              import: "encoding/json"
+              type: "RawMessage"

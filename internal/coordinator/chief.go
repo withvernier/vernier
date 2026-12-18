@@ -1,0 +1,308 @@
+package coordinator
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	MaxChiefTurnPacketBytes, MaxChiefCompactionBytes, MaxChiefOperatorInstructionBytes = 16 * 1024, 2048, 8192
+	MaxChiefCardsPerTurn, MaxChiefCardTitleBytes                                       = 16, 200
+	MaxChiefCardSummaryBytes, MaxChiefFoilBytes                                        = 1024, 1024
+	DefaultChiefTurnTimeout, DefaultChiefDeepAnalysisTimeout                           = 90 * time.Second, 5 * time.Minute
+	DefaultChiefMaxTurns, DefaultChiefMaxTokens                                        = 20, int64(200000)
+	ChiefRoleEnvKey, ChiefRoleValue, ChiefEphemeralEnv                                 = "VRN_COORDINATOR_ROLE", "chief", "VRN_CHIEF_EPHEMERAL"
+	CardKindDispatchBatch, CardKindPlanProposal                                        = "dispatch_batch", "plan_proposal"
+	CardKindTriageIntake, CardKindUnblockConflict                                      = "triage_intake", "unblock_conflict"
+	CardKindRecoveryAction, CardKindEscalationL3                                       = "recovery_action", "escalation_l3"
+	CardStatusPending, CardStatusAccepted, CardStatusRejected                          = "pending", "accepted", "rejected"
+	CardStatusEdited, CardStatusExpired, CardStatusSuperseded                          = "edited", "expired", "superseded"
+	SessionStatusActive, SessionStatusCompacted                                        = "active", "compacted"
+	SessionStatusClosed, SessionStatusFailed                                           = "closed", "failed"
+	TurnStatusRunning, TurnStatusCompleted, TurnStatusFailed                           = "running", "completed", "failed"
+	TurnStatusTimedOut, TurnStatusCancelled                                            = "timed_out", "cancelled"
+)
+
+var (
+	validRiskLevels    = map[string]bool{RiskLow: true, RiskMedium: true, RiskHigh: true}
+	llmConfidencePctRe = regexp.MustCompile(`(?i)(?:\b(?:llm\s+)?confidence\s*[:=]?\s*\d{1,3}(?:\.\d+)?\s*%|\b\d{1,3}(?:\.\d+)?\s*%\s*(?:llm\s+)?confidence\b|уверенност[ьи]\s*(?:llm|модели)?\s*[:=]?\s*\d{1,3}(?:\.\d+)?\s*%|\d{1,3}(?:\.\d+)?\s*%\s*уверенност[ьи]|"confidence"\s*:\s*0?\.\d+)`)
+	verifiableRefRe    = regexp.MustCompile(`(?i)(?:\bVRN-[1-9][0-9]*\b|\b(?:dispatch|intake|claim|letter|run|card|review|request)(?:_id|_job_id)?\s*[:=#]\s*[A-Za-z0-9_:-]+|\b(?:commit|sha(?:256)?)\s*[:=#]\s*[0-9a-f]{7,64}\b)`)
+)
+
+type ChiefSchedulePart struct {
+	TaskKey     string   `json:"task_key"`
+	PartKey     string   `json:"part_key"`
+	Title       string   `json:"title,omitempty"`
+	Repo        string   `json:"repo,omitempty"`
+	PlanVersion int64    `json:"plan_version,omitempty"`
+	Priority    int      `json:"priority,omitempty"`
+	DispatchID  int64    `json:"dispatch_id,omitempty"`
+	Paths       []string `json:"paths,omitempty"`
+}
+type ChiefWaitingPart struct {
+	TaskKey string `json:"task_key"`
+	PartKey string `json:"part_key,omitempty"`
+	Reason  string `json:"reason"`
+}
+type ChiefActiveRun struct {
+	DispatchID int64  `json:"dispatch_id,omitempty"`
+	WorkRunID  int64  `json:"work_run_id,omitempty"`
+	TaskKey    string `json:"task_key"`
+	PartKey    string `json:"part_key,omitempty"`
+	Holder     string `json:"holder,omitempty"`
+	Status     string `json:"status"`
+	Branch     string `json:"branch,omitempty"`
+}
+type ChiefScheduleProjection struct {
+	Compatible []ChiefSchedulePart `json:"compatible"`
+	Waiting    []ChiefWaitingPart  `json:"waiting"`
+	Active     []ChiefActiveRun    `json:"active"`
+}
+type ChiefOpenCard struct {
+	ID              int64  `json:"id"`
+	Kind            string `json:"kind"`
+	Priority        int    `json:"priority"`
+	RiskLevel       string `json:"risk_level"`
+	DedupeKey       string `json:"dedupe_key"`
+	StateDigest     string `json:"state_digest"`
+	TaskKey         string `json:"task_key,omitempty"`
+	PartKey         string `json:"part_key,omitempty"`
+	Title           string `json:"title"`
+	Confidentiality string `json:"-"`
+}
+type ChiefSafetyState struct {
+	Mode            string   `json:"mode"`
+	PausedByBreaker bool     `json:"paused_by_breaker"`
+	PauseReason     string   `json:"pause_reason,omitempty"`
+	ActiveTaints    []string `json:"active_taints,omitempty"`
+	WaveUsed        int      `json:"wave_used"`
+	WaveBudget      int      `json:"wave_budget"`
+	MaxParallel     int      `json:"max_parallel"`
+}
+
+// CoordinatorTurnPacket is the bounded (<= 16 KiB) ephemeral context sent to Chief Coordinator.
+// Raw untrusted bodies and private records are structurally excluded.
+type CoordinatorTurnPacket struct {
+	Batch          CoalescedBatch          `json:"batch"`
+	Schedule       ChiefScheduleProjection `json:"schedule"`
+	OpenCards      []ChiefOpenCard         `json:"open_cards"`
+	IntakeBriefs   []IntakeBrief           `json:"intake_briefs,omitempty"`
+	Journal        []ChiefJournalContext   `json:"journal,omitempty"`
+	Friction       []ChiefFrictionGroup    `json:"friction,omitempty"`
+	Safety         ChiefSafetyState        `json:"safety"`
+	SessionHandoff string                  `json:"session_handoff,omitempty"`
+	Instruction    string                  `json:"instruction,omitempty"`
+	Ephemeral      bool                    `json:"ephemeral,omitempty"`
+	Trimmed        bool                    `json:"trimmed,omitempty"`
+}
+type ChiefPacketInput struct {
+	Batch                       CoalescedBatch
+	Schedule                    ChiefScheduleProjection
+	OpenCards                   []ChiefOpenCard
+	IntakeBriefs                []IntakeBrief
+	Journal                     []ChiefJournalContext
+	Friction                    []ChiefFrictionGroup
+	Safety                      ChiefSafetyState
+	SessionHandoff, Instruction string
+	EphemeralIntake             bool
+	MaxBytes                    int
+}
+type ActionCardDraft struct {
+	Kind             string          `json:"kind"`
+	Priority         int             `json:"priority"`
+	RiskLevel        string          `json:"risk_level"`
+	DedupeKey        string          `json:"dedupe_key"`
+	StateDigest      string          `json:"state_digest,omitempty"`
+	TaskKey          string          `json:"task_key,omitempty"`
+	PartKey          string          `json:"part_key,omitempty"`
+	Title            string          `json:"title"`
+	Summary          string          `json:"summary,omitempty"`
+	Rationale        []string        `json:"rationale"`
+	ProposedAction   json.RawMessage `json:"proposed_action,omitempty"`
+	Foil             string          `json:"foil,omitempty"`
+	ExpiresInSeconds int             `json:"expires_in_seconds,omitempty"`
+}
+type ChiefTurnOutput struct {
+	TurnSummary string            `json:"turn_summary"`
+	Silent      bool              `json:"silent,omitempty"`
+	ActionCards []ActionCardDraft `json:"action_cards"`
+	JournalNote *ChiefJournalNote `json:"journal_note,omitempty"`
+}
+type ChiefExecRequest struct {
+	ProfileID, WorkDir, Prompt, ResumeSessionID, Port string
+	Profile                                           RunnerProfile
+	Ephemeral                                         bool
+	Timeout                                           time.Duration
+	LookupEnv                                         func(string) (string, bool)
+}
+type ChiefExecResult struct {
+	Output, RawOutput, SessionID string
+	Usage                        TokenUsage
+	ExitCode                     int
+	TimedOut, ResumeFailed       bool
+}
+type ChiefExecutor interface {
+	ExecuteTurn(ctx context.Context, req ChiefExecRequest) (ChiefExecResult, error)
+}
+type ChiefCLIExecutor struct {
+	StopGrace time.Duration
+	LookupEnv func(string) (string, bool)
+}
+
+func ValidCardKind(kind string) bool {
+	return cardKindAllowed(strings.ToLower(strings.TrimSpace(kind)), false)
+}
+
+// ChiefTurnTimeout selects 5m for interactive/deep-analysis operator turns vs 90s for background SSE batches.
+func ChiefTurnTimeout(batch CoalescedBatch, instruction string) time.Duration {
+	if batch.HasOperatorMsg || strings.TrimSpace(instruction) != "" || slices.Contains(batch.TriggerKinds, "operator_message") {
+		return DefaultChiefDeepAnalysisTimeout
+	}
+	return DefaultChiefTurnTimeout
+}
+func ExtractVerifiableRefs(lines []string) (out []string) {
+	for _, s := range lines {
+		out = append(out, verifiableRefRe.FindAllString(s, -1)...)
+	}
+	return out
+}
+
+// ValidateActionCard validates an ActionCardDraft against ADR-0021 and ADR-0012 invariants.
+func ValidateActionCard(card ActionCardDraft, defaultStateDigest string) (ActionCardDraft, error) {
+	card.Kind = strings.ToLower(strings.TrimSpace(card.Kind))
+	if !ValidCardKind(card.Kind) {
+		return ActionCardDraft{}, fmt.Errorf("недопустимый тип карточки %q", card.Kind)
+	}
+	if card.Priority < int(PriorityP0) || card.Priority > int(PriorityP3) {
+		return ActionCardDraft{}, fmt.Errorf("приоритет карточки %d вне диапазона 0..3", card.Priority)
+	}
+	card.RiskLevel = cmpOr(strings.ToLower(strings.TrimSpace(card.RiskLevel)), RiskMedium)
+	if !validRiskLevels[card.RiskLevel] {
+		return ActionCardDraft{}, fmt.Errorf("недопустимый risk_level %q", card.RiskLevel)
+	}
+	card.DedupeKey = strings.TrimSpace(card.DedupeKey)
+	card.StateDigest = cmpOr(strings.TrimSpace(card.StateDigest), strings.TrimSpace(defaultStateDigest))
+	card.TaskKey, card.PartKey, card.Title = strings.TrimSpace(card.TaskKey), strings.TrimSpace(card.PartKey), strings.TrimSpace(card.Title)
+	if card.DedupeKey == "" || card.StateDigest == "" || card.Title == "" || len(card.Title) > MaxChiefCardTitleBytes {
+		return ActionCardDraft{}, errors.New("dedupe_key, state_digest и валидный title обязательны для Action Card")
+	}
+	card.Summary = truncateUTF8Bytes(strings.TrimSpace(card.Summary), MaxChiefCardSummaryBytes)
+	card.Foil = truncateUTF8Bytes(strings.TrimSpace(card.Foil), MaxChiefFoilBytes)
+
+	cleanRationale := make([]string, 0, len(card.Rationale))
+	for _, r := range card.Rationale {
+		if s := strings.TrimSpace(r); s != "" {
+			cleanRationale = append(cleanRationale, s)
+		}
+	}
+	card.Rationale = cleanRationale
+	if len(bytes.TrimSpace(card.ProposedAction)) == 0 {
+		card.ProposedAction = json.RawMessage(`{}`)
+	} else {
+		var obj map[string]any
+		if err := json.Unmarshal(card.ProposedAction, &obj); err != nil || obj == nil {
+			return ActionCardDraft{}, errors.New("proposed_action должен быть валидным JSON-объектом")
+		}
+	}
+	corpus := strings.Join(append([]string{card.Title, card.Summary, card.Foil, string(card.ProposedAction)}, card.Rationale...), "\n")
+	if llmConfidencePctRe.MatchString(corpus) {
+		return ActionCardDraft{}, errors.New("карточка содержит запрещённые проценты уверенности LLM")
+	}
+	if card.RiskLevel == RiskHigh || card.Kind == CardKindEscalationL3 {
+		if card.Foil == "" {
+			return ActionCardDraft{}, errors.New("для high-риска и escalation_l3 обязателен непустой foil")
+		}
+		if !slices.ContainsFunc(card.Rationale, verifiableRefRe.MatchString) {
+			return ActionCardDraft{}, errors.New("для high-риска и escalation_l3 требуется минимум одна проверяемая ссылка в rationale")
+		}
+	}
+	return card, nil
+}
+func ShouldCompactSession(turnCount, maxTurns int, tokensIn, tokensOut, maxTokens int64) (bool, string) {
+	if maxTurns <= 0 {
+		maxTurns = DefaultChiefMaxTurns
+	}
+	if turnCount >= maxTurns {
+		return true, fmt.Sprintf("достигнут лимит ходов сессии (%d/%d)", turnCount, maxTurns)
+	}
+	if maxTokens > 0 && tokensIn+tokensOut >= maxTokens {
+		return true, fmt.Sprintf("достигнут бюджет токенов сессии (%d/%d)", tokensIn+tokensOut, maxTokens)
+	}
+	return false, ""
+}
+
+// PrepareChiefProfile adjusts a RunnerProfile for ephemeral one-shot Chief synthesis turns.
+func PrepareChiefProfile(profile RunnerProfile, ephemeral bool) RunnerProfile {
+	out := profile
+	out.Args = slices.Clone(profile.Args)
+	if ephemeral && strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimSpace(out.Binary))), ".exe") == "claude" && !slices.Contains(out.Args, "--no-session-persistence") {
+		out.Args = append(out.Args, "--no-session-persistence")
+	}
+	return out
+}
+
+// ExecuteTurn launches one bounded Chief CLI turn via StartProcess with Per-Turn CLI Resume.
+// Ephemeral turns never pass ResumeSessionID and never mutate main session state.
+func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest) (ChiefExecResult, error) {
+	timeout := req.Timeout
+	if timeout <= 0 {
+		timeout = DefaultChiefTurnTimeout
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	profile, resumeID := PrepareChiefProfile(req.Profile, req.Ephemeral), strings.TrimSpace(req.ResumeSessionID)
+	extraEnv := map[string]string{"VRN_AGENT_MODE": "1", ChiefRoleEnvKey: ChiefRoleValue}
+	if port := strings.TrimSpace(req.Port); port != "" {
+		extraEnv["VRN_PORT"] = port
+	}
+	if req.Ephemeral {
+		resumeID, extraEnv[ChiefEphemeralEnv] = "", "1"
+	}
+	if req.LookupEnv == nil {
+		req.LookupEnv = e.LookupEnv
+	}
+	var mu sync.Mutex
+	response := newResponseAccumulator(profile.Parser, true)
+	var capturedSession string
+	usageAcc := NewUsageAccumulator(profile.Parser)
+	mp, err := StartProcess(runCtx, StartProcessOptions{
+		Profile: profile, WorkDir: req.WorkDir, Prompt: req.Prompt, ResumeSessionID: resumeID,
+		ExtraEnv: extraEnv, LookupEnv: req.LookupEnv, StopGrace: e.StopGrace,
+		OnEvent: func(ev ParsedEvent) {
+			mu.Lock()
+			defer mu.Unlock()
+			if sid := strings.TrimSpace(ev.SessionID); sid != "" && !req.Ephemeral {
+				capturedSession = sid
+			}
+			usageAcc.Observe(ev)
+			response.observe(ev)
+		},
+	})
+	if err != nil {
+		return ChiefExecResult{ResumeFailed: resumeID != ""}, err
+	}
+	res, timedOut := mp.Wait(), errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	mu.Lock()
+	outText, responseErr := response.result()
+	out := ChiefExecResult{Output: outText, RawOutput: response.raw(), SessionID: capturedSession, Usage: usageAcc.TokenUsage(), ExitCode: res.ExitCode, TimedOut: timedOut, ResumeFailed: resumeID != "" && !timedOut && (res.Err != nil || res.ExitCode != 0)}
+	mu.Unlock()
+	if timedOut {
+		return out, fmt.Errorf("chief turn timed out after %s", timeout)
+	}
+	if res.Err != nil || res.ExitCode != 0 {
+		return out, fmt.Errorf("chief turn failed (exit=%d): %v", res.ExitCode, res.Err)
+	}
+	return out, responseErr
+}

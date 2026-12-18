@@ -1,0 +1,167 @@
+package desk
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"vernier/internal/desk/dbgen"
+
+	"github.com/jackc/pgx/v5"
+)
+
+func (w work) resolveTaskForClose(ref string, forUpdate bool) (id string, number int, kind, state, closedStatus string, err error) {
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		return "", 0, "", "", "", pgx.ErrNoRows
+	}
+	q := dbgen.New(w.Tx)
+	upper := strings.ToUpper(ref)
+	if depTaskPattern.MatchString(upper) {
+		num, convErr := strconv.Atoi(strings.TrimPrefix(upper, "VRN-"))
+		if convErr != nil {
+			return "", 0, "", "", "", pgx.ErrNoRows
+		}
+		num32 := int32(num)
+		if forUpdate {
+			row, qErr := q.WorkLockTaskForCloseByNumber(w.Context, &num32)
+			if qErr != nil {
+				return "", 0, "", "", "", qErr
+			}
+			var n int
+			if row.Number != nil {
+				n = int(*row.Number)
+			}
+			return row.ID, n, row.Kind, row.WorkState, row.ClosedStatus, nil
+		}
+		row, qErr := q.WorkGetTaskForCloseByNumber(w.Context, &num32)
+		if qErr != nil {
+			return "", 0, "", "", "", qErr
+		}
+		var n int
+		if row.Number != nil {
+			n = int(*row.Number)
+		}
+		return row.ID, n, row.Kind, row.WorkState, row.ClosedStatus, nil
+	}
+	if forUpdate {
+		row, qErr := q.WorkLockTaskForCloseByID(w.Context, ref)
+		if qErr != nil {
+			return "", 0, "", "", "", qErr
+		}
+		var n int
+		if row.Number != nil {
+			n = int(*row.Number)
+		}
+		return row.ID, n, row.Kind, row.WorkState, row.ClosedStatus, nil
+	}
+	row, qErr := q.WorkGetTaskForCloseByID(w.Context, ref)
+	if qErr != nil {
+		return "", 0, "", "", "", qErr
+	}
+	var n int
+	if row.Number != nil {
+		n = int(*row.Number)
+	}
+	return row.ID, n, row.Kind, row.WorkState, row.ClosedStatus, nil
+}
+
+func (w work) closeTask(c Command, out *actionResult) (string, error) {
+	taskRef := strings.TrimSpace(c.Task)
+	if taskRef == "" {
+		return "", problem("Укажите задачу")
+	}
+	taskID, _, kind, workState, closedStatus, err := w.resolveTaskForClose(taskRef, true)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", problem("Задача не найдена")
+	}
+	if err != nil {
+		return "", err
+	}
+	if kind == "group" {
+		return "", problem("Группу задач нельзя закрыть")
+	}
+	if closedStatus != "" {
+		return "", problem("Задача уже закрыта")
+	}
+	if workState == "evidence_complete" {
+		return "", problem("Завершённую задачу нельзя закрыть")
+	}
+	q := dbgen.New(w.Tx)
+	activeRuns, err := q.WorkCountActiveRunsForTask(w.Context, taskID)
+	if err != nil {
+		return "", err
+	}
+	if activeRuns > 0 {
+		return "", problem("Нельзя закрыть задачу с активным запуском. Сначала остановите запуск.")
+	}
+	supersededByRef := strings.TrimSpace(c.SupersededBy)
+	status := strings.ToLower(strings.TrimSpace(c.Status))
+	if status == "" {
+		if supersededByRef != "" {
+			status = "superseded"
+		} else {
+			status = "cancelled"
+		}
+	}
+	if status != "cancelled" && status != "superseded" {
+		return "", problem("Укажите статус закрытия: cancelled или superseded")
+	}
+	var supersededByID, supersededByKey string
+	if supersededByRef != "" {
+		targetID, targetNum, _, _, _, lookupErr := w.resolveTaskForClose(supersededByRef, false)
+		if errors.Is(lookupErr, pgx.ErrNoRows) {
+			return "", problem("Основная задача (superseded_by) не найдена")
+		}
+		if lookupErr != nil {
+			return "", lookupErr
+		}
+		if targetID == taskID {
+			return "", problem("Задача не может быть дубликатом самой себя")
+		}
+		supersededByID = targetID
+		supersededByKey = fmt.Sprintf("VRN-%d", targetNum)
+	}
+	reason := strings.TrimSpace(c.Reason)
+	if reason == "" {
+		reason = strings.TrimSpace(c.Body)
+	}
+	if len([]rune(reason)) > 2000 {
+		return "", problem("Причина закрытия не должна превышать 2000 символов")
+	}
+	if err := checkNoSecrets(w.Context, reason); err != nil {
+		return "", err
+	}
+	if err := q.WorkCloseTask(w.Context, dbgen.WorkCloseTaskParams{
+		ClosedStatus:     status,
+		ClosedReason:     reason,
+		SupersededByTask: supersededByID,
+		TaskID:           taskID,
+	}); err != nil {
+		return "", err
+	}
+	title := "Задача отменена"
+	body := "Задача закрыта оператором со статусом «отменена»."
+	if status == "superseded" {
+		title = "Задача закрыта как дубликат"
+		if supersededByKey != "" {
+			body = fmt.Sprintf("Задача закрыта оператором как дубликат %s.", supersededByKey)
+		} else {
+			body = "Задача закрыта оператором как дубликат."
+		}
+	}
+	if reason != "" {
+		body += "\n\nПричина: " + reason
+	}
+	_, letterID, err := w.receiveID(Command{
+		Task:   taskID,
+		Sender: "Система",
+		Title:  title,
+		Body:   body,
+	}, "local", "")
+	if err != nil {
+		return "", err
+	}
+	out.Letter = letterID
+	return taskID, nil
+}

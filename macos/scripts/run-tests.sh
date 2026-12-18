@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
+MACOS_DIR="$ROOT_DIR/macos"
+ARCH="$(uname -m)"
+SWIFT_TARGET="${ARCH}-apple-macosx14.0"
+
+TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/vrn-macos-tests.XXXXXX")"
+cleanup() {
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT
+
+DESK_BIN="$TMP_DIR/desk-process-tests"
+swiftc \
+  -parse-as-library \
+  -warnings-as-errors \
+  -target "$SWIFT_TARGET" \
+  "$MACOS_DIR/Sources/DeskProcessHelpers.swift" \
+  "$MACOS_DIR/Sources/LegacyDataMigrator.swift" \
+  "$MACOS_DIR/Tests/DeskProcessTests.swift" \
+  -o "$DESK_BIN"
+
+"$DESK_BIN"
+
+shopt -s nullglob
+SWIFT_SOURCES=("$MACOS_DIR"/Sources/*.swift)
+shopt -u nullglob
+
+swiftc \
+  -parse-as-library \
+  -warnings-as-errors \
+  -enable-testing \
+  -emit-module \
+  -emit-library \
+  -module-name VernierShell \
+  -target "$SWIFT_TARGET" \
+  -framework AppKit \
+  -framework WebKit \
+  -framework UserNotifications \
+  -framework CryptoKit \
+  "${SWIFT_SOURCES[@]}" \
+  -emit-module-path "$TMP_DIR/VernierShell.swiftmodule" \
+  -o "$TMP_DIR/libVernierShell.dylib"
+
+RECENTS_BIN="$TMP_DIR/recent-documents-tests"
+swiftc \
+  -parse-as-library \
+  -warnings-as-errors \
+  -target "$SWIFT_TARGET" \
+  -I "$TMP_DIR" \
+  -L "$TMP_DIR" \
+  -lVernierShell \
+  -Xlinker -rpath -Xlinker "$TMP_DIR" \
+  -framework AppKit \
+  "$MACOS_DIR/Tests/RecentDocumentsTests.swift" \
+  -o "$RECENTS_BIN"
+
+"$RECENTS_BIN" "$MACOS_DIR/Info.plist"
+
+NOTIFICATIONS_BIN="$TMP_DIR/window-notifications-tests"
+swiftc \
+  -parse-as-library \
+  -warnings-as-errors \
+  -target "$SWIFT_TARGET" \
+  -I "$TMP_DIR" \
+  -L "$TMP_DIR" \
+  -lVernierShell \
+  -Xlinker -rpath -Xlinker "$TMP_DIR" \
+  -framework AppKit \
+  -framework WebKit \
+  "$MACOS_DIR/Tests/WindowNotificationsTests.swift" \
+  -o "$NOTIFICATIONS_BIN"
+
+"$NOTIFICATIONS_BIN"

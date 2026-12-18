@@ -1,0 +1,4 @@
+- [x] Добавить колонки `closed_status`, `closed_reason`, `superseded_by_task`, `closed_at` в `internal/desk/migrations.go` и поддержать их в `internal/desk/state.sql`.
+- [x] Реализовать operator-only `close_task` в `internal/desk/work.go` (запрещён для `X-VRN-Actor: agent`) и исключить закрытые задачи из `brief` / `schedule`.
+- [x] Добавить операторскую команду `vrn close` в `internal/agentcli/operator.go` с unit-тестами.
+- [x] Добавить кнопку «Закрыть задачу», группу «Закрытые» и бейджи только открытых/ожидающих в `web/src/model.ts`, `web/src/sections.tsx`, `web/src/inbox.tsx`, обновить тесты и пересобрать `internal/desk/ui/`.

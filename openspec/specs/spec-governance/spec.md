@@ -1,0 +1,249 @@
+# spec-governance Specification
+
+## Purpose
+
+Владелец проверяет требования и решения, которые действовали при утверждении плана. Номер изменения связывает заявку CTX, проектные ADR и компоненты C4. Связанные решения описаны в [ADR-0005](../../../docs/adr/ADR-0005-versioned-contracts.md).
+
+## Requirements
+
+### Requirement: Проверка связей каталога
+
+Клиент SHALL проверять связь возможности с компонентом, ссылку ADR на C4 и наличие именованного теста для каждого сценария действующего требования.
+
+#### Scenario: Ссылка потеряла цель
+
+- **WHEN** ссылка в трассе указывает на отсутствующий символ или компонент
+- **THEN** проверка останавливается с указанием места ошибки
+- Test: `internal/openspec/architecture_test.go#TestArchitecture`
+
+#### Scenario: Сценарий не проверяем
+
+- **WHEN** в базовом требовании нет сценария с проверкой или указан отсутствующий тест
+- **THEN** проверка отклоняет документ
+- Test: `internal/openspec/bundle_test.go#TestRequirements`
+
+### Requirement: EARS-линтер проверяемости требований и локальные usage-спеки по C4-компоненту
+
+Библиотека `internal/openspec` и клиент `vrn agent` SHALL проверять проверяемость формулировок требований и сценариев в `spec validate` (EARS-линтер с возвратом структурированного `remediation` при обнаружении расплывчатых слов, заглушек или пустых клауз `WHEN`/`THEN` и сохранением совместимости с действующим каталогом) и SHALL автоматически подгружать локальные usage-спеки зависимостей (`Huma v2`, `sqlc`, `React 19`, `Tailwind v4` и проектные `openspec/usage/<slug>.md`) в `context` по выбранным C4-компонентам.
+
+#### Scenario: EARS-линтер отклоняет непроверяемые формулировки в spec validate
+
+- **WHEN** в требовании или сценарии `WHEN`/`THEN` используется непроверяемая расплывчатая формулировка, открытый список или заглушка без измеримого порога
+- **THEN** `LintFileEARS` и `spec validate` возвращают ошибку с кодом `spec.ears-*` и контрактом `remediation`, тогда как действующий каталог и формулировки с измеримыми порогами проходят проверку
+- Test: `internal/openspec/ears_test.go#TestLintFileEARSRejectsVagueAndUntestableFormulations`
+- Test: `internal/openspec/ears_test.go#TestLintFileEARSAllowsMeasurableBoundsAndInlineCode`
+- Test: `internal/openspec/ears_test.go#TestLintCatalogEARSCurrentRepository`
+
+#### Scenario: Подбор локальных usage-спеков зависимостей по C4-компоненту
+
+- **WHEN** `context` или `Library.SelectUsageSpecs` собирает материалы для выбранного C4-компонента (`desk`, `model`, `mail-ui` или пользовательского компонента с `openspec/usage/<slug>.md`)
+- **THEN** в `materials.usage_specs` попадают только релевантные этому компоненту usage-спеки (с приоритетом проектного `openspec/usage/<slug>.md` над встроенным шаблоном) без утечки зависимостей других компонентов
+- Test: `internal/openspec/usage_test.go#TestBuiltinUsageSpecsValidAndMappedToVernierComponents`
+- Test: `internal/openspec/usage_test.go#TestSelectUsageSpecsRepoOverrideAndCustomComponent`
+- Test: `internal/openspec/usage_test.go#TestLoadValidatesRepoUsageSpecs`
+
+### Requirement: Материалы одного изменения
+
+Клиент и Desk SHALL связывать предложение, требования, выбранные ADR и манифест C4 с одной задачей. Инженерный журнал и план исполнения могут меняться в разрешённых путях.
+
+#### Scenario: Версия плана доступна в Почте
+
+- **WHEN** пользователь читает план OpenSpec
+- **THEN** видны тексты закреплённых документов, статусы ADR и компоненты C4
+- Test: `web/src/lib/reality-graph.test.ts#builds deterministic C4, ADR, OpenSpec, Reflexion, and longest-prefix path edges`
+
+#### Scenario: Подменена задача или решение
+
+- **WHEN** предложение содержит другой номер задачи, отсутствующий ADR или повтор его номера
+- **THEN** комплект не подаётся на согласование
+- Test: `internal/openspec/bundle_test.go#TestBundle`
+
+### Requirement: Повторная проверка в Git
+
+Desk SHALL сравнивать материалы плана с файлами именно предъявленного коммита до создания запроса на приёмку.
+
+#### Scenario: Восстановление только в редакторе
+
+- **WHEN** текст принятого ADR отличается в коммите, но в рабочем каталоге исправлен
+- **THEN** подача отклоняется, исходный снимок сохраняется и запуск остаётся открыт
+- Test: `internal/desk/openspec_test.go#TestOpenSpecSubmission`
+
+#### Scenario: Материалы совпали
+
+- **WHEN** коммит содержит согласованные документы и остальные проверки пройдены
+- **THEN** сервер разрешает предъявить результат, решение о приёмке принимает разработчик
+- Test: `internal/desk/openspec_test.go#TestOpenSpecSubmission`
+
+### Requirement: Консолидация базовых спецификаций и режим doctor -garden
+
+Команда `vrn doctor -garden` SHALL выполнять read-only проверку свежести знаний: подсчитывать незаархивированные дельты в `openspec/changes/`, находить ADR в статусе `proposed` и выявлять пакеты `internal/*`, отсутствующие в `openspec/architecture.yaml`.
+
+#### Scenario: Проверка свежести знаний через doctor -garden
+
+- **WHEN** разработчик или агент запускает `vrn doctor -garden`
+- **THEN** команда возвращает структурированный JSON-раздел `garden` со списками незаархивированных changes, proposed ADR и непокрытых пакетов без изменения файлов на диске
+- Test: `internal/agentcli/doctor_test.go#TestDoctorGardenFreshnessReport`
+
+### Requirement: Одна ветка обновлений знаний
+
+Desk SHALL присоединять очередное обновление к существующему открытому обсуждению проекта.
+
+#### Scenario: Повторное обновление
+
+- **WHEN** есть предложение или открытая задача об обновлении знаний
+- **THEN** создание дубликата исключено
+- Test: `internal/desk/refresh_test.go#TestRefreshDeduplicatesPendingProposalAndOpenTask`
+
+#### Scenario: Закрытая задача
+
+- **WHEN** в проекте остались закрытые задачи обновления знаний
+- **THEN** новое письмо не присоединяется к закрытой задаче
+- Test: `internal/desk/refresh_test.go#TestRefreshSkipsClosedKnowledgeTasks`
+
+### Requirement: Сверка знаний по объединённым обсуждениям
+
+Каталог SHALL сохранять связь действующего требования с исходными планами и проверками. Архивирование письма или изменения само по себе не подтверждает перенос требования.
+
+#### Scenario: Несколько писем
+- **WHEN** одно изменение встречается несколько раз
+- **THEN** в реестре одно изменение с воспроизводимым источником
+- Test: `internal/openspec/refresh_test.go#TestPromotedKnowledgeRegistry`
+
+#### Scenario: Пересмотрено поведение
+- **WHEN** несколько решений описывают разные варианты навигации
+- **THEN** зафиксирован актуальный вариант, старые решения прослеживаются
+- Test: `internal/openspec/refresh_test.go#TestPromotedKnowledgeRegistry`
+
+#### Scenario: Нет подтверждения
+- **WHEN** сценарий не имеет подтверждения в коде и тестах
+- **THEN** пробел сохранён в реестре и не объявлен действующим требованием
+- Test: `internal/openspec/refresh_test.go#TestPromotedKnowledgeRegistry`
+
+### Requirement: Сверка обновления знаний перед включением
+
+Каталог SHALL включать проверенные требования самой сверки знаний и сохранять сигнал о реальном расхождении.
+
+#### Scenario: Сверка уже учтена
+- **WHEN** оба требования перенесены в основной каталог
+- **THEN** по этим изменениям нет нового запроса на обновление
+- Test: `internal/openspec/refresh_test.go#TestPromotedKnowledgeGaps`
+
+#### Scenario: Реальный пробел
+- **WHEN** из каталога исключено требование сверки
+- **THEN** система указывает пропущенное требование
+- Test: `internal/openspec/refresh_test.go#TestPromotedKnowledgeGaps`
+
+### Requirement: Связь принятых изменений Почты с проверками
+
+Каталог SHALL сохранять связь обсуждений, оценки риска и проверки слияния с проверяемыми сценариями после включения кода в main.
+
+#### Scenario: Сверка после слияния
+- **WHEN** изменения Почты и их проверки перенесены в каталог
+- **THEN** перенесённые требования не вызывают повторного запроса на сверку
+- Test: `internal/openspec/refresh_test.go#TestIntegratedMailKnowledge`
+
+### Requirement: Связать проверки интерфейса и фонового слияния с каталогом
+
+Каталог SHALL указывать проверяемые сценарии вёрстки, оценки объёма и фонового слияния для принятых изменений.
+
+#### Scenario: Сверка включённых изменений
+- **WHEN** проверенные требования включены в основной каталог
+- **THEN** по четырём изменениям не возникает повторного предложения, пропуск требования снова виден
+- Test: `internal/openspec/refresh_test.go#TestBrowserAndBackgroundKnowledge`
+
+### Requirement: Связать требования поиска и Docker-упаковки с основным каталогом
+
+Каталог SHALL фиксировать требования проверяемых редакций, воспроизводимого сравнения, явного запуска поиска, встроенного гибридного поиска и Docker-упаковки со ссылками на реальные тесты, исключая повторное открытие тех же пробелов знаний.
+
+#### Scenario: Сверка знаний поиска и гибридного индекса
+- **WHEN** все требования четырёх принятых изменений поиска перенесены в `openspec/specs/context-sources/spec.md` со ссылками на существующие тесты
+- **THEN** `KnowledgeGaps` не сообщает пробелов по этим изменениям, а удаление перенесённого требования вновь делает пробел видимым
+- Test: `internal/openspec/refresh_test.go#TestSearchAndHybridKnowledge`
+
+### Requirement: Многосигнальная проверка Software Reflexion (CheckReflexionFS) на закоммиченном Git-дереве
+
+Библиотека `openspec` и сервер `/api/knowledge` SHALL выполнять проверку архитектурных связей `CheckReflexionFS` по многосигнальной модели (`go_import`, `go_embed`, `http`, `sse` и семантика `via:`) на согласованном снимке закоммиченного Git-дерева (`gitcheck.SourceTreeFS`) без смешения с грязным рабочим каталогом и поддерживать строгий режим `vrn agent arch check -reflexion -strict`.
+
+#### Scenario: Многосигнальный Reflexion (go_import, go_embed, http, sse, via) и строгая проверка репозитория
+
+- **WHEN** `CheckReflexionFS` анализирует объявленные связи C4, включая `//go:embed` и межпроцессные маршруты `via: http` / SSE
+- **THEN** анализатор различает `convergences`, `divergences`, `absences` и `uninstrumented`, корректно агрегирует многосигнальные связи `via:` и проходит строгую проверку для текущего репозитория
+- Test: `internal/openspec/reflexion_test.go#TestCheckReflexionGoEmbed`
+- Test: `internal/openspec/reflexion_test.go#TestCheckReflexionHTTPAndSSE`
+- Test: `internal/openspec/reflexion_test.go#TestCheckReflexionViaSemanticsAndMultiViaAggregation`
+- Test: `internal/openspec/reflexion_test.go#TestCheckReflexionCurrentRepo`
+
+#### Scenario: Согласованность снимка Git через SourceTreeFS для /api/knowledge
+
+- **WHEN** `/api/knowledge` формирует отчёт `reflexion` для целевого коммита `sha`
+- **THEN** `CheckReflexionFS` читает файлы напрямую из закоммиченного дерева `gitcheck.SourceTreeFS` с исключением игнорируемых путей и сохраняет детерминированный снимок без чтения незакоммиченных правок с диска
+- Test: `internal/gitcheck/documents_test.go#TestSourceTreeFSReadsCommittedSnapshotAndExcludesIgnoredPaths`
+- Test: `internal/desk/knowledge_test.go#TestKnowledgeReflexion`
+
+### Requirement: Типобезопасный SQL-слой sqlc и AST-страж запрета inline SQL в internal/desk
+
+Все SQL-запросы и миграции пакета `internal/desk` SHALL храниться в декларативных файлах `internal/desk/sql/{migrations,queries}/*.sql` и проверяться на этапе компиляции через кодогенерацию `sqlc` (`sqlc.yaml` → `make sqlc` → `internal/desk/dbgen/`). Автоматический AST-тест `TestNoInlineSQLInDeskGoFiles` SHALL запрещать добавление сырых строковых SQL-запросов и DDL в продакшен-файлы `internal/desk/*.go`.
+
+#### Scenario: AST-проверка отсутствия inline SQL в internal/desk/*.go
+
+- **WHEN** выполняется тест `TestNoInlineSQLInDeskGoFiles` поверх всех продакшен Go-файлов пакета `internal/desk`
+- **THEN** AST-парсер подтверждает отсутствие строковых литералов SQL/DDL в `internal/desk/*.go`, гарантируя единый типобезопасный слой запросов `sqlc` (`internal/desk/dbgen/`)
+- Test: `internal/desk/sql_hygiene_test.go#TestNoInlineSQLInDeskGoFiles`
+
+### Requirement: Портал документации VitePress из OpenSpec и ADR
+
+Генератор портала документации (`scripts/gen_pages.go`, `make pages`, `make test-pages`) SHALL детерминированно собирать страницы портала VitePress и GitHub Pages напрямую из базовых спецификаций OpenSpec, ADR, манифеста C4 (`openspec/architecture.yaml`) и раздела документации разработчика без битых ссылок и устаревших брендовых остатков.
+
+#### Scenario: Сборка страниц VitePress и GitHub Pages из каталога OpenSpec, ADR и dev-docs
+
+- **WHEN** выполняется генерация портала документации из каталога OpenSpec, ADR и документации разработчика
+- **THEN** формируются актуальные страницы возможностей OpenSpec, ADR, диаграммы C4 и раздела `dev` без пропусков и битых ссылок
+- Test: `scripts/gen_pages_test.go#TestGenerateVitePressDocsFromOpenSpecAndADRs`
+- Test: `scripts/gen_pages_test.go#TestGenerateVitePressDevDocsSection`
+- Test: `scripts/gen_pages_test.go#TestGeneratePagesPortalFromOpenSpecAndADRs`
+
+### Requirement: Согласованность Go-модуля vernier, манифеста C4 и каталога OpenSpec
+
+Каталог OpenSpec, манифест C4 (`system.id: vernier`) и реестр ADR SHALL оставаться взаимно согласованными после ребрендинга в Vernier ([ADR-0018](../../../docs/adr/ADR-0018-vernier-rebrand.md)) и проходить строгую проверку каталога и Software Reflexion.
+
+#### Scenario: Валидация каталога, манифеста C4 и Reflexion для модуля vernier
+
+- **WHEN** выполняются проверки архитектуры C4, каталога OpenSpec и строгого Reflexion на текущем репозитории `vernier`
+- **THEN** все компоненты, связи, трассы, спецификации и ADR проходят проверку без расхождений
+- Test: `internal/openspec/architecture_test.go#TestArchitecture`
+- Test: `internal/openspec/bundle_test.go#TestRepositoryCatalog`
+- Test: `internal/openspec/reflexion_test.go#TestCheckReflexionCurrentRepo`
+
+### Requirement: Наблюдаемость результатов индекса кода
+
+Команды map, refs и impact SHALL возвращать в coverage состояние результата и машинные причины неполноты независимо от ограничения выдачи.
+
+#### Scenario: Сбой разбора
+
+- **WHEN** поиск не подтвердил находку из-за неполного разбора
+- **THEN** состояние равно unknown с причиной parse_error
+- Test: `internal/langast/inventory_test.go#TestObservationRequiresCompleteFile`
+- Test: `internal/agentcli/code_cmd_test.go#TestCodeCLICoverage`
+
+#### Scenario: Пустая область
+
+- **WHEN** поиск завершен без пробелов и находок
+- **THEN** состояние равно not_observed
+- Test: `internal/langast/inventory_test.go#TestObservationRequiresCompleteFile`
+
+#### Scenario: Подтвержденная находка
+
+- **WHEN** поиск нашел результат в успешно разобранном файле
+- **THEN** состояние равно observed даже при ограничении выдачи или ошибке в другом файле
+- Test: `internal/langast/inventory_test.go#TestObservationRequiresCompleteFile`
+- Test: `internal/agentcli/code_cmd_test.go#TestCodeCLICoverage`
+
+### Requirement: Наблюдаемость связей Reflexion
+
+Reflexion SHALL различать observed, not_observed и unknown. Сбой чтения, разбора или разрешения локального импорта сохраняется с причиной и примером пути в diagnostics.
+
+#### Scenario: Наблюдаемость связей Reflexion
+
+- **WHEN** один файл компонента содержит подтверждённый импорт, а в другом нарушен синтаксис
+- **THEN** наблюдаемая связь сохраняется, а неподтверждённая связь компонента получает unknown с диагностикой parse_error
+- Test: `internal/openspec/reflexion_observation_test.go#TestReflexionObservation`

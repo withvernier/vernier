@@ -1,0 +1,317 @@
+/* Vernier Theme Presets (Light: Alabaster, Paper, Nordic Light, Sage Light, Rose Light · Dark: Graphite, Midnight, Forest, Espresso, Velvet, Nord, Obsidian) */
+@import "./themes-extended.css";
+
+html[data-theme="alabaster"] {
+  --canvas: oklch(0.968 0.003 85);
+  --surface: oklch(1 0 0);
+  --surface-subtle: oklch(0.948 0.004 85);
+  --surface-hover: oklch(0.932 0.006 85);
+
+  --foreground: oklch(0.165 0.008 260);
+  --foreground-secondary: oklch(0.34 0.009 260);
+  --muted-foreground: oklch(0.47 0.01 260);
+
+  --border-subtle: oklch(0.922 0.004 85);
+  --border: oklch(0.888 0.005 85);
+  --border-strong: oklch(0.805 0.008 85);
+
+  --primary: oklch(0.19 0.008 260);
+  --primary-hover: oklch(0.26 0.009 260);
+  --primary-foreground: oklch(0.985 0.002 85);
+  --ring: oklch(0.46 0.115 248 / 26%);
+}
+
+html[data-theme="paper"] {
+  /* Warm tracing-paper parchment with muted espresso ink */
+  --canvas: oklch(0.955 0.014 82);
+  --surface: oklch(0.985 0.009 84);
+  --surface-subtle: oklch(0.932 0.016 80);
+  --surface-hover: oklch(0.912 0.019 79);
+
+  --foreground: oklch(0.20 0.015 65);
+  --foreground-secondary: oklch(0.365 0.016 65);
+  --muted-foreground: oklch(0.48 0.016 68);
+
+  --border-subtle: oklch(0.904 0.016 80);
+  --border: oklch(0.866 0.019 78);
+  --border-strong: oklch(0.782 0.024 74);
+
+  --primary: oklch(0.24 0.022 58);
+  --primary-hover: oklch(0.31 0.026 58);
+  --primary-foreground: oklch(0.985 0.009 84);
+  --ring: oklch(0.50 0.10 62 / 28%);
+
+  --success-bg: oklch(0.952 0.026 148);
+  --success-border: oklch(0.855 0.056 148);
+  --success-fg: oklch(0.375 0.095 148);
+
+  --warning-bg: oklch(0.956 0.038 78);
+  --warning-border: oklch(0.858 0.078 74);
+  --warning-fg: oklch(0.44 0.11 64);
+
+  --danger-bg: oklch(0.954 0.028 24);
+  --danger-border: oklch(0.862 0.068 24);
+  --danger-fg: oklch(0.45 0.145 24);
+  --danger-solid: var(--danger-fg);
+
+  --info-bg: oklch(0.954 0.020 245);
+  --info-border: oklch(0.860 0.048 245);
+  --info-fg: oklch(0.415 0.105 245);
+
+  --l1-bg: oklch(0.952 0.024 238);
+  --l1-border: oklch(0.852 0.056 238);
+  --l1-fg: oklch(0.405 0.11 240);
+  --l1-bar: oklch(0.54 0.135 240);
+
+  --l2-bg: oklch(0.950 0.024 290);
+  --l2-border: oklch(0.852 0.058 290);
+  --l2-fg: oklch(0.42 0.12 290);
+  --l2-bar: oklch(0.55 0.145 290);
+
+  --l3-bg: oklch(0.956 0.040 76);
+  --l3-border: oklch(0.855 0.080 72);
+  --l3-fg: oklch(0.44 0.112 62);
+  --l3-bar: oklch(0.63 0.145 68);
+
+  --l4-bg: oklch(0.952 0.028 148);
+  --l4-border: oklch(0.852 0.060 148);
+  --l4-fg: oklch(0.375 0.098 148);
+  --l4-bar: oklch(0.54 0.13 148);
+
+  --c4-bg: oklch(0.950 0.016 205);
+  --c4-border: oklch(0.850 0.036 205);
+  --c4-fg: oklch(0.395 0.065 205);
+  --c4-bar: oklch(0.51 0.072 205);
+
+  --diff-add-bg: oklch(0.954 0.030 148);
+  --diff-add-gutter: oklch(0.922 0.046 148);
+  --diff-del-bg: oklch(0.956 0.028 24);
+  --diff-del-gutter: oklch(0.924 0.045 24);
+}
+
+html[data-theme="nordic-light"] {
+  /* Cool architectural slate with crisp glacial steel accents */
+  --canvas: oklch(0.962 0.008 242);
+  --surface: oklch(0.996 0.003 240);
+  --surface-subtle: oklch(0.938 0.011 242);
+  --surface-hover: oklch(0.918 0.014 242);
+
+  --foreground: oklch(0.185 0.018 252);
+  --foreground-secondary: oklch(0.355 0.018 250);
+  --muted-foreground: oklch(0.475 0.018 248);
+
+  --border-subtle: oklch(0.914 0.010 242);
+  --border: oklch(0.876 0.014 242);
+  --border-strong: oklch(0.790 0.020 244);
+
+  --primary: oklch(0.355 0.092 250);
+  --primary-hover: oklch(0.415 0.102 250);
+  --primary-foreground: oklch(0.99 0.004 240);
+  --ring: oklch(0.52 0.13 248 / 32%);
+
+  --success-bg: oklch(0.956 0.024 162);
+  --success-border: oklch(0.862 0.056 162);
+  --success-fg: oklch(0.375 0.098 162);
+
+  --warning-bg: oklch(0.964 0.030 82);
+  --warning-border: oklch(0.868 0.068 78);
+  --warning-fg: oklch(0.45 0.105 68);
+
+  --danger-bg: oklch(0.960 0.024 20);
+  --danger-border: oklch(0.870 0.064 20);
+  --danger-fg: oklch(0.455 0.15 20);
+  --danger-solid: var(--danger-fg);
+
+  --info-bg: oklch(0.956 0.026 244);
+  --info-border: oklch(0.860 0.062 244);
+  --info-fg: oklch(0.40 0.125 246);
+
+  --l1-bg: oklch(0.956 0.028 242);
+  --l1-border: oklch(0.858 0.066 242);
+  --l1-fg: oklch(0.395 0.128 244);
+  --l1-bar: oklch(0.54 0.155 244);
+
+  --l2-bg: oklch(0.956 0.026 286);
+  --l2-border: oklch(0.860 0.062 286);
+  --l2-fg: oklch(0.415 0.13 286);
+  --l2-bar: oklch(0.555 0.158 286);
+
+  --l3-bg: oklch(0.964 0.032 80);
+  --l3-border: oklch(0.866 0.072 76);
+  --l3-fg: oklch(0.445 0.108 66);
+  --l3-bar: oklch(0.64 0.145 72);
+
+  --l4-bg: oklch(0.956 0.026 162);
+  --l4-border: oklch(0.860 0.058 162);
+  --l4-fg: oklch(0.375 0.10 162);
+  --l4-bar: oklch(0.545 0.138 162);
+
+  --c4-bg: oklch(0.955 0.018 220);
+  --c4-border: oklch(0.856 0.042 220);
+  --c4-fg: oklch(0.39 0.078 220);
+  --c4-bar: oklch(0.51 0.088 220);
+
+  --diff-add-bg: oklch(0.958 0.026 160);
+  --diff-add-gutter: oklch(0.926 0.044 160);
+  --diff-del-bg: oklch(0.962 0.024 20);
+  --diff-del-gutter: oklch(0.930 0.042 20);
+}
+
+html.dark[data-theme="graphite"],
+html[data-theme="graphite"] {
+  --canvas: oklch(0.145 0.006 260);
+  --surface: oklch(0.192 0.007 260);
+  --surface-subtle: oklch(0.232 0.008 260);
+  --surface-hover: oklch(0.272 0.009 260);
+
+  --foreground: oklch(0.945 0.005 85);
+  --foreground-secondary: oklch(0.815 0.008 255);
+  --muted-foreground: oklch(0.675 0.010 255);
+
+  --border-subtle: oklch(1 0 0 / 8%);
+  --border: oklch(1 0 0 / 13%);
+  --border-strong: oklch(1 0 0 / 22%);
+
+  --primary: oklch(0.935 0.005 85);
+  --primary-hover: oklch(0.875 0.007 85);
+  --primary-foreground: oklch(0.155 0.006 260);
+  --ring: oklch(0.76 0.125 248 / 38%);
+}
+
+html.dark[data-theme="midnight"],
+html[data-theme="midnight"] {
+  /* Deep night blue-slate with crisp ice-azure accents */
+  --canvas: oklch(0.145 0.022 256);
+  --surface: oklch(0.188 0.024 256);
+  --surface-subtle: oklch(0.228 0.026 256);
+  --surface-hover: oklch(0.268 0.028 256);
+
+  --foreground: oklch(0.94 0.008 240);
+  --foreground-secondary: oklch(0.81 0.015 246);
+  --muted-foreground: oklch(0.675 0.020 248);
+
+  --border-subtle: oklch(0.84 0.04 248 / 9%);
+  --border: oklch(0.84 0.04 248 / 15%);
+  --border-strong: oklch(0.84 0.045 246 / 25%);
+
+  --primary: oklch(0.80 0.12 232);
+  --primary-hover: oklch(0.855 0.11 232);
+  --primary-foreground: oklch(0.15 0.024 256);
+  --ring: oklch(0.75 0.14 232 / 42%);
+
+  --success-bg: oklch(0.68 0.145 164 / 14%);
+  --success-border: oklch(0.75 0.135 164 / 32%);
+  --success-fg: oklch(0.84 0.125 164);
+
+  --warning-bg: oklch(0.76 0.14 82 / 14%);
+  --warning-border: oklch(0.81 0.13 80 / 34%);
+  --warning-fg: oklch(0.87 0.12 84);
+
+  --danger-bg: oklch(0.66 0.175 20 / 15%);
+  --danger-border: oklch(0.73 0.16 20 / 34%);
+  --danger-fg: oklch(0.835 0.145 20);
+  --danger-solid: oklch(0.61 0.175 20);
+
+  --info-bg: oklch(0.70 0.145 232 / 16%);
+  --info-border: oklch(0.77 0.135 232 / 36%);
+  --info-fg: oklch(0.86 0.115 230);
+
+  --l1-bg: oklch(0.70 0.145 232 / 16%);
+  --l1-border: oklch(0.77 0.135 232 / 36%);
+  --l1-fg: oklch(0.86 0.115 230);
+  --l1-bar: oklch(0.75 0.145 230);
+
+  --l2-bg: oklch(0.68 0.15 286 / 15%);
+  --l2-border: oklch(0.75 0.14 286 / 34%);
+  --l2-fg: oklch(0.85 0.12 286);
+  --l2-bar: oklch(0.74 0.15 286);
+
+  --l3-bg: oklch(0.76 0.14 80 / 14%);
+  --l3-border: oklch(0.81 0.13 78 / 34%);
+  --l3-fg: oklch(0.87 0.12 82);
+  --l3-bar: oklch(0.79 0.14 78);
+
+  --l4-bg: oklch(0.68 0.145 164 / 14%);
+  --l4-border: oklch(0.75 0.135 164 / 32%);
+  --l4-fg: oklch(0.84 0.125 164);
+  --l4-bar: oklch(0.74 0.14 164);
+
+  --c4-bg: oklch(0.70 0.10 206 / 15%);
+  --c4-border: oklch(0.77 0.095 206 / 34%);
+  --c4-fg: oklch(0.85 0.09 206);
+  --c4-bar: oklch(0.74 0.105 206);
+
+  --diff-add-bg: oklch(0.68 0.145 164 / 11%);
+  --diff-add-gutter: oklch(0.68 0.145 164 / 20%);
+  --diff-del-bg: oklch(0.66 0.17 20 / 11%);
+  --diff-del-gutter: oklch(0.66 0.17 20 / 20%);
+}
+
+html.dark[data-theme="forest"],
+html[data-theme="forest"] {
+  /* Soft dark olive-pine graphite with warm ivory ink */
+  --canvas: oklch(0.152 0.014 155);
+  --surface: oklch(0.194 0.016 155);
+  --surface-subtle: oklch(0.232 0.018 155);
+  --surface-hover: oklch(0.270 0.020 155);
+
+  --foreground: oklch(0.935 0.010 95);
+  --foreground-secondary: oklch(0.805 0.014 135);
+  --muted-foreground: oklch(0.67 0.016 145);
+
+  --border-subtle: oklch(0.88 0.025 148 / 9%);
+  --border: oklch(0.88 0.025 148 / 15%);
+  --border-strong: oklch(0.88 0.03 145 / 24%);
+
+  --primary: oklch(0.80 0.11 150);
+  --primary-hover: oklch(0.855 0.10 150);
+  --primary-foreground: oklch(0.16 0.016 155);
+  --ring: oklch(0.76 0.125 152 / 40%);
+
+  --success-bg: oklch(0.68 0.14 150 / 15%);
+  --success-border: oklch(0.75 0.13 150 / 34%);
+  --success-fg: oklch(0.845 0.12 150);
+
+  --warning-bg: oklch(0.76 0.14 84 / 15%);
+  --warning-border: oklch(0.81 0.13 82 / 34%);
+  --warning-fg: oklch(0.875 0.12 86);
+
+  --danger-bg: oklch(0.66 0.165 26 / 15%);
+  --danger-border: oklch(0.73 0.155 26 / 34%);
+  --danger-fg: oklch(0.835 0.14 26);
+  --danger-solid: oklch(0.60 0.165 26);
+
+  --info-bg: oklch(0.68 0.125 224 / 15%);
+  --info-border: oklch(0.75 0.115 224 / 34%);
+  --info-fg: oklch(0.845 0.105 222);
+
+  --l1-bg: oklch(0.68 0.125 224 / 15%);
+  --l1-border: oklch(0.75 0.115 224 / 34%);
+  --l1-fg: oklch(0.845 0.105 222);
+  --l1-bar: oklch(0.74 0.125 222);
+
+  --l2-bg: oklch(0.68 0.135 296 / 15%);
+  --l2-border: oklch(0.75 0.125 296 / 34%);
+  --l2-fg: oklch(0.845 0.11 296);
+  --l2-bar: oklch(0.74 0.135 296);
+
+  --l3-bg: oklch(0.76 0.14 82 / 15%);
+  --l3-border: oklch(0.81 0.13 80 / 34%);
+  --l3-fg: oklch(0.875 0.12 84);
+  --l3-bar: oklch(0.79 0.14 80);
+
+  --l4-bg: oklch(0.68 0.14 150 / 15%);
+  --l4-border: oklch(0.75 0.13 150 / 34%);
+  --l4-fg: oklch(0.845 0.12 150);
+  --l4-bar: oklch(0.74 0.135 150);
+
+  --c4-bg: oklch(0.69 0.09 194 / 15%);
+  --c4-border: oklch(0.76 0.085 194 / 34%);
+  --c4-fg: oklch(0.845 0.08 194);
+  --c4-bar: oklch(0.73 0.095 194);
+
+  --diff-add-bg: oklch(0.68 0.14 150 / 11%);
+  --diff-add-gutter: oklch(0.68 0.14 150 / 20%);
+  --diff-del-bg: oklch(0.66 0.165 26 / 11%);
+  --diff-del-gutter: oklch(0.66 0.165 26 / 20%);
+}

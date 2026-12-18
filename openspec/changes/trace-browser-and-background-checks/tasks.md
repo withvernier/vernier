@@ -1,0 +1,3 @@
+- [x] Перенести требования и ссылки на тесты `separate-built-assets`, `browser-mail-regressions`, `async-merge-checks` и `trace-browser-and-background-checks` в базовые спецификации `openspec/specs/`.
+- [x] Добавить `TestBrowserAndBackgroundKnowledge` в `internal/openspec/refresh_test.go`, проверяющий 0 пробелов по всем 4 изменениям, существование тестовых ссылок и обнаружение пропуска при удалении требования.
+- [x] Проверить `go test -race ./internal/openspec/...`, `spec validate`, `arch check` и `test-guard`.

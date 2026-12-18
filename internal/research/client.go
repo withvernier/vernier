@@ -1,0 +1,337 @@
+package research
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+)
+
+var (
+	// ErrPaperNotFound indicates that the requested paper ID was not found upstream.
+	ErrPaperNotFound = errors.New("research paper not found")
+	// ErrInvalidPaperID indicates an unrecognized or malformed paper identifier.
+	ErrInvalidPaperID = errors.New("invalid research paper identifier")
+
+	errUpstreamNotFound = errors.New("upstream 404")
+
+	arxivNewIDRe = regexp.MustCompile(`^\d{4}\.\d{4,5}(?:v\d+)?$`)
+	arxivOldIDRe = regexp.MustCompile(`^[a-z-]+(?:\.[A-Z]{2})?/\d{7}(?:v\d+)?$`)
+	openAlexIDRe = regexp.MustCompile(`^[Ww]\d{3,}$`)
+	doiRe        = regexp.MustCompile(`^10\.\d{4,9}/\S+$`)
+)
+
+// Config configures the SSRF-hardened scientific research HTTP client.
+type Config struct {
+	ArxivBaseURL         string
+	OpenAlexBaseURL      string
+	Timeout              time.Duration
+	MaxResponseBytes     int64
+	UserAgent            string
+	AllowLoopbackForTest bool
+}
+
+// Client queries allowlisted academic APIs (arXiv, OpenAlex) with SSRF/redirect/XXE guards.
+type Client struct {
+	arxivBaseURL         string
+	openAlexBaseURL      string
+	maxResponseBytes     int64
+	userAgent            string
+	allowLoopbackForTest bool
+	httpClient           *http.Client
+}
+
+// NewClient validates endpoints against the SSRF allowlist and constructs a hardened Client.
+func NewClient(cfg Config) (*Client, error) {
+	arxivURL := strings.TrimSpace(cfg.ArxivBaseURL)
+	if arxivURL == "" {
+		arxivURL = DefaultArxivBaseURL
+	}
+	openAlexURL := strings.TrimSpace(cfg.OpenAlexBaseURL)
+	if openAlexURL == "" {
+		openAlexURL = DefaultOpenAlexBaseURL
+	}
+	if _, err := ValidateTargetURL(arxivURL, cfg.AllowLoopbackForTest); err != nil {
+		return nil, fmt.Errorf("invalid arxiv base url: %w", err)
+	}
+	if _, err := ValidateTargetURL(openAlexURL, cfg.AllowLoopbackForTest); err != nil {
+		return nil, fmt.Errorf("invalid openalex base url: %w", err)
+	}
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	maxBytes := cfg.MaxResponseBytes
+	if maxBytes <= 0 {
+		maxBytes = MaxResponseBytes
+	}
+	ua := strings.TrimSpace(cfg.UserAgent)
+	if ua == "" {
+		ua = "Vernier-Research-Gateway/1.0 (mailto:vernier@localhost)"
+	}
+
+	transport := &http.Transport{
+		DialContext:           safeDialContext(cfg.AllowLoopbackForTest, timeout),
+		TLSHandshakeTimeout:   timeout,
+		ResponseHeaderTimeout: timeout,
+		MaxIdleConns:          8,
+		IdleConnTimeout:       30 * time.Second,
+	}
+	return &Client{
+		arxivBaseURL:         arxivURL,
+		openAlexBaseURL:      openAlexURL,
+		maxResponseBytes:     maxBytes,
+		userAgent:            ua,
+		allowLoopbackForTest: cfg.AllowLoopbackForTest,
+		httpClient: &http.Client{
+			Timeout:       timeout,
+			Transport:     transport,
+			CheckRedirect: blockRedirects,
+		},
+	}, nil
+}
+
+// NormalizeSources validates and deduplicates requested research sources.
+func NormalizeSources(sources []string) ([]string, error) {
+	if len(sources) == 0 {
+		return []string{SourceArxiv, SourceOpenAlex}, nil
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(sources))
+	for _, raw := range sources {
+		for _, part := range strings.Split(raw, ",") {
+			s := strings.ToLower(strings.TrimSpace(part))
+			if s == "" {
+				continue
+			}
+			if s != SourceArxiv && s != SourceOpenAlex {
+				return nil, fmt.Errorf("unsupported research source %q (allowed: arxiv, openalex)", s)
+			}
+			if !seen[s] {
+				seen[s] = true
+				out = append(out, s)
+			}
+		}
+	}
+	if len(out) == 0 {
+		return []string{SourceArxiv, SourceOpenAlex}, nil
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// NormalizeLimit clamps limit into [1, MaxLimit] using DefaultLimit when <= 0.
+func NormalizeLimit(limit int) int {
+	if limit <= 0 {
+		return DefaultLimit
+	}
+	if limit > MaxLimit {
+		return MaxLimit
+	}
+	return limit
+}
+
+// ComputeQueryHash produces a deterministic cache key for (query, sources, limit).
+func ComputeQueryHash(query string, sources []string, limit int) string {
+	normQ := strings.ToLower(strings.TrimSpace(multiSpaceRe.ReplaceAllString(query, " ")))
+	normSrc := slices.Clone(sources)
+	slices.Sort(normSrc)
+	raw := fmt.Sprintf("v1|q=%s|s=%s|l=%d", normQ, strings.Join(normSrc, ","), NormalizeLimit(limit))
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+// NormalizeDOI removes URL/scheme prefixes and lowercases a DOI.
+func NormalizeDOI(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	lower := strings.ToLower(s)
+	for _, pfx := range []string{"https://doi.org/", "http://doi.org/", "https://dx.doi.org/", "http://dx.doi.org/", "doi:"} {
+		if strings.HasPrefix(lower, pfx) {
+			s = strings.TrimSpace(s[len(pfx):])
+			break
+		}
+	}
+	return strings.ToLower(strings.Trim(s, ".,;)"))
+}
+
+// NormalizePaperID parses an arXiv ID, OpenAlex work ID, or DOI into canonical form.
+func NormalizePaperID(raw string) (canonicalID, source, upstreamID string, err error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", "", "", fmt.Errorf("%w: empty paper id", ErrInvalidPaperID)
+	}
+	lower := strings.ToLower(s)
+	if strings.HasPrefix(lower, "paper:") {
+		s = strings.TrimSpace(s[len("paper:"):])
+		lower = strings.ToLower(s)
+	}
+	switch {
+	case strings.HasPrefix(lower, "arxiv:") || strings.HasPrefix(lower, "https://arxiv.org/abs/") || strings.HasPrefix(lower, "http://arxiv.org/abs/"):
+		id := extractArxivID(s)
+		if !arxivNewIDRe.MatchString(id) && !arxivOldIDRe.MatchString(id) {
+			return "", "", "", fmt.Errorf("%w: malformed arXiv id %q", ErrInvalidPaperID, raw)
+		}
+		return "arxiv:" + id, SourceArxiv, id, nil
+	case strings.HasPrefix(lower, "openalex:") || strings.HasPrefix(lower, "https://openalex.org/") || openAlexIDRe.MatchString(s):
+		id := strings.ToUpper(extractOpenAlexID(s))
+		if !openAlexIDRe.MatchString(id) {
+			return "", "", "", fmt.Errorf("%w: malformed OpenAlex id %q", ErrInvalidPaperID, raw)
+		}
+		return "openalex:" + id, SourceOpenAlex, id, nil
+	case strings.HasPrefix(lower, "doi:") || strings.HasPrefix(lower, "https://doi.org/") || strings.HasPrefix(lower, "http://doi.org/") || doiRe.MatchString(s):
+		doi := NormalizeDOI(s)
+		if !doiRe.MatchString(doi) {
+			return "", "", "", fmt.Errorf("%w: malformed DOI %q", ErrInvalidPaperID, raw)
+		}
+		return "doi:" + doi, SourceOpenAlex, doi, nil
+	case arxivNewIDRe.MatchString(s) || arxivOldIDRe.MatchString(s):
+		return "arxiv:" + s, SourceArxiv, s, nil
+	default:
+		return "", "", "", fmt.Errorf("%w: unrecognized identifier %q", ErrInvalidPaperID, raw)
+	}
+}
+
+// Search queries the selected allowlisted sources, sanitizes all records, and deduplicates results.
+func (c *Client) Search(ctx context.Context, req SearchRequest) (SearchResult, error) {
+	query := strings.TrimSpace(req.Query)
+	if query == "" {
+		return SearchResult{}, errors.New("research search query must not be empty")
+	}
+	sources, err := NormalizeSources(req.Sources)
+	if err != nil {
+		return SearchResult{}, err
+	}
+	limit := NormalizeLimit(req.Limit)
+	qHash := ComputeQueryHash(query, sources, limit)
+
+	var combined []Paper
+	var warnings []string
+	var errs []error
+	for _, src := range sources {
+		var batch []Paper
+		var srcErr error
+		switch src {
+		case SourceArxiv:
+			batch, srcErr = c.searchArxiv(ctx, query, limit)
+		case SourceOpenAlex:
+			batch, srcErr = c.searchOpenAlex(ctx, query, limit)
+		}
+		if srcErr != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", src, srcErr))
+			warnings = append(warnings, fmt.Sprintf("%s unavailable: %v", src, srcErr))
+			continue
+		}
+		combined = append(combined, batch...)
+	}
+	if len(combined) == 0 && len(errs) == len(sources) {
+		return SearchResult{}, errors.Join(errs...)
+	}
+
+	deduped := deduplicatePapers(combined, limit)
+	return SearchResult{
+		Query:     query,
+		QueryHash: qHash,
+		Sources:   sources,
+		Papers:    deduped,
+		Warnings:  warnings,
+		IFC:       aggregateIFCLabels(deduped),
+	}, nil
+}
+
+// Fetch retrieves a single paper by arXiv ID, OpenAlex work ID, or DOI.
+func (c *Client) Fetch(ctx context.Context, rawID string) (FetchResult, error) {
+	_, source, upstreamID, err := NormalizePaperID(rawID)
+	if err != nil {
+		return FetchResult{}, err
+	}
+	var paper Paper
+	var found bool
+	switch source {
+	case SourceArxiv:
+		paper, found, err = c.fetchArxivByID(ctx, upstreamID)
+	case SourceOpenAlex:
+		paper, found, err = c.fetchOpenAlexWork(ctx, upstreamID)
+	}
+	if err != nil {
+		return FetchResult{}, err
+	}
+	if !found {
+		return FetchResult{}, fmt.Errorf("%w: %s", ErrPaperNotFound, rawID)
+	}
+	return FetchResult{
+		Paper: paper,
+		IFC:   paper.IFC,
+	}, nil
+}
+
+func deduplicatePapers(papers []Paper, limit int) []Paper {
+	if len(papers) == 0 {
+		return []Paper{}
+	}
+	byKey := make(map[string]int, len(papers))
+	out := make([]Paper, 0, min(len(papers), limit))
+	for _, p := range papers {
+		key := strings.ToLower(p.PaperID)
+		if p.DOI != "" {
+			key = "doi:" + strings.ToLower(p.DOI)
+		}
+		if idx, exists := byKey[key]; exists {
+			mergePaperMetadata(&out[idx], p)
+			continue
+		}
+		if len(out) >= limit {
+			continue
+		}
+		byKey[key] = len(out)
+		out = append(out, p)
+	}
+	return out
+}
+
+func mergePaperMetadata(dst *Paper, src Paper) {
+	if src.Citations > dst.Citations {
+		dst.Citations = src.Citations
+	}
+	if dst.Venue == "" && src.Venue != "" {
+		dst.Venue = src.Venue
+	}
+	if dst.DOI == "" && src.DOI != "" {
+		dst.DOI = src.DOI
+	}
+	if dst.Abstract == "" && src.Abstract != "" {
+		dst.Abstract = src.Abstract
+	}
+	if src.IFC.Tainted {
+		dst.IFC.Tainted = true
+	}
+	if src.IFC.AuditBlocked {
+		dst.IFC.AuditBlocked = true
+	}
+}
+
+func aggregateIFCLabels(papers []Paper) IFCLabels {
+	ifc := DefaultIFCLabels()
+	flagSet := map[string]bool{}
+	for _, p := range papers {
+		if p.IFC.Tainted {
+			ifc.Tainted = true
+		}
+		if p.IFC.AuditBlocked {
+			ifc.AuditBlocked = true
+		}
+		for _, f := range p.IFC.AuditFlags {
+			flagSet[f] = true
+		}
+	}
+	ifc.AuditFlags = sortedKeys(flagSet)
+	return ifc
+}

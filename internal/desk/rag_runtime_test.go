@@ -1,0 +1,351 @@
+package desk
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"vernier/internal/rag"
+)
+
+// TestDeskLlamaHelperProcess acts as a hermetic fake llama-server when invoked with GO_WANT_DESK_LLAMA_HELPER=1.
+func TestDeskLlamaHelperProcess(t *testing.T) {
+	if os.Getenv("GO_WANT_DESK_LLAMA_HELPER") != "1" {
+		return
+	}
+	var args []string
+	for i, a := range os.Args {
+		if a == "--" {
+			args = os.Args[i+1:]
+			break
+		}
+	}
+	if logPath := os.Getenv("DESK_LLAMA_HELPER_LOG"); logPath != "" {
+		if f, err := os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+			_, _ = fmt.Fprintf(f, "%d %s\n", os.Getpid(), strings.Join(args, " "))
+			_ = f.Close()
+		}
+	}
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGINT)
+	host, port := "127.0.0.1", "0"
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--host" && i+1 < len(args) {
+			host, i = args[i+1], i+1
+		} else if args[i] == "--port" && i+1 < len(args) {
+			port, i = args[i+1], i+1
+		}
+	}
+	if host != "127.0.0.1" || port == "" || port == "0" {
+		t.Fatalf("expected loopback host and ephemeral port, got host=%q port=%q", host, port)
+	}
+	ln, err := net.Listen("tcp", net.JoinHostPort(host, port))
+	if err != nil {
+		t.Fatalf("listen failed: %v", err)
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"ok"}`))
+	})
+	mux.HandleFunc("/v1/embeddings", func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Input []string `json:"input"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		data := make([]map[string]any, len(req.Input))
+		for i := range req.Input {
+			data[i] = map[string]any{"index": i, "embedding": []float32{1, 0, 0}}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+	})
+	srv := &http.Server{Handler: mux}
+	go func() {
+		<-sigCh
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		_ = srv.Shutdown(ctx)
+	}()
+	_ = srv.Serve(ln)
+	os.Exit(0)
+}
+
+func writeFakeDeskLlamaBin(t *testing.T, dir, logPath string) string {
+	t.Helper()
+	bin := filepath.Join(dir, "llama-server")
+	quotedExe := strings.ReplaceAll(os.Args[0], "'", "'\\''")
+	quotedLog := strings.ReplaceAll(logPath, "'", "'\\''")
+	script := fmt.Sprintf("#!/bin/sh\nexport GO_WANT_DESK_LLAMA_HELPER=1\nexport DESK_LLAMA_HELPER_LOG='%s'\nexec '%s' -test.run=^TestDeskLlamaHelperProcess$ -- \"$@\"\n", quotedLog, quotedExe)
+	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake llama-server: %v", err)
+	}
+	return bin
+}
+
+func writeFakeDeskGGUF(t *testing.T, modelsDir, fileName string) string {
+	t.Helper()
+	if err := os.MkdirAll(modelsDir, 0o755); err != nil {
+		t.Fatalf("mkdir modelsDir: %v", err)
+	}
+	p := filepath.Join(modelsDir, fileName)
+	if err := os.WriteFile(p, []byte("GGUF-fake-model"), 0o644); err != nil {
+		t.Fatalf("write fake model: %v", err)
+	}
+	return p
+}
+
+func isolateRAGEnv(t *testing.T) (binDir, modelsDir, logPath string) {
+	t.Helper()
+	binDir, modelsDir = t.TempDir(), t.TempDir()
+	logPath = filepath.Join(t.TempDir(), "spawn.log")
+	for _, k := range []string{
+		"VRN_RAG_EMBED_PROVIDER", "VRN_EMBED_PROVIDER",
+		"VRN_RAG_EMBED_URL", "VRN_EMBED_URL", "OLLAMA_HOST",
+		"VRN_RAG_EMBED_MODEL", "VRN_EMBED_MODEL",
+		"VRN_RAG_EMBED_API_KEY", "VRN_EMBED_KEY", "OPENAI_API_KEY",
+		"VRN_RAG_RERANK_PROVIDER", "VRN_RERANK_PROVIDER",
+		"VRN_RAG_RERANK_URL", "VRN_RERANK_URL",
+		"VRN_RAG_RERANK_MODEL", "VRN_RERANK_MODEL",
+		"VRN_RAG_LLAMA_EMBED_MODEL", "VRN_RAG_LLAMA_RERANK_MODEL",
+		"VRN_RAG_LLAMA_IDLE_TTL", "VRN_LLAMA_SERVER_BIN",
+	} {
+		t.Setenv(k, "")
+	}
+	t.Setenv("VRN_RAG_MODELS_DIR", modelsDir)
+	return binDir, modelsDir, logPath
+}
+
+func TestRAGProviderAutoResolutionPriority(t *testing.T) {
+	binDir, modelsDir, logPath := isolateRAGEnv(t)
+	bin := writeFakeDeskLlamaBin(t, binDir, logPath)
+	embedSpec, _ := rag.DefaultLlamaModelSpec(rag.LlamaRoleEmbed)
+	rerankSpec, _ := rag.DefaultLlamaModelSpec(rag.LlamaRoleRerank)
+
+	app := &App{}
+	t.Cleanup(app.closeRAGRuntime)
+
+	// 1. Binary present but GGUF missing -> auto falls back to ollama.
+	t.Setenv("VRN_LLAMA_SERVER_BIN", bin)
+	if emb := app.resolveRAGEmbedder(); emb == nil || emb.Provider() != "ollama" {
+		t.Fatalf("expected ollama fallback when GGUF missing, got %v", emb)
+	}
+	if rer := app.resolveRAGReranker(); rer != nil {
+		t.Fatalf("expected nil reranker when rerank GGUF missing, got %v", rer)
+	}
+
+	// 2. Binary + embed GGUF present -> auto selects cached LlamaManagedEmbedder.
+	writeFakeDeskGGUF(t, modelsDir, embedSpec.FileName)
+	emb1 := app.resolveRAGEmbedder()
+	emb2 := app.resolveRAGEmbedder()
+	if emb1 == nil || emb1.Provider() != "llama" {
+		t.Fatalf("expected auto llama embedder, got %v", emb1)
+	}
+	if emb1 != emb2 {
+		t.Fatalf("expected cached LlamaManagedEmbedder pointer reuse across calls")
+	}
+
+	// 3. Binary + rerank GGUF present -> auto selects cached LlamaManagedReranker.
+	writeFakeDeskGGUF(t, modelsDir, rerankSpec.FileName)
+	rer1 := app.resolveRAGReranker()
+	rer2 := app.resolveRAGReranker()
+	if _, ok := rer1.(*rag.LlamaManagedReranker); !ok || rer1 != rer2 {
+		t.Fatalf("expected cached auto *rag.LlamaManagedReranker, got %T / %T", rer1, rer2)
+	}
+
+	// 4. Explicit VRN_RAG_EMBED_URL keeps Ollama/URL behavior under auto.
+	t.Setenv("VRN_RAG_EMBED_URL", "http://127.0.0.1:11434")
+	if emb := app.resolveRAGEmbedder(); emb == nil || emb.Provider() != "ollama" {
+		t.Fatalf("expected ollama when VRN_RAG_EMBED_URL is set, got %v", emb)
+	}
+	t.Setenv("VRN_RAG_EMBED_URL", "")
+
+	// 5. Explicit provider overrides: none, openai, ollama, rerank none & URL.
+	t.Setenv("VRN_RAG_EMBED_PROVIDER", "none")
+	if emb := app.resolveRAGEmbedder(); emb != nil {
+		t.Fatalf("expected nil embedder for provider=none, got %v", emb)
+	}
+	t.Setenv("VRN_RAG_EMBED_PROVIDER", "openai")
+	if emb := app.resolveRAGEmbedder(); emb == nil || emb.Provider() != "openai" {
+		t.Fatalf("expected openai embedder, got %v", emb)
+	}
+	t.Setenv("VRN_RAG_EMBED_PROVIDER", "ollama")
+	if emb := app.resolveRAGEmbedder(); emb == nil || emb.Provider() != "ollama" {
+		t.Fatalf("expected ollama embedder, got %v", emb)
+	}
+	t.Setenv("VRN_RAG_RERANK_PROVIDER", "none")
+	if rer := app.resolveRAGReranker(); rer != nil {
+		t.Fatalf("expected nil reranker for provider=none, got %v", rer)
+	}
+	t.Setenv("VRN_RAG_RERANK_PROVIDER", "")
+	t.Setenv("VRN_RAG_RERANK_URL", "http://127.0.0.1:8081")
+	if rer, ok := app.resolveRAGReranker().(*rag.LlamaReranker); !ok || rer == nil {
+		t.Fatalf("expected URL-backed *rag.LlamaReranker, got %T", app.resolveRAGReranker())
+	}
+
+	// Verify nothing spawned llama-server during discovery/resolution.
+	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected zero llama-server spawns during resolution, log stat err=%v", err)
+	}
+}
+
+func TestRAGSourcesRuntimeStatusWithoutSpawn(t *testing.T) {
+	binDir, modelsDir, logPath := isolateRAGEnv(t)
+	bin := writeFakeDeskLlamaBin(t, binDir, logPath)
+	embedSpec, _ := rag.DefaultLlamaModelSpec(rag.LlamaRoleEmbed)
+	writeFakeDeskGGUF(t, modelsDir, embedSpec.FileName)
+	t.Setenv("VRN_LLAMA_SERVER_BIN", bin)
+	t.Setenv("VRN_RAG_LLAMA_IDLE_TTL", "180s")
+
+	f := setupRAGFixture(t)
+	f.app.SetRAGEmbedder(nil) // allow auto-resolution to pick local llama-server
+	t.Cleanup(f.app.closeRAGRuntime)
+
+	rec := f.do(t, http.MethodGet, "/api/rag/sources", "agent", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/rag/sources: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Sources  []testRAGSourceDTO `json:"sources"`
+		Embedder struct {
+			Provider  string `json:"provider"`
+			Model     string `json:"model"`
+			Available bool   `json:"available"`
+			Mode      string `json:"mode"`
+		} `json:"embedder"`
+		Runtime ragRuntimeStatusDTO `json:"runtime"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if resp.Embedder.Provider != "llama" || !resp.Embedder.Available || resp.Embedder.Mode != "hybrid" {
+		t.Fatalf("unexpected embedder status: %+v", resp.Embedder)
+	}
+	if !resp.Runtime.LlamaBinaryFound || resp.Runtime.LlamaBinarySource != "env" || resp.Runtime.ModelsDir != modelsDir || resp.Runtime.IdleTTLSeconds != 180 {
+		t.Fatalf("unexpected runtime metadata: %+v", resp.Runtime)
+	}
+	if !resp.Runtime.EmbedModel.Installed || resp.Runtime.EmbedModel.Running || resp.Runtime.EmbedModel.ID != embedSpec.ID || resp.Runtime.EmbedModel.SizeMB != embedSpec.SizeMB {
+		t.Fatalf("unexpected embed_model status: %+v", resp.Runtime.EmbedModel)
+	}
+	if resp.Runtime.RerankModel.Installed || resp.Runtime.RerankModel.Running {
+		t.Fatalf("expected rerank_model not installed and not running, got %+v", resp.Runtime.RerankModel)
+	}
+	if _, err := os.Stat(logPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("GET /api/rag/sources must NOT spawn llama-server, log stat err=%v", err)
+	}
+}
+
+func TestRAGPullModelACLAndActivation(t *testing.T) {
+	binDir, _, logPath := isolateRAGEnv(t)
+	bin := writeFakeDeskLlamaBin(t, binDir, logPath)
+	t.Setenv("VRN_LLAMA_SERVER_BIN", bin)
+
+	f := setupRAGFixture(t)
+	f.app.SetRAGEmbedder(nil)
+	t.Cleanup(f.app.closeRAGRuntime)
+
+	var pulledRoles []string
+	f.app.setRAGModelPullFunc(func(_ context.Context, spec rag.LlamaModelSpec, dir string, _ func(rag.LlamaDownloadProgress)) (string, error) {
+		pulledRoles = append(pulledRoles, spec.Role)
+		return writeFakeDeskGGUF(t, dir, spec.FileName), nil
+	})
+
+	// 1. Agent MUST receive 403 on POST /api/rag/models/pull.
+	rec := f.do(t, http.MethodPost, "/api/rag/models/pull", "agent", map[string]any{"role": "embed"})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("agent POST /api/rag/models/pull: got %d, want 403 (%s)", rec.Code, rec.Body.String())
+	}
+	if len(pulledRoles) != 0 {
+		t.Fatalf("pull hook must not run for forbidden agent")
+	}
+
+	// 2. Operator invalid role returns 400.
+	rec = f.do(t, http.MethodPost, "/api/rag/models/pull", "operator", map[string]any{"role": "invalid"})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("invalid role: got %d, want 400 (%s)", rec.Code, rec.Body.String())
+	}
+
+	// 3. Operator pulls embed model (default role when empty body) -> activates llama immediately.
+	rec = f.do(t, http.MethodPost, "/api/rag/models/pull", "operator", map[string]any{})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("operator pull embed: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	var pullResp struct {
+		Role     string              `json:"role"`
+		Runtime  ragRuntimeStatusDTO `json:"runtime"`
+		Embedder struct {
+			Provider  string `json:"provider"`
+			Available bool   `json:"available"`
+			Mode      string `json:"mode"`
+		} `json:"embedder"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &pullResp); err != nil {
+		t.Fatalf("decode pull response: %v", err)
+	}
+	if pullResp.Role != "embed" || !pullResp.Runtime.EmbedModel.Installed || pullResp.Embedder.Provider != "llama" || !pullResp.Embedder.Available || pullResp.Embedder.Mode != "hybrid" {
+		t.Fatalf("unexpected pull embed response: %+v", pullResp)
+	}
+
+	// 4. Operator pulls rerank model -> reranker activates immediately.
+	rec = f.do(t, http.MethodPost, "/api/rag/models/pull", "operator", map[string]any{"role": "rerank"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("operator pull rerank: got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if rer, ok := f.app.resolveRAGReranker().(*rag.LlamaManagedReranker); !ok || rer == nil {
+		t.Fatalf("expected auto *rag.LlamaManagedReranker after pull, got %T", f.app.resolveRAGReranker())
+	}
+}
+
+func TestRAGAppCloseShutsDownManagedLlamaProcess(t *testing.T) {
+	binDir, modelsDir, logPath := isolateRAGEnv(t)
+	bin := writeFakeDeskLlamaBin(t, binDir, logPath)
+	embedSpec, _ := rag.DefaultLlamaModelSpec(rag.LlamaRoleEmbed)
+	writeFakeDeskGGUF(t, modelsDir, embedSpec.FileName)
+	t.Setenv("VRN_LLAMA_SERVER_BIN", bin)
+	t.Setenv("VRN_RAG_LLAMA_IDLE_TTL", "2m")
+
+	app := &App{}
+	emb, ok := app.resolveRAGEmbedder().(*rag.LlamaManagedEmbedder)
+	if !ok || emb == nil {
+		t.Fatalf("expected *rag.LlamaManagedEmbedder, got %T", app.resolveRAGEmbedder())
+	}
+	vecs, err := emb.Embed(t.Context(), []string{"hello vernier"})
+	if err != nil || len(vecs) != 1 {
+		t.Fatalf("Embed failed: vecs=%v err=%v", vecs, err)
+	}
+	st := emb.Status()
+	if !st.Running || st.PID <= 0 {
+		t.Fatalf("expected running llama-server after Embed, got %+v", st)
+	}
+	pid := st.PID
+
+	// App.Close() must terminate child llama-server process and clean ragStates entry.
+	app.Close()
+
+	if emb.Status().Running {
+		t.Fatalf("expected llama-server stopped after App.Close()")
+	}
+	ragStatesMu.Lock()
+	_, stillRegistered := ragStates[app]
+	ragStatesMu.Unlock()
+	if stillRegistered {
+		t.Fatalf("expected ragStates[app] cleaned up after App.Close()")
+	}
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("orphan llama-server process pid=%d still alive after App.Close()", pid)
+}

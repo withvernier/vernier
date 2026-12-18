@@ -1,0 +1,287 @@
+package desk
+
+import (
+	"context"
+	"database/sql"
+	"embed"
+	"fmt"
+	"io/fs"
+	"strings"
+
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/pressly/goose/v3"
+
+	model "vernier/experiments/data-model"
+)
+
+const gooseTableName = "ctx_next.goose_db_version"
+
+//go:embed sql/migrations/*.sql
+var migrationFS embed.FS
+
+// createTrgmExtensionSQL is shared with backup restore (without trailing semicolon).
+var createTrgmExtensionSQL = strings.TrimRight(strings.TrimSpace(mustLoadMigrationSQL("011_trgm_extension.sql")), ";")
+
+func mustLoadMigrationSQL(name string) string {
+	sqlText, err := loadMigrationSQL(name)
+	if err != nil {
+		panic(err)
+	}
+	return sqlText
+}
+
+func loadMigrationSQL(name string) (string, error) {
+	raw, err := migrationFS.ReadFile("sql/migrations/" + name)
+	if err != nil {
+		return "", fmt.Errorf("read embedded migration %s: %w", name, err)
+	}
+	return string(raw), nil
+}
+
+func execTxMigration(ctx context.Context, tx *sql.Tx, name string) error {
+	query, err := loadMigrationSQL(name)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, query); err != nil {
+		return fmt.Errorf("exec migration %s: %w", name, err)
+	}
+	return nil
+}
+
+func (a *App) execMigration(ctx context.Context, name string) error {
+	query, err := loadMigrationSQL(name)
+	if err != nil {
+		return err
+	}
+	if _, err := a.db.Exec(ctx, query); err != nil {
+		return fmt.Errorf("exec migration %s: %w", name, err)
+	}
+	return nil
+}
+
+type migrationSession struct {
+	executed []string
+	seen     map[string]bool
+}
+
+func newMigrationSession() *migrationSession {
+	return &migrationSession{seen: make(map[string]bool)}
+}
+
+func (s *migrationSession) execTxOnce(ctx context.Context, tx *sql.Tx, name string) error {
+	if s.seen[name] {
+		return nil
+	}
+	if err := execTxMigration(ctx, tx, name); err != nil {
+		return err
+	}
+	s.seen[name] = true
+	s.executed = append(s.executed, name)
+	return nil
+}
+
+func (s *migrationSession) execOnce(ctx context.Context, app *App, name string) error {
+	if s.seen[name] {
+		return nil
+	}
+	if err := app.execMigration(ctx, name); err != nil {
+		return err
+	}
+	s.seen[name] = true
+	s.executed = append(s.executed, name)
+	return nil
+}
+
+func deskMigrations(session *migrationSession) []*goose.Migration {
+	return []*goose.Migration{
+		goose.NewGoMigration(1, &goose.GoFunc{RunTx: upBaseSchema}, nil),
+		goose.NewGoMigration(2, &goose.GoFunc{RunTx: session.upExtensions}, nil),
+		goose.NewGoMigration(3, &goose.GoFunc{RunTx: session.upProvenanceAndClaims}, nil),
+		goose.NewGoMigration(4, &goose.GoFunc{RunTx: session.upRebrandVRNTaskKeys}, nil),
+	}
+}
+
+func newMigrationProvider(sqlDB *sql.DB, session *migrationSession) (*goose.Provider, error) {
+	return goose.NewProvider(
+		goose.DialectPostgres,
+		sqlDB,
+		nil,
+		goose.WithTableName(gooseTableName),
+		goose.WithDisableGlobalRegistry(true),
+		goose.WithGoMigrations(deskMigrations(session)...),
+	)
+}
+
+func (a *App) migrate(ctx context.Context) ([]*goose.MigrationResult, error) {
+	results, _, err := a.migrateWithTrace(ctx)
+	return results, err
+}
+
+func (a *App) applyProbedMigration(ctx context.Context, session *migrationSession, probeFile, migrationFile, label string) error {
+	var applied bool
+	if err := a.db.QueryRow(ctx, mustLoadMigrationSQL(probeFile)).Scan(&applied); err != nil {
+		return fmt.Errorf("inspect %s state: %w", label, err)
+	}
+	if !applied {
+		if err := session.execOnce(ctx, a, migrationFile); err != nil {
+			return fmt.Errorf("apply %s migration: %w", label, err)
+		}
+	}
+	return nil
+}
+
+func (a *App) migrateWithTrace(ctx context.Context) ([]*goose.MigrationResult, []string, error) {
+	return a.migrateWithExtraFS(ctx, extraMigrationFS, extraMigrationsDir)
+}
+
+func (a *App) migrateWithExtraFS(ctx context.Context, extraFS fs.FS, extraDir string) ([]*goose.MigrationResult, []string, error) {
+	session := newMigrationSession()
+	if err := session.execOnce(ctx, a, "000_create_schema.sql"); err != nil {
+		return nil, nil, fmt.Errorf("create ctx_next schema: %w", err)
+	}
+	// If an older test or manual restore dropped ctx_next.reply while keeping goose_db_version,
+	// allow migration 00002 to re-run cleanly and restore the extension schema.
+	var hasGoose, hasReply bool
+	if err := a.db.QueryRow(ctx, mustLoadMigrationSQL("probe_goose_state.sql")).Scan(&hasGoose, &hasReply); err != nil {
+		return nil, nil, fmt.Errorf("inspect migration state: %w", err)
+	}
+	if hasGoose && !hasReply {
+		if _, err := a.db.Exec(ctx, mustLoadMigrationSQL("reset_goose_ext.sql")); err != nil {
+			return nil, nil, fmt.Errorf("reset missing extension migration: %w", err)
+		}
+	}
+	sqlDB := stdlib.OpenDBFromPool(a.db)
+	defer sqlDB.Close()
+
+	provider, err := newMigrationProvider(sqlDB, session)
+	if err != nil {
+		return nil, nil, fmt.Errorf("init goose provider: %w", err)
+	}
+	results, err := provider.Up(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("apply migrations: %w", err)
+	}
+	probed := []struct{ probe, file, label string }{
+		{"probe_item_task_rev.sql", "016_item_task_rev.sql", "item task_rev"},
+		{"probe_review_diff_comments.sql", "017_review_diff_comments.sql", "review_diff_comment"},
+		{"probe_coordinator_tables.sql", "018_coordinator_tables.sql", "coordinator tables"},
+		{"probe_coordinator_chief_and_intake.sql", "019_coordinator_chief_and_intake.sql", "coordinator chief tables"},
+		{"probe_coordinator_dispatch_resume.sql", "020_coordinator_dispatch_resume.sql", "coordinator dispatch resume"},
+		{"probe_optimization_metrics.sql", "021_optimization_metrics.sql", "optimization metrics"},
+		{"probe_research_cache.sql", "022_research_cache.sql", "research cache"},
+		{"probe_agent_friction_reports.sql", "023_agent_friction_reports.sql", "agent friction reports"},
+		{"probe_crash_only_durability.sql", "024_crash_only_durability.sql", "crash-only durability"},
+		{"probe_coordinator_journal.sql", "025_coordinator_journal.sql", "coordinator journal"},
+		{"probe_unlimited_wave_budget.sql", "026_unlimited_wave_budget.sql", "unlimited wave_budget"},
+		{"probe_autonomy_dial.sql", "027_autonomy_dial.sql", "autonomy dial"},
+	}
+	for _, m := range probed {
+		if err := a.applyProbedMigration(ctx, session, m.probe, m.file, m.label); err != nil {
+			return nil, nil, err
+		}
+	}
+	if err := session.execOnce(ctx, a, "011_trgm_extension.sql"); err == nil {
+		if idxErr := session.execOnce(ctx, a, "012_search_trgm_index.sql"); idxErr == nil {
+			a.hasTrgm = true
+		}
+	}
+	extraExecuted, err := applyExtraMigrationsFromFS(ctx, a.db, extraFS, extraDir)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, name := range extraExecuted {
+		if !session.seen[name] {
+			session.seen[name] = true
+			session.executed = append(session.executed, name)
+		}
+	}
+	return results, session.executed, nil
+}
+
+func upBaseSchema(ctx context.Context, tx *sql.Tx) error {
+	var exists bool
+	if err := tx.QueryRowContext(ctx, mustLoadMigrationSQL("probe_desk_meta.sql")).Scan(&exists); err != nil {
+		return err
+	}
+	if exists {
+		return nil
+	}
+	baseSchema := strings.Replace(model.Schema, "CREATE SCHEMA ctx_next;", "CREATE SCHEMA IF NOT EXISTS ctx_next;", 1)
+	if _, err := tx.ExecContext(ctx, baseSchema+"\n"+tables); err != nil {
+		return err
+	}
+	return nil
+}
+
+func (s *migrationSession) upExtensions(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = ctx_next, pg_catalog"); err != nil {
+		return err
+	}
+	if err := s.execTxOnce(ctx, tx, "001_reply.sql"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, extensions); err != nil {
+		return err
+	}
+	for _, name := range []string{
+		"002_commands_and_tree_sha.sql",
+		"003_desk_blobs.sql",
+		"004_zones_and_telemetry.sql",
+		"005_task_close_columns.sql",
+	} {
+		if err := s.execTxOnce(ctx, tx, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *migrationSession) upProvenanceAndClaims(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = ctx_next, pg_catalog"); err != nil {
+		return err
+	}
+	for _, name := range []string{
+		"003_desk_blobs.sql",
+		"006_provenance_and_claims.sql",
+	} {
+		if err := s.execTxOnce(ctx, tx, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *migrationSession) upRebrandVRNTaskKeys(ctx context.Context, tx *sql.Tx) error {
+	if _, err := tx.ExecContext(ctx, "SET LOCAL search_path = ctx_next, pg_catalog"); err != nil {
+		return err
+	}
+	for _, name := range []string{
+		"002_commands_and_tree_sha.sql",
+		"003_desk_blobs.sql",
+		"004_zones_and_telemetry.sql",
+		"005_task_close_columns.sql",
+		"007_result_risk.sql",
+		"008_hybrid_search.sql",
+		"009_work_run_modes_and_waves.sql",
+		"010_track3_git_tables.sql",
+		"015_rebrand_vrn_task_keys.sql",
+		"016_item_task_rev.sql",
+		"017_review_diff_comments.sql",
+		"018_coordinator_tables.sql",
+		"019_coordinator_chief_and_intake.sql",
+		"020_coordinator_dispatch_resume.sql",
+		"021_optimization_metrics.sql",
+		"022_research_cache.sql",
+		"023_agent_friction_reports.sql",
+		"024_crash_only_durability.sql",
+		"025_coordinator_journal.sql",
+		"026_unlimited_wave_budget.sql",
+		"027_autonomy_dial.sql",
+	} {
+		if err := s.execTxOnce(ctx, tx, name); err != nil {
+			return err
+		}
+	}
+	return nil
+}

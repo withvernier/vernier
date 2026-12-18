@@ -1,0 +1,278 @@
+-- Optimization metrics, harness telemetry events, Prometheus PG17 aggregates, and OTel export queries
+
+-- name: MetricsSetDispatchSkillSHA :exec
+UPDATE coordinator_dispatch
+SET skill_sha = $2,
+	updated_at = now()
+WHERE id = $1 AND btrim($2) <> '';
+
+-- name: MetricsInsertRunTelemetry :one
+INSERT INTO run_telemetry (
+	run_id, task_id, part, model,
+	tokens_in, tokens_out, cached_tokens, cache_creation_tokens,
+	duration_ms, cost_usd, dispatch_id, runner_profile, skill_sha, status
+)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+RETURNING id, created_at;
+
+-- name: MetricsInsertHarnessEvent :one
+INSERT INTO harness_event (
+	occurred_at, project_key, task_key, part_key, run_id, dispatch_id,
+	runner_profile, skill_sha, kind, code, target, duration_ms, bytes,
+	is_first_error, meta
+)
+VALUES (
+	$1, $2, $3, $4, $5, $6,
+	$7, $8, $9, $10, $11, $12, $13,
+	$14, $15::jsonb
+)
+RETURNING id, occurred_at;
+
+-- name: MetricsFirstPassYieldWindow :one
+WITH part_first AS (
+	SELECT
+		r.task_id,
+		r.plan_rev,
+		r.part,
+		d.verdict,
+		d.decided_at,
+		ROW_NUMBER() OVER (PARTITION BY r.task_id, r.plan_rev, r.part ORDER BY r.id ASC) AS rn
+	FROM review_request r
+	JOIN decision d ON d.request_id = r.id
+	WHERE r.part IS NOT NULL
+)
+SELECT
+	COUNT(*)::bigint AS total_parts_decided,
+	COALESCE(SUM(CASE WHEN verdict = 'approve' THEN 1 ELSE 0 END), 0)::bigint AS first_pass_approved,
+	COALESCE(SUM(CASE WHEN verdict = 'return' THEN 1 ELSE 0 END), 0)::bigint AS returned_first_pass
+FROM part_first
+WHERE rn = 1
+	AND decided_at >= sqlc.arg(since)::timestamptz;
+
+-- name: MetricsDispatchSummaryWindow :one
+SELECT
+	COUNT(*)::bigint AS total,
+	COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0)::bigint AS completed,
+	COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)::bigint AS failed,
+	COALESCE(SUM(CASE WHEN status = 'stopped' THEN 1 ELSE 0 END), 0)::bigint AS stopped,
+	COALESCE(SUM(CASE WHEN status IN ('pending_confirm', 'queued', 'running', 'stalled') THEN 1 ELSE 0 END), 0)::bigint AS active
+FROM coordinator_dispatch
+WHERE created_at >= sqlc.arg(since)::timestamptz;
+
+-- name: MetricsCycleTimeQueueWindow :one
+SELECT
+	COUNT(*)::bigint AS samples,
+	COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (started_at - created_at)) * 1000.0)), 0)::bigint AS avg_ms,
+	COALESCE(ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (started_at - created_at)) * 1000.0)), 0)::bigint AS p50_ms,
+	COALESCE(ROUND(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (started_at - created_at)) * 1000.0)), 0)::bigint AS p95_ms
+FROM coordinator_dispatch
+WHERE created_at >= sqlc.arg(since)::timestamptz
+	AND started_at IS NOT NULL
+	AND started_at >= created_at;
+
+-- name: MetricsCycleTimeAgentWindow :one
+WITH durations AS (
+	SELECT EXTRACT(EPOCH FROM (ended_at - started_at)) * 1000.0 AS dur_ms
+	FROM coordinator_dispatch
+	WHERE created_at >= sqlc.arg(since)::timestamptz
+		AND started_at IS NOT NULL
+		AND ended_at IS NOT NULL
+		AND ended_at >= started_at
+	UNION ALL
+	SELECT EXTRACT(EPOCH FROM (wr.ended_at - wr.started_at)) * 1000.0 AS dur_ms
+	FROM work_run wr
+	WHERE wr.started_at >= sqlc.arg(since)::timestamptz
+		AND wr.ended_at IS NOT NULL
+		AND wr.ended_at >= wr.started_at
+		AND NOT EXISTS (
+			SELECT 1
+			FROM coordinator_dispatch cd
+			WHERE cd.work_run_id = wr.id
+		)
+)
+SELECT
+	COUNT(*)::bigint AS samples,
+	COALESCE(ROUND(AVG(dur_ms)), 0)::bigint AS avg_ms,
+	COALESCE(ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY dur_ms)), 0)::bigint AS p50_ms,
+	COALESCE(ROUND(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY dur_ms)), 0)::bigint AS p95_ms
+FROM durations;
+
+-- name: MetricsCycleTimeEvalWindow :one
+SELECT
+	COUNT(*)::bigint AS samples,
+	COALESCE(ROUND(AVG(duration_ms::double precision)), 0)::bigint AS avg_ms,
+	COALESCE(ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY duration_ms::double precision)), 0)::bigint AS p50_ms,
+	COALESCE(ROUND(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY duration_ms::double precision)), 0)::bigint AS p95_ms
+FROM run_check_outcome
+WHERE observed_at >= sqlc.arg(since)::timestamptz;
+
+-- name: MetricsCycleTimeHumanWindow :one
+SELECT
+	COUNT(*)::bigint AS samples,
+	COALESCE(ROUND(AVG(EXTRACT(EPOCH FROM (d.decided_at - r.requested_at)) * 1000.0)), 0)::bigint AS avg_ms,
+	COALESCE(ROUND(PERCENTILE_CONT(0.5) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (d.decided_at - r.requested_at)) * 1000.0)), 0)::bigint AS p50_ms,
+	COALESCE(ROUND(PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY EXTRACT(EPOCH FROM (d.decided_at - r.requested_at)) * 1000.0)), 0)::bigint AS p95_ms
+FROM review_request r
+JOIN decision d ON d.request_id = r.id
+WHERE r.part IS NOT NULL
+	AND d.decided_at >= sqlc.arg(since)::timestamptz
+	AND d.decided_at >= r.requested_at;
+
+-- name: MetricsTelemetryByProfileWindow :many
+SELECT
+	COALESCE(NULLIF(btrim(runner_profile), ''), NULLIF(btrim(model), ''), 'unknown')::text AS runner_profile,
+	COUNT(*)::bigint AS runs,
+	COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
+	COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
+	COALESCE(SUM(cached_tokens), 0)::bigint AS cached_tokens,
+	COALESCE(SUM(cost_usd), 0)::double precision AS cost_usd,
+	COALESCE(ROUND(AVG(duration_ms::double precision)), 0)::bigint AS avg_duration_ms
+FROM run_telemetry
+WHERE created_at >= sqlc.arg(since)::timestamptz
+GROUP BY 1
+ORDER BY cost_usd DESC, runs DESC, runner_profile ASC;
+
+-- name: MetricsDispatchesByProfileWindow :many
+SELECT
+	COALESCE(NULLIF(btrim(profile_id), ''), 'unknown')::text AS runner_profile,
+	COUNT(*)::bigint AS total,
+	COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0)::bigint AS completed,
+	COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)::bigint AS failed
+FROM coordinator_dispatch
+WHERE created_at >= sqlc.arg(since)::timestamptz
+GROUP BY 1
+ORDER BY total DESC, runner_profile ASC;
+
+-- name: MetricsTopFrictionWindow :many
+SELECT
+	kind,
+	code,
+	target,
+	COUNT(*)::bigint AS events,
+	COALESCE(SUM(CASE WHEN is_first_error THEN 1 ELSE 0 END), 0)::bigint AS first_error_events,
+	COALESCE(ROUND(AVG(duration_ms::double precision)), 0)::bigint AS avg_duration_ms,
+	COALESCE(SUM(bytes), 0)::bigint AS total_bytes
+FROM harness_event
+WHERE occurred_at >= sqlc.arg(since)::timestamptz
+GROUP BY kind, code, target
+ORDER BY events DESC, first_error_events DESC, kind ASC, code ASC, target ASC
+LIMIT 5;
+
+-- name: MetricsFrictionSummaryWindow :one
+SELECT
+	COUNT(*)::bigint AS total_events,
+	COALESCE(SUM(CASE WHEN is_first_error THEN 1 ELSE 0 END), 0)::bigint AS first_error_events,
+	COALESCE(SUM(bytes), 0)::bigint AS context_bytes_total
+FROM harness_event
+WHERE occurred_at >= sqlc.arg(since)::timestamptz;
+
+-- name: MetricsTopPathContentionWindow :many
+SELECT
+	p.path::text AS path,
+	COUNT(*)::bigint AS dispatches,
+	COUNT(DISTINCT d.task_key)::bigint AS tasks,
+	COALESCE(SUM(CASE WHEN d.status = 'failed' THEN 1 ELSE 0 END), 0)::bigint AS failed_dispatches
+FROM coordinator_dispatch d
+CROSS JOIN LATERAL jsonb_array_elements_text(d.paths) AS p(path)
+WHERE d.created_at >= sqlc.arg(since)::timestamptz
+	AND btrim(p.path) <> ''
+GROUP BY p.path
+ORDER BY dispatches DESC, tasks DESC, p.path ASC
+LIMIT 5;
+
+-- name: MetricsSkillVersionDispatchesWindow :many
+SELECT
+	COALESCE(NULLIF(btrim(skill_sha), ''), 'unknown')::text AS skill_sha,
+	COUNT(*)::bigint AS dispatches,
+	COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0)::bigint AS completed,
+	COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)::bigint AS failed,
+	MAX(created_at)::timestamptz AS last_seen_at
+FROM coordinator_dispatch
+WHERE created_at >= sqlc.arg(since)::timestamptz
+GROUP BY 1
+ORDER BY last_seen_at DESC, skill_sha ASC;
+
+-- name: MetricsSkillVersionTelemetryWindow :many
+SELECT
+	COALESCE(NULLIF(btrim(skill_sha), ''), 'unknown')::text AS skill_sha,
+	COUNT(*)::bigint AS runs,
+	COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
+	COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
+	COALESCE(SUM(cached_tokens), 0)::bigint AS cached_tokens,
+	COALESCE(SUM(cost_usd), 0)::double precision AS cost_usd,
+	COALESCE(ROUND(AVG(duration_ms::double precision)), 0)::bigint AS avg_duration_ms,
+	MAX(created_at)::timestamptz AS last_seen_at
+FROM run_telemetry
+WHERE created_at >= sqlc.arg(since)::timestamptz
+GROUP BY 1
+ORDER BY last_seen_at DESC, skill_sha ASC;
+
+-- name: MetricsSkillVersionFrictionWindow :many
+SELECT
+	COALESCE(NULLIF(btrim(skill_sha), ''), 'unknown')::text AS skill_sha,
+	COUNT(*)::bigint AS friction_events,
+	COALESCE(SUM(CASE WHEN is_first_error THEN 1 ELSE 0 END), 0)::bigint AS first_error_events,
+	MAX(occurred_at)::timestamptz AS last_seen_at
+FROM harness_event
+WHERE occurred_at >= sqlc.arg(since)::timestamptz
+GROUP BY 1
+ORDER BY last_seen_at DESC, skill_sha ASC;
+
+-- name: MetricsPromDispatchesTotal :many
+SELECT
+	COALESCE(NULLIF(btrim(profile_id), ''), 'unknown')::text AS runner_profile,
+	status,
+	COUNT(*)::bigint AS total
+FROM coordinator_dispatch
+GROUP BY 1, 2
+ORDER BY 1 ASC, 2 ASC;
+
+-- name: MetricsPromDispatchesActive :many
+SELECT
+	status,
+	COUNT(*)::bigint AS active
+FROM coordinator_dispatch
+WHERE status IN ('pending_confirm', 'queued', 'running', 'stalled')
+GROUP BY status
+ORDER BY status ASC;
+
+-- name: MetricsPromTokensTotal :many
+SELECT
+	COALESCE(NULLIF(btrim(runner_profile), ''), NULLIF(btrim(model), ''), 'unknown')::text AS runner_profile,
+	COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
+	COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
+	COALESCE(SUM(cached_tokens), 0)::bigint AS cached_tokens,
+	COALESCE(SUM(cost_usd), 0)::double precision AS cost_usd
+FROM run_telemetry
+GROUP BY 1
+ORDER BY 1 ASC;
+
+-- name: MetricsPromFrictionTotal :many
+SELECT
+	kind,
+	COALESCE(NULLIF(btrim(code), ''), 'none')::text AS code,
+	COUNT(*)::bigint AS total,
+	COALESCE(SUM(CASE WHEN is_first_error THEN 1 ELSE 0 END), 0)::bigint AS first_errors
+FROM harness_event
+GROUP BY 1, 2
+ORDER BY total DESC, kind ASC, code ASC;
+
+-- name: MetricsListRunTelemetryWindow :many
+SELECT
+	id, run_id, task_id, part, model,
+	tokens_in, tokens_out, cached_tokens, cache_creation_tokens,
+	duration_ms, cost_usd, dispatch_id, runner_profile, skill_sha, status, created_at
+FROM run_telemetry
+WHERE created_at >= sqlc.arg(since)::timestamptz
+ORDER BY created_at ASC, id ASC
+LIMIT sqlc.arg(row_limit)::integer;
+
+-- name: MetricsListHarnessEventsWindow :many
+SELECT
+	id, occurred_at, project_key, task_key, part_key, run_id, dispatch_id,
+	runner_profile, skill_sha, kind, code, target, duration_ms, bytes,
+	is_first_error, meta
+FROM harness_event
+WHERE occurred_at >= sqlc.arg(since)::timestamptz
+ORDER BY occurred_at ASC, id ASC
+LIMIT sqlc.arg(row_limit)::integer;

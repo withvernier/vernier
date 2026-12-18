@@ -1,0 +1,288 @@
+package openspec
+
+import (
+	"fmt"
+	"io/fs"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+)
+
+type repoTreeIndex struct {
+	files       map[string]struct{}
+	dirs        map[string]struct{}
+	dirFiles    map[string][]string
+	filesByBase map[string][]string
+	allFiles    []string
+	allDirs     []string
+}
+
+func scanRepoTree(repoDir string) *repoTreeIndex {
+	idx := &repoTreeIndex{
+		files:       make(map[string]struct{}),
+		dirs:        make(map[string]struct{}),
+		dirFiles:    make(map[string][]string),
+		filesByBase: make(map[string][]string),
+	}
+	_ = filepath.WalkDir(repoDir, func(full string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if full == repoDir {
+			return nil
+		}
+		name := d.Name()
+		if d.IsDir() {
+			if shouldSkipPreflightDir(name) {
+				return filepath.SkipDir
+			}
+			rel, relErr := filepath.Rel(repoDir, full)
+			if relErr == nil {
+				slash := filepath.ToSlash(rel)
+				idx.dirs[slash] = struct{}{}
+				idx.allDirs = append(idx.allDirs, slash)
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		rel, relErr := filepath.Rel(repoDir, full)
+		if relErr != nil {
+			return nil
+		}
+		slash := filepath.ToSlash(rel)
+		idx.files[slash] = struct{}{}
+		idx.allFiles = append(idx.allFiles, slash)
+		dir := path.Dir(slash)
+		idx.dirFiles[dir] = append(idx.dirFiles[dir], slash)
+		base := strings.ToLower(path.Base(slash))
+		idx.filesByBase[base] = append(idx.filesByBase[base], slash)
+		return nil
+	})
+	return idx
+}
+
+func shouldSkipPreflightDir(name string) bool {
+	switch name {
+	case ".git", ".worktrees", "node_modules", "vendor", "dist", "build", ".next", "target":
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizePreflightPath(raw string) (clean string, isDir bool) {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	isDir = strings.HasSuffix(trimmed, "/")
+	clean = strings.TrimPrefix(path.Clean(strings.TrimSuffix(trimmed, "/")), "./")
+	if clean == "." || clean == "" || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", false
+	}
+	return clean, isDir
+}
+
+func checkGhostPathTypos(idx *repoTreeIndex, parts []PlanPreflightPart) []PlanPreflightWarning {
+	var warnings []PlanPreflightWarning
+	for _, part := range parts {
+		seen := make(map[string]bool, len(part.Paths))
+		for _, raw := range part.Paths {
+			clean, isDir := normalizePreflightPath(raw)
+			if clean == "" || seen[raw] {
+				continue
+			}
+			seen[raw] = true
+			if isDir {
+				if _, ok := idx.dirs[clean]; ok {
+					continue
+				}
+				cands := findSimilarDirs(idx, clean)
+				if len(cands) > 0 {
+					warnings = append(warnings, PlanPreflightWarning{
+						Code:       "ghost_path_typo",
+						Part:       part.Part,
+						Path:       raw,
+						Candidates: cands,
+						Message:    fmt.Sprintf("Проверка путей: каталог %s отсутствует в HEAD; похожие пути: %s", raw, strings.Join(cands, ", ")),
+						Suggestion: fmt.Sprintf("проверьте опечатку в %s; возможно имелось в виду %s", raw, cands[0]),
+					})
+				}
+				continue
+			}
+			if _, ok := idx.files[clean]; ok {
+				continue
+			}
+			if _, ok := idx.dirs[clean]; ok {
+				continue
+			}
+			cands := findSimilarFiles(idx, clean)
+			if len(cands) > 0 {
+				warnings = append(warnings, PlanPreflightWarning{
+					Code:       "ghost_path_typo",
+					Part:       part.Part,
+					Path:       raw,
+					Candidates: cands,
+					Message:    fmt.Sprintf("Проверка путей: путь %s отсутствует в HEAD; похожие файлы: %s", raw, strings.Join(cands, ", ")),
+					Suggestion: fmt.Sprintf("проверьте опечатку в %s; возможно имелось в виду %s", raw, cands[0]),
+				})
+			}
+		}
+	}
+	return warnings
+}
+
+var genericBasenames = map[string]bool{
+	"main.go": true, "doc.go": true, "types.go": true, "util.go": true, "utils.go": true,
+	"init.go": true, "index.ts": true, "index.tsx": true, "index.js": true, "readme.md": true,
+}
+
+type scoredCandidate struct {
+	path  string
+	score int
+}
+
+func findSimilarFiles(idx *repoTreeIndex, clean string) []string {
+	dir := path.Dir(clean)
+	base := path.Base(clean)
+	baseLower := strings.ToLower(base)
+	stem := strings.TrimSuffix(baseLower, strings.ToLower(path.Ext(baseLower)))
+	_, parentExists := idx.dirs[dir]
+	if dir == "." {
+		parentExists = true
+	}
+
+	var scored []scoredCandidate
+	added := make(map[string]bool)
+	addCand := func(p string, score int) {
+		if added[p] {
+			return
+		}
+		added[p] = true
+		scored = append(scored, scoredCandidate{path: p, score: score})
+	}
+
+	// 1. Suffix match (e.g. desk/work.go -> internal/desk/work.go)
+	suffix := "/" + strings.ToLower(clean)
+	for _, f := range idx.allFiles {
+		if strings.HasSuffix(strings.ToLower(f), suffix) {
+			addCand(f, 1)
+		}
+	}
+
+	// 2. Same-directory basename/stem Levenshtein match
+	if parentExists && len(stem) >= 4 {
+		for _, f := range idx.dirFiles[dir] {
+			fBase := strings.ToLower(path.Base(f))
+			fStem := strings.TrimSuffix(fBase, strings.ToLower(path.Ext(fBase)))
+			dBase := levenshteinDistance(baseLower, fBase)
+			dStem := levenshteinDistance(stem, fStem)
+			if dBase <= 2 || (dStem <= 2 && strings.EqualFold(path.Ext(base), path.Ext(f))) {
+				addCand(f, 10+min(dBase, dStem))
+			}
+		}
+	}
+
+	// 3. Exact basename in another directory when parent dir does not exist (directory typo)
+	// or when basename is non-generic and unique/rare with similar directory.
+	if matches := idx.filesByBase[baseLower]; len(matches) > 0 && !genericBasenames[baseLower] {
+		for _, f := range matches {
+			fDir := path.Dir(f)
+			dirDist := levenshteinDistance(strings.ToLower(dir), strings.ToLower(fDir))
+			if !parentExists {
+				addCand(f, 20+dirDist)
+			} else if len(matches) <= 3 && dirDist <= 3 {
+				addCand(f, 25+dirDist)
+			}
+		}
+	}
+
+	// 4. Parent directory does not exist: check full-path edit distance <= 3.
+	if !parentExists && len(scored) == 0 {
+		cleanLower := strings.ToLower(clean)
+		for _, f := range idx.allFiles {
+			if absInt(len(f)-len(cleanLower)) > 3 {
+				continue
+			}
+			if d := levenshteinDistance(cleanLower, strings.ToLower(f)); d <= 3 {
+				addCand(f, 30+d)
+			}
+		}
+	}
+
+	return topCandidates(scored, 3)
+}
+
+func findSimilarDirs(idx *repoTreeIndex, clean string) []string {
+	cleanLower := strings.ToLower(clean)
+	suffix := "/" + cleanLower
+	var scored []scoredCandidate
+	for _, d := range idx.allDirs {
+		dLower := strings.ToLower(d)
+		if strings.HasSuffix(dLower, suffix) {
+			scored = append(scored, scoredCandidate{path: d + "/", score: 1})
+			continue
+		}
+		if absInt(len(dLower)-len(cleanLower)) <= 2 {
+			if dist := levenshteinDistance(cleanLower, dLower); dist <= 2 {
+				scored = append(scored, scoredCandidate{path: d + "/", score: 10 + dist})
+			}
+		}
+	}
+	return topCandidates(scored, 3)
+}
+
+func topCandidates(scored []scoredCandidate, limit int) []string {
+	if len(scored) == 0 {
+		return nil
+	}
+	slices.SortFunc(scored, func(a, b scoredCandidate) int {
+		if a.score != b.score {
+			return a.score - b.score
+		}
+		return strings.Compare(a.path, b.path)
+	})
+	if len(scored) > limit {
+		scored = scored[:limit]
+	}
+	out := make([]string, len(scored))
+	for i, c := range scored {
+		out[i] = c.path
+	}
+	return out
+}
+
+func levenshteinDistance(a, b string) int {
+	ar, br := []rune(a), []rune(b)
+	la, lb := len(ar), len(br)
+	if la == 0 {
+		return lb
+	}
+	if lb == 0 {
+		return la
+	}
+	prev := make([]int, lb+1)
+	curr := make([]int, lb+1)
+	for j := 0; j <= lb; j++ {
+		prev[j] = j
+	}
+	for i := 1; i <= la; i++ {
+		curr[0] = i
+		for j := 1; j <= lb; j++ {
+			cost := 1
+			if ar[i-1] == br[j-1] {
+				cost = 0
+			}
+			curr[j] = min(prev[j]+1, curr[j-1]+1, prev[j-1]+cost)
+		}
+		prev, curr = curr, prev
+	}
+	return prev[lb]
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}

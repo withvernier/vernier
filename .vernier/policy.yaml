@@ -1,0 +1,49 @@
+version: 1
+profile: standard
+plan_preflight: warn
+
+plan_coupling:
+  - name: sql-migrations
+    when:
+      - "sql/migrations/*.sql"
+      - "internal/desk/sql/migrations/*.sql"
+    suggest:
+      - "internal/desk/migrations.go"
+      - "internal/desk/migrations_test.go"
+      - "sqlc.yaml"
+      - "internal/desk/sql/queries/probe_*.sql"
+      - "internal/desk/dbgen/"
+    reason: "Изменения SQL-миграций обычно требуют обновления migrations.go, sqlc.yaml, тестов и dbgen/"
+
+  - name: sql-migrations-extra
+    when:
+      - "internal/desk/sql/migrations/extra/*.sql"
+    suggest:
+      - "internal/desk/migrations_test.go"
+      - "internal/desk/dbgen/"
+    reason: "Миграции в sql/migrations/extra/ подхватываются автоматически мигратором и sqlc; обычно нужны только тесты и регенерация dbgen/"
+
+  - name: agentcli-commands
+    when:
+      - "internal/agentcli/*_cmd.go"
+      - "internal/agentcli/cmd_*.go"
+    suggest:
+      - "internal/agentcli/cli.go"
+    reason: "Новые или изменённые команды CLI часто требуют регистрации в cli.go"
+
+  - name: desk-api-routes
+    when:
+      - "internal/desk/api_*.go"
+    suggest:
+      - "internal/desk/http.go"
+      - "internal/desk/principal.go"
+    reason: "Изменения HTTP API desk часто требуют обновления маршрутизации в http.go или прав доступа в principal.go"
+
+derived_paths:
+  - paths:
+      - "internal/desk/dbgen/"
+    regen: "make sqlc"
+  - paths:
+      - "web/openapi.json"
+      - "web/src/api/generated/"
+    regen: "make generate-api"

@@ -1,0 +1,346 @@
+package coordinator
+
+import (
+	"math"
+	"strings"
+	"sync"
+)
+
+// UsageSnapshot captures deduplicated token, cache, cost, and model totals for a run.
+type UsageSnapshot struct {
+	InputTokens         int64   `json:"input_tokens"`
+	OutputTokens        int64   `json:"output_tokens"`
+	CachedTokens        int64   `json:"cached_tokens"`
+	CacheCreationTokens int64   `json:"cache_creation_tokens"`
+	CostUSD             float64 `json:"cost_usd"`
+	Model               string  `json:"model,omitempty"`
+	EventsCount         int     `json:"events_count"`
+	AuthoritativeResult bool    `json:"authoritative_result"`
+}
+
+// UsageAccumulator aggregates stream-json token usage across claude, agy, and codex
+// without double-counting intermediate assistant turns against cumulative result summaries
+// or replayed chunks sharing the same message/turn identifier.
+type UsageAccumulator struct {
+	mu            sync.Mutex
+	parser        string
+	model         string
+	prior         UsageSnapshot
+	byID          map[string]TokenUsage
+	idOrder       []string
+	anonSteps     []TokenUsage
+	hasCumulative bool
+	cumulative    TokenUsage
+	eventsCount   int
+}
+
+// NewUsageAccumulator constructs a thread-safe UsageAccumulator for a parser profile.
+func NewUsageAccumulator(parser string) *UsageAccumulator {
+	return &UsageAccumulator{
+		parser: strings.ToLower(strings.TrimSpace(parser)),
+		byID:   make(map[string]TokenUsage),
+	}
+}
+
+// Observe ingests model and token usage information from a parsed stream event.
+func (a *UsageAccumulator) Observe(ev ParsedEvent) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if m := strings.TrimSpace(ev.Model); m != "" {
+		a.model = m
+	}
+	if ev.Usage == nil {
+		return
+	}
+	a.addLocked(*ev.Usage)
+}
+
+// Add records a single TokenUsage sample into the current execution segment.
+func (a *UsageAccumulator) Add(u TokenUsage) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.addLocked(u)
+}
+
+func (a *UsageAccumulator) addLocked(raw TokenUsage) {
+	u := sanitizeTokenUsage(raw)
+	if u.Model != "" {
+		a.model = u.Model
+	}
+	if u.InputTokens == 0 && u.OutputTokens == 0 && u.CachedTokens == 0 && u.CacheCreationTokens == 0 && u.CostUSD == 0 {
+		return
+	}
+	a.eventsCount++
+	if u.Cumulative {
+		a.hasCumulative = true
+		a.cumulative = mergeCumulativeUsage(a.cumulative, u)
+		return
+	}
+	if id := strings.TrimSpace(u.MessageID); id != "" {
+		if prev, ok := a.byID[id]; ok {
+			a.byID[id] = mergeSameMessageUsage(prev, u)
+		} else {
+			a.byID[id] = u
+			a.idOrder = append(a.idOrder, id)
+		}
+		return
+	}
+	a.anonSteps = append(a.anonSteps, u)
+}
+
+// CommitSegment folds the active process segment into prior totals and resets per-process state.
+// Use this when a dispatch launches a fallback/resumed child process in the same run.
+func (a *UsageAccumulator) CommitSegment() {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	seg := a.segmentSnapshotLocked()
+	a.prior.InputTokens += seg.InputTokens
+	a.prior.OutputTokens += seg.OutputTokens
+	a.prior.CachedTokens += seg.CachedTokens
+	a.prior.CacheCreationTokens += seg.CacheCreationTokens
+	a.prior.CostUSD = roundUsageUSD(a.prior.CostUSD + seg.CostUSD)
+	a.prior.EventsCount += seg.EventsCount
+	a.prior.AuthoritativeResult = a.prior.AuthoritativeResult || seg.AuthoritativeResult
+	if a.model != "" {
+		a.prior.Model = a.model
+	}
+	clear(a.byID)
+	a.idOrder = nil
+	a.anonSteps = nil
+	a.hasCumulative = false
+	a.cumulative = TokenUsage{}
+	a.eventsCount = 0
+}
+
+// Snapshot returns the combined deduplicated usage across all committed segments and the active segment.
+func (a *UsageAccumulator) Snapshot() UsageSnapshot {
+	if a == nil {
+		return UsageSnapshot{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	seg := a.segmentSnapshotLocked()
+	out := UsageSnapshot{
+		InputTokens:         a.prior.InputTokens + seg.InputTokens,
+		OutputTokens:        a.prior.OutputTokens + seg.OutputTokens,
+		CachedTokens:        a.prior.CachedTokens + seg.CachedTokens,
+		CacheCreationTokens: a.prior.CacheCreationTokens + seg.CacheCreationTokens,
+		CostUSD:             roundUsageUSD(a.prior.CostUSD + seg.CostUSD),
+		Model:               firstNonEmpty(a.model, a.prior.Model),
+		EventsCount:         a.prior.EventsCount + seg.EventsCount,
+		AuthoritativeResult: a.prior.AuthoritativeResult || seg.AuthoritativeResult,
+	}
+	return out
+}
+
+// TokenUsage returns the accumulated totals as a TokenUsage value.
+func (a *UsageAccumulator) TokenUsage() TokenUsage {
+	s := a.Snapshot()
+	return TokenUsage{
+		InputTokens:         s.InputTokens,
+		OutputTokens:        s.OutputTokens,
+		CachedTokens:        s.CachedTokens,
+		CacheCreationTokens: s.CacheCreationTokens,
+		CostUSD:             s.CostUSD,
+		Model:               s.Model,
+	}
+}
+
+// HasUsage reports whether any non-zero token or cost metric was observed.
+func (a *UsageAccumulator) HasUsage() bool {
+	s := a.Snapshot()
+	return s.InputTokens > 0 || s.OutputTokens > 0 || s.CachedTokens > 0 || s.CacheCreationTokens > 0 || s.CostUSD > 0
+}
+
+func (a *UsageAccumulator) segmentSnapshotLocked() UsageSnapshot {
+	var stepIn, stepOut, stepCached, stepCacheCreate int64
+	var stepCost float64
+	for _, id := range a.idOrder {
+		u := a.byID[id]
+		stepIn += u.InputTokens
+		stepOut += u.OutputTokens
+		stepCached += u.CachedTokens
+		stepCacheCreate += u.CacheCreationTokens
+		stepCost += u.CostUSD
+	}
+	for _, u := range a.anonSteps {
+		stepIn += u.InputTokens
+		stepOut += u.OutputTokens
+		stepCached += u.CachedTokens
+		stepCacheCreate += u.CacheCreationTokens
+		stepCost += u.CostUSD
+	}
+	if !a.hasCumulative {
+		return UsageSnapshot{
+			InputTokens:         stepIn,
+			OutputTokens:        stepOut,
+			CachedTokens:        stepCached,
+			CacheCreationTokens: stepCacheCreate,
+			CostUSD:             roundUsageUSD(stepCost),
+			Model:               a.model,
+			EventsCount:         a.eventsCount,
+		}
+	}
+	// Cumulative result is authoritative for the process segment; fall back to
+	// deduplicated step sums only for dimensions absent from the final summary.
+	resIn := a.cumulative.InputTokens
+	resOut := a.cumulative.OutputTokens
+	resCached := a.cumulative.CachedTokens
+	resCacheCreate := a.cumulative.CacheCreationTokens
+	hasCumTokens := resIn > 0 || resOut > 0 || resCached > 0 || resCacheCreate > 0
+	if !hasCumTokens {
+		resIn, resOut, resCached, resCacheCreate = stepIn, stepOut, stepCached, stepCacheCreate
+	} else {
+		if resCached == 0 && stepCached > 0 {
+			resCached = stepCached
+		}
+		if resCacheCreate == 0 && stepCacheCreate > 0 {
+			resCacheCreate = stepCacheCreate
+		}
+	}
+	resCost := a.cumulative.CostUSD
+	if resCost == 0 {
+		resCost = stepCost
+	}
+	return UsageSnapshot{
+		InputTokens:         resIn,
+		OutputTokens:        resOut,
+		CachedTokens:        resCached,
+		CacheCreationTokens: resCacheCreate,
+		CostUSD:             roundUsageUSD(resCost),
+		Model:               a.model,
+		EventsCount:         a.eventsCount,
+		AuthoritativeResult: true,
+	}
+}
+
+func sanitizeTokenUsage(u TokenUsage) TokenUsage {
+	if u.InputTokens < 0 {
+		u.InputTokens = 0
+	}
+	if u.OutputTokens < 0 {
+		u.OutputTokens = 0
+	}
+	if u.CachedTokens < 0 {
+		u.CachedTokens = 0
+	}
+	if u.CacheCreationTokens < 0 {
+		u.CacheCreationTokens = 0
+	}
+	if math.IsNaN(u.CostUSD) || math.IsInf(u.CostUSD, 0) || u.CostUSD < 0 {
+		u.CostUSD = 0
+	}
+	u.Model = strings.TrimSpace(u.Model)
+	return u
+}
+
+func mergeSameMessageUsage(prev, next TokenUsage) TokenUsage {
+	return TokenUsage{
+		InputTokens:         max(prev.InputTokens, next.InputTokens),
+		OutputTokens:        max(prev.OutputTokens, next.OutputTokens),
+		CachedTokens:        max(prev.CachedTokens, next.CachedTokens),
+		CacheCreationTokens: max(prev.CacheCreationTokens, next.CacheCreationTokens),
+		CostUSD:             max(prev.CostUSD, next.CostUSD),
+		MessageID:           prev.MessageID,
+		Model:               firstNonEmpty(next.Model, prev.Model),
+	}
+}
+
+func mergeCumulativeUsage(prev, next TokenUsage) TokenUsage {
+	out := prev
+	if next.InputTokens > 0 {
+		out.InputTokens = max(prev.InputTokens, next.InputTokens)
+	}
+	if next.OutputTokens > 0 {
+		out.OutputTokens = max(prev.OutputTokens, next.OutputTokens)
+	}
+	if next.CachedTokens > 0 {
+		out.CachedTokens = max(prev.CachedTokens, next.CachedTokens)
+	}
+	if next.CacheCreationTokens > 0 {
+		out.CacheCreationTokens = max(prev.CacheCreationTokens, next.CacheCreationTokens)
+	}
+	if next.CostUSD > 0 {
+		out.CostUSD = max(prev.CostUSD, next.CostUSD)
+	}
+	out.Cumulative = true
+	out.Model = firstNonEmpty(next.Model, prev.Model)
+	return out
+}
+
+func roundUsageUSD(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+		return 0
+	}
+	return math.Round(v*1e6) / 1e6
+}
+
+func extractTokenUsage(obj map[string]any) *TokenUsage {
+	if obj == nil {
+		return nil
+	}
+	u := firstMapField(obj, "usage", "usage_metadata", "usageMetadata", "token_usage")
+	inTok, hasIn := firstIntField(u, "input_tokens", "prompt_tokens", "promptTokenCount", "inputTokenCount")
+	outTok, hasOut := firstIntField(u, "output_tokens", "completion_tokens", "candidatesTokenCount", "outputTokenCount")
+	cachedTok, hasCached := firstIntField(u, "cached_tokens", "cached_input_tokens", "cache_read_input_tokens", "cachedContentTokenCount")
+	cacheCreateTok, hasCacheCreate := firstIntField(u, "cache_creation_input_tokens")
+	cost, hasCost := floatField(obj, "total_cost_usd", "cost_usd")
+	if !hasCost && u != nil {
+		cost, hasCost = floatField(u, "total_cost_usd", "cost_usd")
+	}
+	if !hasIn && !hasOut && !hasCached && !hasCacheCreate && !hasCost {
+		return nil
+	}
+	return &TokenUsage{
+		InputTokens:         max(inTok, 0),
+		OutputTokens:        max(outTok, 0),
+		CachedTokens:        max(cachedTok, 0),
+		CacheCreationTokens: max(cacheCreateTok, 0),
+		CostUSD:             max(cost, 0),
+		Model:               extractEventModel(obj),
+	}
+}
+
+func extractEventModel(obj map[string]any) string {
+	if obj == nil {
+		return ""
+	}
+	if m := firstNonEmpty(stringField(obj, "model"), stringField(mapField(obj, "usage"), "model")); m != "" {
+		return m
+	}
+	if mu := mapField(obj, "modelUsage"); len(mu) == 1 {
+		for k := range mu {
+			if trimmed := strings.TrimSpace(k); trimmed != "" {
+				return trimmed
+			}
+		}
+	}
+	return ""
+}
+
+func firstMapField(m map[string]any, keys ...string) map[string]any {
+	for _, k := range keys {
+		if sub := mapField(m, k); sub != nil {
+			return sub
+		}
+	}
+	return nil
+}
+
+func firstIntField(m map[string]any, keys ...string) (int64, bool) {
+	for _, k := range keys {
+		if v, ok := intField(m, k); ok {
+			return v, true
+		}
+	}
+	return 0, false
+}

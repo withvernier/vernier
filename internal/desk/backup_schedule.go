@@ -1,0 +1,234 @@
+package desk
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	defaultAutoBackupInterval     = 6 * time.Hour
+	defaultAutoBackupKeep         = 5
+	defaultAutoBackupTimeout      = 2 * time.Minute
+	defaultAutoBackupInitialDelay = 60 * time.Second
+)
+
+// BackupScheduleConfig configures the periodic local PG17 backup scheduler.
+type BackupScheduleConfig struct {
+	DataDir      string
+	BackupsDir   string
+	Interval     time.Duration
+	Keep         int
+	InitialDelay time.Duration
+	RunTimeout   time.Duration
+	Now          func() time.Time
+	CreateFunc   func(ctx context.Context, opts BackupCreateOptions) (BackupCreateResult, error)
+	PruneFunc    func(ctx context.Context, backupsRoot string, keep int) (BackupPruneResult, error)
+}
+
+type backupScheduler struct {
+	cfg    BackupScheduleConfig
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+}
+
+func newBackupScheduler(cfg BackupScheduleConfig) *backupScheduler {
+	if strings.TrimSpace(cfg.BackupsDir) == "" && strings.TrimSpace(cfg.DataDir) != "" {
+		cfg.BackupsDir = filepath.Join(cfg.DataDir, "backups")
+	}
+	if cfg.Interval <= 0 {
+		cfg.Interval = defaultAutoBackupInterval
+	}
+	if cfg.Keep < 1 {
+		cfg.Keep = defaultAutoBackupKeep
+	}
+	if cfg.RunTimeout <= 0 {
+		cfg.RunTimeout = defaultAutoBackupTimeout
+	}
+	if cfg.Now == nil {
+		cfg.Now = func() time.Time { return time.Now().UTC() }
+	}
+	if cfg.CreateFunc == nil {
+		cfg.CreateFunc = BackupCreate
+	}
+	if cfg.PruneFunc == nil {
+		cfg.PruneFunc = BackupPrune
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &backupScheduler{
+		cfg:    cfg,
+		ctx:    ctx,
+		cancel: cancel,
+	}
+}
+
+// Start launches the background backup loop. On startup, if no valid backup
+// exists or the latest backup is older than Interval (e.g. >6h idle), a backup
+// is triggered after InitialDelay; subsequent backups run every Interval with
+// atomic writes and rolling rotation keeping the newest Keep copies.
+func (s *backupScheduler) Start() {
+	if s == nil {
+		return
+	}
+	s.wg.Add(1)
+	go s.loop()
+}
+
+// Stop cancels the scheduler and waits for any in-flight backup to exit.
+func (s *backupScheduler) Stop() {
+	if s == nil {
+		return
+	}
+	s.cancel()
+	s.wg.Wait()
+}
+
+func (s *backupScheduler) loop() {
+	defer s.wg.Done()
+
+	if s.cfg.InitialDelay > 0 {
+		timer := time.NewTimer(s.cfg.InitialDelay)
+		select {
+		case <-s.ctx.Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+
+	nextDelay := s.initialWaitDuration()
+	if nextDelay <= 0 {
+		s.runOnce()
+		nextDelay = s.cfg.Interval
+	}
+
+	timer := time.NewTimer(nextDelay)
+	defer timer.Stop()
+
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-timer.C:
+			s.runOnce()
+			timer.Reset(s.cfg.Interval)
+		}
+	}
+}
+
+// initialWaitDuration returns 0 when a backup is due immediately (no valid backup
+// yet, or the latest valid backup is at least Interval old), or the remaining
+// wait time until the next scheduled backup.
+func (s *backupScheduler) initialWaitDuration() time.Duration {
+	latest, ok := latestBackupTimestamp(s.cfg.BackupsDir)
+	if !ok {
+		return 0
+	}
+	age := s.cfg.Now().Sub(latest)
+	if age >= s.cfg.Interval {
+		return 0
+	}
+	if age < 0 {
+		return s.cfg.Interval
+	}
+	return s.cfg.Interval - age
+}
+
+func (s *backupScheduler) runOnce() {
+	if s.ctx.Err() != nil {
+		return
+	}
+	runCtx, cancel := context.WithTimeout(s.ctx, s.cfg.RunTimeout)
+	defer cancel()
+
+	res, err := s.cfg.CreateFunc(runCtx, BackupCreateOptions{
+		DataDir: s.cfg.DataDir,
+		OutDir:  s.cfg.BackupsDir,
+	})
+	if err != nil {
+		if !errors.Is(err, context.Canceled) && s.ctx.Err() == nil {
+			log.Printf("auto-backup: create failed for %s: %s", s.cfg.DataDir, SanitizeDSN(err.Error()))
+		}
+		return
+	}
+
+	pruneRes, pruneErr := s.cfg.PruneFunc(runCtx, s.cfg.BackupsDir, s.cfg.Keep)
+	if pruneErr != nil {
+		if !errors.Is(pruneErr, context.Canceled) && s.ctx.Err() == nil {
+			log.Printf("auto-backup: created %s, prune failed: %v", res.Dir, pruneErr)
+		}
+		return
+	}
+	log.Printf("auto-backup: created %s (size=%d, kept=%d, removed=%d)", res.Dir, res.Manifest.SizeBytes, len(pruneRes.Kept), len(pruneRes.Removed))
+}
+
+// latestBackupTimestamp scans backupsDir for valid backup manifests and returns
+// the newest CreatedAt timestamp.
+func latestBackupTimestamp(backupsDir string) (time.Time, bool) {
+	if strings.TrimSpace(backupsDir) == "" {
+		return time.Time{}, false
+	}
+	entries, err := os.ReadDir(backupsDir)
+	if err != nil {
+		return time.Time{}, false
+	}
+	var latest time.Time
+	found := false
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		raw, err := os.ReadFile(filepath.Join(backupsDir, entry.Name(), BackupManifestFile))
+		if err != nil {
+			continue
+		}
+		var m BackupManifest
+		if err := json.Unmarshal(raw, &m); err != nil {
+			continue
+		}
+		if m.Version != BackupManifestVersion || m.SchemaVersion != SupportedSchemaVersion {
+			continue
+		}
+		ts, err := time.Parse(time.RFC3339Nano, m.CreatedAt)
+		if err != nil {
+			ts, err = time.Parse(time.RFC3339, m.CreatedAt)
+			if err != nil {
+				continue
+			}
+		}
+		if !found || ts.After(latest) {
+			latest = ts
+			found = true
+		}
+	}
+	return latest, found
+}
+
+func (a *App) startBackupScheduler(root string) {
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_AUTO_BACKUP")), "0") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_AUTO_BACKUP")), "false") {
+		return
+	}
+	a.backupSched = newBackupScheduler(BackupScheduleConfig{
+		DataDir:      root,
+		BackupsDir:   filepath.Join(root, "backups"),
+		Interval:     defaultAutoBackupInterval,
+		Keep:         defaultAutoBackupKeep,
+		InitialDelay: defaultAutoBackupInitialDelay,
+	})
+	a.backupSched.Start()
+}
+
+func (a *App) stopBackupScheduler() {
+	if a.backupSched != nil {
+		a.backupSched.Stop()
+		a.backupSched = nil
+	}
+}

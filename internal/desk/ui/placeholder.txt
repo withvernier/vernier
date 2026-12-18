@@ -1,0 +1,2 @@
+Built Sliding Desk UI assets are generated into gitignored internal/desk/ui/dist/ via `make web-build`.
+This tracked placeholder keeps `//go:embed ui` valid on a clean checkout without Bun.

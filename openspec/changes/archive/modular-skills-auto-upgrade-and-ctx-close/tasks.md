@@ -1,0 +1,4 @@
+- [x] Перевести `skills/embed.go` на `all:vernier` и создать модульный `skills/vernier/SKILL.md` + 4 справочника `references/*.md` + обновить `agents/openai.yaml`.
+- [x] Реализовать 3-way manifest (`setup-state.json`), `--diff` и синхронизацию подфайлов в `internal/agentcli/setup.go` + обновить `doctor.go` и тесты `setup_test.go` / `doctor_test.go`.
+- [x] Добавить проверку дрейфа навыка в `SessionStart` (`internal/agentcli/hook.go`, `hook_test.go`) и тест паритета `internal/agentcli/skill_parity_test.go`.
+- [x] Пробросить `vrn close` в `cmd/vrn/main.go` и проверить `go test -race ./...`.

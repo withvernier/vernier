@@ -1,0 +1,303 @@
+# agent-inbox Specification
+
+## Purpose
+
+Агент продолжает работу через vrn-agent после перезапуска, видит ответы разработчика и открывает конкретное решение. Исторические материалы: [сводка](../../../docs/specs/agent.md), [полный цикл через CLI](../../../docs/specs/agent-inbox.md).
+
+## Requirements
+
+### Requirement: Сводка и уровень участия
+
+Команды brief и next SHALL показывать доступные действия и уровень участия человека для каждого действия. L0 означает проверку Git, L1 уточнение, L2 решение по предложению, плану или результату, L3 отдельное согласование критического изменения, L4 слияние разработчиком.
+
+#### Scenario: Приёмка и слияние
+
+- **WHEN** одна задача ожидает приёмки, а другая в рабочем проекте ждёт слияния
+- **THEN** первая требует L2, вторая показывает действие L4 и независимую проверку L0
+- Test: `cmd/vrn-agent/next_test.go#TestParticipationBelongsToActions`
+
+#### Scenario: Требуется критическое решение
+
+- **WHEN** у части утверждённого плана появился открытый запрос на критическое изменение
+- **THEN** клиент отражает ограничение L3 для этой части
+- Test: `cmd/vrn-agent/critical_test.go#TestCriticalActions`
+
+#### Scenario: Агент пытается принять решение
+
+- **WHEN** клиенту передают команду approve, return, answer, take или merge
+- **THEN** клиент отвергает команду до отправки запроса на изменение проекта
+- Test: `cmd/vrn-agent/main_test.go#TestRejectBeforePost`
+
+### Requirement: Получение и подтверждение снимка
+
+Команды inbox и watch SHALL возвращать изменения доступных объектов относительно подтверждённого снимка. Команда ack подтверждает получение конкретного снимка в пределах проекта и потребителя. Промежуточные изменения одного объекта могут объединиться до очередного чтения.
+
+#### Scenario: Ответ между чтением и подтверждением
+
+- **WHEN** разработчик ответил на вопрос после чтения пакета и клиент подтвердил прочитанный пакет
+- **THEN** watch возвращает изменение answered с номером письма, thread показывает ответ, после подтверждения нового пакета повтор прекращается
+- Test: `cmd/vrn-agent/workflow_test.go#TestAgentWorkflow`
+
+#### Scenario: Чужая позиция чтения
+
+- **WHEN** клиент подтверждает курсор другого потребителя или проекта
+- **THEN** ack отклоняет курсор, непрочитанные изменения другого потребителя остаются доступными
+- Test: `cmd/vrn-agent/inbox_test.go#TestInboxDelivery`
+
+#### Scenario: Обрыв связи во время ожидания
+
+- **WHEN** связь прерывается при ожидании, затем Desk возвращает новое письмо
+- **THEN** после восстановления watch выдаёт один пакет, до ack тот же пакет можно получить через inbox
+- Test: `cmd/vrn-agent/inbox_test.go#TestWatchAfterDisconnect`
+
+### Requirement: Содержание пакета и доступ к переписке
+
+Клиент SHALL отделять уведомления от чтения текста. Для уведомления используются вид объекта, идентификатор, состояние и ссылка. В общую выдачу не входят личные сообщения. Локальная позиция чтения не содержит текста писем и требований.
+
+#### Scenario: Только личное изменение
+
+- **WHEN** после подтверждения пакета изменилось только тело личного письма
+- **THEN** клиент не сообщает об изменении, в файле позиции чтения нет содержимого письма или спецификации
+- Test: `cmd/vrn-agent/inbox_test.go#TestInboxDelivery`
+
+#### Scenario: Личное письмо в цепочке
+
+- **WHEN** пользователь запрашивает доступный тред с личным родительским сообщением
+- **THEN** клиент возвращает видимые сообщения без ссылки на скрытого родителя
+- Test: `cmd/vrn-agent/next_test.go#TestThreadReadBoundary`
+
+### Requirement: Продолжение по конкретной версии
+
+Клиент SHALL различать ожидание плана, исправление, активный запуск, приёмку и слияние. Команда review SHALL читать исходную версию запроса и его решение независимо от текущей редакции плана.
+
+#### Scenario: Замена и возврат плана
+
+- **WHEN** черновик заменён, а следующую версию разработчик вернул с замечанием
+- **THEN** review исходного запроса показывает obsolete и прежний текст, новый запрос содержит причину возврата, next предлагает подготовить план
+- Test: `cmd/vrn-agent/workflow_test.go#TestAgentWorkflow`
+
+#### Scenario: Исходный план недоступен
+
+- **WHEN** предыдущая подача больше не действует и её исходная версия плана отсутствует в истории
+- **THEN** review сохраняет прежнее решение отдельно от статуса obsolete и не подставляет новую спецификацию
+- Test: `cmd/vrn-agent/inbox_test.go#TestReviewCarriedAcceptance`
+
+### Requirement: Разделение операторского ctx и агентского vrn agent
+
+CLI SHALL разделять операторские команды верхнего уровня `vrn` (`setup`, `init`, `doctor`, `hook`, `worktree prune`, `desk`, `backup`, `open`, `status`) и непривилегированный интерфейс ИИ-агента `vrn agent` / `vrn-agent` согласно [ADR-0006](../../../docs/adr/ADR-0006-hooks-and-cli-split.md). Попытка вызвать операторскую команду через `vrn agent` или `vrn-agent` SHALL отклоняться до выполнения.
+
+#### Scenario: Операторские команды запрещены в ветке агента
+
+- **WHEN** через `vrn agent` или совместимый `vrn-agent` вызывают `setup`, `init`, `hook`, `desk`, `backup`, `open` или `status`
+- **THEN** CLI отклоняет команду с указанием использовать операторский `vrn`
+- Test: `cmd/vrn/main_test.go#TestCtxAgentAndAliasRejectOperatorCommands`
+
+#### Scenario: Раздельная идентификация актора
+
+- **WHEN** `vrn agent` и операторская команда `vrn status` обращаются к `vrn-desk`
+- **THEN** агентский клиент передаёт актора `agent`, а операторская команда передаёт актора `operator`
+- Test: `cmd/vrn/main_test.go#TestCtxAgentSendsAgentActorHeaderAndStatusSendsOperatorHeader`
+
+### Requirement: Пятисобытийный цикл хуков и диагностика окружения
+
+Операторский CLI SHALL настраивать навыки и правила через `vrn setup`, инициализировать каркас OpenSpec и пятисобытийный цикл хуков (`session_start`, `before_turn`, `pre_tool`, `post_tool`, `stop`) через `vrn init`, обрабатывать события внешнего harness через `vrn hook` и выполнять read-only диагностику среды через `vrn doctor`.
+
+#### Scenario: Полный цикл хуков agy и codex
+
+- **WHEN** внешний harness вызывает `vrn hook` на событиях жизненного цикла сессии и инструментов
+- **THEN** обработчик сверяет границы, политики безопасности и stop-gate в едином протоколе без посторонних побочных эффектов
+- Test: `cmd/vrn-agent/hook_test.go#TestHookEndToEndAgyAndCodexLifecycle`
+
+#### Scenario: Настройка пяти событий хуков и проверка через doctor
+
+- **WHEN** оператор выполняет `vrn init` и `vrn setup`, а затем запускает `vrn doctor`
+- **THEN** настроены все 5 событий жизненного цикла хуков и правила Codex без разрешения голого `vrn`, а `vrn doctor` проверяет их в режиме read-only без изменения файлов
+- Test: `cmd/vrn/main_test.go#TestCtxInitFiveLifecycleEventsAndDoctorChecks`
+- Test: `cmd/vrn-agent/doctor_test.go#TestDoctorHooksCodexRulesAndDriftReadOnly`
+
+### Requirement: Подготовка следующего запуска
+
+Клиент SHALL проверять пересечения ожидающих результатов до старта и сохранять локальные изменения при обновлении навыка.
+
+#### Scenario: Общие пути
+
+- **WHEN** входящие изменения затрагивают те же пути
+- **THEN** расписание учитывает блокирующий результат
+- Test: `internal/agentcli/schedule_pending_test.go#TestSchedulePendingPaths`
+
+#### Scenario: Обновление установленного навыка
+
+- **WHEN** локально изменён тот же фрагмент
+- **THEN** конфликт сохраняет локальную редакцию
+- Test: `internal/agentcli/setup_test.go#TestSetupThreeWayAutoUpgradeAndLocalConflict`
+
+### Requirement: Фазовая политика EvaluatePreToolPolicy, привязка /api/hook/binding и липкий IFC taint (HTTP 403)
+
+Хук `vrn hook pre_tool` SHALL применять фазовую политику `EvaluatePreToolPolicy`, получать активную привязку запуска и статус taint через read-only маршрут `GET /api/hook/binding` (fail-closed в worktree при недоступности сервера), защищать `operator.token`/`connector.token` и периметр harness, а сервер SHALL отклонять побочные эффекты tainted-запуска ошибкой `ErrTaintBlocked` (HTTP 403) и сохранять taint липко через `stop`, `start` и `handoff` до явного подтверждения человеком.
+
+#### Scenario: Фазовая политика EvaluatePreToolPolicy, /api/hook/binding и защита токенов
+
+- **WHEN** `pre_tool` проверяет shell-команду или обращение к файлам в рабочем worktree при активной привязке `/api/hook/binding`
+- **THEN** `EvaluatePreToolPolicy` исполняется на живом пути жизненного цикла, `/api/hook/binding` отдаёт привязку и taint без чтения приватных данных, недоступность сервера в worktree блокирует запись fail-closed, а пути `operator.token` и `connector.token` защищены от доступа
+- Test: `internal/hook/lifecycle_test.go#TestLifecycleEvalPreToolFiresEvaluatePreToolPolicy`
+- Test: `internal/agentcli/hook_test.go#TestHookPreToolShellTaintPolicyAndFailClosedInWorktree`
+- Test: `internal/agentcli/hook_test.go#TestHookBindingPreferredOverState`
+- Test: `internal/desk/api_hook_test.go#TestHookBindingEndpoint`
+- Test: `internal/hook/secrets_test.go#TestCheckSensitivePath`
+
+#### Scenario: Липкий IFC taint (ErrTaintBlocked, HTTP 403) через stop, start и handoff
+
+- **WHEN** запуск помечен IFC taint и агент пытается выполнить побочный эффект либо переоткрыть/передать запуск через `stop`, `start` или `handoff`
+- **THEN** Desk возвращает `ErrTaintBlocked` как HTTP 403 Forbidden (а не 400/problem), а метка taint сохраняется через `stop`/`start`/`handoff` до явного операторского `endorse_run`
+- Test: `internal/desk/taint_test.go#TestIFCTaintLifecycleAndFailClosed`
+- Test: `internal/desk/taint_test.go#TestTaintBlockedMapsTo403AndNotProblem`
+- Test: `internal/desk/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects`
+
+### Requirement: Нативный protojson Antigravity (agy) и fail-closed защита несвязанной ветки main
+
+Генератор `vrn init` и обработчик `vrn hook` SHALL поддерживать нативный protojson-протокол Antigravity (`.agents/hooks.json` с корневой группой `"vernier"`, событиями `SessionStart`, `PreInvocation`, `PreToolUse`, `PostToolUse`, `Stop`, разбором `conversationId`/`toolCall`/`invocationNum`/`continuationActive` и миграцией устаревшей обёртки `"hooks"`), а при нахождении агента в связанном проекте на целевой ветке `main`/`master` без активного `work_run` `PreToolUse` SHALL разрешать только read-only операции и отклонять мутации fail-closed (`deny`, либо `ask` при операторском `VRN_HOOK_UNBOUND_MAIN=ask`) согласно [ADR-0017](../../../docs/adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md).
+
+#### Scenario: Нативный protojson agy, миграция .agents/hooks.json и диагностика doctor
+
+- **WHEN** `vrn init` настраивает или мигрирует `.agents/hooks.json`, `vrn hook` обрабатывает все пять событий `agy`, а `vrn doctor` проверяет схему
+- **THEN** `.agents/hooks.json` записан в нативном формате `"vernier"` с сохранением пользовательских хуков, `.codex/hooks.json` остаётся в формате Codex, вывод `agy` соответствует строгому protojson для каждого из 5 событий (включая пропуск повторного `PreInvocation` при `invocationNum > 0`), а `vrn doctor` валидирует схему и Git-хуки
+- Test: `internal/hook/protocol_test.go#TestParseInputAgyNativeProtojsonAndGitHarness`
+- Test: `internal/hook/protocol_test.go#TestFormatOutputAgyAllFiveEvents`
+- Test: `internal/hook/lifecycle_test.go#TestLifecycleAgyBeforeTurnSkipsSecondInvocationAndPreservesAsk`
+- Test: `internal/agentcli/init_test.go#TestInitNativeAgyHooksAndCodexFormat`
+- Test: `internal/agentcli/init_test.go#TestInitMigratesLegacyAgyHooksCleanly`
+- Test: `internal/agentcli/doctor_test.go#TestDoctorChecksNativeAgySchemaAndGitHooks`
+
+#### Scenario: Fail-closed блокировка мутаций на несвязанной ветке main
+
+- **WHEN** агент в связанном проекте на ветке `main` без активного `work_run` вызывает read-only инструмент или пытается выполнить запись файла / мутирующую shell-команду
+- **THEN** read-only операции разрешаются, а мутации отклоняются fail-closed (`deny`, или `ask` при `VRN_HOOK_UNBOUND_MAIN=ask`) с указанием открыть `vrn pair start` или `vrn agent start`
+- Test: `internal/agentcli/hook_test.go#TestHookPreToolFailClosedOnUnboundMain`
+
+### Requirement: Операторский режим vrn pair и монотонные волны Progent (vrn agent wave) с lineage-scoped taint
+
+Операторский CLI `vrn pair start|finish|abort` (`/api/pair/*`) SHALL быть доступен строго оператору (HTTP `403` для `X-VRN-Actor: agent`), открывать изолированный worktree-запуск с `session_mode="pair"` и автоматически эскалировать `finish` в L2/L3 Почту при изменении защищённых контрактов (`openspec/*`, `docs/adr/*`), высоком риске (`> 400` строк или `RiskHigh`), провале `test-guard`/проверок/`reflexion` или ручном `--escalate`, разрешая `--auto-merge` только для чистого fast-forward. Команда `vrn agent wave spawn|status` (`/api/waves/*`) SHALL допускать строго монотонное сужение `allowed_paths` родительского запуска в попарно непересекающиеся worktree-воркеры и распространять IFC taint в пределах линии запусков (`lineage-scoped`), не замораживая посторонние задачи.
+
+#### Scenario: Операторская граница vrn pair, auto-merge и автоматическая эскалация L2/L3
+
+- **WHEN** агент обращается к `/api/pair/*`, либо оператор выполняет `vrn pair start|finish|abort` для низкорисковой правки и для правки с нарушением scope, taint, защищённых контрактов, высокого риска или проваленного `test-guard`
+- **THEN** агентские запросы отклоняются с HTTP `403`, чистая низкорисковая парная правка принимается и поддерживает `--auto-merge` fast-forward, а выход за scope, taint, правка `openspec/*`/`docs/adr/*`, высокий риск или провал проверок блокируют быстрое принятие или эскалируют результат в Почту
+- Test: `internal/desk/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge`
+- Test: `internal/desk/pair_test.go#TestPairFinishEscalationTaintScopeAndAbort`
+
+#### Scenario: Монотонное сужение Progent в vrn agent wave и lineage-scoped IFC taint
+
+- **WHEN** родительский запуск порождает волну воркеров через `vrn agent wave spawn` и один из запусков линии получает метку IFC taint
+- **THEN** попытки расширить `allowed_paths` сверх родителя или создать пересекающиеся области/worktree отклоняются, валидные попарно непересекающиеся воркеры получают суженные области и видны в `wave status`, а taint блокирует линию волны/родителя без заморозки несвязанных задач в том же проекте
+- Test: `internal/desk/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus`
+- Test: `internal/desk/taint_test.go#TestLineageScopedIFCTaintDoesNotFreezeUnrelatedTasks`
+
+### Requirement: Единый CLI Vernier (vrn и vrn agent), операторский close и модульные навыки
+
+Система SHALL использовать единый бренд Vernier без legacy-алиасов (`vrn`, `vrn agent`, `vrn-agent`, `X-VRN-Desk: 1`, `X-VRN-Actor`, `VRN_*`, `~/.vernier`, встроенный навык `skills/vernier/` с модульными справочниками `references/*.md`) согласно [ADR-0018](../../../docs/adr/ADR-0018-vernier-rebrand.md). Операторская команда `vrn close` SHALL поддерживаться только в операторском CLI, а `vrn setup` и `vrn doctor` SHALL синхронизировать модульные справочники, безопасно удалять устаревшие файлы и проверять паритет команд с CLI.
+
+#### Scenario: Граница операторского vrn close, протокол X-VRN-* и модульные справочники навыка
+
+- **WHEN** выполняется операторский `vrn close`, агент пытается вызвать операторские команды, либо `vrn setup`/`vrn doctor` сверяют установленный навык `vernier`
+- **THEN** Desk требует `X-VRN-Desk: 1` и отклоняет агентский актор на операторских операциях (`403`), `vrn close` работает одиночно и пакетно с валидацией только у оператора, а `setup`/`doctor` синхронизируют `skills/vernier/references/*.md`, безопасно удаляют устаревшие справочники и подтверждают паритет с CLI
+- Test: `internal/desk/http_test.go#TestLocalAPIHeaders`
+- Test: `internal/desk/actor_test.go#TestAgentActorForbiddenOnHumanDecisionsAndMerge`
+- Test: `cmd/vrn/main_test.go#TestCtxCloseOperatorCommandAndSetupDiff`
+- Test: `internal/agentcli/operator_test.go#TestRunOperatorCloseSingleAndBatch`
+- Test: `internal/agentcli/operator_test.go#TestRunOperatorCloseValidationErrors`
+- Test: `internal/agentcli/setup_test.go#TestSetupPrunesStaleReferencesSafely`
+- Test: `internal/agentcli/skill_parity_test.go#TestSkillCommandParity`
+- Test: `internal/agentcli/skill_parity_test.go#TestSkillOperationalContracts`
+- Test: `internal/agentcli/doctor_test.go#TestDoctorChecksModularReferencesDrift`
+- Test: `skills/embed_test.go#TestListSkillFilesAndReadFile`
+
+### Requirement: Встроенная справка, подсказки опечаток и эргономика CLI
+
+Операторский `vrn` и агентский `vrn agent` SHALL поддерживать справку `-h`/`--help` с кодом возврата `0`, подсказывать опечатки подкоманд (расстояние Левенштейна `<= 2`, без раскрытия скрытого `hook`), а также предоставлять `vrn status` (human и `--json`), расширенные цели `vrn open`, `vrn version [--json]`, `vrn completion bash|zsh|fish`, переменную `VRN_PORT` и флаг `--pretty`.
+
+#### Scenario: Справка -h/--help, опечатки и граница команды close
+
+- **WHEN** пользователь вызывает `-h`/`--help` на подкомандах, вводит опечатку имени подкоманды или пытается вызвать `vrn agent close`
+- **THEN** справка завершается кодом `0`, опечатка предлагает ближайшее публичное имя без скрытого `hook`, а `vrn agent close` отклоняется с указанием на операторский `vrn close`
+- Test: `internal/agentcli/cli_ergonomics_test.go#TestAgentPassthroughHelpExitsZero`
+- Test: `internal/agentcli/cli_ergonomics_test.go#TestAgentTypoSuggestionAndCloseBoundary`
+- Test: `cmd/vrn/main_test.go#TestCtxPassthroughHelpTypoAndCloseBoundary`
+
+#### Scenario: Статус, навигация, версия, автодополнение, VRN_PORT и --pretty
+
+- **WHEN** оператор вызывает `vrn status`, `vrn open`, `vrn version`, `vrn completion` или агентский CLI запускается с `VRN_PORT` и `--pretty`
+- **THEN** `status` форматирует состояние без `<nil>` с режимом слияния, `open`/`version`/`completion` возвращают корректный вывод, `VRN_PORT` задаёт порт по умолчанию с приоритетом `--port`, а `--pretty` форматирует JSON с отступами
+- Test: `internal/agentcli/operator_test.go#TestRunOperatorStatusHumanAndJSON`
+- Test: `cmd/vrn/main_test.go#TestCtxErgonomicsOpenVersionCompletionAndEnvPort`
+- Test: `internal/agentcli/cli_ergonomics_test.go#TestAgentPrettyJSONAndEnvPort`
+
+### Requirement: Сводка и постраничное чтение входящих
+
+Команда `inbox` SHALL поддерживать компактную сводку в пределах бюджета (`<= 8 KiB`) и постраничное чтение закреплённого снимка с проверкой области и курсора, сохраняя новые события непрочитанными между перезапусками до явного `ack`.
+
+#### Scenario: Эквивалентность страниц, сохранность новых событий и проверка токена страницы
+
+- **WHEN** агент читает сводку и страницы `inbox`, в процессе приходят новые события или передаётся токен чужого снимка/проекта
+- **THEN** объединённые страницы совпадают с полной выдачей, события после закрепления снимка остаются непрочитанными после перезапуска, а несовпадающий токен отклоняется с безопасным восстановлением
+- Test: `internal/agentcli/inbox_pages_test.go#TestInboxSummaryAndPagesMatchFullDelivery`
+- Test: `internal/agentcli/inbox_pages_test.go#TestInboxPagesKeepArrivalsUnreadAcrossRestart`
+- Test: `internal/agentcli/inbox_pages_test.go#TestInboxPageTokenScopeAndRecovery`
+- Test: `internal/agentcli/inbox_pages_test.go#TestInboxPageFlags`
+
+### Requirement: Приоритет решений, бюджет материалов и планирование ожидающих результатов
+
+Команда `vrn agent context` SHALL ставить решения, блокировки L1/L3 и `next` выше ограниченного по бюджету списка материалов (`omitted`), изолировать материалы по `--part`, не приравнивать декларативную ссылку `- Test:` к выполненному `evidence` и сохранять чтение из Git при недоступности индекса поиска. Планировщик SHALL различать принятую и неутверждённую базу родителя и блокировать старт при неподтверждённом состоянии Git.
+
+#### Scenario: Этапный подбор материалов, бюджет, граница доказательств и отказ индекса
+
+- **WHEN** агент вызывает `context` на этапах планирования, реализации части `--part` или при недоступном поисковом индексе
+- **THEN** решения и блокировки не вытесняются материалами, контекст части изолирован, декларативная ссылка на тест не считается пройденным доказательством, а Git-материалы доступны при отказе поиска
+- Test: `cmd/vrn-agent/context_materials_test.go#TestContextMaterialsThreeStages`
+- Test: `cmd/vrn-agent/context_materials_test.go#TestContextMaterialsDecisionsAndBlockersPriority`
+- Test: `cmd/vrn-agent/context_materials_test.go#TestContextMaterialsPartIsolation`
+- Test: `cmd/vrn-agent/context_materials_test.go#TestContextMaterialsTestReferenceNotPassed`
+- Test: `cmd/vrn-agent/context_materials_test.go#TestContextMaterialsGitSurvivesUnavailableSearchIndex`
+- Test: `internal/openspec/materials_test.go#TestSelectMaterialsBudgetBalancing`
+
+#### Scenario: Зависимость от ожидающего родителя и fail-safe при неподтверждённом Git
+
+- **WHEN** дочерняя часть зависит от ожидающего результата или состояние Git не удалось подтвердить
+- **THEN** планировщик учитывает статус родительского результата и не разрешает небезопасный старт при недоступном Git
+- Test: `internal/agentcli/schedule_pending_test.go#TestSchedulePendingBase`
+- Test: `internal/agentcli/schedule_pending_test.go#TestSchedulePendingUnverified`
+- Test: `internal/gitcheck/pending_test.go#TestPendingUnavailable`
+
+### Requirement: Серверная авторизация акторов и проекции чтения
+
+Desk SHALL определять актора на стороне сервера (`ResolvePrincipal`) fail-closed, отклонять операторские команды, слияние, зоны и снимок синхронизации для `agent`/`connector`/`unknown` (`HTTP 403`), исключать `private`-письма и редактировать тело публичных `untrusted`-писем (`body_redacted: true`) в проекции `/api/state` для агента, разделять потоки SSE и запрещать чтение приватных blobs без оракула существования.
+
+#### Scenario: Fail-closed авторизация, проекция /api/state, SSE и защита blobs
+
+- **WHEN** клиент обращается с поддельным заголовком актора или от имени `agent` запрашивает операторские маршруты, `/api/state`, SSE или приватный `/api/blobs/{sha256}`
+- **THEN** сервер отклоняет привилегированные операции с `HTTP 403`, скрывает `private`-письма и редактирует `untrusted`-тела в агентском снимке, изолирует SSE-поток агента и не раскрывает наличие приватных blobs
+- Test: `internal/desk/provenance_claims_test.go#TestADR0013FailClosedAuthProjectionsBlobsAndSSE`
+- Test: `internal/desk/actor_test.go#TestAgentActorForbiddenOnHumanDecisionsAndMerge`
+- Test: `internal/desk/actor_test.go#TestAgentActorForbiddenOnZonesAndSyncSnapshot`
+- Test: `internal/desk/zones_test.go#TestAgentZonesBlobBypassClosedAndNoOracle`
+
+### Requirement: Восстановление схемы PostgreSQL с индексом pg_trgm
+
+Операторское резервное копирование и восстановление `vrn backup` SHALL восстанавливать расширение `pg_trgm` до создания зависящих от него триграммных индексов, корректно загружать дампы без триграмм и откатывать восстановление при ошибке без повреждения рабочей базы.
+
+#### Scenario: Порядок восстановления pg_trgm, дамп без триграмм и откат
+
+- **WHEN** выполняется цикл резервного копирования и восстановления локального PostgreSQL 17 с `pg_trgm`, восстановление старого дампа без триграмм либо ошибка в процессе восстановления
+- **THEN** `pg_trgm` создаётся до триграммных индексов, дамп без триграмм восстанавливается чисто, а сбой откатывает изменения
+- Test: `internal/desk/backup_test.go#TestBackupLifecycleOnLocalPG17`
+- Test: `internal/desk/backup_test.go#TestRestoreWithoutTrigrams`
+- Test: `internal/desk/backup_test.go#TestRestoreRollback`
+
+### Requirement: Выборочная публикация результата локального аудита
+
+CLI SHALL создавать и проверять локальный JSON-черновик без Desk. Публикация требует явного выбора уникального идентификатора, текущего HEAD и ревизии Desk.
+
+#### Scenario: Выборочная публикация результата локального аудита
+
+- **WHEN** в черновике несколько находок и пользователь выбирает одну для публикации
+- **THEN** в Desk поступает одно предложение с доказательствами выбранной находки, остальные записи остаются локальными
+- Test: `internal/agentcli/discovery_test.go#TestDiscoveryDraft`

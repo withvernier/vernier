@@ -1,0 +1,338 @@
+// Package openspec reads the versioned specification catalog and freezes review inputs.
+package openspec
+
+import (
+	"crypto/sha256"
+	"fmt"
+	"io"
+	"os"
+	"path"
+	"regexp"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
+)
+
+type Bundle struct {
+	Change string `json:"change"`
+	Files  []File `json:"files"`
+}
+type File struct {
+	Path string `json:"path"`
+	Body string `json:"body"`
+}
+type ADR struct {
+	ID           string   `json:"id" yaml:"-"`
+	Title        string   `json:"title" yaml:"-"`
+	Path         string   `json:"path" yaml:"-"`
+	Status       string   `json:"status" yaml:"status"`
+	Affects      []string `json:"affects_c4" yaml:"affects_c4"`
+	Capabilities []string `json:"capabilities" yaml:"capabilities"`
+}
+type proposal struct {
+	Task string   `yaml:"task"`
+	ADRs []string `yaml:"adrs"`
+}
+
+const manifest = "openspec/architecture.yaml"
+
+var slug = regexp.MustCompile("^[a-z0-9]+(-[a-z0-9]+)*$")
+var decisionPath = regexp.MustCompile(`^docs/adr/(ADR-[0-9]{4})-[a-z0-9]+(-[a-z0-9]+)*\.md$`)
+var ticket = regexp.MustCompile(`^VRN-[1-9][0-9]*$`)
+var adrBacktickRef = regexp.MustCompile("`([^`\n]+)`")
+var adrMarkdownLink = regexp.MustCompile(`\[[^\]]*\]\(([^)\s]+)\)`)
+var adrRepoPrefixes = []string{"cmd/", "internal/", "web/", "docs/", "openspec/"}
+
+func decode(text string, out any) error {
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	dec.KnownFields(true)
+	if err := dec.Decode(out); err != nil {
+		return err
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return fmt.Errorf("ожидался один документ YAML")
+	}
+	return nil
+}
+
+func front(text string, out any) (string, error) {
+	body, ok := strings.CutPrefix(strings.ReplaceAll(text, "\r\n", "\n"), "---\n")
+	head, rest, end := strings.Cut(body, "\n---\n")
+	if !ok || !end || !strings.HasPrefix(strings.TrimSpace(rest), "# ") {
+		return "", fmt.Errorf("нужны метаданные YAML и заголовок")
+	}
+	return strings.TrimSpace(rest), decode(head, out)
+}
+
+func parseADR(f File) (ADR, error) {
+	var a ADR
+	m := decisionPath.FindStringSubmatch(f.Path)
+	if m == nil {
+		return a, fmt.Errorf("некорректное имя ADR %q", f.Path)
+	}
+	body, err := front(f.Body, &a)
+	if err != nil {
+		return a, fmt.Errorf("%s: %w", f.Path, err)
+	}
+	a.ID, a.Path = m[1], f.Path
+	line, _, _ := strings.Cut(body, "\n")
+	title, ok := strings.CutPrefix(line, "# "+a.ID+": ")
+	if !ok || strings.TrimSpace(title) == "" || len(a.Affects) == 0 || len(a.Capabilities) == 0 ||
+		!slices.Contains([]string{"proposed", "accepted", "superseded", "rejected", "deprecated", "amended", "draft"}, a.Status) {
+		return a, fmt.Errorf("%s: проверьте номер, заголовок, статус и связи с C4 и OpenSpec", f.Path)
+	}
+	a.Title = title
+	return a, nil
+}
+
+func (a ADR) check(components, caps map[string]bool) error {
+	for _, id := range a.Affects {
+		if !components[id] {
+			return fmt.Errorf("%s: неизвестный компонент C4 %s", a.ID, id)
+		}
+	}
+	for _, id := range a.Capabilities {
+		if !caps[id] {
+			return fmt.Errorf("%s: неизвестная спецификация %s", a.ID, id)
+		}
+	}
+	return nil
+}
+
+// ADRReferenceWarning describes a non-blocking missing backticked repository path
+// referenced in an accepted ADR (for example, historical pre-rebrand paths).
+type ADRReferenceWarning struct {
+	Code    string `json:"code"`
+	ADR     string `json:"adr"`
+	File    string `json:"file"`
+	Path    string `json:"path"`
+	Message string `json:"message"`
+}
+
+// ValidateADRReferences verifies an accepted ADR's backticked repo paths
+// (cmd/, internal/, web/, docs/, openspec/) and relative .md links under root.
+// Broken relative .md links and path traversal return an error; missing
+// backticked repository paths are returned as non-blocking structured warnings.
+func ValidateADRReferences(root *os.Root, f File) ([]ADRReferenceWarning, error) {
+	a, err := parseADR(f)
+	if err != nil {
+		return nil, err
+	}
+	if a.Status != "accepted" || root == nil {
+		return nil, nil
+	}
+	body, err := front(f.Body, &ADR{})
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", f.Path, err)
+	}
+	var warnings []ADRReferenceWarning
+	seen := map[string]bool{}
+	fence := ""
+	for line := range strings.SplitSeq(body, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if fence != "" {
+			if strings.HasPrefix(trimmed, fence) {
+				fence = ""
+			}
+			continue
+		}
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			fence = trimmed[:3]
+			continue
+		}
+		lineWarnings, err := checkADRBacktickPaths(root, a, line, seen)
+		if err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, lineWarnings...)
+		if err := checkADRRelativeLinks(root, f.Path, adrBacktickRef.ReplaceAllString(line, "")); err != nil {
+			return nil, err
+		}
+	}
+	return warnings, nil
+}
+
+// ValidateAcceptedADRPaths validates backticked repository paths and relative .md links
+// for all accepted ADRs in adrs under dir.
+func ValidateAcceptedADRPaths(dir string, adrs []ADR) ([]ADRReferenceWarning, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	var warnings []ADRReferenceWarning
+	for _, a := range adrs {
+		if a.Status != "accepted" {
+			continue
+		}
+		f, err := read(root, a.Path)
+		if err != nil {
+			return nil, err
+		}
+		adrWarnings, err := ValidateADRReferences(root, f)
+		if err != nil {
+			return nil, err
+		}
+		warnings = append(warnings, adrWarnings...)
+	}
+	return warnings, nil
+}
+
+func checkADRBacktickPaths(root *os.Root, a ADR, line string, seen map[string]bool) ([]ADRReferenceWarning, error) {
+	var warnings []ADRReferenceWarning
+	for _, m := range adrBacktickRef.FindAllStringSubmatch(line, -1) {
+		raw := strings.TrimSpace(m[1])
+		if !hasADRRepoPrefix(raw) || isADRPathPattern(raw) {
+			continue
+		}
+		candidate, _, _ := strings.Cut(raw, "#")
+		clean := path.Clean(strings.TrimSuffix(candidate, "/"))
+		if clean == "." || clean == ".." || strings.HasPrefix(clean, "../") || strings.HasPrefix(clean, "/") {
+			return nil, fmt.Errorf("%s: некорректный путь в accepted ADR: %s", a.Path, raw)
+		}
+		if _, err := sourceInfo(root, clean); err != nil {
+			if !seen[raw] {
+				seen[raw] = true
+				warnings = append(warnings, ADRReferenceWarning{
+					Code:    "adr.missing-path",
+					ADR:     a.ID,
+					File:    a.Path,
+					Path:    raw,
+					Message: fmt.Sprintf("%s: отсутствующий путь в accepted ADR: %s", a.Path, raw),
+				})
+			}
+		}
+	}
+	return warnings, nil
+}
+
+func checkADRRelativeLinks(root *os.Root, adrPath, line string) error {
+	for _, m := range adrMarkdownLink.FindAllStringSubmatch(line, -1) {
+		target := strings.TrimSpace(m[1])
+		if target == "" || strings.HasPrefix(target, "#") || strings.Contains(target, "://") || strings.HasPrefix(strings.ToLower(target), "mailto:") {
+			continue
+		}
+		linkPath, _, _ := strings.Cut(target, "#")
+		linkPath, _, _ = strings.Cut(linkPath, "?")
+		if !strings.HasSuffix(strings.ToLower(linkPath), ".md") {
+			continue
+		}
+		if strings.HasPrefix(linkPath, "/") {
+			return fmt.Errorf("%s: некорректная относительная ссылка в accepted ADR: %s", adrPath, target)
+		}
+		resolved := path.Clean(path.Join(path.Dir(adrPath), linkPath))
+		if resolved == "." || resolved == ".." || strings.HasPrefix(resolved, "../") {
+			return fmt.Errorf("%s: некорректная относительная ссылка в accepted ADR: %s", adrPath, target)
+		}
+		if _, err := sourceInfo(root, resolved); err != nil {
+			return fmt.Errorf("%s: мёртвая ссылка в accepted ADR: %s", adrPath, target)
+		}
+	}
+	return nil
+}
+
+func hasADRRepoPrefix(s string) bool {
+	for _, p := range adrRepoPrefixes {
+		if strings.HasPrefix(s, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func isADRPathPattern(s string) bool {
+	return strings.ContainsAny(s, " \t*?{}<>[]()|\"'$,;:") || strings.Contains(s, "...")
+}
+
+// Validate accepts only the contract zone of one change, referenced ADRs and the C4 manifest.
+func (b *Bundle) Validate(task string) error {
+	if b == nil || !slug.MatchString(b.Change) || b.Change == "archive" || !ticket.MatchString(task) {
+		return fmt.Errorf("проверьте имя изменения и номер задачи")
+	}
+	prefix := "openspec/changes/" + b.Change + "/"
+	var p proposal
+	var arch Architecture
+	var hasManifest, hasProposal bool
+	decisions := map[string]ADR{}
+	var deltas []string
+	last := ""
+	for _, f := range b.Files {
+		if f.Path <= last || !utf8.ValidString(f.Body) || strings.ContainsRune(f.Body, 0) || strings.TrimSpace(f.Body) == "" {
+			return fmt.Errorf("проверьте порядок, уникальность и текст файлов OpenSpec: %q", f.Path)
+		}
+		last = f.Path
+		switch {
+		case f.Path == manifest:
+			if err := decode(f.Body, &arch); err != nil {
+				return fmt.Errorf("%s: %w", manifest, err)
+			}
+			hasManifest = true
+		case f.Path == prefix+"proposal.md":
+			if _, err := front(f.Body, &p); err != nil {
+				return fmt.Errorf("%s: %w", f.Path, err)
+			}
+			hasProposal = true
+		case decisionPath.MatchString(f.Path):
+			a, err := parseADR(f)
+			if err != nil {
+				return err
+			}
+			if _, dup := decisions[a.ID]; dup {
+				return fmt.Errorf("повтор %s", a.ID)
+			}
+			decisions[a.ID] = a
+		default:
+			cap := path.Base(path.Dir(f.Path))
+			if !slug.MatchString(cap) || f.Path != prefix+"specs/"+cap+"/spec.md" {
+				return fmt.Errorf("посторонний файл %q", f.Path)
+			}
+			if _, err := requirements(f, true, nil); err != nil {
+				return err
+			}
+			deltas = append(deltas, cap)
+		}
+	}
+	if !hasManifest || !hasProposal || p.Task != task || len(deltas) == 0 || len(decisions) != len(p.ADRs) {
+		return fmt.Errorf("ожидались %s, предложение для %s, требования и все указанные ADR", manifest, task)
+	}
+	components, caps := map[string]bool{}, map[string]bool{}
+	for _, c := range arch.Components {
+		if components[c.ID] || c.ID == "" {
+			return fmt.Errorf("некорректный компонент C4 %q", c.ID)
+		}
+		components[c.ID] = true
+		for _, cap := range c.Capabilities {
+			caps[cap] = true
+		}
+	}
+	for _, cap := range deltas {
+		if !caps[cap] {
+			return fmt.Errorf("нет компонента C4 для %s", cap)
+		}
+	}
+	for _, id := range p.ADRs {
+		a, ok := decisions[id]
+		if !ok {
+			return fmt.Errorf("нет ADR или повтор %s", id)
+		}
+		if err := a.check(components, caps); err != nil {
+			return err
+		}
+		delete(decisions, id)
+	}
+	if len(b.Markdown()) > 96<<10 {
+		return fmt.Errorf("материалы OpenSpec превышают 96 КиБ")
+	}
+	return nil
+}
+
+func (b *Bundle) Markdown() string {
+	var out strings.Builder
+	fmt.Fprintf(&out, "# OpenSpec %s\n", b.Change)
+	for _, f := range b.Files {
+		fmt.Fprintf(&out, "\n## %s\nSHA-256 %x\n\n%s\n", f.Path, sha256.Sum256([]byte(f.Body)), f.Body)
+	}
+	return out.String()
+}

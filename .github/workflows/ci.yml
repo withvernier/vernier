@@ -1,0 +1,228 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+    inputs:
+      base_ref:
+        description: "Base Git ref or SHA for erosion ratchet comparison (defaults to HEAD~1)"
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  go-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Ensure PostgreSQL toolchain (pg_config, initdb, pg_ctl)
+        run: |
+          if ! command -v pg_config >/dev/null 2>&1 || [ ! -x "$(pg_config --bindir)/initdb" ]; then
+            sudo apt-get update
+            sudo apt-get install -y postgresql postgresql-client libpq-dev
+          fi
+          if [ ! -x "$(pg_config --bindir)/initdb" ]; then
+            PG_BIN="$(find /usr/lib/postgresql -maxdepth 3 -name initdb -type f 2>/dev/null | sort -V | tail -n 1 | xargs -r dirname)"
+            if [ -n "$PG_BIN" ]; then
+              echo "$PG_BIN" >> "$GITHUB_PATH"
+              export PATH="$PG_BIN:$PATH"
+            fi
+          fi
+          pg_config --version
+          pg_config --bindir
+          test -x "$(pg_config --bindir)/initdb"
+          test -x "$(pg_config --bindir)/pg_ctl"
+
+      - name: Verify Go, Pages generator, OpenSpec, and C4 architecture
+        env:
+          GIT_AUTHOR_NAME: "GitHub Actions"
+          GIT_AUTHOR_EMAIL: "actions@users.noreply.github.com"
+          GIT_COMMITTER_NAME: "GitHub Actions"
+          GIT_COMMITTER_EMAIL: "actions@users.noreply.github.com"
+        run: |
+          go vet ./...
+          go test -race ./...
+          go test -race -tags pagesgen ./scripts
+          go run ./cmd/vrn agent spec validate
+          go run ./cmd/vrn agent arch check
+          go run ./cmd/vrn agent arch check -reflexion -strict
+
+  quality-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout full history for base comparison
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Resolve base commit for erosion ratchet
+        id: base
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE_SHA: ${{ github.event.before }}
+          INPUT_BASE_REF: ${{ github.event.inputs.base_ref }}
+        run: |
+          base_ref=""
+          case "$EVENT_NAME" in
+            pull_request)
+              if git rev-parse --verify HEAD^2 >/dev/null 2>&1; then
+                base_ref="$(git rev-parse --verify HEAD^1)"
+              else
+                base_ref="$PR_BASE_SHA"
+              fi
+              ;;
+            push)
+              base_ref="$PUSH_BEFORE_SHA"
+              if [[ "$base_ref" =~ ^0{40}$ ]] || ! git rev-parse --verify "${base_ref}^{commit}" >/dev/null 2>&1; then
+                if git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+                  echo "First push or rewritten branch. Comparing HEAD against its first parent."
+                  base_ref="HEAD^1"
+                else
+                  echo "Root commit push. Comparing HEAD against itself."
+                  base_ref="HEAD"
+                fi
+              fi
+              ;;
+            workflow_dispatch)
+              if [ -n "$INPUT_BASE_REF" ]; then
+                base_ref="$INPUT_BASE_REF"
+              else
+                base_ref="HEAD~1"
+              fi
+              ;;
+            *)
+              echo "Ошибка: неизвестное событие CI '$EVENT_NAME' для определения базового коммита" >&2
+              exit 1
+              ;;
+          esac
+          if [ -z "$base_ref" ]; then
+            echo "Ошибка: не удалось определить базовый коммит для события '$EVENT_NAME'" >&2
+            exit 1
+          fi
+          if ! resolved="$(git rev-parse --verify "${base_ref}^{commit}" 2>/dev/null)"; then
+            shallow="$(git rev-parse --is-shallow-repository 2>/dev/null || echo unknown)"
+            echo "Ошибка: базовый коммит '$base_ref' недоступен в истории Git (shallow=$shallow)" >&2
+            exit 1
+          fi
+          echo "Resolved base commit: $resolved (from $base_ref, event=$EVENT_NAME)"
+          echo "BASE_SHA=$resolved" >> "$GITHUB_ENV"
+
+      - name: Run quality gate (strict reflexion, erosion ratchet, OpenAPI/Orval/UI sync)
+        run: sh scripts/check-quality.sh --base "$BASE_SHA" --full-erosion
+
+  web-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Verify OpenAPI, Orval, and Web UI build
+        run: sh scripts/check-ui-build.sh --all
+
+      - name: Typecheck, test, and build Web UI (web)
+        working-directory: web
+        run: |
+          bun install --frozen-lockfile
+          ./node_modules/.bin/tsc --noEmit
+          bun test
+          bun run build
+
+  desk-browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: e2e
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build Web UI into internal/desk/ui/dist
+        working-directory: .
+        run: make web-build
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+
+      - name: Install Playwright and Chromium
+        run: |
+          npm ci --ignore-scripts
+          npx playwright install --with-deps chromium
+
+      - name: Verify the embedded Sliding Desk
+        run: npm test
+
+      - name: Upload screenshots, axe reports, and failure traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: desk-browser-report
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+
+  docs-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Build VitePress documentation portal
+        run: |
+          make pages
+          test -f docs-site/.vitepress/dist/index.html
+          test -f docs-site/.vitepress/dist/.nojekyll

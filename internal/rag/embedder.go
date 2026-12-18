@@ -1,0 +1,372 @@
+package rag
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"strings"
+	"time"
+)
+
+const (
+	// DefaultOllamaBaseURL is the local Ollama daemon address.
+	DefaultOllamaBaseURL = "http://127.0.0.1:11434"
+	// DefaultOllamaModel is the default lightweight multilingual embedding model.
+	DefaultOllamaModel = "qwen3-embedding:0.6b"
+	// DefaultOpenAIBaseURL is the default OpenAI-compatible embeddings host.
+	DefaultOpenAIBaseURL = "https://api.openai.com"
+	// DefaultOpenAIModel is the default OpenAI embedding model.
+	DefaultOpenAIModel = "text-embedding-3-small"
+	// DefaultEmbedBatchSize bounds inputs per HTTP request.
+	DefaultEmbedBatchSize = 32
+	// DefaultProbeTimeout keeps unavailable checks fast for graceful degradation.
+	DefaultProbeTimeout = 2 * time.Second
+	// DefaultEmbedTimeout bounds a single embedding batch HTTP request.
+	DefaultEmbedTimeout = 60 * time.Second
+)
+
+var (
+	// ErrInvalidVectorBytes indicates an encoded float32 byte slice has invalid length.
+	ErrInvalidVectorBytes = errors.New("rag: invalid encoded vector byte length")
+	// ErrEmbeddingCountMismatch indicates the provider returned fewer or more vectors than inputs.
+	ErrEmbeddingCountMismatch = errors.New("rag: embedding response count mismatch")
+)
+
+// Embedder computes dense normalized vectors for text inputs.
+type Embedder interface {
+	Embed(ctx context.Context, texts []string) ([][]float32, error)
+	Model() string
+	Provider() string
+	Available(ctx context.Context) bool
+}
+
+type httpEmbedClient struct {
+	baseURL      string
+	model        string
+	apiKey       string
+	batchSize    int
+	timeout      time.Duration
+	probeTimeout time.Duration
+	client       *http.Client
+}
+
+func newHTTPEmbedClient(baseURL, defaultBase, model, defaultModel, apiKey string, batchSize int, timeout, probeTimeout time.Duration, client *http.Client) httpEmbedClient {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = defaultBase
+	}
+	if m := strings.TrimSpace(model); m != "" {
+		model = m
+	} else {
+		model = defaultModel
+	}
+	if batchSize <= 0 {
+		batchSize = DefaultEmbedBatchSize
+	}
+	if timeout <= 0 {
+		timeout = DefaultEmbedTimeout
+	}
+	if probeTimeout <= 0 {
+		probeTimeout = DefaultProbeTimeout
+	}
+	if client == nil {
+		client = &http.Client{}
+	}
+	return httpEmbedClient{
+		baseURL: base, model: model, apiKey: apiKey, batchSize: batchSize,
+		timeout: timeout, probeTimeout: probeTimeout, client: client,
+	}
+}
+
+func (c *httpEmbedClient) probe(ctx context.Context, path string) bool {
+	probeCtx, cancel := context.WithTimeout(ctx, c.probeTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, c.baseURL+path, nil)
+	if err != nil {
+		return false
+	}
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return false
+	}
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+	return resp.StatusCode >= 200 && resp.StatusCode < 300
+}
+
+func (c *httpEmbedClient) postJSON(ctx context.Context, path string, payload any) (int, []byte, error) {
+	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL+path, bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+c.apiKey)
+	}
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024*1024))
+	return resp.StatusCode, body, err
+}
+
+func embedInBatches(ctx context.Context, texts []string, batchSize int, fn func(context.Context, []string) ([][]float32, error)) ([][]float32, error) {
+	if len(texts) == 0 {
+		return nil, nil
+	}
+	out := make([][]float32, 0, len(texts))
+	for start := 0; start < len(texts); start += batchSize {
+		end := min(start+batchSize, len(texts))
+		vecs, err := fn(ctx, texts[start:end])
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, vecs...)
+	}
+	return out, nil
+}
+
+// OllamaConfig configures OllamaEmbedder.
+type OllamaConfig struct {
+	BaseURL      string
+	Model        string
+	BatchSize    int
+	Timeout      time.Duration
+	ProbeTimeout time.Duration
+	HTTPClient   *http.Client
+}
+
+// OllamaEmbedder calls Ollama POST /api/embed and L2-normalizes returned vectors.
+type OllamaEmbedder struct {
+	httpEmbedClient
+}
+
+// NewOllamaEmbedder creates an OllamaEmbedder with safe defaults.
+func NewOllamaEmbedder(cfg OllamaConfig) *OllamaEmbedder {
+	return &OllamaEmbedder{
+		httpEmbedClient: newHTTPEmbedClient(
+			cfg.BaseURL, DefaultOllamaBaseURL, cfg.Model, DefaultOllamaModel, "",
+			cfg.BatchSize, cfg.Timeout, cfg.ProbeTimeout, cfg.HTTPClient,
+		),
+	}
+}
+
+// Provider returns "ollama".
+func (e *OllamaEmbedder) Provider() string { return "ollama" }
+
+// Model returns the configured Ollama embedding model.
+func (e *OllamaEmbedder) Model() string { return e.model }
+
+// Available probes Ollama with a short timeout so offline environments degrade fast.
+func (e *OllamaEmbedder) Available(ctx context.Context) bool { return e.probe(ctx, "/api/tags") }
+
+type ollamaEmbedRequest struct {
+	Model string   `json:"model"`
+	Input []string `json:"input"`
+}
+
+type ollamaEmbedResponse struct {
+	Embeddings [][]float32 `json:"embeddings"`
+	Embedding  []float32   `json:"embedding"`
+}
+
+// Embed batches inputs against POST /api/embed and returns L2-normalized vectors.
+func (e *OllamaEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	return embedInBatches(ctx, texts, e.batchSize, e.embedBatch)
+}
+
+func (e *OllamaEmbedder) embedBatch(ctx context.Context, batch []string) ([][]float32, error) {
+	status, body, err := e.postJSON(ctx, "/api/embed", ollamaEmbedRequest{Model: e.model, Input: batch})
+	if err != nil {
+		return nil, fmt.Errorf("rag: ollama embed request failed: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("rag: ollama embed status %d: %s", status, snippet(body, 200))
+	}
+	var parsed ollamaEmbedResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("rag: decode ollama embed response: %w", err)
+	}
+	vecs := parsed.Embeddings
+	if len(vecs) == 0 && len(parsed.Embedding) > 0 && len(batch) == 1 {
+		vecs = [][]float32{parsed.Embedding}
+	}
+	if len(vecs) != len(batch) {
+		return nil, fmt.Errorf("%w: got %d, want %d", ErrEmbeddingCountMismatch, len(vecs), len(batch))
+	}
+	for i := range vecs {
+		Normalize(vecs[i])
+	}
+	return vecs, nil
+}
+
+// OpenAIConfig configures OpenAIEmbedder.
+type OpenAIConfig struct {
+	BaseURL      string
+	Model        string
+	APIKey       string
+	BatchSize    int
+	Timeout      time.Duration
+	ProbeTimeout time.Duration
+	HTTPClient   *http.Client
+}
+
+// OpenAIEmbedder calls POST /v1/embeddings with optional Bearer auth.
+type OpenAIEmbedder struct {
+	httpEmbedClient
+}
+
+// NewOpenAIEmbedder creates an OpenAI-compatible embedder with safe defaults.
+func NewOpenAIEmbedder(cfg OpenAIConfig) *OpenAIEmbedder {
+	return &OpenAIEmbedder{
+		httpEmbedClient: newHTTPEmbedClient(
+			cfg.BaseURL, DefaultOpenAIBaseURL, cfg.Model, DefaultOpenAIModel, cfg.APIKey,
+			cfg.BatchSize, cfg.Timeout, cfg.ProbeTimeout, cfg.HTTPClient,
+		),
+	}
+}
+
+// Provider returns "openai".
+func (e *OpenAIEmbedder) Provider() string { return "openai" }
+
+// Model returns the configured OpenAI-compatible embedding model.
+func (e *OpenAIEmbedder) Model() string { return e.model }
+
+// Available checks endpoint reachability via GET /v1/models with a short timeout.
+func (e *OpenAIEmbedder) Available(ctx context.Context) bool { return e.probe(ctx, "/v1/models") }
+
+type openAIEmbedRequest struct {
+	Model string   `json:"model"`
+	Input []string `json:"input"`
+}
+
+type openAIEmbedResponse struct {
+	Data []struct {
+		Index     int       `json:"index"`
+		Embedding []float32 `json:"embedding"`
+	} `json:"data"`
+}
+
+// Embed batches inputs against POST /v1/embeddings and returns L2-normalized vectors.
+func (e *OpenAIEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+	return embedInBatches(ctx, texts, e.batchSize, e.embedBatch)
+}
+
+func (e *OpenAIEmbedder) embedBatch(ctx context.Context, batch []string) ([][]float32, error) {
+	status, body, err := e.postJSON(ctx, "/v1/embeddings", openAIEmbedRequest{Model: e.model, Input: batch})
+	if err != nil {
+		return nil, fmt.Errorf("rag: openai embed request failed: %w", err)
+	}
+	if status < 200 || status >= 300 {
+		// Never include API key or raw response body that could echo credentials.
+		return nil, fmt.Errorf("rag: openai embed status %d", status)
+	}
+	var parsed openAIEmbedResponse
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return nil, fmt.Errorf("rag: decode openai embed response: %w", err)
+	}
+	if len(parsed.Data) != len(batch) {
+		return nil, fmt.Errorf("%w: got %d, want %d", ErrEmbeddingCountMismatch, len(parsed.Data), len(batch))
+	}
+	vecs := make([][]float32, len(batch))
+	seen := make([]bool, len(batch))
+	for _, item := range parsed.Data {
+		if item.Index < 0 || item.Index >= len(batch) || seen[item.Index] {
+			return nil, fmt.Errorf("%w: invalid embedding index %d", ErrEmbeddingCountMismatch, item.Index)
+		}
+		seen[item.Index] = true
+		Normalize(item.Embedding)
+		vecs[item.Index] = item.Embedding
+	}
+	return vecs, nil
+}
+
+// EncodeVector serializes a float32 slice as little-endian IEEE 754 bytes for PG BYTEA storage.
+func EncodeVector(v []float32) []byte {
+	if len(v) == 0 {
+		return nil
+	}
+	buf := make([]byte, len(v)*4)
+	for i, f := range v {
+		binary.LittleEndian.PutUint32(buf[i*4:], math.Float32bits(f))
+	}
+	return buf
+}
+
+// DecodeVector deserializes little-endian IEEE 754 bytes back into a float32 slice.
+func DecodeVector(b []byte) ([]float32, error) {
+	if len(b) == 0 {
+		return nil, nil
+	}
+	if len(b)%4 != 0 {
+		return nil, fmt.Errorf("%w: %d bytes", ErrInvalidVectorBytes, len(b))
+	}
+	out := make([]float32, len(b)/4)
+	for i := range out {
+		out[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
+	}
+	return out, nil
+}
+
+// Normalize scales v in place to unit L2 norm and returns v. Zero vectors remain unchanged.
+func Normalize(v []float32) []float32 {
+	var sum float64
+	for _, x := range v {
+		sum += float64(x) * float64(x)
+	}
+	if sum == 0 {
+		return v
+	}
+	inv := float32(1.0 / math.Sqrt(sum))
+	for i := range v {
+		v[i] *= inv
+	}
+	return v
+}
+
+// DotProduct computes the inner product of two equal-length float32 vectors.
+// For L2-normalized vectors this equals cosine similarity.
+func DotProduct(a, b []float32) float32 {
+	n := len(a)
+	if n == 0 || n != len(b) {
+		return 0
+	}
+	var s0, s1, s2, s3 float32
+	i := 0
+	for ; i+3 < n; i += 4 {
+		s0 += a[i] * b[i]
+		s1 += a[i+1] * b[i+1]
+		s2 += a[i+2] * b[i+2]
+		s3 += a[i+3] * b[i+3]
+	}
+	sum := (s0 + s1) + (s2 + s3)
+	for ; i < n; i++ {
+		sum += a[i] * b[i]
+	}
+	return sum
+}
+
+func snippet(b []byte, limit int) string {
+	s := strings.TrimSpace(string(b))
+	if len(s) > limit {
+		return s[:limit] + "..."
+	}
+	return s
+}

@@ -1,0 +1,64 @@
+# OpenSpec, ADR и архитектурный контроль
+
+## Базовая навигация и проверки
+
+Из корня репозитория начинай анализ с read-only команд каталога:
+
+- `spec list` — список возможностей OpenSpec и активных изменений.
+- `spec show NAME` — открыть спецификацию конкретной возможности.
+- `spec validate [CHANGE]` — проверить синтаксис, YAML frontmatter, дельты и ссылки (без аргумента проверяет весь каталог, с именем `CHANGE` — конкретное изменение).
+- `spec archive SLUG [--dry-run] [--dir DIR]` — проверить готовность изменения (перенесены ли требования в `openspec/specs/` без пробелов `KnowledgeGaps` и нет ли коллизии в `openspec/changes/archive/`) и перенести каталог `openspec/changes/<slug>/` в `openspec/changes/archive/<slug>/` (с `--dry-run` — безопасная проверка без перемещения; при неперенесённых требованиях возвращает `remediation.next_cmd`).
+- `adr list` и `adr show ADR-NNNN` — список и полный текст архитектурных решений.
+- `arch trace [CAPABILITY|COMPONENT|ADR-NNNN|FILE]` — проследить связь между возможностями, компонентами C4, ADR, файлами и тестами.
+- `code (map [DIR] [-budget 8192] | outline PATH | refs SYMBOL [DIR] | impact PATH_OR_SYMBOL...) [-dir ROOT]` — полиглотная AST-навигация (карта репозитория, структура файла, ссылки на символ, анализ влияния перед планом).
+- `arch check [-reflexion [-strict]] [-erosion] [-max-func-lines N] [-max-file-lines N] [-max-clone-ratio F] [-dir DIR]` — проверка C4-границ, многосигнальный Reflexion Check (`go_import`, `go_embed`, `http`, `sse`, `via:`; в `/api/knowledge` выполняется через `CheckReflexionFS` на закоммиченном Git-дереве `fs.FS`) и (с `-erosion`) структурной эрозии кода.
+- `doctor -garden` — read-only аудит свежести документации: незаархивированные изменения в `openspec/changes/` (с исполняемой командой `vrn agent spec archive <slug>` в `archive_candidate`), ADR в статусе `proposed` и пакеты `internal/*`, не привязанные к `openspec/architecture.yaml`. (Также доступен `doctor -brownfield` для оценки готовности проекта к OpenSpec.)
+
+## Подготовка изменения (`-change` и `-draft`)
+
+Для изменения поведения подготовь пакет в `openspec/changes/<slug>/`:
+
+1. `proposal.md` — обязательно с YAML frontmatter:
+   ```yaml
+   ---
+   task: VRN-N
+   adrs: [ADR-0006]
+   ---
+   ```
+   и разделами `## Why`, `## What Changes`, `## Impact` (укажи затронутые компоненты C4).
+2. `design.md` — архитектурный дизайн, границы компонентов и инварианты.
+3. `tasks.md` — чеклист шагов реализации и проверки.
+4. Дельты `specs/<capability>/spec.md` — разделы `## ADDED Requirements` / `## MODIFIED Requirements` / `## REMOVED Requirements`.
+
+**Черновик до разрешения записи (`-draft`)**:
+- Пока запись в рабочую копию не одобрена планом, готовь черновик во внешнем каталоге `DIR` за пределами рабочей копии со **всей структурой OpenSpec**: скопируй туда `openspec/config.yaml`, `openspec/architecture.yaml`, `openspec/specs/`, `docs/adr/` и само изменение `openspec/changes/<slug>/`, чтобы `spec validate` и сверка дайджестов закреплённых файлов проходили без ошибок.
+- Передавай в план `plan VRN-N -rev N ... -change SLUG -draft DIR`.
+- Если материалы уже находятся в рабочей копии проекта, опускай `-draft`: `plan VRN-N -rev N ... -change SLUG`.
+- Включай пути самого изменения (`openspec/changes/<slug>/`) и затрагиваемых ADR/C4 в `-path` плана.
+- Проверяй закреплённый снимок через `review ID` (поле `openspec`). Для проектов без OpenSpec используй обычный `-spec FILE.md`.
+
+## Трассировка C4 и бюджет эрозии кода
+
+- **Сохранение трассировки C4 при рефакторинге**: перед переносом функций и типов запускай `arch trace`; оставляй трассируемые символы (`traces:` в `openspec/architecture.yaml`) в их трассируемых файлах, если обновление `openspec/architecture.yaml` не включено в `-path` текущей задачи.
+- **Целевые лимиты эрозии (`vrn agent arch check -erosion`)**:
+  - продакшен файл кода: `<= 600` строк;
+  - функция: `<= 120` строк;
+  - доля клонов кода: `<= 15%`.
+- **Тестовые фикстуры OpenSpec**: никогда не архивируй и не удаляй тестовую фикстуру `openspec/changes/stage-aware-context-materials`.
+- **SQL-контракт `sqlc` (репозиторий Vernier)**: весь SQL в `internal/desk` ведётся строго через `sqlc` (`internal/desk/sql/{migrations,queries}/*.sql` -> `sqlc.yaml` -> `make sqlc` -> `internal/desk/dbgen/`). **Никогда не добавляй сырой inline SQL в `internal/desk/*.go`**: AST-тест `TestNoInlineSQLInDeskGoFiles` (`internal/desk/sql_hygiene_test.go`) провалит сборку. После правок в `internal/desk/sql/queries/*.sql` запускай `make sqlc` и `go test ./internal/desk -run TestNoInlineSQLInDeskGoFiles`.
+
+## Дисциплина требований и сценариев
+
+- Каждое требование формулируй нормативно через `SHALL` или `MUST` и при необходимости маркируй стабильными идентификаторами `REQ-*` / `SCN-*`.
+- К каждому требованию добавляй проверяемые сценарии `#### Scenario:` в формате `- **WHEN** ...` / `- **THEN** ...`, включая **граничные и негативные случаи** (отказы, конфликты, некорректный ввод).
+- Подтверждай выводы реальным прогоном тестов: присутствие имени теста в спецификации или трассировке не доказывает его прохождение.
+
+## После одобрения плана, слияния и консолидации (Gardener)
+
+- Перед записью вызови `check-write`; перед сдачей сверь закоммиченные `proposal.md`, дельты, ADR и C4 с утверждённым снимком в `review ID`.
+- Любое изменение утверждённого контракта требует нового плана L2.
+- Не меняй статус ADR (`proposed` → `accepted`) автоматически без согласования.
+- **Цикл консолидации `merge → promote → vrn agent spec archive`**:
+  1. После L4-слияния задачи с `-change SLUG` фоновая проверка `refreshKnowledge` сверяет `openspec/specs/` и проверяет наличие `openspec/changes/<slug>/` в `HEAD`: если требования ещё не перенесены, письмо обновления знаний перечисляет пробелы (`KnowledgeGaps`) и напоминает после переноса выполнить `vrn agent spec archive <slug>`; если требования уже перенесены, но каталог ещё не в `openspec/changes/archive/`, письмо формирует секцию «Готово к архивации» с командами `vrn agent spec archive <slug> --dry-run` и `vrn agent spec archive <slug>`.
+  2. Обновление базовых спецификаций `openspec/specs/` (`promote`) и перенос каталога в `openspec/changes/archive/` планируй согласованным изменением после слияния в целевую ветку: сначала проверь готовность через `vrn agent spec archive <slug> --dry-run`, затем выполни `vrn agent spec archive <slug>` и прогони `vrn agent spec validate`.
+  3. Для периодической санитарной проверки («gardener») запускай `vrn agent doctor -garden` и закрывай `archive_candidate` через `vrn agent spec archive <slug>`, никогда не трогая тестовую фикстуру `openspec/changes/stage-aware-context-materials`.

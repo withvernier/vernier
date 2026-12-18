@@ -1,0 +1,314 @@
+import { AlertTriangle, RefreshCw, Terminal, X } from "lucide-react";
+import * as React from "react";
+import { toast } from "sonner";
+import { useGetState } from "@/api/generated/desk";
+import { CopyChip } from "@/components/ui/copy-chip";
+import { cn } from "@/lib/cn";
+
+export const DOGFOOD_COMMAND = "make dogfood";
+export const BINARY_STALE_TOAST_ID = "binary-stale";
+const DEFAULT_STALE_REASON =
+  "Запущенный vrn-desk отстаёт от свежего кода в main — пересоберите бинарник командой make dogfood.";
+
+export interface BinaryStaleIndicatorProps {
+  stale?: boolean;
+  reason?: string;
+  headSha?: string;
+  buildVersion?: string;
+  onRefresh?: () => void;
+}
+
+type WebkitRebuildWindow = {
+  webkit?: {
+    messageHandlers?: {
+      vernierRebuildApp?: { postMessage: (msg: string) => void };
+    };
+  };
+};
+
+function hasMacosRebuildBridge(): boolean {
+  if (typeof window === "undefined") return false;
+  const wk = (window as unknown as WebkitRebuildWindow).webkit;
+  return Boolean(wk?.messageHandlers?.vernierRebuildApp);
+}
+
+function triggerMacosRebuild() {
+  if (typeof window === "undefined") return;
+  const wk = (window as unknown as WebkitRebuildWindow).webkit;
+  wk?.messageHandlers?.vernierRebuildApp?.postMessage("rebuild");
+}
+
+function reloadWindow() {
+  if (typeof window !== "undefined") {
+    window.location?.reload?.();
+  }
+}
+
+const REBUILD_RESET_MS = 15_000;
+
+export interface MacosRebuildButtonProps {
+  rebuilding?: boolean;
+  onRebuild?: () => void;
+}
+
+export function MacosRebuildButton({
+  rebuilding: controlledRebuilding,
+  onRebuild,
+}: MacosRebuildButtonProps) {
+  const [localRebuilding, setLocalRebuilding] = React.useState(false);
+  const resetTimerRef = React.useRef<number | null>(null);
+  const rebuilding = controlledRebuilding ?? localRebuilding;
+
+  React.useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current);
+      }
+    };
+  }, []);
+
+  if (!hasMacosRebuildBridge()) return null;
+
+  const handleClick = () => {
+    if (rebuilding) return;
+    if (onRebuild) {
+      onRebuild();
+      return;
+    }
+    setLocalRebuilding(true);
+    triggerMacosRebuild();
+    if (resetTimerRef.current !== null) {
+      window.clearTimeout(resetTimerRef.current);
+    }
+    resetTimerRef.current = window.setTimeout(() => {
+      resetTimerRef.current = null;
+      setLocalRebuilding(false);
+    }, REBUILD_RESET_MS);
+  };
+
+  return (
+    <button
+      type="button"
+      data-macos-rebuild-trigger="true"
+      data-macos-rebuilding={rebuilding ? "true" : undefined}
+      aria-busy={rebuilding || undefined}
+      disabled={rebuilding}
+      onClick={handleClick}
+      className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border border-warning-border bg-surface/95 px-2 text-[10.5px] font-medium text-warning-fg hover:bg-surface transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
+    >
+      <RefreshCw className={cn("size-3", rebuilding && "animate-spin")} />
+      <span>{rebuilding ? "Обновление…" : "Обновить"}</span>
+    </button>
+  );
+}
+
+export function resolveBinaryStaleKey({
+  headSha,
+  buildVersion,
+  reason,
+}: Pick<
+  BinaryStaleIndicatorProps,
+  "headSha" | "buildVersion" | "reason"
+>): string {
+  return headSha?.trim() || buildVersion?.trim() || reason?.trim() || "stale";
+}
+
+export interface BinaryStaleToastCardProps {
+  reason?: string;
+  onDismiss: () => void;
+  onRefresh?: () => void;
+}
+
+/**
+ * Persistent dismissible toast notification shown when vrn-desk binary lags behind repository HEAD.
+ */
+export function BinaryStaleToastCard({
+  reason,
+  onDismiss,
+  onRefresh,
+}: BinaryStaleToastCardProps) {
+  const trimmedReason = reason?.trim() || "";
+  const description = trimmedReason || DEFAULT_STALE_REASON;
+  const useMacosBridge = !onRefresh && hasMacosRebuildBridge();
+
+  const handleRefresh = () => {
+    if (onRefresh) {
+      onRefresh();
+      return;
+    }
+    reloadWindow();
+  };
+
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-binary-stale-toast="true"
+      data-binary-stale-reason={trimmedReason || undefined}
+      className="w-[356px] max-w-[calc(100vw-24px)] rounded-xl border border-warning-border/80 bg-surface p-3 text-foreground shadow-lg space-y-2"
+    >
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-warning-fg">
+          <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>Обновите бинарник</span>
+        </div>
+        <button
+          type="button"
+          aria-label="Закрыть уведомление"
+          data-binary-stale-dismiss="true"
+          onClick={onDismiss}
+          className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
+        >
+          <X className="size-3.5" aria-hidden="true" />
+        </button>
+      </div>
+      <p className="text-[11.5px] leading-snug text-foreground-secondary">
+        {description}
+      </p>
+      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+        <CopyChip
+          value={DOGFOOD_COMMAND}
+          kind="cmd"
+          icon={<Terminal />}
+          className="h-6 border-warning-border/75 bg-surface-subtle/75 text-[10.5px]"
+        />
+        {useMacosBridge ? (
+          <MacosRebuildButton />
+        ) : (
+          <button
+            type="button"
+            data-binary-stale-refresh="true"
+            onClick={handleRefresh}
+            className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border border-warning-border bg-warning-bg/60 px-2 text-[10.5px] font-medium text-warning-fg hover:bg-warning-bg transition-colors cursor-pointer"
+          >
+            <RefreshCw className="size-3" aria-hidden="true" />
+            <span>Обновить</span>
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Headless controller that syncs /api/state binary_stale into a persistent dismissible Sonner toast.
+ * Always returns null so no floating pill is rendered over the workspace canvas.
+ */
+export function BinaryStaleIndicator({
+  stale,
+  reason,
+  headSha,
+  buildVersion,
+  onRefresh,
+}: BinaryStaleIndicatorProps) {
+  const trimmedReason = reason?.trim() || "";
+  const staleKey = resolveBinaryStaleKey({ headSha, buildVersion, reason });
+
+  const dismissedKeyRef = React.useRef<string | null>(null);
+  const activeKeyRef = React.useRef<string | null>(null);
+  const activeReasonRef = React.useRef<string | null>(null);
+  const programmaticDismissRef = React.useRef(false);
+  const onRefreshRef = React.useRef(onRefresh);
+  onRefreshRef.current = onRefresh;
+
+  React.useEffect(() => {
+    if (!stale) {
+      dismissedKeyRef.current = null;
+      if (activeKeyRef.current !== null) {
+        programmaticDismissRef.current = true;
+        activeKeyRef.current = null;
+        activeReasonRef.current = null;
+        toast.dismiss(BINARY_STALE_TOAST_ID);
+        programmaticDismissRef.current = false;
+      }
+      return;
+    }
+
+    if (dismissedKeyRef.current === staleKey) return;
+    if (
+      activeKeyRef.current === staleKey &&
+      activeReasonRef.current === trimmedReason
+    ) {
+      return;
+    }
+
+    activeKeyRef.current = staleKey;
+    activeReasonRef.current = trimmedReason;
+
+    toast.custom(
+      (toastId) => (
+        <BinaryStaleToastCard
+          reason={trimmedReason}
+          onRefresh={
+            onRefreshRef.current ? () => onRefreshRef.current?.() : undefined
+          }
+          onDismiss={() => {
+            dismissedKeyRef.current = staleKey;
+            activeKeyRef.current = null;
+            activeReasonRef.current = null;
+            toast.dismiss(toastId);
+          }}
+        />
+      ),
+      {
+        id: BINARY_STALE_TOAST_ID,
+        duration: Number.POSITIVE_INFINITY,
+        className: "!border-0 !bg-transparent !p-0 !shadow-none",
+        onDismiss: () => {
+          if (
+            !programmaticDismissRef.current &&
+            activeKeyRef.current === staleKey
+          ) {
+            dismissedKeyRef.current = staleKey;
+            activeKeyRef.current = null;
+            activeReasonRef.current = null;
+          }
+        },
+      },
+    );
+  }, [stale, staleKey, trimmedReason]);
+
+  React.useEffect(() => {
+    return () => {
+      if (activeKeyRef.current !== null) {
+        programmaticDismissRef.current = true;
+        activeKeyRef.current = null;
+        activeReasonRef.current = null;
+        toast.dismiss(BINARY_STALE_TOAST_ID);
+        programmaticDismissRef.current = false;
+      }
+    };
+  }, []);
+
+  return null;
+}
+
+type ExtendedBinaryStaleSnapshot = {
+  binary_stale?: boolean;
+  binary_stale_reason?: string;
+  head_sha?: string;
+  build_version?: string;
+};
+
+/**
+ * Connected wrapper reading binary_stale / binary_stale_reason directly
+ * from the TanStack Query cache populated by useDeskData without extra fetches.
+ */
+export function LiveBinaryStaleIndicator({ enabled }: { enabled: boolean }) {
+  const stateQuery = useGetState({
+    query: {
+      enabled: false,
+    },
+  });
+
+  const data = stateQuery.data as ExtendedBinaryStaleSnapshot | undefined;
+
+  return (
+    <BinaryStaleIndicator
+      stale={enabled && Boolean(data?.binary_stale)}
+      reason={data?.binary_stale_reason}
+      headSha={data?.head_sha}
+      buildVersion={data?.build_version}
+    />
+  );
+}

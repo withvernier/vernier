@@ -1,0 +1,514 @@
+import * as React from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  CornerDownRight,
+  MessagesSquare,
+  X,
+} from "lucide-react";
+import { Kbd } from "@/components/ui/kbd";
+import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
+import { cn } from "@/lib/cn";
+import {
+  avatarInitial,
+  avatarToneClass,
+  buildThreadTree,
+  defaultReplyTarget,
+  formatQuoteMarkdown,
+  pluralMessages,
+  threadParticipants,
+  type DeskThreadLetter,
+  type LetterDiscrepancy,
+} from "@/lib/thread-tree";
+import { ThreadMessageCard } from "./thread-message-card";
+
+export function ThreadAvatarStack({
+  senders,
+  max = 3,
+}: {
+  senders: string[];
+  max?: number;
+}) {
+  if (senders.length === 0) return null;
+  return (
+    <span
+      className="inline-flex items-center -space-x-1.5 shrink-0"
+      aria-hidden="true"
+    >
+      {senders.slice(0, max).map((s) => (
+        <span
+          key={s}
+          title={s}
+          className={cn(
+            "inline-flex size-4.5 items-center justify-center rounded-full border text-[9.5px] font-semibold ring-1 ring-surface",
+            avatarToneClass(s),
+          )}
+        >
+          {avatarInitial(s)}
+        </span>
+      ))}
+    </span>
+  );
+}
+
+type ThreadStreamProps = {
+  taskCode: string;
+  taskTitle?: string;
+  timelineLetterId?: number;
+  letters: DeskThreadLetter[];
+  replyTargetId: number | null;
+  onSelectReplyTarget: (id: number | null) => void;
+  onQuoteLetter: (quoteMd: string, letterId: number) => void;
+  onOpenTask?: () => void;
+  onOpenDiscrepancy?: (discrepancy: LetterDiscrepancy) => void;
+  onVerifyMessage?: (msg: DeskThreadLetter) => void;
+  onUseMessageInPlan?: (msg: DeskThreadLetter) => void;
+  onDisputeMessage?: (msg: DeskThreadLetter) => void;
+  composerRef?: React.RefObject<HTMLTextAreaElement | null>;
+};
+
+function useThreadStreamModel({
+  letters,
+  timelineLetterId,
+  replyTargetId,
+  onSelectReplyTarget,
+  onQuoteLetter,
+  composerRef,
+}: ThreadStreamProps) {
+  const [flatOrder, setFlatOrder] = React.useState(false);
+  const [collapsed, setCollapsed] = React.useState<Set<number>>(
+    () => new Set(),
+  );
+  const [expandedObsolete, setExpandedObsolete] = React.useState<Set<number>>(
+    () => new Set(),
+  );
+  const msgRefs = React.useRef<Map<number, HTMLDivElement>>(new Map());
+
+  const sourceLetter = React.useMemo(
+    () =>
+      timelineLetterId
+        ? letters.find((l) => l.id === timelineLetterId)
+        : undefined,
+    [letters, timelineLetterId],
+  );
+  const discussionLetters = React.useMemo(
+    () =>
+      timelineLetterId
+        ? letters.filter((l) => l.id !== timelineLetterId)
+        : letters,
+    [letters, timelineLetterId],
+  );
+
+  const rows = React.useMemo(
+    () => buildThreadTree(discussionLetters, flatOrder, collapsed),
+    [discussionLetters, flatOrder, collapsed],
+  );
+  const participants = React.useMemo(
+    () => threadParticipants(discussionLetters),
+    [discussionLetters],
+  );
+
+  const activeTarget =
+    discussionLetters.find((l) => l.id === replyTargetId) ??
+    defaultReplyTarget(letters);
+
+  const toggleFold = (id: number) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const toggleObsolete = (id: number) => {
+    setExpandedObsolete((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const scrollToLetter = (id: number) => {
+    const el = msgRefs.current.get(id);
+    if (el) {
+      el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  };
+
+  const handleQuote = (letter: DeskThreadLetter) => {
+    onSelectReplyTarget(letter.id);
+    const quote = formatQuoteMarkdown(letter.sender, letter.body);
+    onQuoteLetter(quote, letter.id);
+    requestAnimationFrame(() => composerRef?.current?.focus());
+  };
+
+  const handleReplyClick = (letter: DeskThreadLetter) => {
+    onSelectReplyTarget(letter.id);
+    requestAnimationFrame(() => composerRef?.current?.focus());
+  };
+  return {
+    flatOrder,
+    setFlatOrder,
+    collapsed,
+    expandedObsolete,
+    msgRefs,
+    sourceLetter,
+    discussionLetters,
+    rows,
+    participants,
+    activeTarget,
+    toggleFold,
+    toggleObsolete,
+    scrollToLetter,
+    handleQuote,
+    handleReplyClick,
+  };
+}
+
+type ThreadStreamModel = ReturnType<typeof useThreadStreamModel>;
+
+function ThreadStreamHeader({ model }: { model: ThreadStreamModel }) {
+  const {
+    discussionLetters,
+    participants,
+    scrollToLetter,
+    flatOrder,
+    setFlatOrder,
+  } = model;
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-border-subtle">
+      <div className="flex items-center gap-2 min-w-0">
+        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <MessagesSquare className="size-3.5" />
+          {pluralMessages(discussionLetters.length)}
+        </span>
+        <ThreadAvatarStack senders={participants} />
+        {discussionLetters.length >= 2 && (
+          <button
+            type="button"
+            onClick={() =>
+              scrollToLetter(discussionLetters[discussionLetters.length - 1].id)
+            }
+            className="hidden @[440px]/thread:inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
+          >
+            <span>К последнему</span>
+            <ArrowDown className="size-3" />
+          </button>
+        )}
+      </div>
+
+      {discussionLetters.length >= 2 && (
+        <Tabs
+          value={flatOrder ? "flat" : "tree"}
+          onValueChange={(v) => setFlatOrder(v === "flat")}
+        >
+          <TabsList>
+            <TabsTab value="tree" className="px-2 py-0.5 text-[11px]">
+              По веткам
+            </TabsTab>
+            <TabsTab value="flat" className="px-2 py-0.5 text-[11px]">
+              По времени
+            </TabsTab>
+          </TabsList>
+        </Tabs>
+      )}
+    </div>
+  );
+}
+
+function ThreadMessageList({
+  model,
+  props,
+}: {
+  model: ThreadStreamModel;
+  props: ThreadStreamProps;
+}) {
+  const {
+    rows,
+    flatOrder,
+    activeTarget,
+    collapsed,
+    expandedObsolete,
+    msgRefs,
+    toggleFold,
+    toggleObsolete,
+    handleReplyClick,
+    handleQuote,
+  } = model;
+  const {
+    letters,
+    taskCode,
+    taskTitle,
+    timelineLetterId,
+    replyTargetId,
+    onOpenTask,
+    onOpenDiscrepancy,
+    onVerifyMessage,
+    onUseMessageInPlan,
+    onDisputeMessage,
+  } = props;
+  return (
+    <div className="space-y-2.5">
+      {rows.map(({ letter, depth, replies }, rowIdx) => {
+        const parentLetter = letter.parent
+          ? letters.find((x) => x.id === letter.parent)
+          : undefined;
+        return (
+          <ThreadMessageCard
+            key={letter.id}
+            letter={letter}
+            depth={depth}
+            replies={replies}
+            rowIdx={rowIdx}
+            taskCode={taskCode}
+            taskTitle={taskTitle}
+            timelineLetterId={timelineLetterId}
+            flatOrder={flatOrder}
+            isTarget={activeTarget?.id === letter.id && replyTargetId !== null}
+            isFolded={collapsed.has(letter.id)}
+            isObsoleteExpanded={expandedObsolete.has(letter.id)}
+            parentLetter={parentLetter}
+            setRowRef={(el) => {
+              if (el) msgRefs.current.set(letter.id, el);
+              else msgRefs.current.delete(letter.id);
+            }}
+            onToggleFold={toggleFold}
+            onToggleObsolete={toggleObsolete}
+            onReply={handleReplyClick}
+            onQuote={handleQuote}
+            onOpenTask={onOpenTask}
+            onOpenDiscrepancy={onOpenDiscrepancy}
+            onVerifyMessage={onVerifyMessage}
+            onUseMessageInPlan={onUseMessageInPlan}
+            onDisputeMessage={onDisputeMessage}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
+/**
+ * Clean, borderless threaded message stream with subtle vertical branch connectors,
+ * branch/chronological toggle, folding, per-message reply/quote, and optional task milestone link.
+ */
+export function ThreadStream(props: ThreadStreamProps) {
+  const model = useThreadStreamModel(props);
+  const { letters } = props;
+  const { discussionLetters, sourceLetter } = model;
+
+  if (letters.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed border-border-subtle px-4 py-5 text-center text-[12px] text-muted-foreground">
+        В этой задаче пока нет сообщений — напишите первый ответ в панели ниже.
+      </div>
+    );
+  }
+
+  // If the only letter is the task's original proposal, EntityProvenanceFooter already displays it
+  // in one calm bottom provenance line — render nothing here (zero empty stub card!).
+  if (discussionLetters.length === 0 && sourceLetter) {
+    return null;
+  }
+
+  return (
+    <section className="@container/thread space-y-2.5">
+      <ThreadStreamHeader model={model} />
+      <ThreadMessageList model={model} props={props} />
+    </section>
+  );
+}
+
+type StickyReplyComposerProps = {
+  taskCode: string;
+  topicTitle: string;
+  letters: DeskThreadLetter[];
+  replyTargetId: number | null;
+  onSelectReplyTarget: (id: number | null) => void;
+  draft: string;
+  onDraftChange: (updater: string | ((prev: string) => string)) => void;
+  onSendReply: (text: string, targetLetterId?: number) => void;
+  isMutating?: boolean;
+  composerRef?: React.RefObject<HTMLTextAreaElement | null>;
+  topSlot?: React.ReactNode;
+  onClose?: () => void;
+};
+
+function ReplyRecipient({
+  activeTarget,
+  topicTitle,
+  replyTargetId,
+  onSelectReplyTarget,
+  onClose,
+}: Pick<
+  StickyReplyComposerProps,
+  "topicTitle" | "replyTargetId" | "onSelectReplyTarget" | "onClose"
+> & { activeTarget?: DeskThreadLetter }) {
+  return (
+    <div className="flex items-center justify-between gap-2 text-[12px]">
+      <div className="flex items-center gap-2 min-w-0">
+        <span
+          className={cn(
+            "inline-flex size-4.5 shrink-0 items-center justify-center rounded-full border text-[9.5px] font-semibold",
+            avatarToneClass(activeTarget?.sender || "Vernier"),
+          )}
+        >
+          {avatarInitial(activeTarget?.sender || "Vernier")}
+        </span>
+        <span className="font-medium text-foreground shrink-0">
+          {activeTarget?.sender || "Vernier"}
+        </span>
+        <span className="truncate text-muted-foreground">
+          {replyTargetId !== null && activeTarget
+            ? `Ответ на #${activeTarget.id}`
+            : topicTitle}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-1 shrink-0">
+        {replyTargetId !== null && (
+          <button
+            type="button"
+            onClick={() => onSelectReplyTarget(null)}
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-surface-subtle hover:text-foreground cursor-pointer"
+          >
+            <span>К треду</span>
+            <X className="size-3" />
+          </button>
+        )}
+        {onClose && (
+          <button
+            type="button"
+            onClick={onClose}
+            title="Свернуть (Esc)"
+            aria-label="Свернуть форму ответа"
+            className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
+          >
+            <X className="size-3.5" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function ReplyEditor({
+  composerRef,
+  draft,
+  onDraftChange,
+  onClose,
+  taskCode,
+  isMutating,
+  onSubmit,
+}: Pick<
+  StickyReplyComposerProps,
+  | "composerRef"
+  | "draft"
+  | "onDraftChange"
+  | "onClose"
+  | "taskCode"
+  | "isMutating"
+> & {
+  onSubmit: (event: React.FormEvent) => void;
+}) {
+  return (
+    <div className="flex items-end gap-2 rounded-xl border border-border bg-surface-subtle/50 px-3 py-1.5 focus-within:border-border-strong focus-within:bg-surface transition-colors">
+      <textarea
+        ref={composerRef}
+        rows={draft.includes("\n") ? Math.min(4, draft.split("\n").length) : 1}
+        value={draft}
+        onChange={(e) => onDraftChange(e.target.value)}
+        onKeyDown={(e) => {
+          if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && draft.trim()) {
+            e.preventDefault();
+            onSubmit(e);
+          } else if (e.key === "Escape" && onClose) {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+        placeholder={`Написать ответ в ${taskCode}…`}
+        className="min-h-[26px] max-h-[120px] flex-1 resize-none bg-transparent py-1 text-[13px] leading-snug text-foreground placeholder:text-muted-foreground focus:outline-none"
+      />
+      <button
+        type="submit"
+        disabled={isMutating || !draft.trim()}
+        title="Отправить (⌘↵)"
+        aria-label="Отправить ответ"
+        className="inline-flex size-7 shrink-0 items-center justify-center rounded-full border border-foreground/24 bg-surface-subtle text-foreground transition-all hover:border-foreground/38 hover:bg-surface-hover disabled:opacity-35 cursor-pointer disabled:cursor-default"
+      >
+        <ArrowUp className="size-3.5 stroke-[2.25]" />
+      </button>
+    </div>
+  );
+}
+
+/**
+ * Bottom-docked persistent reply composer (always visible without scrolling past 22 messages).
+ * Matches the original vrn-desk ergonomic footer with Cal.com / coss ui tactile polish.
+ */
+export function StickyReplyComposer({
+  taskCode,
+  topicTitle,
+  letters,
+  replyTargetId,
+  onSelectReplyTarget,
+  draft,
+  onDraftChange,
+  onSendReply,
+  isMutating,
+  composerRef,
+  topSlot,
+  onClose,
+}: StickyReplyComposerProps) {
+  const activeTarget =
+    letters.find((l) => l.id === replyTargetId) ?? defaultReplyTarget(letters);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!draft.trim() || isMutating) return;
+    onSendReply(draft.trim(), activeTarget?.id);
+    onDraftChange("");
+  };
+
+  return (
+    <div className="shrink-0 border-t border-border-subtle bg-surface/95 backdrop-blur-md">
+      {topSlot && (
+        <div className="border-b border-border-subtle px-5 py-2">{topSlot}</div>
+      )}
+      <form
+        onSubmit={handleSubmit}
+        className="mx-auto max-w-[740px] px-5 py-2.5 space-y-1.5"
+      >
+        <ReplyRecipient
+          activeTarget={activeTarget}
+          topicTitle={topicTitle}
+          replyTargetId={replyTargetId}
+          onSelectReplyTarget={onSelectReplyTarget}
+          onClose={onClose}
+        />
+        <ReplyEditor
+          composerRef={composerRef}
+          draft={draft}
+          onDraftChange={onDraftChange}
+          onClose={onClose}
+          taskCode={taskCode}
+          isMutating={isMutating}
+          onSubmit={handleSubmit}
+        />
+        {/* Privacy & shortcut hint */}
+        <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <span className="inline-flex items-center gap-1">
+            <CornerDownRight className="size-3" />
+            Ответ сохранится только в этом проекте
+          </span>
+          <span className="hidden sm:inline-flex items-center gap-1">
+            <Kbd>⌘↵</Kbd> отправить
+          </span>
+        </div>
+      </form>
+    </div>
+  );
+}

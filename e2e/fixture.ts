@@ -1,0 +1,269 @@
+import { test as base, expect } from "@playwright/test";
+import { join } from "node:path";
+
+const origin = "https://desk.test";
+const now = "2026-03-15T09:00:00Z";
+const repo = "fixture";
+export const taskTitle = "Экспорт отчётов";
+export const externalTitle = "Внешний запрос на выгрузку";
+const taskId = "reports";
+const baseSha = "a".repeat(40);
+const parts = [
+  { key: "R1", text: "Подготовить CSV", path: "reports/csv.txt", sha: "b".repeat(40), request: 11 },
+  { key: "R2", text: "Подготовить Excel", path: "reports/excel.txt", sha: "c".repeat(40), request: 12 },
+];
+const review = { plan: 1, at: now, when: now, reason: "" };
+const state = {
+  project: repo,
+  scope: "local",
+  repos: { [repo]: { Branch: "main", Key: repo, Path: "" } },
+  merges: [],
+  data: {
+    rev: 12,
+    sources: [],
+    tasks: [
+      {
+        id: taskId,
+        number: 280,
+        title: taskTitle,
+        kind: "work",
+        repo,
+        branch: "main",
+        request: 10,
+        plan: 1,
+        state: "results_due",
+        verdict: "approve",
+        history: [
+          {
+            ...review,
+            id: 10,
+            key: null,
+            decision: "approve",
+            body: JSON.stringify(parts.map(({ text, path }) => ({ Text: text, Paths: [path] }))),
+          },
+          ...parts.map(({ key, text, sha, request }) => ({
+            ...review,
+            key,
+            id: request,
+            body: `Проверка результата. ${text}.`,
+            checkout: { branch: "feat/reports", base: baseSha, run: request },
+            commits: { [repo]: sha },
+            ref: sha,
+            decision: key === "R1" ? "approve" : "",
+          })),
+        ],
+        parts: parts.map(({ key, text, path, sha, request }) => ({
+          key,
+          text,
+          request,
+          version: 1,
+          state: key === "R1" ? "accepted" : "review",
+          paths: [path],
+          commits: { [repo]: sha },
+          due: [],
+        })),
+        runs: [],
+      },
+      {
+        id: "archive",
+        number: 281,
+        title: "Архив отчётов",
+        kind: "work",
+        repo,
+        branch: "main",
+        state: "needs_plan",
+        parts: [],
+        history: [],
+        runs: [],
+      },
+    ],
+    letters: [
+      {
+        id: 1,
+        task: taskId,
+        thread: "linked",
+        title: "Проверка формата",
+        body: "Формат `Excel` проверен.",
+        created_at: now,
+        sender: "Коллега",
+        status: "pending",
+        provenance: {
+          channel: "local",
+          integrity: "untrusted",
+          status: "pending",
+        },
+      },
+      {
+        id: 3,
+        task: null,
+        thread: "external",
+        title: externalTitle,
+        body: "Добавить выгрузку",
+        created_at: now,
+        sender: "Коллега",
+        status: "pending",
+        provenance: {
+          channel: "eml",
+          sender_kind: "human",
+          integrity: "untrusted",
+          status: "quarantined",
+        },
+      },
+    ],
+  },
+};
+
+const knowledge = {
+  branch: "main",
+  sha: baseSha,
+  specs: [{
+    name: "mail",
+    path: "openspec/specs/mail/spec.md",
+    body: "# Почта и переписка\n\n## Requirements\n\n### Requirement: Формат письма\n\nСообщения сохраняют тему письма.",
+    requirements: [{ name: "Формат письма", scenarios: [] }],
+  }],
+  adrs: [],
+  architecture: {
+    system: { id: "fixture", name: "Desk" },
+    components: [],
+    containers: [],
+    relations: [],
+    people: [],
+    external: [],
+    traces: [],
+  },
+  components: [],
+  map: { components: [] },
+};
+
+const jsonFixtures: Record<string, unknown> = {
+  "/api/state": state,
+  "/api/knowledge": knowledge,
+  "/api/revision": state.data.rev,
+  "/api/day": {
+    rev: state.data.rev,
+    date: now.slice(0, 10),
+    active_runs: [],
+    priorities: [],
+    merges: {
+      completed_count: 1,
+      recent: [{ task: "VRN-281", branch: "feat/archive", sha: baseSha, recorded_at: now }],
+    },
+  },
+  "/api/claims": { claims: [] },
+  "/api/runners": { presets: [], runners: [] },
+  "/api/coordinator/status": {
+    mode: "off",
+    max_parallel: 2,
+    wave_budget: 6,
+    wave_used: 0,
+    default_profile: "agy",
+    paused_by_breaker: false,
+    rev: state.data.rev,
+    active_count: 0,
+    ready_count: 0,
+    stalled_count: 0,
+    dispatches: [],
+    waiting: [],
+    runners: [],
+  },
+  "/api/coordinator/chief/status": {
+    rev: state.data.rev, state_digest: baseSha, pending_cards: 0, card_counts: {},
+    settings: { chief_enabled: false, coalesce_window_ms: 1000, intervention_budget_pct: 10, max_turns_per_session: 20, updated_at: now },
+    coalescer: { batches_flushed: 0, budget: { budget_pct: 10, cards_created: 0, deferred_count: 0, escalation_pct: 0, exceeded: false, processed_events: 0 }, dropped_self_trigger: 0, events_collapsed: 0,
+      events_ingested: 0, pending_events: 0, pending_unique: 0, suppressed_cooldown: 0, suppressed_quiet: 0 },
+  },
+  "/api/coordinator/cards": { rev: state.data.rev, state_digest: baseSha, cards: [] },
+  "/api/coordinator/intake": { jobs: [] },
+  "/api/coordinator/chief/sessions": { active_session_id: 0, sessions: [] },
+  "/api/coordinator/chief/turns": { rev: state.data.rev, state_digest: baseSha, cards: [], turns: [] },
+  "/api/coordinator/autonomy": {
+    rev: state.data.rev, autonomy_mode: "strict", audit_sample_pct: 10, merge_veto_seconds: 30,
+    pending_merges: [], recent_merges: [], audit_log: [],
+  },
+  "/api/coordinator/runners": { default_profile: "agy", runners: [] },
+  "/api/plan-diff/10": { files: [] },
+  "/api/plan-diff/11": { files: [] },
+  "/api/plan-diff/12": { files: [] },
+};
+
+function knowledgeDoc(url: URL) {
+  const path = url.searchParams.get("path");
+  const spec = knowledge.specs.find((s) => s.path === path);
+  if (!spec) return undefined;
+  return {
+    path: spec.path,
+    title: "Почта и переписка",
+    category: "spec",
+    branch: knowledge.branch,
+    sha: knowledge.sha,
+    body: spec.body,
+  };
+}
+
+function gitDiff(url: URL) {
+  const part = parts.find(({ sha }) => sha === url.searchParams.get("head"));
+  if (!part || url.searchParams.get("base") !== baseSha) return undefined;
+  return {
+    repo,
+    base: baseSha,
+    head: part.sha,
+    files: [{
+      path: part.path,
+      status: "modified",
+      patch: `@@ -1 +1 @@\n-Черновик\n+${part.text}\n`,
+    }],
+  };
+}
+
+export const test = base.extend<{ openDesk: (entry: string) => Promise<void> }>({
+  openDesk: async ({ page, context }, use) => {
+    await page.clock.setFixedTime(new Date(now));
+    await page.addInitScript(() => {
+      Object.defineProperty(window, "EventSource", {
+        value: class {
+          addEventListener() {}
+          close() {}
+        },
+      });
+    });
+
+    const unexpected: string[] = [];
+    await context.route("**/*", (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      const path = url.pathname;
+      if (url.origin === origin && request.method() === "GET") {
+        if (["/", "/app.js", "/style.css", "/mark.svg", "/boot-init.js"].includes(path) ||
+            /^\/assets\/[\w.-]+\.(?:js|css)$/.test(path)) {
+          return route.fulfill({
+            path: join(__dirname, "../internal/desk/ui/dist", path === "/" ? "index.html" : path),
+          });
+        }
+        if (path === "/api/review-artifacts" && parts.some(({ request }) => String(request) === url.searchParams.get("request_id"))) {
+          return route.fulfill({ json: { artifacts: [] } });
+        }
+        const json = path === "/api/git/diff"
+          ? gitDiff(url)
+          : path === "/api/knowledge/doc"
+            ? knowledgeDoc(url)
+            : jsonFixtures[path];
+        if (json !== undefined) return route.fulfill({ json });
+      }
+      unexpected.push(`${request.method()} ${url.href}`);
+      return route.abort();
+    });
+
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("console", (message) => {
+      if (message.type() === "error") errors.push(message.text());
+    });
+    await use(async (entry) => {
+      await page.goto(origin + "/" + entry);
+      await page.locator("#vrn-boot-splash").waitFor({ state: "detached" });
+    });
+    expect.soft(unexpected, "requests outside the fixture").toEqual([]);
+    expect.soft(errors, "browser errors").toEqual([]);
+  },
+});

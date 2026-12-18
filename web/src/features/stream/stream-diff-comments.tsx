@@ -1,0 +1,282 @@
+import type { StateSnapshot } from "@/api/generated/model";
+import type { DeskDiffComment, RawDeskData } from "@/api/desk/types";
+import type { InlineComment } from "@/components/ui/code-diff";
+import type { MockDiffFile } from "@/data/mock-desk-types";
+import type { StreamEntity } from "@/lib/stream-items";
+
+export interface UnifiedRemark {
+  id: string;
+  source: "text" | "code";
+  anchor: string;
+  note: string;
+  filePath?: string;
+  lineNum?: number;
+  lineKey?: string;
+  commitSha?: string;
+}
+
+export interface EntityGitDiffTarget {
+  repo?: string;
+  base?: string;
+  head: string;
+}
+
+export interface EntityDiffTarget extends EntityGitDiffTarget {
+  id: string;
+  label: string;
+  kind: "merge" | "oob" | "history" | "fallback";
+  partKey?: string;
+  requestId?: number;
+  decision?: string;
+  at?: string;
+}
+
+export interface DiffFocusTarget {
+  partKey?: string;
+  commitSha?: string;
+  requestId?: number;
+  filePath?: string;
+  lineNum?: number;
+  seq?: number;
+}
+
+export interface PendingPlanCheckParams {
+  planRequestId: number;
+  planRev: number;
+  artifactRef: string;
+}
+
+const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
+
+export function collectEntityDiffTargets(entity: StreamEntity): EntityDiffTarget[] {
+  const targets: EntityDiffTarget[] = [];
+  const seen = new Set<string>();
+
+  const pushTarget = (t: EntityDiffTarget) => {
+    const dedupeKey = `${t.kind}:${t.partKey ?? ""}:${t.base?.toLowerCase() ?? ""}..${t.head.toLowerCase()}`;
+    if (seen.has(dedupeKey)) return;
+    seen.add(dedupeKey);
+    targets.push(t);
+  };
+
+  const merge = entity.liveRef?.merge;
+  if (merge?.sha && GIT_SHA_RE.test(merge.sha.trim())) {
+    const head = merge.sha.trim();
+    const rawBase = merge.targetHead?.trim();
+    const base = rawBase && GIT_SHA_RE.test(rawBase) ? rawBase : undefined;
+    pushTarget({
+      id: `merge:${head}`,
+      label: "Слияние L4",
+      kind: "merge",
+      repo: merge.repo || undefined,
+      base,
+      head,
+    });
+  }
+
+  if (entity.oobCommit?.commitSha && GIT_SHA_RE.test(entity.oobCommit.commitSha.trim())) {
+    const head = entity.oobCommit.commitSha.trim();
+    const rawBase = entity.oobCommit.parentSha?.trim();
+    const base = rawBase && GIT_SHA_RE.test(rawBase) ? rawBase : undefined;
+    pushTarget({
+      id: `oob:${head}`,
+      label: `OOB · ${head.slice(0, 7)}`,
+      kind: "oob",
+      repo: entity.oobCommit.repo || undefined,
+      base,
+      head,
+    });
+  }
+
+  const validHistory = entity.history.filter(
+    (h) => Boolean(h.commitSha && GIT_SHA_RE.test(h.commitSha.trim())),
+  );
+  const partKeyCounts = new Map<string, number>();
+  for (const h of validHistory) {
+    if (h.key) {
+      partKeyCounts.set(h.key, (partKeyCounts.get(h.key) ?? 0) + 1);
+    }
+  }
+
+  for (const h of validHistory) {
+    const head = h.commitSha!.trim();
+    const rawBase = h.baseSha?.trim();
+    const base = rawBase && GIT_SHA_RE.test(rawBase) ? rawBase : undefined;
+    const partKey = h.key?.trim() || undefined;
+    const duplicateKey = partKey ? (partKeyCounts.get(partKey) ?? 0) > 1 : false;
+    const label = partKey
+      ? duplicateKey
+        ? `${partKey} · ${head.slice(0, 7)}`
+        : partKey
+      : head.slice(0, 7);
+    pushTarget({
+      id: `hist:${h.id}:${partKey ?? head.slice(0, 7)}`,
+      label,
+      kind: "history",
+      partKey,
+      requestId: h.id,
+      decision: h.decision || undefined,
+      at: h.at || undefined,
+      repo: h.repo || undefined,
+      base,
+      head,
+    });
+  }
+
+  if (targets.length === 0) {
+    const fallbackSha = entity.sha?.trim();
+    if (fallbackSha && GIT_SHA_RE.test(fallbackSha)) {
+      pushTarget({
+        id: `sha:${fallbackSha}`,
+        label: fallbackSha.slice(0, 7),
+        kind: "fallback",
+        head: fallbackSha,
+      });
+    }
+  }
+
+  return targets;
+}
+
+export function resolveEntityGitDiffTarget(entity: StreamEntity): EntityGitDiffTarget | null {
+  const first = collectEntityDiffTargets(entity)[0];
+  if (!first) return null;
+  const out: EntityGitDiffTarget = { head: first.head };
+  if (first.repo) out.repo = first.repo;
+  if (first.base) out.base = first.base;
+  return out;
+}
+
+export function matchFocusTarget(
+  targets: EntityDiffTarget[],
+  focus?: DiffFocusTarget,
+): EntityDiffTarget | undefined {
+  if (!focus || targets.length === 0) return undefined;
+  if (typeof focus.requestId === "number") {
+    const byReq = targets.find((t) => t.requestId === focus.requestId);
+    if (byReq) return byReq;
+  }
+  if (focus.commitSha) {
+    const needle = focus.commitSha.trim().toLowerCase();
+    const bySha = targets.find(
+      (t) => t.head.toLowerCase() === needle || t.head.toLowerCase().startsWith(needle),
+    );
+    if (bySha) return bySha;
+  }
+  if (focus.partKey) {
+    const keyUpper = focus.partKey.trim().toUpperCase();
+    const byPart = targets.find((t) => t.partKey?.toUpperCase() === keyUpper);
+    if (byPart) return byPart;
+  }
+  return undefined;
+}
+
+function resolveCommentLineKey(
+  filePath: string,
+  lineNumber: number,
+  lineKey: string | undefined,
+  files: MockDiffFile[],
+): string {
+  const file = files.find((f) => f.filePath === filePath);
+  if (file) {
+    if (lineKey && lineKey.startsWith(`${filePath}:`)) {
+      const idx = Number(lineKey.slice(filePath.length + 1));
+      if (Number.isInteger(idx) && idx >= 0 && idx < file.lines.length) return lineKey;
+    }
+    const idx = file.lines.findIndex((l) => l.newLine === lineNumber || l.oldLine === lineNumber);
+    if (idx >= 0) return `${filePath}:${idx}`;
+  }
+  return lineKey || `n-${lineNumber}`;
+}
+
+export function buildDiffCommentsByFile(
+  remarks: UnifiedRemark[],
+  entity: StreamEntity,
+  activeTarget: EntityDiffTarget | null,
+  diffFiles: MockDiffFile[],
+): Record<string, InlineComment[]> {
+  const map: Record<string, InlineComment[]> = {};
+  const persisted: DeskDiffComment[] = [];
+  const activeHead = activeTarget?.head?.toLowerCase();
+  for (const h of entity.history) {
+    if (!h.diffComments?.length) continue;
+    const matchReq = activeTarget?.requestId && h.id === activeTarget.requestId;
+    const matchSha = activeHead && h.commitSha?.toLowerCase().startsWith(activeHead.slice(0, 7));
+    if (matchReq || matchSha || !activeTarget) persisted.push(...h.diffComments);
+  }
+  for (const dc of persisted) {
+    const list = map[dc.filePath] ?? [];
+    list.push({
+      id: `srv-${dc.id}`,
+      filePath: dc.filePath,
+      lineKey: resolveCommentLineKey(dc.filePath, dc.lineNumber, dc.lineKey, diffFiles),
+      lineNumber: dc.lineNumber,
+      commitSha: dc.commitSha,
+      readOnly: true,
+      author: dc.author || "Вы",
+      text: dc.body,
+      time: "возврат L3",
+    });
+    map[dc.filePath] = list;
+  }
+  for (const r of remarks) {
+    if (r.source !== "code" || !r.filePath) continue;
+    const list = map[r.filePath] ?? [];
+    list.push({
+      id: r.id,
+      filePath: r.filePath,
+      lineKey: resolveCommentLineKey(r.filePath, r.lineNum ?? 1, r.lineKey, diffFiles),
+      lineNumber: r.lineNum ?? 1,
+      commitSha: r.commitSha ?? activeTarget?.head,
+      author: "Вы",
+      text: r.note,
+      time: "черновик",
+    });
+    map[r.filePath] = list;
+  }
+  return map;
+}
+
+export function resolvePendingPlanCheckParams(
+  entity: StreamEntity,
+  snapshot?: StateSnapshot,
+): PendingPlanCheckParams | null {
+  const rawTasks = ((snapshot?.data as RawDeskData | undefined)?.tasks ?? []) as Array<{
+    id?: string;
+    number?: number;
+    plan?: number | null;
+    request?: number | null;
+    verdict?: string | null;
+    history?: Array<{
+      id?: number | null;
+      plan?: number | null;
+      key?: string | null;
+      decision?: string | null;
+      ref?: string | null;
+    }> | null;
+  }>;
+  if (rawTasks.length === 0) return null;
+  const taskId = entity.taskItem?.id || entity.liveRef?.taskId;
+  const rawTask = rawTasks.find(
+    (t) =>
+      (taskId && t.id === taskId) ||
+      (typeof t.number === "number" && `VRN-${t.number}` === entity.code),
+  );
+  if (!rawTask || rawTask.verdict) return null;
+
+  const planRequestId =
+    typeof rawTask.request === "number" && rawTask.request > 0 ? rawTask.request : 0;
+  const planEntry = (rawTask.history ?? []).find(
+    (h) => h.id === planRequestId && !h.key && !h.decision,
+  );
+  const planRev =
+    typeof rawTask.plan === "number" && rawTask.plan > 0
+      ? rawTask.plan
+      : typeof planEntry?.plan === "number" && planEntry.plan > 0
+        ? planEntry.plan
+        : 0;
+  const artifactRef = planEntry?.ref?.trim() ?? "";
+  if (planRequestId <= 0 || planRev <= 0 || !artifactRef) return null;
+
+  return { planRequestId, planRev, artifactRef };
+}

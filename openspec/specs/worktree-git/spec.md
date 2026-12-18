@@ -1,0 +1,262 @@
+# worktree-git Specification
+
+## Purpose
+
+В рабочем проекте запуск ограничивает изменения согласованными путями. Слияние выполняет разработчик. Исторические материалы: [проверка записи](../../../docs/specs/write-check.md), [проверка Git](../../../docs/specs/git.md), [слияние из письма](../../../docs/specs/merge-mail.md).
+
+## Requirements
+
+### Requirement: Запуск части в рабочей копии
+
+Desk SHALL привязывать запуск к части утверждённого плана, проекту, каталогу Git, рабочей ветке и исходному SHA. Проверка пересечений и регистрация запуска SHALL выполняться в одной транзакции. Каталог в списке путей оканчивается на косую черту, имя файла задаётся целиком.
+
+#### Scenario: Независимые области
+
+- **WHEN** две части используют каталоги reports/csv/ и reports/csv-old/ в разных рабочих копиях на отдельных ветках
+- **THEN** обе части получают действующие запуски
+- Test: `internal/desk/writecheck_test.go#TestWriteCheckTwoWorktrees`
+
+#### Scenario: Одновременный запуск двух задач на общих путях
+
+- **WHEN** одна задача занимает reports/, другая запрашивает reports/x.csv в другой копии с той же ревизией
+- **THEN** зарегистрирован один запуск, проигравший запрос после обновления ревизии указывает на конфликт с занятой задачей
+- Test: `internal/desk/writecheck_test.go#TestWriteScopeConcurrentStarts`
+
+### Requirement: Разрешение перед записью
+
+Подключённый инструмент SHALL вызвать check-write перед каждой операцией со всеми её путями. Только успешный ответ для текущего запуска, части и ревизии разрешает эту операцию. Проверка не записывает файлы, не меняет ревизию и не блокирует сторонние процессы.
+
+#### Scenario: Независимость при остановке L3
+
+- **WHEN** при действующих запусках для Excel и CSV открывается запрос L3 по Excel, а коллега отвечает на него текстом
+- **THEN** запись Excel отклоняется без изменения байтов, CSV сохраняется, для Excel после решения владельца нужна новая проверка
+- Test: `internal/desk/writecheck_test.go#TestWriteCheckTwoWorktrees`
+
+#### Scenario: Нет подтверждения сервера
+
+- **WHEN** ответ сервера не подтверждает текущую операцию или содержит данные другого запуска
+- **THEN** клиент завершает проверку с ошибкой без разрешающего вывода
+- Test: `cmd/vrn-agent/check_write_test.go#TestCheckWrite`
+
+#### Scenario: Выход за границы рабочей копии
+
+- **WHEN** один из путей переименования выходит из области, содержит переход на родительский каталог или проходит по символической ссылке
+- **THEN** операция целиком отклоняется
+- Test: `internal/gitcheck/scope_test.go#TestCheckWritePaths`
+
+#### Scenario: Пустая область
+
+- **WHEN** для части нет разрешённых путей и в предъявленном коммите есть изменения относительно начала запуска
+- **THEN** Desk отклоняет проверку записи и подачу изменённого дерева
+- Test: `internal/desk/writecheck_test.go#TestWriteScopeSubmissionAndReapproval`
+
+### Requirement: Сверка результата с запуском
+
+Desk SHALL сверять текущий HEAD рабочего дерева с предъявленным полным SHA, проверять достижимость базы запуска и сравнивать деревья обоих коммитов. Область проверки включает добавления, удаления, изменения и оба имени при переименовании.
+
+#### Scenario: Исправление отклонённого коммита
+
+- **WHEN** в коммите обнаружен посторонний файл и исполнитель исключает его из результата
+- **THEN** первый отказ сохраняет запуск, старый SHA не проходит, исправленный HEAD можно предъявить в том же запуске
+- Test: `internal/desk/writecheck_test.go#TestWriteScopeSubmissionAndReapproval`
+
+#### Scenario: Переименование через границу
+
+- **WHEN** разрешено только исходное или только новое имя переименованного файла
+- **THEN** сравнение деревьев выявляет второе имя вне разрешённой области независимо от состояния индекса
+- Test: `internal/gitcheck/scope_test.go#TestCheckDiffUsesExactTreesAndBothRenamePaths`
+
+### Requirement: Локальное слияние L4
+
+Почта SHALL запрашивать отдельное подтверждение разработчика для локального слияния (fast-forward или бесконтактное 3-way слияние через `git merge-tree` под блокировкой `gofrs/flock` согласно [ADR-0007](../../../docs/adr/ADR-0007-contactless-merge-and-sync.md)). Desk SHALL сверить ревизию проекта, пару веток, обе вершины, рабочие копии и приёмку всей входящей цепочки. Если целевая ветка открыта в чистом рабочем дереве проекта без отслеживаемых правок и индекса, слияние SHALL обновлять открытую ветку (`updateCheckout`), блокируя грязное рабочее дерево, устаревшую вкладку и нерассмотренные коммиты. При конфликте расхождения ветка синхронизируется через `request_sync` и `merge-sync`. Приёмка кода сама по себе оставляет задачу в состоянии merge_due.
+
+#### Scenario: Общее слияние двух задач
+
+- **WHEN** разработчик подтверждает слияние цепочки из двух принятых коммитов на свободную целевую ветку
+- **THEN** перемещается целевая ссылка, активная рабочая копия, индекс, незакоммиченные правки и исходная ветка сохраняются
+- Test: `internal/desk/merge_test.go#TestMergeAcceptedChain`
+
+#### Scenario: Пропущен промежуточный коммит
+
+- **WHEN** между двумя принятыми коммитами оказался коммит без приёмки
+- **THEN** Desk отклоняет слияние без изменения Git и решений
+- Test: `internal/desk/merge_test.go#TestMergeRejectsUnreviewedChanges`
+
+#### Scenario: Бесконтактное 3-way слияние разошедшихся веток
+
+- **WHEN** целевая ветка ушла вперёд без конфликтов с принятой веткой задачи и разработчик подтверждает слияние в Почте
+- **THEN** `gitcheck` строит двухродительский коммит через `git merge-tree`, обновляет ссылку и подтверждает L0 для обоих принятых SHA
+- Test: `internal/desk/merge_test.go#TestMergeThreeWayDivergedAndL0Proof`
+
+#### Scenario: Обновление открытой чистой целевой ветки и блокировка грязного дерева
+
+- **WHEN** целевая ветка открыта в зарегистрированном каталоге проекта: при чистом рабочем дереве слияние разрешается с `updateCheckout`, а при незакоммиченных отслеживаемых правках или в режиме простого fast-forward без `updateCheckout` слияние блокируется
+- **THEN** чистое открытое дерево обновляется без потери неотслеживаемых файлов, а грязное дерево или прямой fast-forward на занятую ветку отклоняются без изменения Git
+- Test: `internal/desk/checkout_merge_test.go#TestCheckoutMergeRequiresCurrentModeAndCleanTarget`
+- Test: `internal/gitcheck/fastforward_test.go#TestFastForwardRejectsOccupiedTarget`
+
+#### Scenario: Синхронизация при конфликте через merge-sync
+
+- **WHEN** ветка задачи расходится с целевой веткой и агент выполняет `vrn agent merge-sync` в рабочем worktree
+- **THEN** чистое расхождение вливается автоматически, а при конфликте сохраняются маркеры с поддержкой `--continue` и `--abort` до слияния в Почте
+- Test: `cmd/vrn-agent/merge_sync_test.go#TestMergeSyncCleanDiverged`
+- Test: `cmd/vrn-agent/merge_sync_test.go#TestMergeSyncConflictMarkersAndContinue`
+- Test: `internal/desk/checkout_merge_test.go#TestMergeOpenTargetAfterSync`
+
+### Requirement: Подтверждение факта слияния L0
+
+Desk SHALL независимо проверить достижимость каждого принятого SHA из локальной целевой ветки и сохранить проверенную вершину для каждой актуальной подачи.
+
+#### Scenario: Разработчик слил изменения вне Почты
+
+- **WHEN** целевая ветка теперь содержит часть принятых SHA
+- **THEN** при очередной сверке закрываются только подтверждённые задачи, остальные принятые версии ждут включения
+- Test: `internal/desk/gitwatch_test.go#TestWatchGit`
+
+#### Scenario: Сбой после изменения ссылки
+
+- **WHEN** Git уже передвинул целевую ветку, а запись факта в PostgreSQL завершилась ошибкой
+- **THEN** повторная сверка восстанавливает подтверждение без повторного слияния
+- Test: `internal/desk/merge_test.go#TestMergeRecoversProof`
+
+### Requirement: Проверка итогового дерева до слияния
+
+CTX SHALL проверять совместимость итогового дерева при трёхстороннем слиянии до обновления целевой ветки. Отсутствие конфликта Git не подтверждает прохождение тестов.
+
+#### Scenario: Несовместимые изменения
+- **WHEN** две ветки меняют разные файлы и вместе ломают тест
+- **THEN** целевая ветка остаётся на месте и виден результат проверки
+- Test: `internal/desk/merge_checks_test.go#TestMergeRejectsIncompatibleGreenBranches`
+
+#### Scenario: Новая вершина
+- **WHEN** источник или цель изменились за время проверки
+- **THEN** старый кандидат не применяется, требуется новый расчёт
+- Test: `internal/gitcheck/integration_candidate_test.go#TestIntegrationRejectsMismatch`
+
+#### Scenario: Успех
+- **WHEN** подтверждены итоговое дерево и набор проверок, обе вершины актуальны
+- **THEN** слияние доступно по решению L4 без ручного переноса файлов
+- Test: `internal/desk/merge_test.go#TestMergeThreeWayDivergedAndL0Proof`
+
+### Requirement: Выполнять долгую проверку слияния независимо от HTTP-соединения
+
+Почта SHALL сохранять команду слияния до фоновой проверки, показывать её состояние при обрыве связи и исключать автоматический повтор записи Git.
+
+#### Scenario: Долгая проверка
+- **WHEN** соединение закрыто после регистрации команды
+- **THEN** повторный запрос состояния доступен по тому же идентификатору без повторного слияния
+- Test: `internal/desk/merge_background_test.go#TestBackgroundMergeDisconnect`
+
+#### Scenario: Перезапуск
+- **WHEN** команда прервана до записи ответа
+- **THEN** Почта сообщает о необходимости сверки и не повторяет запись Git
+- Test: `internal/desk/merge_background_test.go#TestBackgroundMergeRestart`
+
+#### Scenario: Публикация
+- **WHEN** при проверке изменились исходные данные
+- **THEN** изменение целевой ветки запрещено
+- Test: `internal/desk/merge_background_test.go#TestBackgroundMergeStale`
+
+### Requirement: Блокировка побочных эффектов в worktree при IFC taint и защита периметра
+
+При активной метке IFC taint сервер Desk и хуки worktree SHALL блокировать `check-write`, подачу результата и передачу запуска ошибкой `ErrTaintBlocked` (HTTP 403) до явного подтверждения оператором, работать fail-closed при потере связи в worktree и запрещать чтение или изменение `operator.token`, `connector.token` и файлов периметра harness.
+
+#### Scenario: Запрет check-write и побочных эффектов при taint до явного endorse
+
+- **WHEN** запуск имеет активный IFC taint и агент запрашивает `check-write` или побочное действие в worktree
+- **THEN** сервер отклоняет запрос с `ErrTaintBlocked` (HTTP 403) и сохраняет блокировку при попытках `stop`/`start`/`handoff` до `endorse_run`
+- Test: `internal/desk/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects`
+- Test: `internal/desk/taint_test.go#TestTaintBlockedMapsTo403AndNotProblem`
+
+#### Scenario: Fail-closed охрана worktree и защита операторских и коннекторных токенов
+
+- **WHEN** в рабочем worktree недоступен `/api/hook/binding` либо команда агента обращается к `operator.token`, `connector.token` или конфигурации хуков
+- **THEN** `pre_tool` блокирует операцию fail-closed без допуска к файловой системе и защищённым файлам периметра
+- Test: `internal/agentcli/hook_test.go#TestHookPreToolShellTaintPolicyAndFailClosedInWorktree`
+- Test: `internal/hook/policy_test.go#TestPreToolHarnessPerimeterDenied`
+- Test: `internal/hook/secrets_test.go#TestCheckSensitivePath`
+
+### Requirement: Локальные Git-хуки (pre-commit, pre-push) и периметр .git/hooks
+
+Операторский `vrn init --git-hooks` SHALL идемпотентно устанавливать управляемые блоки `# BEGIN vernier managed hook` в `.git/hooks/pre-commit` и `.git/hooks/pre-push` с сохранением пользовательских хуков. Хук `vrn hook --harness git --event pre_commit` SHALL блокировать прямой коммит в `main`/`master` без операторского `VRN_ALLOW_DIRECT_MAIN=1` и сканировать staged diff на секреты; `pre_push` и `Stop-gate` (`DefaultArchCheck`) SHALL проверять `openspec.CheckReflexion` и блокировать прямой push в `main`/`master` согласно [ADR-0017](../../../docs/adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md).
+
+#### Scenario: Идемпотентная установка Git-хуков и срабатывание pre-commit / pre-push / Stop-gate
+
+- **WHEN** оператор выполняет `vrn init --git-hooks` поверх существующих Git-хуков, а затем выполняются `pre_commit`, `pre_push` или `DefaultArchCheck`
+- **THEN** пользовательские команды в хуках сохраняются без дублирования управляемого блока, `pre_commit` блокирует прямой коммит в `main` и утечку секретов в staged diff, а `pre_push` и `DefaultArchCheck` запускают проверку `Reflexion`
+- Test: `internal/agentcli/init_test.go#TestInitGitHooksInstallerIdempotentAndPreservesExisting`
+- Test: `internal/agentcli/hook_test.go#TestHookGitPreCommitAndPrePush`
+- Test: `internal/hook/stopgate_test.go#TestDefaultArchCheckRunsReflexion`
+
+### Requirement: Обход first-parent коммитов целевой ветки и журнал слияний harness_merge_log
+
+Библиотека `gitcheck` SHALL предоставлять детерминированный обход `WalkFirstParentCommits` по `--first-parent` между прошлым и новым `HEAD` целевой ветки (обрабатывая пустой диапазон, линейную историю, 3-way merge и non-fast-forward), а сервер `vrn-desk` SHALL фиксировать собственные fast-forward и 3-way слияния в `harness_merge_log`, исключая ложные внеполосные срабатывания на штатные слияния харнесса.
+
+#### Scenario: Обход WalkFirstParentCommits и нулевые ложные срабатывания через harness_merge_log
+
+- **WHEN** `WalkFirstParentCommits` обходит пустой, линейный, 3-way merge или non-fast-forward диапазон, а Desk выполняет штатное FF или 3-way слияние с записью в `harness_merge_log`
+- **THEN** обход возвращает точный список коммитов и изменённых файлов с флагом `NonFastForward` при переписывании истории, а внеполосный наблюдатель не создаёт ложных OOB-сигналов для слияний, зарегистрированных в `harness_merge_log`
+- Test: `internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsEmptyAndSameRange`
+- Test: `internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsNormalRange`
+- Test: `internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsThreeWayMerge`
+- Test: `internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsNonFastForward`
+- Test: `internal/desk/oob_git_test.go#TestOOBHarnessFFAndThreeWayMergeZeroFalsePositives`
+
+### Requirement: Двухверсионная регрессионная проверка именованного Go-теста
+
+Изолированный оценщик `eval` и команда `vrn agent evaluate -regression` SHALL поддерживать opt-in двухверсионную регрессионную проверку именованного Go-теста (провал теста на базовом коммите и прохождение на целевом `HEAD`), отклонять недоказательные исходы (пропуск, ошибка сборки, прохождение на базе) и сохранять исходный репозиторий и ссылки Git неизменными даже при отмене или сбое.
+
+#### Scenario: Подтверждение исправления на двух версиях, отклонение ложных исходов и сохранность Git
+
+- **WHEN** `evaluate -regression` запускает новый или обновлённый Go-тест на базе и целевом `HEAD`, встречает недоказательный исход либо прерывается отменой/ошибкой
+- **THEN** подтверждённый переход `fail → pass` формирует структурированное `ScenarioEvidence`, недоказательные исходы отклоняются, а рабочее дерево и ссылки Git остаются нетронутыми
+- Test: `internal/eval/regression_test.go#TestEvaluateRegressionNewTestConfirmsFix`
+- Test: `internal/agentcli/eval_test.go#TestAgentCLIEvaluateRegressionConfirmedAndScenarioEvidence`
+- Test: `internal/eval/regression_cases_test.go#TestEvaluateRegressionRejectsNonProofOutcomes`
+- Test: `internal/agentcli/eval_test.go#TestAgentCLIEvaluateRegressionFailuresAndValidation`
+- Test: `internal/eval/regression_test.go#TestEvaluateRegressionCancelAndErrorPreserveRepoAndRefs`
+- Test: `internal/agentcli/eval_test.go#TestAgentCLIEvaluateReadOnlySuccess`
+
+### Requirement: Повторное использование общей проверки проекта для подтверждённых сценариев
+
+Desk SHALL допускать opt-in повторное использование результата общей проверки слияния проекта для подтверждённых сценариев при совпадении политики, команд проверки и версий входных зависимостей, строго отклоняя незакрытые подтверждения и инвалидируя кэш при изменении политики, команд или провале проверки.
+
+#### Scenario: Повторное использование общей проверки, смена политики и проверка версий входов
+
+- **WHEN** проект включает повторное использование общей проверки слияния, часть имеет неподтверждённые сценарии, меняется команда политики либо обновляется версия входной зависимости
+- **THEN** подтверждённая общая проверка переиспользуется только при полном совпадении всех условий, а отсутствие подтверждений, изменение политики или расхождение версий входов требуют повторного прогона
+- Test: `internal/desk/merge_verified_test.go#TestVerifiedProjectMerge`
+- Test: `internal/desk/merge_verified_test.go#TestVerifiedMergePolicy`
+- Test: `internal/desk/merge_verified_test.go#TestVerifiedMergeInputs`
+
+### Requirement: Штатная остановка и классификация прерванной фоновой проверки слияния
+
+Desk SHALL дожидаться завершения активной фоновой проверки слияния при штатной остановке (`Close`) с отклонением новых запусков и SHALL отличать прерванную/отменённую проверку от провала тестов.
+
+#### Scenario: Завершение фоновой проверки перед остановкой и статус прерванной проверки
+
+- **WHEN** сервер получает сигнал штатной остановки во время фоновой проверки слияния либо команда проверки прерывается до завершения
+- **THEN** активная проверка корректно завершается перед закрытием, а прерывание классифицируется отдельно от падения тестов
+- Test: `internal/desk/merge_background_test.go#TestBackgroundMergeDrainsBeforeClose`
+- Test: `internal/desk/merge_checks_test.go#TestMergeInterruptedCheck`
+
+### Requirement: Безопасный bootstrap git worktree add в PreToolUse на ветке main
+
+Хук `PreToolUse` на несвязанной защищённой ветке `main`/`master` SHALL разрешать безопасный bootstrap `git worktree add` строго внутри каталога `.worktrees/` репозитория, одновременно блокируя выход пути за `.worktrees/` и любые прямые правки или коммиты в `main`.
+
+#### Scenario: Разрешение bootstrap worktree внутри .worktrees/ и блокировка выхода наружу
+
+- **WHEN** агент на несвязанной ветке `main` выполняет `git worktree add -b feat/... .worktrees/... HEAD`, пытается указать путь `../escape` или редактировать файл напрямую
+- **THEN** создание worktree внутри `.worktrees/` разрешено, а выход за `.worktrees/` и прямые мутации отклоняются fail-closed
+- Test: `internal/agentcli/hook_test.go#TestHookPreToolFailClosedOnUnboundMain`
+
+### Requirement: Проверка переноса и изоляции учебных проектов
+
+Учебный контур `experiments/project-identity` SHALL воспроизводимо проверять перенос каталога проекта, откат и защиту от подмены привязки между локальными проектами.
+
+#### Scenario: Перенос каталога с откатом и блокировка подмены привязки
+
+- **WHEN** учебный проект переносится в другой каталог с откатом либо выполняется попытка подмены привязки другого проекта
+- **THEN** постоянный идентификатор сохраняется при переносе и откате, а подмена привязки отклоняется
+- Test: `experiments/project-identity/registry_test.go#TestRelocationAndRollback`
+- Test: `experiments/project-identity/registry_test.go#TestBindingSubstitution`

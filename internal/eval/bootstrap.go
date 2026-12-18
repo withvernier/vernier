@@ -1,0 +1,236 @@
+package eval
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	copyModules    = "copy-node-modules"
+	copyWebModules = "copy-web-node-modules"
+)
+
+// WorktreePolicy accepts profile names only. No shell is invoked.
+type WorktreePolicy struct {
+	BootstrapCmd string `yaml:"bootstrap_cmd"`
+}
+
+func (w WorktreePolicy) Validate() error {
+	switch w.BootstrapCmd {
+	case "", "none", copyModules, copyWebModules:
+		return nil
+	}
+	return errors.New("unsupported worktree.bootstrap_cmd")
+}
+
+func loadBootstrap(ctx context.Context, main, commit string) (string, error) {
+	const policy = ".vernier/policy.yaml"
+	if commit == "" {
+		var err error
+		commit, err = gitOutput(ctx, main, "rev-parse", "--verify", "HEAD^{commit}")
+		if err != nil {
+			return "", err
+		}
+	}
+	if !gitSHAPattern.MatchString(commit) {
+		return "", errors.New("invalid policy commit")
+	}
+	entry, err := gitOutput(ctx, main, "ls-tree", commit, "--", policy)
+	if err != nil || entry == "" {
+		return "", err
+	}
+	if !strings.HasPrefix(entry, "100644 blob ") && !strings.HasPrefix(entry, "100755 blob ") {
+		return "", errors.New("expected regular policy file")
+	}
+	raw, err := gitRaw(ctx, main, "show", commit+":"+policy)
+	if err != nil {
+		return "", err
+	}
+	var cfg struct {
+		Worktree WorktreePolicy `yaml:"worktree"`
+		Other    map[string]any `yaml:",inline"`
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+		return "", errors.New("invalid project policy")
+	}
+	if dec.Decode(new(any)) != io.EOF {
+		return "", errors.New("expected one project policy")
+	}
+	return cfg.Worktree.BootstrapCmd, cfg.Worktree.Validate()
+}
+
+type bootstrap struct {
+	profile string
+	clean   func()
+}
+
+// Both regression trees are prepared before running either test.
+func prepareBootstrap(ctx context.Context, repo, commit, runner string, dirs ...string) (bootstrap, error) {
+	common, err := resolveRepoCommonGitDir(ctx, repo)
+	if err != nil {
+		return bootstrap{}, err
+	}
+	main := filepath.Dir(common)
+	profile, err := loadBootstrap(ctx, main, commit)
+	if err != nil {
+		return bootstrap{}, fmt.Errorf("eval: bootstrap: %w", err)
+	}
+	b := bootstrap{profile: profile, clean: func() {}}
+	if profile == "" {
+		if len(dirs) == 1 {
+			b.clean = linkSharedWebNodeModules(main, repo, dirs[0])
+			return b, nil
+		}
+		if runner != "bun" {
+			return b, nil
+		}
+		for _, dir := range append(dirs, main) {
+			rel := "web"
+			if dir == main {
+				rel = "web/node_modules"
+			}
+			if _, err := os.Lstat(filepath.Join(dir, rel)); errors.Is(err, os.ErrNotExist) {
+				return b, nil
+			}
+		}
+		b.profile = copyWebModules
+	}
+	if b.profile == "none" {
+		return b, nil
+	}
+	parent := "."
+	if b.profile == copyWebModules {
+		parent = "web"
+	}
+	var roots []*os.Root
+	b.clean = sync.OnceFunc(func() {
+		for _, r := range roots {
+			_ = r.RemoveAll("node_modules")
+			_ = r.Close()
+		}
+	})
+	for _, dir := range dirs {
+		root, err := copyDependencies(ctx, filepath.Join(main, parent), filepath.Join(dir, parent))
+		if err != nil {
+			b.clean()
+			return bootstrap{}, fmt.Errorf("eval: bootstrap %s: %w", b.profile, err)
+		}
+		roots = append(roots, root)
+	}
+	return b, nil
+}
+
+func copyDependencies(ctx context.Context, src, dst string) (*os.Root, error) {
+	deps := filepath.Join(src, "node_modules")
+	for _, dir := range []string{src, deps, dst} {
+		if err := verifyNotSymlinkIfExists(dir, true); err != nil {
+			return nil, err
+		}
+	}
+	root, err := os.OpenRoot(dst)
+	if err != nil {
+		return nil, err
+	}
+	if err = root.Mkdir("node_modules", 0700); err != nil {
+		root.Close()
+		return nil, err
+	}
+	target := filepath.Join(dst, "node_modules")
+	flags := "-RP"
+	if runtime.GOOS == "darwin" {
+		flags = "-cRP"
+	}
+	cmd := exec.CommandContext(ctx, "/bin/cp", flags, deps+"/.", target)
+	err = cmd.Run()
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	if err == nil {
+		err = checkCopiedLinks(ctx, target)
+	}
+	if err != nil {
+		_ = root.RemoveAll("node_modules")
+		root.Close()
+		return nil, err
+	}
+	return root, nil
+}
+
+// Keep relative package links inside the copy and drop links to the host.
+func checkCopiedLinks(ctx context.Context, dir string) error {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		if d.Type()&os.ModeSymlink == 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		if _, err := root.Stat(rel); err != nil {
+			return os.Remove(path)
+		}
+		return nil
+	})
+}
+
+func linkSharedWebNodeModules(mainRoot, repoRoot, worktreeDir string) func() {
+	noop := func() {}
+	dstWebDir := filepath.Join(worktreeDir, "web")
+	webInfo, err := os.Lstat(dstWebDir)
+	if err != nil || !webInfo.IsDir() || webInfo.Mode()&os.ModeSymlink != 0 {
+		return noop
+	}
+	dstNodeModules := filepath.Join(dstWebDir, "node_modules")
+	if _, err := os.Lstat(dstNodeModules); !errors.Is(err, os.ErrNotExist) {
+		return noop
+	}
+
+	srcNodeModules := ""
+	for _, candidateRoot := range []string{mainRoot, repoRoot} {
+		if candidateRoot == "" {
+			continue
+		}
+		candidate := filepath.Join(candidateRoot, "web", "node_modules")
+		if info, statErr := os.Stat(candidate); statErr == nil && info.IsDir() {
+			srcNodeModules = candidate
+			break
+		}
+	}
+	if srcNodeModules == "" {
+		return noop
+	}
+	if err := os.Symlink(srcNodeModules, dstNodeModules); err != nil {
+		return noop
+	}
+
+	return sync.OnceFunc(func() {
+		if target, err := os.Readlink(dstNodeModules); err == nil && target == srcNodeModules {
+			_ = os.Remove(dstNodeModules)
+		}
+	})
+}

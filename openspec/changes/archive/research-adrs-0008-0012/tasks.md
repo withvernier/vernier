@@ -1,0 +1,3 @@
+- [x] Добавить `docs/adr/ADR-0008` — `ADR-0012` в точном формате `docs/adr/`.
+- [x] Обновить таблицу решений в `docs/adr/README.md`.
+- [x] Проверить `vrn agent spec validate`, `vrn agent adr list`, `vrn agent arch trace ADR-0008..ADR-0012` и `vrn agent test-guard -worktree`.

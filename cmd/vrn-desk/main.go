@@ -1,0 +1,333 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+	"syscall"
+	"time"
+
+	"vernier/internal/desk"
+)
+
+var (
+	buildVersion = "dev"
+	buildCommit  = ""
+	buildTime    = ""
+)
+
+func resolveDeskBuildInfo() desk.BuildInfo {
+	info := desk.BuildInfo{
+		Version:   strings.TrimSpace(buildVersion),
+		Commit:    strings.TrimSpace(buildCommit),
+		BuildTime: strings.TrimSpace(buildTime),
+	}
+	if info.Version == "" {
+		info.Version = "dev"
+	}
+	if bi, ok := debug.ReadBuildInfo(); ok {
+		var dirty bool
+		for _, setting := range bi.Settings {
+			switch setting.Key {
+			case "vcs.revision":
+				if info.Commit == "" && setting.Value != "" {
+					if len(setting.Value) > 12 {
+						info.Commit = setting.Value[:12]
+					} else {
+						info.Commit = setting.Value
+					}
+				}
+			case "vcs.time":
+				if info.BuildTime == "" {
+					info.BuildTime = setting.Value
+				}
+			case "vcs.modified":
+				dirty = setting.Value == "true"
+			}
+		}
+		if dirty && info.Commit != "" && !strings.HasSuffix(info.Commit, "-dirty") {
+			info.Commit += "-dirty"
+		}
+	}
+	if exe, err := os.Executable(); err == nil {
+		info.ExePath = exe
+	}
+	return info
+}
+
+const backupUsage = `vrn-desk backup COMMAND
+  backup create  -data DIR [-out DIR] [-backup DIR] [-dsn DSN]
+  backup verify  [-backup] DIR
+  backup restore -backup DIR [-data DIR] [--dry-run]
+  backup prune   [-dir DIR] [--keep N]`
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if len(os.Args) > 1 && os.Args[1] == "backup" {
+		if err := runBackup(ctx, os.Args[2:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "vrn-desk backup:", desk.SanitizeDSN(err.Error()))
+			os.Exit(1)
+		}
+		return
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		log.Fatal(err)
+	}
+	dir := flag.String("data", filepath.Join(home, ".vernier"), "Отдельный каталог приложения")
+	listen := flag.String("listen", "127.0.0.1", "Интерфейс прослушивания HTTP (127.0.0.1 или 0.0.0.0 в Docker)")
+	port := flag.Int("port", 8791, "Локальный порт HTTP")
+	publicHost := flag.String("public-host", "", "Ожидаемый заголовок Host на loopback (по умолчанию 127.0.0.1:<port>)")
+	repo := flag.String("repo", "", "Локальный Git-репозиторий для проверки своих задач")
+	branch := flag.String("branch", "", "Локальная целевая ветка репозитория (по умолчанию автоопределение: origin/HEAD, main, master, develop или HEAD)")
+	project := flag.Bool("project", false, "Рабочий режим без учебных данных, требуется -repo")
+	maildir := flag.String("maildir", "", "Каталог входящих файлов .eml")
+	notify := flag.Bool("notify", desk.NotifyEnabledFromEnv(), "Отправлять нативные Desktop-уведомления ОС о новых запросах L1–L3")
+	uiDir := flag.String("ui-dir", strings.TrimSpace(os.Getenv("VRN_UI_DIR")), "Каталог живых файлов UI на диске вместо встроенных ресурсов (или VRN_UI_DIR)")
+	pgMode := flag.String("pg-mode", strings.TrimSpace(os.Getenv("VRN_PG_MODE")), "Режим PostgreSQL 17: auto, system или managed (или VRN_PG_MODE)")
+	flag.Parse()
+	if strings.TrimSpace(*pgMode) != "" {
+		parsedMode, err := desk.ParsePGMode(*pgMode)
+		if err != nil {
+			log.Fatal(err)
+		}
+		if err := os.Setenv("VRN_PG_MODE", string(parsedMode)); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if !*project && *dir == filepath.Join(home, ".vernier") {
+		*dir = filepath.Join(home, ".vernier-demo")
+	}
+	if err := serve(ctx, *dir, *listen, *port, *publicHost, *repo, *branch, *project, *maildir, *notify, *uiDir); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func runBackup(ctx context.Context, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New(backupUsage)
+	}
+	sub, rest := args[0], args[1:]
+	newFlags := func(name string) *flag.FlagSet {
+		f := flag.NewFlagSet("backup "+name, flag.ContinueOnError)
+		f.SetOutput(io.Discard)
+		return f
+	}
+	var payload any
+	var err error
+	switch sub {
+	case "create":
+		f := newFlags("create")
+		dataDir := f.String("data", "", "")
+		outDir := f.String("out", "", "")
+		backupDir := f.String("backup", "", "")
+		dsn := f.String("dsn", "", "")
+		if f.Parse(rest) != nil || f.NArg() != 0 {
+			return errors.New(backupUsage)
+		}
+		payload, err = desk.BackupCreate(ctx, desk.BackupCreateOptions{
+			DataDir:   strings.TrimSpace(*dataDir),
+			OutDir:    strings.TrimSpace(*outDir),
+			BackupDir: strings.TrimSpace(*backupDir),
+			DSN:       strings.TrimSpace(*dsn),
+		})
+	case "verify":
+		f := newFlags("verify")
+		backupDir := f.String("backup", "", "")
+		if f.Parse(rest) != nil || f.NArg() > 1 {
+			return errors.New(backupUsage)
+		}
+		target := strings.TrimSpace(*backupDir)
+		if target == "" && f.NArg() == 1 {
+			target = strings.TrimSpace(f.Arg(0))
+		}
+		if target == "" {
+			return errors.New(backupUsage)
+		}
+		var m desk.BackupManifest
+		m, err = desk.BackupVerify(ctx, target)
+		if err == nil {
+			payload = map[string]any{"valid": true, "manifest": m}
+		}
+	case "restore":
+		f := newFlags("restore")
+		backupDir := f.String("backup", "", "")
+		dataDir := f.String("data", "", "")
+		dryRun := f.Bool("dry-run", false, "")
+		if f.Parse(rest) != nil || f.NArg() > 1 {
+			return errors.New(backupUsage)
+		}
+		target := strings.TrimSpace(*backupDir)
+		if target == "" && f.NArg() == 1 {
+			target = strings.TrimSpace(f.Arg(0))
+		}
+		if target == "" {
+			return errors.New(backupUsage)
+		}
+		payload, err = desk.BackupRestore(ctx, desk.BackupRestoreOptions{
+			BackupDir: target,
+			DataDir:   strings.TrimSpace(*dataDir),
+			DryRun:    *dryRun,
+		})
+	case "prune":
+		f := newFlags("prune")
+		dir := f.String("dir", "", "")
+		outDir := f.String("out", "", "")
+		keep := f.Int("keep", 5, "")
+		if f.Parse(rest) != nil || f.NArg() > 1 {
+			return errors.New(backupUsage)
+		}
+		root := strings.TrimSpace(*dir)
+		if root == "" {
+			root = strings.TrimSpace(*outDir)
+		}
+		if root == "" && f.NArg() == 1 {
+			root = strings.TrimSpace(f.Arg(0))
+		}
+		if root == "" {
+			return errors.New(backupUsage)
+		}
+		payload, err = desk.BackupPrune(ctx, root, *keep)
+	default:
+		return errors.New(backupUsage)
+	}
+	if err != nil {
+		return err
+	}
+	return json.NewEncoder(out).Encode(payload)
+}
+
+func resolveServeAddresses(listen string, port int, publicHost string) (string, string, error) {
+	bind := strings.TrimSpace(listen)
+	if bind == "" {
+		bind = "127.0.0.1"
+	}
+	if bind != "127.0.0.1" && bind != "0.0.0.0" {
+		return "", "", errors.New("параметр -listen допускает только 127.0.0.1 или 0.0.0.0")
+	}
+	if port < 0 || port > 65535 {
+		return "", "", errors.New("некорректный номер порта")
+	}
+	bindAddr := fmt.Sprintf("%s:%d", bind, port)
+
+	expected := strings.TrimSpace(publicHost)
+	if expected == "" {
+		if bind == "0.0.0.0" {
+			if port == 0 {
+				return "", "", errors.New("для -listen 0.0.0.0 требуется ненулевой -port или явный -public-host")
+			}
+			expected = fmt.Sprintf("127.0.0.1:%d", port)
+		}
+		return bindAddr, expected, nil
+	}
+	host, p, err := net.SplitHostPort(expected)
+	if err != nil || p == "" || (host != "127.0.0.1" && host != "localhost") {
+		return "", "", errors.New("параметр -public-host допускает только loopback-адрес 127.0.0.1:<port> или localhost:<port>")
+	}
+	return bindAddr, expected, nil
+}
+
+func serve(ctx context.Context, dir, listen string, port int, publicHost, repo, branch string, project bool, maildir string, notify bool, uiDir string) error {
+	bindAddr, expectedHost, err := resolveServeAddresses(listen, port, publicHost)
+	if err != nil {
+		return err
+	}
+	l, err := net.Listen("tcp4", bindAddr)
+	if err != nil {
+		return err
+	}
+	defer l.Close()
+	if expectedHost == "" {
+		expectedHost = l.Addr().String()
+	}
+	opener := desk.Open
+	if project {
+		opener = desk.OpenProject
+	}
+	app, err := opener(ctx, dir, repo, branch)
+	if err != nil {
+		return err
+	}
+	defer app.Close()
+	actualPort := port
+	if addr, ok := l.Addr().(*net.TCPAddr); ok && addr.Port > 0 {
+		actualPort = addr.Port
+	}
+	unregisterPort := app.RegisterRuntimePort(actualPort)
+	defer unregisterPort()
+	desk.SetBuildInfo(resolveDeskBuildInfo())
+	if notify {
+		app.SetNotifier(desk.NewOSNotifier())
+	}
+	if trimmedUI := strings.TrimSpace(uiDir); trimmedUI != "" {
+		app.SetUIDir(trimmedUI)
+	}
+	if project {
+		watcher, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			app.WatchGit(watcher)
+		}()
+		defer func() { stop(); <-done }()
+	}
+	if maildir != "" {
+		watcher, stop := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			ticker := time.NewTicker(15 * time.Second)
+			defer ticker.Stop()
+			last := ""
+			for {
+				count, problem := app.ImportMail(watcher, maildir)
+				if watcher.Err() != nil {
+					return
+				}
+				if count > 0 {
+					log.Printf("Новых писем: %d", count)
+				}
+				if problem != nil {
+					if problem.Error() != last {
+						log.Print(problem)
+					}
+					last = problem.Error()
+				} else {
+					last = ""
+				}
+				select {
+				case <-watcher.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+		defer func() { stop(); <-done }()
+	}
+	srv := &http.Server{Handler: app.Handler(expectedHost), ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout: 15 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
+	done := make(chan error, 1)
+	go func() { done <- srv.Serve(l) }()
+	log.Printf("Vernier  http://%s (listen %s)  |  %s", expectedHost, l.Addr(), dir)
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		c, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		defer cancel()
+		_ = app.ShutdownEvents(c)
+		return srv.Shutdown(c)
+	}
+}

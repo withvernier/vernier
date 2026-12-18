@@ -1,0 +1,493 @@
+import type {
+  CoordinatorActionCardView,
+  CoordinatorCardDecideRequest,
+  CoordinatorCardDecideResponse,
+  CoordinatorCardsListResponse,
+  CoordinatorChiefResetRequest,
+  CoordinatorChiefSettingsView,
+  CoordinatorChiefStatusResponse,
+  CoordinatorChiefWakeRequest,
+  CoordinatorChiefWakeResponse,
+  CoordinatorIntakeEnqueueRequest,
+  CoordinatorIntakeJobView,
+  CoordinatorIntakeListResponse,
+  CoordinatorSessionView,
+  CoordinatorStatusResponse,
+  CoordinatorTurnView,
+  DetectedRunner,
+  Dispatch,
+  DryRunResult,
+  IntakeBrief,
+  LogsResponse,
+  ModeRequest,
+  ResumeRequest,
+  RunnerProfile,
+  RunnersConfig,
+  RunnersResponse,
+  Waiting,
+} from "@/api/generated/model";
+import { type CoordinatorWorkspaceTab, coordinatorUIStore } from "./ui-store";
+
+export type {
+  CoordinatorActionCardView,
+  CoordinatorCardDecideRequest,
+  CoordinatorCardDecideResponse,
+  CoordinatorCardsListResponse,
+  CoordinatorChiefResetRequest,
+  CoordinatorChiefSettingsView,
+  CoordinatorChiefStatusResponse,
+  CoordinatorChiefWakeRequest,
+  CoordinatorChiefWakeResponse,
+  CoordinatorIntakeEnqueueRequest,
+  CoordinatorIntakeJobView,
+  CoordinatorIntakeListResponse,
+  CoordinatorSessionView,
+  CoordinatorStatusResponse,
+  CoordinatorTurnView,
+  DetectedRunner,
+  Dispatch,
+  DryRunResult,
+  IntakeBrief,
+  LogsResponse,
+  ModeRequest,
+  ResumeRequest,
+  RunnerProfile,
+  RunnersConfig,
+  RunnersResponse,
+  Waiting,
+};
+
+export type DiceStatusVariant = "success" | "warning" | "danger" | "info" | "neutral";
+export type CoordinatorMode = "suggest" | "armed" | "paused";
+export type CoordinatorDisplayMode = CoordinatorMode | "off";
+
+export type CoordinatorDispatchStatus =
+  | "pending_confirm"
+  | "queued"
+  | "running"
+  | "stalled"
+  | "completed"
+  | "failed"
+  | "stopped"
+  | "skipped";
+
+export interface CoordinatorModeMeta {
+  mode: CoordinatorDisplayMode;
+  label: string;
+  shortLabel: string;
+  description: string;
+  variant: DiceStatusVariant;
+  dotClass: string;
+}
+
+export const COORDINATOR_MODES: Record<CoordinatorDisplayMode, CoordinatorModeMeta> = {
+  off: {
+    mode: "off",
+    label: "Выкл",
+    shortLabel: "Выкл",
+    description: "Координатор недоступен (демо-режим или сервер не отвечает)",
+    variant: "neutral",
+    dotClass: "bg-muted-foreground/60",
+  },
+  suggest: {
+    mode: "suggest",
+    label: "Совет",
+    shortLabel: "Совет",
+    description: "Подбирает задачи и ждёт подтверждения запуска",
+    variant: "info",
+    dotClass: "bg-info-fg",
+  },
+  armed: {
+    mode: "armed",
+    label: "Авто",
+    shortLabel: "Авто",
+    description: "Автоматически запускает совместимые задачи в пределах лимитов",
+    variant: "success",
+    dotClass: "bg-success-fg",
+  },
+  paused: {
+    mode: "paused",
+    label: "Пауза",
+    shortLabel: "Пауза",
+    description: "Новые запуски приостановлены до ручного возобновления",
+    variant: "warning",
+    dotClass: "bg-warning-fg",
+  },
+};
+
+export function normalizeCoordinatorMode(raw?: string | null): CoordinatorDisplayMode {
+  const value = (raw || "").trim().toLowerCase();
+  if (value === "suggest" || value === "armed" || value === "paused") {
+    return value;
+  }
+  return "off";
+}
+
+export function getCoordinatorModeMeta(raw?: string | null): CoordinatorModeMeta {
+  return COORDINATOR_MODES[normalizeCoordinatorMode(raw)];
+}
+
+export interface DispatchStatusMeta {
+  label: string;
+  variant: DiceStatusVariant;
+  ping: boolean;
+  isActive: boolean;
+  canStop: boolean;
+  canRetry: boolean;
+}
+
+const DISPATCH_STATUS_MAP: Record<string, DispatchStatusMeta> = {
+  pending_confirm: {
+    label: "Ждёт запуска",
+    variant: "info",
+    ping: false,
+    isActive: false,
+    canStop: false,
+    canRetry: false,
+  },
+  queued: {
+    label: "В очереди",
+    variant: "info",
+    ping: true,
+    isActive: true,
+    canStop: true,
+    canRetry: false,
+  },
+  running: {
+    label: "Выполняется",
+    variant: "success",
+    ping: true,
+    isActive: true,
+    canStop: true,
+    canRetry: false,
+  },
+  stalled: {
+    label: "Завис (stalled)",
+    variant: "warning",
+    ping: true,
+    isActive: true,
+    canStop: true,
+    canRetry: true,
+  },
+  completed: {
+    label: "Завершён",
+    variant: "success",
+    ping: false,
+    isActive: false,
+    canStop: false,
+    canRetry: false,
+  },
+  failed: {
+    label: "Ошибка",
+    variant: "danger",
+    ping: false,
+    isActive: false,
+    canStop: false,
+    canRetry: true,
+  },
+  stopped: {
+    label: "Остановлен",
+    variant: "neutral",
+    ping: false,
+    isActive: false,
+    canStop: false,
+    canRetry: true,
+  },
+  skipped: {
+    label: "Пропущен",
+    variant: "neutral",
+    ping: false,
+    isActive: false,
+    canStop: false,
+    canRetry: true,
+  },
+};
+
+export function getDispatchStatusMeta(status?: string | null): DispatchStatusMeta {
+  const key = (status || "").trim().toLowerCase();
+  return (
+    DISPATCH_STATUS_MAP[key] ?? {
+      label: key || "Неизвестно",
+      variant: "neutral",
+      ping: false,
+      isActive: false,
+      canStop: false,
+      canRetry: false,
+    }
+  );
+}
+
+export interface HookStatusMeta {
+  label: string;
+  variant: DiceStatusVariant;
+}
+
+export function getHookStatusMeta(status?: string | null): HookStatusMeta {
+  switch ((status || "").trim().toLowerCase()) {
+    case "ready":
+      return { label: "Хуки готовы", variant: "success" };
+    case "not_configured":
+      return { label: "Хуки не настроены", variant: "warning" };
+    default:
+      return { label: "Без хуков", variant: "neutral" };
+  }
+}
+
+export function normalizeDispatches(status?: CoordinatorStatusResponse | null): Dispatch[] {
+  return Array.isArray(status?.dispatches) ? status.dispatches : [];
+}
+
+export function normalizeRunners(runners?: DetectedRunner[] | null): DetectedRunner[] {
+  return Array.isArray(runners) ? runners : [];
+}
+
+export function normalizeWaiting(status?: CoordinatorStatusResponse | null): Waiting[] {
+  return Array.isArray(status?.waiting) ? status.waiting : [];
+}
+
+export interface GroupedDispatches {
+  stalled: Dispatch[];
+  active: Dispatch[];
+  pending: Dispatch[];
+  recent: Dispatch[];
+}
+
+export function groupDispatches(dispatches: Dispatch[]): GroupedDispatches {
+  const stalled: Dispatch[] = [];
+  const active: Dispatch[] = [];
+  const pending: Dispatch[] = [];
+  const recent: Dispatch[] = [];
+
+  for (const d of dispatches) {
+    switch (d.status) {
+      case "stalled":
+        stalled.push(d);
+        break;
+      case "running":
+      case "queued":
+        active.push(d);
+        break;
+      case "pending_confirm":
+        pending.push(d);
+        break;
+      default:
+        recent.push(d);
+        break;
+    }
+  }
+
+  return { stalled, active, pending, recent };
+}
+
+export function resolveDefaultProfileId(
+  runners: DetectedRunner[],
+  preferred?: string | null,
+): string {
+  const trimmed = (preferred || "").trim();
+  if (trimmed && runners.some((r) => r.id === trimmed)) {
+    return trimmed;
+  }
+  const explicitDefault = runners.find((r) => r.default && r.available);
+  if (explicitDefault) return explicitDefault.id;
+  const firstAvailable = runners.find((r) => r.available);
+  if (firstAvailable) return firstAvailable.id;
+  const anyDefault = runners.find((r) => r.default);
+  if (anyDefault) return anyDefault.id;
+  return runners[0]?.id ?? "codex";
+}
+
+export function formatIdleDuration(
+  isoTimestamp?: string | null,
+  nowMs = Date.now(),
+): string {
+  if (!isoTimestamp) return "";
+  const parsed = Date.parse(isoTimestamp);
+  if (!Number.isFinite(parsed)) return "";
+  const diffSec = Math.max(0, Math.floor((nowMs - parsed) / 1000));
+  if (diffSec < 60) return `${diffSec}с`;
+  const mins = Math.floor(diffSec / 60);
+  if (mins < 60) return `${mins}м`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return remMins > 0 ? `${hours}ч ${remMins}м` : `${hours}ч`;
+}
+
+export type LogLineTone = "error" | "warn" | "info" | "muted" | "default";
+
+export interface ParsedLogLine {
+  index: number;
+  text: string;
+  tone: LogLineTone;
+  stream?: "stderr" | "stdout";
+}
+
+export function classifyLogLine(line: string): Pick<ParsedLogLine, "tone" | "stream"> {
+  const trimmed = line.trim();
+  if (!trimmed) return { tone: "muted" };
+  const lower = trimmed.toLowerCase();
+  if (
+    lower.startsWith("[stderr]") ||
+    lower.includes("error:") ||
+    lower.includes("fatal:") ||
+    lower.includes("panic:") ||
+    lower.includes("failed") ||
+    lower.includes("exit status ")
+  ) {
+    return {
+      tone: "error",
+      stream: lower.startsWith("[stderr]") ? "stderr" : undefined,
+    };
+  }
+  if (
+    lower.includes("warn:") ||
+    lower.includes("warning:") ||
+    lower.includes("stalled") ||
+    lower.includes("timeout")
+  ) {
+    return { tone: "warn" };
+  }
+  if (
+    lower.startsWith("vrn ") ||
+    lower.startsWith("$ ") ||
+    lower.startsWith("[tool]") ||
+    lower.startsWith("[coord]")
+  ) {
+    return { tone: "info" };
+  }
+  return { tone: "default", stream: "stdout" };
+}
+
+export function parseCoordinatorLogLines(raw: string): ParsedLogLine[] {
+  if (!raw) return [];
+  const normalized = raw.replace(/\r\n/g, "\n").replace(/\n$/, "");
+  if (!normalized) return [];
+  return normalized.split("\n").map((text, index) => ({
+    index: index + 1,
+    text,
+    ...classifyLogLine(text),
+  }));
+}
+
+export const OPEN_COORDINATOR_EVENT = "vrn:open-coordinator";
+export const OPEN_COORDINATOR_TAB_EVENT = "vrn:coordinator-tab";
+export const OPEN_AGENT_CHAT_EVENT = "vrn:open-agent-chat";
+
+export type CoordinatorOpenTab = "dispatches" | "runners";
+export type { CoordinatorWorkspaceTab };
+
+export function isCoordinatorWorkspaceTab(val: unknown): val is CoordinatorWorkspaceTab {
+  return val === "chief" || val === "dispatches" || val === "intake" || val === "runners";
+}
+
+const RESUMABLE_DISPATCH_STATUSES = new Set(["failed", "stopped", "stalled"]);
+
+export function canResumeDispatch(dispatch?: Dispatch | null): boolean {
+  if (!dispatch) return false;
+  if (!dispatch.provider_session_id?.trim()) return false;
+  if (dispatch.interrupted_by_restart) return true;
+  return RESUMABLE_DISPATCH_STATUSES.has((dispatch.status || "").trim().toLowerCase());
+}
+
+export function getResumableDispatches(dispatches: Dispatch[]): Dispatch[] {
+  return dispatches.filter(canResumeDispatch);
+}
+
+export interface CoordinatorTurnWithInstruction extends CoordinatorTurnView {
+  operator_instruction?: string;
+}
+
+export interface ChiefTurnsHistoryResponse {
+  session?: CoordinatorSessionView | null;
+  turns: CoordinatorTurnWithInstruction[];
+  cards: CoordinatorActionCardView[];
+  state_digest?: string;
+  rev?: number;
+}
+
+export interface ChiefSessionsListResponse {
+  sessions: CoordinatorSessionView[];
+  active_session_id?: number;
+}
+
+export interface ChiefChatEntry {
+  id: string;
+  role: "operator" | "chief" | "system";
+  text: string;
+  timestamp: string;
+  turn?: CoordinatorTurnWithInstruction;
+  silent?: boolean;
+  deferredCount?: number;
+  rejectedCards?: string[];
+  cardsCount?: number;
+}
+
+export function consumePendingCoordinatorTab(): CoordinatorWorkspaceTab | null {
+  return coordinatorUIStore.getState().consumePendingTab();
+}
+
+export function setPendingCoordinatorWorkspaceTab(tab: CoordinatorWorkspaceTab): void {
+  coordinatorUIStore.getState().setPendingTab(tab);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent<CoordinatorWorkspaceTab>(OPEN_COORDINATOR_TAB_EVENT, { detail: tab }),
+    );
+  }
+}
+
+export function requestOpenCoordinatorOverlay(tab?: CoordinatorOpenTab): void {
+  if (tab) {
+    coordinatorUIStore.getState().setPendingTab(tab);
+  }
+  if (typeof window === "undefined") return;
+  const targetHash = tab === "runners" ? "#coordinator/runners" : "#coordinator";
+  try {
+    if (window.location.hash !== targetHash) {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${window.location.search}${targetHash}`,
+      );
+    }
+  } catch {}
+  window.dispatchEvent(
+    new CustomEvent<CoordinatorOpenTab | undefined>(OPEN_COORDINATOR_EVENT, {
+      detail: tab,
+    }),
+  );
+  if (tab) {
+    window.dispatchEvent(
+      new CustomEvent<CoordinatorOpenTab>(OPEN_COORDINATOR_TAB_EVENT, { detail: tab }),
+    );
+  }
+}
+
+export const requestOpenCoordinatorSheet = requestOpenCoordinatorOverlay;
+
+export function requestOpenAgentChat(): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (window.location.hash !== "#chat") {
+      window.history.replaceState(
+        window.history.state,
+        "",
+        `${window.location.pathname}${window.location.search}#chat`,
+      );
+    }
+  } catch {}
+  window.dispatchEvent(new CustomEvent(OPEN_AGENT_CHAT_EVENT));
+}
+
+export function setCoordinatorLiveMode(live: boolean): void {
+  coordinatorUIStore.getState().setLiveMode(live);
+}
+
+export function getCoordinatorLiveMode(): boolean {
+  return coordinatorUIStore.getState().liveMode;
+}
+
+export function subscribeCoordinatorLiveMode(listener: () => void): () => void {
+  return coordinatorUIStore.subscribe(
+    (state) => state.liveMode,
+    () => listener(),
+  );
+}

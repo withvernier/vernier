@@ -1,0 +1,84 @@
+package coordinator
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/google/jsonschema-go/jsonschema"
+)
+
+// The value grants the kind to isolated intake synthesis in addition to the main session.
+var chiefCardKinds = map[string]bool{
+	CardKindDispatchBatch:      false,
+	CardKindPlanProposal:       true,
+	CardKindTriageIntake:       true,
+	CardKindUnblockConflict:    false,
+	CardKindRecoveryAction:     false,
+	CardKindEscalationL3:       true,
+	CardKindHarnessImprovement: false,
+}
+
+func cardKindAllowed(kind string, ephemeral bool) bool {
+	intake, known := chiefCardKinds[kind]
+	return known && (!ephemeral || intake)
+}
+
+func chiefKindEnum(ephemeral bool) []any {
+	var kinds []any
+	for _, kind := range slices.Sorted(maps.Keys(chiefCardKinds)) {
+		if cardKindAllowed(kind, ephemeral) {
+			kinds = append(kinds, kind)
+		}
+	}
+	return kinds
+}
+
+// HarnessImprovementPayload keeps the proposal row type local to Desk.
+type HarnessImprovementPayload[Row any] struct {
+	Action      string  `json:"action,omitempty"`
+	Title       string  `json:"title,omitempty"`
+	Body        string  `json:"body,omitempty"`
+	Category    string  `json:"category,omitempty"`
+	Target      string  `json:"target,omitempty"`
+	FrictionIDs []int64 `json:"friction_ids,omitempty"`
+	Rows        []Row   `json:"rows,omitempty"`
+}
+
+func harnessPayloadSchema() *jsonschema.Schema {
+	schema, err := jsonschema.For[HarnessImprovementPayload[map[string]any]](nil)
+	if err != nil {
+		panic(err)
+	}
+	return schema
+}
+
+var mainCardInstructions, intakeCardInstructions = chiefCardInstructions(false), chiefCardInstructions(true)
+
+func chiefCardInstructions(ephemeral bool) string {
+	card := chiefActionCardSchema()
+	var b strings.Builder
+	fmt.Fprintf(&b, "Each action card requires %s. Allowed kinds: %v. ", strings.Join(card.Required, ", "), chiefKindEnum(ephemeral))
+	p := card.Properties["priority"]
+	fmt.Fprintf(&b, "priority: %s %g..%g. risk_level: %v.", p.Type, *p.Minimum, *p.Maximum, card.Properties["risk_level"].Enum)
+	if cardKindAllowed(CardKindHarnessImprovement, ephemeral) {
+		fields := slices.Sorted(maps.Keys(card.Then.Properties["proposed_action"].Properties))
+		fmt.Fprintf(&b, " For %s (only when action_recommended is true), nest fields under proposed_action (%s). Include body and friction_ids using only actual report_ids from the relevant friction group.", CardKindHarnessImprovement, strings.Join(fields, ", "))
+	}
+	return b.String()
+}
+
+// ParseIntakeTurnOutput rejects the entire turn before any out-of-scope card is persisted.
+func ParseIntakeTurnOutput(raw string) (ChiefTurnOutput, error) {
+	out, err := ParseChiefTurnOutput(raw)
+	if err != nil {
+		return ChiefTurnOutput{}, err
+	}
+	for i, card := range out.ActionCards {
+		if !cardKindAllowed(card.Kind, true) {
+			return ChiefTurnOutput{}, fmt.Errorf("action_cards[%d].kind %q is not allowed in ephemeral intake", i, card.Kind)
+		}
+	}
+	return out, nil
+}

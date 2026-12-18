@@ -1,0 +1,96 @@
+import { type GraphNode, type GraphEdge, type RealityGraph, type RealityGraphInputs } from "./types";
+import { isBetterGraphEdge } from "./rules";
+import { registerGraphNodes } from "./graph-nodes";
+import { addArchitectureEdges } from "./architecture-edges";
+import { addWorkEdges } from "./work-edges";
+import { addCollisionEdges } from "./collision-edges";
+import { addClaimEdges } from "./claim-edges";
+
+export function buildRealityGraph(inputs: RealityGraphInputs): RealityGraph {
+  const { entities, docs, reflexion = null, checklists = {}, claims = [] } = inputs;
+  const nodesById = new Map<string, GraphNode>();
+  const edgesById = new Map<string, GraphEdge>();
+  const adjByNodeId = new Map<string, GraphEdge[]>();
+
+  const addNode = (node: GraphNode) => {
+    if (!nodesById.has(node.id)) {
+      nodesById.set(node.id, node);
+    }
+  };
+
+  // Deduplicate edges per unordered (from, to) + kind, upgrading to highest tier/weight
+  const pairBestEdge = new Map<string, GraphEdge>();
+  const addEdge = (edge: Omit<GraphEdge, "id">) => {
+    if (edge.from === edge.to) return;
+    if (!nodesById.has(edge.from) || !nodesById.has(edge.to)) return;
+    const id = `${edge.from}--${edge.kind}-->${edge.to}`;
+    const unorderedPair = edge.from < edge.to ? `${edge.from}|${edge.to}` : `${edge.to}|${edge.from}`;
+
+    // Suppress weak text mentions if a stronger structural edge already connects the pair
+    const prevBest = pairBestEdge.get(unorderedPair);
+    if (edge.kind === "mentions" && prevBest && prevBest.kind !== "mentions") {
+      return;
+    }
+
+    const existing = edgesById.get(id);
+    if (existing) {
+      if (isBetterGraphEdge(edge, existing)) {
+        edgesById.set(id, { ...edge, id });
+      }
+      return;
+    }
+
+    const fullEdge: GraphEdge = { ...edge, id };
+    edgesById.set(id, fullEdge);
+
+    // If a structural edge arrives after a mention edge, prune the noisy mention
+    if (edge.kind !== "mentions" && prevBest && prevBest.kind === "mentions") {
+      edgesById.delete(prevBest.id);
+    }
+    if (
+      !prevBest ||
+      isBetterGraphEdge(fullEdge, prevBest) ||
+      (prevBest.kind === "mentions" && fullEdge.kind !== "mentions")
+    ) {
+      pairBestEdge.set(unorderedPair, fullEdge);
+    }
+  };
+
+  const index = registerGraphNodes({ entities, docs, claims, nodesById, addNode });
+  addArchitectureEdges({ docs, reflexion, checklists, nodesById, addEdge, c4Doc: index.c4Doc, c4Nodes: index.c4Nodes, c4NodeById: index.c4NodeById });
+  addWorkEdges({ entities, nodesById, addEdge, c4Nodes: index.c4Nodes, entityById: index.entityById, entityByTaskUuid: index.entityByTaskUuid });
+  addCollisionEdges({ entities, nodesById, addEdge, entityById: index.entityById, entityByTaskUuid: index.entityByTaskUuid });
+  addClaimEdges({ claims, addEdge, resolveClaimTargets: index.resolveClaimTargets, resolvedClaimTargetsById: index.resolvedClaimTargetsById });
+  const { c4Nodes } = index;
+
+  // Build adjacency & degree indices
+  const outDegreeByNodeId = new Map<string, number>();
+  const activeDegreeByNodeId = new Map<string, number>();
+  for (const id of nodesById.keys()) {
+    adjByNodeId.set(id, []);
+    outDegreeByNodeId.set(id, 0);
+    activeDegreeByNodeId.set(id, 0);
+  }
+  for (const edge of edgesById.values()) {
+    adjByNodeId.get(edge.from)?.push(edge);
+    adjByNodeId.get(edge.to)?.push(edge);
+    outDegreeByNodeId.set(edge.from, (outDegreeByNodeId.get(edge.from) ?? 0) + 1);
+    const toNode = nodesById.get(edge.to);
+    const fromNode = nodesById.get(edge.from);
+    if (toNode && !toNode.isArchived) {
+      activeDegreeByNodeId.set(edge.from, (activeDegreeByNodeId.get(edge.from) ?? 0) + 1);
+    }
+    if (fromNode && !fromNode.isArchived) {
+      activeDegreeByNodeId.set(edge.to, (activeDegreeByNodeId.get(edge.to) ?? 0) + 1);
+    }
+  }
+
+  return {
+    nodesById,
+    edgesById,
+    adjByNodeId,
+    outDegreeByNodeId,
+    activeDegreeByNodeId,
+    c4Nodes,
+  };
+}

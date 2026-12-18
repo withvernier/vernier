@@ -1,0 +1,347 @@
+import { FileCode2, GitBranch } from "lucide-react";
+import * as React from "react";
+import { SelectionToolbar } from "@/components/dice/selection-toolbar";
+import { PlanMergeWarnings } from "@/features/desk/components/plan-merge-warnings";
+import { isProposal } from "@/features/task-timeline/timeline";
+import type { StreamEntity } from "@/lib/stream-items";
+import {
+  computeEntityBlastRadius,
+  computeEntityCalibration,
+} from "@/lib/vernier-insights";
+import { EntityClaims } from "./entity-claims";
+import { EntityConversation } from "./entity-conversation";
+import { EntityGitImpact } from "./entity-git-impact";
+import { EntityOverview } from "./entity-overview";
+import { EntityProvenanceFooter } from "./entity-provenance-footer";
+import { EntityQuarantine } from "./entity-quarantine";
+import { EntitySheetHeader } from "./entity-sheet-header";
+import { type EntitySheetProps, useEntitySheet } from "./use-entity-sheet";
+import { VernierCaliperBar } from "./vernier-caliper-bar";
+
+function isAwaitingPlanApproval(entity: StreamEntity): boolean {
+  if (entity.closedStatus) return false;
+  const state = entity.state.trim().toLowerCase();
+  if (
+    state === "plan_review" ||
+    state === "plan_pending" ||
+    state === "awaiting_plan" ||
+    state === "proposal"
+  ) {
+    return true;
+  }
+  if (isProposal(entity)) return true;
+  return Boolean(
+    entity.isPending &&
+      entity.liveRef?.requestId &&
+      !entity.liveRef?.partKey &&
+      !entity.liveRef?.merge &&
+      !entity.liveRef?.critical &&
+      !entity.liveRef?.options?.length,
+  );
+}
+
+function EntityActiveRunBanner({
+  entity,
+  onOpenDiffSheet,
+}: {
+  entity: StreamEntity;
+  onOpenDiffSheet: EntitySheetProps["onOpenDiffSheet"];
+}) {
+  const run = entity.runs[0];
+  if (!run) return null;
+  return (
+    <div
+      data-entity-live-worker="true"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-info-border/75 bg-info-bg/35 px-3 py-1.5 text-[11.5px]"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <span
+          className="relative flex size-2 shrink-0 items-center justify-center"
+          aria-hidden="true"
+        >
+          <span className="absolute inline-flex size-full animate-ping rounded-full bg-info-fg/65 opacity-75" />
+          <span className="relative inline-flex size-1.5 rounded-full bg-info-fg" />
+        </span>
+        <span className="shrink-0 font-medium text-info-fg">
+          Агент работает
+        </span>
+        {run.part && (
+          <span className="shrink-0 rounded-md border border-info-border/70 bg-surface/80 px-1.5 py-0 font-mono text-[10.5px] font-medium text-info-fg">
+            {run.part}
+          </span>
+        )}
+        {run.branch && (
+          <span className="inline-flex min-w-0 items-center gap-1 truncate font-mono text-[11px] text-foreground-secondary">
+            <GitBranch className="size-3 shrink-0 opacity-70" />
+            <span className="truncate">{run.branch}</span>
+          </span>
+        )}
+        {entity.runs.length > 1 && (
+          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+            +{entity.runs.length - 1}
+          </span>
+        )}
+      </div>
+      {entity.hasDiff && (
+        <button
+          type="button"
+          onClick={() => onOpenDiffSheet()}
+          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-info-border/70 bg-surface/85 px-2 py-0.5 text-[11px] font-medium text-info-fg transition-colors hover:bg-surface cursor-pointer"
+        >
+          <FileCode2 className="size-3" />
+          Дифф
+        </button>
+      )}
+    </div>
+  );
+}
+
+function EntityBlockerNotice({
+  entity,
+  onOpenDiffSheet,
+}: {
+  entity: StreamEntity;
+  onOpenDiffSheet: EntitySheetProps["onOpenDiffSheet"];
+}) {
+  if (entity.runs.length > 0 && !entity.closedStatus) {
+    return (
+      <EntityActiveRunBanner
+        entity={entity}
+        onOpenDiffSheet={onOpenDiffSheet}
+      />
+    );
+  }
+  return null;
+}
+
+function EntityPreviousRemarks({
+  previousRemarks,
+}: {
+  previousRemarks: EntitySheetProps["previousRemarks"];
+}) {
+  if (!previousRemarks?.length) return null;
+  return (
+    <details className="space-y-2 rounded-xl border border-border-subtle px-3 py-2 text-xs">
+      <summary className="cursor-pointer font-medium text-muted-foreground">
+        Замечания других версий и без привязки ({previousRemarks.length})
+      </summary>
+      <p className="text-muted-foreground">
+        Не будут отправлены с текущей версией.
+      </p>
+      {previousRemarks.map((note) => (
+        <div key={note.id} className="[overflow-wrap:anywhere]">
+          <code className="text-muted-foreground">{note.anchor}</code>
+          <p className="whitespace-pre-wrap">{note.note}</p>
+        </div>
+      ))}
+    </details>
+  );
+}
+
+export const EntitySheet = React.memo(function EntitySheet(
+  props: EntitySheetProps,
+) {
+  const { entity, allEntities, docs, graph } = props;
+  const calibration = React.useMemo(
+    () => computeEntityCalibration({ entity, allEntities, graph }),
+    [entity, allEntities, graph],
+  );
+  const blastRadius = React.useMemo(
+    () => computeEntityBlastRadius(entity, docs ?? []),
+    [entity, docs],
+  );
+  const sheet = useEntitySheet(props);
+  const mergeCheckWarnings = entity.taskItem?.mergeCheckWarnings;
+  const showPlanMergeWarnings =
+    Boolean(mergeCheckWarnings?.length) && isAwaitingPlanApproval(entity);
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+      <EntitySheetHeader
+        entity={entity}
+        allEntities={allEntities}
+        diffOpen={props.diffOpen}
+        specOpen={props.specOpen}
+        canClose={props.canClose}
+        onOpenDiffSheet={props.onOpenDiffSheet}
+        onOpenSpecSheet={props.onOpenSpecSheet}
+        onOpenRelatedTask={props.onOpenRelatedTask}
+        onFoldSheet={props.onFoldSheet}
+        onCloseSheet={props.onCloseSheet}
+        onOpenCloseDialog={props.onOpenCloseDialog}
+        lc={sheet.lc}
+        meta={sheet.meta}
+        hasSpecOrPlan={sheet.hasSpecOrPlan}
+      />
+      <div
+        ref={sheet.bodyScrollRef}
+        className="@container min-h-0 flex-1 overflow-y-auto px-3.5 py-4 pb-6 sm:px-5"
+      >
+        <div ref={sheet.readerRef} className="mx-auto max-w-[660px] space-y-5">
+          <EntityOverviewWithPassport
+            props={props}
+            sheet={sheet}
+            calibration={calibration}
+            blastRadius={blastRadius}
+          />
+          <EntityIntakePanels props={props} sheet={sheet} />
+          <EntityPreviousRemarks previousRemarks={props.previousRemarks} />
+          <EntityClaims
+            onAttestClaim={props.onAttestClaim}
+            attestingClaimId={sheet.attestingClaimId}
+            taskClaims={sheet.taskClaims}
+            handleClaimAttest={sheet.handleClaimAttest}
+            restoreHiddenClaims={sheet.restoreHiddenClaims}
+            visibleClaims={sheet.visibleClaims}
+            hiddenClaimsCount={sheet.hiddenClaimsCount}
+          />
+          <EntityConversation
+            entity={entity}
+            isMutating={props.isMutating}
+            remarks={props.remarks}
+            replyTargetId={props.replyTargetId}
+            onOpenRelatedTask={props.onOpenRelatedTask}
+            onSelectReplyTarget={props.onSelectReplyTarget}
+            onQuoteToReply={props.onQuoteToReply}
+            onUpdateRemark={props.onUpdateRemark}
+            onDeleteRemark={props.onDeleteRemark}
+            onPromoteRemarkToSpec={props.onPromoteRemarkToSpec}
+            onOpenDiscrepancy={props.onOpenDiscrepancy}
+            onVerifyQuote={props.onVerifyQuote}
+            onUseInPlan={props.onUseInPlan}
+            onDisputeQuote={props.onDisputeQuote}
+            onAnswerQuestion={props.onAnswerQuestion}
+            onDecideCritical={props.onDecideCritical}
+            onOpenReturnDialog={props.onOpenReturnDialog}
+            cleanupWorktree={props.cleanupWorktree}
+            onCleanupWorktreeChange={props.onCleanupWorktreeChange}
+            progress={sheet.progress}
+            handleVerifyMessage={sheet.handleVerifyMessage}
+            handleUseMessageInPlan={sheet.handleUseMessageInPlan}
+            handleDisputeMessage={sheet.handleDisputeMessage}
+            parentEntity={sheet.parentEntity}
+            childEntities={entity.kind === "group" ? [] : sheet.childEntities}
+          />
+          {entity.kind !== "group" && (
+            <EntityProvenanceFooter entity={entity} />
+          )}
+        </div>
+
+        <SelectionToolbar
+          containerRef={sheet.readerRef}
+          sourceLabel={entity.code}
+          onAnnotate={props.onAddTextRemark}
+          onVerifyQuote={props.onVerifyQuote}
+          onUseInPlan={props.onUseInPlan}
+          onDisputeQuote={props.onDisputeQuote}
+          onQuoteReply={(quote) => props.onQuoteToReply(`> ${quote}\n\n`)}
+        />
+      </div>
+      {showPlanMergeWarnings && (
+        <div
+          data-entity-plan-merge-warnings="true"
+          className="shrink-0 max-h-48 overflow-y-auto border-t border-border-subtle px-3.5 py-2.5 sm:px-5"
+        >
+          <div className="mx-auto max-w-[660px]">
+            <PlanMergeWarnings warnings={mergeCheckWarnings} />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+});
+
+function EntityOverviewWithPassport({
+  props,
+  sheet,
+  calibration,
+  blastRadius,
+}: {
+  props: EntitySheetProps;
+  sheet: ReturnType<typeof useEntitySheet>;
+  calibration: ReturnType<typeof computeEntityCalibration>;
+  blastRadius: ReturnType<typeof computeEntityBlastRadius>;
+}) {
+  const { entity, allEntities } = props;
+  return (
+    <EntityOverview
+      entity={entity}
+      allEntities={allEntities}
+      onOpenRelatedTask={props.onOpenRelatedTask}
+      blockerNotice={
+        <EntityBlockerNotice
+          entity={entity}
+          onOpenDiffSheet={props.onOpenDiffSheet}
+        />
+      }
+      hideProvenance
+      passportSlot={
+        entity.kind !== "group" ? (
+          <VernierCaliperBar
+            entity={entity}
+            calibration={calibration}
+            blastRadius={blastRadius}
+            progress={sheet.progress}
+            hasSpecOrPlan={sheet.hasSpecOrPlan}
+            diffOpen={props.diffOpen}
+            specOpen={props.specOpen}
+            isMutating={props.isMutating}
+            cleanupWorktree={props.cleanupWorktree}
+            onCleanupWorktreeChange={props.onCleanupWorktreeChange}
+            onOpenDiffSheet={props.onOpenDiffSheet}
+            onOpenSpecSheet={props.onOpenSpecSheet}
+            onOpenC4Node={props.onOpenC4Node}
+            onOpenRelatedTask={props.onOpenRelatedTask}
+            onOpenPeerDiff={props.onOpenPeerDiff}
+            onHoverLinkSheet={props.onHoverLinkSheet}
+            mergeError={props.mergeError}
+            onRetryMerge={props.onRetryMerge}
+            onReturnWithError={(errText) => props.onOpenReturnDialog(errText)}
+            onDismissMergeError={props.onDismissMergeError}
+          />
+        ) : undefined
+      }
+    />
+  );
+}
+
+function EntityIntakePanels({
+  props,
+  sheet,
+}: {
+  props: EntitySheetProps;
+  sheet: ReturnType<typeof useEntitySheet>;
+}) {
+  const { entity } = props;
+  return (
+    <>
+      <EntityQuarantine
+        entity={entity}
+        isMutating={props.isMutating}
+        onOpenRelatedTask={props.onOpenRelatedTask}
+        quarantinePending={sheet.quarantinePending}
+        selectedLinkTask={sheet.selectedLinkTask}
+        setSelectedLinkTask={sheet.setSelectedLinkTask}
+        supersededTarget={sheet.supersededTarget}
+        isQuarantined={sheet.isQuarantined}
+        suggestedTaskTarget={sheet.suggestedTaskTarget}
+        activeOpenTasks={sheet.activeOpenTasks}
+        handleLinkSelectedTask={sheet.handleLinkSelectedTask}
+        auditFindings={sheet.auditFindings}
+        handleQuarantineClick={sheet.handleQuarantineClick}
+      />
+      <EntityGitImpact
+        entity={entity}
+        onOpenRelatedTask={props.onOpenRelatedTask}
+        onHoverLinkSheet={props.onHoverLinkSheet}
+        oobFilesExpanded={sheet.oobFilesExpanded}
+        setOobFilesExpanded={sheet.setOobFilesExpanded}
+        driftChecking={sheet.driftChecking}
+        driftResult={sheet.driftResult}
+        driftError={sheet.driftError}
+        handleCheckOobDrift={sheet.handleCheckOobDrift}
+        openDocLink={sheet.openDocLink}
+        openC4Link={sheet.openC4Link}
+      />
+    </>
+  );
+}
