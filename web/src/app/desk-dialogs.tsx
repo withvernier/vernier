@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Textarea } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
+import { useT } from "@/lib/i18n";
 
 interface NewTaskDialogProps {
   open: boolean;
@@ -16,6 +17,7 @@ interface NewTaskDialogProps {
 export function NewTaskDialog({
   open, onOpenChange, displayProject, createTask, isMutating,
 }: NewTaskDialogProps) {
+  const t = useT();
   const [newTitle, setNewTitle] = React.useState("");
   const [newBody, setNewBody] = React.useState("");
   const handleCreateTask = async (e: React.FormEvent) => {
@@ -31,36 +33,36 @@ export function NewTaskDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Новая задача в {displayProject}</DialogTitle>
+          <DialogTitle>{t("dialog.newTaskTitle", { project: displayProject })}</DialogTitle>
           <DialogDescription>
-            Создаст новую задачу в текущем проекте
+            {t("dialog.newTaskDesc")}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleCreateTask} className="space-y-4 px-5 pb-5">
           <div className="space-y-1.5">
             <label className="text-[12px] font-medium text-foreground">
-              Заголовок задачи
+              {t("dialog.taskTitleLabel")}
             </label>
             <Input
               autoFocus
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
-              placeholder="Например: Новая фича…"
+              placeholder={t("dialog.taskTitlePlaceholder")}
             />
           </div>
           <div className="space-y-1.5">
             <label className="text-[12px] font-medium text-foreground">
-              Контекст (необязательно)
+              {t("dialog.taskContextLabel")}
             </label>
             <Textarea
               value={newBody}
               onChange={(e) => setNewBody(e.target.value)}
-              placeholder="Ограничения, ссылки на ADR или OpenSpec…"
+              placeholder={t("dialog.taskContextPlaceholder")}
             />
           </div>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
-              Отмена
+              {t("common.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -68,7 +70,7 @@ export function NewTaskDialog({
               type="submit"
               disabled={isMutating || !newTitle.trim()}
             >
-              Создать задачу
+              {t("dialog.createTask")}
             </Button>
           </div>
         </form>
@@ -80,55 +82,56 @@ export function NewTaskDialog({
 export function ShortcutsDialog({
   open, onOpenChange,
 }: { open: boolean; onOpenChange: (open: boolean) => void }) {
+  const t = useT();
   const isMacApp =
     typeof document !== "undefined" &&
     document.documentElement.classList.contains("vrn-macos");
 
   const groups = [
     {
-      title: "Панели и навигация",
+      title: t("dialog.groupNav"),
       items: [
-        { keys: ["O"], label: "Обзор открытых листов (1–6)" },
-        { keys: ["S"], label: "Штаб" },
-        { keys: ["M"], label: "Чат с агентом" },
-        { keys: ["B"], label: "База «Знания» (OpenSpec, ADR, C4)" },
-        { keys: ["G"], label: "Граф реальности (V — вид)" },
-        { keys: ["⌘", "K"], label: "Поиск и палитра команд" },
-        { keys: ["H"], label: "Вернуть лист «Поток»" },
-        { keys: ["Esc"], label: "Закрыть панель или диалог" },
+        { keys: ["O"], label: t("dialog.shortcut.expose") },
+        { keys: ["S"], label: t("dialog.shortcut.hq") },
+        { keys: ["M"], label: t("dialog.shortcut.chat") },
+        { keys: ["B"], label: t("dialog.shortcut.knowledge") },
+        { keys: ["G"], label: t("dialog.shortcut.graph") },
+        { keys: ["⌘", "K"], label: t("dialog.shortcut.search") },
+        { keys: ["H"], label: t("dialog.shortcut.restoreStream") },
+        { keys: ["Esc"], label: t("dialog.shortcut.escape") },
       ],
     },
     {
-      title: "Стол и ревью кода",
+      title: t("dialog.groupDesk"),
       items: [
-        { keys: ["1–6"], label: "Перейти к листу по номеру" },
-        { keys: ["[", "]"], label: "Активный лист влево / вправо" },
-        { keys: ["J", "K"], label: "Следующая / предыдущая задача" },
-        { keys: ["D", "P"], label: "Открыть Дифф / План справа" },
-        { keys: ["N", "P"], label: "Следующий / прошлый файл в диффе" },
-        { keys: ["A", "R"], label: "Утвердить / На доработку" },
-        { keys: ["E"], label: "Ответить в тред" },
+        { keys: ["1–6"], label: t("dialog.shortcut.jumpSheet") },
+        { keys: ["[", "]"], label: t("dialog.shortcut.moveSheet") },
+        { keys: ["J", "K"], label: t("dialog.shortcut.moveTask") },
+        { keys: ["D", "P"], label: t("dialog.shortcut.openDiffPlan") },
+        { keys: ["N", "P"], label: t("dialog.shortcut.diffFile") },
+        { keys: ["A", "R"], label: t("dialog.shortcut.decide") },
+        { keys: ["E"], label: t("dialog.shortcut.reply") },
       ],
     },
     {
-      title: isMacApp ? "macOS-приложение" : "Действия и вид",
+      title: isMacApp ? t("dialog.groupMacApp") : t("dialog.groupActions"),
       items: isMacApp
         ? [
-            { keys: ["⌘", "1–5"], label: "Поток / Сегодня / Знания / Граф / Обзор" },
-            { keys: ["⌘", "N"], label: "Создать новую задачу" },
-            { keys: ["⌘", ","], label: "Настройки подключения vrn-desk" },
-            { keys: ["⇧", "⌘", "T"], label: "Светлая / тёмная тема" },
-            { keys: ["⌘", "W"], label: "Свернуть окно в Dock" },
-            { keys: ["Space"], label: "Quick Look задачи в «Потоке»" },
-            { keys: ["/"], label: "Фильтр в «Потоке»" },
+            { keys: ["⌘", "1–5"], label: t("dialog.shortcut.macNav") },
+            { keys: ["⌘", "N"], label: t("dialog.shortcut.macNewTask") },
+            { keys: ["⌘", ","], label: t("dialog.shortcut.macSettings") },
+            { keys: ["⇧", "⌘", "T"], label: t("dialog.shortcut.macTheme") },
+            { keys: ["⌘", "W"], label: t("dialog.shortcut.macMinimize") },
+            { keys: ["Space"], label: t("dialog.shortcut.quickLook") },
+            { keys: ["/"], label: t("dialog.shortcut.filterStream") },
           ]
         : [
-            { keys: ["Space"], label: "Quick Look задачи в «Потоке»" },
-            { keys: ["/"], label: "Фильтр в «Потоке»" },
-            { keys: ["W"], label: "Закрыть активный лист" },
-            { keys: ["C"], label: "Создать новую задачу" },
-            { keys: ["T"], label: "Переключить светлую / тёмную тему" },
-            { keys: ["?"], label: "Открыть эту справку" },
+            { keys: ["Space"], label: t("dialog.shortcut.quickLook") },
+            { keys: ["/"], label: t("dialog.shortcut.filterStream") },
+            { keys: ["W"], label: t("dialog.shortcut.closeSheet") },
+            { keys: ["C"], label: t("dialog.shortcut.newTask") },
+            { keys: ["T"], label: t("dialog.shortcut.toggleTheme") },
+            { keys: ["?"], label: t("dialog.shortcut.help") },
           ],
     },
   ];
@@ -137,9 +140,9 @@ export function ShortcutsDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-[760px]">
         <DialogHeader>
-          <DialogTitle>Управление рабочим столом</DialogTitle>
+          <DialogTitle>{t("dialog.shortcutsTitle")}</DialogTitle>
           <DialogDescription>
-            Все горячие клавиши навигации по листам, ревью диффа и разбору очереди.
+            {t("dialog.shortcutsDesc")}
           </DialogDescription>
         </DialogHeader>
         <div className="grid gap-5 px-5 pb-5 sm:grid-cols-3 text-[12px]">

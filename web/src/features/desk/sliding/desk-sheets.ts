@@ -1,4 +1,5 @@
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
+import { t } from "@/lib/i18n";
 
 export type DeskSheet = (
   | { id: string; kind: "stream" }
@@ -85,10 +86,10 @@ export function sheetClusterKey(sheet: DeskSheet): string | null {
 }
 
 export function sheetShortLabel(sheet: DeskSheet): string {
-  if (sheet.kind === "stream") return "Поток";
+  if (sheet.kind === "stream") return t("nav.stream");
   if (sheet.kind === "entity") return sheet.code;
-  if (sheet.kind === "diff") return `Дифф · ${sheet.code}`;
-  if (sheet.kind === "spec") return `План · ${sheet.code}`;
+  if (sheet.kind === "diff") return t("nav.diffShort", { code: sheet.code });
+  if (sheet.kind === "spec") return t("nav.planShort", { code: sheet.code });
   if (sheet.kind === "c4") return `C4 · ${sheet.nodeId}`;
   if (sheet.kind === "doc") {
     const normalized = normalizeKnowledgeDocQuery(sheet.docQuery) || sheet.docQuery;
@@ -96,8 +97,8 @@ export function sheetShortLabel(sheet: DeskSheet): string {
       .replace(/^openspec\/specs\//, "")
       .replace(/\/spec\.md$/, "");
   }
-  if (sheet.kind === "knowledge") return "Знания";
-  return "Сегодня";
+  if (sheet.kind === "knowledge") return t("nav.knowledge");
+  return t("nav.today");
 }
 
 export function sheetAccentClass(sheet: DeskSheet): string {

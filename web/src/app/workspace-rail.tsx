@@ -14,6 +14,7 @@ import { setCoordinatorLiveMode } from "@/features/coordinator/types";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { cn } from "@/lib/cn";
 import { useHoveredLinkSheet } from "@/lib/hover-link-store";
+import { useT } from "@/lib/i18n";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { LiveBinaryStaleIndicator } from "./binary-stale-banner";
 import type { useDeskNavigation } from "./use-desk-navigation";
@@ -82,9 +83,10 @@ function ProjectBadgeControl({
   | "setKitOpen"
   | "rev"
 >) {
+  const t = useT();
   if (availableProjects.length <= 1) {
     return (
-      <Tooltip content={`${displayProject} · Live · r${rev}`}>
+      <Tooltip content={`${displayProject} · ${t("header.modeLive")} · r${rev}`}>
         <div
           data-project-badge="live"
           className="inline-flex h-7 shrink-0 items-center gap-2 rounded-xl px-2 text-left select-none"
@@ -111,7 +113,7 @@ function ProjectBadgeControl({
         render={
           <button
             type="button"
-            aria-label={`Проект: ${displayProject}`}
+            aria-label={t("header.project", { name: displayProject })}
             className="inline-flex h-7 shrink-0 items-center gap-2 rounded-xl px-2 text-left hover:bg-surface-hover/70 active:scale-[0.98] transition-all cursor-pointer"
           >
             <span className="relative flex size-5 shrink-0 items-center justify-center rounded-md bg-primary text-[10px] font-bold text-primary-foreground coss-keycap-primary dark:border dark:border-border-strong dark:bg-surface-subtle dark:text-foreground">
@@ -136,7 +138,7 @@ function ProjectBadgeControl({
             key={p.id}
             onClick={() => {
               setProject(p);
-              toast.info(`Проект: ${p.name}`);
+              toast.info(t("header.project", { name: p.name }));
             }}
           >
             <FolderGit2 />
@@ -152,7 +154,12 @@ function ProjectBadgeControl({
         >
           <Radio />
           <span className="flex-1">
-            Режим: {dataMode === "live" ? "Live" : "Demo"}
+            {t("header.mode", {
+              mode:
+                dataMode === "live"
+                  ? t("header.modeLive")
+                  : t("header.modeDemo"),
+            })}
           </span>
           <span className="font-mono text-[10px] text-muted-foreground">
             r{rev}
@@ -160,7 +167,7 @@ function ProjectBadgeControl({
         </MenuItem>
         <MenuItem onClick={() => setKitOpen((v) => !v)}>
           <Palette />
-          {kitOpen ? "Вернуться на стол" : "UI Kit · Dice UI"}
+          {kitOpen ? t("nav.backToDesk") : t("nav.designSystem")}
         </MenuItem>
       </MenuContent>
     </Menu>
@@ -266,6 +273,7 @@ export function WorkspaceRail({
   setActiveOverlay,
   navigation,
 }: WorkspaceRailProps) {
+  const t = useT();
   const storeLinkedSheetId = useHoveredLinkSheet();
   const linkedSheetId = propLinkedSheetId ?? storeLinkedSheetId;
   useSyncLiveMode(dataMode);
@@ -347,7 +355,7 @@ export function WorkspaceRail({
             onClick={keepOnlyFocused}
             className="hidden xl:inline-flex shrink-0 rounded-lg px-2 py-1 text-[10.5px] whitespace-nowrap text-muted-foreground hover:bg-surface-hover/70 hover:text-foreground active:scale-[0.97] transition-all cursor-pointer"
           >
-            Оставить один
+            {t("nav.keepOnlyFocused")}
           </button>
         )}
       </div>

@@ -4,6 +4,7 @@ import { AlertTriangle, Check, Lightbulb } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Textarea } from "@/components/ui/input";
+import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
@@ -14,27 +15,28 @@ export function getReturnDialogCopy(entity: StreamEntity | undefined, remarksCou
   const code = entity?.code ?? "";
   if (entity && isProposal(entity)) {
     return {
-      title: `Отклонить предложение ${code}`,
+      title: t("sheet.rejectProposalTitle", { code }),
       description:
         remarksCount > 0
-          ? `Замечания из текста и диффа (${remarksCount}) будут приложены к отклонению.`
-          : "Укажите причину отклонения предложения (необязательно).",
-      placeholder: "Причина отклонения…",
-      submitLabel: "Отклонить",
+          ? t("sheet.rejectProposalDescWithRemarks", { count: remarksCount })
+          : t("sheet.rejectProposalDescEmpty"),
+      placeholder: t("sheet.rejectProposalPlaceholder"),
+      submitLabel: t("sheet.rejectProposalSubmit"),
     };
   }
   return {
-    title: `Вернуть ${code} на доработку`,
+    title: t("sheet.returnTitle", { code }),
     description:
       remarksCount > 0
-        ? `Замечания из текста и диффа (${remarksCount}) будут приложены к возврату.`
-        : "Опишите, что нужно скорректировать перед повторной сдачей.",
-    placeholder: "Комментарий агенту…",
-    submitLabel: "Вернуть на доработку",
+        ? t("sheet.returnDescWithRemarks", { count: remarksCount })
+        : t("sheet.returnDescEmpty"),
+    placeholder: t("sheet.returnPlaceholder"),
+    submitLabel: t("sheet.returnSubmit"),
   };
 }
 
 function DeskReturnDialog({ props, state }: DecisionDialogProps) {
+  const tr = useT();
   const { returnTargetCode, setReturnTargetCode, returnReason, setReturnReason,
     returnEntity, returnRemarks, handleReturnSubmit } = state;
   const copy = getReturnDialogCopy(returnEntity, returnRemarks.length);
@@ -74,7 +76,7 @@ function DeskReturnDialog({ props, state }: DecisionDialogProps) {
           />
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => setReturnTargetCode(null)}>
-              Отмена
+              {tr("common.cancel")}
             </Button>
             <Button variant="primary" size="sm" type="submit" disabled={props.isMutating}>
               {copy.submitLabel}
@@ -97,6 +99,7 @@ export function resolveDeskApprovalTarget(
 }
 
 function DeskApproveDialog({ props, state }: DecisionDialogProps) {
+  const tr = useT();
   const { isMutating, onDecide } = props;
   const { approveConfirmTarget, setApproveConfirmTarget, isCleanupWorktree } = state;
   const target = resolveDeskApprovalTarget(props.entities, approveConfirmTarget);
@@ -111,10 +114,12 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <AlertTriangle className="size-4 text-warning-fg shrink-0" />
-            Подтвердить утверждение {approveConfirmTarget?.entity.code}
+            {tr("sheet.confirmApproveTitle", {
+              code: approveConfirmTarget?.entity.code ?? "",
+            })}
           </DialogTitle>
           <DialogDescription>
-            {target ? "Проверьте перед утверждением" : "Решение изменилось. Закройте окно и проверьте новую версию."}
+            {target ? tr("sheet.confirmApproveDesc") : tr("sheet.confirmApproveChanged")}
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4 px-5 pb-5">
@@ -132,7 +137,7 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
               size="sm"
               onClick={() => setApproveConfirmTarget(null)}
             >
-              Отмена
+              {tr("common.cancel")}
             </Button>
             <Button
               variant="primary"
@@ -155,8 +160,8 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
             >
               <Check className="size-3.5" />
               {approveConfirmTarget?.entity.kind === "merge"
-                ? "Подтвердить слияние"
-                : "Подтвердить утверждение"}
+                ? tr("sheet.confirmMerge")
+                : tr("sheet.confirmApprove")}
             </Button>
           </div>
         </div>
@@ -166,6 +171,7 @@ function DeskApproveDialog({ props, state }: DecisionDialogProps) {
 }
 
 function DeskCloseTaskDialog({ props, state }: DecisionDialogProps) {
+  const tr = useT();
   const { closeTargetCode, setCloseTargetCode, closeReason, setCloseReason, closeEntity, handleCloseSubmit } = state;
   return (
     <Dialog
@@ -176,9 +182,11 @@ function DeskCloseTaskDialog({ props, state }: DecisionDialogProps) {
     >
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>Закрыть задачу {closeEntity?.code}</DialogTitle>
+          <DialogTitle>
+            {tr("sheet.closeTaskTitle", { code: closeEntity?.code ?? "" })}
+          </DialogTitle>
           <DialogDescription>
-            Задача будет закрыта как отменённая и перенесена в архив потока.
+            {tr("sheet.closeTaskDesc")}
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleCloseSubmit} className="space-y-4 px-5 pb-5">
@@ -186,14 +194,14 @@ function DeskCloseTaskDialog({ props, state }: DecisionDialogProps) {
             autoFocus
             value={closeReason}
             onChange={(e) => setCloseReason(e.target.value)}
-            placeholder="Причина закрытия…"
+            placeholder={tr("sheet.closeTaskPlaceholder")}
           />
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" onClick={() => setCloseTargetCode(null)}>
-              Отмена
+              {tr("common.cancel")}
             </Button>
             <Button variant="destructive" size="sm" type="submit" disabled={props.isMutating}>
-              Закрыть
+              {tr("sheet.closeTaskSubmit")}
             </Button>
           </div>
         </form>

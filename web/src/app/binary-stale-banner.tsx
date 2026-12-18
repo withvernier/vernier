@@ -4,11 +4,10 @@ import { toast } from "sonner";
 import { useGetState } from "@/api/generated/desk";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 
 export const DOGFOOD_COMMAND = "make dogfood";
 export const BINARY_STALE_TOAST_ID = "binary-stale";
-const DEFAULT_STALE_REASON =
-  "Запущенный vrn-desk отстаёт от свежего кода в main — пересоберите бинарник командой make dogfood.";
 
 export interface BinaryStaleIndicatorProps {
   stale?: boolean;
@@ -55,6 +54,7 @@ export function MacosRebuildButton({
   rebuilding: controlledRebuilding,
   onRebuild,
 }: MacosRebuildButtonProps) {
+  const t = useT();
   const [localRebuilding, setLocalRebuilding] = React.useState(false);
   const resetTimerRef = React.useRef<number | null>(null);
   const rebuilding = controlledRebuilding ?? localRebuilding;
@@ -97,7 +97,11 @@ export function MacosRebuildButton({
       className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border border-warning-border bg-surface/95 px-2 text-[10.5px] font-medium text-warning-fg hover:bg-surface transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
     >
       <RefreshCw className={cn("size-3", rebuilding && "animate-spin")} />
-      <span>{rebuilding ? "Обновление…" : "Обновить"}</span>
+      <span>
+        {rebuilding
+          ? t("header.binaryStaleUpdating")
+          : t("header.binaryStaleRefresh")}
+      </span>
     </button>
   );
 }
@@ -127,8 +131,9 @@ export function BinaryStaleToastCard({
   onDismiss,
   onRefresh,
 }: BinaryStaleToastCardProps) {
+  const t = useT();
   const trimmedReason = reason?.trim() || "";
-  const description = trimmedReason || DEFAULT_STALE_REASON;
+  const description = trimmedReason || t("header.binaryStaleDefaultReason");
   const useMacosBridge = !onRefresh && hasMacosRebuildBridge();
 
   const handleRefresh = () => {
@@ -150,11 +155,11 @@ export function BinaryStaleToastCard({
       <div className="flex items-start justify-between gap-2">
         <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-warning-fg">
           <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-          <span>Обновите бинарник</span>
+          <span>{t("header.binaryStaleTitle")}</span>
         </div>
         <button
           type="button"
-          aria-label="Закрыть уведомление"
+          aria-label={t("header.binaryStaleDismiss")}
           data-binary-stale-dismiss="true"
           onClick={onDismiss}
           className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
@@ -182,7 +187,7 @@ export function BinaryStaleToastCard({
             className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg border border-warning-border bg-warning-bg/60 px-2 text-[10.5px] font-medium text-warning-fg hover:bg-warning-bg transition-colors cursor-pointer"
           >
             <RefreshCw className="size-3" aria-hidden="true" />
-            <span>Обновить</span>
+            <span>{t("header.binaryStaleRefresh")}</span>
           </button>
         )}
       </div>

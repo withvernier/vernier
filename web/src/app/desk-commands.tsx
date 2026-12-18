@@ -1,5 +1,5 @@
 import type * as React from "react";
-import { Bell, BellOff, BookOpen, Cpu, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Plus, Search, Sun } from "lucide-react";
+import { Bell, BellOff, BookOpen, Cpu, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Plus, Search, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -8,6 +8,8 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { CoordinatorHeaderPill } from "@/features/coordinator/coordinator-header-pill";
 import { useCoordinatorUIStore } from "@/features/coordinator/ui-store";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
+import { getLocaleMetadata, type MessageKey, useLocale, useT } from "@/lib/i18n";
+import { LocaleMenu } from "./locale-menu";
 import { resolveTheme, type ThemePreference, type ThemePreset } from "./theme";
 import { ThemeMenu } from "./theme-menu";
 
@@ -50,6 +52,10 @@ function DeskCommandsOverflowMenu({
   activeThemeLabel: string;
   onToggleTheme: () => void;
 }) {
+  const t = useT();
+  const [locale, setLocale] = useLocale();
+  const localeMeta = getLocaleMetadata(locale);
+  const nextLocale = locale === "en" ? "ru" : "en";
   return (
     <Menu>
       <MenuTrigger
@@ -57,7 +63,7 @@ function DeskCommandsOverflowMenu({
           <Button
             variant="ghost"
             size="icon-sm"
-            aria-label="Дополнительные действия"
+            aria-label={t("header.moreActions")}
             className="relative md:hidden active:scale-[0.95]"
           >
             <MoreHorizontal className="size-3.5" />
@@ -73,12 +79,12 @@ function DeskCommandsOverflowMenu({
           className="sm:hidden"
         >
           <Network className="text-l2-fg" />
-          <span className="flex-1">Граф реальности</span>
+          <span className="flex-1">{t("graph.title")}</span>
           <Kbd>G</Kbd>
         </MenuItem>
         <MenuItem onClick={() => toggleOverlay({ kind: "coordinator" })}>
           <Cpu className="text-info-fg" />
-          <span className="flex-1">Штаб</span>
+          <span className="flex-1">{t("nav.hq")}</span>
           {activeRunsCount > 0 && (
             <span className="size-1.5 rounded-full bg-info-fg" />
           )}
@@ -86,36 +92,45 @@ function DeskCommandsOverflowMenu({
         </MenuItem>
         <MenuItem onClick={() => toggleOverlay({ kind: "chat" })}>
           <MessageSquare />
-          <span className="flex-1">Чат с агентом</span>
+          <span className="flex-1">{t("nav.chatAgent")}</span>
           <Kbd>M</Kbd>
         </MenuItem>
         <MenuItem
           onClick={() => toggleOverlay({ kind: "knowledge", tab: "catalog" })}
         >
           <BookOpen className="text-l1-fg" />
-          <span className="flex-1">Знания</span>
+          <span className="flex-1">{t("nav.knowledge")}</span>
           <Kbd>B</Kbd>
         </MenuItem>
         <MenuSeparator />
+        <MenuItem
+          onClick={() => setLocale(nextLocale)}
+          className="sm:hidden"
+        >
+          <Globe />
+          <span className="flex-1 truncate">
+            {t("locale.mobileItem", { name: localeMeta.nativeName })}
+          </span>
+        </MenuItem>
         <MenuItem
           onClick={onToggleTheme}
           className="sm:hidden"
         >
           {dark ? <Sun /> : <Moon />}
           <span className="flex-1 truncate">
-            Тема: {activeThemeLabel}
+            {t("theme.mobileLabel", { label: activeThemeLabel })}
           </span>
           <Kbd>T</Kbd>
         </MenuItem>
         <MenuItem onClick={toggleNotifications}>
           {notifyEnabled ? <Bell /> : <BellOff />}
           <span className="flex-1">
-            {notifyEnabled ? "Выключить уведомления" : "Уведомления"}
+            {notifyEnabled ? t("header.disableNotifications") : t("header.notifications")}
           </span>
         </MenuItem>
         <MenuItem onClick={() => setShortcutsOpen(true)}>
           <Keyboard />
-          <span className="flex-1">Горячие клавиши</span>
+          <span className="flex-1">{t("header.shortcuts")}</span>
           <Kbd>?</Kbd>
         </MenuItem>
       </MenuContent>
@@ -132,19 +147,20 @@ function ChatOverlayButton({
   unreadCount: number;
   onClick: () => void;
 }) {
+  const t = useT();
   return (
-    <Tooltip content="Чат с агентом (M)">
+    <Tooltip content={t("nav.chatAgentTooltip")}>
       <Button
         variant={active ? "secondary" : "ghost"}
         size="xs"
-        aria-label="Чат с агентом"
+        aria-label={t("nav.chatAgent")}
         aria-pressed={active}
         data-desk-chat-trigger="true"
         onClick={onClick}
         className="hidden md:inline-flex active:scale-[0.97]"
       >
         <MessageSquare className="size-3.5" />
-        <span className="hidden lg:inline">Чат</span>
+        <span className="hidden lg:inline">{t("nav.chat")}</span>
         {unreadCount > 0 && (
           <Badge variant="info" mono data-desk-chat-unread={unreadCount} className="h-4 px-1 py-0 text-[10px] leading-none">
             {unreadCount}
@@ -163,46 +179,47 @@ function DeskCommandsNavButtons({
   activeOverlay: DeskOverlayMode;
   toggleOverlay: (target: Exclude<DeskOverlayMode, null>) => void;
 }) {
+  const t = useT();
   return (
     <>
-      <Tooltip content="База «Знания» — OpenSpec, ADR, C4, Зоны (B)">
+      <Tooltip content={t("nav.knowledgeTooltip")}>
         <Button
           variant={activeOverlay?.kind === "knowledge" ? "secondary" : "ghost"}
           size="xs"
-          aria-label="База «Знания»"
+          aria-label={t("nav.knowledgeBase")}
           onClick={() => toggleOverlay({ kind: "knowledge", tab: "catalog" })}
           className="hidden md:inline-flex active:scale-[0.97]"
         >
           <BookOpen className="size-3.5 text-l1-fg" />
-          <span className="hidden lg:inline">Знания</span>
+          <span className="hidden lg:inline">{t("nav.knowledge")}</span>
           <Kbd className="hidden xl:inline-flex ml-0.5">B</Kbd>
         </Button>
       </Tooltip>
 
-      <Tooltip content="Живой граф реальности (G)">
+      <Tooltip content={t("nav.graphTooltip")}>
         <Button
           variant={activeOverlay?.kind === "graph" ? "secondary" : "ghost"}
           size="xs"
-          aria-label="Живой граф реальности"
+          aria-label={t("nav.graphTitle")}
           onClick={() => toggleOverlay({ kind: "graph" })}
           className="hidden sm:inline-flex active:scale-[0.97]"
         >
           <Network className="size-3.5 text-l2-fg" />
-          <span className="hidden sm:inline">Граф</span>
+          <span className="hidden sm:inline">{t("nav.graph")}</span>
           <Kbd className="hidden md:inline-flex ml-0.5">G</Kbd>
         </Button>
       </Tooltip>
 
-      <Tooltip content="Поиск и палитра команд (⌘K)">
+      <Tooltip content={t("nav.searchTooltip")}>
         <Button
           variant={activeOverlay?.kind === "search" ? "secondary" : "ghost"}
           size="xs"
-          aria-label="Поиск и палитра команд"
+          aria-label={t("nav.searchTitle")}
           onClick={() => toggleOverlay({ kind: "search" })}
           className="active:scale-[0.97]"
         >
           <Search className="size-3.5" />
-          <span className="hidden sm:inline">Поиск</span>
+          <span className="hidden sm:inline">{t("nav.search")}</span>
           <Kbd className="hidden md:inline-flex ml-0.5">⌘K</Kbd>
         </Button>
       </Tooltip>
@@ -216,12 +233,14 @@ export function DeskCommands({
   setThemePreference, toggleTheme,
   notifyEnabled, toggleNotifications, setNewTaskOpen, setShortcutsOpen,
 }: DeskCommandsProps) {
+  const t = useT();
   const isHqActive = activeOverlay?.kind === "coordinator" || activeOverlay?.kind === "today";
   const isChatActive = activeOverlay?.kind === "chat";
   const chiefUnreadCount = useCoordinatorUIStore((s) => s.chiefUnreadCount);
   const resolvedPreset = activeThemePreset ?? resolveTheme(dark ? "graphite" : "alabaster", dark);
   const resolvedPreference = themePreference ?? resolvedPreset.id;
   const resolvedSystemPreset = systemThemePreset ?? resolveTheme("system", dark);
+  const activeThemeLabel = t(`theme.preset.${resolvedPreset.id}.label` as MessageKey);
   const handleSelectTheme = setThemePreference ?? ((pref: ThemePreference) => {
     setDark?.(resolveTheme(pref, dark).isDark);
   });
@@ -246,20 +265,20 @@ export function DeskCommands({
       <DeskCommandsNavButtons activeOverlay={activeOverlay} toggleOverlay={toggleOverlay} />
 
       <span className="mx-1 h-3.5 w-px bg-border-subtle hidden sm:inline-block" />
-      <Tooltip content="Новая задача (C)">
-        <Button variant="primary" size="xs" aria-label="Новая задача" onClick={() => setNewTaskOpen(true)} className="active:scale-[0.97]">
+      <Tooltip content={t("header.newTaskTooltip")}>
+        <Button variant="primary" size="xs" aria-label={t("header.newTask")} onClick={() => setNewTaskOpen(true)} className="active:scale-[0.97]">
           <Plus className="size-3.5" />
-          <span className="hidden sm:inline">Задача</span>
+          <span className="hidden sm:inline">{t("header.newTaskShort")}</span>
         </Button>
       </Tooltip>
 
       <span className="mx-0.5 h-3.5 w-px bg-border-subtle hidden md:inline-block" />
 
-      <Tooltip content={notifyEnabled ? "Выключить уведомления" : "Уведомления"}>
+      <Tooltip content={notifyEnabled ? t("header.disableNotifications") : t("header.notifications")}>
         <Button
           variant={notifyEnabled ? "secondary" : "ghost"}
           size="icon-sm"
-          aria-label={notifyEnabled ? "Выключить уведомления" : "Включить уведомления"}
+          aria-label={notifyEnabled ? t("header.disableNotifications") : t("header.enableNotifications")}
           onClick={toggleNotifications}
           className="hidden md:inline-flex active:scale-[0.95]"
         >
@@ -267,17 +286,19 @@ export function DeskCommands({
         </Button>
       </Tooltip>
 
-      <Tooltip content="Горячие клавиши (?)">
+      <Tooltip content={t("header.shortcutsTooltip")}>
         <Button
           variant="ghost"
           size="icon-sm"
-          aria-label="Горячие клавиши"
+          aria-label={t("header.shortcuts")}
           onClick={() => setShortcutsOpen(true)}
           className="hidden md:inline-flex active:scale-[0.95]"
         >
           <Keyboard className="size-3.5" />
         </Button>
       </Tooltip>
+
+      <LocaleMenu />
 
       <ThemeMenu
         preference={resolvedPreference}
@@ -290,7 +311,7 @@ export function DeskCommands({
         toggleOverlay={toggleOverlay}
         activeRunsCount={activeRunsCount}
         dark={dark}
-        activeThemeLabel={resolvedPreset.label}
+        activeThemeLabel={activeThemeLabel}
         onToggleTheme={handleToggleTheme}
         notifyEnabled={notifyEnabled}
         toggleNotifications={toggleNotifications}

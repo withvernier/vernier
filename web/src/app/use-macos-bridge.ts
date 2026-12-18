@@ -4,6 +4,12 @@ import { z } from "zod";
 import { requestOpenCoordinatorSheet } from "@/features/coordinator/types";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import {
+  applyExternalLocale,
+  getLocale,
+  LOCALE_STORAGE_KEY,
+  t,
+} from "@/lib/i18n";
+import {
   MacosBadgePayloadSchema,
   MacosMenuStatePayloadSchema,
   MacosNotifyControlActionSchema,
@@ -54,11 +60,34 @@ declare global {
         vernierNotifyControl?: {
           postMessage: (action: "toggle" | "test" | "status" | "open-settings") => void;
         };
+        vernierSetLocale?: {
+          postMessage: (locale: string) => void;
+        };
       };
     };
+    __VERNIER_LOCALE__?: string;
+    __vernierNativeLocale?: (locale: unknown) => void;
     __vernierNativeCommand?: (cmd: unknown) => void;
     __vernierNativeNotifyStatus?: (payload: unknown) => void;
   }
+}
+
+export function extractLocaleFromBridgeEvent(raw: unknown): string | null {
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    return trimmed || null;
+  }
+  if (raw && typeof raw === "object") {
+    const obj = raw as { detail?: unknown; locale?: unknown };
+    if (obj.detail !== undefined) {
+      return extractLocaleFromBridgeEvent(obj.detail);
+    }
+    if (typeof obj.locale === "string") {
+      const trimmed = obj.locale.trim();
+      return trimmed || null;
+    }
+  }
+  return null;
 }
 
 export interface MacosNotifyPayload {
@@ -192,7 +221,10 @@ export function createMacosNotificationTracker(): MacosNotificationTracker {
         const branch = entity.branch?.trim() || input.fallbackBranch?.trim() || "";
         const payload: MacosNotifyPayload = {
           id: key,
-          title: `${entity.code} · ${entity.level} ждёт решения`,
+          title: t("common.waitingDecision", {
+            code: entity.code,
+            level: entity.level,
+          }),
           body: cleanTitle,
           code: entity.code,
           ...(branch ? { branch } : {}),
@@ -381,6 +413,38 @@ export function applyNativeNotifyStatus(
   return true;
 }
 
+function useMacosLocaleBridge() {
+  React.useEffect(() => {
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.lang = getLocale();
+    }
+    const nativeInitial = window.__VERNIER_LOCALE__;
+    let hasStoredPreference = false;
+    try {
+      hasStoredPreference = Boolean(window.localStorage?.getItem(LOCALE_STORAGE_KEY));
+    } catch {
+      hasStoredPreference = false;
+    }
+    if (!hasStoredPreference && typeof nativeInitial === "string" && nativeInitial.trim()) {
+      applyExternalLocale(nativeInitial);
+    }
+
+    const handleLocaleInbound = (raw: unknown) => {
+      const next = extractLocaleFromBridgeEvent(raw);
+      if (next) {
+        applyExternalLocale(next);
+      }
+    };
+    const onCustomEvent = (event: Event) => handleLocaleInbound(event);
+    window.__vernierNativeLocale = handleLocaleInbound;
+    window.addEventListener("vernierLocale", onCustomEvent);
+    return () => {
+      delete window.__vernierNativeLocale;
+      window.removeEventListener("vernierLocale", onCustomEvent);
+    };
+  }, []);
+}
+
 export function useMacosBridge({
   displayProject,
   activeBranch,
@@ -423,6 +487,8 @@ export function useMacosBridge({
       buildNativeMenuPayload(displayProject, entities, trimmedBranch),
     );
   }, [entities, displayProject, trimmedBranch]);
+
+  useMacosLocaleBridge();
 
   React.useEffect(() => {
     window.__vernierNativeCommand = (rawCmd: unknown) => {

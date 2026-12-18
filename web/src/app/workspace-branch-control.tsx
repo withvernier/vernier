@@ -14,6 +14,7 @@ import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/compo
 import { Tooltip } from "@/components/ui/tooltip";
 import type { PRPreviewResponse } from "@/features/desk/sheets/pr-publish-panel";
 import { cn } from "@/lib/cn";
+import { t, useT } from "@/lib/i18n";
 import { BranchPRDialog, BranchPRMenuAction, useBranchPRController } from "./branch-pr-dialog";
 
 export type {
@@ -54,25 +55,26 @@ export function switchProjectBranch(payload: ProjectBranchSwitchRequest): Promis
 
 export function buildCheckoutMismatchTooltip(checkoutBranch: string, activeBranch: string, checkoutDirty: boolean): string {
   return checkoutDirty
-    ? `Папка репозитория осталась на ${checkoutBranch} (есть незакоммиченные правки)`
-    : `Папка репозитория на ${checkoutBranch} (ветка Vernier: ${activeBranch})`;
+    ? t("branch.mismatchDirty", { checkoutBranch })
+    : t("branch.mismatchClean", { checkoutBranch, activeBranch });
 }
 
 export function formatCheckoutSkipNotice(res: ProjectBranchSwitchResponse, fallbackCheckoutBranch?: string): string | null {
   const reason = res.checkout_skip_reason?.trim();
   if (!reason) return null;
   const dirBranch = res.checkout_branch?.trim() || fallbackCheckoutBranch?.trim();
+  const activeBranch = res.active_branch;
   if (reason === "dirty_checkout") {
     return dirBranch
-      ? `Ветка Vernier: ${res.active_branch}. Папка осталась на ${dirBranch} (есть незакоммиченные правки).`
-      : `Ветка Vernier: ${res.active_branch}. Папка не переключена из-за незакоммиченных правок.`;
+      ? t("branch.skipDirtyWithBranch", { activeBranch, dirBranch })
+      : t("branch.skipDirtyNoBranch", { activeBranch });
   }
   if (reason === "branch_in_worktree") {
-    return `Ветка Vernier: ${res.active_branch}. Папка не переключена: ветка открыта в другом worktree.`;
+    return t("branch.skipWorktree", { activeBranch });
   }
   return dirBranch
-    ? `Ветка Vernier: ${res.active_branch}. Папка репозитория осталась на ${dirBranch}.`
-    : `Ветка Vernier: ${res.active_branch}. Папка репозитория не переключена.`;
+    ? t("branch.skipGenericWithBranch", { activeBranch, dirBranch })
+    : t("branch.skipGenericNoBranch", { activeBranch });
 }
 
 function resolveTaskCount(item: ProjectBranchItem): number {
@@ -106,6 +108,7 @@ function BranchMismatchMenuBanner({
   busy: boolean;
   onRetrySync: () => void;
 }) {
+  const tr = useT();
   const detail = buildCheckoutMismatchTooltip(checkoutBranch, activeBranch, checkoutDirty);
   return (
     <div
@@ -124,13 +127,14 @@ function BranchMismatchMenuBanner({
         className="inline-flex w-full items-center justify-center gap-1.5 rounded-md border border-warning-border/80 bg-surface/90 px-2 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-surface disabled:opacity-50 cursor-pointer"
       >
         <RefreshCw className={cn("size-3 shrink-0", busy && "animate-spin")} />
-        <span className="truncate">Переключить папку на {activeBranch}</span>
+        <span className="truncate">{tr("branch.retrySync", { activeBranch })}</span>
       </button>
     </div>
   );
 }
 
 function ActiveRunsOtherBranchesNotice({ runs }: { runs: ProjectBranchActiveRun[] }) {
+  const tr = useT();
   if (runs.length === 0) return null;
   return (
     <div
@@ -138,7 +142,7 @@ function ActiveRunsOtherBranchesNotice({ runs }: { runs: ProjectBranchActiveRun[
       className="mx-1 mt-1 rounded-lg border border-border-subtle bg-surface-subtle/60 px-2.5 py-1.5 space-y-1"
     >
       <div className="text-[10.5px] font-medium text-muted-foreground">
-        Активные запуски в других ветках
+        {tr("branch.otherRunsTitle")}
       </div>
       <ul className="space-y-0.5">
         {runs.slice(0, 4).map((run, idx) => {
@@ -148,7 +152,7 @@ function ActiveRunsOtherBranchesNotice({ runs }: { runs: ProjectBranchActiveRun[
               key={`${run.task}-${run.target_branch}-${idx}`}
               className="flex items-center justify-between gap-2 text-[10.5px] text-foreground-secondary"
             >
-              <span className="font-mono font-medium shrink-0">{run.task || "Запуск"}</span>
+              <span className="font-mono font-medium shrink-0">{run.task || tr("branch.runFallback")}</span>
               <span className="truncate font-mono text-muted-foreground">
                 {run.target_branch}
                 {workBranch && workBranch !== run.target_branch ? ` (${workBranch})` : ""}
@@ -170,6 +174,7 @@ function CreateBranchInlineForm({
   onSubmit: (branchName: string) => void;
   onCancel: () => void;
 }) {
+  const tr = useT();
   const [name, setName] = React.useState("");
   const inputRef = React.useRef<HTMLInputElement>(null);
   React.useEffect(() => { inputRef.current?.focus(); }, []);
@@ -190,7 +195,7 @@ function CreateBranchInlineForm({
       className="mx-1 mt-1 rounded-lg border border-border-subtle bg-surface-subtle/50 p-2 space-y-1.5"
     >
       <div className="text-[10.5px] text-muted-foreground">
-        Новая ветка от <span className="font-mono text-foreground">{baseBranch}</span>
+        {tr("branch.createFrom", { baseBranch })}
       </div>
       <input
         ref={inputRef}
@@ -199,7 +204,7 @@ function CreateBranchInlineForm({
         disabled={busy}
         onChange={(e) => setName(e.target.value)}
         placeholder="feat/new-branch"
-        aria-label="Имя новой ветки"
+        aria-label={tr("branch.newBranchAriaLabel")}
         className="h-7 w-full rounded-md border border-border bg-surface px-2 font-mono text-[11.5px] text-foreground outline-none focus:border-border-strong"
       />
       {errorText && <p className="text-[10.5px] text-danger-fg leading-snug">{errorText}</p>}
@@ -210,7 +215,7 @@ function CreateBranchInlineForm({
           onClick={onCancel}
           className="h-6 rounded-md px-2 text-[11px] text-muted-foreground hover:bg-surface-hover/70 hover:text-foreground cursor-pointer"
         >
-          Отмена
+          {tr("common.cancel")}
         </button>
         <button
           type="submit"
@@ -218,7 +223,7 @@ function CreateBranchInlineForm({
           data-branch-create-submit="true"
           className="h-6 rounded-md border border-border-strong bg-surface px-2.5 text-[11px] font-medium text-foreground hover:bg-surface-hover disabled:opacity-45 cursor-pointer"
         >
-          Создать
+          {tr("branch.create")}
         </button>
       </div>
     </form>
@@ -248,6 +253,7 @@ export interface WorkspaceBranchMenuBodyProps {
 }
 
 export function WorkspaceBranchMenuBody(props: WorkspaceBranchMenuBodyProps) {
+  const tr = useT();
   const {
     activeBranch, baseBranch, checkoutBranch, checkoutDirty, branches, otherRuns,
     loading, loadFailed, busy, createOpen, createError,
@@ -271,7 +277,7 @@ export function WorkspaceBranchMenuBody(props: WorkspaceBranchMenuBodyProps) {
       )}
 
       {loading && branches.length === 0 ? (
-        <div className="px-2.5 py-2 text-[11.5px] text-muted-foreground">Загрузка веток…</div>
+        <div className="px-2.5 py-2 text-[11.5px] text-muted-foreground">{tr("branch.loading")}</div>
       ) : (
         <div className="max-h-[240px] overflow-y-auto">
           {branches.map((item) => {
@@ -293,12 +299,12 @@ export function WorkspaceBranchMenuBody(props: WorkspaceBranchMenuBodyProps) {
                 </span>
                 {isBase && (
                   <span className="shrink-0 rounded-md border border-border-subtle bg-surface-subtle px-1.5 py-0 text-[10px] font-normal text-muted-foreground">
-                    основная
+                    {tr("branch.baseBadge")}
                   </span>
                 )}
                 {count > 0 && (
                   <span
-                    title={`Открытых задач: ${count}`}
+                    title={tr("branch.openTasksTitle", { count })}
                     className="shrink-0 rounded-full border border-border-subtle bg-surface-subtle px-1.5 py-0 font-mono text-[10px] text-muted-foreground tabular-nums"
                   >
                     {count}
@@ -312,7 +318,7 @@ export function WorkspaceBranchMenuBody(props: WorkspaceBranchMenuBodyProps) {
 
       {loadFailed && (
         <div className="px-2.5 py-1.5 text-[10.5px] text-muted-foreground">
-          Список веток недоступен
+          {tr("branch.loadError")}
         </div>
       )}
 
@@ -354,7 +360,7 @@ export function WorkspaceBranchMenuBody(props: WorkspaceBranchMenuBodyProps) {
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-[12px] font-medium text-foreground-secondary hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
             >
               <Plus className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate">Создать ветку от {baseBranch}…</span>
+              <span className="truncate">{tr("branch.createBranchFromAction", { baseBranch })}</span>
             </button>
           )}
         </>

@@ -8,6 +8,7 @@ import {
   sheetShortLabel,
 } from "@/features/desk/sliding-desk";
 import { cn } from "@/lib/cn";
+import { t as translate, useT } from "@/lib/i18n";
 import { SPRING, TRANSITION } from "@/lib/motion";
 import type { useDeskNavigation } from "./use-desk-navigation";
 import type { useTabDragReorder } from "./use-tab-drag-reorder";
@@ -51,6 +52,8 @@ export function WorkspaceSheetTabs(props: SheetTabsProps) {
     pendingCount,
   } = props;
 
+  const t = useT();
+
   return (
     <div
       ref={tabRailRef}
@@ -63,11 +66,11 @@ export function WorkspaceSheetTabs(props: SheetTabsProps) {
             setActiveOverlay(null);
             openStreamSheet();
           }}
-          title="Вернуть лист «Поток» (H)"
+          title={t("nav.restoreStreamTooltip")}
           className="inline-flex h-7 shrink-0 items-center gap-1 rounded-xl border border-dashed border-border bg-surface-subtle/50 px-2 text-[11px] font-medium text-muted-foreground hover:border-border-strong hover:bg-surface hover:text-foreground active:scale-[0.97] transition-all cursor-pointer"
         >
           <Layers className="size-3" />
-          <span>Поток</span>
+          <span>{t("nav.stream")}</span>
           {pendingCount > 0 && (
             <span className="font-mono text-[10px] text-warning-fg">
               {pendingCount}
@@ -78,7 +81,7 @@ export function WorkspaceSheetTabs(props: SheetTabsProps) {
 
       <div
         role="toolbar"
-        aria-label="Открытые листы"
+        aria-label={t("nav.openSheets")}
         className="inline-flex shrink-0 items-center gap-0.5 rounded-xl bg-surface-subtle/80 p-0.5 border border-border-subtle/70 select-none"
       >
         <AnimatePresence initial={false} mode="popLayout">
@@ -118,9 +121,9 @@ function renderWorkspaceTab(
   const needsDivider = idx > 0 && !coupledWithPrev;
   const compactLabel =
     coupledWithPrev && s.kind === "diff"
-      ? "Дифф"
+      ? translate("nav.diff")
       : coupledWithPrev && s.kind === "spec"
-        ? "План"
+        ? translate("nav.plan")
         : sheetShortLabel(s);
   return (
     <motion.div
@@ -153,7 +156,7 @@ function renderWorkspaceTab(
         setLinkedSheetId((cur) => (cur === s.id ? null : cur))
       }
       style={isDragging ? { zIndex: 50 } : undefined}
-      title="Клик — открыть · Перетащите для изменения порядка листов"
+      title={translate("nav.dragToReorder")}
       className={cn(
         "relative inline-flex items-center shrink-0 select-none",
         isDragging ? "cursor-grabbing" : "cursor-grab",
@@ -281,7 +284,7 @@ function WorkspaceTabTrigger({
       {idx === 0 && sheets.length >= 2 && (
         <Pin
           className="size-2.5 shrink-0 text-muted-foreground/75"
-          aria-label="Закреплённый якорь пути"
+          aria-label={translate("nav.pinnedAnchor")}
         />
       )}
       <span
@@ -326,7 +329,7 @@ function WorkspaceTabClose({
           ? "opacity-55 hover:opacity-100"
           : "opacity-35 hover:opacity-90",
       )}
-      aria-label="Закрыть лист"
+      aria-label={translate("nav.closeSheet")}
     >
       <X className="size-2.5" />
     </button>
@@ -349,7 +352,9 @@ function RestoreWorkspaceTab({
         e.stopPropagation();
         onRestore();
       }}
-      title={`Вернуть свёрнутый промежуточный шаг: ${sheetShortLabel(sheets[sheets.length - 1])}`}
+      title={translate("nav.restoreEvictedTooltip", {
+        label: sheetShortLabel(sheets[sheets.length - 1]),
+      })}
       className="ml-1 inline-flex h-[22px] items-center rounded-md border border-dashed border-border-strong/75 bg-surface/80 px-1.5 font-mono text-[10px] font-medium text-muted-foreground hover:border-foreground/40 hover:text-foreground transition-colors cursor-pointer"
     >
       ⋯ +{sheets.length}
