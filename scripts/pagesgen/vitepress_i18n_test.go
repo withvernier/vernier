@@ -171,22 +171,7 @@ func TestGenerateVitePressMultilingualLocalesFromRepo(t *testing.T) {
 		}
 	}
 
-	// 3. Verify all 7 Tier-2 locale landings exist with localized content.
-	for _, loc := range tier2LocaleSpecs() {
-		rel := filepath.Join(outDir, loc.Code, "index.md")
-		raw, err := os.ReadFile(rel)
-		if err != nil {
-			t.Fatalf("missing Tier-2 landing %s/index.md: %v", loc.Code, err)
-		}
-		text := string(raw)
-		for _, want := range []string{"layout: home", loc.HeroText, "vrn demo --open", "/guide/getting-started", "/guide/downloads", "/ru/"} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s/index.md missing %q", loc.Code, want)
-			}
-		}
-	}
-
-	// 4. Verify generated sidebar includes both EN and RU sections.
+	// 3. Verify generated sidebar includes EN, RU, and all 7 Tier-2 locales.
 	sbRaw, err := os.ReadFile(sidebarPath)
 	if err != nil {
 		t.Fatalf("read sidebar: %v", err)
@@ -205,8 +190,70 @@ func TestGenerateVitePressMultilingualLocalesFromRepo(t *testing.T) {
 		t.Errorf("unexpected first RU guide link: %q", sb.RuGuide[0].Link)
 	}
 
+	// 4. Verify all 7 Tier-2 locales have localized landings, all 3 starter guides, and sidebar entries.
+	assertTier2LocalesAndGuides(t, outDir, sb)
+
 	// 5. Walk every generated markdown file and ensure ZERO dead internal links.
 	assertNoDeadInternalLinks(t, outDir)
+}
+
+func assertTier2LocalesAndGuides(t *testing.T, outDir string, sb VPGeneratedSidebar) {
+	t.Helper()
+	specs := tier2LocaleSpecs()
+	if len(specs) != 7 {
+		t.Fatalf("expected 7 Tier-2 locales, got %d", len(specs))
+	}
+	for _, loc := range specs {
+		landingRel := filepath.Join(outDir, loc.Code, "index.md")
+		landingRaw, err := os.ReadFile(landingRel)
+		if err != nil {
+			t.Fatalf("missing Tier-2 landing %s/index.md: %v", loc.Code, err)
+		}
+		landing := string(landingRaw)
+		wantLanding := []string{
+			"layout: home",
+			loc.HeroText,
+			"vrn demo --open",
+			"/" + loc.Code + "/guide/getting-started",
+			"/" + loc.Code + "/guide/sliding-desk",
+			"/" + loc.Code + "/guide/coordinator",
+			"/guide/downloads",
+			"/ru/",
+		}
+		for _, want := range wantLanding {
+			if !strings.Contains(landing, want) {
+				t.Errorf("%s/index.md missing %q", loc.Code, want)
+			}
+		}
+
+		for _, slug := range tier2GuideSlugs {
+			guideRel := filepath.Join(outDir, loc.Code, "guide", slug+".md")
+			guideRaw, err := os.ReadFile(guideRel)
+			if err != nil {
+				t.Fatalf("missing Tier-2 guide %s/guide/%s.md: %v", loc.Code, slug, err)
+			}
+			guideText := string(guideRaw)
+			wantSrc := "docs/i18n/" + loc.Code + "/guide/" + slug + ".md"
+			if !strings.Contains(guideText, wantSrc) {
+				t.Errorf("%s/guide/%s.md missing source reference %q", loc.Code, slug, wantSrc)
+			}
+			if !strings.Contains(guideText, `text="`+loc.GuideBadge+`"`) {
+				t.Errorf("%s/guide/%s.md missing badge %q", loc.Code, slug, loc.GuideBadge)
+			}
+		}
+
+		items := sb.Tier2Guides[loc.Code]
+		if len(items) != 3 {
+			t.Errorf("expected 3 sidebar guides for %s, got %d: %+v", loc.Code, len(items), items)
+			continue
+		}
+		for i, slug := range tier2GuideSlugs {
+			wantLink := "/" + loc.Code + "/guide/" + slug
+			if items[i].Link != wantLink {
+				t.Errorf("sidebar %s[%d].Link = %q, want %q", loc.Code, i, items[i].Link, wantLink)
+			}
+		}
+	}
 }
 
 func assertNoDeadInternalLinks(t *testing.T, outDir string) {

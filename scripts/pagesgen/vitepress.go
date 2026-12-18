@@ -114,9 +114,10 @@ func writeVitePressSidebar(data *portalData) error {
 		Research:   data.researchSidebar,
 		Specs:      make([]VPSidebarItem, 0, len(data.specs)),
 		ADRs:       make([]VPSidebarItem, 0, len(data.adrs)),
-		Dev:        buildVitePressDevSidebar(),
-		RuGuide:    data.ruGuideSidebar,
-		RuConcepts: data.ruConceptsSidebar,
+		Dev:         buildVitePressDevSidebar(),
+		RuGuide:     data.ruGuideSidebar,
+		RuConcepts:  data.ruConceptsSidebar,
+		Tier2Guides: data.tier2GuideSidebars,
 	}
 	for _, s := range data.specs {
 		sidebar.Specs = append(sidebar.Specs, VPSidebarItem{

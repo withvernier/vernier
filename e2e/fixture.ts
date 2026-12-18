@@ -113,6 +113,10 @@ const state = {
   },
 };
 
+export function cloneFixtureState() {
+  return structuredClone(state);
+}
+
 const knowledge = {
   branch: "main",
   sha: baseSha,
@@ -236,8 +240,9 @@ export const test = base.extend<{ openDesk: (entry: string) => Promise<void> }>(
       if (url.origin === origin && request.method() === "GET") {
         if (["/", "/app.js", "/style.css", "/mark.svg", "/boot-init.js"].includes(path) ||
             /^\/assets\/[\w.-]+\.(?:js|css)$/.test(path)) {
+          const uiDist = process.env.VRN_UI_DIST_DIR || join(__dirname, "../internal/desk/ui/dist");
           return route.fulfill({
-            path: join(__dirname, "../internal/desk/ui/dist", path === "/" ? "index.html" : path),
+            path: join(uiDist, path === "/" ? "index.html" : path),
           });
         }
         if (path === "/api/review-artifacts" && parts.some(({ request }) => String(request) === url.searchParams.get("request_id"))) {
