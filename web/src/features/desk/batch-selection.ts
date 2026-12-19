@@ -23,6 +23,7 @@ export interface CompatibleMergeBatch {
   items: Integration[];
   excluded: ExcludedBatchBranch[];
   dryRunVerified: boolean;
+  waiting?: Map<string, string[]>;
 }
 
 export interface GreenBatchCandidate {
@@ -53,6 +54,7 @@ interface SnapshotPartCritical {
 }
 
 interface SnapshotPart {
+  depends?: string[] | null;
   key?: string | null;
   state?: string | null;
   request?: number | null;
@@ -72,6 +74,8 @@ interface SnapshotReview {
 }
 
 interface SnapshotTask {
+  state?: string;
+  verdict?: string;
   id?: string | null;
   number?: number | null;
   title?: string | null;
@@ -238,7 +242,32 @@ export function selectCompatibleMergeBatch(
       best = candidate;
     }
   }
+  if (best) best.waiting = waitingForCompletion(snapshot?.data, best);
   return best;
+}
+
+// Only whole-task dependencies can wait on a merge. VRN-N:R1 is satisfied
+// by accepting R1, regardless of whether that commit reached the target.
+function waitingForCompletion(data: unknown, batch: CompatibleMergeBatch) {
+  const waiting = new Map<string, string[]>();
+  const tasks = (data as SnapshotRawData | null)?.tasks;
+  if (!Array.isArray(tasks)) return waiting;
+  const included = new Set(batch.items.flatMap((item) => item.tasks ?? []));
+  for (const task of tasks) {
+    if (task?.state !== "results_due" || task.verdict !== "approve" ||
+      !task.number || !Array.isArray(task.parts)) continue;
+    for (const part of task.parts) {
+      if (!part?.key || !["missing", "stale", "resubmit", "returned"].includes(part.state ?? "")) continue;
+      if (!Array.isArray(part.depends)) continue;
+      for (const dep of new Set(part.depends)) {
+        if (!included.has(dep)) continue;
+        const parts = waiting.get(dep) ?? [];
+        parts.push(`VRN-${task.number}:${part.key}`);
+        waiting.set(dep, parts);
+      }
+    }
+  }
+  return waiting;
 }
 
 export function buildMergeBatchPayload(
