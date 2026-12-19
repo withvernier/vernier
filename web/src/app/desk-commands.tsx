@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Bell, BellOff, BookOpen, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Plus, Search, Sun } from "lucide-react";
+import { Bell, BellOff, BookOpen, Compass, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Plus, Search, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -15,6 +15,7 @@ import { useCoordinatorUIStore } from "@/features/coordinator/ui-store";
 import { useChiefCoordinator } from "@/features/coordinator/use-chief-coordinator";
 import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
+import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
 import { getLocaleMetadata, type MessageKey, useLocale, useT } from "@/lib/i18n";
 import { LocaleMenu } from "./locale-menu";
 import { resolveTheme, type ThemePreference, type ThemePreset } from "./theme";
@@ -134,6 +135,10 @@ function DeskCommandsOverflowMenu({
           <Keyboard />
           <span className="flex-1">{t("header.shortcuts")}</span>
           <Kbd>?</Kbd>
+        </MenuItem>
+        <MenuItem onClick={() => openOnboardingModal()}>
+          <Compass />
+          <span className="flex-1">{t("onboarding.openButtonTooltip")}</span>
         </MenuItem>
       </MenuContent>
     </Menu>
@@ -272,6 +277,57 @@ function DeskCommandsNavButtons({
   );
 }
 
+function DeskUtilityButtons({
+  notifyEnabled,
+  toggleNotifications,
+  setShortcutsOpen,
+}: Pick<
+  DeskCommandsProps,
+  "notifyEnabled" | "toggleNotifications" | "setShortcutsOpen"
+>) {
+  const t = useT();
+  return (
+    <>
+      <Tooltip content={notifyEnabled ? t("header.disableNotifications") : t("header.notifications")}>
+        <Button
+          variant={notifyEnabled ? "secondary" : "ghost"}
+          size="icon-sm"
+          aria-label={notifyEnabled ? t("header.disableNotifications") : t("header.enableNotifications")}
+          onClick={toggleNotifications}
+          className="hidden md:inline-flex active:scale-[0.95]"
+        >
+          {notifyEnabled ? <Bell className="size-3.5" /> : <BellOff className="size-3.5" />}
+        </Button>
+      </Tooltip>
+
+      <Tooltip content={t("header.shortcutsTooltip")}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t("header.shortcuts")}
+          onClick={() => setShortcutsOpen(true)}
+          className="hidden md:inline-flex active:scale-[0.95]"
+        >
+          <Keyboard className="size-3.5" />
+        </Button>
+      </Tooltip>
+
+      <Tooltip content={t("onboarding.openButtonTooltip")}>
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t("onboarding.openButtonAria")}
+          data-onboarding-trigger="true"
+          onClick={() => openOnboardingModal()}
+          className="hidden md:inline-flex active:scale-[0.95]"
+        >
+          <Compass className="size-3.5" />
+        </Button>
+      </Tooltip>
+    </>
+  );
+}
+
 export function DeskCommands({
   activeOverlay, toggleOverlay, openOverlay, activeRunsCount,
   dark, setDark, themePreference, activeThemePreset, systemThemePreset,
@@ -344,29 +400,11 @@ export function DeskCommands({
 
       <span className="mx-0.5 h-3.5 w-px bg-border-subtle hidden md:inline-block" />
 
-      <Tooltip content={notifyEnabled ? t("header.disableNotifications") : t("header.notifications")}>
-        <Button
-          variant={notifyEnabled ? "secondary" : "ghost"}
-          size="icon-sm"
-          aria-label={notifyEnabled ? t("header.disableNotifications") : t("header.enableNotifications")}
-          onClick={toggleNotifications}
-          className="hidden md:inline-flex active:scale-[0.95]"
-        >
-          {notifyEnabled ? <Bell className="size-3.5" /> : <BellOff className="size-3.5" />}
-        </Button>
-      </Tooltip>
-
-      <Tooltip content={t("header.shortcutsTooltip")}>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={t("header.shortcuts")}
-          onClick={() => setShortcutsOpen(true)}
-          className="hidden md:inline-flex active:scale-[0.95]"
-        >
-          <Keyboard className="size-3.5" />
-        </Button>
-      </Tooltip>
+      <DeskUtilityButtons
+        notifyEnabled={notifyEnabled}
+        toggleNotifications={toggleNotifications}
+        setShortcutsOpen={setShortcutsOpen}
+      />
 
       <LocaleMenu />
 

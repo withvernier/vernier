@@ -112,6 +112,15 @@ import type {
   MergeRequest,
   MergeResponse,
   ModeRequest,
+  OnboardingDismissRequest,
+  OnboardingDismissResponse,
+  OnboardingInitRepoRequest,
+  OnboardingInitRepoResponse,
+  OnboardingPrepareProjectRequest,
+  OnboardingPrepareProjectResponse,
+  OnboardingSetupSkillsRequest,
+  OnboardingSetupSkillsResponse,
+  OnboardingStatusResponse,
   OobDriftCheckResponse,
   OptimizationMetricsResponse,
   PRInfo,
@@ -8078,3 +8087,392 @@ export const usePostContextZone = <TError = ErrorModel,
       return useMutation(mutationOptions, queryClient);
     }
     
+/**
+ * @summary Persist or clear repository onboarding dismissal in ~/.vernier/repos/<slug> (operator-only)
+ */
+export const getPostOnboardingDismissUrl = () => {
+
+
+  
+
+  return `/api/onboarding/dismiss`
+}
+
+export const postOnboardingDismiss = async (onboardingDismissRequest: OnboardingDismissRequest, options?: RequestInit): Promise<OnboardingDismissResponse> => {
+  
+  return deskFetch<OnboardingDismissResponse>(getPostOnboardingDismissUrl(),
+  {      
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      onboardingDismissRequest,)
+  }
+);}
+
+
+
+
+export const getPostOnboardingDismissMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postOnboardingDismiss>>, TError,{data: OnboardingDismissRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postOnboardingDismiss>>, TError,{data: OnboardingDismissRequest}, TContext> => {
+
+const mutationKey = ['postOnboardingDismiss'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+      
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postOnboardingDismiss>>, {data: OnboardingDismissRequest}> = (props) => {
+          const {data} = props ?? {};
+
+          return  postOnboardingDismiss(data,requestOptions)
+        }
+
+        
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostOnboardingDismissMutationResult = NonNullable<Awaited<ReturnType<typeof postOnboardingDismiss>>>
+    export type PostOnboardingDismissMutationBody = OnboardingDismissRequest
+    export type PostOnboardingDismissMutationError = ErrorModel
+
+    /**
+ * @summary Persist or clear repository onboarding dismissal in ~/.vernier/repos/<slug> (operator-only)
+ */
+export const usePostOnboardingDismiss = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postOnboardingDismiss>>, TError,{data: OnboardingDismissRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postOnboardingDismiss>>,
+        TError,
+        {data: OnboardingDismissRequest},
+        TContext
+      > => {
+
+      const mutationOptions = getPostOnboardingDismissMutationOptions(options);
+
+      return useMutation(mutationOptions, queryClient);
+    }
+    
+/**
+ * @summary Preview (dry_run) or apply local_only/tracked repository onboarding initialization (operator-only)
+ */
+export const getPostOnboardingInitRepoUrl = () => {
+
+
+  
+
+  return `/api/onboarding/init-repo`
+}
+
+export const postOnboardingInitRepo = async (onboardingInitRepoRequest: OnboardingInitRepoRequest, options?: RequestInit): Promise<OnboardingInitRepoResponse> => {
+  
+  return deskFetch<OnboardingInitRepoResponse>(getPostOnboardingInitRepoUrl(),
+  {      
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      onboardingInitRepoRequest,)
+  }
+);}
+
+
+
+
+export const getPostOnboardingInitRepoMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postOnboardingInitRepo>>, TError,{data: OnboardingInitRepoRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postOnboardingInitRepo>>, TError,{data: OnboardingInitRepoRequest}, TContext> => {
+
+const mutationKey = ['postOnboardingInitRepo'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+      
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postOnboardingInitRepo>>, {data: OnboardingInitRepoRequest}> = (props) => {
+          const {data} = props ?? {};
+
+          return  postOnboardingInitRepo(data,requestOptions)
+        }
+
+        
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostOnboardingInitRepoMutationResult = NonNullable<Awaited<ReturnType<typeof postOnboardingInitRepo>>>
+    export type PostOnboardingInitRepoMutationBody = OnboardingInitRepoRequest
+    export type PostOnboardingInitRepoMutationError = ErrorModel
+
+    /**
+ * @summary Preview (dry_run) or apply local_only/tracked repository onboarding initialization (operator-only)
+ */
+export const usePostOnboardingInitRepo = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postOnboardingInitRepo>>, TError,{data: OnboardingInitRepoRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postOnboardingInitRepo>>,
+        TError,
+        {data: OnboardingInitRepoRequest},
+        TContext
+      > => {
+
+      const mutationOptions = getPostOnboardingInitRepoMutationOptions(options);
+
+      return useMutation(mutationOptions, queryClient);
+    }
+    
+/**
+ * @summary Idempotently create a 3-part first-run repository analysis task (C4, ADRs, OpenSpec) (operator-only)
+ */
+export const getPostOnboardingPrepareProjectUrl = () => {
+
+
+  
+
+  return `/api/onboarding/prepare-project`
+}
+
+export const postOnboardingPrepareProject = async (onboardingPrepareProjectRequest: OnboardingPrepareProjectRequest, options?: RequestInit): Promise<OnboardingPrepareProjectResponse> => {
+  
+  return deskFetch<OnboardingPrepareProjectResponse>(getPostOnboardingPrepareProjectUrl(),
+  {      
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      onboardingPrepareProjectRequest,)
+  }
+);}
+
+
+
+
+export const getPostOnboardingPrepareProjectMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postOnboardingPrepareProject>>, TError,{data: OnboardingPrepareProjectRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postOnboardingPrepareProject>>, TError,{data: OnboardingPrepareProjectRequest}, TContext> => {
+
+const mutationKey = ['postOnboardingPrepareProject'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+      
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postOnboardingPrepareProject>>, {data: OnboardingPrepareProjectRequest}> = (props) => {
+          const {data} = props ?? {};
+
+          return  postOnboardingPrepareProject(data,requestOptions)
+        }
+
+        
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostOnboardingPrepareProjectMutationResult = NonNullable<Awaited<ReturnType<typeof postOnboardingPrepareProject>>>
+    export type PostOnboardingPrepareProjectMutationBody = OnboardingPrepareProjectRequest
+    export type PostOnboardingPrepareProjectMutationError = ErrorModel
+
+    /**
+ * @summary Idempotently create a 3-part first-run repository analysis task (C4, ADRs, OpenSpec) (operator-only)
+ */
+export const usePostOnboardingPrepareProject = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postOnboardingPrepareProject>>, TError,{data: OnboardingPrepareProjectRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postOnboardingPrepareProject>>,
+        TError,
+        {data: OnboardingPrepareProjectRequest},
+        TContext
+      > => {
+
+      const mutationOptions = getPostOnboardingPrepareProjectMutationOptions(options);
+
+      return useMutation(mutationOptions, queryClient);
+    }
+    
+/**
+ * @summary Explicitly install/sync Vernier skills and rules and non-destructively seed runners.yaml (operator-only)
+ */
+export const getPostOnboardingSetupSkillsUrl = () => {
+
+
+  
+
+  return `/api/onboarding/setup-skills`
+}
+
+export const postOnboardingSetupSkills = async (onboardingSetupSkillsRequest: OnboardingSetupSkillsRequest, options?: RequestInit): Promise<OnboardingSetupSkillsResponse> => {
+  
+  return deskFetch<OnboardingSetupSkillsResponse>(getPostOnboardingSetupSkillsUrl(),
+  {      
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      onboardingSetupSkillsRequest,)
+  }
+);}
+
+
+
+
+export const getPostOnboardingSetupSkillsMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postOnboardingSetupSkills>>, TError,{data: OnboardingSetupSkillsRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postOnboardingSetupSkills>>, TError,{data: OnboardingSetupSkillsRequest}, TContext> => {
+
+const mutationKey = ['postOnboardingSetupSkills'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+      
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postOnboardingSetupSkills>>, {data: OnboardingSetupSkillsRequest}> = (props) => {
+          const {data} = props ?? {};
+
+          return  postOnboardingSetupSkills(data,requestOptions)
+        }
+
+        
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostOnboardingSetupSkillsMutationResult = NonNullable<Awaited<ReturnType<typeof postOnboardingSetupSkills>>>
+    export type PostOnboardingSetupSkillsMutationBody = OnboardingSetupSkillsRequest
+    export type PostOnboardingSetupSkillsMutationError = ErrorModel
+
+    /**
+ * @summary Explicitly install/sync Vernier skills and rules and non-destructively seed runners.yaml (operator-only)
+ */
+export const usePostOnboardingSetupSkills = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postOnboardingSetupSkills>>, TError,{data: OnboardingSetupSkillsRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postOnboardingSetupSkills>>,
+        TError,
+        {data: OnboardingSetupSkillsRequest},
+        TContext
+      > => {
+
+      const mutationOptions = getPostOnboardingSetupSkillsMutationOptions(options);
+
+      return useMutation(mutationOptions, queryClient);
+    }
+    
+/**
+ * @summary Read-only diagnostic snapshot of CLI, skills, runners, repository readiness, and preparation task (operator-only)
+ */
+export const getGetOnboardingStatusUrl = () => {
+
+
+  
+
+  return `/api/onboarding/status`
+}
+
+export const getOnboardingStatus = async ( options?: RequestInit): Promise<OnboardingStatusResponse> => {
+  
+  return deskFetch<OnboardingStatusResponse>(getGetOnboardingStatusUrl(),
+  {      
+    ...options,
+    method: 'GET'
+    
+    
+  }
+);}
+
+
+
+
+
+export const getGetOnboardingStatusQueryKey = () => {
+    return [
+    `/api/onboarding/status`
+    ] as const;
+    }
+
+    
+export const getGetOnboardingStatusQueryOptions = <TData = Awaited<ReturnType<typeof getOnboardingStatus>>, TError = ErrorModel>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getOnboardingStatus>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetOnboardingStatusQueryKey();
+
+  
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getOnboardingStatus>>> = ({ signal }) => getOnboardingStatus({ signal, ...requestOptions });
+
+      
+
+      
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getOnboardingStatus>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetOnboardingStatusQueryResult = NonNullable<Awaited<ReturnType<typeof getOnboardingStatus>>>
+export type GetOnboardingStatusQueryError = ErrorModel
+
+
+export function useGetOnboardingStatus<TData = Awaited<ReturnType<typeof getOnboardingStatus>>, TError = ErrorModel>(
+  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getOnboardingStatus>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getOnboardingStatus>>,
+          TError,
+          Awaited<ReturnType<typeof getOnboardingStatus>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetOnboardingStatus<TData = Awaited<ReturnType<typeof getOnboardingStatus>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getOnboardingStatus>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getOnboardingStatus>>,
+          TError,
+          Awaited<ReturnType<typeof getOnboardingStatus>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetOnboardingStatus<TData = Awaited<ReturnType<typeof getOnboardingStatus>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getOnboardingStatus>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read-only diagnostic snapshot of CLI, skills, runners, repository readiness, and preparation task (operator-only)
+ */
+
+export function useGetOnboardingStatus<TData = Awaited<ReturnType<typeof getOnboardingStatus>>, TError = ErrorModel>(
+  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getOnboardingStatus>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient 
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetOnboardingStatusQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  query.queryKey = queryOptions.queryKey ;
+
+  return query;
+}
+
+
+
+
+

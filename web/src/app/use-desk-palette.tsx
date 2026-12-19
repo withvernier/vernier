@@ -1,5 +1,5 @@
 import * as React from "react";
-import { BookOpen, Cpu, Layers, LayoutGrid, MessageSquare, Monitor, Moon, Network, OctagonX, Palette, Pause, Play, Plus, Radio, RefreshCw, Settings2, Sparkles, Sun } from "lucide-react";
+import { BookOpen, Compass, Cpu, Layers, LayoutGrid, MessageSquare, Monitor, Moon, Network, OctagonX, Palette, Pause, Play, Plus, Radio, RefreshCw, Settings2, Sparkles, Sun } from "lucide-react";
 import { toast } from "sonner";
 import type { UniversalSearchHit } from "@/api/generated/model";
 import type { DataMode } from "@/api/use-desk-data";
@@ -11,6 +11,7 @@ import {
 } from "@/features/coordinator/types";
 import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
+import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
 import { registerUniversalSearchBridge } from "@/features/search/universal-search-bridge";
 import { t } from "@/lib/i18n";
 import type { RealityGraph } from "@/lib/reality-graph";
@@ -425,6 +426,16 @@ export function useDeskPalette({
         setThemePreference,
         toggleTheme,
       ),
+      {
+        id: "a-onboarding",
+        group: "Настройки",
+        label: t("onboarding.paletteLabel"),
+        hint: t("onboarding.paletteHint"),
+        icon: <Compass />,
+        category: "commands",
+        kind: "command",
+        onSelect: () => openOnboardingModal(),
+      },
       {
         id: "a-mode",
         group: "Настройки",

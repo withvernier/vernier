@@ -208,6 +208,10 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
             appDelegate?.requestRebuildAndRelaunch(from: self)
             return
         }
+        if message.name == "vernierInstallCLI" {
+            handleInstallCLIMessage(message)
+            return
+        }
 
         guard isTrustedMainFrameOrigin(message.frameInfo) else {
             NSLog("Vernier security: blocked script message %@ from untrusted frame/origin", message.name)

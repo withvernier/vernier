@@ -31,7 +31,7 @@ components:
   - id: ui-desk
     name: Рабочее пространство Sliding Desk, поток, инбокс и таймлайн
     container: mailbox
-    code: [web/src/app, web/src/app.tsx, web/src/main.tsx, web/src/features/desk, web/src/features/stream, web/src/features/inbox, web/src/features/task-timeline, web/src/features/design-system]
+    code: [web/src/app, web/src/app.tsx, web/src/main.tsx, web/src/features/desk, web/src/features/onboarding, web/src/features/stream, web/src/features/inbox, web/src/features/task-timeline, web/src/features/design-system]
     capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
   - id: macos-shell
     name: Нативная macOS-оболочка Vernier.app (AppKit и WKWebView)
@@ -193,5 +193,6 @@ traces:
   - {component: ui-hq, file: web/src/features/coordinator/coordinator-chief-chat.tsx, symbol: CoordinatorChiefChat, test: "web/test/coordinator-chief-ui.test.tsx#renders Chief chat session status, reset button, inline Action Cards with foil, and zero LLM percentages"}
   - {component: ui-desk, file: web/src/features/desk/desk-overlay-stage.tsx, symbol: DeskOverlayStage, test: "web/test/ui-smoke.test.tsx#renders all 5 blurred DeskOverlayStage panels (expose, today, knowledge, graph, search)"}
   - {component: ui-desk, file: web/src/app/use-macos-bridge.ts, symbol: createMacosNotificationTracker, test: "web/test/browser-notifications.test.ts#posts vernierNotifyDismiss when pending entities resolve, on scope change, and on reset"}
+  - {component: ui-desk, file: web/src/features/onboarding/onboarding-dialog.tsx, symbol: OnboardingView, test: "web/test/onboarding.test.tsx#renders all 9 locales, all 12 themes, A0/A1/A2 selector, locked A3 invariant, and zero L0-L4 gate terms"}
   - {component: macos-shell, file: macos/Sources/DeskProcessManager.swift, symbol: DeskProcessManager.validatedHTTPURL, test: "web/test/browser-notifications.test.ts#posts vernierNotifyDismiss when pending entities resolve, on scope change, and on reset"}
   - {component: macos-shell, file: macos/Sources/VernierWebBridge.swift, symbol: VernierAppDelegate.sendNativeCommand, test: "web/test/browser-notifications.test.ts#posts vernierNotifyDismiss when pending entities resolve, on scope change, and on reset"}

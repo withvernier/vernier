@@ -12,6 +12,7 @@ import {
 import { Tooltip } from "@/components/ui/tooltip";
 import { setCoordinatorLiveMode } from "@/features/coordinator/types";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
+import { OnboardingSkillsDriftChip } from "@/features/onboarding/onboarding-dialog";
 import { cn } from "@/lib/cn";
 import { useHoveredLinkSheet } from "@/lib/hover-link-store";
 import { useT } from "@/lib/i18n";
@@ -360,6 +361,9 @@ export function WorkspaceRail({
         )}
       </div>
       <LiveBinaryStaleIndicator enabled={dataMode === "live"} />
+      <OnboardingSkillsDriftChip
+        enabled={dataMode === "live" && Boolean(liveReady)}
+      />
     </>
   );
 }
