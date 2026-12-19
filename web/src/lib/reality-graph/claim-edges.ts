@@ -1,3 +1,9 @@
+import {
+  getSpecGoverningAdrs,
+  makeUnmediatedWorkSpecEdge,
+  recordMediationFinding,
+  type AdrMediationTracker,
+} from "./adr-mediation";
 import { type EpistemicTier } from "./types";
 import { isStaleClaimState } from "./rules";
 import type { GraphBuildInputs, GraphWriter } from "./graph-writer";
@@ -5,10 +11,16 @@ import type { GraphNodeIndex } from "./graph-nodes";
 
 export function addClaimEdges({
   claims,
+  nodesById,
   addEdge,
   resolveClaimTargets,
   resolvedClaimTargetsById,
-}: Pick<GraphBuildInputs, "claims"> & Pick<GraphWriter, "addEdge"> & Pick<GraphNodeIndex, "resolveClaimTargets" | "resolvedClaimTargetsById">) {
+  mediation,
+}: Pick<GraphBuildInputs, "claims"> &
+  Pick<GraphWriter, "nodesById" | "addEdge"> &
+  Pick<GraphNodeIndex, "resolveClaimTargets" | "resolvedClaimTargetsById"> & {
+    mediation: AdrMediationTracker;
+  }) {
   // 9. Claims scope & evidence edges (with Graph Firewall!)
   for (const cl of claims) {
     const claimId = `claim:${cl.id}`;
@@ -54,6 +66,7 @@ export function addClaimEdges({
     };
 
     const targets = resolvedClaimTargetsById.get(cl.id) ?? resolveClaimTargets(cl);
+    const linkedAdrIds = new Set(targets.adrCodes.map((adr) => `adr:${adr}`));
     for (const code of targets.taskCodes) {
       addClaimTarget(`task:${code}`);
     }
@@ -64,7 +77,35 @@ export function addClaimEdges({
       addClaimTarget(`adr:${adr}`);
     }
     for (const slug of targets.capSlugs) {
-      addClaimTarget(`spec:${slug}`);
+      const specId = `spec:${slug}`;
+      if (!nodesById.has(specId)) continue;
+      const governingAdrs = getSpecGoverningAdrs(mediation, specId);
+      if (governingAdrs.some((adrId) => linkedAdrIds.has(adrId))) {
+        continue;
+      }
+      if (governingAdrs.length > 0) {
+        for (const adrId of governingAdrs) addClaimTarget(adrId);
+        continue;
+      }
+      recordMediationFinding(mediation, {
+        from: claimId,
+        to: specId,
+        kind: "work_unmediated",
+      });
+      addEdge(
+        makeUnmediatedWorkSpecEdge(claimId, specId, {
+          kind:
+            tier === "conflict"
+              ? "contradicts"
+              : tier === "verified"
+                ? "supports"
+                : "applies_to",
+          provenance: { source: "claim_evidence", stale: isStale },
+          integrity,
+          confidentiality,
+          weight: tier === "conflict" ? 1.0 : isStale ? 0.32 : 0.7,
+        }),
+      );
     }
   }
 }

@@ -1,5 +1,12 @@
 import { extractEntityLinks, normalizeSpecSlug } from "@/lib/nav-graph";
 import {
+  findMediatingAdrsForEntitySpec,
+  hasMediatingAdrForC4Spec,
+  makeUnmediatedWorkSpecEdge,
+  recordMediationFinding,
+  type AdrMediationTracker,
+} from "./adr-mediation";
+import {
   type C4ContractStatus,
   type ExtendedReflexionEdge,
   type ExtendedReflexionReport,
@@ -15,7 +22,9 @@ type ArchitectureEdgeInputs = Pick<
   "docs" | "reflexion" | "checklists"
 > &
   Pick<GraphWriter, "nodesById" | "addEdge"> &
-  Pick<GraphNodeIndex, "c4Doc" | "c4Nodes" | "c4NodeById">;
+  Pick<GraphNodeIndex, "c4Doc" | "c4Nodes" | "c4NodeById"> & {
+    mediation: AdrMediationTracker;
+  };
 
 type DeclaredDependencies = Pick<
   ArchitectureEdgeInputs,
@@ -158,18 +167,40 @@ function addReflexionFindings(
 
 function addCapabilityImplementations(
   c4Nodes: GraphNodeIndex["c4Nodes"],
+  nodesById: GraphWriter["nodesById"],
   addEdge: GraphWriter["addEdge"],
+  mediation: AdrMediationTracker,
 ): void {
   for (const c of c4Nodes) {
+    const c4Id = `c4:${c.id}`;
+    if (!nodesById.has(c4Id)) continue;
+    const seenSpecs = new Set<string>();
     for (const cap of c.capabilities ?? []) {
       const slug = normalizeSpecSlug(cap);
+      if (!slug) continue;
+      const specId = `spec:${slug}`;
+      if (!nodesById.has(specId) || seenSpecs.has(specId)) continue;
+      seenSpecs.add(specId);
+      mediation.c4LinksTotal += 1;
+      if (hasMediatingAdrForC4Spec(mediation, c4Id, specId)) {
+        mediation.c4LinksMediated += 1;
+        continue;
+      }
+      recordMediationFinding(mediation, {
+        from: c4Id,
+        to: specId,
+        kind: "c4_unmediated",
+      });
       addEdge({
-        from: `c4:${c.id}`,
-        to: `spec:${slug}`,
+        from: c4Id,
+        to: specId,
         kind: "implements_capability",
-        forwardLabel: "реализует спецификацию",
-        reverseLabel: "реализовано в компоненте",
-        tier: "declared",
+        forwardLabel: "Обход ADR: реализует без ADR",
+        reverseLabel: "Обход ADR: нет связующего ADR",
+        tier: "conflict",
+        tone: "warning",
+        reason: "Обход ADR: нет ADR для спецификации",
+        unmediatedAdrBypass: true,
         weight: 0.9,
         provenance: { source: "architecture.yaml" },
         integrity: "trusted",
@@ -264,12 +295,17 @@ function addChecklistRelations({
   checklists,
   nodesById,
   addEdge,
-}: Pick<ArchitectureEdgeInputs, "checklists" | "nodesById" | "addEdge">): void {
+  mediation,
+}: Pick<
+  ArchitectureEdgeInputs,
+  "checklists" | "nodesById" | "addEdge" | "mediation"
+>): void {
   for (const [slug, cl] of Object.entries(checklists)) {
     const code = cl.task?.toUpperCase();
     if (!code) continue;
     const taskId = `task:${code}`;
     const planId = nodesById.has(`plan:${code}`) ? `plan:${code}` : taskId;
+    if (!nodesById.has(planId)) continue;
     for (const adr of cl.adrs ?? []) {
       addEdge({
         from: planId,
@@ -288,31 +324,37 @@ function addChecklistRelations({
       });
     }
     for (const cap of cl.capabilities ?? []) {
-      addEdge({
+      const specSlug = normalizeSpecSlug(cap);
+      if (!specSlug) continue;
+      const specId = `spec:${specSlug}`;
+      if (!nodesById.has(specId)) continue;
+      const mediating = findMediatingAdrsForEntitySpec(mediation, code, specId);
+      if (mediating.length > 0) continue;
+      recordMediationFinding(mediation, {
         from: planId,
-        to: `spec:${normalizeSpecSlug(cap)}`,
-        kind: "modifies_capability",
-        forwardLabel: "меняет спецификацию",
-        reverseLabel: "изменяется в плане",
-        tier: "declared",
-        weight: 0.94,
-        provenance: {
-          source: "proposal_frontmatter",
-          locator: `openspec/changes/${slug}`,
-        },
-        integrity: "trusted",
-        confidentiality: "public",
+        to: specId,
+        kind: "work_unmediated",
       });
+      addEdge(
+        makeUnmediatedWorkSpecEdge(planId, specId, {
+          kind: "modifies_capability",
+          forwardLabel: "Обход ADR: меняет спеку без ADR",
+          provenance: {
+            source: "proposal_frontmatter",
+            locator: `openspec/changes/${slug}`,
+          },
+        }),
+      );
     }
   }
 }
 
 export function addArchitectureEdges(inputs: ArchitectureEdgeInputs): void {
-  const { reflexion, c4Nodes, docs, addEdge } = inputs;
+  const { reflexion, c4Nodes, docs, nodesById, addEdge, mediation } = inputs;
   const extReflexion = reflexion as ExtendedReflexionReport | null;
   const declaredC4Pairs = addDeclaredDependencies(inputs, extReflexion);
   addReflexionFindings(extReflexion, declaredC4Pairs, addEdge);
-  addCapabilityImplementations(c4Nodes, addEdge);
   addDocumentRelations(docs, addEdge);
+  addCapabilityImplementations(c4Nodes, nodesById, addEdge, mediation);
   addChecklistRelations(inputs);
 }

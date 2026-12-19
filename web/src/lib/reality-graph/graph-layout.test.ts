@@ -3,6 +3,7 @@ import type { KnowledgeDoc } from "@/data/mock-desk-types";
 
 import {
   buildRealityGraph,
+  extractAffectedPlanContext,
   selectEgoGraph,
   selectForwardHorizon,
   selectStratifiedGraph,
@@ -40,7 +41,13 @@ describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
       anchorNodeId: "task:VRN-280",
       openTrailNodeIds: ["task:VRN-280"],
     });
-    expect(stratified.columns.length).toBeGreaterThanOrEqual(4);
+    expect(stratified.columns.map((c) => c.label)).toEqual([
+      "OpenSpec",
+      "ADR",
+      "C4 Компоненты",
+      "Активные задачи",
+      "Дифф и ≠",
+    ]);
     expect(stratified.nodes.some((n) => n.node.id === "c4:desk")).toBe(true);
   });
 
@@ -84,7 +91,7 @@ describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
   });
 
   it("preserves ADR->OpenSpec and projected plan->task edges in Stratified Layer Map with 16+ ADRs", () => {
-    // Construct dense 16 ADRs x 4 C4 components (64 C4<->ADR edges!) + ADR->OpenSpec + plan->OpenSpec/ADR
+    // Construct dense 16 ADRs x 3 C4 components + ADR->OpenSpec + plan->ADR (mediating spec:mail)
     const denseADRs: KnowledgeDoc[] = Array.from({ length: 16 }, (_, idx) => {
       const code = `ADR-${String(idx + 1).padStart(4, "0")}`;
       return {
@@ -137,7 +144,7 @@ describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
         },
         {
           path: "openspec/changes/mail-cards/proposal.md",
-          body: "---\nadrs: [ADR-0016]\n---\n",
+          body: "---\nadrs: [ADR-0015]\n---\n",
         },
       ],
     });
@@ -152,11 +159,18 @@ describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
       openTrailNodeIds: ["task:VRN-280"],
     });
 
-    // All 16 ADRs must be visible (not sliced to 13!)
+    expect(stratified.columns.map((c) => c.label)).toEqual([
+      "OpenSpec",
+      "ADR",
+      "C4 Компоненты",
+      "Активные задачи",
+    ]);
+
+    // All 16 ADRs must be visible
     const adrNodes = stratified.nodes.filter((n) => n.node.kind === "adr");
     expect(adrNodes).toHaveLength(16);
 
-    // ADR -> OpenSpec band MUST have idle-visible edges (not starved by C4<->ADR!)
+    // ADR -> OpenSpec band MUST have idle-visible edges
     const adrToSpecIdle = stratified.edges.filter(
       (e) =>
         e.idleVisible !== false &&
@@ -165,30 +179,197 @@ describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
     );
     expect(adrToSpecIdle.length).toBeGreaterThan(0);
 
-    // Projected plan:VRN-280 -> spec:mail and plan:VRN-280 -> adr:ADR-0016 MUST appear on task:VRN-280!
+    // Direct bypass task:VRN-280 -> spec:mail is suppressed when ADR-0015 mediates spec:mail
     const taskToSpec = stratified.edges.find(
       (e) =>
         (e.from === "task:VRN-280" && e.to === "spec:mail") ||
         (e.to === "task:VRN-280" && e.from === "spec:mail"),
     );
-    expect(taskToSpec).toBeDefined();
-    expect(taskToSpec?.idleVisible).toBe(true);
+    expect(taskToSpec).toBeUndefined();
 
-    const taskToAdr16 = stratified.edges.find(
+    // Projected plan:VRN-280 -> adr:ADR-0015 MUST appear on task:VRN-280 and stay idleVisible
+    const taskToAdr15 = stratified.edges.find(
       (e) =>
-        (e.from === "task:VRN-280" && e.to === "adr:ADR-0016") ||
-        (e.to === "task:VRN-280" && e.from === "adr:ADR-0016"),
+        (e.from === "task:VRN-280" && e.to === "adr:ADR-0015") ||
+        (e.to === "task:VRN-280" && e.from === "adr:ADR-0015"),
     );
-    expect(taskToAdr16).toBeDefined();
-    expect(taskToAdr16?.idleVisible).toBe(true);
+    expect(taskToAdr15).toBeDefined();
+    expect(taskToAdr15?.idleVisible).toBe(true);
 
-    // Bridge E in selectForwardHorizon surfaces spec:mail and adr:ADR-0016 from task:VRN-280 via plan!
+    // Zero unmediated OpenSpec edges in the fully mediated graph
+    expect(graph.adrMediation.unmediatedEdges).toBe(0);
+    expect(graph.adrMediation.findings).toEqual([]);
+
+    // selectForwardHorizon still surfaces spec:mail from task:VRN-280 via adr:ADR-0015!
     const horizon = selectForwardHorizon(graph, {
       anchorNodeId: "task:VRN-280",
       openTrailNodeIds: ["task:VRN-280"],
       lens: "work",
     });
+    const specHit = horizon.allItems.find((i) => i.node.id === "spec:mail");
+    expect(specHit).toBeDefined();
+    expect(specHit?.viaNode?.id).toBe("adr:ADR-0015");
+    expect(horizon.allItems.some((i) => i.node.id === "adr:ADR-0015")).toBe(true);
+  });
+
+  it("enforces zero bypass edges to OpenSpec when ADR-mediated and surfaces unmediated gaps as conflicts", () => {
+    const mediatedTask = makeEntity({
+      code: "VRN-564",
+      number: 564,
+      isPending: true,
+      hasDiff: true,
+      paths: ["web/src/app.tsx"],
+      openspecFiles: [
+        {
+          path: "openspec/changes/adr-route/proposal.md",
+          body: "---\nadrs: [ADR-0004]\n---\n",
+        },
+        {
+          path: "openspec/changes/adr-route/specs/mail/spec.md",
+          body: "## MODIFIED Requirements",
+        },
+      ],
+      reviewItem: {
+        id: "rev-564",
+        code: "VRN-564",
+        title: "Review",
+        branch: "feat/vrn-564",
+        rev: 1,
+        level: "L2",
+        risk: "low",
+        state: "pending",
+        paths: ["web/src/app.tsx"],
+        body: "",
+        evidence: [
+          { scenario: "mail check", capability: "mail", required: true, status: "passed" },
+        ],
+        isLive: true,
+      },
+    });
+    const cleanGraph = buildRealityGraph({
+      entities: [mediatedTask],
+      docs: BASE_DOCS,
+      claims: [
+        {
+          id: "cl-mail",
+          statement: "Mail invariant holds",
+          claim_state: "verified",
+          confidentiality: "public",
+          created_at: "2026-12-18T00:00:00Z",
+          evidence: [],
+          integrity: "trusted",
+          scope: { capabilities: ["mail"] },
+          source_locator: {},
+        },
+      ],
+    });
+
+    const bypassEdges = [...cleanGraph.edgesById.values()].filter((e) => {
+      const fromKind = cleanGraph.nodesById.get(e.from)?.kind;
+      const toKind = cleanGraph.nodesById.get(e.to)?.kind;
+      const touchesSpec = fromKind === "openspec" || toKind === "openspec";
+      const touchesAdr = fromKind === "adr" || toKind === "adr";
+      return touchesSpec && !touchesAdr;
+    });
+    expect(bypassEdges).toHaveLength(0);
+    expect(cleanGraph.adrMediation).toEqual({
+      specsTotal: 2,
+      specsGoverned: 2,
+      c4LinksTotal: 4,
+      c4LinksMediated: 4,
+      unmediatedEdges: 0,
+      findings: [],
+    });
+
+    // Horizon still discovers spec:mail from task:VRN-564 via ADR
+    const horizon = selectForwardHorizon(cleanGraph, {
+      anchorNodeId: "task:VRN-564",
+      openTrailNodeIds: ["task:VRN-564"],
+      lens: "work",
+    });
     expect(horizon.allItems.some((i) => i.node.id === "spec:mail")).toBe(true);
-    expect(horizon.allItems.some((i) => i.node.id === "adr:ADR-0016")).toBe(true);
+    const affected = extractAffectedPlanContext(mediatedTask, cleanGraph);
+    expect(affected.specs.map((s) => s.slug)).toContain("mail");
+    expect(affected.adrs.map((a) => a.code)).toContain("ADR-0004");
+
+    // Now test honest gap reporting: C4 capability + orphan spec + task modifying spec with NO governing ADR
+    const gapDocs: KnowledgeDoc[] = [
+      {
+        ...BASE_DOCS[0],
+        c4Nodes: [
+          ...(BASE_DOCS[0].c4Nodes ?? []),
+          {
+            id: "skill-catalog",
+            label: "Skill Catalog",
+            tech: "internal/skills",
+            layer: "core",
+            container: "server",
+            codePaths: ["internal/skills"],
+            capabilities: ["spec-governance"],
+          },
+        ],
+      },
+      ...BASE_DOCS.slice(1),
+      {
+        id: "spec-governance",
+        category: "spec",
+        code: "openspec/specs/spec-governance/spec.md",
+        title: "Spec Governance",
+        status: "live",
+        updated: "2026-12-18",
+        summary: "Orphan spec without governing ADR",
+      },
+    ];
+    const unmediatedTask = makeEntity({
+      code: "VRN-565",
+      number: 565,
+      isPending: true,
+      openspecFiles: [
+        {
+          path: "openspec/changes/no-adr/specs/spec-governance/spec.md",
+          body: "## ADDED Requirements",
+        },
+      ],
+    });
+    const gapGraph = buildRealityGraph({
+      entities: [unmediatedTask],
+      docs: gapDocs,
+    });
+
+    const c4Bypass = gapGraph.edgesById.get(
+      "c4:skill-catalog--implements_capability-->spec:spec-governance",
+    );
+    expect(c4Bypass).toBeDefined();
+    expect(c4Bypass?.tier).toBe("conflict");
+    expect(c4Bypass?.unmediatedAdrBypass).toBe(true);
+    expect(c4Bypass?.forwardLabel).toContain("Обход ADR");
+
+    const planBypass = gapGraph.edgesById.get(
+      "plan:VRN-565--modifies_capability-->spec:spec-governance",
+    );
+    expect(planBypass).toBeDefined();
+    expect(planBypass?.tier).toBe("conflict");
+    expect(planBypass?.unmediatedAdrBypass).toBe(true);
+
+    expect(gapGraph.adrMediation.unmediatedEdges).toBe(2);
+    expect(gapGraph.adrMediation.specsTotal).toBe(3);
+    expect(gapGraph.adrMediation.specsGoverned).toBe(2);
+    expect(gapGraph.adrMediation.findings).toEqual([
+      {
+        from: "c4:skill-catalog",
+        to: "spec:spec-governance",
+        kind: "c4_unmediated",
+      },
+      {
+        from: "plan:VRN-565",
+        to: "spec:spec-governance",
+        kind: "work_unmediated",
+      },
+      {
+        from: "spec:spec-governance",
+        to: "spec:spec-governance",
+        kind: "spec_orphan",
+      },
+    ]);
   });
 });

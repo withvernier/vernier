@@ -154,6 +154,8 @@ function buildDocPassport(
   const activeTasks = new Set<string>();
 
   if (graph && docNodeId) {
+    const specSlug =
+      activeDoc.category === "spec" ? normalizeSpecSlug(activeDoc.code) : "";
     const edges = graph.adjByNodeId.get(docNodeId) ?? [];
     for (const e of edges) {
       const otherId = e.from === docNodeId ? e.to : e.from;
@@ -165,6 +167,43 @@ function buildDocPassport(
         capSet.add(other.id.replace(/^spec:/, ""));
       } else if (other.kind === "task" && !other.isArchived) {
         activeTasks.add(other.id);
+      } else if (
+        other.kind === "adr" &&
+        activeDoc.category === "spec" &&
+        e.kind === "governs_capability"
+      ) {
+        for (const adrEdge of graph.adjByNodeId.get(other.id) ?? []) {
+          const peerId =
+            adrEdge.from === other.id ? adrEdge.to : adrEdge.from;
+          const peer = graph.nodesById.get(peerId);
+          if (!peer) continue;
+          if (
+            peer.kind === "c4_component" &&
+            adrEdge.kind === "governs_component"
+          ) {
+            const caps = (peer.meta?.c4Node?.capabilities ?? []).map(
+              normalizeSpecSlug,
+            );
+            if (caps.length === 0 || caps.includes(specSlug)) {
+              c4Set.add(peer.id.replace(/^c4:/, ""));
+            }
+          } else if (
+            peer.kind === "task" &&
+            !peer.isArchived &&
+            adrEdge.kind !== "mentions"
+          ) {
+            activeTasks.add(peer.id);
+          } else if (
+            (peer.kind === "plan" || peer.kind === "diff") &&
+            !peer.isArchived &&
+            adrEdge.kind !== "mentions"
+          ) {
+            const taskId = `task:${peer.id.slice(5)}`;
+            if (!graph.nodesById.get(taskId)?.isArchived) {
+              activeTasks.add(taskId);
+            }
+          }
+        }
       }
     }
   }

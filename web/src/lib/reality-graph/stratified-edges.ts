@@ -162,7 +162,7 @@ function selectIdleEdges(
         continue;
       }
 
-      // Adjacent architectural bands (C4 <-> ADR, ADR <-> OpenSpec)
+      // Adjacent architectural bands (OpenSpec <-> ADR, ADR <-> C4)
       const allow =
         pass === "coverage"
           ? degA === 0 || degB === 0

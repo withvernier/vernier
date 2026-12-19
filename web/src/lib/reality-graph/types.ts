@@ -100,6 +100,7 @@ export interface GraphEdge {
   tone?: "warning" | "danger" | "info" | "neutral";
   reason?: string;
   c4Status?: C4ContractStatus;
+  unmediatedAdrBypass?: boolean;
   typescript?: ReflexionEdge["typescript"];
   signals?: string[];
   weight: number;
@@ -124,6 +125,21 @@ export interface GraphEdge {
   confidentiality: "public" | "private";
 }
 
+export interface AdrMediationFinding {
+  from: string;
+  to: string;
+  kind: "c4_unmediated" | "spec_orphan" | "work_unmediated";
+}
+
+export interface AdrMediationSummary {
+  specsTotal: number;
+  specsGoverned: number;
+  c4LinksTotal: number;
+  c4LinksMediated: number;
+  unmediatedEdges: number;
+  findings: AdrMediationFinding[];
+}
+
 export interface RealityGraph {
   nodesById: Map<string, GraphNode>;
   edgesById: Map<string, GraphEdge>;
@@ -131,6 +147,7 @@ export interface RealityGraph {
   outDegreeByNodeId: Map<string, number>;
   activeDegreeByNodeId: Map<string, number>;
   c4Nodes: C4Node[];
+  adrMediation?: AdrMediationSummary;
 }
 
 export interface RealityGraphInputs {
