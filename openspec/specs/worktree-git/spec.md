@@ -260,3 +260,23 @@ Desk SHALL дожидаться завершения активной фонов
 - **THEN** постоянный идентификатор сохраняется при переносе и откате, а подмена привязки отклоняется
 - Test: `experiments/project-identity/registry_test.go#TestRelocationAndRollback`
 - Test: `experiments/project-identity/registry_test.go#TestBindingSubstitution`
+
+### Requirement: Декларативная подготовка изолированных проверок
+
+Evaluator SHALL применять только разрешенный профиль worktree.bootstrap_cmd из зафиксированной политики проекта в пределах таймаута проверки.
+
+#### Scenario: Общая подготовка регрессии
+- **WHEN** регрессионная проверка сравнивает BASE и HEAD
+- **THEN** обе копии используют один профиль BASE, каждая получает отдельный каталог зависимостей
+- Test: `internal/eval/bootstrap_test.go#TestBootstrapRegression`
+
+#### Scenario: Невозможная подготовка
+- **WHEN** подготовка прервана, профиль неизвестен или каталог назначения уже занят
+- **THEN** проверка останавливается без подтверждения регрессии и без изменения исходного дерева
+- Test: `internal/eval/bootstrap_test.go#TestBootstrapFailures`
+
+#### Scenario: Совместимость обычного прогона
+- **WHEN** в политике нет настройки подготовки
+- **THEN** обычная проверка сохраняет прежний механизм доступа к зависимостям web
+- Test: `internal/eval/bootstrap_test.go#TestBootstrapEvaluation`
+- Test: `internal/eval/evaluator_test.go#TestEvaluateReusesSharedWebNodeModulesCleanly`

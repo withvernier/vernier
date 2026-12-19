@@ -262,3 +262,31 @@ Desk SHALL отдельно запрашивать решение по указ�
 - **WHEN** план включает файлы `orders_integration_test.go`, `orders_test.go` и `orders.go` по 550 строк без новых соседних файлов
 - **THEN** проверка выдаёт `erosion_headroom_low` только для `orders_test.go` и `orders.go`, а строгая проверка эрозии сохраняет свои лимиты
 - Test: `internal/openspec/plan_preflight_test.go#TestRunPlanPreflightIntegrationSize`
+
+### Requirement: Наблюдаемые условия проверки
+
+Приёмка SHALL отделять результат от наблюдений о запуске. Наличие переменной окружения не подтверждает обращения к сервису и не меняет вердикт.
+
+#### Scenario: Факты запуска отдельно от результата, старые отчёты, защита от подмены и утечки значений
+
+- **WHEN** предъявлено доказательство успешного изолированного прогона с наблюдениями
+- **THEN** приёмка проверяет целостность наблюдений и привязку к зарегистрированному исходу запуска, коммиту и дереву
+- **AND** наблюдения содержат только разрешённые признаки команды и имена переменных без значений и вывода
+- **AND** старые доказательства принимаются по прежним правилам без вывода об условиях запуска
+- Test: `internal/desk/evidence_test.go#TestTreeSHAEvidenceAndCheckOutcomeBinding`
+- Test: `internal/eval/observations_test.go#TestObservedEvidenceIntegrity`
+- Test: `internal/agentcli/eval_observations_test.go#TestEvalScenarioOmitsRawArguments`
+
+### Requirement: Проверка регрессии по именованному тесту
+
+Evaluator SHALL сравнивать один тест из HEAD на BASE и HEAD в изолированных деревьях с поддержкой Go, Bun и JUnit XML.
+
+#### Scenario: Проверка регрессии по именованному тесту
+
+- **WHEN** один и тот же тест падает из-за нарушения утверждения на BASE и проходит на HEAD
+- **THEN** статус confirmed доступен только при чистых деревьях и точном совпадении теста. Два успеха дают both_passed, пропуск или ошибка подготовки не подтверждают исправление
+- Test: `internal/eval/regression_runner_test.go#TestRegressionBun`
+- Test: `internal/eval/regression_runner_test.go#TestRegressionJUnitProcess`
+- Test: `internal/eval/regression_junit_test.go#TestParseJUnitRegressionBun`
+- Test: `internal/eval/regression_junit_test.go#TestParseJUnitRegressionJava`
+- Test: `internal/eval/regression_junit_test.go#TestParseJUnitRegressionSuiteErrors`
