@@ -188,6 +188,7 @@
   "sheet.closeTaskPlaceholder": "Motivo del cierre…",
   "sheet.closeTaskSubmit": "Cerrar",
   "footer.merge": "Fusionar",
+  "footer.merging": "Fusionando…",
   "footer.mergeBlocked": "Fusionar (bloqueado)",
   "footer.toPlanOpenSpec": "A plan / OpenSpec",
   "footer.acceptProposal": "Aceptar propuesta",

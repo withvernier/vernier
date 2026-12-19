@@ -188,6 +188,7 @@
   "sheet.closeTaskPlaceholder": "닫는 이유…",
   "sheet.closeTaskSubmit": "닫기",
   "footer.merge": "병합",
+  "footer.merging": "병합 중…",
   "footer.mergeBlocked": "병합 (차단됨)",
   "footer.toPlanOpenSpec": "계획 / OpenSpec으로",
   "footer.acceptProposal": "제안 수락",

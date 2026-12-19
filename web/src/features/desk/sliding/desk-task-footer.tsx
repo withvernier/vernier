@@ -5,6 +5,7 @@ import {
   FileCode2,
   GitMerge,
   Layers,
+  Loader2,
   MessageSquare,
   MessageSquareQuote,
   Plus,
@@ -318,9 +319,12 @@ function approveButtonLabel(
   entity: StreamEntity,
   proposal: boolean,
   blockedMerge: boolean,
+  isMerging: boolean,
 ): string {
-  if (entity.kind === "merge" || entity.level === "L4")
-    return blockedMerge ? t("footer.mergeBlocked") : t("footer.merge");
+  if (entity.kind === "merge" || entity.level === "L4") {
+    if (blockedMerge) return t("footer.mergeBlocked");
+    return isMerging ? t("footer.merging") : t("footer.merge");
+  }
   if (proposal) return t("footer.acceptProposal");
   if (entity.level !== "L2") return t("sheet.approve");
   if (isPlanReviewEntity(entity)) return t("sheet.approvePlan");
@@ -382,10 +386,8 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
     !sheetEntity.closedStatus &&
     ((sheetEntity.liveRef?.critical && !sheetEntity.liveRef.critical.verdict) ||
       sheetEntity.level === "L3");
-  const blockedMerge = Boolean(
-    (sheetEntity.level === "L4" || sheetEntity.kind === "merge") &&
-      sheetEntity.liveRef?.merge?.mergeBlocked,
-  );
+  const isMerge = sheetEntity.level === "L4" || sheetEntity.kind === "merge";
+  const blockedMerge = Boolean(isMerge && sheetEntity.liveRef?.merge?.mergeBlocked);
   if (criticalPending && props.onDecideCritical && sheetEntity.inboxItem) {
     const item = sheetEntity.inboxItem;
     return (
@@ -414,8 +416,10 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
       </>
     );
   }
+  const canApproveEntity = canApprove(sheetEntity);
+  const isMerging = Boolean(isMerge && !blockedMerge && props.isMutating && canApproveEntity);
   const title = disabledApproveTitle(sheetEntity);
-  const label = approveButtonLabel(sheetEntity, proposal, blockedMerge);
+  const label = approveButtonLabel(sheetEntity, proposal, blockedMerge, isMerging);
   if (blockedMerge) {
     return (
       <>
@@ -427,7 +431,12 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
       </>
     );
   }
-  const approveDisabled = props.isMutating || !canApprove(sheetEntity);
+  const approveDisabled = props.isMutating || !canApproveEntity;
+  const approveIcon = isMerging
+    ? <Loader2 className="size-3 animate-spin" />
+    : isMerge
+      ? <GitMerge className="size-3" />
+      : <Check className="size-3" />;
   const primaryBtn =
     optionCount > 0 ? (
       <Button
@@ -453,16 +462,14 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
         {...primaryBtnProps(approveDisabled)}
         size="xs"
         disabled={approveDisabled}
+        aria-busy={isMerging || undefined}
+        data-merge-pending={isMerging ? "true" : undefined}
         title={title}
         onClick={() => state.requestApprove(sheetEntity)}
       >
-        {sheetEntity.kind === "merge" ? (
-          <GitMerge className="size-3" />
-        ) : (
-          <Check className="size-3" />
-        )}
+        {approveIcon}
         {label}
-        {pane.isFocused && (
+        {pane.isFocused && !isMerging && (
           <Kbd
             variant={approveDisabled ? "default" : "inverted"}
             className={approveDisabled ? "ml-0.5" : PRIMARY_KBD_CLASS}

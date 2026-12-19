@@ -188,6 +188,7 @@
   "sheet.closeTaskPlaceholder": "クローズ理由…",
   "sheet.closeTaskSubmit": "クローズ",
   "footer.merge": "マージ",
+  "footer.merging": "マージ中…",
   "footer.mergeBlocked": "マージ（ブロック中）",
   "footer.toPlanOpenSpec": "計画 / OpenSpec へ",
   "footer.acceptProposal": "提案を受理",
