@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Check, Copy } from "lucide-react";
+import { useClipboard } from "@/components/ui/use-clipboard";
 
 /**
  * Quiet Precision fenced code block header with language label and one-click copy.
@@ -13,27 +14,7 @@ export function MarkdownCodeBlock({
   rawCode: string;
   children?: React.ReactNode;
 }) {
-  const [copied, setCopied] = React.useState(false);
-  const timerRef = React.useRef<number | null>(null);
-
-  React.useEffect(
-    () => () => {
-      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    },
-    [],
-  );
-
-  const handleCopy = () => {
-    const text = rawCode.replace(/\n$/, "");
-    if (!text) return;
-    navigator.clipboard?.writeText(text);
-    setCopied(true);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      timerRef.current = null;
-      setCopied(false);
-    }, 1500);
-  };
+  const { copied, copy: handleCopy } = useClipboard(rawCode.replace(/\n$/, ""), 1500);
 
   return (
     <div

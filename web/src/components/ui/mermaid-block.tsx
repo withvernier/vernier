@@ -3,6 +3,7 @@ import { AlertTriangle, Check, Code2, Copy, Eye, Loader2, Workflow } from "lucid
 import type { Mermaid, MermaidConfig } from "mermaid";
 import { Badge } from "@/components/ui/badge";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
+import { useClipboard } from "@/components/ui/use-clipboard";
 import { cn } from "@/lib/cn";
 
 export type MermaidTheme = "light" | "dark";
@@ -282,29 +283,6 @@ function useDocumentTheme(forcedTheme?: MermaidTheme): MermaidTheme {
   return theme;
 }
 
-function useCopySource(source: string) {
-  const [copied, setCopied] = React.useState(false);
-  const timerRef = React.useRef<number | null>(null);
-
-  React.useEffect(() => () => {
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-  }, []);
-
-  const copy = React.useCallback((e: React.MouseEvent<HTMLButtonElement>) => {
-    e.stopPropagation();
-    e.preventDefault();
-    navigator.clipboard?.writeText(source);
-    setCopied(true);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => {
-      setCopied(false);
-      timerRef.current = null;
-    }, 1400);
-  }, [source]);
-
-  return { copied, copy };
-}
-
 function MermaidSvgCanvas({ svg, onMountError }: { svg: string; onMountError: (message: string) => void }) {
   const hostRef = React.useRef<HTMLDivElement | null>(null);
 
@@ -483,7 +461,7 @@ export const MermaidBlock = React.memo(function MermaidBlock({
 }: MermaidBlockProps) {
   const normalizedCode = React.useMemo(() => code.replace(/\n$/, ""), [code]);
   const theme = useDocumentTheme(forcedTheme);
-  const { copied, copy } = useCopySource(normalizedCode);
+  const { copied, copy } = useClipboard(normalizedCode);
 
   const [view, setView] = React.useState<MermaidViewMode>(initialView);
   const [status, setStatus] = React.useState<MermaidRenderStatus>(() => {
@@ -551,7 +529,11 @@ export const MermaidBlock = React.memo(function MermaidBlock({
         view={view}
         onChangeView={setView}
         copied={copied}
-        onCopy={copy}
+        onCopy={(event) => {
+          event.stopPropagation();
+          event.preventDefault();
+          void copy();
+        }}
       />
       <MermaidBlockBody
         view={view}
