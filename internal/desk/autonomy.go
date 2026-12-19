@@ -334,7 +334,12 @@ func (w work) checkSubmitArchGates(runID int64, repoKey, sha string) (refOK, ero
 	if err != nil {
 		return false, false
 	}
-	eroRep, eroErr := openspec.CheckErosionFS(treeFS, openspec.DefaultErosionBudget())
+	policy := w.app.loadActivePolicy()
+	budget, _, err := policy.Erosion.Resolve()
+	if err != nil || policy.Invalid {
+		return false, false
+	}
+	eroRep, eroErr := openspec.CheckErosionFS(treeFS, budget)
 	eroOK = eroErr == nil && eroRep.OK
 	var arch openspec.Architecture
 	files, dErr := repo.Documents(w.Context, sha, openspec.IsDocument, "openspec/architecture.yaml")

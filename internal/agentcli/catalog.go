@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -277,7 +278,21 @@ func archCheckCommand(args []string) (object, error) {
 		}
 		return object{"ok": true, "components": len(catalog.Architecture.Components), "traces": len(catalog.Architecture.Traces)}, nil
 	}
-	ref, budget := strings.TrimSpace(*baseRef), openspec.ErosionBudget{MaxFuncLines: *maxFunc, MaxFileLines: *maxFile, MaxCloneRatio: *maxClone, CloneWindow: openspec.DefaultCloneWindow}
+	ref := strings.TrimSpace(*baseRef)
+	budget, err := openspec.ProjectErosionBudget(*dir)
+	if err != nil {
+		return nil, err
+	}
+	f.Visit(func(flag *flag.Flag) {
+		switch flag.Name {
+		case "max-func-lines":
+			budget.MaxFuncLines = *maxFunc
+		case "max-file-lines":
+			budget.MaxFileLines = *maxFile
+		case "max-clone-ratio":
+			budget.MaxCloneRatio = *maxClone
+		}
+	})
 	report, err := openspec.CheckErosion(*dir, budget)
 	if ref != "" {
 		report, err = checkErosionAgainstBase(context.Background(), *dir, ref, budget)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"vernier/internal/gitcheck"
 )
@@ -18,12 +19,28 @@ type Check struct {
 // DerivedArtifactRule declares an operator-owned build step materialized at L4
 // whenever merged changes intersect Triggers. Only files inside Outputs may change.
 type DerivedArtifactRule struct {
-	Triggers []string `json:"triggers"`
-	Outputs  []string `json:"outputs"`
-	Command  string   `json:"command"`
+	TimeoutSec Seconds  `json:"timeout_sec,omitempty"`
+	Triggers   []string `json:"triggers"`
+	Outputs    []string `json:"outputs"`
+	Command    string   `json:"command"`
 }
 
+// Seconds distinguishes an omitted timeout from an invalid explicit zero.
+type Seconds int
+
+func (s *Seconds) UnmarshalJSON(raw []byte) error {
+	var v int
+	if json.Unmarshal(raw, &v) != nil || v < 1 || v > 3600 {
+		return errInvalid
+	}
+	*s = Seconds(v)
+	return nil
+}
+
+func (s Seconds) Duration() time.Duration { return time.Duration(s) * time.Second }
+
 type Policy struct {
+	ChecksTimeout    Seconds
 	Checks           map[string]Check
 	DerivedArtifacts []DerivedArtifactRule
 }
@@ -38,6 +55,16 @@ func Parse(raw []byte) (Policy, error) {
 	}
 	policy := Policy{Checks: make(map[string]Check, len(entries))}
 	for name, value := range entries {
+		if name == "$limits" && value[0] == '{' {
+			var limits struct {
+				Checks Seconds `json:"checks_sec"`
+			}
+			if decodeStrict(value, &limits) != nil || limits.Checks == 0 {
+				return Policy{}, errInvalid
+			}
+			policy.ChecksTimeout = limits.Checks
+			continue
+		}
 		if name == "derived_artifacts" {
 			rules, err := parseDerivedArtifactRules(value)
 			if err != nil {

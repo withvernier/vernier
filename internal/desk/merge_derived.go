@@ -330,7 +330,7 @@ func runDerivedArtifactRule(ctx context.Context, repo gitcheck.Repository, baseT
 	if _, err := runScratchGit(ctx, scratchGitDir, workDir, beforeIdx, "checkout-index", "-a", "-f"); err != nil {
 		return "", errors.New("не удалось выгрузить файлы дерева слияния для материализации")
 	}
-	if err := runDerivedCommand(ctx, workDir, rule.Command); err != nil {
+	if err := runDerivedWithTimeout(ctx, workDir, rule.Command, rule.TimeoutSec.Duration()); err != nil {
 		return "", err
 	}
 	newTreeOID, changedPaths, err := stageAndVerifyDerivedTree(ctx, scratchGitDir, workDir, baseTreeOID, filepath.Join(tmpRoot, "after.index"), rule.Outputs)
@@ -405,7 +405,13 @@ func scratchGitEnv(gitDir, workDir, indexFile string) []string {
 }
 
 func runDerivedCommand(ctx context.Context, workDir, command string) error {
-	timeout := derivedCommandTimeout
+	return runDerivedWithTimeout(ctx, workDir, command, derivedCommandTimeout)
+}
+
+func runDerivedWithTimeout(ctx context.Context, workDir, command string, timeout time.Duration) error {
+	if timeout == 0 {
+		timeout = derivedCommandTimeout
+	}
 	if timeout <= 0 {
 		timeout = 2 * time.Minute
 	}

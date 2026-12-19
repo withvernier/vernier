@@ -72,8 +72,18 @@ export function shouldInvalidateClaimsForSSEKind(kind: string | undefined): bool
 
 export const SSE_FALLBACK_POLL_MS = 5_000;
 
+export function fallbackPollMs(raw: string | null): number {
+  const ms = raw && /^\d+$/.test(raw) ? Number(raw) : 0;
+  return ms >= 1_000 && ms <= 60_000 ? ms : SSE_FALLBACK_POLL_MS;
+}
+
 export function getLiveFallbackPollMs(mode: DataMode, sseConnected: boolean): number | false {
-  return mode === "live" && !sseConnected ? SSE_FALLBACK_POLL_MS : false;
+  if (mode !== "live" || sseConnected) return false;
+  try {
+    return fallbackPollMs(globalThis.localStorage?.getItem("vernier.sseFallbackMs") ?? null);
+  } catch {
+    return SSE_FALLBACK_POLL_MS;
+  }
 }
 
 export function attachDeskSSE(

@@ -91,7 +91,11 @@ func runDeskPlanPreflightWithChecks(
 	}
 	var warnings []openspec.PlanPreflightWarning
 	if len(parts) > 0 {
-		warnings = openspec.RunPlanPreflight(repoPath, parts, openspec.PlanPreflightOptions{})
+		_, opts, err := policy.Erosion.Resolve()
+		if err != nil {
+			return nil, err
+		}
+		warnings = openspec.RunPlanPreflight(repoPath, parts, opts)
 		for _, part := range parts {
 			policyWarnings := EvaluatePolicyCoupling(policy.PlanCoupling, part.Part, part.Paths)
 			warnings = append(warnings, policyWarnings...)
