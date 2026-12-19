@@ -30,13 +30,8 @@ export function parsePatchToLines(
       lines.push({ type: "hunk", text: line });
       continue;
     }
-    if (
-      line.startsWith("+++") ||
-      line.startsWith("---") ||
-      line.startsWith("diff --git")
-    ) {
-      continue;
-    }
+    // Each patch covers one file. After the first hunk header, +++ and --- are content.
+    if (lines.length === 0) continue;
     if (line.startsWith("+")) {
       additions++;
       lines.push({ type: "add", newLine: newLine++, text: line.slice(1) });
