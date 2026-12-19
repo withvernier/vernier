@@ -6,12 +6,12 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/security"
 )
 
@@ -23,22 +23,7 @@ type HandoffSummary struct {
 }
 
 func parseHolder(raw string, allowDefault bool) (string, error) {
-	name := strings.TrimSpace(raw)
-	if name == "" {
-		if allowDefault {
-			return "agent", nil
-		}
-		return "", problem("Укажите исполнителя")
-	}
-	if utf8.RuneCountInString(name) > 64 {
-		return "", problem("Имя исполнителя не должно превышать 64 символа")
-	}
-	for _, r := range name {
-		if !unicode.IsPrint(r) {
-			return "", problem("Имя исполнителя содержит недопустимые символы")
-		}
-	}
-	return name, nil
+	return deskkit.ParseHolder(raw, allowDefault)
 }
 
 func rejectAuthorityEscalation(c Command) error {

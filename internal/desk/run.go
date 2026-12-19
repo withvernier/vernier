@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/schedule"
 	"vernier/internal/security"
@@ -204,21 +205,11 @@ func (a *App) preflightSubmit(ctx context.Context, q *dbgen.Queries, c Command) 
 }
 
 func decodeRunPaths(raw json.RawMessage) ([]string, error) {
-	if len(raw) == 0 {
-		return nil, nil
-	}
-	var out []string
-	if err := json.Unmarshal(raw, &out); err != nil {
-		return nil, err
-	}
-	return out, nil
+	return deskkit.DecodeRunPaths(raw)
 }
 
 func runTaskNumber(p *int32) int {
-	if p == nil {
-		return 0
-	}
-	return int(*p)
+	return deskkit.RunTaskNumber(p)
 }
 
 func (w work) checkStartAdmission(c Command, cand dbgen.RunGetStartCandidateRow) ([]string, error) {
@@ -427,11 +418,7 @@ func (w work) checkDependencies(task string, plan int, part string, depends []st
 }
 
 func formatOverlapPaths(paths []string) string {
-	const limit = 5
-	if len(paths) <= limit {
-		return strings.Join(paths, ", ")
-	}
-	return fmt.Sprintf("%s и ещё %d", strings.Join(paths[:limit], ", "), len(paths)-limit)
+	return deskkit.FormatOverlapPaths(paths)
 }
 
 func (w work) checkOverlap(repo, part string, scope []string, excludeRun int64, derived ...string) error {
