@@ -6,6 +6,57 @@ import type { AnnotatedDiffFile, EntityBlastRadius } from "./types";
 const GENERATED_RE = /(dbgen\/|\/generated\/|openapi\.json$|package-lock\.json$|bun\.lock$|internal\/desk\/ui\/)/i;
 const CRITICAL_RE = /(security|hook|sql\/|migrations|writecheck|taint|principal|eval|merge|architecture\.yaml)/i;
 const TEST_RE = /(_test\.go$|\.test\.tsx?$|\.spec\.tsx?$|^e2e\/)/i;
+const ACCEPTED_PART_STATES = new Set([
+  "accepted",
+  "approve",
+  "approved",
+  "merged",
+  "done",
+  "completed",
+  "evidence_complete",
+]);
+const CLOSED_ENTITY_STATES = new Set([
+  "evidence_complete",
+  "done",
+  "completed",
+  "approved",
+  "closed",
+  "cancelled",
+  "canceled",
+  "superseded",
+  "merged",
+  "dismissed",
+]);
+const RESOLVED_OOB_STATUSES = new Set([
+  "acknowledged",
+  "dismissed",
+  "resolved",
+]);
+const PENDING_MERGE_STATES = new Set([
+  "merge_due",
+  "awaiting_merge",
+  "merge_ready",
+  "merge_pending",
+  "ready_to_merge",
+]);
+
+function normalizePath(p: string): string {
+  return p.replace(/^\.\//, "").trim();
+}
+
+export function isAcceptedPartState(state?: string | null): boolean {
+  return ACCEPTED_PART_STATES.has((state ?? "").trim().toLowerCase());
+}
+
+function isPendingMergeEntity(e: StreamEntity): boolean {
+  const state = (e.state ?? "").trim().toLowerCase();
+  return (
+    e.kind === "merge" ||
+    e.level === "L4" ||
+    Boolean(e.liveRef?.merge) ||
+    PENDING_MERGE_STATES.has(state)
+  );
+}
 
 export function extractC4Nodes(docs: KnowledgeDoc[]): C4Node[] {
   const out: C4Node[] = [];
@@ -33,8 +84,40 @@ export function pathsOverlap(p1: string, p2: string): boolean {
 
 export function collectEntityPaths(e: StreamEntity): string[] {
   const set = new Set<string>();
-  for (const p of e.paths) set.add(p);
-  for (const part of e.parts) {
+  const hasParts = e.parts.length > 0;
+  const activeParts = hasParts
+    ? e.parts.filter((part) => !isAcceptedPartState(part.state))
+    : [];
+  const keepAcceptedForPendingMerge =
+    hasParts && activeParts.length === 0 && isPendingMergeEntity(e);
+
+  const activePartNorms = new Set<string>();
+  const acceptedOnlyNorms = new Set<string>();
+  if (hasParts && !keepAcceptedForPendingMerge) {
+    for (const part of activeParts) {
+      for (const p of part.paths ?? []) {
+        const norm = normalizePath(p);
+        if (norm) activePartNorms.add(norm);
+      }
+    }
+    for (const part of e.parts) {
+      if (!isAcceptedPartState(part.state)) continue;
+      for (const p of part.paths ?? []) {
+        const norm = normalizePath(p);
+        if (norm && !activePartNorms.has(norm)) {
+          acceptedOnlyNorms.add(norm);
+        }
+      }
+    }
+  }
+
+  for (const p of e.paths) {
+    const norm = normalizePath(p);
+    if (!norm || acceptedOnlyNorms.has(norm)) continue;
+    set.add(p);
+  }
+  const partsToInclude = keepAcceptedForPendingMerge ? e.parts : activeParts;
+  for (const part of partsToInclude) {
     for (const p of part.paths ?? []) set.add(p);
   }
   for (const f of e.oobCommit?.files ?? []) set.add(f);
@@ -119,13 +202,15 @@ export function classifyAndSortDiffFiles(
 }
 
 export function isOpenEntity(e: StreamEntity): boolean {
-  return (
-    !e.closedStatus &&
-    e.kind !== "group" &&
-    e.state !== "evidence_complete" &&
-    e.state !== "done" &&
-    e.state !== "approved"
-  );
+  if (e.closedStatus || e.supersededBy || e.kind === "group") return false;
+  const state = (e.state ?? "").trim().toLowerCase();
+  if (CLOSED_ENTITY_STATES.has(state)) return false;
+  if (e.oobCommit && !e.taskItem) {
+    const oobStatus = (e.oobCommit.status ?? "").trim().toLowerCase();
+    if (RESOLVED_OOB_STATUSES.has(oobStatus)) return false;
+    if (!e.isPending && RESOLVED_OOB_STATUSES.has(state)) return false;
+  }
+  return true;
 }
 
 export function entityPriorityScore(e: StreamEntity): number {
