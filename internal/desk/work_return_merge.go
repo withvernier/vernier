@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
+
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/mergediag"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -270,11 +271,11 @@ func (w work) readMergeReturnHistory(taskID string) (map[int64]mergeReturnHistor
 	return out, nil
 }
 
-func (w work) linkLatestL4DiagnosticArtifact(sourceReqID, newReqID int64) (mergeCheckDiagnostic, bool, error) {
+func (w work) linkLatestL4DiagnosticArtifact(sourceReqID, newReqID int64) (mergediag.Diagnostic, bool, error) {
 	q := dbgen.New(w.Tx)
 	rows, err := q.ReviewArtifactListByRequest(w.Context, sourceReqID)
 	if err != nil {
-		return mergeCheckDiagnostic{}, false, err
+		return mergediag.Diagnostic{}, false, err
 	}
 	var latest *dbgen.ReviewArtifactListByRequestRow
 	for i := len(rows) - 1; i >= 0; i-- {
@@ -284,11 +285,11 @@ func (w work) linkLatestL4DiagnosticArtifact(sourceReqID, newReqID int64) (merge
 		}
 	}
 	if latest == nil {
-		return mergeCheckDiagnostic{}, false, nil
+		return mergediag.Diagnostic{}, false, nil
 	}
 	contentRow, err := q.ReviewArtifactGetContent(w.Context, latest.ID)
 	if err != nil {
-		return mergeCheckDiagnostic{}, false, err
+		return mergediag.Diagnostic{}, false, err
 	}
 	linked, err := q.ReviewArtifactInsert(w.Context, dbgen.ReviewArtifactInsertParams{
 		RequestID:  newReqID,
@@ -306,70 +307,20 @@ func (w work) linkLatestL4DiagnosticArtifact(sourceReqID, newReqID int64) (merge
 		BlobSha256: latest.BlobSha256,
 	})
 	if err != nil {
-		return mergeCheckDiagnostic{}, false, err
+		return mergediag.Diagnostic{}, false, err
 	}
-	diag, ok := parseL4ArtifactDiagnostic(string(contentRow.Data), linked.ID)
+	diag, ok := mergediag.ParseLog(string(contentRow.Data))
 	if !ok {
-		return mergeCheckDiagnostic{}, false, nil
+		return mergediag.Diagnostic{}, false, nil
+	}
+	if linked.ID > 0 {
+		diag.ArtifactID = linked.ID
+		diag.ArtifactURL = fmt.Sprintf("/api/review-artifacts/%d/content", linked.ID)
 	}
 	return diag, true, nil
 }
 
-func parseL4ArtifactDiagnostic(raw string, artifactID int64) (mergeCheckDiagnostic, bool) {
-	var d mergeCheckDiagnostic
-	for _, line := range strings.Split(raw, "\n") {
-		line = strings.TrimRight(line, "\r")
-		if line == "--- output ---" {
-			break
-		}
-		key, val, ok := strings.Cut(line, ":")
-		if !ok {
-			continue
-		}
-		val = strings.TrimSpace(val)
-		switch strings.TrimSpace(key) {
-		case "code":
-			d.Code = val
-		case "scenario":
-			d.Scenario = val
-		case "command":
-			d.Command = val
-		case "check":
-			if idxStr, totStr, hasSlash := strings.Cut(val, "/"); hasSlash {
-				if idx, err := strconv.Atoi(strings.TrimSpace(idxStr)); err == nil {
-					d.Index = idx
-				}
-				if tot, err := strconv.Atoi(strings.TrimSpace(totStr)); err == nil {
-					d.Total = tot
-				}
-			}
-		case "exit_code":
-			if code, err := strconv.Atoi(val); err == nil {
-				d.ExitCode = code
-			}
-		case "commit_sha":
-			d.CommitSHA = val
-		case "tree_sha":
-			d.TreeSHA = val
-		case "first_failure":
-			d.FirstFailure = val
-		case "dirty_files":
-			if val != "" {
-				d.DirtyFiles = normalizeDirtyFiles(strings.Split(val, ","))
-			}
-		}
-	}
-	if d.Code == "" {
-		return mergeCheckDiagnostic{}, false
-	}
-	if artifactID > 0 {
-		d.ArtifactID = artifactID
-		d.ArtifactURL = fmt.Sprintf("/api/review-artifacts/%d/content", artifactID)
-	}
-	return d, true
-}
-
-func enrichReturnMergeBodyWithL4(body string, diag mergeCheckDiagnostic) string {
+func enrichReturnMergeBodyWithL4(body string, diag mergediag.Diagnostic) string {
 	if diag.Code == "" {
 		return body
 	}
@@ -381,7 +332,7 @@ func enrichReturnMergeBodyWithL4(body string, diag mergeCheckDiagnostic) string 
 		}
 		return body
 	}
-	summary := formatMergeCheckDiagnostic(diag)
+	summary := diag.Format()
 	if strings.TrimSpace(body) == "" {
 		return summary
 	}

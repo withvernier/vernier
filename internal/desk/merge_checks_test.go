@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/mergediag"
 	"vernier/internal/gitcheck"
 )
 
@@ -384,16 +385,16 @@ func TestMergeCheckDiagnosticsCheckFailedPersistsArtifact(t *testing.T) {
 		t.Fatalf("expected secret token to be scrubbed from artifact log:\n%s", content)
 	}
 
-	// Verify oversized output is safely capped to l4ArtifactMaxBytes with valid UTF-8.
-	huge := buildL4ArtifactPayload(mergeCheckDiagnostic{
+	// Verify oversized output is safely capped to mergediag.MaxLogBytes with valid UTF-8.
+	huge := mergediag.Diagnostic{
 		Code:     l4CodeCheckFailed,
 		Scenario: "big",
 		ExitCode: 1,
 		TreeSHA:  treeSHA,
 		Output:   strings.Repeat("ошибка-строка\n", 15000),
-	})
-	if len(huge) > l4ArtifactMaxBytes || !strings.HasSuffix(huge, "... [truncated]") {
-		t.Fatalf("expected truncated payload <= %d bytes, got len=%d", l4ArtifactMaxBytes, len(huge))
+	}.ArtifactLog()
+	if len(huge) > mergediag.MaxLogBytes || !strings.HasSuffix(huge, "... [truncated]") {
+		t.Fatalf("expected truncated payload <= %d bytes, got len=%d", mergediag.MaxLogBytes, len(huge))
 	}
 }
 
@@ -469,7 +470,7 @@ func TestExtractFirstFailureLine(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := extractFirstFailureLine(tc.output); got != tc.want {
+			if got := mergediag.FirstFailureLine(tc.output); got != tc.want {
 				t.Fatalf("extractFirstFailureLine() = %q, want %q", got, tc.want)
 			}
 		})
