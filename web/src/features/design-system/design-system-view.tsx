@@ -54,7 +54,7 @@ function TokensAndLevelsSection() {
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-[15px] font-semibold text-foreground">
-            Семантический Color-Coding (L1–L4)
+            Семантический Color-Coding (A1–A4)
           </h2>
           <Status variant="success" ping>
             OKLCH · Alabaster & Smoked Graphite
@@ -138,7 +138,7 @@ function ControlsShowcaseSection({
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="success" size="xs">Готово к merge</Button>
-            <Button variant="destructive-outline" size="xs">Отклонить L3</Button>
+            <Button variant="destructive-outline" size="xs">Отклонить A3</Button>
             <Button variant="destructive" size="xs">Закрыть задачу</Button>
           </div>
         </CardContent>
@@ -285,10 +285,10 @@ function InteractiveShowcaseSection({
         </CardHeader>
         <CardContent>
           <Timeline orientation="vertical">
-            <TimelineItem index={0} state="done" title="L1 · Постановка и уточнения" time="16:59" detail="Quiet Precision · coss ui + Dice UI + Orval" />
-            <TimelineItem index={1} state="done" title="L2 · OpenAPI 3.1 + Orval генерация" time="17:04" detail="Типизированные модели и TanStack Query хуки из Huma v2" />
-            <TimelineItem index={2} state="current" title="L3 · Ревью рабочей версии" time="сейчас" detail="Live-мутации, SelectionToolbar, color-coding L1–L4" />
-            <TimelineItem index={3} state="next" isLast title="L4 · Встраивание в internal/desk/ui" time="далее" />
+            <TimelineItem index={0} state="done" title="A1 · Постановка и уточнения" time="16:59" detail="Quiet Precision · coss ui + Dice UI + Orval" />
+            <TimelineItem index={1} state="done" title="A2 · OpenAPI 3.1 + Orval генерация" time="17:04" detail="Типизированные модели и TanStack Query хуки из Huma v2" />
+            <TimelineItem index={2} state="current" title="A3 · Ревью рабочей версии" time="сейчас" detail="Live-мутации, SelectionToolbar, color-coding A1–A4" />
+            <TimelineItem index={3} state="next" isLast title="A4 · Встраивание в internal/desk/ui" time="далее" />
           </Timeline>
         </CardContent>
       </Card>

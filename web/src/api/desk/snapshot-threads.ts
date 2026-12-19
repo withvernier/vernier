@@ -96,7 +96,7 @@ function mapThreadItem(
     level,
     risk,
     riskReason: critLetter
-      ? "Критичное отклонение L3 — требует явного подтверждения"
+      ? "Критичное отклонение A3 — требует явного подтверждения"
       : threadOob
         ? oobDiscrepancy
           ? oobDiscrepancy.summary

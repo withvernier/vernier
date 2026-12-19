@@ -4,6 +4,8 @@
  * Vernier Desk API
  * OpenAPI spec version: 1.0.0
  */
+import type { AutonomyAuditLogFollowedRecommendation } from './autonomyAuditLogFollowedRecommendation';
+import type { AutonomyAuditLogOverriddenAt } from './autonomyAuditLogOverriddenAt';
 import type { AutonomyAuditLogTaskId } from './autonomyAuditLogTaskId';
 import type { AutonomyAuditLogVetoUntil } from './autonomyAuditLogVetoUntil';
 
@@ -12,11 +14,16 @@ export interface AutonomyAuditLog {
   actor_id: string;
   audit_sampled: boolean;
   autonomy_mode: string;
+  card_id: number;
   commit_sha: string;
   created_at: string;
+  followed_recommendation: AutonomyAuditLogFollowedRecommendation;
   gate_snapshot: unknown;
   id: number;
   merged_sha: string;
+  overridden_at: AutonomyAuditLogOverriddenAt;
+  override_actor: string;
+  override_reason: string;
   part_key: string;
   plan_version: number;
   pre_merge_sha: string;

@@ -66,7 +66,7 @@ export function collectEntityDiffTargets(entity: StreamEntity): EntityDiffTarget
     const base = rawBase && GIT_SHA_RE.test(rawBase) ? rawBase : undefined;
     pushTarget({
       id: `merge:${head}`,
-      label: "Слияние L4",
+      label: "Слияние A4",
       kind: "merge",
       repo: merge.repo || undefined,
       base,

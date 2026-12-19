@@ -517,14 +517,15 @@ describe("Autonomy Dial UI, probabilistic audit badge, and L4 veto/undo (VRN-403
       return new Response(JSON.stringify(makeAutonomyStatus({ autonomy_mode: "green_autopilot", audit_sample_pct: 15, merge_veto_seconds: 20 })), { status: 200 });
     }) as typeof fetch;
     const autonomy = makeAutonomyStatus({ autonomy_mode: "strict", audit_sample_pct: 10, merge_veto_seconds: 15 });
-    const runnersHtml = renderToStaticMarkup(React.createElement(CoordinatorRunnersPanel, {
+    const runnersHtml = renderToStaticMarkup(React.createElement(TooltipProvider, null, React.createElement(CoordinatorRunnersPanel, {
       runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null,
       status: makeStatus(), autonomy, onSaveRunners: () => {}, onDryRun: async () => null, onUpdateAutonomy: () => {},
-    }));
+    })));
     for (const token of [
-      'data-autonomy-dial="full"', 'data-autonomy-mode="strict"', 'data-autonomy-mode="semi_auto"', 'data-autonomy-mode="green_autopilot"',
-      "Строгий", "Полу-автопилот", "Зелёный автопилот", 'data-autonomy-field="audit_sample_pct"', 'data-autonomy-field="merge_veto_seconds"',
+      'data-autonomy-dial="full"', 'data-control-level="a0"', 'data-control-level="a1"', 'data-control-level="a2"', 'data-control-level="a4"',
+      'data-control-level-a3-locked="true"', "A0", "A1", "A2", "A4", 'data-autonomy-field="audit_sample_pct"', 'data-autonomy-field="merge_veto_seconds"',
     ]) expect(runnersHtml).toContain(token);
+    expect(runnersHtml).not.toContain('data-control-level="a3"');
     expect(validateAutonomyDraft("15", "20")).toEqual({ valid: true, auditSamplePct: 15, mergeVetoSeconds: 20, errors: {} });
     expect(validateAutonomyDraft("51", "61").valid).toBe(false);
     const paramReq = buildAutonomyParamsRequest(autonomy, "15", "20");
@@ -565,7 +566,7 @@ describe("Autonomy Dial UI, probabilistic audit badge, and L4 veto/undo (VRN-403
     }));
     for (const token of [
       'data-coordinator-autonomy-pill="green_autopilot"', 'data-autonomy-bar="true"', 'data-autonomy-veto-entry="301"', "Вето 12с", "Отменить авто-слияние",
-      'data-autonomy-recent-merge="302"', "95c7af2", "Откатить L4", 'data-autonomy-audit-sampled="303"', "Выборочный аудит", "VRN-401", "Выборочный аудит (анти-дрейф)",
+      'data-autonomy-recent-merge="302"', "95c7af2", "Откатить A4", 'data-autonomy-audit-sampled="303"', "Выборочный аудит", "VRN-401", "Выборочный аудит (анти-дрейф)",
     ]) expect(html).toContain(token);
     const barTree = CoordinatorAutonomyBarView({ autonomy, enabled: true, busyAction: null, nowMs, onVetoMerge: (id) => vetoCoordinatorAutoMerge(id), onUndoMerge: (id) => undoCoordinatorAutoMerge(id) });
     (findElementProps(barTree, (p) => p["data-autonomy-veto-btn"] === 301)!.onClick as () => void)();
@@ -591,7 +592,7 @@ describe("Autonomy Dial UI, probabilistic audit badge, and L4 veto/undo (VRN-403
     const semiHtml = renderPill(makeAutonomyStatus({ autonomy_mode: "semi_auto" }));
     for (const t of ['data-coordinator-autonomy="semi_auto"', 'data-coordinator-autonomy-badge="semi_auto"', "Полу-авто"]) expect(semiHtml).toContain(t);
     const greenHtml = renderPill(makeAutonomyStatus({ autonomy_mode: "green_autopilot", pending_merges: [makeAutonomyEntry({ id: 301 })] }));
-    for (const t of ['data-coordinator-autonomy="green_autopilot"', 'data-coordinator-autonomy-badge="green_autopilot"', "Автопилот", 'data-coordinator-veto-count="1"', "L4:1"]) expect(greenHtml).toContain(t);
+    for (const t of ['data-coordinator-autonomy="green_autopilot"', 'data-coordinator-autonomy-badge="green_autopilot"', "Автопилот", 'data-coordinator-veto-count="1"', "A4:1"]) expect(greenHtml).toContain(t);
     globalThis.fetch = (async () => new Response("not found", { status: 404 })) as typeof fetch;
     expect(await fetchCoordinatorAutonomy()).toBeNull();
   });

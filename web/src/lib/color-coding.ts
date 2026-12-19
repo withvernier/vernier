@@ -2,9 +2,11 @@ import type { RiskLevel } from "@/data/mock-desk-types";
 import { t } from "@/lib/i18n";
 
 export type DecisionLevel = "L1" | "L2" | "L3" | "L4";
+export type GateCode = "A1" | "A2" | "A3" | "A4";
 
 export interface LevelStyle {
   code: DecisionLevel;
+  gateCode: GateCode;
   short: string;
   label: string;
   description: string;
@@ -34,6 +36,7 @@ export const LEVEL_TOOLTIP: Record<DecisionLevel, string> = {
 export const LEVEL_COLOR: Record<DecisionLevel, LevelStyle> = {
   L1: {
     code: "L1",
+    gateCode: "A1",
     get short() { return t("level.L1.short"); },
     get label() { return t("level.L1.label"); },
     get description() { return t("level.L1.tooltip"); },
@@ -44,6 +47,7 @@ export const LEVEL_COLOR: Record<DecisionLevel, LevelStyle> = {
   },
   L2: {
     code: "L2",
+    gateCode: "A2",
     get short() { return t("level.L2.short"); },
     get label() { return t("level.L2.label"); },
     get description() { return t("level.L2.tooltip"); },
@@ -54,6 +58,7 @@ export const LEVEL_COLOR: Record<DecisionLevel, LevelStyle> = {
   },
   L3: {
     code: "L3",
+    gateCode: "A3",
     get short() { return t("level.L3.short"); },
     get label() { return t("level.L3.label"); },
     get description() { return t("level.L3.tooltip"); },
@@ -64,6 +69,7 @@ export const LEVEL_COLOR: Record<DecisionLevel, LevelStyle> = {
   },
   L4: {
     code: "L4",
+    gateCode: "A4",
     get short() { return t("level.L4.short"); },
     get label() { return t("level.L4.label"); },
     get description() { return t("level.L4.tooltip"); },

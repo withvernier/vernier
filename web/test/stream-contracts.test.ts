@@ -283,7 +283,7 @@ describe("stream entities and plan contracts", () => {
     const targets = collectEntityDiffTargets(entity);
 
     expect(targets).toHaveLength(5);
-    expect(targets.map((t) => t.label)).toEqual(["Слияние L4", "R4", "R3", "R2", "R1"]);
+    expect(targets.map((t) => t.label)).toEqual(["Слияние A4", "R4", "R3", "R2", "R1"]);
     expect(targets[0].kind).toBe("merge");
     expect(targets[0].repo).toBe("vernier");
     expect(targets[0].base).toBe("0000000000000000000000000000000000000000");

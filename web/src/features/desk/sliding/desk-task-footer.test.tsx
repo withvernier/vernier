@@ -391,7 +391,7 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
       },
     });
     expect(disabledApproveTitle(criticalEntity)).toBe(
-      "Критичное отклонение L3: примите решение в карточке выше",
+      "Критичное отклонение A3: примите решение в карточке выше",
     );
 
     const verdicts: string[] = [];
@@ -401,7 +401,7 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     const directHtml = renderToStaticMarkup(
       React.createElement(DeskTaskFooter, directArgs),
     );
-    expect(directHtml).toContain("Разрешить L3");
+    expect(directHtml).toContain("Разрешить A3");
     expect(directHtml).toContain("Запретить");
     expect(directHtml).not.toContain("Утвердить");
     expect(directHtml).not.toContain('disabled=""');
@@ -425,7 +425,7 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
       React.createElement(DeskTaskFooter, makeFooterArgs(criticalEntity)),
     );
     expect(jumpHtml).toContain('data-critical-gate-jump="true"');
-    expect(jumpHtml).toContain("К решению L3");
+    expect(jumpHtml).toContain("К решению A3");
     expect(jumpHtml).not.toContain('disabled=""');
 
     let scrolled = false;
@@ -497,7 +497,7 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
       React.createElement(DeskTaskFooter, makeFooterArgs(planEntity)),
     );
     expect(planFooterHtml).toContain("Утвердить план");
-    expect(renderHeader(planEntity)).toContain("L2 · План");
+    expect(renderHeader(planEntity)).toContain("A2 · План");
     expect(
       renderHeader(
         makeEntity({
@@ -507,9 +507,9 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
           liveRef: { taskId: "t", requestId: 1, partKey: "R1" },
         }),
       ),
-    ).toContain("L2 · Приёмка R1");
+    ).toContain("A2 · Приёмка R1");
     const blockedHdr = renderHeader(blockedMergeEntity);
-    expect(blockedHdr).toContain("L4 · Блок");
+    expect(blockedHdr).toContain("A4 · Блок");
     expect(blockedHdr).toContain("text-danger-fg");
 
     const proposalEntity = makeEntity({

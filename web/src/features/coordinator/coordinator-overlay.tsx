@@ -15,11 +15,14 @@ import { useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
+import { AutonomyCalibrationBanner } from "./autonomy-calibration-banner";
 import { CoordinatorShiftSummary } from "./coordinator-shift-summary";
 import { CoordinatorActionCards } from "./coordinator-action-cards";
 import { DispatchCardRow, ResumeInterruptedBar, WaitingTasksSection } from "./coordinator-dispatch-list";
 import {
   useCoordinatorAutonomy,
+  type ControlLevel,
+  type CoordinatorAutonomyOverrideRequest,
   type CoordinatorAutonomyStatus, type CoordinatorAutonomyUpdateRequest,
 } from "./coordinator-header-pill";
 import { CoordinatorIntakePanel } from "./coordinator-intake-panel";
@@ -89,6 +92,7 @@ export interface CoordinatorOverlayViewProps {
   onRefreshJournal?: () => Promise<unknown> | void;
   autonomy?: CoordinatorAutonomyStatus | null;
   onUpdateAutonomy?: (req: CoordinatorAutonomyUpdateRequest) => Promise<unknown> | void;
+  onOverrideGateDecision?: (req: CoordinatorAutonomyOverrideRequest) => Promise<unknown> | void;
   onVetoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onUndoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   daySummary?: DaySummaryResponse; entities?: StreamEntity[]; isInboxZero?: boolean;
@@ -323,7 +327,7 @@ function CoordinatorActiveTabBody({
     onChangeChiefProfile, onChangeIntakeProfile, onDecideCard, onRebuildExpiredCard, onEnqueueIntake,
     journalEntries, journalLoading, journalError,
     onCreateJournalNote, onToggleJournalPin, onTriggerJournalDigest, onRefreshJournal,
-    autonomy = null, onUpdateAutonomy,
+    autonomy = null, onUpdateAutonomy, onOverrideGateDecision, onVetoMerge, onUndoMerge,
   } = props;
   const openTaskCb = onOpenTask ? handleOpenTask : undefined;
 
@@ -361,8 +365,10 @@ function CoordinatorActiveTabBody({
         )}
         <CoordinatorActionCards
           cards={cards} stateDigest={cardsStateDigest} expiredCardIds={expiredCardIds}
-          enabled={enabled} busyAction={busyAction}
-          onDecide={onDecideCard ?? (() => {})} onRebuildExpired={onRebuildExpiredCard} onOpenTask={openTaskCb}
+          enabled={enabled} busyAction={busyAction} autonomy={autonomy}
+          onDecide={onDecideCard ?? (() => {})} onOverrideGateDecision={onOverrideGateDecision}
+          onVetoMerge={onVetoMerge} onUndoMerge={onUndoMerge}
+          onRebuildExpired={onRebuildExpiredCard} onOpenTask={openTaskCb}
         />
       </ScrollFade>
     );
@@ -460,6 +466,16 @@ export function CoordinatorOverlayView(props: CoordinatorOverlayViewProps) {
           onOpenTask={onOpenTask ? handleOpenTask : undefined}
         />
 
+        {props.onUpdateAutonomy && tab !== "runners" && (
+          <AutonomyCalibrationBanner
+            autonomy={autonomy}
+            enabled={enabled}
+            busyAction={busyAction}
+            onApplyLevel={(level: ControlLevel) => props.onUpdateAutonomy?.({ control_level: level })}
+            className="shrink-0"
+          />
+        )}
+
         <SmoothCollapse open={showInlineLimits} className="shrink-0">
           {showInlineLimits && status && (
             <CoordinatorLimitsEditor status={status} enabled={enabled} busyAction={busyAction} variant="inline" onSaveLimits={onSetMode} onCancel={() => setLimitsOpen(false)} />
@@ -505,6 +521,7 @@ export function CoordinatorOverlay({
       onDecideCard={chief.decideCard} onRebuildExpiredCard={chief.rebuildExpiredCard}
       onEnqueueIntake={chief.enqueueIntake} onMarkChiefRead={chief.markRead}
       autonomy={autonomyCtl.autonomy} onUpdateAutonomy={autonomyCtl.updateAutonomy}
+      onOverrideGateDecision={autonomyCtl.overrideDecision}
       onVetoMerge={autonomyCtl.vetoMerge} onUndoMerge={autonomyCtl.undoMerge}
     />
   );

@@ -16,6 +16,16 @@ import { Card } from "@/components/ui/card";
 import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import type {
+  CoordinatorAutonomyOverrideRequest,
+  CoordinatorAutonomyStatus,
+} from "./autonomy-api";
+import {
+  GateDecisionActionBar,
+  GateDecisionDetails,
+  GateDecisionHeaderBadges,
+  isGateDecisionCard,
+} from "./gate-decision-card";
+import type {
   CoordinatorActionCardView,
   CoordinatorCardDecideRequest,
   DiceStatusVariant,
@@ -30,10 +40,16 @@ export interface CoordinatorActionCardsProps {
   enabled: boolean;
   busyAction: string | null;
   compact?: boolean;
+  autonomy?: CoordinatorAutonomyStatus | null;
   onDecide: (
     id: number,
     req: CoordinatorCardDecideRequest,
   ) => Promise<unknown> | void;
+  onOverrideGateDecision?: (
+    req: CoordinatorAutonomyOverrideRequest,
+  ) => Promise<unknown> | void;
+  onVetoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
+  onUndoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onRebuildExpired?: (
     card: CoordinatorActionCardView,
   ) => Promise<unknown> | void;
@@ -56,6 +72,9 @@ const CARD_STATUS_META: Record<
   rejected: { get label() { return t("coordinator.cardStatusRejected"); }, variant: "neutral" },
   expired: { get label() { return t("coordinator.cardStatusExpired"); }, variant: "warning" },
   executed: { get label() { return t("coordinator.cardStatusExecuted"); }, variant: "success" },
+  auto_executed: { get label() { return t("coordinator.cardStatusAutoExecuted"); }, variant: "success" },
+  veto_pending: { get label() { return t("coordinator.cardStatusVetoPending"); }, variant: "warning" },
+  overridden: { get label() { return t("coordinator.cardStatusOverridden"); }, variant: "warning" },
 };
 
 const CARD_KIND_LABELS: Record<string, string> = {
@@ -65,6 +84,8 @@ const CARD_KIND_LABELS: Record<string, string> = {
   get unblock_conflict() { return t("coordinator.cardKind.unblock_conflict"); },
   get recovery_action() { return t("coordinator.cardKind.recovery_action"); },
   get escalation_l3() { return t("coordinator.cardKind.escalation_l3"); },
+  get escalation_a3() { return t("coordinator.cardKind.escalation_a3"); },
+  get gate_decision() { return t("coordinator.cardKind.gate_decision"); },
   get harness_improvement() { return t("coordinator.cardKind.harness_improvement"); },
   get plan_draft() { return t("coordinator.cardKind.plan_draft"); },
   get task_draft() { return t("coordinator.cardKind.task_draft"); },
@@ -208,6 +229,7 @@ function ActionCardHeader(props: ActionCardHeaderProps) {
           <span className="font-mono font-medium text-muted-foreground">
             {kindLabel}
           </span>
+          {isGateDecisionCard(card) && <GateDecisionHeaderBadges card={card} />}
           {card.task_key &&
             (onOpenTask ? (
               <button
@@ -297,6 +319,7 @@ function ActionCardBody({
           {card.summary}
         </p>
       )}
+      {isGateDecisionCard(card) && <GateDecisionDetails card={card} />}
 
       {rationale.length > 0 && (
         <div className="space-y-1 rounded-lg border border-border-subtle/80 bg-surface-subtle/40 px-2.5 py-2">
@@ -363,10 +386,16 @@ interface ActionCardItemProps {
   expiredReason?: string;
   enabled: boolean;
   busyAction: string | null;
+  autonomy?: CoordinatorAutonomyStatus | null;
   onDecide: (
     id: number,
     req: CoordinatorCardDecideRequest,
   ) => Promise<unknown> | void;
+  onOverrideGateDecision?: (
+    req: CoordinatorAutonomyOverrideRequest,
+  ) => Promise<unknown> | void;
+  onVetoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
+  onUndoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onRebuildExpired?: (
     card: CoordinatorActionCardView,
   ) => Promise<unknown> | void;
@@ -379,7 +408,11 @@ function ActionCardItem({
   expiredReason,
   enabled,
   busyAction,
+  autonomy,
   onDecide,
+  onOverrideGateDecision,
+  onVetoMerge,
+  onUndoMerge,
   onRebuildExpired,
   onOpenTask,
 }: ActionCardItemProps) {
@@ -409,6 +442,7 @@ function ActionCardItem({
   return (
     <Card
       data-action-card={card.id}
+      data-action-card-kind={card.kind}
       data-action-card-risk={riskKey}
       data-action-card-status={isExpired ? "expired" : card.status}
       className={cn(
@@ -450,6 +484,18 @@ function ActionCardItem({
         expiredReason={expiredReason}
         onOpenTask={onOpenTask}
       />
+
+      {isGateDecisionCard(card) && (
+        <GateDecisionActionBar
+          card={card}
+          enabled={enabled}
+          busyAction={busyAction}
+          autonomy={autonomy}
+          onOverride={onOverrideGateDecision}
+          onVetoMerge={onVetoMerge}
+          onUndoMerge={onUndoMerge}
+        />
+      )}
     </Card>
   );
 }
@@ -461,7 +507,11 @@ export function CoordinatorActionCards({
   enabled,
   busyAction,
   compact = false,
+  autonomy,
   onDecide,
+  onOverrideGateDecision,
+  onVetoMerge,
+  onUndoMerge,
   onRebuildExpired,
   onOpenTask,
 }: CoordinatorActionCardsProps) {
@@ -470,7 +520,10 @@ export function CoordinatorActionCards({
   const pendingCards = React.useMemo(
     () =>
       cards.filter(
-        (c) => c.status === "pending" || Boolean(expiredCardIds[c.id]),
+        (c) =>
+          c.status === "pending" ||
+          (isGateDecisionCard(c) && (c.status === "auto_executed" || c.status === "veto_pending")) ||
+          Boolean(expiredCardIds[c.id]),
       ),
     [cards, expiredCardIds],
   );
@@ -527,7 +580,11 @@ export function CoordinatorActionCards({
               expiredReason={expiredCardIds[card.id]}
               enabled={enabled}
               busyAction={busyAction}
+              autonomy={autonomy}
               onDecide={onDecide}
+              onOverrideGateDecision={onOverrideGateDecision}
+              onVetoMerge={onVetoMerge}
+              onUndoMerge={onUndoMerge}
               onRebuildExpired={onRebuildExpired}
               onOpenTask={onOpenTask}
             />

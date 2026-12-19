@@ -12,6 +12,10 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { formatTime, t, useT } from "@/lib/i18n";
+import type {
+  CoordinatorAutonomyOverrideRequest,
+  CoordinatorAutonomyStatus,
+} from "./autonomy-api";
 import { ChatActionCardList } from "./chat-action-card-message";
 import type {
   ChiefChatEntry,
@@ -146,10 +150,16 @@ export interface AgentChatMessageItemProps {
   expiredCardIds?: Record<number, string>;
   enabled: boolean;
   busyAction: string | null;
+  autonomy?: CoordinatorAutonomyStatus | null;
   onDecideCard: (
     id: number,
     req: CoordinatorCardDecideRequest,
   ) => Promise<unknown> | void;
+  onOverrideGateDecision?: (
+    req: CoordinatorAutonomyOverrideRequest,
+  ) => Promise<unknown> | void;
+  onVetoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
+  onUndoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onRebuildExpiredCard?: (
     card: CoordinatorActionCardView,
   ) => Promise<unknown> | void;
@@ -244,7 +254,11 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
             expiredCardIds={expiredCardIds}
             enabled={p.enabled}
             busyAction={p.busyAction}
+            autonomy={p.autonomy}
             onDecide={p.onDecideCard}
+            onOverrideGateDecision={p.onOverrideGateDecision}
+            onVetoMerge={p.onVetoMerge}
+            onUndoMerge={p.onUndoMerge}
             onRebuildExpired={p.onRebuildExpiredCard}
             onOpenTask={p.onOpenTask}
           />

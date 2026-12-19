@@ -58,7 +58,7 @@ export function buildDemoCreatedTask(
     paths: [],
     timeline: [
       { label: "Создана", time: "сейчас", state: "current" },
-      { label: "План L2", time: "далее", state: "next" },
+      { label: "План A2", time: "далее", state: "next" },
     ],
   };
   return { created, nextNum };

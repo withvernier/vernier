@@ -112,7 +112,7 @@ function mapMergeInboxItem(
     kind: "merge",
     level: "L4",
     risk: m.conflicts?.length ? "high" : "low",
-    riskReason: m.mergeBlocked || (canMerge ? "Все проверки пройдены, готово к слиянию L4" : "Ожидает синхронизации ветки"),
+    riskReason: m.mergeBlocked || (canMerge ? "Все проверки пройдены, готово к слиянию A4" : "Ожидает синхронизации ветки"),
     branch: m.source || m.target,
     commitSha: m.sha.slice(0, 7),
     unread: true,
@@ -129,8 +129,8 @@ function mapMergeInboxItem(
     unblocks: [],
     paths: matchedPaths,
     timeline: [
-      { label: "Приёмка части L2", time: "готово", state: "done" },
-      { label: "Слияние L4", time: "сейчас", state: "current" },
+      { label: "Приёмка части A2", time: "готово", state: "done" },
+      { label: "Слияние A4", time: "сейчас", state: "current" },
     ],
     liveRef: {
       taskId: matchedTask?.id,
@@ -336,8 +336,8 @@ function appendTaskReviews(
         paths: taskPaths.slice(0, 8),
         timeline: [
           { label: "Задача", time: `VRN-${task.number}`, state: "done" },
-          { label: isPlan ? "План L2" : "Приёмка части L2", time: formatShortTime(r.at), state: "current" },
-          { label: "Слияние L4", time: "далее", state: "next" },
+          { label: isPlan ? "План A2" : "Приёмка части A2", time: formatShortTime(r.at), state: "current" },
+          { label: "Слияние A4", time: "далее", state: "next" },
         ],
         liveRef: {
           taskId: task.id,

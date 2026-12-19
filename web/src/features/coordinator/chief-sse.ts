@@ -5,10 +5,11 @@ const CHIEF_SSE_KINDS = new Set([
   "coordinator_turn",
   "coordinator_card",
   "coordinator_intake",
+  "autonomy",
 ]);
 
 export interface ChiefSSEEvent {
-  kind: "coordinator_turn" | "coordinator_card" | "coordinator_intake";
+  kind: "coordinator_turn" | "coordinator_card" | "coordinator_intake" | "autonomy";
   rev?: number;
   task?: string;
   request?: number;
@@ -65,6 +66,7 @@ export function attachChiefCoordinatorSSE(
   source.addEventListener("coordinator_turn", handleMessage);
   source.addEventListener("coordinator_card", handleMessage);
   source.addEventListener("coordinator_intake", handleMessage);
+  source.addEventListener("autonomy", handleMessage);
   source.onmessage = handleMessage;
 
   return () => {
@@ -73,6 +75,7 @@ export function attachChiefCoordinatorSSE(
     source.removeEventListener("coordinator_turn", handleMessage);
     source.removeEventListener("coordinator_card", handleMessage);
     source.removeEventListener("coordinator_intake", handleMessage);
+    source.removeEventListener("autonomy", handleMessage);
     source.onmessage = null;
     source.close();
   };

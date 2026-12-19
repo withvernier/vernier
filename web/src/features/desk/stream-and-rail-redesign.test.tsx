@@ -422,7 +422,7 @@ describe("DeskConnectionCard & DeskConnectionsRail redesign (Packet A)", () => {
         ],
       }),
     );
-    expect(warnHtml).toContain("Предупреждение L4 preflight");
+    expect(warnHtml).toContain("Предупреждение A4 preflight");
     expect(warnHtml).toContain("bg-warning-bg/65");
     expect(warnHtml).toContain(
       "rounded border border-warning-border/60 bg-surface/85 px-1.5 py-0.5 font-mono text-[11px] text-foreground",

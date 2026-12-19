@@ -45,7 +45,7 @@ export function CaliperMergeErrorBanner({
           <button
             type="button"
             disabled={isMutating}
-            onClick={() => onReturnWithError(`Слияние L4 не прошло: ${mergeError}`)}
+            onClick={() => onReturnWithError(`Слияние A4 не прошло: ${mergeError}`)}
             className="inline-flex items-center gap-1 rounded-md border border-danger-border bg-surface px-2 py-1 text-[11.5px] font-medium text-danger-fg transition-colors hover:bg-danger-bg/50 cursor-pointer disabled:opacity-50"
           >
             <RotateCcw className="size-3" />

@@ -2,8 +2,6 @@ import * as React from "react";
 import {
   AlertTriangle, Check, ChevronDown, Cpu, ExternalLink, MessageSquare, OctagonX, RefreshCw, Settings2, ShieldCheck,
 } from "lucide-react";
-import { toast } from "sonner";
-import deskFetch, { DeskApiError } from "@/api/mutator";
 import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -13,194 +11,63 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import {
+  AUTONOMY_MODES,
+  AUTONOMY_MODE_ORDER,
+  CONTROL_LEVELS,
+  CONTROL_LEVEL_ORDER,
+  controlLevelToLegacyMode,
+  fetchCoordinatorAutonomy,
+  normalizeAutonomyMode,
+  normalizeControlLevel,
+  overrideCoordinatorAutonomy,
+  resolveEffectiveControlLevel,
+  undoCoordinatorAutoMerge,
+  updateCoordinatorAutonomy,
+  useCoordinatorAutonomy,
+  vetoCoordinatorAutoMerge,
+  type AutonomyAuditEntry,
+  type AutonomyCalibrationStats,
+  type AutonomyMode,
+  type AutonomyModeMeta,
+  type ControlLevel,
+  type ControlLevelMeta,
+  type CoordinatorAutonomyOverrideRequest,
+  type CoordinatorAutonomyStatus,
+  type CoordinatorAutonomyUpdateRequest,
+} from "./autonomy-api";
+import {
   COORDINATOR_MODES, getCoordinatorLiveMode, getCoordinatorModeMeta, normalizeCoordinatorMode,
   requestOpenAgentChat, requestOpenCoordinatorOverlay, setPendingCoordinatorWorkspaceTab, subscribeCoordinatorLiveMode,
-  type CoordinatorMode, type CoordinatorOpenTab, type CoordinatorStatusResponse, type DiceStatusVariant, type ModeRequest,
+  type CoordinatorMode, type CoordinatorOpenTab, type CoordinatorStatusResponse, type ModeRequest,
 } from "./types";
 import { useCoordinator } from "./use-coordinator";
 import { useChiefCoordinator } from "./use-chief-coordinator";
 
-export type AutonomyMode = "strict" | "semi_auto" | "green_autopilot";
-
-export interface AutonomyAuditEntry {
-  id: number; task_id?: string | null; task_key: string; part_key: string; plan_version: number;
-  request_id: number; stage: string; action: string; actor_id: string; autonomy_mode: AutonomyMode;
-  risk_tier: string; audit_sampled: boolean; commit_sha: string; source_branch: string; target_branch: string;
-  pre_merge_sha: string; merged_sha: string; reverted_sha: string; status: string;
-  veto_until?: string | null; reason: string; created_at: string; updated_at: string;
-}
-
-export interface CoordinatorAutonomyStatus {
-  autonomy_mode: AutonomyMode; audit_sample_pct: number; merge_veto_seconds: number; updated_at?: string;
-  pending_merges: AutonomyAuditEntry[]; recent_merges: AutonomyAuditEntry[]; audit_log: AutonomyAuditEntry[]; rev: number;
-}
-
-export interface CoordinatorAutonomyUpdateRequest {
-  autonomy_mode?: AutonomyMode; audit_sample_pct?: number; merge_veto_seconds?: number;
-}
-
-export interface AutonomyModeMeta {
-  mode: AutonomyMode; label: string; shortLabel: string; description: string;
-  variant: DiceStatusVariant; dotClass: string;
-}
-
-export const AUTONOMY_MODE_ORDER: AutonomyMode[] = ["strict", "semi_auto", "green_autopilot"];
-
-export const AUTONOMY_MODES: Record<AutonomyMode, AutonomyModeMeta> = {
-  strict: {
-    mode: "strict",
-    get label() { return t("coordinator.autonomyStrict"); },
-    get shortLabel() { return t("coordinator.autonomyStrict"); },
-    get description() { return t("coordinator.autonomyStrictDesc"); },
-    variant: "neutral", dotClass: "bg-muted-foreground",
-  },
-  semi_auto: {
-    mode: "semi_auto",
-    get label() { return t("coordinator.autonomySemiAuto"); },
-    get shortLabel() { return t("coordinator.autonomySemiAutoShort"); },
-    get description() { return t("coordinator.autonomySemiAutoDesc"); },
-    variant: "info", dotClass: "bg-info-fg",
-  },
-  green_autopilot: {
-    mode: "green_autopilot",
-    get label() { return t("coordinator.autonomyGreen"); },
-    get shortLabel() { return t("coordinator.autonomyGreenShort"); },
-    get description() { return t("coordinator.autonomyGreenDesc"); },
-    variant: "success", dotClass: "bg-success-fg",
-  },
+export {
+  AUTONOMY_MODES,
+  AUTONOMY_MODE_ORDER,
+  CONTROL_LEVELS,
+  CONTROL_LEVEL_ORDER,
+  controlLevelToLegacyMode,
+  fetchCoordinatorAutonomy,
+  normalizeAutonomyMode,
+  normalizeControlLevel,
+  overrideCoordinatorAutonomy,
+  resolveEffectiveControlLevel,
+  undoCoordinatorAutoMerge,
+  updateCoordinatorAutonomy,
+  useCoordinatorAutonomy,
+  vetoCoordinatorAutoMerge,
+  type AutonomyAuditEntry,
+  type AutonomyCalibrationStats,
+  type AutonomyMode,
+  type AutonomyModeMeta,
+  type ControlLevel,
+  type ControlLevelMeta,
+  type CoordinatorAutonomyOverrideRequest,
+  type CoordinatorAutonomyStatus,
+  type CoordinatorAutonomyUpdateRequest,
 };
-
-export function normalizeAutonomyMode(raw?: string | null): AutonomyMode {
-  const val = (raw || "").trim().toLowerCase();
-  if (val === "semi_auto" || val === "green_autopilot") return val;
-  return "strict";
-}
-
-function normalizeAutonomyStatus(raw: CoordinatorAutonomyStatus | null | undefined): CoordinatorAutonomyStatus | null {
-  if (!raw || typeof raw !== "object") return null;
-  return {
-    autonomy_mode: normalizeAutonomyMode(raw.autonomy_mode),
-    audit_sample_pct: typeof raw.audit_sample_pct === "number" ? raw.audit_sample_pct : 10,
-    merge_veto_seconds: typeof raw.merge_veto_seconds === "number" ? raw.merge_veto_seconds : 15,
-    updated_at: raw.updated_at,
-    pending_merges: Array.isArray(raw.pending_merges) ? raw.pending_merges : [],
-    recent_merges: Array.isArray(raw.recent_merges) ? raw.recent_merges : [],
-    audit_log: Array.isArray(raw.audit_log) ? raw.audit_log : [],
-    rev: typeof raw.rev === "number" ? raw.rev : 0,
-  };
-}
-
-export async function fetchCoordinatorAutonomy(): Promise<CoordinatorAutonomyStatus | null> {
-  try {
-    const raw = await deskFetch<CoordinatorAutonomyStatus>("/api/coordinator/autonomy");
-    return normalizeAutonomyStatus(raw);
-  } catch (err) {
-    if (err instanceof DeskApiError && (err.status === 404 || err.status === 405 || err.status === 501 || err.status === 503)) {
-      return null;
-    }
-    return null;
-  }
-}
-
-export async function updateCoordinatorAutonomy(req: CoordinatorAutonomyUpdateRequest): Promise<CoordinatorAutonomyStatus> {
-  const raw = await deskFetch<CoordinatorAutonomyStatus>("/api/coordinator/autonomy", {
-    method: "PUT",
-    body: JSON.stringify(req),
-  });
-  return normalizeAutonomyStatus(raw)!;
-}
-
-export async function vetoCoordinatorAutoMerge(id: number, reason?: string): Promise<AutonomyAuditEntry> {
-  return deskFetch<AutonomyAuditEntry>("/api/coordinator/autonomy/veto", {
-    method: "POST",
-    body: JSON.stringify(reason ? { id, reason } : { id }),
-  });
-}
-
-export async function undoCoordinatorAutoMerge(id: number, reason?: string): Promise<AutonomyAuditEntry> {
-  return deskFetch<AutonomyAuditEntry>("/api/coordinator/autonomy/undo", {
-    method: "POST",
-    body: JSON.stringify(reason ? { id, reason } : { id }),
-  });
-}
-
-let cachedAutonomy: CoordinatorAutonomyStatus | null = null;
-const autonomySubscribers = new Set<() => void>();
-function publishAutonomy(next: CoordinatorAutonomyStatus | null) {
-  cachedAutonomy = next;
-  autonomySubscribers.forEach((fn) => fn());
-}
-
-export function useCoordinatorAutonomy(enabled: boolean) {
-  const autonomy = React.useSyncExternalStore(
-    (cb) => { autonomySubscribers.add(cb); return () => { autonomySubscribers.delete(cb); }; },
-    () => (enabled ? cachedAutonomy : null),
-    () => null,
-  );
-  const [busyAction, setBusyAction] = React.useState<string | null>(null);
-  const refreshAutonomy = React.useCallback(async () => {
-    if (!enabled) return null;
-    const next = await fetchCoordinatorAutonomy();
-    publishAutonomy(next);
-    return next;
-  }, [enabled]);
-
-  React.useEffect(() => {
-    if (!enabled) return;
-    let cancelled = false;
-    const load = async () => {
-      const next = await fetchCoordinatorAutonomy();
-      if (!cancelled) publishAutonomy(next);
-    };
-    void load();
-    const pollMs = (cachedAutonomy?.pending_merges.length ?? 0) > 0 ? 3000 : 12000;
-    const timer = setInterval(() => { void load(); }, pollMs);
-    return () => { cancelled = true; clearInterval(timer); };
-  }, [enabled, autonomy?.pending_merges.length]);
-
-  const updateAutonomy = React.useCallback(async (req: CoordinatorAutonomyUpdateRequest) => {
-    if (!enabled) return null;
-    setBusyAction("autonomy");
-    try {
-      const next = await updateCoordinatorAutonomy(req);
-      publishAutonomy(next);
-      return next;
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("coordinator.autonomyUpdateError"));
-      return null;
-    } finally { setBusyAction(null); }
-  }, [enabled]);
-
-  const vetoMerge = React.useCallback(async (id: number, reason?: string) => {
-    if (!enabled) return null;
-    setBusyAction(`veto:${id}`);
-    try {
-      const entry = await vetoCoordinatorAutoMerge(id, reason);
-      await refreshAutonomy();
-      toast.success(t("coordinator.vetoSuccess"));
-      return entry;
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("coordinator.vetoError"));
-      return null;
-    } finally { setBusyAction(null); }
-  }, [enabled, refreshAutonomy]);
-
-  const undoMerge = React.useCallback(async (id: number, reason?: string) => {
-    if (!enabled) return null;
-    setBusyAction(`undo:${id}`);
-    try {
-      const entry = await undoCoordinatorAutoMerge(id, reason);
-      await refreshAutonomy();
-      toast.success(t("coordinator.undoSuccess"));
-      return entry;
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t("coordinator.undoError"));
-      return null;
-    } finally { setBusyAction(null); }
-  }, [enabled, refreshAutonomy]);
-
-  return { autonomy, busyAction, refreshAutonomy, updateAutonomy, vetoMerge, undoMerge };
-}
 
 const SWITCHABLE_MODES: CoordinatorMode[] = ["suggest", "armed", "paused"];
 
@@ -381,6 +248,7 @@ function deriveCoordinatorPillState(
   const isBreakerPaused = Boolean(enabled && status?.paused_by_breaker);
   const waveLimitReached = isWaveBudgetLimitReached(status, currentMode);
   const autonomyMode: AutonomyMode = enabled && autonomy ? normalizeAutonomyMode(autonomy.autonomy_mode) : "strict";
+  const controlLevel: ControlLevel = enabled && autonomy ? resolveEffectiveControlLevel(autonomy) : "a0";
   const pendingVetoCount = enabled && autonomy ? autonomy.pending_merges.length : 0;
   const isWarning = !hasError && (isBreakerPaused || stalledCount > 0 || waveLimitReached || pendingVetoCount > 0);
   const effectiveLabel = hasFetchError ? t("coordinator.statusConnectionError") : hasConfigError ? t("coordinator.statusConfigError")
@@ -388,7 +256,7 @@ function deriveCoordinatorPillState(
   const pillLabel = hasFetchError ? t("state.error") : hasConfigError ? t("coordinator.statusConfigErrorShort")
     : isBreakerPaused ? t("coordinator.statusBreakerPaused") : waveLimitReached && status ? t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget }) : modeMeta.shortLabel;
   const healthState = hasFetchError ? "error" : hasConfigError ? "config-error" : isBreakerPaused ? "breaker" : isWarning ? "warning" : currentMode;
-  const autonomySuffix = autonomyMode !== "strict" ? ` · ${AUTONOMY_MODES[autonomyMode].label}` : "";
+  const autonomySuffix = controlLevel !== "a0" ? ` · ${CONTROL_LEVELS[controlLevel].label}` : "";
   const vetoSuffix = pendingVetoCount > 0 ? t("coordinator.tooltipVetoSuffix", { count: pendingVetoCount }) : "";
   const tooltipSummary = hasFetchError
     ? t("coordinator.tooltipError")
@@ -413,7 +281,7 @@ function deriveCoordinatorPillState(
         : unreadChiefCount > 0 ? "bg-info-fg animate-pulse"
           : activeCount > 0 ? cn(modeMeta.dotClass, "animate-pulse") : modeMeta.dotClass;
   return {
-    currentMode, activeCount, readyCount, stalledCount, hasError, isBreakerPaused, autonomyMode, pendingVetoCount,
+    currentMode, activeCount, readyCount, stalledCount, hasError, isBreakerPaused, autonomyMode, controlLevel, pendingVetoCount,
     waveLimitReached, isWarning, effectiveLabel, pillLabel, healthState, tooltipSummary, dotClass,
   };
 }
@@ -429,7 +297,8 @@ export function CoordinatorHeaderPillView(props: CoordinatorHeaderPillViewProps)
     <span
       data-coordinator-header-pill="true" data-coordinator-mode={p.currentMode} data-coordinator-health={p.healthState}
       data-coordinator-wave-limit={p.waveLimitReached ? "true" : "false"} data-coordinator-active={active ? "true" : "false"}
-      data-coordinator-unread={unreadChiefCount} data-coordinator-autonomy={p.autonomyMode} data-coordinator-pending-veto={p.pendingVetoCount}
+      data-coordinator-unread={unreadChiefCount} data-coordinator-autonomy={p.autonomyMode}
+      data-coordinator-control-level={p.controlLevel} data-coordinator-pending-veto={p.pendingVetoCount}
       className="inline-flex shrink-0 items-center"
     >
       <Tooltip content={p.tooltipSummary}>
@@ -448,9 +317,14 @@ export function CoordinatorHeaderPillView(props: CoordinatorHeaderPillViewProps)
               {AUTONOMY_MODES[p.autonomyMode].shortLabel}
             </Badge>
           )}
+          {enabled && p.autonomyMode === "strict" && p.controlLevel === "a1" && (
+            <Badge variant={CONTROL_LEVELS.a1.variant} mono data-coordinator-autonomy-badge="a1" className="hidden lg:inline-flex h-4 px-1.5 py-0 text-[10px] leading-none">
+              {CONTROL_LEVELS.a1.shortLabel}
+            </Badge>
+          )}
           {p.pendingVetoCount > 0 && (
             <Badge variant="warning" mono data-coordinator-veto-count={p.pendingVetoCount} className="h-4 px-1 py-0 text-[10px] leading-none">
-              L4:{p.pendingVetoCount}
+              A4:{p.pendingVetoCount}
             </Badge>
           )}
           <HeaderCountBadge hasError={p.hasError} isBreakerPaused={p.isBreakerPaused} stalledCount={p.stalledCount} unreadChiefCount={unreadChiefCount} readyCount={p.readyCount} activeCount={p.activeCount} />
