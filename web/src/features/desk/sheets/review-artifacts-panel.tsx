@@ -7,6 +7,7 @@ import {
 import { DeskApiError, deskFetch } from "@/api/mutator";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { VirtualList } from "@/components/ui/virtual-list";
 import { cn } from "@/lib/cn";
@@ -86,21 +87,17 @@ function normalizeRequestIds(requestId?: number | null, requestIds?: readonly nu
 }
 
 function compareAttemptOrder(a: ReviewArtifact, b: ReviewArtifact): number {
-  const ta = Date.parse(a.created_at);
-  const tb = Date.parse(b.created_at);
+  const [ta, tb] = [Date.parse(a.created_at), Date.parse(b.created_at)];
   return Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb ? ta - tb : a.id - b.id;
 }
-
 function evalGroupKey(a: ReviewArtifact): string | null {
   const base = `${a.task_key.trim().toLowerCase()}\0${a.part_key.trim().toLowerCase()}`;
   const tree = a.tree_sha.trim().toLowerCase();
   if (tree) return `${base}\0${tree}`;
   return a.run_id != null && a.run_id > 0 ? `${base}\0run:${a.run_id}` : null;
 }
-
-function logPriorityRank(verdict: ArtifactCaptionVerdict, stale: boolean): number {
-  return (verdict === "fail" ? 0 : verdict === "pass" ? 1 : 2) + (stale ? 3 : 0);
-}
+const logPriorityRank = (verdict: ArtifactCaptionVerdict, stale: boolean): number =>
+  (verdict === "fail" ? 0 : verdict === "pass" ? 1 : 2) + (stale ? 3 : 0);
 
 export function partitionAndOrderLogArtifacts(
   logs: readonly ReviewArtifact[], expectedTreeSha?: string | null, expectedTreeShaByRequest?: Readonly<Record<number, string>>,
@@ -162,13 +159,11 @@ export function findBeforeAfterPair(
   }
   return before && after ? { groupKey, before, after } : null;
 }
-
 export function classifyLogLine(line: string): LogLineTone {
   if (/(^|\s)(--- FAIL:|FAIL\b|FAILED\b|ERROR\b|FATAL\b|PANIC\b)/i.test(line)) return "error";
   if (/(^|\s)(--- PASS:|PASS\b|PASSED\b)|^ok\s+\S+/i.test(line)) return "pass";
   return "normal";
 }
-
 export async function fetchReviewArtifacts(requestId: number): Promise<ReviewArtifact[]> {
   if (!Number.isFinite(requestId) || requestId <= 0) return [];
   try {
@@ -176,7 +171,6 @@ export async function fetchReviewArtifacts(requestId: number): Promise<ReviewArt
     return Array.isArray(data?.artifacts) ? data.artifacts : [];
   } catch { return []; }
 }
-
 export async function fetchReviewArtifactsBatch(requestIds: readonly number[]): Promise<ReviewArtifact[]> {
   const uniqueIds = normalizeRequestIds(undefined, requestIds);
   if (uniqueIds.length === 0) return [];
@@ -274,9 +268,9 @@ function ScreenshotThumbnailCard({ artifact, expectedTreeSha, hasPair, onOpen }:
   const variantLabel = artifact.variant ? variantLabelOf(artifact.variant) : "";
   const title = artifact.caption.trim() || t("sheet.artifactsScreenshotNum", { id: artifact.id });
   return (
-    <div data-artifact-card={artifact.id} data-artifact-kind="screenshot" className="group overflow-hidden rounded-lg border border-border-subtle bg-surface transition-colors hover:border-border">
+    <div data-artifact-card={artifact.id} data-artifact-kind="screenshot" className="group space-y-1.5">
       <button type="button" onClick={() => onOpen(artifact)} data-artifact-open={artifact.id} aria-label={t("sheet.artifactsOpenScreenshotAria", { title })}
-        className="relative block aspect-video w-full overflow-hidden bg-surface-subtle/60 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]">
+        className="relative block aspect-video w-full overflow-hidden rounded-lg bg-surface-subtle/60 text-left ring-1 ring-inset ring-border-subtle/75 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]">
         {safeUrl ? <img src={safeUrl} alt={title} loading="lazy" className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]" />
           : <div className="flex h-full w-full items-center justify-center text-muted-foreground"><ImageIcon className="size-5 opacity-50" /></div>}
         <div className="absolute left-2 top-2 flex flex-wrap items-center gap-1">
@@ -287,7 +281,7 @@ function ScreenshotThumbnailCard({ artifact, expectedTreeSha, hasPair, onOpen }:
           <ZoomIn className="size-3" />{t("sheet.artifactsZoom")}
         </span>
       </button>
-      <div className="space-y-0.5 px-2.5 py-2">
+      <div className="space-y-0.5 px-0.5">
         <div className="flex items-start justify-between gap-2">
           <p className="min-w-0 truncate text-[12px] font-medium text-foreground" title={title}>{title}</p>
           <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums">{formatArtifactBytes(artifact.size_bytes)}</span>
@@ -390,11 +384,8 @@ function LogOutputViewer({ artifactId, mediaType, content, copied, onCopy }: {
   const renderLine = React.useCallback((line: string) => {
     const tone = classifyLogLine(line);
     return (
-      <span data-log-line-tone={tone} className={cn(
-        "block whitespace-pre-wrap break-words rounded-xs px-1",
-        tone === "error" && "bg-danger-bg/45 text-danger-fg",
-        tone === "pass" && "bg-success-bg/40 text-success-fg",
-        tone === "normal" && "text-foreground-secondary",
+      <span data-log-line-tone={tone} className={cn("block whitespace-pre-wrap break-words rounded-xs px-1",
+        tone === "error" && "bg-danger-bg/45 text-danger-fg", tone === "pass" && "bg-success-bg/40 text-success-fg", tone === "normal" && "text-foreground-secondary",
       )}>{line || " "}</span>
     );
   }, []);
@@ -408,7 +399,7 @@ function LogOutputViewer({ artifactId, mediaType, content, copied, onCopy }: {
       </div>
       <VirtualList as="pre" items={lines} estimateSize={20} threshold={150} overscan={20} measureDynamic
         maxHeightClassName="max-h-80" data-artifact-log-output={artifactId} renderItem={renderLine}
-        className="overflow-auto rounded-lg border border-border-subtle bg-surface-subtle/55 p-2.5 font-mono text-[11.5px] leading-relaxed" />
+        className="overflow-auto rounded-lg bg-surface-subtle/55 p-2.5 font-mono text-[11.5px] leading-relaxed" />
     </>
   );
 }
@@ -445,18 +436,14 @@ export function ArtifactLogItem({
   const isFail = formatted.verdict === "fail";
   const handleCopy = React.useCallback(() => {
     if (!content || typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(content).then(() => {
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 1600);
-    });
+    void navigator.clipboard.writeText(content).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1600); });
   }, [content]);
 
   return (
-    <div data-artifact-card={artifact.id} data-artifact-kind={artifact.kind} className="rounded-lg border border-border-subtle bg-surface transition-colors hover:border-border">
+    <div data-artifact-card={artifact.id} data-artifact-kind={artifact.kind} className="bg-surface">
       <button type="button" onClick={() => setOpen((prev) => !prev)} aria-expanded={open}
-        className="flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors hover:bg-surface-subtle/40 cursor-pointer">
-        <span aria-hidden="true" data-artifact-verdict={formatted.verdict} className={cn(
-          "mt-0.5 grid size-4 shrink-0 place-items-center rounded-full",
+        className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer">
+        <span aria-hidden="true" data-artifact-verdict={formatted.verdict} className={cn("mt-0.5 grid size-4 shrink-0 place-items-center rounded-full",
           isFail ? "bg-danger-bg/70 text-danger-fg" : "bg-success-bg/70 text-success-fg",
         )}>{isFail ? <X className="size-2.5" /> : <Check className="size-2.5" />}</span>
         <div className="min-w-0 flex-1 space-y-0.5">
@@ -469,14 +456,9 @@ export function ArtifactLogItem({
         </div>
       </button>
       <SmoothCollapse open={open}>
-        <div className="space-y-2 border-t border-border-subtle px-3 py-2.5">
+        <div className="space-y-2 border-t border-border-subtle/70 bg-surface-subtle/20 px-3.5 py-2.5">
           {loading && <p className="font-mono text-[11.5px] text-muted-foreground">{t("sheet.artifactsLoadingOutput")}</p>}
-          {error && (
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-[12px] text-warning-fg">{error}</p>
-              <Button variant="ghost" size="xs" onClick={() => setRetrySeq((n) => n + 1)}>{t("common.retry")}</Button>
-            </div>
-          )}
+          {error && <div className="flex items-center justify-between gap-2"><p className="text-[12px] text-warning-fg">{error}</p><Button variant="ghost" size="xs" onClick={() => setRetrySeq((n) => n + 1)}>{t("common.retry")}</Button></div>}
           {content !== undefined && <LogOutputViewer artifactId={artifact.id} mediaType={artifact.media_type} content={content} copied={copied} onCopy={handleCopy} />}
         </div>
       </SmoothCollapse>
@@ -490,11 +472,9 @@ function SupersededAttemptsGroup({ items, renderItem, defaultOpen = false }: {
   const [open, setOpen] = React.useState(defaultOpen);
   if (items.length === 0) return null;
   return (
-    <div data-artifact-superseded-group="true" data-artifact-superseded-count={items.length}
-      className="rounded-lg border border-border-subtle/80 bg-surface-subtle/30">
-      <button type="button" onClick={() => setOpen((prev) => !prev)} aria-expanded={open}
-        data-artifact-superseded-toggle="true"
-        className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle/50 hover:text-foreground cursor-pointer">
+    <div data-artifact-superseded-group="true" data-artifact-superseded-count={items.length} className="bg-surface-subtle/20">
+      <button type="button" onClick={() => setOpen((prev) => !prev)} aria-expanded={open} data-artifact-superseded-toggle="true"
+        className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle/50 hover:text-foreground cursor-pointer">
         <span className="inline-flex items-center gap-1.5">
           {open ? <ChevronDown className="size-3.5 shrink-0" /> : <ChevronRight className="size-3.5 shrink-0" />}
           <span>{t("sheet.artifactsSuperseded", { count: items.length })}</span>
@@ -502,7 +482,7 @@ function SupersededAttemptsGroup({ items, renderItem, defaultOpen = false }: {
         <span className="text-[11px] font-normal text-muted-foreground">{t("sheet.artifactsSupersededHint")}</span>
       </button>
       <SmoothCollapse open={open}>
-        {open && <div data-artifact-superseded-list="true" className="space-y-1.5 border-t border-border-subtle/70 p-2">{items.map(renderItem)}</div>}
+        {open && <div data-artifact-superseded-list="true" className="divide-y divide-border-subtle/75 border-t border-border-subtle/70">{items.map(renderItem)}</div>}
       </SmoothCollapse>
     </div>
   );
@@ -531,8 +511,8 @@ export const ReviewArtifactsPanel = React.memo(function ReviewArtifactsPanel({
     if (initialArtifacts !== undefined) { setArtifacts(initialArtifacts); return; }
     if (!requestIdsKey) { prevRequestIdsRef.current = new Set(); setArtifacts([]); return; }
     const ids = requestIdsKey.split(",").map(Number);
-    const hadPrev = prevRequestIdsRef.current.size > 0;
     const sameEntity = ids.some((id) => prevRequestIdsRef.current.has(id));
+    const hadPrev = prevRequestIdsRef.current.size > 0;
     prevRequestIdsRef.current = new Set(ids);
     if (hadPrev && !sameEntity) setArtifacts([]);
     let cancelled = false;
@@ -540,10 +520,10 @@ export const ReviewArtifactsPanel = React.memo(function ReviewArtifactsPanel({
     return () => { cancelled = true; };
   }, [initialArtifacts, requestIdsKey]);
 
+  const expectedFor = (a: ReviewArtifact) => resolveExpectedTreeSha(a, expectedTreeSha, expectedTreeShaByRequest);
   const screenshots = React.useMemo(() => artifacts.filter((a) => a.kind === "screenshot").sort((a, b) => {
-    const sa = isArtifactStale(a, resolveExpectedTreeSha(a, expectedTreeSha, expectedTreeShaByRequest)) ? 1 : 0;
-    const sb = isArtifactStale(b, resolveExpectedTreeSha(b, expectedTreeSha, expectedTreeShaByRequest)) ? 1 : 0;
-    return sa !== sb ? sa - sb : a.id - b.id;
+    const diff = Number(isArtifactStale(a, expectedFor(a))) - Number(isArtifactStale(b, expectedFor(b)));
+    return diff !== 0 ? diff : a.id - b.id;
   }), [artifacts, expectedTreeSha, expectedTreeShaByRequest]);
   const logGroups = React.useMemo(
     () => partitionAndOrderLogArtifacts(artifacts.filter((a) => a.kind !== "screenshot"), expectedTreeSha, expectedTreeShaByRequest),
@@ -555,45 +535,40 @@ export const ReviewArtifactsPanel = React.memo(function ReviewArtifactsPanel({
 
   const lightboxArtifact = lightboxId != null ? screenshots.find((s) => s.id === lightboxId) ?? null : null;
   const lightboxPair = lightboxArtifact ? findBeforeAfterPair(lightboxArtifact, screenshots) : null;
-  const lightboxExpectedTree = lightboxArtifact ? resolveExpectedTreeSha(lightboxArtifact, expectedTreeSha, expectedTreeShaByRequest) : expectedTreeSha;
   const renderLogItem = (logItem: ReviewArtifact) => (
-    <ArtifactLogItem key={logItem.id} artifact={logItem}
-      expectedTreeSha={resolveExpectedTreeSha(logItem, expectedTreeSha, expectedTreeShaByRequest)}
+    <ArtifactLogItem key={logItem.id} artifact={logItem} expectedTreeSha={expectedFor(logItem)}
       preloadedText={preloadedContent?.[logItem.id]} defaultExpanded={expandedSet.has(logItem.id)} />
   );
+  const metaNode = (summary.headerMeta || summary.staleCount > 0) ? (
+    <>
+      {summary.headerMeta && <span data-artifacts-summary="true">{summary.headerMeta}</span>}
+      {summary.staleCount > 0 && <Badge variant="warning" data-artifacts-stale-summary="true"><AlertTriangle className="size-3" />{tr("sheet.artifactsStaleSummary")}</Badge>}
+    </>
+  ) : undefined;
   return (
-    <section aria-label={tr("sheet.artifactsTitle")} data-review-artifacts={requestIdsKey || "static"}
-      className={cn("space-y-2.5 rounded-xl border border-border-subtle bg-surface-subtle/20 p-3", className)}>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <ShieldCheck className="size-3.5 text-foreground-secondary" />
-          <h3 className="text-[12px] font-semibold text-foreground">{tr("sheet.artifactsTitle")}</h3>
-          <span data-artifacts-count={artifacts.length} className="rounded-md border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-muted-foreground tabular-nums">{artifacts.length}</span>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {summary.headerMeta && <span data-artifacts-summary="true" className="font-mono text-[10.5px] text-muted-foreground tabular-nums">{summary.headerMeta}</span>}
-          {summary.staleCount > 0 && <Badge variant="warning" data-artifacts-stale-summary="true"><AlertTriangle className="size-3" />{tr("sheet.artifactsStaleSummary")}</Badge>}
-        </div>
-      </div>
-      {screenshots.length > 0 && (
-        <div data-artifact-gallery="true" className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          {screenshots.map((shot) => (
-            <ScreenshotThumbnailCard key={shot.id} artifact={shot}
-              expectedTreeSha={resolveExpectedTreeSha(shot, expectedTreeSha, expectedTreeShaByRequest)}
-              hasPair={Boolean(findBeforeAfterPair(shot, screenshots))} onOpen={(item) => setLightboxId(item.id)} />
-          ))}
-        </div>
-      )}
-      {(logGroups.primary.length > 0 || logGroups.superseded.length > 0) && (
-        <div data-artifact-logs="true" className="space-y-1.5">
-          {logGroups.primary.map(renderLogItem)}
-          <SupersededAttemptsGroup items={logGroups.superseded} renderItem={renderLogItem} defaultOpen={defaultSupersededExpanded} />
-        </div>
-      )}
+    <>
+      <DisclosureSection aria-label={tr("sheet.artifactsTitle")} data-review-artifacts={requestIdsKey || "static"}
+        icon={<ShieldCheck className="size-3.5 text-foreground-secondary" />} title={tr("sheet.artifactsTitle")}
+        count={artifacts.length} meta={metaNode} defaultOpen className={className}>
+        {screenshots.length > 0 && (
+          <div data-artifact-gallery="true" className="grid grid-cols-1 gap-3 p-3.5 sm:grid-cols-2">
+            {screenshots.map((shot) => (
+              <ScreenshotThumbnailCard key={shot.id} artifact={shot} expectedTreeSha={expectedFor(shot)}
+                hasPair={Boolean(findBeforeAfterPair(shot, screenshots))} onOpen={(item) => setLightboxId(item.id)} />
+            ))}
+          </div>
+        )}
+        {(logGroups.primary.length > 0 || logGroups.superseded.length > 0) && (
+          <div data-artifact-logs="true" className="divide-y divide-border-subtle">
+            {logGroups.primary.map(renderLogItem)}
+            <SupersededAttemptsGroup items={logGroups.superseded} renderItem={renderLogItem} defaultOpen={defaultSupersededExpanded} />
+          </div>
+        )}
+      </DisclosureSection>
       {lightboxArtifact && (
-        <ScreenshotLightbox artifact={lightboxArtifact} pair={lightboxPair} expectedTreeSha={lightboxExpectedTree}
+        <ScreenshotLightbox artifact={lightboxArtifact} pair={lightboxPair} expectedTreeSha={expectedFor(lightboxArtifact)}
           initialMode={defaultLightboxMode} onClose={() => setLightboxId(null)} />
       )}
-    </section>
+    </>
   );
 });
