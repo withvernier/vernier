@@ -154,17 +154,7 @@ func (e *deskChiefEngine) buildStateSnapshot(ctx context.Context, q *dbgen.Queri
 	}
 	pendingCards, _ := q.CoordinatorCardListPendingPublic(ctx, 32)
 	activeTaints := activeTaintsFailClosed(ctx, q)
-	dispatchIDByKey := make(map[string]int64, len(dispatches))
-	activeRuns := make([]coordinator.ChiefActiveRun, 0, len(dispatches))
-	for _, d := range dispatches {
-		dispatchIDByKey[d.TaskKey+":"+d.PartKey] = d.ID
-		if d.Status != coordinator.DispatchPendingConfirm {
-			activeRuns = append(activeRuns, coordinator.ChiefActiveRun{
-				DispatchID: d.ID, WorkRunID: d.WorkRunID, TaskKey: d.TaskKey,
-				PartKey: d.PartKey, Holder: d.Holder, Status: d.Status, Branch: d.Branch,
-			})
-		}
-	}
+	dispatchIDByKey, activeRuns := buildChiefActiveRuns(dispatches, report.Active)
 	compatible := make([]coordinator.ChiefSchedulePart, 0, len(report.Compatible))
 	for _, p := range report.Compatible {
 		compatible = append(compatible, coordinator.ChiefSchedulePart{
@@ -197,6 +187,42 @@ func (e *deskChiefEngine) buildStateSnapshot(ctx context.Context, q *dbgen.Queri
 			WaveBudget: int(settings.WaveBudget), MaxParallel: int(settings.MaxParallel),
 		},
 	}, nil
+}
+
+func buildChiefActiveRuns(dispatches []dbgen.CoordinatorDispatch, reportActive []schedule.Active) (map[string]int64, []coordinator.ChiefActiveRun) {
+	dispatchIDByKey := make(map[string]int64, len(dispatches))
+	activeRuns := make([]coordinator.ChiefActiveRun, 0, len(dispatches)+len(reportActive))
+	seenKey := make(map[string]bool, len(dispatches))
+	seenRunID := make(map[int64]bool, len(dispatches))
+	for _, d := range dispatches {
+		key := d.TaskKey + ":" + d.PartKey
+		dispatchIDByKey[key] = d.ID
+		if d.Status != coordinator.DispatchPendingConfirm {
+			activeRuns = append(activeRuns, coordinator.ChiefActiveRun{
+				DispatchID: d.ID, WorkRunID: d.WorkRunID, TaskKey: d.TaskKey,
+				PartKey: d.PartKey, Holder: d.Holder, Status: d.Status, Branch: d.Branch,
+			})
+			seenKey[key] = true
+			if d.WorkRunID > 0 {
+				seenRunID[d.WorkRunID] = true
+			}
+		}
+	}
+	for _, r := range reportActive {
+		key := r.Task + ":" + r.Part
+		if seenKey[key] || (r.Run > 0 && seenRunID[r.Run]) {
+			continue
+		}
+		activeRuns = append(activeRuns, coordinator.ChiefActiveRun{
+			WorkRunID: r.Run, TaskKey: r.Task, PartKey: r.Part,
+			Holder: r.Holder, Status: "active", Branch: r.Branch,
+		})
+		seenKey[key] = true
+		if r.Run > 0 {
+			seenRunID[r.Run] = true
+		}
+	}
+	return dispatchIDByKey, activeRuns
 }
 
 func (e *deskChiefEngine) computeScheduleReport(ctx context.Context) (schedule.Report, error) {
@@ -364,6 +390,17 @@ func recoveryActionName(card dbgen.CoordinatorActionCard) (string, int64, bool) 
 	return strings.ToLower(strings.TrimSpace(req.Action)), req.DispatchID, true
 }
 
+func isWorkerDispatchingCard(card dbgen.CoordinatorActionCard) bool {
+	if card.Kind == coordinator.CardKindDispatchBatch {
+		return true
+	}
+	if card.Kind == coordinator.CardKindRecoveryAction {
+		action, _, _ := recoveryActionName(card)
+		return action == "retry" || action == "resume"
+	}
+	return false
+}
+
 func (e *deskChiefEngine) verifyCardFreshness(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, snap chiefStateSnapshot, decision, expected string) error {
 	if decision == "reject" {
 		if expected != "" && expected != card.StateDigest {
@@ -380,10 +417,8 @@ func (e *deskChiefEngine) verifyCardFreshness(ctx context.Context, q *dbgen.Quer
 	if len(snap.safety.ActiveTaints) > 0 {
 		return e.expireCardConflict(ctx, q, card, snap.rev, "состояние безопасности деградировало: активен taint")
 	}
-	action, _, _ := recoveryActionName(card)
-	isResetBreaker := card.Kind == coordinator.CardKindRecoveryAction && action == "reset_breaker"
 	breakerTripped := snap.settings.PausedByBreaker || e.isSupervisorBreakerOpen()
-	if !isResetBreaker {
+	if isWorkerDispatchingCard(card) {
 		if breakerTripped {
 			return e.expireCardConflict(ctx, q, card, snap.rev, "состояние безопасности деградировало: сработал FailFastBreaker")
 		}

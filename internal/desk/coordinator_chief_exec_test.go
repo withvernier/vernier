@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/dbgen"
 )
 
 func TestCoordinatorChiefIsCardActionExecutable(t *testing.T) {
@@ -45,6 +46,9 @@ func TestCoordinatorChiefIsCardActionExecutable(t *testing.T) {
 		{"plan_action_empty_rows", coordinator.CardKindPlanProposal, `{"action":"plan","rows":[]}`, false},
 		{"plan_advisory_paths", coordinator.CardKindPlanProposal, `{"paths":["pkg/a.go"]}`, false},
 		{"plan_advisory_draft", coordinator.CardKindPlanProposal, `{"action":"draft"}`, false},
+		{"harness_title_body", coordinator.CardKindHarnessImprovement, `{"title":"Улучшить CLI","body":"Добавить примеры"}`, true},
+		{"harness_empty_fallback", coordinator.CardKindHarnessImprovement, `{}`, true},
+		{"harness_invalid_json", coordinator.CardKindHarnessImprovement, `{`, false},
 		{"escalation_l3_never", coordinator.CardKindEscalationL3, `{"action":"merge_result","task_key":"VRN-1"}`, false},
 	}
 	for _, tc := range cases {
@@ -299,6 +303,68 @@ func TestCoordinatorChiefExecUnblockConflictMergeAndReplan(t *testing.T) {
 	advRes := mustAcceptCard(t, f, advCard.ID, advCard.StateDigest)
 	if advRes.Card.Executable || !strings.Contains(advRes.ExecutionNote, "Git-операций не выполнялось") {
 		t.Fatalf("unexpected advisory unblock response: %+v", advRes)
+	}
+}
+
+func TestCoordinatorChiefExecProposalsAndHarnessWhilePaused(t *testing.T) {
+	f := newChiefFixture(t)
+	q := dbgen.New(f.app.db)
+	_, taskKey := createUnplannedTask(t, f, "Контекст для паузы")
+	cur, _ := q.CoordinatorGetSettings(t.Context())
+	if _, err := q.CoordinatorUpdateSettings(t.Context(), dbgen.CoordinatorUpdateSettingsParams{
+		Mode: coordinator.ModePaused, MaxParallel: cur.MaxParallel, WaveBudget: cur.WaveBudget,
+		DefaultProfile: cur.DefaultProfile, PauseReason: "manual pause", PausedByBreaker: false,
+	}); err != nil {
+		t.Fatalf("set paused mode: %v", err)
+	}
+	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+		return coordinator.ChiefExecResult{
+			SessionID: "sess-paused-proposals",
+			Output: chiefVrnActionsOutput("Предложения при паузе", false, []coordinator.ActionCardDraft{
+				{
+					Kind: coordinator.CardKindPlanProposal, Priority: 1, RiskLevel: coordinator.RiskMedium,
+					DedupeKey: "paused:plan:1", Title: "План при паузе",
+					Rationale:      []string{taskKey},
+					ProposedAction: json.RawMessage(`{"title":"Новое предложение при паузе","body":"Создаётся в Desk даже при ModePaused."}`),
+				},
+				{
+					Kind: coordinator.CardKindHarnessImprovement, Priority: 1, RiskLevel: coordinator.RiskMedium,
+					DedupeKey: "paused:harness:1", Title: "Улучшить harness при паузе",
+					Summary:        "Автофоллбек на заголовок и summary карточки.",
+					Rationale:      []string{taskKey},
+					ProposedAction: json.RawMessage(`{}`),
+				},
+			}),
+		}, nil
+	}})
+
+	wakeResp := mustWakeChief(t, f, "сформируй предложения при паузе")
+	if len(wakeResp.Cards) != 2 {
+		t.Fatalf("expected 2 cards, got %d (rejected=%v)", len(wakeResp.Cards), wakeResp.RejectedCards)
+	}
+	listed := mustListPendingCards(t, f)
+	planCard := findCardByDedupe(t, listed.Cards, "paused:plan:1")
+	harnessCard := findCardByDedupe(t, listed.Cards, "paused:harness:1")
+	if !planCard.Executable || !harnessCard.Executable {
+		t.Fatalf("GET /api/coordinator/cards must mark plan_proposal and harness_improvement executable: plan=%v harness=%v", planCard.Executable, harnessCard.Executable)
+	}
+
+	planRes := mustAcceptCard(t, f, planCard.ID, planCard.StateDigest)
+	harnessRes := mustAcceptCard(t, f, harnessCard.ID, harnessCard.StateDigest)
+	if !strings.Contains(planRes.ExecutionNote, "A1-предложение") || !strings.Contains(harnessRes.ExecutionNote, "A1-предложение") {
+		t.Fatalf("unexpected execution notes: plan=%q harness=%q", planRes.ExecutionNote, harnessRes.ExecutionNote)
+	}
+	snap := readDeskStateJSON(t, f)
+	if !hasLetterWithTitleAndStatus(snap, "Новое предложение при паузе", "pending") ||
+		!hasLetterWithTitleAndStatus(snap, "Улучшить harness при паузе", "pending") {
+		t.Fatalf("expected both proposal letters created while paused, got %+v", snap.Letters)
+	}
+	// Verify executeCardContour3 routes harness_improvement directly too.
+	_, note, err := f.app.chiefEngine().executeCardContour3(t.Context(), q, dbgen.CoordinatorActionCard{
+		ID: harnessCard.ID, Kind: coordinator.CardKindHarnessImprovement, Title: "Прямой вызов Contour3", Summary: "Тело через Contour3",
+	}, json.RawMessage(`{}`))
+	if err != nil || !strings.Contains(note, "A1-предложение") {
+		t.Fatalf("executeCardContour3(harness_improvement) = (%q, %v)", note, err)
 	}
 }
 
