@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 	"vernier/internal/security"
@@ -87,7 +88,7 @@ func computeOOBTaskOverlaps(scopes []activeTaskScope, commitFiles []string) []oo
 	return mergeOOBTaskOverlaps(scopes, commitFiles)
 }
 
-func classifyOOBImpact(k knowledgeResponse, hasKnowledge bool, files []string) oobImpact {
+func classifyOOBImpact(k knowledge.KnowledgeResponse, hasKnowledge bool, files []string) oobImpact {
 	res := oobImpact{
 		AffectedC4:    []string{},
 		AffectedSpecs: []string{},
@@ -145,7 +146,7 @@ func classifyOOBImpact(k knowledgeResponse, hasKnowledge bool, files []string) o
 	return res
 }
 
-func (a *App) prepareOOBCommit(ctx context.Context, repo gitcheck.Repository, c gitcheck.MainCommit, k knowledgeResponse, hasKnowledge bool, scopes []activeTaskScope) preparedOOBCommit {
+func (a *App) prepareOOBCommit(ctx context.Context, repo gitcheck.Repository, c gitcheck.MainCommit, k knowledge.KnowledgeResponse, hasKnowledge bool, scopes []activeTaskScope) preparedOOBCommit {
 	var committedAt *time.Time
 	if ts, err := time.Parse(time.RFC3339, strings.TrimSpace(c.CommittedAt)); err == nil {
 		committedAt = &ts
@@ -377,22 +378,22 @@ func (a *App) checkOOBDrift(ctx context.Context, p Principal, idOrSHA string) (o
 	var files []string
 	_ = json.Unmarshal(filesRaw, &files)
 
-	var knowledge knowledgeResponse
+	var snapshot knowledge.KnowledgeResponse
 	hasKnowledge := false
 	if repo, ok := a.repos[a.project]; ok && a.project != "" {
 		if headSHA, headErr := repo.Head(ctx, repo.Branch); headErr == nil && headSHA != "" {
-			if snap, snapErr := buildKnowledgeSnapshot(ctx, repo, headSHA); snapErr == nil {
-				knowledge, hasKnowledge = snap, true
+			if snap, snapErr := knowledge.BuildSnapshot(ctx, repo, headSHA, checkNoSecrets); snapErr == nil {
+				snapshot, hasKnowledge = snap, true
 			}
 		}
 	}
 	if !hasKnowledge {
 		if snap, kErr := a.readKnowledge(ctx); kErr == nil {
-			knowledge, hasKnowledge = snap, true
+			snapshot, hasKnowledge = snap, true
 		}
 	}
 
-	impact := classifyOOBImpact(knowledge, hasKnowledge, files)
+	impact := classifyOOBImpact(snapshot, hasKnowledge, files)
 	if !hasKnowledge {
 		_ = json.Unmarshal(storedC4Raw, &impact.AffectedC4)
 		_ = json.Unmarshal(storedSpecsRaw, &impact.AffectedSpecs)

@@ -16,6 +16,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/onboarding"
 	"vernier/internal/desk/pgops"
 	"vernier/internal/gitcheck"
@@ -50,7 +51,7 @@ type App struct {
 	pg                pgops.Server
 	started           bool
 	repos             map[string]gitcheck.Repository
-	knowledgeCache    knowledgeCache
+	knowledgeCache    knowledge.Cache
 	notifier          Notifier
 	brokerMu          sync.Mutex
 	broker            *eventBroker

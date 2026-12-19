@@ -1,4 +1,4 @@
-package desk
+package knowledge
 
 import (
 	"cmp"

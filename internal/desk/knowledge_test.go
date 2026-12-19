@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"vernier/internal/desk/knowledge"
+	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
 
@@ -60,10 +63,10 @@ func getKnowledgeRaw(t *testing.T, f *mergeFixture, rawURL string, status int) s
 	return rec.Body.String()
 }
 
-func getKnowledgeSnap(t *testing.T, f *mergeFixture) knowledgeResponse {
+func getKnowledgeSnap(t *testing.T, f *mergeFixture) knowledge.KnowledgeResponse {
 	t.Helper()
 	body := getKnowledgeRaw(t, f, "/api/knowledge", http.StatusOK)
-	var resp knowledgeResponse
+	var resp knowledge.KnowledgeResponse
 	if err := json.Unmarshal([]byte(body), &resp); err != nil {
 		t.Fatalf("unmarshal knowledge response: %v", err)
 	}
@@ -201,7 +204,7 @@ func TestKnowledgeCacheHitPerFileUpdatedAtAndReflexionError(t *testing.T) {
 	f := newMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 	write := func(name, body string) { writeKnowledgeFile(t, repo.Path, name, body) }
-	getKnowledge := func() knowledgeResponse { return getKnowledgeSnap(t, f) }
+	getKnowledge := func() knowledge.KnowledgeResponse { return getKnowledgeSnap(t, f) }
 
 	f.git("switch", "main")
 	copyVernierCatalog(t, repo.Path)
@@ -223,18 +226,14 @@ func TestKnowledgeCacheHitPerFileUpdatedAtAndReflexionError(t *testing.T) {
 
 	// Fire concurrent + repeated requests at sha2: singleflight + cache must build snapshot only ONCE.
 	var wg sync.WaitGroup
-	results := make([]knowledgeResponse, 6)
+	results := make([]knowledge.KnowledgeResponse, 6)
 	for i := range results {
-		wg.Add(1)
-		go func(idx int) {
-			defer wg.Done()
-			results[idx] = getKnowledge()
-		}(i)
+		wg.Go(func() { results[i] = getKnowledge() })
 	}
 	wg.Wait()
 	resp := getKnowledge()
 
-	if got := f.app.knowledgeCache.buildCount(); got != 1 {
+	if got := f.app.knowledgeCache.BuildCount(); got != 1 {
 		t.Fatalf("expected 1 cache build across concurrent/repeated requests at same SHA, got %d", got)
 	}
 	if resp.SHA != sha2 || resp.ReflexionError != "" || resp.Reflexion == nil {
@@ -261,7 +260,7 @@ func TestKnowledgeCacheHitPerFileUpdatedAtAndReflexionError(t *testing.T) {
 	assertKnowledgeReportsReflexionError(t, f, write, getKnowledge)
 }
 
-func assertKnowledgeReportsReflexionError(t *testing.T, f *mergeFixture, write func(name string, body string), getKnowledge func() knowledgeResponse) {
+func assertKnowledgeReportsReflexionError(t *testing.T, f *mergeFixture, write func(name string, body string), getKnowledge func() knowledge.KnowledgeResponse) {
 	t.Helper()
 	f.git("rm", "-f", "go.mod")
 	write("go.mod/placeholder.txt", "not a regular file")
@@ -270,7 +269,7 @@ func assertKnowledgeReportsReflexionError(t *testing.T, f *mergeFixture, write f
 	sha3 := f.git("rev-parse", "HEAD")
 
 	errResp := getKnowledge()
-	if got := f.app.knowledgeCache.buildCount(); got != 2 {
+	if got := f.app.knowledgeCache.BuildCount(); got != 2 {
 		t.Fatalf("expected cache miss on new SHA (2 total builds), got %d", got)
 	}
 	if errResp.SHA != sha3 {
@@ -285,15 +284,16 @@ func assertKnowledgeReportsReflexionError(t *testing.T, f *mergeFixture, write f
 }
 
 func TestKnowledgeCacheSingleflightCancelAndRetry(t *testing.T) {
-	var cache knowledgeCache
+	var cache knowledge.Cache
+	repo := gitcheck.Repository{Key: "project", Branch: "main"}
 
 	// Pre-canceled context on cache miss must not invoke load.
 	canceledCtx, cancelNow := context.WithCancel(context.Background())
 	cancelNow()
 	var preCanceledLoads atomic.Int64
-	if _, err := cache.getOrLoad(canceledCtx, "miss-canceled", func(context.Context) (knowledgeResponse, error) {
+	if _, err := cache.GetOrLoad(canceledCtx, repo, "miss-canceled", func(context.Context) (knowledge.KnowledgeResponse, error) {
 		preCanceledLoads.Add(1)
-		return knowledgeResponse{SHA: "should-not-run"}, nil
+		return knowledge.KnowledgeResponse{SHA: "should-not-run"}, nil
 	}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled for pre-canceled miss, got %v", err)
 	}
@@ -305,32 +305,32 @@ func TestKnowledgeCacheSingleflightCancelAndRetry(t *testing.T) {
 	started := make(chan struct{})
 	release := make(chan struct{})
 	var loads atomic.Int64
-	loadFn := func(loadCtx context.Context) (knowledgeResponse, error) {
+	loadFn := func(loadCtx context.Context) (knowledge.KnowledgeResponse, error) {
 		if loads.Add(1) == 1 {
 			close(started)
 		}
 		<-release
 		if err := loadCtx.Err(); err != nil {
-			return knowledgeResponse{}, err
+			return knowledge.KnowledgeResponse{}, err
 		}
-		return knowledgeResponse{SHA: "sha-singleflight", Branch: "main"}, nil
+		return knowledge.KnowledgeResponse{SHA: "sha-singleflight", Branch: "main"}, nil
 	}
 
 	ctx1, cancel1 := context.WithCancel(context.Background())
 	err1Ch := make(chan error, 1)
 	go func() {
-		_, err := cache.getOrLoad(ctx1, "k1", loadFn)
+		_, err := cache.GetOrLoad(ctx1, repo, "k1", loadFn)
 		err1Ch <- err
 	}()
 	<-started
 
 	type result struct {
-		resp knowledgeResponse
+		resp knowledge.KnowledgeResponse
 		err  error
 	}
 	res2Ch := make(chan result, 1)
 	go func() {
-		resp, err := cache.getOrLoad(context.Background(), "k1", loadFn)
+		resp, err := cache.GetOrLoad(context.Background(), repo, "k1", loadFn)
 		res2Ch <- result{resp: resp, err: err}
 	}()
 
@@ -349,14 +349,14 @@ func TestKnowledgeCacheSingleflightCancelAndRetry(t *testing.T) {
 	if got := loads.Load(); got != 1 {
 		t.Fatalf("expected 1 load call across initiator+waiter, got %d", got)
 	}
-	if got := cache.buildCount(); got != 1 {
+	if got := cache.BuildCount(); got != 1 {
 		t.Fatalf("expected buildCount == 1, got %d", got)
 	}
 
 	// Subsequent call hits cache without invoking load again.
-	cached, err := cache.getOrLoad(context.Background(), "k1", func(context.Context) (knowledgeResponse, error) {
+	cached, err := cache.GetOrLoad(context.Background(), repo, "k1", func(context.Context) (knowledge.KnowledgeResponse, error) {
 		t.Fatal("unexpected load on cache hit")
-		return knowledgeResponse{}, nil
+		return knowledge.KnowledgeResponse{}, nil
 	})
 	if err != nil || cached.SHA != "sha-singleflight" {
 		t.Fatalf("unexpected cached response: resp=%+v err=%v", cached, err)
@@ -364,18 +364,18 @@ func TestKnowledgeCacheSingleflightCancelAndRetry(t *testing.T) {
 
 	// Failed load must not be cached and next caller retries cleanly.
 	boom := errors.New("temporary failure")
-	if _, err := cache.getOrLoad(context.Background(), "k2", func(context.Context) (knowledgeResponse, error) {
-		return knowledgeResponse{}, boom
+	if _, err := cache.GetOrLoad(context.Background(), repo, "k2", func(context.Context) (knowledge.KnowledgeResponse, error) {
+		return knowledge.KnowledgeResponse{}, boom
 	}); !errors.Is(err, boom) {
 		t.Fatalf("expected boom error, got %v", err)
 	}
-	retried, err := cache.getOrLoad(context.Background(), "k2", func(context.Context) (knowledgeResponse, error) {
-		return knowledgeResponse{SHA: "sha-retried"}, nil
+	retried, err := cache.GetOrLoad(context.Background(), repo, "k2", func(context.Context) (knowledge.KnowledgeResponse, error) {
+		return knowledge.KnowledgeResponse{SHA: "sha-retried"}, nil
 	})
 	if err != nil || retried.SHA != "sha-retried" {
 		t.Fatalf("expected retry after error to succeed, got resp=%+v err=%v", retried, err)
 	}
-	if got := cache.buildCount(); got != 2 {
+	if got := cache.BuildCount(); got != 2 {
 		t.Fatalf("expected buildCount == 2 after k1 and k2, got %d", got)
 	}
 }
@@ -438,7 +438,7 @@ func TestKnowledgeDocReadAndSecurity(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET %s (%s): status %d: %s", rawURL, role, rec.Code, rec.Body.String())
 		}
-		var doc knowledgeDocResponse
+		var doc knowledge.KnowledgeDocResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil {
 			t.Fatalf("unmarshal %s: %v", rawURL, err)
 		}
@@ -558,7 +558,7 @@ func TestKnowledgeShadowModeFallbackCacheGitPriorityAndSymlinks(t *testing.T) {
 	if strings.Contains(raw, "OUTSIDE_SECRET_SENTINEL") {
 		t.Fatalf("shadow fallback leaked symlink target outside repo: %s", raw)
 	}
-	var resp knowledgeResponse
+	var resp knowledge.KnowledgeResponse
 	if err := json.Unmarshal([]byte(raw), &resp); err != nil {
 		t.Fatalf("unmarshal shadow response: %v", err)
 	}
@@ -571,7 +571,7 @@ func TestKnowledgeShadowModeFallbackCacheGitPriorityAndSymlinks(t *testing.T) {
 		t.Fatalf("expected green shadow reflexion and checklist, got reflexion=%+v err=%q lists=%+v", resp.Reflexion, resp.ReflexionError, resp.Checklists)
 	}
 	_ = getKnowledgeSnap(t, f)
-	if got := f.app.knowledgeCache.buildCount(); got != 1 {
+	if got := f.app.knowledgeCache.BuildCount(); got != 1 {
 		t.Fatalf("expected 1 cache build before edit, got %d", got)
 	}
 
@@ -582,8 +582,8 @@ func TestKnowledgeShadowModeFallbackCacheGitPriorityAndSymlinks(t *testing.T) {
 	_ = os.Chtimes(filepath.Join(repo.Path, "openspec/specs/core/spec.md"), future, future)
 	_ = os.Chtimes(filepath.Join(repo.Path, "docs/adr/ADR-0001-shadow.md"), future, future)
 	respUpdated := getKnowledgeSnap(t, f)
-	if got := f.app.knowledgeCache.buildCount(); got != 2 || !strings.Contains(respUpdated.Specs[0].Body, "Shadow core v2 updated live.") || !strings.Contains(respUpdated.ADRs[0].Body, "Shadow ADR v2 updated live.") {
-		t.Fatalf("expected cache invalidation (builds=%d) and updated shadow docs, got spec=%q adr=%q", f.app.knowledgeCache.buildCount(), respUpdated.Specs[0].Body, respUpdated.ADRs[0].Body)
+	if got := f.app.knowledgeCache.BuildCount(); got != 2 || !strings.Contains(respUpdated.Specs[0].Body, "Shadow core v2 updated live.") || !strings.Contains(respUpdated.ADRs[0].Body, "Shadow ADR v2 updated live.") {
+		t.Fatalf("expected cache invalidation (builds=%d) and updated shadow docs, got spec=%q adr=%q", f.app.knowledgeCache.BuildCount(), respUpdated.Specs[0].Body, respUpdated.ADRs[0].Body)
 	}
 
 	// Git priority: once openspec/ is committed in Git target branch, Git wins over disk.
