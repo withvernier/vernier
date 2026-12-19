@@ -1,10 +1,7 @@
 package desk
 
 import (
-	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/schedule"
 )
@@ -190,42 +188,6 @@ func (e *deskChiefEngine) buildStateSnapshot(ctx context.Context, q *dbgen.Queri
 	}, nil
 }
 
-func buildChiefActiveRuns(dispatches []dbgen.CoordinatorDispatch, reportActive []schedule.Active) (map[string]int64, []coordinator.ChiefActiveRun) {
-	dispatchIDByKey := make(map[string]int64, len(dispatches))
-	activeRuns := make([]coordinator.ChiefActiveRun, 0, len(dispatches)+len(reportActive))
-	seenKey := make(map[string]bool, len(dispatches))
-	seenRunID := make(map[int64]bool, len(dispatches))
-	for _, d := range dispatches {
-		key := d.TaskKey + ":" + d.PartKey
-		dispatchIDByKey[key] = d.ID
-		if d.Status != coordinator.DispatchPendingConfirm {
-			activeRuns = append(activeRuns, coordinator.ChiefActiveRun{
-				DispatchID: d.ID, WorkRunID: d.WorkRunID, TaskKey: d.TaskKey,
-				PartKey: d.PartKey, Holder: d.Holder, Status: d.Status, Branch: d.Branch,
-			})
-			seenKey[key] = true
-			if d.WorkRunID > 0 {
-				seenRunID[d.WorkRunID] = true
-			}
-		}
-	}
-	for _, r := range reportActive {
-		key := r.Task + ":" + r.Part
-		if seenKey[key] || (r.Run > 0 && seenRunID[r.Run]) {
-			continue
-		}
-		activeRuns = append(activeRuns, coordinator.ChiefActiveRun{
-			WorkRunID: r.Run, TaskKey: r.Task, PartKey: r.Part,
-			Holder: r.Holder, Status: "active", Branch: r.Branch,
-		})
-		seenKey[key] = true
-		if r.Run > 0 {
-			seenRunID[r.Run] = true
-		}
-	}
-	return dispatchIDByKey, activeRuns
-}
-
 func (e *deskChiefEngine) computeScheduleReport(ctx context.Context) (schedule.Report, error) {
 	report, _, err := e.computeScheduleReportWithState(ctx)
 	return report, err
@@ -259,75 +221,12 @@ func (e *deskChiefEngine) computeScheduleReportWithState(ctx context.Context) (s
 	return report, rawState, nil
 }
 
-type waitingDigestRow struct {
-	Task        string   `json:"task"`
-	Part        string   `json:"part"`
-	Plan        int64    `json:"plan"`
-	ReasonCodes []string `json:"reason_codes"`
-}
-
-func normalizeWaitingForDigest(waiting []schedule.Waiting) []waitingDigestRow {
-	rows := make([]waitingDigestRow, 0, len(waiting))
-	for _, w := range waiting {
-		codes := make([]string, 0, len(w.Reasons))
-		for _, r := range w.Reasons {
-			if code := strings.TrimSpace(r.Code); code != "" {
-				codes = append(codes, code)
-			}
-		}
-		slices.Sort(codes)
-		codes = slices.Compact(codes)
-		rows = append(rows, waitingDigestRow{Task: w.Task, Part: w.Part, Plan: w.Plan, ReasonCodes: codes})
-	}
-	slices.SortFunc(rows, func(a, b waitingDigestRow) int {
-		return cmp.Or(cmp.Compare(a.Task, b.Task), cmp.Compare(a.Part, b.Part), cmp.Compare(a.Plan, b.Plan))
-	})
-	return rows
-}
-
 func computeCanonicalStateDigest(settings dbgen.CoordinatorSetting, dispatches []dbgen.CoordinatorDispatch, report schedule.Report, taints []string) string {
-	type dRow struct {
-		ID      int64  `json:"id"`
-		TaskKey string `json:"task_key"`
-		PartKey string `json:"part_key"`
-		Plan    int64  `json:"plan"`
-		Status  string `json:"status"`
-	}
-	type pRow struct {
-		Task  string   `json:"task"`
-		Part  string   `json:"part"`
-		Plan  int64    `json:"plan"`
-		Paths []string `json:"paths"`
-	}
-	ds, parts := make([]dRow, 0, len(dispatches)), make([]pRow, 0, len(report.Compatible))
-	for _, d := range dispatches {
-		ds = append(ds, dRow{ID: d.ID, TaskKey: d.TaskKey, PartKey: d.PartKey, Plan: d.PlanVersion, Status: d.Status})
-	}
-	slices.SortFunc(ds, func(a, b dRow) int {
-		return cmp.Or(cmp.Compare(a.ID, b.ID), cmp.Compare(a.TaskKey, b.TaskKey), cmp.Compare(a.PartKey, b.PartKey))
-	})
-	for _, p := range report.Compatible {
-		paths := slices.Clone(p.Paths)
-		slices.Sort(paths)
-		parts = append(parts, pRow{Task: p.Task, Part: p.Part, Plan: p.Plan, Paths: paths})
-	}
-	slices.SortFunc(parts, func(a, b pRow) int {
-		return cmp.Or(cmp.Compare(a.Task, b.Task), cmp.Compare(a.Part, b.Part), cmp.Compare(a.Plan, b.Plan))
-	})
-	normTaints := slices.Clone(taints)
-	slices.Sort(normTaints)
-	normTaints = slices.Compact(normTaints)
-	payload, _ := json.Marshal(struct {
-		Mode       string             `json:"mode"`
-		Breaker    bool               `json:"breaker"`
-		WaveUsed   int32              `json:"wave_used"`
-		Dispatches []dRow             `json:"dispatches"`
-		Compatible []pRow             `json:"compatible"`
-		Waiting    []waitingDigestRow `json:"waiting"`
-		Taints     []string           `json:"taints"`
-	}{settings.Mode, settings.PausedByBreaker, settings.WaveUsed, ds, parts, normalizeWaitingForDigest(report.Waiting), normTaints})
-	sum := sha256.Sum256(payload)
-	return hex.EncodeToString(sum[:])
+	return coord.CanonicalStateDigest(settings, dispatches, report, taints)
+}
+
+func buildChiefActiveRuns(dispatches []dbgen.CoordinatorDispatch, active []schedule.Active) (map[string]int64, []coordinator.ChiefActiveRun) {
+	return coord.BuildChiefActiveRuns(dispatches, active)
 }
 
 func (e *deskChiefEngine) computeStateDigest(ctx context.Context) (string, error) {
