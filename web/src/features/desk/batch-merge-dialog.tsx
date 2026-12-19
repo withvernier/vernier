@@ -22,7 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { integrationKey } from "@/features/task-timeline/decision";
+import { QueueChanges, QueueDependencies, queueKey } from "./batch-queue";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   buildMergeBatchPayload,
@@ -57,10 +57,10 @@ export function BatchMergeCandidateList({ batch }: { batch: CompatibleMergeBatch
         </div>
       )}
 
-      <ScrollFade
-        fadeSize={18}
+      <p className="font-mono text-[11.5px] text-muted-foreground">{batch.target} @ {batch.targetHead.slice(0, 7)}</p>
+      <div
         data-batch-merge-candidates="true"
-        className="max-h-[260px] divide-y divide-border-subtle overflow-y-auto rounded-xl border border-border-subtle bg-surface-subtle/35"
+        className="divide-y divide-border-subtle rounded-xl border border-border-subtle bg-surface-subtle/35"
       >
         {batch.items.map((plan) => (
           <div
@@ -71,7 +71,7 @@ export function BatchMergeCandidateList({ batch }: { batch: CompatibleMergeBatch
             <div className="min-w-0 space-y-0.5">
               <div className="flex items-center gap-1.5 min-w-0">
                 <GitBranch className="size-3 shrink-0 text-l4-fg" />
-                <span className="truncate font-mono text-[11.5px] font-medium text-foreground">
+                <span className="min-w-0 font-mono text-[11.5px] font-medium text-foreground">
                   {plan.source}
                 </span>
               </div>
@@ -90,8 +90,9 @@ export function BatchMergeCandidateList({ batch }: { batch: CompatibleMergeBatch
             </span>
           </div>
         ))}
-      </ScrollFade>
+      </div>
 
+      <QueueDependencies waiting={batch.waiting} />
       {batch.excluded.length > 0 && <BatchMergeExcludedList excluded={batch.excluded} />}
     </div>
   );
@@ -242,7 +243,7 @@ function BatchMergeDialogFooter({
   onConfirm: () => void;
 }) {
   return (
-    <DialogFooter>
+    <DialogFooter className="flex-wrap">
       {result ? (
         <Button variant="secondary" size="sm" onClick={onClose}>
           Готово
@@ -274,11 +275,8 @@ function BatchMergeDialogFooter({
 }
 
 function useBatchMergeSession(open: boolean, batch: CompatibleMergeBatch | null) {
-  const batchKey = batch && JSON.stringify([
-    batch.repo, batch.target, batch.targetHead, batch.updateCheckout, batch.items.map(integrationKey),
-  ]);
-  const [openedKey, setOpenedKey] = React.useState(open ? batchKey : null);
-  const changed = openedKey !== null && openedKey !== batchKey;
+  const [reviewed, setReviewed] = React.useState(open ? batch : undefined);
+  const changed = reviewed !== undefined && queueKey(reviewed) !== queueKey(batch);
   const [cleanupWorktree, setCleanupWorktree] = React.useState(false);
   const [result, setResult] = React.useState<MergeBatchResponse | null>(null);
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
@@ -286,16 +284,23 @@ function useBatchMergeSession(open: boolean, batch: CompatibleMergeBatch | null)
 
   React.useEffect(() => {
     if (!open) {
-      setOpenedKey(null);
+      setReviewed(undefined);
       setCleanupWorktree(false);
       setResult(null);
       setErrorMsg(null);
     } else {
-      setOpenedKey((key) => key ?? batchKey);
+      setReviewed((previous) => previous === undefined ? batch : previous);
+      if (changed) setCleanupWorktree(false);
     }
-  }, [open, batchKey]);
+  }, [open, batch, changed]);
 
-  return { changed, cleanupWorktree, setCleanupWorktree, result, setResult,
+  function reviewCurrent() {
+    setCleanupWorktree(false);
+    setErrorMsg(null);
+    setReviewed(batch);
+  }
+
+  return { changed, reviewed, reviewCurrent, cleanupWorktree, setCleanupWorktree, result, setResult,
     errorMsg, setErrorMsg, submitting, setSubmitting };
 }
 
@@ -307,11 +312,11 @@ export function BatchMergeDialog({
   onRefresh,
   submitMergeBatch,
 }: BatchMergeDialogProps) {
-  const { changed, cleanupWorktree, setCleanupWorktree, result, setResult,
+  const { changed, reviewed, reviewCurrent, cleanupWorktree, setCleanupWorktree, result, setResult,
     errorMsg, setErrorMsg, submitting, setSubmitting } = useBatchMergeSession(open, batch);
   const mergeBatchMutation = usePostGitMergeBatch();
   const count = batch?.items.length ?? 0;
-  const targetBranch = result?.target ?? batch?.target ?? "main";
+  const targetBranch = result?.target ?? batch?.target ?? reviewed?.target;
 
   const handleConfirm = async () => {
     if (!batch || changed || count === 0 || submitting) return;
@@ -343,23 +348,26 @@ export function BatchMergeDialog({
       : "Слияние завершилось без подтверждения в Git. Проверьте состояние целевой ветки.";
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent data-batch-merge-dialog="true">
+    <Dialog open={open} onOpenChange={(value) => { if (!submitting) onOpenChange(value); }}>
+      <DialogContent data-batch-merge-dialog="true" className="flex max-h-[92dvh] flex-col [overflow-wrap:anywhere]" hideClose={submitting}>
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <GitMerge className="size-4 text-l4-fg" />
-            <span>Пакетное слияние A4 → {targetBranch}</span>
+            <span className="min-w-0">Пакетное слияние A4{targetBranch && ` → ${targetBranch}`}</span>
           </DialogTitle>
           <DialogDescription>{dialogDescription}</DialogDescription>
         </DialogHeader>
 
-        <div className="space-y-3 px-5 pb-4">
+        <ScrollFade
+          fadeSize={18}
+          key={changed ? "review" : "queue"}
+          className="min-h-0 space-y-3 overflow-y-auto px-5 pb-4"
+        >
+          {!result && changed && (
+            <QueueChanges before={reviewed ?? null} after={batch} onReview={reviewCurrent} submitting={submitting} />
+          )}
           {result ? (
             <BatchMergeResultList result={result} />
-          ) : changed ? (
-            <p role="alert" className="text-[12.5px] text-warning-fg">
-              Состав слияния изменился. Откройте окно заново и проверьте ветки.
-            </p>
           ) : batch ? (
             <>
               <BatchMergeCandidateList batch={batch} />
@@ -368,7 +376,7 @@ export function BatchMergeDialog({
                   type="checkbox"
                   checked={cleanupWorktree}
                   onChange={(e) => setCleanupWorktree(e.target.checked)}
-                  disabled={submitting}
+                  disabled={submitting || changed}
                   className="size-3.5 rounded border-border accent-primary cursor-pointer"
                 />
                 <span>Удалить worktree и локальные ветки после успешного слияния</span>
@@ -398,7 +406,7 @@ export function BatchMergeDialog({
               )}
             </div>
           )}
-        </div>
+        </ScrollFade>
 
         <BatchMergeDialogFooter
           result={result}
