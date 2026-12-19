@@ -465,15 +465,21 @@ func TestMacosSyncScriptNoShellInjectionAndSwiftSecurity(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
-	sandbox := t.TempDir()
+	// sync-app.sh resolves the target's parent before matching its sibling stage.
+	sandbox, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	fakeRepo := filepath.Join(sandbox, "repo")
-	for _, sub := range []string{"bin", "macos/Resources", "macos/scripts"} {
+	for _, sub := range []string{"bin", "macos/Resources", "macos/scripts", "macos/Sources"} {
 		if err := os.MkdirAll(filepath.Join(fakeRepo, sub), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, cp := range [][2]string{
 		{"macos/sync-app.sh", "macos/sync-app.sh"},
+		{"macos/scripts/app-destination.sh", "macos/scripts/app-destination.sh"},
+		{"macos/scripts/build-extensions.sh", "macos/scripts/build-extensions.sh"},
 		{"macos/Info.plist", "macos/Info.plist"},
 		{"macos/Resources/Vernier.icns", "macos/Resources/Vernier.icns"},
 	} {
@@ -495,14 +501,13 @@ install -m 755 /usr/bin/true "$1/llama-server"
 		t.Fatal(err)
 	}
 	t.Setenv("BUNDLE_LLAMA", "1")
+	t.Setenv("DEVELOPER_ID", "-")
+	t.Setenv("VERNIER_WAIT_PID", "")
+	t.Setenv("VERNIER_WAIT_DESK_PID", "")
 
 	// Copy a real Mach-O binary (/usr/bin/true) so codesign --verify --strict exercises real Mach-O signing.
 	trueBin, err := os.ReadFile("/usr/bin/true")
 	if err != nil {
-		t.Fatal(err)
-	}
-	stageBin := filepath.Join(sandbox, "stage-vernier")
-	if err := os.WriteFile(stageBin, trueBin, 0755); err != nil {
 		t.Fatal(err)
 	}
 	for _, name := range []string{"vrn-desk", "vrn", "vrn-agent"} {
@@ -513,13 +518,11 @@ install -m 755 /usr/bin/true "$1/llama-server"
 
 	pwnFile := filepath.Join(sandbox, "pwned")
 	evilApp := filepath.Join(sandbox, `Test "$(touch `+pwnFile+`)" Vernier.app`)
-	if err := os.MkdirAll(filepath.Join(evilApp, "Contents", "MacOS"), 0755); err != nil {
-		t.Fatal(err)
-	}
+	stage := prepareSyncSwap(t, fakeRepo, evilApp, trueBin)
 
 	cmd := exec.CommandContext(t.Context(), "/bin/bash",
 		filepath.Join(fakeRepo, "macos", "sync-app.sh"),
-		"--apply-swap", "--stage-bin", stageBin, "--app-dst", evilApp, "--no-launch",
+		"--apply-swap", stage, "--app-dst", evilApp, "--no-launch",
 	)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("sync-app.sh --apply-swap failed: %v\n%s", err, out)
@@ -540,4 +543,48 @@ install -m 755 /usr/bin/true "$1/llama-server"
 	if out, err := verify.CombinedOutput(); err != nil {
 		t.Fatalf("codesign --verify --strict failed: %v\n%s", err, out)
 	}
+}
+
+// Exercise both sync phases synchronously so the test observes worker failures.
+func prepareSyncSwap(t *testing.T, repo, target string, binary []byte) string {
+	t.Helper()
+	run := func(name string, args ...string) []byte {
+		t.Helper()
+		out, err := exec.CommandContext(t.Context(), name, args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %q failed: %v\n%s", name, args, err, out)
+		}
+		return out
+	}
+	write := func(path string, data []byte) {
+		t.Helper()
+		if err := os.WriteFile(path, data, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	contents := filepath.Join(target, "Contents")
+	for _, dir := range []string{"MacOS", "Helpers", "Resources"} {
+		if err := os.MkdirAll(filepath.Join(contents, dir), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run("cp", filepath.Join(repo, "macos/Info.plist"), contents)
+	desk := filepath.Join(contents, "Helpers/vrn-desk")
+	write(desk, binary)
+	write(filepath.Join(contents, "MacOS/Vernier"), binary)
+	run("codesign", "--force", "--sign", "-", desk)
+	run("codesign", "--force", "--sign", "-", target)
+
+	stage := filepath.Join(filepath.Dir(target), ".vernier-sync.12345678")
+	if err := os.Mkdir(stage, 0700); err != nil {
+		t.Fatal(err)
+	}
+	write(filepath.Join(stage, "original"), run("stat", "-f", "%d:%i", target))
+	prepared := filepath.Join(stage, "Vernier.app")
+	run("cp", "-R", target, prepared)
+	// The minimal Swift fixture has no Shortcuts metadata to extract.
+	write(filepath.Join(repo, "macos/Sources/Fixture.swift"), []byte("@main struct App { static func main() {} }\n"))
+	write(filepath.Join(repo, "macos/scripts/extract-app-intents.sh"), []byte("#!/bin/bash\nexit 0\n"))
+	run("/bin/bash", filepath.Join(repo, "macos/sync-app.sh"), "--skip-build", "--app-dst", prepared, "--no-launch")
+	return stage
 }
