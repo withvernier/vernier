@@ -475,3 +475,105 @@ func TestExtractFirstFailureLine(t *testing.T) {
 		})
 	}
 }
+
+func TestMergeAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations(t *testing.T) {
+	if validateMergeRevFloor(0, 10) == nil || validateMergeRevFloor(-1, 10) == nil || validateMergeRevFloor(11, 10) == nil {
+		t.Fatal("validateMergeRevFloor must reject non-positive and future revisions")
+	}
+	if validateMergeRevFloor(10, 10) != nil || validateMergeRevFloor(10, 15) != nil {
+		t.Fatal("validateMergeRevFloor must allow currentRev >= inputRev")
+	}
+
+	f := newMergeFixture(t)
+	repo := f.app.repos[f.app.project]
+	sha1 := f.accept(t, "merge rev isolation target")
+	approvedRev := f.Rev
+
+	// Diverge main so single merge takes the three-way prepare + revalidate path.
+	f.git("switch", "main")
+	f.git("commit", "--allow-empty", "-m", "main diverge for rev check")
+	targetHead := f.git("rev-parse", "main")
+	f.git("switch", "feat/one")
+	f.read(t)
+
+	baseInput := f.confirmation(sha1)
+	baseInput["rev"] = approvedRev
+	baseInput["targetHead"] = targetHead
+
+	// Fail closed when input.Rev predates the task's updated_rev or exceeds current global rev.
+	for _, badRev := range []int64{approvedRev - 1, approvedRev + 99} {
+		bad := map[string]any{}
+		for k, v := range baseInput {
+			bad[k] = v
+		}
+		bad["rev"] = badRev
+		if rec := f.merge(t, bad); rec.Code != http.StatusConflict || f.git("rev-parse", "main") != targetHead {
+			t.Fatalf("rev=%d: got HTTP %d (%s), want 409 and unchanged main", badRev, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Bump global desk_meta.rev via an unrelated task BEFORE calling /api/git/merge.
+	otherID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "unrelated before merge"}, 200)
+	f.post(t, Command{Action: "ask", Task: otherID, Title: "Unrelated question", Body: "Noise", Options: []string{"A", "B"}}, 200)
+	if f.Rev <= approvedRev {
+		t.Fatalf("expected global rev > %d after unrelated mutation, got %d", approvedRev, f.Rev)
+	}
+
+	// Also bump global desk_meta.rev via another unrelated task DURING prepareMergeStandard.
+	started := filepath.Join(t.TempDir(), "single-started")
+	release := filepath.Join(t.TempDir(), "single-release")
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"touch '`+started+`' && while [ ! -f '`+release+`' ]; do sleep 0.02; done"}`)
+
+	mergeDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		req := mergeMailRequest(t, baseInput)
+		attachOperatorSession(req, f.handler, testHost)
+		f.handler.ServeHTTP(rec, req)
+		mergeDone <- rec
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for single merge check to start")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	f.post(t, Command{Action: "create", Repo: repo.Key, Title: "unrelated during prepare"}, 200)
+	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := <-mergeDone
+	f.read(t)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"merged":true`) || !strings.Contains(rec.Body.String(), `"verified":true`) {
+		t.Fatalf("expected single merge to succeed across unrelated rev bumps, got HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Fail closed when the TARGET task itself changes after approvedRev, or when targetHead moves.
+	f.git("reset", "--hard", "main")
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)
+	sha2 := f.accept(t, "target mutation fail-closed")
+	targetTaskID := f.Tasks[len(f.Tasks)-1].ID
+	task2Rev := f.Rev
+	mainHead2 := f.git("rev-parse", "main")
+	input2 := f.confirmation(sha2)
+	input2["rev"] = task2Rev
+	input2["targetHead"] = mainHead2
+
+	f.post(t, Command{Action: "ask", Task: targetTaskID, Title: "Target changed", Body: "Must invalidate merge", Options: []string{"A", "B"}}, 200)
+	if staleRec := f.merge(t, input2); staleRec.Code != http.StatusConflict || f.git("rev-parse", "main") != mainHead2 {
+		t.Fatalf("expected 409 after mutating target task, got HTTP %d: %s", staleRec.Code, staleRec.Body.String())
+	}
+
+	input2["rev"] = f.Rev
+	f.git("switch", "main")
+	f.git("commit", "--allow-empty", "-m", "main moved unexpectedly")
+	movedMain := f.git("rev-parse", "main")
+	f.git("switch", "feat/one")
+	if movedRec := f.merge(t, input2); movedRec.Code == http.StatusOK || f.git("rev-parse", "main") != movedMain {
+		t.Fatalf("expected rejection when main moved past targetHead, got HTTP %d: %s", movedRec.Code, movedRec.Body.String())
+	}
+}
