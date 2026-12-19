@@ -317,11 +317,115 @@ function IntakeJobsList({
   );
 }
 
+export function buildCoordinatorHandoff(
+  body: string,
+  sourceRef: string,
+): CoordinatorIntakeEnqueueRequest | null {
+  const text = body.trim();
+  if (!text) return null;
+  return {
+    source_kind: "derived",
+    source_ref: sourceRef,
+    body: text,
+    confidentiality: "public",
+    sync: false,
+  };
+}
+
+function IntakeHandoff({
+  summary,
+  busy,
+  onEnqueue,
+}: {
+  summary: string;
+  busy: boolean;
+  onEnqueue: CoordinatorIntakePanelProps["onEnqueue"];
+}) {
+  const tr = useT();
+  const [draft, setDraft] = React.useState<{ text: string; ref: string } | null>(null);
+  const [result, setResult] = React.useState<"pending" | "sent" | "error" | null>(null);
+  const sending = React.useRef(false);
+  const inputId = React.useId();
+
+  const send = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!draft || busy || sending.current) return;
+    const request = buildCoordinatorHandoff(draft.text, draft.ref);
+    if (!request) return;
+    sending.current = true;
+    setResult("pending");
+    try {
+      const accepted = await onEnqueue(request);
+      setResult(accepted ? "sent" : "error");
+      if (accepted) setDraft(null);
+    } catch {
+      setResult("error");
+    } finally {
+      sending.current = false;
+    }
+  };
+
+  if (result === "sent") {
+    return <p role="status" className="text-[12px] text-muted-foreground">
+      {tr("coordinator.roleChief")} · {tr("coordinator.intakeStatusQueued")}
+    </p>;
+  }
+  if (!draft) {
+    return <Button
+      type="button"
+      size="xs"
+      variant="secondary"
+      disabled={busy}
+      onClick={() => setDraft({ text: summary, ref: `chief-summary:${crypto.randomUUID()}` })}
+    >
+      <Send className="size-3" />
+      {tr("coordinator.roleChief")}
+    </Button>;
+  }
+
+  const pending = busy || result === "pending";
+  return <form className="space-y-2" onSubmit={(event) => void send(event)}>
+    <label htmlFor={inputId} className="block text-[12px] font-medium">
+      {tr("coordinator.roleChief")}
+    </label>
+    <p id={`${inputId}-access`} className="text-[11.5px] text-muted-foreground">
+      {tr("coordinator.intakeConfPublic")}
+    </p>
+    <textarea
+      id={inputId}
+      aria-describedby={`${inputId}-access`}
+      value={draft.text}
+      disabled={pending}
+      onChange={(event) => setDraft({ ...draft, text: event.target.value })}
+      rows={4}
+      className="w-full resize-y rounded-lg border border-border-subtle bg-canvas/70 px-2.5 py-2 text-[12px]"
+    />
+    {result === "error" && <p role="alert" className="text-[11.5px] text-danger-fg">
+      {tr("coordinator.intakeStatusFailed")}
+    </p>}
+    <div className="flex justify-end gap-2">
+      <Button type="button" size="xs" variant="ghost" disabled={pending} onClick={() => {
+        setDraft(null);
+        setResult(null);
+      }}>
+        {tr("common.cancel")}
+      </Button>
+      <Button type="submit" size="xs" variant="primary" disabled={pending || !draft.text.trim()}>
+        {pending ? tr("coordinator.intakeSending") : tr("common.send")}
+      </Button>
+    </div>
+  </form>;
+}
+
 function IntakeSelectedJobCard({
   selectedJob,
+  busy,
+  onEnqueue,
   onOpenTask,
 }: {
   selectedJob: CoordinatorIntakeJobView | null;
+  busy: boolean;
+  onEnqueue: CoordinatorIntakePanelProps["onEnqueue"];
   onOpenTask?: (taskKey: string) => void;
 }) {
   if (!selectedJob) {
@@ -331,6 +435,9 @@ function IntakeSelectedJobCard({
       </div>
     );
   }
+  const summary = selectedJob.status === "completed" && selectedJob.confidentiality === "private"
+    ? selectedJob.intake_brief?.summary.trim()
+    : undefined;
   return (
     <Card className="p-3.5 space-y-3 bg-surface/92">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -353,6 +460,7 @@ function IntakeSelectedJobCard({
           {t("coordinator.intakePendingBrief", { status: selectedJob.status })}
         </div>
       )}
+      {summary && <IntakeHandoff key={selectedJob.id} summary={summary} busy={busy} onEnqueue={onEnqueue} />}
     </Card>
   );
 }
@@ -417,7 +525,12 @@ export function CoordinatorIntakePanel({
       <div className="flex flex-col gap-3 lg:grid lg:grid-cols-[minmax(280px,350px)_1fr]">
         <IntakeJobsList jobs={jobs} selectedJobId={selectedJobId} onSelectJob={setSelectedJobId} />
         <div className="min-w-0">
-          <IntakeSelectedJobCard selectedJob={selectedJob} onOpenTask={onOpenTask} />
+          <IntakeSelectedJobCard
+            selectedJob={selectedJob}
+            busy={Boolean(busyAction)}
+            onEnqueue={onEnqueue}
+            onOpenTask={onOpenTask}
+          />
         </div>
       </div>
     </div>
