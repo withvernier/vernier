@@ -104,11 +104,45 @@ verify_dmg() {
   [[ "$checked" -gt 0 && "$checked" -eq "$count" ]]
 }
 
+# Empty settings opt in to ad hoc signing. Never downgrade a configured release.
+signing_profile() {
+  if [[ -z "${DEVELOPER_ID:-}${CERTIFICATE:-}${CERTIFICATE_PASSWORD:-}${APPLE_ID:-}${APPLE_TEAM_ID:-}${NOTARY_PASSWORD:-}" ]]; then
+    echo local
+    return
+  fi
+  if [[ "${DEVELOPER_ID:-}" != "Developer ID Application: "?* ||
+        -z "${CERTIFICATE:-}" || -z "${CERTIFICATE_PASSWORD:-}" ||
+        -z "${APPLE_ID:-}" || -z "${APPLE_TEAM_ID:-}" || -z "${NOTARY_PASSWORD:-}" ]]; then
+    echo "Incomplete or invalid macos-release credentials. Refusing ad hoc fallback." >&2
+    return 1
+  fi
+  echo public
+}
+
+release_notes() {
+  local profile="$1" notes="$2"
+  grep -q '[^[:space:]]' "$notes" || return 1
+  case "$profile" in
+    local)
+      cat <<'NOTICE'
+> [!WARNING]
+> **macOS:** Vernier.app uses an ad hoc signature. Apple has not verified the developer or notarized this build. Gatekeeper may block the first launch. Verify the DMG against its separate `.dmg.sha256` file and review [Apple’s guidance](https://support.apple.com/en-us/102445) before opening it.
+
+NOTICE
+      ;;
+    public) ;;
+    *) echo "Missing or unknown macOS signing profile" >&2; return 1 ;;
+  esac
+  cat "$notes"
+}
+
 case "${1:-}" in
+  signing-profile) signing_profile ;;
+  release-notes) release_notes "${2:-}" "${3:?notes file required}" ;;
   build) shift; build "$@" ;;
   list-cli) list cli ;;
   list-dmg) list dmg "${2:?release version required}" ;;
   verify-cli) verify_clis "${2:?release directory required}" ;;
   verify-dmg) verify_dmg "${2:?release directory required}" "${3:?release version required}" ;;
-  *) printf 'Usage: %s {build|list-cli|list-dmg|verify-cli|verify-dmg}\n' "$0" >&2; exit 2 ;;
+  *) printf 'Usage: %s {signing-profile|release-notes|build|list-cli|list-dmg|verify-cli|verify-dmg}\n' "$0" >&2; exit 2 ;;
 esac

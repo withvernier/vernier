@@ -44,7 +44,7 @@ BUNDLE_POSTGRES=0 make macos-app
 
 - Скрипт `macos/build-dmg.sh` собирает сжатый образ `.dmg` штатной утилитой `hdiutil` с ярлыком на `/Applications` и создаёт файл `.sha256`.
 - Для публичного распространения на другие Mac без предупреждений Gatekeeper задайте переменные `DEVELOPER_ID` (сертификат Apple Developer ID Application) и `NOTARY_PROFILE` (профиль `notarytool`). Без них локальная сборка подписывается ad-hoc.
-- Перед отправкой тега настройте [окружение macos-release](https://github.com/withvernier/vernier/blob/v0.4.1/docs/config-release.md) для подписи и нотарификации. Ручная проверочная сборка использует подпись ad hoc.
+- Сборка по тегу использует [macos-release](https://github.com/withvernier/vernier/blob/main/docs/config-release.md). Если все шесть параметров Apple пусты, сборка подписывает Vernier.app в режиме ad hoc и добавляет в описание выпуска предупреждение о Gatekeeper. Полный комплект включает Developer ID и нотарификацию. При частичной настройке или ошибке подписи публикация останавливается. Ручная проверочная сборка всегда использует ad hoc.
 - Прикрепите `Vernier-<version>-<arch>.dmg` и отдельный файл контрольной суммы `.dmg.sha256` к соответствующему выпуску на [GitHub Releases](https://github.com/withvernier/vernier/releases). Подробнее об установке и быстром обновлении приложения -- в руководстве [Нативное приложение macOS](macos-app.md).
 
 ---

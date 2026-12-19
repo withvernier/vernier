@@ -65,10 +65,11 @@ jobs:
 
   build-macos-dmg:
     runs-on: macos-15
+    outputs:
+      profile: ${{ steps.signing.outputs.profile }}
     environment: ${{ github.event_name == 'push' && 'macos-release' || 'macos-build-preview' }}
     env:
       VERSION: ${{ github.event.inputs.version || github.ref_name }}
-      VERNIER_RELEASE_PROFILE: ${{ github.event_name == 'push' && 'public' || 'local' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -93,7 +94,8 @@ jobs:
           bash macos/scripts/run-tests.sh
           python3 scripts/test-release-config.py app
 
-      - name: Load public signing credentials
+      - name: Select macOS signing profile and load credentials
+        id: signing
         if: github.event_name == 'push'
         env:
           DEVELOPER_ID: ${{ vars.MACOS_DEVELOPER_ID }}
@@ -104,9 +106,13 @@ jobs:
           NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
         run: |
           set -euo pipefail
-          [[ "$DEVELOPER_ID" == "Developer ID Application: "* ]]
-          : "${CERTIFICATE:?missing signing certificate}" "${CERTIFICATE_PASSWORD:?missing certificate password}"
-          : "${APPLE_ID:?missing Apple ID}" "${APPLE_TEAM_ID:?missing team ID}" "${NOTARY_PASSWORD:?missing notary password}"
+          profile=$(bash scripts/release-artifacts.sh signing-profile)
+          echo "profile=$profile" >>"$GITHUB_OUTPUT"
+          if [[ "$profile" == local ]]; then
+            echo "::notice::Ad hoc app signature. No Apple notarization."
+            exit 0
+          fi
+          [[ "$profile" == public ]]
           umask 077
           keychain="$RUNNER_TEMP/vernier-release.keychain-db"
           certificate="$RUNNER_TEMP/vernier-developer-id.p12"
@@ -129,9 +135,17 @@ jobs:
           } >>"$GITHUB_ENV"
 
       - name: Build and verify macOS disk image
+        env:
+          VERNIER_RELEASE_PROFILE: ${{ github.event_name == 'workflow_dispatch' && 'local' || steps.signing.outputs.profile }}
         run: |
+          set -euo pipefail
+          [[ "$VERNIER_RELEASE_PROFILE" == public || "$VERNIER_RELEASE_PROFILE" == local ]]
           make macos-dmg VERSION="$VERSION"
           bash scripts/release-artifacts.sh verify-dmg dist "$VERSION"
+          if [[ "$VERNIER_RELEASE_PROFILE" == local ]]; then
+            codesign --verify --deep --strict macos/build/Vernier.app
+            codesign --display --verbose=4 macos/build/Vernier.app 2>&1 | grep -Fx 'Signature=adhoc'
+          fi
 
       - name: Remove temporary signing keychain
         if: always() && github.event_name == 'push'
@@ -169,6 +183,11 @@ jobs:
           ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
 
+      - name: Include signing status in release notes
+        env:
+          PROFILE: ${{ needs.build-macos-dmg.outputs.profile }}
+        run: bash scripts/release-artifacts.sh release-notes "$PROFILE" "$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/publish.md"
+
       - name: Download release binaries artifact
         uses: actions/download-artifact@v4
         with:
@@ -198,4 +217,4 @@ jobs:
             release-assets/install.ps1
             release-assets/Vernier-*.dmg
             release-assets/Vernier-*.dmg.sha256
-          body_path: ${{ runner.temp }}/notes.md
+          body_path: ${{ runner.temp }}/publish.md

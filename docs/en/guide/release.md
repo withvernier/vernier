@@ -44,7 +44,7 @@ BUNDLE_POSTGRES=0 make macos-app
 
 - `macos/build-dmg.sh` creates a compressed `.dmg` image via standard `hdiutil` with an `/Applications` shortcut and generates a `.sha256` checksum file.
 - For public distribution to other Macs without Gatekeeper warnings, set `DEVELOPER_ID` (Apple Developer ID Application certificate) and `NOTARY_PROFILE` (`notarytool` profile). Without them, local builds use ad-hoc signing.
-- Before pushing a release tag, configure [the macos-release environment](https://github.com/withvernier/vernier/blob/v0.4.1/docs/config-release.md) for signing and notarization. A manual preview uses ad hoc signing.
+- Tag builds use [macos-release](https://github.com/withvernier/vernier/blob/main/docs/config-release.md). If all six Apple settings are empty, the workflow signs Vernier.app ad hoc and adds a Gatekeeper warning to the release. A full configuration enables Developer ID and notarization. Partial settings or signing errors stop publication. Manual previews always use ad hoc signing.
 - Attach `Vernier-<version>-<arch>.dmg` and its separate `.dmg.sha256` file to the corresponding [GitHub Release](https://github.com/withvernier/vernier/releases). See [Native macOS App](macos-app.md) for installation details and fast daily updates.
 
 ---

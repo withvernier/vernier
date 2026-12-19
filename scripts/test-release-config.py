@@ -303,6 +303,47 @@ printf 'fixture binary' > "$output"
         self.assertRegex(compose, r'ollama/ollama:\d+\.\d+\.\d+@sha256:[0-9a-f]{64}')
         self.assertEqual(compose.count("image: *ollama-image"), 2)
 
+    def test_tag_signing_profiles(self):
+        cmd = ["bash", "scripts/release-artifacts.sh", "signing-profile"]
+        values = {
+            "DEVELOPER_ID": "Developer ID Application: Example (TEST)",
+            "CERTIFICATE": "fixture",
+            "CERTIFICATE_PASSWORD": "fixture",
+            "APPLE_ID": "ci@example.invalid",
+            "APPLE_TEAM_ID": "TEST",
+            "NOTARY_PASSWORD": "fixture",
+        }
+        for mask in range(1 << len(values)):
+            env = {k: v if mask & (1 << i) else "" for i, (k, v) in enumerate(values.items())}
+            with self.subTest(mask=mask):
+                result = run(cmd, env=os.environ | env, check=False)
+                if mask in (0, (1 << len(values)) - 1):
+                    self.assertEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout.strip(), "local" if mask == 0 else "public")
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+        for bad in ("-", "Developer ID Application: ", "unrecognized"):
+            env = os.environ | values | {"DEVELOPER_ID": bad}
+            self.assertNotEqual(run(cmd, env=env, check=False).returncode, 0)
+
+    def test_release_warning_matches_signing_profile(self):
+        cmd = ["bash", "scripts/release-artifacts.sh", "release-notes"]
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "notes.md"
+            text = "Release details\n"
+            path.write_text(text)
+            self.assertEqual(run([*cmd, "public", path]).stdout, text)
+            notes = run([*cmd, "local", path]).stdout
+            self.assertTrue(notes.startswith("> [!WARNING]"))
+            self.assertIn("ad hoc", notes)
+            self.assertIn("Gatekeeper", notes)
+            self.assertTrue(notes.endswith(text))
+            for invalid in ("", "unknown"):
+                self.assertNotEqual(run([*cmd, invalid, path], check=False).returncode, 0)
+            path.write_text("   \n")
+            self.assertNotEqual(run([*cmd, "local", path], check=False).returncode, 0)
+
     def test_public_release_requires_credentials(self):
         env = os.environ | {"VERNIER_RELEASE_PROFILE": "public", "DEVELOPER_ID": "-", "NOTARY_PROFILE": ""}
         outcome = run(["bash", "macos/build-dmg.sh"], env=env, check=False)
