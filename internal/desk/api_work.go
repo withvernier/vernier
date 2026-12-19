@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"vernier/internal/desk/knowledge"
 )
 
 type gitStatusResponse struct {
@@ -13,7 +15,7 @@ type gitStatusResponse struct {
 }
 
 type knowledgeOutput struct {
-	Body knowledgeResponse
+	Body knowledge.KnowledgeResponse
 }
 
 type knowledgeDocInput struct {
@@ -22,7 +24,7 @@ type knowledgeDocInput struct {
 }
 
 type knowledgeDocOutput struct {
-	Body knowledgeDocResponse
+	Body knowledge.KnowledgeDocResponse
 }
 
 type planDiffInput struct {

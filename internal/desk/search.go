@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -14,13 +13,14 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 	"vernier/internal/rag"
 	"vernier/internal/security"
 )
 
-const maxLocalSearchDocBytes = 256 << 10
+const maxLocalSearchDocBytes = knowledge.MaxLocalSearchDocBytes
 
 type searchQueryRequest struct {
 	Query string `json:"query" required:"false"`
@@ -361,22 +361,7 @@ func uniqueAuditRuleIDs(findings []security.AuditFinding, highOnly bool) []strin
 }
 
 func isLocalSearchDocument(name string) bool {
-	if strings.HasPrefix(name, "openspec/changes/archive/") {
-		return false
-	}
-	if openspec.IsDocument(name) || name == "README.md" {
-		return true
-	}
-	if !strings.HasPrefix(name, "openspec/changes/") && !strings.HasPrefix(name, "docs/") {
-		return false
-	}
-	for seg := range strings.SplitSeq(name, "/") {
-		if strings.HasPrefix(seg, ".") {
-			return false
-		}
-	}
-	ext := strings.ToLower(path.Ext(name))
-	return ext == ".md" || ext == ".yaml" || ext == ".yml"
+	return knowledge.IsLocalSearchDocument(name)
 }
 
 func (a *App) defaultFallbackScope() string {

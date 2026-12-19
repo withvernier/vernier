@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/rag"
 )
 
@@ -364,6 +365,17 @@ func TestBranchIsolationPolicyReadsFromActiveBranch(t *testing.T) {
 	}
 	if doc.Branch != "feat/policy-branch" || !strings.Contains(doc.Body, "Feature spec on feat/policy-branch") {
 		t.Fatalf("expected active_branch spec body, got branch=%q body=%q", doc.Branch, doc.Body)
+	}
+
+	// A drift check may pin an older commit while a different branch is active.
+	repo, ok := app.knowledgeRepo()
+	if !ok || repo.Branch != kn.Branch {
+		t.Fatalf("unexpected active knowledge repository: %+v", repo)
+	}
+	baseSHA := runBranchTestGit(t, repoDir, "rev-parse", "main")
+	pinned, err := knowledge.BuildSnapshot(t.Context(), repo, baseSHA, checkNoSecrets)
+	if err != nil || pinned.SHA != baseSHA || len(pinned.Specs) != 1 || pinned.Specs[0].Body != baseSpec {
+		t.Fatalf("snapshot did not honor pinned commit %s: sha=%s err=%v", baseSHA, pinned.SHA, err)
 	}
 }
 
