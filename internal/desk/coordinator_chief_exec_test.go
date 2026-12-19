@@ -53,8 +53,9 @@ func TestCoordinatorChiefIsCardActionExecutable(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := isCardActionExecutable(tc.kind, json.RawMessage(tc.payload)); got != tc.want {
-				t.Fatalf("isCardActionExecutable(%q, %s) = %v, want %v", tc.kind, tc.payload, got, tc.want)
+			view := mapCoordinatorCardRow(dbgen.CoordinatorActionCard{Kind: tc.kind, ProposedAction: json.RawMessage(tc.payload)})
+			if got := view.Executable; got != tc.want {
+				t.Fatalf("Executable(%q, %s) = %v, want %v", tc.kind, tc.payload, got, tc.want)
 			}
 		})
 	}

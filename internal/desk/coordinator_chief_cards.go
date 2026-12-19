@@ -83,7 +83,8 @@ func mapCoordinatorCardRow(r dbgen.CoordinatorActionCard) CoordinatorActionCardV
 		Confidentiality: r.Confidentiality, DedupeKey: r.DedupeKey, StateDigest: r.StateDigest,
 		TaskKey: r.TaskKey, PartKey: r.PartKey, Title: r.Title, Summary: r.Summary,
 		Rationale: rationale, ProposedAction: action, Foil: r.Foil, Status: r.Status,
-		DecidedBy: r.DecidedBy, DecidedAt: r.DecidedAt, DecisionNote: r.DecisionNote,
+		Executable: coordinator.IsCardActionExecutable(r.Kind, action, hasValidCriteriaRows),
+		DecidedBy:  r.DecidedBy, DecidedAt: r.DecidedAt, DecisionNote: r.DecisionNote,
 		ExpiresAt: r.ExpiresAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
 	}
 }
@@ -380,10 +381,7 @@ func recoveryActionName(card dbgen.CoordinatorActionCard) (string, int64, bool) 
 	if card.Kind != coordinator.CardKindRecoveryAction {
 		return "", 0, false
 	}
-	var req struct {
-		Action     string `json:"action"`
-		DispatchID int64  `json:"dispatch_id"`
-	}
+	var req coordinator.RecoveryTarget
 	if err := json.Unmarshal(card.ProposedAction, &req); err != nil {
 		return "", 0, false
 	}
@@ -437,14 +435,7 @@ func (e *deskChiefEngine) verifyCardFreshness(ctx context.Context, q *dbgen.Quer
 }
 
 func (e *deskChiefEngine) verifyDispatchBatchFreshness(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, snap chiefStateSnapshot) error {
-	var req struct {
-		DispatchIDs []int64 `json:"dispatch_ids"`
-		IDs         []int64 `json:"ids"`
-		Parts       []struct {
-			TaskKey string `json:"task_key"`
-			PartKey string `json:"part_key"`
-		} `json:"parts"`
-	}
+	var req coordinator.DispatchTargets
 	if err := json.Unmarshal(card.ProposedAction, &req); err != nil {
 		return nil
 	}
@@ -515,10 +506,9 @@ func (e *deskChiefEngine) verifyRecoveryActionFreshness(ctx context.Context, q *
 
 func (e *deskChiefEngine) routeRecoveryActionContour3(ctx context.Context, q *dbgen.Queries, coord *deskCoordinator, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
 	var req struct {
-		Action     string `json:"action"`
-		DispatchID int64  `json:"dispatch_id"`
-		ProfileID  string `json:"profile_id"`
-		Prompt     string `json:"prompt"`
+		coordinator.RecoveryTarget
+		ProfileID string `json:"profile_id"`
+		Prompt    string `json:"prompt"`
 	}
 	_ = json.Unmarshal(payload, &req)
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {

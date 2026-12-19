@@ -35,25 +35,6 @@ func (e *deskChiefEngine) loadPendingDecisionsForPacket(ctx context.Context, raw
 	return out
 }
 
-func isGateDecisionExecutable(proposedAction json.RawMessage) bool {
-	var p coordinator.GateDecisionPayload
-	if json.Unmarshal(proposedAction, &p) != nil {
-		return false
-	}
-	switch strings.ToLower(strings.TrimSpace(p.Action)) {
-	case coordinator.GateActionAnswerQ:
-		return p.LetterID > 0 && strings.TrimSpace(p.Answer) != ""
-	case coordinator.GateActionAcceptProp:
-		return p.LetterID > 0
-	case coordinator.GateActionApprovePlan, coordinator.GateActionApproveSubmit:
-		return p.RequestID > 0
-	case coordinator.GateActionMergeResult:
-		return strings.TrimSpace(p.SHA) != "" || p.RequestID > 0 || strings.TrimSpace(p.TaskKey) != ""
-	default:
-		return false
-	}
-}
-
 func (e *deskChiefEngine) routeGateDecisionContour3(
 	ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage,
 ) ([]CoordinatorDispatch, string, error) {
@@ -88,7 +69,7 @@ func (e *deskChiefEngine) routeGateDecisionContour3(
 		}
 		return nil, fmt.Sprintf("запрос A2 #%d утверждён оператором", req.RequestID), nil
 	case coordinator.GateActionMergeResult:
-		return e.routeUnblockMergeResultContour3(ctx, card, unblockConflictPayload{
+		return e.routeUnblockMergeResultContour3(ctx, card, coordinator.UnblockConflictPayload{
 			Action: "merge_result", TaskKey: req.TaskKey, PartKey: req.PartKey, RequestID: req.RequestID, SHA: req.SHA,
 		})
 	default:

@@ -288,7 +288,7 @@ func (e *deskChiefEngine) persistActionCards(
 		if inserted.Kind == coordinator.CardKindGateDecision {
 			inserted = e.maybeAutoExecuteGateDecisionCard(ctx, q, inserted)
 		}
-		view := enrichActionCardViewWithFriction(mapCoordinatorCardRow(inserted))
+		view := mapCoordinatorCardRow(inserted)
 		cards, dedupeKeys = append(cards, view), append(dedupeKeys, card.DedupeKey)
 		e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_card", Task: view.TaskKey, Request: view.ID, Private: view.Confidentiality == coordinator.IntakeConfidentialityPrivate})
 	}
@@ -335,7 +335,7 @@ func (e *deskChiefEngine) decideCard(ctx context.Context, cardID int64, req Coor
 	var dispatches []CoordinatorDispatch
 	var execNote string
 	if decision != "reject" {
-		if dispatches, execNote, err = e.executeCardWithFriction(ctx, q, card, effectivePayload); err != nil {
+		if dispatches, execNote, err = e.executeCardContour3(ctx, q, card, effectivePayload); err != nil {
 			return CoordinatorCardDecideResponse{}, err
 		}
 	}
@@ -354,5 +354,5 @@ func (e *deskChiefEngine) decideCard(ctx context.Context, cardID int64, req Coor
 	rev, revErr := q.GetDeskRev(ctx)
 	logNonFatalErr("chief.decide_card.get_desk_rev", revErr)
 	e.app.publishEvent(StreamEvent{Rev: rev, Kind: "coordinator_card", Task: updated.TaskKey, Request: updated.ID, Private: updated.Confidentiality == coordinator.IntakeConfidentialityPrivate})
-	return CoordinatorCardDecideResponse{Card: enrichActionCardViewWithFriction(mapCoordinatorCardRow(updated)), Dispatches: dispatches, ExecutionNote: execNote, StateDigest: newDigest}, nil
+	return CoordinatorCardDecideResponse{Card: mapCoordinatorCardRow(updated), Dispatches: dispatches, ExecutionNote: execNote, StateDigest: newDigest}, nil
 }

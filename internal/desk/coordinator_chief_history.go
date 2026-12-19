@@ -49,7 +49,9 @@ type chiefSessionsInput struct {
 	Limit int `query:"limit" required:"false"`
 }
 
-type chiefSessionsOutput struct{ Body CoordinatorChiefSessionsResponse }
+type chiefSessionsOutput struct {
+	Body CoordinatorChiefSessionsResponse
+}
 
 // UnmarshalJSON tracks explicit include_intake=false while keeping omitted fields defaulted to true.
 func (r *CoordinatorChiefWakeRequest) UnmarshalJSON(data []byte) error {
@@ -210,7 +212,7 @@ func (e *deskChiefEngine) listTurns(ctx context.Context, sessionID int64, limit 
 		}
 		cards = make([]CoordinatorActionCardView, 0, len(cardRows))
 		for _, c := range cardRows {
-			cards = append(cards, enrichActionCardViewWithFriction(mapCoordinatorCardRow(c)))
+			cards = append(cards, mapCoordinatorCardRow(c))
 		}
 	}
 	sessView := mapCoordinatorSessionRow(*sess)

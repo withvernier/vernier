@@ -151,7 +151,9 @@ type chiefCardDecideOutput struct{ Body CoordinatorCardDecideResponse }
 type chiefTurnCancelInput struct {
 	ID int64 `path:"id" doc:"Chief Coordinator turn identifier (0 cancels active turn)"`
 }
-type chiefTurnCancelOutput struct{ Body CoordinatorChiefCancelTurnResponse }
+type chiefTurnCancelOutput struct {
+	Body CoordinatorChiefCancelTurnResponse
+}
 
 func (a *App) registerCoordinatorChiefAPI(api huma.API, _ *deskCoordinator, errs []int) {
 	eng := a.chiefEngine()
@@ -203,9 +205,6 @@ func (a *App) registerCoordinatorChiefAPI(api huma.API, _ *deskCoordinator, errs
 			return nil, err
 		}
 		res, err := eng.listCards(ctx, in.Status, in.Kind, in.TaskKey, in.Limit)
-		if err == nil {
-			res.Cards = enrichActionCardViews(res.Cards)
-		}
 		return &chiefCardsListOutput{Body: res}, mapChiefErr(err)
 	})
 	huma.Register(api, huma.Operation{
@@ -296,16 +295,4 @@ func (e *deskChiefEngine) resetSession(ctx context.Context, reason string) (Coor
 	}
 	e.turnMu.Unlock()
 	return e.status(ctx)
-}
-
-func enrichActionCardView(v CoordinatorActionCardView) CoordinatorActionCardView {
-	v.Executable = isCardActionExecutable(v.Kind, v.ProposedAction)
-	return v
-}
-
-func enrichActionCardViews(cards []CoordinatorActionCardView) []CoordinatorActionCardView {
-	for i := range cards {
-		cards[i].Executable = isCardActionExecutable(cards[i].Kind, cards[i].ProposedAction)
-	}
-	return cards
 }
