@@ -7,7 +7,6 @@ import {
   isScrollNearBottom,
 } from "@/features/coordinator/agent-chat-overlay";
 import { ChiefLiveTurnBubble } from "@/features/coordinator/chief-live-turn-bubble";
-import { CoordinatorChiefChat } from "@/features/coordinator/coordinator-chief-chat";
 import { buildChatEntriesFromTurns } from "@/features/coordinator/use-chief-chat-history";
 import {
   attachChiefStreamSSE,
@@ -436,10 +435,18 @@ describe("Unified Live Turn Bubble, Cancelled Rendering, and Smart Scroll", () =
     expect(html).not.toContain("border-danger-border");
   });
 
+  // Keep the original regression ID. The active chat now owns this flow.
   it("embeds compact ChiefLiveTurnBubble inside CoordinatorChiefChat and respects near-bottom scroll threshold", () => {
     setLocale("ru", { persist: false, notifyBridge: false });
     const html = renderToStaticMarkup(
-      React.createElement(CoordinatorChiefChat, {
+      React.createElement(AgentChatOverlayView, {
+        sessions: [makeChiefStatus().session!],
+        selectedSessionId: null,
+        onSelectSession: () => {},
+        runners: [],
+        onChangeChiefProfile: () => {},
+        onClose: () => {},
+        chiefProfile: "claude",
         chiefStatus: makeChiefStatus(),
         cards: [],
         chatEntries: buildChatEntriesFromTurns([

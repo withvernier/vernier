@@ -7,7 +7,6 @@ import {
   ChatActionCardList,
   ChatActionCardMessage,
 } from "./chat-action-card-message";
-import { CoordinatorChiefChat } from "./coordinator-chief-chat";
 import type {
   ChiefChatEntry,
   CoordinatorActionCardView,
@@ -281,6 +280,7 @@ describe("ChatActionCardMessage native chat rendering", () => {
   });
 });
 
+// Keep the original regression IDs. Both scenarios now target the active chat.
 describe("AgentChatOverlayView and CoordinatorChiefChat unified timeline", () => {
   it("merges orphan cards chronologically, removes right cards rail, and supports onlyCards filter", () => {
     const entries: ChiefChatEntry[] = [
@@ -378,7 +378,14 @@ describe("AgentChatOverlayView and CoordinatorChiefChat unified timeline", () =>
 
   it("embeds cards into CoordinatorChiefChat chronology without a separate cards column", () => {
     const html = renderToStaticMarkup(
-      React.createElement(CoordinatorChiefChat, {
+      React.createElement(AgentChatOverlayView, {
+        sessions: [makeChiefStatus().session!],
+        selectedSessionId: null,
+        onSelectSession: () => {},
+        runners: [],
+        onChangeChiefProfile: () => {},
+        onClose: () => {},
+        chiefProfile: "claude",
         chiefStatus: makeChiefStatus(),
         cards: [
           makeCard({ id: 71, turn_id: 3 }),
@@ -398,7 +405,7 @@ describe("AgentChatOverlayView and CoordinatorChiefChat unified timeline", () =>
         onDecideCard: noop,
       }),
     );
-    expect(html).toContain('data-coordinator-chief-chat="true"');
+    expect(html).toContain('data-agent-chat-overlay="true"');
     expect(html).toContain('data-agent-chat-inline-cards="3"');
     expect(html).toContain('data-action-card="71"');
     expect(html).toContain('data-action-card="72"');

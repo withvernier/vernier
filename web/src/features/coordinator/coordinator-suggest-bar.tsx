@@ -22,10 +22,7 @@ import {
   type DetectedRunner,
   type Dispatch,
 } from "./types";
-import {
-  useCoordinator,
-  type DispatchApprovalSelection,
-} from "./use-coordinator";
+import type { DispatchApprovalSelection } from "./use-coordinator";
 
 export interface CoordinatorSuggestBarViewProps {
   status: CoordinatorStatusResponse | null;
@@ -402,30 +399,5 @@ export function CoordinatorSuggestBarView({
         </div>
       )}
     </Card>
-  );
-}
-
-export function CoordinatorSuggestBar({
-  enabled,
-  onOpenTask,
-}: {
-  enabled: boolean;
-  onOpenTask?: (taskCode: string) => void;
-}) {
-  const coord = useCoordinator(enabled);
-
-  if (!enabled) return null;
-
-  return (
-    <CoordinatorSuggestBarView
-      status={coord.status}
-      runners={coord.runners}
-      defaultProfile={coord.defaultProfile}
-      busyAction={coord.busyAction}
-      onApprove={coord.approveSelections}
-      onSkip={coord.skipDispatches}
-      onResumeSuggest={() => coord.setMode({ mode: "suggest" })}
-      onOpenTask={onOpenTask}
-    />
   );
 }

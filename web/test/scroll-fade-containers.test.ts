@@ -249,9 +249,9 @@ describe("vertical scroll-fade container wiring", () => {
       hookPattern: /useScrollFadeCallback<HTMLDivElement>\(\s*"y",\s*\{\s*fadeSize:\s*28\s*\},\s*scrollRef\s*\)/,
     },
     {
-      path: "features/coordinator/coordinator-chief-chat.tsx",
-      marker: "overflow-y-auto",
-      hookPattern: /useScrollFadeCallback<HTMLDivElement>\(\s*"y",\s*\{\s*fadeSize:\s*26\s*\}/,
+      path: "features/coordinator/chief-live-turn-bubble.tsx",
+      marker: "useSmartChatAutoScroll",
+      hookPattern: /useScrollFadeCallback<HTMLDivElement>\(\s*"y",\s*options.fadeSize \? \{ fadeSize: options.fadeSize \} : undefined,\s*scrollContainerRef/,
     },
     {
       path: "features/coordinator/coordinator-shift-summary.tsx",
@@ -278,6 +278,13 @@ describe("vertical scroll-fade container wiring", () => {
       expect(src).toMatch(target.hookPattern);
       expect(src).not.toMatch(/<ScrollFade[^>]*\bdisabled\b/);
     }
+  });
+
+  it("binds the shared scroll handler and fade mask to the active chat feed", () => {
+    const src = readFileSync(resolve(SRC_DIR, "features/coordinator/agent-chat-overlay.tsx"), "utf8");
+    expect(src).toMatch(/useSmartChatAutoScroll\(\{\s*fadeSize: 26,/);
+    expect(src).toContain('ref={ctl.scrollFadeRef} onScroll={ctl.handleScroll} data-agent-chat-scroll="true"');
+    expect(src).toMatch(/data-agent-chat-scroll="true"[^>]+overflow-y-auto/);
   });
 
   it("defines vertical fade mask selectors in globals.css for start, end, and both edges", () => {

@@ -45,8 +45,8 @@ import {
   COORDINATOR_MODES, OPEN_COORDINATOR_TAB_EVENT, consumePendingCoordinatorTab, getCoordinatorModeMeta,
   groupDispatches, isCoordinatorWorkspaceTab, normalizeCoordinatorMode, normalizeDispatches,
   normalizeRunners, normalizeWaiting, resolveDefaultProfileId,
-  type ChiefChatEntry, type CoordinatorActionCardView, type CoordinatorCardDecideRequest,
-  type CoordinatorChiefStatusResponse, type CoordinatorChiefWakeRequest, type CoordinatorDisplayMode,
+  type CoordinatorActionCardView, type CoordinatorCardDecideRequest,
+  type CoordinatorChiefStatusResponse, type CoordinatorDisplayMode,
   type CoordinatorIntakeEnqueueRequest, type CoordinatorIntakeJobView, type CoordinatorMode,
   type CoordinatorStatusResponse, type CoordinatorWorkspaceTab, type DetectedRunner,
   type Dispatch, type DryRunResult, type LogsResponse, type ModeRequest, type ResumeRequest, type RunnersConfig,
@@ -76,11 +76,9 @@ export interface CoordinatorOverlayViewProps {
   onResumeInterrupted?: (dispatches: Dispatch[]) => Promise<unknown> | void;
   onSaveRunners: (cfg: RunnersConfig) => Promise<unknown> | void; onDryRun: (id: string) => Promise<DryRunResult | null>;
   chiefStatus?: CoordinatorChiefStatusResponse | null; cards?: CoordinatorActionCardView[]; cardsStateDigest?: string;
-  intakeJobs?: CoordinatorIntakeJobView[]; chatEntries?: ChiefChatEntry[]; expiredCardIds?: Record<number, string>;
+  intakeJobs?: CoordinatorIntakeJobView[]; expiredCardIds?: Record<number, string>;
   chiefProfile?: string; intakeProfile?: string;
   onChangeChiefProfile?: (profileId: string) => void; onChangeIntakeProfile?: (profileId: string) => void;
-  onWakeChief?: (req: CoordinatorChiefWakeRequest) => Promise<unknown> | void;
-  onResetChiefSession?: (reason?: string) => Promise<unknown> | void;
   onDecideCard?: (id: number, req: CoordinatorCardDecideRequest) => Promise<unknown> | void;
   onRebuildExpiredCard?: (card: CoordinatorActionCardView) => Promise<unknown> | void;
   onEnqueueIntake?: (req: CoordinatorIntakeEnqueueRequest) => Promise<unknown> | void;
@@ -514,10 +512,9 @@ export function CoordinatorOverlay({
       onResumeDispatch={chief.resumeDispatch} onResumeInterrupted={chief.resumeInterrupted}
       onSaveRunners={coord.saveRunners} onDryRun={coord.dryRunRunner}
       chiefStatus={chief.chiefStatus} cards={chief.cards} cardsStateDigest={chief.cardsStateDigest}
-      intakeJobs={chief.intakeJobs} chatEntries={chief.chatEntries} expiredCardIds={chief.expiredCardIds}
+      intakeJobs={chief.intakeJobs} expiredCardIds={chief.expiredCardIds}
       chiefProfile={chief.chiefProfile} intakeProfile={chief.intakeProfile}
       onChangeChiefProfile={chief.setChiefProfile} onChangeIntakeProfile={chief.setIntakeProfile}
-      onWakeChief={chief.wakeChief} onResetChiefSession={chief.resetSession}
       onDecideCard={chief.decideCard} onRebuildExpiredCard={chief.rebuildExpiredCard}
       onEnqueueIntake={chief.enqueueIntake} onMarkChiefRead={chief.markRead}
       autonomy={autonomyCtl.autonomy} onUpdateAutonomy={autonomyCtl.updateAutonomy}

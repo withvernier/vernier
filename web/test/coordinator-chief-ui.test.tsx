@@ -12,7 +12,6 @@ import {
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AgentChatOverlayView } from "@/features/coordinator/agent-chat-overlay";
 import { CoordinatorActionCards } from "@/features/coordinator/coordinator-action-cards";
-import { CoordinatorChiefChat } from "@/features/coordinator/coordinator-chief-chat";
 import {
   DispatchCardRow,
   ResumeInterruptedBar,
@@ -25,10 +24,7 @@ import {
 } from "@/features/coordinator/coordinator-log-viewer";
 import { CoordinatorOverlayView } from "@/features/coordinator/coordinator-overlay";
 import { CoordinatorRunnersPanel } from "@/features/coordinator/coordinator-runners-panel";
-import {
-  canResumeDispatch,
-  type ChiefChatEntry,
-} from "@/features/coordinator/types";
+import { canResumeDispatch } from "@/features/coordinator/types";
 import {
   attachChiefCoordinatorSSE,
   getChiefUnreadCount,
@@ -52,14 +48,37 @@ afterEach(() => {
   markChiefRead();
 });
 
+function makeEntries(instruction: string, summary: string) {
+  return buildChatEntriesFromTurns([
+    {
+      id: 3,
+      session_id: 7,
+      trigger_batch_id: "b1",
+      trigger_kinds: ["operator"],
+      trigger_rev: 42,
+      input_digest: "d1",
+      packet_bytes: 512,
+      status: "completed",
+      started_at: "2026-12-16T18:00:00Z",
+      ended_at: "2026-12-16T18:01:00Z",
+      operator_instruction: instruction,
+      turn_summary: summary,
+      raw_output_blob_sha256: "abcdef1234567890",
+    },
+  ]);
+}
+
 describe("Chief Coordinator Chat, Action Cards, and SSE", () => {
   it("renders Chief chat session status, reset button, inline Action Cards with foil, and zero LLM percentages", () => {
-    const entries: ChiefChatEntry[] = [
-      { id: "op-1", role: "operator", text: "Проверь очередь задач", timestamp: "2026-12-16T18:00:00Z" },
-      { id: "turn-3", role: "chief", text: "Подготовлена карточка запуска VRN-389.", timestamp: "2026-12-16T18:01:00Z" },
-    ];
+    const entries = makeEntries("Проверь очередь задач", "Подготовлена карточка запуска VRN-389.");
     const html = renderToStaticMarkup(
-      React.createElement(CoordinatorChiefChat, {
+      React.createElement(AgentChatOverlayView, {
+        sessions: [makeChiefStatus().session!],
+        selectedSessionId: null,
+        onSelectSession: () => {},
+        runners: [],
+        onChangeChiefProfile: () => {},
+        onClose: () => {},
         chiefStatus: makeChiefStatus(),
         cards: [makeCard()],
         cardsStateDigest: "digest-sha-v1",
@@ -74,11 +93,16 @@ describe("Chief Coordinator Chat, Action Cards, and SSE", () => {
       }),
     );
 
-    expect(html).toContain('data-coordinator-chief-chat="true"');
+    expect(html).toContain('data-agent-chat-overlay="true"');
     expect(html).toContain("cli:cli-sess-chief");
-    expect(html).toContain('data-chief-session-reset="true"');
-    expect(html).toContain("Сбросить сессию");
+    expect(html).toContain('data-agent-chat-new-session="true"');
+    expect(html).toContain("Новая сессия");
+    expect(html).toContain("Активна");
+    expect(html).toContain("3/12 ход.");
+    expect(html).toContain("Проверены 2 активные ветки, конфликтов нет.");
     expect(html).toContain("Проверь очередь задач");
+    expect(html).toContain('data-agent-chat-inline-cards="3"');
+    expect(html).not.toContain('data-agent-chat-standalone-card="11"');
     expect(html).toContain('data-action-card="11"');
     expect(html).toContain('data-action-card-accept="11"');
     expect(html).toContain('data-action-card-reject="11"');
@@ -108,6 +132,30 @@ describe("Chief Coordinator Chat, Action Cards, and SSE", () => {
     expect(html).toContain('data-action-card-expired="11"');
     expect(html).toContain('data-action-card-rebuild="11"');
     expect(html).toContain("Пересобрать");
+    expect(html).not.toContain('data-action-card-accept="11"');
+    expect(html).not.toContain('data-action-card-reject="11"');
+  });
+
+  it("filters archived cards only when active cards exist outside compact mode", () => {
+    const archived = makeCard({ id: 12, status: "accepted" });
+    const cards = [makeCard(), archived];
+    const render = (compact: boolean, items = cards) => renderToStaticMarkup(
+      <CoordinatorActionCards
+        cards={items}
+        compact={compact}
+        enabled
+        busyAction={null}
+        onDecide={() => {}}
+      />,
+    );
+
+    const active = render(false);
+    expect(active).toContain('data-action-card-accept="11"');
+    expect(active).not.toContain('data-action-card="12"');
+    for (const html of [render(true), render(false, [archived])]) {
+      expect(html).toContain('data-action-card="12"');
+      expect(html).not.toContain('data-action-card-accept="12"');
+    }
   });
 
   it("subscribes to coordinator_turn, coordinator_card, coordinator_intake SSE events and tracks unread pill indicator", () => {
@@ -356,23 +404,7 @@ describe("Quarantined Intake, Resume Dispatch, Readable stream-json, and 3 Runne
   });
 
   it("renders fullscreen AgentChatOverlayView with MarkdownProse, code copy header, inline Action Cards, and fetches persistent history", async () => {
-    const entries = buildChatEntriesFromTurns([
-      {
-        id: 3,
-        session_id: 7,
-        trigger_batch_id: "b1",
-        trigger_kinds: ["operator"],
-        trigger_rev: 42,
-        input_digest: "d1",
-        packet_bytes: 512,
-        status: "completed",
-        started_at: "2026-12-16T18:00:00Z",
-        ended_at: "2026-12-16T18:01:00Z",
-        operator_instruction: "Проверь готовность VRN-389",
-        turn_summary: "Всё готово.\n\n```ts\nconst ok = true;\n```",
-        raw_output_blob_sha256: "abcdef1234567890",
-      },
-    ]);
+    const entries = makeEntries("Проверь готовность VRN-389", "Всё готово.\n\n```ts\nconst ok = true;\n```");
     expect(entries.map((e) => e.role)).toEqual(["operator", "chief"]);
 
     const chatHtml = renderToStaticMarkup(

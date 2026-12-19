@@ -6,6 +6,7 @@ import * as React from "react";
 import { Status } from "@/components/dice/status";
 import { AgentChatComposer } from "@/components/ui/agent-chat-composer";
 import { Button } from "@/components/ui/button";
+import { CopyChip } from "@/components/ui/copy-chip";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { cn } from "@/lib/cn";
 import { type MessageKey, t, useT } from "@/lib/i18n";
@@ -135,6 +136,7 @@ function useAgentChatController(p: ViewProps) {
   const timeline = React.useMemo(() => buildChatTimeline(live.visibleEntries, p.cards), [live.visibleEntries, p.cards]);
   const visibleTimeline = onlyCards ? timeline.filter((it) => it.kind === "card" || it.turnCards.length > 0) : timeline;
   const { scrollEndRef, scrollFadeRef, handleScroll, pinToBottom } = useSmartChatAutoScroll({
+    fadeSize: 26,
     isStreamingText: Boolean(live.activeLiveTurn?.streamedText),
     triggerKey: `${timeline.length}:${live.isRunning ? 1 : 0}:${live.activeLiveTurn?.streamedText.length ?? 0}:${live.activeLiveTurn?.steps.length ?? 0}`,
   });
@@ -241,6 +243,13 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
         <>
           {sess && <Status variant={stVar} ping={ctl.isRunning}>{stTxt}</Status>}
           {meta && <span className="font-mono text-[11px] text-muted-foreground">{meta}</span>}
+          {sess?.cli_session_id && (
+            <CopyChip
+              className="hidden xl:inline-flex"
+              value={sess.cli_session_id}
+              display={`cli:${sess.cli_session_id.slice(0, 14)}`}
+            />
+          )}
         </>
       }
       actions={
