@@ -1,11 +1,9 @@
 package coordinator
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"slices"
 	"strings"
@@ -297,22 +295,21 @@ func BuildChiefPromptForLocale(packetJSON []byte, ephemeralIntake bool, locale s
 
 // ParseChiefTurnOutput parses a Chief response containing ```vrn-actions (or strict JSON).
 func ParseChiefTurnOutput(raw string) (ChiefTurnOutput, error) {
-	payload, err := extractVrnActionsPayload(raw)
-	if err != nil {
-		return ChiefTurnOutput{}, err
+	text := outputText(raw)
+	if text == "" {
+		return ChiefTurnOutput{}, errors.New("empty chief output")
+	}
+	payload, ok := chiefPayload(text, "vrn-actions")
+	if !ok {
+		return ChiefTurnOutput{}, errors.New("missing ```vrn-actions JSON block in chief output")
 	}
 	normalized, err := ValidateAndNormalizeChiefTurnOutputJSON([]byte(payload))
 	if err != nil {
 		return ChiefTurnOutput{}, err
 	}
 	var out ChiefTurnOutput
-	dec := json.NewDecoder(bytes.NewReader(normalized))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
-		return ChiefTurnOutput{}, fmt.Errorf("invalid vrn-actions JSON: %w", err)
-	}
-	if err := dec.Decode(new(any)); !errors.Is(err, io.EOF) {
-		return ChiefTurnOutput{}, errors.New("invalid vrn-actions JSON: trailing data")
+	if err := decodeActionsJSON(normalized, &out, false); err != nil {
+		return ChiefTurnOutput{}, err
 	}
 	out.TurnSummary = strings.TrimSpace(out.TurnSummary)
 	if out.Silent {
@@ -324,42 +321,6 @@ func ParseChiefTurnOutput(raw string) (ChiefTurnOutput, error) {
 		return ChiefTurnOutput{}, fmt.Errorf("vrn-actions returned %d cards (limit %d)", len(out.ActionCards), MaxChiefCardsPerTurn)
 	}
 	return out, nil
-}
-
-func extractVrnActionsPayload(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", errors.New("empty chief output")
-	}
-	var env struct {
-		Result string `json:"result"`
-	}
-	if strings.HasPrefix(trimmed, "{") && json.Unmarshal([]byte(trimmed), &env) == nil && strings.TrimSpace(env.Result) != "" {
-		trimmed = strings.TrimSpace(env.Result)
-	}
-	for _, tag := range []string{"vrn-actions", "json"} {
-		if block, ok := extractFencedBlock(trimmed, tag); ok {
-			return block, nil
-		}
-	}
-	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		return trimmed, nil
-	}
-	return "", errors.New("missing ```vrn-actions JSON block in chief output")
-}
-
-func extractFencedBlock(text, tag string) (string, bool) {
-	marker := "```" + strings.ToLower(tag)
-	start := strings.Index(strings.ToLower(text), marker)
-	if start < 0 {
-		return "", false
-	}
-	if _, rest, ok := strings.Cut(text[start+len(marker):], "\n"); ok {
-		if body, _, closed := strings.Cut(rest, "```"); closed {
-			return strings.TrimSpace(body), true
-		}
-	}
-	return "", false
 }
 
 // BuildCompactionSummary deterministically folds active schedule state and public open cards for handoff.

@@ -1,14 +1,12 @@
 package coordinator
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -548,13 +546,7 @@ func validateExtractFields(intent, suggestedTask string, claims []IntakeClaim, r
 }
 
 func decodeStrictIntake(raw string, dst any, schemaName string) error {
-	trimmed := strings.TrimSpace(raw)
-	var env struct {
-		Result string `json:"result"`
-	}
-	if strings.HasPrefix(trimmed, "{") && json.Unmarshal([]byte(trimmed), &env) == nil && strings.TrimSpace(env.Result) != "" {
-		trimmed = strings.TrimSpace(env.Result)
-	}
+	trimmed := outputText(raw)
 	if strings.HasPrefix(trimmed, "```") {
 		if nl := strings.IndexByte(trimmed, '\n'); nl >= 0 {
 			trimmed = trimmed[nl+1:]
@@ -566,14 +558,12 @@ func decodeStrictIntake(raw string, dst any, schemaName string) error {
 	if trimmed == "" || !strings.HasPrefix(trimmed, "{") || !strings.HasSuffix(trimmed, "}") {
 		return &IntakeValidationError{Reason: "ответ Контура 1 не является одиночным JSON-объектом"}
 	}
-	dec := json.NewDecoder(bytes.NewReader([]byte(trimmed)))
-	dec.DisallowUnknownFields()
-	var extra any
-	if err := dec.Decode(dst); err != nil {
-		return &IntakeValidationError{Reason: "нарушение JSON Schema " + schemaName + ": " + err.Error()}
-	}
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return &IntakeValidationError{Reason: "нарушение JSON Schema " + schemaName + ": лишние данные после JSON"}
+	if err := decodeOutputJSON([]byte(trimmed), dst, false); err != nil {
+		reason := err.Error()
+		if err == errTrailingOutput {
+			reason = "лишние данные после JSON"
+		}
+		return &IntakeValidationError{Reason: "нарушение JSON Schema " + schemaName + ": " + reason}
 	}
 	return nil
 }
