@@ -130,6 +130,7 @@ func assess(ctx context.Context, s Snapshot, requestedHolder string, opts Option
 			report.Compatible = append(report.Compatible, Part{
 				Task:      t.Key(),
 				Title:     t.Title,
+				Priority:  t.Priority,
 				Part:      p.Key,
 				Plan:      t.Plan,
 				Repo:      t.Repo,

@@ -180,7 +180,7 @@ func (e *deskChiefEngine) generateJournalDigest(ctx context.Context, req Coordin
 
 	execRes, execErr := e.resolveExecutor().ExecuteTurn(ctx, coordinator.ChiefExecRequest{
 		ProfileID: profileID, Profile: profile, WorkDir: e.projectWorkDir(),
-		Prompt: prompt, ResumeSessionID: "", Ephemeral: true, Timeout: coordinator.DefaultChiefTurnTimeout,
+		Prompt: prompt, ResumeSessionID: "", Ephemeral: true, Timeout: e.app.coordinatorEngine().executionConfig().ChiefExecutionTimeout(),
 	})
 	var digestTitle, digestBody string
 	var digestRefs []string

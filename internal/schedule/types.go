@@ -129,20 +129,21 @@ func (p PartSpec) CriticalStep() string {
 
 // Task describes one task in a Snapshot.
 type Task struct {
-	ID      string     `json:"id"`
-	Title   string     `json:"title"`
-	Kind    string     `json:"kind"`
-	Repo    string     `json:"repo"`
-	Branch  string     `json:"branch"`
-	Parent  string     `json:"parent"`
-	State   string     `json:"state"`
-	Verdict string     `json:"verdict"`
-	Number  int64      `json:"number"`
-	Plan    int64      `json:"plan"`
-	Request int64      `json:"request"`
-	Runs    []Run      `json:"runs"`
-	Parts   []PartSpec `json:"parts"`
-	History []Review   `json:"history"`
+	ID       string     `json:"id"`
+	Title    string     `json:"title"`
+	Kind     string     `json:"kind"`
+	Repo     string     `json:"repo"`
+	Branch   string     `json:"branch"`
+	Parent   string     `json:"parent"`
+	State    string     `json:"state"`
+	Verdict  string     `json:"verdict"`
+	Number   int64      `json:"number"`
+	Plan     int64      `json:"plan"`
+	Request  int64      `json:"request"`
+	Runs     []Run      `json:"runs"`
+	Parts    []PartSpec `json:"parts"`
+	History  []Review   `json:"history"`
+	Priority string     `json:"priority,omitempty"`
 }
 
 // Key returns the human-readable VRN-N key for the task.
@@ -162,6 +163,7 @@ type Report struct {
 type Part struct {
 	Task      string     `json:"task"`
 	Title     string     `json:"title,omitempty"`
+	Priority  string     `json:"priority,omitempty"`
 	Part      string     `json:"part"`
 	Plan      int64      `json:"plan"`
 	Repo      string     `json:"repo,omitempty"`

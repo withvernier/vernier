@@ -99,17 +99,17 @@ type CoalescedEvent struct {
 
 // CoalescedBatch is the deterministic event batch handed to Chief Coordinator synthesis.
 type CoalescedBatch struct {
-	BatchID        string           `json:"batch_id"`
-	Priority       EventPriority    `json:"priority"`
-	TriggerKinds   []string         `json:"trigger_kinds"`
-	TriggerRev     int64            `json:"trigger_rev"`
+	BatchID           string           `json:"batch_id"`
+	Priority          EventPriority    `json:"priority"`
+	TriggerKinds      []string         `json:"trigger_kinds"`
+	TriggerRev        int64            `json:"trigger_rev"`
 	StateDigest       string           `json:"state_digest,omitempty"`
 	HasOperatorMsg    bool             `json:"has_operator_message"`
 	HasUrgentFriction bool             `json:"has_urgent_friction,omitempty"`
 	RawEventCount     int              `json:"raw_event_count"`
-	Events         []CoalescedEvent `json:"events"`
-	FirstEventAt   time.Time        `json:"first_event_at"`
-	FlushedAt      time.Time        `json:"flushed_at"`
+	Events            []CoalescedEvent `json:"events"`
+	FirstEventAt      time.Time        `json:"first_event_at"`
+	FlushedAt         time.Time        `json:"flushed_at"`
 }
 
 // CoalescerStats exposes live counters for observability and /api/coordinator/chief/status.
@@ -152,6 +152,7 @@ type EventCoalescer struct {
 	batchPriority                                           EventPriority
 	hasOperatorMsg, hasUrgentFriction, started              bool
 	latestEventDigest, lastProcessedDigest                  string
+	batchWindow                                             time.Duration
 	firstEventAt, deadline, maxDeadline                     time.Time
 	batchesFlushed, eventsIngested, eventsCollapsed         int64
 	droppedSelfTrigger, suppressedQuiet, suppressedCooldown int64
@@ -161,9 +162,9 @@ type EventCoalescer struct {
 
 // NewEventCoalescer initializes an EventCoalescer with ADR-0021 defaults and bounds.
 func NewEventCoalescer(cfg CoalescerConfig) *EventCoalescer {
-	cfg.CoalesceWindow = max(500*time.Millisecond, min(60*time.Second, cmp.Or(max(time.Duration(0), cfg.CoalesceWindow), DefaultCoalesceWindow)))
-	cfg.P1Window = max(time.Millisecond, min(min(DefaultP1Window, cfg.CoalesceWindow), cmp.Or(max(time.Duration(0), cfg.P1Window), DefaultP1Window)))
-	cfg.MaxWait = max(cfg.CoalesceWindow, cmp.Or(max(time.Duration(0), cfg.MaxWait), DefaultMaxWait))
+	cfg.CoalesceWindow = normalizeCoalesceWindow(cfg.CoalesceWindow)
+	cfg.P1Window = max(time.Millisecond, min(DefaultP1Window, cmp.Or(max(time.Duration(0), cfg.P1Window), DefaultP1Window)))
+	cfg.MaxWait = cmp.Or(max(time.Duration(0), cfg.MaxWait), DefaultMaxWait)
 	cfg.DedupeCooldown = max(time.Duration(0), cfg.DedupeCooldown)
 	if cfg.Now == nil {
 		cfg.Now = time.Now
@@ -177,6 +178,18 @@ func NewEventCoalescer(cfg CoalescerConfig) *EventCoalescer {
 		pending: make(map[coalesceKey]*CoalescedEvent), batchPriority: PriorityP3,
 		dedupeHistory: make(map[string]dedupeRecord), wake: make(chan struct{}, 1),
 	}
+}
+
+func normalizeCoalesceWindow(window time.Duration) time.Duration {
+	return max(500*time.Millisecond, min(60*time.Second, cmp.Or(max(time.Duration(0), window), DefaultCoalesceWindow)))
+}
+
+// SetCoalesceWindow applies the saved window to the next batch. A pending batch
+// retains its deadlines and can still be expedited by a P0 or P1 event.
+func (c *EventCoalescer) SetCoalesceWindow(window time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.cfg.CoalesceWindow = normalizeCoalesceWindow(window)
 }
 
 // Budget returns the underlying InterventionBudget tracker.
@@ -255,8 +268,9 @@ func (c *EventCoalescer) mergePendingLocked(ev CoalescerEvent, kind string, prio
 
 func (c *EventCoalescer) updateScheduleLocked(now time.Time, prio EventPriority) {
 	if c.firstEventAt.IsZero() {
-		c.firstEventAt, c.maxDeadline, c.batchPriority = now, now.Add(c.cfg.MaxWait), prio
-		win := [...]time.Duration{0, c.cfg.P1Window, c.cfg.CoalesceWindow, c.cfg.CoalesceWindow}[min(PriorityP3, max(PriorityP0, prio))]
+		c.batchWindow = c.cfg.CoalesceWindow
+		c.firstEventAt, c.maxDeadline, c.batchPriority = now, now.Add(max(c.cfg.MaxWait, c.batchWindow)), prio
+		win := [...]time.Duration{0, min(c.cfg.P1Window, c.batchWindow), c.batchWindow, c.batchWindow}[min(PriorityP3, max(PriorityP0, prio))]
 		c.deadline = minTime(now.Add(win), c.maxDeadline)
 		return
 	}
@@ -264,9 +278,9 @@ func (c *EventCoalescer) updateScheduleLocked(now time.Time, prio EventPriority)
 	if c.batchPriority == PriorityP0 {
 		c.deadline = now
 	} else if prio == PriorityP1 {
-		c.deadline = minTime(c.deadline, minTime(now.Add(c.cfg.P1Window), c.maxDeadline))
+		c.deadline = minTime(c.deadline, minTime(now.Add(min(c.cfg.P1Window, c.batchWindow)), c.maxDeadline))
 	} else if c.batchPriority > PriorityP1 {
-		c.deadline = minTime(now.Add(c.cfg.CoalesceWindow), c.maxDeadline)
+		c.deadline = minTime(now.Add(c.batchWindow), c.maxDeadline)
 	}
 }
 

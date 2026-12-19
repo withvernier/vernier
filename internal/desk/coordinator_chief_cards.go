@@ -160,7 +160,7 @@ func (e *deskChiefEngine) buildStateSnapshot(ctx context.Context, q *dbgen.Queri
 	for _, p := range report.Compatible {
 		compatible = append(compatible, coordinator.ChiefSchedulePart{
 			TaskKey: p.Task, PartKey: p.Part, Title: p.Title, Repo: p.Repo,
-			PlanVersion: p.Plan, Priority: schedule.Priority(p.Title),
+			PlanVersion: p.Plan, Priority: p.PriorityTier(),
 			DispatchID: dispatchIDByKey[p.Task+":"+p.Part], Paths: slices.Clone(p.Paths),
 		})
 	}
@@ -250,6 +250,7 @@ func (e *deskChiefEngine) computeScheduleReportWithState(ctx context.Context) (s
 	if ab := e.app.activeBranch(); ab != "" {
 		snap.ActiveBranch = ab
 	}
+	e.app.coordinatorEngine().applyTaskPriorities(&snap)
 	snap.LoadRepoDerivedPaths(ctx)
 	report := schedule.Build(ctx, snap, "", schedule.Options{})
 	if report.Failure != nil {

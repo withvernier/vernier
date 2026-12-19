@@ -112,20 +112,21 @@ func toScheduleTask(t task) schedule.Task {
 		})
 	}
 	return schedule.Task{
-		ID:      t.ID,
-		Title:   t.Title,
-		Kind:    t.Kind,
-		Repo:    t.Repo,
-		Branch:  t.Branch,
-		Parent:  t.Parent,
-		State:   t.State,
-		Verdict: t.Verdict,
-		Number:  t.Number,
-		Plan:    t.Plan,
-		Request: t.Request,
-		Runs:    runs,
-		Parts:   parts,
-		History: history,
+		ID:       t.ID,
+		Title:    t.Title,
+		Priority: t.Priority,
+		Kind:     t.Kind,
+		Repo:     t.Repo,
+		Branch:   t.Branch,
+		Parent:   t.Parent,
+		State:    t.State,
+		Verdict:  t.Verdict,
+		Number:   t.Number,
+		Plan:     t.Plan,
+		Request:  t.Request,
+		Runs:     runs,
+		Parts:    parts,
+		History:  history,
 	}
 }
 

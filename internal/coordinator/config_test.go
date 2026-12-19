@@ -265,3 +265,69 @@ func TestValidateCoordinatorConfigWaveBudgetBounds(t *testing.T) {
 		}
 	}
 }
+
+func TestCoordinatorExecutionConfigPrecedence(t *testing.T) {
+	dir := makePrivateDir(t)
+	globalPath := filepath.Join(dir, CoordinatorConfigFilename)
+	projectPath := filepath.Join(dir, "project.yaml")
+	writeFileMode(t, globalPath, `chief_timeout: 70s
+chief_deep_analysis_timeout: 4m
+part_retry_cap: 3
+projects:
+  example:
+    chief_timeout: 80s
+    intake_timeout: 50s
+    task_priorities:
+      VRN-12: P2
+`, 0o600)
+	writeFileMode(t, projectPath, `chief_timeout: 85s
+part_retry_cap: 4
+task_priorities:
+  VRN-13: P0
+`, 0o600)
+	cfg, err := LoadCoordinatorConfig(LoadOptions{
+		ConfigDir: dir, ProjectKey: "example", ProjectConfigPath: projectPath,
+		Environ: func() []string { return []string{"VRN_COORDINATOR_CHIEF_TIMEOUT=95s"} },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.ChiefTurnTimeout(CoalescedBatch{}, ""); got != 95*time.Second {
+		t.Fatalf("normal Chief timeout=%s, want 95s", got)
+	}
+	if got := cfg.ChiefTurnTimeout(CoalescedBatch{}, "analyze"); got != 4*time.Minute {
+		t.Fatalf("deep Chief timeout=%s, want 4m", got)
+	}
+	if cfg.IntakeExecutionTimeout() != 50*time.Second || cfg.EffectivePartRetryCap() != 4 {
+		t.Fatalf("unexpected intake timeout %s or cap %d", cfg.IntakeExecutionTimeout(), cfg.EffectivePartRetryCap())
+	}
+	if len(cfg.TaskPriorities) != 1 || cfg.TaskPriorities["VRN-13"] != "P0" {
+		t.Fatalf("task priorities = %v, want the project file's mapping", cfg.TaskPriorities)
+	}
+	other, err := LoadCoordinatorConfig(LoadOptions{ConfigDir: dir, ProjectKey: "another", Environ: func() []string { return nil }})
+	if err != nil || len(other.TaskPriorities) != 0 {
+		t.Fatalf("another project inherited priorities: %v (%v)", other.TaskPriorities, err)
+	}
+}
+
+func TestCoordinatorExecutionConfigRejectsInvalidLimits(t *testing.T) {
+	for _, tc := range []struct{ content, key string }{
+		{"chief_timeout: 0s", "chief_timeout"},
+		{"chief_deep_analysis_timeout: 31m", "chief_deep_analysis_timeout"},
+		{"intake_timeout: -1s", "intake_timeout"},
+		{"part_retry_cap: 0", "part_retry_cap"},
+		{"part_retry_cap: 11", "part_retry_cap"},
+		{"task_priorities: {VRN-1: P4}", "task_priorities"},
+		{"task_priorities: {VRN-0: P1}", "task_priorities"},
+	} {
+		t.Run(tc.content, func(t *testing.T) {
+			dir := makePrivateDir(t)
+			path := filepath.Join(dir, "project.yaml")
+			writeFileMode(t, path, tc.content+"\n", 0o600)
+			_, err := LoadCoordinatorConfig(LoadOptions{ConfigDir: dir, ProjectConfigPath: path, Environ: func() []string { return nil }})
+			if err == nil || !strings.Contains(err.Error(), tc.key) || !strings.Contains(err.Error(), path) {
+				t.Fatalf("wanted path and key in validation error, got %v", err)
+			}
+		})
+	}
+}

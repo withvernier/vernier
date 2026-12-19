@@ -102,7 +102,15 @@ func (e *deskChiefEngine) start() {
 	e.cancel = cancel
 	e.mu.Unlock()
 
-	if latest, err := dbgen.New(e.app.db).CoordinatorChiefGetLatestCompletedTurn(ctx, e.projectKey()); err == nil && latest.InputDigest != "" {
+	q := dbgen.New(e.app.db)
+	settingsCtx, cancelSettings := context.WithTimeout(ctx, coordinatorRefreshWindow)
+	if settings, err := q.CoordinatorChiefGetSettings(settingsCtx); err == nil {
+		e.coalescer.SetCoalesceWindow(time.Duration(settings.CoalesceWindowMs) * time.Millisecond)
+	} else {
+		logNonFatalErr("chief.load_coalesce_window", err, context.Canceled)
+	}
+	cancelSettings()
+	if latest, err := q.CoordinatorChiefGetLatestCompletedTurn(ctx, e.projectKey()); err == nil && latest.InputDigest != "" {
 		e.coalescer.SetLastProcessedDigest(latest.InputDigest)
 	}
 	if persisted := e.app.intakeEngine().lastSynthesizedIntakeID(ctx); persisted > 0 {
@@ -151,6 +159,7 @@ func (e *deskChiefEngine) onCoalescedBatch(ctx context.Context, batch coordinato
 		logNonFatalErr("chief.get_settings", err, context.Canceled)
 		return
 	}
+	e.coalescer.SetCoalesceWindow(time.Duration(cs.CoalesceWindowMs) * time.Millisecond)
 	if !cs.ChiefEnabled {
 		return
 	}

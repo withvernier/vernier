@@ -36,7 +36,7 @@ func (e *deskChiefEngine) executeMainTurn(
 	}
 	e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_turn", Request: turn.ID, Private: true})
 
-	exec, workDir, turnTimeout := e.resolveExecutor(), e.projectWorkDir(), coordinator.ChiefTurnTimeout(batch, instruction)
+	exec, workDir, turnTimeout := e.resolveExecutor(), e.projectWorkDir(), e.app.coordinatorEngine().executionConfig().ChiefTurnTimeout(batch, instruction)
 	hub := e.streamHub()
 	turnCtx, cancelTurn := context.WithCancel(ctx)
 	hub.BeginTurn(turn.ID, sess.ID, profileID, cancelTurn)
@@ -52,7 +52,7 @@ func (e *deskChiefEngine) executeMainTurn(
 	})
 	cancelled := isChiefTurnCancelled(turnCtx, execErr)
 	if execErr != nil && !cancelled && execRes.ResumeFailed && strings.TrimSpace(sess.CliSessionID) != "" {
-		sess, turn, execRes, execErr, cancelled = e.retryAfterResumeFailure(ctx, q, snap, sess, turn.ID, execRes, execErr, batch, kindsJSON, instruction, profileID, profile, workDir)
+		sess, turn, execRes, execErr, cancelled = e.retryAfterResumeFailure(ctx, q, snap, sess, turn.ID, execRes, execErr, batch, kindsJSON, instruction, profileID, profile, workDir, turnTimeout)
 		activeTurnID = turn.ID
 	}
 	rawBlobSHA := e.storeRawOutputBestEffort(ctx, q, execRes.RawOutput)
@@ -112,7 +112,7 @@ func (e *deskChiefEngine) executeMainTurn(
 func (e *deskChiefEngine) retryAfterResumeFailure(
 	ctx context.Context, q *dbgen.Queries, snap chiefStateSnapshot, sess dbgen.CoordinatorSession,
 	prevTurnID int64, prevRes coordinator.ChiefExecResult, prevErr error,
-	batch coordinator.CoalescedBatch, kindsJSON []byte, instruction, profileID string, profile coordinator.RunnerProfile, workDir string,
+	batch coordinator.CoalescedBatch, kindsJSON []byte, instruction, profileID string, profile coordinator.RunnerProfile, workDir string, turnTimeout time.Duration,
 ) (dbgen.CoordinatorSession, dbgen.CoordinatorTurn, coordinator.ChiefExecResult, error, bool) {
 	hub := e.streamHub()
 	if prevTurnID > 0 {
@@ -150,7 +150,7 @@ func (e *deskChiefEngine) retryAfterResumeFailure(
 	hub.BeginTurn(turn.ID, freshSess.ID, profileID, cancelRetry)
 	res, runErr := e.resolveExecutor().ExecuteTurn(retryCtx, coordinator.ChiefExecRequest{
 		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, deskLocaleFromContext(ctx)),
-		ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: false, Timeout: coordinator.ChiefTurnTimeout(batch, instruction),
+		ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: false, Timeout: turnTimeout,
 		OnEvent: func(ev coordinator.ParsedEvent) { hub.ObserveEvent(turn.ID, ev) },
 	})
 	return freshSess, turn, res, runErr, isChiefTurnCancelled(retryCtx, runErr)
@@ -213,7 +213,7 @@ func (e *deskChiefEngine) runEphemeralIntakeTurn(
 	profileID, profile := e.resolveChiefProfile(snap.chiefSettings, requestedProfile)
 	execRes, execErr := e.resolveExecutor().ExecuteTurn(ctx, coordinator.ChiefExecRequest{
 		ProfileID: profileID, Profile: profile, WorkDir: e.projectWorkDir(),
-		Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, true, deskLocaleFromContext(ctx)), ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: true, Timeout: coordinator.DefaultChiefTurnTimeout,
+		Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, true, deskLocaleFromContext(ctx)), ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: true, Timeout: e.app.coordinatorEngine().executionConfig().ChiefExecutionTimeout(),
 	})
 	rawBlobSHA := e.storeRawOutputBestEffort(ctx, q, execRes.RawOutput)
 	if execErr != nil {

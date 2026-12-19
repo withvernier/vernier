@@ -166,12 +166,16 @@ func LoadCoordinatorConfig(opts LoadOptions) (CoordinatorConfig, error) {
 	}
 
 	if err := ValidateCoordinatorConfig(cfg); err != nil {
-		return CoordinatorConfig{}, err
+		return CoordinatorConfig{}, fmt.Errorf("effective %s: %w", globalPath, err)
 	}
 	return cfg, nil
 }
 
 func applyProjectOverride(cfg *CoordinatorConfig, ov ProjectOverride) {
+	cfg.ExecutionLimits.apply(ov.ExecutionLimits)
+	if ov.TaskPriorities != nil {
+		cfg.TaskPriorities = ov.TaskPriorities
+	}
 	if ov.Mode != "" {
 		cfg.Mode = ov.Mode
 	}
@@ -207,6 +211,9 @@ func loadProjectCoordinatorFile(path string, cfg *CoordinatorConfig) error {
 	var ov ProjectOverride
 	if err := unmarshalStrict(pk, &ov); err != nil {
 		return fmt.Errorf("invalid project override %s: %w", path, err)
+	}
+	if err := validateProjectOverride(path, ov); err != nil {
+		return err
 	}
 	applyProjectOverride(cfg, ov)
 	return nil

@@ -12,7 +12,6 @@ import (
 const (
 	defaultFastFailCleanupWindow = 30 * time.Second
 	coordCleanupGitTimeout       = 10 * time.Second
-	coordinatorPartRetryCap      = 2
 	exitedWithoutSubmitMsg       = "exited_without_submit: процесс завершился с кодом 0 без сдачи части (submit)"
 )
 

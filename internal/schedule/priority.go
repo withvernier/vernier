@@ -28,6 +28,14 @@ func Priority(title string) int {
 	return 1
 }
 
+// PriorityTier uses an explicit valid priority before interpreting the title.
+func (p Part) PriorityTier() int {
+	if len(p.Priority) == 2 && p.Priority[0] == 'P' && p.Priority[1] >= '0' && p.Priority[1] <= '3' {
+		return int(p.Priority[1] - '0')
+	}
+	return Priority(p.Title)
+}
+
 // TierWeight maps a P0..P3 priority tier to its MWIS base weight.
 func TierWeight(priority int) int {
 	switch priority {
@@ -119,7 +127,7 @@ func selectParts(s Snapshot, report *Report, byKey map[string]Task, derived []st
 	ready := report.Compatible
 
 	slices.SortStableFunc(ready, func(a, b Part) int {
-		if p := cmp.Compare(Priority(a.Title), Priority(b.Title)); p != 0 {
+		if p := cmp.Compare(a.PriorityTier(), b.PriorityTier()); p != 0 {
 			return p
 		}
 		if d := cmp.Compare(demand[b.Task+":"+b.Part], demand[a.Task+":"+a.Part]); d != 0 {
@@ -141,7 +149,7 @@ func selectParts(s Snapshot, report *Report, byKey map[string]Task, derived []st
 		if last[p.Task] == key {
 			finalBonus = 5
 		}
-		weights[i] = TierWeight(Priority(p.Title)) + 20*demand[key] + finalBonus
+		weights[i] = TierWeight(p.PriorityTier()) + 20*demand[key] + finalBonus
 	}
 
 	adj := buildConflictGraph(ready, func(repo string) []string { return s.derivedPaths(repo, derived) })

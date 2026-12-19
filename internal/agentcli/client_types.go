@@ -122,6 +122,7 @@ type handoff struct {
 }
 
 type task struct {
+	Priority                                              string                          `json:"priority,omitempty"`
 	MergeCheckWarnings                                    []openspec.PlanPreflightWarning `json:"merge_check_warnings,omitempty"`
 	Runs                                                  []binding
 	Handoffs                                              []handoff

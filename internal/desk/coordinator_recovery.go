@@ -27,8 +27,6 @@ const (
 	coordinatorIntakeRecoveryLimit = 64
 	chiefInterruptedByRestartMsg   = "interrupted_by_restart: ход Шеф-Координатора прерван при перезапуске vrn-desk"
 	chiefRecoveryWakeInstruction   = "Предыдущий ход по сообщению оператора был прерван перезапуском vrn-desk (interrupted_by_restart). Проверь актуальное состояние и заверши ответ в текущей сессии."
-	chiefRecoveryWakeTimeout       = coordinator.DefaultChiefTurnTimeout + 15*time.Second
-	intakeRecoveryJobTimeout       = 2 * time.Minute
 )
 
 var (
@@ -339,6 +337,10 @@ func (c *deskCoordinator) autoResumeInterruptedDispatches(ctx context.Context) {
 		if refusal != "" {
 			continue
 		}
+		blocked, blockErr := c.isPartBlockedForPlan(rCtx, q, part)
+		if blockErr != nil || blocked {
+			continue
+		}
 		resumed, _, launchErr := c.launchAutoResume(rCtx, q, prev, part, settings, runnersCfg, lookPath, sup, eligibility.snap.Rev, &runningCount)
 		if launchErr != nil {
 			log.Printf("coordinator auto-resume error (%s %s dispatch=%d): %v", prev.TaskKey, prev.PartKey, prev.ID, launchErr)
@@ -524,7 +526,7 @@ func (c *deskCoordinator) reconcileOrphanedChiefTurns(ctx context.Context) {
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
-		wakeCtx, wakeCancel := context.WithTimeout(ctx, chiefRecoveryWakeTimeout)
+		wakeCtx, wakeCancel := context.WithTimeout(ctx, chiefRecoveryBudget(c.executionConfig()))
 		defer wakeCancel()
 		if _, wakeErr := c.app.chiefEngine().wake(wakeCtx, CoordinatorChiefWakeRequest{Instruction: chiefRecoveryWakeInstruction, ProfileID: wakeProfileID}); wakeErr != nil && !errors.Is(wakeErr, context.Canceled) {
 			log.Printf("coordinator chief recovery wake error: %v", wakeErr)
