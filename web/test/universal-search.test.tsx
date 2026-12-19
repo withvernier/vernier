@@ -277,6 +277,7 @@ describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordina
     );
   }
 
+  // The starting state now includes suggestions and category filters.
   it("only exposes the input before a query in both languages", () => {
     for (const locale of ["ru", "en"] as const) {
       setLocale(locale, { persist: false, notifyBridge: false });
@@ -284,13 +285,18 @@ describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordina
         const html = panel(query);
         expect(html).toContain('role="combobox"');
         expect(html).toContain('placeholder="' + t("nav.search", {}, locale) + '"');
-        expect(html).toContain('aria-expanded="false"');
-        expect(html).not.toMatch(/<button|role="listbox"|data-search-(filter|preview|item|empty|loading)|<kbd/);
+        expect(html).toContain('aria-expanded="true"');
+        expect(html).toContain('role="listbox"');
+        expect(html).toContain(t("search.filterCommands", {}, locale));
+        expect(html).toContain('data-search-filter="tasks"');
+        expect(html).toContain("Live Reality Graph");
+        expect(html).toContain("VRN-573");
+        expect(html).toContain("ADR-0025");
       }
     }
   });
 
-  it("keeps all commands behind >, with or without a search term", () => {
+  it("offers commands at launch and keeps them separate during text searches", () => {
     expect(panel("graph")).not.toContain("Live Reality Graph");
     expect(panel("graph")).toContain('data-search-empty="true"');
     for (const query of [">", "  >  ", ">gra", "> graph"]) {
@@ -324,7 +330,7 @@ describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordina
     expect(error.serverHits).toEqual([]);
   });
 
-  // Keep the historical case ID. The compact design explicitly excludes these controls.
+  // Filters are back in the palette. These assertions also cover the compact results list.
   it("renders human filter pills, 2-column preview, Ask Chief Coordinator fallback, and zero RAG/BM25 jargon", () => {
     setLocale("en", { persist: false, notifyBridge: false });
     const bridge: UniversalSearchBridge = {
@@ -349,8 +355,8 @@ describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordina
     expect(html).toContain('aria-selected="true"');
     expect(html).toContain('aria-activedescendant=');
     expect(html).toContain("VRN-573");
-    expect(html).not.toContain('role="tablist"');
-    expect(html).not.toContain("data-search-filter");
+    expect(html).toContain('data-search-filter="all"');
+    expect(html).toContain('data-search-filter="commands"');
     expect(html).not.toContain("data-search-preview");
     expect(html).not.toContain("data-search-ask-coordinator");
     expect(html).toContain('role="option"');

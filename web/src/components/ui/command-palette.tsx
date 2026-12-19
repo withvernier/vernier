@@ -1,17 +1,20 @@
 import * as React from "react";
 import { Loader2, Search, X } from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
-import type {
-  UniversalSearchActionInput,
-  UniversalSearchBridge,
-  UniversalSearchItem,
+import {
+  SEARCH_FILTERS,
+  type SearchFilter,
+  type UniversalSearchActionInput,
+  type UniversalSearchBridge,
+  type UniversalSearchItem,
 } from "@/features/search/types";
 import { getUniversalSearchBridge } from "@/features/search/universal-search-bridge";
 import { UniversalSearchResultsList } from "@/features/search/universal-search-list";
-import { mergeUniversalResults, parseSearchInput } from "@/features/search/universal-search-merge";
+import { mergeUniversalResults, parseSearchInput, stripLeadingSearchPrefix } from "@/features/search/universal-search-merge";
 import { useUniversalSearch } from "@/features/search/use-universal-search";
 import { cn } from "@/lib/cn";
-import { useT } from "@/lib/i18n";
+import { type MessageKey, useT } from "@/lib/i18n";
+import { usePaletteDrag } from "./use-palette-drag";
 
 export type CommandAction = UniversalSearchActionInput;
 
@@ -24,9 +27,38 @@ export interface CommandPalettePanelProps {
   universalSearch?: UniversalSearchBridge;
 }
 
-function usePaletteResults(query: string, actions: CommandAction[], bridge?: UniversalSearchBridge) {
+const filterLabel: Record<SearchFilter, MessageKey> = {
+  all: "search.filterAll",
+  tasks: "search.filterTasks",
+  docs: "search.filterDocs",
+  code: "search.filterCode",
+  commands: "search.filterCommands",
+};
+
+function PaletteFilters({ activeFilter, onSelect }: {
+  activeFilter: SearchFilter;
+  onSelect: (filter: SearchFilter) => void;
+}) {
   const tr = useT();
-  const { cleanQuery, effectiveFilter: filter } = parseSearchInput(query, "all");
+  return (
+    <div role="group" aria-label={tr("search.filtersAria")} className="flex shrink-0 gap-1 overflow-x-auto px-3 pb-2">
+      {SEARCH_FILTERS.map(tab => (
+        <button key={tab} type="button" aria-pressed={tab === activeFilter} data-search-filter={tab}
+          onClick={() => onSelect(tab)}
+          className={cn(
+            "shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium focus-visible:outline focus-visible:outline-2",
+            tab === activeFilter ? "bg-surface-subtle text-foreground" : "text-muted-foreground hover:bg-surface-subtle hover:text-foreground",
+          )}>
+          {tr(filterLabel[tab])}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function usePaletteResults(query: string, selectedFilter: SearchFilter, actions: CommandAction[], bridge?: UniversalSearchBridge) {
+  const tr = useT();
+  const { cleanQuery, effectiveFilter: filter } = parseSearchInput(query, selectedFilter);
   const { serverHits, isLoading, failed } = useUniversalSearch({
     cleanQuery,
     filter,
@@ -44,7 +76,7 @@ function usePaletteResults(query: string, actions: CommandAction[], bridge?: Uni
     }),
     [actions, serverHits, cleanQuery, filter, bridge, tr],
   );
-  return { items, isLoading, failed, needsCodeQuery: filter === "code" && cleanQuery.length < 2 };
+  return { items, filter, isLoading, failed, needsCodeQuery: filter === "code" && cleanQuery.length < 2 };
 }
 
 export function CommandPalettePanel({
@@ -59,17 +91,24 @@ export function CommandPalettePanel({
   }, []);
   const listId = React.useId();
   const [query, setQuery] = React.useState(initialQuery);
+  const [selectedFilter, setFilter] = React.useState<SearchFilter>("all");
+  const drag = usePaletteDrag();
   const [selection, setSelection] = React.useState<string>();
-  const { items, isLoading, failed, needsCodeQuery } = usePaletteResults(
-    query, actions, universalSearch ?? getUniversalSearchBridge(actions),
+  const { items, filter, isLoading, failed, needsCodeQuery } = usePaletteResults(
+    query, selectedFilter, actions, universalSearch ?? getUniversalSearchBridge(actions),
   );
-  const expanded = Boolean(query.trim());
+  const expanded = Boolean(query.trim()) || items.length > 0 || filter !== "all";
   // A late server response may reorder local matches. Keep the user's choice.
   const index = Math.max(0, items.findIndex(item => item.canonicalKey === selection));
   const active = items[index];
   const changeQuery = (text: string) => {
     setSelection(undefined);
     setQuery(text);
+  };
+  const selectFilter = (next: SearchFilter) => {
+    setFilter(next);
+    changeQuery(stripLeadingSearchPrefix(query));
+    inputRef.current?.focus();
   };
   const activate = (item: UniversalSearchItem) => {
     onClose();
@@ -96,6 +135,7 @@ export function CommandPalettePanel({
 
   return (
     <div
+      ref={drag.panelRef}
       data-slot="command-palette"
       data-universal-search="true"
       className={cn(
@@ -105,7 +145,10 @@ export function CommandPalettePanel({
       )}
     >
       <div className="flex h-[58px] shrink-0 items-center gap-3 px-4 sm:px-5">
-        <Search aria-hidden="true" strokeWidth={1.8} className="size-6 shrink-0 text-muted-foreground" />
+        <div {...drag.handle} data-search-drag-handle="true"
+          className="-ml-2 flex size-10 shrink-0 touch-none cursor-grab select-none items-center justify-center active:cursor-grabbing">
+          <Search aria-hidden="true" strokeWidth={1.8} className="size-6 text-muted-foreground" />
+        </div>
         <input
           ref={inputRef}
           type="text"
@@ -128,7 +171,7 @@ export function CommandPalettePanel({
           className="h-full min-w-0 flex-1 bg-transparent text-[20px] tracking-tight text-foreground outline-none placeholder:text-muted-foreground/80 sm:text-[22px]"
         />
         {isLoading && <Loader2 aria-hidden="true" data-search-loading="true" className="size-4 shrink-0 animate-spin text-muted-foreground" />}
-        {expanded && (
+        {Boolean(query) && (
           <button type="button" aria-label={tr("search.clearQueryAria")}
             onMouseDown={event => event.preventDefault()}
             onClick={() => { changeQuery(""); inputRef.current?.focus(); }}
@@ -137,6 +180,7 @@ export function CommandPalettePanel({
           </button>
         )}
       </div>
+      <PaletteFilters activeFilter={filter} onSelect={selectFilter} />
       {expanded && (
         <UniversalSearchResultsList
           listId={listId} items={items} activeIndex={index}

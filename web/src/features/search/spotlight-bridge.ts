@@ -72,15 +72,13 @@ function displayText(value: string) {
 function publicRows(
   results: UniversalSearchItem[],
   session: Session,
-  commands: boolean,
   allocateID: () => string,
 ): SpotlightRow[] {
   return results
     .filter(
       (item) =>
         !item.isPrivate &&
-        item.label.trim() &&
-        (item.category === "commands") === commands,
+        item.label.trim(),
     )
     .slice(0, MAX_RESULTS)
     .map((item) => {
@@ -123,8 +121,7 @@ export function installSpotlightBridge(
         disposed ||
         typeof token !== "string" ||
         !token.trim() ||
-        typeof query !== "string" ||
-        !query.trim()
+        typeof query !== "string"
       )
         return empty;
       const session: Session = {
@@ -168,7 +165,7 @@ export function installSpotlightBridge(
         error = true;
         results = merge([]);
       }
-      const items = publicRows(results, session, commands, () =>
+      const items = publicRows(results, session, () =>
         String(++nextId),
       );
       return { items, error };

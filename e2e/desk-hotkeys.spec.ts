@@ -74,3 +74,45 @@ test("Desk routes keyboard commands to the active layer once", async ({ page, op
   await page.keyboard.press("1");
   await expect(expose).toHaveCount(0);
 });
+
+test("Desk search shows starter options and moves without losing the selected filter", async ({ page, openDesk }, info) => {
+  await openDesk("#task-280");
+  await page.keyboard.press("Control+k");
+  const palette = page.locator('[data-slot="command-palette"]');
+  const input = palette.getByRole("combobox");
+  const list = palette.getByRole("listbox");
+  const filter = (name: string) => palette.locator(`[data-search-filter="${name}"]`);
+  await expect(input).toHaveValue("");
+  await expect(list.locator('[data-search-kind="task"]').first()).toBeVisible();
+  await expect(list.locator('[data-search-kind="command"]').first()).toBeVisible();
+  await expect(filter("all")).toHaveAttribute("aria-pressed", "true");
+  await capture(page, info, "initial-options");
+
+  const handle = (await palette.locator("[data-search-drag-handle]").boundingBox())!;
+  const before = (await palette.boundingBox())!;
+  const x = handle.x + handle.width / 2;
+  const y = handle.y + handle.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 40, y + 64, { steps: 6 });
+  await page.mouse.up();
+  const after = (await palette.boundingBox())!;
+  expect(after.y - before.y).toBeGreaterThan(50);
+  expect(after.x).toBeGreaterThanOrEqual(7);
+  expect(after.x + after.width).toBeLessThanOrEqual(page.viewportSize()!.width - 7);
+  await filter("tasks").click();
+  await expect(filter("tasks")).toHaveAttribute("aria-pressed", "true");
+  await expect(input).toBeFocused();
+  await expect(list.locator('[data-search-kind="command"]')).toHaveCount(0);
+  await expect(list.locator('[data-search-kind="task"]').first()).toBeVisible();
+  expect(Math.abs((await palette.boundingBox())!.y - after.y)).toBeLessThan(2);
+
+  await input.fill(">");
+  await expect(filter("commands")).toHaveAttribute("aria-pressed", "true");
+  await expect(list.locator('[data-search-kind="command"]').first()).toBeVisible();
+  await filter("all").click();
+  await expect(input).toHaveValue("");
+  await expect(list.locator('[data-search-kind="task"]').first()).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
+});

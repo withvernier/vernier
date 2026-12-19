@@ -261,6 +261,24 @@ export function scoreClientItem(
   return 0;
 }
 
+const STARTER_LIMITS = { commands: 4, tasks: 4, docs: 3, code: 1 };
+
+function initialSearchOptions(actions: readonly UniversalSearchActionInput[]): UniversalSearchItem[] {
+  const groups = new Map<string, UniversalSearchItem[]>();
+  const seen = new Set<string>();
+  for (const action of actions) {
+    const { category } = inferClientCategory(action);
+    const group = groups.get(category) ?? [];
+    if (group.length >= STARTER_LIMITS[category] || !action.label.trim()) continue;
+    const item = normalizeClientAction(action);
+    if (seen.has(item.canonicalKey)) continue;
+    seen.add(item.canonicalKey);
+    group.push(item);
+    groups.set(category, group);
+  }
+  return (["commands", "tasks", "docs", "code"] as const).flatMap(category => groups.get(category) ?? []);
+}
+
 export function mergeUniversalResults(params: {
   clientActions: readonly UniversalSearchActionInput[];
   serverHits: readonly UniversalSearchHit[];
@@ -271,7 +289,7 @@ export function mergeUniversalResults(params: {
 }): UniversalSearchItem[] {
   const { clientActions, serverHits, cleanQuery, filter, onOpenHit, serverGroupLabel } = params;
   const hasQuery = cleanQuery.length > 0;
-  if (!hasQuery && filter === "all") return [];
+  if (!hasQuery && filter === "all") return initialSearchOptions(clientActions);
   const merged = new Map<string, UniversalSearchItem>();
 
   for (const rawAction of clientActions) {

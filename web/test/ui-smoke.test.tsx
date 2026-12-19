@@ -300,7 +300,7 @@ describe("Desk UI sheet rendering smoke tests", () => {
     expect(search).not.toContain("backdrop-blur");
     expect(search).not.toContain("bg-canvas/");
     expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain("backdrop-blur");
-    expect(search).not.toContain("Живой граф реальности");
-    expect(search).not.toContain('role="listbox"');
+    expect(search).toContain("Живой граф реальности");
+    expect(search).toContain('role="listbox"');
   });
 });
