@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"vernier/internal/gitcheck"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func TestSearchDiagnosticsMatrixAndGitRefs(t *testing.T) {
@@ -33,7 +33,7 @@ func TestSearchDiagnosticsMatrixAndGitRefs(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &resp); err != nil {
 			t.Fatal(err)
 		}
-		if resp.Available || resp.Status != viking.StatusUnconfigured || resp.Reason == "" || resp.Limitation == "" {
+		if resp.Available || resp.Status != rag.StatusUnconfigured || resp.Reason == "" || resp.Limitation == "" {
 			t.Fatalf("unexpected unconfigured response: %+v", resp)
 		}
 
@@ -53,7 +53,7 @@ func TestSearchDiagnosticsMatrixAndGitRefs(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &resp); err != nil {
 			t.Fatal(err)
 		}
-		if !resp.Available || !resp.Degraded || resp.Status != viking.StatusOK || resp.Mode != viking.ModeBM25Fallback || resp.Backend != viking.BackendLocalBM25 || len(resp.Hits) == 0 {
+		if !resp.Available || !resp.Degraded || resp.Status != rag.StatusOK || resp.Mode != rag.ModeBM25Fallback || resp.Backend != rag.BackendLocalBM25 || len(resp.Hits) == 0 {
 			t.Fatalf("expected degraded BM25 fallback response: %+v", resp)
 		}
 		if resp.GitRef == nil || resp.GitRef.SHA != head || len(resp.GitRef.Refs) == 0 || !resp.GitRef.Refs[0].Verified || resp.GitRef.Refs[0].ADR != "ADR-0004" {
@@ -70,7 +70,7 @@ func TestSearchDiagnosticsMatrixAndGitRefs(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &resp); err != nil {
 			t.Fatal(err)
 		}
-		if !resp.Available || resp.Status != viking.StatusNoMatches || len(resp.Hits) != 0 {
+		if !resp.Available || resp.Status != rag.StatusNoMatches || len(resp.Hits) != 0 {
 			t.Fatalf("unexpected no_matches response: %+v", resp)
 		}
 	})
@@ -85,7 +85,7 @@ func TestSearchDiagnosticsMatrixAndGitRefs(t *testing.T) {
 			if err := json.Unmarshal([]byte(raw), &resp); err != nil {
 				t.Fatal(err)
 			}
-			if resp.Available || resp.Status != viking.StatusBadQuery {
+			if resp.Available || resp.Status != rag.StatusBadQuery {
 				t.Fatalf("unexpected bad_query response: %+v", resp)
 			}
 		}
@@ -165,7 +165,7 @@ func TestSearchAPIEndToEndHybridAndLexical(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &lexResp); err != nil {
 		t.Fatal(err)
 	}
-	if lexResp.Backend != viking.BackendLocalHybrid || lexResp.Mode != viking.ModeLexical || lexResp.Degraded || len(lexResp.Hits) == 0 {
+	if lexResp.Backend != rag.BackendLocalHybrid || lexResp.Mode != rag.ModeLexical || lexResp.Degraded || len(lexResp.Hits) == 0 {
 		t.Fatalf("expected non-degraded local_hybrid lexical response, got %+v", lexResp)
 	}
 	if !strings.HasSuffix(lexResp.Hits[0].URI, "openspec/specs/worktree-git/spec.md") {
@@ -197,7 +197,7 @@ func TestSearchAPIEndToEndHybridAndLexical(t *testing.T) {
 	}))
 	defer embedSrv.Close()
 
-	emb, err := viking.NewEmbedder(viking.EmbedderConfig{BaseURL: embedSrv.URL, Model: "bge-m3", Provider: viking.EmbedProviderOllama})
+	emb, err := rag.NewHTTPEmbedder(rag.HTTPEmbedderConfig{BaseURL: embedSrv.URL, Model: "bge-m3", Provider: rag.EmbedProviderOllama})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestSearchAPIEndToEndHybridAndLexical(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &hybResp); err != nil {
 		t.Fatal(err)
 	}
-	if hybResp.Backend != viking.BackendLocalHybrid || hybResp.Mode != viking.ModeHybrid || hybResp.Degraded || len(hybResp.Hits) == 0 {
+	if hybResp.Backend != rag.BackendLocalHybrid || hybResp.Mode != rag.ModeHybrid || hybResp.Degraded || len(hybResp.Hits) == 0 {
 		t.Fatalf("expected local_hybrid hybrid response, got %+v", hybResp)
 	}
 	if !strings.HasSuffix(hybResp.Hits[0].URI, "openspec/specs/mail/spec.md") {
@@ -304,9 +304,9 @@ func TestVerifyHybridSearchOriginsBoundaries(t *testing.T) {
 	scope := a.defaultFallbackScope()
 	adrPath := "docs/adr/ADR-0004-inbox-recovery.md"
 
-	okOut := a.finalizeSearchResponse(t.Context(), viking.SearchResult{
-		Scope: scope, Backend: viking.BackendLocalHybrid, Mode: viking.ModeLexical, Status: viking.StatusOK,
-		Hits: []viking.Hit{{URI: scope + adrPath, Title: "ADR-0004", Abstract: "Inbox recovery.", Version: head, Score: 0.9}},
+	okOut := a.finalizeSearchResponse(t.Context(), rag.SearchResult{
+		Scope: scope, Backend: rag.BackendLocalHybrid, Mode: rag.ModeLexical, Status: rag.StatusOK,
+		Hits: []rag.Hit{{URI: scope + adrPath, Title: "ADR-0004", Abstract: "Inbox recovery.", Version: head, Score: 0.9}},
 	})
 	if okOut.Hits[0].Verification != gitcheck.RefStatusVerified || okOut.Hits[0].Digest == "" ||
 		okOut.GitRef == nil || okOut.GitRef.Branch != "main" || okOut.GitRef.SHA != head || okOut.GitRef.Status != gitcheck.RefStatusVerified ||
@@ -319,17 +319,17 @@ func TestVerifyHybridSearchOriginsBoundaries(t *testing.T) {
 	unverifiedCases := []struct {
 		name string
 		app  *App
-		hit  viking.Hit
+		hit  rag.Hit
 	}{
-		{name: "missing file", app: a, hit: viking.Hit{URI: scope + "docs/adr/ADR-9999-missing.md", Version: head, Score: 0.5}},
-		{name: "bad digest", app: a, hit: viking.Hit{URI: scope + adrPath, Version: head, Digest: "0000000000000000", Score: 0.8}},
-		{name: "unknown sha", app: a, hit: viking.Hit{URI: scope + adrPath, Version: strings.Repeat("a", 40), Score: 0.8}},
-		{name: "foreign repo", app: foreignApp, hit: viking.Hit{URI: scope + adrPath, Version: head, Score: 0.8}},
+		{name: "missing file", app: a, hit: rag.Hit{URI: scope + "docs/adr/ADR-9999-missing.md", Version: head, Score: 0.5}},
+		{name: "bad digest", app: a, hit: rag.Hit{URI: scope + adrPath, Version: head, Digest: "0000000000000000", Score: 0.8}},
+		{name: "unknown sha", app: a, hit: rag.Hit{URI: scope + adrPath, Version: strings.Repeat("a", 40), Score: 0.8}},
+		{name: "foreign repo", app: foreignApp, hit: rag.Hit{URI: scope + adrPath, Version: head, Score: 0.8}},
 	}
 	for _, tc := range unverifiedCases {
-		got := tc.app.finalizeSearchResponse(t.Context(), viking.SearchResult{
-			Scope: scope, Backend: viking.BackendLocalHybrid, Mode: viking.ModeLexical, Status: viking.StatusOK,
-			Hits: []viking.Hit{tc.hit},
+		got := tc.app.finalizeSearchResponse(t.Context(), rag.SearchResult{
+			Scope: scope, Backend: rag.BackendLocalHybrid, Mode: rag.ModeLexical, Status: rag.StatusOK,
+			Hits: []rag.Hit{tc.hit},
 		})
 		if got.Hits[0].Verification != gitcheck.RefStatusUnverified || got.GitRef.Status != gitcheck.RefStatusUnverified || got.GitRef.Branch != "" {
 			t.Fatalf("%s must stay unverified: hit=%+v git_ref=%+v", tc.name, got.Hits[0], got.GitRef)

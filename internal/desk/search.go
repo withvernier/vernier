@@ -16,8 +16,8 @@ import (
 
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
+	"vernier/internal/rag"
 	"vernier/internal/security"
-	"vernier/internal/viking"
 )
 
 const maxLocalSearchDocBytes = 256 << 10
@@ -46,14 +46,14 @@ type SearchResponse struct {
 	FilteredOut    int                   `json:"filtered_out,omitempty"`
 	Truncated      int                   `json:"truncated,omitempty"`
 	Issues         []SearchIssue         `json:"issues,omitempty"`
-	Hits           []viking.Hit          `json:"hits"`
+	Hits           []rag.Hit             `json:"hits"`
 	GitRef         *gitcheck.RefSnapshot `json:"git_ref,omitempty"`
 }
 
 type bm25CacheEntry struct {
 	sha    string
 	scope  string
-	index  *viking.BM25Index
+	index  *rag.BM25Index
 	issues []SearchIssue
 }
 
@@ -62,20 +62,20 @@ var (
 	bm25Cache   = map[string]bm25CacheEntry{}
 )
 
-func (a *App) findContext(ctx context.Context, query string) ([]viking.Hit, error) {
+func (a *App) findContext(ctx context.Context, query string) ([]rag.Hit, error) {
 	resp, code := a.searchContext(ctx, query)
 	switch resp.Status {
-	case viking.StatusOK, viking.StatusNoMatches:
+	case rag.StatusOK, rag.StatusNoMatches:
 		return resp.Hits, nil
-	case viking.StatusBadQuery:
+	case rag.StatusBadQuery:
 		msg := resp.Reason
 		if msg == "" {
 			msg = "Некорректный запрос поиска: укажите непустую фразу до 1000 байт."
 		}
 		return nil, huma.Error400BadRequest(msg)
-	case viking.StatusAccessDenied, viking.StatusAccessUnknown:
+	case rag.StatusAccessDenied, rag.StatusAccessUnknown:
 		return nil, huma.Error403Forbidden(resp.Reason)
-	case viking.StatusUnconfigured:
+	case rag.StatusUnconfigured:
 		return nil, huma.Error501NotImplemented("Поиск не настроен: не подключён локальный репозиторий проекта.")
 	default:
 		return nil, huma.NewError(code, resp.Reason)
@@ -86,9 +86,9 @@ func (a *App) searchRaw(ctx context.Context, raw []byte) (SearchResponse, int) {
 	var input searchQueryRequest
 	if err := json.Unmarshal(raw, &input); err != nil {
 		resp := SearchResponse{
-			Status: viking.StatusBadQuery,
+			Status: rag.StatusBadQuery,
 			Reason: "Некорректный формат запроса поиска.",
-			Hits:   []viking.Hit{},
+			Hits:   []rag.Hit{},
 		}
 		return resp, http.StatusBadRequest
 	}
@@ -99,19 +99,19 @@ func (a *App) searchContext(ctx context.Context, query string) (SearchResponse, 
 	if ctx.Err() != nil {
 		return restrictedSearch(ctx.Err())
 	}
-	resp := SearchResponse{Hits: []viking.Hit{}}
+	resp := SearchResponse{Hits: []rag.Hit{}}
 
-	if err := viking.ValidateQuery(query); err != nil {
-		resp.Status = viking.StatusBadQuery
+	if err := rag.ValidateQuery(query); err != nil {
+		resp.Status = rag.StatusBadQuery
 		resp.Reason = "Некорректный запрос поиска: нужна непустая фраза до 1000 байт."
 		return resp, http.StatusBadRequest
 	}
 	if hasSecret, findings, err := security.HasSecrets(ctx, query); err != nil {
-		resp.Status = viking.StatusBadQuery
+		resp.Status = rag.StatusBadQuery
 		resp.Reason = "Проверка поискового запроса на секреты завершилась ошибкой; запрос отклонён."
 		return resp, http.StatusBadRequest
 	} else if hasSecret {
-		resp.Status = viking.StatusBadQuery
+		resp.Status = rag.StatusBadQuery
 		resp.Reason = fmt.Sprintf("Запрос содержит возможный секрет (%s) и отклонён.", security.FormatRuleIDs(findings))
 		return resp, http.StatusBadRequest
 	}
@@ -126,10 +126,10 @@ func (a *App) searchContext(ctx context.Context, query string) (SearchResponse, 
 	}
 	if idx, idxIssues, ok := a.localBM25Index(ctx, fallbackScope); ok {
 		reason := "Гибридный индекс PostgreSQL 17 не подключён; выполнен локальный резервный поиск Okapi BM25 по документам репозитория."
-		bmRes, err := viking.SearchBM25(
+		bmRes, err := rag.SearchBM25(
 			idx,
 			fallbackScope,
-			viking.BackendLocalBM25,
+			rag.BackendLocalBM25,
 			query,
 			reason,
 		)
@@ -141,7 +141,7 @@ func (a *App) searchContext(ctx context.Context, query string) (SearchResponse, 
 			return a.finalizeSearchResponse(ctx, bmRes, issues...), http.StatusOK
 		}
 	}
-	resp.Status = viking.StatusUnconfigured
+	resp.Status = rag.StatusUnconfigured
 	resp.Reason = "Поиск не настроен: не подключён локальный репозиторий проекта."
 	resp.Limitation = "Откройте локальный Git-репозиторий проекта в vrn-desk, чтобы искать по материалам."
 	resp.Issues = []SearchIssue{{
@@ -151,7 +151,7 @@ func (a *App) searchContext(ctx context.Context, query string) (SearchResponse, 
 	return resp, http.StatusNotImplemented
 }
 
-func (a *App) finalizeSearchResponse(ctx context.Context, res viking.SearchResult, extraIssues ...SearchIssue) SearchResponse {
+func (a *App) finalizeSearchResponse(ctx context.Context, res rag.SearchResult, extraIssues ...SearchIssue) SearchResponse {
 	resp := SearchResponse{
 		Available:   true,
 		Degraded:    res.Degraded,
@@ -163,7 +163,7 @@ func (a *App) finalizeSearchResponse(ctx context.Context, res viking.SearchResul
 		Limitation:  res.Limitation,
 		FilteredOut: res.FilteredOut,
 		Truncated:   res.Truncated,
-		Hits:        []viking.Hit{},
+		Hits:        []rag.Hit{},
 	}
 
 	var issues []SearchIssue
@@ -192,14 +192,14 @@ func (a *App) finalizeSearchResponse(ctx context.Context, res viking.SearchResul
 		}
 		addIssue("search_degraded", msg)
 	}
-	if resp.Mode == viking.ModeTextFallback {
+	if resp.Mode == rag.ModeTextFallback {
 		msg := resp.Limitation
 		if msg == "" {
 			msg = "Выполнен резервный текстовый поиск вместо семантического."
 		}
 		addIssue("text_fallback", msg)
 	}
-	if resp.Mode == viking.ModeUndisclosed {
+	if resp.Mode == rag.ModeUndisclosed {
 		msg := resp.Limitation
 		if msg == "" {
 			msg = "Поисковый провайдер не раскрыл способ поиска."
@@ -214,7 +214,7 @@ func (a *App) finalizeSearchResponse(ctx context.Context, res viking.SearchResul
 	}
 
 	if len(res.Hits) > 0 {
-		hits := make([]viking.Hit, len(res.Hits))
+		hits := make([]rag.Hit, len(res.Hits))
 		copy(hits, res.Hits)
 		for i := range hits {
 			secretRedacted := false
@@ -272,7 +272,7 @@ func (a *App) verifyHybridSearchOrigins(ctx context.Context, resp *SearchRespons
 		return
 	}
 	repo, ok := a.searchRepo()
-	if !ok || repo.Key == "" || resp.Backend != viking.BackendLocalHybrid || resp.Scope != a.defaultFallbackScope() {
+	if !ok || repo.Key == "" || resp.Backend != rag.BackendLocalHybrid || resp.Scope != a.defaultFallbackScope() {
 		return
 	}
 	sha := resp.Hits[0].Version
@@ -286,7 +286,7 @@ func (a *App) verifyHybridSearchOrigins(ctx context.Context, resp *SearchRespons
 			return
 		}
 		docPath, matched := strings.CutPrefix(h.URI, resp.Scope)
-		if !matched || !isLocalSearchDocument(docPath) || viking.ValidateResourceURI(h.URI, resp.Scope) != nil {
+		if !matched || !isLocalSearchDocument(docPath) || rag.ValidateResourceURI(h.URI, resp.Scope) != nil {
 			continue
 		}
 		if !wanted[docPath] {
@@ -382,14 +382,14 @@ func isLocalSearchDocument(name string) bool {
 func (a *App) defaultFallbackScope() string {
 	if repo, ok := a.searchRepo(); ok && repo.Key != "" {
 		candidate := "viking://resources/git/" + repo.Key + "/"
-		if viking.ValidateResourceURI(candidate, "") == nil {
+		if rag.ValidateResourceURI(candidate, "") == nil {
 			return candidate
 		}
 	}
 	return "viking://resources/local/"
 }
 
-func (a *App) localBM25Index(ctx context.Context, scope string) (*viking.BM25Index, []SearchIssue, bool) {
+func (a *App) localBM25Index(ctx context.Context, scope string) (*rag.BM25Index, []SearchIssue, bool) {
 	repo, ok := a.searchRepo()
 	if !ok {
 		return nil, nil, false
@@ -450,7 +450,7 @@ func (a *App) localBM25Index(ctx context.Context, scope string) (*viking.BM25Ind
 		return nil, nil, false
 	}
 
-	idx := viking.NewBM25IndexFromFiles(cleanFiles, scope, sha)
+	idx := rag.NewBM25IndexFromFiles(cleanFiles, scope, sha)
 	if idx.Len() == 0 {
 		return nil, nil, false
 	}

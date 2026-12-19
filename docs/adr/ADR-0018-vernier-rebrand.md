@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [agent, desk, gitcheck, ui-kit, ui-api, ui-hq, ui-desk, macos-shell, model, security, spec-catalog, ctx-compare, eval, jira, viking]
+affects_c4: [agent, desk, gitcheck, ui-kit, ui-api, ui-hq, ui-desk, macos-shell, model, security, spec-catalog, ctx-compare, eval, jira]
 capabilities: [agent-inbox, context-sources, mail, spec-governance, work-review, worktree-git]
 ---
 

@@ -5,7 +5,7 @@ GO ?= go
 
 T0_PACKAGES := ./internal/acceptance ./internal/ctx ./internal/desk/riskpath ./internal/security
 T1_PACKAGES := $(T0_PACKAGES) ./internal/coordinator ./internal/jira ./internal/langast \
-	./internal/rag ./internal/research ./internal/viking
+	./internal/rag ./internal/research
 
 # T0: fast unit tests without Git, PostgreSQL, or Bun.
 test-t0:

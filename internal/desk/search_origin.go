@@ -7,7 +7,7 @@ import (
 	"strings"
 
 	"vernier/internal/gitcheck"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 // Only a local index built from one Git snapshot supplies trusted document digests.
@@ -23,7 +23,7 @@ func (a *App) verifySearchOrigins(ctx context.Context, resp *SearchResponse) {
 		snap.Refs[i] = gitcheck.ResolvedRef{URI: h.URI, Status: gitcheck.RefStatusUnverified, Reason: "Версия не подтверждена"}
 	}
 	repo, ok := a.searchRepo()
-	if !ok || repo.Key == "" || resp.Backend != viking.BackendLocalBM25 || resp.Scope != a.defaultFallbackScope() {
+	if !ok || repo.Key == "" || resp.Backend != rag.BackendLocalBM25 || resp.Scope != a.defaultFallbackScope() {
 		return
 	}
 	sha := resp.Hits[0].Version
@@ -37,7 +37,7 @@ func (a *App) verifySearchOrigins(ctx context.Context, resp *SearchResponse) {
 			return
 		}
 		path, ok := strings.CutPrefix(h.URI, resp.Scope)
-		if !ok || !isLocalSearchDocument(path) || viking.ValidateResourceURI(h.URI, resp.Scope) != nil {
+		if !ok || !isLocalSearchDocument(path) || rag.ValidateResourceURI(h.URI, resp.Scope) != nil {
 			continue
 		}
 		wanted[path] = true

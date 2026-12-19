@@ -1,5 +1,4 @@
-// Package viking provides local search types, query/URI validation, BM25, chunking, and embeddings helpers.
-package viking
+package rag
 
 import (
 	"errors"

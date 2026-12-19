@@ -1,20 +1,20 @@
-package viking_test
+package rag_test
 
 import (
 	"errors"
 	"strings"
 	"testing"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 const scope = "viking://resources/project/"
 
 func TestValidateQueryBoundaries(t *testing.T) {
-	if err := viking.ValidateQuery("формат CSV"); err != nil {
+	if err := rag.ValidateQuery("формат CSV"); err != nil {
 		t.Fatalf("valid query rejected: %v", err)
 	}
-	if err := viking.ValidateQuery(strings.Repeat("a", 1000)); err != nil {
+	if err := rag.ValidateQuery(strings.Repeat("a", 1000)); err != nil {
 		t.Fatalf("1000-byte query rejected: %v", err)
 	}
 	for _, tc := range []struct {
@@ -27,7 +27,7 @@ func TestValidateQueryBoundaries(t *testing.T) {
 		{"nul byte", "hello\x00world"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := viking.ValidateQuery(tc.query); !errors.Is(err, viking.ErrBadQuery) {
+			if err := rag.ValidateQuery(tc.query); !errors.Is(err, rag.ErrBadQuery) {
 				t.Fatalf("ValidateQuery(%q) = %v, want ErrBadQuery", tc.query, err)
 			}
 		})
@@ -39,7 +39,7 @@ func TestValidateResourceURIPathTraversal(t *testing.T) {
 		{"viking://resources/project/doc.md", scope}, {"viking://resources/project/docs/adr/ADR-0004-inbox-recovery.md", scope},
 		{"viking://resources/project/спека.md", scope}, {"viking://resources/project/", ""},
 	} {
-		if err := viking.ValidateResourceURI(tc.uri, tc.scope); err != nil {
+		if err := rag.ValidateResourceURI(tc.uri, tc.scope); err != nil {
 			t.Errorf("ValidateResourceURI(%q, %q) unexpected error: %v", tc.uri, tc.scope, err)
 		}
 	}
@@ -57,7 +57,7 @@ func TestValidateResourceURIPathTraversal(t *testing.T) {
 		{"sibling prefix escape", "viking://resources/project2/doc", scope}, {"different scope", "viking://resources/other/doc", scope},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := viking.ValidateResourceURI(tc.uri, tc.scope); !errors.Is(err, viking.ErrInvalidResourceURI) {
+			if err := rag.ValidateResourceURI(tc.uri, tc.scope); !errors.Is(err, rag.ErrInvalidResourceURI) {
 				t.Fatalf("ValidateResourceURI(%q, %q) = %v, want ErrInvalidResourceURI", tc.uri, tc.scope, err)
 			}
 		})

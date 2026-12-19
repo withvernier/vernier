@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [desk, viking, agent, model]
+affects_c4: [desk, rag, agent, model]
 capabilities: [context-sources, agent-inbox, worktree-git]
 ---
 

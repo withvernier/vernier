@@ -1,4 +1,4 @@
-package viking
+package rag
 
 import (
 	"encoding/json"
@@ -28,13 +28,13 @@ func TestEmbedderOllamaProtocol(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	emb, err := NewEmbedder(EmbedderConfig{
+	emb, err := NewHTTPEmbedder(HTTPEmbedderConfig{
 		BaseURL:  srv.URL,
 		Model:    "bge-m3",
 		Provider: EmbedProviderOllama,
 	})
 	if err != nil {
-		t.Fatalf("NewEmbedder failed: %v", err)
+		t.Fatalf("NewHTTPEmbedder failed: %v", err)
 	}
 	if emb.ModelID() != "ollama:bge-m3" {
 		t.Fatalf("unexpected ModelID: %q", emb.ModelID())
@@ -66,14 +66,14 @@ func TestEmbedderOpenAIProtocolAndOrdering(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	emb, err := NewEmbedder(EmbedderConfig{
+	emb, err := NewHTTPEmbedder(HTTPEmbedderConfig{
 		BaseURL:  srv.URL + "/v1",
 		Model:    "text-embedding-3-small",
 		APIKey:   "test-key-value",
 		Provider: EmbedProviderAuto,
 	})
 	if err != nil {
-		t.Fatalf("NewEmbedder failed: %v", err)
+		t.Fatalf("NewHTTPEmbedder failed: %v", err)
 	}
 	if emb.Provider() != EmbedProviderOpenAI {
 		t.Fatalf("expected auto-detected openai provider, got %q", emb.Provider())
@@ -91,13 +91,13 @@ func TestEmbedderOpenAIProtocolAndOrdering(t *testing.T) {
 }
 
 func TestEmbedderRejectsInsecureNonLoopbackHTTPByDefault(t *testing.T) {
-	if _, err := NewEmbedder(EmbedderConfig{
+	if _, err := NewHTTPEmbedder(HTTPEmbedderConfig{
 		BaseURL: "http://ollama:11434",
 		Model:   "bge-m3",
 	}); err == nil {
 		t.Fatal("expected non-loopback HTTP to be rejected without AllowInsecureHTTP")
 	}
-	emb, err := NewEmbedder(EmbedderConfig{
+	emb, err := NewHTTPEmbedder(HTTPEmbedderConfig{
 		BaseURL:           "http://ollama:11434",
 		Model:             "bge-m3",
 		AllowInsecureHTTP: true,
@@ -113,7 +113,7 @@ func TestEmbedderRejectsInsecureNonLoopbackHTTPByDefault(t *testing.T) {
 func TestEmbedderFromEnvUnsetReturnsNil(t *testing.T) {
 	t.Setenv("VRN_EMBED_URL", "")
 	t.Setenv("VRN_EMBED_MODEL", "")
-	emb, err := EmbedderFromEnv()
+	emb, err := HTTPEmbedderFromEnv()
 	if err != nil || emb != nil {
 		t.Fatalf("expected (nil, nil) when unset, got (%v, %v)", emb, err)
 	}

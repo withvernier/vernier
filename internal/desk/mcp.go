@@ -15,8 +15,8 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/openspec"
+	"vernier/internal/rag"
 	"vernier/internal/security"
-	"vernier/internal/viking"
 )
 
 const (
@@ -80,13 +80,13 @@ type mcpProposeNoteInput struct {
 }
 
 type mcpProposeNoteOutput struct {
-	LetterID     int64             `json:"letter_id"`
-	Status       string            `json:"status"`
-	Sender       string            `json:"sender"`
-	Title        string            `json:"title"`
-	Provenance   viking.TrustLevel `json:"provenance"`
-	Endorsed     bool              `json:"endorsed"`
-	AutoApproved bool              `json:"auto_approved"`
+	LetterID     int64          `json:"letter_id"`
+	Status       string         `json:"status"`
+	Sender       string         `json:"sender"`
+	Title        string         `json:"title"`
+	Provenance   rag.TrustLevel `json:"provenance"`
+	Endorsed     bool           `json:"endorsed"`
+	AutoApproved bool           `json:"auto_approved"`
 }
 
 func mcpBoolPtr(v bool) *bool { return &v }
@@ -428,7 +428,7 @@ func (a *App) mcpProposeNote(ctx context.Context, _ *mcp.CallToolRequest, in mcp
 		Status:       "pending",
 		Sender:       "MCP",
 		Title:        title,
-		Provenance:   viking.TrustUntrustedExternal,
+		Provenance:   rag.TrustUntrustedExternal,
 		Endorsed:     false,
 		AutoApproved: false,
 	}, nil

@@ -14,16 +14,16 @@ import (
 	"strings"
 	"time"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 const scope = "viking://resources/ctx253-north/"
 
-func resource(d viking.Document) string {
+func resource(d rag.Document) string {
 	return fmt.Sprintf("%s%s-%s.md", scope, d.Version, strings.ReplaceAll(strings.TrimSuffix(d.Path, ".md"), "/", "-"))
 }
 
-func export(w io.Writer, docs []viking.Document) error {
+func export(w io.Writer, docs []rag.Document) error {
 	archive := tar.NewWriter(w)
 	for _, d := range docs {
 		name := strings.TrimPrefix(resource(d), "viking://resources/")
@@ -139,7 +139,7 @@ func isolated(port int) (*isolatedClient, error) {
 	}, nil
 }
 
-func semantic(client *isolatedClient, docs []viking.Document) (ranker, error) {
+func semantic(client *isolatedClient, docs []rag.Document) (ranker, error) {
 	allowed := map[string]string{}
 	for _, d := range docs {
 		uri := resource(d)

@@ -12,7 +12,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"vernier/internal/gitcheck"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func TestMCPProtocolAndReadOnlyTools(t *testing.T) {
@@ -382,7 +382,7 @@ func assertMCPStreamableTools(t *testing.T, session *mcp.ClientSession, head str
 		t.Fatalf("sdd_search_context failed: res=%+v err=%v", searchRes, err)
 	}
 	rawSearch, _ := json.Marshal(searchRes.StructuredContent)
-	if !strings.Contains(string(rawSearch), `"degraded":true`) || !strings.Contains(string(rawSearch), viking.ModeBM25Fallback) {
+	if !strings.Contains(string(rawSearch), `"degraded":true`) || !strings.Contains(string(rawSearch), rag.ModeBM25Fallback) {
 		t.Fatalf("expected degraded BM25 search via SDK client: %s", rawSearch)
 	}
 

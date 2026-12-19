@@ -11,7 +11,7 @@ import (
 	"time"
 
 	"vernier/internal/gitcheck"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func postUniversalSearch(t *testing.T, h http.Handler, body string) (int, UniversalSearchResponse) {
@@ -56,7 +56,7 @@ func TestUniversalSearchOperatorOnly(t *testing.T) {
 
 	t.Run("operator session and bearer token receive 200", func(t *testing.T) {
 		code, resp := postUniversalSearch(t, h, `{"query":"ADR-0004"}`)
-		if code != http.StatusOK || resp.Status != viking.StatusOK || len(resp.Hits) == 0 {
+		if code != http.StatusOK || resp.Status != rag.StatusOK || len(resp.Hits) == 0 {
 			t.Fatalf("operator session got HTTP %d resp=%+v", code, resp)
 		}
 
@@ -121,7 +121,7 @@ func TestUniversalSearchUnifiedSourcesAndDedupe(t *testing.T) {
 	}
 
 	code, resp := postUniversalSearch(t, h, `{"query":"beacon","limit":30}`)
-	if code != http.StatusOK || resp.Status != viking.StatusOK {
+	if code != http.StatusOK || resp.Status != rag.StatusOK {
 		t.Fatalf("got HTTP %d resp=%+v", code, resp)
 	}
 
@@ -206,7 +206,7 @@ func TestUniversalSearchAuthorityRankingAndNoiseFilter(t *testing.T) {
 	h := app.Handler(testHost)
 
 	code, resp := postUniversalSearch(t, h, `{"query":"signal routing","limit":50}`)
-	if code != http.StatusOK || resp.Status != viking.StatusOK {
+	if code != http.StatusOK || resp.Status != rag.StatusOK {
 		t.Fatalf("got HTTP %d resp=%+v", code, resp)
 	}
 
@@ -398,7 +398,7 @@ func TestUniversalSearchEmptyAndBadQuery(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &resp); err != nil {
 			t.Fatalf("unmarshal bad_query response: %v", err)
 		}
-		if resp.Status != viking.StatusBadQuery || resp.Hits == nil || len(resp.Hits) != 0 {
+		if resp.Status != rag.StatusBadQuery || resp.Hits == nil || len(resp.Hits) != 0 {
 			t.Fatalf("unexpected bad_query payload: %+v", resp)
 		}
 	}
@@ -410,7 +410,7 @@ func TestUniversalSearchEmptyAndBadQuery(t *testing.T) {
 	}
 
 	code, resp := postUniversalSearch(t, h, `{"query":"zzxunmatcheduniversal999"}`)
-	if code != http.StatusOK || resp.Status != viking.StatusNoMatches || resp.Hits == nil || len(resp.Hits) != 0 || resp.Total != 0 {
+	if code != http.StatusOK || resp.Status != rag.StatusNoMatches || resp.Hits == nil || len(resp.Hits) != 0 || resp.Total != 0 {
 		t.Fatalf("unexpected no_matches response: HTTP %d %+v", code, resp)
 	}
 }

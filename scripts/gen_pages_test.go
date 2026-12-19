@@ -28,8 +28,8 @@ func TestGeneratePagesPortalFromOpenSpecAndADRs(t *testing.T) {
 		t.Fatalf("generateSite(repo root) failed: %v", err)
 	}
 
-	if stats.ComponentCount != 19 {
-		t.Fatalf("expected 19 C4 components, got %d", stats.ComponentCount)
+	if stats.ComponentCount != 18 {
+		t.Fatalf("expected 18 C4 components, got %d", stats.ComponentCount)
 	}
 	if stats.SpecCount != 6 {
 		t.Fatalf("expected 6 OpenSpec specs, got %d", stats.SpecCount)
@@ -85,12 +85,12 @@ func TestGeneratePagesPortalFromOpenSpecAndADRs(t *testing.T) {
 		}
 	}
 
-	// Verify all 19 C4 components in architecture/index.html.
+	// Verify all 18 C4 components in architecture/index.html.
 	archHTML := mustReadFile(t, filepath.Join(outDir, "architecture", "index.html"))
 	expectedComponents := []string{
 		"ui-kit", "ui-api", "ui-hq", "ui-desk", "macos-shell",
 		"skill-catalog", "coordinator", "rag", "research", "agent", "desk", "spec-catalog", "security",
-		"ctx-compare", "gitcheck", "eval", "jira", "viking", "model",
+		"ctx-compare", "gitcheck", "eval", "jira", "model",
 	}
 	for _, comp := range expectedComponents {
 		marker := `id="comp-` + comp + `"`
@@ -264,8 +264,8 @@ func TestGenerateVitePressDocsFromOpenSpecAndADRs(t *testing.T) {
 		t.Fatalf("generateVitePressDocs(repo root) failed: %v", err)
 	}
 
-	if stats.ComponentCount != 19 {
-		t.Fatalf("expected 19 C4 components, got %d", stats.ComponentCount)
+	if stats.ComponentCount != 18 {
+		t.Fatalf("expected 18 C4 components, got %d", stats.ComponentCount)
 	}
 	if stats.SpecCount != 6 {
 		t.Fatalf("expected 6 OpenSpec specs, got %d", stats.SpecCount)
@@ -338,7 +338,7 @@ func TestGenerateVitePressDocsFromOpenSpecAndADRs(t *testing.T) {
 		}
 	}
 
-	// Verify architecture page includes Mermaid C4 diagram and all 19 components.
+	// Verify architecture page includes Mermaid C4 diagram and all 18 components.
 	assertVitePressCatalogContent(t, outDir, stats)
 
 	if !strings.Contains(indexMD, "https://github.com/"+defaultGitHubRepo+"/releases") {
@@ -409,7 +409,7 @@ func assertVitePressCatalogContent(t *testing.T, outDir string, stats generateSt
 	expectedComponents := []string{
 		"ui-kit", "ui-api", "ui-hq", "ui-desk", "macos-shell",
 		"skill-catalog", "coordinator", "rag", "research", "agent", "desk", "spec-catalog", "security",
-		"ctx-compare", "gitcheck", "eval", "jira", "viking", "model",
+		"ctx-compare", "gitcheck", "eval", "jira", "model",
 	}
 	for _, comp := range expectedComponents {
 		if !strings.Contains(archMD, "`"+comp+"`") {

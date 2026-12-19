@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [agent, desk, ui-api, ui-desk, viking]
+affects_c4: [agent, desk, ui-api, ui-desk, rag]
 capabilities: [agent-inbox, mail, context-sources]
 ---
 # ADR-0004: Восстановление работы по входящим и версиям источников
@@ -30,7 +30,7 @@ Desk хранит сообщения, связи с задачами и исто
 
 ## Реализация и проверка
 
-[Получение пакета](../../cmd/ctx-agent/inbox.go) использует [локальную позицию](../../internal/agentcli/cursor.go) и [отбор доступных записей](../../internal/agentcli/events.go). [Следующий шаг](../../internal/agentcli/next.go) возвращает сведения о закреплённых источниках. [Поиск](../../internal/viking/viking.go) ограничивает область запроса.
+[Получение пакета](../../cmd/ctx-agent/inbox.go) использует [локальную позицию](../../internal/agentcli/cursor.go) и [отбор доступных записей](../../internal/agentcli/events.go). [Следующий шаг](../../internal/agentcli/next.go) возвращает сведения о закреплённых источниках. [Поиск](../../internal/rag/search_types.go) ограничивает область запроса.
 
 - [TestInboxDelivery и TestWatchAfterDisconnect](../../cmd/ctx-agent/inbox_test.go) проверяют повторную доставку и восстановление связи.
 - [TestThreadReadBoundary](../../cmd/ctx-agent/next_test.go) проверяет границу чтения треда.

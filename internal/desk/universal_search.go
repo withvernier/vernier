@@ -18,8 +18,8 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
+	"vernier/internal/rag"
 	"vernier/internal/security"
-	"vernier/internal/viking"
 )
 
 const (
@@ -92,11 +92,11 @@ type universalStateSnapshot struct {
 
 func (a *App) searchUniversal(ctx context.Context, req UniversalSearchRequest) (UniversalSearchResponse, int) {
 	raw := strings.TrimSpace(req.Query)
-	if viking.ValidateQuery(raw) != nil {
-		return UniversalSearchResponse{Status: viking.StatusBadQuery, Hits: []UniversalSearchHit{}}, http.StatusBadRequest
+	if rag.ValidateQuery(raw) != nil {
+		return UniversalSearchResponse{Status: rag.StatusBadQuery, Hits: []UniversalSearchHit{}}, http.StatusBadRequest
 	}
 	if hasSecret, _, err := security.HasSecrets(ctx, raw); err != nil || hasSecret {
-		return UniversalSearchResponse{Status: viking.StatusBadQuery, Hits: []UniversalSearchHit{}}, http.StatusBadRequest
+		return UniversalSearchResponse{Status: rag.StatusBadQuery, Hits: []UniversalSearchHit{}}, http.StatusBadRequest
 	}
 	limit := min(max(req.Limit, 0), universalMaxLimit)
 	if limit == 0 {
@@ -111,9 +111,9 @@ func (a *App) searchUniversal(ctx context.Context, req UniversalSearchRequest) (
 	a.collectUniversalCodeAndRAG(ctx, uq, &cands)
 
 	hits, total := finalizeUniversalHits(ctx, cands, uq.tokens, limit, time.Now().UTC())
-	status := viking.StatusOK
+	status := rag.StatusOK
 	if len(hits) == 0 {
-		status = viking.StatusNoMatches
+		status = rag.StatusNoMatches
 	}
 	return UniversalSearchResponse{Query: raw, Status: status, Hits: hits, Total: total}, http.StatusOK
 }
@@ -132,7 +132,7 @@ func (a *App) collectUniversalDocsAndC4(ctx context.Context, uq universalQuery, 
 		repoDocs = map[string]string{}
 	}
 	scope := a.defaultFallbackScope()
-	addViking := func(hits []viking.Hit, isRRF bool) {
+	addViking := func(hits []rag.Hit, isRRF bool) {
 		for _, h := range hits {
 			if rel, matched := strings.CutPrefix(h.URI, scope); matched && rel != "" && !isUniversalNoisePath(rel) {
 				addRepoDocCandidate(uq, rel, repoDocs[rel], h.Abstract, normalizeExternalScore(h.Score, isRRF), out)
@@ -144,7 +144,7 @@ func (a *App) collectUniversalDocsAndC4(ctx context.Context, uq universalQuery, 
 			addViking(res.Hits, true)
 		}
 	} else if idx, _, okIdx := a.localBM25Index(ctx, scope); okIdx {
-		if res, bErr := viking.SearchBM25(idx, scope, viking.BackendLocalBM25, uq.raw, ""); bErr == nil {
+		if res, bErr := rag.SearchBM25(idx, scope, rag.BackendLocalBM25, uq.raw, ""); bErr == nil {
 			addViking(res.Hits, false)
 		}
 	}

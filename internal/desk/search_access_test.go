@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"vernier/internal/gitcheck"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func TestSearchCanceledContextFailsClosed(t *testing.T) {
@@ -15,7 +15,7 @@ func TestSearchCanceledContextFailsClosed(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	res, code := a.searchContext(ctx, "OpenSpec")
-	if code != http.StatusForbidden || res.Available || res.Status != viking.StatusAccessUnknown || len(res.Hits) > 0 || res.GitRef != nil {
+	if code != http.StatusForbidden || res.Available || res.Status != rag.StatusAccessUnknown || len(res.Hits) > 0 || res.GitRef != nil {
 		t.Fatalf("expected fail-closed canceled search, got HTTP %d %+v", code, res)
 	}
 }

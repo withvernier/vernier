@@ -7,10 +7,10 @@ import (
 	"io"
 	"os"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
-func compare(w io.Writer, docs []viking.Document, port int, details bool) error {
+func compare(w io.Writer, docs []rag.Document, port int, details bool) error {
 	fmt.Fprintf(w, "project=north documents=%d\n", len(docs))
 	fmt.Fprintln(w, "not_measured=human_time_to_source,indexing_lag,provider_cost,server_acl")
 	lookup, bm25 := exactSearch(docs), lexical(docs)

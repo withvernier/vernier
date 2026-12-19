@@ -1,4 +1,4 @@
-package viking
+package rag
 
 import (
 	"bytes"
@@ -25,8 +25,8 @@ const (
 	maxEmbedResponseBytes = 16 << 20
 )
 
-// EmbedderConfig configures an HTTP embedding provider (Ollama or OpenAI-compatible).
-type EmbedderConfig struct {
+// HTTPEmbedderConfig configures an HTTP embedding provider (Ollama or OpenAI-compatible).
+type HTTPEmbedderConfig struct {
 	BaseURL           string
 	Model             string
 	APIKey            string
@@ -36,8 +36,8 @@ type EmbedderConfig struct {
 	Timeout           time.Duration
 }
 
-// Embedder computes dense vector embeddings via Ollama (/api/embed) or OpenAI-compatible (/v1/embeddings).
-type Embedder struct {
+// HTTPEmbedder computes dense vector embeddings via Ollama (/api/embed) or OpenAI-compatible (/v1/embeddings).
+type HTTPEmbedder struct {
 	endpoint string
 	model    string
 	apiKey   string
@@ -45,16 +45,16 @@ type Embedder struct {
 	client   *http.Client
 }
 
-// EmbedderFromEnv builds an Embedder from VRN_EMBED_* environment variables.
+// HTTPEmbedderFromEnv builds an HTTPEmbedder from VRN_EMBED_* environment variables.
 // Returns (nil, nil) when VRN_EMBED_URL is unset so local lexical search runs without embeddings.
-func EmbedderFromEnv() (*Embedder, error) {
+func HTTPEmbedderFromEnv() (*HTTPEmbedder, error) {
 	baseURL := strings.TrimSpace(os.Getenv("VRN_EMBED_URL"))
 	if baseURL == "" {
 		return nil, nil
 	}
 	allowHTTP := strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_EMBED_ALLOW_INSECURE_HTTP")), "true") ||
 		strings.TrimSpace(os.Getenv("VRN_EMBED_ALLOW_INSECURE_HTTP")) == "1"
-	return NewEmbedder(EmbedderConfig{
+	return NewHTTPEmbedder(HTTPEmbedderConfig{
 		BaseURL:           baseURL,
 		Model:             strings.TrimSpace(os.Getenv("VRN_EMBED_MODEL")),
 		APIKey:            strings.TrimSpace(os.Getenv("VRN_EMBED_KEY")),
@@ -63,8 +63,8 @@ func EmbedderFromEnv() (*Embedder, error) {
 	})
 }
 
-// NewEmbedder validates configuration and constructs a bounded HTTP embedding client.
-func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
+// NewHTTPEmbedder validates configuration and constructs a bounded HTTP embedding client.
+func NewHTTPEmbedder(cfg HTTPEmbedderConfig) (*HTTPEmbedder, error) {
 	rawURL := strings.TrimSpace(cfg.BaseURL)
 	model := strings.TrimSpace(cfg.Model)
 	if rawURL == "" {
@@ -98,7 +98,7 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		}
 	}
-	return &Embedder{
+	return &HTTPEmbedder{
 		endpoint: endpoint,
 		model:    model,
 		apiKey:   strings.TrimSpace(cfg.APIKey),
@@ -108,7 +108,7 @@ func NewEmbedder(cfg EmbedderConfig) (*Embedder, error) {
 }
 
 // ModelID returns a stable cache key identifying both provider protocol and model name.
-func (e *Embedder) ModelID() string {
+func (e *HTTPEmbedder) ModelID() string {
 	if e == nil {
 		return ""
 	}
@@ -116,7 +116,7 @@ func (e *Embedder) ModelID() string {
 }
 
 // Provider returns the active embedding protocol ("ollama" or "openai").
-func (e *Embedder) Provider() string {
+func (e *HTTPEmbedder) Provider() string {
 	if e == nil {
 		return ""
 	}
@@ -124,7 +124,7 @@ func (e *Embedder) Provider() string {
 }
 
 // Embed computes embeddings for texts in bounded batches.
-func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
+func (e *HTTPEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	if e == nil {
 		return nil, ErrUnavailable
 	}
@@ -143,7 +143,7 @@ func (e *Embedder) Embed(ctx context.Context, texts []string) ([][]float32, erro
 	return out, nil
 }
 
-func (e *Embedder) embedBatch(ctx context.Context, batch []string) ([][]float32, error) {
+func (e *HTTPEmbedder) embedBatch(ctx context.Context, batch []string) ([][]float32, error) {
 	payload := map[string]any{
 		"model": e.model,
 		"input": batch,

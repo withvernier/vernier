@@ -12,8 +12,8 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
+	"vernier/internal/rag"
 	"vernier/internal/security"
-	"vernier/internal/viking"
 )
 
 type mcpGetContextPackInput struct {
@@ -65,7 +65,7 @@ func (a *App) mcpGetContextPack(ctx context.Context, _ *mcp.CallToolRequest, in 
 	}
 	query := strings.TrimSpace(in.Query)
 	if query != "" {
-		if err := viking.ValidateQuery(query); err != nil {
+		if err := rag.ValidateQuery(query); err != nil {
 			return mcpToolErrorResult("Некорректный параметр query", "invalid_argument"), mcpGetContextPackOutput{}, nil
 		}
 		if hasSecret, findings, err := security.HasSecrets(ctx, query); err != nil {
@@ -124,14 +124,14 @@ func filterContextPackLibrary(lib openspec.Library, capability, query string) ([
 		return lib.Specs, lib.ADRs
 	}
 
-	docs := make([]viking.Document, 0, len(lib.Specs)+len(lib.ADRs))
+	docs := make([]rag.Document, 0, len(lib.Specs)+len(lib.ADRs))
 	for _, s := range lib.Specs {
-		docs = append(docs, viking.Document{Path: s.Path, URI: s.Path, Title: s.Name, Body: s.Body})
+		docs = append(docs, rag.Document{Path: s.Path, URI: s.Path, Title: s.Name, Body: s.Body})
 	}
 	for _, adr := range lib.ADRs {
-		docs = append(docs, viking.Document{Path: adr.Path, URI: adr.Path, Title: adr.ID + " " + adr.Title, Body: adr.Body})
+		docs = append(docs, rag.Document{Path: adr.Path, URI: adr.Path, Title: adr.ID + " " + adr.Title, Body: adr.Body})
 	}
-	hits := viking.NewBM25Index(docs).Search(query, 8)
+	hits := rag.NewBM25Index(docs).Search(query, 8)
 	if len(hits) == 0 {
 		return nil, nil
 	}
@@ -240,7 +240,7 @@ func (a *App) mcpListTasks(ctx context.Context, filter string) ([]mcpTaskSummary
 }
 
 func (a *App) mcpSearchContext(ctx context.Context, _ *mcp.CallToolRequest, in mcpSearchContextInput) (*mcp.CallToolResult, SearchResponse, error) {
-	if err := viking.ValidateQuery(in.Query); err != nil {
+	if err := rag.ValidateQuery(in.Query); err != nil {
 		return mcpToolErrorResult("Укажите непустой параметр query до 1000 байт", "invalid_argument"), SearchResponse{}, nil
 	}
 	if hasSecret, findings, err := security.HasSecrets(ctx, in.Query); err != nil {
@@ -250,7 +250,7 @@ func (a *App) mcpSearchContext(ctx context.Context, _ *mcp.CallToolRequest, in m
 	}
 	resp, _ := a.searchContext(ctx, in.Query)
 	if resp.Hits == nil {
-		resp.Hits = []viking.Hit{}
+		resp.Hits = []rag.Hit{}
 	}
 	if resp.GitRef != nil && resp.GitRef.Refs == nil {
 		resp.GitRef.Refs = []gitcheck.ResolvedRef{}

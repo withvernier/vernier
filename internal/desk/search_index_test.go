@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"vernier/internal/gitcheck"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func postSearchAPI(t *testing.T, h http.Handler, path, body string) (int, string) {
@@ -94,7 +94,7 @@ func TestSearchRejectsSecretQueryAndRedactsHitBodies(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &errResp); err != nil {
 		t.Fatal(err)
 	}
-	if errResp.Status != viking.StatusBadQuery || !strings.Contains(errResp.Reason, "github-pat") {
+	if errResp.Status != rag.StatusBadQuery || !strings.Contains(errResp.Reason, "github-pat") {
 		t.Fatalf("expected bad_query with rule id, got: %+v", errResp)
 	}
 
@@ -121,8 +121,8 @@ func TestSearchRejectsSecretQueryAndRedactsHitBodies(t *testing.T) {
 	}
 
 	// 3. Direct finalizeSearchResponse check also redacts Hit.Title without mutating input slice.
-	origHits := []viking.Hit{{URI: "viking://resources/git/test/a.md", Title: "Key " + aws, Abstract: "PAT " + ghp}}
-	finalized := (&App{}).finalizeSearchResponse(t.Context(), viking.SearchResult{Status: viking.StatusOK, Hits: origHits})
+	origHits := []rag.Hit{{URI: "viking://resources/git/test/a.md", Title: "Key " + aws, Abstract: "PAT " + ghp}}
+	finalized := (&App{}).finalizeSearchResponse(t.Context(), rag.SearchResult{Status: rag.StatusOK, Hits: origHits})
 	if len(finalized.Hits) != 1 || !strings.Contains(finalized.Hits[0].Title, "[REDACTED:aws-access-token]") || !strings.Contains(finalized.Hits[0].Abstract, "[REDACTED:github-pat]") {
 		t.Fatalf("finalizeSearchResponse did not redact title/abstract: %+v", finalized.Hits)
 	}
@@ -207,7 +207,7 @@ func TestSearchLocalBM25IndexesDocsChangesAndReadmeWithIssues(t *testing.T) {
 		if err := json.Unmarshal([]byte(raw), &resp); err != nil {
 			t.Fatal(err)
 		}
-		if !resp.Available || !resp.Degraded || resp.Mode != viking.ModeBM25Fallback || len(resp.Hits) == 0 {
+		if !resp.Available || !resp.Degraded || resp.Mode != rag.ModeBM25Fallback || len(resp.Hits) == 0 {
 			t.Fatalf("query %q unexpected response: %+v", tc.query, resp)
 		}
 		if !strings.HasSuffix(resp.Hits[0].URI, tc.wantPath) {

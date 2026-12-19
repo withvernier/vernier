@@ -8,7 +8,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/gitcheck"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func normalizeSearchBranch(branch string) string {
@@ -35,9 +35,9 @@ func (a *App) resolveHybridSearchRepo(repo gitcheck.Repository) gitcheck.Reposit
 	return repo
 }
 
-func mergeTrigramFallback(merged map[chunkKey]viking.RankedCandidate, loadedChunks []viking.Chunk, query string, lexicalCount int) {
+func mergeTrigramFallback(merged map[chunkKey]rag.RankedCandidate, loadedChunks []rag.DocChunk, query string, lexicalCount int) {
 	nextRank := lexicalCount + 1
-	for _, tc := range viking.RankUnicodeTrigrams(loadedChunks, query, hybridCandidateLimit) {
+	for _, tc := range rag.RankUnicodeTrigrams(loadedChunks, query, hybridCandidateLimit) {
 		key := chunkKey{path: tc.Chunk.Path, index: tc.Chunk.ChunkIndex}
 		if _, exists := merged[key]; exists {
 			continue

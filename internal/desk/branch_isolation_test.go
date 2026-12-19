@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"vernier/internal/desk/dbgen"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func switchProjectBranchForTest(t *testing.T, app *App, branch string, createFromBase bool) ProjectBranchSwitchResponse {
@@ -252,7 +252,7 @@ func TestBranchIsolationHybridSearchPreservesBaseBranch(t *testing.T) {
 	// 2. Switch active_branch to feat/x (without switching checkout) and search/index feat/x.
 	switchProjectBranchForTest(t, app, "feat/x", false)
 	featResp, code := app.searchContext(t.Context(), "featonlymarker882")
-	if code != http.StatusOK || featResp.Status != viking.StatusOK || len(featResp.Hits) == 0 {
+	if code != http.StatusOK || featResp.Status != rag.StatusOK || len(featResp.Hits) == 0 {
 		t.Fatalf("expected feat/x search hit, code=%d resp=%+v", code, featResp)
 	}
 	var featCount int
@@ -276,7 +276,7 @@ func TestBranchIsolationHybridSearchPreservesBaseBranch(t *testing.T) {
 	// 4. Switching active_branch back to main serves main's documents cleanly.
 	switchProjectBranchForTest(t, app, "main", false)
 	mainResp, mainCode := app.searchContext(t.Context(), "baseonlymarker771")
-	if mainCode != http.StatusOK || mainResp.Status != viking.StatusOK || len(mainResp.Hits) == 0 {
+	if mainCode != http.StatusOK || mainResp.Status != rag.StatusOK || len(mainResp.Hits) == 0 {
 		t.Fatalf("expected main search hit after switching back, code=%d resp=%+v", mainCode, mainResp)
 	}
 }

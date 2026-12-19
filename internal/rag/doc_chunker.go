@@ -1,4 +1,4 @@
-package viking
+package rag
 
 import (
 	"crypto/sha256"
@@ -24,8 +24,8 @@ const (
 	maxChunkRunes = 1600
 )
 
-// Chunk is a section-level, content-addressed piece of a confirmed repository document.
-type Chunk struct {
+// DocChunk is a section-level, content-addressed piece of a confirmed repository document.
+type DocChunk struct {
 	Path          string
 	URI           string
 	Title         string
@@ -75,10 +75,10 @@ func TierWeight(tier string) float64 {
 }
 
 // ChunkFiles deterministically splits repository documents into content-addressed chunks.
-func ChunkFiles(files map[string]string, scope, version string) []Chunk {
+func ChunkFiles(files map[string]string, scope, version string) []DocChunk {
 	prefix := normalizeFallbackScope(scope)
 	keys := slices.Sorted(maps.Keys(files))
-	var out []Chunk
+	var out []DocChunk
 	for _, p := range keys {
 		cleanPath := strings.TrimPrefix(p, "/")
 		chunks := ChunkDocument(Document{
@@ -94,7 +94,7 @@ func ChunkFiles(files map[string]string, scope, version string) []Chunk {
 }
 
 // ChunkDocument splits a Markdown/YAML document by headings (##, ###, ####) and paragraph bounds.
-func ChunkDocument(doc Document) []Chunk {
+func ChunkDocument(doc Document) []DocChunk {
 	if strings.TrimSpace(doc.Body) == "" || !utf8.ValidString(doc.Body) || strings.IndexByte(doc.Body, 0) >= 0 {
 		return nil
 	}
@@ -117,7 +117,7 @@ func ChunkDocument(doc Document) []Chunk {
 		return nil
 	}
 
-	var chunks []Chunk
+	var chunks []DocChunk
 	idx := 0
 	for _, sec := range sections {
 		for _, piece := range splitOversizedText(sec.body, maxChunkRunes) {
@@ -129,7 +129,7 @@ func ChunkDocument(doc Document) []Chunk {
 			if heading == "" {
 				heading = title
 			}
-			chunks = append(chunks, Chunk{
+			chunks = append(chunks, DocChunk{
 				Path:          cleanPath,
 				URI:           uri,
 				Title:         title,
