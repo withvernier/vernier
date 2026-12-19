@@ -105,11 +105,15 @@ func evaluateCandidate(ctx context.Context, c Command, r gitcheck.Repository, sc
 	if err != nil {
 		return d, problem(c.Part + ": " + err.Error())
 	}
+	effectiveScope := scope
+	if submitting && c.SHA != "" && hasOtherPendingParts(parts, c) {
+		effectiveScope = acceptedCommitPaths(ctx, r, d.TargetSHA, c.SHA, scope)
+	}
 	for _, p := range parts {
 		if p.task == c.Task && p.part == c.Part {
 			continue
 		}
-		paths := gitcheck.OverlappingPaths(scope, p.paths)
+		paths := gitcheck.OverlappingPaths(effectiveScope, p.paths)
 		if len(paths) == 0 {
 			continue
 		}
@@ -122,7 +126,7 @@ func evaluateCandidate(ctx context.Context, c Command, r gitcheck.Repository, sc
 		}
 		if p.state == "accepted" {
 			actual := acceptedCommitPaths(ctx, r, d.TargetSHA, p.sha, p.paths)
-			paths = gitcheck.OverlappingPaths(scope, actual)
+			paths = gitcheck.OverlappingPaths(effectiveScope, actual)
 			if len(paths) == 0 {
 				continue
 			}
@@ -133,6 +137,15 @@ func evaluateCandidate(ctx context.Context, c Command, r gitcheck.Repository, sc
 		return d, stale
 	}
 	return d, nil
+}
+
+func hasOtherPendingParts(parts []pendingPart, c Command) bool {
+	for _, p := range parts {
+		if p.task != c.Task || p.part != c.Part {
+			return true
+		}
+	}
+	return false
 }
 
 func (w work) checkCandidate(c Command, r gitcheck.Repository, scope []string, submitting bool) error {
@@ -155,7 +168,7 @@ func (w work) checkCandidate(c Command, r gitcheck.Repository, scope []string, s
 	return err
 }
 
-// acceptedCommitPaths resolves the actual changed file list for an accepted commit
+// acceptedCommitPaths resolves the actual changed file list for a commit
 // from merge-base(targetSHA, commitSHA)..commitSHA. Any Git failure or empty diff
 // falls back fail-closed to the declared scope paths.
 func acceptedCommitPaths(ctx context.Context, r gitcheck.Repository, targetSHA, commitSHA string, declared []string) []string {
