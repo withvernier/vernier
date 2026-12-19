@@ -344,6 +344,47 @@ func TestDoctorChecksNativeAgySchemaAndGitHooks(t *testing.T) {
 	}
 }
 
+func TestDoctorHookLifecycleWithLegacyEntries(t *testing.T) {
+	repo := t.TempDir()
+	const group = `{"SessionStart":[{"type":"command","command":"vrn hook --harness agy --event session_start"}]}`
+	for _, tc := range []struct {
+		path, doc, status, missing string
+	}{
+		{".agents/hooks.json", `"vernier":` + group, "incomplete_lifecycle", "PreInvocation"},
+		{".codex/hooks.json", `"hooks":` + strings.Replace(group, "agy", "codex", 1), "incomplete_lifecycle", "UserPromptSubmit"},
+		{".agents/hooks.json", `"hooks":` + group, "legacy_schema", ""},
+		{".agents/hooks.json", `"vernier":{}`, "missing_vrn_hook", ""},
+		{".agents/hooks.json", `"hooks":{}`, "legacy_hooks", ""},
+		{".codex/hooks.json", `"hooks":{}`, "legacy_hooks", ""},
+	} {
+		t.Run(tc.path+"/"+tc.status, func(t *testing.T) {
+			writeTestFile(t, repo, tc.path, `{"ctx-next":{},`+tc.doc+`}`)
+			rep, ok := inspectHookFile(repo, tc.path)
+			if ok || rep["ok"] != false || rep["status"] != tc.status {
+				t.Fatalf("unexpected hook diagnostics: %+v", rep)
+			}
+			legacy, _ := rep["legacy_hooks"].([]string)
+			if rep["hint"] != legacyHooksRemediationHint || !slices.Equal(legacy, []string{"ctx-next"}) {
+				t.Fatalf("missing legacy diagnostics: %+v", rep)
+			}
+			if tc.missing == "" {
+				if rep["schema"] != nil || rep["events"] != nil {
+					t.Fatalf("reported a lifecycle without commands: %+v", rep)
+				}
+				return
+			}
+			want := []string{tc.missing, "PreToolUse", "PostToolUse", "Stop"}
+			missing, _ := rep["missing_events"].([]string)
+			if !slices.Equal(missing, want) || rep["full_lifecycle"] != nil {
+				t.Fatalf("wrong lifecycle fields: %+v", rep)
+			}
+			if tc.path == ".agents/hooks.json" && rep["schema"] != "agy_native" || tc.path == ".codex/hooks.json" && rep["schema"] != nil {
+				t.Fatalf("wrong hook schema: %+v", rep)
+			}
+		})
+	}
+}
+
 func TestDoctorDetectsLegacyCtxHooksAndPassesAfterInit(t *testing.T) {
 	repo := initTestGitRepoBranch(t, "main")
 	if _, err := runInit(t.Context(), repo, false, false, true); err != nil {
