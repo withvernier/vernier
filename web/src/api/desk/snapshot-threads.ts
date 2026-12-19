@@ -1,3 +1,4 @@
+import { t } from "@/lib/i18n";
 import type { RiskLevel, TriageKind } from "@/data/mock-desk-types";
 import type { DecisionLevel } from "@/lib/color-coding";
 import { summarizePlanOrText } from "@/lib/plan-rows";
@@ -140,7 +141,7 @@ function mapThreadItem(
           task?.closed_status || task?.state || latest.status,
           "Обсуждение",
         ),
-        time: pending ? "сейчас" : formatShortTime(latest.created_at),
+        time: pending ? t("snapshot.timeNow") : formatShortTime(latest.created_at),
         state: pending ? "current" : "done",
       },
     ],

@@ -4,9 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vite";
-
-const DESK_TARGET = "http://127.0.0.1:8791";
+import { defineConfig, type ProxyOptions } from "vite";
 
 function readDevOperatorToken(): string {
   const home = os.homedir();
@@ -85,7 +83,37 @@ export function resolveManualChunk(id: string): string | undefined {
   return undefined;
 }
 
-export default defineConfig({
+export function createDeskProxy(
+  rawPort: string | undefined,
+  readToken: () => string = readDevOperatorToken,
+): Record<string, ProxyOptions> {
+  const value = rawPort?.trim() || "8791";
+  const port = Number(value);
+  if (!/^\d+$/.test(value) || port < 1 || port > 65535) {
+    throw new Error("VRN_PORT must be an integer between 1 and 65535");
+  }
+
+  const host = `127.0.0.1:${port}`;
+  const target = `http://${host}`;
+  const options: ProxyOptions = {
+    target,
+    changeOrigin: true,
+    configure: (proxy) => {
+      proxy.on("proxyReq", (request) => {
+        request.setHeader("host", host);
+        request.setHeader("origin", target);
+        request.setHeader("sec-fetch-site", "same-origin");
+        if (!request.getHeader("authorization")) {
+          const token = readToken();
+          if (token) request.setHeader("authorization", `Bearer ${token}`);
+        }
+      });
+    },
+  };
+  return { "/api": options, "/files": options };
+}
+
+export default defineConfig(({ command }) => ({
   cacheDir: resolveViteCacheDir(),
   plugins: [react(), tailwindcss()],
   resolve: {
@@ -110,35 +138,6 @@ export default defineConfig({
   server: {
     port: 5179,
     strictPort: false,
-    proxy: {
-      "/api": {
-        target: DESK_TARGET,
-        changeOrigin: true,
-        configure: (proxy) => {
-          proxy.on("proxyReq", (proxyReq) => {
-            proxyReq.setHeader("host", "127.0.0.1:8791");
-            proxyReq.setHeader("origin", DESK_TARGET);
-            proxyReq.setHeader("sec-fetch-site", "same-origin");
-            const tok = readDevOperatorToken();
-            if (tok && !proxyReq.getHeader("authorization")) {
-              proxyReq.setHeader("authorization", `Bearer ${tok}`);
-            }
-          });
-        },
-      },
-      "/files": {
-        target: DESK_TARGET,
-        changeOrigin: true,
-        configure: (proxy) => {
-          proxy.on("proxyReq", (proxyReq) => {
-            proxyReq.setHeader("host", "127.0.0.1:8791");
-            const tok = readDevOperatorToken();
-            if (tok && !proxyReq.getHeader("authorization")) {
-              proxyReq.setHeader("authorization", `Bearer ${tok}`);
-            }
-          });
-        },
-      },
-    },
+    proxy: command === "serve" ? createDeskProxy(process.env.VRN_PORT) : undefined,
   },
-});
+}));

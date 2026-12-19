@@ -1,16 +1,30 @@
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { getLocale, setLocale } from "@/lib/i18n";
 import { formatShortTime } from "./desk/snapshot-provenance";
 import { mapSnapshotToLiveItems } from "./desk/snapshot";
 
 describe("Desk snapshot timestamps", () => {
+  let previousLocale: ReturnType<typeof getLocale>;
+
+  beforeEach(() => {
+    previousLocale = getLocale();
+    setLocale("ru", { persist: false, notifyBridge: false });
+  });
+
+  afterEach(() => {
+    setLocale(previousLocale, { persist: false, notifyBridge: false });
+  });
+
   it("keeps relative labels and fallbacks independent of the calendar formatter", () => {
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
-    expect(formatShortTime()).toBe("live");
-    expect(formatShortTime("invalid")).toBe("live");
+    const narrow = (value: number, unit: "minute" | "hour") =>
+      new Intl.NumberFormat("ru", { style: "unit", unit, unitDisplay: "narrow" }).format(value);
+    expect(formatShortTime()).toBe("В эфире");
+    expect(formatShortTime("invalid")).toBe("В эфире");
     expect(formatShortTime("not-a-dateT11:25")).toBe("11:25");
     expect(formatShortTime(ago(0))).toBe("сейчас");
-    expect(formatShortTime(ago(12))).toBe("12м");
-    expect(formatShortTime(ago(1439))).toBe("23ч");
+    expect(formatShortTime(ago(12))).toBe(narrow(12, "minute"));
+    expect(formatShortTime(ago(1439))).toBe(narrow(23, "hour"));
   });
 
   it("formats old letters in local time across the calendar and keeps thread order", () => {
