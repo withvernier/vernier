@@ -64,3 +64,138 @@ func TestDecorateStartResult(t *testing.T) {
 		t.Fatalf("expected empty object on invalid inputs, got %+v", empty)
 	}
 }
+
+func TestSubcommandUsageIncludesAuditCommands(t *testing.T) {
+	for _, cmd := range []string{"evaluate", "brief", "test-guard"} {
+		if got := strings.TrimSpace(subcommandUsage[cmd]); !strings.HasPrefix(got, "vrn agent "+cmd) {
+			t.Fatalf("subcommandUsage[%q] = %q, want prefix %q", cmd, got, "vrn agent "+cmd)
+		}
+	}
+}
+
+func TestUsageCheckCommonFlagMistakes(t *testing.T) {
+	badCases := []struct {
+		name   string
+		subcmd string
+		args   []string
+		wants  []string
+	}{
+		{
+			name:   "submit double-dash proof",
+			subcmd: "submit",
+			args:   []string{"VRN-500", "-rev", "15", "-part", "R1", "--proof", "proof.json"},
+			wants:  []string{"-evidence", subcommandUsage["submit"]},
+		},
+		{
+			name:   "submit single-dash proof",
+			subcmd: "submit",
+			args:   []string{"VRN-500", "-rev", "15", "-part", "R1", "-proof", "proof.json"},
+			wants:  []string{"-evidence", subcommandUsage["submit"]},
+		},
+		{
+			name:   "submit proof with equals",
+			subcmd: "submit",
+			args:   []string{"VRN-500", "--proof=proof.json"},
+			wants:  []string{"-evidence", subcommandUsage["submit"]},
+		},
+		{
+			name:   "submit double-dash summary",
+			subcmd: "submit",
+			args:   []string{"VRN-500", "-rev", "15", "-part", "R1", "--summary", "done"},
+			wants:  []string{"-body", subcommandUsage["submit"]},
+		},
+		{
+			name:   "submit single-dash summary",
+			subcmd: "submit",
+			args:   []string{"VRN-500", "-rev", "15", "-part", "R1", "-summary", "done"},
+			wants:  []string{"-body", subcommandUsage["submit"]},
+		},
+		{
+			name:   "evaluate positional VRN task and -run",
+			subcmd: "evaluate",
+			args:   []string{"VRN-500", "-run", "12"},
+			wants:  []string{"VRN-500", `vrn agent evaluate -ref HEAD -cmd "..."`},
+		},
+		{
+			name:   "evaluate positional CTX task",
+			subcmd: "evaluate",
+			args:   []string{"CTX-123"},
+			wants:  []string{"CTX-123", `vrn agent evaluate -ref HEAD -cmd "..."`},
+		},
+		{
+			name:   "evaluate -run flag",
+			subcmd: "evaluate",
+			args:   []string{"-run", "12", "-cmd", "go test ./..."},
+			wants:  []string{"-run", `vrn agent evaluate -ref HEAD -cmd "..."`},
+		},
+		{
+			name:   "evaluate --run=flag",
+			subcmd: "evaluate",
+			args:   []string{"--run=12", "-cmd", "go test ./..."},
+			wants:  []string{"-run", `vrn agent evaluate -ref HEAD -cmd "..."`},
+		},
+		{
+			name:   "evaluate bool flag then positional task",
+			subcmd: "evaluate",
+			args:   []string{"-compare-base", "VRN-500"},
+			wants:  []string{"VRN-500", `vrn agent evaluate -ref HEAD -cmd "..."`},
+		},
+		{
+			name:   "brief positional VRN task",
+			subcmd: "brief",
+			args:   []string{"VRN-500"},
+			wants:  []string{"vrn agent show VRN-500 -compact", subcommandUsage["brief"]},
+		},
+		{
+			name:   "brief positional CTX task after bool flag",
+			subcmd: "brief",
+			args:   []string{"-ready", "CTX-42"},
+			wants:  []string{"vrn agent show CTX-42 -compact", subcommandUsage["brief"]},
+		},
+	}
+
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkCommonFlagMistakes(tc.subcmd, tc.args)
+			if err == nil {
+				t.Fatalf("expected error for %s %v, got nil", tc.subcmd, tc.args)
+			}
+			msg := err.Error()
+			if len(msg) > maxUsageErrorBytes {
+				t.Fatalf("error too long (%d > %d): %q", len(msg), maxUsageErrorBytes, msg)
+			}
+			if strings.Count(msg, "\n") != 1 {
+				t.Fatalf("expected single newline before usage: %q", msg)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("error %q missing %q", msg, want)
+				}
+			}
+		})
+	}
+}
+
+func TestUsageCheckCommonFlagMistakesValidArgs(t *testing.T) {
+	goodCases := []struct {
+		name   string
+		subcmd string
+		args   []string
+	}{
+		{"submit valid with body mentioning --proof", "submit", []string{"VRN-500", "-rev", "15", "-part", "R1", "-body", "--proof", "-evidence", "-"}},
+		{"submit valid with body mentioning --summary", "submit", []string{"VRN-500", "-rev", "15", "-part", "R1", "-body", "--summary"}},
+		{"evaluate valid with -run inside -cmd", "evaluate", []string{"-ref", "HEAD", "-cmd", "go test -run TestFoo ./..."}},
+		{"evaluate valid with task key as -scenario", "evaluate", []string{"-ref", "HEAD", "-scenario", "VRN-500", "-cmd", "echo ok"}},
+		{"brief valid compact", "brief", []string{"-ready", "-compact"}},
+		{"brief valid holder value looks like task", "brief", []string{"-holder", "VRN-500"}},
+		{"unknown subcommand ignored", "other", []string{"VRN-500", "--proof", "x"}},
+	}
+
+	for _, tc := range goodCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := checkCommonFlagMistakes(tc.subcmd, tc.args); err != nil {
+				t.Fatalf("expected nil for valid %s %v, got %v", tc.subcmd, tc.args, err)
+			}
+		})
+	}
+}

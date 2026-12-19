@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 
 	"vernier/internal/i18n"
@@ -12,7 +13,10 @@ import (
 const maxUsageErrorBytes = 400
 
 var subcommandUsage = map[string]string{
+	"brief":       "vrn agent brief [-ready] [-compact] [-holder AGENT]",
 	"check-write": "vrn agent check-write VRN-N -run ID -part R1 (-path PATH ... | -all)",
+	"evaluate":    `vrn agent evaluate -ref HEAD -cmd "..." [-scenario NAME] [-timeout 2m]`,
+	"test-guard":  "vrn agent test-guard [-base SHA] [-head SHA | -worktree] [-dir PATH]",
 	"start":       "vrn agent start VRN-N -rev N -part R1 [-holder AGENT]",
 	"stop":        "vrn agent stop VRN-N -rev N -run ID [-holder AGENT]",
 	"submit":      "vrn agent submit VRN-N -rev N -part R1 -body TEXT [-run ID -sha SHA] [-evidence FILE|-]",
@@ -22,6 +26,138 @@ var subcommandUsage = map[string]string{
 	"ask":         "vrn agent ask VRN-N -rev N -title TEXT -body TEXT -option A -option B [-recommend OPT] [-recommend-reason TEXT] [-part R1]",
 	"critical":    "vrn agent critical VRN-N -rev N -part R2 -change TEXT -body TEXT",
 	"discover":    "vrn agent discover -title TEXT -body TEXT [-task VRN-N -part R1 -run ID] [-path PATH ...]",
+}
+
+var anyTaskKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
+
+var submitValueFlags = map[string]bool{
+	"rev":       true,
+	"part":      true,
+	"body":      true,
+	"run":       true,
+	"sha":       true,
+	"holder":    true,
+	"evidence":  true,
+	"issue":     true,
+	"jira-body": true,
+}
+
+var evaluateValueFlags = map[string]bool{
+	"ref":      true,
+	"dir":      true,
+	"timeout":  true,
+	"base":     true,
+	"runner":   true,
+	"pkg":      true,
+	"test":     true,
+	"scenario": true,
+	"cmd":      true,
+}
+
+var briefValueFlags = map[string]bool{
+	"holder": true,
+}
+
+// checkCommonFlagMistakes inspects raw CLI arguments before standard flag parsing
+// and returns an actionable subcommandUsageError for frequent flag or argument mistakes.
+func checkCommonFlagMistakes(subcmd string, args []string) error {
+	switch subcmd {
+	case "submit":
+		return checkSubmitFlagMistakes(args)
+	case "evaluate":
+		return checkEvaluateFlagMistakes(args)
+	case "brief":
+		return checkBriefFlagMistakes(args)
+	default:
+		return nil
+	}
+}
+
+func checkSubmitFlagMistakes(args []string) error {
+	expectVal := false
+	for _, arg := range args {
+		if expectVal {
+			expectVal = false
+			continue
+		}
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") || arg == "-" {
+			continue
+		}
+		name, hasEq := splitFlagName(strings.TrimLeft(arg, "-"))
+		switch name {
+		case "proof":
+			return subcommandUsageError("submit",
+				"флаг -proof/--proof не поддерживается; используйте -evidence (JSON/файл/-) для доказательств")
+		case "summary":
+			return subcommandUsageError("submit",
+				"флаг -summary/--summary не поддерживается; используйте -body TEXT для описания результата")
+		}
+		if !hasEq && submitValueFlags[name] {
+			expectVal = true
+		}
+	}
+	return nil
+}
+
+func checkEvaluateFlagMistakes(args []string) error {
+	expectVal := false
+	afterDashDash := false
+	for _, arg := range args {
+		if expectVal {
+			expectVal = false
+			continue
+		}
+		if !afterDashDash && arg == "--" {
+			afterDashDash = true
+			continue
+		}
+		if !afterDashDash && strings.HasPrefix(arg, "-") && arg != "-" {
+			name, hasEq := splitFlagName(strings.TrimLeft(arg, "-"))
+			if name == "run" {
+				return subcommandUsageError("evaluate",
+					`evaluate не принимает -run и ключ задачи; передавайте -ref HEAD -cmd "..."`)
+			}
+			if !hasEq && evaluateValueFlags[name] {
+				expectVal = true
+			}
+			continue
+		}
+		if anyTaskKeyPattern.MatchString(arg) {
+			return subcommandUsageError("evaluate",
+				fmt.Sprintf(`evaluate не принимает ключ задачи %s (и -run); передавайте -ref HEAD -cmd "..."`, arg))
+		}
+	}
+	return nil
+}
+
+func checkBriefFlagMistakes(args []string) error {
+	expectVal := false
+	afterDashDash := false
+	for _, arg := range args {
+		if expectVal {
+			expectVal = false
+			continue
+		}
+		if !afterDashDash && arg == "--" {
+			afterDashDash = true
+			continue
+		}
+		if !afterDashDash && strings.HasPrefix(arg, "-") && arg != "-" {
+			name, hasEq := splitFlagName(strings.TrimLeft(arg, "-"))
+			if !hasEq && briefValueFlags[name] {
+				expectVal = true
+			}
+			continue
+		}
+		if anyTaskKeyPattern.MatchString(arg) {
+			return subcommandUsageError("brief",
+				fmt.Sprintf("brief не принимает ключ задачи %s; для просмотра задачи выполните: vrn agent show %s -compact", arg, arg))
+		}
+	}
+	return nil
 }
 
 // subcommandUsageError builds a compact, single-subcommand usage error capped at 400 bytes.

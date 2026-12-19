@@ -20,14 +20,21 @@ func init() {
 }
 
 type BriefCmd struct {
-	Holder   string `help:"Имя агента-исполнителя для фильтрации."`
-	Ready    bool   `help:"Компактная сводка готовых, активных и заблокированных частей с unblock_hint."`
-	Schedule bool   `help:"Включить полный раздел schedule без сжатия."`
-	Full     bool   `help:"Включить полный вывод brief без сжатия schedule."`
-	Compact  bool   `help:"Компактный вывод без дублирования задач в schedule и длинных списков путей."`
+	Holder    string   `help:"Имя агента-исполнителя для фильтрации."`
+	Ready     bool     `help:"Компактная сводка готовых, активных и заблокированных частей с unblock_hint."`
+	Schedule  bool     `help:"Включить полный раздел schedule без сжатия."`
+	Full      bool     `help:"Включить полный вывод brief без сжатия schedule."`
+	Compact   bool     `help:"Компактный вывод без дублирования задач в schedule и длинных списков путей."`
+	ExtraArgs []string `arg:"" optional:"" help:"Не используется; для просмотра конкретной задачи выполните: vrn agent show VRN-N -compact."`
 }
 
 func (c *BriefCmd) Run(r *cliContext) error {
+	if err := checkCommonFlagMistakes("brief", c.ExtraArgs); err != nil {
+		return err
+	}
+	if len(c.ExtraArgs) > 0 {
+		return subcommandUsageError("brief", "лишний аргумент: "+c.ExtraArgs[0])
+	}
 	s, err := r.client.read(r.ctx)
 	if err != nil {
 		return err

@@ -441,3 +441,97 @@ func TestCheckWriteAllAndStartNextCmd(t *testing.T) {
 		t.Fatalf("expected symlink rejection with -all, got err=%v out=%q", err, out.String())
 	}
 }
+
+func TestErgonomicsCommonFlagMistakeHints(t *testing.T) {
+	repoDir := t.TempDir()
+	initDiscoverTestGitRepo(t, repoDir, "main")
+
+	var submitCount int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/state":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"project": "demo",
+				"repos":   map[string]any{},
+				"data": map[string]any{
+					"rev": 15,
+					"tasks": []any{
+						map[string]any{
+							"id": "t-500", "number": 500, "plan": 1, "verdict": "approve", "state": "results_due",
+							"parts": []any{map[string]any{"key": "R1", "state": "missing"}},
+						},
+					},
+				},
+			})
+		case "/api/action":
+			submitCount++
+			_ = json.NewEncoder(w).Encode(map[string]any{"request": 101, "rev": 16})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	port := strings.TrimPrefix(srv.URL, "http://127.0.0.1:")
+
+	mistakeCases := []struct {
+		name  string
+		args  []string
+		wants []string
+	}{
+		{"submit --proof", []string{"submit", "VRN-500", "-rev", "15", "-part", "R1", "--proof", "p.json"}, []string{"-evidence", "Использование: vrn agent submit"}},
+		{"submit -proof", []string{"submit", "VRN-500", "-rev", "15", "-part", "R1", "-proof", "p.json"}, []string{"-evidence", "Использование: vrn agent submit"}},
+		{"submit --proof empty", []string{"submit", "VRN-500", "-rev", "15", "-part", "R1", "--proof", ""}, []string{"-evidence", "Использование: vrn agent submit"}},
+		{"submit --summary", []string{"submit", "VRN-500", "-rev", "15", "-part", "R1", "--summary", "done"}, []string{"-body", "Использование: vrn agent submit"}},
+		{"submit -summary", []string{"submit", "VRN-500", "-rev", "15", "-part", "R1", "-summary", "done"}, []string{"-body", "Использование: vrn agent submit"}},
+		{"evaluate positional task + -run", []string{"evaluate", "VRN-500", "-run", "12"}, []string{"VRN-500", `vrn agent evaluate -ref HEAD -cmd "..."`}},
+		{"evaluate -run", []string{"evaluate", "-run", "12", "-cmd", "echo ok"}, []string{"-run", `vrn agent evaluate -ref HEAD -cmd "..."`}},
+		{"evaluate --run", []string{"evaluate", "--run", "12", "-cmd", "echo ok"}, []string{"-run", `vrn agent evaluate -ref HEAD -cmd "..."`}},
+		{"brief VRN-500", []string{"brief", "VRN-500"}, []string{"vrn agent show VRN-500 -compact", "Использование: vrn agent brief"}},
+		{"brief -ready VRN-500", []string{"brief", "-ready", "VRN-500"}, []string{"vrn agent show VRN-500 -compact", "Использование: vrn agent brief"}},
+		{"brief unknown positional", []string{"brief", "extra"}, []string{"extra", "Использование: vrn agent brief"}},
+	}
+
+	for _, tc := range mistakeCases {
+		t.Run(tc.name, func(t *testing.T) {
+			var out bytes.Buffer
+			err := RunAgent(t.Context(), "vrn", append([]string{"agent", "-port", port}, tc.args...), strings.NewReader(""), &out)
+			if err == nil || out.Len() != 0 {
+				t.Fatalf("expected error with empty stdout, got err=%v out=%q", err, out.String())
+			}
+			msg := err.Error()
+			if len(msg) > maxUsageErrorBytes {
+				t.Fatalf("error too long (%d > %d): %q", len(msg), maxUsageErrorBytes, msg)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(msg, want) {
+					t.Fatalf("error %q missing %q", msg, want)
+				}
+			}
+		})
+	}
+
+	// Valid invocations continue to succeed unchanged.
+	var out bytes.Buffer
+	if err := RunAgent(t.Context(), "vrn", []string{"agent", "-port", port, "brief", "-compact"}, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("valid brief failed: %v", err)
+	}
+	out.Reset()
+	if err := RunAgent(t.Context(), "vrn", []string{"agent", "-port", port, "submit", "VRN-500", "-rev", "15", "-part", "R1", "-body", "done --proof"}, strings.NewReader(""), &out); err != nil || submitCount != 1 {
+		t.Fatalf("valid submit failed: err=%v submitCount=%d out=%s", err, submitCount, out.String())
+	}
+	out.Reset()
+	if err := RunAgent(t.Context(), "vrn", []string{"agent", "evaluate", "-ref", "HEAD", "-dir", repoDir, "-cmd", "echo ok"}, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("valid evaluate failed: %v\nout=%s", err, out.String())
+	}
+
+	// Hidden mistype traps stay invisible in submit --help output.
+	out.Reset()
+	if err := RunAgent(t.Context(), "vrn", []string{"agent", "submit", "--help"}, strings.NewReader(""), &out); err != nil {
+		t.Fatalf("submit --help failed: %v", err)
+	}
+	for _, bad := range []string{"--proof", "--summary"} {
+		if strings.Contains(out.String(), bad) {
+			t.Fatalf("submit --help leaked hidden flag %q:\n%s", bad, out.String())
+		}
+	}
+}
