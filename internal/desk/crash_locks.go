@@ -104,7 +104,7 @@ func defaultInspectProcessCommand(pid int) (comm, args string, err error) {
 }
 
 func defaultIsPostgresSocketReachable(socketDir string) bool {
-	sockPath := filepath.Join(socketDir, ".s.PGSQL.5432")
+	sockPath := filepath.Join(socketDir, ".s.PGSQL."+localPGPort)
 	conn, err := net.DialTimeout("unix", sockPath, 1500*time.Millisecond)
 	if err != nil {
 		return false

@@ -154,12 +154,13 @@ func hasUnsanitizedDSN(dsn string) bool {
 	return SanitizeDSN(dsn) != strings.TrimSpace(dsn)
 }
 
-func pgBinDir(ctx context.Context) (string, error) {
+func pgBinDir(ctx context.Context, pgData string) (string, error) {
 	mode, err := PGModeFromEnv()
 	if err != nil {
 		return "", err
 	}
 	res, err := resolvePGBinDir(ctx, pgResolveOptions{
+		DataDir:              pgData,
 		Mode:                 mode,
 		AllowManagedDownload: false,
 	})
@@ -215,7 +216,7 @@ func ensureLocalPGRunning(ctx context.Context, bin, absRoot, pgData string) (sto
 }
 
 func connectLocalPG(ctx context.Context, absRoot string) (*pgx.Conn, error) {
-	cfg, err := pgx.ParseConfig("user=ctx_local dbname=postgres sslmode=disable port=5432")
+	cfg, err := pgx.ParseConfig(localPGDSN)
 	if err != nil {
 		return nil, err
 	}

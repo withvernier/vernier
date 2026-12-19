@@ -211,7 +211,6 @@ enum DeskProcessHelpers {
             "/sbin",
         ]
         if let pgBin = bundledPostgresBinPath {
-            env["VRN_PG_BIN"] = pgBin
             pathParts.insert(pgBin, at: 0)
         } else {
             env["VRN_PG_AUTO_DOWNLOAD"] = env["VRN_PG_AUTO_DOWNLOAD"] ?? "1"

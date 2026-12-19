@@ -8,8 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -67,32 +67,51 @@ func prepareBackupTargetDir(absRoot string, opts BackupCreateOptions, now time.T
 }
 
 func resolvePGClientToolBinDir(ctx context.Context, primaryBin, tool string) (string, error) {
-	if primaryBin != "" && isExecutableFile(filepath.Join(primaryBin, tool)) {
+	server, err := probePGVersion(ctx, primaryBin, "postgres")
+	if err != nil {
+		return "", err
+	}
+	// A newer pg_dump can read the server but may produce SQL incompatible
+	// with that server when Vernier restores its plain-text backup.
+	return findPGClient(ctx, primaryBin, tool, server.major, fmt.Sprintf("PostgreSQL %d", server.major), func(version pgVersion) bool {
+		return version.major == server.major
+	})
+}
+
+func findPGClient(ctx context.Context, primaryBin, tool string, major int, requirement string, accepts func(pgVersion) bool) (string, error) {
+	compatible := func(bin string) bool {
+		version, err := probePGVersion(ctx, bin, tool)
+		return err == nil && accepts(version)
+	}
+	if compatible(primaryBin) {
 		return primaryBin, nil
 	}
-	pathEnv := os.Getenv("PATH")
-	if toolPath, ok := lookToolInPath(tool, pathEnv); ok {
-		return filepath.Dir(toolPath), nil
-	}
-	if pgConfig, ok := lookToolInPath("pg_config", pathEnv); ok {
-		cmd := exec.CommandContext(ctx, pgConfig, "--bindir")
-		cmd.Env = []string{"PATH=" + pathEnv, "HOME=" + os.Getenv("HOME"), "LC_ALL=C"}
-		if out, err := cmd.Output(); err == nil {
-			bin := strings.TrimSpace(string(out))
-			if bin != "" && isExecutableFile(filepath.Join(bin, tool)) {
-				return bin, nil
-			}
+	for bin := range pgPathCandidates(ctx, os.Getenv("PATH")) {
+		if bin != primaryBin && compatible(bin) {
+			return bin, nil
 		}
 	}
-	for _, dir := range defaultLocalPGDirs(runtime.GOOS) {
-		if isExecutableFile(filepath.Join(dir, tool)) {
-			return dir, nil
+	for _, bin := range defaultLocalPGDirs(runtime.GOOS, major) {
+		if bin != primaryBin && compatible(bin) {
+			return bin, nil
 		}
 	}
-	return "", fmt.Errorf(
-		"не найден %s в %s, PATH и локальных установках PostgreSQL 17 (VRN_PG_BIN может указывать на portable Zonky PG17 без клиентских утилит; установите клиентские утилиты PostgreSQL 17 или добавьте их в PATH)",
-		tool, primaryBin,
-	)
+	return "", fmt.Errorf("не найден совместимый %s (%s) в %s, PATH и локальных установках; установите подходящие клиентские утилиты PostgreSQL", tool, requirement, primaryBin)
+}
+
+func resolvePGRestoreClient(ctx context.Context, primaryBin string, dump []byte) (string, error) {
+	server, err := probePGVersion(ctx, primaryBin, "postgres")
+	if err != nil {
+		return "", err
+	}
+	restricted := bytes.Contains(dump, []byte("\n\\restrict "))
+	requirement := fmt.Sprintf("PostgreSQL %d или новее", server.major)
+	if restricted {
+		requirement += " с поддержкой \\restrict"
+	}
+	return findPGClient(ctx, primaryBin, "psql", server.major, requirement, func(version pgVersion) bool {
+		return version.major >= server.major && (!restricted || version.supportsRestrict())
+	})
 }
 
 // BackupCreate dumps the local PostgreSQL 17 ctx_next schema using pg_dump,
@@ -102,7 +121,7 @@ func BackupCreate(ctx context.Context, opts BackupCreateOptions) (BackupCreateRe
 	if err != nil {
 		return BackupCreateResult{}, err
 	}
-	bin, err := pgBinDir(ctx)
+	bin, err := pgBinDir(ctx, pgData)
 	if err != nil {
 		return BackupCreateResult{}, err
 	}
@@ -142,9 +161,9 @@ func createRunningBackup(ctx context.Context, absRoot, pgDumpBin string, opts Ba
 
 	if _, err := runPGTool(ctx, pgDumpBin, "pg_dump", nil,
 		"-h", absRoot,
-		"-p", "5432",
-		"-U", "ctx_local",
-		"-d", "postgres",
+		"-p", localPGPort,
+		"-U", localPGUser,
+		"-d", localPGDB,
 		"--schema=ctx_next",
 		"--no-owner",
 		"--no-privileges",
@@ -167,7 +186,7 @@ func createRunningBackup(ctx context.Context, absRoot, pgDumpBin string, opts Ba
 
 	rawDSN := strings.TrimSpace(opts.DSN)
 	if rawDSN == "" {
-		rawDSN = fmt.Sprintf("host=%s port=5432 user=ctx_local dbname=postgres sslmode=disable", absRoot)
+		rawDSN = "host=" + absRoot + " " + localPGDSN
 	}
 
 	manifest := BackupManifest{
@@ -255,6 +274,16 @@ func writeSchemaDump(script *bytes.Buffer, dump []byte) {
 	script.Write(dump)
 }
 
+func readPGDumpHeader(path string) ([]byte, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	// pg_dump emits the optional \restrict command at the start of the header.
+	return io.ReadAll(io.LimitReader(file, 4096))
+}
+
 // BackupRestore verifies the backup first and either checks readiness (--dry-run)
 // or restores ctx_next inside a single PostgreSQL transaction.
 func BackupRestore(ctx context.Context, opts BackupRestoreOptions) (BackupRestoreResult, error) {
@@ -266,24 +295,25 @@ func BackupRestore(ctx context.Context, opts BackupRestoreOptions) (BackupRestor
 	if err != nil {
 		return BackupRestoreResult{}, err
 	}
-	bin, err := pgBinDir(ctx)
-	if err != nil {
-		return BackupRestoreResult{}, err
-	}
-	if !isExecutableFile(filepath.Join(bin, "pg_ctl")) {
-		return BackupRestoreResult{}, fmt.Errorf("не найден pg_ctl в %s", bin)
-	}
-	psqlBin, err := resolvePGClientToolBinDir(ctx, bin, "psql")
-	if err != nil {
-		return BackupRestoreResult{}, err
-	}
-
 	var absRoot, pgData string
 	if strings.TrimSpace(opts.DataDir) != "" || !opts.DryRun {
 		absRoot, pgData, err = validateLocalPGDataDir(opts.DataDir)
 		if err != nil {
 			return BackupRestoreResult{}, err
 		}
+	}
+	bin, err := pgBinDir(ctx, pgData)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
+	dumpPath := filepath.Join(absBackup, manifest.DumpFile)
+	header, err := readPGDumpHeader(dumpPath)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
+	psqlBin, err := resolvePGRestoreClient(ctx, bin, header)
+	if err != nil {
+		return BackupRestoreResult{}, err
 	}
 
 	if opts.DryRun {
@@ -298,27 +328,28 @@ func BackupRestore(ctx context.Context, opts BackupRestoreOptions) (BackupRestor
 		}, nil
 	}
 
+	dumpData, err := os.ReadFile(dumpPath)
+	if err != nil {
+		return BackupRestoreResult{}, err
+	}
+
 	stopPG, err := ensureLocalPGRunning(ctx, bin, absRoot, pgData)
 	if err != nil {
 		return BackupRestoreResult{}, err
 	}
 	defer stopPG()
 
-	dumpData, err := os.ReadFile(filepath.Join(absBackup, manifest.DumpFile))
-	if err != nil {
-		return BackupRestoreResult{}, err
-	}
 	var script bytes.Buffer
 	script.WriteString("DROP SCHEMA IF EXISTS ctx_next CASCADE;\n")
 	writeSchemaDump(&script, dumpData)
 
 	if _, err := runPGTool(ctx, psqlBin, "psql", &script,
 		"-h", absRoot,
-		"-p", "5432",
-		"-U", "ctx_local",
-		"-d", "postgres",
-		"--single-transaction",
-		"-v", "ON_ERROR_STOP=1",
+		"-p", localPGPort,
+		"-U", localPGUser,
+		"-d", localPGDB,
+		"-X", "--single-transaction",
+		"-v", "ON_ERROR_STOP=1", "-f", "-",
 	); err != nil {
 		return BackupRestoreResult{}, err
 	}

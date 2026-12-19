@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -27,7 +28,7 @@ const (
 // PGResolution describes the resolved PostgreSQL 17 binary directory and its origin.
 type PGResolution struct {
 	BinDir  string
-	Source  string // "env", "path", "local", "cache", "managed"
+	Source  string // "env", "bundle", "path", "local", "cache", "managed"
 	Version string
 }
 
@@ -61,6 +62,8 @@ var pinnedPGPortableArtifacts = map[string]pgPortableArtifact{
 }
 
 type pgResolveOptions struct {
+	DataDir              string
+	ExecutablePath       string
 	Mode                 PGMode
 	AllowManagedDownload bool
 	BinOverride          string
@@ -117,6 +120,9 @@ func normalizePGResolveOptions(opts pgResolveOptions) pgResolveOptions {
 	if opts.GOOS == "" {
 		opts.GOOS = runtime.GOOS
 	}
+	if opts.ExecutablePath == "" && opts.GOOS == "darwin" {
+		opts.ExecutablePath, _ = os.Executable()
+	}
 	if opts.GOARCH == "" {
 		opts.GOARCH = runtime.GOARCH
 	}
@@ -131,9 +137,6 @@ func normalizePGResolveOptions(opts pgResolveOptions) pgResolveOptions {
 		}
 	} else {
 		opts.MirrorBaseURL = strings.TrimRight(opts.MirrorBaseURL, "/")
-	}
-	if opts.LocalSearchDirs == nil {
-		opts.LocalSearchDirs = defaultLocalPGDirs(opts.GOOS)
 	}
 	if opts.HTTPClient == nil {
 		opts.HTTPClient = &http.Client{Timeout: 3 * time.Minute}
@@ -151,23 +154,22 @@ func defaultPGCacheDir() string {
 	return filepath.Join(os.TempDir(), "vernier-runtime")
 }
 
-func defaultLocalPGDirs(goos string) []string {
+func defaultLocalPGDirs(goos string, major int) []string {
+	version := strconv.Itoa(major)
 	switch goos {
 	case "darwin":
 		return []string{
-			"/opt/homebrew/opt/postgresql@17/bin",
-			"/usr/local/opt/postgresql@17/bin",
-			"/Applications/Postgres.app/Contents/Versions/17/bin",
+			"/opt/homebrew/opt/postgresql@" + version + "/bin",
+			"/usr/local/opt/postgresql@" + version + "/bin",
+			"/Applications/Postgres.app/Contents/Versions/" + version + "/bin",
 			"/opt/homebrew/opt/postgresql/bin",
 			"/usr/local/opt/postgresql/bin",
 			"/Applications/Postgres.app/Contents/Versions/latest/bin",
 		}
 	case "linux":
 		return []string{
-			"/usr/lib/postgresql/17/bin",
-			"/usr/pgsql-17/bin",
-			"/usr/lib/postgresql/16/bin",
-			"/usr/pgsql-16/bin",
+			"/usr/lib/postgresql/" + version + "/bin",
+			"/usr/pgsql-" + version + "/bin",
 		}
 	default:
 		return nil
