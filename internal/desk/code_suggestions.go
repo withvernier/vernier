@@ -9,6 +9,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
 	"vernier/internal/rag"
 	"vernier/internal/security"
@@ -16,10 +17,10 @@ import (
 
 // Pin both ranking and validation to the branch used for Git file previews.
 // Global search mixes other sources and can push every file below its limit.
-func (a *App) searchCodeFiles(ctx context.Context, uq universalQuery, limit int, preferred []string) (UniversalSearchResponse, int) {
+func (a *App) searchCodeFiles(ctx context.Context, raw string, limit int, preferred []string) (UniversalSearchResponse, int) {
 	ctx, cancel := context.WithTimeout(ctx, 2*universalCodeTimeout)
 	defer cancel()
-	resp := UniversalSearchResponse{Query: uq.raw, Status: rag.StatusIndexUnavailable, Hits: []UniversalSearchHit{}}
+	resp := UniversalSearchResponse{Query: raw, Status: rag.StatusIndexUnavailable, Hits: []UniversalSearchHit{}}
 	repo, ok := a.activeSearchRepo()
 	if !ok {
 		return resp, http.StatusInternalServerError
@@ -29,15 +30,15 @@ func (a *App) searchCodeFiles(ctx context.Context, uq universalQuery, limit int,
 		return resp, http.StatusInternalServerError
 	}
 	var hits []UniversalSearchHit
-	if uq.raw == "" {
+	if raw == "" {
 		hits, err = recentCodeFiles(ctx, repo, sha, preferred)
 		if err != nil {
 			return resp, http.StatusInternalServerError
 		}
 	} else {
-		var cands []universalCandidate
-		collectUniversalGitCodeHits(ctx, repo, sha, uq, &cands)
-		hits, _ = finalizeUniversalHits(ctx, cands, uq.tokens, codeCandidateLimit, time.Now().UTC())
+		search := knowledge.NewOperatorSearch(raw)
+		search.AddGitCode(ctx, repo.Path, sha, runReadOnlyGit)
+		hits, _ = search.Hits(ctx, codeCandidateLimit, time.Now().UTC())
 	}
 	files, err := previewableCodeFiles(ctx, repo, sha, hits)
 	if err != nil || ctx.Err() != nil {
@@ -71,7 +72,7 @@ func recentCodeFiles(ctx context.Context, repo gitcheck.Repository, sha string, 
 	seen := make(map[string]bool)
 	var hits []UniversalSearchHit
 	add := func(rel string) {
-		if seen[rel] || !isUniversalCodePath(rel) || isUniversalNoisePath(rel) || !validGitPreviewPath(rel) {
+		if seen[rel] || !knowledge.IsUniversalCodePath(rel) || knowledge.IsUniversalNoisePath(rel) || !validGitPreviewPath(rel) {
 			return
 		}
 		seen[rel] = true

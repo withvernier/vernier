@@ -18,13 +18,14 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/observability"
 )
 
 const (
-	ZoneConfirmed = "confirmed"
-	ZonePrivate   = "private"
-	ZoneDerived   = "derived"
+	ZoneConfirmed = knowledge.ZoneConfirmed
+	ZonePrivate   = knowledge.ZonePrivate
+	ZoneDerived   = knowledge.ZoneDerived
 
 	maxBlobBytes = 100 << 10
 )
