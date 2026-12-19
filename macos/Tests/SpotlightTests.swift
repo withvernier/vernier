@@ -106,6 +106,31 @@ struct SpotlightTests {
         try await testSuggestionsAndDragging()
         try testWindowIdentity()
         try await testScript()
+        try testNativeMenu()
+    }
+
+    @MainActor
+    private static func testNativeMenu() throws {
+        let delegate = VernierAppDelegate()
+        let previous = NSApp.mainMenu
+        defer {
+            delegate.spotlight.dismiss()
+            NSApp.mainMenu = previous
+        }
+        delegate.buildMainMenu(locale: "ru")
+        let command = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items).first {
+            $0.action == #selector(VernierAppDelegate.menuOpenSearch)
+        }
+        try XCTAssertTrue(command?.keyEquivalent == "k" && command?.keyEquivalentModifierMask == .command)
+        try XCTAssertTrue(delegate.activeController == nil)
+        guard NSScreen.main != nil, let command, let action = command.action else { return }
+        let panel = delegate.spotlight.panel
+        try XCTAssertTrue(NSApp.sendAction(action, to: delegate, from: command))
+        try XCTAssertTrue(panel.isVisible && panel.styleMask.contains(.nonactivatingPanel) && !panel.canBecomeMain)
+        try XCTAssertTrue(delegate.spotlight.input.currentEditor() != nil && delegate.activeController == nil)
+        try XCTAssertTrue(NSApp.sendAction(action, to: delegate, from: command))
+        try XCTAssertTrue(!panel.isVisible && delegate.activeController == nil)
+        print("PASS Native search menu and Command-K toggle a focused panel without opening the project")
     }
 
     @MainActor
