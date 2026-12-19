@@ -131,6 +131,7 @@ func analyzePartCodeDependencies(ctx *depAnalysisCtx, part PlanPreflightPart) []
 		if isOpenAPIOrOrvalPath(clean, isDir) {
 			deps = append(deps, analyzeOpenAPIPlanDependencies(ctx, clean, isDir)...)
 		}
+		deps = append(deps, analyzeExtendedPlanDependencies(ctx, clean, isDir, planned)...)
 
 		filtered := filterUncoveredDeps(deps, planned, seenTargets)
 		if len(filtered) == 0 {
