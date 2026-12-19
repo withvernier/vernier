@@ -167,3 +167,50 @@ func TestParsersExtractSessionIDsAcrossProviders(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeStreamEventsAndCodexIncrementalItems(t *testing.T) {
+	t.Parallel()
+	cp := NewLineParser(ParserClaudeJSONL)
+
+	evText := cp.ParseLine(StreamStdout, `{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":" world\n"}}}`)
+	if evText.Kind != EventDelta || evText.Delta != " world\n" || evText.response != nil {
+		t.Fatalf("unexpected claude text_delta: %+v", evText)
+	}
+
+	evThink := cp.ParseLine(StreamStdout, `{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":" checking queue"}}}`)
+	if evThink.Kind != EventThinking || evThink.Delta != " checking queue" || evThink.response != nil {
+		t.Fatalf("unexpected claude thinking_delta: %+v", evThink)
+	}
+
+	evTool := cp.ParseLine(StreamStdout, `{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"tu_1","name":"Bash"}}}`)
+	if evTool.Kind != EventToolStart || evTool.ToolName != "Bash" || evTool.Summary != "tool: Bash" || evTool.response != nil {
+		t.Fatalf("unexpected claude stream tool_use: %+v", evTool)
+	}
+
+	// Ensure stream_event never overrides final result in responseAccumulator.
+	acc := newResponseAccumulator(ParserClaudeJSONL, false)
+	acc.observe(evText)
+	acc.observe(cp.ParseLine(StreamStdout, `{"type":"result","subtype":"success","is_error":false,"result":"FINAL"}`))
+	if got, err := acc.result(); err != nil || got != "FINAL" {
+		t.Fatalf("responseAccumulator with stream_event = (%q, %v), want (FINAL, nil)", got, err)
+	}
+
+	// Codex incremental item.updated / reasoning / mcp_tool_call events.
+	xp := NewLineParser(ParserCodexJSONL)
+	evUpd := xp.ParseLine(StreamStdout, `{"type":"item.updated","item":{"type":"agent_message","text":"{\"turn_summary\":\"Hi"}}`)
+	if evUpd.Kind != EventText || evUpd.Delta != `{"turn_summary":"Hi` || evUpd.response != nil {
+		t.Fatalf("unexpected codex item.updated agent_message: %+v", evUpd)
+	}
+	evReason := xp.ParseLine(StreamStdout, `{"type":"item.updated","item":{"type":"reasoning","text":"Analyzing dependencies"}}`)
+	if evReason.Kind != EventThinking || evReason.Delta != "Analyzing dependencies" || evReason.response != nil {
+		t.Fatalf("unexpected codex reasoning: %+v", evReason)
+	}
+	evMCPStart := xp.ParseLine(StreamStdout, `{"type":"item.started","item":{"type":"mcp_tool_call","name":"sdd_search","server":"vernier"}}`)
+	if evMCPStart.Kind != EventToolStart || evMCPStart.ToolName != "sdd_search" {
+		t.Fatalf("unexpected codex mcp_tool_call start: %+v", evMCPStart)
+	}
+	evCmdUpd := xp.ParseLine(StreamStdout, `{"type":"item.updated","item":{"type":"command_execution","command":"go test ./..."}}`)
+	if evCmdUpd.Kind != EventProgress || evCmdUpd.ToolName != "command_execution" {
+		t.Fatalf("unexpected codex command_execution update: %+v", evCmdUpd)
+	}
+}

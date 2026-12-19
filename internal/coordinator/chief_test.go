@@ -388,3 +388,73 @@ func TestBuildChiefTurnPacketOperatorInstructionLimit(t *testing.T) {
 		t.Fatal("truncated instruction is not a valid prefix of input")
 	}
 }
+
+func TestPrepareChiefProfilePartialMessagesAndOnEvent(t *testing.T) {
+	t.Parallel()
+	claudePreset := BuiltinPresets()["claude"]
+	if slices.Contains(claudePreset.Args, "--include-partial-messages") {
+		t.Fatalf("BuiltinPresets()[claude] must stay untouched, got %v", claudePreset.Args)
+	}
+	prepared := PrepareChiefProfile(claudePreset, false)
+	if !slices.Contains(prepared.Args, "--include-partial-messages") {
+		t.Fatalf("PrepareChiefProfile(claude) missing --include-partial-messages: %v", prepared.Args)
+	}
+	preparedTwice := PrepareChiefProfile(prepared, false)
+	count := 0
+	for _, a := range preparedTwice.Args {
+		if a == "--include-partial-messages" {
+			count++
+		}
+	}
+	if count != 1 {
+		t.Fatalf("PrepareChiefProfile duplicated --include-partial-messages: %v", preparedTwice.Args)
+	}
+	codexPrepared := PrepareChiefProfile(BuiltinPresets()["codex"], false)
+	if slices.Contains(codexPrepared.Args, "--include-partial-messages") {
+		t.Fatalf("PrepareChiefProfile(codex) should not add --include-partial-messages: %v", codexPrepared.Args)
+	}
+
+	dir := t.TempDir()
+	scriptPath := filepath.Join(dir, "claude")
+	script := `#!/bin/sh
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"Bash"}}}'
+printf '%s\n' '{"type":"stream_event","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"{\"turn_summary\":\"Live ok\",\"action_cards\":[]}"}}}'
+printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"session_id":"sess-live-1","result":"{\"turn_summary\":\"Live ok\",\"action_cards\":[]}"}'
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prof := RunnerProfile{
+		Binary: scriptPath, Args: []string{"-p", "--output-format", "stream-json"}, Parser: ParserClaudeJSONL, PromptMode: PromptModeStdin,
+		EnvAllow: []string{"PATH"},
+	}
+	var events []ParsedEvent
+	exec := ChiefCLIExecutor{StopGrace: 200 * time.Millisecond}
+	res, err := exec.ExecuteTurn(context.Background(), ChiefExecRequest{
+		ProfileID: "claude", Profile: prof, WorkDir: dir, Prompt: "hi", Timeout: 5 * time.Second,
+		OnEvent: func(ev ParsedEvent) {
+			events = append(events, ev)
+		},
+	})
+	if err != nil {
+		t.Fatalf("ExecuteTurn: %v", err)
+	}
+	if res.SessionID != "sess-live-1" {
+		t.Fatalf("SessionID = %q, want sess-live-1", res.SessionID)
+	}
+	sawTool, sawDelta, sawResult := false, false, false
+	for _, ev := range events {
+		if ev.Kind == EventToolStart && ev.ToolName == "Bash" {
+			sawTool = true
+		}
+		if ev.Kind == EventDelta && strings.Contains(ev.Delta, "Live ok") {
+			sawDelta = true
+		}
+		if ev.Kind == EventResult {
+			sawResult = true
+		}
+	}
+	if !sawTool || !sawDelta || !sawResult {
+		t.Fatalf("OnEvent missed expected events: tool=%v delta=%v result=%v (total=%d)", sawTool, sawDelta, sawResult, len(events))
+	}
+}

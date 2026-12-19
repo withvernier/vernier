@@ -30,6 +30,8 @@ type EventKind string
 
 const (
 	EventText      EventKind = "text"
+	EventDelta     EventKind = "delta"
+	EventThinking  EventKind = "thinking"
 	EventToolStart EventKind = "tool_start"
 	EventToolEnd   EventKind = "tool_end"
 	EventProgress  EventKind = "progress"
@@ -56,6 +58,7 @@ type ParsedEvent struct {
 	Stream    StreamKind  `json:"stream"`
 	Kind      EventKind   `json:"kind"`
 	Summary   string      `json:"summary"`
+	Delta     string      `json:"delta,omitempty"`
 	ToolName  string      `json:"tool_name,omitempty"`
 	SessionID string      `json:"session_id,omitempty"`
 	Model     string      `json:"model,omitempty"`
@@ -256,16 +259,21 @@ func parseCodexItemEvent(ev *ParsedEvent, evType string, obj map[string]any) {
 	itemType := strings.ToLower(stringField(item, "type"))
 	switch itemType {
 	case "agent_message", "assistant_message", "reasoning":
-		phase := stringField(item, "phase")
-		if itemType != "reasoning" && evType == "item.completed" && (phase == "" || phase == "final_answer") {
-			text := firstNonEmpty(stringField(item, "text"), stringField(item, "content"))
+		rawText := firstNonEmptyRaw(rawStringField(item, "text"), rawStringField(item, "content"))
+		text := firstNonEmpty(stringField(item, "text"), stringField(item, "content"))
+		ev.Delta = rawText
+		ev.Summary = truncateSummary(firstNonEmpty(text, itemType))
+		if itemType == "reasoning" {
+			ev.Kind = EventThinking
+			return
+		}
+		if phase := stringField(item, "phase"); evType == "item.completed" && (phase == "" || phase == "final_answer") {
 			ev.response = &text
 		}
 		ev.Kind = EventText
-		ev.Summary = truncateSummary(firstNonEmpty(stringField(item, "text"), stringField(item, "content"), itemType))
 	case "command_execution", "mcp_tool_call", "file_change", "tool_call":
 		ev.ToolName = firstNonEmpty(stringField(item, "tool"), stringField(item, "name"), itemType)
-		detail := firstNonEmpty(stringField(item, "command"), stringField(item, "path"), ev.ToolName)
+		detail := firstNonEmpty(stringField(item, "command"), stringField(item, "path"), stringField(item, "server"), ev.ToolName)
 		if evType == "item.completed" {
 			ev.Kind = EventToolEnd
 			if code, ok := intField(item, "exit_code"); ok && code != 0 {
@@ -276,6 +284,8 @@ func parseCodexItemEvent(ev *ParsedEvent, evType string, obj map[string]any) {
 			if strings.EqualFold(stringField(item, "status"), "failed") {
 				ev.IsError = true
 			}
+		} else if evType == "item.updated" {
+			ev.Kind = EventProgress
 		} else {
 			ev.Kind = EventToolStart
 		}
@@ -337,6 +347,8 @@ func (claudeJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent {
 			stringField(mapField(obj, "step_update"), "step"),
 		)
 		ev.Summary = truncateSummary(strings.TrimSpace(fmt.Sprintf("step_update %s", step)))
+	case "stream_event":
+		parseClaudeStreamEvent(&ev, obj)
 	case "assistant":
 		parseClaudeAssistantEvent(&ev, obj)
 	case "user":
@@ -371,56 +383,6 @@ func (claudeJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent {
 		ev.Summary = truncateSummary(firstNonEmpty(stringField(obj, "message"), evType))
 	}
 	return ev
-}
-
-func parseClaudeAssistantEvent(ev *ParsedEvent, obj map[string]any) {
-	msg := mapField(obj, "message")
-	ev.Model = firstNonEmpty(stringField(msg, "model"), stringField(obj, "model"))
-	ev.Usage = extractTokenUsage(msg)
-	if ev.Usage != nil {
-		ev.Usage.MessageID = stringField(msg, "id")
-		ev.Usage.Cumulative = false
-		ev.Usage.Model = firstNonEmpty(ev.Usage.Model, ev.Model)
-	}
-	blocks := sliceField(msg, "content")
-	var texts []string
-	for _, b := range blocks {
-		bm, ok := b.(map[string]any)
-		if !ok {
-			continue
-		}
-		switch strings.ToLower(stringField(bm, "type")) {
-		case "tool_use":
-			ev.Kind = EventToolStart
-			ev.ToolName = stringField(bm, "name")
-			ev.Summary = truncateSummary("tool: " + firstNonEmpty(ev.ToolName, "unknown"))
-			return
-		case "text":
-			if t := stringField(bm, "text"); t != "" {
-				texts = append(texts, t)
-			}
-		}
-	}
-	ev.Kind = EventText
-	ev.Summary = truncateSummary(firstNonEmpty(strings.Join(texts, " "), "assistant"))
-}
-
-func parseClaudeUserEvent(ev *ParsedEvent, obj map[string]any) {
-	msg := mapField(obj, "message")
-	for _, b := range sliceField(msg, "content") {
-		bm, ok := b.(map[string]any)
-		if !ok {
-			continue
-		}
-		if strings.EqualFold(stringField(bm, "type"), "tool_result") {
-			ev.Kind = EventToolEnd
-			ev.IsError = boolField(bm, "is_error")
-			ev.Summary = truncateSummary(firstNonEmpty(stringField(bm, "content"), "tool_result"))
-			return
-		}
-	}
-	ev.Kind = EventProgress
-	ev.Summary = "user"
 }
 
 func extractSessionID(obj map[string]any) string {

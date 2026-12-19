@@ -146,6 +146,7 @@ type ChiefExecRequest struct {
 	Ephemeral                                         bool
 	Timeout                                           time.Duration
 	LookupEnv                                         func(string) (string, bool)
+	OnEvent                                           func(ParsedEvent)
 }
 type ChiefExecResult struct {
 	Output, RawOutput, SessionID string
@@ -248,14 +249,34 @@ func ShouldCompactSession(turnCount, maxTurns int, tokensIn, tokensOut, maxToken
 	return false, ""
 }
 
-// PrepareChiefProfile adjusts a RunnerProfile for ephemeral one-shot Chief synthesis turns.
+// PrepareChiefProfile adjusts a RunnerProfile for Chief turns, enabling partial streaming on claude
+// and disabling session persistence for ephemeral one-shot synthesis turns.
 func PrepareChiefProfile(profile RunnerProfile, ephemeral bool) RunnerProfile {
 	out := profile
 	out.Args = slices.Clone(profile.Args)
-	if ephemeral && strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimSpace(out.Binary))), ".exe") == "claude" && !slices.Contains(out.Args, "--no-session-persistence") {
-		out.Args = append(out.Args, "--no-session-persistence")
+	isClaude := strings.TrimSuffix(strings.ToLower(filepath.Base(strings.TrimSpace(out.Binary))), ".exe") == "claude"
+	if isClaude {
+		if ephemeral && !slices.Contains(out.Args, "--no-session-persistence") {
+			out.Args = append(out.Args, "--no-session-persistence")
+		}
+		if hasArgPair(out.Args, "--output-format", "stream-json") && !slices.Contains(out.Args, "--include-partial-messages") {
+			out.Args = append(out.Args, "--include-partial-messages")
+		}
 	}
 	return out
+}
+
+func hasArgPair(args []string, flag, value string) bool {
+	prefix := flag + "="
+	for i, arg := range args {
+		if arg == flag && i+1 < len(args) && args[i+1] == value {
+			return true
+		}
+		if strings.HasPrefix(arg, prefix) && strings.TrimPrefix(arg, prefix) == value {
+			return true
+		}
+	}
+	return false
 }
 
 // ExecuteTurn launches one bounded Chief CLI turn via StartProcess with Per-Turn CLI Resume.
@@ -290,24 +311,32 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 		ExtraEnv: extraEnv, LookupEnv: req.LookupEnv, StopGrace: e.StopGrace,
 		OnEvent: func(ev ParsedEvent) {
 			mu.Lock()
-			defer mu.Unlock()
 			if sid := strings.TrimSpace(ev.SessionID); sid != "" && !req.Ephemeral {
 				capturedSession = sid
 			}
 			usageAcc.Observe(ev)
 			response.observe(ev)
+			mu.Unlock()
+			if req.OnEvent != nil {
+				req.OnEvent(ev)
+			}
 		},
 	})
 	if err != nil {
 		return ChiefExecResult{ResumeFailed: resumeID != ""}, err
 	}
-	res, timedOut := mp.Wait(), errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	res := mp.Wait()
+	timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
+	cancelled := errors.Is(ctx.Err(), context.Canceled)
 	mu.Lock()
 	outText, responseErr := response.result()
-	out := ChiefExecResult{Output: outText, RawOutput: response.raw(), SessionID: capturedSession, Usage: usageAcc.TokenUsage(), ExitCode: res.ExitCode, TimedOut: timedOut, ResumeFailed: resumeID != "" && !timedOut && (res.Err != nil || res.ExitCode != 0)}
+	out := ChiefExecResult{Output: outText, RawOutput: response.raw(), SessionID: capturedSession, Usage: usageAcc.TokenUsage(), ExitCode: res.ExitCode, TimedOut: timedOut, ResumeFailed: resumeID != "" && !timedOut && !cancelled && (res.Err != nil || res.ExitCode != 0)}
 	mu.Unlock()
 	if timedOut {
 		return out, fmt.Errorf("chief turn timed out after %s", timeout)
+	}
+	if cancelled {
+		return out, fmt.Errorf("chief turn cancelled: %w", context.Canceled)
 	}
 	if res.Err != nil || res.ExitCode != 0 {
 		return out, fmt.Errorf("chief turn failed (exit=%d): %v", res.ExitCode, res.Err)

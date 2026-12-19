@@ -3,6 +3,7 @@ package desk
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -36,20 +37,39 @@ func (e *deskChiefEngine) executeMainTurn(
 	e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_turn", Request: turn.ID, Private: true})
 
 	exec, workDir, turnTimeout := e.resolveExecutor(), e.projectWorkDir(), coordinator.ChiefTurnTimeout(batch, instruction)
-	execRes, execErr := exec.ExecuteTurn(ctx, coordinator.ChiefExecRequest{
+	hub := e.streamHub()
+	turnCtx, cancelTurn := context.WithCancel(ctx)
+	hub.BeginTurn(turn.ID, sess.ID, profileID, cancelTurn)
+	activeTurnID := turn.ID
+	defer func() {
+		cancelTurn()
+		hub.FinishTurn(activeTurnID, coordinator.TurnStatusFailed, "", "turn interrupted")
+	}()
+	execRes, execErr := exec.ExecuteTurn(turnCtx, coordinator.ChiefExecRequest{
 		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, deskLocaleFromContext(ctx)),
 		ResumeSessionID: sess.CliSessionID, Port: e.chiefListenPort(), Ephemeral: false, Timeout: turnTimeout,
+		OnEvent: func(ev coordinator.ParsedEvent) { hub.ObserveEvent(turn.ID, ev) },
 	})
-	if execErr != nil && execRes.ResumeFailed && strings.TrimSpace(sess.CliSessionID) != "" {
-		sess, turn, execRes, execErr = e.retryAfterResumeFailure(ctx, q, snap, sess, turn.ID, execRes, execErr, batch, kindsJSON, instruction, profileID, profile, workDir)
+	cancelled := isChiefTurnCancelled(turnCtx, execErr)
+	if execErr != nil && !cancelled && execRes.ResumeFailed && strings.TrimSpace(sess.CliSessionID) != "" {
+		sess, turn, execRes, execErr, cancelled = e.retryAfterResumeFailure(ctx, q, snap, sess, turn.ID, execRes, execErr, batch, kindsJSON, instruction, profileID, profile, workDir)
+		activeTurnID = turn.ID
 	}
 	rawBlobSHA := e.storeRawOutputBestEffort(ctx, q, execRes.RawOutput)
-	if execErr != nil {
-		st := coordinator.TurnStatusFailed
-		if execRes.TimedOut {
+	if execErr != nil || cancelled {
+		st, errMsg := coordinator.TurnStatusFailed, ""
+		if execErr != nil {
+			errMsg = execErr.Error()
+		}
+		if cancelled {
+			st = coordinator.TurnStatusCancelled
+			if strings.TrimSpace(errMsg) == "" {
+				errMsg = context.Canceled.Error()
+			}
+		} else if execRes.TimedOut {
 			st = coordinator.TurnStatusTimedOut
 		}
-		return e.failChiefTurn(ctx, q, sess, turn.ID, st, rawBlobSHA, execErr.Error(), snap.rev)
+		return e.failChiefTurn(ctx, q, sess, turn.ID, st, rawBlobSHA, errMsg, snap.rev)
 	}
 	parsed, parseErr := coordinator.ParseChiefTurnOutput(execRes.Output)
 	if parseErr != nil {
@@ -67,6 +87,7 @@ func (e *deskChiefEngine) executeMainTurn(
 		ID: turn.ID, Status: coordinator.TurnStatusCompleted, TurnSummary: parsed.TurnSummary, RawOutputBlobSha256: rawBlobSHA,
 	})
 	if err != nil {
+		hub.FinishTurn(turn.ID, coordinator.TurnStatusFailed, "", err.Error())
 		return sess, turn, cards, deferred, rejected, err
 	}
 	if parsed.JournalNote != nil {
@@ -83,6 +104,7 @@ func (e *deskChiefEngine) executeMainTurn(
 			logNonFatalErrf(cErr, "chief.compact_session(id=%d)", sess.ID)
 		}
 	}
+	hub.FinishTurn(finished.ID, coordinator.TurnStatusCompleted, parsed.TurnSummary, "")
 	e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_turn", Request: finished.ID, Private: true})
 	return sess, finished, cards, deferred, rejected, nil
 }
@@ -91,7 +113,8 @@ func (e *deskChiefEngine) retryAfterResumeFailure(
 	ctx context.Context, q *dbgen.Queries, snap chiefStateSnapshot, sess dbgen.CoordinatorSession,
 	prevTurnID int64, prevRes coordinator.ChiefExecResult, prevErr error,
 	batch coordinator.CoalescedBatch, kindsJSON []byte, instruction, profileID string, profile coordinator.RunnerProfile, workDir string,
-) (dbgen.CoordinatorSession, dbgen.CoordinatorTurn, coordinator.ChiefExecResult, error) {
+) (dbgen.CoordinatorSession, dbgen.CoordinatorTurn, coordinator.ChiefExecResult, error, bool) {
+	hub := e.streamHub()
 	if prevTurnID > 0 {
 		errMsg := "сбой --resume; выполняется повтор в чистой сессии"
 		if prevErr != nil && strings.TrimSpace(prevErr.Error()) != "" {
@@ -102,6 +125,7 @@ func (e *deskChiefEngine) retryAfterResumeFailure(
 			RawOutputBlobSha256: e.storeRawOutputBestEffort(ctx, q, prevRes.RawOutput), ErrorMessage: errMsg,
 		})
 		logNonFatalErrf(fErr, "chief.retry_finish_prev_turn(id=%d)", prevTurnID)
+		hub.FinishTurn(prevTurnID, coordinator.TurnStatusFailed, "", errMsg)
 		e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_turn", Request: prevTurnID, Private: true})
 	}
 	summary := coordinator.BuildCompactionSummary(snap.openCards, snap.schedule, "откат после сбоя --resume")
@@ -109,7 +133,7 @@ func (e *deskChiefEngine) retryAfterResumeFailure(
 	logNonFatalErrf(closeErr, "chief.retry_close_session(id=%d)", sess.ID)
 	freshSess, err := q.CoordinatorChiefCreateSession(ctx, dbgen.CoordinatorChiefCreateSessionParams{ProjectKey: e.projectKey(), ProfileID: profileID, CompactionSummary: summary})
 	if err != nil {
-		return sess, dbgen.CoordinatorTurn{}, coordinator.ChiefExecResult{}, err
+		return sess, dbgen.CoordinatorTurn{}, coordinator.ChiefExecResult{}, err, false
 	}
 	_, pktRaw, pktErr := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
 		Batch: batch, Schedule: snap.schedule, OpenCards: snap.openCards, PendingDecisions: snap.pendingDecisions, Journal: e.loadJournalContextForPacket(ctx, q), Friction: e.loadFrictionContextForPacket(ctx, q),
@@ -121,11 +145,19 @@ func (e *deskChiefEngine) retryAfterResumeFailure(
 		TriggerRev: batch.TriggerRev, InputDigest: snap.stateDigest, PacketBytes: int32(len(pktRaw)), OperatorInstruction: truncateOperatorInstruction(instruction),
 	})
 	logNonFatalErrf(insErr, "chief.retry_insert_turn(session=%d)", freshSess.ID)
-	res, runErr := e.resolveExecutor().ExecuteTurn(ctx, coordinator.ChiefExecRequest{
+	retryCtx, cancelRetry := context.WithCancel(ctx)
+	defer cancelRetry()
+	hub.BeginTurn(turn.ID, freshSess.ID, profileID, cancelRetry)
+	res, runErr := e.resolveExecutor().ExecuteTurn(retryCtx, coordinator.ChiefExecRequest{
 		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, deskLocaleFromContext(ctx)),
 		ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: false, Timeout: coordinator.ChiefTurnTimeout(batch, instruction),
+		OnEvent: func(ev coordinator.ParsedEvent) { hub.ObserveEvent(turn.ID, ev) },
 	})
-	return freshSess, turn, res, runErr
+	return freshSess, turn, res, runErr, isChiefTurnCancelled(retryCtx, runErr)
+}
+
+func isChiefTurnCancelled(ctx context.Context, err error) bool {
+	return errors.Is(err, context.Canceled) || (ctx != nil && errors.Is(ctx.Err(), context.Canceled))
 }
 
 // runEphemeralIntakeTurn runs an isolated one-shot synthesis turn for new public IntakeBriefs
@@ -209,8 +241,17 @@ func (e *deskChiefEngine) runEphemeralIntakeTurn(
 }
 
 func (e *deskChiefEngine) failChiefTurn(ctx context.Context, q *dbgen.Queries, sess dbgen.CoordinatorSession, turnID int64, status, rawBlobSHA, msg string, rev int64) (dbgen.CoordinatorSession, dbgen.CoordinatorTurn, []CoordinatorActionCardView, int, []string, error) {
-	fin, fErr := q.CoordinatorChiefFinishTurn(ctx, dbgen.CoordinatorChiefFinishTurnParams{ID: turnID, Status: status, RawOutputBlobSha256: rawBlobSHA, ErrorMessage: msg})
+	dbCtx := ctx
+	var cancel context.CancelFunc
+	if dbCtx == nil {
+		dbCtx = context.Background()
+	} else if dbCtx.Err() != nil {
+		dbCtx, cancel = context.WithTimeout(context.WithoutCancel(dbCtx), 3*time.Second)
+		defer cancel()
+	}
+	fin, fErr := q.CoordinatorChiefFinishTurn(dbCtx, dbgen.CoordinatorChiefFinishTurnParams{ID: turnID, Status: status, RawOutputBlobSha256: rawBlobSHA, ErrorMessage: msg})
 	logNonFatalErrf(fErr, "chief.fail_turn(id=%d)", turnID)
+	e.streamHub().FinishTurn(turnID, status, "", msg)
 	e.app.publishEvent(StreamEvent{Rev: rev, Kind: "coordinator_turn", Request: turnID, Private: true})
 	return sess, fin, nil, 0, nil, problem(msg)
 }
