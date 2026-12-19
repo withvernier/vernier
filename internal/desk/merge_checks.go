@@ -348,7 +348,6 @@ func (s mergeSuite) evaluateTree(ctx context.Context, repo gitcheck.Repository, 
 }
 
 type preparedMerge struct {
-	rev      int64
 	plan     gitcheck.Integration
 	suite    mergeSuite
 	verified gitcheck.VerifiedIntegration
@@ -362,69 +361,32 @@ func verifyFastForwardSuite(ctx context.Context, repo gitcheck.Repository, p git
 	if err != nil {
 		return mergeSuite{}, emptyProof, err
 	}
-	tip := p.SHA
-	if p.SyncHead != "" {
-		tip = p.SyncHead
-	}
-	tree, err := repo.CommitTreeSHA(ctx, tip)
-	if err != nil || tree == "" {
-		return mergeSuite{}, emptyProof, problem("Не удалось определить tree_sha итогового коммита.")
-	}
-	proof, err := suite.run(repo)(ctx, tip)
+	proof, err := suite.fastForwardProof(ctx, repo, p, emptyProof)
 	if err != nil {
 		return mergeSuite{}, emptyProof, mergeProblem(err)
-	}
-	if !proof.Passed || proof.Tree != tree || proof.Checks != suite.id {
-		return mergeSuite{}, emptyProof, problem("Нет подтверждения обязательных проверок итогового дерева.")
 	}
 	return suite, proof, nil
 }
 
-func (a *App) prepareMerge(ctx context.Context, input mergeRequest, repo gitcheck.Repository) (preparedMerge, error) {
-	var empty preparedMerge
-	var data json.RawMessage
-	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
-		return empty, err
+func (s mergeSuite) confirms(proof gitcheck.IntegrationProof, tree string) bool {
+	return proof.Passed && tree != "" && proof.Tree == tree && s.id != "" && proof.Checks == s.id
+}
+
+// Always resolve the actual tip, even when reusing an earlier proof.
+func (s mergeSuite) fastForwardProof(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration, proof gitcheck.IntegrationProof) (gitcheck.IntegrationProof, error) {
+	tip := firstNonEmptyTrimmed(p.SyncHead, p.SHA)
+	tree, err := repo.CommitTreeSHA(ctx, tip)
+	if err != nil || tree == "" {
+		return gitcheck.IntegrationProof{}, problem("Не удалось определить tree_sha итогового коммита.")
 	}
-	var meta struct{ Rev int64 }
-	if json.Unmarshal(data, &meta) != nil || meta.Rev != input.Rev {
-		return empty, stale
-	}
-	for _, p := range a.integrations(ctx, data) {
-		if p.Target != input.Target || p.SHA != input.SHA || p.TargetHead != input.TargetHead || p.Source != input.Source || p.SyncHead != input.SyncHead {
-			continue
-		}
-		if p.UpdateCheckout != input.UpdateCheckout {
-			return empty, nil
-		}
-		targetRepo := repo
-		if t := strings.TrimSpace(p.Target); t != "" {
-			targetRepo.Branch = t
-		}
-		prep := preparedMerge{rev: meta.Rev, plan: p, hasPlan: true}
-		if !p.CanMerge || len(p.Warnings) > 0 || p.MergeBlocked != "" {
-			return prep, nil
-		}
-		if p.MergeMode == gitcheck.MergeModeThreeWay {
-			suite, err := integrationSuite(ctx, targetRepo, p, data)
-			if err != nil {
-				return empty, err
-			}
-			v, err := targetRepo.CheckIntegration(ctx, p, suite.id, suite.run(targetRepo))
-			if err != nil {
-				return empty, a.attachMergeFailureArtifact(ctx, targetRepo, p, data, mergeProblem(err))
-			}
-			prep.suite = suite
-			prep.verified = v
-			return prep, nil
-		}
-		suite, proof, err := verifyFastForwardSuite(ctx, targetRepo, p, data)
+	if !s.confirms(proof, tree) {
+		proof, err = s.run(repo)(ctx, tip)
 		if err != nil {
-			return empty, a.attachMergeFailureArtifact(ctx, targetRepo, p, data, err)
+			return gitcheck.IntegrationProof{}, err
 		}
-		prep.suite = suite
-		prep.ffProof = proof
-		return prep, nil
+		if !s.confirms(proof, tree) {
+			return gitcheck.IntegrationProof{}, problem("Нет подтверждения обязательных проверок итогового дерева.")
+		}
 	}
-	return empty, nil
+	return proof, nil
 }

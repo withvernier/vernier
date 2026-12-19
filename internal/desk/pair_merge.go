@@ -2,7 +2,6 @@ package desk
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 
@@ -14,8 +13,8 @@ func (a *App) tryPairAutoMerge(ctx context.Context, repo gitcheck.Repository, fi
 	if resolved, ok := a.repoForBranch(repo.Key, repo.Branch); ok {
 		repo = resolved
 	}
-	var data json.RawMessage
-	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
+	data, snap, err := a.mergeSnapshot(ctx, finish.Rev)
+	if err != nil {
 		return false, err
 	}
 	var matched *gitcheck.Integration
@@ -37,56 +36,35 @@ func (a *App) tryPairAutoMerge(ctx context.Context, repo gitcheck.Repository, fi
 		return false, errors.New("целевая ветка разошлась (требуется 3-way merge в Почте)")
 	}
 	repo.Branch = firstNonEmptyTrimmed(matched.Target, repo.Branch)
-	snap, err := parseMergeRevSnapshot(data)
+	prep, err := pinMergePlan(snap, finish.Rev, *matched)
 	if err != nil {
 		return false, err
 	}
-	reqs, err := validatePlanTaskRevs(snap, finish.Rev, *matched)
-	if err != nil {
-		return false, err
-	}
-	if !slices.Contains(reqs, finish.RequestID) {
+	if !slices.Contains(prep.expectedReqs, finish.RequestID) {
 		return false, stale
 	}
-	prep := preparedMergeWithPins{expectedReqs: reqs}
-	prep.plan = *matched
 	prep.suite, prep.ffProof, err = verifyFastForwardSuite(ctx, repo, *matched, data)
 	if err != nil {
 		return false, err
 	}
 
-	// Run slow checks outside the lock. Git refs and policy may change even
-	// when the Desk revision stays the same, so always rebuild the live plan.
 	unlock, err := lockRepoMerge(ctx, repo.Path)
 	if err != nil {
 		return false, err
 	}
 	defer unlock()
-	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
-		return false, err
-	}
-	snap, err = parseMergeRevSnapshot(data)
-	if err != nil {
-		return false, err
-	}
 	input := mergeRequest{
 		Rev: finish.Rev, Target: matched.Target, Source: branch, SHA: sha,
 		TargetHead: matched.TargetHead, SyncHead: matched.SyncHead, UpdateCheckout: matched.UpdateCheckout,
 	}
-	plan, suite, err := a.revalidatePreparedPlan(ctx, repo, data, snap, input, prep)
+	receipt, err := a.applyPendingMerge(ctx, repo, input, prep)
 	if err != nil {
-		return false, err
-	}
-	if _, _, err := a.pendingMergeRequests(ctx, repo, finish.Rev, plan.Commits, reqs); err != nil {
-		return false, err
-	}
-	if err := applyReviewedMerge(ctx, repo, plan, suite, prep.preparedMergeResult); err != nil {
 		return false, err
 	}
 	if err := dbgen.New(a.db).PairInsertMergeLog(ctx, dbgen.PairInsertMergeLogParams{
 		Repo:       repo.Key,
 		Branch:     repo.Branch,
-		AppliedSha: firstNonEmptyTrimmed(plan.SyncHead, plan.SHA),
+		AppliedSha: firstNonEmptyTrimmed(receipt.plan.SyncHead, receipt.plan.SHA),
 		SourceSha:  sha,
 		TaskID:     finish.TaskID,
 		RequestID:  finish.RequestID,
