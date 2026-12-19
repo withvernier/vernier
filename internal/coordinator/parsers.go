@@ -101,15 +101,14 @@ func ScanStream(r io.Reader, stream StreamKind, parser LineParser, maxLineBytes 
 	}
 	br := bufio.NewReaderSize(r, min(maxLineBytes, 32*1024))
 	for {
-		line, truncated, err := readBoundedLine(br, maxLineBytes)
-		if len(line) > 0 || truncated {
+		line, overflow, err := readBoundedLine(br, maxLineBytes)
+		if len(line) > 0 || overflow != nil {
 			cleaned := strings.TrimRight(line, "\r\n")
-			if truncated {
-				cleaned += " [truncated]"
-			}
-			ev := parser.ParseLine(stream, cleaned)
-			if truncated {
-				ev.responseErr = errResponseTruncated
+			var ev ParsedEvent
+			if overflow != nil {
+				ev = overflow.event(parser, stream, cleaned+" [truncated]")
+			} else {
+				ev = parser.ParseLine(stream, cleaned)
 			}
 			if onEvent != nil {
 				onEvent(ev)
@@ -127,31 +126,26 @@ func ScanStream(r io.Reader, stream StreamKind, parser LineParser, maxLineBytes 
 	}
 }
 
-func readBoundedLine(br *bufio.Reader, limit int) (string, bool, error) {
+func readBoundedLine(br *bufio.Reader, limit int) (string, *eventEnvelope, error) {
 	var buf bytes.Buffer
-	truncated := false
+	var overflow *eventEnvelope
 	for {
 		frag, err := br.ReadSlice('\n')
-		if len(frag) > 0 {
-			if !truncated {
-				rem := limit - buf.Len()
-				if rem <= 0 {
-					truncated = true
-				} else if len(frag) <= rem {
-					buf.Write(frag)
-				} else {
-					buf.Write(frag[:rem])
-					truncated = true
-				}
+		if overflow == nil {
+			n := min(len(frag), limit-buf.Len())
+			buf.Write(frag[:n])
+			frag = frag[n:]
+			if len(frag) != 0 {
+				overflow = &eventEnvelope{}
+				overflow.feed(buf.Bytes())
 			}
 		}
-		if err == nil {
-			return buf.String(), truncated, nil
+		if overflow != nil {
+			overflow.feed(frag)
 		}
-		if errors.Is(err, bufio.ErrBufferFull) {
-			continue
+		if !errors.Is(err, bufio.ErrBufferFull) {
+			return buf.String(), overflow, err
 		}
-		return buf.String(), truncated, err
 	}
 }
 

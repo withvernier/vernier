@@ -1,8 +1,11 @@
 package coordinator
 
 import (
+	"errors"
+	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 )
 
 func TestCodexJSONLParserExtractsEventsAndFallsBackSafely(t *testing.T) {
@@ -212,5 +215,97 @@ func TestClaudeStreamEventsAndCodexIncrementalItems(t *testing.T) {
 	evCmdUpd := xp.ParseLine(StreamStdout, `{"type":"item.updated","item":{"type":"command_execution","command":"go test ./..."}}`)
 	if evCmdUpd.Kind != EventProgress || evCmdUpd.ToolName != "command_execution" {
 		t.Fatalf("unexpected codex command_execution update: %+v", evCmdUpd)
+	}
+}
+
+func TestCodexOversizedCommandBoundaries(t *testing.T) {
+	t.Parallel()
+	const answer = `{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":"ok"}}`
+	const done = `{"type":"turn.completed","usage":{"output_tokens":7}}`
+	const start = `{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"go test ./...","aggregated_output":"`
+	output := start + strings.Repeat("x", 1<<20) + `\n{\"type\":\"agent_message\"}\n`
+	for _, tc := range []struct {
+		name, tail string
+		valid      bool
+	}{
+		{"complete", `","exit_code":0,"status":"completed"}}`, true},
+		{"malformed suffix", `","exit_code":0,}}`, false},
+		{"duplicate event type", `"},"type":"turn.failed"}`, false},
+		{"duplicate item type", `","type":"agent_message","text":"other"}}`, false},
+		{"escaped duplicate type", `","\u0074ype":"agent_message"}}`, false},
+	} {
+		for i, position := range []string{"before answer", "after answer"} {
+			t.Run(tc.name+"/"+position, func(t *testing.T) {
+				lines := []string{answer, answer, done}
+				lines[i] = output + tc.tail
+				acc := newResponseAccumulator(ParserCodexJSONL, true)
+				var events []ParsedEvent
+				err := ScanStream(strings.NewReader(strings.Join(lines, "\r\n")), StreamStdout, NewLineParser(ParserCodexJSONL), DefaultMaxLineBytes, func(ev ParsedEvent) {
+					events = append(events, ev)
+					acc.observe(ev)
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(events) != 3 || events[1-i].RawLine != answer || !events[2].Done || events[2].Usage == nil || events[2].Usage.OutputTokens != 7 {
+					t.Fatalf("lost JSONL boundaries or final usage, events=%d", len(events))
+				}
+				const marker = " [truncated]"
+				raw := events[i].RawLine
+				if !strings.HasSuffix(raw, marker) || len(raw) > DefaultMaxLineBytes+len(marker) || strings.Count(acc.raw(), marker) != 1 {
+					t.Fatalf("expected one bounded truncation diagnostic, raw bytes=%d", len(raw))
+				}
+				got, err := acc.result()
+				if tc.valid && (err != nil || got != "ok") {
+					t.Fatalf("answer=%q err=%v", got, err)
+				}
+				if !tc.valid && (err == nil || got != "") {
+					t.Fatalf("unsafe command tail accepted: answer=%q err=%v", got, err)
+				}
+			})
+		}
+	}
+	t.Run("read error while draining", func(t *testing.T) {
+		acc := newResponseAccumulator(ParserCodexJSONL, false)
+		stream := io.MultiReader(strings.NewReader(answer+"\n"+output), iotest.ErrReader(io.ErrUnexpectedEOF))
+		err := ScanStream(stream, StreamStdout, NewLineParser(ParserCodexJSONL), DefaultMaxLineBytes, acc.observe)
+		if !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("scan error=%v", err)
+		}
+		if got, err := acc.result(); got != "" || !errors.Is(err, errResponseRead) {
+			t.Fatalf("answer=%q error=%v", got, err)
+		}
+	})
+}
+
+func TestOversizedEnvelopeClassification(t *testing.T) {
+	large := strings.Repeat("ж", 100<<10)
+	for _, tc := range []struct {
+		name, parser, line string
+		want               EventKind
+	}{
+		{"late tool", ParserClaudeJSONL, `{"type":"assistant","message":{"content":[{"type":"text","text":"` + large + `"},{"type":"tool_use","name":"Read"}]}}`, EventToolStart},
+		{"late type", ParserCodexJSONL, `{"item":{"aggregated_output":"` + large + `","type":"command_execution"},"type":"item.completed"}`, EventToolEnd},
+		{"session", ParserCodexJSONL, `{"type":"thread.started","thread_id":"` + large + `"}`, EventProgress},
+		{"invalid escape", ParserCodexJSONL, `{"type":"thread.started","detail":"` + large + `\u12x4"}`, ""},
+		{"invalid utf8", ParserCodexJSONL, `{"type":"turn.started","text":"` + large + "\xff" + `"}`, ""},
+		{"conflicting item", ParserCodexJSONL, `{"type":"turn.completed","item":{"type":"agent_message","phase":"final_answer","text":"` + large + `"}}`, ""},
+		{"wrong type", ParserClaudeJSONL, `{"type":42,"init":{"detail":"` + large + `"}}`, ""},
+		{"conflicting result", ParserClaudeJSONL, `{"type":"system","result":"` + large + `"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got ParsedEvent
+			err := ScanStream(strings.NewReader(tc.line), StreamStdout, NewLineParser(tc.parser), 0, func(ev ParsedEvent) { got = ev })
+			if err != nil || got.SessionID != "" || got.Delta != "" || got.response != nil {
+				t.Fatalf("scan error %v or compacted content leaked", err)
+			}
+			if tc.want == "" {
+				if got.responseErr != errResponseTruncated {
+					t.Fatal("accepted ambiguous event")
+				}
+			} else if got.Kind != tc.want || got.responseErr != nil {
+				t.Fatalf("kind %s error %v", got.Kind, got.responseErr)
+			}
+		})
 	}
 }

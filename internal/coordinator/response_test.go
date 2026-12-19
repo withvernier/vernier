@@ -88,3 +88,130 @@ func TestIntakePreservesStructuredAnswer(t *testing.T) {
 		t.Fatalf("length=%d err=%v", len(got), err)
 	}
 }
+
+func TestResponseOversizedEvents(t *testing.T) {
+	large := strings.Repeat("x", 80<<10)
+	for _, tc := range []struct{ parser, tool, final string }{
+		{ParserCodexJSONL,
+			`{"type":"item.completed","item":{"type":"command_execution","command":"ls","aggregated_output":"` + large + `","exit_code":0}}`,
+			`{"type":"item.completed","item":{"type":"agent_message","phase":"final_answer","text":%s}}`},
+		{ParserClaudeJSONL,
+			`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"call_1","content":"` + large + `"}]}}`,
+			`{"type":"result","subtype":"success","result":%s}`},
+	} {
+		answer := func(s string) string {
+			data, _ := json.Marshal(s)
+			return strings.Replace(tc.final, "%s", string(data), 1)
+		}
+		good := answer("ready")
+		for _, test := range []struct {
+			name, stream, want string
+			err                error
+		}{
+			{"before", tc.tool + "\n" + good, "ready", nil},
+			{"after", good + "\n" + tc.tool, "ready", nil},
+			{"tool-only", tc.tool, "", errResponseMissing},
+			{"final", good + "\n" + answer(large), "", errResponseTruncated},
+			{"unknown", `{"type":"unknown","data":"` + large + `"}` + "\n" + good, "", errResponseTruncated},
+			{"damaged-tool", good + "\n" + strings.TrimSuffix(tc.tool, "}"), "", errResponseTruncated},
+		} {
+			t.Run(tc.parser+"/"+test.name, func(t *testing.T) {
+				a := newResponseAccumulator(tc.parser, true)
+				if err := ScanStream(strings.NewReader(test.stream), StreamStdout, NewLineParser(tc.parser), 0, a.observe); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := a.result(); got != test.want || err != test.err {
+					t.Fatalf("got length=%d err=%v, want %q err=%v", len(got), err, test.want, test.err)
+				}
+				if raw := a.raw(); !strings.Contains(raw, "[truncated]") || len(raw) >= len(large) {
+					t.Fatalf("expected bounded truncation diagnostic, raw length=%d", len(raw))
+				}
+			})
+		}
+	}
+}
+
+func TestChiefAndIntakeOversizedEvents(t *testing.T) {
+	const actions = "```vrn-actions\n" + `{"turn_summary":"готово","silent":true,"action_cards":[]}` + "\n```"
+	const extract = `{"chunk_index":0,"intent":"status_update","claims":[],"risk_signals":[],"entities":[]}`
+	large := strings.Repeat("x", 80<<10)
+	replay := func(t *testing.T, parser, stream string) RunnerProfile {
+		t.Helper()
+		script := filepath.Join(t.TempDir(), "replay")
+		if err := os.WriteFile(script, []byte("#!/bin/sh\ncat <<'EOF2'\n"+stream+"\nEOF2\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return RunnerProfile{Binary: script, Parser: parser, PromptMode: PromptModeStdin}
+	}
+	t.Run("chief", func(t *testing.T) {
+		data, _ := json.Marshal(actions)
+		answer := `{"type":"result","result":` + string(data) + `}`
+		tool := `{"type":"user","message":{"content":[{"type":"tool_result","content":"` + large + `"}]}}`
+		profile := replay(t, ParserClaudeJSONL, answer+"\n"+tool)
+		res, err := (ChiefCLIExecutor{}).ExecuteTurn(t.Context(), ChiefExecRequest{Profile: profile, WorkDir: t.TempDir()})
+		if err != nil || res.Output != actions || !strings.Contains(res.RawOutput, "[truncated]") {
+			t.Fatalf("Chief output length=%d err=%v", len(res.Output), err)
+		}
+		if out, err := ParseChiefTurnOutput(res.Output); err != nil || !out.Silent || out.TurnSummary != "готово" {
+			t.Fatalf("invalid vrn-actions: %+v, %v", out, err)
+		}
+	})
+	t.Run("intake", func(t *testing.T) {
+		answer := func(body string) string {
+			data, _ := json.Marshal(body)
+			return `{"type":"item.completed","item":{"type":"agent_message","text":` + string(data) + `}}`
+		}
+		tool := `{"type":"item.completed","item":{"type":"command_execution","aggregated_output":"` + large + `"}}`
+		run := func(stream string) (string, error) {
+			p := BuildZeroToolProfile("codex", replay(t, ParserCodexJSONL, stream))
+			return (ZeroToolCLIExecutor{}).Execute(t.Context(), p, "sample")
+		}
+		got, err := run(tool + "\n" + answer(extract))
+		if err != nil || got != extract {
+			t.Fatalf("Intake output length=%d err=%v", len(got), err)
+		}
+		if _, err := ParseStrictChunkExtract(got, 0, 6); err != nil {
+			t.Fatal(err)
+		}
+		got, err = run(answer(actions) + "\n" + tool)
+		if err != nil || got != actions {
+			t.Fatalf("lost structured answer: length=%d err=%v", len(got), err)
+		}
+		if _, err := ParseStrictChunkExtract(got, 0, 6); err == nil {
+			t.Fatal("Intake accepted Chief actions as a chunk")
+		}
+		start := `{"type":"item.started","item":{"type":"command_execution","command":"` + large + `"}}`
+		got, err = run(start + "\n" + tool + "\n" + answer(extract))
+		if _, blocked := err.(*IntakeValidationError); !blocked || got != "" {
+			t.Fatalf("Intake allowed tool start: length=%d err=%v", len(got), err)
+		}
+	})
+}
+
+func TestResponseCaptureLimit(t *testing.T) {
+	const limit = 1 << 20
+	const answer = `{"type":"item.completed","item":{"type":"agent_message","text":"ready"}}`
+	line := `{"type":"turn.started","detail":"` + strings.Repeat("x", 32<<10) + `"}` + "\n"
+	stream := strings.Repeat(line, 2*limit/len(line)) + answer
+	for _, tc := range []struct {
+		parser, want string
+		err          error
+	}{
+		{ParserCodexJSONL, "ready", nil},
+		{ParserText, "", errResponseTruncated},
+	} {
+		t.Run(tc.parser, func(t *testing.T) {
+			a := newResponseAccumulator(tc.parser, true)
+			if err := ScanStream(strings.NewReader(stream), StreamStdout, NewLineParser(tc.parser), 0, a.observe); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := a.result(); got != tc.want || err != tc.err {
+				t.Fatalf("got length=%d err=%v, want %q err=%v", len(got), err, tc.want, tc.err)
+			}
+			const marker = "[truncated]"
+			if raw := a.raw(); len(raw) > limit+len(marker) || !strings.HasSuffix(raw, marker) || strings.Count(raw, marker) != 1 {
+				t.Fatalf("expected one terminal truncation marker, raw bytes=%d", len(raw))
+			}
+		})
+	}
+}
