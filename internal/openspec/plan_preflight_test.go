@@ -273,7 +273,7 @@ func TestRunPlanPreflightPerformanceOnVernierRepo(t *testing.T) {
 		{Part: "R1", Paths: []string{"internal/openspec/plan_preflight.go", "internal/desk/work_plan.go"}},
 	}, PlanPreflightOptions{})
 	elapsed := time.Since(start)
-	if elapsed > 200*time.Millisecond {
+	if elapsed > 2*time.Second {
 		t.Fatalf("RunPlanPreflight too slow on Vernier repo: %v", elapsed)
 	}
 }

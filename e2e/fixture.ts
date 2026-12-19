@@ -156,6 +156,52 @@ const jsonFixtures: Record<string, unknown> = {
   },
   "/api/claims": { claims: [] },
   "/api/runners": { presets: [], runners: [] },
+  "/api/onboarding/status": {
+    ready: true,
+    needs_onboarding: false,
+    control_level: "a0",
+    cli: {
+      cli_in_path: true,
+      agent_in_path: true,
+      platform: "darwin",
+    },
+    skills: {
+      status: "fresh",
+      skills_installed: true,
+      skills_drifted: false,
+      tools: [],
+    },
+    runners: {
+      config_path: "~/.vernier/runners.yaml",
+      config_exists: true,
+      configured: true,
+      default_profile: "agy",
+      detected_count: 1,
+      recommended_profile: "agy",
+      runners: [],
+    },
+    repo: {
+      repo_initialized: true,
+      is_git_repo: true,
+      repo_name: repo,
+      repo_path: "",
+      is_demo: false,
+      has_vernier_dir: true,
+      has_c4_architecture: true,
+      has_adrs: true,
+      has_openspec: true,
+      has_hooks: true,
+      detected_languages: ["go", "typescript"],
+      detected_components: 1,
+      recommended_mode: "tracked",
+      needs_onboarding: false,
+      dismissed: false,
+    },
+    prepare_task: {
+      exists: false,
+      status: "none",
+    },
+  },
   "/api/coordinator/status": {
     mode: "off",
     max_parallel: 2,
@@ -165,9 +211,11 @@ const jsonFixtures: Record<string, unknown> = {
     paused_by_breaker: false,
     rev: state.data.rev,
     active_count: 0,
+    total_active_runs: 0,
     ready_count: 0,
     stalled_count: 0,
     dispatches: [],
+    manual_runs: [],
     waiting: [],
     runners: [],
   },
@@ -227,6 +275,7 @@ export const test = base.extend<{ openDesk: (entry: string) => Promise<void> }>(
       Object.defineProperty(window, "EventSource", {
         value: class {
           addEventListener() {}
+          removeEventListener() {}
           close() {}
         },
       });

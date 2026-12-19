@@ -5,6 +5,7 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { CoordinatorStatusResponseDispatches } from './coordinatorStatusResponseDispatches';
+import type { CoordinatorStatusResponseManualRuns } from './coordinatorStatusResponseManualRuns';
 import type { CoordinatorStatusResponseRunners } from './coordinatorStatusResponseRunners';
 import type { CoordinatorStatusResponseWaiting } from './coordinatorStatusResponseWaiting';
 
@@ -13,6 +14,7 @@ export interface CoordinatorStatusResponse {
   config_error?: string;
   default_profile?: string;
   dispatches: CoordinatorStatusResponseDispatches;
+  manual_runs: CoordinatorStatusResponseManualRuns;
   max_parallel: number;
   mode: string;
   pause_reason?: string;
@@ -21,6 +23,7 @@ export interface CoordinatorStatusResponse {
   rev: number;
   runners: CoordinatorStatusResponseRunners;
   stalled_count: number;
+  total_active_runs: number;
   waiting: CoordinatorStatusResponseWaiting;
   wave_budget: number;
   wave_used: number;

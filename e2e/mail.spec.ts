@@ -5,7 +5,7 @@ import { externalTitle, taskTitle, test } from "./fixture";
 
 const sheet = (page: Page, id: string) => page.locator(`[data-sheet-id="${id}"]`);
 const taskSheet = (page: Page) => sheet(page, "entity:VRN-280");
-const headquarters = (page: Page) => page.getByRole("dialog", { name: "Штаб", exact: true });
+const agentChat = (page: Page) => page.getByRole("dialog", { name: "Чат с агентом", exact: true });
 
 async function expectNoOverflow(page: Page) {
   await expect.poll(() => page.evaluate(() =>
@@ -49,10 +49,11 @@ test.afterEach(async ({ page, colorScheme }, info) => {
 
 test("#day opens the daily summary", async ({ page, openDesk }) => {
   await openDesk("#day");
-  await expect(headquarters(page)).toBeVisible();
-  await expect(headquarters(page).getByRole("button", { name: "Открыть чат" })).toBeVisible();
-  await expect(headquarters(page).getByText("Хроника смены", { exact: false })).toBeVisible();
-  await expect(headquarters(page).getByRole("button", { name: /VRN-281.*feat\/archive/ })).toBeVisible();
+  await expect(agentChat(page)).toBeVisible();
+  await expect(agentChat(page).getByRole("heading", { name: "Чат с агентом-координатором" })).toBeVisible();
+  await expect(agentChat(page).getByRole("button", { name: "Статус активных задач и рисков" })).toBeVisible();
+  await expect(agentChat(page).locator("[data-chat-live-dock]")).toContainText("Нет активных агентов");
+  await expect(agentChat(page).locator("[data-agent-chat-toggle-settings]")).toBeVisible();
 });
 
 test("#task-280 stays selected after returning from Today and checks responsive boundaries", async ({ page, openDesk, viewport }) => {
@@ -61,11 +62,11 @@ test("#task-280 stays selected after returning from Today and checks responsive 
   await expect(task).toHaveAttribute("data-focused", "true");
   await expect(task.getByRole("heading", { name: taskTitle })).toBeVisible();
   await expectNoOverflow(page);
-  await page.keyboard.press("s");
-  await expect(headquarters(page)).toBeVisible();
+  await page.keyboard.press("m");
+  await expect(agentChat(page)).toBeVisible();
   await expectNoOverflow(page);
-  await headquarters(page).getByRole("button", { name: "Вернуться" }).click();
-  await expect(headquarters(page)).toBeHidden();
+  await agentChat(page).getByRole("button", { name: "Вернуться" }).click();
+  await expect(agentChat(page)).toBeHidden();
   await expect(task).toHaveAttribute("data-focused", "true");
   await expect(task.getByRole("heading", { name: taskTitle })).toBeInViewport();
   await expect(task.locator("[data-quarantine-banner]")).toHaveCount(0);
