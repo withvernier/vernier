@@ -65,15 +65,9 @@ func (c client) projectNextCtx(ctx context.Context, s state, t task, checkout ob
 		out["checkout"] = checkout
 	}
 	out["participation"] = levels
-	var questions []object
-	for _, l := range s.Data.Letters {
-		if l.Task == t.ID && l.Private != nil && !*l.Private && len(l.Options) > 0 && l.Answer == "" && !l.Obsolete {
-			questions = append(questions, object{"letter": l.ID, "url": c.link("msg", l.ID)})
-		}
-	}
+	questions := c.openQuestions(s.Data.Letters, t.ID, false, levels)
 	if len(questions) > 0 {
 		out["questions"] = questions
-		levels["clarify"] = "A1"
 	}
 	switch {
 	case t.Kind == "group":
@@ -90,66 +84,105 @@ func (c client) projectNextCtx(ctx context.Context, s state, t task, checkout ob
 	case t.State == "checks_due":
 		out["next"] = "checks"
 	case t.State == "results_due" && t.Verdict == "approve":
-		runs := map[string]binding{}
-		for _, u := range t.Runs {
-			runs[u.Part] = u
+		progress, err := t.resultProgress(checkout)
+		if err != nil {
+			return nil, err
 		}
-		active := false
-		ready := []string{}
-		waiting := []int64{}
-		var critical string
-		for _, p := range t.Parts {
-			if step := p.criticalStep(); step != "" {
-				if critical == "" || critical == "wait_critical" || step == "request_critical" {
-					critical = step
-				}
-				continue
-			}
-			switch {
-			case p.unfinished():
-				u, found := runs[p.Key]
-				if !found {
-					ready = append(ready, p.Key)
-					continue
-				}
-				active = true
-				if checkout["root"] == u.Root && checkout["branch"] == u.Branch {
-					out["resume"] = u.ID
-					if u.Holder != "" {
-						out["holder"] = u.Holder
-					}
-				}
-			case p.State == "review":
-				waiting = append(waiting, p.Request)
-			case p.State == "accepted":
-			default:
-				return nil, errors.New("неизвестное состояние части")
+		out["parts_due"], out["reviews"] = progress.ready, progress.reviews
+		if run := progress.resume; run != nil {
+			out["resume"] = run.ID
+			if run.Holder != "" {
+				out["holder"] = run.Holder
 			}
 		}
-		out["parts_due"], out["reviews"] = ready, waiting
-		switch {
-		case active && len(questions) > 0:
-			out["next"] = "review_questions"
-		case out["resume"] != nil:
-			out["next"] = "resume"
-		case active && len(ready) == 0:
-			out["next"] = "locate_checkout"
-		case len(ready) == 0 && critical != "":
-			out["next"] = critical
-		case len(ready) == 0 && len(waiting) > 0:
-			out["next"] = "wait_result"
-		case len(questions) > 0:
-			out["next"] = "review_questions"
-		case len(ready) > 0:
-			out["next"] = "prepare_result"
-		default:
-			out["next"] = "inspect"
-		}
-		enrichNextPreflight(ctx, s, t, ready, out)
+		out["next"] = progress.next(len(questions) > 0)
+		enrichNextPreflight(ctx, s, t, progress.ready, out)
 	default:
 		out["next"] = "inspect"
 	}
 	return out, nil
+}
+
+// next returns links only. The handoff brief also displays the public question title.
+func (c client) openQuestions(letters []letter, taskID string, withTitle bool, levels participation) []object {
+	questions := []object{}
+	for _, l := range letters {
+		if l.Task != taskID || l.Private == nil || *l.Private || len(l.Options) == 0 || l.Answer != "" || l.Obsolete {
+			continue
+		}
+		q := object{"letter": l.ID, "url": c.link("msg", l.ID)}
+		if withTitle {
+			q["title"] = l.Title
+		}
+		questions = append(questions, q)
+	}
+	if len(questions) > 0 {
+		levels["clarify"] = "A1"
+	}
+	return questions
+}
+
+type resultProgress struct {
+	ready    []string
+	reviews  []int64
+	active   bool
+	resume   *binding
+	critical string
+}
+
+func (t task) resultProgress(checkout object) (resultProgress, error) {
+	runs := make(map[string]*binding, len(t.Runs))
+	for i := range t.Runs {
+		runs[t.Runs[i].Part] = &t.Runs[i]
+	}
+	// Both lists are always arrays in the next response, including when empty.
+	r := resultProgress{ready: []string{}, reviews: []int64{}}
+	for _, p := range t.Parts {
+		step := p.criticalStep()
+		switch {
+		case step != "":
+			if r.critical == "" || r.critical == "wait_critical" || step == "request_critical" {
+				r.critical = step
+			}
+		case p.unfinished():
+			run := runs[p.Key]
+			if run == nil {
+				r.ready = append(r.ready, p.Key)
+				continue
+			}
+			r.active = true
+			if checkout["root"] == run.Root && checkout["branch"] == run.Branch {
+				r.resume = run
+			}
+		case p.State == "review":
+			r.reviews = append(r.reviews, p.Request)
+		case p.State == "accepted":
+		default:
+			return resultProgress{}, errors.New("неизвестное состояние части")
+		}
+	}
+	return r, nil
+}
+
+func (r resultProgress) next(hasQuestions bool) string {
+	switch {
+	case hasQuestions && (r.active || len(r.ready) > 0):
+		return "review_questions"
+	case r.resume != nil:
+		return "resume"
+	case len(r.ready) > 0:
+		return "prepare_result"
+	case r.active:
+		return "locate_checkout"
+	case r.critical != "":
+		return r.critical
+	case len(r.reviews) > 0:
+		return "wait_result"
+	case hasQuestions:
+		return "review_questions"
+	default:
+		return "inspect"
+	}
 }
 
 func enrichNextPreflight(ctx context.Context, s state, t task, ready []string, out object) {

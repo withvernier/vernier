@@ -149,3 +149,55 @@ func TestNextCompactOmitsDuplicateLongFieldsAndPreservesDecisionState(t *testing
 		t.Fatalf("expected compact next (%dB) smaller than full next (%dB)", len(compRaw), len(fullRaw))
 	}
 }
+
+func TestNextResultPriorityAndPublicHandoffQuestions(t *testing.T) {
+	c := local(8791)
+	var s state
+	published, hidden := false, true
+	q := letter{ID: 8, Task: "t", Options: []string{"yes"}, Title: "question", Private: &published}
+	for i := range 6 {
+		other := q
+		other.ID = int64(i + 10)
+		switch i {
+		case 0:
+			other.Private = &hidden
+		case 1:
+			other.Private = nil
+		case 2:
+			other.Obsolete = true
+		case 3:
+			other.Answer = "yes"
+		case 4:
+			other.Task = "other"
+		case 5:
+			other.Options = nil
+		}
+		s.Data.Letters = append(s.Data.Letters, other)
+	}
+	p := part{Key: "R1", State: "missing"}
+	u := binding{ID: 42, Part: p.Key, Root: "repo", Branch: "topic", Holder: "alice"}
+	item := task{ID: "t", State: "results_due", Verdict: "approve", Parts: []part{p}, Runs: []binding{u}}
+	checkout := object{"root": u.Root, "branch": u.Branch}
+	for _, public := range []bool{false, true} {
+		if public {
+			s.Data.Letters = append(s.Data.Letters, q)
+		}
+		n, err := c.projectNext(s, item, checkout)
+		if err != nil || n["resume"] != u.ID || n["holder"] != u.Holder {
+			t.Fatalf("resume: %v %v", n, err)
+		}
+		h := c.buildHandoffBrief(s, item, u, p, "bob", nil, nil, "")
+		qs := h["blockers"].(object)["questions"].([]object)
+		if !public {
+			if n["next"] != "resume" || n["questions"] != nil || qs == nil || len(qs) > 0 {
+				t.Fatal(n, qs)
+			}
+			continue
+		}
+		link := c.link("msg", q.ID)
+		if n["next"] != "review_questions" || !reflect.DeepEqual(n["questions"], []object{{"letter": q.ID, "url": link}}) ||
+			!reflect.DeepEqual(qs, []object{{"letter": q.ID, "url": link, "title": q.Title}}) {
+			t.Fatal(n, qs)
+		}
+	}
+}

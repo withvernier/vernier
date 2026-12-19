@@ -320,16 +320,7 @@ func (c client) buildHandoffBrief(s state, t task, u binding, p part, recipient 
 	if critical == nil {
 		critical = []object{}
 	}
-	// Strictly include only public unanswered questions (never private mail or hidden parents).
-	questions := []object{}
-	for _, l := range s.Data.Letters {
-		if l.Task == t.ID && l.Private != nil && !*l.Private && len(l.Options) > 0 && l.Answer == "" && !l.Obsolete {
-			questions = append(questions, object{"letter": l.ID, "title": l.Title, "url": c.link("msg", l.ID)})
-		}
-	}
-	if len(questions) > 0 {
-		levels["clarify"] = "A1"
-	}
+	questions := c.openQuestions(s.Data.Letters, t.ID, true, levels)
 	if changedPaths == nil {
 		changedPaths = []string{}
 	}
