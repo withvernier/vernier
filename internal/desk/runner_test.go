@@ -16,20 +16,21 @@ import (
 
 	"github.com/google/go-cmp/cmp"
 	"vernier/internal/desk/dbgen"
+	deskruntime "vernier/internal/desk/runtime"
 )
 
 func TestRunnerLogBufferBounded(t *testing.T) {
 	t.Parallel()
-	buf := newRunnerLogBuffer(64)
+	buf := deskruntime.NewLogBuffer(64)
 	for i := range 20 {
 		_, _ = buf.Write([]byte("line-" + string(rune('a'+i)) + "-0123456789\n"))
 	}
-	if len(buf.buf) > 64 {
-		t.Fatalf("buffer exceeded maxBytes: %d > 64", len(buf.buf))
+	if raw := buf.Tail(20); len(raw) > 64 {
+		t.Fatalf("buffer exceeded maxBytes: %d > 64", len(raw))
 	}
 	tail := buf.Tail(2)
-	if lines := strings.Split(tail, "\n"); len(lines) > 2 {
-		t.Fatalf("expected at most 2 tail lines, got %d (%q)", len(lines), tail)
+	if want := "line-s-0123456789\nline-t-0123456789"; tail != want {
+		t.Fatalf("tail = %q, want %q", tail, want)
 	}
 }
 
@@ -89,7 +90,7 @@ func TestRunnerPresetAllowlistAndEnvSanitization(t *testing.T) {
 	t.Setenv("VRN_HOOK_UNBOUND_MAIN", "1")
 	t.Setenv("CUSTOM_SECRET_KEY", "top-secret")
 
-	env := buildRunnerEnv("VRN-42", "R2", 99, "desk-agy-r2", "8791")
+	env := deskruntime.RunnerEnv("VRN-42", "R2", 99, "desk-agy-r2", "", defaultListenPort)
 	joined := "\n" + strings.Join(env, "\n") + "\n"
 	for _, forbidden := range []string{
 		"VRN_OPERATOR_TOKEN",
@@ -432,11 +433,11 @@ func TestRunnerStaleRetryCapAndClosedRejection(t *testing.T) {
 
 	// Verify finished session window cap (64) while preserving active running sessions.
 	mgr.mu.Lock()
-	mgr.sessions["active-keep"] = &runnerProcess{session: RunnerSession{ID: "active-keep", Status: runnerStatusRunning}, logBuf: newRunnerLogBuffer(64)}
+	mgr.sessions["active-keep"] = &runnerProcess{session: RunnerSession{ID: "active-keep", Status: runnerStatusRunning}, logBuf: deskruntime.NewLogBuffer(64)}
 	mgr.order = append(mgr.order, "active-keep")
 	for i := range 70 {
 		id := fmt.Sprintf("fin-%02d", i)
-		mgr.sessions[id] = &runnerProcess{session: RunnerSession{ID: id, Status: runnerStatusExited}, logBuf: newRunnerLogBuffer(64)}
+		mgr.sessions[id] = &runnerProcess{session: RunnerSession{ID: id, Status: runnerStatusExited}, logBuf: deskruntime.NewLogBuffer(64)}
 		mgr.order = append(mgr.order, id)
 	}
 	mgr.trimFinishedLocked()

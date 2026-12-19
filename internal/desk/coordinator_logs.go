@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"vernier/internal/coordinator"
+	deskruntime "vernier/internal/desk/runtime"
 )
 
 const (
@@ -24,7 +25,7 @@ type dispatchLogStream struct {
 	dispatchID   int64
 	logPath      string
 	file         *os.File
-	ring         *runnerLogBuffer
+	ring         *deskruntime.LogBuffer
 	fileWritten  int64
 	maxFileBytes int64
 	truncated    bool
@@ -53,7 +54,7 @@ func newDispatchLogStream(dispatchID int64, logPath string, maxFileBytes int64, 
 		dispatchID:   dispatchID,
 		logPath:      logPath,
 		file:         file,
-		ring:         newRunnerLogBuffer(defaultCoordLogRingBytes),
+		ring:         deskruntime.NewLogBuffer(defaultCoordLogRingBytes),
 		maxFileBytes: maxFileBytes,
 		onPublish:    onPublish,
 	}, nil
