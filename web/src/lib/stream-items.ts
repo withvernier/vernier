@@ -166,3 +166,91 @@ export function computeEntityProgress(
   }
   return null;
 }
+
+function deepDataEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) {
+    return false;
+  }
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepDataEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  if (a instanceof Date || b instanceof Date) {
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  if (keysA.length !== keysB.length) return false;
+  for (let i = 0; i < keysA.length; i += 1) {
+    const key = keysA[i];
+    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
+    if (!deepDataEqual(objA[key], objB[key])) return false;
+  }
+  return true;
+}
+
+function isSameStreamEntity(prev: StreamEntity, next: StreamEntity): boolean {
+  if (prev === next) return true;
+  if (
+    prev.id !== next.id ||
+    prev.code !== next.code ||
+    prev.state !== next.state ||
+    prev.isPending !== next.isPending ||
+    prev.unread !== next.unread ||
+    prev.title !== next.title ||
+    prev.summary !== next.summary ||
+    prev.sha !== next.sha ||
+    prev.lastActivityAt !== next.lastActivityAt ||
+    prev.closedStatus !== next.closedStatus ||
+    prev.verdict !== next.verdict ||
+    prev.letters.length !== next.letters.length ||
+    prev.parts.length !== next.parts.length ||
+    prev.runs.length !== next.runs.length ||
+    prev.history.length !== next.history.length
+  ) {
+    return false;
+  }
+  return deepDataEqual(prev, next);
+}
+
+/**
+ * Reuses previous StreamEntity object references for unchanged items by code,
+ * returning `prev` itself when length, order, and every entity match.
+ */
+export function reuseUnchangedEntities(
+  prev: StreamEntity[],
+  next: StreamEntity[],
+): StreamEntity[] {
+  if (prev === next) return prev;
+  if (prev.length === 0) return next;
+  const prevByCode = new Map<string, StreamEntity>();
+  for (const item of prev) {
+    prevByCode.set(item.code, item);
+  }
+  let allSameInOrder = prev.length === next.length;
+  let anyReused = false;
+  const merged = new Array<StreamEntity>(next.length);
+  for (let i = 0; i < next.length; i += 1) {
+    const candidate = next[i];
+    const existing = prevByCode.get(candidate.code);
+    if (existing && isSameStreamEntity(existing, candidate)) {
+      merged[i] = existing;
+      anyReused = true;
+      if (allSameInOrder && prev[i] !== existing) {
+        allSameInOrder = false;
+      }
+    } else {
+      merged[i] = candidate;
+      allSameInOrder = false;
+    }
+  }
+  if (allSameInOrder) return prev;
+  return anyReused ? merged : next;
+}

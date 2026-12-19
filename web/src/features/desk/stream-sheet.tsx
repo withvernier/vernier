@@ -145,10 +145,11 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
   usePreserveSheetScroll("stream:root", streamScrollElRef);
   const batchState = useStreamBatchState(isLive, entities, props.snapshotOverride);
   const { hoveredCodeRef, quickLookEntity, closeQuickLook } = useStreamQuickLook(entities, overlayOpen, props.onOpenEntity);
+  const deferredQuery = React.useDeferredValue(props.query);
   const filters = useStreamSheetFilters({
     entities,
     scope: props.scope,
-    query: props.query,
+    query: deferredQuery,
     levels: props.levels,
     risks: props.risks,
     loadError,
@@ -173,7 +174,7 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
       remarkCounts={props.remarkCounts}
       activeCollisionsByCode={filters.activeCollisionsByCode}
       batchState={batchState}
-      query={props.query}
+      query={deferredQuery}
       hoveredCodeRef={hoveredCodeRef}
       onOpenEntity={props.onOpenEntity}
       onStackEntity={props.onStackEntity}
