@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
-	"vernier/internal/security"
 )
 
 const (
@@ -36,14 +35,6 @@ var (
 	reviewArtifactTreeSHARe = regexp.MustCompile(`^[0-9a-f]{40}$`)
 	reviewArtifactTaskKeyRe = regexp.MustCompile(`^VRN-[0-9]+$`)
 	reviewArtifactPartKeyRe = regexp.MustCompile(`^R[0-9]+$`)
-
-	artifactScrubJSONSecretRe = regexp.MustCompile(`(?i)("(?:[a-z0-9_-]*(?:password|passwd|secret|api_?key|access_token|refresh_token|client_secret|auth_token|private_key|token)|cookie|set-cookie|authorization)"\s*:\s*")([^"\\]*(?:\\.[^"\\]*)*)(")`)
-	artifactScrubHeaderRe     = regexp.MustCompile(`(?im)^(\s*(?:authorization|cookie|set-cookie|x-api-key|x-auth-token|x-vrn-token)\s*:\s*)([^\r\n]+)$`)
-	artifactScrubBearerRe     = regexp.MustCompile(`(?i)\b(Bearer\s+)([A-Za-z0-9._~+/=-]{8,})`)
-	artifactScrubKVSecretRe   = regexp.MustCompile(`(?i)\b([A-Za-z0-9_]*(?:password|passwd|secret|api_?key|access_token|refresh_token|client_secret|auth_token|private_key|token)\s*=\s*)([^\s&"'` + "`" + `;,}\]]+)`)
-	artifactScrubKnownTokenRe = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,})\b`)
-	artifactScrubURLCredsRe   = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s:@]+:[^/\s@]+@)`)
-	artifactScrubEmailRe      = regexp.MustCompile(`\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b`)
 )
 
 func init() {
@@ -128,9 +119,12 @@ type reviewArtifactDTO struct {
 }
 
 type validatedArtifactInput struct {
-	requestID, runID                                              int64
-	taskKey, partKey, treeSHA, kind, provenance, caption, groupKey, variant, mediaType string
-	rawData                                                       []byte
+	requestID, runID             int64
+	taskKey, partKey, treeSHA    string
+	kind, provenance, caption    string
+	groupKey, variant, mediaType string
+	data                         []byte
+	mergeLog                     bool // Uploaded group keys must not select internal merge limits.
 }
 
 func isAllowedArtifactImageMIME(mt string) bool {
@@ -211,7 +205,7 @@ func validateArtifactPayload(req createReviewArtifactRequest) (validatedArtifact
 	return validatedArtifactInput{
 		requestID: req.RequestID, runID: req.RunID, taskKey: taskKey, partKey: partKey,
 		treeSHA: treeSHA, kind: kind, provenance: provenance, caption: caption,
-		groupKey: groupKey, variant: variant, mediaType: mediaType, rawData: rawData,
+		groupKey: groupKey, variant: variant, mediaType: mediaType, data: rawData,
 	}, nil
 }
 
@@ -274,43 +268,6 @@ func verifyArtifactMagicBytes(mediaType string, data []byte) error {
 	return nil
 }
 
-func scrubArtifactText(ctx context.Context, raw string, isJSON bool) (string, error) {
-	if strings.TrimSpace(raw) == "" {
-		return raw, nil
-	}
-	out, _, err := security.Redact(ctx, raw)
-	if err != nil {
-		return "", fmt.Errorf("ошибка IFC-очистки артефакта: %w", err)
-	}
-	out = artifactScrubJSONSecretRe.ReplaceAllStringFunc(out, func(match string) string {
-		parts := artifactScrubJSONSecretRe.FindStringSubmatch(match)
-		if len(parts) != 4 || strings.HasPrefix(parts[2], "[REDACTED:") {
-			return match
-		}
-		return parts[1] + "[REDACTED:secret]" + parts[3]
-	})
-	if !isJSON {
-		out = artifactScrubHeaderRe.ReplaceAllStringFunc(out, func(match string) string {
-			parts := artifactScrubHeaderRe.FindStringSubmatch(match)
-			if len(parts) != 3 || strings.HasPrefix(strings.TrimSpace(parts[2]), "[REDACTED:") {
-				return match
-			}
-			return parts[1] + "[REDACTED:header]"
-		})
-		out = artifactScrubKVSecretRe.ReplaceAllStringFunc(out, func(match string) string {
-			parts := artifactScrubKVSecretRe.FindStringSubmatch(match)
-			if len(parts) != 3 || strings.HasPrefix(parts[2], "[REDACTED:") {
-				return match
-			}
-			return parts[1] + "[REDACTED:secret]"
-		})
-	}
-	out = artifactScrubKnownTokenRe.ReplaceAllString(out, "[REDACTED:token]")
-	out = artifactScrubBearerRe.ReplaceAllString(out, "${1}[REDACTED:bearer]")
-	out = artifactScrubURLCredsRe.ReplaceAllString(out, "${1}[REDACTED:credentials]@")
-	return artifactScrubEmailRe.ReplaceAllString(out, "[REDACTED:email]"), nil
-}
-
 func (a *App) handleCreateReviewArtifact(w http.ResponseWriter, r *http.Request) {
 	if a == nil || a.db == nil {
 		writeSecurityError(w, r, http.StatusServiceUnavailable, "База данных недоступна.")
@@ -336,24 +293,7 @@ func (a *App) handleCreateReviewArtifact(w http.ResponseWriter, r *http.Request)
 		writeSecurityError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	finalData := in.rawData
-	if isAllowedArtifactTextMIME(in.mediaType) {
-		scrubbed, scrubErr := scrubArtifactText(r.Context(), string(in.rawData), in.mediaType == "application/json")
-		if scrubErr != nil {
-			writeSecurityError(w, r, http.StatusInternalServerError, internalAPIErrorMessage)
-			return
-		}
-		finalData = []byte(scrubbed)
-	}
-	if in.caption != "" {
-		scrubbedCaption, scrubErr := scrubArtifactText(r.Context(), in.caption, false)
-		if scrubErr != nil {
-			writeSecurityError(w, r, http.StatusInternalServerError, internalAPIErrorMessage)
-			return
-		}
-		in.caption = scrubbedCaption
-	}
-	dto, status, errMsg := a.persistReviewArtifact(r.Context(), in, finalData)
+	dto, status, errMsg := a.persistReviewArtifact(r.Context(), in)
 	if errMsg != "" {
 		writeSecurityError(w, r, status, errMsg)
 		return
@@ -361,14 +301,18 @@ func (a *App) handleCreateReviewArtifact(w http.ResponseWriter, r *http.Request)
 	writeArtifactJSON(w, http.StatusOK, dto)
 }
 
-func (a *App) persistReviewArtifact(ctx context.Context, in validatedArtifactInput, data []byte) (reviewArtifactDTO, int, string) {
-	sum := sha256.Sum256(data)
+func (a *App) persistReviewArtifact(ctx context.Context, input validatedArtifactInput) (reviewArtifactDTO, int, string) {
+	in, err := input.scrubbed(ctx)
+	if err != nil {
+		return reviewArtifactDTO{}, http.StatusInternalServerError, internalAPIErrorMessage
+	}
+	sum := sha256.Sum256(in.data)
 	blobSHA := hex.EncodeToString(sum[:])
 	var inserted dbgen.ReviewArtifactInsertRow
 	var httpStatus int
 	var errMsg string
 
-	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		reqID, runID, taskKey, partKey, st, msg, rErr := resolveArtifactScopeInTx(ctx, q, in)
 		if rErr != nil || msg != "" {
@@ -376,7 +320,7 @@ func (a *App) persistReviewArtifact(ctx context.Context, in validatedArtifactInp
 			return rErr
 		}
 		if err := q.ReviewArtifactUpsertBlob(ctx, dbgen.ReviewArtifactUpsertBlobParams{
-			Sha256: blobSHA, MediaType: in.mediaType, SizeBytes: int64(len(data)), Data: data,
+			Sha256: blobSHA, MediaType: in.mediaType, SizeBytes: int64(len(in.data)), Data: in.data,
 		}); err != nil {
 			return err
 		}
@@ -384,7 +328,7 @@ func (a *App) persistReviewArtifact(ctx context.Context, in validatedArtifactInp
 			RequestID: reqID, RunID: runID, TaskKey: taskKey, PartKey: partKey,
 			TreeSha: in.treeSHA, Kind: in.kind, Provenance: in.provenance,
 			Caption: in.caption, GroupKey: in.groupKey, Variant: in.variant,
-			MediaType: in.mediaType, SizeBytes: int64(len(data)), BlobSha256: blobSHA,
+			MediaType: in.mediaType, SizeBytes: int64(len(in.data)), BlobSha256: blobSHA,
 		})
 		if iErr != nil {
 			return iErr
