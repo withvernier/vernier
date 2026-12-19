@@ -5,6 +5,8 @@ capabilities: [worktree-git, agent-inbox, work-review]
 ---
 # ADR-0006: Контур хуков безопасности, AST-guard и разделение операторского ctx и агентского ctx agent
 
+Названия `ctx` и `ctx agent` ниже относятся к исходному решению. После [переименования](ADR-0018-vernier-rebrand.md) действуют `vrn` и `vrn agent`.
+
 ## Контекст
 
 По мере роста числа параллельных агентов (`agy`, `codex`) одной добровольной проверки `check-write` недостаточно: агент может запустить разрушительную shell-команду, случайно записать секрет, обойти границы рабочей копии или ослабить тесты (`t.Skip`, удаление ассертов) перед сдачей. При этом операторские команды (установка хуков, диагностика, управление окружением) и непривилегированный интерфейс агента не должны смешиваться в одном контракте.
@@ -28,6 +30,6 @@ capabilities: [worktree-git, agent-inbox, work-review]
 
 ## Реализация и проверка
 
-- [Разделение CLI и агентские команды](../../internal/agentcli) и [точка входа ctx](../../cmd/ctx).
+- [Точка входа `vrn`](../../cmd/vrn/main.go) передаёт агентские команды [клиенту](../../internal/agentcli). [TestCtxAgentAndAliasRejectOperatorCommands](../../cmd/vrn/main_test.go) проверяет отказ для операторских команд в `vrn agent` и `vrn-agent`.
 - [Движок хуков и PreToolUse](../../internal/hook) и [AST-guard](../../internal/gitcheck/testguard.go).
-- Проверка: `go test ./internal/hook/... ./internal/gitcheck/... ./cmd/ctx/...`.
+- Из корня репозитория выполните `go test ./internal/hook/... ./internal/gitcheck/... ./cmd/vrn/...`.
