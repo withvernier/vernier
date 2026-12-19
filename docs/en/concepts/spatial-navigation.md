@@ -1,110 +1,108 @@
-# Spatial Navigation, Sliding Desk, and Dual-Lens Graph (ADR-0015)
+# Spatial Navigation, Sliding Desk, and Dual-Lens Graph
 
-Even a perfect data graph loses its value if the interface forces users to drop context: dozens of flat browser tabs erase reasoning paths, force-directed hairballs jitter across hundreds of tasks, and hard-wiring the workspace to a task backlog prevents architects from entering via C4 or an ADR.
+Even the most accurate project map loses its value if the interface forces you to drop context. When you review a tricky change across a dozen flat browser tabs, five minutes later it is hard to remember why you opened tab four or which decision it belonged to. And physics-based force-directed graphs jitter across hundreds of tasks, scrambling node positions every time you open them.
 
-This document explains the visual and interaction model of [ADR-0015](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md) and the calm sheet craft rules of [ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md) -- the interaction counterpart to [ADR-0014](../../adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md).
+Vernier organizes your workspace around a **Sliding Desk** ([ADR-0015](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md), [ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)): every related item opens **to the right** of the one you are reading, creating a calm, unbroken trail from left to right.
 
 > [!NOTE]
-> For daily shortcuts (layout-independent via `e.code`), sheet spines, One Universal Search (`Cmd+K`), and workflow recipes, see the [Sliding Desk Guide](../guide/sliding-desk.md).
+> For keyboard shortcuts (layout-independent across keyboard layouts), numbered spines, Universal Search (`Cmd+K`), and daily workflows, see the [Sliding Desk Guide](../guide/sliding-desk.md).
 
 ---
 
-## Entry-Agnostic Navigation from Any Graph Vertex
+## Start from Any Layer: Architect, Developer, or Reviewer
 
-Different team roles enter the system from different layers, yet everyone benefits from one consistent left-to-right spatial axis where **moving right always broadens the picture**:
+Different roles enter the project from different angles, yet everyone shares the same left-to-right axis where **moving right always broadens context**:
 
-1. **Architect** opens a deep link `?open=c4:desk` or clicks a component on the C4 map:
-   - Sheet `#1` (Anchor) is **`C4 · desk`** showing incoming/outgoing contracts and `code[]` paths;
-   - The right-hand **Links** rail auto-selects the **`Architecture`** lens: Reflexion `!=` divergences, governing `ADR-0006/0012/0013`, `work-review`/`mail` specs, and only 2-3 active tasks (closed tasks fold into a single Archive row);
-   - Clicking `ADR-0012` opens it beside `desk`, and pressing `G` pulls the camera above the `desk -> ADR-0012` path.
-2. **Developer** opens task `VRN-280` from Stream:
-   - The **Links** rail (lens **`Work`**) immediately surfaces `Diff`, `Plan`, the `paths[]`-derived `C4 · ui-desk` component, and governing `ADR-0012` with a quiet 1-line 2-hop tail (`desk · +2 tasks`);
-   - Sliding out `Diff` and then `ADR-0012` lets the engineer verify code against architectural rules side by side without losing scroll position during live SSE updates.
-3. **Reviewer** opens an external signal marked with **`!=`**:
-   - The top slot in **Links** highlights `!= Contradicts code` -> one click slides `Diff` right next to the email quote;
-   - Pressing `G` reveals the verification triangle (`signal <-> code <-> OpenSpec/C4`), and any missing spec slides onto the desk in one click.
+1. **Architect starting from a component** (clicking a box on the C4 map or opening `?open=c4:desk`):
+   - Sheet `#1` (the Anchor) opens the `desk` component with its owned code paths and contracts.
+   - The right-hand **Links** rail automatically switches to the **Architecture** lens: code-vs-map conflicts (`!=`), governing ADRs, OpenSpec specs, and only 2-3 active tasks (closed tasks stay folded in one Archive row).
+   - Clicking `ADR-0012` places it right beside the component, and pressing `G` pulls the camera up over your path.
+2. **Developer starting from a task** in the Stream:
+   - The **Links** rail (in the **Work** lens) immediately surfaces the Diff, Plan, owning C4 component, and governing ADR.
+   - Opening the Diff and then the ADR puts code and architectural rules side by side without losing your reading position.
+3. **Reviewer starting from a flagged external message (`!=`):**
+   - The top link highlights the conflicting Diff -- one click slides the code right next to the email quote.
+   - Pressing `G` reveals the verification triangle (*message <-> code <-> spec*), and any missing spec slides onto the desk in one click.
 
-The entire experience avoids heavy "5 role modes": a lightweight **`Work | Architecture`** toggle (auto-selected from the entry root) and a collapsed Archive row cover every persona cleanly.
-
----
-
-## Pinned Anchor (`Anchor Pin`) and Cycle Breaking
-
-Classic sliding-pane workspaces break down during deep investigation in two ways: **entry-point amnesia** (the first sheet silently drops out of a `slice(length - 6)` window) and **loops** (`Task -> ADR -> Task -> ADR`).
-
-[ADR-0015](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md) locks down this geometry with three rules grounded in spatial hypertext and sensemaking research (see [Spatial Hypertext Dossier](../../research/spatial-hypertext-trails-and-sensemaking.md)):
-
-1. **Entry-agnostic trails (`trailsByRoot`):** Open sheet chains persist per root for *any* starting vertex (`entity:VRN-N`, `c4:<id>`, `doc:<id>`, `diff:VRN-N`, `signal:<id>`), not only tasks.
-2. **Pinned Anchor (`sheets[0]`):** The simultaneous visible sheet cap stays `<= 6` for readability and speed, but **Sheet `#1` (Anchor) is never evicted**. When a 7th sheet opens, the oldest *intermediate* sheet (`idx = 1`) folds into a compact `... +N` return chip between the Anchor and the active pair.
-3. **Cycle breaking (`<- in trail (#k)`):** If a node in Links or Graph is already open in the current trail, its card displays `<- in trail (#k)` and focuses the existing sheet instead of spawning a duplicate.
+Instead of heavy role-specific dashboards, one lightweight **`Work | Architecture`** toggle (auto-selected from your starting point) and a collapsed Archive row serve everyone cleanly.
 
 ---
 
-## Calm Card and Sheet Craft (ADR-0025)
+## The Desk Metaphor: Numbered Spines, Pinned Anchor, and No Loops
 
-In v0.4.0, sheet ergonomics follow **Quiet Precision** ([ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)):
+In ordinary multi-column tools, digging four or five hops deep triggers two classic frustrations: **the first sheet silently scrolls off the screen** so you forget what you started investigating, or links bounce you in circles (*Task -> ADR -> Task*).
 
-- **Wider default sheets:** Reading sheets (tasks, plans, ADR/OpenSpec docs) default to **`760px`** with a comfortable `max-w-[760px]` reading column, `C4NodeSheet` defaults to **`700px`**, and diff sheets open at **`860px`** without artificially cramping code or prose.
-- **Systemic scroll preservation (`usePreserveSheetScroll`):** Scroll offsets across open Sliding Desk sheets and the Links rail stay anchored during live SSE/background updates (stale-while-revalidate without blank flashes or height collapse when diffs load), across fold/unfold transitions, and inside macOS `WKWebView` without relying on `overflow-anchor`. Explicit user scrolling always wins.
-- **Unified single-border groups (No Card-in-Card):** Nested sheet sections render as calm single-border `DisclosureSection` groups with crisp hairline dividers rather than cluttered nested cards.
-- **Soft scrollable edges (`ScrollFade`):** Every vertically scrollable list (Stream, reading sheets, menus, `ChatSettingsDrawer`, dialogs) applies theme-agnostic CSS `mask-image` fading on the real scroll container so items never clip harshly at edges.
-- **Honest status and one-click merge:** Stream collisions report genuine overlapping file paths (zero false `MAIL-*` alarms and no ping-dot clipping), and one-click local merge (**A4**) validates per-task `updated_rev` plus live Git pins with an explicit merging spinner in the task footer.
+Sliding Desk prevents both with three simple rules (grounded in spatial hypertext research; see the [sensemaking dossier](../../research/spatial-hypertext-trails-and-sensemaking.md)):
+
+1. **Numbered spines.** Every open sheet carries a numbered spine (`1`, `2`, `3`, ...). Earlier sheets fold cleanly into slim vertical spines along the left edge so you can see your entire trail at a glance and jump back in one click.
+2. **A pinned Anchor (Sheet `#1`) that never disappears.** Up to 6 sheets remain active at once so the desk stays fast and readable, but **your starting Anchor is never evicted**. When you open a 7th sheet, the oldest *middle* sheet folds into a compact `... +N` return chip between your Anchor and your active pair.
+3. **Trail memory and cycle breaking.** Your open chain is remembered per starting point -- whether you began from a task, a C4 component, a spec, a diff, or an external message. If a link points to something already open in your trail, it shows `<- in trail (#k)` and glides back to that existing sheet instead of opening a duplicate.
 
 ---
 
-## Interactive C4 (`C4NodeSheet`) and Unified 6-Layer Grammar
+## Calm Craft: Built for Deep Reading
 
-Static C4 diagrams quickly go stale when engineers cannot step directly from a component into its code, governing ADRs, or active tasks. Under [ADR-0015](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md), each C4 component is a **first-class desk sheet (`C4NodeSheet`, `700px`, `kind: "c4"`)**:
+Every sheet and list follows **Quiet Precision** ([ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)):
 
-- On the 3-tier diagram (`Client -> Core -> Storage`, covering `19/19` ADR-mediated components), hovering any component highlights its incoming/outgoing SVG Bezier contracts (`rel.label`) and active task count;
-- Clicking slides `C4NodeSheet` onto the desk with a live `DeskFlowLines` Bezier thread (`tone: "c4"`), listing `code[]` paths, clickable C4 neighbors, governing ADRs/OpenSpec specs, and active tasks in scope.
+- **Comfortable reading widths.** Tasks, plans, ADRs, and specs open at `760px`, system component sheets at `700px`, and code diffs at `860px` so prose and code never feel artificially squeezed.
+- **Rock-steady scroll position.** While background agents stream progress or diffs finish loading, your scroll offset stays pinned across every open sheet and the Links column -- no blank flashes, no height jumps, and your manual scrolling always wins.
+- **Single-border visual grammar (no card-inside-card clutter).** Collapsible sections inside a sheet share one calm outer border with crisp hairline dividers rather than stacked nested boxes.
+- **Soft scrollable edges.** Vertically scrollable lists (Stream, reading sheets, menus, and settings) gently fade at their edges so text never clips abruptly.
+- **Honest status signals.** Collision warnings appear only when active tasks genuinely overlap on files, and local merges (`A4`) validate live branch state before updating, with clear progress feedback right in the task footer.
 
-So all 6 visual layers stay immediately distinguishable without rainbow clutter in Quiet Precision OKLCH, **90% of every card remains achromatic paper (`--surface`)**, differentiated by consistent tokens and subtle micro-geometry:
+---
 
-| Layer | Shared OKLCH Token | Micro-Geometry |
-| :--- | :--- | :--- |
-| **C4 Component** | Calm slate-teal `--c4-bg/border/fg/bar` (`215deg`, chroma `<= 0.072`) | Blueprint double border `rounded-xl`, monospace stack |
-| **ADR** | `--l2-bar` / `--l2-fg` (Violet `292deg`) | `rounded-2xl`, `2.5px` left edge, status pill |
-| **OpenSpec** | `--l2-fg` + hairline `--l2-border` | `rounded-2xl`, compact requirement/scenario counters |
-| **Task (`VRN-N`)** | Clean paper `--surface` + `A1-A4` gate dot | Canonical sheet with numbered spine `1..N` |
-| **Diff / Evidence** | `--l1-bar` (Sky `245deg`) for Diff; `--success-fg` (Emerald `156deg`) for `verified` | `rounded-xl`, monospace branch and SHA |
-| **Signal / Conflict (`!=`)** | `--danger-fg` (Crimson `22deg`) / `--warning-fg` (`68deg`) | Sole layer with soft tint `bg-danger-bg/45` and `!=` marker |
+## Interactive Component Sheets and Calm Six-Layer Grammar
+
+Static architecture diagrams go stale because you cannot step from a box into real code and live work. On Vernier's 3-tier system map (`Client -> Core -> Storage`, covering all 19 ADR-governed components), every component is a first-class sheet on your desk:
+
+- Hovering a component highlights its incoming and outgoing contracts plus active task count.
+- Clicking it slides open a full component sheet with a live connecting thread, listing owned code paths, clickable neighboring components, governing ADRs, specs, and active tasks.
+
+To keep all six entity types easy to tell apart without rainbow clutter, **90% of every card stays neutral paper**, using restrained accents and subtle shape cues:
+
+| Sheet Type | Visual Cue |
+| :--- | :--- |
+| **C4 Component** | Calm slate-teal accent, double blueprint border, and monospace header. |
+| **ADR** | Violet left edge and compact status pill. |
+| **OpenSpec** | Hairline violet border with compact requirement and scenario counters. |
+| **Task (`VRN-N`)** | Clean paper sheet with an approval-gate dot (`A1-A4`) and numbered spine. |
+| **Diff and Evidence** | Sky accent for diffs, emerald for verified checks, monospace branch and commit. |
+| **Signal and Conflict (`!=`)** | The only type with a soft warm/crimson tint and `!=` marker so genuine divergences stand out immediately. |
 
 ---
 
 ## Dual-Lens Graph (`G`): One Desk, Two Zoom Levels
 
-Force-directed physics layouts were deliberately rejected: at hundreds of tasks they produce unstable hairballs, shift coordinates on every load, and destroy the left-to-right spatial memory of Sliding Desk ([Graph Visualization Dossier](../../research/ego-centric-and-stratified-graph-viz.md)).
+Pressing **`G`** does not throw you into a disconnected popup -- it smoothly **pulls the camera back over the same desk**, preserving your left-to-right mental map. Press **`V`** to morph smoothly between two deterministic lenses (`Tab` stays reserved for standard keyboard focus):
 
-Instead of a disconnected modal, pressing **`G`** performs an **optical camera pull-back** over the same `.bg-dot-grid` desk with two deterministic left-to-right lenses toggled via **`V`** (`Tab` is intentionally left untouched for standard keyboard focus navigation):
-
-1. **Lens 1 -- Desk Horizon (`Ego-Centric Corridor`, default, `<= 20` nodes, `<= 35` edges):**
-   - Left: your open sheet chain `[1] [2] [3]` illuminated by the **Lit Desk Spine**;
-   - Center: the active `focusedSheet`;
-   - Right: 1-hop neighbors (**1-to-1 with the Links rail**, capped at `7` per Cowan's working-memory budget) plus a dimmed 2-hop horizon.
-2. **Lens 2 -- Layer Map (`Stratified Architectural Columns`, Sugiyama):**
-   - Five clean vertical columns from left to right: `C4 Components -> ADR -> OpenSpec -> Active Tasks -> Diff / !=`;
-   - Closed tasks fold into compact archive counters instead of cluttering column 4, while your active trail `[1] -> [2] -> [3]` stays lit across the architectural skeleton;
-   - The Graph header includes the live **ADR coverage quality badge**, spotlighting real mediation gaps (`orphan_c4`, `c4_unmediated`, `work_unmediated`) without false red noise from closed history.
+1. **Lens 1 -- Desk Horizon (default, up to 20 nodes):**
+   - Left: your open sheet chain `[1] [2] [3]` highlighted by a continuous lit spine;
+   - Center: your active sheet;
+   - Right: direct neighbors (matching the Links rail 1-to-1, capped at 7 items for calm working memory) plus a dimmed second-hop horizon.
+2. **Lens 2 -- Layer Map:**
+   - Five clean vertical columns from left to right: `C4 Components -> ADRs -> OpenSpec -> Active Tasks -> Diff / !=`;
+   - Closed tasks collapse into quiet archive counters while your open trail stays illuminated across the full architecture;
+   - The header includes the live ADR coverage badge to highlight genuine governance gaps without noise from closed history.
 
 ```mermaid
 flowchart LR
     subgraph Entry["Three Equal Entry Points"]
-        E1["Architect (?open=c4:desk)"]
-        E2["Developer (Stream -> VRN-280)"]
+        E1["Architect (C4 Component)"]
+        E2["Developer (Stream -> Task)"]
         E3["Reviewer (External Signal !=)"]
     end
 
     subgraph Desk["Sliding Desk (left-to-right axis)"]
         S1["Sheet #1: Anchor (never evicted)"]
-        SM["Intermediate sheets (... +N)"]
-        SF["Active focus (760px / 860px, scroll preserved)"]
-        SR["Links rail (cap=7, Work | Architecture)"]
+        SM["Folded spines (... +N)"]
+        SF["Active sheet (760px / 860px)"]
+        SR["Links rail (Work | Architecture)"]
     end
 
     subgraph Graph["Dual-Lens Graph (key G)"]
-        L1["Lens 1: Desk Horizon (Lit Desk Spine + 1-hop + 2-hop)"]
-        L2["Lens 2: Layer Map (C4 -> ADR -> OpenSpec -> Tasks -> Diff)"]
+        L1["Desk Horizon (your trail + 1st & 2nd hop)"]
+        L2["Layer Map (C4 -> ADR -> OpenSpec -> Tasks -> Diff)"]
     end
 
     E1 --> S1
@@ -112,24 +110,21 @@ flowchart LR
     E3 --> S1
     S1 --> SM --> SF --> SR
     SF -.->|"Camera pull-back (G)"| L1
-    L1 <-->|"V (position morph)"| L2
+    L1 <-->|"V (switch lenses)"| L2
     L1 -.->|"Click (attach right) / Shift+Click"| SF
 ```
 
-**Unified click behavior across all Graph node types:**
+**Consistent click behavior in the Graph:**
 
-- **Click** attaches the node's sheet to the right of the current desk (or focuses it if already open) and returns to the desk without discarding open work.
-- **`Shift + Click`** appends the sheet to your trail directly from the Graph without closing the map.
-- **Hovering an edge** highlights both endpoints and displays its bidirectional semantic capsule (`ADR-0012 governs -> VRN-280 / <- governed by`).
+- **Click** attaches the node's sheet to the right of your desk (or focuses it if already open) and zooms back in without wiping your open trail.
+- **`Shift + Click`** appends the sheet to your trail without closing the map.
+- **Hovering an edge** highlights both nodes and shows its plain bidirectional label (*"ADR-0012 governs -> task / <- governed by"*).
 
 ---
 
-## Related ADRs and Reading
+## Related Reading
 
-- [ADR-0015: Entry-Agnostic Sliding Desk, Interactive C4, and Dual-Lens Graph](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md)
-- [ADR-0014: Unified Bidirectional RealityGraph](../../adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md)
-- [ADR-0012: Risk-Proportional Decision Cockpit](../../adr/ADR-0012-risk-proportional-decision-cockpit.md)
-- [ADR-0025: Vernier Craft Philosophy -- No Illusions and Honest Form](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)
-- [Dossier: Spatial Hypertext, Trails, and Sensemaking](../../research/spatial-hypertext-trails-and-sensemaking.md)
-- [Dossier: Ego-Centric and Stratified Graph Visualization](../../research/ego-centric-and-stratified-graph-viz.md)
-- Practical guide: [Working in Sliding Desk](../guide/sliding-desk.md)
+- Guide: [Working in Sliding Desk](../guide/sliding-desk.md)
+- Concepts: [Unified Reality Graph and Decision Coverage](reality-graph.md), [How Vernier Works](overview.md)
+- Architecture decisions: [ADR-0015 (Sliding Desk and Dual-Lens Graph)](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md), [ADR-0014 (Reality Graph)](../../adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md), [ADR-0012 (Decision Cockpit)](../../adr/ADR-0012-risk-proportional-decision-cockpit.md), [ADR-0025 (Calm Craft Philosophy)](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)
+- Research: [Spatial Hypertext and Trails](../../research/spatial-hypertext-trails-and-sensemaking.md), [Graph Visualization](../../research/ego-centric-and-stratified-graph-viz.md)

@@ -1,141 +1,133 @@
-# Three-Loop Coordinator Agent (Chief of Staff)
+# Three-Layer Coordinator Agent
 
-The **Chief Coordinator (Chief of Staff)** is Vernier's event-driven proactive orchestration architecture ([ADR-0021](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md), [ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)). It handles semantic triage of incoming signals, incident deduplication, and structured decision drafting (**Action Cards**) without ever mixing untrusted data into the privileged control flow or replacing the deterministic MWIS scheduler.
+The **Coordinator Agent** helps you steer active development in Vernier: it triages incoming signals, batches routine project events, drafts structured **Action Cards**, and helps launch parallel waves of workers -- without mixing untrusted external text into privileged controls or letting a language model eyeball file conflicts ([ADR-0021](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md), [ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)).
 
-Instead of a single long-lived LLM daemon with broad permissions, Vernier splits coordination into **three isolated loops** separated by one-way data contracts and server-enforced security barriers. In v0.4.0, operators interact with the Coordinator through a **Chat-First** overlay (`M` / `S`) featuring live SSE turn streaming with cancellation, an embedded collapsible `ChatLiveAgentsDock`, and `ChatSettingsDrawer`.
+In the app, you work with it in **Coordinator Chat** (`M` / `S`), where responses stream live, all running agents stay visible, and you control how much autonomy to grant.
 
 ---
 
-## Three-Loop Architecture and Trust Boundaries
+## Why One All-Powerful Agent Breaks Down
+
+It is tempting to run one persistent chat agent, hand it access to your inbox, Git, and worker processes, and tell it to "manage the repo." In real engineering work, that monolithic setup fails in four predictable ways:
+
+1. **Hidden instructions in untrusted text.** A single cleverly phrased sentence inside an email, Jira ticket, or third-party patch can hijack a privileged orchestrator (indirect prompt injection).
+2. **Context overload and event storms.** A long-lived chat session fills up with hundreds of minor status updates, burns tokens, and loses coherence after a restart.
+3. **Approval fatigue.** Streams of chatty prose and made-up "94% confident" labels train engineers to click Approve without reading ([ADR-0012](../../adr/ADR-0012-risk-proportional-decision-cockpit.md), [ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)).
+4. **Parallel collisions.** Asking an LLM to guess whether two tasks touch overlapping files or how many times to retry a failing worker leads to Git races and runaway spend.
+
+Vernier avoids all four failure modes by splitting coordination into **three isolated safety layers** separated by server-enforced boundaries:
 
 ```mermaid
 flowchart TB
-    subgraph K1["Loop 1 - Quarantined Intake"]
-        EXT["External Inputs (.eml, Jira, MCP)"] --> SEC["Server Sanitizer + redact"]
-        SEC --> C1["Map-Reduce <= 8 KiB (0 tools)"]
-        C1 --> GATE["Schema + Audit Gate (2D IFC)"]
+    subgraph L1["Layer 1: Quarantined Reader (0 tools)"]
+        EXT["External Messages (.eml, Jira, Chat)"] --> CLEAN["Strip hidden chars & redact secrets"]
+        CLEAN --> BOX["Chunked reader inside a tool-free box"]
+        BOX --> VAL["Strict schema check & re-audit"]
     end
 
-    subgraph K2["Loop 2 - Chief Coordinator"]
-        SSE["Desk SSE Broker"] --> COAL["Event Coalescer (P0..P3)"]
-        COAL --> SYNTH["TurnPacket <= 16 KiB"]
-        SYNTH --> C2["Chief CLI (--resume, SSE stream, cancel)"]
-        C2 --> CARDS["Action Cards (foil, digest, gate_decision)"]
+    subgraph L2["Layer 2: Coordinator (read-only)"]
+        EV["Project Event Stream"] --> BATCH["Event batching & quiet rules"]
+        BATCH --> CHIEF["Coordinator (live stream, stop, compact sessions)"]
+        CHIEF --> CARDS["Structured Action Cards"]
     end
 
-    subgraph K3["Loop 3 - MWIS + Supervisor + Control Gate"]
-        OP["Operator (Chat-First / Override / Veto / Undo)"] --> EVAL["EvaluateControlGate (A0/A1/A2/A4; A3 locked)"]
-        EVAL --> MWIS["MWIS + Supervisor"]
-        MWIS --> W["CLI Workers (worktree, -pgid)"]
+    subgraph L3["Layer 3: Deterministic Executor"]
+        OP["Human Operator (A0/A1/A2/A4; A3 always manual)"] --> GATE["Server gate & risk verification"]
+        GATE --> SCHED["Non-overlapping scheduler + auto-pause breaker"]
+        SCHED --> WORK["Isolated CLI workers in dedicated worktrees"]
     end
 
-    GATE -->|"IntakeBrief (public)"| SYNTH
-    CARDS --> EVAL
+    VAL -->|"Short public summary"| CHIEF
+    CARDS --> GATE
 ```
-
-### Why a Monolithic Orchestrator Agent Fails
-
-A naive "single persistent chat daemon with access to email, Git, and worker spawning" breaks down in four predictable ways:
-
-1. **Indirect Prompt Injection:** Malicious instructions embedded inside `.eml` bodies, Jira tickets, or third-party diffs hijack the control flow of a privileged orchestrator (*CaMeL*, *AgentDojo*).
-2. **Context Rot and SSE Storms:** A continuous session accumulates hundreds of stale events, burns token budget, and loses coherence after `vrn-desk` restarts (*NoLiMa*, *Chroma Context Rot*).
-3. **Approval Fatigue:** Streams of repetitive suggestions and prose summaries carrying synthetic "94% LLM confidence" erode operator vigilance and induce rubber-stamping (*Proactive Agent*, [ADR-0012](../../adr/ADR-0012-risk-proportional-decision-cockpit.md), [ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)).
-4. **Non-Deterministic Execution:** Letting an LLM compute `paths` overlaps, concurrency ceilings, or retries leads to `worktree` races and cascading token burn.
 
 ---
 
-## Loop 1: Quarantined Intake Spoke (`0 tools`, Map-Reduce)
+## Layer 1: Reading External Messages in a Tool-Free Quarantine Box
 
-Implements the **Dual LLM** pattern (Willison), **CaMeL** structural separation of data and control flows, and **FIDES** deterministic 2D information flow control ([ADR-0011](../../adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md), [ADR-0013](../../adr/ADR-0013-external-ingress-provenance-and-claims.md)):
+Suppose a colleague forwards a long email thread or a Jira bug arrives with attached logs. To extract useful context safely (following a dual-model separation between untrusted data and control flow -- see [ADR-0011](../../adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md) and [ADR-0013](../../adr/ADR-0013-external-ingress-provenance-and-claims.md)):
 
-- **Statically zero tools (`0 tools`):** The intake process runs with zero shell, filesystem, Git, network, or MCP access inside a scrubbed `BuildAgentEnv` without secrets or tokens, bound to its own process group (`Setpgid = true`) and a strict timeout.
-- **Server-side sanitization before LLM invocation:** `vrn-desk` pre-scans raw inputs via `internal/security` (stripping hidden BiDi/zero-width Unicode and redacting secrets before writing to `desk_blobs`), records `input_digest`, and assigns `integrity = untrusted` plus `confidentiality` (`public` or `private`).
-- **Map-Reduce for long documents:**
-  - **Map:** Long emails or threads are deterministically split into chunks `<= 8 KiB` preserving header metadata; each chunk produces a strictly typed `ChunkExtract` (`suggested_task_key`, `intent`, candidate `claims` with `quote_span`, `risk_signals`, `entities`) against a closed JSON Schema.
-  - **Reduce:** The server deterministically merges chunks, validates quote spans against the sanitized `desk_blob`, and folds multi-chunk extracts into an `IntakeBrief <= 4 KiB`.
-- **Fail-closed quarantine gate:** The server validates the closed JSON Schema (`additionalProperties: false`), enforces length ceilings, and re-audits every string field with `internal/security.AuditText`. Any failure moves the job to `failed_validation` -- it **never** enters Loop 2.
-- **2D IFC invariance:** An `IntakeBrief` never receives `integrity = trusted` automatically, never binds a message to a task without operator action, and is excluded entirely from agent projections when `confidentiality = private`.
+- **Zero tools.** The reader model runs inside an empty box with no shell, no filesystem, no Git, no network, no MCP tools, and no credentials, under a strict timeout. Even if an email contains a hostile prompt, there is literally nothing to invoke.
+- **Sanitized before the model sees it.** The server first strips invisible Unicode characters, redacts detected secrets, and fingerprints the original content.
+- **Chunked summaries for long threads.** Long messages are deterministically split into small chunks. Each chunk extracts structured notes, exact quote spans, and risk signals; the server verifies every quote against the sanitized text and folds the result into a concise summary.
+- **Strict fail-closed output gate.** Any summary that violates the strict schema, exceeds length caps, or fails a second text audit is rejected and **never reaches the Coordinator**.
+- **Never trusted automatically.** A quarantined summary is never upgraded to trusted fact and never attaches itself to a task without your action. Private messages are excluded from every agent-facing view.
 
 ---
 
-## Loop 2: Event Coalescer, Live SSE Streaming, Per-Turn Resume, and Action Cards
+## Layer 2: The Coordinator -- Calm Summaries and Decision Cards
 
-Implements **Proactive Agent** silence and intervention budgeting, **Context-Folding** ([ADR-0010](../../adr/ADR-0010-context-folding-and-bitemporal-memory.md)), **Progent** monotonic capability restriction, and **Magentic-UI** co-planning via editable Action Cards.
+The second layer reasons about project state and talks with you, **but it has no write access to code, Git, or merges**. It runs under the standard unprivileged agent role and can only call read-only `vrn agent` commands (`brief`, `show`, `context`, `next`, `spec`, `adr`, `arch`, `worktree audit`). Any attempt to write files or hit an operator endpoint fails closed with `403 Forbidden`.
 
-### 1. Event Coalescer and Priority Classes (`P0..P3`)
+### Quiet by Default: Event Batching
 
-Instead of waking the Chief on every SSE event, `internal/coordinator/coalescer.go` merges bursts into one batch deduplicated by `(kind, entity_key, rev)`:
+Instead of waking up on every file save or minor background event, the server batches bursts into a single turn across four urgency tiers:
 
-| Priority | Events | Flush Window | Behavior |
-| :---: | :--- | :---: | :--- |
-| **`P0`** | `operator_message`, `taint`, `breaker_tripped` | `0 ms` | Immediate flush bypassing cooldown. |
-| **`P1`** | `critical`, `dispatch_stalled`, `dispatch_failed` | `<= 1000 ms` | Shortened window for rapid failure recovery. |
-| **`P2`** | `decision`, `intake_ready`, `oob_git`, `pair_finish`, `pair_abort` | `coalesce_window_ms` (default `3000 ms`, `max_wait: 15000 ms`) | Standard batching of normal workflow transitions. |
-| **`P3`** | `mail`, `git`, `coordinator`, `revision` | on `state_digest` change | Included only when the canonical `state_digest` actually changes. |
+| Urgency | Trigger Events | Behavior |
+| :---: | :--- | :--- |
+| **Immediate (`P0`)** | Your chat message, a security hold, or an automatic safety pause after failures | Wakes immediately with zero delay. |
+| **Fast (`P1`)** | Critical blocker, stalled worker, or failed worker run | Short window (under 1 second) for quick recovery. |
+| **Standard (`P2`)** | New decision, ready intake summary, external branch commits, completed `vrn pair` session | Batched over a few seconds into one coherent turn. |
+| **Background (`P3`)** | Routine mail or revision updates | Included only when meaningful project state actually changed. |
 
-**Quiet Rules and Intervention Budget (`10-18%`):** The Coalescer tracks escalation share (`intervention_budget_pct`, default `15%`), enforces per-`dedupe_key` cooldowns, and suppresses idle Chief wakes whenever `state_digest` matches the last processed turn and no direct operator message arrived.
+When nothing meaningful has changed and you have not sent a message, the Coordinator stays silent. A built-in **10-18% intervention budget** and per-topic cooldowns keep routine noise out of your way.
 
-### 2. Ephemeral Synthesis, Live SSE Streaming, and Turn Cancellation
+### Live Streaming, Real Stop, and Fresh Context
 
-```mermaid
-sequenceDiagram
-    participant SSE as Desk SSE Broker
-    participant Coal as Event Coalescer
-    participant Synth as Ephemeral Synthesizer
-    participant Chief as Chief Coordinator (CLI --resume)
-    participant UI as Chat-First UI (after_seq)
-    participant Store as Action Cards Store
+- **Bounded snapshot instead of endless history.** Before each turn, the server builds a compact packet: the current event batch, ready/waiting/active tasks, open Action Cards, safety status, and any previous session summary -- strictly excluding private records and raw external messages.
+- **Live streaming with seamless reconnect.** Chat displays reasoning steps, read-only lookups, and clean Markdown as they arrive. Refreshing the window or reconnecting picks up right where the stream paused without losing partial output.
+- **Real Stop button.** Clicking Stop terminates the active turn's process group cleanly and preserves the partial reply in chat history.
+- **Automatic session compaction.** Each turn runs as a short resumable CLI call; once a session reaches its turn or token limit, the server compacts the history into a concise summary and starts a fresh session before context degrades.
 
-    SSE->>Coal: Event burst (mail, decision, oob_git)
-    Coal->>Coal: Deduplicate + check Quiet Rules and state_digest
-    Coal->>Synth: Flush batch (P0..P3)
-    Synth->>Synth: Build CoordinatorTurnPacket <= 16 KiB (no raw .eml or private)
-    Synth->>Chief: Turn (Setpgid, X-VRN-Actor: agent, --resume cli_session_id)
-    Chief-->>UI: Live steps, tool strip, and Markdown (GET /api/coordinator/chief/stream?after_seq=N)
-    UI-->>Chief: Optional stop (POST /api/coordinator/chief/turns/{id}/cancel)
-    Chief-->>Store: JSON: turn_summary + Action Cards (dedupe_key, foil, rationale)
-    Note over Chief,Store: At max_turns_per_session (20) -> session compaction
-```
+### Action Cards Instead of Vague Advice
 
-- **Bounded packet (`CoordinatorTurnPacket <= 16 KiB`):** Before each turn, the server deterministically assembles the Coalescer batch, fresh `schedule.Report` (`compatible`, `waiting`, `active`), open `pending` Action Cards, bounded `pending_decisions` (for `A1`/`A2`/`A4`, strictly excluding `private` rows and raw `untrusted` bodies), public `IntakeBrief` summaries, `safety.control_level`, `taint`/`breaker` flags, and any prior `compaction_summary`.
-- **Live SSE streaming with `after_seq` reconnect:** The operator stream (`GET /api/coordinator/chief/stream`) emits incremental reasoning steps, read-only tool calls, and clean unescaped Markdown text into a single live response bubble (`ChiefLiveTurnBubble`) with a collapsible step/tool strip -- no raw JSON framing and no static `Turn #N (running)` placeholder. Reconnecting or refreshing resumes cleanly from `after_seq` without dropping partial output.
-- **Real turn cancellation (`POST /api/coordinator/chief/turns/{id}/cancel`):** Clicking **Stop** terminates the active turn's `-pgid` process group cleanly and preserves the partial reply in the conversation history.
-- **Durability via Per-Turn CLI Resume:** Every turn runs as a bounded short-lived process (`claude --resume`, `codex exec resume`, `agy --resume`) storing `cli_session_id` in `coordinator_session`. Upon hitting `max_turns_per_session` (default `20`), token limits, or resume errors, the server runs deterministic **session compaction** and starts a clean session from the summary.
-- **Progent privilege boundary:** Chief executes strictly under `X-VRN-Actor: agent` without operator tokens and may invoke only read-only `vrn agent` commands (`brief`, `show`, `context`, `next`, `spec`, `adr`, `arch`, `worktree audit`). Any Git write or operator API call fails closed with `403 Forbidden`.
+Whenever the Coordinator recommends action, it creates one of **seven structured Action Card types**:
 
-### 3. Seven Closed Action Card Kinds (`ADR-0021`, `ADR-0029`)
-
-| Kind | What Chief Proposes | Execution / `accept` Route |
+| Card | What the Coordinator Proposes | What Happens Next |
 | :--- | :--- | :--- |
-| **`dispatch_batch`** | Launching a batch of MWIS-compatible parts with chosen runner profiles | Loop 3 (`approveDispatches`, re-checking MWIS, wave budget, and `breaker`) |
-| **`plan_proposal`** | Draft of a new proposal or tightened plan scope | Opens/creates an A1/A2 draft (never auto-approves) |
-| **`triage_intake`** | Review of a validated `IntakeBrief` (including `!=` divergences) | Operator actions: Verify / To Plan / Dispute ([ADR-0013](../../adr/ADR-0013-external-ingress-provenance-and-claims.md)) |
-| **`unblock_conflict`** | Resolution of a `waiting` blocker, path overlap, or `oob_git` drift | Navigates to task, `check-drift`, or narrow A2 path suggestion |
-| **`recovery_action`** | Retrying a `stalled`/`failed` dispatch, `handoff`, or resetting the breaker | Loop 3 (`retryDispatch` / `ResetBreaker` / `handoff`) |
-| **`gate_decision`** | Delegated decision for an open A1/A2/A4 gate (`answer_question`, `accept_proposal`, `approve_plan`, `approve_submit`, `merge_result`) | Always persisted first and verified by server-side `EvaluateControlGate`; when `control_level` (`a1`/`a2`/`a4`) allows, executes as `coordinator:chief` with 1-click Override/Veto/Undo |
-| **`escalation_a3`** | Critical A3 blocker or active `taint` | Always Operator-only: constructive friction, mandatory `foil`, and primary source links |
+| **Wave Dispatch** | Launch a batch of tasks whose file paths do not overlap | Routed to Layer 3, which re-checks path isolation, budgets, and safety pauses. |
+| **Plan Draft** | Create a new proposal or tighten an existing plan's file boundaries | Opens an `A1`/`A2` draft for review (never auto-approves). |
+| **Intake Triage** | Review a validated summary from quarantine (including `!=` conflicts) | Offers operator actions: Verify, Use in Plan, or Dispute ([details](trust-and-claims.md)). |
+| **Unblock Conflict** | Resolve a waiting dependency, path overlap, or unexpected branch drift | Navigates to the task, drift check, or narrower file scope suggestion. |
+| **Recovery** | Retry a stalled/failed worker, hand off work, or reset a safety pause | Executed by Layer 3 after re-verifying constraints. |
+| **Gate Decision** | Apply a delegated decision on an open `A1`, `A2`, or `A4` gate | The server independently verifies risk and evidence; if your Control Level allows it, applies the outcome with 1-click Override/Undo. |
+| **A3 Escalation** | Critical blocker, high-risk diff, or active security hold | Always waits for you, with a clear statement of the alternative and rollback cost. |
 
-**Hard card invariants:**
+**Hard card guarantees:**
 
-- Raw LLM confidence percentages are forbidden -- only verifiable references (`VRN-N`, `dispatch_id`, `intake_job_id`, `claim_id`, `sha`) are allowed.
-- For `risk_level = high` and `escalation_a3`, the server enforces a non-empty **`foil`** (contrastive alternative and rollback cost).
-- A partial unique index on `dedupe_key WHERE status = 'pending'` prevents duplicate cards.
-- Accepting or editing a card validates `expected_state_digest`: stale cards return `409 Conflict` (`expired`), and the exact server reason is surfaced directly on the card.
-- For `gate_decision`, LLM self-reported risk is never trusted: `EvaluateControlGate` validates DB truth, `riskpath`, taint state, `diff_loc <= 350`, `audit_sample_pct`, `A0` evidence, and `merge_checks`. Any blocker holds the card in `pending` with explicit reasons.
+- No synthetic "AI confidence %" badges -- only verifiable links to tasks, runs, claims, and commits.
+- High-risk cards and `A3` escalations must explicitly explain the **alternative and rollback cost** before you decide.
+- Duplicate pending cards for the same issue are blocked automatically.
+- If the repository changes while you are thinking, the server rejects the stale card (`409 Conflict`) and explains what changed right on the card instead of applying an outdated action.
 
 ---
 
-## Loop 3: Deterministic Execution Plane (MWIS + Supervisor + Control Gate)
+## Control Levels A0-A4 in Everyday Practice
 
-Loop 3 (`internal/schedule` + `internal/desk/coordinator.go` + `internal/desk/coordinator_supervisor.go` + `internal/desk/autonomy.go`) remains the **sole** layer permitted to create `git worktree` checkouts, spawn CLI worker processes, and apply delegated gate outcomes after `EvaluateControlGate`. No Action Card can bypass path disjointness, `max_parallel`, `wave_budget`, taint checks, `FailFastBreaker`, or the human-only **`A3`** invariant.
+Your Control Level (`A0 | A1 | A2 | A4`) sets the exact boundary between what the Coordinator only suggests and what it may apply under server checks ([ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)):
+
+- **`A0` (Suggest Only):** The Coordinator summarizes events and prepares cards while you manually answer questions, approve plans, accept parts, and merge branches. Ideal when getting familiar with a repo or doing delicate refactoring.
+- **`A1` (Routine Clarifications):** An agent asks a minor formatting question or files a small local cleanup proposal. The Coordinator can answer it on your behalf as a visible decision card that you can override in one click.
+- **`A2` (Low-Risk Plans and Part Acceptance):** A small fix in a standard module (under 350 lines, outside security, spec, and migration paths) passes every automated `A0` check. The Coordinator can approve the plan or accept the finished part while leaving the merge to `main` in your hands.
+- **`A3` (Always Human-Only -- Never Delegated):** A change touches authentication, database migrations, OpenSpec contracts, risk policy, or relies on a quarantined email. **No setting can delegate `A3`.** The server computes risk directly from database and Git facts (never trusting the model's own risk estimate) and holds the card for your explicit approval.
+- **`A4` (Local Merge for Verified Routine Work):** For small, green, low-risk tasks, the Coordinator can merge locally into your target branch after a brief veto window -- with atomic 1-click Undo. Pushing to a remote repository (`git push`) always remains manual.
+
+---
+
+## Layer 3: Deterministic Execution -- Safe Parallelism and Automatic Brakes
+
+The third layer is plain deterministic server code with no language model involved. **Only this layer** may create Git worktrees, start CLI workers, or apply approved outcomes.
+
+- **Non-overlapping parallel waves.** The scheduler mathematically selects the largest set of waiting parts whose allowed file paths do not overlap (a classic maximum-independent-set problem solved deterministically) so parallel agents never collide on the same files.
+- **Automatic brakes on repeated failures.** The server enforces concurrency caps, per-wave budgets, and stall watchdogs. If consecutive worker runs fail, a circuit breaker automatically pauses new dispatches until you inspect what went wrong.
+- **Zero bypasses.** No Action Card can skip file-boundary isolation, active security holds, failed checks, or the human-only **`A3`** rule.
 
 ---
 
 ## Related Reading
 
-- [Guide: Chat-First Coordinator and Agent Management](../guide/coordinator.md)
-- [Research: Coordinator Security and Proactive Agents](../../research/coordinator-security-and-proactive-agents.md)
-- [Trust, Provenance, and Claims (2D IFC)](trust-and-claims.md)
-- [ADR-0021: Three-Loop Coordinator Agent (Chief of Staff)](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md)
-- [ADR-0029: Approval Gates (A0-A4) and Unified Control Level](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)
-- [HTTP API `/api/coordinator/*` and Security Policy](../../dev/api-and-mcp.md)
+- Guide: [Coordinator Chat and Agent Management](../guide/coordinator.md)
+- Concepts: [Trust, Quarantine, and Claims](trust-and-claims.md), [How Vernier Works](overview.md)
+- Architecture decisions: [ADR-0021 (Three-Layer Coordinator Agent)](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md), [ADR-0029 (A0-A4 Gates and Control Level)](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)
+- Research: [Coordinator Security and Proactive Agents](../../research/coordinator-security-and-proactive-agents.md)
+- Protocol details: [HTTP API `/api/coordinator/*` and Security Policy](../../dev/api-and-mcp.md)
