@@ -27,6 +27,7 @@ import (
 
 // The local client owns a private cluster. It never uses the team connection string.
 type App struct {
+	previews          workspacePreviews
 	merges            mergeWorker
 	embedder          *rag.HTTPEmbedder
 	hasTrgm           bool
@@ -412,6 +413,7 @@ func (a *App) checkVersion(ctx context.Context, tx pgx.Tx) error {
 	return nil
 }
 func (a *App) Close() {
+	a.previews.close()
 	a.stopBackupScheduler()
 	a.StopCoordinatorChief()
 	a.StopCoordinatorIntake()

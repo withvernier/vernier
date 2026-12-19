@@ -7018,6 +7018,25 @@
         ],
         "type": "object"
       },
+      "PreviewState": {
+        "additionalProperties": false,
+        "properties": {
+          "head": {
+            "type": "string"
+          },
+          "port": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "type": "object"
+      },
       "ProjectBranchActiveRun": {
         "additionalProperties": false,
         "properties": {
@@ -9314,6 +9333,135 @@
           "branch",
           "base_sha",
           "allowed_paths"
+        ],
+        "type": "object"
+      },
+      "WorkspaceAction": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "list",
+              "editor",
+              "start",
+              "restart",
+              "stop"
+            ],
+            "type": "string"
+          },
+          "base": {
+            "type": "boolean"
+          },
+          "editor": {
+            "type": "string"
+          },
+          "head": {
+            "type": "string"
+          },
+          "run": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "task": {
+            "format": "int32",
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "task",
+          "action"
+        ],
+        "type": "object"
+      },
+      "WorkspaceEditor": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object"
+      },
+      "WorkspaceResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "configError": {
+            "type": "boolean"
+          },
+          "editors": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceEditor"
+            },
+            "type": "array"
+          },
+          "preview": {
+            "type": "boolean"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceRow"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "rows",
+          "editors",
+          "preview",
+          "configError"
+        ],
+        "type": "object"
+      },
+      "WorkspaceRow": {
+        "additionalProperties": false,
+        "properties": {
+          "blocked": {
+            "type": "boolean"
+          },
+          "branch": {
+            "type": "string"
+          },
+          "comparison": {
+            "$ref": "#/components/schemas/PreviewState"
+          },
+          "head": {
+            "type": "string"
+          },
+          "part": {
+            "type": "string"
+          },
+          "run": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/components/schemas/PreviewState"
+          },
+          "target": {
+            "type": "string"
+          },
+          "targetHead": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "run",
+          "part",
+          "branch",
+          "head",
+          "target",
+          "targetHead",
+          "state",
+          "comparison",
+          "blocked"
         ],
         "type": "object"
       },
@@ -17121,6 +17269,84 @@
           }
         },
         "summary": "Read wave worker statuses and lineage-scoped taint summary"
+      }
+    },
+    "/api/workspace": {
+      "post": {
+        "operationId": "post-workspace",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkspaceAction"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WorkspaceResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "summary": "Inspect task worktrees, launch an editor or manage local previews (operator only)"
       }
     },
     "/api/zones": {

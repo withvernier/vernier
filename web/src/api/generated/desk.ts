@@ -166,6 +166,8 @@ import type {
   WaveSpawnRequest,
   WaveSpawnResponse,
   WaveStatusResponse,
+  WorkspaceAction,
+  WorkspaceResponse,
   WriteRequest
 } from './model';
 
@@ -8368,6 +8370,78 @@ export function useGetWaveStatus<TData = Awaited<ReturnType<typeof getWaveStatus
 
 
 
+/**
+ * @summary Inspect task worktrees, launch an editor or manage local previews (operator only)
+ */
+export const getPostWorkspaceUrl = () => {
+
+
+  
+
+  return `/api/workspace`
+}
+
+export const postWorkspace = async (workspaceAction: WorkspaceAction, options?: RequestInit): Promise<WorkspaceResponse> => {
+  
+  return deskFetch<WorkspaceResponse>(getPostWorkspaceUrl(),
+  {      
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      workspaceAction,)
+  }
+);}
+
+
+
+
+export const getPostWorkspaceMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postWorkspace>>, TError,{data: WorkspaceAction}, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postWorkspace>>, TError,{data: WorkspaceAction}, TContext> => {
+
+const mutationKey = ['postWorkspace'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+      
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postWorkspace>>, {data: WorkspaceAction}> = (props) => {
+          const {data} = props ?? {};
+
+          return  postWorkspace(data,requestOptions)
+        }
+
+        
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostWorkspaceMutationResult = NonNullable<Awaited<ReturnType<typeof postWorkspace>>>
+    export type PostWorkspaceMutationBody = WorkspaceAction
+    export type PostWorkspaceMutationError = ErrorModel
+
+    /**
+ * @summary Inspect task worktrees, launch an editor or manage local previews (operator only)
+ */
+export const usePostWorkspace = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postWorkspace>>, TError,{data: WorkspaceAction}, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postWorkspace>>,
+        TError,
+        {data: WorkspaceAction},
+        TContext
+      > => {
+
+      const mutationOptions = getPostWorkspaceMutationOptions(options);
+
+      return useMutation(mutationOptions, queryClient);
+    }
+    
 /**
  * @summary List context zone records optionally filtered by zone
  */
