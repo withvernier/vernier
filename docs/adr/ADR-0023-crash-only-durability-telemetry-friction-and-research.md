@@ -1,6 +1,6 @@
 ---
 status: proposed
-affects_c4: [desk, coordinator, agent, spec-catalog, security, gitcheck, ui-hq, ui-api, ui-desk, model]
+affects_c4: [desk, coordinator, agent, spec-catalog, security, gitcheck, ui-hq, ui-api, ui-desk, model, research]
 capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-governance]
 ---
 

@@ -209,8 +209,8 @@ func validateArchCheckFlags(erosion, reflexion bool, baseRef string) error {
 	if erosion && reflexion {
 		return fmt.Errorf("используйте -erosion и -reflexion раздельно")
 	}
-	if strings.TrimSpace(baseRef) != "" && !erosion {
-		return fmt.Errorf("флаг -base поддерживается только вместе с -erosion")
+	if strings.TrimSpace(baseRef) != "" && !erosion && !reflexion {
+		return fmt.Errorf("флаг -base поддерживается только вместе с -erosion или -reflexion")
 	}
 	return nil
 }

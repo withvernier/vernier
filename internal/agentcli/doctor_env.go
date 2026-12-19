@@ -90,6 +90,49 @@ func checkOpenSpec(dir string) (object, bool) {
 	}, true
 }
 
+func checkADRMediation(dir string) object {
+	catalog, err := openspec.Load(dir)
+	if err != nil {
+		return object{
+			"ok":      false,
+			"status":  "unavailable",
+			"warning": true,
+			"error":   err.Error(),
+		}
+	}
+	report := openspec.AuditADRMediation(dir, catalog, catalog.Changes)
+	status := "ok"
+	if !report.OK {
+		status = "warning"
+	}
+	res := object{
+		"ok":                       report.OK,
+		"status":                   status,
+		"warning":                  !report.OK,
+		"summary":                  report.Summary,
+		"components_total":         report.ComponentsTotal,
+		"components_governed":      report.ComponentsGoverned,
+		"components_proposed_only": report.ComponentsProposedOnly,
+		"components_unmediated":    report.ComponentsUnmediated,
+		"pairs_total":              report.PairsTotal,
+		"pairs_governed":           report.PairsGoverned,
+		"pairs_proposed_only":      report.PairsProposedOnly,
+		"pairs_unmediated":         report.PairsUnmediated,
+		"specs_total":              report.SpecsTotal,
+		"specs_governed":           report.SpecsGoverned,
+		"specs_proposed_only":      report.SpecsProposedOnly,
+		"specs_unmediated":         report.SpecsUnmediated,
+		"changes_unmediated":       report.ChangesUnmediated,
+	}
+	if len(report.Findings) > 0 {
+		res["findings"] = report.Findings
+	}
+	if !report.OK {
+		res["hint"] = "Add or update active ADRs in docs/adr/ covering unmediated C4 components, specs, and pairs, then run `vrn agent spec validate`."
+	}
+	return res
+}
+
 func checkHookLatency(ctx context.Context, exePath string, probeFn func(ctx context.Context) error) (object, bool) {
 	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()

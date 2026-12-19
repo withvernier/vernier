@@ -68,6 +68,7 @@ func (c client) doctorWithOptions(ctx context.Context, opts doctorOptions) objec
 	pgCheck, pgOK := checkBinaryVersion(checkCtx, "pg_config", "--version")
 	wtCheck, wtOK := checkWorktreesIn(checkCtx, repoRoot)
 	specCheck, specOK := checkOpenSpec(repoRoot)
+	adrMediationCheck := checkADRMediation(repoRoot)
 	hooksCheck, hooksOK := checkHooks(repoRoot)
 	codexRulesCheck, codexRulesOK := checkCodexRulesAndSkills(homeDir)
 	freshnessCheck, freshnessOK := checkBinaryFreshness(checkCtx, repoRoot, inGit, exePath)
@@ -81,6 +82,7 @@ func (c client) doctorWithOptions(ctx context.Context, opts doctorOptions) objec
 		"postgres":         pgCheck,
 		"worktrees":        wtCheck,
 		"openspec":         specCheck,
+		"adr_mediation":    adrMediationCheck,
 		"hooks":            hooksCheck,
 		"codex_rules":      codexRulesCheck,
 		"binary_freshness": freshnessCheck,

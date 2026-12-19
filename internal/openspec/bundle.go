@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -80,7 +79,7 @@ func parseADR(f File) (ADR, error) {
 	line, _, _ := strings.Cut(body, "\n")
 	title, ok := strings.CutPrefix(line, "# "+a.ID+": ")
 	if !ok || strings.TrimSpace(title) == "" || len(a.Affects) == 0 || len(a.Capabilities) == 0 ||
-		!slices.Contains([]string{"proposed", "accepted", "superseded", "rejected", "deprecated", "amended", "draft"}, a.Status) {
+		!isValidADRStatus(a.Status) {
 		return a, fmt.Errorf("%s: проверьте номер, заголовок, статус и связи с C4 и OpenSpec", f.Path)
 	}
 	a.Title = title
@@ -120,7 +119,7 @@ func ValidateADRReferences(root *os.Root, f File) ([]ADRReferenceWarning, error)
 	if err != nil {
 		return nil, err
 	}
-	if a.Status != "accepted" || root == nil {
+	if ClassifyADRStatus(a.Status) != ADRStatusAccepted || root == nil {
 		return nil, nil
 	}
 	body, err := front(f.Body, &ADR{})
@@ -164,7 +163,7 @@ func ValidateAcceptedADRPaths(dir string, adrs []ADR) ([]ADRReferenceWarning, er
 	defer root.Close()
 	var warnings []ADRReferenceWarning
 	for _, a := range adrs {
-		if a.Status != "accepted" {
+		if ClassifyADRStatus(a.Status) != ADRStatusAccepted {
 			continue
 		}
 		f, err := read(root, a.Path)
