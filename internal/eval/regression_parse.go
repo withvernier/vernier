@@ -221,9 +221,7 @@ func parseGoTestRun(stdoutRaw []byte, stderrText, cmdDisplay, targetTest string,
 		if strings.Contains(stderrText, "panic: test timed out") {
 			state.sawTimeout = true
 		}
-		if hasUncaughtPanicLine(stderrText) {
-			state.sawPanic = true
-		}
+		state.observePanicOutput(stderrText)
 		if looksLikeBuildError(stderrText) {
 			state.sawBuildFail = true
 		}
@@ -264,6 +262,8 @@ type goTestParseState struct {
 	sawBuildFail  bool
 	sawTimeout    bool
 	sawPanic      bool
+	panicLine     bool
+	failureLine   bool
 	targetRan     bool
 	targetPassed  bool
 	targetFailed  bool
@@ -288,9 +288,7 @@ func (s *goTestParseState) consumeLine(line []byte, targetTest string, outBuf io
 		if strings.Contains(ev.Output, "panic: test timed out") {
 			s.sawTimeout = true
 		}
-		if hasUncaughtPanicLine(ev.Output) {
-			s.sawPanic = true
-		}
+		s.observePanicOutput(ev.Output)
 		if ev.Test == "" && looksLikeBuildError(ev.Output) {
 			s.sawBuildFail = true
 		}
@@ -330,10 +328,10 @@ func classifyGoTestOutcome(timedOut, sawBuildFail, sawPanic, targetRan, targetPa
 		return OutcomeBuildFailed
 	}
 	if targetRan {
-		if sawPanic && exitCode != 1 && !targetPassed {
+		if sawPanic && !targetPassed {
 			return OutcomePanic
 		}
-		if targetFailed {
+		if targetFailed && exitCode == 1 {
 			return OutcomeAssertionFailed
 		}
 		if targetSkipped {
@@ -353,13 +351,23 @@ func classifyGoTestOutcome(timedOut, sawBuildFail, sawPanic, targetRan, targetPa
 	return OutcomeSetupFailed
 }
 
-func hasUncaughtPanicLine(text string) bool {
+// A test can print "panic: ..." as ordinary output. The testing package
+// reports a failed test before rethrowing a panic. Panics from a background
+// goroutine instead have a traceback, potentially in later JSON events.
+func (s *goTestParseState) observePanicOutput(text string) {
 	for line := range strings.SplitSeq(text, "\n") {
-		if strings.HasPrefix(line, "panic: ") && !strings.HasPrefix(line, "panic: test timed out") {
-			return true
+		switch {
+		case strings.HasPrefix(line, "--- FAIL: "):
+			s.failureLine = true
+		case strings.HasPrefix(line, "panic: ") && !strings.HasPrefix(line, "panic: test timed out"):
+			s.panicLine = true
+			if s.failureLine || strings.HasSuffix(line, "[recovered, repanicked]") {
+				s.sawPanic = true
+			}
+		case s.panicLine && strings.HasPrefix(line, "goroutine "):
+			s.sawPanic = true
 		}
 	}
-	return false
 }
 
 func looksLikeBuildError(text string) bool {
