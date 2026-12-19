@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
 )
@@ -312,25 +313,9 @@ func (w work) checkPairFinishCheckout(run dbgen.PairLockActiveRunRow, req pairFi
 		return pairFinishCheckout{}, problem("Репозиторий рабочего проекта не подключен")
 	}
 
-	head, err := repo.WorktreeHead(w.Context, run.Root, run.Branch)
+	sha, tgReport, err := runtime.CheckPairCheckout(w.Context, repo, run.Root, run.Branch, run.BaseSha, req.SHA, run.Part, allowedPaths)
 	if err != nil {
 		return pairFinishCheckout{}, problem(err.Error())
-	}
-	sha := strings.TrimSpace(req.SHA)
-	if sha == "" {
-		sha = head
-	} else if sha != head {
-		return pairFinishCheckout{}, problem("Указанный SHA не совпадает с HEAD рабочего дерева")
-	}
-	if !repo.Contains(w.Context, run.BaseSha, sha) {
-		return pairFinishCheckout{}, problem("HEAD не содержит исходный коммит pair-запуска")
-	}
-	if err := repo.CheckDiff(w.Context, run.BaseSha, sha, allowedPaths); err != nil {
-		return pairFinishCheckout{}, problem(run.Part + ": " + err.Error())
-	}
-	tgReport, err := repo.CheckTestWeakening(w.Context, run.BaseSha, sha)
-	if err != nil {
-		return pairFinishCheckout{}, problem("Проверка ослабления тестов не выполнена: " + err.Error())
 	}
 	diffStats, statsErr := repo.DiffStats(w.Context, run.BaseSha, sha)
 	policy := LoadRepoPolicy(repo.Path)
