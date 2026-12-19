@@ -46,6 +46,11 @@ chmod 755 "$HELPERS/vrn-desk" "$HELPERS/vrn" "$HELPERS/vrn-agent"
 if [[ "$BUNDLE_POSTGRES" == "1" ]]; then
   echo "[4/6] Bundling relocatable PostgreSQL 17 runtime..."
   bash "$MACOS_DIR/scripts/bundle-postgres.sh" "$HELPERS/postgres"
+  if [[ -d "$HELPERS/postgres/share" && ! -L "$HELPERS/postgres/share" ]]; then
+    rm -rf "$RESOURCES/postgres-share"
+    mv "$HELPERS/postgres/share" "$RESOURCES/postgres-share"
+    ln -s "../../Resources/postgres-share" "$HELPERS/postgres/share"
+  fi
 else
   echo "[4/6] Skipping bundled PostgreSQL 17 (BUNDLE_POSTGRES=0; runtime resolver will use system/cached PG17)."
 fi

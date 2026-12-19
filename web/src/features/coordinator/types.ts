@@ -11,6 +11,7 @@ import type {
   CoordinatorIntakeEnqueueRequest,
   CoordinatorIntakeJobView,
   CoordinatorIntakeListResponse,
+  CoordinatorManualRun,
   CoordinatorSessionView,
   CoordinatorStatusResponse as GeneratedCoordinatorStatusResponse,
   CoordinatorTurnView,
@@ -42,6 +43,7 @@ export type {
   CoordinatorIntakeEnqueueRequest,
   CoordinatorIntakeJobView,
   CoordinatorIntakeListResponse,
+  CoordinatorManualRun,
   CoordinatorSessionView,
   CoordinatorTurnView,
   DetectedRunner,
@@ -57,20 +59,13 @@ export type {
   Waiting,
 };
 
-export interface CoordinatorManualRun {
-  run_id: number;
-  task_key: string;
-  part_key?: string;
-  title?: string;
-  holder?: string;
-  branch?: string;
-  started_at?: string;
-}
-
-export interface CoordinatorStatusResponse extends GeneratedCoordinatorStatusResponse {
+export type CoordinatorStatusResponse = Omit<
+  GeneratedCoordinatorStatusResponse,
+  "total_active_runs" | "manual_runs"
+> & {
   total_active_runs?: number;
-  manual_runs?: CoordinatorManualRun[];
-}
+  manual_runs?: GeneratedCoordinatorStatusResponse["manual_runs"];
+};
 
 export type DiceStatusVariant = "success" | "warning" | "danger" | "info" | "neutral";
 export type CoordinatorMode = "suggest" | "armed" | "paused";

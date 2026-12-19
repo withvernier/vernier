@@ -245,12 +245,12 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
       }
       actions={
         <>
-          <Button variant={ctl.sessionsOpen ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.sessionsOpen} data-agent-chat-toggle-sessions="true" onClick={() => ctl.setSessionsOpen((v) => !v)}>
+          <Button variant={ctl.sessionsOpen ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.sessionsOpen} aria-label={t("coordinator.chatSessionsTitle")} data-agent-chat-toggle-sessions="true" onClick={() => ctl.setSessionsOpen((v) => !v)}>
             <History className="size-3" />
             <span className="hidden sm:inline">{t("coordinator.chatSessionsTitle")}</span>
             {p.sessions.length > 0 && <span className="font-mono text-[10px] text-muted-foreground">{p.sessions.length}</span>}
           </Button>
-          <Button variant={ctl.onlyCards ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.onlyCards} data-agent-chat-cards-filter="true" onClick={() => ctl.setOnlyCards((v) => !v)}>
+          <Button variant={ctl.onlyCards ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.onlyCards} aria-label={ctl.onlyCards ? t("coordinator.chatOnlyDecisions") : t("coordinator.chatDecisions")} data-agent-chat-cards-filter="true" onClick={() => ctl.setOnlyCards((v) => !v)}>
             <ListChecks className="size-3" />
             <span className="hidden sm:inline">{ctl.onlyCards ? t("coordinator.chatOnlyDecisions") : t("coordinator.chatDecisions")}</span>
             {ctl.pendingCardsCount > 0 && <span className="font-mono text-[10px] text-info-fg">{ctl.pendingCardsCount}</span>}
@@ -259,7 +259,7 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
             <SlidersHorizontal className="size-3" />
             <span className="hidden sm:inline">{t("coordinator.chatSettingsOpen")}</span>
           </Button>
-          <Button variant="outline" size="xs" disabled={!p.enabled || ctl.isBusy} data-agent-chat-new-session="true" onClick={reset}>
+          <Button variant="outline" size="xs" disabled={!p.enabled || ctl.isBusy} aria-label={t("coordinator.chatNewSession")} data-agent-chat-new-session="true" onClick={reset}>
             <Plus className="size-3" />
             <span className="hidden sm:inline">{t("coordinator.chatNewSession")}</span>
           </Button>
