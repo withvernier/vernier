@@ -23,7 +23,7 @@ func init() {
 
 const pairHelpText = `Использование:
   vrn pair start --title "TITLE" --paths "a,b" [--branch NAME] [--holder NAME]
-  vrn pair finish [--run ID] [--summary "TEXT"] [--auto-merge] [--checks-passed=true]
+  vrn pair finish [--run ID] [--summary "TEXT"] [--auto-merge] --checks-passed=true|false
   vrn pair abort [--run ID]
 
 Интерактивный операторский режим pair fast-track (только для оператора, недоступен агенту).`
@@ -285,10 +285,13 @@ func (c client) pairFinishCmd(ctx context.Context, tok string, args []string) (o
 	summary := f.String("summary", "", "")
 	sha := f.String("sha", "", "")
 	autoMerge := f.Bool("auto-merge", false, "")
-	checksPassed := f.Bool("checks-passed", true, "")
+	checksPassed := f.String("checks-passed", "", "")
 	escalate := f.Bool("escalate", false, "")
 	if err := f.Parse(args); err != nil {
 		return nil, err
+	}
+	if *checksPassed != "true" && *checksPassed != "false" {
+		return nil, errors.New("укажите результат проверок: --checks-passed=true или --checks-passed=false")
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
@@ -313,7 +316,7 @@ func (c client) pairFinishCmd(ctx context.Context, tok string, args []string) (o
 		"run_id":              id,
 		"sha":                 headSHA,
 		"summary":             strings.TrimSpace(*summary),
-		"checks_passed":       *checksPassed,
+		"checks_passed":       *checksPassed == "true",
 		"auto_merge":          *autoMerge,
 		"escalation_override": *escalate,
 	}
@@ -325,6 +328,12 @@ func (c client) pairFinishCmd(ctx context.Context, tok string, args []string) (o
 		} else {
 			payload["reflexion_ok"] = false
 		}
+	}
+	if *autoMerge {
+		// Pair finish has a shared 20s budget for acceptance and final-tree checks.
+		httpClient := *c.http
+		httpClient.Timeout = 25 * time.Second
+		c.http = &httpClient
 	}
 	return c.doJSONRequest(ctx, http.MethodPost, "/api/pair/finish", tok, payload)
 }
