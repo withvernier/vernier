@@ -5,11 +5,13 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { WorkspaceEditor } from './workspaceEditor';
+import type { WorkspaceResponseMacTools } from './workspaceResponseMacTools';
 import type { WorkspaceRow } from './workspaceRow';
 
 export interface WorkspaceResponse {
   configError: boolean;
   editors: WorkspaceEditor[];
+  macTools?: WorkspaceResponseMacTools;
   preview: boolean;
   rows: WorkspaceRow[];
 }

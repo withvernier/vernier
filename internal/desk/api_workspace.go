@@ -9,7 +9,7 @@ import (
 
 type workspaceAction struct {
 	Task   int32  `json:"task" minimum:"1"`
-	Action string `json:"action" enum:"list,editor,start,restart,stop"`
+	Action string `json:"action" enum:"list,editor,start,restart,stop,mac"`
 	Run    int64  `json:"run,omitempty"`
 	Head   string `json:"head,omitempty"`
 	Editor string `json:"editor,omitempty"`
@@ -18,6 +18,7 @@ type workspaceAction struct {
 type workspaceInput struct{ Body workspaceAction }
 type workspaceOutput struct{ Body workspaceResponse }
 type workspaceResponse struct {
+	MacTools    []workspaceEditor `json:"macTools,omitempty"`
 	Rows        []workspaceRow    `json:"rows" nullable:"false"`
 	Editors     []workspaceEditor `json:"editors" nullable:"false"`
 	Preview     bool              `json:"preview"`

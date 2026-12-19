@@ -23,6 +23,7 @@ func (a *App) workspace(ctx context.Context, in workspaceAction) (workspaceRespo
 	cfg, cfgErr := coordinator.LoadWorkspaceSettings(a.coordinatorEngine().resolvedConfigDir(), a.project)
 	out.ConfigError = cfgErr != nil
 	out.Editors = workspaceEditors(cfg.Editor)
+	out.MacTools = workspaceMacTools()
 	out.Preview = len(cfg.Preview) > 0
 	entries, err := repo.ListWorktrees(ctx)
 	if err != nil {
@@ -35,7 +36,7 @@ func (a *App) workspace(ctx context.Context, in workspaceAction) (workspaceRespo
 		}
 		row, baseRoot := workspaceBinding(repo, entries, run)
 		if !matched && run.ID == in.Run {
-			if err := a.performWorkspaceAction(ctx, in, repo, run, row, baseRoot, cfg, out.Editors); err != nil {
+			if err := a.performWorkspaceAction(ctx, in, repo, run, row, baseRoot, cfg, out); err != nil {
 				return out, err
 			}
 			matched = true
@@ -68,7 +69,7 @@ func workspaceBinding(repo gitcheck.Repository, entries []gitcheck.WorktreeEntry
 	return row, baseRoot
 }
 
-func (a *App) performWorkspaceAction(ctx context.Context, in workspaceAction, repo gitcheck.Repository, run dbgen.WorkspaceRunsRow, row workspaceRow, baseRoot string, cfg coordinator.WorkspaceSettings, editors []workspaceEditor) error {
+func (a *App) performWorkspaceAction(ctx context.Context, in workspaceAction, repo gitcheck.Repository, run dbgen.WorkspaceRunsRow, row workspaceRow, baseRoot string, cfg coordinator.WorkspaceSettings, options workspaceResponse) error {
 	key := previewKey{run.ID, in.Base}
 	if in.Action == "stop" {
 		a.previews.stop(key)
@@ -86,7 +87,7 @@ func (a *App) performWorkspaceAction(ctx context.Context, in workspaceAction, re
 	if in.Base {
 		canonical, err := filepath.EvalSymlinks(baseRoot)
 		targetHead, headErr := repo.Head(ctx, run.Target)
-		if err != nil || canonical != baseRoot || headErr != nil || row.TargetHead != targetHead || row.TargetHead == "" || in.Action == "editor" {
+		if err != nil || canonical != baseRoot || headErr != nil || row.TargetHead != targetHead || row.TargetHead == "" || (in.Action == "editor" || in.Action == "mac") {
 			return staleErr
 		}
 		root, head = baseRoot, row.TargetHead
@@ -95,8 +96,12 @@ func (a *App) performWorkspaceAction(ctx context.Context, in workspaceAction, re
 		return staleErr
 	}
 	switch in.Action {
+	case "mac":
+		if err := runMacWorkspaceTool(ctx, options.MacTools, in.Editor, root); err != nil {
+			return huma.Error422UnprocessableEntity("Не удалось выполнить действие macOS. Обновите список приложений и проверьте доступ к папке.")
+		}
 	case "editor":
-		if err := openWorkspaceEditor(editors, in.Editor, root); err != nil {
+		if err := openWorkspaceEditor(options.Editors, in.Editor, root); err != nil {
 			return huma.Error422UnprocessableEntity("Не удалось открыть редактор. Проверьте установку или выберите другой.")
 		}
 	case "start", "restart":

@@ -9345,7 +9345,8 @@
               "editor",
               "start",
               "restart",
-              "stop"
+              "stop",
+              "mac"
             ],
             "type": "string"
           },
@@ -9401,6 +9402,15 @@
               "$ref": "#/components/schemas/WorkspaceEditor"
             },
             "type": "array"
+          },
+          "macTools": {
+            "items": {
+              "$ref": "#/components/schemas/WorkspaceEditor"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
           },
           "preview": {
             "type": "boolean"

@@ -17,6 +17,7 @@ import type {
 import { Button } from "@/components/ui/button";
 import { useLocale } from "@/lib/i18n";
 import { workspaceLabels } from "./workspace-labels";
+import { WorkspaceMacActions } from "./workspace-mac";
 
 const preference = "vernier.workspace.editor";
 function readPreference() {
@@ -74,9 +75,17 @@ function useWorkspace(task: number) {
   const [preferred, prefer] = React.useState(readPreference);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
-  const [opened, setOpened] = React.useState(0);
+  const [opened, setOpened] = React.useState<{
+    run: number;
+    tool: string;
+    copied: boolean;
+  }>();
   const sequence = React.useRef(0);
-  const editors = data?.editors ?? [];
+  const allEditors = data?.editors ?? [];
+  const editors =
+    data?.macTools?.length && allEditors.length > 1
+      ? allEditors.filter((e) => e.id !== "folder")
+      : allEditors;
   const editor = editors.find((e) => e.id === preferred) ?? editors[0];
   const perform = React.useCallback(
     async (action: Action, quiet = false) => {
@@ -84,14 +93,28 @@ function useWorkspace(task: number) {
       if (!quiet) {
         setBusy(true);
         setError("");
-        setOpened(0);
+        setOpened(undefined);
       }
       try {
         const result = await postWorkspace({ ...action, task });
         if (seq !== sequence.current) return;
         setData(result);
+        if (action.action === "mac" && action.editor) {
+          const tool = result.macTools?.find((t) => t.id === action.editor);
+          if (tool)
+            setOpened({
+              run: action.run ?? 0,
+              tool: tool.name,
+              copied: tool.id === "copy-path",
+            });
+        }
         if (action.action === "editor" && action.editor) {
-          setOpened(action.run ?? 0);
+          setOpened({
+            run: action.run ?? 0,
+            tool:
+              result.editors.find((e) => e.id === action.editor)?.name ?? "",
+            copied: false,
+          });
           try {
             localStorage.setItem(preference, action.editor);
           } catch {
@@ -137,7 +160,7 @@ function useWorkspace(task: number) {
     perform,
     select: (id: string) => {
       prefer(id);
-      setOpened(0);
+      setOpened(undefined);
     },
   };
 }
@@ -196,6 +219,7 @@ export function WorkspacePanel({ task }: { task: number }) {
             <WorktreeItem
               key={row.run}
               row={row}
+              tools={data.macTools ?? []}
               editor={editor}
               opened={opened}
               busy={busy}
@@ -309,6 +333,7 @@ function PreviewControls({
 }
 
 function WorktreeItem({
+  tools,
   row,
   editor,
   opened,
@@ -318,7 +343,11 @@ function WorktreeItem({
 }: Pick<
   ReturnType<typeof useWorkspace>,
   "editor" | "busy" | "opened" | "perform"
-> & { row: WorkspaceRow; configured: boolean }) {
+> & {
+  tools: NonNullable<WorkspaceResponse["macTools"]>;
+  row: WorkspaceRow;
+  configured: boolean;
+}) {
   const [locale] = useLocale();
   const t = workspaceLabels[locale];
   return (
@@ -357,9 +386,24 @@ function WorktreeItem({
       ) : (
         <p>{t.missing}</p>
       )}
-      {opened === row.run && (
+      {!!row.head && !row.blocked && (
+        <WorkspaceMacActions
+          run={row.run}
+          tools={tools}
+          busy={busy}
+          onChoose={(id) =>
+            void perform({
+              action: "mac",
+              run: row.run,
+              head: row.head,
+              editor: id,
+            })
+          }
+        />
+      )}
+      {opened?.run === row.run && (
         <p role="status" className="text-success-fg">
-          {t.opened} · {editor?.name}
+          {opened.copied ? t.copied : t.opened + " · " + opened.tool}
         </p>
       )}
       {[false, true].map((base) => (

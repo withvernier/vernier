@@ -15,4 +15,5 @@ export const WorkspaceActionAction = {
   start: 'start',
   restart: 'restart',
   stop: 'stop',
+  mac: 'mac',
 } as const;

@@ -2,6 +2,9 @@ import type { Locale } from "@/lib/i18n/types";
 
 export const workspaceLabels = {
   ru: {
+    copyPath: "Копировать путь",
+    copied: "Путь скопирован",
+    pickTask: "Откройте карточку задачи, чтобы увидеть рабочие ветки.",
     title: "Рабочие ветки",
     open: "Открыть в редакторе",
     select: "Редактор",
@@ -21,6 +24,9 @@ export const workspaceLabels = {
     invalid: "Проверьте настройки",
   },
   en: {
+    copyPath: "Copy path",
+    copied: "Path copied",
+    pickTask: "Open a task to see its worktrees.",
     title: "Agent branches",
     open: "Open in editor",
     select: "Editor",
@@ -40,6 +46,9 @@ export const workspaceLabels = {
     invalid: "Check settings",
   },
   "zh-CN": {
+    copyPath: "复制路径",
+    copied: "路径已复制",
+    pickTask: "打开任务以查看工作分支。",
     title: "工作分支",
     open: "在编辑器中打开",
     select: "编辑器",
@@ -59,6 +68,9 @@ export const workspaceLabels = {
     invalid: "检查设置",
   },
   ja: {
+    copyPath: "パスをコピー",
+    copied: "コピーしました",
+    pickTask: "タスクを開くと作業ブランチが表示されます。",
     title: "作業ブランチ",
     open: "エディターで開く",
     select: "エディター",
@@ -78,6 +90,9 @@ export const workspaceLabels = {
     invalid: "設定を確認",
   },
   de: {
+    copyPath: "Pfad kopieren",
+    copied: "Pfad kopiert",
+    pickTask: "Öffne eine Aufgabe, um ihre Arbeitszweige zu sehen.",
     title: "Arbeitszweige",
     open: "Im Editor öffnen",
     select: "Editor",
@@ -97,6 +112,9 @@ export const workspaceLabels = {
     invalid: "Einstellungen prüfen",
   },
   es: {
+    copyPath: "Copiar ruta",
+    copied: "Ruta copiada",
+    pickTask: "Abre una tarea para ver sus ramas.",
     title: "Ramas de trabajo",
     open: "Abrir en el editor",
     select: "Editor",
@@ -116,6 +134,9 @@ export const workspaceLabels = {
     invalid: "Revisar ajustes",
   },
   fr: {
+    copyPath: "Copier le chemin",
+    copied: "Chemin copié",
+    pickTask: "Ouvrez une tâche pour afficher ses branches.",
     title: "Branches de travail",
     open: "Ouvrir dans l’éditeur",
     select: "Éditeur",
@@ -135,6 +156,9 @@ export const workspaceLabels = {
     invalid: "Vérifier les réglages",
   },
   ko: {
+    copyPath: "경로 복사",
+    copied: "경로 복사됨",
+    pickTask: "작업을 열어 브랜치를 확인하세요.",
     title: "작업 브랜치",
     open: "편집기에서 열기",
     select: "편집기",
@@ -154,6 +178,9 @@ export const workspaceLabels = {
     invalid: "설정 확인",
   },
   "pt-BR": {
+    copyPath: "Copiar caminho",
+    copied: "Caminho copiado",
+    pickTask: "Abra uma tarefa para ver os ramos.",
     title: "Ramos de trabalho",
     open: "Abrir no editor",
     select: "Editor",
