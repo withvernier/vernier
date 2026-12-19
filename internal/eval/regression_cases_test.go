@@ -248,3 +248,56 @@ func TestMutatesWorktree(t *testing.T) {
 	}
 	assertNoLingeringWorktrees(t, repo.dir)
 }
+
+func TestGoRegressionDistinguishesPanicsFromAssertions(t *testing.T) {
+	repo := newGoFixtureRepo(t)
+	repo.write("calc/calc.go", "package calc\nfunc Value() int { panic(\"not initialized\") }\n")
+	repo.write("calc/calc_test.go", `package calc
+
+import (
+	"fmt"
+	"testing"
+)
+
+func TestValue(t *testing.T) {
+	if Value() != 1 {
+		t.Error("expected 1")
+	}
+}
+
+func TestLog(t *testing.T) {
+	fmt.Println("panic: example from application logs")
+	if !Ready {
+		t.Error("expected ready")
+	}
+}
+`)
+	repo.write("calc/state.go", "package calc\nconst Ready = false\n")
+	base, _ := repo.commitAll("panic before assertion")
+	repo.write("calc/calc.go", "package calc\nfunc Value() int { return 1 }\n")
+	repo.write("calc/state.go", "package calc\nconst Ready = true\n")
+	head, _ := repo.commitAll("initialized")
+	for _, tc := range []struct {
+		test    string
+		base    RegressionOutcome
+		verdict RegressionVerdict
+	}{
+		{"TestValue", OutcomePanic, VerdictBasePanic},
+		{"TestLog", OutcomeAssertionFailed, VerdictConfirmed},
+	} {
+		t.Run(tc.test, func(t *testing.T) {
+			report, err := EvaluateRegression(t.Context(), RegressionRequest{
+				RepoDir: repo.dir, BaseRef: base, HeadRef: head,
+				Package: "./calc", Test: tc.test, Timeout: 30 * time.Second,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.BaseRun.ExitCode != 1 || report.BaseRun.Outcome != tc.base ||
+				report.HeadRun.Outcome != OutcomePassed || report.Verdict != tc.verdict ||
+				report.Passed != (tc.verdict == VerdictConfirmed) {
+				t.Fatalf("base=%+v head=%+v verdict=%s passed=%t", report.BaseRun, report.HeadRun, report.Verdict, report.Passed)
+			}
+		})
+	}
+}

@@ -67,7 +67,7 @@ SELECT jsonb_build_object(
                      'passed',ic.passed,'evidence',ic.evidence_ref,'actor',ic.actor_id,
                      'observed_at',ic.observed_at,'inputs',ic.inputs)
                  FROM input_check_view ic
-                 WHERE ic.task_id=pc.task_id AND ic.plan_rev=pc.plan_rev AND ic.part=pc.part
+                 WHERE ic.task_id=pc.task_id AND ic.plan_rev=pc.plan_rev AND ic.part=pc.part AND ic.is_latest
                  ORDER BY ic.id DESC LIMIT 1),
                'test_guard',(SELECT jsonb_build_object(
                      'id',tg.id,'run',tg.run_id,'request',tg.request_id,
