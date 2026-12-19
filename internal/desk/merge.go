@@ -15,7 +15,6 @@ import (
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/gofrs/flock"
-	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/gitcheck"
@@ -140,12 +139,15 @@ func (a *App) mergeReviewed(ctx context.Context, input mergeRequest) ([]int64, s
 	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
 		return nil, "", mapMergeTimeoutErr(ctx, err)
 	}
-	var meta struct{ Rev int64 }
-	if json.Unmarshal(data, &meta) != nil || meta.Rev != input.Rev {
-		return nil, "", stale
+	snap, err := parseMergeRevSnapshot(data)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := validateMergeRevFloor(input.Rev, snap.Rev); err != nil {
+		return nil, "", err
 	}
 
-	matched, suite, err := a.matchReviewedPlan(ctx, data, input, meta.Rev, prep)
+	matched, suite, err := a.matchReviewedPlan(ctx, repo, data, snap, input, prep)
 	if err != nil {
 		return nil, "", err
 	}
@@ -154,11 +156,11 @@ func (a *App) mergeReviewed(ctx context.Context, input mergeRequest) ([]int64, s
 			return nil, "", err
 		}
 	}
-	requests, primaryTaskID, err := a.pendingMergeRequests(ctx, repo, input.Rev, matched.Commits)
+	requests, primaryTaskID, err := a.pendingMergeRequests(ctx, repo, input.Rev, matched.Commits, prep.expectedReqs)
 	if err != nil {
 		return nil, "", mapMergeTimeoutErr(ctx, err)
 	}
-	if err := applyReviewedMerge(ctx, repo, matched, suite, prep); err != nil {
+	if err := applyReviewedMerge(ctx, repo, matched, suite, prep.preparedMergeResult); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, "", problem("Проверка заняла слишком много времени. Обновите письмо и сверьте Git.")
 		}
@@ -177,44 +179,6 @@ func mapMergeTimeoutErr(ctx context.Context, err error) error {
 		return problem("Проверка заняла слишком много времени. Обновите письмо и сверьте Git.")
 	}
 	return err
-}
-
-func (a *App) matchReviewedPlan(ctx context.Context, data json.RawMessage, input mergeRequest, rev int64, prep preparedMergeResult) (gitcheck.Integration, mergeSuite, error) {
-	if prep.hasPlan && prep.rev == rev && prep.plan.Target == input.Target {
-		p := prep.plan
-		if len(p.Warnings) > 0 {
-			return gitcheck.Integration{}, mergeSuite{}, problem(p.Warnings[0])
-		}
-		if p.MergeBlocked != "" {
-			return gitcheck.Integration{}, mergeSuite{}, problem(p.MergeBlocked)
-		}
-		if !p.CanMerge {
-			return gitcheck.Integration{}, mergeSuite{}, stale
-		}
-		return p, prep.suite, nil
-	}
-	for _, plan := range a.integrations(ctx, data) {
-		if plan.Target != input.Target || plan.SHA != input.SHA || plan.TargetHead != input.TargetHead || plan.Source != input.Source || plan.SyncHead != input.SyncHead {
-			continue
-		}
-		if plan.UpdateCheckout != input.UpdateCheckout {
-			return gitcheck.Integration{}, mergeSuite{}, problem("Изменился режим обновления рабочей копии. Перезагрузите страницу и заново подтвердите слияние.")
-		}
-		if len(plan.Warnings) > 0 {
-			return gitcheck.Integration{}, mergeSuite{}, problem(plan.Warnings[0])
-		}
-		if plan.MergeBlocked != "" {
-			return gitcheck.Integration{}, mergeSuite{}, problem(plan.MergeBlocked)
-		}
-		if !plan.CanMerge {
-			return gitcheck.Integration{}, mergeSuite{}, stale
-		}
-		return plan, mergeSuite{}, nil
-	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return gitcheck.Integration{}, mergeSuite{}, problem("Проверка заняла слишком много времени. Обновите письмо и сверьте Git.")
-	}
-	return gitcheck.Integration{}, mergeSuite{}, problem("Состав слияния или ветки изменились. Обновите письмо и сверьте Git.")
 }
 
 func applyReviewedMerge(ctx context.Context, repo gitcheck.Repository, matched gitcheck.Integration, suite mergeSuite, prep preparedMergeResult) error {
@@ -245,40 +209,54 @@ func applyReviewedMerge(ctx context.Context, repo gitcheck.Repository, matched g
 	return repo.Integrate(ctx, matched)
 }
 
-func (a *App) prepareMergeWithDerived(ctx context.Context, input mergeRequest, repo gitcheck.Repository) (preparedMergeResult, error) {
+func (a *App) prepareMergeWithDerived(ctx context.Context, input mergeRequest, repo gitcheck.Repository) (preparedMergeWithPins, error) {
+	var empty preparedMergeWithPins
 	rules, ruleErr := approvedDerivedArtifactRules(repo)
 	if ruleErr != nil {
-		return preparedMergeResult{}, ruleErr
+		return empty, ruleErr
 	}
 	derivedRules, derivedErr := loadDerivedMergeRules(ctx, repo, input.TargetHead)
 	if len(rules) == 0 && len(derivedRules) == 0 && derivedErr == nil {
-		pm, err := a.prepareMerge(ctx, input, repo)
+		pm, err := a.prepareMergeStandard(ctx, input, repo)
 		if pm.hasPlan && pm.plan.Target != input.Target {
-			pm = preparedMerge{}
+			pm = empty
 		}
-		return preparedMergeResult{preparedMerge: pm}, err
+		return pm, err
 	}
-	var empty preparedMergeResult
 	var data json.RawMessage
 	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
 		return empty, err
 	}
-	var meta struct{ Rev int64 }
-	if json.Unmarshal(data, &meta) != nil || meta.Rev != input.Rev {
-		return empty, stale
+	snap, err := parseMergeRevSnapshot(data)
+	if err != nil {
+		return empty, err
+	}
+	if err := validateMergeRevFloor(input.Rev, snap.Rev); err != nil {
+		return empty, err
 	}
 	for _, p := range a.integrations(ctx, data) {
 		if p.Target != input.Target || p.SHA != input.SHA || p.TargetHead != input.TargetHead || p.Source != input.Source || p.SyncHead != input.SyncHead {
 			continue
 		}
-		prep := preparedMergeResult{preparedMerge: preparedMerge{rev: meta.Rev, plan: p, hasPlan: true}}
+		expectedReqs, err := validatePlanTaskRevs(snap, input.Rev, p)
+		if err != nil {
+			return empty, err
+		}
+		prep := preparedMergeWithPins{
+			preparedMergeResult: preparedMergeResult{preparedMerge: preparedMerge{rev: snap.Rev, plan: p, hasPlan: true}},
+			expectedReqs:        expectedReqs,
+		}
 		if len(p.Conflicts) > 0 && p.SyncHead == "" && p.MergeBlocked == "" && len(p.Warnings) == 1 && len(p.Commits) > 0 && p.Commits[0] == p.SHA {
 			if derivedErr != nil {
 				return empty, problem(derivedErr.Error())
 			}
 			if _, ok := matchDerivedConflictRules(p.Conflicts, derivedRules); ok {
-				res, err := prepareDerivedConflictMerge(ctx, repo, p, input, data, meta.Rev, derivedRules, rules)
-				return res, a.attachMergeFailureArtifact(ctx, repo, p, data, err)
+				res, err := prepareDerivedConflictMerge(ctx, repo, p, input, data, snap.Rev, derivedRules, rules)
+				return preparedMergeWithPins{
+					preparedMergeResult: res,
+					expectedReqs:        expectedReqs,
+					derivedConflicts:    sortedStringSlice(p.Conflicts),
+				}, a.attachMergeFailureArtifact(ctx, repo, p, data, err)
 			}
 			return prep, nil
 		}
@@ -288,19 +266,23 @@ func (a *App) prepareMergeWithDerived(ctx context.Context, input mergeRequest, r
 		if !p.CanMerge || len(p.Warnings) > 0 || p.MergeBlocked != "" {
 			return prep, nil
 		}
-		res, err := prepareCleanDerivedPlan(ctx, repo, p, data, prep, rules)
-		return res, a.attachMergeFailureArtifact(ctx, repo, p, data, err)
+		res, upgraded, err := prepareCleanDerivedPlan(ctx, repo, p, data, prep.preparedMergeResult, rules)
+		return preparedMergeWithPins{
+			preparedMergeResult:  res,
+			expectedReqs:         expectedReqs,
+			upgradedFFToThreeWay: upgraded,
+		}, a.attachMergeFailureArtifact(ctx, repo, p, data, err)
 	}
 	return empty, nil
 }
 
-func prepareCleanDerivedPlan(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration, data json.RawMessage, prep preparedMergeResult, rules []DerivedArtifactRule) (preparedMergeResult, error) {
+func prepareCleanDerivedPlan(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration, data json.RawMessage, prep preparedMergeResult, rules []DerivedArtifactRule) (preparedMergeResult, bool, error) {
 	var empty preparedMergeResult
 	transform := derivedTreeTransform(repo, rules)
 	if p.MergeMode == gitcheck.MergeModeThreeWay {
 		suite, err := integrationSuite(ctx, repo, p, data)
 		if err != nil {
-			return empty, err
+			return empty, false, err
 		}
 		var v gitcheck.VerifiedIntegration
 		if transform != nil {
@@ -309,49 +291,49 @@ func prepareCleanDerivedPlan(ctx context.Context, repo gitcheck.Repository, p gi
 			v, err = repo.CheckIntegration(ctx, p, suite.id, suite.run(repo))
 		}
 		if err != nil {
-			return empty, mergeProblem(err)
+			return empty, false, mergeProblem(err)
 		}
 		prep.suite, prep.verified = suite, v
-		return prep, nil
+		return prep, false, nil
 	}
 	triggered, sourceTree, err := planTriggersDerivedRules(ctx, repo, p, rules)
 	if err != nil {
-		return empty, problem(err.Error())
+		return empty, false, problem(err.Error())
 	}
 	if !triggered {
 		suite, proof, err := verifyFastForwardSuite(ctx, repo, p, data)
 		if err != nil {
-			return empty, err
+			return empty, false, err
 		}
 		prep.suite, prep.ffProof = suite, proof
-		return prep, nil
+		return prep, false, nil
 	}
 	if p.SyncHead != "" {
 		nextTree, err := materializeDerivedArtifacts(ctx, repo, p.TargetHead, sourceTree, rules)
 		if err != nil {
-			return empty, problem(err.Error())
+			return empty, false, problem(err.Error())
 		}
 		if nextTree != sourceTree {
-			return empty, problem("Материализация derived_artifacts требует слияния без syncHead или через пакетное слияние.")
+			return empty, false, problem("Материализация derived_artifacts требует слияния без syncHead или через пакетное слияние.")
 		}
 		suite, proof, err := verifyFastForwardSuite(ctx, repo, p, data)
 		if err != nil {
-			return empty, err
+			return empty, false, err
 		}
 		prep.suite, prep.ffProof = suite, proof
-		return prep, nil
+		return prep, false, nil
 	}
 	suite, err := integrationSuite(ctx, repo, p, data)
 	if err != nil {
-		return empty, err
+		return empty, false, err
 	}
 	v, err := repo.CheckFastForwardWithTransform(ctx, p, suite.id, transform, suite.run(repo))
 	if err != nil {
-		return empty, mergeProblem(err)
+		return empty, false, mergeProblem(err)
 	}
 	prep.plan.MergeMode = gitcheck.MergeModeThreeWay
 	prep.suite, prep.verified = suite, v
-	return prep, nil
+	return prep, true, nil
 }
 
 func prepareDerivedConflictMerge(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration, input mergeRequest, data json.RawMessage, rev int64, derivedRules []derivedMergeRule, artifactRules []DerivedArtifactRule) (preparedMergeResult, error) {
@@ -495,42 +477,6 @@ func updateDerivedTargetRef(ctx context.Context, repo gitcheck.Repository, p git
 		return unconfirmed
 	}
 	return nil
-}
-
-// Recheck the revision and accepted requests under a short FOR SHARE transaction.
-// This synchronizes with FOR UPDATE mutations without blocking checkWrite or running Git under the database lock.
-func (a *App) pendingMergeRequests(ctx context.Context, repo gitcheck.Repository, expectedRev int64, commits []string) ([]int64, string, error) {
-	var requests []int64
-	var primaryTaskID string
-	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
-		q := dbgen.New(tx)
-		rev, e := q.LockDeskRevForShare(ctx)
-		if e != nil {
-			return e
-		}
-		if rev != expectedRev {
-			return stale
-		}
-		rows, e := q.MergeListPendingRequestsByCommits(ctx, dbgen.MergeListPendingRequestsByCommitsParams{
-			Repo:    repo.Key,
-			Branch:  repo.Branch,
-			Commits: commits,
-		})
-		if e != nil {
-			return e
-		}
-		for _, r := range rows {
-			requests = append(requests, r.RequestID)
-			if primaryTaskID == "" {
-				primaryTaskID = r.TaskID
-			}
-		}
-		if len(requests) == 0 {
-			return stale
-		}
-		return nil
-	})
-	return requests, primaryTaskID, err
 }
 
 func (a *App) recordReviewedMerge(ctx context.Context, repo gitcheck.Repository, matched gitcheck.Integration, mode, primaryTaskID string, requests []int64) {

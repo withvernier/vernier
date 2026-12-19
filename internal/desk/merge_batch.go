@@ -100,11 +100,13 @@ func (input mergeBatchRequest) normalizedItems() ([]mergeBatchItem, error) {
 }
 
 type preparedBatchMerge struct {
-	rev      int64
-	plans    []gitcheck.Integration
-	suite    mergeSuite
-	verified gitcheck.VerifiedBatchIntegration
-	compat   gitcheck.BatchCompatibility
+	rev          int64
+	items        []mergeBatchItem
+	plans        []gitcheck.Integration
+	expectedReqs []int64
+	suite        mergeSuite
+	verified     gitcheck.VerifiedBatchIntegration
+	compat       gitcheck.BatchCompatibility
 }
 
 type batchPlanRequests struct {
@@ -199,13 +201,20 @@ func (a *App) prepareBatchMerge(
 	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
 		return empty, err
 	}
-	var meta struct{ Rev int64 }
-	if json.Unmarshal(data, &meta) != nil || meta.Rev != input.Rev {
-		return empty, stale
+	snap, err := parseMergeRevSnapshot(data)
+	if err != nil {
+		return empty, err
+	}
+	if err := validateMergeRevFloor(input.Rev, snap.Rev); err != nil {
+		return empty, err
 	}
 
 	livePlans := a.integrations(ctx, data)
 	selected, err := selectBatchPlans(livePlans, input, items)
+	if err != nil {
+		return empty, err
+	}
+	expectedReqs, err := validatePlanTaskRevs(snap, input.Rev, selected...)
 	if err != nil {
 		return empty, err
 	}
@@ -231,11 +240,13 @@ func (a *App) prepareBatchMerge(
 		return empty, formatBatchConflictError(verifiedCompat)
 	}
 	return preparedBatchMerge{
-		rev:      meta.Rev,
-		plans:    verified.Plans(),
-		suite:    suite,
-		verified: verified,
-		compat:   verifiedCompat,
+		rev:          snap.Rev,
+		items:        slices.Clone(items),
+		plans:        verified.Plans(),
+		expectedReqs: expectedReqs,
+		suite:        suite,
+		verified:     verified,
+		compat:       verifiedCompat,
 	}, nil
 }
 
@@ -312,7 +323,24 @@ func (a *App) applyPreparedBatchMerge(
 	}
 	defer unlock()
 
-	planReqs, allRequests, err := a.pendingBatchMergeRequests(applyCtx, repo, input.Rev, prep.plans)
+	var data json.RawMessage
+	if err := a.db.QueryRow(applyCtx, stateQuery).Scan(&data); err != nil {
+		return nil, "", mapMergeTimeoutErr(applyCtx, err)
+	}
+	snap, err := parseMergeRevSnapshot(data)
+	if err != nil {
+		return nil, "", err
+	}
+	if err := validateMergeRevFloor(input.Rev, snap.Rev); err != nil {
+		return nil, "", err
+	}
+	if snap.Rev != prep.rev {
+		if err := a.revalidatePreparedBatchMerge(applyCtx, repo, data, snap, input, prep); err != nil {
+			return nil, "", mapMergeTimeoutErr(applyCtx, err)
+		}
+	}
+
+	planReqs, allRequests, err := a.pendingBatchMergeRequests(applyCtx, repo, input.Rev, prep.plans, prep.expectedReqs)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
 			return nil, "", problem("Проверка заняла слишком много времени. Обновите письмо и сверьте Git.")
@@ -340,9 +368,9 @@ func (a *App) pendingBatchMergeRequests(
 	repo gitcheck.Repository,
 	expectedRev int64,
 	plans []gitcheck.Integration,
+	expectedReqs []int64,
 ) ([]batchPlanRequests, []int64, error) {
-	result := make([]batchPlanRequests, 0, len(plans))
-	seenReq := make(map[int64]struct{})
+	var result []batchPlanRequests
 	var allRequests []int64
 	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
@@ -350,9 +378,13 @@ func (a *App) pendingBatchMergeRequests(
 		if e != nil {
 			return e
 		}
-		if rev != expectedRev {
-			return stale
+		if e := validateMergeRevFloor(expectedRev, rev); e != nil {
+			return e
 		}
+		result = make([]batchPlanRequests, 0, len(plans))
+		allRequests = allRequests[:0]
+		seenReq := make(map[int64]struct{})
+		seenTasks := make(map[string]struct{})
 		for _, p := range plans {
 			rows, e := q.MergeListPendingRequestsByCommits(ctx, dbgen.MergeListPendingRequestsByCommitsParams{
 				Repo:    repo.Key,
@@ -367,6 +399,16 @@ func (a *App) pendingBatchMergeRequests(
 			}
 			entry := batchPlanRequests{plan: p}
 			for _, r := range rows {
+				if _, seen := seenTasks[r.TaskID]; !seen {
+					seenTasks[r.TaskID] = struct{}{}
+					itemRev, itemErr := q.GetItemRev(ctx, r.TaskID)
+					if itemErr != nil {
+						return itemErr
+					}
+					if itemRev.UpdatedRev > expectedRev {
+						return stale
+					}
+				}
 				entry.requestIDs = append(entry.requestIDs, r.RequestID)
 				if entry.primaryTaskID == "" {
 					entry.primaryTaskID = r.TaskID
@@ -380,6 +422,13 @@ func (a *App) pendingBatchMergeRequests(
 		}
 		if len(allRequests) == 0 {
 			return stale
+		}
+		if len(expectedReqs) > 0 {
+			sortedAll := slices.Clone(allRequests)
+			slices.Sort(sortedAll)
+			if !slices.Equal(sortedAll, expectedReqs) {
+				return stale
+			}
 		}
 		return nil
 	})

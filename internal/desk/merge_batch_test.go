@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"vernier/internal/desk/dbgen"
 )
@@ -470,5 +471,104 @@ func assertBatchMergeZeroOOBAlerts(t *testing.T, f *mergeFixture, oldMain, newMa
 	})
 	if err != nil || cursor != newMain {
 		t.Fatalf("git_main_cursor = %q (err=%v), want %s", cursor, err, newMain)
+	}
+}
+
+func TestMergeBatchAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations(t *testing.T) {
+	f := newMergeFixture(t)
+	git := f.git
+	repo := f.app.repos[f.app.project]
+	baseMain := git("rev-parse", "main")
+
+	_, sha1, _ := f.acceptOnWorktree(t, "rev batch one", "feat/rb1", "rb1.txt", "one\n", baseMain)
+	_, sha2, _ := f.acceptOnWorktree(t, "rev batch two", "feat/rb2", "rb2.txt", "two\n", baseMain)
+	approvedRev := f.Rev
+
+	git("switch", "main")
+	git("commit", "--allow-empty", "-m", "main diverge batch rev")
+	targetHead := git("rev-parse", "main")
+	git("switch", "feat/one")
+	f.read(t)
+
+	postBatch := func(payload map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		req := mergeBatchHTTPRequest(t, payload)
+		attachOperatorSession(req, f.handler, testHost)
+		rec := httptest.NewRecorder()
+		f.handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	makePayload := func(rev int64, head string, items []map[string]any) map[string]any {
+		return map[string]any{
+			"rev":        rev,
+			"repo":       f.app.project,
+			"target":     "main",
+			"targetHead": head,
+			"confirm_l4": true,
+			"items":      items,
+		}
+	}
+	items1 := []map[string]any{{"source": "feat/rb1", "sha": sha1}, {"source": "feat/rb2", "sha": sha2}}
+
+	// Reject rev predating batch task updated_rev or exceeding current global rev.
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)
+	for _, badRev := range []int64{approvedRev - 1, approvedRev + 99} {
+		rec := postBatch(makePayload(badRev, targetHead, items1))
+		if rec.Code != http.StatusConflict || git("rev-parse", "main") != targetHead {
+			t.Fatalf("batch rev=%d: got HTTP %d (%s), want 409 and unchanged main", badRev, rec.Code, rec.Body.String())
+		}
+	}
+
+	// Advance global rev via an unrelated task BEFORE and DURING prepareBatchMerge.
+	f.post(t, Command{Action: "create", Repo: repo.Key, Title: "unrelated batch pre"}, 200)
+	started := filepath.Join(t.TempDir(), "batch-started")
+	release := filepath.Join(t.TempDir(), "batch-release")
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"touch '`+started+`' && while [ ! -f '`+release+`' ]; do sleep 0.02; done"}`)
+
+	batchDone := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		batchDone <- postBatch(makePayload(approvedRev, targetHead, items1))
+	}()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("timed out waiting for batch merge eval to start")
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	f.post(t, Command{Action: "create", Repo: repo.Key, Title: "unrelated batch during prepare"}, 200)
+	if err := os.WriteFile(release, []byte("go\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rec := <-batchDone
+	f.read(t)
+	var resp mergeBatchResponse
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || !resp.Merged || !resp.Verified || resp.MergedCount != 2 {
+		t.Fatalf("expected batch merge to succeed across unrelated rev bumps, got HTTP %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// Reject batch when any task in the batch itself changes (updated_rev > input.Rev) or TargetHead moves.
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)
+	headBefore2 := git("rev-parse", "main")
+	task3ID, sha3, _ := f.acceptOnWorktree(t, "rev batch three", "feat/rb3", "rb3.txt", "three\n", headBefore2)
+	_, sha4, _ := f.acceptOnWorktree(t, "rev batch four", "feat/rb4", "rb4.txt", "four\n", headBefore2)
+	batch2Rev := f.Rev
+	items2 := []map[string]any{{"source": "feat/rb3", "sha": sha3}, {"source": "feat/rb4", "sha": sha4}}
+
+	f.post(t, Command{Action: "ask", Task: task3ID, Title: "Batch member mutated", Body: "Must fail 409", Options: []string{"A", "B"}}, 200)
+	if staleRec := postBatch(makePayload(batch2Rev, headBefore2, items2)); staleRec.Code != http.StatusConflict || git("rev-parse", "main") != headBefore2 {
+		t.Fatalf("expected 409 after mutating batch task, got HTTP %d: %s", staleRec.Code, staleRec.Body.String())
+	}
+
+	git("switch", "main")
+	git("commit", "--allow-empty", "-m", "main moved before batch 2")
+	movedMain := git("rev-parse", "main")
+	git("switch", "feat/one")
+	if movedRec := postBatch(makePayload(f.Rev, headBefore2, items2)); movedRec.Code == http.StatusOK || git("rev-parse", "main") != movedMain {
+		t.Fatalf("expected rejection when targetHead moved before batch 2, got HTTP %d: %s", movedRec.Code, movedRec.Body.String())
 	}
 }
