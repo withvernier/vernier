@@ -525,13 +525,18 @@ export const ReviewArtifactsPanel = React.memo(function ReviewArtifactsPanel({
   const requestIdsKey = React.useMemo(() => normalizeRequestIds(requestId, requestIds).join(","), [requestId, requestIds]);
   const [artifacts, setArtifacts] = React.useState<ReviewArtifact[]>(initialArtifacts ?? []);
   const [lightboxId, setLightboxId] = React.useState<number | null>(defaultLightboxArtifactId);
+  const prevRequestIdsRef = React.useRef<Set<number>>(new Set());
 
   React.useEffect(() => {
     if (initialArtifacts !== undefined) { setArtifacts(initialArtifacts); return; }
-    if (!requestIdsKey) { setArtifacts([]); return; }
+    if (!requestIdsKey) { prevRequestIdsRef.current = new Set(); setArtifacts([]); return; }
+    const ids = requestIdsKey.split(",").map(Number);
+    const hadPrev = prevRequestIdsRef.current.size > 0;
+    const sameEntity = ids.some((id) => prevRequestIdsRef.current.has(id));
+    prevRequestIdsRef.current = new Set(ids);
+    if (hadPrev && !sameEntity) setArtifacts([]);
     let cancelled = false;
-    setArtifacts([]);
-    void fetchReviewArtifactsBatch(requestIdsKey.split(",").map(Number)).then((loaded) => { if (!cancelled) setArtifacts(loaded); });
+    void fetchReviewArtifactsBatch(ids).then((loaded) => { if (!cancelled) setArtifacts(loaded); });
     return () => { cancelled = true; };
   }, [initialArtifacts, requestIdsKey]);
 

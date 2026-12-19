@@ -109,19 +109,19 @@ export function sheetAccentClass(sheet: DeskSheet): string {
 }
 
 export function defaultSheetWidth(kind: DeskSheet["kind"]): number {
-  if (kind === "stream") return 360;
-  if (kind === "knowledge") return 420;
-  if (kind === "c4") return 600;
-  if (kind === "diff") return 760;
-  return 640;
+  if (kind === "stream") return 380;
+  if (kind === "knowledge") return 460;
+  if (kind === "c4") return 700;
+  if (kind === "diff") return 860;
+  return 760;
 }
 
 export function wideSheetWidth(kind: DeskSheet["kind"]): number {
-  if (kind === "stream") return 440;
-  if (kind === "knowledge") return 520;
-  if (kind === "c4") return 820;
-  if (kind === "diff") return 1020;
-  return 820;
+  if (kind === "stream") return 460;
+  if (kind === "knowledge") return 560;
+  if (kind === "c4") return 960;
+  if (kind === "diff") return 1120;
+  return 960;
 }
 
 export const SPINE_WIDTH = 44;

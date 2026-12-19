@@ -9,6 +9,7 @@ import type {
 import type { RiskLevel } from "@/data/mock-desk-types";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
+import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import type { DecisionLevel } from "@/lib/color-coding";
 import type { StreamEntity } from "@/lib/stream-items";
 import { BatchMergeDialog } from "./batch-merge-dialog";
@@ -141,6 +142,7 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
   const handleOpenMergeDialog = React.useCallback(() => setMergeDialogOpen(true), []);
   const streamScrollElRef = React.useRef<HTMLDivElement | null>(null);
   const streamListRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 26 }, streamScrollElRef);
+  usePreserveSheetScroll("stream:root", streamScrollElRef);
   const batchState = useStreamBatchState(isLive, entities, props.snapshotOverride);
   const { hoveredCodeRef, quickLookEntity, closeQuickLook } = useStreamQuickLook(entities, overlayOpen, props.onOpenEntity);
   const filters = useStreamSheetFilters({
@@ -160,7 +162,7 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
 
   const renderRow = (item: StreamEntity, variant: StreamRowVariant) => (
     <StreamEntityRow
-      key={item.id}
+      key={item.code}
       item={item}
       variant={variant}
       entities={entities}

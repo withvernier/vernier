@@ -1,3 +1,4 @@
+import { keepPreviousData } from "@tanstack/react-query";
 import * as React from "react";
 import {
   useCheckPreparedCommit,
@@ -94,12 +95,20 @@ function buildDiffScenarios(
   return [];
 }
 
-function useDiffPaneData(
+function useDiffQueries(
   entity: StreamEntity,
   activeTarget: EntityDiffTarget | null,
+  selectedTargetId: string | null,
+  activePartNumber: number,
   isLive: boolean,
-  docs?: KnowledgeDoc[],
 ) {
+  const scopeKey = `${entity.code}:${selectedTargetId ?? ""}`;
+  const prevScopeRef = React.useRef(scopeKey);
+  const queryPlaceholder = prevScopeRef.current === scopeKey ? keepPreviousData : undefined;
+  React.useEffect(() => {
+    prevScopeRef.current = scopeKey;
+  }, [scopeKey]);
+
   const requestId =
     activeTarget?.requestId ??
     entity.reviewItem?.requestId ??
@@ -109,26 +118,23 @@ function useDiffPaneData(
 
   const gitDiffQuery = useGetGitDiff(
     { repo: activeTarget?.repo, base: activeTarget?.base, head: activeTarget?.head ?? "" },
-    { query: { enabled: isLive && Boolean(activeTarget?.head), retry: false, staleTime: 60_000 } },
+    {
+      query: {
+        enabled: isLive && Boolean(activeTarget?.head),
+        retry: false,
+        staleTime: 60_000,
+        placeholderData: queryPlaceholder,
+      },
+    },
   );
   const planDiffQuery = useGetPlanDiff(String(requestId), {
-    query: { enabled: isLive && requestId > 0, retry: false, staleTime: 60_000 },
+    query: {
+      enabled: isLive && requestId > 0,
+      retry: false,
+      staleTime: 60_000,
+      placeholderData: queryPlaceholder,
+    },
   });
-
-  const activePart = React.useMemo(() => {
-    const key = (activeTarget?.partKey ?? entity.part ?? "").trim().toUpperCase();
-    if (key) {
-      const exact = entity.parts.find((p) => p.key.toUpperCase() === key);
-      if (exact) return exact;
-    }
-    return entity.parts[0] ?? null;
-  }, [activeTarget?.partKey, entity.part, entity.parts]);
-
-  const activePartNumber = React.useMemo(() => {
-    const m = (activePart?.key ?? "").match(/(\d+)/);
-    return m ? Number(m[1]) : 1;
-  }, [activePart?.key]);
-
   const stateQuery = useGetState({ query: { enabled: false } });
   const pendingPlanCheck = React.useMemo(
     () => resolvePendingPlanCheckParams(entity, stateQuery.data),
@@ -149,8 +155,41 @@ function useDiffPaneData(
           isLive && Boolean(pendingPlanCheck) && Boolean(activeTarget?.head && activeTarget?.base),
         retry: false,
         staleTime: 60_000,
+        placeholderData: queryPlaceholder,
       },
     },
+  );
+
+  return { gitDiffQuery, planDiffQuery, planCheckQuery };
+}
+
+function useDiffPaneData(
+  entity: StreamEntity,
+  activeTarget: EntityDiffTarget | null,
+  selectedTargetId: string | null,
+  isLive: boolean,
+  docs?: KnowledgeDoc[],
+) {
+  const activePart = React.useMemo(() => {
+    const key = (activeTarget?.partKey ?? entity.part ?? "").trim().toUpperCase();
+    if (key) {
+      const exact = entity.parts.find((p) => p.key.toUpperCase() === key);
+      if (exact) return exact;
+    }
+    return entity.parts[0] ?? null;
+  }, [activeTarget?.partKey, entity.part, entity.parts]);
+
+  const activePartNumber = React.useMemo(() => {
+    const m = (activePart?.key ?? "").match(/(\d+)/);
+    return m ? Number(m[1]) : 1;
+  }, [activePart?.key]);
+
+  const { gitDiffQuery, planDiffQuery, planCheckQuery } = useDiffQueries(
+    entity,
+    activeTarget,
+    selectedTargetId,
+    activePartNumber,
+    isLive,
   );
 
   const demoDiffFixtures = useDemoDiffFixtures(isLive);
@@ -244,7 +283,7 @@ export function StreamDiffPane(props: StreamDiffPaneProps) {
     [diffTargets, selectedTargetId],
   );
 
-  const data = useDiffPaneData(entity, activeTarget, isLive, docs);
+  const data = useDiffPaneData(entity, activeTarget, selectedTargetId, isLive, docs);
   const codeCommentsByFile = React.useMemo(
     () => buildDiffCommentsByFile(remarks, entity, activeTarget, data.diffFiles),
     [remarks, entity, activeTarget, data.diffFiles],
@@ -304,6 +343,7 @@ export function StreamDiffPane(props: StreamDiffPaneProps) {
 
       {subTab === "files" && (
         <StreamDiffFileList
+          scrollKey={`diff:${entity.code}`}
           activePart={data.activePart}
           annotatedFiles={data.annotatedFiles}
           viewedFiles={fileList.viewedFiles}

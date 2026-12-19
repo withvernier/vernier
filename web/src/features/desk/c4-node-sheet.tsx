@@ -15,7 +15,8 @@ import {
   C4WorkSection,
 } from "@/features/desk/c4-node-sections";
 import type { GraphNode, RealityGraph } from "@/lib/reality-graph";
-import { ScrollFade } from "@/lib/use-scroll-fade";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
+import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 
 export { InteractiveC4Map } from "@/features/desk/c4-map-view";
 
@@ -92,6 +93,9 @@ export const C4NodeSheet = React.memo(function C4NodeSheet({
 }: C4NodeSheetProps) {
   const [showArchive, setShowArchive] = React.useState(false);
   const contentRef = React.useRef<HTMLDivElement>(null);
+  const scrollElRef = React.useRef<HTMLDivElement | null>(null);
+  const scrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 26 }, scrollElRef);
+  usePreserveSheetScroll(`c4:${nodeId}`, scrollElRef);
   const c4 = graph.nodesById.get(`c4:${nodeId}`)?.meta?.c4Node;
   const drift = useC4DriftForm(nodeId, onReportDrift);
 
@@ -122,7 +126,10 @@ export const C4NodeSheet = React.memo(function C4NodeSheet({
         onCloseSheet={onCloseSheet}
       />
 
-      <ScrollFade className="@container min-h-0 flex-1 overflow-y-auto px-6 py-5">
+      <div
+        ref={scrollRef}
+        className="@container min-h-0 flex-1 overflow-y-auto px-6 py-5"
+      >
         {!c4 ? (
           <div className="rounded-2xl border border-dashed border-border p-6 text-center space-y-2">
             <div className="text-[13.5px] font-semibold text-foreground">
@@ -182,7 +189,7 @@ export const C4NodeSheet = React.memo(function C4NodeSheet({
             (onReportDrift ? (quote, reason) => onReportDrift(quote, reason) : undefined)
           }
         />
-      </ScrollFade>
+      </div>
     </div>
   );
 });

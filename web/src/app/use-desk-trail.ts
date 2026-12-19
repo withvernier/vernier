@@ -154,6 +154,16 @@ export function resolveInitialDeepLink(
   return { markApplied: entities.length > 0 };
 }
 
+function sameSheetList(a: DeskSheet[], b: DeskSheet[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (s, idx) =>
+      s.id === b[idx].id &&
+      s.kind === b[idx].kind &&
+      s.fromSheetId === b[idx].fromSheetId,
+  );
+}
+
 export function resolveFallbackSheets(
   prev: DeskSheet[],
   entities: StreamEntity[],
@@ -169,7 +179,9 @@ export function resolveFallbackSheets(
     );
     const droppedSome = valid.length < prev.length;
     const onlyStreamLeft = valid.length === 1 && valid[0].kind === "stream";
-    if (valid.length > 0 && !(droppedSome && onlyStreamLeft)) return { sheets: valid };
+    if (valid.length > 0 && !(droppedSome && onlyStreamLeft)) {
+      return { sheets: droppedSome ? valid : prev };
+    }
   }
 
   if (activeTrailRoot && isValidTrailRoot(activeTrailRoot, entities)) {
@@ -181,7 +193,7 @@ export function resolveFallbackSheets(
         saved?.focusedId && restored.some((s) => s.id === saved.focusedId)
           ? saved.focusedId
           : validTrail[0].id;
-      return { sheets: restored, nextFocusedId };
+      return { sheets: sameSheetList(prev, restored) ? prev : restored, nextFocusedId };
     }
   }
 
@@ -201,7 +213,7 @@ export function resolveFallbackSheets(
     savedForFirst?.focusedId && seeded.some((s) => s.id === savedForFirst.focusedId)
       ? savedForFirst.focusedId
       : initialTrail[0].id;
-  return { sheets: seeded, nextRoot: first.code, nextFocusedId };
+  return { sheets: sameSheetList(prev, seeded) ? prev : seeded, nextRoot: first.code, nextFocusedId };
 }
 
 function useWorkspaceRecoveryControls(options: DeskTrailOptions, normalizedProjectKey: string) {

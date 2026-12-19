@@ -1,10 +1,4 @@
-import {
-  BookOpen,
-  ChevronDown,
-  ChevronRight,
-  Link2,
-  Network,
-} from "lucide-react";
+import { BookOpen, ChevronDown, ChevronRight, Link2, Network } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
@@ -13,11 +7,8 @@ import { t, useT } from "@/lib/i18n";
 import { SPRING } from "@/lib/motion";
 import { parsePriorityPrefix } from "@/lib/stream-items";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
-import {
-  type ConnectionCardItem,
-  DeskConnectionCard,
-  stripInlineMarkdownTicks,
-} from "./desk-connection-card";
+import { clearSavedSheetScroll, usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
+import { type ConnectionCardItem, DeskConnectionCard, stripInlineMarkdownTicks } from "./desk-connection-card";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 
@@ -485,36 +476,42 @@ function useRailViewportHeight(
   }, [scrollRef, setViewport, active]);
 }
 
-export function DeskConnectionsRail({
-  props,
-  state,
-}: {
-  props: SlidingDeskProps;
-  state: SlidingDeskState;
-}) {
+export function resolveRailAnchorKey(
+  ghostContext: Pick<GhostContext, "anchorSheetId" | "anchorNode">,
+): string {
+  return ghostContext.anchorSheetId ?? ghostContext.anchorNode?.id ?? "desk-entry";
+}
+
+export function DeskConnectionsRail({ props, state }: { props: SlidingDeskProps; state: SlidingDeskState }) {
   const tr = useT();
   const { ghostContext, showArchivedConnections, flowSyncRef } = state;
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const heightsRef = React.useRef<Map<string, number>>(new Map());
   const [showAllAdrs, setShowAllAdrs] = React.useState(false);
-  const [viewport, setViewport] = React.useState<RailViewport>({
-    scrollTop: 0,
-    height: 760,
+  const [viewport, setViewport] = React.useState<RailViewport>({ scrollTop: 0, height: 760 });
+  const anchorKey = resolveRailAnchorKey(ghostContext);
+  const prevAnchorRef = React.useRef(anchorKey);
+
+  const handleRestoreScroll = React.useCallback((top: number) => {
+    setViewport((prev) => (prev.scrollTop === top ? prev : { ...prev, scrollTop: top }));
+  }, []);
+  usePreserveSheetScroll(`rail:${anchorKey}`, scrollRef, {
+    disabled: !state.showGhostColumn || state.overlayOpen,
+    onRestore: handleRestoreScroll,
   });
 
-  // Reset virtual scroll position and cached row heights when switching anchor sheets.
+  // Reset virtual scroll position only when switching anchor sheets, not on lens or live updates.
   React.useEffect(() => {
+    if (prevAnchorRef.current === anchorKey) return;
+    prevAnchorRef.current = anchorKey;
     heightsRef.current.clear();
     setShowAllAdrs(false);
+    clearSavedSheetScroll(`rail:${anchorKey}`);
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
-    setViewport((prev) => ({ ...prev, scrollTop: 0 }));
-  }, [ghostContext.key]);
+    setViewport((prev) => (prev.scrollTop === 0 ? prev : { ...prev, scrollTop: 0 }));
+  }, [anchorKey]);
 
-  useRailViewportHeight(
-    scrollRef,
-    setViewport,
-    state.showGhostColumn && !state.overlayOpen,
-  );
+  useRailViewportHeight(scrollRef, setViewport, state.showGhostColumn && !state.overlayOpen);
 
   const handleToggleAllAdrs = React.useCallback(() => {
     heightsRef.current.delete("adr-stack");

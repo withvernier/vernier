@@ -9,7 +9,8 @@ import {
   type UnifiedRemark,
 } from "@/features/stream/stream-diff-pane";
 import { type RealityGraph } from "@/lib/reality-graph";
-import { useScrollFadeRef } from "@/lib/use-scroll-fade";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
+import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import { LEVEL_COLOR } from "@/lib/color-coding";
 import type { DeskNavigator } from "@/lib/nav-graph";
 import {
@@ -211,12 +212,15 @@ function useEntityIntake({
   } = useLinkTargets(entity, allEntities);
 
   React.useEffect(() => {
-    setSelectedLinkTask(suggestedTaskTarget?.label ?? "");
     setOobFilesExpanded(false);
     setDriftResult(null);
     setDriftError(null);
     setDriftChecking(false);
-  }, [entity.id, suggestedTaskTarget?.label]);
+  }, [entity.code]);
+
+  React.useEffect(() => {
+    setSelectedLinkTask(suggestedTaskTarget?.label ?? "");
+  }, [entity.code, suggestedTaskTarget?.label]);
 
   const primaryLetterId =
     entity.liveRef?.letterId ??
@@ -453,7 +457,9 @@ export function useEntitySheet(props: EntitySheetProps) {
     onQuarantineAction,
   } = props;
   const readerRef = React.useRef<HTMLDivElement>(null);
-  const bodyScrollRef = useScrollFadeRef<HTMLDivElement>("y", { fadeSize: 26 });
+  const bodyScrollElRef = React.useRef<HTMLDivElement | null>(null);
+  const bodyScrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 26 }, bodyScrollElRef);
+  usePreserveSheetScroll(`entity:${entity.code}`, bodyScrollElRef);
   const claimVisibility = useClaimVisibility();
   const intake = useEntityIntake(props);
   const extEntity = entity as ExtendedStreamEntity;

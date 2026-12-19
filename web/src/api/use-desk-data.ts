@@ -93,6 +93,17 @@ export function resolveProjectBranchState(
   };
 }
 
+const EMPTY_MAPPED_LIVE: ReturnType<typeof mapSnapshotToLiveItems> = {
+  items: [],
+  reviews: [],
+  tasks: [],
+};
+const EMPTY_KNOWLEDGE_DOCS: KnowledgeDoc[] = [];
+
+export function resolveLiveQueryReady(mode: DataMode, hasData: boolean): boolean {
+  return mode === "live" && hasData;
+}
+
 function applyDefaultBranchToMappedLive(
   mapped: ReturnType<typeof mapSnapshotToLiveItems>,
   defaultBranch: string,
@@ -121,13 +132,10 @@ export function useDeskData(mode: DataMode) {
   const { stateQuery, knowledgeQuery, daySummaryQuery, claimsQuery } =
     useLiveQueries(mode, fallbackPollInterval);
 
-  const liveReady =
-    mode === "live" &&
-    stateQuery.isSuccess &&
-    !stateQuery.isError &&
-    !!stateQuery.data;
+  // Keep stale data mounted across transient background refetch errors so open sheets never unmount.
+  const liveReady = resolveLiveQueryReady(mode, Boolean(stateQuery.data));
   const liveLoading =
-    mode === "live" && stateQuery.isPending && !stateQuery.isError;
+    mode === "live" && stateQuery.isPending && !stateQuery.data && !stateQuery.isError;
 
   const branchState = React.useMemo(
     () =>
@@ -140,8 +148,7 @@ export function useDeskData(mode: DataMode) {
 
   // Keep the empty inputs stable so demo and loading renders reuse the stream and graph.
   const mappedLive = React.useMemo(() => {
-    if (!liveReady || !stateQuery.data)
-      return { items: [], reviews: [], tasks: [] };
+    if (!liveReady || !stateQuery.data) return EMPTY_MAPPED_LIVE;
     return applyDefaultBranchToMappedLive(
       mapSnapshotToLiveItems(stateQuery.data),
       resolvedLiveBranch,
@@ -155,13 +162,13 @@ export function useDeskData(mode: DataMode) {
 
   const knowledgeDocs = React.useMemo(() => {
     if (mode === "live") {
-      if (knowledgeQuery.isSuccess && knowledgeQuery.data) {
+      if (knowledgeQuery.data) {
         return mapKnowledgeToDocs(knowledgeQuery.data);
       }
-      return [];
+      return EMPTY_KNOWLEDGE_DOCS;
     }
     return demoKnowledgeDocs;
-  }, [mode, knowledgeQuery.isSuccess, knowledgeQuery.data, demoKnowledgeDocs]);
+  }, [mode, knowledgeQuery.data, demoKnowledgeDocs]);
 
   const rev = React.useMemo(() => {
     const raw = (stateQuery.data?.data ?? {}) as RawDeskData;
@@ -360,24 +367,18 @@ function useGraphInputs(
   return React.useMemo<DeskGraphInputs>(
     () => ({
       reflexion:
-        mode === "live" && knowledgeQuery.isSuccess
-          ? (knowledgeQuery.data?.reflexion ?? null)
+        mode === "live" && knowledgeQuery.data
+          ? (knowledgeQuery.data.reflexion ?? null)
           : null,
       checklists:
-        mode === "live" && knowledgeQuery.isSuccess
-          ? (knowledgeQuery.data?.checklists ?? {})
+        mode === "live" && knowledgeQuery.data
+          ? (knowledgeQuery.data.checklists ?? {})
           : {},
       claims:
-        mode === "live" && claimsQuery.isSuccess
-          ? (claimsQuery.data?.claims ?? [])
+        mode === "live" && claimsQuery.data
+          ? (claimsQuery.data.claims ?? [])
           : [],
     }),
-    [
-      mode,
-      knowledgeQuery.isSuccess,
-      knowledgeQuery.data,
-      claimsQuery.isSuccess,
-      claimsQuery.data,
-    ],
+    [mode, knowledgeQuery.data, claimsQuery.data],
   );
 }

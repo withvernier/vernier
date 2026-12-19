@@ -4,6 +4,7 @@ import { CodeDiffCard, type InlineComment } from "@/components/ui/code-diff";
 import type { MockDiffFile } from "@/data/mock-desk-types";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
+import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import type { classifyAndSortDiffFiles } from "@/lib/vernier-insights";
 import type { DiffFocusTarget } from "./stream-diff-comments";
 import { DiffFileCardBadge, StreamDiffFileRibbon } from "./stream-diff-file-ribbon";
@@ -231,6 +232,7 @@ export function useViewedCheckboxLabels(
 }
 
 export interface StreamDiffFileListProps {
+  scrollKey?: string;
   activePart: StreamEntity["parts"][number] | null;
   annotatedFiles: AnnotatedDiffFile[];
   viewedFiles: Set<string>;
@@ -256,6 +258,7 @@ export interface StreamDiffFileListProps {
 
 export function StreamDiffFileList(props: StreamDiffFileListProps) {
   const {
+    scrollKey = "",
     activePart,
     annotatedFiles,
     viewedFiles,
@@ -278,6 +281,12 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
     onDeleteRemark,
     onOpenC4Node,
   } = props;
+  const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const bindScrollContainer = React.useCallback((inner: HTMLDivElement | null) => {
+    scrollContainerRef.current = (inner?.parentElement as HTMLDivElement | null) ?? null;
+  }, []);
+  usePreserveSheetScroll(scrollKey, scrollContainerRef, { disabled: !scrollKey });
+
   return (
     <ScrollFade
       axis="y"
@@ -285,7 +294,7 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
       data-diff-scroll="true"
       className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-5"
     >
-      <div className="mx-auto max-w-[760px] space-y-4 pt-3.5 sm:pt-4 pb-28">
+      <div ref={bindScrollContainer} className="mx-auto max-w-[760px] space-y-4 pt-3.5 sm:pt-4 pb-28">
         {activePart && activePart.text && (
           <div className="flex items-center gap-2 rounded-xl border border-border-subtle bg-surface-subtle/40 px-3 py-2 text-[12px]">
             <Layers className="size-3.5 shrink-0 text-l2-fg" />
