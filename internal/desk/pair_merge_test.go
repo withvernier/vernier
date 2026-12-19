@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -53,5 +54,19 @@ func TestPairAutoMergeVerifiesFinalTree(t *testing.T) {
 				t.Fatalf("main = %s, want %s", head, wantHead)
 			}
 		})
+	}
+}
+
+func TestPairAutoMergeRequiresItsOwnAcceptedRequest(t *testing.T) {
+	f := newMergeFixture(t)
+	isolateMergeHome(t)
+	sha := f.accept(t, "request binding")
+	repo := f.app.repos[f.app.project]
+	base := f.git("rev-parse", "main")
+	task := f.Tasks[0]
+	finish := pairFinishResponse{Rev: f.Rev, TaskID: task.ID, RequestID: task.Parts[0].Request + 1}
+	merged, err := f.app.tryPairAutoMerge(t.Context(), repo, finish, "feat/one", sha)
+	if merged || !errors.Is(err, stale) || f.git("rev-parse", "main") != base {
+		t.Fatalf("expected stale pair request and unchanged main, got merged=%v err=%v", merged, err)
 	}
 }

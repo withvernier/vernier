@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -165,65 +164,31 @@ func batchPlansMatch(liveSelected, prepared []gitcheck.Integration) bool {
 	return true
 }
 
-func (a *App) prepareMergeStandard(ctx context.Context, input mergeRequest, repo gitcheck.Repository) (preparedMergeWithPins, error) {
-	var empty preparedMergeWithPins
+func (a *App) mergeSnapshot(ctx context.Context, rev int64) (json.RawMessage, mergeRevSnapshot, error) {
 	var data json.RawMessage
 	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
-		return empty, err
+		return nil, mergeRevSnapshot{}, err
 	}
 	snap, err := parseMergeRevSnapshot(data)
 	if err != nil {
-		return empty, err
+		return nil, mergeRevSnapshot{}, err
 	}
-	if err := validateMergeRevFloor(input.Rev, snap.Rev); err != nil {
-		return empty, err
+	return data, snap, validateMergeRevFloor(rev, snap.Rev)
+}
+
+func pinMergePlan(snap mergeRevSnapshot, rev int64, p gitcheck.Integration) (preparedMergeWithPins, error) {
+	reqs, err := validatePlanTaskRevs(snap, rev, p)
+	if err != nil {
+		return preparedMergeWithPins{}, err
 	}
-	for _, p := range a.integrations(ctx, data) {
-		if p.Target != input.Target || p.SHA != input.SHA || p.TargetHead != input.TargetHead || p.Source != input.Source || p.SyncHead != input.SyncHead {
-			continue
-		}
-		expectedReqs, err := validatePlanTaskRevs(snap, input.Rev, p)
-		if err != nil {
-			return empty, err
-		}
-		if p.UpdateCheckout != input.UpdateCheckout {
-			return empty, nil
-		}
-		targetRepo := repo
-		if t := strings.TrimSpace(p.Target); t != "" {
-			targetRepo.Branch = t
-		}
-		prep := preparedMergeWithPins{
-			preparedMergeResult: preparedMergeResult{
-				preparedMerge: preparedMerge{rev: snap.Rev, plan: p, hasPlan: true},
-			},
-			expectedReqs: expectedReqs,
-		}
-		if !p.CanMerge || len(p.Warnings) > 0 || p.MergeBlocked != "" {
-			return prep, nil
-		}
-		if p.MergeMode == gitcheck.MergeModeThreeWay {
-			suite, err := integrationSuite(ctx, targetRepo, p, data)
-			if err != nil {
-				return empty, err
-			}
-			v, err := targetRepo.CheckIntegration(ctx, p, suite.id, suite.run(targetRepo))
-			if err != nil {
-				return empty, a.attachMergeFailureArtifact(ctx, targetRepo, p, data, mergeProblem(err))
-			}
-			prep.suite = suite
-			prep.verified = v
-			return prep, nil
-		}
-		suite, proof, err := verifyFastForwardSuite(ctx, targetRepo, p, data)
-		if err != nil {
-			return empty, a.attachMergeFailureArtifact(ctx, targetRepo, p, data, err)
-		}
-		prep.suite = suite
-		prep.ffProof = proof
-		return prep, nil
-	}
-	return empty, nil
+	prep := preparedMergeWithPins{expectedReqs: reqs}
+	prep.plan, prep.hasPlan = p, true
+	return prep, nil
+}
+
+func (input mergeRequest) matches(p gitcheck.Integration) bool {
+	return p.Target == input.Target && p.SHA == input.SHA && p.TargetHead == input.TargetHead &&
+		p.Source == input.Source && p.SyncHead == input.SyncHead
 }
 
 func (a *App) revalidatePreparedPlan(
@@ -236,8 +201,7 @@ func (a *App) revalidatePreparedPlan(
 ) (gitcheck.Integration, mergeSuite, error) {
 	var livePlan *gitcheck.Integration
 	for _, plan := range a.integrations(ctx, data) {
-		if plan.Target == input.Target && plan.SHA == input.SHA && plan.TargetHead == input.TargetHead &&
-			plan.Source == input.Source && plan.SyncHead == input.SyncHead {
+		if input.matches(plan) {
 			p := plan
 			livePlan = &p
 			break
@@ -256,7 +220,7 @@ func (a *App) revalidatePreparedPlan(
 	if len(prep.expectedReqs) > 0 && !slices.Equal(liveReqs, prep.expectedReqs) {
 		return gitcheck.Integration{}, mergeSuite{}, stale
 	}
-	if !slices.Equal(livePlan.Commits, prep.plan.Commits) || !slices.Equal(livePlan.Tasks, prep.plan.Tasks) {
+	if prep.hasPlan && (!slices.Equal(livePlan.Commits, prep.plan.Commits) || !slices.Equal(livePlan.Tasks, prep.plan.Tasks)) {
 		return gitcheck.Integration{}, mergeSuite{}, stale
 	}
 	if prep.derivedResolved != nil {
@@ -292,6 +256,9 @@ func (a *App) revalidatePreparedPlan(
 	}
 	if !livePlan.CanMerge {
 		return gitcheck.Integration{}, mergeSuite{}, stale
+	}
+	if !prep.hasPlan {
+		return *livePlan, mergeSuite{}, nil
 	}
 	modeMatches := livePlan.MergeMode == prep.plan.MergeMode ||
 		(prep.upgradedFFToThreeWay && livePlan.MergeMode == gitcheck.MergeModeFastForward && prep.plan.MergeMode == gitcheck.MergeModeThreeWay)
@@ -341,64 +308,6 @@ func (a *App) revalidatePreparedBatchMerge(
 		return stale
 	}
 	return nil
-}
-
-func (a *App) matchReviewedPlan(
-	ctx context.Context,
-	repo gitcheck.Repository,
-	data json.RawMessage,
-	snap mergeRevSnapshot,
-	input mergeRequest,
-	prep preparedMergeWithPins,
-) (gitcheck.Integration, mergeSuite, error) {
-	if prep.hasPlan && prep.plan.Target == input.Target {
-		if prep.rev != snap.Rev {
-			return a.revalidatePreparedPlan(ctx, repo, data, snap, input, prep)
-		}
-		p := prep.plan
-		if len(p.Warnings) > 0 {
-			return gitcheck.Integration{}, mergeSuite{}, problem(p.Warnings[0])
-		}
-		if p.MergeBlocked != "" {
-			return gitcheck.Integration{}, mergeSuite{}, problem(p.MergeBlocked)
-		}
-		if !p.CanMerge {
-			return gitcheck.Integration{}, mergeSuite{}, stale
-		}
-		reqs, err := validatePlanTaskRevs(snap, input.Rev, p)
-		if err != nil {
-			return gitcheck.Integration{}, mergeSuite{}, err
-		}
-		if len(prep.expectedReqs) > 0 && !slices.Equal(reqs, prep.expectedReqs) {
-			return gitcheck.Integration{}, mergeSuite{}, stale
-		}
-		return p, prep.suite, nil
-	}
-	for _, plan := range a.integrations(ctx, data) {
-		if plan.Target != input.Target || plan.SHA != input.SHA || plan.TargetHead != input.TargetHead || plan.Source != input.Source || plan.SyncHead != input.SyncHead {
-			continue
-		}
-		if plan.UpdateCheckout != input.UpdateCheckout {
-			return gitcheck.Integration{}, mergeSuite{}, problem("Изменился режим обновления рабочей копии. Перезагрузите страницу и заново подтвердите слияние.")
-		}
-		if len(plan.Warnings) > 0 {
-			return gitcheck.Integration{}, mergeSuite{}, problem(plan.Warnings[0])
-		}
-		if plan.MergeBlocked != "" {
-			return gitcheck.Integration{}, mergeSuite{}, problem(plan.MergeBlocked)
-		}
-		if !plan.CanMerge {
-			return gitcheck.Integration{}, mergeSuite{}, stale
-		}
-		if _, err := validatePlanTaskRevs(snap, input.Rev, plan); err != nil {
-			return gitcheck.Integration{}, mergeSuite{}, err
-		}
-		return plan, mergeSuite{}, nil
-	}
-	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-		return gitcheck.Integration{}, mergeSuite{}, problem("Проверка заняла слишком много времени. Обновите письмо и сверьте Git.")
-	}
-	return gitcheck.Integration{}, mergeSuite{}, problem("Состав слияния или ветки изменились. Обновите письмо и сверьте Git.")
 }
 
 // Recheck task revisions and accepted requests under a short FOR SHARE transaction.
