@@ -37,17 +37,29 @@ function mapDiffComments(raw?: RawDiffComment[] | null): DeskDiffComment[] | und
   }));
 }
 
-function mapTaskHistoryEntry(h: RawHistoryEntry, fallbackRepo?: string) {
+function mapTaskHistoryEntry(h: RawHistoryEntry, task: RawTask) {
   const commitEntries = Object.entries(h.commits ?? {}).filter(
     ([, sha]) => typeof sha === "string" && sha.trim().length >= 7,
   );
-  const commitRepo = commitEntries[0]?.[0] ?? fallbackRepo ?? undefined;
+  const commitRepo = commitEntries[0]?.[0] ?? task.repo ?? undefined;
   const commitSha =
     commitEntries[0]?.[1]?.trim() ??
     (typeof h.proof === "string" && /^[0-9a-f]{7,40}$/i.test(h.proof.trim())
       ? h.proof.trim()
       : undefined);
   const baseSha = h.checkout?.base?.trim() || undefined;
+  // Part outcomes only contain the latest attempt per check. Never transfer an
+  // outcome to a different request for the same part or even the same commit.
+  const part = task.parts?.find((p) => p.key === h.key);
+  const guard = part?.test_guard;
+  const guardPassed = commitSha && guard?.request === h.id && guard.code_sha === commitSha
+    ? guard.passed : undefined;
+  const checkOutcomes = commitSha && h.checkout?.run
+    ? part?.check_outcomes
+        ?.filter((check) => check.run === h.checkout?.run && check.code_sha === commitSha)
+        .map(({ source, check_key, passed, exit_code, duration_ms }) =>
+          ({ source, check_key, passed, exit_code, duration_ms }))
+    : undefined;
   return {
     id: h.id,
     key: h.key,
@@ -60,6 +72,8 @@ function mapTaskHistoryEntry(h: RawHistoryEntry, fallbackRepo?: string) {
     baseSha,
     commitSha,
     hasProof: Boolean(h.proof),
+    checkOutcomes,
+    guardPassed,
     evidence: h.evidence ?? undefined,
     resultRisk: mapResultRisk(h.result_risk),
     diffComments: mapDiffComments(h.diff_comments),
@@ -240,7 +254,7 @@ function mapTask(t: RawTask, context: SnapshotContext): DeskTaskItem {
     openspecChange: specReview?.openspec?.change ?? null,
     openspecFiles: specReview?.openspec?.files ?? [],
     letters: taskLetters,
-    history: sortedHistory.map((h) => mapTaskHistoryEntry(h, t.repo)),
+    history: sortedHistory.map((h) => mapTaskHistoryEntry(h, t)),
   };
 }
 

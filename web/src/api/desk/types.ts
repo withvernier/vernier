@@ -120,6 +120,14 @@ export interface DeskResultRisk {
   reason?: string;
 }
 
+export interface DeskCheckOutcome {
+  source: string;
+  check_key: string;
+  passed: boolean;
+  exit_code: number;
+  duration_ms: number;
+}
+
 export interface DeskTaskItem {
   mergeCheckWarnings?: PlanPreflightWarning[];
   id: string;
@@ -158,6 +166,8 @@ export interface DeskTaskItem {
     baseSha?: string;
     commitSha?: string;
     hasProof?: boolean;
+    checkOutcomes?: DeskCheckOutcome[];
+    guardPassed?: boolean;
     evidence?: DeskScenarioEvidence[];
     resultRisk?: DeskResultRisk;
     diffComments?: DeskDiffComment[];
@@ -266,7 +276,8 @@ interface RawPart {
   paths?: string[] | null;
   required_checks?: string[] | null;
   body?: string | null;
-  test_guard?: { passed?: boolean } | null;
+  test_guard?: { passed?: boolean; request?: number; code_sha?: string } | null;
+  check_outcomes?: (DeskCheckOutcome & { run: number; code_sha: string })[] | null;
   inputs?: { task?: string; part?: string }[] | null;
   diff_comments?: RawDiffComment[] | null;
 }

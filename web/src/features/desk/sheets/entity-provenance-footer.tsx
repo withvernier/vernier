@@ -288,7 +288,7 @@ function ProvenanceReviewItem({
   const accepted = ["approve", "approved"].includes(review.decision);
   const Icon = accepted ? Check : RotateCcw;
   const hasDetails = Boolean(
-    review.reason || review.commitSha || review.ref || review.evidence?.length,
+    review.reason || review.commitSha || review.ref || review.evidence?.length || review.checkOutcomes?.length,
   );
   const reviewTreeSha = extractExpectedTreeSha(review.evidence);
   const shownTopLevel = Boolean(shownRequestIds?.has(review.id));
@@ -328,7 +328,16 @@ function ProvenanceReviewItem({
                 ref: review.commitSha?.slice(0, 8) || review.ref || "",
               }).trim()}
             </p>
-            {review.evidence && <EvidenceList evidence={review.evidence} />}
+            {Boolean(review.key || review.evidence?.length) && (
+              <EvidenceList
+                evidence={review.evidence ?? []}
+                expectedSha={review.commitSha}
+                partKey={review.key ?? undefined}
+                requestId={review.id}
+                outcomes={review.checkOutcomes}
+                guardPassed={review.guardPassed}
+              />
+            )}
             {detailsOpen && review.id > 0 && !shownTopLevel && (
               <ReviewArtifactsPanel
                 requestId={review.id}

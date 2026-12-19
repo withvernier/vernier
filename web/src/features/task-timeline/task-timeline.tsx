@@ -26,6 +26,7 @@ import {
   isClosedReasonInLetters,
   TaskDescriptionBlock,
 } from "./task-timeline-prose";
+import { currentProof } from "./review-proof";
 import { buildTimeline, proposalPlanApproval, splitProposal } from "./timeline";
 
 interface ProposalBodyProps {
@@ -119,6 +120,7 @@ function resolveCurrentBody(entity: StreamEntity): string | undefined {
 
 function CurrentContent({ entity }: { entity: StreamEntity }) {
   const ref = entity.liveRef;
+  const proof = currentProof(entity);
   const body = resolveCurrentBody(entity);
   const plan = parsePlanRows(body);
   const review =
@@ -139,9 +141,7 @@ function CurrentContent({ entity }: { entity: StreamEntity }) {
           </span>
         </div>
       )}
-      {ref?.evidence && ref.evidence.length > 0 && (
-        <EvidenceList evidence={ref.evidence} />
-      )}
+      {Boolean(ref?.requestId || proof.evidence.length) && <EvidenceList {...proof} />}
     </>
   );
 }
@@ -198,24 +198,7 @@ function useTaskTimelineView(
         : [],
     [entity, allEntities, gate],
   );
-  const latestAcceptedReview = useMemo(
-    () =>
-      [...model.reviews]
-        .reverse()
-        .find(
-          (r) =>
-            ["approve", "approved"].includes(r.decision) &&
-            (r.reason || r.evidence?.length),
-        ),
-    [model.reviews],
-  );
-  const mergeEvidence = useMemo(
-    () =>
-      entity.liveRef?.evidence?.length
-        ? entity.liveRef.evidence
-        : (latestAcceptedReview?.evidence ?? []),
-    [entity.liveRef?.evidence, latestAcceptedReview?.evidence],
-  );
+  const mergeProof = useMemo(() => currentProof(entity), [entity]);
   const renderedBody = useMemo(() => {
     if (!active || model.incoming || merge) return undefined;
     const body = resolveCurrentBody(entity);
@@ -241,7 +224,7 @@ function useTaskTimelineView(
     priority,
     cleanTitle,
     blockers,
-    mergeEvidence,
+    mergeProof,
     renderedBody,
     showPlanParts,
   };
@@ -270,7 +253,7 @@ export const TaskTimeline = memo(function TaskTimeline({
     priority,
     cleanTitle,
     blockers,
-    mergeEvidence,
+    mergeProof,
     renderedBody,
     showPlanParts,
   } = useTaskTimelineView(entity, allEntities);
@@ -347,7 +330,8 @@ export const TaskTimeline = memo(function TaskTimeline({
             <MergeAirlockProof
               merge={merge}
               parts={entity.parts}
-              mergeEvidence={mergeEvidence}
+              mergeEvidence={mergeProof.evidence}
+              context={mergeProof}
             />
           )}
 

@@ -11,7 +11,9 @@ import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
 import type { StreamEntity } from "@/lib/stream-items";
 import type { EntityGate, PreFlightBlocker } from "@/lib/vernier-insights";
-import { EvidenceList } from "./task-timeline-prose";
+import { useLocale } from "@/lib/i18n";
+import { EvidenceList, type ProofProps, summarizeProof } from "./review-proof";
+import { proofLabels } from "./review-proof-labels";
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -288,32 +290,23 @@ export function TaskPartsList({
 interface MergeAirlockProofProps {
   merge: NonNullable<NonNullable<StreamEntity["liveRef"]>["merge"]>;
   parts: StreamEntity["parts"];
-  mergeEvidence: Array<{
-    scenario: string;
-    status: "passed" | "failed" | "skipped" | "missing";
-  }>;
+  mergeEvidence: ProofProps["evidence"];
+  context?: Omit<ProofProps, "evidence">;
 }
 
 export function MergeAirlockProof({
   merge,
   parts,
   mergeEvidence,
+  context,
 }: MergeAirlockProofProps) {
   const [mergeProofOpen, setMergeProofOpen] = useState(false);
-
-  const passedCount = mergeEvidence.filter((e) => e.status === "passed").length;
-  const hasFailedOrMissing = mergeEvidence.some((e) => e.status !== "passed");
-  const canCollapseProof =
-    !hasFailedOrMissing && (parts.length > 0 || mergeEvidence.length > 0);
-  const firstPart = parts[0];
-  const summaryLabel = [
-    parts.length > 0 ? parts.map((p) => p.key).join(" · ") : null,
-    mergeEvidence.length > 0
-      ? `${passedCount}/${mergeEvidence.length} проверок пройдено`
-      : parts.length > 0
-        ? "принято"
-        : null,
-  ]
+  const [locale] = useLocale();
+  const proof = { ...context, evidence: mergeEvidence, expectedSha: merge.sha };
+  const { rows, passed, complete } = summarizeProof(proof);
+  const canCollapseProof = complete && merge.canMerge && !merge.mergeBlocked;
+  const firstPart = parts.find((p) => p.key === context?.partKey);
+  const summaryLabel = [context?.partKey, proofLabels[locale].checks, `${passed}/${rows.length}`]
     .filter(Boolean)
     .join(" · ");
 
@@ -391,9 +384,7 @@ export function MergeAirlockProof({
                 itemTextClassName="text-[12px]"
                 pendingIconClassName="text-muted-foreground"
               />
-              {mergeEvidence.length > 0 && (
-                <EvidenceList evidence={mergeEvidence} />
-              )}
+              <EvidenceList {...proof} />
             </div>
           </SmoothCollapse>
         </div>
@@ -405,9 +396,7 @@ export function MergeAirlockProof({
             itemTextClassName="text-[12.5px]"
             pendingIconClassName="text-muted-foreground"
           />
-          {mergeEvidence.length > 0 && (
-            <EvidenceList evidence={mergeEvidence} />
-          )}
+          <EvidenceList {...proof} />
         </>
       )}
     </div>
