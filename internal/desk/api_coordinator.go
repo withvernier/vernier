@@ -293,52 +293,22 @@ func (c *deskCoordinator) approveDispatches(ctx context.Context, ids []int64, pr
 	if len(ids) == 0 {
 		return nil, problem("Укажите хотя бы один запуск (ids)")
 	}
+	rows, profile, err := c.reserveDispatches(ctx, ids, profileID)
+	if err != nil {
+		return nil, err
+	}
 	q := dbgen.New(c.app.db)
-	settings, err := q.CoordinatorGetSettings(ctx)
-	if err != nil {
-		return nil, err
-	}
-	c.mu.RLock()
-	runnersCfg, lookPath, sup := c.runnersCfg, c.lookPath, c.supervisor
-	c.mu.RUnlock()
-	if settings.DefaultProfile != "" {
-		runnersCfg.DefaultProfile = settings.DefaultProfile
-	}
-	resolvedID, profile, ok := coordinator.ResolveProfile(runnersCfg, profileID, lookPath)
-	if !ok {
-		return nil, problem(fmt.Sprintf("Профиль CLI-агента %q не найден или отключён", profileID))
-	}
-	runningCount, err := q.CoordinatorCountRunningDispatches(ctx)
-	if err != nil {
-		return nil, err
-	}
-	out := make([]CoordinatorDispatch, 0, len(ids))
-	for _, id := range ids {
-		if runningCount >= settings.MaxParallel {
-			return out, problem(fmt.Sprintf("Достигнут лимит параллельных запусков max_parallel=%d", settings.MaxParallel))
+	sup := c.resolveSupervisor()
+	out := make([]CoordinatorDispatch, 0, len(rows))
+	for _, row := range rows {
+		// An operator can stop a queued dispatch while the previous one starts.
+		current, err := q.CoordinatorGetDispatchByID(ctx, row.ID)
+		if err == nil && current.Status != coordinator.DispatchQueued {
+			out = append(out, mapDispatchRow(current))
+			continue
 		}
-		existing, err := q.CoordinatorGetDispatchByID(ctx, id)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, errDispatchNotFound
-		}
-		if err != nil {
-			return nil, err
-		}
-		approved, err := q.CoordinatorApproveDispatch(ctx, dbgen.CoordinatorApproveDispatchParams{
-			ID: id, ProfileID: resolvedID, Holder: buildCoordinatorHolder(resolvedID, existing.TaskKey, existing.PartKey),
-		})
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, problem(fmt.Sprintf("Запуск #%d уже не ожидает подтверждения (статус: %s)", id, existing.Status))
-		}
-		if err != nil {
-			return nil, err
-		}
-		runningCount++
-		if !c.startViaSupervisor(ctx, q, sup, approved, profile, true) {
-			runningCount--
-			approved, _ = q.CoordinatorGetDispatchByID(ctx, approved.ID)
-		}
-		out = append(out, mapDispatchRow(approved))
+		accepted := err == nil && c.startViaSupervisor(ctx, q, sup, row, profile, true)
+		out = append(out, dispatchOutcome(ctx, q, row, accepted))
 	}
 	rev, _ := q.GetDeskRev(ctx)
 	c.app.publishEvent(StreamEvent{Rev: rev, Kind: "coordinator", Private: true})

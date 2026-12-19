@@ -253,9 +253,23 @@ export interface DispatchApprovalSelection {
   profileId: string;
 }
 
+interface ApprovalSummary {
+  started: number;
+  queued: number;
+  failed: number;
+}
+
+function approvalMessage({ started, queued, failed }: ApprovalSummary, total: number) {
+  const parts = [`Запущено ${started} из ${total}.`];
+  if (queued) parts.push(`В очереди ${queued}.`);
+  if (failed) parts.push(`Ошибок запуска ${failed}.`);
+  if (started + queued + failed < total) parts.push("Подтверждены не все результаты. Проверьте список задач.");
+  return parts.join(" ");
+}
+
 export async function approveDispatchesByProfile(
   selections: DispatchApprovalSelection[],
-): Promise<number> {
+): Promise<ApprovalSummary> {
   const byProfile = new Map<string, number[]>();
   for (const item of selections) {
     const key = item.profileId.trim();
@@ -263,15 +277,23 @@ export async function approveDispatchesByProfile(
     list.push(item.id);
     byProfile.set(key, list);
   }
-  let approvedCount = 0;
-  for (const [profileId, ids] of byProfile.entries()) {
-    const res = await postCoordinatorDispatchesApprove({
-      ids,
-      profile_id: profileId || undefined,
-    });
-    approvedCount += Array.isArray(res.dispatches) ? res.dispatches.length : ids.length;
+  const summary = { started: 0, queued: 0, failed: 0 };
+  for (const [profileId, ids] of byProfile) {
+    try {
+      const res = await postCoordinatorDispatchesApprove({ ids, profile_id: profileId || undefined });
+      const pending = new Set(ids);
+      for (const row of res.dispatches ?? []) {
+        if (!pending.delete(row.id)) continue;
+        if (["running", "completed", "stalled"].includes(row.status)) summary.started++;
+        else if (row.status === "queued") summary.queued++;
+        else if (row.status === "failed") summary.failed++;
+      }
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : "Ошибка запроса на запуск";
+      throw new Error(`${approvalMessage(summary, selections.length)} ${reason}`);
+    }
   }
-  return approvedCount;
+  return summary;
 }
 
 function invalidateCoordinatorQueries(queryClient: QueryClient) {
@@ -306,17 +328,18 @@ function useActionRunner(): { busyAction: string | null; runAction: ActionRunner
 function useCoordinatorDispatchActions(queryClient: QueryClient, runAction: ActionRunner) {
   const approveSelections = React.useCallback(
     (selections: DispatchApprovalSelection[]) =>
-      runAction(
-        "approve",
-        async () => {
-          const count = await approveDispatchesByProfile(selections);
+      runAction("approve", async () => {
+        try {
+          const summary = await approveDispatchesByProfile(selections);
+          const message = approvalMessage(summary, selections.length);
+          if (summary.started === selections.length) toast.success(message);
+          else if (summary.failed === selections.length) toast.error(message);
+          else toast.warning(message);
+          return summary.started;
+        } finally {
           invalidateCoordinatorQueries(queryClient);
-          return count;
-        },
-        selections.length === 1
-          ? "Задача отправлена в запуск"
-          : `Запущено задач: ${selections.length}`,
-      ),
+        }
+      }),
     [queryClient, runAction],
   );
 
