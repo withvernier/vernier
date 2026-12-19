@@ -6,6 +6,35 @@
 
 ## Requirements
 
+### Requirement: Первичная настройка проекта
+
+Desk SHALL предоставлять настройку проекта только оператору и отделять диагностику и предварительный просмотр от записи файлов согласно [ADR-0030](../../../docs/adr/ADR-0030-guided-onboarding-and-project-bootstrap.md).
+
+#### Scenario: Запрос без прав оператора
+
+- **WHEN** агент или клиент без аутентификации запрашивает состояние или вызывает команды `/api/onboarding/`
+- **THEN** Desk возвращает HTTP 403 без изменений домашнего каталога и репозитория
+- Test: `internal/desk/onboarding_test.go#TestOnboardingEndpointsRejectAgentAndUnauthenticated`
+
+#### Scenario: Диагностика и предварительный просмотр
+
+- **WHEN** оператор читает `GET /api/onboarding/status` в неподготовленном проекте и запрашивает `init-repo` с `dry_run=true`
+- **THEN** Desk сообщает о необходимости настройки и перечисляет будущие файлы и исключения Git. Обе операции оставляют рабочую копию без изменений
+- Test: `internal/desk/onboarding_test.go#TestOnboardingStatusReadOnlyNeverMutatesDisk`
+- Test: `internal/desk/onboarding_test.go#TestOnboardingInitRepoDryRunLocalOnlyAndTracked`
+
+#### Scenario: Выбор режима инициализации
+
+- **WHEN** оператор применяет `init-repo` в чистой рабочей копии
+- **THEN** режим `local_only` сохраняет исходный `.gitignore` и чистый статус Git, а режим `tracked` создаёт файлы OpenSpec, `docs/adr/README.md` и `.gitignore` в новом проекте
+- Test: `internal/desk/onboarding_test.go#TestOnboardingInitRepoDryRunLocalOnlyAndTracked`
+
+#### Scenario: Повторная подготовка проекта
+
+- **WHEN** оператор дважды вызывает `POST /api/onboarding/prepare-project` в новом проекте
+- **THEN** первый вызов создаёт задачу из трёх частей, второй возвращает тот же идентификатор и ключ с `created=false`
+- Test: `internal/desk/onboarding_test.go#TestOnboardingPrepareProjectIdempotentAndDismiss`
+
 ### Requirement: Запуск части в рабочей копии
 
 Desk SHALL привязывать запуск к части утверждённого плана, проекту, каталогу Git, рабочей ветке и исходному SHA. Проверка пересечений и регистрация запуска SHALL выполняться в одной транзакции. Каталог в списке путей оканчивается на косую черту, имя файла задаётся целиком.
@@ -65,6 +94,22 @@ Desk SHALL сверять текущий HEAD рабочего дерева с �
 - **WHEN** разрешено только исходное или только новое имя переименованного файла
 - **THEN** сравнение деревьев выявляет второе имя вне разрешённой области независимо от состояния индекса
 - Test: `internal/gitcheck/scope_test.go#TestCheckDiffUsesExactTreesAndBothRenamePaths`
+
+### Requirement: Пересечение файлов при сдаче результата
+
+При проверке пересечений с другими результатами Desk SHALL учитывать фактические изменения сдаваемого коммита, включая файлы, которые проект генерирует автоматически.
+
+#### Scenario: Сдаваемый коммит не меняет общий файл
+
+- **WHEN** первый результат меняет `web/openapi.json`, а второй включает этот путь в план, но меняет только отдельный исходный файл
+- **THEN** второй `submit` проходит и во время проверки первого результата, и после его приёмки
+- Test: `internal/desk/candidate_test.go#TestCandidateSubmitUsesActualCommitDiff`
+
+#### Scenario: Оба коммита меняют общий файл
+
+- **WHEN** независимые ветки меняют один и тот же генерируемый файл, а первый результат ещё не включён в целевую ветку
+- **THEN** и во время проверки первого результата, и после его приёмки Desk отклоняет второй `submit` с HTTP 400, указывает общий путь и сохраняет ревизию проекта
+- Test: `internal/desk/candidate_test.go#TestCandidateSubmitUsesActualCommitDiff`
 
 ### Requirement: Локальное слияние L4
 

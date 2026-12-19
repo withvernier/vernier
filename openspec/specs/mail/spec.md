@@ -24,6 +24,22 @@
 - Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
 - Test: `web/test/ergonomics-and-theme.test.ts#attaches X-VRN-Desk header, detects UI version drift, and throws typed DeskApiError`
 
+### Requirement: Ревизия нового предложения
+
+Для нового предложения без связи с задачей или исходным письмом Desk SHALL принимать ревизию от 1 до текущей ревизии проекта включительно.
+
+#### Scenario: Другая задача изменилась перед отправкой
+
+- **WHEN** после чтения ревизии изменился план другой задачи и клиент передал прочитанную ревизию в `receive` для нового предложения
+- **THEN** Desk создаёт письмо и возвращает его идентификатор
+- Test: `internal/desk/rev_floor_test.go#TestProposalRevFloorAllowsOlderGlobalRevAndRejectsInvalid`
+
+#### Scenario: Недопустимая ревизия или устаревший ответ
+
+- **WHEN** ревизия нового предложения меньше 1 или больше текущей либо клиент отвечает на это письмо с ревизией до его создания
+- **THEN** Desk возвращает HTTP 409
+- Test: `internal/desk/rev_floor_test.go#TestProposalRevFloorAllowsOlderGlobalRevAndRejectsInvalid`
+
 ### Requirement: Привязка обращения и решение по предложению
 
 Desk SHALL привязывать новое письмо без явной связи к существующей задаче, если в теме и тексте до цитаты указан только её номер. При неоднозначности Desk SHALL оставить предложение на рассмотрение.
