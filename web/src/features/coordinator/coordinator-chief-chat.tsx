@@ -13,6 +13,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { Input } from "@/components/ui/input";
+import { MarkdownProse } from "@/components/ui/markdown";
 import { t, useT } from "@/lib/i18n";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { buildChatTimeline } from "./agent-chat-message";
@@ -23,6 +24,12 @@ import type {
 } from "./autonomy-api";
 import { AutonomyCalibrationBanner } from "./autonomy-calibration-banner";
 import { ChatActionCardMessage } from "./chat-action-card-message";
+import {
+  ChiefLiveTurnBubble,
+  isScrollNearBottom,
+  resolveLiveChatTurn,
+} from "./chief-live-turn-bubble";
+import type { ChiefLiveTurnState } from "./use-chief-stream";
 import type {
   ChiefChatEntry,
   CoordinatorActionCardView,
@@ -40,6 +47,9 @@ export interface CoordinatorChiefChatProps {
   chiefProfile?: string;
   enabled: boolean;
   busyAction: string | null;
+  runningSinceMs?: number | null;
+  liveTurn?: ChiefLiveTurnState | null;
+  liveTurns?: Record<number, ChiefLiveTurnState>;
   autonomy?: CoordinatorAutonomyStatus | null;
   onSetControlLevel?: (level: ControlLevel) => Promise<unknown> | void;
   onOverrideGateDecision?: (
@@ -48,6 +58,8 @@ export interface CoordinatorChiefChatProps {
   onVetoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onUndoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onWake: (req: CoordinatorChiefWakeRequest) => Promise<unknown> | void;
+  onAbortWake?: () => void;
+  onCancelTurn?: (turnId: number) => Promise<unknown> | void;
   onResetSession: (reason?: string) => Promise<unknown> | void;
   onDecideCard: (
     id: number,
@@ -127,7 +139,13 @@ function ChiefSessionBar(p: CoordinatorChiefChatProps) {
   );
 }
 
-function ChatTimelineEntry({ entry }: { entry: ChiefChatEntry }) {
+function ChatTimelineEntry({
+  entry,
+  partialStreamedText,
+}: {
+  entry: ChiefChatEntry;
+  partialStreamedText?: string;
+}) {
   const r = entry.role;
   const Icon = r === "operator" ? User : r === "system" ? Sparkles : Bot;
   const lbl =
@@ -137,9 +155,18 @@ function ChatTimelineEntry({ entry }: { entry: ChiefChatEntry }) {
         ? t("coordinator.roleSystem")
         : t("coordinator.roleChief");
   const st = entry.turn?.status;
+  const isCancelled = st === "cancelled";
+  const bodyText = isCancelled
+    ? entry.turn?.turn_summary?.trim() ||
+      partialStreamedText?.trim() ||
+      (entry.text && entry.text !== entry.turn?.error_message
+        ? entry.text.trim()
+        : "")
+    : entry.text;
   return (
     <div
       data-chief-chat-entry={r}
+      data-chief-chat-turn-status={st}
       className={`rounded-xl border px-3 py-2 text-[12px] space-y-1 ${ROLE_TONE[r]}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
@@ -155,19 +182,29 @@ function ChatTimelineEntry({ entry }: { entry: ChiefChatEntry }) {
               mono
               className="text-[9.5px]"
             >
-              {st}
+              {isCancelled ? t("coordinator.chatCancelledBadge") : st}
             </Badge>
           )}
         </div>
       </div>
-      <p className="whitespace-pre-wrap leading-relaxed text-foreground [overflow-wrap:anywhere]">
-        {entry.text}
-      </p>
-      {entry.turn?.error_message && entry.turn.error_message !== entry.text && (
-        <div className="rounded-md border border-danger-border/70 bg-danger-bg/50 px-2 py-1 text-[11px] text-danger-fg">
-          {entry.turn.error_message}
-        </div>
+      {isCancelled && !bodyText ? (
+        <p className="text-[12px] leading-relaxed text-muted-foreground">
+          {t("coordinator.chatCancelledEmpty")}
+        </p>
+      ) : r === "chief" ? (
+        <MarkdownProse content={bodyText} className="text-[12px] leading-relaxed" />
+      ) : (
+        <p className="whitespace-pre-wrap leading-relaxed text-foreground [overflow-wrap:anywhere]">
+          {bodyText}
+        </p>
       )}
+      {!isCancelled &&
+        entry.turn?.error_message &&
+        entry.turn.error_message !== bodyText && (
+          <div className="rounded-md border border-danger-border/70 bg-danger-bg/50 px-2 py-1 text-[11px] text-danger-fg">
+            {entry.turn.error_message}
+          </div>
+        )}
       {entry.deferredCount ? (
         <div className="text-[10.5px] text-muted-foreground">
           {t("coordinator.deferredBudget", { count: entry.deferredCount })}
@@ -232,22 +269,63 @@ function ChiefChatComposer(p: CoordinatorChiefChatProps) {
   );
 }
 
-export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
+function ChiefChatEmptyState({
+  disabled,
+  onQuickWake,
+}: {
+  disabled: boolean;
+  onQuickWake: () => void;
+}) {
   const tr = useT();
-  const chatScrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 26 });
-  const timeline = buildChatTimeline(p.chatEntries, p.cards);
-  if (!p.enabled) {
+  return (
+    <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2 text-center text-[12px] text-muted-foreground">
+      <MessageSquare className="size-5 text-muted-foreground/70" />
+      <span>{tr("coordinator.chiefEmptyPrompt")}</span>
+      <Button
+        variant="outline"
+        size="xs"
+        data-chief-quick-wake="true"
+        disabled={disabled}
+        onClick={onQuickWake}
+      >
+        <Sparkles className="size-3" />
+        {tr("coordinator.chiefCheckNow")}
+      </Button>
+    </div>
+  );
+}
+
+function ChiefChatTimelineFeed({
+  p,
+  timeline,
+  isRunning,
+  activeLiveTurn,
+  runningTurnId,
+  runningStartedAtMs,
+  onCancel,
+}: {
+  p: CoordinatorChiefChatProps;
+  timeline: ReturnType<typeof buildChatTimeline>;
+  isRunning: boolean;
+  activeLiveTurn: ChiefLiveTurnState | null;
+  runningTurnId: number;
+  runningStartedAtMs: number | null;
+  onCancel?: (turnId?: number) => Promise<unknown> | void;
+}) {
+  const tr = useT();
+  if (timeline.length === 0 && !isRunning) {
     return (
-      <div className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-10 text-center text-[12.5px] text-muted-foreground">
-        {tr("coordinator.chiefLiveOnly")}
-      </div>
+      <ChiefChatEmptyState
+        disabled={Boolean(p.busyAction) || isRunning}
+        onQuickWake={() =>
+          void p.onWake({
+            instruction: tr("coordinator.chiefQuickInstruction"),
+            include_intake: true,
+          })
+        }
+      />
     );
   }
-  const summary = p.chiefStatus?.session?.compaction_summary;
-  const quick = {
-    instruction: tr("coordinator.chiefQuickInstruction"),
-    include_intake: true,
-  };
   const renderCard = (card: CoordinatorActionCardView) => (
     <ChatActionCardMessage
       key={card.id}
@@ -266,6 +344,90 @@ export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
     />
   );
   return (
+    <>
+      {timeline.map((item) =>
+        item.kind === "entry" ? (
+          <div key={item.key} className="space-y-2">
+            <ChatTimelineEntry
+              entry={item.entry}
+              partialStreamedText={
+                item.entry.turn?.id
+                  ? p.liveTurns?.[item.entry.turn.id]?.streamedText
+                  : undefined
+              }
+            />
+            {item.turnCards.length > 0 && (
+              <div
+                className="space-y-2"
+                data-agent-chat-inline-cards={item.entry.turn?.id}
+              >
+                {item.turnCards.map(renderCard)}
+              </div>
+            )}
+          </div>
+        ) : (
+          renderCard(item.card)
+        ),
+      )}
+      {isRunning && (
+        <ChiefLiveTurnBubble
+          liveTurn={activeLiveTurn}
+          fallbackTurnId={runningTurnId || null}
+          startedAtMs={runningStartedAtMs}
+          compact
+          onCancel={onCancel}
+        />
+      )}
+    </>
+  );
+}
+
+export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
+  const tr = useT();
+  const live = React.useMemo(
+    () =>
+      resolveLiveChatTurn({
+        chatEntries: p.chatEntries,
+        liveTurn: p.liveTurn,
+        busyAction: p.busyAction,
+        runningSinceMs: p.runningSinceMs,
+      }),
+    [p.chatEntries, p.liveTurn, p.busyAction, p.runningSinceMs],
+  );
+  const timeline = React.useMemo(
+    () => buildChatTimeline(live.visibleEntries, p.cards),
+    [live.visibleEntries, p.cards],
+  );
+  const scrollEndRef = React.useRef<HTMLDivElement | null>(null);
+  const scrollContainerRef = React.useRef<HTMLDivElement | null>(null);
+  const isNearBottomRef = React.useRef(true);
+  const scrollFadeRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 26 }, scrollContainerRef);
+  const handleScroll = React.useCallback((e: React.UIEvent<HTMLDivElement>) => {
+    isNearBottomRef.current = isScrollNearBottom(e.currentTarget, 120);
+  }, []);
+  const isStreamingText = Boolean(live.activeLiveTurn?.streamedText);
+  const triggerKey = `${timeline.length}:${live.isRunning ? 1 : 0}:${live.activeLiveTurn?.streamedText.length ?? 0}:${live.activeLiveTurn?.steps.length ?? 0}`;
+  React.useEffect(() => {
+    if (!isNearBottomRef.current) return;
+    scrollEndRef.current?.scrollIntoView({
+      behavior: isStreamingText ? "auto" : "smooth",
+      block: "end",
+    });
+  }, [triggerKey, isStreamingText]);
+  const handleCancel = p.onCancelTurn
+    ? (turnId?: number) => p.onCancelTurn?.(turnId ?? live.runningTurnId)
+    : p.onAbortWake
+      ? () => p.onAbortWake?.()
+      : undefined;
+  if (!p.enabled) {
+    return (
+      <div className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-10 text-center text-[12.5px] text-muted-foreground">
+        {tr("coordinator.chiefLiveOnly")}
+      </div>
+    );
+  }
+  const summary = p.chiefStatus?.session?.compaction_summary;
+  return (
     <div
       data-coordinator-chief-chat="true"
       className="flex min-w-0 flex-1 flex-col gap-2.5 lg:min-h-0"
@@ -281,7 +443,8 @@ export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
       )}
       <Card className="flex min-h-[300px] flex-1 flex-col overflow-hidden bg-surface/92">
         <div
-          ref={chatScrollRef}
+          ref={scrollFadeRef}
+          onScroll={handleScroll}
           className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3 no-scrollbar"
         >
           {summary && (
@@ -290,40 +453,16 @@ export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
               {summary}
             </div>
           )}
-          {timeline.length === 0 ? (
-            <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2 text-center text-[12px] text-muted-foreground">
-              <MessageSquare className="size-5 text-muted-foreground/70" />
-              <span>{tr("coordinator.chiefEmptyPrompt")}</span>
-              <Button
-                variant="outline"
-                size="xs"
-                data-chief-quick-wake="true"
-                disabled={Boolean(p.busyAction)}
-                onClick={() => void p.onWake(quick)}
-              >
-                <Sparkles className="size-3" />
-                {tr("coordinator.chiefCheckNow")}
-              </Button>
-            </div>
-          ) : (
-            timeline.map((item) =>
-              item.kind === "entry" ? (
-                <div key={item.key} className="space-y-2">
-                  <ChatTimelineEntry entry={item.entry} />
-                  {item.turnCards.length > 0 && (
-                    <div
-                      className="space-y-2"
-                      data-agent-chat-inline-cards={item.entry.turn?.id}
-                    >
-                      {item.turnCards.map(renderCard)}
-                    </div>
-                  )}
-                </div>
-              ) : (
-                renderCard(item.card)
-              ),
-            )
-          )}
+          <ChiefChatTimelineFeed
+            p={p}
+            timeline={timeline}
+            isRunning={live.isRunning}
+            activeLiveTurn={live.activeLiveTurn}
+            runningTurnId={live.runningTurnId}
+            runningStartedAtMs={live.runningStartedAtMs}
+            onCancel={handleCancel}
+          />
+          <div ref={scrollEndRef} />
         </div>
         <ChiefChatComposer {...p} />
       </Card>

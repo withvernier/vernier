@@ -97,10 +97,13 @@ export function buildChatEntriesFromTurns(
         turn,
       });
     }
-    const chiefText =
-      turn.turn_summary?.trim() ||
-      turn.error_message?.trim() ||
-      `Ход #${turn.id} (${turn.status})`;
+    const isRunningOrCancelled =
+      turn.status === "running" || turn.status === "cancelled";
+    const chiefText = isRunningOrCancelled
+      ? turn.turn_summary?.trim() || ""
+      : turn.turn_summary?.trim() ||
+        turn.error_message?.trim() ||
+        `Ход #${turn.id} (${turn.status})`;
     entries.push({
       id: `turn-${turn.id}`,
       role: "chief",

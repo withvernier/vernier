@@ -14,10 +14,8 @@ import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { cn } from "@/lib/cn";
 import { type MessageKey, t, useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
-import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   AgentChatMessageItem,
-  AgentChatRunningIndicator,
   buildChatTimeline,
 } from "./agent-chat-message";
 import { ChatSessionsRail } from "./agent-chat-sessions-rail";
@@ -29,6 +27,15 @@ import {
 } from "./autonomy-api";
 import { AutonomyCalibrationBanner } from "./autonomy-calibration-banner";
 import { ChatActionCardMessage } from "./chat-action-card-message";
+import {
+  ChiefLiveTurnBubble,
+  isScrollNearBottom,
+  resolveLiveChatTurn,
+  useSmartChatAutoScroll,
+} from "./chief-live-turn-bubble";
+import type { ChiefLiveTurnState } from "./use-chief-stream";
+
+export { isScrollNearBottom };
 import {
   type ChiefChatEntry,
   type CoordinatorActionCardView,
@@ -68,6 +75,8 @@ export interface AgentChatOverlayViewProps {
   enabled: boolean;
   busyAction: string | null;
   runningSinceMs?: number | null;
+  liveTurn?: ChiefLiveTurnState | null;
+  liveTurns?: Record<number, ChiefLiveTurnState>;
   historyLoading?: boolean;
   initialOnlyCards?: boolean;
   draft?: string;
@@ -81,6 +90,7 @@ export interface AgentChatOverlayViewProps {
   onUndoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onWake: (req: CoordinatorChiefWakeRequest) => Promise<unknown> | void;
   onAbortWake?: () => void;
+  onCancelTurn?: (turnId: number) => Promise<unknown> | void;
   onResetSession: (reason?: string) => Promise<unknown> | void;
   onDecideCard: (
     id: number,
@@ -104,7 +114,6 @@ function useAgentChatController(p: ViewProps) {
   const [includeIntake, setIncludeIntake] = React.useState(true);
   const [sessionsOpen, setSessionsOpen] = React.useState(false);
   const [onlyCards, setOnlyCards] = React.useState(Boolean(p.initialOnlyCards));
-  const scrollEndRef = React.useRef<HTMLDivElement | null>(null);
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
   const runnerList = normalizeRunners(p.runners);
   const activeSession = p.chiefStatus?.session ?? null;
@@ -112,27 +121,40 @@ function useAgentChatController(p: ViewProps) {
   const pendingCardsCount = p.cards.filter(
     (c) => c.status === "pending" || Boolean(p.expiredCardIds?.[c.id]),
   ).length;
-  const isRunning = p.busyAction === "chief-wake";
-  const isBusy = Boolean(p.busyAction);
   const isViewingHistory = Boolean(
     p.selectedSessionId !== null &&
       activeSession &&
       p.selectedSessionId !== activeSession.id,
   );
+  const live = React.useMemo(
+    () =>
+      resolveLiveChatTurn({
+        chatEntries: p.chatEntries,
+        liveTurn: p.liveTurn,
+        busyAction: p.busyAction,
+        runningSinceMs: p.runningSinceMs,
+        isViewingHistory,
+      }),
+    [p.chatEntries, p.liveTurn, p.busyAction, p.runningSinceMs, isViewingHistory],
+  );
+  const isBusy = Boolean(p.busyAction) || live.isRunning;
   const timeline = React.useMemo(
-    () => buildChatTimeline(p.chatEntries, p.cards),
-    [p.chatEntries, p.cards],
+    () => buildChatTimeline(live.visibleEntries, p.cards),
+    [live.visibleEntries, p.cards],
   );
   const visibleTimeline = onlyCards
     ? timeline.filter((it) => it.kind === "card" || it.turnCards.length > 0)
     : timeline;
-  React.useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [timeline.length, isRunning]);
+  const { scrollEndRef, scrollFadeRef, handleScroll, pinToBottom } =
+    useSmartChatAutoScroll({
+      isStreamingText: Boolean(live.activeLiveTurn?.streamedText),
+      triggerKey: `${timeline.length}:${live.isRunning ? 1 : 0}:${live.activeLiveTurn?.streamedText.length ?? 0}:${live.activeLiveTurn?.steps.length ?? 0}`,
+    });
   const sendInstruction = (raw: string) => {
     const trimmed = raw.trim();
     if (!p.enabled || isBusy || !trimmed) return;
     if (isViewingHistory) p.onSelectSession(null);
+    pinToBottom();
     setDraft("");
     void p.onWake({
       instruction: trimmed,
@@ -140,6 +162,11 @@ function useAgentChatController(p: ViewProps) {
       profile_id: p.chiefProfile || undefined,
     });
   };
+  const handleCancel = p.onCancelTurn
+    ? (turnId?: number) => p.onCancelTurn?.(turnId ?? live.runningTurnId)
+    : p.onAbortWake
+      ? () => p.onAbortWake?.()
+      : undefined;
   const openTask = p.onOpenTask
     ? (code: string) => {
         p.onClose();
@@ -147,27 +174,13 @@ function useAgentChatController(p: ViewProps) {
       }
     : undefined;
   return {
-    draft,
-    setDraft,
-    includeIntake,
-    setIncludeIntake,
-    sessionsOpen,
-    setSessionsOpen,
-    onlyCards,
-    setOnlyCards,
-    scrollEndRef,
-    textareaRef,
-    runnerList,
-    activeSession,
-    viewedSession,
-    pendingCardsCount,
-    isRunning,
-    isBusy,
-    isViewingHistory,
-    timeline,
-    visibleTimeline,
-    sendInstruction,
-    openTask,
+    draft, setDraft, includeIntake, setIncludeIntake, sessionsOpen,
+    setSessionsOpen, onlyCards, setOnlyCards, scrollEndRef, scrollFadeRef,
+    handleScroll, textareaRef, runnerList, activeSession, viewedSession,
+    pendingCardsCount, isRunning: live.isRunning, isBusy, isViewingHistory,
+    activeLiveTurn: live.activeLiveTurn, runningTurnId: live.runningTurnId,
+    runningStartedAtMs: live.runningStartedAtMs, handleCancel, timeline,
+    visibleTimeline, sendInstruction, openTask,
   };
 }
 type Ctl = ReturnType<typeof useAgentChatController>;
@@ -382,6 +395,11 @@ function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
             key={item.key}
             entry={item.entry}
             turnCards={item.turnCards}
+            partialStreamedText={
+              item.entry.turn?.id
+                ? p.liveTurns?.[item.entry.turn.id]?.streamedText
+                : undefined
+            }
             cardsStateDigest={p.cardsStateDigest}
             expiredCardIds={p.expiredCardIds}
             enabled={p.enabled}
@@ -473,7 +491,12 @@ export function AgentChatOverlayView(p: ViewProps) {
               </Button>
             </div>
           )}
-          <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar pb-6">
+          <div
+            ref={ctl.scrollFadeRef}
+            onScroll={ctl.handleScroll}
+            data-agent-chat-scroll="true"
+            className="min-h-0 flex-1 overflow-y-auto no-scrollbar pb-6"
+          >
             <div className="mx-auto flex w-full max-w-[820px] flex-col gap-3.5 py-1">
               {ctl.viewedSession?.compaction_summary && (
                 <div className="rounded-xl border border-border-subtle bg-surface/75 px-3.5 py-2 text-[11.5px] text-muted-foreground">
@@ -485,21 +508,27 @@ export function AgentChatOverlayView(p: ViewProps) {
               )}
               <AgentChatTimelineFeed p={p} ctl={ctl} />
               {ctl.isRunning && (
-                <AgentChatRunningIndicator
-                  startedAtMs={p.runningSinceMs ?? null}
-                  onAbort={p.onAbortWake}
+                <ChiefLiveTurnBubble
+                  liveTurn={ctl.activeLiveTurn}
+                  fallbackTurnId={ctl.runningTurnId || null}
+                  startedAtMs={ctl.runningStartedAtMs}
+                  onCancel={ctl.handleCancel}
                 />
               )}
               <div ref={ctl.scrollEndRef} />
             </div>
-          </ScrollFade>
+          </div>
           <div className="shrink-0 pt-2 pb-1">
             <div className="mx-auto w-full max-w-[820px]">
               <AgentChatComposer
                 value={ctl.draft}
                 onChange={ctl.setDraft}
                 onSubmit={() => ctl.sendInstruction(ctl.draft)}
-                onAbort={p.onAbortWake}
+                onAbort={
+                  ctl.handleCancel
+                    ? () => void ctl.handleCancel?.(ctl.runningTurnId)
+                    : undefined
+                }
                 running={ctl.isRunning}
                 disabled={!p.enabled}
                 textareaRef={ctl.textareaRef}
@@ -522,7 +551,7 @@ export function AgentChatOverlay(p: {
   onOpenEntity: (code: string) => void;
 }) {
   const coord = useCoordinator(p.isLive);
-  const chief = useChiefCoordinator(p.isLive);
+  const chief = useChiefCoordinator(p.isLive, { streamEnabled: true });
   const autonomyCtl = useCoordinatorAutonomy(p.isLive);
   React.useEffect(() => {
     chief.markRead();
@@ -544,6 +573,8 @@ export function AgentChatOverlay(p: {
       enabled={p.isLive}
       busyAction={chief.busyAction || coord.busyAction || autonomyCtl.busyAction}
       runningSinceMs={chief.runningSinceMs}
+      liveTurn={chief.liveTurn}
+      liveTurns={chief.liveTurns}
       historyLoading={chief.historyLoading}
       draft={p.draft}
       onDraftChange={p.onDraftChange}
@@ -554,6 +585,7 @@ export function AgentChatOverlay(p: {
       onUndoMerge={autonomyCtl.undoMerge}
       onWake={chief.wakeChief}
       onAbortWake={chief.abortWake}
+      onCancelTurn={chief.cancelTurn}
       onResetSession={chief.resetSession}
       onDecideCard={chief.decideCard}
       onRebuildExpiredCard={chief.rebuildExpiredCard}

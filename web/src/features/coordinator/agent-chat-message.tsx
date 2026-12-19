@@ -3,13 +3,10 @@ import {
   ChevronDown,
   ChevronRight,
   FileCode2,
-  Loader2,
-  Square,
   User,
 } from "lucide-react";
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { formatTime, t, useT } from "@/lib/i18n";
 import type {
@@ -146,6 +143,7 @@ function TurnRawOutputDrawer({ sha256 }: { sha256: string }) {
 export interface AgentChatMessageItemProps {
   entry: ChiefChatEntry;
   turnCards: CoordinatorActionCardView[];
+  partialStreamedText?: string;
   cardsStateDigest?: string;
   expiredCardIds?: Record<number, string>;
   enabled: boolean;
@@ -164,6 +162,84 @@ export interface AgentChatMessageItemProps {
     card: CoordinatorActionCardView,
   ) => Promise<unknown> | void;
   onOpenTask?: (taskKey: string) => void;
+}
+
+function ChiefTurnMessageCard({
+  entry,
+  partialStreamedText,
+  timeStr,
+}: {
+  entry: ChiefChatEntry;
+  partialStreamedText?: string;
+  timeStr: string;
+}) {
+  const tr = useT();
+  const rawSha = entry.turn?.raw_output_blob_sha256;
+  const turnStatus = entry.turn?.status;
+  const isCancelled = turnStatus === "cancelled";
+  const isFailed = turnStatus === "failed" || turnStatus === "timed_out";
+  const bodyText = isCancelled
+    ? entry.turn?.turn_summary?.trim() ||
+      partialStreamedText?.trim() ||
+      (entry.text && entry.text !== entry.turn?.error_message
+        ? entry.text.trim()
+        : "")
+    : entry.text;
+
+  return (
+    <div className="rounded-2xl border border-border-subtle bg-surface/92 px-4 py-3.5 coss-panel space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+          <Bot className="size-3.5 text-foreground-secondary" />
+          {tr("coordinator.agentCoordinator")}
+        </span>
+        <div className="flex items-center gap-2 font-mono text-[10.5px]">
+          {entry.turn?.id ? (
+            <span>{tr("coordinator.turnNum", { id: entry.turn.id })}</span>
+          ) : null}
+          {isCancelled && (
+            <Badge
+              variant="neutral"
+              mono
+              data-agent-chat-cancelled-badge="true"
+              className="h-4 px-1.5 py-0 text-[9.5px]"
+            >
+              {tr("coordinator.chatCancelledBadge")}
+            </Badge>
+          )}
+          {isFailed && (
+            <Badge variant="danger" mono className="h-4 px-1.5 py-0 text-[9.5px]">
+              {tr("coordinator.chatErrorBadge")}
+            </Badge>
+          )}
+          {timeStr && <span>{timeStr}</span>}
+        </div>
+      </div>
+      {isCancelled && !bodyText ? (
+        <p
+          data-agent-chat-cancelled-note="true"
+          className="text-[12.5px] leading-relaxed text-muted-foreground"
+        >
+          {tr("coordinator.chatCancelledEmpty")}
+        </p>
+      ) : (
+        <MarkdownProse content={bodyText} className="text-[13.5px] leading-[1.65]" />
+      )}
+      {!isCancelled &&
+        entry.turn?.error_message &&
+        entry.turn.error_message !== bodyText && (
+          <div className="rounded-lg border border-danger-border/70 bg-danger-bg/50 px-3 py-2 text-[12px] text-danger-fg">
+            {entry.turn.error_message}
+          </div>
+        )}
+      {entry.deferredCount ? (
+        <div className="text-[11px] text-muted-foreground">
+          {tr("coordinator.deferredBudget", { count: entry.deferredCount })}
+        </div>
+      ) : null}
+      {rawSha && <TurnRawOutputDrawer sha256={rawSha} />}
+    </div>
+  );
 }
 
 export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
@@ -201,51 +277,18 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
     );
   }
 
-  const rawSha = entry.turn?.raw_output_blob_sha256;
-  const isFailed = entry.turn?.status === "failed";
   return (
     <article
       data-agent-chat-entry="chief"
       data-agent-chat-turn={entry.turn?.id}
+      data-agent-chat-turn-status={entry.turn?.status}
       className="space-y-2.5"
     >
-      <div className="rounded-2xl border border-border-subtle bg-surface/92 px-4 py-3.5 coss-panel space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-          <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-            <Bot className="size-3.5 text-foreground-secondary" />
-            {tr("coordinator.agentCoordinator")}
-          </span>
-          <div className="flex items-center gap-2 font-mono text-[10.5px]">
-            {entry.turn?.id ? <span>{tr("coordinator.turnNum", { id: entry.turn.id })}</span> : null}
-            {isFailed && (
-              <Badge
-                variant="danger"
-                mono
-                className="h-4 px-1.5 py-0 text-[9.5px]"
-              >
-                {tr("coordinator.chatErrorBadge")}
-              </Badge>
-            )}
-            {timeStr && <span>{timeStr}</span>}
-          </div>
-        </div>
-        <MarkdownProse
-          content={entry.text}
-          className="text-[13.5px] leading-[1.65]"
-        />
-        {entry.turn?.error_message &&
-          entry.turn.error_message !== entry.text && (
-            <div className="rounded-lg border border-danger-border/70 bg-danger-bg/50 px-3 py-2 text-[12px] text-danger-fg">
-              {entry.turn.error_message}
-            </div>
-          )}
-        {entry.deferredCount ? (
-          <div className="text-[11px] text-muted-foreground">
-            {tr("coordinator.deferredBudget", { count: entry.deferredCount })}
-          </div>
-        ) : null}
-        {rawSha && <TurnRawOutputDrawer sha256={rawSha} />}
-      </div>
+      <ChiefTurnMessageCard
+        entry={entry}
+        partialStreamedText={p.partialStreamedText}
+        timeStr={timeStr}
+      />
       {turnCards.length > 0 && (
         <div data-agent-chat-inline-cards={entry.turn?.id}>
           <ChatActionCardList
@@ -265,46 +308,5 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
         </div>
       )}
     </article>
-  );
-}
-
-export function AgentChatRunningIndicator({
-  startedAtMs,
-  onAbort,
-}: {
-  startedAtMs: number | null;
-  onAbort?: () => void;
-}) {
-  const tr = useT();
-  const [elapsedSec, setElapsedSec] = React.useState(0);
-
-  React.useEffect(() => {
-    if (!startedAtMs) return setElapsedSec(0);
-    const update = () =>
-      setElapsedSec(Math.max(0, Math.floor((Date.now() - startedAtMs) / 1000)));
-    update();
-    const timer = setInterval(update, 1000);
-    return () => clearInterval(timer);
-  }, [startedAtMs]);
-
-  return (
-    <div
-      data-agent-chat-running="true"
-      className="flex items-center justify-between gap-3 rounded-2xl border border-border bg-surface/90 px-4 py-2.5 text-[12px] text-foreground-secondary coss-panel"
-    >
-      <span className="inline-flex items-center gap-2">
-        <Loader2 className="size-3.5 animate-spin text-foreground" />
-        <span>{tr("coordinator.chatAnalyzing")}</span>
-        <span className="font-mono text-[11px] text-muted-foreground tabular-nums">
-          {elapsedSec}s
-        </span>
-      </span>
-      {onAbort && (
-        <Button variant="destructive-outline" size="xs" onClick={onAbort}>
-          <Square className="size-2.5 fill-current" />
-          {tr("common.stop")}
-        </Button>
-      )}
-    </div>
   );
 }

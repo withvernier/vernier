@@ -25,6 +25,12 @@ import {
   subscribeSharedChiefSSE,
   type ChiefSSEEvent,
 } from "./chief-sse";
+import { t } from "@/lib/i18n";
+import {
+  useChiefStream,
+  type ChiefLiveTurnState,
+  type CoordinatorChiefCancelTurnResponse,
+} from "./use-chief-stream";
 import {
   getResumableDispatches,
   type ChiefChatEntry,
@@ -98,12 +104,15 @@ export function buildTurnChatEntry(
   turn: CoordinatorChiefWakeResponse["turn"],
   res?: CoordinatorChiefWakeResponse,
 ): ChiefChatEntry {
-  const summary =
-    turn.turn_summary?.trim() ||
-    turn.error_message?.trim() ||
-    (res?.silent
-      ? "Шеф-Координатор проверил состояние: вмешательство не требуется."
-      : `Ход #${turn.id} (${turn.status})`);
+  const isRunningOrCancelled =
+    turn.status === "running" || turn.status === "cancelled";
+  const summary = isRunningOrCancelled
+    ? turn.turn_summary?.trim() || ""
+    : turn.turn_summary?.trim() ||
+      turn.error_message?.trim() ||
+      (res?.silent
+        ? "Шеф-Координатор проверил состояние: вмешательство не требуется."
+        : `Ход #${turn.id} (${turn.status})`);
   return {
     id: `turn-${turn.id}`,
     role: "chief",
@@ -141,6 +150,13 @@ function useChiefProfilePrefs(chiefStatus: CoordinatorChiefStatusResponse | null
   };
 }
 
+function isTurnCancelError(err: unknown, cancelRequested: boolean): boolean {
+  if (cancelRequested) return true;
+  if (err instanceof DOMException && err.name === "AbortError") return true;
+  const msg = err instanceof Error ? err.message : "";
+  return msg.toLowerCase().includes("context canceled");
+}
+
 function useChiefTurnActions(
   queryClient: QueryClient,
   chiefProfile: string,
@@ -148,23 +164,40 @@ function useChiefTurnActions(
   setChatEntries: React.Dispatch<React.SetStateAction<ChiefChatEntry[]>>,
   setExpiredCardIds: React.Dispatch<React.SetStateAction<Record<number, string>>>,
   onHistoryMutated: () => void,
+  streamCancelTurn: (
+    turnId?: number,
+  ) => Promise<CoordinatorChiefCancelTurnResponse | null>,
 ) {
   const abortRef = React.useRef<AbortController | null>(null);
+  const cancelRequestedRef = React.useRef(false);
   const [runningSinceMs, setRunningSinceMs] = React.useState<number | null>(null);
 
+  const cancelTurn = React.useCallback(
+    async (turnId?: number): Promise<CoordinatorChiefCancelTurnResponse | null> => {
+      cancelRequestedRef.current = true;
+      const res = await streamCancelTurn(turnId);
+      if ((!res || !res.cancelled) && abortRef.current) {
+        abortRef.current.abort();
+        abortRef.current = null;
+        setRunningSinceMs(null);
+        setBusyAction(null);
+      }
+      invalidateChiefQueries(queryClient);
+      onHistoryMutated();
+      return res;
+    },
+    [streamCancelTurn, setBusyAction, queryClient, onHistoryMutated],
+  );
+
   const abortWake = React.useCallback(() => {
-    if (!abortRef.current) return;
-    abortRef.current.abort();
-    abortRef.current = null;
-    setRunningSinceMs(null);
-    setBusyAction(null);
-    toast.info("Запрос к агенту прерван");
-  }, [setBusyAction]);
+    void cancelTurn();
+  }, [cancelTurn]);
 
   const wakeChief = React.useCallback(
     async (req: CoordinatorChiefWakeRequest): Promise<CoordinatorChiefWakeResponse | null> => {
       const instruction = req.instruction?.trim() ?? "";
       abortRef.current?.abort();
+      cancelRequestedRef.current = false;
       const controller = new AbortController();
       abortRef.current = controller;
       setBusyAction("chief-wake");
@@ -177,10 +210,7 @@ function useChiefTurnActions(
       }
       try {
         const res = await postCoordinatorChiefWake(
-          {
-            ...req,
-            profile_id: req.profile_id || chiefProfile || undefined,
-          },
+          { ...req, profile_id: req.profile_id || chiefProfile || undefined },
           { signal: controller.signal },
         );
         setChatEntries((prev) => [...prev.filter((e) => e.turn?.id !== res.turn.id), buildTurnChatEntry(res.turn, res)]);
@@ -189,15 +219,17 @@ function useChiefTurnActions(
         onHistoryMutated();
         return res;
       } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") {
+        if (isTurnCancelError(err, cancelRequestedRef.current)) {
+          invalidateChiefQueries(queryClient);
+          onHistoryMutated();
+          toast.info(t("coordinator.chatTurnCancelledToast"));
           return null;
         }
         toast.error(err instanceof Error ? err.message : "Не удалось выполнить ход Шеф-Координатора");
         return null;
       } finally {
-        if (abortRef.current === controller) {
-          abortRef.current = null;
-        }
+        cancelRequestedRef.current = false;
+        if (abortRef.current === controller) abortRef.current = null;
         setRunningSinceMs(null);
         setBusyAction(null);
       }
@@ -212,12 +244,7 @@ function useChiefTurnActions(
         const res = await postCoordinatorChiefSessionReset({ reason: reason?.trim() || "Ручной сброс из UI" });
         queryClient.setQueryData(getGetCoordinatorChiefStatusQueryKey(), res);
         setChatEntries([
-          {
-            id: `sys-reset-${Date.now()}`,
-            role: "system",
-            text: "Начата новая сессия агента.",
-            timestamp: new Date().toISOString(),
-          },
+          { id: `sys-reset-${Date.now()}`, role: "system", text: "Начата новая сессия агента.", timestamp: new Date().toISOString() },
         ]);
         invalidateChiefQueries(queryClient);
         onHistoryMutated();
@@ -233,7 +260,7 @@ function useChiefTurnActions(
     [queryClient, setBusyAction, setChatEntries, onHistoryMutated],
   );
 
-  return { wakeChief, abortWake, resetSession, runningSinceMs };
+  return { wakeChief, abortWake, cancelTurn, resetSession, runningSinceMs };
 }
 
 function useChiefCardAndIntakeActions(
@@ -351,6 +378,9 @@ export interface UseChiefCoordinatorResult {
   unreadCount: number;
   busyAction: string | null;
   runningSinceMs: number | null;
+  liveTurn: ChiefLiveTurnState | null;
+  liveTurns: Record<number, ChiefLiveTurnState>;
+  streamConnected: boolean;
   chiefProfile: string;
   intakeProfile: string;
   setChiefProfile: (profileId: string) => void;
@@ -358,6 +388,7 @@ export interface UseChiefCoordinatorResult {
   markRead: () => void;
   wakeChief: (req: CoordinatorChiefWakeRequest) => Promise<CoordinatorChiefWakeResponse | null>;
   abortWake: () => void;
+  cancelTurn: (turnId?: number) => Promise<CoordinatorChiefCancelTurnResponse | null>;
   resetSession: (reason?: string) => Promise<CoordinatorChiefStatusResponse | null>;
   decideCard: (id: number, req: CoordinatorCardDecideRequest) => Promise<CoordinatorCardDecideResponse | null>;
   rebuildExpiredCard: (card: CoordinatorActionCardView) => Promise<CoordinatorChiefWakeResponse | null>;
@@ -387,13 +418,64 @@ function mergeChiefChatEntries(
   return [...historyEntries, ...pendingLocals];
 }
 
-export function useChiefCoordinator(enabled: boolean): UseChiefCoordinatorResult {
+function useChiefStreamFallbackSync(params: {
+  streamEnabled: boolean;
+  connected: boolean;
+  busyAction: string | null;
+  hasActiveLiveTurn: boolean;
+  chatEntries: ChiefChatEntry[];
+  latestTurn?: CoordinatorChiefStatusResponse["latest_turn"];
+  reconcileTurns: (turns: ReadonlyArray<{ id: number; status: string }>) => void;
+  queryClient: QueryClient;
+  bumpHistory: () => void;
+}) {
+  const {
+    streamEnabled, connected, busyAction, hasActiveLiveTurn,
+    chatEntries, latestTurn, reconcileTurns, queryClient, bumpHistory,
+  } = params;
+  React.useEffect(() => {
+    const known: Array<{ id: number; status: string }> = [];
+    for (const entry of chatEntries) {
+      if (entry.turn?.id) known.push({ id: entry.turn.id, status: entry.turn.status });
+    }
+    if (latestTurn?.id) known.push({ id: latestTurn.id, status: latestTurn.status });
+    if (known.length > 0) reconcileTurns(known);
+  }, [chatEntries, latestTurn, reconcileTurns]);
+
+  const hasRunningHistoryTurn = chatEntries.some(
+    (e) => e.role === "chief" && e.turn?.status === "running",
+  );
+  React.useEffect(() => {
+    if (!streamEnabled || connected) return;
+    if (busyAction !== "chief-wake" && !hasActiveLiveTurn && !hasRunningHistoryTurn) return;
+    const timer = setInterval(() => {
+      invalidateChiefQueries(queryClient);
+      bumpHistory();
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [streamEnabled, connected, busyAction, hasActiveLiveTurn, hasRunningHistoryTurn, queryClient, bumpHistory]);
+}
+
+export function useChiefCoordinator(
+  enabled: boolean,
+  options?: { streamEnabled?: boolean },
+): UseChiefCoordinatorResult {
   const queryClient = useQueryClient();
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
   const [localEntries, setLocalEntries] = React.useState<ChiefChatEntry[]>([]);
   const [expiredCardIds, setExpiredCardIds] = React.useState<Record<number, string>>({});
   const [historySeq, setHistorySeq] = React.useState(0);
   const unreadEvents = useCoordinatorUIStore((state) => state.chiefUnreadCount);
+  const streamEnabled = enabled && Boolean(options?.streamEnabled);
+  const bumpHistory = React.useCallback(() => setHistorySeq((n) => n + 1), []);
+
+  const stream = useChiefStream({
+    enabled: streamEnabled,
+    onTurnEnd: React.useCallback(() => {
+      invalidateChiefQueries(queryClient);
+      bumpHistory();
+    }, [queryClient, bumpHistory]),
+  });
 
   const statusQuery = useGetCoordinatorChiefStatus({
     query: { enabled, staleTime: 8_000, retry: false, refetchOnWindowFocus: false },
@@ -450,10 +532,21 @@ export function useChiefCoordinator(enabled: boolean): UseChiefCoordinatorResult
     [history.historyEntries, localEntries, isViewingActiveSession],
   );
 
-  const bumpHistory = React.useCallback(() => setHistorySeq((n) => n + 1), []);
+  useChiefStreamFallbackSync({
+    streamEnabled,
+    connected: stream.connected,
+    busyAction,
+    hasActiveLiveTurn: Boolean(stream.activeTurn),
+    chatEntries,
+    latestTurn: chiefStatus?.latest_turn,
+    reconcileTurns: stream.reconcileTurns,
+    queryClient,
+    bumpHistory,
+  });
+
   const profiles = useChiefProfilePrefs(chiefStatus);
-  const { wakeChief, abortWake, resetSession, runningSinceMs } = useChiefTurnActions(
-    queryClient, profiles.chiefProfile, setBusyAction, setLocalEntries, setExpiredCardIds, bumpHistory,
+  const { wakeChief, abortWake, cancelTurn, resetSession, runningSinceMs } = useChiefTurnActions(
+    queryClient, profiles.chiefProfile, setBusyAction, setLocalEntries, setExpiredCardIds, bumpHistory, stream.cancelTurn,
   );
   const { decideCard, enqueueIntake, resumeDispatch, resumeInterrupted } = useChiefCardAndIntakeActions(
     queryClient, setBusyAction, setExpiredCardIds,
@@ -474,7 +567,8 @@ export function useChiefCoordinator(enabled: boolean): UseChiefCoordinatorResult
     setSelectedSessionId: history.setSelectedSessionId, historySession: history.historySession,
     historyLoading: history.historyLoading, expiredCardIds,
     unreadCount: Math.max(unreadEvents, pendingCardsCount), busyAction, runningSinceMs,
-    ...profiles, markRead: markChiefRead, wakeChief, abortWake, resetSession,
+    liveTurn: stream.activeTurn, liveTurns: stream.liveTurns, streamConnected: stream.connected,
+    ...profiles, markRead: markChiefRead, wakeChief, abortWake, cancelTurn, resetSession,
     decideCard, rebuildExpiredCard, enqueueIntake, resumeDispatch, resumeInterrupted,
   };
 }
