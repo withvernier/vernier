@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	deskruntime "vernier/internal/desk/runtime"
 )
 
 func addTestWorktreeFrom(t *testing.T, repoPath, startPoint, branch string) (wtPath, head string) {
@@ -177,7 +179,7 @@ func TestProjectBranchRunnerCreatesWorktreeFromTaskTargetBranch(t *testing.T) {
 	if wtHead := gitInDir(t, sess.Worktree, "rev-parse", "HEAD"); wtHead != workHead {
 		t.Fatalf("runner worktree HEAD = %s, want feat/work HEAD %s", wtHead, workHead)
 	}
-	done := waitRunnerStatus(t, f, opAuth, sess.ID, runnerStatusExited)
+	done := waitRunnerStatus(t, f, opAuth, sess.ID, deskruntime.StatusExited)
 	if done.ExitCode == nil || *done.ExitCode != 0 {
 		t.Fatalf("expected runner exit 0, got %+v", done)
 	}
