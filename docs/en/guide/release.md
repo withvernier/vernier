@@ -14,8 +14,8 @@ Vernier releases are built from Git tags. Before tagging, confirm that all inten
 Building a local release candidate from the repository root updates the target version folder in `dist/`:
 
 ```sh
-make release VERSION=v0.4.0
-cd dist/v0.4.0
+make release VERSION=v0.4.1
+cd dist/v0.4.1
 shasum -a 256 -c checksums.txt
 ```
 
@@ -31,10 +31,10 @@ The **`Vernier-<version>-<arch>.dmg`** disk image packages the standalone `Verni
 
 ```sh
 # 1. Standalone disk image with bundled PostgreSQL 17 (default)
-make macos-dmg VERSION=v0.4.0
+make macos-dmg VERSION=v0.4.1
 
 # 2. Verify the disk image SHA-256 checksum
-shasum -a 256 -c dist/Vernier-v0.4.0-*.dmg.sha256
+(cd dist && shasum -a 256 -c Vernier-v0.4.1-*.dmg.sha256)
 
 # 3. Lightweight app build without bundled PG17 (for machines with system PG17)
 BUNDLE_POSTGRES=0 make macos-app
@@ -44,7 +44,8 @@ BUNDLE_POSTGRES=0 make macos-app
 
 - `macos/build-dmg.sh` creates a compressed `.dmg` image via standard `hdiutil` with an `/Applications` shortcut and generates a `.sha256` checksum file.
 - For public distribution to other Macs without Gatekeeper warnings, set `DEVELOPER_ID` (Apple Developer ID Application certificate) and `NOTARY_PROFILE` (`notarytool` profile). Without them, local builds use ad-hoc signing.
-- Attach `Vernier-<version>-<arch>.dmg` and its SHA-256 digest (including the entry in `checksums.txt`) to the corresponding [GitHub Release](https://github.com/withvernier/vernier/releases). See [Native macOS App](macos-app.md) for installation details and fast daily updates.
+- Before pushing a release tag, configure [the macos-release environment](https://github.com/withvernier/vernier/blob/v0.4.1/docs/config-release.md) for signing and notarization. A manual preview uses ad hoc signing.
+- Attach `Vernier-<version>-<arch>.dmg` and its separate `.dmg.sha256` file to the corresponding [GitHub Release](https://github.com/withvernier/vernier/releases). See [Native macOS App](macos-app.md) for installation details and fast daily updates.
 
 ---
 

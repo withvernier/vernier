@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.4.1]
+
+Vernier v0.4.1 protects existing Desk databases during upgrades, reduces conflicts between parallel agents, and gives operators more control over timeouts and backups.
+
+### Upgrade from v0.4.0
+
+- **Pair scripts.** Pass `--checks-passed=true` or `--checks-passed=false` to [`vrn pair finish`](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/internal/agentcli/cmd_pair.go). Omitting the flag now returns an error.
+- **Existing databases.** Desk requires a compatible `pg_dump` and enough disk space for a [verified snapshot](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/internal/desk/migration_backup.go) before applying migrations 035 and 036. Snapshots stay in `backups/pre-migration` outside scheduled rotation, even with `VRN_AUTO_BACKUP=0`.
+- **Installer mirrors.** When using `VRN_BASE_URL`, set `VRN_CHECKSUMS_SHA256` to an independently obtained digest of `checksums.txt`. [Custom mirrors](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/docs/config-release.md) require HTTPS outside loopback.
+
+### Added
+
+- [`vrn-desk config`](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/docs/config-runtime.md) shows effective settings. Add `-data DIR` to check backup status. Use an owner-only `~/.vernier/runtime.yaml` file (mode `0600`) to configure backup retention, startup timeouts, [integration and indexing limits](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/docs/config-integrations.md), and self-hosted GitHub or GitLab endpoints.
+- Operators can set [task priorities and retry limits](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/docs/config-coordinator.md), tighten project architecture thresholds, and configure [merge check and generation timeouts](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/docs/config-policy.md).
+
+### Fixed
+
+- [Parallel submissions and individual reviews](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/internal/desk/rev_floor.go) tolerate unrelated updates while still rejecting stale decisions. Single and batch merges recheck [policy and Git state](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/internal/desk/merge.go#L162).
+- [Go regression checks](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/internal/eval/regression.go) require passing results on the candidate for subtests that failed on the baseline. Evaluation logs and results use the selected Desk port.
+- [Chief](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/internal/coordinator/response.go) preserves final replies across long JSONL streams. Chat distinguishes an active session from running agents and reports actual launch outcomes.
+- Desk [redacts sensitive text and captions](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/internal/desk/review_artifact_scrub.go) before saving review artifacts and rejects writes when redaction fails.
+- The [macOS app](https://github.com/withvernier/vernier/blob/acd9e40615fb07d51f31be632ad85b64d2c0f974/macos/scripts/bundle-postgres.sh) bundles the PostgreSQL tools needed for backups. CLI and macOS startup now track database preparation progress.
+
 ## [v0.4.0]
 
 Vernier v0.4.0 introduces graduated operator autonomy (`A0-A4`), full 9-language localization, live Chief Coordinator streaming, unified `Cmd+K` Spotlight search, a Chat-First workspace, guided repository onboarding, and automated Apple Silicon `.dmg` releases.

@@ -14,8 +14,8 @@
 Локальная сборка кандидата из корня репозитория обновляет выбранную версию в каталоге `dist/`:
 
 ```sh
-make release VERSION=v0.4.0
-cd dist/v0.4.0
+make release VERSION=v0.4.1
+cd dist/v0.4.1
 shasum -a 256 -c checksums.txt
 ```
 
@@ -31,10 +31,10 @@ shasum -a 256 -c checksums.txt
 
 ```sh
 # 1. Полный автономный образ со встроенным PostgreSQL 17 (по умолчанию)
-make macos-dmg VERSION=v0.4.0
+make macos-dmg VERSION=v0.4.1
 
 # 2. Проверка SHA-256 контрольной суммы образа
-shasum -a 256 -c dist/Vernier-v0.4.0-*.dmg.sha256
+(cd dist && shasum -a 256 -c Vernier-v0.4.1-*.dmg.sha256)
 
 # 3. Облегчённая сборка приложения без встроенного PG17 (для системного PG17)
 BUNDLE_POSTGRES=0 make macos-app
@@ -44,7 +44,8 @@ BUNDLE_POSTGRES=0 make macos-app
 
 - Скрипт `macos/build-dmg.sh` собирает сжатый образ `.dmg` штатной утилитой `hdiutil` с ярлыком на `/Applications` и создаёт файл `.sha256`.
 - Для публичного распространения на другие Mac без предупреждений Gatekeeper задайте переменные `DEVELOPER_ID` (сертификат Apple Developer ID Application) и `NOTARY_PROFILE` (профиль `notarytool`). Без них локальная сборка подписывается ad-hoc.
-- Прикрепите `Vernier-<version>-<arch>.dmg` и его контрольную сумму (включая запись в `checksums.txt`) к соответствующему выпуску на [GitHub Releases](https://github.com/withvernier/vernier/releases). Подробнее об установке и быстром обновлении приложения -- в руководстве [Нативное приложение macOS](macos-app.md).
+- Перед отправкой тега настройте [окружение macos-release](https://github.com/withvernier/vernier/blob/v0.4.1/docs/config-release.md) для подписи и нотарификации. Ручная проверочная сборка использует подпись ad hoc.
+- Прикрепите `Vernier-<version>-<arch>.dmg` и отдельный файл контрольной суммы `.dmg.sha256` к соответствующему выпуску на [GitHub Releases](https://github.com/withvernier/vernier/releases). Подробнее об установке и быстром обновлении приложения -- в руководстве [Нативное приложение macOS](macos-app.md).
 
 ---
 
