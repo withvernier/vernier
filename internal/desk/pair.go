@@ -19,46 +19,11 @@ import (
 )
 
 func (a *App) pairStart(ctx context.Context, req pairStartRequest) (pairStartResponse, error) {
-	if a.project == "" {
-		return pairStartResponse{}, problem("Режим pair доступен только для подключённого рабочего проекта")
-	}
-	repoKey := strings.TrimSpace(req.Repo)
-	if repoKey == "" {
-		repoKey = a.project
-	}
-	if repoKey != a.project {
-		return pairStartResponse{}, problem("Репозиторий не совпадает с подключённым рабочим проектом")
-	}
-	repo, ok := a.repoForBranch(repoKey, a.activeBranch())
-	if !ok {
-		return pairStartResponse{}, problem("Репозиторий не подключен")
-	}
-
-	title, normPaths, err := validatePairStartScope(ctx, req.Title, req.Paths)
+	prepared, err := runtime.PreparePairStart(ctx, runtime.PairStartInput{Project: a.project, Repo: req.Repo, Title: req.Title, Paths: req.Paths, Holder: req.Holder, Root: req.Root, Branch: req.Branch, BaseSHA: req.BaseSHA}, a.activeBranch(), a.repoForBranch, checkNoSecrets, parseHolder)
 	if err != nil {
 		return pairStartResponse{}, err
 	}
-
-	holderRaw := strings.TrimSpace(req.Holder)
-	if holderRaw == "" {
-		holderRaw = "operator"
-	}
-	holder, err := parseHolder(holderRaw, false)
-	if err != nil {
-		return pairStartResponse{}, err
-	}
-
-	root := strings.TrimSpace(req.Root)
-	branch := strings.TrimSpace(req.Branch)
-	sha, err := repo.WorktreeHead(ctx, root, branch)
-	if err != nil {
-		return pairStartResponse{}, problem(err.Error())
-	}
-	baseSHA := strings.TrimSpace(req.BaseSHA)
-	if baseSHA != "" && baseSHA != sha {
-		return pairStartResponse{}, problem("base_sha не совпадает с HEAD рабочего дерева")
-	}
-	baseSHA = sha
+	repoKey, title, normPaths, holder, root, branch, baseSHA := prepared.RepoKey, prepared.Title, prepared.Paths, prepared.Holder, prepared.Root, prepared.Branch, prepared.BaseSHA
 
 	txCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -134,24 +99,6 @@ func (a *App) pairStart(ctx context.Context, req pairStartRequest) (pairStartRes
 	}
 	a.publishEvent(StreamEvent{Rev: resp.Rev, Kind: "pair_start", Task: resp.TaskID})
 	return resp, nil
-}
-
-func validatePairStartScope(ctx context.Context, rawTitle string, paths []string) (string, []string, error) {
-	title := strings.TrimSpace(rawTitle)
-	if title == "" || len([]rune(title)) > 160 {
-		return "", nil, problem("Укажите название задачи до 160 символов")
-	}
-	if err := checkNoSecrets(ctx, title); err != nil {
-		return "", nil, err
-	}
-	if len(paths) == 0 {
-		return "", nil, problem("Укажите хотя бы один разрешённый путь (paths)")
-	}
-	normPaths, err := gitcheck.NormalizeScope(paths)
-	if err != nil {
-		return "", nil, problem(err.Error())
-	}
-	return title, normPaths, nil
 }
 
 func (w work) checkPairStartScope(q *dbgen.Queries, repoKey, root, branch string, paths []string) error {
