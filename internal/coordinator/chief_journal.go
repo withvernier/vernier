@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -88,16 +87,13 @@ func (n *ChiefJournalNote) UnmarshalJSON(data []byte) error {
 		Refs         []string `json:"refs"`
 		Pinned       bool     `json:"pinned"`
 	}
-	dec := json.NewDecoder(bytes.NewReader(trimmed))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&raw); err != nil {
+	if err := decodeOutputJSON(trimmed, &raw, false); err != nil {
+		if err == errTrailingOutput {
+			return errors.New("trailing data in journal_note")
+		}
 		return err
 	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return errors.New("trailing data in journal_note")
-	}
-	body := firstNonEmpty(strings.TrimSpace(raw.BodyMarkdown), strings.TrimSpace(raw.Body), strings.TrimSpace(raw.Text))
+	body := firstNonEmpty(raw.BodyMarkdown, raw.Body, raw.Text)
 	*n = ChiefJournalNote{
 		Title:        strings.TrimSpace(raw.Title),
 		BodyMarkdown: body,
@@ -355,19 +351,20 @@ func BuildJournalDigestPromptForLocale(entryDate, kind string, factsJSON []byte,
 
 // ParseJournalDigestOutput parses an ephemeral Chief digest response into ChiefDigestOutput.
 func ParseJournalDigestOutput(raw string) (ChiefDigestOutput, error) {
-	payload, err := extractJournalDigestPayload(raw)
-	if err != nil {
-		return ChiefDigestOutput{}, err
+	text := outputText(raw)
+	if text == "" {
+		return ChiefDigestOutput{}, errors.New("пустой ответ генератора итога дня")
+	}
+	payload, ok := chiefPayload(text, "vrn-journal")
+	if !ok {
+		return ChiefDigestOutput{}, errors.New("в ответе отсутствует JSON-блок ```vrn-journal")
 	}
 	var out ChiefDigestOutput
-	dec := json.NewDecoder(bytes.NewReader([]byte(payload)))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&out); err != nil {
+	if err := decodeOutputJSON([]byte(payload), &out, false); err != nil {
+		if err == errTrailingOutput {
+			return ChiefDigestOutput{}, errors.New("некорректный JSON vrn-journal: лишние данные")
+		}
 		return ChiefDigestOutput{}, fmt.Errorf("некорректный JSON vrn-journal: %w", err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return ChiefDigestOutput{}, errors.New("некорректный JSON vrn-journal: лишние данные")
 	}
 	out.Title = truncateUTF8Bytes(strings.TrimSpace(out.Title), MaxChiefJournalTitleBytes)
 	out.BodyMarkdown = strings.TrimSpace(out.BodyMarkdown)
@@ -379,26 +376,4 @@ func ParseJournalDigestOutput(raw string) (ChiefDigestOutput, error) {
 	}
 	out.Refs = collectUniqueJournalRefs(out.Refs, out.Title, out.BodyMarkdown)
 	return out, nil
-}
-
-func extractJournalDigestPayload(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", errors.New("пустой ответ генератора итога дня")
-	}
-	var env struct {
-		Result string `json:"result"`
-	}
-	if strings.HasPrefix(trimmed, "{") && json.Unmarshal([]byte(trimmed), &env) == nil && strings.TrimSpace(env.Result) != "" {
-		trimmed = strings.TrimSpace(env.Result)
-	}
-	for _, tag := range []string{"vrn-journal", "json"} {
-		if block, ok := extractFencedBlock(trimmed, tag); ok {
-			return block, nil
-		}
-	}
-	if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-		return trimmed, nil
-	}
-	return "", errors.New("в ответе отсутствует JSON-блок ```vrn-journal")
 }

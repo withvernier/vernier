@@ -1,11 +1,9 @@
 package coordinator
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"sync"
 
@@ -160,15 +158,13 @@ func ValidateAndNormalizeChiefTurnOutputJSON(payload []byte) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("chief vrn-actions schema init: %w", err)
 	}
-	doc, err := decodeStrictSingleJSON(payload, false)
-	if err != nil {
+	var doc any
+	if err := decodeActionsJSON(payload, &doc, false); err != nil {
 		return nil, err
 	}
 	if err := resolved.Validate(doc); err != nil {
 		// Report missing fields before the validator's first error, which may be an unrelated extra property.
-		root, _ := doc.(map[string]any)
-		cards, _ := root["action_cards"].([]any)
-		for i, raw := range cards {
+		for i, raw := range chiefActionCards(doc) {
 			card, ok := raw.(map[string]any)
 			if !ok {
 				break
@@ -184,8 +180,8 @@ func ValidateAndNormalizeChiefTurnOutputJSON(payload []byte) ([]byte, error) {
 	if !hasStringActionCardRationale(doc) {
 		return payload, nil
 	}
-	normDoc, err := decodeStrictSingleJSON(payload, true)
-	if err != nil {
+	var normDoc any
+	if err := decodeActionsJSON(payload, &normDoc, true); err != nil {
 		return nil, err
 	}
 	normalizeChiefActionCardRationales(normDoc)
@@ -196,36 +192,25 @@ func ValidateAndNormalizeChiefTurnOutputJSON(payload []byte) ([]byte, error) {
 	return normalized, nil
 }
 
-func decodeStrictSingleJSON(payload []byte, useNumber bool) (any, error) {
-	var doc any
-	dec := json.NewDecoder(bytes.NewReader(payload))
-	if useNumber {
-		dec.UseNumber()
+func decodeActionsJSON(payload []byte, dst any, useNumber bool) error {
+	if err := decodeOutputJSON(payload, dst, useNumber); err != nil {
+		if err == errTrailingOutput {
+			return errors.New("invalid vrn-actions JSON: trailing data")
+		}
+		return fmt.Errorf("invalid vrn-actions JSON: %w", err)
 	}
-	if err := dec.Decode(&doc); err != nil {
-		return nil, fmt.Errorf("invalid vrn-actions JSON: %w", err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
-		return nil, errors.New("invalid vrn-actions JSON: trailing data")
-	}
-	return doc, nil
+	return nil
+}
+
+func chiefActionCards(doc any) []any {
+	root, _ := doc.(map[string]any)
+	cards, _ := root["action_cards"].([]any)
+	return cards
 }
 
 func hasStringActionCardRationale(doc any) bool {
-	root, ok := doc.(map[string]any)
-	if !ok {
-		return false
-	}
-	cards, ok := root["action_cards"].([]any)
-	if !ok {
-		return false
-	}
-	for _, item := range cards {
-		card, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
+	for _, item := range chiefActionCards(doc) {
+		card, _ := item.(map[string]any)
 		if _, ok := card["rationale"].(string); ok {
 			return true
 		}
@@ -234,19 +219,8 @@ func hasStringActionCardRationale(doc any) bool {
 }
 
 func normalizeChiefActionCardRationales(doc any) {
-	root, ok := doc.(map[string]any)
-	if !ok {
-		return
-	}
-	cards, ok := root["action_cards"].([]any)
-	if !ok {
-		return
-	}
-	for _, item := range cards {
-		card, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
+	for _, item := range chiefActionCards(doc) {
+		card, _ := item.(map[string]any)
 		s, ok := card["rationale"].(string)
 		if !ok {
 			continue
