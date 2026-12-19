@@ -56,6 +56,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
     var isCoordinatorSyncing = false
     var dockBadgeCount = 0
 
+    var automationTasks: [UUID: Task<Void, Never>] = [:]
     private var bootTask: Task<Void, Never>?
     private var bootGeneration: UInt64 = 0
     private var onActivate: ((VernierProjectWindowController) -> Void)?
@@ -459,6 +460,8 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
     }
 
     func stopDesk() {
+        for task in automationTasks.values { task.cancel() }
+        automationTasks.removeAll()
         bootTask?.cancel()
         bootTask = nil
         deskManager.stopIfOwned()

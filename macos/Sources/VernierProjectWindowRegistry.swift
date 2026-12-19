@@ -73,6 +73,26 @@ final class ProjectWindowRegistry {
         return orderedControllers.last
     }
 
+    func automationTarget(for request: VernierRoute, recents: [String]) -> VernierProjectWindowController? {
+        if let key = request.project {
+            if let open = orderedControllers.first(where: { $0.notificationWindow == .secondary(key) }) {
+                return open.projectDirectory == nil ? nil : open
+            }
+            guard let known = recents.first(where: { VernierRoute.projectKey($0) == key }),
+                  known.hasPrefix("/"), directoryChecker(known),
+                  LegacyDataMigrator.canonicalPath(known) == known else { return nil }
+            return openOrFocus(repoPath: known)
+        }
+        if let current = mostRecentController {
+            if current.projectDirectory != nil { return current }
+            if current.isDemo && (request.action == .search || request.action == .show) { return current }
+            return nil
+        }
+        let choices = VernierRecentDocuments.closedRecentRepos(allRecents: recents, openRepos: [])
+        guard choices.count == 1 else { return nil }
+        return openOrFocus(repoPath: choices[0])
+    }
+
     func isRepoOpen(_ repoPath: String) -> Bool {
         controller(forRepoPath: repoPath) != nil
     }
@@ -287,6 +307,7 @@ final class ProjectWindowRegistry {
         appDelegate?.rebuildRecentReposMenu()
         appDelegate?.rebuildStatusBarMenu()
         appDelegate?.updateDockBadge()
+        appDelegate?.publishWidgetSnapshot()
     }
 
     func closeController(_ controller: VernierProjectWindowController) {
@@ -311,6 +332,7 @@ final class ProjectWindowRegistry {
         appDelegate?.rebuildRecentReposMenu()
         appDelegate?.rebuildStatusBarMenu()
         appDelegate?.updateDockBadge()
+        appDelegate?.publishWidgetSnapshot()
     }
 
     func stopAllForTermination() {
@@ -478,6 +500,7 @@ final class ProjectWindowRegistry {
         appDelegate?.rebuildRecentReposMenu()
         appDelegate?.rebuildStatusBarMenu()
         appDelegate?.updateDockBadge()
+        appDelegate?.publishWidgetSnapshot()
         return controller
     }
 

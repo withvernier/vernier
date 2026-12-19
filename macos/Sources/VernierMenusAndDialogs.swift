@@ -550,6 +550,8 @@ extension VernierAppDelegate {
         let branches = deskMenu.addCommand(t("menu.desk.agentWorkspace"), symbol: "arrow.triangle.branch", action: #selector(menuOpenAgentWorkspace), key: "e")
         branches.keyEquivalentModifierMask = [.command, .shift]
         branches.target = self
+        deskMenu.addItem(.separator())
+        addAutomationMenu(to: deskMenu, locale: locale)
         deskItem.submenu = deskMenu
         return deskItem
     }

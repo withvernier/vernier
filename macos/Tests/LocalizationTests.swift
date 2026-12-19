@@ -405,6 +405,46 @@ private func checkCommandSymbols(_ menu: NSMenu) throws {
 }
 
 @MainActor
+private func testGlobalShortcutMenu() throws {
+    let (defaults, suite) = makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    try XCTAssertEqual(SearchShortcut.saved(in: defaults), .optionSpace)
+    try XCTAssertEqual(SearchShortcut.optionSpace.keys?.code, 49)
+    try XCTAssertEqual(SearchShortcut.optionSpace.keys?.modifiers, 1 << 11)
+    try XCTAssertNil(SearchShortcut.off.keys)
+    let combinations = SearchShortcut.allCases.compactMap { choice in
+        choice.keys.map { [$0.code, $0.modifiers] }
+    }
+    try XCTAssertEqual(Set(combinations).count, 3)
+    for choice in SearchShortcut.allCases {
+        defaults.set(choice.rawValue, forKey: SearchShortcut.preference)
+        try XCTAssertEqual(SearchShortcut.saved(in: defaults), choice)
+    }
+    let delegate = VernierAppDelegate()
+    for locale in VernierL10n.supportedLocales {
+        delegate.buildMainMenu(locale: locale)
+        let menu = try XCTUnwrap(NSApp.mainMenu?.item(at: 3)?.submenu)
+        let copy = try XCTUnwrap(menu.items.first { $0.action == #selector(VernierAppDelegate.copyTaskLink) })
+        try XCTAssertTrue(copy.target === delegate)
+        try XCTAssertEqual(copy.keyEquivalent, "c")
+        try XCTAssertEqual(copy.keyEquivalentModifierMask, [.shift, .command])
+        let search = try XCTUnwrap(menu.items.first { $0.action == #selector(VernierAppDelegate.menuOpenSearch) })
+        try XCTAssertEqual(search.keyEquivalent, "k")
+        let choices = try XCTUnwrap(menu.items.compactMap(\.submenu).first {
+            $0.items.first?.action == #selector(VernierAppDelegate.selectShortcut(_:))
+        })
+        try XCTAssertEqual(choices.items.compactMap { $0.representedObject as? String }, SearchShortcut.allCases.map(\.rawValue))
+        try XCTAssertTrue(choices.items.allSatisfy { $0.target === delegate })
+        try XCTAssertEqual(choices.items.filter { $0.state == .on }.count, 1)
+        if locale == "ru" {
+            try XCTAssertEqual(choices.title, "Глобальный поиск")
+            try XCTAssertEqual(copy.title, "Скопировать ссылку на задачу")
+        }
+    }
+    print("PASS global shortcuts, menu and preferences")
+}
+
+@MainActor
 private func testNativeProjectMenu() throws {
     let delegate = VernierAppDelegate()
     for locale in VernierL10n.supportedLocales {
@@ -488,6 +528,8 @@ struct LocalizationTests {
         try testCatalogParityAndPlaceholders()
         try testXCStringsAndInfoPlist(xcstringsPath: xcstringsPath, plistPath: plistPath)
         try testNativeMenusAndBootScreenHTML()
+        try testGlobalShortcutMenu()
+        if CommandLine.arguments.dropFirst(3).first == "--menus-only" { return }
         try testNativeProjectMenu()
         try await testWKWebViewLocaleBridgeAndSync()
     }

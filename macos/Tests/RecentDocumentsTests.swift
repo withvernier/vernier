@@ -282,6 +282,8 @@ private func testInfoPlistDocumentTypes(plistPath: String) throws {
     let data = try Data(contentsOf: URL(fileURLWithPath: plistPath))
     let raw = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
     let dict = try XCTUnwrap(raw as? [String: Any], "Info.plist root must be a dictionary")
+    let schemes = try XCTUnwrap(dict["CFBundleURLTypes"] as? [[String: Any]])
+    try XCTAssertEqual(schemes.first?["CFBundleURLSchemes"] as? [String], ["vernier"])
     let docTypes = try XCTUnwrap(dict["CFBundleDocumentTypes"] as? [[String: Any]], "CFBundleDocumentTypes missing")
     try XCTAssertFalse(docTypes.isEmpty, "CFBundleDocumentTypes must not be empty")
 
@@ -295,6 +297,120 @@ private func testInfoPlistDocumentTypes(plistPath: String) throws {
     try XCTAssertEqual(folderEntry["CFBundleTypeName"] as? String, "Repository Folder", "CFBundleTypeName")
     try XCTAssertEqual(folderEntry["CFBundleTypeRole"] as? String, "Viewer", "CFBundleTypeRole")
     try XCTAssertEqual(folderEntry["LSHandlerRank"] as? String, "Alternate", "LSHandlerRank")
+}
+
+private func testAutomationRoutes() throws {
+    let key = VernierRoute.projectKey("/private/alpha")
+    let task = VernierRoute(.task(123), project: key)
+    try XCTAssertEqual(task.url?.absoluteString, "vernier://task/123?project=\(key)")
+    let draft = try XCTUnwrap(VernierDraft(title: "It’s + & # ?", body: "Строка\n🚀 \"' </script>"))
+    for route in [task, VernierRoute(.show, project: key), VernierRoute(.search),
+                  VernierRoute(.compose(draft)), VernierRoute(.compose(draft), project: key)] {
+        let url = try XCTUnwrap(route.url)
+        try XCTAssertEqual(VernierRoute.parse(url), route)
+        try XCTAssertFalse(url.absoluteString.contains("alpha"))
+    }
+    for kind in ["entity", "diff", "spec"] {
+        try XCTAssertEqual(VernierRoute.sheetTask("\(kind):VRN-123"), 123)
+    }
+    for invalid in ["doc:VRN-1", "entity:MAIL-1", "entity:VRN-1:VRN-2", "spec:VRN-01", "diff:VRN-0"] {
+        try XCTAssertTrue(VernierRoute.sheetTask(invalid) == nil)
+    }
+    try XCTAssertEqual(VernierRoute.parse(try XCTUnwrap(URL(string: "vernier://task/42"))), VernierRoute(.task(42)))
+}
+
+private func testBlockedLinks() throws {
+    let key = VernierRoute.projectKey("/private/beta")
+    for value in [
+        "file:///tmp", "https://task/42", "javascript:alert(1)", "vernier:///task/42",
+        "vernier://task/0", "vernier://task/-1", "vernier://task/9007199254740992",
+        "vernier://task/42/", "vernier://task/../42", "vernier://task/%34%32",
+        "vernier://task/42%2Fetc", "vernier://t%61sk/42", "vernier://task/42#msg-1",
+        "vernier://user:pass@task/42", "vernier://task:8791/42", "vernier://task:/42",
+        "vernier://task/42?project=/tmp", "vernier://show?project=", "vernier://show?project=\(key)0",
+        "vernier://show?project=\(key)&project=\(key)", "vernier://new?title=x&%74itle=y",
+        "vernier://new?files=file:///etc", "vernier://new?body=%00", "vernier://new?title=%0A",
+        "vernier://new?submit=true", "vernier://new?title=" + String(repeating: "a", count: 161),
+        "vernier://open?url=http://localhost", "vernier://search/foo", "vernier://search?cmd=refresh"
+    ] {
+        let url = try XCTUnwrap(URL(string: value))
+        try XCTAssertTrue(VernierRoute.parse(url) == nil, value)
+    }
+}
+
+private func testSharedAttachments() throws {
+    let limit = String(repeating: "🚀", count: 160)
+    try XCTAssertTrue(VernierDraft(title: limit, body: "") != nil)
+    try XCTAssertTrue(VernierDraft(title: limit + "a", body: "") == nil)
+    let source = "a\tb 👩‍💻"
+    let shared = try XCTUnwrap(VernierDraft.shared(title: source, body: source, files: []))
+    try XCTAssertEqual(shared.title, "a b 👩‍💻")
+    try XCTAssertEqual(shared.body, source)
+    let long = String(repeating: "👩‍💻", count: 120)
+    let fallback = try XCTUnwrap(VernierDraft.shared(title: long, body: long, files: []))
+    try XCTAssertEqual(fallback.body, long)
+    try XCTAssertEqual(fallback.title, "")
+    try XCTAssertTrue(VernierDraft.shared(title: "x", body: "\u{0}", files: []) == nil)
+    try withTempDir { root in
+        let file = root.appendingPathComponent("пример.txt")
+        let symlink = root.appendingPathComponent("alias")
+        try Data("Hello".utf8).write(to: file)
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: file)
+        func draft(_ files: [URL]) -> VernierDraft? { VernierDraft(title: "Review", body: "", files: files) }
+        let eight = try XCTUnwrap(draft(Array(repeating: file, count: 8)))
+        let loaded = try eight.attachments()
+        try XCTAssertEqual(loaded.count, 8)
+        try XCTAssertEqual(loaded.first?.name, "пример.txt")
+        try XCTAssertEqual(loaded.first?.base64, "SGVsbG8=")
+        try XCTAssertTrue(VernierRoute(.compose(eight)).url == nil, "no files in URL")
+        try XCTAssertTrue(draft(Array(repeating: file, count: 9)) == nil)
+        try XCTAssertTrue(draft([URL(string: "https://example.test/a")!]) == nil)
+        for rejected in [symlink, root] {
+            let item = try XCTUnwrap(draft([rejected]))
+            try XCTAssertTrue((try? item.attachments()) == nil)
+        }
+        try Data(count: VernierDraft.maxBytes / 2 + 1).write(to: file)
+        let pair = try XCTUnwrap(draft([file, file]))
+        try XCTAssertTrue((try? pair.attachments()) == nil, "enforce aggregate limit")
+    }
+}
+
+@MainActor
+private func testAutomationProjectAndWidget() throws {
+    try withTempDir { root in
+        let suite = "vrn.test.automation.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let registry = ProjectWindowRegistry(defaults: defaults, autoStartOnOpen: false, isPortAvailable: { _ in true })
+        defer { for item in registry.orderedControllers { registry.closeController(item) } }
+        let paths = try ["one", "two"].map { name in
+            let url = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+            return LegacyDataMigrator.canonicalPath(url.path)
+        }
+        let search = VernierRoute(.search)
+        try XCTAssertTrue(registry.automationTarget(for: search, recents: paths) == nil)
+        let first = try XCTUnwrap(registry.automationTarget(for: search, recents: [paths[0]]))
+        let second = try XCTUnwrap(registry.openOrFocus(repoPath: paths[1]))
+        let key = VernierRoute.projectKey(paths[0])
+        let target = VernierRoute(.task(77), project: key)
+        try XCTAssertTrue(registry.automationTarget(for: search, recents: []) === second)
+        try XCTAssertTrue(registry.automationTarget(for: target, recents: []) === first)
+        let unknown = VernierRoute(.show, project: VernierRoute.projectKey(root.path))
+        try XCTAssertTrue(registry.automationTarget(for: unknown, recents: paths) == nil)
+        first.menuPendingItems = [MenuQueueItem(code: "VRN-77", title: "hidden", subtitle: "")]
+        first.statusReportedActiveRunsCount = 4
+        first.dockBadgeCount = 17 // Native menus only show the first eight.
+        let snapshot = VernierAppDelegate.widgetSnapshot(first)
+        try XCTAssertEqual(snapshot["task"] as? Int, 77)
+        try XCTAssertEqual(snapshot["active"] as? Int, 4)
+        try XCTAssertEqual(snapshot["pending"] as? Int, 17)
+        try XCTAssertEqual(snapshot["project"] as? String, key)
+        try XCTAssertEqual(VernierAppDelegate.widgetSnapshot(nil)["task"] as? Int, 0)
+        registry.closeController(first)
+        try XCTAssertTrue(registry.automationTarget(for: target, recents: []) == nil)
+        try XCTAssertEqual(registry.automationTarget(for: target, recents: paths)?.repoPath, paths[0])
+    }
 }
 
 @main
@@ -311,6 +427,10 @@ struct RecentDocumentsTests {
         }
 
         let harness = TestHarness()
+        harness.run("AutomationRoutes") { try testAutomationRoutes() }
+        harness.run("BlockedLinks") { try testBlockedLinks() }
+        harness.run("SharedAttachments") { try testSharedAttachments() }
+        harness.run("AutomationProjectAndWidget") { try testAutomationProjectAndWidget() }
         harness.run("NormalizeFolderURLs") { try testNormalizeFolderURLs() }
         harness.run("ClosedRecentRepos") { try testClosedRecentRepos() }
         harness.run("BuildDockMenuEntries") { try testBuildDockMenuEntries() }
