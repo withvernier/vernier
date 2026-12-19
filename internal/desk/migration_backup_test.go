@@ -170,6 +170,8 @@ func TestMigrationBackupProjectRestart(t *testing.T) {
 		mustExec(t, ctx, a.db, "DELETE FROM desk_extra_migrations WHERE version_id=31")
 		mustExec(t, ctx, a.db, "ALTER TABLE coordinator_turn DROP COLUMN operator_instruction")
 	}()
+	startupDir := t.TempDir()
+	t.Setenv("VRN_DESK_STARTUP_DIR", startupDir)
 	func() {
 		a := open()
 		defer a.Close()
@@ -181,12 +183,24 @@ func TestMigrationBackupProjectRestart(t *testing.T) {
 		assertRowInt(t, ctx, a.db, "SELECT count(*) FROM desk_extra_migrations WHERE version_id=31", 1)
 		mustExec(t, ctx, a.db, "SELECT operator_instruction FROM coordinator_turn")
 	}()
+	for _, phase := range []string{"backup", "verify", "migrate", "complete"} {
+		if info, err := os.Stat(filepath.Join(startupDir, phase)); err != nil || !info.IsDir() {
+			t.Fatalf("startup marker %s: %v", phase, err)
+		}
+	}
+	startupDir = t.TempDir()
+	t.Setenv("VRN_DESK_STARTUP_DIR", startupDir)
 	a := open()
 	defer a.Close()
 	migrationSnapshots(t, root, 1)
+	if entries, err := os.ReadDir(startupDir); err != nil || len(entries) != 0 {
+		t.Fatalf("no pending migration, got startup markers %v (%v)", entries, err)
+	}
 }
 
 func TestMigrationBackupFailureStopsUpgrade(t *testing.T) {
+	startupDir := t.TempDir()
+	t.Setenv("VRN_DESK_STARTUP_DIR", startupDir)
 	ctx := t.Context()
 	a, root := migrationFixture(t, 0, nil)
 	if err := os.WriteFile(filepath.Join(root, "backups"), []byte("blocked"), 0600); err != nil {
@@ -199,6 +213,9 @@ func TestMigrationBackupFailureStopsUpgrade(t *testing.T) {
 	assertRowInt(t, ctx, a.db, "SELECT (to_regclass('ctx_next.goose_db_version') IS NULL)::int", 1)
 	assertRowInt(t, ctx, a.db, "SELECT (to_regclass('ctx_next.reply') IS NULL)::int", 1)
 	assertUpgradeData(t, a)
+	if _, err := os.Stat(filepath.Join(startupDir, "migrate")); !os.IsNotExist(err) {
+		t.Fatalf("failed backup must not announce migration: %v", err)
+	}
 }
 
 func TestMigrationBackupRetainedAfterFailure(t *testing.T) {

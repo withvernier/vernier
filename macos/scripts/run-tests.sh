@@ -24,6 +24,17 @@ swiftc \
 
 "$DESK_BIN"
 
+STARTUP_BIN="$TMP_DIR/desk-startup-tests"
+swiftc \
+  -parse-as-library \
+  -warnings-as-errors \
+  -target "$SWIFT_TARGET" \
+  "$MACOS_DIR/Sources/DeskStartupReadiness.swift" \
+  "$MACOS_DIR/Tests/DeskStartupTests.swift" \
+  -o "$STARTUP_BIN"
+
+"$STARTUP_BIN"
+
 shopt -s nullglob
 SWIFT_SOURCES=("$MACOS_DIR"/Sources/*.swift)
 shopt -u nullglob

@@ -212,6 +212,6 @@ extension VernierL10nCatalog {
         "desk.error.exitedTitle": "組み込み vrn-desk が終了しました（コード {status}）",
         "desk.error.exitedDetail": "選択したリポジトリを確認するか、データディレクトリが別の Vernier プロセスで使用されていないか確認してください。",
         "desk.error.timeoutTitle": "vrn-desk の起動待ちがタイムアウトしました",
-        "desk.error.timeoutDetail": "サーバーが 25 秒以内に {url} で応答しませんでした。起動したプロセスを停止しました。",
+        "desk.error.timeoutDetail": "{url} でサーバーからの応答を待機中にタイムアウトしました。起動したプロセスを停止しました。",
     ]
 }

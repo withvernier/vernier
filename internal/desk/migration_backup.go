@@ -14,8 +14,7 @@ import (
 // The caller holds desk.lock and has checked both project and schema version.
 func (a *App) migrateOnOpen(ctx context.Context, root string, exists bool) error {
 	if !exists {
-		_, err := a.migrate(ctx)
-		return err
+		return a.applyStartupMigrations(ctx)
 	}
 	pending, err := a.migrationsPending(ctx)
 	if err != nil {
@@ -31,10 +30,52 @@ func (a *App) migrateOnOpen(ctx context.Context, root string, exists bool) error
 		return fmt.Errorf("миграция не начата, не удалось сохранить резервную копию: %w", err)
 	}
 	log.Printf("Резервная копия перед миграцией: %s", dir)
-	if _, err := a.migrate(ctx); err != nil {
+	if err := a.applyStartupMigrations(ctx); err != nil {
 		return fmt.Errorf("ошибка миграции, резервная копия сохранена в %s: %w", dir, err)
 	}
 	return nil
+}
+
+func (a *App) applyStartupMigrations(ctx context.Context) error {
+	markStartupPhase("migrate")
+	if _, err := a.migrate(ctx); err != nil {
+		return err
+	}
+	markStartupPhase("complete")
+	return nil
+}
+
+// Startup clients own the private directory and can leave at any point. The
+// markers are optional diagnostics and do not participate in backup durability.
+func markStartupPhase(phase string) string {
+	dir := os.Getenv("VRN_DESK_STARTUP_DIR")
+	if dir == "" {
+		return ""
+	}
+	marker := filepath.Join(dir, phase)
+	if err := os.Mkdir(marker, 0700); err != nil {
+		return ""
+	}
+	return marker
+}
+
+func watchStartupDumpGrowth(ctx context.Context, dumpPath, marker string) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	var size int64
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			if dump, err := os.Stat(dumpPath); err == nil && dump.Size() > size {
+				size = dump.Size()
+				if err := os.Chtimes(marker, now, now); err != nil {
+					return
+				}
+			}
+		}
+	}
 }
 
 func (a *App) migrationsPending(ctx context.Context) (bool, error) {
@@ -90,9 +131,15 @@ func (a *App) backupBeforeMigration(ctx context.Context, root string) (string, e
 		return "", err
 	}
 	defer os.RemoveAll(tmp)
+	if marker := markStartupPhase("backup"); marker != "" {
+		progressCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		go watchStartupDumpGrowth(progressCtx, filepath.Join(tmp, BackupDumpFile+".tmp"), marker)
+	}
 	if _, err := createRunningBackup(ctx, root, bin, BackupCreateOptions{BackupDir: tmp}); err != nil {
 		return "", err
 	}
+	markStartupPhase("verify")
 	manifest, err := BackupVerify(ctx, tmp)
 	if err != nil {
 		return "", err

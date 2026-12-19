@@ -309,7 +309,9 @@ final class DeskProcessManager {
         )
     }
 
-    private func makeDeskProcess(helperURL: URL, dataDir: String, selectedRepo: String) -> (Process, Pipe) {
+    private func makeDeskProcess(
+        helperURL: URL, dataDir: String, selectedRepo: String, startupDir: URL?
+    ) -> (Process, Pipe) {
         let proc = Process()
         proc.executableURL = helperURL
         proc.arguments = DeskProcessHelpers.buildDeskArguments(
@@ -319,7 +321,9 @@ final class DeskProcessManager {
             devLiveUIDir: devLiveUIDir,
             liveUIIndexExists: { FileManager.default.fileExists(atPath: $0) }
         )
-        proc.environment = buildChildEnvironment()
+        var environment = buildChildEnvironment()
+        environment["VRN_DESK_STARTUP_DIR"] = startupDir?.path
+        proc.environment = environment
 
         let pipe = Pipe()
         proc.standardOutput = pipe
@@ -372,7 +376,11 @@ final class DeskProcessManager {
             return .cancelled
         }
 
-        let (proc, pipe) = makeDeskProcess(helperURL: helperURL, dataDir: dataDir, selectedRepo: selectedRepo)
+        let startupDir = DeskStartupReadiness.makeProgressDirectory()
+        defer {
+            if let startupDir { try? FileManager.default.removeItem(at: startupDir) }
+        }
+        let (proc, pipe) = makeDeskProcess(helperURL: helperURL, dataDir: dataDir, selectedRepo: selectedRepo, startupDir: startupDir)
         let ring = self.logs
         let readHandle = pipe.fileHandleForReading
         readHandle.readabilityHandler = { handle in
@@ -401,6 +409,7 @@ final class DeskProcessManager {
         self.childProcess = proc
         self.childPipeReadHandle = readHandle
         self.ownsServer = true
+        lifecycleState.pendingLegacyImport = legacyImport
 
         return await awaitBundledDeskStartup(
             proc: proc,
@@ -410,7 +419,8 @@ final class DeskProcessManager {
             selectedRepo: selectedRepo,
             usingDefaultDir: usingDefaultDir,
             preferIsolated: effectivePreferIsolated,
-            legacyImport: legacyImport
+            legacyImport: legacyImport,
+            startupDir: startupDir
         )
     }
 

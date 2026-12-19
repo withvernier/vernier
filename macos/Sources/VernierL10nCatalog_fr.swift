@@ -212,6 +212,6 @@ extension VernierL10nCatalog {
         "desk.error.exitedTitle": "vrn-desk intégré s'est arrêté (code {status})",
         "desk.error.exitedDetail": "Vérifiez le dépôt sélectionné ou assurez-vous que le répertoire de données n'est pas utilisé par un autre processus Vernier.",
         "desk.error.timeoutTitle": "Délai d'attente dépassé pour vrn-desk",
-        "desk.error.timeoutDetail": "Le serveur n'a pas répondu sur {url} sous 25 secondes. Le processus lancé a été arrêté.",
+        "desk.error.timeoutDetail": "Le serveur n'a pas répondu à temps sur {url}. Le processus lancé a été arrêté.",
     ]
 }

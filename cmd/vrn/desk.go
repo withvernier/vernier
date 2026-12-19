@@ -228,12 +228,16 @@ func runDeskRestart(ctx context.Context, port int, args []string, out io.Writer)
 	if stopErr != nil && !errors.Is(stopErr, errDeskNotRunning) {
 		return stopErr
 	}
-	pid, logPath, exitCh, err := startDeskBackgroundFn(bin, forwarded, effectivePort)
+	startupDir, _ := os.MkdirTemp("", "vrn-desk-startup-")
+	if startupDir != "" {
+		defer os.RemoveAll(startupDir)
+	}
+	pid, logPath, exitCh, err := startDeskBackgroundFn(bin, forwarded, effectivePort, startupDir)
 	if err != nil {
 		return err
 	}
 	probeCtx := withProbeDataDir(ctx, extractDataDirFromArgs(forwarded))
-	rev, err := waitDeskReady(probeCtx, effectivePort, exitCh, deskReadyTimeout)
+	rev, err := waitDeskReadyWithProgress(probeCtx, effectivePort, exitCh, startupDir, deskReadyTimeout)
 	if err != nil {
 		_ = json.NewEncoder(out).Encode(map[string]any{
 			"ok":           false,
@@ -273,7 +277,7 @@ func deskLogFilePath(port int) string {
 	return filepath.Join(dir, fmt.Sprintf("vrn-desk-%d.log", port))
 }
 
-func startDeskBackground(bin string, args []string, port int) (int, string, <-chan error, error) {
+func startDeskBackground(bin string, args []string, port int, startupDir string) (int, string, <-chan error, error) {
 	logPath := deskLogFilePath(port)
 	var logFile *os.File
 	if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err == nil {
@@ -290,6 +294,7 @@ func startDeskBackground(bin string, args []string, port int) (int, string, <-ch
 
 	cmd := exec.Command(bin, args...)
 	configureDetachedDeskCmd(cmd)
+	cmd.Env = append(os.Environ(), "VRN_DESK_STARTUP_DIR="+startupDir)
 	cmd.Stdin = nil
 	if logFile != nil {
 		cmd.Stdout = logFile
@@ -309,44 +314,6 @@ func startDeskBackground(bin string, args []string, port int) (int, string, <-ch
 		exitCh <- cmd.Wait()
 	}()
 	return cmd.Process.Pid, logPath, exitCh, nil
-}
-
-func waitDeskReady(ctx context.Context, port int, exitCh <-chan error, timeout time.Duration) (int64, error) {
-	deadline := time.Now().Add(timeout)
-	var lastErr error
-	for {
-		select {
-		case exitErr := <-exitCh:
-			if exitErr != nil {
-				return 0, fmt.Errorf("vrn-desk завершился до готовности: %w", exitErr)
-			}
-			return 0, errors.New("vrn-desk завершился до готовности (код 0)")
-		default:
-		}
-
-		rev, status, err := probeDeskRevisionFn(ctx, port)
-		if err == nil && status == http.StatusOK {
-			return rev, nil
-		}
-		if err != nil {
-			lastErr = err
-		} else {
-			lastErr = fmt.Errorf("HTTP %d", status)
-		}
-		if time.Now().After(deadline) {
-			return 0, fmt.Errorf("vrn-desk на порту %d не стал готов за %s (%v)", port, timeout, lastErr)
-		}
-		select {
-		case <-ctx.Done():
-			return 0, ctx.Err()
-		case exitErr := <-exitCh:
-			if exitErr != nil {
-				return 0, fmt.Errorf("vrn-desk завершился до готовности: %w", exitErr)
-			}
-			return 0, errors.New("vrn-desk завершился до готовности (код 0)")
-		case <-time.After(deskPollInterval):
-		}
-	}
 }
 
 type probeDataDirCtxKey struct{}

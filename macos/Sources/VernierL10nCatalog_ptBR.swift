@@ -212,6 +212,6 @@ extension VernierL10nCatalog {
         "desk.error.exitedTitle": "O vrn-desk embutido encerrou (código {status})",
         "desk.error.exitedDetail": "Verifique o repositório selecionado ou certifique-se de que o diretório de dados não esteja em uso por outro processo do Vernier.",
         "desk.error.timeoutTitle": "Tempo esgotado aguardando o vrn-desk",
-        "desk.error.timeoutDetail": "O servidor não respondeu em {url} dentro de 25 segundos. O processo iniciado foi encerrado.",
+        "desk.error.timeoutDetail": "O servidor não respondeu a tempo em {url}. O processo iniciado foi encerrado.",
     ]
 }

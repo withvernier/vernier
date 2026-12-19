@@ -26,6 +26,7 @@ final class DeskLifecycleState {
     var lastStartedAt: Date?
     var consecutiveCrashes = 0
     var restartTask: Task<Void, Never>?
+    var pendingLegacyImport: LegacyImportRecord?
 
     var onChildCrashed: ((_ status: Int32, _ attempt: Int, _ maxAttempts: Int, _ delaySeconds: TimeInterval) -> Void)?
     var onAutoRestartTriggered: (() -> Void)?
@@ -119,22 +120,21 @@ extension DeskProcessManager {
         selectedRepo: String,
         usingDefaultDir: Bool,
         preferIsolated: Bool,
-        legacyImport: LegacyImportRecord?
+        legacyImport: LegacyImportRecord?,
+        startupDir: URL?
     ) async -> DeskStartupResult {
-        // Poll up to 25 seconds (allows first-time initdb or portable PG17 bootstrap)
-        let deadline = Date().addingTimeInterval(25.0)
-        while Date() < deadline {
+        var readiness = DeskStartupReadiness(directory: startupDir)
+        while lifecycleState.generation == generation {
             if Task.isCancelled {
                 stopIfOwned()
-                if let legacyImport { LegacyDataMigrator.rollback(legacyImport) }
                 return .cancelled
             }
             if !proc.isRunning {
                 let status = proc.terminationStatus
                 try? await Task.sleep(nanoseconds: 60_000_000)
+                guard lifecycleState.generation == generation else { return .cancelled }
                 if Task.isCancelled {
                     stopIfOwned()
-                    if let legacyImport { LegacyDataMigrator.rollback(legacyImport) }
                     return .cancelled
                 }
                 let failureLogs = logs.dump()
@@ -152,16 +152,13 @@ extension DeskProcessManager {
                         skipLegacyImport: true
                     )
                 }
-                if let legacyImport {
-                    LegacyDataMigrator.rollback(legacyImport)
-                    if isProjectMismatch {
-                        return await spawnBundledDesk(
-                            helperURL: helperURL,
-                            targetURL: targetURL,
-                            preferIsolated: preferIsolated,
-                            skipLegacyImport: true
-                        )
-                    }
+                if legacyImport != nil && isProjectMismatch {
+                    return await spawnBundledDesk(
+                        helperURL: helperURL,
+                        targetURL: targetURL,
+                        preferIsolated: preferIsolated,
+                        skipLegacyImport: true
+                    )
                 }
                 return .failed(
                     title: VernierL10n.t("desk.error.exitedTitle", args: ["status": "\(status)"]),
@@ -169,26 +166,26 @@ extension DeskProcessManager {
                     logs: failureLogs
                 )
             }
-            if await Self.probeDesk(baseURL: targetURL) {
-                if Task.isCancelled {
-                    stopIfOwned()
-                    if let legacyImport { LegacyDataMigrator.rollback(legacyImport) }
-                    return .cancelled
-                }
+            let serverReady = await Self.probeDesk(baseURL: targetURL)
+            guard lifecycleState.generation == generation else { return .cancelled }
+            if Task.isCancelled || !proc.isRunning { continue }
+            if serverReady {
                 if usingDefaultDir {
                     UserDefaults.standard.set(canonicalRepoPath(selectedRepo), forKey: kDeskDefaultDataRepoKey)
                 } else if let legacyImport {
                     LegacyDataMigrator.markMigrated(legacyImport, repoPath: canonicalRepoPath(selectedRepo))
                 }
+                lifecycleState.pendingLegacyImport = nil
                 markServerReadyForAutoRestart(generation: generation)
                 return .started(targetURL)
             }
+            if readiness.hasTimedOut() { break }
             try? await Task.sleep(nanoseconds: 180_000_000)
         }
 
+        guard lifecycleState.generation == generation else { return .cancelled }
         let timeoutLogs = logs.dump()
         stopIfOwned()
-        if let legacyImport { LegacyDataMigrator.rollback(legacyImport) }
         return .failed(
             title: VernierL10n.t("desk.error.timeoutTitle"),
             detail: VernierL10n.t("desk.error.timeoutDetail", args: ["url": targetURL.absoluteString]),
@@ -201,6 +198,12 @@ extension DeskProcessManager {
         lifecycleState.restartTask = nil
         lifecycleState.isReadyForAutoRestart = false
         lifecycleState.generation &+= 1
+
+        let legacyImport = lifecycleState.pendingLegacyImport
+        lifecycleState.pendingLegacyImport = nil
+        defer {
+            if let legacyImport { LegacyDataMigrator.rollback(legacyImport) }
+        }
 
         let handle = childPipeReadHandle
         childPipeReadHandle = nil
