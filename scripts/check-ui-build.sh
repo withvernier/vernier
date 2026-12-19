@@ -121,39 +121,12 @@ if [ "$check_openapi" -eq 1 ]; then
   fi
 fi
 
-provision_web_node_modules() {
-  target_nm="$1"
-  src_nm=""
-  if [ -d "web/node_modules" ]; then
-    src_nm="$(pwd)/web/node_modules"
-  elif common_dir=$(git rev-parse --git-common-dir 2>/dev/null) && [ -n "$common_dir" ]; then
-    main_root=$(cd "$common_dir/.." 2>/dev/null && pwd || true)
-    if [ -n "$main_root" ] && [ -d "$main_root/web/node_modules" ] && [ -f "web/bun.lock" ] && [ -f "$main_root/web/bun.lock" ] && cmp -s "web/bun.lock" "$main_root/web/bun.lock"; then
-      src_nm="$main_root/web/node_modules"
-    fi
-  fi
-  if [ -n "$src_nm" ]; then
-    if [ "$(uname -s)" = "Darwin" ] && cp -cR "$src_nm" "$target_nm" 2>/dev/null; then
-      return 0
-    fi
-    rm -rf "$target_nm"
-    if ln -s "$src_nm" "$target_nm" 2>/dev/null; then
-      return 0
-    fi
-  fi
-  return 1
-}
-
 if [ "$check_ui" -eq 1 ] || [ "$check_orval" -eq 1 ]; then
   mkdir -p "$tmp/web" "$tmp_ui"
   export VITE_CACHE_DIR="$tmp/vite-cache"
   (cd web && tar --exclude='node_modules' --exclude='./node_modules' -cf - .) | tar -xf - -C "$tmp/web"
-  if ! provision_web_node_modules "$tmp/web/node_modules"; then
-    (
-      cd "$tmp/web"
-      bun install --frozen-lockfile --ignore-scripts
-    )
-  fi
+  # Keep the check isolated even when the checkout has stale or linked dependencies.
+  (cd "$tmp/web" && bun install --frozen-lockfile --ignore-scripts)
 fi
 
 if [ "$source_only" -eq 1 ]; then
