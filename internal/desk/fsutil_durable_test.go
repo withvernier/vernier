@@ -17,6 +17,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/pgops"
 )
 
 func TestWriteFileDurableWritesAtomicallyWithPermAndSync(t *testing.T) {
@@ -60,7 +61,7 @@ func TestSyncPostgresRuntimeConfEnsuresDarwinWalSyncMethod(t *testing.T) {
 	if err := os.WriteFile(confPath, []byte("listen_addresses = ''\nunix_socket_directories = '/old'\nfsync = on\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := syncPostgresRuntimeConf(confPath, dir, "darwin"); err != nil {
+	if err := pgops.SyncRuntimeConf(confPath, dir, "darwin", WriteFileDurable); err != nil {
 		t.Fatalf("syncPostgresRuntimeConf(darwin): %v", err)
 	}
 	raw, _ := os.ReadFile(confPath)
@@ -75,7 +76,7 @@ func TestSyncPostgresRuntimeConfEnsuresDarwinWalSyncMethod(t *testing.T) {
 	if err := os.WriteFile(confLinux, []byte("listen_addresses = ''\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := syncPostgresRuntimeConf(confLinux, dir, "linux"); err != nil {
+	if err := pgops.SyncRuntimeConf(confLinux, dir, "linux", WriteFileDurable); err != nil {
 		t.Fatalf("syncPostgresRuntimeConf(linux): %v", err)
 	}
 	rawLinux, _ := os.ReadFile(confLinux)
@@ -83,7 +84,7 @@ func TestSyncPostgresRuntimeConfEnsuresDarwinWalSyncMethod(t *testing.T) {
 		t.Fatalf("linux config must not force fsync_writethrough: %s", string(rawLinux))
 	}
 	if runtime.GOOS == "darwin" {
-		if extra := postgresInitExtraConf(dir, runtime.GOOS); !strings.Contains(extra, "wal_sync_method = 'fsync_writethrough'") {
+		if extra := pgops.InitExtraConf(dir, runtime.GOOS); !strings.Contains(extra, "wal_sync_method = 'fsync_writethrough'") {
 			t.Fatalf("expected init extra conf to set fsync_writethrough on darwin: %s", extra)
 		}
 	}

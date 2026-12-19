@@ -19,6 +19,7 @@ import (
 
 	model "vernier/experiments/data-model"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/pgops"
 )
 
 // Test-only SQL helpers for refresh_test.go (kept out of production work.go).
@@ -221,11 +222,11 @@ func TestMigrationsUpgradeLegacyDBWithoutGooseTable(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dataDir, "desk.v1"), []byte("vernier"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	stopPG, err := ensureLocalPGRunning(ctx, bin, dataDir, pgData)
+	stopPG, err := pgops.EnsureLocalRunning(ctx, bin, dataDir, pgData)
 	if err != nil {
 		t.Fatalf("start legacy PG: %v", err)
 	}
-	conn, err := connectLocalPG(ctx, dataDir)
+	conn, err := pgops.ConnectLocal(ctx, dataDir)
 	if err != nil {
 		stopPG()
 		t.Fatalf("connect legacy PG: %v", err)
@@ -311,10 +312,10 @@ func bootstrapLocalPGData(t *testing.T, prefix string) (bin, dataDir, pgData str
 	dataDir = newTempDeskDir(t, prefix)
 	pgData = filepath.Join(dataDir, "postgres")
 	var err error
-	if bin, err = pgBinDir(t.Context(), pgData); err != nil {
+	if bin, err = pgops.BinDir(t.Context(), pgData); err != nil {
 		t.Fatalf("pgBinDir: %v", err)
 	}
-	if _, err := runPGTool(t.Context(), bin, "initdb", nil, "-D", pgData, "--no-locale", "-E", "UTF8", "-A", "trust", "-U", "ctx_local"); err != nil {
+	if err := pgops.InitLocal(t.Context(), bin, pgData, false); err != nil {
 		t.Fatalf("initdb: %v", err)
 	}
 	conf, err := os.OpenFile(filepath.Join(pgData, "postgresql.conf"), os.O_APPEND|os.O_WRONLY, 0600)
@@ -337,7 +338,7 @@ func initTempPGPool(t *testing.T, prefix string) (*pgxpool.Pool, string) {
 		return pool, sharedPG.Socket()
 	}
 	bin, dataDir, pgData := bootstrapLocalPGData(t, prefix)
-	stopPG, err := ensureLocalPGRunning(t.Context(), bin, dataDir, pgData)
+	stopPG, err := pgops.EnsureLocalRunning(t.Context(), bin, dataDir, pgData)
 	if err != nil {
 		t.Fatalf("start PG: %v", err)
 	}

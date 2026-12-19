@@ -1,4 +1,4 @@
-package desk
+package pgops
 
 import (
 	"context"
@@ -16,7 +16,7 @@ const (
 	localPGUser    = "ctx_local"
 	localPGDB      = "postgres"
 	localPGPort    = "5432"
-	localPGDSN     = "user=" + localPGUser + " dbname=" + localPGDB + " sslmode=disable port=" + localPGPort
+	LocalDSN       = "user=" + localPGUser + " dbname=" + localPGDB + " sslmode=disable port=" + localPGPort
 )
 
 type pgVersion struct {
