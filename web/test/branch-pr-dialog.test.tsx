@@ -20,6 +20,7 @@ import {
   type PRImportedComment,
   type PRPreviewResponse,
 } from "@/features/desk/sheets/pr-publish-api";
+import { overrideGlobals } from "./with-window";
 
 const originalFetch = globalThis.fetch;
 
@@ -119,22 +120,8 @@ function createMinimalDom() {
     createComment: (text: string) => Object.assign(makeNode(8, "#comment"), { nodeValue: text }),
     addEventListener: noop, removeEventListener: noop,
   });
-  const saved = (["window", "document", "IS_REACT_ACT_ENVIRONMENT"] as const).map((key) => [
-    key,
-    Object.getOwnPropertyDescriptor(globalThis, key),
-  ] as const);
-  Object.defineProperty(globalThis, "window", { value: win, writable: true, configurable: true });
-  Object.defineProperty(globalThis, "document", { value: doc, writable: true, configurable: true });
-  Object.defineProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT", { value: true, writable: true, configurable: true });
-  return {
-    container: makeNode(1, "DIV") as unknown as Element,
-    cleanup() {
-      for (const [key, desc] of saved) {
-        if (desc) Object.defineProperty(globalThis, key, desc);
-        else Reflect.deleteProperty(globalThis, key);
-      }
-    },
-  };
+  const cleanup = overrideGlobals({ window: win, document: doc, IS_REACT_ACT_ENVIRONMENT: true });
+  return { container: makeNode(1, "DIV") as unknown as Element, cleanup };
 }
 
 function makeDelivery(
@@ -205,73 +192,74 @@ describe("BranchPRControl visibility and top-bar chip", () => {
 
   it("loads /api/pr/preview lazily only when active or open, reuses cached preview in BranchPRDialogBody, and resets on branch change", async () => {
     const env = createMinimalDom();
-    const root = createRoot(env.container);
+    let root: ReturnType<typeof createRoot> | null = null;
     const previewCalls: Array<{ source: string; target: string; mode: "branch" }> = [];
     const globalPreviewFetchUrls: string[] = [];
     const sample = makeBranchPreview({ ahead: 4 });
 
-    globalThis.fetch = (async (input: RequestInfo | URL) => {
-      const url = String(input);
-      if (url.startsWith("/api/pr/preview")) {
-        globalPreviewFetchUrls.push(url);
-      }
-      return new Response(JSON.stringify(sample), {
-        status: 200,
-        headers: { "Content-Type": "application/json" },
-      });
-    }) as typeof fetch;
-
-    const mockFetchPreview = async (params: { source: string; target: string; mode: "branch" }) => {
-      previewCalls.push(params);
-      return { preview: sample, unavailable: false };
-    };
-
-    const ctrlRef: { current: BranchPRController | null } = { current: null };
-    function Harness(props: { active: boolean; rev: number; activeBranch: string; showDialogBody?: boolean }) {
-      const ctrl = useBranchPRController({
-        liveReady: true,
-        activeBranch: props.activeBranch,
-        baseBranch: "dev",
-        rev: props.rev,
-        active: props.active,
-        defaultOpen: false,
-        fetchPreview: mockFetchPreview,
-      });
-      ctrlRef.current = ctrl;
-      if (props.showDialogBody) {
-        return (
-          <BranchPRDialogBody
-            source={ctrl.source}
-            target={ctrl.target}
-            rev={props.rev}
-            initialPreview={ctrl.preview ?? undefined}
-            initialRemoteStatus={null}
-            onPreviewChange={ctrl.setPreview}
-          />
-        );
-      }
-      return null;
-    }
-
     try {
+      root = createRoot(env.container);
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/pr/preview")) {
+          globalPreviewFetchUrls.push(url);
+        }
+        return new Response(JSON.stringify(sample), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }) as typeof fetch;
+
+      const mockFetchPreview = async (params: { source: string; target: string; mode: "branch" }) => {
+        previewCalls.push(params);
+        return { preview: sample, unavailable: false };
+      };
+
+      const ctrlRef: { current: BranchPRController | null } = { current: null };
+      function Harness(props: { active: boolean; rev: number; activeBranch: string; showDialogBody?: boolean }) {
+        const ctrl = useBranchPRController({
+          liveReady: true,
+          activeBranch: props.activeBranch,
+          baseBranch: "dev",
+          rev: props.rev,
+          active: props.active,
+          defaultOpen: false,
+          fetchPreview: mockFetchPreview,
+        });
+        ctrlRef.current = ctrl;
+        if (props.showDialogBody) {
+          return (
+            <BranchPRDialogBody
+              source={ctrl.source}
+              target={ctrl.target}
+              rev={props.rev}
+              initialPreview={ctrl.preview ?? undefined}
+              initialRemoteStatus={null}
+              onPreviewChange={ctrl.setPreview}
+            />
+          );
+        }
+        return null;
+      }
+
       await React.act(async () => {
-        root.render(<Harness active={false} rev={1} activeBranch="feat/checkout-flow" />);
+        root?.render(<Harness active={false} rev={1} activeBranch="feat/checkout-flow" />);
       });
       await React.act(async () => {
-        root.render(<Harness active={false} rev={2} activeBranch="feat/checkout-flow" />);
+        root?.render(<Harness active={false} rev={2} activeBranch="feat/checkout-flow" />);
       });
       expect(previewCalls).toHaveLength(0);
       expect(ctrlRef.current?.preview).toBeNull();
 
       await React.act(async () => {
-        root.render(<Harness active={true} rev={2} activeBranch="feat/checkout-flow" />);
+        root?.render(<Harness active={true} rev={2} activeBranch="feat/checkout-flow" />);
       });
       expect(previewCalls).toEqual([{ source: "feat/checkout-flow", target: "dev", mode: "branch" }]);
       expect(ctrlRef.current?.preview?.title).toBe(sample.title);
 
       await React.act(async () => {
         ctrlRef.current?.setOpen(true);
-        root.render(<Harness active={false} rev={2} activeBranch="feat/checkout-flow" showDialogBody={true} />);
+        root?.render(<Harness active={false} rev={2} activeBranch="feat/checkout-flow" showDialogBody={true} />);
       });
       expect(previewCalls).toHaveLength(1);
       expect(globalPreviewFetchUrls).toHaveLength(0);
@@ -281,23 +269,28 @@ describe("BranchPRControl visibility and top-bar chip", () => {
 
       await React.act(async () => {
         ctrlRef.current?.setOpen(false);
-        root.render(<Harness active={false} rev={3} activeBranch="feat/other-branch" />);
+        root?.render(<Harness active={false} rev={3} activeBranch="feat/other-branch" />);
       });
       expect(ctrlRef.current?.preview).toBeNull();
       expect(previewCalls).toHaveLength(1);
 
       await React.act(async () => {
-        root.render(<Harness active={true} rev={3} activeBranch="feat/other-branch" />);
+        root?.render(<Harness active={true} rev={3} activeBranch="feat/other-branch" />);
       });
       expect(previewCalls).toEqual([
         { source: "feat/checkout-flow", target: "dev", mode: "branch" },
         { source: "feat/other-branch", target: "dev", mode: "branch" },
       ]);
     } finally {
-      await React.act(async () => {
-        root.unmount();
-      });
-      env.cleanup();
+      try {
+        if (root) {
+          await React.act(async () => {
+            root?.unmount();
+          });
+        }
+      } finally {
+        env.cleanup();
+      }
     }
   });
 

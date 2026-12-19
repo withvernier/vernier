@@ -20,6 +20,7 @@ import {
 } from "@/lib/browser-notifications";
 import type { DecisionLevel } from "@/lib/color-coding";
 import type { StreamEntity } from "@/lib/stream-items";
+import { withWindow } from "./with-window";
 
 interface RecordedNotification {
   title: string;
@@ -499,14 +500,7 @@ describe("notification window and branch context", () => {
         macPayloads.push(payload);
       },
     };
-    const prevWindowDesc = Object.getOwnPropertyDescriptor(globalThis, "window");
-    Object.defineProperty(globalThis, "window", {
-      value: { webkit: { messageHandlers: { vernierNotify: fakeHandler } } },
-      configurable: true,
-      writable: true,
-    });
-
-    try {
+    withWindow({ webkit: { messageHandlers: { vernierNotify: fakeHandler } } }, () => {
       const macTracker = createCoordinatorNotificationTracker();
       macTracker.sync({
         ready: true,
@@ -550,13 +544,7 @@ describe("notification window and branch context", () => {
       expect(switchedCoord.bootstrapped).toBe(true);
       expect(switchedCoord.dispatched).toEqual([]);
       expect(macPayloads).toHaveLength(1);
-    } finally {
-      if (prevWindowDesc) {
-        Object.defineProperty(globalThis, "window", prevWindowDesc);
-      } else {
-        delete (globalThis as { window?: unknown }).window;
-      }
-    }
+    });
 
     const fake = createFakeNotificationApi("granted");
     const browserTracker = createCoordinatorNotificationTracker();

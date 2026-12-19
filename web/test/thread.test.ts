@@ -8,6 +8,7 @@ import {
   threadParticipants,
   type DeskThreadLetter,
 } from "@/lib/thread-tree";
+import { withGlobalProperty } from "./with-window";
 
 function makeLetter(
   id: number,
@@ -74,10 +75,9 @@ describe("thread-tree and reply drafts", () => {
 
   it("persists reply drafts per project across simulated reload and clears empty drafts", () => {
     const store = new Map<string, string>();
-    const prevStorage = globalThis.sessionStorage;
-    Object.defineProperty(globalThis, "sessionStorage", {
-      configurable: true,
-      value: {
+    withGlobalProperty(
+      "sessionStorage",
+      {
         getItem: (k: string) => store.get(k) ?? null,
         setItem: (k: string, v: string) => {
           store.set(k, v);
@@ -86,23 +86,17 @@ describe("thread-tree and reply drafts", () => {
           store.delete(k);
         },
       },
-    });
+      () => {
+        saveReplyDrafts("proj-a", { "VRN-10": "Нужно проверить ADR-0014", "VRN-11": "   " });
+        saveReplyDrafts("proj-b", { "VRN-10": "Другой проект" });
 
-    try {
-      saveReplyDrafts("proj-a", { "VRN-10": "Нужно проверить ADR-0014", "VRN-11": "   " });
-      saveReplyDrafts("proj-b", { "VRN-10": "Другой проект" });
+        expect(loadReplyDrafts("proj-a")).toEqual({ "VRN-10": "Нужно проверить ADR-0014" });
+        expect(loadReplyDrafts("proj-b")).toEqual({ "VRN-10": "Другой проект" });
 
-      expect(loadReplyDrafts("proj-a")).toEqual({ "VRN-10": "Нужно проверить ADR-0014" });
-      expect(loadReplyDrafts("proj-b")).toEqual({ "VRN-10": "Другой проект" });
-
-      saveReplyDrafts("proj-a", { "VRN-10": "   " });
-      expect(loadReplyDrafts("proj-a")).toEqual({});
-      expect(loadReplyDrafts("proj-b")).toEqual({ "VRN-10": "Другой проект" });
-    } finally {
-      Object.defineProperty(globalThis, "sessionStorage", {
-        configurable: true,
-        value: prevStorage,
-      });
-    }
+        saveReplyDrafts("proj-a", { "VRN-10": "   " });
+        expect(loadReplyDrafts("proj-a")).toEqual({});
+        expect(loadReplyDrafts("proj-b")).toEqual({ "VRN-10": "Другой проект" });
+      },
+    );
   });
 });

@@ -1,4 +1,4 @@
-import { withWindow } from "./with-window";
+import { overrideGlobals, withWindow } from "./with-window";
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -60,14 +60,11 @@ class MemoryStorage implements Storage {
   }
 }
 
-const origLocalStorage = globalThis.localStorage;
+let restoreLocalStorage: (() => void) | null = null;
 
 function installMockStorage(storage: Storage = new MemoryStorage()) {
-  Object.defineProperty(globalThis, "localStorage", {
-    value: storage,
-    configurable: true,
-    writable: true,
-  });
+  restoreLocalStorage?.();
+  restoreLocalStorage = overrideGlobals({ localStorage: storage });
   return storage;
 }
 
@@ -112,11 +109,8 @@ describe("VRN-390 R2: workspace recovery persistence & reload hydration", () => 
   });
 
   afterEach(() => {
-    Object.defineProperty(globalThis, "localStorage", {
-      value: origLocalStorage,
-      configurable: true,
-      writable: true,
-    });
+    restoreLocalStorage?.();
+    restoreLocalStorage = null;
   });
 
   it("persists and restores open sheets, active Штаб space/tab, stream filters, and Chief chat draft per project key", () => {
