@@ -8,7 +8,7 @@ import { t, useT } from "@/lib/i18n";
 import {
   AUTONOMY_MODES, normalizeAutonomyMode, type CoordinatorAutonomyStatus,
 } from "./coordinator-header-pill";
-import type { CoordinatorStatusResponse } from "./types";
+import { getTotalActiveRuns, type CoordinatorStatusResponse } from "./types";
 
 export function formatVetoSecondsLeft(vetoUntil: string | null | undefined, nowMs: number): number | null {
   if (!vetoUntil) return null;
@@ -113,7 +113,8 @@ export function CoordinatorQuietTelemetry({
 }) {
   const t = useT();
   if (!status && !daySummary) return null;
-  const isUnlimited = status ? status.wave_budget === 0 : false;
+  const active = status ? getTotalActiveRuns(status) : daySummary?.active_runs?.length;
+  const isUnlimited = status?.wave_budget === 0;
   const isExhausted = Boolean(status && status.wave_budget > 0 && status.wave_used >= status.wave_budget);
   const completedMerges = daySummary?.merges?.completed_count ?? daySummary?.merges?.recent?.length ?? 0;
   const autonomyMode = enabled && autonomy ? normalizeAutonomyMode(autonomy.autonomy_mode) : "strict";
@@ -159,12 +160,12 @@ export function CoordinatorQuietTelemetry({
     >
       <QuietMetricItem
         label={t("coordinator.metricActive")}
-        value={status?.active_count ?? daySummary?.active_runs?.length ?? 0}
-        tone={(status?.active_count ?? 0) > 0 ? "success" : "default"}
+        value={active ?? "—"}
+        tone={(active ?? 0) > 0 ? "success" : "default"}
       />
       <QuietMetricItem
         label={t("coordinator.metricWaiting")}
-        value={status?.ready_count ?? 0}
+        value={status?.ready_count ?? "—"}
         tone={(status?.ready_count ?? 0) > 0 ? "info" : "default"}
       />
       {status && (

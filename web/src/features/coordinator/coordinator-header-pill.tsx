@@ -36,9 +36,9 @@ import {
   type CoordinatorAutonomyUpdateRequest,
 } from "./autonomy-api";
 import {
-  COORDINATOR_MODES, getCoordinatorLiveMode, getCoordinatorModeMeta, normalizeCoordinatorMode,
+  COORDINATOR_MODES, SWITCHABLE_MODES, coordinatorState, getCoordinatorLiveMode,
   requestOpenAgentChat, requestOpenCoordinatorOverlay, setPendingCoordinatorWorkspaceTab, subscribeCoordinatorLiveMode,
-  type CoordinatorMode, type CoordinatorOpenTab, type CoordinatorStatusResponse, type ModeRequest,
+  type CoordinatorOpenTab, type CoordinatorStatusResponse, type ModeRequest,
 } from "./types";
 import { useCoordinator } from "./use-coordinator";
 import { useChiefCoordinator } from "./use-chief-coordinator";
@@ -69,23 +69,7 @@ export {
   type CoordinatorAutonomyUpdateRequest,
 };
 
-const SWITCHABLE_MODES: CoordinatorMode[] = ["suggest", "armed", "paused"];
-
-function isWaveBudgetLimitReached(
-  status: CoordinatorStatusResponse | null,
-  currentMode: ReturnType<typeof normalizeCoordinatorMode>,
-): boolean {
-  return (
-    currentMode === "armed" &&
-    Boolean(status) &&
-    !status!.paused_by_breaker &&
-    status!.wave_budget > 0 &&
-    status!.wave_used >= status!.wave_budget
-  );
-}
-
-function formatWaveMenuSummary(status: CoordinatorStatusResponse | null): string {
-  if (!status) return t("coordinator.waveSummaryOff");
+function formatWaveMenuSummary(status: CoordinatorStatusResponse): string {
   return status.wave_budget === 0
     ? t("coordinator.waveSummaryUnlimited", { used: status.wave_used, parallel: status.max_parallel })
     : t("coordinator.waveSummaryLimited", { used: status.wave_used, budget: status.wave_budget, parallel: status.max_parallel });
@@ -107,12 +91,9 @@ export interface CoordinatorHeaderPillViewProps {
   onOpenChat?: () => void;
 }
 
-function HeaderCountBadge({
-  hasError, isBreakerPaused, stalledCount, unreadChiefCount, readyCount, activeCount,
-}: {
-  hasError: boolean; isBreakerPaused: boolean; stalledCount: number;
-  unreadChiefCount: number; readyCount: number; activeCount: number;
-}) {
+type PillState = ReturnType<typeof deriveCoordinatorPillState>;
+
+function HeaderCountBadge({ hasError, isBreakerPaused, stalledCount, unreadChiefCount, readyCount, totalActiveRuns }: PillState) {
   const spec = hasError
     ? { variant: "danger" as const, kind: "error", text: "!" }
     : isBreakerPaused
@@ -123,8 +104,8 @@ function HeaderCountBadge({
           ? { variant: "info" as const, kind: "unread-chief", text: String(unreadChiefCount) }
           : readyCount > 0
             ? { variant: "info" as const, kind: "suggested", text: String(readyCount) }
-            : activeCount > 0
-              ? { variant: "success" as const, kind: "active", text: String(activeCount) }
+            : totalActiveRuns
+              ? { variant: "success" as const, kind: "active", text: String(totalActiveRuns) }
               : null;
   if (!spec) return null;
   return (
@@ -135,28 +116,17 @@ function HeaderCountBadge({
 }
 
 function CoordinatorMenuItems({
-  status, enabled, isError = false, autonomy, busyAction, currentMode, onSelectMode, onRefreshPlan, onStopAll, onOpenCoordinator, onOpenChat,
-}: CoordinatorHeaderPillViewProps & { currentMode: ReturnType<typeof normalizeCoordinatorMode> }) {
-  const modeMeta = getCoordinatorModeMeta(currentMode);
-  const activeCount = status?.active_count ?? 0;
-  const stalledCount = status?.stalled_count ?? 0;
-  const hasFetchError = Boolean(enabled && isError);
-  const hasConfigError = Boolean(enabled && status?.config_error?.trim());
-  const hasError = hasFetchError || hasConfigError;
-  const isBreakerPaused = Boolean(enabled && status?.paused_by_breaker);
-  const waveLimitReached = isWaveBudgetLimitReached(status, currentMode);
+  status, enabled, busyAction, state, onSelectMode, onRefreshPlan, onStopAll, onOpenCoordinator, onOpenChat,
+}: CoordinatorHeaderPillViewProps & { state: PillState }) {
+  const { currentMode, managedCount, hasFetchError, hasConfigError, waveLimitReached, autonomyMode } = state;
   const isBusy = Boolean(busyAction);
-  const autonomyMode = enabled && autonomy ? normalizeAutonomyMode(autonomy.autonomy_mode) : "strict";
-  const statusLabel = hasFetchError ? t("coordinator.statusConnectionError") : hasConfigError ? t("coordinator.statusConfigError")
-    : isBreakerPaused ? t("coordinator.statusBreakerPaused") : waveLimitReached && status ? t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget }) : modeMeta.label;
-
   return (
     <>
       <div className="flex items-center justify-between gap-2 px-2.5 py-1.5">
-        <Status variant={hasError ? "danger" : isBreakerPaused || stalledCount > 0 || waveLimitReached ? "warning" : modeMeta.variant} ping={hasError || isBreakerPaused || activeCount > 0 || stalledCount > 0}>
-          {statusLabel}
+        <Status variant={state.variant} ping={state.ping}>
+          {state.effectiveLabel}
         </Status>
-        <span className="font-mono text-[10.5px] text-muted-foreground">{formatWaveMenuSummary(status)}</span>
+        <span className="font-mono text-[10.5px] text-muted-foreground">{status && formatWaveMenuSummary(status)}</span>
       </div>
       {enabled && autonomyMode !== "strict" && (
         <div className="mx-1.5 mb-1 flex items-center justify-between gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle/60 px-2 py-1 text-[10.5px] text-foreground-secondary">
@@ -218,11 +188,11 @@ function CoordinatorMenuItems({
       <MenuItem data-coordinator-open-runners="true" onClick={() => onOpenCoordinator("runners")}>
         <Settings2 /><span className="flex-1">{t("coordinator.agentSettings")}</span>
       </MenuItem>
-      {activeCount > 0 && (
+      {managedCount > 0 && (
         <>
           <MenuSeparator />
           <MenuItem variant="destructive" data-coordinator-stop-all="true" disabled={!enabled || isBusy} onClick={() => void onStopAll()}>
-            <OctagonX /><span className="flex-1">{t("coordinator.stopAllCount", { count: activeCount })}</span>
+            <OctagonX /><span className="flex-1">{t("coordinator.stopAllCount", { count: managedCount })}</span>
           </MenuItem>
         </>
       )}
@@ -237,25 +207,15 @@ function deriveCoordinatorPillState(
   unreadChiefCount: number,
   autonomy?: CoordinatorAutonomyStatus | null,
 ) {
-  const currentMode = enabled && status ? normalizeCoordinatorMode(status.mode) : "off";
-  const modeMeta = getCoordinatorModeMeta(currentMode);
-  const activeCount = status?.active_count ?? 0;
-  const readyCount = status?.ready_count ?? 0;
-  const stalledCount = status?.stalled_count ?? 0;
-  const hasFetchError = Boolean(enabled && isError);
-  const hasConfigError = Boolean(enabled && status?.config_error?.trim());
-  const hasError = hasFetchError || hasConfigError;
-  const isBreakerPaused = Boolean(enabled && status?.paused_by_breaker);
-  const waveLimitReached = isWaveBudgetLimitReached(status, currentMode);
+  const state = coordinatorState(status, enabled, isError);
+  const { modeMeta, hasFetchError, hasConfigError, hasError, isBreakerPaused, waveLimitReached,
+    readyCount, stalledCount, effectiveLabel, totalActiveRuns } = state;
   const autonomyMode: AutonomyMode = enabled && autonomy ? normalizeAutonomyMode(autonomy.autonomy_mode) : "strict";
   const controlLevel: ControlLevel = enabled && autonomy ? resolveEffectiveControlLevel(autonomy) : "a0";
   const pendingVetoCount = enabled && autonomy ? autonomy.pending_merges.length : 0;
-  const isWarning = !hasError && (isBreakerPaused || stalledCount > 0 || waveLimitReached || pendingVetoCount > 0);
-  const effectiveLabel = hasFetchError ? t("coordinator.statusConnectionError") : hasConfigError ? t("coordinator.statusConfigError")
-    : isBreakerPaused ? t("coordinator.statusBreakerPaused") : waveLimitReached && status ? t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget }) : modeMeta.label;
-  const pillLabel = hasFetchError ? t("state.error") : hasConfigError ? t("coordinator.statusConfigErrorShort")
-    : isBreakerPaused ? t("coordinator.statusBreakerPaused") : waveLimitReached && status ? t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget }) : modeMeta.shortLabel;
-  const healthState = hasFetchError ? "error" : hasConfigError ? "config-error" : isBreakerPaused ? "breaker" : isWarning ? "warning" : currentMode;
+  const isWarning = !hasError && (state.warning || pendingVetoCount > 0);
+  const pillLabel = hasFetchError ? t("state.error") : hasConfigError ? t("coordinator.statusConfigErrorShort") : effectiveLabel;
+  const healthState = state.notice?.code ?? (isWarning ? "warning" : state.currentMode);
   const autonomySuffix = controlLevel !== "a0" ? ` · ${CONTROL_LEVELS[controlLevel].label}` : "";
   const vetoSuffix = pendingVetoCount > 0 ? t("coordinator.tooltipVetoSuffix", { count: pendingVetoCount }) : "";
   const tooltipSummary = hasFetchError
@@ -264,26 +224,23 @@ function deriveCoordinatorPillState(
       ? t("coordinator.tooltipConfigError", { error: status?.config_error ?? "" })
       : isBreakerPaused
         ? t("coordinator.tooltipBreaker", { reason: status?.pause_reason ? ` — ${status.pause_reason}` : "" })
-        : status
+        : enabled && status
           ? t("coordinator.tooltipSummary", {
               label: effectiveLabel,
               autonomy: autonomySuffix,
               veto: vetoSuffix,
-              active: activeCount,
+              active: totalActiveRuns ?? 0,
               ready: readyCount,
               unread: unreadChiefCount > 0 ? t("coordinator.tooltipUnreadSuffix", { count: unreadChiefCount }) : "",
-              stalled: stalledCount > 0 ? ` · stalled ${stalledCount}` : "",
+              stalled: stalledCount > 0 ? ` · ${t("coordinator.stalledCount", { count: stalledCount })}` : "",
             })
-          : t("coordinator.tooltipOff");
+          : enabled ? effectiveLabel : t("coordinator.tooltipOff");
   const dotClass = hasError ? "bg-danger-fg animate-pulse"
     : isBreakerPaused || stalledCount > 0 || pendingVetoCount > 0 ? "bg-warning-fg animate-pulse"
       : waveLimitReached ? "bg-warning-fg"
         : unreadChiefCount > 0 ? "bg-info-fg animate-pulse"
-          : activeCount > 0 ? cn(modeMeta.dotClass, "animate-pulse") : modeMeta.dotClass;
-  return {
-    currentMode, activeCount, readyCount, stalledCount, hasError, isBreakerPaused, autonomyMode, controlLevel, pendingVetoCount,
-    waveLimitReached, isWarning, effectiveLabel, pillLabel, healthState, tooltipSummary, dotClass,
-  };
+          : state.hasActiveRuns ? cn(modeMeta.dotClass, "animate-pulse") : modeMeta.dotClass;
+  return { ...state, unreadChiefCount, autonomyMode, controlLevel, pendingVetoCount, isWarning, pillLabel, healthState, tooltipSummary, dotClass };
 }
 
 export function CoordinatorHeaderPillView(props: CoordinatorHeaderPillViewProps) {
@@ -327,7 +284,7 @@ export function CoordinatorHeaderPillView(props: CoordinatorHeaderPillViewProps)
               A4:{p.pendingVetoCount}
             </Badge>
           )}
-          <HeaderCountBadge hasError={p.hasError} isBreakerPaused={p.isBreakerPaused} stalledCount={p.stalledCount} unreadChiefCount={unreadChiefCount} readyCount={p.readyCount} activeCount={p.activeCount} />
+          <HeaderCountBadge {...p} />
           <Kbd className="hidden xl:inline-flex ml-0.5">S</Kbd>
         </Button>
       </Tooltip>
@@ -340,7 +297,7 @@ export function CoordinatorHeaderPillView(props: CoordinatorHeaderPillViewProps)
           } />
         </Tooltip>
         <MenuContent align="end" className="min-w-[260px]">
-          <CoordinatorMenuItems {...props} currentMode={p.currentMode} />
+          <CoordinatorMenuItems {...props} state={p} />
         </MenuContent>
       </Menu>
     </span>

@@ -42,12 +42,12 @@ import { CoordinatorLimitsEditor, CoordinatorRunnersPanel } from "./coordinator-
 export { CoordinatorAutonomyBar, CoordinatorAutonomyBarView, formatVetoSecondsLeft };
 import { CoordinatorSuggestBarView } from "./coordinator-suggest-bar";
 import {
-  COORDINATOR_MODES, OPEN_COORDINATOR_TAB_EVENT, consumePendingCoordinatorTab, getCoordinatorModeMeta,
-  groupDispatches, isCoordinatorWorkspaceTab, normalizeCoordinatorMode, normalizeDispatches,
+  COORDINATOR_MODES, OPEN_COORDINATOR_TAB_EVENT, consumePendingCoordinatorTab, coordinatorState, SWITCHABLE_MODES,
+  groupDispatches, isCoordinatorWorkspaceTab, normalizeDispatches,
   normalizeRunners, normalizeWaiting, resolveDefaultProfileId,
   type CoordinatorActionCardView, type CoordinatorCardDecideRequest,
-  type CoordinatorChiefStatusResponse, type CoordinatorDisplayMode,
-  type CoordinatorIntakeEnqueueRequest, type CoordinatorIntakeJobView, type CoordinatorMode,
+  type CoordinatorChiefStatusResponse,
+  type CoordinatorIntakeEnqueueRequest, type CoordinatorIntakeJobView,
   type CoordinatorStatusResponse, type CoordinatorWorkspaceTab, type DetectedRunner,
   type Dispatch, type DryRunResult, type LogsResponse, type ModeRequest, type ResumeRequest, type RunnersConfig,
 } from "./types";
@@ -59,8 +59,6 @@ export type CoordinatorOverlayTab = CoordinatorWorkspaceTab | "journal";
 function isCoordinatorOverlayTab(val: unknown): val is CoordinatorOverlayTab {
   return val === "journal" || isCoordinatorWorkspaceTab(val);
 }
-
-const SWITCHABLE_MODES: CoordinatorMode[] = ["suggest", "armed", "paused"];
 
 export interface CoordinatorOverlayViewProps {
   status: CoordinatorStatusResponse | null; runners: DetectedRunner[]; defaultProfile: string; enabled: boolean;
@@ -111,18 +109,9 @@ function CoordinatorHeaderBar({
   onClose: () => void;
 }) {
   const t = useT();
-  const currentMode: CoordinatorDisplayMode = enabled && status ? normalizeCoordinatorMode(status.mode) : "off";
-  const modeMeta = getCoordinatorModeMeta(currentMode);
-  const activeCount = status?.active_count ?? 0;
-  const stalledCount = status?.stalled_count ?? 0;
-  const hasFetchError = Boolean(enabled && isError);
-  const hasConfigError = Boolean(enabled && status?.config_error?.trim());
-  const hasError = hasFetchError || hasConfigError;
-  const isBreakerPaused = Boolean(enabled && status?.paused_by_breaker);
-  const waveLimitReached = currentMode === "armed" && Boolean(status) && !status!.paused_by_breaker && status!.wave_budget > 0 && status!.wave_used >= status!.wave_budget;
+  const state = coordinatorState(status, enabled, isError);
+  const { currentMode, modeMeta, managedCount } = state;
   const isBusy = Boolean(busyAction);
-  const overlayStatusCode = hasFetchError ? "error" : hasConfigError ? "config-error" : isBreakerPaused ? "breaker" : waveLimitReached ? "wave-limit" : currentMode;
-  const overlayStatusLabel = hasFetchError ? t("coordinator.statusConnectionError") : hasConfigError ? t("coordinator.statusConfigError") : isBreakerPaused ? t("coordinator.statusBreakerPaused") : waveLimitReached && status ? t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget }) : modeMeta.label;
 
   const tabItems: Array<{ id: CoordinatorOverlayTab; label: string; badge?: number }> = [
     { id: "dispatches", label: t("coordinator.dispatches") },
@@ -139,12 +128,8 @@ function CoordinatorHeaderBar({
       meta={
         <>
           <span className="sr-only">{t("nav.today")}</span>
-          <Status
-            variant={hasError ? "danger" : isBreakerPaused || stalledCount > 0 || waveLimitReached ? "warning" : modeMeta.variant}
-            ping={hasError || isBreakerPaused || activeCount > 0 || stalledCount > 0}
-            data-coordinator-overlay-status={overlayStatusCode}
-          >
-            {overlayStatusLabel}
+          <Status variant={state.variant} ping={state.ping} data-coordinator-overlay-status={state.statusCode}>
+            {state.effectiveLabel}
           </Status>
         </>
       }
@@ -174,7 +159,7 @@ function CoordinatorHeaderBar({
               render={
                 <Button variant="outline" size="xs" disabled={!enabled || isBusy} data-coordinator-mode-menu="true">
                   <span className={cn("size-1.5 rounded-full", modeMeta.dotClass)} />
-                  <span>{modeMeta.shortLabel}</span>
+                  <span>{currentMode ? modeMeta.shortLabel : "—"}</span>
                   <ChevronDown className="size-3 text-muted-foreground" />
                 </Button>
               }
@@ -195,10 +180,10 @@ function CoordinatorHeaderBar({
                 <RefreshCw className={cn("size-3.5", busyAction === "refresh" && "animate-spin")} />
                 <span className="flex-1">{t("coordinator.refreshPlan")}</span>
               </MenuItem>
-              {activeCount > 0 && (
+              {managedCount > 0 && (
                 <MenuItem variant="destructive" disabled={!enabled || isBusy} onClick={() => void onStopAll()}>
                   <OctagonX className="size-3.5" />
-                  <span className="flex-1">{t("coordinator.stopAllCount", { count: activeCount })}</span>
+                  <span className="flex-1">{t("coordinator.stopAllCount", { count: managedCount })}</span>
                 </MenuItem>
               )}
             </MenuContent>
@@ -249,7 +234,7 @@ function CoordinatorDispatchesWorkspace(props: {
       <ScrollFade data-coordinator-left-col="true" className="min-w-0 space-y-2.5 pb-4 lg:min-h-0 lg:overflow-y-auto no-scrollbar lg:pr-0.5">
         <CoordinatorSuggestBarView status={status} runners={runners} defaultProfile={defaultProfile} busyAction={busyAction} onApprove={onApprove} onSkip={onSkip} onResumeSuggest={() => onSetMode({ mode: "suggest" })} onOpenTask={onOpenTask} />
         <ResumeInterruptedBar dispatches={dispatches} enabled={enabled} busyAction={busyAction} onResumeAll={onResumeInterrupted} />
-        {nonPendingDispatches.length === 0 && grouped.pending.length === 0 ? (
+        {status && dispatches.length === 0 ? (
           <div className="rounded-xl border border-dashed border-border bg-surface/70 px-4 py-8 text-center text-[12px] text-muted-foreground">
             {t("coordinator.noDispatches")}
           </div>

@@ -263,17 +263,44 @@ export function normalizeManualRuns(
 
 export function getTotalActiveRuns(status?: CoordinatorStatusResponse | null): number {
   if (!status) return 0;
-  if (
-    typeof status.total_active_runs === "number" &&
-    Number.isFinite(status.total_active_runs)
-  ) {
-    return Math.max(0, status.total_active_runs);
-  }
-  const activeCount =
-    typeof status.active_count === "number" && Number.isFinite(status.active_count)
-      ? Math.max(0, status.active_count)
-      : 0;
-  return activeCount + normalizeManualRuns(status).length;
+  const { total_active_runs: total, active_count: active } = status;
+  if (typeof total === "number" && Number.isFinite(total)) return Math.max(0, total);
+  return (Number.isFinite(active) ? Math.max(0, active) : 0) + normalizeManualRuns(status).length;
+}
+
+export const SWITCHABLE_MODES: readonly CoordinatorMode[] = ["suggest", "armed", "paused"];
+
+export function coordinatorState(status: CoordinatorStatusResponse | null, enabled: boolean, isError = false) {
+  const snapshot = enabled ? status : null;
+  const modeMeta = getCoordinatorModeMeta(snapshot?.mode);
+  const currentMode = enabled && !snapshot ? undefined : modeMeta.mode;
+  const hasFetchError = enabled && isError;
+  const hasConfigError = Boolean(snapshot?.config_error?.trim());
+  const hasError = hasFetchError || hasConfigError;
+  const isBreakerPaused = Boolean(snapshot?.paused_by_breaker);
+  const waveLimitReached = Boolean(snapshot && currentMode === "armed" && !isBreakerPaused &&
+    snapshot.wave_budget > 0 && snapshot.wave_used >= snapshot.wave_budget);
+  const stalledCount = snapshot?.stalled_count ?? 0;
+  const readyCount = snapshot?.ready_count ?? 0;
+  // Manual work contributes to the total but is outside the supervisor's Stop All.
+  const managedCount = snapshot?.active_count ?? 0;
+  const totalActiveRuns = snapshot ? getTotalActiveRuns(snapshot) : undefined;
+  const hasActiveRuns = (totalActiveRuns ?? 0) > 0;
+  const warning = isBreakerPaused || stalledCount > 0 || waveLimitReached;
+  const variant: DiceStatusVariant = hasError ? "danger" : warning ? "warning" : modeMeta.variant;
+  const ping = hasError || isBreakerPaused || hasActiveRuns || stalledCount > 0;
+
+  const notice = hasFetchError ? { code: "error", label: t("coordinator.statusConnectionError") }
+    : hasConfigError ? { code: "config-error", label: t("coordinator.statusConfigError") }
+    : isBreakerPaused ? { code: "breaker", label: t("coordinator.statusBreakerPaused") }
+    : waveLimitReached && snapshot ? { code: "wave-limit", label: t("coordinator.statusWaveLimit", { used: snapshot.wave_used, budget: snapshot.wave_budget }) }
+    : !enabled ? { code: "off", label: modeMeta.label }
+    : !snapshot ? { code: "loading", label: t("common.loading") } : null;
+  return {
+    currentMode, modeMeta, hasFetchError, hasConfigError, hasError, isBreakerPaused, waveLimitReached,
+    stalledCount, readyCount, managedCount, totalActiveRuns, hasActiveRuns, warning, variant, ping, notice,
+    statusCode: notice?.code ?? currentMode, effectiveLabel: notice?.label ?? modeMeta.label,
+  };
 }
 
 export interface GroupedDispatches {

@@ -125,9 +125,9 @@ function useAgentChatController(p: ViewProps) {
 
   const runnerList = normalizeRunners(p.runners);
   const activeSession = p.chiefStatus?.session ?? null;
-  const viewedSession = p.historySession ?? activeSession;
+  const isViewingHistory = p.selectedSessionId !== null && p.selectedSessionId !== activeSession?.id;
+  const viewedSession = isViewingHistory ? p.historySession : activeSession;
   const pendingCardsCount = p.cards.filter((c) => c.status === "pending" || Boolean(p.expiredCardIds?.[c.id])).length;
-  const isViewingHistory = Boolean(p.selectedSessionId !== null && activeSession && p.selectedSessionId !== activeSession.id);
   const live = React.useMemo(
     () => resolveLiveChatTurn({ chatEntries: p.chatEntries, liveTurn: p.liveTurn, busyAction: p.busyAction, runningSinceMs: p.runningSinceMs, isViewingHistory }),
     [p.chatEntries, p.liveTurn, p.busyAction, p.runningSinceMs, isViewingHistory],
@@ -225,12 +225,9 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
         sess.tokens_in > 0 || sess.tokens_out > 0 ? fmtTok(sess.tokens_in, sess.tokens_out) : "",
       ].filter(Boolean).join(" · ")
     : "";
-  const stVar = ctl.isRunning ? "info" : sess?.status === "active" ? "success" : "neutral";
-  const stTxt = ctl.isRunning
-    ? t("coordinator.chatStatusThinking")
-    : ctl.isViewingHistory && sess
-      ? t("coordinator.chatStatusArchive", { id: sess.id })
-      : t("coordinator.chatStatusActive");
+  const stTxt = ctl.isViewingHistory ? t("coordinator.chatStatusArchive", { id: p.selectedSessionId! })
+    : ctl.isRunning ? t("coordinator.chatStatusThinking")
+    : sess?.status === "active" ? t("coordinator.chiefSessionActive") : null;
   const reset = () => {
     p.onSelectSession(null);
     void p.onResetSession(t("coordinator.chatNewSessionReason"));
@@ -241,8 +238,8 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
       title={t("nav.chatAgent")}
       meta={
         <>
-          {sess && <Status variant={stVar} ping={ctl.isRunning}>{stTxt}</Status>}
-          {meta && <span className="font-mono text-[11px] text-muted-foreground">{meta}</span>}
+          {stTxt && <Status variant={ctl.isRunning ? "info" : "neutral"} ping={ctl.isRunning}>{stTxt}</Status>}
+          {meta && <span className="sr-only sm:not-sr-only font-mono text-[11px] text-muted-foreground">{meta}</span>}
           {sess?.cli_session_id && (
             <CopyChip
               className="hidden xl:inline-flex"

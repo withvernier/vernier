@@ -97,7 +97,7 @@ describe("Chief Coordinator Chat, Action Cards, and SSE", () => {
     expect(html).toContain("cli:cli-sess-chief");
     expect(html).toContain('data-agent-chat-new-session="true"');
     expect(html).toContain("Новая сессия");
-    expect(html).toContain("Активна");
+    expect(html).toContain("Сессия активна");
     expect(html).toContain("3/12 ход.");
     expect(html).toContain("Проверены 2 активные ветки, конфликтов нет.");
     expect(html).toContain("Проверь очередь задач");
