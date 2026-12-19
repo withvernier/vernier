@@ -1,7 +1,7 @@
 ---
 dependency: sqlc
 version: v1
-components: [desk, model]
+components: [desk, model, knowledge, merge, coord, desk-shared]
 summary: Декларативный типобезопасный SQL-слой PostgreSQL через sqlc без inline SQL в Go-коде
 ---
 # sqlc Usage Spec

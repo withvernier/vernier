@@ -294,3 +294,64 @@ func usageSpecIDs(specs []UsageSpecHint) []string {
 	}
 	return out
 }
+
+func TestSelectUsageSpecsDeskComponents(t *testing.T) {
+	legacy := Library{Architecture: Architecture{Components: []Component{{ID: "desk"}, {ID: "model"}}}}
+	split := Library{Architecture: Architecture{Components: []Component{
+		{ID: "desk"}, {ID: "model"}, {ID: "knowledge"}, {ID: "merge"}, {ID: "coord"}, {ID: "desk-shared"},
+	}}}
+	const version = "git:abc123456789"
+	for _, tc := range []struct {
+		component string
+		want      []string
+	}{
+		{"knowledge", []string{"huma-v2", "sqlc"}},
+		{"merge", []string{"huma-v2", "sqlc"}},
+		{"coord", []string{"sqlc"}},
+		{"desk-shared", []string{"sqlc"}},
+	} {
+		t.Run(tc.component, func(t *testing.T) {
+			target := []string{tc.component}
+			if got := legacy.SelectUsageSpecs(target, version); len(got) != 0 {
+				t.Fatalf("legacy catalog selected unknown component: %v", usageSpecIDs(got))
+			}
+			specs := split.SelectUsageSpecs(target, version)
+			if got := usageSpecIDs(specs); !slices.Equal(got, tc.want) {
+				t.Fatalf("usage specs = %v, want %v", got, tc.want)
+			}
+			for _, spec := range specs {
+				if spec.Source != "builtin" || spec.Version != "builtin" || !slices.Equal(spec.Components, target) {
+					t.Fatalf("unexpected built-in selection: %+v", spec)
+				}
+			}
+		})
+	}
+	mixed := legacy.SelectUsageSpecs([]string{"desk", "knowledge", "merge", "coord", "desk-shared"}, version)
+	if got := usageSpecIDs(mixed); !slices.Equal(got, []string{"huma-v2", "sqlc"}) {
+		t.Fatalf("legacy desk specs = %v", got)
+	}
+	for _, spec := range mixed {
+		if !slices.Equal(spec.Components, []string{"desk"}) {
+			t.Fatalf("legacy selection included %v", spec.Components)
+		}
+	}
+	for _, id := range []string{"huma-v2", "sqlc"} {
+		t.Run("override-"+id, func(t *testing.T) {
+			local := split
+			local.UsageSpecs = []UsageSpecDocument{{UsageSpec: UsageSpec{ID: id, Components: []string{"knowledge"}}, Body: "local rule"}}
+			selected := local.SelectUsageSpecs([]string{"knowledge", "merge"}, version)
+			if got := usageSpecIDs(selected); !slices.Equal(got, []string{"huma-v2", "sqlc"}) {
+				t.Fatalf("overridden specs = %v", got)
+			}
+			for _, spec := range selected {
+				if spec.ID == id {
+					if spec.Source != "repo" || spec.Version != version || spec.Body != "local rule" || !slices.Equal(spec.Components, []string{"knowledge"}) {
+						t.Fatalf("local override lost: %+v", spec)
+					}
+				} else if spec.Source != "builtin" || !slices.Equal(spec.Components, []string{"knowledge", "merge"}) {
+					t.Fatalf("unrelated built-in changed: %+v", spec)
+				}
+			}
+		})
+	}
+}

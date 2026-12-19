@@ -1,7 +1,7 @@
 ---
 dependency: Huma v2
 version: v2
-components: [desk]
+components: [desk, knowledge, merge]
 summary: Типобезопасные HTTP-маршруты, OpenAPI 3.1 и RFC 9457 Problem Details на Huma v2 + Chi v5
 ---
 # Huma v2 Usage Spec
