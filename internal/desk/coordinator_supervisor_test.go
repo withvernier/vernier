@@ -22,6 +22,7 @@ import (
 
 func newSupervisorFixture(t *testing.T, opts ...CoordinatorSupervisorOption) (*coordTestFixture, *DeskCoordinatorSupervisor, string) {
 	t.Helper()
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dataDir := newTempDeskDir(t, "ctx-sup-test-")
 	repoDir := initTestGitRepo(t)

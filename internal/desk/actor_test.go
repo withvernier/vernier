@@ -11,6 +11,7 @@ import (
 )
 
 func TestAgentActorForbiddenOnHumanDecisionsAndMerge(t *testing.T) {
+	requireDeskPostgres(t)
 	dir, err := os.MkdirTemp("/tmp", "ctx-actor-")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
@@ -151,6 +152,7 @@ func assertProposalCanBeAcceptedByOperator(t *testing.T, host string, handler ht
 }
 
 func TestAgentActorForbiddenOnZonesAndSyncSnapshot(t *testing.T) {
+	requireDeskPostgres(t)
 	dir, err := os.MkdirTemp("/tmp", "ctx-actor-zones-")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)

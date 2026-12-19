@@ -138,6 +138,7 @@ func TestSearchNeverLeaksMailOrMutatesApprovedPlan(t *testing.T) {
 }
 
 func TestSearchAPIEndToEndHybridAndLexical(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_EMBED_URL", "")
 
 	repoDir := initTestGitRepo(t)

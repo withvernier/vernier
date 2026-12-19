@@ -297,26 +297,29 @@ func TestTerminateOrphanPGIDAndBreakerSyncFromDB(t *testing.T) {
 		t.Fatalf("recycled unrelated PGID must not be signaled, got %v", signals)
 	}
 
-	// Verify SyncBreakerFromDB blocks fresh supervisor when paused_by_breaker=true in PG17.
-	dir := newTempDeskDir(t, "ctx-brk-sync-")
-	app, err := Open(t.Context(), dir, "", "main")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer app.Close()
-	q := dbgen.New(app.db)
-	_ = q.CoordinatorEnsureSettings(t.Context())
-	if _, err := q.CoordinatorSetPausedByBreaker(t.Context(), "tripped before restart"); err != nil {
-		t.Fatal(err)
-	}
-	sup := NewDeskCoordinatorSupervisor(app)
-	sup.SyncBreakerFromDB(t.Context())
-	if !sup.IsBreakerOpen() {
-		t.Fatal("expected SyncBreakerFromDB to reflect paused_by_breaker=true")
-	}
-	if err := sup.checkOrSyncBreaker(t.Context(), q); err == nil {
-		t.Fatal("expected checkOrSyncBreaker to block when DB paused_by_breaker=true")
-	}
+	t.Run("breaker state from PostgreSQL", func(t *testing.T) {
+		requireDeskPostgres(t)
+		// Verify SyncBreakerFromDB blocks fresh supervisor when paused_by_breaker=true in PG17.
+		dir := newTempDeskDir(t, "ctx-brk-sync-")
+		app, err := Open(t.Context(), dir, "", "main")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer app.Close()
+		q := dbgen.New(app.db)
+		_ = q.CoordinatorEnsureSettings(t.Context())
+		if _, err := q.CoordinatorSetPausedByBreaker(t.Context(), "tripped before restart"); err != nil {
+			t.Fatal(err)
+		}
+		sup := NewDeskCoordinatorSupervisor(app)
+		sup.SyncBreakerFromDB(t.Context())
+		if !sup.IsBreakerOpen() {
+			t.Fatal("expected SyncBreakerFromDB to reflect paused_by_breaker=true")
+		}
+		if err := sup.checkOrSyncBreaker(t.Context(), q); err == nil {
+			t.Fatal("expected checkOrSyncBreaker to block when DB paused_by_breaker=true")
+		}
+	})
 }
 
 func TestChiefRetryMarksTurn1FailedPersistsIntakeWatermarkAndReconcilesCommands(t *testing.T) {

@@ -36,6 +36,7 @@ func TestPrincipalCanAccessMergeBatchAndDecideBatch(t *testing.T) {
 }
 
 func TestAgentForbiddenOnMergeBatchAndDecideBatchHTTP(t *testing.T) {
+	requireDeskPostgres(t)
 	dir, err := os.MkdirTemp("/tmp", "ctx-principal-batch-")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)
@@ -127,6 +128,7 @@ func TestAgentForbiddenOnMergeBatchAndDecideBatchHTTP(t *testing.T) {
 }
 
 func TestRunnerRoutesStrictlyOperatorOnly(t *testing.T) {
+	requireDeskPostgres(t)
 	routes := []struct {
 		method string
 		path   string
@@ -232,6 +234,7 @@ func TestRunnerRoutesStrictlyOperatorOnly(t *testing.T) {
 }
 
 func TestCoordinatorRoutesStrictlyOperatorOnly(t *testing.T) {
+	requireDeskPostgres(t)
 	routes := []struct {
 		method string
 		path   string

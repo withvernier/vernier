@@ -173,6 +173,7 @@ func TestSyncPostgresSocketDirAtomicRename(t *testing.T) {
 }
 
 func TestEnsurePostgresRunningCrashRecoveryOnLocalPG17(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_AUTO_BACKUP", "0")
 

@@ -173,6 +173,7 @@ func TestMCPSecretGuardBlocksSearchAndProposeNoteAndRedactsHits(t *testing.T) {
 }
 
 func TestMCPSearchContextUsesBuiltInHybridSearch(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_EMBED_URL", "")

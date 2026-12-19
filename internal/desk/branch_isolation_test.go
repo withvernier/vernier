@@ -212,6 +212,7 @@ func TestBranchIsolationCompletionFactsByBranchSHA(t *testing.T) {
 }
 
 func TestBranchIsolationHybridSearchPreservesBaseBranch(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_EMBED_URL", "")
@@ -282,6 +283,7 @@ func TestBranchIsolationHybridSearchPreservesBaseBranch(t *testing.T) {
 }
 
 func TestBranchIsolationPolicyReadsFromActiveBranch(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 

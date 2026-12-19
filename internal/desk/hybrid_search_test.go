@@ -46,6 +46,7 @@ func writeAndCommit(t *testing.T, repoDir string, files map[string]string, messa
 }
 
 func TestHybridSearchChunkingPriorityMorphologyAndTrgm(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_EMBED_URL", "")
@@ -137,6 +138,7 @@ func TestHybridSearchChunkingPriorityMorphologyAndTrgm(t *testing.T) {
 }
 
 func TestHybridSearchIncrementalEmbeddingCacheAndRRF(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_EMBED_URL", "")
@@ -235,6 +237,7 @@ func TestHybridSearchIncrementalEmbeddingCacheAndRRF(t *testing.T) {
 }
 
 func TestHybridSearchEmbedderFailureFallsBackToLexicalAndExcludesPrivateData(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_EMBED_URL", "")
@@ -305,6 +308,7 @@ func TestHybridSearchEmbedderFailureFallsBackToLexicalAndExcludesPrivateData(t *
 }
 
 func TestHybridSearchPersistsCompletedBatchesOnPartialFailure(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_EMBED_URL", "")
@@ -374,6 +378,7 @@ func TestHybridSearchPersistsCompletedBatchesOnPartialFailure(t *testing.T) {
 }
 
 func TestHybridSearchBoundedBudgetTriggersBackgroundWarmup(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_EMBED_URL", "")
@@ -446,6 +451,7 @@ func TestHybridSearchBoundedBudgetTriggersBackgroundWarmup(t *testing.T) {
 }
 
 func TestHybridSearchOver512FilesBulkCopyAndArchiveExclusion(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_EMBED_URL", "")
@@ -497,6 +503,7 @@ func TestHybridSearchOver512FilesBulkCopyAndArchiveExclusion(t *testing.T) {
 }
 
 func TestHybridSearchDeduplicationAndInformativeSnippets(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_EMBED_URL", "")

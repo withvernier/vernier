@@ -96,9 +96,7 @@ func acceptedAction(t *testing.T, rec *httptest.ResponseRecorder) actionResult {
 
 func featureProject(t *testing.T, server string) *App {
 	t.Helper()
-	if testing.Short() {
-		t.Skip("requires local PostgreSQL and Git")
-	}
+	requireDeskPostgres(t)
 	if sharedPG == nil {
 		if _, err := exec.LookPath("pg_config"); err != nil {
 			t.Skip("pg_config unavailable")
