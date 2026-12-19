@@ -150,26 +150,8 @@ func cleanupRunnerWorktree(repoPath, wtPath, branch string) {
 // RunnerPresetInfo preserves the Desk API for available runner presets.
 type RunnerPresetInfo = deskruntime.RunnerPresetInfo
 
-// RunnerSession is a read-only snapshot of a Desk-launched CLI agent process.
-type RunnerSession struct {
-	ID        string     `json:"id"`
-	Preset    string     `json:"preset"`
-	TaskID    string     `json:"task_id"`
-	TaskKey   string     `json:"task_key"`
-	Part      string     `json:"part"`
-	RunID     int64      `json:"run_id"`
-	Holder    string     `json:"holder"`
-	Branch    string     `json:"branch"`
-	Worktree  string     `json:"worktree"`
-	BaseSHA   string     `json:"base_sha"`
-	Status    string     `json:"status"`
-	PID       int        `json:"pid,omitempty"`
-	ExitCode  *int       `json:"exit_code,omitempty"`
-	Error     string     `json:"error,omitempty"`
-	LogTail   string     `json:"log_tail,omitempty"`
-	StartedAt time.Time  `json:"started_at"`
-	EndedAt   *time.Time `json:"ended_at,omitempty"`
-}
+// RunnerSession is the public snapshot of a Desk-launched process.
+type RunnerSession = deskruntime.RunnerSession
 
 // RunnersListResponse is returned by GET /api/runners.
 type RunnersListResponse struct {
@@ -260,7 +242,7 @@ func (a *App) registerRunnerAPI(api huma.API, host string) {
 			return nil, huma.Error403Forbidden("Остановка CLI-агентов из Desk доступна только оператору.")
 		}
 		sess, err := a.stopRunner(ctx, in.ID)
-		if errors.Is(err, errRunnerNotFound) {
+		if errors.Is(err, deskruntime.ErrRunnerNotFound) {
 			return nil, huma.Error404NotFound(err.Error())
 		}
 		if err != nil {

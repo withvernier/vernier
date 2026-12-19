@@ -3,7 +3,6 @@ package desk
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"net"
 	"net/http"
 	"os"
@@ -221,7 +220,7 @@ func TestRunnerLaunchWorktreeEnvStopAndAppClose(t *testing.T) {
 		t.Fatalf("unexpected launch session: %+v", sess1)
 	}
 
-	done1 := waitRunnerStatus(t, f, opAuth, sess1.ID, runnerStatusExited)
+	done1 := waitRunnerStatus(t, f, opAuth, sess1.ID, deskruntime.StatusExited)
 	if done1.ExitCode == nil || *done1.ExitCode != 0 {
 		t.Fatalf("expected exit_code=0, got %+v", done1)
 	}
@@ -252,7 +251,7 @@ func TestRunnerLaunchWorktreeEnvStopAndAppClose(t *testing.T) {
 	}
 	var sess2 RunnerSession
 	_ = json.Unmarshal(launch2Rec.Body.Bytes(), &sess2)
-	if sess2.Status != runnerStatusRunning || sess2.PID <= 0 {
+	if sess2.Status != deskruntime.StatusRunning || sess2.PID <= 0 {
 		t.Fatalf("expected running R2 session, got %+v", sess2)
 	}
 
@@ -272,7 +271,7 @@ func TestRunnerLaunchWorktreeEnvStopAndAppClose(t *testing.T) {
 	}
 	var stopped RunnerSession
 	_ = json.Unmarshal(stopRec.Body.Bytes(), &stopped)
-	if stopped.Status != runnerStatusStopped {
+	if stopped.Status != deskruntime.StatusStopped {
 		t.Fatalf("expected stopped status, got %+v", stopped)
 	}
 	if err := syscall.Kill(sess2.PID, 0); err == nil {
@@ -344,6 +343,23 @@ func TestRunnerAutoReleasesWorkRunOnEarlyExit(t *testing.T) {
 	mgr := f.app.runnerManager()
 	mgr.grace = 150 * time.Millisecond
 
+	// If exec fails after registration, release the work run and leave no session.
+	missing := filepath.Join(t.TempDir(), "missing")
+	mgr.resolvePreset = func(preset, prompt string) (string, []string, error) {
+		return missing, nil, nil
+	}
+	if _, err := f.app.launchRunner(t.Context(), "", RunnerLaunchRequest{Task: taskID, Part: "R1", Preset: "agy"}); err == nil || !strings.Contains(err.Error(), missing) {
+		t.Fatalf("expected launch to fail at exec, got %v", err)
+	}
+	if got := mgr.processes.List("", ""); len(got) != 0 {
+		t.Fatalf("failed launch left sessions: %+v", got)
+	}
+	var runID int64
+	if err := f.app.db.QueryRow(t.Context(), `select id from work_run where task_id=$1`, taskID).Scan(&runID); err != nil {
+		t.Fatal(err)
+	}
+	waitWorkRunStopped(t, f, runID)
+
 	// 1. Non-zero exit must mark session failed and release work_run in DB.
 	failScript := writeTestRunnerScript(t, "fail-runner.sh", "echo \"boom\" >&2\nexit 1\n")
 	mgr.resolvePreset = func(preset, prompt string) (string, []string, error) {
@@ -361,7 +377,7 @@ func TestRunnerAutoReleasesWorkRunOnEarlyExit(t *testing.T) {
 	if err := json.Unmarshal(failRec.Body.Bytes(), &failSess); err != nil {
 		t.Fatal(err)
 	}
-	failed := waitRunnerStatus(t, f, opAuth, failSess.ID, runnerStatusFailed)
+	failed := waitRunnerStatus(t, f, opAuth, failSess.ID, deskruntime.StatusFailed)
 	if failed.ExitCode == nil || *failed.ExitCode != 1 {
 		t.Fatalf("expected exit_code=1 on failed runner, got %+v", failed)
 	}
@@ -384,7 +400,7 @@ func TestRunnerAutoReleasesWorkRunOnEarlyExit(t *testing.T) {
 	if err := json.Unmarshal(zeroRec.Body.Bytes(), &zeroSess); err != nil {
 		t.Fatal(err)
 	}
-	exited := waitRunnerStatus(t, f, opAuth, zeroSess.ID, runnerStatusExited)
+	exited := waitRunnerStatus(t, f, opAuth, zeroSess.ID, deskruntime.StatusExited)
 	if exited.ExitCode == nil || *exited.ExitCode != 0 {
 		t.Fatalf("expected exit_code=0 on exited runner, got %+v", exited)
 	}
@@ -425,34 +441,16 @@ func TestRunnerStaleRetryCapAndClosedRejection(t *testing.T) {
 	}
 	var sess RunnerSession
 	_ = json.Unmarshal(rec.Body.Bytes(), &sess)
-	_ = waitRunnerStatus(t, f, opAuth, sess.ID, runnerStatusExited)
+	_ = waitRunnerStatus(t, f, opAuth, sess.ID, deskruntime.StatusExited)
 	waitWorkRunStopped(t, f, sess.RunID)
 	if attempts.Load() < 2 {
 		t.Fatalf("expected stale retry (>=2 attempts), got %d", attempts.Load())
 	}
 
-	// Verify finished session window cap (64) while preserving active running sessions.
-	mgr.mu.Lock()
-	mgr.sessions["active-keep"] = &runnerProcess{session: RunnerSession{ID: "active-keep", Status: runnerStatusRunning}, logBuf: deskruntime.NewLogBuffer(64)}
-	mgr.order = append(mgr.order, "active-keep")
-	for i := range 70 {
-		id := fmt.Sprintf("fin-%02d", i)
-		mgr.sessions[id] = &runnerProcess{session: RunnerSession{ID: id, Status: runnerStatusExited}, logBuf: deskruntime.NewLogBuffer(64)}
-		mgr.order = append(mgr.order, id)
-	}
-	mgr.trimFinishedLocked()
-	_, activeKept := mgr.sessions["active-keep"]
-	finishedLeft := 0
-	for _, rp := range mgr.sessions {
-		if rp.isFinished() {
-			finishedLeft++
-		}
-	}
-	_, newestKept := mgr.sessions["fin-69"]
-	_, oldestDropped := mgr.sessions["fin-00"]
-	mgr.mu.Unlock()
-	if !activeKept || finishedLeft != runnerMaxFinishedSessions || !newestKept || oldestDropped {
-		t.Fatalf("cap invariant failed: active=%v finished=%d newest=%v oldestDropped=%v", activeKept, finishedLeft, newestKept, !oldestDropped)
+	// The finished session remains queryable after its work_run is released.
+	sessions := mgr.list(taskID, "r1").Runners
+	if len(sessions) != 1 || sessions[0].ID != sess.ID || sessions[0].Status != deskruntime.StatusExited {
+		t.Fatalf("unexpected retained sessions: %+v", sessions)
 	}
 
 	// After ShutdownEvents, manager is closed and rejects new launches; SSE shutdown still succeeds cleanly.
