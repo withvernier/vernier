@@ -11,7 +11,11 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"vernier/internal/desk/pgops"
 )
+
+var pgProcessAliveFn = func(pid int) error { return syscall.Kill(pid, 0) }
 
 func TestSharedPGClusterForegroundPGIDAndTemplates(t *testing.T) {
 	requireDeskPostgres(t)
@@ -234,7 +238,7 @@ func stopTrackedSubClusters(trackedPath string) {
 
 func stopClusterFromPIDFiles(pgData, extraPIDFile string) {
 	if raw, err := os.ReadFile(filepath.Join(pgData, "postmaster.pid")); err == nil {
-		if info, err := parsePostmasterPID(raw); err == nil && info.PID > 0 {
+		if info, err := pgops.ParsePostmasterPID(raw); err == nil && info.PID > 0 {
 			stopStalePostgresPID(info.PID, pgData)
 		}
 	}
@@ -249,7 +253,7 @@ func stopStalePostgresPID(pid int, pgData string) {
 	if !isPIDAlive(pid) {
 		return
 	}
-	comm, args, err := pgProcessCommandFn(pid)
+	comm, args, err := pgops.InspectProcessCommand(pid)
 	if err != nil || !isTestPostgresForDir(comm, args, pgData) {
 		return
 	}
@@ -263,7 +267,7 @@ func stopStalePostgresPID(pid int, pgData string) {
 }
 
 func isTestPostgresForDir(comm, args, pgData string) bool {
-	if !isPostgresCommand(comm, args) {
+	if !pgops.IsPostgresCommand(comm, args) {
 		return false
 	}
 	return pgData == "" || args == "" || strings.Contains(args, pgData)

@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/stdlib"
+
+	"vernier/internal/desk/pgops"
 )
 
 // The caller holds desk.lock and has checked both project and schema version.
@@ -118,7 +120,7 @@ func (a *App) migrationsPending(ctx context.Context) (bool, error) {
 // Keep upgrade snapshots out of the scheduler's rotation. Publish only verified
 // backups, and retain them even when a later migration fails.
 func (a *App) backupBeforeMigration(ctx context.Context, root string) (string, error) {
-	bin, err := resolvePGClientToolBinDir(ctx, a.bin, "pg_dump")
+	bin, err := a.pg.DumpClient(ctx)
 	if err != nil {
 		return "", err
 	}
@@ -136,7 +138,7 @@ func (a *App) backupBeforeMigration(ctx context.Context, root string) (string, e
 		defer cancel()
 		go watchStartupDumpGrowth(progressCtx, filepath.Join(tmp, BackupDumpFile+".tmp"), marker)
 	}
-	if _, err := createRunningBackup(ctx, root, bin, BackupCreateOptions{BackupDir: tmp}); err != nil {
+	if _, err := pgops.CreateRunningBackup(ctx, root, bin, BackupCreateOptions{BackupDir: tmp}); err != nil {
 		return "", err
 	}
 	markStartupPhase("verify")

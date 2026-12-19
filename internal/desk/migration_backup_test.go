@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 
 	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/pgops"
 )
 
 // pg_dump targets the postgres database, so never use the shared test server.
@@ -20,7 +21,7 @@ func migrationFixture(t *testing.T, version int64, extra []discoveredExtraMigrat
 	if err := os.WriteFile(filepath.Join(root, "desk.v1"), []byte("vernier"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	stop, err := ensureLocalPGRunning(ctx, bin, root, data)
+	stop, err := pgops.EnsureLocalRunning(ctx, bin, root, data)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +31,7 @@ func migrationFixture(t *testing.T, version int64, extra []discoveredExtraMigrat
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	app := &App{db: db, bin: bin}
+	app := &App{db: db, pg: pgops.Server{PGResolution: PGResolution{BinDir: bin}, Root: root}}
 	if err := app.execMigration(ctx, "000_create_schema.sql"); err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +113,7 @@ func TestMigrationBackupUpgradeMatrix(t *testing.T) {
 					WHERE d.source_key='manual' AND d.raw_markdown='# Версия 1' AND c.content=d.raw_markdown`, 1)
 			}
 		}
-		upgraded := &App{bin: old.bin}
+		upgraded := &App{pg: old.pg}
 		defer func() {
 			if upgraded.db != nil {
 				upgraded.db.Close()

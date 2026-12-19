@@ -19,6 +19,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/pgops"
 	"vernier/internal/schedule"
 	"vernier/internal/security"
 )
@@ -432,7 +433,7 @@ func isVerifiedOrphanGroup(procs []orphanProcInfo, row dbgen.CoordinatorDispatch
 		if p.PID <= 0 || p.PID == selfPID || p.PGID != int(row.Pgid) {
 			continue
 		}
-		if isPostgresCommand(p.Comm, p.Args) || strings.Contains(strings.ToLower(p.Comm), "vrn-desk") {
+		if pgops.IsPostgresCommand(p.Comm, p.Args) || strings.Contains(strings.ToLower(p.Comm), "vrn-desk") {
 			continue
 		}
 		if row.WorktreePath != "" && strings.Contains(p.Args, row.WorktreePath) {

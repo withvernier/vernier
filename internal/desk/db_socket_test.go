@@ -3,9 +3,17 @@ package desk
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"vernier/internal/desk/pgops"
 )
+
+// syncPostgresSocketDir keeps unix_socket_directories aligned with the active data root.
+func syncPostgresSocketDir(confPath, root string) error {
+	return pgops.SyncRuntimeConf(confPath, root, runtime.GOOS, WriteFileDurable)
+}
 
 func TestSyncPostgresSocketDir(t *testing.T) {
 	dir := t.TempDir()

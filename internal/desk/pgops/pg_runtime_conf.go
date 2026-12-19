@@ -1,4 +1,4 @@
-package desk
+package pgops
 
 import (
 	"fmt"
@@ -154,6 +154,9 @@ func defaultPGCacheDir() string {
 	return filepath.Join(os.TempDir(), "vernier-runtime")
 }
 
+// DefaultBinDirs lists local installations checked without PATH or a data directory.
+func DefaultBinDirs() []string { return defaultLocalPGDirs(runtime.GOOS, defaultPGMajor) }
+
 func defaultLocalPGDirs(goos string, major int) []string {
 	version := strconv.Itoa(major)
 	switch goos {
@@ -196,7 +199,8 @@ func managedPGBinDir(cacheDir string, art pgPortableArtifact) string {
 	return filepath.Join(managedPGRootDir(cacheDir, art), "bin")
 }
 
-func pgToolEnv(binDir string) []string {
+// ToolEnv isolates local PostgreSQL commands from ambient database settings.
+func ToolEnv(binDir string) []string {
 	pathVal := binDir
 	if cur := os.Getenv("PATH"); cur != "" {
 		pathVal = binDir + string(os.PathListSeparator) + cur

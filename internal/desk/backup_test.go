@@ -2,7 +2,9 @@ package desk
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -317,14 +319,16 @@ func TestRestoreRollback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = os.WriteFile(path, append(data, []byte("\nSELECT 1/0;\n")...), 0600); err != nil {
+	data = append(data, []byte("\nSELECT 1/0;\n")...)
+	if err = os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
 	m := backup.Manifest
-	m.SHA256, m.SizeBytes, err = hashFileSHA256(path)
+	data, err = os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
+	m.SHA256, m.SizeBytes = fmt.Sprintf("%x", sha256.Sum256(data)), int64(len(data))
 	raw, err := json.Marshal(m)
 	if err != nil {
 		t.Fatal(err)

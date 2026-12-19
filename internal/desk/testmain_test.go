@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/pgops"
 	"vernier/internal/gitcheck"
 )
 
@@ -51,15 +52,14 @@ func startSharedPGCluster() (*sharedPGCluster, error) {
 		return desktest.Attach(ctx, dir)
 	}
 	reapStalePGTestClusters("/tmp")
-	res, err := resolvePGBinDir(ctx, pgResolveOptions{Mode: PGModeAuto, AllowManagedDownload: false})
+	res, err := pgops.ResolveLocal(ctx)
 	if err != nil {
 		return nil, err
 	}
 	return desktest.Start(ctx, desktest.Bootstrap{
-		BinDir: res.BinDir, Source: res.Source, Env: pgToolEnv(res.BinDir),
+		BinDir: res.BinDir, Source: res.Source, Env: pgops.ToolEnv(res.BinDir),
 		InitDB: func(ctx context.Context, data string) error {
-			_, err := runPGTool(ctx, res.BinDir, "initdb", nil, "-D", data, "--no-locale", "-E", "UTF8", "-A", "trust", "-U", "ctx_local", "--nosync")
-			return err
+			return pgops.InitLocal(ctx, res.BinDir, data, true)
 		},
 		Migrate: func(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 			a := &App{db: pool}
@@ -119,8 +119,8 @@ func openSharedProjectApp(t *testing.T, root, repoPath, branch string) *App {
 		t.Fatal(err)
 	}
 	a := &App{
-		data: filepath.Join(absRoot, "postgres"), authRoot: absRoot,
-		bin: sharedPG.BinDir(), pgSource: sharedPG.Source(), hasTrgm: sharedPG.HasTrgm(),
+		pg:       pgops.Server{Root: absRoot, PGResolution: PGResolution{BinDir: sharedPG.BinDir(), Source: sharedPG.Source()}},
+		authRoot: absRoot, hasTrgm: sharedPG.HasTrgm(),
 		repos: map[string]gitcheck.Repository{},
 	}
 	a.ensureAuth()

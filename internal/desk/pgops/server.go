@@ -1,0 +1,158 @@
+// Package pgops manages local PostgreSQL runtimes, crash recovery and backups.
+package pgops
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"time"
+)
+
+// Server is a resolved local cluster. The caller owns the data root lock.
+type Server struct {
+	PGResolution
+	Root string
+}
+
+// ResolveServer selects a compatible runtime without starting a process.
+func ResolveServer(ctx context.Context, root string, project bool) (Server, error) {
+	mode, err := PGModeFromEnv()
+	if err != nil {
+		return Server{}, err
+	}
+	res, err := resolvePGBinDir(ctx, pgResolveOptions{
+		DataDir:              filepath.Join(root, "postgres"),
+		Mode:                 mode,
+		AllowManagedDownload: !project || mode == PGModeManaged || pgAutoDownloadFromEnv(),
+	})
+	if err != nil {
+		return Server{}, err
+	}
+	return Server{PGResolution: res, Root: root}, nil
+}
+
+// InitLocal creates a private test cluster. Only disposable templates may skip fsync.
+func InitLocal(ctx context.Context, bin, data string, noSync bool) error {
+	args := initArgs(data)
+	if noSync {
+		args = append(args, "--nosync")
+	}
+	_, err := runPGTool(ctx, bin, "initdb", nil, args...)
+	return err
+}
+
+func initArgs(data string) []string {
+	return []string{"-D", data, "--no-locale", "-E", "UTF8", "-A", "trust", "-U", localPGUser}
+}
+
+func (s Server) control(name string, args ...string) error {
+	ctx, stop := context.WithTimeout(context.Background(), 45*time.Second)
+	defer stop()
+	cmd := exec.CommandContext(ctx, filepath.Join(s.BinDir, name), args...)
+	cmd.Env = ToolEnv(s.BinDir)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %w\n%s", name, err, out)
+	}
+	return nil
+}
+
+// Stop waits for a fast shutdown before Desk releases its lock.
+func (s Server) Stop() error {
+	return s.control("pg_ctl", "-D", filepath.Join(s.Root, "postgres"), "-w", "-m", "fast", "stop")
+}
+
+// Start initializes or reopens the cluster while preserving Desk's durable writes.
+func (s Server) Start(writeDurable func(string, []byte, os.FileMode) error, logNonFatal func(string, error, ...error)) error {
+	root := s.Root
+	data := filepath.Join(root, "postgres")
+	if _, err := os.Stat(filepath.Join(data, "PG_VERSION")); errors.Is(err, os.ErrNotExist) {
+		if err = s.control("initdb", initArgs(data)...); err != nil {
+			return err
+		}
+		confPath := filepath.Join(data, "postgresql.conf")
+		rawConf, err := os.ReadFile(confPath)
+		if err != nil {
+			return err
+		}
+		extra := InitExtraConf(root, runtime.GOOS)
+		if err = writeDurable(confPath, append(rawConf, []byte(extra)...), 0600); err != nil {
+			return err
+		}
+		if err = writeDurable(filepath.Join(root, "desk.v1"), []byte("vernier"), 0600); err != nil {
+			return err
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "desk.v1")); err != nil {
+		return errors.New("неизвестный каталог PostgreSQL")
+	}
+	if err := SyncRuntimeConf(filepath.Join(data, "postgresql.conf"), root, runtime.GOOS, writeDurable); err != nil {
+		return err
+	}
+	pgRunning := s.control("pg_ctl", "-D", data, "status") == nil && isSocketReachable(root, logNonFatal)
+	if !pgRunning {
+		if _, err := cleanupStalePostgresLocks(data, root); err != nil {
+			log.Printf("crash recovery: stale postgres lock cleanup warning: %v", err)
+		}
+		if err := s.control("pg_ctl", "-D", data, "-l", filepath.Join(root, "postgres.log"), "-w", "start"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// InitExtraConf returns the initial private socket and durability settings.
+func InitExtraConf(root, goos string) string {
+	walSync := ""
+	if goos == "darwin" {
+		walSync = "wal_sync_method = 'fsync_writethrough'\n"
+	}
+	return fmt.Sprintf(
+		"\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport = %s\nmax_connections = 14\nshared_buffers = '16MB'\nfsync = on\nfull_page_writes = on\n%s",
+		strings.ReplaceAll(root, "'", "''"), localPGPort, walSync,
+	)
+}
+
+// SyncRuntimeConf keeps unix_socket_directories and crash-durability GUC directives
+// aligned in postgresql.conf across restarts and directory moves.
+func SyncRuntimeConf(confPath, root, goos string, writeDurable func(string, []byte, os.FileMode) error) error {
+	raw, err := os.ReadFile(confPath)
+	if err != nil {
+		return err
+	}
+	lines := strings.Split(string(raw), "\n")
+	changed := false
+	upsert := func(key, wantLine string) {
+		found := false
+		for i, line := range lines {
+			trimmed := strings.TrimSpace(line)
+			if strings.HasPrefix(trimmed, key+" =") || strings.HasPrefix(trimmed, key+"=") {
+				found = true
+				if trimmed != wantLine {
+					lines[i] = wantLine
+					changed = true
+				}
+			}
+		}
+		if !found {
+			lines = append(lines, wantLine)
+			changed = true
+		}
+	}
+	upsert("unix_socket_directories", fmt.Sprintf("unix_socket_directories = '%s'", strings.ReplaceAll(root, "'", "''")))
+	upsert("fsync", "fsync = on")
+	upsert("full_page_writes", "full_page_writes = on")
+	if goos == "darwin" {
+		upsert("wal_sync_method", "wal_sync_method = 'fsync_writethrough'")
+	}
+	if !changed {
+		return nil
+	}
+	return writeDurable(confPath, []byte(strings.Join(lines, "\n")), 0600)
+}
