@@ -81,7 +81,7 @@ func (a *App) mergeFromMail(ctx context.Context, input mergeRequest) (mergeRespo
 	if !input.confirmed() {
 		return mergeResponse{}, huma.Error400BadRequest("Подтвердите обе ветки и версию в письме слияния.")
 	}
-	ctx, cancel := context.WithTimeout(ctx, 150*time.Second)
+	ctx, cancel := a.mergeContext(ctx)
 	defer cancel()
 	var pins cleanupPins
 	if input.CleanupWorktree {

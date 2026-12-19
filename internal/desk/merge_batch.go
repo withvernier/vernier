@@ -126,7 +126,7 @@ func (a *App) mergeBatchFromMail(ctx context.Context, input mergeBatchRequest) (
 	if err != nil {
 		return mergeBatchResponse{}, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 150*time.Second)
+	ctx, cancel := a.mergeContext(ctx)
 	defer cancel()
 
 	repo, err := a.resolveMergeTargetRepo(ctx, input.Repo, input.Target)
