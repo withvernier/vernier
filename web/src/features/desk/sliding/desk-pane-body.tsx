@@ -1,4 +1,5 @@
 import * as React from "react";
+import { DeskFileSheet } from "./desk-file-sheet";
 import { EntitySheet } from "@/features/desk/sheets/entity-sheet";
 import { StreamSheet } from "@/features/desk/stream-sheet";
 import type { DiffFocusTarget, UnifiedRemark } from "@/features/stream/stream-diff-pane";
@@ -481,6 +482,9 @@ function renderPaneContent(input: PaneBodyProps) {
       if (sheet.kind === "diff") return <TaskDiffPane {...input} sheetEntity={sheetEntity} />;
       if (sheet.kind === "spec") return <TaskPlanPane {...input} sheetEntity={sheetEntity} />;
       return <TaskEntityPane {...input} sheetEntity={sheetEntity} />;
+    case "file":
+      return <DeskFileSheet project={props.projectKey ?? ""} source={sheet.source}
+        onFold={() => state.toggleCollapseSheet(sheet.id)} onClose={() => props.onCloseSheet(sheet.id)} />;
     case "doc":
       return <DocSheetPane sheet={sheet} matchedDoc={matchedDoc} props={props} state={state} />;
     case "c4":

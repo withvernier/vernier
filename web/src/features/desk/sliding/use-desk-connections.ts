@@ -1,4 +1,5 @@
 import * as React from "react";
+import { t } from "@/lib/i18n";
 import {
   defaultLensForNode,
   selectForwardHorizon,
@@ -80,6 +81,14 @@ export function describeDeskSheet(
       title: c4?.label ?? sheet.nodeId,
       summary: c4?.tech || "Компонент архитектуры C4",
       dotClass: "bg-c4-bar",
+    };
+  }
+  if (sheet.kind === "file") {
+    return {
+      kindLabel: t("sheet.caliperFile"),
+      title: sheetShortLabel(sheet),
+      summary: sheet.source.kind === "repository" ? (sheet.source.head?.slice(0, 7) ?? branch ?? "") : "",
+      dotClass: "bg-l2-bar",
     };
   }
   if (sheet.kind === "doc") {

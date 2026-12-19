@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { TaskPathLink } from "./task-file-link";
 import { Popover as BasePopover } from "@base-ui/react/popover";
 import {
   ArchiveX,
@@ -147,10 +149,12 @@ export function EntityPropertiesContent({
   entity,
   onOpenSpecSheet,
   onOpenCloseDialog,
+  onOpenFile,
 }: {
   entity: StreamEntity;
   onOpenSpecSheet: () => void;
   onOpenCloseDialog: () => void;
+  onOpenFile?: () => void;
 }) {
   const tr = useT();
   return (
@@ -207,7 +211,7 @@ export function EntityPropertiesContent({
             items={entity.paths}
             max={4}
             getKey={(p) => p}
-            renderBadge={(p) => <CopyChip kind="path" value={p} />}
+            renderBadge={(p) => <TaskPathLink path={p} onOpen={onOpenFile} />}
           />
         </div>
       )}
@@ -238,8 +242,9 @@ function EntityPropertiesPopover({
   onOpenSpecSheet: () => void;
   onOpenCloseDialog: () => void;
 }) {
+  const [open, setOpen] = useState(false);
   return (
-    <BasePopover.Root>
+    <BasePopover.Root open={open} onOpenChange={setOpen}>
       <BasePopover.Trigger
         render={
           <Button
@@ -253,12 +258,13 @@ function EntityPropertiesPopover({
         }
       />
       <BasePopover.Portal>
-        <BasePopover.Positioner side="bottom" align="end" sideOffset={6}>
+        <BasePopover.Positioner className="z-50" side="bottom" align="end" sideOffset={6}>
           <BasePopover.Popup className="z-50 w-[280px] origin-top-right rounded-2xl border border-border bg-surface p-4 shadow-2xl space-y-3.5 text-[12.5px] outline-none transition-[transform,opacity] duration-[170ms] ease-[var(--ease-silk)] data-[starting-style]:scale-[0.96] data-[starting-style]:opacity-0 data-[starting-style]:-translate-y-1 data-[ending-style]:scale-[0.97] data-[ending-style]:opacity-0">
             <EntityPropertiesContent
               entity={entity}
               onOpenSpecSheet={onOpenSpecSheet}
               onOpenCloseDialog={onOpenCloseDialog}
+              onOpenFile={() => setOpen(false)}
             />
           </BasePopover.Popup>
         </BasePopover.Positioner>

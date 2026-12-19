@@ -85,7 +85,7 @@ export function previewKind(file: File) {
   return "binary";
 }
 
-function FileContents({ file }: { file: File }) {
+export function FileContents({ file }: { file: File }) {
   const [locale] = useLocale();
   const t = useT();
   const [url, setUrl] = React.useState("");

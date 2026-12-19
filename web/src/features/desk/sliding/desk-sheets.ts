@@ -1,3 +1,4 @@
+import { deskFileLabel, type DeskFileTarget } from "@/lib/nav-graph";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { t } from "@/lib/i18n";
 
@@ -5,6 +6,7 @@ export type DeskSheet = (
   | { id: string; kind: "stream" }
   | { id: string; kind: "entity"; code: string }
   | { id: string; kind: "diff"; code: string }
+  | { id: string; kind: "file"; source: DeskFileTarget }
   | { id: string; kind: "spec"; code: string }
   | { id: string; kind: "doc"; docQuery: string }
   | { id: string; kind: "c4"; nodeId: string }
@@ -89,6 +91,7 @@ export function sheetShortLabel(sheet: DeskSheet): string {
   if (sheet.kind === "stream") return t("nav.stream");
   if (sheet.kind === "entity") return sheet.code;
   if (sheet.kind === "diff") return t("nav.diffShort", { code: sheet.code });
+  if (sheet.kind === "file") return deskFileLabel(sheet.source);
   if (sheet.kind === "spec") return t("nav.planShort", { code: sheet.code });
   if (sheet.kind === "c4") return `C4 · ${sheet.nodeId}`;
   if (sheet.kind === "doc") {

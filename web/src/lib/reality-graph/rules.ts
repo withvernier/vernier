@@ -422,7 +422,7 @@ export function findBestEdgeBetween(
 
 export function sheetToGraphNodeId(
   sheet:
-    | { id: string; kind: "stream" }
+    | { id: string; kind: "stream" | "file" }
     | { id: string; kind: "entity"; code: string }
     | { id: string; kind: "diff"; code: string }
     | { id: string; kind: "spec"; code: string }

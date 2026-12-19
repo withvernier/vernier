@@ -1,3 +1,4 @@
+import { TaskPathLink } from "./task-file-link";
 import {
   ArrowRight,
   BookOpen,
@@ -5,7 +6,6 @@ import {
   CheckCircle2,
   FileCode2,
   FileText,
-  FolderGit2,
   Layers,
   ShieldCheck,
 } from "lucide-react";
@@ -13,7 +13,6 @@ import * as React from "react";
 import { BadgeOverflow } from "@/components/dice/badge-overflow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { CopyChip } from "@/components/ui/copy-chip";
 import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { type DiffFocusTarget } from "@/features/stream/stream-diff-pane";
@@ -146,14 +145,7 @@ export function PlanCriteria({
                 items={part.paths}
                 max={4}
                 getKey={(p) => p}
-                renderBadge={(p) => (
-                  <CopyChip
-                    kind="path"
-                    value={p}
-                    wrap
-                    icon={<FolderGit2 className="size-3" />}
-                  />
-                )}
+                renderBadge={(p) => <TaskPathLink path={p} wrap />}
               />
             </div>
           )}

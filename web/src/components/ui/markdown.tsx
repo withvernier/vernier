@@ -1,3 +1,5 @@
+import { parseRepositoryFileTarget } from "@/lib/nav-graph";
+import { isIndexedKnowledgeDocPath } from "@/features/desk/sliding/desk-sheets";
 import { TaskFileLink } from "@/app/draft-files";
 import * as React from "react";
 import ReactMarkdown from "react-markdown";
@@ -123,6 +125,19 @@ export function MarkdownLink({
   const nav = useDeskNav();
   const target = resolveMarkdownLink(href);
   if (target.kind === "file") return <TaskFileLink id={target.id}>{children}</TaskFileLink>;
+  // In card content, a repository path opens a sheet. The same renderer in
+  // public prose retains its existing document and external link behavior.
+  const source = nav?.openFile && (target.kind === "blocked" ||
+    (target.kind === "doc" && !ADR_REF_RE.test(target.docQuery) && !isIndexedKnowledgeDocPath(target.docQuery)))
+    ? parseRepositoryFileTarget(href ?? "") : undefined;
+  if (source && /[./]/.test(source.path)) {
+    return <button type="button" data-markdown-link-kind="repository-file"
+      className="inline text-l2-fg underline decoration-dotted underline-offset-2"
+      onClick={event => {
+        event.stopPropagation();
+        nav?.openFile?.(source);
+      }}>{children}</button>;
+  }
 
   if (target.kind === "external") {
     return (

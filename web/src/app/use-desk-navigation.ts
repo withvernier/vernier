@@ -1,4 +1,5 @@
 import * as React from "react";
+import { deskFileKey } from "@/lib/nav-graph";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import {
   OPEN_AGENT_CHAT_EVENT,
@@ -525,6 +526,8 @@ export function useDeskNavigation(options: DeskTrailOptions) {
   const navigator: DeskNavigator = React.useMemo(() => ({
     openTask: (taskCode) => stack.stackEntitySheet(taskCode),
     openTaskThread: (taskCode) => stack.stackEntitySheet(taskCode),
+    openFile: (source, afterSheetId) =>
+      stack.insertSheetAfter({ id: deskFileKey(source), kind: "file", source }, afterSheetId),
     openReview: ({ taskCode }) => { if (taskCode) stack.stackDiffSheet(taskCode); },
     openKnowledge: ({ docQuery, mode }) => spaces.openKnowledgeSheet(mode ?? "catalog", docQuery),
   }), [stack, spaces]);
