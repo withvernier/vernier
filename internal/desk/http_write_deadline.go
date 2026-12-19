@@ -63,7 +63,7 @@ func (a *App) operationResponseTimeout(path string) time.Duration {
 }
 
 func (a *App) mergeResponseTimeout() time.Duration {
-	return longRunningWriteTimeout
+	return max(longRunningWriteTimeout, a.mergeOperationBudget()+15*time.Second)
 }
 
 func (a *App) longRunningWriteDeadlineMiddleware(next http.Handler) http.Handler {
