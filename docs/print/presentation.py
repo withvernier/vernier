@@ -86,19 +86,19 @@ def build_html() -> str:
     <div class="hero-left">
       <div class="pill-row">
         <span class="pill pill-c4">Sliding Desk · web/</span>
-        <span class="pill pill-l2">OpenSpec + 16 ADR</span>
+        <span class="pill pill-l2">OpenSpec + ADR</span>
         <span class="pill pill-l4">PostgreSQL 17 + Git</span>
       </div>
       <h1 class="hero-h1">От письма и сигнала<br/>до проверяемого слияния<br/>и графа реальности</h1>
       <p class="hero-lead">
-        Локальная среда совместной работы человека и ИИ-агентов: явные чекпоинты L0–L4,
+        Локальная среда совместной работы человека и ИИ-агентов: явные гейты A0–A4,
         карантин внешних сообщений, двунаправленный RealityGraph и криптографически
         привязанная приёмка по версиям кода.
       </p>
       <div class="kpi-strip">
-        <div class="kpi"><div class="kpi-val">11</div><div class="kpi-lbl">C4-компонентов</div></div>
-        <div class="kpi"><div class="kpi-val">6 · 137</div><div class="kpi-lbl">OpenSpec · сценариев</div></div>
-        <div class="kpi"><div class="kpi-val">16</div><div class="kpi-lbl">ADR (2024–2026)</div></div>
+        <div class="kpi"><div class="kpi-val">4</div><div class="kpi-lbl">C4-контейнера</div></div>
+        <div class="kpi"><div class="kpi-val">6 · 211</div><div class="kpi-lbl">OpenSpec · сценариев</div></div>
+        <div class="kpi"><div class="kpi-val">29</div><div class="kpi-lbl">ADR (2024–2026)</div></div>
         <div class="kpi"><div class="kpi-val">0</div><div class="kpi-lbl">внешних облаков</div></div>
       </div>
     </div>
@@ -149,40 +149,40 @@ def build_html() -> str:
 """,
     ))
 
-    # Slide 3: L0-L4 Cycle
+    # Slide 3: A0-A4 Cycle
     slides.append(slide_shell(
         3,
-        "ЯДРО ПРОЦЕССА   /   ПОЛНОМОЧИЯ L0–L4",
+        "ЯДРО ПРОЦЕССА   /   ПОЛНОМОЧИЯ A0–A4",
         "Один прозрачный цикл: от предложения до git_proof",
         "Разработчик принимает только содержательные решения по точным версиям, а рутину и изоляцию берут на себя хуки, eval и Git.",
         """
 <div class="flow-row">
   <div class="flow-step">
-    <span class="badge badge-l1">L1</span>
+    <span class="badge badge-l1">A1</span>
     <h4>Уточнение</h4>
     <p>Короткий выбор варианта в Почте (2–8 опций). Закрывает вопрос, не открывая запись.</p>
   </div>
   <div class="flow-arrow">→</div>
   <div class="flow-step">
-    <span class="badge badge-l2">L2 · CP1</span>
+    <span class="badge badge-l2">A2 · CP1</span>
     <h4>План OpenSpec</h4>
     <p>Критерии, разрешённые пути, C4 и ADR замораживаются по SHA-256 снимка.</p>
   </div>
   <div class="flow-arrow">→</div>
   <div class="flow-step">
-    <span class="badge badge-c4">L0 · Eval</span>
+    <span class="badge badge-c4">A0 · Eval</span>
     <h4>Worktree + Eval</h4>
     <p>Исполнение под PreToolUse/AST-guard и read-only eval по tree_sha.</p>
   </div>
   <div class="flow-arrow">→</div>
   <div class="flow-step">
-    <span class="badge badge-l3">L2 / L3 · CP2</span>
+    <span class="badge badge-l3">A2 / A3 · CP2</span>
     <h4>Приёмка частей</h4>
-    <p>Независимые решения по R1/R2 и Scenario Evidence; риск контракта — L3.</p>
+    <p>Независимые решения по R1/R2 и Scenario Evidence; риск контракта — A3.</p>
   </div>
   <div class="flow-arrow">→</div>
   <div class="flow-step">
-    <span class="badge badge-l4">L4 · Git</span>
+    <span class="badge badge-l4">A4 · Git</span>
     <h4>Слияние + Proof</h4>
     <p>Бесконтактный 3-way git merge-tree, git_proof и обновление знаний.</p>
   </div>
@@ -212,7 +212,7 @@ def build_html() -> str:
   <div class="feature-stack">
     <div class="mini-card">
       <div class="mini-title"><span class="dot-sm bg-l1"></span>Три честных контура «Потока»</div>
-      <p><strong>Ждут решения (L1–L4)</strong>, <strong>Внешние сигналы</strong> (карантин) и <strong>Недавно в main</strong> — архивный шум скрыт.</p>
+      <p><strong>Ждут решения (A1–A4)</strong>, <strong>Внешние сигналы</strong> (карантин) и <strong>Недавно в main</strong> — архивный шум скрыт.</p>
     </div>
     <div class="mini-card">
       <div class="mini-title"><span class="dot-sm bg-c4"></span>Скользящие корешки и drag-and-reorder</div>
@@ -220,7 +220,7 @@ def build_html() -> str:
     </div>
     <div class="mini-card">
       <div class="mini-title"><span class="dot-sm bg-l2"></span>Полные RU/EN хоткеи по e.code</div>
-      <p><code>H</code> Поток, <code>O</code> Exposé, <code>G</code> Граф, <code>⌘K</code> Палитра, <code>1..6</code> листы, <code>[ / ]</code> навигация, <code>T</code> тема.</p>
+      <p><code>H</code> Поток, <code>O</code> Exposé, <code>G</code> Граф, <code>⌘K</code> Spotlight, <code>1..6</code> листы, <code>[ / ]</code> навигация, <code>T</code> тема.</p>
     </div>
     <div class="mini-card">
       <div class="mini-title"><span class="dot-sm bg-danger"></span>Единственный тревожный маркер ≠</div>
@@ -276,8 +276,8 @@ def build_html() -> str:
         "Чистый детерминированный граф в web/src/lib/reality-graph.ts объединяет C4, ADR, OpenSpec, задачи, диффы и Claims.",
         """
 <div class="layers-bar">
-  <div class="layer-box lb-c4"><strong>1. Boundary</strong><span>11 C4-компонентов и контракты</span></div>
-  <div class="layer-box lb-l2"><strong>2. Intent</strong><span>16 ADR и 6 спецификаций OpenSpec</span></div>
+  <div class="layer-box lb-c4"><strong>1. Boundary</strong><span>C4-компоненты и контракты</span></div>
+  <div class="layer-box lb-l2"><strong>2. Intent</strong><span>ADR и 6 спецификаций OpenSpec</span></div>
   <div class="layer-box lb-l1"><strong>3. Work</strong><span>Активные задачи VRN-N и планы</span></div>
   <div class="layer-box lb-l4"><strong>4. Proof</strong><span>Диффы, eval и git_proof</span></div>
   <div class="layer-box lb-l3"><strong>5. Signal</strong><span>Внешние сигналы и Claims</span></div>
@@ -369,7 +369,7 @@ def build_html() -> str:
   <div class="card card-accent-danger">
     <div class="card-tag tag-danger">ЗАЩИТА ДАННЫХ И ТЕСТОВ</div>
     <h3>gitleaks/v8, 2D IFC и AST-guard</h3>
-    <p>Детектор секретов не допускает утечки сырых ключей; 2D IFC контролирует <code>Integrity × Confidentiality</code>; <code>gotreesitter</code> блокирует <code>t.Skip</code> и удаление ассертов без L3 waiver.</p>
+    <p>Детектор секретов не допускает утечки сырых ключей; 2D IFC контролирует <code>Integrity × Confidentiality</code>; <code>gotreesitter</code> блокирует <code>t.Skip</code> и удаление ассертов без A3 waiver.</p>
   </div>
   <div class="card card-accent-l4">
     <div class="card-tag tag-l4">ИЗОЛИРОВАННЫЙ EVALUATOR</div>
@@ -386,7 +386,7 @@ def build_html() -> str:
     # Slide 10: Interactive C4 & Platform Architecture
     slides.append(slide_shell(
         10,
-        "АРХИТЕКТУРА C4 И СТЕК   /   11 КОМПОНЕНТОВ · 0 ОБЛАКОВ",
+        "АРХИТЕКТУРА C4 И СТЕК   /   ЛОКАЛЬНЫЙ СТЕК · 0 ОБЛАКОВ",
         "Интерактивная карта C4 и локальная платформа Go + PG17",
         "Весь стек работает локально из одного набора Go-бинарников с встроенным React 19 UI и автономным гибридным поиском.",
         f"""
@@ -396,8 +396,8 @@ def build_html() -> str:
   </div>
   <div class="feature-stack">
     <div class="mini-card">
-      <div class="mini-title"><span class="dot-sm bg-c4"></span>4 контейнера · 11 компонентов</div>
-      <p><strong>mailbox</strong> (<code>web/</code>), <strong>cli</strong> (<code>vrn</code>, <code>agent</code>, <code>spec-catalog</code>, <code>security</code>, <code>eval</code>, <code>vrn-compare</code>), <strong>server</strong> (<code>desk</code>, <code>gitcheck</code>, <code>jira</code>, <code>viking</code>), <strong>postgres</strong> (<code>model</code>).</p>
+      <div class="mini-title"><span class="dot-sm bg-c4"></span>4 контейнера · C4-компоненты</div>
+      <p><strong>mailbox</strong> (<code>web/</code>, <code>macos</code>), <strong>cli</strong> (<code>vrn</code>, <code>agent</code>, <code>spec-catalog</code>, <code>security</code>, <code>eval</code>), <strong>server</strong> (<code>desk</code>, <code>coordinator</code>, <code>gitcheck</code>, <code>rag</code>, <code>research</code>, <code>jira</code>), <strong>postgres</strong> (<code>model</code>).</p>
     </div>
     <div class="mini-card">
       <div class="mini-title"><span class="dot-sm bg-l1"></span>Huma v2 OpenAPI 3.1 + Orval + SSE</div>
@@ -405,7 +405,7 @@ def build_html() -> str:
     </div>
     <div class="mini-card">
       <div class="mini-title"><span class="dot-sm bg-l4"></span>Встроенный гибридный поиск PG17</div>
-      <p><code>tsvector</code> (RU/EN) + <code>pg_trgm</code> + Reciprocal Rank Fusion прямо в PostgreSQL 17 без SQLite и без утечки <code>private</code>-писем.</p>
+      <p><code>tsvector</code> (RU/EN) + <code>pg_trgm</code> + RRF + Okapi BM25 прямо в PostgreSQL 17 без внешних демонов и без утечки <code>private</code>-писем.</p>
     </div>
     <div class="mini-card">
       <div class="mini-title"><span class="dot-sm bg-l2"></span>Встраиваемый UI (//go:embed ui)</div>
@@ -470,7 +470,7 @@ make web-build && make build
 # 3. Запустить локальный Sliding Desk (http://127.0.0.1:8791/)
 ./bin/vrn desk
 
-# 4. Валидация OpenSpec (137 сценариев) и C4 (11 компонентов)
+# 4. Валидация OpenSpec и архитектуры C4
 ./bin/vrn agent spec validate
 ./bin/vrn agent arch check</code></pre>
   </div>
@@ -479,7 +479,7 @@ make web-build && make build
     <table class="mini-table">
       <tr><td><strong>Портал VitePress</strong></td><td>52 страницы · Diátaxis · Mermaid 11 (<code>make pages</code>)</td></tr>
       <tr><td><strong>vernier-presentation.pdf</strong></td><td>Эта 16:9 презентация v0.2 (12 слайдов)</td></tr>
-      <tr><td><strong>vernier-work-context.pdf</strong></td><td>6 ландшафтных схем: C4, L0–L4, Claims, RealityGraph</td></tr>
+      <tr><td><strong>vernier-work-context.pdf</strong></td><td>6 ландшафтных схем: C4, A0–A4, Claims, RealityGraph</td></tr>
       <tr><td><strong>vernier-atlas.pdf</strong></td><td>31 страница подробного практического руководства</td></tr>
       <tr><td><strong>vernier-data-model.pdf</strong></td><td>17 страниц: PostgreSQL 17, 16 таблиц, 8 views, граф</td></tr>
       <tr><td><strong>docs/diagrams/atlas.html</strong></td><td>19 интерактивных схем рабочего цикла</td></tr>

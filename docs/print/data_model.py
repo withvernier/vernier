@@ -214,7 +214,7 @@ y = item(y, "3", "Утвердите план 2", "Нажмите «На сог�
 y = h(y+5, "Что увидите после утверждения")
 for ref, rule, state, a, b in [
     ("R1", "Сборщик чанков (common)", "Приёмка сохранена", teal, mint),
-    ("R2", "Контракт XML ORDER_RESPONSE", "Нужен новый результат + L3", rust, sand),
+    ("R2", "Контракт XML ORDER_RESPONSE", "Нужен новый результат + A3", rust, sand),
 ]:
     box(m, y, w, 52, b)
     text(m+16, y+18, ref, 14, "B", a)
@@ -256,7 +256,7 @@ text(m+16, y+17, "VRN-101", 14, "B", teal)
 text(m+112, y+17, "Kafka / XML-адаптер", 15, "B")
 y += 51
 for idx, (tag, name, sub) in enumerate([
-    ("VRN-102", "ORDER_RESPONSE XML", "Проверить схему ответа и совместимость профилей (L3)."),
+    ("VRN-102", "ORDER_RESPONSE XML", "Проверить схему ответа и совместимость профилей (A3)."),
     ("VRN-103", "Сборщик чанков", "Принять модуль common и подтвердить коммит в main."),
     ("VRN-104", "Интеграция Kafka", "Описать и проверить сквозной прогон в Docker."),
 ]):
@@ -298,7 +298,7 @@ y = h(y+6, "Как читать связи C4")
 y = chain(y, [("Система", "Шлюз заказов"), ("Сервис", "REST / Kafka"), ("Компонент", "ExportXml / common")])
 y = paragraph(y+14, "Цепочка C4 заканчивается конкретным классом и тестом OrderExportControllerXmlTest. Чтобы подтвердить поведение, проверьте код и прогон eval.", size=13.5, leading=19)
 y = note(y+18, "Поиск подсказывает, что прочитать",
-         "Локальный поиск доступен без сервера OpenViking. При включенной интеграции отдельная кнопка отправляет запрос на сервер с указанием области поиска. Найденный документ сам в план не попадает.")
+         "Встроенный гибридный RAG PostgreSQL 17 и локальный Okapi BM25 fallback работают автономно через Cmd+K Spotlight (ADR-0026). Найденный документ сам в план не попадает.")
 end(y)
 
 y = page_start("Приложение  /  PostgreSQL", "Как устроено ядро из 16 таблиц",
@@ -453,14 +453,14 @@ y = page_start(f"Рабочая Почта  /  {HEAD_SHA}", "Что хранит
 y = chain(y, [("План v2", "desk_openspec"), ("Часть R2", "work_run / eval"), ("Приёмка", "evidence / git_proof")])
 y = item(y+18, "1", "Ветка, сигналы и Claims (ADR-0013)", "letter и message_task связывают тред с задачей; external_ingress, claim и claim_evidence хранят карантинные сигналы и опровержения ≠.")
 y = item(y-4, "2", "Снимки, чек-листы и поиск PG17", "Checklist экспортирует ADRs и Capabilities. Гибридный поиск PG17 индексирует чанки (tsvector + pg_trgm + RRF) без private-утечек.")
-y = item(y-4, "3", "Запуск, eval, передача и хуки", "work_run, handoff и critical_decision ведут право записи и L3. Работают check-write, 5 хуков (2D IFC, gitleaks/v8, AST-guard) и eval по tree_sha.")
+y = item(y-4, "3", "Запуск, eval, передача и хуки", "work_run, handoff и critical_decision ведут право записи и A3. Работают check-write, 5 хуков (2D IFC, gitleaks/v8, AST-guard) и eval по tree_sha.")
 y = item(y-4, "4", "Слияние, зоны контекста и знания", "git_proof фиксирует SHA после fast-forward или 3-way merge-tree; context_zone и project_registry изолируют проекты. jira_comment независим.")
 y = note(y-2, "Ревизия, SSE и курсоры", "rev защищает запись, SSE /api/events будит Sliding Desk и watch, context --since сверяет Git, а ack двигает курсор потребителя.")
 end(y)
 
 y = page_start("Проекция  /  ADR-0014..0016", "RealityGraph и временная модель",
                "Поверх таблиц PostgreSQL и Git клиент строит детерминированный двунаправленный граф реальности.")
-y = chain(y, [("Boundary C4", "11 компонентов"), ("Intent / Work", "ADR, Spec, CTX"), ("Proof / Signal", "Diff, eval, Claims")])
+y = chain(y, [("Boundary C4", "Компоненты C4"), ("Intent / Work", "ADR, Spec, VRN"), ("Proof / Signal", "Diff, eval, Claims")])
 y = h(y+16, "Четыре эпистемических уровня рёбер (ADR-0014)")
 for key, value in [
     ("≠ Conflict (1.0)", "Опровергнутые Claims и AST-расхождения Reflexion — всегда наверху с файлом/строкой."),

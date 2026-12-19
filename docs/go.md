@@ -1,6 +1,6 @@
 # Go в Vernier
 
-В корневом модуле (`go.mod`, Go 1.26) четыре команды в `cmd/` и 11 модульных пакетов в `internal/`, плюс генератор статического портала документации в `scripts/pagesgen/` (build tag `pagesgen`).
+В корневом модуле (`go.mod`, Go 1.26) четыре команды в `cmd/` и модульные пакеты в `internal/`, плюс встроенный каталог скилла в `skills/` и генератор статического портала документации в `scripts/pagesgen/` (build tag `pagesgen`).
 
 Для работы с проектом запустите из его корня `go run ./cmd/vrn-desk -project -repo .` или `vrn desk start`. По умолчанию клиент проверяет ветку `main` (для другой ветки укажите `-branch`). В отдельном терминале можно поднять учебный экземпляр через `go run ./cmd/vrn-desk -port 8792`.
 
@@ -17,7 +17,7 @@
 
 | Пакет | За что отвечает |
 | :--- | :--- |
-| [`cmd/vrn`](../cmd/ctx) | Единый CLI (Kong): операторские команды верхнего уровня (`setup`, `init`, `doctor`, `status`, `open`, `desk`, `backup`, `worktree`, `close`), `vrn agent` и скрытый `vrn hook`. |
+| [`cmd/vrn`](../cmd/vrn) | Единый CLI (Kong): операторские команды верхнего уровня (`setup`, `init`, `doctor`, `status`, `open`, `desk`, `backup`, `worktree`, `close`), `vrn agent` и скрытый `vrn hook`. |
 | [`cmd/vrn-agent`](../cmd/vrn-agent) | Переходный алиас непривилегированного JSON-клиента агента и интеграционные тесты рабочего цикла. |
 | [`cmd/vrn-desk`](../cmd/vrn-desk) | Локальный HTTP/SSE/MCP сервер на `127.0.0.1`, управление PostgreSQL 17 и `vrn-desk backup`. |
 | [`cmd/vrn-compare`](../cmd/vrn-compare) | Read-only сравнение снимков классического CTX (`go run ./cmd/vrn-compare examples/changed.json`). |
@@ -28,7 +28,11 @@
 | [`internal/gitcheck`](../internal/gitcheck) | Проверки рабочей копии, области записи, diff между деревьями коммитов, fast-forward и 3-way `git merge-tree`, операции worktree и AST-защита тестов (`testguard*.go` для Go, TS/JS и Python). |
 | [`internal/openspec`](../internal/openspec) | Загрузка и валидация `openspec/architecture.yaml`, спецификаций, ADR, drift/diff, `remediation` и контроль эрозии (`erosion.go`). |
 | [`internal/eval`](../internal/eval) | Изолированный read-only Evaluator во временном detached worktree по `tree_sha` (`dirty_after_eval == false`, `evidence_sha256`). |
-| [`internal/viking`](../internal/viking) | Поиск OpenViking SDK / CTX Hub с circuit breaker (`gobreaker/v2`), `backoff/v5`, локальным Okapi BM25 fallback и проверкой provenance. |
+| [`internal/coordinator`](../internal/coordinator) | Движок Chief Coordinator, Event Coalescer, карантинный intake и рантайм CLI-воркеров с контролем `control_level` (`a0\|a1\|a2\|a4`, [ADR-0029](adr/ADR-0029-control-level-and-a0-a4-gates.md)). |
+| [`internal/rag`](../internal/rag) | Встроенный локальный гибридный RAG в PostgreSQL 17 (`tsvector` + `pg_trgm` + опциональные эмбеддинги + RRF + реранкер) и локальный Okapi BM25 fallback ([ADR-0026](adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md)). |
+| [`internal/research`](../internal/research) | Канал научного знания arXiv / OpenAlex с SSRF-защитой, двухпроходной IFC-санитизацией и Citation Grounding Gate. |
+| [`internal/schedule`](../internal/schedule) и [`internal/langast`](../internal/langast) | Планировщик совместимых частей (MWIS) и многоязычный AST-анализатор (`gotreesitter`). |
+| [`internal/i18n`](../internal/i18n) | Каталоги локализации RU/EN для CLI и UI ([ADR-0028](adr/ADR-0028-i18n-and-multilingual-docs.md)). |
 | [`internal/jira`](../internal/jira) | Опциональная публикация одного согласованного комментария в Jira при приёмке результата. |
 | [`internal/ctx`](../internal/ctx) и [`internal/acceptance`](../internal/acceptance) | Чтение снимков классического CTX и чистая модель вычисления независимой приёмки без БД и сети. |
 | [`scripts/pagesgen`](../scripts/pagesgen) | Генератор документации (HTML и VitePress) с перезаписью ссылок и экранированием Vue-тегов. |
