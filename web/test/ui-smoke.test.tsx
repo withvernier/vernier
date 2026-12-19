@@ -293,7 +293,14 @@ describe("Desk UI sheet rendering smoke tests", () => {
     expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain("Документы");
     expect(renderMode({ kind: "graph" })).toContain('data-desk-overlay="graph"');
     expect(renderMode({ kind: "graph" })).toContain("Граф реальности");
-    expect(renderMode({ kind: "search" })).toContain('data-desk-overlay="search"');
-    expect(renderMode({ kind: "search" })).toContain("Живой граф реальности");
+    const search = renderMode({ kind: "search" });
+    expect(search).toContain('data-desk-overlay="search"');
+    expect(search).toContain('role="combobox"');
+    expect(search).toContain("max-w-[640px]");
+    expect(search).not.toContain("backdrop-blur");
+    expect(search).not.toContain("bg-canvas/");
+    expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain("backdrop-blur");
+    expect(search).not.toContain("Живой граф реальности");
+    expect(search).not.toContain('role="listbox"');
   });
 });
