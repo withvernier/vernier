@@ -1,8 +1,6 @@
 package agentcli
 
 import (
-	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,120 +8,112 @@ import (
 	"testing"
 )
 
+// Exercise the PATH and version checks used by doctor. Desk owns the
+// onboarding runner list and tests it through the status endpoint.
 func TestInspectOnboardingCLIAndRunnersReadOnly(t *testing.T) {
-	look := func(name string) (string, error) {
-		switch name {
-		case "vrn":
-			return "/usr/local/bin/vrn", nil
-		case "codex":
-			return "/opt/bin/codex", nil
-		case "claude":
-			return "/opt/bin/claude", nil
-		default:
-			return "", errors.New("not found")
+	home, bin := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("PATH", bin)
+	missing := checkCLIInPath()
+	if missing["ok"] != false || missing["status"] != "not_in_path" {
+		t.Fatalf("unexpected missing CLI result: %v", missing)
+	}
+	if hint, _ := missing["hint"].(string); !strings.Contains(hint, "--install-bin") {
+		t.Fatalf("missing CLI install hint: %v", missing)
+	}
+	vrn := filepath.Join(bin, "vrn")
+	if err := os.WriteFile(vrn, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	found := checkCLIInPath()
+	want, err := filepath.EvalSymlinks(vrn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if found["ok"] != true || found["status"] != "ok" || found["path"] != want {
+		t.Fatalf("unexpected CLI info: %v", found)
+	}
+	for _, name := range []string{"git", "pg_config"} {
+		if result, ok := checkBinaryVersion(t.Context(), name, "--version"); ok || result["ok"] != false || result["error"] == nil {
+			t.Fatalf("missing %s: %v", name, result)
+		}
+		script := "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho " + name + " 1.2.3\n"
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if result, ok := checkBinaryVersion(t.Context(), name, "--version"); !ok || result["version"] != name+" 1.2.3" {
+			t.Fatalf("%s version: %v", name, result)
 		}
 	}
-	probe := func(_ context.Context, bin string) string {
-		if strings.HasSuffix(bin, "codex") {
-			return "codex 1.2.3"
-		}
-		if strings.HasSuffix(bin, "claude") {
-			return "claude 2.0.0"
-		}
-		return ""
-	}
-
-	cliInfo := InspectOnboardingCLI(look)
-	if !cliInfo.CLIInPath || cliInfo.CLIPath == "" || cliInfo.AgentInPath {
-		t.Fatalf("unexpected CLI info: %+v", cliInfo)
-	}
-
-	missingCLI := InspectOnboardingCLI(func(string) (string, error) { return "", errors.New("missing") })
-	if missingCLI.CLIInPath || missingCLI.InstallHint == "" {
-		t.Fatalf("expected install hint when vrn missing, got %+v", missingCLI)
-	}
-
-	runners := DetectOnboardingRunners(t.Context(), look, probe)
-	if len(runners) != 4 {
-		t.Fatalf("expected 4 probed runners, got %d", len(runners))
-	}
-	byID := make(map[string]OnboardingRunnerProbe, len(runners))
-	for _, r := range runners {
-		byID[r.ID] = r
-	}
-	if !byID["codex"].Available || byID["codex"].Version != "codex 1.2.3" {
-		t.Fatalf("unexpected codex probe: %+v", byID["codex"])
-	}
-	if !byID["claude"].Available || byID["claude"].Version != "claude 2.0.0" {
-		t.Fatalf("unexpected claude probe: %+v", byID["claude"])
-	}
-	if byID["agy"].Available || byID["gemini"].Available {
-		t.Fatalf("expected agy/gemini unavailable: %+v %+v", byID["agy"], byID["gemini"])
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("probes changed HOME: %v, %v", entries, err)
 	}
 }
 
 func TestInspectAndSetupOnboardingSkillsLifecycle(t *testing.T) {
 	home := t.TempDir()
-	absHome, err := filepath.EvalSymlinks(home)
-	if err != nil {
-		absHome = home
+	missing, ok := checkCodexRulesAndSkills(home)
+	if ok || missing["rules"].(object)["status"] != "missing" {
+		t.Fatalf("unexpected fresh HOME: %v", missing)
 	}
-
-	// 1. Fresh empty HOME: strictly read-only, reports missing, creates zero files.
-	snap1, err := InspectOnboardingSkills(absHome, map[string]bool{"codex": true, "claude": true, "agy": true})
-	if err != nil {
-		t.Fatalf("InspectOnboardingSkills empty home: %v", err)
-	}
-	if snap1.Status != "missing" || snap1.SkillsInstalled || snap1.SkillsDrifted {
-		t.Fatalf("expected missing status, got %+v", snap1)
-	}
-	entries, err := os.ReadDir(absHome)
-	if err != nil || len(entries) != 0 {
-		t.Fatalf("InspectOnboardingSkills must not write to HOME, got entries=%v err=%v", entries, err)
-	}
-
-	// 2. Setup skills installs agy, codex (+ rules), and claude.
-	res, err := RunOnboardingSetupSkills(absHome, false)
-	if err != nil {
-		t.Fatalf("RunOnboardingSetupSkills failed: %v", err)
-	}
-	if res["ok"] != true || res["drifted"] != 0 {
-		t.Fatalf("unexpected setup result: %+v", res)
-	}
-	snap2, err := InspectOnboardingSkills(absHome, map[string]bool{"codex": true, "claude": true, "agy": true})
-	if err != nil {
-		t.Fatalf("InspectOnboardingSkills after setup: %v", err)
-	}
-	if snap2.Status != "fresh" || !snap2.SkillsInstalled || snap2.SkillsDrifted {
-		t.Fatalf("expected fresh after setup, got %+v", snap2)
-	}
-	for _, tool := range snap2.Tools {
-		if tool.Status != "fresh" || !tool.Installed || tool.Drifted {
-			t.Fatalf("expected tool %s fresh, got %+v", tool.Tool, tool)
+	for _, skill := range missing["skills"].([]object) {
+		if skill["status"] != "missing" {
+			t.Fatalf("expected missing skill: %v", skill)
 		}
 	}
-
-	// 3. Local edit triggers drifted status, force re-sync restores fresh.
-	claudeSkill := filepath.Join(absHome, ".claude", "skills", "vernier", "SKILL.md")
-	if err := os.WriteFile(claudeSkill, []byte("# edited locally\n"), 0o644); err != nil {
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("inspection changed HOME: %v, %v", entries, err)
+	}
+	setup, err := runSetup(home, false, false, false, false)
+	if err != nil {
 		t.Fatal(err)
 	}
-	snap3, err := InspectOnboardingSkills(absHome, map[string]bool{"claude": true})
+	if setup["ok"] != true || setup["drifted"] != 0 {
+		t.Fatalf("unexpected setup result: %v", setup)
+	}
+	fresh, ok := checkCodexRulesAndSkills(home)
+	if !ok || fresh["rules"].(object)["status"] != "ok" {
+		t.Fatalf("expected fresh skills and rules: %v", fresh)
+	}
+	tools := map[string]bool{}
+	for _, skill := range fresh["skills"].([]object) {
+		if skill["status"] != "ok" || skill["expected_sha256"] != skill["actual_sha256"] {
+			t.Fatalf("unexpected skill: %v", skill)
+		}
+		if skill["kind"] == "skill" {
+			tools[skill["env"].(string)] = true
+		}
+	}
+	if len(tools) != 2 || !tools["agy"] || !tools["codex"] {
+		t.Fatalf("unexpected CLI setup targets: %v", tools)
+	}
+	path := filepath.Join(home, ".codex", "skills", "vernier", "SKILL.md")
+	before, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("InspectOnboardingSkills after edit: %v", err)
+		t.Fatal(err)
 	}
-	if snap3.Status != "drifted" || !snap3.SkillsDrifted {
-		t.Fatalf("expected drifted after local edit, got %+v", snap3)
+	const edit = "# local edit\n"
+	if err := os.WriteFile(path, []byte(edit), 0644); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := RunOnboardingSetupSkills(absHome, true); err != nil {
-		t.Fatalf("force setup failed: %v", err)
+	if _, ok := checkCodexRulesAndSkills(home); ok {
+		t.Fatal("doctor missed a local edit")
 	}
-	snap4, err := InspectOnboardingSkills(absHome, map[string]bool{"claude": true})
-	if err != nil {
-		t.Fatalf("InspectOnboardingSkills after force sync: %v", err)
+	conflict, err := runSetup(home, false, false, false, false)
+	if err != nil || conflict["ok"] != false || conflict["drifted"] != 1 {
+		t.Fatalf("expected one conflict: %v, %v", conflict, err)
 	}
-	if snap4.Status != "fresh" || snap4.SkillsDrifted {
-		t.Fatalf("expected fresh after force sync, got %+v", snap4)
+	if got, err := os.ReadFile(path); err != nil || string(got) != edit {
+		t.Fatalf("setup clobbered local edit: %q, %v", got, err)
+	}
+	if _, err := runSetup(home, false, true, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != string(before) {
+		t.Fatalf("force setup failed to restore skill: %v", err)
+	}
+	if res, ok := checkCodexRulesAndSkills(home); !ok {
+		t.Fatalf("expected fresh after force sync: %v", res)
 	}
 }
 
@@ -139,15 +129,16 @@ func TestRunOnboardingInitDryRunLocalOnlyAndTracked(t *testing.T) {
 	runGitCmd(t, repo1, "add", "go.mod", "main.go")
 	runGitCmd(t, repo1, "commit", "-m", "init sample go app")
 
-	preview, err := RunOnboardingInit(t.Context(), repo1, OnboardingModeLocalOnly, true, false)
+	preview, err := RunInit(t.Context(), repo1, InitOptions{Shadow: true, DryRun: true})
 	if err != nil {
-		t.Fatalf("dry-run local_only failed: %v", err)
+		t.Fatalf("dry-run shadow failed: %v", err)
 	}
-	if !preview.DryRun || preview.Mode != OnboardingModeLocalOnly || preview.GitignoreImpact != "none" {
+	if preview["dry_run"] != true || preview["shadow"] != true || preview["ok"] != true {
 		t.Fatalf("unexpected dry-run preview: %+v", preview)
 	}
-	if !slices.Contains(preview.ExcludedPaths, "openspec/") {
-		t.Fatalf("expected openspec/ in excluded_paths, got %v", preview.ExcludedPaths)
+	acts := preview["actions"].([]initAction)
+	if !slices.ContainsFunc(acts, func(a initAction) bool { return a.Path == ".git/info/exclude" }) || slices.ContainsFunc(acts, func(a initAction) bool { return a.Path == ".gitignore" }) {
+		t.Fatalf("unexpected shadow plan: %v", acts)
 	}
 	if _, err := os.Stat(filepath.Join(repo1, "openspec")); !os.IsNotExist(err) {
 		t.Fatalf("dry-run must not create openspec/, err=%v", err)
@@ -156,31 +147,38 @@ func TestRunOnboardingInitDryRunLocalOnlyAndTracked(t *testing.T) {
 		t.Fatalf("dry-run dirtied repo: %s", status)
 	}
 
-	// 2. Apply local_only: creates files locally and excludes them via .git/info/exclude so git status stays clean.
-	appliedLocal, err := RunOnboardingInit(t.Context(), repo1, OnboardingModeLocalOnly, false, false)
+	// 2. Apply shadow: creates files locally and excludes them via .git/info/exclude so git status stays clean.
+	appliedLocal, err := RunInit(t.Context(), repo1, InitOptions{Shadow: true})
 	if err != nil {
-		t.Fatalf("apply local_only failed: %v", err)
+		t.Fatalf("apply shadow failed: %v", err)
 	}
-	if appliedLocal.DryRun || appliedLocal.GitignoreImpact != "none" {
-		t.Fatalf("unexpected applied local_only result: %+v", appliedLocal)
+	if appliedLocal["dry_run"] != false || appliedLocal["shadow"] != true {
+		t.Fatalf("unexpected applied shadow result: %+v", appliedLocal)
 	}
 	if _, err := os.Stat(filepath.Join(repo1, "openspec", "architecture.yaml")); err != nil {
 		t.Fatalf("expected openspec/architecture.yaml created: %v", err)
 	}
 	if status := strings.TrimSpace(runGitCmd(t, repo1, "status", "--short")); status != "" {
-		t.Fatalf("expected 100%% clean git status in local_only mode, got:\n%s", status)
+		t.Fatalf("expected 100%% clean git status in shadow mode, got:\n%s", status)
 	}
 
-	// 3. Apply tracked in fresh repo: creates openspec/, docs/adr/README.md, and .gitignore.
+	if _, err := os.Stat(filepath.Join(repo1, ".gitignore")); !os.IsNotExist(err) {
+		t.Fatalf("shadow created .gitignore: %v", err)
+	}
+	if got := strings.TrimSpace(runGitCmd(t, repo1, "check-ignore", "openspec/architecture.yaml")); got != "openspec/architecture.yaml" {
+		t.Fatalf("missing shadow exclude: %q", got)
+	}
+
+	// Desk additionally creates docs/adr/README.md when initializing a tracked project.
 	repo2 := initTestGitRepoBranch(t, "main")
-	appliedTracked, err := RunOnboardingInit(t.Context(), repo2, OnboardingModeTracked, false, false)
+	appliedTracked, err := RunInit(t.Context(), repo2, InitOptions{})
 	if err != nil {
 		t.Fatalf("apply tracked failed: %v", err)
 	}
-	if appliedTracked.Mode != OnboardingModeTracked || appliedTracked.GitignoreImpact == "none" {
+	if appliedTracked["shadow"] != false || appliedTracked["local_only"] != false || appliedTracked["ok"] != true {
 		t.Fatalf("unexpected tracked result: %+v", appliedTracked)
 	}
-	for _, rel := range []string{"openspec/config.yaml", "openspec/architecture.yaml", "docs/adr/README.md", ".gitignore"} {
+	for _, rel := range []string{"openspec/config.yaml", "openspec/architecture.yaml", ".vrn/checks.json", ".gitignore"} {
 		if _, err := os.Stat(filepath.Join(repo2, filepath.FromSlash(rel))); err != nil {
 			t.Fatalf("expected tracked file %s: %v", rel, err)
 		}

@@ -170,6 +170,25 @@ func TestOnboardingStatusReadOnlyNeverMutatesDisk(t *testing.T) {
 	if st.Runners.ConfigExists || st.Runners.DetectedCount != 2 || st.Runners.RecommendedProfile != "codex" {
 		t.Fatalf("unexpected runners status: %+v", st.Runners)
 	}
+	runners := make(map[string]OnboardingRunnerItem)
+	for _, runner := range st.Runners.Runners {
+		runners[runner.ID] = runner
+	}
+	if len(runners) != 4 || len(st.Runners.Runners) != 4 {
+		t.Fatalf("expected four distinct runners: %+v", st.Runners.Runners)
+	}
+	for _, id := range []string{"codex", "claude"} {
+		r := runners[id]
+		if !r.Available || r.ResolvedPath != "/opt/bin/"+id || r.Version != id+" 1.0.0" {
+			t.Fatalf("unexpected %s probe: %+v", id, r)
+		}
+	}
+	for _, id := range []string{"agy", "gemini"} {
+		r, found := runners[id]
+		if !found || r.Available || r.Version != "" || r.ResolvedPath != "" {
+			t.Fatalf("unexpected %s probe: %+v", id, r)
+		}
+	}
 	if st.Repo.RepoInitialized || !st.Repo.IsGitRepo || st.Repo.IsDemo || st.Repo.RecommendedMode != onboardingModeLocalOnly || !st.Repo.NeedsOnboarding {
 		t.Fatalf("unexpected repo status: %+v", st.Repo)
 	}
@@ -213,6 +232,9 @@ func TestOnboardingInitRepoDryRunLocalOnlyAndTracked(t *testing.T) {
 	if err := json.Unmarshal(recDry.Body.Bytes(), &dryResp); err != nil {
 		t.Fatalf("decode dryResp: %v", err)
 	}
+	if cli := dryResp.Status.CLI; !cli.CLIInPath || cli.CLIPath == "" || cli.AgentInPath || cli.InstallHint != "" {
+		t.Fatalf("unexpected CLI detection: %+v", cli)
+	}
 	if !dryResp.DryRun || dryResp.Mode != onboardingModeLocalOnly || dryResp.GitignoreImpact != "none" {
 		t.Fatalf("unexpected dryResp: %+v", dryResp)
 	}
@@ -235,7 +257,7 @@ func TestOnboardingInitRepoDryRunLocalOnlyAndTracked(t *testing.T) {
 	if err := json.Unmarshal(recLocal.Body.Bytes(), &localResp); err != nil {
 		t.Fatalf("decode localResp: %v", err)
 	}
-	if localResp.DryRun || !localResp.Status.Repo.RepoInitialized || !localResp.Status.Repo.HasC4Architecture {
+	if localResp.DryRun || localResp.GitignoreImpact != "none" || !localResp.Status.Repo.RepoInitialized || !localResp.Status.Repo.HasC4Architecture {
 		t.Fatalf("expected initialized repo in status, got %+v", localResp.Status.Repo)
 	}
 	if rawGI, err := os.ReadFile(filepath.Join(repo1, ".gitignore")); err != nil || string(rawGI) != teamGitignore {
@@ -306,6 +328,17 @@ func TestOnboardingSetupSkillsAndNonDestructiveRunnersSeed(t *testing.T) {
 		t.Fatalf("expected fresh skills after setup, got %+v", resp.Status.Skills)
 	}
 
+	tools := map[string]bool{}
+	for _, tool := range resp.Status.Skills.Tools {
+		if tool.Status != "fresh" || !tool.Installed || tool.Drifted || tool.FilesTotal == 0 || tool.FilesFresh != tool.FilesTotal {
+			t.Fatalf("expected fresh skills for %s: %+v", tool.Tool, tool)
+		}
+		tools[tool.Tool] = true
+	}
+	if len(tools) != 3 || !tools["claude"] || !tools["agy"] || !tools["codex"] {
+		t.Fatalf("unexpected Desk setup targets: %v", tools)
+	}
+
 	// Verify runners.yaml preserved custom-bot AND has 0600 permissions.
 	info, err := os.Stat(runnersPath)
 	if err != nil || info.Mode().Perm() != 0o600 {
@@ -322,9 +355,17 @@ func TestOnboardingSetupSkillsAndNonDestructiveRunnersSeed(t *testing.T) {
 		t.Fatalf("expected default_profile=codex, got %q", loaded.DefaultProfile)
 	}
 
-	// Drift one skill file and verify force=true repairs it.
+	// Drift both tools. A locally changed Claude skill must also be repaired.
 	skillFile := filepath.Join(home, ".codex", "skills", "vernier", "SKILL.md")
 	if err := os.WriteFile(skillFile, []byte("# local drift\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	claudeSkill := filepath.Join(home, ".claude", "skills", "vernier", "SKILL.md")
+	before, err := os.ReadFile(claudeSkill)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(claudeSkill, []byte("# locally edited Claude skill\n"), 0644); err != nil {
 		t.Fatal(err)
 	}
 	recDrift := callOnboardingEndpoint(h, app, http.MethodGet, "/api/onboarding/status", "", "operator")
@@ -336,6 +377,13 @@ func TestOnboardingSetupSkillsAndNonDestructiveRunnersSeed(t *testing.T) {
 		t.Fatalf("expected drifted status after edit, got %+v", driftedSt.Skills)
 	}
 
+	for _, name := range []string{"claude", "codex"} {
+		if !slices.ContainsFunc(driftedSt.Skills.Tools, func(tool OnboardingSkillToolStatus) bool {
+			return tool.Tool == name && tool.Status == "drifted" && tool.Drifted && tool.FilesDrifted == 1
+		}) {
+			t.Fatalf("expected drift in %s: %+v", name, driftedSt.Skills.Tools)
+		}
+	}
 	recFix := callOnboardingEndpoint(h, app, http.MethodPost, "/api/onboarding/setup-skills", `{"force":true}`, "operator")
 	if recFix.Code != http.StatusOK {
 		t.Fatalf("force setup-skills HTTP %d: %s", recFix.Code, recFix.Body.String())
@@ -343,6 +391,9 @@ func TestOnboardingSetupSkillsAndNonDestructiveRunnersSeed(t *testing.T) {
 	var fixedResp OnboardingSetupSkillsResponse
 	if err := json.Unmarshal(recFix.Body.Bytes(), &fixedResp); err != nil {
 		t.Fatal(err)
+	}
+	if restored, err := os.ReadFile(claudeSkill); err != nil || !bytes.Equal(restored, before) {
+		t.Fatalf("Claude skill not restored: %v", err)
 	}
 	if fixedResp.Status.Skills.SkillsDrifted || fixedResp.Status.Skills.Status != "fresh" {
 		t.Fatalf("expected fresh after force sync, got %+v", fixedResp.Status.Skills)
