@@ -146,10 +146,10 @@ function StreamRowLeadingIcon({ item, variant, m }: StreamRowSubProps) {
     return (
       <span
         title={m.liveRunTooltip}
-        className="relative flex size-2 shrink-0 items-center justify-center"
+        className="relative flex size-2.5 shrink-0 items-center justify-center overflow-visible"
         aria-label={t("stream.activeAgentAria")}
       >
-        <span className="absolute inline-flex size-full animate-ping rounded-full bg-info-fg/65 opacity-75" />
+        <span className="absolute inline-flex size-1.5 animate-ping rounded-full bg-info-fg/65 opacity-75" />
         <span className="relative inline-flex size-1.5 rounded-full bg-info-fg" />
       </span>
     );
@@ -287,68 +287,70 @@ function StreamRowAlarmLine({ item, variant, m }: StreamRowSubProps) {
 function StreamRowTopMeta({ item, variant, m }: StreamRowSubProps) {
   return (
     <div className="flex items-center justify-between gap-2 min-w-0">
-      <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+      <div className="flex items-center gap-1.5 min-w-0">
         <StreamRowLeadingIcon item={item} variant={variant} m={m} />
-        <span
-          className={cn(
-            "shrink-0 font-mono text-[11px] tabular-nums",
-            variant === "archive" && !m.isFocused
-              ? "font-medium text-muted-foreground"
-              : m.isFocused
-                ? "font-semibold text-foreground"
-                : "font-medium text-foreground",
-          )}
-        >
-          {item.code}
-        </span>
-        {(m.priority === "P0" || m.priority === "P1") &&
-          variant !== "archive" && (
-            <span
-              className={cn(
-                "shrink-0 font-mono text-[9.5px] font-semibold leading-[15px]",
-                m.priority === "P0"
-                  ? "rounded border border-danger-border/80 bg-danger-bg/80 px-1 py-0 text-danger-fg"
-                  : "rounded border border-border-subtle bg-surface-subtle px-1 py-0 text-muted-foreground",
-              )}
-            >
-              {m.priority}
-            </span>
-          )}
-        {m.isLiveWorker && (
-          <span
-            title={m.liveRunTooltip}
-            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-info-border/75 bg-info-bg/50 px-1.5 py-0 font-mono text-[9.5px] font-medium leading-[15px] text-info-fg"
-          >
-            {(Boolean(item.discrepancy) || variant === "waiting") && (
-              <span
-                className="relative flex size-1.5 shrink-0"
-                aria-hidden="true"
-              >
-                <span className="absolute inline-flex size-full animate-ping rounded-full bg-info-fg/70 opacity-75" />
-                <span className="relative inline-flex size-1.5 rounded-full bg-info-fg" />
-              </span>
-            )}
-            <span>{item.runs[0]?.part?.trim() || t("stream.agentFallback")}</span>
-            {item.runs.length > 1 && <span>×{item.runs.length}</span>}
-          </span>
-        )}
-        {m.statusText && (
+        <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
           <span
             className={cn(
-              "truncate text-[10.5px]",
-              variant === "waiting"
-                ? cn(
-                    "font-semibold",
-                    m.isBlockedMerge
-                      ? "text-danger-fg"
-                      : LEVEL_TEXT[item.level],
-                  )
-                : "text-muted-foreground/85",
+              "shrink-0 font-mono text-[11px] tabular-nums",
+              variant === "archive" && !m.isFocused
+                ? "font-medium text-muted-foreground"
+                : m.isFocused
+                  ? "font-semibold text-foreground"
+                  : "font-medium text-foreground",
             )}
           >
-            {m.statusText}
+            {item.code}
           </span>
-        )}
+          {(m.priority === "P0" || m.priority === "P1") &&
+            variant !== "archive" && (
+              <span
+                className={cn(
+                  "shrink-0 font-mono text-[9.5px] font-semibold leading-[15px]",
+                  m.priority === "P0"
+                    ? "rounded border border-danger-border/80 bg-danger-bg/80 px-1 py-0 text-danger-fg"
+                    : "rounded border border-border-subtle bg-surface-subtle px-1 py-0 text-muted-foreground",
+                )}
+              >
+                {m.priority}
+              </span>
+            )}
+          {m.isLiveWorker && (
+            <span
+              title={m.liveRunTooltip}
+              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-info-border/75 bg-info-bg/50 px-1.5 py-0 font-mono text-[9.5px] font-medium leading-[15px] text-info-fg"
+            >
+              {(Boolean(item.discrepancy) || variant === "waiting") && (
+                <span
+                  className="relative flex size-1.5 shrink-0"
+                  aria-hidden="true"
+                >
+                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-info-fg/70 opacity-75" />
+                  <span className="relative inline-flex size-1.5 rounded-full bg-info-fg" />
+                </span>
+              )}
+              <span>{item.runs[0]?.part?.trim() || t("stream.agentFallback")}</span>
+              {item.runs.length > 1 && <span>×{item.runs.length}</span>}
+            </span>
+          )}
+          {m.statusText && (
+            <span
+              className={cn(
+                "truncate text-[10.5px]",
+                variant === "waiting"
+                  ? cn(
+                      "font-semibold",
+                      m.isBlockedMerge
+                        ? "text-danger-fg"
+                        : LEVEL_TEXT[item.level],
+                    )
+                  : "text-muted-foreground/85",
+              )}
+            >
+              {m.statusText}
+            </span>
+          )}
+        </div>
       </div>
 
       <StreamRowRightBadges item={item} m={m} />
