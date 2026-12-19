@@ -4,35 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
 )
-
-type mergeRevTaskSnapshot struct {
-	ID         string `json:"id"`
-	Number     int    `json:"number"`
-	Repo       string `json:"repo"`
-	Branch     string `json:"branch"`
-	State      string `json:"state"`
-	UpdatedRev int64  `json:"updated_rev"`
-	Parts      []struct {
-		Key     string            `json:"key"`
-		State   string            `json:"state"`
-		Request int64             `json:"request"`
-		Commits map[string]string `json:"commits"`
-		Due     []string          `json:"due"`
-	} `json:"parts"`
-}
-
-type mergeRevSnapshot struct {
-	Rev   int64                  `json:"rev"`
-	Tasks []mergeRevTaskSnapshot `json:"tasks"`
-}
 
 type preparedMergeWithPins struct {
 	preparedMergeResult
@@ -41,92 +20,9 @@ type preparedMergeWithPins struct {
 	derivedConflicts     []string
 }
 
-// validateMergeRevFloor rejects missing or future client revisions while permitting
-// unrelated global desk_meta.rev advances when target task revisions and Git pins still match.
+// The shared command revision guard also accepts unrelated global advances.
 func validateMergeRevFloor(inputRev, currentRev int64) error {
-	if inputRev <= 0 || inputRev > currentRev {
-		return stale
-	}
-	return nil
-}
-
-func parseMergeRevSnapshot(data json.RawMessage) (mergeRevSnapshot, error) {
-	var snap mergeRevSnapshot
-	if err := json.Unmarshal(data, &snap); err != nil {
-		return mergeRevSnapshot{}, stale
-	}
-	return snap, nil
-}
-
-// validatePlanTaskRevs verifies that inputRev is valid against the snapshot global rev,
-// that every task participating in plans has updated_rev <= inputRev, and returns the
-// sorted pending request IDs bound to the plans' commits.
-func validatePlanTaskRevs(snap mergeRevSnapshot, inputRev int64, plans ...gitcheck.Integration) ([]int64, error) {
-	if err := validateMergeRevFloor(inputRev, snap.Rev); err != nil {
-		return nil, err
-	}
-	if len(plans) == 0 {
-		return nil, stale
-	}
-	type targetKey struct {
-		repo, branch string
-	}
-	expectedCodes := make(map[string]bool)
-	commitByTarget := make(map[targetKey]map[string]bool)
-	for _, p := range plans {
-		if len(p.Tasks) == 0 || len(p.Commits) == 0 {
-			return nil, stale
-		}
-		for _, code := range p.Tasks {
-			expectedCodes[code] = true
-		}
-		key := targetKey{repo: p.Repo, branch: p.Target}
-		commits := commitByTarget[key]
-		if commits == nil {
-			commits = make(map[string]bool, len(p.Commits))
-			commitByTarget[key] = commits
-		}
-		for _, sha := range p.Commits {
-			commits[sha] = true
-		}
-	}
-
-	seenCodes := make(map[string]bool, len(expectedCodes))
-	var requestIDs []int64
-	for _, task := range snap.Tasks {
-		code := fmt.Sprintf("VRN-%d", task.Number)
-		byCode := expectedCodes[code]
-		byCommit := false
-		if commits := commitByTarget[targetKey{repo: task.Repo, branch: task.Branch}]; commits != nil {
-			for _, part := range task.Parts {
-				sha := part.Commits[task.Repo]
-				if sha == "" || !commits[sha] {
-					continue
-				}
-				if task.State != "evidence_complete" {
-					byCommit = true
-				}
-				if task.State == "merge_due" && part.State == "accepted" && part.Request > 0 && slices.Contains(part.Due, task.Repo) {
-					requestIDs = append(requestIDs, part.Request)
-				}
-			}
-		}
-		if !byCode && !byCommit {
-			continue
-		}
-		if byCode {
-			seenCodes[code] = true
-		}
-		if task.UpdatedRev > inputRev {
-			return nil, stale
-		}
-	}
-	if len(seenCodes) != len(expectedCodes) || len(requestIDs) == 0 {
-		return nil, stale
-	}
-	slices.Sort(requestIDs)
-	requestIDs = slices.Compact(requestIDs)
-	return requestIDs, nil
+	return merge.ValidateRevFloor(inputRev, currentRev)
 }
 
 func sortedStringSlice(in []string) []string {
@@ -135,49 +31,20 @@ func sortedStringSlice(in []string) []string {
 	return out
 }
 
-func integrationPinsMatch(a, b gitcheck.Integration) bool {
-	return a.Repo == b.Repo &&
-		a.Target == b.Target &&
-		a.TargetHead == b.TargetHead &&
-		a.Source == b.Source &&
-		a.SHA == b.SHA &&
-		a.SyncHead == b.SyncHead &&
-		a.UpdateCheckout == b.UpdateCheckout &&
-		slices.Equal(a.Commits, b.Commits) &&
-		slices.Equal(a.Tasks, b.Tasks)
-}
-
-func batchPlansMatch(liveSelected, prepared []gitcheck.Integration) bool {
-	if len(liveSelected) != len(prepared) {
-		return false
-	}
-	bySource := make(map[string]gitcheck.Integration, len(prepared))
-	for _, p := range prepared {
-		bySource[p.Source] = p
-	}
-	for _, live := range liveSelected {
-		prev, ok := bySource[live.Source]
-		if !ok || !integrationPinsMatch(live, prev) {
-			return false
-		}
-	}
-	return true
-}
-
-func (a *App) mergeSnapshot(ctx context.Context, rev int64) (json.RawMessage, mergeRevSnapshot, error) {
+func (a *App) mergeSnapshot(ctx context.Context, rev int64) (json.RawMessage, merge.Snapshot, error) {
 	var data json.RawMessage
 	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
-		return nil, mergeRevSnapshot{}, err
+		return nil, merge.Snapshot{}, err
 	}
-	snap, err := parseMergeRevSnapshot(data)
+	snap, err := merge.ParseSnapshot(data)
 	if err != nil {
-		return nil, mergeRevSnapshot{}, err
+		return nil, merge.Snapshot{}, err
 	}
 	return data, snap, validateMergeRevFloor(rev, snap.Rev)
 }
 
-func pinMergePlan(snap mergeRevSnapshot, rev int64, p gitcheck.Integration) (preparedMergeWithPins, error) {
-	reqs, err := validatePlanTaskRevs(snap, rev, p)
+func pinMergePlan(snap merge.Snapshot, rev int64, p gitcheck.Integration) (preparedMergeWithPins, error) {
+	reqs, err := snap.PendingRequests(rev, p)
 	if err != nil {
 		return preparedMergeWithPins{}, err
 	}
@@ -195,7 +62,7 @@ func (a *App) revalidatePreparedPlan(
 	ctx context.Context,
 	repo gitcheck.Repository,
 	data json.RawMessage,
-	snap mergeRevSnapshot,
+	snap merge.Snapshot,
 	input mergeRequest,
 	prep preparedMergeWithPins,
 ) (gitcheck.Integration, mergeSuite, error) {
@@ -213,7 +80,7 @@ func (a *App) revalidatePreparedPlan(
 		}
 		return gitcheck.Integration{}, mergeSuite{}, problem("Состав слияния или ветки изменились. Обновите письмо и сверьте Git.")
 	}
-	liveReqs, err := validatePlanTaskRevs(snap, input.Rev, *livePlan)
+	liveReqs, err := snap.PendingRequests(input.Rev, *livePlan)
 	if err != nil {
 		return gitcheck.Integration{}, mergeSuite{}, err
 	}
@@ -281,7 +148,7 @@ func (a *App) revalidatePreparedBatchMerge(
 	ctx context.Context,
 	repo gitcheck.Repository,
 	data json.RawMessage,
-	snap mergeRevSnapshot,
+	snap merge.Snapshot,
 	input mergeBatchRequest,
 	prep preparedBatchMerge,
 ) error {
@@ -290,14 +157,14 @@ func (a *App) revalidatePreparedBatchMerge(
 	if err != nil {
 		return err
 	}
-	liveReqs, err := validatePlanTaskRevs(snap, input.Rev, liveSelected...)
+	liveReqs, err := snap.PendingRequests(input.Rev, liveSelected...)
 	if err != nil {
 		return err
 	}
 	if len(prep.expectedReqs) > 0 && !slices.Equal(liveReqs, prep.expectedReqs) {
 		return stale
 	}
-	if !batchPlansMatch(liveSelected, prep.plans) {
+	if !merge.BatchPlansMatch(liveSelected, prep.plans) {
 		return stale
 	}
 	liveSuite, err := batchIntegrationSuite(ctx, repo, input.TargetHead, liveSelected, data)
