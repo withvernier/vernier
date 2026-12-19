@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.4.0]
+
+Vernier v0.4.0 introduces graduated operator autonomy (`A0-A4`), full 9-language localization, live Chief Coordinator streaming, unified `Cmd+K` Spotlight search, a Chat-First workspace, guided repository onboarding, and automated Apple Silicon `.dmg` releases.
+
+### Added
+
+- **Control Level `A0-A4` (`ADR-0029`):** Graduated coordinator autonomy with visible `gate_decision` cards, one-click Override, Veto, and Undo actions, a calibration banner, and a locked human-only `A3` invariant.
+- **9-Language Localization (`ADR-0028`):** Full UI localization across `en`, `ru`, `zh-CN`, `ja`, `de`, `es`, `fr`, `ko`, and `pt-BR` in the Web UI, native macOS app, and Desk/CLI with an automated key-parity gate and complete EN/RU user guides.
+- **Chief Coordinator Live Turn Streaming:** Real-time SSE turn streaming (`/api/coordinator/chief/stream` with `after_seq` reconnect), a collapsible step/tool activity strip, and true turn cancellation that preserves partial replies.
+- **Universal Spotlight Search (`Cmd+K`):** Unified search combining 0ms client matches with server-side 4-factor authority and adequacy ranking (`POST /api/search/universal`), 2-column Live Preview, category filters, query prefixes, and an "Ask Chief Coordinator" fallback.
+- **Chat-First Workspace:** Replaced the legacy "HQ" topbar pill with an embedded `ChatLiveAgentsDock` (coordinator dispatches, inline logs, external manual runs, and wave launch) and `ChatSettingsDrawer`.
+- **Guided First-Run & Bare-Repository Onboarding:** Added `/api/onboarding/*` endpoints with CLI/skills/runner detection, `~/.vernier/runners.yaml` auto-seeding, dry-run `local_only` vs `tracked` initialization preview, a project-preparation analysis task, and a macOS CLI install bridge.
+- **ADR-Mediated Reality Graph:** Governed all `19/19` C4 components through ADRs, added an `adr_mediation` ratchet to `vrn agent arch check -reflexion -strict`, and surfaced an architecture coverage quality badge in Graph.
+- **Extended Plan Preflight Diagnostics:** Added `warn`-mode dependency diagnostics detecting missing coupled Go types, API handlers, derived OpenAPI/Orval artifacts, and test fixtures during plan preflight.
+- **Automated macOS `.dmg` Releases:** GitHub Releases now build and attach an Apple Silicon `Vernier-v0.4.0-arm64.dmg` installer with a verified `.sha256` checksum.
+
+### Changed
+
+- **Calm Sheet Grammar & Scroll Preservation (`ADR-0025`):** Unified sheet and tab layouts (`DisclosureSection`, no card-in-card nesting), widened default sheets (`760px` reading sheets, `860px` diffs), added vertical `ScrollFade` indicators on secondary lists, and preserved scroll positions across SSE updates and fold/unfold transitions.
+- **Approval Gate Terminology Hard-Cut:** Renamed approval gates from `L0-L4` to `A0-A4` across backend, UI, macOS shell, docs, and skills, reserving `L0`/`L1`/`L2` strictly for `--tier` context loading.
+
+### Fixed
+
+- **Conflict-Free One-Click Merge:** Validated merges against per-task `updated_rev` and live Git pins (`merge_rev_check.go`) instead of strict global `desk_meta.rev`, eliminating false `409` retries during concurrent agent runs, and added an explicit "Merging..." spinner state in the task footer.
+- **Honest Stream Collision Radar:** Excluded already-accepted parts, suppressed false broad-directory `MAIL-*` OOB overlaps, prioritized live `VRN-*` runs, and fixed left-edge clipping of the `animate-ping` worker dot.
+- **UI & Coordinator Reliability:** Fixed `sonner` toast contrast across all themes, binary-stale notification stacking, acceptance of non-dispatch Action Cards while paused, and `harness_improvement` routing.
+
 ## [v0.3.0]
 
 Vernier brings planning, isolated agent runs and review into one local workspace. The project now lives at [withvernier/vernier](https://github.com/withvernier/vernier).

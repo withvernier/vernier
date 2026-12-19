@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Build only, without publishing (e.g. v0.3.0)"
+        description: "Build only, without publishing (e.g. v0.4.0)"
         required: true
 
 permissions:
@@ -58,23 +58,105 @@ jobs:
             test -s "vrn-$platform" && test -s "vrn-desk-$platform" || exit 1
           done
 
-      - name: Upload release preview
-        if: github.event_name == 'workflow_dispatch'
+      - name: Upload release binaries artifact
         uses: actions/upload-artifact@v4
         with:
           name: vernier-${{ env.VERSION }}
           path: dist/${{ env.VERSION }}/
           if-no-files-found: error
 
+  build-macos-dmg:
+    runs-on: macos-15
+    env:
+      VERSION: ${{ github.event.inputs.version || github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate version
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Install Web UI dependencies
+        working-directory: web
+        run: bun install --frozen-lockfile
+
+      - name: Test macOS Swift shell
+        run: bash macos/scripts/run-tests.sh
+
+      - name: Build macOS binaries and DMG installer
+        run: |
+          make build VERSION="$VERSION"
+          make macos-dmg VERSION="$VERSION"
+          (cd dist && shasum -a 256 -c "Vernier-${VERSION}-arm64.dmg.sha256")
+          test -s "dist/Vernier-${VERSION}-arm64.dmg"
+
+      - name: Upload macOS DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vernier-macos-dmg-${{ env.VERSION }}
+          path: |
+            dist/Vernier-${{ env.VERSION }}-arm64.dmg
+            dist/Vernier-${{ env.VERSION }}-arm64.dmg.sha256
+          if-no-files-found: error
+
+  publish-release:
+    needs: [build-release, build-macos-dmg]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    env:
+      VERSION: ${{ github.ref_name }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate version and extract release notes
+        run: |
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
+          awk -v version="[$VERSION]" '
+            /^## / { if (found) exit; found = ($2 == version); next }
+            found { print }
+          ' CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
+
+      - name: Download release binaries artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: vernier-${{ env.VERSION }}
+          path: release-assets
+
+      - name: Download macOS DMG artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: vernier-macos-dmg-${{ env.VERSION }}
+          path: release-assets
+
+      - name: Verify downloaded release assets
+        working-directory: release-assets
+        run: |
+          sha256sum --check checksums.txt
+          sha256sum --check "Vernier-${VERSION}-arm64.dmg.sha256"
+          test -s "Vernier-${VERSION}-arm64.dmg"
+
       - name: Publish GitHub Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.VERSION }}
           files: |
-            dist/${{ env.VERSION }}/vrn-*
-            dist/${{ env.VERSION }}/LICENSE
-            dist/${{ env.VERSION }}/checksums.txt
-            dist/${{ env.VERSION }}/install.sh
-            dist/${{ env.VERSION }}/install.ps1
+            release-assets/vrn-*
+            release-assets/LICENSE
+            release-assets/checksums.txt
+            release-assets/install.sh
+            release-assets/install.ps1
+            release-assets/Vernier-${{ env.VERSION }}-arm64.dmg
+            release-assets/Vernier-${{ env.VERSION }}-arm64.dmg.sha256
           body_path: ${{ runner.temp }}/notes.md
