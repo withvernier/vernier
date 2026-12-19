@@ -33,6 +33,17 @@ var (
 // CoordinatorDispatch is the API projection of a coordinator_dispatch row.
 type CoordinatorDispatch = coordinator.Dispatch
 
+// CoordinatorManualRun represents an active work_run started outside the coordinator.
+type CoordinatorManualRun struct {
+	RunID     int64      `json:"run_id"`
+	TaskKey   string     `json:"task_key"`
+	PartKey   string     `json:"part_key,omitempty"`
+	Title     string     `json:"title,omitempty"`
+	Holder    string     `json:"holder,omitempty"`
+	Branch    string     `json:"branch,omitempty"`
+	StartedAt *time.Time `json:"started_at,omitempty"`
+}
+
 // CoordinatorSupervisor executes and monitors approved dispatches (implemented in VRN-347).
 type CoordinatorSupervisor interface {
 	StartDispatch(ctx context.Context, d CoordinatorDispatch, profile coordinator.RunnerProfile) error
@@ -53,7 +64,9 @@ type CoordinatorStatusResponse struct {
 	ActiveCount     int                          `json:"active_count"`
 	ReadyCount      int                          `json:"ready_count"`
 	StalledCount    int                          `json:"stalled_count"`
+	TotalActiveRuns int                          `json:"total_active_runs"`
 	Dispatches      []CoordinatorDispatch        `json:"dispatches"`
+	ManualRuns      []CoordinatorManualRun       `json:"manual_runs"`
 	Waiting         []schedule.Waiting           `json:"waiting"`
 	Runners         []coordinator.DetectedRunner `json:"runners"`
 	ConfigError     string                       `json:"config_error,omitempty"`
@@ -83,7 +96,7 @@ func (a *App) coordinatorEngine() *deskCoordinator {
 	c := &deskCoordinator{
 		app: a, coordCfg: coordinator.DefaultCoordinatorConfig(),
 		runnersCfg: coordinator.DefaultRunnersConfig(), lookPath: exec.LookPath,
-		lastReport: schedule.Report{Compatible: []schedule.Part{}, Waiting: []schedule.Waiting{}},
+		lastReport: schedule.Report{Compatible: []schedule.Part{}, Waiting: []schedule.Waiting{}, Active: []schedule.Active{}},
 	}
 	actual, _ := appCoordinators.LoadOrStore(a, c)
 	return actual.(*deskCoordinator)
@@ -398,10 +411,12 @@ func (c *deskCoordinator) Status(ctx context.Context) (CoordinatorStatusResponse
 	c.mu.RLock()
 	runnersCfg, lookPath, cfgErr := c.runnersCfg, c.lookPath, c.configErr
 	waiting := slices.Clone(c.lastReport.Waiting)
+	fallbackActive := slices.Clone(c.lastReport.Active)
 	c.mu.RUnlock()
 	if waiting == nil {
 		waiting = []schedule.Waiting{}
 	}
+	reportActive := c.liveActiveRuns(ctx, fallbackActive)
 	if settings.DefaultProfile != "" {
 		runnersCfg.DefaultProfile = settings.DefaultProfile
 	}
@@ -424,14 +439,71 @@ func (c *deskCoordinator) Status(ctx context.Context) (CoordinatorStatusResponse
 			stalledCount++
 		}
 	}
+	manualRuns := buildCoordinatorManualRuns(dispatches, reportActive)
 	return CoordinatorStatusResponse{
 		Mode: settings.Mode, MaxParallel: int(settings.MaxParallel), WaveBudget: int(settings.WaveBudget),
 		WaveUsed: int(settings.WaveUsed), DefaultProfile: settings.DefaultProfile,
 		PauseReason: settings.PauseReason, PausedByBreaker: settings.PausedByBreaker,
 		Rev: rev, ActiveCount: activeCount, ReadyCount: readyCount, StalledCount: stalledCount,
-		Dispatches: dispatches, Waiting: waiting,
+		TotalActiveRuns: activeCount + len(manualRuns),
+		Dispatches:      dispatches, ManualRuns: manualRuns, Waiting: waiting,
 		Runners: coordinator.DetectRunners(runnersCfg, lookPath, projectDir), ConfigError: cfgErr,
 	}, nil
+}
+
+func (c *deskCoordinator) liveActiveRuns(ctx context.Context, fallback []schedule.Active) []schedule.Active {
+	if c.app == nil || c.app.db == nil {
+		return fallback
+	}
+	var rawState json.RawMessage
+	if err := c.app.db.QueryRow(ctx, stateQuery).Scan(&rawState); err != nil {
+		logNonFatalErr("coordinator.status.read_state", err)
+		return fallback
+	}
+	snap, err := schedule.DecodeSnapshot(rawState, nil)
+	if err != nil {
+		logNonFatalErr("coordinator.status.decode_state", err)
+		return fallback
+	}
+	active, _, _, _ := schedule.CollectActiveRuns(snap.Tasks)
+	c.mu.Lock()
+	c.lastReport.Active = active
+	c.mu.Unlock()
+	return active
+}
+
+func buildCoordinatorManualRuns(dispatches []CoordinatorDispatch, reportActive []schedule.Active) []CoordinatorManualRun {
+	seenKey := make(map[string]bool, len(dispatches))
+	seenRunID := make(map[int64]bool, len(dispatches))
+	for _, d := range dispatches {
+		switch d.Status {
+		case coordinator.DispatchQueued, coordinator.DispatchRunning, coordinator.DispatchStalled:
+			seenKey[d.TaskKey+":"+d.PartKey] = true
+			if d.WorkRunID > 0 {
+				seenRunID[d.WorkRunID] = true
+			}
+		}
+	}
+	manual := make([]CoordinatorManualRun, 0, len(reportActive))
+	for _, r := range reportActive {
+		key := r.Task + ":" + r.Part
+		if seenKey[key] || (r.Run > 0 && seenRunID[r.Run]) {
+			continue
+		}
+		manual = append(manual, CoordinatorManualRun{
+			RunID:   r.Run,
+			TaskKey: r.Task,
+			PartKey: r.Part,
+			Title:   r.Title,
+			Holder:  r.Holder,
+			Branch:  r.Branch,
+		})
+		seenKey[key] = true
+		if r.Run > 0 {
+			seenRunID[r.Run] = true
+		}
+	}
+	return manual
 }
 
 func (c *deskCoordinator) resolveSupervisor() CoordinatorSupervisor {
