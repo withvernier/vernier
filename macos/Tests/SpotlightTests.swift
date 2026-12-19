@@ -15,6 +15,7 @@ private func XCTAssertTrue(_ condition: Bool, file: StaticString = #fileID, line
 @MainActor
 private final class Fixture: SpotlightSource {
     let projectName = "Sample"
+    var queries: [String] = []
     var requested: [String] = []
     var cancelled: [String] = []
     var selections: [String] = []
@@ -23,10 +24,11 @@ private final class Fixture: SpotlightSource {
 
     func search(_ query: String, token: String) async -> SpotlightResults? {
         requested.append(token)
+        queries.append(query)
         if query == "old" { return await withCheckedContinuation { deferred = $0 } }
         if query == "offline" { return nil }
         return SpotlightResults(items: [
-            SpotlightItem(id: "1", title: query, detail: "Sample", kind: "task"),
+            SpotlightItem(id: "1", title: query.isEmpty ? "Suggestions" : query, detail: "Sample", kind: "task"),
             SpotlightItem(id: "2", title: "Documentation", detail: "README", kind: "doc"),
         ], error: false)
     }
@@ -99,8 +101,84 @@ struct SpotlightTests {
         try XCTAssertTrue(ui.panel.frame.height == VernierSpotlight.barHeight)
         ui.dismiss()
         print("PASS Spotlight collapsed state, placement, stale answers, keyboard, single selection and cancellation")
+        try await testSuggestionsAndDragging()
         try testWindowIdentity()
         try await testScript()
+    }
+
+    @MainActor
+    private static func testSuggestionsAndDragging() async throws {
+        let ui = VernierSpotlight()
+        let source = Fixture()
+        // Keep synthetic mouse coordinates off every physical display.
+        let left = NSScreen.screens.map { $0.frame.minX }.min() ?? 0
+        let screen = NSRect(x: left - 910, y: 120, width: 900, height: 685)
+        ui.prepare(source: source, screen: screen)
+        try await waitFor { ui.rows.first?.title == "Suggestions" }
+        try XCTAssertTrue(source.queries == [""] && ui.currentIndex == 0)
+        try XCTAssertTrue(ui.tabs.segmentCount == 5 && ui.tabs.selectedSegment == 0)
+        let content = ui.panel.contentView!
+        let lens = NSPoint(x: 32, y: ui.input.frame.midY)
+        let handle = content.hitTest(lens)!
+        try XCTAssertTrue(handle === content.hitTest(NSPoint(x: 10, y: lens.y)))
+        try XCTAssertTrue(handle !== content.hitTest(NSPoint(x: 100, y: lens.y)))
+        try XCTAssertTrue(handle !== content.hitTest(NSPoint(x: 100, y: ui.tabs.frame.midY)))
+        try XCTAssertTrue(handle !== content.hitTest(NSPoint(x: 100, y: 20)))
+
+        func selectTab(_ index: Int) throws {
+            ui.tabs.selectedSegment = index
+            try XCTAssertTrue(NSApp.sendAction(ui.tabs.action!, to: ui.tabs.target, from: ui.tabs))
+        }
+        for (index, prefix) in ["#", "@", "/", ">"].enumerated() {
+            try selectTab(index + 1)
+            try await waitFor { source.queries.last == prefix && !ui.rows.isEmpty }
+        }
+        ui.input.stringValue = "docs"
+        try selectTab(2)
+        try await waitFor { ui.rows.first?.title == "@docs" }
+        ui.move(1)
+        let token = source.requested.last
+        let oldFrame = ui.panel.frame
+        func mouse(_ type: NSEvent.EventType, at location: NSPoint) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: location, modifierFlags: [], timestamp: 0,
+                               windowNumber: ui.panel.windowNumber, context: nil,
+                               eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        handle.mouseDown(with: mouse(.leftMouseDown, at: lens))
+        handle.mouseDragged(with: mouse(.leftMouseDragged, at: NSPoint(x: lens.x + 42, y: lens.y - 30)))
+        let moved = ui.panel.frame
+        try XCTAssertTrue(moved == oldFrame.offsetBy(dx: 42, dy: -30))
+        try XCTAssertTrue(ui.tabs.selectedSegment == 2 && ui.input.stringValue == "docs")
+        try XCTAssertTrue(source.requested.last == token && ui.currentIndex == 1)
+
+        ui.update("  #42")
+        try XCTAssertTrue(ui.panel.frame.maxY == moved.maxY && ui.panel.frame.minX == moved.minX)
+        try await waitFor { ui.rows.first?.title == "#42" }
+        try XCTAssertTrue(ui.tabs.selectedSegment == 1)
+        ui.update("   ")
+        try await waitFor { source.queries.last == "@" && ui.tabs.selectedSegment == 2 }
+        ui.dismiss()
+        ui.prepare(source: source, screen: screen)
+        try await waitFor { ui.rows.first?.title == "Suggestions" }
+        try XCTAssertTrue(ui.panel.frame == moved && ui.tabs.selectedSegment == 0)
+        ui.update("old")
+        try await waitFor { source.deferred != nil }
+        ui.update("")
+        try await waitFor { ui.rows.first?.title == "Suggestions" }
+        source.deferred?.resume(returning: SpotlightResults(items: [], error: false))
+        await Task.yield()
+        try XCTAssertTrue(ui.rows.first?.title == "Suggestions")
+        let small = NSRect(x: 200, y: -100, width: 420, height: 290)
+        ui.movePanel(to: NSPoint(x: -999, y: 999), screen: small)
+        try XCTAssertTrue(small.contains(ui.panel.frame))
+        ui.movePanel(to: NSPoint(x: 999, y: -999), screen: small)
+        try XCTAssertTrue(small.contains(ui.panel.frame))
+        ui.dismiss()
+        ui.prepare(source: source, screen: screen)
+        try await waitFor { !ui.rows.isEmpty }
+        try XCTAssertTrue(screen.contains(ui.panel.frame))
+        ui.dismiss()
+        print("PASS Spotlight initial and cleared results, tabs, prefix priority, drag and screen bounds")
     }
 
     @MainActor

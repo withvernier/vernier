@@ -3,7 +3,20 @@ import AppKit
 private struct SpotlightText {
     let placeholder, empty, unavailable, partial: String
 
+    let tabs: [String]
+
     init(_ locale: String) {
+        switch locale {
+        case "ru": tabs = ["Все", "Задачи", "Документы", "Код", "Команды"]
+        case "de": tabs = ["Alle", "Aufgaben", "Dokumente", "Code", "Befehle"]
+        case "es": tabs = ["Todo", "Tareas", "Documentos", "Código", "Comandos"]
+        case "fr": tabs = ["Tout", "Tâches", "Documents", "Code", "Commandes"]
+        case "ja": tabs = ["すべて", "タスク", "ドキュメント", "コード", "コマンド"]
+        case "ko": tabs = ["전체", "작업", "문서", "코드", "명령"]
+        case "zh-CN": tabs = ["全部", "任务", "文档", "代码", "命令"]
+        case "pt-BR": tabs = ["Tudo", "Tarefas", "Documentos", "Código", "Comandos"]
+        default: tabs = ["All", "Tasks", "Documents", "Code", "Commands"]
+        }
         let labels: (String, String, String, String)
         switch locale {
         case "ru": labels = ("Поиск", "Ничего не найдено", "Поиск недоступен. Проверьте проект.", "Только локальные результаты")
@@ -17,6 +30,29 @@ private struct SpotlightText {
         default: labels = ("Search", "No results", "Search unavailable. Check your project.", "Local results only")
         }
         (placeholder, empty, unavailable, partial) = labels
+    }
+}
+
+// This transparent strip sits above the lens but behind the editor.
+private final class SpotlightDragArea: NSView {
+    var movePanel: ((NSPoint, NSRect?) -> Void)?
+    private var offset = NSPoint.zero
+
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .openHand)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        offset = event.locationInWindow
+        offset.y -= window?.frame.height ?? 0
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let point = window?.convertPoint(toScreen: event.locationInWindow) else { return }
+        let screen = NSScreen.screens.first { $0.frame.contains(point) }
+        movePanel?(NSPoint(x: point.x - offset.x, y: point.y - offset.y), screen?.visibleFrame)
     }
 }
 
@@ -47,6 +83,11 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
     let panel = SpotlightWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
     let input = NSTextField()
+    let tabs = NSSegmentedControl()
+    private static let prefixes = ["", "#", "@", "/", ">"]
+    private var selectedTab = 0
+    private let dragArea = SpotlightDragArea()
+    private var topLeft: NSPoint?
     private let glass = NSVisualEffectView()
     private let lens = NSImageView()
     private let scroll = NSScrollView()
@@ -64,7 +105,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
     private var selecting = false
     private(set) var rows: [SpotlightItem] = []
     private(set) var currentIndex = -1
-    static let barHeight: CGFloat = 64
+    static let barHeight: CGFloat = 98
     static let rowHeight: CGFloat = 42
 
     override init() {
@@ -102,7 +143,17 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         notice.textColor = .secondaryLabelColor
         notice.lineBreakMode = .byTruncatingTail
         configureList()
-        for view in [lens, input, spinner, divider, notice, scroll] as [NSView] {
+        tabs.segmentCount = Self.prefixes.count
+        tabs.trackingMode = .selectOne
+        tabs.segmentStyle = .rounded
+        tabs.segmentDistribution = .fillProportionally
+        tabs.controlSize = .small
+        tabs.target = self
+        tabs.action = #selector(changeTab)
+        dragArea.movePanel = { [weak self] point, screen in
+            self?.movePanel(to: point, screen: screen)
+        }
+        for view in [lens, dragArea, input, spinner, tabs, divider, notice, scroll] as [NSView] {
             glass.addSubview(view)
         }
     }
@@ -146,7 +197,11 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         input.placeholderString = title
         input.setAccessibilityLabel(title)
         input.stringValue = ""
-        display([])
+        for (index, label) in text.tabs.enumerated() {
+            tabs.setLabel(label, forSegment: index)
+        }
+        selectedTab = 0
+        update("")
     }
 
     func dismiss() {
@@ -175,19 +230,46 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
 
     func controlTextDidChange(_ obj: Notification) {
         let composing = (input.currentEditor() as? NSTextView)?.hasMarkedText() ?? false
-        update(composing ? "" : input.stringValue)
+        if composing {
+            invalidate()
+            display([])
+            return
+        }
+        update(input.stringValue)
     }
 
-    func update(_ query: String) {
+    private static func explicitTab(_ query: String) -> Int? {
+        guard let first = query.first else { return nil }
+        return prefixes.firstIndex(of: String(first))
+    }
+
+    @objc private func changeTab() {
+        guard Self.prefixes.indices.contains(tabs.selectedSegment) else { return }
+        selectedTab = tabs.selectedSegment
+        let query = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if Self.explicitTab(query) != nil {
+            input.stringValue = query.dropFirst().trimmingCharacters(in: .whitespaces)
+        }
+        update(input.stringValue)
+        panel.makeFirstResponder(input)
+    }
+
+    func update(_ value: String) {
         invalidate()
+        let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let explicit = Self.explicitTab(raw)
+        tabs.selectedSegment = explicit ?? selectedTab
+        let query = explicit == nil ? Self.prefixes[selectedTab] + raw : raw
+        let suggestions = raw.isEmpty || (explicit != nil && raw.count == 1)
         display([])
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard let source else {
             display([], message: text.unavailable)
             return
         }
         request = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(130)) } catch { return }
+            if !suggestions {
+                do { try await Task.sleep(for: .milliseconds(130)) } catch { return }
+            }
             guard let self, !Task.isCancelled else { return }
             let id = UUID().uuidString
             self.token = id
@@ -258,35 +340,52 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         }
     }
 
-    static func frame(in screen: NSRect, count: Int, notice: Bool) -> NSRect {
-        let width = min(640, max(1, screen.width - 32))
-        let top = (screen.maxY - min(170, screen.height * 0.21)).rounded()
+    static func frame(in screen: NSRect, count: Int, notice: Bool, topLeft: NSPoint? = nil) -> NSRect {
+        let width = min(screen.width, min(640, max(1, screen.width - 32)))
         let list = count == 0 ? 0 : min(CGFloat(count), 7) * rowHeight + 16
-        let height = min(top - screen.minY - 8, barHeight + list + (notice ? 36 : 0))
-        return NSRect(x: (screen.midX - width / 2).rounded(), y: top - height, width: width, height: height).integral
+        let height = min(screen.height, barHeight + list + (notice ? 36 : 0))
+        let x = topLeft?.x ?? (screen.midX - width / 2)
+        let top = topLeft?.y ?? (screen.maxY - min(170, screen.height * 0.21))
+        return NSRect(x: min(max(x.rounded(), screen.minX), screen.maxX - width),
+                      y: min(max(top.rounded() - height, screen.minY), screen.maxY - height),
+                      width: width, height: height)
+    }
+
+    func movePanel(to point: NSPoint, screen: NSRect?) {
+        if let screen { bounds = screen }
+        topLeft = point
+        layoutPanel()
     }
 
     private func display(_ results: [SpotlightItem], message: String = "") {
         rows = results
         currentIndex = results.isEmpty ? -1 : 0
+        notice.stringValue = message
+        layoutPanel()
+        table.reloadData()
+        if !rows.isEmpty { move(0) }
+    }
+
+    private func layoutPanel() {
         guard !bounds.isEmpty else { return }
-        let rect = Self.frame(in: bounds, count: rows.count, notice: !message.isEmpty)
+        let message = notice.stringValue
+        let rect = Self.frame(in: bounds, count: rows.count, notice: !message.isEmpty, topLeft: topLeft)
+        if topLeft != nil { topLeft = NSPoint(x: rect.minX, y: rect.maxY) }
         panel.setFrame(rect, display: true)
         let w = rect.width, y = rect.height - Self.barHeight
-        lens.frame = NSRect(x: 19, y: y + 18, width: 28, height: 28)
-        input.frame = NSRect(x: 57, y: y + 16, width: w - 98, height: 32)
-        spinner.frame = NSRect(x: w - 32, y: y + 24, width: 16, height: 16)
+        dragArea.frame = NSRect(x: 0, y: y + 38, width: w, height: 60)
+        lens.frame = NSRect(x: 19, y: y + 54, width: 28, height: 28)
+        input.frame = NSRect(x: 57, y: y + 52, width: w - 98, height: 32)
+        spinner.frame = NSRect(x: w - 32, y: y + 60, width: 16, height: 16)
+        tabs.frame = NSRect(x: 18, y: y + 10, width: w - 36, height: 24)
         divider.isHidden = rows.isEmpty && message.isEmpty
         divider.frame = NSRect(x: 0, y: y, width: w, height: 1)
         notice.isHidden = message.isEmpty
-        notice.stringValue = message
         notice.frame = NSRect(x: 21, y: 10, width: w - 42, height: 18)
         let footer: CGFloat = message.isEmpty ? 0 : 36
         scroll.frame = NSRect(x: 8, y: footer + 8, width: w - 16, height: max(0, y - footer - 16))
         scroll.isHidden = rows.isEmpty
         table.tableColumns.first?.width = scroll.contentSize.width
-        table.reloadData()
-        if !rows.isEmpty { move(0) }
         panel.invalidateShadow()
     }
 
