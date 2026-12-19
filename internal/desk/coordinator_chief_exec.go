@@ -16,123 +16,6 @@ import (
 	"vernier/internal/gitcheck"
 )
 
-type dispatchBatchPart struct {
-	TaskKey string `json:"task_key"`
-	PartKey string `json:"part_key"`
-}
-
-type dispatchBatchPayload struct {
-	DispatchIDs []int64             `json:"dispatch_ids"`
-	IDs         []int64             `json:"ids"`
-	ProfileID   string              `json:"profile_id"`
-	Parts       []dispatchBatchPart `json:"parts"`
-}
-
-type unblockConflictPayload struct {
-	Action          string `json:"action"`
-	TaskKey         string `json:"task_key"`
-	Part            string `json:"part"`
-	PartKey         string `json:"part_key"`
-	SHA             string `json:"sha"`
-	Source          string `json:"source"`
-	ReviewRequestID int64  `json:"review_request_id"`
-	RequestID       int64  `json:"request_id"`
-	Title           string `json:"title"`
-	Body            string `json:"body"`
-	Reason          string `json:"reason"`
-	CleanupWorktree bool   `json:"cleanup_worktree"`
-}
-
-type triageIntakePayload struct {
-	Action      string `json:"action"`
-	LetterID    int64  `json:"letter_id"`
-	IntakeJobID int64  `json:"intake_job_id"`
-	IntakeID    int64  `json:"intake_id"`
-	SourceRef   string `json:"source_ref"`
-	TaskKey     string `json:"task_key"`
-	Title       string `json:"title"`
-	Body        string `json:"body"`
-	Reason      string `json:"reason"`
-}
-
-type planProposalPayload struct {
-	Action  string     `json:"action"`
-	TaskKey string     `json:"task_key"`
-	Title   string     `json:"title"`
-	Body    string     `json:"body"`
-	Replace bool       `json:"replace"`
-	Spec    string     `json:"spec"`
-	Rows    []Criteria `json:"rows"`
-}
-
-// isCardActionExecutable reports whether accepting a card triggers a concrete A1-A4 desk or Contour 3 action.
-func isCardActionExecutable(kind string, proposedAction json.RawMessage) bool {
-	k := strings.ToLower(strings.TrimSpace(kind))
-	if k == coordinator.CardKindHarnessImprovement {
-		return isHarnessImprovementExecutable(k, proposedAction)
-	}
-	if len(strings.TrimSpace(string(proposedAction))) == 0 {
-		return false
-	}
-	switch k {
-	case coordinator.CardKindDispatchBatch:
-		var req dispatchBatchPayload
-		return json.Unmarshal(proposedAction, &req) == nil &&
-			(len(req.DispatchIDs) > 0 || len(req.IDs) > 0 || slices.ContainsFunc(req.Parts, func(p dispatchBatchPart) bool {
-				return strings.TrimSpace(p.TaskKey) != "" && strings.TrimSpace(p.PartKey) != ""
-			}))
-	case coordinator.CardKindRecoveryAction:
-		var req struct {
-			Action     string `json:"action"`
-			DispatchID int64  `json:"dispatch_id"`
-		}
-		if json.Unmarshal(proposedAction, &req) != nil {
-			return false
-		}
-		act := strings.ToLower(strings.TrimSpace(req.Action))
-		return act == "reset_breaker" || ((act == "retry" || act == "resume") && req.DispatchID > 0)
-	case coordinator.CardKindUnblockConflict:
-		var req unblockConflictPayload
-		if json.Unmarshal(proposedAction, &req) != nil {
-			return false
-		}
-		act := strings.ToLower(strings.TrimSpace(req.Action))
-		return (act == "merge_result" && hasUnblockMergeTarget(req)) || act == "create_replan_proposal" || act == "replan"
-	case coordinator.CardKindTriageIntake:
-		var req triageIntakePayload
-		if json.Unmarshal(proposedAction, &req) != nil {
-			return false
-		}
-		act := strings.ToLower(strings.TrimSpace(req.Action))
-		return ((act == "link_task" || act == "link") && (strings.TrimSpace(req.TaskKey) != "" || hasIntakeRef(req))) ||
-			(act == "dismiss" && hasIntakeRef(req)) || act == "create_proposal" || act == "promote"
-	case coordinator.CardKindPlanProposal:
-		var req planProposalPayload
-		if json.Unmarshal(proposedAction, &req) != nil {
-			return false
-		}
-		hasRows := hasValidCriteriaRows(req.Rows)
-		hasText := strings.TrimSpace(req.Title) != "" && strings.TrimSpace(req.Body) != ""
-		act := strings.ToLower(strings.TrimSpace(req.Action))
-		return (act == "plan" && hasRows) ||
-			((act == "receive" || act == "create_proposal") && (hasText || strings.TrimSpace(req.Title) != "" || hasRows)) ||
-			(act == "" && ((hasRows && strings.TrimSpace(req.TaskKey) != "") || hasText))
-	case coordinator.CardKindGateDecision:
-		return isGateDecisionExecutable(proposedAction)
-	default:
-		return false
-	}
-}
-
-func hasUnblockMergeTarget(req unblockConflictPayload) bool {
-	return req.ReviewRequestID > 0 || req.RequestID > 0 ||
-		firstNonEmptyTrimmed(req.SHA, req.TaskKey, req.Part, req.PartKey, req.Source) != ""
-}
-
-func hasIntakeRef(req triageIntakePayload) bool {
-	return req.LetterID > 0 || req.IntakeJobID > 0 || req.IntakeID > 0 || strings.TrimSpace(req.SourceRef) != ""
-}
-
 func hasValidCriteriaRows(rows []Criteria) bool {
 	return slices.ContainsFunc(rows, func(r Criteria) bool { return strings.TrimSpace(r.Text) != "" })
 }
@@ -147,6 +30,9 @@ func (e *deskChiefEngine) applyDeskCmd(ctx context.Context, q *dbgen.Queries, cm
 }
 
 func (e *deskChiefEngine) executeCardContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
+	if strings.EqualFold(strings.TrimSpace(card.Kind), coordinator.CardKindHarnessImprovement) {
+		return e.routeHarnessImprovementContour3(ctx, q, card, payload)
+	}
 	switch card.Kind {
 	case coordinator.CardKindDispatchBatch:
 		return e.routeDispatchBatchContour3(ctx, q, e.app.coordinatorEngine(), payload)
@@ -161,8 +47,6 @@ func (e *deskChiefEngine) executeCardContour3(ctx context.Context, q *dbgen.Quer
 		return e.routeTriageIntakeContour3(ctx, q, card, payload)
 	case coordinator.CardKindPlanProposal:
 		return e.routePlanProposalContour3(ctx, q, card, payload)
-	case coordinator.CardKindHarnessImprovement:
-		return e.routeHarnessImprovementContour3(ctx, q, card, payload)
 	case coordinator.CardKindGateDecision:
 		return e.routeGateDecisionContour3(ctx, q, card, payload)
 	default:
@@ -194,7 +78,7 @@ func (e *deskChiefEngine) routeDispatchBatchContour3(ctx context.Context, q *dbg
 	for _, p := range compat {
 		compatSet[p.Task+":"+p.Part] = true
 	}
-	var req dispatchBatchPayload
+	var req coordinator.DispatchBatchPayload
 	_ = json.Unmarshal(payload, &req)
 	ids := append(req.DispatchIDs, req.IDs...)
 	activeRows, err := q.CoordinatorListActiveDispatches(ctx)
@@ -233,7 +117,7 @@ func (e *deskChiefEngine) routeDispatchBatchContour3(ctx context.Context, q *dbg
 }
 
 func (e *deskChiefEngine) routeUnblockConflictContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
-	var req unblockConflictPayload
+	var req coordinator.UnblockConflictPayload
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return nil, "", problem("Некорректный JSON в proposed_action для unblock_conflict")
 	}
@@ -247,7 +131,7 @@ func (e *deskChiefEngine) routeUnblockConflictContour3(ctx context.Context, q *d
 	}
 }
 
-func (e *deskChiefEngine) routeUnblockMergeResultContour3(ctx context.Context, card dbgen.CoordinatorActionCard, req unblockConflictPayload) ([]CoordinatorDispatch, string, error) {
+func (e *deskChiefEngine) routeUnblockMergeResultContour3(ctx context.Context, card dbgen.CoordinatorActionCard, req coordinator.UnblockConflictPayload) ([]CoordinatorDispatch, string, error) {
 	repoKey := strings.TrimSpace(e.app.project)
 	repo, ok := e.app.repos[repoKey]
 	if !ok || repoKey == "" {
@@ -281,7 +165,7 @@ func (e *deskChiefEngine) routeUnblockMergeResultContour3(ctx context.Context, c
 	return nil, fmt.Sprintf("результат влит через штатный A4-гейт (%s -> %s, режим %s, verified=%v)", matched.Source, target, resp.Mode, resp.Verified), nil
 }
 
-func resolveUnblockMergeTarget(rawState json.RawMessage, repoKey string, card dbgen.CoordinatorActionCard, req unblockConflictPayload) (int64, string, error) {
+func resolveUnblockMergeTarget(rawState json.RawMessage, repoKey string, card dbgen.CoordinatorActionCard, req coordinator.UnblockConflictPayload) (int64, string, error) {
 	var snap struct {
 		Rev   int64 `json:"rev"`
 		Tasks []struct {
@@ -348,7 +232,7 @@ func selectIntegrationPlan(plans []gitcheck.Integration, sha, source string) (gi
 	return gitcheck.Integration{}, chiefConflictError{msg: "не найден готовый к A4-слиянию результат в очереди Git"}
 }
 
-func (e *deskChiefEngine) routeUnblockReplanContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, req unblockConflictPayload) ([]CoordinatorDispatch, string, error) {
+func (e *deskChiefEngine) routeUnblockReplanContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, req coordinator.UnblockConflictPayload) ([]CoordinatorDispatch, string, error) {
 	taskID, err := resolveChiefTaskID(ctx, q, firstNonEmptyTrimmed(req.TaskKey, card.TaskKey))
 	if err != nil {
 		return nil, "", err
@@ -363,7 +247,7 @@ func (e *deskChiefEngine) routeUnblockReplanContour3(ctx context.Context, q *dbg
 }
 
 func (e *deskChiefEngine) routeTriageIntakeContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
-	var req triageIntakePayload
+	var req coordinator.TriageIntakePayload
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return nil, "", problem("Некорректный JSON в proposed_action для triage_intake")
 	}
@@ -387,7 +271,7 @@ func (e *deskChiefEngine) routeTriageIntakeContour3(ctx context.Context, q *dbge
 	}
 }
 
-func (e *deskChiefEngine) resolveIntakeTriageTarget(ctx context.Context, req triageIntakePayload) (int64, *CoordinatorIntakeJobView, error) {
+func (e *deskChiefEngine) resolveIntakeTriageTarget(ctx context.Context, req coordinator.TriageIntakePayload) (int64, *CoordinatorIntakeJobView, error) {
 	intake, letterID, jobID := e.app.intakeEngine(), req.LetterID, max(req.IntakeJobID, req.IntakeID)
 	if jobID > 0 {
 		j, err := intake.getJob(ctx, jobID, true)
@@ -415,7 +299,7 @@ func (e *deskChiefEngine) resolveIntakeTriageTarget(ctx context.Context, req tri
 	return letterID, nil, nil
 }
 
-func (e *deskChiefEngine) routeTriageLinkTask(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, req triageIntakePayload, letterID int64, job *CoordinatorIntakeJobView) ([]CoordinatorDispatch, string, error) {
+func (e *deskChiefEngine) routeTriageLinkTask(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, req coordinator.TriageIntakePayload, letterID int64, job *CoordinatorIntakeJobView) ([]CoordinatorDispatch, string, error) {
 	taskRef := firstNonEmptyTrimmed(req.TaskKey, card.TaskKey)
 	if taskRef == "" {
 		return nil, "", problem("Для triage_intake=link_task укажите task_key")
@@ -451,7 +335,7 @@ func (e *deskChiefEngine) routeTriageDismiss(ctx context.Context, q *dbgen.Queri
 	return nil, "", problem("Для triage_intake=dismiss укажите letter_id, intake_job_id или source_ref")
 }
 
-func (e *deskChiefEngine) routeTriagePromote(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, req triageIntakePayload, action string, letterID int64, job *CoordinatorIntakeJobView) ([]CoordinatorDispatch, string, error) {
+func (e *deskChiefEngine) routeTriagePromote(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, req coordinator.TriageIntakePayload, action string, letterID int64, job *CoordinatorIntakeJobView) ([]CoordinatorDispatch, string, error) {
 	if action == "promote" && letterID > 0 {
 		res, err := e.applyDeskCmd(ctx, q, Command{Action: "take", ID: letterID, Title: clampRuneLen(req.Title, 160), Repo: e.app.project})
 		if err != nil {
@@ -469,7 +353,7 @@ func (e *deskChiefEngine) routeTriagePromote(ctx context.Context, q *dbgen.Queri
 }
 
 func (e *deskChiefEngine) routePlanProposalContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
-	var req planProposalPayload
+	var req coordinator.PlanProposalPayload[Criteria]
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return nil, "", problem("Некорректный JSON в proposed_action для plan_proposal")
 	}
@@ -551,7 +435,7 @@ func parseLetterRefID(ref string) int64 {
 	return id
 }
 
-func intakeProposalText(card dbgen.CoordinatorActionCard, req triageIntakePayload, job *CoordinatorIntakeJobView) (string, string) {
+func intakeProposalText(card dbgen.CoordinatorActionCard, req coordinator.TriageIntakePayload, job *CoordinatorIntakeJobView) (string, string) {
 	briefSummary := ""
 	if job != nil && job.IntakeBrief != nil {
 		briefSummary = strings.TrimSpace(job.IntakeBrief.Summary)

@@ -13,41 +13,10 @@ import (
 	"vernier/internal/desk/dbgen"
 )
 
-type harnessImprovementPayload = coordinator.HarnessImprovementPayload[Criteria]
-
-func isHarnessImprovementExecutable(kind string, proposedAction json.RawMessage) bool {
-	if !strings.EqualFold(strings.TrimSpace(kind), coordinator.CardKindHarnessImprovement) {
-		return false
-	}
-	trimmed := strings.TrimSpace(string(proposedAction))
-	if trimmed == "" || trimmed == "{}" {
-		return true
-	}
-	var req harnessImprovementPayload
-	return json.Unmarshal(proposedAction, &req) == nil
-}
-
-func enrichActionCardViewWithFriction(v CoordinatorActionCardView) CoordinatorActionCardView {
-	v = enrichActionCardView(v)
-	if strings.EqualFold(strings.TrimSpace(v.Kind), coordinator.CardKindHarnessImprovement) {
-		v.Executable = isHarnessImprovementExecutable(v.Kind, v.ProposedAction)
-	}
-	return v
-}
-
-func (e *deskChiefEngine) executeCardWithFriction(
-	ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage,
-) ([]CoordinatorDispatch, string, error) {
-	if strings.EqualFold(strings.TrimSpace(card.Kind), coordinator.CardKindHarnessImprovement) {
-		return e.routeHarnessImprovementContour3(ctx, q, card, payload)
-	}
-	return e.executeCardContour3(ctx, q, card, payload)
-}
-
 func (e *deskChiefEngine) routeHarnessImprovementContour3(
 	ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage,
 ) ([]CoordinatorDispatch, string, error) {
-	var req harnessImprovementPayload
+	var req coordinator.HarnessImprovementPayload[Criteria]
 	if len(strings.TrimSpace(string(payload))) > 0 {
 		if err := json.Unmarshal(payload, &req); err != nil {
 			return nil, "", problem("Некорректный JSON в proposed_action для harness_improvement")
