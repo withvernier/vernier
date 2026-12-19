@@ -140,7 +140,7 @@ sh scripts/check-ui-build.sh --all
 # Или по отдельности: --openapi, --orval, --ui (по умолчанию без флагов проверяется --ui)
 ```
 
-Для живой разработки с HMR используйте `cd web && bun run dev` (порт `5179`): прокси в [`web/vite.config.ts`](../../web/vite.config.ts) автоматически подставляет `Authorization: Bearer <token>` из `~/.vernier/operator.token` (или `$VRN_NEXT_DATA_DIR/operator.token`) для запросов `/api` и `/files` к локальному `vrn-desk`. После `bun run build` вернитесь в корень репозитория и выполните `make build`, чтобы обновить встроенные ассеты в бинарнике `vrn-desk`.
+Для живой разработки с HMR используйте `cd web && bun run dev` (порт `5179`): прокси в [`web/vite.config.ts`](../../web/vite.config.ts) автоматически подставляет `Authorization: Bearer <token>` из `~/.vernier/operator.token` (или `$VRN_DATA_DIR/operator.token`) для запросов `/api` и `/files` к локальному `vrn-desk`. После `bun run build` вернитесь в корень репозитория и выполните `make build`, чтобы обновить встроенные ассеты в бинарнике `vrn-desk`.
 
 ## 6. Сборка и предпросмотр VitePress-портала (`docs-site/`)
 

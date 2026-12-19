@@ -38,6 +38,42 @@ func TestResolveServeAddressesAndLoopbackEnforcement(t *testing.T) {
 	}
 }
 
+func TestReadinessProbe(t *testing.T) {
+	const defaultHost = "127.0.0.1:8791"
+	const customHost = "127.0.0.1:9456"
+
+	for _, tt := range []struct {
+		name, publicHost, requestHost, method, path string
+		wantStatus                                  int
+		wantDelegated                               bool
+	}{
+		{"default port", defaultHost, defaultHost, http.MethodGet, "/readyz", http.StatusNoContent, false},
+		{"custom public port", customHost, customHost, http.MethodGet, "/readyz", http.StatusNoContent, false},
+		{"internal port rejected", customHost, defaultHost, http.MethodGet, "/readyz", http.StatusForbidden, false},
+		{"foreign host rejected", customHost, "evil.example:9456", http.MethodGet, "/readyz", http.StatusForbidden, false},
+		{"post rejected", customHost, customHost, http.MethodPost, "/readyz", http.StatusMethodNotAllowed, false},
+		{"api remains delegated", customHost, customHost, http.MethodGet, "/api/state", http.StatusForbidden, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			delegated := false
+			handler := withReadinessProbe(tt.publicHost, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				delegated = true
+				w.WriteHeader(http.StatusForbidden)
+			}))
+			req := httptest.NewRequest(tt.method, "http://127.0.0.1:8791"+tt.path, nil)
+			req.Host = tt.requestHost
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != tt.wantStatus || delegated != tt.wantDelegated {
+				t.Fatalf("got status %d, delegated %t; want %d, delegated %t", rec.Code, delegated, tt.wantStatus, tt.wantDelegated)
+			}
+			if !delegated && (rec.Body.Len() != 0 || rec.Header().Get("Set-Cookie") != "" || rec.Header().Get(desk.HeaderRepoHash) != "") {
+				t.Fatalf("probe leaked response data: %v %q", rec.Header(), rec.Body.String())
+			}
+		})
+	}
+}
+
 func TestDockerLoopbackHostHeaderAndPackagingFiles(t *testing.T) {
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
@@ -62,7 +98,7 @@ func TestDockerLoopbackHostHeaderAndPackagingFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler := app.Handler(expectedHost)
+	handler := withReadinessProbe(expectedHost, app.Handler(expectedHost))
 
 	// Allowed loopback Host header succeeds with operator token.
 	okReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8791/api/state", nil)
@@ -73,6 +109,14 @@ func TestDockerLoopbackHostHeaderAndPackagingFiles(t *testing.T) {
 	handler.ServeHTTP(okRec, okReq)
 	if okRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for loopback Host, got %d: %s", okRec.Code, okRec.Body.String())
+	}
+
+	unauthReq := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8791/api/state", nil)
+	unauthReq.Header.Set("X-VRN-Desk", "1")
+	unauthRec := httptest.NewRecorder()
+	handler.ServeHTTP(unauthRec, unauthReq)
+	if unauthRec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 without authorization, got %d", unauthRec.Code)
 	}
 
 	// Foreign Host header is rejected with 403 even when listening on 0.0.0.0.
@@ -94,6 +138,15 @@ func TestDockerLoopbackHostHeaderAndPackagingFiles(t *testing.T) {
 	dfText := string(dockerfile)
 	if !strings.Contains(dfText, "postgres:17") || !strings.Contains(dfText, "USER postgres") {
 		t.Fatalf("Dockerfile must use postgres:17 runtime and non-root USER postgres")
+	}
+
+	for _, want := range []string{
+		"VRN_DOCKER_PUBLIC_HOST=127.0.0.1:8791",
+		`-H "Host: ${VRN_DOCKER_PUBLIC_HOST}" http://127.0.0.1:8791/readyz`,
+	} {
+		if !strings.Contains(dfText, want) {
+			t.Fatalf("Dockerfile missing probe configuration %q", want)
+		}
 	}
 
 	compose, err := os.ReadFile(filepath.Join(repoRoot, "docker-compose.yml"))

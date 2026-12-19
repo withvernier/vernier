@@ -28,12 +28,13 @@ USER postgres
 WORKDIR /workspace
 
 ENV HOME=/var/lib/postgresql \
+    VRN_DOCKER_PUBLIC_HOST=127.0.0.1:8791 \
     PATH="/usr/lib/postgresql/17/bin:/usr/local/bin:${PATH}"
 
 EXPOSE 8791
 
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
-  CMD curl -fsS -H "Host: 127.0.0.1:8791" -H "X-VRN-Desk: 1" http://127.0.0.1:8791/api/state >/dev/null || exit 1
+  CMD test "$(curl -fsS --noproxy '*' -o /dev/null -w '%{http_code}' -H "Host: ${VRN_DOCKER_PUBLIC_HOST}" http://127.0.0.1:8791/readyz)" = 204
 
 ENTRYPOINT ["/usr/local/bin/vrn-desk"]
-CMD ["-listen", "0.0.0.0", "-port", "8791", "-public-host", "127.0.0.1:8791", "-data", "/data"]
+CMD ["-listen", "0.0.0.0", "-port", "8791", "-data", "/data"]

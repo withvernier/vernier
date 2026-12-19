@@ -89,7 +89,7 @@ func main() {
 	dir := flag.String("data", filepath.Join(home, ".vernier"), "Отдельный каталог приложения")
 	listen := flag.String("listen", "127.0.0.1", "Интерфейс прослушивания HTTP (127.0.0.1 или 0.0.0.0 в Docker)")
 	port := flag.Int("port", 8791, "Локальный порт HTTP")
-	publicHost := flag.String("public-host", "", "Ожидаемый заголовок Host на loopback (по умолчанию 127.0.0.1:<port>)")
+	publicHost := flag.String("public-host", os.Getenv("VRN_DOCKER_PUBLIC_HOST"), "Ожидаемый заголовок Host на loopback (по умолчанию 127.0.0.1:<port>)")
 	repo := flag.String("repo", "", "Локальный Git-репозиторий для проверки своих задач")
 	branch := flag.String("branch", "", "Локальная целевая ветка репозитория (по умолчанию автоопределение: origin/HEAD, main, master, develop или HEAD)")
 	project := flag.Bool("project", false, "Рабочий режим без учебных данных, требуется -repo")
@@ -316,7 +316,7 @@ func serve(ctx context.Context, dir, listen string, port int, publicHost, repo, 
 		}()
 		defer func() { stop(); <-done }()
 	}
-	srv := &http.Server{Handler: app.Handler(expectedHost), ReadHeaderTimeout: 5 * time.Second,
+	srv := &http.Server{Handler: withReadinessProbe(expectedHost, app.Handler(expectedHost)), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 15 * time.Second, WriteTimeout: 25 * time.Second, IdleTimeout: 60 * time.Second}
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(l) }()
@@ -330,4 +330,26 @@ func serve(ctx context.Context, dir, listen string, port int, publicHost, repo, 
 		_ = app.ShutdownEvents(c)
 		return srv.Shutdown(c)
 	}
+}
+
+// The server starts serving this probe after Desk has opened its database.
+func withReadinessProbe(host string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/readyz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Host != host {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
 }
