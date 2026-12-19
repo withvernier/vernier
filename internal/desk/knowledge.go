@@ -28,13 +28,7 @@ func (a *App) readKnowledge(ctx context.Context) (knowledge.KnowledgeResponse, e
 	if !ok || a.project == "" {
 		return knowledge.KnowledgeResponse{}, huma.Error404NotFound("Откройте Почту рабочего проекта.")
 	}
-	sha, err := repo.Head(ctx, repo.Branch)
-	if err != nil {
-		return knowledge.KnowledgeResponse{}, huma.Error503ServiceUnavailable("Целевая ветка Git недоступна.")
-	}
-	return a.knowledgeCache.GetOrLoad(ctx, repo, sha, func(loadCtx context.Context) (knowledge.KnowledgeResponse, error) {
-		return knowledge.BuildSnapshot(loadCtx, repo, sha, checkNoSecrets)
-	})
+	return a.knowledgeCache.Read(ctx, repo, checkNoSecrets)
 }
 
 func (a *App) readKnowledgeDoc(ctx context.Context, rawPath, rawURI string) (knowledge.KnowledgeDocResponse, error) {
