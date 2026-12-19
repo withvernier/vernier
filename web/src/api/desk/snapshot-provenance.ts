@@ -1,20 +1,31 @@
 import type { DeskOobCommit, DeskOobOverlap, DeskSessionMode, MockInboxItem } from "@/data/mock-desk-types";
+import { formatShortDate, getLocale, INTL_LOCALE_BY_CODE, t } from "@/lib/i18n";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
 import type { DeskResultRisk, RawLetter, RawOobCommit, RawOobOverlap, RawProvenance, RawResultRisk } from "./types";
 
 // A snapshot can format thousands of historical letters and reviews.
-const shortDate = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short" });
+const durationFormatters = new Map<string, Intl.NumberFormat>();
+
+function formatDuration(value: number, unit: "minute" | "hour"): string {
+  const locale = INTL_LOCALE_BY_CODE[getLocale()];
+  const key = `${locale}:${unit}`;
+  let formatter = durationFormatters.get(key);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat(locale, { style: "unit", unit, unitDisplay: "narrow" });
+    durationFormatters.set(key, formatter);
+  }
+  return formatter.format(value);
+}
 
 export function formatShortTime(iso?: string): string {
-  if (!iso) return "live";
+  if (!iso) return t("snapshot.timeLive");
   const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return iso.slice(11, 16) || "live";
-  const now = Date.now();
-  const diffMin = Math.floor((now - d.getTime()) / 60_000);
-  if (diffMin < 1) return "сейчас";
-  if (diffMin < 60) return `${diffMin}м`;
-  if (diffMin < 1440) return `${Math.floor(diffMin / 60)}ч`;
-  return shortDate.format(d);
+  if (Number.isNaN(d.getTime())) return iso.slice(11, 16) || t("snapshot.timeLive");
+  const diffMin = Math.floor((Date.now() - d.getTime()) / 60_000);
+  if (diffMin < 1) return t("snapshot.timeNow");
+  if (diffMin < 60) return formatDuration(diffMin, "minute");
+  if (diffMin < 1440) return formatDuration(Math.floor(diffMin / 60), "hour");
+  return formatShortDate(d);
 }
 
 export function shortCommitRef(ref?: string | null): string | undefined {

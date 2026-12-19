@@ -62,8 +62,9 @@ const selectCls =
 
 export function describeEmbedderStatus(embedder?: RAGEmbedderStatus, runtime?: RAGRuntimeStatus) {
   if (embedder && embedder.mode === "hybrid" && embedder.available) {
-    const model = embedder.model.trim() || "qwen3-embedding";
-    return { label: t("rag.embedHybrid", { model }), variant: "success" as const, mode: "hybrid" as const };
+    const model = embedder.model?.trim();
+    const label = model ? t("rag.embedHybrid", { model }) : t("rag.embedHybridUnnamed");
+    return { label, variant: "success" as const, mode: "hybrid" as const };
   }
   if (runtime?.llama_binary_found && !runtime.embed_model.installed) {
     return { label: t("rag.embedLexicalNeedModel"), variant: "warning" as const, mode: "lexical_only" as const };
