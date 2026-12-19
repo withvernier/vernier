@@ -2,12 +2,16 @@ package desk
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"testing"
 
+	"vernier/internal/desk/integrations"
 	"vernier/internal/gitcheck"
 	"vernier/internal/rag"
 )
+
+type mcpSpecSummary = integrations.MCPSpecSummary
 
 func TestSearchCanceledContextFailsClosed(t *testing.T) {
 	repo, _ := seedOpenSpecCatalogRepo(t)
@@ -26,10 +30,33 @@ func TestSearchStandaloneAndEmptyContext(t *testing.T) {
 	if res, code := a.searchContext(t.Context(), "OpenViking"); code != http.StatusOK || len(res.Hits) == 0 {
 		t.Fatal(res)
 	}
+	handler := a.mcpHandler()
 	for _, capability := range []string{"", "context-sources"} {
-		_, res, err := a.mcpGetContextPack(t.Context(), nil, mcpGetContextPackInput{Query: "zzxunfindablesynthetic", Capability: capability})
-		if err != nil || res.CatalogNote != "" || len(res.Specs)+len(res.ADRs) > 0 || res.Architecture != nil {
-			t.Fatalf("catalog leaked: %+v %v", res, err)
+		rec := postMCP(t, handler, map[string]any{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]any{
+				"name":      "sdd_get_context_pack",
+				"arguments": map[string]string{"query": "zzxunfindablesynthetic", "capability": capability},
+			},
+		})
+		var response struct {
+			Result struct {
+				IsError           bool
+				StructuredContent *struct {
+					CatalogNote  string `json:"catalog_note"`
+					Specs        []mcpSpecSummary
+					ADRs         []json.RawMessage
+					Architecture any
+				}
+			}
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		res := response.Result.StructuredContent
+		if rec.Code != http.StatusOK || response.Result.IsError || res == nil || res.CatalogNote != "" || res.Specs == nil || res.ADRs == nil ||
+			len(res.Specs)+len(res.ADRs) > 0 || res.Architecture != nil {
+			t.Fatalf("unexpected context pack: HTTP %d %s", rec.Code, rec.Body.String())
 		}
 	}
 }
