@@ -553,17 +553,20 @@ describe("BinaryStaleIndicator persistent toast", () => {
   });
 
   it("avoids double trailing period in conflict toast description", async () => {
+    let calls = 0;
+    let refreshes = 0;
     const warnings: Array<{ title: string; description?: string }> = [];
     const ok = await runDecideItems(
       {
         liveReady: true,
         rev: 1,
         defaultRepo: "",
-        invalidateAll: () => {},
+        invalidateAll: () => { refreshes++; },
         setDemoItems: () => {},
         setMergeErrorsByCode: () => {},
         postAction: async () => {
-          throw Object.assign(new Error("Карточка изменилась. Обновите страницу.."), { status: 409 });
+          calls++;
+          throw Object.assign(new Error("Карточка изменилась. Обновите страницу и проверьте новую версию.."), { status: 409 });
         },
         postMerge: async () => ({}),
         notify: {
@@ -578,6 +581,10 @@ describe("BinaryStaleIndicator persistent toast", () => {
     expect(ok).toBe(false);
     expect(warnings).toHaveLength(1);
     expect(warnings[0]?.description).not.toContain("..");
-    expect(warnings[0]?.description).toContain("Обновите страницу. Карточка синхронизирована");
+    expect(warnings[0]?.description).toContain("Проверьте актуальную версию");
+    expect(warnings[0]?.description).not.toContain("синхронизирована");
+    expect(warnings[0]?.description).not.toContain("Обновите страницу");
+    expect(calls).toBe(1);
+    expect(refreshes).toBe(1);
   });
 });

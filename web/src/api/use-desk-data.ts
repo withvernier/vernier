@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useLocale } from "@/lib/i18n";
 import { keepPreviousData } from "@tanstack/react-query";
 import {
   useGetClaims,
@@ -147,6 +148,8 @@ export function useDeskData(mode: DataMode) {
     [mode, stateQuery.data],
   );
   const resolvedLiveBranch = branchState.activeBranch || branchState.baseBranch;
+  // The mapped snapshot includes formatted timestamps.
+  const [locale] = useLocale();
 
   // Keep the empty inputs stable so demo and loading renders reuse the stream and graph.
   const mappedLive = React.useMemo(() => {
@@ -155,7 +158,7 @@ export function useDeskData(mode: DataMode) {
       mapSnapshotToLiveItems(stateQuery.data),
       resolvedLiveBranch,
     );
-  }, [liveReady, stateQuery.data, resolvedLiveBranch]);
+  }, [liveReady, stateQuery.data, resolvedLiveBranch, locale]);
 
   const inboxItems = mode === "live" ? mappedLive.items : demoItems;
   const liveReviews = mappedLive.reviews;
@@ -174,7 +177,7 @@ export function useDeskData(mode: DataMode) {
 
   const rev = React.useMemo(() => {
     const raw = (stateQuery.data?.data ?? {}) as RawDeskData;
-    return raw.rev ?? 1672;
+    return raw.rev ?? 0;
   }, [stateQuery.data]);
 
   const projectName = React.useMemo(

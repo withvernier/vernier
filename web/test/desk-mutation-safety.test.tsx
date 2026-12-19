@@ -24,9 +24,9 @@ function snapshot(): StateSnapshot {
   };
 }
 
-function desk(mode: "live" | "demo", ready: boolean) {
+function desk(mode: "live" | "demo", ready: boolean, data = snapshot()) {
   const client = new QueryClient();
-  if (ready) client.setQueryData(getGetStateQueryKey(), snapshot());
+  if (ready) client.setQueryData(getGetStateQueryKey(), data);
   let result!: ReturnType<typeof useDeskData>;
   function Probe() { result = useDeskData(mode); return null; }
   renderToStaticMarkup(<QueryClientProvider client={client}><Probe /></QueryClientProvider>);
@@ -110,4 +110,15 @@ it("keeps a live create draft until Desk acknowledges the task, with demo isolat
   expect(await live.createTask("Test", "Details")).toBe(true);
   const { Action, Title, Body, Rev } = sent[2];
   expect({ Action, Title, Body, Rev }).toEqual({ Action: "create", Title: "Test", Body: "Details", Rev: 43 });
+});
+
+it("never submits a decision with an invented or missing live revision", async () => {
+  let calls = 0;
+  globalThis.fetch = (async () => { calls++; return Response.json({}); }) as typeof fetch;
+  const item = { id: "1", task: "VRN-3", liveRef: { requestId: 7 } } as DeskInboxItem;
+  const missing = desk("live", true, { ...snapshot(), data: {} });
+  expect(missing.rev).toBe(0);
+  expect(await missing.decideItems([item], "approved")).toBe(false);
+  expect(await desk("live", false).decideItems([item], "approved")).toBe(false);
+  expect(calls).toBe(0);
 });

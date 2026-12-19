@@ -261,9 +261,11 @@ func (a *App) acquireChangeLocks(ctx context.Context, q *dbgen.Queries, c Comman
 		}
 		return []string{c.Task}, nil
 	}
+	var lockedItemRev int64
 	lockedTasks := make([]string, 0, len(preLockTasks))
 	for _, taskID := range preLockTasks {
-		if _, err := q.LockItemRevForUpdate(ctx, taskID); err == nil {
+		if item, err := q.LockItemRevForUpdate(ctx, taskID); err == nil {
+			lockedItemRev = item.UpdatedRev
 			lockedTasks = append(lockedTasks, taskID)
 		} else if !errors.Is(err, pgx.ErrNoRows) {
 			return nil, err
@@ -274,7 +276,9 @@ func (a *App) acquireChangeLocks(ctx context.Context, q *dbgen.Queries, c Comman
 		return nil, err
 	}
 	if err := checkGlobalActionRev(c, lockedTasks, rev); err != nil {
-		return nil, err
+		if err := checkSingleReviewRev(ctx, q, c, lockedTasks, lockedItemRev, rev); err != nil {
+			return nil, err
+		}
 	}
 	return lockedTasks, nil
 }
