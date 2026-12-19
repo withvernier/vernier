@@ -8,14 +8,12 @@ import (
 	"slices"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
-	"vernier/internal/openspec"
 	"vernier/internal/rag"
 )
 
@@ -221,44 +219,10 @@ func (a *App) syncHybridIndex(ctx context.Context, repo gitcheck.Repository, sha
 		return true, nil, nil
 	}
 
-	var issues []SearchIssue
-	files, err := repo.Documents(
-		ctx,
-		sha,
-		isLocalSearchDocument,
-		"openspec/architecture.yaml",
-		"openspec/specs",
-		"openspec/changes",
-		"docs",
-		"README.md",
-	)
+	chunks, issues, err := knowledge.BuildHybridChunks(ctx, repo, sha, scope)
 	if err != nil {
-		files, err = repo.Documents(ctx, sha, openspec.IsDocument, "openspec/architecture.yaml", "openspec/specs", "docs/adr")
-		if err != nil {
-			return false, nil, err
-		}
-		issues = append(issues, SearchIssue{
-			Code:    "local_index_partial",
-			Message: "Расширенный локальный индекс недоступен; индексирован базовый каталог OpenSpec/ADR.",
-		})
+		return false, nil, err
 	}
-
-	cleanFiles := make(map[string]string, len(files))
-	skipped := 0
-	for p, body := range files {
-		if len(body) > maxLocalSearchDocBytes || !utf8.ValidString(body) || strings.IndexByte(body, 0) >= 0 {
-			skipped++
-			continue
-		}
-		cleanFiles[p] = body
-	}
-	if skipped > 0 {
-		issues = append(issues, SearchIssue{
-			Code:    "local_index_skipped_docs",
-			Message: fmt.Sprintf("Пропущено %d локальных документов (не-UTF-8 или превышен лимит размера).", skipped),
-		})
-	}
-	chunks := rag.ChunkFiles(cleanFiles, scope, sha)
 	if len(chunks) == 0 {
 		return false, issues, nil
 	}

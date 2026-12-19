@@ -8,14 +8,11 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"sync"
-	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
-	"vernier/internal/openspec"
 	"vernier/internal/rag"
 	"vernier/internal/security"
 )
@@ -26,11 +23,7 @@ type searchQueryRequest struct {
 	Query string `json:"query" required:"false"`
 }
 
-// SearchIssue describes a structured degradation, truncation, or security audit notice.
-type SearchIssue struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
+type SearchIssue = knowledge.SearchIssue
 
 // SearchResponse exposes structured search diagnostics and optional Git ref verification.
 type SearchResponse struct {
@@ -49,18 +42,6 @@ type SearchResponse struct {
 	Hits           []rag.Hit             `json:"hits"`
 	GitRef         *gitcheck.RefSnapshot `json:"git_ref,omitempty"`
 }
-
-type bm25CacheEntry struct {
-	sha    string
-	scope  string
-	index  *rag.BM25Index
-	issues []SearchIssue
-}
-
-var (
-	bm25CacheMu sync.RWMutex
-	bm25Cache   = map[string]bm25CacheEntry{}
-)
 
 func (a *App) findContext(ctx context.Context, query string) ([]rag.Hit, error) {
 	resp, code := a.searchContext(ctx, query)
@@ -379,76 +360,7 @@ func (a *App) localBM25Index(ctx context.Context, scope string) (*rag.BM25Index,
 	if !ok {
 		return nil, nil, false
 	}
-	sha, err := repo.Head(ctx, repo.Branch)
-	if err != nil || sha == "" {
-		return nil, nil, false
-	}
-	cacheKey := repo.Path + "\x00" + repo.Branch
-	bm25CacheMu.RLock()
-	entry, cached := bm25Cache[cacheKey]
-	bm25CacheMu.RUnlock()
-	if cached && entry.sha == sha && entry.scope == scope && entry.index != nil {
-		return entry.index, slices.Clone(entry.issues), entry.index.Len() > 0
-	}
-
-	var indexIssues []SearchIssue
-	files, err := repo.Documents(
-		ctx,
-		sha,
-		isLocalSearchDocument,
-		"openspec/architecture.yaml",
-		"openspec/specs",
-		"openspec/changes",
-		"docs",
-		"README.md",
-	)
-	if err != nil {
-		files, err = repo.Documents(ctx, sha, openspec.IsDocument, "openspec/architecture.yaml", "openspec/specs", "docs/adr")
-		if err != nil || len(files) == 0 {
-			return nil, nil, false
-		}
-		indexIssues = append(indexIssues, SearchIssue{
-			Code:    "local_index_partial",
-			Message: "Расширенный локальный индекс (docs/changes/README) недоступен; индексирован только базовый каталог OpenSpec/ADR.",
-		})
-	}
-	if len(files) == 0 {
-		return nil, nil, false
-	}
-
-	cleanFiles := make(map[string]string, len(files))
-	skipped := 0
-	for p, body := range files {
-		if len(body) > maxLocalSearchDocBytes || !utf8.ValidString(body) || strings.IndexByte(body, 0) >= 0 {
-			skipped++
-			continue
-		}
-		cleanFiles[p] = body
-	}
-	if skipped > 0 {
-		indexIssues = append(indexIssues, SearchIssue{
-			Code:    "local_index_skipped_docs",
-			Message: fmt.Sprintf("Пропущено %d локальных документов (не-UTF-8 или превышен лимит размера).", skipped),
-		})
-	}
-	if len(cleanFiles) == 0 {
-		return nil, nil, false
-	}
-
-	idx := rag.NewBM25IndexFromFiles(cleanFiles, scope, sha)
-	if idx.Len() == 0 {
-		return nil, nil, false
-	}
-
-	bm25CacheMu.Lock()
-	bm25Cache[cacheKey] = bm25CacheEntry{
-		sha:    sha,
-		scope:  scope,
-		index:  idx,
-		issues: slices.Clone(indexIssues),
-	}
-	bm25CacheMu.Unlock()
-	return idx, indexIssues, true
+	return a.knowledgeCache.BM25(ctx, repo, scope)
 }
 
 func (a *App) searchRepo() (gitcheck.Repository, bool) {

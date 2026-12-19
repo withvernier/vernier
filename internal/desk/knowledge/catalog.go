@@ -46,6 +46,7 @@ type Cache struct {
 	mu       sync.Mutex
 	key      string
 	entry    KnowledgeResponse
+	bm25     bm25Entry
 	hasEntry bool
 	group    singleflight.Group
 	builds   int64
