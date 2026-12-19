@@ -1,4 +1,4 @@
-package desk
+package onboarding
 
 import (
 	"bytes"
@@ -68,36 +68,20 @@ var onboardingShadowExcludeEntries = []string{
 	".ctxignore",
 }
 
-func (a *App) activeOnboardingRepoPath() (string, bool) {
-	if a == nil {
-		return "", true
-	}
-	if a.project == "" || a.project == "demo" {
-		if repo, ok := a.repos["demo"]; ok && repo.Path != "" {
-			return repo.Path, true
-		}
-		return "", true
-	}
-	if repo, ok := a.repos[a.project]; ok && strings.TrimSpace(repo.Path) != "" {
-		return repo.Path, false
-	}
-	return "", false
-}
-
-func (a *App) inspectOnboardingRepo(ctx context.Context, homeDir string) OnboardingRepoStatus {
-	repoPath, isDemo := a.activeOnboardingRepoPath()
+func (a *Service) inspectOnboardingRepo(ctx context.Context, homeDir string) OnboardingRepoStatus {
+	repoPath, isDemo := a.RepoPath, a.Demo
 	st := OnboardingRepoStatus{
 		RepoPath:          repoPath,
 		IsDemo:            isDemo,
 		DetectedLanguages: []string{},
-		RecommendedMode:   onboardingModeLocalOnly,
+		RecommendedMode:   ModeLocalOnly,
 	}
 	if repoPath != "" {
 		st.RepoName = filepath.Base(repoPath)
 	} else if isDemo {
 		st.RepoName = "demo"
 	}
-	st.Dismissed = readOnboardingDismissed(homeDir, repoPath, a.project)
+	st.Dismissed = readOnboardingDismissed(homeDir, repoPath, a.Project)
 	if repoPath == "" {
 		return st
 	}
@@ -113,9 +97,9 @@ func (a *App) inspectOnboardingRepo(ctx context.Context, homeDir string) Onboard
 
 	st.RepoInitialized = st.HasVernierDir || st.HasC4Architecture || st.HasADRs || st.HasOpenSpec
 	if !st.IsGitRepo || st.HasC4Architecture || st.HasADRs || st.HasOpenSpec {
-		st.RecommendedMode = onboardingModeTracked
+		st.RecommendedMode = ModeTracked
 	} else {
-		st.RecommendedMode = onboardingModeLocalOnly
+		st.RecommendedMode = ModeLocalOnly
 	}
 
 	if boot, err := openspec.BootstrapArchitecture(repoPath, openspec.BootstrapOptions{}); err == nil {
@@ -125,22 +109,22 @@ func (a *App) inspectOnboardingRepo(ctx context.Context, homeDir string) Onboard
 	return st
 }
 
-func (a *App) initOnboardingRepo(ctx context.Context, req OnboardingInitRepoRequest) (OnboardingInitRepoResponse, error) {
+func (a *Service) InitRepo(ctx context.Context, req OnboardingInitRepoRequest) (OnboardingInitRepoResponse, error) {
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	if mode == "" {
-		mode = onboardingModeLocalOnly
+		mode = ModeLocalOnly
 	}
-	if mode != onboardingModeLocalOnly && mode != onboardingModeTracked {
-		return OnboardingInitRepoResponse{}, problem("Укажите режим инициализации: local_only или tracked")
+	if mode != ModeLocalOnly && mode != ModeTracked {
+		return OnboardingInitRepoResponse{}, ValidationError("Укажите режим инициализации: local_only или tracked")
 	}
 
-	repoPath, isDemo := a.activeOnboardingRepoPath()
+	repoPath, isDemo := a.RepoPath, a.Demo
 	if isDemo || strings.TrimSpace(repoPath) == "" {
-		return OnboardingInitRepoResponse{}, problem("Инициализация репозитория доступна только для открытого рабочего проекта")
+		return OnboardingInitRepoResponse{}, ValidationError("Инициализация репозитория доступна только для открытого рабочего проекта")
 	}
 	inGit := isGitRepoDir(ctx, repoPath)
-	if mode == onboardingModeLocalOnly && !inGit {
-		return OnboardingInitRepoResponse{}, problem("Режим local_only требует Git-репозиторий (.git/info/exclude)")
+	if mode == ModeLocalOnly && !inGit {
+		return OnboardingInitRepoResponse{}, ValidationError("Режим local_only требует Git-репозиторий (.git/info/exclude)")
 	}
 
 	bootstrapC4 := req.BootstrapC4 == nil || *req.BootstrapC4
@@ -163,7 +147,7 @@ func (a *App) initOnboardingRepo(ctx context.Context, req OnboardingInitRepoRequ
 		}
 	}
 
-	status, err := a.getOnboardingStatus(ctx)
+	status, err := a.Status(ctx)
 	if err != nil {
 		return OnboardingInitRepoResponse{}, err
 	}
@@ -199,7 +183,7 @@ func runOnboardingInitPlan(
 	dryRun, includeGitHooks bool,
 	archYAML, policyYAML string,
 ) ([]OnboardingInitAction, string, []string, error) {
-	trackedFiles := mode == onboardingModeTracked
+	trackedFiles := mode == ModeTracked
 	actions := make([]OnboardingInitAction, 0, 10)
 	add := func(act OnboardingInitAction, err error) error {
 		if err != nil {
@@ -237,7 +221,7 @@ func runOnboardingInitPlan(
 
 	gitignoreImpact := "none"
 	excludedPaths := []string{}
-	if mode == onboardingModeLocalOnly {
+	if mode == ModeLocalOnly {
 		excludedPaths = slices.Clone(onboardingShadowExcludeEntries)
 		excludePath, err := resolveOnboardingGitExclude(ctx, repoPath)
 		if err != nil {
