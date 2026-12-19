@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 type repository string
@@ -93,18 +93,18 @@ func seed(root string) (*catalog, error) {
 }
 
 // Grants are independent of publication events and apply to pinned reads too.
-func (c *catalog) read(project, path string, e event) (viking.Document, error) {
+func (c *catalog) read(project, path string, e event) (rag.Document, error) {
 	if !c.grants[project][path] {
-		return viking.Document{}, fmt.Errorf("section unavailable")
+		return rag.Document{}, fmt.Errorf("section unavailable")
 	}
 	repo, file, _ := strings.Cut(path, "/")
 	sha := e.refs[repo]
 	body, err := c.repos[repo].git("show", sha+":"+file)
 	if err != nil {
-		return viking.Document{}, err
+		return rag.Document{}, err
 	}
 	heading, _, _ := strings.Cut(body, "\n")
-	return viking.Document{Path: path, URI: path, Title: strings.TrimPrefix(heading, "# "), Body: body, Version: sha}, nil
+	return rag.Document{Path: path, URI: path, Title: strings.TrimPrefix(heading, "# "), Body: body, Version: sha}, nil
 }
 
 func (c *catalog) publish(e event) {
@@ -113,8 +113,8 @@ func (c *catalog) publish(e event) {
 	}
 }
 
-func (c *catalog) rebuild(project string) ([]viking.Document, error) {
-	var docs []viking.Document
+func (c *catalog) rebuild(project string) ([]rag.Document, error) {
+	var docs []rag.Document
 	for _, path := range slices.Sorted(maps.Keys(c.grants[project])) {
 		doc, err := c.read(project, path, c.current)
 		if err != nil {

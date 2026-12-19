@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func assertMCPFallbackAndInvalidRequests(t *testing.T, h http.Handler) {
@@ -32,7 +32,7 @@ func assertMCPFallbackAndInvalidRequests(t *testing.T, h http.Handler) {
 			t.Fatal(err)
 		}
 		sr := searchResp.Result.StructuredContent
-		if searchResp.Result.IsError || !sr.Available || !sr.Degraded || sr.Mode != viking.ModeBM25Fallback || sr.Status != viking.StatusOK || len(sr.Hits) == 0 {
+		if searchResp.Result.IsError || !sr.Available || !sr.Degraded || sr.Mode != rag.ModeBM25Fallback || sr.Status != rag.StatusOK || len(sr.Hits) == 0 {
 			t.Fatalf("expected degraded BM25 search via MCP: %+v", sr)
 		}
 		if sr.Reason == "" || sr.Limitation == "" {

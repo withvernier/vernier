@@ -1,4 +1,4 @@
-package viking
+package rag
 
 import (
 	"math"
@@ -33,21 +33,21 @@ func TestVectorEncodeDecodeAndCosineSimilarity(t *testing.T) {
 
 func TestFuseRRFPrioritizesActiveSpecAndHybridConsensus(t *testing.T) {
 	active := RankedCandidate{
-		Chunk:       Chunk{Path: "openspec/specs/context-sources/spec.md", DocTier: TierActiveSpec, ChunkIndex: 0},
+		Chunk:       DocChunk{Path: "openspec/specs/context-sources/spec.md", DocTier: TierActiveSpec, ChunkIndex: 0},
 		LexicalRank: 1,
 		VectorRank:  2,
 	}
 	archive := RankedCandidate{
-		Chunk:       Chunk{Path: "openspec/changes/archive/old/spec.md", DocTier: TierArchive, ChunkIndex: 0},
+		Chunk:       DocChunk{Path: "openspec/changes/archive/old/spec.md", DocTier: TierArchive, ChunkIndex: 0},
 		LexicalRank: 1,
 		VectorRank:  1,
 	}
 	semanticOnly := RankedCandidate{
-		Chunk:      Chunk{Path: "docs/adr/ADR-0010.md", DocTier: TierADR, ChunkIndex: 0},
+		Chunk:      DocChunk{Path: "docs/adr/ADR-0010.md", DocTier: TierADR, ChunkIndex: 0},
 		VectorRank: 1,
 	}
 
-	fused := FuseRRF([]RankedCandidate{archive, semanticOnly, active}, 8)
+	fused := FuseHybridRRF([]RankedCandidate{archive, semanticOnly, active}, 8)
 	if len(fused) != 3 {
 		t.Fatalf("expected 3 fused results, got %d", len(fused))
 	}
@@ -61,7 +61,7 @@ func TestFuseRRFPrioritizesActiveSpecAndHybridConsensus(t *testing.T) {
 }
 
 func TestRankUnicodeTrigramsMatchesCyrillicTypos(t *testing.T) {
-	chunks := []Chunk{
+	chunks := []DocChunk{
 		{Path: "openspec/specs/worktree-git/spec.md", Title: "Слияние", Body: "Бесконтактное слияние ветки."},
 		{Path: "docs/other.md", Title: "Прочее", Body: "Совсем другой текст про почту."},
 	}
@@ -72,7 +72,7 @@ func TestRankUnicodeTrigramsMatchesCyrillicTypos(t *testing.T) {
 }
 
 func TestRankUnicodeTrigramsAvoidsStemmedSingleWordFalsePositive(t *testing.T) {
-	chunks := []Chunk{
+	chunks := []DocChunk{
 		{
 			Path:  "openspec/specs/worktree-git/spec.md",
 			Title: "worktree-git",

@@ -8,13 +8,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func restrictedSearch(err error) (SearchResponse, int) {
-	res := SearchResponse{Status: viking.StatusAccessUnknown, Reason: "Доступ к источнику не подтверждён.", Hits: []viking.Hit{}}
-	if errors.Is(err, viking.ErrAccessDenied) {
-		res.Status = viking.StatusAccessDenied
+	res := SearchResponse{Status: rag.StatusAccessUnknown, Reason: "Доступ к источнику не подтверждён.", Hits: []rag.Hit{}}
+	if errors.Is(err, rag.ErrAccessDenied) {
+		res.Status = rag.StatusAccessDenied
 		res.Reason = "Нет доступа к источнику."
 	}
 	return res, http.StatusForbidden
@@ -29,7 +29,7 @@ type snippetLine struct {
 	substantive bool
 }
 
-func buildInformativeChunkSnippet(chunk viking.Chunk, query string) string {
+func buildInformativeChunkSnippet(chunk rag.DocChunk, query string) string {
 	lines := parseSnippetLines(chunk.Body)
 	if len(lines) == 0 {
 		return ""

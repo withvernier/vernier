@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func writeAndCommit(t *testing.T, repoDir string, files map[string]string, message string) {
@@ -102,7 +102,7 @@ func TestHybridSearchChunkingPriorityMorphologyAndTrgm(t *testing.T) {
 	if err != nil {
 		t.Fatalf("searchHybridLocal failed: %v", err)
 	}
-	if res.Mode != viking.ModeLexical || res.Backend != viking.BackendLocalHybrid || res.Status != viking.StatusOK {
+	if res.Mode != rag.ModeLexical || res.Backend != rag.BackendLocalHybrid || res.Status != rag.StatusOK {
 		t.Fatalf("unexpected lexical search result metadata: %+v", res)
 	}
 	if len(res.Hits) < 2 {
@@ -174,10 +174,10 @@ func TestHybridSearchIncrementalEmbeddingCacheAndRRF(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	emb, err := viking.NewEmbedder(viking.EmbedderConfig{
+	emb, err := rag.NewHTTPEmbedder(rag.HTTPEmbedderConfig{
 		BaseURL:  srv.URL,
 		Model:    "bge-m3",
-		Provider: viking.EmbedProviderOllama,
+		Provider: rag.EmbedProviderOllama,
 	})
 	if err != nil {
 		t.Fatalf("NewEmbedder failed: %v", err)
@@ -199,7 +199,7 @@ func TestHybridSearchIncrementalEmbeddingCacheAndRRF(t *testing.T) {
 	if err != nil {
 		t.Fatalf("hybrid search failed: %v", err)
 	}
-	if res.Mode != viking.ModeHybrid || res.Degraded || len(res.Hits) == 0 {
+	if res.Mode != rag.ModeHybrid || res.Degraded || len(res.Hits) == 0 {
 		t.Fatalf("expected hybrid mode with hits, got %+v", res)
 	}
 	if !strings.HasSuffix(res.Hits[0].URI, "openspec/specs/mail/spec.md") {
@@ -249,10 +249,10 @@ func TestHybridSearchEmbedderFailureFallsBackToLexicalAndExcludesPrivateData(t *
 	}))
 	defer failingSrv.Close()
 
-	emb, err := viking.NewEmbedder(viking.EmbedderConfig{
+	emb, err := rag.NewHTTPEmbedder(rag.HTTPEmbedderConfig{
 		BaseURL:  failingSrv.URL,
 		Model:    "bge-m3",
-		Provider: viking.EmbedProviderOllama,
+		Provider: rag.EmbedProviderOllama,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -281,7 +281,7 @@ func TestHybridSearchEmbedderFailureFallsBackToLexicalAndExcludesPrivateData(t *
 	if err != nil {
 		t.Fatalf("expected lexical fallback on embedder error, got err: %v", err)
 	}
-	if res.Mode != viking.ModeLexical || !res.Degraded || len(res.Hits) == 0 {
+	if res.Mode != rag.ModeLexical || !res.Degraded || len(res.Hits) == 0 {
 		t.Fatalf("expected degraded lexical fallback with hits, got %+v", res)
 	}
 	foundIssue := false
@@ -336,7 +336,7 @@ func TestHybridSearchPersistsCompletedBatchesOnPartialFailure(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	emb, err := viking.NewEmbedder(viking.EmbedderConfig{BaseURL: srv.URL, Model: "bge-m3", Provider: viking.EmbedProviderOllama})
+	emb, err := rag.NewHTTPEmbedder(rag.HTTPEmbedderConfig{BaseURL: srv.URL, Model: "bge-m3", Provider: rag.EmbedProviderOllama})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +408,7 @@ func TestHybridSearchBoundedBudgetTriggersBackgroundWarmup(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	emb, err := viking.NewEmbedder(viking.EmbedderConfig{BaseURL: srv.URL, Model: "bge-m3", Provider: viking.EmbedProviderOllama})
+	emb, err := rag.NewHTTPEmbedder(rag.HTTPEmbedderConfig{BaseURL: srv.URL, Model: "bge-m3", Provider: rag.EmbedProviderOllama})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -429,7 +429,7 @@ func TestHybridSearchBoundedBudgetTriggersBackgroundWarmup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cold query failed: %v", err)
 	}
-	if res.Mode != viking.ModeLexical || !inProgressIssue(issues) || len(res.Hits) == 0 {
+	if res.Mode != rag.ModeLexical || !inProgressIssue(issues) || len(res.Hits) == 0 {
 		t.Fatalf("expected fast lexical result with indexing_in_progress, got res=%+v issues=%+v", res, issues)
 	}
 
@@ -440,7 +440,7 @@ func TestHybridSearchBoundedBudgetTriggersBackgroundWarmup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("warm query failed: %v", err)
 	}
-	if res2.Mode != viking.ModeHybrid || res2.Degraded || inProgressIssue(issues2) || len(res2.Hits) == 0 {
+	if res2.Mode != rag.ModeHybrid || res2.Degraded || inProgressIssue(issues2) || len(res2.Hits) == 0 {
 		t.Fatalf("expected full hybrid mode after warmup, got res=%+v issues=%+v", res2, issues2)
 	}
 }

@@ -320,7 +320,11 @@ func DecodeVector(b []byte) ([]float32, error) {
 	}
 	out := make([]float32, len(b)/4)
 	for i := range out {
-		out[i] = math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
+		v := math.Float32frombits(binary.LittleEndian.Uint32(b[i*4:]))
+		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
+			return nil, fmt.Errorf("%w: contains NaN or Inf", ErrInvalidVectorBytes)
+		}
+		out[i] = v
 	}
 	return out, nil
 }

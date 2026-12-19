@@ -88,13 +88,8 @@ components:
     container: server
     code: [internal/jira]
     capabilities: [context-sources]
-  - id: viking
-    name: Локальные типы, валидация URI и BM25-утилиты поиска
-    container: server
-    code: [internal/viking]
-    capabilities: [context-sources]
   - id: rag
-    name: Локальная RAG-индексация, извлечение форматов, чанкинг и гибридный RRF-поиск
+    name: Локальная RAG-индексация, извлечение форматов, чанкинг, валидация URI, BM25 и гибридный RRF-поиск
     container: server
     code: [internal/rag]
     capabilities: [context-sources]
@@ -146,8 +141,7 @@ relations:
   - {from: desk, to: maildir, label: Импортирует письма при включённом наблюдении}
   - {from: desk, to: jira, label: Передаёт одобренный комментарий}
   - {from: jira, to: tracker, label: Публикует один комментарий}
-  - {from: desk, to: viking, label: "Использует локальные типы, валидацию URI и BM25-индекс"}
-  - {from: desk, to: rag, label: "Индексирует локальные каталоги, извлекает текст и выполняет гибридный RRF-поиск"}
+  - {from: desk, to: rag, label: "Индексирует локальные каталоги, валидирует URI/запросы, использует BM25 fallback и гибридный RRF-поиск"}
   - {from: desk, to: research, label: "Выполняет безопасный поиск и чтение arXiv/OpenAlex, кэширование и проверку цитат"}
   - {from: research, to: security, label: "Выполняет двухпроходный AuditText и очистку скрытого Unicode для метаданных статей"}
 traces:
@@ -166,7 +160,7 @@ traces:
   - {component: gitcheck, file: internal/gitcheck/scope.go, symbol: CheckDiff, test: internal/gitcheck/scope_test.go#TestCheckDiffUsesExactTreesAndBothRenamePaths}
   - {component: gitcheck, file: internal/gitcheck/fastforward.go, symbol: FastForward, test: internal/gitcheck/fastforward_test.go#TestFastForwardRequiresBothExpectedTips}
   - {component: jira, file: internal/jira/client.go, symbol: PostComment, test: internal/jira/client_test.go#TestPostOneExactComment}
-  - {component: viking, file: internal/viking/viking.go, symbol: ValidateResourceURI, test: internal/viking/viking_test.go#TestValidateResourceURIPathTraversal}
+  - {component: rag, file: internal/rag/search_types.go, symbol: ValidateResourceURI, test: internal/rag/search_types_test.go#TestValidateResourceURIPathTraversal}
   - {component: rag, file: internal/rag/search.go, symbol: FuseRRF, test: internal/rag/rag_test.go#TestMemoryVectorIndexAndFuseRRF}
   - {component: research, file: internal/research/security.go, symbol: SanitizePaper, test: internal/research/client_test.go#TestTwoPassAuditTextSanitizationAndAbstractClamp}
   - {component: security, file: internal/security/detector.go, symbol: ScanString, test: internal/security/detector_test.go#TestScanStringDetectsStructuredSecretsWithoutLeakingRawValue}

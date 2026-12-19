@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"vernier/internal/gitcheck"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func TestSearchOriginPinnedBytes(t *testing.T) {
@@ -18,7 +18,7 @@ func TestSearchOriginPinnedBytes(t *testing.T) {
 	if !ok {
 		t.Fatal("missing local index")
 	}
-	res, err := viking.SearchBM25(idx, scope, viking.BackendLocalBM25, "inbox", "")
+	res, err := rag.SearchBM25(idx, scope, rag.BackendLocalBM25, "inbox", "")
 	if err != nil || len(res.Hits) != 1 {
 		t.Fatal(err, res)
 	}

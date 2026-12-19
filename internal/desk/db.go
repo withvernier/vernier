@@ -21,13 +21,13 @@ import (
 	"vernier/internal/desk/dbgen/crashdb"
 	"vernier/internal/gitcheck"
 	"vernier/internal/jira"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 // The local client owns a private cluster. It never uses the team connection string.
 type App struct {
 	merges            mergeWorker
-	embedder          *viking.Embedder
+	embedder          *rag.HTTPEmbedder
 	hasTrgm           bool
 	hybridMu          sync.Mutex
 	hybridEmbedBudget time.Duration
@@ -76,7 +76,7 @@ func (a *App) SetNotifier(n Notifier) {
 }
 
 // SetEmbedder configures an optional dense embedding client for local hybrid search.
-func (a *App) SetEmbedder(e *viking.Embedder) {
+func (a *App) SetEmbedder(e *rag.HTTPEmbedder) {
 	a.embedder = e
 }
 
@@ -206,7 +206,7 @@ func prepareDataRoot(root string) (string, error) {
 
 func (a *App) initIntegrations(ctx context.Context, root, path, branch string, project bool) error {
 	var err error
-	a.embedder, err = viking.EmbedderFromEnv()
+	a.embedder, err = rag.HTTPEmbedderFromEnv()
 	if err != nil {
 		return err
 	}

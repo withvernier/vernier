@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [desk, rag, viking, agent]
+affects_c4: [desk, rag, agent]
 capabilities: [context-sources]
 ---
 
@@ -8,7 +8,7 @@ capabilities: [context-sources]
 
 ## В трёх предложениях
 
-Встроенный гибридный RAG на PostgreSQL 17 (`internal/rag` + `vrn agent rag` + локальный индекс `desk`) полностью закрывает задачи поиска по спецификациям, ADR и документам проекта с криптографической привязкой к коммитам Git и без внешних демонов. Внешний OpenViking (`github.com/volcengine/OpenViking/sdk/go`) и профиль CTX Hub (`ctx search`) убираются из контура Vernier в два этапа. Этап 1 удаляет внешний SDK, сетевые клиенты и внешние пути поиска; Этап 2 переносит оставшиеся локальные утилиты из `internal/viking` в `internal/rag` и удаляет пакет `internal/viking`.
+Встроенный гибридный RAG на PostgreSQL 17 (`internal/rag` + `vrn agent rag` + локальный индекс `desk`) полностью закрывает задачи поиска по спецификациям, ADR и документам проекта с криптографической привязкой к коммитам Git и без внешних демонов. Внешний OpenViking (`github.com/volcengine/OpenViking/sdk/go`) и профиль CTX Hub (`ctx search`) убраны из контура Vernier в два этапа. Этап 1 удалил внешний SDK, сетевые клиенты и внешние пути поиска; Этап 2 перенёс оставшиеся локальные утилиты из прежнего пакета viking в `internal/rag` и удалил пакет и C4-компонент viking.
 
 ## Контекст
 
@@ -26,25 +26,25 @@ capabilities: [context-sources]
 | Вариант | Оценка | Решение |
 |---|---|---|
 | **Оставить OpenViking и CTX Hub как опциональные провайдеры рядом с PG17 RAG** | Отклонено: дублирует два контура поиска, удерживает внешний SDK в `go.mod`, требует отдельной политики оффлайн-грантов и ломает принцип «без лишней материи» (ADR-0025). | Отклонено |
-| **Удалить весь пакет `internal/viking` за один шаг** | Отклонено: локальные типы (`Hit`, `SearchResult`, `Document`, `Chunk`, `BM25Index`, `Embedder`, `ValidateQuery`, `ValidateResourceURI`, `TrustLevel`) используются в `internal/desk`, `experiments/project-retrieval` и локальном гибридном поиске; разовое переименование раздуло бы дифф и смешало удаление внешней зависимости с рефакторингом пакетов. | Отклонено |
+| **Удалить весь прежний пакет viking за один шаг** | Отклонено: локальные типы (`Hit`, `SearchResult`, `Document`, `DocChunk`, `BM25Index`, `HTTPEmbedder`, `ValidateQuery`, `ValidateResourceURI`, `TrustLevel`) использовались в `internal/desk`, `experiments/project-retrieval` и локальном гибридном поиске; разовое переименование раздуло бы дифф и смешало удаление внешней зависимости с рефакторингом пакетов. | Отклонено |
 | **Двухэтапное удаление с явным переходом на встроенный PG17 RAG** | Выбрано: Этап 1 немедленно убирает внешний SDK, сетевые клиенты и внешние пути поиска при минимальном риске; Этап 2 чисто унифицирует локальные примитивы в `internal/rag`. | Выбрано |
 
 ## Решение
 
 Зафиксировать встроенный гибридный RAG на PostgreSQL 17 (`internal/rag` + `vrn agent rag` + локальный индекс `desk`) как единственный поддерживаемый контур поиска по знаниям Vernier и выполнить удаление OpenViking / CTX Hub в два этапа:
 
-### Этап 1 (текущее изменение)
+### Этап 1 (выполнено)
 
-1. Удалить зависимость `github.com/volcengine/OpenViking/sdk/go` из `go.mod` и `go.sum` (при этом `github.com/sony/gobreaker/v2` сохраняется для fail-fast circuit breaker в `internal/coordinator/watchdog.go`, а `github.com/cenkalti/backoff/v5` сохраняется для `internal/jira/client.go`).
-2. Удалить внешние сетевые и CLI-клиенты из `internal/viking`: `hub.go`, `circuit_breaker.go`, `browse.go` и их тесты, а также очистить `internal/viking/viking.go` от всех сетевых вызовов OpenViking SDK, оставив только локальные типы, константы, `ValidateQuery` и `ValidateResourceURI`.
-3. Удалить `App.ov` и внешний путь `searchExternal` / `searchGrant` из `internal/desk/{db,search,search_access,search_origin}.go`, переведя `/api/search`, `/api/find` и MCP `sdd_search_context` на строго локальный PG17 гибридный RAG (`searchHybridLocal`) с резервным локальным Okapi BM25 (`localBM25Index`).
-4. Удалить сетевые вызовы OpenViking SDK из `internal/agentcli/{catalog,main}.go`, оставив локальное чтение и навигацию `viking://resources/git/local-.../` по файлам текущего Git-репозитория (`localVikingResource`), и убрать импорт `OpenViking/sdk/go` из `experiments/project-retrieval/viking.go`.
-5. Обновить `openspec/architecture.yaml` (удалить внешний узел `index` и связи `viking -> index`, `viking -> hub`, обновить трассу компонента `viking`) и `openspec/specs/context-sources/spec.md`.
+1. Удалена зависимость `github.com/volcengine/OpenViking/sdk/go` из `go.mod` и `go.sum` (при этом `github.com/sony/gobreaker/v2` сохранена для fail-fast circuit breaker в `internal/coordinator/watchdog.go`, а `github.com/cenkalti/backoff/v5` сохранена для `internal/jira/client.go`).
+2. Удалены внешние сетевые и CLI-клиенты из прежнего пакета viking (`hub.go`, `circuit_breaker.go`, `browse.go` и их тесты), а также очищены все сетевые вызовы OpenViking SDK, оставив только локальные типы, константы, `ValidateQuery` и `ValidateResourceURI`.
+3. Удалены `App.ov` и внешний путь `searchExternal` / `searchGrant` из `internal/desk/{db,search,search_access,search_origin}.go`, а `/api/search`, `/api/find` и MCP `sdd_search_context` переведены на строго локальный PG17 гибридный RAG (`searchHybridLocal`) с резервным локальным Okapi BM25 (`localBM25Index`).
+4. Удалены сетевые вызовы OpenViking SDK из `internal/agentcli/{catalog,main}.go`, оставлено локальное чтение и навигация `viking://resources/git/local-.../` по файлам текущего Git-репозитория (`localVikingResource`), и убран импорт `OpenViking/sdk/go` из `experiments/project-retrieval/viking.go`.
+5. Обновлены `openspec/architecture.yaml` (удалён внешний узел `index` и внешние связи) и `openspec/specs/context-sources/spec.md`.
 
-### Этап 2 (последующая задача)
+### Этап 2 (выполнено)
 
-1. Перенести оставшиеся локальные модули (`bm25.go`, `chunker.go`, `embedder.go`, `hybrid.go`, `provenance.go`, `ValidateQuery`, `ValidateResourceURI`, `Hit`, `SearchResult`) из `internal/viking` в `internal/rag`.
-2. Обновить импорты в `internal/desk` и `experiments/project-retrieval`, перевести трассу и компонент C4 в `openspec/architecture.yaml` полностью на `rag`, после чего удалить пакет `internal/viking`.
+1. Все оставшиеся локальные модули перенесены в `internal/rag`: `internal/rag/bm25.go`, `internal/rag/doc_chunker.go` (`DocChunk`), `internal/rag/http_embedder.go` (`HTTPEmbedder`), `internal/rag/hybrid_rrf.go` (`FuseHybridRRF`), `internal/rag/provenance.go` и `internal/rag/search_types.go` (`Hit`, `SearchResult`, `ValidateQuery`, `ValidateResourceURI`), с дедупликацией `EncodeVector`/`DecodeVector` в `internal/rag/embedder.go`.
+2. Обновлены все импорты в `internal/desk` и `experiments/project-retrieval`, трасса `ValidateResourceURI` и компонент C4 в `openspec/architecture.yaml` полностью переведены на `rag`, узел C4 `viking` и прежний пакет удалены.
 
 ## Последствия
 
@@ -52,7 +52,7 @@ capabilities: [context-sources]
   - Из `go.mod` исчезает внешняя зависимость `github.com/volcengine/OpenViking/sdk/go`.
   - Поиск в Desk, CLI и MCP больше никогда не совершает скрытых сетевых вызовов во внешний OpenViking или подпроцесс `ctx search` и не требует переменных `VRN_OV_URL` / `VRN_OV_HUB_REPO` / `VRN_OV_FALLBACK_MANIFEST`.
   - Все результаты поиска привязаны к локальным файлам и коммитам Git с проверкой SHA-256.
-  - Код `internal/desk/search*.go`, `internal/agentcli/{catalog,main}.go` и `internal/viking` становится заметно проще и легче для сопровождения.
+  - Код `internal/desk/search*.go`, `internal/agentcli/{catalog,main}.go` и `internal/rag` становится заметно проще и легче для сопровождения без дублирующего пакета.
 - **Ограничения и миграция:**
   - Команда `vrn agent spec relations` и чтение удалённых URI `viking://resources/...`, не относящихся к текущему локальному репозиторию, больше не поддерживаются и возвращают явную ошибку.
   - Историческая команда `vrn-compare` (`ctx-compare -> hub` в `openspec/architecture.yaml`) не затрагивается этим решением и выводится отдельно.
@@ -60,5 +60,5 @@ capabilities: [context-sources]
 ## Проверка
 
 - `go build ./...` и `go test -run=^$ ./...` подтверждают отсутствие импортов `github.com/volcengine/OpenViking/sdk/go` во всём репозитории.
-- `go test -race ./internal/viking/... ./internal/agentcli/...` и `go test -race ./internal/desk -run 'TestSearch|TestHybrid|TestRAG|TestMCP'` проверяют локальный гибридный поиск PG17, локальный BM25 fallback, MCP-инструменты и локальную навигацию `viking://`.
+- `go test -race ./internal/rag/... ./internal/agentcli/... ./experiments/project-retrieval/...` и `go test -race ./internal/desk -run 'TestSearch|TestHybrid|TestRAG|TestMCP'` проверяют локальный гибридный поиск PG17, локальный BM25 fallback, MCP-инструменты и локальную навигацию `viking://`.
 - `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion -base main` подтверждают согласованность C4-манифеста и соблюдение потолков размера файлов и функций.

@@ -1,28 +1,28 @@
-package viking_test
+package rag_test
 
 import (
 	"errors"
 	"testing"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func TestCheckWriteProvenanceNoWriteUp(t *testing.T) {
 	t.Run("untrusted_external without Endorsed is denied", func(t *testing.T) {
-		err := viking.CheckWriteProvenance(viking.Provenance{
+		err := rag.CheckWriteProvenance(rag.Provenance{
 			Source:     "https://external.example/article",
-			TrustLevel: viking.TrustUntrustedExternal,
+			TrustLevel: rag.TrustUntrustedExternal,
 			Endorsed:   false,
 		})
-		if !errors.Is(err, viking.ErrProvenanceDenied) {
+		if !errors.Is(err, rag.ErrProvenanceDenied) {
 			t.Fatalf("got err=%v, want ErrProvenanceDenied", err)
 		}
 	})
 
 	t.Run("untrusted_external with Endorsed is allowed", func(t *testing.T) {
-		err := viking.CheckWriteProvenance(viking.Provenance{
+		err := rag.CheckWriteProvenance(rag.Provenance{
 			Source:     "https://external.example/article",
-			TrustLevel: viking.TrustUntrustedExternal,
+			TrustLevel: rag.TrustUntrustedExternal,
 			Endorsed:   true,
 			EndorsedBy: "developer",
 		})
@@ -32,9 +32,9 @@ func TestCheckWriteProvenanceNoWriteUp(t *testing.T) {
 	})
 
 	t.Run("trusted_local is allowed without Endorsed", func(t *testing.T) {
-		err := viking.CheckWriteProvenance(viking.Provenance{
+		err := rag.CheckWriteProvenance(rag.Provenance{
 			Source:     "repo:docs/adr/ADR-0004.md",
-			TrustLevel: viking.TrustTrustedLocal,
+			TrustLevel: rag.TrustTrustedLocal,
 			Endorsed:   false,
 		})
 		if err != nil {
@@ -43,9 +43,9 @@ func TestCheckWriteProvenanceNoWriteUp(t *testing.T) {
 	})
 
 	t.Run("endorsed trust level is allowed", func(t *testing.T) {
-		err := viking.CheckWriteProvenance(viking.Provenance{
+		err := rag.CheckWriteProvenance(rag.Provenance{
 			Source:     "review:123",
-			TrustLevel: viking.TrustEndorsed,
+			TrustLevel: rag.TrustEndorsed,
 			Endorsed:   true,
 		})
 		if err != nil {
@@ -54,9 +54,9 @@ func TestCheckWriteProvenanceNoWriteUp(t *testing.T) {
 	})
 
 	t.Run("empty or unknown trust level fails closed", func(t *testing.T) {
-		for _, tl := range []viking.TrustLevel{"", "public", "anonymous"} {
-			err := viking.CheckWriteProvenance(viking.Provenance{TrustLevel: tl, Endorsed: true})
-			if !errors.Is(err, viking.ErrProvenanceDenied) {
+		for _, tl := range []rag.TrustLevel{"", "public", "anonymous"} {
+			err := rag.CheckWriteProvenance(rag.Provenance{TrustLevel: tl, Endorsed: true})
+			if !errors.Is(err, rag.ErrProvenanceDenied) {
 				t.Fatalf("trust level %q: got err=%v, want ErrProvenanceDenied", tl, err)
 			}
 		}
@@ -64,17 +64,17 @@ func TestCheckWriteProvenanceNoWriteUp(t *testing.T) {
 }
 
 func TestParseTrustLevel(t *testing.T) {
-	for raw, want := range map[string]viking.TrustLevel{
-		"trusted_local":      viking.TrustTrustedLocal,
-		" ENDORSED ":         viking.TrustEndorsed,
-		"untrusted_external": viking.TrustUntrustedExternal,
+	for raw, want := range map[string]rag.TrustLevel{
+		"trusted_local":      rag.TrustTrustedLocal,
+		" ENDORSED ":         rag.TrustEndorsed,
+		"untrusted_external": rag.TrustUntrustedExternal,
 	} {
-		got, err := viking.ParseTrustLevel(raw)
+		got, err := rag.ParseTrustLevel(raw)
 		if err != nil || got != want {
 			t.Fatalf("ParseTrustLevel(%q) = (%q, %v), want (%q, nil)", raw, got, err, want)
 		}
 	}
-	if _, err := viking.ParseTrustLevel("unknown"); !errors.Is(err, viking.ErrProvenanceDenied) {
+	if _, err := rag.ParseTrustLevel("unknown"); !errors.Is(err, rag.ErrProvenanceDenied) {
 		t.Fatalf("expected ErrProvenanceDenied for unknown trust level, got %v", err)
 	}
 }

@@ -1,4 +1,4 @@
-package viking_test
+package rag_test
 
 import (
 	"fmt"
@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func TestBM25RankingLatinAndCyrillic(t *testing.T) {
@@ -40,7 +40,7 @@ components:
 	}
 
 	scope := "viking://resources/git/demo/"
-	idx := viking.NewBM25IndexFromFiles(files, scope, "abc1234")
+	idx := rag.NewBM25IndexFromFiles(files, scope, "abc1234")
 	if idx.Len() != 4 {
 		t.Fatalf("Len() = %d, want 4", idx.Len())
 	}
@@ -75,13 +75,13 @@ func TestSearchBM25DiagnosticsAndTruncation(t *testing.T) {
 	for i := range 12 {
 		files[fmt.Sprintf("openspec/specs/cap-%02d/spec.md", i)] = fmt.Sprintf("# Cap %02d\n\nОбщее ключевое слово governance и деталь %d.\n", i, i)
 	}
-	idx := viking.NewBM25IndexFromFiles(files, "viking://resources/git/demo/", "sha1")
+	idx := rag.NewBM25IndexFromFiles(files, "viking://resources/git/demo/", "sha1")
 
-	res, err := viking.SearchBM25(idx, "viking://resources/git/demo/", viking.BackendOpenViking, "governance", "OpenViking недоступен.")
+	res, err := rag.SearchBM25(idx, "viking://resources/git/demo/", rag.BackendOpenViking, "governance", "OpenViking недоступен.")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if !res.Degraded || res.Mode != viking.ModeBM25Fallback || res.Status != viking.StatusOK {
+	if !res.Degraded || res.Mode != rag.ModeBM25Fallback || res.Status != rag.StatusOK {
 		t.Fatalf("unexpected diagnostics: %+v", res)
 	}
 	if len(res.Hits) != 8 || res.Truncated != 4 {
@@ -92,15 +92,15 @@ func TestSearchBM25DiagnosticsAndTruncation(t *testing.T) {
 	}
 
 	// Empty index returns StatusIndexUnavailable + Degraded=true.
-	emptyIdx := viking.NewBM25Index(nil)
-	emptyRes, emptyErr := viking.SearchBM25(emptyIdx, "viking://resources/git/demo/", viking.BackendLocalBM25, "governance", "")
-	if emptyErr == nil || !emptyRes.Degraded || emptyRes.Status != viking.StatusIndexUnavailable {
+	emptyIdx := rag.NewBM25Index(nil)
+	emptyRes, emptyErr := rag.SearchBM25(emptyIdx, "viking://resources/git/demo/", rag.BackendLocalBM25, "governance", "")
+	if emptyErr == nil || !emptyRes.Degraded || emptyRes.Status != rag.StatusIndexUnavailable {
 		t.Fatalf("unexpected empty index result: res=%+v err=%v", emptyRes, emptyErr)
 	}
 }
 
 func TestBM25RussianStemMatchesInflection(t *testing.T) {
-	idx := viking.NewBM25IndexFromFiles(map[string]string{
+	idx := rag.NewBM25IndexFromFiles(map[string]string{
 		"docs/adr/ADR-0007.md": "# ADR-0007\n\nБесконтактное слияние веток через merge-tree.\n",
 	}, "viking://resources/git/demo/", "v1")
 	hits := idx.Search("слияния", 8)
@@ -110,7 +110,7 @@ func TestBM25RussianStemMatchesInflection(t *testing.T) {
 }
 
 func TestBM25ConcurrentReadsAndUpdates(t *testing.T) {
-	idx := viking.NewBM25IndexFromFiles(map[string]string{
+	idx := rag.NewBM25IndexFromFiles(map[string]string{
 		"openspec/specs/a/spec.md": "# Spec A\n\nCircuit breaker protection.\n",
 	}, "viking://resources/git/demo/", "v1")
 
@@ -133,11 +133,17 @@ func TestBM25ConcurrentReadsAndUpdates(t *testing.T) {
 		}(i)
 	}
 	wg.Wait()
+	if idx.Len() != 2 {
+		t.Fatalf("expected 2 indexed docs after concurrent updates, got %d", idx.Len())
+	}
+	if hits := idx.Search("circuit breaker fallback", 8); len(hits) == 0 {
+		t.Fatal("expected at least one BM25 hit after concurrent updates")
+	}
 }
 
 func TestBM25SnippetPrefersSubstantiveContentOverBareHeading(t *testing.T) {
 	t.Run("prefers matching non-heading line over heading with equal or more term hits", func(t *testing.T) {
-		idx := viking.NewBM25IndexFromFiles(map[string]string{
+		idx := rag.NewBM25IndexFromFiles(map[string]string{
 			"docs/smart-context.md": `---
 status: accepted
 ---
@@ -160,7 +166,7 @@ status: accepted
 	})
 
 	t.Run("heading-only match pulls following substantive content line", func(t *testing.T) {
-		idx := viking.NewBM25IndexFromFiles(map[string]string{
+		idx := rag.NewBM25IndexFromFiles(map[string]string{
 			"docs/smart-context.md": `# Умный контекст
 
 Модуль собирает спецификации и архитектурные решения для текущей стадии работы.
@@ -180,7 +186,7 @@ status: accepted
 	})
 
 	t.Run("path-only match skips YAML frontmatter and bare headings", func(t *testing.T) {
-		idx := viking.NewBM25IndexFromFiles(map[string]string{
+		idx := rag.NewBM25IndexFromFiles(map[string]string{
 			"docs/adr/ADR-0099-telemetry-budget.md": `---
 status: accepted
 ---
@@ -200,7 +206,7 @@ status: accepted
 	})
 
 	t.Run("heading-only document falls back cleanly without empty snippet", func(t *testing.T) {
-		idx := viking.NewBM25IndexFromFiles(map[string]string{
+		idx := rag.NewBM25IndexFromFiles(map[string]string{
 			"docs/stub.md": "# Только заголовок\n",
 		}, "viking://resources/git/demo/", "v1")
 
@@ -228,7 +234,7 @@ status: accepted
 Третья строка должна быть отброшена из компактного L1.
 `
 	uri := "viking://resources/git/demo/docs/adr/ADR-0019.md"
-	idx := viking.NewBM25IndexFromFiles(map[string]string{
+	idx := rag.NewBM25IndexFromFiles(map[string]string{
 		"docs/adr/ADR-0019.md": body,
 	}, "viking://resources/git/demo/", "v1")
 
@@ -244,7 +250,7 @@ status: accepted
 	}
 
 	// Deterministic across repeated builds.
-	idx2 := viking.NewBM25IndexFromFiles(map[string]string{
+	idx2 := rag.NewBM25IndexFromFiles(map[string]string{
 		"docs/adr/ADR-0019.md": body,
 	}, "viking://resources/git/demo/", "v1")
 	doc2, ok2 := idx2.Get("docs/adr/ADR-0019.md")
@@ -253,7 +259,7 @@ status: accepted
 	}
 
 	// Explicit L0/L1 without raw L2 Body is preserved and searchable.
-	explicitIdx := viking.NewBM25Index([]viking.BM25Document{
+	explicitIdx := rag.NewBM25Index([]rag.BM25Document{
 		{
 			Path:     "openspec/specs/browse/spec.md",
 			URI:      "viking://resources/git/demo/openspec/specs/browse/spec.md",

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 type ranker func(string) ([]string, error)
@@ -28,7 +28,7 @@ func (m scores) report(w io.Writer, name string) {
 	}
 }
 
-func measure(w io.Writer, name string, rank ranker, docs []viking.Document, details bool) (scores, error) {
+func measure(w io.Writer, name string, rank ranker, docs []rag.Document, details bool) (scores, error) {
 	valid := map[string]bool{}
 	for _, d := range docs {
 		valid[d.Path] = true
@@ -71,7 +71,7 @@ func measure(w io.Writer, name string, rank ranker, docs []viking.Document, deta
 	return s, nil
 }
 
-func exactSearch(docs []viking.Document) ranker {
+func exactSearch(docs []rag.Document) ranker {
 	return func(query string) ([]string, error) {
 		var paths []string
 		for _, d := range docs {
@@ -83,8 +83,8 @@ func exactSearch(docs []viking.Document) ranker {
 	}
 }
 
-func lexical(docs []viking.Document) ranker {
-	index := viking.NewBM25Index(docs)
+func lexical(docs []rag.Document) ranker {
+	index := rag.NewBM25Index(docs)
 	return func(query string) ([]string, error) {
 		var paths []string
 		for _, h := range index.Search(query, 8) {

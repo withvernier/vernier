@@ -30,7 +30,7 @@ Desk SHALL сохранять связь критерия с выбранной 
 
 - **WHEN** клиент передаёт поисковый запрос или URI ресурса `viking://resources/` с попыткой выхода за область или некорректным форматом
 - **THEN** валидация отклоняет небезопасные URI и некорректные запросы без чтения файлов вне границ проекта
-- Test: `internal/viking/viking_test.go#TestValidateResourceURIPathTraversal`
+- Test: `internal/rag/search_types_test.go#TestValidateResourceURIPathTraversal`
 
 #### Scenario: Поиск при отсутствии локального индекса не затрагивает закреплённые источники
 

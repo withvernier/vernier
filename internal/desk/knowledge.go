@@ -12,7 +12,7 @@ import (
 
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 const maxKnowledgeDocPathBytes = 1024
@@ -353,7 +353,7 @@ func normalizeKnowledgeDocPath(raw, repoKey string) (string, error) {
 
 	rel := raw
 	if strings.Contains(raw, "://") {
-		if viking.ValidateResourceURI(raw, "") != nil {
+		if rag.ValidateResourceURI(raw, "") != nil {
 			return "", huma.Error400BadRequest("Некорректный viking:// URI документа.")
 		}
 		switch {
@@ -447,7 +447,7 @@ func extractKnowledgeDocTitle(rel, body string) string {
 func knowledgeDocCanonicalURI(repoKey, rel string) string {
 	if repoKey != "" {
 		candidate := "viking://resources/git/" + repoKey + "/"
-		if viking.ValidateResourceURI(candidate, "") == nil {
+		if rag.ValidateResourceURI(candidate, "") == nil {
 			return candidate + rel
 		}
 	}

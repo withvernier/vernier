@@ -1,9 +1,7 @@
-package viking
+package rag
 
 import (
 	"cmp"
-	"encoding/binary"
-	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -24,38 +22,12 @@ const (
 
 // RankedCandidate combines lexical and semantic ranks for one indexed chunk before RRF fusion.
 type RankedCandidate struct {
-	Chunk        Chunk
+	Chunk        DocChunk
 	LexicalRank  int
 	LexicalScore float64
 	VectorRank   int
 	VectorScore  float64
 	FusedScore   float64
-}
-
-// EncodeVector serializes a float32 vector to deterministic little-endian bytes.
-func EncodeVector(vec []float32) []byte {
-	out := make([]byte, len(vec)*4)
-	for i, v := range vec {
-		binary.LittleEndian.PutUint32(out[i*4:(i+1)*4], math.Float32bits(v))
-	}
-	return out
-}
-
-// DecodeVector deserializes little-endian float32 bytes produced by EncodeVector.
-func DecodeVector(raw []byte) ([]float32, error) {
-	if len(raw) == 0 || len(raw)%4 != 0 {
-		return nil, errors.New("некорректный буфер вектора float32")
-	}
-	dims := len(raw) / 4
-	out := make([]float32, dims)
-	for i := range dims {
-		v := math.Float32frombits(binary.LittleEndian.Uint32(raw[i*4 : (i+1)*4]))
-		if math.IsNaN(float64(v)) || math.IsInf(float64(v), 0) {
-			return nil, errors.New("декодированный вектор содержит NaN или Inf")
-		}
-		out[i] = v
-	}
-	return out, nil
 }
 
 // CosineSimilarity computes exact cosine similarity between two equal-length vectors.
@@ -77,8 +49,8 @@ func CosineSimilarity(a, b []float32) float64 {
 	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
 }
 
-// FuseRRF merges lexical and vector candidate rankings with Reciprocal Rank Fusion and tier priority.
-func FuseRRF(candidates []RankedCandidate, limit int) []RankedCandidate {
+// FuseHybridRRF merges lexical and vector candidate rankings with Reciprocal Rank Fusion and tier priority.
+func FuseHybridRRF(candidates []RankedCandidate, limit int) []RankedCandidate {
 	if limit <= 0 || len(candidates) == 0 {
 		return nil
 	}
@@ -122,7 +94,7 @@ func FuseRRF(candidates []RankedCandidate, limit int) []RankedCandidate {
 }
 
 // FormatChunkHit converts a ranked chunk into a standard search Hit with heading context and snippet.
-func FormatChunkHit(chunk Chunk, score float64, query string) Hit {
+func FormatChunkHit(chunk DocChunk, score float64, query string) Hit {
 	terms := tokenizeBM25(query)
 	title := strings.TrimSpace(chunk.Title)
 	heading := strings.TrimSpace(chunk.Heading)
@@ -147,7 +119,7 @@ func FormatChunkHit(chunk Chunk, score float64, query string) Hit {
 
 // RankUnicodeTrigrams ranks chunks by Unicode character-trigram similarity (supports Cyrillic/Latin typos
 // even when PostgreSQL pg_trgm runs under C/--no-locale).
-func RankUnicodeTrigrams(chunks []Chunk, query string, limit int) []RankedCandidate {
+func RankUnicodeTrigrams(chunks []DocChunk, query string, limit int) []RankedCandidate {
 	if limit <= 0 || len(chunks) == 0 {
 		return nil
 	}

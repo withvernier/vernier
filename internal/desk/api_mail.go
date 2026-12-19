@@ -18,8 +18,8 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/gitcheck"
+	"vernier/internal/rag"
 	"vernier/internal/security"
-	"vernier/internal/viking"
 )
 
 // StateSnapshot is the typed response returned by GET /api/state.
@@ -71,7 +71,7 @@ type findInput struct {
 }
 
 type findOutput struct {
-	Body []viking.Hit
+	Body []rag.Hit
 }
 
 type searchRawInput struct {

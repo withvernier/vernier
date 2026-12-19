@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func lab(t *testing.T) *catalog {
@@ -21,7 +21,7 @@ func lab(t *testing.T) *catalog {
 	return c
 }
 
-func rebuild(t *testing.T, c *catalog, project string) []viking.Document {
+func rebuild(t *testing.T, c *catalog, project string) []rag.Document {
 	t.Helper()
 	docs, err := c.rebuild(project)
 	if err != nil {
@@ -37,13 +37,13 @@ func TestSharedSource(t *testing.T) {
 		t.Fatal(len(north), len(south))
 	}
 	for _, tc := range []struct {
-		docs            []viking.Document
+		docs            []rag.Document
 		visible, hidden string
 	}{
 		{north, "Полярис", "Южная Альтаир Черновик Переписка"},
 		{south, "Альтаир", "Северная Полярис Черновик Переписка Самовывоз"},
 	} {
-		index := viking.NewBM25Index(tc.docs)
+		index := rag.NewBM25Index(tc.docs)
 		if len(index.Search(tc.visible, 5)) != 1 || len(index.Search(tc.hidden, 5)) != 0 {
 			t.Fatal("unexpected visibility", tc.visible)
 		}
@@ -59,7 +59,7 @@ func TestSharedSource(t *testing.T) {
 	}
 	c.publish(pin)
 	restored := rebuild(t, c, "north")
-	if len(restored) != 19 || len(viking.NewBM25Index(restored).Search("Полярис Северная", 5)) != 0 {
+	if len(restored) != 19 || len(rag.NewBM25Index(restored).Search("Полярис Северная", 5)) != 0 {
 		t.Fatal("revocation lost on rebuild")
 	}
 	if !slices.Equal(south, rebuild(t, c, "south")) {
@@ -89,7 +89,7 @@ func TestNewRevision(t *testing.T) {
 	if !slices.Equal(first, restored) {
 		t.Fatal("duplicate or late event changed index")
 	}
-	hits := viking.NewBM25Index(restored).Search("еженедельно", 5)
+	hits := rag.NewBM25Index(restored).Search("еженедельно", 5)
 	if len(hits) != 1 || hits[0].URI != path || hits[0].Version != sha {
 		t.Fatal(hits)
 	}

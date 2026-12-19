@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 func TestComparability(t *testing.T) {
@@ -127,7 +127,7 @@ func TestIsolatedComparison(t *testing.T) {
 
 func TestUnexpectedLocalSection(t *testing.T) {
 	rank := func(string) ([]string, error) { return []string{"shared/south.md"}, nil }
-	_, err := measure(io.Discard, "unknown", rank, []viking.Document{{Path: questions[0].want}}, false)
+	_, err := measure(io.Discard, "unknown", rank, []rag.Document{{Path: questions[0].want}}, false)
 	if err == nil {
 		t.Fatal("unexpected section accepted")
 	}

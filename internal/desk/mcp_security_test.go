@@ -12,7 +12,7 @@ import (
 	"testing"
 
 	"vernier/internal/gitcheck"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -207,7 +207,7 @@ func TestMCPSearchContextUsesBuiltInHybridSearch(t *testing.T) {
 	}))
 	defer embedSrv.Close()
 
-	emb, err := viking.NewEmbedder(viking.EmbedderConfig{BaseURL: embedSrv.URL, Model: "bge-m3", Provider: viking.EmbedProviderOllama})
+	emb, err := rag.NewHTTPEmbedder(rag.HTTPEmbedderConfig{BaseURL: embedSrv.URL, Model: "bge-m3", Provider: rag.EmbedProviderOllama})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestMCPSearchContextUsesBuiltInHybridSearch(t *testing.T) {
 	}
 
 	hyb := callMCP(31, "проверка вёрстки")
-	if hyb.Backend != viking.BackendLocalHybrid || hyb.Mode != viking.ModeHybrid || hyb.Degraded || len(hyb.Hits) == 0 {
+	if hyb.Backend != rag.BackendLocalHybrid || hyb.Mode != rag.ModeHybrid || hyb.Degraded || len(hyb.Hits) == 0 {
 		t.Fatalf("expected MCP local_hybrid hybrid mode, got %+v", hyb)
 	}
 	if !strings.HasSuffix(hyb.Hits[0].URI, "openspec/specs/mail/spec.md") {
@@ -250,7 +250,7 @@ func TestMCPSearchContextUsesBuiltInHybridSearch(t *testing.T) {
 
 	app.SetEmbedder(nil)
 	lex := callMCP(32, "visual regression")
-	if lex.Backend != viking.BackendLocalHybrid || lex.Mode != viking.ModeLexical || lex.Degraded || len(lex.Hits) == 0 {
+	if lex.Backend != rag.BackendLocalHybrid || lex.Mode != rag.ModeLexical || lex.Degraded || len(lex.Hits) == 0 {
 		t.Fatalf("expected MCP local_hybrid lexical mode without embedder, got %+v", lex)
 	}
 }
@@ -316,7 +316,7 @@ func TestMCPProposeNoteLeastPrivilegeAndProvenance(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc := okResp.Result.StructuredContent
-	if okResp.Result.IsError || sc.LetterID <= 0 || sc.Status != "pending" || sc.Sender != "MCP" || sc.Endorsed || sc.AutoApproved || sc.Provenance != string(viking.TrustUntrustedExternal) {
+	if okResp.Result.IsError || sc.LetterID <= 0 || sc.Status != "pending" || sc.Sender != "MCP" || sc.Endorsed || sc.AutoApproved || sc.Provenance != string(rag.TrustUntrustedExternal) {
 		t.Fatalf("server must ignore client provenance/endorsed: %s", selfDeclaredRec.Body.String())
 	}
 	var dbChannel, dbIntegrity string

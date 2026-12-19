@@ -15,7 +15,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
-	"vernier/internal/viking"
+	"vernier/internal/rag"
 )
 
 const (
@@ -34,35 +34,35 @@ type chunkKey struct {
 
 // searchHybridLocal indexes confirmed target-branch documents into PostgreSQL 17 and runs
 // lexical (Russian + English tsvector + optional pg_trgm) + optional vector RRF ranking.
-func (a *App) searchHybridLocal(ctx context.Context, repo gitcheck.Repository, scope, query string) (viking.SearchResult, []SearchIssue, error) {
+func (a *App) searchHybridLocal(ctx context.Context, repo gitcheck.Repository, scope, query string) (rag.SearchResult, []SearchIssue, error) {
 	repo = a.resolveHybridSearchRepo(repo)
 	branch := normalizeSearchBranch(repo.Branch)
 	sha, err := repo.Head(ctx, repo.Branch)
 	if err != nil || sha == "" {
-		return viking.SearchResult{}, nil, fmt.Errorf("не удалось определить HEAD ветки %s: %w", repo.Branch, err)
+		return rag.SearchResult{}, nil, fmt.Errorf("не удалось определить HEAD ветки %s: %w", repo.Branch, err)
 	}
 	indexed, syncIssues, err := a.syncHybridIndex(ctx, repo, sha, scope)
 	if err != nil {
-		return viking.SearchResult{}, syncIssues, err
+		return rag.SearchResult{}, syncIssues, err
 	}
 	if !indexed {
-		return viking.SearchResult{
+		return rag.SearchResult{
 			Scope:   scope,
-			Backend: viking.BackendLocalHybrid,
-			Mode:    viking.ModeLexical,
-			Status:  viking.StatusNoMatches,
+			Backend: rag.BackendLocalHybrid,
+			Mode:    rag.ModeLexical,
+			Status:  rag.StatusNoMatches,
 			Reason:  "В целевой ветке нет подтверждённых документов для локального поиска.",
-			Hits:    []viking.Hit{},
+			Hits:    []rag.Hit{},
 		}, syncIssues, nil
 	}
 
 	lexical, err := a.queryHybridLexical(ctx, repo.Key, branch, sha, query, hybridCandidateLimit)
 	if err != nil {
-		return viking.SearchResult{}, syncIssues, err
+		return rag.SearchResult{}, syncIssues, err
 	}
 
-	var chunks []viking.Chunk
-	ensureChunks := func() ([]viking.Chunk, error) {
+	var chunks []rag.DocChunk
+	ensureChunks := func() ([]rag.DocChunk, error) {
 		if chunks != nil {
 			return chunks, nil
 		}
@@ -74,19 +74,19 @@ func (a *App) searchHybridLocal(ctx context.Context, repo gitcheck.Repository, s
 		return chunks, nil
 	}
 
-	merged := make(map[chunkKey]viking.RankedCandidate, len(lexical)+hybridCandidateLimit)
+	merged := make(map[chunkKey]rag.RankedCandidate, len(lexical)+hybridCandidateLimit)
 	for _, c := range lexical {
 		merged[chunkKey{path: c.Chunk.Path, index: c.Chunk.ChunkIndex}] = c
 	}
 	if len(lexical) < hybridResultLimit {
 		loadedChunks, loadErr := ensureChunks()
 		if loadErr != nil {
-			return viking.SearchResult{}, syncIssues, loadErr
+			return rag.SearchResult{}, syncIssues, loadErr
 		}
 		mergeTrigramFallback(merged, loadedChunks, query, len(lexical))
 	}
 
-	mode := viking.ModeLexical
+	mode := rag.ModeLexical
 	degraded := false
 	reason := "Выполнен встроенный лексический поиск PostgreSQL (русская и английская морфология)."
 	issues := slices.Clone(syncIssues)
@@ -94,12 +94,12 @@ func (a *App) searchHybridLocal(ctx context.Context, repo gitcheck.Repository, s
 	if a.embedder != nil {
 		loadedChunks, loadErr := ensureChunks()
 		if loadErr != nil {
-			return viking.SearchResult{}, syncIssues, loadErr
+			return rag.SearchResult{}, syncIssues, loadErr
 		}
 		vecCandidates, inProgress, vecErr := a.queryHybridVectors(ctx, repo, sha, scope, query, loadedChunks, hybridCandidateLimit)
 		switch {
 		case vecErr == nil && len(vecCandidates) > 0:
-			mode = viking.ModeHybrid
+			mode = rag.ModeHybrid
 			if inProgress {
 				reason = "Индексация эмбеддингов продолжается в фоне; выполнен гибридный поиск по доступным векторам и PostgreSQL FTS."
 				issues = append(issues, SearchIssue{
@@ -134,28 +134,28 @@ func (a *App) searchHybridLocal(ctx context.Context, repo gitcheck.Repository, s
 				Message: reason,
 			})
 		default:
-			mode = viking.ModeHybrid
+			mode = rag.ModeHybrid
 			reason = "Выполнен встроенный гибридный поиск PostgreSQL (FTS + эмбеддинги + RRF)."
 		}
 	}
 
-	result := viking.SearchResult{
-		Scope: scope, Backend: viking.BackendLocalHybrid, Mode: mode,
+	result := rag.SearchResult{
+		Scope: scope, Backend: rag.BackendLocalHybrid, Mode: mode,
 		Degraded: degraded, Reason: reason,
 	}
 	return formatHybridSearchResult(result, merged, issues, query), issues, nil
 }
 
-func formatHybridSearchResult(result viking.SearchResult, merged map[chunkKey]viking.RankedCandidate, issues []SearchIssue, query string) viking.SearchResult {
-	pool := make([]viking.RankedCandidate, 0, len(merged))
+func formatHybridSearchResult(result rag.SearchResult, merged map[chunkKey]rag.RankedCandidate, issues []SearchIssue, query string) rag.SearchResult {
+	pool := make([]rag.RankedCandidate, 0, len(merged))
 	for _, c := range merged {
 		pool = append(pool, c)
 	}
-	fused := viking.FuseRRF(pool, len(pool))
+	fused := rag.FuseHybridRRF(pool, len(pool))
 	selected := deduplicateRankedCandidates(fused, hybridResultLimit, hybridMaxHitsPerURI)
-	hits := make([]viking.Hit, 0, len(selected))
+	hits := make([]rag.Hit, 0, len(selected))
 	for _, item := range selected {
-		hit := viking.FormatChunkHit(item.Chunk, item.FusedScore, query)
+		hit := rag.FormatChunkHit(item.Chunk, item.FusedScore, query)
 		if snippet := buildInformativeChunkSnippet(item.Chunk, query); snippet != "" {
 			hit.Abstract = snippet
 		}
@@ -163,9 +163,9 @@ func formatHybridSearchResult(result viking.SearchResult, merged map[chunkKey]vi
 	}
 
 	result.Hits = hits
-	result.Status = viking.StatusOK
+	result.Status = rag.StatusOK
 	if len(hits) == 0 {
-		result.Status = viking.StatusNoMatches
+		result.Status = rag.StatusNoMatches
 		if !inProgressIssue(issues) {
 			result.Reason = "Совпадений в локальном гибридном индексе не найдено."
 		}
@@ -173,14 +173,14 @@ func formatHybridSearchResult(result viking.SearchResult, merged map[chunkKey]vi
 	return result
 }
 
-func deduplicateRankedCandidates(candidates []viking.RankedCandidate, limit, maxPerURI int) []viking.RankedCandidate {
+func deduplicateRankedCandidates(candidates []rag.RankedCandidate, limit, maxPerURI int) []rag.RankedCandidate {
 	if limit <= 0 || len(candidates) == 0 {
 		return nil
 	}
 	if maxPerURI <= 0 {
 		return candidates[:min(len(candidates), limit)]
 	}
-	out := make([]viking.RankedCandidate, 0, min(len(candidates), limit))
+	out := make([]rag.RankedCandidate, 0, min(len(candidates), limit))
 	counts := make(map[string]int, limit)
 	for _, c := range candidates {
 		if c.Chunk.URI != "" && counts[c.Chunk.URI] >= maxPerURI {
@@ -317,7 +317,7 @@ func (a *App) syncHybridIndex(ctx context.Context, repo gitcheck.Repository, sha
 			Message: fmt.Sprintf("Пропущено %d локальных документов (не-UTF-8 или превышен лимит размера).", skipped),
 		})
 	}
-	chunks := viking.ChunkFiles(cleanFiles, scope, sha)
+	chunks := rag.ChunkFiles(cleanFiles, scope, sha)
 	if len(chunks) == 0 {
 		return false, issues, nil
 	}
@@ -336,7 +336,7 @@ func (a *App) syncHybridIndex(ctx context.Context, repo gitcheck.Repository, sha
 			SectionAnchor: c.SectionAnchor,
 			Body:          c.Body,
 			ContentSha256: c.ContentSHA256,
-			TrustZone:     viking.TrustZoneConfirmed,
+			TrustZone:     rag.TrustZoneConfirmed,
 			DocTier:       c.DocTier,
 		}
 	}
@@ -353,28 +353,28 @@ func (a *App) hasIndexedChunks(ctx context.Context, repoKey, sha string) (bool, 
 	})
 }
 
-func vikingChunkFromFields(sha, path string, chunkIndex int32, uri, title, heading, anchor, body, hash, zone, tier string) viking.Chunk {
-	return viking.Chunk{
+func vikingChunkFromFields(sha, path string, chunkIndex int32, uri, title, heading, anchor, body, hash, zone, tier string) rag.DocChunk {
+	return rag.DocChunk{
 		Path: path, ChunkIndex: int(chunkIndex), URI: uri, Title: title, Heading: heading,
 		SectionAnchor: anchor, Body: body, ContentSHA256: hash, TrustZone: zone, DocTier: tier, Version: sha,
 	}
 }
 
-func (a *App) loadIndexedChunks(ctx context.Context, repoKey, branch, sha string) ([]viking.Chunk, error) {
+func (a *App) loadIndexedChunks(ctx context.Context, repoKey, branch, sha string) ([]rag.DocChunk, error) {
 	rows, err := dbgen.New(a.db).SearchLoadIndexedChunks(ctx, dbgen.SearchLoadIndexedChunksParams{
 		RepoKey: repoKey, CommitSha: sha, Branch: normalizeSearchBranch(branch),
 	})
 	if err != nil {
 		return nil, err
 	}
-	out := make([]viking.Chunk, 0, len(rows))
+	out := make([]rag.DocChunk, 0, len(rows))
 	for _, r := range rows {
 		out = append(out, vikingChunkFromFields(sha, r.Path, r.ChunkIndex, r.Uri, r.Title, r.Heading, r.SectionAnchor, r.Body, r.ContentSha256, r.TrustZone, r.DocTier))
 	}
 	return out, nil
 }
 
-func (a *App) queryHybridLexical(ctx context.Context, repoKey, branch, sha, query string, limit int) ([]viking.RankedCandidate, error) {
+func (a *App) queryHybridLexical(ctx context.Context, repoKey, branch, sha, query string, limit int) ([]rag.RankedCandidate, error) {
 	trimmed := strings.TrimSpace(query)
 	likePattern := "%" + escapeLikePattern(trimmed) + "%"
 	normBranch := normalizeSearchBranch(branch)
@@ -387,9 +387,9 @@ func (a *App) queryHybridLexical(ctx context.Context, repoKey, branch, sha, quer
 		if err != nil {
 			return nil, err
 		}
-		out := make([]viking.RankedCandidate, 0, len(rows))
+		out := make([]rag.RankedCandidate, 0, len(rows))
 		for i, r := range rows {
-			out = append(out, viking.RankedCandidate{
+			out = append(out, rag.RankedCandidate{
 				Chunk:        vikingChunkFromFields(sha, r.Path, r.ChunkIndex, r.Uri, r.Title, r.Heading, r.SectionAnchor, r.Body, r.ContentSha256, r.TrustZone, r.DocTier),
 				LexicalRank:  i + 1,
 				LexicalScore: r.LexScore,
@@ -404,9 +404,9 @@ func (a *App) queryHybridLexical(ctx context.Context, repoKey, branch, sha, quer
 	if err != nil {
 		return nil, err
 	}
-	out := make([]viking.RankedCandidate, 0, len(rows))
+	out := make([]rag.RankedCandidate, 0, len(rows))
 	for i, r := range rows {
-		out = append(out, viking.RankedCandidate{
+		out = append(out, rag.RankedCandidate{
 			Chunk:        vikingChunkFromFields(sha, r.Path, r.ChunkIndex, r.Uri, r.Title, r.Heading, r.SectionAnchor, r.Body, r.ContentSha256, r.TrustZone, r.DocTier),
 			LexicalRank:  i + 1,
 			LexicalScore: r.LexScore,
@@ -415,7 +415,7 @@ func (a *App) queryHybridLexical(ctx context.Context, repoKey, branch, sha, quer
 	return out, nil
 }
 
-func (a *App) queryHybridVectors(ctx context.Context, repo gitcheck.Repository, sha, scope, query string, chunks []viking.Chunk, limit int) ([]viking.RankedCandidate, bool, error) {
+func (a *App) queryHybridVectors(ctx context.Context, repo gitcheck.Repository, sha, scope, query string, chunks []rag.DocChunk, limit int) ([]rag.RankedCandidate, bool, error) {
 	budget := a.hybridEmbedBudget
 	if budget <= 0 {
 		budget = defaultHybridEmbedBudget
@@ -446,28 +446,28 @@ func (a *App) queryHybridVectors(ctx context.Context, repo gitcheck.Repository, 
 			return nil, true, nil
 		}
 		if err == nil {
-			err = viking.ErrUnavailable
+			err = rag.ErrUnavailable
 		}
 		return nil, false, err
 	}
 	qVec := queryVecs[0]
 
-	scored := make([]viking.RankedCandidate, 0, len(chunks))
+	scored := make([]rag.RankedCandidate, 0, len(chunks))
 	for _, c := range chunks {
 		vec, ok := vecsByHash[c.ContentSHA256]
 		if !ok {
 			continue
 		}
-		sim := viking.CosineSimilarity(qVec, vec)
+		sim := rag.CosineSimilarity(qVec, vec)
 		if sim < hybridMinCosine {
 			continue
 		}
-		scored = append(scored, viking.RankedCandidate{
+		scored = append(scored, rag.RankedCandidate{
 			Chunk:       c,
 			VectorScore: sim,
 		})
 	}
-	slices.SortFunc(scored, func(a, b viking.RankedCandidate) int {
+	slices.SortFunc(scored, func(a, b rag.RankedCandidate) int {
 		if c := cmp.Compare(b.VectorScore, a.VectorScore); c != 0 {
 			return c
 		}
@@ -485,11 +485,11 @@ func (a *App) queryHybridVectors(ctx context.Context, repo gitcheck.Repository, 
 	return scored, inProgress, nil
 }
 
-func (a *App) ensureChunkEmbeddings(ctx context.Context, repoKey, sha string, emb *viking.Embedder) (map[string][]float32, int, error) {
+func (a *App) ensureChunkEmbeddings(ctx context.Context, repoKey, sha string, emb *rag.HTTPEmbedder) (map[string][]float32, int, error) {
 	return a.ensureChunkEmbeddingsForBranch(ctx, repoKey, "", sha, emb)
 }
 
-func (a *App) ensureChunkEmbeddingsForBranch(ctx context.Context, repoKey, branch, sha string, emb *viking.Embedder) (map[string][]float32, int, error) {
+func (a *App) ensureChunkEmbeddingsForBranch(ctx context.Context, repoKey, branch, sha string, emb *rag.HTTPEmbedder) (map[string][]float32, int, error) {
 	modelID := emb.ModelID()
 	rows, err := dbgen.New(a.db).SearchListChunksWithEmbeddings(ctx, dbgen.SearchListChunksWithEmbeddingsParams{
 		RepoKey:   repoKey,
@@ -506,7 +506,7 @@ func (a *App) ensureChunkEmbeddingsForBranch(ctx context.Context, repoKey, branc
 	var missingTexts []string
 	for _, r := range rows {
 		if len(r.Vector) > 0 {
-			if decoded, decErr := viking.DecodeVector(r.Vector); decErr == nil {
+			if decoded, decErr := rag.DecodeVector(r.Vector); decErr == nil {
 				vecs[r.ContentSha256] = decoded
 				continue
 			}
@@ -539,7 +539,7 @@ func (a *App) persistEmbeddingBatch(ctx context.Context, modelID string, hashes 
 	return pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
 		for i, hash := range hashes {
-			encoded := viking.EncodeVector(computed[i])
+			encoded := rag.EncodeVector(computed[i])
 			if err := q.SearchInsertChunkEmbedding(ctx, dbgen.SearchInsertChunkEmbeddingParams{
 				ContentSha256: hash,
 				ModelID:       modelID,

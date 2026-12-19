@@ -1,4 +1,4 @@
-package viking
+package rag
 
 import (
 	"strings"
