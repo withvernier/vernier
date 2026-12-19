@@ -314,7 +314,7 @@ func (w work) buildHandoffSummary(
 	return summary, nil
 }
 
-func (w work) handoffDecline(c Command, out *actionResult) (string, error) {
+func (w work) handoffCloseOffer(c Command, out *actionResult) (string, error) {
 	if err := rejectAuthorityEscalation(c); err != nil {
 		return "", err
 	}
@@ -322,6 +322,9 @@ func (w work) handoffDecline(c Command, out *actionResult) (string, error) {
 		return "", problem("Укажите задачу и номер предложения передачи")
 	}
 	if utf8.RuneCountInString(c.Body) > 2000 {
+		if c.Action == "handoff_cancel" {
+			return "", problem("Причина отмены не должна превышать 2000 символов")
+		}
 		return "", problem("Причина отказа не должна превышать 2000 символов")
 	}
 	actor, err := parseHolder(c.Holder, false)
@@ -333,40 +336,21 @@ func (w work) handoffDecline(c Command, out *actionResult) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if actor != pending.ToHolder {
-		return "", problem("Отклонить передачу может только указанный получатель")
+	switch c.Action {
+	case "handoff_decline":
+		if actor != pending.ToHolder {
+			return "", problem("Отклонить передачу может только указанный получатель")
+		}
+		err = q.HandoffDecline(w.Context, dbgen.HandoffDeclineParams{ID: c.Handoff, Reason: c.Body})
+	case "handoff_cancel":
+		if actor != pending.FromHolder {
+			return "", problem("Отменить передачу может только текущий владелец запуска")
+		}
+		err = q.HandoffCancel(w.Context, dbgen.HandoffCancelParams{ID: c.Handoff, Reason: c.Body})
+	default:
+		return "", problem("Неизвестная команда")
 	}
-	if err := q.HandoffDecline(w.Context, dbgen.HandoffDeclineParams{ID: c.Handoff, Reason: c.Body}); err != nil {
-		return "", err
-	}
-	out.Handoff = c.Handoff
-	out.Run = pending.RunID
-	return c.Task, nil
-}
-
-func (w work) handoffCancel(c Command, out *actionResult) (string, error) {
-	if err := rejectAuthorityEscalation(c); err != nil {
-		return "", err
-	}
-	if c.Task == "" || c.Handoff <= 0 {
-		return "", problem("Укажите задачу и номер предложения передачи")
-	}
-	if utf8.RuneCountInString(c.Body) > 2000 {
-		return "", problem("Причина отмены не должна превышать 2000 символов")
-	}
-	actor, err := parseHolder(c.Holder, false)
 	if err != nil {
-		return "", err
-	}
-	q := dbgen.New(w.Tx)
-	pending, err := q.HandoffLockPending(w.Context, dbgen.HandoffLockPendingParams{ID: c.Handoff, TaskID: c.Task})
-	if err != nil {
-		return "", err
-	}
-	if actor != pending.FromHolder {
-		return "", problem("Отменить передачу может только текущий владелец запуска")
-	}
-	if err := q.HandoffCancel(w.Context, dbgen.HandoffCancelParams{ID: c.Handoff, Reason: c.Body}); err != nil {
 		return "", err
 	}
 	out.Handoff = c.Handoff

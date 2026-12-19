@@ -76,10 +76,8 @@ func (w work) apply(c Command, out *actionResult, changedTasks *[]string) (strin
 		return w.handoffOffer(c, out)
 	case "handoff_accept":
 		return w.handoffAccept(c, out)
-	case "handoff_decline":
-		return w.handoffDecline(c, out)
-	case "handoff_cancel":
-		return w.handoffCancel(c, out)
+	case "handoff_decline", "handoff_cancel":
+		return w.handoffCloseOffer(c, out)
 	case "plan":
 		task, err := w.applyPlan(c, out)
 		if err == nil {

@@ -234,35 +234,57 @@ func TestHandoffDeclineAndCancelPreserveState(t *testing.T) {
 	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
 
 	head := f.git("rev-parse", "HEAD")
-	run1 := criticalAccept(t, &f.client, Command{Action: "start", Task: task, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice"}).Run
-	offer := criticalAccept(t, &f.client, Command{Action: "handoff_offer", Task: task, Run: run1, Part: "R1", Holder: "alice", Recipient: "bob", Root: repo.Path, Branch: "feat/one", SHA: head})
+	run := criticalAccept(t, &f.client, Command{
+		Action: "start", Task: task, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice",
+	}).Run
+	reason := strings.Repeat("я", 2000)
+	for _, tc := range []struct{ action, actor, unauthorized, status string }{
+		{"handoff_decline", "bob", "mallory", "declined"},
+		{"handoff_cancel", "alice", "bob", "cancelled"},
+	} {
+		offer := criticalAccept(t, &f.client, Command{
+			Action: "handoff_offer", Task: task, Run: run, Part: "R1", Holder: "alice", Recipient: "bob",
+			Root: repo.Path, Branch: "feat/one", SHA: head,
+		})
+		cmd := Command{Action: tc.action, Task: task, Handoff: offer.Handoff, Holder: tc.unauthorized, Body: "nope"}
+		f.post(t, cmd, 400)
+		cmd.Holder, cmd.Body = tc.actor, reason+"я"
+		f.post(t, cmd, 400)
+		_, pending, _ := readTaskHandoffState(t, f)
+		if len(pending) != 1 || pending[0].ID != offer.Handoff || pending[0].Status != "pending" {
+			t.Fatalf("%s changed the pending offer after a rejected request: %+v", tc.action, pending)
+		}
+		if pending[0].From != "alice" || pending[0].To != "bob" || pending[0].Run != run {
+			t.Fatalf("%s changed ownership after a rejected request: %+v", tc.action, pending[0])
+		}
+		cmd.Body = reason
+		result := criticalAccept(t, &f.client, cmd)
+		if result.Task != task || result.Handoff != offer.Handoff || result.Run != run {
+			t.Fatalf("%s returned %+v", tc.action, result)
+		}
+		cmd.Body = "retry"
+		f.post(t, cmd, 409)
 
-	// Non-recipient cannot decline; non-owner cannot cancel.
-	f.post(t, Command{Action: "handoff_decline", Task: task, Handoff: offer.Handoff, Holder: "mallory", Body: "nope"}, 400)
-	f.post(t, Command{Action: "handoff_cancel", Task: task, Handoff: offer.Handoff, Holder: "bob", Body: "nope"}, 400)
-
-	// Recipient declines: old run remains active and unchanged.
-	f.post(t, Command{Action: "handoff_decline", Task: task, Handoff: offer.Handoff, Holder: "bob", Body: "Busy with another task"}, 200)
-	var status string
-	var newRun *int64
-	if err := f.app.db.QueryRow(t.Context(), "select status, new_run_id from run_handoff where id=$1", offer.Handoff).Scan(&status, &newRun); err != nil {
-		t.Fatal(err)
-	}
-	if status != "declined" || newRun != nil {
-		t.Fatalf("unexpected declined handoff row: status=%q new_run=%v", status, newRun)
-	}
-	runs, handoffs, _ := readTaskHandoffState(t, f)
-	if len(runs) != 1 || runs[0].ID != run1 || runs[0].Holder != "alice" || len(handoffs) != 0 {
-		t.Fatalf("decline altered active run: runs=%+v handoffs=%+v", runs, handoffs)
-	}
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: run1, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 200)
-
-	// Re-offer and cancel by sender also preserves active run.
-	offer2 := criticalAccept(t, &f.client, Command{Action: "handoff_offer", Task: task, Run: run1, Part: "R1", Holder: "alice", Recipient: "bob", Root: repo.Path, Branch: "feat/one", SHA: head})
-	f.post(t, Command{Action: "handoff_cancel", Task: task, Handoff: offer2.Handoff, Holder: "alice", Body: "Continuing myself"}, 200)
-	runs, handoffs, _ = readTaskHandoffState(t, f)
-	if len(runs) != 1 || runs[0].ID != run1 || runs[0].Holder != "alice" || len(handoffs) != 0 {
-		t.Fatalf("cancel altered active run: runs=%+v handoffs=%+v", runs, handoffs)
+		var status, savedReason string
+		var newRun *int64
+		const query = "select status, reason, new_run_id from run_handoff where id=$1"
+		if err := f.app.db.QueryRow(t.Context(), query, offer.Handoff).Scan(&status, &savedReason, &newRun); err != nil {
+			t.Fatal(err)
+		}
+		if status != tc.status || savedReason != reason || newRun != nil {
+			t.Fatalf("%s: status=%q reason preserved=%v new_run=%v", tc.action, status, savedReason == reason, newRun)
+		}
+		runs, handoffs, _ := readTaskHandoffState(t, f)
+		if len(runs) != 1 || runs[0].ID != run || runs[0].Holder != "alice" || len(handoffs) != 0 {
+			t.Fatalf("%s altered active run: runs=%+v handoffs=%+v", tc.action, runs, handoffs)
+		}
+		write := writeRequest{
+			Rev: f.Rev, Run: run, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path,
+			Branch: "feat/one", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"},
+		}
+		f.preflight(t, write, 200)
+		write.Holder = "bob"
+		f.preflight(t, write, 400)
 	}
 }
 
