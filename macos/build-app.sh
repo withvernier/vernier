@@ -72,6 +72,7 @@ if [[ ${#SWIFT_SOURCES[@]} -eq 0 ]]; then
 fi
 swiftc \
   -O \
+  -D VERNIER_EXTENSIONS \
   -parse-as-library \
   -target "$SWIFT_TARGET" \
   -framework AppKit \
@@ -79,6 +80,10 @@ swiftc \
   -framework UserNotifications \
   "${SWIFT_SOURCES[@]}" \
   -o "$MACOS_BIN"
+
+if [[ -f "$MACOS_DIR/scripts/extract-app-intents.sh" ]]; then
+  bash "$MACOS_DIR/scripts/extract-app-intents.sh" "$MACOS_BIN" "$RESOURCES" "$SWIFT_TARGET" "${SWIFT_SOURCES[@]}"
+fi
 
 sign_item() {
   local target="$1"
@@ -107,12 +112,18 @@ while IFS= read -r -d '' bin_path; do
   fi
 done < <(find "$HELPERS" -type f -perm -111 -print0)
 
-# 3. Sign main app executable, then outer .app bundle (without deprecated --deep).
-sign_item "$MACOS_BIN"
-sign_item "$APP_BUNDLE"
+# 3. Sign nested extensions before sealing the host with the same App Group.
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  echo "Local ad-hoc build: skipping Widget and Share (no App Group)."
+  sign_item "$MACOS_BIN"
+  sign_item "$APP_BUNDLE"
+else
+  source "$MACOS_DIR/scripts/build-extensions.sh"
+  sign_with_extensions
+fi
 
+codesign --verify --deep --strict "$APP_BUNDLE"
 if [[ "$BUNDLE_POSTGRES" == "1" ]]; then
-  codesign --verify --deep --strict "$APP_BUNDLE"
   bash "$MACOS_DIR/scripts/test-bundle-postgres.sh" "$HELPERS/postgres"
 fi
 
