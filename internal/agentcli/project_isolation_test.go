@@ -3,6 +3,7 @@ package agentcli
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -10,7 +11,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func initIsolationGitRepo(t *testing.T) string {
@@ -271,5 +274,160 @@ func TestProjectIsolationAutoRouteAndFailClosedBarrier(t *testing.T) {
 	stOutside, err := cOutside.read(t.Context())
 	if err != nil || stOutside.Project != "proj-a" {
 		t.Fatalf("non-git cwd request failed: project=%q err=%v", stOutside.Project, err)
+	}
+}
+
+func deadLocalPort(t *testing.T) int {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	port := testServerPort(t, srv)
+	srv.Close()
+	return port
+}
+
+func TestPortAutoReResolveOnConnectionRefused(t *testing.T) {
+	origLookup := lookupLivePortFn
+	origBackoffs := portRetryBackoffs
+	t.Cleanup(func() {
+		lookupLivePortFn = origLookup
+		portRetryBackoffs = origBackoffs
+	})
+	portRetryBackoffs = []time.Duration{15 * time.Millisecond, 30 * time.Millisecond}
+
+	t.Setenv("VRN_PORT", "")
+	t.Chdir(t.TempDir())
+
+	deadPort := deadLocalPort(t)
+	var gotBody atomic.Value
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/state":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"project": "proj-relocated",
+				"data":    map[string]any{"rev": 42, "tasks": []any{}, "letters": []any{}},
+				"merges":  []any{},
+				"repos":   map[string]any{},
+			})
+		case "/api/action":
+			raw, _ := io.ReadAll(r.Body)
+			gotBody.Store(string(raw))
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srvB.Close)
+	livePortB := testServerPort(t, srvB)
+
+	// 1. GET /api/state hits dead port initially, then re-resolves to livePortB on retry.
+	var lookups atomic.Int32
+	lookupLivePortFn = func(string) (int, bool) {
+		n := lookups.Add(1)
+		if n == 1 {
+			return deadPort, true
+		}
+		return livePortB, true
+	}
+
+	c := local(defaultDeskPort)
+	t.Cleanup(func() {
+		c.http.CloseIdleConnections()
+		c.stream.CloseIdleConnections()
+	})
+	if !c.autoPort {
+		t.Fatal("expected autoPort=true for unpinned default client")
+	}
+	st, err := c.read(t.Context())
+	if err != nil {
+		t.Fatalf("expected auto re-resolve to succeed on port %d, got err: %v", livePortB, err)
+	}
+	if st.Project != "proj-relocated" || st.Data.Rev != 42 {
+		t.Fatalf("unexpected state after port switch: project=%q rev=%d", st.Project, st.Data.Rev)
+	}
+	wantOrigin := "http://127.0.0.1:" + strconv.Itoa(livePortB)
+	if c.origin != wantOrigin {
+		t.Fatalf("client origin = %q, want %q", c.origin, wantOrigin)
+	}
+
+	// 2. POST /api/action preserves JSON body across connection-refused retry when port moves again.
+	deadPort2 := deadLocalPort(t)
+	lookups.Store(0)
+	lookupLivePortFn = func(string) (int, bool) {
+		n := lookups.Add(1)
+		if n <= 2 {
+			return deadPort2, true
+		}
+		return livePortB, true
+	}
+	cPost := local(defaultDeskPort)
+	t.Cleanup(func() {
+		cPost.http.CloseIdleConnections()
+		cPost.stream.CloseIdleConnections()
+	})
+	payload := []byte(`{"action":"ping","rev":42}`)
+	var reply map[string]any
+	if err := cPost.exchange(t.Context(), payload, &reply); err != nil {
+		t.Fatalf("POST retry after port switch failed: %v", err)
+	}
+	if got, _ := gotBody.Load().(string); got != string(payload) {
+		t.Fatalf("POST body after retry = %q, want %q", got, string(payload))
+	}
+}
+
+func TestPortPinnedDoesNotSwitchOnConnectionRefused(t *testing.T) {
+	origLookup := lookupLivePortFn
+	origBackoffs := portRetryBackoffs
+	t.Cleanup(func() {
+		lookupLivePortFn = origLookup
+		portRetryBackoffs = origBackoffs
+	})
+	portRetryBackoffs = []time.Duration{10 * time.Millisecond, 20 * time.Millisecond}
+
+	t.Chdir(t.TempDir())
+	deadPort := deadLocalPort(t)
+
+	var hitsB atomic.Int32
+	srvB := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hitsB.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"project": "proj-b",
+			"data":    map[string]any{"rev": 9, "tasks": []any{}, "letters": []any{}},
+		})
+	}))
+	t.Cleanup(srvB.Close)
+	livePortB := testServerPort(t, srvB)
+
+	lookupLivePortFn = func(string) (int, bool) {
+		return livePortB, true
+	}
+
+	// Case 1: explicit non-default port via local(deadPort).
+	t.Setenv("VRN_PORT", "")
+	cExplicit := local(deadPort)
+	t.Cleanup(cExplicit.http.CloseIdleConnections)
+	if cExplicit.autoPort {
+		t.Fatal("expected autoPort=false for explicit port")
+	}
+	if _, err := cExplicit.read(t.Context()); err == nil || !isConnectionRefused(err) {
+		t.Fatalf("expected connection refused for pinned port, got: %v", err)
+	}
+	if hitsB.Load() != 0 {
+		t.Fatalf("pinned client must not contact alternate port B, got %d hits", hitsB.Load())
+	}
+
+	// Case 2: VRN_PORT env var pins port even when local(defaultDeskPort) is called.
+	t.Setenv("VRN_PORT", strconv.Itoa(deadPort))
+	cEnv := local(defaultDeskPort)
+	t.Cleanup(cEnv.http.CloseIdleConnections)
+	if cEnv.autoPort {
+		t.Fatal("expected autoPort=false when VRN_PORT is set")
+	}
+	if _, err := cEnv.read(t.Context()); err == nil || !isConnectionRefused(err) {
+		t.Fatalf("expected connection refused for VRN_PORT pinned client, got: %v", err)
+	}
+	if hitsB.Load() != 0 {
+		t.Fatalf("VRN_PORT pinned client must not contact alternate port B, got %d hits", hitsB.Load())
 	}
 }

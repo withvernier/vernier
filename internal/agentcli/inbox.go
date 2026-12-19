@@ -443,6 +443,26 @@ func parseDeliveryFlags(cmd string, args []string) (subscription, string, time.D
 	return sub, cursor, limit, nil
 }
 
+var (
+	watchReconnectInitial = 200 * time.Millisecond
+	watchReconnectMax     = time.Second
+)
+
+func isWatchRetryableError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var network net.Error
+	return errors.As(err, &network) || errors.Is(err, errTemporary) || errors.Is(err, errSSEClosed) || isConnectionRefused(err)
+}
+
+func nextWatchReconnectDelay(cur time.Duration) time.Duration {
+	if cur < watchReconnectInitial {
+		return watchReconnectInitial
+	}
+	return min(cur*2, watchReconnectMax)
+}
+
 func (c client) delivery(ctx context.Context, cmd string, args []string) (object, error) {
 	sub, cursor, limit, err := parseDeliveryFlags(cmd, args)
 	if err != nil {
@@ -457,17 +477,17 @@ func (c client) delivery(ctx context.Context, cmd string, args []string) (object
 	var refresh, sseRetryAt time.Time
 	var last int64
 	var scope string
-	delay := time.Second
+	var reconnectDelay time.Duration
 	for {
 		// A revision is only a wake-up hint. Always read the first snapshot,
 		// and periodically recheck the project even on a quiet port.
 		var rev int64
 		var err error
-		if time.Now().After(refresh) {
+		if !refresh.IsZero() && time.Now().After(refresh) {
 			last = 0
 		}
-		prevLast := last
-		if last > 0 && cmd == "watch" && !time.Now().Before(sseRetryAt) {
+		prevLast, prevOrigin := last, c.origin
+		if last > 0 && cmd == "watch" && reconnectDelay == 0 && !time.Now().Before(sseRetryAt) {
 			waitCtx, waitCancel := context.WithDeadline(ctx, refresh)
 			rev, err = c.waitRevisionEvent(waitCtx, last)
 			waitErr := waitCtx.Err()
@@ -477,14 +497,18 @@ func (c client) delivery(ctx context.Context, cmd string, args []string) (object
 			}
 			switch {
 			case err == nil:
-				delay = time.Second
+				reconnectDelay = 0
 			case waitErr != nil:
 				last, err = 0, nil
 			case errors.Is(err, errSSEUnavailable):
 				sseRetryAt = time.Now().Add(sseUnavailableCooldown)
 				err = c.request(ctx, "GET", "/api/revision", nil, &rev)
 			default:
-				sseRetryAt = time.Now().Add(sseReconnectCooldown)
+				if c.tryReResolvePort() {
+					sseRetryAt = time.Time{}
+				} else {
+					sseRetryAt = time.Now().Add(sseReconnectCooldown)
+				}
 				err = c.request(ctx, "GET", "/api/revision", nil, &rev)
 			}
 		} else if last > 0 {
@@ -508,8 +532,11 @@ func (c client) delivery(ctx context.Context, cmd string, args []string) (object
 				if cmd != "watch" || ready || e != nil {
 					return out, e
 				}
-				last, refresh = s.Data.Rev, time.Now().Add(30*time.Second)
-				if !time.Now().Before(sseRetryAt) && (prevLast == 0 || last != prevLast) {
+				last, refresh, reconnectDelay = s.Data.Rev, time.Now().Add(30*time.Second), 0
+				if c.origin != prevOrigin {
+					sseRetryAt = time.Time{}
+				}
+				if !time.Now().Before(sseRetryAt) && (prevLast == 0 || last != prevLast || c.origin != prevOrigin) {
 					continue
 				}
 			}
@@ -517,19 +544,31 @@ func (c client) delivery(ctx context.Context, cmd string, args []string) (object
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
+		var sleepFor time.Duration
 		if err != nil {
-			var network net.Error
-			if cmd != "watch" || !(errors.As(err, &network) || errors.Is(err, errTemporary)) {
+			if cmd != "watch" || !isWatchRetryableError(err) {
 				return nil, err
 			}
-			last, delay = 0, min(delay*2, 8*time.Second)
+			if c.tryReResolvePort() {
+				sseRetryAt = time.Time{}
+			}
+			reconnectDelay = nextWatchReconnectDelay(reconnectDelay)
+			sleepFor = reconnectDelay
 		} else {
-			delay = time.Second
+			rebound := c.origin != prevOrigin
+			wasReconnecting := reconnectDelay > 0
+			reconnectDelay = 0
+			if rebound || wasReconnecting {
+				sseRetryAt = time.Time{}
+				continue
+			}
+			sleepFor = time.Second
 		}
-		select {
-		case <-ctx.Done():
+		if sleepWithContext(ctx, sleepFor) != nil {
 			return nil, ctx.Err()
-		case <-time.After(delay):
+		}
+		if cmd == "watch" && reconnectDelay > 0 && c.tryReResolvePort() {
+			sseRetryAt = time.Time{}
 		}
 	}
 }

@@ -12,16 +12,16 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 )
 
 type client struct {
-	origin string
-	actor  string
-	bearer string
-	http   *http.Client
-	stream *http.Client
+	origin   string
+	actor    string
+	bearer   string
+	autoPort bool
+	http     *http.Client
+	stream   *http.Client
 }
 
 func local(port int) client {
@@ -29,27 +29,20 @@ func local(port int) client {
 }
 
 func localWithActor(port int, actor string) client {
-	port = resolveLocalClientPort(port)
-	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resolvedPort, pinned := resolveLocalClientPort(port)
 	bearer := ""
 	if actor == "operator" {
 		bearer = loadOperatorBearerToken()
 	}
-	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
+	origin := fmt.Sprintf("http://127.0.0.1:%d", resolvedPort)
+	httpClient, streamClient := buildDeskHTTPClients(origin)
 	return client{
-		origin: origin,
-		actor:  actor,
-		bearer: bearer,
-		http: &http.Client{
-			Timeout:       15 * time.Second,
-			Transport:     newRepoGuardTransport(origin, &http.Transport{Proxy: nil}),
-			CheckRedirect: noRedirect,
-		},
-		stream: &http.Client{
-			Timeout:       0,
-			Transport:     newRepoGuardTransport(origin, &http.Transport{Proxy: nil}),
-			CheckRedirect: noRedirect,
-		},
+		origin:   origin,
+		actor:    actor,
+		bearer:   bearer,
+		autoPort: !pinned,
+		http:     httpClient,
+		stream:   streamClient,
 	}
 }
 
@@ -68,7 +61,7 @@ var errTemporary = errors.New("временная ошибка Vernier")
 
 var stale = errors.New("снимок устарел, заново прочитайте brief или show и сверьте изменения")
 
-func (c client) exchange(ctx context.Context, data []byte, result any) error {
+func (c *client) exchange(ctx context.Context, data []byte, result any) error {
 	method, path := "GET", "/api/state"
 	if data != nil {
 		method, path = "POST", "/api/action"
@@ -76,11 +69,11 @@ func (c client) exchange(ctx context.Context, data []byte, result any) error {
 	return c.request(ctx, method, path, data, result)
 }
 
-func (c client) request(ctx context.Context, method, path string, data []byte, result any) error {
+func (c *client) request(ctx context.Context, method, path string, data []byte, result any) error {
 	return c.requestForPart(ctx, method, path, data, result, "")
 }
 
-func (c client) requestForPart(ctx context.Context, method, path string, data []byte, result any, part string) error {
+func (c *client) requestForPart(ctx context.Context, method, path string, data []byte, result any, part string) error {
 	res, err := c.doDesk(ctx, method, path, data, "")
 	if err != nil {
 		return unwrapProjectIsolationError(err)
@@ -160,7 +153,7 @@ func sanitizeReasonText(raw string) string {
 	return strings.Join(strings.Fields(text), " ")
 }
 
-func (c client) requestSearch(ctx context.Context, payload []byte) (searchResponse, error) {
+func (c *client) requestSearch(ctx context.Context, payload []byte) (searchResponse, error) {
 	res, err := c.doDesk(ctx, http.MethodPost, "/api/search", payload, "")
 	if err != nil {
 		return searchResponse{}, unwrapProjectIsolationError(err)
@@ -201,7 +194,7 @@ func (c client) requestSearch(ctx context.Context, payload []byte) (searchRespon
 	}
 }
 
-func (c client) requestLegacyFind(ctx context.Context, payload []byte) (searchResponse, error) {
+func (c *client) requestLegacyFind(ctx context.Context, payload []byte) (searchResponse, error) {
 	res, err := c.doDesk(ctx, http.MethodPost, "/api/find", payload, "")
 	if err != nil {
 		return searchResponse{}, unwrapProjectIsolationError(err)
@@ -273,7 +266,7 @@ func fallbackSearchStatus(code int) searchResponse {
 	}
 }
 
-func (c client) read(ctx context.Context) (state, error) {
+func (c *client) read(ctx context.Context) (state, error) {
 	var s state
 	if e := c.exchange(ctx, nil, &s); e != nil {
 		return state{}, e
@@ -541,7 +534,7 @@ func (c client) fetchJournal(ctx context.Context, basePath string, p journalQuer
 	return c.request(ctx, http.MethodGet, path, nil, out)
 }
 
-func (c client) requestWithProblem(ctx context.Context, method, path string, data []byte, out any) error {
+func (c *client) requestWithProblem(ctx context.Context, method, path string, data []byte, out any) error {
 	res, err := c.doDesk(ctx, method, path, data, "")
 	if err != nil {
 		return unwrapProjectIsolationError(err)
