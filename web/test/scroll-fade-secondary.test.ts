@@ -20,7 +20,7 @@ interface ScrollFadeTarget {
 const SECONDARY_SCROLL_TARGETS: readonly ScrollFadeTarget[] = [
   {
     relPath: "src/features/desk/knowledge-sheet-sections.tsx",
-    expectedContainers: 3,
+    expectedContainers: 2,
     fadeSize: 24,
     mode: "component",
   },

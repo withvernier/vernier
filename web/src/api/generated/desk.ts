@@ -151,6 +151,8 @@ import type {
   TelemetryCreateRequest,
   TelemetryListResponse,
   TelemetryRecord,
+  UniversalSearchRequest,
+  UniversalSearchResponse,
   WaveSpawnRequest,
   WaveSpawnResponse,
   WaveStatusResponse,
@@ -7193,6 +7195,78 @@ export const usePostSearch = <TError = ErrorModel,
       > => {
 
       const mutationOptions = getPostSearchMutationOptions(options);
+
+      return useMutation(mutationOptions, queryClient);
+    }
+    
+/**
+ * @summary Unified operator-only search across docs, ADRs, OpenSpec, tasks, zones, C4, and code
+ */
+export const getPostSearchUniversalUrl = () => {
+
+
+  
+
+  return `/api/search/universal`
+}
+
+export const postSearchUniversal = async (universalSearchRequest: UniversalSearchRequest, options?: RequestInit): Promise<UniversalSearchResponse> => {
+  
+  return deskFetch<UniversalSearchResponse>(getPostSearchUniversalUrl(),
+  {      
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      universalSearchRequest,)
+  }
+);}
+
+
+
+
+export const getPostSearchUniversalMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postSearchUniversal>>, TError,{data: UniversalSearchRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postSearchUniversal>>, TError,{data: UniversalSearchRequest}, TContext> => {
+
+const mutationKey = ['postSearchUniversal'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+      
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postSearchUniversal>>, {data: UniversalSearchRequest}> = (props) => {
+          const {data} = props ?? {};
+
+          return  postSearchUniversal(data,requestOptions)
+        }
+
+        
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostSearchUniversalMutationResult = NonNullable<Awaited<ReturnType<typeof postSearchUniversal>>>
+    export type PostSearchUniversalMutationBody = UniversalSearchRequest
+    export type PostSearchUniversalMutationError = ErrorModel
+
+    /**
+ * @summary Unified operator-only search across docs, ADRs, OpenSpec, tasks, zones, C4, and code
+ */
+export const usePostSearchUniversal = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postSearchUniversal>>, TError,{data: UniversalSearchRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postSearchUniversal>>,
+        TError,
+        {data: UniversalSearchRequest},
+        TContext
+      > => {
+
+      const mutationOptions = getPostSearchUniversalMutationOptions(options);
 
       return useMutation(mutationOptions, queryClient);
     }
