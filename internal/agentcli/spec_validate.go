@@ -2,6 +2,8 @@ package agentcli
 
 import (
 	"fmt"
+	"io"
+	"strings"
 
 	"vernier/internal/openspec"
 )
@@ -24,31 +26,81 @@ func loadCatalogOrRemediation(dir, key, okField string) (openspec.Catalog, objec
 	return openspec.Catalog{}, payload, wrapped
 }
 
+func parseSpecValidateArgs(args []string) (key string, asText bool, err error) {
+	for _, arg := range args {
+		switch arg {
+		case "-text", "--text":
+			asText = true
+		default:
+			if strings.HasPrefix(arg, "-") {
+				return "", false, fmt.Errorf("%s", usage)
+			}
+			if key != "" || arg == "" {
+				return "", false, fmt.Errorf("%s", usage)
+			}
+			key = arg
+		}
+	}
+	return key, asText, nil
+}
+
+func runSpecValidateCLI(args []string, out io.Writer, pretty bool) error {
+	key, asText, err := parseSpecValidateArgs(args)
+	if err != nil {
+		return err
+	}
+	report, payload, valErr := specValidateWithReport(".", key)
+	if valErr != nil {
+		if asText {
+			_, _ = fmt.Fprintf(out, "spec validate: valid=false error=%s\n", valErr.Error())
+			return valErr
+		}
+		if payload != nil {
+			_ = encodeJSON(out, payload, pretty)
+		}
+		return valErr
+	}
+	if asText {
+		_, err = io.WriteString(out, openspec.FormatValidationReportText(report))
+		return err
+	}
+	return encodeJSON(out, payload, pretty)
+}
+
 func specValidateCommand(root, key string) (object, error) {
+	_, payload, err := specValidateWithReport(root, key)
+	return payload, err
+}
+
+func specValidateWithReport(root, key string) (openspec.ValidationReport, object, error) {
 	if key != "" && !openspec.IsValidChangeSlug(key) {
 		baseErr := fmt.Errorf("%s: некорректное имя изменения", key)
-		return nil, openspec.WrapRemediation(baseErr, openspec.RemediationForSpecValidate(key, baseErr))
+		return openspec.ValidationReport{}, nil, openspec.WrapRemediation(baseErr, openspec.RemediationForSpecValidate(key, baseErr))
 	}
 	catalog, failPayload, err := loadCatalogOrRemediation(root, key, "valid")
 	if err != nil {
-		return failPayload, err
+		return openspec.ValidationReport{}, failPayload, err
 	}
 	warnings, err := openspec.ValidateAcceptedADRPaths(root, catalog.ADRs)
 	if err != nil {
-		return specValidateFail(key, "valid", err)
+		payload, wrapped := specValidateFail(key, "valid", err)
+		return openspec.ValidationReport{}, payload, wrapped
 	}
 	changes := catalog.Changes
 	if key != "" {
 		changes = []string{key}
 	}
+	bundles := make([]openspec.Bundle, 0, len(changes))
 	for _, name := range changes {
-		b, err := openspec.Change(root, name, "")
-		if err == nil {
-			err = openspec.ValidateBundleTests(root, b)
+		b, cerr := openspec.Change(root, name, "")
+		if cerr == nil {
+			cerr = openspec.ValidateBundleTests(root, b)
 		}
-		if err != nil {
-			return specValidateFail(name, "valid", fmt.Errorf("%s: %w", name, err))
+		if cerr != nil {
+			payload, wrapped := specValidateFail(name, "valid", fmt.Errorf("%s: %w", name, cerr))
+			return openspec.ValidationReport{}, payload, wrapped
 		}
+		bundles = append(bundles, b)
 	}
 	total, scenarios := 0, 0
 	for _, s := range catalog.Specs {
@@ -57,18 +109,32 @@ func specValidateCommand(root, key string) (object, error) {
 			scenarios += len(r.Scenarios)
 		}
 	}
+	mediation := openspec.AuditADRMediationWithBundles(catalog, bundles)
+	report := openspec.ValidationReport{
+		Valid:        true,
+		Specs:        len(catalog.Specs),
+		Requirements: total,
+		Scenarios:    scenarios,
+		ADRs:         len(catalog.ADRs),
+		Components:   len(catalog.Architecture.Components),
+		Traces:       len(catalog.Architecture.Traces),
+		Changes:      len(changes),
+		ADRMediation: mediation,
+		Warnings:     warnings,
+	}
 	out := object{
-		"valid":        true,
-		"specs":        len(catalog.Specs),
-		"requirements": total,
-		"scenarios":    scenarios,
-		"adrs":         len(catalog.ADRs),
-		"components":   len(catalog.Architecture.Components),
-		"traces":       len(catalog.Architecture.Traces),
-		"changes":      len(changes),
+		"valid":         report.Valid,
+		"specs":         report.Specs,
+		"requirements":  report.Requirements,
+		"scenarios":     report.Scenarios,
+		"adrs":          report.ADRs,
+		"components":    report.Components,
+		"traces":        report.Traces,
+		"changes":       report.Changes,
+		"adr_mediation": report.ADRMediation,
 	}
 	if len(warnings) > 0 {
 		out["warnings"] = warnings
 	}
-	return out, nil
+	return report, out, nil
 }

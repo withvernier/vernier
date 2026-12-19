@@ -254,9 +254,23 @@ func archCheckCommand(args []string) (object, error) {
 		if err != nil {
 			return nil, err
 		}
+		ratchet, err := checkNewComponentADRRatchetGit(context.Background(), *dir, *baseRef, catalog)
+		if err != nil {
+			return nil, err
+		}
 		out := formatReflexionOutput(catalog.Architecture, report, *strict, *full || *verbose)
+		if !ratchet.OK {
+			out["adr_mediation_ratchet"] = ratchet
+		}
 		if !*reportOnly && !report.OK {
 			return out, fmt.Errorf("обнаружены расхождения архитектуры (divergences): %d", len(report.Divergences))
+		}
+		if *strict && !*reportOnly && !ratchet.OK {
+			out["ok"] = false
+			if out["remediation"] == nil && ratchet.Remediation != nil {
+				out["remediation"] = ratchet.Remediation
+			}
+			return out, fmt.Errorf("нарушение ADR-медиации (brownfield ratchet): новые C4-компоненты без активного ADR: %s", strings.Join(ratchet.NewUnmediatedComponents, ", "))
 		}
 		return out, nil
 	}

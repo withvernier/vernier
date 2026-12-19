@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [ui-kit, ui-desk, ui-hq, macos-shell, agent, desk]
+affects_c4: [ui-kit, ui-desk, ui-hq, macos-shell, agent, desk, skill-catalog]
 capabilities: [mail, work-review, spec-governance, agent-inbox]
 ---
 

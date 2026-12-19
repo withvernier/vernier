@@ -222,6 +222,9 @@ type SpecCmd struct {
 }
 
 func (c *SpecCmd) Run(r *cliContext) error {
+	if len(c.Args) > 0 && c.Args[0] == "validate" {
+		return runSpecValidateCLI(c.Args[1:], r.out, r.pretty)
+	}
 	res, err := catalogCommand("spec", c.Args)
 	return r.writeJSON(res, err)
 }
@@ -443,6 +446,7 @@ var legacyBoolFlags = map[string]bool{
 	"shadow":     true,
 	"summary":    true,
 	"tests":      true,
+	"text":       true,
 	"toc":        true,
 	"warn-only":  true,
 	"worktree":   true,

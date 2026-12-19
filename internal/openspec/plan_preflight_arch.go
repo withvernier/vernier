@@ -11,9 +11,8 @@ func checkMissingC4Manifest(repoDir string, idx *repoTreeIndex, parts []PlanPref
 	if err != nil || len(arch.Components) == 0 {
 		return nil
 	}
-	if planCoversManifest(parts) {
-		return nil
-	}
+	coversManifest := planCoversManifest(parts)
+	coversADR := planCoversADR(parts)
 
 	var warnings []PlanPreflightWarning
 	for _, part := range parts {
@@ -35,13 +34,23 @@ func checkMissingC4Manifest(repoDir string, idx *repoTreeIndex, parts []PlanPref
 			}
 			if len(ResolvePathHints(arch, []string{clean})) == 0 {
 				reportedNewDir[dir] = true
-				warnings = append(warnings, PlanPreflightWarning{
-					Code:       "missing_c4_manifest",
-					Part:       part.Part,
-					Path:       raw,
-					Message:    fmt.Sprintf("Проверка C4: новый каталог %s/ не принадлежит ни одному C4-компоненту, а openspec/architecture.yaml отсутствует в -path — риск провала arch check -reflexion -strict", dir),
-					Suggestion: "добавьте openspec/architecture.yaml в -path плана и обновите карту C4",
-				})
+				if !coversManifest {
+					warnings = append(warnings, PlanPreflightWarning{
+						Code:       "missing_c4_manifest",
+						Part:       part.Part,
+						Path:       raw,
+						Message:    fmt.Sprintf("Проверка C4: новый каталог %s/ не принадлежит ни одному C4-компоненту, а openspec/architecture.yaml отсутствует в -path — риск провала arch check -reflexion -strict", dir),
+						Suggestion: "добавьте openspec/architecture.yaml в -path плана и обновите карту C4",
+					})
+				} else if !coversADR {
+					warnings = append(warnings, PlanPreflightWarning{
+						Code:       "missing_adr_for_c4",
+						Part:       part.Part,
+						Path:       raw,
+						Message:    fmt.Sprintf("Проверка ADR-медиации: новый каталог %s/ и openspec/architecture.yaml в плане без пути в docs/adr/ — новый C4-компонент без активного ADR не пройдёт arch check -reflexion -strict", dir),
+						Suggestion: "добавьте docs/adr/ADR-NNNN-*.md в -path плана и укажите новый компонент в affects_c4 активного ADR",
+					})
+				}
 			}
 		}
 
@@ -54,6 +63,18 @@ func planCoversManifest(parts []PlanPreflightPart) bool {
 		for _, raw := range part.Paths {
 			clean, isDir := normalizePreflightPath(raw)
 			if clean == manifest || (isDir && (clean == "openspec" || strings.HasPrefix(manifest, clean+"/"))) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func planCoversADR(parts []PlanPreflightPart) bool {
+	for _, part := range parts {
+		for _, raw := range part.Paths {
+			clean, isDir := normalizePreflightPath(raw)
+			if clean == "docs/adr" || strings.HasPrefix(clean, "docs/adr/") || (isDir && clean == "docs") {
 				return true
 			}
 		}

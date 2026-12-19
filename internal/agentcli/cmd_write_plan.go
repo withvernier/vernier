@@ -202,6 +202,9 @@ func (c *PlanCmd) Run(r *cliContext) error {
 	if len(p.impact) > 0 {
 		msg["impact"] = p.impact
 	}
+	if err := checkPlanArchitectureRatchet(r.ctx, s, t, p.draftDir, rows); err != nil {
+		return err
+	}
 	warnings := detectBroadPlanPathWarnings(s, t, rows)
 	return postPlanAction(r, effectiveWriteRev(s, p.rev), t, msg, warnings)
 }
