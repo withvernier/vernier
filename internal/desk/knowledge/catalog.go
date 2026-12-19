@@ -57,6 +57,18 @@ func (c *Cache) BuildCount() int64 {
 	return c.builds
 }
 
+// Read resolves the selected branch once so the cache key and snapshot
+// always refer to the same commit, even if the branch moves during a load.
+func (c *Cache) Read(ctx context.Context, repo gitcheck.Repository, checkNoSecrets SecretCheck) (KnowledgeResponse, error) {
+	sha, err := repo.Head(ctx, repo.Branch)
+	if err != nil {
+		return KnowledgeResponse{}, huma.Error503ServiceUnavailable("Целевая ветка Git недоступна.")
+	}
+	return c.GetOrLoad(ctx, repo, sha, func(loadCtx context.Context) (KnowledgeResponse, error) {
+		return BuildSnapshot(loadCtx, repo, sha, checkNoSecrets)
+	})
+}
+
 // GetOrLoad coalesces readers for the same repository, branch and commit.
 // Local shadow files also invalidate the key. A canceled caller stops waiting
 // without interrupting the load shared by other readers.
