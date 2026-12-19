@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 	"vernier/internal/rag"
@@ -26,11 +27,6 @@ const (
 	hybridEmbedBatchSize     = 16
 	defaultHybridEmbedBudget = 2500 * time.Millisecond
 )
-
-type chunkKey struct {
-	path  string
-	index int
-}
 
 // searchHybridLocal indexes confirmed target-branch documents into PostgreSQL 17 and runs
 // lexical (Russian + English tsvector + optional pg_trgm) + optional vector RRF ranking.
@@ -74,16 +70,13 @@ func (a *App) searchHybridLocal(ctx context.Context, repo gitcheck.Repository, s
 		return chunks, nil
 	}
 
-	merged := make(map[chunkKey]rag.RankedCandidate, len(lexical)+hybridCandidateLimit)
-	for _, c := range lexical {
-		merged[chunkKey{path: c.Chunk.Path, index: c.Chunk.ChunkIndex}] = c
-	}
+	candidates := knowledge.HybridCandidates{Lexical: lexical}
 	if len(lexical) < hybridResultLimit {
 		loadedChunks, loadErr := ensureChunks()
 		if loadErr != nil {
 			return rag.SearchResult{}, syncIssues, loadErr
 		}
-		mergeTrigramFallback(merged, loadedChunks, query, len(lexical))
+		candidates.Trigrams = rag.RankUnicodeTrigrams(loadedChunks, query, hybridCandidateLimit)
 	}
 
 	mode := rag.ModeLexical
@@ -109,16 +102,7 @@ func (a *App) searchHybridLocal(ctx context.Context, repo gitcheck.Repository, s
 			} else {
 				reason = "Выполнен встроенный гибридный поиск PostgreSQL (FTS + эмбеддинги + RRF)."
 			}
-			for _, vc := range vecCandidates {
-				key := chunkKey{path: vc.Chunk.Path, index: vc.Chunk.ChunkIndex}
-				if existing, ok := merged[key]; ok {
-					existing.VectorRank = vc.VectorRank
-					existing.VectorScore = vc.VectorScore
-					merged[key] = existing
-				} else {
-					merged[key] = vc
-				}
-			}
+			candidates.Vectors = vecCandidates
 		case inProgress:
 			degraded = true
 			reason = "Индексация эмбеддингов выполняется в фоне; показан быстрый лексический поиск PostgreSQL. Повторите запрос через несколько секунд."
@@ -143,58 +127,15 @@ func (a *App) searchHybridLocal(ctx context.Context, repo gitcheck.Repository, s
 		Scope: scope, Backend: rag.BackendLocalHybrid, Mode: mode,
 		Degraded: degraded, Reason: reason,
 	}
-	return formatHybridSearchResult(result, merged, issues, query), issues, nil
-}
-
-func formatHybridSearchResult(result rag.SearchResult, merged map[chunkKey]rag.RankedCandidate, issues []SearchIssue, query string) rag.SearchResult {
-	pool := make([]rag.RankedCandidate, 0, len(merged))
-	for _, c := range merged {
-		pool = append(pool, c)
-	}
-	fused := rag.FuseHybridRRF(pool, len(pool))
-	selected := deduplicateRankedCandidates(fused, hybridResultLimit, hybridMaxHitsPerURI)
-	hits := make([]rag.Hit, 0, len(selected))
-	for _, item := range selected {
-		hit := rag.FormatChunkHit(item.Chunk, item.FusedScore, query)
-		if snippet := buildInformativeChunkSnippet(item.Chunk, query); snippet != "" {
-			hit.Abstract = snippet
-		}
-		hits = append(hits, hit)
-	}
-
-	result.Hits = hits
+	result.Hits = candidates.Hits(query, hybridResultLimit, hybridMaxHitsPerURI)
 	result.Status = rag.StatusOK
-	if len(hits) == 0 {
+	if len(result.Hits) == 0 {
 		result.Status = rag.StatusNoMatches
 		if !inProgressIssue(issues) {
 			result.Reason = "Совпадений в локальном гибридном индексе не найдено."
 		}
 	}
-	return result
-}
-
-func deduplicateRankedCandidates(candidates []rag.RankedCandidate, limit, maxPerURI int) []rag.RankedCandidate {
-	if limit <= 0 || len(candidates) == 0 {
-		return nil
-	}
-	if maxPerURI <= 0 {
-		return candidates[:min(len(candidates), limit)]
-	}
-	out := make([]rag.RankedCandidate, 0, min(len(candidates), limit))
-	counts := make(map[string]int, limit)
-	for _, c := range candidates {
-		if c.Chunk.URI != "" && counts[c.Chunk.URI] >= maxPerURI {
-			continue
-		}
-		if c.Chunk.URI != "" {
-			counts[c.Chunk.URI]++
-		}
-		out = append(out, c)
-		if len(out) >= limit {
-			break
-		}
-	}
-	return out
+	return result, issues, nil
 }
 
 func inProgressIssue(issues []SearchIssue) bool {
