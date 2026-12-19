@@ -299,3 +299,238 @@ func TestRunPlanPreflightIntegrationSize(t *testing.T) {
 		t.Fatalf("size warnings %v, want %v", got, warn)
 	}
 }
+
+func setupDepsPreflightFixtureRepo(t *testing.T, syncedOpenAPI bool) string {
+	t.Helper()
+	dir := t.TempDir()
+	req := `["date","rev","priorities","active_runs","telemetry","merges","zones"]`
+	extraProps := ""
+	if syncedOpenAPI {
+		req = `["date","rev","priorities","active_runs","telemetry","merges","zones","return_codes","stage_latencies"]`
+		extraProps = `,"return_codes":{"type":"object"},"stage_latencies":{"type":"object"}`
+	}
+	writeTestFiles(t, dir, map[string]string{
+		"internal/desk/api_metrics.go": `package desk
+import (
+	"context"
+	"github.com/danielgtaylor/huma/v2"
+)
+func init() { RegisterFeatureAPI("metrics", registerMetricsAPI) }
+type OptimizationMetricsResponse struct {
+	Window string ` + "`json:\"window\"`" + `
+	Score  int    ` + "`json:\"score\"`" + `
+}
+type metricsOut struct { Body OptimizationMetricsResponse }
+func registerMetricsAPI(api huma.API, _ string) {
+	huma.Register(api, huma.Operation{Path: "/api/metrics/optimization"}, func(ctx context.Context, _ *struct{}) (*metricsOut, error) {
+		res, err := (&App{}).buildOptimizationMetrics(ctx)
+		return &metricsOut{Body: res}, err
+	})
+}
+`,
+		"internal/desk/metrics_optimization.go": `package desk
+import "context"
+type App struct{}
+func (a *App) buildOptimizationMetrics(_ context.Context) (OptimizationMetricsResponse, error) {
+	return OptimizationMetricsResponse{Window: "7d", Score: 99}, nil
+}
+`,
+		"internal/desk/plan_preflight.go": `package desk
+const sharedCheckScenarioCode = "shared_check_scenario"
+`,
+		"internal/desk/work_auto_accept.go": `package desk
+func isBlockingCode(code string) bool { return code != sharedCheckScenarioCode }
+`,
+		"internal/desk/day_summary.go": `package desk
+type daySummaryResponse struct {
+	Date           string ` + "`json:\"date\"`" + `
+	Rev            int64  ` + "`json:\"rev\"`" + `
+	Priorities     []int  ` + "`json:\"priorities\"`" + `
+	ActiveRuns     []int  ` + "`json:\"active_runs\"`" + `
+	Telemetry      int    ` + "`json:\"telemetry\"`" + `
+	Merges         int    ` + "`json:\"merges\"`" + `
+	Zones          int    ` + "`json:\"zones\"`" + `
+	ReturnCodes    int    ` + "`json:\"return_codes\"`" + `
+	StageLatencies int    ` + "`json:\"stage_latencies\"`" + `
+}
+func buildDaySummary() daySummaryResponse { return daySummaryResponse{} }
+`,
+		"internal/desk/api_zones.go": `package desk
+import (
+	"context"
+	"github.com/danielgtaylor/huma/v2"
+)
+type daySummaryOut struct { Body daySummaryResponse }
+func registerZonesAPI(api huma.API) {
+	huma.Register(api, huma.Operation{Path: "/api/day"}, func(_ context.Context, _ *struct{}) (*daySummaryOut, error) {
+		return &daySummaryOut{Body: buildDaySummary()}, nil
+	})
+}
+`,
+		"internal/desk/zones_test.go": `package desk
+import "testing"
+func TestZones(t *testing.T) { _ = daySummaryResponse{Date: "2026-12-18"} }
+`,
+		"internal/desk/internal_helper.go": `package desk
+type localScratch struct { key string }
+func trimScratch(s string) string { return localScratch{key: s}.key }
+`,
+		"docs/notes.md": "# Notes\n",
+		"web/openapi.json": `{"components":{"schemas":{
+			"OptimizationMetricsResponse":{"properties":{"window":{"type":"string"},"score":{"type":"integer"}},"required":["window","score"]},
+			"DaySummaryResponse":{"properties":{"date":{"type":"string"},"rev":{"type":"integer"},"priorities":{"type":"array"},"active_runs":{"type":"array"},"telemetry":{"type":"object"},"merges":{"type":"object"},"zones":{"type":"object"}` + extraProps + `},"required":` + req + `}
+		}}}`,
+		"web/src/api/generated/desk.ts":                     "export const getDaySummary = () => {};\n",
+		"web/src/api/generated/model/daySummaryResponse.ts": "export interface DaySummaryResponse { date: string; rev: number; priorities: unknown[]; active_runs: unknown[]; telemetry: object; merges: object; zones: object; }\n",
+		"web/test/app-stream-regression.test.tsx":           `const summary = { active_runs: [], date: "2026-12-17", merges: {}, priorities: [], rev: 1, telemetry: {}, zones: {} };`,
+		"web/test/coordinator.test.tsx":                     `const daySummary = { date: "2026-12-17", rev: 42, priorities: [], telemetry: {}, zones: {}, active_runs: [], merges: {} };`,
+		"web/test/unrelated.test.tsx":                       `const badge = { label: "ok", color: "blue" };`,
+	})
+	return dir
+}
+
+func collectDepCandidates(warnings []PlanPreflightWarning) ([]string, string) {
+	var cands []string
+	var msgs []string
+	for _, w := range warnings {
+		if w.Code == "missing_coupled_paths" && strings.HasPrefix(w.Message, "Проверка зависимостей:") {
+			cands = append(cands, w.Candidates...)
+			msgs = append(msgs, w.Message)
+		}
+	}
+	return cands, strings.Join(msgs, "\n")
+}
+
+func TestRunPlanPreflightReport3GoTypesAndAPIHandlers(t *testing.T) {
+	repo := setupDepsPreflightFixtureRepo(t, false)
+	origPaths := []string{"internal/desk/metrics_optimization.go", "internal/desk/plan_preflight.go"}
+	parts := []PlanPreflightPart{{Part: "R1", Paths: slices.Clone(origPaths)}}
+
+	warnings := RunPlanPreflight(repo, parts, PlanPreflightOptions{})
+	cands, combined := collectDepCandidates(warnings)
+
+	for _, want := range []string{
+		"internal/desk/api_metrics.go",
+		"internal/desk/work_auto_accept.go",
+		"web/openapi.json",
+		"web/src/api/generated/",
+	} {
+		if !slices.Contains(cands, want) {
+			t.Fatalf("Report #3 regression: missing expected candidate %q in %v\nmessages:\n%s", want, cands, combined)
+		}
+	}
+	for _, token := range []string{"OptimizationMetricsResponse", "sharedCheckScenarioCode"} {
+		if !strings.Contains(combined, token) {
+			t.Fatalf("expected dependency explanation to mention %q, got:\n%s", token, combined)
+		}
+	}
+	if !slices.Equal(parts[0].Paths, origPaths) {
+		t.Fatalf("preflight must never auto-expand paths: got %v, want %v", parts[0].Paths, origPaths)
+	}
+}
+
+func TestRunPlanPreflightReport8OpenAPIRequiredFieldsAndFixtures(t *testing.T) {
+	repo := setupDepsPreflightFixtureRepo(t, false)
+
+	// 1. Report #8 exact scenario: regenerating web/openapi.json + web/src/api/generated/
+	// picks up un-synced required fields return_codes and stage_latencies from day_summary.go.
+	wDrift := RunPlanPreflight(repo, []PlanPreflightPart{
+		{Part: "R1", Paths: []string{"web/openapi.json", "web/src/api/generated/"}},
+	}, PlanPreflightOptions{})
+	driftCands, driftMsg := collectDepCandidates(wDrift)
+	for _, want := range []string{
+		"internal/desk/day_summary.go",
+		"web/test/app-stream-regression.test.tsx",
+		"web/test/coordinator.test.tsx",
+	} {
+		if !slices.Contains(driftCands, want) {
+			t.Fatalf("Report #8 drift: missing %q in %v\nmessages:\n%s", want, driftCands, driftMsg)
+		}
+	}
+	if !strings.Contains(driftMsg, "return_codes") || !strings.Contains(driftMsg, "stage_latencies") {
+		t.Fatalf("Report #8 drift explanation must list un-synced required fields, got:\n%s", driftMsg)
+	}
+	if slices.Contains(driftCands, "web/test/unrelated.test.tsx") {
+		t.Fatalf("unrelated web test must not be flagged: %v", driftCands)
+	}
+
+	// 2. Direct Go DTO edit without API handler, OpenAPI/Orval, Go test, or web fixtures.
+	wGo := RunPlanPreflight(repo, []PlanPreflightPart{
+		{Part: "R1", Paths: []string{"internal/desk/day_summary.go"}},
+	}, PlanPreflightOptions{})
+	goCands, goMsg := collectDepCandidates(wGo)
+	for _, want := range []string{
+		"internal/desk/api_zones.go",
+		"internal/desk/zones_test.go",
+		"web/openapi.json",
+		"web/src/api/generated/",
+		"web/test/app-stream-regression.test.tsx",
+		"web/test/coordinator.test.tsx",
+	} {
+		if !slices.Contains(goCands, want) {
+			t.Fatalf("Report #8 Go edit: missing %q in %v\nmessages:\n%s", want, goCands, goMsg)
+		}
+	}
+
+	// 3. OpenAPI <-> Orval symmetry when only one side is declared.
+	wSpecOnly, _ := collectDepCandidates(RunPlanPreflight(repo, []PlanPreflightPart{
+		{Part: "R1", Paths: []string{"web/openapi.json"}},
+	}, PlanPreflightOptions{}))
+	if !slices.Contains(wSpecOnly, "web/src/api/generated/") {
+		t.Fatalf("editing web/openapi.json without Orval dir must suggest web/src/api/generated/, got %v", wSpecOnly)
+	}
+	wOrvalOnly, _ := collectDepCandidates(RunPlanPreflight(repo, []PlanPreflightPart{
+		{Part: "R1", Paths: []string{"web/src/api/generated/"}},
+	}, PlanPreflightOptions{}))
+	if !slices.Contains(wOrvalOnly, "web/openapi.json") {
+		t.Fatalf("editing web/src/api/generated/ without spec must suggest web/openapi.json, got %v", wOrvalOnly)
+	}
+}
+
+func TestRunPlanPreflightDepsNegativeNoSpuriousWarnings(t *testing.T) {
+	syncedRepo := setupDepsPreflightFixtureRepo(t, true)
+
+	cases := []struct {
+		name  string
+		paths []string
+	}{
+		{
+			name: "all_exact_dependents_covered",
+			paths: []string{
+				"internal/desk/day_summary.go",
+				"internal/desk/api_zones.go",
+				"internal/desk/zones_test.go",
+				"web/openapi.json",
+				"web/src/api/generated/",
+				"web/test/app-stream-regression.test.tsx",
+				"web/test/coordinator.test.tsx",
+			},
+		},
+		{
+			name:  "enclosing_directories_cover_all_dependents",
+			paths: []string{"internal/desk/", "web/"},
+		},
+		{
+			name:  "internal_unreferenced_helper",
+			paths: []string{"internal/desk/internal_helper.go"},
+		},
+		{
+			name:  "leaf_doc_and_test_files",
+			paths: []string{"docs/notes.md", "web/test/unrelated.test.tsx"},
+		},
+		{
+			name:  "synced_openapi_and_orval_without_drift",
+			paths: []string{"web/openapi.json", "web/src/api/generated/"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			warnings := RunPlanPreflight(syncedRepo, []PlanPreflightPart{{Part: "R1", Paths: tc.paths}}, PlanPreflightOptions{})
+			cands, msg := collectDepCandidates(warnings)
+			if len(cands) != 0 {
+				t.Fatalf("expected 0 dependency warnings for %s, got candidates %v:\n%s", tc.name, cands, msg)
+			}
+		})
+	}
+}

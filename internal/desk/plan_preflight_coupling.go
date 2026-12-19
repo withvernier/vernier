@@ -29,10 +29,7 @@ func gitPreflightWarnings(ctx context.Context, repoPath string, part openspec.Pl
 		return nil
 	}
 
-	var suggestions []string
-	for _, warning := range policy {
-		suggestions = append(suggestions, warning.Candidates...)
-	}
+	suggestions := collectCoveredCouplingSuggestions(repoPath, part, policy)
 	bySource := make(map[string][]gitcheck.CoupledPath)
 	var sources []string
 	for _, entry := range coupled {
@@ -67,6 +64,17 @@ func gitPreflightWarnings(ctx context.Context, repoPath string, part openspec.Pl
 		})
 	}
 	return warnings
+}
+
+func collectCoveredCouplingSuggestions(repoPath string, part openspec.PlanPreflightPart, policy []openspec.PlanPreflightWarning) []string {
+	var suggestions []string
+	for _, warning := range policy {
+		suggestions = append(suggestions, warning.Candidates...)
+	}
+	for _, warning := range openspec.DetectPlanDependencyWarnings(repoPath, []openspec.PlanPreflightPart{part}) {
+		suggestions = append(suggestions, warning.Candidates...)
+	}
+	return suggestions
 }
 
 func gitHistoryDiagnostic(part openspec.PlanPreflightPart, err error) openspec.PlanPreflightWarning {

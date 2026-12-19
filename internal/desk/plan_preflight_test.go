@@ -204,7 +204,7 @@ func TestPlanPreflightWarningSourcesPreserveWarnAndBlock(t *testing.T) {
 	}{
 		{"policy", "missing_coupled_paths", "Политика:", []string{api, service}, true},
 		{"history", "missing_coupled_paths", "История Git:", []string{api}, false},
-		{"typo", "ghost_path_typo", "Проверка путей:", []string{"desk/http.go", "openspec/architecture.yaml"}, false},
+		{"typo", "ghost_path_typo", "Проверка путей:", []string{"desk/http.go", "openspec/architecture.yaml", "docs/adr/"}, false},
 		{"c4", "missing_c4_manifest", "Проверка C4:", []string{"internal/billing/invoice.go"}, false},
 		{"erosion", "erosion_headroom_low", "Проверка лимитов:", []string{"internal/desk/large.go"}, false},
 	} {
@@ -389,4 +389,113 @@ func TestPlanPreflightSharedCheckScenario(t *testing.T) {
 		t.Fatalf("second task missing shared_check_scenario warning: %+v", p2.Warnings)
 	}
 	assertDecisionActor(t, f, p2.Request, AutonomyActorSystem)
+}
+
+func TestDeskPlanPreflightDepsWarnDeduplicationAndNoExpansion(t *testing.T) {
+	dir := setupDeskPreflightRepo(t)
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", dir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.invalid",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.invalid",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("internal/desk/api_metrics.go", "package desk\nimport \"github.com/danielgtaylor/huma/v2\"\ntype OptimizationMetricsResponse struct { Window string `json:\"window\"` }\ntype metricsOut struct { Body OptimizationMetricsResponse }\nfunc regMetrics(api huma.API) { huma.Register(api, huma.Operation{Path: \"/api/metrics\"}, func() (*metricsOut, error) { return &metricsOut{Body: buildOpt()}, nil }) }\n")
+	write("internal/desk/day_summary.go", "package desk\ntype daySummaryResponse struct { Date string `json:\"date\"`; Rev int `json:\"rev\"`; Priorities []int `json:\"priorities\"`; ActiveRuns []int `json:\"active_runs\"`; Telemetry int `json:\"telemetry\"`; Merges int `json:\"merges\"`; Zones int `json:\"zones\"`; ReturnCodes int `json:\"return_codes\"`; StageLatencies int `json:\"stage_latencies\"` }\n")
+	write("internal/desk/internal_helper.go", "package desk\ntype localScratch struct { key string }\nfunc localTrim(s string) string { return localScratch{key: s}.key }\n")
+	write("web/openapi.json", `{"components":{"schemas":{"OptimizationMetricsResponse":{"properties":{"window":{"type":"string"}},"required":["window"]},"DaySummaryResponse":{"properties":{"date":{"type":"string"},"rev":{"type":"integer"},"priorities":{"type":"array"},"active_runs":{"type":"array"},"telemetry":{"type":"object"},"merges":{"type":"object"},"zones":{"type":"object"}},"required":["date","rev","priorities","active_runs","telemetry","merges","zones"]}}}}`)
+	write("web/src/api/generated/desk.ts", "export const getMetrics = () => {};\n")
+	write("web/test/app-stream-regression.test.tsx", `const summary = { active_runs: [], date: "2026-12-17", merges: {}, priorities: [], rev: 1, telemetry: {}, zones: {} };`)
+	for i := 1; i <= 3; i++ {
+		v := string(rune('0' + i))
+		write("internal/desk/metrics_optimization.go", "package desk\n// v"+v+"\nfunc buildOpt() OptimizationMetricsResponse { return OptimizationMetricsResponse{Window: \"7d\"} }\n")
+		write("internal/desk/metrics_cache.go", "package desk\n// cache v"+v+"\n")
+		write("internal/desk/api_metrics.go", "package desk\n// v"+v+"\nimport \"github.com/danielgtaylor/huma/v2\"\ntype OptimizationMetricsResponse struct { Window string `json:\"window\"` }\ntype metricsOut struct { Body OptimizationMetricsResponse }\nfunc regMetrics(api huma.API) { huma.Register(api, huma.Operation{Path: \"/api/metrics\"}, func() (*metricsOut, error) { return &metricsOut{Body: buildOpt()}, nil }) }\n")
+		runGit("add", ".")
+		runGit("commit", "-m", "co-change metrics "+v)
+	}
+
+	policy := LoadRepoPolicy(dir)
+	if policy.EffectivePlanPreflight() != PlanPreflightModeWarn {
+		t.Fatalf("expected warn mode, got %q", policy.EffectivePlanPreflight())
+	}
+
+	// 1. Report #3 + git deduplication: api_metrics.go reported ONCE via static deps, not duplicated by git history;
+	// git-only co-changed metrics_cache.go still appears via git history; warn mode never mutates Paths.
+	orig := []string{"internal/desk/metrics_optimization.go"}
+	rows := []Criteria{{Text: "Update optimization metrics", Paths: slices.Clone(orig)}}
+	warnings, err := runDeskPlanPreflight(t.Context(), dir, policy, rows)
+	if err != nil {
+		t.Fatalf("warn mode must not return error, got: %v", err)
+	}
+	if !slices.Equal(rows[0].Paths, orig) {
+		t.Fatalf("preflight must not auto-expand Paths: got %v", rows[0].Paths)
+	}
+	apiMetricsHits, gitCacheHits, depsOpenAPIHits := 0, 0, 0
+	for _, w := range warnings {
+		if w.Code != "missing_coupled_paths" {
+			continue
+		}
+		if slices.Contains(w.Candidates, "internal/desk/api_metrics.go") {
+			apiMetricsHits++
+			if !strings.HasPrefix(w.Message, "Проверка зависимостей:") {
+				t.Fatalf("expected api_metrics.go from static deps (not duplicated by git), got %+v", w)
+			}
+		}
+		if strings.HasPrefix(w.Message, "История Git:") && slices.Contains(w.Candidates, "internal/desk/metrics_cache.go") {
+			gitCacheHits++
+		}
+		if strings.HasPrefix(w.Message, "Проверка зависимостей:") && slices.Contains(w.Candidates, "web/openapi.json") {
+			depsOpenAPIHits++
+		}
+	}
+	if apiMetricsHits != 1 || gitCacheHits != 1 || depsOpenAPIHits != 1 {
+		t.Fatalf("unexpected dedup counts apiMetrics=%d gitCache=%d openAPI=%d; warnings=%+v", apiMetricsHits, gitCacheHits, depsOpenAPIHits, warnings)
+	}
+
+	// 2. Report #8 end-to-end in desk preflight: un-synced required fields warn about web test fixture.
+	driftRows := []Criteria{{Text: "Regenerate OpenAPI", Paths: []string{"web/openapi.json", "web/src/api/generated/"}}}
+	driftWarn, err := runDeskPlanPreflight(t.Context(), dir, policy, driftRows)
+	if err != nil {
+		t.Fatalf("warn mode must not error on drift: %v", err)
+	}
+	if !slices.ContainsFunc(driftWarn, func(w openspec.PlanPreflightWarning) bool {
+		return w.Code == "missing_coupled_paths" &&
+			slices.Contains(w.Candidates, "web/test/app-stream-regression.test.tsx") &&
+			strings.Contains(w.Message, "return_codes")
+	}) {
+		t.Fatalf("expected Report #8 web fixture warning, got %+v", driftWarn)
+	}
+
+	// 3. Negative cases: all coupled paths covered OR internal unreferenced helper -> 0 missing_coupled_paths warnings.
+	for _, negPaths := range [][]string{
+		{"internal/desk/metrics_optimization.go", "internal/desk/api_metrics.go", "internal/desk/http.go", "internal/desk/metrics_cache.go", "internal/desk/day_summary.go", "web/openapi.json", "web/src/api/generated/", "web/test/app-stream-regression.test.tsx"},
+		{"internal/desk/", "web/"},
+		{"internal/desk/internal_helper.go"},
+	} {
+		negWarn, err := runDeskPlanPreflight(t.Context(), dir, policy, []Criteria{{Text: "Covered scope", Paths: negPaths}})
+		if err != nil {
+			t.Fatalf("unexpected error for %v: %v", negPaths, err)
+		}
+		for _, w := range negWarn {
+			if w.Code == "missing_coupled_paths" {
+				t.Fatalf("unexpected missing_coupled_paths for %v: %+v", negPaths, w)
+			}
+		}
+	}
 }
