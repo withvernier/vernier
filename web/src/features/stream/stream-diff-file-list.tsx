@@ -280,7 +280,8 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
   } = props;
   return (
     <ScrollFade
-      disabled
+      axis="y"
+      fadeSize={26}
       data-diff-scroll="true"
       className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-5"
     >

@@ -316,6 +316,8 @@ export function StreamToday({
 
   return (
     <ScrollFade
+      axis="y"
+      fadeSize={26}
       className={
         frameless
           ? "min-h-0 flex-1 overflow-y-auto no-scrollbar px-4 py-4 pb-8"

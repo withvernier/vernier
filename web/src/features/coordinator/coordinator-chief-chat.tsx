@@ -14,6 +14,7 @@ import { Card } from "@/components/ui/card";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { Input } from "@/components/ui/input";
 import { t, useT } from "@/lib/i18n";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { buildChatTimeline } from "./agent-chat-message";
 import { ChatActionCardMessage } from "./chat-action-card-message";
 import type {
@@ -220,6 +221,7 @@ function ChiefChatComposer(p: CoordinatorChiefChatProps) {
 
 export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
   const tr = useT();
+  const chatScrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 26 });
   const timeline = buildChatTimeline(p.chatEntries, p.cards);
   if (!p.enabled) {
     return (
@@ -253,7 +255,10 @@ export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
     >
       <ChiefSessionBar {...p} />
       <Card className="flex min-h-[300px] flex-1 flex-col overflow-hidden bg-surface/92">
-        <div className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3 no-scrollbar">
+        <div
+          ref={chatScrollRef}
+          className="flex-1 space-y-2.5 overflow-y-auto px-3.5 py-3 no-scrollbar"
+        >
           {summary && (
             <div className="rounded-lg border border-border-subtle bg-surface-subtle/50 px-3 py-2 text-[11px] text-muted-foreground">
               {tr("coordinator.chiefContextSummary")}
