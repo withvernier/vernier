@@ -1,6 +1,6 @@
 import * as React from "react";
 import { BookOpen, Compass, Cpu, Layers, LayoutGrid, MessageSquare, Monitor, Moon, Network, OctagonX, Palette, Pause, Play, Plus, Radio, RefreshCw, Settings2, Sparkles, Sun } from "lucide-react";
-import { toast } from "sonner";
+import { copyWithFeedback } from "@/components/ui/use-clipboard";
 import type { UniversalSearchHit } from "@/api/generated/model";
 import type { DataMode } from "@/api/use-desk-data";
 import type { CommandAction } from "@/components/ui/command-palette";
@@ -114,10 +114,7 @@ function openUniversalSearchHit(
     hit.path && hit.line && hit.line > 0
       ? `${hit.path}:${hit.line}`
       : hit.path || hit.target_id || hit.title;
-  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    void navigator.clipboard.writeText(location).catch(() => {});
-  }
-  toast.success(t("search.copiedPathToast", { path: location }));
+  void copyWithFeedback(location, t("search.copiedPathToast", { path: location }));
 }
 
 function buildEntityPaletteActions(

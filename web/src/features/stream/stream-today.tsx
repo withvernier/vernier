@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 import type { DaySummaryResponse } from "@/api/generated/model";
 import { Status } from "@/components/dice/status";
+import { useClipboard } from "@/components/ui/use-clipboard";
 import { Button } from "@/components/ui/button";
 import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
@@ -129,35 +130,6 @@ function useTodaySnapshot(
     greenBatch,
     filteredChronoEvents,
   };
-}
-
-function useTodayDigest(
-  entities: StreamEntity[],
-  summary: DaySummaryWithOob | undefined,
-  setCopiedDigest: (copied: boolean) => void,
-) {
-  const copyTimerRef = React.useRef<number | null>(null);
-  React.useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
-
-  const handleCopyDigest = () => {
-    const md = buildShiftMarkdownDigest(entities, summary);
-    navigator.clipboard?.writeText(md);
-    setCopiedDigest(true);
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      copyTimerRef.current = null;
-      setCopiedDigest(false);
-    }, 1800);
-  };
-  return handleCopyDigest;
 }
 
 function useTodayCollisionSummary(
@@ -298,7 +270,6 @@ export function StreamToday({
 }) {
   const [chronoFilter, setChronoFilter] =
     React.useState<ChronologyFilter>("all");
-  const [copiedDigest, setCopiedDigest] = React.useState(false);
   const {
     pendingEntities,
     activeRuns,
@@ -310,7 +281,8 @@ export function StreamToday({
     greenBatch,
     filteredChronoEvents,
   } = useTodaySnapshot(summary, entities, chronoFilter);
-  const handleCopyDigest = useTodayDigest(entities, summary, setCopiedDigest);
+  const digest = React.useCallback(() => buildShiftMarkdownDigest(entities, summary), [entities, summary]);
+  const { copied: copiedDigest, copy: handleCopyDigest } = useClipboard(digest, 1800);
   const { nextMove, nextMoveCollisions, collisionClusters } =
     useTodayCollisionSummary(insights);
 

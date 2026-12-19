@@ -1,3 +1,4 @@
+import { useClipboard } from "./use-clipboard";
 import * as React from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
@@ -462,16 +463,11 @@ function groupCommentsByLine(comments: InlineComment[]): Map<string, InlineComme
 }
 
 function useCopyPath(filePath: string) {
-  const [copied, setCopied] = React.useState(false);
-  const timerRef = React.useRef<number | null>(null);
-  React.useEffect(() => () => { if (timerRef.current !== null) window.clearTimeout(timerRef.current); }, []);
+  const { copied, copy } = useClipboard(filePath);
   const onCopy = React.useCallback((e: React.MouseEvent) => {
     e.stopPropagation();
-    navigator.clipboard?.writeText(filePath);
-    setCopied(true);
-    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
-    timerRef.current = window.setTimeout(() => { setCopied(false); timerRef.current = null; }, 1400);
-  }, [filePath]);
+    void copy();
+  }, [copy]);
   return { copied, onCopy };
 }
 

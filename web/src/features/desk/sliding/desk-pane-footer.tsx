@@ -11,7 +11,7 @@ import {
   RefreshCw,
   RotateCcw,
 } from "lucide-react";
-import { toast } from "sonner";
+import { copyWithFeedback } from "@/components/ui/use-clipboard";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
@@ -209,8 +209,7 @@ function C4PaneFooter({ props, sheet }: {
           variant="ghost"
           size="xs"
           onClick={() => {
-            navigator.clipboard?.writeText(`c4:${sheet.nodeId}`);
-            toast.success(t("sheet.componentIdCopied"));
+            void copyWithFeedback(`c4:${sheet.nodeId}`, t("sheet.componentIdCopied"));
           }}
         >
           <Copy className="size-3" />
@@ -248,8 +247,7 @@ function DocumentPaneFooter({ props, pane }: Pick<PaneFooterProps, "props" | "pa
           variant="ghost"
           size="xs"
           onClick={() => {
-            navigator.clipboard?.writeText(matchedDoc.code);
-            toast.success(t("sheet.idCopied"));
+            void copyWithFeedback(matchedDoc.code, t("sheet.idCopied"));
           }}
         >
           <Copy className="size-3" />

@@ -1,4 +1,5 @@
 import type * as React from "react";
+import { copyWithFeedback } from "@/components/ui/use-clipboard";
 
 import {
   SelectionActions,
@@ -19,27 +20,17 @@ export interface SelectionAnnotation {
   time: string;
 }
 
-async function copyText(text: string): Promise<boolean> {
+function copySelection(text: string) {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
   try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      return true;
-    }
-  } catch {
-    // Fallback below for restricted clipboard contexts.
-  }
-  try {
-    const textarea = document.createElement("textarea");
-    textarea.value = text;
-    textarea.style.position = "fixed";
-    textarea.style.opacity = "0";
-    document.body.appendChild(textarea);
     textarea.select();
-    document.execCommand("copy");
-    document.body.removeChild(textarea);
-    return true;
-  } catch {
-    return false;
+    return document.execCommand("copy");
+  } finally {
+    textarea.remove();
   }
 }
 
@@ -92,7 +83,7 @@ export function SelectionToolbar({
   const close = () => dismiss(true);
 
   const handleCopy = () => {
-    void copyText(anchor.text).then((ok) => {
+    void copyWithFeedback(anchor.text, undefined, () => copySelection(anchor.text)).then((ok) => {
       if (!ok) return;
       setCopied(true);
       clearCopyTimer();

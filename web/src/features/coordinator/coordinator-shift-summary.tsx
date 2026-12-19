@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import type { DaySummaryResponse } from "@/api/generated/model";
 import { Badge } from "@/components/ui/badge";
+import { useClipboard } from "@/components/ui/use-clipboard";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { formatTime, t, useT } from "@/lib/i18n";
@@ -248,15 +249,6 @@ export function CoordinatorShiftSummary({
 }: CoordinatorShiftSummaryProps) {
   const tr = useT();
   const summaryScrollRef = useScrollFadeCallback<HTMLElement>("y", { fadeSize: 26 });
-  const [copiedDigest, setCopiedDigest] = React.useState(false);
-  const copyTimerRef = React.useRef<number | null>(null);
-  React.useEffect(
-    () => () => {
-      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-    },
-    [],
-  );
-
   const insights = React.useMemo(
     () => computeShiftInsights(entities, daySummary),
     [entities, daySummary],
@@ -274,17 +266,8 @@ export function CoordinatorShiftSummary({
   const activeRunsCount = daySummary?.active_runs?.length ?? 0;
   const nextMove = insights.nextBestMove;
 
-  const handleCopyDigest = () => {
-    const md = buildShiftMarkdownDigest(entities, daySummary);
-    navigator.clipboard?.writeText(md);
-    setCopiedDigest(true);
-    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
-    copyTimerRef.current = window.setTimeout(() => {
-      copyTimerRef.current = null;
-      setCopiedDigest(false);
-    }, 1800);
-  };
-
+  const digest = React.useCallback(() => buildShiftMarkdownDigest(entities, daySummary), [entities, daySummary]);
+  const { copied: copiedDigest, copy: handleCopyDigest } = useClipboard(digest, 1800);
   return (
     <aside
       ref={summaryScrollRef}

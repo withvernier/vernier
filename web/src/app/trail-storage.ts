@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { readWorkspace, writeWorkspace } from "./workspace-storage";
 import type { DataMode } from "@/api/use-desk-data";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
@@ -74,7 +75,7 @@ export interface WorkspaceRecoveryPatch {
 }
 
 export function normalizeProjectKey(projectKey?: string | null): string {
-  const normalized = (projectKey ?? "").trim().toLowerCase();
+  const normalized = typeof projectKey === "string" ? projectKey.trim().toLowerCase() : "";
   return normalized || DEFAULT_WORKSPACE_PROJECT_KEY;
 }
 
@@ -145,13 +146,17 @@ export function persistedSpaceToOverlay(space: PersistedSpace): DeskOverlayMode 
   }
 }
 
-function isLegacyCoordinatorSheet(sheet: unknown): boolean {
-  return Boolean(
-    sheet &&
-      typeof sheet === "object" &&
-      (sheet as { kind?: unknown }).kind === "coordinator",
-  );
-}
+const sheetBase = z.object({ id: z.string().min(1), fromSheetId: z.string().optional().catch(undefined) });
+const storedSheet = z.discriminatedUnion("kind", [
+  sheetBase.extend({ kind: z.enum(["entity", "diff", "spec"]), code: z.string().min(1) }),
+  sheetBase.extend({ kind: z.literal("doc"), docQuery: z.string() }),
+  sheetBase.extend({ kind: z.literal("c4"), nodeId: z.string().min(1) }),
+  sheetBase.extend({ kind: z.enum(["stream", "today"]) }),
+  sheetBase.extend({
+    kind: z.literal("knowledge"),
+    mode: z.enum(["catalog", "search", "zones"]).optional().catch(undefined),
+  }),
+]);
 
 export function pruneStaleTrails(
   data: Partial<PersistedTrails> | null | undefined,
@@ -163,11 +168,15 @@ export function pruneStaleTrails(
   let prunedCount = 0;
 
   for (const [root, raw] of Object.entries(rawTrails)) {
-    if (!raw || !Array.isArray(raw.sheets)) {
+    if (root === "__proto__" || !raw || !Array.isArray(raw.sheets)) {
       prunedCount += 1;
       continue;
     }
-    const cleanedSheets = raw.sheets.filter((s) => !isLegacyCoordinatorSheet(s));
+    const cleanedSheets: DeskSheet[] = [];
+    for (const sheet of raw.sheets) {
+      const parsed = storedSheet.safeParse(sheet);
+      if (parsed.success) cleanedSheets.push(parsed.data);
+    }
     if (cleanedSheets.length !== raw.sheets.length) {
       prunedCount += raw.sheets.length - cleanedSheets.length;
     }
@@ -206,7 +215,7 @@ export function pruneStaleTrails(
 
   const rawActiveRoot = typeof data?.activeRoot === "string" ? data.activeRoot : null;
   const activeRoot =
-    rawActiveRoot && rawActiveRoot in nextTrails ? rawActiveRoot : null;
+    rawActiveRoot && Object.hasOwn(nextTrails, rawActiveRoot) ? rawActiveRoot : null;
 
   return { data: { activeRoot, trails: nextTrails }, prunedCount };
 }
@@ -277,12 +286,58 @@ export function sanitizeWorkspaceRecovery(
   };
 }
 
-function getSafeStorage(): Storage | null {
-  try {
-    return typeof localStorage !== "undefined" ? localStorage : null;
-  } catch {
-    return null;
+function applyWorkspacePatch(
+  current: PersistedWorkspaceRecovery,
+  patch: WorkspaceRecoveryPatch,
+  nowMs: number,
+): PersistedWorkspaceRecovery {
+  const activeSpace = patch.activeSpace ?? current.activeSpace;
+  const coordinatorTab = sanitizeCoordinatorTab(
+    patch.coordinatorTab ??
+      (patch.activeSpace?.kind === "coordinator" ? patch.activeSpace.tab : undefined) ??
+      current.coordinatorTab,
+  );
+  return sanitizeWorkspaceRecovery({
+    ...current,
+    updatedAt: nowMs,
+    activeRoot: patch.activeRoot === undefined ? current.activeRoot : patch.activeRoot,
+    trails: patch.trails ?? current.trails,
+    activeSpace: activeSpace.kind === "coordinator" ? { kind: "coordinator", tab: coordinatorTab } : activeSpace,
+    coordinatorTab,
+    streamFilters: { ...current.streamFilters, ...patch.streamFilters },
+    chiefChatDraft: patch.chiefChatDraft ?? current.chiefChatDraft,
+  }, current.projectKey, nowMs).data;
+}
+
+function recoverWorkspace(
+  mode: DataMode,
+  projectKey: string | null | undefined,
+  nowMs: number,
+  update?: WorkspaceRecoveryPatch,
+): PersistedWorkspaceRecovery {
+  const project = normalizeProjectKey(projectKey);
+  const key = workspaceStorageKey(mode, project);
+  const legacyKey = project === DEFAULT_WORKSPACE_PROJECT_KEY ? STORAGE_TRAILS_PREFIX + mode : undefined;
+  const { storage, snapshot, legacy, patch } = readWorkspace(key, legacyKey, nowMs - TRAIL_TTL_MS);
+  const raw = snapshot as Partial<PersistedWorkspaceRecovery> | undefined;
+  const { data, prunedCount } = sanitizeWorkspaceRecovery(
+    legacy ? { activeRoot: raw?.activeRoot, trails: raw?.trails, updatedAt: nowMs } : raw,
+    project,
+    nowMs,
+  );
+
+  if (patch || update) {
+    const changes = {
+      ...patch,
+      ...update,
+      streamFilters: { ...patch?.streamFilters, ...update?.streamFilters },
+    };
+    const next = applyWorkspacePatch(data, changes, nowMs);
+    if (update || storage) writeWorkspace(storage, key, next, changes);
+    return next;
   }
+  if (storage && (legacy || prunedCount > 0)) writeWorkspace(storage, key, data, {});
+  return data;
 }
 
 export function loadWorkspaceRecovery(
@@ -290,43 +345,7 @@ export function loadWorkspaceRecovery(
   projectKey?: string | null,
   nowMs = Date.now(),
 ): PersistedWorkspaceRecovery {
-  const normProject = normalizeProjectKey(projectKey);
-  const storage = getSafeStorage();
-  if (!storage) return createEmptyWorkspaceRecovery(normProject, nowMs);
-
-  const key = workspaceStorageKey(mode, normProject);
-  try {
-    const raw = storage.getItem(key);
-    if (raw) {
-      const parsed = JSON.parse(raw) as Partial<PersistedWorkspaceRecovery>;
-      const { data, prunedCount } = sanitizeWorkspaceRecovery(parsed, normProject, nowMs);
-      if (prunedCount > 0) {
-        try {
-          storage.setItem(key, JSON.stringify(data));
-        } catch {}
-      }
-      return data;
-    }
-
-    if (normProject === DEFAULT_WORKSPACE_PROJECT_KEY) {
-      const legacyRaw = storage.getItem(`${STORAGE_TRAILS_PREFIX}${mode}`);
-      if (legacyRaw) {
-        const legacyParsed = JSON.parse(legacyRaw) as Partial<PersistedTrails>;
-        const { data } = sanitizeWorkspaceRecovery(
-          { activeRoot: legacyParsed.activeRoot, trails: legacyParsed.trails, updatedAt: nowMs },
-          normProject,
-          nowMs,
-        );
-        try {
-          storage.setItem(key, JSON.stringify(data));
-        } catch {}
-        return data;
-      }
-    }
-  } catch {
-    return createEmptyWorkspaceRecovery(normProject, nowMs);
-  }
-  return createEmptyWorkspaceRecovery(normProject, nowMs);
+  return recoverWorkspace(mode, projectKey, nowMs);
 }
 
 export function saveWorkspaceRecovery(
@@ -335,18 +354,11 @@ export function saveWorkspaceRecovery(
   projectKey?: string | null,
   nowMs = Date.now(),
 ): PersistedWorkspaceRecovery {
-  const normProject = normalizeProjectKey(projectKey ?? snapshot.projectKey);
-  const { data } = sanitizeWorkspaceRecovery(
-    { ...snapshot, projectKey: normProject, updatedAt: nowMs },
-    normProject,
-    nowMs,
-  );
-  const storage = getSafeStorage();
-  if (storage) {
-    try {
-      storage.setItem(workspaceStorageKey(mode, normProject), JSON.stringify(data));
-    } catch {}
-  }
+  const project = normalizeProjectKey(projectKey ?? snapshot.projectKey);
+  const { data } = sanitizeWorkspaceRecovery({ ...snapshot, updatedAt: nowMs }, project, nowMs);
+  const key = workspaceStorageKey(mode, project);
+  const { storage } = readWorkspace(key, undefined, nowMs - TRAIL_TTL_MS);
+  writeWorkspace(storage, key, data, data);
   return data;
 }
 
@@ -356,39 +368,7 @@ export function patchWorkspaceRecovery(
   projectKey?: string | null,
   nowMs = Date.now(),
 ): PersistedWorkspaceRecovery {
-  const current = loadWorkspaceRecovery(mode, projectKey, nowMs);
-  const nextFilters: PersistedStreamFilters = patch.streamFilters
-    ? sanitizeStreamFilters({ ...current.streamFilters, ...patch.streamFilters })
-    : current.streamFilters;
-  const nextSpace = patch.activeSpace ?? current.activeSpace;
-  const nextCoordTab = sanitizeCoordinatorTab(
-    patch.coordinatorTab ??
-      (patch.activeSpace?.kind === "coordinator" ? patch.activeSpace.tab : undefined) ??
-      current.coordinatorTab,
-    "dispatches",
-  );
-  const syncedSpace: PersistedSpace =
-    nextSpace.kind === "coordinator"
-      ? { kind: "coordinator", tab: nextCoordTab }
-      : nextSpace;
-
-  return saveWorkspaceRecovery(
-    mode,
-    {
-      ...current,
-      activeRoot: patch.activeRoot !== undefined ? patch.activeRoot : current.activeRoot,
-      trails: patch.trails !== undefined ? patch.trails : current.trails,
-      activeSpace: syncedSpace,
-      coordinatorTab: nextCoordTab,
-      streamFilters: nextFilters,
-      chiefChatDraft:
-        patch.chiefChatDraft !== undefined
-          ? sanitizeChiefChatDraft(patch.chiefChatDraft)
-          : current.chiefChatDraft,
-    },
-    projectKey,
-    nowMs,
-  );
+  return recoverWorkspace(mode, projectKey, nowMs, patch);
 }
 
 export function loadChiefChatDraft(
@@ -483,7 +463,7 @@ export function filterValidTrailSheets(
 ): DeskSheet[] {
   return list.filter((s) => {
     if (
-      isLegacyCoordinatorSheet(s) ||
+      !storedSheet.safeParse(s).success ||
       s.kind === "stream" ||
       s.kind === "today" ||
       s.kind === "knowledge"
