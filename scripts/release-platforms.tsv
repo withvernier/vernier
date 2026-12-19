@@ -1,0 +1,8 @@
+# artifact	os	arch	requirement
+cli	darwin	arm64	required
+cli	darwin	amd64	required
+cli	linux	amd64	required
+cli	linux	arm64	required
+cli	windows	amd64	optional
+cli	windows	arm64	optional
+dmg	darwin	arm64	required

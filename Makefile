@@ -10,6 +10,7 @@ LDFLAGS := -s -w -X main.buildVersion=$(VERSION) -X main.buildCommit=$(COMMIT) -
 RELEASE_STRICT_WINDOWS ?= 0
 BUNDLE_POSTGRES ?= 1
 BUNDLE_LLAMA ?= 1
+export VERNIER_APP_DST ?= /Applications/Vernier.app
 
 include mk/test.mk
 
@@ -26,8 +27,8 @@ dogfood: build
 	./bin/vrn setup --install-bin
 	./bin/vrn init --git-hooks
 	./bin/vrn doctor
-	@if [ "$$(uname -s)" = "Darwin" ] && [ -d "/Applications/Vernier.app/Contents/MacOS" ]; then \
-		echo "Syncing /Applications/Vernier.app in-place..."; \
+	@if [ "$$(uname -s)" = "Darwin" ] && [ -d "$${VERNIER_APP_DST}" ]; then \
+		echo "Syncing $${VERNIER_APP_DST} in-place..."; \
 		bash macos/sync-app.sh --skip-build --no-launch; \
 	fi
 
@@ -126,34 +127,7 @@ test-pdfs:
 	python3 docs/print/check_guides.py
 
 release: web-build
-	rm -rf dist/$(VERSION)
-	mkdir -p dist/$(VERSION)
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(VERSION)/vrn-darwin-arm64 ./cmd/vrn
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(VERSION)/vrn-darwin-amd64 ./cmd/vrn
-	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(VERSION)/vrn-linux-amd64 ./cmd/vrn
-	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(VERSION)/vrn-linux-arm64 ./cmd/vrn
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=arm64 $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(VERSION)/vrn-desk-darwin-arm64 ./cmd/vrn-desk
-	CGO_ENABLED=0 GOOS=darwin  GOARCH=amd64 $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(VERSION)/vrn-desk-darwin-amd64 ./cmd/vrn-desk
-	CGO_ENABLED=0 GOOS=linux   GOARCH=amd64 $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(VERSION)/vrn-desk-linux-amd64 ./cmd/vrn-desk
-	CGO_ENABLED=0 GOOS=linux   GOARCH=arm64 $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o dist/$(VERSION)/vrn-desk-linux-arm64 ./cmd/vrn-desk
-	@for arch in amd64 arm64; do \
-		for pair in "vrn:./cmd/vrn" "vrn-desk:./cmd/vrn-desk"; do \
-			name="$${pair%%:*}"; pkg="$${pair#*:}"; \
-			out="dist/$(VERSION)/$${name}-windows-$${arch}.exe"; \
-			if ! CGO_ENABLED=0 GOOS=windows GOARCH="$$arch" $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o "$$out" "$$pkg"; then \
-				rm -f "$$out"; \
-				if [ "$(RELEASE_STRICT_WINDOWS)" = "1" ]; then \
-					echo "error: failed to build $$out" >&2; exit 1; \
-				fi; \
-				echo "warn: skipped $$out (set RELEASE_STRICT_WINDOWS=1 to fail on Windows syscall incompatibilities)" >&2; \
-			fi; \
-		done; \
-	done
-	cp LICENSE dist/$(VERSION)/LICENSE
-	cp scripts/install.sh dist/$(VERSION)/install.sh
-	cp scripts/install.ps1 dist/$(VERSION)/install.ps1
-	chmod +x dist/$(VERSION)/install.sh
-	cd dist/$(VERSION) && (command -v sha256sum >/dev/null 2>&1 && sha256sum vrn-* > checksums.txt || shasum -a 256 vrn-* > checksums.txt)
+	bash scripts/release-artifacts.sh build "$(VERSION)" "$(GO)" "$(LDFLAGS)" "$(RELEASE_STRICT_WINDOWS)"
 
 clean:
 	rm -rf bin dist _site macos/build internal/desk/ui/dist docs-site/content docs-site/.vitepress/cache docs-site/.vitepress/dist docs-site/.vitepress/generated-sidebar.json

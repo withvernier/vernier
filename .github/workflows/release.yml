@@ -11,7 +11,7 @@ on:
         required: true
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-release:
@@ -39,6 +39,8 @@ jobs:
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
 
       - name: Test Web UI
         working-directory: web
@@ -52,11 +54,7 @@ jobs:
       - name: Build cross-platform release binaries and checksums
         run: |
           make release VERSION="$VERSION"
-          cd "dist/$VERSION"
-          sha256sum --check checksums.txt
-          for platform in darwin-amd64 darwin-arm64 linux-amd64 linux-arm64; do
-            test -s "vrn-$platform" && test -s "vrn-desk-$platform" || exit 1
-          done
+          bash scripts/release-artifacts.sh verify-cli "dist/$VERSION"
 
       - name: Upload release binaries artifact
         uses: actions/upload-artifact@v4
@@ -67,8 +65,10 @@ jobs:
 
   build-macos-dmg:
     runs-on: macos-15
+    environment: ${{ github.event_name == 'push' && 'macos-release' || 'macos-build-preview' }}
     env:
       VERSION: ${{ github.event.inputs.version || github.ref_name }}
+      VERNIER_RELEASE_PROFILE: ${{ github.event_name == 'push' && 'public' || 'local' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -85,32 +85,73 @@ jobs:
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
 
-      - name: Install Web UI dependencies
-        working-directory: web
-        run: bun install --frozen-lockfile
-
-      - name: Test macOS Swift shell
-        run: bash macos/scripts/run-tests.sh
-
-      - name: Build macOS binaries and DMG installer
+      - name: Test macOS Swift shell and app destination
         run: |
-          make build VERSION="$VERSION"
-          make macos-dmg VERSION="$VERSION"
-          (cd dist && shasum -a 256 -c "Vernier-${VERSION}-arm64.dmg.sha256")
-          test -s "dist/Vernier-${VERSION}-arm64.dmg"
+          bash macos/scripts/run-tests.sh
+          python3 scripts/test-release-config.py app
 
-      - name: Upload macOS DMG artifact
+      - name: Load public signing credentials
+        if: github.event_name == 'push'
+        env:
+          DEVELOPER_ID: ${{ vars.MACOS_DEVELOPER_ID }}
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_ID: ${{ secrets.MACOS_APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.MACOS_APPLE_TEAM_ID }}
+          NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          [[ "$DEVELOPER_ID" == "Developer ID Application: "* ]]
+          : "${CERTIFICATE:?missing signing certificate}" "${CERTIFICATE_PASSWORD:?missing certificate password}"
+          : "${APPLE_ID:?missing Apple ID}" "${APPLE_TEAM_ID:?missing team ID}" "${NOTARY_PASSWORD:?missing notary password}"
+          umask 077
+          keychain="$RUNNER_TEMP/vernier-release.keychain-db"
+          certificate="$RUNNER_TEMP/vernier-developer-id.p12"
+          trap 'rm -f "$certificate"' EXIT
+          password="$(openssl rand -hex 32)"
+          echo "::add-mask::$password"
+          printf '%s' "$CERTIFICATE" | base64 -D >"$certificate"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$certificate" -P "$CERTIFICATE_PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          xcrun notarytool store-credentials vernier-ci --keychain "$keychain" \
+            --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$NOTARY_PASSWORD"
+          {
+            printf 'DEVELOPER_ID=%s\n' "$DEVELOPER_ID"
+            printf 'NOTARY_PROFILE=vernier-ci\n'
+            printf 'NOTARY_KEYCHAIN=%s\n' "$keychain"
+          } >>"$GITHUB_ENV"
+
+      - name: Build and verify macOS disk image
+        run: |
+          make macos-dmg VERSION="$VERSION"
+          bash scripts/release-artifacts.sh verify-dmg dist "$VERSION"
+
+      - name: Remove temporary signing keychain
+        if: always() && github.event_name == 'push'
+        run: |
+          keychain="$RUNNER_TEMP/vernier-release.keychain-db"
+          if [[ -e "$keychain" ]]; then security delete-keychain "$keychain"; fi
+
+      - name: Upload verified macOS DMG
         uses: actions/upload-artifact@v4
         with:
           name: vernier-macos-dmg-${{ env.VERSION }}
           path: |
-            dist/Vernier-${{ env.VERSION }}-arm64.dmg
-            dist/Vernier-${{ env.VERSION }}-arm64.dmg.sha256
+            dist/Vernier-*.dmg
+            dist/Vernier-*.dmg.sha256
           if-no-files-found: error
 
   publish-release:
     needs: [build-release, build-macos-dmg]
+    permissions:
+      contents: write
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     env:
@@ -141,11 +182,9 @@ jobs:
           path: release-assets
 
       - name: Verify downloaded release assets
-        working-directory: release-assets
         run: |
-          sha256sum --check checksums.txt
-          sha256sum --check "Vernier-${VERSION}-arm64.dmg.sha256"
-          test -s "Vernier-${VERSION}-arm64.dmg"
+          bash scripts/release-artifacts.sh verify-cli release-assets
+          bash scripts/release-artifacts.sh verify-dmg release-assets "$VERSION"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -157,6 +196,6 @@ jobs:
             release-assets/checksums.txt
             release-assets/install.sh
             release-assets/install.ps1
-            release-assets/Vernier-${{ env.VERSION }}-arm64.dmg
-            release-assets/Vernier-${{ env.VERSION }}-arm64.dmg.sha256
+            release-assets/Vernier-*.dmg
+            release-assets/Vernier-*.dmg.sha256
           body_path: ${{ runner.temp }}/notes.md

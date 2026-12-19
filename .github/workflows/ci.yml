@@ -34,23 +34,13 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      - name: Ensure PostgreSQL toolchain (pg_config, initdb, pg_ctl)
+      - name: Ensure PostgreSQL 17 server and client tools
+        run: bash scripts/setup-ci-postgres.sh
+
+      - name: Verify release configuration and Unix installer
         run: |
-          if ! command -v pg_config >/dev/null 2>&1 || [ ! -x "$(pg_config --bindir)/initdb" ]; then
-            sudo apt-get update
-            sudo apt-get install -y postgresql postgresql-client libpq-dev
-          fi
-          if [ ! -x "$(pg_config --bindir)/initdb" ]; then
-            PG_BIN="$(find /usr/lib/postgresql -maxdepth 3 -name initdb -type f 2>/dev/null | sort -V | tail -n 1 | xargs -r dirname)"
-            if [ -n "$PG_BIN" ]; then
-              echo "$PG_BIN" >> "$GITHUB_PATH"
-              export PATH="$PG_BIN:$PATH"
-            fi
-          fi
-          pg_config --version
-          pg_config --bindir
-          test -x "$(pg_config --bindir)/initdb"
-          test -x "$(pg_config --bindir)/pg_ctl"
+          python3 scripts/test-release-config.py config
+          python3 scripts/test-release-config.py unix
 
       - name: Verify Go, Pages generator, OpenSpec, and C4 architecture
         env:
@@ -65,6 +55,13 @@ jobs:
           go run ./cmd/vrn agent spec validate
           go run ./cmd/vrn agent arch check
           go run ./cmd/vrn agent arch check -reflexion -strict
+
+  installer-powershell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify PowerShell installer with a local mirror
+        run: python scripts/test-release-config.py powershell
 
   quality-verify:
     runs-on: ubuntu-latest
@@ -82,6 +79,8 @@ jobs:
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
 
       - name: Resolve base commit for erosion ratchet
         id: base
@@ -153,6 +152,8 @@ jobs:
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
 
       - name: Verify OpenAPI, Orval, and Web UI build
         run: sh scripts/check-ui-build.sh --all
@@ -177,6 +178,8 @@ jobs:
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
 
       - name: Build Web UI into internal/desk/ui/dist
         working-directory: .
@@ -220,6 +223,8 @@ jobs:
 
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
 
       - name: Build VitePress documentation portal
         run: |

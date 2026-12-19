@@ -1,3 +1,5 @@
+x-ollama-image: &ollama-image "ollama/ollama:0.40.24@sha256:f9a92abdf334d4b28a0f4549ba42b155382ed8cfb154e9a88411daa61fad8c60"
+
 services:
   vrn-desk:
     build:
@@ -33,7 +35,7 @@ services:
     restart: unless-stopped
 
   ollama:
-    image: ollama/ollama:latest
+    image: *ollama-image
     profiles: ["semantic"]
     ports:
       - "127.0.0.1:11434:11434"
@@ -42,7 +44,7 @@ services:
     restart: unless-stopped
 
   ollama-pull:
-    image: ollama/ollama:latest
+    image: *ollama-image
     profiles: ["semantic"]
     depends_on:
       - ollama
