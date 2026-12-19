@@ -1,13 +1,17 @@
 # Рецепт: Восстановление после ошибок
 
-Быстрая таблица симптомов и точных команд восстановления. Сначала читай `remediation.next_cmd` в ответе CLI.
+Быстрая таблица симптомов и команд восстановления. Сначала читай `remediation.next_cmd` в ответе CLI.
 
-| Ошибка / симптом | Причина | Точная команда восстановления |
+| Ошибка / симптом | Причина | Восстановление |
 |---|---|---|
-| `409` / `снимок устарел` | Ревизия `vrn-desk` изменилась между чтением и записью | Перечитай `vrn agent brief` или `vrn agent show VRN-N`, возьми новый `rev` и повтори команду 1 раз |
-| `отсутствует зафиксированный прогон проверок (tree_sha)` | Нет записи `check-outcome` для `tree_sha` текущего `HEAD` | Запусти `vrn agent evaluate -ref HEAD -scenario "<CHECK>" -cmd "<cmd>"` из привязанного worktree; проверь `"outcome_recorded": true` |
-| `path outside allowed_paths` | Файл не включён в `-path` утверждённой части | Не обходи хук. Оформи находку через `vrn agent discover -title "..." -body "..." -path <p>` или запроси расширение через `vrn agent ask` и остановись |
-| `dirty_after_eval` | Команда `-cmd` изменила файлы внутри worktree при `evaluate` | Перенаправь временные файлы/кеш в `/tmp` или `t.TempDir()`, перекоммить при необходимости и повтори `evaluate` |
-| `ErrTaintBlocked` (`403`) | Запуск или его линия (`wave`/`handoff`) помечены taint | Немедленно останови правки; запиши причину через `vrn agent progress VRN-N -rev "$REV" -part R1 -body "..."` и жди операторского `endorse_run` |
-| `checks_due` | Часть сдана без `-evidence` или не закрыты все `-check` | Прогони `vrn agent evaluate -ref HEAD -scenario "<CHECK>" -cmd "<cmd>"` по каждому недостающему пункту и пересдай с `-evidence -` |
-| `mergeBlocked` / `dirtyPaths` | В целевом чекауте грязные файлы или конфликт ветки | Проверь `vrn agent show VRN-N`. Не трогай чужой `main`. Для синхронизации ветки в своём worktree используй `vrn agent merge-sync [-branch main]` (далее `--continue` или `--abort`) |
+| `409` / `снимок устарел` | Ревизия изменилась | Перечитай `brief`/`show VRN-N`, возьми новый `rev` и повтори 1 раз |
+| `tree_sha` (нет прогона) | Нет `check-outcome` для `HEAD` | Запусти `evaluate -ref HEAD -scenario "<CHECK>" -cmd "<cmd>"` в worktree (`outcome_recorded: true`) |
+| `outside allowed_paths` | Файл вне `-path` части | Не обходи хук: `discover -title "..." -body "..." -path <p>` или `ask` и стоп |
+| `dirty_after_eval` | `-cmd` изменил worktree | Вынеси tmp/кеш в `/tmp` или `t.TempDir()`, перекоммить и повтори `evaluate` |
+| `ErrTaintBlocked` (`403`) | Запуск/линия под taint | Стоп правок; `progress VRN-N -rev "$REV" -part R1 -body "..."`, жди `endorse_run` |
+| `checks_due` | Нет `-evidence` или `-check` | Прогони `evaluate -ref HEAD` по всем `-check` и пересдай с `-evidence -` |
+| `mergeBlocked`/`dirtyPaths` | Грязный чекаут/конфликт | Проверь `show VRN-N`, не трогай чужой `main`; в worktree: `merge-sync` (`--continue`/`--abort`) |
+| `нет приёмки коммита <sha>` на `start` | На ветке есть коммит до `start` | Откати ветку на `main` (или принятую базу), вызови `vrn agent start`, затем `git cherry-pick <sha>` |
+| `CheckDiff(base, HEAD)` после rebase | База `run.BaseSha` разошлась | `vrn agent stop`, `git reset --hard main`, `vrn agent start` (новый `run`), перенеси правки |
+| `connection refused` к `vrn-desk` | Desk перезапустился/сменил порт | Проверь активный порт (`lsof` / повтор после старта) и перезапусти `vrn agent watch` |
+| Legacy `checks_due` после `-impact` | Текст `-row` не изменился | Уточни текст `-row` с `-impact R1` (сброс версии в `stale`), пересдай `evaluate` + `submit -evidence -` |

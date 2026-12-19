@@ -2,8 +2,10 @@
 
 Предсдаточная проверка и подача `submit -evidence -` (гейт `A2`; `A3` всегда оператор, `A4` слияние).
 
-## 1. Коммит и стражи
+## 1. Старт, обновление базы, коммит и стражи
 
+- **Всегда** вызывай `vrn agent start` **до** коммитов и `cherry-pick` на ветке (иначе `start` отклонит непринятые коммиты).
+- Если в `main` по ходу запуска пришёл prerequisite-фикс, **не** делай сырой `git rebase main` под текущим запуском (`submit` проверяет `CheckDiff(run.BaseSha, HEAD)`): сделай `vrn agent stop` -> `git reset --hard main` -> `vrn agent start` -> перенеси коммит/stash.
 - `git status --short` чист; `git diff --name-only <base>..HEAD` внутри `-path`.
 - Запусти стражи одной цепочкой (при правках `docs/adr/` или `openspec/` добавь `vrn agent spec validate` для `adr_mediation` и пустых `warnings`):
 
@@ -29,13 +31,13 @@ vrn agent evaluate -ref HEAD \
 
 ## 3. Сборка `-evidence` и `submit`
 
-Не используй `echo "$EV"` в `zsh` — собирай JSON через `python3`/`jq` и передавай через `printf '%s'` (нельзя совмещать `-body -` и `-evidence -`):
+Точные флаги `submit`: `-rev`, `-part`, `-run`, `-sha`, `-holder`, `-body`, `-evidence -` (НЕ `-proof` и НЕ `-summary`). Не используй `echo "$EV"` в `zsh` -- собирай JSON через `python3`/`jq` и передавай через `printf '%s'` (нельзя совмещать `-body -` и `-evidence -`):
 
 ```sh
 EV_JSON=$(python3 -c 'import json,sys; print(json.dumps([json.load(open(p))["scenario_evidence"] for p in sys.argv[1:]], ensure_ascii=False))' /tmp/ev1.json /tmp/ev2.json)
 SHA=$(git rev-parse HEAD)
 printf '%s' "$EV_JSON" | vrn agent submit VRN-N \
-  -rev "$REV" -part R1 -run "$RUN" -sha "$SHA" \
+  -rev "$REV" -part R1 -run "$RUN" -sha "$SHA" -holder "$HOLDER" \
   -evidence - -body "Краткая сводка изменений и проверок"
 rm -f /tmp/ev1.json /tmp/ev2.json
 ```
