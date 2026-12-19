@@ -1,4 +1,4 @@
-# Рецепт: План L2 (Scope & Ready Standard)
+# Рецепт: План A2 (Scope & Ready Standard)
 
 Читай перед отправкой `vrn agent plan` или `vrn agent proposal`.
 

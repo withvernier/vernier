@@ -62,12 +62,24 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         return image
     }
 
+    static func normalizeGateLevel(_ rawLevel: String?) -> String {
+        let upper = (rawLevel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        switch upper {
+        case "A0", "L0": return "A0"
+        case "A1", "L1": return "A1"
+        case "A2", "L2": return "A2"
+        case "A3", "L3": return "A3"
+        case "A4", "L4": return "A4"
+        default: return upper.isEmpty ? "A2" : upper
+        }
+    }
+
     private func makeLevelSymbol(for rawLevel: String) -> NSImage? {
-        switch rawLevel.trimmingCharacters(in: .whitespacesAndNewlines).uppercased() {
-        case "L1": return makeMenuSymbol("questionmark.circle.fill", tint: .systemBlue, pointSize: 10)
-        case "L2": return makeMenuSymbol("doc.text.fill", tint: .systemPurple, pointSize: 10)
-        case "L3": return makeMenuSymbol("exclamationmark.triangle.fill", tint: .systemOrange, pointSize: 10)
-        case "L4": return makeMenuSymbol("arrow.triangle.merge", tint: .systemGreen, pointSize: 10)
+        switch Self.normalizeGateLevel(rawLevel) {
+        case "A1": return makeMenuSymbol("questionmark.circle.fill", tint: .systemBlue, pointSize: 10)
+        case "A2": return makeMenuSymbol("doc.text.fill", tint: .systemPurple, pointSize: 10)
+        case "A3": return makeMenuSymbol("exclamationmark.triangle.fill", tint: .systemOrange, pointSize: 10)
+        case "A4": return makeMenuSymbol("arrow.triangle.merge", tint: .systemGreen, pointSize: 10)
         default: return makeMenuSymbol("circle.fill", tint: .secondaryLabelColor, pointSize: 8.5)
         }
     }
@@ -156,7 +168,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         }
         menu.addItem(.sectionHeader(title: VernierL10n.t("status.section.pendingCount", locale: locale, args: ["count": "\(pendingItems.count)"])))
         for entry in pendingItems {
-            let level = entry.subtitle.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            let level = Self.normalizeGateLevel(entry.subtitle)
             let shortTitle = truncateMenuText(entry.title, limit: 42)
             let row = NSMenuItem(title: "\(entry.code) · \(level) — \(shortTitle)", action: #selector(statusMenuOpenEntity(_:)), keyEquivalent: "")
             row.target = self

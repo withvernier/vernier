@@ -82,7 +82,7 @@ When a message contains a concrete claim, open it in Sliding Desk and **highligh
 | Action | Server behavior | When to use |
 | :--- | :--- | :--- |
 | **Verify** | Creates a claim (`POST /api/claims`) bound to a canonical fingerprint of relevant inputs (`input_digest`) against `main` and OpenSpec. | A colleague or external bot asserts a technical fact about code, APIs, migrations, or limits. |
-| **Use (`To Plan`)** | Creates a claim and an idempotent draft criterion (`POST /api/claims/{id}/draft` for `plan`, `openspec`, or `adr`) linking back to the source **without mutating** the active approved plan. | The message defines a new requirement or deadline that should go through standard **L2** approval. |
+| **Use (`To Plan`)** | Creates a claim and an idempotent draft criterion (`POST /api/claims/{id}/draft` for `plan`, `openspec`, or `adr`) linking back to the source **without mutating** the active approved plan. | The message defines a new requirement or deadline that should go through standard **A2** approval. |
 | **Dispute** | Records contradicting evidence (`POST /api/claims/{id}/evidence` with `relation: "contradicts"`), preserving **both** claims side by side and lighting the **`≠`** divergence marker. | The assertion disagrees with code, tests, OpenSpec, or a prior decision. |
 
 > [!CAUTION]

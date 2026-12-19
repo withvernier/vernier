@@ -25,7 +25,7 @@
   - `api_mail.go` — `/api/revision`, `/api/state`, `/api/action`, `/api/commands/{id}`, `/api/find`, `/api/search`;
   - `api_work.go` и `plan_check.go` — `/api/knowledge`, `/api/plan-diff/{id}`, `/api/plan-check/{id}`, `/api/git/{sha}`, `/api/git/merge`, `/api/check-write`, `/api/check-outcome`;
   - `api_hook.go` — `/api/hook/binding` (быстрая выдача активной привязки запуска `run_id`, `phase`, `session_mode`, `allowed_paths`, `tainted` и `worktree` для хуков `vrn hook` без сканирования полного `/api/state`);
-  - `api_pair.go`, `pair.go`, `wave.go` — операторский fast-track `POST /api/pair/{start,finish,abort}` (с автоматической эскалацией L2/L3 и `--auto-merge` для чистого fast-forward) и монотонные волны Progent `POST /api/waves/spawn`, `GET /api/waves/{wave_id}` ([ADR-0017](../adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md));
+  - `api_pair.go`, `pair.go`, `wave.go` — операторский fast-track `POST /api/pair/{start,finish,abort}` (с автоматической эскалацией A2/A3 и `--auto-merge` для чистого fast-forward) и монотонные волны Progent `POST /api/waves/spawn`, `GET /api/waves/{wave_id}` ([ADR-0017](../adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md));
   - `api_zones.go` — `/api/blobs`, `/api/blobs/{sha256}`, `/api/zones`, `/api/telemetry`, `/api/day`;
   - `api_sync.go` — `/api/sync/snapshot`.
 - **Обработка команд и транзакции:** `work.go`, `work_apply.go`, `work_plan.go`, `work_submit.go`, `commands.go` (таблица `desk_commands` для идемпотентности `command_id`), `decisions.go`, `critical.go`, `question.go`, `handoff.go`, `run.go`.

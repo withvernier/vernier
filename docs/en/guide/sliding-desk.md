@@ -22,23 +22,23 @@ Vernier organizes your daily engineering loop into **four spaces** that you swit
 
 The leftmost **Stream** sheet (`H`) splits project activity into three honest lanes so archived noise never crowds out active decisions:
 
-1. **Awaiting Decision** — only tasks and requests at levels **L1–L4** that require your explicit response (clarifications, plan approval, independent part acceptance, critical L3 changes, or local L4 merges).
+1. **Awaiting Decision** — only tasks and requests at approval gates **A1–A4** that require your explicit response (clarifications, plan approval, independent part acceptance, critical A3 changes, or local A4 merges).
 2. **External Signals** — incoming `.eml` mail, Jira/messenger messages, and external AI notes held in quarantine ([ADR-0013](../../adr/ADR-0013-external-ingress-provenance-and-claims.md)), plus out-of-band direct commits to the target branch (**`Git · main`**, OOB Git Watcher from [ADR-0017](../../adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md)). They stay isolated from agent context until you explicitly triage them.
 3. **Recently in main** — changes whose commits have been cryptographically verified in the target Git branch (`git_proof`).
 
 Press `/` anywhere on the desk to slide Stream into view and focus its filter input. Press `Space` on a selected row for Quick Look.
 
-### L0–L4 review and merge workflow
+### A0–A4 review and merge workflow
 
 1. Open a `#review-N` link from `vrn agent submit` or pick an item from **Awaiting Decision**.
 2. Compare the approved criterion in **Plan** (`P`) with the submitted **Diff** (`D`).
-3. Inspect **Diff -> Files** for the exact submitted commit and **Diff -> Scenarios** for automated L0 evidence (`evaluate`, `test-guard`, `arch check`).
-4. Click **Approve** (`A`) to accept the part (**L2**) or **Return** (`R`) with a comment to request rework. Accepting a part never auto-merges into `main`.
-5. When all parts are ready, confirm the local fast-forward or contactless 3-way `git merge-tree` merge (**L4**) directly from the task sheet.
+3. Inspect **Diff -> Files** for the exact submitted commit and **Diff -> Scenarios** for automated A0 evidence (`evaluate`, `test-guard`, `arch check`).
+4. Click **Approve** (`A`) to accept the part (**A2**) or **Return** (`R`) with a comment to request rework. Accepting a part never auto-merges into `main`.
+5. When all parts are ready, confirm the local fast-forward or contactless 3-way `git merge-tree` merge (**A4**) directly from the task sheet.
 
 ## Trails, pinned Anchor, and sheet spines
 
-- **Saved trails per entry root:** Every open sheet chain is persisted per root (`VRN-N`, `c4:desk`, `adr:ADR-0014`, `signal:msg-42`). Switching to an urgent L3 escalation and returning later restores the exact sheets you left open.
+- **Saved trails per entry root:** Every open sheet chain is persisted per root (`VRN-N`, `c4:desk`, `adr:ADR-0014`, `signal:msg-42`). Switching to an urgent A3 escalation and returning later restores the exact sheets you left open.
 - **Pinned Anchor:** Sheet `#1` (**Anchor**) is never evicted when a trail grows past 6 sheets — instead, the oldest intermediate sheet folds into a compact `⋯ +N` return chip.
 - **Spines and drag-and-reorder:** Click any vertical spine (or press `1`–`6`) to focus or collapse a sheet. Drag a spine's handle or its pill in the top glass bar to reorder sheets; `DeskFlowLines` Bezier curves automatically recompute to preserve source-to-target traceability.
 

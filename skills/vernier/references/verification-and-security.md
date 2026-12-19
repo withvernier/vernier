@@ -119,7 +119,7 @@ rm -f /tmp/ev1.json /tmp/ev2.json
 
 - `vrn agent` всегда отправляет заголовок `X-VRN-Actor: agent`.
 - Сервер `vrn-desk` отвечает `403 Forbidden` на агентские запросы:
-  - решения L1–L4, приёмка, возврат, слияние Git, закрытие задач (`close_task`);
+  - решения A1–A4, изменение `control_level` (`PUT /api/coordinator/autonomy`), `POST /api/coordinator/autonomy/override`, приёмка, возврат, слияние Git, закрытие задач (`close_task`);
   - операторский `vrn pair` (`POST /api/pair/start|finish|abort`);
   - чтение приватной зоны (`/api/zones?zone=private`);
   - запись в подтверждённую зону (`confirmed`);

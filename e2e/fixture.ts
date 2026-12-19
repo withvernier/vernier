@@ -182,7 +182,7 @@ const jsonFixtures: Record<string, unknown> = {
   "/api/coordinator/chief/sessions": { active_session_id: 0, sessions: [] },
   "/api/coordinator/chief/turns": { rev: state.data.rev, state_digest: baseSha, cards: [], turns: [] },
   "/api/coordinator/autonomy": {
-    rev: state.data.rev, autonomy_mode: "strict", audit_sample_pct: 10, merge_veto_seconds: 30,
+    rev: state.data.rev, control_level: "a0", autonomy_mode: "strict", audit_sample_pct: 10, merge_veto_seconds: 30,
     pending_merges: [], recent_merges: [], audit_log: [],
   },
   "/api/coordinator/runners": { default_profile: "agy", runners: [] },

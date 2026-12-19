@@ -1,6 +1,6 @@
 # Coordinateur intégré et HQ
 
-**HQ** (le Coordinateur intégré dans `vrn-desk`) est le plan d'orchestration de Vernier pour exécuter plusieurs agents IA en parallèle. Au lieu de gérer manuellement vos onglets de terminal et les chevauchements de `git worktree`, vous pilotez des vagues sans conflit, des profils CLI et des budgets de vague depuis un seul poste, tout en préservant l'ensemble des jalons **L0–L4**, hooks `PreToolUse` et invariants `test-guard`.
+**HQ** (le Coordinateur intégré dans `vrn-desk`) est le plan d'orchestration de Vernier pour exécuter plusieurs agents IA en parallèle. Au lieu de gérer manuellement vos onglets de terminal et les chevauchements de `git worktree`, vous pilotez des vagues sans conflit, des profils CLI et des budgets de vague depuis un seul poste, tout en préservant l'ensemble des jalons **A0–A4**, hooks `PreToolUse` et invariants `test-guard`.
 
 L'architecture complète est décrite dans [ADR-0021](/adr/ADR-0021) et [Vue d'ensemble des concepts (EN)](/concepts/overview).
 
@@ -8,8 +8,8 @@ L'architecture complète est décrite dans [ADR-0021](/adr/ADR-0021) et [Vue d'e
 
 Au cœur du Coordinateur, un ordonnanceur **MWIS** (*Maximum Weight Independent Set*, `internal/schedule`) recalcule les travaux éligibles après chaque révision significative :
 
-1. **Parties compatibles (`schedule.compatible`) :** Parties dotées d'un plan **L2** approuvé dont les `allowed_paths` sont deux à deux disjoints et sans recouvrement avec les exécutions actives.
-2. **Parties en attente (`schedule.waiting`) :** Parties bloquées avec leur motif exact (chevauchement de chemins, dépendance `R1 -> R2` inachevée, escalade **L3** ouverte ou plan non validé).
+1. **Parties compatibles (`schedule.compatible`) :** Parties dotées d'un plan **A2** approuvé dont les `allowed_paths` sont deux à deux disjoints et sans recouvrement avec les exécutions actives.
+2. **Parties en attente (`schedule.waiting`) :** Parties bloquées avec leur motif exact (chevauchement de chemins, dépendance `R1 -> R2` inachevée, escalade **A3** ouverte ou plan non validé).
 3. **Unicité garantie par la base :** Un index unique partiel (`coordinator_dispatch_active_uniq`) dans PostgreSQL 17 empêche deux exécutions actives simultanées pour le même couple `(task_key, part_key)`.
 
 ## Trois modes du Coordinateur
@@ -19,7 +19,7 @@ Changez de mode depuis la barre supérieure ou dans **HQ** :
 | Mode | Comportement | Usage recommandé |
 | :--- | :--- | :--- |
 | **`suggest`** (par défaut) | Calcule la vague MWIS optimale et affiche les propositions. Aucun worker ne démarre tant que vous ne cliquez pas sur **Launch**. | Travail quotidien avec validation manuelle de chaque vague. |
-| **`armed`** | Démarre automatiquement les parties compatibles à faible risque dans les limites `max_parallel` et `wave_budget`. Se met en pause si le budget est atteint ou si `FailFastBreaker` se déclenche. Les décisions **L1–L4** et Action Cards à haut risque ne s'exécutent jamais automatiquement. | Exécution par lots de tâches indépendantes déjà approuvées. |
+| **`armed`** | Démarre automatiquement les parties compatibles à faible risque dans les limites `max_parallel` et `wave_budget`. Se met en pause si le budget est atteint ou si `FailFastBreaker` se déclenche. Les décisions **A1–A4** et Action Cards à haut risque ne s'exécutent jamais automatiquement. | Exécution par lots de tâches indépendantes déjà approuvées. |
 | **`paused`** | Suspend tout nouveau lancement. En cas d'arrêt par disjoncteur, HQ affiche la cause exacte et le bouton de réinitialisation. | Pause manuelle, arrêt d'urgence **Stop All** ou diagnostic d'incident. |
 
 ## Coordinateur Chief à trois boucles et quarantaine d'entrée

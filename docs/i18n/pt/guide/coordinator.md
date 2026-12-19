@@ -1,6 +1,6 @@
 # Coordenador integrado e HQ
 
-**HQ** (o Coordenador integrado ao `vrn-desk`) é o plano de orquestração do Vernier para executar agentes de programação IA em paralelo. Em vez de alternar manualmente entre abas de terminal e acompanhar conflitos de `git worktree`, você gerencia ondas sem sobreposição de caminhos, perfis de runners CLI e orçamentos de onda em um único cockpit, preservando todos os portões **L0–L4**, hooks `PreToolUse` e invariantes `test-guard`.
+**HQ** (o Coordenador integrado ao `vrn-desk`) é o plano de orquestração do Vernier para executar agentes de programação IA em paralelo. Em vez de alternar manualmente entre abas de terminal e acompanhar conflitos de `git worktree`, você gerencia ondas sem sobreposição de caminhos, perfis de runners CLI e orçamentos de onda em um único cockpit, preservando todos os portões **A0–A4**, hooks `PreToolUse` e invariantes `test-guard`.
 
 Veja a especificação completa em [ADR-0021](/adr/ADR-0021) e [Visão geral de conceitos (EN)](/concepts/overview).
 
@@ -8,8 +8,8 @@ Veja a especificação completa em [ADR-0021](/adr/ADR-0021) e [Visão geral de 
 
 O núcleo do Coordenador usa um agendador determinístico **MWIS** (*Maximum Weight Independent Set*, `internal/schedule`) que recalcula o trabalho elegível a cada mudança relevante de revisão:
 
-1. **Partes compatíveis (`schedule.compatible`):** Partes com plano **L2** aprovado cujos `allowed_paths` são disjuntos entre si e sem conflito com execuções ativas.
-2. **Partes em espera (`schedule.waiting`):** Partes bloqueadas acompanhadas do motivo exato (sobreposição de caminhos, dependência `R1 -> R2` pendente, escalonamento **L3** aberto ou plano não aprovado).
+1. **Partes compatíveis (`schedule.compatible`):** Partes com plano **A2** aprovado cujos `allowed_paths` são disjuntos entre si e sem conflito com execuções ativas.
+2. **Partes em espera (`schedule.waiting`):** Partes bloqueadas acompanhadas do motivo exato (sobreposição de caminhos, dependência `R1 -> R2` pendente, escalonamento **A3** aberto ou plano não aprovado).
 3. **Unicidade garantida no banco:** Um índice único parcial (`coordinator_dispatch_active_uniq`) no PostgreSQL 17 impede dois envios ativos simultâneos para o mesmo par `(task_key, part_key)`.
 
 ## Três modos do Coordenador
@@ -19,7 +19,7 @@ Alterne o modo na barra superior ou dentro do **HQ**:
 | Modo | Comportamento | Quando usar |
 | :--- | :--- | :--- |
 | **`suggest`** (padrão) | Calcula a onda MWIS ideal e exibe sugestões. Nenhum worker inicia até você clicar em **Launch**. | Fluxo diário com controle manual total sobre cada onda. |
-| **`armed`** | Inicia automaticamente partes compatíveis de baixo risco dentro de `max_parallel` e `wave_budget`. Pausa automaticamente ao atingir o limite ou quando o `FailFastBreaker` dispara. Decisões **L1–L4** e Action Cards de alto risco nunca rodam automaticamente. | Execução em lote de tarefas independentes já aprovadas. |
+| **`armed`** | Inicia automaticamente partes compatíveis de baixo risco dentro de `max_parallel` e `wave_budget`. Pausa automaticamente ao atingir o limite ou quando o `FailFastBreaker` dispara. Decisões **A1–A4** e Action Cards de alto risco nunca rodam automaticamente. | Execução em lote de tarefas independentes já aprovadas. |
 | **`paused`** | Suspende novos envios. Se pausado pelo circuit breaker, o HQ mostra o motivo exato e o botão de reset. | Pausa manual, parada emergencial **Stop All** ou investigação de falhas. |
 
 ## Coordenador Chief de três ciclos e quarentena de entrada

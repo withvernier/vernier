@@ -29,11 +29,11 @@
   "desk.error.stale_snapshot": "快照已过期；请刷新状态后重试。",
   "desk.error.taint_blocked": "该操作已被信息流污点策略阻止。",
   "desk.notify.ask": "{task} · L1 澄清",
-  "desk.notify.critical": "{task} · L3 关键变更",
+  "desk.notify.critical": "{task} · A3 关键变更",
   "desk.notify.critical_part": "{task} · L3 关键变更 {part}",
   "desk.notify.plan": "{task} · L2 新计划",
   "desk.notify.proposal": "Vernier · L2 新提案",
-  "desk.notify.submit": "{task} · L2 结果",
+  "desk.notify.submit": "{task} · A2 结果",
   "desk.notify.submit_part": "{task} · L2 结果 {part}",
   "desk.status.merge_required": "合并到 {branch} 之前需要先更新分支。",
   "desk.status.ready": "Vernier Desk 已就绪。"

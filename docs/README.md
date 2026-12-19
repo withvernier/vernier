@@ -13,7 +13,7 @@ Choose your role to jump straight to the right reading path:
 | Role | Start Here | Daily Reference |
 | :--- | :--- | :--- |
 | **Developer** | [Getting Started](guide/getting-started.md) | [Sliding Desk Guide](guide/sliding-desk.md) · [`vrn agent` CLI Reference](agent.md) · [External Signals](guide/external-signals.md) · [Workflow Scenarios](scenarios.md) |
-| **Architect** | [Overview & 5 Context Layers](concepts/overview.md) | [C4 Architecture](architecture/c4.md) · [RealityGraph](concepts/reality-graph.md) · [Spatial Navigation](concepts/spatial-navigation.md) · [ADR Registry (0001-0028)](adr/README.md) · [C4 Manifest](../openspec/architecture.yaml) · [OpenSpec](../openspec/README.md) |
+| **Architect** | [Overview & 5 Context Layers](concepts/overview.md) | [C4 Architecture](architecture/c4.md) · [RealityGraph](concepts/reality-graph.md) · [Spatial Navigation](concepts/spatial-navigation.md) · [ADR Registry (0001-0029)](adr/README.md) · [C4 Manifest](../openspec/architecture.yaml) · [OpenSpec](../openspec/README.md) |
 | **Reviewer** | [Sliding Desk Guide](guide/sliding-desk.md) | [External Signals & `!=`](guide/external-signals.md) · [Trust & Claims](concepts/trust-and-claims.md) · [Decision Cockpit (ADR-0012)](adr/ADR-0012-risk-proportional-decision-cockpit.md) · [Merge Checks](dev/merge-checks.md) |
 | **Agent Integrator** | [`vrn agent` CLI Reference](agent.md) | [HTTP API, SSE & MCP](dev/api-and-mcp.md) · [Security & 5-Event Hooks](dev/security-and-hooks.md) · [External Signals (`POST /api/ingest`)](guide/external-signals.md) · [`.eml` Mail Import](maildrop.md) · [Jira Integration](jira.md) · [Vernier Skill (`SKILL.md`)](../skills/vernier/SKILL.md) |
 | **Contributor** | [Engineering Portal](dev/index.md) | [Codebase Map](dev/codebase.md) · [Local Development](dev/development.md) · [Sliding Desk Web UI](dev/web-ui.md) · [PG17 Data Model](data-model.md) · [Contributing](../CONTRIBUTING.md) · [Security Policy](../SECURITY.md) |
@@ -28,7 +28,7 @@ Step-by-step instructions and recipes for concrete workflows:
 
 | Document | Diataxis Type | Summary |
 | :--- | :---: | :--- |
-| **[Getting Started](guide/getting-started.md)** | Tutorial | Build (`make build`), `vrn setup`, `vrn init`, `vrn doctor`, launching `vrn-desk`, and your first full L1 -> L2 -> L4 cycle. |
+| **[Getting Started](guide/getting-started.md)** | Tutorial | Build (`make build`), `vrn setup`, `vrn init`, `vrn doctor`, launching `vrn-desk`, and your first full A1 -> A2 -> A4 cycle. |
 | **[Working in Sliding Desk](guide/sliding-desk.md)** | How-to | Stream workflow, persistent task trails, spines and drag-and-reorder, Links column (`Work \| Architecture`), C4, Graph (`G`), keyboard shortcuts, `?open=...` deep links, and ADR-0014/0015 rollout. |
 | **[Chief Coordinator](guide/coordinator.md)** | How-to | Running parallel non-overlapping tasks with the Chief Coordinator, quarantined intake, and Action Cards. |
 | **[macOS Desktop App (`Vernier.app`)](guide/macos-app.md)** | How-to | Standalone `.dmg` packaging with portable PostgreSQL 17, `make macos-install`, and 5-second `make macos-sync`. |
@@ -43,7 +43,7 @@ Design rationale explaining *why* Vernier is structured the way it is, architect
 
 | Document | ADR Scope | Summary |
 | :--- | :---: | :--- |
-| **[Vernier Overview & Philosophy](concepts/overview.md)** | ADR-0001..0016 | Why an SDD harness exists, the **L0-L4** involvement scale, Intervention Budget, and the 5 world-model layers (`ContextLayer`). |
+| **[Vernier Overview & Philosophy](concepts/overview.md)** | ADR-0001..0029 | Why an SDD harness exists, the **A0-A4** approval gates & Control Level (`A0/A1/A2/A4`, `A3` operator-only), Intervention Budget, and the 5 world-model layers (`ContextLayer`). |
 | **[Trust, Provenance & Claims](concepts/trust-and-claims.md)** | ADR-0011, ADR-0013 | 2D-IFC trust boundary, W3C PROV-DM (`message_provenance -> claim -> claim_evidence`), bi-temporal `input_digest`, and incremental formalization. |
 | **[Unified RealityGraph](concepts/reality-graph.md)** | ADR-0014 | 8 node types / 5 layers, 4 epistemic levels, Software Reflexion Models, Graph Firewall, and Adamic-Adar anti-hub pruning. |
 | **[Spatial Navigation & Dual-Lens Graph](concepts/spatial-navigation.md)** | ADR-0015 | Entry from any graph vertex (Architect / Developer / Reviewer), sticky `Anchor Pin`, `C4NodeSheet`, and dual-lens Graph (`G` + `Tab`). |
@@ -62,7 +62,7 @@ Exact specifications of the codebase, protocols, APIs, hooks, and verification c
 | **[HTTP API, SSE & MCP](dev/api-and-mcp.md)** | Huma v2 + Chi routes (`/api/*`, `/api/ingest`, `/api/claims`), fail-closed principals, `command_id`, SSE streams, and 6 `/mcp` tools. |
 | **[Security & Hooks](dev/security-and-hooks.md)** | 5-event `vrn hook` protocol, shell tokenizer, harness perimeter, AST `test-guard`, and read-only Evaluator. |
 | **[Sliding Panes Desk Web UI](dev/web-ui.md)** | React 19, Vite 6, Tailwind v4 OKLCH, `//go:embed ui`, `web/src/` structure, and headless Chrome verification. |
-| **[Pre-Merge Checks](dev/merge-checks.md)** | L0-L4 contracts and local merge checklist. |
+| **[Pre-Merge Checks](dev/merge-checks.md)** | A0-A4 contracts and local merge checklist. |
 | **[CLI Reference (`docs/agent.md`)](agent.md)** | `vrn agent` commands, `inbox`/`watch` cursors, targeted subscriptions, and JSON payload examples. |
 | **[Data Model](data-model.md)** · **[Libraries](libraries.md)** · **[Go Conventions](go.md)** | PostgreSQL 17 schema (`goose/v3`), dependency stack, and Go engineering rules. |
 
@@ -71,7 +71,7 @@ Exact specifications of the codebase, protocols, APIs, hooks, and verification c
 Normative architectural artifacts validated automatically by `vrn agent spec validate` and `vrn agent arch check`:
 
 - **[C4 Architecture (`architecture/c4.md`)](architecture/c4.md)** -- C1-C4 overview, container and component diagrams, and merge sequence. Also see [C4 method notes](c4.md), [interactive map](c4.html), [diagram atlas](diagrams/README.md), [16:9 presentation (PDF)](../output/pdf/vernier-presentation.pdf), and [source specs](specs/README.md).
-- **[ADR Registry (`adr/README.md`)](adr/README.md)** -- all 28 architectural decision records: 12 accepted (`ADR-0001..ADR-0007`, `ADR-0015`, `ADR-0017`, `ADR-0018`, `ADR-0020`, `ADR-0028`) and 16 proposed (`ADR-0008..ADR-0014`, `ADR-0016`, `ADR-0019`, `ADR-0021..ADR-0027`).
+- **[ADR Registry (`adr/README.md`)](adr/README.md)** -- all 29 architectural decision records: 13 accepted (`ADR-0001..ADR-0007`, `ADR-0015`, `ADR-0017`, `ADR-0018`, `ADR-0020`, `ADR-0028`, `ADR-0029`) and 16 proposed (`ADR-0008..ADR-0014`, `ADR-0016`, `ADR-0019`, `ADR-0021..ADR-0027`).
 - **[OpenSpec Catalog (`../openspec/README.md`)](../openspec/README.md)** -- 6 core capability specs and the [`openspec/architecture.yaml`](../openspec/architecture.yaml) manifest (4 containers, 19 components, 43 code-to-test traces).
 
 ### 5. Research Library (`research/`)

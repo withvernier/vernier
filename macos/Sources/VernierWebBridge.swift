@@ -280,7 +280,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
             menuPendingItems = rawPending.compactMap { item in
                 guard let code = item["code"] as? String else { return nil }
                 let title = (item["title"] as? String) ?? code
-                let level = (item["level"] as? String) ?? "L2"
+                let level = VernierAppDelegate.normalizeGateLevel(item["level"] as? String)
                 return MenuQueueItem(code: code, title: title, subtitle: level)
             }
         }

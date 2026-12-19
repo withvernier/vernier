@@ -29,11 +29,11 @@
   "desk.error.stale_snapshot": "La instantánea está desactualizada; actualice el estado e inténtelo de nuevo.",
   "desk.error.taint_blocked": "Acción bloqueada por la política de contaminación de flujo de información.",
   "desk.notify.ask": "{task} · L1 Aclaración",
-  "desk.notify.critical": "{task} · L3 Cambio crítico",
+  "desk.notify.critical": "{task} · A3 Cambio crítico",
   "desk.notify.critical_part": "{task} · L3 Cambio crítico {part}",
   "desk.notify.plan": "{task} · L2 Nuevo plan",
   "desk.notify.proposal": "Vernier · L2 Nueva propuesta",
-  "desk.notify.submit": "{task} · L2 Resultado",
+  "desk.notify.submit": "{task} · A2 Resultado",
   "desk.notify.submit_part": "{task} · L2 Resultado {part}",
   "desk.status.merge_required": "Se requiere actualizar la rama antes de fusionar en {branch}.",
   "desk.status.ready": "Vernier Desk está listo."

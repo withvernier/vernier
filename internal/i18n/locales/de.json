@@ -29,11 +29,11 @@
   "desk.error.stale_snapshot": "Snapshot ist veraltet; Zustand aktualisieren und erneut versuchen.",
   "desk.error.taint_blocked": "Aktion durch Informationsfluss-Taint-Richtlinie blockiert.",
   "desk.notify.ask": "{task} · L1 Rückfrage",
-  "desk.notify.critical": "{task} · L3 Kritische Änderung",
+  "desk.notify.critical": "{task} · A3 Kritische Änderung",
   "desk.notify.critical_part": "{task} · L3 Kritische Änderung {part}",
   "desk.notify.plan": "{task} · L2 Neuer Plan",
   "desk.notify.proposal": "Vernier · L2 Neuer Vorschlag",
-  "desk.notify.submit": "{task} · L2 Ergebnis",
+  "desk.notify.submit": "{task} · A2 Ergebnis",
   "desk.notify.submit_part": "{task} · L2 Ergebnis {part}",
   "desk.status.merge_required": "Branch-Aktualisierung vor dem Merge in {branch} erforderlich.",
   "desk.status.ready": "Vernier Desk ist bereit."

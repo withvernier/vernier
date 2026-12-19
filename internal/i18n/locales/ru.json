@@ -29,11 +29,11 @@
   "desk.error.stale_snapshot": "Снимок устарел; обновите состояние и повторите попытку.",
   "desk.error.taint_blocked": "Действие заблокировано политикой информационного taint.",
   "desk.notify.ask": "{task} · L1 Уточнение",
-  "desk.notify.critical": "{task} · L3 Изменение",
+  "desk.notify.critical": "{task} · A3 Изменение",
   "desk.notify.critical_part": "{task} · L3 Изменение {part}",
   "desk.notify.plan": "{task} · L2 Новый план",
   "desk.notify.proposal": "Vernier · L2 Новое предложение",
-  "desk.notify.submit": "{task} · L2 Результат",
+  "desk.notify.submit": "{task} · A2 Результат",
   "desk.notify.submit_part": "{task} · L2 Результат {part}",
   "desk.status.merge_required": "Требуется актуализировать ветку перед слиянием в {branch}.",
   "desk.status.ready": "Сервер Vernier Desk готов к работе."

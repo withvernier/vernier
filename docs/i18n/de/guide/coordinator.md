@@ -1,6 +1,6 @@
 # Integrierter Koordinator und HQ
 
-**HQ** (der integrierte Koordinator in `vrn-desk`) ist Verniers Steuerungsebene für parallele KI-Coding-Agenten. Statt Terminal-Tabs manuell zu jonglieren oder überlappende `git worktree`-Pfade im Kopf zu behalten, steuerst du konfliktfreie Ausführungswellen, CLI-Runner-Profile und Wellenbudgets zentral — bei voller Durchsetzung aller **L0–L4**-Gates, `PreToolUse`-Hooks und `test-guard`-Invarianten.
+**HQ** (der integrierte Koordinator in `vrn-desk`) ist Verniers Steuerungsebene für parallele KI-Coding-Agenten. Statt Terminal-Tabs manuell zu jonglieren oder überlappende `git worktree`-Pfade im Kopf zu behalten, steuerst du konfliktfreie Ausführungswellen, CLI-Runner-Profile und Wellenbudgets zentral — bei voller Durchsetzung aller **A0–A4**-Gates, `PreToolUse`-Hooks und `test-guard`-Invarianten.
 
 Alle architektonischen Details stehen in [ADR-0021](/adr/ADR-0021) und [Konzepte-Übersicht (EN)](/concepts/overview).
 
@@ -8,8 +8,8 @@ Alle architektonischen Details stehen in [ADR-0021](/adr/ADR-0021) und [Konzepte
 
 Im Kern arbeitet ein deterministischer **MWIS**-Scheduler (*Maximum Weight Independent Set*, `internal/schedule`), der nach jeder relevanten Revisionsänderung die optimale parallele Welle berechnet:
 
-1. **Kompatible Teile (`schedule.compatible`):** Teile mit freigegebenem **L2**-Plan, deren `allowed_paths` paarweise disjunkt zueinander und zu allen laufenden Runs sind.
-2. **Wartende Teile (`schedule.waiting`):** Teile, die noch blockiert sind — inklusive exaktem Grund (Pfadüberschneidung, offene `R1 -> R2`-Abhängigkeit, laufende **L3**-Eskalation oder unbestätigter Plan).
+1. **Kompatible Teile (`schedule.compatible`):** Teile mit freigegebenem **A2**-Plan, deren `allowed_paths` paarweise disjunkt zueinander und zu allen laufenden Runs sind.
+2. **Wartende Teile (`schedule.waiting`):** Teile, die noch blockiert sind — inklusive exaktem Grund (Pfadüberschneidung, offene `R1 -> R2`-Abhängigkeit, laufende **A3**-Eskalation oder unbestätigter Plan).
 3. **Datenbank-Eindeutigkeit:** Ein partieller Unique-Index (`coordinator_dispatch_active_uniq`) in PostgreSQL 17 verhindert technisch jede doppelte parallele Ausführung desselben `(task_key, part_key)`.
 
 ## Drei Betriebsmodi
@@ -19,7 +19,7 @@ Wechsle den Modus direkt über die obere Leiste oder im **HQ**:
 | Modus | Verhalten | Einsatzbereich |
 | :--- | :--- | :--- |
 | **`suggest`** (Standard) | Berechnet die optimale MWIS-Welle und zeigt Vorschläge an. Kein Worker startet ohne expliziten Klick auf **Launch**. | Regulärer Alltag mit voller manueller Kontrolle über jede Welle. |
-| **`armed`** | Startet risikoarme kompatible Teile automatisch innerhalb von `max_parallel` und `wave_budget`. Pausiert automatisch bei erschöpftem Budget oder ausgelöstem `FailFastBreaker`. **L1–L4** und risikoreiche Action Cards werden niemals automatisch ausgeführt. | Abarbeitung vorbereiteter, unabhängiger Arbeitspakete. |
+| **`armed`** | Startet risikoarme kompatible Teile automatisch innerhalb von `max_parallel` und `wave_budget`. Pausiert automatisch bei erschöpftem Budget oder ausgelöstem `FailFastBreaker`. **A1–A4** und risikoreiche Action Cards werden niemals automatisch ausgeführt. | Abarbeitung vorbereiteter, unabhängiger Arbeitspakete. |
 | **`paused`** | Stoppt alle neuen Dispatches. Bei Auslösung durch den Circuit Breaker zeigt HQ den Grund und eine Reset-Schaltfläche an. | Manuelle Pause, **Stop All**-Notstopp oder Fehleranalyse. |
 
 ## Drei-Schleifen-Chief-Koordinator und Intake-Quarantäne
