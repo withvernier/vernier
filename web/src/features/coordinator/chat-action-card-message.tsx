@@ -108,7 +108,7 @@ function resolveCard(c: CoordinatorActionCardView, expiredReason?: string) {
 type Meta = ReturnType<typeof resolveCard>;
 
 function CardBody({ p, m }: { p: Props; m: Meta }) {
-  const { card, expiredReason, onOpenTask } = p;
+  const { card, onOpenTask } = p;
   const rat = Array.isArray(card.rationale) ? card.rationale : [];
   const foil = (card.foil || "").trim();
   const box = m.isPend
@@ -145,16 +145,6 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
           <p className="leading-snug text-foreground-secondary">
             {foil || t("coordinator.cardHighRiskHint")}
           </p>
-        </div>
-      )}
-      {m.isExp && (
-        <div
-          role="alert"
-          data-action-card-expired={card.id}
-          className={`flex items-start gap-1.5 ${WARN}`}
-        >
-          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span>{expiredReason || t("coordinator.cardFallback409")}</span>
         </div>
       )}
       {card.decision_note && !m.isPend && (
@@ -290,6 +280,18 @@ export function ChatActionCardMessage(p: Props) {
       className={m.tone}
     >
       <CardHeader p={p} m={m} exp={exp} toggle={() => setExp((v) => !v)} />
+      {m.isExp && (
+        <div
+          role="alert"
+          data-action-card-expired={p.card.id}
+          className={`mt-2 flex items-start gap-1.5 ${WARN}`}
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          <span className="[overflow-wrap:anywhere]">
+            {p.expiredReason?.trim() || tr("coordinator.cardFallback409")}
+          </span>
+        </div>
+      )}
       {m.isPend && (
         <h4 className="text-[13.5px] font-semibold leading-snug text-foreground">
           {p.card.title}

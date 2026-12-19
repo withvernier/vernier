@@ -175,6 +175,9 @@ describe("ChatActionCardMessage native chat rendering", () => {
     expect(collapsed409).toContain("Пересобрать");
     expect(collapsed409).toContain('data-chat-card-toggle="51"');
     expect(collapsed409).toContain("Детали");
+    expect(collapsed409).toContain('role="alert"');
+    expect(collapsed409).toContain('data-action-card-expired="51"');
+    expect(collapsed409).toContain("Состояние устарело (409)");
     expect(collapsed409).not.toContain('data-chat-card-details="51"');
     expect(collapsed409).not.toContain('data-action-card-accept="51"');
     expect(collapsed409).not.toContain("border-l-[3px]");
@@ -196,6 +199,9 @@ describe("ChatActionCardMessage native chat rendering", () => {
     expect(expanded409).toContain('data-chat-card-details="51"');
     expect(expanded409).toContain('data-action-card-expired="51"');
     expect(expanded409).toContain("Конфликт digest (409)");
+    expect(expanded409.match(/data-action-card-expired="51"/g)).toHaveLength(1);
+    expect(expanded409.match(/role="alert"/g)).toHaveLength(1);
+    expect(expanded409.match(/Конфликт digest \(409\)/g)).toHaveLength(1);
     expect(expanded409).toContain('data-action-card-foil="51"');
 
     const closedHtml = renderToStaticMarkup(
@@ -213,8 +219,65 @@ describe("ChatActionCardMessage native chat rendering", () => {
     expect(closedHtml).toContain("Принято");
     expect(closedHtml).toContain("Отклонено");
     expect(closedHtml).toContain("Выполнено");
+    expect(closedHtml).not.toContain("data-action-card-expired=");
+    expect(closedHtml).not.toContain('role="alert"');
     expect(closedHtml).not.toContain("Карточки решений");
     expect(closedHtml).not.toContain("Активные");
+  });
+
+  it("shows 409 expiredReason immediately when collapsed and avoids duplicating it when expanded", () => {
+    const serverReason =
+      "Карточка #55 устарела: ожидался digest-v1, текущее состояние digest-v2";
+    const collapsed = renderToStaticMarkup(
+      React.createElement(ChatActionCardMessage, {
+        card: makeCard({ id: 55 }),
+        expiredReason: serverReason,
+        enabled: true,
+        busyAction: null,
+        onDecide: noop,
+        onRebuildExpired: noop,
+      }),
+    );
+    expect(collapsed).toContain('data-chat-card-collapsed="true"');
+    expect(collapsed).not.toContain('data-chat-card-details="55"');
+    expect(collapsed).toContain('role="alert"');
+    expect(collapsed).toContain('data-action-card-expired="55"');
+    expect(collapsed).toContain(serverReason);
+    expect(collapsed.match(/data-action-card-expired="55"/g)).toHaveLength(1);
+
+    const expanded = renderToStaticMarkup(
+      React.createElement(ChatActionCardMessage, {
+        card: makeCard({ id: 55 }),
+        expiredReason: serverReason,
+        initialExpanded: true,
+        enabled: true,
+        busyAction: null,
+        onDecide: noop,
+        onRebuildExpired: noop,
+      }),
+    );
+    expect(expanded).toContain('data-chat-card-collapsed="false"');
+    expect(expanded).toContain('data-chat-card-details="55"');
+    expect(expanded.match(/data-action-card-expired="55"/g)).toHaveLength(1);
+    expect(expanded.match(/role="alert"/g)).toHaveLength(1);
+    expect(expanded.split(serverReason).length - 1).toBe(1);
+
+    const serverExpiredFallback = renderToStaticMarkup(
+      React.createElement(ChatActionCardMessage, {
+        card: makeCard({ id: 56, status: "expired" }),
+        enabled: true,
+        busyAction: null,
+        onDecide: noop,
+        onRebuildExpired: noop,
+      }),
+    );
+    expect(serverExpiredFallback).toContain('data-chat-card-collapsed="true"');
+    expect(serverExpiredFallback).toContain('role="alert"');
+    expect(serverExpiredFallback).toContain('data-action-card-expired="56"');
+    expect(serverExpiredFallback).toContain(
+      "Состояние проекта изменилось (409)",
+    );
+    expect(serverExpiredFallback).not.toContain('data-chat-card-details="56"');
   });
 });
 
