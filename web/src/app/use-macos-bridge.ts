@@ -2,6 +2,8 @@ import * as React from "react";
 import { toast } from "sonner";
 import { z } from "zod";
 import { requestOpenCoordinatorSheet } from "@/features/coordinator/types";
+import { workspaceLabels } from "@/features/desk/sheets/workspace-labels";
+import { toggleVisibleWorkspace } from "@/features/desk/sheets/workspace-mac";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
 import { LEVEL_COLOR } from "@/lib/color-coding";
@@ -382,6 +384,9 @@ export function dispatchNativeCommand(
       return true;
     case "search":
       opts.toggleOverlay({ kind: "search" });
+      return true;
+    case "agent-workspace":
+      if (!toggleVisibleWorkspace()) toast.info(workspaceLabels[getLocale()].pickTask);
       return true;
     case "new-task":
       opts.setNewTaskOpen(true);

@@ -144,6 +144,8 @@ describe("runtime-schemas: Desk SSE validation", () => {
 
 describe("runtime-schemas: WKWebView / macOS bridge validation", () => {
   it("validates native commands, notify status, unified bridge events, and outbound payloads", () => {
+    expect(parseMacosNativeCommand("agent-workspace").ok).toBe(true);
+    expect(parseMacosNativeCommand("agent-workspace:/tmp").ok).toBe(false);
     expect(parseMacosNativeCommand("refresh")).toEqual({ ok: true, data: "refresh" });
     expect(parseMacosNativeCommand("open:VRN-449")).toEqual({ ok: true, data: "open:VRN-449" });
 

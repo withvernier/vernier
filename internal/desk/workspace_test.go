@@ -74,6 +74,14 @@ func TestWorkspaceEditorThroughDesk(t *testing.T) {
 	if rec := f.doOperator(t, http.MethodPost, endpoint, bad); rec.Code != 422 {
 		t.Fatal(rec.Code, rec.Body.String())
 	}
+	bad.Action = "mac"
+	if rec := f.doOperator(t, http.MethodPost, endpoint, bad); rec.Code != 422 {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	bad.Base = true
+	if rec := f.doOperator(t, http.MethodPost, endpoint, bad); rec.Code != 409 {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
 	bad = req
 	bad.Head = strings.Repeat("0", 40)
 	if rec := f.doOperator(t, http.MethodPost, endpoint, bad); rec.Code != 409 {
@@ -84,6 +92,11 @@ func TestWorkspaceEditorThroughDesk(t *testing.T) {
 		t.Fatal(string(path), err)
 	}
 	git("-C", root, "switch", "-c", "other")
+	if rec := f.doOperator(t, http.MethodPost, endpoint, req); rec.Code != 409 {
+		t.Fatal(rec.Code, rec.Body.String())
+	}
+	req.Action = "mac"
+	req.Editor = "/usr/bin/open"
 	if rec := f.doOperator(t, http.MethodPost, endpoint, req); rec.Code != 409 {
 		t.Fatal(rec.Code, rec.Body.String())
 	}

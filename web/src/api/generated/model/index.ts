@@ -467,6 +467,7 @@ export * from './workspaceAction';
 export * from './workspaceActionAction';
 export * from './workspaceEditor';
 export * from './workspaceResponse';
+export * from './workspaceResponseMacTools';
 export * from './workspaceRow';
 export * from './writeRequest';
 export * from './writeRequestPaths';

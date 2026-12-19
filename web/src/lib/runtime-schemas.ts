@@ -122,6 +122,7 @@ export const MACOS_STATIC_NATIVE_COMMANDS = [
   "expose",
   "search",
   "new-task",
+  "agent-workspace",
   "toggle-theme",
   "refresh",
 ] as const;
