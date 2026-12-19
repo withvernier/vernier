@@ -27,6 +27,10 @@ func waitServer(t *testing.T, snapshots []object) (string, *atomic.Int32, *atomi
 		if r.Header.Get("X-VRN-Desk") != "1" || r.Header.Get("Origin") != "http://"+r.Host {
 			t.Error("wrong headers")
 		}
+		if r.Method == "GET" && (r.URL.Path == "/api/events" || r.URL.Path == "/api/revision") {
+			http.NotFound(w, r) // Legacy Desk supports only /api/state.
+			return
+		}
 		if r.Method != "GET" || r.URL.Path != "/api/state" {
 			writes.Add(1)
 			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)

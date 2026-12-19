@@ -32,6 +32,8 @@ func (c client) wait(ctx context.Context, args []string) (object, error) {
 	}
 	ctx, cancel := context.WithTimeout(ctx, *limit)
 	defer cancel()
+	deadline, _ := ctx.Deadline()
+	noEvents, noRevision := time.Until(deadline) <= waitInterval, false
 	for {
 		s, e := c.read(ctx)
 		if e != nil {
@@ -50,10 +52,32 @@ func (c client) wait(ctx context.Context, args []string) (object, error) {
 			answer["rev"] = s.Data.Rev
 			return answer, nil
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(waitInterval):
+		// A notification only wakes wait. Derive answers from the filtered snapshot.
+		for {
+			if !noEvents {
+				stream, stop := context.WithTimeout(ctx, 30*time.Second)
+				_, err := c.waitRevisionEvent(stream, s.Data.Rev)
+				stop()
+				if err == nil {
+					break
+				}
+				noEvents = errors.Is(err, errSSEUnavailable)
+			}
+			// Pace reconnects and support older servers without one or both endpoints.
+			if err := sleepWithContext(ctx, waitInterval); err != nil {
+				return nil, err
+			}
+			if noRevision {
+				break
+			}
+			var rev int64
+			if err := c.request(ctx, "GET", "/api/revision", nil, &rev); err != nil {
+				noRevision = !isWatchRetryableError(err)
+				break
+			}
+			if rev != s.Data.Rev {
+				break
+			}
 		}
 	}
 }
