@@ -257,44 +257,11 @@ func (a *App) prepareBatchMerge(
 }
 
 func selectBatchPlans(livePlans []gitcheck.Integration, input mergeBatchRequest, items []mergeBatchItem) ([]gitcheck.Integration, error) {
-	selected := make([]gitcheck.Integration, 0, len(items))
-	for _, it := range items {
-		var matched *gitcheck.Integration
-		for _, plan := range livePlans {
-			if plan.Target != input.Target || plan.Source != it.Source || plan.TargetHead != input.TargetHead {
-				continue
-			}
-			if it.SHA != "" && (plan.SHA != it.SHA || plan.SyncHead != it.SyncHead) {
-				continue
-			}
-			if it.SHA == "" && it.SyncHead != "" && plan.SyncHead != it.SyncHead {
-				continue
-			}
-			if plan.UpdateCheckout != input.UpdateCheckout {
-				return nil, problem("Изменился режим обновления рабочей копии. Перезагрузите страницу и заново подтвердите пакетное слияние.")
-			}
-			if len(plan.Warnings) > 0 {
-				return nil, problem(plan.Warnings[0])
-			}
-			if plan.MergeBlocked != "" {
-				return nil, problem(plan.MergeBlocked)
-			}
-			if len(plan.Conflicts) > 0 {
-				return nil, problem("Ветка " + plan.Source + " конфликтует с целевой веткой. Пакетное слияние отменено.")
-			}
-			if !plan.CanMerge {
-				return nil, stale
-			}
-			p := plan
-			matched = &p
-			break
-		}
-		if matched == nil {
-			return nil, problem("Состав пакетного слияния или ветка " + it.Source + " изменились. Обновите письмо и сверьте Git.")
-		}
-		selected = append(selected, *matched)
+	selected := make([]merge.BatchItem, len(items))
+	for i, item := range items {
+		selected[i] = merge.BatchItem{Source: item.Source, SHA: item.SHA, SyncHead: item.SyncHead}
 	}
-	return selected, nil
+	return merge.SelectBatchPlans(livePlans, merge.BatchInput{Target: input.Target, TargetHead: input.TargetHead, UpdateCheckout: input.UpdateCheckout}, selected)
 }
 
 func formatBatchConflictError(compat gitcheck.BatchCompatibility) error {
