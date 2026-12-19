@@ -132,7 +132,6 @@ func newDeskRunnerManager() *deskRunnerManager {
 		sessions:    map[string]*runnerProcess{},
 		grace:       runnerDefaultGrace,
 		maxFinished: runnerMaxFinishedSessions,
-		lookPath:    exec.LookPath,
 	}
 }
 
@@ -237,51 +236,16 @@ func (m *deskRunnerManager) shutdownAll(ctx context.Context) {
 
 func (m *deskRunnerManager) listPresets() []RunnerPresetInfo {
 	m.mu.Lock()
-	look := m.lookPath
+	presets := deskruntime.Presets{LookPath: m.lookPath}
 	m.mu.Unlock()
-	if look == nil {
-		look = exec.LookPath
-	}
-	out := make([]RunnerPresetInfo, 0, len(allowedRunnerPresets))
-	for _, spec := range allowedRunnerPresets {
-		_, err := look(spec.Binary)
-		out = append(out, RunnerPresetInfo{
-			ID:        spec.ID,
-			Label:     spec.Label,
-			Binary:    spec.Binary,
-			Available: err == nil,
-		})
-	}
-	return out
+	return presets.List()
 }
 
 func (m *deskRunnerManager) resolveCommand(presetID, prompt string) (string, []string, error) {
-	id := strings.ToLower(strings.TrimSpace(presetID))
-	var spec *runnerPresetSpec
-	for i := range allowedRunnerPresets {
-		if allowedRunnerPresets[i].ID == id {
-			spec = &allowedRunnerPresets[i]
-			break
-		}
-	}
-	if spec == nil {
-		return "", nil, problem("Неизвестный пресет CLI-агента (разрешены только: agy, codex, claude)")
-	}
 	m.mu.Lock()
-	customResolve := m.resolvePreset
-	look := m.lookPath
+	presets := deskruntime.Presets{LookPath: m.lookPath, ResolveOverride: m.resolvePreset}
 	m.mu.Unlock()
-	if customResolve != nil {
-		return customResolve(spec.ID, prompt)
-	}
-	if look == nil {
-		look = exec.LookPath
-	}
-	binPath, err := look(spec.Binary)
-	if err != nil {
-		return "", nil, problem(fmt.Sprintf("CLI-агент %s (%s) не найден в PATH", spec.ID, spec.Binary))
-	}
-	return binPath, spec.BuildArgs(prompt), nil
+	return presets.Command(presetID, prompt)
 }
 
 func (m *deskRunnerManager) list(taskFilter, partFilter string) RunnersListResponse {
