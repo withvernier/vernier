@@ -6,78 +6,18 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 )
 
-type CoordinatorChiefSettingsView struct {
-	ChiefEnabled          bool      `json:"chief_enabled"`
-	ChiefProfile          string    `json:"chief_profile,omitempty"`
-	IntakeProfile         string    `json:"intake_profile,omitempty"`
-	CoalesceWindowMs      int       `json:"coalesce_window_ms"`
-	MaxTurnsPerSession    int       `json:"max_turns_per_session"`
-	InterventionBudgetPct int       `json:"intervention_budget_pct"`
-	UpdatedAt             time.Time `json:"updated_at"`
-}
-type CoordinatorSessionView struct {
-	ID                int64      `json:"id"`
-	ProjectKey        string     `json:"project_key"`
-	ProfileID         string     `json:"profile_id"`
-	CliSessionID      string     `json:"cli_session_id,omitempty"`
-	Status            string     `json:"status"`
-	TurnCount         int        `json:"turn_count"`
-	TokensIn          int64      `json:"tokens_in"`
-	TokensOut         int64      `json:"tokens_out"`
-	CompactionSummary string     `json:"compaction_summary,omitempty"`
-	LastTurnAt        *time.Time `json:"last_turn_at,omitempty"`
-	CreatedAt         time.Time  `json:"created_at"`
-	UpdatedAt         time.Time  `json:"updated_at"`
-}
-type CoordinatorTurnView struct {
-	ID                  int64      `json:"id"`
-	SessionID           int64      `json:"session_id"`
-	TriggerBatchID      string     `json:"trigger_batch_id"`
-	TriggerKinds        []string   `json:"trigger_kinds"`
-	TriggerRev          int64      `json:"trigger_rev"`
-	InputDigest         string     `json:"input_digest"`
-	PacketBytes         int        `json:"packet_bytes"`
-	Status              string     `json:"status"`
-	TurnSummary         string     `json:"turn_summary,omitempty"`
-	OperatorInstruction string     `json:"operator_instruction,omitempty"`
-	RawOutputBlobSHA256 string     `json:"raw_output_blob_sha256,omitempty"`
-	ErrorMessage        string     `json:"error_message,omitempty"`
-	StartedAt           time.Time  `json:"started_at"`
-	EndedAt             *time.Time `json:"ended_at,omitempty"`
-}
-type CoordinatorActionCardView struct {
-	ID              int64           `json:"id"`
-	TurnID          int64           `json:"turn_id"`
-	Kind            string          `json:"kind"`
-	Priority        int             `json:"priority"`
-	RiskLevel       string          `json:"risk_level"`
-	Confidentiality string          `json:"confidentiality"`
-	DedupeKey       string          `json:"dedupe_key"`
-	StateDigest     string          `json:"state_digest"`
-	TaskKey         string          `json:"task_key,omitempty"`
-	PartKey         string          `json:"part_key,omitempty"`
-	Title           string          `json:"title"`
-	Summary         string          `json:"summary,omitempty"`
-	Rationale       []string        `json:"rationale"`
-	ProposedAction  json.RawMessage `json:"proposed_action"`
-	Executable      bool            `json:"executable"`
-	Foil            string          `json:"foil,omitempty"`
-	Status          string          `json:"status"`
-	DecidedBy       string          `json:"decided_by,omitempty"`
-	DecidedAt       *time.Time      `json:"decided_at,omitempty"`
-	DecisionNote    string          `json:"decision_note,omitempty"`
-	ExpiresAt       *time.Time      `json:"expires_at,omitempty"`
-	CreatedAt       time.Time       `json:"created_at"`
-	UpdatedAt       time.Time       `json:"updated_at"`
-}
+type CoordinatorChiefSettingsView = coord.CoordinatorChiefSettingsView
+type CoordinatorSessionView = coord.CoordinatorSessionView
+type CoordinatorTurnView = coord.CoordinatorTurnView
+type CoordinatorActionCardView = coord.CoordinatorActionCardView
 type CoordinatorChiefStatusResponse struct {
 	Settings     CoordinatorChiefSettingsView `json:"settings"`
 	Session      *CoordinatorSessionView      `json:"session,omitempty"`
