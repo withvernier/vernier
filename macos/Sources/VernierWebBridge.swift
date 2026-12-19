@@ -237,6 +237,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
     }
 
     private func handleDeskMessage(name: String, body: Any) {
+        defer { if ["vernierMenuState", "vernierStatus", "vernierBadge"].contains(name) { appDelegate?.publishWidgetSnapshot(from: self) } }
         switch name {
         case "vernierTheme":
             if let dict = body as? [String: Any], let mode = dict["mode"] as? String {

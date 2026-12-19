@@ -25,6 +25,10 @@ struct MenuQueueItem {
 @MainActor
 final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     let windowRegistry = ProjectWindowRegistry.shared
+    let globalShortcut = VernierGlobalShortcut()
+    var automationObservers: [NSObjectProtocol] = []
+    var pendingDraftIDs: Set<String> = []
+    private var startupRoutes: [VernierRoute]? = []
     var isRebuilding = false
     var statusItem: NSStatusItem?
     var recentReposMenu: NSMenu?
@@ -65,14 +69,36 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
         setupSignalHandlers()
         windowRegistry.attach(to: self)
         setupWakeObserver()
+        let registered = globalShortcut.select(.saved())
         buildMainMenu()
         setupStatusBarItem()
         setupNotifications()
         windowRegistry.restoreWindowsOnLaunch()
+        let routes = startupRoutes ?? []
+        startupRoutes = nil
+        observeExtensions()
+        #if VERNIER_EXTENSIONS
+        VernierExtensions.start()
+        #endif
+        NotificationCenter.default.post(name: Notification.Name("Vernier.ExtensionsReady"), object: nil)
+        publishWidgetSnapshot()
+        for request in routes { route(request) }
+        if !registered {
+            automationWarning("Global Search shortcut unavailable. Choose another in Desk.",
+                              "Сочетание для поиска занято. Выберите другое в меню «Стол».")
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard startupRoutes == nil else { return }
+        NotificationCenter.default.post(name: Notification.Name("Vernier.ExtensionsReady"), object: nil)
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        globalShortcut.stop()
+        automationObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        automationObservers.removeAll()
         wakeObserver.stop()
         sigtermSource?.cancel()
         sigtermSource = nil
@@ -94,6 +120,11 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func application(_ sender: NSApplication, open urls: [URL]) {
+        for url in urls {
+            guard let request = VernierRoute.parse(url) else { continue }
+            if startupRoutes != nil { startupRoutes?.append(request) }
+            else { route(request) }
+        }
         let paths = VernierRecentDocuments.normalizeFolderURLs(urls)
         guard !paths.isEmpty else { return }
         for path in paths {
