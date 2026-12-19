@@ -22,6 +22,7 @@ import {
   parseSearchInput,
   stripLeadingSearchPrefix,
 } from "@/features/search/universal-search-merge";
+import { currentSearchResult } from "@/features/search/use-universal-search";
 import { UniversalSearchPreview } from "@/features/search/universal-search-preview";
 import { getLocale, setLocale, t } from "@/lib/i18n";
 
@@ -270,6 +271,60 @@ describe("universal search merge, prefix parsing, and deduplication", () => {
 });
 
 describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordinator", () => {
+  function panel(initialQuery: string) {
+    return renderToStaticMarkup(
+      <CommandPalettePanel actions={sampleClientActions()} initialQuery={initialQuery} onClose={() => {}} />,
+    );
+  }
+
+  it("only exposes the input before a query in both languages", () => {
+    for (const locale of ["ru", "en"] as const) {
+      setLocale(locale, { persist: false, notifyBridge: false });
+      for (const query of ["", "  "]) {
+        const html = panel(query);
+        expect(html).toContain('role="combobox"');
+        expect(html).toContain('placeholder="' + t("nav.search", {}, locale) + '"');
+        expect(html).toContain('aria-expanded="false"');
+        expect(html).not.toMatch(/<button|role="listbox"|data-search-(filter|preview|item|empty|loading)|<kbd/);
+      }
+    }
+  });
+
+  it("keeps all commands behind >, with or without a search term", () => {
+    expect(panel("graph")).not.toContain("Live Reality Graph");
+    expect(panel("graph")).toContain('data-search-empty="true"');
+    for (const query of [">", "  >  ", ">gra", "> graph"]) {
+      const html = panel(query);
+      expect(html).toContain("Live Reality Graph");
+      expect(html).toContain('data-search-kind="command"');
+      expect(html).not.toContain("VRN-573");
+      expect(html).not.toContain("ADR-0025");
+    }
+    expect(panel(">spotlight")).not.toContain("VRN-573");
+    expect(panel("#573")).toContain('data-search-kind="task"');
+    expect(panel("@573")).not.toContain('data-search-kind="task"');
+    expect(panel("@mail")).toContain('data-search-kind="spec"');
+    expect(panel("/mail")).not.toContain('data-search-kind="spec"');
+  });
+
+  it("drops previous results synchronously across edits, clearing, failures and repeated queries", () => {
+    const run = async (query: string) => ({ query, status: "ok", hits: [], total: 0 });
+    const request = { cleanQuery: "search", run };
+    const previous = { request, hits: sampleServerHits(), failed: false };
+    expect(currentSearchResult(request, previous).serverHits).toEqual(previous.hits);
+    for (const next of [null, { ...request }, { cleanQuery: "other", run }]) {
+      const state = currentSearchResult(next, previous);
+      expect(state.serverHits).toEqual([]);
+      expect(state.isLoading).toBe(Boolean(next));
+      expect(state.resolvedQuery).toBe("");
+    }
+    const error = currentSearchResult(request, { request, hits: [], failed: true });
+    expect(error.failed).toBe(true);
+    expect(error.isLoading).toBe(false);
+    expect(error.serverHits).toEqual([]);
+  });
+
+  // Keep the historical case ID. The compact design explicitly excludes these controls.
   it("renders human filter pills, 2-column preview, Ask Chief Coordinator fallback, and zero RAG/BM25 jargon", () => {
     setLocale("en", { persist: false, notifyBridge: false });
     const bridge: UniversalSearchBridge = {
@@ -289,16 +344,18 @@ describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordina
     );
 
     expect(html).toContain('data-universal-search="true"');
-    expect(html).toContain('data-search-filter="all"');
-    expect(html).toContain('data-search-filter="tasks"');
-    expect(html).toContain('data-search-filter="docs"');
-    expect(html).toContain('data-search-filter="code"');
-    expect(html).toContain('data-search-filter="commands"');
-    expect(html).toContain('data-search-preview="true"');
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).toContain('role="listbox"');
+    expect(html).toContain('aria-selected="true"');
+    expect(html).toContain('aria-activedescendant=');
     expect(html).toContain("VRN-573");
-    expect(html).toContain('data-search-ask-coordinator="true"');
-    expect(html).toContain("Ask Chief Coordinator: “Spotlight”");
-
+    expect(html).not.toContain('role="tablist"');
+    expect(html).not.toContain("data-search-filter");
+    expect(html).not.toContain("data-search-preview");
+    expect(html).not.toContain("data-search-ask-coordinator");
+    expect(html).toContain('role="option"');
+    expect(html).toContain('data-search-kind="task"');
+    expect(html).not.toContain("Ask Chief Coordinator");
     expect(html).not.toMatch(/\bRAG\b|\bBM25\b|OpenViking|гибридный поиск/i);
   });
 
@@ -406,6 +463,7 @@ describe("KnowledgeNavigatorSheet duplicate Search tab removal & palette cleanup
     );
   });
 
+  // The coordinator action remains callable through the bridge, outside the result list.
   it("wires WeakMap bridge registration on actions without global leakage and renders empty state with Ask Coordinator", () => {
     setLocale("en", { persist: false, notifyBridge: false });
     const asked: string[] = [];
@@ -428,9 +486,15 @@ describe("KnowledgeNavigatorSheet duplicate Search tab removal & palette cleanup
       />,
     );
     expect(emptyHtml).toContain('data-search-empty="true"');
-    expect(emptyHtml).toContain("Nothing found");
-    expect(emptyHtml).toContain('data-search-ask-coordinator="true"');
-    expect(emptyHtml).toContain("Ask Chief Coordinator: “nonexistent-xyz-query”");
+    expect(emptyHtml).toContain('data-search-loading="true"');
+    expect(emptyHtml).toContain(t("search.searchingMore"));
+    expect(emptyHtml).not.toContain("Nothing found");
+    expect(emptyHtml).not.toContain('data-search-ask-coordinator="true"');
+    expect(emptyHtml).not.toContain("Ask Chief Coordinator");
+    const noMatches = renderToStaticMarkup(
+      <CommandPalettePanel actions={[]} initialQuery="absent" onClose={() => {}} />,
+    );
+    expect(noMatches).toContain("Nothing found");
 
     bridge?.onAskCoordinator?.("nonexistent-xyz-query");
     expect(asked).toEqual(["nonexistent-xyz-query"]);

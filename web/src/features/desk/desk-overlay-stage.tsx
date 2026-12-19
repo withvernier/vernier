@@ -2,7 +2,7 @@ import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Activity, ArrowLeft, ArrowRight, BookOpen, FileCode2, Layers, LayoutGrid, X } from "lucide-react";
 import type { DaySummaryResponse } from "@/api/generated/model";
-import type { CommandAction } from "@/components/ui/command-palette";
+import { CommandPalettePanel, type CommandAction } from "@/components/ui/command-palette";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import type { ChatSettingsSection } from "@/features/coordinator/chat-settings-drawer";
@@ -48,12 +48,6 @@ const LazyAgentChatOverlay = lazyOverlay(
   "AgentChatOverlay",
   "../coordinator/agent-chat-overlay",
 );
-const LazyCommandPalettePanel = lazyOverlay(
-  () => import("@/components/ui/command-palette"),
-  "CommandPalettePanel",
-  "../../components/ui/command-palette",
-);
-
 export type DeskOverlayMode =
   | null
   | { kind: "expose" }
@@ -369,8 +363,10 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
           variants={OVERLAY_BACKDROP_VARIANTS} initial="hidden" animate="visible" exit="exit"
           onClick={onClose}
           className={cn(
-            "absolute inset-0 z-40 flex flex-col items-center bg-canvas/20 dark:bg-canvas/55 backdrop-blur-[6px] p-4 sm:p-8 outline-none",
-            mode.kind === "search" ? "justify-start pt-[9vh]" : "justify-center",
+            "inset-0 flex flex-col items-center p-4 sm:p-8 outline-none",
+            mode.kind === "search"
+              ? "fixed z-50 justify-start pt-[clamp(72px,14dvh,120px)] sm:pt-[min(18dvh,160px)]"
+              : "absolute z-40 justify-center bg-canvas/20 dark:bg-canvas/55 backdrop-blur-[6px]",
           )}
         >
           <AnimatePresence mode="wait">
@@ -446,17 +442,9 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
               <motion.div
                 key="overlay-search" role="dialog" aria-modal="true" aria-label={tr("nav.searchTitle")}
                 variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
-                onClick={(e) => e.stopPropagation()} className="w-[min(92vw,680px)]"
+                onClick={(e) => e.stopPropagation()} className="w-full max-w-[640px]"
               >
-                <React.Suspense
-                  fallback={
-                    <div className="flex min-h-[160px] w-full items-center justify-center text-[12px] text-muted-foreground">
-                      {tr("common.loading")}
-                    </div>
-                  }
-                >
-                  <LazyCommandPalettePanel frameless actions={paletteActions} onClose={onClose} />
-                </React.Suspense>
+                <CommandPalettePanel frameless actions={paletteActions} onClose={onClose} />
               </motion.div>
             )}
           </AnimatePresence>

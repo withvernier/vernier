@@ -76,7 +76,7 @@ function ProjectDesk(props: SlidingDeskProps) {
           state.trackWidth < 768
             ? "px-3 pt-2.5 pb-3 gap-3 snap-x snap-mandatory"
             : "px-4 pt-4 pb-4 gap-7",
-          overlayOpen && "pointer-events-none scale-[0.96] opacity-25 blur-[2px]",
+          overlayOpen && props.overlayMode !== "search" && "pointer-events-none scale-[0.96] opacity-25 blur-[2px]",
         )}
       >
         <AnimatePresence initial={false} mode="popLayout">

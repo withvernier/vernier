@@ -24,6 +24,34 @@ export interface UseUniversalSearchResult {
   serverHits: UniversalSearchHit[];
   isLoading: boolean;
   resolvedQuery: string;
+  failed: boolean;
+}
+
+const NO_HITS: UniversalSearchHit[] = [];
+
+function fetchProject(query: string, signal?: AbortSignal) {
+  return postSearchUniversal({ query, limit: DEFAULT_LIMIT }, { signal });
+}
+
+interface SearchRequest {
+  cleanQuery: string;
+  run: NonNullable<UseUniversalSearchOptions["fetchUniversal"]>;
+}
+
+interface SearchResult {
+  request: SearchRequest;
+  hits: UniversalSearchHit[];
+  failed: boolean;
+}
+
+export function currentSearchResult(request: SearchRequest | null, result?: SearchResult): UseUniversalSearchResult {
+  const current = result?.request === request ? result : undefined;
+  return {
+    serverHits: current?.hits ?? NO_HITS,
+    isLoading: Boolean(request && !current),
+    resolvedQuery: current && !current.failed ? current.request.cleanQuery : "",
+    failed: current?.failed ?? false,
+  };
 }
 
 export function useUniversalSearch({
@@ -33,53 +61,35 @@ export function useUniversalSearch({
   debounceMs = DEFAULT_DEBOUNCE_MS,
   fetchUniversal,
 }: UseUniversalSearchOptions): UseUniversalSearchResult {
-  const [serverHits, setServerHits] = React.useState<UniversalSearchHit[]>([]);
-  const [isLoading, setIsLoading] = React.useState(false);
-  const [resolvedQuery, setResolvedQuery] = React.useState("");
-  const seqRef = React.useRef(0);
-  const fetcherRef = React.useRef(fetchUniversal);
-  fetcherRef.current = fetchUniversal;
-
-  const shouldQueryServer =
-    isLive && filter !== "commands" && cleanQuery.length >= 2;
+  // Every transition has its own identity, even when going from A to B back to A.
+  // Never expose the previous result while waiting for effect cleanup or debounce.
+  const request = React.useMemo(
+    () => isLive && filter !== "commands" && cleanQuery.length >= 2
+      ? { cleanQuery, run: fetchUniversal ?? fetchProject }
+      : null,
+    [cleanQuery, filter, isLive, fetchUniversal],
+  );
+  const [result, setResult] = React.useState<SearchResult>();
 
   React.useEffect(() => {
-    if (!shouldQueryServer) {
-      seqRef.current += 1;
-      setIsLoading(false);
-      if (cleanQuery.length < 2) {
-        setServerHits([]);
-        setResolvedQuery("");
-      }
-      return;
-    }
-
-    const reqSeq = ++seqRef.current;
+    if (!request) return;
     const controller = new AbortController();
-    setIsLoading(true);
-
+    const { signal } = controller;
     const timer = globalThis.setTimeout(async () => {
       try {
-        const runFetch =
-          fetcherRef.current ??
-          ((q: string, signal?: AbortSignal) =>
-            postSearchUniversal({ query: q, limit: DEFAULT_LIMIT }, { signal }));
-        const resp = await runFetch(cleanQuery, controller.signal);
-        if (controller.signal.aborted || seqRef.current !== reqSeq) return;
-        setServerHits(Array.isArray(resp.hits) ? resp.hits : []);
-        setResolvedQuery(cleanQuery);
-        setIsLoading(false);
+        const response = await request.run(request.cleanQuery, signal);
+        if (!signal.aborted) {
+          setResult({ request, hits: Array.isArray(response.hits) ? response.hits : NO_HITS, failed: false });
+        }
       } catch {
-        if (controller.signal.aborted || seqRef.current !== reqSeq) return;
-        setIsLoading(false);
+        if (!signal.aborted) setResult({ request, hits: NO_HITS, failed: true });
       }
     }, debounceMs);
-
     return () => {
       globalThis.clearTimeout(timer);
       controller.abort();
     };
-  }, [cleanQuery, shouldQueryServer, debounceMs]);
+  }, [request, debounceMs]);
 
-  return { serverHits, isLoading, resolvedQuery };
+  return currentSearchResult(request, result);
 }
