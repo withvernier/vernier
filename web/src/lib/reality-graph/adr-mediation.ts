@@ -122,6 +122,13 @@ export function recordEntityLinkedAdr(
   addMapSet(tracker.linkedAdrsByCode, entityCode.toUpperCase(), adrId);
 }
 
+const ADR_PATH_RE = /(?:^|\/)docs\/adr\/(ADR-\d{3,4})(?=$|[^0-9])/i;
+
+function extractAdrFromPath(rawPath: string): string | null {
+  const match = rawPath.trim().replace(/\\/g, "/").match(ADR_PATH_RE);
+  return match ? match[1].toUpperCase() : null;
+}
+
 export function indexEntityLinkedAdrs(
   tracker: AdrMediationTracker,
   entities: StreamEntity[],
@@ -150,6 +157,15 @@ export function indexEntityLinkedAdrs(
       if (ev.targetKind === "doc" && /^ADR-\d{3,4}$/i.test(ev.targetId)) {
         recordEntityLinkedAdr(tracker, code, `adr:${ev.targetId.toUpperCase()}`);
       }
+    }
+    const entityPaths = [
+      ...(ent.paths ?? []),
+      ...ent.parts.flatMap((p) => p.paths ?? []),
+      ...(ent.oobCommit?.files ?? []),
+    ];
+    for (const rawPath of entityPaths) {
+      const adrCode = extractAdrFromPath(rawPath);
+      if (adrCode) recordEntityLinkedAdr(tracker, code, `adr:${adrCode}`);
     }
   }
 }

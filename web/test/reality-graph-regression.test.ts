@@ -7,6 +7,7 @@ import {
   selectForwardHorizon,
   selectStratifiedGraph,
 } from "@/lib/reality-graph";
+import { extractProposalADRs } from "@/lib/reality-graph/rules";
 import type { StreamEntity } from "@/lib/stream-items";
 
 function makeEntity(
@@ -257,4 +258,305 @@ test("keeps graph topology and both selectors stable at fixed time", () => {
   expect(
     createHash("sha256").update(JSON.stringify(result)).digest("hex"),
   ).toBe("1639ce71d51971a5d24044f06c960c3eeba36123f715f0e226203ef505a4f075");
+});
+
+test("extractProposalADRs parses YAML block lists, flow lists, and scalar values", () => {
+  const blockProposal = [
+    "---",
+    "change: vrn-572",
+    "adrs:",
+    "  - ADR-0001",
+    '  - "adr-0004" # inbox recovery',
+    "  - 'ADR-0005'",
+    "  - ADR-0001",
+    "capabilities:",
+    "  - mail",
+    "---",
+    "# Proposal",
+  ].join("\n");
+  expect(extractProposalADRs(blockProposal)).toEqual([
+    "ADR-0001",
+    "ADR-0004",
+    "ADR-0005",
+  ]);
+
+  expect(
+    extractProposalADRs("---\nadrs: [ADR-0004, 'adr-0013'] # inline\n---\n"),
+  ).toEqual(["ADR-0004", "ADR-0013"]);
+  expect(extractProposalADRs('---\nadrs: "adr-0004" # single\n---\n')).toEqual([
+    "ADR-0004",
+  ]);
+  expect(extractProposalADRs("---\nadrs: []\n---\n")).toEqual([]);
+
+  const blockTask = makeEntity({
+    code: "VRN-901",
+    number: 901,
+    state: "in_progress",
+    openspecFiles: [
+      { path: "openspec/changes/block/proposal.md", body: blockProposal },
+      { path: "openspec/changes/block/specs/mail/spec.md", body: "## ADDED" },
+    ],
+  });
+  const graph = buildRealityGraph({ entities: [blockTask], docs: BASE_DOCS });
+  expect(
+    graph.edgesById.has("plan:VRN-901--references_adr-->adr:ADR-0004"),
+  ).toBe(true);
+  expect(
+    graph.adrMediation.findings.filter((f) => f.kind === "work_unmediated"),
+  ).toEqual([]);
+  expect(
+    graph.edgesById.has("plan:VRN-901--modifies_capability-->spec:mail"),
+  ).toBe(false);
+});
+
+test("mediates work and OOB spec edits via touchedC4Ids and docs/adr paths", () => {
+  const viaC4Task = makeEntity({
+    code: "VRN-902",
+    number: 902,
+    state: "in_progress",
+    paths: ["internal/desk/api.go"],
+    openspecFiles: [
+      { path: "openspec/changes/c4-med/specs/mail/spec.md", body: "## MODIFIED" },
+    ],
+  });
+  const viaAdrPathTask = makeEntity({
+    code: "VRN-903",
+    number: 903,
+    state: "in_progress",
+    parts: [
+      {
+        key: "p1",
+        text: "Update ADR and spec",
+        state: "open",
+        paths: ["docs/adr/ADR-0004-inbox-recovery.md"],
+        requiredChecks: [],
+      },
+    ],
+    openspecFiles: [
+      { path: "openspec/changes/adr-path/specs/mail/spec.md", body: "## ADDED" },
+    ],
+  });
+  const oobViaC4 = makeEntity({
+    code: "MAIL-904",
+    number: 904,
+    origin: "external_human",
+    isPending: true,
+    state: "pending",
+    oobCommit: {
+      id: 904,
+      repo: "vernier",
+      branch: "main",
+      commitSha: "abcdef123456",
+      author: "dev",
+      committedAt: "2026-12-17T10:00:00Z",
+      subject: "update mail spec via desk",
+      files: ["openspec/specs/mail/spec.md"],
+      affectedC4: ["desk"],
+      affectedSpecs: ["openspec/specs/mail/spec.md"],
+      affectedAdrs: [],
+      activeTaskOverlaps: [],
+      status: "unreviewed",
+      detectedAt: "2026-12-17T10:01:00Z",
+    },
+  });
+
+  const graph = buildRealityGraph({
+    entities: [viaC4Task, viaAdrPathTask, oobViaC4],
+    docs: BASE_DOCS,
+  });
+  expect(
+    graph.adrMediation.findings.filter((f) => f.kind === "work_unmediated"),
+  ).toEqual([]);
+  expect(
+    [...graph.edgesById.values()].filter(
+      (e) =>
+        e.unmediatedAdrBypass &&
+        (e.from.includes("902") ||
+          e.from.includes("903") ||
+          e.from.includes("904")),
+    ),
+  ).toEqual([]);
+});
+
+test("keeps live work_unmediated conflict for active tasks and unmediated OOB commits", () => {
+  const activeUnmediated = makeEntity({
+    code: "VRN-905",
+    number: 905,
+    state: "in_progress",
+    hasDiff: true,
+    paths: ["internal/desk/api.go"],
+    openspecFiles: [
+      {
+        path: "openspec/changes/live-gap/specs/work-review/spec.md",
+        body: "## MODIFIED",
+      },
+    ],
+    history: [
+      {
+        id: 1,
+        key: "R1",
+        decision: "approve",
+        at: "2026-12-17",
+        reason: "",
+        hasProof: true,
+        evidence: [
+          {
+            capability: "work-review",
+            scenario: "live check",
+            status: "passed",
+            required: true,
+          },
+        ],
+      },
+    ],
+  });
+  const oobUnmediated = makeEntity({
+    code: "MAIL-906",
+    number: 906,
+    origin: "external_human",
+    isPending: true,
+    state: "pending",
+    oobCommit: {
+      id: 906,
+      repo: "vernier",
+      branch: "main",
+      commitSha: "999988887777",
+      author: "dev",
+      committedAt: "2026-12-17T10:00:00Z",
+      subject: "direct spec edit without adr",
+      files: ["openspec/specs/work-review/spec.md"],
+      affectedC4: [],
+      affectedSpecs: ["openspec/specs/work-review/spec.md"],
+      affectedAdrs: [],
+      activeTaskOverlaps: [],
+      status: "unreviewed",
+      detectedAt: "2026-12-17T10:01:00Z",
+    },
+  });
+
+  const graph = buildRealityGraph({
+    entities: [activeUnmediated, oobUnmediated],
+    docs: BASE_DOCS,
+  });
+
+  const planBypass = graph.edgesById.get(
+    "plan:VRN-905--modifies_capability-->spec:work-review",
+  );
+  expect(planBypass?.tier).toBe("conflict");
+  expect(planBypass?.unmediatedAdrBypass).toBe(true);
+
+  const diffBypass = graph.edgesById.get(
+    "diff:VRN-905--verifies_scenario-->spec:work-review",
+  );
+  expect(diffBypass?.tier).toBe("conflict");
+  expect(diffBypass?.unmediatedAdrBypass).toBe(true);
+
+  const oobBypass = graph.edgesById.get(
+    "task:MAIL-906--modifies_capability-->spec:work-review",
+  );
+  expect(oobBypass?.tier).toBe("conflict");
+  expect(oobBypass?.unmediatedAdrBypass).toBe(true);
+
+  const workFindings = graph.adrMediation.findings.filter(
+    (f) => f.kind === "work_unmediated",
+  );
+  expect(workFindings).toEqual([
+    { from: "plan:VRN-905", to: "spec:work-review", kind: "work_unmediated" },
+    { from: "diff:VRN-905", to: "spec:work-review", kind: "work_unmediated" },
+    { from: "task:MAIL-906", to: "spec:work-review", kind: "work_unmediated" },
+  ]);
+});
+
+test("routes completed historical tasks through governing ADRs as inferred while keeping orphan spec gaps", () => {
+  const docsWithOrphan: KnowledgeDoc[] = [
+    ...BASE_DOCS,
+    {
+      id: "live-spec-orphan",
+      category: "spec",
+      code: "openspec/specs/orphan-cap/spec.md",
+      title: "Orphan Capability",
+      status: "Live",
+      updated: "abc1234",
+      summary: "Spec without governing ADR",
+    },
+  ];
+  const completedGoverned = makeEntity({
+    code: "VRN-907",
+    number: 907,
+    state: "evidence_complete",
+    hasDiff: true,
+    openspecFiles: [
+      {
+        path: "openspec/changes/legacy/specs/work-review/spec.md",
+        body: "## MODIFIED",
+      },
+    ],
+    history: [
+      {
+        id: 2,
+        key: "R1",
+        decision: "approve",
+        at: "2026-12-17",
+        reason: "",
+        hasProof: true,
+        evidence: [
+          {
+            capability: "work-review",
+            scenario: "historical check",
+            status: "passed",
+            required: true,
+          },
+        ],
+      },
+    ],
+  });
+  const completedOrphan = makeEntity({
+    code: "VRN-908",
+    number: 908,
+    state: "done",
+    closedStatus: "done",
+    openspecFiles: [
+      {
+        path: "openspec/changes/legacy-orphan/specs/orphan-cap/spec.md",
+        body: "## ADDED",
+      },
+    ],
+  });
+
+  const graph = buildRealityGraph({
+    entities: [completedGoverned, completedOrphan],
+    docs: docsWithOrphan,
+  });
+
+  const histPlanEdge = graph.edgesById.get(
+    "plan:VRN-907--references_adr-->adr:ADR-0013",
+  );
+  expect(histPlanEdge?.tier).toBe("inferred");
+  expect(histPlanEdge?.unmediatedAdrBypass).toBeUndefined();
+
+  const histDiffEdge = graph.edgesById.get(
+    "diff:VRN-907--verifies_scenario-->adr:ADR-0013",
+  );
+  expect(histDiffEdge?.tier).toBe("inferred");
+  expect(histDiffEdge?.unmediatedAdrBypass).toBeUndefined();
+
+  expect(
+    graph.edgesById.has("plan:VRN-907--modifies_capability-->spec:work-review"),
+  ).toBe(false);
+  expect(
+    graph.edgesById.has("diff:VRN-907--verifies_scenario-->spec:work-review"),
+  ).toBe(false);
+
+  const orphanEdge = graph.edgesById.get(
+    "plan:VRN-908--modifies_capability-->spec:orphan-cap",
+  );
+  expect(orphanEdge?.tier).toBe("conflict");
+  expect(orphanEdge?.unmediatedAdrBypass).toBe(true);
+
+  const workFindings = graph.adrMediation.findings.filter(
+    (f) => f.kind === "work_unmediated",
+  );
+  expect(workFindings).toEqual([
+    { from: "plan:VRN-908", to: "spec:orphan-cap", kind: "work_unmediated" },
+  ]);
 });

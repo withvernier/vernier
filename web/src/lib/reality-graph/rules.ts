@@ -77,14 +77,17 @@ export function isEntityArchived(e: StreamEntity): boolean {
   if (e.closedStatus) return true;
   if (!e.taskItem && isOobSignalResolved(e)) return true;
   if (e.isPending) return false;
+  const state = (e.state ?? "").trim().toLowerCase();
   return (
-    e.state === "evidence_complete" ||
-    e.state === "done" ||
-    e.state === "completed" ||
-    e.state === "closed" ||
-    e.state === "cancelled" ||
-    e.state === "merged" ||
-    e.state === "dismissed"
+    state === "evidence_complete" ||
+    state === "done" ||
+    state === "completed" ||
+    state === "closed" ||
+    state === "cancelled" ||
+    state === "canceled" ||
+    state === "superseded" ||
+    state === "merged" ||
+    state === "dismissed"
   );
 }
 
@@ -231,20 +234,63 @@ export function matchPathToC4Component(
   return best;
 }
 
+function normalizeAdrToken(raw: string): string | null {
+  const token = raw
+    .replace(/#.*$/, "")
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .trim()
+    .toUpperCase();
+  return /^ADR-\d{3,4}$/.test(token) ? token : null;
+}
+
 export function extractProposalADRs(body: string): string[] {
   const fm = body.match(/^---\r?\n([\s\S]*?)\r?\n---/);
   if (!fm) return [];
-  const line = fm[1].match(/^\s*adrs:\s*\[([^\]]*)\]/m);
-  if (!line) return [];
-  return line[1]
-    .split(",")
-    .map((s) =>
-      s
-        .trim()
-        .replace(/^["']|["']$/g, "")
-        .toUpperCase(),
-    )
-    .filter((s) => /^ADR-\d{3,4}$/.test(s));
+  const lines = fm[1].split(/\r?\n/);
+  const found = new Set<string>();
+  const addToken = (raw: string) => {
+    const code = normalizeAdrToken(raw);
+    if (code) found.add(code);
+  };
+
+  for (let i = 0; i < lines.length; i += 1) {
+    const header = lines[i].match(/^([ \t]*)adrs\s*:(.*)$/);
+    if (!header) continue;
+    const baseIndent = header[1].length;
+    const rest = header[2].replace(/#.*$/, "").trim();
+
+    if (rest.startsWith("[")) {
+      let flow = rest;
+      while (!flow.includes("]") && i + 1 < lines.length) {
+        i += 1;
+        flow += `,${lines[i].replace(/#.*$/, "")}`;
+      }
+      const closeIdx = flow.indexOf("]");
+      const inner = closeIdx >= 0 ? flow.slice(1, closeIdx) : flow.slice(1);
+      for (const part of inner.split(",")) addToken(part);
+      break;
+    }
+
+    if (rest.length > 0) {
+      addToken(rest);
+      break;
+    }
+
+    for (let j = i + 1; j < lines.length; j += 1) {
+      const line = lines[j];
+      if (/^\s*(?:#.*)?$/.test(line)) continue;
+      const item = line.match(/^([ \t]*)-\s+(.*)$/);
+      if (item && item[1].length >= baseIndent) {
+        addToken(item[2]);
+        continue;
+      }
+      break;
+    }
+    break;
+  }
+
+  return Array.from(found);
 }
 
 export function extractReflexionSignals(

@@ -51,14 +51,36 @@ export function addWorkEdges(inputs: WorkEdgeInputs) {
       inputs,
       testTraces,
     )) {
-      if (edge.kind === "touches_component" && edge.to.startsWith("c4:")) {
+      if (
+        (edge.kind === "touches_component" ||
+          edge.kind === "tests_component") &&
+        edge.to.startsWith("c4:")
+      ) {
         touchedC4Ids.add(edge.to);
       }
       addEdge(edge);
     }
-    for (const edge of oobEdges(ent, taskId, code, edgeIntegrity, inputs))
+    for (const rawCompId of ent.oobCommit?.affectedC4 ?? []) {
+      const compId = rawCompId.trim();
+      if (compId) touchedC4Ids.add(`c4:${compId}`);
+    }
+    for (const edge of oobEdges(
+      ent,
+      taskId,
+      code,
+      edgeIntegrity,
+      touchedC4Ids,
+      inputs,
+    ))
       addEdge(edge);
-    for (const edge of specificationEdges(ent, taskId, planId, code, inputs))
+    for (const edge of specificationEdges(
+      ent,
+      taskId,
+      planId,
+      code,
+      touchedC4Ids,
+      inputs,
+    ))
       addEdge(edge);
     for (const edge of scenarioEdges(ent, diffId, code, touchedC4Ids, inputs))
       addEdge(edge);
@@ -67,6 +89,7 @@ export function addWorkEdges(inputs: WorkEdgeInputs) {
       taskId,
       code,
       edgeIntegrity,
+      touchedC4Ids,
       inputs,
     ))
       addEdge(edge);
