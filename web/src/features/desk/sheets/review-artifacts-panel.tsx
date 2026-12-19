@@ -1,3 +1,4 @@
+import { isPreviewSpace, useQuickLookTrigger } from "@/components/ui/file-preview";
 import * as React from "react";
 import { ScreenshotRemark } from "./screenshot-remark";
 import { createPortal } from "react-dom";
@@ -279,12 +280,13 @@ function ArtifactMetaRow({ artifact, expectedTreeSha, kindLabel, showTreeAlways 
 function ScreenshotThumbnailCard({ artifact, expectedTreeSha, hasPair, onOpen }: {
   artifact: ReviewArtifact; expectedTreeSha?: string | null; hasPair: boolean; onOpen: (artifact: ReviewArtifact) => void;
 }) {
+  const trigger = useQuickLookTrigger(() => onOpen(artifact));
   const safeUrl = isSafeArtifactUrl(artifact.content_url) ? artifact.content_url : "";
   const variantLabel = artifact.variant ? variantLabelOf(artifact.variant) : "";
   const title = artifact.caption.trim() || t("sheet.artifactsScreenshotNum", { id: artifact.id });
   return (
     <div data-artifact-card={artifact.id} data-artifact-kind="screenshot" className="group space-y-1.5">
-      <button type="button" onClick={() => onOpen(artifact)} data-artifact-open={artifact.id} aria-label={t("sheet.artifactsOpenScreenshotAria", { title })}
+      <button type="button" {...trigger} onClick={() => onOpen(artifact)} data-artifact-open={artifact.id} aria-label={t("sheet.artifactsOpenScreenshotAria", { title })}
         className="relative block aspect-video w-full overflow-hidden rounded-lg bg-surface-subtle/60 text-left ring-1 ring-inset ring-border-subtle/75 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)]">
         {safeUrl ? <img src={safeUrl} alt={title} loading="lazy" className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.02]" />
           : <div className="flex h-full w-full items-center justify-center text-muted-foreground"><ImageIcon className="size-5 opacity-50" /></div>}
@@ -334,15 +336,22 @@ export function ScreenshotLightbox({
   artifact: ReviewArtifact; pair: BeforeAfterPair | null; expectedTreeSha?: string | null;
   initialMode?: LightboxViewMode; onClose: () => void;
 }) {
+  const popup = React.useRef<HTMLDivElement>(null);
+  React.useEffect(() => {
+    const last = document.activeElement;
+    popup.current?.focus();
+    return () => { if (last instanceof HTMLElement) last.focus({ preventScroll: true }); };
+  }, []);
   const isClient = React.useSyncExternalStore(noopSubscribe, () => true, () => false);
   const [mode, setMode] = React.useState<LightboxViewMode>(initialMode ?? (pair ? "compare" : "single"));
-  React.useEffect(() => { setMode(initialMode ?? (pair ? "compare" : "single")); }, [artifact.id, initialMode, pair?.before.id, pair?.after.id]);
+  const defaultMode = initialMode ?? (pair ? "compare" : "single");
+  React.useEffect(() => { setMode(defaultMode); }, [artifact.id, defaultMode, pair?.before.id, pair?.after.id]);
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
+      if (event.key !== "Escape" && !(isPreviewSpace(event) && event.target === popup.current)) return;
       event.preventDefault();
       event.stopPropagation();
-      onClose();
+      if (!event.repeat) onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -351,7 +360,7 @@ export function ScreenshotLightbox({
   const activeSingle = pair && mode === "before" ? pair.before : pair && mode === "after" ? pair.after : artifact;
   const heading = activeSingle.caption.trim() || t("sheet.artifactsScreenshotNum", { id: activeSingle.id });
   const modal = (
-    <div role="dialog" aria-modal="true" aria-label={heading} data-artifact-lightbox={artifact.id} data-lightbox-mode={mode} data-lightbox-portal="body"
+    <div ref={popup} tabIndex={-1} role="dialog" aria-modal="true" aria-label={heading} data-artifact-lightbox={artifact.id} data-lightbox-mode={mode} data-lightbox-portal="body"
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/72 p-4 sm:p-6 backdrop-blur-[3px]"
       onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div data-slot="dialog-content" className="flex max-h-[90vh] w-full max-w-[min(92vw,72rem)] flex-col overflow-hidden rounded-2xl border border-border bg-surface text-foreground shadow-2xl">
@@ -534,11 +543,12 @@ export const ReviewArtifactsPanel = React.memo(function ReviewArtifactsPanel({
     return () => { cancelled = true; };
   }, [initialArtifacts, requestIdsKey]);
 
-  const expectedFor = (a: ReviewArtifact) => resolveExpectedTreeSha(a, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart);
+  const expectedFor = React.useCallback((a: ReviewArtifact) => resolveExpectedTreeSha(a, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart),
+    [expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart]);
   const screenshots = React.useMemo(() => artifacts.filter((a) => a.kind === "screenshot").sort((a, b) => {
     const diff = Number(isArtifactStale(a, expectedFor(a))) - Number(isArtifactStale(b, expectedFor(b)));
     return diff !== 0 ? diff : a.id - b.id;
-  }), [artifacts, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart]);
+  }), [artifacts, expectedFor]);
   const logGroups = React.useMemo(
     () => partitionAndOrderLogArtifacts(artifacts.filter((a) => a.kind !== "screenshot"), expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart),
     [artifacts, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart],

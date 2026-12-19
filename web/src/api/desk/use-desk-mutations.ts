@@ -1,3 +1,4 @@
+import { submitTaskDraft, type DraftSubmission } from "./task-files";
 import * as React from "react";
 import { toast } from "sonner";
 import type { Command, DiffCommentInput, MergeRequest } from "@/api/generated/model";
@@ -360,8 +361,12 @@ function useTaskLifecycle({
   mode, liveReady, rev, defaultRepo, demoItems, postActionMutation, invalidateAll, setDemoItems,
 }: ActionContext) {
   const createTask = React.useCallback(
-    async (title: string, body?: string, repo?: string): Promise<boolean> => {
+    async (title: string, body?: string, repo?: string, draft?: DraftSubmission): Promise<boolean> => {
       if (mode === "demo") {
+        if (draft?.files.length) {
+          toast.error("Сохранение файлов доступно при подключении к Desk");
+          return false;
+        }
         const { created, nextNum } = buildDemoCreatedTask(title, body, demoItems.length);
         setDemoItems((prev) => [created, ...prev]);
         toast.success(`Создана задача VRN-${nextNum}`);
@@ -370,6 +375,13 @@ function useTaskLifecycle({
       if (!liveReady) return false;
 
       try {
+        if (draft) {
+          const task = await submitTaskDraft(draft, title, body ?? "", repo ?? defaultRepo, rev,
+            data => postActionMutation.mutateAsync({ data }));
+          invalidateAll();
+          toast.success(`Задача создана в vrn-desk (${task.slice(0, 8)})`);
+          return true;
+        }
         const res = await postActionMutation.mutateAsync({
           data: makeCommand({
             Action: "create",
@@ -384,8 +396,9 @@ function useTaskLifecycle({
         toast.success(`Задача создана в vrn-desk (${res.task.slice(0, 8)})`);
         return true;
       } catch (err) {
+        if (draft) invalidateAll();
         reportActionError(err, invalidateAll, "Состояние изменилось",
-          "Проверьте обновлённые данные и отправьте задачу ещё раз.", "Не удалось создать задачу");
+          "Проверьте обновлённые данные и повторите сохранение.", "Не удалось сохранить черновик");
         return false;
       }
     },
