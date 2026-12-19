@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
-# Fast incremental sync for /Applications/Vernier.app during active development.
-# Rebuilds WebUI + Go binaries + Swift shell and updates them in-place WITHOUT
-# touching Contents/Helpers/postgres/ (~5 seconds end-to-end).
+# Prepare and verify a sibling copy first, including its existing PostgreSQL runtime.
 set -euo pipefail
 
 SELF_SCRIPT="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
@@ -10,14 +8,11 @@ MACOS_DIR="$ROOT_DIR/macos"
 APP_DST="${VERNIER_APP_DST:-/Applications/Vernier.app}"
 BUNDLE_LLAMA="${BUNDLE_LLAMA:-1}"
 SIGN_IDENTITY="${DEVELOPER_ID:--}"
-ARCH="$(uname -m)"
-SWIFT_TARGET="${ARCH}-apple-macosx14.0"
-
+SWIFT_TARGET="$(uname -m)-apple-macosx14.0"
 SKIP_BUILD=0
 NO_LAUNCH=0
 DETACHED_SWAP=0
-APPLY_SWAP=0
-STAGE_BIN=""
+BUILD_DIR=""
 WAIT_PID="${VERNIER_WAIT_PID:-}"
 WAIT_DESK_PID="${VERNIER_WAIT_DESK_PID:-}"
 
@@ -26,106 +21,102 @@ while [[ $# -gt 0 ]]; do
     --skip-build) SKIP_BUILD=1; shift ;;
     --no-launch) NO_LAUNCH=1; shift ;;
     --detached-swap) DETACHED_SWAP=1; shift ;;
-    --apply-swap) APPLY_SWAP=1; shift ;;
-    --stage-bin)
-      [[ $# -ge 2 ]] || { echo "ERROR: --stage-bin requires a path" >&2; exit 2; }
-      STAGE_BIN="$2"; shift 2 ;;
-    --app-dst)
-      [[ $# -ge 2 ]] || { echo "ERROR: --app-dst requires a path" >&2; exit 2; }
-      APP_DST="$2"; shift 2 ;;
-    --wait-pid)
-      [[ $# -ge 2 ]] || { echo "ERROR: --wait-pid requires a PID" >&2; exit 2; }
-      WAIT_PID="$2"; shift 2 ;;
-    --wait-desk-pid)
-      [[ $# -ge 2 ]] || { echo "ERROR: --wait-desk-pid requires a PID" >&2; exit 2; }
-      WAIT_DESK_PID="$2"; shift 2 ;;
-    *)
-      echo "ERROR: unknown argument: $1" >&2
-      exit 2 ;;
+    --apply-swap) BUILD_DIR="${2:?Missing prepared directory}"; shift 2 ;;
+    --app-dst) APP_DST="${2:?Missing destination}"; shift 2 ;;
+    --wait-pid) WAIT_PID="${2:?Missing PID}"; shift 2 ;;
+    --wait-desk-pid) WAIT_DESK_PID="${2:?Missing PID}"; shift 2 ;;
+    *) echo "ERROR: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
 
 source "$MACOS_DIR/scripts/app-destination.sh"
+source "$MACOS_DIR/scripts/build-extensions.sh"
 APP_DST="$(resolve_app_destination "$APP_DST")"
+PARENT="$(dirname "$APP_DST")"
 
 sign_item() {
-  local target="$1"
   if [[ "$SIGN_IDENTITY" == "-" ]]; then
-    codesign --force --sign - "$target"
+    codesign --force --sign - "$1"
   else
-    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$target"
+    codesign --force --options runtime --timestamp --sign "$SIGN_IDENTITY" "$1"
   fi
 }
 
-install_binary_atomic() {
-  local src="$1"
-  local dst="$2"
-  local tmp="${dst}.tmp.$$"
-  cp "$src" "$tmp"
-  chmod "${3:-755}" "$tmp"
-  mv -f "$tmp" "$dst"
-}
-
-swap_and_sign() {
-  local stage_bin="$1"
-  STAGE_BIN="$stage_bin"
-  trap 'rm -f "${STAGE_BIN:-}"' EXIT
-
+check_destination() {
   verify_vernier_bundle "$APP_DST"
-  stop_bundle_processes "$APP_DST" "$WAIT_PID" "$WAIT_DESK_PID"
-
-  mkdir -p "$APP_DST/Contents/MacOS" "$APP_DST/Contents/Helpers" "$APP_DST/Contents/Resources"
-  cp "$MACOS_DIR/Info.plist" "$APP_DST/Contents/Info.plist"
-  install_binary_atomic "$MACOS_DIR/Resources/Vernier.icns" "$APP_DST/Contents/Resources/Vernier.icns" 644
-
-  install_binary_atomic "$stage_bin" "$APP_DST/Contents/MacOS/Vernier"
-  rm -f "$stage_bin"
-
-  install_binary_atomic "$ROOT_DIR/bin/vrn-desk" "$APP_DST/Contents/Helpers/vrn-desk"
-  install_binary_atomic "$ROOT_DIR/bin/vrn" "$APP_DST/Contents/Helpers/vrn"
-  install_binary_atomic "$ROOT_DIR/bin/vrn-agent" "$APP_DST/Contents/Helpers/vrn-agent"
-
-  if [[ "$BUNDLE_LLAMA" == "1" && ! -x "$APP_DST/Contents/Helpers/llama/llama-server" ]]; then
-    bash "$MACOS_DIR/scripts/bundle-llama.sh" "$APP_DST/Contents/Helpers/llama"
-    while IFS= read -r -d '' lib_path; do
-      if file -b "$lib_path" | grep -q "Mach-O"; then
-        sign_item "$lib_path"
-      fi
-    done < <(find "$APP_DST/Contents/Helpers/llama" -type f \( -name "*.dylib" -o -name "*.so" \) -print0)
-    while IFS= read -r -d '' bin_path; do
-      case "$bin_path" in
-        *.dylib|*.so) continue ;;
-      esac
-      if file -b "$bin_path" | grep -q "Mach-O"; then
-        sign_item "$bin_path"
-      fi
-    done < <(find "$APP_DST/Contents/Helpers/llama" -type f -perm -111 -print0)
+  CURRENT_TEAM="$(signing_team "$APP_DST")"
+  if [[ "$CURRENT_TEAM" != "not set" && ! "$CURRENT_TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
+    echo "Cannot determine the signing team of $APP_DST" >&2
+    exit 1
   fi
+  if [[ "$SIGN_IDENTITY" == "-" && ( "$CURRENT_TEAM" != "not set" || -d "$APP_DST/Contents/PlugIns" ) ]]; then
+    echo "Refusing to replace signed Vernier or its extensions without DEVELOPER_ID." >&2
+    exit 1
+  fi
+}
 
-  # Bottom-up signing: helpers -> main binary -> outer .app bundle (without --deep).
-  sign_item "$APP_DST/Contents/Helpers/vrn-desk"
-  sign_item "$APP_DST/Contents/Helpers/vrn"
-  sign_item "$APP_DST/Contents/Helpers/vrn-agent"
-  sign_item "$APP_DST/Contents/MacOS/Vernier"
-  sign_item "$APP_DST"
+check_prepared() {
+  local prepared="$BUILD_DIR/Vernier.app" team
+  check_destination
+  [[ "$(stat -f '%d:%i' "$APP_DST")" == "$(cat "$BUILD_DIR/original")" ]] || {
+    echo "Vernier has changed since staging. Run the update again." >&2
+    exit 1
+  }
+  verify_vernier_bundle "$prepared"
+  codesign --verify --deep --strict "$prepared"
+  team="$(signing_team "$prepared")"
+  if [[ "$CURRENT_TEAM" != "not set" && "$CURRENT_TEAM" != "$team" ]]; then
+    echo "Refusing to change the signing team of Vernier." >&2
+    exit 1
+  fi
+  if [[ "$SIGN_IDENTITY" != "-" ]]; then
+    [[ "$team" =~ ^[A-Z0-9]{10}$ ]] || { echo "Missing Developer ID team." >&2; exit 1; }
+    local group="$team.dev.vernier.desk.shared"
+    verify_extension_signature "$prepared" "$group" 0
+    verify_extension_signature "$prepared/Contents/PlugIns/VernierWidget.appex" "$group" 1
+    verify_extension_signature "$prepared/Contents/PlugIns/VernierShare.appex" "$group" 1
+  fi
+  if [[ -d "$APP_DST/Contents/Resources/Metadata.appintents" &&
+        ! -s "$prepared/Contents/Resources/Metadata.appintents/extract.actionsdata" ]]; then
+    echo "Install full Xcode to retain Shortcuts metadata. Existing Vernier left intact." >&2
+    exit 1
+  fi
+}
 
+apply_swap() {
+  stop_bundle_processes "$APP_DST" "$WAIT_PID" "$WAIT_DESK_PID"
+  # Both bundles are on the same volume. A failed exchange leaves the target untouched.
+  python3 - "$APP_DST" "$BUILD_DIR/Vernier.app" "$(cat "$BUILD_DIR/original")" <<'PY'
+import ctypes, fcntl, os, sys
+# Coordinate concurrent updaters on the original directory. Re-read the pathname
+# after waiting for process shutdown and the lock, not just before the wait.
+fd = os.open(sys.argv[1], os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+fcntl.flock(fd, fcntl.LOCK_EX)
+current = os.stat(sys.argv[1], follow_symlinks=False)
+if f"{current.st_dev}:{current.st_ino}" != sys.argv[3]:
+    raise SystemExit("Vernier has changed since staging. Run the update again.")
+rename = ctypes.CDLL(None, use_errno=True).renamex_np
+RENAME_SWAP = 0x00000002  # <sys/stdio.h>
+if rename(os.fsencode(sys.argv[1]), os.fsencode(sys.argv[2]), RENAME_SWAP):
+    err = ctypes.get_errno()
+    raise OSError(err, os.strerror(err))
+PY
   if [[ "$NO_LAUNCH" != "1" ]]; then
     open "$APP_DST"
   fi
 }
 
-if [[ "$APPLY_SWAP" == "1" ]]; then
-  if [[ -z "$STAGE_BIN" || ! -f "$STAGE_BIN" ]]; then
-    echo "ERROR: staged binary not found: $STAGE_BIN" >&2
-    exit 1
-  fi
-  swap_and_sign "$STAGE_BIN"
+if [[ -n "$BUILD_DIR" ]]; then
+  # The detached worker only accepts our private sibling directory, never a loose binary.
+  [[ "$BUILD_DIR" == "$PARENT"/.vernier-sync.???????? && -d "$BUILD_DIR" &&
+     -O "$BUILD_DIR" && ! -L "$BUILD_DIR" && "$(dirname "$BUILD_DIR")" == "$PARENT" ]] || exit 2
+  check_prepared
+  trap 'rm -rf "$BUILD_DIR"' EXIT
+  apply_swap
   exit 0
 fi
 
-# If this destination has no app yet, pass it through to the full install.
 if [[ ! -e "$APP_DST" ]]; then
-  echo "No existing $APP_DST found — running full install..."
   if [[ "$SKIP_BUILD" != 1 ]]; then
     (cd "$ROOT_DIR" && make macos-app)
   fi
@@ -137,70 +128,81 @@ if [[ ! -e "$APP_DST" ]]; then
   fi
   exit 0
 fi
-verify_vernier_bundle "$APP_DST"
 
+check_destination
+if [[ -d "$APP_DST/Contents/Resources/Metadata.appintents" ]] &&
+   ! xcrun --find appintentsmetadataprocessor >/dev/null 2>&1; then
+  echo "Install full Xcode to retain Shortcuts metadata. Existing Vernier left intact." >&2
+  exit 1
+fi
 if [[ "$SKIP_BUILD" != "1" ]]; then
-  echo "[1/4] Building WebUI + Go binaries..."
   (cd "$ROOT_DIR" && make web-build build)
 fi
 
-echo "[2/4] Compiling Swift 6 shell ($SWIFT_TARGET)..."
-shopt -s nullglob
-SWIFT_SOURCES=("$MACOS_DIR"/Sources/*.swift)
-shopt -u nullglob
-if [[ ${#SWIFT_SOURCES[@]} -eq 0 ]]; then
-  echo "ERROR: no Swift source files found in $MACOS_DIR/Sources" >&2
-  exit 1
+BUILD_DIR="$(mktemp -d "$PARENT/.vernier-sync.XXXXXXXX")"
+trap 'rm -rf "$BUILD_DIR"' EXIT
+APP_BUNDLE="$BUILD_DIR/Vernier.app"
+CONTENTS="$APP_BUNDLE/Contents"
+HELPERS="$CONTENTS/Helpers"
+RESOURCES="$CONTENTS/Resources"
+MACOS_BIN="$CONTENTS/MacOS/Vernier"
+stat -f '%d:%i' "$APP_DST" > "$BUILD_DIR/original"
+# cp -c clones files on APFS and falls back to copying on other filesystems.
+cp -cR "$APP_DST" "$APP_BUNDLE"
+verify_vernier_bundle "$APP_BUNDLE"
+rm -rf "$CONTENTS/PlugIns" "$RESOURCES/Metadata.appintents" "$CONTENTS/_CodeSignature"
+rm -f "$MACOS_BIN" "$RESOURCES/Vernier.icns" "$RESOURCES/Localizable.xcstrings"
+cp "$MACOS_DIR/Info.plist" "$CONTENTS/Info.plist"
+cp "$MACOS_DIR/Resources/Vernier.icns" "$RESOURCES/"
+if [[ -f "$MACOS_DIR/Resources/Localizable.xcstrings" ]]; then
+  cp "$MACOS_DIR/Resources/Localizable.xcstrings" "$RESOURCES/"
 fi
 
-STAGE_BIN="$(mktemp -t vernier-shell)"
-trap 'rm -f "$STAGE_BIN"' EXIT
-swiftc \
-  -O \
-  -parse-as-library \
-  -target "$SWIFT_TARGET" \
-  -framework AppKit \
-  -framework WebKit \
-  -framework UserNotifications \
-  "${SWIFT_SOURCES[@]}" \
-  -o "$STAGE_BIN"
+echo "Compiling the Swift shell and Shortcuts metadata..."
+SWIFT_SOURCES=("$MACOS_DIR"/Sources/*.swift)
+swiftc -O -D VERNIER_EXTENSIONS -parse-as-library -target "$SWIFT_TARGET" \
+  -framework AppKit -framework WebKit -framework UserNotifications \
+  "${SWIFT_SOURCES[@]}" -o "$MACOS_BIN"
+bash "$MACOS_DIR/scripts/extract-app-intents.sh" "$MACOS_BIN" "$RESOURCES" "$SWIFT_TARGET" "${SWIFT_SOURCES[@]}"
+
+for binary in vrn-desk vrn vrn-agent; do
+  rm -f "$HELPERS/$binary"
+  install -m 755 "$ROOT_DIR/bin/$binary" "$HELPERS/$binary"
+  sign_item "$HELPERS/$binary"
+done
+if [[ "$BUNDLE_LLAMA" == "1" && ! -x "$HELPERS/llama/llama-server" ]]; then
+  [[ ! -L "$HELPERS/llama" ]] || exit 1
+  bash "$MACOS_DIR/scripts/bundle-llama.sh" "$HELPERS/llama"
+  while IFS= read -r -d '' item; do
+    if file -b "$item" | grep -q "Mach-O"; then sign_item "$item"; fi
+  done < <(find "$HELPERS/llama" -type f \( -name "*.dylib" -o -name "*.so" -o -perm -111 \) -print0)
+fi
+if [[ "$SIGN_IDENTITY" == "-" ]]; then
+  sign_item "$MACOS_BIN"
+  sign_item "$APP_BUNDLE"
+else
+  sign_with_extensions
+fi
+check_prepared
 
 if [[ "$DETACHED_SWAP" == "1" ]]; then
-  echo "[3/4] Scheduling detached in-place swap & relaunch for $APP_DST..."
-  trap - EXIT
-  python3 - "$SELF_SCRIPT" "$STAGE_BIN" "$APP_DST" "$NO_LAUNCH" "$WAIT_PID" "$WAIT_DESK_PID" <<'PY'
+  python3 - "$SELF_SCRIPT" "$BUILD_DIR" "$APP_DST" "$NO_LAUNCH" "$WAIT_PID" "$WAIT_DESK_PID" <<'PY'
 import subprocess, sys
-
-self_script, stage_bin, app_dst, no_launch, wait_pid, wait_desk_pid = sys.argv[1:7]
-cmd = [
-    "/bin/bash",
-    self_script,
-    "--apply-swap",
-    "--stage-bin",
-    stage_bin,
-    "--app-dst",
-    app_dst,
-]
+script, stage, target, no_launch, wait_pid, desk_pid = sys.argv[1:]
+cmd = ["/bin/bash", script, "--apply-swap", stage, "--app-dst", target]
 if no_launch == "1":
     cmd.append("--no-launch")
 if wait_pid:
     cmd.extend(["--wait-pid", wait_pid])
-if wait_desk_pid:
-    cmd.extend(["--wait-desk-pid", wait_desk_pid])
-
-subprocess.Popen(
-    cmd,
-    stdin=subprocess.DEVNULL,
-    stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL,
-    start_new_session=True,
-)
+if desk_pid:
+    cmd.extend(["--wait-desk-pid", desk_pid])
+subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL, start_new_session=True)
 PY
-  echo "Scheduled swap & relaunch for $APP_DST"
+  trap - EXIT
+  echo "Scheduled verified update of $APP_DST"
   exit 0
 fi
 
-echo "[3/4] Updating $APP_DST in-place (preserving bundled PostgreSQL)..."
-echo "[4/4] Re-signing and launching $APP_DST..."
-swap_and_sign "$STAGE_BIN"
+apply_swap
 echo "Synced: $APP_DST"
