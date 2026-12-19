@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import {
   getGetClaimsQueryKey, getGetDaySummaryQueryKey, getGetKnowledgeQueryKey, getGetStateQueryKey,
 } from "@/api/generated/desk";
@@ -127,10 +127,8 @@ export function attachDeskSSE(
       pendingClaims = true;
     }
 
-    if (timer !== null) {
-      clearTimeout(timer);
-    }
-    timer = setTimeout(flush, debounceMs);
+    // Bound the delay from the first event, even on a continuous stream.
+    if (timer === null) timer = setTimeout(flush, debounceMs);
   };
 
   source.onopen = () => {
@@ -139,9 +137,10 @@ export function attachDeskSSE(
     needsResync = false;
     callbacks.onConnectionChange?.(true);
     if (isReconnect) {
-      callbacks.invalidateState();
-      callbacks.invalidateKnowledge();
-      callbacks.invalidateClaims?.();
+      // The reconnect refresh covers events queued before disconnection.
+      if (timer !== null) clearTimeout(timer);
+      pendingState = pendingKnowledge = pendingClaims = true;
+      flush();
     }
   };
   source.onerror = () => {
@@ -165,14 +164,33 @@ export function attachDeskSSE(
   };
 }
 
+// An update during a GET may be newer than that GET's snapshot. Join the
+// in-flight request without cancelling it, then fetch once for all callers
+// that arrived during it. A later wave must not delay those callers forever.
+function createStateRefresh(client: QueryClient) {
+  const filter = { queryKey: getGetStateQueryKey(), exact: true };
+  const refresh = () => client.invalidateQueries(filter, { cancelRefetch: false });
+  let queued: Promise<void> | undefined;
+  return () => {
+    if (queued) return queued;
+    if (!client.isFetching(filter)) return refresh();
+    queued = refresh().then(() => {
+      queued = undefined;
+      return refresh();
+    });
+    return queued;
+  };
+}
+
 export function useDeskSync(mode: DataMode) {
   const queryClient = useQueryClient();
   const [sseConnected, setSseConnected] = React.useState(false);
 
+  const refreshState = React.useMemo(() => createStateRefresh(queryClient), [queryClient]);
   const invalidateState = React.useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: getGetStateQueryKey() });
-    queryClient.invalidateQueries({ queryKey: getGetDaySummaryQueryKey() });
-  }, [queryClient]);
+    void queryClient.invalidateQueries({ queryKey: getGetDaySummaryQueryKey() });
+    return refreshState();
+  }, [queryClient, refreshState]);
 
   const invalidateKnowledge = React.useCallback(() => {
     queryClient.invalidateQueries({ queryKey: getGetKnowledgeQueryKey() });
@@ -183,9 +201,10 @@ export function useDeskSync(mode: DataMode) {
   }, [queryClient]);
 
   const invalidateAll = React.useCallback(() => {
-    invalidateState();
+    const refreshed = invalidateState();
     invalidateKnowledge();
     invalidateClaims();
+    return refreshed;
   }, [invalidateState, invalidateKnowledge, invalidateClaims]);
 
   // Live SSE listener when connected to local vrn-desk via Vite proxy
