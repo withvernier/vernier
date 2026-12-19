@@ -7,7 +7,7 @@ import {
   type AdrMediationTracker,
 } from "./adr-mediation";
 import type { GraphBuildInputs, GraphWriter } from "./graph-writer";
-import { extractProposalADRs } from "./rules";
+import { extractProposalADRs, isEntityArchived } from "./rules";
 
 export type WorkSpecEdgeInputs = Pick<GraphWriter, "nodesById"> & {
   mediation: AdrMediationTracker;
@@ -21,6 +21,7 @@ export function* oobEdges(
   taskId: string,
   code: string,
   edgeIntegrity: Integrity,
+  touchedC4Ids: ReadonlySet<string>,
   { nodesById, mediation }: WorkSpecEdgeInputs,
 ): Generator<WorkEdge> {
   if (!ent.oobCommit) return;
@@ -64,7 +65,12 @@ export function* oobEdges(
     if (!slug) continue;
     const specId = `spec:${slug}`;
     if (!nodesById.has(specId)) continue;
-    const mediating = findMediatingAdrsForEntitySpec(mediation, code, specId);
+    const mediating = findMediatingAdrsForEntitySpec(
+      mediation,
+      code,
+      specId,
+      touchedC4Ids,
+    );
     if (mediating.length > 0) continue;
     recordMediationFinding(mediation, {
       from: taskId,
@@ -86,9 +92,11 @@ export function* specificationEdges(
   taskId: string,
   planId: string,
   code: string,
+  touchedC4Ids: ReadonlySet<string>,
   { nodesById, mediation }: WorkSpecEdgeInputs,
 ): Generator<WorkEdge> {
   const src = nodesById.has(planId) ? planId : taskId;
+  const isHistorical = !ent.oobCommit && isEntityArchived(ent);
   for (const f of ent.openspecFiles) {
     if (f.path.endsWith("proposal.md")) {
       for (const adrCode of extractProposalADRs(f.body)) {
@@ -112,8 +120,31 @@ export function* specificationEdges(
     if (!capMatch) continue;
     const specId = `spec:${capMatch[1].toLowerCase()}`;
     if (!nodesById.has(src) || !nodesById.has(specId)) continue;
-    if (findMediatingAdrsForEntitySpec(mediation, code, specId).length > 0) {
+    if (
+      findMediatingAdrsForEntitySpec(mediation, code, specId, touchedC4Ids)
+        .length > 0
+    ) {
       continue;
+    }
+    if (isHistorical) {
+      const governing = getSpecGoverningAdrs(mediation, specId);
+      if (governing.length > 0) {
+        for (const adrId of governing) {
+          yield {
+            from: src,
+            to: adrId,
+            kind: "references_adr",
+            forwardLabel: "связано с ADR через спеку",
+            reverseLabel: "историческая задача по спеке",
+            tier: "inferred",
+            weight: 0.42,
+            provenance: { source: "proposal_frontmatter", locator: f.path },
+            integrity: "trusted",
+            confidentiality: "public",
+          };
+        }
+        continue;
+      }
     }
     recordMediationFinding(mediation, {
       from: src,
@@ -140,6 +171,7 @@ export function* scenarioEdges(
     ...ent.history.flatMap((h) => h.evidence ?? []),
   ];
   if (allEvidence.length === 0 || !nodesById.has(diffId)) return;
+  const isHistorical = !ent.oobCommit && isEntityArchived(ent);
   const byCap = new Map<
     string,
     { passed: number; failed: number; total: number }
@@ -185,6 +217,29 @@ export function* scenarioEdges(
       }
       continue;
     }
+    if (isHistorical) {
+      const governing = getSpecGoverningAdrs(mediation, specId);
+      if (governing.length > 0) {
+        for (const adrId of governing) {
+          yield {
+            from: diffId,
+            to: adrId,
+            kind: "verifies_scenario",
+            forwardLabel:
+              stat.failed > 0
+                ? `не пройдено ${stat.failed}/${stat.total} (архив)`
+                : `проверено ${stat.passed}/${stat.total} (архив)`,
+            reverseLabel: "историческая проверка спеки",
+            tier: "inferred",
+            weight: 0.42,
+            provenance: { source: "scenario_evidence" },
+            integrity: "trusted",
+            confidentiality: "public",
+          };
+        }
+        continue;
+      }
+    }
     recordMediationFinding(mediation, {
       from: diffId,
       to: specId,
@@ -207,6 +262,7 @@ export function* evidenceCardEdges(
   taskId: string,
   code: string,
   edgeIntegrity: Integrity,
+  touchedC4Ids: ReadonlySet<string>,
   { nodesById, mediation }: WorkSpecEdgeInputs,
 ): Generator<WorkEdge> {
   for (const ev of ent.typedEvidenceCards ?? []) {
@@ -246,7 +302,12 @@ export function* evidenceCardEdges(
     } as const;
     if (targetId.startsWith("spec:")) {
       if (!nodesById.has(targetId)) continue;
-      const mediating = findMediatingAdrsForEntitySpec(mediation, code, targetId);
+      const mediating = findMediatingAdrsForEntitySpec(
+        mediation,
+        code,
+        targetId,
+        touchedC4Ids,
+      );
       const targets =
         mediating.length > 0
           ? mediating
