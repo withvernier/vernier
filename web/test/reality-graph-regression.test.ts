@@ -247,8 +247,14 @@ test("keeps graph topology and both selectors stable at fixed time", () => {
     ),
   ).toBe(false);
 
-  // The baseline digest covers the complete ordered edge list, geometry, and horizon results.
+  // The baseline digest covers the complete ordered edge list, geometry, and horizon results
+  // with ADR-mediated OpenSpec links and [OpenSpec, ADR, C4, Tasks, Diff] column ordering.
+  expect(result.scene.columns.slice(0, 3).map((c) => c.label)).toEqual([
+    "OpenSpec",
+    "ADR",
+    "C4 Компоненты",
+  ]);
   expect(
     createHash("sha256").update(JSON.stringify(result)).digest("hex"),
-  ).toBe("a4fc8b4ea69fa645053248adafa3d690e8d76c1364a7bf1307453b0068d70c93");
+  ).toBe("1639ce71d51971a5d24044f06c960c3eeba36123f715f0e226203ef505a4f075");
 });

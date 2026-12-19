@@ -1,6 +1,12 @@
 import { ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/cn";
-import type { C4ContractStatus, GraphEdge, GraphNode, RealityGraph } from "@/lib/reality-graph";
+import {
+  normalizeSpecSlug,
+  type C4ContractStatus,
+  type GraphEdge,
+  type GraphNode,
+  type RealityGraph,
+} from "@/lib/reality-graph";
 
 export interface C4ContractEntry {
   node: GraphNode;
@@ -237,6 +243,34 @@ function recordWorkItem(
   }
 }
 
+function collectAdrMediatedSpecs(
+  graph: RealityGraph,
+  nodeId: string,
+  adrs: ReadonlyArray<{ node: GraphNode; label: string }>,
+  seenSpec: Set<string>,
+  specs: Array<{ node: GraphNode; label: string }>,
+): void {
+  const c4Node =
+    graph.nodesById.get(`c4:${nodeId}`)?.meta?.c4Node ??
+    graph.c4Nodes.find((c) => c.id === nodeId);
+  const declaredCaps = new Set(
+    (c4Node?.capabilities ?? []).map(normalizeSpecSlug).filter(Boolean),
+  );
+  for (const { node: adrNode } of adrs) {
+    for (const edge of graph.adjByNodeId.get(adrNode.id) ?? []) {
+      if (edge.kind !== "governs_capability") continue;
+      const specId = edge.from === adrNode.id ? edge.to : edge.from;
+      if (seenSpec.has(specId)) continue;
+      const specNode = graph.nodesById.get(specId);
+      if (!specNode || specNode.kind !== "openspec") continue;
+      const slug = specNode.id.replace(/^spec:/, "");
+      if (declaredCaps.size > 0 && !declaredCaps.has(slug)) continue;
+      seenSpec.add(specNode.id);
+      specs.push({ node: specNode, label: `через ${adrNode.badge}` });
+    }
+  }
+}
+
 export function computeC4NodeRelations(
   graph: RealityGraph,
   nodeId: string,
@@ -294,6 +328,8 @@ export function computeC4NodeRelations(
       recordWorkItem(workItemsByKey, other, label, e);
     }
   }
+
+  collectAdrMediatedSpecs(graph, nodeId, adrs, seenSpec, specs);
 
   for (const entry of workItemsByKey.values()) {
     if (entry.node.isArchived && !entry.hasConflict) {

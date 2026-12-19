@@ -80,7 +80,8 @@ function collectDirectContext(
   entity: StreamEntity,
   graph: RealityGraph,
   { addC4, addSpec, addAdr }: AffectedContext,
-): void {
+): Set<string> {
+  const directAdrCodes = new Set<string>();
   const code = entity.code.toUpperCase();
   for (const anchorId of [`task:${code}`, `plan:${code}`, `diff:${code}`]) {
     for (const edge of graph.adjByNodeId.get(anchorId) ?? []) {
@@ -93,9 +94,17 @@ function collectDirectContext(
         addSpec(other.id);
       } else if (other.kind === "adr") {
         addAdr(other.id);
+        directAdrCodes.add(other.id.replace(/^adr:/i, "").toUpperCase());
       }
     }
   }
+  for (const f of entity.openspecFiles) {
+    const capMatch = f.path.match(
+      /openspec\/(?:specs|changes\/[^/]+\/specs)\/([a-z0-9-]+)\/spec\.md$/i,
+    );
+    if (capMatch) addSpec(capMatch[1].toLowerCase());
+  }
+  return directAdrCodes;
 }
 
 function matchAffectedPaths(
@@ -145,13 +154,15 @@ function matchAffectedPaths(
 function collectGoverningContext(
   graph: RealityGraph,
   { c4Map, specMap, addSpec, addAdr }: AffectedContext,
+  directAdrCodes: ReadonlySet<string>,
 ): void {
   for (const compId of Array.from(c4Map.keys())) {
     const c4NodeId = `c4:${compId}`;
     const c4Node =
       graph.nodesById.get(c4NodeId)?.meta?.c4Node ??
       graph.c4Nodes.find((c) => c.id === compId);
-    for (const cap of c4Node?.capabilities ?? []) {
+    const declaredCaps = c4Node?.capabilities ?? [];
+    for (const cap of declaredCaps) {
       addSpec(cap);
     }
     for (const edge of graph.adjByNodeId.get(c4NodeId) ?? []) {
@@ -162,11 +173,33 @@ function collectGoverningContext(
         addSpec(other.id);
       } else if (other.kind === "adr" && edge.kind === "governs_component") {
         addAdr(other.id);
+        if (declaredCaps.length === 0) {
+          for (const adrEdge of graph.adjByNodeId.get(other.id) ?? []) {
+            if (adrEdge.kind !== "governs_capability") continue;
+            const specId =
+              adrEdge.from === other.id ? adrEdge.to : adrEdge.from;
+            if (graph.nodesById.get(specId)?.kind === "openspec") {
+              addSpec(specId);
+            }
+          }
+        }
       }
     }
   }
 
-  // 5. Derive governing ADRs from every affected OpenSpec capability
+  // Derive governing OpenSpec capabilities from ADRs directly referenced by task/plan/diff
+  for (const adrCode of directAdrCodes) {
+    const adrNodeId = `adr:${adrCode}`;
+    for (const edge of graph.adjByNodeId.get(adrNodeId) ?? []) {
+      if (edge.kind !== "governs_capability") continue;
+      const otherId = edge.from === adrNodeId ? edge.to : edge.from;
+      if (graph.nodesById.get(otherId)?.kind === "openspec") {
+        addSpec(otherId);
+      }
+    }
+  }
+
+  // Derive governing ADRs from every affected OpenSpec capability
   for (const slug of Array.from(specMap.keys())) {
     const specNodeId = `spec:${slug}`;
     for (const edge of graph.adjByNodeId.get(specNodeId) ?? []) {
@@ -191,8 +224,9 @@ export function extractAffectedPlanContext(
 ): AffectedPlanContext {
   const context = createAffectedContext(graph);
   const { c4Map, specMap, adrMap, addC4, addSpec, addAdr } = context;
+  let directAdrCodes = new Set<string>();
   if (graph) {
-    collectDirectContext(entity, graph, context);
+    directAdrCodes = collectDirectContext(entity, graph, context);
     matchAffectedPaths(entity, graph, addC4);
   }
   // 3. Explicit OOB commit impact lists (if present)
@@ -200,9 +234,13 @@ export function extractAffectedPlanContext(
     for (const compId of entity.oobCommit.affectedC4 ?? []) addC4(compId);
     for (const rawSpec of entity.oobCommit.affectedSpecs ?? [])
       addSpec(rawSpec);
-    for (const rawAdr of entity.oobCommit.affectedAdrs ?? []) addAdr(rawAdr);
+    for (const rawAdr of entity.oobCommit.affectedAdrs ?? []) {
+      addAdr(rawAdr);
+      const code = rawAdr.trim().replace(/^adr:/i, "").toUpperCase();
+      if (code) directAdrCodes.add(code);
+    }
   }
-  if (graph) collectGoverningContext(graph, context);
+  if (graph) collectGoverningContext(graph, context, directAdrCodes);
 
   return {
     c4: Array.from(c4Map.values()),

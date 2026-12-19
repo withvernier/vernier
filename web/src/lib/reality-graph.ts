@@ -1,5 +1,6 @@
 export { normalizeSpecSlug } from "@/lib/nav-graph";
 export type {
+  AdrMediationFinding, AdrMediationSummary,
   C4ContractStatus, NodeKind, ContextLayer, EpistemicTier, GraphLens, EdgeKind, SheetTarget,
   GraphNode, GraphEdge, RealityGraph, RealityGraphInputs, HorizonItem, ForwardHorizonResult,
   LayoutNode, LayoutEdge, GraphLayoutScene,

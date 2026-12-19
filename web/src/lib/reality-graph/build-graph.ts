@@ -1,12 +1,25 @@
-import { type GraphNode, type GraphEdge, type RealityGraph, type RealityGraphInputs } from "./types";
+import {
+  type AdrMediationSummary,
+  type GraphNode,
+  type GraphEdge,
+  type RealityGraph,
+  type RealityGraphInputs,
+} from "./types";
 import { isBetterGraphEdge } from "./rules";
 import { registerGraphNodes } from "./graph-nodes";
+import {
+  createAdrMediationTracker,
+  finalizeAdrMediationSummary,
+  indexEntityLinkedAdrs,
+} from "./adr-mediation";
 import { addArchitectureEdges } from "./architecture-edges";
 import { addWorkEdges } from "./work-edges";
 import { addCollisionEdges } from "./collision-edges";
 import { addClaimEdges } from "./claim-edges";
 
-export function buildRealityGraph(inputs: RealityGraphInputs): RealityGraph {
+export function buildRealityGraph(
+  inputs: RealityGraphInputs,
+): RealityGraph & { adrMediation: AdrMediationSummary } {
   const { entities, docs, reflexion = null, checklists = {}, claims = [] } = inputs;
   const nodesById = new Map<string, GraphNode>();
   const edgesById = new Map<string, GraphEdge>();
@@ -57,11 +70,39 @@ export function buildRealityGraph(inputs: RealityGraphInputs): RealityGraph {
   };
 
   const index = registerGraphNodes({ entities, docs, claims, nodesById, addNode });
-  addArchitectureEdges({ docs, reflexion, checklists, nodesById, addEdge, c4Doc: index.c4Doc, c4Nodes: index.c4Nodes, c4NodeById: index.c4NodeById });
-  addWorkEdges({ entities, nodesById, addEdge, c4Nodes: index.c4Nodes, entityById: index.entityById, entityByTaskUuid: index.entityByTaskUuid });
+  const mediation = createAdrMediationTracker(docs, nodesById);
+  indexEntityLinkedAdrs(mediation, entities, checklists);
+  addArchitectureEdges({
+    docs,
+    reflexion,
+    checklists,
+    nodesById,
+    addEdge,
+    c4Doc: index.c4Doc,
+    c4Nodes: index.c4Nodes,
+    c4NodeById: index.c4NodeById,
+    mediation,
+  });
+  addWorkEdges({
+    entities,
+    nodesById,
+    addEdge,
+    c4Nodes: index.c4Nodes,
+    entityById: index.entityById,
+    entityByTaskUuid: index.entityByTaskUuid,
+    mediation,
+  });
   addCollisionEdges({ entities, nodesById, addEdge, entityById: index.entityById, entityByTaskUuid: index.entityByTaskUuid });
-  addClaimEdges({ claims, addEdge, resolveClaimTargets: index.resolveClaimTargets, resolvedClaimTargetsById: index.resolvedClaimTargetsById });
+  addClaimEdges({
+    claims,
+    nodesById,
+    addEdge,
+    resolveClaimTargets: index.resolveClaimTargets,
+    resolvedClaimTargetsById: index.resolvedClaimTargetsById,
+    mediation,
+  });
   const { c4Nodes } = index;
+  const adrMediation = finalizeAdrMediationSummary(mediation, nodesById, edgesById);
 
   // Build adjacency & degree indices
   const outDegreeByNodeId = new Map<string, number>();
@@ -92,5 +133,6 @@ export function buildRealityGraph(inputs: RealityGraphInputs): RealityGraph {
     outDegreeByNodeId,
     activeDegreeByNodeId,
     c4Nodes,
+    adrMediation,
   };
 }

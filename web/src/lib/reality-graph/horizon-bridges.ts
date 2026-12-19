@@ -1,4 +1,59 @@
-import type { GraphEdge, GraphNode } from "./types";
+import type { GraphEdge, GraphNode, RealityGraph } from "./types";
+
+function isWorkToAdrEdge(kind: GraphEdge["kind"]): boolean {
+  return (
+    kind === "references_adr" ||
+    kind === "verifies_scenario" ||
+    kind === "supports" ||
+    kind === "contradicts"
+  );
+}
+
+export interface AdrMediatedSpecBridge {
+  specNode: GraphNode;
+  adrNode: GraphNode;
+  specEdge: GraphEdge;
+  isForward: boolean;
+}
+
+export function collectAdrMediatedSpecBridges(
+  graph: RealityGraph,
+  anchorNode: GraphNode,
+  discoveredAdrIds: Iterable<string>,
+  hasDirectSpec: (specId: string) => boolean,
+): AdrMediatedSpecBridge[] {
+  if (
+    anchorNode.kind !== "task" &&
+    anchorNode.kind !== "plan" &&
+    anchorNode.kind !== "diff"
+  ) {
+    return [];
+  }
+  if (anchorNode.integrity !== "trusted") return [];
+  const results: AdrMediatedSpecBridge[] = [];
+  for (const adrId of discoveredAdrIds) {
+    const adrNode = graph.nodesById.get(adrId);
+    if (!adrNode || adrNode.kind !== "adr" || adrNode.integrity !== "trusted") {
+      continue;
+    }
+    for (const edge of graph.adjByNodeId.get(adrId) ?? []) {
+      if (
+        edge.kind !== "governs_capability" ||
+        edge.integrity !== "trusted" ||
+        edge.tier === "inferred"
+      ) {
+        continue;
+      }
+      const isForward = edge.from === adrId;
+      const specId = isForward ? edge.to : edge.from;
+      if (specId === anchorNode.id || hasDirectSpec(specId)) continue;
+      const specNode = graph.nodesById.get(specId);
+      if (!specNode || specNode.kind !== "openspec") continue;
+      results.push({ specNode, adrNode, specEdge: edge, isForward });
+    }
+  }
+  return results;
+}
 
 // Multi-hop paths require trusted links and a trusted intermediate node.
 export function isBridgeAllowed(
@@ -160,6 +215,38 @@ function isArtifactOrArchitectureBridge(
   }
   if (u.kind === "c4_component" && m.kind === "adr" && v.kind === "openspec") {
     return e1.kind === "governs_component" && e2.kind === "governs_capability";
+  }
+  // Bridge H: task/plan/diff/claim <-> adr <-> openspec
+  if (
+    (u.kind === "task" || u.kind === "plan" || u.kind === "diff") &&
+    m.kind === "adr" &&
+    v.kind === "openspec"
+  ) {
+    return isWorkToAdrEdge(e1.kind) && e2.kind === "governs_capability";
+  }
+  if (
+    u.kind === "openspec" &&
+    m.kind === "adr" &&
+    (v.kind === "task" || v.kind === "plan" || v.kind === "diff") &&
+    (v.kind !== "task" || !v.isArchived)
+  ) {
+    return e1.kind === "governs_capability" && isWorkToAdrEdge(e2.kind);
+  }
+  if (u.kind === "claim" && m.kind === "adr" && v.kind === "openspec") {
+    return (
+      (e1.kind === "contradicts" ||
+        e1.kind === "supports" ||
+        e1.kind === "applies_to") &&
+      e2.kind === "governs_capability"
+    );
+  }
+  if (u.kind === "openspec" && m.kind === "adr" && v.kind === "claim") {
+    return (
+      e1.kind === "governs_capability" &&
+      (e2.kind === "contradicts" ||
+        e2.kind === "supports" ||
+        e2.kind === "applies_to")
+    );
   }
   return false;
 }

@@ -109,9 +109,9 @@ function selectColumns(
     .slice(0, 7);
 
   const rawCols = [
-    { label: "C4 Компоненты", items: pickArchitecture("c4_component", 12) },
-    { label: "ADR", items: pickArchitecture("adr", 24) },
     { label: "OpenSpec", items: pickArchitecture("openspec", 10) },
+    { label: "ADR", items: pickArchitecture("adr", 24) },
+    { label: "C4 Компоненты", items: pickArchitecture("c4_component", 12) },
     { label: "Активные задачи", items: taskCol },
     { label: "Дифф и ≠", items: evidenceCol },
   ].filter((c) => c.items.length > 0);
@@ -289,7 +289,7 @@ function placeNodes(
 
 /**
  * Lens 2: "Карта слоёв" (Stratified Architectural Columns)
- * [C4 Компоненты] -> [ADR] -> [OpenSpec] -> [Активные задачи] -> [Дифф / ≠]
+ * [OpenSpec] -> [ADR] -> [C4 Компоненты] -> [Активные задачи] -> [Дифф и ≠]
  */
 export function selectStratifiedGraph(
   graph: RealityGraph,

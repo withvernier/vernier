@@ -117,7 +117,7 @@ export const BASE_DOCS: KnowledgeDoc[] = [
     status: "proposed",
     updated: "abc1234",
     summary: "ADR-0012",
-    affectsC4: ["mail-ui"],
+    affectsC4: ["desk", "mail-ui", "model"],
     capabilities: ["mail", "work-review"],
   },
 ];

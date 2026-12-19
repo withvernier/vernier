@@ -102,13 +102,13 @@ test("preserves ordered architecture edges and the ego scene on fixed data", () 
     "ft:task:VRN-801->c4:mail-ui",
   );
   expect(fallback.nodes).toHaveLength(1);
-  // Captured on the original implementation, including complete ordered nodes,
+  // Captured after ADR-mediated OpenSpec routing, including ordered nodes,
   // labels, trust, scopes, provenance and coordinates.
   const signature = createHash("sha256")
     .update(JSON.stringify({ architectureEdges, scene, fallback }))
     .digest("hex");
   expect(signature).toBe(
-    "439c5024e8046bb525ef34d25928bd40820dafd81365d20b3d7ac1237e87ecdc",
+    "0b1eadd57bd4e1812f15d28daa2f9a2acddf3f30f22060e42c8a7b93c4410276",
   );
 });
 

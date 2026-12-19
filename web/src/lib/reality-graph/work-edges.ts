@@ -1,6 +1,6 @@
-import { extractEntityLinks, normalizeSpecSlug } from "@/lib/nav-graph";
+import type { AdrMediationTracker } from "./adr-mediation";
 import { type EpistemicTier } from "./types";
-import { matchPathToC4Component, extractProposalADRs } from "./rules";
+import { matchPathToC4Component } from "./rules";
 import type { GraphBuildInputs, GraphWriter } from "./graph-writer";
 import type { GraphNodeIndex } from "./graph-nodes";
 import {
@@ -9,10 +9,19 @@ import {
   indexComponentTestTraces,
   type ComponentTestTraces,
 } from "./component-test-edges";
+import {
+  evidenceCardEdges,
+  mentionEdges,
+  oobEdges,
+  scenarioEdges,
+  specificationEdges,
+} from "./work-spec-edges";
 
 type WorkEdgeInputs = Pick<GraphBuildInputs, "entities"> &
   Pick<GraphWriter, "nodesById" | "addEdge"> &
-  Pick<GraphNodeIndex, "c4Nodes" | "entityById" | "entityByTaskUuid">;
+  Pick<GraphNodeIndex, "c4Nodes" | "entityById" | "entityByTaskUuid"> & {
+    mediation: AdrMediationTracker;
+  };
 type Entity = GraphBuildInputs["entities"][number];
 type WorkEdge = Parameters<GraphWriter["addEdge"]>[0];
 type Integrity = WorkEdge["integrity"];
@@ -28,6 +37,7 @@ export function addWorkEdges(inputs: WorkEdgeInputs) {
     const isExternal =
       ent.origin === "external_human" || ent.origin === "external_ai";
     const edgeIntegrity: Integrity = isExternal ? "untrusted" : "trusted";
+    const touchedC4Ids = new Set<string>();
 
     for (const edge of structuralEdges(ent, taskId, planId, diffId, inputs))
       addEdge(edge);
@@ -40,15 +50,28 @@ export function addWorkEdges(inputs: WorkEdgeInputs) {
       edgeIntegrity,
       inputs,
       testTraces,
+    )) {
+      if (edge.kind === "touches_component" && edge.to.startsWith("c4:")) {
+        touchedC4Ids.add(edge.to);
+      }
+      addEdge(edge);
+    }
+    for (const edge of oobEdges(ent, taskId, code, edgeIntegrity, inputs))
+      addEdge(edge);
+    for (const edge of specificationEdges(ent, taskId, planId, code, inputs))
+      addEdge(edge);
+    for (const edge of scenarioEdges(ent, diffId, code, touchedC4Ids, inputs))
+      addEdge(edge);
+    for (const edge of evidenceCardEdges(
+      ent,
+      taskId,
+      code,
+      edgeIntegrity,
+      inputs,
     ))
       addEdge(edge);
-    for (const edge of oobEdges(ent, taskId, edgeIntegrity)) addEdge(edge);
-    for (const edge of specificationEdges(ent, taskId, planId, inputs))
+    for (const edge of mentionEdges(ent, taskId, edgeIntegrity, inputs))
       addEdge(edge);
-    for (const edge of scenarioEdges(ent, diffId, inputs)) addEdge(edge);
-    for (const edge of evidenceCardEdges(ent, taskId, code, edgeIntegrity))
-      addEdge(edge);
-    for (const edge of mentionEdges(ent, taskId, edgeIntegrity)) addEdge(edge);
   }
 }
 
@@ -304,253 +327,5 @@ function* componentPathShares(
       componentId,
       Math.max(0.25, Math.min(1, count / implementationPaths.length)),
     ];
-  }
-}
-
-function* oobEdges(
-  ent: Entity,
-  taskId: string,
-  edgeIntegrity: Integrity,
-): Generator<WorkEdge> {
-  // Out-of-Band git watcher structural edges (C4, OpenSpec, ADR)
-  if (ent.oobCommit) {
-    const oob = ent.oobCommit;
-    const oobLocator = oob.commitSha ? oob.commitSha.slice(0, 8) : undefined;
-    for (const rawCompId of oob.affectedC4 ?? []) {
-      const compId = rawCompId.trim();
-      if (!compId) continue;
-      yield {
-        from: taskId,
-        to: `c4:${compId}`,
-        kind: "touches_component",
-        forwardLabel: "коммит мимо harness затрагивает",
-        reverseLabel: "затронут прямым коммитом",
-        tier: oob.reflexionOk === false ? "conflict" : "declared",
-        tone: oob.reflexionOk === false ? "warning" : undefined,
-        weight: 0.92,
-        provenance: { source: "git_oob_watcher", locator: oobLocator },
-        integrity: edgeIntegrity,
-        confidentiality: "public",
-      };
-    }
-    for (const rawSpec of oob.affectedSpecs ?? []) {
-      const slug = normalizeSpecSlug(rawSpec);
-      if (!slug) continue;
-      yield {
-        from: taskId,
-        to: `spec:${slug}`,
-        kind: "modifies_capability",
-        forwardLabel: "прямой коммит затрагивает спеку",
-        reverseLabel: "затронуто прямым коммитом",
-        tier: "declared",
-        weight: 0.9,
-        provenance: { source: "git_oob_watcher", locator: oobLocator },
-        integrity: edgeIntegrity,
-        confidentiality: "public",
-      };
-    }
-    for (const rawAdr of oob.affectedAdrs ?? []) {
-      const adrCode = rawAdr.trim().toUpperCase();
-      if (!adrCode) continue;
-      yield {
-        from: taskId,
-        to: `adr:${adrCode}`,
-        kind: "references_adr",
-        forwardLabel: "прямой коммит затрагивает ADR",
-        reverseLabel: "затронуто прямым коммитом",
-        tier: "declared",
-        weight: 0.88,
-        provenance: { source: "git_oob_watcher", locator: oobLocator },
-        integrity: edgeIntegrity,
-        confidentiality: "public",
-      };
-    }
-  }
-}
-
-function* specificationEdges(
-  ent: Entity,
-  taskId: string,
-  planId: string,
-  { nodesById }: WorkEdgeInputs,
-): Generator<WorkEdge> {
-  // OpenSpec files inside review/plan -> modifies_capability & references_adr
-  for (const f of ent.openspecFiles) {
-    const capMatch = f.path.match(
-      /openspec\/(?:specs|changes\/[^/]+\/specs)\/([a-z0-9-]+)\/spec\.md$/i,
-    );
-    if (capMatch) {
-      const specId = `spec:${capMatch[1].toLowerCase()}`;
-      const src = nodesById.has(planId) ? planId : taskId;
-      yield {
-        from: src,
-        to: specId,
-        kind: "modifies_capability",
-        forwardLabel: "меняет спецификацию",
-        reverseLabel: "изменяется в плане",
-        tier: "declared",
-        weight: 0.94,
-        provenance: { source: "proposal_frontmatter", locator: f.path },
-        integrity: "trusted",
-        confidentiality: "public",
-      };
-    }
-    if (f.path.endsWith("proposal.md")) {
-      for (const adrCode of extractProposalADRs(f.body)) {
-        const src = nodesById.has(planId) ? planId : taskId;
-        yield {
-          from: src,
-          to: `adr:${adrCode}`,
-          kind: "references_adr",
-          forwardLabel: "опирается на ADR",
-          reverseLabel: "применяется в задаче",
-          tier: "declared",
-          weight: 0.92,
-          provenance: { source: "proposal_frontmatter", locator: f.path },
-          integrity: "trusted",
-          confidentiality: "public",
-        };
-      }
-    }
-  }
-}
-
-function* scenarioEdges(
-  ent: Entity,
-  diffId: string,
-  { nodesById }: WorkEdgeInputs,
-): Generator<WorkEdge> {
-  // Scenario evidence from history -> verifies_scenario
-  const allEvidence = [
-    ...(ent.reviewItem?.evidence ?? []),
-    ...ent.history.flatMap((h) => h.evidence ?? []),
-  ];
-  if (allEvidence.length > 0 && nodesById.has(diffId)) {
-    const byCap = new Map<
-      string,
-      { passed: number; failed: number; total: number }
-    >();
-    for (const ev of allEvidence) {
-      if (!ev.capability) continue;
-      const slug = normalizeSpecSlug(ev.capability);
-      const stat = byCap.get(slug) ?? { passed: 0, failed: 0, total: 0 };
-      stat.total += 1;
-      if (ev.status === "passed") stat.passed += 1;
-      else if (ev.status === "failed" || ev.status === "missing")
-        stat.failed += 1;
-      byCap.set(slug, stat);
-    }
-    for (const [slug, stat] of byCap) {
-      yield {
-        from: diffId,
-        to: `spec:${slug}`,
-        kind: "verifies_scenario",
-        forwardLabel:
-          stat.failed > 0
-            ? `≠ не пройдено ${stat.failed}/${stat.total}`
-            : `✓ проверено ${stat.passed}/${stat.total}`,
-        reverseLabel:
-          stat.failed > 0
-            ? "≠ провал проверки в диффе"
-            : "✓ подтверждено в диффе",
-        tier: stat.failed > 0 ? "conflict" : "verified",
-        weight: 0.98,
-        provenance: { source: "scenario_evidence" },
-        integrity: "trusted",
-        confidentiality: "public",
-      };
-    }
-  }
-}
-
-function* evidenceCardEdges(
-  ent: Entity,
-  taskId: string,
-  code: string,
-  edgeIntegrity: Integrity,
-): Generator<WorkEdge> {
-  // Typed evidence cards & discrepancies (from demo or live)
-  for (const ev of ent.typedEvidenceCards ?? []) {
-    const targetId =
-      ev.targetKind === "diff"
-        ? `diff:${ev.targetId.toUpperCase()}`
-        : ev.targetKind === "spec"
-          ? `plan:${ev.targetId.toUpperCase()}`
-          : ev.targetKind === "doc"
-            ? /^ADR-\d{3,4}$/i.test(ev.targetId)
-              ? `adr:${ev.targetId.toUpperCase()}`
-              : `spec:${normalizeSpecSlug(ev.targetId)}`
-            : `task:${ev.targetId.toUpperCase()}`;
-    yield {
-      from: taskId,
-      to: targetId,
-      kind: ev.relation === "contradicts" ? "contradicts" : "supports",
-      forwardLabel:
-        ev.relation === "contradicts"
-          ? `≠ ${ev.title}`
-          : ev.relation === "supports"
-            ? `✓ ${ev.title}`
-            : ev.title,
-      reverseLabel:
-        ev.relation === "contradicts"
-          ? `≠ оспорено в ${code}`
-          : `✓ основание для ${code}`,
-      tier:
-        ev.relation === "contradicts"
-          ? "conflict"
-          : ev.relation === "supports"
-            ? "verified"
-            : "declared",
-      weight: 1.0,
-      provenance: { source: "claim_evidence" },
-      integrity: edgeIntegrity,
-      confidentiality: "public",
-    };
-  }
-}
-
-function* mentionEdges(
-  ent: Entity,
-  taskId: string,
-  edgeIntegrity: Integrity,
-): Generator<WorkEdge> {
-  // Text mentions (lowest priority — suppressed whenever structural edge exists!)
-  const mentionCorpus = [
-    ent.title,
-    ent.markdownBody,
-    ...ent.parts.map((p) => `${p.text}\n${p.body ?? ""}`),
-    ...ent.letters.map((l) => l.body),
-  ].join("\n");
-  const links = extractEntityLinks(mentionCorpus);
-  for (const tCode of links.tasks) {
-    yield {
-      from: taskId,
-      to: `task:${tCode.toUpperCase()}`,
-      kind: "mentions",
-      forwardLabel: "упоминает задачу",
-      reverseLabel: "упомянуто в задаче",
-      tier: "inferred",
-      weight: 0.35,
-      provenance: { source: "text_mention" },
-      integrity: edgeIntegrity,
-      confidentiality: "public",
-    };
-  }
-  for (const d of links.docs) {
-    const targetId = /^ADR-\d{3,4}$/i.test(d.query)
-      ? `adr:${d.query.toUpperCase()}`
-      : `spec:${normalizeSpecSlug(d.query)}`;
-    yield {
-      from: taskId,
-      to: targetId,
-      kind: "mentions",
-      forwardLabel: "упоминает документ",
-      reverseLabel: "упомянуто в задаче",
-      tier: "inferred",
-      weight: 0.35,
-      provenance: { source: "text_mention" },
-      integrity: edgeIntegrity,
-      confidentiality: "public",
-    };
   }
 }

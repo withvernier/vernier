@@ -522,17 +522,18 @@ describe("ADR-0016 Stage 1 Temporal Intelligence (Collision Radar, Conflict Cool
     expect(c4MailUiEdge).toBeDefined();
     expect(c4MailUiEdge?.provenance.source).toBe("git_oob_watcher");
 
+    // spec:mail is mediated by ADR-0004 (also affected by MAIL-901), so no direct bypass edge is emitted
     const specEdge = signalEdges.find(
       (e) => e.kind === "modifies_capability" && e.to === "spec:mail",
     );
-    expect(specEdge).toBeDefined();
-    expect(specEdge?.provenance.source).toBe("git_oob_watcher");
+    expect(specEdge).toBeUndefined();
 
     const adrEdge = signalEdges.find(
       (e) => e.kind === "references_adr" && e.to === "adr:ADR-0004",
     );
     expect(adrEdge).toBeDefined();
     expect(adrEdge?.provenance.source).toBe("git_oob_watcher");
+    expect(graph.edgesById.has("adr:ADR-0004--governs_capability-->spec:mail")).toBe(true);
 
     // 2. Collision Radar concurrent_touch edges against both path-overlapping and explicitly overlapping active tasks
     const collisionEdges = Array.from(graph.edgesById.values()).filter(

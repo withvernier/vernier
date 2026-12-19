@@ -17,7 +17,10 @@ import {
   recencyDecay,
   isRecentArchive,
 } from "./rules";
-import { isBridgeAllowed } from "./horizon-bridges";
+import {
+  collectAdrMediatedSpecBridges,
+  isBridgeAllowed,
+} from "./horizon-bridges";
 
 function classifyHorizonGroup(
   node: GraphNode,
@@ -323,6 +326,40 @@ function collectBridgeCandidates(
         inTrailIndex: openTrailIndex.get(target.id),
       });
     }
+  }
+  const discoveredAdrIds = Array.from(candidatesByTarget.values())
+    .filter(
+      (item) =>
+        item.node.kind === "adr" &&
+        item.tier !== "inferred" &&
+        item.edge.integrity === "trusted",
+    )
+    .map((item) => item.node.id);
+  for (const bridge of collectAdrMediatedSpecBridges(
+    graph,
+    anchorNode,
+    discoveredAdrIds,
+    (specId) => candidatesByTarget.get(specId)?.hops === 1,
+  )) {
+    const { specNode, adrNode, specEdge, isForward } = bridge;
+    keepBestCandidate(candidatesByTarget, {
+      node: specNode,
+      edge: specEdge,
+      direction: isForward ? "forward" : "reverse",
+      relationLabel: isForward ? specEdge.forwardLabel : specEdge.reverseLabel,
+      hops: 2,
+      viaNode: adrNode,
+      viaLabel: `через ${adrNode.badge}`,
+      tier: specEdge.tier === "conflict" ? "conflict" : "declared",
+      tone: specEdge.tone,
+      reason: specEdge.reason,
+      c4Status: specEdge.c4Status,
+      signals: specEdge.signals,
+      score: scoreCandidate(specNode, specEdge, 2, adrNode),
+      group: classifyHorizonGroup(specNode, specEdge.tier),
+      previewTail: buildPreviewTail(graph, specNode.id, excludeForTail),
+      inTrailIndex: openTrailIndex.get(specNode.id),
+    });
   }
 }
 
