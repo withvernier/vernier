@@ -1,0 +1,170 @@
+import AppKit
+import WebKit
+@testable import VernierShell
+
+private struct SpotlightFailure: Error, CustomStringConvertible {
+    let description: String
+}
+
+private func XCTAssertTrue(_ condition: Bool, file: StaticString = #fileID, line: UInt = #line) throws {
+    guard condition else {
+        throw SpotlightFailure(description: "\(file):\(line) expected true")
+    }
+}
+
+@MainActor
+private final class Fixture: SpotlightSource {
+    let projectName = "Sample"
+    var requested: [String] = []
+    var cancelled: [String] = []
+    var selections: [String] = []
+    var reveals = 0
+    var deferred: CheckedContinuation<SpotlightResults?, Never>?
+
+    func search(_ query: String, token: String) async -> SpotlightResults? {
+        requested.append(token)
+        if query == "old" { return await withCheckedContinuation { deferred = $0 } }
+        if query == "offline" { return nil }
+        return SpotlightResults(items: [
+            SpotlightItem(id: "1", title: query, detail: "Sample", kind: "task"),
+            SpotlightItem(id: "2", title: "Documentation", detail: "README", kind: "doc"),
+        ], error: false)
+    }
+
+    func select(_ id: String, token: String) async -> Bool {
+        guard token == requested.last else { return false }
+        selections.append(id)
+        return true
+    }
+
+    func cancel(_ token: String) { cancelled.append(token) }
+    func reveal() { reveals += 1 }
+}
+
+@main
+struct SpotlightTests {
+    @MainActor
+    static func main() async throws {
+        _ = NSApplication.shared
+        let source = Fixture()
+        let ui = VernierSpotlight()
+        let screen = NSRect(x: -910, y: 120, width: 900, height: 685)
+        ui.prepare(source: source, screen: screen)
+        try XCTAssertTrue(ui.panel.styleMask.contains(.nonactivatingPanel))
+        try XCTAssertTrue(!ui.panel.canBecomeMain && ui.panel.canBecomeKey)
+        try XCTAssertTrue(ui.panel.collectionBehavior.contains(.fullScreenAuxiliary))
+        try XCTAssertTrue(ui.input.placeholderString?.contains("Sample") == true)
+        try XCTAssertTrue(ui.panel.frame.height == VernierSpotlight.barHeight)
+        let top = ui.panel.frame.maxY
+        let small = NSRect(x: 0, y: 0, width: 420, height: 290)
+        try XCTAssertTrue(small.contains(VernierSpotlight.frame(in: small, count: 12, notice: true)))
+        ui.update("   ")
+        try XCTAssertTrue(ui.rows.isEmpty && source.requested.isEmpty)
+        ui.update("ignored")
+        ui.update("old")
+        try await waitFor { source.deferred != nil }
+        try XCTAssertTrue(source.requested.count == 1)
+        ui.update("latest")
+        try await waitFor { !ui.rows.isEmpty }
+        source.deferred?.resume(returning: SpotlightResults(items: [], error: false))
+        await Task.yield()
+        try XCTAssertTrue(source.cancelled == [source.requested[0]])
+        try XCTAssertTrue(ui.rows.first?.title == "latest" && ui.currentIndex == 0)
+        try XCTAssertTrue(ui.panel.frame.maxY == top && ui.panel.frame.height > VernierSpotlight.barHeight)
+        try XCTAssertTrue(!ui.panel.isVisible && source.reveals == 0)
+        let editor = NSTextView()
+        func key(_ command: Selector) throws {
+            try XCTAssertTrue(ui.control(ui.input, textView: editor, doCommandBy: command))
+        }
+        try key(#selector(NSResponder.moveUp(_:)))
+        try XCTAssertTrue(ui.currentIndex == 1)
+        try key(#selector(NSResponder.moveDown(_:)))
+        try XCTAssertTrue(ui.currentIndex == 0)
+        try key(#selector(NSResponder.moveDown(_:)))
+        try key(#selector(NSResponder.insertNewline(_:)))
+        try key(#selector(NSResponder.insertNewline(_:)))
+        try await waitFor { source.reveals == 1 }
+        try XCTAssertTrue(source.selections == ["2"] && ui.rows.isEmpty)
+        ui.prepare(source: source, screen: screen)
+        ui.update("latest")
+        try await waitFor { !ui.rows.isEmpty }
+        try key(#selector(NSResponder.cancelOperation(_:)))
+        try XCTAssertTrue(ui.rows.isEmpty && ui.input.stringValue.isEmpty && source.reveals == 1)
+        try XCTAssertTrue(source.cancelled.last == source.requested.last)
+        ui.prepare(source: source, screen: screen)
+        ui.update("offline")
+        try await waitFor { ui.panel.frame.height > VernierSpotlight.barHeight }
+        try XCTAssertTrue(ui.rows.isEmpty)
+        ui.update("")
+        try XCTAssertTrue(ui.panel.frame.height == VernierSpotlight.barHeight)
+        ui.dismiss()
+        print("PASS Spotlight collapsed state, placement, stale answers, keyboard, single selection and cancellation")
+        try testWindowIdentity()
+        try await testScript()
+    }
+
+    @MainActor
+    private static func waitFor(_ predicate: () -> Bool) async throws {
+        for _ in 0..<300 {
+            if predicate() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw SpotlightFailure(description: "Timed out waiting for Spotlight")
+    }
+
+    @MainActor
+    private static func testWindowIdentity() throws {
+        let suite = "spotlight-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(suite)
+        let first = root.appendingPathComponent("first"), second = root.appendingPathComponent("second")
+        defer { try? FileManager.default.removeItem(at: root) }
+        for path in [first, second] {
+            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+        }
+        let registry = ProjectWindowRegistry(defaults: defaults, autoStartOnOpen: false, isPortAvailable: { _ in true })
+        defer { for item in registry.orderedControllers { registry.closeController(item) } }
+        let original = registry.openOrFocus(repoPath: first.path)!
+        let source = VernierSpotlightBridge(controller: original, registry: registry)
+        _ = registry.openOrFocus(repoPath: second.path)
+        try XCTAssertTrue(source.target === original)
+        registry.closeController(original)
+        _ = registry.openOrFocus(repoPath: first.path)
+        try XCTAssertTrue(source.target == nil)
+        print("PASS Spotlight binds to one window across focus changes and reopen")
+    }
+
+    @MainActor
+    private static func testScript() async throws {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.loadHTMLString("""
+            <script>window.__vernierSpotlight = {
+              async search(q,t) { return {items:[{id:t,title:q,detail:"",kind:"task"}],error:false} },
+              select(t,id) { return t === "abc" && id === "result-1" },
+              cancel(t) { window.cancelled = t }
+            }</script>
+            """, baseURL: nil)
+        try await waitFor { !view.isLoading }
+        let origin = try await view.evaluateJavaScript("location.origin") as! String
+        func invoke(_ op: String, _ value: String, _ expected: String) async throws -> Any? {
+            try await view.callAsyncJavaScript(VernierSpotlightBridge.script, arguments: [
+                "operation": op, "value": value, "token": "abc", "expectedOrigin": expected,
+            ], contentWorld: .page)
+        }
+        let query = "</script> \"' строки 👨‍💻"
+        let raw = try await invoke("search", query, origin)
+        try XCTAssertTrue(SpotlightResults.parse(raw)?.items.first?.title == query)
+        let denied = try await invoke("search", query, "https://invalid.example")
+        try XCTAssertTrue(SpotlightResults.parse(denied) == nil)
+        try XCTAssertTrue(SpotlightResults.parse(["items": [["id": "missing title"]], "error": false]) == nil)
+        let selected = try await invoke("select", "result-1", origin)
+        try XCTAssertTrue(selected as? Bool == true)
+        _ = try await invoke("cancel", "", origin)
+        let cancelled = try await view.evaluateJavaScript("window.cancelled")
+        try XCTAssertTrue(cancelled as? String == "abc")
+        print("PASS Spotlight WebKit structured text, response validation, wrong origin, selection and cancel")
+    }
+}

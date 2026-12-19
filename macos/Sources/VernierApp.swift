@@ -25,6 +25,7 @@ struct MenuQueueItem {
 @MainActor
 final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     let windowRegistry = ProjectWindowRegistry.shared
+    lazy var spotlight = VernierSpotlight()
     let globalShortcut = VernierGlobalShortcut()
     var automationObservers: [NSObjectProtocol] = []
     var pendingDraftIDs: Set<String> = []
@@ -91,7 +92,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {
-        guard startupRoutes == nil else { return }
+        guard startupRoutes == nil, !(NSApp.keyWindow is SpotlightWindow) else { return }
         NotificationCenter.default.post(name: Notification.Name("Vernier.ExtensionsReady"), object: nil)
     }
 

@@ -101,3 +101,11 @@ swiftc \
   -o "$L10N_BIN"
 
 "$L10N_BIN" "$MACOS_DIR/Resources/Localizable.xcstrings" "$MACOS_DIR/Info.plist"
+
+SPOTLIGHT_BIN="$TMP_DIR/spotlight-tests"
+swiftc \
+  -parse-as-library -warnings-as-errors -target "$SWIFT_TARGET" \
+  -I "$TMP_DIR" -L "$TMP_DIR" -lVernierShell \
+  -Xlinker -rpath -Xlinker "$TMP_DIR" -framework AppKit -framework WebKit \
+  "$MACOS_DIR/Tests/SpotlightTests.swift" -o "$SPOTLIGHT_BIN"
+"$SPOTLIGHT_BIN"

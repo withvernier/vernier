@@ -39,7 +39,7 @@ private func searchKeyPressed(
                             nil, MemoryLayout<EventHotKeyID>.size, nil, &key) == noErr,
           key.signature == shortcutSignature, key.id == 1 else { return OSStatus(eventNotHandledErr) }
     DispatchQueue.main.async {
-        (NSApp.delegate as? VernierAppDelegate)?.route(VernierRoute(.search))
+        (NSApp.delegate as? VernierAppDelegate)?.toggleSpotlight()
     }
     return noErr
 }
@@ -77,6 +77,13 @@ final class VernierGlobalShortcut {
 }
 
 extension VernierAppDelegate {
+    func toggleSpotlight() {
+        let source = activeController.map {
+            VernierSpotlightBridge(controller: $0, registry: windowRegistry)
+        }
+        spotlight.toggle(source: source)
+    }
+
     func addAutomationMenu(to menu: NSMenu, locale: String?) {
         let locale = VernierL10n.normalizeLocale(locale) ?? VernierL10n.currentLocale()
         let names = automationMenuTitles(locale)
