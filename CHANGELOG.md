@@ -19,20 +19,23 @@ Vernier v0.4.0 introduces graduated operator autonomy (`A0-A4`), full 9-language
 - **Universal Spotlight Search (`Cmd+K`):** Unified search combining 0ms client matches with server-side 4-factor authority and adequacy ranking (`POST /api/search/universal`), 2-column Live Preview, category filters, query prefixes, and an "Ask Chief Coordinator" fallback.
 - **Chat-First Workspace:** Replaced the legacy "HQ" topbar pill with an embedded `ChatLiveAgentsDock` (coordinator dispatches, inline logs, external manual runs, and wave launch) and `ChatSettingsDrawer`.
 - **Guided First-Run & Bare-Repository Onboarding:** Added `/api/onboarding/*` endpoints with CLI/skills/runner detection, `~/.vernier/runners.yaml` auto-seeding, dry-run `local_only` vs `tracked` initialization preview, a project-preparation analysis task, and a macOS CLI install bridge.
-- **ADR-Mediated Reality Graph:** Governed all `19/19` C4 components through ADRs, added an `adr_mediation` ratchet to `vrn agent arch check -reflexion -strict`, and surfaced an architecture coverage quality badge in Graph.
+- **ADR-Mediated Reality Graph:** Governed all `18/18` C4 components through ADRs (`48/48` pairs, `6/6` specs, `30` ADRs), added an `adr_mediation` ratchet to `vrn agent arch check -reflexion -strict`, and surfaced an architecture coverage quality badge in Graph.
 - **Extended Plan Preflight Diagnostics:** Added `warn`-mode dependency diagnostics detecting missing coupled Go types, API handlers, derived OpenAPI/Orval artifacts, and test fixtures during plan preflight.
 - **Automated macOS `.dmg` Releases:** GitHub Releases now build and attach an Apple Silicon `Vernier-v0.4.0-arm64.dmg` installer with a verified `.sha256` checksum.
 
 ### Changed
 
-- **Calm Sheet Grammar & Scroll Preservation (`ADR-0025`):** Unified sheet and tab layouts (`DisclosureSection`, no card-in-card nesting), widened default sheets (`760px` reading sheets, `860px` diffs), added vertical `ScrollFade` indicators on secondary lists, and preserved scroll positions across SSE updates and fold/unfold transitions.
-- **Approval Gate Terminology Hard-Cut:** Renamed approval gates from `L0-L4` to `A0-A4` across backend, UI, macOS shell, docs, and skills, reserving `L0`/`L1`/`L2` strictly for `--tier` context loading.
+- **Calm Sheet Grammar, Caliper Bar & Scroll Preservation (`ADR-0025`):** Unified sheet and tab layouts (`DisclosureSection`, no card-in-card nesting), harmonized `VernierCaliperBar` with neutral pending borders and monochrome C4 chips across all 9 locales, widened default sheets (`760px` reading sheets, `860px` diffs), removed the duplicate topbar new-task button, added vertical `ScrollFade` indicators on secondary lists, and preserved scroll positions across SSE updates and fold/unfold transitions.
+- **Embedded PG17 RAG Consolidation (`ADR-0026` Stage 2):** Migrated remaining local utilities (chunking, BM25, HTTP embedder, RRF fusion, provenance) from `internal/viking/` into `internal/rag/`, removed the deprecated `internal/viking/` package and `viking` C4 component, and refreshed architecture diagrams and docs.
+- **Frontend Bundle & Render Performance:** Split the Web UI into dedicated vendor and lazy sheet/overlay chunks plus 8 on-demand non-English locale chunks (`app.js` reduced by ~60% from `2.68 MB` to `1.08 MB` raw / `302 KB` gzip), fixed memoized sheet panes, added structural sharing for SSE updates, and made claim cache invalidation selective.
+- **Human-Readable Documentation & Refreshed Agent Skills:** Rewrote all 25 user-facing docs (`README`, EN/RU guides, EN/RU concepts) in plain developer language with full EN/RU parity, and refreshed embedded `skills/vernier/` workflows for v0.4.0.
+- **Approval Gate Terminology Hard-Cut:** Renamed approval gates from `L0-L4` to `A0-A4` across backend, UI, macOS shell, notifications, docs, and skills, reserving `L0`/`L1`/`L2` strictly for `--tier` context loading.
 
 ### Fixed
 
 - **Conflict-Free One-Click Merge:** Validated merges against per-task `updated_rev` and live Git pins (`merge_rev_check.go`) instead of strict global `desk_meta.rev`, eliminating false `409` retries during concurrent agent runs, and added an explicit "Merging..." spinner state in the task footer.
-- **Honest Stream Collision Radar:** Excluded already-accepted parts, suppressed false broad-directory `MAIL-*` OOB overlaps, prioritized live `VRN-*` runs, and fixed left-edge clipping of the `animate-ping` worker dot.
-- **UI & Coordinator Reliability:** Fixed `sonner` toast contrast across all themes, binary-stale notification stacking, acceptance of non-dispatch Action Cards while paused, and `harness_improvement` routing.
+- **Honest Stream Collision Radar & Prominent Live Indicators:** Excluded already-accepted parts, suppressed false broad-directory `MAIL-*` OOB overlaps, prioritized live `VRN-*` runs, made active run indicators easier to spot, and fixed left-edge clipping of the `animate-ping` worker dot.
+- **Notifications, Multi-Part Provenance & UI Reliability:** Fixed `A1-A4` gate codes in macOS and browser notifications, eliminated false `# tree` staleness warnings on multi-part (`R1`/`R2`) task artifacts via per-part `expectedTreeShaByPart`, and fixed `sonner` toast contrast across all themes, binary-stale notification stacking, acceptance of non-dispatch Action Cards while paused, and `harness_improvement` routing.
 
 ## [v0.3.0]
 
