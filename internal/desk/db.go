@@ -365,7 +365,7 @@ func (a *App) connectAndInitializeDB(ctx context.Context, root string, project b
 			return err
 		}
 	}
-	if _, err = a.migrate(ctx); err != nil {
+	if err = a.migrateOnOpen(ctx, root, exists); err != nil {
 		return err
 	}
 	if project {

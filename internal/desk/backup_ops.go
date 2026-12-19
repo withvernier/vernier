@@ -116,7 +116,10 @@ func BackupCreate(ctx context.Context, opts BackupCreateOptions) (BackupCreateRe
 		return BackupCreateResult{}, err
 	}
 	defer stopPG()
+	return createRunningBackup(ctx, absRoot, pgDumpBin, opts)
+}
 
+func createRunningBackup(ctx context.Context, absRoot, pgDumpBin string, opts BackupCreateOptions) (BackupCreateResult, error) {
 	schemaVersion, project, err := readLocalSchemaMeta(ctx, absRoot)
 	if err != nil {
 		return BackupCreateResult{}, err

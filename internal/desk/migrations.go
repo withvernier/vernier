@@ -118,10 +118,41 @@ func (a *App) migrate(ctx context.Context) ([]*goose.MigrationResult, error) {
 	return results, err
 }
 
-func (a *App) applyProbedMigration(ctx context.Context, session *migrationSession, probeFile, migrationFile, label string) error {
+var probedMigrations = []struct{ probe, file, label string }{
+	{"probe_item_task_rev.sql", "016_item_task_rev.sql", "item task_rev"},
+	{"probe_review_diff_comments.sql", "017_review_diff_comments.sql", "review_diff_comment"},
+	{"probe_coordinator_tables.sql", "018_coordinator_tables.sql", "coordinator tables"},
+	{"probe_coordinator_chief_and_intake.sql", "019_coordinator_chief_and_intake.sql", "coordinator chief tables"},
+	{"probe_coordinator_dispatch_resume.sql", "020_coordinator_dispatch_resume.sql", "coordinator dispatch resume"},
+	{"probe_optimization_metrics.sql", "021_optimization_metrics.sql", "optimization metrics"},
+	{"probe_research_cache.sql", "022_research_cache.sql", "research cache"},
+	{"probe_agent_friction_reports.sql", "023_agent_friction_reports.sql", "agent friction reports"},
+	{"probe_crash_only_durability.sql", "024_crash_only_durability.sql", "crash-only durability"},
+	{"probe_coordinator_journal.sql", "025_coordinator_journal.sql", "coordinator journal"},
+	{"probe_unlimited_wave_budget.sql", "026_unlimited_wave_budget.sql", "unlimited wave_budget"},
+	{"probe_autonomy_dial.sql", "027_autonomy_dial.sql", "autonomy dial"},
+}
+
+func (a *App) ensureTrgm(ctx context.Context, session *migrationSession) {
+	if err := session.execOnce(ctx, a, "011_trgm_extension.sql"); err == nil {
+		if idxErr := session.execOnce(ctx, a, "012_search_trgm_index.sql"); idxErr == nil {
+			a.hasTrgm = true
+		}
+	}
+}
+
+func (a *App) migrationApplied(ctx context.Context, probeFile, label string) (bool, error) {
 	var applied bool
 	if err := a.db.QueryRow(ctx, mustLoadMigrationSQL(probeFile)).Scan(&applied); err != nil {
-		return fmt.Errorf("inspect %s state: %w", label, err)
+		return false, fmt.Errorf("inspect %s state: %w", label, err)
+	}
+	return applied, nil
+}
+
+func (a *App) applyProbedMigration(ctx context.Context, session *migrationSession, probeFile, migrationFile, label string) error {
+	applied, err := a.migrationApplied(ctx, probeFile, label)
+	if err != nil {
+		return err
 	}
 	if !applied {
 		if err := session.execOnce(ctx, a, migrationFile); err != nil {
@@ -143,7 +174,7 @@ func (a *App) migrateWithExtraFS(ctx context.Context, extraFS fs.FS, extraDir st
 	// If an older test or manual restore dropped ctx_next.reply while keeping goose_db_version,
 	// allow migration 00002 to re-run cleanly and restore the extension schema.
 	var hasGoose, hasReply bool
-	if err := a.db.QueryRow(ctx, mustLoadMigrationSQL("probe_goose_state.sql")).Scan(&hasGoose, &hasReply); err != nil {
+	if err := a.db.QueryRow(ctx, mustLoadMigrationSQL("probe_goose_state.sql")).Scan(&hasGoose, &hasReply, nil); err != nil {
 		return nil, nil, fmt.Errorf("inspect migration state: %w", err)
 	}
 	if hasGoose && !hasReply {
@@ -162,30 +193,12 @@ func (a *App) migrateWithExtraFS(ctx context.Context, extraFS fs.FS, extraDir st
 	if err != nil {
 		return nil, nil, fmt.Errorf("apply migrations: %w", err)
 	}
-	probed := []struct{ probe, file, label string }{
-		{"probe_item_task_rev.sql", "016_item_task_rev.sql", "item task_rev"},
-		{"probe_review_diff_comments.sql", "017_review_diff_comments.sql", "review_diff_comment"},
-		{"probe_coordinator_tables.sql", "018_coordinator_tables.sql", "coordinator tables"},
-		{"probe_coordinator_chief_and_intake.sql", "019_coordinator_chief_and_intake.sql", "coordinator chief tables"},
-		{"probe_coordinator_dispatch_resume.sql", "020_coordinator_dispatch_resume.sql", "coordinator dispatch resume"},
-		{"probe_optimization_metrics.sql", "021_optimization_metrics.sql", "optimization metrics"},
-		{"probe_research_cache.sql", "022_research_cache.sql", "research cache"},
-		{"probe_agent_friction_reports.sql", "023_agent_friction_reports.sql", "agent friction reports"},
-		{"probe_crash_only_durability.sql", "024_crash_only_durability.sql", "crash-only durability"},
-		{"probe_coordinator_journal.sql", "025_coordinator_journal.sql", "coordinator journal"},
-		{"probe_unlimited_wave_budget.sql", "026_unlimited_wave_budget.sql", "unlimited wave_budget"},
-		{"probe_autonomy_dial.sql", "027_autonomy_dial.sql", "autonomy dial"},
-	}
-	for _, m := range probed {
+	for _, m := range probedMigrations {
 		if err := a.applyProbedMigration(ctx, session, m.probe, m.file, m.label); err != nil {
 			return nil, nil, err
 		}
 	}
-	if err := session.execOnce(ctx, a, "011_trgm_extension.sql"); err == nil {
-		if idxErr := session.execOnce(ctx, a, "012_search_trgm_index.sql"); idxErr == nil {
-			a.hasTrgm = true
-		}
-	}
+	a.ensureTrgm(ctx, session)
 	extraExecuted, err := applyExtraMigrationsFromFS(ctx, a.db, extraFS, extraDir)
 	if err != nil {
 		return nil, nil, err

@@ -99,6 +99,20 @@ func applyExtraMigrationsFromFS(ctx context.Context, db *pgxpool.Pool, fsys fs.F
 		return nil, nil
 	}
 	var executed []string
+	sqlDB := stdlib.OpenDBFromPool(db)
+	defer sqlDB.Close()
+
+	provider, err := newExtraMigrationProvider(sqlDB, discovered, &executed)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := provider.Up(ctx); err != nil {
+		return nil, fmt.Errorf("apply extra migrations: %w", err)
+	}
+	return executed, nil
+}
+
+func newExtraMigrationProvider(sqlDB *sql.DB, discovered []discoveredExtraMigration, executed *[]string) (*goose.Provider, error) {
 	goMigrations := make([]*goose.Migration, 0, len(discovered))
 	for _, item := range discovered {
 		mig := item
@@ -112,14 +126,11 @@ func applyExtraMigrationsFromFS(ctx context.Context, db *pgxpool.Pool, fsys fs.F
 						return fmt.Errorf("exec extra migration %s: %w", mig.name, err)
 					}
 				}
-				executed = append(executed, mig.name)
+				*executed = append(*executed, mig.name)
 				return nil
 			},
 		}, nil))
 	}
-	sqlDB := stdlib.OpenDBFromPool(db)
-	defer sqlDB.Close()
-
 	provider, err := goose.NewProvider(
 		goose.DialectPostgres,
 		sqlDB,
@@ -132,8 +143,5 @@ func applyExtraMigrationsFromFS(ctx context.Context, db *pgxpool.Pool, fsys fs.F
 	if err != nil {
 		return nil, fmt.Errorf("init extra migrations provider: %w", err)
 	}
-	if _, err := provider.Up(ctx); err != nil {
-		return nil, fmt.Errorf("apply extra migrations: %w", err)
-	}
-	return executed, nil
+	return provider, nil
 }
