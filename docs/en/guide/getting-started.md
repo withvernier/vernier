@@ -110,7 +110,7 @@ vrn agent -port 8792 proposal -rev "$REV" -title "Document text file encoding" \
   -path format.txt -check "Encoding recorded on a single line"
 ```
 
-The **operator** opens the returned URL in Desk, checks the allowed path and required check scenario, and approves the proposal and plan (**L2**). Pass the created task key (for example `VRN-1`) to the agent and verify in `next` that part `R1` is ready to start.
+The **operator** opens the returned URL in Desk, checks the allowed path and required check scenario, and approves the proposal and plan (**A2**). Pass the created task key (for example `VRN-1`) to the agent and verify in `next` that part `R1` is ready to start.
 
 ### 2. Isolated worktree, diff, and evidence
 
@@ -151,7 +151,7 @@ vrn agent -port 8792 submit "$TASK" -rev "$REV" -run "$RUN" -part R1 \
 JSON
 ```
 
-The **operator** opens the review link. **Diff -> Files** displays the added `UTF-8` line, and **Diff -> Scenarios** shows the recorded verification evidence. Confirm it matches the criterion and click **Approve**. Merging into `main` (**L4**) is always a separate, explicit operator action.
+The **operator** opens the review link. **Diff -> Files** displays the added `UTF-8` line, and **Diff -> Scenarios** shows the recorded verification evidence. Confirm it matches the criterion and click **Approve**. Merging into `main` (**A4**) is always a separate, explicit operator action.
 
 ### 3. Inspecting the decision after restart
 

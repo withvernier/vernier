@@ -68,7 +68,7 @@ function FilterLevelRiskFields({
                 )}
               >
                 <span className={cn("size-1.5 shrink-0 rounded-full", lc.dot)} />
-                <span className="font-mono text-[10.5px] font-semibold shrink-0">{lvl}</span>
+                <span className="font-mono text-[10.5px] font-semibold shrink-0">{lc.gateCode}</span>
                 <span className="truncate text-[10.5px] opacity-85">{lc.short}</span>
               </button>
             );
@@ -432,7 +432,7 @@ export function StreamSearchBar({
                 LEVEL_COLOR[lvl].pill,
               )}
             >
-              {lvl}
+              {LEVEL_COLOR[lvl].gateCode}
               <X className="size-2.5" />
             </button>
           ))}

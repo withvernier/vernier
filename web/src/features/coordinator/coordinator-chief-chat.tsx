@@ -16,6 +16,12 @@ import { Input } from "@/components/ui/input";
 import { t, useT } from "@/lib/i18n";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { buildChatTimeline } from "./agent-chat-message";
+import type {
+  ControlLevel,
+  CoordinatorAutonomyOverrideRequest,
+  CoordinatorAutonomyStatus,
+} from "./autonomy-api";
+import { AutonomyCalibrationBanner } from "./autonomy-calibration-banner";
 import { ChatActionCardMessage } from "./chat-action-card-message";
 import type {
   ChiefChatEntry,
@@ -34,6 +40,13 @@ export interface CoordinatorChiefChatProps {
   chiefProfile?: string;
   enabled: boolean;
   busyAction: string | null;
+  autonomy?: CoordinatorAutonomyStatus | null;
+  onSetControlLevel?: (level: ControlLevel) => Promise<unknown> | void;
+  onOverrideGateDecision?: (
+    req: CoordinatorAutonomyOverrideRequest,
+  ) => Promise<unknown> | void;
+  onVetoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
+  onUndoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onWake: (req: CoordinatorChiefWakeRequest) => Promise<unknown> | void;
   onResetSession: (reason?: string) => Promise<unknown> | void;
   onDecideCard: (
@@ -243,7 +256,11 @@ export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
       expiredReason={p.expiredCardIds?.[card.id]}
       enabled={p.enabled}
       busyAction={p.busyAction}
+      autonomy={p.autonomy}
       onDecide={p.onDecideCard}
+      onOverrideGateDecision={p.onOverrideGateDecision}
+      onVetoMerge={p.onVetoMerge}
+      onUndoMerge={p.onUndoMerge}
       onRebuildExpired={p.onRebuildExpiredCard}
       onOpenTask={p.onOpenTask}
     />
@@ -254,6 +271,14 @@ export function CoordinatorChiefChat(p: CoordinatorChiefChatProps) {
       className="flex min-w-0 flex-1 flex-col gap-2.5 lg:min-h-0"
     >
       <ChiefSessionBar {...p} />
+      {p.onSetControlLevel && (
+        <AutonomyCalibrationBanner
+          autonomy={p.autonomy}
+          enabled={p.enabled}
+          busyAction={p.busyAction}
+          onApplyLevel={p.onSetControlLevel}
+        />
+      )}
       <Card className="flex min-h-[300px] flex-1 flex-col overflow-hidden bg-surface/92">
         <div
           ref={chatScrollRef}

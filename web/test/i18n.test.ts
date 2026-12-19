@@ -381,7 +381,7 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
     expect(streamEn).toContain("Waiting for decision");
     expect(streamEn).toContain("External");
     expect(streamEn).toContain("Discrepancies");
-    expect(LEVEL_COLOR.L2.label).toBe("L2 · Plan & review");
+    expect(LEVEL_COLOR.L2.label).toBe("A2 · Plan & review");
     expect(LEVEL_COLOR.L4.short).toBe("Merge");
     expect(RISK_COLOR.high.short).toBe("High");
     expect(entityStateMeta(entity).label).toBe("Waiting for decision");
@@ -444,7 +444,7 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
         makeFooter(blockedMerge),
       ),
     );
-    expect(sheetEn).toContain("L4 preflight warning");
+    expect(sheetEn).toContain("A4 preflight warning");
     expect(sheetEn).toContain("History");
     expect(sheetEn).toContain("Approve plan");
     expect(sheetEn).toContain("Request changes");

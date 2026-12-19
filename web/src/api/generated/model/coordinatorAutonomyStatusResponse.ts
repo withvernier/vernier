@@ -5,6 +5,7 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { CoordinatorAutonomyStatusResponseAuditLog } from './coordinatorAutonomyStatusResponseAuditLog';
+import type { AutonomyCalibrationStats } from './autonomyCalibrationStats';
 import type { CoordinatorAutonomyStatusResponsePendingMerges } from './coordinatorAutonomyStatusResponsePendingMerges';
 import type { CoordinatorAutonomyStatusResponseRecentMerges } from './coordinatorAutonomyStatusResponseRecentMerges';
 
@@ -12,6 +13,8 @@ export interface CoordinatorAutonomyStatusResponse {
   audit_log: CoordinatorAutonomyStatusResponseAuditLog;
   audit_sample_pct: number;
   autonomy_mode: string;
+  calibration: AutonomyCalibrationStats;
+  control_level: string;
   merge_veto_seconds: number;
   pending_merges: CoordinatorAutonomyStatusResponsePendingMerges;
   recent_merges: CoordinatorAutonomyStatusResponseRecentMerges;

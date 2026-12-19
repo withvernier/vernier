@@ -319,7 +319,7 @@ export function computeGreenBatch(entities: StreamEntity[]): GreenBatchSummary {
 
   for (const e of pending) {
     if (e.level === "L3" || e.discrepancy || e.quarantined) {
-      heldBack.push({ entity: e, reason: e.level === "L3" ? "Критично L3" : "Расхождение ≠" });
+      heldBack.push({ entity: e, reason: e.level === "L3" ? "Критично A3" : "Расхождение ≠" });
       continue;
     }
     if (e.risk === "high" || e.resultRisk?.tier === "high") {
@@ -327,7 +327,7 @@ export function computeGreenBatch(entities: StreamEntity[]): GreenBatchSummary {
       continue;
     }
     if (e.level === "L4" || e.kind === "merge") {
-      heldBack.push({ entity: e, reason: "Слияние L4" });
+      heldBack.push({ entity: e, reason: "Слияние A4" });
       continue;
     }
     if (activeColCodes.has(e.code)) {

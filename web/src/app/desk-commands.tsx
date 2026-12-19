@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
+import { ControlLevelSwitcher } from "@/features/coordinator/control-level-switcher";
 import { CoordinatorHeaderPill } from "@/features/coordinator/coordinator-header-pill";
 import { useCoordinatorUIStore } from "@/features/coordinator/ui-store";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
@@ -255,6 +256,8 @@ export function DeskCommands({
         onOpenCoordinator={(tab) => openOverlay({ kind: "coordinator", tab })}
         onOpenChat={() => openOverlay({ kind: "chat" })}
       />
+
+      <ControlLevelSwitcher onOpenChat={() => openOverlay({ kind: "chat" })} />
 
       <ChatOverlayButton
         active={isChatActive}

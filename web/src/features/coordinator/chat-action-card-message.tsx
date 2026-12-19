@@ -16,6 +16,16 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { formatTime, type MessageKey, t, useT } from "@/lib/i18n";
 import type {
+  CoordinatorAutonomyOverrideRequest,
+  CoordinatorAutonomyStatus,
+} from "./autonomy-api";
+import {
+  GateDecisionActionBar,
+  GateDecisionDetails,
+  GateDecisionHeaderBadges,
+  isGateDecisionCard,
+} from "./gate-decision-card";
+import type {
   CoordinatorActionCardView,
   CoordinatorCardDecideRequest,
   DiceStatusVariant,
@@ -32,6 +42,9 @@ const ST_KEYS: Record<string, [MessageKey, DiceStatusVariant]> = {
   accepted: ["coordinator.cardStatusAccepted", "success"],
   rejected: ["coordinator.cardStatusRejected", "neutral"],
   executed: ["coordinator.cardStatusExecuted", "success"],
+  auto_executed: ["coordinator.cardStatusAutoExecuted", "success"],
+  veto_pending: ["coordinator.cardStatusVetoPending", "warning"],
+  overridden: ["coordinator.cardStatusOverridden", "warning"],
 };
 const KIND_KEYS: Record<string, MessageKey> = {
   dispatch_batch: "coordinator.cardKind.dispatch_batch",
@@ -40,6 +53,8 @@ const KIND_KEYS: Record<string, MessageKey> = {
   unblock_conflict: "coordinator.cardKind.unblock_conflict",
   recovery_action: "coordinator.cardKind.recovery_action",
   escalation_l3: "coordinator.cardKind.escalation_l3",
+  escalation_a3: "coordinator.cardKind.escalation_a3",
+  gate_decision: "coordinator.cardKind.gate_decision",
   harness_improvement: "coordinator.cardKind.harness_improvement",
   plan_draft: "coordinator.cardKind.plan_draft",
   task_draft: "coordinator.cardKind.task_draft",
@@ -54,7 +69,13 @@ export interface ChatActionCardMessageProps {
   enabled: boolean;
   busyAction: string | null;
   initialExpanded?: boolean;
+  autonomy?: CoordinatorAutonomyStatus | null;
   onDecide: (id: number, req: CoordinatorCardDecideRequest) => unknown;
+  onOverrideGateDecision?: (
+    req: CoordinatorAutonomyOverrideRequest,
+  ) => Promise<unknown> | void;
+  onVetoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
+  onUndoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onRebuildExpired?: (card: CoordinatorActionCardView) => unknown;
   onOpenTask?: (taskKey: string) => void;
 }
@@ -82,19 +103,27 @@ function renderLinks(text: string, onOpen?: (k: string) => void) {
 
 function resolveCard(c: CoordinatorActionCardView, expiredReason?: string) {
   const risk = (c.risk_level || "low").toLowerCase();
-  const isExp = Boolean(expiredReason) || c.status === "expired";
-  const isPend = c.status === "pending" && !isExp;
-  const stEntry = ST_KEYS[(c.status || "").toLowerCase()];
+  const statusLower = (c.status || "").toLowerCase();
+  const isExp = Boolean(expiredReason) || statusLower === "expired";
+  const isPend = statusLower === "pending" && !isExp;
+  const isGateDecision = isGateDecisionCard(c);
+  const isActiveGate =
+    isGateDecision && (statusLower === "auto_executed" || statusLower === "veto_pending");
+  const stEntry = ST_KEYS[statusLower];
   const rawL = stEntry ? t(stEntry[0]) : c.status;
   const rawV: DiceStatusVariant = stEntry ? stEntry[1] : "neutral";
   const bg = isPend
     ? `${risk === "high" ? "border-danger-border/75 bg-danger-bg/15" : `${risk === "medium" ? "border-warning-border/65" : "border-border"} bg-surface/95`} px-4 py-3 space-y-2.5`
-    : `${isExp ? "border-warning-border/75 bg-warning-bg/15" : "border-border-subtle bg-surface/80"} px-3.5 py-2.5`;
+    : isActiveGate
+      ? `${statusLower === "veto_pending" ? "border-warning-border/75 bg-warning-bg/15" : "border-border bg-surface/95"} px-4 py-3 space-y-2.5`
+      : `${isExp ? "border-warning-border/75 bg-warning-bg/15" : "border-border-subtle bg-surface/80"} px-3.5 py-2.5`;
   const ts = Date.parse(c.created_at || c.updated_at || "");
   return {
     risk,
     isExp,
     isPend,
+    isGateDecision,
+    isActiveGate,
     isPriv:
       (c.confidentiality || "").trim().toLowerCase() === "private" ||
       Boolean((c as { private?: boolean }).private),
@@ -111,12 +140,12 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
   const { card, onOpenTask } = p;
   const rat = Array.isArray(card.rationale) ? card.rationale : [];
   const foil = (card.foil || "").trim();
-  const box = m.isPend
+  const box = m.isPend || m.isActiveGate
     ? "space-y-2"
     : "mt-2.5 space-y-2 border-t border-border-subtle/70 pt-2.5";
   return (
     <div
-      data-chat-card-details={m.isPend ? undefined : card.id}
+      data-chat-card-details={m.isPend || m.isActiveGate ? undefined : card.id}
       className={box}
     >
       {card.summary && (
@@ -124,6 +153,7 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
           {card.summary}
         </p>
       )}
+      {m.isGateDecision && <GateDecisionDetails card={card} />}
       {rat.length > 0 && (
         <div className="space-y-1 rounded-xl border border-border-subtle/80 bg-surface-subtle/40 px-3 py-2 text-[11.5px] text-foreground-secondary">
           <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
@@ -180,6 +210,7 @@ function CardHeader(a: {
             <span className="shrink-0 font-mono">{m.kind}</span>
           </>
         )}
+        {m.isGateDecision && <GateDecisionHeaderBadges card={card} />}
         {k && (
           <button
             type="button"
@@ -208,7 +239,7 @@ function CardHeader(a: {
             {m.risk === "high" ? t("risk.high.label") : t("risk.medium.label")}
           </Badge>
         )}
-        {!m.isPend && (
+        {!m.isPend && !m.isActiveGate && (
           <span
             className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-foreground-secondary"
             title={card.title}
@@ -244,7 +275,7 @@ function CardHeader(a: {
             {t("coordinator.cardRebuild")}
           </Button>
         )}
-        {!m.isPend && (
+        {!m.isPend && !m.isActiveGate && (
           <Button
             variant="ghost"
             size="xs"
@@ -271,12 +302,14 @@ export function ChatActionCardMessage(p: Props) {
     ["accept", "primary", Check, tr("coordinator.cardAccept")],
     ["reject", "outline", X, tr("coordinator.cardDismiss")],
   ] as const;
+  const openByDefault = m.isPend || m.isActiveGate;
   return (
     <article
       data-action-card={p.card.id}
+      data-action-card-kind={p.card.kind}
       data-action-card-risk={m.risk}
       data-action-card-status={m.isExp ? "expired" : p.card.status}
-      data-chat-card-collapsed={m.isPend ? undefined : exp ? "false" : "true"}
+      data-chat-card-collapsed={openByDefault ? undefined : exp ? "false" : "true"}
       className={m.tone}
     >
       <CardHeader p={p} m={m} exp={exp} toggle={() => setExp((v) => !v)} />
@@ -297,7 +330,23 @@ export function ChatActionCardMessage(p: Props) {
           {p.card.title}
         </h4>
       )}
-      {(m.isPend || exp) && <CardBody p={p} m={m} />}
+      {m.isActiveGate && (
+        <h4 className="text-[13.5px] font-semibold leading-snug text-foreground">
+          {p.card.title}
+        </h4>
+      )}
+      {(openByDefault || exp) && <CardBody p={p} m={m} />}
+      {m.isGateDecision && (
+        <GateDecisionActionBar
+          card={p.card}
+          enabled={p.enabled}
+          busyAction={p.busyAction}
+          autonomy={p.autonomy}
+          onOverride={p.onOverrideGateDecision}
+          onVetoMerge={p.onVetoMerge}
+          onUndoMerge={p.onUndoMerge}
+        />
+      )}
       {m.isPend && (
         <div className="flex flex-wrap items-center gap-2 border-t border-border-subtle/70 pt-2.5">
           {act.map(([d, v, Icon, label]) => (

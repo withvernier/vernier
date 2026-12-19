@@ -37,8 +37,8 @@ flowchart TB
 ## Native macOS shell features
 
 - **Unified titlebar (`NSToolbar` + Liquid Glass):** The top glass bar of Sliding Desk automatically aligns with macOS window traffic-light controls via runtime CSS variables (`--vrn-mac-inset-left`, `--vrn-mac-bar-top`) and collapses cleanly in full-screen mode.
-- **Live Menu Bar indicator (`NSStatusItem`):** Displays the live count of items awaiting your decision (**L1–L4**), active agent runs, and quick jumps straight to a window or specific task.
-- **Native notifications (`UNUserNotificationCenter`):** Delivers banners for new **L1–L4** requests, completed Coordinator dispatches, and `FailFastBreaker` trips — including foreground delivery via `willPresent`. Clicking a notification brings the relevant window and task into focus.
+- **Live Menu Bar indicator (`NSStatusItem`):** Displays the live count of items awaiting your decision (**A1–A4**), active agent runs, and quick jumps straight to a window or specific task.
+- **Native notifications (`UNUserNotificationCenter`):** Delivers banners for new **A1–A4** requests, completed Coordinator dispatches, and `FailFastBreaker` trips — including foreground delivery via `willPresent`. Clicking a notification brings the relevant window and task into focus.
 - **Repository switcher and demo mode:** Open any repository via **File -> Open Repository... (`⌘O`)**, jump between recent projects, or launch the zero-config training sandbox directly from the menu.
 - **One-click CLI installation:** **Vernier -> Install `vrn` CLI to `~/.local/bin`...** installs `vrn`, `vrn-agent`, and `vrn-desk` from `Contents/Helpers/` so terminal agents (`codex`, `claude`, `agy`) can immediately talk to the running Desk.
 

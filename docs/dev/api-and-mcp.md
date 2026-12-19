@@ -17,7 +17,7 @@ Middleware `securityMiddleware(host)` применяет единые инвар
   - **`unknown`:** любой неидентифицированный запрос (включая `X-VRN-Actor: operator` без токена/cookie) получает **`403 Forbidden`**.
 - **Обязательные заголовки для `/api/*`:** без Bearer-токена JSON-запросы обязаны передавать `X-VRN-Desk: 1`, а `POST`-запросы — `Origin: http://<host>`.
 - **Лимит тела:** `maxAPIBodyBytes = 128 KiB` для `/api/*` (включая `POST /api/ingest`) и `/mcp`.
-- **Особая защита L4-слияния (`POST /api/git/merge`):** дополнительно требует `Content-Type: application/json`, `Sec-Fetch-Site: same-origin` и субъект `operator` (запрещён для `agent` и `connector`).
+- **Особая защита A4-слияния (`POST /api/git/merge`):** дополнительно требует `Content-Type: application/json`, `Sec-Fetch-Site: same-origin` и субъект `operator` (запрещён для `agent` и `connector`).
 
 ## Политика субъекта `agent` (`ADR-0006`, `ADR-0011`, `ADR-0013`)
 
@@ -27,7 +27,7 @@ Middleware `securityMiddleware(host)` применяет единые инвар
 | :--- | :--- |
 | `GET /api/state` | Серверная проекция `filterStateForAgent` (`internal/desk/state_projection.go`): `private`-письма исключаются, у публичных `untrusted`-писем тело маскируется (`body: ""`, `body_redacted: true`). |
 | `POST /api/action` | Разрешён только строгий allowlist `agentAllowedActions` (`receive`, `ask`, `critical`, `plan`, `start`, `stop`, `submit`, `taint_run`, `consult`, `handoff_offer`, `handoff_accept`, `handoff_decline`, `handoff_cancel`, `record_input_check`, `sync_input_checks`). Все операторские решения (`approve`, `return`, `decide`, `decide_critical`, `answer`, `take`, `link`, `dismiss`, `endorse_run`, `verify`, `request_sync`, `close_task`, `create`, `note`) → **`403 Forbidden`**. |
-| `POST /api/git/merge` | Всегда **`403 Forbidden`** (L4-слияние доступно только разработчику в Почте). |
+| `POST /api/git/merge` | Всегда **`403 Forbidden`** (A4-слияние доступно только оператору в Почте или через серверную проверку `control_level = a4` с окном вето). |
 | `POST /api/ingest` | Всегда **`403 Forbidden`** (доступно только `operator` и `connector`). |
 | `GET /api/claims` / `POST /api/claims*` | `GET /api/claims` возвращает утверждения с `claim_state`, вычисленным без `private`-оснований; `POST /api/claims*` → **`403 Forbidden`**. |
 | `GET /api/blobs/{sha256}` | Проверка ACL: `private`- и «сиротские» блобы → **`403 Forbidden`**. |
@@ -62,13 +62,13 @@ Middleware `securityMiddleware(host)` применяет единые инвар
 | `GET /api/plan-diff/{id}` | `get-plan-diff` | Сравнивает соседние снимки OpenSpec-планов одной задачи (`go-udiff`). |
 | `GET /api/plan-check/{id}` | `check-prepared-commit` | Проверяет подготовленный коммит по запросу плана. |
 | `GET /api/git/{sha}` | `get-git-status` | Возвращает актуальные вершины целевой и рабочих веток для коммита `sha`. |
-| `POST /api/git/merge` | `post-git-merge` | Выполняет подтверждённое разработчиком слияние (L4: fast-forward или 3-way `git merge-tree` с проверкой по [`merge-checks.md`](merge-checks.md)), поддерживает `command_id`. |
-| `POST /api/git/merge-batch` | `post-git-merge-batch` | Пакетное локальное слияние (L4) нескольких принятых веток (только `operator`). |
+| `POST /api/git/merge` | `post-git-merge` | Выполняет подтверждённое оператором слияние (A4: fast-forward или 3-way `git merge-tree` с проверкой по [`merge-checks.md`](merge-checks.md)), поддерживает `command_id`. |
+| `POST /api/git/merge-batch` | `post-git-merge-batch` | Пакетное локальное слияние (A4) нескольких принятых веток (только `operator`). |
 | `POST /api/decisions/batch` | `post-decisions-batch` | Пакетное принятие однородных операторских решений в Потоке (только `operator`). |
 | `POST /api/check-write` | `post-check-write` | Проверяет разрешённую область путей и отсутствие `taint` для активного `work_run` (вызывается из `vrn agent check-write` и `vrn hook`). |
 | `POST /api/check-outcome` | `post-check-outcome` | Записывает авторитетные результаты проверок Stop-gate для активного `work_run`. |
 | `GET /api/hook/binding` | `get-hook-binding` | Возвращает активные привязки `work_run`, `allowed_paths`, фазу и статус `taint` для нативных хуков `agy`/Git (`internal/desk/api_hook.go`). |
-| `POST /api/pair/start\|finish\|abort` | `post-pair-*` | Операторский fast-track `vrn pair` с автоэскалацией L2/L3 по `.vernier/policy.yaml` ([ADR-0017](../adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md); только `operator`). |
+| `POST /api/pair/start\|finish\|abort` | `post-pair-*` | Операторский fast-track `vrn pair` с автоэскалацией A2/A3 по `.vernier/policy.yaml` ([ADR-0017](../adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md); только `operator`). |
 | `POST /api/waves/spawn`, `GET /api/waves/{wave_id}` | `post-wave-spawn`, `get-wave-status` | Монотонные параллельные волны `vrn agent wave` с проверкой непересечения `allowed_paths` и lineage-scoped `taint`. |
 | `POST /api/oob/{id}/check-drift` | `post-oob-check-drift` | Проверка дрейфа внеполосного коммита `Git · main` по `Reflexion` AST, C4/OpenSpec/ADR и `stale_claims` (только `operator`). |
 
@@ -91,7 +91,10 @@ Middleware `securityMiddleware(host)` применяет единые инвар
 | `POST /api/coordinator/runners/{id}/dry-run` | `post-coordinator-runner-dry-run` | Проверка наличия бинарника и версии профиля без мутации состояния. |
 | `GET /api/runners`, `POST /api/runners/launch`, `POST /api/runners/{id}/stop` | `get-runners`, `post-runners-launch`, `post-runners-stop` | Точечный запуск и остановка CLI-раннеров из карточки задачи в Sliding Desk. |
 
-Контракт трёхконтурного **Агента-Координатора (Chief of Staff)** по [ADR-0021](../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md) (миграция `019_coordinator_chief_and_intake.sql` + OpenSpec `coordinator-agent`) дополняет это семейство операторскими маршрутами `GET /api/coordinator/chief/status`, `POST /api/coordinator/chief/wake`, `POST /api/coordinator/chief/session/reset`, `GET /api/coordinator/cards`, `POST /api/coordinator/cards/{id}/decide` (с проверкой `expected_state_digest`), `GET /api/coordinator/intake`, `POST /api/coordinator/intake/enqueue` и SSE-событиями `coordinator_turn`, `coordinator_card`, `coordinator_intake` в топике `events:operator`.
+| `GET /api/coordinator/autonomy`, `PUT /api/coordinator/autonomy` | `get-coordinator-autonomy`, `put-coordinator-autonomy` | Чтение и операторская смена `control_level` (`a0\|a1\|a2\|a4`; гейт `A3` всегда заблокирован для делегирования), `audit_sample_pct`, `merge_veto_seconds` и метрик калибровки (`agreement_rate`, `override_rate`, `delegated_count`, рекомендательный `suggested_level`) ([ADR-0029](../adr/ADR-0029-control-level-and-a0-a4-gates.md)). |
+| `POST /api/coordinator/autonomy/override` | `post-coordinator-autonomy-override` | Операторская отмена делегированного A1/A2-решения координатора в 1 клик с немедленным SSE-уведомлением активных воркеров (`403` для агентов). |
+
+Контракт трёхконтурного **Агента-Координатора (Chief of Staff)** по [ADR-0021](../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md) и [ADR-0029](../adr/ADR-0029-control-level-and-a0-a4-gates.md) дополняет это семейство операторскими маршрутами `GET /api/coordinator/chief/status`, `POST /api/coordinator/chief/wake`, `POST /api/coordinator/chief/session/reset`, `GET /api/coordinator/cards`, `POST /api/coordinator/cards/{id}/decide` (с проверкой `expected_state_digest`), `GET /api/coordinator/intake`, `POST /api/coordinator/intake/enqueue`, `POST /api/coordinator/autonomy/veto`, `POST /api/coordinator/autonomy/undo` и SSE-событиями `coordinator_turn`, `coordinator_card`, `coordinator_intake` в топике `events:operator`.
 
 ### 4. Входящие сигналы, утверждения, блобы, зоны, телеметрия и «День» (`ingest.go`, `claims.go`, `api_zones.go`, `api_sync.go`)
 
@@ -108,7 +111,7 @@ Middleware `securityMiddleware(host)` применяет единые инвар
 | `GET /api/zones` | `get-context-zones` | Возвращает список записей зон (опциональный query-параметр `?zone=`). |
 | `POST /api/telemetry` | `post-telemetry` | Сохраняет ресурсную телеметрию запуска (`tokens_in`, `tokens_out`, `duration_ms`, `cost_usd`). |
 | `GET /api/telemetry` | `get-telemetry` | Возвращает записи и агрегаты телеметрии по `?task_id=` или `?run_id=`. |
-| `GET /api/day` | `get-day-summary` | Формирует сводку режима «День»: приоритеты L1–L3, активные запуски с телеметрией, ожидающие слияния и состояние зон. |
+| `GET /api/day` | `get-day-summary` | Формирует сводку режима «День»: приоритеты A1–A3, активные запуски с телеметрией, ожидающие слияния и состояние зон. |
 | `GET /api/sync/snapshot` | `get-sync-snapshot` | Детерминированный экспорт Team Hub, включающий строго зону `confirmed` (только `operator`). |
 
 ### 5. Служебные маршруты, OpenAPI и SSE (`http.go`, `sse.go`)

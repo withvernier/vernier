@@ -17,7 +17,7 @@ Cambia entre los cuatro espacios de ingeniería sin perder la cadena de hojas ab
 
 ## Stream, Ancla fija y Radar de colisiones
 
-- **Tres carriles claros:** La hoja izquierda **Stream** separa **Awaiting Decision** (solo solicitudes L1–L4 que requieren tu respuesta), **External Signals** (correos `.eml`, Jira, notas externas en cuarentena y commits directos `Git · main`) y **Recently in main** (commits verificados mediante `git_proof`).
+- **Tres carriles claros:** La hoja izquierda **Stream** separa **Awaiting Decision** (solo solicitudes A1–A4 que requieren tu respuesta), **External Signals** (correos `.eml`, Jira, notas externas en cuarentena y commits directos `Git · main`) y **Recently in main** (commits verificados mediante `git_proof`).
 - **Ancla fija:** La hoja `#1` nunca se expulsa al superar 6 hojas abiertas; las hojas intermedias más antiguas se pliegan de forma compacta. Pulsa `1`–`6` o haz clic en un lomo para enfocarlo.
 - **Riel Links y Collision Radar:** A la derecha de la hoja activa se muestran hasta 7 vínculos priorizados, fijando en la parte superior `≠ Divergences` (incluidos conflictos `concurrent_touch` cuando dos tareas o `Git · main` tocan los mismos archivos).
 
@@ -30,15 +30,15 @@ Pulsa `G` para abrir **RealityGraph** y `V` para alternar entre sus dos lentes d
 
 Haz clic en un nodo para acoplar su hoja a la derecha del escritorio; usa `Shift + clic` para añadirla a tu recorrido sin salir del grafo.
 
-## Aprobación gradual L0–L4 y fusión local
+## Aprobación gradual A0–A4 y fusión local
 
 | Nivel | Responsabilidad |
 | :--- | :--- |
-| **L0** | Comprobaciones deterministas automáticas: `tree_sha`, límites de escritura `PreToolUse`, detección de secretos, `test-guard` y `evaluate` aislado. |
-| **L1** | Preguntas de aclaración del agente cuando falta información o permisos de ruta (`vrn agent ask`). |
-| **L2** | Aprobación humana del plan OpenSpec (rutas permitidas y escenarios obligatorios) y aceptación independiente de cada parte revisando diff y evidencia. |
-| **L3** | Escalado de cambios críticos de arquitectura o contrato que detiene trabajos dependientes hasta tu veredicto. |
-| **L4** | Fusión local explícita: aprobar una parte nunca fusiona automáticamente en `main`; cuando todas las partes están listas, el operador ejecuta el merge fast-forward o `git merge-tree` sin contacto. |
+| **A0** | Comprobaciones deterministas automáticas: `tree_sha`, límites de escritura `PreToolUse`, detección de secretos, `test-guard` y `evaluate` aislado. |
+| **A1** | Preguntas de aclaración del agente cuando falta información o permisos de ruta (`vrn agent ask`). |
+| **A2** | Aprobación humana del plan OpenSpec (rutas permitidas y escenarios obligatorios) y aceptación independiente de cada parte revisando diff y evidencia. |
+| **A3** | Escalado de cambios críticos de arquitectura o contrato que detiene trabajos dependientes hasta tu veredicto. |
+| **A4** | Fusión local explícita: aprobar una parte nunca fusiona automáticamente en `main`; cuando todas las partes están listas, el operador ejecuta el merge fast-forward o `git merge-tree` sin contacto. |
 
 Atajos clave: `P` (Plan), `D` (Diff), `A` (Aprobar), `R` (Devolver), `T` (Tema claro/oscuro), `Esc` (cerrar capa superior).
 

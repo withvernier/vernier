@@ -17,7 +17,7 @@ Passez librement d'un espace à l'autre sans perdre la chaîne de feuilles ouver
 
 ## Stream, Ancre fixe et Collision Radar
 
-- **Trois voies distinctes :** La feuille **Stream** à gauche sépare **Awaiting Decision** (uniquement les décisions L1–L4 attendant votre arbitrage), **External Signals** (e-mails `.eml`, Jira, notes externes en quarantaine et commits directs `Git · main`) et **Recently in main** (commits validés par `git_proof`).
+- **Trois voies distinctes :** La feuille **Stream** à gauche sépare **Awaiting Decision** (uniquement les décisions A1–A4 attendant votre arbitrage), **External Signals** (e-mails `.eml`, Jira, notes externes en quarantaine et commits directs `Git · main`) et **Recently in main** (commits validés par `git_proof`).
 - **Ancre fixe :** La feuille `#1` n'est jamais évincée au-delà de 6 feuilles ouvertes ; les feuilles intermédiaires plus anciennes se replient dans un jeton compact. Utilisez `1`–`6` ou cliquez sur une tranche pour la focaliser.
 - **Rail Links et Collision Radar :** À droite de la feuille active, jusqu'à 7 liens prioritaires s'affichent avec `≠ Divergences` épinglé en tête (y compris les conflits `concurrent_touch` lorsque deux tâches ou `Git · main` modifient les mêmes fichiers).
 
@@ -30,15 +30,15 @@ Appuyez sur `G` pour ouvrir **RealityGraph**, puis sur `V` pour basculer entre l
 
 Un clic attache la feuille à droite du bureau et revient au canevas ; `Shift + clic` l'ajoute à votre piste sans quitter le graphe.
 
-## Jalons gradués L0–L4 et fusion locale
+## Jalons gradués A0–A4 et fusion locale
 
 | Niveau | Responsabilité |
 | :--- | :--- |
-| **L0** | Contrôles déterministes automatiques : `tree_sha`, périmètre d'écriture `PreToolUse`, détection de secrets, `test-guard` et `evaluate` isolé. |
-| **L1** | Demandes de clarification de l'agent en cas de contexte ou de chemins manquants (`vrn agent ask`). |
-| **L2** | Validation humaine du plan OpenSpec (chemins autorisés et scénarios requis) puis acceptation indépendante de chaque partie sur diff et preuves. |
-| **L3** | Escalade de changement critique d'architecture ou de contrat mettant en pause les travaux dépendants jusqu'à votre décision. |
-| **L4** | Fusion locale explicite : accepter une partie ne fusionne jamais automatiquement dans `main` ; une fois tout validé, l'opérateur déclenche le fast-forward ou `git merge-tree` sans contact. |
+| **A0** | Contrôles déterministes automatiques : `tree_sha`, périmètre d'écriture `PreToolUse`, détection de secrets, `test-guard` et `evaluate` isolé. |
+| **A1** | Demandes de clarification de l'agent en cas de contexte ou de chemins manquants (`vrn agent ask`). |
+| **A2** | Validation humaine du plan OpenSpec (chemins autorisés et scénarios requis) puis acceptation indépendante de chaque partie sur diff et preuves. |
+| **A3** | Escalade de changement critique d'architecture ou de contrat mettant en pause les travaux dépendants jusqu'à votre décision. |
+| **A4** | Fusion locale explicite : accepter une partie ne fusionne jamais automatiquement dans `main` ; une fois tout validé, l'opérateur déclenche le fast-forward ou `git merge-tree` sans contact. |
 
 Raccourcis clés : `P` (Plan), `D` (Diff), `A` (Approuver), `R` (Renvoyer), `T` (Thème clair/sombre), `Esc` (fermer le panneau actif).
 

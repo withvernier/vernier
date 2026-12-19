@@ -240,7 +240,7 @@ function useQuestionAnswer({
                       author: "Вы",
                       role: "human",
                       time: "только что",
-                      tag: "L1 ответ",
+                      tag: "A1 ответ",
                       text: answer,
                     },
                   ],
@@ -262,14 +262,14 @@ function useQuestionAnswer({
           }),
         });
         invalidateAll();
-        toast.success(`Ответ L1 записан: ${answer}`);
+        toast.success(`Ответ A1 записан: ${answer}`);
       } catch (err) {
         reportActionError(
           err,
           invalidateAll,
           "Состояние вопроса обновилось",
           "Карточка синхронизирована с сервером — повторите ответ при необходимости.",
-          "Ошибка ответа L1",
+          "Ошибка ответа A1",
         );
       }
     },
@@ -433,16 +433,16 @@ function useCriticalDecision({
         invalidateAll();
         toast.success(
           verdict === "approve"
-            ? `Критичное отклонение ${item.task} подтверждено (L3)`
+            ? `Критичное отклонение ${item.task} подтверждено (A3)`
             : `Критичное отклонение ${item.task} возвращено`,
         );
       } catch (err) {
         reportActionError(
           err,
           invalidateAll,
-          "Состояние критического гейта L3 обновилось",
+          "Состояние критического гейта A3 обновилось",
           "Карточка синхронизирована с сервером — повторите решение при необходимости.",
-          "Ошибка решения L3",
+          "Ошибка решения A3",
         );
       }
     },

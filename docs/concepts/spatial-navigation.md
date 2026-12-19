@@ -54,7 +54,7 @@
 | **C4 Component** | Спокойный slate-teal `--c4-bg/border/fg/bar` (`215°`, chroma `≤ 0.072`) | Чертёжная двойная рамка `rounded-xl`, моноширинный стек |
 | **ADR** | `--l2-bar` / `--l2-fg` (Violet `292°`) | `rounded-2xl`, левая грань `2.5px`, статус-пилл |
 | **OpenSpec** | `--l2-fg` + hairline `--l2-border` | `rounded-2xl`, микро-счётчик требований и сценариев |
-| **Task (`VRN-N`)** | Чистая бумага `--surface` + точка уровня `L1–L4` | Канонический лист с нумерованным корешком `1..N` |
+| **Task (`VRN-N`)** | Чистая бумага `--surface` + точка гейта `A1–A4` | Канонический лист с нумерованным корешком `1..N` |
 | **Diff / Evidence** | `--l1-bar` (Sky `245°`) для Diff; `--success-fg` (Emerald `156°`) для `✓` | `rounded-xl`, моноширинная ветка и SHA |
 | **Signal / Conflict (`≠`)** | `--danger-fg` (Crimson `22°`) / `--warning-fg` (`68°`) | Единственный слой с мягкой тонировкой `bg-danger-bg/45` и глифом `≠` |
 

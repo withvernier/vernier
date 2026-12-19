@@ -49,6 +49,7 @@ import type {
   ContextZoneUpsertRequest,
   ContextZonesListResponse,
   CoordinatorAutonomyActionRequest,
+  CoordinatorAutonomyOverrideRequest,
   CoordinatorAutonomyStatusResponse,
   CoordinatorAutonomyUpdateRequest,
   CoordinatorCardDecideRequest,
@@ -871,7 +872,7 @@ export function useGetAgentCoordinatorJournalById<TData = Awaited<ReturnType<typ
 
 
 /**
- * @summary List registered L4 merge-check scenario names and wildcard status without exposing shell commands
+ * @summary List registered A4 merge-check scenario names and wildcard status without exposing shell commands
  */
 export const getGetAgentMergeChecksUrl = (params?: GetAgentMergeChecksParams,) => {
   const normalizedParams = new URLSearchParams();
@@ -957,7 +958,7 @@ export function useGetAgentMergeChecks<TData = Awaited<ReturnType<typeof getAgen
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary List registered L4 merge-check scenario names and wildcard status without exposing shell commands
+ * @summary List registered A4 merge-check scenario names and wildcard status without exposing shell commands
  */
 
 export function useGetAgentMergeChecks<TData = Awaited<ReturnType<typeof getAgentMergeChecks>>, TError = ErrorModel>(
@@ -1723,7 +1724,7 @@ export function useGetCommandStatus<TData = Awaited<ReturnType<typeof getCommand
 
 
 /**
- * @summary Read Autonomy Dial settings, pending L4 vetoes, recent auto-merges, and audit log (operator-only)
+ * @summary Read Control Level settings, calibration stats, pending A4 vetoes, recent auto-merges, and audit log (operator-only)
  */
 export const getGetCoordinatorAutonomyUrl = () => {
 
@@ -1802,7 +1803,7 @@ export function useGetCoordinatorAutonomy<TData = Awaited<ReturnType<typeof getC
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Read Autonomy Dial settings, pending L4 vetoes, recent auto-merges, and audit log (operator-only)
+ * @summary Read Control Level settings, calibration stats, pending A4 vetoes, recent auto-merges, and audit log (operator-only)
  */
 
 export function useGetCoordinatorAutonomy<TData = Awaited<ReturnType<typeof getCoordinatorAutonomy>>, TError = ErrorModel>(
@@ -1824,7 +1825,7 @@ export function useGetCoordinatorAutonomy<TData = Awaited<ReturnType<typeof getC
 
 
 /**
- * @summary Update Autonomy Dial mode, audit_sample_pct, and merge_veto_seconds (operator-only)
+ * @summary Update Control Level (a0/a1/a2/a4), audit_sample_pct, and merge_veto_seconds (operator-only)
  */
 export const getPutCoordinatorAutonomyUrl = () => {
 
@@ -1879,7 +1880,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PutCoordinatorAutonomyMutationError = ErrorModel
 
     /**
- * @summary Update Autonomy Dial mode, audit_sample_pct, and merge_veto_seconds (operator-only)
+ * @summary Update Control Level (a0/a1/a2/a4), audit_sample_pct, and merge_veto_seconds (operator-only)
  */
 export const usePutCoordinatorAutonomy = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof putCoordinatorAutonomy>>, TError,{data: CoordinatorAutonomyUpdateRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
@@ -1896,7 +1897,79 @@ export const usePutCoordinatorAutonomy = <TError = ErrorModel,
     }
     
 /**
- * @summary Safely undo/revert a recently auto-merged local L4 commit (operator-only)
+ * @summary Override a delegated A1/A2/A4 decision and update calibration metrics (operator-only)
+ */
+export const getPostCoordinatorAutonomyOverrideUrl = () => {
+
+
+  
+
+  return `/api/coordinator/autonomy/override`
+}
+
+export const postCoordinatorAutonomyOverride = async (coordinatorAutonomyOverrideRequest: CoordinatorAutonomyOverrideRequest, options?: RequestInit): Promise<AutonomyAuditLog> => {
+  
+  return deskFetch<AutonomyAuditLog>(getPostCoordinatorAutonomyOverrideUrl(),
+  {      
+    ...options,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...options?.headers },
+    body: JSON.stringify(
+      coordinatorAutonomyOverrideRequest,)
+  }
+);}
+
+
+
+
+export const getPostCoordinatorAutonomyOverrideMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorAutonomyOverride>>, TError,{data: CoordinatorAutonomyOverrideRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorAutonomyOverride>>, TError,{data: CoordinatorAutonomyOverrideRequest}, TContext> => {
+
+const mutationKey = ['postCoordinatorAutonomyOverride'];
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+      
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postCoordinatorAutonomyOverride>>, {data: CoordinatorAutonomyOverrideRequest}> = (props) => {
+          const {data} = props ?? {};
+
+          return  postCoordinatorAutonomyOverride(data,requestOptions)
+        }
+
+        
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostCoordinatorAutonomyOverrideMutationResult = NonNullable<Awaited<ReturnType<typeof postCoordinatorAutonomyOverride>>>
+    export type PostCoordinatorAutonomyOverrideMutationBody = CoordinatorAutonomyOverrideRequest
+    export type PostCoordinatorAutonomyOverrideMutationError = ErrorModel
+
+    /**
+ * @summary Override a delegated A1/A2/A4 decision and update calibration metrics (operator-only)
+ */
+export const usePostCoordinatorAutonomyOverride = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorAutonomyOverride>>, TError,{data: CoordinatorAutonomyOverrideRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postCoordinatorAutonomyOverride>>,
+        TError,
+        {data: CoordinatorAutonomyOverrideRequest},
+        TContext
+      > => {
+
+      const mutationOptions = getPostCoordinatorAutonomyOverrideMutationOptions(options);
+
+      return useMutation(mutationOptions, queryClient);
+    }
+    
+/**
+ * @summary Safely undo/revert a recently auto-merged local A4 commit (operator-only)
  */
 export const getPostCoordinatorAutonomyUndoUrl = () => {
 
@@ -1951,7 +2024,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostCoordinatorAutonomyUndoMutationError = ErrorModel
 
     /**
- * @summary Safely undo/revert a recently auto-merged local L4 commit (operator-only)
+ * @summary Safely undo/revert a recently auto-merged local A4 commit (operator-only)
  */
 export const usePostCoordinatorAutonomyUndo = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorAutonomyUndo>>, TError,{data: CoordinatorAutonomyActionRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
@@ -1968,7 +2041,7 @@ export const usePostCoordinatorAutonomyUndo = <TError = ErrorModel,
     }
     
 /**
- * @summary Veto a pending L4 auto-merge before its veto window expires (operator-only)
+ * @summary Veto a pending A4 auto-merge before its veto window expires (operator-only)
  */
 export const getPostCoordinatorAutonomyVetoUrl = () => {
 
@@ -2023,7 +2096,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostCoordinatorAutonomyVetoMutationError = ErrorModel
 
     /**
- * @summary Veto a pending L4 auto-merge before its veto window expires (operator-only)
+ * @summary Veto a pending A4 auto-merge before its veto window expires (operator-only)
  */
 export const usePostCoordinatorAutonomyVeto = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postCoordinatorAutonomyVeto>>, TError,{data: CoordinatorAutonomyActionRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
@@ -4425,7 +4498,7 @@ export const usePostCoordinatorStopAll = <TError = ErrorModel,
     }
     
 /**
- * @summary Read Day Mode summary (L1-L3 priorities, active runs with telemetry, merges, zones)
+ * @summary Read Day Mode summary (A1-A3 priorities, active runs with telemetry, merges, zones)
  */
 export const getGetDaySummaryUrl = () => {
 
@@ -4504,7 +4577,7 @@ export function useGetDaySummary<TData = Awaited<ReturnType<typeof getDaySummary
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
- * @summary Read Day Mode summary (L1-L3 priorities, active runs with telemetry, merges, zones)
+ * @summary Read Day Mode summary (A1-A3 priorities, active runs with telemetry, merges, zones)
  */
 
 export function useGetDaySummary<TData = Awaited<ReturnType<typeof getDaySummary>>, TError = ErrorModel>(
@@ -4526,7 +4599,7 @@ export function useGetDaySummary<TData = Awaited<ReturnType<typeof getDaySummary
 
 
 /**
- * @summary Apply atomic cross-task review decisions with fail-closed risk and L3 guards
+ * @summary Apply atomic cross-task review decisions with fail-closed risk and A3 guards
  */
 export const getPostDecisionsBatchUrl = () => {
 
@@ -4581,7 +4654,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostDecisionsBatchMutationError = ErrorModel
 
     /**
- * @summary Apply atomic cross-task review decisions with fail-closed risk and L3 guards
+ * @summary Apply atomic cross-task review decisions with fail-closed risk and A3 guards
  */
 export const usePostDecisionsBatch = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postDecisionsBatch>>, TError,{data: DecideBatchRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
@@ -4778,7 +4851,7 @@ export function useGetGitDiff<TData = Awaited<ReturnType<typeof getGitDiff>>, TE
 
 
 /**
- * @summary Merge reviewed commits from the project mailbox (L4)
+ * @summary Merge reviewed commits from the project mailbox (A4)
  */
 export const getPostGitMergeUrl = () => {
 
@@ -4833,7 +4906,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostGitMergeMutationError = ErrorModel
 
     /**
- * @summary Merge reviewed commits from the project mailbox (L4)
+ * @summary Merge reviewed commits from the project mailbox (A4)
  */
 export const usePostGitMerge = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postGitMerge>>, TError,{data: MergeRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
@@ -4850,7 +4923,7 @@ export const usePostGitMerge = <TError = ErrorModel,
     }
     
 /**
- * @summary Batch-merge compatible reviewed branches in one atomic update (L4)
+ * @summary Batch-merge compatible reviewed branches in one atomic update (A4)
  */
 export const getPostGitMergeBatchUrl = () => {
 
@@ -4905,7 +4978,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostGitMergeBatchMutationError = ErrorModel
 
     /**
- * @summary Batch-merge compatible reviewed branches in one atomic update (L4)
+ * @summary Batch-merge compatible reviewed branches in one atomic update (A4)
  */
 export const usePostGitMergeBatch = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postGitMergeBatch>>, TError,{data: MergeBatchRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
@@ -6132,7 +6205,7 @@ export function useGetPrPreview<TData = Awaited<ReturnType<typeof getPrPreview>>
 
 
 /**
- * @summary Push branch to remote and record PR delivery with explicit L4 confirmation (operator-only)
+ * @summary Push branch to remote and record PR delivery with explicit A4 confirmation (operator-only)
  */
 export const getPostPrPublishUrl = () => {
 
@@ -6187,7 +6260,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostPrPublishMutationError = ErrorModel
 
     /**
- * @summary Push branch to remote and record PR delivery with explicit L4 confirmation (operator-only)
+ * @summary Push branch to remote and record PR delivery with explicit A4 confirmation (operator-only)
  */
 export const usePostPrPublish = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postPrPublish>>, TError,{data: PrPublishRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}
@@ -6204,7 +6277,7 @@ export const usePostPrPublish = <TError = ErrorModel,
     }
     
 /**
- * @summary Create a pull request via remote provider API with L4 confirmation (operator-only)
+ * @summary Create a pull request via remote provider API with A4 confirmation (operator-only)
  */
 export const getPostPrRemoteCreateUrl = () => {
 
@@ -6259,7 +6332,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostPrRemoteCreateMutationError = ErrorModel
 
     /**
- * @summary Create a pull request via remote provider API with L4 confirmation (operator-only)
+ * @summary Create a pull request via remote provider API with A4 confirmation (operator-only)
  */
 export const usePostPrRemoteCreate = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postPrRemoteCreate>>, TError,{data: PrRemoteCreateRequest}, TContext>, request?: SecondParameter<typeof deskFetch>}

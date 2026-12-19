@@ -1,15 +1,15 @@
 # Built-in Coordinator and HQ
 
-**HQ** (the built-in Coordinator inside `vrn-desk`) is Vernier's orchestration plane for parallel AI coding agents. Instead of manually juggling terminal tabs, tracking overlapping `git worktree` paths, and watching for stalled processes, you manage non-conflicting execution waves, CLI runner profiles, and wave budgets from one cockpit — while keeping every **L0–L4** gate, `PreToolUse` hook, and `test-guard` invariant intact.
+**HQ** (the built-in Coordinator inside `vrn-desk`) is Vernier's orchestration plane for parallel AI coding agents. Instead of manually juggling terminal tabs, tracking overlapping `git worktree` paths, and watching for stalled processes, you manage non-conflicting execution waves, CLI runner profiles, and wave budgets from one cockpit — while keeping every **A0–A4** approval gate, `PreToolUse` hook, and `test-guard` invariant intact.
 
-For the full architectural specification of the three-loop **Chief of Staff Coordinator**, Quarantined Intake Spoke, and Action Cards, see [ADR-0021](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md) and [Concepts Overview](../concepts/overview.md).
+For the full architectural specification of the three-loop **Chief of Staff Coordinator**, Quarantined Intake Spoke, unified Control Level (`A0 | A1 | A2 | A4`, with `A3` permanently operator-only), and `gate_decision` Action Cards, see [ADR-0021](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md), [ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md), and [Concepts Overview](../concepts/overview.md).
 
 ## Deterministic MWIS wave scheduler
 
 At the core of the Coordinator sits a deterministic **MWIS** (*Maximum Weight Independent Set*, `internal/schedule`) scheduler that recomputes eligible work after every meaningful revision change:
 
-1. **Compatible parts (`schedule.compatible`):** Parts with an approved **L2** plan whose `allowed_paths` are pairwise **disjoint** from each other and from every currently active run.
-2. **Waiting parts (`schedule.waiting`):** Parts that cannot start yet, paired with an exact diagnostic reason — overlapping write paths with an active run, an incomplete `R1 -> R2` dependency, an open **L3** critical escalation, or an unapproved plan.
+1. **Compatible parts (`schedule.compatible`):** Parts with an approved **A2** plan whose `allowed_paths` are pairwise **disjoint** from each other and from every currently active run.
+2. **Waiting parts (`schedule.waiting`):** Parts that cannot start yet, paired with an exact diagnostic reason — overlapping write paths with an active run, an incomplete `R1 -> R2` dependency, an open **A3** critical escalation, or an unapproved plan.
 3. **Database-enforced uniqueness:** A partial unique index (`coordinator_dispatch_active_uniq`) in PostgreSQL 17 guarantees that a `(task_key, part_key)` pair can never have two concurrent active dispatches.
 
 ```mermaid
@@ -19,7 +19,7 @@ flowchart TB
     MWIS -->|"waiting (exact block reason)"| WAIT["Waiting List in HQ"]
     QUEUE -->|"suggest: operator click · armed: auto within wave_budget"| SUP["DeskCoordinatorSupervisor (worktree + -pgid + scrubbed env)"]
     SUP --> WORKERS["CLI Workers (codex / claude / agy)"]
-    WORKERS -->|"watchdog + FailFastBreaker"| AUDIT["Live Logs, Progress, and L2 Acceptance"]
+    WORKERS -->|"watchdog + FailFastBreaker"| AUDIT["Live Logs, Progress, and A2 Acceptance"]
 ```
 
 ## Three Coordinator modes
@@ -29,7 +29,7 @@ Switch modes directly from the top bar `CoordinatorHeaderPill` or inside **HQ**:
 | Mode | Behavior | When to use |
 | :--- | :--- | :--- |
 | **`suggest`** *(default)* | Computes the optimal MWIS wave and presents a suggestion bar (`CoordinatorSuggestBar`). No worker process spawns until you explicitly click **Launch** (with your chosen CLI profile). | Default daily workflow with full manual control over every wave. |
-| **`armed`** | Automatically launches low-risk compatible parts within `max_parallel` and `wave_budget`. Automatically pauses if the wave budget is exhausted or `FailFastBreaker` trips. High-risk decisions (**L1–L4**) and `risk_level = high` Action Cards are **never** auto-executed. | Batch execution of prepared, independent work items. |
+| **`armed`** | Automatically launches low-risk compatible parts within `max_parallel` and `wave_budget`. Automatically pauses if the wave budget is exhausted or `FailFastBreaker` trips. Gate delegation follows the operator-only `control_level` (`A0/A1/A2/A4`); **A3** escalations and `risk_level = high` Action Cards are **never** delegated. | Batch execution of prepared, independent work items. |
 | **`paused`** | Suspends all new dispatches. If paused by the circuit breaker (`paused_by_breaker`), HQ surfaces the exact trip reason and a reset control. | Manual pause, **Stop All** emergency halt, or incident investigation. |
 
 ## Managing waves and dispatches in HQ
@@ -66,8 +66,8 @@ Built-in presets support three CLI agents out of the box:
 Layered above deterministic MWIS scheduling and `DeskCoordinatorSupervisor` (Loop 3), Vernier's **Chief of Staff Coordinator** separates untrusted input from privileged orchestration across three strict loops:
 
 1. **Loop 1 — Quarantined Intake Spoke (`0 tools`):** Processes raw untrusted `.eml`, Jira, MCP, and external notes with **zero tool access**, producing structured, sanitized `IntakeBrief` summaries so raw external text never reaches the coordinator's decision context.
-2. **Loop 2 — Event Coalescer + Chief Coordinator:** Coalesces bursts of SSE events across priority tiers `P0..P3` within a calibrated `10–18%` human intervention budget, wakes on demand (`Per-Turn CLI Resume`), and drafts editable **Action Cards** (`dispatch_batch`, `plan_proposal`, `triage_intake`, `unblock_conflict`, `recovery_action`, `escalation_l3`) with an explicit contrastive alternative (*foil*) for high-risk actions.
-3. **Loop 3 — Deterministic Execution Plane:** Approving an Action Card verifies `expected_state_digest` (`409 Conflict` on stale state) and executes through the deterministic supervisor without ever bypassing **L1–L4** checkpoints or write-scope hooks.
+2. **Loop 2 — Event Coalescer + Chief Coordinator:** Coalesces bursts of SSE events across priority tiers `P0..P3` within a calibrated `10–18%` human intervention budget, wakes on demand (`Per-Turn CLI Resume`), and drafts editable **Action Cards** (`dispatch_batch`, `plan_proposal`, `triage_intake`, `unblock_conflict`, `recovery_action`, `gate_decision`, `escalation_a3`) with an explicit contrastive alternative (*foil*) for high-risk actions.
+3. **Loop 3 — Deterministic Execution Plane & Control Level (`ADR-0029`):** Operators select `control_level` (`A0 | A1 | A2 | A4`; **`A3` is permanently locked to the human Operator**). Every `gate_decision` card is persisted and server-verified via `EvaluateControlGate` before delegated execution, with 1-click Override (`A1`/`A2`), Veto (`A4` pending), and Undo (`A4` merged), plus `expected_state_digest` checks (`409 Conflict` on stale state).
 
 ## Related reading
 

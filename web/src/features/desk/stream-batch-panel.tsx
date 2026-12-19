@@ -261,8 +261,8 @@ export function StreamBatchControls({
 
   const greenTooltip =
     batchState.excludedCount > 0
-      ? `Выбрать только безопасные задачи (${greenCount}). Высокий риск, critical L3, Jira-публикация и внешние сигналы (${batchState.excludedCount}) исключены.`
-      : "Выбрать только безопасные задачи (низкий/средний риск, без critical L3, Jira-публикации и внешних источников).";
+      ? `Выбрать только безопасные задачи (${greenCount}). Высокий риск, critical A3, Jira-публикация и внешние сигналы (${batchState.excludedCount}) исключены.`
+      : "Выбрать только безопасные задачи (низкий/средний риск, без critical A3, Jira-публикации и внешних источников).";
 
   const mergeButton =
     mergeCount >= 2 ? (

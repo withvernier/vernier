@@ -77,7 +77,7 @@ function describeOverlaySheet(
       ? ent?.branch || t("overlay.codeChanges")
       : sheet.kind === "spec"
         ? ent?.openspecChange || t("overlay.specFallback")
-        : ent?.isPending ? `${ent.level} · ${LEVEL_COLOR[ent.level].short}` : ent?.branch || t("overlay.taskFallback");
+        : ent?.isPending ? `${LEVEL_COLOR[ent.level].gateCode} · ${LEVEL_COLOR[ent.level].short}` : ent?.branch || t("overlay.taskFallback");
     const dotClass = sheet.kind === "diff" ? "bg-l1-bar" : sheet.kind === "spec" ? "bg-l2-bar" : ent?.isPending ? LEVEL_COLOR[ent.level].dot : "bg-muted-foreground/75";
     return { kindLabel, title: parsedTitle, summary, footerMeta, dotClass };
   }

@@ -29,11 +29,11 @@
   "desk.error.stale_snapshot": "スナップショットが古くなっています。状態を更新して再試行してください。",
   "desk.error.taint_blocked": "情報フロー taint ポリシーにより操作がブロックされました。",
   "desk.notify.ask": "{task} · L1 確認",
-  "desk.notify.critical": "{task} · L3 重要変更",
+  "desk.notify.critical": "{task} · A3 重要変更",
   "desk.notify.critical_part": "{task} · L3 重要変更 {part}",
   "desk.notify.plan": "{task} · L2 新規計画",
   "desk.notify.proposal": "Vernier · L2 新規提案",
-  "desk.notify.submit": "{task} · L2 結果",
+  "desk.notify.submit": "{task} · A2 結果",
   "desk.notify.submit_part": "{task} · L2 結果 {part}",
   "desk.status.merge_required": "{branch} へのマージ前にブランチの更新が必要です。",
   "desk.status.ready": "Vernier Desk の準備が完了しました。"

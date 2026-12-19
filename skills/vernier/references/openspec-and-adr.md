@@ -56,9 +56,9 @@
 ## После одобрения плана, слияния и консолидации (Gardener)
 
 - Перед записью вызови `check-write`; перед сдачей сверь закоммиченные `proposal.md`, дельты, ADR и C4 с утверждённым снимком в `review ID`.
-- Любое изменение утверждённого контракта требует нового плана L2.
+- Любое изменение утверждённого контракта требует нового плана A2.
 - Не меняй статус ADR (`proposed` → `accepted`) автоматически без согласования.
 - **Цикл консолидации `merge → promote → vrn agent spec archive`**:
-  1. После L4-слияния задачи с `-change SLUG` фоновая проверка `refreshKnowledge` сверяет `openspec/specs/` и проверяет наличие `openspec/changes/<slug>/` в `HEAD`: если требования ещё не перенесены, письмо обновления знаний перечисляет пробелы (`KnowledgeGaps`) и напоминает после переноса выполнить `vrn agent spec archive <slug>`; если требования уже перенесены, но каталог ещё не в `openspec/changes/archive/`, письмо формирует секцию «Готово к архивации» с командами `vrn agent spec archive <slug> --dry-run` и `vrn agent spec archive <slug>`.
+  1. После A4-слияния задачи с `-change SLUG` фоновая проверка `refreshKnowledge` сверяет `openspec/specs/` и проверяет наличие `openspec/changes/<slug>/` в `HEAD`: если требования ещё не перенесены, письмо обновления знаний перечисляет пробелы (`KnowledgeGaps`) и напоминает после переноса выполнить `vrn agent spec archive <slug>`; если требования уже перенесены, но каталог ещё не в `openspec/changes/archive/`, письмо формирует секцию «Готово к архивации» с командами `vrn agent spec archive <slug> --dry-run` и `vrn agent spec archive <slug>`.
   2. Обновление базовых спецификаций `openspec/specs/` (`promote`) и перенос каталога в `openspec/changes/archive/` планируй согласованным изменением после слияния в целевую ветку: сначала проверь готовность через `vrn agent spec archive <slug> --dry-run`, затем выполни `vrn agent spec archive <slug>` и прогони `vrn agent spec validate`.
   3. Для периодической санитарной проверки («gardener») запускай `vrn agent doctor -garden` и закрывай `archive_candidate` через `vrn agent spec archive <slug>`, никогда не трогая тестовую фикстуру `openspec/changes/stage-aware-context-materials`.

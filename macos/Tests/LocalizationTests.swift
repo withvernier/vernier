@@ -303,6 +303,19 @@ private func testNativeMenusAndBootScreenHTML() throws {
     try XCTAssertTrue(coordState.tooltipText(locale: "ru").contains("Режим координатора: Пауза"))
     try XCTAssertTrue(coordState.tooltipText(locale: "ru").contains("Готовы: 2 · Зависли: 1"))
 
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("A0"), "A0")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("A1"), "A1")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("a2"), "A2")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("A3"), "A3")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("A4"), "A4")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("L0"), "A0")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("L1"), "A1")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("L2"), "A2")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("L3"), "A3")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("L4"), "A4")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel(nil), "A2")
+    try XCTAssertEqual(VernierAppDelegate.normalizeGateLevel("  "), "A2")
+
     print("PASS native menus and boot screen HTML localization")
 }
 

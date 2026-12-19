@@ -29,11 +29,11 @@
   "desk.error.stale_snapshot": "Snapshot is stale; refresh state and retry.",
   "desk.error.taint_blocked": "Action blocked by information-flow taint policy.",
   "desk.notify.ask": "{task} · L1 Clarification",
-  "desk.notify.critical": "{task} · L3 Change",
+  "desk.notify.critical": "{task} · A3 Change",
   "desk.notify.critical_part": "{task} · L3 Change {part}",
   "desk.notify.plan": "{task} · L2 New plan",
   "desk.notify.proposal": "Vernier · L2 New proposal",
-  "desk.notify.submit": "{task} · L2 Result",
+  "desk.notify.submit": "{task} · A2 Result",
   "desk.notify.submit_part": "{task} · L2 Result {part}",
   "desk.status.merge_required": "Branch update required before merging into {branch}.",
   "desk.status.ready": "Vernier Desk is ready."

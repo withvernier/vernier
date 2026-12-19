@@ -184,7 +184,7 @@ export function CausalWavesInspector({
                       LEVEL_COLOR[activeSelected.entity.level].pill,
                     )}
                   >
-                    {activeSelected.entity.level}
+                    {LEVEL_COLOR[activeSelected.entity.level].gateCode}
                   </span>
                 )}
               </div>

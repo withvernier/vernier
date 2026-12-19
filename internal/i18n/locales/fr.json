@@ -29,11 +29,11 @@
   "desk.error.stale_snapshot": "L'instantané est obsolète ; actualisez l'état et réessayez.",
   "desk.error.taint_blocked": "Action bloquée par la politique de contamination des flux d'information.",
   "desk.notify.ask": "{task} · L1 Clarification",
-  "desk.notify.critical": "{task} · L3 Changement critique",
+  "desk.notify.critical": "{task} · A3 Changement critique",
   "desk.notify.critical_part": "{task} · L3 Changement critique {part}",
   "desk.notify.plan": "{task} · L2 Nouveau plan",
   "desk.notify.proposal": "Vernier · L2 Nouvelle proposition",
-  "desk.notify.submit": "{task} · L2 Résultat",
+  "desk.notify.submit": "{task} · A2 Résultat",
   "desk.notify.submit_part": "{task} · L2 Résultat {part}",
   "desk.status.merge_required": "Mise à jour de la branche requise avant la fusion dans {branch}.",
   "desk.status.ready": "Vernier Desk est prêt."

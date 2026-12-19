@@ -105,7 +105,7 @@ describe("Coordinator Journal helpers and panel UI", () => {
     expect(extractJournalRefs(entries[1].refs_json)).toEqual(["VRN-398", "#14"]);
     expect(extractJournalFactChips(entries[0].facts_json)).toEqual([
       { label: "Влито", value: "2" },
-      { label: "Откаты L4", value: "0" },
+      { label: "Откаты A4", value: "0" },
       { label: "Токены", value: "12400" },
     ]);
   });

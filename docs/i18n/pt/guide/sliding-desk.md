@@ -17,7 +17,7 @@ Alterne entre os quatro espaços de trabalho sem perder a sequência de folhas a
 
 ## Stream, Âncora fixa e Collision Radar
 
-- **Três raias claras:** A folha esquerda **Stream** separa **Awaiting Decision** (apenas itens L1–L4 que aguardam sua decisão), **External Signals** (e-mails `.eml`, Jira, notas externas em quarentena e commits diretos `Git · main`) e **Recently in main** (commits verificados com `git_proof`).
+- **Três raias claras:** A folha esquerda **Stream** separa **Awaiting Decision** (apenas itens A1–A4 que aguardam sua decisão), **External Signals** (e-mails `.eml`, Jira, notas externas em quarentena e commits diretos `Git · main`) e **Recently in main** (commits verificados com `git_proof`).
 - **Âncora fixa:** A folha `#1` nunca é removida quando a trilha ultrapassa 6 folhas; folhas intermediárias mais antigas recolhem-se em um indicador compacto. Use `1`–`6` ou clique na lombada para focar.
 - **Trilho Links e Collision Radar:** À direita da folha ativa aparecem até 7 conexões priorizadas, fixando no topo `≠ Divergences` (incluindo conflitos `concurrent_touch` quando duas tarefas ou `Git · main` alteram os mesmos arquivos).
 
@@ -30,15 +30,15 @@ Pressione `G` para abrir o **RealityGraph** e `V` para alternar entre as duas le
 
 Clique em um nó para anexar sua folha à direita do Desk e voltar ao canvas; use `Shift + clique` para adicionar à trilha sem sair do grafo.
 
-## Aceitação gradual L0–L4 e merge local
+## Aceitação gradual A0–A4 e merge local
 
 | Nível | Responsabilidade |
 | :--- | :--- |
-| **L0** | Verificações determinísticas automáticas: `tree_sha`, escopo de escrita `PreToolUse`, detecção de segredos, `test-guard` e `evaluate` isolado. |
-| **L1** | Perguntas de esclarecimento do agente quando faltam requisitos ou caminhos permitidos (`vrn agent ask`). |
-| **L2** | Aprovação humana do plano OpenSpec (caminhos permitidos e cenários obrigatórios) e aceitação independente por parte revisando diff e evidências. |
-| **L3** | Escalonamento de mudança crítica de arquitetura ou contrato que pausa trabalhos dependentes até sua decisão. |
-| **L4** | Merge local explícito: aprovar uma parte nunca faz merge automático em `main`; com todas as partes prontas, o operador executa fast-forward ou `git merge-tree` sem contato. |
+| **A0** | Verificações determinísticas automáticas: `tree_sha`, escopo de escrita `PreToolUse`, detecção de segredos, `test-guard` e `evaluate` isolado. |
+| **A1** | Perguntas de esclarecimento do agente quando faltam requisitos ou caminhos permitidos (`vrn agent ask`). |
+| **A2** | Aprovação humana do plano OpenSpec (caminhos permitidos e cenários obrigatórios) e aceitação independente por parte revisando diff e evidências. |
+| **A3** | Escalonamento de mudança crítica de arquitetura ou contrato que pausa trabalhos dependentes até sua decisão. |
+| **A4** | Merge local explícito: aprovar uma parte nunca faz merge automático em `main`; com todas as partes prontas, o operador executa fast-forward ou `git merge-tree` sem contato. |
 
 Atalhos principais: `P` (Plano), `D` (Diff), `A` (Aprovar), `R` (Devolver), `T` (Tema claro/escuro), `Esc` (fechar camada ativa).
 

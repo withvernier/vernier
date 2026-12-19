@@ -29,11 +29,11 @@
   "desk.error.stale_snapshot": "O snapshot está desatualizado; atualize o estado e tente novamente.",
   "desk.error.taint_blocked": "Ação bloqueada pela política de contaminação de fluxo de informação.",
   "desk.notify.ask": "{task} · L1 Esclarecimento",
-  "desk.notify.critical": "{task} · L3 Alteração crítica",
+  "desk.notify.critical": "{task} · A3 Alteração crítica",
   "desk.notify.critical_part": "{task} · L3 Alteração crítica {part}",
   "desk.notify.plan": "{task} · L2 Novo plano",
   "desk.notify.proposal": "Vernier · L2 Nova proposta",
-  "desk.notify.submit": "{task} · L2 Resultado",
+  "desk.notify.submit": "{task} · A2 Resultado",
   "desk.notify.submit_part": "{task} · L2 Resultado {part}",
   "desk.status.merge_required": "É necessário atualizar a branch antes de mesclar em {branch}.",
   "desk.status.ready": "Vernier Desk está pronto."

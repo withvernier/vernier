@@ -288,7 +288,7 @@ describe("use-desk-data SSE controller, batch rev progression, and knowledge map
     // 2. Pending CP2 part review uses ADR-0002 L2 label & projects result_risk
     const reviewItem = mapped.items.find((i) => i.id === "live-req-901");
     expect(reviewItem?.level).toBe("L2");
-    expect(reviewItem?.timeline[1]?.label).toBe("Приёмка части L2");
+    expect(reviewItem?.timeline[1]?.label).toBe("Приёмка части A2");
     expect(reviewItem?.resultRisk).toEqual({
       tier: "high",
       label: "Строгое ревью",

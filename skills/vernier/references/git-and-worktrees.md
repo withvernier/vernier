@@ -5,7 +5,7 @@
 - Для независимой части бери текущую вершину целевой ветки (`main`). Для зависимой части предварительно проверь приёмку каждого родителя вне цели; не начинай от возвращённого результата.
 - **Зависимая ветка `R2` от принятого `R1` (ещё не в `main`)**:
   1. Создай ветку и worktree от принятого коммита `<R1_SHA>` и зарегистрируй запуск `vrn agent start VRN-N -rev N -part R2`.
-  2. **Не делай `git merge main` внутри запуска `R2` от старого `<R1_SHA>`**: при `submit` сервер сверяет `CheckDiff(base, HEAD)` по точным деревьям, и файлы из `main` окажутся вне `-path`. Если `main` не переносил файлы `R2`, коммить `R2` прямо поверх `<R1_SHA>` (L4 сам выполнит бесконтактный 3-way merge).
+  2. **Не делай `git merge main` внутри запуска `R2` от старого `<R1_SHA>`**: при `submit` сервер сверяет `CheckDiff(base, HEAD)` по точным деревьям, и файлы из `main` окажутся вне `-path`. Если `main` не переносил файлы `R2`, коммить `R2` прямо поверх `<R1_SHA>` (A4 сам выполнит бесконтактный 3-way merge).
   3. Если `main` уже отрефакторил файлы `R2`, пересобери задачу от актуального `main` обновлённым планом с объединёнными путями `R1 ∪ R2` на свежей базе `main`.
 - `worktree audit [-stale-after 72h]` — read-only проверка состояния Git worktree (команда `vrn worktree prune` доступна только оператору).
 - `start VRN-N -rev N -part R1 [-holder AGENT]` — привязывает запуск к отдельной рабочей ветке и каталогу. При `resume` продолжай существующий запуск, при `locate_checkout` перейди в привязанную копию.
@@ -15,8 +15,8 @@
 ## Интерактивный режим `vrn pair` (только оператор) и волны `vrn agent wave`
 
 - **`vrn pair` (операторский fast-track, `ADR-0017`, недоступен агенту — HTTP `403` для `X-VRN-Actor: agent`)**:
-  - `vrn pair start --title "TITLE" --paths "a,b" [--branch NAME] [--holder NAME]` — создаёт (или переиспользует) изолированный worktree, синтетический план и активный запуск с `session_mode="pair"` без полного круга L1–L3.
-  - `vrn pair finish [--run ID] [--summary "TEXT"] [--sha SHA] [--auto-merge] [--checks-passed=true] [--escalate]` — прогоняет `CheckDiff`, `test-guard`, `Reflexion` и оценку риска. Автоматически **эскалирует в L2/L3 Почту** (`status: "escalated"`), если затронуты защищённые контракты (`openspec/*`, `docs/adr/*`), объём `> 400` строк или `RiskHigh`, не пройден `test-guard`/`checks`/`reflexion`, либо выставлен `--escalate`; при активном IFC taint возвращает `403` (`ErrTaintBlocked`). Флаг `--auto-merge` разрешён только для чистого fast-forward при `status: "accepted"`.
+  - `vrn pair start --title "TITLE" --paths "a,b" [--branch NAME] [--holder NAME]` — создаёт (или переиспользует) изолированный worktree, синтетический план и активный запуск с `session_mode="pair"` без полного круга A1–A3.
+  - `vrn pair finish [--run ID] [--summary "TEXT"] [--sha SHA] [--auto-merge] [--checks-passed=true] [--escalate]` — прогоняет `CheckDiff`, `test-guard`, `Reflexion` и оценку риска. Автоматически **эскалирует в A2/A3 Почту** (`status: "escalated"`), если затронуты защищённые контракты (`openspec/*`, `docs/adr/*`), объём `> 400` строк или `RiskHigh`, не пройден `test-guard`/`checks`/`reflexion`, либо выставлен `--escalate`; при активном IFC taint возвращает `403` (`ErrTaintBlocked`). Флаг `--auto-merge` разрешён только для чистого fast-forward при `status: "accepted"`.
   - `vrn pair abort [--run ID]` — останавливает парную сессию без слияния.
 - **Монотонные волны Progent (`vrn agent wave spawn|status`, `ADR-0011` + `ADR-0017`)**:
   - `vrn agent wave spawn --parent-run ID (--workers JSON | --workers-file PATH|-)` — дробит активный родительский запуск (обычный или `pair`) на до 32 дочерних воркеров со **строго монотонным сужением `allowed_paths`** (каждый путь воркера обязан лежать строго внутри `scope` родителя) и **попарно непересекающимися worktree/ветками/путями**.
@@ -56,7 +56,7 @@
 | `compatible_part` | Планировщик выбрал другую часть в текущую подборку. Она ещё не заняла файлы. Если она поручена и готова, возьми её. Иначе проверь возможность сужения путей. |
 | `active_run` или `holder_busy` | Сверь исполнителя и запуск. Не создавай второй запуск той же части. Выбери независимую часть для свободного исполнителя. |
 | `pending_result` | По `show`, `next` и `merges` уточни, ждёт ли результат ревью, проверки или включения в целевую ветку. Учитывай `warnings` и `dirty`. |
-| `dependency` или `critical_l3` | Проверь состояние предшественника или запроса L3. Продвигай разрешённые независимые части. Не меняй пути ради обхода зависимости или решения. |
+| `dependency` или `critical_a3` (legacy `critical_l3`) | Проверь состояние предшественника или запроса A3. Продвигай разрешённые независимые части. Не меняй пути ради обхода зависимости или решения. |
 
 При неизвестной причине сверь `context` и `next`. Запись по ожидающей части не начинай. Если между выбором и `start` получен `409`, перечитай историю, `brief` и `context`. Проверь, не состоялся ли запуск, и заново выбери действие.
 
@@ -65,7 +65,7 @@
 1. Сверь критерий, реализацию, тесты и результаты сборки с путями обеих частей. Если обе меняют один файл или состав изменений неизвестен, сохрани границы и выбери другую работу.
 2. Если конфликт вызван только каталогом, сравни полный список нужных файлов со всеми пересечениями. Например, при занятом `internal/desk/ui/` часть, меняющая лишь `internal/desk/merge.go` и `internal/desk/run.go`, может запросить эти два пути вместо `internal/desk/`. Если ей нужна пересборка UI, конфликт остаётся.
 3. Возьми последний утверждённый план из `show` и `review`. Сохрани тексты, источники, порядок, зависимости, входы, проверки и вложения. Для сужения R3 замени только её `-path` и предложи полный `plan` с `-impact R3` на свежей ревизии. Если такой проект плана уже ждёт решения, следи за ним без повторной отправки.
-4. Дождись L2 через `wait -request ID`. После одобрения проверь версию, статус, номер ревью и SHA ранее принятых частей. При расхождении останови зависимую работу. Заново проверь `brief` и `context` и только для совместимой части переходи к `start` и `check-write`.
+4. Дождись A2 через `wait -request ID`. После одобрения проверь версию, статус, номер ревью и SHA ранее принятых частей. При расхождении останови зависимую работу. Заново проверь `brief` и `context` и только для совместимой части переходи к `start` и `check-write`.
 
 ## Кооперация агентов (`consult` и `handoff`)
 
@@ -80,9 +80,9 @@
 ## Команды цикла задачи и навигации
 
 - `proposal -rev N -title TEXT -body TEXT` — новая просьба без номера задачи (никогда не упоминай `VRN-N` в теле нового предложения).
-- `ask VRN-N -rev N [-part R1] -title TEXT -body TEXT -option A -option B [-affects VRN-M[=OPTION][:REASON] ...]` — вопрос L1 с вариантами и последствиями (уточнение не заменяет приёмку).
-- `plan VRN-N -rev N -row TEXT [-source ID] [-path PATH ...] [-depends REF ...] [-input VRN-M:R1 ...] [-check SCENARIO ...] [-spec FILE.md | -change SLUG [-draft DIR]] [-pdf NAME.pdf ...] [-impact R1 ...] [-replace]` — план L2. Повторяй критерии в прежнем порядке, `-source` и `-path` указывай после соответствующего `-row`.
-- `critical VRN-N -rev N -part R2 -change TEXT -body CONSEQUENCES` — запрос решения L3 с остановкой зависимой работы до одобрения.
+- `ask VRN-N -rev N [-part R1] -title TEXT -body TEXT -option A -option B [-recommend A] [-recommend-reason TEXT] [-affects VRN-M[=OPTION][:REASON] ...]` — вопрос A1 с вариантами, опциональной рекомендацией воркера (проверяется на совпадение с `-option`) и последствиями (уточнение не заменяет приёмку).
+- `plan VRN-N -rev N -row TEXT [-source ID] [-path PATH ...] [-depends REF ...] [-input VRN-M:R1 ...] [-check SCENARIO ...] [-spec FILE.md | -change SLUG [-draft DIR]] [-pdf NAME.pdf ...] [-impact R1 ...] [-replace]` — план A2. Повторяй критерии в прежнем порядке, `-source` и `-path` указывай после соответствующего `-row`.
+- `critical VRN-N -rev N -part R2 -change TEXT -body CONSEQUENCES` — запрос решения A3 с остановкой зависимой работы до одобрения (всегда оператор).
 - `progress VRN-N -rev N -body TEXT [-part R1 | -reply LETTER]` — отчёт о существенных фактах или ответ в ветке.
 - `check VRN-N -rev N -check ID (-pass | -fail) [-body TEXT] [-digest SHA256]` — отчёт по объявленной входной проверке.
 - `submit VRN-N -rev N -part R1 -body TEXT [-run ID] [-sha SHA] [-holder AGENT] [-evidence FILE.json|-] [-issue KEY -jira-body TEXT]` — сдача одного коммита на приёмку; успешная подача завершает запуск.

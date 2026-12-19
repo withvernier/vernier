@@ -8,5 +8,6 @@
 export interface CoordinatorAutonomyUpdateRequest {
   audit_sample_pct?: number;
   autonomy_mode?: string;
+  control_level?: string;
   merge_veto_seconds?: number;
 }

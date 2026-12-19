@@ -68,6 +68,8 @@ export interface Command {
   page_sha256?: string;
   passed?: boolean;
   reason?: string;
+  recommend_reason?: string;
+  recommended_option?: string;
   source?: string;
   status?: string;
   superseded_by?: string;

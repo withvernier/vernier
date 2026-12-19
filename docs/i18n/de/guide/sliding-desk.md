@@ -17,7 +17,7 @@ Du wechselst jederzeit zwischen vier Arbeitsbereichen, ohne deine geöffnete Bla
 
 ## Stream, fixierter Anker und Collision Radar
 
-- **Drei klare Spuren:** Das linke **Stream**-Blatt trennt **Awaiting Decision** (ausschließlich L1–L4-Entscheidungen), **External Signals** (quarantänierte `.eml`-, Jira- und externe KI-Nachrichten sowie direkte `Git · main`-Commits) und **Recently in main** (per `git_proof` verifizierte Commits).
+- **Drei klare Spuren:** Das linke **Stream**-Blatt trennt **Awaiting Decision** (ausschließlich A1–A4-Entscheidungen), **External Signals** (quarantänierte `.eml`-, Jira- und externe KI-Nachrichten sowie direkte `Git · main`-Commits) und **Recently in main** (per `git_proof` verifizierte Commits).
 - **Fixierter Anker:** Blatt `#1` wird selbst bei mehr als 6 offenen Blättern nicht verdrängt; ältere Zwischenblätter falten sich kompakt ein. Über `1`–`6` oder Klick auf die Buchrücken fokussierst du jedes Blatt direkt.
 - **Links-Leiste und Collision Radar:** Rechts neben dem aktiven Blatt erscheinen bis zu 7 priorisierte Verknüpfungen. Live-Konflikte (`≠ Divergences`, einschließlich `concurrent_touch` bei parallelen Dateiänderungen) stehen stets ganz oben.
 
@@ -30,15 +30,15 @@ Mit `G` öffnest du das **RealityGraph**-Overlay; mit `V` schaltest du zwischen 
 
 Ein Klick öffnet das Blatt rechts im Desk und kehrt zur Arbeitsfläche zurück; `Shift + Klick` hängt es an deine Spur an, ohne den Graphen zu verlassen.
 
-## Abgestufte L0–L4-Freigaben und lokaler Merge
+## Abgestufte A0–A4-Freigaben und lokaler Merge
 
 | Stufe | Zuständigkeit |
 | :--- | :--- |
-| **L0** | Vollautomatische deterministische Prüfungen: `tree_sha`, `PreToolUse`-Schreibgrenzen, Secret-Scan, `test-guard` und isoliertes `evaluate`. |
-| **L1** | Rückfragen eines Agenten bei fehlenden Infos oder benötigten Dateipfaden (`vrn agent ask`). |
-| **L2** | Menschliche Freigabe des OpenSpec-Plans (erlaubte Pfade und Pflicht-Checks) sowie unabhängige Abnahme je Teil auf Basis von Diff und Testnachweisen. |
-| **L3** | Kritische Architektur- oder Vertragsänderung mit sofortigem Stopp abhängiger Arbeiten bis zur Entscheidung. |
-| **L4** | Expliziter lokaler Merge: Das Abnehmen eines Teils führt niemals zu einem Auto-Merge; nach Abschluss aller Teile mergt der Operator per Fast-Forward oder kontaktlosem `git merge-tree` nach `main`. |
+| **A0** | Vollautomatische deterministische Prüfungen: `tree_sha`, `PreToolUse`-Schreibgrenzen, Secret-Scan, `test-guard` und isoliertes `evaluate`. |
+| **A1** | Rückfragen eines Agenten bei fehlenden Infos oder benötigten Dateipfaden (`vrn agent ask`). |
+| **A2** | Menschliche Freigabe des OpenSpec-Plans (erlaubte Pfade und Pflicht-Checks) sowie unabhängige Abnahme je Teil auf Basis von Diff und Testnachweisen. |
+| **A3** | Kritische Architektur- oder Vertragsänderung mit sofortigem Stopp abhängiger Arbeiten bis zur Entscheidung. |
+| **A4** | Expliziter lokaler Merge: Das Abnehmen eines Teils führt niemals zu einem Auto-Merge; nach Abschluss aller Teile mergt der Operator per Fast-Forward oder kontaktlosem `git merge-tree` nach `main`. |
 
 Wichtige Tastenkürzel: `P` (Plan), `D` (Diff), `A` (Freigeben), `R` (Zurückweisen), `T` (Hell/Dunkel), `Esc` (Overlay schließen).
 

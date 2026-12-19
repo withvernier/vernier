@@ -18,7 +18,7 @@ sequenceDiagram
     Agent->>Desk: brief / next / context (X-VRN-Actor: agent)
     Desk-->>Agent: Субъектная проекция, rev и ограничения
     Agent->>Desk: plan VRN-N -path ... -change slug
-    Desk-->>Dev: Письмо L2 в Почте (SSE /api/events)
+    Desk-->>Dev: Письмо A2 в Почте (SSE /api/events)
     Dev->>Desk: Утвердить план (POST /api/action, approve)
     Agent->>Desk: start VRN-N -part R1 -branch feat/vrn-N
     Agent->>Hook: pre_tool (shell / write JSON)
@@ -28,7 +28,7 @@ sequenceDiagram
     Git-->>Agent: dirty_after_eval=false, evidence_sha256
     Agent->>Hook: stop (Stop-gate -> POST /api/check-outcome)
     Agent->>Desk: submit -sha HEAD -evidence (CheckDiff + test-guard)
-    Dev->>Desk: Приёмка L2 и слияние L4 (POST /api/git/merge)
+    Dev->>Desk: Приёмка A2 и слияние A4 (POST /api/git/merge)
     Desk->>Git: Локальный fast-forward / 3-way merge-tree в main
 ```
 

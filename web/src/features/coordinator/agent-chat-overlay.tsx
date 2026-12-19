@@ -12,7 +12,7 @@ import { AgentChatComposer } from "@/components/ui/agent-chat-composer";
 import { Button } from "@/components/ui/button";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { cn } from "@/lib/cn";
-import { formatDateTime, type MessageKey, t, useT } from "@/lib/i18n";
+import { type MessageKey, t, useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
@@ -20,6 +20,14 @@ import {
   AgentChatRunningIndicator,
   buildChatTimeline,
 } from "./agent-chat-message";
+import { ChatSessionsRail } from "./agent-chat-sessions-rail";
+import {
+  type ControlLevel,
+  type CoordinatorAutonomyOverrideRequest,
+  type CoordinatorAutonomyStatus,
+  useCoordinatorAutonomy,
+} from "./autonomy-api";
+import { AutonomyCalibrationBanner } from "./autonomy-calibration-banner";
 import { ChatActionCardMessage } from "./chat-action-card-message";
 import {
   type ChiefChatEntry,
@@ -44,10 +52,6 @@ const STARTER_KEYS: readonly MessageKey[] = [
 const fmtTok = (i: number, o: number) =>
   `${i >= 1000 ? `${(i / 1000).toFixed(1)}k` : i}↑/${o >= 1000 ? `${(o / 1000).toFixed(1)}k` : o}↓`;
 
-function fmtSessionDate(iso?: string): string {
-  return iso ? formatDateTime(iso) : "";
-}
-
 export interface AgentChatOverlayViewProps {
   chiefStatus: CoordinatorChiefStatusResponse | null;
   historySession?: CoordinatorSessionView | null;
@@ -68,6 +72,13 @@ export interface AgentChatOverlayViewProps {
   initialOnlyCards?: boolean;
   draft?: string;
   onDraftChange?: (next: string) => void;
+  autonomy?: CoordinatorAutonomyStatus | null;
+  onSetControlLevel?: (level: ControlLevel) => Promise<unknown> | void;
+  onOverrideGateDecision?: (
+    req: CoordinatorAutonomyOverrideRequest,
+  ) => Promise<unknown> | void;
+  onVetoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
+  onUndoMerge?: (id: number, reason?: string) => Promise<unknown> | void;
   onWake: (req: CoordinatorChiefWakeRequest) => Promise<unknown> | void;
   onAbortWake?: () => void;
   onResetSession: (reason?: string) => Promise<unknown> | void;
@@ -160,70 +171,6 @@ function useAgentChatController(p: ViewProps) {
   };
 }
 type Ctl = ReturnType<typeof useAgentChatController>;
-
-function ChatSessionsRail({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
-  const activeId = ctl.activeSession?.id ?? null;
-  const eff = p.selectedSessionId ?? activeId;
-  return (
-    <aside
-      data-agent-chat-sessions-rail="true"
-      aria-label={t("coordinator.chatSessionsAria")}
-      className="flex w-full shrink-0 flex-col overflow-hidden rounded-xl border border-border bg-surface/95 coss-panel lg:w-[230px]"
-    >
-      <div className="shrink-0 flex items-center justify-between border-b border-border-subtle px-3 py-2">
-        <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          {t("coordinator.chatSessionsTitle")}
-        </span>
-        <span className="font-mono text-[10.5px] text-muted-foreground">
-          {p.sessions.length}
-        </span>
-      </div>
-      <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar p-1.5 space-y-1 max-h-[200px] lg:max-h-none">
-        {p.sessions.length === 0 ? (
-          <div className="px-2 py-4 text-center text-[11.5px] text-muted-foreground">
-            {t("coordinator.chatSessionsEmpty")}
-          </div>
-        ) : (
-          p.sessions.map((s) => {
-            const isAct = s.id === activeId;
-            const cls = cn(
-              "flex w-full flex-col gap-0.5 rounded-lg border px-2.5 py-2 text-left transition-colors cursor-pointer",
-              s.id === eff
-                ? "border-border-strong bg-surface-subtle/85 text-foreground"
-                : "border-transparent hover:bg-surface-subtle/45 text-foreground-secondary",
-            );
-            return (
-              <button
-                key={s.id}
-                type="button"
-                data-agent-chat-session={s.id}
-                onClick={() => p.onSelectSession(isAct ? null : s.id)}
-                className={cls}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <span className="font-mono text-[11px] font-semibold">
-                    #{s.id}
-                  </span>
-                  <span className="font-mono text-[10px] text-muted-foreground">
-                    {t("coordinator.chatTurnsShort", { count: s.turn_count })}
-                  </span>
-                </div>
-                <div className="flex items-center justify-between gap-1 text-[10.5px] text-muted-foreground">
-                  <span className="truncate font-mono">
-                    {s.profile_id || "auto"}
-                  </span>
-                  <span className="shrink-0">
-                    {isAct ? t("coordinator.chatSessionActiveShort") : fmtSessionDate(s.updated_at)}
-                  </span>
-                </div>
-              </button>
-            );
-          })
-        )}
-      </ScrollFade>
-    </aside>
-  );
-}
 
 function ChatEmptyState({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const starterCls =
@@ -439,7 +386,11 @@ function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
             expiredCardIds={p.expiredCardIds}
             enabled={p.enabled}
             busyAction={p.busyAction}
+            autonomy={p.autonomy}
             onDecideCard={p.onDecideCard}
+            onOverrideGateDecision={p.onOverrideGateDecision}
+            onVetoMerge={p.onVetoMerge}
+            onUndoMerge={p.onUndoMerge}
             onRebuildExpiredCard={p.onRebuildExpiredCard}
             onOpenTask={ctl.openTask}
           />
@@ -451,7 +402,11 @@ function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
               expiredReason={p.expiredCardIds?.[item.card.id]}
               enabled={p.enabled}
               busyAction={p.busyAction}
+              autonomy={p.autonomy}
               onDecide={p.onDecideCard}
+              onOverrideGateDecision={p.onOverrideGateDecision}
+              onVetoMerge={p.onVetoMerge}
+              onUndoMerge={p.onUndoMerge}
               onRebuildExpired={p.onRebuildExpiredCard}
               onOpenTask={ctl.openTask}
             />
@@ -487,8 +442,25 @@ export function AgentChatOverlayView(p: ViewProps) {
     >
       <AgentChatHeader p={p} ctl={ctl} />
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden px-1 lg:flex-row">
-        {ctl.sessionsOpen && <ChatSessionsRail p={p} ctl={ctl} />}
+        {ctl.sessionsOpen && (
+          <ChatSessionsRail
+            sessions={p.sessions}
+            activeSessionId={ctl.activeSession?.id ?? null}
+            selectedSessionId={p.selectedSessionId}
+            onSelectSession={p.onSelectSession}
+          />
+        )}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {p.onSetControlLevel && (
+            <div className="mx-auto mb-2 w-full max-w-[820px] shrink-0">
+              <AutonomyCalibrationBanner
+                autonomy={p.autonomy}
+                enabled={p.enabled}
+                busyAction={p.busyAction}
+                onApplyLevel={p.onSetControlLevel}
+              />
+            </div>
+          )}
           {ctl.isViewingHistory && (
             <div className="mx-auto mb-2 flex w-full max-w-[820px] shrink-0 items-center justify-between gap-2 rounded-xl border border-border bg-surface/90 px-3.5 py-1.5 text-[11.5px] text-muted-foreground">
               <span>{tr("coordinator.chatViewingArchive", { id: p.selectedSessionId ?? 0 })}</span>
@@ -551,6 +523,7 @@ export function AgentChatOverlay(p: {
 }) {
   const coord = useCoordinator(p.isLive);
   const chief = useChiefCoordinator(p.isLive);
+  const autonomyCtl = useCoordinatorAutonomy(p.isLive);
   React.useEffect(() => {
     chief.markRead();
   }, [chief.markRead]);
@@ -569,11 +542,16 @@ export function AgentChatOverlay(p: {
       chiefProfile={chief.chiefProfile}
       onChangeChiefProfile={chief.setChiefProfile}
       enabled={p.isLive}
-      busyAction={chief.busyAction || coord.busyAction}
+      busyAction={chief.busyAction || coord.busyAction || autonomyCtl.busyAction}
       runningSinceMs={chief.runningSinceMs}
       historyLoading={chief.historyLoading}
       draft={p.draft}
       onDraftChange={p.onDraftChange}
+      autonomy={autonomyCtl.autonomy}
+      onSetControlLevel={autonomyCtl.setControlLevel}
+      onOverrideGateDecision={autonomyCtl.overrideDecision}
+      onVetoMerge={autonomyCtl.vetoMerge}
+      onUndoMerge={autonomyCtl.undoMerge}
       onWake={chief.wakeChief}
       onAbortWake={chief.abortWake}
       onResetSession={chief.resetSession}

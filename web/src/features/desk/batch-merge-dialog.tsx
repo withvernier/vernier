@@ -331,7 +331,7 @@ export function BatchMergeDialog({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
             <GitMerge className="size-4 text-l4-fg" />
-            <span>Пакетное слияние L4 → {targetBranch}</span>
+            <span>Пакетное слияние A4 → {targetBranch}</span>
           </DialogTitle>
           <DialogDescription>{dialogDescription}</DialogDescription>
         </DialogHeader>

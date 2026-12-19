@@ -97,20 +97,21 @@ sequenceDiagram
 - **Живучесть через Per-Turn CLI Resume:** вместо фонового демона каждый ход запускается коротким процессом (`claude --resume`, `codex exec resume`, `agy --resume`) с сохранением `cli_session_id` в таблице `coordinator_session`. При достижении `max_turns_per_session` (по умолчанию `20`), лимита токенов или сбое возобновления сервер выполняет детерминированный **session compaction** и начинает чистую сессию со свёрткой.
 - **Границы прав Progent:** Chief работает строго под `X-VRN-Actor: agent` без операторских токенов и имеет право только на read-only команды `vrn agent` (`brief`, `show`, `context`, `next`, `spec`, `adr`, `arch`, `worktree audit`). Любая попытка записи в Git или вызова операторского API получает `403 Forbidden`.
 
-### 3. Шесть закрытых типов Action Cards
+### 3. Семь закрытых типов Action Cards (`ADR-0021`, `ADR-0029`)
 
-| Тип (`kind`) | Что предлагает Chief | Маршрут при `accept` оператором |
+| Тип (`kind`) | Что предлагает Chief | Маршрут при исполнении / `accept` |
 | :--- | :--- | :--- |
 | **`dispatch_batch`** | Запуск группы MWIS-совместимых частей с выбором профиля | Контур 3 (`approveDispatches` с перепроверкой MWIS, бюджета и `breaker`) |
-| **`plan_proposal`** | Черновик нового предложения или уточнения границ плана | Открытие/создание черновика L1/L2 (без автоутверждения) |
+| **`plan_proposal`** | Черновик нового предложения или уточнения границ плана | Открытие/создание черновика A1/A2 (без автоутверждения) |
 | **`triage_intake`** | Разбор проверенного `IntakeBrief` (включая расхождения `≠`) | Операторские действия Проверить / В план / Оспорить ([ADR-0013](../adr/ADR-0013-external-ingress-provenance-and-claims.md)) |
-| **`unblock_conflict`** | Разбор причины `waiting`, коллизии путей или `oob_git` дрейфа | Переход в задачу, `check-drift` или предложение узких путей L2 |
+| **`unblock_conflict`** | Разбор причины `waiting`, коллизии путей или `oob_git` дрейфа | Переход в задачу, `check-drift` или предложение узких путей A2 |
 | **`recovery_action`** | Перезапуск `stalled`/`failed`, `handoff` или сброс `breaker` | Контур 3 (`retryDispatch` / `ResetBreaker` / `handoff`) |
-| **`escalation_l3`** | Критическое отклонение L3 или активный `taint` | Конструктивное трение, обязательный `foil` и ссылки на первоисточники |
+| **`gate_decision`** | Делегированное решение по открытому A1/A2/A4-гейту (`answer_question`, `accept_proposal`, `approve_plan`, `approve_submit`, `merge_result`) | Сервер всегда сохраняет карточку и проверяет `EvaluateControlGate` по БД/Git; при разрешении `control_level` (`a1`/`a2`/`a4`) исполняет от `coordinator:chief` с 1-кликовым Override/Veto/Undo |
+| **`escalation_a3`** *(legacy `escalation_l3`)* | Критическое отклонение A3 или активный `taint` | Всегда оператор: конструктивное трение, обязательный `foil` и ссылки на первоисточники |
 
 **Жёсткие инварианты карточек:**
 - Вывод голых «LLM confidence %» запрещён — только проверяемые ссылки (`VRN-N`, `dispatch_id`, `intake_job_id`, `claim_id`, `sha`).
-- Для `risk_level = high` и `escalation_l3` поле **`foil`** (контрастивная альтернатива и цена отката) обязательно проверяется сервером.
+- Для `risk_level = high` и `escalation_a3` поле **`foil`** (контрастивная альтернатива и цена отката) обязательно проверяется сервером.
 - Частичный уникальный индекс по `dedupe_key WHERE status = 'pending'` исключает дубликаты.
 - При решении оператора (`accept` / `edit`) сервер сверяет `expected_state_digest`: если состояние проекта изменилось, карточка отклоняется с `409 Conflict` (`expired`) вместо слепого исполнения устаревшего совета.
 

@@ -253,6 +253,14 @@ func TestTFormattingAndFallback(t *testing.T) {
 	if gotMap != "VRN-557 · L2 結果 R1" {
 		t.Fatalf("JA submit_part = %q", gotMap)
 	}
+	gotSubmitA2 := T(LocaleEN, "desk.notify.submit", map[string]string{"task": "VRN-562"})
+	if gotSubmitA2 != "VRN-562 · A2 Result" {
+		t.Fatalf("EN submit = %q", gotSubmitA2)
+	}
+	gotCritA3 := T(LocaleRU, "desk.notify.critical", "task", "VRN-562")
+	if gotCritA3 != "VRN-562 · A3 Изменение" {
+		t.Fatalf("RU critical = %q", gotCritA3)
+	}
 	gotAny := T(LocaleDE, "cli.i18n.catalog_keys", map[string]any{"count": 38})
 	if gotAny != "Katalogschlüssel: 38" {
 		t.Fatalf("DE catalog_keys = %q", gotAny)

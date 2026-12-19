@@ -82,7 +82,7 @@ export function BranchPRDialogBody({
           PR: {source} -&gt; {target}
         </div>
         <p className="mt-1 text-[12px] leading-relaxed text-muted-foreground">
-          Доставка ветки и всех влитых задач в {target} с явным L4-подтверждением.
+          Доставка ветки и всех влитых задач в {target} с явным A4-подтверждением.
         </p>
       </div>
       <PRPublishPanel
