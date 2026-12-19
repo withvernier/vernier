@@ -29,6 +29,30 @@ func checkGlobalActionRev(c Command, lockedTasks []string, globalRev int64) erro
 	return nil
 }
 
+// A single review may outlive unrelated desk activity. Re-read the pending
+// request while holding the item and desk locks. Never trust a caller-provided
+// task ID as proof of the request's owner.
+func checkSingleReviewRev(ctx context.Context, q *dbgen.Queries, c Command, locked []string, updated, global int64) error {
+	if (c.Action != "approve" && c.Action != "return") || c.ID <= 0 || c.Publish || len(c.Decisions) != 0 ||
+		len(locked) != 1 || updated <= 0 || updated > c.Rev || c.Rev >= global {
+		return stale
+	}
+	if task := strings.TrimSpace(c.Task); task != "" && task != locked[0] {
+		return stale
+	}
+	owner, err := q.SubmitGetInboxTaskID(ctx, c.ID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return stale
+	}
+	if err != nil {
+		return err
+	}
+	if owner != locked[0] {
+		return stale
+	}
+	return nil
+}
+
 // checkActionRevFloor validates per-task CAS for a locked task row. When
 // itemUpdatedRev advanced past c.Rev, start/submit may still proceed if the
 // approved plan and target part remain unchanged (sibling-part CAS).

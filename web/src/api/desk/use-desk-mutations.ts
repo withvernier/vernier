@@ -144,19 +144,17 @@ export async function runDecideItems(
     const msg = formatMutationError(err);
     deps.invalidateAll();
     if (isConflictError(err)) {
-      const cleanMsg = msg.replace(/\.+$/, "").trim();
-      const description =
-        cleanMsg && msg !== DEFAULT_ACTION_ERROR
-          ? `${cleanMsg}. Карточка синхронизирована с сервером — повторите действие при необходимости.`
-          : "Карточка синхронизирована с сервером — повторите действие при необходимости.";
-      notify.warning(
-        verdict === "returned"
-          ? allProposals
-            ? "Не удалось отклонить предложение — состояние обновилось"
-            : "Не удалось вернуть — состояние задачи обновилось"
-          : "Состояние задачи обновилось",
-        { description },
-      );
+      const detail = msg.replace(/\.+$/, "").trim();
+      const generic = msg === DEFAULT_ACTION_ERROR || detail.startsWith("Карточка изменилась");
+      const title = targets.length > 1
+        ? "Обработка остановлена"
+        : allProposals
+          ? "Предложение изменилось"
+          : "Карточка изменилась";
+      const guidance = targets.length > 1
+        ? "Часть решений могла сохраниться. Проверьте оставшиеся карточки."
+        : "Проверьте актуальную версию карточки и при необходимости повторите действие.";
+      notify.warning(title, { description: generic ? guidance : `${detail}. ${guidance}` });
     } else {
       if (verdict === "approved") {
         const mergeCodes = targets
@@ -476,7 +474,7 @@ function useCreateNote({
 }
 
 export function useDeskMutations(options: DeskMutationOptions) {
-  const { liveReady, rev, defaultRepo, invalidateAll, setDemoItems } = options;
+  const { mode, liveReady, rev, defaultRepo, invalidateAll, setDemoItems } = options;
   const postActionMutation = usePostAction();
   const postMergeMutation = usePostGitMerge();
   const [mergeErrorsByCode, setMergeErrorsByCode] = React.useState<Record<string, string>>({});
@@ -491,8 +489,13 @@ export function useDeskMutations(options: DeskMutationOptions) {
       verdict: "approved" | "returned",
       reason?: string,
       options?: { cleanupWorktree?: boolean; diffComments?: DiffCommentInput[] },
-    ): Promise<boolean> =>
-      runDecideItems(
+    ): Promise<boolean> => {
+      if (mode === "live" && (!liveReady || !Number.isSafeInteger(rev) || rev <= 0)) {
+        invalidateAll();
+        toast.warning("Дождитесь загрузки актуальной версии карточки.");
+        return false;
+      }
+      return runDecideItems(
         {
           liveReady,
           rev,
@@ -507,8 +510,9 @@ export function useDeskMutations(options: DeskMutationOptions) {
         verdict,
         reason,
         options,
-      ),
-    [liveReady, rev, defaultRepo, postActionMutation, postMergeMutation, invalidateAll, setDemoItems],
+      );
+    },
+    [mode, liveReady, rev, defaultRepo, postActionMutation, postMergeMutation, invalidateAll, setDemoItems],
   );
 
   const context = { ...options, postActionMutation };
