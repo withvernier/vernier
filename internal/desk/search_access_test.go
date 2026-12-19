@@ -18,7 +18,7 @@ func TestSearchCanceledContextFailsClosed(t *testing.T) {
 	a := &App{project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	res, code := a.searchContext(ctx, "OpenSpec")
+	res, code := a.search().Search(ctx, "OpenSpec")
 	if code != http.StatusForbidden || res.Available || res.Status != rag.StatusAccessUnknown || len(res.Hits) > 0 || res.GitRef != nil {
 		t.Fatalf("expected fail-closed canceled search, got HTTP %d %+v", code, res)
 	}
@@ -27,10 +27,10 @@ func TestSearchCanceledContextFailsClosed(t *testing.T) {
 func TestSearchStandaloneAndEmptyContext(t *testing.T) {
 	repo, _ := seedOpenSpecCatalogRepo(t)
 	a := &App{project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}}
-	if res, code := a.searchContext(t.Context(), "OpenViking"); code != http.StatusOK || len(res.Hits) == 0 {
+	if res, code := a.search().Search(t.Context(), "OpenViking"); code != http.StatusOK || len(res.Hits) == 0 {
 		t.Fatal(res)
 	}
-	handler := a.mcpHandler()
+	handler := mcpHandler(a)
 	for _, capability := range []string{"", "context-sources"} {
 		rec := postMCP(t, handler, map[string]any{
 			"jsonrpc": "2.0", "id": 1, "method": "tools/call",

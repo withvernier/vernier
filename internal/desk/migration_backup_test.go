@@ -32,7 +32,7 @@ func migrationFixture(t *testing.T, version int64, extra []pgops.ExtraMigration)
 	}
 	t.Cleanup(db.Close)
 	app := &App{db: db, pg: pgops.Server{PGResolution: PGResolution{BinDir: bin}, Root: root}}
-	if err := app.execMigration(ctx, "000_create_schema.sql"); err != nil {
+	if err := migrationsFor(app).execMigration(ctx, "000_create_schema.sql"); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB := stdlib.OpenDBFromPool(db)
@@ -48,7 +48,7 @@ func migrationFixture(t *testing.T, version int64, extra []pgops.ExtraMigration)
 		mustExec(t, ctx, db, "DROP TABLE ctx_next.goose_db_version")
 	}
 	if len(extra) > 0 {
-		app.ensureTrgm(ctx, newMigrationSession())
+		migrationsFor(app).ensureTrgm(ctx, newMigrationSession())
 		var executed []string
 		provider, err := pgops.NewExtraMigrationProvider(sqlDB, extra, &executed)
 		if err != nil {
@@ -119,13 +119,13 @@ func TestMigrationBackupUpgradeMatrix(t *testing.T) {
 				upgraded.db.Close()
 			}
 		}()
-		if err := upgraded.connectAndInitializeDB(ctx, root, false); err != nil {
+		if err := connectAndInitializeDB(upgraded, ctx, root, false); err != nil {
 			t.Fatal(err)
 		}
 		checkData(upgraded)
 		assertRowInt(t, ctx, upgraded.db, "SELECT max(version_id) FROM goose_db_version", int(last))
 		assertRowInt(t, ctx, upgraded.db, "SELECT count(*) FROM desk_extra_migrations WHERE version_id > 0", len(all))
-		if err := upgraded.migrateOnOpen(ctx, root, true); err != nil {
+		if err := migrationsFor(upgraded).migrateOnOpen(ctx, root, true); err != nil {
 			t.Fatal(err)
 		}
 		dir := migrationSnapshots(t, root, 1)
@@ -209,7 +209,7 @@ func TestMigrationBackupFailureStopsUpgrade(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "backups"), []byte("blocked"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	err := a.migrateOnOpen(ctx, root, true)
+	err := migrationsFor(a).migrateOnOpen(ctx, root, true)
 	if err == nil || !strings.Contains(err.Error(), "миграция не начата") {
 		t.Fatalf("want backup error, got %v", err)
 	}
@@ -225,7 +225,7 @@ func TestMigrationBackupRetainedAfterFailure(t *testing.T) {
 	ctx := t.Context()
 	a, root := migrationFixture(t, 4, nil)
 	mustExec(t, ctx, a.db, "CREATE TABLE review_artifacts (id bigint)")
-	err := a.migrateOnOpen(ctx, root, true)
+	err := migrationsFor(a).migrateOnOpen(ctx, root, true)
 	dir := migrationSnapshots(t, root, 1)
 	if err == nil || !strings.Contains(err.Error(), dir) || !strings.Contains(err.Error(), "028_review_artifacts.sql") {
 		t.Fatalf("want failed migration and recovery path, got %v", err)
@@ -241,7 +241,7 @@ func TestMigrationBackupProbedRepair(t *testing.T) {
 	}
 	a, root := migrationFixture(t, 4, all)
 	mustExec(t, ctx, a.db, "DROP TABLE review_diff_comment")
-	if err := a.migrateOnOpen(ctx, root, true); err != nil {
+	if err := migrationsFor(a).migrateOnOpen(ctx, root, true); err != nil {
 		t.Fatal(err)
 	}
 	migrationSnapshots(t, root, 1)

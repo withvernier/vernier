@@ -10,9 +10,10 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"vernier/internal/desk/knowledge"
 )
 
-func assertZoneBlobDeduplicationAndReadback(t *testing.T, doReq func(method string, path string, body any) *httptest.ResponseRecorder) (string, blobCreateResponse) {
+func assertZoneBlobDeduplicationAndReadback(t *testing.T, doReq func(method string, path string, body any) *httptest.ResponseRecorder) (string, knowledge.BlobCreateResponse) {
 	t.Helper()
 	confirmedPayload := []byte("confirmed architecture specification payload")
 	wantSum := sha256.Sum256(confirmedPayload)
@@ -26,7 +27,7 @@ func assertZoneBlobDeduplicationAndReadback(t *testing.T, doReq func(method stri
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("POST /api/blobs first: got %d body=%s", rec1.Code, rec1.Body.String())
 	}
-	var blob1 blobCreateResponse
+	var blob1 knowledge.BlobCreateResponse
 	if err := json.Unmarshal(rec1.Body.Bytes(), &blob1); err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +42,7 @@ func assertZoneBlobDeduplicationAndReadback(t *testing.T, doReq func(method stri
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("POST /api/blobs second: got %d body=%s", rec2.Code, rec2.Body.String())
 	}
-	var blob2 blobCreateResponse
+	var blob2 knowledge.BlobCreateResponse
 	if err := json.Unmarshal(rec2.Body.Bytes(), &blob2); err != nil {
 		t.Fatal(err)
 	}
@@ -54,7 +55,7 @@ func assertZoneBlobDeduplicationAndReadback(t *testing.T, doReq func(method stri
 	if getBlobRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/blobs/%s: got %d body=%s", wantSHA, getBlobRec.Code, getBlobRec.Body.String())
 	}
-	var gotBlob blobGetResponse
+	var gotBlob knowledge.BlobGetResponse
 	if err := json.Unmarshal(getBlobRec.Body.Bytes(), &gotBlob); err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +85,7 @@ func assertZoneBlobDeduplicationAndReadback(t *testing.T, doReq func(method stri
 	if privBlobRec.Code != http.StatusOK {
 		t.Fatalf("POST private blob: %d %s", privBlobRec.Code, privBlobRec.Body.String())
 	}
-	var privBlob blobCreateResponse
+	var privBlob knowledge.BlobCreateResponse
 	if err := json.Unmarshal(privBlobRec.Body.Bytes(), &privBlob); err != nil {
 		t.Fatal(err)
 	}

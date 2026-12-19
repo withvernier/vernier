@@ -6,15 +6,16 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 func TestCoordinatorRetryCapSurvivesUnrelatedHistory(t *testing.T) {
 	f := newCoordinatorFixture(t)
 	ctx := t.Context()
-	c, q := f.app.coordinatorEngine(), dbgen.New(f.app.db)
+	c, q := f.app.coordination().CoordinatorEngine(), dbgen.New(f.app.db)
 	taskID := f.createApprovedTask(t, "P1 · retry cap", []string{"pkg/a.go"})
 
-	refresh := func() CoordinatorDispatch {
+	refresh := func() coordination.CoordinatorDispatch {
 		t.Helper()
 		status, err := c.Refresh(ctx, "test", 0)
 		if err != nil {
@@ -31,10 +32,10 @@ func TestCoordinatorRetryCapSurvivesUnrelatedHistory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	var part CoordinatorDispatch
+	var part coordination.CoordinatorDispatch
 	for range 2 {
 		part = refresh()
-		if _, err := c.approveDispatches(ctx, []int64{part.ID}, "codex"); err != nil {
+		if _, err := c.ApproveDispatches(ctx, []int64{part.ID}, "codex"); err != nil {
 			t.Fatal(err)
 		}
 		finish(part.ID, coordinator.DispatchFailed)
@@ -51,17 +52,17 @@ func TestCoordinatorRetryCapSurvivesUnrelatedHistory(t *testing.T) {
 		}
 		finish(other.ID, coordinator.DispatchCompleted)
 		if n >= 255 {
-			if blocked, err := c.dispatcher().PartRetryCapReached(ctx, q, part.TaskKey, part.PartKey, part.PlanVersion); err != nil || !blocked {
+			if blocked, err := c.Dispatcher().PartRetryCapReached(ctx, q, part.TaskKey, part.PartKey, part.PlanVersion); err != nil || !blocked {
 				t.Errorf("after %d other dispatches, cap reached=%t err=%v", n, blocked, err)
 			}
 		}
 	}
 	for _, key := range [][2]string{{part.TaskKey, "R2"}, {"VRN-10001", part.PartKey}} {
-		if blocked, err := c.dispatcher().PartRetryCapReached(ctx, q, key[0], key[1], part.PlanVersion); err != nil || blocked {
+		if blocked, err := c.Dispatcher().PartRetryCapReached(ctx, q, key[0], key[1], part.PlanVersion); err != nil || blocked {
 			t.Errorf("unrelated %s/%s: cap reached=%t err=%v", key[0], key[1], blocked, err)
 		}
 	}
-	status, err := c.updateMode(ctx, CoordinatorModeRequest{Mode: coordinator.ModeArmed})
+	status, err := c.UpdateMode(ctx, coordination.CoordinatorModeRequest{Mode: coordinator.ModeArmed})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,7 +70,7 @@ func TestCoordinatorRetryCapSurvivesUnrelatedHistory(t *testing.T) {
 		t.Fatalf("unexpected retry: starts=%d active=%d wave_used=%d", f.sup.startedCount(), status.ActiveCount, status.WaveUsed)
 	}
 
-	if _, err := c.updateMode(ctx, CoordinatorModeRequest{Mode: coordinator.ModeSuggest}); err != nil {
+	if _, err := c.UpdateMode(ctx, coordination.CoordinatorModeRequest{Mode: coordinator.ModeSuggest}); err != nil {
 		t.Fatal(err)
 	}
 	approveNextDispatchPlan(t, f, taskID)

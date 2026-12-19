@@ -8,8 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
 	"vernier/internal/openspec"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func submitKnowledge(t *testing.T, f *projectFixture, name string) string {
@@ -61,7 +62,7 @@ func TestRefreshKnowledge(t *testing.T) {
 	ctx := t.Context()
 	refresh := func() {
 		t.Helper()
-		if err := f.app.refreshKnowledge(ctx); err != nil {
+		if err := deliveryFor(f.app).RefreshKnowledge(ctx); err != nil {
 			t.Fatal(err)
 		}
 		f.read(t)
@@ -73,7 +74,7 @@ func TestRefreshKnowledge(t *testing.T) {
 		t.Fatal("proposal before proof")
 	}
 	f.git("update-ref", "refs/heads/main", excel)
-	if err := f.app.observeGit(ctx); err != nil {
+	if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	f.read(t)
@@ -87,7 +88,7 @@ func TestRefreshKnowledge(t *testing.T) {
 	f.git("rm", "openspec/architecture.yaml")
 	f.git("commit", "-m", "test: break catalog")
 	f.git("update-ref", "refs/heads/main", f.git("rev-parse", "HEAD"))
-	if err := f.app.refreshKnowledge(ctx); err == nil {
+	if err := deliveryFor(f.app).RefreshKnowledge(ctx); err == nil {
 		t.Fatal("missing manifest")
 	}
 	f.read(t)
@@ -101,7 +102,7 @@ func TestRefreshKnowledge(t *testing.T) {
 	f.git("update-ref", "refs/heads/main", f.git("rev-parse", "HEAD"))
 	errors := make(chan error, 2)
 	for range 2 {
-		go func() { errors <- f.app.refreshKnowledge(ctx) }()
+		go func() { errors <- deliveryFor(f.app).RefreshKnowledge(ctx) }()
 	}
 	for range 2 {
 		if err := <-errors; err != nil {
@@ -161,13 +162,13 @@ func TestRefreshAlreadyPromoted(t *testing.T) {
 	f.git("add", "-A", "--", "openspec")
 	f.git("commit", "-m", "test: promote and archive")
 	f.git("update-ref", "refs/heads/main", f.git("rev-parse", "HEAD"))
-	if err := f.app.observeGit(ctx); err != nil {
+	if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	f.read(t)
 	rev := f.Rev
 	for range 2 {
-		if err := f.app.refreshKnowledge(ctx); err != nil {
+		if err := deliveryFor(f.app).RefreshKnowledge(ctx); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -181,10 +182,10 @@ func TestRefreshAlreadyPromoted(t *testing.T) {
 	}
 	submitKnowledge(t, f, "export-excel")
 	f.git("update-ref", "refs/heads/main", f.git("rev-parse", "HEAD"))
-	if err := f.app.observeGit(ctx); err != nil {
+	if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.app.refreshKnowledge(ctx); err != nil {
+	if err := deliveryFor(f.app).RefreshKnowledge(ctx); err != nil {
 		t.Fatal(err)
 	}
 	f.read(t)
@@ -200,10 +201,10 @@ func TestRefreshDeduplicatesPendingProposalAndOpenTask(t *testing.T) {
 	mergeAndRefresh := func(sha string) {
 		t.Helper()
 		f.git("update-ref", "refs/heads/main", sha)
-		if err := f.app.observeGit(ctx); err != nil {
+		if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.app.refreshKnowledge(ctx); err != nil {
+		if err := deliveryFor(f.app).RefreshKnowledge(ctx); err != nil {
 			t.Fatal(err)
 		}
 		f.read(t)
@@ -290,10 +291,10 @@ func assertDismissalAllowsFreshRefreshProposal(ctx context.Context, t *testing.T
 	f2 := newProjectFixture(t)
 	s1 := submitKnowledge(t, f2, "after-dismiss-1")
 	f2.git("update-ref", "refs/heads/main", s1)
-	if err := f2.app.observeGit(ctx); err != nil {
+	if err := f2.app.mergeService().ObserveGit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := f2.app.refreshKnowledge(ctx); err != nil {
+	if err := deliveryFor(f2.app).RefreshKnowledge(ctx); err != nil {
 		t.Fatal(err)
 	}
 	f2.read(t)
@@ -304,10 +305,10 @@ func assertDismissalAllowsFreshRefreshProposal(ctx context.Context, t *testing.T
 
 	s2 := submitKnowledge(t, f2, "after-dismiss-2")
 	f2.git("update-ref", "refs/heads/main", s2)
-	if err := f2.app.observeGit(ctx); err != nil {
+	if err := f2.app.mergeService().ObserveGit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := f2.app.refreshKnowledge(ctx); err != nil {
+	if err := deliveryFor(f2.app).RefreshKnowledge(ctx); err != nil {
 		t.Fatal(err)
 	}
 	f2.read(t)
@@ -329,11 +330,11 @@ func TestRefreshSkipsClosedKnowledgeTasks(t *testing.T) {
 		t.Helper()
 		sha := submitKnowledge(t, f, name)
 		f.git("update-ref", "refs/heads/main", sha)
-		if err := f.app.observeGit(ctx); err != nil {
+		if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 			t.Fatal(err)
 		}
 		for range 2 {
-			if err := f.app.refreshKnowledge(ctx); err != nil {
+			if err := deliveryFor(f.app).RefreshKnowledge(ctx); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -395,7 +396,7 @@ func TestRefreshThreadScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	w := work{ctx, tx, f.app}
+	w := f.app.transactions().NewWork(ctx, tx)
 	var original int64
 	for i, tc := range []struct {
 		repo, branch string
@@ -407,7 +408,7 @@ func TestRefreshThreadScope(t *testing.T) {
 		{"repo-a", "main", true},
 		{"repo-a", "main", true},
 	} {
-		id, err := w.upsertKnowledgeRefreshLetter(tc.repo, tc.branch, "Изменение")
+		id, err := w.UpsertKnowledgeRefreshLetter(tc.repo, tc.branch, "Изменение")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -416,7 +417,7 @@ func TestRefreshThreadScope(t *testing.T) {
 		}
 		var status, body string
 		var parent int64
-		if err := w.row(`select l.status,l.body,coalesce(r.parent_id,0)
+		if err := w.QueryRow(w.Context, `select l.status,l.body,coalesce(r.parent_id,0)
  from letter l left join reply r on r.letter_id=l.id where l.id=$1`, id).Scan(&status, &body, &parent); err != nil {
 			t.Fatal(err)
 		}
@@ -427,7 +428,7 @@ func TestRefreshThreadScope(t *testing.T) {
 		} else if status != "pending" || parent != 0 {
 			t.Fatalf("expected a new proposal for %s/%s, got %s %d", tc.repo, tc.branch, status, parent)
 		}
-		if err := w.exec(`insert into knowledge_reviewed(repo,branch,reviewed_commit,change_name,observed_head,letter_id)
+		if _, err := w.Exec(w.Context, `insert into knowledge_reviewed(repo,branch,reviewed_commit,change_name,observed_head,letter_id)
  values ($1,$2,$3,'change','head',$4)`, tc.repo, tc.branch, fmt.Sprintf("commit-%d", i), id); err != nil {
 			t.Fatal(err)
 		}
@@ -451,10 +452,10 @@ func TestRefreshArchiveLifecycleBranches(t *testing.T) {
 		f.git("add", "--", "openspec/specs")
 		f.git("commit", "-m", "test: promote without archive")
 		f.git("update-ref", "refs/heads/main", f.git("rev-parse", "HEAD"))
-		if err := f.app.observeGit(ctx); err != nil {
+		if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.app.refreshKnowledge(ctx); err != nil {
+		if err := deliveryFor(f.app).RefreshKnowledge(ctx); err != nil {
 			t.Fatal(err)
 		}
 		f.read(t)
@@ -485,10 +486,10 @@ func TestRefreshArchiveLifecycleBranches(t *testing.T) {
 		ctx := t.Context()
 		sha := submitKnowledge(t, f, "export-json")
 		f.git("update-ref", "refs/heads/main", sha)
-		if err := f.app.observeGit(ctx); err != nil {
+		if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.app.refreshKnowledge(ctx); err != nil {
+		if err := deliveryFor(f.app).RefreshKnowledge(ctx); err != nil {
 			t.Fatal(err)
 		}
 		f.read(t)
@@ -535,12 +536,12 @@ func TestRefreshArchiveLifecycleBranches(t *testing.T) {
 		f.git("add", "-A", "--", "openspec")
 		f.git("commit", "-m", "test: promote and archive")
 		f.git("update-ref", "refs/heads/main", f.git("rev-parse", "HEAD"))
-		if err := f.app.observeGit(ctx); err != nil {
+		if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 			t.Fatal(err)
 		}
 		f.read(t)
 		rev := f.Rev
-		if err := f.app.refreshKnowledge(ctx); err != nil {
+		if err := deliveryFor(f.app).RefreshKnowledge(ctx); err != nil {
 			t.Fatal(err)
 		}
 		f.read(t)

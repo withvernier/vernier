@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/desk/project"
 	"vernier/internal/gitcheck"
 )
@@ -68,7 +69,7 @@ func TestProjectBranchMigration032AndSearchChunksColumn(t *testing.T) {
 	pool, _ := initTempPGPool(t, "ctx-mig-032-")
 	app := &App{db: pool}
 
-	_, trace, err := app.migrateWithTrace(ctx)
+	_, trace, err := migrationsFor(app).migrateWithTrace(ctx)
 	if err != nil {
 		t.Fatalf("migrateWithTrace: %v", err)
 	}
@@ -173,7 +174,7 @@ func TestProjectBranchSwitchCreatePersistAndState(t *testing.T) {
 		if swResp.BaseBranch != "main" || swResp.ActiveBranch != "release/v1" || swResp.Created || swResp.CheckoutSynced || swResp.CheckoutBranch != "main" {
 			t.Fatalf("unexpected switch response: %+v", swResp)
 		}
-		if activeRepo, ok := app.activeRepo(); !ok || activeRepo.Branch != "release/v1" {
+		if activeRepo, ok := branchesFor(app).ActiveRepo(); !ok || activeRepo.Branch != "release/v1" {
 			t.Fatalf("expected activeRepo().Branch == release/v1, got ok=%v repo=%+v", ok, activeRepo)
 		}
 		if gotHead := runBranchTestGit(t, repo, "symbolic-ref", "--short", "HEAD"); gotHead != "main" {
@@ -216,9 +217,9 @@ func TestProjectBranchSwitchCreatePersistAndState(t *testing.T) {
 	// Verify active_branch persists across restart.
 	restarted := identityProject(t, dir, repo)
 	defer restarted.Close()
-	if restarted.baseBranch() != "main" || restarted.activeBranch() != "feat/from-base" {
+	if branchesFor(restarted).BaseBranch() != "main" || branchesFor(restarted).ActiveBranch() != "feat/from-base" {
 		t.Fatalf("expected persisted branches after restart, got base=%q active=%q",
-			restarted.baseBranch(), restarted.activeBranch())
+			branchesFor(restarted).BaseBranch(), branchesFor(restarted).ActiveBranch())
 	}
 	snap := identitySnapshot(t, restarted)
 	if snap.BaseBranch != "main" || snap.ActiveBranch != "feat/from-base" {
@@ -453,9 +454,9 @@ func TestProjectBranchResolveDispatchRepo(t *testing.T) {
 		t.Fatalf("switch to feat/work failed: HTTP %d: %s", swRec.Code, swRec.Body.String())
 	}
 
-	sup := &DeskCoordinatorSupervisor{app: app}
+	sup := NewDeskCoordinatorSupervisor(app)
 	for _, repoKey := range []string{app.project, ""} {
-		got, err := sup.resolveDispatchRepo(repoKey)
+		got, err := sup.ResolveDispatchRepo(repoKey)
 		if err != nil {
 			t.Fatalf("resolveDispatchRepo(%q) error: %v", repoKey, err)
 		}
@@ -488,7 +489,7 @@ func TestProjectBranchChiefScheduleExcludesOtherBranch(t *testing.T) {
 	c.post(t, Command{Action: "plan", Task: featTask, Rows: []Criteria{{Text: "feat", Paths: []string{"feat.txt"}}}}, 200)
 	c.post(t, Command{Action: "approve", ID: c.Tasks[len(c.Tasks)-1].Request}, 200)
 
-	report, err := (&deskChiefEngine{app: app}).computeScheduleReport(t.Context())
+	report, err := (app.coordination().ChiefEngine()).ComputeScheduleReport(t.Context())
 	if err != nil {
 		t.Fatalf("computeScheduleReport error: %v", err)
 	}
@@ -562,23 +563,23 @@ func TestProjectBranchMergePrewarmPrepareAndReturn(t *testing.T) {
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"test -f work.txt && test -f feat_adv.txt && echo warm >> \"$VRN_TEST_PREWARM_LOG\""}`)
 	c.post(t, Command{Action: "approve", ID: c.Tasks[len(c.Tasks)-1].Parts[0].Request}, 200)
 
-	app.runMergePrewarmPass(t.Context(), prewarmTrigger{reason: "test", taskID: taskID})
+	app.mergeService().RunMergePrewarmPass(t.Context(), integration.Trigger{Reason: "test", TaskID: taskID})
 	rawLog, err := os.ReadFile(evalLog)
 	if err != nil || !strings.Contains(string(rawLog), "warm") {
 		t.Fatalf("expected merge prewarm on feat/work to evaluate 3-way merge: err=%v log=%q", err, string(rawLog))
 	}
 
 	baseRepo := app.repos[app.project]
-	badPrep, err := app.prepareMerge(t.Context(), mergeRequest{
+	badPrep, err := app.mergeService().PrepareMerge(t.Context(), integration.MergeRequest{
 		Rev: c.Rev, Repo: app.project, Source: "feat/mpr-r1", Target: "main", SHA: tipSHA, TargetHead: featTargetHead,
 	}, baseRepo)
-	if err != nil || badPrep.hasPlan {
-		t.Fatalf("prepareMerge with wrong target must not match plan: hasPlan=%v err=%v", badPrep.hasPlan, err)
+	if err != nil || badPrep.HasPlan {
+		t.Fatalf("prepareMerge with wrong target must not match plan: hasPlan=%v err=%v", badPrep.HasPlan, err)
 	}
-	okPrep, err := app.prepareMerge(t.Context(), mergeRequest{
+	okPrep, err := app.mergeService().PrepareMerge(t.Context(), integration.MergeRequest{
 		Rev: c.Rev, Repo: app.project, Source: "feat/mpr-r1", Target: "feat/work", SHA: tipSHA, TargetHead: featTargetHead,
 	}, baseRepo)
-	if err != nil || !okPrep.hasPlan || okPrep.plan.Target != "feat/work" || okPrep.suite.ID == "" {
+	if err != nil || !okPrep.HasPlan || okPrep.Plan.Target != "feat/work" || okPrep.Suite.ID == "" {
 		t.Fatalf("prepareMerge on feat/work failed: prep=%+v err=%v", okPrep, err)
 	}
 
@@ -586,7 +587,7 @@ func TestProjectBranchMergePrewarmPrepareAndReturn(t *testing.T) {
 	var resolvedTask string
 	if err := pgx.BeginFunc(t.Context(), app.db, func(tx pgx.Tx) error {
 		var rErr error
-		resolvedTask, _, rErr = (work{t.Context(), tx, app}).resolveReturnMergeTask(Command{Action: "return_merge", SHA: tipSHA}, "", "", tipSHA)
+		resolvedTask, _, rErr = (app.transactions().NewWork(t.Context(), tx)).ResolveReturnMergeTask(Command{Action: "return_merge", SHA: tipSHA}, "", "", tipSHA)
 		return rErr
 	}); err != nil || resolvedTask != taskID {
 		t.Fatalf("resolveReturnMergeTask on feat/work: task=%q err=%v, want %q", resolvedTask, err, taskID)

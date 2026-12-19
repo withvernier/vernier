@@ -15,6 +15,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/merge"
+	"vernier/internal/desk/orchestration/integration"
 )
 
 func mergeBatchHTTPRequest(t *testing.T, input map[string]any) *http.Request {
@@ -136,7 +137,7 @@ func TestMergeBatchEndToEndSingleEvalAndIdempotent(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/git/merge-batch HTTP %d: %s", rec.Code, rec.Body.String())
 	}
-	var resp mergeBatchResponse
+	var resp integration.MergeBatchResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode mergeBatchResponse: %v", err)
 	}
@@ -304,7 +305,7 @@ func TestMergeBatchDerivedArtifactsMaterializeAndFailClosedOnMalformedPolicy(t *
 	git("commit", "-m", "main diverge")
 	targetHead := git("rev-parse", "main")
 	git("switch", "feat/one")
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatalf("init OOB cursor: %v", err)
 	}
 	f.read(t)
@@ -382,7 +383,7 @@ func TestMergeBatchZeroOOBFalsePositives(t *testing.T) {
 	targetHead := git("rev-parse", "main")
 	git("switch", "feat/one")
 
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatalf("init OOB cursor: %v", err)
 	}
 	f.read(t)
@@ -406,7 +407,7 @@ func TestMergeBatchZeroOOBFalsePositives(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/git/merge-batch HTTP %d: %s", rec.Code, rec.Body.String())
 	}
-	var resp mergeBatchResponse
+	var resp integration.MergeBatchResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode mergeBatchResponse: %v", err)
 	}
@@ -446,10 +447,10 @@ func assertBatchMergeZeroOOBAlerts(t *testing.T, f *mergeFixture, oldMain, newMa
 			t.Fatalf("batch commit %s is missing from harness_merge_log (OOBCommitAlreadyTracked=false)", sha)
 		}
 	}
-	if err := f.app.observeGit(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveGit(t.Context()); err != nil {
 		t.Fatalf("observeGit: %v", err)
 	}
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatalf("observeOutOfBandCommits: %v", err)
 	}
 	var oobCount int
@@ -547,7 +548,7 @@ func TestMergeBatchAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations(t *test
 	}
 	rec := <-batchDone
 	f.read(t)
-	var resp mergeBatchResponse
+	var resp integration.MergeBatchResponse
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || !resp.Merged || !resp.Verified || resp.MergedCount != 2 {
 		t.Fatalf("expected batch merge to succeed across unrelated rev bumps, got HTTP %d: %s", rec.Code, rec.Body.String())
 	}

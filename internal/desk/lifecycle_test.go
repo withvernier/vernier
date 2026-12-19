@@ -30,7 +30,7 @@ func TestAppLocalOverridesAndAutonomy(t *testing.T) {
 	defer b.Close()
 	client := &research.Client{}
 	a.SetResearchClient(client)
-	if got, err := a.researchClient(); err != nil || got != client {
+	if got, err := researchClient(a); err != nil || got != client {
 		t.Fatalf("override not returned: %v", err)
 	}
 	if b.researchOverride.Load() != nil {
@@ -43,8 +43,8 @@ func TestAppLocalOverridesAndAutonomy(t *testing.T) {
 	var group sync.WaitGroup
 	for range 16 {
 		group.Go(func() {
-			engine := a.autonomyEngine()
-			if engine.app != a || engine != a.autonomyEngine() || engine == b.autonomyEngine() {
+			engine := a.coordination().AutonomyEngine()
+			if !engine.BelongsTo(a.coordination()) || engine != a.coordination().AutonomyEngine() || engine == b.coordination().AutonomyEngine() {
 				t.Error("autonomy engine ownership mismatch")
 			}
 		})
@@ -71,9 +71,9 @@ func TestPortRegistryReusePreservesNewRegistration(t *testing.T) {
 
 func TestAppClosePreventsCoordinatorRestart(t *testing.T) {
 	app := &App{}
-	first := app.coordinatorEngine()
+	first := app.coordination().CoordinatorEngine()
 	app.Close()
-	if !first.stopped || !app.coordinatorEngine().stopped || !app.intakeEngine().stopped || !app.chiefEngine().stopped {
+	if !first.Stopped() || !app.coordination().CoordinatorEngine().Stopped() || !app.coordination().IntakeEngine().Stopped() || !app.coordination().ChiefEngine().Stopped() {
 		t.Fatal("closed project permits a coordinator restart")
 	}
 }

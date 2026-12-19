@@ -15,7 +15,11 @@ import (
 	"testing"
 	"time"
 
+	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/merge"
+	"vernier/internal/desk/observability"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
@@ -87,7 +91,7 @@ traces:
 `)
 	f.git("add", "--", ".")
 	f.git("commit", "-m", "chore: seed openspec catalog")
-	if _, err := f.app.readKnowledge(t.Context()); err != nil {
+	if _, err := f.app.search().ReadKnowledge(t.Context()); err != nil {
 		t.Fatalf("seeded openspec catalog invalid: %v", err)
 	}
 	f.git("switch", "feat/one")
@@ -137,7 +141,7 @@ func TestOOBFirstRunCursorNoHistoricalSpam(t *testing.T) {
 	f.read(t)
 	revBefore := f.Rev
 
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var cursor string
@@ -159,7 +163,7 @@ func TestOOBFirstRunCursorNoHistoricalSpam(t *testing.T) {
 		t.Fatalf("first run bumped rev from %d to %d", revBefore, f.Rev)
 	}
 	// Second run with unchanged HEAD is a no-op.
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.app.db.QueryRow(t.Context(), `select count(*) from git_oob_commit`).Scan(&oobCount); err != nil {
@@ -176,7 +180,7 @@ func TestOOBHarnessFFAndThreeWayMergeZeroFalsePositives(t *testing.T) {
 	repo := f.app.repos[f.app.project]
 
 	// Initialize cursor at baseline.
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -216,7 +220,7 @@ func TestOOBHarnessFFAndThreeWayMergeZeroFalsePositives(t *testing.T) {
 	if err := f.app.db.QueryRow(t.Context(), `select merge_kind from harness_merge_log where applied_sha=$1`, sha1).Scan(&logKind); err != nil || logKind != "ff" {
 		t.Fatalf("expected harness_merge_log ff for %s, got %q err=%v", sha1, logKind, err)
 	}
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var oobCount int
@@ -272,7 +276,7 @@ func TestOOBHarnessFFAndThreeWayMergeZeroFalsePositives(t *testing.T) {
 	if err := f.app.db.QueryRow(t.Context(), `select merge_kind from harness_merge_log where applied_sha=$1`, mergedHead).Scan(&logKind); err != nil || logKind != "three_way" {
 		t.Fatalf("expected harness_merge_log three_way for %s, got %q err=%v", mergedHead, logKind, err)
 	}
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if err := f.app.db.QueryRow(t.Context(), `select count(*) from git_oob_commit`).Scan(&oobCount); err != nil {
@@ -314,7 +318,7 @@ func TestOOBDirectCommitImpactDriftAndResolution(t *testing.T) {
 	if claimRec.Code != 200 && claimRec.Code != 201 {
 		t.Fatalf("create claim: %d %s", claimRec.Code, claimRec.Body.String())
 	}
-	var createdClaim claimView
+	var createdClaim knowledge.ClaimView
 	if err := json.Unmarshal(claimRec.Body.Bytes(), &createdClaim); err != nil {
 		t.Fatal(err)
 	}
@@ -334,7 +338,7 @@ func TestOOBDirectCommitImpactDriftAndResolution(t *testing.T) {
 	}
 
 	// Initialize cursor at current main.
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -347,7 +351,7 @@ func TestOOBDirectCommitImpactDriftAndResolution(t *testing.T) {
 	f.git("switch", "feat/billing")
 
 	revBefore := f.Rev
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -359,7 +363,7 @@ func TestOOBDirectCommitImpactDriftAndResolution(t *testing.T) {
 	if dayRec.Code != 200 {
 		t.Fatalf("GET /api/day: %d %s", dayRec.Code, dayRec.Body.String())
 	}
-	var dayResp daySummaryResponse
+	var dayResp observability.DaySummaryResponse
 	if err := json.Unmarshal(dayRec.Body.Bytes(), &dayResp); err != nil {
 		t.Fatal(err)
 	}
@@ -372,15 +376,15 @@ func TestOOBDirectCommitImpactDriftAndResolution(t *testing.T) {
 }
 
 type oobStateView struct {
-	ID                 int64            `json:"id"`
-	CommitSHA          string           `json:"commit_sha"`
-	AffectedC4         []string         `json:"affected_c4"`
-	AffectedSpecs      []string         `json:"affected_specs"`
-	AffectedADRs       []string         `json:"affected_adrs"`
-	ActiveTaskOverlaps []oobTaskOverlap `json:"active_task_overlaps"`
-	ReflexionOK        *bool            `json:"reflexion_ok"`
-	LetterID           int64            `json:"letter_id"`
-	Status             string           `json:"status"`
+	ID                 int64                    `json:"id"`
+	CommitSHA          string                   `json:"commit_sha"`
+	AffectedC4         []string                 `json:"affected_c4"`
+	AffectedSpecs      []string                 `json:"affected_specs"`
+	AffectedADRs       []string                 `json:"affected_adrs"`
+	ActiveTaskOverlaps []deskkit.OOBTaskOverlap `json:"active_task_overlaps"`
+	ReflexionOK        *bool                    `json:"reflexion_ok"`
+	LetterID           int64                    `json:"letter_id"`
+	Status             string                   `json:"status"`
 }
 
 func assertOOBStateAndRunImpact(t *testing.T, f *projectFixture, revBefore int64, oobSHA string, taskID string) oobStateView {
@@ -444,14 +448,14 @@ func assertOOBStateAndRunImpact(t *testing.T, f *projectFixture, revBefore int64
 	return oob
 }
 
-func assertOOBDriftAndOperatorResolution(t *testing.T, f *projectFixture, oob oobStateView, oobSHA string, createdClaim claimView, taskID string, repo gitcheck.Repository) {
+func assertOOBDriftAndOperatorResolution(t *testing.T, f *projectFixture, oob oobStateView, oobSHA string, createdClaim knowledge.ClaimView, taskID string, repo gitcheck.Repository) {
 	t.Helper()
 	for _, asAgent := range []bool{false, true} {
 		driftRec := doOOBJSON(t, f.handler, http.MethodPost, fmt.Sprintf("/api/oob/%d/check-drift", oob.ID), asAgent, nil)
 		if driftRec.Code != 200 {
 			t.Fatalf("check-drift (agent=%v): %d %s", asAgent, driftRec.Code, driftRec.Body.String())
 		}
-		var drift oobDriftCheckResponse
+		var drift integration.OobDriftCheckResponse
 		if err := json.Unmarshal(driftRec.Body.Bytes(), &drift); err != nil {
 			t.Fatal(err)
 		}
@@ -490,7 +494,7 @@ func assertOOBDriftAndOperatorResolution(t *testing.T, f *projectFixture, oob oo
 	dismissSHA := f.git("rev-parse", "main")
 	f.git("switch", "feat/billing")
 
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	var takeLetterID, dismissLetterID int64
@@ -528,7 +532,7 @@ func TestOOBOverlapsExcludeBaseAncestorsAndKeepLaterCommits(t *testing.T) {
 		f.git("add", rel)
 		f.git("commit", "-m", msg)
 		if observe {
-			if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+			if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -544,7 +548,7 @@ func TestOOBOverlapsExcludeBaseAncestorsAndKeepLaterCommits(t *testing.T) {
 	}
 	assertOverlaps := func(sha string, want ...string) {
 		rec := doOOBJSON(t, f.handler, http.MethodPost, "/api/oob/"+sha+"/check-drift", true, nil)
-		var resp oobDriftCheckResponse
+		var resp integration.OobDriftCheckResponse
 		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &resp) != nil {
 			t.Fatalf("check-drift %s: %d %s", sha, rec.Code, rec.Body.String())
 		}
@@ -556,7 +560,7 @@ func TestOOBOverlapsExcludeBaseAncestorsAndKeepLaterCommits(t *testing.T) {
 			t.Fatalf("OOB %s overlaps=%v want %v", sha[:7], got, want)
 		}
 	}
-	if err := f.app.observeOutOfBandCommits(t.Context()); err != nil {
+	if err := f.app.mergeService().ObserveOutOfBandCommits(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	oldTaskID, oldRun := startTask("Old billing run", "feat/old-billing")
@@ -574,13 +578,13 @@ func TestOOBOverlapsExcludeBaseAncestorsAndKeepLaterCommits(t *testing.T) {
 func TestOOBFilterTimestampFallbackWithoutRunBase(t *testing.T) {
 	ts := time.Date(2026, 12, 15, 10, 0, 0, 0, time.UTC)
 	older, newer := ts.Add(-24*time.Hour), ts.Add(24*time.Hour)
-	scopes := []activeTaskScope{
+	scopes := []merge.ActiveTaskScope{
 		{TaskID: "t-old", TaskKey: "VRN-1", CreatedAt: &older, Paths: []string{"internal/desk/"}},
 		{TaskID: "t-new", TaskKey: "VRN-2", CreatedAt: &newer, Paths: []string{"internal/desk/"}},
 		{TaskID: "t-same", TaskKey: "VRN-3", BaseSHA: "abc123", Paths: []string{"internal/desk/"}},
 	}
-	eligible := merge.FilterActiveTaskScopesForOOB(t.Context(), gitcheck.Repository{}, oobCommitRef{SHA: "abc123", CommittedAt: &ts}, scopes)
-	if got := computeOOBTaskOverlaps(eligible, []string{"internal/desk/oob_git.go"}); len(got) != 1 || got[0].TaskID != "t-old" {
+	eligible := merge.FilterActiveTaskScopesForOOB(t.Context(), gitcheck.Repository{}, merge.OOBCommitRef{SHA: "abc123", CommittedAt: &ts}, scopes)
+	if got := integration.ComputeOOBTaskOverlaps(eligible, []string{"internal/desk/oob_git.go"}); len(got) != 1 || got[0].TaskID != "t-old" {
 		t.Fatalf("expected only t-old overlap after filter, got %+v", got)
 	}
 }

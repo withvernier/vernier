@@ -12,13 +12,15 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/schedule"
 	"vernier/internal/security"
 )
 
-func wakeSingleChiefCard(t *testing.T, f *coordTestFixture, draft coordinator.ActionCardDraft) CoordinatorActionCardView {
+func wakeSingleChiefCard(t *testing.T, f *coordTestFixture, draft coordinator.ActionCardDraft) coordination.CoordinatorActionCardView {
 	t.Helper()
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(context.Context, coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(context.Context, coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-fresh-" + draft.DedupeKey,
 			Output:    chiefVrnActionsOutput("card "+draft.DedupeKey, false, []coordinator.ActionCardDraft{draft}),
@@ -31,9 +33,9 @@ func wakeSingleChiefCard(t *testing.T, f *coordTestFixture, draft coordinator.Ac
 	return resp.Cards[0]
 }
 
-func assertDecideConflictExpired(t *testing.T, f *coordTestFixture, q *dbgen.Queries, card CoordinatorActionCardView, wantStatus string) {
+func assertDecideConflictExpired(t *testing.T, f *coordTestFixture, q *dbgen.Queries, card coordination.CoordinatorActionCardView, wantStatus string) {
 	t.Helper()
-	rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", card.ID), CoordinatorCardDecideRequest{
+	rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", card.ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: card.StateDigest,
 	})
 	if rec.Code != http.StatusConflict {
@@ -132,7 +134,7 @@ func TestCoordinatorChiefCardFreshnessSurvivesUnrelatedChurnAndReasonText(t *tes
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("refresh = %d %s", statusRec.Code, statusRec.Body.String())
 	}
-	var coordStatus CoordinatorStatusResponse
+	var coordStatus coordination.CoordinatorStatusResponse
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &coordStatus); err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +153,7 @@ func TestCoordinatorChiefCardFreshnessSurvivesUnrelatedChurnAndReasonText(t *tes
 		t.Fatalf("expected pending dispatches for %s and %s, got %+v", taskAID, taskBID, coordStatus.Dispatches)
 	}
 
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(context.Context, coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(context.Context, coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-fresh-churn",
 			Output: chiefVrnActionsOutput("Карточки для проверки freshness", false, []coordinator.ActionCardDraft{
@@ -195,7 +197,7 @@ func TestCoordinatorChiefCardFreshnessSurvivesUnrelatedChurnAndReasonText(t *tes
 
 	// Unrelated rev churn + unrelated active dispatch start & finish + waiting Reason text change.
 	_ = f.createApprovedTask(t, "P2 · Unrelated task C", []string{"pkg/c.go"})
-	appB := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", CoordinatorApproveRequest{
+	appB := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", coordination.CoordinatorApproveRequest{
 		IDs: []int64{dispatchB}, ProfileID: "claude",
 	})
 	if appB.Code != http.StatusOK {
@@ -212,7 +214,7 @@ func TestCoordinatorChiefCardFreshnessSurvivesUnrelatedChurnAndReasonText(t *tes
 	}
 
 	for _, card := range wakeResp.Cards {
-		rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", card.ID), CoordinatorCardDecideRequest{
+		rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", card.ID), coordination.CoordinatorCardDecideRequest{
 			Decision: "accept", ExpectedStateDigest: card.StateDigest, Note: "valid after churn",
 		})
 		if rec.Code != http.StatusOK {
@@ -241,7 +243,7 @@ func TestCoordinatorChiefCardFreshnessFailsClosedOnBreakerPausedAndMismatch(t *t
 		DedupeKey: "safety:mismatch", TaskKey: taskA, Title: "Mismatch card",
 		Rationale: []string{taskA}, ProposedAction: json.RawMessage(`{"step":"1"}`),
 	})
-	misRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardMismatch.ID), CoordinatorCardDecideRequest{
+	misRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardMismatch.ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: "wrong-digest-value",
 	})
 	if misRec.Code != http.StatusConflict {
@@ -266,7 +268,7 @@ func TestCoordinatorChiefCardFreshnessFailsClosedOnBreakerPausedAndMismatch(t *t
 		t.Fatalf("trip breaker: %v", err)
 	}
 	assertDecideConflictExpired(t, f, q, cardBreakerDispatch, coordinator.CardStatusExpired)
-	planRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardBreakerPlan.ID), CoordinatorCardDecideRequest{
+	planRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardBreakerPlan.ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: cardBreakerPlan.StateDigest,
 	})
 	if planRec.Code != http.StatusOK {
@@ -308,7 +310,7 @@ func TestCoordinatorChiefCardFreshnessFailsClosedOnBreakerPausedAndMismatch(t *t
 	assertDecideConflictExpired(t, f, q, cardPausedDispatch, coordinator.CardStatusExpired)
 	assertDecideConflictExpired(t, f, q, cardPausedRetry, coordinator.CardStatusExpired)
 	assertDecideConflictExpired(t, f, q, cardPausedResume, coordinator.CardStatusExpired)
-	unblockRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardPausedUnblock.ID), CoordinatorCardDecideRequest{
+	unblockRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardPausedUnblock.ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: cardPausedUnblock.StateDigest,
 	})
 	if unblockRec.Code != http.StatusOK {
@@ -359,7 +361,7 @@ func TestCoordinatorChiefCardFreshnessFailsClosedOnActiveTaint(t *testing.T) {
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("start = %d %s", startRec.Code, startRec.Body.String())
 	}
-	var started actionResult
+	var started transaction.Result
 	_ = json.Unmarshal(startRec.Body.Bytes(), &started)
 	taintRec := f.doOperator(t, http.MethodPost, "/api/action", Command{
 		Action: "taint_run", Task: taskTaint, Run: started.Run,
@@ -409,7 +411,7 @@ func TestCoordinatorChiefCardFreshnessCardScopedDispatchAndRecovery(t *testing.T
 		ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"retry","dispatch_id":%d,"profile_id":"claude"}`, dispatchA)),
 	})
 	_ = f.createApprovedTask(t, "P2 · Unrelated churn during retry", []string{"pkg/b.go"})
-	retryRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", retryCard.ID), CoordinatorCardDecideRequest{
+	retryRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", retryCard.ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: retryCard.StateDigest,
 	})
 	if retryRec.Code != http.StatusOK {
@@ -439,7 +441,7 @@ func TestCoordinatorChiefCardFreshnessCardScopedDispatchAndRecovery(t *testing.T
 		ProposedAction: json.RawMessage(`{"action":"reset_breaker"}`),
 	})
 	_ = f.createApprovedTask(t, "P2 · Unrelated churn during breaker", []string{"pkg/c.go"})
-	resetRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", resetCard.ID), CoordinatorCardDecideRequest{
+	resetRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", resetCard.ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: resetCard.StateDigest,
 	})
 	if resetRec.Code != http.StatusOK {
@@ -462,7 +464,7 @@ func TestCoordinatorChiefBuildStateSnapshotMergesManualActiveRuns(t *testing.T) 
 	taskManualID := f.createApprovedTask(t, "P1 · Manual run", []string{"pkg/b.go"})
 	_ = f.doOperator(t, http.MethodPost, "/api/coordinator/refresh", nil)
 	st := f.getStatus(t)
-	var coordDispatch CoordinatorDispatch
+	var coordDispatch coordination.CoordinatorDispatch
 	for _, d := range st.Dispatches {
 		if d.TaskID == taskCoordID {
 			coordDispatch = d
@@ -472,7 +474,7 @@ func TestCoordinatorChiefBuildStateSnapshotMergesManualActiveRuns(t *testing.T) 
 	if coordDispatch.ID == 0 {
 		t.Fatalf("expected pending dispatch for %s, got %+v", taskCoordID, st.Dispatches)
 	}
-	appRec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", CoordinatorApproveRequest{
+	appRec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", coordination.CoordinatorApproveRequest{
 		IDs: []int64{coordDispatch.ID}, ProfileID: "claude",
 	})
 	if appRec.Code != http.StatusOK {
@@ -491,10 +493,10 @@ func TestCoordinatorChiefBuildStateSnapshotMergesManualActiveRuns(t *testing.T) 
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("manual start = %d %s", startRec.Code, startRec.Body.String())
 	}
-	var started actionResult
+	var started transaction.Result
 	_ = json.Unmarshal(startRec.Body.Bytes(), &started)
 
-	snap, err := f.app.chiefEngine().buildStateSnapshot(t.Context(), q)
+	snap, err := f.app.coordination().ChiefEngine().BuildStateSnapshot(t.Context(), q)
 	if err != nil {
 		t.Fatalf("buildStateSnapshot: %v", err)
 	}

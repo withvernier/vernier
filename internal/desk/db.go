@@ -15,11 +15,16 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"vernier/internal/desk/auth"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/events"
 	"vernier/internal/desk/integrations"
-	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/onboarding"
+	"vernier/internal/desk/orchestration/branches"
+	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/orchestration/delivery"
+	"vernier/internal/desk/orchestration/search"
 	"vernier/internal/desk/pgops"
 	"vernier/internal/desk/workspace"
 	"vernier/internal/gitcheck"
@@ -31,53 +36,41 @@ import (
 
 // The local client owns a private cluster. It never uses the team connection string.
 type App struct {
-	closeOnce           sync.Once
-	coordinatorServices coordinatorServices
-	autonomy            atomic.Pointer[deskAutonomy]
-	facts               atomic.Pointer[completionFactsStore]
-	researchOverride    atomic.Pointer[research.Client]
-	listenPort          runtimePort
-	prProvider          atomic.Pointer[integrations.ProviderConfig]
-	prPush              atomic.Pointer[integrations.PushFunc]
-	onboardingProbes    onboarding.Probes
-	workspace           workspace.Service
-	merges              mergeWorker
-	embedder            *rag.HTTPEmbedder
-	hasTrgm             bool
-	hybridMu            sync.Mutex
-	hybridEmbedBudget   time.Duration
-	warmupCtx           context.Context
-	warmupCancel        context.CancelFunc
-	warmupWG            sync.WaitGroup
-	warmupMu            sync.Mutex
-	warmupInFlight      map[string]struct{}
-	jira                *jira.Client
-	project             string
-	identity            projectIdentity
-	branchMu            sync.RWMutex
-	branchSwitchMu      sync.Mutex
-	baseBranchName      string
-	activeBranchName    string
-	db                  *pgxpool.Pool
-	lock                *os.File
-	pg                  pgops.Server
-	started             bool
-	repos               map[string]gitcheck.Repository
-	knowledgeCache      knowledge.Cache
-	ragMu               sync.Mutex
-	ragService          *knowledge.RAGService
-	notifier            Notifier
-	brokerMu            sync.Mutex
-	broker              *eventBroker
-	runnerMu            sync.Mutex
-	runners             *deskRunnerManager
-	authOnce            sync.Once
-	authRoot            string
-	operatorToken       string
-	connectorToken      string
-	sessionSecret       []byte
-	uiDir               string
-	backupSched         *pgops.BackupScheduler
+	closeOnce        sync.Once
+	coordOnce        sync.Once
+	coordService     *coordination.Services
+	facts            atomic.Pointer[delivery.CompletionFactsStore]
+	researchOverride atomic.Pointer[research.Client]
+	listenPort       branches.RuntimePort
+	prProvider       atomic.Pointer[integrations.ProviderConfig]
+	prPush           atomic.Pointer[integrations.PushFunc]
+	onboardingProbes onboarding.Probes
+	workspace        workspace.Service
+	merges           mergeWorker
+	embedder         *rag.HTTPEmbedder
+	hasTrgm          bool
+	retrieval        search.Runtime
+	warmupCtx        context.Context
+	warmupCancel     context.CancelFunc
+	warmupWG         sync.WaitGroup
+	warmupMu         sync.Mutex
+	warmupInFlight   map[string]struct{}
+	jira             *jira.Client
+	project          string
+	identity         branches.ProjectIdentity
+	branches         branches.Mirror
+	db               *pgxpool.Pool
+	lock             *os.File
+	pg               pgops.Server
+	started          bool
+	repos            map[string]gitcheck.Repository
+	notifier         Notifier
+	stream           events.Hub
+	runners          runnerManager
+	auth             auth.Credentials
+	authRoot         string
+	uiDir            string
+	backupSched      *pgops.BackupScheduler
 }
 
 // SetUIDir configures an optional filesystem directory to serve live UI files
@@ -89,16 +82,6 @@ func (a *App) SetUIDir(dir string) {
 // SetNotifier configures an optional asynchronous OS desktop notifier.
 func (a *App) SetNotifier(n Notifier) {
 	a.notifier = n
-}
-
-// SetEmbedder configures an optional dense embedding client for local hybrid search.
-func (a *App) SetEmbedder(e *rag.HTTPEmbedder) {
-	a.embedder = e
-}
-
-// SetHybridEmbedBudget overrides the inline synchronous wait budget for missing chunk embeddings.
-func (a *App) SetHybridEmbedBudget(d time.Duration) {
-	a.hybridEmbedBudget = d
 }
 
 func Open(ctx context.Context, root, path, branch string) (*App, error) {
@@ -120,7 +103,7 @@ func open(ctx context.Context, root, path, branch string, project bool) (*App, e
 		return nil, err
 	}
 	a := &App{authRoot: root, repos: map[string]gitcheck.Repository{}}
-	a.ensureAuth()
+	credentials(a)
 	a.lock, err = os.OpenFile(filepath.Join(root, "desk.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
@@ -141,7 +124,7 @@ func open(ctx context.Context, root, path, branch string, project bool) (*App, e
 	if a.pg.Source != "path" {
 		log.Printf("PostgreSQL runtime: %s (%s)", a.pg.Source, a.pg.BinDir)
 	}
-	if err = a.initIntegrations(ctx, root, path, branch, project); err != nil {
+	if err = initIntegrations(a, ctx, root, path, branch, project); err != nil {
 		return nil, err
 	}
 	settings, err := runtimeconfig.LoadForProject(a.project)
@@ -151,32 +134,32 @@ func open(ctx context.Context, root, path, branch string, project bool) (*App, e
 	if err := pgops.PublishMigrationTimeout(os.Getenv("VRN_DESK_STARTUP_DIR"), settings.Startup.MigrationIdleTimeout); err != nil {
 		log.Printf("Desk: ожидание миграции по умолчанию: %v", err)
 	}
-	a.cleanOrphanedWorktreeLocks(startTime)
-	if err = a.pg.Start(pgops.WriteFileDurable, logNonFatalErr); err != nil {
+	cleanOrphanedWorktreeLocks(a, startTime)
+	if err = a.pg.Start(pgops.WriteFileDurable, pgops.LogNonFatalErr); err != nil {
 		return nil, err
 	}
 	a.started = true
-	if err = a.connectAndInitializeDB(ctx, root, project); err != nil {
+	if err = connectAndInitializeDB(a, ctx, root, project); err != nil {
 		return nil, err
 	}
-	if err = a.reconcileMerges(ctx); err != nil {
+	if err = a.mergeService().ReconcileMerges(ctx); err != nil {
 		return nil, err
 	}
-	if err = a.reconcileReservedCommands(ctx); err != nil {
+	if err = reconcileReservedCommands(a, ctx); err != nil {
 		return nil, err
 	}
 	a.warmupCtx, a.warmupCancel = context.WithCancel(context.Background())
 	a.warmupInFlight = map[string]struct{}{}
-	a.broker = newEventBroker(defaultSSEHeartbeat)
+	a.stream.Ensure()
 	if a.embedder != nil {
-		a.triggerHybridWarmup()
+		a.search().StartWarmup()
 	}
 	a.backupSched = pgops.StartBackupScheduler(root, settings.Backup)
 	success = true
 	return a, nil
 }
 
-func (a *App) cleanOrphanedWorktreeLocks(startedBefore time.Time) {
+func cleanOrphanedWorktreeLocks(a *App, startedBefore time.Time) {
 	if len(a.repos) == 0 {
 		return
 	}
@@ -186,7 +169,7 @@ func (a *App) cleanOrphanedWorktreeLocks(startedBefore time.Time) {
 			repoPaths = append(repoPaths, repo.Path)
 		}
 	}
-	if _, err := cleanOrphanedWorktreeIndexLocks(repoPaths, startedBefore); err != nil {
+	if _, err := pgops.CleanOrphanedWorktreeIndexLocks(repoPaths, startedBefore); err != nil {
 		log.Printf("crash recovery: worktree lock scan warning: %v", err)
 	}
 }
@@ -209,7 +192,7 @@ func prepareDataRoot(root string) (string, error) {
 	return root, nil
 }
 
-func (a *App) initIntegrations(ctx context.Context, root, path, branch string, project bool) error {
+func initIntegrations(a *App, ctx context.Context, root, path, branch string, project bool) error {
 	var err error
 	a.embedder, err = rag.HTTPEmbedderFromEnv()
 	if err != nil {
@@ -242,7 +225,7 @@ func (a *App) initIntegrations(ctx context.Context, root, path, branch string, p
 }
 
 // reconcileReservedCommands marks any leftover reserved desk_commands as uncertain on startup.
-func (a *App) reconcileReservedCommands(ctx context.Context) error {
+func reconcileReservedCommands(a *App, ctx context.Context) error {
 	if a == nil || a.db == nil {
 		return nil
 	}
@@ -254,7 +237,7 @@ func (a *App) reconcileReservedCommands(ctx context.Context) error {
 	return err
 }
 
-func (a *App) connectAndInitializeDB(ctx context.Context, root string, project bool) error {
+func connectAndInitializeDB(a *App, ctx context.Context, root string, project bool) error {
 	cfg, err := pgxpool.ParseConfig(pgops.LocalDSN)
 	if err != nil {
 		return err
@@ -273,24 +256,24 @@ func (a *App) connectAndInitializeDB(ctx context.Context, root string, project b
 	}
 	if exists {
 		err = pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
-			return a.checkVersion(ctx, tx)
+			return checkVersion(a, ctx, tx)
 		})
 		if err != nil {
 			return err
 		}
 	}
-	if err = a.migrateOnOpen(ctx, root, exists); err != nil {
+	if err = migrationsFor(a).migrateOnOpen(ctx, root, exists); err != nil {
 		return err
 	}
 	if project {
-		return pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error { return a.bindProject(ctx, tx, !exists) })
+		return pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error { return bindProject(a, ctx, tx, !exists) })
 	}
 	if !exists {
-		return pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error { return a.seed(ctx, tx) })
+		return pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error { return a.transactions().Seed(ctx, tx) })
 	}
 	return nil
 }
-func (a *App) checkVersion(ctx context.Context, tx pgx.Tx) error {
+func checkVersion(a *App, ctx context.Context, tx pgx.Tx) error {
 	q := dbgen.New(tx)
 	bound, err := q.OpsHasDeskProjectTable(ctx)
 	if err != nil {
@@ -319,32 +302,30 @@ func (a *App) checkVersion(ctx context.Context, tx pgx.Tx) error {
 // Close stops workers before their database and releases the project lock last.
 // Concurrent callers wait for the same shutdown, including after a partial open.
 func (a *App) Close() {
-	a.closeOnce.Do(a.closeServices)
+	a.closeOnce.Do(func() { closeServices(a) })
 }
 
-func (a *App) closeServices() {
+func closeServices(a *App) {
 	// An in-flight handler may look up a detached engine during shutdown.
 	// Prevent it from starting replacement workers against a closing database.
-	a.coordinatorServices.mu.Lock()
-	a.coordinatorServices.closing = true
-	a.coordinatorServices.mu.Unlock()
+	a.coordination().BeginClose()
 
 	a.workspace.Close()
 	if a.backupSched != nil {
 		a.backupSched.Stop()
 		a.backupSched = nil
 	}
-	a.StopCoordinatorChief()
-	a.StopCoordinatorIntake()
-	a.StopCoordinator()
-	a.stopHybridWarmup()
-	a.closeRAGRuntime()
+	a.coordination().StopCoordinatorChief()
+	a.coordination().StopCoordinatorIntake()
+	a.coordination().StopCoordinator()
+	stopHybridWarmup(a)
+	a.retrieval.Close()
 	a.merges.close()
 	runnerCtx, runnerCancel := context.WithTimeout(context.Background(), 5*time.Second)
-	a.shutdownRunners(runnerCtx)
+	runners(a).Shutdown(runnerCtx)
 	runnerCancel()
 	shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	_ = a.shutdownBroker(shutCtx)
+	_ = a.stream.Shutdown(shutCtx)
 	cancel()
 	if a.db != nil {
 		a.db.Close()
@@ -357,4 +338,99 @@ func (a *App) closeServices() {
 	if a.lock != nil {
 		a.lock.Close()
 	}
+}
+
+const (
+	SupportedSchemaVersion = pgops.SupportedSchemaVersion
+	BackupManifestVersion  = pgops.BackupManifestVersion
+	BackupManifestFile     = pgops.BackupManifestFile
+	BackupDumpFile         = pgops.BackupDumpFile
+)
+
+// These aliases preserve the original manifest format and the CLI's public API.
+type (
+	BackupManifest       = pgops.BackupManifest
+	BackupCreateOptions  = pgops.BackupCreateOptions
+	BackupCreateResult   = pgops.BackupCreateResult
+	BackupRestoreOptions = pgops.BackupRestoreOptions
+	BackupRestoreResult  = pgops.BackupRestoreResult
+	BackupPruneResult    = pgops.BackupPruneResult
+)
+
+// SanitizeDSN strips passwords and secret URI or libpq parameters.
+func SanitizeDSN(raw string) string { return pgops.SanitizeDSN(raw) }
+
+type BackupStatus = pgops.BackupStatus
+type SnapshotInfo = pgops.SnapshotInfo
+type BackupScheduleConfig = pgops.BackupScheduleConfig
+
+func AutoBackupEnabled() bool { return pgops.AutoBackupEnabled() }
+func InspectBackups(ctx context.Context, root string, b runtimeconfig.Backup) (BackupStatus, error) {
+	return pgops.InspectBackups(ctx, root, b)
+}
+
+// BackupCreate dumps the local schema and atomically writes its manifest.
+func BackupCreate(ctx context.Context, opts BackupCreateOptions) (BackupCreateResult, error) {
+	return pgops.BackupCreate(ctx, opts)
+}
+
+// BackupVerify validates a manifest and its dump.
+func BackupVerify(ctx context.Context, backupDir string) (BackupManifest, error) {
+	return pgops.BackupVerify(ctx, backupDir)
+}
+
+// BackupRestore applies a verified dump using the same extension SQL as Desk migrations.
+func BackupRestore(ctx context.Context, opts BackupRestoreOptions) (BackupRestoreResult, error) {
+	return pgops.BackupRestore(ctx, opts, createTrgmExtensionSQL)
+}
+
+// BackupPrune retains the newest valid backup directories.
+func BackupPrune(ctx context.Context, backupsRoot string, keep int) (BackupPruneResult, error) {
+	return pgops.BackupPrune(ctx, backupsRoot, keep)
+}
+
+// Keep the CLI and embedders on the original Desk API as the runtime moves to pgops.
+type (
+	PGMode       = pgops.PGMode
+	PGResolution = pgops.PGResolution
+)
+
+const (
+	PGModeAuto    = pgops.PGModeAuto
+	PGModeSystem  = pgops.PGModeSystem
+	PGModeManaged = pgops.PGModeManaged
+)
+
+// ParsePGMode validates a PostgreSQL runtime mode string (empty defaults to auto).
+func ParsePGMode(raw string) (PGMode, error) { return pgops.ParsePGMode(raw) }
+
+// PGModeFromEnv parses VRN_PG_MODE (defaults to auto).
+func PGModeFromEnv() (PGMode, error) { return pgops.PGModeFromEnv() }
+
+// The caller holds desk.lock and has checked both project and schema version.
+
+type RuntimePortRecord = branches.RuntimePortRecord
+type ProjectBranchGetResponse = branches.ProjectBranchGetResponse
+type ProjectBranchSwitchRequest = branches.ProjectBranchSwitchRequest
+type ProjectBranchSwitchResponse = branches.ProjectBranchSwitchResponse
+type ProjectBranchItem = branches.ProjectBranchItem
+type ProjectBranchActiveRun = branches.ProjectBranchActiveRun
+
+func CanonicalRepoRoot(path string) string     { return branches.CanonicalRepoRoot(path) }
+func RepoRootHash(canonicalRoot string) string { return branches.RepoRootHash(canonicalRoot) }
+
+const HeaderRepoHash = branches.HeaderRepoHash
+const defaultListenPort = branches.DefaultListenPort
+
+func branchesFor(a *App) *branches.Service {
+	if a == nil {
+		return nil
+	}
+	return &branches.Service{Mirror: &a.branches, DB: a.db, Project: a.project, Repos: a.repos, ListenPortState: &a.listenPort, Identity: &a.identity, Publish: a.stream.Publish}
+}
+func (a *App) SetListenPort(port string)           { branchesFor(a).SetListenPort(port) }
+func (a *App) ListenPort() string                  { return branchesFor(a).ListenPort() }
+func (a *App) RegisterRuntimePort(port int) func() { return branchesFor(a).RegisterRuntimePort(port) }
+func (a *App) RegisterRuntimePortInDir(dir string, port int) func() {
+	return branchesFor(a).RegisterRuntimePortInDir(dir, port)
 }

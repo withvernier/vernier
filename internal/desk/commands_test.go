@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"testing"
+	"vernier/internal/desk/commands"
+	"vernier/internal/desk/transaction"
 )
 
 func TestIdempotentCommandsLifecycle(t *testing.T) {
@@ -78,7 +80,7 @@ func TestIdempotentCommandsLifecycle(t *testing.T) {
 	if first.Code != http.StatusOK {
 		t.Fatalf("first POST /api/action = %d: %s", first.Code, first.Body.String())
 	}
-	var firstRes actionResult
+	var firstRes transaction.Result
 	if err := json.Unmarshal(first.Body.Bytes(), &firstRes); err != nil {
 		t.Fatalf("decode firstRes: %v", err)
 	}
@@ -91,7 +93,7 @@ func TestIdempotentCommandsLifecycle(t *testing.T) {
 	if replay.Code != http.StatusOK {
 		t.Fatalf("replay POST /api/action = %d: %s", replay.Code, replay.Body.String())
 	}
-	var replayRes actionResult
+	var replayRes transaction.Result
 	if err := json.Unmarshal(replay.Body.Bytes(), &replayRes); err != nil {
 		t.Fatalf("decode replayRes: %v", err)
 	}
@@ -104,7 +106,7 @@ func TestIdempotentCommandsLifecycle(t *testing.T) {
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/commands/cmd-test-001 = %d: %s", statusRec.Code, statusRec.Body.String())
 	}
-	var rec commandRecord
+	var rec commands.CommandRecord
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &rec); err != nil {
 		t.Fatalf("decode commandRecord: %v", err)
 	}
@@ -148,7 +150,7 @@ func assertCommandConflictAndUncertainReceipt(t *testing.T, st struct {
 	rawUnc, _ := json.Marshal(uncertainPayload)
 	_ = json.Unmarshal(rawUnc, &hashCmd)
 	hashCmd.CommandID = ""
-	uncSHA, err := canonicalRequestSHA(hashCmd)
+	uncSHA, err := commands.CanonicalRequestSHA(hashCmd)
 	if err != nil {
 		t.Fatalf("canonicalRequestSHA: %v", err)
 	}
@@ -164,7 +166,7 @@ func assertCommandConflictAndUncertainReceipt(t *testing.T, st struct {
 	if rec := getJSON("/api/commands/cmd-uncertain-001"); rec.Code != http.StatusOK {
 		t.Fatalf("GET uncertain = %d: %s", rec.Code, rec.Body.String())
 	} else {
-		var cr commandRecord
+		var cr commands.CommandRecord
 		_ = json.Unmarshal(rec.Body.Bytes(), &cr)
 		if cr.Status != commandStatusUncertain {
 			t.Fatalf("expected uncertain status, got %q", cr.Status)

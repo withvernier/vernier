@@ -14,7 +14,10 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/events"
+	runner "vernier/internal/desk/orchestration/runners"
 	deskruntime "vernier/internal/desk/runtime"
 )
 
@@ -35,8 +38,10 @@ func TestRunnerLogBufferBounded(t *testing.T) {
 
 func TestRunnerPresetHeadlessArgs(t *testing.T) {
 	t.Parallel()
-	mgr := newDeskRunnerManager()
-	mgr.lookPath = func(bin string) (string, error) { return "/usr/local/bin/" + bin, nil }
+	mgr := &runner.Manager{}
+	mgr.Configure(func(opts *runner.Options) {
+		opts.LookPath = func(bin string) (string, error) { return "/usr/local/bin/" + bin, nil }
+	})
 
 	prompt := "--model=evil -rf / Implement VRN-353 part R1"
 	cases := []struct {
@@ -67,7 +72,7 @@ func TestRunnerPresetHeadlessArgs(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		bin, args, err := mgr.resolveCommand(tc.preset, prompt)
+		bin, args, err := mgr.ResolveCommand(tc.preset, prompt)
 		if err != nil {
 			t.Fatalf("resolveCommand(%q) unexpected error: %v", tc.preset, err)
 		}
@@ -119,9 +124,9 @@ func TestRunnerPresetAllowlistAndEnvSanitization(t *testing.T) {
 		}
 	}
 
-	mgr := newDeskRunnerManager()
+	mgr := &runner.Manager{}
 	for _, bad := range []string{"", "sh", "bash", "agy;rm -rf /", "python"} {
-		if _, _, err := mgr.resolveCommand(bad, "hello"); err == nil {
+		if _, _, err := mgr.ResolveCommand(bad, "hello"); err == nil {
 			t.Fatalf("preset %q must be rejected by allowlist", bad)
 		}
 	}
@@ -198,11 +203,13 @@ func TestRunnerLaunchWorktreeEnvStopAndAppClose(t *testing.T) {
 
 	// 1. Launch R1 with script that dumps env & pwd and exits 0.
 	envScript := writeTestRunnerScript(t, "fake-agy.sh", "pwd\nenv\necho \"PROMPT=$1\"\n")
-	mgr := f.app.runnerManager()
-	mgr.grace = 150 * time.Millisecond
-	mgr.resolvePreset = func(preset, prompt string) (string, []string, error) {
-		return envScript, []string{prompt}, nil
-	}
+	mgr := runners(f.app).Manager
+	mgr.Configure(func(opts *runner.Options) { opts.Grace = 150 * time.Millisecond })
+	mgr.Configure(func(opts *runner.Options) {
+		opts.ResolvePreset = func(preset, prompt string) (string, []string, error) {
+			return envScript, []string{prompt}, nil
+		}
+	})
 
 	launchRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/runners/launch", RunnerLaunchRequest{
 		Task:   taskID,
@@ -238,9 +245,11 @@ func TestRunnerLaunchWorktreeEnvStopAndAppClose(t *testing.T) {
 
 	// 2. Launch R2 with a process that ignores SIGTERM to test occupancy check + SIGTERM -> grace -> SIGKILL stop.
 	sleepScript := writeTestRunnerScript(t, "fake-codex.sh", "trap '' TERM\necho READY\nsleep 30\n")
-	mgr.resolvePreset = func(preset, prompt string) (string, []string, error) {
-		return sleepScript, []string{prompt}, nil
-	}
+	mgr.Configure(func(opts *runner.Options) {
+		opts.ResolvePreset = func(preset, prompt string) (string, []string, error) {
+			return sleepScript, []string{prompt}, nil
+		}
+	})
 	launch2Rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/runners/launch", RunnerLaunchRequest{
 		Task:   sess1.TaskKey,
 		Part:   "R2",
@@ -297,11 +306,13 @@ func TestRunnerStoppedOnAppClose(t *testing.T) {
 	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, http.StatusOK)
 
 	sleepScript := writeTestRunnerScript(t, "fake-claude.sh", "echo ALIVE\nsleep 30\n")
-	mgr := f.app.runnerManager()
-	mgr.grace = 150 * time.Millisecond
-	mgr.resolvePreset = func(preset, prompt string) (string, []string, error) {
-		return sleepScript, []string{prompt}, nil
-	}
+	mgr := runners(f.app).Manager
+	mgr.Configure(func(opts *runner.Options) { opts.Grace = 150 * time.Millisecond })
+	mgr.Configure(func(opts *runner.Options) {
+		opts.ResolvePreset = func(preset, prompt string) (string, []string, error) {
+			return sleepScript, []string{prompt}, nil
+		}
+	})
 
 	rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/runners/launch", RunnerLaunchRequest{
 		Task:   taskID,
@@ -340,18 +351,20 @@ func TestRunnerAutoReleasesWorkRunOnEarlyExit(t *testing.T) {
 	}, http.StatusOK)
 	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, http.StatusOK)
 
-	mgr := f.app.runnerManager()
-	mgr.grace = 150 * time.Millisecond
+	mgr := runners(f.app).Manager
+	mgr.Configure(func(opts *runner.Options) { opts.Grace = 150 * time.Millisecond })
 
 	// If exec fails after registration, release the work run and leave no session.
 	missing := filepath.Join(t.TempDir(), "missing")
-	mgr.resolvePreset = func(preset, prompt string) (string, []string, error) {
-		return missing, nil, nil
-	}
-	if _, err := f.app.launchRunner(t.Context(), "", RunnerLaunchRequest{Task: taskID, Part: "R1", Preset: "agy"}); err == nil || !strings.Contains(err.Error(), missing) {
+	mgr.Configure(func(opts *runner.Options) {
+		opts.ResolvePreset = func(preset, prompt string) (string, []string, error) {
+			return missing, nil, nil
+		}
+	})
+	if _, err := runners(f.app).Launch(t.Context(), "", RunnerLaunchRequest{Task: taskID, Part: "R1", Preset: "agy"}); err == nil || !strings.Contains(err.Error(), missing) {
 		t.Fatalf("expected launch to fail at exec, got %v", err)
 	}
-	if got := mgr.processes.List("", ""); len(got) != 0 {
+	if got := mgr.List("", "").Runners; len(got) != 0 {
 		t.Fatalf("failed launch left sessions: %+v", got)
 	}
 	var runID int64
@@ -362,9 +375,11 @@ func TestRunnerAutoReleasesWorkRunOnEarlyExit(t *testing.T) {
 
 	// 1. Non-zero exit must mark session failed and release work_run in DB.
 	failScript := writeTestRunnerScript(t, "fail-runner.sh", "echo \"boom\" >&2\nexit 1\n")
-	mgr.resolvePreset = func(preset, prompt string) (string, []string, error) {
-		return failScript, []string{prompt}, nil
-	}
+	mgr.Configure(func(opts *runner.Options) {
+		opts.ResolvePreset = func(preset, prompt string) (string, []string, error) {
+			return failScript, []string{prompt}, nil
+		}
+	})
 	failRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/runners/launch", RunnerLaunchRequest{
 		Task:   taskID,
 		Part:   "R1",
@@ -385,9 +400,11 @@ func TestRunnerAutoReleasesWorkRunOnEarlyExit(t *testing.T) {
 
 	// 2. Zero exit without submit must mark session exited and release work_run so the part can be re-launched.
 	zeroScript := writeTestRunnerScript(t, "zero-runner.sh", "echo \"done without submit\"\nexit 0\n")
-	mgr.resolvePreset = func(preset, prompt string) (string, []string, error) {
-		return zeroScript, []string{prompt}, nil
-	}
+	mgr.Configure(func(opts *runner.Options) {
+		opts.ResolvePreset = func(preset, prompt string) (string, []string, error) {
+			return zeroScript, []string{prompt}, nil
+		}
+	})
 	zeroRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/runners/launch", RunnerLaunchRequest{
 		Task:   taskID,
 		Part:   "R1",
@@ -417,23 +434,25 @@ func TestRunnerStaleRetryCapAndClosedRejection(t *testing.T) {
 	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, http.StatusOK)
 
 	// Inject a stale revision bump on attempt 0 of stopRunnerWorkRunBestEffort.
-	mgr := f.app.runnerManager()
+	mgr := runners(f.app).Manager
 	var attempts atomic.Int32
-	mgr.mu.Lock()
-	mgr.grace = 150 * time.Millisecond
-	mgr.beforeStopRun = func(attempt int) {
-		attempts.Add(1)
-		if attempt == 0 {
-			if curRev, err := dbgen.New(f.app.db).GetDeskRev(context.Background()); err == nil {
-				if _, bumpErr := f.app.change(context.Background(), Command{Action: "receive", Rev: curRev, Task: taskID, Title: "bump", Body: "bump item rev"}); bumpErr != nil {
-					t.Errorf("bump item rev failed: %v", bumpErr)
+	mgr.Configure(func(opts *runner.Options) { opts.Grace = 150 * time.Millisecond })
+	mgr.Configure(func(opts *runner.Options) {
+		opts.BeforeStopRun = func(attempt int) {
+			attempts.Add(1)
+			if attempt == 0 {
+				if curRev, err := dbgen.New(f.app.db).GetDeskRev(context.Background()); err == nil {
+					if _, bumpErr := f.app.change(context.Background(), Command{Action: "receive", Rev: curRev, Task: taskID, Title: "bump", Body: "bump item rev"}); bumpErr != nil {
+						t.Errorf("bump item rev failed: %v", bumpErr)
+					}
 				}
 			}
 		}
-	}
+	})
 	script := writeTestRunnerScript(t, "stale-retry.sh", "exit 0\n")
-	mgr.resolvePreset = func(preset, prompt string) (string, []string, error) { return script, []string{prompt}, nil }
-	mgr.mu.Unlock()
+	mgr.Configure(func(opts *runner.Options) {
+		opts.ResolvePreset = func(preset, prompt string) (string, []string, error) { return script, []string{prompt}, nil }
+	})
 
 	rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/runners/launch", RunnerLaunchRequest{Task: taskID, Part: "R1", Preset: "agy"}, opAuth)
 	if rec.Code != http.StatusOK {
@@ -448,7 +467,7 @@ func TestRunnerStaleRetryCapAndClosedRejection(t *testing.T) {
 	}
 
 	// The finished session remains queryable after its work_run is released.
-	sessions := mgr.list(taskID, "r1").Runners
+	sessions := mgr.List(taskID, "r1").Runners
 	if len(sessions) != 1 || sessions[0].ID != sess.ID || sessions[0].Status != deskruntime.StatusExited {
 		t.Fatalf("unexpected retained sessions: %+v", sessions)
 	}
@@ -471,8 +490,8 @@ func TestRunnerSSEPrivateAndPreservesLastEventID(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := l.Addr().String()
-	app := &App{broker: newEventBroker(5 * time.Second)}
-	app.broker.observeRev(42)
+	app := &App{stream: events.WithBroker(events.NewEventBroker(5 * time.Second))}
+	app.stream.Ensure().ObserveRev(42)
 	srv := &http.Server{Handler: app.Handler(host)}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- srv.Serve(l) }()
@@ -501,7 +520,7 @@ func TestRunnerSSEPrivateAndPreservesLastEventID(t *testing.T) {
 	}
 
 	// Publish runner event (Private: true, Rev: 0): operator gets it with LastEventID still "42" (no id:0 reset!).
-	app.publishEvent(StreamEvent{Kind: "runner", Task: "task-secret", Private: true})
+	app.stream.Publish(StreamEvent{Kind: "runner", Task: "task-secret", Private: true})
 	rawOp := nextEventOfType(t, opEvents, "update", time.Second)
 	gotOp := decodeStreamEvent(t, rawOp.Data)
 	if gotOp.Kind != "runner" || gotOp.Task != "task-secret" {
@@ -519,4 +538,9 @@ func TestRunnerSSEPrivateAndPreservesLastEventID(t *testing.T) {
 		}
 	case <-time.After(150 * time.Millisecond):
 	}
+}
+
+func runnerGitEnv() []string { return deskruntime.RunnerGitEnv() }
+func cleanupRunnerWorktree(repoPath, wtPath, branch string) {
+	deskruntime.CleanupRunnerWorktree(repoPath, wtPath, branch)
 }

@@ -12,26 +12,18 @@ import (
 	"strings"
 	"testing"
 
-	"vernier/internal/eval"
+	"vernier/internal/desk/merge"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
 
-func validEvalScenarioReport(sha, tree string) string {
-	r := eval.Report{
-		Ref: "HEAD", CommitSHA: sha, TreeSHA: tree, Passed: true,
-		Checks: []eval.CheckResult{{Command: "go test -race ./...", ExitCode: 0, Passed: true, Output: "ok\tvernier/internal/desk\t0.01s\n"}},
-	}
-	r.EvidenceSHA256 = eval.ComputeEvidenceSHA256(r)
-	return eval.FormatEvalScenarioReport(r)
-}
-
 func (f *projectFixture) recordPassedCheckOutcome(t *testing.T, runID int64, task string, repo gitcheck.Repository, branch, sha, tree, ref string) {
 	t.Helper()
-	f.postCheckOutcome(t, checkOutcomeRequest{
+	f.postCheckOutcome(t, transaction.CheckOutcomeRequest{
 		Rev: f.Rev, Run: runID, Plan: 1, Task: task, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: branch, SHA: sha, TreeSHA: tree, Source: "evaluate",
-		Checks: []checkOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, DurationMS: 10, EvidenceRef: ref}},
+		Checks: []transaction.CheckOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, DurationMS: 10, EvidenceRef: ref}},
 	}, 200)
 }
 
@@ -437,10 +429,10 @@ func TestTreeSHAEvidenceAndCheckOutcomeBinding(t *testing.T) {
 		t.Fatalf("WorktreeTreeSHA(v1): %v", err)
 	}
 
-	f.postCheckOutcome(t, checkOutcomeRequest{
+	f.postCheckOutcome(t, transaction.CheckOutcomeRequest{
 		Rev: f.Rev, Run: runID, Plan: 1, Task: task, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: baseHead, TreeSHA: treeV1, Holder: "agent",
-		Checks: []checkOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, DurationMS: 12, EvidenceRef: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+		Checks: []transaction.CheckOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, DurationMS: 12, EvidenceRef: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
 	}, 200)
 
 	// Modify file to v2 and commit one commit from baseHead WITHOUT re-running checks -> submit must fail with tree_sha error.
@@ -494,10 +486,10 @@ func TestTreeSHAEvidenceAndCheckOutcomeBinding(t *testing.T) {
 
 func assertEvidenceTreeMatchesCheckOutcome(t *testing.T, f *projectFixture, runID int64, task string, repo gitcheck.Repository, shaV2 string, treeV2 string, rec *httptest.ResponseRecorder, postRaw func(cmd Command) *httptest.ResponseRecorder, treeV1 string) {
 	t.Helper()
-	f.postCheckOutcome(t, checkOutcomeRequest{
+	f.postCheckOutcome(t, transaction.CheckOutcomeRequest{
 		Rev: f.Rev, Run: runID, Plan: 1, Task: task, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: shaV2, TreeSHA: treeV2, Holder: "agent",
-		Checks: []checkOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, DurationMS: 15, EvidenceRef: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}},
+		Checks: []transaction.CheckOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, DurationMS: 15, EvidenceRef: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}},
 	}, 200)
 
 	// 2. Mismatched evidence.tree_sha blocks submit even when run_check_outcome matches.
@@ -544,8 +536,8 @@ func assertEvidenceTreeMatchesCheckOutcome(t *testing.T, f *projectFixture, runI
 	assertStateEvidenceTreeSHA(t, f.app, treeV2)
 
 	// 4. Verify evidenceDigest changes when TreeSHA changes.
-	d1 := evidenceDigest([]openspec.ScenarioEvidence{{Scenario: "S", Status: openspec.EvidencePassed, Test: "t#1", SHA: shaV2, TreeSHA: treeV1}})
-	d2 := evidenceDigest([]openspec.ScenarioEvidence{{Scenario: "S", Status: openspec.EvidencePassed, Test: "t#1", SHA: shaV2, TreeSHA: treeV2}})
+	d1 := transaction.EvidenceDigest([]openspec.ScenarioEvidence{{Scenario: "S", Status: openspec.EvidencePassed, Test: "t#1", SHA: shaV2, TreeSHA: treeV1}})
+	d2 := transaction.EvidenceDigest([]openspec.ScenarioEvidence{{Scenario: "S", Status: openspec.EvidencePassed, Test: "t#1", SHA: shaV2, TreeSHA: treeV2}})
 	if d1 == d2 {
 		t.Fatal("evidenceDigest did not incorporate TreeSHA")
 	}
@@ -567,16 +559,16 @@ func TestPrepareScenarioEvidenceFailClosed(t *testing.T) {
 		{"report_wrong_tree", tree, openspec.ScenarioEvidence{Scenario: "S", Test: "t#1", Status: openspec.EvidencePassed, SHA: sha, TreeSHA: tree, Report: validEvalScenarioReport(sha, otherTree)}},
 	}
 	for _, tc := range rejects {
-		if _, err := prepareScenarioEvidence(Command{Part: "R1", SHA: sha, Evidence: []openspec.ScenarioEvidence{tc.ev}}, []string{"S"}, nil, true, tc.commitTree); err == nil {
+		if _, err := transaction.PrepareScenarioEvidence(Command{Part: "R1", SHA: sha, Evidence: []openspec.ScenarioEvidence{tc.ev}}, []string{"S"}, nil, true, tc.commitTree); err == nil {
 			t.Fatalf("%s: expected error", tc.name)
 		}
 	}
-	if okEv, err := prepareScenarioEvidence(Command{Part: "R1", SHA: sha, Evidence: []openspec.ScenarioEvidence{
+	if okEv, err := transaction.PrepareScenarioEvidence(Command{Part: "R1", SHA: sha, Evidence: []openspec.ScenarioEvidence{
 		{Scenario: "S", Test: "t#1", Status: openspec.EvidencePassed, SHA: sha, TreeSHA: tree, Report: goodReport},
 	}}, []string{"S"}, nil, true, tree); err != nil || len(okEv) != 1 || okEv[0].TreeSHA != tree {
 		t.Fatalf("valid isolated eval evidence must pass: got=%+v err=%v", okEv, err)
 	}
-	got, err := prepareScenarioEvidence(Command{Part: "R1", SHA: sha, Evidence: []openspec.ScenarioEvidence{
+	got, err := transaction.PrepareScenarioEvidence(Command{Part: "R1", SHA: sha, Evidence: []openspec.ScenarioEvidence{
 		{Scenario: "S1", Test: "t#1", Status: openspec.EvidenceSkipped},
 		{Scenario: "S2", Test: "t#2", Status: openspec.EvidenceFailed},
 	}}, []string{"S1", "S2"}, nil, true, tree)
@@ -592,7 +584,7 @@ func assertStateEvidenceTreeSHA(t *testing.T, app *App, wantTree string) {
 		t.Fatalf("stateQuery failed: %v", err)
 	}
 	var st struct {
-		Tasks []struct{ History []mergeReview }
+		Tasks []struct{ History []merge.Review }
 	}
 	if err := json.Unmarshal(stateJSON, &st); err != nil || len(st.Tasks) == 0 || len(st.Tasks[0].History) == 0 || len(st.Tasks[0].History[0].Evidence) == 0 || st.Tasks[0].History[0].Evidence[0].TreeSHA != wantTree {
 		t.Fatalf("state.sql history[].evidence missing tree_sha=%q: err=%v tasks=%+v", wantTree, err, st.Tasks)

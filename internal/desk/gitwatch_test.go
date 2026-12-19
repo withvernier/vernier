@@ -62,7 +62,7 @@ func TestWatchGit(t *testing.T) {
 	git("switch", "feat/one")
 	c.post(t, Command{Action: "plan", Task: c.Tasks[4].ID, Rows: []Criteria{{Text: "changed"}}}, 200)
 	rev := c.Rev
-	if err := a.observeGit(t.Context()); err != nil {
+	if err := a.mergeService().ObserveGit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	c.read(t)
@@ -99,7 +99,7 @@ func TestWatchGit(t *testing.T) {
 			t.Fatalf("task %d: unexpected state or proof %+v", row.Number, row)
 		}
 	}
-	if err := a.observeGit(t.Context()); err != nil {
+	if err := a.mergeService().ObserveGit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	c.read(t)

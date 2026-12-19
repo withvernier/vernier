@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 )
 
@@ -172,10 +173,10 @@ rules:
 		if risk.Tier != reviewpolicy.RiskHigh || risk.Route != reviewpolicy.RouteStrict || risk.LightweightEligible {
 			t.Fatalf("%s: security floor downgraded! got %+v", target, risk)
 		}
-		esc := evaluatePairEscalation("R1", gitcheck.TestWeakeningReport{Passed: true}, gitcheck.DiffStats{
+		esc := transaction.EvaluatePairEscalation("R1", gitcheck.TestWeakeningReport{Passed: true}, gitcheck.DiffStats{
 			Paths: []string{target},
 			Lines: 5,
-		}, nil, pairFinishRequest{ChecksPassed: true}, p)
+		}, nil, transaction.PairFinishRequest{ChecksPassed: true}, p)
 		if len(esc.Reasons) == 0 || reviewpolicy.PolicyLevelRank(esc.Level) < reviewpolicy.PolicyLevelRank("A3") {
 			t.Fatalf("%s: pair escalation must stay >= A3, got %+v", target, esc)
 		}
@@ -186,10 +187,10 @@ rules:
 		"docs/adr/ADR-0020-example.md",
 	}
 	for _, target := range contractFloorPaths {
-		esc := evaluatePairEscalation("R1", gitcheck.TestWeakeningReport{Passed: true}, gitcheck.DiffStats{
+		esc := transaction.EvaluatePairEscalation("R1", gitcheck.TestWeakeningReport{Passed: true}, gitcheck.DiffStats{
 			Paths: []string{target},
 			Lines: 5,
-		}, nil, pairFinishRequest{ChecksPassed: true}, p)
+		}, nil, transaction.PairFinishRequest{ChecksPassed: true}, p)
 		if len(esc.Reasons) == 0 || reviewpolicy.PolicyLevelRank(esc.Level) < reviewpolicy.PolicyLevelRank("A2") {
 			t.Fatalf("%s: contract pair escalation must stay >= A2, got %+v", target, esc)
 		}

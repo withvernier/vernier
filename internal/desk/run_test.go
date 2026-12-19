@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"vernier/internal/desk/transaction"
 )
 
 func TestRunLifecycle(t *testing.T) {
@@ -359,7 +360,7 @@ func TestParallelIndependentTasksNoFalse409Storm(t *testing.T) {
 				startErrs[idx] = fmt.Sprintf("start worker %d: HTTP %d %s", idx, rec.Code, rec.Body.String())
 				return
 			}
-			var res actionResult
+			var res transaction.Result
 			_ = json.Unmarshal(rec.Body.Bytes(), &res)
 			w.runID = res.Run
 		}(i)
@@ -388,7 +389,7 @@ func TestParallelIndependentTasksNoFalse409Storm(t *testing.T) {
 			defer wg.Done()
 			<-workGate
 			w := workers[idx]
-			cwRec := postJSONWithOperator(f.handler, "/api/check-write", writeRequest{
+			cwRec := postJSONWithOperator(f.handler, "/api/check-write", transaction.WriteRequest{
 				Rev: sharedWorkRev, Run: w.runID, Plan: 1, Task: w.task, Part: "R1",
 				Repo: repo.Key, Root: w.root, Branch: w.branch, SHA: w.commitSHA, Holder: w.holder,
 				Paths: []string{w.file},
@@ -397,10 +398,10 @@ func TestParallelIndependentTasksNoFalse409Storm(t *testing.T) {
 				phaseErrs[idx] = fmt.Sprintf("check-write %d: HTTP %d %s", idx, cwRec.Code, cwRec.Body.String())
 				return
 			}
-			coRec := postJSONWithOperator(f.handler, "/api/check-outcome", checkOutcomeRequest{
+			coRec := postJSONWithOperator(f.handler, "/api/check-outcome", transaction.CheckOutcomeRequest{
 				Rev: sharedWorkRev, Run: w.runID, Plan: 1, Task: w.task, Part: "R1",
 				Repo: repo.Key, Root: w.root, Branch: w.branch, SHA: w.commitSHA, Holder: w.holder,
-				Checks: []checkOutcomeItem{{
+				Checks: []transaction.CheckOutcomeItem{{
 					CheckKey: "unit", Passed: true, ExitCode: 0, DurationMS: 10,
 					EvidenceRef: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 				}},
@@ -409,7 +410,7 @@ func TestParallelIndependentTasksNoFalse409Storm(t *testing.T) {
 				phaseErrs[idx] = fmt.Sprintf("check-outcome %d: HTTP %d %s", idx, coRec.Code, coRec.Body.String())
 				return
 			}
-			var coResp checkOutcomeResponse
+			var coResp transaction.CheckOutcomeResponse
 			_ = json.Unmarshal(coRec.Body.Bytes(), &coResp)
 			// Submit using THIS task's rev (coResp.Rev), even while other tasks concurrently bump desk_meta.rev!
 			subRec := postFeature(f.handler, Command{

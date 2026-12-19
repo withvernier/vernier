@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/auth"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/pgops"
 )
 
@@ -275,7 +277,7 @@ func TestCoordinatorRoutesStrictlyOperatorOnly(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	defer app.Close()
-	app.SetCoordinatorConfigDir(t.TempDir())
+	app.coordination().SetCoordinatorConfigDir(t.TempDir())
 
 	const host = "127.0.0.1:8791"
 	handler := app.Handler(host)
@@ -407,7 +409,7 @@ func TestOperatorSessionSecretSurvivesRestartWithout403(t *testing.T) {
 	tok1 := app1.OperatorToken()
 	wantMac := hmac.New(sha256.New, []byte(tok1))
 	wantMac.Write([]byte("vrn-session-secret-v1"))
-	if !bytes.Equal(app1.sessionSecret, wantMac.Sum(nil)) {
+	if !bytes.Equal(credentials(app1).SessionSecret(), wantMac.Sum(nil)) {
 		t.Fatal("sessionSecret must equal HMAC-SHA256(operatorToken, vrn-session-secret-v1)")
 	}
 
@@ -415,7 +417,7 @@ func TestOperatorSessionSecretSurvivesRestartWithout403(t *testing.T) {
 	w := httptest.NewRecorder()
 	indexReq := httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil)
 	indexReq.Host = host
-	app1.issueOperatorSessionCookie(w, indexReq, host)
+	credentials(app1).IssueOperatorSessionCookie(w, indexReq, host)
 	cookies := w.Result().Cookies()
 	if len(cookies) == 0 {
 		t.Fatal("expected operator session cookie to be set")
@@ -437,7 +439,7 @@ func TestOperatorSessionSecretSurvivesRestartWithout403(t *testing.T) {
 	}
 
 	// Rotating operator.token must immediately invalidate old session cookies.
-	rotatedTok := randomHexToken(32)
+	rotatedTok := auth.RandomHexToken(32)
 	if err := pgops.WriteFileDurable(filepath.Join(dir, operatorTokenFileName), []byte(rotatedTok+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -457,7 +459,7 @@ func TestPrincipalSessionCookieIsolatedByPort(t *testing.T) {
 		{"", "ctx_operator_session"},
 		{"127.0.0.1:http", "ctx_operator_session"},
 	} {
-		if got := operatorSessionCookieNameForHost(tc.host); got != tc.want {
+		if got := auth.OperatorSessionCookieNameForHost(tc.host); got != tc.want {
 			t.Fatalf("operatorSessionCookieNameForHost(%q) = %q, want %q", tc.host, got, tc.want)
 		}
 	}
@@ -470,7 +472,7 @@ func TestPrincipalSessionCookieIsolatedByPort(t *testing.T) {
 		w := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil)
 		req.Host = host
-		app.issueOperatorSessionCookie(w, req, host)
+		credentials(app).IssueOperatorSessionCookie(w, req, host)
 		return w.Result().Cookies()
 	}
 	findCookie := func(cookies []*http.Cookie, name string) *http.Cookie {
@@ -543,27 +545,27 @@ func (s stubListenPortProvider) ListenPort() string { return s.port }
 
 func TestCoordinatorChiefListenPortHelper(t *testing.T) {
 	t.Parallel()
-	if got := extractListenPort(stubListenPortProvider{port: "8793"}); got != "8793" {
+	if got := coordination.ExtractListenPort(stubListenPortProvider{port: "8793"}); got != "8793" {
 		t.Fatalf("extractListenPort(8793) = %q, want 8793", got)
 	}
-	if got := extractListenPort(stubListenPortProvider{port: " 8795 "}); got != "8795" {
+	if got := coordination.ExtractListenPort(stubListenPortProvider{port: " 8795 "}); got != "8795" {
 		t.Fatalf("extractListenPort(trimmed) = %q, want 8795", got)
 	}
 	for _, src := range []any{nil, struct{}{}, stubListenPortProvider{port: ""}, stubListenPortProvider{port: "   "}} {
-		if got := extractListenPort(src); got != "" {
+		if got := coordination.ExtractListenPort(src); got != "" {
 			t.Fatalf("extractListenPort(%#v) = %q, want empty", src, got)
 		}
 	}
-	if got := (*deskChiefEngine)(nil).chiefListenPort(); got != "" {
+	if got := (*coordination.ChiefEngine)(nil).ChiefListenPort(); got != "" {
 		t.Fatalf("nil engine chiefListenPort() = %q, want empty", got)
 	}
 	app := &App{}
 	if setter, ok := any(app).(interface{ SetListenPort(string) }); ok {
 		setter.SetListenPort("8793")
-		if got := app.chiefEngine().chiefListenPort(); got != "8793" {
+		if got := app.coordination().ChiefEngine().ChiefListenPort(); got != "8793" {
 			t.Fatalf("chiefListenPort() = %q, want 8793", got)
 		}
-	} else if got := (&deskChiefEngine{app: app}).chiefListenPort(); got != "" {
+	} else if got := (app.coordination().ChiefEngine()).ChiefListenPort(); got != "" {
 		t.Fatalf("chiefListenPort() without ListenPort method = %q, want empty", got)
 	}
 }

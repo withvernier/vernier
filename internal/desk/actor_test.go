@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"vernier/internal/desk/knowledge"
 )
 
 func TestAgentActorForbiddenOnHumanDecisionsAndMerge(t *testing.T) {
@@ -279,7 +280,7 @@ func assertAgentCannotAccessPrivateZones(t *testing.T, doReq func(method string,
 		if strings.Contains(listRec.Body.String(), "PRIVATE_SECRET_DO_NOT_LEAK") {
 			t.Fatalf("GET /api/zones actor=%q leaked private record: %s", actor, listRec.Body.String())
 		}
-		var listResp contextZonesListResponse
+		var listResp knowledge.ContextZonesListResponse
 		if err := json.Unmarshal(listRec.Body.Bytes(), &listResp); err != nil {
 			t.Fatalf("decode zones list: %v", err)
 		}

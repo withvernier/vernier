@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"vernier/internal/desk/merge"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/desk/reviewpolicy"
 )
 
@@ -205,12 +206,10 @@ func TestMergeL4DerivedArtifactsFailClosedOnViolations(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.shortTime {
-				prev := derivedCommandTimeout
-				derivedCommandTimeout = 150 * time.Millisecond
-				t.Cleanup(func() { derivedCommandTimeout = prev })
-			}
 			f, policyDir, featSHA, mainHead := setupDerivedMergeScenario(t, "src/app.txt", "app-v2\n", "main.txt", "main-v2\n")
+			if tc.shortTime {
+				f.app.merges.SetDerivedCommandTimeout(150 * time.Millisecond)
+			}
 			repo := f.app.repos[f.app.project]
 			git := f.git
 
@@ -572,7 +571,7 @@ func TestBuiltinDerivedRecipeRejectsChangesAndErrors(t *testing.T) {
 			if _, err := merge.RunScratchGit(t.Context(), gitDir, work, index, "checkout-index", "-a", "-f"); err != nil {
 				t.Fatal(err)
 			}
-			_, err = merge.RegenerateDerivedConflicts(t.Context(), gitDir, work, tmp, baseTree, []string{generatedDBPath}, rules, rules, derivedCommandTimeout)
+			_, err = merge.RegenerateDerivedConflicts(t.Context(), gitDir, work, tmp, baseTree, []string{generatedDBPath}, rules, rules, integration.DefaultDerivedCommandTimeout)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("generation error = %v, want %q", err, tc.want)
 			}

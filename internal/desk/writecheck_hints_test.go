@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/transaction"
 	"vernier/internal/openspec"
 )
 
@@ -52,7 +53,7 @@ func TestWriteCheckReturnsC4PathHintsOnAllowAndDeny(t *testing.T) {
 
 	postCheck := func(paths []string) *httptest.ResponseRecorder {
 		t.Helper()
-		raw, err := json.Marshal(writeRequest{
+		raw, err := json.Marshal(transaction.WriteRequest{
 			Rev: f.Rev, Run: runID, Plan: 1, Task: taskID, Part: "R1",
 			Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "agy-discover",
 			Paths: paths,
@@ -75,7 +76,7 @@ func TestWriteCheckReturnsC4PathHintsOnAllowAndDeny(t *testing.T) {
 	if recOK.Code != http.StatusOK {
 		t.Fatalf("allowed check-write HTTP %d: %s", recOK.Code, recOK.Body.String())
 	}
-	var okBody checkWriteResponse
+	var okBody transaction.CheckWriteResponse
 	if err := json.Unmarshal(recOK.Body.Bytes(), &okBody); err != nil {
 		t.Fatalf("decode checkWriteResponse: %v", err)
 	}
@@ -141,7 +142,7 @@ func TestDiscoverReceiveDoesNotAutoLinkSourceTask(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("agent receive HTTP %d: %s", rec.Code, rec.Body.String())
 		}
-		var out actionResult
+		var out transaction.Result
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatalf("decode actionResult: %v", err)
 		}

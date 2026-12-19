@@ -19,9 +19,9 @@ const desk = "vernier/internal/desk"
 // acquire the right to import all of its siblings.
 func owner(rel string) string {
 	name, rest, _ := strings.Cut(rel, "/")
-	if name == "core" && rest != "" {
+	if (name == "core" || name == "orchestration") && rest != "" {
 		domain, _, _ := strings.Cut(rest, "/")
-		return "core/" + domain
+		return name + "/" + domain
 	}
 	switch name {
 	case "mergepolicy", "mergediag":
@@ -51,6 +51,14 @@ func allowed(from, to string, test bool) bool {
 	// Generated SQL, path rules and shared contracts remain independent leaves.
 	if from == "dbgen" || from == "riskpath" || from == "deskkit" {
 		return false
+	}
+	// Application adapters compose named domains. No adapter can depend on
+	// another adapter or on the HTTP host, even through platform-specific code.
+	if (strings.HasPrefix(from, "orchestration/") || from == "transaction") && foundation(to) {
+		return true
+	}
+	if strings.HasPrefix(from, "orchestration/") || from == "transaction" {
+		return applicationImports[from][to]
 	}
 	if to == "core/action" {
 		return from == "core/revision" || from == "core/planning" || from == "core/review"
@@ -122,6 +130,11 @@ func TestImportRules(t *testing.T) {
 		test, want bool
 	}{
 		{"", "onboarding", false, true},
+		{"orchestration/branches", "project", false, true},
+		{"orchestration/coordination", "orchestration/integration", false, false},
+		{"transaction", "orchestration/coordination", false, false},
+		{"coord", "transaction", false, false},
+		{"merge", "orchestration/integration", true, false},
 		{"onboarding", "", false, false},
 		{"onboarding", "deskkit", false, true},
 		{"coord/chief", "coord/policy", false, true},
@@ -151,4 +164,18 @@ func TestImportRules(t *testing.T) {
 			t.Errorf("%q -> %q (test=%v): allowed=%v, want %v", tc.from, tc.to, tc.test, got, tc.want)
 		}
 	}
+}
+
+// Keep these edges explicit so adding a new dependency requires review.
+var applicationImports = map[string]map[string]bool{
+	"orchestration/branches":     {"project": true, "reviewpolicy": true},
+	"orchestration/coordination": {"coord": true, "core/action": true, "knowledge": true, "locale": true, "merge": true, "observability": true, "onboarding": true, "reviewpolicy": true, "runtime": true, "transaction": true},
+	"orchestration/delivery":     {"completion": true, "transaction": true},
+	"orchestration/intake":       {"knowledge": true, "mail": true, "transaction": true},
+	"orchestration/integration":  {"artifacts": true, "completion": true, "core/action": true, "knowledge": true, "merge": true, "project": true, "reviewpolicy": true, "runtime": true},
+	"orchestration/mail":         {"core/action": true, "project": true, "reviewpolicy": true, "transaction": true},
+	"orchestration/reports":      {"coord": true, "observability": true, "transaction": true},
+	"orchestration/runners":      {"core/action": true, "core/planning": true, "runtime": true},
+	"orchestration/search":       {"knowledge": true, "observability": true},
+	"transaction":                {"artifacts": true, "coord": true, "core/action": true, "core/planning": true, "core/review": true, "knowledge": true, "mail": true, "merge": true, "reviewpolicy": true, "runtime": true},
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/gofrs/flock"
 
 	"vernier/internal/desk/merge"
+	"vernier/internal/desk/orchestration/integration"
 )
 
 func TestMergeReturnExcludesGitWrite(t *testing.T) {
@@ -35,11 +36,11 @@ func TestMergeReturnExcludesGitWrite(t *testing.T) {
 	defer lock.Close()
 
 	before := f.git("rev-parse", "main")
-	cmd := mergeRequest{Rev: f.Rev, Repo: f.app.project, Target: "main", TargetHead: before, Source: "feat/one", SHA: sha, Confirm: true}
+	cmd := integration.MergeRequest{Rev: f.Rev, Repo: f.app.project, Target: "main", TargetHead: before, Source: "feat/one", SHA: sha, Confirm: true}
 	ret := Command{Action: "return_merge", Task: task.ID, ID: task.Parts[0].Request, Part: "R1", SHA: sha, Rev: f.Rev, Body: "Revise the result"}
-	gate := repoMergeGate(repo.Path)
+	gate := integration.RepoMergeGate(repo.Path)
 	done := make(chan error, 1)
-	go func() { _, _, err := f.app.mergeReviewed(ctx, cmd); done <- err }()
+	go func() { _, _, err := f.app.mergeService().MergeReviewed(ctx, cmd); done <- err }()
 
 	// The file lock prevents any ref update while the application gate is held.
 	deadline := time.After(15 * time.Second)
@@ -108,8 +109,8 @@ func TestDerivedPendingStartMatchesSchedule(t *testing.T) {
 	f.post(t, first, 200)
 	f.git("switch", "-c", "feat/two", "main")
 	second := f.candidateStart(t, "second", generatedDBPath, "b.go")
-	coord := &deskCoordinator{app: f.app}
-	_, report, err := coord.buildScheduleSnapshot(t.Context())
+	coord := f.app.coordination().CoordinatorEngine()
+	_, report, err := coord.BuildScheduleSnapshot(t.Context())
 	if err != nil || len(report.Compatible) != 1 || report.Compatible[0].Title != "second" {
 		t.Fatalf("scheduler report=%+v err=%v", report, err)
 	}
@@ -142,7 +143,7 @@ func TestMergeCleanupPreservesUnrelatedWorktree(t *testing.T) {
 	input["cleanup_worktree"] = true
 	input["updateCheckout"] = true
 	rec := f.merge(t, input)
-	var resp mergeResponse
+	var resp integration.MergeResponse
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &resp) != nil || !resp.Verified || resp.CleanedBranch != "feat/one" {
 		t.Fatalf("merge HTTP %d: %s", rec.Code, rec.Body.String())
 	}
@@ -209,8 +210,8 @@ func TestMergeRejectsPolicyChangeWithoutDeskRevision(t *testing.T) {
 	if err := os.WriteFile(path, []byte(policy), 0600); err != nil {
 		t.Fatal(err)
 	}
-	input := mergeRequest{Rev: f.Rev, Repo: f.app.project, Source: "feat/one", Target: "main", SHA: sha, TargetHead: base, Confirm: true}
-	_, _, err := f.app.mergeReviewed(t.Context(), input)
+	input := integration.MergeRequest{Rev: f.Rev, Repo: f.app.project, Source: "feat/one", Target: "main", SHA: sha, TargetHead: base, Confirm: true}
+	_, _, err := f.app.mergeService().MergeReviewed(t.Context(), input)
 	if got, readErr := os.ReadFile(path); readErr != nil || string(got) != replacement {
 		t.Fatalf("check did not update policy: %s (%v)", got, readErr)
 	}

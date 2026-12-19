@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"vernier/internal/desk/merge"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/gitcheck"
 )
 
@@ -227,7 +228,7 @@ func TestMergeCleanupEndToEndL4(t *testing.T) {
 		if rec.Code != 200 {
 			t.Fatalf("merge HTTP %d: %s", rec.Code, rec.Body.String())
 		}
-		var resp mergeResponse
+		var resp integration.MergeResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
 		}
@@ -315,7 +316,7 @@ func assertL4KeepsDirtyLinkedWorktree(t *testing.T) {
 		if rec.Code != 200 {
 			t.Fatalf("dirty cleanup must not fail merge, got HTTP %d: %s", rec.Code, rec.Body.String())
 		}
-		var resp mergeResponse
+		var resp integration.MergeResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 			t.Fatal(err)
 		}
@@ -346,7 +347,7 @@ func TestIntegrationProofCacheMultiTreeAndSingleflight(t *testing.T) {
 	sha1 := commitFile("one.txt", "1\n")
 	sha2 := commitFile("two.txt", "2\n")
 
-	suite := mergeSuite{
+	suite := merge.Suite{
 		ID:       "multi-tree-sf-" + t.Name(),
 		Commands: []string{`sleep 0.05 && echo run >> "$VRN_TEST_RUN_LOG"`},
 	}
@@ -471,7 +472,7 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 		}))
 
 		// Direct cleanup of active work_run branch is refused.
-		wt, br, warn := a.cleanupMergedWorktree(t.Context(), repo.Path, "feat/db-active", "main", testCleanupPin(t, repo.Path, "feat/db-active"))
+		wt, br, warn := a.mergeService().CleanupMergedWorktree(t.Context(), repo.Path, "feat/db-active", "main", testCleanupPin(t, repo.Path, "feat/db-active"))
 		if wt != "" || br != "" || warn == "" {
 			t.Fatalf("expected active work_run cleanup blocked, got wt=%q br=%q warn=%q", wt, br, warn)
 		}
@@ -480,7 +481,7 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 		}
 
 		// Cleanup of inactive merged branch succeeds while keeping active work_run intact.
-		wt, br, warn = a.cleanupMergedWorktree(t.Context(), repo.Path, "feat/db-merged", "main", testCleanupPin(t, repo.Path, "feat/db-merged"))
+		wt, br, warn = a.mergeService().CleanupMergedWorktree(t.Context(), repo.Path, "feat/db-merged", "main", testCleanupPin(t, repo.Path, "feat/db-merged"))
 		if warn != "" || merge.CanonicalCleanupPath(wt) != merge.CanonicalCleanupPath(wtMerged) || br != "feat/db-merged" {
 			t.Fatalf("expected inactive merged worktree cleaned, got wt=%q br=%q warn=%q", wt, br, warn)
 		}
@@ -490,7 +491,7 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 
 		// Fail-closed when DB is unavailable.
 		var nilApp App
-		wt, br, warn = nilApp.cleanupMergedWorktree(t.Context(), repo.Path, "feat/db-active", "main", testCleanupPin(t, repo.Path, "feat/db-active"))
+		wt, br, warn = nilApp.mergeService().CleanupMergedWorktree(t.Context(), repo.Path, "feat/db-active", "main", testCleanupPin(t, repo.Path, "feat/db-active"))
 		if wt != "" || br != "" || warn == "" {
 			t.Fatalf("expected fail-closed refusal without DB, got wt=%q br=%q warn=%q", wt, br, warn)
 		}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"vernier/internal/desk/orchestration/delivery"
 	"vernier/internal/gitcheck"
 )
 
@@ -81,7 +82,7 @@ func TestCompletionFactsSearchLagKeepsAcceptanceAndAllowsReindex(t *testing.T) {
 	sha1 := f.git("rev-parse", "HEAD")
 	f.git("update-ref", "refs/heads/main", sha1)
 
-	initialSearch, err := f.app.ReindexSearch(ctx)
+	initialSearch, err := f.app.mergeService().ReindexSearch(ctx)
 	if err != nil {
 		t.Fatalf("initial reindex failed: %v", err)
 	}
@@ -92,10 +93,10 @@ func TestCompletionFactsSearchLagKeepsAcceptanceAndAllowsReindex(t *testing.T) {
 	// 2. Accept and merge a new task commit (sha2) onto main without reindexing yet.
 	sha2 := submitKnowledge(t, f, "search-lag-change")
 	f.git("update-ref", "refs/heads/main", sha2)
-	if err := f.app.observeGit(ctx); err != nil {
+	if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 		t.Fatalf("observeGit: %v", err)
 	}
-	if err := f.app.observeSearchIndex(ctx); err != nil {
+	if err := f.app.mergeService().ObserveSearchIndex(ctx); err != nil {
 		t.Fatalf("observeSearchIndex: %v", err)
 	}
 	f.read(t)
@@ -117,7 +118,7 @@ func TestCompletionFactsSearchLagKeepsAcceptanceAndAllowsReindex(t *testing.T) {
 
 	// 3. Indexing failure records error on search fact while keeping acceptance and previous indexed SHA intact.
 	boom := errors.New("search index write timeout")
-	failedSearch, err := f.app.reindexSearchWith(ctx, func(context.Context, gitcheck.Repository, string, string) (bool, []SearchIssue, error) {
+	failedSearch, err := f.app.mergeService().ReindexSearchWith(ctx, func(context.Context, gitcheck.Repository, string, string) (bool, []SearchIssue, error) {
 		return false, nil, boom
 	})
 	if !errors.Is(err, boom) {
@@ -135,7 +136,7 @@ func TestCompletionFactsSearchLagKeepsAcceptanceAndAllowsReindex(t *testing.T) {
 	}
 
 	// 4. Explicit re-indexing catches up to sha2 and clears lag + error.
-	recovered, err := f.app.ReindexSearch(ctx)
+	recovered, err := f.app.mergeService().ReindexSearch(ctx)
 	if err != nil {
 		t.Fatalf("ReindexSearch recovery: %v", err)
 	}
@@ -157,14 +158,14 @@ func TestCompletionFactsSearchFailureWithNoPriorIndex(t *testing.T) {
 
 	sha := submitKnowledge(t, f, "no-prior-index")
 	f.git("update-ref", "refs/heads/main", sha)
-	if err := f.app.observeGit(ctx); err != nil {
+	if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 		t.Fatalf("observeGit: %v", err)
 	}
 	f.read(t)
 	taskKey := fmt.Sprintf("VRN-%d", f.Tasks[0].Number)
 
 	boom := errors.New("postgres disk full")
-	fact, err := f.app.reindexSearchWith(ctx, func(context.Context, gitcheck.Repository, string, string) (bool, []SearchIssue, error) {
+	fact, err := f.app.mergeService().ReindexSearchWith(ctx, func(context.Context, gitcheck.Repository, string, string) (bool, []SearchIssue, error) {
 		return false, nil, boom
 	})
 	if !errors.Is(err, boom) {
@@ -188,10 +189,10 @@ func TestCompletionFactsSpecPublicationLifecycleFromRefresh(t *testing.T) {
 		ctx := t.Context()
 		sha := submitKnowledge(t, f, "facts-gap")
 		f.git("update-ref", "refs/heads/main", sha)
-		if err := f.app.observeGit(ctx); err != nil {
+		if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 			t.Fatalf("observeGit: %v", err)
 		}
-		if err := f.app.refreshKnowledge(ctx); err != nil {
+		if err := deliveryFor(f.app).RefreshKnowledge(ctx); err != nil {
 			t.Fatalf("refreshKnowledge: %v", err)
 		}
 		f.read(t)
@@ -222,10 +223,10 @@ func TestCompletionFactsSpecPublicationLifecycleFromRefresh(t *testing.T) {
 		f.git("commit", "-m", "test: promote and archive facts-done")
 		headSHA := f.git("rev-parse", "HEAD")
 		f.git("update-ref", "refs/heads/main", headSHA)
-		if err := f.app.observeGit(ctx); err != nil {
+		if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 			t.Fatalf("observeGit: %v", err)
 		}
-		if err := f.app.refreshKnowledge(ctx); err != nil {
+		if err := deliveryFor(f.app).RefreshKnowledge(ctx); err != nil {
 			t.Fatalf("refreshKnowledge: %v", err)
 		}
 		f.read(t)
@@ -315,7 +316,7 @@ func TestCompletionFactsPublicationUnknownNeverAutoRetries(t *testing.T) {
 		}
 
 		// Direct automatic retry of publishComment must NOT call Jira a second time.
-		if retry := app.publishComment(t.Context(), res.Request); retry != "unknown" || calls.Load() != 1 {
+		if retry := deliveryFor(app).PublishComment(t.Context(), res.Request); retry != "unknown" || calls.Load() != 1 {
 			t.Fatalf("expected blocked retry with 1 total call, got %q calls=%d", retry, calls.Load())
 		}
 
@@ -331,7 +332,7 @@ func TestCompletionFactsPublicationUnknownNeverAutoRetries(t *testing.T) {
 
 func TestCompletionFactsConcurrentAccess(t *testing.T) {
 	app := &App{}
-	store := app.completionStore()
+	store := deliveryFor(app).CompletionStore()
 	now := time.Now().UTC()
 	var wg sync.WaitGroup
 	for i := range 8 {
@@ -374,11 +375,11 @@ func TestCompletionStoreConcurrentFirstUse(t *testing.T) {
 	}
 	const workers = 32
 	start := make(chan struct{})
-	stores := make(chan *completionFactsStore, workers)
+	stores := make(chan *delivery.CompletionFactsStore, workers)
 	for i := range workers {
 		go func() {
 			<-start
-			store := app.completionStore()
+			store := deliveryFor(&app).CompletionStore()
 			store.RecordSpecFact("", int64(i+1), "", SpecPublicationFact{Status: SpecFactPublished})
 			stores <- store
 		}()
@@ -390,15 +391,15 @@ func TestCompletionStoreConcurrentFirstUse(t *testing.T) {
 		}
 	}
 	var other App
-	if other.completionStore() == app.completionStore() {
+	if deliveryFor(&other).CompletionStore() == deliveryFor(&app).CompletionStore() {
 		t.Fatal("different apps share a store")
 	}
 	for i := range workers {
 		id := int64(i + 1)
-		if fact, ok := app.completionStore().GetSpecFact("", id, ""); !ok || fact.RequestID != id {
+		if fact, ok := deliveryFor(&app).CompletionStore().GetSpecFact("", id, ""); !ok || fact.RequestID != id {
 			t.Fatalf("missing concurrent write for request %d", id)
 		}
-		if _, ok := other.completionStore().GetSpecFact("", id, ""); ok {
+		if _, ok := deliveryFor(&other).CompletionStore().GetSpecFact("", id, ""); ok {
 			t.Fatalf("request %d leaked into another App", id)
 		}
 	}

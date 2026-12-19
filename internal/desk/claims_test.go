@@ -10,6 +10,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/knowledge"
 )
 
 func claimTestDoJSON(t *testing.T, h http.Handler, method, path, bearer, actor string, body any) *httptest.ResponseRecorder {
@@ -66,7 +68,7 @@ func TestClaimsDeletedGitFileMarksStaleInput(t *testing.T) {
 	if cRec.Code != http.StatusOK {
 		t.Fatalf("create claim: %d %s", cRec.Code, cRec.Body.String())
 	}
-	var claim claimView
+	var claim knowledge.ClaimView
 	if err := json.Unmarshal(cRec.Body.Bytes(), &claim); err != nil {
 		t.Fatal(err)
 	}
@@ -86,13 +88,13 @@ func TestClaimsDeletedGitFileMarksStaleInput(t *testing.T) {
 		t.Fatalf("add evidence: %d %s", evRec.Code, evRec.Body.String())
 	}
 
-	listClaims := func() claimsListResponse {
+	listClaims := func() knowledge.ClaimsListResponse {
 		t.Helper()
 		rec := claimTestDoJSON(t, h, http.MethodGet, "/api/claims?topic_key=billing:obsolete", opToken, "", nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /api/claims: %d %s", rec.Code, rec.Body.String())
 		}
-		var out claimsListResponse
+		var out knowledge.ClaimsListResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
@@ -139,7 +141,7 @@ func TestClaimsCriterionDraftDoesNotVerifyUnverifiedClaim(t *testing.T) {
 	if cRec.Code != http.StatusOK {
 		t.Fatalf("create claim: %d %s", cRec.Code, cRec.Body.String())
 	}
-	var claim claimView
+	var claim knowledge.ClaimView
 	if err := json.Unmarshal(cRec.Body.Bytes(), &claim); err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +162,7 @@ func TestClaimsCriterionDraftDoesNotVerifyUnverifiedClaim(t *testing.T) {
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/claims: %d %s", listRec.Code, listRec.Body.String())
 	}
-	var out claimsListResponse
+	var out knowledge.ClaimsListResponse
 	if err := json.Unmarshal(listRec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
@@ -187,13 +189,13 @@ func TestClaimsUntrustedEvidenceCannotVerifyClaim(t *testing.T) {
 	if cRec.Code != http.StatusOK {
 		t.Fatalf("create claim: %d %s", cRec.Code, cRec.Body.String())
 	}
-	var claim claimView
+	var claim knowledge.ClaimView
 	if err := json.Unmarshal(cRec.Body.Bytes(), &claim); err != nil {
 		t.Fatal(err)
 	}
 
 	// Add an untrusted supporting evidence record (non-operator principal records integrity='untrusted').
-	ev, err := f.app.addClaimEvidence(t.Context(), Principal{ID: "agent:bot", Role: RoleAgent}, claim.ID, claimEvidenceCreateRequest{
+	ev, err := claimsFor(f.app).AddClaimEvidence(t.Context(), deskkit.Principal{ID: "agent:bot", Role: RoleAgent}, claim.ID, knowledge.ClaimEvidenceCreateRequest{
 		Kind:      "attestation",
 		Relation:  "supports",
 		SourceRef: json.RawMessage(`{"note":"external untrusted claim"}`),
@@ -209,7 +211,7 @@ func TestClaimsUntrustedEvidenceCannotVerifyClaim(t *testing.T) {
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/claims: %d %s", listRec.Code, listRec.Body.String())
 	}
-	var out claimsListResponse
+	var out knowledge.ClaimsListResponse
 	if err := json.Unmarshal(listRec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +259,7 @@ func TestClaimsBatchedGitSnapshotMultipleClaims(t *testing.T) {
 		if cRec.Code != http.StatusOK {
 			t.Fatalf("create claim %s: %d %s", topic, cRec.Code, cRec.Body.String())
 		}
-		var claim claimView
+		var claim knowledge.ClaimView
 		_ = json.Unmarshal(cRec.Body.Bytes(), &claim)
 		srcRef, _ := json.Marshal(map[string]any{
 			"version": 1,
@@ -289,7 +291,7 @@ func TestClaimsBatchedGitSnapshotMultipleClaims(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/claims: %d %s", rec.Code, rec.Body.String())
 	}
-	var out claimsListResponse
+	var out knowledge.ClaimsListResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatal(err)
 	}

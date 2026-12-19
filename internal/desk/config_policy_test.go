@@ -27,7 +27,7 @@ func TestConfigPolicyErosion(t *testing.T) {
 }
 
 func TestConfigPolicyMergeSuite(t *testing.T) {
-	build := func(raw string) mergeSuite {
+	build := func(raw string) merge.Suite {
 		t.Helper()
 		t.Setenv("VRN_MERGE_CHECKS", raw)
 		s, err := integrationSuite(t.Context(), gitcheck.Repository{}, gitcheck.Integration{TargetHead: strings.Repeat("a", 40)}, json.RawMessage(`{}`))

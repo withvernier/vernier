@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 )
 
@@ -420,7 +421,7 @@ func TestDecideBatchCrossTaskAtomicAndFailClosed(t *testing.T) {
 	// Valid cross-task batch commits atomically (+1 rev) with idempotent replay.
 	validBody := map[string]any{"command_id": "decide-batch-1", "rev": f.c.Rev, "decisions": []PartDecision{{ID: f.reqA, Verdict: "approve"}, {ID: f.reqB, Verdict: "return", Reason: "  Add summary  "}}}
 	rec := f.postBatch(t, validBody, http.StatusOK)
-	var resp decideBatchResponse
+	var resp transaction.DecideBatchResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode decideBatchResponse: %v", err)
 	}
@@ -471,7 +472,7 @@ func TestDecideBatchHonorsRepoPolicyAndBumpsItemRev(t *testing.T) {
 		t.Fatal(err)
 	}
 	rec := f.postBatch(t, map[string]any{"rev": f.c.Rev, "decisions": []PartDecision{{ID: f.reqA, Verdict: "approve"}, {ID: f.reqB, Verdict: "return", Reason: "Clarify"}}}, http.StatusOK)
-	var resp decideBatchResponse
+	var resp transaction.DecideBatchResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}

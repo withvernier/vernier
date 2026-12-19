@@ -11,6 +11,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/research"
 )
 
@@ -129,7 +130,7 @@ func TestResearchMigration022IdempotentAndConstraints(t *testing.T) {
 		t.Fatal("expected probe_research_cache.sql to report true after migrate")
 	}
 
-	_, trace, err := f.app.migrateWithTrace(t.Context())
+	_, trace, err := migrationsFor(f.app).migrateWithTrace(t.Context())
 	if err != nil {
 		t.Fatalf("idempotent migrateWithTrace failed: %v", err)
 	}
@@ -143,7 +144,7 @@ func TestResearchMigration022IdempotentAndConstraints(t *testing.T) {
 	if _, err := f.app.db.Exec(t.Context(), "DROP TABLE IF EXISTS ctx_next.research_query_cache, ctx_next.research_paper_cache"); err != nil {
 		t.Fatalf("drop research cache tables: %v", err)
 	}
-	_, trace2, err := f.app.migrateWithTrace(t.Context())
+	_, trace2, err := migrationsFor(f.app).migrateWithTrace(t.Context())
 	if err != nil {
 		t.Fatalf("restore migrateWithTrace failed: %v", err)
 	}
@@ -335,7 +336,7 @@ func TestResearchCitationGroundingGateInChiefActionCards(t *testing.T) {
 		t.Fatalf("insert chief turn: %v", err)
 	}
 
-	snap := chiefStateSnapshot{Rev: 1, StateDigest: "sha256:state-research-1"}
+	snap := coordination.ChiefStateSnapshot{Rev: 1, StateDigest: "sha256:state-research-1"}
 	drafts := []coordinator.ActionCardDraft{
 		{
 			Kind:      coordinator.CardKindPlanProposal,
@@ -357,8 +358,8 @@ func TestResearchCitationGroundingGateInChiefActionCards(t *testing.T) {
 		},
 	}
 
-	chief := f.app.chiefEngine()
-	cards, _, rejected, _ := chief.persistActionCards(t.Context(), q, turn.ID, snap, drafts, coordinator.IntakeConfidentialityPublic)
+	chief := f.app.coordination().ChiefEngine()
+	cards, _, rejected, _ := chief.PersistActionCards(t.Context(), q, turn.ID, snap, drafts, coordinator.IntakeConfidentialityPublic)
 	if len(cards) != 1 || cards[0].DedupeKey != "research:grounded:1" {
 		t.Fatalf("expected only grounded card to be persisted, got cards=%+v rejected=%v", cards, rejected)
 	}

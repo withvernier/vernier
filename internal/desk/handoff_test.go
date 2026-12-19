@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"vernier/internal/desk/transaction"
 )
 
 type handoffView struct {
@@ -90,8 +91,8 @@ func TestConsultPreservesRunAndPublicBoundary(t *testing.T) {
 		t.Fatalf("consult altered runs or handoffs: runs=%+v handoffs=%+v", runs, handoffs)
 	}
 	// Consultant has no write rights; original holder retains write rights.
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: start.Run, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "bob", Paths: []string{"reports/csv/a.csv"}}, 400)
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: start.Run, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 200)
+	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: start.Run, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "bob", Paths: []string{"reports/csv/a.csv"}}, 400)
+	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: start.Run, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 200)
 }
 
 func TestHandoffAtomicAcceptRevokesOldRun(t *testing.T) {
@@ -193,13 +194,13 @@ func TestHandoffAtomicAcceptRevokesOldRun(t *testing.T) {
 	}
 
 	// Old run is immediately denied by check-write and submit.
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: run1, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 409)
+	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: run1, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 409)
 	f.post(t, Command{Action: "submit", Task: task, Part: "R1", Run: run1, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice", Body: "stale submit"}, 409)
 
 	// New run enforces both holder and original plan boundaries.
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: run2, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/bob", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 400)
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: run2, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/bob", SHA: head, Holder: "bob", Paths: []string{"outside.txt"}}, 400)
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: run2, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/bob", SHA: head, Holder: "bob", Paths: []string{"reports/csv/a.csv"}}, 200)
+	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: run2, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/bob", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 400)
+	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: run2, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/bob", SHA: head, Holder: "bob", Paths: []string{"outside.txt"}}, 400)
+	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: run2, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/bob", SHA: head, Holder: "bob", Paths: []string{"reports/csv/a.csv"}}, 200)
 
 	// Bob commits within approved scope and submits successfully.
 	outFile := filepath.Join(other, "reports/csv/a.csv")
@@ -278,7 +279,7 @@ func TestHandoffDeclineAndCancelPreserveState(t *testing.T) {
 		if len(runs) != 1 || runs[0].ID != run || runs[0].Holder != "alice" || len(handoffs) != 0 {
 			t.Fatalf("%s altered active run: runs=%+v handoffs=%+v", tc.action, runs, handoffs)
 		}
-		write := writeRequest{
+		write := transaction.WriteRequest{
 			Rev: f.Rev, Run: run, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path,
 			Branch: "feat/one", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"},
 		}

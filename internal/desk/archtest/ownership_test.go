@@ -17,7 +17,7 @@ func TestDeskRootOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 	files := token.NewFileSet()
-	count := 0
+	count, methods := 0, 0
 	for _, entry := range entries {
 		name := entry.Name()
 		if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
@@ -35,6 +35,15 @@ func TestDeskRootOwnership(t *testing.T) {
 			}
 		}
 		for _, decl := range file.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv != nil {
+				recv := fn.Recv.List[0].Type
+				if ptr, ok := recv.(*ast.StarExpr); ok {
+					recv = ptr.X
+				}
+				if isIdent(recv, "App") {
+					methods++
+				}
+			}
 			vars, ok := decl.(*ast.GenDecl)
 			if !ok || vars.Tok != token.VAR {
 				continue
@@ -56,7 +65,10 @@ func TestDeskRootOwnership(t *testing.T) {
 			})
 		}
 	}
-	const maxRootFiles = 80
+	const maxRootFiles, maxAppMethods = 15, 30
+	if methods > maxAppMethods {
+		t.Errorf("Desk has %d App methods, budget %d. Bind behavior to the service that owns its state.", methods, maxAppMethods)
+	}
 	if count > maxRootFiles {
 		t.Errorf("Desk has %d implementation files, budget %d. Place new service code in its domain package.", count, maxRootFiles)
 	}

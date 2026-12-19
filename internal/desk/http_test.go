@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"vernier/internal/desk/events"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/google/go-cmp/cmp"
@@ -510,7 +511,7 @@ func TestStrictUnknownFieldsAndErrorMapping(t *testing.T) {
 
 func assertAPISSEAllowlistAndOperatorSession(t *testing.T) {
 	t.Helper()
-	sseApp := &App{broker: newEventBroker(time.Hour)}
+	sseApp := &App{stream: events.WithBroker(events.NewEventBroker(time.Hour))}
 	var sseSrv *httptest.Server
 	sseSrv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		sseApp.Handler(strings.TrimPrefix(sseSrv.URL, "http://")).ServeHTTP(w, r)

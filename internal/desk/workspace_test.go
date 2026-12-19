@@ -12,6 +12,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/desk/workspace"
 	"vernier/internal/gitcheck"
 )
@@ -39,7 +40,7 @@ func TestWorkspaceEditorThroughDesk(t *testing.T) {
 		}
 	}
 	git("worktree", "add", "-b", branch, root, "main")
-	var started actionResult
+	var started transaction.Result
 	f.mustOperatorJSON(t, http.MethodPost, "/api/action", Command{Action: "start", Task: task, Part: "R1", Root: root, Branch: branch, SHA: head, Holder: "sol", Rev: f.currentRev(t)}, &started)
 
 	editor := filepath.Join(temp, "editor")

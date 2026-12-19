@@ -22,6 +22,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen/metricsdb"
 	"vernier/internal/desk/observability"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/skills"
 )
 
@@ -30,7 +31,7 @@ func TestMigration021OptimizationMetricsUpgradeAndIdempotency(t *testing.T) {
 	pool, _ := initTempPGPool(t, "ctx-mig-021-")
 	app := &App{db: pool}
 
-	_, trace, err := app.migrateWithTrace(ctx)
+	_, trace, err := migrationsFor(app).migrateWithTrace(ctx)
 	if err != nil {
 		t.Fatalf("fresh migrateWithTrace failed: %v", err)
 	}
@@ -53,7 +54,7 @@ func TestMigration021OptimizationMetricsUpgradeAndIdempotency(t *testing.T) {
 			DROP COLUMN IF EXISTS skill_sha,
 			DROP COLUMN IF EXISTS status;
 	`)
-	_, traceUp, err := app.migrateWithTrace(ctx)
+	_, traceUp, err := migrationsFor(app).migrateWithTrace(ctx)
 	if err != nil {
 		t.Fatalf("upgrade migrateWithTrace failed: %v", err)
 	}
@@ -129,7 +130,7 @@ func TestOptimizationMetricsEndToEndFPYCycleTimeEconomicsFrictionAndSkills(t *te
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-opt-e2e-")
 	app := &App{db: pool, project: "vernier-test"}
-	if _, err := app.migrate(ctx); err != nil {
+	if _, err := migrationsFor(app).migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	h := app.Handler(testHost)
@@ -238,7 +239,7 @@ func TestOTelGenAIJSONLExportAndCLIMetrics(t *testing.T) {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-otel-cli-")
 	app := &App{db: pool, project: "vernier-otel"}
-	if _, err := app.migrate(ctx); err != nil {
+	if _, err := migrationsFor(app).migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	mq := metricsdb.New(pool)
@@ -325,7 +326,7 @@ func TestSupervisorFinalizeDispatchTelemetryNoDoubleCount(t *testing.T) {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-sup-tel-")
 	app := &App{db: pool, project: "vernier-sup"}
-	if _, err := app.migrate(ctx); err != nil {
+	if _, err := migrationsFor(app).migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	var dispatchID int64
@@ -333,10 +334,9 @@ func TestSupervisorFinalizeDispatchTelemetryNoDoubleCount(t *testing.T) {
 		t.Fatalf("insert dispatch: %v", err)
 	}
 
-	sup := &DeskCoordinatorSupervisor{app: app, active: make(map[int64]*activeDispatch)}
+	sup := NewDeskCoordinatorSupervisor(app)
 	profile := coordinator.RunnerProfile{Label: "Claude", Binary: "claude", Parser: coordinator.ParserClaudeJSONL}
-	dt := sup.attachDispatchTelemetry(CoordinatorDispatch{ID: dispatchID, TaskKey: "VRN-388", PartKey: "R1", ProfileID: "claude"}, profile, 42)
-	ad := &activeDispatch{id: dispatchID, taskKey: "VRN-388", partKey: "R1", workRunID: 42, telemetry: dt}
+	ad := sup.TrackDispatch(coordination.CoordinatorDispatch{ID: dispatchID, TaskKey: "VRN-388", PartKey: "R1", ProfileID: "claude"}, profile, 42)
 
 	parser := coordinator.NewLineParser(coordinator.ParserClaudeJSONL)
 	var sessionRec atomic.Bool
@@ -345,10 +345,10 @@ func TestSupervisorFinalizeDispatchTelemetryNoDoubleCount(t *testing.T) {
 		`{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"step"}],"usage":{"input_tokens":500,"cache_read_input_tokens":200,"output_tokens":90}}}`,
 		`{"type":"result","subtype":"success","is_error":false,"total_cost_usd":0.025,"usage":{"input_tokens":500,"cache_read_input_tokens":200,"cache_creation_input_tokens":40,"output_tokens":90}}`,
 	} {
-		sup.handleDispatchEvent(ad, dispatchID, "", &sessionRec, parser.ParseLine(coordinator.StreamStdout, line))
+		sup.HandleDispatchEvent(ad, dispatchID, "", &sessionRec, parser.ParseLine(coordinator.StreamStdout, line))
 	}
 	now := time.Now().UTC()
-	sup.finalizeDispatchTelemetry(ad, coordinator.RunResult{StartedAt: now.Add(-3 * time.Second), EndedAt: now, ExitCode: 0}, coordinator.DispatchCompleted, "")
+	sup.FinalizeDispatchTelemetry(ad, coordinator.RunResult{StartedAt: now.Add(-3 * time.Second), EndedAt: now, ExitCode: 0}, coordinator.DispatchCompleted, "")
 
 	var gotSkillSHA string
 	if err := pool.QueryRow(ctx, `SELECT skill_sha FROM ctx_next.coordinator_dispatch WHERE id = $1`, dispatchID).Scan(&gotSkillSHA); err != nil {
@@ -388,7 +388,7 @@ func TestOptimizationMetricsReturnCodesAndStageLatencies(t *testing.T) {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-opt-ret-")
 	app := &App{db: pool, project: "vernier-test"}
-	if _, err := app.migrate(ctx); err != nil {
+	if _, err := migrationsFor(app).migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	base := time.Now().UTC().Add(-2 * time.Hour)
@@ -431,11 +431,11 @@ func TestOptimizationMetricsReturnCodesAndStageLatencies(t *testing.T) {
 	seedTask("55555555-5555-5555-5555-555555555505", "T5", "sha5", 90*time.Second, 100*time.Second, 45*time.Second, 0, "Проверка изменила файлы [l4_dirty_eval: dirty_files=a.go]")
 	seedTask("55555555-5555-5555-5555-555555555506", "T6", "sha6", 110*time.Second, 120*time.Second, 55*time.Second, 0, "Уточнить обработку ошибок")
 
-	day, err := app.metrics().DaySummary(ctx)
+	day, err := reportsFor(app).Metrics.DaySummary(ctx)
 	if err != nil {
 		t.Fatalf("buildDaySummary: %v", err)
 	}
-	opt, err := app.metrics().Optimization(ctx, "7d")
+	opt, err := reportsFor(app).Metrics.Optimization(ctx, "7d")
 	if err != nil {
 		t.Fatalf("buildOptimizationMetrics: %v", err)
 	}

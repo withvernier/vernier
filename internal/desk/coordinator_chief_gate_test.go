@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"vernier/internal/desk/coord"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 func TestChiefPendingControlLevels(t *testing.T) {
@@ -12,10 +13,10 @@ func TestChiefPendingControlLevels(t *testing.T) {
 		level  string
 		a1, a2 bool
 	}{
-		{ControlLevelA0, false, false},
-		{ControlLevelA1, true, false},
-		{ControlLevelA2, true, true},
-		{ControlLevelA4, true, true},
+		{coordination.ControlLevelA0, false, false},
+		{coordination.ControlLevelA1, true, false},
+		{coordination.ControlLevelA2, true, true},
+		{coordination.ControlLevelA4, true, true},
 		{"a3", false, false},
 		{"unknown", false, false},
 	} {
@@ -27,7 +28,7 @@ func TestChiefPendingControlLevels(t *testing.T) {
 		}
 	}
 	for _, invalid := range []string{"", "{", `{"tasks":true}`} {
-		if got := coord.PendingDecisions(t.Context(), []byte(invalid), ControlLevelA4, nil); got != nil {
+		if got := coord.PendingDecisions(t.Context(), []byte(invalid), coordination.ControlLevelA4, nil); got != nil {
 			t.Errorf("malformed snapshot %q: %+v", invalid, got)
 		}
 	}

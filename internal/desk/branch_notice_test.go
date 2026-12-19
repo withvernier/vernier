@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"vernier/internal/desk/orchestration/integration"
 )
 
 func TestBranchNoticeGroupsRechecksAndIgnoresStalePairs(t *testing.T) {
@@ -27,17 +29,17 @@ func TestBranchNoticeGroupsRechecksAndIgnoresStalePairs(t *testing.T) {
 	stalePair := r.CheckDivergence(ctx, "", c.Branch, "")
 	f.git("commit", "--allow-empty", "-m", "next")
 	f.git("switch", c.Branch)
-	if err := f.app.recordConflict(ctx, watchedBranch{c.Task, c.Branch}, stalePair); err != nil {
+	if err := f.app.mergeService().RecordConflict(ctx, integration.WatchedBranch{Task: c.Task, Branch: c.Branch}, stalePair); err != nil {
 		t.Fatal(err)
 	}
 	f.read(t)
 	if len(f.Letters) != 0 {
 		t.Fatal("obsolete warning")
 	}
-	seen := map[watchedBranch]branchPair{}
+	seen := map[integration.WatchedBranch]integration.BranchPair{}
 	poll := func() {
 		t.Helper()
-		if err := f.app.checkBranches(ctx, seen); err != nil {
+		if err := f.app.mergeService().CheckBranches(ctx, seen); err != nil {
 			t.Fatal(err)
 		}
 		f.read(t)

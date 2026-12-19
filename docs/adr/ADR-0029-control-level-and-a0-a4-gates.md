@@ -22,7 +22,7 @@ Earlier Vernier specifications introduced two distinct `L*` scales that collided
 
 Reusing `L0..L2` for both context depth and approval gates created persistent ambiguity for human operators and coding agents alike (for example, confusing an `L1` context slice with an `L1` clarification blocker).
 
-At the same time, the initial Autonomy Dial (`strict`, `semi_auto`, `green_autopilot` in [ADR-0024](ADR-0024-agent-dx-and-risk-proportional-autonomy.md) and `internal/desk/autonomy.go`) exposed three operational limitations as fleet concurrency grew:
+At the same time, the initial Autonomy Dial (`strict`, `semi_auto`, `green_autopilot` in [ADR-0024](ADR-0024-agent-dx-and-risk-proportional-autonomy.md) and `internal/desk/coord/autonomy.go`) exposed three operational limitations as fleet concurrency grew:
 
 1. **No safe delegation path for routine clarifications (`A1`):** worker questions (`ask`) and low-risk internal proposals always blocked on human input, even when a worker supplied a clear recommended option and Chief Coordinator already held full project context.
 2. **Opaque deterministic auto-accept (`system:green_autopilot`):** automatic approvals operated silently outside Chief Coordinator's visible decision stream and lacked a dedicated reversal path (`override`) for delegated `A1`/`A2` decisions with immediate worker notification.
@@ -105,7 +105,7 @@ Rather than silently auto-accepting tasks behind the operator's back, Vernier ro
    - Every card includes verifiable `rationale` references (task/request/letter/commit/evidence IDs), zero raw LLM confidence percentages ([ADR-0012](ADR-0012-risk-proportional-decision-cockpit.md)), and an explicit stance on any worker recommendation: Chief may **agree** (`followed_recommendation = true`), **override** (`followed_recommendation = false`), or **escalate** to the Operator.
 4. **Always-Persist, Server-Verified Execution (`EvaluateControlGate`):**
    - Desk **always** persists every valid `gate_decision` Action Card into `coordinator_action_card` before checking delegation eligibility, guaranteeing 100% visibility regardless of outcome.
-   - Desk then evaluates `EvaluateControlGate` (`internal/desk/autonomy.go`) exclusively from authoritative server state (PostgreSQL rows, `AssessRisk` / `result_risk`, `internal/desk/riskpath`, active taint table, Evaluator `ScenarioEvidence` + `tree_sha`, `test-guard`, `reflexion`, `erosion`, `merge_checks`, `dirty_paths`, and `diff_loc`). LLM self-reported `risk_level` or prose claims are **never** trusted to bypass a gate.
+   - Desk then evaluates `EvaluateControlGate` (`internal/desk/coord/autonomy.go`) exclusively from authoritative server state (PostgreSQL rows, `AssessRisk` / `result_risk`, `internal/desk/riskpath`, active taint table, Evaluator `ScenarioEvidence` + `tree_sha`, `test-guard`, `reflexion`, `erosion`, `merge_checks`, `dirty_paths`, and `diff_loc`). LLM self-reported `risk_level` or prose claims are **never** trusted to bypass a gate.
    - **Allowed path:**
      - Desk executes the domain command under `actor = "coordinator:chief"` (validated by the PostgreSQL `validate_answer()` trigger updated in migration 028).
      - For `A1` and `A2`, the card transitions to status `auto_executed`. For `A4`, the merge enters the veto window with status `veto_pending` and executes only if unvetoed when the window expires.
@@ -120,7 +120,7 @@ Rather than silently auto-accepting tasks behind the operator's back, Vernier ro
 ### 4. Full Visibility, Reversibility, and Trust Calibration
 
 1. **Operator-Only Top-Bar Control Level Switcher:**
-   - The Sliding Desk top bar (`ui-desk`, `ui-kit`, `macos-shell`) exposes a compact 4-segment Control Level selector (`A0 | A1 | A2 | A4`) backed by `GET /api/coordinator/autonomy` and `PUT /api/coordinator/autonomy` (`internal/desk/api_coordinator.go`).
+   - The Sliding Desk top bar (`ui-desk`, `ui-kit`, `macos-shell`) exposes a compact 4-segment Control Level selector (`A0 | A1 | A2 | A4`) backed by `GET /api/coordinator/autonomy` and `PUT /api/coordinator/autonomy` (`internal/desk/orchestration/coordination/api_coordinator.go`).
    - Mutating `control_level`, `audit_sample_pct`, or `merge_veto_seconds` is strictly Operator-only; agent and connector tokens receive `403 Forbidden`.
    - Hover/popover details explicitly display that `A3` is permanently locked to the human Operator.
 2. **Inline Chat Cards and Stream/EntitySheet Attribution:**

@@ -12,6 +12,7 @@ import (
 	"slices"
 	"sync/atomic"
 	"testing"
+	"vernier/internal/desk/transaction"
 )
 
 type questionView struct {
@@ -85,9 +86,9 @@ func postFeature(h http.Handler, cmd Command) *httptest.ResponseRecorder {
 	return rec
 }
 
-func acceptedAction(t *testing.T, rec *httptest.ResponseRecorder) actionResult {
+func acceptedAction(t *testing.T, rec *httptest.ResponseRecorder) transaction.Result {
 	t.Helper()
-	var result actionResult
+	var result transaction.Result
 	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
 		t.Fatalf("action failed: HTTP %d: %s", rec.Code, rec.Body)
 	}
@@ -132,9 +133,9 @@ func featureProject(t *testing.T, server string) *App {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		app.StopCoordinatorChief()
-		app.StopCoordinatorIntake()
-		app.StopCoordinator()
+		app.coordination().StopCoordinatorChief()
+		app.coordination().StopCoordinatorIntake()
+		app.coordination().StopCoordinator()
 		app.Close()
 	})
 	return app

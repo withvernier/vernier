@@ -13,6 +13,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 func TestCoordinatorChiefRejectsBareHexAndFabricatedReferences(t *testing.T) {
@@ -22,14 +23,14 @@ func TestCoordinatorChiefRejectsBareHexAndFabricatedReferences(t *testing.T) {
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("refresh = %d %s", statusRec.Code, statusRec.Body.String())
 	}
-	var coordStatus CoordinatorStatusResponse
+	var coordStatus coordination.CoordinatorStatusResponse
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &coordStatus); err != nil || len(coordStatus.Dispatches) == 0 {
 		t.Fatalf("expected pending dispatch for %s, got %+v err=%v", taskKey, coordStatus, err)
 	}
 	dispatchID := coordStatus.Dispatches[0].ID
 
 	// Resolve real HEAD commit SHA from fixture repo.
-	out, err := exec.CommandContext(t.Context(), "git", "-C", f.app.chiefEngine().projectWorkDir(), "rev-parse", "HEAD").Output()
+	out, err := exec.CommandContext(t.Context(), "git", "-C", f.app.coordination().ChiefEngine().ProjectWorkDir(), "rev-parse", "HEAD").Output()
 	if err != nil {
 		t.Fatalf("git rev-parse HEAD: %v", err)
 	}
@@ -47,7 +48,7 @@ func TestCoordinatorChiefRejectsBareHexAndFabricatedReferences(t *testing.T) {
 
 	// 2. persistActionCards rejects fabricated task, dispatch, and commit refs,
 	//    while accepting a high-risk card with real DB + Git references.
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(context.Context, coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(context.Context, coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-ref-guard",
 			Output: chiefVrnActionsOutput("Проверка ссылок", false, []coordinator.ActionCardDraft{
@@ -123,7 +124,7 @@ func TestRouteRecoveryActionContour3Returns400OnInvalidPayloadOrAction(t *testin
 	}
 
 	// 2. End-to-end HTTP check: unknown action in recovery_action card -> 400 Bad Request, card remains pending.
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(context.Context, coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(context.Context, coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-recovery-400",
 			Output: chiefVrnActionsOutput("Неизвестный recovery_action", false, []coordinator.ActionCardDraft{{
@@ -141,7 +142,7 @@ func TestRouteRecoveryActionContour3Returns400OnInvalidPayloadOrAction(t *testin
 	}
 	cardID := wakeResp.Cards[0].ID
 
-	rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardID), CoordinatorCardDecideRequest{
+	rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: wakeResp.StateDigest,
 	})
 	if rec.Code != http.StatusBadRequest {
@@ -156,7 +157,7 @@ func pendingPair(t *testing.T, maxParallel int) (*coordTestFixture, []int64) {
 	f := newCoordinatorFixture(t)
 	f.createApprovedTask(t, "P1 · task A", []string{"pkg/a.go"})
 	f.createApprovedTask(t, "P1 · task B", []string{"pkg/b.go"})
-	status, err := f.app.coordinatorEngine().updateMode(t.Context(), CoordinatorModeRequest{Mode: coordinator.ModeSuggest, MaxParallel: &maxParallel})
+	status, err := f.app.coordination().CoordinatorEngine().UpdateMode(t.Context(), coordination.CoordinatorModeRequest{Mode: coordinator.ModeSuggest, MaxParallel: &maxParallel})
 	if err != nil || status.ReadyCount != 2 || status.ActiveCount != 0 {
 		t.Fatalf("expected two pending dispatches: %+v, %v", status, err)
 	}
@@ -180,7 +181,7 @@ func TestCoordinatorApproveBatchRejectsBeforeLaunch(t *testing.T) {
 			case "duplicate id":
 				ids[1] = ids[0]
 			}
-			rec := f.doOperator(t, http.MethodPost, approveDispatchesPath, CoordinatorApproveRequest{IDs: ids, ProfileID: "codex"})
+			rec := f.doOperator(t, http.MethodPost, approveDispatchesPath, coordination.CoordinatorApproveRequest{IDs: ids, ProfileID: "codex"})
 			after := f.getStatus(t)
 			if rec.Code != tc.code || f.sup.startedCount() != 0 || after.ActiveCount != 0 || after.ReadyCount != 2 {
 				t.Fatalf("HTTP %d %s, started=%d active=%d ready=%d", rec.Code, rec.Body.String(), f.sup.startedCount(), after.ActiveCount, after.ReadyCount)
@@ -195,7 +196,7 @@ type mixedLaunchSupervisor struct {
 	failID int64
 }
 
-func (s mixedLaunchSupervisor) StartDispatch(ctx context.Context, d CoordinatorDispatch, _ coordinator.RunnerProfile) error {
+func (s mixedLaunchSupervisor) StartDispatch(ctx context.Context, d coordination.CoordinatorDispatch, _ coordinator.RunnerProfile) error {
 	if d.ID == s.failID {
 		return errors.New("runner unavailable")
 	}
@@ -205,9 +206,9 @@ func (s mixedLaunchSupervisor) StartDispatch(ctx context.Context, d CoordinatorD
 
 func TestCoordinatorApproveBatchReturnsActualOutcomes(t *testing.T) {
 	f, ids := pendingPair(t, 2)
-	f.app.SetCoordinatorSupervisor(mixedLaunchSupervisor{f.sup, dbgen.New(f.app.db), ids[1]})
-	var result CoordinatorDispatchesResponse
-	f.mustOperatorJSON(t, http.MethodPost, approveDispatchesPath, CoordinatorApproveRequest{IDs: ids, ProfileID: "codex"}, &result)
+	f.app.coordination().SetCoordinatorSupervisor(mixedLaunchSupervisor{f.sup, dbgen.New(f.app.db), ids[1]})
+	var result coordination.CoordinatorDispatchesResponse
+	f.mustOperatorJSON(t, http.MethodPost, approveDispatchesPath, coordination.CoordinatorApproveRequest{IDs: ids, ProfileID: "codex"}, &result)
 	rows := result.Dispatches
 	if len(rows) != 2 || rows[0].ID != ids[0] || rows[0].Status != coordinator.DispatchRunning ||
 		rows[1].ID != ids[1] || rows[1].Status != coordinator.DispatchFailed || rows[1].ErrorMessage != "runner unavailable" {
@@ -217,11 +218,11 @@ func TestCoordinatorApproveBatchReturnsActualOutcomes(t *testing.T) {
 
 func TestCoordinatorApproveBatchConcurrentLastSlot(t *testing.T) {
 	f, ids := pendingPair(t, 1)
-	c := f.app.coordinatorEngine()
+	c := f.app.coordination().CoordinatorEngine()
 	results := make(chan error, len(ids))
 	for _, id := range ids {
 		go func() {
-			_, err := c.approveDispatches(t.Context(), []int64{id}, "codex")
+			_, err := c.ApproveDispatches(t.Context(), []int64{id}, "codex")
 			results <- err
 		}()
 	}
@@ -236,7 +237,7 @@ type cancelLaunchSupervisor struct {
 	cancel context.CancelFunc
 }
 
-func (s cancelLaunchSupervisor) StartDispatch(ctx context.Context, d CoordinatorDispatch, p coordinator.RunnerProfile) error {
+func (s cancelLaunchSupervisor) StartDispatch(ctx context.Context, d coordination.CoordinatorDispatch, p coordinator.RunnerProfile) error {
 	s.cancel()
 	return s.stubCoordinatorSupervisor.StartDispatch(ctx, d, p)
 }
@@ -245,8 +246,8 @@ func TestCoordinatorApproveBatchCancellationReleasesUnusedSlots(t *testing.T) {
 	f, ids := pendingPair(t, 2)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	f.app.SetCoordinatorSupervisor(cancelLaunchSupervisor{f.sup, cancel})
-	rows, err := f.app.coordinatorEngine().approveDispatches(ctx, ids, "codex")
+	f.app.coordination().SetCoordinatorSupervisor(cancelLaunchSupervisor{f.sup, cancel})
+	rows, err := f.app.coordination().CoordinatorEngine().ApproveDispatches(ctx, ids, "codex")
 	if err != nil || len(rows) != 2 || rows[0].Status != coordinator.DispatchQueued ||
 		rows[1].Status != coordinator.DispatchFailed || f.sup.startedCount() != 1 || f.getStatus(t).ActiveCount != 1 {
 		t.Fatalf("unreported start or stranded reservation: %+v, %v", rows, err)

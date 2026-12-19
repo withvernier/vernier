@@ -237,14 +237,14 @@ func TestDiffCommentsDecideParts(t *testing.T) {
 func TestDiffCommentsMigrationUpgradeOnV4DB(t *testing.T) {
 	pool, _ := initTempPGPool(t, "ctx-mig-diffcomments-")
 	app := &App{db: pool}
-	if _, _, err := app.migrateWithTrace(t.Context()); err != nil {
+	if _, _, err := migrationsFor(app).migrateWithTrace(t.Context()); err != nil {
 		t.Fatalf("initial migrate: %v", err)
 	}
 	// Simulate an already-v4 DB created prior to 017_review_diff_comments.sql.
 	if _, err := pool.Exec(t.Context(), "DROP TABLE ctx_next.review_diff_comment"); err != nil {
 		t.Fatal(err)
 	}
-	_, trace, err := app.migrateWithTrace(t.Context())
+	_, trace, err := migrationsFor(app).migrateWithTrace(t.Context())
 	if err != nil {
 		t.Fatalf("upgrade migrate: %v", err)
 	}
@@ -262,7 +262,7 @@ func TestDiffCommentsMigrationUpgradeOnV4DB(t *testing.T) {
 		t.Fatalf("expected review_diff_comment to exist after upgrade, exists=%v err=%v", exists, err)
 	}
 	// Repeat migrate must not re-apply 017_review_diff_comments.sql.
-	_, trace2, err := app.migrateWithTrace(t.Context())
+	_, trace2, err := migrationsFor(app).migrateWithTrace(t.Context())
 	if err != nil {
 		t.Fatalf("repeat migrate: %v", err)
 	}

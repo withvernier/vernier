@@ -59,7 +59,7 @@ func TestPreparedCommitPlan(t *testing.T) {
 	foreign := App{db: f.app.db}
 	foreign.project = "other"
 	foreign.repos = map[string]gitcheck.Repository{"other": {Key: "other", Path: repo.Path, Branch: repo.Branch}}
-	if _, err := foreign.checkPreparedCommit(t.Context(), &planCheckInput{ID: request, Plan: 1, Part: 1, Ref: ref, Base: base, SHA: tip}); err == nil {
+	if _, err := checkPreparedCommit(&foreign, t.Context(), &planCheckInput{ID: request, Plan: 1, Part: 1, Ref: ref, Base: base, SHA: tip}); err == nil {
 		t.Fatal("foreign project")
 	}
 	cmd.Replace = true
@@ -71,9 +71,9 @@ func TestPreparedCommitPlan(t *testing.T) {
 func TestPlanDiff(t *testing.T) {
 	f := newMergeFixture(t)
 	// Join background readers before testing the same request under a different project.
-	f.app.StopCoordinatorChief()
-	f.app.StopCoordinatorIntake()
-	f.app.StopCoordinator()
+	f.app.coordination().StopCoordinatorChief()
+	f.app.coordination().StopCoordinatorIntake()
+	f.app.coordination().StopCoordinator()
 	get := func(id int64, want int) string {
 		t.Helper()
 		req := httptest.NewRequest("GET", fmt.Sprintf("%s/api/plan-diff/%d", origin, id), nil)

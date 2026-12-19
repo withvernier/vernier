@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/rag"
 )
 
@@ -68,7 +69,7 @@ func setupRAGFixture(t *testing.T) ragFixture {
 	t.Helper()
 	pool, _ := initTempPGPool(t, "ctx-rag-")
 	app := &App{db: pool, authRoot: t.TempDir()}
-	if _, _, err := app.migrateWithTrace(t.Context()); err != nil {
+	if _, _, err := migrationsFor(app).migrateWithTrace(t.Context()); err != nil {
 		t.Fatalf("migrateWithTrace: %v", err)
 	}
 	// Deterministic offline embedder by default so tests never depend on host Ollama.
@@ -263,7 +264,7 @@ func TestRAGEndToEndIndexSearchHybridBackfillReadAndTaint(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reindex 1: %d %s", rec.Code, rec.Body.String())
 	}
-	var idx1 ragReindexResponse
+	var idx1 knowledge.RAGReindexResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &idx1); err != nil {
 		t.Fatalf("decode reindex 1: %v", err)
 	}
@@ -276,7 +277,7 @@ func TestRAGEndToEndIndexSearchHybridBackfillReadAndTaint(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reindex 2: %d %s", rec.Code, rec.Body.String())
 	}
-	var idx2 ragReindexResponse
+	var idx2 knowledge.RAGReindexResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &idx2)
 	if idx2.IndexedDocs != 0 || idx2.SkippedUnchanged != 3 {
 		t.Fatalf("expected 3 skipped_unchanged on second reindex, got %+v", idx2)
@@ -312,7 +313,7 @@ func verifyRAGHybridBackfillAndSearch(t *testing.T, f ragFixture) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reindex backfill: %d %s", rec.Code, rec.Body.String())
 	}
-	var idx3 ragReindexResponse
+	var idx3 knowledge.RAGReindexResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &idx3)
 	if idx3.Mode != "hybrid" || idx3.SkippedUnchanged != 3 || idx3.EmbeddedChunks < 3 || embedCalls.Load() == 0 {
 		t.Fatalf("expected hybrid backfill of unembedded chunks, got %+v (embedCalls=%d)", idx3, embedCalls.Load())

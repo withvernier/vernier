@@ -9,11 +9,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"vernier/internal/desk/transaction"
 
 	"github.com/google/go-cmp/cmp"
 )
 
-func (f *projectFixture) preflight(t *testing.T, in writeRequest, want int) bool {
+func (f *projectFixture) preflight(t *testing.T, in transaction.WriteRequest, want int) bool {
 	t.Helper()
 	before := f.snapshot
 	raw, err := json.Marshal(in)
@@ -67,20 +68,20 @@ func TestWriteCheckTwoWorktrees(t *testing.T) {
 	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
 	head := f.git("rev-parse", "HEAD")
 	start := Command{Action: "start", Task: task, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: head}
-	csv := writeRequest{Task: task, Part: start.Part, Repo: repo.Key, Plan: 1, Root: repo.Path, Branch: start.Branch, SHA: head, Paths: []string{"reports/csv/x.csv"}}
+	csv := transaction.WriteRequest{Task: task, Part: start.Part, Repo: repo.Key, Plan: 1, Root: repo.Path, Branch: start.Branch, SHA: head, Paths: []string{"reports/csv/x.csv"}}
 	csv.Run = criticalAccept(t, &f.client, start).Run
 	start.Part, start.Root, start.Branch = "R3", other, "feat/two"
 	f.post(t, start, 400)
 	start.Part = "R2"
-	excel := writeRequest{Task: task, Part: start.Part, Repo: repo.Key, Plan: 1, Root: other, Branch: start.Branch, SHA: head, Paths: []string{"reports/csv-old/x.xlsx"}}
+	excel := transaction.WriteRequest{Task: task, Part: start.Part, Repo: repo.Key, Plan: 1, Root: other, Branch: start.Branch, SHA: head, Paths: []string{"reports/csv-old/x.xlsx"}}
 	excel.Run = criticalAccept(t, &f.client, start).Run
 	excel.Rev, csv.Rev = f.Rev, f.Rev
 	f.preflight(t, excel, 200)
-	for _, alter := range []func(*writeRequest){
-		func(q *writeRequest) { q.Root = repo.Path }, func(q *writeRequest) { q.Branch = csv.Branch },
-		func(q *writeRequest) { q.Repo = "foreign" }, func(q *writeRequest) { q.SHA = "other" },
-		func(q *writeRequest) { q.Paths = []string{q.Paths[0], "reports/csv/renamed"} },
-		func(q *writeRequest) { q.Paths = []string{"reports/csv-old/../csv/x.csv"} },
+	for _, alter := range []func(*transaction.WriteRequest){
+		func(q *transaction.WriteRequest) { q.Root = repo.Path }, func(q *transaction.WriteRequest) { q.Branch = csv.Branch },
+		func(q *transaction.WriteRequest) { q.Repo = "foreign" }, func(q *transaction.WriteRequest) { q.SHA = "other" },
+		func(q *transaction.WriteRequest) { q.Paths = []string{q.Paths[0], "reports/csv/renamed"} },
+		func(q *transaction.WriteRequest) { q.Paths = []string{"reports/csv-old/../csv/x.csv"} },
 	} {
 		bad := excel
 		alter(&bad)
@@ -93,7 +94,7 @@ func TestWriteCheckTwoWorktrees(t *testing.T) {
 	bad.Run = csv.Run
 	f.preflight(t, bad, 409)
 
-	write := func(q writeRequest, body string) {
+	write := func(q transaction.WriteRequest, body string) {
 		t.Helper()
 		path := filepath.Join(q.Root, q.Paths[0])
 		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -106,7 +107,7 @@ func TestWriteCheckTwoWorktrees(t *testing.T) {
 	write(excel, "before")
 	ask := criticalAccept(t, &f.client, Command{Action: "critical", Task: task, Plan: 1, Part: "R2", Change: "Excel format", Body: "Update importer"})
 	f.preflight(t, excel, 409)
-	attempt := func(q writeRequest, want int) {
+	attempt := func(q transaction.WriteRequest, want int) {
 		t.Helper()
 		q.Rev = f.Rev
 		if f.preflight(t, q, want) {
@@ -117,7 +118,7 @@ func TestWriteCheckTwoWorktrees(t *testing.T) {
 	attempt(csv, 200)
 	f.post(t, Command{Action: "receive", ID: ask.Letter, Task: task, Title: "Re: Excel", Body: "OK", Sender: "Reviewer"}, 200)
 	attempt(excel, 400)
-	assertBody := func(q writeRequest, want string) {
+	assertBody := func(q transaction.WriteRequest, want string) {
 		t.Helper()
 		raw, err := os.ReadFile(filepath.Join(q.Root, q.Paths[0]))
 		if err != nil || string(raw) != want {
@@ -162,7 +163,7 @@ func TestWriteScopeSubmissionAndReapproval(t *testing.T) {
 		f.git("commit", "-m", "test: "+part)
 		cmd.SHA = f.git("rev-parse", "HEAD")
 		if i == 2 {
-			f.preflight(t, writeRequest{Rev: f.Rev, Task: task, Part: part, Plan: 1, Repo: repo.Key, Root: repo.Path, Branch: cmd.Branch, SHA: cmd.SHA, Run: cmd.Run, Paths: []string{file}}, 400)
+			f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Task: task, Part: part, Plan: 1, Repo: repo.Key, Root: repo.Path, Branch: cmd.Branch, SHA: cmd.SHA, Run: cmd.Run, Paths: []string{file}}, 400)
 			f.post(t, cmd, 400)
 			break
 		}
@@ -261,8 +262,8 @@ func TestWriteCheckRevokedAfterHandoff(t *testing.T) {
 	offer := criticalAccept(t, &f.client, Command{Action: "handoff_offer", Task: task, Run: oldRun, Part: "R1", Holder: "alice", Recipient: "bob", Root: repo.Path, Branch: "feat/one", SHA: head})
 	newRun := criticalAccept(t, &f.client, Command{Action: "handoff_accept", Task: task, Handoff: offer.Handoff, Holder: "bob", Accept: true, Root: other, Branch: "feat/two", SHA: head}).Run
 
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: oldRun, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 409)
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: newRun, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/two", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 400)
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: newRun, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/two", SHA: head, Holder: "bob", Paths: []string{"other/file.txt"}}, 400)
-	f.preflight(t, writeRequest{Rev: f.Rev, Run: newRun, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/two", SHA: head, Holder: "bob", Paths: []string{"reports/csv/a.csv"}}, 200)
+	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: oldRun, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 409)
+	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: newRun, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/two", SHA: head, Holder: "alice", Paths: []string{"reports/csv/a.csv"}}, 400)
+	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: newRun, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/two", SHA: head, Holder: "bob", Paths: []string{"other/file.txt"}}, 400)
+	f.preflight(t, transaction.WriteRequest{Rev: f.Rev, Run: newRun, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: other, Branch: "feat/two", SHA: head, Holder: "bob", Paths: []string{"reports/csv/a.csv"}}, 200)
 }

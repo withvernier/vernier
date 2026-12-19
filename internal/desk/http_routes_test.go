@@ -309,14 +309,14 @@ func TestHTTPRegistryEndpoint(t *testing.T) {
 	a := &App{project: "demo", repos: map[string]gitcheck.Repository{"demo": {Path: root}}}
 	request := httptest.NewRequest(http.MethodGet, httpRegistryPath+"?dir=other", nil)
 	w := httptest.NewRecorder()
-	a.handleHTTPRegistry(w, request)
+	handleHTTPRegistry(a, w, request)
 	var reg openspec.HTTPRegistry
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reg) != nil || len(reg.Routes) != 1 || reg.Routes[0].Path != "/ready" {
 		t.Fatal(w.Code, w.Body.String())
 	}
 	a.project = "missing"
 	w = httptest.NewRecorder()
-	a.handleHTTPRegistry(w, request)
+	handleHTTPRegistry(a, w, request)
 	if w.Code != 404 {
 		t.Fatal(w.Code)
 	}

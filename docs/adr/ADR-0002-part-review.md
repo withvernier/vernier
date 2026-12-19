@@ -36,7 +36,7 @@ CSV уже принят, для Excel меняется правило округ
 
 ## Реализация и проверка
 
-[Панель групповой приёмки](../../web/src/features/desk/stream-batch-panel.tsx) передаёт идентификаторы выбранных запросов. [Desk](../../internal/desk/decisions.go) проверяет актуальность набора. При пересмотре плана учитывается [влияние изменений материалов](../../internal/desk/impact.go). Для [критических вопросов](../../internal/desk/critical.go) действует отдельная проверка полномочий.
+[Панель групповой приёмки](../../web/src/features/desk/stream-batch-panel.tsx) передаёт идентификаторы выбранных запросов. [Desk](../../internal/desk/transaction/decisions.go) проверяет актуальность набора. При пересмотре плана учитывается [влияние изменений материалов](../../internal/desk/transaction/impact.go). Для [критических вопросов](../../internal/desk/transaction/critical.go) действует отдельная проверка полномочий.
 
 - [TestDecideParts](../../internal/desk/decisions_test.go) проверяет согласованность выбранного набора.
 - [TestPlanMaterialImpact](../../internal/desk/impact_test.go) проверяет пересмотр при смене материалов.

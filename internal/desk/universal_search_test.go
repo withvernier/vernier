@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"vernier/internal/desk/deskkit"
 
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
@@ -110,16 +111,16 @@ func TestUniversalSearchUnifiedSourcesAndDedupe(t *testing.T) {
 	// Standalone private letter must appear with private: true.
 	c.post(t, Command{Action: "receive", Title: "Private beacon memo", Body: "Confidential beacon discussion", Private: true}, 200)
 
-	if _, err := app.upsertContextZone(t.Context(), contextZoneUpsertRequest{
+	if _, err := app.search().Zones().UpsertContextZoneForPrincipal(t.Context(), knowledge.ContextZoneUpsertRequest{
 		Zone: ZonePrivate, EntityType: "memo", EntityKey: "beacon-priv-zone",
 		Title: "Private beacon zone note", Body: "Operator private beacon checklist",
-	}); err != nil {
+	}, deskkit.Principal{Role: RoleOperator, ID: "operator:internal"}); err != nil {
 		t.Fatalf("upsert private zone: %v", err)
 	}
-	if _, err := app.upsertContextZone(t.Context(), contextZoneUpsertRequest{
+	if _, err := app.search().Zones().UpsertContextZoneForPrincipal(t.Context(), knowledge.ContextZoneUpsertRequest{
 		Zone: ZoneConfirmed, EntityType: "guide", EntityKey: "beacon-conf-zone",
 		Title: "Confirmed beacon zone", Body: "Shared confirmed beacon context",
-	}); err != nil {
+	}, deskkit.Principal{Role: RoleOperator, ID: "operator:internal"}); err != nil {
 		t.Fatalf("upsert confirmed zone: %v", err)
 	}
 
@@ -344,7 +345,8 @@ func TestUniversalSearchRecentCodeFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	app := &App{project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}, activeBranchName: "feature"}
+	app := &App{project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}}
+	branchesFor(app).SetBranchMirror("", "feature")
 	h := app.Handler(testHost)
 	code, resp := postUniversalSearch(t, h, `{"scope":"code","query":"  "}`)
 	var paths []string
@@ -413,10 +415,10 @@ func TestUniversalSearchPrivateSourcesStayOutOfMCP(t *testing.T) {
 	c := client{handler: h}
 	c.read(t)
 	c.post(t, Command{Action: "receive", Title: "Quasar correspondence", Body: "PrivateLetterMarker", Private: true}, http.StatusOK)
-	if _, err := app.upsertContextZone(t.Context(), contextZoneUpsertRequest{
+	if _, err := app.search().Zones().UpsertContextZoneForPrincipal(t.Context(), knowledge.ContextZoneUpsertRequest{
 		Zone: ZonePrivate, EntityType: "memo", EntityKey: "quasar-zone",
 		Title: "Quasar checklist", Body: "PrivateZoneMarker",
-	}); err != nil {
+	}, deskkit.Principal{Role: RoleOperator, ID: "operator:internal"}); err != nil {
 		t.Fatal(err)
 	}
 	const query = `{"query":"quasar"}`

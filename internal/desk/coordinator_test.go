@@ -17,17 +17,19 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/schedule"
 )
 
 type stubCoordinatorSupervisor struct {
 	mu      sync.Mutex
-	started []CoordinatorDispatch
+	started []coordination.CoordinatorDispatch
 	stopped []int64
 	logs    map[int64]string
 }
 
-func (s *stubCoordinatorSupervisor) StartDispatch(_ context.Context, d CoordinatorDispatch, _ coordinator.RunnerProfile) error {
+func (s *stubCoordinatorSupervisor) StartDispatch(_ context.Context, d coordination.CoordinatorDispatch, _ coordinator.RunnerProfile) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.started = append(s.started, d)
@@ -87,15 +89,15 @@ func newCoordinatorFixture(t *testing.T) *coordTestFixture {
 		t.Fatalf("OpenProject: %v", err)
 	}
 	t.Cleanup(app.Close)
-	app.SetCoordinatorConfigDir(cfgDir)
-	app.SetCoordinatorLookPath(func(bin string) (string, error) {
+	app.coordination().SetCoordinatorConfigDir(cfgDir)
+	app.coordination().SetCoordinatorLookPath(func(bin string) (string, error) {
 		if bin == "codex" || bin == "claude" || bin == "agy" {
 			return "/usr/local/bin/" + bin, nil
 		}
 		return "", errors.New("not found")
 	})
 	sup := &stubCoordinatorSupervisor{logs: map[int64]string{}}
-	app.SetCoordinatorSupervisor(sup)
+	app.coordination().SetCoordinatorSupervisor(sup)
 	const host = "127.0.0.1:8791"
 	return &coordTestFixture{app: app, handler: app.Handler(host), host: host, cfgDir: cfgDir, sup: sup}
 }
@@ -143,16 +145,16 @@ func (f *coordTestFixture) currentRev(t *testing.T) int64 {
 
 func (f *coordTestFixture) createApprovedTask(t *testing.T, title string, paths []string) string {
 	t.Helper()
-	var created, planned actionResult
+	var created, planned transaction.Result
 	f.mustOperatorJSON(t, http.MethodPost, "/api/action", Command{Action: "create", Title: title, Body: "task body", Repo: f.app.project, Rev: f.currentRev(t)}, &created)
 	f.mustOperatorJSON(t, http.MethodPost, "/api/action", Command{Action: "plan", Task: created.Task, Rows: []Criteria{{Text: "part R1", Paths: paths}}, Rev: f.currentRev(t)}, &planned)
 	f.mustOperatorJSON(t, http.MethodPost, "/api/action", Command{Action: "approve", ID: planned.Request, Rev: f.currentRev(t)}, nil)
 	return created.Task
 }
 
-func (f *coordTestFixture) getStatus(t *testing.T) CoordinatorStatusResponse {
+func (f *coordTestFixture) getStatus(t *testing.T) coordination.CoordinatorStatusResponse {
 	t.Helper()
-	var status CoordinatorStatusResponse
+	var status coordination.CoordinatorStatusResponse
 	f.mustOperatorJSON(t, http.MethodGet, "/api/coordinator/status", nil, &status)
 	return status
 }
@@ -166,7 +168,7 @@ func TestCoordinatorL2DecisionSSEPopulatesMWISQueueAndConfirmFlow(t *testing.T) 
 	f.createApprovedTask(t, "P1 · leaf B", []string{"pkg/b.go"})
 
 	// Wait for the SSE-driven coordinator subscriber to react to operator L2 decisions automatically.
-	var status CoordinatorStatusResponse
+	var status coordination.CoordinatorStatusResponse
 	deadline := time.Now().Add(4 * time.Second)
 	for time.Now().Before(deadline) {
 		status = f.getStatus(t)
@@ -186,14 +188,14 @@ func TestCoordinatorL2DecisionSSEPopulatesMWISQueueAndConfirmFlow(t *testing.T) 
 	}
 	// Confirm the first pending dispatch with explicit claude profile, skip the second.
 	firstID, secondID := status.Dispatches[0].ID, status.Dispatches[1].ID
-	appRec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", CoordinatorApproveRequest{IDs: []int64{firstID}, ProfileID: "claude"})
+	appRec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", coordination.CoordinatorApproveRequest{IDs: []int64{firstID}, ProfileID: "claude"})
 	if appRec.Code != http.StatusOK {
 		t.Fatalf("approve dispatch = %d %s", appRec.Code, appRec.Body.String())
 	}
 	if f.sup.startedCount() != 1 {
 		t.Fatalf("expected supervisor StartDispatch called once, got %d", f.sup.startedCount())
 	}
-	skipRec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/skip", CoordinatorSkipRequest{IDs: []int64{secondID}})
+	skipRec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/skip", coordination.CoordinatorSkipRequest{IDs: []int64{secondID}})
 	if skipRec.Code != http.StatusOK {
 		t.Fatalf("skip dispatch = %d %s", skipRec.Code, skipRec.Body.String())
 	}
@@ -213,11 +215,11 @@ func TestCoordinatorArmedModeLimitsAndEmergencyStop(t *testing.T) {
 	f.createApprovedTask(t, "P0 · urgent A", []string{"pkg/a.go"})
 	f.createApprovedTask(t, "P1 · normal B", []string{"pkg/b.go"})
 	maxP, budget := 1, 1
-	modeRec := f.doOperator(t, http.MethodPost, "/api/coordinator/mode", CoordinatorModeRequest{Mode: coordinator.ModeArmed, MaxParallel: &maxP, WaveBudget: &budget})
+	modeRec := f.doOperator(t, http.MethodPost, "/api/coordinator/mode", coordination.CoordinatorModeRequest{Mode: coordinator.ModeArmed, MaxParallel: &maxP, WaveBudget: &budget})
 	if modeRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/coordinator/mode armed = %d %s", modeRec.Code, modeRec.Body.String())
 	}
-	var armed CoordinatorStatusResponse
+	var armed coordination.CoordinatorStatusResponse
 	if err := json.Unmarshal(modeRec.Body.Bytes(), &armed); err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +234,7 @@ func TestCoordinatorArmedModeLimitsAndEmergencyStop(t *testing.T) {
 	if stopRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/coordinator/stop-all = %d %s", stopRec.Code, stopRec.Body.String())
 	}
-	var stopped CoordinatorStatusResponse
+	var stopped coordination.CoordinatorStatusResponse
 	if err := json.Unmarshal(stopRec.Body.Bytes(), &stopped); err != nil {
 		t.Fatal(err)
 	}
@@ -251,20 +253,20 @@ func TestCoordinatorUnlimitedWaveBudgetAndBounds(t *testing.T) {
 	f.createApprovedTask(t, "P2 · task C", []string{"pkg/c.go"})
 	for _, bad := range []int{-1, 501} {
 		v := bad
-		if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/mode", CoordinatorModeRequest{WaveBudget: &v}); rec.Code != http.StatusBadRequest {
+		if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/mode", coordination.CoordinatorModeRequest{WaveBudget: &v}); rec.Code != http.StatusBadRequest {
 			t.Fatalf("wave_budget=%d: want 400, got %d %s", bad, rec.Code, rec.Body.String())
 		}
 	}
 	maxB := 500
-	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/mode", CoordinatorModeRequest{WaveBudget: &maxB}); rec.Code != http.StatusOK {
+	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/mode", coordination.CoordinatorModeRequest{WaveBudget: &maxB}); rec.Code != http.StatusOK {
 		t.Fatalf("wave_budget=500: want 200, got %d %s", rec.Code, rec.Body.String())
 	}
 	maxP, unlimited := 2, 0
-	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/mode", CoordinatorModeRequest{Mode: coordinator.ModeArmed, MaxParallel: &maxP, WaveBudget: &unlimited})
+	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/mode", coordination.CoordinatorModeRequest{Mode: coordinator.ModeArmed, MaxParallel: &maxP, WaveBudget: &unlimited})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("mode armed wave_budget=0 = %d %s", rec.Code, rec.Body.String())
 	}
-	var st CoordinatorStatusResponse
+	var st coordination.CoordinatorStatusResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatal(err)
 	}
@@ -285,7 +287,7 @@ func TestCoordinatorUnlimitedWaveBudgetAndBounds(t *testing.T) {
 	if refRec.Code != http.StatusOK {
 		t.Fatalf("refresh = %d %s", refRec.Code, refRec.Body.String())
 	}
-	var after CoordinatorStatusResponse
+	var after coordination.CoordinatorStatusResponse
 	if err := json.Unmarshal(refRec.Body.Bytes(), &after); err != nil {
 		t.Fatal(err)
 	}
@@ -343,33 +345,33 @@ func openBareCoordinatorApp(t *testing.T) (*App, string) {
 		t.Fatalf("OpenProject: %v", err)
 	}
 	t.Cleanup(app.Close)
-	app.SetCoordinatorConfigDir(cfgDir)
+	app.coordination().SetCoordinatorConfigDir(cfgDir)
 	return app, repoDir
 }
 
 func TestCoordinatorStartWiresDefaultSupervisorAndRespectsOverride(t *testing.T) {
 	app, _ := openBareCoordinatorApp(t)
 	_ = app.Handler("127.0.0.1:8791")
-	if sup := app.coordinatorEngine().resolveSupervisor(); !isDefaultSupervisor(sup) {
+	if sup := app.coordination().CoordinatorEngine().ResolveSupervisor(); !isDefaultSupervisor(sup) {
 		t.Fatalf("expected default *DeskCoordinatorSupervisor after start, got %T (%v)", sup, sup)
 	}
 	// Overriding after start replaces the default supervisor.
 	afterStub := &stubCoordinatorSupervisor{logs: map[int64]string{}}
-	app.SetCoordinatorSupervisor(afterStub)
-	if got := app.coordinatorEngine().resolveSupervisor(); got != afterStub {
+	app.coordination().SetCoordinatorSupervisor(afterStub)
+	if got := app.coordination().CoordinatorEngine().ResolveSupervisor(); got != afterStub {
 		t.Fatalf("expected post-start SetCoordinatorSupervisor override to take effect, got %T", got)
 	}
 	// Overriding before start is preserved by start().
 	app2, _ := openBareCoordinatorApp(t)
 	preStub := &stubCoordinatorSupervisor{logs: map[int64]string{}}
-	app2.SetCoordinatorSupervisor(preStub)
+	app2.coordination().SetCoordinatorSupervisor(preStub)
 	_ = app2.Handler("127.0.0.1:8791")
-	if got := app2.coordinatorEngine().resolveSupervisor(); got != preStub {
+	if got := app2.coordination().CoordinatorEngine().ResolveSupervisor(); got != preStub {
 		t.Fatalf("expected pre-start SetCoordinatorSupervisor override preserved, got %T", got)
 	}
 }
 
-func isDefaultSupervisor(s CoordinatorSupervisor) bool {
+func isDefaultSupervisor(s coordination.CoordinatorSupervisor) bool {
 	_, ok := s.(*DeskCoordinatorSupervisor)
 	return ok
 }
@@ -387,12 +389,12 @@ func TestCoordinatorStartViaSupervisorFailsClosedWithoutSupervisorOrProfile(t *t
 	dispatchID := st.Dispatches[0].ID
 
 	// Case 1: sup == nil must mark dispatch failed instead of leaving it queued.
-	f.app.SetCoordinatorSupervisor(nil)
-	appRec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", CoordinatorApproveRequest{IDs: []int64{dispatchID}, ProfileID: "codex"})
+	f.app.coordination().SetCoordinatorSupervisor(nil)
+	appRec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", coordination.CoordinatorApproveRequest{IDs: []int64{dispatchID}, ProfileID: "codex"})
 	if appRec.Code != http.StatusOK {
 		t.Fatalf("approve with nil supervisor = %d %s", appRec.Code, appRec.Body.String())
 	}
-	var approvedResp CoordinatorDispatchesResponse
+	var approvedResp coordination.CoordinatorDispatchesResponse
 	if err := json.Unmarshal(appRec.Body.Bytes(), &approvedResp); err != nil {
 		t.Fatal(err)
 	}
@@ -404,15 +406,15 @@ func TestCoordinatorStartViaSupervisorFailsClosedWithoutSupervisorOrProfile(t *t
 	}
 
 	// Case 2: armed mode with unavailable profile (!hasProfile) must mark dispatch failed.
-	f.app.SetCoordinatorSupervisor(f.sup)
+	f.app.coordination().SetCoordinatorSupervisor(f.sup)
 	f.createApprovedTask(t, "P1 · no profile", []string{"pkg/b.go"})
 
 	missingProfile := "missing-profile"
-	modeRec := f.doOperator(t, http.MethodPost, "/api/coordinator/mode", CoordinatorModeRequest{Mode: coordinator.ModeArmed, DefaultProfile: &missingProfile})
+	modeRec := f.doOperator(t, http.MethodPost, "/api/coordinator/mode", coordination.CoordinatorModeRequest{Mode: coordinator.ModeArmed, DefaultProfile: &missingProfile})
 	if modeRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/coordinator/mode armed = %d %s", modeRec.Code, modeRec.Body.String())
 	}
-	var armed CoordinatorStatusResponse
+	var armed coordination.CoordinatorStatusResponse
 	if err := json.Unmarshal(modeRec.Body.Bytes(), &armed); err != nil {
 		t.Fatal(err)
 	}
@@ -455,7 +457,7 @@ func TestCoordinatorStartReconcilesOrphanedDispatchesAndReleasesWorkRun(t *testi
 		t.Fatal(err)
 	}
 	rev, _ = q.GetDeskRev(ctx)
-	wtPath, branch, baseSHA, err := coordinatorWorktrees().Create(ctx, app.repos[app.project], "VRN-902", "R1", "codex", "main")
+	wtPath, branch, baseSHA, err := coordination.CoordinatorWorktrees().Create(ctx, app.repos[app.project], "VRN-902", "R1", "codex", "main")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -535,7 +537,7 @@ func TestCoordinatorStatusManualRuns(t *testing.T) {
 	taskManualID := f.createApprovedTask(t, "P1 · manual task", []string{"pkg/b.go"})
 	f.mustOperatorJSON(t, http.MethodPost, "/api/coordinator/refresh", nil, nil)
 	st := f.getStatus(t)
-	var coordDispatch CoordinatorDispatch
+	var coordDispatch coordination.CoordinatorDispatch
 	for _, d := range st.Dispatches {
 		if d.TaskID == taskCoordID {
 			coordDispatch = d
@@ -545,19 +547,19 @@ func TestCoordinatorStatusManualRuns(t *testing.T) {
 	if coordDispatch.ID == 0 {
 		t.Fatalf("expected pending dispatch for %s, got %+v", taskCoordID, st.Dispatches)
 	}
-	f.mustOperatorJSON(t, http.MethodPost, "/api/coordinator/dispatches/approve", CoordinatorApproveRequest{IDs: []int64{coordDispatch.ID}, ProfileID: "claude"}, nil)
+	f.mustOperatorJSON(t, http.MethodPost, "/api/coordinator/dispatches/approve", coordination.CoordinatorApproveRequest{IDs: []int64{coordDispatch.ID}, ProfileID: "claude"}, nil)
 	repo := f.app.repos[f.app.project]
 	headSHA := runExecGit(t, repo.Path, "rev-parse", "HEAD")
 	wtCoord := filepath.Join(repo.Path, ".worktrees", "coord-active")
 	runExecGit(t, repo.Path, "worktree", "add", "-b", "feat/coord-active", wtCoord)
-	var coordRun actionResult
+	var coordRun transaction.Result
 	f.mustOperatorJSON(t, http.MethodPost, "/api/action", Command{Action: "start", Task: taskCoordID, Part: "R1", Repo: repo.Key, Root: wtCoord, Branch: "feat/coord-active", SHA: headSHA, Holder: coordDispatch.Holder, Rev: f.currentRev(t)}, &coordRun)
 	if _, err := dbgen.New(f.app.db).CoordinatorMarkDispatchRunning(t.Context(), dbgen.CoordinatorMarkDispatchRunningParams{ID: coordDispatch.ID, WorkRunID: coordRun.Run, Branch: "feat/coord-active", WorktreePath: wtCoord, Pid: 1234, Pgid: 1234}); err != nil {
 		t.Fatalf("mark dispatch running: %v", err)
 	}
 	wtManual := filepath.Join(repo.Path, ".worktrees", "manual-active")
 	runExecGit(t, repo.Path, "worktree", "add", "-b", "feat/manual-active", wtManual)
-	var manualRun actionResult
+	var manualRun transaction.Result
 	f.mustOperatorJSON(t, http.MethodPost, "/api/action", Command{Action: "start", Task: taskManualID, Part: "R1", Repo: repo.Key, Root: wtManual, Branch: "feat/manual-active", SHA: headSHA, Holder: "manual-holder", Rev: f.currentRev(t)}, &manualRun)
 	// GET /api/coordinator/status reflects live manual active runs without an explicit /refresh.
 	live := f.getStatus(t)
@@ -569,8 +571,8 @@ func TestCoordinatorStatusManualRuns(t *testing.T) {
 		t.Fatalf("unexpected manual_runs[0]: %+v (coord=%s)", got, coordDispatch.TaskKey)
 	}
 	// Deduplication checks: active dispatches exclude by WorkRunID and TaskKey:PartKey; pending/stopped do not.
-	deduped := buildCoordinatorManualRuns(
-		[]CoordinatorDispatch{
+	deduped := coordination.BuildCoordinatorManualRuns(
+		[]coordination.CoordinatorDispatch{
 			{ID: 1, WorkRunID: 101, TaskKey: "VRN-10", PartKey: "R1", Status: coordinator.DispatchRunning},
 			{ID: 2, WorkRunID: 0, TaskKey: "VRN-11", PartKey: "R1", Status: coordinator.DispatchQueued},
 			{ID: 3, WorkRunID: 0, TaskKey: "VRN-12", PartKey: "R1", Status: coordinator.DispatchPendingConfirm},

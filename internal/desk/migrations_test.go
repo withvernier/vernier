@@ -24,12 +24,6 @@ import (
 )
 
 // Test-only SQL helpers for refresh_test.go (kept out of production work.go).
-func (w work) exec(query string, args ...any) error {
-	_, err := w.Exec(w.Context, query, args...)
-	return err
-}
-func (w work) row(query string, args ...any) pgx.Row { return w.QueryRow(w.Context, query, args...) }
-
 func mustExec(t *testing.T, ctx context.Context, db *pgxpool.Pool, query string, args ...any) {
 	t.Helper()
 	if _, err := db.Exec(ctx, query, args...); err != nil {
@@ -122,7 +116,7 @@ func assertTablesExist(t *testing.T, ctx context.Context, db *pgxpool.Pool, tabl
 
 func assertRepeatMigrateNoop(t *testing.T, ctx context.Context, app *App) {
 	t.Helper()
-	results, trace, err := app.migrateWithTrace(ctx)
+	results, trace, err := migrationsFor(app).migrateWithTrace(ctx)
 	if err != nil {
 		t.Fatalf("repeat migrateWithTrace failed: %v", err)
 	}
@@ -211,7 +205,7 @@ func TestMigrationsOpenProjectAndWrongModeRejected(t *testing.T) {
 		t.Fatalf("re-OpenProject failed: %v", err)
 	}
 	defer app2.Close()
-	if res, err := app2.migrate(ctx); err != nil || len(res) != 0 {
+	if res, err := migrationsFor(app2).migrate(ctx); err != nil || len(res) != 0 {
 		t.Fatalf("expected 0 migrations on reopened project, got len=%d err=%v", len(res), err)
 	}
 }
@@ -268,7 +262,7 @@ func TestMigrationsUpgradeLegacyDBWithoutGooseTable(t *testing.T) {
 	assertRowInt(t, ctx, app.db, "SELECT count(*) FROM ctx_next.task", 1)
 	assertTablesExist(t, ctx, app.db, "ctx_next.reply", "ctx_next.work_run")
 	assertRowInt(t, ctx, app.db, "SELECT schema_version FROM ctx_next.desk_meta", SupportedSchemaVersion)
-	if results, err := app.migrate(ctx); err != nil || len(results) != 0 {
+	if results, err := migrationsFor(app).migrate(ctx); err != nil || len(results) != 0 {
 		t.Fatalf("repeat migrate failed: len=%d err=%v", len(results), err)
 	}
 	assertMigrationsRejectUnknownSchemaVersion(t, app, &closed, dataDir)
@@ -362,7 +356,7 @@ func TestMigrationsNoDuplicatesOnFreshStart(t *testing.T) {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-mig-fresh-")
 	app := &App{db: pool}
-	results, trace, err := app.migrateWithTrace(ctx)
+	results, trace, err := migrationsFor(app).migrateWithTrace(ctx)
 	if err != nil {
 		t.Fatalf("fresh migrateWithTrace failed: %v", err)
 	}
@@ -387,7 +381,7 @@ func TestMigrationsNoDuplicatesOnUpgradeFromV3(t *testing.T) {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-mig-v3-")
 	app := &App{db: pool}
-	if err := app.execMigration(ctx, "000_create_schema.sql"); err != nil {
+	if err := migrationsFor(app).execMigration(ctx, "000_create_schema.sql"); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB := stdlib.OpenDBFromPool(pool)
@@ -401,7 +395,7 @@ func TestMigrationsNoDuplicatesOnUpgradeFromV3(t *testing.T) {
 	}
 	taskID := "22222222-2222-2222-2222-222222222222"
 	mustExec(t, ctx, pool, "INSERT INTO ctx_next.task(id, kind, title, owner_id) VALUES ($1, 'work', 'Upgrade task CTX-202', 'tester')", taskID)
-	results, trace, err := app.migrateWithTrace(ctx)
+	results, trace, err := migrationsFor(app).migrateWithTrace(ctx)
 	if err != nil {
 		t.Fatalf("upgrade migrateWithTrace failed: %v", err)
 	}
@@ -424,7 +418,7 @@ func TestMigrationsItemTaskRevUpgradeOnV4DB(t *testing.T) {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-mig-taskrev-")
 	app := &App{db: pool}
-	if _, _, err := app.migrateWithTrace(ctx); err != nil {
+	if _, _, err := migrationsFor(app).migrateWithTrace(ctx); err != nil {
 		t.Fatalf("initial migrate: %v", err)
 	}
 	taskID := "33333333-3333-3333-3333-333333333333"
@@ -432,7 +426,7 @@ func TestMigrationsItemTaskRevUpgradeOnV4DB(t *testing.T) {
 	mustExec(t, ctx, pool, "INSERT INTO ctx_next.item(task_id) VALUES ($1)", taskID)
 	mustExec(t, ctx, pool, "UPDATE ctx_next.desk_meta SET rev = 42")
 	mustExec(t, ctx, pool, "ALTER TABLE ctx_next.item DROP COLUMN task_rev, DROP COLUMN updated_rev")
-	_, trace, err := app.migrateWithTrace(ctx)
+	_, trace, err := migrationsFor(app).migrateWithTrace(ctx)
 	if err != nil {
 		t.Fatalf("upgrade migrate: %v", err)
 	}
@@ -453,11 +447,11 @@ func TestMigrationsCoordinatorChiefUpgradeOnV4DB(t *testing.T) {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-mig-chief-")
 	app := &App{db: pool}
-	if _, _, err := app.migrateWithTrace(ctx); err != nil {
+	if _, _, err := migrationsFor(app).migrateWithTrace(ctx); err != nil {
 		t.Fatalf("initial migrate: %v", err)
 	}
 	mustExec(t, ctx, pool, "DROP TABLE ctx_next.coordinator_journal, ctx_next.coordinator_intake_job, ctx_next.coordinator_action_card, ctx_next.coordinator_turn, ctx_next.coordinator_session; ALTER TABLE ctx_next.coordinator_settings DROP COLUMN chief_enabled, DROP COLUMN chief_profile, DROP COLUMN intake_profile, DROP COLUMN coalesce_window_ms, DROP COLUMN max_turns_per_session, DROP COLUMN intervention_budget_pct;")
-	if _, trace, err := app.migrateWithTrace(ctx); err != nil || !slices.Contains(trace, "019_coordinator_chief_and_intake.sql") {
+	if _, trace, err := migrationsFor(app).migrateWithTrace(ctx); err != nil || !slices.Contains(trace, "019_coordinator_chief_and_intake.sql") {
 		t.Fatalf("upgrade migrate 019 err=%v trace=%v", err, trace)
 	}
 	assertRepeatMigrateNoop(t, ctx, app)
@@ -495,7 +489,7 @@ func TestMigrationsCoordinatorChiefUpgradeOnV4DB(t *testing.T) {
 		t.Fatalf("CoordinatorIntakeInsertJob got (%+v, %v), want integrity=untrusted confidentiality=private", job, err)
 	}
 	mustExec(t, ctx, pool, "DROP TABLE ctx_next.autonomy_audit_log; ALTER TABLE ctx_next.coordinator_dispatch DROP COLUMN resumed_by_dispatch_id; ALTER TABLE ctx_next.coordinator_settings DROP COLUMN autonomy_mode, DROP COLUMN audit_sample_pct, DROP COLUMN merge_veto_seconds, DROP COLUMN last_synthesized_intake_id, DROP CONSTRAINT coordinator_settings_wave_budget_check, ADD CONSTRAINT coordinator_settings_wave_budget_check CHECK (wave_budget >= 1 AND wave_budget <= 100);")
-	_, traceUp, err := app.migrateWithTrace(ctx)
+	_, traceUp, err := migrationsFor(app).migrateWithTrace(ctx)
 	if err != nil || !slices.Contains(traceUp, "024_crash_only_durability.sql") || !slices.Contains(traceUp, "026_unlimited_wave_budget.sql") || !slices.Contains(traceUp, "027_autonomy_dial.sql") {
 		t.Fatalf("upgrade migrate 024/026/027 err=%v trace=%v", err, traceUp)
 	}
@@ -526,7 +520,7 @@ func TestMigrationsExtraAutoDiscoveryAndIdempotency(t *testing.T) {
 		"sql/migrations/extra/028_second_extra.sql": {Data: []byte("ALTER TABLE extra_autodiscover_demo ADD COLUMN label text NOT NULL DEFAULT 'v2';")},
 		"sql/migrations/extra/027_test_extra.sql":   {Data: []byte("CREATE TABLE extra_autodiscover_demo (id text PRIMARY KEY);")},
 	}
-	_, trace, err := app.migrateWithExtraFS(ctx, extraFS, extraMigrationsDir)
+	_, trace, err := migrationsFor(app).migrateWithExtraFS(ctx, extraFS, extraMigrationsDir)
 	if err != nil {
 		t.Fatalf("migrateWithExtraFS failed: %v", err)
 	}
@@ -540,7 +534,7 @@ func TestMigrationsExtraAutoDiscoveryAndIdempotency(t *testing.T) {
 	}
 	assertTablesExist(t, ctx, pool, "ctx_next.desk_extra_migrations", "ctx_next.extra_autodiscover_demo")
 	mustExec(t, ctx, pool, "INSERT INTO ctx_next.extra_autodiscover_demo(id) VALUES ('row-1')")
-	res2, trace2, err := app.migrateWithExtraFS(ctx, extraFS, extraMigrationsDir)
+	res2, trace2, err := migrationsFor(app).migrateWithExtraFS(ctx, extraFS, extraMigrationsDir)
 	if err != nil || len(res2) != 0 {
 		t.Fatalf("repeat migrateWithExtraFS: len=%d err=%v", len(res2), err)
 	}
@@ -548,7 +542,7 @@ func TestMigrationsExtraAutoDiscoveryAndIdempotency(t *testing.T) {
 	assertNoSchemaDDLReapplied(t, trace2)
 	extraFS["sql/migrations/extra/026_backfill_extra.sql"] = &fstest.MapFile{Data: []byte("ALTER TABLE extra_autodiscover_demo ADD COLUMN origin text NOT NULL DEFAULT 'extra';")}
 	extraFS["sql/migrations/extra/029_third_extra.sql"] = &fstest.MapFile{Data: []byte("CREATE INDEX extra_autodiscover_demo_label_idx ON extra_autodiscover_demo(label);")}
-	_, trace3, err := app.migrateWithExtraFS(ctx, extraFS, extraMigrationsDir)
+	_, trace3, err := migrationsFor(app).migrateWithExtraFS(ctx, extraFS, extraMigrationsDir)
 	if err != nil {
 		t.Fatalf("incremental migrateWithExtraFS failed: %v", err)
 	}

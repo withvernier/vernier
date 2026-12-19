@@ -12,6 +12,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/metricsdb"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 func TestFrictionMigration023IdempotentAndConstraints(t *testing.T) {
@@ -24,7 +25,7 @@ func TestFrictionMigration023IdempotentAndConstraints(t *testing.T) {
 		t.Fatal("expected probe_agent_friction_reports.sql to report true after migrate")
 	}
 
-	_, trace, err := f.app.migrateWithTrace(t.Context())
+	_, trace, err := migrationsFor(f.app).migrateWithTrace(t.Context())
 	if err != nil {
 		t.Fatalf("idempotent migrateWithTrace failed: %v", err)
 	}
@@ -38,7 +39,7 @@ func TestFrictionMigration023IdempotentAndConstraints(t *testing.T) {
 	if _, err := f.app.db.Exec(t.Context(), "DROP TABLE IF EXISTS ctx_next.agent_friction_report"); err != nil {
 		t.Fatalf("drop agent_friction_report: %v", err)
 	}
-	_, trace2, err := f.app.migrateWithTrace(t.Context())
+	_, trace2, err := migrationsFor(f.app).migrateWithTrace(t.Context())
 	if err != nil {
 		t.Fatalf("restore migrateWithTrace failed: %v", err)
 	}
@@ -176,7 +177,7 @@ func TestFrictionCorroborationHiddenFromAgentAndVisibleToOperator(t *testing.T) 
 func TestFrictionBlocksTaintAndAuditText(t *testing.T) {
 	f := newChiefFixture(t)
 	taskKey := seedJournalTaskKey(t, f)
-	taskID, err := resolveChiefTaskID(t.Context(), dbgen.New(f.app.db), taskKey)
+	taskID, err := coordination.ResolveChiefTaskID(t.Context(), dbgen.New(f.app.db), taskKey)
 	if err != nil {
 		t.Fatalf("resolveChiefTaskID(%s): %v", taskKey, err)
 	}
@@ -349,7 +350,7 @@ func TestFrictionChiefPacketAndHarnessImprovementCardCreatesL1Proposal(t *testin
 	}
 
 	var capturedPrompt string
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, req coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, req coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		capturedPrompt = req.Prompt
 		payload, _ := json.Marshal(map[string]any{
 			"title":        "Улучшить справку и ошибки vrn agent evaluate",
@@ -377,7 +378,7 @@ func TestFrictionChiefPacketAndHarnessImprovementCardCreatesL1Proposal(t *testin
 	if wakeRec.Code != http.StatusOK {
 		t.Fatalf("chief wake = %d body=%s", wakeRec.Code, wakeRec.Body.String())
 	}
-	var wakeResp CoordinatorChiefWakeResponse
+	var wakeResp coordination.CoordinatorChiefWakeResponse
 	if err := json.Unmarshal(wakeRec.Body.Bytes(), &wakeResp); err != nil {
 		t.Fatalf("decode wake response: %v", err)
 	}
@@ -397,7 +398,7 @@ func TestFrictionChiefPacketAndHarnessImprovementCardCreatesL1Proposal(t *testin
 	if decideRec.Code != http.StatusOK {
 		t.Fatalf("accept harness_improvement card = %d body=%s", decideRec.Code, decideRec.Body.String())
 	}
-	var decideResp CoordinatorCardDecideResponse
+	var decideResp coordination.CoordinatorCardDecideResponse
 	if err := json.Unmarshal(decideRec.Body.Bytes(), &decideResp); err != nil {
 		t.Fatalf("decode decide response: %v", err)
 	}

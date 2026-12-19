@@ -36,7 +36,7 @@ Intent -> Spec -> Plan -> Code -> Pre-selected Checks -> Accept
 1. **Отождествление прогона и достаточности доказательства:** в `internal/openspec/evidence.go` готовность сводится к `s.Ready = s.RequiredTotal == s.RequiredPassed`. При этом в `internal/eval/regression.go` уже реализована семантика `EvaluateRegression` (`BASE -> assertion_failed`, `HEAD -> passed`, отбраковка `both_passed`), но только для Go (`internal/eval/regression_parse.go`), а остальные части [ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md) (property/invariant-проверки и RETRACE) ещё не реализованы.
 2. **Неявная неполнота анализаторов кода:** `internal/langast/codemap.go` обрезает индексацию по лимиту `defaultMaxMapFiles = 1500` и при этом может сообщать `truncated: false`; в `internal/openspec/reflexion_typescript.go` (несмотря на уже выполненное слияние workspace-резолвера TypeScript и различение файловых циклов) компонент помечается `instrumentedComps[fromComp] = true` до успешного `parseReflexionAST(lang, data)`.
 3. **Точки Harness Tax и размытая граница необратимости:**
-   - в `internal/desk/work.go` (`applyTakePlanDraft`) значение по умолчанию `autoApprove := c.ApprovePlan == nil || *c.ApprovePlan` склеивает принятие предложения и утверждение плана;
+   - в `internal/desk/transaction/work.go` (`applyTakePlanDraft`) значение по умолчанию `autoApprove := c.ApprovePlan == nil || *c.ApprovePlan` склеивает принятие предложения и утверждение плана;
    - `internal/openspec/plan_preflight_arch.go` предупреждает о любом плане, затрагивающем два компонента без ребра в графе, хотя совместное редактирование не доказывает новую зависимость;
    - `internal/openspec/plan_preflight.go` применяет порог 600 строк и к крупным интеграционным тестам;
    - `internal/eval/evaluator.go` содержит привязку к собственному фронтенду Vernier (`linkSharedWebNodeModules`) вместо общего проектного контракта подготовки worktree.
@@ -87,7 +87,7 @@ Intent -> Spec -> Plan -> Code -> Pre-selected Checks -> Accept
 
 - **Явная граница необратимости до доски:**
   - три ортогональные оси не смешиваются: *доверие к источнику* ([ADR-0021](ADR-0021-chief-coordinator-and-quarantined-intake.md)), *подтверждённость факта* (`confirmed` / `refuted` / `inconclusive`) и *решение взять в работу*;
-  - в `applyTakePlanDraft` (`internal/desk/work.go`) убирается неявный `autoApprove` по умолчанию: принятие предложения и утверждение плана являются явными действиями;
+  - в `applyTakePlanDraft` (`internal/desk/transaction/work.go`) убирается неявный `autoApprove` по умолчанию: принятие предложения и утверждение плана являются явными действиями;
   - аудит и исследовательский прогон сохраняют результаты в версионируемый локальный артефакт (редактирование, экспорт, отбрасывание или выборочный `promote -> VRN-N`), не создавая вторую систему трекинга задач и не вводя физический `purge` истории БД.
 - **Структура проходов `Discovery`:**
   - три целенаправленных прохода генерации гипотез: (1) *Асимметрия и инварианты*, (2) *Отказы, транзакции и конкурентность*, (3) *Границы и семантика входов*;

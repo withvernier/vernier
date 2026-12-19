@@ -12,14 +12,17 @@ import (
 	"time"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/openspec"
 )
 
 func intPtr(v int) *int       { return &v }
 func strPtr(v string) *string { return &v }
 
-func postActionRes(t *testing.T, f *mergeFixture, cmd Command) actionResult {
+func postActionRes(t *testing.T, f *mergeFixture, cmd Command) transaction.Result {
 	t.Helper()
 	cmd.Rev = f.Rev
 	res := acceptedAction(t, postFeature(f.handler, cmd))
@@ -55,26 +58,26 @@ func callAutonomyAPI(t *testing.T, f *mergeFixture, asAgent bool, method, path s
 	return rec
 }
 
-func putAutonomySettings(t *testing.T, f *mergeFixture, req CoordinatorAutonomyUpdateRequest) CoordinatorAutonomyStatusResponse {
+func putAutonomySettings(t *testing.T, f *mergeFixture, req coordination.CoordinatorAutonomyUpdateRequest) coordination.CoordinatorAutonomyStatusResponse {
 	t.Helper()
 	rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("PUT /api/coordinator/autonomy HTTP %d: %s", rec.Code, rec.Body.String())
 	}
-	var out CoordinatorAutonomyStatusResponse
+	var out coordination.CoordinatorAutonomyStatusResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode autonomy status: %v", err)
 	}
 	return out
 }
 
-func getAutonomyStatus(t *testing.T, f *mergeFixture) CoordinatorAutonomyStatusResponse {
+func getAutonomyStatus(t *testing.T, f *mergeFixture) coordination.CoordinatorAutonomyStatusResponse {
 	t.Helper()
 	rec := callAutonomyAPI(t, f, false, http.MethodGet, "/api/coordinator/autonomy", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/coordinator/autonomy HTTP %d: %s", rec.Code, rec.Body.String())
 	}
-	var out CoordinatorAutonomyStatusResponse
+	var out coordination.CoordinatorAutonomyStatusResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 		t.Fatalf("decode autonomy status: %v", err)
 	}
@@ -82,38 +85,38 @@ func getAutonomyStatus(t *testing.T, f *mergeFixture) CoordinatorAutonomyStatusR
 }
 
 func TestAutonomyGateFilterAndSampling(t *testing.T) {
-	greenA2 := func(taskID string) AutonomyGateInput {
-		return AutonomyGateInput{
+	greenA2 := func(taskID string) coordination.AutonomyGateInput {
+		return coordination.AutonomyGateInput{
 			Stage: "A2", ItemKind: "submit", TaskID: taskID, PlanVersion: 1,
 			Risk: reviewpolicy.RiskLow, Paths: []string{"docs/guide.md"}, DiffLOC: 40,
 			EvaluatorPassed: boolPtr(true), TreeSHAMatched: boolPtr(true),
 			TestGuardPassed: boolPtr(true), ReflexionPassed: boolPtr(true), ErosionPassed: boolPtr(true),
 		}
 	}
-	greenA4 := func(taskID string) AutonomyGateInput {
+	greenA4 := func(taskID string) coordination.AutonomyGateInput {
 		in := greenA2(taskID)
 		in.Stage, in.ItemKind, in.MergeChecksPassed = "A4", "merge", boolPtr(true)
 		return in
 	}
-	strictCfg := AutonomySettings{ControlLevel: ControlLevelA0, AutonomyMode: AutonomyModeStrict, AuditSamplePct: 0, MergeVetoSeconds: 15}
-	semiCfg := AutonomySettings{ControlLevel: ControlLevelA2, AutonomyMode: AutonomyModeSemiAuto, AuditSamplePct: 0, MergeVetoSeconds: 15}
-	autoCfg := AutonomySettings{ControlLevel: ControlLevelA4, AutonomyMode: AutonomyModeGreenAutopilot, AuditSamplePct: 0, MergeVetoSeconds: 15}
+	strictCfg := coordination.AutonomySettings{ControlLevel: coordination.ControlLevelA0, AutonomyMode: coordination.AutonomyModeStrict, AuditSamplePct: 0, MergeVetoSeconds: 15}
+	semiCfg := coordination.AutonomySettings{ControlLevel: coordination.ControlLevelA2, AutonomyMode: coordination.AutonomyModeSemiAuto, AuditSamplePct: 0, MergeVetoSeconds: 15}
+	autoCfg := coordination.AutonomySettings{ControlLevel: coordination.ControlLevelA4, AutonomyMode: coordination.AutonomyModeGreenAutopilot, AuditSamplePct: 0, MergeVetoSeconds: 15}
 
-	if dec := EvaluateAutonomyGate(strictCfg, greenA2("task-1")); dec.Allowed {
+	if dec := coordination.EvaluateAutonomyGate(strictCfg, greenA2("task-1")); dec.Allowed {
 		t.Fatalf("a0/strict must never auto-accept: %+v", dec)
 	}
-	if dec := EvaluateAutonomyGate(semiCfg, greenA2("task-1")); !dec.Allowed {
+	if dec := coordination.EvaluateAutonomyGate(semiCfg, greenA2("task-1")); !dec.Allowed {
 		t.Fatalf("a2/semi_auto must allow green low A2 submit: %+v", dec)
 	}
 	medA2 := greenA2("task-1")
 	medA2.Risk = reviewpolicy.RiskMedium
-	if dec := EvaluateAutonomyGate(semiCfg, medA2); !dec.Allowed {
+	if dec := coordination.EvaluateAutonomyGate(semiCfg, medA2); !dec.Allowed {
 		t.Fatalf("a2/semi_auto must allow green medium A2 submit: %+v", dec)
 	}
-	if dec := EvaluateAutonomyGate(semiCfg, greenA4("task-1")); dec.Allowed {
+	if dec := coordination.EvaluateAutonomyGate(semiCfg, greenA4("task-1")); dec.Allowed {
 		t.Fatalf("a2/semi_auto must NOT allow A4 merge: %+v", dec)
 	}
-	if dec := EvaluateAutonomyGate(autoCfg, greenA4("task-1")); !dec.Allowed {
+	if dec := coordination.EvaluateAutonomyGate(autoCfg, greenA4("task-1")); !dec.Allowed {
 		t.Fatalf("a4/green_autopilot must allow 100%% green A4: %+v", dec)
 	}
 
@@ -126,46 +129,46 @@ func TestAutonomyGateFilterAndSampling(t *testing.T) {
 	for _, p := range perimeterPaths {
 		in := greenA2("task-1")
 		in.Paths = []string{p}
-		if dec := EvaluateAutonomyGate(autoCfg, in); dec.Allowed {
+		if dec := coordination.EvaluateAutonomyGate(autoCfg, in); dec.Allowed {
 			t.Fatalf("protected perimeter %q must escalate in a4/green_autopilot", p)
 		}
 	}
 
 	failCases := []struct {
 		name string
-		mut  func(*AutonomyGateInput)
+		mut  func(*coordination.AutonomyGateInput)
 	}{
-		{"A3 stage hard block", func(in *AutonomyGateInput) { in.Stage = "A3" }},
-		{"legacy L3 stage hard block", func(in *AutonomyGateInput) { in.Stage = "L3" }},
-		{"A1 without coordinator actor", func(in *AutonomyGateInput) { in.Stage, in.ItemKind = "A1", "ask" }},
-		{"proposal kind without coordinator actor", func(in *AutonomyGateInput) { in.Stage, in.ItemKind = "A1", "proposal" }},
-		{"ask kind without coordinator actor", func(in *AutonomyGateInput) { in.ItemKind = "ask" }},
-		{"critical kind", func(in *AutonomyGateInput) { in.ItemKind = "critical" }},
-		{"open A1 blocker", func(in *AutonomyGateInput) { in.HasOpenA1 = true }},
-		{"open legacy L1 blocker", func(in *AutonomyGateInput) { in.HasOpenL1 = true }},
-		{"high risk", func(in *AutonomyGateInput) { in.Risk = reviewpolicy.RiskHigh }},
-		{"tainted", func(in *AutonomyGateInput) { in.Tainted = true }},
-		{"untrusted source", func(in *AutonomyGateInput) { in.SourceUntrusted = true }},
-		{"preflight warnings", func(in *AutonomyGateInput) { in.PreflightWarnings = 1 }},
-		{"preflight failed", func(in *AutonomyGateInput) { in.PreflightFailed = true }},
-		{"evaluator missing", func(in *AutonomyGateInput) { in.EvaluatorPassed = nil }},
-		{"evaluator failed", func(in *AutonomyGateInput) { in.EvaluatorPassed = boolPtr(false) }},
-		{"tree_sha mismatch", func(in *AutonomyGateInput) { in.TreeSHAMatched = boolPtr(false) }},
-		{"test-guard missing", func(in *AutonomyGateInput) { in.TestGuardPassed = nil }},
-		{"test-guard failed", func(in *AutonomyGateInput) { in.TestGuardPassed = boolPtr(false) }},
-		{"reflexion missing", func(in *AutonomyGateInput) { in.ReflexionPassed = nil }},
-		{"reflexion failed", func(in *AutonomyGateInput) { in.ReflexionPassed = boolPtr(false) }},
-		{"erosion missing", func(in *AutonomyGateInput) { in.ErosionPassed = nil }},
-		{"erosion failed", func(in *AutonomyGateInput) { in.ErosionPassed = boolPtr(false) }},
-		{"A4 merge_checks failed", func(in *AutonomyGateInput) { in.Stage, in.MergeChecksPassed = "A4", boolPtr(false) }},
-		{"A4 dirtyPaths", func(in *AutonomyGateInput) {
+		{"A3 stage hard block", func(in *coordination.AutonomyGateInput) { in.Stage = "A3" }},
+		{"legacy L3 stage hard block", func(in *coordination.AutonomyGateInput) { in.Stage = "L3" }},
+		{"A1 without coordinator actor", func(in *coordination.AutonomyGateInput) { in.Stage, in.ItemKind = "A1", "ask" }},
+		{"proposal kind without coordinator actor", func(in *coordination.AutonomyGateInput) { in.Stage, in.ItemKind = "A1", "proposal" }},
+		{"ask kind without coordinator actor", func(in *coordination.AutonomyGateInput) { in.ItemKind = "ask" }},
+		{"critical kind", func(in *coordination.AutonomyGateInput) { in.ItemKind = "critical" }},
+		{"open A1 blocker", func(in *coordination.AutonomyGateInput) { in.HasOpenA1 = true }},
+		{"open legacy L1 blocker", func(in *coordination.AutonomyGateInput) { in.HasOpenL1 = true }},
+		{"high risk", func(in *coordination.AutonomyGateInput) { in.Risk = reviewpolicy.RiskHigh }},
+		{"tainted", func(in *coordination.AutonomyGateInput) { in.Tainted = true }},
+		{"untrusted source", func(in *coordination.AutonomyGateInput) { in.SourceUntrusted = true }},
+		{"preflight warnings", func(in *coordination.AutonomyGateInput) { in.PreflightWarnings = 1 }},
+		{"preflight failed", func(in *coordination.AutonomyGateInput) { in.PreflightFailed = true }},
+		{"evaluator missing", func(in *coordination.AutonomyGateInput) { in.EvaluatorPassed = nil }},
+		{"evaluator failed", func(in *coordination.AutonomyGateInput) { in.EvaluatorPassed = boolPtr(false) }},
+		{"tree_sha mismatch", func(in *coordination.AutonomyGateInput) { in.TreeSHAMatched = boolPtr(false) }},
+		{"test-guard missing", func(in *coordination.AutonomyGateInput) { in.TestGuardPassed = nil }},
+		{"test-guard failed", func(in *coordination.AutonomyGateInput) { in.TestGuardPassed = boolPtr(false) }},
+		{"reflexion missing", func(in *coordination.AutonomyGateInput) { in.ReflexionPassed = nil }},
+		{"reflexion failed", func(in *coordination.AutonomyGateInput) { in.ReflexionPassed = boolPtr(false) }},
+		{"erosion missing", func(in *coordination.AutonomyGateInput) { in.ErosionPassed = nil }},
+		{"erosion failed", func(in *coordination.AutonomyGateInput) { in.ErosionPassed = boolPtr(false) }},
+		{"A4 merge_checks failed", func(in *coordination.AutonomyGateInput) { in.Stage, in.MergeChecksPassed = "A4", boolPtr(false) }},
+		{"A4 dirtyPaths", func(in *coordination.AutonomyGateInput) {
 			in.Stage, in.MergeChecksPassed, in.DirtyPaths = "A4", boolPtr(true), []string{"README.md"}
 		}},
 	}
 	for _, tc := range failCases {
 		in := greenA2("task-1")
 		tc.mut(&in)
-		if dec := EvaluateAutonomyGate(autoCfg, in); dec.Allowed {
+		if dec := coordination.EvaluateAutonomyGate(autoCfg, in); dec.Allowed {
 			t.Fatalf("case %q must fail closed, got %+v", tc.name, dec)
 		}
 	}
@@ -173,23 +176,23 @@ func TestAutonomyGateFilterAndSampling(t *testing.T) {
 	// >350 LOC diff escalates with explicit anti-drift audit reason.
 	bigIn := greenA2("task-1")
 	bigIn.DiffLOC = 351
-	if dec := EvaluateAutonomyGate(autoCfg, bigIn); dec.Allowed || !dec.AuditSampled || dec.Reason != AutonomyAuditSampleReason {
-		t.Fatalf(">350 LOC must trigger audit sampling reason %q, got %+v", AutonomyAuditSampleReason, dec)
+	if dec := coordination.EvaluateAutonomyGate(autoCfg, bigIn); dec.Allowed || !dec.AuditSampled || dec.Reason != coordination.AutonomyAuditSampleReason {
+		t.Fatalf(">350 LOC must trigger audit sampling reason %q, got %+v", coordination.AutonomyAuditSampleReason, dec)
 	}
 
 	// Deterministic ~10% probabilistic audit sampling over 200 items.
-	sampleCfg := AutonomySettings{ControlLevel: ControlLevelA4, AutonomyMode: AutonomyModeGreenAutopilot, AuditSamplePct: 10, MergeVetoSeconds: 15}
+	sampleCfg := coordination.AutonomySettings{ControlLevel: coordination.ControlLevelA4, AutonomyMode: coordination.AutonomyModeGreenAutopilot, AuditSamplePct: 10, MergeVetoSeconds: 15}
 	sampledCount := 0
 	for i := range 200 {
 		id := fmt.Sprintf("task-sample-%03d", i)
-		d1 := EvaluateAutonomyGate(sampleCfg, greenA2(id))
-		d2 := EvaluateAutonomyGate(sampleCfg, greenA2(id))
+		d1 := coordination.EvaluateAutonomyGate(sampleCfg, greenA2(id))
+		d2 := coordination.EvaluateAutonomyGate(sampleCfg, greenA2(id))
 		if d1.Allowed != d2.Allowed || d1.AuditBucket != d2.AuditBucket || d1.AuditSampled != d2.AuditSampled {
 			t.Fatalf("sampling must be deterministic for %s: %+v vs %+v", id, d1, d2)
 		}
 		if d1.AuditSampled {
-			if d1.Allowed || d1.Reason != AutonomyAuditSampleReason {
-				t.Fatalf("sampled item must escalate with %q, got %+v", AutonomyAuditSampleReason, d1)
+			if d1.Allowed || d1.Reason != coordination.AutonomyAuditSampleReason {
+				t.Fatalf("sampled item must escalate with %q, got %+v", coordination.AutonomyAuditSampleReason, d1)
 			}
 			sampledCount++
 		}
@@ -205,7 +208,7 @@ func TestAutonomyMigrationConstraintsAndRBAC(t *testing.T) {
 
 	// Verify migration 027 defaults via operator GET /api/coordinator/autonomy.
 	st := getAutonomyStatus(t, f)
-	if st.AutonomyMode != AutonomyModeStrict || st.AuditSamplePct != 10 || st.MergeVetoSeconds != 15 {
+	if st.AutonomyMode != coordination.AutonomyModeStrict || st.AuditSamplePct != 10 || st.MergeVetoSeconds != 15 {
 		t.Fatalf("unexpected migration 027 defaults: %+v", st)
 	}
 
@@ -229,11 +232,11 @@ func TestAutonomyMigrationConstraintsAndRBAC(t *testing.T) {
 		body         any
 	}{
 		{http.MethodGet, "/api/coordinator/autonomy", nil},
-		{http.MethodPut, "/api/coordinator/autonomy", CoordinatorAutonomyUpdateRequest{AutonomyMode: strPtr(AutonomyModeGreenAutopilot)}},
-		{http.MethodPost, "/api/coordinator/autonomy/veto", CoordinatorAutonomyActionRequest{ID: 1}},
-		{http.MethodPost, "/api/coordinator/autonomy/undo", CoordinatorAutonomyActionRequest{ID: 1}},
-		{http.MethodPost, "/api/coordinator/autonomy/override", CoordinatorAutonomyOverrideRequest{ID: 1}},
-		{http.MethodPost, "/api/git/merge", mergeRequest{Confirm: true}},
+		{http.MethodPut, "/api/coordinator/autonomy", coordination.CoordinatorAutonomyUpdateRequest{AutonomyMode: strPtr(coordination.AutonomyModeGreenAutopilot)}},
+		{http.MethodPost, "/api/coordinator/autonomy/veto", coordination.CoordinatorAutonomyActionRequest{ID: 1}},
+		{http.MethodPost, "/api/coordinator/autonomy/undo", coordination.CoordinatorAutonomyActionRequest{ID: 1}},
+		{http.MethodPost, "/api/coordinator/autonomy/override", coordination.CoordinatorAutonomyOverrideRequest{ID: 1}},
+		{http.MethodPost, "/api/git/merge", integration.MergeRequest{Confirm: true}},
 		{http.MethodPost, "/api/action", Command{Action: "approve", ID: 1}},
 	} {
 		rec := callAutonomyAPI(t, f, true, ep.method, ep.path, ep.body)
@@ -243,13 +246,13 @@ func TestAutonomyMigrationConstraintsAndRBAC(t *testing.T) {
 	}
 
 	// Operator validation rejects invalid autonomy settings with 400.
-	if rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", CoordinatorAutonomyUpdateRequest{AutonomyMode: strPtr("invalid")}); rec.Code != http.StatusBadRequest {
+	if rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", coordination.CoordinatorAutonomyUpdateRequest{AutonomyMode: strPtr("invalid")}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid mode, got %d", rec.Code)
 	}
-	if rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", CoordinatorAutonomyUpdateRequest{AuditSamplePct: intPtr(55)}); rec.Code != http.StatusBadRequest {
+	if rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", coordination.CoordinatorAutonomyUpdateRequest{AuditSamplePct: intPtr(55)}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid audit_sample_pct, got %d", rec.Code)
 	}
-	if rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", CoordinatorAutonomyUpdateRequest{MergeVetoSeconds: intPtr(99)}); rec.Code != http.StatusBadRequest {
+	if rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", coordination.CoordinatorAutonomyUpdateRequest{MergeVetoSeconds: intPtr(99)}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid merge_veto_seconds, got %d", rec.Code)
 	}
 }
@@ -276,10 +279,10 @@ func submitGreenPart(t *testing.T, f *mergeFixture, taskID, branch, relFile, con
 		t.Fatalf("CommitTreeSHA: %v", err)
 	}
 
-	f.postCheckOutcome(t, checkOutcomeRequest{
+	f.postCheckOutcome(t, transaction.CheckOutcomeRequest{
 		Rev: f.Rev, Run: startRes.Run, Plan: 1, Task: taskID, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: branch, SHA: sha, TreeSHA: tree, Holder: "agent",
-		Checks: []checkOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, DurationMS: 10, EvidenceRef: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
+		Checks: []transaction.CheckOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, DurationMS: 10, EvidenceRef: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}},
 	}, 200)
 	subRes := postActionRes(t, f, Command{
 		Action: "submit", Task: taskID, Part: "R1", Run: startRes.Run,
@@ -320,36 +323,36 @@ func TestAutonomyStrictAndSemiAutoEndToEnd(t *testing.T) {
 	assertDecisionActor(t, f, pStrict.Request, "")
 
 	// 2. Semi-auto (audit_sample_pct=0): green low L2 & L3 ARE auto-accepted by system:green_autopilot, L4 NOT auto-merged.
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{
-		AutonomyMode: strPtr(AutonomyModeSemiAuto), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeSemiAuto), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
 	})
 	tSemi := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Semi-auto task"}, 200)
 	pSemi := postActionRes(t, f, Command{Action: "plan", Task: tSemi, Rows: []Criteria{{Text: "Update doc", Paths: []string{"docs/semi.md"}, RequiredChecks: []string{"unit"}}}})
-	assertDecisionActor(t, f, pSemi.Request, AutonomyActorSystem)
+	assertDecisionActor(t, f, pSemi.Request, coordination.AutonomyActorSystem)
 
 	mainBefore := f.git("rev-parse", "main")
 	subReqID, _ := submitGreenPart(t, f, tSemi, "feat/semi", "docs/semi.md", "# Semi Auto\n")
-	assertDecisionActor(t, f, subReqID, AutonomyActorSystem)
+	assertDecisionActor(t, f, subReqID, coordination.AutonomyActorSystem)
 	if mainAfter := f.git("rev-parse", "main"); mainAfter != mainBefore {
 		t.Fatalf("semi_auto must NOT auto-merge L4: main moved from %s to %s", mainBefore, mainAfter)
 	}
 
 	// 3. Protected perimeter path (internal/security/...) MUST NOT auto-accept even in green_autopilot.
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{
-		AutonomyMode: strPtr(AutonomyModeGreenAutopilot), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeGreenAutopilot), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
 	})
 	tPerim := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Perimeter task"}, 200)
 	pPerim := postActionRes(t, f, Command{Action: "plan", Task: tPerim, Rows: []Criteria{{Text: "Touch security", Paths: []string{"internal/security/guard.go"}, RequiredChecks: []string{"unit"}}}})
 	assertDecisionActor(t, f, pPerim.Request, "")
 
 	// 4. Probabilistic audit sampling: audit_sample_pct=50 + deterministic sampled task escalates with audit_sampled=true.
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{
-		AutonomyMode: strPtr(AutonomyModeGreenAutopilot), AuditSamplePct: intPtr(50), MergeVetoSeconds: intPtr(0),
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeGreenAutopilot), AuditSamplePct: intPtr(50), MergeVetoSeconds: intPtr(0),
 	})
 	var sampledTask string
 	for i := range 50 {
 		cand := f.post(t, Command{Action: "create", Repo: repo.Key, Title: fmt.Sprintf("Sample probe %d", i)}, 200)
-		if AutonomyAuditBucket(cand, 1) < 50 {
+		if coordination.AutonomyAuditBucket(cand, 1) < 50 {
 			sampledTask = cand
 			break
 		}
@@ -362,13 +365,13 @@ func TestAutonomyStrictAndSemiAutoEndToEnd(t *testing.T) {
 	st := getAutonomyStatus(t, f)
 	foundSampleLog := false
 	for _, entry := range st.AuditLog {
-		if entry.RequestID == pSampled.Request && entry.AuditSampled && entry.Reason == AutonomyAuditSampleReason {
+		if entry.RequestID == pSampled.Request && entry.AuditSampled && entry.Reason == coordination.AutonomyAuditSampleReason {
 			foundSampleLog = true
 			break
 		}
 	}
 	if !foundSampleLog {
-		t.Fatalf("expected audit_sample log entry with reason %q for req %d", AutonomyAuditSampleReason, pSampled.Request)
+		t.Fatalf("expected audit_sample log entry with reason %q for req %d", coordination.AutonomyAuditSampleReason, pSampled.Request)
 	}
 }
 
@@ -379,16 +382,16 @@ func TestAutonomyGreenAutopilotL4VetoAndUndo(t *testing.T) {
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":{"command":"true","accept_verified_scenarios":true}}`)
 
 	// Part A: L4 veto window cancels auto-merge before main changes.
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{
-		AutonomyMode: strPtr(AutonomyModeGreenAutopilot), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(30),
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeGreenAutopilot), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(30),
 	})
 	tVeto := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "L4 veto test"}, 200)
 	pVeto := postActionRes(t, f, Command{Action: "plan", Task: tVeto, Rows: []Criteria{{Text: "Doc for veto", Paths: []string{"docs/veto.md"}, RequiredChecks: []string{"unit"}}}})
-	assertDecisionActor(t, f, pVeto.Request, AutonomyActorSystem)
+	assertDecisionActor(t, f, pVeto.Request, coordination.AutonomyActorSystem)
 
 	mainBeforeVeto := f.git("rev-parse", "main")
 	subVetoReq, _ := submitGreenPart(t, f, tVeto, "feat/veto", "docs/veto.md", "# Veto Window\n")
-	assertDecisionActor(t, f, subVetoReq, AutonomyActorSystem)
+	assertDecisionActor(t, f, subVetoReq, coordination.AutonomyActorSystem)
 
 	var pendingID int64
 	deadline := time.Now().Add(4 * time.Second)
@@ -411,7 +414,7 @@ func TestAutonomyGreenAutopilotL4VetoAndUndo(t *testing.T) {
 		t.Fatalf("expected L4 item queued in veto_pending; audit_log=%s", raw)
 	}
 
-	vetoRec := callAutonomyAPI(t, f, false, http.MethodPost, "/api/coordinator/autonomy/veto", CoordinatorAutonomyActionRequest{ID: pendingID, Reason: "Ручная проверка"})
+	vetoRec := callAutonomyAPI(t, f, false, http.MethodPost, "/api/coordinator/autonomy/veto", coordination.CoordinatorAutonomyActionRequest{ID: pendingID, Reason: "Ручная проверка"})
 	if vetoRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/coordinator/autonomy/veto HTTP %d: %s", vetoRec.Code, vetoRec.Body.String())
 	}
@@ -424,16 +427,16 @@ func TestAutonomyGreenAutopilotL4VetoAndUndo(t *testing.T) {
 	}
 
 	// Part B: L4 auto-merge executes with veto=0 and operator Undo safely rolls main back to pre_merge_sha.
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{
-		AutonomyMode: strPtr(AutonomyModeGreenAutopilot), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeGreenAutopilot), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
 	})
 	tAuto := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "L4 auto-merge + undo"}, 200)
 	pAuto := postActionRes(t, f, Command{Action: "plan", Task: tAuto, Rows: []Criteria{{Text: "Doc for auto merge", Paths: []string{"docs/autopilot-merge.md"}, RequiredChecks: []string{"unit"}}}})
-	assertDecisionActor(t, f, pAuto.Request, AutonomyActorSystem)
+	assertDecisionActor(t, f, pAuto.Request, coordination.AutonomyActorSystem)
 
 	preMergeSHA := f.git("rev-parse", "main")
 	subAutoReq, subSHA := submitGreenPart(t, f, tAuto, "feat/auto", "docs/autopilot-merge.md", "# Auto Merged\n")
-	assertDecisionActor(t, f, subAutoReq, AutonomyActorSystem)
+	assertDecisionActor(t, f, subAutoReq, coordination.AutonomyActorSystem)
 
 	var mergedEntry dbgen.AutonomyAuditLog
 	deadline = time.Now().Add(6 * time.Second)
@@ -458,7 +461,7 @@ func TestAutonomyGreenAutopilotL4VetoAndUndo(t *testing.T) {
 	}
 
 	// Safe L4 Undo via operator POST /api/coordinator/autonomy/undo.
-	undoRec := callAutonomyAPI(t, f, false, http.MethodPost, "/api/coordinator/autonomy/undo", CoordinatorAutonomyActionRequest{ID: mergedEntry.ID, Reason: "Откат после авто-слияния"})
+	undoRec := callAutonomyAPI(t, f, false, http.MethodPost, "/api/coordinator/autonomy/undo", coordination.CoordinatorAutonomyActionRequest{ID: mergedEntry.ID, Reason: "Откат после авто-слияния"})
 	if undoRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/coordinator/autonomy/undo HTTP %d: %s", undoRec.Code, undoRec.Body.String())
 	}

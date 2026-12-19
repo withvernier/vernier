@@ -75,7 +75,7 @@ func newTestOnboardingApp(t *testing.T, repoDir, homeDir string, bins map[string
 	rt.ProbeVersion = func(_ context.Context, bin string) string {
 		return filepath.Base(bin) + " 1.0.0"
 	}
-	app.SetCoordinatorConfigDir(t.TempDir())
+	app.coordination().SetCoordinatorConfigDir(t.TempDir())
 	return app, app.Handler(testHost)
 }
 

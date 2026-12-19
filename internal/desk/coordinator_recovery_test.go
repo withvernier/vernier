@@ -15,22 +15,23 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/schedule"
 )
 
 type recordingResumeSupervisor struct {
 	mu      sync.Mutex
-	started []CoordinatorDispatch
-	resumed []CoordinatorDispatch
+	started []coordination.CoordinatorDispatch
+	resumed []coordination.CoordinatorDispatch
 }
 
-func (s *recordingResumeSupervisor) StartDispatch(_ context.Context, d CoordinatorDispatch, _ coordinator.RunnerProfile) error {
+func (s *recordingResumeSupervisor) StartDispatch(_ context.Context, d coordination.CoordinatorDispatch, _ coordinator.RunnerProfile) error {
 	s.mu.Lock()
 	s.started = append(s.started, d)
 	s.mu.Unlock()
 	return nil
 }
-func (s *recordingResumeSupervisor) ResumeDispatch(_ context.Context, d, _ CoordinatorDispatch, _ coordinator.RunnerProfile, _ string) error {
+func (s *recordingResumeSupervisor) ResumeDispatch(_ context.Context, d, _ coordination.CoordinatorDispatch, _ coordinator.RunnerProfile, _ string) error {
 	s.mu.Lock()
 	s.resumed = append(s.resumed, d)
 	s.mu.Unlock()
@@ -43,10 +44,10 @@ func (s *recordingResumeSupervisor) counts() (int, int) {
 	defer s.mu.Unlock()
 	return len(s.started), len(s.resumed)
 }
-func (s *recordingResumeSupervisor) resumedList() []CoordinatorDispatch {
+func (s *recordingResumeSupervisor) resumedList() []coordination.CoordinatorDispatch {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]CoordinatorDispatch, len(s.resumed))
+	out := make([]coordination.CoordinatorDispatch, len(s.resumed))
 	copy(out, s.resumed)
 	return out
 }
@@ -67,7 +68,6 @@ func initRecoveryTestEnv(t *testing.T) (dataDir, repoDir, cfgDir, logDir string)
 	}
 	return dataDir, repoDir, newTempDeskDir(t, "ctx-rec-cfg-"), newTempDeskDir(t, "ctx-rec-logs-")
 }
-func closeRecoveryApp(app *App) { app.Close() }
 
 func reopenRecoveryApp(t *testing.T, dataDir, repoDir, cfgDir string) *App {
 	t.Helper()
@@ -75,12 +75,12 @@ func reopenRecoveryApp(t *testing.T, dataDir, repoDir, cfgDir string) *App {
 	if err != nil {
 		t.Fatalf("OpenProject: %v", err)
 	}
-	app.SetCoordinatorConfigDir(cfgDir)
+	app.coordination().SetCoordinatorConfigDir(cfgDir)
 	return app
 }
 
 func allowRecoveryProfiles(app *App, bins ...string) {
-	app.SetCoordinatorLookPath(func(bin string) (string, error) {
+	app.coordination().SetCoordinatorLookPath(func(bin string) (string, error) {
 		for _, want := range bins {
 			if bin == want {
 				return "/usr/local/bin/" + bin, nil
@@ -116,7 +116,7 @@ func TestCoordinatorRestartAutoResumesWorkerWithRealSupervisor(t *testing.T) {
 	fakeAgy := writeFakeAutoResumeAgy(t, "conv-auto-resume-e2e")
 
 	app1 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
-	sup1 := app1.AttachCoordinatorSupervisor(WithSupervisorLogDir(logDir), WithSupervisorStopGrace(150*time.Millisecond))
+	sup1 := app1.coordination().AttachCoordinatorSupervisor(coordination.WithSupervisorLogDir(logDir), coordination.WithSupervisorStopGrace(150*time.Millisecond))
 	f1 := &coordTestFixture{app: app1, handler: app1.Handler(host), host: host, cfgDir: cfgDir}
 	allowTestBinaries(f1, fakeAgy)
 	saveTestRunnerProfile(t, f1, "agy", coordinator.RunnerProfile{
@@ -128,14 +128,14 @@ func TestCoordinatorRestartAutoResumesWorkerWithRealSupervisor(t *testing.T) {
 	_ = f1.createApprovedTask(t, "P1 · auto resume e2e", []string{"pkg/a.go"})
 	// The fake worker exits without submitting. Allow one fresh launch plus its resume.
 	agyProf, budget := "agy", 1
-	if rec := f1.doOperator(t, http.MethodPost, "/api/coordinator/mode", CoordinatorModeRequest{
+	if rec := f1.doOperator(t, http.MethodPost, "/api/coordinator/mode", coordination.CoordinatorModeRequest{
 		Mode: coordinator.ModeArmed, DefaultProfile: &agyProf, WaveBudget: &budget,
 	}); rec.Code != http.StatusOK {
-		closeRecoveryApp(app1)
+		app1.Close()
 		t.Fatalf("POST armed mode = %d %s", rec.Code, rec.Body.String())
 	}
 
-	var first CoordinatorDispatch
+	var first coordination.CoordinatorDispatch
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && first.ID == 0; time.Sleep(30 * time.Millisecond) {
 		for _, d := range f1.getStatus(t).Dispatches {
 			if d.ProviderSessionID == "conv-auto-resume-e2e" && d.WorktreePath != "" {
@@ -145,24 +145,24 @@ func TestCoordinatorRestartAutoResumesWorkerWithRealSupervisor(t *testing.T) {
 		}
 	}
 	if first.ID == 0 {
-		closeRecoveryApp(app1)
+		app1.Close()
 		t.Fatalf("expected provider_session_id captured, got %+v", f1.getStatus(t).Dispatches)
 	}
 	sup1.Shutdown(context.Background())
 	stopped, ok := findDispatchByID(f1.getStatus(t), first.ID)
-	closeRecoveryApp(app1)
+	app1.Close()
 	if !ok || stopped.Status != coordinator.DispatchStopped || !stopped.InterruptedByRestart {
 		t.Fatalf("expected stopped + interrupted_by_restart=true, got %+v", stopped)
 	}
 
 	// Simulate vrn-desk restart in armed mode: interrupted worker auto-resumes via ResumeDispatch in preserved worktree.
 	app2 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
-	defer closeRecoveryApp(app2)
-	app2.AttachCoordinatorSupervisor(WithSupervisorLogDir(logDir), WithSupervisorStopGrace(150*time.Millisecond))
+	defer app2.Close()
+	app2.coordination().AttachCoordinatorSupervisor(coordination.WithSupervisorLogDir(logDir), coordination.WithSupervisorStopGrace(150*time.Millisecond))
 	allowTestBinaries(&coordTestFixture{app: app2}, fakeAgy)
 	f2 := &coordTestFixture{app: app2, handler: app2.Handler(host), host: host, cfgDir: cfgDir}
 
-	var resumed CoordinatorDispatch
+	var resumed coordination.CoordinatorDispatch
 	for _, d := range f2.getStatus(t).Dispatches {
 		if d.ID != first.ID && d.TriggerEvent == "auto_resume" {
 			resumed = d
@@ -254,7 +254,7 @@ func lookupRecoveryTaskKey(t *testing.T, ctx context.Context, app *App, taskID s
 func mustCreateTestWorktree(t *testing.T, app *App, taskKey string) (wt, branch, head string) {
 	t.Helper()
 	var err error
-	if wt, branch, head, err = coordinatorWorktrees().Create(t.Context(), app.repos[app.project], taskKey, "R1", "agy", "main"); err != nil {
+	if wt, branch, head, err = coordination.CoordinatorWorktrees().Create(t.Context(), app.repos[app.project], taskKey, "R1", "agy", "main"); err != nil {
 		t.Fatalf("create worktree %s: %v", taskKey, err)
 	}
 	return wt, branch, head
@@ -287,7 +287,7 @@ func TestCoordinatorRestartAutoResumeOrphanLimitsAndRefresh(t *testing.T) {
 
 	app1 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
 	f1 := &coordTestFixture{app: app1, handler: app1.Handler(host), host: host, cfgDir: cfgDir}
-	app1.StopCoordinator()
+	app1.coordination().StopCoordinator()
 	idA := f1.createApprovedTask(t, "P0 · orphan running task", []string{"pkg/a.go"})
 	idB := f1.createApprovedTask(t, "P1 · queued second resume", []string{"pkg/b.go"})
 	idC := f1.createApprovedTask(t, "P2 · deleted worktree task", []string{"pkg/c.go"})
@@ -316,12 +316,12 @@ func TestCoordinatorRestartAutoResumeOrphanLimitsAndRefresh(t *testing.T) {
 	_ = seedInterruptedDispatch(t, ctx, q1, idB, keyB, "P1 · queued second resume", 1, wtB, "coord/b", "sess-b", false, 0)
 	_ = seedInterruptedDispatch(t, ctx, q1, idC, keyC, "P2 · deleted worktree task", 2, missingWT, "coord/c", "sess-c", false, 0)
 	_ = seedInterruptedDispatch(t, ctx, q1, idD, keyD, "P3 · missing session task", 3, wtD, "coord/d", "", false, 0)
-	closeRecoveryApp(app1)
+	app1.Close()
 
 	app2 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
-	defer closeRecoveryApp(app2)
+	defer app2.Close()
 	recSup := &recordingResumeSupervisor{}
-	app2.SetCoordinatorSupervisor(recSup)
+	app2.coordination().SetCoordinatorSupervisor(recSup)
 	allowRecoveryProfiles(app2, "agy")
 	_ = app2.Handler(host)
 
@@ -351,7 +351,7 @@ func TestCoordinatorRestartAutoResumeOrphanLimitsAndRefresh(t *testing.T) {
 	if _, err := app2.change(ctx, Command{Action: "close_task", Rev: rev2, Task: idA, Reason: "done"}); err != nil {
 		t.Fatalf("close task A: %v", err)
 	}
-	if _, err := app2.RefreshCoordinator(ctx, "manual", 0); err != nil {
+	if _, err := app2.coordination().RefreshCoordinator(ctx, "manual", 0); err != nil {
 		t.Fatalf("RefreshCoordinator: %v", err)
 	}
 	list = recSup.resumedList()
@@ -389,7 +389,7 @@ func TestCoordinatorRestartAutoResumeGuardsBreakerTaintAndBudget(t *testing.T) {
 			app1 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
 			f1 := &coordTestFixture{app: app1, handler: app1.Handler(host), host: host, cfgDir: cfgDir}
 			// Keep background refreshes from superseding the interrupted dispatch.
-			app1.StopCoordinator()
+			app1.coordination().StopCoordinator()
 			idA := f1.createApprovedTask(t, "P1 · guarded task A", []string{"pkg/a.go"})
 			keyA := lookupRecoveryTaskKey(t, ctx, app1, idA)
 			wtA, branchA, headA := mustCreateTestWorktree(t, app1, keyA)
@@ -422,7 +422,7 @@ func TestCoordinatorRestartAutoResumeGuardsBreakerTaintAndBudget(t *testing.T) {
 				if _, err := q1.TaintMarkRun(ctx, dbgen.TaintMarkRunParams{ID: runRes.Run, TaskID: idA, TaintSource: "untrusted_external"}); err != nil {
 					t.Fatal(err)
 				}
-				app1.stopRunnerWorkRunBestEffort(idA, runRes.Run, "agent-taint-a")
+				runners(app1).StopRunnerWorkRunBestEffort(idA, runRes.Run, "agent-taint-a")
 			}
 
 			if _, err := q1.CoordinatorUpdateSettings(ctx, dbgen.CoordinatorUpdateSettingsParams{
@@ -436,12 +436,12 @@ func TestCoordinatorRestartAutoResumeGuardsBreakerTaintAndBudget(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			closeRecoveryApp(app1)
+			app1.Close()
 
 			app2 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
-			defer closeRecoveryApp(app2)
+			defer app2.Close()
 			recSup := &recordingResumeSupervisor{}
-			app2.SetCoordinatorSupervisor(recSup)
+			app2.coordination().SetCoordinatorSupervisor(recSup)
 			allowRecoveryProfiles(app2, "agy")
 			_ = app2.Handler(host)
 
@@ -486,24 +486,24 @@ func TestCoordinatorRestartReconcilesChiefTurnsAndDrainsIntakeJobs(t *testing.T)
 		t.Fatal(err)
 	}
 
-	jobMap, err := app1.EnqueueCoordinatorIntake(ctx, CoordinatorIntakeEnqueueRequest{SourceKind: "eml", SourceRef: "eml:orphan-map", Body: "Внешнее письмо в фазе mapping."})
+	jobMap, err := app1.coordination().EnqueueCoordinatorIntake(ctx, coordination.CoordinatorIntakeEnqueueRequest{SourceKind: "eml", SourceRef: "eml:orphan-map", Body: "Внешнее письмо в фазе mapping."})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _ = q1.CoordinatorIntakeUpdateProgress(ctx, dbgen.CoordinatorIntakeUpdateProgressParams{ID: jobMap.ID, Status: coordinator.IntakeStatusMapping, ChunkCount: 1})
-	jobReduce, err := app1.EnqueueCoordinatorIntake(ctx, CoordinatorIntakeEnqueueRequest{SourceKind: "jira", SourceRef: "jira:orphan-reduce", Body: "Задача Jira в фазе reducing."})
+	jobReduce, err := app1.coordination().EnqueueCoordinatorIntake(ctx, coordination.CoordinatorIntakeEnqueueRequest{SourceKind: "jira", SourceRef: "jira:orphan-reduce", Body: "Задача Jira в фазе reducing."})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, _ = q1.CoordinatorIntakeUpdateProgress(ctx, dbgen.CoordinatorIntakeUpdateProgressParams{ID: jobReduce.ID, Status: coordinator.IntakeStatusReducing, ChunkCount: 2})
-	jobQueued, err := app1.EnqueueCoordinatorIntake(ctx, CoordinatorIntakeEnqueueRequest{SourceKind: "derived", SourceRef: "derived:queued-1", Body: "Отложенный материал в очереди."})
+	jobQueued, err := app1.coordination().EnqueueCoordinatorIntake(ctx, coordination.CoordinatorIntakeEnqueueRequest{SourceKind: "derived", SourceRef: "derived:queued-1", Body: "Отложенный материал в очереди."})
 	if err != nil {
 		t.Fatal(err)
 	}
-	closeRecoveryApp(app1)
+	app1.Close()
 
 	app2 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
-	defer closeRecoveryApp(app2)
+	defer app2.Close()
 	allowRecoveryProfiles(app2, "claude", "codex", "agy")
 	chiefExec := &stubChiefExecutor{fn: func(_ context.Context, req coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{
@@ -511,8 +511,8 @@ func TestCoordinatorRestartReconcilesChiefTurnsAndDrainsIntakeJobs(t *testing.T)
 			Output:    chiefVrnActionsOutput("Восстановленный ход Шефа выполнен", true, nil),
 		}, nil
 	}}
-	app2.SetCoordinatorChiefExecutor(chiefExec)
-	app2.SetCoordinatorIntakeExecutor(stubRecoveryIntakeExecutor())
+	app2.coordination().SetCoordinatorChiefExecutor(chiefExec)
+	app2.coordination().SetCoordinatorIntakeExecutor(stubRecoveryIntakeExecutor())
 	_ = app2.Handler(host)
 
 	q2 := dbgen.New(app2.db)
@@ -580,14 +580,14 @@ func TestCoordinatorRestartNonOperatorTurnCancelledWithoutWake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	closeRecoveryApp(app1)
+	app1.Close()
 
 	app2 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
-	defer closeRecoveryApp(app2)
+	defer app2.Close()
 	chiefExec := &stubChiefExecutor{fn: func(context.Context, coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{Output: chiefVrnActionsOutput("unexpected", true, nil)}, nil
 	}}
-	app2.SetCoordinatorChiefExecutor(chiefExec)
+	app2.coordination().SetCoordinatorChiefExecutor(chiefExec)
 	_ = app2.Handler(host)
 	got, err := dbgen.New(app2.db).CoordinatorChiefGetTurnByID(ctx, bgTurn.ID)
 	if err != nil || got.Status != coordinator.TurnStatusCancelled || !strings.Contains(got.ErrorMessage, "interrupted_by_restart") || got.EndedAt == nil {

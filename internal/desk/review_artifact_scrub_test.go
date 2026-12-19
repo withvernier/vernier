@@ -11,6 +11,7 @@ import (
 
 	"vernier/internal/desk/artifacts"
 	"vernier/internal/desk/mergediag"
+	"vernier/internal/desk/orchestration/integration"
 )
 
 func TestReviewArtifactScrubFailureStopsBeforeStorage(t *testing.T) {
@@ -20,9 +21,9 @@ func TestReviewArtifactScrubFailureStopsBeforeStorage(t *testing.T) {
 		name string
 		in   artifacts.Input
 	}{
-		{"log", artifacts.Input{ApplyMergeLimits: limitMergeArtifact, MediaType: "text/plain", Data: []byte("private log")}},
+		{"log", artifacts.Input{ApplyMergeLimits: integration.LimitMergeArtifact, MediaType: "text/plain", Data: []byte("private log")}},
 		// Whitespace passes the body scrub unchanged, so only the caption can fail.
-		{"merge caption", artifacts.Input{ApplyMergeLimits: limitMergeArtifact, MediaType: "text/plain", Data: []byte(" \n"), Caption: "private caption"}},
+		{"merge caption", artifacts.Input{ApplyMergeLimits: integration.LimitMergeArtifact, MediaType: "text/plain", Data: []byte(" \n"), Caption: "private caption"}},
 		{"image caption", artifacts.Input{MediaType: "image/png", Data: makeValidPNG(t, 2, 2), Caption: "private caption"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -32,7 +33,7 @@ func TestReviewArtifactScrubFailureStopsBeforeStorage(t *testing.T) {
 			}
 			// Deliberately omit the database. Reaching BeginFunc here would be a bug.
 			var app App
-			dto, status, msg := app.reviewArtifacts().Persist(ctx, tc.in)
+			dto, status, msg := reviewArtifacts(&app).Persist(ctx, tc.in)
 			if status != http.StatusInternalServerError || msg != internalAPIErrorMessage || dto != (artifacts.Record{}) {
 				t.Fatal("failed scrub must return only the generic error")
 			}
@@ -45,7 +46,7 @@ func TestReviewArtifactMergeLimitsAfterScrub(t *testing.T) {
 	// the merge limits even though the original text fits.
 	const field = "password=x"
 	in := artifacts.Input{
-		ApplyMergeLimits: limitMergeArtifact, GroupKey: l4ArtifactGroupKey, MediaType: "text/plain",
+		ApplyMergeLimits: integration.LimitMergeArtifact, GroupKey: l4ArtifactGroupKey, MediaType: "text/plain",
 		Data:    []byte(strings.Repeat("a", mergediag.MaxLogBytes-len(field)-1) + " " + field),
 		Caption: strings.Repeat("я", artifacts.MaxCaptionRunes-len(field)-1) + " " + field,
 	}

@@ -8,8 +8,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
+	"vernier/internal/desk/orchestration/intake"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/security"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestProposalPlanDraftParsingAndAudit(t *testing.T) {
@@ -18,7 +21,7 @@ func TestProposalPlanDraftParsingAndAudit(t *testing.T) {
 		{Text: "Add cleanup unit tests", Paths: []string{"internal/desk/merge_cleanup_test.go"}, Depends: []string{"R1"}},
 	}
 
-	body, err := appendProposalPlanDraft("Proposal summary for operator.", rows)
+	body, err := transaction.AppendProposalPlanDraft("Proposal summary for operator.", rows)
 	if err != nil {
 		t.Fatalf("appendProposalPlanDraft: %v", err)
 	}
@@ -34,7 +37,7 @@ func TestProposalPlanDraftParsingAndAudit(t *testing.T) {
 		t.Fatalf("vrn-plan block triggered unexpected security findings: %+v", rep.Findings)
 	}
 
-	got, found, err := extractProposalPlanDraft(body)
+	got, found, err := transaction.ExtractProposalPlanDraft(body)
 	if err != nil || !found || len(got) != 2 {
 		t.Fatalf("extractProposalPlanDraft: got=%+v found=%v err=%v", got, found, err)
 	}
@@ -43,24 +46,24 @@ func TestProposalPlanDraftParsingAndAudit(t *testing.T) {
 	}
 
 	// Plain body without block returns found=false, err=nil.
-	if got, found, err := extractProposalPlanDraft("Regular proposal text"); err != nil || found || len(got) != 0 {
+	if got, found, err := transaction.ExtractProposalPlanDraft("Regular proposal text"); err != nil || found || len(got) != 0 {
 		t.Fatalf("expected no draft for plain body, got=%+v found=%v err=%v", got, found, err)
 	}
 
 	// Wrapped object format {"rows": [...]} is also accepted.
 	wrapped := "Intro\n\n```vrn-plan\n{\"rows\":[{\"text\":\"Step 1\"}]}\n```"
-	if got, found, err := extractProposalPlanDraft(wrapped); err != nil || !found || len(got) != 1 || got[0].Text != "Step 1" {
+	if got, found, err := transaction.ExtractProposalPlanDraft(wrapped); err != nil || !found || len(got) != 1 || got[0].Text != "Step 1" {
 		t.Fatalf("expected wrapped rows format to parse, got=%+v found=%v err=%v", got, found, err)
 	}
 
 	// Invalid JSON returns a clear problem error.
 	bad := "Intro\n\n```vrn-plan\n{not-json}\n```"
-	if _, found, err := extractProposalPlanDraft(bad); !found || err == nil {
+	if _, found, err := transaction.ExtractProposalPlanDraft(bad); !found || err == nil {
 		t.Fatalf("expected parse error for invalid vrn-plan JSON, found=%v err=%v", found, err)
 	}
 
 	// Duplicate block is rejected on append.
-	if _, err := appendProposalPlanDraft(body, rows); err == nil {
+	if _, err := transaction.AppendProposalPlanDraft(body, rows); err == nil {
 		t.Fatal("expected error when appending second vrn-plan block")
 	}
 }
@@ -222,22 +225,22 @@ func TestIsTrustedPlanDraftProvenance(t *testing.T) {
 		name     string
 		imported bool
 		private  bool
-		prov     *letterDraftProvenance
+		prov     *transaction.LetterDraftProvenance
 		want     bool
 	}{
 		{name: "nil provenance fail-closed", want: false},
-		{name: "trusted local human", prov: &letterDraftProvenance{Channel: "local", SenderKind: "human", Integrity: "trusted", Confidentiality: "public"}, want: true},
-		{name: "trusted local agent", prov: &letterDraftProvenance{Channel: "local", SenderKind: "agent", Integrity: "trusted", Confidentiality: "public"}, want: true},
-		{name: "trusted system notice", prov: &letterDraftProvenance{Channel: "system", SenderKind: "agent", Integrity: "trusted", Confidentiality: "public"}, want: true},
-		{name: "untrusted local", prov: &letterDraftProvenance{Channel: "local", SenderKind: "agent", Integrity: "untrusted", Confidentiality: "public"}, want: false},
-		{name: "external jira channel", prov: &letterDraftProvenance{Channel: "jira", SenderKind: "human", Integrity: "trusted", Confidentiality: "public"}, want: false},
-		{name: "external ai sender", prov: &letterDraftProvenance{Channel: "local", SenderKind: "external_ai", Integrity: "trusted", Confidentiality: "public"}, want: false},
-		{name: "private provenance", prov: &letterDraftProvenance{Channel: "local", SenderKind: "human", Integrity: "trusted", Confidentiality: "private"}, want: false},
-		{name: "imported maildir", imported: true, prov: &letterDraftProvenance{Channel: "local", SenderKind: "human", Integrity: "trusted", Confidentiality: "public"}, want: false},
-		{name: "private letter flag", private: true, prov: &letterDraftProvenance{Channel: "local", SenderKind: "human", Integrity: "trusted", Confidentiality: "public"}, want: false},
+		{name: "trusted local human", prov: &transaction.LetterDraftProvenance{Channel: "local", SenderKind: "human", Integrity: "trusted", Confidentiality: "public"}, want: true},
+		{name: "trusted local agent", prov: &transaction.LetterDraftProvenance{Channel: "local", SenderKind: "agent", Integrity: "trusted", Confidentiality: "public"}, want: true},
+		{name: "trusted system notice", prov: &transaction.LetterDraftProvenance{Channel: "system", SenderKind: "agent", Integrity: "trusted", Confidentiality: "public"}, want: true},
+		{name: "untrusted local", prov: &transaction.LetterDraftProvenance{Channel: "local", SenderKind: "agent", Integrity: "untrusted", Confidentiality: "public"}, want: false},
+		{name: "external jira channel", prov: &transaction.LetterDraftProvenance{Channel: "jira", SenderKind: "human", Integrity: "trusted", Confidentiality: "public"}, want: false},
+		{name: "external ai sender", prov: &transaction.LetterDraftProvenance{Channel: "local", SenderKind: "external_ai", Integrity: "trusted", Confidentiality: "public"}, want: false},
+		{name: "private provenance", prov: &transaction.LetterDraftProvenance{Channel: "local", SenderKind: "human", Integrity: "trusted", Confidentiality: "private"}, want: false},
+		{name: "imported maildir", imported: true, prov: &transaction.LetterDraftProvenance{Channel: "local", SenderKind: "human", Integrity: "trusted", Confidentiality: "public"}, want: false},
+		{name: "private letter flag", private: true, prov: &transaction.LetterDraftProvenance{Channel: "local", SenderKind: "human", Integrity: "trusted", Confidentiality: "public"}, want: false},
 	}
 	for _, tc := range cases {
-		if got := isTrustedPlanDraftProvenance(tc.imported, tc.private, tc.prov); got != tc.want {
+		if got := transaction.IsTrustedPlanDraftProvenance(tc.imported, tc.private, tc.prov); got != tc.want {
 			t.Fatalf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -253,7 +256,7 @@ func TestProposalPlanUntrustedTakeDoesNotAutoApprove(t *testing.T) {
 	c := client{handler: h}
 	c.read(t)
 
-	ingestPublic := func(t *testing.T, channel, extID, title, body string) ingestResponse {
+	ingestPublic := func(t *testing.T, channel, extID, title, body string) intake.IngestResponse {
 		t.Helper()
 		payload, err := json.Marshal(map[string]any{
 			"channel":     channel,
@@ -275,7 +278,7 @@ func TestProposalPlanUntrustedTakeDoesNotAutoApprove(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("POST /api/ingest HTTP %d: %s", rec.Code, rec.Body.String())
 		}
-		var out ingestResponse
+		var out intake.IngestResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
@@ -458,7 +461,7 @@ func TestProposalPlanDraftParityFieldsAndCases(t *testing.T) {
 	}
 
 	for _, tc := range cases {
-		got, found, err := extractProposalPlanDraft(tc.body)
+		got, found, err := transaction.ExtractProposalPlanDraft(tc.body)
 		if err != nil || !found {
 			t.Fatalf("%s: unexpected result found=%v err=%v", tc.name, found, err)
 		}
@@ -476,25 +479,25 @@ func TestProposalPlanDraftParityBoundariesAndGroupTake(t *testing.T) {
 			"Тильды:\n\n~~~vrn-plan\n[{\"text\":\"Не серверный блок\"}]\n~~~",
 		}
 		for _, body := range ignored {
-			if got, found, err := extractProposalPlanDraft(body); found || err != nil || len(got) != 0 {
+			if got, found, err := transaction.ExtractProposalPlanDraft(body); found || err != nil || len(got) != 0 {
 				t.Fatalf("expected non-executable block to be ignored, got=%+v found=%v err=%v for:\n%s", got, found, err, body)
 			}
 		}
 
 		quotedThenReal := "> ```vrn-plan\n> [{\"text\":\"Цитата\"}]\n> ```\n\n```vrn-plan\n[{\"text\":\"Реальный план\"}]\n```"
-		got, found, err := extractProposalPlanDraft(quotedThenReal)
+		got, found, err := transaction.ExtractProposalPlanDraft(quotedThenReal)
 		if err != nil || !found || len(got) != 1 || got[0].Text != "Реальный план" {
 			t.Fatalf("expected quote to be skipped and real block extracted: got=%+v found=%v err=%v", got, found, err)
 		}
 
 		multi := "```vrn-plan\n[{\"text\":\"Первый блок\"}]\n```\n\n```vrn-plan\n[{\"text\":\"Второй блок\"}]\n```"
-		got, found, err = extractProposalPlanDraft(multi)
+		got, found, err = transaction.ExtractProposalPlanDraft(multi)
 		if err != nil || !found || len(got) != 1 || got[0].Text != "Первый блок" {
 			t.Fatalf("expected first vrn-plan block to win: got=%+v found=%v err=%v", got, found, err)
 		}
 
 		badFirst := "```vrn-plan\n{not-json}\n```\n\n```vrn-plan\n[{\"text\":\"Второй блок\"}]\n```"
-		if _, found, err := extractProposalPlanDraft(badFirst); !found || err == nil {
+		if _, found, err := transaction.ExtractProposalPlanDraft(badFirst); !found || err == nil {
 			t.Fatalf("expected error on malformed first block even when second is valid, found=%v err=%v", found, err)
 		}
 
@@ -508,7 +511,7 @@ func TestProposalPlanDraftParityBoundariesAndGroupTake(t *testing.T) {
 			"```vrn-plan\n[{\"text\":\"Bad inputs\",\"inputs\":[\"VRN-1\"]}]\n```",
 		}
 		for _, body := range invalidBodies {
-			if _, found, err := extractProposalPlanDraft(body); !found || err == nil {
+			if _, found, err := transaction.ExtractProposalPlanDraft(body); !found || err == nil {
 				t.Fatalf("expected parse error for invalid vrn-plan:\n%s", body)
 			}
 		}

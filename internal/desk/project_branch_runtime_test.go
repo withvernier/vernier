@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	runner "vernier/internal/desk/orchestration/runners"
 	deskruntime "vernier/internal/desk/runtime"
+	"vernier/internal/desk/transaction"
 )
 
 func addTestWorktreeFrom(t *testing.T, repoPath, startPoint, branch string) (wtPath, head string) {
@@ -50,7 +52,7 @@ func setupActiveProjectBranch(t *testing.T, f *projectFixture, activeBranch stri
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/project/branch (%s) = HTTP %d: %s", activeBranch, rec.Code, rec.Body.String())
 	}
-	if got := f.app.activeBranch(); got != activeBranch {
+	if got := branchesFor(f.app).ActiveBranch(); got != activeBranch {
 		t.Fatalf("activeBranch() = %q, want %q", got, activeBranch)
 	}
 	f.read(t)
@@ -65,7 +67,7 @@ func TestProjectBranchPairRejectsActiveAndAutoMergesToActive(t *testing.T) {
 	mainHead, workHead := setupActiveProjectBranch(t, f, "feat/work")
 
 	// 1. pairStart must reject working directly on active_branch (feat/work), even though base_branch is main.
-	directRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+	directRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 		Title:   "Direct on active",
 		Paths:   []string{"notes/"},
 		Root:    repo.Path,
@@ -88,7 +90,7 @@ func TestProjectBranchPairRejectsActiveAndAutoMergesToActive(t *testing.T) {
 	// Move main checkout off feat/work so contactless fast-forward updates refs/heads/feat/work cleanly.
 	f.git("switch", "feat/one")
 
-	startRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+	startRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 		Title:   "Pair on active branch",
 		Paths:   []string{"notes/"},
 		Root:    wt,
@@ -99,13 +101,13 @@ func TestProjectBranchPairRejectsActiveAndAutoMergesToActive(t *testing.T) {
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/pair/start = HTTP %d: %s", startRec.Code, startRec.Body.String())
 	}
-	var started pairStartResponse
+	var started transaction.PairStartResponse
 	if err := json.Unmarshal(startRec.Body.Bytes(), &started); err != nil {
 		t.Fatal(err)
 	}
 
 	commitSHA := commitFileInWorktree(t, wt, "notes/work.md", "pair work\n", "docs: pair on active branch")
-	finRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", pairFinishRequest{
+	finRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID:        started.RunID,
 		SHA:          commitSHA,
 		Summary:      "Merged into active branch",
@@ -115,7 +117,7 @@ func TestProjectBranchPairRejectsActiveAndAutoMergesToActive(t *testing.T) {
 	if finRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/pair/finish = HTTP %d: %s", finRec.Code, finRec.Body.String())
 	}
-	var finished pairFinishResponse
+	var finished transaction.PairFinishResponse
 	if err := json.Unmarshal(finRec.Body.Bytes(), &finished); err != nil {
 		t.Fatal(err)
 	}
@@ -155,11 +157,13 @@ func TestProjectBranchRunnerCreatesWorktreeFromTaskTargetBranch(t *testing.T) {
 	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, http.StatusOK)
 
 	script := writeTestRunnerScript(t, "fake-runner-branch.sh", "git rev-parse HEAD\n")
-	mgr := f.app.runnerManager()
-	mgr.grace = 150 * time.Millisecond
-	mgr.resolvePreset = func(preset, prompt string) (string, []string, error) {
-		return script, []string{prompt}, nil
-	}
+	mgr := runners(f.app).Manager
+	mgr.Configure(func(opts *runner.Options) { opts.Grace = 150 * time.Millisecond })
+	mgr.Configure(func(opts *runner.Options) {
+		opts.ResolvePreset = func(preset, prompt string) (string, []string, error) {
+			return script, []string{prompt}, nil
+		}
+	})
 
 	rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/runners/launch", RunnerLaunchRequest{
 		Task:   taskID,
@@ -208,9 +212,9 @@ func TestProjectBranchHandoffAndWaveValidateAgainstTargetBranch(t *testing.T) {
 	})
 
 	// 1. Wave spawn must reject a write worker and a quarantine_spoke pointing directly at target_branch (feat/work).
-	badWorkerRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", waveSpawnRequest{
+	badWorkerRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
 		ParentRunID: start.Run,
-		Workers: []waveWorkerSpec{
+		Workers: []transaction.WaveWorkerSpec{
 			{Holder: "w-active", Root: repo.Path, Branch: "feat/work", BaseSHA: workHead, AllowedPaths: []string{"internal/a/"}},
 		},
 	}, agentAuth)
@@ -218,9 +222,9 @@ func TestProjectBranchHandoffAndWaveValidateAgainstTargetBranch(t *testing.T) {
 		t.Fatalf("wave_worker on feat/work = HTTP %d (%s), want 400 separate-branch error", badWorkerRec.Code, badWorkerRec.Body.String())
 	}
 
-	badSpokeRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", waveSpawnRequest{
+	badSpokeRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
 		ParentRunID: start.Run,
-		Workers: []waveWorkerSpec{
+		Workers: []transaction.WaveWorkerSpec{
 			{Holder: "spoke-active", Root: repo.Path, Branch: "feat/work", Role: "quarantine_spoke", AllowedPaths: []string{}},
 		},
 	}, agentAuth)
@@ -256,9 +260,9 @@ func TestProjectBranchHandoffAndWaveValidateAgainstTargetBranch(t *testing.T) {
 
 	// 3. Valid wave worker on a separate branch from feat/work succeeds under the accepted parent run.
 	wtWave, headWave := addTestWorktreeFrom(t, repo.Path, "feat/work", "wave/on-work")
-	okWaveRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", waveSpawnRequest{
+	okWaveRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
 		ParentRunID: accepted.Run,
-		Workers: []waveWorkerSpec{
+		Workers: []transaction.WaveWorkerSpec{
 			{Holder: "w-ok", Root: wtWave, Branch: "wave/on-work", BaseSHA: headWave, AllowedPaths: []string{"internal/b/"}},
 		},
 	}, agentAuth)

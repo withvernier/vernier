@@ -3,6 +3,7 @@ package desk
 import (
 	"encoding/json"
 	"testing"
+	"vernier/internal/desk/transaction"
 )
 
 func TestProposalRevFloorAllowsOlderGlobalRevAndRejectsInvalid(t *testing.T) {
@@ -25,7 +26,7 @@ func TestProposalRevFloorAllowsOlderGlobalRevAndRejectsInvalid(t *testing.T) {
 	if recOK.Code != 200 {
 		t.Fatalf("standalone proposal with rev=%d (< global %d) = HTTP %d %s, want 200", baseRev, f.Rev, recOK.Code, recOK.Body.String())
 	}
-	var propRes actionResult
+	var propRes transaction.Result
 	if err := json.Unmarshal(recOK.Body.Bytes(), &propRes); err != nil || propRes.Letter < 1 {
 		t.Fatalf("expected valid letter id in proposal response, got %s", recOK.Body.String())
 	}
@@ -64,7 +65,7 @@ func TestRevFloorUnrelatedTaskAndPlanMutationGuard(t *testing.T) {
 	if rec0.Code != 200 {
 		t.Fatalf("start task 0 failed: HTTP %d %s", rec0.Code, rec0.Body.String())
 	}
-	var res0 actionResult
+	var res0 transaction.Result
 	_ = json.Unmarshal(rec0.Body.Bytes(), &res0)
 	workers[0].runID = res0.Run
 
@@ -76,7 +77,7 @@ func TestRevFloorUnrelatedTaskAndPlanMutationGuard(t *testing.T) {
 	if rec1.Code != 200 {
 		t.Fatalf("start task 1 with sharedRev=%d failed: HTTP %d %s", sharedRev, rec1.Code, rec1.Body.String())
 	}
-	var res1 actionResult
+	var res1 transaction.Result
 	_ = json.Unmarshal(rec1.Body.Bytes(), &res1)
 	workers[1].runID = res1.Run
 
@@ -160,7 +161,7 @@ func TestSiblingPartStartAndSubmitCAS(t *testing.T) {
 	if startR1.Code != 200 {
 		t.Fatalf("start R1 failed: HTTP %d %s", startR1.Code, startR1.Body.String())
 	}
-	var r1Res actionResult
+	var r1Res transaction.Result
 	_ = json.Unmarshal(startR1.Body.Bytes(), &r1Res)
 
 	// 2. Start sibling R2 with the SAME sharedStartRev (< task updated_rev) -> MUST succeed!
@@ -171,7 +172,7 @@ func TestSiblingPartStartAndSubmitCAS(t *testing.T) {
 	if startR2.Code != 200 {
 		t.Fatalf("sibling start R2 with sharedStartRev=%d failed: HTTP %d %s", sharedStartRev, startR2.Code, startR2.Body.String())
 	}
-	var r2Res actionResult
+	var r2Res transaction.Result
 	_ = json.Unmarshal(startR2.Body.Bytes(), &r2Res)
 
 	// 3. Commit in both worktrees and submit R1, then submit sibling R2 with sharedWorkRev (< task updated_rev).

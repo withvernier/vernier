@@ -25,7 +25,9 @@ import (
 	"vernier/internal/desk/core/revision"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/events"
 	"vernier/internal/desk/routes"
+	"vernier/internal/desk/transaction"
 )
 
 //go:embed ui
@@ -117,7 +119,7 @@ var uiVersion = func() string {
 	return hex.EncodeToString(h.Sum(nil)[:12])
 }()
 
-func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
+func resolvePreLockTaskIDs(a *App, ctx context.Context, c Command) []string {
 	seen := make(map[string]struct{})
 	var ids []string
 	add := func(id string) {
@@ -169,7 +171,7 @@ func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
 			}
 		}
 		if len(ids) == 0 && strings.TrimSpace(c.SHA) != "" {
-			for _, taskID := range a.resolveReturnMergeSHATaskIDs(ctx, q, c.Repo, c.SHA) {
+			for _, taskID := range a.mergeService().ResolveReturnMergeSHATaskIDs(ctx, q, c.Repo, c.SHA) {
 				add(taskID)
 			}
 		}
@@ -182,7 +184,7 @@ func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
 	case "close_task":
 		addRef(c.Task)
 	case "decide":
-		for _, id := range a.resolveBatchDecisionTaskIDs(ctx, c.Decisions) {
+		for _, id := range a.transactions().ResolveBatchDecisionTaskIDs(ctx, c.Decisions) {
 			add(id)
 		}
 	case "request_sync":
@@ -200,12 +202,12 @@ func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
 			if parent, err := q.SubmitGetReplyParent(ctx, c.ID); err == nil {
 				add(parent.TaskID)
 			}
-		} else if len(ids) == 0 && !discoveredFromLine.MatchString(c.Body) {
+		} else if len(ids) == 0 && !transaction.DiscoveredFromLine.MatchString(c.Body) {
 			text := c.Body
-			if start := quoteStart.FindStringIndex(text); start != nil {
+			if start := transaction.QuoteStart.FindStringIndex(text); start != nil {
 				text = text[:start[0]]
 			}
-			if found := ticket.FindAllStringSubmatch(c.Title+" "+text, -1); len(found) > 0 {
+			if found := transaction.Ticket.FindAllStringSubmatch(c.Title+" "+text, -1); len(found) > 0 {
 				num, _ := strconv.Atoi(found[0][1])
 				for _, f := range found {
 					if f[1] != found[0][1] {
@@ -225,8 +227,8 @@ func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
 	return ids
 }
 
-func (a *App) preflightActionWithRevFloor(ctx context.Context, c Command) (*actionPreflight, error) {
-	pf, err := a.preflightAction(ctx, c)
+func preflightActionWithRevFloor(a *App, ctx context.Context, c Command) (*transaction.ActionPreflight, error) {
+	pf, err := a.transactions().PreflightAction(ctx, c)
 	if err == nil || !errors.Is(err, stale) || c.Rev < 1 {
 		return pf, err
 	}
@@ -236,52 +238,52 @@ func (a *App) preflightActionWithRevFloor(ctx context.Context, c Command) (*acti
 	}
 	switch c.Action {
 	case "start":
-		return a.preflightStart(ctx, q, c)
+		return a.transactions().PreflightStart(ctx, q, c)
 	case "submit":
-		return a.preflightSubmit(ctx, q, c)
+		return a.transactions().PreflightSubmit(ctx, q, c)
 	default:
 		return nil, nil
 	}
 }
 
-func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
+func (a *App) change(ctx context.Context, c Command) (transaction.Result, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
 	if c.Action == "return_merge" {
-		unlock, err := a.guardMergeReturn(ctx)
+		unlock, err := a.mergeService().GuardMergeReturn(ctx)
 		if err != nil {
-			return actionResult{}, err
+			return transaction.Result{}, err
 		}
 		defer unlock()
 	}
 	perTask := revision.PerTask(c)
-	var preflight *actionPreflight
+	var preflight *transaction.ActionPreflight
 	if perTask && (c.Action == "start" || c.Action == "submit") {
 		var err error
-		preflight, err = a.preflightActionWithRevFloor(ctx, c)
+		preflight, err = preflightActionWithRevFloor(a, ctx, c)
 		if err != nil {
-			return actionResult{}, err
+			return transaction.Result{}, err
 		}
-		ctx = withActionPreflight(ctx, preflight)
+		ctx = transaction.WithActionPreflight(ctx, preflight)
 	}
 	var preLockTasks []string
 	if !perTask {
-		preLockTasks = a.resolvePreLockTaskIDs(ctx, c)
+		preLockTasks = resolvePreLockTaskIDs(a, ctx, c)
 	}
-	var result actionResult
+	var result transaction.Result
 	var event *NotifyEvent
 	var nextRev int64
 	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
 		repo := a.project
 		if repo == "" && preflight != nil {
-			repo = preflight.repo
+			repo = preflight.Repository()
 		}
 		locked, err := revision.Acquire(ctx, tx, c, preLockTasks, repo)
 		if err != nil {
 			return err
 		}
 		var changedTasks []string
-		result.Task, err = (work{ctx, tx, a}).apply(c, &result, &changedTasks)
+		result.Task, err = (a.transactions().NewWork(ctx, tx)).Apply(c, &result, &changedTasks)
 		if err != nil {
 			return err
 		}
@@ -300,10 +302,10 @@ func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
 		if c.Action == "return_merge" {
 			kind = "decision"
 		}
-		a.publishEvent(StreamEvent{Rev: nextRev, Kind: kind, Task: result.Task, Letter: result.Letter, Request: result.Request, Private: result.private})
+		a.stream.Publish(StreamEvent{Rev: nextRev, Kind: kind, Task: result.Task, Letter: result.Letter, Request: result.Request, Private: result.Private})
 	}
 	if err == nil && result.Delivery == "pending" {
-		result.Delivery = a.publishComment(ctx, result.Request)
+		result.Delivery = deliveryFor(a).PublishComment(ctx, result.Request)
 	}
 	if err == nil && event != nil && a.notifier != nil {
 		a.notifier.Notify(*event)
@@ -312,25 +314,25 @@ func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
 }
 
 func (a *App) Handler(host string) http.Handler {
-	a.ensureAuth()
+	credentials(a)
 	r := chi.NewRouter()
-	r.Use(a.securityMiddleware(host))
-	r.Use(a.longRunningWriteDeadlineMiddleware)
+	r.Use(securityMiddleware(a, host))
+	r.Use(func(next http.Handler) http.Handler { return writeDeadlineMiddleware(a, next) })
 	featureMux := http.NewServeMux()
 	r.Use(routes.DispatchMiddleware(featureMux))
 
 	// Register all typed JSON endpoints and /api/openapi.json via Huma v2 on Chi.
-	api := a.registerAPI(r, host)
-	a.registerProjectRoutes(api, host)
+	api := registerAPI(a, r, host)
+	registerProjectRoutes(a, api, host)
 	applyRegisteredFeatureRoutes(api, featureMux, a)
 
 	// Non-JSON routes remain directly on Chi without Huma JSON wrapping.
-	r.Get("/metrics", a.metrics().HandlePrometheus)
-	r.Get("/files/{id}/{name}", a.reviewArtifacts().PDF)
-	r.Get("/api/events", a.handleEvents)
-	r.Get("/api/coordinator/chief/stream", a.handleCoordinatorChiefStream)
-	r.Post("/api/rag/models/pull", a.handleRAGPullModel)
-	mcpH := a.mcpHandler()
+	r.Get("/metrics", reportsFor(a).Metrics.HandlePrometheus)
+	r.Get("/files/{id}/{name}", reviewArtifacts(a).PDF)
+	r.Get("/api/events", func(w http.ResponseWriter, r *http.Request) { handleEvents(a, w, r) })
+	r.Get("/api/coordinator/chief/stream", a.coordination().HandleCoordinatorChiefStream)
+	r.Post("/api/rag/models/pull", handleRAGPullModel(a))
+	mcpH := mcpHandler(a)
 	r.Method(http.MethodPost, "/mcp", mcpH)
 	r.Method(http.MethodGet, "/mcp", mcpH)
 	r.Method(http.MethodDelete, "/mcp", mcpH)
@@ -344,15 +346,15 @@ func (a *App) Handler(host string) http.Handler {
 	uiHandler := serveUIHandler(ui)
 	r.Get("/*", func(w http.ResponseWriter, req *http.Request) {
 		if req.URL.Path == "/" || req.URL.Path == "/index.html" {
-			a.issueOperatorSessionCookie(w, req, host)
+			credentials(a).IssueOperatorSessionCookie(w, req, host)
 		}
 		uiHandler.ServeHTTP(w, req)
 	})
 
-	return a.withProjectIdentityHeader(a.projectRoutes(r))
+	return branchesFor(a).WithProjectIdentityHeader(branchesFor(a).ProjectRoutes(r))
 }
 
-func (a *App) securityMiddleware(host string) func(http.Handler) http.Handler {
+func securityMiddleware(a *App, host string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -424,7 +426,7 @@ func (a *App) securityMiddleware(host string) func(http.Handler) http.Handler {
 				r.Body = http.MaxBytesReader(w, r.Body, apiBodyLimitForRequest(r))
 			}
 
-			p := a.resolveReviewArtifactImgPrincipal(r, host, a.ResolvePrincipal(r, host))
+			p := resolveReviewArtifactImgPrincipal(a, r, host, a.ResolvePrincipal(r, host))
 			if strings.HasPrefix(r.URL.Path, "/api/") {
 				if !p.canAccessAPI(r.Method, r.URL.Path) && !isAgentExtraRoute(p, r.Method, r.URL.Path) {
 					writeSecurityError(w, r, http.StatusForbidden, "Недостаточно прав для выполнения операции.")
@@ -456,7 +458,7 @@ func writeSecurityError(w http.ResponseWriter, r *http.Request, status int, deta
 }
 
 // readGitStatus only reads branch tips. The watcher records confirmed inclusion.
-func (a *App) readGitStatus(ctx context.Context, sha string) (gitStatusResponse, error) {
+func readGitStatus(a *App, ctx context.Context, sha string) (gitStatusResponse, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	repo := a.repos[a.project]
@@ -475,3 +477,55 @@ func (a *App) readGitStatus(ctx context.Context, sha string) (gitStatusResponse,
 	}
 	return gitStatusResponse{Target: head, Branches: tips}, nil
 }
+
+// ShutdownEvents terminates active SSE subscriptions and Desk runner processes
+// so HTTP server shutdown and App.Close return cleanly without orphaned children.
+func (a *App) ShutdownEvents(ctx context.Context) error {
+	runners(a).Shutdown(ctx)
+	return a.stream.Shutdown(ctx)
+}
+
+func handleEvents(a *App, w http.ResponseWriter, r *http.Request) {
+	p := principalFromContext(r.Context())
+	topic := ""
+	switch p.Role {
+	case RoleOperator:
+		topic = sseTopicOperator
+	case RoleAgent:
+		topic = sseTopicAgent
+	default:
+		writeSecurityError(w, r, http.StatusForbidden, "Недостаточно прав для подключения к потоку событий.")
+		return
+	}
+	broker := a.stream.Ensure()
+	if a.db != nil {
+		qCtx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		rev, err := dbgen.New(a.db).GetDeskRev(qCtx)
+		cancel()
+		if err != nil {
+			writeSecurityError(w, r, http.StatusInternalServerError, internalAPIErrorMessage)
+			return
+		}
+		broker.ObserveRev(rev)
+	}
+	broker.ServeTopic(w, r, topic)
+}
+
+func eventKindForAction(action string) string {
+	switch action {
+	case "receive", "ask", "critical", "note", "request_sync":
+		return "mail"
+	case "answer", "take", "link", "dismiss", "decide_critical", "decide", "approve", "return", "plan", "submit":
+		return "decision"
+	case "verify":
+		return "git"
+	default:
+		return "revision"
+	}
+}
+
+type StreamEvent = events.StreamEvent
+
+const sseTopicOperator = events.SseTopicOperator
+const sseTopicAgent = events.SseTopicAgent
+const defaultSSEHeartbeat = events.DefaultSSEHeartbeat

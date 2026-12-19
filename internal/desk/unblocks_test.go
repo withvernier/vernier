@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"testing"
+	"vernier/internal/desk/transaction"
 )
 
 type unblockStateResponse struct {
@@ -184,7 +185,7 @@ func TestUnblocksScenarioAndBlockers(t *testing.T) {
 	assertUnblocksCountsFollowOpenBlockers(t, f, planT4Res, qKey, t2, t4, t1, qRes)
 }
 
-func assertUnblocksCountsFollowOpenBlockers(t *testing.T, f *projectFixture, planT4Res actionResult, qKey string, t2 string, t4 string, t1 string, qRes actionResult) {
+func assertUnblocksCountsFollowOpenBlockers(t *testing.T, f *projectFixture, planT4Res transaction.Result, qKey string, t2 string, t4 string, t1 string, qRes transaction.Result) {
 	t.Helper()
 	f.post(t, Command{Action: "approve", ID: planT4Res.Request}, 200)
 	snapAfterApprove := readUnblocksState(t, f.handler)

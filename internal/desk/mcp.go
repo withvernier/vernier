@@ -9,6 +9,9 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/integrations"
+	"vernier/internal/desk/mail"
+	"vernier/internal/desk/orchestration/intake"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 	"vernier/internal/rag"
 	"vernier/internal/security"
@@ -19,25 +22,25 @@ const (
 	mcpMaxBodyBytes    = integrations.MCPMaxBodyBytes
 )
 
-func (a *App) mcpHandler() http.Handler {
+func mcpHandler(a *App) http.Handler {
 	tools := integrations.MCP[SearchResponse]{
-		Repo: a.searchRepo,
+		Repo: a.search().Repo,
 		ListTasks: func(ctx context.Context, filter string) ([]integrations.MCPTaskSummary, error) {
 			return integrations.ListMCPTasks(ctx, a.db, filter)
 		},
-		Search: a.mcpSearch,
+		Search: func(ctx context.Context, query string) SearchResponse { return mcpSearch(a, ctx, query) },
 	}
 	if a.db != nil {
 		tools.Propose = func(ctx context.Context, title, body string, findings []security.AuditFinding) (int64, string, error) {
-			title = normalizeImportedTitle(title)
-			id, err := a.createMCPProposalLetter(ctx, title, body, findings)
+			title = mail.NormalizeTitle(title)
+			id, err := createMCPProposalLetter(a, ctx, title, body, findings)
 			return id, title, err
 		}
 	}
 	return tools.Handler()
 }
 
-func (a *App) createMCPProposalLetter(ctx context.Context, title, body string, findings []security.AuditFinding) (int64, error) {
+func createMCPProposalLetter(a *App, ctx context.Context, title, body string, findings []security.AuditFinding) (int64, error) {
 	txCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	var (
@@ -49,8 +52,8 @@ func (a *App) createMCPProposalLetter(ctx context.Context, title, body string, f
 		if _, err := q.LockDeskRevForUpdate(txCtx); err != nil {
 			return err
 		}
-		w := work{txCtx, tx, a}
-		prov := provenanceInput{
+		w := a.transactions().NewWork(txCtx, tx)
+		prov := transaction.ProvenanceInput{
 			Channel:            "mcp",
 			SenderKind:         "agent",
 			IngressPrincipalID: "agent:mcp",
@@ -58,7 +61,7 @@ func (a *App) createMCPProposalLetter(ctx context.Context, title, body string, f
 			Confidentiality:    "public",
 			AuditFindings:      findings,
 		}
-		_, id, _, err := w.receiveWithProvenance(Command{
+		_, id, _, err := w.ReceiveWithProvenance(Command{
 			Sender:  "MCP",
 			Title:   title,
 			Body:    body,
@@ -72,13 +75,13 @@ func (a *App) createMCPProposalLetter(ctx context.Context, title, body string, f
 		return err
 	})
 	if err == nil && nextRev > 0 {
-		a.publishEvent(StreamEvent{Rev: nextRev, Kind: "mail", Letter: letterID})
+		a.stream.Publish(StreamEvent{Rev: nextRev, Kind: "mail", Letter: letterID})
 	}
 	return letterID, err
 }
 
-func (a *App) mcpSearch(ctx context.Context, query string) SearchResponse {
-	resp, _ := a.searchContext(ctx, query)
+func mcpSearch(a *App, ctx context.Context, query string) SearchResponse {
+	resp, _ := a.search().Search(ctx, query)
 	if resp.Hits == nil {
 		resp.Hits = []rag.Hit{}
 	}
@@ -86,4 +89,13 @@ func (a *App) mcpSearch(ctx context.Context, query string) SearchResponse {
 		resp.GitRef.Refs = []gitcheck.ResolvedRef{}
 	}
 	return resp
+}
+
+const mailAccount = intake.MailAccount
+
+func intakeFor(a *App) *intake.Service {
+	return &intake.Service{DB: a.db, Publish: a.stream.Publish, NewWork: a.transactions().NewWork, MapError: mapAPIError}
+}
+func (a *App) ImportMail(ctx context.Context, dir string) (int, error) {
+	return intakeFor(a).ImportMail(ctx, dir)
 }

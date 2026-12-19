@@ -14,6 +14,8 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/transaction"
 )
 
 func TestCoordinatorSupervisorLaunchRollbackAndRetry(t *testing.T) {
@@ -55,15 +57,15 @@ func testCoordinatorSupervisorLaunchRollback(t *testing.T, resume bool) {
 	profile := coordinator.RunnerProfile{
 		Binary: "sh", Args: []string{"-c", "exec sleep 30"}, PromptMode: coordinator.PromptModeStdin, Parser: coordinator.ParserText,
 	}
-	launch, err := sup.prepareDispatchLaunch(ctx, d, profile)
+	launch, err := sup.PrepareDispatchLaunch(ctx, d, profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	launch.spec.wtPath, launch.spec.branch, launch.spec.baseSHA, launch.spec.resumed = wt, branch, head, resume
+	launch.SetWorktree(wt, branch, head, resume)
 	attempt, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var canceledRun int64
-	err = sup.registerAndLaunchDispatch(attempt, launch, nil, func(workRunID int64, _ string) (string, error) {
+	err = sup.RegisterAndLaunchDispatch(attempt, launch, nil, func(workRunID int64, _ string) (string, error) {
 		canceledRun = workRunID
 		cancel()
 		return "", attempt.Err()
@@ -85,9 +87,10 @@ func testCoordinatorSupervisorLaunchRollback(t *testing.T, resume bool) {
 		if _, err := os.Stat(wt); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("fresh worktree survived rollback: %v", err)
 		}
-		launch.spec.wtPath, launch.spec.branch, launch.spec.baseSHA = mustCreateTestWorktree(t, f.app, taskKey)
+		wt, branch, head = mustCreateTestWorktree(t, f.app, taskKey)
+		launch.SetWorktree(wt, branch, head, resume)
 	}
-	if err := sup.registerAndLaunchDispatch(ctx, launch, nil, func(id int64, _ string) (string, error) {
+	if err := sup.RegisterAndLaunchDispatch(ctx, launch, nil, func(id int64, _ string) (string, error) {
 		if id == canceledRun {
 			t.Fatal("retry reused the abandoned work run")
 		}
@@ -109,29 +112,29 @@ func TestCoordinatorIsolationLaunch(t *testing.T) {
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	app := featureProject(t, "")
 	cfgDir := t.TempDir()
-	app.SetCoordinatorConfigDir(cfgDir)
-	s := app.AttachCoordinatorSupervisor()
+	app.coordination().SetCoordinatorConfigDir(cfgDir)
+	s := app.coordination().AttachCoordinatorSupervisor()
 	if err := os.WriteFile(filepath.Join(cfgDir, "isolation.yaml"), []byte(fmt.Sprintf("projects:\n  %q:\n    sandbox: {image: test, cpus: 1, memory_mib: 128, network: none, workspace: ro}\n", app.project)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	app.SetCoordinatorLookPath(func(name string) (string, error) {
+	app.coordination().SetCoordinatorLookPath(func(name string) (string, error) {
 		if name != "docker" {
 			t.Errorf("host runner used: %s", name)
 			return "", os.ErrNotExist
 		}
 		return "/test/docker", nil
 	})
-	d := CoordinatorDispatch{ProfileID: "sandbox", TaskID: "11111111-1111-4111-8111-111111111111", Repo: app.project}
-	launch, err := s.prepareDispatchLaunch(t.Context(), d, coordinator.RunnerProfile{Binary: "test-agent"})
-	if err != nil || launch.spec.isolation == nil || launch.spec.binPath != "/test/docker" {
+	d := coordination.CoordinatorDispatch{ProfileID: "sandbox", TaskID: "11111111-1111-4111-8111-111111111111", Repo: app.project}
+	launch, err := s.PrepareDispatchLaunch(t.Context(), d, coordinator.RunnerProfile{Binary: "test-agent"})
+	if err != nil || !launch.Isolated() || launch.BinaryPath() != "/test/docker" {
 		t.Fatalf("isolation not applied: %v", err)
 	}
 	d.ProfileID = "fallback"
-	app.SetCoordinatorLookPath(func(name string) (string, error) {
+	app.coordination().SetCoordinatorLookPath(func(name string) (string, error) {
 		t.Errorf("missing isolation policy must block lookup of %s", name)
 		return "", os.ErrNotExist
 	})
-	if _, err := s.prepareDispatchLaunch(t.Context(), d, coordinator.RunnerProfile{Binary: "test-agent"}); err == nil {
+	if _, err := s.PrepareDispatchLaunch(t.Context(), d, coordinator.RunnerProfile{Binary: "test-agent"}); err == nil {
 		t.Fatal("missing policy allowed")
 	}
 }
@@ -149,7 +152,7 @@ func TestCoordinatorSupervisorBindsDispatchPlanAtStart(t *testing.T) {
 func testCoordinatorSupervisorPlanBinding(t *testing.T, resume, changePlan bool) {
 	t.Helper()
 	ctx := t.Context()
-	f, sup, _ := newSupervisorFixture(t, WithSupervisorBreaker(1, 0))
+	f, sup, _ := newSupervisorFixture(t, coordination.WithSupervisorBreaker(1, 0))
 	taskID := f.createApprovedTask(t, "Plan binding", []string{"pkg/a.go"})
 	taskKey := lookupRecoveryTaskKey(t, ctx, f.app, taskID)
 	var previousRuns int
@@ -167,7 +170,7 @@ func testCoordinatorSupervisorPlanBinding(t *testing.T, resume, changePlan bool)
 		Parser: coordinator.ParserText,
 	}
 
-	f.app.SetCoordinatorLookPath(func(binary string) (string, error) {
+	f.app.coordination().SetCoordinatorLookPath(func(binary string) (string, error) {
 		if binary != "sh" {
 			return "", fmt.Errorf("unexpected binary %q", binary)
 		}
@@ -189,8 +192,8 @@ SELECT count(*)::integer, coalesce(max(plan_rev), 0)::integer FROM work_run WHER
 		t.Fatal(readErr)
 	}
 	if changePlan {
-		if !errors.Is(err, stale) || runs != previousRuns || runPlan != previousRuns || sup.breaker.IsOpen() {
-			t.Fatalf("changed plan: err=%v runs=%d breaker_open=%t", err, runs, sup.breaker.IsOpen())
+		if !errors.Is(err, stale) || runs != previousRuns || runPlan != previousRuns || sup.IsBreakerOpen() {
+			t.Fatalf("changed plan: err=%v runs=%d breaker_open=%t", err, runs, sup.IsBreakerOpen())
 		}
 		return
 	}
@@ -199,7 +202,7 @@ SELECT count(*)::integer, coalesce(max(plan_rev), 0)::integer FROM work_run WHER
 	}
 }
 
-func prepareDispatchPlanBinding(t *testing.T, f *coordTestFixture, sup *DeskCoordinatorSupervisor, taskID, taskKey string, version int64, resume bool) (CoordinatorDispatch, CoordinatorDispatch) {
+func prepareDispatchPlanBinding(t *testing.T, f *coordTestFixture, sup *DeskCoordinatorSupervisor, taskID, taskKey string, version int64, resume bool) (coordination.CoordinatorDispatch, coordination.CoordinatorDispatch) {
 	t.Helper()
 	ctx := t.Context()
 	q := dbgen.New(f.app.db)
@@ -222,11 +225,11 @@ func prepareDispatchPlanBinding(t *testing.T, f *coordTestFixture, sup *DeskCoor
 		t.Fatal(err)
 	}
 	if !resume {
-		return mapDispatchRow(row), CoordinatorDispatch{}
+		return coordination.MapDispatchRow(row), coordination.CoordinatorDispatch{}
 	}
 
 	wt, branch, head := mustCreateTestWorktree(t, f.app, taskKey)
-	first, err := sup.startWorkRun(ctx, q, mapDispatchRow(row), taskID, holder, wt, branch, head)
+	first, err := sup.StartWorkRun(ctx, q, coordination.MapDispatchRow(row), taskID, holder, wt, branch, head)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +253,7 @@ func prepareDispatchPlanBinding(t *testing.T, f *coordTestFixture, sup *DeskCoor
 	if err != nil {
 		t.Fatal(err)
 	}
-	return mapDispatchRow(next), mapDispatchRow(prev)
+	return coordination.MapDispatchRow(next), coordination.MapDispatchRow(prev)
 }
 
 func approveNextDispatchPlan(t *testing.T, f *coordTestFixture, taskID string) {
@@ -280,13 +283,13 @@ func TestCoordinatorResumeClaimConcurrentCancellationAndRetry(t *testing.T) {
 	q := dbgen.New(f.app.db)
 	previous := seedInterruptedDispatch(t, ctx, q, taskID, taskKey, "Interrupted worker", 0,
 		t.TempDir(), "coord/interrupted", "session-before-restart", false, 0)
-	coord := &deskCoordinator{app: f.app}
+	coord := f.app.coordination().CoordinatorEngine()
 	rev := f.currentRev(t)
 	crash := crashdb.New(f.app.db)
 
 	cancelled, cancel := context.WithCancel(ctx)
 	cancel()
-	if row, claimed, err := coord.claimAndInsertAutoResume(cancelled, previous, "agy", rev); !errors.Is(err, context.Canceled) || claimed || row.ID != 0 {
+	if row, claimed, err := coord.ClaimAndInsertAutoResume(cancelled, previous, "agy", rev); !errors.Is(err, context.Canceled) || claimed || row.ID != 0 {
 		t.Fatalf("cancelled claim returned row=%d claimed=%t err=%v", row.ID, claimed, err)
 	}
 	if got, err := crash.CrashGetDispatchResumedBy(ctx, previous.ID); err != nil || got != nil {
@@ -303,7 +306,7 @@ func TestCoordinatorResumeClaimConcurrentCancellationAndRetry(t *testing.T) {
 	for range cap(results) {
 		go func() {
 			<-start
-			row, claimed, err := coord.claimAndInsertAutoResume(ctx, previous, "agy", rev)
+			row, claimed, err := coord.ClaimAndInsertAutoResume(ctx, previous, "agy", rev)
 			results <- claimResult{row: row, claimed: claimed, err: err}
 		}()
 	}
@@ -326,7 +329,7 @@ func TestCoordinatorResumeClaimConcurrentCancellationAndRetry(t *testing.T) {
 	if winner == 0 {
 		t.Fatal("neither claimant succeeded")
 	}
-	if row, claimed, err := coord.claimAndInsertAutoResume(ctx, previous, "agy", rev); err != nil || claimed || row.ID != 0 {
+	if row, claimed, err := coord.ClaimAndInsertAutoResume(ctx, previous, "agy", rev); err != nil || claimed || row.ID != 0 {
 		t.Fatalf("repeated claim returned row=%d claimed=%t err=%v", row.ID, claimed, err)
 	}
 	if got, err := crash.CrashGetDispatchResumedBy(ctx, previous.ID); err != nil || got == nil || *got != winner {
@@ -345,16 +348,16 @@ func TestCoordinatorResumeClaimRejectsStaleRevisionAndPlan(t *testing.T) {
 	q := dbgen.New(f.app.db)
 	previous := seedInterruptedDispatch(t, ctx, q, taskID, taskKey, "Interrupted worker", 0,
 		t.TempDir(), "coord/interrupted", "session-before-restart", false, 0)
-	coord := &deskCoordinator{app: f.app}
+	coord := f.app.coordination().CoordinatorEngine()
 	rev := f.currentRev(t)
 	f.createApprovedTask(t, "Another decision changed the snapshot", []string{"pkg/b.go"})
 
-	if row, claimed, err := coord.claimAndInsertAutoResume(ctx, previous, "agy", rev); !errors.Is(err, stale) || claimed || row.ID != 0 {
+	if row, claimed, err := coord.ClaimAndInsertAutoResume(ctx, previous, "agy", rev); !errors.Is(err, stale) || claimed || row.ID != 0 {
 		t.Fatalf("outdated snapshot returned row=%d claimed=%t err=%v", row.ID, claimed, err)
 	}
 	outdated := previous
 	outdated.PlanVersion++
-	if row, claimed, err := coord.claimAndInsertAutoResume(ctx, outdated, "agy", f.currentRev(t)); !errors.Is(err, stale) || claimed || row.ID != 0 {
+	if row, claimed, err := coord.ClaimAndInsertAutoResume(ctx, outdated, "agy", f.currentRev(t)); !errors.Is(err, stale) || claimed || row.ID != 0 {
 		t.Fatalf("outdated plan returned row=%d claimed=%t err=%v", row.ID, claimed, err)
 	}
 	if got, err := crashdb.New(f.app.db).CrashGetDispatchResumedBy(ctx, previous.ID); err != nil || got != nil {
@@ -397,7 +400,7 @@ relations:
 	taskKey := "VRN-1"
 
 	q := dbgen.New(f.app.db)
-	d := CoordinatorDispatch{
+	d := coordination.CoordinatorDispatch{
 		TaskID:      taskID,
 		TaskKey:     taskKey,
 		TaskTitle:   "Enriched prompt task",
@@ -406,7 +409,7 @@ relations:
 		Paths:       []string{"pkg/a.go", "pkg/new_part.go"},
 	}
 
-	prompt, err := sup.buildPrompt(t.Context(), q, d, taskID, 99, "codex-r1", repoDir, "coord/r1", "main")
+	prompt, err := sup.BuildPrompt(t.Context(), q, d, taskID, 99, "codex-r1", repoDir, "coord/r1", "main")
 	if err != nil {
 		t.Fatalf("buildPrompt: %v", err)
 	}
@@ -431,7 +434,7 @@ relations:
 		}
 	}
 
-	resumePrompt, err := sup.buildResumePrompt(t.Context(), q, d, d, taskID, 100, "codex-r1", repoDir, "coord/r1", "main", " M pkg/a.go", "finish", true)
+	resumePrompt, err := sup.BuildResumePrompt(t.Context(), q, d, d, taskID, 100, "codex-r1", repoDir, "coord/r1", "main", " M pkg/a.go", "finish", true)
 	if err != nil {
 		t.Fatalf("buildResumePrompt: %v", err)
 	}
@@ -460,7 +463,7 @@ func createEnrichApprovedTask(t *testing.T, f *coordTestFixture, title string, r
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create task = %d %s", rec.Code, rec.Body.String())
 	}
-	var created actionResult
+	var created transaction.Result
 	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
 		t.Fatal(err)
 	}
@@ -470,7 +473,7 @@ func createEnrichApprovedTask(t *testing.T, f *coordTestFixture, title string, r
 	if planRec.Code != http.StatusOK {
 		t.Fatalf("plan task = %d %s", planRec.Code, planRec.Body.String())
 	}
-	var planned actionResult
+	var planned transaction.Result
 	if err := json.Unmarshal(planRec.Body.Bytes(), &planned); err != nil {
 		t.Fatal(err)
 	}

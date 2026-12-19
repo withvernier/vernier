@@ -20,7 +20,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 1. **Harness Tax и «шумный» ACI (Agent-Computer Interface):**
    - Команды `vrn agent arch trace`, `arch check -erosion`, `arch check -reflexion`, `brief` и `context --tier l0` возвращают десятки килобайт сырого JSON (14–100+ КБ на вызов), выжигая полезный контекст модели без повышения точности (эффект *Harness Tax* / *Squeez* / *TRIM*, 2025–2026; SWE-agent ACI, NeurIPS 2024).
    - `includeInErosionTree` в `internal/openspec/erosion.go` охватывает не все языки репозитория, а отсутствие `-base main` в промпте диспатча приводит к ложным сравнениям ветки.
-   - `vrn agent check-write` (`internal/desk/writecheck.go`) отклоняет допустимые префиксы каталогов с завершающим `/` (например, `openspec/changes/agent-dx-and-autonomy-dial/`), вынуждая агента делать лишние повторные вызовы.
+   - `vrn agent check-write` (`internal/desk/transaction/writecheck.go`) отклоняет допустимые префиксы каталогов с завершающим `/` (например, `openspec/changes/agent-dx-and-autonomy-dial/`), вынуждая агента делать лишние повторные вызовы.
    - Воркер может завершиться с кодом выхода `0`, не вызвав `vrn agent submit` (тихая «пустая» остановка), либо уйти в избыточный цикл автоповторов без жёсткого `retry cap = 2`.
    - Работа с фронтендом в изолированных worktree страдает либо от отсутствия web/node_modules, либо от дорогого полного копирования зависимостей вместо мгновенного APFS CoW (`clonefile`) и корректного `.gitignore`.
 
@@ -55,12 +55,12 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 
 1. **Полиглотный `includeInErosionTree` (`internal/openspec/erosion.go`):**
    - Дерево анализа эрозии включает все поддерживаемые `internal/langast` языки репозитория (Go, TypeScript/TSX, JavaScript/JSX, Swift, Java, Kotlin, Python, Rust) при одновременном исключении сгенерированных/внешних артефактов (`node_modules`, `dist`, `.worktrees`, `dbgen`, с учётом `.gitignore` и `.ctxignore`).
-2. **Явный `-base main` в промпте диспатча (`internal/coordinator/prompt.go`, `internal/desk/coordinator_supervisor.go`):**
+2. **Явный `-base main` в промпте диспатча (`internal/coordinator/prompt.go`, `internal/desk/orchestration/coordination/coordinator_supervisor.go`):**
    - Промпт воркера явно фиксирует базовую ветку `-base main` (или целевую ветку задачи) для всех диффов, проверок эрозии и `test-guard`, исключая дрейф сравнения против локального `HEAD`.
-3. **Защита от `exit-0-без-submit` и `retry cap = 2` (`internal/desk/coordinator_supervisor.go`, `coordinator_recovery.go`):**
+3. **Защита от `exit-0-без-submit` и `retry cap = 2` (`internal/desk/orchestration/coordination/coordinator_supervisor.go`, `coordinator_recovery.go`):**
    - Если дочерний процесс воркера завершается с кодом `0`, но в БД отсутствует валидный `submit` для активного `run_id` / `part_key`, супервизор классифицирует запуск как `exited_without_submit` (а не как успешное завершение).
    - Автоматический повтор (retry / resume) ограничен жёстким потолком **`retry cap = 2`** на цикл `(task_id, part_key, plan_version)`; при исчерпании лимита задача переводится в явную эскалацию оператору без бесконечного сжигания токенов.
-4. **Поддержка префиксов `dir/` в `check-write` (`internal/desk/writecheck.go`, `internal/agentcli/check_write.go`):**
+4. **Поддержка префиксов `dir/` в `check-write` (`internal/desk/transaction/writecheck.go`, `internal/agentcli/check_write.go`):**
    - `vrn agent check-write` корректно нормализует и валидирует пути каталогов с завершающим `/` (например, `openspec/changes/agent-dx-and-autonomy-dial/`), сопоставляя их с разрешёнными префиксами `AllowedPaths` без ложного отказа.
 5. **Сжатие вывода CLI на 95–98% (`internal/agentcli/`, `internal/openspec/`):**
    - По умолчанию команды `vrn agent arch trace`, `arch check -erosion`, `arch check -reflexion`, `brief` и `context --tier l0` выдают минимальный структурированный JSON-итог (статус `ok`, счётчики и список нарушений/отклонений, если они есть), сокращая объём вывода на **95–98%** по сравнению с полными графами рёбер и сэмплов.
@@ -75,7 +75,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 2. **Многосценарный `vrn agent evaluate` (`5m`) + `vrn agent submit --eval-cmd` (`internal/eval/`, `internal/agentcli/`):**
    - `vrn agent evaluate` поддерживает список сценариев в одном прогоне по `tree_sha` и увеличенный таймаут **`5m`** для тяжёлых race-тестов.
    - `vrn agent submit --eval-cmd "..."` объединяет проверку `HEAD`, формирование `scenario_evidence` и отправку результата в один атомарный CLI-шаг без хрупкой ручной склейки через `jq`.
-3. **Task-scoped OCC `-rev` (`internal/desk/api_work.go`, `internal/desk/work.go`):**
+3. **Task-scoped OCC `-rev` (`internal/desk/api_work.go`, `internal/desk/transaction/work.go`):**
    - Оптимистическая блокировка привязана к ревизии конкретной задачи (`task_rev`), а не к глобальному счётчику проекта `desk_rev`. Параллельные коммиты и submit-ы других задач во флоте больше не вызывают ложных `409 Conflict`.
 4. **Однострочные отказы хуков без `vrn pair` (`internal/hook/`):**
    - Каждый отказ `PreToolUse` / `StopGate` форматируется в **1 информативную строку** (причина + точное допустимое действие для агента) и **никогда не упоминает** операторскую команду `vrn pair`, недоступную агенту.
@@ -89,7 +89,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
    - Один foreground-процесс PostgreSQL 17 запускается в `TestMain` пакета `internal/desk` (привязан к `ctx`/сигналам тестового бинарника, гарантированное завершение без зомби-процессов).
    - Миграции и базовая схема накатываются **один раз** в шаблонную БД (`vernier_test_template`); каждый тест получает изолированную БД за миллисекунды через `CREATE DATABASE <test_db> TEMPLATE vernier_test_template`.
    - Целевой эффект: ускорение прогона `go test -race ./internal/desk/...` в **12–20×** и **`0` зомби-процессов `postgres`**.
-2. **Pre-computed Turn-1 Dispatch Prompt с бюджетом строк `600/120` (`internal/coordinator/prompt.go`, `internal/desk/coordinator_supervisor.go`):**
+2. **Pre-computed Turn-1 Dispatch Prompt с бюджетом строк `600/120` (`internal/coordinator/prompt.go`, `internal/desk/orchestration/coordination/coordinator_supervisor.go`):**
    - Перед запуском воркера сервер предвычисляет компактный Turn-1 Dispatch Prompt: цель, критерий, `AllowedPaths`, `RequiredChecks`, точные команды проверки, базовую ветку `-base main` и актуальную выжимку затронутых файлов/символов в рамках жёсткого лимита бюджета.
    - Промпт и новый код самого генератора строго соблюдают анти-эрозийный бюджет **`<= 600` строк на файл и `<= 120` строк на функцию**.
 

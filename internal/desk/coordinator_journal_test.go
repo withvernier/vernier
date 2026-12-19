@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -17,6 +16,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 func doAgentJournalReq(t *testing.T, f *coordTestFixture, method, path string, body any) *httptest.ResponseRecorder {
@@ -63,7 +63,7 @@ func TestCoordinatorJournalMigration025AndDBConstraints(t *testing.T) {
 	if !hasJournal {
 		t.Fatal("expected coordinator_journal table and all 14 columns after migration 025")
 	}
-	_, trace, err := f.app.migrateWithTrace(t.Context())
+	_, trace, err := migrationsFor(f.app).migrateWithTrace(t.Context())
 	if err != nil {
 		t.Fatalf("idempotent migrateWithTrace failed: %v", err)
 	}
@@ -95,7 +95,7 @@ func TestCoordinatorJournalCRUDMirrorPinAndAuthBoundaries(t *testing.T) {
 	if createRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/coordinator/journal = %d body=%s", createRec.Code, createRec.Body.String())
 	}
-	var created CoordinatorJournalEntryView
+	var created coordination.CoordinatorJournalEntryView
 	if err := json.Unmarshal(createRec.Body.Bytes(), &created); err != nil {
 		t.Fatalf("decode created entry: %v", err)
 	}
@@ -107,7 +107,7 @@ func TestCoordinatorJournalCRUDMirrorPinAndAuthBoundaries(t *testing.T) {
 	}
 
 	// Verify local Markdown mirror exists outside Git repo with 0600 permissions.
-	mirrorPath := filepath.Join(journalRoot, coord.SafeJournalProjectSlug(f.app.chiefEngine().projectKey()), today+".md")
+	mirrorPath := filepath.Join(journalRoot, coord.SafeJournalProjectSlug(f.app.coordination().ChiefEngine().ProjectKey()), today+".md")
 	info, err := os.Stat(mirrorPath)
 	if err != nil {
 		t.Fatalf("expected mirror file %s: %v", mirrorPath, err)
@@ -138,7 +138,7 @@ func TestCoordinatorJournalCRUDMirrorPinAndAuthBoundaries(t *testing.T) {
 	if listRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/coordinator/journal = %d body=%s", listRec.Code, listRec.Body.String())
 	}
-	var listed CoordinatorJournalListResponse
+	var listed coordination.CoordinatorJournalListResponse
 	if err := json.Unmarshal(listRec.Body.Bytes(), &listed); err != nil {
 		t.Fatalf("decode list: %v", err)
 	}
@@ -231,14 +231,14 @@ func TestCoordinatorJournalChiefTurnNoteAndPacketInjection(t *testing.T) {
 	f := newChiefFixture(t)
 	taskKey := seedJournalTaskKey(t, f)
 
-	eng := f.app.chiefEngine()
-	if _, err := eng.journal().CreateOperatorNote(t.Context(), CoordinatorJournalNoteRequest{
+	eng := f.app.coordination().ChiefEngine()
+	if _, err := eng.Journal().CreateOperatorNote(t.Context(), coordination.CoordinatorJournalNoteRequest{
 		Title: "Закреплённый урок", BodyMarkdown: fmt.Sprintf("Сверять %s перед запуском волны.", taskKey), Pinned: true,
 	}); err != nil {
 		t.Fatalf("seed pinned note: %v", err)
 	}
 	for i := 1; i <= 4; i++ {
-		if _, err := eng.journal().CreateOperatorNote(t.Context(), CoordinatorJournalNoteRequest{
+		if _, err := eng.Journal().CreateOperatorNote(t.Context(), coordination.CoordinatorJournalNoteRequest{
 			Title: fmt.Sprintf("Запись #%d", i), BodyMarkdown: fmt.Sprintf("Хроника смены %d для %s.", i, taskKey), Pinned: false,
 		}); err != nil {
 			t.Fatalf("seed recent note %d: %v", i, err)
@@ -267,7 +267,7 @@ func TestCoordinatorJournalChiefTurnNoteAndPacketInjection(t *testing.T) {
 			Output:    "```vrn-actions\n" + string(raw) + "\n```",
 		}, nil
 	}}
-	f.app.SetCoordinatorChiefExecutor(execStub)
+	f.app.coordination().SetCoordinatorChiefExecutor(execStub)
 
 	wakeRec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", map[string]any{"instruction": "проверь очередь"})
 	if wakeRec.Code != http.StatusOK {
@@ -291,14 +291,14 @@ func TestCoordinatorJournalChiefTurnNoteAndPacketInjection(t *testing.T) {
 		t.Fatalf("expected <= %d recent non-pinned entries in packet, got %d", coordinator.MaxChiefJournalRecentEntries, nonPinned)
 	}
 
-	listed, err := eng.journal().List(t.Context(), coord.JournalListFilter{Kind: coordinator.JournalKindNote, Limit: 10})
+	listed, err := eng.Journal().List(t.Context(), coord.JournalListFilter{Kind: coordinator.JournalKindNote, Limit: 10})
 	if err != nil {
 		t.Fatalf("list note entries: %v", err)
 	}
 	if len(listed.Entries) != 1 || listed.Entries[0].Title != "Наблюдение Шефа" || listed.Entries[0].TurnID == nil {
 		t.Fatalf("expected persisted Chief journal_note with turn_id, got %+v", listed.Entries)
 	}
-	mirrorPath, _ := eng.journal().MirrorPath(listed.Entries[0].EntryDate)
+	mirrorPath, _ := eng.Journal().MirrorPath(listed.Entries[0].EntryDate)
 	mdBytes, err := os.ReadFile(mirrorPath)
 	if err != nil || !strings.Contains(string(mdBytes), "Наблюдение Шефа") {
 		t.Fatalf("expected Chief journal_note in mirror %s (err=%v):\n%s", mirrorPath, err, string(mdBytes))
@@ -311,14 +311,11 @@ func TestCoordinatorJournalDailyDigestUsesAgyFastAndCollectsPG17Facts(t *testing
 	f := newChiefFixture(t)
 	taskKey := seedJournalTaskKey(t, f)
 
-	coord := f.app.coordinatorEngine()
-	coord.mu.Lock()
-	coord.runnersCfg.Profiles = maps.Clone(coord.runnersCfg.Profiles)
-	coord.runnersCfg.Profiles["agy-fast"] = coordinator.RunnerProfile{
+	coord := f.app.coordination().CoordinatorEngine()
+	coord.SetRunnerProfile("agy-fast", coordinator.RunnerProfile{
 		Label: "Antigravity Fast", Binary: "agy", Args: []string{"-m", "flash", "-p={{prompt}}"},
 		Parser: coordinator.ParserText, PromptMode: coordinator.PromptModeArg,
-	}
-	coord.mu.Unlock()
+	})
 
 	today := time.Now().UTC().Format("2006-01-02")
 	if _, err := f.app.db.Exec(t.Context(),
@@ -334,7 +331,7 @@ func TestCoordinatorJournalDailyDigestUsesAgyFastAndCollectsPG17Facts(t *testing
 	}
 
 	var gotReq coordinator.ChiefExecRequest
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, req coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, req coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		gotReq = req
 		return coordinator.ChiefExecResult{
 			Output: fmt.Sprintf("```vrn-journal\n{\"title\":\"Итог смены %s\",\"body_markdown\":\"Зафиксирован friction:fr-merge-lock и задача %s.\",\"refs\":[%q,\"friction:fr-merge-lock\"]}\n```", today, taskKey, taskKey),
@@ -355,7 +352,7 @@ func TestCoordinatorJournalDailyDigestUsesAgyFastAndCollectsPG17Facts(t *testing
 		t.Fatalf("expected PG17 facts in digest prompt, got:\n%s", gotReq.Prompt)
 	}
 
-	var digest CoordinatorJournalEntryView
+	var digest coordination.CoordinatorJournalEntryView
 	if err := json.Unmarshal(rec.Body.Bytes(), &digest); err != nil {
 		t.Fatalf("decode digest: %v", err)
 	}
@@ -372,7 +369,7 @@ func TestCoordinatorJournalDailyDigestUsesAgyFastAndCollectsPG17Facts(t *testing
 		t.Fatalf("expected breaker_trips=1 in facts_json, got %v", digest.FactsJSON["breaker_trips"])
 	}
 
-	mirrorPath, _ := f.app.chiefEngine().journal().MirrorPath(today)
+	mirrorPath, _ := f.app.coordination().ChiefEngine().Journal().MirrorPath(today)
 	rawMD, err := os.ReadFile(mirrorPath)
 	if err != nil || !strings.Contains(string(rawMD), "Итог смены "+today) {
 		t.Fatalf("expected daily_digest in mirror %s (err=%v):\n%s", mirrorPath, err, string(rawMD))

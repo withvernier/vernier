@@ -79,7 +79,7 @@ func TestPRBranchMigration033AndIdempotency(t *testing.T) {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-pr-mig033-")
 	app := &App{db: pool}
-	_, trace, err := app.migrateWithTrace(ctx)
+	_, trace, err := migrationsFor(app).migrateWithTrace(ctx)
 	if err != nil {
 		t.Fatalf("migrateWithTrace: %v", err)
 	}
@@ -105,7 +105,7 @@ func TestPRBranchMultiTaskPreviewAndPublish(t *testing.T) {
 	// Create active working branch feat/ord-168-payments over base branch dev.
 	const branch = "feat/ord-168-payments"
 	runPRTestGit(t, f.repo.Path, "switch", "-c", branch)
-	f.app.setBranchMirror("dev", branch)
+	branchesFor(f.app).SetBranchMirror("dev", branch)
 
 	writePRTestFile(t, f.repo.Path, "payments.go", "package payments\n")
 	runPRTestGit(t, f.repo.Path, "add", "payments.go")
@@ -192,7 +192,7 @@ func TestPRBranchRepublishAddsNewTaskWithoutDuplicates(t *testing.T) {
 	f := setupPRPublishFixture(t, "dev")
 	const branch = "feat/multi-repub"
 	runPRTestGit(t, f.repo.Path, "switch", "-c", branch)
-	f.app.setBranchMirror("dev", branch)
+	branchesFor(f.app).SetBranchMirror("dev", branch)
 
 	writePRTestFile(t, f.repo.Path, "t1.go", "package t1\n")
 	runPRTestGit(t, f.repo.Path, "add", "t1.go")
@@ -266,7 +266,7 @@ func TestPRBranchSyncHandlesMergeAndSquashMerge(t *testing.T) {
 	f := setupPRPublishFixture(t, "dev")
 	const branch = "feat/sync-merge"
 	runPRTestGit(t, f.repo.Path, "switch", "-c", branch)
-	f.app.setBranchMirror("dev", branch)
+	branchesFor(f.app).SetBranchMirror("dev", branch)
 
 	writePRTestFile(t, f.repo.Path, "m1.go", "package m\n")
 	runPRTestGit(t, f.repo.Path, "add", "m1.go")
@@ -322,7 +322,7 @@ func runPRSyncSquashMergeCase(t *testing.T) {
 	f := setupPRPublishFixture(t, "dev")
 	const branch = "feat/sync-squash"
 	runPRTestGit(t, f.repo.Path, "switch", "-c", branch)
-	f.app.setBranchMirror("dev", branch)
+	branchesFor(f.app).SetBranchMirror("dev", branch)
 
 	// Simulate two task branches merged into active_branch with --no-ff before Squash & Merge on remote.
 	runPRTestGit(t, f.repo.Path, "switch", "-c", "work/task-a")
@@ -386,7 +386,7 @@ func runPRSyncManualSquashCase(t *testing.T) {
 	f := setupPRPublishFixture(t, "dev")
 	const branch = "feat/sync-manual"
 	runPRTestGit(t, f.repo.Path, "switch", "-c", branch)
-	f.app.setBranchMirror("dev", branch)
+	branchesFor(f.app).SetBranchMirror("dev", branch)
 
 	writePRTestFile(t, f.repo.Path, "conflict.go", "package conflict\nconst V = 1\n")
 	runPRTestGit(t, f.repo.Path, "add", "conflict.go")

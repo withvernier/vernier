@@ -7,7 +7,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"github.com/tmaxmax/go-sse"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,7 +15,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/orchestration/intake"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
+
+	"github.com/tmaxmax/go-sse"
 )
 
 func TestADR0013FailClosedAuthProjectionsBlobsAndSSE(t *testing.T) {
@@ -111,7 +115,7 @@ func TestADR0013FailClosedAuthProjectionsBlobsAndSSE(t *testing.T) {
 	if ingRes.StatusCode != http.StatusOK {
 		t.Fatalf("connector ingest public failed: %d %s", ingRes.StatusCode, ingBody)
 	}
-	var pubIng ingestResponse
+	var pubIng intake.IngestResponse
 	if err := json.Unmarshal(ingBody, &pubIng); err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +140,7 @@ func TestADR0013FailClosedAuthProjectionsBlobsAndSSE(t *testing.T) {
 	assertPrivateSSEDeliveryAndProvenanceImmutability(t, baseURL, app, reqDo, secIng)
 }
 
-func assertIngestRedactionAndRevisionDedupe(t *testing.T, reqDo func(method string, path string, bearer string, actor string, body any) (*http.Response, []byte), app *App, pubFalse bool, pubIng ingestResponse) (ingestResponse, []byte) {
+func assertIngestRedactionAndRevisionDedupe(t *testing.T, reqDo func(method string, path string, bearer string, actor string, body any) (*http.Response, []byte), app *App, pubFalse bool, pubIng intake.IngestResponse) (intake.IngestResponse, []byte) {
 	t.Helper()
 	ghp := testSyntheticGitHubPAT()
 	secRes, secBody := reqDo(http.MethodPost, "/api/ingest", app.ConnectorToken(), "", map[string]any{
@@ -151,7 +155,7 @@ func assertIngestRedactionAndRevisionDedupe(t *testing.T, reqDo func(method stri
 	if secRes.StatusCode != http.StatusOK {
 		t.Fatalf("connector ingest secret failed: %d %s", secRes.StatusCode, secBody)
 	}
-	var secIng ingestResponse
+	var secIng intake.IngestResponse
 	if err := json.Unmarshal(secBody, &secIng); err != nil {
 		t.Fatal(err)
 	}
@@ -178,7 +182,7 @@ func assertIngestRedactionAndRevisionDedupe(t *testing.T, reqDo func(method stri
 		"body":              "duplicate",
 		"private":           pubFalse,
 	})
-	var dupIng ingestResponse
+	var dupIng intake.IngestResponse
 	if dupRes.StatusCode != http.StatusOK || json.Unmarshal(dupBody, &dupIng) != nil || !dupIng.Deduplicated || dupIng.LetterID != pubIng.LetterID {
 		t.Fatalf("expected deduplicated ingest, got %d %s", dupRes.StatusCode, dupBody)
 	}
@@ -192,14 +196,14 @@ func assertIngestRedactionAndRevisionDedupe(t *testing.T, reqDo func(method stri
 		"body":              "edited content",
 		"private":           pubFalse,
 	})
-	var rev2Ing ingestResponse
+	var rev2Ing intake.IngestResponse
 	if rev2Res.StatusCode != http.StatusOK || json.Unmarshal(rev2Body, &rev2Ing) != nil || rev2Ing.Deduplicated || rev2Ing.LetterID == pubIng.LetterID {
 		t.Fatalf("expected new revision to create separate letter, got %d %s", rev2Res.StatusCode, rev2Body)
 	}
 	return secIng, blobData
 }
 
-func assertAgentProjectionsAndBlobPrivacy(t *testing.T, reqDo func(method string, path string, bearer string, actor string, body any) (*http.Response, []byte), secIng ingestResponse, blobData []byte, app *App) {
+func assertAgentProjectionsAndBlobPrivacy(t *testing.T, reqDo func(method string, path string, bearer string, actor string, body any) (*http.Response, []byte), secIng intake.IngestResponse, blobData []byte, app *App) {
 	t.Helper()
 	agStateRes, agStateBody := reqDo(http.MethodGet, "/api/state", "", "agent", nil)
 	if agStateRes.StatusCode != http.StatusOK {
@@ -223,7 +227,7 @@ func assertAgentProjectionsAndBlobPrivacy(t *testing.T, reqDo func(method string
 	oracleRes, oracleBody := reqDo(http.MethodPost, "/api/blobs", "", "agent", map[string]any{
 		"data": string(blobData),
 	})
-	var oracleOut blobCreateResponse
+	var oracleOut knowledge.BlobCreateResponse
 	if oracleRes.StatusCode != http.StatusOK || json.Unmarshal(oracleBody, &oracleOut) != nil || oracleOut.Deduplicated {
 		t.Fatalf("agent POST /api/blobs leaked private dedup oracle: %d %s", oracleRes.StatusCode, oracleBody)
 	}
@@ -254,7 +258,7 @@ func assertAgentProjectionsAndBlobPrivacy(t *testing.T, reqDo func(method string
 	}
 }
 
-func assertPrivateSSEDeliveryAndProvenanceImmutability(t *testing.T, baseURL string, app *App, reqDo func(method string, path string, bearer string, actor string, body any) (*http.Response, []byte), secIng ingestResponse) {
+func assertPrivateSSEDeliveryAndProvenanceImmutability(t *testing.T, baseURL string, app *App, reqDo func(method string, path string, bearer string, actor string, body any) (*http.Response, []byte), secIng intake.IngestResponse) {
 	t.Helper()
 	opCtx, opCancel := context.WithCancel(t.Context())
 	defer opCancel()
@@ -277,7 +281,7 @@ func assertPrivateSSEDeliveryAndProvenanceImmutability(t *testing.T, baseURL str
 		res, body := reqDo(http.MethodPost, "/api/action", app.OperatorToken(), "", map[string]any{
 			"action": "receive", "rev": opRev, "title": title, "body": "Synthetic note", "private": private,
 		})
-		var result actionResult
+		var result transaction.Result
 		if res.StatusCode != http.StatusOK || json.Unmarshal(body, &result) != nil || result.Letter == 0 {
 			t.Fatalf("receive %q failed: %d %s", title, res.StatusCode, body)
 		}
@@ -385,7 +389,7 @@ func TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft(t *
 	if cRec.Code != http.StatusOK {
 		t.Fatalf("create claim: %d %s", cRec.Code, cRec.Body.String())
 	}
-	var createdClaim claimView
+	var createdClaim knowledge.ClaimView
 	if err := json.Unmarshal(cRec.Body.Bytes(), &createdClaim); err != nil {
 		t.Fatal(err)
 	}
@@ -409,7 +413,7 @@ func TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft(t *
 	if ev1Rec.Code != http.StatusOK {
 		t.Fatalf("add public observation: %d %s", ev1Rec.Code, ev1Rec.Body.String())
 	}
-	var ev1 claimEvidenceRecord
+	var ev1 knowledge.ClaimEvidenceRecord
 	_ = json.Unmarshal(ev1Rec.Body.Bytes(), &ev1)
 	if ev1.InputDigest == "" {
 		t.Fatal("expected canonical input_digest to be computed automatically")
@@ -422,7 +426,7 @@ func TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft(t *
 	assertClaimDriftDraftsAndImmutability(t, repo, targetPath, f, listClaimsFor, doJSON, createdClaim, ev1)
 }
 
-func assertClaimHistoryAndPrivateContradiction(t *testing.T, repo gitcheck.Repository, f *projectFixture, doJSON func(method string, path string, bearer string, actor string, body any) *httptest.ResponseRecorder, createdClaim claimView) func(bearer string, actor string, query string) claimsListResponse {
+func assertClaimHistoryAndPrivateContradiction(t *testing.T, repo gitcheck.Repository, f *projectFixture, doJSON func(method string, path string, bearer string, actor string, body any) *httptest.ResponseRecorder, createdClaim knowledge.ClaimView) func(bearer string, actor string, query string) knowledge.ClaimsListResponse {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(repo.Path, "UNRELATED.md"), []byte("unrelated\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -430,13 +434,13 @@ func assertClaimHistoryAndPrivateContradiction(t *testing.T, repo gitcheck.Repos
 	f.git("add", "UNRELATED.md")
 	f.git("commit", "-m", "unrelated change")
 
-	listClaimsFor := func(bearer, actor, query string) claimsListResponse {
+	listClaimsFor := func(bearer, actor, query string) knowledge.ClaimsListResponse {
 		t.Helper()
 		rec := doJSON(http.MethodGet, "/api/claims"+query, bearer, actor, nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /api/claims%s: %d %s", query, rec.Code, rec.Body.String())
 		}
-		var out claimsListResponse
+		var out knowledge.ClaimsListResponse
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatal(err)
 		}
@@ -457,7 +461,7 @@ func assertClaimHistoryAndPrivateContradiction(t *testing.T, repo gitcheck.Repos
 	if privEvRec.Code != http.StatusOK {
 		t.Fatalf("add private contradiction: %d %s", privEvRec.Code, privEvRec.Body.String())
 	}
-	var privEv claimEvidenceRecord
+	var privEv knowledge.ClaimEvidenceRecord
 	_ = json.Unmarshal(privEvRec.Body.Bytes(), &privEv)
 
 	opView := listClaimsFor(f.app.OperatorToken(), "", "")
@@ -496,7 +500,7 @@ func assertClaimHistoryAndPrivateContradiction(t *testing.T, repo gitcheck.Repos
 	return listClaimsFor
 }
 
-func assertClaimDriftDraftsAndImmutability(t *testing.T, repo gitcheck.Repository, targetPath string, f *projectFixture, listClaimsFor func(bearer string, actor string, query string) claimsListResponse, doJSON func(method string, path string, bearer string, actor string, body any) *httptest.ResponseRecorder, createdClaim claimView, ev1 claimEvidenceRecord) {
+func assertClaimDriftDraftsAndImmutability(t *testing.T, repo gitcheck.Repository, targetPath string, f *projectFixture, listClaimsFor func(bearer string, actor string, query string) knowledge.ClaimsListResponse, doJSON func(method string, path string, bearer string, actor string, body any) *httptest.ResponseRecorder, createdClaim knowledge.ClaimView, ev1 knowledge.ClaimEvidenceRecord) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(repo.Path, targetPath), []byte("package billing\n// modified v2\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -512,7 +516,7 @@ func assertClaimDriftDraftsAndImmutability(t *testing.T, repo gitcheck.Repositor
 		"statement": "Тариф комиссии 1.5%",
 		"topic_key": "billing:fee_rate",
 	})
-	var c2 claimView
+	var c2 knowledge.ClaimView
 	_ = json.Unmarshal(c2Rec.Body.Bytes(), &c2)
 	t1 := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	t2 := time.Date(2026, 6, 1, 0, 0, 0, 0, time.UTC)
@@ -549,7 +553,7 @@ func assertClaimDriftDraftsAndImmutability(t *testing.T, repo gitcheck.Repositor
 	if d1Rec.Code != http.StatusOK || d2Rec.Code != http.StatusOK {
 		t.Fatalf("draft failed: d1=%d d2=%d", d1Rec.Code, d2Rec.Code)
 	}
-	var d1, d2 claimEvidenceRecord
+	var d1, d2 knowledge.ClaimEvidenceRecord
 	_ = json.Unmarshal(d1Rec.Body.Bytes(), &d1)
 	_ = json.Unmarshal(d2Rec.Body.Bytes(), &d2)
 	if d1.ID == "" || d1.ID != d2.ID {

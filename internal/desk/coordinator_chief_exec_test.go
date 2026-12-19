@@ -13,6 +13,8 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/transaction"
 )
 
 func TestCoordinatorChiefIsCardActionExecutable(t *testing.T) {
@@ -53,7 +55,7 @@ func TestCoordinatorChiefIsCardActionExecutable(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			view := mapCoordinatorCardRow(dbgen.CoordinatorActionCard{Kind: tc.kind, ProposedAction: json.RawMessage(tc.payload)})
+			view := coordination.MapCoordinatorCardRow(dbgen.CoordinatorActionCard{Kind: tc.kind, ProposedAction: json.RawMessage(tc.payload)})
 			if got := view.Executable; got != tc.want {
 				t.Fatalf("Executable(%q, %s) = %v, want %v", tc.kind, tc.payload, got, tc.want)
 			}
@@ -65,7 +67,7 @@ func TestCoordinatorChiefExecPlanProposalAndEscalationL3(t *testing.T) {
 	f := newChiefFixture(t)
 	taskID, taskKey := createUnplannedTask(t, f, "Задача без плана для L2")
 
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-plan-exec",
 			Output: chiefVrnActionsOutput("Карточки плана и эскалации", false, []coordinator.ActionCardDraft{
@@ -100,7 +102,7 @@ func TestCoordinatorChiefExecPlanProposalAndEscalationL3(t *testing.T) {
 	if listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), `"executable":false`) {
 		t.Fatalf("GET /api/coordinator/cards must include explicit executable=false: %d %s", listRec.Code, listRec.Body.String())
 	}
-	var listed CoordinatorCardsListResponse
+	var listed coordination.CoordinatorCardsListResponse
 	_ = json.Unmarshal(listRec.Body.Bytes(), &listed)
 	l1Card := findCardByDedupe(t, listed.Cards, "plan:l1-new")
 	l2Card := findCardByDedupe(t, listed.Cards, "plan:l2-"+taskKey)
@@ -149,7 +151,7 @@ func TestCoordinatorChiefExecTriageIntake(t *testing.T) {
 	dismissLetterID := createPendingLetter(t, f, "Шумное входящее письмо", "Неактуальное уведомление.")
 	intakeJob := enqueueCompletedPublicIntake(t, f, "eml:triage-1", "Запрос новой функции от клиента")
 
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-triage",
 			Output: chiefVrnActionsOutput("Карточки разбора intake", false, []coordinator.ActionCardDraft{
@@ -222,7 +224,7 @@ func TestCoordinatorChiefExecUnblockConflictMergeAndReplan(t *testing.T) {
 	repoDir := f.app.repos[f.app.project].Path
 	taskID, taskKey, submittedSHA := prepareMergeDueResult(t, f, repoDir, "feat/r2-unblock-merge", "pkg/a.go")
 
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-unblock",
 			Output: chiefVrnActionsOutput("Карточки разблокировки", false, []coordinator.ActionCardDraft{
@@ -267,7 +269,7 @@ func TestCoordinatorChiefExecUnblockConflictMergeAndReplan(t *testing.T) {
 	if !mergeCard.Executable || advCard.Executable {
 		t.Fatalf("unexpected executable flags: merge=%v advisory=%v", mergeCard.Executable, advCard.Executable)
 	}
-	dirtyDecide := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", mergeCard.ID), CoordinatorCardDecideRequest{
+	dirtyDecide := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", mergeCard.ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: wDirty.StateDigest,
 	})
 	if dirtyDecide.Code == http.StatusOK {
@@ -318,7 +320,7 @@ func TestCoordinatorChiefExecProposalsAndHarnessWhilePaused(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("set paused mode: %v", err)
 	}
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{
 			SessionID: "sess-paused-proposals",
 			Output: chiefVrnActionsOutput("Предложения при паузе", false, []coordinator.ActionCardDraft{
@@ -361,7 +363,7 @@ func TestCoordinatorChiefExecProposalsAndHarnessWhilePaused(t *testing.T) {
 		t.Fatalf("expected both proposal letters created while paused, got %+v", snap.Letters)
 	}
 	// Verify executeCardContour3 routes harness_improvement directly too.
-	_, note, err := f.app.chiefEngine().executeCardContour3(t.Context(), q, dbgen.CoordinatorActionCard{
+	_, note, err := f.app.coordination().ChiefEngine().ExecuteCardContour3(t.Context(), q, dbgen.CoordinatorActionCard{
 		ID: harnessCard.ID, Kind: coordinator.CardKindHarnessImprovement, Title: "Прямой вызов Contour3", Summary: "Тело через Contour3",
 	}, json.RawMessage(`{}`))
 	if err != nil || !strings.Contains(note, "A1-предложение") {
@@ -411,7 +413,7 @@ func createUnplannedTask(t *testing.T, f *coordTestFixture, title string) (strin
 	if rec.Code != http.StatusOK {
 		t.Fatalf("create task = %d %s", rec.Code, rec.Body.String())
 	}
-	var res actionResult
+	var res transaction.Result
 	_ = json.Unmarshal(rec.Body.Bytes(), &res)
 	snap := readDeskStateJSON(t, f)
 	for _, tk := range snap.Tasks {
@@ -430,27 +432,27 @@ func createPendingLetter(t *testing.T, f *coordTestFixture, title, body string) 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("receive letter = %d %s", rec.Code, rec.Body.String())
 	}
-	var res actionResult
+	var res transaction.Result
 	_ = json.Unmarshal(rec.Body.Bytes(), &res)
 	return res.Letter
 }
 
-func enqueueCompletedPublicIntake(t *testing.T, f *coordTestFixture, ref, body string) CoordinatorIntakeJobView {
+func enqueueCompletedPublicIntake(t *testing.T, f *coordTestFixture, ref, body string) coordination.CoordinatorIntakeJobView {
 	t.Helper()
-	f.app.SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(_ context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
+	f.app.coordination().SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(_ context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
 		raw, _ := json.Marshal(coordinator.ChunkExtract{
 			ChunkIndex: 0, Intent: "feature_request",
 			Claims: []coordinator.IntakeClaim{{Statement: body, QuoteSpan: coordinator.QuoteSpan{Start: 0, End: 10}, Polarity: "asserts"}},
 		})
 		return string(raw), nil
 	}})
-	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/intake/enqueue", CoordinatorIntakeEnqueueRequest{
+	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/intake/enqueue", coordination.CoordinatorIntakeEnqueueRequest{
 		SourceKind: "eml", SourceRef: ref, Body: body, Confidentiality: "public", Sync: true,
 	})
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("enqueue intake = %d %s", rec.Code, rec.Body.String())
 	}
-	var job CoordinatorIntakeJobView
+	var job coordination.CoordinatorIntakeJobView
 	_ = json.Unmarshal(rec.Body.Bytes(), &job)
 	return job
 }
@@ -480,7 +482,7 @@ func prepareMergeDueResult(t *testing.T, f *coordTestFixture, repoDir, branch, r
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("start run = %d %s", startRec.Code, startRec.Body.String())
 	}
-	var started actionResult
+	var started transaction.Result
 	_ = json.Unmarshal(startRec.Body.Bytes(), &started)
 
 	if err := os.WriteFile(filepath.Join(wtDir, relPath), []byte("package pkg\n\nfunc Ready() bool { return true }\n"), 0o644); err != nil {
@@ -497,7 +499,7 @@ func prepareMergeDueResult(t *testing.T, f *coordTestFixture, repoDir, branch, r
 	if subRec.Code != http.StatusOK {
 		t.Fatalf("submit = %d %s", subRec.Code, subRec.Body.String())
 	}
-	var subRes actionResult
+	var subRes transaction.Result
 	_ = json.Unmarshal(subRec.Body.Bytes(), &subRes)
 
 	rev = f.currentRev(t)
@@ -522,7 +524,7 @@ func runExecGit(t *testing.T, dir string, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func findCardByDedupe(t *testing.T, cards []CoordinatorActionCardView, dedupe string) CoordinatorActionCardView {
+func findCardByDedupe(t *testing.T, cards []coordination.CoordinatorActionCardView, dedupe string) coordination.CoordinatorActionCardView {
 	t.Helper()
 	for _, c := range cards {
 		if c.DedupeKey == dedupe {
@@ -530,31 +532,31 @@ func findCardByDedupe(t *testing.T, cards []CoordinatorActionCardView, dedupe st
 		}
 	}
 	t.Fatalf("card with dedupe_key=%q not found in %+v", dedupe, cards)
-	return CoordinatorActionCardView{}
+	return coordination.CoordinatorActionCardView{}
 }
 
-func mustListPendingCards(t *testing.T, f *coordTestFixture) CoordinatorCardsListResponse {
+func mustListPendingCards(t *testing.T, f *coordTestFixture) coordination.CoordinatorCardsListResponse {
 	t.Helper()
 	rec := f.doOperator(t, http.MethodGet, "/api/coordinator/cards?status=pending", nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/coordinator/cards?status=pending = %d %s", rec.Code, rec.Body.String())
 	}
-	var resp CoordinatorCardsListResponse
+	var resp coordination.CoordinatorCardsListResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
 	return resp
 }
 
-func mustAcceptCard(t *testing.T, f *coordTestFixture, cardID int64, digest string) CoordinatorCardDecideResponse {
+func mustAcceptCard(t *testing.T, f *coordTestFixture, cardID int64, digest string) coordination.CoordinatorCardDecideResponse {
 	t.Helper()
-	rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardID), CoordinatorCardDecideRequest{
+	rec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: digest,
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("accept card #%d = %d %s", cardID, rec.Code, rec.Body.String())
 	}
-	var resp CoordinatorCardDecideResponse
+	var resp coordination.CoordinatorCardDecideResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}

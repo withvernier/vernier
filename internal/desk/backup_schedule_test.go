@@ -24,7 +24,7 @@ func writeFakeValidBackup(t *testing.T, backupsRoot, name string, createdAt time
 	}
 	dumpBytes := []byte(fmt.Sprintf("-- backup %s at %s\n", name, createdAt.Format(time.RFC3339Nano)))
 	dumpPath := filepath.Join(dir, BackupDumpFile)
-	if err := writeFileAtomicDurable(dumpPath, dumpBytes, 0600); err != nil {
+	if err := pgops.WriteFileAtomicDurable(dumpPath, dumpBytes, 0600); err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(dumpBytes)
@@ -41,7 +41,7 @@ func writeFakeValidBackup(t *testing.T, backupsRoot, name string, createdAt time
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := writeFileAtomicDurable(filepath.Join(dir, BackupManifestFile), append(raw, '\n'), 0600); err != nil {
+	if err := pgops.WriteFileAtomicDurable(filepath.Join(dir, BackupManifestFile), append(raw, '\n'), 0600); err != nil {
 		t.Fatal(err)
 	}
 	return BackupCreateResult{Dir: dir, Manifest: manifest}

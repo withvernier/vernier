@@ -19,6 +19,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 func newSupervisorFixture(t *testing.T, opts ...CoordinatorSupervisorOption) (*coordTestFixture, *DeskCoordinatorSupervisor, string) {
@@ -42,8 +43,8 @@ func newSupervisorFixture(t *testing.T, opts ...CoordinatorSupervisorOption) (*c
 		t.Fatalf("OpenProject: %v", err)
 	}
 	t.Cleanup(app.Close)
-	app.SetCoordinatorConfigDir(cfgDir)
-	sup := app.AttachCoordinatorSupervisor(append([]CoordinatorSupervisorOption{WithSupervisorLogDir(logDir), WithSupervisorStopGrace(150 * time.Millisecond)}, opts...)...)
+	app.coordination().SetCoordinatorConfigDir(cfgDir)
+	sup := app.coordination().AttachCoordinatorSupervisor(append([]CoordinatorSupervisorOption{coordination.WithSupervisorLogDir(logDir), coordination.WithSupervisorStopGrace(150 * time.Millisecond)}, opts...)...)
 	t.Cleanup(func() { sup.Shutdown(context.Background()) })
 	const host = "127.0.0.1:8791"
 	return &coordTestFixture{app: app, handler: app.Handler(host), host: host, cfgDir: cfgDir}, sup, logDir
@@ -56,19 +57,19 @@ func saveShellProfile(t *testing.T, f *coordTestFixture, id, label, script strin
 	return prof
 }
 
-func fetchDispatchLogs(t *testing.T, f *coordTestFixture, dispatchID int64, tail int) CoordinatorLogsResponse {
+func fetchDispatchLogs(t *testing.T, f *coordTestFixture, dispatchID int64, tail int) coordination.CoordinatorLogsResponse {
 	t.Helper()
 	rec := f.doOperator(t, http.MethodGet, fmt.Sprintf("/api/coordinator/dispatches/%d/logs?tail=%d", dispatchID, tail), nil)
-	var logs CoordinatorLogsResponse
+	var logs coordination.CoordinatorLogsResponse
 	if rec.Code == http.StatusOK {
 		_ = json.Unmarshal(rec.Body.Bytes(), &logs)
 	}
 	return logs
 }
 
-func waitForBreakerPause(t *testing.T, f *coordTestFixture, timeout time.Duration) CoordinatorStatusResponse {
+func waitForBreakerPause(t *testing.T, f *coordTestFixture, timeout time.Duration) coordination.CoordinatorStatusResponse {
 	t.Helper()
-	var st CoordinatorStatusResponse
+	var st coordination.CoordinatorStatusResponse
 	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); time.Sleep(35 * time.Millisecond) {
 		if st = f.getStatus(t); st.Mode == coordinator.ModePaused && st.PausedByBreaker {
 			return st
@@ -78,7 +79,7 @@ func waitForBreakerPause(t *testing.T, f *coordTestFixture, timeout time.Duratio
 }
 
 func allowTestBinaries(f *coordTestFixture, bins ...string) {
-	f.app.SetCoordinatorLookPath(func(bin string) (string, error) {
+	f.app.coordination().SetCoordinatorLookPath(func(bin string) (string, error) {
 		for _, b := range bins {
 			if bin == b {
 				if b == "sh" {
@@ -100,7 +101,7 @@ func saveTestRunnerProfile(t *testing.T, f *coordTestFixture, id string, prof co
 	}
 }
 
-func refreshAndApproveSingle(t *testing.T, f *coordTestFixture, title string, paths []string, profileID string) CoordinatorDispatch {
+func refreshAndApproveSingle(t *testing.T, f *coordTestFixture, title string, paths []string, profileID string) coordination.CoordinatorDispatch {
 	t.Helper()
 	f.createApprovedTask(t, title, paths)
 	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/refresh", nil); rec.Code != http.StatusOK {
@@ -111,19 +112,19 @@ func refreshAndApproveSingle(t *testing.T, f *coordTestFixture, title string, pa
 		t.Fatalf("expected pending dispatch, got none")
 	}
 	d := st.Dispatches[0]
-	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", CoordinatorApproveRequest{IDs: []int64{d.ID}, ProfileID: profileID}); rec.Code != http.StatusOK {
+	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", coordination.CoordinatorApproveRequest{IDs: []int64{d.ID}, ProfileID: profileID}); rec.Code != http.StatusOK {
 		t.Fatalf("approve = %d %s", rec.Code, rec.Body.String())
 	}
 	return d
 }
 
-func findDispatchByID(st CoordinatorStatusResponse, id int64) (CoordinatorDispatch, bool) {
+func findDispatchByID(st coordination.CoordinatorStatusResponse, id int64) (coordination.CoordinatorDispatch, bool) {
 	for _, d := range st.Dispatches {
 		if d.ID == id {
 			return d, true
 		}
 	}
-	return CoordinatorDispatch{}, false
+	return coordination.CoordinatorDispatch{}, false
 }
 
 func TestCoordinatorSupervisorWorktreeStrippedEnvLogsAndProcessGroupStop(t *testing.T) {
@@ -142,7 +143,7 @@ func TestCoordinatorSupervisorWorktreeStrippedEnvLogsAndProcessGroupStop(t *test
 	saveShellProfile(t, f, "test-sh", "Test SH", script)
 	dispatched := refreshAndApproveSingle(t, f, "P1 · supervisor e2e", []string{"pkg/a.go"}, "test-sh")
 	dispatchID, taskKey := dispatched.ID, dispatched.TaskKey
-	var logs CoordinatorLogsResponse
+	var logs coordination.CoordinatorLogsResponse
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(40 * time.Millisecond) {
 		if logs = fetchDispatchLogs(t, f, dispatchID, 50); strings.Contains(logs.Lines, "PROMPT_CHECK") {
 			break
@@ -175,7 +176,7 @@ func TestCoordinatorSupervisorWorktreeStrippedEnvLogsAndProcessGroupStop(t *test
 }
 
 func TestCoordinatorSupervisorWatchdogMarksStalledAndBreakerAutoPauses(t *testing.T) {
-	f, _, _ := newSupervisorFixture(t, WithSupervisorTimeouts(120*time.Millisecond, 10*time.Second), WithSupervisorBreaker(2, 2*time.Minute))
+	f, _, _ := newSupervisorFixture(t, coordination.WithSupervisorTimeouts(120*time.Millisecond, 10*time.Second), coordination.WithSupervisorBreaker(2, 2*time.Minute))
 	allowTestBinaries(f, "/bin/sh")
 	saveShellProfile(t, f, "silent-sh", "Silent SH", "sleep 30")
 	stalledID := refreshAndApproveSingle(t, f, "P1 · stalled test", []string{"pkg/a.go"}, "silent-sh").ID
@@ -208,7 +209,7 @@ func TestCoordinatorSupervisorWatchdogMarksStalledAndBreakerAutoPauses(t *testin
 	if len(pendingIDs) != 2 {
 		t.Fatalf("expected 2 pending fail dispatches for breaker test, got %+v", cur.Dispatches)
 	}
-	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", CoordinatorApproveRequest{IDs: pendingIDs, ProfileID: "fail-sh"}); rec.Code != http.StatusOK {
+	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", coordination.CoordinatorApproveRequest{IDs: pendingIDs, ProfileID: "fail-sh"}); rec.Code != http.StatusOK {
 		t.Fatalf("approve failing dispatches = %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -254,7 +255,7 @@ func TestCoordinatorShutdownStopsActiveProcessGroups(t *testing.T) {
 		if !sup.HasActiveDispatch(dispatchID) {
 			t.Fatalf("expected dispatch %d active before StopCoordinator", dispatchID)
 		}
-		f.app.StopCoordinator()
+		f.app.coordination().StopCoordinator()
 		waitForPIDGone(t, grandchildPID, 3*time.Second)
 		if sup.HasActiveDispatch(dispatchID) {
 			t.Fatalf("expected dispatch %d inactive after StopCoordinator", dispatchID)
@@ -266,7 +267,7 @@ func TestCoordinatorShutdownStopsActiveProcessGroups(t *testing.T) {
 		if !sup.HasActiveDispatch(dispatchID) {
 			t.Fatalf("expected dispatch %d active before warmupCtx cancel", dispatchID)
 		}
-		f.app.stopHybridWarmup()
+		stopHybridWarmup(f.app)
 		waitForPIDGone(t, grandchildPID, 4*time.Second)
 		for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline) && sup.HasActiveDispatch(dispatchID); time.Sleep(25 * time.Millisecond) {
 		}
@@ -283,7 +284,7 @@ func gitBranchExists(t *testing.T, repoPath, branch string) bool {
 	return cmd.Run() == nil
 }
 
-func waitForDispatchTerminal(t *testing.T, f *coordTestFixture, dispatchID int64, timeout time.Duration) CoordinatorDispatch {
+func waitForDispatchTerminal(t *testing.T, f *coordTestFixture, dispatchID int64, timeout time.Duration) coordination.CoordinatorDispatch {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
 	for time.Now().Before(deadline) {
@@ -296,30 +297,30 @@ func waitForDispatchTerminal(t *testing.T, f *coordTestFixture, dispatchID int64
 		time.Sleep(30 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for dispatch %d to finish; status=%+v", dispatchID, f.getStatus(t))
-	return CoordinatorDispatch{}
+	return coordination.CoordinatorDispatch{}
 }
 
 func TestCoordinatorSupervisorPathConflictDoesNotTripBreaker(t *testing.T) {
-	f, sup, _ := newSupervisorFixture(t, WithSupervisorBreaker(2, 2*time.Minute))
+	f, sup, _ := newSupervisorFixture(t, coordination.WithSupervisorBreaker(2, 2*time.Minute))
 	allowTestBinaries(f, "/bin/sh")
 	prof := saveShellProfile(t, f, "busy-sh", "Busy Test SH", "echo ok")
 
 	// Occupy pkg/a.go with an active work_run on task 1.
 	holderTask := f.createApprovedTask(t, "P1 · active holder", []string{"pkg/a.go"})
 	repo := f.app.repos[f.app.project]
-	holdWT, holdBranch, holdSHA, err := coordinatorWorktrees().Create(t.Context(), repo, "VRN-1", "R1", "hold", repo.Branch)
+	holdWT, holdBranch, holdSHA, err := coordination.CoordinatorWorktrees().Create(t.Context(), repo, "VRN-1", "R1", "hold", repo.Branch)
 	if err != nil {
 		t.Fatalf("create holder worktree: %v", err)
 	}
 	t.Cleanup(func() { cleanupRunnerWorktree(repo.Path, holdWT, holdBranch) })
 
-	if _, err := sup.startWorkRun(t.Context(), dbgen.New(f.app.db), CoordinatorDispatch{PartKey: "R1", PlanVersion: 1}, holderTask, "hold-vrn-1-r1", holdWT, holdBranch, holdSHA); err != nil {
+	if _, err := sup.StartWorkRun(t.Context(), dbgen.New(f.app.db), coordination.CoordinatorDispatch{PartKey: "R1", PlanVersion: 1}, holderTask, "hold-vrn-1-r1", holdWT, holdBranch, holdSHA); err != nil {
 		t.Fatalf("start holder work_run: %v", err)
 	}
 
 	conflictTask := f.createApprovedTask(t, "P1 · conflicting task", []string{"pkg/a.go"})
 	for attempt := 1; attempt <= 3; attempt++ {
-		err := sup.StartDispatch(t.Context(), CoordinatorDispatch{
+		err := sup.StartDispatch(t.Context(), coordination.CoordinatorDispatch{
 			ID: int64(100 + attempt), TaskID: conflictTask, TaskKey: "VRN-2", TaskTitle: "P1 · conflicting task",
 			PartKey: "R1", PlanVersion: 1, Repo: f.app.project, ProfileID: "busy-sh",
 			Holder: fmt.Sprintf("busy-vrn-2-r1-%d", attempt), Paths: []string{"pkg/a.go"},
@@ -331,7 +332,7 @@ func TestCoordinatorSupervisorPathConflictDoesNotTripBreaker(t *testing.T) {
 			t.Fatalf("attempt %d: expected path conflict classification for %q", attempt, err.Error())
 		}
 	}
-	if sup.breaker.IsOpen() {
+	if sup.IsBreakerOpen() {
 		t.Fatalf("expected circuit breaker to stay closed after 3 path conflicts")
 	}
 	if st := f.getStatus(t); st.PausedByBreaker || st.Mode == coordinator.ModePaused {
@@ -356,7 +357,7 @@ func TestCoordinatorSupervisorPathConflictDoesNotTripBreaker(t *testing.T) {
 }
 
 func TestCoordinatorSupervisorFastFailureCleansEmptyWorktreeAndTripsBreaker(t *testing.T) {
-	f, sup, _ := newSupervisorFixture(t, WithSupervisorBreaker(2, 2*time.Minute))
+	f, sup, _ := newSupervisorFixture(t, coordination.WithSupervisorBreaker(2, 2*time.Minute))
 	allowTestBinaries(f, "/bin/sh")
 	saveShellProfile(t, f, "fast-fail-sh", "Fast Fail SH", "echo 'crash on boot' >&2; exit 2")
 
@@ -370,7 +371,7 @@ func TestCoordinatorSupervisorFastFailureCleansEmptyWorktreeAndTripsBreaker(t *t
 		t.Fatalf("expected 2 pending dispatches, got %+v", cur.Dispatches)
 	}
 	ids := []int64{cur.Dispatches[0].ID, cur.Dispatches[1].ID}
-	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", CoordinatorApproveRequest{IDs: ids, ProfileID: "fast-fail-sh"}); rec.Code != http.StatusOK {
+	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", coordination.CoordinatorApproveRequest{IDs: ids, ProfileID: "fast-fail-sh"}); rec.Code != http.StatusOK {
 		t.Fatalf("approve = %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -392,9 +393,9 @@ func TestCoordinatorSupervisorFastFailureCleansEmptyWorktreeAndTripsBreaker(t *t
 	}
 
 	finalStatus := waitForBreakerPause(t, f, 3*time.Second)
-	if !sup.breaker.IsOpen() || !finalStatus.PausedByBreaker || finalStatus.Mode != coordinator.ModePaused {
+	if !sup.IsBreakerOpen() || !finalStatus.PausedByBreaker || finalStatus.Mode != coordinator.ModePaused {
 		t.Fatalf("expected breaker to trip after 2 fast failures, got open=%v mode=%q paused_by_breaker=%v",
-			sup.breaker.IsOpen(), finalStatus.Mode, finalStatus.PausedByBreaker)
+			sup.IsBreakerOpen(), finalStatus.Mode, finalStatus.PausedByBreaker)
 	}
 }
 
@@ -405,7 +406,7 @@ func TestCoordinatorSupervisorFastFailurePreservesDirtyCommittedAndSlowWorktrees
 	}{
 		{"DirtyWorktree", "mkdir -p pkg && echo '// uncommitted wip' > pkg/a.go; exit 1", nil},
 		{"CommittedWorktree", "mkdir -p pkg && git config user.name test && git config user.email test@example.com && echo '// commit' > pkg/a.go && git add pkg/a.go && git commit -m wip >/dev/null && exit 1", nil},
-		{"SlowFailure", "sleep 0.12; exit 1", []CoordinatorSupervisorOption{WithSupervisorFastFailWindow(50 * time.Millisecond)}},
+		{"SlowFailure", "sleep 0.12; exit 1", []CoordinatorSupervisorOption{coordination.WithSupervisorFastFailWindow(50 * time.Millisecond)}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -455,7 +456,7 @@ sleep 30
 	})
 
 	origID := refreshAndApproveSingle(t, f, "P1 · resume session e2e", []string{"pkg/a.go"}, "agy").ID
-	var captured CoordinatorDispatch
+	var captured coordination.CoordinatorDispatch
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if d, ok := findDispatchByID(f.getStatus(t), origID); ok && d.ProviderSessionID == "conv-agy-e2e-1" {
@@ -484,11 +485,11 @@ sleep 30
 	if agRec.Code != http.StatusForbidden {
 		t.Fatalf("expected agent resume forbidden 403, got %d %s", agRec.Code, agRec.Body.String())
 	}
-	resRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/dispatches/%d/resume", origID), CoordinatorResumeRequest{Prompt: "finish"})
+	resRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/dispatches/%d/resume", origID), coordination.CoordinatorResumeRequest{Prompt: "finish"})
 	if resRec.Code != http.StatusOK {
 		t.Fatalf("POST resume = %d %s", resRec.Code, resRec.Body.String())
 	}
-	var resumed CoordinatorDispatch
+	var resumed coordination.CoordinatorDispatch
 	if err := json.Unmarshal(resRec.Body.Bytes(), &resumed); err != nil {
 		t.Fatalf("decode resumed dispatch: %v", err)
 	}
@@ -517,11 +518,11 @@ func TestCoordinatorSupervisorResumeFallbackWithoutSessionID(t *testing.T) {
 	}
 
 	saveShellProfile(t, f, "fallback-sh", "Complete Fallback SH", `prompt=$(cat); printf 'FALLBACK_OK cwd=%s wip=%s\n%s\n' "$(pwd)" "$(cat pkg/a.go)" "$prompt"`)
-	resRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/dispatches/%d/resume", origID), CoordinatorResumeRequest{Prompt: "continue without session id"})
+	resRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/dispatches/%d/resume", origID), coordination.CoordinatorResumeRequest{Prompt: "continue without session id"})
 	if resRec.Code != http.StatusOK {
 		t.Fatalf("POST fallback resume = %d %s", resRec.Code, resRec.Body.String())
 	}
-	var resumed CoordinatorDispatch
+	var resumed coordination.CoordinatorDispatch
 	_ = json.Unmarshal(resRec.Body.Bytes(), &resumed)
 	done := waitForDispatchTerminal(t, f, resumed.ID, 5*time.Second)
 	if done.Status != coordinator.DispatchCompleted || done.WorktreePath != failed.WorktreePath || done.Branch != failed.Branch {
@@ -539,7 +540,7 @@ func TestCoordinatorSupervisorResumeFallbackWithoutSessionID(t *testing.T) {
 }
 
 func TestCoordinatorSupervisorExitZeroWithoutSubmitRetryCapAndNodeModulesCoW(t *testing.T) {
-	f, _, _ := newSupervisorFixture(t, WithSupervisorBreaker(5, 2*time.Minute))
+	f, _, _ := newSupervisorFixture(t, coordination.WithSupervisorBreaker(5, 2*time.Minute))
 	allowTestBinaries(f, "/bin/sh")
 	saveShellProfile(t, f, "exit0-sh", "Exit 0 SH", "echo 'done without submit'; exit 0")
 	repoPath := f.app.repos[f.app.project].Path
@@ -570,7 +571,7 @@ func TestCoordinatorSupervisorExitZeroWithoutSubmitRetryCapAndNodeModulesCoW(t *
 	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/refresh", nil); rec.Code != http.StatusOK {
 		t.Fatalf("refresh 2 = %d %s", rec.Code, rec.Body.String())
 	}
-	var d2 CoordinatorDispatch
+	var d2 coordination.CoordinatorDispatch
 	for _, d := range f.getStatus(t).Dispatches {
 		if d.Status == coordinator.DispatchPendingConfirm {
 			d2 = d
@@ -579,7 +580,7 @@ func TestCoordinatorSupervisorExitZeroWithoutSubmitRetryCapAndNodeModulesCoW(t *
 	if d2.ID == 0 {
 		t.Fatalf("expected 2nd pending dispatch before retry cap, got %+v", f.getStatus(t).Dispatches)
 	}
-	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", CoordinatorApproveRequest{IDs: []int64{d2.ID}, ProfileID: "exit0-sh"}); rec.Code != http.StatusOK {
+	if rec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", coordination.CoordinatorApproveRequest{IDs: []int64{d2.ID}, ProfileID: "exit0-sh"}); rec.Code != http.StatusOK {
 		t.Fatalf("approve 2 = %d %s", rec.Code, rec.Body.String())
 	}
 	if res2 := waitForDispatchTerminal(t, f, d2.ID, 4*time.Second); res2.Status != coordinator.DispatchFailed {

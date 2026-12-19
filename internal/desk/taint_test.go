@@ -16,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
 )
@@ -41,8 +42,8 @@ func TestIFCTaintLifecycleAndFailClosed(t *testing.T) {
 		t.Fatal("expected active run ID")
 	}
 
-	writeReq := func(sha string) writeRequest {
-		return writeRequest{
+	writeReq := func(sha string) transaction.WriteRequest {
+		return transaction.WriteRequest{
 			Rev:    f.Rev,
 			Run:    runID,
 			Plan:   1,
@@ -112,7 +113,7 @@ func TestIFCTaintLifecycleAndFailClosed(t *testing.T) {
 	assertTaintedSubmitAndEndorsementLifecycle(t, repo, f, task, runID, writeReq)
 }
 
-func assertTaintedSubmitAndEndorsementLifecycle(t *testing.T, repo gitcheck.Repository, f *projectFixture, task string, runID int64, writeReq func(sha string) writeRequest) {
+func assertTaintedSubmitAndEndorsementLifecycle(t *testing.T, repo gitcheck.Repository, f *projectFixture, task string, runID int64, writeReq func(sha string) transaction.WriteRequest) {
 	t.Helper()
 	reportPath := filepath.Join(repo.Path, "reports", "out.txt")
 	if err := os.MkdirAll(filepath.Dir(reportPath), 0700); err != nil {
@@ -190,7 +191,7 @@ func assertTaintedSubmitAndEndorsementLifecycle(t *testing.T, repo gitcheck.Repo
 }
 
 func TestTaintBlockedMapsTo403AndNotProblem(t *testing.T) {
-	err := taintBlockedError{msg: "IFC taint: blocked"}
+	err := transaction.TaintBlockedError{Message: "IFC taint: blocked"}
 	if !errors.Is(err, ErrTaintBlocked) {
 		t.Fatalf("expected taintBlockedError to match ErrTaintBlocked")
 	}
@@ -330,7 +331,7 @@ func assertTaintSurvivesRestartAndHandoff(t *testing.T, f *projectFixture, task 
 	if !r2Tainted || r2Source != "mail:external-77.eml" {
 		t.Fatalf("taint did not propagate across stop+start: tainted=%v source=%q", r2Tainted, r2Source)
 	}
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: run2, Plan: 1, Task: task, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "agent-a",
 		Paths: []string{"reports/out.txt"},
@@ -353,7 +354,7 @@ func assertTaintSurvivesRestartAndHandoff(t *testing.T, f *projectFixture, task 
 	if !r3Tainted || r3Source != "mail:external-77.eml" {
 		t.Fatalf("taint did not propagate across handoff_accept: tainted=%v source=%q", r3Tainted, r3Source)
 	}
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: run3, Plan: 1, Task: task, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "agent-b",
 		Paths: []string{"reports/out.txt"},
@@ -391,9 +392,9 @@ func TestLineageScopedIFCTaintDoesNotFreezeUnrelatedTasks(t *testing.T) {
 
 	wtA, hA := addTestWorktree(t, repo.Path, "lineage/a")
 	wtB, hB := addTestWorktree(t, repo.Path, "lineage/b")
-	spawnRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", waveSpawnRequest{
+	spawnRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
 		ParentRunID: parentRun,
-		Workers: []waveWorkerSpec{
+		Workers: []transaction.WaveWorkerSpec{
 			{Holder: "wa", Root: wtA, Branch: "lineage/a", BaseSHA: hA, AllowedPaths: []string{"wave/a/"}},
 			{Holder: "wb", Root: wtB, Branch: "lineage/b", BaseSHA: hB, AllowedPaths: []string{"wave/b/"}},
 		},
@@ -401,7 +402,7 @@ func TestLineageScopedIFCTaintDoesNotFreezeUnrelatedTasks(t *testing.T) {
 	if spawnRec.Code != http.StatusOK {
 		t.Fatalf("spawn wave: %d %s", spawnRec.Code, spawnRec.Body.String())
 	}
-	var spawned waveSpawnResponse
+	var spawned transaction.WaveSpawnResponse
 	_ = json.Unmarshal(spawnRec.Body.Bytes(), &spawned)
 	childA := spawned.Workers[0].RunID
 	childB := spawned.Workers[1].RunID
@@ -429,35 +430,35 @@ func TestLineageScopedIFCTaintDoesNotFreezeUnrelatedTasks(t *testing.T) {
 		TrustLevel: string(security.TrustUntrustedExternal), TaintSource: "web:untrusted",
 	}, http.StatusOK)
 
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: childA, Plan: 1, Task: task1, Part: "R1",
 		Repo: repo.Key, Root: wtA, Branch: "lineage/a", SHA: hA, Holder: "wa", Paths: []string{"wave/a/x.go"},
 	}, http.StatusForbidden)
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: parentRun, Plan: 1, Task: task1, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "coord", Paths: []string{"wave/a/x.go"},
 	}, http.StatusForbidden)
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: childB, Plan: 1, Task: task1, Part: "R1",
 		Repo: repo.Key, Root: wtB, Branch: "lineage/b", SHA: hB, Holder: "wb", Paths: []string{"wave/b/y.go"},
 	}, http.StatusForbidden)
 
 	// Unrelated task2 MUST still succeed!
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: otherRun, Plan: 1, Task: task2, Part: "R1",
 		Repo: repo.Key, Root: wtOther, Branch: "unrelated/work", SHA: hOther, Holder: "other-agent", Paths: []string{"other/ok.go"},
 	}, http.StatusOK)
 
 	// Stopping tainted childA cannot launder parentRun's block.
 	f.post(t, Command{Action: "stop", Task: task1, Run: childA, Holder: "wa"}, http.StatusOK)
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: parentRun, Plan: 1, Task: task1, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "coord", Paths: []string{"wave/a/x.go"},
 	}, http.StatusForbidden)
 
 	// Explicit operator endorsement on parentRun lifts parentRun's block.
 	f.post(t, Command{Action: "endorse_run", Task: task1, Run: parentRun, Endorsed: true, EndorsedBy: "reviewer"}, http.StatusOK)
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: parentRun, Plan: 1, Task: task1, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "coord", Paths: []string{"wave/a/x.go"},
 	}, http.StatusOK)
@@ -494,19 +495,19 @@ func TestTaintScopeReadErrors(t *testing.T) {
 		{"unreadable global", 0, "", nil, failure, ErrTaintBlocked},
 	} {
 		tx := &taintReadErrorTx{err: tc.readErr}
-		w := work{Context: t.Context(), Tx: tx}
-		got := w.checkRunTaintOrAnyActive(tc.run, tc.task, security.ActionSubmit)
+		w := transaction.Work{Context: t.Context(), Tx: tx}
+		got := w.CheckRunTaintOrAnyActive(tc.run, tc.task, security.ActionSubmit)
 		if !errors.Is(got, tc.want) || !slices.Equal(tx.args, tc.args) {
 			t.Errorf("%s: got %v, args %v, want %v, args %v", tc.name, got, tx.args, tc.want, tc.args)
 		}
 	}
 
 	// Neither a local check without a scope nor a read-only action may consult the database.
-	w := work{Context: t.Context()}
-	if err := w.checkRunTaint(0, " ", security.ActionSubmit); err != nil {
+	w := transaction.Work{Context: t.Context()}
+	if err := w.CheckRunTaint(0, " ", security.ActionSubmit); err != nil {
 		t.Fatal(err)
 	}
-	if err := w.checkRunTaintOrAnyActive(7, "task", security.ActionShow); err != nil {
+	if err := w.CheckRunTaintOrAnyActive(7, "task", security.ActionShow); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -15,10 +15,10 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/integrations"
-	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/locale"
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/onboarding"
+	"vernier/internal/desk/projection"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/desk/workspace"
 	"vernier/internal/gitcheck"
@@ -55,9 +55,9 @@ func mapAPIError(err error) error {
 	return deskkit.MapAPIError(err)
 }
 
-func (a *App) registerAPI(r chi.Router, host string) huma.API {
+func registerAPI(a *App, r chi.Router, host string) huma.API {
 	r.Use(locale.Middleware)
-	r.Use(a.stateBinaryStaleMiddleware())
+	r.Use(stateBinaryStaleMiddleware(a))
 
 	cfg := huma.DefaultConfig("Vernier Desk API", "1.0.0")
 	cfg.OpenAPIPath = "/api/openapi"
@@ -67,19 +67,19 @@ func (a *App) registerAPI(r chi.Router, host string) huma.API {
 
 	api := humachi.New(r, cfg)
 
-	a.registerMailAPI(api, host)
+	registerMailAPI(a, api, host)
 	patchStateSnapshotOpenAPI(api)
-	a.registerGitDiffAPI(api)
+	registerGitDiffAPI(a, api)
 	if a.project != "" {
-		a.registerWorkAPI(api)
-		a.registerPlanCheck(api)
+		registerWorkAPI(a, api)
+		registerPlanCheck(a, api)
 	}
-	a.registerZonesAPI(api)
-	knowledge.RegisterSyncAPI(api, a.buildSyncSnapshot)
-	a.registerIngestAPI(api)
-	a.registerClaimsAPI(api)
-	a.registerCoordinatorAPI(api, host)
-	a.registerCoordinatorIntakeAPI(api)
+	registerZonesAPI(a, api)
+
+	intakeFor(a).RegisterIngestAPI(api)
+	registerClaimsAPI(a, api)
+	a.coordination().RegisterCoordinatorAPI(api, host)
+	a.coordination().RegisterCoordinatorIntakeAPI(api)
 
 	return api
 }
@@ -105,7 +105,7 @@ func (b *stateResponseBuffer) Write(p []byte) (int, error) {
 	return b.body.Write(p)
 }
 
-func (a *App) stateBinaryStaleMiddleware() func(http.Handler) http.Handler {
+func stateBinaryStaleMiddleware(a *App) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 			if req.Method != http.MethodGet || req.URL.Path != "/api/state" {
@@ -125,8 +125,8 @@ func (a *App) stateBinaryStaleMiddleware() func(http.Handler) http.Handler {
 			}
 			payload := buf.body.Bytes()
 			if status == http.StatusOK {
-				stale, reason := a.binaryFreshness(req.Context())
-				if enriched, err := injectBinaryStale(payload, stale, reason); err == nil {
+				stale, reason := binaryFreshness(a, req.Context())
+				if enriched, err := projection.InjectBinaryStale(payload, stale, reason); err == nil {
 					dst.Del("Content-Length")
 					payload = enriched
 				}
@@ -159,10 +159,10 @@ func patchStateSnapshotOpenAPI(api huma.API) {
 	}
 }
 
-func (a *App) registerPRAPI(api huma.API) {
+func registerPRAPI(a *App, api huma.API) {
 	svc := &integrations.PRService{
 		DB: a.db, Project: a.project, Repos: a.repos,
-		ActiveBranch: a.activeBranch, BaseBranch: a.baseBranch, Lock: lockRepoMerge,
+		ActiveBranch: branchesFor(a).ActiveBranch, BaseBranch: branchesFor(a).BaseBranch, Lock: lockRepoMerge,
 	}
 	remote := integrations.PullRequests{Connect: func(ctx context.Context, url, provider string) (*gitcheck.PRProviderClient, gitcheck.PRAPIRemoteInfo, error) {
 		client := *svc
@@ -181,7 +181,7 @@ func (a *App) registerPRAPI(api huma.API) {
 
 func init() {
 	RegisterFeatureAPI("onboarding", func(api huma.API, a *App) {
-		onboarding.RegisterAPI(api, a.onboardingService())
+		onboarding.RegisterAPI(api, onboardingService(a))
 	})
 	RegisterRouteACL(RouteACLRule{
 		Method:       http.MethodGet,
@@ -204,11 +204,11 @@ func init() {
 
 	RegisterFeatureAPI("workspace", func(api huma.API, a *App) {
 		workspace.RegisterAPI(api, func(ctx context.Context, in workspace.Action) (workspace.Response, error) {
-			repo, ok := a.activeRepo()
+			repo, ok := branchesFor(a).ActiveRepo()
 			if !ok || a.db == nil {
 				return workspace.Response{}, huma.Error409Conflict("Нет активного проекта")
 			}
-			project := workspace.ProjectContext{Queries: dbgen.New(a.db), Project: a.project, ConfigDir: a.coordinatorEngine().resolvedConfigDir()}
+			project := workspace.ProjectContext{Queries: dbgen.New(a.db), Project: a.project, ConfigDir: a.coordination().CoordinatorEngine().ResolvedConfigDir()}
 			return a.workspace.Execute(ctx, project, repo, in)
 		})
 	})
@@ -218,24 +218,24 @@ func init() {
 type hookBindingResponse = runtime.HookBindingResponse
 type AgentMergeChecksResponse = merge.AgentMergeChecksResponse
 
-func (a *App) registerProjectRoutes(api huma.API, host string) {
+func registerProjectRoutes(a *App, api huma.API, host string) {
 	runtime.RegisterHookAPI(api, dbgen.New(a.db), a.project, func() string {
 		if a.project == "" {
 			return ""
 		}
 		return a.repos[a.project].Path
 	})
-	runtime.RegisterPairAPI(api, runtime.PairHandlers{Start: a.pairStart, Finish: a.pairFinish, Abort: a.pairAbort})
-	runtime.RegisterWaveAPI(api, runtime.WaveHandlers{Spawn: a.waveSpawn, Status: a.waveStatus})
-	a.registerOOBAPI(api)
+	runtime.RegisterPairAPI(api, runtime.PairHandlers{Start: a.transactions().PairStart, Finish: a.transactions().PairFinish, Abort: a.transactions().PairAbort})
+	runtime.RegisterWaveAPI(api, runtime.WaveHandlers{Spawn: a.transactions().WaveSpawn, Status: a.transactions().WaveStatus})
+	registerOOBAPI(a, api)
 	runtime.RegisterRunnerAPI(api, runtime.RunnerHandlers{
-		List:   func(task, part string) RunnersListResponse { return a.runnerManager().list(task, part) },
-		Launch: a.launchRunner, Stop: a.stopRunner,
+		List:   func(task, part string) RunnersListResponse { return runners(a).List(task, part) },
+		Launch: runners(a).Launch, Stop: runners(a).Stop,
 	}, host)
-	a.registerCoordinatorJournalAPI(api)
-	a.registerProjectBranchAPI(api)
-	a.registerPRAPI(api)
-	merge.RegisterChecksAPI(api, a.primaryRepo, a.repos)
+	a.coordination().RegisterCoordinatorJournalAPI(api)
+	branchesFor(a).RegisterProjectBranchAPI(api)
+	registerPRAPI(a, api)
+	merge.RegisterChecksAPI(api, branchesFor(a).PrimaryRepo, a.repos)
 }
 
 // OpenAPISpecJSON renders the complete OpenAPI 3.1 specification (including
@@ -257,7 +257,7 @@ func OpenAPISpecJSON() ([]byte, error) {
 	return rec.Body.Bytes(), nil
 }
 
-func (a *App) reviewArtifacts() *artifacts.Service {
+func reviewArtifacts(a *App) *artifacts.Service {
 	if a == nil {
 		return nil
 	}
@@ -273,7 +273,7 @@ func init() {
 }
 
 func registerReviewArtifactsMux(mux *http.ServeMux, a *App) {
-	service := a.reviewArtifacts()
+	service := reviewArtifacts(a)
 	mux.HandleFunc("POST /api/review-artifacts", service.Create)
 	mux.HandleFunc("GET /api/review-artifacts", service.List)
 	mux.HandleFunc("GET /api/review-artifacts/{id}/content", service.Content)
@@ -288,9 +288,9 @@ func apiBodyLimitForRequest(r *http.Request) int64 {
 	return maxAPIBodyBytes
 }
 
-func (a *App) resolveReviewArtifactImgPrincipal(r *http.Request, host string, p Principal) Principal {
+func resolveReviewArtifactImgPrincipal(a *App, r *http.Request, host string, p Principal) Principal {
 	if p.Role == RoleUnknown && r.Method == http.MethodGet && isReviewArtifactContentPath(r.URL.Path) &&
-		r.Header.Get("Sec-Fetch-Site") == "same-origin" && a.hasValidOperatorSessionCookie(r, host) {
+		r.Header.Get("Sec-Fetch-Site") == "same-origin" && credentials(a).HasValidOperatorSessionCookie(r, host) {
 		return Principal{Role: RoleOperator, ID: "operator:session"}
 	}
 	return p
@@ -298,4 +298,33 @@ func (a *App) resolveReviewArtifactImgPrincipal(r *http.Request, host string, p 
 
 func writeArtifactJSON(w http.ResponseWriter, status int, payload any) {
 	artifacts.WriteJSON(w, status, payload)
+}
+
+func binaryFreshness(a *App, ctx context.Context) (bool, string) {
+	if a == nil || a.project == "" {
+		return false, ""
+	}
+	repo, ok := a.repos[a.project]
+	if !ok || repo.Path == "" || repo.Key == "demo" {
+		return false, ""
+	}
+	return projection.DetectBinaryFreshnessCached(ctx, repo.Path, repo.Branch, GetBuildInfo())
+}
+
+type BuildInfo = projection.BuildInfo
+
+func GetBuildInfo() BuildInfo     { return projection.GetBuildInfo() }
+func SetBuildInfo(info BuildInfo) { projection.SetBuildInfo(info) }
+
+func init() {
+	RegisterRouteACL(RouteACLRule{
+		Method:       http.MethodGet,
+		Path:         "/api/project/branch",
+		AllowedRoles: []PrincipalRole{RoleOperator, RoleAgent},
+	})
+	RegisterRouteACL(RouteACLRule{
+		Method:       http.MethodPost,
+		Path:         "/api/project/branch",
+		AllowedRoles: []PrincipalRole{RoleOperator},
+	})
 }

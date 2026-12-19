@@ -17,6 +17,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/pgops"
 )
 
@@ -85,7 +86,7 @@ func TestCoordinatorAutoResumePriorityOverMWISAndAtomicBarrier(t *testing.T) {
 	app2 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
 	defer app2.Close()
 	recSup := &recordingResumeSupervisor{}
-	app2.SetCoordinatorSupervisor(recSup)
+	app2.coordination().SetCoordinatorSupervisor(recSup)
 	allowRecoveryProfiles(app2, "agy")
 	_ = app2.Handler(host)
 
@@ -110,7 +111,7 @@ func TestCoordinatorAutoResumePriorityOverMWISAndAtomicBarrier(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	app2.coordinatorEngine().autoResumeInterruptedDispatches(ctx)
+	app2.coordination().CoordinatorEngine().AutoResumeInterruptedDispatches(ctx)
 	if _, resumedAfter := recSup.counts(); resumedAfter != 1 {
 		t.Fatalf("atomic resumed_by_dispatch_id must prevent duplicate auto-resume, got count=%d", resumedAfter)
 	}
@@ -143,7 +144,7 @@ sleep 30
 	}
 
 	app1 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
-	app1.AttachCoordinatorSupervisor(WithSupervisorLogDir(logDir), WithSupervisorStopGrace(150*time.Millisecond))
+	app1.coordination().AttachCoordinatorSupervisor(coordination.WithSupervisorLogDir(logDir), coordination.WithSupervisorStopGrace(150*time.Millisecond))
 	f1 := &coordTestFixture{app: app1, handler: app1.Handler(host), host: host, cfgDir: cfgDir}
 	allowTestBinaries(f1, fakeAgy)
 	saveTestRunnerProfile(t, f1, "agy", coordinator.RunnerProfile{
@@ -152,14 +153,14 @@ sleep 30
 	})
 	_ = f1.createApprovedTask(t, "P1 · app close and fallback", []string{"pkg/a.go"})
 	agyProf := "agy"
-	if rec := f1.doOperator(t, http.MethodPost, "/api/coordinator/mode", CoordinatorModeRequest{
+	if rec := f1.doOperator(t, http.MethodPost, "/api/coordinator/mode", coordination.CoordinatorModeRequest{
 		Mode: coordinator.ModeArmed, DefaultProfile: &agyProf,
 	}); rec.Code != http.StatusOK {
 		app1.Close()
 		t.Fatalf("POST armed mode = %d %s", rec.Code, rec.Body.String())
 	}
 
-	var first CoordinatorDispatch
+	var first coordination.CoordinatorDispatch
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && first.ID == 0; time.Sleep(25 * time.Millisecond) {
 		for _, d := range f1.getStatus(t).Dispatches {
 			if d.ProviderSessionID == "conv-stale-fallback" {
@@ -179,7 +180,7 @@ sleep 30
 	// Reopen with FailFastBreaker limit=1: stale session fast-fail MUST fall back to worktree-only BEFORE tripping breaker!
 	app2 := reopenRecoveryApp(t, dataDir, repoDir, cfgDir)
 	defer app2.Close()
-	sup2 := app2.AttachCoordinatorSupervisor(WithSupervisorLogDir(logDir), WithSupervisorStopGrace(150*time.Millisecond), WithSupervisorBreaker(1, 2*time.Minute))
+	sup2 := app2.coordination().AttachCoordinatorSupervisor(coordination.WithSupervisorLogDir(logDir), coordination.WithSupervisorStopGrace(150*time.Millisecond), coordination.WithSupervisorBreaker(1, 2*time.Minute))
 	allowTestBinaries(&coordTestFixture{app: app2}, fakeAgy)
 	f2 := &coordTestFixture{app: app2, handler: app2.Handler(host), host: host, cfgDir: cfgDir}
 
@@ -187,7 +188,7 @@ sleep 30
 	if !ok || stopped.Status != coordinator.DispatchStopped || !stopped.InterruptedByRestart {
 		t.Fatalf("App.Close() must persist stopped + interrupted_by_restart=true before db.Close(), got %+v", stopped)
 	}
-	var resumed CoordinatorDispatch
+	var resumed coordination.CoordinatorDispatch
 	for _, d := range f2.getStatus(t).Dispatches {
 		if d.ID != first.ID && d.TriggerEvent == "auto_resume" {
 			resumed = d
@@ -211,18 +212,18 @@ sleep 30
 }
 
 func TestTerminateOrphanPGIDAndBreakerSyncFromDB(t *testing.T) {
-	origAlive, origSignal, origInspect, origGrace := orphanPGIDAliveFn, orphanPGIDSignalFn, orphanPGIDInspectFn, orphanPGIDStopGrace
+	origAlive, origSignal, origInspect, origGrace := coordination.OrphanPGIDAliveFn, coordination.OrphanPGIDSignalFn, coordination.OrphanPGIDInspectFn, coordination.OrphanPGIDStopGrace
 	t.Cleanup(func() {
-		orphanPGIDAliveFn, orphanPGIDSignalFn, orphanPGIDInspectFn, orphanPGIDStopGrace = origAlive, origSignal, origInspect, origGrace
+		coordination.OrphanPGIDAliveFn, coordination.OrphanPGIDSignalFn, coordination.OrphanPGIDInspectFn, coordination.OrphanPGIDStopGrace = origAlive, origSignal, origInspect, origGrace
 	})
-	orphanPGIDStopGrace = 40 * time.Millisecond
+	coordination.OrphanPGIDStopGrace = 40 * time.Millisecond
 
 	var mu sync.Mutex
 	var signals []syscall.Signal
 	alive := true
 	started := time.Now().Add(-10 * time.Second)
 
-	orphanPGIDAliveFn = func(pgid int) error {
+	coordination.OrphanPGIDAliveFn = func(pgid int) error {
 		mu.Lock()
 		defer mu.Unlock()
 		if !alive {
@@ -230,7 +231,7 @@ func TestTerminateOrphanPGIDAndBreakerSyncFromDB(t *testing.T) {
 		}
 		return nil
 	}
-	orphanPGIDSignalFn = func(pid int, sig syscall.Signal) error {
+	coordination.OrphanPGIDSignalFn = func(pid int, sig syscall.Signal) error {
 		mu.Lock()
 		signals = append(signals, sig)
 		if sig == syscall.SIGTERM {
@@ -239,11 +240,11 @@ func TestTerminateOrphanPGIDAndBreakerSyncFromDB(t *testing.T) {
 		mu.Unlock()
 		return nil
 	}
-	orphanPGIDInspectFn = func(_, pgid int) ([]orphanProcInfo, error) {
-		return []orphanProcInfo{{PID: 55555, PGID: pgid, StartedAt: started, Comm: "claude", Args: "claude --work /tmp/wt"}}, nil
+	coordination.OrphanPGIDInspectFn = func(_, pgid int) ([]coordination.OrphanProcInfo, error) {
+		return []coordination.OrphanProcInfo{{PID: 55555, PGID: pgid, StartedAt: started, Comm: "claude", Args: "claude --work /tmp/wt"}}, nil
 	}
 
-	terminateOrphanDispatchProcessGroup(t.Context(), dbgen.CoordinatorDispatch{
+	coordination.TerminateOrphanDispatchProcessGroup(t.Context(), dbgen.CoordinatorDispatch{
 		Pid: 55555, Pgid: 55555, WorktreePath: "/tmp/wt", StartedAt: &started,
 	})
 	if len(signals) != 1 || signals[0] != syscall.SIGTERM {
@@ -253,10 +254,10 @@ func TestTerminateOrphanPGIDAndBreakerSyncFromDB(t *testing.T) {
 	// Recycled unrelated PID (started much later, different args) must NOT be signaled.
 	signals, alive = nil, true
 	unrelatedStart := time.Now().Add(10 * time.Minute)
-	orphanPGIDInspectFn = func(_, pgid int) ([]orphanProcInfo, error) {
-		return []orphanProcInfo{{PID: 55556, PGID: pgid, StartedAt: unrelatedStart, Comm: "python3", Args: "python3 -m http.server"}}, nil
+	coordination.OrphanPGIDInspectFn = func(_, pgid int) ([]coordination.OrphanProcInfo, error) {
+		return []coordination.OrphanProcInfo{{PID: 55556, PGID: pgid, StartedAt: unrelatedStart, Comm: "python3", Args: "python3 -m http.server"}}, nil
 	}
-	terminateOrphanDispatchProcessGroup(t.Context(), dbgen.CoordinatorDispatch{
+	coordination.TerminateOrphanDispatchProcessGroup(t.Context(), dbgen.CoordinatorDispatch{
 		Pid: 55556, Pgid: 55556, WorktreePath: "/tmp/wt", StartedAt: &started,
 	})
 	if len(signals) != 0 {
@@ -282,7 +283,7 @@ func TestTerminateOrphanPGIDAndBreakerSyncFromDB(t *testing.T) {
 		if !sup.IsBreakerOpen() {
 			t.Fatal("expected SyncBreakerFromDB to reflect paused_by_breaker=true")
 		}
-		if err := sup.checkOrSyncBreaker(t.Context(), q); err == nil {
+		if err := sup.CheckOrSyncBreaker(t.Context(), q); err == nil {
 			t.Fatal("expected checkOrSyncBreaker to block when DB paused_by_breaker=true")
 		}
 	})
@@ -313,14 +314,14 @@ func TestChiefRetryMarksTurn1FailedPersistsIntakeWatermarkAndReconcilesCommands(
 		t.Fatal(err)
 	}
 	var callNum atomic.Int32
-	app1.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, req coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	app1.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, req coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		if callNum.Add(1) == 1 {
 			return coordinator.ChiefExecResult{ResumeFailed: true, ExitCode: 1}, errors.New("stale chief session")
 		}
 		return coordinator.ChiefExecResult{SessionID: "fresh-chief-sess", Output: chiefVrnActionsOutput("fallback ok", true, nil)}, nil
 	}})
 	allowRecoveryProfiles(app1, "claude")
-	if _, err := app1.chiefEngine().wake(ctx, CoordinatorChiefWakeRequest{Instruction: "status check"}); err != nil {
+	if _, err := app1.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: "status check"}); err != nil {
 		t.Fatalf("chief wake with resume fallback: %v", err)
 	}
 	oldTurns, err := q1.CoordinatorChiefListTurnsBySession(ctx, dbgen.CoordinatorChiefListTurnsBySessionParams{SessionID: sess.ID, Limit: 5})
@@ -329,9 +330,9 @@ func TestChiefRetryMarksTurn1FailedPersistsIntakeWatermarkAndReconcilesCommands(
 	}
 
 	// 3. Background drain of async intake + persistent last_synthesized_intake_id across restart.
-	app1.SetCoordinatorIntakeExecutor(stubRecoveryIntakeExecutor())
+	app1.coordination().SetCoordinatorIntakeExecutor(stubRecoveryIntakeExecutor())
 	_ = app1.Handler(host)
-	asyncJob, err := app1.EnqueueCoordinatorIntake(ctx, CoordinatorIntakeEnqueueRequest{
+	asyncJob, err := app1.coordination().EnqueueCoordinatorIntake(ctx, coordination.CoordinatorIntakeEnqueueRequest{
 		SourceKind: "eml", SourceRef: "eml:bg-drain-1", Body: "Внешнее письмо для фоновой очереди.", Confidentiality: "public", Sync: false,
 	})
 	if err != nil {
@@ -348,7 +349,7 @@ func TestChiefRetryMarksTurn1FailedPersistsIntakeWatermarkAndReconcilesCommands(
 		t.Fatalf("expected async queued intake job %d to drain in background", asyncJob.ID)
 	}
 	// Trigger ephemeral synthesis -> advances persistent last_synthesized_intake_id in PG17.
-	resp1, err := app1.chiefEngine().wake(ctx, CoordinatorChiefWakeRequest{Instruction: "synthesize intake"})
+	resp1, err := app1.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: "synthesize intake"})
 	if err != nil || resp1.EphemeralTurn == nil {
 		t.Fatalf("expected ephemeral intake turn on wake #1, resp=%+v err=%v", resp1, err)
 	}
@@ -364,11 +365,11 @@ func TestChiefRetryMarksTurn1FailedPersistsIntakeWatermarkAndReconcilesCommands(
 	if err != nil || rec.Status != commandStatusUncertain {
 		t.Fatalf("expected non-merge reserved command reconciled to uncertain, got %+v err=%v", rec, err)
 	}
-	app2.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	app2.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(_ context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		return coordinator.ChiefExecResult{SessionID: "fresh-chief-sess", Output: chiefVrnActionsOutput("after restart", true, nil)}, nil
 	}})
 	allowRecoveryProfiles(app2, "claude")
-	resp2, err := app2.chiefEngine().wake(ctx, CoordinatorChiefWakeRequest{Instruction: "post-restart check"})
+	resp2, err := app2.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: "post-restart check"})
 	if err != nil {
 		t.Fatalf("wake after restart: %v", err)
 	}

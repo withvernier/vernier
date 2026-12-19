@@ -7,8 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
 	"vernier/internal/openspec"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestOpenSpecSubmission(t *testing.T) {

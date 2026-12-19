@@ -1,0 +1,344 @@
+package transaction
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/desk/core/action"
+	"vernier/internal/desk/core/review"
+	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/reviewpolicy"
+)
+
+type PartDecision = action.PartDecision
+
+type DecideBatchRequest struct {
+	CommandID string         `json:"command_id,omitempty" required:"false"`
+	Rev       int64          `json:"rev" required:"false"`
+	Publish   bool           `json:"publish,omitempty" required:"false"`
+	Issue     string         `json:"issue,omitempty" required:"false"`
+	JiraBody  string         `json:"jira_body,omitempty" required:"false"`
+	Decisions []PartDecision `json:"decisions" required:"false"`
+}
+
+type DecideBatchResponse struct {
+	Rev      int64    `json:"rev"`
+	Decided  int      `json:"decided"`
+	Approved int      `json:"approved"`
+	Returned int      `json:"returned"`
+	Tasks    []string `json:"tasks"`
+}
+
+func (w Work) decideParts(c Command) ([]string, error) {
+	if c.Task == "" {
+		return w.decideBatch(c)
+	}
+	if len(c.Decisions) == 0 || len(c.Decisions) > review.MaxBatchDecisions {
+		return nil, problem("Выберите результаты одной задачи")
+	}
+	if c.Publish || c.Issue != "" || c.JiraBody != "" {
+		return nil, problem("Публикацию в Jira нужно подтвердить отдельно")
+	}
+	if c.SHA != "" || c.Branch != "" || c.Repo != "" {
+		return nil, problem("Слияние в Git выполняется отдельным действием")
+	}
+	ids := make([]int64, 0, len(c.Decisions))
+	cleaned := make([]PartDecision, 0, len(c.Decisions))
+	for _, d := range c.Decisions {
+		if d.Publish {
+			return nil, problem("Публикацию в Jira нужно подтвердить отдельно")
+		}
+		if d.Task != "" && d.Task != c.Task {
+			return nil, stale
+		}
+		if d.ID <= 0 || (d.Verdict != "approve" && d.Verdict != "return") {
+			return nil, problem("Проверьте решение по каждой части")
+		}
+		reason := ""
+		var diffComments []DiffCommentInput
+		if d.Verdict != "return" && len(d.DiffComments) > 0 {
+			return nil, problem("Построчные комментарии к diff указываются только при возврате результата")
+		}
+		if d.Verdict == "return" {
+			reason = strings.TrimSpace(d.Reason)
+			if len(d.DiffComments) > 0 {
+				fallbackSHA, shaErr := w.reviewFallbackCommitSHA(d.ID)
+				if shaErr != nil {
+					return nil, shaErr
+				}
+				var normErr error
+				diffComments, normErr = normalizeDiffComments(w.Context, d.DiffComments, fallbackSHA)
+				if normErr != nil {
+					return nil, normErr
+				}
+				if reason == "" {
+					reason = formatDiffCommentsSummary(diffComments)
+				}
+			}
+			if reason == "" {
+				return nil, problem("Укажите, что доработать")
+			}
+		}
+		ids = append(ids, d.ID)
+		cleaned = append(cleaned, PartDecision{
+			ID:           d.ID,
+			Verdict:      d.Verdict,
+			Reason:       reason,
+			DiffComments: diffComments,
+		})
+	}
+
+	// Each inbox row has a unique ID, so repeated IDs also fail the count check.
+	eligible, err := dbgen.New(w.Tx).DecisionsCountEligibleParts(w.Context, dbgen.DecisionsCountEligiblePartsParams{
+		TaskID:     c.Task,
+		RequestIds: ids,
+	})
+	if err != nil {
+		return nil, err
+	}
+	if eligible != int64(len(ids)) {
+		return nil, stale
+	}
+	var approved []int64
+	for _, d := range cleaned {
+		if err := w.decide(d.ID, d.Verdict, d.Reason); err != nil {
+			return nil, err
+		}
+		if err := w.saveDiffComments(d.ID, d.DiffComments, c.Sender); err != nil {
+			return nil, err
+		}
+		if d.Verdict == "approve" {
+			approved = append(approved, d.ID)
+		}
+	}
+	if err := w.afterApproveBatch(approved); err != nil {
+		return nil, err
+	}
+	return []string{c.Task}, nil
+}
+
+// decideBatch atomically applies decisions across multiple tasks inside one locked transaction.
+// Fail-closed: rejects the entire batch if any element involves critical_l3, Jira publication,
+// RiskHigh, unknown risk source, or a stale/obsolete request_id.
+func (w Work) decideBatch(c Command) ([]string, error) {
+	cleaned, err := review.PrepareBatch(c)
+	if err != nil {
+		return nil, err
+	}
+	var raw json.RawMessage
+	if err := w.QueryRow(w.Context, w.Services.StateQuery).Scan(&raw); err != nil {
+		return nil, err
+	}
+	batch, err := review.ParseBatch(raw)
+	if err != nil {
+		return nil, err
+	}
+	risks := reviewpolicy.ComputeRisksWithPolicy(raw, w.Services.LoadActivePolicy())
+
+	q := dbgen.New(w.Tx)
+	byTask := make(map[string][]int64)
+	for _, d := range cleaned {
+		target, err := batch.Target(d)
+		if err != nil {
+			return nil, err
+		}
+		gateStatus, gateErr := q.CriticalGetGateStatus(w.Context, dbgen.CriticalGetGateStatusParams{
+			TaskID: target.TaskID,
+			Part:   target.Part,
+		})
+		if gateErr != nil && !errors.Is(gateErr, pgx.ErrNoRows) {
+			return nil, gateErr
+		}
+		if gateErr == nil && gateStatus != "" {
+			return nil, problem("Элемент с критическим изменением A3 нельзя принять в пакете")
+		}
+		if err := validateBatchItemRisk(target.Repo, d.ID, risks); err != nil {
+			return nil, err
+		}
+		byTask[target.TaskID] = append(byTask[target.TaskID], d.ID)
+	}
+
+	taskIDs := make([]string, 0, len(byTask))
+	for taskID := range byTask {
+		taskIDs = append(taskIDs, taskID)
+	}
+	slices.Sort(taskIDs)
+	for _, taskID := range taskIDs {
+		reqIDs := byTask[taskID]
+		eligible, err := q.DecisionsCountEligibleParts(w.Context, dbgen.DecisionsCountEligiblePartsParams{
+			TaskID:     taskID,
+			RequestIds: reqIDs,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if eligible != int64(len(reqIDs)) {
+			return nil, stale
+		}
+	}
+
+	var approved []int64
+	for _, d := range cleaned {
+		reason := d.Reason
+		var diffComments []DiffCommentInput
+		if d.Verdict == "return" && len(d.DiffComments) > 0 {
+			fallbackSHA, shaErr := w.reviewFallbackCommitSHA(d.ID)
+			if shaErr != nil {
+				return nil, shaErr
+			}
+			var normErr error
+			diffComments, normErr = normalizeDiffComments(w.Context, d.DiffComments, fallbackSHA)
+			if normErr != nil {
+				return nil, normErr
+			}
+			if reason == "" {
+				reason = formatDiffCommentsSummary(diffComments)
+			}
+		}
+		if err := w.decide(d.ID, d.Verdict, reason); err != nil {
+			return nil, err
+		}
+		if err := w.saveDiffComments(d.ID, diffComments, c.Sender); err != nil {
+			return nil, err
+		}
+		if d.Verdict == "approve" {
+			approved = append(approved, d.ID)
+		}
+	}
+	if err := w.afterApproveBatch(approved); err != nil {
+		return nil, err
+	}
+	return taskIDs, nil
+}
+
+func validateBatchItemRisk(repo string, requestID int64, risks map[string]reviewpolicy.RiskProfile) error {
+	profile, hasRisk := risks["review:"+strconv.FormatInt(requestID, 10)]
+	if hasRisk {
+		if profile.Tier == reviewpolicy.RiskHigh {
+			return problem("Элемент высокого риска (high) требует отдельного решения")
+		}
+		if profile.Source == "unknown" {
+			return problem("Элемент с неизвестным объёмом изменений требует отдельного решения")
+		}
+		return nil
+	}
+	if repo != "" {
+		return problem("Элемент без подтверждённого профиля риска требует отдельного решения")
+	}
+	return nil
+}
+
+func (a *Services) ResolveBatchDecisionTaskIDs(ctx context.Context, decisions []PartDecision) []string {
+	if len(decisions) == 0 {
+		return nil
+	}
+	q := dbgen.New(a.DB)
+	seen := make(map[string]struct{}, len(decisions))
+	out := make([]string, 0, len(decisions))
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if !deskkit.IsUUID(id) {
+			return
+		}
+		if _, dup := seen[id]; dup {
+			return
+		}
+		seen[id] = struct{}{}
+		out = append(out, id)
+	}
+	for _, d := range decisions {
+		if d.Task != "" {
+			add(d.Task)
+		}
+		if d.ID > 0 {
+			if id, err := q.SubmitGetInboxTaskID(ctx, d.ID); err == nil {
+				add(id)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (a *Services) ExecuteDecideBatch(ctx context.Context, input DecideBatchRequest) (DecideBatchResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	cmd := Command{
+		Action:    "decide_batch",
+		Rev:       input.Rev,
+		Publish:   input.Publish,
+		Issue:     input.Issue,
+		JiraBody:  input.JiraBody,
+		Decisions: input.Decisions,
+	}
+	preLockTasks := a.ResolveBatchDecisionTaskIDs(ctx, input.Decisions)
+	var resp DecideBatchResponse
+	err := pgx.BeginFunc(ctx, a.DB, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		lockedTasks := make(map[string]bool, len(preLockTasks))
+		for _, taskID := range preLockTasks {
+			if _, err := q.LockItemRevForUpdate(ctx, taskID); err == nil {
+				lockedTasks[taskID] = true
+			} else if !errors.Is(err, pgx.ErrNoRows) {
+				return err
+			}
+		}
+		rev, err := q.LockDeskRevForUpdate(ctx)
+		if err != nil {
+			return err
+		}
+		if rev != cmd.Rev {
+			return stale
+		}
+		tasks, err := (Work{ctx, tx, a}).decideBatch(cmd)
+		if err != nil {
+			return err
+		}
+		for _, taskID := range tasks {
+			if !lockedTasks[taskID] {
+				return stale
+			}
+		}
+		nextRev, err := q.BumpDeskRev(ctx)
+		if err != nil {
+			return err
+		}
+		for _, taskID := range tasks {
+			if _, err := q.BumpItemRev(ctx, dbgen.BumpItemRevParams{
+				TaskID:    taskID,
+				GlobalRev: nextRev,
+			}); err != nil {
+				return err
+			}
+		}
+		approved, returned := 0, 0
+		for _, d := range input.Decisions {
+			if d.Verdict == "approve" {
+				approved++
+			} else if d.Verdict == "return" {
+				returned++
+			}
+		}
+		resp = DecideBatchResponse{
+			Rev:      nextRev,
+			Decided:  len(input.Decisions),
+			Approved: approved,
+			Returned: returned,
+			Tasks:    tasks,
+		}
+		return nil
+	})
+	if err == nil {
+		a.PublishEvent(StreamEvent{Rev: resp.Rev, Kind: "decision"})
+		a.TriggerMergePrewarm("decide_batch", "")
+	}
+	return resp, err
+}

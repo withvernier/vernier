@@ -39,7 +39,7 @@ func TestMetricsCardinalityAllowlist(t *testing.T) {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-prom-card-")
 	app := &App{db: pool, project: "vernier-prom"}
-	if _, err := app.migrate(ctx); err != nil {
+	if _, err := migrationsFor(app).migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	h := app.Handler(testHost)

@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/auth"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 func startChiefStreamTestServer(t *testing.T, f *coordTestFixture) (*httptest.Server, string) {
@@ -58,7 +60,7 @@ func openChiefSSE(t *testing.T, ctx context.Context, rawURL, bearer string, cook
 	}
 }
 
-func (r *chiefSSEReader) nextEvent(t *testing.T) (string, ChiefStreamEvent) {
+func (r *chiefSSEReader) nextEvent(t *testing.T) (string, coordination.ChiefStreamEvent) {
 	t.Helper()
 	var evName string
 	var dataLines []string
@@ -68,7 +70,7 @@ func (r *chiefSSEReader) nextEvent(t *testing.T) (string, ChiefStreamEvent) {
 			if len(dataLines) == 0 {
 				continue
 			}
-			var ev ChiefStreamEvent
+			var ev coordination.ChiefStreamEvent
 			raw := strings.Join(dataLines, "\n")
 			if err := json.Unmarshal([]byte(raw), &ev); err != nil {
 				t.Fatalf("unmarshal SSE data %q: %v", raw, err)
@@ -85,7 +87,7 @@ func (r *chiefSSEReader) nextEvent(t *testing.T) (string, ChiefStreamEvent) {
 		}
 	}
 	t.Fatalf("SSE stream ended unexpectedly: err=%v", r.scanner.Err())
-	return "", ChiefStreamEvent{}
+	return "", coordination.ChiefStreamEvent{}
 }
 
 func emitSampleChiefStreamEvents(onEvent func(coordinator.ParsedEvent)) {
@@ -119,7 +121,7 @@ func emitSampleChiefStreamEvents(onEvent func(coordinator.ParsedEvent)) {
 	})
 }
 
-func assertLiveChiefStreamEvents(t *testing.T, events []ChiefStreamEvent) {
+func assertLiveChiefStreamEvents(t *testing.T, events []coordination.ChiefStreamEvent) {
 	t.Helper()
 	var sawStart, sawThinking, sawToolStart, sawToolEnd, sawCards, sawUsage, sawEnd bool
 	for _, ev := range events {
@@ -167,7 +169,7 @@ func TestCoordinatorChiefStreamLiveEndToEndSSE(t *testing.T) {
 			Output:    chiefVrnActionsOutput("Queue **ready**\nNext step", true, nil),
 		}, nil
 	}}
-	f.app.SetCoordinatorChiefExecutor(exec)
+	f.app.coordination().SetCoordinatorChiefExecutor(exec)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -187,7 +189,7 @@ func TestCoordinatorChiefStreamLiveEndToEndSSE(t *testing.T) {
 
 	wakeErrCh := make(chan error, 1)
 	go func() {
-		rec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", CoordinatorChiefWakeRequest{Instruction: "stream check", IncludeIntake: false})
+		rec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", coordination.CoordinatorChiefWakeRequest{Instruction: "stream check", IncludeIntake: false})
 		if rec.Code != http.StatusOK {
 			wakeErrCh <- fmt.Errorf("wake status=%d body=%s", rec.Code, rec.Body.String())
 			return
@@ -195,7 +197,7 @@ func TestCoordinatorChiefStreamLiveEndToEndSSE(t *testing.T) {
 		wakeErrCh <- nil
 	}()
 
-	var events []ChiefStreamEvent
+	var events []coordination.ChiefStreamEvent
 	var streamedText strings.Builder
 	for {
 		_, ev := reader.nextEvent(t)
@@ -239,11 +241,11 @@ func TestCoordinatorChiefStreamMidTurnReplayAndCoalescing(t *testing.T) {
 			Output:    chiefVrnActionsOutput("Alpha Beta Gamma", true, nil),
 		}, nil
 	}}
-	f.app.SetCoordinatorChiefExecutor(exec)
+	f.app.coordination().SetCoordinatorChiefExecutor(exec)
 
 	wakeDone := make(chan int, 1)
 	go func() {
-		rec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", CoordinatorChiefWakeRequest{Instruction: "replay test"})
+		rec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", coordination.CoordinatorChiefWakeRequest{Instruction: "replay test"})
 		wakeDone <- rec.Code
 	}()
 
@@ -281,7 +283,7 @@ func TestCoordinatorChiefStreamMidTurnReplayAndCoalescing(t *testing.T) {
 
 	close(release)
 
-	var endEv ChiefStreamEvent
+	var endEv coordination.ChiefStreamEvent
 	for {
 		_, ev := reader.nextEvent(t)
 		if ev.Type == "text_delta" {
@@ -306,7 +308,7 @@ func TestCoordinatorChiefStreamMidTurnReplayAndCoalescing(t *testing.T) {
 		t.Fatalf("post-finish replay status = %d, want 200", resp2.StatusCode)
 	}
 	_, _ = reader2.nextEvent(t) // connected
-	var postEnd ChiefStreamEvent
+	var postEnd coordination.ChiefStreamEvent
 	for {
 		_, ev := reader2.nextEvent(t)
 		if ev.Type == "turn_end" {
@@ -342,8 +344,8 @@ func TestCoordinatorChiefStreamAndCancelOperatorOnlyForbidden(t *testing.T) {
 
 	// Operator browser session cookie with Sec-Fetch-Site: same-origin (no X-VRN-Desk) succeeds on SSE.
 	cookie := &http.Cookie{
-		Name:  operatorSessionCookieNameForHost(host),
-		Value: f.app.expectedSessionCookie(host),
+		Name:  auth.OperatorSessionCookieNameForHost(host),
+		Value: credentials(f.app).ExpectedSessionCookie(host),
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -383,7 +385,7 @@ func TestCoordinatorChiefTurnCancelAbortsInFlightTurn(t *testing.T) {
 		<-ctx.Done()
 		return coordinator.ChiefExecResult{}, ctx.Err()
 	}}
-	f.app.SetCoordinatorChiefExecutor(exec)
+	f.app.coordination().SetCoordinatorChiefExecutor(exec)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -396,7 +398,7 @@ func TestCoordinatorChiefTurnCancelAbortsInFlightTurn(t *testing.T) {
 
 	wakeCodeCh := make(chan int, 1)
 	go func() {
-		rec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", CoordinatorChiefWakeRequest{Instruction: "long turn"})
+		rec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", coordination.CoordinatorChiefWakeRequest{Instruction: "long turn"})
 		wakeCodeCh <- rec.Code
 	}()
 
@@ -412,7 +414,7 @@ func TestCoordinatorChiefTurnCancelAbortsInFlightTurn(t *testing.T) {
 	if cancelRec.Code != http.StatusOK {
 		t.Fatalf("cancel status = %d body=%s", cancelRec.Code, cancelRec.Body.String())
 	}
-	var cancelBody CoordinatorChiefCancelTurnResponse
+	var cancelBody coordination.CoordinatorChiefCancelTurnResponse
 	if err := json.Unmarshal(cancelRec.Body.Bytes(), &cancelBody); err != nil {
 		t.Fatalf("unmarshal cancel response: %v", err)
 	}
@@ -420,7 +422,7 @@ func TestCoordinatorChiefTurnCancelAbortsInFlightTurn(t *testing.T) {
 		t.Fatalf("cancel response = %+v, want cancelled=true turn_id=%d", cancelBody, turnID)
 	}
 
-	var endEv ChiefStreamEvent
+	var endEv coordination.ChiefStreamEvent
 	for {
 		_, ev := reader.nextEvent(t)
 		if ev.Type == "turn_end" {
@@ -438,7 +440,7 @@ func TestCoordinatorChiefTurnCancelAbortsInFlightTurn(t *testing.T) {
 	if histRec.Code != http.StatusOK {
 		t.Fatalf("GET turns status = %d body=%s", histRec.Code, histRec.Body.String())
 	}
-	var hist CoordinatorChiefTurnsResponse
+	var hist coordination.CoordinatorChiefTurnsResponse
 	if err := json.Unmarshal(histRec.Body.Bytes(), &hist); err != nil {
 		t.Fatalf("unmarshal turns: %v", err)
 	}
@@ -457,14 +459,14 @@ func TestCoordinatorChiefTurnCancelAbortsInFlightTurn(t *testing.T) {
 	if idleRec.Code != http.StatusOK {
 		t.Fatalf("idle cancel status = %d", idleRec.Code)
 	}
-	var idleBody CoordinatorChiefCancelTurnResponse
+	var idleBody coordination.CoordinatorChiefCancelTurnResponse
 	_ = json.Unmarshal(idleRec.Body.Bytes(), &idleBody)
 	if idleBody.Cancelled || idleBody.TurnID != 0 {
 		t.Fatalf("idle cancel = %+v, want cancelled=false turn_id=0", idleBody)
 	}
 
 	// Verify error propagation when mock returns wrapped context.Canceled.
-	if !isChiefTurnCancelled(context.Background(), fmt.Errorf("aborted: %w", context.Canceled)) || isChiefTurnCancelled(context.Background(), errors.New("other")) {
+	if !coordination.IsChiefTurnCancelled(context.Background(), fmt.Errorf("aborted: %w", context.Canceled)) || coordination.IsChiefTurnCancelled(context.Background(), errors.New("other")) {
 		t.Fatal("isChiefTurnCancelled helper mismatch")
 	}
 }

@@ -30,7 +30,7 @@ Desk хранит сообщения, связи с задачами и исто
 
 ## Реализация и проверка
 
-[Получение пакета](../../internal/agentcli/inbox.go) использует [локальную позицию](../../internal/agentcli/delivery/cursor.go) и [отбор доступных записей](../../internal/agentcli/events.go). [Следующий шаг](../../internal/agentcli/next.go) возвращает сведения о закреплённых источниках. [Локальный поиск](../../internal/desk/rag.go) обрабатывает запросы к индексу.
+[Получение пакета](../../internal/agentcli/inbox.go) использует [локальную позицию](../../internal/agentcli/delivery/cursor.go) и [отбор доступных записей](../../internal/agentcli/events.go). [Следующий шаг](../../internal/agentcli/next.go) возвращает сведения о закреплённых источниках. [Локальный поиск](../../internal/desk/knowledge/search.go) обрабатывает запросы к индексу.
 
 - [TestInboxDelivery и TestWatchAfterDisconnect](../../cmd/vrn-agent/inbox_test.go) проверяют повторную доставку и восстановление связи.
 - [TestThreadReadBoundary](../../cmd/vrn-agent/next_test.go) проверяет границу чтения треда.

@@ -14,7 +14,10 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/merge"
+	"vernier/internal/desk/orchestration/delivery"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/rag"
 )
 
@@ -148,7 +151,7 @@ func TestBranchIsolationTaskAndMergeTarget(t *testing.T) {
 	if okRec.Code != http.StatusOK {
 		t.Fatalf("expected merge into feat/x to succeed, got HTTP %d: %s", okRec.Code, okRec.Body.String())
 	}
-	var resp mergeResponse
+	var resp integration.MergeResponse
 	if err := json.Unmarshal(okRec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode mergeResponse: %v", err)
 	}
@@ -165,8 +168,8 @@ func TestBranchIsolationTaskAndMergeTarget(t *testing.T) {
 
 func TestBranchIsolationCompletionFactsByBranchSHA(t *testing.T) {
 	app := &App{}
-	app.setBranchMirror("main", "feat/x")
-	store := app.completionStore()
+	branchesFor(app).SetBranchMirror("main", "feat/x")
+	store := deliveryFor(app).CompletionStore()
 	now := time.Now().UTC()
 	const sharedSHA = "1111111111111111111111111111111111111111"
 	const featHead = "2222222222222222222222222222222222222222"
@@ -175,40 +178,40 @@ func TestBranchIsolationCompletionFactsByBranchSHA(t *testing.T) {
 	store.RecordCodeFact("", BuildCodeCompletionFact(sharedSHA, "feat/x", featHead, true, &now))
 
 	// A task targeting main with the SAME reviewed SHA must NOT get a false positive.
-	mainTask := completionFactsTaskRow{
+	mainTask := delivery.CompletionFactsTaskRow{
 		ID: "task-main", Number: 101, Repo: "proj", Branch: "main", State: "merge_due",
-		Parts: []completionFactsPartRow{{
+		Parts: []delivery.CompletionFactsPartRow{{
 			Key: "R1", State: "accepted", Request: 10,
 			Commits: map[string]string{"proj": sharedSHA},
 		}},
 	}
-	mainFacts := app.deriveTaskCompletionFacts(mainTask, ComputeSearchIndexFact("proj", "main", "", "", nil, nil))
+	mainFacts := deliveryFor(app).DeriveTaskCompletionFacts(mainTask, ComputeSearchIndexFact("proj", "main", "", "", nil, nil))
 	if mainFacts.Code.AncestorOfTarget || mainFacts.Code.Status != CodeFactPending {
 		t.Fatalf("commit merged into feat/x leaked into main code fact: %+v", mainFacts.Code)
 	}
 
 	// A legacy task with empty Branch falls back to baseBranch ("main") and also must NOT get a false positive.
-	legacyTask := completionFactsTaskRow{
+	legacyTask := delivery.CompletionFactsTaskRow{
 		ID: "task-legacy", Number: 102, Repo: "proj", Branch: "", State: "merge_due",
-		Parts: []completionFactsPartRow{{
+		Parts: []delivery.CompletionFactsPartRow{{
 			Key: "R1", State: "accepted", Request: 11,
 			Commits: map[string]string{"proj": sharedSHA},
 		}},
 	}
-	legacyFacts := app.deriveTaskCompletionFacts(legacyTask, ComputeSearchIndexFact("proj", "main", "", "", nil, nil))
+	legacyFacts := deliveryFor(app).DeriveTaskCompletionFacts(legacyTask, ComputeSearchIndexFact("proj", "main", "", "", nil, nil))
 	if legacyFacts.Code.AncestorOfTarget || legacyFacts.Code.Status != CodeFactPending {
 		t.Fatalf("commit merged into feat/x leaked into legacy main code fact: %+v", legacyFacts.Code)
 	}
 
 	// A task targeting feat/x with the SAME reviewed SHA IS verified.
-	featTask := completionFactsTaskRow{
+	featTask := delivery.CompletionFactsTaskRow{
 		ID: "task-feat", Number: 103, Repo: "proj", Branch: "feat/x", State: "merge_due",
-		Parts: []completionFactsPartRow{{
+		Parts: []delivery.CompletionFactsPartRow{{
 			Key: "R1", State: "accepted", Request: 12,
 			Commits: map[string]string{"proj": sharedSHA},
 		}},
 	}
-	featFacts := app.deriveTaskCompletionFacts(featTask, ComputeSearchIndexFact("proj", "feat/x", "", "", nil, nil))
+	featFacts := deliveryFor(app).DeriveTaskCompletionFacts(featTask, ComputeSearchIndexFact("proj", "feat/x", "", "", nil, nil))
 	if !featFacts.Code.AncestorOfTarget || featFacts.Code.Status != CodeFactIncluded || featFacts.Code.TargetBranch != "feat/x" {
 		t.Fatalf("expected feat/x task code fact included, got %+v", featFacts.Code)
 	}
@@ -242,7 +245,7 @@ func TestBranchIsolationHybridSearchPreservesBaseBranch(t *testing.T) {
 	defer app.Close()
 
 	// 1. Index main while active_branch == main.
-	baseFact, err := app.ReindexSearch(t.Context())
+	baseFact, err := app.mergeService().ReindexSearch(t.Context())
 	if err != nil || baseFact.Status != SearchFactFresh || baseFact.IndexedSHA != mainSHA {
 		t.Fatalf("expected fresh main search index at %s, got fact=%+v err=%v", mainSHA, baseFact, err)
 	}
@@ -255,7 +258,7 @@ func TestBranchIsolationHybridSearchPreservesBaseBranch(t *testing.T) {
 
 	// 2. Switch active_branch to feat/x (without switching checkout) and search/index feat/x.
 	switchProjectBranchForTest(t, app, "feat/x", false)
-	featResp, code := app.searchContext(t.Context(), "featonlymarker882")
+	featResp, code := app.search().Search(t.Context(), "featonlymarker882")
 	if code != http.StatusOK || featResp.Status != rag.StatusOK || len(featResp.Hits) == 0 {
 		t.Fatalf("expected feat/x search hit, code=%d resp=%+v", code, featResp)
 	}
@@ -279,7 +282,7 @@ func TestBranchIsolationHybridSearchPreservesBaseBranch(t *testing.T) {
 
 	// 4. Switching active_branch back to main serves main's documents cleanly.
 	switchProjectBranchForTest(t, app, "main", false)
-	mainResp, mainCode := app.searchContext(t.Context(), "baseonlymarker771")
+	mainResp, mainCode := app.search().Search(t.Context(), "baseonlymarker771")
 	if mainCode != http.StatusOK || mainResp.Status != rag.StatusOK || len(mainResp.Hits) == 0 {
 		t.Fatalf("expected main search hit after switching back, code=%d resp=%+v", mainCode, mainResp)
 	}
@@ -330,7 +333,7 @@ func TestBranchIsolationPolicyReadsFromActiveBranch(t *testing.T) {
 	defer app.Close()
 
 	// On main, policy is standard.
-	if pol := app.loadActivePolicy(); pol.Profile != reviewpolicy.DefaultPolicyProfile {
+	if pol := branchesFor(app).LoadActivePolicy(); pol.Profile != reviewpolicy.DefaultPolicyProfile {
 		t.Fatalf("expected standard policy on main, got %+v", pol)
 	}
 
@@ -338,7 +341,7 @@ func TestBranchIsolationPolicyReadsFromActiveBranch(t *testing.T) {
 	switchProjectBranchForTest(t, app, "feat/policy-branch", false)
 
 	// loadActivePolicy MUST read strict policy from feat/policy-branch commit tree, NOT main checkout!
-	pol := app.loadActivePolicy()
+	pol := branchesFor(app).LoadActivePolicy()
 	if pol.Invalid || pol.Profile != reviewpolicy.StrictPolicyProfile {
 		t.Fatalf("expected strict policy from active_branch commit, got %+v", pol)
 	}
@@ -354,14 +357,14 @@ func TestBranchIsolationPolicyReadsFromActiveBranch(t *testing.T) {
 	}
 
 	// readKnowledge and readKnowledgeDoc MUST also read from active_branch!
-	kn, err := app.readKnowledge(t.Context())
+	kn, err := app.search().ReadKnowledge(t.Context())
 	if err != nil {
 		t.Fatalf("readKnowledge failed: %v", err)
 	}
 	if kn.Branch != "feat/policy-branch" {
 		t.Fatalf("expected knowledge branch feat/policy-branch, got %q", kn.Branch)
 	}
-	doc, err := app.readKnowledgeDoc(t.Context(), "openspec/specs/sample/spec.md", "")
+	doc, err := app.search().ReadKnowledgeDoc(t.Context(), "openspec/specs/sample/spec.md", "")
 	if err != nil {
 		t.Fatalf("readKnowledgeDoc failed: %v", err)
 	}
@@ -370,12 +373,12 @@ func TestBranchIsolationPolicyReadsFromActiveBranch(t *testing.T) {
 	}
 
 	// A drift check may pin an older commit while a different branch is active.
-	repo, ok := app.knowledgeRepo()
+	repo, ok := app.search().KnowledgeRepo()
 	if !ok || repo.Branch != kn.Branch {
 		t.Fatalf("unexpected active knowledge repository: %+v", repo)
 	}
 	baseSHA := runBranchTestGit(t, repoDir, "rev-parse", "main")
-	pinned, err := knowledge.BuildSnapshot(t.Context(), repo, baseSHA, checkNoSecrets)
+	pinned, err := knowledge.BuildSnapshot(t.Context(), repo, baseSHA, transaction.CheckNoSecrets)
 	if err != nil || pinned.SHA != baseSHA || len(pinned.Specs) != 1 || pinned.Specs[0].Body != baseSpec {
 		t.Fatalf("snapshot did not honor pinned commit %s: sha=%s err=%v", baseSHA, pinned.SHA, err)
 	}
@@ -413,7 +416,7 @@ func TestMergeCleanupProtectsActiveWorkRunViaProductionPaths(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/git/merge HTTP %d: %s", rec.Code, rec.Body.String())
 	}
-	var mResp mergeResponse
+	var mResp integration.MergeResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &mResp); err != nil {
 		t.Fatalf("decode mergeResponse: %v", err)
 	}
@@ -453,7 +456,7 @@ func TestMergeCleanupProtectsActiveWorkRunViaProductionPaths(t *testing.T) {
 	if batchRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/git/merge-batch HTTP %d: %s", batchRec.Code, batchRec.Body.String())
 	}
-	var bResp mergeBatchResponse
+	var bResp integration.MergeBatchResponse
 	if err := json.Unmarshal(batchRec.Body.Bytes(), &bResp); err != nil {
 		t.Fatalf("decode mergeBatchResponse: %v", err)
 	}

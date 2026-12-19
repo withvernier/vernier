@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/merge"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/eval"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
@@ -100,7 +102,7 @@ func TestVerifiedMergePolicy(t *testing.T) {
     "evidence":[{"required":true,"scenario":"new","test":"never-run-this","status":"passed","sha":"abc"}]}]
  }]}`
 	const policy = `{"*":{"command":"project","accept_verified_scenarios":true},"contract":"extra"}`
-	suite := func(config, snapshot string) (mergeSuite, error) {
+	suite := func(config, snapshot string) (merge.Suite, error) {
 		t.Helper()
 		t.Setenv("VRN_MERGE_CHECKS", config)
 		return integrationSuite(t.Context(), repo, plan, []byte(snapshot))
@@ -142,9 +144,9 @@ func TestVerifiedMergeInputs(t *testing.T) {
  "inputs":[{"request_id":20}],
  "input_check":{"id":17,"part":"R1","status":"passed","passed":true,"is_latest":true,"digest":"v1"}
  }],"history":[{"id":42,"key":"R1","decision":"approve","commits":{"repo":"abc"}}]}]}`
-	digest := inputSetDigest([]inputSnapshot{{RequestID: 20}})
+	digest := transaction.InputSetDigest([]transaction.InputSnapshot{{RequestID: 20}})
 	data := strings.Replace(template, "v1", digest, 1)
-	suite := func(snapshot string) (mergeSuite, error) {
+	suite := func(snapshot string) (merge.Suite, error) {
 		return integrationSuite(t.Context(), gitcheck.Repository{Key: "repo"}, gitcheck.Integration{Commits: []string{"abc"}}, []byte(snapshot))
 	}
 	first, err := suite(data)

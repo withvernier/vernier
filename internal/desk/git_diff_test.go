@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"vernier/internal/desk/knowledge"
 )
 
 func TestHTTPGitDiffEndpoint(t *testing.T) {
@@ -70,7 +71,7 @@ func TestHTTPGitDiffEndpoint(t *testing.T) {
 		t.Fatalf("GET /api/git/diff = HTTP %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	var got gitDiffResponse
+	var got knowledge.GitDiffResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode response: %v", err)
 	}

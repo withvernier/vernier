@@ -9,24 +9,25 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/reviewpolicy"
 )
 
 func TestControlLevelNormalizersAndGateMatrix(t *testing.T) {
 	// Control level normalization (including legacy aliases) and rejection of a3.
 	for raw, want := range map[string]string{
-		"a0": ControlLevelA0, "A0": ControlLevelA0, "strict": ControlLevelA0,
-		"a1": ControlLevelA1, "A1": ControlLevelA1,
-		"a2": ControlLevelA2, "semi_auto": ControlLevelA2,
-		"a4": ControlLevelA4, "green_autopilot": ControlLevelA4,
+		"a0": coordination.ControlLevelA0, "A0": coordination.ControlLevelA0, "strict": coordination.ControlLevelA0,
+		"a1": coordination.ControlLevelA1, "A1": coordination.ControlLevelA1,
+		"a2": coordination.ControlLevelA2, "semi_auto": coordination.ControlLevelA2,
+		"a4": coordination.ControlLevelA4, "green_autopilot": coordination.ControlLevelA4,
 	} {
-		got, ok := NormalizeControlLevel(raw)
+		got, ok := coordination.NormalizeControlLevel(raw)
 		if !ok || got != want {
 			t.Fatalf("NormalizeControlLevel(%q) = (%q, %v), want (%q, true)", raw, got, ok, want)
 		}
 	}
 	for _, bad := range []string{"", "a3", "A3", "l3", "yolo"} {
-		if got, ok := NormalizeControlLevel(bad); ok {
+		if got, ok := coordination.NormalizeControlLevel(bad); ok {
 			t.Fatalf("NormalizeControlLevel(%q) unexpectedly accepted: %q", bad, got)
 		}
 	}
@@ -36,68 +37,68 @@ func TestControlLevelNormalizersAndGateMatrix(t *testing.T) {
 		"A0": "A0", "L0": "A0", "A1": "A1", "L1": "A1",
 		"A2": "A2", "L2": "A2", "A3": "A3", "L3": "A3", "A4": "A4", "L4": "A4",
 	} {
-		got, ok := NormalizeGateStage(raw)
+		got, ok := coordination.NormalizeGateStage(raw)
 		if !ok || got != want {
 			t.Fatalf("NormalizeGateStage(%q) = (%q, %v), want (%q, true)", raw, got, ok, want)
 		}
 	}
 
-	a0Cfg := AutonomySettings{ControlLevel: ControlLevelA0}
-	a1Cfg := AutonomySettings{ControlLevel: ControlLevelA1}
-	a2Cfg := AutonomySettings{ControlLevel: ControlLevelA2}
-	a4Cfg := AutonomySettings{ControlLevel: ControlLevelA4}
+	a0Cfg := coordination.AutonomySettings{ControlLevel: coordination.ControlLevelA0}
+	a1Cfg := coordination.AutonomySettings{ControlLevel: coordination.ControlLevelA1}
+	a2Cfg := coordination.AutonomySettings{ControlLevel: coordination.ControlLevelA2}
+	a4Cfg := coordination.AutonomySettings{ControlLevel: coordination.ControlLevelA4}
 
-	validAsk := AutonomyGateInput{
+	validAsk := coordination.AutonomyGateInput{
 		Stage: "A1", ItemKind: "ask", TaskID: "t-1", PlanVersion: 1,
 		Risk: reviewpolicy.RiskLow, CoordinatorActor: true, Answer: "CSV", AnswerValid: boolPtr(true),
 	}
-	if dec := EvaluateControlGate(a0Cfg, validAsk); dec.Allowed {
+	if dec := coordination.EvaluateControlGate(a0Cfg, validAsk); dec.Allowed {
 		t.Fatalf("A0 must block A1 ask: %+v", dec)
 	}
-	if dec := EvaluateControlGate(a1Cfg, validAsk); !dec.Allowed {
+	if dec := coordination.EvaluateControlGate(a1Cfg, validAsk); !dec.Allowed {
 		t.Fatalf("A1 must allow low-risk coordinator ask: %+v", dec)
 	}
-	if dec := EvaluateControlGate(a4Cfg, validAsk); !dec.Allowed {
+	if dec := coordination.EvaluateControlGate(a4Cfg, validAsk); !dec.Allowed {
 		t.Fatalf("A4 must allow low-risk coordinator ask: %+v", dec)
 	}
 
 	// A1 fail-closed checks: no coordinator actor, medium risk, untrusted source, invalid/empty answer.
 	a1BlockCases := []struct {
 		name string
-		mut  func(*AutonomyGateInput)
+		mut  func(*coordination.AutonomyGateInput)
 	}{
-		{"without coordinator actor", func(in *AutonomyGateInput) { in.CoordinatorActor = false }},
-		{"medium risk", func(in *AutonomyGateInput) { in.Risk = reviewpolicy.RiskMedium }},
-		{"untrusted source", func(in *AutonomyGateInput) { in.SourceUntrusted = true }},
-		{"empty answer", func(in *AutonomyGateInput) { in.Answer = "" }},
-		{"invalid answer", func(in *AutonomyGateInput) { in.AnswerValid = boolPtr(false) }},
-		{"tainted", func(in *AutonomyGateInput) { in.Tainted = true }},
-		{"protected perimeter", func(in *AutonomyGateInput) { in.Paths = []string{"internal/security/taint.go"} }},
+		{"without coordinator actor", func(in *coordination.AutonomyGateInput) { in.CoordinatorActor = false }},
+		{"medium risk", func(in *coordination.AutonomyGateInput) { in.Risk = reviewpolicy.RiskMedium }},
+		{"untrusted source", func(in *coordination.AutonomyGateInput) { in.SourceUntrusted = true }},
+		{"empty answer", func(in *coordination.AutonomyGateInput) { in.Answer = "" }},
+		{"invalid answer", func(in *coordination.AutonomyGateInput) { in.AnswerValid = boolPtr(false) }},
+		{"tainted", func(in *coordination.AutonomyGateInput) { in.Tainted = true }},
+		{"protected perimeter", func(in *coordination.AutonomyGateInput) { in.Paths = []string{"internal/security/taint.go"} }},
 	}
 	for _, tc := range a1BlockCases {
 		in := validAsk
 		tc.mut(&in)
-		if dec := EvaluateControlGate(a4Cfg, in); dec.Allowed {
+		if dec := coordination.EvaluateControlGate(a4Cfg, in); dec.Allowed {
 			t.Fatalf("A1 case %q must fail closed: %+v", tc.name, dec)
 		}
 	}
 
 	// A2 plan blocked at A1, allowed at A2/A4.
-	planIn := AutonomyGateInput{
+	planIn := coordination.AutonomyGateInput{
 		Stage: "A2", ItemKind: "plan", TaskID: "t-2", PlanVersion: 1, Risk: reviewpolicy.RiskMedium, Paths: []string{"docs/a.md"},
 	}
-	if dec := EvaluateControlGate(a1Cfg, planIn); dec.Allowed {
+	if dec := coordination.EvaluateControlGate(a1Cfg, planIn); dec.Allowed {
 		t.Fatalf("A1 must block A2 plan: %+v", dec)
 	}
-	if dec := EvaluateControlGate(a2Cfg, planIn); !dec.Allowed {
+	if dec := coordination.EvaluateControlGate(a2Cfg, planIn); !dec.Allowed {
 		t.Fatalf("A2 must allow medium plan: %+v", dec)
 	}
 
 	// A3 is ALWAYS hard-blocked even at A4.
-	a3In := AutonomyGateInput{
+	a3In := coordination.AutonomyGateInput{
 		Stage: "A3", ItemKind: "critical", TaskID: "t-3", PlanVersion: 1, Risk: reviewpolicy.RiskLow, CoordinatorActor: true,
 	}
-	if dec := EvaluateControlGate(a4Cfg, a3In); dec.Allowed {
+	if dec := coordination.EvaluateControlGate(a4Cfg, a3In); dec.Allowed {
 		t.Fatalf("A3 must ALWAYS be blocked: %+v", dec)
 	}
 }
@@ -216,7 +217,7 @@ func TestChiefGateDecisionA1AutoExecuteAndOperatorOverride(t *testing.T) {
 	f, q, taskID, taskKey := setupChiefGateFixture(t)
 	ctx := t.Context()
 
-	if rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", CoordinatorAutonomyUpdateRequest{
+	if rec := callAutonomyAPI(t, f, false, http.MethodPut, "/api/coordinator/autonomy", coordination.CoordinatorAutonomyUpdateRequest{
 		ControlLevel: strPtr("a3"),
 	}); rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when setting control_level=a3, got %d: %s", rec.Code, rec.Body.String())
@@ -229,44 +230,44 @@ func TestChiefGateDecisionA1AutoExecuteAndOperatorOverride(t *testing.T) {
 	payload := coordinator.GateDecisionPayload{Gate: "A1", Action: "answer_question", LetterID: qRes.Letter, Answer: "JSON"}
 
 	// At a0, gate_decision stays pending & executable for Operator.
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{ControlLevel: strPtr(ControlLevelA0), AuditSamplePct: intPtr(0)})
-	f.app.SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Proposed A1", "gate:a1:a0-test", taskKey, "Answer A1", payload, func(p string) {
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{ControlLevel: strPtr(coordination.ControlLevelA0), AuditSamplePct: intPtr(0)})
+	f.app.coordination().SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Proposed A1", "gate:a1:a0-test", taskKey, "Answer A1", payload, func(p string) {
 		if !strings.Contains(p, `"control_level":"a0"`) || !strings.Contains(p, `"recommended_option":"JSON"`) {
 			t.Errorf("expected control_level=a0 and pending decision in prompt")
 		}
 	}))
-	wakeA0, err := f.app.chiefEngine().wake(ctx, CoordinatorChiefWakeRequest{Instruction: "check pending"})
+	wakeA0, err := f.app.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: "check pending"})
 	if err != nil || len(wakeA0.Cards) != 1 || wakeA0.Cards[0].Status != coordinator.CardStatusPending || !wakeA0.Cards[0].Executable {
 		t.Fatalf("at a0 gate_decision must stay pending & executable, err=%v cards=%+v", err, wakeA0.Cards)
 	}
 
 	// At a1, gate_decision auto-executes with actor coordinator:chief.
-	stA1 := putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{ControlLevel: strPtr(ControlLevelA1), AuditSamplePct: intPtr(0)})
-	if stA1.ControlLevel != ControlLevelA1 || stA1.AutonomyMode != ControlLevelA1 {
+	stA1 := putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{ControlLevel: strPtr(coordination.ControlLevelA1), AuditSamplePct: intPtr(0)})
+	if stA1.ControlLevel != coordination.ControlLevelA1 || stA1.AutonomyMode != coordination.ControlLevelA1 {
 		t.Fatalf("expected synced a1 level, got %+v", stA1)
 	}
-	f.app.SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Auto-answered A1", "gate:a1:a1-exec", taskKey, "Answer A1", payload, nil))
-	wakeA1, err := f.app.chiefEngine().wake(ctx, CoordinatorChiefWakeRequest{Instruction: "decide a1"})
-	if err != nil || len(wakeA1.Cards) != 1 || wakeA1.Cards[0].Status != coordinator.CardStatusAutoExecuted || wakeA1.Cards[0].DecidedBy != AutonomyActorCoordinator {
+	f.app.coordination().SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Auto-answered A1", "gate:a1:a1-exec", taskKey, "Answer A1", payload, nil))
+	wakeA1, err := f.app.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: "decide a1"})
+	if err != nil || len(wakeA1.Cards) != 1 || wakeA1.Cards[0].Status != coordinator.CardStatusAutoExecuted || wakeA1.Cards[0].DecidedBy != coordination.AutonomyActorCoordinator {
 		t.Fatalf("at a1 gate_decision must auto-execute by coordinator:chief, err=%v cards=%+v", err, wakeA1.Cards)
 	}
 	cardID := wakeA1.Cards[0].ID
 	f.read(t)
-	assertQuestionAnswer(t, readRawState(t, f), qRes.Letter, "JSON", AutonomyActorCoordinator)
+	assertQuestionAnswer(t, readRawState(t, f), qRes.Letter, "JSON", coordination.AutonomyActorCoordinator)
 
 	// Agent override is forbidden (403); operator override updates question & records calibration.
-	if rec := callAutonomyAPI(t, f, true, http.MethodPost, "/api/coordinator/autonomy/override", CoordinatorAutonomyOverrideRequest{
+	if rec := callAutonomyAPI(t, f, true, http.MethodPost, "/api/coordinator/autonomy/override", coordination.CoordinatorAutonomyOverrideRequest{
 		CardID: cardID, Answer: "CSV", Reason: "Need CSV",
 	}); rec.Code != http.StatusForbidden {
 		t.Fatalf("agent override must be 403, got %d", rec.Code)
 	}
-	ovRec := callAutonomyAPI(t, f, false, http.MethodPost, "/api/coordinator/autonomy/override", CoordinatorAutonomyOverrideRequest{
+	ovRec := callAutonomyAPI(t, f, false, http.MethodPost, "/api/coordinator/autonomy/override", coordination.CoordinatorAutonomyOverrideRequest{
 		CardID: cardID, Answer: "CSV", Reason: "Need CSV for legacy consumer",
 	})
 	if ovRec.Code != http.StatusOK {
 		t.Fatalf("operator override failed HTTP %d: %s", ovRec.Code, ovRec.Body.String())
 	}
-	var ovEntry AutonomyAuditEntry
+	var ovEntry coordination.AutonomyAuditEntry
 	if err := json.Unmarshal(ovRec.Body.Bytes(), &ovEntry); err != nil {
 		t.Fatalf("decode override entry: %v", err)
 	}
@@ -290,7 +291,7 @@ func TestChiefGateDecisionA2DelegationAndPerimeterBlock(t *testing.T) {
 	repo := f.app.repos[f.app.project]
 
 	// At a2 with chief_enabled=true, work_auto_accept defers A2 plan to Chief.
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{ControlLevel: strPtr(ControlLevelA2), AuditSamplePct: intPtr(0)})
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{ControlLevel: strPtr(coordination.ControlLevelA2), AuditSamplePct: intPtr(0)})
 	planOut := postActionRes(t, f, Command{
 		Action: "plan", Task: taskID, Rows: []Criteria{
 			{Text: "Update docs", Paths: []string{"docs/guide.md"}, RequiredChecks: []string{"unit"}},
@@ -298,26 +299,26 @@ func TestChiefGateDecisionA2DelegationAndPerimeterBlock(t *testing.T) {
 	})
 	assertDecisionActor(t, f, planOut.Request, "")
 
-	f.app.SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Approve A2 plan", "gate:a2:plan-exec", taskKey, "Approve A2 plan",
+	f.app.coordination().SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Approve A2 plan", "gate:a2:plan-exec", taskKey, "Approve A2 plan",
 		coordinator.GateDecisionPayload{Gate: "A2", Action: "approve_plan", RequestID: planOut.Request}, nil))
-	wakeA2, err := f.app.chiefEngine().wake(ctx, CoordinatorChiefWakeRequest{Instruction: "approve plan"})
+	wakeA2, err := f.app.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: "approve plan"})
 	if err != nil || len(wakeA2.Cards) != 1 || wakeA2.Cards[0].Status != coordinator.CardStatusAutoExecuted {
 		t.Fatalf("expected A2 plan card auto_executed, err=%v cards=%+v", err, wakeA2.Cards)
 	}
-	assertDecisionActor(t, f, planOut.Request, AutonomyActorCoordinator)
+	assertDecisionActor(t, f, planOut.Request, coordination.AutonomyActorCoordinator)
 
 	// Server-verified risk: Chief claiming risk_level=low on protected perimeter path MUST stay pending even at A4.
 	f.read(t)
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{ControlLevel: strPtr(ControlLevelA4), AuditSamplePct: intPtr(0)})
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{ControlLevel: strPtr(coordination.ControlLevelA4), AuditSamplePct: intPtr(0)})
 	perimTaskID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Perimeter plan test"}, 200)
 	perimPlan := postActionRes(t, f, Command{
 		Action: "plan", Task: perimTaskID, Rows: []Criteria{
 			{Text: "Touch security hooks", Paths: []string{"internal/security/taint.go"}, RequiredChecks: []string{"unit"}},
 		},
 	})
-	f.app.SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Attempt perimeter", "gate:a2:perimeter-blocked", taskKey, "Approve perimeter plan",
+	f.app.coordination().SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Attempt perimeter", "gate:a2:perimeter-blocked", taskKey, "Approve perimeter plan",
 		coordinator.GateDecisionPayload{Gate: "A2", Action: "approve_plan", RequestID: perimPlan.Request}, nil))
-	wakePerim, err := f.app.chiefEngine().wake(ctx, CoordinatorChiefWakeRequest{Instruction: "try perimeter"})
+	wakePerim, err := f.app.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: "try perimeter"})
 	if err != nil || len(wakePerim.Cards) != 1 || wakePerim.Cards[0].Status != coordinator.CardStatusPending {
 		t.Fatalf("perimeter plan must NOT auto-execute even when Chief claims risk_level=low, err=%v cards=%+v", err, wakePerim.Cards)
 	}

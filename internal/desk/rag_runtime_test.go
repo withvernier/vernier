@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/rag"
 )
 
@@ -133,21 +134,21 @@ func TestRAGProviderAutoResolutionPriority(t *testing.T) {
 	rerankSpec, _ := rag.DefaultLlamaModelSpec(rag.LlamaRoleRerank)
 
 	app := &App{}
-	t.Cleanup(app.closeRAGRuntime)
+	t.Cleanup(app.retrieval.Close)
 
 	// 1. Binary present but GGUF missing -> auto falls back to ollama.
 	t.Setenv("VRN_LLAMA_SERVER_BIN", bin)
-	if emb := app.resolveRAGEmbedder(); emb == nil || emb.Provider() != "ollama" {
+	if emb := app.retrieval.RAG(app.db).Embedder(); emb == nil || emb.Provider() != "ollama" {
 		t.Fatalf("expected ollama fallback when GGUF missing, got %v", emb)
 	}
-	if rer := app.resolveRAGReranker(); rer != nil {
+	if rer := app.retrieval.RAG(app.db).Reranker(); rer != nil {
 		t.Fatalf("expected nil reranker when rerank GGUF missing, got %v", rer)
 	}
 
 	// 2. Binary + embed GGUF present -> auto selects cached LlamaManagedEmbedder.
 	writeFakeDeskGGUF(t, modelsDir, embedSpec.FileName)
-	emb1 := app.resolveRAGEmbedder()
-	emb2 := app.resolveRAGEmbedder()
+	emb1 := app.retrieval.RAG(app.db).Embedder()
+	emb2 := app.retrieval.RAG(app.db).Embedder()
 	if emb1 == nil || emb1.Provider() != "llama" {
 		t.Fatalf("expected auto llama embedder, got %v", emb1)
 	}
@@ -157,40 +158,40 @@ func TestRAGProviderAutoResolutionPriority(t *testing.T) {
 
 	// 3. Binary + rerank GGUF present -> auto selects cached LlamaManagedReranker.
 	writeFakeDeskGGUF(t, modelsDir, rerankSpec.FileName)
-	rer1 := app.resolveRAGReranker()
-	rer2 := app.resolveRAGReranker()
+	rer1 := app.retrieval.RAG(app.db).Reranker()
+	rer2 := app.retrieval.RAG(app.db).Reranker()
 	if _, ok := rer1.(*rag.LlamaManagedReranker); !ok || rer1 != rer2 {
 		t.Fatalf("expected cached auto *rag.LlamaManagedReranker, got %T / %T", rer1, rer2)
 	}
 
 	// 4. Explicit VRN_RAG_EMBED_URL keeps Ollama/URL behavior under auto.
 	t.Setenv("VRN_RAG_EMBED_URL", "http://127.0.0.1:11434")
-	if emb := app.resolveRAGEmbedder(); emb == nil || emb.Provider() != "ollama" {
+	if emb := app.retrieval.RAG(app.db).Embedder(); emb == nil || emb.Provider() != "ollama" {
 		t.Fatalf("expected ollama when VRN_RAG_EMBED_URL is set, got %v", emb)
 	}
 	t.Setenv("VRN_RAG_EMBED_URL", "")
 
 	// 5. Explicit provider overrides: none, openai, ollama, rerank none & URL.
 	t.Setenv("VRN_RAG_EMBED_PROVIDER", "none")
-	if emb := app.resolveRAGEmbedder(); emb != nil {
+	if emb := app.retrieval.RAG(app.db).Embedder(); emb != nil {
 		t.Fatalf("expected nil embedder for provider=none, got %v", emb)
 	}
 	t.Setenv("VRN_RAG_EMBED_PROVIDER", "openai")
-	if emb := app.resolveRAGEmbedder(); emb == nil || emb.Provider() != "openai" {
+	if emb := app.retrieval.RAG(app.db).Embedder(); emb == nil || emb.Provider() != "openai" {
 		t.Fatalf("expected openai embedder, got %v", emb)
 	}
 	t.Setenv("VRN_RAG_EMBED_PROVIDER", "ollama")
-	if emb := app.resolveRAGEmbedder(); emb == nil || emb.Provider() != "ollama" {
+	if emb := app.retrieval.RAG(app.db).Embedder(); emb == nil || emb.Provider() != "ollama" {
 		t.Fatalf("expected ollama embedder, got %v", emb)
 	}
 	t.Setenv("VRN_RAG_RERANK_PROVIDER", "none")
-	if rer := app.resolveRAGReranker(); rer != nil {
+	if rer := app.retrieval.RAG(app.db).Reranker(); rer != nil {
 		t.Fatalf("expected nil reranker for provider=none, got %v", rer)
 	}
 	t.Setenv("VRN_RAG_RERANK_PROVIDER", "")
 	t.Setenv("VRN_RAG_RERANK_URL", "http://127.0.0.1:8081")
-	if rer, ok := app.resolveRAGReranker().(*rag.LlamaReranker); !ok || rer == nil {
-		t.Fatalf("expected URL-backed *rag.LlamaReranker, got %T", app.resolveRAGReranker())
+	if rer, ok := app.retrieval.RAG(app.db).Reranker().(*rag.LlamaReranker); !ok || rer == nil {
+		t.Fatalf("expected URL-backed *rag.LlamaReranker, got %T", app.retrieval.RAG(app.db).Reranker())
 	}
 
 	// Verify nothing spawned llama-server during discovery/resolution.
@@ -209,7 +210,7 @@ func TestRAGSourcesRuntimeStatusWithoutSpawn(t *testing.T) {
 
 	f := setupRAGFixture(t)
 	f.app.SetRAGEmbedder(nil) // allow auto-resolution to pick local llama-server
-	t.Cleanup(f.app.closeRAGRuntime)
+	t.Cleanup(f.app.retrieval.Close)
 
 	rec := f.do(t, http.MethodGet, "/api/rag/sources", "agent", nil)
 	if rec.Code != http.StatusOK {
@@ -223,7 +224,7 @@ func TestRAGSourcesRuntimeStatusWithoutSpawn(t *testing.T) {
 			Available bool   `json:"available"`
 			Mode      string `json:"mode"`
 		} `json:"embedder"`
-		Runtime ragRuntimeStatusDTO `json:"runtime"`
+		Runtime knowledge.RuntimeStatus `json:"runtime"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode response: %v", err)
@@ -252,10 +253,10 @@ func TestRAGPullModelACLAndActivation(t *testing.T) {
 
 	f := setupRAGFixture(t)
 	f.app.SetRAGEmbedder(nil)
-	t.Cleanup(f.app.closeRAGRuntime)
+	t.Cleanup(f.app.retrieval.Close)
 
 	var pulledRoles []string
-	f.app.setRAGModelPullFunc(func(_ context.Context, spec rag.LlamaModelSpec, dir string, _ func(rag.LlamaDownloadProgress)) (string, error) {
+	f.app.retrieval.RAG(f.app.db).SetModelPullFunc(func(_ context.Context, spec rag.LlamaModelSpec, dir string, _ func(rag.LlamaDownloadProgress)) (string, error) {
 		pulledRoles = append(pulledRoles, spec.Role)
 		return writeFakeDeskGGUF(t, dir, spec.FileName), nil
 	})
@@ -281,8 +282,8 @@ func TestRAGPullModelACLAndActivation(t *testing.T) {
 		t.Fatalf("operator pull embed: got %d (%s)", rec.Code, rec.Body.String())
 	}
 	var pullResp struct {
-		Role     string              `json:"role"`
-		Runtime  ragRuntimeStatusDTO `json:"runtime"`
+		Role     string                  `json:"role"`
+		Runtime  knowledge.RuntimeStatus `json:"runtime"`
 		Embedder struct {
 			Provider  string `json:"provider"`
 			Available bool   `json:"available"`
@@ -301,8 +302,8 @@ func TestRAGPullModelACLAndActivation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("operator pull rerank: got %d (%s)", rec.Code, rec.Body.String())
 	}
-	if rer, ok := f.app.resolveRAGReranker().(*rag.LlamaManagedReranker); !ok || rer == nil {
-		t.Fatalf("expected auto *rag.LlamaManagedReranker after pull, got %T", f.app.resolveRAGReranker())
+	if rer, ok := f.app.retrieval.RAG(f.app.db).Reranker().(*rag.LlamaManagedReranker); !ok || rer == nil {
+		t.Fatalf("expected auto *rag.LlamaManagedReranker after pull, got %T", f.app.retrieval.RAG(f.app.db).Reranker())
 	}
 }
 
@@ -315,9 +316,9 @@ func TestRAGAppCloseShutsDownManagedLlamaProcess(t *testing.T) {
 	t.Setenv("VRN_RAG_LLAMA_IDLE_TTL", "2m")
 
 	app := &App{}
-	emb, ok := app.resolveRAGEmbedder().(*rag.LlamaManagedEmbedder)
+	emb, ok := app.retrieval.RAG(app.db).Embedder().(*rag.LlamaManagedEmbedder)
 	if !ok || emb == nil {
-		t.Fatalf("expected *rag.LlamaManagedEmbedder, got %T", app.resolveRAGEmbedder())
+		t.Fatalf("expected *rag.LlamaManagedEmbedder, got %T", app.retrieval.RAG(app.db).Embedder())
 	}
 	vecs, err := emb.Embed(t.Context(), []string{"hello vernier"})
 	if err != nil || len(vecs) != 1 {
@@ -335,9 +336,7 @@ func TestRAGAppCloseShutsDownManagedLlamaProcess(t *testing.T) {
 	if emb.Status().Running {
 		t.Fatalf("expected llama-server stopped after App.Close()")
 	}
-	app.ragMu.Lock()
-	stillRegistered := app.ragService != nil
-	app.ragMu.Unlock()
+	stillRegistered := app.retrieval.HasRAG()
 	if stillRegistered {
 		t.Fatalf("expected RAG service released after App.Close()")
 	}
@@ -380,7 +379,7 @@ func TestRAGManagedLlamaUsesRuntimeStartupTimeout(t *testing.T) {
 	t.Setenv("VRN_RAG_EMBED_PROVIDER", "llama")
 	app := &App{}
 	t.Cleanup(app.Close)
-	embedder := app.resolveRAGEmbedder()
+	embedder := app.retrieval.RAG(app.db).Embedder()
 	if embedder == nil {
 		t.Fatal("configured model is unavailable")
 	}
@@ -419,7 +418,7 @@ func TestRAGReindexAppliesRuntimeFileAndPDFLimits(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reindex with bounded PDF: got %d: %s", rec.Code, rec.Body.String())
 	}
-	var result ragReindexResponse
+	var result knowledge.RAGReindexResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
 		t.Fatal(err)
 	}
@@ -444,7 +443,7 @@ func TestRAGBatchUsesRuntimeTimeout(t *testing.T) {
 	t.Setenv("VRN_RAG_EMBED_URL", srv.URL)
 	app := &App{}
 	t.Cleanup(app.Close)
-	embedder := app.resolveRAGEmbedder()
+	embedder := app.retrieval.RAG(app.db).Embedder()
 	if embedder == nil {
 		t.Fatal("configured Ollama embedder is unavailable")
 	}

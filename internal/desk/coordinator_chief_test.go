@@ -18,6 +18,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 type stubChiefExecutor struct {
@@ -51,9 +52,9 @@ func newChiefFixture(t *testing.T) *coordTestFixture {
 	t.Helper()
 	f := newCoordinatorFixture(t)
 	t.Cleanup(func() {
-		f.app.StopCoordinatorChief()
-		f.app.StopCoordinatorIntake()
-		f.app.StopCoordinator()
+		f.app.coordination().StopCoordinatorChief()
+		f.app.coordination().StopCoordinatorIntake()
+		f.app.coordination().StopCoordinator()
 	})
 	return f
 }
@@ -132,47 +133,47 @@ func TestCoordinatorChiefPerTurnResumeCompactionAndFallback(t *testing.T) {
 			}, nil
 		}
 	}}
-	f.app.SetCoordinatorChiefExecutor(exec)
+	f.app.coordination().SetCoordinatorChiefExecutor(exec)
 
 	// Turn 1: fresh session, valid card persisted, invalid cards rejected.
-	r1 := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", CoordinatorChiefWakeRequest{Instruction: "проверь очередь"})
+	r1 := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", coordination.CoordinatorChiefWakeRequest{Instruction: "проверь очередь"})
 	if r1.Code != http.StatusOK {
 		t.Fatalf("wake #1 = %d %s", r1.Code, r1.Body.String())
 	}
-	var w1 CoordinatorChiefWakeResponse
+	var w1 coordination.CoordinatorChiefWakeResponse
 	_ = json.Unmarshal(r1.Body.Bytes(), &w1)
 	if w1.Session.CliSessionID != "cli-sess-1" || w1.Session.TurnCount != 1 || len(w1.Cards) != 1 || len(w1.RejectedCards) != 2 {
 		t.Fatalf("unexpected wake #1: %+v", w1)
 	}
 
 	// Turn 2: resumes cli-sess-1 and compacts at max_turns=2.
-	r2 := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", CoordinatorChiefWakeRequest{Instruction: "продолжай"})
+	r2 := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", coordination.CoordinatorChiefWakeRequest{Instruction: "продолжай"})
 	if r2.Code != http.StatusOK {
 		t.Fatalf("wake #2 = %d %s", r2.Code, r2.Body.String())
 	}
-	var w2 CoordinatorChiefWakeResponse
+	var w2 coordination.CoordinatorChiefWakeResponse
 	_ = json.Unmarshal(r2.Body.Bytes(), &w2)
 	if w2.Session.Status != coordinator.SessionStatusCompacted || w2.Session.CompactionSummary == "" || !w2.Silent {
 		t.Fatalf("expected compacted silent session on wake #2: %+v", w2)
 	}
 
 	// Turn 3: fresh session with handoff summary from compaction.
-	r3 := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", CoordinatorChiefWakeRequest{Instruction: "новый цикл"})
+	r3 := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", coordination.CoordinatorChiefWakeRequest{Instruction: "новый цикл"})
 	if r3.Code != http.StatusOK {
 		t.Fatalf("wake #3 = %d %s", r3.Code, r3.Body.String())
 	}
-	var w3 CoordinatorChiefWakeResponse
+	var w3 coordination.CoordinatorChiefWakeResponse
 	_ = json.Unmarshal(r3.Body.Bytes(), &w3)
 	if w3.Session.ID == w1.Session.ID || w3.Session.CliSessionID != "cli-sess-2" {
 		t.Fatalf("expected new session with cli-sess-2, got %+v", w3.Session)
 	}
 
 	// Turn 4: resume failure triggers fallback to cli-sess-3.
-	r4 := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", CoordinatorChiefWakeRequest{Instruction: "resume test"})
+	r4 := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", coordination.CoordinatorChiefWakeRequest{Instruction: "resume test"})
 	if r4.Code != http.StatusOK {
 		t.Fatalf("wake #4 fallback = %d %s", r4.Code, r4.Body.String())
 	}
-	var w4 CoordinatorChiefWakeResponse
+	var w4 coordination.CoordinatorChiefWakeResponse
 	_ = json.Unmarshal(r4.Body.Bytes(), &w4)
 	if w4.Session.CliSessionID != "cli-sess-3" {
 		t.Fatalf("expected fallback session cli-sess-3, got %+v", w4.Session)
@@ -186,11 +187,11 @@ func TestCoordinatorChiefPerTurnResumeCompactionAndFallback(t *testing.T) {
 	}
 
 	// Manual session reset closes active session.
-	resetRec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/session/reset", CoordinatorChiefResetRequest{Reason: "ручной сброс"})
+	resetRec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/session/reset", coordination.CoordinatorChiefResetRequest{Reason: "ручной сброс"})
 	if resetRec.Code != http.StatusOK {
 		t.Fatalf("session reset = %d %s", resetRec.Code, resetRec.Body.String())
 	}
-	var st CoordinatorChiefStatusResponse
+	var st coordination.CoordinatorChiefStatusResponse
 	_ = json.Unmarshal(resetRec.Body.Bytes(), &st)
 	if st.Session != nil || st.PendingCards != 1 {
 		t.Fatalf("expected nil active session & 1 pending card after reset, got %+v", st)
@@ -199,7 +200,7 @@ func TestCoordinatorChiefPerTurnResumeCompactionAndFallback(t *testing.T) {
 
 func TestCoordinatorChiefEphemeralIntakeSynthesisUntainted(t *testing.T) {
 	f := newChiefFixture(t)
-	f.app.SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(_ context.Context, prof coordinator.RunnerProfile, prompt string) (string, error) {
+	f.app.coordination().SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(_ context.Context, prof coordinator.RunnerProfile, prompt string) (string, error) {
 		if err := coordinator.ValidateZeroToolProfile(prof); err != nil {
 			return "", err
 		}
@@ -219,7 +220,7 @@ func TestCoordinatorChiefEphemeralIntakeSynthesisUntainted(t *testing.T) {
 		{"eml:priv", "private", "PRIVATE_PAYLOAD секретные детали"},
 		{"eml:pub", "public", "Публичное сообщение о проблеме API"},
 	} {
-		rec := f.doOperator(t, http.MethodPost, "/api/coordinator/intake/enqueue", CoordinatorIntakeEnqueueRequest{
+		rec := f.doOperator(t, http.MethodPost, "/api/coordinator/intake/enqueue", coordination.CoordinatorIntakeEnqueueRequest{
 			SourceKind: "eml", SourceRef: tc.ref, Body: tc.body, Confidentiality: tc.conf, Sync: true,
 		})
 		if rec.Code != http.StatusAccepted {
@@ -252,13 +253,13 @@ func TestCoordinatorChiefEphemeralIntakeSynthesisUntainted(t *testing.T) {
 			Output:    chiefVrnActionsOutput("Основной ход без taint", true, nil),
 		}, nil
 	}}
-	f.app.SetCoordinatorChiefExecutor(exec)
+	f.app.coordination().SetCoordinatorChiefExecutor(exec)
 
-	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", CoordinatorChiefWakeRequest{Instruction: "проверь состояние", IncludeIntake: true})
+	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", coordination.CoordinatorChiefWakeRequest{Instruction: "проверь состояние", IncludeIntake: true})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("wake = %d %s", rec.Code, rec.Body.String())
 	}
-	var resp CoordinatorChiefWakeResponse
+	var resp coordination.CoordinatorChiefWakeResponse
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 	if resp.Session.CliSessionID != "main-untainted-sess" || resp.Session.TurnCount != 1 {
 		t.Fatalf("main session tainted or mutated by ephemeral turn: %+v", resp.Session)
@@ -279,7 +280,7 @@ func TestCoordinatorChiefCardDecideDigest409Contour3AndSSE(t *testing.T) {
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("refresh = %d %s", statusRec.Code, statusRec.Body.String())
 	}
-	var coordStatus CoordinatorStatusResponse
+	var coordStatus coordination.CoordinatorStatusResponse
 	_ = json.Unmarshal(statusRec.Body.Bytes(), &coordStatus)
 	if len(coordStatus.Dispatches) == 0 {
 		t.Fatalf("expected pending dispatch for %s", taskKey)
@@ -291,10 +292,10 @@ func TestCoordinatorChiefCardDecideDigest409Contour3AndSSE(t *testing.T) {
 	sseCtx, cancelSSE := context.WithCancel(t.Context())
 	defer cancelSSE()
 	go func() {
-		_ = f.app.ensureBroker().joe.Subscribe(sseCtx, sse.Subscription{Client: &coordinatorSSEAdapter{ch: sseCh}, Topics: []string{sseTopicOperator}})
+		_ = f.app.stream.Ensure().Subscribe(sseCtx, sse.Subscription{Client: &coordination.CoordinatorSSEAdapter{Events: sseCh}, Topics: []string{sseTopicOperator}})
 	}()
 
-	f.app.SetCoordinatorChiefExecutor(newContour3CardExecutor(taskKey, dispatchID))
+	f.app.coordination().SetCoordinatorChiefExecutor(newContour3CardExecutor(taskKey, dispatchID))
 
 	wakeResp := mustWakeChief(t, f, "подготовь карточки")
 	if len(wakeResp.Cards) != 3 {
@@ -303,7 +304,7 @@ func TestCoordinatorChiefCardDecideDigest409Contour3AndSSE(t *testing.T) {
 	dispatchCard, _, planCard := wakeResp.Cards[0], wakeResp.Cards[1], wakeResp.Cards[2]
 
 	// 1. Edit plan card with override_payload -> status=edited & updated proposed_action.
-	editRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", planCard.ID), CoordinatorCardDecideRequest{
+	editRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", planCard.ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "edit", ExpectedStateDigest: wakeResp.StateDigest,
 		OverridePayload: json.RawMessage(`{"paths":["pkg/a.go","pkg/b.go"]}`), Note: "расширили границы",
 	})
@@ -312,7 +313,7 @@ func TestCoordinatorChiefCardDecideDigest409Contour3AndSSE(t *testing.T) {
 	}
 
 	// 2. Wrong expected_state_digest returns 409 Conflict without starting workers.
-	badRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", dispatchCard.ID), CoordinatorCardDecideRequest{
+	badRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", dispatchCard.ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: "stale-digest",
 	})
 	if badRec.Code != http.StatusConflict || f.sup.startedCount() != 0 {
@@ -322,7 +323,7 @@ func TestCoordinatorChiefCardDecideDigest409Contour3AndSSE(t *testing.T) {
 	// 3. Tripping FailFastBreaker changes state_digest -> stale card returns 409 and becomes expired.
 	q := dbgen.New(f.app.db)
 	_, _ = q.CoordinatorSetPausedByBreaker(t.Context(), "test breaker tripped")
-	staleRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", dispatchCard.ID), CoordinatorCardDecideRequest{
+	staleRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", dispatchCard.ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: dispatchCard.StateDigest,
 	})
 	if staleRec.Code != http.StatusConflict {
@@ -334,13 +335,13 @@ func TestCoordinatorChiefCardDecideDigest409Contour3AndSSE(t *testing.T) {
 
 	// 4. Re-wake while breaker tripped -> Contour 3 blocks dispatch_batch (409), then reset_breaker clears it.
 	wb := mustWakeChief(t, f, "обнови карточки")
-	blkRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", findCardByKind(t, wb.Cards, coordinator.CardKindDispatchBatch).ID), CoordinatorCardDecideRequest{
+	blkRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", findCardByKind(t, wb.Cards, coordinator.CardKindDispatchBatch).ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: wb.StateDigest,
 	})
 	if blkRec.Code != http.StatusConflict || f.sup.startedCount() != 0 {
 		t.Fatalf("expected Contour 3 breaker 409, got %d started=%d", blkRec.Code, f.sup.startedCount())
 	}
-	rstRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", findCardByKind(t, wb.Cards, coordinator.CardKindRecoveryAction).ID), CoordinatorCardDecideRequest{
+	rstRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", findCardByKind(t, wb.Cards, coordinator.CardKindRecoveryAction).ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: wb.StateDigest,
 	})
 	if rstRec.Code != http.StatusOK {
@@ -353,13 +354,13 @@ func TestCoordinatorChiefCardDecideDigest409Contour3AndSSE(t *testing.T) {
 	if wr.DeferredCount < 1 {
 		t.Fatalf("expected low-risk P2 card to be deferred by Intervention Budget, got deferred=%d", wr.DeferredCount)
 	}
-	okRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", findCardByKind(t, wr.Cards, coordinator.CardKindDispatchBatch).ID), CoordinatorCardDecideRequest{
+	okRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", findCardByKind(t, wr.Cards, coordinator.CardKindDispatchBatch).ID), coordination.CoordinatorCardDecideRequest{
 		Decision: "accept", ExpectedStateDigest: wr.StateDigest, Note: "одобрено",
 	})
 	if okRec.Code != http.StatusOK || f.sup.startedCount() != 1 {
 		t.Fatalf("accept dispatch_batch = %d started=%d body=%s", okRec.Code, f.sup.startedCount(), okRec.Body.String())
 	}
-	if rejRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", findCardByKind(t, wr.Cards, coordinator.CardKindRecoveryAction).ID), CoordinatorCardDecideRequest{Decision: "reject", Note: "не нужно"}); rejRec.Code != http.StatusOK {
+	if rejRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", findCardByKind(t, wr.Cards, coordinator.CardKindRecoveryAction).ID), coordination.CoordinatorCardDecideRequest{Decision: "reject", Note: "не нужно"}); rejRec.Code != http.StatusOK {
 		t.Fatalf("reject recovery card = %d %s", rejRec.Code, rejRec.Body.String())
 	}
 	if listRec := f.doOperator(t, http.MethodGet, "/api/coordinator/cards?status=accepted", nil); listRec.Code != http.StatusOK || !strings.Contains(listRec.Body.String(), "dispatch_batch") {
@@ -382,8 +383,8 @@ func newContour3CardExecutor(taskKey string, dispatchID int64) *stubChiefExecuto
 				{
 					Kind: coordinator.CardKindRecoveryAction, Priority: 0, RiskLevel: coordinator.RiskHigh,
 					DedupeKey: "recovery:breaker", Title: "Сбросить FailFastBreaker",
-					Rationale: []string{fmt.Sprintf("%s dispatch:%d", taskKey, dispatchID)},
-					Foil: "Оставить на паузе: очередь остановится до ручного сброса",
+					Rationale:      []string{fmt.Sprintf("%s dispatch:%d", taskKey, dispatchID)},
+					Foil:           "Оставить на паузе: очередь остановится до ручного сброса",
 					ProposedAction: json.RawMessage(`{"action":"reset_breaker"}`),
 				},
 				{
@@ -396,20 +397,20 @@ func newContour3CardExecutor(taskKey string, dispatchID int64) *stubChiefExecuto
 	}}
 }
 
-func mustWakeChief(t *testing.T, f *coordTestFixture, instr string) CoordinatorChiefWakeResponse {
+func mustWakeChief(t *testing.T, f *coordTestFixture, instr string) coordination.CoordinatorChiefWakeResponse {
 	t.Helper()
-	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", CoordinatorChiefWakeRequest{Instruction: instr})
+	rec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/wake", coordination.CoordinatorChiefWakeRequest{Instruction: instr})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("wake(%q) = %d %s", instr, rec.Code, rec.Body.String())
 	}
-	var resp CoordinatorChiefWakeResponse
+	var resp coordination.CoordinatorChiefWakeResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
 	return resp
 }
 
-func findCardByKind(t *testing.T, cards []CoordinatorActionCardView, kind string) CoordinatorActionCardView {
+func findCardByKind(t *testing.T, cards []coordination.CoordinatorActionCardView, kind string) coordination.CoordinatorActionCardView {
 	t.Helper()
 	for _, c := range cards {
 		if c.Kind == kind {
@@ -417,7 +418,7 @@ func findCardByKind(t *testing.T, cards []CoordinatorActionCardView, kind string
 		}
 	}
 	t.Fatalf("card with kind=%q not found in %+v", kind, cards)
-	return CoordinatorActionCardView{}
+	return coordination.CoordinatorActionCardView{}
 }
 
 func assertSeenChiefSSE(t *testing.T, sseCh <-chan StreamEvent) {
@@ -485,7 +486,7 @@ func postJSONWithAuth(t *testing.T, client *http.Client, url, bearer string, pay
 
 func TestCoordinatorChiefWakeExtendsWriteTimeout(t *testing.T) {
 	f := newChiefFixture(t)
-	f.app.SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(ctx context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
+	f.app.coordination().SetCoordinatorChiefExecutor(&stubChiefExecutor{fn: func(ctx context.Context, _ coordinator.ChiefExecRequest) (coordinator.ChiefExecResult, error) {
 		select {
 		case <-time.After(300 * time.Millisecond):
 		case <-ctx.Done():
@@ -496,7 +497,7 @@ func TestCoordinatorChiefWakeExtendsWriteTimeout(t *testing.T) {
 			Output:    chiefVrnActionsOutput("Долгий ход завершён", true, nil),
 		}, nil
 	}})
-	f.app.SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(ctx context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
+	f.app.coordination().SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(ctx context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
 		select {
 		case <-time.After(300 * time.Millisecond):
 		case <-ctx.Done():
@@ -527,22 +528,22 @@ func TestCoordinatorChiefWakeExtendsWriteTimeout(t *testing.T) {
 	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	token := f.app.OperatorToken()
 
-	wakeCode, wakeBody := postJSONWithAuth(t, client, "http://"+host+"/api/coordinator/chief/wake", token, CoordinatorChiefWakeRequest{Instruction: "медленный ход"})
+	wakeCode, wakeBody := postJSONWithAuth(t, client, "http://"+host+"/api/coordinator/chief/wake", token, coordination.CoordinatorChiefWakeRequest{Instruction: "медленный ход"})
 	if wakeCode != http.StatusOK {
 		t.Fatalf("POST /api/coordinator/chief/wake = %d %s", wakeCode, string(wakeBody))
 	}
-	var wakeResp CoordinatorChiefWakeResponse
+	var wakeResp coordination.CoordinatorChiefWakeResponse
 	if err := json.Unmarshal(wakeBody, &wakeResp); err != nil || wakeResp.Session.CliSessionID != "slow-chief-sess" {
 		t.Fatalf("unexpected wake response: err=%v resp=%+v body=%s", err, wakeResp, string(wakeBody))
 	}
 
-	enqCode, enqBody := postJSONWithAuth(t, client, "http://"+host+"/api/coordinator/intake/enqueue", token, CoordinatorIntakeEnqueueRequest{
+	enqCode, enqBody := postJSONWithAuth(t, client, "http://"+host+"/api/coordinator/intake/enqueue", token, coordination.CoordinatorIntakeEnqueueRequest{
 		SourceKind: "eml", SourceRef: "eml:slow", Body: "Тело синхронного intake", Confidentiality: "public", Sync: true,
 	})
 	if enqCode != http.StatusAccepted {
 		t.Fatalf("POST /api/coordinator/intake/enqueue = %d %s", enqCode, string(enqBody))
 	}
-	var intakeResp CoordinatorIntakeJobView
+	var intakeResp coordination.CoordinatorIntakeJobView
 	if err := json.Unmarshal(enqBody, &intakeResp); err != nil || intakeResp.Status != coordinator.IntakeStatusCompleted {
 		t.Fatalf("unexpected intake response: err=%v resp=%+v body=%s", err, intakeResp, string(enqBody))
 	}

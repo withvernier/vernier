@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"vernier/internal/desk/events"
+	"vernier/internal/desk/transaction"
 
 	"github.com/tmaxmax/go-sse"
 )
@@ -100,8 +102,8 @@ func decodeStreamEvent(t *testing.T, raw string) StreamEvent {
 }
 
 func TestEventBrokerPublishReplayHeartbeatShutdown(t *testing.T) {
-	broker := newEventBroker(30 * time.Millisecond)
-	broker.observeRev(5)
+	broker := events.NewEventBroker(30 * time.Millisecond)
+	broker.ObserveRev(5)
 
 	srv := httptest.NewServer(broker)
 	defer srv.Close()
@@ -204,7 +206,7 @@ func TestEventsEndpointClearsWriteTimeout(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := l.Addr().String()
-	app := &App{broker: newEventBroker(35 * time.Millisecond)}
+	app := &App{stream: events.WithBroker(events.NewEventBroker(35 * time.Millisecond))}
 	srv := &http.Server{
 		Handler:      app.Handler(host),
 		WriteTimeout: 120 * time.Millisecond,
@@ -222,7 +224,7 @@ func TestEventsEndpointClearsWriteTimeout(t *testing.T) {
 
 	// Wait longer than WriteTimeout (120ms) and publish a live event.
 	time.Sleep(180 * time.Millisecond)
-	app.publishEvent(StreamEvent{Rev: 2, Kind: "revision"})
+	app.stream.Publish(StreamEvent{Rev: 2, Kind: "revision"})
 
 	got := decodeStreamEvent(t, nextEventOfType(t, events, "update", time.Second).Data)
 	if got.Rev != 2 {
@@ -297,9 +299,9 @@ func TestEventsPostgresPostCommitAndGitWatch(t *testing.T) {
 	baseURL := "http://" + host
 	handler := app.Handler(host)
 	// Only action commits and the explicit Git observations drive this stream.
-	app.StopCoordinatorChief()
-	app.StopCoordinatorIntake()
-	app.StopCoordinator()
+	app.coordination().StopCoordinatorChief()
+	app.coordination().StopCoordinatorIntake()
+	app.coordination().StopCoordinator()
 	srv := &http.Server{Handler: handler, WriteTimeout: 25 * time.Second}
 	go func() { _ = srv.Serve(l) }()
 	defer func() {
@@ -309,7 +311,7 @@ func TestEventsPostgresPostCommitAndGitWatch(t *testing.T) {
 		_ = srv.Shutdown(shutCtx)
 	}()
 
-	postAction := func(cmd Command, wantStatus int) actionResult {
+	postAction := func(cmd Command, wantStatus int) transaction.Result {
 		t.Helper()
 		body, _ := json.Marshal(cmd)
 		req, _ := http.NewRequest(http.MethodPost, baseURL+"/api/action", bytes.NewReader(body))
@@ -325,7 +327,7 @@ func TestEventsPostgresPostCommitAndGitWatch(t *testing.T) {
 		if res.StatusCode != wantStatus {
 			t.Fatalf("%s: got HTTP %d, want %d", cmd.Action, res.StatusCode, wantStatus)
 		}
-		var out actionResult
+		var out transaction.Result
 		if wantStatus == http.StatusOK {
 			if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
 				t.Fatal(err)
@@ -351,7 +353,7 @@ func TestEventsPostgresPostCommitAndGitWatch(t *testing.T) {
 	assertGitProofPublishesOnlyAfterMerge(t, postAction, created, events, gitRun, app, repoDir)
 }
 
-func assertSSEOmitsPrivateTextAndRolledBackEvents(t *testing.T, postAction func(cmd Command, wantStatus int) actionResult, app *App, events <-chan sse.Event) actionResult {
+func assertSSEOmitsPrivateTextAndRolledBackEvents(t *testing.T, postAction func(cmd Command, wantStatus int) transaction.Result, app *App, events <-chan sse.Event) transaction.Result {
 	t.Helper()
 	created := postAction(Command{Action: "create", Rev: 1, Repo: app.project, Title: "SSE Task"}, http.StatusOK)
 	ev2 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 2*time.Second).Data)
@@ -385,7 +387,7 @@ func assertSSEOmitsPrivateTextAndRolledBackEvents(t *testing.T, postAction func(
 	return created
 }
 
-func assertGitProofPublishesOnlyAfterMerge(t *testing.T, postAction func(cmd Command, wantStatus int) actionResult, created actionResult, events <-chan sse.Event, gitRun func(args ...string) string, app *App, repoDir string) {
+func assertGitProofPublishesOnlyAfterMerge(t *testing.T, postAction func(cmd Command, wantStatus int) transaction.Result, created transaction.Result, events <-chan sse.Event, gitRun func(args ...string) string, app *App, repoDir string) {
 	t.Helper()
 	planRes := postAction(Command{
 		Action: "plan",
@@ -453,7 +455,7 @@ func assertGitProofPublishesOnlyAfterMerge(t *testing.T, postAction func(cmd Com
 	}
 
 	// Before merge into main, observeGit does nothing and emits no event.
-	if err := app.observeGit(t.Context()); err != nil {
+	if err := app.mergeService().ObserveGit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -467,7 +469,7 @@ func assertGitProofPublishesOnlyAfterMerge(t *testing.T, postAction func(cmd Com
 	// Merge into main, then observeGit commits git_proof and publishes kind="git".
 	gitRun("checkout", "main")
 	gitRun("merge", "--ff-only", "feat/sse-test")
-	if err := app.observeGit(t.Context()); err != nil {
+	if err := app.mergeService().ObserveGit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	gitEv := decodeStreamEvent(t, nextEventOfType(t, events, "update", 2*time.Second).Data)

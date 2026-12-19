@@ -11,13 +11,16 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/orchestration/integration"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
 
 func TestPlanMergePolicyDiagnostics(t *testing.T) {
 	repo := gitcheck.Repository{Key: "local-" + strings.Repeat("a", 64), Path: t.TempDir()}
-	parts := []planMergePart{
+	parts := []integration.PlanMergePart{
 		{Key: "R1", RequiredChecks: []string{"unit", "current"}},
 		{Key: "R2", RequiredChecks: []string{"contract"}},
 	}
@@ -34,7 +37,7 @@ func TestPlanMergePolicyDiagnostics(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Setenv("VRN_MERGE_CHECKS", tt.config)
-			warnings := planMergeWarnings(repo, parts)
+			warnings := integration.PlanMergeWarnings(repo, parts)
 			if len(warnings) != len(tt.missing) {
 				t.Fatalf("warnings = %+v, want %v", warnings, tt.missing)
 			}
@@ -113,8 +116,8 @@ func TestPlanMergeDiagnosticsKeepL2AndL4Separate(t *testing.T) {
 	f := newMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 	t.Setenv("VRN_MERGE_CHECKS", `{"old":"true"}`)
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{
-		AutonomyMode: strPtr(AutonomyModeSemiAuto), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeSemiAuto), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
 	})
 
 	rows := []Criteria{{Text: "Update docs", Paths: []string{"docs/l4.md"}, RequiredChecks: []string{"unit"}}}
@@ -123,7 +126,7 @@ func TestPlanMergeDiagnosticsKeepL2AndL4Separate(t *testing.T) {
 	if len(operatorPlan.Warnings) != 0 {
 		t.Fatalf("L2 operator plan warnings changed: %+v", operatorPlan.Warnings)
 	}
-	assertDecisionActor(t, f, operatorPlan.Request, AutonomyActorSystem)
+	assertDecisionActor(t, f, operatorPlan.Request, coordination.AutonomyActorSystem)
 
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Agent plan"}, 200)
 	plan := planAsAgent(t, f, task, rows)
@@ -136,10 +139,10 @@ func TestPlanMergeDiagnosticsKeepL2AndL4Separate(t *testing.T) {
 	if !hasMergeDiag {
 		t.Fatalf("agent did not receive the L4 diagnostic: %+v", plan.Warnings)
 	}
-	assertDecisionActor(t, f, plan.Request, AutonomyActorSystem)
+	assertDecisionActor(t, f, plan.Request, coordination.AutonomyActorSystem)
 
 	result, sha := submitGreenPart(t, f, task, "feat/one", "docs/l4.md", "# L4 diagnostics\n")
-	assertDecisionActor(t, f, result, AutonomyActorSystem)
+	assertDecisionActor(t, f, result, coordination.AutonomyActorSystem)
 	mainBefore := f.git("rev-parse", "main")
 	input := f.confirmation(sha)
 	rec := f.merge(t, input)
@@ -154,7 +157,7 @@ func TestPlanMergeDiagnosticsKeepL2AndL4Separate(t *testing.T) {
 	f.applyMerge(t, f.confirmation(sha), true)
 }
 
-func planAsAgent(t *testing.T, f *mergeFixture, taskID string, rows []Criteria) actionResult {
+func planAsAgent(t *testing.T, f *mergeFixture, taskID string, rows []Criteria) transaction.Result {
 	t.Helper()
 	raw, err := json.Marshal(Command{Action: "plan", Task: taskID, Rev: f.Rev, Rows: rows})
 	if err != nil {
@@ -229,15 +232,15 @@ func TestSuggestMergeCheckNames(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := suggestMergeCheckNames(tc.scenario, registered, 3)
+			got := integration.SuggestMergeCheckNames(tc.scenario, registered, 3)
 			if tc.wantNone {
 				if len(got) != 0 {
-					t.Fatalf("suggestMergeCheckNames(%q) = %v, want empty", tc.scenario, got)
+					t.Fatalf("integration.SuggestMergeCheckNames(%q) = %v, want empty", tc.scenario, got)
 				}
 				return
 			}
 			if len(got) == 0 || got[0] != tc.wantHead {
-				t.Fatalf("suggestMergeCheckNames(%q) = %v, want head %q", tc.scenario, got, tc.wantHead)
+				t.Fatalf("integration.SuggestMergeCheckNames(%q) = %v, want head %q", tc.scenario, got, tc.wantHead)
 			}
 		})
 	}
@@ -246,10 +249,10 @@ func TestSuggestMergeCheckNames(t *testing.T) {
 func TestPlanMergeWarningsIncludeClosestCandidatesWithoutLeakingCommands(t *testing.T) {
 	repo := gitcheck.Repository{Key: "local-" + strings.Repeat("b", 64), Path: t.TempDir()}
 	t.Setenv("VRN_MERGE_CHECKS", `{"go test ./internal/desk ./internal/agentcli":"echo SECRET_CMD_999","bun --cwd web test":"echo SECRET_WEB_999"}`)
-	parts := []planMergePart{
+	parts := []integration.PlanMergePart{
 		{Key: "R1", RequiredChecks: []string{"go test ./internal/desk"}},
 	}
-	warnings := planMergeWarnings(repo, parts)
+	warnings := integration.PlanMergeWarnings(repo, parts)
 	if len(warnings) != 1 {
 		t.Fatalf("warnings = %+v, want 1", warnings)
 	}
@@ -268,7 +271,7 @@ func TestPlanMergeWarningsIncludeClosestCandidatesWithoutLeakingCommands(t *test
 	}
 }
 
-func postAgentAction(t *testing.T, f *mergeFixture, cmd Command) actionResult {
+func postAgentAction(t *testing.T, f *mergeFixture, cmd Command) transaction.Result {
 	t.Helper()
 	cmd.Rev = f.Rev
 	raw, err := json.Marshal(cmd)

@@ -16,7 +16,7 @@ capabilities: [agent-inbox, mail, work-review, worktree-git, context-sources, sp
 
 В Vernier уже реализован детерминированный слой координации и безопасности:
 - планировщик MWIS и расчёт совместимых частей без пересечений (`internal/schedule`);
-- таблицы `coordinator_settings` и `coordinator_dispatch` (`018_coordinator_tables.sql`), HTTP API `/api/coordinator/*` (`internal/desk/api_coordinator.go`) и супервизор дочерних CLI-воркеров `DeskCoordinatorSupervisor` (`internal/desk/coordinator_supervisor.go`, `internal/coordinator/`);
+- таблицы `coordinator_settings` и `coordinator_dispatch` (`018_coordinator_tables.sql`), HTTP API `/api/coordinator/*` (`internal/desk/orchestration/coordination/api_coordinator.go`) и супервизор дочерних CLI-воркеров `DeskCoordinatorSupervisor` (`internal/desk/orchestration/coordination/coordinator_supervisor.go`, `internal/coordinator/`);
 - двумерный IFC и монотонное сужение `PreToolUse` ([ADR-0011](ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md)), Risk-Proportional Decision Cockpit ([ADR-0012](ADR-0012-risk-proportional-decision-cockpit.md)), карантин внешних входящих и утверждения `claims` ([ADR-0013](ADR-0013-external-ingress-provenance-and-claims.md)), а также `vrn pair`, монотонные волны `wave` и OOB Git Watcher ([ADR-0017](ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md)).
 
 Однако чисто детерминированный цикл `SSE -> MWIS -> coordinator_dispatch` не умеет смыслово разбирать входящий поток (письма `.eml`, противоречия `≠`, причины `waiting`, застрявшие запуски `stalled`/`failed`, внеполосные коммиты `Git · main`), группировать рекомендации для разработчика и готовить структурированные развилки решений.
@@ -76,7 +76,7 @@ capabilities: [agent-inbox, mail, work-review, worktree-git, context-sources, sp
 
 ### Контур 3: Детерминированный MWIS + `DeskCoordinatorSupervisor`
 
-- Сохраняется как единственный контур запуска и контроля воркеров (`internal/schedule` + `internal/desk/coordinator.go` + `internal/desk/coordinator_supervisor.go`).
+- Сохраняется как единственный контур запуска и контроля воркеров (`internal/schedule` + `internal/desk/coordinator.go` + `internal/desk/orchestration/coordination/coordinator_supervisor.go`).
 - Принятие оператором карточки `dispatch_batch` или `recovery_action` транслируется в существующие детерминированные операции (`approveDispatches`, `retryDispatch`, `skipDispatches`, `ResetBreaker`), которые заново проверяют MWIS-совместимость путей, `max_parallel`, `wave_budget`, уникальный индекс `coordinator_dispatch_active_uniq`, отсутствие `taint` и состояние `FailFastBreaker`.
 - В режиме `armed` автоматический запуск по-прежнему ограничен низкорисковыми детерминированными диспатчами Контура 3; карточки `plan_proposal`, `triage_intake`, `escalation_l3` и любые `high`-риски всегда требуют явного решения оператора.
 

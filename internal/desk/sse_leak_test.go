@@ -8,6 +8,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"vernier/internal/desk/events"
 
 	"github.com/tmaxmax/go-sse"
 	"go.uber.org/goleak"
@@ -89,8 +90,8 @@ func TestSSELeakBrokerSubscribeCancelAndShutdown(t *testing.T) {
 	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
 	defer tr.CloseIdleConnections()
 
-	broker := newEventBroker(25 * time.Millisecond)
-	broker.observeRev(10)
+	broker := events.NewEventBroker(25 * time.Millisecond)
+	broker.ObserveRev(10)
 	srv := httptest.NewServer(broker)
 	defer srv.Close()
 
@@ -143,7 +144,7 @@ func TestSSELeakAppEventsOperatorAndAgentLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	host := l.Addr().String()
-	app := &App{broker: newEventBroker(30 * time.Millisecond)}
+	app := &App{stream: events.WithBroker(events.NewEventBroker(30 * time.Millisecond))}
 	srv := &http.Server{Handler: app.Handler(host), WriteTimeout: 25 * time.Second}
 	serveDone := make(chan error, 1)
 	go func() { serveDone <- srv.Serve(l) }()
@@ -156,8 +157,8 @@ func TestSSELeakAppEventsOperatorAndAgentLifecycle(t *testing.T) {
 	_ = nextEventOfType(t, agClient.events, "update", time.Second)
 
 	// Private event reaches operator only; public event reaches both.
-	app.publishEvent(StreamEvent{Rev: 2, Kind: "mail", Private: true})
-	app.publishEvent(StreamEvent{Rev: 3, Kind: "revision"})
+	app.stream.Publish(StreamEvent{Rev: 2, Kind: "mail", Private: true})
+	app.stream.Publish(StreamEvent{Rev: 3, Kind: "revision"})
 
 	if ev := decodeStreamEvent(t, nextEventOfType(t, opClient.events, "update", time.Second).Data); ev.Rev != 2 {
 		t.Fatalf("operator expected private rev=2, got %+v", ev)
@@ -189,7 +190,7 @@ func TestSSELeakRapidConnectDisconnectBurst(t *testing.T) {
 	tr := &http.Transport{Proxy: nil, DisableKeepAlives: true}
 	defer tr.CloseIdleConnections()
 
-	broker := newEventBroker(40 * time.Millisecond)
+	broker := events.NewEventBroker(40 * time.Millisecond)
 	srv := httptest.NewServer(broker)
 	defer srv.Close()
 

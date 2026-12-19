@@ -9,7 +9,7 @@ external:
   - {id: hub, name: Снимок задач CTX Hub для сверки}
   - {id: arxiv, name: Каталог научных статей arXiv}
   - {id: openalex, name: Каталог научных публикаций OpenAlex}
-  - {id: embeddings, name: Опциональный сервис эмбеддингов Ollama или OpenAI-совместимый API}
+  - {id: embeddings, name: Эмбеддинги Ollama или OpenAI API}
 containers:
   - {id: mailbox, name: Sliding Desk (браузер и macOS Vernier.app)}
   - {id: cli, name: Клиент vrn и vrn agent}
@@ -17,7 +17,7 @@ containers:
   - {id: postgres, name: Локальный PostgreSQL 17}
 components:
   - id: ui-kit
-    name: Дизайн-система, примитивы UI, локализация, стили и общие типы
+    name: Дизайн-система, локализация и типы UI
     container: mailbox
     code: [web/src/components, web/src/styles, web/src/types, web/src/lib/cn.ts, web/src/lib/ergonomics.ts, web/src/lib/hover-link-store.ts, web/src/lib/i18n, web/src/lib/keyboard.ts, web/src/lib/motion.ts, web/src/lib/nav-graph.ts, web/src/lib/plan-rows.ts, web/src/lib/proposal-plan-draft.ts, web/src/lib/thread-tree.ts, web/src/lib/use-scroll-fade.ts, web/src/lib/use-sheet-scroll.ts]
     capabilities: [mail, work-review]
@@ -77,7 +77,7 @@ components:
     code: [internal/desk/deskkit, internal/desk/riskpath, internal/desk/dbgen]
     capabilities: [work-review, worktree-git, context-sources]
   - id: coordinator
-    name: Движок Агента-Координатора, карантинный intake и рантайм CLI-воркеров
+    name: Координатор, карантин и CLI-воркеры
     container: server
     code: [internal/coordinator]
     capabilities: [agent-inbox, work-review, worktree-git, context-sources]
@@ -112,12 +112,12 @@ components:
     code: [internal/jira]
     capabilities: [context-sources]
   - id: rag
-    name: Локальная RAG-индексация, извлечение форматов, чанкинг, валидация URI, BM25 и гибридный RRF-поиск
+    name: Локальный RAG, форматы, URI, BM25 и RRF
     container: server
     code: [internal/rag]
     capabilities: [context-sources]
   - id: research
-    name: Канал научного знания arXiv и OpenAlex с SSRF-защитой, IFC-санитизацией и Citation Grounding Gate
+    name: arXiv и OpenAlex, SSRF, IFC и проверка цитат
     container: server
     code: [internal/research]
     capabilities: [context-sources]
@@ -204,18 +204,18 @@ traces:
   - {component: merge, file: internal/desk/merge/batch.go, symbol: SelectBatchPlans, test: internal/desk/merge/batch_test.go#TestSelectBatchPlans}
   - {component: knowledge, file: internal/desk/knowledge/universal.go, symbol: NewOperatorSearch, test: internal/desk/knowledge/universal_test.go#TestUniversalSearchMergeRepositoryAndRAG}
   - {component: desk-shared, file: internal/desk/deskkit/run.go, symbol: ParseHolder, test: internal/desk/deskkit/run_test.go#TestParseHolder}
-  - {component: desk, file: internal/desk/work.go, symbol: presentResult, test: internal/desk/openspec_test.go#TestOpenSpecSubmission}
+  - {component: desk, file: internal/desk/transaction/work.go, symbol: presentResult, test: internal/desk/openspec_test.go#TestOpenSpecSubmission}
   - {component: agent, file: cmd/vrn-agent/catalog.go, symbol: trace, test: cmd/vrn-agent/catalog_test.go#TestCatalogCommands}
   - {component: gitcheck, file: internal/gitcheck/pinned.go, symbol: CheckPinnedFiles, test: internal/gitcheck/pinned_test.go#TestCheckPinnedFile}
   - {component: spec-catalog, file: internal/openspec/bundle.go, symbol: Validate, test: internal/openspec/bundle_test.go#TestBundle}
   - {component: spec-catalog, file: internal/langast/registry.go, symbol: DetectByPath, test: internal/langast/langast_test.go#TestDetectAndClassifyPaths}
   - {component: agent, file: cmd/vrn-agent/inbox.go, symbol: acknowledge, test: cmd/vrn-agent/inbox_test.go#TestInboxDelivery}
   - {component: agent, file: cmd/vrn-agent/check_write.go, symbol: checkWrite, test: cmd/vrn-agent/check_write_test.go#TestCheckWrite}
-  - {component: desk, file: internal/desk/decisions.go, symbol: decideParts, test: internal/desk/decisions_test.go#TestDecideParts}
-  - {component: desk, file: internal/desk/critical.go, symbol: decideCritical, test: internal/desk/critical_test.go#TestCriticalPartDecisions}
-  - {component: desk, file: internal/desk/writecheck.go, symbol: checkWrite, test: internal/desk/writecheck_test.go#TestWriteCheckTwoWorktrees}
-  - {component: desk, file: internal/desk/merge.go, symbol: mergeFromMail, test: internal/desk/merge_test.go#TestMergeAcceptedChain}
-  - {component: desk, file: internal/desk/gitwatch.go, symbol: observeGit, test: internal/desk/merge_test.go#TestMergeRecoversProof}
+  - {component: desk, file: internal/desk/transaction/decisions.go, symbol: decideParts, test: internal/desk/decisions_test.go#TestDecideParts}
+  - {component: desk, file: internal/desk/transaction/critical.go, symbol: decideCritical, test: internal/desk/critical_test.go#TestCriticalPartDecisions}
+  - {component: desk, file: internal/desk/transaction/writecheck.go, symbol: CheckWrite, test: internal/desk/writecheck_test.go#TestWriteCheckTwoWorktrees}
+  - {component: desk, file: internal/desk/orchestration/integration/merge.go, symbol: MergeFromMail, test: internal/desk/merge_test.go#TestMergeAcceptedChain}
+  - {component: desk, file: internal/desk/orchestration/integration/gitwatch.go, symbol: ObserveGit, test: internal/desk/merge_test.go#TestMergeRecoversProof}
   - {component: gitcheck, file: internal/gitcheck/scope.go, symbol: CheckDiff, test: internal/gitcheck/scope_test.go#TestCheckDiffUsesExactTreesAndBothRenamePaths}
   - {component: gitcheck, file: internal/gitcheck/fastforward.go, symbol: FastForward, test: internal/gitcheck/fastforward_test.go#TestFastForwardRequiresBothExpectedTips}
   - {component: knowledge, file: internal/desk/knowledge/universal_search.go, symbol: SearchUniversal, test: internal/desk/universal_search_test.go#TestUniversalSearchUnifiedSourcesAndDedupe}
@@ -233,15 +233,15 @@ traces:
   - {component: ctx-compare, file: internal/ctx/compare.go, symbol: Compare, test: internal/ctx/compare_test.go#TestOriginalWorkflow}
   - {component: eval, file: internal/eval/evaluator.go, symbol: Evaluate, test: internal/eval/evaluator_test.go#TestEvaluateReadOnlySuccessByTreeSHA}
   - {component: knowledge, file: internal/desk/knowledge/claims_state.go, symbol: CanonicalSourceInputsDigest, test: internal/desk/claims_test.go#TestClaimsDeletedGitFileMarksStaleInput}
-  - {component: desk, file: internal/desk/taint.go, symbol: CheckRunAction, test: internal/desk/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects}
+  - {component: desk, file: internal/desk/transaction/taint.go, symbol: CheckRunAction, test: internal/desk/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects}
   - {component: agent, file: internal/hook/policy.go, symbol: EvaluatePreToolPolicy, test: internal/hook/policy_test.go#TestEvaluatePreToolPolicySpecAndReview}
   - {component: spec-catalog, file: internal/openspec/reflexion.go, symbol: CheckReflexionFS, test: internal/openspec/reflexion_test.go#TestCheckReflexionCurrentRepo}
-  - {component: desk, file: internal/desk/pair.go, symbol: pairStart, test: internal/desk/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge}
-  - {component: desk, file: internal/desk/wave.go, symbol: waveSpawn, test: internal/desk/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus}
-  - {component: desk, file: internal/desk/oob_git.go, symbol: checkOOBDrift, test: internal/desk/oob_git_test.go#TestOOBDirectCommitImpactDriftAndResolution}
+  - {component: desk, file: internal/desk/transaction/pair.go, symbol: PairStart, test: internal/desk/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge}
+  - {component: desk, file: internal/desk/transaction/wave.go, symbol: WaveSpawn, test: internal/desk/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus}
+  - {component: desk, file: internal/desk/orchestration/integration/oob_git.go, symbol: CheckOOBDrift, test: internal/desk/oob_git_test.go#TestOOBDirectCommitImpactDriftAndResolution}
   - {component: gitcheck, file: internal/gitcheck/commits.go, symbol: WalkFirstParentCommits, test: internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsNormalRange}
   - {component: coordinator, file: internal/coordinator/runner.go, symbol: StartProcess, test: internal/coordinator/runner_test.go#TestStartProcessPassesPromptViaStdinWithStrippedEnvAndStreamsEvents}
-  - {component: desk, file: internal/desk/coordinator_supervisor.go, symbol: StartDispatch, test: internal/desk/coordinator_supervisor_test.go#TestCoordinatorSupervisorWorktreeStrippedEnvLogsAndProcessGroupStop}
+  - {component: desk, file: internal/desk/orchestration/coordination/coordinator_supervisor.go, symbol: StartDispatch, test: internal/desk/coordinator_supervisor_test.go#TestCoordinatorSupervisorWorktreeStrippedEnvLogsAndProcessGroupStop}
   - {component: gitcheck, file: internal/schedule/schedule.go, symbol: Build, test: internal/schedule/schedule_test.go#TestMWISSelectsOptimalBatchAndRespectsPriority}
   - {component: skill-catalog, file: skills/embed.go, symbol: ListSkillFiles, test: skills/embed_test.go#TestListSkillFilesAndReadFile}
   - {component: skill-catalog, file: skills/embed.go, symbol: SkillSHA256, test: skills/embed_test.go#TestSkillSHA256Deterministic}

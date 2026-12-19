@@ -11,6 +11,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 func TestCoordinatorChiefHistoryOperatorOnlyForbidden(t *testing.T) {
@@ -87,26 +88,26 @@ func newHistoryRoundTripExecutor() *stubChiefExecutor {
 	}}
 }
 
-func mustGetChiefTurns(t *testing.T, f *coordTestFixture, path string) CoordinatorChiefTurnsResponse {
+func mustGetChiefTurns(t *testing.T, f *coordTestFixture, path string) coordination.CoordinatorChiefTurnsResponse {
 	t.Helper()
 	rec := f.doOperator(t, http.MethodGet, path, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s = %d %s", path, rec.Code, rec.Body.String())
 	}
-	var resp CoordinatorChiefTurnsResponse
+	var resp coordination.CoordinatorChiefTurnsResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode %s: %v", path, err)
 	}
 	return resp
 }
 
-func mustGetChiefSessions(t *testing.T, f *coordTestFixture, path string) CoordinatorChiefSessionsResponse {
+func mustGetChiefSessions(t *testing.T, f *coordTestFixture, path string) coordination.CoordinatorChiefSessionsResponse {
 	t.Helper()
 	rec := f.doOperator(t, http.MethodGet, path, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET %s = %d %s", path, rec.Code, rec.Body.String())
 	}
-	var resp CoordinatorChiefSessionsResponse
+	var resp coordination.CoordinatorChiefSessionsResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode %s: %v", path, err)
 	}
@@ -124,7 +125,7 @@ func TestCoordinatorChiefHistoryTurnsAndSessionsRoundTrip(t *testing.T) {
 		t.Fatalf("update chief settings: %v", err)
 	}
 	assertEmptyChiefHistory(t, f)
-	f.app.SetCoordinatorChiefExecutor(newHistoryRoundTripExecutor())
+	f.app.coordination().SetCoordinatorChiefExecutor(newHistoryRoundTripExecutor())
 
 	instr1 := "  Первый запрос оператора по VRN-456  "
 	instr2 := "Второй запрос, после которого сессия свернётся"
@@ -144,7 +145,7 @@ func TestCoordinatorChiefHistoryTurnsAndSessionsRoundTrip(t *testing.T) {
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("status = %d %s", statusRec.Code, statusRec.Body.String())
 	}
-	var statusResp CoordinatorChiefStatusResponse
+	var statusResp coordination.CoordinatorChiefStatusResponse
 	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusResp); err != nil {
 		t.Fatal(err)
 	}
@@ -179,7 +180,7 @@ func TestCoordinatorChiefHistoryTurnsAndSessionsRoundTrip(t *testing.T) {
 		t.Fatalf("unknown session_id = %d, want 404 (body=%s)", missingRec.Code, missingRec.Body.String())
 	}
 
-	if resetRec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/session/reset", CoordinatorChiefResetRequest{Reason: "пауза"}); resetRec.Code != http.StatusOK {
+	if resetRec := f.doOperator(t, http.MethodPost, "/api/coordinator/chief/session/reset", coordination.CoordinatorChiefResetRequest{Reason: "пауза"}); resetRec.Code != http.StatusOK {
 		t.Fatalf("reset = %d %s", resetRec.Code, resetRec.Body.String())
 	}
 	fallbackTurns := mustGetChiefTurns(t, f, "/api/coordinator/chief/turns")
@@ -193,7 +194,7 @@ func TestCoordinatorChiefHistoryTurnsAndSessionsRoundTrip(t *testing.T) {
 
 func TestCoordinatorChiefWakeIncludeIntakeFalseAndLongInstruction(t *testing.T) {
 	f := newChiefFixture(t)
-	f.app.SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(_ context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
+	f.app.coordination().SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(_ context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
 		raw, _ := json.Marshal(coordinator.ChunkExtract{
 			ChunkIndex: 0, SuggestedTaskKey: "VRN-456", Intent: "clarification",
 			Claims: []coordinator.IntakeClaim{{Statement: "Новое публичное входящее сообщение", QuoteSpan: coordinator.QuoteSpan{Start: 0, End: 10}, Polarity: "asserts"}},
@@ -201,7 +202,7 @@ func TestCoordinatorChiefWakeIncludeIntakeFalseAndLongInstruction(t *testing.T) 
 		return string(raw), nil
 	}})
 
-	enqRec := f.doOperator(t, http.MethodPost, "/api/coordinator/intake/enqueue", CoordinatorIntakeEnqueueRequest{
+	enqRec := f.doOperator(t, http.MethodPost, "/api/coordinator/intake/enqueue", coordination.CoordinatorIntakeEnqueueRequest{
 		SourceKind: "eml", SourceRef: "eml:history-test", Body: "Публичное сообщение для проверки include_intake", Confidentiality: "public", Sync: true,
 	})
 	if enqRec.Code != http.StatusAccepted {
@@ -217,7 +218,7 @@ func TestCoordinatorChiefWakeIncludeIntakeFalseAndLongInstruction(t *testing.T) 
 			Output:    chiefVrnActionsOutput("Основной ход выполнен", true, nil),
 		}, nil
 	}}
-	f.app.SetCoordinatorChiefExecutor(exec)
+	f.app.coordination().SetCoordinatorChiefExecutor(exec)
 
 	// 1. Explicit include_intake: false skips ephemeral intake turn and preserves a ~4000-byte UTF-8 instruction.
 	longInstr := strings.Repeat("Подробная директива оператора по VRN-456. ", 55) // ~4125 UTF-8 bytes (>1024, <=8192)
@@ -232,7 +233,7 @@ func TestCoordinatorChiefWakeIncludeIntakeFalseAndLongInstruction(t *testing.T) 
 	if recNoIntake.Code != http.StatusOK {
 		t.Fatalf("wake(include_intake=false) = %d %s", recNoIntake.Code, recNoIntake.Body.String())
 	}
-	var respNoIntake CoordinatorChiefWakeResponse
+	var respNoIntake coordination.CoordinatorChiefWakeResponse
 	if err := json.Unmarshal(recNoIntake.Body.Bytes(), &respNoIntake); err != nil {
 		t.Fatal(err)
 	}
@@ -255,7 +256,7 @@ func TestCoordinatorChiefWakeIncludeIntakeFalseAndLongInstruction(t *testing.T) 
 	if recDefaultIntake.Code != http.StatusOK {
 		t.Fatalf("wake(default include_intake) = %d %s", recDefaultIntake.Code, recDefaultIntake.Body.String())
 	}
-	var respDefaultIntake CoordinatorChiefWakeResponse
+	var respDefaultIntake coordination.CoordinatorChiefWakeResponse
 	if err := json.Unmarshal(recDefaultIntake.Body.Bytes(), &respDefaultIntake); err != nil {
 		t.Fatal(err)
 	}

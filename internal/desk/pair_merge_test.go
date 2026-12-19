@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"vernier/internal/desk/transaction"
 )
 
 func TestPairAutoMergeVerifiesFinalTree(t *testing.T) {
@@ -19,7 +20,7 @@ func TestPairAutoMergeVerifiesFinalTree(t *testing.T) {
 			f := newMergeFixture(t)
 			repo := f.app.repos[f.app.project]
 			wt, base := addTestWorktree(t, repo.Path, "pair/verify")
-			started, err := f.app.pairStart(t.Context(), pairStartRequest{
+			started, err := f.app.transactions().PairStart(t.Context(), transaction.PairStartRequest{
 				Title: "Verify pair", Paths: []string{"notes/"}, Root: wt,
 				Branch: "pair/verify", BaseSHA: base, Holder: "dev-op",
 			})
@@ -36,7 +37,7 @@ func TestPairAutoMergeVerifiesFinalTree(t *testing.T) {
 				policy = fmt.Sprintf(`{"*":"git -C '%s' update-ref refs/heads/main %s %s"}`, repo.Path, wantHead, base)
 			}
 			t.Setenv("VRN_MERGE_CHECKS", policy)
-			got, err := f.app.pairFinish(t.Context(), pairFinishRequest{
+			got, err := f.app.transactions().PairFinish(t.Context(), transaction.PairFinishRequest{
 				RunID: started.RunID, SHA: sha, Summary: "Add sample", ChecksPassed: true, AutoMerge: true,
 			})
 			if err != nil || got.Status != "accepted" {
@@ -64,8 +65,8 @@ func TestPairAutoMergeRequiresItsOwnAcceptedRequest(t *testing.T) {
 	repo := f.app.repos[f.app.project]
 	base := f.git("rev-parse", "main")
 	task := f.Tasks[0]
-	finish := pairFinishResponse{Rev: f.Rev, TaskID: task.ID, RequestID: task.Parts[0].Request + 1}
-	merged, err := f.app.tryPairAutoMerge(t.Context(), repo, finish, "feat/one", sha)
+	finish := transaction.PairFinishResponse{Rev: f.Rev, TaskID: task.ID, RequestID: task.Parts[0].Request + 1}
+	merged, err := f.app.mergeService().TryPairAutoMerge(t.Context(), repo, finish, "feat/one", sha)
 	if merged || !errors.Is(err, stale) || f.git("rev-parse", "main") != base {
 		t.Fatalf("expected stale pair request and unchanged main, got merged=%v err=%v", merged, err)
 	}

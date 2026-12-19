@@ -75,8 +75,8 @@ func TestEnsurePostgresRunningCrashRecoveryOnLocalPG17(t *testing.T) {
 }
 
 func TestCleanOrphanedWorktreeIndexLocks(t *testing.T) {
-	origCheck := gitActiveProcessCheckFn
-	t.Cleanup(func() { gitActiveProcessCheckFn = origCheck })
+	origCheck := pgops.GitActiveProcessCheckFn
+	t.Cleanup(func() { pgops.GitActiveProcessCheckFn = origCheck })
 
 	repo := t.TempDir()
 	startTime := time.Now().Add(-10 * time.Second)
@@ -113,13 +113,13 @@ func TestCleanOrphanedWorktreeIndexLocks(t *testing.T) {
 	runnerLock := setupWT("runner-vrn-4-r1", filepath.Join(".worktrees", "runner-vrn-4-r1"), oldTime)
 	userLock := setupWT("user-feature", filepath.Join("..", "user-feature"), oldTime)
 
-	gitActiveProcessCheckFn = func(wtPath, lockPath, entryName string) bool {
+	pgops.GitActiveProcessCheckFn = func(wtPath, lockPath, entryName string) bool {
 		return entryName == "coord-vrn-2-r1"
 	}
 
-	removed, err := cleanOrphanedWorktreeIndexLocks([]string{repo}, startTime)
+	removed, err := pgops.CleanOrphanedWorktreeIndexLocks([]string{repo}, startTime)
 	if err != nil {
-		t.Fatalf("cleanOrphanedWorktreeIndexLocks: %v", err)
+		t.Fatalf("pgops.CleanOrphanedWorktreeIndexLocks: %v", err)
 	}
 	if len(removed) != 1 || removed[0] != orphanLock {
 		t.Fatalf("expected only %s removed, got %v", orphanLock, removed)

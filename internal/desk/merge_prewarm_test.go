@@ -78,16 +78,16 @@ func TestMergePrewarmEventDrivenAfterApproveNotOnRead(t *testing.T) {
 
 	waitCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	for f.app.mergePrewarmCompletedCount() == 0 {
-		if err := f.app.waitMergePrewarmIdle(waitCtx); err != nil {
+	for f.app.mergeService().MergePrewarmCompletedCount() == 0 {
+		if err := f.app.mergeService().WaitMergePrewarmIdle(waitCtx); err != nil {
 			t.Fatalf("timed out waiting for prewarm: %v", err)
 		}
-		if f.app.mergePrewarmCompletedCount() > 0 {
+		if f.app.mergeService().MergePrewarmCompletedCount() > 0 {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if err := f.app.waitMergePrewarmIdle(waitCtx); err != nil {
+	if err := f.app.mergeService().WaitMergePrewarmIdle(waitCtx); err != nil {
 		t.Fatalf("waitMergePrewarmIdle: %v", err)
 	}
 
@@ -135,7 +135,7 @@ func TestMergePrewarmAfterMergeWarmsRemainingBranch(t *testing.T) {
 
 	// Drain any pre-warm triggered during setup approvals before installing the post-merge eval logger.
 	setupWaitCtx, setupCancel := context.WithTimeout(t.Context(), 10*time.Second)
-	if err := f.app.waitMergePrewarmIdle(setupWaitCtx); err != nil {
+	if err := f.app.mergeService().WaitMergePrewarmIdle(setupWaitCtx); err != nil {
 		setupCancel()
 		t.Fatal(err)
 	}
@@ -149,7 +149,7 @@ func TestMergePrewarmAfterMergeWarmsRemainingBranch(t *testing.T) {
 
 	// Merge feat/m1 (fast-forward onto baseMain). Main advances to sha1, so feat/m2 becomes diverged (three_way).
 	f.read(t)
-	beforeCount := f.app.mergePrewarmCompletedCount()
+	beforeCount := f.app.mergeService().MergePrewarmCompletedCount()
 	rec := f.merge(t, map[string]any{
 		"rev":        f.Rev,
 		"repo":       f.app.project,
@@ -165,16 +165,16 @@ func TestMergePrewarmAfterMergeWarmsRemainingBranch(t *testing.T) {
 
 	waitCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	for f.app.mergePrewarmCompletedCount() <= beforeCount {
-		if err := f.app.waitMergePrewarmIdle(waitCtx); err != nil {
+	for f.app.mergeService().MergePrewarmCompletedCount() <= beforeCount {
+		if err := f.app.mergeService().WaitMergePrewarmIdle(waitCtx); err != nil {
 			t.Fatalf("timed out waiting for post-merge prewarm: %v", err)
 		}
-		if f.app.mergePrewarmCompletedCount() > beforeCount {
+		if f.app.mergeService().MergePrewarmCompletedCount() > beforeCount {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if err := f.app.waitMergePrewarmIdle(waitCtx); err != nil {
+	if err := f.app.mergeService().WaitMergePrewarmIdle(waitCtx); err != nil {
 		t.Fatal(err)
 	}
 
@@ -221,7 +221,7 @@ func TestMergePrewarmStopsCleanlyOnClose(t *testing.T) {
 	started := filepath.Join(t.TempDir(), "slow-started")
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"touch '`+started+`' && exec sleep 30"}`)
 
-	f.app.triggerMergePrewarm("test", "")
+	f.app.mergeService().TriggerMergePrewarm("test", "")
 	deadline := time.Now().Add(10 * time.Second)
 	for {
 		if _, err := os.Stat(started); err == nil {
@@ -239,7 +239,7 @@ func TestMergePrewarmStopsCleanlyOnClose(t *testing.T) {
 		t.Fatalf("merges.close() took too long to cancel prewarm: %v", elapsed)
 	}
 	// Triggering after close must be a safe no-op.
-	f.app.triggerMergePrewarm("after_close", "")
+	f.app.mergeService().TriggerMergePrewarm("after_close", "")
 	req := httptest.NewRequest(http.MethodGet, origin+"/api/revision", nil)
 	_ = req
 }
@@ -255,7 +255,7 @@ func TestMergePrewarmAppliesDerivedArtifactsAndSkipsBrokenPolicy(t *testing.T) {
 	_, sha2, _ := f.acceptOnWorktree(t, "pw derived 2", "feat/pwd2", "src/p2.txt", "p2\n", baseMain)
 
 	waitSetup, cancelSetup := context.WithTimeout(t.Context(), 10*time.Second)
-	_ = f.app.waitMergePrewarmIdle(waitSetup)
+	_ = f.app.mergeService().WaitMergePrewarmIdle(waitSetup)
 	cancelSetup()
 
 	git("switch", "main")
@@ -277,20 +277,20 @@ func TestMergePrewarmAppliesDerivedArtifactsAndSkipsBrokenPolicy(t *testing.T) {
 		},
 	})
 
-	before := f.app.mergePrewarmCompletedCount()
-	f.app.triggerMergePrewarm("derived_test", "")
+	before := f.app.mergeService().MergePrewarmCompletedCount()
+	f.app.mergeService().TriggerMergePrewarm("derived_test", "")
 	waitCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	for f.app.mergePrewarmCompletedCount() <= before {
-		if err := f.app.waitMergePrewarmIdle(waitCtx); err != nil {
+	for f.app.mergeService().MergePrewarmCompletedCount() <= before {
+		if err := f.app.mergeService().WaitMergePrewarmIdle(waitCtx); err != nil {
 			t.Fatalf("timed out waiting for derived prewarm: %v", err)
 		}
-		if f.app.mergePrewarmCompletedCount() > before {
+		if f.app.mergeService().MergePrewarmCompletedCount() > before {
 			break
 		}
 		time.Sleep(15 * time.Millisecond)
 	}
-	if err := f.app.waitMergePrewarmIdle(waitCtx); err != nil {
+	if err := f.app.mergeService().WaitMergePrewarmIdle(waitCtx); err != nil {
 		t.Fatal(err)
 	}
 

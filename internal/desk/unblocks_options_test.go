@@ -3,18 +3,19 @@ package desk
 import (
 	"encoding/json"
 	"testing"
+	"vernier/internal/desk/orchestration/mail"
 
 	"github.com/google/go-cmp/cmp"
 )
 
 func TestUnblocksOptionReasons(t *testing.T) {
-	snap := unblockSnapshot{
-		Tasks: []unblockTask{
+	snap := mail.UnblockSnapshot{
+		Tasks: []mail.UnblockTask{
 			{ID: "a", Kind: "work", Number: 20},
 			{ID: "b", Kind: "work", Number: 3},
 			{ID: "c", Kind: "work", Number: 1},
 		},
-		Letters: []unblockLetter{
+		Letters: []mail.UnblockLetter{
 			{ID: 1, Task: "a", Options: []string{"one", "two"}, Impacts: []QuestionImpact{
 				{Task: "a", Option: "two", Reason: "alternate"},
 				{Task: "a", Reason: "common"},
@@ -28,7 +29,7 @@ func TestUnblocksOptionReasons(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := computeUnblocks(data)
+	got := mail.ComputeUnblocks(data)
 	first := []UnblockedTask{
 		{Task: "VRN-3", TaskID: "b", Reason: "Ждёт ответа на уточнение"},
 		{Task: "VRN-20", TaskID: "a", Reason: "common"},
@@ -47,7 +48,7 @@ func TestUnblocksOptionReasons(t *testing.T) {
 }
 
 func TestUnblocksOptionUnion(t *testing.T) {
-	got := computeUnblocks(json.RawMessage(`{
+	got := mail.ComputeUnblocks(json.RawMessage(`{
   "tasks":[{"id":"a","kind":"work","number":4},{"id":"b","kind":"work","number":4}],
   "letters":[{"id":7,"task":"b","options":["one","two"],"impacts":[
    {"task":"b","option":"one"},{"task":"a","option":"two"}

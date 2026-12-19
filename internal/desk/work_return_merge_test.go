@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/eval"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
@@ -75,11 +76,11 @@ func acceptWithRequiredScenario(t *testing.T, f *mergeFixture, scenario string) 
 	if err != nil || !report.Passed || report.TreeSHA != treeSHA {
 		t.Fatalf("evaluate work tree: %+v, %v", report, err)
 	}
-	f.postCheckOutcome(t, checkOutcomeRequest{
+	f.postCheckOutcome(t, transaction.CheckOutcomeRequest{
 		Rev: f.Rev, Run: run, Plan: 1, Task: taskID, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: start.Branch, SHA: sha, TreeSHA: treeSHA,
 		Source: "evaluate",
-		Checks: []checkOutcomeItem{{CheckKey: "eval-1", Passed: true, ExitCode: 0, DurationMS: 10, EvidenceRef: "sha256:" + report.EvidenceSHA256}},
+		Checks: []transaction.CheckOutcomeItem{{CheckKey: "eval-1", Passed: true, ExitCode: 0, DurationMS: 10, EvidenceRef: "sha256:" + report.EvidenceSHA256}},
 	}, 200)
 	ev := []openspec.ScenarioEvidence{{
 		Scenario: scenario,
@@ -257,7 +258,7 @@ func TestSharedCommitNeedsAllCurrentDecisions(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			groups := a.integrations(ctx, data)
+			groups := a.mergeService().Integrations(ctx, data)
 			if len(groups) != 1 || groups[0].SHA != sha {
 				t.Fatal(groups)
 			}

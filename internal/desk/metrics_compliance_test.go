@@ -13,13 +13,13 @@ func TestComplianceMetricsFromDeskDB(t *testing.T) {
 	ctx := t.Context()
 
 	var nilApp *App
-	if got, err := nilApp.metrics().Compliance(ctx, time.Time{}); err != nil || got != (observability.ComplianceMetrics{}) {
+	if got, err := reportsFor(nilApp).Metrics.Compliance(ctx, time.Time{}); err != nil || got != (observability.ComplianceMetrics{}) {
 		t.Fatalf("nil app computeComplianceMetrics = %+v, err=%v", got, err)
 	}
 
 	pool, _ := initTempPGPool(t, "ctx-compliance-")
 	app := &App{db: pool, project: "vernier-test"}
-	if _, err := app.migrate(ctx); err != nil {
+	if _, err := migrationsFor(app).migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 
@@ -99,7 +99,7 @@ func TestComplianceMetricsFromDeskDB(t *testing.T) {
 	_ = run1b
 	_ = run2a
 
-	got, err := app.metrics().Compliance(ctx, now.Add(-24*time.Hour))
+	got, err := reportsFor(app).Metrics.Compliance(ctx, now.Add(-24*time.Hour))
 	if err != nil {
 		t.Fatalf("computeComplianceMetrics: %v", err)
 	}

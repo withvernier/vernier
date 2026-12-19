@@ -17,6 +17,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/locale"
+	"vernier/internal/desk/transaction"
 )
 
 const (
@@ -232,7 +233,7 @@ func taskPrefix(num int) string {
 	return "Vernier"
 }
 
-func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res actionResult, rev int64) *NotifyEvent {
+func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction.Result, rev int64) *NotifyEvent {
 	loc := locale.FromContext(ctx)
 	switch c.Action {
 	case "ask":

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
 )
@@ -119,7 +120,7 @@ func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 	// 2. Operator starts pair session atomically.
-	startRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+	startRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 		Title:   "Fast fix",
 		Paths:   []string{"notes"},
 		Root:    wt,
@@ -130,7 +131,7 @@ func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 	if startRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/pair/start = HTTP %d: %s", startRec.Code, startRec.Body.String())
 	}
-	var started pairStartResponse
+	var started transaction.PairStartResponse
 	if err := json.Unmarshal(startRec.Body.Bytes(), &started); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +157,7 @@ func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 
 	// 3. Overlapping path on a second pair session MUST be rejected.
 	wt2, base2 := addTestWorktree(t, repo.Path, "pair/overlap")
-	overlapRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+	overlapRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 		Title:   "Overlap",
 		Paths:   []string{"notes/sub.txt"},
 		Root:    wt2,
@@ -169,7 +170,7 @@ func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 
 	// 4. Commit a clean low-risk doc file inside allowed_paths and finish with auto_merge=true.
 	sha := commitFileInWorktree(t, wt, "notes/readme.md", "pair note\n", "docs: pair note")
-	finRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", pairFinishRequest{
+	finRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID:        started.RunID,
 		SHA:          sha,
 		Summary:      "Updated pair note",
@@ -179,7 +180,7 @@ func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 	if finRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/pair/finish = HTTP %d: %s", finRec.Code, finRec.Body.String())
 	}
-	var finished pairFinishResponse
+	var finished transaction.PairFinishResponse
 	if err := json.Unmarshal(finRec.Body.Bytes(), &finished); err != nil {
 		t.Fatal(err)
 	}
@@ -205,17 +206,17 @@ func TestPairFinishEscalationTaintScopeAndAbort(t *testing.T) {
 
 	// A. Out-of-scope commit rejected (ADR-0003) + Tainted pair run rejected with 403 + Abort works.
 	wtA, baseA := addTestWorktree(t, repo.Path, "pair/scope")
-	recA := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+	recA := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 		Title: "Scope check", Paths: []string{"allowed/"}, Root: wtA, Branch: "pair/scope", BaseSHA: baseA,
 	}, opAuth)
 	if recA.Code != http.StatusOK {
 		t.Fatalf("start A: %d %s", recA.Code, recA.Body.String())
 	}
-	var sA pairStartResponse
+	var sA transaction.PairStartResponse
 	_ = json.Unmarshal(recA.Body.Bytes(), &sA)
 
 	badSHA := commitFileInWorktree(t, wtA, "forbidden/x.txt", "nope\n", "bad: out of scope")
-	outScopeRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", pairFinishRequest{
+	outScopeRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID: sA.RunID, SHA: badSHA, Summary: "out of scope", ChecksPassed: true,
 	}, opAuth)
 	if outScopeRec.Code != http.StatusBadRequest {
@@ -228,7 +229,7 @@ func TestPairFinishEscalationTaintScopeAndAbort(t *testing.T) {
 		Action: "taint_run", Task: sA.TaskID, Run: sA.RunID,
 		TrustLevel: string(security.TrustUntrustedExternal), TaintSource: "mail:evil.eml",
 	}, http.StatusOK)
-	taintRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", pairFinishRequest{
+	taintRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID: sA.RunID, SHA: badSHA, Summary: "tainted", ChecksPassed: true,
 	}, opAuth)
 	if taintRec.Code != http.StatusForbidden || !strings.Contains(taintRec.Body.String(), "Endorsed") {
@@ -236,7 +237,7 @@ func TestPairFinishEscalationTaintScopeAndAbort(t *testing.T) {
 	}
 
 	// Abort sA cleanly.
-	abortRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", pairAbortRequest{RunID: sA.RunID}, opAuth)
+	abortRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", transaction.PairAbortRequest{RunID: sA.RunID}, opAuth)
 	if abortRec.Code != http.StatusOK {
 		t.Fatalf("POST /api/pair/abort = HTTP %d: %s", abortRec.Code, abortRec.Body.String())
 	}
@@ -247,23 +248,23 @@ func TestPairFinishEscalationTaintScopeAndAbort(t *testing.T) {
 
 	// B. Escalation on protected contract file (docs/adr/) leaves review_request pending!
 	wtB, baseB := addTestWorktree(t, repo.Path, "pair/contract")
-	recB := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+	recB := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 		Title: "ADR touch", Paths: []string{"docs/adr/"}, Root: wtB, Branch: "pair/contract", BaseSHA: baseB,
 	}, opAuth)
 	if recB.Code != http.StatusOK {
 		t.Fatalf("start B: %d %s", recB.Code, recB.Body.String())
 	}
-	var sB pairStartResponse
+	var sB transaction.PairStartResponse
 	_ = json.Unmarshal(recB.Body.Bytes(), &sB)
 
 	shaB := commitFileInWorktree(t, wtB, "docs/adr/ADR-9999.md", "# ADR\n", "docs: add ADR")
-	finB := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", pairFinishRequest{
+	finB := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID: sB.RunID, SHA: shaB, Summary: "ADR edit", ChecksPassed: true,
 	}, opAuth)
 	if finB.Code != http.StatusOK {
 		t.Fatalf("finish B: %d %s", finB.Code, finB.Body.String())
 	}
-	var resB pairFinishResponse
+	var resB transaction.PairFinishResponse
 	_ = json.Unmarshal(finB.Body.Bytes(), &resB)
 	if resB.Status != "escalated" || resB.ReadyToMerge || len(resB.EscalationReasons) == 0 {
 		t.Fatalf("expected escalated for docs/adr/, got %+v", resB)
@@ -280,24 +281,24 @@ func TestPairFinishEscalationTaintScopeAndAbort(t *testing.T) {
 func assertPairEscalatesOnRiskAndWeakening(t *testing.T, repo gitcheck.Repository, f *projectFixture, opAuth func(r *http.Request)) {
 	t.Helper()
 	wtC, baseC := addTestWorktree(t, repo.Path, "pair/bigdiff")
-	recC := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+	recC := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 		Title: "Big diff", Paths: []string{"big/"}, Root: wtC, Branch: "pair/bigdiff", BaseSHA: baseC,
 	}, opAuth)
 	if recC.Code != http.StatusOK {
 		t.Fatalf("start C: %d %s", recC.Code, recC.Body.String())
 	}
-	var sC pairStartResponse
+	var sC transaction.PairStartResponse
 	_ = json.Unmarshal(recC.Body.Bytes(), &sC)
 
 	bigBody := strings.Repeat("line\n", 420)
 	shaC := commitFileInWorktree(t, wtC, "big/data.txt", bigBody, "feat: big file")
-	finC := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", pairFinishRequest{
+	finC := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID: sC.RunID, SHA: shaC, Summary: "Big file", ChecksPassed: false,
 	}, opAuth)
 	if finC.Code != http.StatusOK {
 		t.Fatalf("finish C: %d %s", finC.Code, finC.Body.String())
 	}
-	var resC pairFinishResponse
+	var resC transaction.PairFinishResponse
 	_ = json.Unmarshal(finC.Body.Bytes(), &resC)
 	if resC.Status != "escalated" || len(resC.EscalationReasons) < 2 {
 		t.Fatalf("expected escalated with >=2 reasons (lines>400 + checks_passed=false), got %+v", resC)
@@ -308,23 +309,23 @@ func assertPairEscalatesOnRiskAndWeakening(t *testing.T, repo gitcheck.Repositor
 	gitInDir(t, repo.Path, "switch", "main")
 	commitFileInWorktree(t, repo.Path, "pkg/sample_test.go", "package pkg\nimport \"testing\"\nfunc TestSample(t *testing.T) {\n\tif 1 != 1 { t.Fatal(\"boom\") }\n}\n", "test: baseline")
 	wtD, baseD := addTestWorktree(t, repo.Path, "pair/testguard")
-	recD := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+	recD := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 		Title: "Weaken test", Paths: []string{"pkg/"}, Root: wtD, Branch: "pair/testguard", BaseSHA: baseD,
 	}, opAuth)
 	if recD.Code != http.StatusOK {
 		t.Fatalf("start D: %d %s", recD.Code, recD.Body.String())
 	}
-	var sD pairStartResponse
+	var sD transaction.PairStartResponse
 	_ = json.Unmarshal(recD.Body.Bytes(), &sD)
 
 	shaD := commitFileInWorktree(t, wtD, "pkg/sample_test.go", "package pkg\nimport \"testing\"\nfunc TestSample(t *testing.T) {\n\tt.Skip(\"skipping\")\n}\n", "test: weaken")
-	finD := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", pairFinishRequest{
+	finD := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID: sD.RunID, SHA: shaD, Summary: "Skipped test", ChecksPassed: true,
 	}, opAuth)
 	if finD.Code != http.StatusOK {
 		t.Fatalf("finish D: %d %s", finD.Code, finD.Body.String())
 	}
-	var resD pairFinishResponse
+	var resD transaction.PairFinishResponse
 	_ = json.Unmarshal(finD.Body.Bytes(), &resD)
 	if resD.Status != "escalated" || len(resD.EscalationReasons) == 0 {
 		t.Fatalf("expected escalated on test-guard failure, got %+v", resD)
@@ -362,23 +363,23 @@ rules:
 
 	// 1. Tightened pair_max_lines=15 escalates a 20-line change with profile & level.
 	wt1, base1 := addTestWorktree(t, repo.Path, "pair/policy-lines")
-	rec1 := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+	rec1 := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 		Title: "Lines limit", Paths: []string{"notes/"}, Root: wt1, Branch: "pair/policy-lines", BaseSHA: base1,
 	}, opAuth)
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("start 1: %d %s", rec1.Code, rec1.Body.String())
 	}
-	var s1 pairStartResponse
+	var s1 transaction.PairStartResponse
 	_ = json.Unmarshal(rec1.Body.Bytes(), &s1)
 
 	sha1 := commitFileInWorktree(t, wt1, "notes/over.md", strings.Repeat("line\n", 20), "docs: 20 lines")
-	fin1 := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", pairFinishRequest{
+	fin1 := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID: s1.RunID, SHA: sha1, Summary: "Over pair_max_lines", ChecksPassed: true,
 	}, opAuth)
 	if fin1.Code != http.StatusOK {
 		t.Fatalf("finish 1: %d %s", fin1.Code, fin1.Body.String())
 	}
-	var res1 pairFinishResponse
+	var res1 transaction.PairFinishResponse
 	_ = json.Unmarshal(fin1.Body.Bytes(), &res1)
 	if res1.Status != "escalated" || res1.PolicyProfile != reviewpolicy.StrictPolicyProfile || res1.EscalationLevel == "" {
 		t.Fatalf("expected escalated with strict profile, got %+v", res1)
@@ -392,23 +393,23 @@ rules:
 		t.Fatal(err)
 	}
 	wt2, base2 := addTestWorktree(t, repo.Path, "pair/policy-bad")
-	rec2 := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+	rec2 := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 		Title: "Bad policy", Paths: []string{"small/"}, Root: wt2, Branch: "pair/policy-bad", BaseSHA: base2,
 	}, opAuth)
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("start 2: %d %s", rec2.Code, rec2.Body.String())
 	}
-	var s2 pairStartResponse
+	var s2 transaction.PairStartResponse
 	_ = json.Unmarshal(rec2.Body.Bytes(), &s2)
 
 	sha2 := commitFileInWorktree(t, wt2, "small/tiny.md", "ok\n", "docs: tiny")
-	fin2 := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", pairFinishRequest{
+	fin2 := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 		RunID: s2.RunID, SHA: sha2, Summary: "Tiny", ChecksPassed: true,
 	}, opAuth)
 	if fin2.Code != http.StatusOK {
 		t.Fatalf("finish 2: %d %s", fin2.Code, fin2.Body.String())
 	}
-	var res2 pairFinishResponse
+	var res2 transaction.PairFinishResponse
 	_ = json.Unmarshal(fin2.Body.Bytes(), &res2)
 	if res2.Status != "escalated" || res2.PolicyProfile != reviewpolicy.FailClosedPolicyProfile || res2.EscalationLevel != "A3" {
 		t.Fatalf("corrupt policy must fail-closed to A3, got %+v", res2)
@@ -440,8 +441,8 @@ func TestPairStartVsStartRunScopeRace(t *testing.T) {
 	gate := make(chan struct{})
 	var wg sync.WaitGroup
 	var startCode, pairCode int
-	var pairResp pairStartResponse
-	var startRes actionResult
+	var pairResp transaction.PairStartResponse
+	var startRes transaction.Result
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
@@ -456,7 +457,7 @@ func TestPairStartVsStartRunScopeRace(t *testing.T) {
 	go func() {
 		defer wg.Done()
 		<-gate
-		rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+		rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 			Title: "Pair race", Paths: []string{"shared/"}, Root: wtPair, Branch: "pair/race-start", BaseSHA: basePair, Holder: "op-race",
 		}, opAuth)
 		pairCode = rec.Code
@@ -475,11 +476,11 @@ func TestPairStartVsStartRunScopeRace(t *testing.T) {
 	if got := readItemRev(pairResp.TaskID); got != pairResp.Rev {
 		t.Fatalf("pairStart updated_rev=%d, want %d", got, pairResp.Rev)
 	}
-	abRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", pairAbortRequest{RunID: pairResp.RunID}, opAuth)
+	abRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", transaction.PairAbortRequest{RunID: pairResp.RunID}, opAuth)
 	if abRec.Code != http.StatusOK {
 		t.Fatalf("pairAbort: %d %s", abRec.Code, abRec.Body.String())
 	}
-	var ab pairAbortResponse
+	var ab transaction.PairAbortResponse
 	_ = json.Unmarshal(abRec.Body.Bytes(), &ab)
 	if got := readItemRev(ab.TaskID); got != ab.Rev {
 		t.Fatalf("pairAbort updated_rev=%d, want %d", got, ab.Rev)
@@ -505,13 +506,13 @@ func TestPairFinishCheckOutcomeTaintNoDeadlock(t *testing.T) {
 	for i := range 3 {
 		branch := fmt.Sprintf("pair/concurrent-%d", i)
 		wt, base := addTestWorktree(t, repo.Path, branch)
-		sRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
+		sRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", transaction.PairStartRequest{
 			Title: fmt.Sprintf("Concurrent %d", i), Paths: []string{fmt.Sprintf("p%d/", i)}, Root: wt, Branch: branch, BaseSHA: base,
 		}, opAuth)
 		if sRec.Code != http.StatusOK {
 			t.Fatalf("pairStart %d: %d %s", i, sRec.Code, sRec.Body.String())
 		}
-		var s pairStartResponse
+		var s transaction.PairStartResponse
 		_ = json.Unmarshal(sRec.Body.Bytes(), &s)
 		if got := readItemRev(s.TaskID); got != s.Rev {
 			t.Fatalf("pairStart %d updated_rev=%d, want %d", i, got, s.Rev)
@@ -525,7 +526,7 @@ func TestPairFinishCheckOutcomeTaintNoDeadlock(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-cGate
-			rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", pairFinishRequest{
+			rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/finish", transaction.PairFinishRequest{
 				RunID: s.RunID, SHA: sha, Summary: "finish", ChecksPassed: true,
 			}, opAuth)
 			codes[0], finBody = rec.Code, rec.Body.Bytes()
@@ -533,10 +534,10 @@ func TestPairFinishCheckOutcomeTaintNoDeadlock(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-cGate
-			rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/check-outcome", checkOutcomeRequest{
+			rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/check-outcome", transaction.CheckOutcomeRequest{
 				Rev: s.Rev, Run: s.RunID, Plan: 1, Task: s.TaskID, Part: "R1",
 				Repo: repo.Key, Root: wt, Branch: branch, SHA: sha, Holder: "operator",
-				Checks: []checkOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, EvidenceRef: "sha256:1111"}},
+				Checks: []transaction.CheckOutcomeItem{{CheckKey: "unit", Passed: true, ExitCode: 0, EvidenceRef: "sha256:1111"}},
 			}, opAuth)
 			codes[1] = rec.Code
 		}()
@@ -557,13 +558,13 @@ func TestPairFinishCheckOutcomeTaintNoDeadlock(t *testing.T) {
 			}
 		}
 		if codes[0] == http.StatusOK {
-			var fin pairFinishResponse
+			var fin transaction.PairFinishResponse
 			_ = json.Unmarshal(finBody, &fin)
 			if got := readItemRev(s.TaskID); got < fin.Rev {
 				t.Fatalf("pairFinish %d updated_rev=%d < fin.Rev=%d", i, got, fin.Rev)
 			}
 		} else {
-			_ = doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", pairAbortRequest{RunID: s.RunID}, opAuth)
+			_ = doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/abort", transaction.PairAbortRequest{RunID: s.RunID}, opAuth)
 		}
 	}
 }

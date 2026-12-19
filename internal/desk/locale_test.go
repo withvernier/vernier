@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"vernier/internal/desk/locale"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/i18n"
 )
 
@@ -129,7 +130,7 @@ func TestLocaleDeskMessagesAndNotifyEvents(t *testing.T) {
 	cases := []struct {
 		name      string
 		cmd       Command
-		res       actionResult
+		res       transaction.Result
 		wantLevel string
 		wantKey   string
 		wantEN    string
@@ -138,7 +139,7 @@ func TestLocaleDeskMessagesAndNotifyEvents(t *testing.T) {
 		{
 			name:      "ask",
 			cmd:       Command{Action: "ask", Title: "Choose format"},
-			res:       actionResult{Letter: 10},
+			res:       transaction.Result{Letter: 10},
 			wantLevel: NotifyLevelL1,
 			wantKey:   "msg-10",
 			wantEN:    "Vernier · L1 Clarification",
@@ -147,7 +148,7 @@ func TestLocaleDeskMessagesAndNotifyEvents(t *testing.T) {
 		{
 			name:      "critical with part",
 			cmd:       Command{Action: "critical", Part: "R2", Change: "Schema change"},
-			res:       actionResult{Letter: 11},
+			res:       transaction.Result{Letter: 11},
 			wantLevel: NotifyLevelL3,
 			wantKey:   "msg-11",
 			wantEN:    "Vernier · L3 Change R2",
@@ -156,7 +157,7 @@ func TestLocaleDeskMessagesAndNotifyEvents(t *testing.T) {
 		{
 			name:      "plan",
 			cmd:       Command{Action: "plan", Rows: []Criteria{{Text: "Implement R1"}}},
-			res:       actionResult{Request: 20},
+			res:       transaction.Result{Request: 20},
 			wantLevel: NotifyLevelL2,
 			wantKey:   "review-20",
 			wantEN:    "Vernier · L2 New plan",
@@ -165,7 +166,7 @@ func TestLocaleDeskMessagesAndNotifyEvents(t *testing.T) {
 		{
 			name:      "submit with part",
 			cmd:       Command{Action: "submit", Part: "R2", Body: "Done"},
-			res:       actionResult{Request: 21},
+			res:       transaction.Result{Request: 21},
 			wantLevel: NotifyLevelL2,
 			wantKey:   "review-21",
 			wantEN:    "Vernier · L2 Result R2",
@@ -174,7 +175,7 @@ func TestLocaleDeskMessagesAndNotifyEvents(t *testing.T) {
 		{
 			name:      "receive proposal",
 			cmd:       Command{Action: "receive", Title: "Proposal"},
-			res:       actionResult{Letter: 12},
+			res:       transaction.Result{Letter: 12},
 			wantLevel: NotifyLevelL2,
 			wantKey:   "msg-12",
 			wantEN:    "Vernier · L2 New proposal",
@@ -206,7 +207,7 @@ func TestLocaleDeskMessagesAndNotifyEvents(t *testing.T) {
 
 	// Verify VRN_LANG env fallback when context has no explicit locale.
 	t.Setenv("VRN_LANG", "ru")
-	envEv := buildNotifyEvent(context.Background(), nil, Command{Action: "receive", Title: "Prop"}, actionResult{Letter: 99}, 7)
+	envEv := buildNotifyEvent(context.Background(), nil, Command{Action: "receive", Title: "Prop"}, transaction.Result{Letter: 99}, 7)
 	if envEv == nil || envEv.Title != "Vernier · L2 Новое предложение" {
 		t.Fatalf("VRN_LANG=ru notify event = %+v", envEv)
 	}

@@ -11,14 +11,15 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/commands"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
-
-type gitDiffResponse = knowledge.GitDiffResponse
 
 type gitStatusResponse struct {
 	Target   string            `json:"target"`
@@ -56,55 +57,55 @@ type gitStatusOutput struct {
 
 type mergeInput struct {
 	Actor string `header:"X-VRN-Actor"`
-	Body  mergeRequest
+	Body  integration.MergeRequest
 }
 
 type mergeOutput struct {
-	Body mergeResponse
+	Body integration.MergeResponse
 }
 
 type mergeBatchInput struct {
 	Actor string `header:"X-VRN-Actor"`
-	Body  mergeBatchRequest
+	Body  integration.MergeBatchRequest
 }
 
 type mergeBatchOutput struct {
-	Body mergeBatchResponse
+	Body integration.MergeBatchResponse
 }
 
 type decideBatchInput struct {
 	Actor string `header:"X-VRN-Actor"`
-	Body  decideBatchRequest
+	Body  transaction.DecideBatchRequest
 }
 
 type decideBatchOutput struct {
-	Body decideBatchResponse
+	Body transaction.DecideBatchResponse
 }
 
 type checkWriteInput struct {
-	Body writeRequest
+	Body transaction.WriteRequest
 }
 
 type checkWriteOutput struct {
-	Body checkWriteResponse
+	Body transaction.CheckWriteResponse
 }
 
 type checkOutcomeInput struct {
-	Body checkOutcomeRequest
+	Body transaction.CheckOutcomeRequest
 }
 
 type checkOutcomeOutput struct {
-	Body checkOutcomeResponse
+	Body transaction.CheckOutcomeResponse
 }
 
-func (a *App) registerWorkAPI(api huma.API) {
-	a.registerWorkReadAPI(api)
-	a.registerWorkMutationAPI(api)
-	a.registerBatchWorkAPI(api)
-	a.ensureMergePrewarmListener()
+func registerWorkAPI(a *App, api huma.API) {
+	registerWorkReadAPI(a, api)
+	registerWorkMutationAPI(a, api)
+	registerBatchWorkAPI(a, api)
+	a.mergeService().EnsureMergePrewarmListener()
 }
 
-func (a *App) registerGitDiffAPI(api huma.API) {
+func registerGitDiffAPI(a *App, api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "get-git-diff",
 		Method:      http.MethodGet,
@@ -124,7 +125,7 @@ func (a *App) registerGitDiffAPI(api huma.API) {
 	})
 }
 
-func (a *App) registerWorkReadAPI(api huma.API) {
+func registerWorkReadAPI(a *App, api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "get-knowledge",
 		Method:      http.MethodGet,
@@ -137,7 +138,7 @@ func (a *App) registerWorkReadAPI(api huma.API) {
 			http.StatusServiceUnavailable,
 		},
 	}, func(ctx context.Context, _ *struct{}) (*knowledgeOutput, error) {
-		resp, err := a.readKnowledge(ctx)
+		resp, err := a.search().ReadKnowledge(ctx)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -157,7 +158,7 @@ func (a *App) registerWorkReadAPI(api huma.API) {
 			http.StatusServiceUnavailable,
 		},
 	}, func(ctx context.Context, in *knowledgeDocInput) (*knowledgeDocOutput, error) {
-		resp, err := a.readKnowledgeDoc(ctx, in.Path, in.URI)
+		resp, err := a.search().ReadKnowledgeDoc(ctx, in.Path, in.URI)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -192,7 +193,7 @@ func (a *App) registerWorkReadAPI(api huma.API) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *gitStatusInput) (*gitStatusOutput, error) {
-		resp, err := a.readGitStatus(ctx, in.SHA)
+		resp, err := readGitStatus(a, ctx, in.SHA)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -200,7 +201,7 @@ func (a *App) registerWorkReadAPI(api huma.API) {
 	})
 }
 
-func (a *App) registerWorkMutationAPI(api huma.API) {
+func registerWorkMutationAPI(a *App, api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID:  "post-git-merge",
 		Method:       http.MethodPost,
@@ -221,7 +222,7 @@ func (a *App) registerWorkMutationAPI(api huma.API) {
 		}
 		const cmdActor = "developer"
 		if in.Body.Background {
-			resp, err := a.queueMerge(ctx, cmdActor, in.Body)
+			resp, err := a.mergeService().QueueMerge(ctx, cmdActor, in.Body)
 			if err != nil {
 				return nil, mapAPIError(err)
 			}
@@ -230,8 +231,8 @@ func (a *App) registerWorkMutationAPI(api huma.API) {
 		cmdID := in.Body.CommandID
 		hashPayload := in.Body
 		hashPayload.CommandID = ""
-		resp, err := executeIdempotent(ctx, a, cmdActor, "git_merge", cmdID, hashPayload, func() (mergeResponse, bool, error) {
-			res, err := a.mergeFromMail(ctx, in.Body)
+		resp, err := commands.ExecuteIdempotent(ctx, commandsFor(a), cmdActor, "git_merge", cmdID, hashPayload, func() (integration.MergeResponse, bool, error) {
+			res, err := a.mergeService().MergeFromMail(ctx, in.Body)
 			return res, res.Merged, err
 		})
 		if err != nil {
@@ -254,7 +255,7 @@ func (a *App) registerWorkMutationAPI(api huma.API) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *checkWriteInput) (*checkWriteOutput, error) {
-		resp, err := a.checkWrite(ctx, in.Body)
+		resp, err := a.transactions().CheckWrite(ctx, in.Body)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -275,7 +276,7 @@ func (a *App) registerWorkMutationAPI(api huma.API) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *checkOutcomeInput) (*checkOutcomeOutput, error) {
-		resp, err := a.executeRecordCheckOutcome(ctx, in.Body)
+		resp, err := a.transactions().ExecuteRecordCheckOutcome(ctx, in.Body)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -283,7 +284,7 @@ func (a *App) registerWorkMutationAPI(api huma.API) {
 	})
 }
 
-func (a *App) registerBatchWorkAPI(api huma.API) {
+func registerBatchWorkAPI(a *App, api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID:  "post-git-merge-batch",
 		Method:       http.MethodPost,
@@ -306,8 +307,8 @@ func (a *App) registerBatchWorkAPI(api huma.API) {
 		cmdID := in.Body.CommandID
 		hashPayload := in.Body
 		hashPayload.CommandID = ""
-		resp, err := executeIdempotent(ctx, a, cmdActor, "git_merge_batch", cmdID, hashPayload, func() (mergeBatchResponse, bool, error) {
-			res, err := a.mergeBatchFromMail(ctx, in.Body)
+		resp, err := commands.ExecuteIdempotent(ctx, commandsFor(a), cmdActor, "git_merge_batch", cmdID, hashPayload, func() (integration.MergeBatchResponse, bool, error) {
+			res, err := a.mergeService().MergeBatchFromMail(ctx, in.Body)
 			return res, res.Merged, err
 		})
 		if err != nil {
@@ -338,8 +339,8 @@ func (a *App) registerBatchWorkAPI(api huma.API) {
 		cmdID := in.Body.CommandID
 		hashPayload := in.Body
 		hashPayload.CommandID = ""
-		resp, err := executeIdempotent(ctx, a, cmdActor, "decide_batch", cmdID, hashPayload, func() (decideBatchResponse, bool, error) {
-			res, err := a.executeDecideBatch(ctx, in.Body)
+		resp, err := commands.ExecuteIdempotent(ctx, commandsFor(a), cmdActor, "decide_batch", cmdID, hashPayload, func() (transaction.DecideBatchResponse, bool, error) {
+			res, err := a.transactions().ExecuteDecideBatch(ctx, in.Body)
 			return res, false, err
 		})
 		if err != nil {
@@ -361,14 +362,14 @@ type planCheckOutput struct {
 	Body gitcheck.PlanCheck
 }
 
-func (a *App) registerPlanCheck(api huma.API) {
+func registerPlanCheck(a *App, api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "check-prepared-commit", Method: http.MethodGet, Path: "/api/plan-check/{id}",
 		Summary: "Compare an explicit commit with one part of the current plan",
 	}, func(ctx context.Context, in *planCheckInput) (*planCheckOutput, error) {
 		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
-		report, err := a.checkPreparedCommit(ctx, in)
+		report, err := checkPreparedCommit(a, ctx, in)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -376,7 +377,7 @@ func (a *App) registerPlanCheck(api huma.API) {
 	})
 }
 
-func (a *App) checkPreparedCommit(ctx context.Context, in *planCheckInput) (gitcheck.PlanCheck, error) {
+func checkPreparedCommit(a *App, ctx context.Context, in *planCheckInput) (gitcheck.PlanCheck, error) {
 	var empty gitcheck.PlanCheck
 	var body string
 	var bundle openspec.Bundle

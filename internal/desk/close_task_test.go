@@ -9,6 +9,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"vernier/internal/desk/transaction"
 )
 
 type closeTaskStateSnapshot struct {
@@ -105,7 +106,7 @@ func TestCloseTaskSupersedeAndAgentForbidden(t *testing.T) {
 	if createMain.Code != http.StatusOK {
 		t.Fatalf("create main task: got %d body=%s", createMain.Code, createMain.Body.String())
 	}
-	var mainOut actionResult
+	var mainOut transaction.Result
 	if err := json.Unmarshal(createMain.Body.Bytes(), &mainOut); err != nil || mainOut.Task == "" {
 		t.Fatalf("decode mainOut: err=%v out=%+v", err, mainOut)
 	}
@@ -119,7 +120,7 @@ func TestCloseTaskSupersedeAndAgentForbidden(t *testing.T) {
 	if createDup.Code != http.StatusOK {
 		t.Fatalf("create dup task: got %d body=%s", createDup.Code, createDup.Body.String())
 	}
-	var dupOut actionResult
+	var dupOut transaction.Result
 	if err := json.Unmarshal(createDup.Body.Bytes(), &dupOut); err != nil || dupOut.Task == "" {
 		t.Fatalf("decode dupOut: err=%v out=%+v", err, dupOut)
 	}
@@ -151,7 +152,7 @@ func TestCloseTaskSupersedeAndAgentForbidden(t *testing.T) {
 	if closeRec.Code != http.StatusOK {
 		t.Fatalf("operator close_task: expected 200, got %d body=%s", closeRec.Code, closeRec.Body.String())
 	}
-	var closeOut actionResult
+	var closeOut transaction.Result
 	if err := json.Unmarshal(closeRec.Body.Bytes(), &closeOut); err != nil {
 		t.Fatalf("decode closeOut: %v", err)
 	}
@@ -203,7 +204,7 @@ func TestCloseTaskSupersedeAndAgentForbidden(t *testing.T) {
 	}
 }
 
-func assertAgentCannotCloseTask(t *testing.T, handler http.Handler, host string, snap closeTaskStateSnapshot, dupOut actionResult, mainKey string) {
+func assertAgentCannotCloseTask(t *testing.T, handler http.Handler, host string, snap closeTaskStateSnapshot, dupOut transaction.Result, mainKey string) {
 	t.Helper()
 	agentRec := doCloseTaskReq(t, handler, host, http.MethodPost, "/api/action", "agent", map[string]any{
 		"action":        "close_task",
@@ -237,7 +238,7 @@ func TestCloseTaskCancelAndValidationErrors(t *testing.T) {
 		if rec.Code != http.StatusOK {
 			t.Fatalf("create %q: got %d body=%s", title, rec.Code, rec.Body.String())
 		}
-		var out actionResult
+		var out transaction.Result
 		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
 			t.Fatalf("decode create: %v", err)
 		}
@@ -340,7 +341,7 @@ func assertInvalidAndCompletedTaskClosesFail(t *testing.T, snap closeTaskStateSn
 		if planRec.Code != http.StatusOK {
 			t.Fatalf("plan comp task: %d %s", planRec.Code, planRec.Body.String())
 		}
-		var planOut actionResult
+		var planOut transaction.Result
 		_ = json.Unmarshal(planRec.Body.Bytes(), &planOut)
 		snap = readCloseTaskState(t, handler, host)
 		if r := doCloseTaskReq(t, handler, host, http.MethodPost, "/api/action", "", map[string]any{
@@ -361,7 +362,7 @@ func assertInvalidAndCompletedTaskClosesFail(t *testing.T, snap closeTaskStateSn
 		if subRec.Code != http.StatusOK {
 			t.Fatalf("submit comp task: %d %s", subRec.Code, subRec.Body.String())
 		}
-		var subOut actionResult
+		var subOut transaction.Result
 		_ = json.Unmarshal(subRec.Body.Bytes(), &subOut)
 		snap = readCloseTaskState(t, handler, host)
 		if r := doCloseTaskReq(t, handler, host, http.MethodPost, "/api/action", "", map[string]any{
@@ -399,7 +400,7 @@ func assertActiveRunCannotCloseAndUUIDCanSupersede(t *testing.T, createTask func
 	if planRec.Code != http.StatusOK {
 		t.Fatalf("plan runTask: %d %s", planRec.Code, planRec.Body.String())
 	}
-	var planOut actionResult
+	var planOut transaction.Result
 	_ = json.Unmarshal(planRec.Body.Bytes(), &planOut)
 	snap = readCloseTaskState(t, handler, host)
 	if r := doCloseTaskReq(t, handler, host, http.MethodPost, "/api/action", "", map[string]any{

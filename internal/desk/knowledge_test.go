@@ -229,7 +229,7 @@ func TestKnowledgeCacheHitPerFileUpdatedAtAndReflexionError(t *testing.T) {
 	wg.Wait()
 	resp := getKnowledge()
 
-	if got := f.app.knowledgeCache.BuildCount(); got != 1 {
+	if got := f.app.retrieval.Cache.BuildCount(); got != 1 {
 		t.Fatalf("expected 1 cache build across concurrent/repeated requests at same SHA, got %d", got)
 	}
 	if resp.SHA != sha2 || resp.ReflexionError != "" || resp.Reflexion == nil {
@@ -265,7 +265,7 @@ func assertKnowledgeReportsReflexionError(t *testing.T, f *projectFixture, write
 	sha3 := f.git("rev-parse", "HEAD")
 
 	errResp := getKnowledge()
-	if got := f.app.knowledgeCache.BuildCount(); got != 2 {
+	if got := f.app.retrieval.Cache.BuildCount(); got != 2 {
 		t.Fatalf("expected cache miss on new SHA (2 total builds), got %d", got)
 	}
 	if errResp.SHA != sha3 {
@@ -470,7 +470,7 @@ func TestKnowledgeShadowModeFallbackCacheGitPriorityAndSymlinks(t *testing.T) {
 		t.Fatalf("expected green shadow reflexion and checklist, got reflexion=%+v err=%q lists=%+v", resp.Reflexion, resp.ReflexionError, resp.Checklists)
 	}
 	_ = getKnowledgeSnap(t, f)
-	if got := f.app.knowledgeCache.BuildCount(); got != 1 {
+	if got := f.app.retrieval.Cache.BuildCount(); got != 1 {
 		t.Fatalf("expected 1 cache build before edit, got %d", got)
 	}
 
@@ -481,8 +481,8 @@ func TestKnowledgeShadowModeFallbackCacheGitPriorityAndSymlinks(t *testing.T) {
 	_ = os.Chtimes(filepath.Join(repo.Path, "openspec/specs/core/spec.md"), future, future)
 	_ = os.Chtimes(filepath.Join(repo.Path, "docs/adr/ADR-0001-shadow.md"), future, future)
 	respUpdated := getKnowledgeSnap(t, f)
-	if got := f.app.knowledgeCache.BuildCount(); got != 2 || !strings.Contains(respUpdated.Specs[0].Body, "Shadow core v2 updated live.") || !strings.Contains(respUpdated.ADRs[0].Body, "Shadow ADR v2 updated live.") {
-		t.Fatalf("expected cache invalidation (builds=%d) and updated shadow docs, got spec=%q adr=%q", f.app.knowledgeCache.BuildCount(), respUpdated.Specs[0].Body, respUpdated.ADRs[0].Body)
+	if got := f.app.retrieval.Cache.BuildCount(); got != 2 || !strings.Contains(respUpdated.Specs[0].Body, "Shadow core v2 updated live.") || !strings.Contains(respUpdated.ADRs[0].Body, "Shadow ADR v2 updated live.") {
+		t.Fatalf("expected cache invalidation (builds=%d) and updated shadow docs, got spec=%q adr=%q", f.app.retrieval.Cache.BuildCount(), respUpdated.Specs[0].Body, respUpdated.ADRs[0].Body)
 	}
 
 	// Git priority: once openspec/ is committed in Git target branch, Git wins over disk.

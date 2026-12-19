@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/transaction"
 	"vernier/internal/eval"
 	"vernier/internal/openspec"
 )
@@ -21,8 +22,8 @@ func TestSubmitObservedEvidence(t *testing.T) {
 	report := eval.Report{CommitSHA: sha, TreeSHA: tree, Passed: true, Checks: []eval.CheckResult{{Command: "go test", Passed: true}}, Facts: &eval.RunFacts{Commands: []string{"go"}, Environment: []string{"PGHOST"}}}
 	report.EvidenceSHA256 = eval.ComputeEvidenceSHA256(report)
 	record := func(digest string) {
-		f.postCheckOutcome(t, checkOutcomeRequest{Rev: f.Rev, Run: run, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: branch, SHA: sha, TreeSHA: tree, Holder: "agent", Source: "evaluate",
-			Checks: []checkOutcomeItem{{CheckKey: "eval-1", Passed: true, EvidenceRef: "sha256:" + digest}}}, 200)
+		f.postCheckOutcome(t, transaction.CheckOutcomeRequest{Rev: f.Rev, Run: run, Plan: 1, Task: task, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: branch, SHA: sha, TreeSHA: tree, Holder: "agent", Source: "evaluate",
+			Checks: []transaction.CheckOutcomeItem{{CheckKey: "eval-1", Passed: true, EvidenceRef: "sha256:" + digest}}}, 200)
 	}
 	submit := func(summary string, status int) {
 		f.post(t, Command{Action: "submit", Task: task, Part: "R1", Run: run, Root: repo.Path, Branch: branch, SHA: sha, Holder: "agent", Body: "Check observations",

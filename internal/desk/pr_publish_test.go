@@ -101,7 +101,7 @@ func setupPRPublishFixture(t *testing.T, defaultBranch string) prPublishTestFixt
 		project:  repoKey,
 		repos:    map[string]gitcheck.Repository{repoKey: repo},
 	}
-	if _, _, err := app.migrateWithTrace(ctx); err != nil {
+	if _, _, err := migrationsFor(app).migrateWithTrace(ctx); err != nil {
 		t.Fatalf("migrateWithTrace: %v", err)
 	}
 

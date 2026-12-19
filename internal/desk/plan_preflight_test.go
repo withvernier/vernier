@@ -14,7 +14,9 @@ import (
 	"github.com/google/go-cmp/cmp"
 
 	"vernier/internal/desk/core/planning"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/openspec"
 )
 
@@ -156,7 +158,7 @@ func TestRunDeskPlanPreflightAllFourChecksAndBlockMode(t *testing.T) {
 	// Keep R1 without any new file in internal/desk so erosion_headroom_low fires
 	rows[0].Paths = []string{"internal/desk/large.go", "internal/desk/api_items.go"}
 
-	warnings, err := runDeskPlanPreflight(t.Context(), dir, policy, rows)
+	warnings, err := transaction.RunDeskPlanPreflight(t.Context(), dir, policy, rows)
 	if err != nil {
 		t.Fatalf("warn mode should not return error, got: %v", err)
 	}
@@ -181,14 +183,14 @@ func TestRunDeskPlanPreflightAllFourChecksAndBlockMode(t *testing.T) {
 
 	// Verify block mode rejects with problem error
 	policy.PlanPreflight = reviewpolicy.PlanPreflightModeBlock
-	if _, err := runDeskPlanPreflight(t.Context(), dir, policy, rows); err == nil {
+	if _, err := transaction.RunDeskPlanPreflight(t.Context(), dir, policy, rows); err == nil {
 		t.Fatal("expected error in plan_preflight: block mode")
 	}
 
 	// Verify warm execution is well under 50ms
 	policy.PlanPreflight = reviewpolicy.PlanPreflightModeWarn
 	start := time.Now()
-	if _, err := runDeskPlanPreflight(t.Context(), dir, policy, rows); err != nil {
+	if _, err := transaction.RunDeskPlanPreflight(t.Context(), dir, policy, rows); err != nil {
 		t.Fatalf("warm run failed: %v", err)
 	}
 	if elapsed := time.Since(start); elapsed > 50*time.Millisecond {
@@ -217,12 +219,12 @@ func TestPlanPreflightWarningSourcesPreserveWarnAndBlock(t *testing.T) {
 				policy.PlanCoupling = nil
 			}
 			rows := []Criteria{{Text: "Keep planned paths", Paths: slices.Clone(tc.paths)}}
-			warn, err := runDeskPlanPreflight(t.Context(), dir, policy, rows)
+			warn, err := transaction.RunDeskPlanPreflight(t.Context(), dir, policy, rows)
 			if err != nil || len(warn) != 1 || warn[0].Code != tc.code || !strings.HasPrefix(warn[0].Message, tc.source) {
 				t.Fatalf("warn produced %+v, %v", warn, err)
 			}
 			policy.PlanPreflight = reviewpolicy.PlanPreflightModeBlock
-			block, err := runDeskPlanPreflight(t.Context(), dir, policy, rows)
+			block, err := transaction.RunDeskPlanPreflight(t.Context(), dir, policy, rows)
 			if err == nil || !strings.Contains(err.Error(), tc.code) {
 				t.Fatalf("block changed findings or accepted warning: %+v, %v", block, err)
 			}
@@ -257,7 +259,7 @@ func TestPlanPreflightUnavailableHistoryIsDiagnostic(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, mode := range []string{reviewpolicy.PlanPreflightModeWarn, reviewpolicy.PlanPreflightModeBlock} {
-				warnings, err := runDeskPlanPreflight(tc.ctx, dir, reviewpolicy.RiskPolicy{PlanPreflight: mode}, rows)
+				warnings, err := transaction.RunDeskPlanPreflight(tc.ctx, dir, reviewpolicy.RiskPolicy{PlanPreflight: mode}, rows)
 				if err != nil || len(warnings) != 1 || warnings[0].Code != reviewpolicy.GitHistoryUnavailable ||
 					warnings[0].Part != "R1" ||
 					!strings.Contains(warnings[0].Message, tc.text) {
@@ -273,7 +275,7 @@ func TestPlanPreflightDeduplicatesHistoryAgainstPolicy(t *testing.T) {
 	policy := reviewpolicy.LoadRepoPolicy(dir)
 	policy.PlanCoupling[0].Suggest = append(policy.PlanCoupling[0].Suggest, "INTERNAL/desk/SERVICE_items.go")
 	rows := []Criteria{{Text: "Deduplicate policy and history", Paths: []string{"internal/desk/api_items.go"}}}
-	warnings, err := runDeskPlanPreflight(t.Context(), dir, policy, rows)
+	warnings, err := transaction.RunDeskPlanPreflight(t.Context(), dir, policy, rows)
 	if err != nil || len(warnings) != 1 || !strings.HasPrefix(warnings[0].Message, "Политика:") ||
 		!slices.Contains(warnings[0].Candidates, "INTERNAL/desk/SERVICE_items.go") ||
 		!slices.Equal(rows[0].Paths, []string{"internal/desk/api_items.go"}) {
@@ -283,7 +285,7 @@ func TestPlanPreflightDeduplicatesHistoryAgainstPolicy(t *testing.T) {
 	policy.PlanPreflight = reviewpolicy.PlanPreflightModeBlock
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	warnings, err = runDeskPlanPreflight(ctx, dir, policy, rows)
+	warnings, err = transaction.RunDeskPlanPreflight(ctx, dir, policy, rows)
 	if err == nil || !strings.Contains(err.Error(), "missing_coupled_paths") || strings.Contains(err.Error(), reviewpolicy.GitHistoryUnavailable) ||
 		len(warnings) != 2 || warnings[1].Code != reviewpolicy.GitHistoryUnavailable {
 		t.Fatalf("block omitted policy or included an unavailable check as blocker: %+v, %v", warnings, err)
@@ -293,11 +295,11 @@ func TestPlanPreflightDeduplicatesHistoryAgainstPolicy(t *testing.T) {
 func TestPlanPreflightUnavailableHistoryRequiresManualApproval(t *testing.T) {
 	f := newMergeFixture(t)
 	repo := f.app.repos[f.app.project]
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{
-		AutonomyMode: strPtr(AutonomyModeSemiAuto), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeSemiAuto), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
 	})
 
-	plan := func(title, file, check string) actionResult {
+	plan := func(title, file, check string) transaction.Result {
 		task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: title}, 200)
 		return postActionRes(t, f, Command{
 			Action: "plan", Task: task,
@@ -308,7 +310,7 @@ func TestPlanPreflightUnavailableHistoryRequiresManualApproval(t *testing.T) {
 	if len(ok.Warnings) != 0 {
 		t.Fatalf("unexpected warnings with usable history: %+v", ok.Warnings)
 	}
-	assertDecisionActor(t, f, ok.Request, AutonomyActorSystem)
+	assertDecisionActor(t, f, ok.Request, coordination.AutonomyActorSystem)
 
 	f.git("commit", "--allow-empty", "-m", "Force a fresh history lookup")
 	git, err := exec.LookPath("git")
@@ -373,8 +375,8 @@ func TestPlanPreflightSharedCheckScenario(t *testing.T) {
 	// 5. End-to-end plan flow emits shared_check_scenario on second task on same branch without blocking L2 auto-accept.
 	f := newMergeFixture(t)
 	repo := f.app.repos[f.app.project]
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{
-		AutonomyMode: strPtr(AutonomyModeSemiAuto), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeSemiAuto), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
 	})
 	t1 := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "First check user"}, 200)
 	p1 := postActionRes(t, f, Command{
@@ -394,7 +396,7 @@ func TestPlanPreflightSharedCheckScenario(t *testing.T) {
 	}) {
 		t.Fatalf("second task missing shared_check_scenario warning: %+v", p2.Warnings)
 	}
-	assertDecisionActor(t, f, p2.Request, AutonomyActorSystem)
+	assertDecisionActor(t, f, p2.Request, coordination.AutonomyActorSystem)
 }
 
 func TestDeskPlanPreflightDepsWarnDeduplicationAndNoExpansion(t *testing.T) {
@@ -445,7 +447,7 @@ func TestDeskPlanPreflightDepsWarnDeduplicationAndNoExpansion(t *testing.T) {
 	// git-only co-changed metrics_cache.go still appears via git history; warn mode never mutates Paths.
 	orig := []string{"internal/desk/metrics_optimization.go"}
 	rows := []Criteria{{Text: "Update optimization metrics", Paths: slices.Clone(orig)}}
-	warnings, err := runDeskPlanPreflight(t.Context(), dir, policy, rows)
+	warnings, err := transaction.RunDeskPlanPreflight(t.Context(), dir, policy, rows)
 	if err != nil {
 		t.Fatalf("warn mode must not return error, got: %v", err)
 	}
@@ -476,7 +478,7 @@ func TestDeskPlanPreflightDepsWarnDeduplicationAndNoExpansion(t *testing.T) {
 
 	// 2. Report #8 end-to-end in desk preflight: un-synced required fields warn about web test fixture.
 	driftRows := []Criteria{{Text: "Regenerate OpenAPI", Paths: []string{"web/openapi.json", "web/src/api/generated/"}}}
-	driftWarn, err := runDeskPlanPreflight(t.Context(), dir, policy, driftRows)
+	driftWarn, err := transaction.RunDeskPlanPreflight(t.Context(), dir, policy, driftRows)
 	if err != nil {
 		t.Fatalf("warn mode must not error on drift: %v", err)
 	}
@@ -494,7 +496,7 @@ func TestDeskPlanPreflightDepsWarnDeduplicationAndNoExpansion(t *testing.T) {
 		{"internal/desk/", "web/"},
 		{"internal/desk/internal_helper.go"},
 	} {
-		negWarn, err := runDeskPlanPreflight(t.Context(), dir, policy, []Criteria{{Text: "Covered scope", Paths: negPaths}})
+		negWarn, err := transaction.RunDeskPlanPreflight(t.Context(), dir, policy, []Criteria{{Text: "Covered scope", Paths: negPaths}})
 		if err != nil {
 			t.Fatalf("unexpected error for %v: %v", negPaths, err)
 		}

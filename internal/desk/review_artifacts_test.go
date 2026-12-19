@@ -47,7 +47,7 @@ func setupReviewArtifactsFixture(t *testing.T) artifactFixture {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-rev-art-")
 	app := &App{db: pool, authRoot: t.TempDir()}
-	if _, _, err := app.migrateWithTrace(ctx); err != nil {
+	if _, _, err := migrationsFor(app).migrateWithTrace(ctx); err != nil {
 		t.Fatalf("migrateWithTrace: %v", err)
 	}
 	const (
@@ -121,12 +121,12 @@ func (f artifactFixture) do(t *testing.T, method, path, caller string, body any)
 	case "operator":
 		req.Header.Set("Authorization", "Bearer "+f.app.OperatorToken())
 	case "operator-img":
-		req.AddCookie(&http.Cookie{Name: operatorSessionCookieName, Value: f.app.expectedSessionCookie(f.host)})
+		req.AddCookie(&http.Cookie{Name: operatorSessionCookieName, Value: credentials(f.app).ExpectedSessionCookie(f.host)})
 	case "connector":
 		req.Header.Set("Authorization", "Bearer "+f.app.ConnectorToken())
 	case "cross-site":
 		req.Header.Set("Sec-Fetch-Site", "cross-site")
-		req.AddCookie(&http.Cookie{Name: operatorSessionCookieName, Value: f.app.expectedSessionCookie(f.host)})
+		req.AddCookie(&http.Cookie{Name: operatorSessionCookieName, Value: credentials(f.app).ExpectedSessionCookie(f.host)})
 	case "unknown":
 		req.Header.Set("X-VRN-Desk", "1")
 	default:

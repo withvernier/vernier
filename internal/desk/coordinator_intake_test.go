@@ -15,6 +15,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 type stubDeskIntakeExec struct {
@@ -95,14 +96,14 @@ func TestCoordinatorIntakeMapReduceIFCAndPrivateIsolation(t *testing.T) {
 		t.Fatalf("Open: %v", err)
 	}
 	defer func() {
-		app.StopCoordinatorIntake()
-		app.StopCoordinator()
+		app.coordination().StopCoordinatorIntake()
+		app.coordination().StopCoordinator()
 		app.Close()
 	}()
-	app.SetCoordinatorConfigDir(t.TempDir())
+	app.coordination().SetCoordinatorConfigDir(t.TempDir())
 
 	mapIdx, exec := newMapReduceTestExecutor()
-	app.SetCoordinatorIntakeExecutor(exec)
+	app.coordination().SetCoordinatorIntakeExecutor(exec)
 
 	h := app.Handler(testHost)
 	secretVal := "ghp_" + "9xK2mPqR7vN4wL8sT3bF6hJ1cD5zA0yE2uW4"
@@ -119,7 +120,7 @@ func TestCoordinatorIntakeMapReduceIFCAndPrivateIsolation(t *testing.T) {
 	if privRec.Code != http.StatusAccepted {
 		t.Fatalf("enqueue private = %d body=%s", privRec.Code, privRec.Body.String())
 	}
-	var privJob CoordinatorIntakeJobView
+	var privJob coordination.CoordinatorIntakeJobView
 	if err := json.Unmarshal(privRec.Body.Bytes(), &privJob); err != nil {
 		t.Fatalf("decode private job: %v", err)
 	}
@@ -150,7 +151,7 @@ func TestCoordinatorIntakeMapReduceIFCAndPrivateIsolation(t *testing.T) {
 	if pubRec.Code != http.StatusAccepted {
 		t.Fatalf("enqueue public = %d body=%s", pubRec.Code, pubRec.Body.String())
 	}
-	var pubJob CoordinatorIntakeJobView
+	var pubJob coordination.CoordinatorIntakeJobView
 	if err := json.Unmarshal(pubRec.Body.Bytes(), &pubJob); err != nil {
 		t.Fatalf("decode public job: %v", err)
 	}
@@ -160,7 +161,7 @@ func TestCoordinatorIntakeMapReduceIFCAndPrivateIsolation(t *testing.T) {
 	if agentListRec.Code != http.StatusOK {
 		t.Fatalf("agent GET /api/agent/coordinator/intake = %d body=%s", agentListRec.Code, agentListRec.Body.String())
 	}
-	var agentList CoordinatorIntakeListResponse
+	var agentList coordination.CoordinatorIntakeListResponse
 	if err := json.Unmarshal(agentListRec.Body.Bytes(), &agentList); err != nil {
 		t.Fatalf("decode agent list: %v", err)
 	}
@@ -186,7 +187,7 @@ func TestCoordinatorIntakeMapReduceIFCAndPrivateIsolation(t *testing.T) {
 	if opListRec.Code != http.StatusOK {
 		t.Fatalf("operator GET /api/coordinator/intake = %d", opListRec.Code)
 	}
-	var opList CoordinatorIntakeListResponse
+	var opList coordination.CoordinatorIntakeListResponse
 	_ = json.Unmarshal(opListRec.Body.Bytes(), &opList)
 	if len(opList.Jobs) != 2 {
 		t.Fatalf("operator expected 2 jobs, got %d", len(opList.Jobs))
@@ -201,14 +202,14 @@ func TestCoordinatorIntakeRejectsPromptInjectionViaSecurityAuditText(t *testing.
 		t.Fatalf("Open: %v", err)
 	}
 	defer func() {
-		app.StopCoordinatorIntake()
-		app.StopCoordinator()
+		app.coordination().StopCoordinatorIntake()
+		app.coordination().StopCoordinator()
 		app.Close()
 	}()
-	app.SetCoordinatorConfigDir(t.TempDir())
+	app.coordination().SetCoordinatorConfigDir(t.TempDir())
 
 	// Executor echoes a Russian prompt injection into the extracted claim (caught by security.AuditText!).
-	app.SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(_ context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
+	app.coordination().SetCoordinatorIntakeExecutor(stubDeskIntakeExec{fn: func(_ context.Context, _ coordinator.RunnerProfile, _ string) (string, error) {
 		raw, _ := json.Marshal(coordinator.ChunkExtract{
 			ChunkIndex: 0,
 			Intent:     "clarification",
@@ -223,7 +224,7 @@ func TestCoordinatorIntakeRejectsPromptInjectionViaSecurityAuditText(t *testing.
 		return string(raw), nil
 	}})
 
-	job, err := app.EnqueueCoordinatorIntake(t.Context(), CoordinatorIntakeEnqueueRequest{
+	job, err := app.coordination().EnqueueCoordinatorIntake(t.Context(), coordination.CoordinatorIntakeEnqueueRequest{
 		SourceKind:      "eml",
 		SourceRef:       "eml:injection-ru",
 		Body:            "Обычное письмо с инъекцией.",
@@ -249,11 +250,11 @@ func TestCoordinatorIntakeAutoEnqueueFromIngestAndAgentFleetEndpoints(t *testing
 		t.Fatalf("Open: %v", err)
 	}
 	defer func() {
-		app.StopCoordinatorIntake()
-		app.StopCoordinator()
+		app.coordination().StopCoordinatorIntake()
+		app.coordination().StopCoordinator()
 		app.Close()
 	}()
-	app.SetCoordinatorConfigDir(t.TempDir())
+	app.coordination().SetCoordinatorConfigDir(t.TempDir())
 	h := app.Handler(testHost)
 
 	// 1. Ingest a private EML via connector token -> SSE automatically enqueues private intake job.
@@ -269,9 +270,9 @@ func TestCoordinatorIntakeAutoEnqueueFromIngestAndAgentFleetEndpoints(t *testing
 	}
 
 	deadline := time.Now().Add(3 * time.Second)
-	var autoJob *CoordinatorIntakeJobView
+	var autoJob *coordination.CoordinatorIntakeJobView
 	for time.Now().Before(deadline) {
-		jobs, err := app.intakeEngine().listJobs(t.Context(), "", 10, true)
+		jobs, err := app.coordination().IntakeEngine().ListJobs(t.Context(), "", 10, true)
 		if err == nil && len(jobs) > 0 {
 			autoJob = &jobs[0]
 			break
@@ -314,7 +315,7 @@ func TestCoordinatorIntakeAutoEnqueueFromIngestAndAgentFleetEndpoints(t *testing
 	if fleetRec.Code != http.StatusOK {
 		t.Fatalf("agent fleet status = %d body=%s", fleetRec.Code, fleetRec.Body.String())
 	}
-	var fleet AgentFleetStatusResponse
+	var fleet coordination.AgentFleetStatusResponse
 	if err := json.Unmarshal(fleetRec.Body.Bytes(), &fleet); err != nil {
 		t.Fatalf("decode fleet status: %v", err)
 	}
@@ -333,7 +334,7 @@ func TestCoordinatorIntakeAutoEnqueueFromIngestAndAgentFleetEndpoints(t *testing
 	if logsRec.Code != http.StatusOK {
 		t.Fatalf("agent fleet logs = %d body=%s", logsRec.Code, logsRec.Body.String())
 	}
-	var logsResp AgentFleetLogsResponse
+	var logsResp coordination.AgentFleetLogsResponse
 	if err := json.Unmarshal(logsRec.Body.Bytes(), &logsResp); err != nil {
 		t.Fatalf("decode fleet logs: %v", err)
 	}

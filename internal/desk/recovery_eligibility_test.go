@@ -9,6 +9,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/openspec"
 	"vernier/internal/schedule"
 )
@@ -91,7 +92,7 @@ func TestRecoveryAndNewDispatchShareAdmissionMatrix(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, got := newRecoveryEligibility(snap, admission, nil).check(prev)
+			_, got := coordination.NewRecoveryEligibility(snap, admission, nil).Check(prev)
 			if got != tc.recovery {
 				t.Fatalf("recovery refusal = %q, want %q", got, tc.recovery)
 			}
@@ -118,14 +119,14 @@ func TestRecoveryResumesInterruptedP2BeforeNewP0WithExhaustedWave(t *testing.T) 
 	worktree, branch, _ := mustCreateTestWorktree(t, f.app, interruptedKey)
 	prior := seedInterruptedDispatch(t, ctx, q, interrupted, interruptedKey, "P2 · interrupted", 2, worktree, branch, "existing-session", false, 0)
 	sup := &recordingResumeSupervisor{}
-	f.app.SetCoordinatorSupervisor(sup)
+	f.app.coordination().SetCoordinatorSupervisor(sup)
 	allowRecoveryProfiles(f.app, "agy")
-	engine := f.app.coordinatorEngine()
-	_, report, err := engine.buildScheduleSnapshot(ctx)
+	engine := f.app.coordination().CoordinatorEngine()
+	_, report, err := engine.BuildScheduleSnapshot(ctx)
 	if err != nil || len(report.Compatible) != 1 || report.Compatible[0].Task != newKey {
 		t.Fatalf("ordinary MWIS should select P0: %+v, %v", report, err)
 	}
-	engine.autoResumeInterruptedDispatches(ctx)
+	engine.AutoResumeInterruptedDispatches(ctx)
 	list := sup.resumedList()
 	started, _ := sup.counts()
 	if len(list) != 1 || list[0].TaskKey != interruptedKey || list[0].ProviderSessionID != prior.ProviderSessionID || started != 0 {
@@ -144,8 +145,8 @@ func TestRecoveryEligibilityLoadScheduleSnapshotPropagatesActiveBranch(t *testin
 	devTaskID := f.createApprovedTask(t, "Task on base branch", []string{"pkg/dev.go"})
 	devTaskKey := lookupRecoveryTaskKey(t, ctx, f.app, devTaskID)
 
-	f.app.setBranchMirror(f.app.baseBranch(), "feat/checkout-flow")
-	snap, report, err := f.app.coordinatorEngine().buildScheduleSnapshot(ctx)
+	branchesFor(f.app).SetBranchMirror(branchesFor(f.app).BaseBranch(), "feat/checkout-flow")
+	snap, report, err := f.app.coordination().CoordinatorEngine().BuildScheduleSnapshot(ctx)
 	if err != nil {
 		t.Fatalf("buildScheduleSnapshot: %v", err)
 	}

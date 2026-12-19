@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"vernier/internal/desk/transaction"
 )
 
 func TestRequestSyncSingleAndBatch(t *testing.T) {
@@ -130,7 +131,7 @@ func TestRequestSyncRejectsInvalidStateAndInputs(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body)
 	}
-	var out actionResult
+	var out transaction.Result
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Letter < 1 {
 		t.Fatalf("unexpected response: %s (%v)", rec.Body, err)
 	}
@@ -212,7 +213,7 @@ func TestLegacySyncProjection(t *testing.T) {
 		f.read(t)
 		return id
 	}
-	c := Command{Task: task, Title: formatSyncTitle("feat/one", "main"), Body: formatSyncBody("feat/one", "main", "abcdef0", nil)}
+	c := Command{Task: task, Title: transaction.FormatSyncTitle("feat/one", "main"), Body: transaction.FormatSyncBody("feat/one", "main", "abcdef0", nil)}
 	first := add(c)
 	second := add(c)
 	answer := add(Command{ID: second, Sender: "agent", Title: "Reply", Body: "Checking"})

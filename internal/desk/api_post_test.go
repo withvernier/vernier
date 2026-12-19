@@ -20,8 +20,8 @@ func TestOperatorPostContracts(t *testing.T) {
 	router := chi.NewRouter()
 	api := humachi.New(router, huma.DefaultConfig("test", "1.0.0"))
 	app := &App{}
-	onboarding.RegisterAPI(api, app.onboardingService())
-	app.registerPRAPI(api)
+	onboarding.RegisterAPI(api, onboardingService(app))
+	registerPRAPI(app, api)
 	post := func(path, body string, role PrincipalRole) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")

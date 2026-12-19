@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/orchestration/branches"
 	"vernier/internal/desk/project"
 )
 
@@ -18,8 +19,8 @@ const directorySouth = "3ab7ed39-45b1-4aeb-8440-f6f1307a1874"
 func TestLocalProjectDirectory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	a := App{identity: projectIdentity{ProjectID: directoryNorth}}
-	if a.projectDirectory(testHost) != nil {
+	a := App{identity: branches.ProjectIdentity{ProjectID: directoryNorth}}
+	if branchesFor(&a).ProjectDirectory(testHost) != nil {
 		t.Fatal("missing registry")
 	}
 	dir := filepath.Join(home, ".vernier")
@@ -27,7 +28,7 @@ func TestLocalProjectDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "projects.json")
-	entries := []projectEntry{{ID: directoryNorth, Name: "Север", Port: 19876}, {ID: directorySouth, Name: "Юг", Port: 19877}}
+	entries := []branches.ProjectEntry{{ID: directoryNorth, Name: "Север", Port: 19876}, {ID: directorySouth, Name: "Юг", Port: 19877}}
 	data, err := json.Marshal(entries)
 	if err != nil {
 		t.Fatal(err)
@@ -35,16 +36,16 @@ func TestLocalProjectDirectory(t *testing.T) {
 	if err = os.WriteFile(path, data, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := a.projectDirectory(testHost); len(got) != 2 || got[0] != entries[0] || got[1] != entries[1] {
+	if got := branchesFor(&a).ProjectDirectory(testHost); len(got) != 2 || got[0] != entries[0] || got[1] != entries[1] {
 		t.Fatal("wrong registry")
 	}
-	if a.projectDirectory("127.0.0.1:19877") != nil || a.projectDirectory("localhost:19876") != nil {
+	if branchesFor(&a).ProjectDirectory("127.0.0.1:19877") != nil || branchesFor(&a).ProjectDirectory("localhost:19876") != nil {
 		t.Fatal("unexpected listener")
 	}
 	if err = os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if a.projectDirectory(testHost) != nil {
+	if branchesFor(&a).ProjectDirectory(testHost) != nil {
 		t.Fatal("public file accepted")
 	}
 	if err = os.Chmod(path, 0600); err != nil {
@@ -56,7 +57,7 @@ func TestLocalProjectDirectory(t *testing.T) {
 	if err = os.Symlink(path+".old", path); err != nil {
 		t.Fatal(err)
 	}
-	if a.projectDirectory(testHost) != nil {
+	if branchesFor(&a).ProjectDirectory(testHost) != nil {
 		t.Fatal("symlink accepted")
 	}
 	for _, bad := range []string{

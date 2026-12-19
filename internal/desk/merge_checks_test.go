@@ -14,7 +14,9 @@ import (
 	"time"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/merge"
 	"vernier/internal/desk/mergediag"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/gitcheck"
 )
 
@@ -87,7 +89,7 @@ func TestMergeRejectsIncompatibleGreenBranches(t *testing.T) {
 		t.Fatal(rec.Body)
 	}
 	const check = "test ! -e feature.cfg || test ! -e other.cfg"
-	suite := mergeSuite{ID: "fixture", Commands: []string{check}}
+	suite := merge.Suite{ID: "fixture", Commands: []string{check}}
 	for _, ref := range []string{head, sha} {
 		if _, err := suite.Run(repo)(t.Context(), ref); err != nil {
 			t.Fatal(err)
@@ -168,7 +170,7 @@ func TestMergeInterruptedCheck(t *testing.T) {
 		{"kill -TERM $$", "прервана"},
 		{"exit 2", "не прошла (код 2)"},
 	} {
-		suite := mergeSuite{ID: tc.command, Commands: []string{tc.command}}
+		suite := merge.Suite{ID: tc.command, Commands: []string{tc.command}}
 		_, err := suite.Run(repo)(t.Context(), sha)
 		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "код -1") {
 			t.Fatal(err)
@@ -211,13 +213,13 @@ func TestBatchIntegrationSuiteDiffCheckCatchesEarlierBranchInChain(t *testing.T)
 	}
 
 	// Invalid targetHead must fail closed.
-	if _, err := batchIntegrationSuite(t.Context(), repo, "not-a-sha", plans, []byte("{}")); err == nil {
+	if _, err := integration.BatchIntegrationSuite(t.Context(), repo, "not-a-sha", plans, []byte("{}")); err == nil {
 		t.Fatal("expected invalid targetHead to be rejected")
 	}
 
-	suite, err := batchIntegrationSuite(t.Context(), repo, base, plans, []byte("{}"))
+	suite, err := integration.BatchIntegrationSuite(t.Context(), repo, base, plans, []byte("{}"))
 	if err != nil {
-		t.Fatalf("batchIntegrationSuite failed: %v", err)
+		t.Fatalf("integration.BatchIntegrationSuite failed: %v", err)
 	}
 	wantDiff := "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check " + base + " HEAD --"
 	if len(suite.Commands) == 0 || suite.Commands[0] != wantDiff {
@@ -238,7 +240,7 @@ func TestMergeSuiteRunCancelableRespectsCtxDoneOnSharedSingleflight(t *testing.T
 	started := filepath.Join(t.TempDir(), "sf-started")
 	release := filepath.Join(t.TempDir(), "sf-release")
 	cmd := `touch '` + started + `'; while [ ! -f '` + release + `' ]; do sleep 0.05; done`
-	suite := mergeSuite{ID: "shared-sf-cancel-" + sha, Commands: []string{cmd}}
+	suite := merge.Suite{ID: "shared-sf-cancel-" + sha, Commands: []string{cmd}}
 
 	// Start a non-cancelable foreground caller that owns the singleflight execution.
 	leaderDone := make(chan error, 1)
@@ -285,9 +287,9 @@ func TestMergeCheckDiagnosticsMissingCmd(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected l4_missing_cmd error")
 		}
-		var mce *mergeCheckError
+		var mce *merge.CheckError
 		if !errors.As(err, &mce) {
-			t.Fatalf("expected *mergeCheckError, got %T: %v", err, err)
+			t.Fatalf("expected *merge.CheckError, got %T: %v", err, err)
 		}
 		if mce.Diagnostic.Code != l4CodeMissingCmd || mce.Diagnostic.Scenario != "go test ./internal/desk" {
 			t.Fatalf("unexpected diagnostic: %+v", mce.Diagnostic)
@@ -313,7 +315,7 @@ func TestMergeCheckDiagnosticsMissingCmd(t *testing.T) {
 		sha := f.git("rev-parse", "HEAD")
 		plan := gitcheck.Integration{TargetHead: base, SHA: sha, Commits: []string{sha}}
 		_, err := integrationSuite(t.Context(), repo, plan, []byte(`{"tasks":[]}`))
-		var mce *mergeCheckError
+		var mce *merge.CheckError
 		if !errors.As(err, &mce) || mce.Diagnostic.Code != l4CodeMissingCmd || mce.Diagnostic.Scenario != "*" {
 			t.Fatalf("expected wildcard l4_missing_cmd, got err=%v", err)
 		}
@@ -478,11 +480,11 @@ func TestExtractFirstFailureLine(t *testing.T) {
 }
 
 func TestMergeAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations(t *testing.T) {
-	if validateMergeRevFloor(0, 10) == nil || validateMergeRevFloor(-1, 10) == nil || validateMergeRevFloor(11, 10) == nil {
-		t.Fatal("validateMergeRevFloor must reject non-positive and future revisions")
+	if merge.ValidateRevFloor(0, 10) == nil || merge.ValidateRevFloor(-1, 10) == nil || merge.ValidateRevFloor(11, 10) == nil {
+		t.Fatal("merge.ValidateRevFloor must reject non-positive and future revisions")
 	}
-	if validateMergeRevFloor(10, 10) != nil || validateMergeRevFloor(10, 15) != nil {
-		t.Fatal("validateMergeRevFloor must allow currentRev >= inputRev")
+	if merge.ValidateRevFloor(10, 10) != nil || merge.ValidateRevFloor(10, 15) != nil {
+		t.Fatal("merge.ValidateRevFloor must allow currentRev >= inputRev")
 	}
 
 	f := newMergeFixture(t)

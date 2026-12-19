@@ -15,6 +15,7 @@ import (
 
 	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/pgops"
+	"vernier/internal/eval"
 	"vernier/internal/gitcheck"
 )
 
@@ -63,7 +64,7 @@ func startSharedPGCluster() (*sharedPGCluster, error) {
 		},
 		Migrate: func(ctx context.Context, pool *pgxpool.Pool) (bool, error) {
 			a := &App{db: pool}
-			_, err := a.migrate(ctx)
+			_, err := migrationsFor(a).migrate(ctx)
 			return a.hasTrgm, err
 		},
 		Seed: func(ctx context.Context, pool *pgxpool.Pool, dir string, trgm bool) error {
@@ -72,7 +73,7 @@ func startSharedPGCluster() (*sharedPGCluster, error) {
 				return fmt.Errorf("init template demo repo: %w", err)
 			}
 			a := &App{db: pool, hasTrgm: trgm, repos: map[string]gitcheck.Repository{repo.Key: repo}}
-			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return a.seed(ctx, tx) })
+			return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error { return a.transactions().Seed(ctx, tx) })
 		},
 		StopTracked: stopTrackedSubClusters,
 	})
@@ -123,7 +124,7 @@ func openSharedProjectApp(t *testing.T, root, repoPath, branch string) *App {
 		authRoot: absRoot, hasTrgm: sharedPG.HasTrgm(),
 		repos: map[string]gitcheck.Repository{},
 	}
-	a.ensureAuth()
+	credentials(a)
 	if a.lock, err = os.OpenFile(filepath.Join(absRoot, "desk.lock"), os.O_CREATE|os.O_RDWR, 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -131,31 +132,32 @@ func openSharedProjectApp(t *testing.T, root, repoPath, branch string) *App {
 		_ = a.lock.Close()
 		t.Fatalf("flock %s: %v", absRoot, err)
 	}
-	if err := a.initIntegrations(ctx, absRoot, repoPath, branch, true); err != nil {
+	if err := initIntegrations(a, ctx, absRoot, repoPath, branch, true); err != nil {
 		a.Close()
 		t.Fatal(err)
 	}
-	a.cleanOrphanedWorktreeLocks(startTime)
+	cleanOrphanedWorktreeLocks(a, startTime)
 	_, pool := acquirePrewarmedProjectDB(t)
 	a.db = pool
-	if err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error { return a.bindProject(ctx, tx, true) }); err != nil {
+	if err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error { return bindProject(a, ctx, tx, true) }); err != nil {
 		a.Close()
 		t.Fatal(err)
 	}
-	if err := a.reconcileMerges(ctx); err != nil {
+	if err := a.mergeService().ReconcileMerges(ctx); err != nil {
 		a.Close()
 		t.Fatal(err)
 	}
 	a.warmupCtx, a.warmupCancel = context.WithCancel(context.Background())
-	a.warmupInFlight, a.broker = map[string]struct{}{}, newEventBroker(defaultSSEHeartbeat)
+	a.warmupInFlight = map[string]struct{}{}
+	a.stream.Ensure()
 	if a.embedder != nil {
-		a.triggerHybridWarmup()
+		a.search().StartWarmup()
 	}
 	// Registered AFTER acquirePrewarmedProjectDB so LIFO closes app/goroutines before DROP DATABASE.
 	t.Cleanup(func() {
-		a.StopCoordinatorChief()
-		a.StopCoordinatorIntake()
-		a.StopCoordinator()
+		a.coordination().StopCoordinatorChief()
+		a.coordination().StopCoordinatorIntake()
+		a.coordination().StopCoordinator()
 		a.Close()
 	})
 	return a
@@ -171,4 +173,13 @@ func requireDeskPostgres(t testing.TB) {
 	if _, err := ensureSharedPGCluster(); err != nil {
 		t.Fatalf("shared test PostgreSQL: %v", err)
 	}
+}
+
+func validEvalScenarioReport(sha, tree string) string {
+	r := eval.Report{
+		Ref: "HEAD", CommitSHA: sha, TreeSHA: tree, Passed: true,
+		Checks: []eval.CheckResult{{Command: "go test -race ./...", ExitCode: 0, Passed: true, Output: "ok\tvernier/internal/desk\t0.01s\n"}},
+	}
+	r.EvidenceSHA256 = eval.ComputeEvidenceSHA256(r)
+	return eval.FormatEvalScenarioReport(r)
 }

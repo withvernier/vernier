@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"vernier/internal/desk/transaction"
 )
 
 type criticalLetterView struct {
@@ -78,7 +79,7 @@ func criticalSnapshot(t *testing.T, c *client, task, part, want string, letter i
 	return criticalLetterView{}
 }
 
-func criticalAccept(t *testing.T, c *client, cmd Command) actionResult {
+func criticalAccept(t *testing.T, c *client, cmd Command) transaction.Result {
 	t.Helper()
 	cmd.Rev = c.Rev
 	result := acceptedAction(t, postFeature(c.handler, cmd))

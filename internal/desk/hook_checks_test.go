@@ -7,10 +7,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 )
 
-func (f *projectFixture) postCheckOutcome(t *testing.T, in checkOutcomeRequest, want int) map[string]any {
+func (f *projectFixture) postCheckOutcome(t *testing.T, in transaction.CheckOutcomeRequest, want int) map[string]any {
 	t.Helper()
 	raw, err := json.Marshal(in)
 	if err != nil {
@@ -130,7 +131,7 @@ func TestCheckOutcomeRecordsImmutableAndMirrorsOpenReview(t *testing.T) {
 
 	// 1. Record a failed Stop-gate check outcome with tree_sha.
 	headTree := f.git("rev-parse", "--verify", head+"^{tree}")
-	baseReq := checkOutcomeRequest{
+	baseReq := transaction.CheckOutcomeRequest{
 		Rev:     f.Rev,
 		Run:     runID,
 		Plan:    1,
@@ -142,7 +143,7 @@ func TestCheckOutcomeRecordsImmutableAndMirrorsOpenReview(t *testing.T) {
 		SHA:     head,
 		TreeSHA: headTree,
 		Holder:  "agent",
-		Checks: []checkOutcomeItem{
+		Checks: []transaction.CheckOutcomeItem{
 			{
 				CheckKey:      "unit",
 				Passed:        false,
@@ -191,22 +192,22 @@ func TestCheckOutcomeRecordsImmutableAndMirrorsOpenReview(t *testing.T) {
 	assertCheckOutcomesAreAppendOnly(t, f, runID)
 
 	// 2. Reject invalid mutations (mismatched SHA, invalid tree_sha, wrong root/branch/repo/holder, invalid check fields, stale rev/plan).
-	invalid400 := []func(*checkOutcomeRequest){
-		func(q *checkOutcomeRequest) { q.SHA = "0000000000000000000000000000000000000000" },
-		func(q *checkOutcomeRequest) { q.TreeSHA = "not-a-valid-tree-sha" },
-		func(q *checkOutcomeRequest) { q.Branch = "other-branch" },
-		func(q *checkOutcomeRequest) { q.Root = "/tmp/other" },
-		func(q *checkOutcomeRequest) { q.Repo = "foreign" },
-		func(q *checkOutcomeRequest) { q.Holder = "intruder" },
-		func(q *checkOutcomeRequest) { q.Checks[0].Passed = true; q.Checks[0].ExitCode = 2 },
-		func(q *checkOutcomeRequest) {
-			q.Checks = []checkOutcomeItem{{CheckKey: "dup", Passed: true, EvidenceRef: "sha256:a"}, {CheckKey: "dup", Passed: true, EvidenceRef: "sha256:b"}}
+	invalid400 := []func(*transaction.CheckOutcomeRequest){
+		func(q *transaction.CheckOutcomeRequest) { q.SHA = "0000000000000000000000000000000000000000" },
+		func(q *transaction.CheckOutcomeRequest) { q.TreeSHA = "not-a-valid-tree-sha" },
+		func(q *transaction.CheckOutcomeRequest) { q.Branch = "other-branch" },
+		func(q *transaction.CheckOutcomeRequest) { q.Root = "/tmp/other" },
+		func(q *transaction.CheckOutcomeRequest) { q.Repo = "foreign" },
+		func(q *transaction.CheckOutcomeRequest) { q.Holder = "intruder" },
+		func(q *transaction.CheckOutcomeRequest) { q.Checks[0].Passed = true; q.Checks[0].ExitCode = 2 },
+		func(q *transaction.CheckOutcomeRequest) {
+			q.Checks = []transaction.CheckOutcomeItem{{CheckKey: "dup", Passed: true, EvidenceRef: "sha256:a"}, {CheckKey: "dup", Passed: true, EvidenceRef: "sha256:b"}}
 		},
 	}
 	for i, mutate := range invalid400 {
 		bad := baseReq
 		bad.Rev = f.Rev
-		bad.Checks = append([]checkOutcomeItem(nil), baseReq.Checks...)
+		bad.Checks = append([]transaction.CheckOutcomeItem(nil), baseReq.Checks...)
 		mutate(&bad)
 		f.postCheckOutcome(t, bad, 400)
 		_ = i
@@ -231,7 +232,7 @@ func TestCheckOutcomeRecordsImmutableAndMirrorsOpenReview(t *testing.T) {
 	assertCheckOutcomeMirrorsOpenReviewAndStopsAtRunEnd(t, f, task, repo, head, openReqID, baseReq, runID)
 }
 
-func assertCheckOutcomeMirrorsOpenReviewAndStopsAtRunEnd(t *testing.T, f *projectFixture, task string, repo gitcheck.Repository, head string, openReqID int64, baseReq checkOutcomeRequest, runID int64) {
+func assertCheckOutcomeMirrorsOpenReviewAndStopsAtRunEnd(t *testing.T, f *projectFixture, task string, repo gitcheck.Repository, head string, openReqID int64, baseReq transaction.CheckOutcomeRequest, runID int64) {
 	t.Helper()
 	if err := f.app.db.QueryRow(t.Context(), `insert into review_request(task_id,plan_rev,part,reviewer,requested_by,artifact_ref,commits)
 		values($1,1,'R1','local','agent','draft-ref',jsonb_build_object($2::text,$3::text)) returning id`,
@@ -241,7 +242,7 @@ func assertCheckOutcomeMirrorsOpenReviewAndStopsAtRunEnd(t *testing.T, f *projec
 
 	passReq := baseReq
 	passReq.Rev = f.Rev
-	passReq.Checks = []checkOutcomeItem{
+	passReq.Checks = []transaction.CheckOutcomeItem{
 		{
 			CheckKey:      "unit",
 			Passed:        true,

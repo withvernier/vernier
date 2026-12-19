@@ -10,10 +10,11 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
 )
 
-func getGitFilePreview(t *testing.T, h http.Handler, query string, operator bool, want int) gitFilePreview {
+func getGitFilePreview(t *testing.T, h http.Handler, query string, operator bool, want int) knowledge.GitFilePreview {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, origin+"/api/git/file?"+query, nil)
 	req.Header.Set("X-VRN-Desk", "1")
@@ -27,7 +28,7 @@ func getGitFilePreview(t *testing.T, h http.Handler, query string, operator bool
 	if rec.Code != want {
 		t.Fatalf("GET git/file?%s: HTTP %d, want %d", query, rec.Code, want)
 	}
-	var result gitFilePreview
+	var result knowledge.GitFilePreview
 	if want == http.StatusOK {
 		if rec.Header().Get("Cache-Control") != "no-store" {
 			t.Fatal("preview must not be cached")
@@ -64,12 +65,14 @@ func TestGitFilePreviewCommittedText(t *testing.T) {
 	}
 	app := &App{project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}}
 	h := app.Handler(testHost)
-	read := func(query string) gitFilePreview { return getGitFilePreview(t, h, query, true, http.StatusOK) }
-	if got := read("path=README.md"); got != (gitFilePreview{Path: "README.md", Head: main, Text: "hello\n"}) {
+	read := func(query string) knowledge.GitFilePreview {
+		return getGitFilePreview(t, h, query, true, http.StatusOK)
+	}
+	if got := read("path=README.md"); got != (knowledge.GitFilePreview{Path: "README.md", Head: main, Text: "hello\n"}) {
 		t.Errorf("target branch: %+v", got)
 	}
-	app.setBranchMirror("main", "feature")
-	if got := read("path=README.md&repo=" + url.QueryEscape(repo.Key)); got != (gitFilePreview{Path: "README.md", Head: head, Text: "Feature\n"}) {
+	branchesFor(app).SetBranchMirror("main", "feature")
+	if got := read("path=README.md&repo=" + url.QueryEscape(repo.Key)); got != (knowledge.GitFilePreview{Path: "README.md", Head: head, Text: "Feature\n"}) {
 		t.Errorf("active branch: %+v", got)
 	}
 	if got := read("path=README.md&head=" + main); got.Head != main || got.Text != "hello\n" {
@@ -131,6 +134,6 @@ func TestGitFilePreviewRejectsInvalidRequests(t *testing.T) {
 	for _, path := range []string{"binary", "invalid", "large", "link"} {
 		getGitFilePreview(t, h, "path="+path, true, http.StatusUnprocessableEntity)
 	}
-	app.setBranchMirror("main", "missing")
+	branchesFor(app).SetBranchMirror("main", "missing")
 	getGitFilePreview(t, h, "path=README.md", true, http.StatusServiceUnavailable)
 }

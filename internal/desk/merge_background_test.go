@@ -9,15 +9,17 @@ import (
 	"testing"
 	"time"
 
+	"vernier/internal/desk/commands"
+	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/gitcheck"
 )
 
-func waitForMerge(t *testing.T, a *App, id string) commandRecord {
+func waitForMerge(t *testing.T, a *App, id string) commands.CommandRecord {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
 	for {
-		rec, err := a.getCommandRecord(ctx, id)
+		rec, err := commandsFor(a).GetCommandRecord(ctx, id)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,11 +71,11 @@ func TestBackgroundMergeDisconnect(t *testing.T) {
 		attachOperatorSession(req, f.handler, testHost)
 		f.handler.ServeHTTP(rec, req)
 		cancel()
-		var body mergeResponse
+		var body integration.MergeResponse
 		if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &body) != nil || !body.Pending || body.Merged {
 			t.Fatal(rec.Code, rec.Body)
 		}
-		saved, err := f.app.getCommandRecord(t.Context(), "merge-1")
+		saved, err := commandsFor(f.app).GetCommandRecord(t.Context(), "merge-1")
 		if err != nil || saved.Status != commandStatusReserved {
 			t.Fatal(saved, err)
 		}
@@ -91,7 +93,7 @@ func TestBackgroundMergeDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	saved := waitForMerge(t, f.app, "merge-1")
-	var result mergeResponse
+	var result integration.MergeResponse
 	if saved.Status != commandStatusSucceeded || json.Unmarshal(saved.Result, &result) != nil || !result.Merged || !result.Verified || result.Mode != "three_way" {
 		t.Fatal(saved, string(saved.Result))
 	}
@@ -132,7 +134,7 @@ func TestBackgroundMergeRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, op := range []string{"action", "git_merge"} {
-		_, err = app.reserveCommand(t.Context(), "developer", op, op, mergeRequest{})
+		_, err = commandsFor(app).ReserveCommand(t.Context(), "developer", op, op, integration.MergeRequest{})
 		if err != nil {
 			app.Close()
 			t.Fatal(err)
@@ -145,7 +147,7 @@ func TestBackgroundMergeRestart(t *testing.T) {
 	}
 	defer app.Close()
 	for op, want := range map[string]string{"action": commandStatusUncertain, "git_merge": commandStatusUncertain} {
-		saved, err := app.getCommandRecord(t.Context(), op)
+		saved, err := commandsFor(app).GetCommandRecord(t.Context(), op)
 		if err != nil || saved.Status != want || saved.Error == "" {
 			t.Fatal(saved, err)
 		}
@@ -174,9 +176,7 @@ func TestBackgroundMergeDrainsBeforeClose(t *testing.T) {
 	go func() { w.close(); close(closed) }()
 	timeout := time.After(5 * time.Second)
 	for {
-		w.mu.Lock()
-		stopping := w.closed
-		w.mu.Unlock()
+		stopping := w.Closed()
 		if stopping {
 			break
 		}
@@ -198,7 +198,7 @@ func TestBackgroundMergeDrainsBeforeClose(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("worker did not drain")
 	}
-	rec, err := f.app.getCommandRecord(t.Context(), "drain")
+	rec, err := commandsFor(f.app).GetCommandRecord(t.Context(), "drain")
 	if err != nil || rec.Status != commandStatusSucceeded || f.git("rev-parse", "main") != sha {
 		t.Fatal(rec, err)
 	}
@@ -218,17 +218,17 @@ func TestMergeOperationBudget(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("VRN_MERGE_CHECKS", tc.raw)
-			if got := a.mergeOperationBudget(); got != tc.want {
+			if got := a.mergeService().MergeOperationBudget(); got != tc.want {
 				t.Fatal(got, tc.want)
 			}
 			for _, route := range []string{"/api/git/merge", "/p/test/api/git/merge-batch"} {
-				if got := a.operationResponseTimeout(route); got != max(6*time.Minute, tc.want+15*time.Second) {
+				if got := operationResponseTimeout(a, route); got != max(6*time.Minute, tc.want+15*time.Second) {
 					t.Fatal(route, got)
 				}
 			}
 			parent, cancel := context.WithTimeout(t.Context(), time.Second)
 			defer cancel()
-			ctx, stop := a.mergeContext(parent)
+			ctx, stop := a.mergeService().MergeContext(parent)
 			defer stop()
 			want, _ := parent.Deadline()
 			if got, _ := ctx.Deadline(); !got.Equal(want) {

@@ -13,6 +13,9 @@ import (
 	"time"
 
 	"github.com/google/go-cmp/cmp"
+
+	"vernier/internal/desk/merge"
+	"vernier/internal/desk/transaction"
 	"vernier/internal/openspec"
 )
 
@@ -227,7 +230,7 @@ func TestMergeRecoversProof(t *testing.T) {
 	if _, err := f.app.db.Exec(ctx, "alter table git_proof drop constraint fail_proof"); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.app.observeGit(ctx); err != nil {
+	if err := f.app.mergeService().ObserveGit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	f.read(t)
@@ -379,7 +382,7 @@ func TestMergeDoesNotBlockCheckWrite(t *testing.T) {
 
 	// While merge is actively executing Git I/O, checkWrite must complete immediately without stalling.
 	start := time.Now()
-	resp, err := f.app.checkWrite(t.Context(), writeRequest{
+	resp, err := f.app.transactions().CheckWrite(t.Context(), transaction.WriteRequest{
 		Rev:    mergeRev,
 		Run:    run2,
 		Plan:   1,
@@ -477,9 +480,9 @@ func TestMergeFastForwardRunsL4MergeChecksAndVerifiesTreeSHA(t *testing.T) {
 	sha40 := strings.Repeat("a", 40)
 	treeA := strings.Repeat("b", 40)
 	treeB := strings.Repeat("c", 40)
-	part := mergePart{Key: "R1", State: "accepted", Request: 7, Commits: map[string]string{"repo": sha40}}
-	makeHist := func(tree string) []mergeReview {
-		return []mergeReview{{
+	part := merge.Part{Key: "R1", State: "accepted", Request: 7, Commits: map[string]string{"repo": sha40}}
+	makeHist := func(tree string) []merge.Review {
+		return []merge.Review{{
 			ID: 7, Key: "R1", Decision: "approve", Commits: map[string]string{"repo": sha40},
 			Evidence: []openspec.ScenarioEvidence{{
 				Scenario: "S", Required: true, Status: openspec.EvidencePassed,

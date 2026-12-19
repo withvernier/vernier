@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/orchestration/branches"
 	"vernier/internal/gitcheck"
 )
 
@@ -50,14 +51,14 @@ func TestPortRegistryListenPortAndSupervisor(t *testing.T) {
 		t.Fatalf("ListenPort() = %q, want 8795", got)
 	}
 
-	coord := &deskCoordinator{app: app}
-	coord.ensureDefaultSupervisor()
-	sup, ok := coord.resolveSupervisor().(*DeskCoordinatorSupervisor)
+	coord := app.coordination().CoordinatorEngine()
+	coord.EnsureDefaultSupervisor()
+	sup, ok := coord.ResolveSupervisor().(*DeskCoordinatorSupervisor)
 	if !ok || sup == nil {
-		t.Fatalf("expected DeskCoordinatorSupervisor, got %T", coord.resolveSupervisor())
+		t.Fatalf("expected DeskCoordinatorSupervisor, got %T", coord.ResolveSupervisor())
 	}
-	if sup.port != "8795" {
-		t.Fatalf("supervisor port = %q, want 8795", sup.port)
+	if sup.Port() != "8795" {
+		t.Fatalf("supervisor port = %q, want 8795", sup.Port())
 	}
 
 	app.SetListenPort("")
@@ -151,7 +152,7 @@ func TestPortRegistryAtomicPublishAndOwnershipCleanup(t *testing.T) {
 
 	// Overwrite with another PID: old cleanup must NOT delete the newer owner's file.
 	other := RuntimePortRecord{Repo: canonical, RepoHash: wantHash, Port: 8796, PID: os.Getpid() + 99999}
-	if err := writeRuntimePortRecord(portsDir, recordPath, other); err != nil {
+	if err := branches.WriteRuntimePortRecord(portsDir, recordPath, other); err != nil {
 		t.Fatal(err)
 	}
 	cleanup()
@@ -175,7 +176,7 @@ func TestPortRegistryIdentityHeaderMiddleware(t *testing.T) {
 		project: "proj-b",
 		repos:   map[string]gitcheck.Repository{"proj-b": {Key: "proj-b", Path: repo}},
 	}
-	hProject := projectApp.withProjectIdentityHeader(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	hProject := branchesFor(projectApp).WithProjectIdentityHeader(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	rec := httptest.NewRecorder()
@@ -185,7 +186,7 @@ func TestPortRegistryIdentityHeaderMiddleware(t *testing.T) {
 	}
 
 	demoApp := &App{}
-	hDemo := demoApp.withProjectIdentityHeader(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	hDemo := branchesFor(demoApp).WithProjectIdentityHeader(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
 	recDemo := httptest.NewRecorder()

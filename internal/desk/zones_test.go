@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/observability"
+	"vernier/internal/desk/orchestration/intake"
+	"vernier/internal/desk/transaction"
 )
 
 func TestZonesBlobsTelemetryDayAndSyncSnapshot(t *testing.T) {
@@ -67,7 +70,7 @@ func TestZonesBlobsTelemetryDayAndSyncSnapshot(t *testing.T) {
 	assertTelemetryAndDayMode(t, doReq)
 }
 
-func assertZoneAccessAndSyncSnapshot(t *testing.T, wantSHA string, privBlob blobCreateResponse, doReq func(method string, path string, body any) *httptest.ResponseRecorder) {
+func assertZoneAccessAndSyncSnapshot(t *testing.T, wantSHA string, privBlob knowledge.BlobCreateResponse, doReq func(method string, path string, body any) *httptest.ResponseRecorder) {
 	t.Helper()
 	for _, zreq := range []map[string]any{
 		{
@@ -222,7 +225,7 @@ func assertTelemetryAndDayMode(t *testing.T, doReq func(method string, path stri
 	if dayRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/day: got %d body=%s", dayRec.Code, dayRec.Body.String())
 	}
-	var day daySummaryResponse
+	var day observability.DaySummaryResponse
 	if err := json.Unmarshal(dayRec.Body.Bytes(), &day); err != nil {
 		t.Fatal(err)
 	}
@@ -307,7 +310,7 @@ func TestZonesAgentFilteringAndFailClosedBoundary(t *testing.T) {
 	if strings.Contains(agentList.Body.String(), "PRIVATE_BODY_GUARD") {
 		t.Fatalf("agent GET /api/zones leaked private zone record: %s", agentList.Body.String())
 	}
-	var gotList contextZonesListResponse
+	var gotList knowledge.ContextZonesListResponse
 	if err := json.Unmarshal(agentList.Body.Bytes(), &gotList); err != nil {
 		t.Fatalf("decode agent list: %v", err)
 	}
@@ -348,7 +351,7 @@ func TestZonesAgentFilteringAndFailClosedBoundary(t *testing.T) {
 	if opList.Code != http.StatusOK {
 		t.Fatalf("operator GET /api/zones: got %d body=%s", opList.Code, opList.Body.String())
 	}
-	var opResp contextZonesListResponse
+	var opResp knowledge.ContextZonesListResponse
 	if err := json.Unmarshal(opList.Body.Bytes(), &opResp); err != nil {
 		t.Fatalf("decode operator list: %v", err)
 	}
@@ -410,7 +413,7 @@ func TestAgentZonesBlobBypassClosedAndNoOracle(t *testing.T) {
 	if pubRec.Code != http.StatusOK {
 		t.Fatalf("ingest public untrusted: %d %s", pubRec.Code, pubRec.Body.String())
 	}
-	var pubIng ingestResponse
+	var pubIng intake.IngestResponse
 	if err := json.Unmarshal(pubRec.Body.Bytes(), &pubIng); err != nil || pubIng.SanitizedBlobSHA256 == "" {
 		t.Fatalf("decode pubIng: err=%v out=%+v", err, pubIng)
 	}
@@ -426,7 +429,7 @@ func TestAgentZonesBlobBypassClosedAndNoOracle(t *testing.T) {
 	if privRec.Code != http.StatusOK {
 		t.Fatalf("ingest private: %d %s", privRec.Code, privRec.Body.String())
 	}
-	var privIng ingestResponse
+	var privIng intake.IngestResponse
 	if err := json.Unmarshal(privRec.Body.Bytes(), &privIng); err != nil || privIng.SanitizedBlobSHA256 == "" {
 		t.Fatalf("decode privIng: err=%v out=%+v", err, privIng)
 	}
@@ -513,7 +516,7 @@ func TestAgentReceiveCannotSpoofSystemDeskOrigin(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("agent receive: got %d %s", rec.Code, rec.Body.String())
 	}
-	var out actionResult
+	var out transaction.Result
 	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.Letter <= 0 {
 		t.Fatalf("decode receive out: err=%v out=%+v", err, out)
 	}

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 func TestDeskDerivedScheduleAndStart(t *testing.T) {
@@ -28,19 +29,19 @@ func TestDeskDerivedScheduleAndStart(t *testing.T) {
 	blocked := makeTask("source conflict", compat)
 
 	criticalAccept(t, &f.client, Command{Action: "start", Task: first, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "alice"})
-	coord := &deskCoordinator{app: f.app}
-	snap, report, err := coord.buildScheduleSnapshot(t.Context())
+	coord := f.app.coordination().CoordinatorEngine()
+	snap, report, err := coord.BuildScheduleSnapshot(t.Context())
 	if err != nil || len(report.Compatible) != 1 || len(report.Waiting) != 1 {
 		t.Fatalf("Coordinator report = %+v, err = %v", report, err)
 	}
-	chief, err := (&deskChiefEngine{app: f.app}).computeScheduleReport(t.Context())
+	chief, err := (f.app.coordination().ChiefEngine()).ComputeScheduleReport(t.Context())
 	if err != nil || len(chief.Compatible) != 1 || len(chief.Waiting) != 1 || chief.Compatible[0].Task != report.Compatible[0].Task {
 		t.Fatalf("Chief report differs: %+v, err = %v", chief, err)
 	}
-	occupied := collectOccupiedScopes(report.Active, nil)
+	occupied := coordination.CollectOccupiedScopes(report.Active, nil)
 	derived := snap.DerivedByRepo[repo.Key]
-	if hasOccupiedScopeConflict(occupied, repo.Key, []string{generatedDBPath}, derived...) ||
-		!hasOccupiedScopeConflict(occupied, repo.Key, []string{compat}, derived...) {
+	if coordination.HasOccupiedScopeConflict(occupied, repo.Key, []string{generatedDBPath}, derived...) ||
+		!coordination.HasOccupiedScopeConflict(occupied, repo.Key, []string{compat}, derived...) {
 		t.Fatal("recovery disagreed with the scheduler")
 	}
 

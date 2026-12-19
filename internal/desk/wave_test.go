@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
 )
@@ -38,14 +39,14 @@ func TestWaveSpawnMonotonicNarrowingAndStatus(t *testing.T) {
 	wtSpoke, hSpoke := addTestWorktree(t, repo.Path, "wave/spoke")
 
 	// 1. Unknown/connector principals are rejected with 403.
-	if rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", waveSpawnRequest{ParentRunID: parentRun}, nil); rec.Code != http.StatusForbidden {
+	if rec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{ParentRunID: parentRun}, nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("unknown principal wave spawn = HTTP %d, want 403", rec.Code)
 	}
 
 	// 2. Reject widening beyond parent allowed_paths (ADR-0011).
-	widenRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", waveSpawnRequest{
+	widenRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
 		ParentRunID: parentRun,
-		Workers: []waveWorkerSpec{
+		Workers: []transaction.WaveWorkerSpec{
 			{Holder: "w-bad", Root: wt1, Branch: "wave/w1", BaseSHA: h1, AllowedPaths: []string{"internal/"}},
 		},
 	}, agentAuth)
@@ -54,9 +55,9 @@ func TestWaveSpawnMonotonicNarrowingAndStatus(t *testing.T) {
 	}
 
 	// 3. Reject quarantine_spoke with non-empty allowed_paths.
-	badSpokeRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", waveSpawnRequest{
+	badSpokeRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
 		ParentRunID: parentRun,
-		Workers: []waveWorkerSpec{
+		Workers: []transaction.WaveWorkerSpec{
 			{Holder: "spoke-bad", Root: wtSpoke, Branch: "wave/spoke", BaseSHA: hSpoke, Role: "quarantine_spoke", AllowedPaths: []string{"internal/a/x.go"}},
 		},
 	}, agentAuth)
@@ -65,9 +66,9 @@ func TestWaveSpawnMonotonicNarrowingAndStatus(t *testing.T) {
 	}
 
 	// 4. Reject overlapping sibling write workers.
-	overlapRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", waveSpawnRequest{
+	overlapRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
 		ParentRunID: parentRun,
-		Workers: []waveWorkerSpec{
+		Workers: []transaction.WaveWorkerSpec{
 			{Holder: "w1", Root: wt1, Branch: "wave/w1", BaseSHA: h1, AllowedPaths: []string{"internal/a/"}},
 			{Holder: "w2", Root: wt2, Branch: "wave/w2", BaseSHA: h2, AllowedPaths: []string{"internal/a/sub.go"}},
 		},
@@ -77,9 +78,9 @@ func TestWaveSpawnMonotonicNarrowingAndStatus(t *testing.T) {
 	}
 
 	// 5. Valid monotonic disjoint spawn (2 write workers + 1 read-only quarantine_spoke) as RoleAgent.
-	spawnRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", waveSpawnRequest{
+	spawnRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
 		ParentRunID: parentRun,
-		Workers: []waveWorkerSpec{
+		Workers: []transaction.WaveWorkerSpec{
 			{Holder: "w1", Root: wt1, Branch: "wave/w1", BaseSHA: h1, AllowedPaths: []string{"internal/a/foo.go"}},
 			{Holder: "w2", Root: wt2, Branch: "wave/w2", BaseSHA: h2, AllowedPaths: []string{"internal/b/"}},
 			{Holder: "spoke1", Root: wtSpoke, Branch: "wave/spoke", BaseSHA: hSpoke, Role: "quarantine_spoke", AllowedPaths: []string{}},
@@ -88,7 +89,7 @@ func TestWaveSpawnMonotonicNarrowingAndStatus(t *testing.T) {
 	if spawnRec.Code != http.StatusOK {
 		t.Fatalf("valid wave spawn = HTTP %d: %s", spawnRec.Code, spawnRec.Body.String())
 	}
-	var spawned waveSpawnResponse
+	var spawned transaction.WaveSpawnResponse
 	if err := json.Unmarshal(spawnRec.Body.Bytes(), &spawned); err != nil {
 		t.Fatal(err)
 	}
@@ -115,20 +116,20 @@ func TestWaveSpawnMonotonicNarrowingAndStatus(t *testing.T) {
 	assertWaveScopeAndTaintStatus(t, f, w1, task, repo, wt1, h1, spoke, wtSpoke, hSpoke, spawned, opAuth, parentRun, agentAuth)
 }
 
-func assertWaveScopeAndTaintStatus(t *testing.T, f *projectFixture, w1 waveWorkerInfo, task string, repo gitcheck.Repository, wt1 string, h1 string, spoke waveWorkerInfo, wtSpoke string, hSpoke string, spawned waveSpawnResponse, opAuth func(r *http.Request), parentRun int64, agentAuth func(r *http.Request)) {
+func assertWaveScopeAndTaintStatus(t *testing.T, f *projectFixture, w1 transaction.WaveWorkerInfo, task string, repo gitcheck.Repository, wt1 string, h1 string, spoke transaction.WaveWorkerInfo, wtSpoke string, hSpoke string, spawned transaction.WaveSpawnResponse, opAuth func(r *http.Request), parentRun int64, agentAuth func(r *http.Request)) {
 	t.Helper()
 	f.read(t)
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: w1.RunID, Plan: 1, Task: task, Part: "R1",
 		Repo: repo.Key, Root: wt1, Branch: "wave/w1", SHA: h1, Holder: "w1",
 		Paths: []string{"internal/a/foo.go"},
 	}, http.StatusOK)
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: w1.RunID, Plan: 1, Task: task, Part: "R1",
 		Repo: repo.Key, Root: wt1, Branch: "wave/w1", SHA: h1, Holder: "w1",
 		Paths: []string{"internal/b/other.go"},
 	}, http.StatusBadRequest)
-	f.preflight(t, writeRequest{
+	f.preflight(t, transaction.WriteRequest{
 		Rev: f.Rev, Run: spoke.RunID, Plan: 1, Task: task, Part: "R1",
 		Repo: repo.Key, Root: wtSpoke, Branch: "wave/spoke", SHA: hSpoke, Holder: "spoke1",
 		Paths: []string{"internal/a/foo.go"},
@@ -139,7 +140,7 @@ func assertWaveScopeAndTaintStatus(t *testing.T, f *projectFixture, w1 waveWorke
 	if statusRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/waves/%s = HTTP %d: %s", spawned.WaveID, statusRec.Code, statusRec.Body.String())
 	}
-	var st waveStatusResponse
+	var st transaction.WaveStatusResponse
 	_ = json.Unmarshal(statusRec.Body.Bytes(), &st)
 	if st.Status != "active" || st.ParentTainted || st.LineageTainted || len(st.Workers) != 3 {
 		t.Fatalf("unexpected wave status: %+v", st)
@@ -151,9 +152,9 @@ func assertWaveScopeAndTaintStatus(t *testing.T, f *projectFixture, w1 waveWorke
 		TrustLevel: string(security.TrustUntrustedExternal), TaintSource: "mail:untrusted.eml",
 	}, http.StatusOK)
 	wt3, h3 := addTestWorktree(t, repo.Path, "wave/w3")
-	taintedSpawn := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", waveSpawnRequest{
+	taintedSpawn := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
 		ParentRunID: parentRun,
-		Workers: []waveWorkerSpec{
+		Workers: []transaction.WaveWorkerSpec{
 			{Holder: "spoke2", Root: wt3, Branch: "wave/w3", BaseSHA: h3, Role: "quarantine_spoke"},
 		},
 	}, agentAuth)
@@ -163,7 +164,7 @@ func assertWaveScopeAndTaintStatus(t *testing.T, f *projectFixture, w1 waveWorke
 
 	// GET /api/waves/{wave_id} now reflects parent taint in lineage!
 	statusRec2 := doDeskJSON(t, f.handler, http.MethodGet, "/api/waves/"+spawned.WaveID, nil, agentAuth)
-	var st2 waveStatusResponse
+	var st2 transaction.WaveStatusResponse
 	_ = json.Unmarshal(statusRec2.Body.Bytes(), &st2)
 	if !st2.ParentTainted || !st2.LineageTainted || len(st2.TaintedRuns) == 0 {
 		t.Fatalf("expected lineage_tainted=true after parent taint: %+v", st2)
@@ -192,14 +193,14 @@ func TestWaveSpawnConcurrentOverlapRejected(t *testing.T) {
 	wt1, h1 := addTestWorktree(t, repo.Path, "wave/race1")
 	wt2, h2 := addTestWorktree(t, repo.Path, "wave/race2")
 
-	reqs := []waveSpawnRequest{
+	reqs := []transaction.WaveSpawnRequest{
 		{
 			ParentRunID: parentRun,
-			Workers:     []waveWorkerSpec{{Holder: "w1", Root: wt1, Branch: "wave/race1", BaseSHA: h1, AllowedPaths: []string{"internal/a/shared.go"}}},
+			Workers:     []transaction.WaveWorkerSpec{{Holder: "w1", Root: wt1, Branch: "wave/race1", BaseSHA: h1, AllowedPaths: []string{"internal/a/shared.go"}}},
 		},
 		{
 			ParentRunID: parentRun,
-			Workers:     []waveWorkerSpec{{Holder: "w2", Root: wt2, Branch: "wave/race2", BaseSHA: h2, AllowedPaths: []string{"internal/a/shared.go"}}},
+			Workers:     []transaction.WaveWorkerSpec{{Holder: "w2", Root: wt2, Branch: "wave/race2", BaseSHA: h2, AllowedPaths: []string{"internal/a/shared.go"}}},
 		},
 	}
 

@@ -11,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"vernier/internal/desk/events"
+	"vernier/internal/desk/orchestration/coordination"
+	"vernier/internal/desk/pgops"
 
 	"github.com/tmaxmax/go-sse"
 )
@@ -36,14 +39,14 @@ func (s *capturedLogSink) snapshot() []string {
 
 func TestErrorLoggingNilAndIgnored(t *testing.T) {
 	sink := &capturedLogSink{}
-	restore := setNonFatalErrLoggerForTest(sink.printf)
+	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
 	defer restore()
 
-	logNonFatalErr("commands.mark_succeeded", nil)
-	logNonFatalErr("sse.subscribe", context.Canceled, context.Canceled)
-	logNonFatalErr("sse.subscribe", fmt.Errorf("stream closed: %w", sse.ErrProviderClosed), context.Canceled, sse.ErrProviderClosed)
-	logNonFatalErr("commands.mark_failed", errors.New("connection refused"), nil, context.Canceled)
-	logNonFatalErr("   ", errors.New("unexpected failure"))
+	pgops.LogNonFatalErr("commands.mark_succeeded", nil)
+	pgops.LogNonFatalErr("sse.subscribe", context.Canceled, context.Canceled)
+	pgops.LogNonFatalErr("sse.subscribe", fmt.Errorf("stream closed: %w", sse.ErrProviderClosed), context.Canceled, sse.ErrProviderClosed)
+	pgops.LogNonFatalErr("commands.mark_failed", errors.New("connection refused"), nil, context.Canceled)
+	pgops.LogNonFatalErr("   ", errors.New("unexpected failure"))
 
 	got := sink.snapshot()
 	if len(got) != 2 {
@@ -57,17 +60,17 @@ func TestErrorLoggingNilAndIgnored(t *testing.T) {
 	}
 
 	// Passing nil resets safely to the default logger without panicking.
-	resetRestore := setNonFatalErrLoggerForTest(nil)
+	resetRestore := pgops.SetNonFatalErrLoggerForTest(nil)
 	resetRestore()
 }
 
 func TestErrorLoggingSanitizesSecrets(t *testing.T) {
 	sink := &capturedLogSink{}
-	restore := setNonFatalErrLoggerForTest(sink.printf)
+	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
 	defer restore()
 
-	logNonFatalErr("db.connect", errors.New("postgres://admin:supersecret@127.0.0.1:5432/vrn?password=topsecret"))
-	logNonFatalErr("db.query", errors.New("dial failed: postgresql://svc:my-pass@localhost:5432/db token=tok123"))
+	pgops.LogNonFatalErr("db.connect", errors.New("postgres://admin:supersecret@127.0.0.1:5432/vrn?password=topsecret"))
+	pgops.LogNonFatalErr("db.query", errors.New("dial failed: postgresql://svc:my-pass@localhost:5432/db token=tok123"))
 
 	got := sink.snapshot()
 	if len(got) != 2 {
@@ -87,11 +90,11 @@ func TestErrorLoggingSanitizesSecrets(t *testing.T) {
 
 func TestErrorLoggingFormattedOp(t *testing.T) {
 	sink := &capturedLogSink{}
-	restore := setNonFatalErrLoggerForTest(sink.printf)
+	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
 	defer restore()
 
-	logNonFatalErrf(nil, "commands.mark_succeeded(id=%s)", "cmd-nil")
-	logNonFatalErrf(errors.New("timeout"), "commands.mark_succeeded(id=%s)", "cmd-42")
+	pgops.LogNonFatalErrf(nil, "commands.mark_succeeded(id=%s)", "cmd-nil")
+	pgops.LogNonFatalErrf(errors.New("timeout"), "commands.mark_succeeded(id=%s)", "cmd-42")
 
 	got := sink.snapshot()
 	if len(got) != 1 {
@@ -104,7 +107,7 @@ func TestErrorLoggingFormattedOp(t *testing.T) {
 
 func TestErrorLoggingConcurrentSafe(t *testing.T) {
 	sink := &capturedLogSink{}
-	restore := setNonFatalErrLoggerForTest(sink.printf)
+	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
 	defer restore()
 
 	const workers = 16
@@ -113,7 +116,7 @@ func TestErrorLoggingConcurrentSafe(t *testing.T) {
 	for i := range workers {
 		go func(id int) {
 			defer wg.Done()
-			logNonFatalErrf(fmt.Errorf("err-%d", id), "worker.op(%d)", id)
+			pgops.LogNonFatalErrf(fmt.Errorf("err-%d", id), "worker.op(%d)", id)
 		}(i)
 	}
 	wg.Wait()
@@ -125,31 +128,31 @@ func TestErrorLoggingConcurrentSafe(t *testing.T) {
 
 func TestErrorLoggingCrashLocksSyncDirAndDurableWrite(t *testing.T) {
 	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
-	if err := syncDirBestEffort(missingDir); err == nil {
-		t.Fatalf("expected syncDirBestEffort to return an error for missing dir %s", missingDir)
+	if err := pgops.SyncDirBestEffort(missingDir); err == nil {
+		t.Fatalf("expected pgops.SyncDirBestEffort to return an error for missing dir %s", missingDir)
 	}
 
 	dir := t.TempDir()
 	target := filepath.Join(dir, "durable.txt")
-	if err := writeFileAtomicDurable(target, []byte("hello"), 0600); err != nil {
-		t.Fatalf("writeFileAtomicDurable failed: %v", err)
+	if err := pgops.WriteFileAtomicDurable(target, []byte("hello"), 0600); err != nil {
+		t.Fatalf("pgops.WriteFileAtomicDurable failed: %v", err)
 	}
 	raw, err := os.ReadFile(target)
 	if err != nil || string(raw) != "hello" {
 		t.Fatalf("unexpected file contents: raw=%q err=%v", raw, err)
 	}
-	if err := writeFileAtomicDurable(filepath.Join(missingDir, "x.txt"), []byte("x"), 0600); err == nil {
-		t.Fatalf("expected writeFileAtomicDurable to fail for missing parent dir")
+	if err := pgops.WriteFileAtomicDurable(filepath.Join(missingDir, "x.txt"), []byte("x"), 0600); err == nil {
+		t.Fatalf("expected pgops.WriteFileAtomicDurable to fail for missing parent dir")
 	}
 }
 
 func TestErrorLoggingCoordinatorSSEUnmarshalLogsError(t *testing.T) {
 	sink := &capturedLogSink{}
-	restore := setNonFatalErrLoggerForTest(sink.printf)
+	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
 	defer restore()
 
 	ch := make(chan StreamEvent, 1)
-	adapter := &coordinatorSSEAdapter{ch: ch}
+	adapter := &coordination.CoordinatorSSEAdapter{Events: ch}
 	msg := &sse.Message{Type: sse.Type("update")}
 	msg.AppendData("{not-json")
 	if err := adapter.Send(msg); err != nil {
@@ -185,17 +188,17 @@ func (w *nonFlushingResponseWriter) WriteHeader(statusCode int) {
 
 func TestErrorLoggingSSEUpgradeAndDeadlineBehavior(t *testing.T) {
 	sink := &capturedLogSink{}
-	restore := setNonFatalErrLoggerForTest(sink.printf)
+	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
 	defer restore()
 
-	broker := newEventBroker(0)
+	broker := events.NewEventBroker(0)
 	defer func() { _ = broker.Shutdown(t.Context()) }()
 
 	// A non-flushing writer triggers sse.upgrade error logging while suppressing
 	// expected http.ErrNotSupported from SetWriteDeadline.
 	w := &nonFlushingResponseWriter{}
 	req := httptest.NewRequest(http.MethodGet, "/api/events", nil)
-	broker.serveTopic(w, req, sseTopicOperator)
+	broker.ServeTopic(w, req, sseTopicOperator)
 
 	if w.code != http.StatusInternalServerError {
 		t.Fatalf("expected 500 on failed SSE upgrade, got %d", w.code)

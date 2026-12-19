@@ -32,7 +32,7 @@ Git и PostgreSQL не имеют общей транзакции. При сбо
 
 ## Реализация и проверка
 
-[Обработчик слияния](../../internal/desk/merge.go) применяет проверенный результат через [Integrate](../../internal/gitcheck/merge_threeway.go) для fast-forward и [ApplyVerified](../../internal/gitcheck/integration_candidate.go) для обычного трёхстороннего слияния. [Наблюдатель](../../internal/desk/gitwatch.go) выбирает принятые версии из `part_progress` и `work_progress`, сверяет достижимость коммитов и [записывает подтверждения](../../internal/desk/sql/queries/gitwatch.sql) в `git_proof`. [Публикация в Jira](../../internal/desk/publication.go) имеет отдельное состояние доставки.
+[Обработчик слияния](../../internal/desk/orchestration/integration/merge.go) применяет проверенный результат через [Integrate](../../internal/gitcheck/merge_threeway.go) для fast-forward и [ApplyVerified](../../internal/gitcheck/integration_candidate.go) для обычного трёхстороннего слияния. [Наблюдатель](../../internal/desk/orchestration/integration/gitwatch.go) выбирает принятые версии из `part_progress` и `work_progress`, сверяет достижимость коммитов и [записывает подтверждения](../../internal/desk/sql/queries/gitwatch.sql) в `git_proof`. [Публикация в Jira](../../internal/desk/orchestration/delivery/publication.go) имеет отдельное состояние доставки.
 
 - [TestMergeAcceptedChain и TestMergeRecoversProof](../../internal/desk/merge_test.go) проверяют общую цепочку коммитов и восстановление подтверждения.
 - [TestJiraPublication](../../internal/desk/features_test.go) проверяет выбор публикации при приёмке.

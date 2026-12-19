@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+	"vernier/internal/desk/orchestration/coordination"
 )
 
 func TestWorkCreateDefaultsProjectRepo(t *testing.T) {
@@ -91,15 +92,15 @@ plan_coupling:
 	if err := os.WriteFile(filepath.Join(policyDir, "policy.yaml"), []byte(policy), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	putAutonomySettings(t, f, CoordinatorAutonomyUpdateRequest{
-		AutonomyMode: strPtr(AutonomyModeSemiAuto), AuditSamplePct: intPtr(0),
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		AutonomyMode: strPtr(coordination.AutonomyModeSemiAuto), AuditSamplePct: intPtr(0),
 	})
 
 	cases := []struct {
 		path, actor string
 		warn        bool
 	}{
-		{path: "docs/clean.md", actor: AutonomyActorSystem},
+		{path: "docs/clean.md", actor: coordination.AutonomyActorSystem},
 		{path: "docs/warn.md", warn: true},
 	}
 	for _, tc := range cases {
@@ -113,7 +114,7 @@ plan_coupling:
 			}
 			assertDecisionActor(t, f, out.Request, tc.actor)
 			audit := getAutonomyStatus(t, f).AuditLog
-			if !slices.ContainsFunc(audit, func(entry AutonomyAuditEntry) bool {
+			if !slices.ContainsFunc(audit, func(entry coordination.AutonomyAuditEntry) bool {
 				return entry.RequestID == out.Request && entry.Stage == "A2"
 			}) {
 				t.Fatalf("A2 audit event missing for review %d: %+v", out.Request, audit)

@@ -93,15 +93,15 @@ func TestHybridSearchChunkingPriorityMorphologyAndTrgm(t *testing.T) {
 	}
 	defer app.Close()
 
-	repo, ok := app.searchRepo()
+	repo, ok := app.search().Repo()
 	if !ok {
 		t.Fatal("expected search repo")
 	}
-	scope := app.defaultFallbackScope()
+	scope := app.search().FallbackScope()
 
 	// 1. Russian morphology ("слияния" matches "слияние") + active spec ranks above active change,
 	// while openspec/changes/archive/ is excluded from active search.
-	res, _, err := app.searchHybridLocal(t.Context(), repo, scope, "слияния ветки")
+	res, _, err := app.search().SearchHybrid(t.Context(), repo, scope, "слияния ветки")
 	if err != nil {
 		t.Fatalf("searchHybridLocal failed: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestHybridSearchChunkingPriorityMorphologyAndTrgm(t *testing.T) {
 			t.Fatalf("archived change leaked into active hybrid search: %+v", h)
 		}
 	}
-	archRes, _, err := app.searchHybridLocal(t.Context(), repo, scope, "archivedonlytoken991")
+	archRes, _, err := app.search().SearchHybrid(t.Context(), repo, scope, "archivedonlytoken991")
 	if err != nil {
 		t.Fatalf("archive exclusion query failed: %v", err)
 	}
@@ -129,7 +129,7 @@ func TestHybridSearchChunkingPriorityMorphologyAndTrgm(t *testing.T) {
 
 	// 2. Typo resilience via pg_trgm ("бсконтактное сляние" -> "бесконтактное слияние") when extension is active.
 	if app.hasTrgm {
-		typoRes, _, err := app.searchHybridLocal(t.Context(), repo, scope, "бесконтакное")
+		typoRes, _, err := app.search().SearchHybrid(t.Context(), repo, scope, "бесконтакное")
 		if err != nil {
 			t.Fatalf("trgm typo query failed: %v", err)
 		}
@@ -195,11 +195,11 @@ func TestHybridSearchIncrementalEmbeddingCacheAndRRF(t *testing.T) {
 	defer app.Close()
 	app.SetEmbedder(emb)
 
-	repo, _ := app.searchRepo()
-	scope := app.defaultFallbackScope()
+	repo, _ := app.search().Repo()
+	scope := app.search().FallbackScope()
 
 	// Cross-lingual RU query ("проверка вёрстки") matches EN spec ("Browser visual regression check") via vector RRF!
-	res, _, err := app.searchHybridLocal(t.Context(), repo, scope, "проверка вёрстки")
+	res, _, err := app.search().SearchHybrid(t.Context(), repo, scope, "проверка вёрстки")
 	if err != nil {
 		t.Fatalf("hybrid search failed: %v", err)
 	}
@@ -216,7 +216,7 @@ func TestHybridSearchIncrementalEmbeddingCacheAndRRF(t *testing.T) {
 
 	// Second query on the SAME commit: 0 chunks re-embedded, only 1 query text embedded!
 	embedTextCount.Store(0)
-	if _, _, err := app.searchHybridLocal(t.Context(), repo, scope, "проверка вёрстки"); err != nil {
+	if _, _, err := app.search().SearchHybrid(t.Context(), repo, scope, "проверка вёрстки"); err != nil {
 		t.Fatalf("second hybrid search failed: %v", err)
 	}
 	if got := embedTextCount.Load(); got != 1 {
@@ -229,7 +229,7 @@ func TestHybridSearchIncrementalEmbeddingCacheAndRRF(t *testing.T) {
 		"docs/adr/ADR-0004-inbox.md": "# ADR-0004: Inbox Recovery\n\n## Decision\n\nUpdated durable cursor acknowledgments and retry policy.\n",
 	}, "update one ADR")
 
-	if _, _, err := app.searchHybridLocal(t.Context(), repo, scope, "курсор доставки"); err != nil {
+	if _, _, err := app.search().SearchHybrid(t.Context(), repo, scope, "курсор доставки"); err != nil {
 		t.Fatalf("incremental hybrid search failed: %v", err)
 	}
 	// Only the 1 modified section chunk in ADR-0004 + 1 query = 2 texts (unchanged mail spec & README reused!).
@@ -278,11 +278,11 @@ func TestHybridSearchEmbedderFailureFallsBackToLexicalAndExcludesPrivateData(t *
 		t.Fatalf("insert private zone failed: %v", err)
 	}
 
-	repo, _ := app.searchRepo()
-	scope := app.defaultFallbackScope()
+	repo, _ := app.search().Repo()
+	scope := app.search().FallbackScope()
 
 	// 1. Failing embedder degrades cleanly to lexical mode without error.
-	res, issues, err := app.searchHybridLocal(t.Context(), repo, scope, "подтверждённый документ")
+	res, issues, err := app.search().SearchHybrid(t.Context(), repo, scope, "подтверждённый документ")
 	if err != nil {
 		t.Fatalf("expected lexical fallback on embedder error, got err: %v", err)
 	}
@@ -300,7 +300,7 @@ func TestHybridSearchEmbedderFailureFallsBackToLexicalAndExcludesPrivateData(t *
 	}
 
 	// 2. Private zone data MUST NOT appear in search results.
-	privRes, _, err := app.searchHybridLocal(t.Context(), repo, scope, privateMarker)
+	privRes, _, err := app.search().SearchHybrid(t.Context(), repo, scope, privateMarker)
 	if err != nil {
 		t.Fatalf("private canary query failed: %v", err)
 	}
@@ -353,16 +353,16 @@ func TestHybridSearchPersistsCompletedBatchesOnPartialFailure(t *testing.T) {
 	}
 	defer app.Close()
 
-	repo, _ := app.searchRepo()
+	repo, _ := app.search().Repo()
 	sha, err := repo.Head(t.Context(), repo.Branch)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := app.syncHybridIndex(t.Context(), repo, sha, app.defaultFallbackScope()); err != nil {
+	if _, _, err := app.search().Hybrid.Sync(t.Context(), repo, sha, app.search().FallbackScope()); err != nil {
 		t.Fatal(err)
 	}
 
-	index := app.hybridIndex()
+	index := app.search().Hybrid
 	index.Embedder = emb
 
 	// First run: batch 1 persists 16 vectors, batch 2 fails.
@@ -431,11 +431,11 @@ func TestHybridSearchBoundedBudgetTriggersBackgroundWarmup(t *testing.T) {
 	app.SetEmbedder(emb)
 	app.SetHybridEmbedBudget(40 * time.Millisecond)
 
-	repo, _ := app.searchRepo()
-	scope := app.defaultFallbackScope()
+	repo, _ := app.search().Repo()
+	scope := app.search().FallbackScope()
 
 	// 1. Cold query returns quickly within inline budget with indexing_in_progress instead of blocking HTTP.
-	res, issues, err := app.searchHybridLocal(t.Context(), repo, scope, "visual regression")
+	res, issues, err := app.search().SearchHybrid(t.Context(), repo, scope, "visual regression")
 	if err != nil {
 		t.Fatalf("cold query failed: %v", err)
 	}
@@ -446,7 +446,7 @@ func TestHybridSearchBoundedBudgetTriggersBackgroundWarmup(t *testing.T) {
 	// 2. Wait for background warmup to complete; next query immediately runs full hybrid RRF!
 	app.WaitHybridWarmup()
 	app.SetHybridEmbedBudget(2 * time.Second)
-	res2, issues2, err := app.searchHybridLocal(t.Context(), repo, scope, "проверка вёрстки")
+	res2, issues2, err := app.search().SearchHybrid(t.Context(), repo, scope, "проверка вёрстки")
 	if err != nil {
 		t.Fatalf("warm query failed: %v", err)
 	}
@@ -477,14 +477,14 @@ func TestHybridSearchOver512FilesBulkCopyAndArchiveExclusion(t *testing.T) {
 	}
 	defer app.Close()
 
-	repo, ok := app.searchRepo()
+	repo, ok := app.search().Repo()
 	if !ok {
 		t.Fatal("expected search repo")
 	}
-	scope := app.defaultFallbackScope()
+	scope := app.search().FallbackScope()
 
 	// Cold sync uses CopyFrom and must NOT degrade to local_index_partial.
-	res, issues, err := app.searchHybridLocal(t.Context(), repo, scope, "bulkfilemarker0529")
+	res, issues, err := app.search().SearchHybrid(t.Context(), repo, scope, "bulkfilemarker0529")
 	if err != nil {
 		t.Fatalf("searchHybridLocal failed: %v", err)
 	}
@@ -498,7 +498,7 @@ func TestHybridSearchOver512FilesBulkCopyAndArchiveExclusion(t *testing.T) {
 	}
 
 	// Second call reuses existing chunks via lightweight SELECT EXISTS check and still excludes archive.
-	archRes, _, err := app.searchHybridLocal(t.Context(), repo, scope, "archivedbulktoken512")
+	archRes, _, err := app.search().SearchHybrid(t.Context(), repo, scope, "archivedbulktoken512")
 	if err != nil {
 		t.Fatalf("archive query failed: %v", err)
 	}
@@ -534,11 +534,11 @@ func TestHybridSearchDeduplicationAndInformativeSnippets(t *testing.T) {
 	}
 	defer app.Close()
 
-	repo, _ := app.searchRepo()
-	scope := app.defaultFallbackScope()
+	repo, _ := app.search().Repo()
+	scope := app.search().FallbackScope()
 
 	// 1. Deduplication caps hits per unique document URI at knowledge.HybridMaxHitsPerURI (2), preserving diversity.
-	res, _, err := app.searchHybridLocal(t.Context(), repo, scope, "worktree")
+	res, _, err := app.search().SearchHybrid(t.Context(), repo, scope, "worktree")
 	if err != nil {
 		t.Fatalf("searchHybridLocal failed: %v", err)
 	}
@@ -554,7 +554,7 @@ func TestHybridSearchDeduplicationAndInformativeSnippets(t *testing.T) {
 	}
 
 	// 2. Matching a `- Test:` symbol returns surrounding WHEN/THEN scenario context, not a bare `- Test:` line.
-	snipRes, _, err := app.searchHybridLocal(t.Context(), repo, scope, "TestWorktreeUniqueGuard3")
+	snipRes, _, err := app.search().SearchHybrid(t.Context(), repo, scope, "TestWorktreeUniqueGuard3")
 	if err != nil {
 		t.Fatalf("snippet query failed: %v", err)
 	}
@@ -567,7 +567,7 @@ func TestHybridSearchDeduplicationAndInformativeSnippets(t *testing.T) {
 	}
 
 	// Long context must leave room for the line that matched the query.
-	long, _, err := app.searchHybridLocal(t.Context(), repo, scope, "ЯкорьСниппета")
+	long, _, err := app.search().SearchHybrid(t.Context(), repo, scope, "ЯкорьСниппета")
 	if err != nil || len(long.Hits) == 0 {
 		t.Fatalf("missing long-context result: %v, %v", long.Hits, err)
 	}

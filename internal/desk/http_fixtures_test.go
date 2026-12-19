@@ -7,8 +7,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
 	"vernier/internal/openspec"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 type snapshot struct {
@@ -215,9 +216,9 @@ func newProjectFixture(t *testing.T) *projectFixture {
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	a := featureProject(t, "")
 	t.Cleanup(func() {
-		a.StopCoordinatorChief()
-		a.StopCoordinatorIntake()
-		a.StopCoordinator()
+		a.coordination().StopCoordinatorChief()
+		a.coordination().StopCoordinatorIntake()
+		a.coordination().StopCoordinator()
 	})
 	root := a.repos[a.project].Path
 	runTestGit(t, root, "commit", "--allow-empty", "-m", "test: baseline")
