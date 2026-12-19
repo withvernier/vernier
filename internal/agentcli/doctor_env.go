@@ -42,10 +42,6 @@ func checkBinaryVersion(ctx context.Context, name string, args ...string) (objec
 	return object{"ok": true, "version": strings.TrimSpace(string(out))}, true
 }
 
-func checkWorktrees(ctx context.Context) (object, bool) {
-	return checkWorktreesIn(ctx, ".")
-}
-
 func checkWorktreesIn(ctx context.Context, dir string) (object, bool) {
 	cmd := exec.CommandContext(ctx, "git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "worktree", "list", "--porcelain", "-z")
 	cmd.Dir = dir

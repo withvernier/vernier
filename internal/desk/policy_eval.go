@@ -2,7 +2,6 @@ package desk
 
 import (
 	"fmt"
-	"path"
 	"slices"
 	"strings"
 
@@ -116,14 +115,6 @@ func (p RiskPolicy) matchRules(normPaths []string) []ruleMatch {
 		}
 	}
 	return matches
-}
-
-func isProtectedContractPath(raw string) bool {
-	p := strings.TrimPrefix(path.Clean(strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")), "./")
-	lower := strings.ToLower(p)
-	return lower == "openspec/architecture.yaml" ||
-		strings.HasPrefix(lower, "openspec/") ||
-		strings.HasPrefix(lower, "docs/adr/")
 }
 
 type pairEscalationResult struct {

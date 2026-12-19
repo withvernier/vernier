@@ -8,7 +8,6 @@ import (
 )
 
 type scheduleStackBase = schedule.StackBase
-type scheduleUnblockHint = schedule.UnblockHint
 type targetHeadCache = schedule.TargetHeadCache
 
 func stackBaseForPart(ctx context.Context, s state, t task, p part) *scheduleStackBase {

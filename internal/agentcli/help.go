@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"vernier/internal/i18n"
+	"vernier/internal/openspec"
 )
 
 var operatorOnlyCommands = map[string]bool{
@@ -256,44 +257,18 @@ var publicAgentCommands = []string{
 
 // SuggestCommand returns the closest candidate within Levenshtein distance <= 2, or "".
 func SuggestCommand(input string, candidates []string) string {
-	token := strings.ToLower(strings.TrimSpace(input))
-	if token == "" {
+	token := []rune(strings.ToLower(strings.TrimSpace(input)))
+	if len(token) == 0 {
 		return ""
 	}
 	best := ""
 	bestDist := 3
 	for _, cand := range candidates {
-		d := levenshteinDistance(token, strings.ToLower(cand))
+		d := openspec.LevenshteinDistance(token, []rune(strings.ToLower(cand)))
 		if d > 0 && d < bestDist {
 			bestDist = d
 			best = cand
 		}
 	}
 	return best
-}
-
-func levenshteinDistance(a, b string) int {
-	ra, rb := []rune(a), []rune(b)
-	if len(ra) == 0 {
-		return len(rb)
-	}
-	if len(rb) == 0 {
-		return len(ra)
-	}
-	prev, curr := make([]int, len(rb)+1), make([]int, len(rb)+1)
-	for j := range prev {
-		prev[j] = j
-	}
-	for i := 1; i <= len(ra); i++ {
-		curr[0] = i
-		for j := 1; j <= len(rb); j++ {
-			cost := 0
-			if ra[i-1] != rb[j-1] {
-				cost = 1
-			}
-			curr[j] = min(prev[j]+1, curr[j-1]+1, prev[j-1]+cost)
-		}
-		prev, curr = curr, prev
-	}
-	return prev[len(rb)]
 }

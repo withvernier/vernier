@@ -5,7 +5,6 @@ import (
 	"errors"
 	"log"
 	"net/http"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -38,10 +37,6 @@ var agentAllowedActions = map[string]bool{
 	"handoff_cancel":     true,
 	"record_input_check": true,
 	"sync_input_checks":  true,
-}
-
-func isAgentActor(actor string) bool {
-	return strings.EqualFold(strings.TrimSpace(actor), "agent")
 }
 
 func mapAPIError(err error) error {

@@ -145,17 +145,6 @@ func (c client) readHookStateWithTaint(ctx context.Context) (state, map[int64]se
 	return s, taintByRun, nil
 }
 
-func (c client) resolveHookRun(ctx context.Context, workDir, taskFlag, partFlag, holderFlag string, runFlag int64) (*hookRunBinding, state, error) {
-	bound, s, _, stateErr, runErr := c.resolveHookRunWithTaint(ctx, workDir, taskFlag, partFlag, holderFlag, runFlag)
-	if stateErr != nil {
-		return nil, state{}, stateErr
-	}
-	if runErr != nil {
-		return nil, s, runErr
-	}
-	return bound, s, nil
-}
-
 func (c client) resolveHookRunWithTaint(ctx context.Context, workDir, taskFlag, partFlag, holderFlag string, runFlag int64) (*hookRunBinding, state, map[int64]security.TaintState, error, error) {
 	resp, err := c.readHookBinding(ctx, workDir, taskFlag, partFlag, runFlag)
 	if errors.Is(err, errHookBindingEndpointNotFound) {

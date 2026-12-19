@@ -8,9 +8,7 @@ import {
   FileCode2,
   Layers,
   MessageSquare,
-  PanelLeftClose,
   ShieldAlert,
-  X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DisclosureSection } from "@/components/ui/disclosure-section";
@@ -20,6 +18,7 @@ import { c4LayerIcon } from "@/features/desk/c4-map-view";
 import type { C4NodeRelations } from "@/features/desk/c4-node-contracts";
 import { useT } from "@/lib/i18n";
 import type { GraphNode } from "@/lib/reality-graph";
+import { SheetActions } from "./sheets/sheet-actions";
 
 export function C4NodeHeader({
   nodeId,
@@ -66,38 +65,7 @@ export function C4NodeHeader({
             </Button>
           </Tooltip>
         )}
-        {onFoldSheet && (
-          <Tooltip content="Свернуть в корешок">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              data-fold-trigger="true"
-              aria-label="Свернуть лист в корешок"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onFoldSheet();
-              }}
-            >
-              <PanelLeftClose className="size-3.5" />
-            </Button>
-          </Tooltip>
-        )}
-        <Tooltip content="Закрыть лист (W)">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            data-sheet-close="true"
-            aria-label="Закрыть лист"
-            onMouseDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation();
-              onCloseSheet();
-            }}
-          >
-            <X className="size-3.5" />
-          </Button>
-        </Tooltip>
+        <SheetActions onFoldSheet={onFoldSheet} onCloseSheet={onCloseSheet} stopClosePropagation />
       </div>
     </header>
   );

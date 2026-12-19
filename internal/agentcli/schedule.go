@@ -12,7 +12,6 @@ type scheduleReport = schedule.Report
 type schedulePart = schedule.Part
 type scheduleActive = schedule.Active
 type scheduleHolder = schedule.Holder
-type scheduleOwner = schedule.Owner
 type scheduleReason = schedule.Reason
 type scheduleWaiting = schedule.Waiting
 

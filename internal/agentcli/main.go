@@ -51,10 +51,6 @@ func IsHookExit(err error) (code int, stderr string, ok bool) {
 	return 0, "", false
 }
 
-func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
-	return runWithProgram(ctx, os.Args[0], args, in, out)
-}
-
 func runWithProgram(ctx context.Context, prog string, args []string, in io.Reader, out io.Writer) error {
 	if len(args) > 0 && args[0] == "agent" {
 		args = args[1:]
@@ -189,14 +185,6 @@ func compactSpecs(specs []openspec.Spec, includeRequirements bool) []compactSpec
 	return out
 }
 
-func compactADRs(adrs []openspec.ADR) []compactADR {
-	out := make([]compactADR, 0, len(adrs))
-	for _, a := range adrs {
-		out = append(out, compactADR{ID: a.ID, Title: a.Title, Status: a.Status, Path: a.Path})
-	}
-	return out
-}
-
 func compactArchitectureView(arch openspec.Architecture) compactArchitecture {
 	traceCounts := make(map[string]int, len(arch.Components))
 	for _, t := range arch.Traces {
@@ -225,24 +213,6 @@ func specListCommand(args []string) (object, error) {
 		return object{"specs": catalog.Specs, "changes": catalog.Changes}, nil
 	}
 	return object{"compact": true, "specs": compactSpecs(catalog.Specs, true), "changes": catalog.Changes}, nil
-}
-
-func archTraceCommand(args []string) (object, error) {
-	full, key, err := parseCatalogFullArgs(args, true)
-	if err != nil {
-		return nil, err
-	}
-	catalog, err := openspec.Load(".")
-	if err != nil {
-		return nil, err
-	}
-	if key == "" {
-		if full {
-			return object{"architecture": catalog.Architecture}, nil
-		}
-		return object{"compact": true, "architecture": compactArchitectureView(catalog.Architecture)}, nil
-	}
-	return traceView(catalog, key, full)
 }
 
 func vikingResourceCommand(ctx context.Context, args []string) (object, error) {

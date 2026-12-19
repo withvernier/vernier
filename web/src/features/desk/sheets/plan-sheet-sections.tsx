@@ -7,9 +7,7 @@ import {
   FileText,
   FolderGit2,
   Layers,
-  PanelLeftClose,
   ShieldCheck,
-  X,
 } from "lucide-react";
 import * as React from "react";
 import { BadgeOverflow } from "@/components/dice/badge-overflow";
@@ -18,7 +16,6 @@ import { Button } from "@/components/ui/button";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { MarkdownProse } from "@/components/ui/markdown";
-import { Tooltip } from "@/components/ui/tooltip";
 import { type DiffFocusTarget } from "@/features/stream/stream-diff-pane";
 import { extractAffectedPlanContext } from "@/lib/reality-graph";
 import { cn } from "@/lib/cn";
@@ -26,6 +23,7 @@ import { useT } from "@/lib/i18n";
 import { computeEntityProgress, type StreamEntity } from "@/lib/stream-items";
 import { humanPartStateLabel, humanDecisionLabel } from "./sheet-labels";
 import type { SpecSheetProps } from "./plan-sheet";
+import { SheetActions } from "./sheet-actions";
 
 export function PlanSheetHeader({
   entity,
@@ -64,34 +62,7 @@ export function PlanSheetHeader({
             <ArrowRight className="size-3" />
           </Button>
         )}
-        {onFoldSheet && (
-          <Tooltip content={t("common.foldSheetTooltip")}>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              data-fold-trigger="true"
-              aria-label={t("common.foldSheetAria")}
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onFoldSheet();
-              }}
-            >
-              <PanelLeftClose className="size-3.5" />
-            </Button>
-          </Tooltip>
-        )}
-        <Tooltip content={t("common.closeSheetTooltip")}>
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            data-sheet-close="true"
-            aria-label={t("nav.closeSheet")}
-            onClick={onCloseSheet}
-          >
-            <X className="size-3.5" />
-          </Button>
-        </Tooltip>
+        <SheetActions onFoldSheet={onFoldSheet} onCloseSheet={onCloseSheet} t={t} />
       </div>
     </header>
   );

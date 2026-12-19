@@ -168,7 +168,7 @@ func scoreMergeCheckCandidate(target string, targetRunes []rune, targetTokens ma
 	}
 	candRunes := []rune(cand)
 	if absDiffInt(len(targetRunes), len(candRunes)) <= maxDist {
-		if dist := mergeCheckLevenshtein(targetRunes, candRunes); dist <= maxDist {
+		if dist := openspec.LevenshteinDistance(targetRunes, candRunes); dist <= maxDist {
 			return 100 + dist, true
 		}
 	}
@@ -186,33 +186,6 @@ func mergeCheckTokens(s string) map[string]struct{} {
 		}
 	}
 	return out
-}
-
-func mergeCheckLevenshtein(a, b []rune) int {
-	la, lb := len(a), len(b)
-	if la == 0 {
-		return lb
-	}
-	if lb == 0 {
-		return la
-	}
-	prev := make([]int, lb+1)
-	curr := make([]int, lb+1)
-	for j := 0; j <= lb; j++ {
-		prev[j] = j
-	}
-	for i := 1; i <= la; i++ {
-		curr[0] = i
-		for j := 1; j <= lb; j++ {
-			cost := 1
-			if a[i-1] == b[j-1] {
-				cost = 0
-			}
-			curr[j] = min(prev[j]+1, curr[j-1]+1, prev[j-1]+cost)
-		}
-		prev, curr = curr, prev
-	}
-	return prev[lb]
 }
 
 func absDiffInt(a, b int) int {
