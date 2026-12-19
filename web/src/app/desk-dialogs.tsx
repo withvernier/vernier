@@ -12,18 +12,19 @@ interface NewTaskDialogProps {
   displayProject: string;
   createTask: ReturnType<typeof useDeskData>["createTask"];
   isMutating: boolean;
+  canCreate: boolean;
 }
 
 export function NewTaskDialog({
-  open, onOpenChange, displayProject, createTask, isMutating,
+  open, onOpenChange, displayProject, createTask, isMutating, canCreate,
 }: NewTaskDialogProps) {
   const t = useT();
   const [newTitle, setNewTitle] = React.useState("");
   const [newBody, setNewBody] = React.useState("");
   const handleCreateTask = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newTitle.trim()) return;
-    await createTask(newTitle.trim(), newBody.trim());
+    if (!canCreate || isMutating || !newTitle.trim()) return;
+    if (!(await createTask(newTitle.trim(), newBody.trim()))) return;
     setNewTitle("");
     setNewBody("");
     onOpenChange(false);
@@ -45,6 +46,7 @@ export function NewTaskDialog({
             </label>
             <Input
               autoFocus
+              disabled={isMutating}
               value={newTitle}
               onChange={(e) => setNewTitle(e.target.value)}
               placeholder={t("dialog.taskTitlePlaceholder")}
@@ -55,6 +57,7 @@ export function NewTaskDialog({
               {t("dialog.taskContextLabel")}
             </label>
             <Textarea
+              disabled={isMutating}
               value={newBody}
               onChange={(e) => setNewBody(e.target.value)}
               placeholder={t("dialog.taskContextPlaceholder")}
@@ -68,7 +71,7 @@ export function NewTaskDialog({
               variant="primary"
               size="sm"
               type="submit"
-              disabled={isMutating || !newTitle.trim()}
+              disabled={!canCreate || isMutating || !newTitle.trim()}
             >
               {t("dialog.createTask")}
             </Button>

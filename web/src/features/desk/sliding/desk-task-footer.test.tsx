@@ -346,6 +346,8 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     const directArgs = makeFooterArgs(criticalEntity, {
       onDecideCritical: (_item, verdict) => verdicts.push(verdict),
     });
+    const returnTargets: string[] = [];
+    directArgs.state.setReturnTargetCode = (code) => { if (code) returnTargets.push(code); };
     const directHtml = renderToStaticMarkup(
       React.createElement(DeskTaskFooter, directArgs),
     );
@@ -367,7 +369,8 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     );
     (approveL3!.props as { onClick: () => void }).onClick();
     (rejectL3!.props as { onClick: () => void }).onClick();
-    expect(verdicts).toEqual(["approve", "return"]);
+    expect(verdicts).toEqual(["approve"]);
+    expect(returnTargets).toEqual([criticalEntity.code]);
 
     const jumpHtml = renderToStaticMarkup(
       React.createElement(DeskTaskFooter, makeFooterArgs(criticalEntity)),

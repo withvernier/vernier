@@ -279,7 +279,8 @@ function ConversationCriticalGate({
   entity,
   isMutating,
   onDecideCritical,
-}: Pick<ConversationProps, "entity" | "isMutating" | "onDecideCritical">) {
+  onOpenReturnDialog,
+}: Pick<ConversationProps, "entity" | "isMutating" | "onDecideCritical" | "onOpenReturnDialog">) {
   const t = useT();
   const critical = entity.liveRef?.critical;
   if (!critical || !entity.inboxItem) return null;
@@ -341,7 +342,7 @@ function ConversationCriticalGate({
             variant="destructive-outline"
             size="xs"
             disabled={isMutating}
-            onClick={() => onDecideCritical(entity.inboxItem!, "return")}
+            onClick={() => onOpenReturnDialog()}
           >
             <RotateCcw className="size-3.5" />
             {t("footer.forbid")}
@@ -357,9 +358,10 @@ function ConversationDecision({
   isMutating,
   onAnswerQuestion,
   onDecideCritical,
+  onOpenReturnDialog,
 }: Pick<
   ConversationProps,
-  "entity" | "isMutating" | "onAnswerQuestion" | "onDecideCritical"
+  "entity" | "isMutating" | "onAnswerQuestion" | "onDecideCritical" | "onOpenReturnDialog"
 >) {
   const showFallbackBody =
     !hasTimeline(entity) && entity.markdownBody && entity.letters.length === 0;
@@ -393,6 +395,7 @@ function ConversationDecision({
         entity={entity}
         isMutating={isMutating}
         onDecideCritical={onDecideCritical}
+        onOpenReturnDialog={onOpenReturnDialog}
       />
 
       {!hasTimeline(entity) && entity.liveRef?.merge?.mergeBlocked && (

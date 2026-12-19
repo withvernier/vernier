@@ -41,6 +41,7 @@ function DeskReturnDialog({ props, state }: DecisionDialogProps) {
   const { returnTargetCode, setReturnTargetCode, returnReason, setReturnReason,
     returnEntity, returnRemarks, handleReturnSubmit } = state;
   const copy = getReturnDialogCopy(returnEntity, returnRemarks.length);
+  const requiresReason = Boolean(returnEntity?.liveRef?.critical);
   return (
     <Dialog
       open={Boolean(returnTargetCode)}
@@ -74,6 +75,8 @@ function DeskReturnDialog({ props, state }: DecisionDialogProps) {
           )}
           <Textarea
             autoFocus
+            required={requiresReason}
+            disabled={props.isMutating}
             value={returnReason}
             onChange={(e) => setReturnReason(e.target.value)}
             placeholder={copy.placeholder}
@@ -82,7 +85,7 @@ function DeskReturnDialog({ props, state }: DecisionDialogProps) {
             <Button variant="ghost" size="sm" onClick={() => setReturnTargetCode(null)}>
               {tr("common.cancel")}
             </Button>
-            <Button variant="primary" size="sm" type="submit" disabled={props.isMutating}>
+            <Button variant="primary" size="sm" type="submit" disabled={props.isMutating || (requiresReason && !returnReason.trim())}>
               {copy.submitLabel}
             </Button>
           </div>

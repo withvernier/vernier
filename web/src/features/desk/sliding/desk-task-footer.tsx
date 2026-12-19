@@ -408,7 +408,7 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
           className="border-danger-border bg-danger-bg/60 text-danger-fg hover:bg-danger-bg"
           data-critical-reject="true"
           disabled={props.isMutating}
-          onClick={() => props.onDecideCritical(item, "return")}
+          onClick={() => state.setReturnTargetCode(sheetEntity.code)}
         >
           <X className="size-3" />
           {t("footer.forbid")}

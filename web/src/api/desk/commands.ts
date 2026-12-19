@@ -131,7 +131,7 @@ export async function executeDecideItemsBatch(params: {
     reason,
     initialRev,
     defaultRepo,
-    cleanupWorktree = true,
+    cleanupWorktree = false,
     diffComments,
     postAction,
     postMerge,
@@ -181,6 +181,9 @@ export async function executeDecideItemsBatch(params: {
       );
       curRev = nextRevFromResponse(res, curRev);
     } else if (item.liveRef?.critical && item.liveRef?.letterId) {
+      if (verdict === "returned" && !reason?.trim()) {
+        throw new Error("Укажите, что доработать");
+      }
       const res = await postAction(
         makeCommand({
           Action: "decide_critical",

@@ -553,6 +553,7 @@ export function App() {
           onOpenChange={setNewTaskOpen}
           displayProject={displayProject}
           isMutating={desk.isMutating}
+          canCreate={workspace.dataMode === "demo" || desk.liveReady}
           createTask={desk.createTask}
         />
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
