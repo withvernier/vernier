@@ -19,6 +19,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
+	"vernier/internal/desk/onboarding"
 	"vernier/internal/gitcheck"
 	"vernier/internal/jira"
 	"vernier/internal/rag"
@@ -27,6 +28,7 @@ import (
 
 // The local client owns a private cluster. It never uses the team connection string.
 type App struct {
+	onboardingProbes  onboarding.Probes
 	previews          workspacePreviews
 	merges            mergeWorker
 	embedder          *rag.HTTPEmbedder

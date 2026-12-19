@@ -1,20 +1,13 @@
-package desk
+package onboarding
 
-import (
-	"context"
-	"os"
-	"os/exec"
-	"sync"
-
-	"vernier/internal/openspec"
-)
+import "vernier/internal/openspec"
 
 const (
-	onboardingModeLocalOnly = "local_only"
-	onboardingModeTracked   = "tracked"
+	ModeLocalOnly = "local_only"
+	ModeTracked   = "tracked"
 
-	onboardingPrepareMarker       = "[vrn-onboarding:prepare-project]"
-	onboardingPrepareDefaultTitle = "Подготовить проект для Vernier: карта C4, стартовые ADR и спецификации OpenSpec"
+	PrepareMarker       = "[vrn-onboarding:prepare-project]"
+	PrepareDefaultTitle = "Подготовить проект для Vernier: карта C4, стартовые ADR и спецификации OpenSpec"
 )
 
 // OnboardingCLIStatus reports CLI binary availability on PATH.
@@ -212,44 +205,4 @@ type OnboardingDismissResponse struct {
 	OK        bool                     `json:"ok"`
 	Dismissed bool                     `json:"dismissed"`
 	Status    OnboardingStatusResponse `json:"status"`
-}
-
-type onboardingRuntime struct {
-	mu           sync.RWMutex
-	homeDir      func() (string, error)
-	lookPath     func(string) (string, error)
-	probeVersion func(context.Context, string) string
-}
-
-var appOnboardingRuntimes sync.Map // map[*App]*onboardingRuntime
-
-func (a *App) onboardingEnv() *onboardingRuntime {
-	if v, ok := appOnboardingRuntimes.Load(a); ok {
-		return v.(*onboardingRuntime)
-	}
-	rt := &onboardingRuntime{
-		homeDir:      os.UserHomeDir,
-		lookPath:     exec.LookPath,
-		probeVersion: defaultOnboardingProbeVersion,
-	}
-	actual, _ := appOnboardingRuntimes.LoadOrStore(a, rt)
-	return actual.(*onboardingRuntime)
-}
-
-func (rt *onboardingRuntime) snapshot() (func() (string, error), func(string) (string, error), func(context.Context, string) string) {
-	rt.mu.RLock()
-	defer rt.mu.RUnlock()
-	homeFn := rt.homeDir
-	if homeFn == nil {
-		homeFn = os.UserHomeDir
-	}
-	lookFn := rt.lookPath
-	if lookFn == nil {
-		lookFn = exec.LookPath
-	}
-	probeFn := rt.probeVersion
-	if probeFn == nil {
-		probeFn = defaultOnboardingProbeVersion
-	}
-	return homeFn, lookFn, probeFn
 }

@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/onboarding"
 	"vernier/internal/gitcheck"
 )
 
@@ -63,19 +64,17 @@ func newTestOnboardingApp(t *testing.T, repoDir, homeDir string, bins map[string
 			"proj": {Key: "proj", Path: repoDir, Branch: "main"},
 		},
 	}
-	rt := app.onboardingEnv()
-	rt.mu.Lock()
-	rt.homeDir = func() (string, error) { return homeDir, nil }
-	rt.lookPath = func(name string) (string, error) {
+	rt := &app.onboardingProbes
+	rt.HomeDir = func() (string, error) { return homeDir, nil }
+	rt.LookPath = func(name string) (string, error) {
 		if p, ok := bins[name]; ok {
 			return p, nil
 		}
 		return "", errors.New("not found")
 	}
-	rt.probeVersion = func(_ context.Context, bin string) string {
+	rt.ProbeVersion = func(_ context.Context, bin string) string {
 		return filepath.Base(bin) + " 1.0.0"
 	}
-	rt.mu.Unlock()
 	app.SetCoordinatorConfigDir(t.TempDir())
 	return app, app.Handler(testHost)
 }
@@ -154,7 +153,7 @@ func TestOnboardingStatusReadOnlyNeverMutatesDisk(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/onboarding/status HTTP %d: %s", rec.Code, rec.Body.String())
 	}
-	var st OnboardingStatusResponse
+	var st onboarding.OnboardingStatusResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
@@ -170,7 +169,7 @@ func TestOnboardingStatusReadOnlyNeverMutatesDisk(t *testing.T) {
 	if st.Runners.ConfigExists || st.Runners.DetectedCount != 2 || st.Runners.RecommendedProfile != "codex" {
 		t.Fatalf("unexpected runners status: %+v", st.Runners)
 	}
-	runners := make(map[string]OnboardingRunnerItem)
+	runners := make(map[string]onboarding.OnboardingRunnerItem)
 	for _, runner := range st.Runners.Runners {
 		runners[runner.ID] = runner
 	}
@@ -189,7 +188,7 @@ func TestOnboardingStatusReadOnlyNeverMutatesDisk(t *testing.T) {
 			t.Fatalf("unexpected %s probe: %+v", id, r)
 		}
 	}
-	if st.Repo.RepoInitialized || !st.Repo.IsGitRepo || st.Repo.IsDemo || st.Repo.RecommendedMode != onboardingModeLocalOnly || !st.Repo.NeedsOnboarding {
+	if st.Repo.RepoInitialized || !st.Repo.IsGitRepo || st.Repo.IsDemo || st.Repo.RecommendedMode != onboarding.ModeLocalOnly || !st.Repo.NeedsOnboarding {
 		t.Fatalf("unexpected repo status: %+v", st.Repo)
 	}
 	if !slices.Contains(st.Repo.DetectedLanguages, "go") {
@@ -228,14 +227,14 @@ func TestOnboardingInitRepoDryRunLocalOnlyAndTracked(t *testing.T) {
 	if recDry.Code != http.StatusOK {
 		t.Fatalf("dry-run init-repo HTTP %d: %s", recDry.Code, recDry.Body.String())
 	}
-	var dryResp OnboardingInitRepoResponse
+	var dryResp onboarding.OnboardingInitRepoResponse
 	if err := json.Unmarshal(recDry.Body.Bytes(), &dryResp); err != nil {
 		t.Fatalf("decode dryResp: %v", err)
 	}
 	if cli := dryResp.Status.CLI; !cli.CLIInPath || cli.CLIPath == "" || cli.AgentInPath || cli.InstallHint != "" {
 		t.Fatalf("unexpected CLI detection: %+v", cli)
 	}
-	if !dryResp.DryRun || dryResp.Mode != onboardingModeLocalOnly || dryResp.GitignoreImpact != "none" {
+	if !dryResp.DryRun || dryResp.Mode != onboarding.ModeLocalOnly || dryResp.GitignoreImpact != "none" {
 		t.Fatalf("unexpected dryResp: %+v", dryResp)
 	}
 	if !slices.Contains(dryResp.CreatedFiles, "openspec/architecture.yaml") || !slices.Contains(dryResp.ExcludedPaths, "openspec/") {
@@ -253,7 +252,7 @@ func TestOnboardingInitRepoDryRunLocalOnlyAndTracked(t *testing.T) {
 	if recLocal.Code != http.StatusOK {
 		t.Fatalf("apply local_only HTTP %d: %s", recLocal.Code, recLocal.Body.String())
 	}
-	var localResp OnboardingInitRepoResponse
+	var localResp onboarding.OnboardingInitRepoResponse
 	if err := json.Unmarshal(recLocal.Body.Bytes(), &localResp); err != nil {
 		t.Fatalf("decode localResp: %v", err)
 	}
@@ -274,11 +273,11 @@ func TestOnboardingInitRepoDryRunLocalOnlyAndTracked(t *testing.T) {
 	if recTracked.Code != http.StatusOK {
 		t.Fatalf("apply tracked HTTP %d: %s", recTracked.Code, recTracked.Body.String())
 	}
-	var trackedResp OnboardingInitRepoResponse
+	var trackedResp onboarding.OnboardingInitRepoResponse
 	if err := json.Unmarshal(recTracked.Body.Bytes(), &trackedResp); err != nil {
 		t.Fatalf("decode trackedResp: %v", err)
 	}
-	if trackedResp.Mode != onboardingModeTracked || trackedResp.GitignoreImpact == "none" {
+	if trackedResp.Mode != onboarding.ModeTracked || trackedResp.GitignoreImpact == "none" {
 		t.Fatalf("unexpected trackedResp: %+v", trackedResp)
 	}
 	for _, rel := range []string{"openspec/config.yaml", "openspec/architecture.yaml", "docs/adr/README.md", ".gitignore"} {
@@ -314,7 +313,7 @@ func TestOnboardingSetupSkillsAndNonDestructiveRunnersSeed(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/onboarding/setup-skills HTTP %d: %s", rec.Code, rec.Body.String())
 	}
-	var resp OnboardingSetupSkillsResponse
+	var resp onboarding.OnboardingSetupSkillsResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode setup response: %v", err)
 	}
@@ -369,7 +368,7 @@ func TestOnboardingSetupSkillsAndNonDestructiveRunnersSeed(t *testing.T) {
 		t.Fatal(err)
 	}
 	recDrift := callOnboardingEndpoint(h, app, http.MethodGet, "/api/onboarding/status", "", "operator")
-	var driftedSt OnboardingStatusResponse
+	var driftedSt onboarding.OnboardingStatusResponse
 	if err := json.Unmarshal(recDrift.Body.Bytes(), &driftedSt); err != nil {
 		t.Fatal(err)
 	}
@@ -378,7 +377,7 @@ func TestOnboardingSetupSkillsAndNonDestructiveRunnersSeed(t *testing.T) {
 	}
 
 	for _, name := range []string{"claude", "codex"} {
-		if !slices.ContainsFunc(driftedSt.Skills.Tools, func(tool OnboardingSkillToolStatus) bool {
+		if !slices.ContainsFunc(driftedSt.Skills.Tools, func(tool onboarding.OnboardingSkillToolStatus) bool {
 			return tool.Tool == name && tool.Status == "drifted" && tool.Drifted && tool.FilesDrifted == 1
 		}) {
 			t.Fatalf("expected drift in %s: %+v", name, driftedSt.Skills.Tools)
@@ -388,7 +387,7 @@ func TestOnboardingSetupSkillsAndNonDestructiveRunnersSeed(t *testing.T) {
 	if recFix.Code != http.StatusOK {
 		t.Fatalf("force setup-skills HTTP %d: %s", recFix.Code, recFix.Body.String())
 	}
-	var fixedResp OnboardingSetupSkillsResponse
+	var fixedResp onboarding.OnboardingSetupSkillsResponse
 	if err := json.Unmarshal(recFix.Body.Bytes(), &fixedResp); err != nil {
 		t.Fatal(err)
 	}
@@ -415,17 +414,15 @@ func TestOnboardingPrepareProjectIdempotentAndDismiss(t *testing.T) {
 	}
 	defer app.Close()
 
-	rt := app.onboardingEnv()
-	rt.mu.Lock()
-	rt.homeDir = func() (string, error) { return home, nil }
-	rt.lookPath = func(name string) (string, error) {
+	rt := &app.onboardingProbes
+	rt.HomeDir = func() (string, error) { return home, nil }
+	rt.LookPath = func(name string) (string, error) {
 		if name == "codex" {
 			return "/opt/bin/codex", nil
 		}
 		return "", errors.New("not found")
 	}
-	rt.probeVersion = func(context.Context, string) string { return "1.0.0" }
-	rt.mu.Unlock()
+	rt.ProbeVersion = func(context.Context, string) string { return "1.0.0" }
 	h := app.Handler(testHost)
 
 	// 1. First prepare-project creates a structured 3-part task.
@@ -433,7 +430,7 @@ func TestOnboardingPrepareProjectIdempotentAndDismiss(t *testing.T) {
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("first prepare-project HTTP %d: %s", rec1.Code, rec1.Body.String())
 	}
-	var p1 OnboardingPrepareProjectResponse
+	var p1 onboarding.OnboardingPrepareProjectResponse
 	if err := json.Unmarshal(rec1.Body.Bytes(), &p1); err != nil {
 		t.Fatalf("decode p1: %v", err)
 	}
@@ -449,7 +446,7 @@ func TestOnboardingPrepareProjectIdempotentAndDismiss(t *testing.T) {
 	if rec2.Code != http.StatusOK {
 		t.Fatalf("second prepare-project HTTP %d: %s", rec2.Code, rec2.Body.String())
 	}
-	var p2 OnboardingPrepareProjectResponse
+	var p2 onboarding.OnboardingPrepareProjectResponse
 	if err := json.Unmarshal(rec2.Body.Bytes(), &p2); err != nil {
 		t.Fatalf("decode p2: %v", err)
 	}
@@ -462,11 +459,19 @@ func TestOnboardingPrepareProjectIdempotentAndDismiss(t *testing.T) {
 	if recDis.Code != http.StatusOK {
 		t.Fatalf("dismiss HTTP %d: %s", recDis.Code, recDis.Body.String())
 	}
-	var disResp OnboardingDismissResponse
+	var disResp onboarding.OnboardingDismissResponse
 	if err := json.Unmarshal(recDis.Body.Bytes(), &disResp); err != nil {
 		t.Fatalf("decode dismiss: %v", err)
 	}
 	if !disResp.OK || !disResp.Dismissed || !disResp.Status.Repo.Dismissed || disResp.Status.NeedsOnboarding {
 		t.Fatalf("expected dismissed=true and needs_onboarding=false, got %+v", disResp)
+	}
+}
+
+func TestOnboardingValidationMapsToBadRequest(t *testing.T) {
+	app, h := newTestOnboardingApp(t, t.TempDir(), t.TempDir(), nil)
+	rec := callOnboardingEndpoint(h, app, http.MethodPost, "/api/onboarding/init-repo", `{"mode":"invalid","dry_run":true}`, "operator")
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "local_only") {
+		t.Fatalf("invalid mode should return a validation problem: HTTP %d: %s", rec.Code, rec.Body.String())
 	}
 }

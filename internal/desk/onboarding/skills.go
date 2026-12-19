@@ -1,4 +1,4 @@
-package desk
+package onboarding
 
 import (
 	"bytes"
@@ -252,7 +252,7 @@ func applyOnboardingSkillTarget(t onboardingSkillTarget, lastSHA string, force b
 		return OnboardingWrittenFile{}, lastSHA, err
 	}
 	if !info.Mode().IsRegular() {
-		return OnboardingWrittenFile{}, lastSHA, problem(fmt.Sprintf("%s: путь занят не обычным файлом", t.fullPath))
+		return OnboardingWrittenFile{}, lastSHA, ValidationError(fmt.Sprintf("%s: путь занят не обычным файлом", t.fullPath))
 	}
 	existing, err := os.ReadFile(t.fullPath)
 	if err != nil {
