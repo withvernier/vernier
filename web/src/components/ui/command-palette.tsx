@@ -1,193 +1,327 @@
 import * as React from "react";
-import { Command } from "cmdk";
-import { Search } from "lucide-react";
+import { Loader2, Search, X } from "lucide-react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
+import {
+  SEARCH_FILTERS,
+  type SearchFilter,
+  type UniversalSearchActionInput,
+  type UniversalSearchBridge,
+  type UniversalSearchItem,
+} from "@/features/search/types";
+import { getUniversalSearchBridge } from "@/features/search/universal-search-bridge";
+import {
+  ASK_ROW_ID,
+  buildDisplaySections,
+  UniversalSearchResultsList,
+} from "@/features/search/universal-search-list";
+import {
+  mergeUniversalResults,
+  parseSearchInput,
+  stripLeadingSearchPrefix,
+} from "@/features/search/universal-search-merge";
+import { UniversalSearchPreview } from "@/features/search/universal-search-preview";
+import { useUniversalSearch } from "@/features/search/use-universal-search";
 import { cn } from "@/lib/cn";
-import { useScrollFadeRef } from "@/lib/use-scroll-fade";
+import { type MessageKey, useT } from "@/lib/i18n";
 
-export interface CommandAction {
-  id: string;
-  group: string;
-  label: string;
-  hint?: string;
-  shortcut?: string;
-  icon?: React.ReactNode;
-  onSelect: () => void;
+export type CommandAction = UniversalSearchActionInput;
+
+const FILTER_LABEL_KEY: Record<SearchFilter, MessageKey> = {
+  all: "search.filterAll",
+  tasks: "search.filterTasks",
+  docs: "search.filterDocs",
+  code: "search.filterCode",
+  commands: "search.filterCommands",
+};
+
+function SearchInputHeader({
+  query,
+  isLoading,
+  listId,
+  activeOptionId,
+  onQueryChange,
+  onKeyDown,
+}: {
+  query: string;
+  isLoading: boolean;
+  listId: string;
+  activeOptionId?: string;
+  onQueryChange: (next: string) => void;
+  onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => void;
+}) {
+  const tr = useT();
+  return (
+    <div className="flex items-center gap-2.5 border-b border-border-subtle px-4 py-3">
+      {isLoading ? (
+        <Loader2
+          data-search-loading="true"
+          className="size-4 shrink-0 animate-spin text-muted-foreground"
+        />
+      ) : (
+        <Search className="size-4 shrink-0 text-muted-foreground" />
+      )}
+      <input
+        type="text"
+        role="combobox"
+        aria-expanded="true"
+        aria-controls={listId}
+        aria-activedescendant={activeOptionId}
+        aria-autocomplete="list"
+        aria-busy={isLoading}
+        autoFocus
+        value={query}
+        onChange={(e) => onQueryChange(e.target.value)}
+        onKeyDown={onKeyDown}
+        placeholder={tr("search.placeholder")}
+        className="w-full bg-transparent text-[14px] text-foreground placeholder:text-muted-foreground/75 outline-none"
+      />
+      {query.length > 0 && (
+        <button
+          type="button"
+          aria-label={tr("search.clearQueryAria")}
+          onClick={() => onQueryChange("")}
+          className="rounded-md p-1 text-muted-foreground hover:bg-surface-subtle hover:text-foreground cursor-pointer"
+        >
+          <X className="size-3.5" />
+        </button>
+      )}
+      <Kbd>Esc</Kbd>
+    </div>
+  );
 }
 
-export function CommandPalettePanel({
-  actions,
-  onClose,
-  frameless = false,
-  className,
+function SearchFilterBar({
+  activeFilter,
+  onSelectFilter,
 }: {
+  activeFilter: SearchFilter;
+  onSelectFilter: (next: SearchFilter) => void;
+}) {
+  const tr = useT();
+  return (
+    <div
+      role="tablist"
+      aria-label={tr("search.filtersAria")}
+      data-search-filters="true"
+      className="flex flex-wrap items-center gap-1 border-b border-border-subtle px-3.5 py-2"
+    >
+      {SEARCH_FILTERS.map((filter) => {
+        const active = activeFilter === filter;
+        return (
+          <button
+            key={filter}
+            type="button"
+            role="tab"
+            aria-selected={active}
+            data-search-filter={filter}
+            onClick={() => onSelectFilter(filter)}
+            className={cn(
+              "rounded-lg px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer select-none outline-none",
+              active
+                ? "bg-foreground text-surface shadow-xs"
+                : "text-muted-foreground hover:bg-surface-subtle hover:text-foreground",
+            )}
+          >
+            {tr(FILTER_LABEL_KEY[filter])}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function SearchPaletteFooter() {
+  const tr = useT();
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle bg-surface-subtle/40 px-4 py-2 text-[11px] text-muted-foreground">
+      <span className="flex flex-wrap items-center gap-2.5">
+        <span className="inline-flex items-center gap-1">
+          <Kbd>↑</Kbd>
+          <Kbd>↓</Kbd>
+          <span>{tr("search.footerNavigate")}</span>
+        </span>
+        <span className="text-border-strong" aria-hidden="true">·</span>
+        <span className="inline-flex items-center gap-1">
+          <Kbd>↵</Kbd>
+          <span>{tr("search.footerOpen")}</span>
+        </span>
+        <span className="text-border-strong" aria-hidden="true">·</span>
+        <span className="inline-flex items-center gap-1">
+          <Kbd>Tab</Kbd>
+          <span>{tr("search.footerFilter")}</span>
+        </span>
+        <span className="text-border-strong" aria-hidden="true">·</span>
+        <span className="inline-flex items-center gap-1">
+          <Kbd>Esc</Kbd>
+          <span>{tr("search.footerClose")}</span>
+        </span>
+      </span>
+      <span className="font-mono text-[10.5px] text-muted-foreground/80">Vernier</span>
+    </div>
+  );
+}
+
+export interface CommandPalettePanelProps {
   actions: CommandAction[];
   onClose: () => void;
   frameless?: boolean;
   className?: string;
-}) {
-  const listScrollRef = useScrollFadeRef<HTMLDivElement>("y", {
-    fadeSize: frameless ? 36 : 20,
-  });
-
-  const groups = React.useMemo(() => {
-    const map = new Map<string, CommandAction[]>();
-    for (const action of actions) {
-      const list = map.get(action.group) ?? [];
-      list.push(action);
-      map.set(action.group, list);
-    }
-    return Array.from(map.entries());
-  }, [actions]);
-
-  return (
-    <Command
-      data-slot="command-palette"
-      className={cn(
-        "flex flex-col",
-        frameless ? "gap-3" : "overflow-hidden",
-        className,
-      )}
-      loop
-    >
-      <div
-        className={cn(
-          "flex items-center gap-2.5 px-4 py-3",
-          frameless
-            ? "rounded-2xl border border-border-strong/85 bg-surface/95 shadow-[0_14px_38px_-14px_oklch(0_0_0/18%)] dark:shadow-[0_16px_42px_-12px_oklch(0_0_0/65%)]"
-            : "border-b border-border-subtle",
-        )}
-      >
-        <Search className="size-4 shrink-0 text-muted-foreground" />
-        <Command.Input
-          autoFocus
-          placeholder="Перейти к задаче, спецификации, C4 или выполнить действие…"
-          className="w-full bg-transparent text-[14px] text-foreground placeholder:text-muted-foreground/75 outline-none"
-        />
-        <Kbd>Esc</Kbd>
-      </div>
-
-      <Command.List
-        ref={listScrollRef}
-        className={cn(
-          "overflow-y-auto no-scrollbar",
-          frameless
-            ? "max-h-[min(62vh,500px)] [&_[cmdk-list-sizer]]:space-y-3 [&_[cmdk-list-sizer]]:py-1 [&_[cmdk-list-sizer]]:pb-5"
-            : "max-h-[min(56vh,420px)] p-1.5",
-        )}
-      >
-        <Command.Empty
-          className={cn(
-            "py-10 text-center text-[13px] text-muted-foreground",
-            frameless &&
-              "rounded-2xl border border-dashed border-border-strong/70 bg-surface/80",
-          )}
-        >
-          Ничего не найдено
-        </Command.Empty>
-
-        {groups.map(([group, items]) => (
-          <CommandPaletteGroup
-            key={group}
-            group={group}
-            items={items}
-            frameless={frameless}
-            onClose={onClose}
-          />
-        ))}
-      </Command.List>
-
-      <div
-        className={cn(
-          "flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground",
-          frameless
-            ? "px-2 pt-0.5"
-            : "border-t border-border-subtle bg-surface-subtle/50 px-4 py-2",
-        )}
-      >
-        <span className="flex flex-wrap items-center gap-2.5">
-          <span className="inline-flex items-center gap-1">
-            <Kbd>↑</Kbd>
-            <Kbd>↓</Kbd>
-            <span>навигация</span>
-          </span>
-          <span className="text-border-strong" aria-hidden="true">
-            ·
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <Kbd>↵</Kbd>
-            <span>открыть</span>
-          </span>
-          <span className="text-border-strong" aria-hidden="true">
-            ·
-          </span>
-          <span className="inline-flex items-center gap-1">
-            <Kbd>Esc</Kbd>
-            <span>закрыть</span>
-          </span>
-        </span>
-        <span className="font-mono text-[10.5px] text-muted-foreground/80">
-          Vernier
-        </span>
-      </div>
-    </Command>
-  );
+  initialQuery?: string;
+  initialFilter?: SearchFilter;
+  universalSearch?: UniversalSearchBridge;
 }
 
-function CommandPaletteGroup({
-  group,
-  items,
-  frameless,
-  onClose,
-}: {
-  group: string;
-  items: CommandAction[];
-  frameless: boolean;
-  onClose: () => void;
-}) {
+function useCommandPaletteController(props: CommandPalettePanelProps) {
+  const { actions, onClose, initialQuery = "", initialFilter = "all", universalSearch } = props;
+  const tr = useT();
+  const listId = React.useId();
+  const [query, setQuery] = React.useState(initialQuery);
+  const [selectedFilter, setSelectedFilter] = React.useState<SearchFilter>(initialFilter);
+  const [activeIndex, setActiveIndex] = React.useState(0);
+
+  const bridge = universalSearch ?? getUniversalSearchBridge(actions);
+  const parsed = React.useMemo(() => parseSearchInput(query, selectedFilter), [query, selectedFilter]);
+  const { serverHits, isLoading } = useUniversalSearch({
+    cleanQuery: parsed.cleanQuery,
+    filter: parsed.effectiveFilter,
+    isLive: Boolean(bridge?.isLive),
+    fetchUniversal: bridge?.fetchUniversal,
+  });
+
+  const items = React.useMemo(
+    () =>
+      mergeUniversalResults({
+        clientActions: actions,
+        serverHits,
+        cleanQuery: parsed.cleanQuery,
+        filter: parsed.effectiveFilter,
+        onOpenHit: bridge?.onOpenHit ?? (() => {}),
+        serverGroupLabel: tr("search.groupResults"),
+      }),
+    [actions, serverHits, parsed.cleanQuery, parsed.effectiveFilter, bridge, tr],
+  );
+
+  const showAskCoordinator = Boolean(parsed.cleanQuery.length > 0 && bridge?.onAskCoordinator);
+  const totalSelectable = items.length + (showAskCoordinator ? 1 : 0);
+  const clampedIndex = totalSelectable > 0 ? Math.min(activeIndex, totalSelectable - 1) : -1;
+
+  React.useEffect(() => {
+    setActiveIndex(0);
+  }, [parsed.cleanQuery, parsed.effectiveFilter]);
+
+  const activeItem = clampedIndex >= 0 && clampedIndex < items.length ? items[clampedIndex] : null;
+  const activeOptionId =
+    clampedIndex < 0
+      ? undefined
+      : clampedIndex < items.length
+        ? `${listId}-opt-${clampedIndex}`
+        : `${listId}-${ASK_ROW_ID}`;
+  const sections = React.useMemo(
+    () => buildDisplaySections(items, parsed.cleanQuery.length > 0, tr("search.groupResults")),
+    [items, parsed.cleanQuery.length, tr],
+  );
+
+  const selectFilter = (next: SearchFilter) => {
+    setSelectedFilter(next);
+    if (parsed.prefixChar) setQuery(stripLeadingSearchPrefix(query));
+  };
+  const activateItem = (item: UniversalSearchItem) => {
+    onClose();
+    item.onSelect();
+  };
+  const activateAskCoordinator = () => {
+    if (!bridge?.onAskCoordinator || !parsed.cleanQuery) return;
+    const q = parsed.cleanQuery;
+    onClose();
+    bridge.onAskCoordinator(q);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" && totalSelectable > 0) {
+      e.preventDefault();
+      setActiveIndex((i) => (i + 1) % totalSelectable);
+    } else if (e.key === "ArrowUp" && totalSelectable > 0) {
+      e.preventDefault();
+      setActiveIndex((i) => (i - 1 + totalSelectable) % totalSelectable);
+    } else if (e.key === "Home" && totalSelectable > 0) {
+      e.preventDefault();
+      setActiveIndex(0);
+    } else if (e.key === "End" && totalSelectable > 0) {
+      e.preventDefault();
+      setActiveIndex(totalSelectable - 1);
+    } else if (e.key === "Tab") {
+      e.preventDefault();
+      const idx = SEARCH_FILTERS.indexOf(parsed.effectiveFilter);
+      const next =
+        SEARCH_FILTERS[(idx + (e.shiftKey ? -1 : 1) + SEARCH_FILTERS.length) % SEARCH_FILTERS.length];
+      selectFilter(next);
+    } else if (e.key === "Enter" && clampedIndex >= 0) {
+      e.preventDefault();
+      if (clampedIndex < items.length && items[clampedIndex]) activateItem(items[clampedIndex]);
+      else if (showAskCoordinator) activateAskCoordinator();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      onClose();
+    }
+  };
+
+  return {
+    listId, query, setQuery, parsed, isLoading, items, sections,
+    showAskCoordinator, clampedIndex, activeItem, activeOptionId,
+    setActiveIndex, selectFilter, activateItem, activateAskCoordinator, handleKeyDown,
+  };
+}
+
+export function CommandPalettePanel(props: CommandPalettePanelProps) {
+  const { frameless = false, className } = props;
+  const ctl = useCommandPaletteController(props);
+
   return (
-    <Command.Group
-      heading={group}
+    <div
+      data-slot="command-palette"
+      data-universal-search="true"
       className={cn(
-        frameless
-          ? "rounded-2xl border border-border/85 bg-surface/92 p-1.5 shadow-[0_8px_28px_-14px_oklch(0_0_0/12%)] dark:shadow-[0_10px_30px_-12px_oklch(0_0_0/55%)]"
-          : "mb-1 last:mb-0",
-        "[&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-1.5 [&_[cmdk-group-heading]]:pb-1",
-        "[&_[cmdk-group-heading]]:text-[10.5px] [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:uppercase [&_[cmdk-group-heading]]:tracking-[0.06em] [&_[cmdk-group-heading]]:text-muted-foreground",
+        "flex flex-col overflow-hidden",
+        frameless &&
+          "relative min-[900px]:left-1/2 min-[900px]:w-[min(92vw,900px)] min-[900px]:-translate-x-1/2 rounded-2xl border border-border-strong/85 bg-surface/96 shadow-[0_18px_48px_-16px_oklch(0_0_0/22%)] dark:shadow-[0_20px_52px_-14px_oklch(0_0_0/70%)]",
+        className,
       )}
     >
-      {items.map((item) => (
-        <Command.Item
-          key={item.id}
-          value={`${item.label} ${item.hint ?? ""} ${item.group}`}
-          onSelect={() => {
-            onClose();
-            item.onSelect();
-          }}
-          className={cn(
-            "group/cmd flex items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-[13px] text-foreground-secondary",
-            "cursor-pointer select-none outline-none transition-colors duration-100",
-            "data-[selected=true]:bg-surface-subtle data-[selected=true]:text-foreground",
-          )}
-        >
-          <span className="flex min-w-0 items-center gap-2.5">
-            {item.icon && (
-              <span className="shrink-0 text-muted-foreground transition-colors group-data-[selected=true]/cmd:text-foreground [&_svg]:size-3.5">
-                {item.icon}
-              </span>
-            )}
-            <span className="truncate font-medium">{item.label}</span>
-            {item.hint && (
-              <span className="truncate font-mono text-[11.5px] text-muted-foreground">
-                {item.hint}
-              </span>
-            )}
-          </span>
-          {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
-        </Command.Item>
-      ))}
-    </Command.Group>
+      <SearchInputHeader
+        query={ctl.query}
+        isLoading={ctl.isLoading}
+        listId={ctl.listId}
+        activeOptionId={ctl.activeOptionId}
+        onQueryChange={ctl.setQuery}
+        onKeyDown={ctl.handleKeyDown}
+      />
+      <SearchFilterBar
+        activeFilter={ctl.parsed.effectiveFilter}
+        onSelectFilter={ctl.selectFilter}
+      />
+      <div className="grid min-h-0 grid-cols-1 min-[900px]:grid-cols-[minmax(0,1fr)_320px]">
+        <UniversalSearchResultsList
+          listId={ctl.listId}
+          frameless={frameless}
+          sections={ctl.sections}
+          itemsCount={ctl.items.length}
+          clampedIndex={ctl.clampedIndex}
+          isLoading={ctl.isLoading}
+          effectiveFilter={ctl.parsed.effectiveFilter}
+          cleanQuery={ctl.parsed.cleanQuery}
+          showAskCoordinator={ctl.showAskCoordinator}
+          onHoverIndex={ctl.setActiveIndex}
+          onActivateItem={ctl.activateItem}
+          onActivateAsk={ctl.activateAskCoordinator}
+        />
+        <UniversalSearchPreview
+          item={ctl.activeItem}
+          className={frameless ? "h-[min(56vh,460px)]" : "h-[min(52vh,400px)]"}
+        />
+      </div>
+      <SearchPaletteFooter />
+    </div>
   );
 }
 
@@ -195,20 +329,23 @@ export function CommandPalette({
   open,
   onOpenChange,
   actions,
+  universalSearch,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   actions: CommandAction[];
+  universalSearch?: UniversalSearchBridge;
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
         hideClose
         data-slot="command-palette"
-        className="top-[40%] w-[min(92vw,580px)] overflow-hidden p-0"
+        className="top-[42%] w-[min(92vw,900px)] overflow-hidden p-0"
       >
         <CommandPalettePanel
           actions={actions}
+          universalSearch={universalSearch}
           onClose={() => onOpenChange(false)}
         />
       </DialogContent>

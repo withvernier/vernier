@@ -1,0 +1,316 @@
+import type { UniversalSearchHit } from "@/api/generated/model";
+import type {
+  SearchFilter,
+  SearchItemKind,
+  UniversalSearchActionInput,
+  UniversalSearchItem,
+} from "./types";
+
+const ADR_CODE_RE = /\b(ADR-\d{4})\b/i;
+const SPEC_PATH_RE = /^openspec\/specs\/([a-z0-9-]+)\/spec\.md$/i;
+const PREFIX_TO_FILTER: Record<string, Exclude<SearchFilter, "all">> = {
+  "#": "tasks",
+  "@": "docs",
+  "/": "code",
+  ">": "commands",
+};
+
+export interface ParsedSearchInput {
+  raw: string;
+  cleanQuery: string;
+  prefixChar: string | null;
+  prefixFilter: Exclude<SearchFilter, "all"> | null;
+  effectiveFilter: SearchFilter;
+}
+
+export function parseSearchInput(
+  raw: string,
+  selectedFilter: SearchFilter,
+): ParsedSearchInput {
+  const trimmedStart = raw.trimStart();
+  const first = trimmedStart.slice(0, 1);
+  const mapped = PREFIX_TO_FILTER[first];
+  if (mapped) {
+    return {
+      raw,
+      cleanQuery: trimmedStart.slice(1).trim(),
+      prefixChar: first,
+      prefixFilter: mapped,
+      effectiveFilter: mapped,
+    };
+  }
+  return {
+    raw,
+    cleanQuery: raw.trim(),
+    prefixChar: null,
+    prefixFilter: null,
+    effectiveFilter: selectedFilter,
+  };
+}
+
+export function stripLeadingSearchPrefix(raw: string): string {
+  const trimmedStart = raw.trimStart();
+  if (trimmedStart.length > 0 && trimmedStart[0] in PREFIX_TO_FILTER) {
+    return trimmedStart.slice(1).trimStart();
+  }
+  return raw;
+}
+
+function normalizeDocCanonicalKey(rawCodeOrPath: string, kind: SearchItemKind): string {
+  const clean = rawCodeOrPath.trim();
+  const adrMatch = clean.match(ADR_CODE_RE);
+  if (kind === "adr" || adrMatch) {
+    return `adr:${(adrMatch ? adrMatch[1] : clean).toLowerCase()}`;
+  }
+  const specMatch = clean.match(SPEC_PATH_RE);
+  if (kind === "spec" || specMatch) {
+    const slug = specMatch ? specMatch[1] : clean.replace(/^spec:/i, "");
+    return `spec:${slug.toLowerCase()}`;
+  }
+  return `doc:${clean.replace(/^\/+/, "").toLowerCase()}`;
+}
+
+export function inferClientCategory(
+  action: UniversalSearchActionInput,
+): { category: Exclude<SearchFilter, "all">; kind: SearchItemKind } {
+  if (action.category && action.kind) {
+    return { category: action.category, kind: action.kind };
+  }
+  if (action.id.startsWith("ent-")) return { category: "tasks", kind: "task" };
+  if (action.id.startsWith("c4-")) return { category: "docs", kind: "c4" };
+  if (action.id.startsWith("doc-")) {
+    const hintLower = (action.hint ?? "").toLowerCase();
+    const labelLower = action.label.toLowerCase();
+    if (ADR_CODE_RE.test(action.label) || ADR_CODE_RE.test(action.code ?? "")) {
+      return { category: "docs", kind: "adr" };
+    }
+    if (hintLower.includes("openspec") || labelLower.includes("openspec")) {
+      return { category: "docs", kind: "spec" };
+    }
+    if (hintLower === "c4") return { category: "docs", kind: "c4" };
+    return { category: "docs", kind: "doc" };
+  }
+  return { category: action.category ?? "commands", kind: action.kind ?? "command" };
+}
+
+export function canonicalKeyForClientAction(
+  action: UniversalSearchActionInput,
+  kind: SearchItemKind,
+): string {
+  if (action.canonicalKey) return action.canonicalKey.toLowerCase();
+  if (kind === "task") {
+    const code = action.code || action.id.replace(/^ent-/, "");
+    return `task:${code.trim().toLowerCase()}`;
+  }
+  if (kind === "c4") {
+    const code = action.code || action.id.replace(/^c4-/, "");
+    return `c4:${code.trim().toLowerCase()}`;
+  }
+  if (kind === "adr" || kind === "spec" || kind === "doc") {
+    return normalizeDocCanonicalKey(action.path || action.code || action.label, kind);
+  }
+  return `cmd:${action.id.toLowerCase()}`;
+}
+
+export function normalizeClientAction(
+  action: UniversalSearchActionInput,
+): UniversalSearchItem {
+  const { category, kind } = inferClientCategory(action);
+  const canonicalKey = canonicalKeyForClientAction(action, kind);
+  const title = action.title?.trim() || action.label;
+  const searchText = [
+    action.code,
+    action.label,
+    action.title,
+    action.hint,
+    action.path,
+    action.snippet,
+    action.group,
+    action.searchText,
+  ]
+    .filter(Boolean)
+    .join(" ")
+    .toLowerCase();
+
+  return {
+    id: action.id,
+    canonicalKey,
+    category,
+    kind,
+    group: action.group,
+    label: action.label,
+    title,
+    code: action.code,
+    hint: action.hint,
+    snippet: action.snippet,
+    path: action.path,
+    line: action.line,
+    status: action.status,
+    stale: action.stale,
+    shortcut: action.shortcut,
+    icon: action.icon,
+    source: "client",
+    score: 0,
+    searchText,
+    onSelect: action.onSelect,
+  };
+}
+
+export function mapServerKind(rawKind: string, targetKind: string): {
+  category: Exclude<SearchFilter, "all">;
+  kind: SearchItemKind;
+} {
+  const k = (rawKind || "").toLowerCase();
+  const tk = (targetKind || "").toLowerCase();
+  if (k === "task" || tk === "task") return { category: "tasks", kind: "task" };
+  if (k === "code" || tk === "code") return { category: "code", kind: "code" };
+  if (k === "adr") return { category: "docs", kind: "adr" };
+  if (k === "spec") return { category: "docs", kind: "spec" };
+  if (k === "c4" || tk === "c4") return { category: "docs", kind: "c4" };
+  if (k === "note" || tk === "zone") return { category: "docs", kind: "note" };
+  return { category: "docs", kind: "doc" };
+}
+
+export function canonicalKeyForServerHit(
+  hit: UniversalSearchHit,
+  kind: SearchItemKind,
+): string {
+  if (kind === "task") {
+    const code = hit.code || hit.target_id || hit.id.replace(/^task:/i, "");
+    return `task:${code.trim().toLowerCase()}`;
+  }
+  if (kind === "c4") {
+    const code = hit.target_id || hit.code || hit.id.replace(/^c4:/i, "");
+    return `c4:${code.trim().toLowerCase()}`;
+  }
+  if (kind === "code") {
+    const rel = hit.path || hit.target_id || hit.id.replace(/^code:/i, "");
+    return `code:${rel.trim().replace(/^\/+/, "").toLowerCase()}`;
+  }
+  if (kind === "adr" || kind === "spec" || kind === "doc") {
+    return normalizeDocCanonicalKey(hit.code || hit.path || hit.target_id || hit.id, kind);
+  }
+  return hit.id.trim().toLowerCase();
+}
+
+export function mapServerHitToItem(
+  hit: UniversalSearchHit,
+  onOpenHit: (hit: UniversalSearchHit) => void,
+  groupLabel: string,
+): UniversalSearchItem {
+  const { category, kind } = mapServerKind(hit.kind, hit.target_kind);
+  const canonicalKey = canonicalKeyForServerHit(hit, kind);
+  const cleanTitle = (hit.title || hit.code || hit.path || hit.id).trim();
+  const code = hit.code?.trim() || undefined;
+  const label =
+    code && code.toLowerCase() !== cleanTitle.toLowerCase() && kind !== "code"
+      ? `${code} · ${cleanTitle}`
+      : cleanTitle;
+  const hint =
+    kind === "code"
+      ? hit.line && hit.line > 0
+        ? `${hit.path ?? hit.target_id}:${hit.line}`
+        : hit.path ?? hit.target_id
+      : hit.path && hit.path !== cleanTitle
+        ? hit.path
+        : hit.status;
+
+  return {
+    id: `srv-${hit.id}`,
+    canonicalKey,
+    category,
+    kind,
+    group: groupLabel,
+    label,
+    title: cleanTitle,
+    code,
+    hint,
+    snippet: hit.snippet?.trim() || undefined,
+    path: hit.path?.trim() || undefined,
+    line: hit.line && hit.line > 0 ? hit.line : undefined,
+    status: hit.status?.trim() || undefined,
+    stale: Boolean(hit.stale),
+    isPrivate: Boolean(hit.private),
+    source: "server",
+    score: typeof hit.score === "number" ? hit.score : 10,
+    searchText: [code, cleanTitle, hit.path, hit.snippet].filter(Boolean).join(" ").toLowerCase(),
+    onSelect: () => onOpenHit(hit),
+  };
+}
+
+export function scoreClientItem(
+  item: UniversalSearchItem,
+  query: string,
+): number {
+  const q = query.trim().toLowerCase();
+  if (!q) return 1;
+  const code = (item.code ?? "").toLowerCase();
+  const title = item.title.toLowerCase();
+  const label = item.label.toLowerCase();
+  if (code && code === q) return 96;
+  if (title === q || label === q) return 90;
+  if ((code && code.startsWith(q)) || title.startsWith(q) || label.startsWith(q)) {
+    return 68;
+  }
+  if (label.includes(q) || title.includes(q)) return 48;
+  const tokens = q.split(/\s+/).filter(Boolean);
+  if (tokens.length > 0 && tokens.every((tok) => item.searchText.includes(tok))) {
+    const titleHits = tokens.filter((tok) => label.includes(tok) || code.includes(tok)).length;
+    return 32 + Math.round((titleHits / tokens.length) * 16);
+  }
+  return 0;
+}
+
+export function mergeUniversalResults(params: {
+  clientActions: readonly UniversalSearchActionInput[];
+  serverHits: readonly UniversalSearchHit[];
+  cleanQuery: string;
+  filter: SearchFilter;
+  onOpenHit: (hit: UniversalSearchHit) => void;
+  serverGroupLabel: string;
+}): UniversalSearchItem[] {
+  const { clientActions, serverHits, cleanQuery, filter, onOpenHit, serverGroupLabel } = params;
+  const hasQuery = cleanQuery.length > 0;
+  const merged = new Map<string, UniversalSearchItem>();
+
+  for (const rawAction of clientActions) {
+    const item = normalizeClientAction(rawAction);
+    if (filter !== "all" && item.category !== filter) continue;
+    const score = hasQuery ? scoreClientItem(item, cleanQuery) : 1;
+    if (hasQuery && score <= 0) continue;
+    if (!merged.has(item.canonicalKey)) {
+      merged.set(item.canonicalKey, { ...item, score });
+    }
+  }
+
+  if (hasQuery && filter !== "commands") {
+    for (const hit of serverHits) {
+      const srv = mapServerHitToItem(hit, onOpenHit, serverGroupLabel);
+      if (filter !== "all" && srv.category !== filter) continue;
+      const existing = merged.get(srv.canonicalKey);
+      if (!existing) {
+        merged.set(srv.canonicalKey, srv);
+      } else {
+        merged.set(srv.canonicalKey, {
+          ...existing,
+          snippet: srv.snippet || existing.snippet,
+          path: srv.path || existing.path,
+          line: srv.line ?? existing.line,
+          status: srv.status || existing.status,
+          stale: existing.stale || srv.stale,
+          isPrivate: existing.isPrivate || srv.isPrivate,
+          score: Math.max(existing.score, srv.score),
+        });
+      }
+    }
+  }
+
+  const list = Array.from(merged.values());
+  if (!hasQuery) return list;
+
+  return list.sort((a, b) => {
+    if (Boolean(a.stale) !== Boolean(b.stale)) return a.stale ? 1 : -1;
+    if (b.score !== a.score) return b.score - a.score;
+    return a.label.localeCompare(b.label);
+  });
+}

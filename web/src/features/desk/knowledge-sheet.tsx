@@ -6,7 +6,6 @@ import {
   getGetContextZonesQueryKey,
   useGetContextZones,
   usePostContextZone,
-  usePostSearch,
 } from "@/api/generated/desk";
 import { Button } from "@/components/ui/button";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
@@ -18,16 +17,20 @@ import { KnowledgeRAGSection } from "@/features/desk/knowledge-rag-section";
 import { t, useT } from "@/lib/i18n";
 import {
   KnowledgeCatalogTab,
-  KnowledgeSearchTab,
   KnowledgeZonesTab,
-  searchModeLabel,
-  shortCommitSha,
   ZONE_META,
   type KnowledgeTab,
   type ZoneKind,
 } from "@/features/desk/knowledge-sheet-sections";
 
 export type KnowledgeSheetTab = KnowledgeTab | "rag";
+
+function normalizeKnowledgeTab(
+  mode?: KnowledgeSheetTab | "search",
+): KnowledgeSheetTab {
+  if (!mode || mode === "search") return "catalog";
+  return mode;
+}
 
 function KnowledgeSheetHeader({
   docsCount,
@@ -50,7 +53,6 @@ function KnowledgeSheetHeader({
       {(
         [
           { id: "catalog", label: tr("knowledge.catalog") },
-          { id: "search", label: tr("nav.search") },
           { id: "zones", label: tr("knowledge.zones") },
           { id: "rag", label: "RAG" },
         ] as const
@@ -193,7 +195,7 @@ function useKnowledgeZoneDraft(
 export interface KnowledgeNavigatorSheetProps {
   docs: KnowledgeDoc[];
   isLive: boolean;
-  initialMode?: KnowledgeSheetTab;
+  initialMode?: KnowledgeSheetTab | "search";
   openDocIds: string[];
   onOpenDoc: (docQuery: string) => void;
   onFoldSheet?: () => void;
@@ -203,7 +205,7 @@ export interface KnowledgeNavigatorSheetProps {
 
 /**
  * Single-column Knowledge Navigator sheet designed natively for Sliding Panes:
- * clicking any Spec, ADR, C4 map, or Search result glides its DocSheet open right beside this sheet!
+ * clicking any Spec, ADR, or C4 map glides its DocSheet open right beside this sheet.
  */
 export function KnowledgeNavigatorSheet({
   docs,
@@ -215,16 +217,21 @@ export function KnowledgeNavigatorSheet({
   onCloseSheet,
   layout = "sheet",
 }: KnowledgeNavigatorSheetProps) {
-  const [tab, setTab] = React.useState<KnowledgeSheetTab>(initialMode);
+  const [tab, setTab] = React.useState<KnowledgeSheetTab>(() =>
+    normalizeKnowledgeTab(initialMode),
+  );
   const [filter, setFilter] = React.useState("");
-  const [searchQuery, setSearchQuery] = React.useState("");
   const [zoneKind, setZoneKind] = React.useState<ZoneKind>("private");
 
   React.useEffect(() => {
-    setTab(initialMode);
-  }, [initialMode]);
+    setTab(normalizeKnowledgeTab(initialMode));
+    if (initialMode === "search" && layout === "overlay" && typeof window !== "undefined") {
+      window.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }),
+      );
+    }
+  }, [initialMode, layout]);
 
-  const searchMutation = usePostSearch();
   const zonesQuery = useGetContextZones(
     { zone: zoneKind },
     { query: { enabled: isLive && tab === "zones", retry: false } },
@@ -239,22 +246,6 @@ export function KnowledgeNavigatorSheet({
       `${d.code} ${d.title} ${d.summary}`.toLowerCase().includes(q),
     );
   }, [docs, filter]);
-
-  const handleSemanticSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!searchQuery.trim()) return;
-    if (!isLive) {
-      toast.info(t("knowledge.searchOfflineToast"));
-      return;
-    }
-    try {
-      await searchMutation.mutateAsync({ data: { query: searchQuery.trim() } });
-    } catch (err) {
-      toast.error(t("knowledge.searchErrorToast"), {
-        description: err instanceof Error ? err.message : String(err),
-      });
-    }
-  };
 
   const isOverlay = layout === "overlay";
 
@@ -275,23 +266,6 @@ export function KnowledgeNavigatorSheet({
           filter={filter}
           isOverlay={isOverlay}
           onFilterChange={setFilter}
-          onOpenDoc={onOpenDoc}
-        />
-      )}
-      {tab === "search" && (
-        <KnowledgeSearchTab
-          searchQuery={searchQuery}
-          isPending={searchMutation.isPending}
-          isOverlay={isOverlay}
-          hasSearchData={Boolean(searchMutation.data)}
-          searchModeRaw={searchMutation.data?.mode}
-          activeSearchMode={searchModeLabel(searchMutation.data?.mode)}
-          searchRefSha={shortCommitSha(searchMutation.data?.git_ref?.sha)}
-          degraded={searchMutation.data?.degraded}
-          limitation={searchMutation.data?.limitation}
-          searchHits={searchMutation.data?.hits ?? []}
-          onSearchQueryChange={setSearchQuery}
-          onSubmit={handleSemanticSearch}
           onOpenDoc={onOpenDoc}
         />
       )}

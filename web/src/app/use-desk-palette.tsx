@@ -1,5 +1,7 @@
 import * as React from "react";
-import { BookOpen, Cpu, Layers, LayoutGrid, MessageSquare, Monitor, Moon, Network, OctagonX, Palette, Pause, Play, Plus, Radio, RefreshCw, Search, Settings2, Sparkles, Sun } from "lucide-react";
+import { BookOpen, Cpu, Layers, LayoutGrid, MessageSquare, Monitor, Moon, Network, OctagonX, Palette, Pause, Play, Plus, Radio, RefreshCw, Settings2, Sparkles, Sun } from "lucide-react";
+import { toast } from "sonner";
+import type { UniversalSearchHit } from "@/api/generated/model";
 import type { DataMode } from "@/api/use-desk-data";
 import type { CommandAction } from "@/components/ui/command-palette";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
@@ -9,6 +11,8 @@ import {
 } from "@/features/coordinator/types";
 import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
+import { registerUniversalSearchBridge } from "@/features/search/universal-search-bridge";
+import { t } from "@/lib/i18n";
 import type { RealityGraph } from "@/lib/reality-graph";
 import { entityStateMeta, parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
 import { THEME_PRESETS, type ThemePreference, type ThemePreset } from "./theme";
@@ -43,6 +47,78 @@ function isTaskClosed(ent: StreamEntity): boolean {
   );
 }
 
+function isDocStaleStatus(status?: string): boolean {
+  const low = (status ?? "").toLowerCase();
+  return (
+    low.includes("supersed") ||
+    low.includes("deprecat") ||
+    low.includes("reject") ||
+    low.includes("archiv") ||
+    low.includes("устаре") ||
+    low.includes("замен")
+  );
+}
+
+function seedCoordinatorChatInput(query: string): void {
+  if (typeof window === "undefined" || typeof document === "undefined") return;
+  const trimmed = query.trim();
+  if (!trimmed) return;
+  let attempts = 0;
+  const trySeed = () => {
+    const input = document.querySelector<HTMLTextAreaElement>(
+      'textarea[data-agent-chat-input="true"]',
+    );
+    if (!input) {
+      if (attempts++ < 12) window.setTimeout(trySeed, 40);
+      return;
+    }
+    if (!input.value.trim()) {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set;
+      setter?.call(input, trimmed);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    input.focus();
+  };
+  window.requestAnimationFrame(trySeed);
+}
+
+function openUniversalSearchHit(
+  hit: UniversalSearchHit,
+  handlers: Pick<
+    DeskPaletteOptions,
+    "openPrimaryEntity" | "stackC4Sheet" | "stackDocSheet" | "setActiveOverlay"
+  >,
+): void {
+  const targetKind = (hit.target_kind || hit.kind || "").toLowerCase();
+  if (targetKind === "task") {
+    handlers.openPrimaryEntity(hit.target_id || hit.code || hit.id);
+    return;
+  }
+  if (targetKind === "c4") {
+    handlers.stackC4Sheet(hit.target_id || hit.code || hit.id);
+    return;
+  }
+  if (targetKind === "doc") {
+    handlers.stackDocSheet(hit.path || hit.target_id || hit.code || hit.title);
+    return;
+  }
+  if (targetKind === "zone") {
+    handlers.setActiveOverlay({ kind: "knowledge", tab: "zones" });
+    return;
+  }
+  const location =
+    hit.path && hit.line && hit.line > 0
+      ? `${hit.path}:${hit.line}`
+      : hit.path || hit.target_id || hit.title;
+  if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
+    void navigator.clipboard.writeText(location).catch(() => {});
+  }
+  toast.success(t("search.copiedPathToast", { path: location }));
+}
+
 function buildEntityPaletteActions(
   entities: StreamEntity[],
   openPrimaryEntity: (code: string) => void,
@@ -57,12 +133,25 @@ function buildEntityPaletteActions(
   return sortedEntities.map((ent) => {
     const { cleanTitle } = parsePriorityPrefix(ent.taskItem?.title || ent.title);
     const stateLabel = ent.closedStatus ? "закрыта" : entityStateMeta(ent).label;
+    const latestLetter = ent.letters[ent.letters.length - 1];
+    const letterTitles = ent.letters.map((l) => l.title).filter(Boolean).join(" ");
     return {
       id: `ent-${ent.code}`,
       group: "Открыть задачу листом",
       label: `${ent.code} · ${cleanTitle}`,
       hint: `${stateLabel}${ent.letters.length > 0 ? ` · ${ent.letters.length} сообщ.` : ""}`,
       icon: <Sparkles />,
+      category: "tasks",
+      kind: "task",
+      code: ent.code,
+      title: cleanTitle,
+      status: stateLabel,
+      snippet:
+        latestLetter?.body?.trim().slice(0, 220) ||
+        latestLetter?.title ||
+        undefined,
+      canonicalKey: `task:${ent.code.toLowerCase()}`,
+      searchText: `${ent.code} ${cleanTitle} ${letterTitles}`,
       onSelect: () => openPrimaryEntity(ent.code),
     };
   });
@@ -81,6 +170,7 @@ function buildDocPaletteActions(
       shortCode.toLowerCase() === doc.title.trim().toLowerCase()
         ? `OpenSpec · ${shortCode}`
         : `${shortCode} · ${doc.title}`;
+    const kind = doc.category === "adr" ? "adr" : doc.category === "spec" ? "spec" : "c4";
     return {
       id: `doc-${doc.id}`,
       group: "Открыть документ листом",
@@ -92,6 +182,15 @@ function buildDocPaletteActions(
             ? "OpenSpec"
             : "C4",
       icon: <BookOpen />,
+      category: "docs",
+      kind,
+      code: shortCode,
+      title: doc.title,
+      snippet: doc.summary,
+      path: doc.filePath || (doc.code.includes("/") ? doc.code : undefined),
+      status: doc.status,
+      stale: isDocStaleStatus(doc.status),
+      searchText: `${doc.code} ${shortCode} ${doc.title} ${doc.summary ?? ""}`,
       onSelect: () => stackDocSheet(doc.code),
     };
   });
@@ -118,6 +217,8 @@ function buildCoordinatorPaletteActions(
       shortcut: "S",
       hint: `Режим: ${modeMeta.label} · #day / #coordinator`,
       icon: <Cpu />,
+      category: "commands",
+      kind: "command",
       onSelect: () => openCoord("dispatches"),
     },
     {
@@ -126,17 +227,21 @@ function buildCoordinatorPaletteActions(
       label: "Штаб: настройки агентов и Dry-run",
       hint: "codex · claude · agy",
       icon: <Settings2 />,
+      category: "commands",
+      kind: "command",
       onSelect: () => openCoord("runners"),
     },
   ];
   if (!coord.enabled) return actions;
 
-  const switchMode = (mode: CoordinatorMode, label: string, hint: string, icon: React.ReactNode) => ({
+  const switchMode = (mode: CoordinatorMode, label: string, hint: string, icon: React.ReactNode): CommandAction => ({
     id: `coord-mode-${mode}`,
     group: "Координатор",
     label,
     hint,
     icon,
+    category: "commands",
+    kind: "command",
     onSelect: () => void coord.setMode({ mode }),
   });
 
@@ -150,6 +255,8 @@ function buildCoordinatorPaletteActions(
       label: "Координатор: обновить план (MWIS)",
       hint: "Пересчитать совместимые задачи",
       icon: <RefreshCw />,
+      category: "commands",
+      kind: "command",
       onSelect: () => void coord.refreshPlan(),
     },
   );
@@ -160,6 +267,8 @@ function buildCoordinatorPaletteActions(
       label: `Координатор: остановить все запуски (${coord.status?.active_count})`,
       hint: "Аварийная остановка и пауза",
       icon: <OctagonX />,
+      category: "commands",
+      kind: "command",
       onSelect: () => void coord.stopAll(),
     });
   }
@@ -183,6 +292,8 @@ function buildThemePaletteActions(
       hint: `Сейчас: ${activeThemePreset.label}`,
       shortcut: "T",
       icon: dark ? <Sun /> : <Moon />,
+      category: "commands",
+      kind: "command",
       onSelect: toggleTheme,
     },
     {
@@ -194,17 +305,103 @@ function buildThemePaletteActions(
           ? "Активна · по настройке ОС"
           : "Автоматически по настройке ОС",
       icon: <Monitor />,
+      category: "commands",
+      kind: "command",
       onSelect: () => setThemePreference("system"),
     },
-    ...THEME_PRESETS.map((preset) => ({
+    ...THEME_PRESETS.map((preset): CommandAction => ({
       id: `a-theme-${preset.id}`,
       group: "Оформление",
       label: `Тема: ${preset.label}`,
       hint: `${preset.isDark ? "Тёмная" : "Светлая"} · ${preset.description}${themePreference === preset.id ? " · активна" : ""}`,
       icon: preset.isDark ? <Moon /> : <Sun />,
+      category: "commands",
+      kind: "command",
       onSelect: () => setThemePreference(preset.id),
     })),
   ];
+}
+
+function buildPanelPaletteActions(
+  setActiveOverlay: (overlay: DeskOverlayMode) => void,
+  openStreamSheet: () => void,
+): CommandAction[] {
+  return [
+    {
+      id: "a-stream",
+      group: "Панели и стол",
+      label: "Вернуть лист «Поток» (список задач и тредов)",
+      shortcut: "H",
+      icon: <Layers />,
+      category: "commands",
+      kind: "command",
+      onSelect: () => {
+        setActiveOverlay(null);
+        openStreamSheet();
+      },
+    },
+    {
+      id: "a-expose",
+      group: "Панели и стол",
+      label: "Обзор всех открытых листов (Exposé)",
+      shortcut: "O",
+      icon: <LayoutGrid />,
+      category: "commands",
+      kind: "command",
+      onSelect: () => setActiveOverlay({ kind: "expose" }),
+    },
+    {
+      id: "a-chat",
+      group: "Панели и стол",
+      label: "Чат с агентом",
+      shortcut: "M",
+      hint: "#chat · диалог, история сессий и Action Cards",
+      icon: <MessageSquare />,
+      category: "commands",
+      kind: "command",
+      onSelect: () => setActiveOverlay({ kind: "chat" }),
+    },
+    {
+      id: "a-knowledge",
+      group: "Панели и стол",
+      label: t("search.paletteKnowledgeLabel"),
+      shortcut: "B",
+      icon: <BookOpen />,
+      category: "commands",
+      kind: "command",
+      onSelect: () => setActiveOverlay({ kind: "knowledge", tab: "catalog" }),
+    },
+    {
+      id: "a-graph",
+      group: "Панели и стол",
+      label: "Живой граф реальности (Горизонт / Карта слоёв)",
+      shortcut: "G",
+      icon: <Network />,
+      category: "commands",
+      kind: "command",
+      onSelect: () => setActiveOverlay({ kind: "graph" }),
+    },
+  ];
+}
+
+function buildC4PaletteActions(
+  c4Nodes: RealityGraph["c4Nodes"],
+  stackC4Sheet: (nodeId: string) => void,
+): CommandAction[] {
+  return c4Nodes.map((c4): CommandAction => ({
+    id: `c4-${c4.id}`,
+    group: "Компоненты C4",
+    label: `C4 · ${c4.id}`,
+    title: c4.label || c4.id,
+    code: c4.id,
+    hint: c4.label,
+    path: "openspec/architecture.yaml",
+    icon: <Network />,
+    category: "docs",
+    kind: "c4",
+    canonicalKey: `c4:${c4.id.toLowerCase()}`,
+    onSelect: () => stackC4Sheet(c4.id),
+  }));
 }
 
 export function useDeskPalette({
@@ -215,59 +412,8 @@ export function useDeskPalette({
   const { enabled: coordEnabled, status: coordStatus, setMode: coordSetMode, refreshPlan: coordRefreshPlan, stopAll: coordStopAll } =
     useCoordinator(dataMode === "live");
   return React.useMemo<CommandAction[]>(() => {
-    return [
-      {
-        id: "a-semantic-search",
-        group: "Панели и стол",
-        label: "Искать по смыслу в базе знаний (гибридный поиск)",
-        hint: "BM25 + семантика по ADR, OpenSpec, задачам",
-        icon: <Search />,
-        onSelect: () => setActiveOverlay({ kind: "knowledge", tab: "search" }),
-      },
-      {
-        id: "a-stream",
-        group: "Панели и стол",
-        label: "Вернуть лист «Поток» (список задач и тредов)",
-        shortcut: "H",
-        icon: <Layers />,
-        onSelect: () => {
-          setActiveOverlay(null);
-          openStreamSheet();
-        },
-      },
-      {
-        id: "a-expose",
-        group: "Панели и стол",
-        label: "Обзор всех открытых листов (Exposé)",
-        shortcut: "O",
-        icon: <LayoutGrid />,
-        onSelect: () => setActiveOverlay({ kind: "expose" }),
-      },
-      {
-        id: "a-chat",
-        group: "Панели и стол",
-        label: "Чат с агентом",
-        shortcut: "M",
-        hint: "#chat · диалог, история сессий и Action Cards",
-        icon: <MessageSquare />,
-        onSelect: () => setActiveOverlay({ kind: "chat" }),
-      },
-      {
-        id: "a-knowledge",
-        group: "Панели и стол",
-        label: "База «Знания» (OpenSpec, ADR, C4, Поиск, Зоны)",
-        shortcut: "B",
-        icon: <BookOpen />,
-        onSelect: () => setActiveOverlay({ kind: "knowledge", tab: "catalog" }),
-      },
-      {
-        id: "a-graph",
-        group: "Панели и стол",
-        label: "Живой граф реальности (Горизонт / Карта слоёв)",
-        shortcut: "G",
-        icon: <Network />,
-        onSelect: () => setActiveOverlay({ kind: "graph" }),
-      },
+    const actions: CommandAction[] = [
+      ...buildPanelPaletteActions(setActiveOverlay, openStreamSheet),
       ...buildCoordinatorPaletteActions(
         { enabled: coordEnabled, status: coordStatus, setMode: coordSetMode, refreshPlan: coordRefreshPlan, stopAll: coordStopAll },
         setActiveOverlay,
@@ -278,17 +424,12 @@ export function useDeskPalette({
         label: "Создать новую задачу",
         shortcut: "C",
         icon: <Plus />,
+        category: "commands",
+        kind: "command",
         onSelect: () => setNewTaskOpen(true),
       },
       ...buildEntityPaletteActions(entities, openPrimaryEntity),
-      ...c4Nodes.map((c4) => ({
-        id: `c4-${c4.id}`,
-        group: "Компоненты C4",
-        label: `C4 · ${c4.id}`,
-        hint: c4.label,
-        icon: <Network />,
-        onSelect: () => stackC4Sheet(c4.id),
-      })),
+      ...buildC4PaletteActions(c4Nodes, stackC4Sheet),
       ...buildDocPaletteActions(docs, stackDocSheet),
       ...buildThemePaletteActions(
         dark,
@@ -305,6 +446,8 @@ export function useDeskPalette({
             ? "Переключиться на Demo-данные"
             : "Подключиться к Live vrn-desk",
         icon: <Radio />,
+        category: "commands",
+        kind: "command",
         onSelect: () => setDataMode((m) => (m === "live" ? "demo" : "live")),
       },
       {
@@ -312,9 +455,26 @@ export function useDeskPalette({
         group: "Настройки",
         label: "UI Kit · Dice UI + Base UI",
         icon: <Palette />,
+        category: "commands",
+        kind: "command",
         onSelect: () => setKitOpen((v) => !v),
       },
     ];
+
+    return registerUniversalSearchBridge(actions, {
+      isLive: dataMode === "live",
+      onOpenHit: (hit) =>
+        openUniversalSearchHit(hit, {
+          openPrimaryEntity,
+          stackC4Sheet,
+          stackDocSheet,
+          setActiveOverlay,
+        }),
+      onAskCoordinator: (query) => {
+        setActiveOverlay({ kind: "chat" });
+        seedCoordinatorChatInput(query);
+      },
+    });
   }, [
     entities, c4Nodes, docs, dataMode, dark, themePreference, activeThemePreset,
     setActiveOverlay, setNewTaskOpen, setDataMode, setThemePreference, toggleTheme, setKitOpen,
