@@ -190,13 +190,11 @@ enum VernierRecentDocuments {
         )
 
         if !menu.items.isEmpty { menu.addItem(.separator()) }
-        let openItem = NSMenuItem(
-            title: VernierL10n.t("menu.file.openRepo", locale: locale),
-            action: #selector(VernierAppDelegate.menuChooseRepository),
-            keyEquivalent: ""
+        let openItem = menu.addCommand(
+            VernierL10n.t("menu.file.openRepo", locale: locale),
+            symbol: "folder", action: #selector(VernierAppDelegate.menuChooseRepository)
         )
         openItem.target = target
-        menu.addItem(openItem)
         return menu
     }
 
@@ -221,6 +219,7 @@ enum VernierRecentDocuments {
                 keyEquivalent: ""
             )
             item.target = target
+            item.image = makeMenuSymbol(entry.isOpen ? "macwindow" : "folder")
             item.representedObject = entry.path
             item.toolTip = entry.displayPath
             if let activePath, activePath == entry.path { item.state = .on }

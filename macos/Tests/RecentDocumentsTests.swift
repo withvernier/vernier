@@ -251,6 +251,15 @@ private func testMakeDockMenuAndEmptyPersistence() throws {
         try XCTAssertTrue(enTitles.contains("Open Windows"), "English dock menu lists open windows section")
         try XCTAssertTrue(enTitles.contains("Open Repository…"), "English dock menu includes open repository action")
 
+        for dockMenu in [menu, enMenu] {
+            for item in dockMenu.items {
+                if item.action == nil {
+                    try XCTAssertTrue(item.image == nil, "Dock section headings have no icon")
+                } else {
+                    try XCTAssertTrue(item.image?.isTemplate == true, "adaptive Dock symbol for \(item.title)")
+                }
+            }
+        }
         let activeItem = try XCTUnwrap(menu.items.first { ($0.representedObject as? String) == second.repoPath })
         try XCTAssertEqual(activeItem.state, .on, "active window marked in dock menu")
 

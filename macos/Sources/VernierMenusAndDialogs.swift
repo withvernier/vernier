@@ -451,9 +451,9 @@ extension VernierAppDelegate {
             let item = NSMenuItem(title: "\(name) — \(path)", action: #selector(menuOpenRecentRepo(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = path
-            if windowRegistry.isRepoOpen(path) {
-                item.state = .on
-            }
+            let open = windowRegistry.isRepoOpen(path)
+            item.image = makeMenuSymbol(open ? "macwindow" : "folder")
+            if open { item.state = .on }
             menu.addItem(item)
         }
     }
@@ -476,21 +476,21 @@ extension VernierAppDelegate {
         let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let appItem = NSMenuItem()
         let appMenu = NSMenu(title: "Vernier")
-        appMenu.addItem(withTitle: t("menu.app.about"), action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addCommand(t("menu.app.about"), symbol: "info.circle", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)))
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: t("menu.app.settings"), action: #selector(menuOpenSettings), keyEquivalent: ",")
-        let launchAtLoginItem = appMenu.addItem(withTitle: t("menu.app.launchAtLogin"), action: #selector(menuToggleLaunchAtLogin), keyEquivalent: "")
+        appMenu.addCommand(t("menu.app.settings"), symbol: "gearshape", action: #selector(menuOpenSettings), key: ",")
+        let launchAtLoginItem = appMenu.addCommand(t("menu.app.launchAtLogin"), symbol: "power.circle", action: #selector(menuToggleLaunchAtLogin))
         launchAtLoginItem.target = self
         launchAtLoginItem.state = isLaunchAtLoginEnabled ? .on : .off
         self.launchAtLoginMenuItem = launchAtLoginItem
-        appMenu.addItem(withTitle: t("menu.app.installCLI"), action: #selector(menuInstallCLI), keyEquivalent: "")
+        appMenu.addCommand(t("menu.app.installCLI"), symbol: "terminal", action: #selector(menuInstallCLI))
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: t("menu.app.hide"), action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
-        let hideOthers = appMenu.addItem(withTitle: t("menu.app.hideOthers"), action: #selector(NSApplication.hideOtherApplications(_:)), keyEquivalent: "h")
+        appMenu.addCommand(t("menu.app.hide"), symbol: "eye.slash", action: #selector(NSApplication.hide(_:)), key: "h")
+        let hideOthers = appMenu.addCommand(t("menu.app.hideOthers"), symbol: "rectangle.on.rectangle.slash", action: #selector(NSApplication.hideOtherApplications(_:)), key: "h")
         hideOthers.keyEquivalentModifierMask = [.command, .option]
-        appMenu.addItem(withTitle: t("menu.app.showAll"), action: #selector(NSApplication.unhideAllApplications(_:)), keyEquivalent: "")
+        appMenu.addCommand(t("menu.app.showAll"), symbol: "square.stack.3d.up", action: #selector(NSApplication.unhideAllApplications(_:)))
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: t("menu.app.quit"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addCommand(t("menu.app.quit"), symbol: "power", action: #selector(NSApplication.terminate(_:)), key: "q")
         appItem.submenu = appMenu
         return appItem
     }
@@ -499,21 +499,22 @@ extension VernierAppDelegate {
         let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let fileItem = NSMenuItem()
         let fileMenu = NSMenu(title: t("menu.file"))
-        fileMenu.addItem(withTitle: t("menu.file.openRepo"), action: #selector(menuChooseRepository), keyEquivalent: "o")
-        let newWindowItem = fileMenu.addItem(withTitle: t("menu.file.newWindow"), action: #selector(openRepositoryInNewWindow(_:)), keyEquivalent: "n")
+        fileMenu.addCommand(t("menu.file.openRepo"), symbol: "folder", action: #selector(menuChooseRepository), key: "o")
+        let newWindowItem = fileMenu.addCommand(t("menu.file.newWindow"), symbol: "macwindow.badge.plus", action: #selector(openRepositoryInNewWindow(_:)), key: "n")
         newWindowItem.target = self
         let recentItem = NSMenuItem(title: t("menu.file.recentRepos"), action: nil, keyEquivalent: "")
         let recentSub = NSMenu(title: t("menu.file.recentRepos"))
+        recentItem.image = makeMenuSymbol("clock.arrow.circlepath")
         recentItem.submenu = recentSub
         self.recentReposMenu = recentSub
         rebuildRecentReposMenu(locale: locale)
         fileMenu.addItem(recentItem)
-        fileMenu.addItem(withTitle: t("menu.file.openDemo"), action: #selector(menuOpenDemoMode), keyEquivalent: "")
+        fileMenu.addCommand(t("menu.file.openDemo"), symbol: "play.rectangle", action: #selector(menuOpenDemoMode))
         fileMenu.addItem(.separator())
         addProjectActions(to: fileMenu, locale: locale)
-        let rebuildItem = fileMenu.addItem(withTitle: t("menu.file.rebuild"), action: #selector(menuRebuildAndRelaunch), keyEquivalent: "B")
+        let rebuildItem = fileMenu.addCommand(t("menu.file.rebuild"), symbol: "hammer", action: #selector(menuRebuildAndRelaunch), key: "B")
         rebuildItem.keyEquivalentModifierMask = [.command, .shift]
-        fileMenu.addItem(withTitle: t("menu.file.restartServer"), action: #selector(menuRestartServer), keyEquivalent: "")
+        fileMenu.addCommand(t("menu.file.restartServer"), symbol: "arrow.clockwise.circle", action: #selector(menuRestartServer))
         fileItem.submenu = fileMenu
         return fileItem
     }
@@ -522,13 +523,13 @@ extension VernierAppDelegate {
         let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let editItem = NSMenuItem()
         let editMenu = NSMenu(title: t("menu.edit"))
-        editMenu.addItem(withTitle: t("menu.edit.undo"), action: Selector(("undo:")), keyEquivalent: "z")
-        editMenu.addItem(withTitle: t("menu.edit.redo"), action: Selector(("redo:")), keyEquivalent: "Z")
+        editMenu.addCommand(t("menu.edit.undo"), symbol: "arrow.uturn.backward", action: Selector(("undo:")), key: "z")
+        editMenu.addCommand(t("menu.edit.redo"), symbol: "arrow.uturn.forward", action: Selector(("redo:")), key: "Z")
         editMenu.addItem(.separator())
-        editMenu.addItem(withTitle: t("menu.edit.cut"), action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        editMenu.addItem(withTitle: t("menu.edit.copy"), action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        editMenu.addItem(withTitle: t("menu.edit.paste"), action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-        editMenu.addItem(withTitle: t("menu.edit.selectAll"), action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        editMenu.addCommand(t("menu.edit.cut"), symbol: "scissors", action: #selector(NSText.cut(_:)), key: "x")
+        editMenu.addCommand(t("menu.edit.copy"), symbol: "doc.on.doc", action: #selector(NSText.copy(_:)), key: "c")
+        editMenu.addCommand(t("menu.edit.paste"), symbol: "doc.on.clipboard", action: #selector(NSText.paste(_:)), key: "v")
+        editMenu.addCommand(t("menu.edit.selectAll"), symbol: "rectangle.dashed", action: #selector(NSText.selectAll(_:)), key: "a")
         editItem.submenu = editMenu
         return editItem
     }
@@ -537,16 +538,16 @@ extension VernierAppDelegate {
         let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let deskItem = NSMenuItem()
         let deskMenu = NSMenu(title: t("menu.desk"))
-        deskMenu.addItem(withTitle: t("menu.desk.stream"), action: #selector(menuOpenStream), keyEquivalent: "1")
-        deskMenu.addItem(withTitle: t("menu.desk.today"), action: #selector(menuOpenToday), keyEquivalent: "2")
-        deskMenu.addItem(withTitle: t("menu.desk.knowledge"), action: #selector(menuOpenKnowledge), keyEquivalent: "3")
-        deskMenu.addItem(withTitle: t("menu.desk.graph"), action: #selector(menuOpenGraph), keyEquivalent: "4")
-        deskMenu.addItem(withTitle: t("menu.desk.expose"), action: #selector(menuOpenExpose), keyEquivalent: "5")
+        deskMenu.addCommand(t("menu.desk.stream"), symbol: "list.bullet", action: #selector(menuOpenStream), key: "1")
+        deskMenu.addCommand(t("menu.desk.today"), symbol: "calendar", action: #selector(menuOpenToday), key: "2")
+        deskMenu.addCommand(t("menu.desk.knowledge"), symbol: "book", action: #selector(menuOpenKnowledge), key: "3")
+        deskMenu.addCommand(t("menu.desk.graph"), symbol: "point.3.filled.connected.trianglepath.dotted", action: #selector(menuOpenGraph), key: "4")
+        deskMenu.addCommand(t("menu.desk.expose"), symbol: "rectangle.grid.2x2", action: #selector(menuOpenExpose), key: "5")
         deskMenu.addItem(.separator())
-        deskMenu.addItem(withTitle: t("menu.desk.search"), action: #selector(menuOpenSearch), keyEquivalent: "k")
-        let newTaskItem = deskMenu.addItem(withTitle: t("menu.desk.newTask"), action: #selector(menuNewTask), keyEquivalent: "N")
+        deskMenu.addCommand(t("menu.desk.search"), symbol: "magnifyingglass", action: #selector(menuOpenSearch), key: "k")
+        let newTaskItem = deskMenu.addCommand(t("menu.desk.newTask"), symbol: "plus.square", action: #selector(menuNewTask), key: "N")
         newTaskItem.keyEquivalentModifierMask = [.command, .shift]
-        let branches = deskMenu.addItem(withTitle: t("menu.desk.agentWorkspace"), action: #selector(menuOpenAgentWorkspace), keyEquivalent: "e")
+        let branches = deskMenu.addCommand(t("menu.desk.agentWorkspace"), symbol: "arrow.triangle.branch", action: #selector(menuOpenAgentWorkspace), key: "e")
         branches.keyEquivalentModifierMask = [.command, .shift]
         branches.target = self
         deskItem.submenu = deskMenu
@@ -557,15 +558,15 @@ extension VernierAppDelegate {
         let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let viewItem = NSMenuItem()
         let viewMenu = NSMenu(title: t("menu.view"))
-        viewMenu.addItem(withTitle: t("menu.view.reload"), action: #selector(menuReload), keyEquivalent: "r")
+        viewMenu.addCommand(t("menu.view.reload"), symbol: "arrow.clockwise", action: #selector(menuReload), key: "r")
         viewMenu.addItem(.separator())
-        viewMenu.addItem(withTitle: t("menu.view.actualSize"), action: #selector(menuZoomReset), keyEquivalent: "0")
-        viewMenu.addItem(withTitle: t("menu.view.zoomIn"), action: #selector(menuZoomIn), keyEquivalent: "+")
-        viewMenu.addItem(withTitle: t("menu.view.zoomOut"), action: #selector(menuZoomOut), keyEquivalent: "-")
+        viewMenu.addCommand(t("menu.view.actualSize"), symbol: "1.magnifyingglass", action: #selector(menuZoomReset), key: "0")
+        viewMenu.addCommand(t("menu.view.zoomIn"), symbol: "plus.magnifyingglass", action: #selector(menuZoomIn), key: "+")
+        viewMenu.addCommand(t("menu.view.zoomOut"), symbol: "minus.magnifyingglass", action: #selector(menuZoomOut), key: "-")
         viewMenu.addItem(.separator())
-        let themeItem = viewMenu.addItem(withTitle: t("menu.view.toggleTheme"), action: #selector(menuToggleTheme), keyEquivalent: "T")
+        let themeItem = viewMenu.addCommand(t("menu.view.toggleTheme"), symbol: "circle.lefthalf.filled", action: #selector(menuToggleTheme), key: "T")
         themeItem.keyEquivalentModifierMask = [.command, .shift]
-        let fsItem = viewMenu.addItem(withTitle: t("menu.view.fullScreen"), action: #selector(NSWindow.toggleFullScreen(_:)), keyEquivalent: "f")
+        let fsItem = viewMenu.addCommand(t("menu.view.fullScreen"), symbol: "arrow.up.left.and.arrow.down.right", action: #selector(NSWindow.toggleFullScreen(_:)), key: "f")
         fsItem.keyEquivalentModifierMask = [.command, .control]
         viewItem.submenu = viewMenu
         return viewItem
@@ -575,9 +576,9 @@ extension VernierAppDelegate {
         let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         let winItem = NSMenuItem()
         let winMenu = NSMenu(title: t("menu.window"))
-        winMenu.addItem(withTitle: t("menu.window.minimize"), action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
-        winMenu.addItem(withTitle: t("menu.window.zoom"), action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
-        winMenu.addItem(withTitle: t("menu.window.close"), action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        winMenu.addCommand(t("menu.window.minimize"), symbol: "minus.circle", action: #selector(NSWindow.performMiniaturize(_:)), key: "m")
+        winMenu.addCommand(t("menu.window.zoom"), symbol: "plus.circle", action: #selector(NSWindow.performZoom(_:)))
+        winMenu.addCommand(t("menu.window.close"), symbol: "xmark.circle", action: #selector(NSWindow.performClose(_:)), key: "w")
         winItem.submenu = winMenu
         return (winItem, winMenu)
     }

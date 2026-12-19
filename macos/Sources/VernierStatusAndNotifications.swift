@@ -51,17 +51,6 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         rebuildStatusBarMenu()
     }
 
-    private func makeMenuSymbol(_ systemName: String, tint: NSColor? = nil, pointSize: CGFloat = 10, weight: NSFont.Weight = .medium) -> NSImage? {
-        guard let base = NSImage(systemSymbolName: systemName, accessibilityDescription: nil) else { return nil }
-        var config = NSImage.SymbolConfiguration(pointSize: pointSize, weight: weight)
-        if let tint {
-            config = config.applying(NSImage.SymbolConfiguration(paletteColors: [tint]))
-        }
-        let image = base.withSymbolConfiguration(config) ?? base
-        image.isTemplate = (tint == nil)
-        return image
-    }
-
     static func normalizeGateLevel(_ rawLevel: String?) -> String {
         let upper = (rawLevel ?? "").trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
         switch upper {
@@ -305,7 +294,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(makeActionMenuItem(t("menu.file.openRepo"), symbol: "folder", action: #selector(menuChooseRepository), key: "o"))
         menu.addItem(makeActionMenuItem(t("menu.file.newWindow"), symbol: "macwindow.badge.plus", action: #selector(openRepositoryInNewWindow(_:)), key: "n"))
-        menu.addItem(makeActionMenuItem(t("menu.file.rebuild"), symbol: "arrow.triangle.2.circlepath", action: #selector(menuRebuildAndRelaunch), key: "b", mods: [.command, .shift]))
+        menu.addItem(makeActionMenuItem(t("menu.file.rebuild"), symbol: "hammer", action: #selector(menuRebuildAndRelaunch), key: "b", mods: [.command, .shift]))
         menu.addItem(makeActionMenuItem(t("menu.app.settings"), symbol: "gearshape", action: #selector(menuOpenSettings), key: ","))
 
         menu.addItem(.separator())

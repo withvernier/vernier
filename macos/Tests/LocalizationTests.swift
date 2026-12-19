@@ -392,11 +392,30 @@ private func testWKWebViewLocaleBridgeAndSync() async throws {
 }
 
 @MainActor
+private func checkCommandSymbols(_ menu: NSMenu) throws {
+    for item in menu.items {
+        if item.isSeparatorItem {
+            try XCTAssertNil(item.image, "separator has no icon")
+        } else if item.action != nil || item.submenu != nil {
+            let icon = try XCTUnwrap(item.image, "missing symbol for \(item.title)")
+            try XCTAssertTrue(icon.isTemplate, "adaptive icon for \(item.title)")
+            try XCTAssertTrue(icon.size.width > 0 && icon.size.height > 0, "visible icon for \(item.title)")
+        }
+    }
+}
+
+@MainActor
 private func testNativeProjectMenu() throws {
     let delegate = VernierAppDelegate()
     for locale in VernierL10n.supportedLocales {
         delegate.buildMainMenu(locale: locale)
         let menus = try XCTUnwrap(NSApp.mainMenu)
+        for group in menus.items {
+            try XCTAssertNil(group.image, "menu bar titles remain text only")
+            try checkCommandSymbols(try XCTUnwrap(group.submenu))
+        }
+        delegate.rebuildRecentReposMenu(locale: locale)
+        try checkCommandSymbols(try XCTUnwrap(delegate.recentReposMenu))
         let file = try XCTUnwrap(menus.item(at: 1)?.submenu)
         for key in ["menu.file.revealProject", "menu.file.openTerminal", "menu.file.copyProjectPath"] {
             let item = try XCTUnwrap(file.item(withTitle: VernierL10n.t(key, locale: locale)))

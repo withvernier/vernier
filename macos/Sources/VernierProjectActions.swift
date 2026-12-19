@@ -21,13 +21,12 @@ extension ProjectWindowRegistry {
 extension VernierAppDelegate: NSMenuItemValidation {
     func addProjectActions(to menu: NSMenu, locale: String?) {
         let actions: [(String, Selector, String)] = [
-            ("menu.file.revealProject", #selector(menuRevealProject), "folder"),
+            ("menu.file.revealProject", #selector(menuRevealProject), "finder"),
             ("menu.file.openTerminal", #selector(menuOpenTerminal), "terminal"),
             ("menu.file.copyProjectPath", #selector(menuCopyProjectPath), "doc.on.doc")
         ]
         for (key, selector, symbol) in actions {
-            let item = menu.addItem(withTitle: VernierL10n.t(key, locale: locale), action: selector, keyEquivalent: "")
-            item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+            let item = menu.addCommand(VernierL10n.t(key, locale: locale), symbol: symbol, action: selector)
             item.target = self
         }
         menu.addItem(.separator())
