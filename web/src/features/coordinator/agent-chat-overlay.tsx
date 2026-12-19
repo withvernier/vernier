@@ -1,5 +1,5 @@
 import {
-  ChevronDown, History, ListChecks, MessageSquare, Plus, SlidersHorizontal,
+  ChevronDown, History, Inbox, ListChecks, MessageSquare, Plus, SlidersHorizontal,
 } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
@@ -11,6 +11,7 @@ import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { cn } from "@/lib/cn";
 import { type MessageKey, t, useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import { AgentChatMessageItem, buildChatTimeline } from "./agent-chat-message";
 import { ChatSessionsRail } from "./agent-chat-sessions-rail";
 import {
@@ -22,12 +23,13 @@ import { AutonomyCalibrationBanner } from "./autonomy-calibration-banner";
 import { ChatActionCardMessage } from "./chat-action-card-message";
 import { ChatLiveAgentsDock } from "./chat-live-agents-dock";
 import { ChatSettingsDrawer, type ChatSettingsSection } from "./chat-settings-drawer";
+import { CoordinatorIntakePanel, type CoordinatorIntakePanelProps } from "./coordinator-intake-panel";
 import {
   ChiefLiveTurnBubble, isScrollNearBottom, resolveLiveChatTurn, useSmartChatAutoScroll,
 } from "./chief-live-turn-bubble";
 import {
   type ChiefChatEntry, type CoordinatorActionCardView, type CoordinatorCardDecideRequest,
-  type CoordinatorChiefStatusResponse, type CoordinatorChiefWakeRequest,
+  type CoordinatorChiefStatusResponse, type CoordinatorChiefWakeRequest, type CoordinatorIntakeJobView,
   type CoordinatorSessionView, type CoordinatorStatusResponse, type DetectedRunner,
   type DryRunResult, type LogsResponse, type ModeRequest, normalizeRunners,
   type ResumeRequest, type RunnersConfig,
@@ -55,6 +57,8 @@ export interface AgentChatOverlayViewProps {
   cards: CoordinatorActionCardView[];
   cardsStateDigest?: string;
   chatEntries: ChiefChatEntry[];
+  intakeJobs?: CoordinatorIntakeJobView[];
+  onEnqueueIntake?: CoordinatorIntakePanelProps["onEnqueue"];
   expiredCardIds?: Record<number, string>;
   coordStatus?: CoordinatorStatusResponse | null;
   coordIsError?: boolean;
@@ -113,6 +117,8 @@ function useAgentChatController(p: ViewProps) {
     p.onDraftChange?.(next);
   };
   const [includeIntake, setIncludeIntake] = React.useState(true);
+  const [intakeOpen, setIntakeOpen] = React.useState(false);
+  const showIntake = intakeOpen && p.enabled && Boolean(p.onEnqueueIntake);
   const [sessionsOpen, setSessionsOpen] = React.useState(false);
   const [settingsOpen, setSettingsOpen] = React.useState(Boolean(p.initialSettingsOpen));
   const [settingsSection, setSettingsSection] = React.useState<ChatSettingsSection>(
@@ -153,7 +159,7 @@ function useAgentChatController(p: ViewProps) {
     : p.onAbortWake ? () => p.onAbortWake?.() : undefined;
   const openTask = p.onOpenTask ? (code: string) => { p.onClose(); p.onOpenTask?.(code); } : undefined;
   return {
-    draft, setDraft, includeIntake, setIncludeIntake, sessionsOpen, setSessionsOpen,
+    draft, setDraft, includeIntake, setIncludeIntake, showIntake, setIntakeOpen, sessionsOpen, setSessionsOpen,
     settingsOpen, setSettingsOpen, settingsSection, setSettingsSection, onlyCards,
     setOnlyCards, scrollEndRef, scrollFadeRef, handleScroll, textareaRef, runnerList,
     activeSession, viewedSession, pendingCardsCount, isRunning: live.isRunning, isBusy,
@@ -251,17 +257,30 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
       }
       actions={
         <>
-          <Button variant={ctl.sessionsOpen ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.sessionsOpen} aria-label={t("coordinator.chatSessionsTitle")} data-agent-chat-toggle-sessions="true" onClick={() => ctl.setSessionsOpen((v) => !v)}>
+          <Button variant={ctl.sessionsOpen ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.sessionsOpen} aria-label={t("coordinator.chatSessionsTitle")} data-agent-chat-toggle-sessions="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setSessionsOpen((v) => !v); }}>
             <History className="size-3" />
             <span className="hidden sm:inline">{t("coordinator.chatSessionsTitle")}</span>
             {p.sessions.length > 0 && <span className="font-mono text-[10px] text-muted-foreground">{p.sessions.length}</span>}
           </Button>
-          <Button variant={ctl.onlyCards ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.onlyCards} aria-label={ctl.onlyCards ? t("coordinator.chatOnlyDecisions") : t("coordinator.chatDecisions")} data-agent-chat-cards-filter="true" onClick={() => ctl.setOnlyCards((v) => !v)}>
+          <Button variant={ctl.onlyCards ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.onlyCards} aria-label={ctl.onlyCards ? t("coordinator.chatOnlyDecisions") : t("coordinator.chatDecisions")} data-agent-chat-cards-filter="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setOnlyCards((v) => !v); }}>
             <ListChecks className="size-3" />
             <span className="hidden sm:inline">{ctl.onlyCards ? t("coordinator.chatOnlyDecisions") : t("coordinator.chatDecisions")}</span>
             {ctl.pendingCardsCount > 0 && <span className="font-mono text-[10px] text-info-fg">{ctl.pendingCardsCount}</span>}
           </Button>
-          <Button variant={ctl.settingsOpen ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.settingsOpen} aria-label={t("coordinator.chatSettingsOpenAria")} data-agent-chat-toggle-settings="true" onClick={() => ctl.setSettingsOpen((v) => !v)}>
+          {p.enabled && p.onEnqueueIntake && (
+            <Button
+              variant={ctl.showIntake ? "secondary" : "ghost"}
+              size="xs"
+              aria-pressed={ctl.showIntake}
+              aria-label={t("coordinator.tabIntake")}
+              data-agent-chat-toggle-intake="true"
+              onClick={() => ctl.setIntakeOpen((open) => !open)}
+            >
+              <Inbox className="size-3" />
+              <span className="hidden sm:inline">{t("coordinator.tabIntake")}</span>
+            </Button>
+          )}
+          <Button variant={ctl.settingsOpen ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.settingsOpen} aria-label={t("coordinator.chatSettingsOpenAria")} data-agent-chat-toggle-settings="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setSettingsOpen((v) => !v); }}>
             <SlidersHorizontal className="size-3" />
             <span className="hidden sm:inline">{t("coordinator.chatSettingsOpen")}</span>
           </Button>
@@ -380,7 +399,21 @@ export function AgentChatOverlayView(p: ViewProps) {
       className={cn("flex h-full w-full flex-col overflow-hidden", ctl.sessionsOpen || ctl.settingsOpen ? "max-w-[1220px]" : "max-w-[1040px]")}
     >
       <AgentChatHeader p={p} ctl={ctl} />
-      <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-hidden px-1 lg:flex-row">
+      {ctl.showIntake && p.onEnqueueIntake && (
+        <ScrollFade className="min-h-0 flex-1 overflow-y-auto px-1">
+          <CoordinatorIntakePanel
+            jobs={p.intakeJobs ?? []}
+            enabled={p.enabled}
+            busyAction={p.busyAction}
+            onEnqueue={p.onEnqueueIntake}
+            onOpenTask={ctl.openTask}
+          />
+        </ScrollFade>
+      )}
+      <div hidden={ctl.showIntake} className={cn(
+        "min-h-0 flex-1 flex-col gap-3 overflow-hidden px-1 lg:flex-row",
+        !ctl.showIntake && "flex",
+      )}>
         {ctl.sessionsOpen && (
           <ChatSessionsRail sessions={p.sessions} activeSessionId={ctl.activeSession?.id ?? null} selectedSessionId={p.selectedSessionId} onSelectSession={p.onSelectSession} />
         )}
@@ -417,6 +450,7 @@ export function AgentChatOverlay(p: {
       chiefStatus={chief.chiefStatus} historySession={chief.historySession} sessions={chief.sessions}
       selectedSessionId={chief.selectedSessionId} onSelectSession={chief.setSelectedSessionId}
       cards={chief.cards} cardsStateDigest={chief.cardsStateDigest} chatEntries={chief.chatEntries}
+      intakeJobs={chief.intakeJobs} onEnqueueIntake={chief.enqueueIntake}
       expiredCardIds={chief.expiredCardIds} coordStatus={coord.status} coordIsError={coord.isError}
       runners={coord.runners} defaultProfile={coord.defaultProfile} chiefProfile={chief.chiefProfile}
       intakeProfile={chief.intakeProfile} onChangeChiefProfile={chief.setChiefProfile}
