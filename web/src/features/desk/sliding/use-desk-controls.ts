@@ -3,7 +3,7 @@ import { toast } from "sonner";
 import type { DiffCommentInput } from "@/api/generated/model";
 import { resolveEntityGitDiffTarget, type UnifiedRemark } from "@/features/stream/stream-diff-pane";
 import { isProposal } from "@/features/task-timeline/timeline";
-import { normalizeShortcutKey } from "@/lib/keyboard";
+import { useDeskHotkeys } from "@/lib/use-desk-hotkeys";
 import { computeEntityProgress, type StreamEntity } from "@/lib/stream-items";
 import type { SlidingDeskProps } from "./desk-props";
 import { canUseStandardDecisionFooter } from "./desk-task-footer";
@@ -116,7 +116,7 @@ type DeskShortcutOptions = Pick<
 > & { overlayOpen: boolean };
 
 // Dialogs and overlays take precedence over desk keyboard shortcuts.
-export function listenDeskShortcuts({
+export function useDeskKeyboardShortcuts({
   entities,
   focusedEntity,
   focusedSheet,
@@ -134,38 +134,16 @@ export function listenDeskShortcuts({
   setReturnTargetCode,
   overlayOpen,
 }: DeskShortcutOptions) {
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (document.querySelector('[data-slot="dialog-content"]')) return;
-    const target = e.target as HTMLElement | null;
-    const inField =
-      target?.tagName === "INPUT" ||
-      target?.tagName === "TEXTAREA" ||
-      target?.tagName === "SELECT" ||
-      target?.isContentEditable;
-    if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
+  useDeskHotkeys("1,2,3,4,5,6,7,8,9", (event, key) => {
+    if (!/^[1-9]$/.test(key)) return;
+    const sheet = sheets[Number(key) - 1];
+    if (!sheet) return;
+    event.preventDefault();
+    onExposeChange(false);
+    onFocusSheet(sheet.id);
+  }, { enabled: !overlayOpen || overlayMode === "expose" });
 
-    const key = normalizeShortcutKey(e);
-    // When any blurred overlay is open, block all desk actions except 1-9 jump inside Exposé
-    if (overlayOpen) {
-      if (overlayMode === "expose" && /^[1-9]$/.test(key)) {
-        const idx = Number(key) - 1;
-        if (idx >= 0 && idx < sheets.length) {
-          e.preventDefault();
-          onExposeChange(false);
-          onFocusSheet(sheets[idx].id);
-        }
-      }
-      return;
-    }
-    if (/^[1-9]$/.test(key)) {
-      const idx = Number(key) - 1;
-      if (idx >= 0 && idx < sheets.length) {
-        e.preventDefault();
-        onExposeChange(false);
-        onFocusSheet(sheets[idx].id);
-      }
-      return;
-    }
+  useDeskHotkeys("j,k,bracketleft,bracketright,w,d,p,e,a,r", (e, key) => {
     if (key === "j" && entities.length > 0) {
       e.preventDefault();
       const idx = focusedEntity ? entities.findIndex((x) => x.code === focusedEntity.code) : -1;
@@ -208,38 +186,7 @@ export function listenDeskShortcuts({
       e.preventDefault();
       setReturnTargetCode(focusedEntity!.code);
     }
-  };
-  window.addEventListener("keydown", onKeyDown);
-  return () => window.removeEventListener("keydown", onKeyDown);
-}
-
-function useDeskKeyboardShortcuts(options: DeskShortcutOptions) {
-  const {
-    entities, focusedEntity, focusedSheet, sheets, overlayOpen, overlayMode,
-    onFocusSheet, onExposeChange, onOpenEntitySheet, onCloseSheet, onStackDiffSheet,
-    onStackSpecSheet, unfoldSheet, openComposerFor, requestApprove, setReturnTargetCode,
-  } = options;
-  React.useEffect(() => listenDeskShortcuts({
-    entities, focusedEntity, focusedSheet, sheets, overlayOpen, overlayMode,
-    onFocusSheet, onExposeChange, onOpenEntitySheet, onCloseSheet, onStackDiffSheet,
-    onStackSpecSheet, unfoldSheet, openComposerFor, requestApprove, setReturnTargetCode,
-  }), [
-    entities,
-    focusedEntity,
-    focusedSheet,
-    sheets,
-    overlayOpen,
-    overlayMode,
-    onFocusSheet,
-    onExposeChange,
-    onOpenEntitySheet,
-    onCloseSheet,
-    onStackDiffSheet,
-    onStackSpecSheet,
-    unfoldSheet, openComposerFor,
-    requestApprove,
-    setReturnTargetCode,
-  ]);
+  }, { enabled: !overlayOpen });
 }
 
 export function useDeskControls(options: DeskControlOptions) {

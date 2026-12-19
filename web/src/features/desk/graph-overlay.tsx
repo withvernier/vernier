@@ -15,7 +15,7 @@ import {
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
-import { normalizeShortcutKey } from "@/lib/keyboard";
+import { useDeskHotkeys } from "@/lib/use-desk-hotkeys";
 import { OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import {
   defaultLensForNode,
@@ -219,29 +219,18 @@ function useGraphOverlayShortcuts(
   onClose: () => void,
   setViewMode: React.Dispatch<React.SetStateAction<GraphViewMode>>,
 ) {
-  React.useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null;
-      if (t?.tagName === "INPUT" || t?.tagName === "TEXTAREA" || t?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) {
-        return;
-      }
-      const key = normalizeShortcutKey(e);
-      if (key === "v") {
-        e.preventDefault();
-        setViewMode((m) =>
-          m === "horizon" ? (hasWavesData ? "waves" : "layers") : m === "waves" ? "layers" : m === "layers" ? "http" : "horizon",
-        );
-        return;
-      }
-      if (!embedded && (key === "escape" || key === "g")) {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open, embedded, onClose, hasWavesData, setViewMode]);
+  useDeskHotkeys("v", (event) => {
+    event.preventDefault();
+    setViewMode((m) =>
+      m === "horizon" ? (hasWavesData ? "waves" : "layers") : m === "waves" ? "layers" : m === "layers" ? "http" : "horizon",
+    );
+  }, { enabled: open });
+
+  // The Desk already owns G and Escape for the embedded graph.
+  useDeskHotkeys("g,escape", (event) => {
+    event.preventDefault();
+    onClose();
+  }, { enabled: open && !embedded });
 }
 
 function useGraphOverlayScene(
