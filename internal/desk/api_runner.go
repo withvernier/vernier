@@ -2,18 +2,11 @@ package desk
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
@@ -23,23 +16,8 @@ import (
 	"vernier/internal/gitcheck"
 )
 
-func runnerShortSuffix() string {
-	var raw [3]byte
-	if _, err := rand.Read(raw[:]); err != nil {
-		return strconv.FormatInt(time.Now().UnixNano()%1000000, 16)
-	}
-	return hex.EncodeToString(raw[:])
-}
-
-func runnerGitEnv() []string {
-	return []string{
-		"PATH=" + os.Getenv("PATH"),
-		"HOME=" + os.Getenv("HOME"),
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
-	}
-}
-
+func runnerShortSuffix() string { return deskruntime.RunnerShortSuffix() }
+func runnerGitEnv() []string    { return deskruntime.RunnerGitEnv() }
 func (a *App) resolveRunnerTask(ctx context.Context, rawTask string) (taskID, taskKey string, err error) {
 	q := dbgen.New(a.db)
 	trimmed := strings.TrimSpace(rawTask)
@@ -75,76 +53,15 @@ func (a *App) resolveRunnerTask(ctx context.Context, rawTask string) (taskID, ta
 	return row.ID, fmt.Sprintf("VRN-%d", num), nil
 }
 
-func createRunnerWorktree(ctx context.Context, repo gitcheck.Repository, taskKey, part, preset string) (wtPath, branch, baseSHA string, err error) {
-	slug := fmt.Sprintf("%s-%s-%s-%s", strings.ToLower(taskKey), strings.ToLower(part), preset, runnerShortSuffix())
-	branch = "runner/" + slug
-	worktreesDir := filepath.Join(repo.Path, ".worktrees")
-	if err = os.MkdirAll(worktreesDir, 0o755); err != nil {
-		return "", "", "", fmt.Errorf("создание каталога .worktrees: %w", err)
-	}
-	wtPath = filepath.Join(worktreesDir, "runner-"+slug)
-	addCmd := exec.CommandContext(ctx, "git", "-C", repo.Path, "worktree", "add", "-b", branch, wtPath, repo.Branch)
-	addCmd.Env = runnerGitEnv()
-	if out, runErr := addCmd.CombinedOutput(); runErr != nil {
-		return "", "", "", problem(fmt.Sprintf("не удалось создать worktree для runner: %s", strings.TrimSpace(string(out))))
-	}
-	if resolved, evalErr := filepath.EvalSymlinks(wtPath); evalErr == nil {
-		wtPath = resolved
-	}
-	baseSHA, err = repo.WorktreeHead(ctx, wtPath, branch)
-	if err != nil {
-		cleanupRunnerWorktree(repo.Path, wtPath, branch)
-		return "", "", "", problem(err.Error())
-	}
-	provisionWorktreeNodeModules(ctx, repo.Path, wtPath)
-	return wtPath, branch, baseSHA, nil
+func createRunnerWorktree(ctx context.Context, repo gitcheck.Repository, taskKey, part, preset string) (string, string, string, error) {
+	return deskruntime.CreateRunnerWorktree(ctx, repo, taskKey, part, preset)
 }
-
-func pathsTouchWebUI(paths []string) bool {
-	for _, raw := range paths {
-		p := strings.TrimPrefix(filepath.ToSlash(strings.TrimSpace(raw)), "./")
-		if p == "web" || strings.HasPrefix(p, "web/") || p == "internal/desk/ui" || strings.HasPrefix(p, "internal/desk/ui/") {
-			return true
-		}
-	}
-	return false
-}
-
-// provisionWorktreeNodeModules clones (APFS CoW on macOS) or symlinks web/node_modules into a worktree.
+func pathsTouchWebUI(paths []string) bool { return deskruntime.PathsTouchWebUI(paths) }
 func provisionWorktreeNodeModules(ctx context.Context, repoPath, wtPath string) {
-	src := filepath.Join(repoPath, "web", "node_modules")
-	if info, err := os.Stat(src); err != nil || !info.IsDir() {
-		return
-	}
-	wtWeb := filepath.Join(wtPath, "web")
-	if info, err := os.Stat(wtWeb); err != nil || !info.IsDir() {
-		return
-	}
-	dst := filepath.Join(wtWeb, "node_modules")
-	if _, err := os.Lstat(dst); err == nil {
-		return
-	}
-	if runtime.GOOS == "darwin" {
-		cloneCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		if exec.CommandContext(cloneCtx, "cp", "-cR", src, dst).Run() == nil {
-			return
-		}
-		_ = os.RemoveAll(dst)
-	}
-	_ = os.Symlink(src, dst)
+	deskruntime.ProvisionWorktreeNodeModules(ctx, repoPath, wtPath)
 }
-
 func cleanupRunnerWorktree(repoPath, wtPath, branch string) {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	env := runnerGitEnv()
-	rmCmd := exec.CommandContext(ctx, "git", "-C", repoPath, "worktree", "remove", "--force", wtPath)
-	rmCmd.Env = env
-	_ = rmCmd.Run()
-	brCmd := exec.CommandContext(ctx, "git", "-C", repoPath, "branch", "-D", branch)
-	brCmd.Env = env
-	_ = brCmd.Run()
+	deskruntime.CleanupRunnerWorktree(repoPath, wtPath, branch)
 }
 
 // RunnerPresetInfo preserves the Desk API for available runner presets.
