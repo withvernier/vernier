@@ -11,7 +11,7 @@ import {
 import { Editable } from "@/components/dice/editable";
 import { Status } from "@/components/dice/status";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { PlanRowsView } from "@/components/ui/plan-rows-view";
 import { ThreadStream } from "@/features/inbox/thread-stream";
@@ -88,73 +88,74 @@ function ConversationRemarks({
     <>
       {/* Unified Remarks Draft (live-synced between Thread, Plan, and Diff sheets!) */}
       {remarks.length > 0 && (
-        <div className="rounded-2xl border border-info-border bg-info-bg/30 p-3.5 space-y-2">
-          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-info-fg">
-            <span className="inline-flex items-center gap-1.5">
-              <MessageSquareQuote className="size-3.5" />
-              {t("sheet.remarksDraftTitle", { count: remarks.length })}
-            </span>
-            {entity.isPending && !entity.closedStatus && (
+        <DisclosureSection
+          data-remarks-draft="true"
+          tone="info"
+          defaultOpen
+          icon={<MessageSquareQuote className="size-3.5 text-info-fg" />}
+          title={t("sheet.remarksDraftTitle", { count: remarks.length })}
+          headerActions={
+            entity.isPending && !entity.closedStatus ? (
               <button
                 type="button"
                 onClick={() => onOpenReturnDialog()}
-                className="normal-case font-medium underline underline-offset-2 cursor-pointer"
+                className="text-[11px] font-medium text-info-fg underline underline-offset-2 cursor-pointer"
               >
                 {t("sheet.sendWithReturn")}
               </button>
-            )}
-          </div>
-          <div className="space-y-1.5">
-            {remarks.map((rm) => (
-              <div
-                key={rm.id}
-                className="rounded-xl border border-border bg-surface px-3 py-2 space-y-1"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <span
-                    className={cn(
-                      "truncate text-[11px]",
-                      rm.source === "code"
-                        ? "font-mono text-l2-fg"
-                        : "italic text-muted-foreground",
-                    )}
-                  >
-                    {rm.source === "code"
-                      ? `${rm.anchor}${rm.commitSha ? ` · ${rm.commitSha.slice(0, 7)}` : ""}`
-                      : `«${rm.anchor}»`}
-                  </span>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {onPromoteRemarkToSpec && (
-                      <button
-                        type="button"
-                        onClick={() => onPromoteRemarkToSpec(rm)}
-                        className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:border-l2-border hover:bg-l2-bg/50 hover:text-l2-fg transition-colors cursor-pointer"
-                        title={t("sheet.promoteRemarkTooltip")}
-                      >
-                        <Layers className="size-2.5" />
-                        <span>{t("sheet.promoteRemarkBtn")}</span>
-                      </button>
-                    )}
+            ) : undefined
+          }
+        >
+          {remarks.map((rm) => (
+            <div
+              key={rm.id}
+              data-remark-row={rm.id}
+              className="px-3.5 py-2.5 space-y-1 transition-colors hover:bg-surface-subtle/35"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <span
+                  className={cn(
+                    "truncate text-[11px]",
+                    rm.source === "code"
+                      ? "font-mono text-l2-fg"
+                      : "italic text-muted-foreground",
+                  )}
+                >
+                  {rm.source === "code"
+                    ? `${rm.anchor}${rm.commitSha ? ` · ${rm.commitSha.slice(0, 7)}` : ""}`
+                    : `«${rm.anchor}»`}
+                </span>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {onPromoteRemarkToSpec && (
                     <button
                       type="button"
-                      aria-label={t("sheet.deleteRemarkAria")}
-                      title={t("sheet.deleteRemarkAria")}
-                      onClick={() => onDeleteRemark(rm.id)}
-                      className="text-muted-foreground hover:text-danger-fg cursor-pointer shrink-0"
+                      onClick={() => onPromoteRemarkToSpec(rm)}
+                      className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/70 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:border-l2-border hover:bg-l2-bg/50 hover:text-l2-fg transition-colors cursor-pointer"
+                      title={t("sheet.promoteRemarkTooltip")}
                     >
-                      <Trash2 className="size-3" />
+                      <Layers className="size-2.5" />
+                      <span>{t("sheet.promoteRemarkBtn")}</span>
                     </button>
-                  </div>
+                  )}
+                  <button
+                    type="button"
+                    aria-label={t("sheet.deleteRemarkAria")}
+                    title={t("sheet.deleteRemarkAria")}
+                    onClick={() => onDeleteRemark(rm.id)}
+                    className="text-muted-foreground hover:text-danger-fg cursor-pointer shrink-0"
+                  >
+                    <Trash2 className="size-3" />
+                  </button>
                 </div>
-                <Editable
-                  value={rm.note}
-                  onSave={(v) => onUpdateRemark(rm.id, v)}
-                  className="text-[12.5px]"
-                />
               </div>
-            ))}
-          </div>
-        </div>
+              <Editable
+                value={rm.note}
+                onSave={(v) => onUpdateRemark(rm.id, v)}
+                className="text-[12.5px]"
+              />
+            </div>
+          ))}
+        </DisclosureSection>
       )}
     </>
   );
@@ -177,7 +178,7 @@ function ConversationRelations({
         <button
           type="button"
           onClick={() => onOpenRelatedTask(parentEntity.code)}
-          className="flex w-full items-center justify-between gap-2 rounded-xl border border-border bg-surface px-3.5 py-2.5 text-left coss-panel hover:border-border-strong transition-colors cursor-pointer"
+          className="flex w-full items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface px-3.5 py-2 text-left transition-colors hover:border-border hover:bg-surface-subtle/45 cursor-pointer"
         >
           <div className="flex items-center gap-2 min-w-0">
             <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground shrink-0">
@@ -195,48 +196,46 @@ function ConversationRelations({
       )}
 
       {childEntities.length > 0 && (
-        <Card>
-          <CardHeader className="border-b border-border-subtle py-3">
-            <CardTitle className="flex items-center gap-2">
-              <ListTree className="size-4 text-muted-foreground" />
-              {t("sheet.subtasks", { count: childEntities.length })}
-            </CardTitle>
-            {progress && (
-              <span className="font-mono text-[11px] text-muted-foreground">
-                {progress.done}/{progress.total} ({progress.percent}%)
-              </span>
-            )}
-          </CardHeader>
-          <CardContent className="p-2.5 space-y-1.5">
-            {childEntities.map((kid) => {
-              const km = entityStateMeta(kid);
-              return (
-                <button
-                  key={kid.id}
-                  type="button"
-                  onClick={() => onOpenRelatedTask(kid.code)}
-                  className="flex w-full items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface px-3 py-2 text-left hover:border-border hover:bg-surface-subtle/50 transition-colors cursor-pointer"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <span className="font-mono text-[11.5px] font-medium text-foreground shrink-0">
-                      {kid.code}
-                    </span>
-                    <Status
-                      variant={km.variant}
-                      className="px-1.5 py-0 text-[10px] shrink-0"
-                    >
-                      {km.label}
-                    </Status>
-                    <span className="truncate text-[13px] text-foreground">
-                      {kid.title}
-                    </span>
-                  </div>
-                  <ChevronRight className="size-3.5 text-muted-foreground shrink-0" />
-                </button>
-              );
-            })}
-          </CardContent>
-        </Card>
+        <DisclosureSection
+          data-subtasks-section="true"
+          defaultOpen
+          icon={<ListTree className="size-3.5" />}
+          title={t("sheet.subtasks", { count: childEntities.length })}
+          meta={
+            progress
+              ? `${progress.done}/${progress.total} (${progress.percent}%)`
+              : undefined
+          }
+        >
+          {childEntities.map((kid) => {
+            const km = entityStateMeta(kid);
+            return (
+              <button
+                key={kid.id}
+                type="button"
+                data-subtask-row={kid.code}
+                onClick={() => onOpenRelatedTask(kid.code)}
+                className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2 text-left text-[12.5px] transition-colors hover:bg-surface-subtle/50 cursor-pointer"
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="font-mono text-[11.5px] font-semibold text-foreground shrink-0">
+                    {kid.code}
+                  </span>
+                  <Status
+                    variant={km.variant}
+                    className="px-1.5 py-0 text-[10px] shrink-0"
+                  >
+                    {km.label}
+                  </Status>
+                  <span className="truncate text-foreground-secondary">
+                    {kid.title}
+                  </span>
+                </div>
+                <ChevronRight className="size-3.5 text-muted-foreground shrink-0" />
+              </button>
+            );
+          })}
+        </DisclosureSection>
       )}
     </>
   );

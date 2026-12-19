@@ -1,6 +1,8 @@
 import { Check, ShieldAlert, ShieldCheck, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import { claimStateMeta } from "./sheet-labels";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
 
@@ -22,57 +24,53 @@ export function EntityClaims({
     | "visibleClaims"
     | "hiddenClaimsCount"
   >) {
+  const tr = useT();
   return (
     <>
-      {/* Compact Quiet Luxury Epistemic Claims & Contradictions Strip */}
       {taskClaims.length > 0 &&
         (visibleClaims.length > 0 ? (
-          <section
+          <DisclosureSection
             data-epistemic-strip="true"
-            className="rounded-2xl border border-border bg-surface p-3.5 coss-panel space-y-2.5"
-          >
-            <div className="flex items-center justify-between gap-2 px-0.5">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                <ShieldCheck className="size-3.5 text-l2-fg" />
-                Утверждения и расхождения ({visibleClaims.length})
-              </span>
-              {hiddenClaimsCount > 0 && (
+            icon={<ShieldCheck className="size-3.5 text-l2-fg" />}
+            title={tr("sheet.claimsTitle", { count: visibleClaims.length })}
+            defaultOpen
+            headerActions={
+              hiddenClaimsCount > 0 ? (
                 <button
                   type="button"
                   onClick={restoreHiddenClaims}
                   className="text-[11px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
                 >
-                  Показать скрытые ({hiddenClaimsCount})
+                  {tr("sheet.claimsShowHidden", { count: hiddenClaimsCount })}
                 </button>
-              )}
-            </div>
-            <div className="space-y-1.5">
-              {visibleClaims.map((claim) => (
-                <ClaimRow
-                  key={claim.id}
-                  claim={claim}
-                  onAttestClaim={onAttestClaim}
-                  attestingClaimId={attestingClaimId}
-                  handleClaimAttest={handleClaimAttest}
-                />
-              ))}
-            </div>
-          </section>
+              ) : undefined
+            }
+          >
+            {visibleClaims.map((claim) => (
+              <ClaimRow
+                key={claim.id}
+                claim={claim}
+                onAttestClaim={onAttestClaim}
+                attestingClaimId={attestingClaimId}
+                handleClaimAttest={handleClaimAttest}
+              />
+            ))}
+          </DisclosureSection>
         ) : (
           <div
             data-epistemic-strip-hidden="true"
-            className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface-subtle/35 px-3.5 py-2 text-[11.5px] text-muted-foreground"
+            className="flex items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface-subtle/30 px-3.5 py-2 text-[11.5px] text-muted-foreground"
           >
             <span className="inline-flex items-center gap-1.5">
               <ShieldCheck className="size-3.5 text-muted-foreground/70" />
-              Скрыто утверждений: {hiddenClaimsCount}
+              {tr("sheet.claimsHiddenCount", { count: hiddenClaimsCount })}
             </span>
             <button
               type="button"
               onClick={restoreHiddenClaims}
               className="font-medium text-foreground-secondary hover:text-foreground underline underline-offset-2 cursor-pointer"
             >
-              Показать
+              {tr("sheet.claimsShow")}
             </button>
           </div>
         ))}
@@ -103,7 +101,7 @@ function ClaimRow({
       key={cl.id}
       data-claim-id={cl.id}
       data-claim-state={cl.claim_state}
-      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface-subtle/35 px-3 py-2"
+      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 transition-colors hover:bg-surface-subtle/40"
     >
       <div className="flex items-start gap-2 min-w-0 flex-1">
         <span

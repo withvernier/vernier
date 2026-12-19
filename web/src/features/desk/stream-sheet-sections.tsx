@@ -1,7 +1,7 @@
 import * as React from "react";
-import { AnimatePresence, motion } from "motion/react";
-import { AlertTriangle, Archive, ChevronRight, RefreshCw } from "lucide-react";
+import { AlertTriangle, Archive, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { VirtualList } from "@/components/ui/virtual-list";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
@@ -319,51 +319,26 @@ function StreamArchiveSection({
   if (restArchive.length === 0) return null;
   const archiveLabel = t("stream.sectionArchive");
   return (
-    <section
+    <DisclosureSection
       aria-label={archiveLabel}
-      className="overflow-hidden rounded-2xl border border-border-subtle bg-surface-subtle/35 transition-colors"
+      data-stream-archive-section="true"
+      icon={<Archive className="size-3.5 text-muted-foreground/80" />}
+      title={archiveLabel}
+      count={restArchive.length}
+      open={isArchiveExpanded}
+      onOpenChange={() => onToggleArchive()}
+      unmountOnCollapse
+      divided={false}
+      bodyClassName="bg-surface/85"
     >
-      <button
-        type="button"
-        onClick={onToggleArchive}
-        className="flex w-full items-center justify-between px-3.5 py-2.5 text-left hover:bg-surface-subtle/70 transition-colors cursor-pointer"
-      >
-        <span className="flex items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground">
-          <ChevronRight
-            className={cn(
-              "size-3.5 transition-transform duration-150",
-              isArchiveExpanded && "rotate-90",
-            )}
-          />
-          <Archive className="size-3 text-muted-foreground/75" />
-          <span>{archiveLabel}</span>
-        </span>
-        <span className="font-mono text-[10.5px] text-muted-foreground/80">
-          {restArchive.length}
-        </span>
-      </button>
-
-      <AnimatePresence initial={false}>
-        {isArchiveExpanded && (
-          <motion.div
-            key="archive-list"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            className="overflow-hidden border-t border-border-subtle/75 bg-surface/85"
-          >
-            <StreamSectionRows
-              items={restArchive}
-              variant="archive"
-              dividerClass="border-border-subtle/60"
-              scrollRef={scrollRef}
-              renderRow={renderRow}
-            />
-          </motion.div>
-        )}
-      </AnimatePresence>
-    </section>
+      <StreamSectionRows
+        items={restArchive}
+        variant="archive"
+        dividerClass="border-border-subtle/60"
+        scrollRef={scrollRef}
+        renderRow={renderRow}
+      />
+    </DisclosureSection>
   );
 }
 

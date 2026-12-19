@@ -1,9 +1,9 @@
 import { EvidenceList, formatReadableProse } from "@/features/task-timeline/task-timeline-prose";
 import * as React from "react";
-import { Check, ChevronDown, ChevronRight, History, Inbox, RotateCcw } from "lucide-react";
+import { Check, ChevronRight, History, Inbox, RotateCcw } from "lucide-react";
 import type { DeskScenarioEvidence } from "@/api/use-desk-data";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { MarkdownProse } from "@/components/ui/markdown";
-import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { buildTimeline, reviewLabel, type Review } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
 import { plural, t, useT } from "@/lib/i18n";
@@ -311,69 +311,49 @@ export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter
   }
 
   return (
-    <section data-entity-provenance={entity.code} className="pt-1 space-y-2.5">
+    <section data-entity-provenance={entity.code} className="pt-1 space-y-3">
       {hasReviewRequests && <ReviewArtifactsPanel {...reviewPanelProps} />}
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="flex w-full items-center justify-between gap-2 rounded-lg border border-border-subtle/75 bg-surface-subtle/25 px-2.5 py-1.5 text-left text-[11.5px] text-muted-foreground transition-colors hover:border-border hover:bg-surface-subtle/55 hover:text-foreground cursor-pointer"
+      <DisclosureSection
+        open={open}
+        onOpenChange={setOpen}
+        icon={<History className="size-3.5 opacity-75" />}
+        title={tr("sheet.historyLabel", { steps: pluralSteps(pastStepCount) })}
+        collapsedSummary={summary}
+        divided={false}
+        bodyClassName="px-3.5 py-2.5 text-[12.5px]"
       >
-        <span className="flex min-w-0 items-center gap-1.5">
-          <History className="size-3 shrink-0 opacity-75" />
-          <span className="shrink-0 font-medium text-foreground-secondary">
-            {tr("sheet.historyLabel", { steps: pluralSteps(pastStepCount) })}
-          </span>
-          {!open && (
-            <span className="min-w-0 truncate text-[11px] text-muted-foreground">
-              ({summary})
-            </span>
-          )}
-        </span>
-        {open ? (
-          <ChevronDown className="size-3.5 shrink-0" />
-        ) : (
-          <ChevronRight className="size-3.5 shrink-0" />
-        )}
-      </button>
-
-      <SmoothCollapse open={open}>
-        <div className="pt-0.5">
-          <div className="rounded-xl border border-border-subtle bg-surface px-3 py-2.5 text-[12.5px]">
-            <ol
-              aria-label={tr("sheet.historyStepsAria")}
-              className="relative isolate pl-0.5 space-y-1.5 before:absolute before:inset-y-2.5 before:left-[11.5px] before:-z-10 before:w-px before:bg-border"
+        <ol
+          aria-label={tr("sheet.historyStepsAria")}
+          className="relative isolate pl-0.5 space-y-1.5 before:absolute before:inset-y-2.5 before:left-[11.5px] before:-z-10 before:w-px before:bg-border"
+        >
+          {hasSource && source && (
+            <li
+              data-timeline-letter="true"
+              className="relative flex min-h-7 min-w-0 items-center gap-2 py-0.5 pl-7 text-[12px]"
             >
-              {hasSource && source && (
-                <li
-                  data-timeline-letter="true"
-                  className="relative flex min-h-7 min-w-0 items-center gap-2 py-0.5 pl-7 text-[12px]"
-                >
-                  <span className="absolute left-0 top-1 grid size-5 place-items-center rounded-full border border-border bg-surface text-muted-foreground">
-                    <Inbox className="size-3" />
-                  </span>
-                  <span className="font-medium text-foreground/90">
-                    {source.status === "accepted"
-                      ? tr("sheet.historySourceProposal")
-                      : tr("sheet.historyFirstMessage")}
-                  </span>
-                  <span className="truncate text-[11px] text-muted-foreground">
-                    №{source.id} · {source.sender}
-                    {source.timeLabel ? ` · ${source.timeLabel}` : ""}
-                  </span>
-                </li>
-              )}
-              {reviews.map((review) => (
-                <ProvenanceReviewItem
-                  key={review.id}
-                  review={review}
-                  shownRequestIds={shownRequestIds}
-                />
-              ))}
-            </ol>
-          </div>
-        </div>
-      </SmoothCollapse>
+              <span className="absolute left-0 top-1 grid size-5 place-items-center rounded-full border border-border bg-surface text-muted-foreground">
+                <Inbox className="size-3" />
+              </span>
+              <span className="font-medium text-foreground/90">
+                {source.status === "accepted"
+                  ? tr("sheet.historySourceProposal")
+                  : tr("sheet.historyFirstMessage")}
+              </span>
+              <span className="truncate text-[11px] text-muted-foreground">
+                №{source.id} · {source.sender}
+                {source.timeLabel ? ` · ${source.timeLabel}` : ""}
+              </span>
+            </li>
+          )}
+          {reviews.map((review) => (
+            <ProvenanceReviewItem
+              key={review.id}
+              review={review}
+              shownRequestIds={shownRequestIds}
+            />
+          ))}
+        </ol>
+      </DisclosureSection>
     </section>
   );
 });

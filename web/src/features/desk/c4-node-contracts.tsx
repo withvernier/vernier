@@ -1,5 +1,6 @@
 import { ArrowUpRight } from "lucide-react";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import {
   normalizeSpecSlug,
   type C4ContractStatus,
@@ -480,6 +481,7 @@ export function C4ContractsSection({
   declaredOutCount: number;
   onOpenNode: (node: GraphNode) => void;
 }) {
+  const t = useT();
   if (contracts.length === 0) return null;
   const groups = [
     {
@@ -501,10 +503,15 @@ export function C4ContractsSection({
   const showGroupHeaders = groups.length > 1;
 
   return (
-    <section className="rounded-xl border border-border bg-surface p-4 coss-panel space-y-3.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground/85">
-          Контракты C4 ({declaredInCount} вх · {declaredOutCount} исх)
+    <section data-c4-contracts="true" className="space-y-3">
+      <div className="flex items-center justify-between gap-2 px-0.5">
+        <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground/85 tabular-nums">
+          {t("c4.contractsHeading")} (
+          {t("c4.contractsMeta", {
+            inCount: declaredInCount,
+            outCount: declaredOutCount,
+          })}
+          )
         </span>
       </div>
 

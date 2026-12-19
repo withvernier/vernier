@@ -13,6 +13,7 @@ import {
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { CopyChip } from "@/components/ui/copy-chip";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { cn } from "@/lib/cn";
 import { plural, t, useT } from "@/lib/i18n";
 import { normalizeSpecSlug } from "@/lib/nav-graph";
@@ -45,6 +46,7 @@ export function EntityGitImpact({
     | "openDocLink"
     | "openC4Link"
   >) {
+  const tr = useT();
   const oob = entity.oobCommit;
   if (!oob) return null;
   const effectiveC4 = driftResult?.affected_c4 ?? oob.affectedC4;
@@ -60,46 +62,59 @@ export function EntityGitImpact({
   const reflexionState =
     driftResult !== null ? driftResult.reflexion_ok : oob.reflexionOk;
   return (
-    <section
+    <DisclosureSection
       data-oob-impact-card="true"
-      className="rounded-2xl border border-border bg-surface p-4 coss-panel space-y-3"
+      defaultOpen
+      icon={<GitCommitHorizontal className="size-3.5 text-warning-fg" />}
+      title={tr("sheet.gitImpactTitle")}
+      badge={<GitImpactStatusBadge reflexionState={reflexionState} />}
+      headerActions={
+        <Button
+          variant="outline"
+          size="xs"
+          data-oob-check-drift="true"
+          disabled={driftChecking}
+          onClick={() => void handleCheckOobDrift()}
+        >
+          <RefreshCw className={cn("size-3", driftChecking && "animate-spin")} />
+          {driftChecking ? tr("footer.checkingDrift") : tr("footer.checkDrift")}
+        </Button>
+      }
     >
-      <GitImpactHeader
-        reflexionState={reflexionState}
-        driftChecking={driftChecking}
-        handleCheckOobDrift={handleCheckOobDrift}
-      />
+      {/* Commit metadata + contour row */}
+      <div className="px-3.5 py-2.5 space-y-2">
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-foreground-secondary">
+          {oob.commitSha && (
+            <CopyChip
+              kind="sha"
+              value={oob.commitSha}
+              display={oob.commitSha.slice(0, 7)}
+              icon={<GitCommitHorizontal className="size-3" />}
+            />
+          )}
+          <span className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/60 px-2 py-0.5 font-mono text-[11px] text-foreground-secondary">
+            <GitBranch className="size-3 text-muted-foreground" />
+            {oob.branch}
+          </span>
+          <span className="text-[12px] text-muted-foreground">{oob.author}</span>
+        </div>
 
-      {/* Commit metadata strip */}
-      <div className="flex flex-wrap items-center gap-2 text-[12px] text-foreground-secondary">
-        {oob.commitSha && (
-          <CopyChip
-            kind="sha"
-            value={oob.commitSha}
-            display={oob.commitSha.slice(0, 7)}
-            icon={<GitCommitHorizontal className="size-3" />}
-          />
-        )}
-        <span className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/60 px-2 py-0.5 font-mono text-[11px] text-foreground-secondary">
-          <GitBranch className="size-3 text-muted-foreground" />
-          {oob.branch}
-        </span>
-        <span className="text-[12px] text-muted-foreground">{oob.author}</span>
+        <ImpactLinks
+          key={entity.code}
+          effectiveC4={effectiveC4}
+          effectiveSpecs={effectiveSpecs}
+          effectiveAdrs={effectiveAdrs}
+          onHoverLinkSheet={onHoverLinkSheet}
+          openDocLink={openDocLink}
+          openC4Link={openC4Link}
+        />
       </div>
 
       <TaskOverlaps
         overlaps={effectiveOverlaps}
         onOpenRelatedTask={onOpenRelatedTask}
       />
-      <ImpactLinks
-        key={entity.code}
-        effectiveC4={effectiveC4}
-        effectiveSpecs={effectiveSpecs}
-        effectiveAdrs={effectiveAdrs}
-        onHoverLinkSheet={onHoverLinkSheet}
-        openDocLink={openDocLink}
-        openC4Link={openC4Link}
-      />
+
       <ChangedFiles
         files={oob.files}
         oobFilesExpanded={oobFilesExpanded}
@@ -108,14 +123,14 @@ export function EntityGitImpact({
 
       {/* Inline Drift Check Result */}
       {driftError && (
-        <div className="rounded-xl border border-danger-border/80 bg-danger-bg/50 px-3 py-2 text-[12px] text-danger-fg">
+        <div className="bg-danger-bg/35 px-3.5 py-2 text-[12px] text-danger-fg">
           {driftError}
         </div>
       )}
       {driftResult && (
         <DriftResult driftResult={driftResult} commitSha={oob.commitSha} />
       )}
-    </section>
+    </DisclosureSection>
   );
 }
 
@@ -129,18 +144,18 @@ function TaskOverlaps({
 } & Pick<EntitySheetProps, "onOpenRelatedTask">) {
   return (
     overlaps.length > 0 && (
-      <div className="rounded-xl border border-warning-border/80 bg-warning-bg/35 p-3 space-y-2">
-        <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-warning-fg">
+      <div data-oob-overlaps="true" className="bg-warning-bg/25">
+        <div className="flex items-center gap-1.5 px-3.5 pt-2.5 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-warning-fg">
           <AlertTriangle className="size-3.5 shrink-0" />
           {t("sheet.gitImpactOverlaps", { count: overlaps.length })}
         </div>
-        <div className="space-y-1.5">
+        <div className="divide-y divide-warning-border/35">
           {overlaps.map((ov, idx) => {
             const targetCode = ov.taskKey || ov.taskId || "";
             return (
               <div
                 key={`${targetCode}-${idx}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning-border/50 bg-surface/85 px-2.5 py-1.5 text-[12px]"
+                className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-[12px] transition-colors hover:bg-warning-bg/35"
               >
                 <div className="min-w-0 flex-1">
                   <span className="font-mono text-[11.5px] font-semibold text-foreground">
@@ -378,7 +393,7 @@ function DriftResult({
             ? "verified"
             : "unverified"
       }
-      className="rounded-xl border border-border-subtle bg-surface-subtle/45 p-3 space-y-2 text-[12px]"
+      className="bg-surface-subtle/30 px-3.5 py-2.5 space-y-2 text-[12px]"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span
@@ -478,91 +493,76 @@ function ChangedFiles({
     : files.slice(0, MAX_INLINE_FILES);
   const hiddenFilesCount = Math.max(0, files.length - MAX_INLINE_FILES);
   return (
-    <div className="space-y-1.5 border-t border-border-subtle pt-2.5">
-      <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-        <span className="inline-flex items-center gap-1">
+    <div data-oob-files="true" className="divide-y divide-border-subtle/70">
+      <div className="flex items-center justify-between bg-surface-subtle/20 px-3.5 py-1.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5">
           <FolderGit2 className="size-3" />
           {t("sheet.gitImpactFiles", { count: files.length })}
         </span>
       </div>
-      <div className="flex flex-wrap items-center gap-1.5">
-        {visibleFiles.map((filePath) => (
-          <CopyChip key={filePath} kind="path" value={filePath} />
-        ))}
-        {hiddenFilesCount > 0 && (
-          <button
-            type="button"
-            data-oob-files-toggle="true"
-            aria-expanded={oobFilesExpanded}
-            onClick={() => setOobFilesExpanded((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-lg border border-border bg-surface-subtle/75 px-2 py-0.5 font-mono text-[11px] font-medium text-foreground-secondary hover:border-border-strong hover:text-foreground transition-colors cursor-pointer"
-          >
-            {oobFilesExpanded
-              ? t("sheet.gitImpactCollapseFiles")
-              : plural(hiddenFilesCount, {
-                  one: t("sheet.gitImpactMoreFilesOne"),
-                  few: t("sheet.gitImpactMoreFilesFew"),
-                  many: t("sheet.gitImpactMoreFilesMany"),
-                  other: t("sheet.gitImpactMoreFilesMany"),
-                })}
-          </button>
-        )}
-      </div>
+      {visibleFiles.map((filePath) => (
+        <div
+          key={filePath}
+          data-oob-file-row={filePath}
+          className="flex items-center px-3.5 py-1.5 transition-colors hover:bg-surface-subtle/40"
+        >
+          <CopyChip kind="path" value={filePath} />
+        </div>
+      ))}
+      {hiddenFilesCount > 0 && (
+        <button
+          type="button"
+          data-oob-files-toggle="true"
+          aria-expanded={oobFilesExpanded}
+          onClick={() => setOobFilesExpanded((v) => !v)}
+          className="flex w-full items-center justify-center px-3.5 py-1.5 font-mono text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle/50 hover:text-foreground cursor-pointer"
+        >
+          {oobFilesExpanded
+            ? t("sheet.gitImpactCollapseFiles")
+            : plural(hiddenFilesCount, {
+                one: t("sheet.gitImpactMoreFilesOne"),
+                few: t("sheet.gitImpactMoreFilesFew"),
+                many: t("sheet.gitImpactMoreFilesMany"),
+                other: t("sheet.gitImpactMoreFilesMany"),
+              })}
+        </button>
+      )}
     </div>
   );
 }
 
-function GitImpactHeader({
+function GitImpactStatusBadge({
   reflexionState,
-  driftChecking,
-  handleCheckOobDrift,
-}: { reflexionState?: boolean | null } & Pick<
-  EntitySheetState,
-  "driftChecking" | "handleCheckOobDrift"
->) {
+}: {
+  reflexionState?: boolean | null;
+}) {
   const tr = useT();
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <div className="flex items-center gap-2 min-w-0">
-        <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-          <GitCommitHorizontal className="size-3.5 text-warning-fg shrink-0" />
-          {tr("sheet.gitImpactTitle")}
-        </span>
-        {reflexionState === false && (
-          <span
-            data-oob-reflexion-state="drift"
-            className="inline-flex items-center rounded-full border border-danger-border/80 bg-danger-bg/65 px-2 py-0.5 font-mono text-[10px] font-medium text-danger-fg"
-          >
-            {tr("sheet.gitImpactDriftBadge")}
-          </span>
-        )}
-        {reflexionState === true && (
-          <span
-            data-oob-reflexion-state="verified"
-            className="inline-flex items-center rounded-full border border-success-border/75 bg-success-bg/55 px-2 py-0.5 font-mono text-[10px] font-medium text-success-fg"
-          >
-            ✓ C4 OK
-          </span>
-        )}
-        {reflexionState == null && (
-          <span
-            data-oob-reflexion-state="unverified"
-            className="inline-flex items-center rounded-full border border-warning-border/80 bg-warning-bg/55 px-2 py-0.5 font-mono text-[10px] font-medium text-warning-fg"
-          >
-            {tr("sheet.gitImpactUnverifiedBadge")}
-          </span>
-        )}
-      </div>
-      <Button
-        variant="outline"
-        size="xs"
-        data-oob-check-drift="true"
-        disabled={driftChecking}
-        onClick={() => void handleCheckOobDrift()}
+  if (reflexionState === false) {
+    return (
+      <span
+        data-oob-reflexion-state="drift"
+        className="inline-flex items-center rounded-full border border-danger-border/80 bg-danger-bg/65 px-2 py-0.5 font-mono text-[10px] font-medium text-danger-fg"
       >
-        <RefreshCw className={cn("size-3", driftChecking && "animate-spin")} />
-        {driftChecking ? tr("footer.checkingDrift") : tr("footer.checkDrift")}
-      </Button>
-    </div>
+        {tr("sheet.gitImpactDriftBadge")}
+      </span>
+    );
+  }
+  if (reflexionState === true) {
+    return (
+      <span
+        data-oob-reflexion-state="verified"
+        className="inline-flex items-center rounded-full border border-success-border/75 bg-success-bg/55 px-2 py-0.5 font-mono text-[10px] font-medium text-success-fg"
+      >
+        ✓ C4 OK
+      </span>
+    );
+  }
+  return (
+    <span
+      data-oob-reflexion-state="unverified"
+      className="inline-flex items-center rounded-full border border-warning-border/80 bg-warning-bg/55 px-2 py-0.5 font-mono text-[10px] font-medium text-warning-fg"
+    >
+      {tr("sheet.gitImpactUnverifiedBadge")}
+    </span>
   );
 }

@@ -1,20 +1,24 @@
 import {
+  ArrowUpRight,
   BookOpen,
   Box,
   Clock,
   Layers,
+  ListTree,
   PanelLeftClose,
   ShieldAlert,
   X,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { Input, Textarea } from "@/components/ui/input";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { type RealityGraph } from "@/lib/reality-graph";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import type { DocPassport, DocSheetProps, useDocDrift } from "./doc-sheet";
 
 export function DocSheetHeader({
@@ -222,91 +226,93 @@ export function DocTitle({
 }
 
 export function DocRequirements({ activeDoc }: { activeDoc: KnowledgeDoc }) {
-  return (
-    <>
-      {activeDoc.requirements &&
-        activeDoc.requirements.length > 0 &&
-        (activeDoc.sections && activeDoc.sections.length > 0 ? (
-          <details className="rounded-xl border border-border bg-surface-subtle/35 px-4 py-2.5 text-[12.5px]">
-            <summary className="flex items-center justify-between cursor-pointer select-none font-medium text-foreground">
-              <span>
-                Оглавление · Требований {activeDoc.requirements.length} ·
-                Сценариев{" "}
-                {activeDoc.requirements.reduce(
-                  (s, r) => s + r.scenarios.length,
-                  0,
-                )}
+  const t = useT();
+  if (!activeDoc.requirements || activeDoc.requirements.length === 0) return null;
+  const totalScenarios = activeDoc.requirements.reduce(
+    (s, r) => s + r.scenarios.length,
+    0,
+  );
+  const scenariosMeta = t("doc.scenariosCount", { count: totalScenarios });
+
+  if (activeDoc.sections && activeDoc.sections.length > 0) {
+    return (
+      <DisclosureSection
+        data-doc-outline="true"
+        defaultOpen={false}
+        icon={<ListTree className="size-3.5" />}
+        title={t("doc.outlineTitle")}
+        count={activeDoc.requirements.length}
+        meta={scenariosMeta}
+      >
+        {activeDoc.requirements.map((r) => (
+          <div
+            key={r.id}
+            data-doc-outline-row={r.id}
+            className="px-3.5 py-2.5 space-y-1 transition-colors hover:bg-surface-subtle/35"
+          >
+            <div className="text-[12.5px] font-medium text-foreground">
+              <span className="mr-1.5 font-mono text-[10.5px] text-l2-fg">
+                {r.id}
               </span>
-              <span className="text-[11px] text-muted-foreground">
-                развернуть
-              </span>
-            </summary>
-            <div className="mt-2.5 space-y-2 border-t border-border-subtle pt-2.5">
-              {activeDoc.requirements.map((r) => (
-                <div
-                  key={r.id}
-                  className="rounded-lg border border-border-subtle bg-surface px-3 py-2 space-y-1"
-                >
-                  <div className="font-medium text-foreground">
-                    <span className="mr-1.5 font-mono text-[10.5px] text-l2-fg">
-                      {r.id}
-                    </span>
-                    {r.title}
-                  </div>
-                  <div className="text-[11.5px] text-muted-foreground">
-                    {r.scenarios.join(" · ")}
-                  </div>
-                </div>
-              ))}
+              {r.title}
             </div>
-          </details>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex items-center justify-between text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground/85">
-              <span>Требования OpenSpec ({activeDoc.requirements.length})</span>
-              <span className="font-mono">
-                Сценариев:{" "}
-                {activeDoc.requirements.reduce(
-                  (s, r) => s + r.scenarios.length,
-                  0,
-                )}
-              </span>
-            </div>
-            {activeDoc.requirements.map((r) => (
-              <article
-                key={r.id}
-                className="rounded-xl border border-border bg-surface p-4 coss-panel space-y-3"
-              >
-                <div className="flex items-start gap-2">
-                  <Badge
-                    variant="outline"
-                    mono
-                    className="shrink-0 border-l2-border bg-l2-bg/60 text-l2-fg"
-                  >
-                    {r.id}
-                  </Badge>
-                  <h3 className="text-[14px] font-semibold leading-snug text-foreground">
-                    {r.title}
-                  </h3>
-                </div>
-                <div className="space-y-2">
-                  {r.scenarios.map((sc, sIdx) => (
-                    <div
-                      key={sIdx}
-                      className="rounded-xl border border-border-subtle bg-surface-subtle/45 px-3 py-2 text-[12.5px] leading-relaxed text-foreground-secondary"
-                    >
-                      <span className="mr-1.5 font-mono text-[10.5px] text-muted-foreground">
-                        S{sIdx + 1}
-                      </span>
-                      {sc}
-                    </div>
-                  ))}
-                </div>
-              </article>
-            ))}
+            {r.scenarios.length > 0 && (
+              <div className="text-[11.5px] text-muted-foreground">
+                {r.scenarios.join(" · ")}
+              </div>
+            )}
           </div>
         ))}
-    </>
+      </DisclosureSection>
+    );
+  }
+
+  return (
+    <DisclosureSection
+      data-doc-requirements="true"
+      defaultOpen
+      icon={<Layers className="size-3.5" />}
+      title={t("doc.requirementsTitle")}
+      count={activeDoc.requirements.length}
+      meta={scenariosMeta}
+    >
+      {activeDoc.requirements.map((r) => (
+        <article
+          key={r.id}
+          data-doc-requirement={r.id}
+          className="px-3.5 py-3 space-y-2.5 transition-colors hover:bg-surface-subtle/25"
+        >
+          <div className="flex items-start gap-2">
+            <Badge
+              variant="outline"
+              mono
+              className="shrink-0 border-l2-border bg-l2-bg/60 text-l2-fg"
+            >
+              {r.id}
+            </Badge>
+            <h3 className="text-[13.5px] font-semibold leading-snug text-foreground">
+              {r.title}
+            </h3>
+          </div>
+          {r.scenarios.length > 0 && (
+            <ul className="space-y-1.5">
+              {r.scenarios.map((sc, sIdx) => (
+                <li
+                  key={sIdx}
+                  data-doc-scenario={`${r.id}-${sIdx + 1}`}
+                  className="rounded-lg bg-surface-subtle/40 px-2.5 py-1.5 text-[12.5px] leading-relaxed text-foreground-secondary"
+                >
+                  <span className="mr-1.5 font-mono text-[10.5px] text-muted-foreground">
+                    S{sIdx + 1}
+                  </span>
+                  {sc}
+                </li>
+              ))}
+            </ul>
+          )}
+        </article>
+      ))}
+    </DisclosureSection>
   );
 }
 
@@ -343,39 +349,60 @@ export function DocRelatedScope({
   onOpenC4Node?: (nodeId: string) => void;
   handleOpenCapability: (slug: string) => void;
 }) {
+  const t = useT();
+  const total = passport.c4Ids.length + passport.capabilities.length;
+  if (total === 0) return null;
+
   return (
-    <>
-      {(passport.c4Ids.length > 0 || passport.capabilities.length > 0) && (
-        <footer className="flex flex-wrap items-center gap-1.5 border-t border-border-subtle pt-3">
-          <span className="mr-1 text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
-            Затрагивает
+    <DisclosureSection
+      data-doc-affected="true"
+      defaultOpen
+      icon={<Box className="size-3.5" />}
+      title={t("sheet.planAffectedLabel")}
+      count={total}
+    >
+      {passport.c4Ids.map((id) => (
+        <button
+          key={`c4-${id}`}
+          type="button"
+          data-flow-link={`c4:${id}`}
+          data-doc-affected-row={`c4:${id}`}
+          onClick={() => onOpenC4Node?.(id)}
+          className="group flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Box className="size-3.5 shrink-0 text-c4-fg" />
+            <span className="truncate font-mono text-[12px] font-medium text-foreground group-hover:text-c4-fg transition-colors">
+              C4 · {id}
+            </span>
           </span>
-          {passport.c4Ids.map((id) => (
-            <button
-              key={`c4-${id}`}
-              type="button"
-              data-flow-link={`c4:${id}`}
-              onClick={() => onOpenC4Node?.(id)}
-              className="inline-flex items-center gap-1 rounded-lg border border-c4-border/75 bg-c4-bg/45 px-2 py-0.5 font-mono text-[10.5px] font-medium text-c4-fg hover:bg-c4-bg transition-colors cursor-pointer"
-            >
-              <Box className="size-2.5" />
-              <span>C4 · {id}</span>
-            </button>
-          ))}
-          {passport.capabilities.map((slug) => (
-            <button
-              key={`cap-${slug}`}
-              type="button"
-              data-flow-link={`doc:openspec/specs/${slug}`}
-              onClick={() => handleOpenCapability(slug)}
-              className="inline-flex items-center gap-1 rounded-lg border border-l2-border/75 bg-l2-bg/40 px-2 py-0.5 font-mono text-[10.5px] font-medium text-l2-fg hover:bg-l2-bg/80 transition-colors cursor-pointer"
-            >
-              <Layers className="size-2.5" />
-              <span>{slug}</span>
-            </button>
-          ))}
-        </footer>
-      )}
-    </>
+          <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-muted-foreground">
+            <span>C4</span>
+            <ArrowUpRight className="size-3 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100" />
+          </span>
+        </button>
+      ))}
+      {passport.capabilities.map((slug) => (
+        <button
+          key={`cap-${slug}`}
+          type="button"
+          data-flow-link={`doc:openspec/specs/${slug}`}
+          data-doc-affected-row={`spec:${slug}`}
+          onClick={() => handleOpenCapability(slug)}
+          className="group flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Layers className="size-3.5 shrink-0 text-l2-fg" />
+            <span className="truncate font-mono text-[12px] font-medium text-foreground group-hover:text-l2-fg transition-colors">
+              {slug}
+            </span>
+          </span>
+          <span className="inline-flex shrink-0 items-center gap-1.5 font-mono text-[10.5px] text-muted-foreground">
+            <span>OpenSpec</span>
+            <ArrowUpRight className="size-3 opacity-60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:opacity-100" />
+          </span>
+        </button>
+      ))}
+    </DisclosureSection>
   );
 }

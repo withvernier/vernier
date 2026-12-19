@@ -290,7 +290,7 @@ describe("Desk UI sheet rendering smoke tests", () => {
     expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain(
       'data-desk-overlay="knowledge"',
     );
-    expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain("Каталог");
+    expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain("Документы");
     expect(renderMode({ kind: "graph" })).toContain('data-desk-overlay="graph"');
     expect(renderMode({ kind: "graph" })).toContain("Граф реальности");
     expect(renderMode({ kind: "search" })).toContain('data-desk-overlay="search"');

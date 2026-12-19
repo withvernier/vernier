@@ -1,6 +1,7 @@
-import { FileCode2, GitBranch } from "lucide-react";
+import { FileCode2, GitBranch, MessageSquareQuote } from "lucide-react";
 import * as React from "react";
 import { SelectionToolbar } from "@/components/dice/selection-toolbar";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { PlanMergeWarnings } from "@/features/desk/components/plan-merge-warnings";
 import { isProposal } from "@/features/task-timeline/timeline";
 import { useT } from "@/lib/i18n";
@@ -124,20 +125,25 @@ function EntityPreviousRemarks({
   const t = useT();
   if (!previousRemarks?.length) return null;
   return (
-    <details className="space-y-2 rounded-xl border border-border-subtle px-3 py-2 text-xs">
-      <summary className="cursor-pointer font-medium text-muted-foreground">
-        {t("sheet.previousRemarksSummary", { count: previousRemarks.length })}
-      </summary>
-      <p className="text-muted-foreground">
+    <DisclosureSection
+      data-previous-remarks="true"
+      defaultOpen={false}
+      icon={<MessageSquareQuote className="size-3.5" />}
+      title={t("sheet.previousRemarksSummary", { count: previousRemarks.length })}
+    >
+      <p className="bg-surface-subtle/20 px-3.5 py-2 text-[11.5px] text-muted-foreground">
         {t("sheet.previousRemarksHint")}
       </p>
       {previousRemarks.map((note) => (
-        <div key={note.id} className="[overflow-wrap:anywhere]">
-          <code className="text-muted-foreground">{note.anchor}</code>
-          <p className="whitespace-pre-wrap">{note.note}</p>
+        <div
+          key={note.id}
+          className="px-3.5 py-2 space-y-0.5 text-[12px] [overflow-wrap:anywhere] transition-colors hover:bg-surface-subtle/35"
+        >
+          <code className="text-[11px] text-muted-foreground">{note.anchor}</code>
+          <p className="whitespace-pre-wrap text-foreground-secondary">{note.note}</p>
         </div>
       ))}
-    </details>
+    </DisclosureSection>
   );
 }
 
@@ -179,7 +185,7 @@ export const EntitySheet = React.memo(function EntitySheet(
         ref={sheet.bodyScrollRef}
         className="@container min-h-0 flex-1 overflow-y-auto px-3.5 py-4 pb-6 sm:px-5"
       >
-        <div ref={sheet.readerRef} className="mx-auto max-w-[760px] space-y-5">
+        <div ref={sheet.readerRef} className="mx-auto max-w-[760px] space-y-4">
           <EntityOverviewWithPassport
             props={props}
             sheet={sheet}
