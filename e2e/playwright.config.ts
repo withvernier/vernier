@@ -8,7 +8,13 @@ const projects = (["light", "dark"] as const).flatMap((colorScheme) =>
 );
 
 export default defineConfig({
-  projects,
+  projects: process.env.VRN_E2E_LOCALE === "en-US"
+    ? projects.map((p) => ({
+        ...p,
+        name: p.name + "-en-US",
+        use: { ...p.use, locale: "en-US", timezoneId: "America/New_York" },
+      }))
+    : projects,
   workers: 2,
   forbidOnly: Boolean(process.env.CI),
   reporter: [["list"], ["html", { open: "never" }]],

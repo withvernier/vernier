@@ -16,6 +16,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"vernier/internal/eval"
+	"vernier/internal/openspec"
 )
 
 const (
@@ -49,6 +50,7 @@ type PolicyRule struct {
 
 // RiskPolicy holds the effective risk classification and pair escalation policy.
 type RiskPolicy struct {
+	Erosion                openspec.ErosionPolicy
 	Profile, PlanPreflight string
 	Thresholds             PolicyThresholds
 	Rules                  []PolicyRule
@@ -59,6 +61,7 @@ type RiskPolicy struct {
 }
 
 type rawPolicyFile struct {
+	Erosion       openspec.ErosionPolicy  `yaml:"erosion"`
 	Worktree      eval.WorktreePolicy     `yaml:"worktree"`
 	Version       int                     `yaml:"version"`
 	Profile       string                  `yaml:"profile"`
@@ -255,6 +258,9 @@ func ParsePolicyYAML(raw []byte) (RiskPolicy, error) {
 		return RiskPolicy{}, fmt.Errorf("неизвестный профиль политики %q (допустимы: standard, strict)", cfg.Profile)
 	}
 
+	if _, _, err := cfg.Erosion.Resolve(); err != nil {
+		return RiskPolicy{}, err
+	}
 	thresholds, err := mergeThresholdsMonotonic(base, base, cfg.Thresholds)
 	if err != nil {
 		return RiskPolicy{}, err
@@ -273,6 +279,7 @@ func ParsePolicyYAML(raw []byte) (RiskPolicy, error) {
 	}
 	return RiskPolicy{
 		Profile:          profileName,
+		Erosion:          cfg.Erosion,
 		PlanPreflight:    planPreflight,
 		Thresholds:       thresholds,
 		Rules:            append(builtInFloorRules(), customRules...),

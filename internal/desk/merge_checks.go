@@ -18,7 +18,15 @@ import (
 	"vernier/internal/openspec"
 )
 
+func (s mergeSuite) deadline() time.Duration {
+	if s.timeout > 0 {
+		return s.timeout
+	}
+	return eval.DefaultTimeout
+}
+
 type mergeSuite struct {
+	timeout   time.Duration
 	id        string
 	commands  []string
 	scenarios []string
@@ -142,7 +150,8 @@ func buildIntegrationSuite(
 	if err := json.Unmarshal(data, &snapshot); err != nil {
 		return mergeSuite{}, err
 	}
-	approved, err := approvedMergeChecks(repo)
+	settings, err := loadMergePolicy(repo)
+	approved := settings.Checks
 	if err != nil {
 		return mergeSuite{}, err
 	}
@@ -223,7 +232,10 @@ func buildIntegrationSuite(
 	} else {
 		policy, _ = json.Marshal([]any{names, commands, plans[0].TargetHead, plans[0].SHA, approved["*"].AcceptVerified, verified})
 	}
-	return mergeSuite{id: fmt.Sprintf("%x", sha256.Sum256(policy)), commands: commands, scenarios: scenarios}, nil
+	if settings.ChecksTimeout != 0 {
+		policy = fmt.Appendf(policy, "/timeout=%d", settings.ChecksTimeout)
+	}
+	return mergeSuite{timeout: settings.ChecksTimeout.Duration(), id: fmt.Sprintf("%x", sha256.Sum256(policy)), commands: commands, scenarios: scenarios}, nil
 }
 
 const (
@@ -321,7 +333,7 @@ func (s mergeSuite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.
 			if cancelable {
 				baseCtx = ctx
 			}
-			evalCtx, cancel := context.WithTimeout(baseCtx, eval.DefaultTimeout)
+			evalCtx, cancel := context.WithTimeout(baseCtx, s.deadline())
 			defer cancel()
 			return s.evaluateTree(evalCtx, repo, commit, tree, key)
 		})
@@ -339,7 +351,7 @@ func (s mergeSuite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.
 
 func (s mergeSuite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commit, tree string, key integrationProofKey) (gitcheck.IntegrationProof, error) {
 	var empty gitcheck.IntegrationProof
-	report, err := eval.Evaluate(ctx, eval.Request{PolicyCommit: key.policyCommit, RepoDir: repo.Path, Ref: commit, Commands: s.commands, Timeout: eval.DefaultTimeout})
+	report, err := eval.Evaluate(ctx, eval.Request{PolicyCommit: key.policyCommit, RepoDir: repo.Path, Ref: commit, Commands: s.commands, Timeout: s.deadline()})
 	suite := mergediag.Suite{Commands: s.commands, Scenarios: s.scenarios}
 	if diag := suite.Diagnose(commit, tree, report, err, ctx.Err()); diag != nil {
 		return empty, &mergeCheckError{Diagnostic: *diag}
