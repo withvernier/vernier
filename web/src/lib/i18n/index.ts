@@ -1,13 +1,5 @@
 import * as React from "react";
-import deMessages from "./locales/de.json";
 import enMessages from "./locales/en.json";
-import esMessages from "./locales/es.json";
-import frMessages from "./locales/fr.json";
-import jaMessages from "./locales/ja.json";
-import koMessages from "./locales/ko.json";
-import ptBRMessages from "./locales/pt-BR.json";
-import ruMessages from "./locales/ru.json";
-import zhCNMessages from "./locales/zh-CN.json";
 import {
   BUNDLED_LOCALES,
   type BundledLocale,
@@ -37,19 +29,76 @@ export {
 export const LOCALE_STORAGE_KEY = "vrn-locale";
 export const DEFAULT_LOCALE: Locale = "en";
 
-const CATALOGS: Record<BundledLocale, Messages> = {
-  en: enMessages,
-  ru: ruMessages,
-  "zh-CN": zhCNMessages,
-  ja: jaMessages,
-  de: deMessages,
-  es: esMessages,
-  fr: frMessages,
-  ko: koMessages,
-  "pt-BR": ptBRMessages,
+type LocaleLoader = () => Promise<{ default: Messages }>;
+
+const LOCALE_LOADERS: Record<BundledLocale, LocaleLoader> = {
+  en: () => Promise.resolve({ default: enMessages }),
+  ru: () => import("./locales/ru.json"),
+  "zh-CN": () => import("./locales/zh-CN.json"),
+  ja: () => import("./locales/ja.json"),
+  de: () => import("./locales/de.json"),
+  es: () => import("./locales/es.json"),
+  fr: () => import("./locales/fr.json"),
+  ko: () => import("./locales/ko.json"),
+  "pt-BR": () => import("./locales/pt-BR.json"),
 };
 
-export const LOCALE_CATALOGS: Readonly<Record<Locale, Messages>> = CATALOGS;
+const loadedCatalogs: Partial<Record<BundledLocale, Messages>> = {
+  en: enMessages,
+};
+
+const inFlightCatalogLoads = new Map<BundledLocale, Promise<Messages>>();
+
+export const LOCALE_CATALOGS: Readonly<Partial<Record<Locale, Messages>>> =
+  loadedCatalogs;
+
+type BunFsLike = {
+  readFileSync(path: string, encoding: "utf8"): string;
+};
+
+type BunRuntimeGlobal = typeof globalThis & {
+  Bun?: unknown;
+  process?: {
+    getBuiltinModule?: (id: string) => unknown;
+  };
+};
+
+type ViteImportMeta = ImportMeta & {
+  dir?: string;
+  env?: {
+    PROD?: boolean;
+    DEV?: boolean;
+  };
+};
+
+// Vite statically replaces import.meta.env.PROD / DEV so this branch is
+// dead-code-eliminated from browser builds while preserving synchronous
+// lookups in headless Bun tests.
+const IS_BUN_SYNC_FALLBACK_ENABLED =
+  typeof (globalThis as BunRuntimeGlobal).Bun !== "undefined" &&
+  !((import.meta as ViteImportMeta).env as { PROD?: boolean }).PROD &&
+  !((import.meta as ViteImportMeta).env as { DEV?: boolean }).DEV;
+
+const bunSyncFallbackCatalogs: Partial<Record<BundledLocale, Messages>> = {};
+
+function loadBunSyncFallback(locale: BundledLocale): Messages | undefined {
+  if (!IS_BUN_SYNC_FALLBACK_ENABLED) return undefined;
+  const cached = bunSyncFallbackCatalogs[locale];
+  if (cached) return cached;
+  try {
+    const dir = (import.meta as ViteImportMeta).dir;
+    const fsMod = (globalThis as BunRuntimeGlobal).process?.getBuiltinModule?.(
+      "node:fs",
+    ) as BunFsLike | undefined;
+    if (!dir || !fsMod) return undefined;
+    const raw = fsMod.readFileSync(`${dir}/locales/${locale}.json`, "utf8");
+    const parsed = JSON.parse(raw) as Messages;
+    bunSyncFallbackCatalogs[locale] = parsed;
+    return parsed;
+  } catch {
+    return undefined;
+  }
+}
 
 export const INTL_LOCALE_BY_CODE: Readonly<Record<Locale, string>> = {
   en: "en",
@@ -80,7 +129,15 @@ type LocaleBridgeWindow = Window & {
 };
 
 export function isBundledLocale(locale: Locale): locale is BundledLocale {
-  return Object.hasOwn(CATALOGS, locale);
+  return Object.hasOwn(LOCALE_LOADERS, locale);
+}
+
+export function isLocaleLoaded(locale: Locale): boolean {
+  return isBundledLocale(locale) && Object.hasOwn(loadedCatalogs, locale);
+}
+
+export function getLoadedLocaleCatalog(locale: Locale): Messages | undefined {
+  return isBundledLocale(locale) ? loadedCatalogs[locale] : undefined;
 }
 
 export function normalizeLocale(
@@ -183,7 +240,53 @@ function resolveModuleInitialLocale(): Locale {
 }
 
 let currentLocale: Locale = resolveModuleInitialLocale();
+let catalogVersion = 0;
 const listeners = new Set<() => void>();
+
+function notifyListeners(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function getLocaleSnapshot(): string {
+  return `${currentLocale}:${catalogVersion}`;
+}
+
+function parseLocaleFromSnapshot(snapshot: string): Locale {
+  return snapshot.slice(0, snapshot.indexOf(":")) as Locale;
+}
+
+export function ensureLocaleLoaded(locale: Locale): Promise<Messages> {
+  if (!isBundledLocale(locale)) {
+    return Promise.resolve(enMessages);
+  }
+  const cached = loadedCatalogs[locale];
+  if (cached) {
+    return Promise.resolve(cached);
+  }
+  const pending = inFlightCatalogLoads.get(locale);
+  if (pending) {
+    return pending;
+  }
+
+  const loadPromise = LOCALE_LOADERS[locale]()
+    .then((mod) => {
+      const messages = mod.default;
+      loadedCatalogs[locale] = messages;
+      inFlightCatalogLoads.delete(locale);
+      catalogVersion += 1;
+      notifyListeners();
+      return messages;
+    })
+    .catch((err: unknown) => {
+      inFlightCatalogLoads.delete(locale);
+      throw err;
+    });
+
+  inFlightCatalogLoads.set(locale, loadPromise);
+  return loadPromise;
+}
 
 function syncDocumentLang(locale: Locale): void {
   if (typeof document !== "undefined" && document.documentElement) {
@@ -235,9 +338,11 @@ export function setLocale(
   }
 
   if (changed) {
-    for (const listener of listeners) {
-      listener();
-    }
+    notifyListeners();
+  }
+
+  if (isBundledLocale(normalized) && !loadedCatalogs[normalized]) {
+    void ensureLocaleLoaded(normalized).catch(() => undefined);
   }
 
   return normalized;
@@ -265,16 +370,21 @@ function interpolate(template: string, params?: TranslateParams): string {
   });
 }
 
+function resolveCatalog(locale: Locale): Messages {
+  if (!isBundledLocale(locale)) {
+    return enMessages;
+  }
+  return loadedCatalogs[locale] ?? loadBunSyncFallback(locale) ?? enMessages;
+}
+
 export function t(
   key: MessageKey,
   params?: TranslateParams,
   localeOverride?: Locale,
 ): string {
   const effectiveLocale = localeOverride ?? currentLocale;
-  const catalog = isBundledLocale(effectiveLocale)
-    ? CATALOGS[effectiveLocale]
-    : CATALOGS.en;
-  const template = catalog[key] ?? CATALOGS.en[key] ?? key;
+  const catalog = resolveCatalog(effectiveLocale);
+  const template = catalog[key] ?? enMessages[key] ?? key;
   return interpolate(template, params);
 }
 
@@ -305,19 +415,24 @@ export function useLocale(): readonly [
   Locale,
   (next: Locale | string, options?: SetLocaleOptions) => Locale,
 ] {
-  const locale = React.useSyncExternalStore(
+  const snapshot = React.useSyncExternalStore(
     subscribeLocale,
-    getLocale,
-    getLocale,
+    getLocaleSnapshot,
+    getLocaleSnapshot,
   );
-  return [locale, setLocale] as const;
+  return [parseLocaleFromSnapshot(snapshot), setLocale] as const;
 }
 
 export function useT(): (key: MessageKey, params?: TranslateParams) => string {
-  const [locale] = useLocale();
+  const snapshot = React.useSyncExternalStore(
+    subscribeLocale,
+    getLocaleSnapshot,
+    getLocaleSnapshot,
+  );
   return React.useCallback(
-    (key: MessageKey, params?: TranslateParams) => t(key, params, locale),
-    [locale],
+    (key: MessageKey, params?: TranslateParams) =>
+      t(key, params, parseLocaleFromSnapshot(snapshot)),
+    [snapshot],
   );
 }
 
