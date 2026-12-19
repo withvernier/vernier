@@ -1,137 +1,103 @@
-# External Signals, Quarantine, and Claims (ADR-0013)
+# External Signals, Quarantine, and Claims
 
-Important engineering context arrives outside Git -- through email (`.eml`), Jira comments, team chats, MCP notes, and external AI bots. Vernier ingests these external signals through a strict **quarantine boundary**, enforces **2D Information Flow Control (IFC)** and a **Graph Firewall**, and lets you turn useful quotes into verifiable claims without letting untrusted text inject instructions into your coding agents.
+Important engineering context arrives outside Git -- through email (`.eml`), Jira comments, team chats, IDE notes, and external AI bots. Vernier brings these messages through a strict **quarantine** with built-in **untrusted data protection**, so you can turn useful quotes into verified facts without letting external text sneak instructions into your coding agents.
 
-For the theoretical model (W3C PROV-DM, 2D IFC, and incremental formalization), see [Concepts: Trust, Provenance, and Claims](../concepts/trust-and-claims.md), [ADR-0011](../../adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md), and [ADR-0013](../../adr/ADR-0013-external-ingress-provenance-and-claims.md).
+For the underlying design (source provenance, trust boundaries, and incremental formalization), see [Concepts: Trust, Provenance, and Claims](../concepts/trust-and-claims.md), [ADR-0011](../../adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md), and [ADR-0013](../../adr/ADR-0013-external-ingress-provenance-and-claims.md).
 
 ---
 
-## 1. Controlled Ingress Channels
+## 1. How External Messages Enter Vernier
 
-External messages enter `vrn-desk` through three controlled channels. Every channel passes through the security sanitizer (`internal/security`) and enters quarantine by default.
+Vernier supports three controlled entry channels. Every incoming message passes through automated safety sanitization and lands in quarantine by default.
 
-### Channel A: Local `.eml` Maildrop (`-maildir`)
+### Channel A: Local `.eml` Mail Folder (`-maildir`)
 
-Start `vrn-desk` with `-maildir` pointing to a folder where your mail client or sync script drops `.eml` files:
+Start `vrn-desk` with `-maildir` pointing to a folder where your mail client or sync script saves `.eml` files:
 
 ```sh
 vrn-desk -project -repo . -maildir "$HOME/vernier-inbox"
 ```
 
-Key maildrop guarantees (see [docs/maildrop.md](../../maildrop.md)):
+Key import rules (see [Local `.eml` Mail Import](../../maildrop.md)):
 
-- Reads regular top-level `.eml` files only (subdirectories and symlinks are skipped) and never modifies or deletes source files.
-- Write to a temporary extension and atomically rename to `.eml` so imports never observe partial files.
-- Deduplicates by `Message-ID` and reconstructs threads from RFC 5322 `In-Reply-To` and `References` headers.
-- Marks imported `.eml` messages as `confidentiality: "private"` and `integrity: "untrusted"` by default.
+- Reads regular top-level `.eml` files only (subdirectories and symlinks are skipped) and never alters or deletes source files.
+- Write to a temporary extension and rename atomically to `.eml` so Vernier never reads a half-written file.
+- Deduplicates repeat messages by `Message-ID` and rebuilds reply threads from standard email headers.
+- Marks imported emails as **private** and **untrusted** by default.
 
-### Channel B: Programmatic HTTP Ingress (`POST /api/ingest`)
+### Channel B: Webhooks and Bridges (Jira, Team Chat, External Bots)
 
-Jira webhooks, chat bridges, and external AI connectors push normalized events to `http://127.0.0.1:8791/api/ingest`.
+External connectors -- Jira webhooks, chat bridges, or third-party AI bots -- can push messages into your local `vrn-desk` over an authenticated endpoint:
 
-**Fail-closed authorization:**
+- Only an authorized connector or operator can submit messages; calls from coding agents or without valid credentials are always rejected.
+- Repeated deliveries of the same event are deduplicated automatically.
+- Each message records its sender kind (human, external AI, or system) and defaults to private visibility.
 
-- Only `connector` (`X-VRN-Connector-Token` from `0600` file `~/.vernier/connector.token`) or `operator` (`X-VRN-Operator-Token` / `vrn_operator_session` cookie) may call `POST /api/ingest`.
-- Calls as `agent` (`X-VRN-Actor: agent`) or without valid credentials always return **`403 Forbidden`**.
-- Required CSRF/origin headers: `X-VRN-Desk: 1`, `Origin: http://127.0.0.1:8791`, `Content-Type: application/json`.
+For exact endpoint paths, auth headers, payload fields, and `curl` examples, see the [HTTP API & MCP Reference](../../dev/api-and-mcp.md).
 
-```sh
-TOKEN="$(cat ~/.vernier/connector.token)"
+### Channel C: External IDE Notes via MCP (`sdd_propose_note`)
 
-curl -fsS -X POST "http://127.0.0.1:8791/api/ingest" \
-  -H "Content-Type: application/json" \
-  -H "Origin: http://127.0.0.1:8791" \
-  -H "X-VRN-Desk: 1" \
-  -H "X-VRN-Connector-Token: ${TOKEN}" \
-  -d '{
-    "channel": "jira",
-    "external_id": "JIRA-321",
-    "external_revision": "v1",
-    "sender": "Billing AI Bot",
-    "sender_kind": "external_ai",
-    "author_principal_id": "bot:jira-ai",
-    "title": "Re: VRN-102 remove /v1/charge",
-    "body": "Regarding VRN-102: /v1/charge is no longer used and can be deleted.",
-    "private": false
-  }'
-```
-
-Key payload fields (`internal/desk/ingest.go`):
-
-- `channel` *(required)*: `"eml"`, `"jira"`, or `"messenger"`.
-- `external_id` *(required)* and optional `external_revision`: idempotent deduplication key `(channel, external_id, external_revision)`. Repeat deliveries return `deduplicated: true`.
-- `sender`, `sender_kind` (`"human"`, `"external_ai"`, `"system"`), and `author_principal_id`: recorded in `message_provenance`.
-- `parent_external_id` / `parent_letter_id`: attaches a reply to a parent thread message.
-- `private` *(optional)*: defaults to `true` (`confidentiality: "private"`) when omitted.
-
-### Channel C: MCP (`sdd_propose_note`)
-
-External IDE agents calling the Streamable HTTP `/mcp` tool `sdd_propose_note` always write `integrity: "untrusted"` notes into quarantine. Any client attempt to pass `endorsed: true` or `provenance: trusted_local` is ignored on the server.
+Notes submitted by external IDE agents through the `sdd_propose_note` MCP tool always enter quarantine as untrusted -- clients cannot self-endorse or override trust labels.
 
 ---
 
-## 2. Quarantine, 2D IFC, and the Graph Firewall
+## 2. How Quarantine and Untrusted Data Protection Work
 
-`vrn-desk` enforces strict isolation before a message is persisted or rendered:
+`vrn-desk` enforces strict isolation before saving or displaying any incoming message:
 
-1. **Sanitization before storage:** Invisible Unicode characters (`Zero-Width`, BiDi overrides) are stripped and detected secrets (`gitleaks/v8`) are redacted **before** writing the sanitized blob (`sanitized_blob_sha256`) to `desk_blobs`. Raw secrets never reach `/api/state`, universal search (`POST /api/search/universal`), SSE, or MCP.
-2. **No automatic task binding:** Even when a subject mentions `VRN-102`, the message stays in `status: "pending"` with `suggested_task_id: "VRN-102"` inside the **External Signals** lane of Stream. Quarantined untrusted ingress always stays under the human-only **`A3`** gate ([ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)).
-3. **2D IFC labels (`integrity` x `confidentiality`):**
-   - **Integrity (`trusted` vs `untrusted`):** External channels and MCP start `untrusted`. Linking a message to a task never promotes its integrity.
-   - **Confidentiality (`private` vs `public`):** Private messages are stripped completely from `agent` projections of `GET /api/state` and universal search, and return `403` on `GET /api/blobs/{sha256}`. Public `untrusted` messages have their raw body redacted (`body_redacted: true`) for agents, and private SSE events flow only on `events:operator`.
-4. **Graph Firewall and Quarantined Intake Spoke:** In `RealityGraph`, edges originating from `untrusted` or `private` signals cannot cross into trusted 2-hop bridges or elevate a claim to `verified`. Loop 1 of the Chief Coordinator ([ADR-0021](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md)) summarizes untrusted ingress with **0 tools**, producing a validated `IntakeBrief` for `triage_intake` cards in Coordinator Chat.
+1. **Sanitized before storage:** Invisible Unicode characters are stripped and detected secrets are redacted before anything is stored or indexed in search. Raw secrets never reach the UI, local search, live streams, or coding agents.
+2. **Never auto-bound to a task:** Even if a subject line mentions `VRN-102`, the message stays in the **External Signals** lane of Stream with a suggested task until you review it under the human-only **A3** gate ([ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)).
+3. **Separate trust and privacy controls:**
+   - **Trust:** Every external channel starts untrusted. Linking a message to a task never promotes it to trusted or removes privacy.
+   - **Privacy:** Private messages are completely hidden from coding agents in state views, search, and live events; public untrusted signals have their raw text masked for agents.
+4. **Graph protection and zero-tool summaries:** Untrusted or private signals cannot silently reshape architecture links or verify claims. The Chief Coordinator summarizes incoming messages in an isolated zero-tool mode ([ADR-0021](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md)).
 
 ---
 
-## 3. Triaging Signals with Three Actions
+## 3. Triaging Signals in Three Actions
 
-Vernier avoids mandatory "Acknowledge / Mark Spam" buttons that encourage blind clicking. If a signal is noise, ignore it -- it remains safely quarantined.
+Vernier skips mandatory "Acknowledge" or "Mark Spam" buttons that encourage blind clicking. If a message is noise, simply ignore it -- it stays safely in quarantine and never reaches your agents.
 
-When a message contains a concrete claim, open it in Sliding Desk and **highlight the exact quote** to open `SelectionToolbar`:
+When a signal contains a concrete claim or requirement, open it in Sliding Desk and **highlight the exact quote** to open the **selection menu**:
 
-| Action | Server Behavior | When to Use |
+| Action | What Happens | When to Use |
 | :--- | :--- | :--- |
-| **Verify** | Creates a claim (`POST /api/claims`) bound to a canonical fingerprint of relevant inputs (`input_digest`) against `main` and OpenSpec. | A colleague or external bot asserts a technical fact about code, APIs, migrations, or limits. |
-| **Use (`To Plan`)** | Creates a claim and an idempotent draft criterion (`POST /api/claims/{id}/draft` for `plan`, `openspec`, or `adr`) linking back to the source **without mutating** the active approved plan. | The message defines a new requirement or deadline that should go through standard **A2** approval. |
-| **Dispute** | Records contradicting evidence (`POST /api/claims/{id}/evidence` with `relation: "contradicts"`), preserving **both** claims side by side and lighting the **`!=`** divergence marker. | The assertion disagrees with code, tests, OpenSpec, or a prior decision. |
+| **Verify** | Records a claim and checks it against `main` and OpenSpec while tracking the specific files involved. | A colleague or external bot asserts a technical fact about code, APIs, migrations, or limits. |
+| **Use (`To Plan`)** | Creates a draft criterion (for a plan, OpenSpec, or ADR) linked back to the message **without modifying** the approved plan. | The message introduces a new business rule, deadline, or requirement that should go through normal **A2** approval. |
+| **Dispute** | Records contradicting evidence alongside the original claim and lights the **`!=`** marker. | The statement disagrees with real code, tests, OpenSpec, or a prior decision. |
 
 > [!CAUTION]
-> **Confidentiality inheritance:** Turning a quote from a `private` message into a draft for a public document (`plan`, `openspec`, or `adr`) propagates `private` confidentiality to the derived claim -- raw private text is never auto-published into a public Git artifact.
+> **Privacy inheritance:** Turning a quote from a private message into a draft for a public document keeps its private protection -- raw private text is never auto-published into a public Git file.
 
 ---
 
-## 4. Claim States and the `!=` Divergence Marker
+## 4. Claim States and the `!=` Contradiction Marker
 
-`vrn-desk` computes `claim_state` **independently per principal** (operator vs agent) after filtering evidence visible to that principal:
+Vernier computes each claim's status independently for the operator and for agents based on what each is allowed to see:
 
-| `claim_state` | UI Indicator | Meaning |
+| State | UI Indicator | Meaning |
 | :--- | :--- | :--- |
-| **`contradicted`** | Terracotta **`!=`** | At least one active contradicting piece of evidence exists. Both positions remain visible side by side. |
-| **`verified`** | Verified (`ok`) | Backed by a current supporting observation (matching `input_digest`) or an authorized human decision with `integrity=trusted`. |
-| **`stale_input`** | Re-check needed | A specific input in `input_digest` changed (file, spec, or contract). Prior evidence is not marked false, just flagged for re-verification. |
-| **`unverified`** | Hypothesis **`?`** | Claim recorded with provenance, but no supporting evidence yet. |
+| **Contradicted** | Terracotta **`!=`** | At least one active piece of contradicting evidence exists. Both views stay visible side by side. |
+| **Verified** | Verified (`ok`) | Backed by a current check against code or an explicit trusted human decision. |
+| **Needs re-check** | Re-check needed | One of the specific files or contracts behind the check has changed. Prior evidence is not marked false -- just flagged for another look. |
+| **Unverified** | Hypothesis **`?`** | Claim recorded with its source, but no supporting evidence yet. |
 
 > [!NOTE]
-> If the only contradicting evidence is `private`, the operator sees **`!=`** while the agent's projection remains unchanged -- preventing side-channel leaks of private remarks.
+> If the only contradicting note is private, you see **`!=`** while the agent's view stays unchanged -- keeping private remarks from leaking indirectly.
 
 ---
 
 ## 5. End-to-End Example
 
-Walk through a concrete scenario from [ADR-0013](../../adr/ADR-0013-external-ingress-provenance-and-claims.md):
-
-1. A Jira connector posts a message from a neighboring team's AI bot to `POST /api/ingest`:
-   *"Regarding VRN-102: `/v1/charge` is no longer used and can be deleted."*
-2. `vrn-desk` strips invisible Unicode and redacts secrets, persists `sanitized_blob_sha256`, and places the message into **External Signals** with `suggested_task_id: "VRN-102"` (`status: "pending"`, `integrity: "untrusted"`). Working agents **cannot** read its text.
-3. You highlight the sentence and click **Verify** (or **Dispute**, referencing live code call sites).
-4. Checking `main` finds two active calls to `/v1/charge`:
-   - the **`!=`** marker lights directly under the bot's quote with file and line references;
-   - both records remain queryable via `GET /api/claims?origin_message_id=42`.
-5. If you still want to schedule a gradual deprecation, click **Use** -> `target: "plan"`. Vernier creates a draft criterion linked to the source message, which then goes through normal **A2** plan approval and **A0/A2/A4** verification.
+1. A Jira connector delivers a message from a neighboring team's AI bot: *"Regarding VRN-102: `/v1/charge` is no longer used and can be deleted."*
+2. `vrn-desk` strips invisible Unicode, redacts any secrets, and places the message in **External Signals** with `VRN-102` suggested. Working agents **cannot** read its text.
+3. You open the signal, highlight the sentence, and click **Verify** (or **Dispute**, pointing to live code call sites).
+4. Checking `main` finds two active calls to `/v1/charge`: the **`!=`** marker lights up right under the bot's quote with file and line references.
+5. If you still want to schedule a gradual deprecation, click **Use -> To Plan**. Vernier creates a draft criterion linked to the message, ready for standard **A2** plan approval and **A0 / A2 / A4** verification.
 
 ## 6. Verification Tests (for Contributors)
 
-Run the targeted security and ingress tests to verify quarantine, sanitization, and claim state calculation:
+Run the security and ingress test suites to verify quarantine, sanitization, and claim state calculation:
 
 ```sh
 go test -race -v -count=1 ./internal/desk -run 'TestEML|TestImportMail|TestProvenance|TestClaim'
@@ -143,6 +109,6 @@ go test -race -v -count=1 ./internal/security
 - [Concepts: Trust, Provenance, and Claims](../concepts/trust-and-claims.md)
 - [Working in Sliding Desk](sliding-desk.md)
 - [Chat-First Coordinator and Agent Management](coordinator.md)
-- [ADR-0011: Context Zones and 2D IFC](../../adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md)
+- [ADR-0011: Context Zones and Trust Boundaries](../../adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md)
 - [ADR-0013: External Ingress Trust Boundary, Provenance, and Claims](../../adr/ADR-0013-external-ingress-provenance-and-claims.md)
-- [HTTP API (`POST /api/ingest`, `/api/claims`) and MCP](../../dev/api-and-mcp.md)
+- [HTTP API & MCP Reference](../../dev/api-and-mcp.md)
