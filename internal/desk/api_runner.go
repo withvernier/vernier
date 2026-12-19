@@ -19,36 +19,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
 )
-
-type runnerPresetSpec struct {
-	ID        string
-	Label     string
-	Binary    string
-	BuildArgs func(prompt string) []string
-}
-
-var allowedRunnerPresets = []runnerPresetSpec{
-	{
-		ID:        "agy",
-		Label:     "Antigravity (agy)",
-		Binary:    "agy",
-		BuildArgs: func(prompt string) []string { return []string{"--dangerously-skip-permissions", "-p", "--", prompt} },
-	},
-	{
-		ID:        "codex",
-		Label:     "Codex CLI (codex)",
-		Binary:    "codex",
-		BuildArgs: func(prompt string) []string { return []string{"exec", "--full-auto", "--", prompt} },
-	},
-	{
-		ID:        "claude",
-		Label:     "Claude Code (claude)",
-		Binary:    "claude",
-		BuildArgs: func(prompt string) []string { return []string{"--dangerously-skip-permissions", "-p", "--", prompt} },
-	},
-}
 
 func runnerShortSuffix() string {
 	var raw [3]byte
@@ -174,13 +147,8 @@ func cleanupRunnerWorktree(repoPath, wtPath, branch string) {
 	_ = brCmd.Run()
 }
 
-// RunnerPresetInfo describes an allowlisted CLI agent preset and its local availability.
-type RunnerPresetInfo struct {
-	ID        string `json:"id"`
-	Label     string `json:"label"`
-	Binary    string `json:"binary"`
-	Available bool   `json:"available"`
-}
+// RunnerPresetInfo preserves the Desk API for available runner presets.
+type RunnerPresetInfo = deskruntime.RunnerPresetInfo
 
 // RunnerSession is a read-only snapshot of a Desk-launched CLI agent process.
 type RunnerSession struct {
