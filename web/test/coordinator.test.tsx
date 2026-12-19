@@ -210,7 +210,7 @@ describe("Launch confirmation panel and /api/coordinator/* contracts", () => {
     await postCoordinatorStopAll();
     await putCoordinatorRunners(buildRunnersConfigForSave(makeRunners(), "agy"));
     await postCoordinatorRunnerDryRun("codex");
-    expect(approved).toBe(0);
+    expect(approved).toEqual({ started: 0, queued: 0, failed: 0 });
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       "POST /api/coordinator/dispatches/approve", "POST /api/coordinator/dispatches/approve",
       "POST /api/coordinator/dispatches/skip", "POST /api/coordinator/mode", "POST /api/coordinator/refresh",

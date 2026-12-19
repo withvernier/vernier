@@ -229,7 +229,7 @@ func (e *deskChiefEngine) routeDispatchBatchContour3(ctx context.Context, q *dbg
 	if err != nil {
 		return nil, "", err
 	}
-	return dispatches, fmt.Sprintf("запущено через Контур 3 (MWIS): %d", len(dispatches)), nil
+	return dispatches, dispatchBatchNote(dispatches), nil
 }
 
 func (e *deskChiefEngine) routeUnblockConflictContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
