@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"vernier/internal/codexrules"
 	"vernier/internal/openspec"
 	"vernier/skills"
 )
@@ -290,7 +291,7 @@ func inspectOneSkillTarget(info *OnboardingSkillToolInfo, t setupTarget) {
 		return
 	}
 	if t.IsRules {
-		status, _, _ := evaluateCodexRules(raw, t.Content)
+		status, _, _ := codexrules.Evaluate(raw, t.Content)
 		ok := status == "up_to_date" && codexRulesAllowsCtxAgent(raw) && !codexRulesAllowsBareCtx(raw)
 		info.RulesOK = &ok
 		if ok {

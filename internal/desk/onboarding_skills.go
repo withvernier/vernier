@@ -11,14 +11,11 @@ import (
 
 	"github.com/google/renameio/v2"
 
+	"vernier/internal/codexrules"
 	"vernier/skills"
 )
 
-const (
-	onboardingCodexRulesBegin = "# BEGIN vrn-agent managed rules"
-	onboardingCodexRulesEnd   = "# END vrn-agent managed rules"
-	onboardingSetupManifest   = ".vernier/setup-state.json"
-)
+const onboardingSetupManifest = ".vernier/setup-state.json"
 
 type onboardingSkillTarget struct {
 	env      string
@@ -107,7 +104,7 @@ func buildOnboardingSkillTargets(home string) ([]onboardingSkillTarget, error) {
 	}
 	targets = append(targets, onboardingSkillTarget{
 		env: "codex", kind: "rules",
-		relPath: ".codex/rules/vrn.rules", content: onboardingCodexRulesBlock(home), isRules: true,
+		relPath: ".codex/rules/vrn.rules", content: codexrules.ManagedBlock(home), isRules: true,
 	})
 	for i := range targets {
 		full, serr := ensureSafeOnboardingPath(home, targets[i].relPath)
@@ -203,7 +200,7 @@ func inspectOnboardingSkillTarget(info *OnboardingSkillToolStatus, t onboardingS
 		return
 	}
 	if t.isRules {
-		status, _, _ := evaluateOnboardingCodexRules(raw, t.content)
+		status, _, _ := codexrules.Evaluate(raw, t.content)
 		ok := status == "up_to_date"
 		info.RulesOK = &ok
 		if ok {
@@ -265,7 +262,7 @@ func applyOnboardingSkillTarget(t onboardingSkillTarget, lastSHA string, force b
 	nextContent := t.content
 	upToDate := actualSHA == expectedSHA
 	if t.isRules {
-		status, sha, merged := evaluateOnboardingCodexRules(existing, t.content)
+		status, sha, merged := codexrules.Evaluate(existing, t.content)
 		actualSHA = sha
 		upToDate = status == "up_to_date"
 		nextContent = merged
@@ -310,74 +307,6 @@ func onboardingSkillKind(rel string) string {
 	default:
 		return "asset"
 	}
-}
-
-func onboardingCodexRulesBlock(home string) []byte {
-	var b strings.Builder
-	b.WriteString(onboardingCodexRulesBegin + "\n")
-	b.WriteString("# Managed by ctx: allow non-interactive vrn agent commands without confirmation\n")
-	b.WriteString(`prefix_rule(pattern=["vrn", "agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["./bin/vrn", "agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["/usr/local/bin/vrn", "agent"], decision="allow")` + "\n")
-	if strings.TrimSpace(home) != "" {
-		localVrn := filepath.ToSlash(filepath.Join(home, ".local/bin/vrn"))
-		fmt.Fprintf(&b, "prefix_rule(pattern=[%q, \"agent\"], decision=\"allow\")\n", localVrn)
-	}
-	b.WriteString(`prefix_rule(pattern=["vrn-agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["./bin/vrn-agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["/usr/local/bin/vrn-agent"], decision="allow")` + "\n")
-	if strings.TrimSpace(home) != "" {
-		localAgent := filepath.ToSlash(filepath.Join(home, ".local/bin/vrn-agent"))
-		fmt.Fprintf(&b, "prefix_rule(pattern=[%q], decision=\"allow\")\n", localAgent)
-	}
-	b.WriteString(onboardingCodexRulesEnd + "\n")
-	return []byte(b.String())
-}
-
-func evaluateOnboardingCodexRules(existing, managedBlock []byte) (string, string, []byte) {
-	expectedSHA := onboardingSHA256(managedBlock)
-	text := string(existing)
-	beginIdx := strings.Index(text, onboardingCodexRulesBegin)
-	endIdx := strings.Index(text, onboardingCodexRulesEnd)
-	if beginIdx >= 0 && endIdx > beginIdx {
-		endLineEnd := endIdx + len(onboardingCodexRulesEnd)
-		if endLineEnd < len(text) && text[endLineEnd] == '\r' {
-			endLineEnd++
-		}
-		if endLineEnd < len(text) && text[endLineEnd] == '\n' {
-			endLineEnd++
-		}
-		cur := []byte(text[beginIdx:endLineEnd])
-		actualSHA := onboardingSHA256(cur)
-		if actualSHA == expectedSHA {
-			return "up_to_date", actualSHA, existing
-		}
-		var out bytes.Buffer
-		out.WriteString(text[:beginIdx])
-		out.Write(managedBlock)
-		out.WriteString(text[endLineEnd:])
-		return "drifted", actualSHA, out.Bytes()
-	}
-	actualSHA := onboardingSHA256(existing)
-	if actualSHA == expectedSHA {
-		return "up_to_date", actualSHA, existing
-	}
-	var preserved []string
-	for line := range strings.SplitSeq(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "prefix_rule(") && !strings.Contains(trimmed, "vrn-agent") && !strings.Contains(trimmed, `"vrn", "agent"`) {
-			preserved = append(preserved, line)
-		}
-	}
-	var out bytes.Buffer
-	out.Write(managedBlock)
-	if len(preserved) > 0 {
-		out.WriteByte('\n')
-		for _, line := range preserved {
-			out.WriteString(line + "\n")
-		}
-	}
-	return "drifted", actualSHA, out.Bytes()
 }
 
 func loadOnboardingSetupManifest(path string) (map[string]string, error) {

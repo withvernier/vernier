@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+
+	"vernier/internal/codexrules"
 )
 
 const legacyHooksError = "обнаружены устаревшие записи хуков (ctx-next / ctx hook); выполните vrn init --git-hooks"
@@ -276,7 +278,7 @@ func inspectCodexRulesTarget(t setupTarget, expectedSHA string) (object, bool) {
 	}
 	allows := codexRulesAllowsCtxAgent(raw)
 	allowsBare := codexRulesAllowsBareCtx(raw)
-	evalStatus, actualSHA, _ := evaluateCodexRules(raw, t.Content)
+	evalStatus, actualSHA, _ := codexrules.Evaluate(raw, t.Content)
 	status := "ok"
 	if allowsBare {
 		status = "allows_bare_ctx"

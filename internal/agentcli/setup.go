@@ -10,10 +10,8 @@ import (
 )
 
 const (
-	codexRulesBeginMarker = "# BEGIN vrn-agent managed rules"
-	codexRulesEndMarker   = "# END vrn-agent managed rules"
-	setupManifestRelPath  = ".vernier/setup-state.json"
-	setupManifestVersion  = 1
+	setupManifestRelPath = ".vernier/setup-state.json"
+	setupManifestVersion = 1
 )
 
 type setupTarget struct {

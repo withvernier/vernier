@@ -7,30 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"vernier/internal/codexrules"
 	"vernier/skills"
 )
-
-func codexRulesManagedBlock(home string) []byte {
-	var b strings.Builder
-	b.WriteString(codexRulesBeginMarker + "\n")
-	b.WriteString("# Managed by ctx: allow non-interactive vrn agent commands without confirmation\n")
-	b.WriteString(`prefix_rule(pattern=["vrn", "agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["./bin/vrn", "agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["/usr/local/bin/vrn", "agent"], decision="allow")` + "\n")
-	if strings.TrimSpace(home) != "" {
-		localCtx := filepath.ToSlash(filepath.Join(home, ".local/bin/vrn"))
-		fmt.Fprintf(&b, "prefix_rule(pattern=[%q, \"agent\"], decision=\"allow\")\n", localCtx)
-	}
-	b.WriteString(`prefix_rule(pattern=["vrn-agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["./bin/vrn-agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["/usr/local/bin/vrn-agent"], decision="allow")` + "\n")
-	if strings.TrimSpace(home) != "" {
-		localAgent := filepath.ToSlash(filepath.Join(home, ".local/bin/vrn-agent"))
-		fmt.Fprintf(&b, "prefix_rule(pattern=[%q], decision=\"allow\")\n", localAgent)
-	}
-	b.WriteString(codexRulesEndMarker + "\n")
-	return []byte(b.String())
-}
 
 func skillAssetKind(rel string) string {
 	switch {
@@ -109,7 +88,7 @@ func loadSetupTargets(home string) ([]setupTarget, error) {
 		Env:     "codex",
 		Kind:    "rules",
 		RelPath: ".codex/rules/vrn.rules",
-		Content: codexRulesManagedBlock(home),
+		Content: codexrules.ManagedBlock(home),
 		IsRules: true,
 	})
 
@@ -156,7 +135,7 @@ func applySetupTarget(t setupTarget, lastInstalledSHA string, dryRun, force, sho
 	var upToDate bool
 	nextContent := t.Content
 	if t.IsRules {
-		status, sha, merged := evaluateCodexRules(existing, t.Content)
+		status, sha, merged := codexrules.Evaluate(existing, t.Content)
 		actualSHA = sha
 		upToDate = status == "up_to_date"
 		nextContent = merged

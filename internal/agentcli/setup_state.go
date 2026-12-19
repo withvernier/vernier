@@ -224,58 +224,6 @@ func splitLines(s string) []string {
 	return strings.Split(norm, "\n")
 }
 
-// evaluateCodexRules compares the managed rules block (preserving third-party rules outside markers).
-// Returns status ("up_to_date" or "drifted"), actualSHA of the compared block/file, and the merged content for --force.
-func evaluateCodexRules(existing, managedBlock []byte) (status string, actualSHA string, merged []byte) {
-	expectedSHA := sha256Hex(managedBlock)
-	text := string(existing)
-
-	beginIdx := strings.Index(text, codexRulesBeginMarker)
-	endIdx := strings.Index(text, codexRulesEndMarker)
-	if beginIdx >= 0 && endIdx > beginIdx {
-		endLineEnd := endIdx + len(codexRulesEndMarker)
-		if endLineEnd < len(text) && text[endLineEnd] == '\r' {
-			endLineEnd++
-		}
-		if endLineEnd < len(text) && text[endLineEnd] == '\n' {
-			endLineEnd++
-		}
-		currentBlock := []byte(text[beginIdx:endLineEnd])
-		actualSHA = sha256Hex(currentBlock)
-		if actualSHA == expectedSHA {
-			return "up_to_date", actualSHA, existing
-		}
-		var out bytes.Buffer
-		out.WriteString(text[:beginIdx])
-		out.Write(managedBlock)
-		out.WriteString(text[endLineEnd:])
-		return "drifted", actualSHA, out.Bytes()
-	}
-
-	actualSHA = sha256Hex(existing)
-	if actualSHA == expectedSHA {
-		return "up_to_date", actualSHA, existing
-	}
-
-	// Preserve unrelated third-party prefix_rule lines when updating with --force.
-	var preserved []string
-	for line := range strings.SplitSeq(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "prefix_rule(") && !strings.Contains(trimmed, "vrn-agent") && !strings.Contains(trimmed, `"vrn", "agent"`) {
-			preserved = append(preserved, line)
-		}
-	}
-	var out bytes.Buffer
-	out.Write(managedBlock)
-	if len(preserved) > 0 {
-		out.WriteByte('\n')
-		for _, line := range preserved {
-			out.WriteString(line + "\n")
-		}
-	}
-	return "drifted", actualSHA, out.Bytes()
-}
-
 func codexRulesAllowsCtxAgent(data []byte) bool {
 	for line := range strings.SplitSeq(string(data), "\n") {
 		trimmed := strings.TrimSpace(line)

@@ -47,9 +47,9 @@ components:
     code: [cmd/vrn, cmd/vrn-agent, internal/agentcli, internal/hook]
     capabilities: [agent-inbox, mail, work-review, worktree-git, spec-governance]
   - id: skill-catalog
-    name: Встроенный каталог скилла skills/vernier, его детерминированный SHA-256 и каталоги локализации internal/i18n
+    name: Каталог skills/vernier и его SHA-256, локализация и управляемые правила Codex
     container: cli
-    code: [skills, internal/i18n]
+    code: [skills, internal/i18n, internal/codexrules]
     capabilities: [spec-governance]
   - id: desk
     name: HTTP и обработка команд
