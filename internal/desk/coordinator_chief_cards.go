@@ -117,15 +117,16 @@ func (e *deskChiefEngine) listCards(ctx context.Context, status, kind, taskKey s
 }
 
 type chiefStateSnapshot struct {
-	rev           int64
-	stateDigest   string
-	settings      dbgen.CoordinatorSetting
-	chiefSettings dbgen.CoordinatorChiefGetSettingsRow
-	dispatches    []dbgen.CoordinatorDispatch
-	report        schedule.Report
-	schedule      coordinator.ChiefScheduleProjection
-	openCards     []coordinator.ChiefOpenCard
-	safety        coordinator.ChiefSafetyState
+	rev              int64
+	stateDigest      string
+	settings         dbgen.CoordinatorSetting
+	chiefSettings    dbgen.CoordinatorChiefGetSettingsRow
+	dispatches       []dbgen.CoordinatorDispatch
+	report           schedule.Report
+	schedule         coordinator.ChiefScheduleProjection
+	openCards        []coordinator.ChiefOpenCard
+	pendingDecisions []coordinator.ChiefPendingDecision
+	safety           coordinator.ChiefSafetyState
 }
 
 func (e *deskChiefEngine) buildStateSnapshot(ctx context.Context, q *dbgen.Queries) (chiefStateSnapshot, error) {
@@ -141,10 +142,12 @@ func (e *deskChiefEngine) buildStateSnapshot(ctx context.Context, q *dbgen.Queri
 		return chiefStateSnapshot{}, err
 	}
 	rev, _ := q.GetDeskRev(ctx)
-	report, err := e.computeScheduleReport(ctx)
+	report, rawState, err := e.computeScheduleReportWithState(ctx)
 	if err != nil {
 		return chiefStateSnapshot{}, err
 	}
+	autonomyCfg, _ := loadAutonomySettings(ctx, q)
+	pendingDecisions := e.loadPendingDecisionsForPacket(ctx, rawState, autonomyCfg.ControlLevel)
 	dispatches, err := q.CoordinatorListActiveDispatches(ctx)
 	if err != nil {
 		return chiefStateSnapshot{}, err
@@ -185,10 +188,11 @@ func (e *deskChiefEngine) buildStateSnapshot(ctx context.Context, q *dbgen.Queri
 	return chiefStateSnapshot{
 		rev: rev, stateDigest: computeCanonicalStateDigest(settings, dispatches, report, activeTaints),
 		settings: settings, chiefSettings: chiefSettings, dispatches: dispatches, report: report,
-		schedule:  coordinator.ChiefScheduleProjection{Compatible: compatible, Waiting: waiting, Active: activeRuns},
-		openCards: openCards,
+		schedule:         coordinator.ChiefScheduleProjection{Compatible: compatible, Waiting: waiting, Active: activeRuns},
+		openCards:        openCards,
+		pendingDecisions: pendingDecisions,
 		safety: coordinator.ChiefSafetyState{
-			Mode: settings.Mode, PausedByBreaker: settings.PausedByBreaker, PauseReason: settings.PauseReason,
+			Mode: settings.Mode, ControlLevel: autonomyCfg.ControlLevel, PausedByBreaker: settings.PausedByBreaker, PauseReason: settings.PauseReason,
 			ActiveTaints: activeTaints, WaveUsed: int(settings.WaveUsed),
 			WaveBudget: int(settings.WaveBudget), MaxParallel: int(settings.MaxParallel),
 		},
@@ -196,12 +200,17 @@ func (e *deskChiefEngine) buildStateSnapshot(ctx context.Context, q *dbgen.Queri
 }
 
 func (e *deskChiefEngine) computeScheduleReport(ctx context.Context) (schedule.Report, error) {
+	report, _, err := e.computeScheduleReportWithState(ctx)
+	return report, err
+}
+
+func (e *deskChiefEngine) computeScheduleReportWithState(ctx context.Context) (schedule.Report, json.RawMessage, error) {
 	if e.app == nil || e.app.db == nil {
-		return schedule.Report{}, errors.New("база данных не инициализирована")
+		return schedule.Report{}, nil, errors.New("база данных не инициализирована")
 	}
 	var rawState json.RawMessage
 	if err := e.app.db.QueryRow(ctx, stateQuery).Scan(&rawState); err != nil {
-		return schedule.Report{}, err
+		return schedule.Report{}, nil, err
 	}
 	repos := make(map[string]schedule.Repo, len(e.app.repos))
 	for k, r := range e.app.repos {
@@ -209,7 +218,7 @@ func (e *deskChiefEngine) computeScheduleReport(ctx context.Context) (schedule.R
 	}
 	snap, err := schedule.DecodeSnapshot(rawState, repos)
 	if err != nil {
-		return schedule.Report{}, err
+		return schedule.Report{}, rawState, err
 	}
 	if ab := e.app.activeBranch(); ab != "" {
 		snap.ActiveBranch = ab
@@ -217,9 +226,9 @@ func (e *deskChiefEngine) computeScheduleReport(ctx context.Context) (schedule.R
 	snap.LoadRepoDerivedPaths(ctx)
 	report := schedule.Build(ctx, snap, "", schedule.Options{})
 	if report.Failure != nil {
-		return report, report.Failure
+		return report, rawState, report.Failure
 	}
-	return report, nil
+	return report, rawState, nil
 }
 
 type waitingDigestRow struct {

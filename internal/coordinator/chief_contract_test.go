@@ -16,7 +16,7 @@ func TestChiefCardContractByMode(t *testing.T) {
 			t.Errorf("missing required field %s", field)
 		}
 	}
-	allowed := []string{CardKindTriageIntake, CardKindPlanProposal, CardKindEscalationL3}
+	allowed := []string{CardKindTriageIntake, CardKindPlanProposal, CardKindEscalationA3, CardKindEscalationL3}
 	for _, value := range schema.Properties["kind"].Enum {
 		kind := value.(string)
 		if !ValidCardKind(kind) || !strings.Contains(mainPrompt, kind) {

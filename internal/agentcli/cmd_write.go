@@ -200,82 +200,6 @@ func (c *ProgressCmd) Run(r *cliContext) error {
 	return postWriteAction(r, "progress", effectiveWriteRev(s, c.Rev), t, "", "", msg)
 }
 
-type AskCmd struct {
-	Task    string   `arg:"" help:"Ключ задачи VRN-N."`
-	Rev     int64    `help:"Ревизия состояния vrn-desk."`
-	Part    string   `help:"Ключ части плана (например R1)."`
-	Title   string   `help:"Заголовок вопроса."`
-	Body    string   `help:"Текст вопроса или '-' для чтения из stdin."`
-	Option  []string `name:"option" sep:"none" help:"Вариант ответа (повторяемый флаг)."`
-	Affects []string `name:"affects" sep:"none" help:"Влияние на задачу (VRN-M[=OPTION][:REASON])."`
-}
-
-func (c *AskCmd) Run(r *cliContext) error {
-	if err := validateTaskRevFlags("ask", c.Task, c.Rev); err != nil {
-		return err
-	}
-	options, affects, err := parseAskFlags(c.Option, c.Affects)
-	if err != nil {
-		return err
-	}
-	s, t, err := r.readTask(c.Task)
-	if err != nil {
-		return err
-	}
-	if err := checkTaskRev(s, t, c.Rev); err != nil {
-		return err
-	}
-	title, body, err := readTitleBody("ask", c.Title, c.Body, r.in)
-	if err != nil {
-		return err
-	}
-	if len(options) < 2 || len(options) > 8 {
-		return errors.New("укажите разные варианты -option")
-	}
-	msg := object{
-		"action":  "ask",
-		"rev":     c.Rev,
-		"task":    t.ID,
-		"title":   title,
-		"body":    body,
-		"options": options,
-	}
-	if c.Part != "" {
-		if !partKey.MatchString(c.Part) || t.Plan < 1 || !slices.ContainsFunc(t.Parts, func(p part) bool { return p.Key == c.Part }) {
-			return errors.New("укажите существующую часть текущего плана в виде R1")
-		}
-		msg["part"] = c.Part
-	}
-	impacts, err := resolveAffects(s, affects, options)
-	if err != nil {
-		return err
-	}
-	if len(impacts) > 0 {
-		msg["impacts"] = impacts
-	}
-	return postWriteAction(r, "ask", effectiveWriteRev(s, c.Rev), t, "", "", msg)
-}
-
-func parseAskFlags(rawOptions, rawAffects []string) ([]string, []affectSpec, error) {
-	options := make([]string, 0, len(rawOptions))
-	for _, raw := range rawOptions {
-		v := strings.TrimSpace(raw)
-		if v == "" || utf8.RuneCountInString(v) > 120 || strings.ContainsAny(v, "\r\n") || slices.ContainsFunc(options, func(item string) bool { return strings.EqualFold(item, v) }) {
-			return nil, nil, errors.New("пустой или повторный вариант")
-		}
-		options = append(options, v)
-	}
-	affects := make([]affectSpec, 0, len(rawAffects))
-	for _, raw := range rawAffects {
-		spec, err := parseAffectsFlag(raw)
-		if err != nil {
-			return nil, nil, err
-		}
-		affects = append(affects, spec)
-	}
-	return options, affects, nil
-}
-
 type CriticalCmd struct {
 	Task   string `arg:"" help:"Ключ задачи VRN-N."`
 	Rev    int64  `help:"Ревизия состояния vrn-desk."`
@@ -307,7 +231,7 @@ func (c *CriticalCmd) Run(r *cliContext) error {
 		step := p.criticalStep()
 		return p.Key == c.Part && p.unfinished() && (step == "" || step == "request_critical")
 	}) {
-		return errors.New("укажите изменение и незавершённую часть утверждённого плана без открытого запроса L3")
+		return errors.New("укажите изменение и незавершённую часть утверждённого плана без открытого запроса A3")
 	}
 	msg := object{
 		"action": "critical",
@@ -327,7 +251,7 @@ func validatePartNotCritical(t task, key string) error {
 	}
 	for _, p := range t.Parts {
 		if p.Key == key && p.criticalStep() != "" {
-			return fmt.Errorf("для %s требуется решение L3, проверьте next", key)
+			return fmt.Errorf("для %s требуется решение A3, проверьте next", key)
 		}
 	}
 	return nil

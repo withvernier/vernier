@@ -17,7 +17,9 @@ var chiefCardKinds = map[string]bool{
 	CardKindUnblockConflict:    false,
 	CardKindRecoveryAction:     false,
 	CardKindEscalationL3:       true,
+	CardKindEscalationA3:       true,
 	CardKindHarnessImprovement: false,
+	CardKindGateDecision:       false,
 }
 
 func cardKindAllowed(kind string, ephemeral bool) bool {
@@ -65,6 +67,9 @@ func chiefCardInstructions(ephemeral bool) string {
 	if cardKindAllowed(CardKindHarnessImprovement, ephemeral) {
 		fields := slices.Sorted(maps.Keys(card.Then.Properties["proposed_action"].Properties))
 		fmt.Fprintf(&b, " For %s (only when action_recommended is true), nest fields under proposed_action (%s). Include body and friction_ids using only actual report_ids from the relevant friction group.", CardKindHarnessImprovement, strings.Join(fields, ", "))
+	}
+	if cardKindAllowed(CardKindGateDecision, ephemeral) {
+		fmt.Fprintf(&b, " For %s (when deciding items in pending_decisions under safety.control_level), set proposed_action with gate (A1|A2|A4), action (answer_question|accept_proposal|approve_plan|approve_submit|merge_result), letter_id/request_id, answer, followed_recommendation, sha. Never emit A3 in gate_decision; always escalate A3 via %s.", CardKindGateDecision, CardKindEscalationA3)
 	}
 	return b.String()
 }

@@ -155,7 +155,7 @@ func (a *App) appendDayCriticalPriorities(ctx context.Context, priorities []dayP
 	}
 	for _, r := range rows {
 		priorities = append(priorities, dayPriorityItem{
-			Level: "L3",
+			Level: "A3",
 			Kind:  "critical",
 			Task:  fmt.Sprintf("VRN-%d", r.Number),
 			Part:  r.Part,
@@ -173,7 +173,7 @@ func (a *App) appendDayReviewPriorities(ctx context.Context, priorities []dayPri
 	}
 	for _, r := range rows {
 		priorities = append(priorities, dayPriorityItem{
-			Level: "L2",
+			Level: "A2",
 			Kind:  r.Kind,
 			Task:  fmt.Sprintf("VRN-%d", r.Number),
 			Part:  r.Part,
@@ -192,7 +192,7 @@ func (a *App) appendDayQuestionPriorities(ctx context.Context, priorities []dayP
 	}
 	for _, r := range rows {
 		priorities = append(priorities, dayPriorityItem{
-			Level: "L1",
+			Level: "A1",
 			Kind:  "question",
 			Task:  fmt.Sprintf("VRN-%d", r.Number),
 			Title: r.Title,
@@ -462,8 +462,8 @@ func (a *App) loadDeskReturnAndStageStats(ctx context.Context, since time.Time) 
 	}
 	mergeByCommit, mergeByPart := indexDeskMergeTimestamps(mergeRows)
 	returns, latencies, countedReqs := aggregateDeskLifecycleStats(snap.Tasks, mergeByCommit, mergeByPart, since)
-	if l4Rows, l4Err := q.AutonomyListRecentL4(ctx, 500); l4Err == nil {
-		appendAutonomyL4Failures(&returns, l4Rows, countedReqs, since)
+	if a4Rows, a4Err := q.AutonomyListRecentA4(ctx, 500); a4Err == nil {
+		appendAutonomyL4Failures(&returns, a4Rows, countedReqs, since)
 	}
 	return returns, latencies, nil
 }

@@ -9,9 +9,9 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 )
 
-const mergeChecksReadOnlyDenyMsg = "Доступ к списку имён проверок L4 разрешён только агенту или оператору."
+const mergeChecksReadOnlyDenyMsg = "Доступ к списку имён проверок A4 разрешён только агенту или оператору."
 
-// AgentMergeChecksResponse exposes only registered L4 scenario names and wildcard
+// AgentMergeChecksResponse exposes only registered A4 scenario names and wildcard
 // metadata. Shell commands are intentionally omitted from the response model.
 type AgentMergeChecksResponse struct {
 	Repo                    string   `json:"repo,omitempty"`
@@ -34,7 +34,7 @@ func (a *App) registerMergeChecksAPI(api huma.API) {
 		OperationID: "get-agent-merge-checks",
 		Method:      http.MethodGet,
 		Path:        "/api/agent/merge-checks",
-		Summary:     "List registered L4 merge-check scenario names and wildcard status without exposing shell commands",
+		Summary:     "List registered A4 merge-check scenario names and wildcard status without exposing shell commands",
 		Errors: []int{
 			http.StatusForbidden,
 			http.StatusNotFound,
@@ -67,7 +67,7 @@ func (a *App) listMergeCheckNames(rawRepo string) (AgentMergeChecksResponse, err
 	}
 	checks, err := approvedMergeChecks(repo)
 	if err != nil {
-		msg := "Проверьте настройку проверок L4."
+		msg := "Проверьте настройку проверок A4."
 		var p problem
 		if errors.As(err, &p) {
 			msg = p.Error()

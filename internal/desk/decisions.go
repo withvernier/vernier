@@ -276,7 +276,7 @@ func (w work) decideBatch(c Command) ([]string, error) {
 	byTask := make(map[string][]int64)
 	for _, d := range cleaned {
 		if criticalLetters[d.ID] {
-			return nil, problem("Критическое изменение L3 нельзя принять в пакете")
+			return nil, problem("Критическое изменение A3 нельзя принять в пакете")
 		}
 		cand, ok := candidates[d.ID]
 		if !ok || cand.task.ClosedStatus != "" || cand.part.State != "review" {
@@ -292,7 +292,7 @@ func (w work) decideBatch(c Command) ([]string, error) {
 			return nil, problem("Публикацию в Jira нужно подтвердить отдельно")
 		}
 		if cand.part.Critical != nil || cand.taskHasOpenCritical {
-			return nil, problem("Элемент с критическим изменением L3 нельзя принять в пакете")
+			return nil, problem("Элемент с критическим изменением A3 нельзя принять в пакете")
 		}
 		gateStatus, gateErr := q.CriticalGetGateStatus(w.Context, dbgen.CriticalGetGateStatusParams{
 			TaskID: cand.task.ID,
@@ -302,7 +302,7 @@ func (w work) decideBatch(c Command) ([]string, error) {
 			return nil, gateErr
 		}
 		if gateErr == nil && gateStatus != "" {
-			return nil, problem("Элемент с критическим изменением L3 нельзя принять в пакете")
+			return nil, problem("Элемент с критическим изменением A3 нельзя принять в пакете")
 		}
 		if err := validateBatchItemRisk(cand.task.Repo, d.ID, risks); err != nil {
 			return nil, err

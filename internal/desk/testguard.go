@@ -138,7 +138,7 @@ func formatTestGuardError(part string, report gitcheck.TestWeakeningReport) stri
 		}
 		b.WriteString(");")
 	}
-	fmt.Fprintf(&b, " Восстановите тесты или согласуйте критическое изменение L3 с маркером test-guard:%s.", report.Digest)
+	fmt.Fprintf(&b, " Восстановите тесты или согласуйте критическое изменение A3 с маркером test-guard:%s.", report.Digest)
 	return b.String()
 }
 

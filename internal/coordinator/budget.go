@@ -144,7 +144,8 @@ func (b *InterventionBudget) EvaluateCard(c CardCandidate) BudgetDecision {
 		return BudgetDecision{BudgetActionSuppressCooldown, "dedupe_cooldown"}
 	}
 	if events > 0 && float64(cards)*100.0 > float64(events)*float64(b.cfg.BudgetPct) &&
-		c.Priority >= PriorityP2 && strings.EqualFold(strings.TrimSpace(c.RiskLevel), RiskLow) {
+		c.Priority >= PriorityP2 && strings.EqualFold(strings.TrimSpace(c.RiskLevel), RiskLow) &&
+		!strings.EqualFold(strings.TrimSpace(c.Kind), CardKindGateDecision) {
 		key := strings.TrimSpace(c.DedupeKey)
 		b.deferred = slices.DeleteFunc(b.deferred, func(x CardCandidate) bool { return key != "" && strings.TrimSpace(x.DedupeKey) == key })
 		b.deferred = append(b.deferred, c)

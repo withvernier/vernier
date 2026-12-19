@@ -19,7 +19,7 @@ var subcommandUsage = map[string]string{
 	"plan":        "vrn agent plan VRN-N -rev N -row TEXT [-path PATH ...] [-check SCENARIO ...] [-replace]",
 	"proposal":    "vrn agent proposal -rev N -title TEXT -body TEXT [-row TEXT [-path PATH ...]]",
 	"progress":    "vrn agent progress VRN-N -rev N -body TEXT [-part R1 | -reply LETTER]",
-	"ask":         "vrn agent ask VRN-N -rev N -title TEXT -body TEXT -option A -option B [-part R1]",
+	"ask":         "vrn agent ask VRN-N -rev N -title TEXT -body TEXT -option A -option B [-recommend OPT] [-recommend-reason TEXT] [-part R1]",
 	"critical":    "vrn agent critical VRN-N -rev N -part R2 -change TEXT -body TEXT",
 	"discover":    "vrn agent discover -title TEXT -body TEXT [-task VRN-N -part R1 -run ID] [-path PATH ...]",
 }

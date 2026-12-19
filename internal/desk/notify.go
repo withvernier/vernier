@@ -19,16 +19,19 @@ import (
 )
 
 const (
-	NotifyLevelL1 = "L1"
-	NotifyLevelL2 = "L2"
-	NotifyLevelL3 = "L3"
+	NotifyLevelA1 = "A1"
+	NotifyLevelA2 = "A2"
+	NotifyLevelA3 = "A3"
+	NotifyLevelL1 = NotifyLevelA1
+	NotifyLevelL2 = NotifyLevelA2
+	NotifyLevelL3 = NotifyLevelA3
 
 	defaultNotifyTimeout = 3 * time.Second
 	maxNotifyTitleRunes  = 120
 	maxNotifyBodyRunes   = 200
 )
 
-// NotifyEvent describes a new pending L1-L3 request eligible for OS desktop notification.
+// NotifyEvent describes a new pending A1-A3 request eligible for OS desktop notification.
 type NotifyEvent struct {
 	Level string
 	Key   string

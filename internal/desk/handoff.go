@@ -46,7 +46,7 @@ func rejectAuthorityEscalation(c Command) error {
 		c.Private || c.Answer != "" || len(c.Options) > 0 || c.OpenSpec != nil || c.Spec != "" ||
 		len(c.Impact) > 0 || len(c.PDF) > 0 || c.Issue != "" || c.JiraBody != "" ||
 		c.Change != "" || c.PageSHA256 != "" || c.Group || c.Replace {
-		return problem("Консультация и передача не меняют границы плана, приватность переписки и полномочия L0-L4")
+		return problem("Консультация и передача не меняют границы плана, приватность переписки и полномочия A0-A4")
 	}
 	return nil
 }

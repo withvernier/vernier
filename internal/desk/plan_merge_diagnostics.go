@@ -68,11 +68,11 @@ func (policy planMergePolicy) warnings(repoKey string, parts []planMergePart) []
 			if policy.err == nil && matchMergeCheck(policy.checks, scenario) != mergeCheckMissing {
 				continue
 			}
-			message := fmt.Sprintf("Для сценария «%s» нужна разрешённая команда L4.", scenario)
+			message := fmt.Sprintf("Для сценария «%s» нужна разрешённая команда A4.", scenario)
 			suggestion := "Проверьте точное имя сценария через vrn agent merge-checks list или в локальной настройке проекта / VRN_MERGE_CHECKS."
 			var candidates []string
 			if policy.err != nil {
-				message = fmt.Sprintf("Не удалось проверить команду L4 для сценария «%s». %s", scenario, policy.err)
+				message = fmt.Sprintf("Не удалось проверить команду A4 для сценария «%s». %s", scenario, policy.err)
 				suggestion = "Проверьте точное имя сценария в локальной настройке проекта или VRN_MERGE_CHECKS."
 			} else if len(registered) > 0 {
 				candidates = suggestMergeCheckNames(scenario, registered, 3)

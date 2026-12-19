@@ -330,17 +330,17 @@ func (c client) describe(t task, levels participation, project string) object {
 	if blocks := c.criticalBlocks(t); len(blocks) > 0 {
 		row["critical"] = blocks
 		if levels != nil {
-			levels["critical"] = "L3"
+			levels["critical"] = "A3"
 		}
 	}
 	if levels != nil {
 		if len(pending) > 0 {
-			levels["review"] = "L2"
+			levels["review"] = "A2"
 		}
 		if t.State == "merge_due" {
-			levels["merge"] = "L4"
+			levels["merge"] = "A4"
 			if project != "" {
-				levels["verify_git"] = "L0"
+				levels["verify_git"] = "A0"
 			}
 		}
 	}
@@ -423,11 +423,11 @@ func (c client) briefFor(s state, holder string) object {
 			if l.Critical.Verdict != "" || !l.Critical.Allowed {
 				continue
 			}
-			levels["critical"] = "L3"
+			levels["critical"] = "A3"
 		case len(l.Options) > 0 && l.Answer == "":
-			levels["clarify"] = "L1"
+			levels["clarify"] = "A1"
 		case l.Status == "pending":
-			levels["proposal"] = "L2"
+			levels["proposal"] = "A1"
 		default:
 			continue
 		}

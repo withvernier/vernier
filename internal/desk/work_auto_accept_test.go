@@ -47,9 +47,9 @@ plan_coupling:
 			assertDecisionActor(t, f, out.Request, tc.actor)
 			audit := getAutonomyStatus(t, f).AuditLog
 			if !slices.ContainsFunc(audit, func(entry AutonomyAuditEntry) bool {
-				return entry.RequestID == out.Request && entry.Stage == "L2"
+				return entry.RequestID == out.Request && entry.Stage == "A2"
 			}) {
-				t.Fatalf("L2 audit event missing for review %d: %+v", out.Request, audit)
+				t.Fatalf("A2 audit event missing for review %d: %+v", out.Request, audit)
 			}
 		})
 	}

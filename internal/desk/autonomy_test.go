@@ -81,52 +81,52 @@ func getAutonomyStatus(t *testing.T, f *mergeFixture) CoordinatorAutonomyStatusR
 }
 
 func TestAutonomyGateFilterAndSampling(t *testing.T) {
-	greenL3 := func(taskID string) AutonomyGateInput {
+	greenA2 := func(taskID string) AutonomyGateInput {
 		return AutonomyGateInput{
-			Stage: "L3", ItemKind: "submit", TaskID: taskID, PlanVersion: 1,
+			Stage: "A2", ItemKind: "submit", TaskID: taskID, PlanVersion: 1,
 			Risk: RiskLow, Paths: []string{"docs/guide.md"}, DiffLOC: 40,
 			EvaluatorPassed: boolPtr(true), TreeSHAMatched: boolPtr(true),
 			TestGuardPassed: boolPtr(true), ReflexionPassed: boolPtr(true), ErosionPassed: boolPtr(true),
 		}
 	}
-	greenL4 := func(taskID string) AutonomyGateInput {
-		in := greenL3(taskID)
-		in.Stage, in.ItemKind, in.MergeChecksPassed = "L4", "merge", boolPtr(true)
+	greenA4 := func(taskID string) AutonomyGateInput {
+		in := greenA2(taskID)
+		in.Stage, in.ItemKind, in.MergeChecksPassed = "A4", "merge", boolPtr(true)
 		return in
 	}
-	strictCfg := AutonomySettings{AutonomyMode: AutonomyModeStrict, AuditSamplePct: 0, MergeVetoSeconds: 15}
-	semiCfg := AutonomySettings{AutonomyMode: AutonomyModeSemiAuto, AuditSamplePct: 0, MergeVetoSeconds: 15}
-	autoCfg := AutonomySettings{AutonomyMode: AutonomyModeGreenAutopilot, AuditSamplePct: 0, MergeVetoSeconds: 15}
+	strictCfg := AutonomySettings{ControlLevel: ControlLevelA0, AutonomyMode: AutonomyModeStrict, AuditSamplePct: 0, MergeVetoSeconds: 15}
+	semiCfg := AutonomySettings{ControlLevel: ControlLevelA2, AutonomyMode: AutonomyModeSemiAuto, AuditSamplePct: 0, MergeVetoSeconds: 15}
+	autoCfg := AutonomySettings{ControlLevel: ControlLevelA4, AutonomyMode: AutonomyModeGreenAutopilot, AuditSamplePct: 0, MergeVetoSeconds: 15}
 
-	if dec := EvaluateAutonomyGate(strictCfg, greenL3("task-1")); dec.Allowed {
-		t.Fatalf("strict must never auto-accept: %+v", dec)
+	if dec := EvaluateAutonomyGate(strictCfg, greenA2("task-1")); dec.Allowed {
+		t.Fatalf("a0/strict must never auto-accept: %+v", dec)
 	}
-	if dec := EvaluateAutonomyGate(semiCfg, greenL3("task-1")); !dec.Allowed {
-		t.Fatalf("semi_auto must allow green low L3: %+v", dec)
+	if dec := EvaluateAutonomyGate(semiCfg, greenA2("task-1")); !dec.Allowed {
+		t.Fatalf("a2/semi_auto must allow green low A2 submit: %+v", dec)
 	}
-	medL3 := greenL3("task-1")
-	medL3.Risk = RiskMedium
-	if dec := EvaluateAutonomyGate(semiCfg, medL3); !dec.Allowed {
-		t.Fatalf("semi_auto must allow green medium L3: %+v", dec)
+	medA2 := greenA2("task-1")
+	medA2.Risk = RiskMedium
+	if dec := EvaluateAutonomyGate(semiCfg, medA2); !dec.Allowed {
+		t.Fatalf("a2/semi_auto must allow green medium A2 submit: %+v", dec)
 	}
-	if dec := EvaluateAutonomyGate(semiCfg, greenL4("task-1")); dec.Allowed {
-		t.Fatalf("semi_auto must NOT allow L4 merge: %+v", dec)
+	if dec := EvaluateAutonomyGate(semiCfg, greenA4("task-1")); dec.Allowed {
+		t.Fatalf("a2/semi_auto must NOT allow A4 merge: %+v", dec)
 	}
-	if dec := EvaluateAutonomyGate(autoCfg, greenL4("task-1")); !dec.Allowed {
-		t.Fatalf("green_autopilot must allow 100%% green L4: %+v", dec)
+	if dec := EvaluateAutonomyGate(autoCfg, greenA4("task-1")); !dec.Allowed {
+		t.Fatalf("a4/green_autopilot must allow 100%% green A4: %+v", dec)
 	}
 
-	// Strict fail-closed cases: L1, high risk, protected perimeter, taint, red/missing gates, dirtyPaths.
+	// Strict fail-closed cases: A3, uncoordinated A1, high risk, protected perimeter, taint, red/missing A0 gates, dirtyPaths.
 	perimeterPaths := []string{
 		"internal/hook/stopgate.go", "internal/security/taint.go", "skills/vernier/SKILL.md",
 		"openspec/architecture.yaml", "docs/adr/ADR-0024.md", ".agents/hooks.json",
 		".codex/config.toml", ".git/hooks/pre-commit",
 	}
 	for _, p := range perimeterPaths {
-		in := greenL3("task-1")
+		in := greenA2("task-1")
 		in.Paths = []string{p}
 		if dec := EvaluateAutonomyGate(autoCfg, in); dec.Allowed {
-			t.Fatalf("protected perimeter %q must escalate in green_autopilot", p)
+			t.Fatalf("protected perimeter %q must escalate in a4/green_autopilot", p)
 		}
 	}
 
@@ -134,13 +134,17 @@ func TestAutonomyGateFilterAndSampling(t *testing.T) {
 		name string
 		mut  func(*AutonomyGateInput)
 	}{
-		{"L1 stage", func(in *AutonomyGateInput) { in.Stage = "L1" }},
-		{"proposal kind", func(in *AutonomyGateInput) { in.ItemKind = "proposal" }},
-		{"ask kind", func(in *AutonomyGateInput) { in.ItemKind = "ask" }},
+		{"A3 stage hard block", func(in *AutonomyGateInput) { in.Stage = "A3" }},
+		{"legacy L3 stage hard block", func(in *AutonomyGateInput) { in.Stage = "L3" }},
+		{"A1 without coordinator actor", func(in *AutonomyGateInput) { in.Stage, in.ItemKind = "A1", "ask" }},
+		{"proposal kind without coordinator actor", func(in *AutonomyGateInput) { in.Stage, in.ItemKind = "A1", "proposal" }},
+		{"ask kind without coordinator actor", func(in *AutonomyGateInput) { in.ItemKind = "ask" }},
 		{"critical kind", func(in *AutonomyGateInput) { in.ItemKind = "critical" }},
-		{"open L1 blocker", func(in *AutonomyGateInput) { in.HasOpenL1 = true }},
+		{"open A1 blocker", func(in *AutonomyGateInput) { in.HasOpenA1 = true }},
+		{"open legacy L1 blocker", func(in *AutonomyGateInput) { in.HasOpenL1 = true }},
 		{"high risk", func(in *AutonomyGateInput) { in.Risk = RiskHigh }},
 		{"tainted", func(in *AutonomyGateInput) { in.Tainted = true }},
+		{"untrusted source", func(in *AutonomyGateInput) { in.SourceUntrusted = true }},
 		{"preflight warnings", func(in *AutonomyGateInput) { in.PreflightWarnings = 1 }},
 		{"preflight failed", func(in *AutonomyGateInput) { in.PreflightFailed = true }},
 		{"evaluator missing", func(in *AutonomyGateInput) { in.EvaluatorPassed = nil }},
@@ -152,11 +156,11 @@ func TestAutonomyGateFilterAndSampling(t *testing.T) {
 		{"reflexion failed", func(in *AutonomyGateInput) { in.ReflexionPassed = boolPtr(false) }},
 		{"erosion missing", func(in *AutonomyGateInput) { in.ErosionPassed = nil }},
 		{"erosion failed", func(in *AutonomyGateInput) { in.ErosionPassed = boolPtr(false) }},
-		{"L4 merge_checks failed", func(in *AutonomyGateInput) { in.Stage, in.MergeChecksPassed = "L4", boolPtr(false) }},
-		{"L4 dirtyPaths", func(in *AutonomyGateInput) { in.Stage, in.MergeChecksPassed, in.DirtyPaths = "L4", boolPtr(true), []string{"README.md"} }},
+		{"A4 merge_checks failed", func(in *AutonomyGateInput) { in.Stage, in.MergeChecksPassed = "A4", boolPtr(false) }},
+		{"A4 dirtyPaths", func(in *AutonomyGateInput) { in.Stage, in.MergeChecksPassed, in.DirtyPaths = "A4", boolPtr(true), []string{"README.md"} }},
 	}
 	for _, tc := range failCases {
-		in := greenL3("task-1")
+		in := greenA2("task-1")
 		tc.mut(&in)
 		if dec := EvaluateAutonomyGate(autoCfg, in); dec.Allowed {
 			t.Fatalf("case %q must fail closed, got %+v", tc.name, dec)
@@ -164,19 +168,19 @@ func TestAutonomyGateFilterAndSampling(t *testing.T) {
 	}
 
 	// >350 LOC diff escalates with explicit anti-drift audit reason.
-	bigIn := greenL3("task-1")
+	bigIn := greenA2("task-1")
 	bigIn.DiffLOC = 351
 	if dec := EvaluateAutonomyGate(autoCfg, bigIn); dec.Allowed || !dec.AuditSampled || dec.Reason != AutonomyAuditSampleReason {
 		t.Fatalf(">350 LOC must trigger audit sampling reason %q, got %+v", AutonomyAuditSampleReason, dec)
 	}
 
 	// Deterministic ~10% probabilistic audit sampling over 200 items.
-	sampleCfg := AutonomySettings{AutonomyMode: AutonomyModeGreenAutopilot, AuditSamplePct: 10, MergeVetoSeconds: 15}
+	sampleCfg := AutonomySettings{ControlLevel: ControlLevelA4, AutonomyMode: AutonomyModeGreenAutopilot, AuditSamplePct: 10, MergeVetoSeconds: 15}
 	sampledCount := 0
 	for i := range 200 {
 		id := fmt.Sprintf("task-sample-%03d", i)
-		d1 := EvaluateAutonomyGate(sampleCfg, greenL3(id))
-		d2 := EvaluateAutonomyGate(sampleCfg, greenL3(id))
+		d1 := EvaluateAutonomyGate(sampleCfg, greenA2(id))
+		d2 := EvaluateAutonomyGate(sampleCfg, greenA2(id))
 		if d1.Allowed != d2.Allowed || d1.AuditBucket != d2.AuditBucket || d1.AuditSampled != d2.AuditSampled {
 			t.Fatalf("sampling must be deterministic for %s: %+v vs %+v", id, d1, d2)
 		}
@@ -202,8 +206,9 @@ func TestAutonomyMigrationConstraintsAndRBAC(t *testing.T) {
 		t.Fatalf("unexpected migration 027 defaults: %+v", st)
 	}
 
-	// Verify PG17 CHECK constraints reject out-of-range values.
+	// Verify PG17 CHECK constraints reject out-of-range values and a3.
 	for _, sql := range []string{
+		"UPDATE ctx_next.coordinator_settings SET control_level = 'a3' WHERE id = 1",
 		"UPDATE ctx_next.coordinator_settings SET autonomy_mode = 'yolo' WHERE id = 1",
 		"UPDATE ctx_next.coordinator_settings SET audit_sample_pct = -1 WHERE id = 1",
 		"UPDATE ctx_next.coordinator_settings SET audit_sample_pct = 51 WHERE id = 1",
@@ -224,6 +229,7 @@ func TestAutonomyMigrationConstraintsAndRBAC(t *testing.T) {
 		{http.MethodPut, "/api/coordinator/autonomy", CoordinatorAutonomyUpdateRequest{AutonomyMode: strPtr(AutonomyModeGreenAutopilot)}},
 		{http.MethodPost, "/api/coordinator/autonomy/veto", CoordinatorAutonomyActionRequest{ID: 1}},
 		{http.MethodPost, "/api/coordinator/autonomy/undo", CoordinatorAutonomyActionRequest{ID: 1}},
+		{http.MethodPost, "/api/coordinator/autonomy/override", CoordinatorAutonomyOverrideRequest{ID: 1}},
 		{http.MethodPost, "/api/git/merge", mergeRequest{Confirm: true}},
 		{http.MethodPost, "/api/action", Command{Action: "approve", ID: 1}},
 	} {

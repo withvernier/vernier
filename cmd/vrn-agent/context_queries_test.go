@@ -211,7 +211,7 @@ func TestContextBlockAndForeignCursor(t *testing.T) {
 	item.Parts[0].Critical = &criticalRef{Letter: 21, Status: "pending"}
 	agentcli.FilterCriticalLinks(&s)
 	out, err := local(8791).projectNext(s, *item, nil)
-	if err != nil || out["next"] != "wait_critical" || out["participation"].(participation)["critical"] != "L3" || item.Parts[0].Critical.Letter != 0 {
+	if err != nil || out["next"] != "wait_critical" || out["participation"].(participation)["critical"] != "A3" || item.Parts[0].Critical.Letter != 0 {
 		t.Fatal(err, out)
 	}
 	a, b := object{}, object{}

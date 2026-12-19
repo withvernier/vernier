@@ -140,11 +140,12 @@ func (q *Queries) CriticalInsertRequest(ctx context.Context, arg CriticalInsertR
 const questionAnswer = `-- name: QuestionAnswer :one
 UPDATE question q
 SET answer = $1::text,
-    answered_at = clock_timestamp()
+    answered_at = clock_timestamp(),
+    answered_by = $2::text
 FROM message_task mt
 LEFT JOIN current_plan p ON p.task_id = mt.task_id
 WHERE mt.message_id = q.letter_id
-  AND q.letter_id = $2::bigint
+  AND q.letter_id = $3::bigint
   AND q.answer IS NULL
   AND q.plan_rev = COALESCE(p.plan_rev, 0)
   AND $1::text = ANY(q.options)
@@ -152,12 +153,13 @@ RETURNING mt.task_id::text AS task_id
 `
 
 type QuestionAnswerParams struct {
-	Answer   string `json:"answer"`
-	LetterID int64  `json:"letter_id"`
+	Answer     string `json:"answer"`
+	AnsweredBy string `json:"answered_by"`
+	LetterID   int64  `json:"letter_id"`
 }
 
 func (q *Queries) QuestionAnswer(ctx context.Context, arg QuestionAnswerParams) (string, error) {
-	row := q.db.QueryRow(ctx, questionAnswer, arg.Answer, arg.LetterID)
+	row := q.db.QueryRow(ctx, questionAnswer, arg.Answer, arg.AnsweredBy, arg.LetterID)
 	var task_id string
 	err := row.Scan(&task_id)
 	return task_id, err
@@ -177,22 +179,32 @@ func (q *Queries) QuestionGetTaskKind(ctx context.Context, id string) (string, e
 }
 
 const questionInsert = `-- name: QuestionInsert :exec
-INSERT INTO question (letter_id, plan_rev, options)
+INSERT INTO question (letter_id, plan_rev, options, recommended_option, recommend_reason)
 VALUES (
     $1::bigint,
     COALESCE((SELECT plan_rev FROM current_plan WHERE task_id = $2::uuid), 0),
-    $3::text[]
+    $3::text[],
+    $4::text,
+    $5::text
 )
 `
 
 type QuestionInsertParams struct {
-	LetterID int64    `json:"letter_id"`
-	TaskID   string   `json:"task_id"`
-	Options  []string `json:"options"`
+	LetterID          int64    `json:"letter_id"`
+	TaskID            string   `json:"task_id"`
+	Options           []string `json:"options"`
+	RecommendedOption string   `json:"recommended_option"`
+	RecommendReason   string   `json:"recommend_reason"`
 }
 
 func (q *Queries) QuestionInsert(ctx context.Context, arg QuestionInsertParams) error {
-	_, err := q.db.Exec(ctx, questionInsert, arg.LetterID, arg.TaskID, arg.Options)
+	_, err := q.db.Exec(ctx, questionInsert,
+		arg.LetterID,
+		arg.TaskID,
+		arg.Options,
+		arg.RecommendedOption,
+		arg.RecommendReason,
+	)
 	return err
 }
 
@@ -216,4 +228,29 @@ func (q *Queries) QuestionInsertImpact(ctx context.Context, arg QuestionInsertIm
 		arg.Reason,
 	)
 	return err
+}
+
+const questionOverrideAnswer = `-- name: QuestionOverrideAnswer :one
+UPDATE question q
+SET answer = $1::text,
+    answered_at = clock_timestamp(),
+    answered_by = $2::text
+FROM message_task mt
+WHERE mt.message_id = q.letter_id
+  AND q.letter_id = $3::bigint
+  AND $1::text = ANY(q.options)
+RETURNING mt.task_id::text AS task_id
+`
+
+type QuestionOverrideAnswerParams struct {
+	Answer     string `json:"answer"`
+	AnsweredBy string `json:"answered_by"`
+	LetterID   int64  `json:"letter_id"`
+}
+
+func (q *Queries) QuestionOverrideAnswer(ctx context.Context, arg QuestionOverrideAnswerParams) (string, error) {
+	row := q.db.QueryRow(ctx, questionOverrideAnswer, arg.Answer, arg.AnsweredBy, arg.LetterID)
+	var task_id string
+	err := row.Scan(&task_id)
+	return task_id, err
 }

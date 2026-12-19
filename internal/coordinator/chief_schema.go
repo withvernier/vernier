@@ -52,6 +52,16 @@ func chiefActionCardSchema() *jsonschema.Schema {
 		Then: &jsonschema.Schema{Properties: map[string]*jsonschema.Schema{
 			"proposed_action": harnessPayloadSchema(),
 		}},
+		AllOf: []*jsonschema.Schema{
+			{
+				If: &jsonschema.Schema{Properties: map[string]*jsonschema.Schema{
+					"kind": {Const: jsonschema.Ptr[any](CardKindGateDecision)},
+				}},
+				Then: &jsonschema.Schema{Properties: map[string]*jsonschema.Schema{
+					"proposed_action": gateDecisionPayloadSchema(),
+				}},
+			},
+		},
 		Required: []string{"kind", "priority", "risk_level", "dedupe_key", "title"},
 		Properties: map[string]*jsonschema.Schema{
 			"kind": {Type: "string", Enum: chiefKindEnum(false)},

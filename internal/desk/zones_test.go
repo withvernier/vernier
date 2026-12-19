@@ -238,7 +238,7 @@ func assertTelemetryAndDayMode(t *testing.T, doReq func(method string, path stri
 		t.Fatalf("expected seeded priorities in GET /api/day, got empty")
 	}
 	for _, p := range day.Priorities {
-		if p.Level != "L1" && p.Level != "L2" && p.Level != "L3" {
+		if p.Level != "A1" && p.Level != "A2" && p.Level != "A3" {
 			t.Fatalf("unexpected priority level: %+v", p)
 		}
 		if p.URL == "" {

@@ -60,7 +60,7 @@ var passthroughCommandHelp = map[string]string{
 	"plan": `Использование:
   vrn agent plan VRN-N -rev N -row TEXT [флаги]
 
-Предлагает или заменяет план задачи (L2).
+Предлагает или заменяет план задачи (A2).
 
 Основные флаги:
   -rev N             Актуальная ревизия снимка из brief/show (обязательно)
@@ -302,7 +302,7 @@ watch без роли только сообщает о простое. Отсч�
 	"merge-checks": `Использование:
   vrn agent merge-checks list [-repo KEY]
 
-Read-only список зарегистрированных имён сценариев проверок L4 и признака wildcard
+Read-only список зарегистрированных имён сценариев проверок A4 и признака wildcard
 без раскрытия текстов shell-команд.
 
 Флаги:

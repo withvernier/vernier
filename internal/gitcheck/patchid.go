@@ -14,11 +14,11 @@ import (
 const (
 	defaultPatchMatchScan = 50
 	patchMatchMethod      = "patch_id"
-	patchMatchNote        = "Патч с тем же patch-id уже есть в целевой ветке (вероятно, после rebase/squash). Для строгого L0 git_proof подайте новый SHA или слейте исходный коммит."
+	patchMatchNote        = "Патч с тем же patch-id уже есть в целевой ветке (вероятно, после rebase/squash). Для строгого A0 git_proof подайте новый SHA или слейте исходный коммит."
 )
 
 // PatchHint describes a read-only heuristic match found via git patch-id --stable.
-// It is strictly informational and never satisfies L0 git_proof or enables merging.
+// It is strictly informational and never satisfies A0 git_proof or enables merging.
 type PatchHint struct {
 	Commit  string `json:"commit"`
 	Subject string `json:"subject,omitempty"`

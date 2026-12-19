@@ -219,7 +219,7 @@ func (a *App) registerTelemetryAndDayAPI(api huma.API) {
 		OperationID: "get-day-summary",
 		Method:      http.MethodGet,
 		Path:        "/api/day",
-		Summary:     "Read Day Mode summary (L1-L3 priorities, active runs with telemetry, merges, zones)",
+		Summary:     "Read Day Mode summary (A1-A3 priorities, active runs with telemetry, merges, zones)",
 		Errors: []int{
 			http.StatusForbidden,
 			http.StatusInternalServerError,

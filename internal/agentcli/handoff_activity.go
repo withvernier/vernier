@@ -49,7 +49,7 @@ func (w *handoffWatch) activity(ctx context.Context, s state, t task) (string, o
 		return "", nil, errors.New("наблюдение нужно запустить в рабочей копии указанного запуска")
 	}
 	if part.criticalStep() != "" || len(part.Paths) == 0 {
-		return "", nil, errors.New("проверьте L3 и пути части через next")
+		return "", nil, errors.New("проверьте A3 и пути части через next")
 	}
 	files, warnings, err := gitcheck.ScopeFingerprints(run.Root, part.Paths)
 	if err != nil || len(warnings) > 0 {

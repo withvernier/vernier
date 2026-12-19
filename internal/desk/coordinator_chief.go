@@ -268,6 +268,9 @@ func (e *deskChiefEngine) persistActionCards(
 			rejected = append(rejected, fmt.Sprintf("%s: %v", card.DedupeKey, iErr))
 			continue
 		}
+		if inserted.Kind == coordinator.CardKindGateDecision {
+			inserted = e.maybeAutoExecuteGateDecisionCard(ctx, q, inserted)
+		}
 		view := enrichActionCardViewWithFriction(mapCoordinatorCardRow(inserted))
 		cards, dedupeKeys = append(cards, view), append(dedupeKeys, card.DedupeKey)
 		e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_card", Task: view.TaskKey, Request: view.ID, Private: view.Confidentiality == coordinator.IntakeConfidentialityPrivate})

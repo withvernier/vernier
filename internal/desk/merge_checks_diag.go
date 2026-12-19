@@ -190,7 +190,7 @@ func formatMergeCheckDiagnostic(d mergeCheckDiagnostic) string {
 			scenario, l4CodeDirtyEval, scenario, d.TreeSHA, dirtySummary,
 		)
 	case l4CodeCheckFailed:
-		prefix := fmt.Sprintf("Проверка L4 («%s»)", scenario)
+		prefix := fmt.Sprintf("Проверка A4 («%s»)", scenario)
 		if d.Index > 0 && d.Total > 0 {
 			prefix = fmt.Sprintf("Проверка %d из %d («%s»)", d.Index, d.Total, scenario)
 		}
@@ -398,14 +398,14 @@ func buildL4ArtifactCaption(d mergeCheckDiagnostic) string {
 	var raw string
 	switch d.Code {
 	case l4CodeDirtyEval:
-		raw = fmt.Sprintf("L4 %s: scenario=%s tree_sha=%s dirty_files=%s", d.Code, scenario, d.TreeSHA, formatDirtyFilesSummary(d.DirtyFiles))
+		raw = fmt.Sprintf("A4 %s: scenario=%s tree_sha=%s dirty_files=%s", d.Code, scenario, d.TreeSHA, formatDirtyFilesSummary(d.DirtyFiles))
 	case l4CodeCheckFailed:
-		raw = fmt.Sprintf("L4 %s: scenario=%s exit_code=%d tree_sha=%s", d.Code, scenario, d.ExitCode, d.TreeSHA)
+		raw = fmt.Sprintf("A4 %s: scenario=%s exit_code=%d tree_sha=%s", d.Code, scenario, d.ExitCode, d.TreeSHA)
 		if d.FirstFailure != "" {
 			raw += " first_failure=" + d.FirstFailure
 		}
 	default:
-		raw = fmt.Sprintf("L4 %s: scenario=%s tree_sha=%s", d.Code, scenario, d.TreeSHA)
+		raw = fmt.Sprintf("A4 %s: scenario=%s tree_sha=%s", d.Code, scenario, d.TreeSHA)
 	}
 	return sanitizeSingleLine(raw, reviewArtifactMaxCaptionRunes)
 }
@@ -516,7 +516,7 @@ func (a *App) attachMergeFailureArtifact(
 	rawLog := buildL4ArtifactPayload(mce.Diagnostic)
 	scrubbed, scrubErr := scrubArtifactText(persistCtx, rawLog, false)
 	if scrubErr != nil {
-		log.Printf("Не удалось очистить лог L4 перед сохранением артефакта: %v", scrubErr)
+		log.Printf("Не удалось очистить лог A4 перед сохранением артефакта: %v", scrubErr)
 		return err
 	}
 	scrubbed = truncateUTF8Bytes(scrubbed, l4ArtifactMaxBytes)
@@ -536,7 +536,7 @@ func (a *App) attachMergeFailureArtifact(
 		mediaType:  "text/plain",
 	}, []byte(scrubbed))
 	if status != http.StatusOK || dto.ID <= 0 {
-		log.Printf("Не удалось сохранить review_artifact для сбоя L4 (%d): %s", status, errMsg)
+		log.Printf("Не удалось сохранить review_artifact для сбоя A4 (%d): %s", status, errMsg)
 		return err
 	}
 	cloned := *mce

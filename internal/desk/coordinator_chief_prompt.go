@@ -18,7 +18,7 @@ func (e *deskChiefEngine) executeMainTurn(
 	profileID, profile := e.resolveChiefProfile(snap.chiefSettings, requestedProfile)
 	journalCtx := e.loadJournalContextForPacket(ctx, q)
 	_, pktRaw, err := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
-		Batch: batch, Schedule: snap.schedule, OpenCards: snap.openCards, Journal: journalCtx, Friction: e.loadFrictionContextForPacket(ctx, q),
+		Batch: batch, Schedule: snap.schedule, OpenCards: snap.openCards, PendingDecisions: snap.pendingDecisions, Journal: journalCtx, Friction: e.loadFrictionContextForPacket(ctx, q),
 		Safety: snap.safety, SessionHandoff: sess.CompactionSummary, Instruction: instruction, EphemeralIntake: false,
 	})
 	if err != nil {
@@ -112,7 +112,7 @@ func (e *deskChiefEngine) retryAfterResumeFailure(
 		return sess, dbgen.CoordinatorTurn{}, coordinator.ChiefExecResult{}, err
 	}
 	_, pktRaw, pktErr := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
-		Batch: batch, Schedule: snap.schedule, OpenCards: snap.openCards, Journal: e.loadJournalContextForPacket(ctx, q), Friction: e.loadFrictionContextForPacket(ctx, q),
+		Batch: batch, Schedule: snap.schedule, OpenCards: snap.openCards, PendingDecisions: snap.pendingDecisions, Journal: e.loadJournalContextForPacket(ctx, q), Friction: e.loadFrictionContextForPacket(ctx, q),
 		Safety: snap.safety, SessionHandoff: summary, Instruction: instruction, EphemeralIntake: false,
 	})
 	logNonFatalErr("chief.retry_build_packet", pktErr)

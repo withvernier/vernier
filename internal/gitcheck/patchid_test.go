@@ -67,8 +67,8 @@ func TestFindPatchMatchCherryPickAndRebase(t *testing.T) {
 	if hint.Subject != "feat: original patch" {
 		t.Fatalf("expected subject %q, got %q", "feat: original patch", hint.Subject)
 	}
-	if !strings.Contains(hint.Note, "patch-id") || !strings.Contains(hint.Note, "L0") {
-		t.Fatalf("expected Russian L0 note in PatchHint, got %q", hint.Note)
+	if !strings.Contains(hint.Note, "patch-id") || !strings.Contains(hint.Note, "A0") {
+		t.Fatalf("expected Russian A0 note in PatchHint, got %q", hint.Note)
 	}
 
 	// Rebased commit with a different commit message and shifted context still matches by patch-id.

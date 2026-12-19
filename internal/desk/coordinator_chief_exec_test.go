@@ -106,7 +106,7 @@ func TestCoordinatorChiefExecPlanProposalAndEscalationL3(t *testing.T) {
 
 	// Accept L1 plan_proposal -> creates pending proposal letter on desk (L1 gate preserved).
 	l1Res := mustAcceptCard(t, f, l1Card.ID, wakeResp.StateDigest)
-	if !l1Res.Card.Executable || !strings.Contains(l1Res.ExecutionNote, "L1-предложение") {
+	if !l1Res.Card.Executable || !strings.Contains(l1Res.ExecutionNote, "A1-предложение") {
 		t.Fatalf("unexpected L1 decide response: %+v", l1Res)
 	}
 	snap := readDeskStateJSON(t, f)
@@ -119,7 +119,7 @@ func TestCoordinatorChiefExecPlanProposalAndEscalationL3(t *testing.T) {
 	pending2 := mustListPendingCards(t, f)
 	l2Card = findCardByDedupe(t, pending2.Cards, "plan:l2-"+taskKey)
 	l2Res := mustAcceptCard(t, f, l2Card.ID, l2Card.StateDigest)
-	if !strings.Contains(l2Res.ExecutionNote, "L2") {
+	if !strings.Contains(l2Res.ExecutionNote, "A2") {
 		t.Fatalf("unexpected L2 decide response: %+v", l2Res)
 	}
 	snap = readDeskStateJSON(t, f)
@@ -202,7 +202,7 @@ func TestCoordinatorChiefExecTriageIntake(t *testing.T) {
 	pending3 := mustListPendingCards(t, f)
 	propCard := findCardByDedupe(t, pending3.Cards, "triage:proposal")
 	propRes := mustAcceptCard(t, f, propCard.ID, propCard.StateDigest)
-	if !strings.Contains(propRes.ExecutionNote, "L1-предложение") {
+	if !strings.Contains(propRes.ExecutionNote, "A1-предложение") {
 		t.Fatalf("unexpected create_proposal execution note: %+v", propRes)
 	}
 	snap = readDeskStateJSON(t, f)
@@ -274,7 +274,7 @@ func TestCoordinatorChiefExecUnblockConflictMergeAndReplan(t *testing.T) {
 		t.Fatal(err)
 	}
 	mergeRes := mustAcceptCard(t, f, mergeCard.ID, wDirty.StateDigest)
-	if !strings.Contains(mergeRes.ExecutionNote, "L4-гейт") {
+	if !strings.Contains(mergeRes.ExecutionNote, "A4-гейт") {
 		t.Fatalf("unexpected merge_result note: %+v", mergeRes)
 	}
 	if mainHead := runExecGit(t, repoDir, "rev-parse", "main"); mainHead != submittedSHA {

@@ -93,6 +93,9 @@ type letter struct {
 	Obsolete                     bool
 	Task, Status, Thread, Answer string
 	Options                      []string
+	RecommendedOption            string           `json:"recommended_option,omitempty"`
+	RecommendReason              string           `json:"recommend_reason,omitempty"`
+	AnsweredBy                   string           `json:"answered_by,omitempty"`
 	Impacts                      []questionImpact `json:"impacts,omitempty"`
 }
 

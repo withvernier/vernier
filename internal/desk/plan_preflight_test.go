@@ -327,7 +327,7 @@ exec "%s" "$@"
 	assertDecisionActor(t, f, failed.Request, "")
 	audit := getAutonomyStatus(t, f).AuditLog
 	for _, entry := range audit {
-		if entry.RequestID == failed.Request && entry.Stage == "L2" && strings.Contains(entry.Reason, "Предупреждения или ошибки Plan Preflight") {
+		if entry.RequestID == failed.Request && entry.Stage == "A2" && strings.Contains(entry.Reason, "Предупреждения или ошибки Plan Preflight") {
 			return
 		}
 	}

@@ -81,6 +81,7 @@ type ChiefOpenCard struct {
 }
 type ChiefSafetyState struct {
 	Mode            string   `json:"mode"`
+	ControlLevel    string   `json:"control_level,omitempty"`
 	PausedByBreaker bool     `json:"paused_by_breaker"`
 	PauseReason     string   `json:"pause_reason,omitempty"`
 	ActiveTaints    []string `json:"active_taints,omitempty"`
@@ -92,22 +93,24 @@ type ChiefSafetyState struct {
 // CoordinatorTurnPacket is the bounded (<= 16 KiB) ephemeral context sent to Chief Coordinator.
 // Raw untrusted bodies and private records are structurally excluded.
 type CoordinatorTurnPacket struct {
-	Batch          CoalescedBatch          `json:"batch"`
-	Schedule       ChiefScheduleProjection `json:"schedule"`
-	OpenCards      []ChiefOpenCard         `json:"open_cards"`
-	IntakeBriefs   []IntakeBrief           `json:"intake_briefs,omitempty"`
-	Journal        []ChiefJournalContext   `json:"journal,omitempty"`
-	Friction       []ChiefFrictionGroup    `json:"friction,omitempty"`
-	Safety         ChiefSafetyState        `json:"safety"`
-	SessionHandoff string                  `json:"session_handoff,omitempty"`
-	Instruction    string                  `json:"instruction,omitempty"`
-	Ephemeral      bool                    `json:"ephemeral,omitempty"`
-	Trimmed        bool                    `json:"trimmed,omitempty"`
+	Batch            CoalescedBatch          `json:"batch"`
+	Schedule         ChiefScheduleProjection `json:"schedule"`
+	OpenCards        []ChiefOpenCard         `json:"open_cards"`
+	PendingDecisions []ChiefPendingDecision  `json:"pending_decisions,omitempty"`
+	IntakeBriefs     []IntakeBrief           `json:"intake_briefs,omitempty"`
+	Journal          []ChiefJournalContext   `json:"journal,omitempty"`
+	Friction         []ChiefFrictionGroup    `json:"friction,omitempty"`
+	Safety           ChiefSafetyState        `json:"safety"`
+	SessionHandoff   string                  `json:"session_handoff,omitempty"`
+	Instruction      string                  `json:"instruction,omitempty"`
+	Ephemeral        bool                    `json:"ephemeral,omitempty"`
+	Trimmed          bool                    `json:"trimmed,omitempty"`
 }
 type ChiefPacketInput struct {
 	Batch                       CoalescedBatch
 	Schedule                    ChiefScheduleProjection
 	OpenCards                   []ChiefOpenCard
+	PendingDecisions            []ChiefPendingDecision
 	IntakeBriefs                []IntakeBrief
 	Journal                     []ChiefJournalContext
 	Friction                    []ChiefFrictionGroup
@@ -217,12 +220,17 @@ func ValidateActionCard(card ActionCardDraft, defaultStateDigest string) (Action
 	if llmConfidencePctRe.MatchString(corpus) {
 		return ActionCardDraft{}, errors.New("карточка содержит запрещённые проценты уверенности LLM")
 	}
-	if card.RiskLevel == RiskHigh || card.Kind == CardKindEscalationL3 {
+	if card.RiskLevel == RiskHigh || IsEscalationA3Kind(card.Kind) {
 		if card.Foil == "" {
-			return ActionCardDraft{}, errors.New("для high-риска и escalation_l3 обязателен непустой foil")
+			return ActionCardDraft{}, errors.New("для high-риска и escalation_a3 обязателен непустой foil")
 		}
 		if !slices.ContainsFunc(card.Rationale, verifiableRefRe.MatchString) {
-			return ActionCardDraft{}, errors.New("для high-риска и escalation_l3 требуется минимум одна проверяемая ссылка в rationale")
+			return ActionCardDraft{}, errors.New("для high-риска и escalation_a3 требуется минимум одна проверяемая ссылка в rationale")
+		}
+	}
+	if card.Kind == CardKindGateDecision {
+		if err := validateGateDecisionPayload(card.ProposedAction); err != nil {
+			return ActionCardDraft{}, err
 		}
 	}
 	return card, nil

@@ -13,16 +13,20 @@ import (
 )
 
 func policyLevelRank(level string) int {
-	switch strings.ToUpper(strings.TrimSpace(level)) {
-	case "L0":
+	norm, ok := NormalizeGateStage(level)
+	if !ok {
+		return -1
+	}
+	switch norm {
+	case "A0":
 		return 0
-	case "L1":
+	case "A1":
 		return 1
-	case "L2":
+	case "A2":
 		return 2
-	case "L3":
+	case "A3":
 		return 3
-	case "L4":
+	case "A4":
 		return 4
 	default:
 		return -1
@@ -30,8 +34,16 @@ func policyLevelRank(level string) int {
 }
 
 func maxPolicyLevel(a, b string) string {
+	normA, okA := NormalizeGateStage(a)
+	normB, okB := NormalizeGateStage(b)
 	if policyLevelRank(b) > policyLevelRank(a) {
+		if okB {
+			return normB
+		}
 		return strings.ToUpper(strings.TrimSpace(b))
+	}
+	if okA {
+		return normA
 	}
 	return strings.ToUpper(strings.TrimSpace(a))
 }
@@ -136,24 +148,24 @@ func evaluatePairEscalation(
 	}
 
 	if eff.Invalid {
-		addReason("L3", fmt.Sprintf("ошибка %s (fail-closed, профиль %s, уровень L3): %s", repoPolicyRelPath, eff.Profile, eff.ParseError))
+		addReason("A3", fmt.Sprintf("ошибка %s (fail-closed, профиль %s, уровень A3): %s", repoPolicyRelPath, eff.Profile, eff.ParseError))
 	}
 	if !tgReport.Passed {
-		addReason("L2", formatTestGuardError(part, tgReport))
+		addReason("A2", formatTestGuardError(part, tgReport))
 	}
 	if statsErr != nil {
-		addReason("L2", "не удалось измерить статистику diff: "+statsErr.Error())
+		addReason("A2", "не удалось измерить статистику diff: "+statsErr.Error())
 	} else {
 		evaluatePairDiffEscalation(stats, eff, addReason)
 	}
 	if !req.ChecksPassed {
-		addReason("L2", "проверки не пройдены (checks_passed=false)")
+		addReason("A2", "проверки не пройдены (checks_passed=false)")
 	}
 	if req.ReflexionOK != nil && !*req.ReflexionOK {
-		addReason("L2", "проверка архитектурного дрейфа (reflexion) не пройдена")
+		addReason("A2", "проверка архитектурного дрейфа (reflexion) не пройдена")
 	}
 	if req.EscalationOverride {
-		addReason("L2", "оператор запросил ручную эскалацию в Почту")
+		addReason("A2", "оператор запросил ручную эскалацию в Почту")
 	}
 	return res
 }
@@ -163,12 +175,12 @@ func evaluatePairDiffEscalation(stats gitcheck.DiffStats, eff RiskPolicy, addRea
 	matches := eff.matchRules(norm)
 	var protectedContracts []string
 	var criticalZones []string
-	criticalLevel := "L3"
+	criticalLevel := "A3"
 	for _, m := range matches {
 		if !m.Rule.EscalatePair {
 			continue
 		}
-		lvl := maxPolicyLevel(m.Rule.Level, "L2")
+		lvl := maxPolicyLevel(m.Rule.Level, "A2")
 		switch m.Rule.Name {
 		case "floor:openspec", "floor:adr", "floor:architecture":
 			protectedContracts = append(protectedContracts, m.Paths...)
@@ -188,9 +200,9 @@ func evaluatePairDiffEscalation(stats gitcheck.DiffStats, eff RiskPolicy, addRea
 	}
 	if len(protectedContracts) > 0 {
 		protectedContracts = riskpath.Normalize(protectedContracts)
-		lvl := "L2"
+		lvl := "A2"
 		if slices.Contains(protectedContracts, "openspec/architecture.yaml") {
-			lvl = "L3"
+			lvl = "A3"
 		}
 		addReason(lvl, fmt.Sprintf("затронуты защищённые контракты (%s) [профиль %s, уровень %s]", strings.Join(protectedContracts, ", "), eff.Profile, lvl))
 	}
@@ -201,13 +213,13 @@ func evaluatePairDiffEscalation(stats gitcheck.DiffStats, eff RiskPolicy, addRea
 
 	risk := resultRiskWithPolicy(stats, eff)
 	if stats.Lines > eff.Thresholds.PairMaxLines {
-		lvl := maxPolicyLevel(risk.PolicyLevel, "L2")
+		lvl := maxPolicyLevel(risk.PolicyLevel, "A2")
 		if risk.Tier == RiskHigh {
-			lvl = maxPolicyLevel(lvl, "L3")
+			lvl = maxPolicyLevel(lvl, "A3")
 		}
 		addReason(lvl, fmt.Sprintf("объём изменений превышает порог pair-режима (%d > %d строк) [профиль %s, уровень %s]", stats.Lines, eff.Thresholds.PairMaxLines, eff.Profile, lvl))
 	} else if risk.Tier == RiskHigh && len(criticalZones) == 0 && !eff.Invalid {
-		lvl := maxPolicyLevel(risk.PolicyLevel, "L3")
+		lvl := maxPolicyLevel(risk.PolicyLevel, "A3")
 		addReason(lvl, fmt.Sprintf("высокий риск изменений [профиль %s, уровень %s]: %s", eff.Profile, lvl, strings.Join(risk.Reasons, "; ")))
 	}
 }

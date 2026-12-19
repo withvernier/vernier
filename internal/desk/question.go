@@ -28,7 +28,19 @@ func (w work) ask(c Command, out *actionResult) (string, error) {
 		seen[key] = true
 		c.Options[i] = value
 	}
-	if err := checkNoSecrets(w.Context, append([]string{c.Title, c.Body}, c.Options...)...); err != nil {
+	c.RecommendedOption = strings.TrimSpace(c.RecommendedOption)
+	c.RecommendReason = strings.TrimSpace(c.RecommendReason)
+	if c.RecommendReason != "" && c.RecommendedOption == "" {
+		return "", problem("Укажите рекомендуемый вариант вместе с причиной рекомендации")
+	}
+	if c.RecommendedOption != "" && !slices.Contains(c.Options, c.RecommendedOption) {
+		return "", problem("Рекомендуемый вариант должен точно совпадать с одним из вариантов вопроса")
+	}
+	if c.RecommendReason != "" && (len([]rune(c.RecommendReason)) > 240 || strings.ContainsAny(c.RecommendReason, "\r\n")) {
+		return "", problem("Причина рекомендации должна быть одной строкой до 240 символов")
+	}
+	secretInputs := append([]string{c.Title, c.Body, c.RecommendedOption, c.RecommendReason}, c.Options...)
+	if err := checkNoSecrets(w.Context, secretInputs...); err != nil {
 		return "", err
 	}
 	type impactKey struct{ task, option string }
@@ -77,9 +89,11 @@ func (w work) ask(c Command, out *actionResult) (string, error) {
 	out.Letter = id
 	q := dbgen.New(w.Tx)
 	if err := q.QuestionInsert(w.Context, dbgen.QuestionInsertParams{
-		LetterID: id,
-		TaskID:   task,
-		Options:  c.Options,
+		LetterID:          id,
+		TaskID:            task,
+		Options:           c.Options,
+		RecommendedOption: c.RecommendedOption,
+		RecommendReason:   c.RecommendReason,
 	}); err != nil {
 		return "", err
 	}
@@ -97,8 +111,13 @@ func (w work) ask(c Command, out *actionResult) (string, error) {
 }
 
 func (w work) answer(c Command) (string, error) {
+	answeredBy := "operator"
+	if strings.TrimSpace(c.Sender) == AutonomyActorCoordinator {
+		answeredBy = AutonomyActorCoordinator
+	}
 	return dbgen.New(w.Tx).QuestionAnswer(w.Context, dbgen.QuestionAnswerParams{
-		Answer:   c.Answer,
-		LetterID: c.ID,
+		Answer:     c.Answer,
+		AnsweredBy: answeredBy,
+		LetterID:   c.ID,
 	})
 }

@@ -348,7 +348,7 @@ func TestContextMaterialsDecisionsAndBlockersPriority(t *testing.T) {
 		t.Fatalf("expected wait_critical, got %v", got["next"])
 	}
 	levels := got["participation"].(map[string]any)
-	if levels["critical"] != "L3" || levels["clarify"] != "L1" {
+	if levels["critical"] != "A3" || levels["clarify"] != "A1" {
 		t.Fatalf("decisions/blockers participation missing: %+v", levels)
 	}
 	if len(got["critical"].([]any)) != 1 || len(got["questions"].([]any)) != 1 {

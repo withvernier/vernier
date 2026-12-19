@@ -20,14 +20,17 @@ func BuildChiefTurnPacket(in ChiefPacketInput) (CoordinatorTurnPacket, []byte, e
 		limit = MaxChiefTurnPacketBytes
 	}
 	var briefs []IntakeBrief
+	var pendingDecs []ChiefPendingDecision
 	handoff := strings.TrimSpace(in.SessionHandoff)
 	if in.EphemeralIntake {
 		briefs, handoff = filterPublicIntakeBriefs(in.IntakeBriefs), ""
+	} else {
+		pendingDecs = boundPendingDecisions(in.PendingDecisions)
 	}
 	safety := in.Safety
 	safety.ActiveTaints = slices.Clone(in.Safety.ActiveTaints)
 	pkt := CoordinatorTurnPacket{
-		Batch: sanitizePacketBatch(in.Batch), OpenCards: filterPublicOpenCards(in.OpenCards), IntakeBriefs: briefs, Journal: boundJournalContext(in.Journal, MaxChiefJournalPacketBytes), Friction: boundFrictionContext(in.Friction, MaxChiefFrictionPacketBytes), Safety: safety,
+		Batch: sanitizePacketBatch(in.Batch), OpenCards: filterPublicOpenCards(in.OpenCards), PendingDecisions: pendingDecs, IntakeBriefs: briefs, Journal: boundJournalContext(in.Journal, MaxChiefJournalPacketBytes), Friction: boundFrictionContext(in.Friction, MaxChiefFrictionPacketBytes), Safety: safety,
 		Schedule:       ChiefScheduleProjection{Compatible: nonNilSlice(slices.Clone(in.Schedule.Compatible)), Waiting: nonNilSlice(slices.Clone(in.Schedule.Waiting)), Active: nonNilSlice(slices.Clone(in.Schedule.Active))},
 		SessionHandoff: truncateUTF8Bytes(handoff, MaxChiefCompactionBytes), Instruction: truncateUTF8Bytes(strings.TrimSpace(in.Instruction), MaxChiefOperatorInstructionBytes), Ephemeral: in.EphemeralIntake,
 	}
@@ -110,7 +113,10 @@ func shrinkPacketStage(pkt *CoordinatorTurnPacket, stage int) bool {
 	case 1:
 		return halveSlice(&pkt.Schedule.Waiting, 0)
 	case 2:
-		return halveSlice(&pkt.OpenCards, 0)
+		if halveSlice(&pkt.OpenCards, 0) {
+			return true
+		}
+		return halveSlice(&pkt.PendingDecisions, 0)
 	case 3:
 		if len(pkt.IntakeBriefs) > 1 {
 			pkt.IntakeBriefs = pkt.IntakeBriefs[:len(pkt.IntakeBriefs)-1]
@@ -283,7 +289,7 @@ func BuildChiefPromptForLocale(packetJSON []byte, ephemeralIntake bool, locale s
 		"%s\n%s\n%s\nReturn a single ```vrn-actions JSON block: {\"turn_summary\":\"...\",\"silent\":false,\"action_cards\":[...],\"journal_note\":\"optional <=%d char note\"}.\n"+
 			"Set \"silent\":true and \"action_cards\":[] if no operator action is needed.\n"+
 			"%s\n"+
-			"NEVER emit LLM confidence percentages. High risk or escalation_l3 MUST include non-empty \"foil\" and a verifiable reference (VRN-N, dispatch:ID, intake:ID, claim:ID, commit:SHA) in \"rationale\" (JSON array of strings, e.g. [\"VRN-1: ...\"]). Any scientific paper citation (arxiv:ID, doi:DOI, openalex:ID) MUST be grounded via `vrn agent research` first.\n\n"+
+			"NEVER emit LLM confidence percentages. Respect safety.control_level (a0=operator only, a1=delegate low-risk A1, a2=delegate A1+A2, a4=delegate A1+A2+A4 veto merge; A3 is ALWAYS operator-only). High risk or escalation_a3 MUST include non-empty \"foil\" and a verifiable reference (VRN-N, dispatch:ID, intake:ID, claim:ID, commit:SHA) in \"rationale\" (JSON array of strings, e.g. [\"VRN-1: ...\"]). Any scientific paper citation (arxiv:ID, doi:DOI, openalex:ID) MUST be grounded via `vrn agent research` first.\n\n"+
 			"CoordinatorTurnPacket:\n```json\n%s\n```\n",
 		mode, scope, langGuidance, MaxChiefJournalNoteRunes, instructions, string(packetJSON),
 	)

@@ -148,7 +148,7 @@ SELECT jsonb_build_object(
  ) x),'[]'::jsonb),
  'letters',COALESCE((SELECT jsonb_agg(to_jsonb(x) ORDER BY x.id DESC) FROM (
    SELECT l.*,m.account='maildir' AS imported,mt.task_id AS task,coalesce(ls.canonical,m.thread_key) AS thread,m.external_id AS external,r.parent_id AS parent,
-          q.options,q.answer,q.answered_at,
+          q.options,q.answer,q.answered_at,q.recommended_option,q.recommend_reason,q.answered_by,
           (SELECT jsonb_agg(jsonb_build_object(
             'task',qi.task_id,'option',qi.option_value,'reason',qi.reason)
             ORDER BY qi.task_id,qi.option_value)
