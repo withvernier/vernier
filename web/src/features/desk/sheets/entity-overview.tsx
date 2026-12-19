@@ -156,7 +156,7 @@ function GroupChildrenList({
         const { cleanTitle } = parsePriorityPrefix(child.title);
         return (
           <button
-            key={child.id}
+            key={child.code}
             type="button"
             data-group-child={child.code}
             onClick={() => onOpenRelatedTask(child.code)}
@@ -316,7 +316,7 @@ export function EntityOverview({
             ))}
           {entity.kind === "group" ? (
             <GroupSummaryCard
-              key={entity.id}
+              key={entity.code}
               entity={entity}
               allEntities={allEntities}
               onOpenRelatedTask={onOpenRelatedTask}

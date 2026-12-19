@@ -8,7 +8,8 @@ import {
   type RealityGraph,
 } from "@/lib/reality-graph";
 import { computeEntityProgress, type StreamEntity } from "@/lib/stream-items";
-import { useScrollFadeRef } from "@/lib/use-scroll-fade";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
+import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import {
   PlanAffectedScope,
   PlanCriteria,
@@ -43,7 +44,9 @@ export const SpecSheet = React.memo(function SpecSheet({
   onCloseSheet,
 }: SpecSheetProps) {
   const containerRef = React.useRef<HTMLDivElement>(null);
-  const specScrollRef = useScrollFadeRef<HTMLDivElement>("y", { fadeSize: 26 });
+  const specScrollElRef = React.useRef<HTMLDivElement | null>(null);
+  const specScrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 26 }, specScrollElRef);
+  usePreserveSheetScroll(`spec:${entity.code}`, specScrollElRef);
   const deskNav = useDeskNav();
   const progress = computeEntityProgress(entity, allEntities);
   const proposalFile =
@@ -78,7 +81,7 @@ export const SpecSheet = React.memo(function SpecSheet({
         ref={specScrollRef}
         className="@container min-h-0 flex-1 overflow-y-auto px-6 py-5 pb-6"
       >
-        <div ref={containerRef} className="mx-auto max-w-[660px] space-y-5">
+        <div ref={containerRef} className="mx-auto max-w-[760px] space-y-5">
           <PlanMergeWarnings warnings={entity.taskItem?.mergeCheckWarnings} />
 
           <PlanCriteria entity={entity} progress={progress} />

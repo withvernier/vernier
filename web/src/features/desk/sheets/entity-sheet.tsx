@@ -179,7 +179,7 @@ export const EntitySheet = React.memo(function EntitySheet(
         ref={sheet.bodyScrollRef}
         className="@container min-h-0 flex-1 overflow-y-auto px-3.5 py-4 pb-6 sm:px-5"
       >
-        <div ref={sheet.readerRef} className="mx-auto max-w-[660px] space-y-5">
+        <div ref={sheet.readerRef} className="mx-auto max-w-[760px] space-y-5">
           <EntityOverviewWithPassport
             props={props}
             sheet={sheet}
@@ -244,7 +244,7 @@ export const EntitySheet = React.memo(function EntitySheet(
           data-entity-plan-merge-warnings="true"
           className="shrink-0 max-h-48 overflow-y-auto border-t border-border-subtle px-3.5 py-2.5 sm:px-5"
         >
-          <div className="mx-auto max-w-[660px]">
+          <div className="mx-auto max-w-[760px]">
             <PlanMergeWarnings warnings={mergeCheckWarnings} />
           </div>
         </div>

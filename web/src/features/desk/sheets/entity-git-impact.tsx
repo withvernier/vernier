@@ -92,7 +92,7 @@ export function EntityGitImpact({
         onOpenRelatedTask={onOpenRelatedTask}
       />
       <ImpactLinks
-        key={entity.id}
+        key={entity.code}
         effectiveC4={effectiveC4}
         effectiveSpecs={effectiveSpecs}
         effectiveAdrs={effectiveAdrs}

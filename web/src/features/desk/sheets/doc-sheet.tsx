@@ -7,7 +7,8 @@ import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { InteractiveC4Map } from "@/features/desk/c4-node-sheet";
 import { type RealityGraph } from "@/lib/reality-graph";
-import { useScrollFadeRef } from "@/lib/use-scroll-fade";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
+import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import { normalizeSpecSlug, useDeskNav } from "@/lib/nav-graph";
 import { humanDocStatusMeta } from "./sheet-labels";
 import { useIndexedDoc } from "./use-indexed-doc";
@@ -267,7 +268,8 @@ export const DocSheet = React.memo(function DocSheet({
   onDisputeQuote,
 }: DocSheetProps) {
   const containerRef = React.useRef<HTMLDivElement>(null);
-  const docScrollRef = useScrollFadeRef<HTMLDivElement>("y", { fadeSize: 26 });
+  const docScrollElRef = React.useRef<HTMLDivElement | null>(null);
+  const docScrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 26 }, docScrollElRef);
   const deskNav = useDeskNav();
   const drift = useDocDrift(onReportDrift);
   const {
@@ -277,6 +279,8 @@ export const DocSheet = React.memo(function DocSheet({
     isLoading,
     errorMessage,
   } = useIndexedDoc({ doc, query: missingDocQuery, isLive });
+  const docScrollKey = `doc:${(activeDoc?.code ?? displayQuery).toLowerCase()}`;
+  usePreserveSheetScroll(docScrollKey, docScrollElRef, { disabled: !activeDoc });
 
   const passport = React.useMemo(
     () => buildDocPassport(activeDoc, graph, isIndexedFallback),
@@ -319,7 +323,7 @@ export const DocSheet = React.memo(function DocSheet({
         ref={docScrollRef}
         className="@container min-h-0 flex-1 overflow-y-auto px-6 py-5 pb-6"
       >
-        <div ref={containerRef} className="mx-auto max-w-[660px] space-y-5">
+        <div ref={containerRef} className="mx-auto max-w-[760px] space-y-5">
           {drift.driftOpen && onReportDrift && (
             <DocDriftForm activeDoc={activeDoc} drift={drift} />
           )}
