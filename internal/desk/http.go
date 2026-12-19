@@ -409,7 +409,7 @@ func (a *App) Handler(host string) http.Handler {
 	a.ensureAuth()
 	r := chi.NewRouter()
 	r.Use(a.securityMiddleware(host))
-	r.Use(longRunningWriteDeadlineMiddleware)
+	r.Use(a.longRunningWriteDeadlineMiddleware)
 	featureMux := http.NewServeMux()
 	r.Use(featureMuxDispatchMiddleware(featureMux))
 

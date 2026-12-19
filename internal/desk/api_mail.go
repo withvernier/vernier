@@ -162,7 +162,11 @@ func (a *App) registerMailCoreAPI(api huma.API, host string) {
 				return nil, mapAPIError(err)
 			}
 		}
-		state, err := annotatePlanMergeWarnings(state, a.repos)
+		state, err := a.coordinatorEngine().annotateTaskPriorities(state)
+		if err != nil {
+			return nil, mapAPIError(err)
+		}
+		state, err = annotatePlanMergeWarnings(state, a.repos)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}

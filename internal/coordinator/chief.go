@@ -168,10 +168,14 @@ func ValidCardKind(kind string) bool {
 
 // ChiefTurnTimeout selects 5m for interactive/deep-analysis operator turns vs 90s for background SSE batches.
 func ChiefTurnTimeout(batch CoalescedBatch, instruction string) time.Duration {
+	return (CoordinatorConfig{}).ChiefTurnTimeout(batch, instruction)
+}
+
+func (cfg CoordinatorConfig) ChiefTurnTimeout(batch CoalescedBatch, instruction string) time.Duration {
 	if batch.HasOperatorMsg || strings.TrimSpace(instruction) != "" || slices.Contains(batch.TriggerKinds, "operator_message") {
-		return DefaultChiefDeepAnalysisTimeout
+		return cfg.ChiefDeepExecutionTimeout()
 	}
-	return DefaultChiefTurnTimeout
+	return cfg.ChiefExecutionTimeout()
 }
 func ExtractVerifiableRefs(lines []string) (out []string) {
 	for _, s := range lines {

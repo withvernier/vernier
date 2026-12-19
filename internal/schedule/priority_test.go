@@ -367,3 +367,27 @@ func TestSelectPartsOrderingDemandFinalBonusAndWaiting(t *testing.T) {
 		}
 	})
 }
+
+func TestExplicitPrioritySelectsOnlyCompatibleParts(t *testing.T) {
+	tasks := []Task{
+		{Number: 1, Title: "P0 · legacy", State: "results_due", Verdict: "approve"},
+		{Number: 2, Title: "P3 · override", Priority: "P0", State: "results_due", Verdict: "approve"},
+		{Number: 3, Title: "P1 · independent", State: "results_due", Verdict: "approve"},
+	}
+	tasks[0].Priority = "P3"
+	for i := range tasks {
+		tasks[i].Repo = "r1"
+		path := "shared.go"
+		if i == 2 {
+			path = "other.go"
+		}
+		tasks[i].Parts = []PartSpec{{Key: "R1", State: "missing", Paths: []string{path}}}
+	}
+	report := Build(t.Context(), Snapshot{Tasks: tasks}, "", Options{})
+	if report.Failure != nil || len(report.Compatible) != 2 || report.Compatible[0].Task != "VRN-2" || report.Compatible[1].Task != "VRN-3" {
+		t.Fatalf("unexpected compatible parts: %+v", report)
+	}
+	if len(report.Waiting) != 1 || report.Waiting[0].Task != "VRN-1" {
+		t.Fatalf("path conflict admission changed: %+v", report.Waiting)
+	}
+}

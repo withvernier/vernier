@@ -510,3 +510,34 @@ func TestEventCoalescerAsyncTimersDeterministicSynctest(t *testing.T) {
 		t.Fatalf("unexpected P1 tighten result: early=%v got=%v batch=%+v", earlyP1, gotP1, p1Batch)
 	}
 }
+
+func TestCoalescerAppliesSavedWindowToNextBatch(t *testing.T) {
+	now := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	c := NewEventCoalescer(CoalescerConfig{Now: func() time.Time { return now }})
+	checkDeadline := func(wait time.Duration) {
+		t.Helper()
+		deadline, exists := c.NextDeadline()
+		if !exists || !deadline.Equal(now.Add(wait)) {
+			t.Fatalf("deadline=%v exists=%t, want %v", deadline, exists, now.Add(wait))
+		}
+	}
+	c.SetCoalesceWindow(500 * time.Millisecond)
+	c.Push(CoalescerEvent{Kind: "decision"})
+	checkDeadline(500 * time.Millisecond)
+	c.SetCoalesceWindow(10 * time.Second)
+	checkDeadline(500 * time.Millisecond)
+	if _, ok := c.ForceFlush(t.Context()); !ok {
+		t.Fatal("expected pending batch")
+	}
+	c.Push(CoalescerEvent{Kind: "decision"})
+	checkDeadline(10 * time.Second)
+	c.Push(CoalescerEvent{Kind: "critical"})
+	checkDeadline(time.Second)
+	if !c.Push(CoalescerEvent{Kind: "operator_message"}) {
+		t.Fatal("P0 did not request immediate flush")
+	}
+	checkDeadline(0)
+	if batch, ok := c.FlushDue(t.Context()); !ok || batch.Priority != PriorityP0 {
+		t.Fatalf("expected immediate P0 batch, got %+v (%t)", batch, ok)
+	}
+}

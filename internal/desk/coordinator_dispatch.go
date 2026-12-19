@@ -99,7 +99,7 @@ func buildPendingDispatchParams(t schedule.Task, part schedule.Part, profileID, 
 	}
 	return dbgen.CoordinatorUpsertPendingDispatchParams{
 		TaskID: taskID, TaskKey: part.Task, TaskTitle: part.Title, PartKey: part.Part,
-		PlanVersion: part.Plan, Repo: part.Repo, Priority: int32(schedule.Priority(part.Title)),
+		PlanVersion: part.Plan, Repo: part.Repo, Priority: int32(part.PriorityTier()),
 		ProfileID: profileID, BaseRef: baseRef, StackBasePart: sbPart, StackBaseBranch: sbBranch,
 		StackBaseSha: sbSHA, TriggerEvent: triggerKind, TriggerRev: rev, Paths: pathsJSON,
 	}
@@ -181,7 +181,7 @@ func (c *deskCoordinator) isPartRetryCapReached(ctx context.Context, q *dbgen.Qu
 	failed, err := q.CoordinatorCountFailedForPlan(ctx, dbgen.CoordinatorCountFailedForPlanParams{
 		TaskKey: taskKey, PartKey: partKey, PlanVersion: planVersion,
 	})
-	return failed >= coordinatorPartRetryCap, err
+	return int(failed) >= c.executionConfig().EffectivePartRetryCap(), err
 }
 
 func isUnsubmittedPartState(state string) bool {

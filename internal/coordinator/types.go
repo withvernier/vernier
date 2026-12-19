@@ -84,6 +84,9 @@ type RunnersConfig struct {
 
 // ProjectOverride overrides global coordinator settings for one project key.
 type ProjectOverride struct {
+	ExecutionLimits `koanf:",squash" yaml:",inline"`
+	TaskPriorities  map[string]string `koanf:"task_priorities" yaml:"task_priorities,omitempty" json:"task_priorities,omitempty"`
+
 	Mode           string `koanf:"mode" yaml:"mode,omitempty" json:"mode,omitempty"`
 	MaxParallel    *int   `koanf:"max_parallel" yaml:"max_parallel,omitempty" json:"max_parallel,omitempty"`
 	WaveBudget     *int   `koanf:"wave_budget" yaml:"wave_budget,omitempty" json:"wave_budget,omitempty"`
@@ -94,6 +97,9 @@ type ProjectOverride struct {
 
 // CoordinatorConfig mirrors ~/.vernier/coordinator.yaml.
 type CoordinatorConfig struct {
+	ExecutionLimits `koanf:",squash" yaml:",inline"`
+	TaskPriorities  map[string]string `koanf:"-" yaml:"-" json:"-"`
+
 	Mode           string                     `koanf:"mode" yaml:"mode" json:"mode"`
 	MaxParallel    int                        `koanf:"max_parallel" yaml:"max_parallel" json:"max_parallel"`
 	WaveBudget     int                        `koanf:"wave_budget" yaml:"wave_budget" json:"wave_budget"`
@@ -251,6 +257,9 @@ func DefaultRunnersConfig() RunnersConfig {
 
 // ValidateCoordinatorConfig validates field bounds and duration syntax.
 func ValidateCoordinatorConfig(cfg CoordinatorConfig) error {
+	if err := cfg.ExecutionLimits.validate(); err != nil {
+		return err
+	}
 	if !ValidMode(cfg.Mode) {
 		return fmt.Errorf("invalid coordinator mode %q (allowed: suggest, armed, paused)", cfg.Mode)
 	}
@@ -285,6 +294,12 @@ func ValidateCoordinatorConfig(cfg CoordinatorConfig) error {
 }
 
 func validateProjectOverride(project string, ov ProjectOverride) error {
+	if err := ov.ExecutionLimits.validate(); err != nil {
+		return fmt.Errorf("project %q: %w", project, err)
+	}
+	if err := validateTaskPriorities(ov.TaskPriorities); err != nil {
+		return fmt.Errorf("project %q: %w", project, err)
+	}
 	if ov.Mode != "" && !ValidMode(ov.Mode) {
 		return fmt.Errorf("project %q: invalid mode %q", project, ov.Mode)
 	}

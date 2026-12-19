@@ -29,6 +29,7 @@ func (c *deskCoordinator) loadScheduleSnapshot(ctx context.Context) (schedule.Sn
 	if activeBranch := c.app.activeBranch(); activeBranch != "" {
 		snap.ActiveBranch = activeBranch
 	}
+	c.applyTaskPriorities(&snap)
 	snap.LoadRepoDerivedPaths(ctx)
 	return snap, nil
 }

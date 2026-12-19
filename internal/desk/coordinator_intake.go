@@ -156,7 +156,7 @@ func (a *App) intakeEngine() *deskIntakeEngine {
 		return v.(*deskIntakeEngine)
 	}
 	actual, _ := appIntakeEngines.LoadOrStore(a, &deskIntakeEngine{
-		app: a, executor: coordinator.ZeroToolCLIExecutor{}, drainCh: make(chan struct{}, 1),
+		app: a, drainCh: make(chan struct{}, 1),
 	})
 	return actual.(*deskIntakeEngine)
 }
@@ -279,8 +279,9 @@ func (e *deskIntakeEngine) drainQueuedJobs(ctx context.Context) {
 				continue
 			}
 			processedAny = true
-			jobCtx, jobCancel := context.WithTimeout(ctx, intakeRecoveryJobTimeout)
-			if _, pErr := e.processJob(jobCtx, job.ID, ""); pErr != nil && !errors.Is(pErr, context.Canceled) {
+			intakeTimeout := e.app.coordinatorEngine().executionConfig().IntakeExecutionTimeout()
+			jobCtx, jobCancel := context.WithTimeout(ctx, intakeJobBudget(intakeTimeout))
+			if _, pErr := e.processJob(jobCtx, job.ID, "", intakeTimeout); pErr != nil && !errors.Is(pErr, context.Canceled) {
 				log.Printf("coordinator intake drain error (job=%d): %v", job.ID, pErr)
 			}
 			jobCancel()
@@ -391,7 +392,7 @@ func (a *App) EnqueueCoordinatorIntake(ctx context.Context, req CoordinatorIntak
 }
 
 func (a *App) ProcessCoordinatorIntakeJob(ctx context.Context, jobID int64) (CoordinatorIntakeJobView, error) {
-	return a.intakeEngine().processJob(ctx, jobID, "")
+	return a.intakeEngine().processSynchronousJob(ctx, jobID, "")
 }
 
 func (e *deskIntakeEngine) enqueue(ctx context.Context, req CoordinatorIntakeEnqueueRequest) (CoordinatorIntakeJobView, error) {
@@ -433,13 +434,20 @@ func (e *deskIntakeEngine) enqueue(ctx context.Context, req CoordinatorIntakeEnq
 	rev, _ := q.GetDeskRev(ctx)
 	e.app.publishEvent(StreamEvent{Rev: rev, Kind: "coordinator_intake", Private: conf == coordinator.IntakeConfidentialityPrivate})
 	if req.Sync {
-		return e.processJob(ctx, row.ID, req.Header)
+		return e.processSynchronousJob(ctx, row.ID, req.Header)
 	}
 	e.notifyDrain()
 	return mapIntakeJobRow(row), nil
 }
 
-func (e *deskIntakeEngine) processJob(ctx context.Context, jobID int64, header string) (CoordinatorIntakeJobView, error) {
+func (e *deskIntakeEngine) processSynchronousJob(ctx context.Context, jobID int64, header string) (CoordinatorIntakeJobView, error) {
+	timeout := e.app.coordinatorEngine().executionConfig().IntakeExecutionTimeout()
+	ctx, cancel := context.WithTimeout(ctx, synchronousIntakeJobBudget(timeout))
+	defer cancel()
+	return e.processJob(ctx, jobID, header, timeout)
+}
+
+func (e *deskIntakeEngine) processJob(ctx context.Context, jobID int64, header string, timeout time.Duration) (CoordinatorIntakeJobView, error) {
 	if e.app.db == nil {
 		return CoordinatorIntakeJobView{}, errors.New("база данных не инициализирована")
 	}
@@ -464,8 +472,11 @@ func (e *deskIntakeEngine) processJob(ctx context.Context, jobID int64, header s
 	e.mu.RLock()
 	exec := e.executor
 	e.mu.RUnlock()
+	if exec == nil {
+		exec = coordinator.ZeroToolCLIExecutor{Timeout: timeout}
+	}
 	spoke := &coordinator.IntakeSpoke{
-		ProfileID: profileID, BaseProfile: baseProf, Executor: exec, Auditor: deskIntakeAuditText,
+		ProfileID: profileID, BaseProfile: baseProf, Executor: exec, Auditor: deskIntakeAuditText, Timeout: timeout,
 		OnProgress: func(pCtx context.Context, status string, chunkCount int) {
 			_, _ = q.CoordinatorIntakeUpdateProgress(pCtx, dbgen.CoordinatorIntakeUpdateProgressParams{ID: row.ID, Status: status, ChunkCount: int32(chunkCount)})
 		},
@@ -476,6 +487,11 @@ func (e *deskIntakeEngine) processJob(ctx context.Context, jobID int64, header s
 		status := coordinator.IntakeStatusFailed
 		if errors.As(runErr, &valErr) {
 			status = coordinator.IntakeStatusFailedValidation
+		}
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), coordinatorRefreshWindow)
+			defer cancel()
+			return e.failJob(persistCtx, q, row.ID, status, runErr.Error())
 		}
 		return e.failJob(ctx, q, row.ID, status, runErr.Error())
 	}

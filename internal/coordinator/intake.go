@@ -375,7 +375,7 @@ func (s *IntakeSpoke) Process(ctx context.Context, input IntakeInput) (IntakeRun
 	}
 	normBody, extracts := strings.ReplaceAll(input.Body, "\r\n", "\n"), make([]ChunkExtract, 0, len(chunks))
 	for _, ch := range chunks {
-		rawOut, err := s.Executor.Execute(ctx, profile, buildIntakeMapPrompt(ch))
+		rawOut, err := s.execute(ctx, profile, buildIntakeMapPrompt(ch))
 		if err != nil {
 			return IntakeRunResult{}, err
 		}
@@ -391,7 +391,7 @@ func (s *IntakeSpoke) Process(ctx context.Context, input IntakeInput) (IntakeRun
 	normIn := IntakeInput{SourceKind: sourceKind, SourceRef: sourceRef, SourceBlobSHA256: blobSHA, Header: input.Header, Body: normBody, Confidentiality: conf}
 	brief := DeterministicReduce(normIn, extracts)
 	if len(chunks) > 1 {
-		rawReduced, err := s.Executor.Execute(ctx, profile, buildIntakeReducePrompt(normIn, brief))
+		rawReduced, err := s.execute(ctx, profile, buildIntakeReducePrompt(normIn, brief))
 		if err != nil {
 			return IntakeRunResult{}, err
 		}
@@ -412,6 +412,15 @@ func (s *IntakeSpoke) Process(ctx context.Context, input IntakeInput) (IntakeRun
 		return IntakeRunResult{}, err
 	}
 	return IntakeRunResult{Brief: brief, ChunkCount: len(chunks), InputDigest: CanonicalIntakeDigest(sourceKind, sourceRef, blobSHA, conf), BriefJSON: briefJSON}, nil
+}
+
+func (s *IntakeSpoke) execute(ctx context.Context, profile RunnerProfile, prompt string) (string, error) {
+	if s.Timeout <= 0 {
+		return s.Executor.Execute(ctx, profile, prompt)
+	}
+	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
+	defer cancel()
+	return s.Executor.Execute(ctx, profile, prompt)
 }
 
 func ParseStrictChunkExtract(raw string, expectedChunkIndex, sourceLen int) (ChunkExtract, error) {

@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 )
 
@@ -322,5 +323,30 @@ func TestZeroToolCLIExecutorRunsIsolatedSubprocess(t *testing.T) {
 	}
 	if ext.Intent != "status_update" || len(ext.Claims) != 1 {
 		t.Fatalf("unexpected extract: %+v", ext)
+	}
+}
+
+func TestIntakeSpokeCancelsModelCallAtConfiguredTimeout(t *testing.T) {
+	const timeout = 20 * time.Millisecond
+	called := false
+	spoke := &IntakeSpoke{
+		ProfileID: "claude", BaseProfile: BuiltinPresets()["claude"], Timeout: timeout,
+		Executor: stubIntakeExecutor{fn: func(ctx context.Context, profile RunnerProfile, _ string) (string, error) {
+			called = true
+			if err := ValidateZeroToolProfile(profile); err != nil {
+				t.Fatal(err)
+			}
+			if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > timeout {
+				t.Fatalf("executor deadline=%v, expected at most %s", deadline, timeout)
+			}
+			<-ctx.Done()
+			return "", ctx.Err()
+		}},
+	}
+	_, err := spoke.Process(t.Context(), IntakeInput{
+		SourceKind: "eml", SourceRef: "timeout-message", SourceBlobSHA256: "source", Body: "One input",
+	})
+	if !called || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("timeout did not reach the model call: called=%t error=%v", called, err)
 	}
 }
