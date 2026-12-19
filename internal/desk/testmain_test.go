@@ -7,7 +7,6 @@ import (
 	"log"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -25,9 +24,12 @@ import (
 )
 
 const (
-	testPGClusterPrefix = "vrn-pgtest-"
-	testPGTemplateProj  = "vrn_tpl_project"
-	testPGTemplateDemo  = "vrn_tpl_demo"
+	testPGClusterPrefix    = "vrn-pgtest-"
+	testPGTemplateProj     = "vrn_tpl_project"
+	testPGTemplateDemo     = "vrn_tpl_demo"
+	sharedPGReadyProjDBBuf = 6
+	sharedPGDropChBuf      = 64
+	sharedPGDropWorkers    = 2
 )
 
 type sharedPGCluster struct {
@@ -56,28 +58,18 @@ var sharedPG *sharedPGCluster
 
 func TestMain(m *testing.M) {
 	flag.Parse()
-	reapStalePGTestClusters("/tmp")
 	// Isolate test git subprocesses from host ~/.gitconfig (e.g. gpgsign, lfs) and disable background auto-backup.
 	_ = os.Setenv("GIT_CONFIG_GLOBAL", "/dev/null")
 	_ = os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
 	_ = os.Setenv("VRN_AUTO_BACKUP", "0")
 
-	if cluster, err := startSharedPGCluster(); err != nil {
-		log.Printf("testmain: shared PG17 unavailable, falling back to per-test PG: %v", err)
-	} else {
-		sharedPG = cluster
-		sigCh := make(chan os.Signal, 2)
-		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-		go func() {
-			sig := <-sigCh
-			stopSharedPGCluster()
-			code := 130
-			if s, ok := sig.(syscall.Signal); ok {
-				code = 128 + int(s)
-			}
-			os.Exit(code)
-		}()
-		defer signal.Stop(sigCh)
+	if !shouldSkipSharedPGBoot(testing.Short(), os.Getenv) {
+		reapStalePGTestClusters("/tmp")
+		if cluster, err := ensureSharedPGCluster(); err != nil {
+			log.Printf("testmain: shared PG17 unavailable, falling back to per-test PG: %v", err)
+		} else if cluster != nil {
+			defer watchSharedPGSignals()()
+		}
 	}
 
 	code := m.Run()
@@ -110,8 +102,8 @@ func startSharedPGCluster() (*sharedPGCluster, error) {
 		trackedFile:  filepath.Join(dir, "tracked-clusters.log"),
 		bgCtx:        bgCtx,
 		bgCancel:     bgCancel,
-		readyProjDBs: make(chan string, 2),
-		dropCh:       make(chan string, 64),
+		readyProjDBs: make(chan string, sharedPGReadyProjDBBuf),
+		dropCh:       make(chan string, sharedPGDropChBuf),
 	}
 	ok := false
 	defer func() {
@@ -148,7 +140,7 @@ func startSharedPGCluster() (*sharedPGCluster, error) {
 }
 
 func (c *sharedPGCluster) startBackgroundWorkers() {
-	c.bgWG.Add(2)
+	c.bgWG.Add(1 + sharedPGDropWorkers)
 	go func() {
 		defer c.bgWG.Done()
 		for {
@@ -166,19 +158,21 @@ func (c *sharedPGCluster) startBackgroundWorkers() {
 			}
 		}
 	}()
-	go func() {
-		defer c.bgWG.Done()
-		for {
-			select {
-			case <-c.bgCtx.Done():
-				return
-			case dbName := <-c.dropCh:
-				dropCtx, cancel := context.WithTimeout(c.bgCtx, 5*time.Second)
-				_ = c.execAdmin(dropCtx, "DROP DATABASE IF EXISTS "+dbName+" WITH (FORCE)")
-				cancel()
+	for range sharedPGDropWorkers {
+		go func() {
+			defer c.bgWG.Done()
+			for {
+				select {
+				case <-c.bgCtx.Done():
+					return
+				case dbName := <-c.dropCh:
+					dropCtx, cancel := context.WithTimeout(c.bgCtx, 5*time.Second)
+					_ = c.execAdmin(dropCtx, "DROP DATABASE IF EXISTS "+dbName+" WITH (FORCE)")
+					cancel()
+				}
 			}
-		}
-	}()
+		}()
+	}
 }
 
 func appendSharedPGConfig(confPath, socketDir string) error {

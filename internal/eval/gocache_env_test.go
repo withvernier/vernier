@@ -1,0 +1,105 @@
+package eval
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestEnsureEvalGoCacheEnvPreservesExplicitValues(t *testing.T) {
+	called := false
+	resolve := func() (string, string) {
+		called = true
+		return "/host/go-build", "/host/mod-cache"
+	}
+
+	in := []string{
+		"PATH=/usr/bin",
+		"GOCACHE=/custom/go-build",
+		"GOMODCACHE=/custom/mod-cache",
+	}
+	got := ensureEvalGoCacheEnvWith(in, resolve)
+	if called {
+		t.Fatal("expected resolver not to be called when GOCACHE and GOMODCACHE are already set")
+	}
+	if !slices.Equal(got, in) {
+		t.Fatalf("got %v, want %v", got, in)
+	}
+}
+
+func TestEnsureEvalGoCacheEnvPopulatesMissingOrEmpty(t *testing.T) {
+	resolve := func() (string, string) {
+		return "/host/go-build", "/host/mod-cache"
+	}
+
+	t.Run("missing both", func(t *testing.T) {
+		in := []string{"PATH=/usr/bin", "HOME=/tmp/home"}
+		got := ensureEvalGoCacheEnvWith(in, resolve)
+		want := []string{
+			"PATH=/usr/bin",
+			"HOME=/tmp/home",
+			"GOCACHE=/host/go-build",
+			"GOMODCACHE=/host/mod-cache",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("empty GOCACHE replaced and explicit GOMODCACHE preserved", func(t *testing.T) {
+		in := []string{
+			"PATH=/usr/bin",
+			"GOCACHE=",
+			"GOMODCACHE=/explicit/mod",
+		}
+		orig := slices.Clone(in)
+		got := ensureEvalGoCacheEnvWith(in, resolve)
+		want := []string{
+			"PATH=/usr/bin",
+			"GOCACHE=/host/go-build",
+			"GOMODCACHE=/explicit/mod",
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		if !slices.Equal(in, orig) {
+			t.Fatalf("input env slice was mutated: got %v, want %v", in, orig)
+		}
+	})
+}
+
+func TestEnsureEvalGoCacheEnvDegradesGracefullyWhenUnavailable(t *testing.T) {
+	in := []string{"PATH=/usr/bin", "HOME=/tmp/home"}
+
+	gotEmpty := ensureEvalGoCacheEnvWith(in, func() (string, string) {
+		return "", ""
+	})
+	if !slices.Equal(gotEmpty, in) {
+		t.Fatalf("empty resolver changed env: got %v, want %v", gotEmpty, in)
+	}
+
+	gotNil := ensureEvalGoCacheEnvWith(in, nil)
+	if !slices.Equal(gotNil, in) {
+		t.Fatalf("nil resolver changed env: got %v, want %v", gotNil, in)
+	}
+}
+
+func TestCleanCommandEnvStripsGitAndPreservesHostGoCache(t *testing.T) {
+	got := cleanCommandEnv([]string{
+		"PATH=/usr/bin",
+		"GIT_DIR=/tmp/repo/.git",
+		"GIT_WORK_TREE=/tmp/repo",
+	})
+	for _, entry := range got {
+		if entry == "GIT_DIR=/tmp/repo/.git" || entry == "GIT_WORK_TREE=/tmp/repo" {
+			t.Fatalf("git override leaked into cleaned env: %v", got)
+		}
+	}
+	_, gcVal, gcFound := lastEnvEntry(got, "GOCACHE")
+	if !gcFound || gcVal == "" {
+		t.Fatalf("expected non-empty GOCACHE in cleaned env, got %v", got)
+	}
+	_, gmVal, gmFound := lastEnvEntry(got, "GOMODCACHE")
+	if !gmFound || gmVal == "" {
+		t.Fatalf("expected non-empty GOMODCACHE in cleaned env, got %v", got)
+	}
+}

@@ -1,7 +1,7 @@
 # Run from the repository root with make -f mk/test.mk test-t0 (or test-t1..test-t3).
 GO ?= go
 
-.PHONY: test-t0 test-t1 test-t2 test-t3 health
+.PHONY: test-t0 test-t1 test-desk-short test-t2 test-t3 health
 
 T0_PACKAGES := ./internal/acceptance ./internal/ctx ./internal/desk/riskpath ./internal/security
 T1_PACKAGES := $(T0_PACKAGES) ./internal/coordinator ./internal/jira ./internal/langast \
@@ -14,6 +14,10 @@ test-t0:
 # T1: the fast unit suite plus selected component packages.
 test-t1:
 	$(GO) test $(T1_PACKAGES)
+
+# Fast Desk tests without booting the shared PostgreSQL 17 cluster.
+test-desk-short:
+	$(GO) test -short ./internal/desk/...
 
 # T2: all Go suites, including Git worktrees and the Desk PostgreSQL harness.
 test-t2:

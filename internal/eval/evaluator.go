@@ -502,7 +502,7 @@ func cleanCommandEnv(base []string) []string {
 			out = append(out, entry)
 		}
 	}
-	return out
+	return ensureEvalGoCacheEnv(out)
 }
 
 type tailBuffer struct {
