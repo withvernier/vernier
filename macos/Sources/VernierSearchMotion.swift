@@ -7,8 +7,7 @@ final class VernierSearchMotion {
     private let reduceMotion: () -> Bool
     private let indicator = CALayer()
     private static let arrival = "search.arrival"
-    // Core Animation always stores a CATransition under this key.
-    private static let detail = "transition"
+    private static let detail = "search.detail"
     private static let travel = "search.travel"
 
     init(reduceMotion: @escaping () -> Bool = { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }) {
@@ -49,21 +48,24 @@ final class VernierSearchMotion {
         window.orderOut(nil)
     }
 
-    func reset(_ preview: NSView) {
-        preview.layer?.removeAnimation(forKey: Self.detail)
+    func reset(_ preview: SearchPreview) {
+        preview.details.layer?.removeAnimation(forKey: Self.detail)
         indicator.removeAnimation(forKey: Self.travel)
         indicator.removeFromSuperlayer()
     }
 
-    func changePreview(_ preview: NSView) {
-        guard let layer = preview.layer else { return }
+    func changePreview(_ preview: SearchPreview) {
+        // Crossfading the entire vibrant column also composites its separator
+        // and background. Only animate the new text, inset from all four edges.
+        guard let layer = preview.details.layer else { return }
         layer.removeAnimation(forKey: Self.detail)
         guard !preview.isHidden, !reduceMotion() else { return }
-        let transition = CATransition()
-        transition.type = .fade
-        transition.duration = 0.12
-        transition.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer.add(transition, forKey: Self.detail)
+        let fade = CABasicAnimation(keyPath: "opacity")
+        fade.fromValue = 0.55
+        fade.toValue = 1
+        fade.duration = 0.12
+        fade.timingFunction = CAMediaTimingFunction(name: .easeOut)
+        layer.add(fade, forKey: Self.detail)
     }
 
     func highlight(_ rect: CGRect, in table: NSTableView) {

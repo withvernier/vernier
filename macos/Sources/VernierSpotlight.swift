@@ -88,10 +88,10 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
     let preview = SearchPreview(frame: .zero)
     private let headerRule = NSBox()
     private let footerRule = NSBox()
-    private let footer = NSTextField(labelWithString: "")
+    let footer = SearchHints(frame: .zero)
+    let columnRule = NSBox()
     private let project = NSTextField(labelWithString: "")
-    private var instructions = ""
-    private let escape = NSTextField(labelWithString: "Esc")
+    private let escape = SearchKeycap("Esc")
     private let clear = NSButton()
     private enum Entry { case group(String), item(Int) }
     private var entries: [Entry] = []
@@ -102,7 +102,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
     private var topLeft: NSPoint?
     private let glass = SearchBackdrop()
     private let lens = NSImageView()
-    private let scroll = NSScrollView()
+    let scroll = NSScrollView()
     private let table = SearchTable()
     private let divider = NSBox()
     private let notice = NSTextField(labelWithString: "")
@@ -118,6 +118,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
     private(set) var rows: [SpotlightItem] = []
     private(set) var currentIndex = -1
     static let barHeight: CGFloat = 88
+    static let resultHeight: CGFloat = 45
 
     override init() {
         super.init()
@@ -131,7 +132,6 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         panel.becomesKeyOnlyIfNeeded = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
         panel.contentView = glass
-        preview.wantsLayer = true
         table.wantsLayer = true
         lens.image = makeMenuSymbol("magnifyingglass", pointSize: 16, weight: .regular)
         lens.contentTintColor = .secondaryLabelColor
@@ -152,11 +152,10 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         configureList()
         headerRule.boxType = .separator
         footerRule.boxType = .separator
-        for field in [footer, project, escape] {
-            field.font = .systemFont(ofSize: 11)
-            field.textColor = .secondaryLabelColor
-            field.lineBreakMode = .byTruncatingTail
-        }
+        columnRule.boxType = .separator
+        project.font = .systemFont(ofSize: 11)
+        project.textColor = .secondaryLabelColor
+        project.lineBreakMode = .byTruncatingTail
         project.alignment = .right
         clear.isBordered = false
         clear.image = makeMenuSymbol("xmark.circle.fill")
@@ -175,7 +174,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
             self?.movePanel(to: point, screen: screen)
         }
         for view in [lens, dragArea, input, spinner, tabs, divider, notice, scroll, preview,
-                     headerRule, footerRule, footer, project, escape, clear] as [NSView] {
+                     headerRule, footerRule, columnRule, footer, project, escape, clear] as [NSView] {
             glass.addSubview(view)
         }
     }
@@ -186,7 +185,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         scroll.autohidesScrollers = true
         table.headerView = nil
         table.backgroundColor = .clear
-        table.rowHeight = 42
+        table.rowHeight = Self.resultHeight
         table.intercellSpacing = .zero
         table.selectionHighlightStyle = .regular
         table.style = .plain
@@ -220,7 +219,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         input.placeholderString = labels.placeholder
         input.setAccessibilityLabel([text.placeholder, source?.projectName].compactMap { $0 }.joined(separator: " · "))
         project.stringValue = source?.projectName ?? "Vernier"
-        instructions = labels.footer
+        footer.configure(labels)
         clear.setAccessibilityLabel(labels.clear)
         input.stringValue = ""
         tabs.configure(text.tabs)
@@ -359,11 +358,13 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
 
     private func select(_ index: Int, reveal: Bool = true) {
         guard rows.indices.contains(index), !selecting else { return }
-        if currentIndex != -1 && currentIndex != index { motion.changePreview(preview) }
+        let changing = currentIndex != -1 && currentIndex != index
         currentIndex = index
         let position = positions[index]
         table.selectRowIndexes(IndexSet(integer: position), byExtendingSelection: false)
         preview.show(rows[index])
+        footer.update(rows[index])
+        if changing { motion.changePreview(preview) }
         if reveal { table.scrollRowToVisible(index == 0 ? 0 : position) }
         motion.highlight(table.rect(ofRow: position), in: table)
     }
@@ -395,7 +396,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
 
     static func frame(in screen: NSRect, topLeft: NSPoint? = nil) -> NSRect {
         let width = min(900, (screen.width * 0.9).rounded())
-        let height = min(586, (screen.height * 0.8).rounded())
+        let height = min(542 + SearchHints.height(for: width), (screen.height * 0.8).rounded())
         let x = topLeft?.x ?? (screen.midX - width / 2)
         let top = topLeft?.y ?? (screen.maxY - min(170, screen.height * 0.10))
         return NSRect(x: min(max(x.rounded(), screen.minX), screen.maxX - width),
@@ -428,7 +429,12 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         clear.isHidden = input.stringValue.isEmpty
         layoutPanel()
         table.reloadData()
-        if rows.isEmpty { preview.show(nil) } else { select(0) }
+        if rows.isEmpty {
+            preview.show(nil)
+            footer.update(nil)
+        } else {
+            select(0)
+        }
     }
 
     private func layoutPanel() {
@@ -439,28 +445,35 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         let w = rect.width, y = rect.height - Self.barHeight
         dragArea.frame = NSRect(x: 0, y: y + 42, width: w, height: 46)
         lens.frame = NSRect(x: 17, y: y + 55, width: 20, height: 20)
-        input.frame = NSRect(x: 46, y: y + 53, width: max(0, w - 147), height: 23)
-        spinner.frame = NSRect(x: w - 95, y: y + 57, width: 16, height: 16)
-        clear.frame = NSRect(x: w - 72, y: y + 54, width: 22, height: 22)
-        escape.frame = NSRect(x: w - 40, y: y + 57, width: 30, height: 16)
+        let cap = escape.intrinsicContentSize
+        escape.frame = NSRect(x: w - cap.width - 16, y: y + 55, width: cap.width, height: cap.height)
+        project.isHidden = w < 640
+        let projectWidth = project.isHidden ? 0 : min(142, ceil(project.intrinsicContentSize.width) + 10)
+        project.frame = NSRect(x: escape.frame.minX - projectWidth - 12, y: y + 57, width: projectWidth, height: 16)
+        let end = project.frame.minX
+        input.frame = NSRect(x: 46, y: y + 53, width: max(0, end - 97), height: 23)
+        spinner.frame = NSRect(x: end - 46, y: y + 57, width: 16, height: 16)
+        clear.frame = NSRect(x: end - 26, y: y + 54, width: 22, height: 22)
         headerRule.frame = NSRect(x: 0, y: y + 42, width: w, height: 1)
         tabs.frame = NSRect(x: 14, y: y + 8, width: max(0, w - 28), height: 26)
         divider.frame = NSRect(x: 0, y: y, width: w, height: 1)
         let side: CGFloat = w >= 740 ? min(320, floor(w * 0.36)) : 0
         let listWidth = w - side
-        preview.isHidden = side == 0 || rows.isEmpty
-        preview.frame = NSRect(x: listWidth, y: 36, width: side, height: max(0, y - 36))
+        let footerHeight = SearchHints.height(for: w)
+        footer.frame = NSRect(x: 0, y: 0, width: w, height: footerHeight)
+        footerRule.frame = NSRect(x: 0, y: footerHeight, width: w, height: 1)
         notice.isHidden = notice.stringValue.isEmpty
-        let bottom: CGFloat = notice.isHidden ? 36 : 66
-        notice.frame = NSRect(x: 18, y: rows.isEmpty ? y - 53 : 42, width: max(0, listWidth - 36), height: 20)
-        scroll.frame = NSRect(x: 8, y: bottom + 7, width: max(0, listWidth - 16), height: max(0, y - bottom - 14))
+        let bottom = footerHeight + 1 + (notice.isHidden ? 0 : 30)
+        let height = max(0, y - bottom)
+        notice.frame = NSRect(x: 18, y: rows.isEmpty ? y - 53 : footerHeight + 5,
+                              width: max(0, w - 36), height: 20)
         scroll.isHidden = rows.isEmpty
+        scroll.frame = NSRect(x: 8, y: bottom, width: max(0, listWidth - 16), height: height)
         table.tableColumns.first?.width = scroll.contentSize.width
-        footerRule.frame = NSRect(x: 0, y: 35, width: w, height: 1)
-        project.isHidden = w < 600
-        footer.stringValue = w < 520 ? instructions.replacingOccurrences(of: "     ·     ", with: "   ") : instructions
-        project.frame = NSRect(x: w - 156, y: 9, width: 140, height: 16)
-        footer.frame = NSRect(x: 16, y: 9, width: max(0, w - (project.isHidden ? 32 : 180)), height: 16)
+        preview.isHidden = side == 0 || rows.isEmpty
+        preview.frame = NSRect(x: listWidth, y: bottom, width: side, height: height)
+        columnRule.isHidden = preview.isHidden
+        columnRule.frame = NSRect(x: listWidth - 1, y: bottom, width: 1, height: height)
         panel.invalidateShadow()
     }
 
@@ -468,8 +481,8 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
 
     func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
         switch entries[row] {
-        case .group: return 30
-        case .item(let index): return rows[index].detail.isEmpty ? 36 : 50
+        case .group: return 31
+        case .item: return Self.resultHeight
         }
     }
 

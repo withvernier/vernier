@@ -28,8 +28,8 @@ private final class Fixture: SpotlightSource {
         if query == "old" { return await withCheckedContinuation { deferred = $0 } }
         if query == "offline" { return nil }
         return SpotlightResults(items: [
-            SpotlightItem(id: "1", title: query.isEmpty ? "Suggestions" : query, detail: "Sample", kind: "task"),
-            SpotlightItem(id: "2", title: "Documentation", detail: "README", kind: "doc"),
+            SpotlightItem(id: "1", title: query.isEmpty ? "Suggestions" : query, detail: "", kind: "task", action: "Открыть задачу"),
+            SpotlightItem(id: "2", title: "Documentation", detail: "README", kind: "doc", action: "Открыть документ"),
         ], error: false)
     }
 
@@ -108,6 +108,7 @@ struct SpotlightTests {
         try await testScript()
         try testBackdrop()
         try testMotion()
+        try await testSearchAlignment()
         try testNativeMenu()
     }
 
@@ -155,11 +156,11 @@ struct SpotlightTests {
         normal.highlight(last, in: table)
         try XCTAssertTrue(!normal.isMoving && normal.selectionFrame == last.insetBy(dx: 1, dy: 1))
         normal.changePreview(ui.preview)
-        try XCTAssertTrue(ui.preview.layer?.animation(forKey: "transition") != nil)
+        try XCTAssertTrue(ui.preview.details.layer?.animation(forKey: "search.detail") != nil)
         normal.reset(ui.preview)
         normal.close(panel, selecting: false)
         try XCTAssertTrue(panel.animationBehavior == .utilityWindow && !panel.isVisible)
-        try XCTAssertTrue(ui.preview.layer?.animation(forKey: "transition") == nil)
+        try XCTAssertTrue(ui.preview.details.layer?.animation(forKey: "search.detail") == nil)
         normal.present(panel)
         normal.close(panel, selecting: true)
         try XCTAssertTrue(panel.animationBehavior == .none)
@@ -169,10 +170,78 @@ struct SpotlightTests {
         reduced.highlight(next, in: table)
         try XCTAssertTrue(!reduced.isMoving && reduced.selectionFrame == next.insetBy(dx: 1, dy: 1))
         reduced.changePreview(ui.preview)
-        try XCTAssertTrue(ui.preview.layer?.animation(forKey: "transition") == nil)
+        try XCTAssertTrue(ui.preview.details.layer?.animation(forKey: "search.detail") == nil)
         reduced.close(panel, selecting: false)
         try XCTAssertTrue(panel.animationBehavior == .none)
         print("PASS Motion timings, immediate target, long jumps, cancellation and Reduce Motion")
+    }
+
+    @MainActor
+    private static func testSearchAlignment() async throws {
+        let ui = VernierSpotlight()
+        defer { ui.dismiss() }
+        let source = Fixture()
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        for appearance in [NSAppearance.Name.aqua, .darkAqua] {
+            ui.panel.appearance = NSAppearance(named: appearance)
+            ui.prepare(source: source, screen: screen)
+            try await waitFor { ui.rows.count == 2 }
+            let root = ui.panel.contentView!
+            root.layoutSubtreeIfNeeded()
+            guard let list = ui.scroll.documentView as? NSTableView else {
+                throw SpotlightFailure(description: "Missing search list")
+            }
+            try XCTAssertTrue(list.rect(ofRow: 0).height == list.rect(ofRow: 1).height)
+            try XCTAssertTrue(ui.scroll.frame.minY == ui.preview.frame.minY && ui.scroll.frame.maxY == ui.preview.frame.maxY)
+            try XCTAssertTrue(ui.columnRule.superview === root && ui.columnRule.frame.height == ui.scroll.frame.height)
+            try XCTAssertTrue(ui.preview.details.frame.minX > 0 && ui.preview.details.frame.minY > 0)
+            let edge = ui.columnRule.frame
+            let before = try dividerPixel(root, edge)
+            for _ in 0..<3 {
+                ui.move(1)
+                root.layoutSubtreeIfNeeded()
+                try XCTAssertTrue(ui.columnRule.frame == edge)
+                try XCTAssertTrue(ui.columnRule.layer?.animationKeys()?.isEmpty != false)
+                try XCTAssertTrue(ui.preview.layer?.animation(forKey: "transition") == nil)
+                try XCTAssertTrue(ui.footer.action.caption.stringValue == ui.preview.item?.action)
+                let after = try dividerPixel(root, edge)
+                try XCTAssertTrue(abs(after - before) < 0.02)
+            }
+            try XCTAssertTrue(ui.footer.action.caption.stringValue == "Открыть документ")
+            ui.dismiss()
+        }
+        let hints = ui.footer
+        for width: CGFloat in [351, 700, 900] {
+            hints.frame.size = NSSize(width: width, height: SearchHints.height(for: width))
+            for locale in VernierL10n.supportedLocales {
+                hints.configure(SearchInstructions(locale))
+                hints.update(SpotlightItem(id: "3", title: "Run", detail: "", kind: "command", action: "Выполнить команду"))
+                hints.layoutSubtreeIfNeeded()
+                if locale == "ru" { try XCTAssertTrue(hints.action.caption.stringValue == "Выполнить команду") }
+                let groups = [hints.navigation, hints.filters, hints.close, hints.action]
+                try XCTAssertTrue(groups.flatMap { $0.keys.map(\.key) } == ["↑", "↓", "Tab", "⇧Tab", "Esc", "↩"])
+                for (i, hint) in groups.enumerated() {
+                    try XCTAssertTrue(hints.bounds.contains(hint.frame))
+                    try XCTAssertTrue(groups.prefix(i).allSatisfy { !$0.frame.intersects(hint.frame) })
+                    try XCTAssertTrue(hint.keys.allSatisfy { hint.bounds.contains($0.frame) })
+                    try XCTAssertTrue(hint.caption.frame.width >= ceil(hint.caption.intrinsicContentSize.width))
+                }
+            }
+        }
+        print("PASS Equal search rows, stable separator pixels, full keyboard labels across themes and locales")
+    }
+
+    @MainActor
+    private static func dividerPixel(_ view: NSView, _ divider: CGRect) throws -> CGFloat {
+        guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
+            throw SpotlightFailure(description: "Missing search bitmap")
+        }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let x = Int(divider.midX * CGFloat(bitmap.pixelsWide) / view.bounds.width)
+        guard let sample = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB) else {
+            throw SpotlightFailure(description: "Missing separator sample")
+        }
+        return sample.brightnessComponent
     }
 
     @MainActor

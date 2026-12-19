@@ -104,20 +104,17 @@ final class SearchFilters: NSControl {
 }
 
 final class SearchPreview: NSView {
-    private let edge = NSBox()
+    let details = NSView()
     private let kind = label(11, .medium, secondary: true)
-    private let action = label(11, .regular, secondary: true)
-    private let shortcut = label(11, .medium, secondary: true)
     private let scroll = NSScrollView()
     private let content = NSTextField(wrappingLabelWithString: "")
     private let body = NSView()
-    private let line = NSBox()
     private(set) var item: SpotlightItem?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
-        edge.boxType = .separator
-        line.boxType = .separator
+        details.wantsLayer = true
+        addSubview(details)
         scroll.drawsBackground = false
         scroll.hasVerticalScroller = true
         scroll.autohidesScrollers = true
@@ -125,7 +122,8 @@ final class SearchPreview: NSView {
         body.addSubview(content)
         content.maximumNumberOfLines = 0
         content.lineBreakMode = .byWordWrapping
-        for view in [edge, kind, scroll, line, action, shortcut] as [NSView] { addSubview(view) }
+        details.addSubview(kind)
+        details.addSubview(scroll)
     }
 
     required init?(coder: NSCoder) { nil }
@@ -139,8 +137,6 @@ final class SearchPreview: NSView {
         self.item = item
         kind.stringValue = [item?.kindLabel, item?.status].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "   ·   ")
         kind.textColor = item?.stale == true ? .systemOrange : .secondaryLabelColor
-        action.stringValue = item?.action.map { "↵   " + $0 } ?? ""
-        shortcut.stringValue = item?.shortcut ?? ""
         let text = NSMutableAttributedString()
         func append(_ value: String?, _ font: NSFont, _ color: NSColor) {
             guard let value, !value.isEmpty else { return }
@@ -170,12 +166,10 @@ final class SearchPreview: NSView {
         super.layout()
         let width = bounds.width, height = bounds.height
         guard width >= 100, height >= 90 else { return }
-        edge.frame = NSRect(x: 0, y: 0, width: 1, height: height)
-        kind.frame = NSRect(x: 16, y: height - 33, width: width - 32, height: 18)
-        line.frame = NSRect(x: 0, y: 36, width: width, height: 1)
-        action.frame = NSRect(x: 16, y: 10, width: width - 64, height: 16)
-        shortcut.frame = NSRect(x: width - 36, y: 10, width: 28, height: 16)
-        scroll.frame = NSRect(x: 16, y: 45, width: width - 32, height: max(0, height - 88))
+        details.frame = bounds.insetBy(dx: 14, dy: 8)
+        let area = details.bounds
+        kind.frame = NSRect(x: 0, y: area.height - 18, width: area.width, height: 18)
+        scroll.frame = NSRect(x: 0, y: 0, width: area.width, height: max(0, area.height - 31))
         let w = max(1, scroll.contentSize.width)
         let h = ceil(content.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: w, height: 100000)).height ?? 0)
         body.frame = NSRect(x: 0, y: 0, width: w, height: max(scroll.contentSize.height, h))
@@ -212,15 +206,11 @@ final class SpotlightCell: NSTableCellView {
     private let symbol = NSImageView()
     private let title = label(13)
     private let detail = label(11, .regular, secondary: true)
-    private let shortcut = label(11, .medium, secondary: true)
+    private let shortcut = SearchKeycap("")
 
     override init(frame: NSRect) {
         super.init(frame: frame)
         detail.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-        shortcut.alignment = .center
-        shortcut.wantsLayer = true
-        shortcut.layer?.cornerRadius = 5
-        shortcut.layer?.borderWidth = 1
         for view in [symbol, title, detail, shortcut] as [NSView] { addSubview(view) }
     }
 
@@ -232,33 +222,31 @@ final class SpotlightCell: NSTableCellView {
         title.stringValue = item.title
         detail.stringValue = item.detail
         detail.textColor = item.stale == true ? .systemOrange : .secondaryLabelColor
-        shortcut.stringValue = item.shortcut ?? ""
-        shortcut.isHidden = shortcut.stringValue.isEmpty
-        effectiveAppearance.performAsCurrentDrawingAppearance {
-            shortcut.layer?.borderColor = NSColor.separatorColor.cgColor
-        }
+        shortcut.key = item.shortcut ?? ""
+        shortcut.isHidden = shortcut.key.isEmpty
         toolTip = item.title
         needsLayout = true
     }
 
     override func layout() {
         super.layout()
-        let mid = bounds.midY
-        let textWidth = max(0, bounds.width - (shortcut.stringValue.isEmpty ? 48 : 80))
+        let mid = floor(bounds.midY)
+        let key = shortcut.intrinsicContentSize
+        let textWidth = max(0, bounds.width - 48 - (shortcut.isHidden ? 0 : key.width + 10))
         symbol.frame = NSRect(x: 10, y: mid - 8, width: 16, height: 16)
         title.frame = NSRect(x: 36, y: mid - (detail.stringValue.isEmpty ? 9 : 1), width: textWidth, height: 18)
         detail.frame = NSRect(x: 36, y: mid - 17, width: textWidth, height: 16)
-        shortcut.frame = NSRect(x: bounds.width - 32, y: mid - 9, width: 20, height: 18)
+        shortcut.frame = NSRect(x: bounds.width - key.width - 10, y: floor(mid - key.height / 2), width: key.width, height: key.height)
     }
 }
 
 struct SearchInstructions {
-    let placeholder, clear, footer: String
+    let placeholder, clear, navigate, open, filter, close: String
 
     init(_ locale: String) {
         let labels: (String, String, String, String, String, String)
         switch locale {
-        case "ru": labels = ("Поиск задач, документов, кода и команд…", "Очистить поиск", "навигация", "открыть", "фильтр", "закрыть")
+        case "ru": labels = ("Поиск задач, документов, кода и команд…", "Очистить поиск", "Выбор", "Открыть", "Фильтры", "Закрыть")
         case "de": labels = ("Aufgaben, Dokumente, Code oder Befehle suchen…", "Suche leeren", "navigieren", "öffnen", "filtern", "schließen")
         case "es": labels = ("Buscar tareas, documentos, código o comandos…", "Limpiar búsqueda", "navegar", "abrir", "filtrar", "cerrar")
         case "fr": labels = ("Rechercher tâches, documents, code ou commandes…", "Effacer la recherche", "naviguer", "ouvrir", "filtrer", "fermer")
@@ -268,8 +256,6 @@ struct SearchInstructions {
         case "pt-BR": labels = ("Buscar tarefas, documentos, código ou comandos…", "Limpar busca", "navegar", "abrir", "filtrar", "fechar")
         default: labels = ("Search tasks, docs, code, or commands…", "Clear search", "navigate", "open", "filter", "close")
         }
-        placeholder = labels.0
-        clear = labels.1
-        footer = "↑ ↓  \(labels.2)     ·     ↵  \(labels.3)     ·     Tab  \(labels.4)     ·     Esc  \(labels.5)"
+        (placeholder, clear, navigate, open, filter, close) = labels
     }
 }
