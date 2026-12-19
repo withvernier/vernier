@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { formatTime, t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import {
   buildShiftMarkdownDigest,
   computeShiftInsights,
@@ -246,6 +247,7 @@ export function CoordinatorShiftSummary({
   onOpenZones,
 }: CoordinatorShiftSummaryProps) {
   const tr = useT();
+  const summaryScrollRef = useScrollFadeCallback<HTMLElement>("y", { fadeSize: 26 });
   const [copiedDigest, setCopiedDigest] = React.useState(false);
   const copyTimerRef = React.useRef<number | null>(null);
   React.useEffect(
@@ -285,6 +287,7 @@ export function CoordinatorShiftSummary({
 
   return (
     <aside
+      ref={summaryScrollRef}
       data-hq-shift-summary="true"
       aria-label={tr("coordinator.shiftSummaryAria")}
       className="flex min-w-0 flex-col gap-2.5 pb-2 lg:min-h-0 lg:overflow-y-auto no-scrollbar"

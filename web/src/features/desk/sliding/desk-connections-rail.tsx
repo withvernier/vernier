@@ -12,6 +12,7 @@ import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import { SPRING } from "@/lib/motion";
 import { parsePriorityPrefix } from "@/lib/stream-items";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import {
   type ConnectionCardItem,
   DeskConnectionCard,
@@ -411,9 +412,10 @@ function ConnectionsScroll({
   onToggleAllAdrs: () => void;
 }) {
   const { startIdx, endIdx, topSpacer, bottomSpacer } = visible;
+  const fadeRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 28 }, scrollRef);
   return (
     <div
-      ref={scrollRef}
+      ref={fadeRef}
       data-ghost-scroll="true"
       onScroll={(e) => {
         const nextTop = e.currentTarget.scrollTop;
