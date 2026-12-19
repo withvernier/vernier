@@ -380,9 +380,10 @@ describe("KnowledgeNavigatorSheet duplicate Search tab removal & palette cleanup
       </QueryClientProvider>,
     );
 
-    expect(html).toContain("Каталог");
-    expect(html).toContain("Зоны");
-    expect(html).toContain("RAG");
+    expect(html).toContain("Документы");
+    expect(html).toContain("Память");
+    expect(html).toContain('data-knowledge-index-toggle="true"');
+    expect(html).not.toMatch(/role="tab"[^>]*>RAG</);
     expect(html).not.toContain('role="tab" aria-selected="true">Поиск<');
     expect(html).not.toContain('role="tab" aria-selected="false">Поиск<');
     expect(html).not.toContain("Ищем в индексе проекта");

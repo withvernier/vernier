@@ -1,6 +1,6 @@
 import * as React from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { BookOpen, PanelLeftClose, X } from "lucide-react";
+import { BookOpen, Database, PanelLeftClose, X } from "lucide-react";
 import { toast } from "sonner";
 import {
   getGetContextZonesQueryKey,
@@ -14,6 +14,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { KnowledgeAddZoneDialog } from "@/features/desk/knowledge-add-zone-dialog";
 import { KnowledgeRAGSection } from "@/features/desk/knowledge-rag-section";
+import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import {
   KnowledgeCatalogTab,
@@ -25,25 +26,58 @@ import {
 
 export type KnowledgeSheetTab = KnowledgeTab | "rag";
 
-function normalizeKnowledgeTab(
+function normalizePrimaryTab(
   mode?: KnowledgeSheetTab | "search",
-): KnowledgeSheetTab {
-  if (!mode || mode === "search") return "catalog";
-  return mode;
+): KnowledgeTab {
+  return mode === "zones" ? "zones" : "catalog";
+}
+
+function KnowledgeIndexStatusButton({
+  indexOpen,
+  onToggleIndex,
+}: {
+  indexOpen: boolean;
+  onToggleIndex: () => void;
+}) {
+  const tr = useT();
+  return (
+    <Tooltip content={tr("knowledge.indexStatusTooltip")}>
+      <button
+        type="button"
+        data-knowledge-index-toggle="true"
+        aria-pressed={indexOpen}
+        aria-label={tr("knowledge.indexStatusAria")}
+        onClick={onToggleIndex}
+        className={cn(
+          "inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+          indexOpen
+            ? "border-border-strong bg-surface text-foreground"
+            : "border-border-subtle bg-surface-subtle/60 text-muted-foreground hover:border-border hover:text-foreground",
+        )}
+      >
+        <Database className="size-3 opacity-75" />
+        <span>{tr("knowledge.indexStatus")}</span>
+      </button>
+    </Tooltip>
+  );
 }
 
 function KnowledgeSheetHeader({
   docsCount,
   isOverlay,
   tab,
+  indexOpen,
   onTabChange,
+  onToggleIndex,
   onFoldSheet,
   onCloseSheet,
 }: {
   docsCount: number;
   isOverlay: boolean;
-  tab: KnowledgeSheetTab;
-  onTabChange: (next: KnowledgeSheetTab) => void;
+  tab: KnowledgeTab;
+  indexOpen: boolean;
+  onTabChange: (next: KnowledgeTab) => void;
+  onToggleIndex: () => void;
   onFoldSheet?: () => void;
   onCloseSheet: () => void;
 }) {
@@ -54,20 +88,26 @@ function KnowledgeSheetHeader({
         [
           { id: "catalog", label: tr("knowledge.catalog") },
           { id: "zones", label: tr("knowledge.zones") },
-          { id: "rag", label: "RAG" },
         ] as const
-      ).map((item) => (
-        <SegmentedItem
-          key={item.id}
-          active={tab === item.id}
-          role="tab"
-          aria-selected={tab === item.id}
-          onClick={() => onTabChange(item.id)}
-        >
-          {item.label}
-        </SegmentedItem>
-      ))}
+      ).map((item) => {
+        const isActive = !indexOpen && tab === item.id;
+        return (
+          <SegmentedItem
+            key={item.id}
+            active={isActive}
+            role="tab"
+            aria-selected={isActive}
+            onClick={() => onTabChange(item.id)}
+          >
+            {item.label}
+          </SegmentedItem>
+        );
+      })}
     </SegmentedTrack>
+  );
+
+  const indexStatusButton = (
+    <KnowledgeIndexStatusButton indexOpen={indexOpen} onToggleIndex={onToggleIndex} />
   );
 
   if (isOverlay) {
@@ -78,6 +118,7 @@ function KnowledgeSheetHeader({
         meta={<span className="font-mono text-[11px] text-muted-foreground">{docsCount}</span>}
         hint={tr("knowledge.hintClickDoc")}
         tabs={tabsNode}
+        actions={indexStatusButton}
         onClose={onCloseSheet}
       />
     );
@@ -93,6 +134,7 @@ function KnowledgeSheetHeader({
 
       <div className="flex items-center gap-1.5 shrink-0">
         {tabsNode}
+        {indexStatusButton}
         {onFoldSheet && (
           <Tooltip content={tr("common.foldSheetTooltip")}>
             <Button
@@ -217,14 +259,16 @@ export function KnowledgeNavigatorSheet({
   onCloseSheet,
   layout = "sheet",
 }: KnowledgeNavigatorSheetProps) {
-  const [tab, setTab] = React.useState<KnowledgeSheetTab>(() =>
-    normalizeKnowledgeTab(initialMode),
+  const [tab, setTab] = React.useState<KnowledgeTab>(() =>
+    normalizePrimaryTab(initialMode),
   );
+  const [indexOpen, setIndexOpen] = React.useState(initialMode === "rag");
   const [filter, setFilter] = React.useState("");
   const [zoneKind, setZoneKind] = React.useState<ZoneKind>("private");
 
   React.useEffect(() => {
-    setTab(normalizeKnowledgeTab(initialMode));
+    setTab(normalizePrimaryTab(initialMode));
+    setIndexOpen(initialMode === "rag");
     if (initialMode === "search" && layout === "overlay" && typeof window !== "undefined") {
       window.dispatchEvent(
         new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }),
@@ -232,9 +276,14 @@ export function KnowledgeNavigatorSheet({
     }
   }, [initialMode, layout]);
 
+  const handleSelectTab = React.useCallback((next: KnowledgeTab) => {
+    setTab(next);
+    setIndexOpen(false);
+  }, []);
+
   const zonesQuery = useGetContextZones(
     { zone: zoneKind },
-    { query: { enabled: isLive && tab === "zones", retry: false } },
+    { query: { enabled: isLive && !indexOpen && tab === "zones", retry: false } },
   );
   const upsertZone = usePostContextZone();
   const draft = useKnowledgeZoneDraft(isLive, zoneKind, upsertZone);
@@ -255,11 +304,13 @@ export function KnowledgeNavigatorSheet({
         docsCount={docs.length}
         isOverlay={isOverlay}
         tab={tab}
-        onTabChange={setTab}
+        indexOpen={indexOpen}
+        onTabChange={handleSelectTab}
+        onToggleIndex={() => setIndexOpen((v) => !v)}
         onFoldSheet={onFoldSheet}
         onCloseSheet={onCloseSheet}
       />
-      {tab === "catalog" && (
+      {!indexOpen && tab === "catalog" && (
         <KnowledgeCatalogTab
           filteredDocs={filteredDocs}
           openDocIds={openDocIds}
@@ -269,7 +320,7 @@ export function KnowledgeNavigatorSheet({
           onOpenDoc={onOpenDoc}
         />
       )}
-      {tab === "zones" && (
+      {!indexOpen && tab === "zones" && (
         <KnowledgeZonesTab
           zoneKind={zoneKind}
           zoneRecords={zonesQuery.data?.records ?? []}
@@ -278,7 +329,14 @@ export function KnowledgeNavigatorSheet({
           onOpenAddDialog={() => draft.setAddZoneOpen(true)}
         />
       )}
-      {tab === "rag" && <KnowledgeRAGSection isLive={isLive} isOverlay={isOverlay} />}
+      {indexOpen && (
+        <div
+          data-knowledge-index-panel="true"
+          className="flex min-h-0 flex-1 flex-col overflow-hidden"
+        >
+          <KnowledgeRAGSection isLive={isLive} isOverlay={isOverlay} />
+        </div>
+      )}
       <KnowledgeAddZoneDialog
         open={draft.addZoneOpen}
         onOpenChange={draft.setAddZoneOpen}

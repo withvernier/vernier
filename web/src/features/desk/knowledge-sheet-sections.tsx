@@ -14,7 +14,6 @@ import {
 import { Status } from "@/components/dice/status";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { cn } from "@/lib/cn";
 import { formatDateTime, t, useT } from "@/lib/i18n";
@@ -312,19 +311,33 @@ export function KnowledgeZonesTab({
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <SegmentedTrack role="tablist" aria-label={tr("today.contextZones")}>
-            {ZONE_ORDER.map((z) => (
-              <SegmentedItem
-                key={z}
-                active={zoneKind === z}
-                role="tab"
-                aria-selected={zoneKind === z}
-                onClick={() => onZoneKindChange(z)}
-              >
-                {ZONE_META[z].label}
-              </SegmentedItem>
-            ))}
-          </SegmentedTrack>
+          <div
+            role="group"
+            data-zone-filter-pills="true"
+            aria-label={tr("today.contextZones")}
+            className="flex flex-wrap items-center gap-1"
+          >
+            {ZONE_ORDER.map((z) => {
+              const active = zoneKind === z;
+              return (
+                <button
+                  key={z}
+                  type="button"
+                  data-zone-pill={z}
+                  aria-pressed={active}
+                  onClick={() => onZoneKindChange(z)}
+                  className={cn(
+                    "inline-flex h-6 items-center rounded-full border px-2.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+                    active
+                      ? "border-border-strong bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/5%)]"
+                      : "border-transparent bg-surface-subtle/60 text-muted-foreground hover:border-border-subtle hover:text-foreground",
+                  )}
+                >
+                  {ZONE_META[z].label}
+                </button>
+              );
+            })}
+          </div>
           <Button variant="primary" size="xs" onClick={onOpenAddDialog}>
             <Plus className="size-3" />
             {tr("knowledge.addRecord")}

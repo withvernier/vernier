@@ -1,10 +1,9 @@
 import {
   AlertTriangle,
+  Archive,
   ArrowUpRight,
   BookOpen,
   Box,
-  ChevronDown,
-  ChevronRight,
   Code2,
   FileCode2,
   Layers,
@@ -14,10 +13,12 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { C4Node } from "@/data/mock-desk-types";
 import { c4LayerIcon } from "@/features/desk/c4-map-view";
 import type { C4NodeRelations } from "@/features/desk/c4-node-contracts";
+import { useT } from "@/lib/i18n";
 import type { GraphNode } from "@/lib/reality-graph";
 
 export function C4NodeHeader({
@@ -137,36 +138,43 @@ export function C4ConflictsSection({
   conflicts: C4NodeRelations["conflicts"];
   onOpenNode: (node: GraphNode) => void;
 }) {
+  const t = useT();
   if (conflicts.length === 0) return null;
   return (
-    <section className="rounded-xl border border-danger-border bg-danger-bg/35 p-3.5 space-y-2">
-      <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-danger-fg">
-        <AlertTriangle className="size-3.5" />
-        <span>Нарушения архитектуры ({conflicts.length})</span>
-      </div>
-      <div className="space-y-1.5">
-        {conflicts.map((c, idx) => (
-          <button
-            key={`${c.node.id}-${idx}`}
-            type="button"
-            onClick={() => onOpenNode(c.node)}
-            className="flex w-full items-center justify-between gap-2 rounded-xl border border-danger-border/70 bg-surface/90 px-3 py-2 text-left text-[12px] hover:border-danger-fg transition-colors cursor-pointer"
-          >
-            <div className="min-w-0">
-              <div className="font-mono text-[11px] font-semibold text-danger-fg">
-                {c.node.badge} · {c.label}
-              </div>
-              {c.locator && (
-                <div className="font-mono text-[10.5px] text-muted-foreground truncate">
-                  {c.locator}
-                </div>
-              )}
+    <DisclosureSection
+      data-c4-conflicts="true"
+      defaultOpen
+      className="border-danger-border/80"
+      bodyClassName="border-t border-danger-border/55 divide-danger-border/40"
+      icon={<AlertTriangle className="size-3.5 text-danger-fg" />}
+      title={
+        <span className="text-danger-fg">
+          {t("c4.conflictsTitle", { count: conflicts.length })}
+        </span>
+      }
+    >
+      {conflicts.map((c, idx) => (
+        <button
+          key={`${c.node.id}-${idx}`}
+          type="button"
+          data-c4-conflict-row={c.node.id}
+          onClick={() => onOpenNode(c.node)}
+          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] transition-colors hover:bg-danger-bg/20 cursor-pointer"
+        >
+          <div className="min-w-0">
+            <div className="font-mono text-[11px] font-semibold text-danger-fg">
+              {c.node.badge} · {c.label}
             </div>
-            <ArrowUpRight className="size-3.5 shrink-0 text-danger-fg" />
-          </button>
-        ))}
-      </div>
-    </section>
+            {c.locator && (
+              <div className="font-mono text-[10.5px] text-muted-foreground truncate">
+                {c.locator}
+              </div>
+            )}
+          </div>
+          <ArrowUpRight className="size-3.5 shrink-0 text-danger-fg" />
+        </button>
+      ))}
+    </DisclosureSection>
   );
 }
 
@@ -177,31 +185,33 @@ export function C4MissingContractsSection({
   missingContracts: C4NodeRelations["missingContracts"];
   onOpenNode: (node: GraphNode) => void;
 }) {
+  const t = useT();
   if (missingContracts.length === 0) return null;
   return (
-    <section className="rounded-xl border border-warning-border bg-warning-bg/30 p-3.5 space-y-2">
-      <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-warning-fg">
-        <AlertTriangle className="size-3.5" />
-        <span>Не найдено в коде ({missingContracts.length})</span>
-      </div>
-      <div className="space-y-1.5">
-        {missingContracts.map((m, idx) => (
-          <button
-            key={`${m.node.id}-${m.direction}-${idx}`}
-            type="button"
-            onClick={() => onOpenNode(m.node)}
-            className="flex w-full items-center justify-between gap-2 rounded-xl border border-warning-border/70 bg-surface/90 px-3 py-2 text-left text-[12px] hover:border-warning-fg transition-colors cursor-pointer"
-          >
-            <div className="min-w-0">
-              <div className="font-mono text-[11px] font-semibold text-warning-fg">
-                {m.direction === "in" ? `← ${m.node.badge}` : `${m.node.badge} →`} · {m.label}
-              </div>
+    <DisclosureSection
+      data-c4-missing="true"
+      defaultOpen
+      tone="warning"
+      icon={<AlertTriangle className="size-3.5 text-warning-fg" />}
+      title={t("c4.missingContractsTitle", { count: missingContracts.length })}
+    >
+      {missingContracts.map((m, idx) => (
+        <button
+          key={`${m.node.id}-${m.direction}-${idx}`}
+          type="button"
+          data-c4-missing-row={`${m.node.id}-${m.direction}`}
+          onClick={() => onOpenNode(m.node)}
+          className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left text-[12px] transition-colors hover:bg-warning-bg/20 cursor-pointer"
+        >
+          <div className="min-w-0">
+            <div className="font-mono text-[11px] font-semibold text-warning-fg">
+              {m.direction === "in" ? `← ${m.node.badge}` : `${m.node.badge} →`} · {m.label}
             </div>
-            <ArrowUpRight className="size-3.5 shrink-0 text-warning-fg" />
-          </button>
-        ))}
-      </div>
-    </section>
+          </div>
+          <ArrowUpRight className="size-3.5 shrink-0 text-warning-fg" />
+        </button>
+      ))}
+    </DisclosureSection>
   );
 }
 
@@ -214,39 +224,63 @@ export function C4GovernanceSection({
   adrs: C4NodeRelations["adrs"];
   onOpenNode: (node: GraphNode) => void;
 }) {
+  const t = useT();
   if (specs.length === 0 && adrs.length === 0) return null;
   return (
-    <section className="rounded-xl border border-border bg-surface p-4 coss-panel space-y-2.5">
-      <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground/85">
-        Решения ADR и спецификации OpenSpec
-      </div>
-      <div className="flex flex-wrap gap-1.5">
-        {specs.map((s) => (
-          <button
-            key={s.node.id}
-            type="button"
-            data-flow-link={s.node.sheetId}
-            onClick={() => onOpenNode(s.node)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-l2-border/80 bg-l2-bg/45 px-2.5 py-1 font-mono text-[11px] font-medium text-l2-fg hover:bg-l2-bg transition-colors cursor-pointer"
-          >
-            <Layers className="size-3" />
-            {s.node.badge}
-          </button>
-        ))}
-        {adrs.map((a) => (
-          <button
-            key={a.node.id}
-            type="button"
-            data-flow-link={a.node.sheetId}
-            onClick={() => onOpenNode(a.node)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-l2-border bg-surface px-2.5 py-1 font-mono text-[11px] font-semibold text-l2-fg hover:bg-l2-bg/60 transition-colors cursor-pointer"
-          >
-            <BookOpen className="size-3" />
-            {a.node.badge}
-          </button>
-        ))}
-      </div>
-    </section>
+    <DisclosureSection
+      data-c4-governance="true"
+      defaultOpen
+      icon={<BookOpen className="size-3.5" />}
+      title={t("c4.governanceTitle")}
+      count={specs.length + adrs.length}
+    >
+      {specs.map((s) => (
+        <button
+          key={s.node.id}
+          type="button"
+          data-flow-link={s.node.sheetId}
+          data-c4-governance-row={s.node.id}
+          onClick={() => onOpenNode(s.node)}
+          className="group flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Layers className="size-3.5 shrink-0 text-l2-fg" />
+            <span className="shrink-0 font-mono text-[11.5px] font-medium text-l2-fg">
+              {s.node.badge}
+            </span>
+            {s.node.title && s.node.title !== s.node.badge && (
+              <span className="truncate text-[12px] text-muted-foreground group-hover:text-foreground-secondary transition-colors">
+                {s.node.title}
+              </span>
+            )}
+          </span>
+          <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100" />
+        </button>
+      ))}
+      {adrs.map((a) => (
+        <button
+          key={a.node.id}
+          type="button"
+          data-flow-link={a.node.sheetId}
+          data-c4-governance-row={a.node.id}
+          onClick={() => onOpenNode(a.node)}
+          className="group flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <BookOpen className="size-3.5 shrink-0 text-l2-fg" />
+            <span className="shrink-0 font-mono text-[11.5px] font-semibold text-foreground">
+              {a.node.badge}
+            </span>
+            {a.node.title && a.node.title !== a.node.badge && (
+              <span className="truncate text-[12px] text-muted-foreground group-hover:text-foreground-secondary transition-colors">
+                {a.node.title}
+              </span>
+            )}
+          </span>
+          <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground opacity-60 transition-opacity group-hover:opacity-100" />
+        </button>
+      ))}
+    </DisclosureSection>
   );
 }
 
@@ -263,31 +297,34 @@ export function C4WorkSection({
   onToggleArchive: () => void;
   onOpenNode: (node: GraphNode) => void;
 }) {
+  const t = useT();
   return (
-    <section className="rounded-xl border border-border bg-surface p-4 coss-panel space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground/85">
-          Живая работа в контуре ({activeTasks.length})
-        </span>
-        {archivedTasks.length > 0 && (
-          <span className="font-mono text-[10.5px] text-muted-foreground">
-            в архиве: {archivedTasks.length}
-          </span>
-        )}
-      </div>
-      {activeTasks.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-border-subtle px-3 py-2.5 text-[12px] text-muted-foreground">
-          Активных задач в этом компоненте сейчас нет.
-        </div>
-      ) : (
-        <div className="space-y-1.5">
-          {activeTasks.slice(0, 8).map((item) => (
+    <div className="space-y-3">
+      <DisclosureSection
+        data-c4-work="true"
+        defaultOpen
+        icon={<MessageSquare className="size-3.5" />}
+        title={t("c4.activeWorkTitle")}
+        count={activeTasks.length}
+        meta={
+          archivedTasks.length > 0
+            ? t("c4.archiveCountMeta", { count: archivedTasks.length })
+            : undefined
+        }
+      >
+        {activeTasks.length === 0 ? (
+          <div className="px-3.5 py-3 text-[12px] text-muted-foreground">
+            {t("c4.noActiveTasks")}
+          </div>
+        ) : (
+          activeTasks.slice(0, 8).map((item) => (
             <button
               key={item.node.id}
               type="button"
               data-flow-link={item.node.sheetId}
+              data-c4-work-row={item.node.id}
               onClick={() => onOpenNode(item.node)}
-              className="flex w-full items-center justify-between gap-2 rounded-xl border border-border-subtle bg-surface-subtle/35 px-3 py-2 text-left hover:border-border-strong hover:bg-surface transition-colors cursor-pointer"
+              className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer"
             >
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
@@ -309,71 +346,66 @@ export function C4WorkSection({
               </div>
               <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground" />
             </button>
-          ))}
-        </div>
-      )}
+          ))
+        )}
+      </DisclosureSection>
 
       {archivedTasks.length > 0 && (
-        <div className="pt-1">
-          <button
-            type="button"
-            onClick={onToggleArchive}
-            className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            {showArchive ? (
-              <ChevronDown className="size-3.5" />
-            ) : (
-              <ChevronRight className="size-3.5" />
-            )}
-            Архив: ещё {archivedTasks.length} завершённых задач
-          </button>
-          {showArchive && (
-            <div className="mt-2 space-y-1">
-              {archivedTasks.slice(0, 12).map((item) => (
-                <button
-                  key={item.node.id}
-                  type="button"
-                  onClick={() => onOpenNode(item.node)}
-                  className="flex w-full items-center justify-between gap-2 rounded-lg border border-border-subtle/70 px-2.5 py-1.5 text-left text-[11.5px] text-muted-foreground hover:border-border hover:text-foreground transition-colors cursor-pointer"
-                >
-                  <span className="truncate">
-                    <span className="font-mono font-medium text-foreground/80">
-                      {item.node.badge}
-                    </span>{" "}
-                    · {item.node.title}
-                  </span>
-                  <ArrowUpRight className="size-3 shrink-0" />
-                </button>
-              ))}
-            </div>
-          )}
-        </div>
+        <DisclosureSection
+          data-c4-work-archive="true"
+          open={showArchive}
+          onOpenChange={() => onToggleArchive()}
+          unmountOnCollapse
+          icon={<Archive className="size-3.5" />}
+          title={t("c4.archiveTasksTitle")}
+          count={archivedTasks.length}
+        >
+          {archivedTasks.slice(0, 12).map((item) => (
+            <button
+              key={item.node.id}
+              type="button"
+              data-c4-archive-row={item.node.id}
+              onClick={() => onOpenNode(item.node)}
+              className="flex w-full items-center justify-between gap-2 px-3.5 py-2 text-left text-[11.5px] text-muted-foreground transition-colors hover:bg-surface-subtle/45 hover:text-foreground cursor-pointer"
+            >
+              <span className="truncate">
+                <span className="font-mono font-medium text-foreground/80">
+                  {item.node.badge}
+                </span>{" "}
+                · {item.node.title}
+              </span>
+              <ArrowUpRight className="size-3 shrink-0" />
+            </button>
+          ))}
+        </DisclosureSection>
       )}
-    </section>
+    </div>
   );
 }
 
 export function C4TracesSection({ traces }: { traces?: C4Node["traces"] }) {
+  const t = useT();
   if (!traces || traces.length === 0) return null;
   return (
-    <section className="rounded-xl border border-border bg-surface p-4 coss-panel space-y-2">
-      <div className="flex items-center gap-1.5 text-[10.5px] font-semibold uppercase tracking-[0.06em] text-muted-foreground/85">
-        <Code2 className="size-3.5" />
-        <span>Трассы кода и тестов ({traces.length})</span>
-      </div>
-      <div className="space-y-1.5">
-        {traces.map((tr, i) => (
-          <div
-            key={`${tr.file}-${tr.symbol}-${i}`}
-            className="rounded-xl border border-border-subtle bg-surface-subtle/35 px-3 py-2 font-mono text-[10.5px] space-y-0.5"
-          >
-            <div className="text-foreground">
-              {tr.file} · <span className="text-c4-fg">{tr.symbol}</span>
-            </div>
-            <div className="text-muted-foreground truncate">Test: {tr.test}</div>
+    <DisclosureSection
+      data-c4-traces="true"
+      defaultOpen
+      icon={<Code2 className="size-3.5" />}
+      title={t("c4.tracesTitle")}
+      count={traces.length}
+    >
+      {traces.map((tr, i) => (
+        <div
+          key={`${tr.file}-${tr.symbol}-${i}`}
+          data-c4-trace-row={i}
+          className="px-3.5 py-2.5 font-mono text-[10.5px] space-y-0.5 transition-colors hover:bg-surface-subtle/30"
+        >
+          <div className="text-foreground">
+            {tr.file} · <span className="text-c4-fg">{tr.symbol}</span>
           </div>
-        ))}
-      </div>
-    </section>
+          <div className="text-muted-foreground truncate">Test: {tr.test}</div>
+        </div>
+      ))}
+    </DisclosureSection>
   );
 }
