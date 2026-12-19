@@ -520,6 +520,7 @@ th {
 @media (max-width: 720px) {
   .hero { padding: 26px 20px; }
   .panel { padding: 20px 18px; }
+  .prose :not(pre) > code { overflow-wrap: anywhere; }
   .container { padding: 0 16px; }
 }
 `
