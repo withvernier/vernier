@@ -55,11 +55,11 @@ struct SpotlightTests {
         try XCTAssertTrue(ui.panel.styleMask.contains(.nonactivatingPanel))
         try XCTAssertTrue(!ui.panel.canBecomeMain && ui.panel.canBecomeKey)
         try XCTAssertTrue(ui.panel.collectionBehavior.contains(.fullScreenAuxiliary))
-        try XCTAssertTrue(ui.input.placeholderString?.contains("Sample") == true)
-        try XCTAssertTrue(ui.panel.frame.height == VernierSpotlight.barHeight)
+        try XCTAssertTrue(ui.input.accessibilityLabel()?.contains("Sample") == true)
+        try XCTAssertTrue(ui.panel.frame == VernierSpotlight.frame(in: screen))
         let top = ui.panel.frame.maxY
         let small = NSRect(x: 0, y: 0, width: 420, height: 290)
-        try XCTAssertTrue(small.contains(VernierSpotlight.frame(in: small, count: 12, notice: true)))
+        try XCTAssertTrue(small.contains(VernierSpotlight.frame(in: small)))
         ui.update("   ")
         try XCTAssertTrue(ui.rows.isEmpty && source.requested.isEmpty)
         ui.update("ignored")
@@ -95,15 +95,76 @@ struct SpotlightTests {
         try XCTAssertTrue(source.cancelled.last == source.requested.last)
         ui.prepare(source: source, screen: screen)
         ui.update("offline")
-        try await waitFor { ui.panel.frame.height > VernierSpotlight.barHeight }
+        try await waitFor { source.queries.last == "offline" && ui.panel.frame.height > VernierSpotlight.barHeight }
         try XCTAssertTrue(ui.rows.isEmpty)
         ui.update("")
-        try XCTAssertTrue(ui.panel.frame.height == VernierSpotlight.barHeight)
+        try XCTAssertTrue(ui.panel.frame == VernierSpotlight.frame(in: screen))
         ui.dismiss()
-        print("PASS Spotlight collapsed state, placement, stale answers, keyboard, single selection and cancellation")
+        print("PASS Spotlight stable frame, placement, stale answers, keyboard, single selection and cancellation")
+        try await testPreviewAndKeyboard()
+        try await testPages()
         try await testSuggestionsAndDragging()
         try testWindowIdentity()
         try await testScript()
+    }
+
+    @MainActor
+    private static func testPreviewAndKeyboard() async throws {
+        let ui = VernierSpotlight()
+        let source = Fixture()
+        let editor = NSTextView()
+        let wide = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        ui.prepare(source: source, screen: wide)
+        defer { ui.dismiss() }
+        try await waitFor { ui.rows.count == 2 }
+        func key(_ command: Selector) throws {
+            try XCTAssertTrue(ui.control(ui.input, textView: editor, doCommandBy: command))
+        }
+        try XCTAssertTrue(!ui.preview.isHidden && ui.preview.item == ui.rows.first)
+        try XCTAssertTrue(ui.preview.frame.width > 0 && ui.panel.frame.width == 900)
+        let frame = ui.panel.frame
+        try key(#selector(NSResponder.scrollToEndOfDocument(_:)))
+        try XCTAssertTrue(ui.preview.item?.id == "2" && ui.currentIndex == 1)
+        try key(#selector(NSResponder.moveToBeginningOfDocument(_:)))
+        try XCTAssertTrue(ui.preview.item?.id == "1" && ui.currentIndex == 0)
+        ui.input.stringValue = "#docs"
+        ui.update(ui.input.stringValue)
+        try key(#selector(NSResponder.insertTab(_:)))
+        try await waitFor { ui.preview.item?.title == "@docs" }
+        try XCTAssertTrue(ui.tabs.selectedSegment == 2 && ui.input.stringValue == "docs")
+        try key(#selector(NSResponder.insertBacktab(_:)))
+        try await waitFor { ui.preview.item?.title == "#docs" }
+        try XCTAssertTrue(ui.tabs.selectedSegment == 1 && ui.panel.frame == frame)
+        try XCTAssertTrue(source.selections.isEmpty && source.reveals == 0)
+        let narrow = NSRect(x: 0, y: 0, width: 480, height: 400)
+        ui.movePanel(to: .zero, screen: narrow)
+        try XCTAssertTrue(ui.preview.isHidden && narrow.contains(ui.panel.frame))
+        try key(#selector(NSResponder.cancelOperation(_:)))
+        try XCTAssertTrue(ui.preview.item == nil && source.reveals == 0)
+        print("PASS Preview, Home/End, Tab/Shift-Tab, narrow display and no reveal before selection")
+    }
+
+    @MainActor
+    private static func testPages() async throws {
+        let entries = (0..<93).map { id in
+            ["id": String(id), "kind": "task", "title": "Task", "detail": "", "group": "Tasks",
+             "snippet": "Detail", "location": "docs/task.md", "kindLabel": "Task", "action": "Open"]
+        }
+        var offsets: [Int] = []
+        let results = await VernierSpotlightBridge.collect { offset in
+            offsets.append(offset)
+            let end = min(offset + 48, entries.count)
+            return ["items": Array(entries[offset..<end]), "error": false, "more": end < entries.count]
+        }
+        try XCTAssertTrue(offsets == [0, 48] && results?.items.count == 93)
+        try XCTAssertTrue(results?.items.last?.id == "92" && results?.items.last?.snippet == "Detail")
+        let repeated = await VernierSpotlightBridge.collect { offset in
+            ["items": [entries[0]], "error": false, "more": offset == 0]
+        }
+        try XCTAssertTrue(repeated == nil)
+        try XCTAssertTrue(SpotlightResults.parse(["items": [], "error": false, "more": true]) == nil)
+        try XCTAssertTrue(SpotlightResults.parse(["items": entries, "error": false]) == nil)
+        print("PASS Long ranked lists, stable page offsets, preview details and malformed pages")
     }
 
     @MainActor
@@ -220,7 +281,7 @@ struct SpotlightTests {
         let view = WKWebView(frame: .zero, configuration: config)
         view.loadHTMLString("""
             <script>window.__vernierSpotlight = {
-              async search(q,t) { return {items:[{id:t,title:q,detail:"",kind:"task"}],error:false} },
+              async search(q,t,offset) { if (offset !== 0) return null; return {items:[{id:t,title:q,detail:"",kind:"task"}],error:false} },
               select(t,id) { return t === "abc" && id === "result-1" },
               cancel(t) { window.cancelled = t }
             }</script>
@@ -229,7 +290,7 @@ struct SpotlightTests {
         let origin = try await view.evaluateJavaScript("location.origin") as! String
         func invoke(_ op: String, _ value: String, _ expected: String) async throws -> Any? {
             try await view.callAsyncJavaScript(VernierSpotlightBridge.script, arguments: [
-                "operation": op, "value": value, "token": "abc", "expectedOrigin": expected,
+                "operation": op, "value": value, "token": "abc", "expectedOrigin": expected, "offset": 0,
             ], contentWorld: .page)
         }
         let query = "</script> \"' строки 👨‍💻"

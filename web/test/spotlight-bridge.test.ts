@@ -3,6 +3,7 @@ import type {
   UniversalSearchHit,
   UniversalSearchResponse,
 } from "@/api/generated/model";
+import { t } from "@/lib/i18n";
 import { installSpotlightBridge } from "@/features/search/spotlight-bridge";
 import type {
   UniversalSearchActionInput as Action,
@@ -66,8 +67,11 @@ function setup(
     host,
     opened,
     dispose,
-    update(next: Action[]) {
-      actions = registerUniversalSearchBridge(next, source);
+    update(next: Action[], overrides?: Partial<UniversalSearchBridge>) {
+      actions = registerUniversalSearchBridge(next, {
+        ...source,
+        ...overrides,
+      });
     },
   };
 }
@@ -100,7 +104,12 @@ describe("Spotlight bridge", () => {
     expect(await kinds("#agent")).toEqual(["task"]);
     expect(await kinds("@agent")).toEqual(["adr"]);
     expect(await kinds("/agent")).toEqual(["code"]);
-    expect((await kinds("agent")).sort()).toEqual(["adr", "code", "command", "task"]);
+    expect((await kinds("agent")).sort()).toEqual([
+      "adr",
+      "code",
+      "command",
+      "task",
+    ]);
     expect(sent).toEqual(["agent", "agent", "agent", "agent"]);
   });
 
@@ -178,5 +187,176 @@ describe("Spotlight bridge", () => {
     update([]);
     expect(api.select("v2", newRow.id)).toBe(false);
     expect(opened).toEqual(["latest"]);
+  });
+});
+
+describe("Full native Spotlight", () => {
+  it("groups every initial command and task, retaining first-page selections", async () => {
+    const { api, update, opened } = setup();
+    const tasks = Array.from({ length: 87 }, (_, n) => ({
+      ...demoActions[0],
+      id: "ent-" + n,
+      label: "Task " + n,
+    }));
+    const commands = Array.from({ length: 12 }, (_, n) => ({
+      ...demoActions[2],
+      id: "cmd-" + n,
+      label: "Refresh " + n,
+      shortcut: "R",
+      group: n % 2 ? "Second" : "First",
+      onSelect: () => opened.push(String(n)),
+    }));
+    update([...commands, tasks[0], demoActions[1], ...tasks.slice(1)]);
+    const first = await api.search("", "a", 0);
+    expect(first.more).toBe(true);
+    expect(first.items).toHaveLength(48);
+    expect(first.items.slice(0, 6).map((r) => r.title)).toEqual([
+      "Refresh 0",
+      "Refresh 2",
+      "Refresh 4",
+      "Refresh 6",
+      "Refresh 8",
+      "Refresh 10",
+    ]);
+    expect(first.items[1].group).toBe("First");
+    expect(first.items[1].shortcut).toBe("R");
+    expect(first.items[1].detail).toBe("");
+    expect(first.items[1].kindLabel).toBe(t("search.kindCommand"));
+    expect(first.items[1].action).toBe(t("search.previewRunCommand"));
+    expect(first.items[11].group).toBe("Second");
+    expect(first.items[12].title).toBe("Task 0");
+    expect(first.items[12].group).toBe("Tasks");
+    const second = await api.search("", "a", 48);
+    const last = await api.search("", "a", 96);
+    expect(second.more).toBe(true);
+    expect(last.more).toBe(false);
+    const items = [...first.items, ...second.items, ...last.items];
+    expect(new Set(items.map((r) => r.id)).size).toBe(100);
+    expect(items[99].kind).toBe("adr");
+    expect(api.select("a", first.items[1].id)).toBe(true);
+    expect(api.select("a", last.items[0].id)).toBe(false);
+    expect(opened).toEqual(["2"]);
+  });
+
+  it("preserves Desk headings and order even when another command group follows tasks", async () => {
+    const { api, update } = setup();
+    update([
+      { ...demoActions[2], id: "a-stream", group: "Панели и стол" },
+      { ...demoActions[0], group: "Открыть задачу листом" },
+      { ...demoActions[2], id: "a-mode", group: "Настройки" },
+    ]);
+    const result = await api.search("", "groups", 0);
+    expect(result.items.map((row) => row.group)).toEqual([
+      "Панели и стол",
+      "Открыть задачу листом",
+      "Настройки",
+    ]);
+  });
+
+  it("paginates ranked results without refetching and rejects invalid continuations", async () => {
+    let calls = 0;
+    const matches = Array.from({ length: 50 }, (_, n) => ({
+      ...codeHit,
+      path: "source/" + n,
+      id: "code-" + n,
+      score: 100 + n,
+      stale: n === 49,
+      status: "active",
+    }));
+    const { api, opened } = setup(async () => {
+      calls++;
+      return reply(matches);
+    });
+    const first = await api.search("/agent", "a", 0);
+    expect(first.more).toBe(true);
+    expect(first.items[0].location).toBe("source/48:42");
+    expect(first.items[0].action).toBe(t("search.previewCopyPath"));
+    expect(first.items[0].status).toBe("active");
+    const refused = { items: [], error: true, more: false };
+    expect(await api.search("/agent", "old", 48)).toEqual(refused);
+    expect(await api.search("/other", "a", 48)).toEqual(refused);
+    expect(await api.search("/agent", "a", 49)).toEqual(refused);
+    const last = await api.search("/agent", "a", 48);
+    expect(last.items[1].stale).toBe(true);
+    expect(
+      [...first.items, ...last.items].every(
+        (row) => row.group === t("search.groupResults"),
+      ),
+    ).toBe(true);
+    expect(await api.search("/agent", "a", 48)).toEqual(refused);
+    expect(await api.search("/agent", "a", 50)).toEqual(refused);
+    expect(calls).toBe(1);
+    expect(api.select("a", last.items[1].id)).toBe(true);
+    expect(opened).toEqual(["code-49"]);
+  });
+
+  it("never exposes private entries or blank labels and bounds the public excerpt", async () => {
+    const { api, update } = setup(async () =>
+      reply([
+        { ...codeHit, private: true, snippet: "sensitive" },
+        {
+          ...codeHit,
+          title: "Public",
+          id: "ok",
+          path: "ok.go",
+          snippet: "First\n  second\n" + "x".repeat(1200),
+        },
+      ]),
+    );
+    update([{ ...demoActions[2], label: "  ", hint: "agent" }]);
+    const result = await api.search("agent", "b", 0);
+    expect(result.items).toHaveLength(1);
+    expect(result.items[0].snippet).toBe("First\n  second\n" + "x".repeat(885));
+    expect(JSON.stringify(result).includes("sensitive")).toBe(false);
+  });
+
+  it("adjusts page boundaries to fit the encoded payload without skipping entries", async () => {
+    const long = "\u0001".repeat(500);
+    const { api, update } = setup();
+    update(
+      Array.from({ length: 60 }, (_, i) => ({
+        ...demoActions[2],
+        id: "long-" + i,
+        label: i + long,
+        group: long,
+        shortcut: long,
+        snippet: long,
+        hint: long,
+        status: long,
+        path: long,
+      })),
+    );
+    const titles = new Set<string>();
+    for (let i = 0; i < 10; i++) {
+      const page = await api.search("", "bytes", titles.size);
+      expect(
+        new TextEncoder().encode(JSON.stringify(page)).length <= 256 * 1024,
+      ).toBe(true);
+      expect(page.items.length > 0 && page.items.length < 48).toBe(true);
+      for (const row of page.items) titles.add(row.title);
+      if (!page.more) break;
+    }
+    expect(titles.size).toBe(60);
+  });
+
+  it("offers a final draft only in native mode and uses the latest coordinator handler once", async () => {
+    const { api, update, opened } = setup();
+    update(demoActions, { onAskCoordinator: () => opened.push("obsolete") });
+    expect(
+      (await api.search("#agent", "legacy")).items.map((r) => r.kind),
+    ).toEqual(["task"]);
+    expect((await api.search(">", "cmd", 0)).items.map((r) => r.kind)).toEqual([
+      "command",
+    ]);
+    const { items } = await api.search(" # agent ", "draft", 0);
+    expect(items.map((r) => r.kind)).toEqual(["task", "ask"]);
+    expect(items[1].title).toBe(t("search.askCoordinator", { query: "agent" }));
+    expect(items[1].detail).toBe(t("search.askCoordinatorHint"));
+    expect(opened).toEqual([]);
+    update(demoActions, { onAskCoordinator: (query) => opened.push(query) });
+    expect(api.select("old", items[1].id)).toBe(false);
+    expect(api.select("draft", items[1].id)).toBe(true);
+    expect(api.select("draft", items[1].id)).toBe(false);
+    expect(opened).toEqual(["agent"]);
   });
 });
