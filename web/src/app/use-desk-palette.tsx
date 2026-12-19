@@ -12,6 +12,7 @@ import {
 import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
+import { useSpotlightBridge } from "@/features/search/spotlight-bridge";
 import { registerUniversalSearchBridge } from "@/features/search/universal-search-bridge";
 import { t } from "@/lib/i18n";
 import type { RealityGraph } from "@/lib/reality-graph";
@@ -396,7 +397,7 @@ export function useDeskPalette({
 }: DeskPaletteOptions) {
   const { enabled: coordEnabled, status: coordStatus, setMode: coordSetMode, refreshPlan: coordRefreshPlan, stopAll: coordStopAll } =
     useCoordinator(dataMode === "live");
-  return React.useMemo<CommandAction[]>(() => {
+  const palette = React.useMemo<CommandAction[]>(() => {
     const actions: CommandAction[] = [
       ...buildPanelPaletteActions(setActiveOverlay, openStreamSheet),
       ...buildCoordinatorPaletteActions(
@@ -476,4 +477,6 @@ export function useDeskPalette({
     openStreamSheet, openPrimaryEntity, stackC4Sheet, stackDocSheet,
     coordEnabled, coordStatus, coordSetMode, coordRefreshPlan, coordStopAll,
   ]);
+  useSpotlightBridge(palette, dataMode);
+  return palette;
 }
