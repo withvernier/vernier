@@ -7,23 +7,24 @@
 | Область | Библиотека и версия | Назначение |
 | :--- | :--- | :--- |
 | **HTTP и OpenAPI 3.1** | [`chi/v5`](https://pkg.go.dev/github.com/go-chi/chi/v5) `v5.5.0`, [`huma/v2`](https://pkg.go.dev/github.com/danielgtaylor/huma/v2) `v2.41.0` | Маршрутизация `vrn-desk`, типизированные контракты JSON, генерация `/api/openapi.json` (`scripts/gen_openapi.go`) и ошибки RFC 9457 `problem+json`. |
-| **PostgreSQL 17 и миграции** | [`pgx/v5`](https://pkg.go.dev/github.com/jackc/pgx/v5) `v5.13.0`, [`goose/v3`](https://pkg.go.dev/github.com/pressly/goose/v3) `v3.30.2` | Транзакции через `pgx.BeginFunc` с явной блокировкой `desk_meta FOR UPDATE` и версионированные Go-миграции схемы (`internal/desk/migrations.go`). |
-| **SSE и MCP** | [`tmaxmax/go-sse`](https://pkg.go.dev/github.com/tmaxmax/go-sse) `v0.12.0`, [`modelcontextprotocol/go-sdk`](https://pkg.go.dev/github.com/modelcontextprotocol/go-sdk) `v1.9.0` | Живой поток `/api/events` (отдельные каналы `events:operator` и `events:agent`, replay-буфер на 128 событий) и stateless Streamable HTTP MCP на `/mcp`. |
-| **CLI, логи и конфиги** | [`alecthomas/kong`](https://pkg.go.dev/github.com/alecthomas/kong) `v1.17.0`, [`rs/zerolog`](https://pkg.go.dev/github.com/rs/zerolog) `v1.33.0`, [`gopkg.in/yaml.v3`](https://pkg.go.dev/gopkg.in/yaml.v3) `v3.0.1` | Декларативное дерево команд `vrn` / `vrn agent`, структурированное логирование, разбор `openspec/architecture.yaml` и frontmatter ADR. |
-| **Безопасность и AST** | [`gitleaks/v8`](https://pkg.go.dev/github.com/zricethezav/gitleaks/v8) `v8.30.1`, [`gotreesitter`](https://pkg.go.dev/github.com/odvcencio/gotreesitter) `v0.59.0` | Детекция и редактирование секретов (`internal/security`) и многоязычный AST-анализ `test-guard` для TypeScript/JS и Python (Go разбирается стандартным `go/ast`). |
-| **Сравнение и ФС** | [`go-udiff`](https://pkg.go.dev/github.com/aymanbagabas/go-udiff) `v0.4.2`, [`gofrs/flock`](https://pkg.go.dev/github.com/gofrs/flock) `v0.13.2`, [`renameio/v2`](https://pkg.go.dev/github.com/google/renameio/v2) `v2.0.2` | Построчный diff версий OpenSpec, файловые блокировки для worktree/coedit и атомарная запись файлов конфигурации. |
-| **Устойчивый поиск** | [`OpenViking/sdk/go`](https://pkg.go.dev/github.com/volcengine/OpenViking/sdk/go) `v0.0.7`, [`sony/gobreaker/v2`](https://pkg.go.dev/github.com/sony/gobreaker/v2) `v2.4.0`, [`cenkalti/backoff/v5`](https://pkg.go.dev/github.com/cenkalti/backoff/v5) `v5.0.3` | Семантический поиск с circuit breaker, экспоненциальным backoff и локальным Okapi BM25 fallback (`internal/viking`). |
+| **PostgreSQL 17 и миграции** | [`pgx/v5`](https://pkg.go.dev/github.com/jackc/pgx/v5) `v5.13.0`, [`goose/v3`](https://pkg.go.dev/github.com/pressly/goose/v3) `v3.30.2`, `sqlc` (`internal/desk/dbgen/`) | Транзакции через `pgx.BeginFunc` с явной блокировкой `desk_meta FOR UPDATE`/`FOR SHARE`, 28 версионированных миграций (`internal/desk/sql/migrations/`) и типобезопасные запросы `sqlc` (`make sqlc`). |
+| **SSE и MCP** | [`tmaxmax/go-sse`](https://pkg.go.dev/github.com/tmaxmax/go-sse) `v0.12.0`, [`modelcontextprotocol/go-sdk`](https://pkg.go.dev/github.com/modelcontextprotocol/go-sdk) `v1.9.0` | Живой поток `/api/events` (отдельные каналы `events:operator` и `events:agent`, replay-буфер на 128 событий), операторский стрим `/api/coordinator/chief/stream` и stateless Streamable HTTP MCP на `/mcp`. |
+| **CLI, логи и конфиги** | [`alecthomas/kong`](https://pkg.go.dev/github.com/alecthomas/kong) `v1.17.0`, [`rs/zerolog`](https://pkg.go.dev/github.com/rs/zerolog) `v1.33.0`, [`knadh/koanf/v2`](https://pkg.go.dev/github.com/knadh/koanf/v2) `v2.4.1`, [`gopkg.in/yaml.v3`](https://pkg.go.dev/gopkg.in/yaml.v3) `v3.0.1` | Декларативное дерево команд `vrn` / `vrn agent`, структурированное логирование, разбор конфигураций, `openspec/architecture.yaml` и frontmatter ADR. |
+| **Безопасность, shell и AST** | [`gitleaks/v8`](https://pkg.go.dev/github.com/zricethezav/gitleaks/v8) `v8.30.1`, [`gotreesitter`](https://pkg.go.dev/github.com/odvcencio/gotreesitter) `v0.59.0`, [`mvdan.cc/sh/v3`](https://pkg.go.dev/mvdan.cc/sh/v3) `v3.12.0` | Детекция и редактирование секретов (`internal/security`), многоязычный AST-анализ (`internal/langast`, `test-guard` для Go/TS/JS/Python) и разбор shell-команд в хуках. |
+| **Сравнение, пути и ФС** | [`go-udiff`](https://pkg.go.dev/github.com/aymanbagabas/go-udiff) `v0.4.2`, [`go-gitdiff`](https://pkg.go.dev/github.com/bluekeyes/go-gitdiff) `v0.8.1`, [`doublestar/v4`](https://pkg.go.dev/github.com/bmatcuk/doublestar/v4) `v4.9.1`, [`fsnotify`](https://pkg.go.dev/github.com/fsnotify/fsnotify) `v1.8.0`, [`gofrs/flock`](https://pkg.go.dev/github.com/gofrs/flock) `v0.13.2`, [`renameio/v2`](https://pkg.go.dev/github.com/google/renameio/v2) `v2.0.2` | Построчный diff OpenSpec и Git-патчей, сопоставление glob-шаблонов путей, наблюдение за файловой системой, блокировки worktree/coedit и атомарная запись конфигов. |
+| **Встроенный RAG, BM25 и устойчивость** | [`kljensen/snowball`](https://pkg.go.dev/github.com/kljensen/snowball) `v0.10.0`, [`sony/gobreaker/v2`](https://pkg.go.dev/github.com/sony/gobreaker/v2) `v2.4.0`, [`cenkalti/backoff/v5`](https://pkg.go.dev/github.com/cenkalti/backoff/v5) `v5.0.3` | Гибридный локальный RAG на PostgreSQL 17 (`internal/rag`), локальный Okapi BM25 fallback, стемминг, чанкинг и валидация запросов/URI (`internal/viking`), circuit breaker и backoff для сетевых адаптеров (`internal/research` / опциональных эмбеддеров). Внешний SDK OpenViking удалён по [ADR-0026](adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md). |
+| **Тестирование** | [`pgregory.net/rapid`](https://pkg.go.dev/pgregory.net/rapid) `v1.2.0`, [`go.uber.org/goleak`](https://pkg.go.dev/go.uber.org/goleak) `v1.3.0` | Property-based тестирование конечных автоматов и детекция утечек горутин. |
 
 ### Принципы работы с PostgreSQL 17
 
-- Одна транзакция на команду, проверку `desk_meta.rev` и запись решения.
-- Единый порядок блокировки задач и запросов для всех писателей (`SELECT ... FOR UPDATE`).
-- Для согласованного чтения нескольких таблиц в одном снимке используется `READ ONLY REPEATABLE READ`; решение о записи всегда перепроверяет актуальность версии.
-- В проекте не используются ORM, второй источник данных в SQLite и внешний движок процессов — правило актуальности решения остаётся проверяемой функцией над фактами БД.
+- Одна транзакция на команду, проверку ревизии (`desk_meta.rev` или задачной `updated_rev` + живые Git-пины при слиянии) и запись решения.
+- Единый порядок блокировки задач и запросов для всех писателей (`SELECT ... FOR UPDATE`, либо короткий `FOR SHARE` при перепроверке слияния без удержания БД-блокировки на время запуска Git).
+- Все продуктовые SQL-запросы в `internal/desk` оформляются в `internal/desk/sql/queries/*.sql` и генерируются через `sqlc` в `internal/desk/dbgen/` (инвариант проверяется AST-тестом `TestNoInlineSQLInDeskGoFiles`).
+- В проекте не используются ORM, второй источник данных в SQLite и внешний движок процессов -- правило актуальности решения остаётся проверяемой функцией над фактами БД.
 
 ## Веб-клиент Sliding Desk (`web/package.json`)
 
-Основной фронтенд собирается через **Vite 6** + **Bun** в статические файлы `internal/desk/ui/{index.html,app.js,style.css,mark.svg,assets/*}` без внешних CDN и шрифтов и встраивается в бинарник `vrn-desk` через `//go:embed ui`:
+Основной фронтенд собирается через **Vite 6** + **Bun** в статические файлы `internal/desk/ui/{index.html,boot-init.js,app.js,style.css,mark.svg,assets/*}` без внешних CDN и шрифтов и встраивается в бинарник `vrn-desk` через `//go:embed ui`:
 
 | Пакет | Версия | Назначение |
 | :--- | :--- | :--- |
@@ -32,15 +33,16 @@
 | `tailwindcss`, `@tailwindcss/vite` | `^4.0.0` | Стилизация, палитра Quiet Luxury **OKLCH** (`src/styles/globals.css`), светлая и тёмная темы. |
 | `@base-ui/react`, `class-variance-authority`, `clsx`, `tailwind-merge` | `^1.0.0`, `^0.7.1`, `^2.1.1`, `^3.7.3` | Доступные базовые примитивы UI (диалоги, меню, вкладки, тултипы) в `web/src/components/ui/`. |
 | `motion` | `^15.0.2` | Физические пружины и переходы скользящих листов (`src/lib/motion.ts`), поддержка `prefers-reduced-motion`. |
-| `@tanstack/react-query`, `orval` | `^5.66.0`, `^7.8.0` | Кеширование состояния `/api/*` и кодогенерация типизированного TypeScript-клиента (`src/api/generated/`) из `web/openapi.json`. |
+| `@tanstack/react-query`, `@tanstack/react-virtual`, `orval` | `^5.66.0`, `^3.15.3`, `^7.8.0` | Кеширование состояния `/api/*`, виртуализация длинных списков и кодогенерация типизированного TypeScript-клиента (`src/api/generated/`) из `web/openapi.json`. |
+| `zustand`, `zod` | `^5.1.0`, `^4.6.7` | Локальное клиентское состояние UI и рантайм-валидация схем. |
 | `cmdk`, `sonner`, `lucide-react` | `^1.1.1`, `^2.0.3`, `^0.577.0` | Палитра команд (`⌘K`), уведомления-тосты и иконки интерфейса. |
-| `react-markdown`, `remark-gfm`, `react-resizable-panels` | `^10.1.0`, `^4.0.1`, `^2.1.7` | Безопасный рендеринг Markdown-писем, спецификаций, ADR и изменяемых панелей. |
-| `typescript` | `^5.7.3` | Строгая проверка типов (`./node_modules/.bin/tsc --noEmit`). |
+| `react-markdown`, `remark-gfm`, `mermaid` | `^10.1.0`, `^4.0.1`, `^12.4.1` | Безопасный рендеринг Markdown-писем, спецификаций, ADR и встроенных диаграмм. |
+| `typescript`, `@biomejs/biome` | `^5.7.3`, `2.6.11` | Строгая проверка типов (`tsc --noEmit`) и линтинг/форматирование (`bun run lint:check`). |
 
 ### Сборка, тесты и синхронизация API-клиента
 
 ```sh
-# Проверка типов, сборка в internal/desk/ui/ и unit-тесты (включая reality-graph.test.ts)
+# Проверка типов, сборка в internal/desk/ui/ и unit-тесты (включая i18n-parity.test.ts и reality-graph.test.ts)
 cd web && bun install --frozen-lockfile && ./node_modules/.bin/tsc --noEmit && bun run build && bun test
 
 # Перегенерация OpenAPI 3.1 и клиента Orval после изменения маршрутов Huma v2
@@ -51,39 +53,27 @@ go run scripts/gen_openapi.go -out web/openapi.json && cd web && bun run generat
 
 ## Портал документации (`docs-site/package.json`)
 
-Статический портал GitHub Pages генерируется из `openspec/`, `docs/adr/`, `docs/dev/`, `CONTRIBUTING.md` и `SECURITY.md` с помощью Go-генератора [`scripts/pagesgen/`](../scripts/pagesgen) и собирается через VitePress:
+Статический портал GitHub Pages генерируется из `openspec/`, `docs/adr/`, `docs/dev/`, `docs/en/`, `docs/guide/`, `docs/concepts/`, `CONTRIBUTING.md` и `SECURITY.md` с помощью Go-генератора [`scripts/pagesgen/`](../scripts/pagesgen) и собирается через VitePress:
 
 | Пакет | Версия | Назначение |
 | :--- | :--- | :--- |
-| `vitepress` | `^1.6.3` | Генератор статического сайта с локальным поиском, чистыми URL и строгой проверкой `ignoreDeadLinks: false`. |
+| `vitepress` | `^1.6.3` | Генератор статического сайта с локальным поиском, чистыми URL, локалями (`ADR-0028`) и строгой проверкой `ignoreDeadLinks: false`. |
 | `vitepress-plugin-mermaid` | `^2.0.17` | Интеграция Mermaid-диаграмм в Markdown-страницы портала. |
 | `mermaid` | `^11.4.1` | Клиентский рендеринг C4-графов (`flowchart LR`) и диаграмм жизненного цикла (`sequenceDiagram`). |
 
 Сборка выполняется одной командой `make pages` из корня репозитория.
 
-## Поиск OpenViking и локальный fallback
+## Встроенный гибридный RAG в PostgreSQL 17 и локальный BM25 fallback (`ADR-0026`)
 
-По умолчанию поиск локальный (включая гибридный полнотекстовый индекс PostgreSQL `search_chunks` с `pg_trgm`). Для поиска по смыслу [`internal/viking`](../internal/viking) выбирает один из двух способов подключения при старте сервера. Локальный поиск и BM25 fallback остаются доступны при сетевой ошибке; почтовый ящик автоматически в индекс не передаётся.
+Внешний OpenViking SDK (`github.com/volcengine/OpenViking/sdk/go`) и адаптер CTX Hub полностью удалены из кодовой базы (Этап 1 [ADR-0026](adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md)). Весь поиск работает локально без внешних поисковых демонов:
 
-### Через существующий CTX Hub
-
-Скрипт `start.command` при наличии установленного CTX по умолчанию выбирает `sdd-harness` для рабочей почты. Чтобы при следующем запуске оставить только локальный поиск, выполните `VRN_NEXT_OV_URL= VRN_NEXT_OV_HUB_REPO= ./start.command` после остановки экземпляра. При прямом запуске `vrn-desk` настройки берутся только из окружения.
-
-Если на машине работает авторизованный `vrn search`, оставьте `VRN_NEXT_OV_URL` пустым и задайте `VRN_NEXT_OV_HUB_REPO=sdd-harness`. Адаптер [`internal/viking/hub.go`](../internal/viking/hub.go) вызывает `vrn search` в режиме `semantic`, ограничивает область `viking://resources/git/sdd-harness/`, возвращает до 8 совпадений с таймаутом 5 секунд и лимитом JSON 1 МиБ. Не включайте секреты или личную переписку в поисковый запрос.
-
-```sh
-go test -count=1 -tags livehub -run '^TestHubLive$' -v ./internal/viking
-```
-
-### Прямое подключение OpenViking
-
-При непустом `VRN_NEXT_OV_URL` приоритет получает Go SDK OpenViking `v0.0.7`. Задайте HTTPS или локальный HTTP, область в `VRN_NEXT_OV_SCOPE` (например, `viking://resources/project/`) и при необходимости `VRN_NEXT_OV_KEY`, `VRN_NEXT_OV_ACCOUNT` и `VRN_NEXT_OV_USER`. Ключ в браузер не передаётся. Запросы защищены circuit breaker и таймаутом 2,5 секунды; без внешнего доступа оба пути проверяются командой `go test -race -count=1 ./internal/viking`.
+- **`internal/rag` и маршруты `/api/rag/*`:** встроенный гибридный RAG на PostgreSQL 17 (`rag_sources`, `rag_documents`, `rag_chunks`, полнотекстовый поиск и триграммы `pg_trgm` + опциональный локальный dense-эмбеддер / `llama.cpp` runtime и reranker). Поддерживает индексацию локальных источников (включая Markdown, код и офисные документы через `extract_office.go`), чтение фрагментов (`/api/rag/read`), поиск (`/api/rag/search`), переиндексацию (`/api/rag/reindex`) и загрузку локальной модели (`/api/rag/models/pull`, только оператор).
+- **`internal/desk/search.go` и `internal/desk/hybrid_search.go`:** для `/api/search`, `/api/find` и MCP `sdd_search_context` сервер сначала проверяет запрос на секреты (`gitleaks/v8`) и валидирует его (`viking.ValidateQuery`), затем обращается к локальному гибридному индексу PostgreSQL 17 и при его недоступности автоматически переходит на локальный Okapi BM25 fallback по файлам целевой ветки Git.
+- **Текущая роль `internal/viking`:** в кодовой базе сохраняются только локальные утилиты без сетевых клиентов OpenViking: общие типы результатов (`Hit`, `SearchResult`), строгая валидация запросов и URI `viking://resources/` против path traversal (`viking.go`), локальный индекс Okapi BM25 (`bm25.go`), чанкинг (`chunker.go`), вспомогательный эмбеддер/гибридное слияние (`embedder.go`, `hybrid.go`) и проверка provenance (`provenance.go`). На Этапе 2 [ADR-0026](adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md) эти утилиты планируется перенести в `internal/rag`.
 
 ## Кандидаты по мере расширения
 
 | Условие | Выбор | Ограничение |
 | :--- | :--- | :--- |
-| Типизированная генерация SQL | [`sqlc`](https://docs.sqlc.dev/en/v1.30.0/howto/transactions.html) `v1.30.0` | Передавать активную транзакцию через `WithTx`; проверку актуальности и прав оставлять явной в SQL. |
 | Расширение внешнего Go API-клиента | [`oapi-codegen`](https://github.com/oapi-codegen/oapi-codegen#how-can-i-reduce-whats-generated) | Генерировать только используемые операции из OpenAPI, сохраняя лимит тела до разбора. |
 | Фоновая публикация материалов | [`River`](https://pkg.go.dev/github.com/riverqueue/river#Client.InsertTx) | Создавать задание в одной транзакции с решением; индексация остаётся производной. |
-| Property-based тестирование | [`rapid`](https://pkg.go.dev/pgregory.net/rapid) (только тесты) | Генерация цепочек подач, возвратов и повторов решений с автоматическим сокращением контрпримеров. |

@@ -1,15 +1,15 @@
 {
   "title": "Атлас Vernier | 19 схем работы",
   "hero_title": "От письма до слияния",
-  "hero_lead": "Интерактивный атлас рабочего цикла Vernier: роли, уровни участия L0–L4, контракты OpenSpec, хуки безопасности, бесконтактное 3-way слияние и сравнение с исходным CTX.",
+  "hero_lead": "Интерактивный атлас рабочего цикла Vernier: роли, гейты согласования A0-A4 и Control Level, контракты OpenSpec, хуки безопасности, бесконтактное 3-way слияние и сравнение с исходным CTX.",
   "journey": [
     {"label": "1. Входящие", "sub": "Сводка и SSE", "target": "s4"},
-    {"label": "2. Полномочия", "sub": "L0–L4 и хуки", "target": "s5"},
+    {"label": "2. Полномочия", "sub": "A0-A4 и хуки", "target": "s5"},
     {"label": "3. План CP1", "sub": "OpenSpec и C4", "target": "s7"},
-    {"label": "4. Контекст", "sub": "Поиск и MCP", "target": "s11"},
+    {"label": "4. Контекст", "sub": "PG17 RAG и MCP", "target": "s11"},
     {"label": "5. Исполнение", "sub": "Schedule и защита", "target": "s15"},
     {"label": "6. Приёмка CP2", "sub": "Доказательства", "target": "s14"},
-    {"label": "7. Слияние L4", "sub": "3-way и знания", "target": "s16"}
+    {"label": "7. Слияние A4", "sub": "3-way и знания", "target": "s16"}
   ],
   "groups": [
     {"id": "start", "title": "Начало работы", "archive": false},
@@ -37,7 +37,7 @@
       "roles": ["dev", "agent"], "components": ["mail-ui", "agent", "desk"],
       "title": "Кто принимает решение",
       "question": "Можно ли просто сказать «продолжай»?",
-      "summary": "L0 означает проверку факта, L1 уточняет вопрос (ask -affects). На L2 разработчик утверждает план или принимает конкретный результат (в том числе смешанными решениями по частям). Для критического изменения и исключения AST-guard нужен отдельный L3. На L4 разработчик сам выполняет слияние. Движок политик hook (PreToolUse, Stop-gate, gitleaks/v8, IFC) и запреты внешнего harness сохраняются.",
+      "summary": "A0 означает проверку факта, A1 уточняет вопрос (ask -affects). На A2 оператор утверждает план или принимает конкретный результат (в том числе смешанными решениями по частям). Критический гейт A3 (высокий риск, периметр безопасности, taint, AST-guard) всегда остаётся за человеком. На A4 выполняется слияние (вручную или через окно вето при control_level = a4). Движок политик hook (PreToolUse, Stop-gate, gitleaks/v8, IFC) и запреты внешнего harness сохраняются.",
       "source_md": "README.md", "mermaid_index": 1, "details_heading": "## 2. Где заканчивается самостоятельность агента",
       "try_commands": ["./bin/vrn-agent next VRN-102", "./bin/vrn-agent ask VRN-102 -rev 1 -title \"Формат\" -body \"Выбор\" -option A -option B"],
       "mail_link": "http://127.0.0.1:8792/", "mail_label": "Попробовать в учебной Почте"
@@ -48,7 +48,7 @@
       "roles": ["dev", "arch"], "components": ["mail-ui", "desk", "model"],
       "title": "Экспорт отчётов",
       "question": "Когда нужна ещё одна задача?",
-      "summary": "CSV и Excel можно вести как две части плана или как дочерние задачи во вложенных группах. Для совместной сверки версий задайте объявленные входы (plan -input VRN-M:R1) и обязательные проверки (-check): CTX отслеживает пары версий и фиксирует исходы через check.",
+      "summary": "CSV и Excel можно вести как две части плана или как дочерние задачи во вложенных группах. Для совместной сверки версий задайте объявленные входы (plan -input VRN-M:R1) и обязательные проверки (-check): Vernier отслеживает пары версий и фиксирует исходы через check.",
       "source_md": "01-tasks.md", "mermaid_index": 0, "details_heading": "## 1. Как разложить работу",
       "try_commands": ["./bin/vrn-agent show VRN-101", "./bin/vrn-agent check VRN-104 -rev 1 -check pair-v1 -pass"],
       "mail_link": "http://127.0.0.1:8792/?editor", "mail_label": "Открыть учебный редактор"
@@ -59,7 +59,7 @@
       "roles": ["dev", "agent"], "components": ["mail-ui", "desk", "spec-catalog", "gitcheck"],
       "title": "План и результат",
       "question": "Что именно утверждает разработчик?",
-      "summary": "На первом шаге разработчик проверяет критерии, пути, сравнение редакций OpenSpec (ADR и интерактивную карту C4) и может оставлять построчные замечания (Click-to-Annotate). Критическое изменение требует L3. На приёмке видны inline-предпросмотр плана и треда, доказательства сценариев, результат части и точный коммит; в одном письме доступны смешанные решения по разным частям.",
+      "summary": "На первом шаге разработчик проверяет критерии, пути, сравнение редакций OpenSpec (ADR и интерактивную карту C4) и может оставлять построчные замечания (Click-to-Annotate). Критическое изменение требует A3. На приёмке видны inline-предпросмотр плана и треда, доказательства сценариев, результат части и точный коммит; в одном письме доступны смешанные решения по разным частям.",
       "source_md": "01-tasks.md", "mermaid_index": 1, "details_heading": "## 2. Где требуется разработчик",
       "try_commands": ["./bin/vrn-agent spec validate", "./bin/vrn-agent review 1"],
       "mail_link": "http://127.0.0.1:8791/#tasks", "mail_label": "Открыть задачи"
@@ -81,7 +81,7 @@
       "roles": ["dev"], "components": ["mail-ui", "desk"],
       "title": "Из письма в задачу",
       "question": "Как не потерять просьбу коллеги?",
-      "summary": "В Почте можно создать задачу из предложения или связать его с существующей; после подтверждённых слияний Desk сам создаёт предложения на обновление знаний проекта. Известный номер CTX в письме и .eml связывает тред автоматически. Разбор всей внешней корпоративной почты и автоматический выбор связи по смыслу остаются целью.",
+      "summary": "В Почте можно создать задачу из предложения или связать его с существующей; после подтверждённых слияний Desk сам создаёт предложения на обновление знаний проекта. Известный ключ VRN-N в письме и .eml связывает тред автоматически. Разбор всей внешней корпоративной почты и автоматический выбор связи по смыслу остаются целью.",
       "source_md": "02-mail-knowledge.md", "mermaid_index": 0, "details_heading": "## 1. Как входящее сообщение превращается в работу",
       "try_commands": ["./bin/vrn-agent proposal -rev 1 -title \"Новая задача\" -body \"Описание\""],
       "mail_link": "http://127.0.0.1:8791/#proposals", "mail_label": "Открыть предложения"
@@ -100,10 +100,10 @@
     {
       "id": "s11", "chart_index": 11, "num": "12", "group": "mail",
       "status": "live", "status_label": "Работает",
-      "roles": ["dev", "agent", "arch"], "components": ["agent", "desk", "viking", "spec-catalog"],
+      "roles": ["dev", "agent", "arch"], "components": ["agent", "desk", "rag", "viking", "spec-catalog"],
       "title": "Контекст и поиск",
       "question": "Как отличить действующее требование от подсказки?",
-      "summary": "context собирает материалы с учётом этапа и разрешённых путей, сверяет Git-ссылки, расхождение ветки и git.changed_files. review открывает закреплённый снимок, а inbox и thread дают полную переписку. Поиск (--search, Почта и MCP /mcp на go-sdk) использует устойчивый OpenViking с circuit breaker, диагностикой и BM25 fallback, не подменяя закреплённые версии.",
+      "summary": "context собирает материалы с учётом этапа и разрешённых путей (--tier l0|l1|l2), сверяет Git-ссылки, расхождение ветки и git.changed_files. review открывает закреплённый снимок, а inbox и thread дают полную переписку. Поиск (--search, Почта, /api/rag/* и MCP /mcp на go-sdk) использует встроенный гибридный RAG в PostgreSQL 17 и локальный Okapi BM25 fallback (ADR-0026), не подменяя закреплённые версии.",
       "source_md": "02-mail-knowledge.md", "mermaid_index": 2, "details_heading": "## 3. Как агент собирает контекст",
       "try_commands": ["./bin/vrn-agent search \"worktree\"", "./bin/vrn-agent arch trace ADR-0005"],
       "mail_link": "http://127.0.0.1:8791/#knowledge", "mail_label": "Открыть Знания"
@@ -136,7 +136,7 @@
       "roles": ["dev", "agent"], "components": ["mail-ui", "desk", "gitcheck", "jira"],
       "title": "Приёмка и слияние",
       "question": "Что остаётся после кнопки «Принять»?",
-      "summary": "До ревью Desk проверяет входящую историю и конфликты с целевой веткой. Разработчик выполняет слияние (L4): из Почты доступны локальный fast-forward и бесконтактный 3-way merge (git merge-tree), а при конфликтах — запрос синхронизации (request_sync → vrn-agent merge-sync). CTX сверяет принятые SHA, при согласии отправляет один комментарий Jira и после слияния предлагает обновить знания проекта.",
+      "summary": "До ревью Desk проверяет входящую историю и конфликты с целевой веткой. Оператор выполняет слияние (A4): из Почты доступны локальный fast-forward и бесконтактный 3-way merge (git merge-tree) с валидацией updated_rev задачи и живых Git-пинов (merge_rev_check.go), а при конфликтах -- запрос синхронизации (request_sync -> vrn-agent merge-sync). Vernier сверяет принятые SHA, при согласии отправляет один комментарий Jira и после слияния предлагает обновить знания проекта.",
       "source_md": "03-execution.md", "mermaid_index": 2, "details_heading": "## 3. Что происходит после приемки",
       "try_commands": ["./bin/vrn-agent brief", "./bin/vrn-agent doctor"],
       "mail_link": "http://127.0.0.1:8791/#inbox", "mail_label": "Открыть «К слиянию»"
@@ -146,8 +146,8 @@
       "status": "live", "status_label": "Работает",
       "roles": ["agent", "arch"], "components": ["agent", "desk", "gitcheck"],
       "title": "Контур безопасности и хуков",
-      "question": "Как CTX защищает файлы, секреты и тесты до коммита?",
-      "summary": "Внешний harness вызывает vrn-agent hook на пяти событиях (PreToolUse, PostToolUse, Stop и др.). Shell-токенизатор классифицирует команды, check-write сверяет запуск и пути, gitleaks/v8 и IFC-метки блокируют утечку секретов, а Stop-gate запускает gotreesitter AST-guard против ослабления тестов с возможностью явного L3 waiver.",
+      "question": "Как Vernier защищает файлы, секреты и тесты до коммита?",
+      "summary": "Внешний harness вызывает vrn hook на пяти событиях (PreToolUse, PostToolUse, Stop и др.). Shell-токенизатор классифицирует команды, check-write сверяет запуск и пути, gitleaks/v8 и IFC-метки блокируют утечку секретов, а Stop-gate запускает gotreesitter AST-guard против ослабления тестов с возможностью явного A3 waiver.",
       "source_md": "04-architecture-main.md", "mermaid_index": 0, "details_heading": "## 1. Контур безопасности и хуков",
       "try_commands": ["./bin/vrn-agent test-guard -worktree", "./bin/vrn-agent doctor"],
       "mail_link": "http://127.0.0.1:8791/#knowledge/adr/ADR-0003", "mail_label": "Открыть ADR-0003"
@@ -166,10 +166,10 @@
     {
       "id": "s17", "chart_index": 17, "num": "18", "group": "platform",
       "status": "live", "status_label": "Работает",
-      "roles": ["agent", "arch"], "components": ["desk", "mail-ui", "agent", "viking", "model"],
-      "title": "Живые события, API и устойчивый поиск",
-      "question": "Как связаны Почта, Kong CLI, MCP /mcp и OpenViking?",
-      "summary": "vrn-desk отдаёт типизированный JSON API на Huma v2 + Chi (OpenAPI 3.1, RFC 9457 problem+json), миграции PostgreSQL ведёт goose/v3, Почта и watch получают мгновенные обновления через SSE /api/events, внешние клиенты подключаются к Streamable HTTP MCP /mcp (go-sdk), а OpenViking защищён circuit breaker (gobreaker/v2) с локальным BM25 fallback.",
+      "roles": ["agent", "arch"], "components": ["desk", "ui-desk", "agent", "rag", "viking", "model"],
+      "title": "Живые события, API и встроенный RAG",
+      "question": "Как связаны Почта, Kong CLI, MCP /mcp и гибридный поиск PG17?",
+      "summary": "vrn-desk отдаёт типизированный JSON API на Huma v2 + Chi (OpenAPI 3.1, RFC 9457 problem+json), миграции PostgreSQL ведёт goose/v3, Почта, watch и Chief Coordinator получают живые обновления через SSE (/api/events и /api/coordinator/chief/stream), внешние клиенты подключаются к Streamable HTTP MCP /mcp (go-sdk), а поиск опирается на встроенный гибридный RAG PostgreSQL 17 и локальный Okapi BM25 fallback (ADR-0026).",
       "source_md": "04-architecture-main.md", "mermaid_index": 2, "details_heading": "## 3. Живые события, API и устойчивый поиск",
       "try_commands": ["./bin/vrn-agent search \"worktree\"", "./bin/vrn-agent watch -timeout 10s"],
       "mail_link": "http://127.0.0.1:8791/#knowledge/map", "mail_label": "Открыть карту C4"
