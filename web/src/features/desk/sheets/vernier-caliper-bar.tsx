@@ -61,6 +61,7 @@ function CaliperCompletedRow({
   | "onOpenSpecSheet"
   | "onHoverLinkSheet"
 >) {
+  const tr = useT();
   const evidence = entity.reviewItem?.evidence?.length
     ? entity.reviewItem.evidence
     : entity.liveRef?.evidence?.length
@@ -74,11 +75,11 @@ function CaliperCompletedRow({
         ? ` (${entity.parts.length}/${entity.parts.length})`
         : "";
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-[11.5px]">
-      <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-success-fg">
-        <CheckCircle2 className="size-3.5 shrink-0" />
+    <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-[12px]">
+      <span className="inline-flex min-w-0 items-center gap-2 font-medium text-foreground">
+        <CheckCircle2 className="size-3.5 shrink-0 text-success-fg" />
         <span className="truncate">
-          {t("sheet.caliperChecksPassed", { suffix: countSuffix })}
+          {tr("sheet.caliperChecksPassed", { suffix: countSuffix })}
         </span>
       </span>
       <div className="flex shrink-0 items-center gap-1">
@@ -92,12 +93,12 @@ function CaliperCompletedRow({
             className={cn(
               "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
               specOpen
-                ? "border-l2-border bg-l2-bg/50 text-foreground"
-                : "border-transparent text-muted-foreground hover:border-border-subtle hover:bg-surface hover:text-foreground",
+                ? "border-border bg-surface-subtle text-foreground"
+                : "border-transparent text-muted-foreground hover:border-border-subtle hover:bg-surface-subtle/70 hover:text-foreground",
             )}
           >
-            <Layers className="size-3 text-l2-fg shrink-0" />
-            {t("nav.plan")}
+            <Layers className="size-3 shrink-0" />
+            {tr("nav.plan")}
           </button>
         )}
         {entity.hasDiff && (
@@ -110,12 +111,12 @@ function CaliperCompletedRow({
             className={cn(
               "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
               diffOpen
-                ? "border-l1-border bg-l1-bg/50 text-foreground"
-                : "border-transparent text-muted-foreground hover:border-border-subtle hover:bg-surface hover:text-foreground",
+                ? "border-border bg-surface-subtle text-foreground"
+                : "border-transparent text-muted-foreground hover:border-border-subtle hover:bg-surface-subtle/70 hover:text-foreground",
             )}
           >
-            <FileCode2 className="size-3 text-l1-fg shrink-0" />
-            {t("nav.diff")}
+            <FileCode2 className="size-3 shrink-0" />
+            {tr("nav.diff")}
           </button>
         )}
       </div>
@@ -211,7 +212,7 @@ function CaliperExpandedBody({
         open={expanded}
         className={!expanded ? "!border-t-0" : undefined}
       >
-        <div className="bg-surface-subtle/20">
+        <div>
           <CaliperAxesList
             axes={calibration.axes}
             blastRadius={blastRadius}
@@ -301,7 +302,7 @@ export function VernierCaliperBar(props: VernierCaliperBarProps) {
       <section
         data-task-passport={entity.code}
         data-calibration-status="calibrated"
-        className="overflow-hidden rounded-xl border border-success-border/70 bg-surface/95 shadow-[0_1px_2px_oklch(0_0_0/3%)]"
+        className="overflow-hidden rounded-xl border border-border-subtle bg-surface"
       >
         <CaliperCompletedRow
           entity={entity}
@@ -316,19 +317,6 @@ export function VernierCaliperBar(props: VernierCaliperBarProps) {
     );
   }
 
-  const shiftPx = Math.round(calibration.vernierOffset * 14);
-  const accentVar =
-    calibration.status === "drift"
-      ? "var(--danger-fg)"
-      : calibration.status === "calibrated"
-        ? "var(--success-fg)"
-        : "var(--warning-fg)";
-  const readout =
-    calibration.status === "drift"
-      ? `≠${calibration.driftCount}`
-      : calibration.status === "calibrated"
-        ? "0.00"
-        : `?${Math.max(1, calibration.pendingCount)}`;
   const primaryCollision = calibration.activeCollisions[0];
   const primaryPeer = primaryCollision
     ? primaryCollision.aCode === entity.code
@@ -337,28 +325,26 @@ export function VernierCaliperBar(props: VernierCaliperBarProps) {
     : null;
   const showArtifactRow =
     hasSpecOrPlan || entity.hasDiff || blastRadius.c4Nodes.length > 0;
-  const cardBorderClass =
-    calibration.status === "drift"
-      ? "border-danger-border/70"
-      : calibration.status === "pending"
-        ? "border-warning-border/60"
-        : "border-border";
+  const hasAlert =
+    calibration.status === "drift" ||
+    calibration.activeCollisions.length > 0 ||
+    Boolean(props.mergeError);
+  const cardBorderClass = hasAlert
+    ? "border-danger-border/75"
+    : "border-border-subtle";
 
   return (
     <section
       data-task-passport={entity.code}
       data-calibration-status={calibration.status}
       className={cn(
-        "overflow-hidden rounded-xl border bg-surface/95 shadow-[0_1px_2px_oklch(0_0_0/3%)] divide-y divide-border-subtle",
+        "overflow-hidden rounded-xl border bg-surface divide-y divide-border-subtle/70",
         cardBorderClass,
       )}
     >
       <CaliperHeaderButton
         expanded={expanded}
         onToggle={() => setExpanded((v) => !v)}
-        shiftPx={shiftPx}
-        accentVar={accentVar}
-        readout={readout}
         summaryPhrase={summaryPhrase}
         calibration={calibration}
       />

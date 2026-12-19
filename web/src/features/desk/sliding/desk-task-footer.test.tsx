@@ -527,8 +527,8 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     const caliperHtml = renderCaliper(review, [
       { id: "desk", label: "Desk", tech: "Go", layer: "core" },
     ]);
-    expect(caliperHtml).toContain("border-c4-border bg-c4-bg");
-    expect(caliperHtml).toContain("text-c4-fg");
+    expect(caliperHtml).toContain('data-passport-link="c4:desk"');
+    expect(caliperHtml).toContain("rounded-md border border-border-subtle bg-surface-subtle/50");
   });
 
   it("shows explicit spinner, localized Merging label, disabled and aria-busy while L4 merge is in-flight", () => {
