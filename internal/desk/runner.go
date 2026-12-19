@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	deskruntime "vernier/internal/desk/runtime"
 )
 
 const (
@@ -21,8 +22,6 @@ const (
 	runnerStatusStopped = "stopped"
 	runnerStatusFailed  = "failed"
 
-	runnerLogMaxBytes         = 64 * 1024
-	runnerLogTailLines        = 120
 	runnerDefaultGrace        = 2 * time.Second
 	runnerMaxPromptRunes      = 4000
 	runnerMaxFinishedSessions = 64
@@ -33,7 +32,7 @@ var errRunnerNotFound = errors.New("запуск runner не найден")
 type runnerProcess struct {
 	mu            sync.Mutex
 	session       RunnerSession
-	logBuf        *runnerLogBuffer
+	logBuf        *deskruntime.LogBuffer
 	cmd           *exec.Cmd
 	cancel        context.CancelFunc
 	pgid          int
@@ -53,7 +52,7 @@ func (rp *runnerProcess) snapshot() RunnerSession {
 		t := *snap.EndedAt
 		snap.EndedAt = &t
 	}
-	snap.LogTail = rp.logBuf.Tail(runnerLogTailLines)
+	snap.LogTail = rp.logBuf.Tail(deskruntime.DefaultTailLines)
 	return snap
 }
 
@@ -400,7 +399,7 @@ func (a *App) launchRunner(ctx context.Context, host string, req RunnerLaunchReq
 	return a.startRunnerProcess(mgr, runnerStartSpec{
 		preset: preset, taskID: taskID, taskKey: taskKey, part: part,
 		runID: startRes.Run, holder: holder, branch: branch, wtPath: wtPath,
-		baseSHA: baseSHA, repoDir: repo.Path, port: runnerPortFromHost(host),
+		baseSHA: baseSHA, repoDir: repo.Path, host: host,
 		binPath: binPath, args: args,
 	})
 }
@@ -409,7 +408,7 @@ type runnerStartSpec struct {
 	preset, taskID, taskKey, part string
 	runID                         int64
 	holder, branch, wtPath        string
-	baseSHA, repoDir, port        string
+	baseSHA, repoDir, host        string
 	binPath                       string
 	args                          []string
 }
@@ -431,7 +430,7 @@ func (a *App) startRunnerProcess(mgr *deskRunnerManager, spec runnerStartSpec) (
 	procCtx, cancel := context.WithCancel(context.Background())
 	cmd := exec.CommandContext(procCtx, spec.binPath, spec.args...)
 	cmd.Dir = spec.wtPath
-	cmd.Env = buildRunnerEnv(spec.taskKey, spec.part, spec.runID, spec.holder, spec.port)
+	cmd.Env = deskruntime.RunnerEnv(spec.taskKey, spec.part, spec.runID, spec.holder, spec.host, defaultListenPort)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		if cmd.Process != nil && cmd.Process.Pid > 0 {
@@ -443,7 +442,7 @@ func (a *App) startRunnerProcess(mgr *deskRunnerManager, spec runnerStartSpec) (
 	}
 	cmd.WaitDelay = grace
 
-	logBuf := newRunnerLogBuffer(runnerLogMaxBytes)
+	logBuf := deskruntime.NewLogBuffer(deskruntime.DefaultLogBytes)
 	cmd.Stdout = logBuf
 	cmd.Stderr = logBuf
 	if err := cmd.Start(); err != nil {

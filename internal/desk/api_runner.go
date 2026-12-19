@@ -6,7 +6,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -14,7 +13,6 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -50,34 +48,6 @@ var allowedRunnerPresets = []runnerPresetSpec{
 		Binary:    "claude",
 		BuildArgs: func(prompt string) []string { return []string{"--dangerously-skip-permissions", "-p", "--", prompt} },
 	},
-}
-
-func buildRunnerEnv(taskKey, part string, runID int64, holder, port string) []string {
-	safeKeys := []string{"PATH", "HOME", "USER", "TMPDIR", "TERM", "LANG", "LC_ALL"}
-	env := make([]string, 0, len(safeKeys)+6)
-	for _, k := range safeKeys {
-		if v := os.Getenv(k); v != "" {
-			env = append(env, k+"="+v)
-		}
-	}
-	if port == "" {
-		port = "8791"
-	}
-	return append(env,
-		"VRN_AGENT_MODE=1",
-		"VRN_TASK="+taskKey,
-		"VRN_PART="+part,
-		"VRN_RUN="+strconv.FormatInt(runID, 10),
-		"VRN_HOLDER="+holder,
-		"VRN_PORT="+port,
-	)
-}
-
-func runnerPortFromHost(host string) string {
-	if _, port, err := net.SplitHostPort(strings.TrimSpace(host)); err == nil && port != "" {
-		return port
-	}
-	return "8791"
 }
 
 func runnerShortSuffix() string {
@@ -247,55 +217,6 @@ type RunnerLaunchRequest struct {
 	Holder string `json:"holder,omitempty"`
 	Prompt string `json:"prompt,omitempty"`
 	Rev    int64  `json:"rev,omitempty"`
-}
-
-type runnerLogBuffer struct {
-	mu       sync.Mutex
-	maxBytes int
-	buf      []byte
-}
-
-func newRunnerLogBuffer(maxBytes int) *runnerLogBuffer {
-	if maxBytes <= 0 {
-		maxBytes = runnerLogMaxBytes
-	}
-	return &runnerLogBuffer{maxBytes: maxBytes}
-}
-
-func (b *runnerLogBuffer) Write(p []byte) (int, error) {
-	if len(p) == 0 {
-		return 0, nil
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(p) >= b.maxBytes {
-		b.buf = append(b.buf[:0], p[len(p)-b.maxBytes:]...)
-		return len(p), nil
-	}
-	b.buf = append(b.buf, p...)
-	if len(b.buf) > b.maxBytes {
-		drop := len(b.buf) - b.maxBytes
-		copy(b.buf, b.buf[drop:])
-		b.buf = b.buf[:b.maxBytes]
-	}
-	return len(p), nil
-}
-
-func (b *runnerLogBuffer) Tail(maxLines int) string {
-	b.mu.Lock()
-	raw := string(b.buf)
-	b.mu.Unlock()
-	if raw == "" {
-		return ""
-	}
-	if maxLines <= 0 {
-		maxLines = runnerLogTailLines
-	}
-	lines := strings.Split(strings.TrimRight(raw, "\n"), "\n")
-	if len(lines) > maxLines {
-		lines = lines[len(lines)-maxLines:]
-	}
-	return strings.Join(lines, "\n")
 }
 
 type runnersListInput struct {
