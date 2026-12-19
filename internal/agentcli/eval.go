@@ -52,6 +52,9 @@ const evaluateUsage = `использование:
   vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -test TEST [-runner go|bun|junit] [-scenario NAME]`
 
 func evaluateCommand(ctx context.Context, args []string, out io.Writer) error {
+	if err := checkCommonFlagMistakes("evaluate", args); err != nil {
+		return err
+	}
 	f := flags("evaluate")
 	ref := f.String("ref", "HEAD", "")
 	dir := f.String("dir", ".", "")

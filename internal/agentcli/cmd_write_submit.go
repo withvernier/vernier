@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/alecthomas/kong"
+
 	"vernier/internal/gitcheck"
 )
 
@@ -90,19 +92,43 @@ func (c *StopCmd) Run(r *cliContext) error {
 }
 
 type SubmitCmd struct {
-	Task     string `arg:"" help:"Ключ задачи VRN-N."`
-	Rev      int64  `help:"Ревизия состояния vrn-desk."`
-	Part     string `help:"Ключ части плана (например R1)."`
-	Body     string `help:"Описание результата или '-' для чтения из stdin."`
-	RunID    int64  `name:"run" help:"Идентификатор запуска."`
-	SHA      string `name:"sha" help:"Полный SHA коммита."`
-	Holder   string `help:"Имя агента-исполнителя."`
-	Evidence string `name:"evidence" help:"Путь к JSON-файлу с доказательствами или '-' для stdin."`
-	Issue    string `name:"issue" help:"Ключ задачи Jira."`
-	JiraBody string `name:"jira-body" help:"Черновик комментария Jira."`
+	Task       string `arg:"" help:"Ключ задачи VRN-N."`
+	Rev        int64  `help:"Ревизия состояния vrn-desk."`
+	Part       string `help:"Ключ части плана (например R1)."`
+	Body       string `help:"Описание результата или '-' для чтения из stdin."`
+	RunID      int64  `name:"run" help:"Идентификатор запуска."`
+	SHA        string `name:"sha" help:"Полный SHA коммита."`
+	Holder     string `help:"Имя агента-исполнителя."`
+	Evidence   string `name:"evidence" help:"Путь к JSON-файлу с доказательствами или '-' для stdin."`
+	Issue      string `name:"issue" help:"Ключ задачи Jira."`
+	JiraBody   string `name:"jira-body" help:"Черновик комментария Jira."`
+	Proof      string `name:"proof" hidden:""`
+	Summary    string `name:"summary" hidden:""`
+	hasProof   bool
+	hasSummary bool
+}
+
+func (c *SubmitCmd) AfterApply(kctx *kong.Context) error {
+	c.hasProof = isKongFlagExplicit(kctx, "proof")
+	c.hasSummary = isKongFlagExplicit(kctx, "summary")
+	return nil
+}
+
+func (c *SubmitCmd) checkFlagMistakes() error {
+	var args []string
+	if c.hasProof || c.Proof != "" {
+		args = append(args, "--proof")
+	}
+	if c.hasSummary || c.Summary != "" {
+		args = append(args, "--summary")
+	}
+	return checkCommonFlagMistakes("submit", args)
 }
 
 func (c *SubmitCmd) Run(r *cliContext) error {
+	if err := c.checkFlagMistakes(); err != nil {
+		return err
+	}
 	if err := validateTaskRevFlags("submit", c.Task, c.Rev); err != nil {
 		return err
 	}
