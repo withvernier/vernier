@@ -8,6 +8,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5/stdlib"
+
+	"vernier/internal/desk/desktest"
 )
 
 // pg_dump targets the postgres database, so never use the shared test server.
@@ -23,7 +25,7 @@ func migrationFixture(t *testing.T, version int64, extra []discoveredExtraMigrat
 		t.Fatal(err)
 	}
 	t.Cleanup(stop)
-	db, err := (&sharedPGCluster{dir: root}).openPool(ctx, "postgres")
+	db, err := desktest.OpenPool(ctx, root, "postgres")
 	if err != nil {
 		t.Fatal(err)
 	}

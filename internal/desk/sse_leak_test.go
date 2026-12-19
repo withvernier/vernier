@@ -18,7 +18,7 @@ import (
 func sseLeakOptions() []goleak.Option {
 	return []goleak.Option{
 		goleak.IgnoreCurrent(),
-		goleak.IgnoreAnyFunction("vernier/internal/desk.(*sharedPGCluster).startBackgroundWorkers"),
+		goleak.IgnoreAnyFunction("vernier/internal/desk/desktest.(*Cluster).startBackgroundWorkers"),
 	}
 }
 

@@ -331,9 +331,10 @@ func bootstrapLocalPGData(t *testing.T, prefix string) (bin, dataDir, pgData str
 
 func initTempPGPool(t *testing.T, prefix string) (*pgxpool.Pool, string) {
 	t.Helper()
+	requireDeskPostgres(t)
 	if sharedPG != nil {
 		_, pool := createSharedTestDB(t, "")
-		return pool, sharedPG.dir
+		return pool, sharedPG.Socket()
 	}
 	bin, dataDir, pgData := bootstrapLocalPGData(t, prefix)
 	stopPG, err := ensureLocalPGRunning(t.Context(), bin, dataDir, pgData)

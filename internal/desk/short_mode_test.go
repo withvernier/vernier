@@ -12,4 +12,7 @@ func requireDeskPostgres(t testing.TB) {
 	if shouldSkipSharedPGBoot(testing.Short(), os.Getenv) {
 		t.Skip("PostgreSQL integration test disabled by -short or VRN_SKIP_PG_TESTS")
 	}
+	if _, err := ensureSharedPGCluster(); err != nil {
+		t.Fatalf("shared test PostgreSQL: %v", err)
+	}
 }
