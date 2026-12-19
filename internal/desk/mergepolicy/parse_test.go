@@ -56,3 +56,16 @@ func TestParseRejectsInvalidPolicyAsAWhole(t *testing.T) {
 		}
 	}
 }
+
+func TestParseVerifyOnly(t *testing.T) {
+	for _, value := range []string{"true", "false", "null", `"true"`, "1"} {
+		p, err := Parse([]byte(`{"derived_artifacts":[{"triggers":["src/"],"outputs":["dist/"],"command":"private_value","verify_only":` + value + `}]}`))
+		if value == "true" || value == "false" {
+			if err != nil || len(p.DerivedArtifacts) != 1 || bool(p.DerivedArtifacts[0].VerifyOnly) != (value == "true") {
+				t.Fatalf("verify_only=%s: %v", value, err)
+			}
+		} else if err == nil || p.DerivedArtifacts != nil || strings.Contains(err.Error(), "private_value") {
+			t.Fatalf("expected invalid verify_only=%s: %v", value, err)
+		}
+	}
+}

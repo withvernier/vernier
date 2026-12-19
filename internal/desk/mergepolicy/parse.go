@@ -16,13 +16,27 @@ type Check struct {
 	AcceptVerified bool   `json:"accept_verified_scenarios"`
 }
 
-// DerivedArtifactRule declares an operator-owned build step materialized at L4
+// DerivedArtifactRule declares an operator-owned build step run at L4
 // whenever merged changes intersect Triggers. Only files inside Outputs may change.
 type DerivedArtifactRule struct {
-	TimeoutSec Seconds  `json:"timeout_sec,omitempty"`
-	Triggers   []string `json:"triggers"`
-	Outputs    []string `json:"outputs"`
-	Command    string   `json:"command"`
+	VerifyOnly VerifyOnly `json:"verify_only,omitempty"`
+	TimeoutSec Seconds    `json:"timeout_sec,omitempty"`
+	Triggers   []string   `json:"triggers"`
+	Outputs    []string   `json:"outputs"`
+	Command    string     `json:"command"`
+}
+
+// VerifyOnly rejects explicit null instead of silently enabling materialization.
+type VerifyOnly bool
+
+func (v *VerifyOnly) UnmarshalJSON(raw []byte) error {
+	switch string(raw) {
+	case "true", "false":
+		*v = string(raw) == "true"
+		return nil
+	default:
+		return errInvalid
+	}
 }
 
 // Seconds distinguishes an omitted timeout from an invalid explicit zero.
