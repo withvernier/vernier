@@ -1,6 +1,8 @@
 package runtime
 
 import (
+	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,5 +42,33 @@ func TestPairCheckoutPinsHeadAndScope(t *testing.T) {
 	}
 	if _, _, err := CheckPairCheckout(t.Context(), repo, wt, "child", strings.Repeat("b", 40), "", "R1", []string{"src/"}); err == nil {
 		t.Fatal("accepted unrelated base")
+	}
+}
+
+func TestPreparePairStartValidation(t *testing.T) {
+	ctx := t.Context()
+	resolve := func(string, string) (gitcheck.Repository, bool) { return gitcheck.Repository{}, true }
+	secrets := func(context.Context, ...string) error { return nil }
+	holder := func(s string, _ bool) (string, error) { return s, nil }
+	base := PairStartInput{Project: "repo", Title: "title", Paths: []string{"src/"}}
+	for _, tc := range []struct {
+		name  string
+		input PairStartInput
+	}{
+		{"missing project", PairStartInput{}},
+		{"different repo", PairStartInput{Project: "repo", Repo: "other"}},
+		{"missing title", PairStartInput{Project: "repo"}},
+		{"missing scope", PairStartInput{Project: "repo", Title: "title"}},
+		{"escape", PairStartInput{Project: "repo", Title: "title", Paths: []string{"../outside"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := PreparePairStart(ctx, tc.input, "main", resolve, secrets, holder); err == nil {
+				t.Fatal("accepted invalid input")
+			}
+		})
+	}
+	denied := errors.New("secret")
+	if _, err := PreparePairStart(ctx, base, "main", resolve, func(context.Context, ...string) error { return denied }, holder); !errors.Is(err, denied) {
+		t.Fatalf("secret validation: %v", err)
 	}
 }
