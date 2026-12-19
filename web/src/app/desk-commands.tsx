@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Bell, BellOff, BookOpen, Compass, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Plus, Search, Sun } from "lucide-react";
+import { Bell, BellOff, BookOpen, Compass, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Search, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -35,7 +35,7 @@ interface DeskCommandsProps {
   toggleTheme?: () => void;
   notifyEnabled: boolean;
   toggleNotifications: () => Promise<void>;
-  setNewTaskOpen: (open: boolean) => void;
+  setNewTaskOpen?: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
 }
 
@@ -332,7 +332,7 @@ export function DeskCommands({
   activeOverlay, toggleOverlay, openOverlay, activeRunsCount,
   dark, setDark, themePreference, activeThemePreset, systemThemePreset,
   setThemePreference, toggleTheme,
-  notifyEnabled, toggleNotifications, setNewTaskOpen, setShortcutsOpen,
+  notifyEnabled, toggleNotifications, setShortcutsOpen,
 }: DeskCommandsProps) {
   const t = useT();
   const isChatActive =
@@ -389,14 +389,6 @@ export function DeskCommands({
       <ControlLevelSwitcher onOpenChat={() => openOverlay({ kind: "chat" })} />
 
       <DeskCommandsNavButtons activeOverlay={activeOverlay} toggleOverlay={toggleOverlay} />
-
-      <span className="mx-1 h-3.5 w-px bg-border-subtle hidden sm:inline-block" />
-      <Tooltip content={t("header.newTaskTooltip")}>
-        <Button variant="primary" size="xs" aria-label={t("header.newTask")} onClick={() => setNewTaskOpen(true)} className="active:scale-[0.97]">
-          <Plus className="size-3.5" />
-          <span className="hidden sm:inline">{t("header.newTaskShort")}</span>
-        </Button>
-      </Tooltip>
 
       <span className="mx-0.5 h-3.5 w-px bg-border-subtle hidden md:inline-block" />
 
