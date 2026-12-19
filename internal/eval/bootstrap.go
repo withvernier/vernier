@@ -78,29 +78,50 @@ type bootstrap struct {
 	clean   func()
 }
 
-// Both regression trees are prepared before running either test.
-func prepareBootstrap(ctx context.Context, repo, commit, runner string, dirs ...string) (bootstrap, error) {
+// Resolving a pinned policy is part of Git input validation. The caller
+// bounds this step with its context and the normal per-Git-command limits.
+type bootstrapPlan struct {
+	main, repo, profile string
+}
+
+func resolveBootstrap(ctx context.Context, repo, commit string) (bootstrapPlan, error) {
 	common, err := resolveRepoCommonGitDir(ctx, repo)
 	if err != nil {
-		return bootstrap{}, err
+		return bootstrapPlan{}, err
 	}
 	main := filepath.Dir(common)
 	profile, err := loadBootstrap(ctx, main, commit)
 	if err != nil {
-		return bootstrap{}, fmt.Errorf("eval: bootstrap: %w", err)
+		return bootstrapPlan{}, fmt.Errorf("eval: bootstrap: %w", err)
 	}
-	b := bootstrap{profile: profile, clean: func() {}}
-	if profile == "" {
+	return bootstrapPlan{main: main, repo: repo, profile: profile}, nil
+}
+
+// Both regression trees are prepared before running either test.
+func prepareBootstrap(ctx context.Context, repo, commit, runner string, dirs ...string) (bootstrap, error) {
+	plan, err := resolveBootstrap(ctx, repo, commit)
+	if err != nil {
+		return bootstrap{}, err
+	}
+	return plan.prepare(ctx, runner, dirs...)
+}
+
+// Dependency setup and the commands that consume it share one deadline.
+func (plan bootstrapPlan) prepare(ctx context.Context, runner string, dirs ...string) (bootstrap, error) {
+	b := bootstrap{profile: plan.profile, clean: func() {}}
+	if b.profile == "" {
 		if len(dirs) == 1 {
-			b.clean = linkSharedWebNodeModules(main, repo, dirs[0])
+			if ctx.Err() == nil {
+				b.clean = linkSharedWebNodeModules(plan.main, plan.repo, dirs[0])
+			}
 			return b, nil
 		}
 		if runner != "bun" {
 			return b, nil
 		}
-		for _, dir := range append(dirs, main) {
+		for _, dir := range append(dirs, plan.main) {
 			rel := "web"
-			if dir == main {
+			if dir == plan.main {
 				rel = "web/node_modules"
 			}
 			if _, err := os.Lstat(filepath.Join(dir, rel)); errors.Is(err, os.ErrNotExist) {
@@ -124,7 +145,7 @@ func prepareBootstrap(ctx context.Context, repo, commit, runner string, dirs ...
 		}
 	})
 	for _, dir := range dirs {
-		root, err := copyDependencies(ctx, filepath.Join(main, parent), filepath.Join(dir, parent))
+		root, err := copyDependencies(ctx, filepath.Join(plan.main, parent), filepath.Join(dir, parent))
 		if err != nil {
 			b.clean()
 			return bootstrap{}, fmt.Errorf("eval: bootstrap %s: %w", b.profile, err)
@@ -135,6 +156,9 @@ func prepareBootstrap(ctx context.Context, repo, commit, runner string, dirs ...
 }
 
 func copyDependencies(ctx context.Context, src, dst string) (*os.Root, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	deps := filepath.Join(src, "node_modules")
 	for _, dir := range []string{src, deps, dst} {
 		if err := verifyNotSymlinkIfExists(dir, true); err != nil {

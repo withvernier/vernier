@@ -168,10 +168,15 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 		slot.Release(evalDirty)
 	}()
 
+	plan, err := resolveBootstrap(ctx, repoRoot, req.PolicyCommit)
+	if err != nil {
+		return Report{}, err
+	}
+
 	evalCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	boot, err := prepareBootstrap(evalCtx, repoRoot, req.PolicyCommit, "", slot.Dir)
+	boot, err := plan.prepare(evalCtx, "", slot.Dir)
 	if err != nil {
 		return Report{}, err
 	}
@@ -449,13 +454,24 @@ func gitCommand(ctx context.Context, dir string, args ...string) *exec.Cmd {
 func gitRaw(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return gitCommand(ctx, dir, args...).Output()
+	out, err := gitCommand(ctx, dir, args...).Output()
+	return out, gitRunError(ctx, err)
 }
 
 func gitCombined(ctx context.Context, dir string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	return gitCommand(ctx, dir, args...).CombinedOutput()
+	out, err := gitCommand(ctx, dir, args...).CombinedOutput()
+	return out, gitRunError(ctx, err)
+}
+
+// CommandContext may return a process exit error when it kills a running Git
+// process. Keep that diagnostic and let callers also match the context cause.
+func gitRunError(ctx context.Context, err error) error {
+	if cause := ctx.Err(); err != nil && cause != nil && !errors.Is(err, cause) {
+		return errors.Join(cause, err)
+	}
+	return err
 }
 
 func gitOutput(ctx context.Context, dir string, args ...string) (string, error) {
