@@ -1,0 +1,126 @@
+package coordinator
+
+import (
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestIsolationConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "isolation.yaml")
+	policy := "projects:\n  sample:\n    sol: {image: alpine:3.21, cpus: 2, memory_mib: 256, network: none, workspace: ro}\n"
+	if p, e := LoadIsolation(dir, "sample", "sol"); e != nil || p != nil {
+		t.Fatal(p, e)
+	}
+	write := func(s string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(policy)
+	if p, e := LoadIsolation(dir, "sample", "sol"); e != nil || p == nil || p.CPUs != 2 {
+		t.Fatal(p, e)
+	}
+	if p, e := LoadIsolation(dir, "other", "sol"); e != nil || p != nil {
+		t.Fatal(p, e)
+	}
+	if _, e := LoadIsolation(dir, "sample", "unknown"); e == nil {
+		t.Fatal("unlisted runner allowed")
+	}
+	for _, bad := range []string{"", "projects: {}", policy + "---\n{}", strings.Replace(policy, "none", "host", 1), strings.Replace(policy, "workspace", "typo", 1), strings.Replace(policy, "256", "0", 1), strings.Replace(policy, "ro}", "yes}", 1)} {
+		write(bad)
+		if _, e := LoadIsolation(dir, "sample", "sol"); e == nil {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+	write(policy)
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := LoadIsolation(dir, "sample", "sol"); e == nil {
+		t.Fatal("insecure configuration")
+	}
+}
+
+func TestIsolationCommand(t *testing.T) {
+	p := Isolation{Image: "test:1", CPUs: 2, MemoryMiB: 512, Network: "none", Access: "ro"}
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	argv, e := p.dockerArgs(dir, "sol", "test-run", []string{"--help"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	full := strings.Join(argv, " ")
+	for _, key := range []string{"--cpus 2", "--network none", "--memory 512m", "--cap-drop=ALL", "--read-only", "--pull=never", "--entrypoint sol test:1 --help", "bind-recursive=disabled,readonly"} {
+		if !strings.Contains(full, key) {
+			t.Error(full, key)
+		}
+	}
+	if _, e := p.dockerArgs("/", "sol", "bad", nil); e == nil {
+		t.Fatal("allowed host root")
+	}
+	if _, e := StartProcess(t.Context(), StartProcessOptions{Isolation: &p, WorkDir: dir, Profile: RunnerProfile{Binary: "/bin/true"}}); e == nil {
+		t.Fatal("host fallback")
+	}
+}
+
+func TestIsolationDockerSmoke(t *testing.T) {
+	image := os.Getenv("VRN_TEST_ISOLATION_IMAGE")
+	var binary string
+	if image == "" {
+		image = "test:1"
+		binary = filepath.Join(t.TempDir(), "docker")
+		const cli = `#!/bin/sh
+set -eu
+test "$1" = run
+test -z "${CANARY:-}"
+case "$*" in
+ *"dst=/workspace,bind-recursive=disabled,readonly "*) exit 0 ;;
+ *"dst=/workspace,bind-recursive=disabled "*) touch ./file ;;
+ *) exit 5 ;;
+esac
+`
+		if err := os.WriteFile(binary, []byte(cli), 0700); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		path, err := exec.LookPath("docker")
+		if err != nil {
+			t.Fatal(err)
+		}
+		binary = path
+	}
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	for _, access := range []string{"ro", "rw"} {
+		policy := Isolation{Image: image, CPUs: 1, MemoryMiB: 128, Network: "none", Access: access}
+		script := "test -z \"$CANARY\" && test ! -e /sys/class/net/eth0 && test ! -e /var/run/docker.sock && test \"$(cat /sys/fs/cgroup/memory.max)\" = 134217728 && test \"$(cat /sys/fs/cgroup/cpu.max)\" = '100000 100000' && "
+		if access == "ro" {
+			script += "! touch /workspace/file"
+		} else {
+			script += "touch /workspace/file"
+		}
+		proc, e := StartProcess(ctx, StartProcessOptions{Binary: binary, Isolation: &policy, WorkDir: root, Profile: RunnerProfile{Binary: "/bin/sh", Args: []string{"-c", script}, Env: map[string]string{"CANARY": "leaked"}}, OnRawLine: func(_ StreamKind, s string) { t.Log(s) }})
+		if e != nil {
+			t.Fatal(e)
+		}
+		if result := proc.Wait(); result.Err != nil {
+			t.Fatal(result.Err)
+		}
+		if _, err := os.Stat(filepath.Join(root, "file")); (err == nil) != (access == "rw") {
+			t.Fatal(access, err)
+		}
+	}
+}

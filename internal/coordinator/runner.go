@@ -223,6 +223,7 @@ func buildCodexResumeArgs(args []string, sessionID, promptMode, prompt string) [
 
 // StartProcessOptions configures launching a supervised CLI agent process group.
 type StartProcessOptions struct {
+	Isolation       *Isolation
 	Binary          string
 	Profile         RunnerProfile
 	WorkDir         string
@@ -247,12 +248,13 @@ type RunResult struct {
 
 // ManagedProcess supervises a child CLI agent running in its own process group.
 type ManagedProcess struct {
-	cmd       *exec.Cmd
-	cancel    context.CancelFunc
-	pid       int
-	pgid      int
-	startedAt time.Time
-	grace     time.Duration
+	cleanupContainer func()
+	cmd              *exec.Cmd
+	cancel           context.CancelFunc
+	pid              int
+	pgid             int
+	startedAt        time.Time
+	grace            time.Duration
 
 	mu            sync.Mutex
 	stopRequested bool
@@ -285,10 +287,23 @@ func StartProcess(parentCtx context.Context, opts StartProcessOptions) (*Managed
 	} else {
 		args, stdinPrompt = BuildCommandArgs(opts.Profile, opts.Prompt)
 	}
+	env := BuildAgentEnv(opts.Profile, opts.ExtraEnv, opts.LookupEnv)
+	var cleanup func()
+	if opts.Isolation != nil {
+		if !filepath.IsAbs(opts.Binary) || filepath.Base(opts.Binary) != "docker" {
+			return nil, errors.New("isolation: Docker CLI required")
+		}
+		var err error
+		args, cleanup, err = isolatedCommand(opts, args)
+		if err != nil {
+			return nil, err
+		}
+		env = dockerClientEnv()
+	}
 	procCtx, cancel := context.WithCancel(parentCtx)
 	cmd := exec.CommandContext(procCtx, binary, args...)
 	cmd.Dir = opts.WorkDir
-	cmd.Env = BuildAgentEnv(opts.Profile, opts.ExtraEnv, opts.LookupEnv)
+	cmd.Env = env
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if stdinPrompt != "" {
 		cmd.Stdin = strings.NewReader(stdinPrompt)
@@ -325,13 +340,14 @@ func StartProcess(parentCtx context.Context, opts StartProcessOptions) (*Managed
 	}
 
 	mp := &ManagedProcess{
-		cmd:       cmd,
-		cancel:    cancel,
-		pid:       pid,
-		pgid:      pgid,
-		startedAt: startedAt,
-		grace:     grace,
-		done:      make(chan struct{}),
+		cleanupContainer: cleanup,
+		cmd:              cmd,
+		cancel:           cancel,
+		pid:              pid,
+		pgid:             pgid,
+		startedAt:        startedAt,
+		grace:            grace,
+		done:             make(chan struct{}),
 	}
 
 	parser := NewLineParser(opts.Profile.Parser)
@@ -358,6 +374,9 @@ func StartProcess(parentCtx context.Context, opts StartProcessOptions) (*Managed
 func (p *ManagedProcess) await(readWG *sync.WaitGroup) {
 	readWG.Wait()
 	waitErr := p.cmd.Wait()
+	if waitErr != nil && p.cleanupContainer != nil {
+		p.cleanupContainer()
+	}
 	endedAt := time.Now().UTC()
 	p.cancel()
 

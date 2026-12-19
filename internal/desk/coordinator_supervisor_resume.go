@@ -129,6 +129,10 @@ func (s *DeskCoordinatorSupervisor) ResumeDispatch(
 	}
 	baseRef := resolveDispatchBaseRef(d, launch.repo.Branch)
 	sessionID := strings.TrimSpace(d.ProviderSessionID)
+	if launch.spec.isolation != nil {
+		// Containers have no persistent provider sessions. Resume from the worktree only.
+		sessionID = ""
+	}
 	hasNativeSession := sessionID != "" && coordinator.SupportsNativeResume(profile)
 	launch.spec.wtPath, launch.spec.branch, launch.spec.baseSHA = wtPath, d.Branch, headSHA
 	launch.spec.resumeSessionID, launch.spec.resumed = sessionID, true

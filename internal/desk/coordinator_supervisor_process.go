@@ -33,6 +33,7 @@ type activeDispatch struct {
 }
 
 type managedDispatchSpec struct {
+	isolation       *coordinator.Isolation
 	dispatch        CoordinatorDispatch
 	profile         coordinator.RunnerProfile
 	binPath         string
@@ -90,7 +91,7 @@ func (s *DeskCoordinatorSupervisor) launchManagedDispatch(spec managedDispatchSp
 	var sessionRecorded atomic.Bool
 	initialSessionID := strings.TrimSpace(spec.resumeSessionID)
 	proc, err := coordinator.StartProcess(context.Background(), coordinator.StartProcessOptions{
-		Binary: spec.binPath, Profile: spec.profile, WorkDir: spec.wtPath, Prompt: spec.prompt,
+		Isolation: spec.isolation, Binary: spec.binPath, Profile: spec.profile, WorkDir: spec.wtPath, Prompt: spec.prompt,
 		ResumeSessionID: initialSessionID, ExtraEnv: extraEnv, StopGrace: s.stopGrace,
 		OnRawLine: func(stream coordinator.StreamKind, line string) {
 			spec.logStream.Append(stream, line)

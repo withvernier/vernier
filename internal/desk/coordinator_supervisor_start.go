@@ -34,14 +34,22 @@ func (s *DeskCoordinatorSupervisor) prepareDispatchLaunch(ctx context.Context, d
 	if err != nil {
 		return zero, err
 	}
-	binPath, err := s.resolveBinary(profile.Binary)
+	iso, err := coordinator.LoadIsolation(s.app.coordinatorEngine().resolvedConfigDir(), s.app.project, d.ProfileID)
+	if err != nil {
+		return zero, err
+	}
+	binary := profile.Binary
+	if iso != nil {
+		binary = "docker"
+	}
+	binPath, err := s.resolveBinary(binary)
 	if err != nil {
 		s.breaker.RecordFailure(err)
 		return zero, err
 	}
 	return preparedDispatchLaunch{
 		repo: repo, q: q,
-		spec: managedDispatchSpec{dispatch: d, profile: profile, taskID: taskID, binPath: binPath, repoPath: repo.Path},
+		spec: managedDispatchSpec{isolation: iso, dispatch: d, profile: profile, taskID: taskID, binPath: binPath, repoPath: repo.Path},
 	}, nil
 }
 
