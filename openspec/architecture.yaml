@@ -7,6 +7,9 @@ external:
   - {id: maildir, name: Каталог входящих файлов .eml}
   - {id: tracker, name: Jira}
   - {id: hub, name: Снимок задач CTX Hub для сверки}
+  - {id: arxiv, name: Каталог научных статей arXiv}
+  - {id: openalex, name: Каталог научных публикаций OpenAlex}
+  - {id: embeddings, name: Опциональный сервис эмбеддингов Ollama или OpenAI-совместимый API}
 containers:
   - {id: mailbox, name: Sliding Desk (браузер и macOS Vernier.app)}
   - {id: cli, name: Клиент vrn и vrn agent}
@@ -14,24 +17,24 @@ containers:
   - {id: postgres, name: Локальный PostgreSQL 17}
 components:
   - id: ui-kit
-    name: Дизайн-система, примитивы UI, стили и общие типы
+    name: Дизайн-система, примитивы UI, локализация, стили и общие типы
     container: mailbox
-    code: [web/src/components, web/src/styles, web/src/types, web/src/lib/cn.ts, web/src/lib/ergonomics.ts, web/src/lib/hover-link-store.ts, web/src/lib/keyboard.ts, web/src/lib/motion.ts, web/src/lib/nav-graph.ts, web/src/lib/plan-rows.ts, web/src/lib/proposal-plan-draft.ts, web/src/lib/thread-tree.ts, web/src/lib/use-scroll-fade.ts]
+    code: [web/src/components, web/src/styles, web/src/types, web/src/lib/cn.ts, web/src/lib/ergonomics.ts, web/src/lib/hover-link-store.ts, web/src/lib/i18n, web/src/lib/keyboard.ts, web/src/lib/motion.ts, web/src/lib/nav-graph.ts, web/src/lib/plan-rows.ts, web/src/lib/proposal-plan-draft.ts, web/src/lib/thread-tree.ts, web/src/lib/use-scroll-fade.ts, web/src/lib/use-sheet-scroll.ts]
     capabilities: [mail, work-review]
   - id: ui-api
-    name: HTTP/SSE-клиент, модели данных и клиентские графы
+    name: HTTP/SSE-клиент, проверка входящих событий, модели данных и клиентские графы
     container: mailbox
-    code: [web/src/api, web/src/data, web/src/lib/browser-notifications.ts, web/src/lib/color-coding.ts, web/src/lib/reality-graph, web/src/lib/reality-graph.ts, web/src/lib/stream-items.ts, web/src/lib/vernier-insights, web/src/lib/vernier-insights.ts]
+    code: [web/src/api, web/src/data, web/src/lib/browser-notifications.ts, web/src/lib/color-coding.ts, web/src/lib/reality-graph, web/src/lib/reality-graph.ts, web/src/lib/runtime-schemas.ts, web/src/lib/stream-entities.ts, web/src/lib/stream-items.ts, web/src/lib/vernier-insights, web/src/lib/vernier-insights.ts]
     capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
   - id: ui-hq
-    name: Интерфейс Штаба Агента-Координатора и карантинного intake
+    name: Чат с агентом, карточки решений, карантин входящих и управление Координатором
     container: mailbox
     code: [web/src/features/coordinator]
     capabilities: [work-review, worktree-git, context-sources]
   - id: ui-desk
-    name: Рабочее пространство Sliding Desk, поток, инбокс и таймлайн
+    name: Рабочее пространство Sliding Desk, единый поиск, поток, инбокс и таймлайн
     container: mailbox
-    code: [web/src/app, web/src/app.tsx, web/src/main.tsx, web/src/features/desk, web/src/features/onboarding, web/src/features/stream, web/src/features/inbox, web/src/features/task-timeline, web/src/features/design-system]
+    code: [web/src/app, web/src/app.tsx, web/src/main.tsx, web/src/features/desk, web/src/features/onboarding, web/src/features/search, web/src/features/stream, web/src/features/inbox, web/src/features/task-timeline, web/src/features/design-system]
     capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
   - id: macos-shell
     name: Нативная macOS-оболочка Vernier.app (AppKit и WKWebView)
@@ -120,14 +123,15 @@ relations:
   - {from: mailbox, to: server, label: Запрашивает состояние и отправляет решения по HTTP}
   - {from: cli, to: server, label: Читает состояние и предъявляет работу по HTTP}
   - {from: server, to: postgres, label: Читает и меняет данные через Unix-сокет}
+  - {from: ui-kit, to: ui-desk, via: import, label: "Палитра команд подключает единый поиск, список результатов и предпросмотр"}
   - {from: ui-api, to: desk, via: http, label: "Запрашивает состояние, SSE-поток и отправляет команды по HTTP"}
-  - {from: ui-api, to: ui-kit, label: Использует общие типы и утилиты дизайн-системы}
+  - {from: ui-api, to: ui-kit, label: Использует общие типы и локализацию для представления потока}
   - {from: ui-hq, to: desk, via: http, label: Подписывается на SSE-события Агента-Координатора}
   - {from: ui-hq, to: ui-api, label: Вызывает API и SSE-события Агента-Координатора}
   - {from: ui-hq, to: ui-kit, label: Использует примитивы дизайн-системы и общие типы}
   - {from: ui-desk, to: desk, via: http, label: Отправляет решения карантина и черновики claims по HTTP}
-  - {from: ui-desk, to: ui-hq, label: Встраивает оверлей и индикаторы Штаба Координатора}
-  - {from: ui-desk, to: ui-api, label: "Читает состояние, граф реальности и отправляет решения"}
+  - {from: ui-desk, to: ui-hq, label: Открывает чат с агентом и показывает индикаторы Координатора}
+  - {from: ui-desk, to: ui-api, label: "Читает состояние и граф реальности, запрашивает результаты поиска и отправляет решения"}
   - {from: ui-desk, to: ui-kit, label: Собирает листы и панели из примитивов дизайн-системы}
   - {from: macos-shell, to: ui-desk, via: bridge, label: Обменивается нативными командами и уведомлениями через WKWebView bridge}
   - {from: agent, to: desk, via: http, label: Сверяет запуск и все пути операции}
@@ -143,6 +147,9 @@ relations:
   - {from: jira, to: tracker, label: Публикует один комментарий}
   - {from: desk, to: rag, label: "Индексирует локальные каталоги, валидирует URI/запросы, использует BM25 fallback и гибридный RRF-поиск"}
   - {from: desk, to: research, label: "Выполняет безопасный поиск и чтение arXiv/OpenAlex, кэширование и проверку цитат"}
+  - {from: rag, to: embeddings, via: http, label: При включении сервиса передаёт фрагменты текста и запросы для получения векторов}
+  - {from: research, to: arxiv, via: http, label: Запрашивает метаданные статей по поисковой строке или идентификатору arXiv}
+  - {from: research, to: openalex, via: http, label: "Ищет публикации и получает метаданные по идентификатору OpenAlex или DOI"}
   - {from: research, to: security, label: "Выполняет двухпроходный AuditText и очистку скрытого Unicode для метаданных статей"}
 traces:
   - {component: desk, file: internal/desk/work.go, symbol: presentResult, test: internal/desk/openspec_test.go#TestOpenSpecSubmission}
@@ -159,9 +166,14 @@ traces:
   - {component: desk, file: internal/desk/gitwatch.go, symbol: observeGit, test: internal/desk/merge_test.go#TestMergeRecoversProof}
   - {component: gitcheck, file: internal/gitcheck/scope.go, symbol: CheckDiff, test: internal/gitcheck/scope_test.go#TestCheckDiffUsesExactTreesAndBothRenamePaths}
   - {component: gitcheck, file: internal/gitcheck/fastforward.go, symbol: FastForward, test: internal/gitcheck/fastforward_test.go#TestFastForwardRequiresBothExpectedTips}
+  - {component: desk, file: internal/desk/universal_search.go, symbol: searchUniversal, test: internal/desk/universal_search_test.go#TestUniversalSearchUnifiedSourcesAndDedupe}
   - {component: jira, file: internal/jira/client.go, symbol: PostComment, test: internal/jira/client_test.go#TestPostOneExactComment}
   - {component: rag, file: internal/rag/search_types.go, symbol: ValidateResourceURI, test: internal/rag/search_types_test.go#TestValidateResourceURIPathTraversal}
   - {component: rag, file: internal/rag/search.go, symbol: FuseRRF, test: internal/rag/rag_test.go#TestMemoryVectorIndexAndFuseRRF}
+  - {component: rag, file: internal/rag/http_embedder.go, symbol: Embed, test: internal/rag/http_embedder_test.go#TestEmbedderOllamaProtocol}
+  - {component: rag, file: internal/rag/http_embedder.go, symbol: Embed, test: internal/rag/http_embedder_test.go#TestEmbedderOpenAIProtocolAndOrdering}
+  - {component: research, file: internal/research/client.go, symbol: Search, test: internal/research/client_test.go#TestClientSearchArxivAndOpenAlexOffline}
+  - {component: research, file: internal/research/client.go, symbol: Fetch, test: internal/research/client_test.go#TestClientFetchArxivOpenAlexAndDOI}
   - {component: research, file: internal/research/security.go, symbol: SanitizePaper, test: internal/research/client_test.go#TestTwoPassAuditTextSanitizationAndAbstractClamp}
   - {component: security, file: internal/security/detector.go, symbol: ScanString, test: internal/security/detector_test.go#TestScanStringDetectsStructuredSecretsWithoutLeakingRawValue}
   - {component: security, file: internal/security/audit.go, symbol: AuditText, test: internal/security/audit_test.go#TestAuditTextDetectsUnicodeAndPromptInjectionAndSecrets}
@@ -183,10 +195,16 @@ traces:
   - {component: skill-catalog, file: skills/embed.go, symbol: SkillSHA256, test: skills/embed_test.go#TestSkillSHA256Deterministic}
   - {component: skill-catalog, file: internal/i18n/i18n.go, symbol: T, test: internal/i18n/i18n_test.go#TestCatalogCompleteness}
   - {component: ui-kit, file: web/src/components/ui/markdown.tsx, symbol: MarkdownProse, test: "web/test/markdown-mermaid.test.tsx#renders fenced language-mermaid blocks with MermaidBlock controls while leaving other code blocks intact"}
+  - {component: ui-kit, file: web/src/components/ui/command-palette.tsx, symbol: CommandPalettePanel, test: "web/test/universal-search.test.tsx#renders human filter pills, 2-column preview, Ask Chief Coordinator fallback, and zero RAG/BM25 jargon"}
+  - {component: ui-kit, file: web/src/lib/i18n/index.ts, symbol: ensureLocaleLoaded, test: "web/test/i18n-parity.test.ts#preloads only en synchronously and lazy-loads other locales with in-flight deduplication"}
+  - {component: ui-kit, file: web/src/lib/use-sheet-scroll.ts, symbol: usePreserveSheetScroll, test: "web/test/sheet-scroll-preservation.test.tsx#persists scrollTop across unmount/remount (fold/unfold) and cleans up listeners"}
+  - {component: ui-api, file: web/src/lib/runtime-schemas.ts, symbol: parseDeskSSEEvent, test: "web/test/runtime-schemas.test.ts#rejects malformed JSON, wrong types, missing required fields, and non-objects"}
+  - {component: ui-api, file: web/src/lib/stream-entities.ts, symbol: buildStreamEntities, test: "web/test/stream-contracts.test.ts#groups parent and child tasks and computes child completion progress accurately"}
   - {component: ui-api, file: web/src/api/desk/commands.ts, symbol: executeDecideItemsBatch, test: "web/src/api/desk/commands.test.ts#attaches diff_comments to return action and omits them on approve"}
   - {component: ui-hq, file: web/src/features/coordinator/agent-chat-overlay.tsx, symbol: AgentChatOverlayView, test: "web/test/coordinator-chief-ui.test.tsx#renders Chief chat session status, reset button, inline Action Cards with foil, and zero LLM percentages"}
+  - {component: ui-desk, file: web/src/features/search/universal-search-merge.ts, symbol: mergeUniversalResults, test: "web/test/universal-search.test.tsx#deduplicates overlapping client and server entities, enriches metadata, and demotes stale items"}
   - {component: ui-desk, file: web/src/features/desk/desk-overlay-stage.tsx, symbol: DeskOverlayStage, test: "web/test/ui-smoke.test.tsx#renders all 5 blurred DeskOverlayStage panels (expose, today, knowledge, graph, search)"}
   - {component: ui-desk, file: web/src/app/use-macos-bridge.ts, symbol: createMacosNotificationTracker, test: "web/test/browser-notifications.test.ts#posts vernierNotifyDismiss when pending entities resolve, on scope change, and on reset"}
   - {component: ui-desk, file: web/src/features/onboarding/onboarding-dialog.tsx, symbol: OnboardingView, test: "web/test/onboarding.test.tsx#renders all 9 locales, all 12 themes, A0/A1/A2 selector, locked A3 invariant, and zero L0-L4 gate terms"}
-  - {component: macos-shell, file: macos/Sources/DeskProcessManager.swift, symbol: DeskProcessManager.validatedHTTPURL, test: "web/test/browser-notifications.test.ts#posts vernierNotifyDismiss when pending entities resolve, on scope change, and on reset"}
-  - {component: macos-shell, file: macos/Sources/VernierWebBridge.swift, symbol: VernierAppDelegate.sendNativeCommand, test: "web/test/browser-notifications.test.ts#posts vernierNotifyDismiss when pending entities resolve, on scope change, and on reset"}
+  - {component: macos-shell, file: macos/Sources/DeskProcessHelpers.swift, symbol: DeskProcessHelpers.validatedHTTPURL, test: macos/Tests/DeskProcessTests.swift#testURLHostAndPortHelpers}
+  - {component: macos-shell, file: macos/Sources/VernierProjectWindow.swift, symbol: VernierProjectWindowController.windowWillClose, test: macos/Tests/WindowNotificationsTests.swift#testPeerWindowWebViewHandlersAndCleanup}
