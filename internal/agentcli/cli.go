@@ -313,7 +313,7 @@ type EvaluateCmd struct {
 
 func (c *EvaluateCmd) Run(r *cliContext) error {
 	return r.runJSONWriter(func(out io.Writer) error {
-		return evaluateCommand(r.ctx, c.Args, out)
+		return r.client.evaluateCommand(r.ctx, c.Args, out)
 	})
 }
 

@@ -4,9 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,10 +18,6 @@ const (
 	evalOutcomeSyncTimeout = 5 * time.Second
 )
 
-var evalOutcomeClientFn = func() client {
-	return local(resolveEvalDeskPort())
-}
-
 type evalOutcomeWireCheck struct {
 	CheckKey      string `json:"check_key"`
 	Passed        bool   `json:"passed"`
@@ -33,19 +27,9 @@ type evalOutcomeWireCheck struct {
 	OutputExcerpt string `json:"output_excerpt,omitempty"`
 }
 
-func resolveEvalDeskPort() int {
-	raw := strings.TrimSpace(os.Getenv("VRN_PORT"))
-	if raw != "" {
-		if p, err := strconv.Atoi(raw); err == nil && p > 0 && p <= 65535 {
-			return p
-		}
-	}
-	return 8791
-}
-
 // recordEvalReportOutcome persists a verified isolated evaluation outcome to vrn-desk
 // when evaluate runs on the active worktree HEAD of a bound work_run.
-func recordEvalReportOutcome(ctx context.Context, dir string, report eval.Report) bool {
+func (c client) recordEvalReportOutcome(ctx context.Context, dir string, report eval.Report) bool {
 	if !report.Passed || report.DirtyAfterEval || len(report.Checks) == 0 {
 		return false
 	}
@@ -64,12 +48,12 @@ func recordEvalReportOutcome(ctx context.Context, dir string, report eval.Report
 			OutputExcerpt: trimEvalExcerpt(item.Output, evalOutcomeMaxExcerpt),
 		})
 	}
-	return postEvalOutcomeForActiveRun(ctx, dir, report.CommitSHA, report.TreeSHA, checks)
+	return c.postEvalOutcomeForActiveRun(ctx, dir, report.CommitSHA, report.TreeSHA, checks)
 }
 
 // recordRegressionReportOutcome persists a verified regression evaluation outcome to vrn-desk
 // when regression evaluation passes on the active worktree HEAD of a bound work_run.
-func recordRegressionReportOutcome(ctx context.Context, dir string, report eval.RegressionReport) bool {
+func (c client) recordRegressionReportOutcome(ctx context.Context, dir string, report eval.RegressionReport) bool {
 	if !report.Passed || report.Verdict != eval.VerdictConfirmed || report.HeadRun.DirtyAfterEval || report.BaseRun.DirtyAfterEval {
 		return false
 	}
@@ -85,10 +69,10 @@ func recordRegressionReportOutcome(ctx context.Context, dir string, report eval.
 		EvidenceRef:   evidenceRef,
 		OutputExcerpt: trimEvalExcerpt(report.HeadRun.Output, evalOutcomeMaxExcerpt),
 	}}
-	return postEvalOutcomeForActiveRun(ctx, dir, report.Head.CommitSHA, report.Head.TreeSHA, checks)
+	return c.postEvalOutcomeForActiveRun(ctx, dir, report.Head.CommitSHA, report.Head.TreeSHA, checks)
 }
 
-func postEvalOutcomeForActiveRun(ctx context.Context, dir, commitSHA, treeSHA string, checks []evalOutcomeWireCheck) bool {
+func (c client) postEvalOutcomeForActiveRun(ctx context.Context, dir, commitSHA, treeSHA string, checks []evalOutcomeWireCheck) bool {
 	commitSHA = strings.TrimSpace(commitSHA)
 	treeSHA = strings.TrimSpace(treeSHA)
 	if !fullSHAPattern.MatchString(commitSHA) || !fullSHAPattern.MatchString(treeSHA) || len(checks) == 0 {
@@ -99,7 +83,6 @@ func postEvalOutcomeForActiveRun(ctx context.Context, dir, commitSHA, treeSHA st
 		return false
 	}
 
-	c := evalOutcomeClientFn()
 	for attempt := 0; attempt < 2; attempt++ {
 		reqCtx, cancel := context.WithTimeout(ctx, evalOutcomeSyncTimeout)
 		recorded, retryable := tryPostEvalOutcomeOnce(reqCtx, c, absDir, commitSHA, treeSHA, checks)
@@ -151,8 +134,8 @@ func tryPostEvalOutcomeOnce(
 	}
 
 	var reply struct {
-		Recorded int   `json:"recorded"`
-		Run      int64 `json:"run"`
+		Recorded int    `json:"recorded"`
+		Run      int64  `json:"run"`
 		Part     string `json:"part"`
 	}
 	if err := c.requestForPart(ctx, "POST", "/api/check-outcome", raw, &reply, bound.Part); err != nil {

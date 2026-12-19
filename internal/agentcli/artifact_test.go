@@ -150,10 +150,10 @@ func TestArtifactAttachRejectsSVGHTMLSpoofAndOversize(t *testing.T) {
 func TestArtifactEvaluateAutoCapturesSanitizedHarnessLog(t *testing.T) {
 	repoDir, commitSHA, treeSHA := initEvalTestRepo(t)
 	srv, getUploaded := startArtifactMockDesk(t, repoDir, commitSHA)
-	withMockEvalOutcomeClient(t, srv)
+	c := mockEvalOutcomeClient(srv)
 
 	var out bytes.Buffer
-	err := evaluateCommand(t.Context(), []string{
+	err := c.evaluateCommand(t.Context(), []string{
 		"-ref", "HEAD", "-dir", repoDir,
 		"-cmd", "printf 'PASS ghp_1234567890abcdefghijklmnopqrstuvwxyz\\n'",
 	}, &out)
@@ -189,14 +189,14 @@ func TestArtifactEvaluateAutoCapturesSanitizedHarnessLog(t *testing.T) {
 
 	srv.Close()
 	out.Reset()
-	if err := evaluateCommand(t.Context(), []string{"-ref", "HEAD", "-dir", repoDir, "-cmd", "echo ok"}, &out); err != nil {
+	if err := c.evaluateCommand(t.Context(), []string{"-ref", "HEAD", "-dir", repoDir, "-cmd", "echo ok"}, &out); err != nil {
 		t.Fatalf("evaluate must stay green when Desk is unreachable: %v", err)
 	}
 	var offlineOut evalCLIReport
 	if err := json.Unmarshal(out.Bytes(), &offlineOut); err != nil || offlineOut.ArtifactRecorded {
 		t.Fatalf("expected artifact_recorded=false offline (err=%v): %+v", err, offlineOut)
 	}
-	if recordEvalReportArtifact(t.Context(), repoDir, eval.Report{CommitSHA: commitSHA, TreeSHA: treeSHA, DirtyAfterEval: true, Checks: []eval.CheckResult{{Command: "echo hi", Output: "hi"}}}) {
+	if c.recordEvalReportArtifact(t.Context(), repoDir, eval.Report{CommitSHA: commitSHA, TreeSHA: treeSHA, DirtyAfterEval: true, Checks: []eval.CheckResult{{Command: "echo hi", Output: "hi"}}}) {
 		t.Fatal("dirty report must not record harness artifact")
 	}
 }
