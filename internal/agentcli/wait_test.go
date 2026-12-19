@@ -19,6 +19,7 @@ func TestWaitRevision(t *testing.T) {
 		streams, polls int32
 	}{
 		{"update", 1, 0},
+		{"event ID", 1, 0},
 		{"disconnect", 2, 1},
 		{"no SSE", 1, 2},
 		{"state only", 1, 1},
@@ -48,6 +49,10 @@ func TestWaitRevision(t *testing.T) {
 					}
 					w.Header().Set("Content-Type", "text/event-stream")
 					fmt.Fprint(w, "event: update\ndata: {\"rev\":10}\n\n")
+					if tc.name == "event ID" {
+						fmt.Fprint(w, "id: 11\nevent: update\ndata: {}\n\n")
+						return
+					}
 					if tc.name == "disconnect" && n == 1 {
 						return
 					}
@@ -99,5 +104,22 @@ func TestWaitQuietStreamDeadline(t *testing.T) {
 	out, err := c.wait(t.Context(), []string{"-letter", "1", "-timeout", "150ms"})
 	if !errors.Is(err, context.DeadlineExceeded) || out != nil || reads.Load() != 1 || streams.Load() != 1 {
 		t.Fatalf("wait=%v err=%v state=%d events=%d", out, err, reads.Load(), streams.Load())
+	}
+
+	// watch shares the quiet stream path after its initial inbox has been acknowledged.
+	t.Setenv("VRN_AGENT_STATE_DIR", t.TempDir())
+	inbox, err := c.delivery(t.Context(), "inbox", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.delivery(t.Context(), "ack", []string{"-cursor", inbox["cursor"].(string)}); err != nil {
+		t.Fatal(err)
+	}
+	if reads.Load() != 3 || streams.Load() != 1 {
+		t.Fatalf("inbox/ack state=%d events=%d", reads.Load(), streams.Load())
+	}
+	out, err = c.delivery(t.Context(), "watch", []string{"-timeout", "150ms"})
+	if !errors.Is(err, context.DeadlineExceeded) || out != nil || reads.Load() != 4 || streams.Load() != 2 {
+		t.Fatalf("watch=%v err=%v state=%d events=%d", out, err, reads.Load(), streams.Load())
 	}
 }

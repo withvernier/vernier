@@ -6,7 +6,6 @@ import (
 	"errors"
 	"flag"
 	"maps"
-	"net"
 	"os"
 	"regexp"
 	"slices"
@@ -136,14 +135,10 @@ func (c client) acknowledgeFor(s state, sub subscription, cursor string) (object
 }
 
 func (c client) inbox(s state, consumer string) (object, bool, error) {
-	return c.inboxFor(s, subscription{consumer: consumer})
+	return c.inboxFor(s, subscription{consumer: consumer}, c.scope(s, consumer), nil)
 }
 
-func (c client) inboxFor(s state, sub subscription) (object, bool, error) {
-	scope, target, err := c.resolveSubscription(s, sub)
-	if err != nil {
-		return nil, false, err
-	}
+func (c client) inboxFor(s state, sub subscription, scope string, target *task) (object, bool, error) {
 	var activeRun *binding
 	if target != nil && sub.run > 0 {
 		status, u := target.runState(sub.run)
@@ -443,26 +438,6 @@ func parseDeliveryFlags(cmd string, args []string) (subscription, string, time.D
 	return sub, cursor, limit, nil
 }
 
-var (
-	watchReconnectInitial = 200 * time.Millisecond
-	watchReconnectMax     = time.Second
-)
-
-func isWatchRetryableError(err error) bool {
-	if err == nil {
-		return false
-	}
-	var network net.Error
-	return errors.As(err, &network) || errors.Is(err, errTemporary) || errors.Is(err, errSSEClosed) || isConnectionRefused(err)
-}
-
-func nextWatchReconnectDelay(cur time.Duration) time.Duration {
-	if cur < watchReconnectInitial {
-		return watchReconnectInitial
-	}
-	return min(cur*2, watchReconnectMax)
-}
-
 func (c client) delivery(ctx context.Context, cmd string, args []string) (object, error) {
 	sub, cursor, limit, err := parseDeliveryFlags(cmd, args)
 	if err != nil {
@@ -473,102 +448,27 @@ func (c client) delivery(ctx context.Context, cmd string, args []string) (object
 		ctx, cancel = context.WithTimeout(ctx, limit)
 		defer cancel()
 	}
-	const sseUnavailableCooldown, sseReconnectCooldown = 30 * time.Second, 5 * time.Second
-	var refresh, sseRetryAt time.Time
-	var last int64
+	updates := revisionWaiter{watch: cmd == "watch"}
 	var scope string
-	var reconnectDelay time.Duration
 	for {
-		// A revision is only a wake-up hint. Always read the first snapshot,
-		// and periodically recheck the project even on a quiet port.
-		var rev int64
-		var err error
-		if !refresh.IsZero() && time.Now().After(refresh) {
-			last = 0
-		}
-		prevLast, prevOrigin := last, c.origin
-		if last > 0 && cmd == "watch" && reconnectDelay == 0 && !time.Now().Before(sseRetryAt) {
-			waitCtx, waitCancel := context.WithDeadline(ctx, refresh)
-			rev, err = c.waitRevisionEvent(waitCtx, last)
-			waitErr := waitCtx.Err()
-			waitCancel()
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			switch {
-			case err == nil:
-				reconnectDelay = 0
-			case waitErr != nil:
-				last, err = 0, nil
-			case errors.Is(err, errSSEUnavailable):
-				sseRetryAt = time.Now().Add(sseUnavailableCooldown)
-				err = c.request(ctx, "GET", "/api/revision", nil, &rev)
-			default:
-				if c.tryReResolvePort() {
-					sseRetryAt = time.Time{}
-				} else {
-					sseRetryAt = time.Now().Add(sseReconnectCooldown)
-				}
-				err = c.request(ctx, "GET", "/api/revision", nil, &rev)
-			}
-		} else if last > 0 {
-			err = c.request(ctx, "GET", "/api/revision", nil, &rev)
-		}
-		if err == nil && (last == 0 || last != rev) {
-			var s state
-			if s, err = c.read(ctx); err == nil {
-				if cmd == "ack" {
-					return c.acknowledgeFor(s, sub, cursor)
-				}
-				nextScope, _, e := c.resolveSubscription(s, sub)
-				if e != nil {
-					return nil, e
-				}
-				if scope != "" && scope != nextScope {
-					return nil, errors.New("во время ожидания сменился проект CTX")
-				}
-				scope = nextScope
-				out, ready, e := c.inboxFor(s, sub)
-				if cmd != "watch" || ready || e != nil {
-					return out, e
-				}
-				last, refresh, reconnectDelay = s.Data.Rev, time.Now().Add(30*time.Second), 0
-				if c.origin != prevOrigin {
-					sseRetryAt = time.Time{}
-				}
-				if !time.Now().Before(sseRetryAt) && (prevLast == 0 || last != prevLast || c.origin != prevOrigin) {
-					continue
-				}
-			}
-		}
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		var sleepFor time.Duration
+		s, err := updates.next(ctx, &c)
 		if err != nil {
-			if cmd != "watch" || !isWatchRetryableError(err) {
-				return nil, err
-			}
-			if c.tryReResolvePort() {
-				sseRetryAt = time.Time{}
-			}
-			reconnectDelay = nextWatchReconnectDelay(reconnectDelay)
-			sleepFor = reconnectDelay
-		} else {
-			rebound := c.origin != prevOrigin
-			wasReconnecting := reconnectDelay > 0
-			reconnectDelay = 0
-			if rebound || wasReconnecting {
-				sseRetryAt = time.Time{}
-				continue
-			}
-			sleepFor = time.Second
+			return nil, err
 		}
-		if sleepWithContext(ctx, sleepFor) != nil {
-			return nil, ctx.Err()
+		if cmd == "ack" {
+			return c.acknowledgeFor(s, sub, cursor)
 		}
-		if cmd == "watch" && reconnectDelay > 0 && c.tryReResolvePort() {
-			sseRetryAt = time.Time{}
+		nextScope, target, err := c.resolveSubscription(s, sub)
+		if err != nil {
+			return nil, err
+		}
+		if scope != "" && scope != nextScope {
+			return nil, errors.New("во время ожидания сменился проект CTX")
+		}
+		scope = nextScope
+		out, ready, err := c.inboxFor(s, sub, scope, target)
+		if !updates.watch || ready || err != nil {
+			return out, err
 		}
 	}
 }
