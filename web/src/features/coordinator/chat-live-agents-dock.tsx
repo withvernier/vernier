@@ -16,9 +16,9 @@ import {
 import { CoordinatorLogViewer } from "./coordinator-log-viewer";
 import {
   canResumeDispatch, type CoordinatorManualRun, type CoordinatorStatusResponse,
-  type DetectedRunner, type Dispatch, formatIdleDuration, getCoordinatorModeMeta,
-  getDispatchStatusMeta, getTotalActiveRuns, groupDispatches, type LogsResponse,
-  type ModeRequest, normalizeCoordinatorMode, normalizeDispatches, normalizeManualRuns,
+  type DetectedRunner, type Dispatch, formatIdleDuration, coordinatorState,
+  getDispatchStatusMeta, groupDispatches, type LogsResponse,
+  type ModeRequest, normalizeDispatches, normalizeManualRuns,
   normalizeRunners, normalizeWaiting, type ResumeRequest, resolveDefaultProfileId, type Waiting,
 } from "./types";
 import type { DispatchApprovalSelection } from "./use-coordinator";
@@ -55,29 +55,15 @@ function deriveDockState(props: ChatLiveAgentsDockProps) {
     normalizeRunners(runners),
     defaultProfile || status?.default_profile,
   );
-  const totalActiveRuns = getTotalActiveRuns(status);
+  const state = coordinatorState(status, enabled, isError);
   const liveDispatches = [...grouped.stalled, ...grouped.active];
   const pendingDispatches = grouped.pending;
-  const readyCount = status?.ready_count ?? pendingDispatches.length;
-  const stalledCount = status?.stalled_count ?? grouped.stalled.length;
-  const currentMode = enabled && status ? normalizeCoordinatorMode(status.mode) : "off";
-  const modeMeta = getCoordinatorModeMeta(currentMode);
-  const controlMeta = CONTROL_LEVELS[enabled ? resolveEffectiveControlLevel(autonomy) : "a0"];
-  const hasError = Boolean(enabled && (isError || status?.config_error?.trim()));
-  const isBreakerPaused = Boolean(enabled && status?.paused_by_breaker);
-  const waveLimitReached =
-    currentMode === "armed" &&
-    Boolean(status) &&
-    !status!.paused_by_breaker &&
-    status!.wave_budget > 0 &&
-    status!.wave_used >= status!.wave_budget;
-  const isIdle = totalActiveRuns === 0 && pendingDispatches.length === 0;
+  const controlMeta = enabled && autonomy ? CONTROL_LEVELS[resolveEffectiveControlLevel(autonomy)] : null;
+  const isIdle = !state.notice && state.totalActiveRuns === 0 && pendingDispatches.length === 0;
   const hasBodyContent =
     liveDispatches.length > 0 || manualRuns.length > 0 || pendingDispatches.length > 0 || waiting.length > 0;
   return {
-    manualRuns, waiting, fallbackProfile, totalActiveRuns, liveDispatches, pendingDispatches,
-    readyCount, stalledCount, modeMeta, controlMeta, hasError, isBreakerPaused,
-    waveLimitReached, isIdle, hasBodyContent,
+    ...state, manualRuns, waiting, fallbackProfile, liveDispatches, pendingDispatches, controlMeta, isIdle, hasBodyContent,
   };
 }
 type DockState = ReturnType<typeof deriveDockState>;
@@ -332,7 +318,7 @@ function DockHeaderActions({ props, state }: { props: ChatLiveAgentsDockProps; s
           <Play className="size-3" /><span>{t("coordinator.dockStartWave", { count: state.pendingDispatches.length })}</span>
         </Button>
       )}
-      {enabled && onRefreshPlan && state.pendingDispatches.length === 0 && state.totalActiveRuns === 0 && (
+      {state.isIdle && onRefreshPlan && (
         <Button
           type="button" variant="ghost" size="icon-sm" aria-label={t("coordinator.dockRefreshWave")}
           data-chat-dock-refresh-wave="true" disabled={Boolean(busyAction)}
@@ -357,7 +343,6 @@ function DockHeaderActions({ props, state }: { props: ChatLiveAgentsDockProps; s
 function DockHeaderStrip({
   props, state, expanded, onToggleExpand,
 }: { props: ChatLiveAgentsDockProps; state: DockState; expanded: boolean; onToggleExpand: () => void }) {
-  const { status } = props;
   const readyLabel =
     state.readyCount > 0 && state.waiting.length > 0
       ? t("coordinator.dockReadySummary", { ready: state.readyCount, waiting: state.waiting.length })
@@ -366,23 +351,10 @@ function DockHeaderStrip({
         : state.waiting.length > 0
           ? t("coordinator.dockWaitingOnly", { waiting: state.waiting.length })
           : "";
-  const statusVariant = state.hasError
-    ? "danger"
-    : state.isBreakerPaused || state.stalledCount > 0 || state.waveLimitReached
-      ? "warning"
-      : state.totalActiveRuns > 0
-        ? "success"
-        : state.modeMeta.variant;
-  const primaryLabel = state.hasError
-    ? t("coordinator.statusConnectionError")
-    : state.isBreakerPaused
-      ? t("coordinator.statusBreakerPaused")
-      : state.waveLimitReached && status
-        ? t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget })
-        : state.totalActiveRuns > 0
-          ? t("coordinator.dockActiveCount", { count: state.totalActiveRuns })
-          : t("coordinator.dockIdle");
-  const statusCode = state.hasError ? "error" : state.waveLimitReached ? "wave-limit" : state.totalActiveRuns > 0 ? "active" : "idle";
+  const statusCode = state.notice?.code ?? (state.hasActiveRuns ? "active" : "idle");
+  const primaryLabel = state.notice?.label ?? (state.hasActiveRuns
+    ? t("coordinator.dockActiveCount", { count: state.totalActiveRuns ?? 0 })
+    : t("coordinator.dockIdle"));
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-1.5">
       <button
@@ -397,14 +369,13 @@ function DockHeaderStrip({
           </span>
         )}
         <Status
-          variant={statusVariant}
-          ping={state.hasError || state.isBreakerPaused || state.stalledCount > 0 || state.totalActiveRuns > 0}
-          data-chat-dock-status={statusCode}
+          variant={state.notice || state.warning ? state.variant : state.hasActiveRuns ? "success" : "neutral"}
+          ping={state.ping} data-chat-dock-status={statusCode}
         >
           {primaryLabel}
         </Status>
         <span className="font-mono text-[10.5px] text-muted-foreground">
-          {[state.modeMeta.shortLabel, state.controlMeta.shortLabel, state.fallbackProfile].filter(Boolean).join(" · ")}
+          {[props.status && state.modeMeta.shortLabel, state.controlMeta?.shortLabel, props.status && state.fallbackProfile].filter(Boolean).join(" · ")}
         </span>
         {readyLabel && (
           <span data-chat-dock-ready-summary="true" className="font-mono text-[10.5px] text-foreground-secondary">
@@ -422,15 +393,15 @@ export function ChatLiveAgentsDock(props: ChatLiveAgentsDockProps) {
   const state = deriveDockState(props);
   const defaultExpanded =
     props.initialExpanded ??
-    (state.totalActiveRuns > 0 || state.pendingDispatches.length > 0 || state.stalledCount > 0);
+    (state.hasActiveRuns || state.pendingDispatches.length > 0 || state.stalledCount > 0);
   const [expanded, setExpanded] = React.useState(defaultExpanded);
   const [logDispatchId, setLogDispatchId] = React.useState<number | null>(props.initialLogDispatchId ?? null);
   const listScrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 22 });
   const nowMs = props.nowMs ?? Date.now();
 
   React.useEffect(() => {
-    if (props.initialExpanded === undefined && state.totalActiveRuns > 0) setExpanded(true);
-  }, [props.initialExpanded, state.totalActiveRuns]);
+    if (props.initialExpanded === undefined && state.hasActiveRuns) setExpanded(true);
+  }, [props.initialExpanded, state.hasActiveRuns]);
 
   return (
     <section
