@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -238,8 +239,8 @@ func parseGoTestRun(stdoutRaw []byte, stderrText, cmdDisplay, targetTest string,
 		state.sawPanic,
 		state.targetRan,
 		state.targetPassed,
-		state.targetFailed || state.subFailed > 0,
-		state.targetSkipped || state.subSkipped > 0,
+		state.targetFailed,
+		state.targetSkipped,
 		exitCode,
 		output,
 	)
@@ -251,8 +252,9 @@ func parseGoTestRun(stdoutRaw []byte, stderrText, cmdDisplay, targetTest string,
 		Passed:       outcome == OutcomePassed,
 		TestExecuted: state.targetRan,
 		TestPassed:   state.targetPassed && outcome == OutcomePassed,
-		TestFailed:   state.targetFailed || state.subFailed > 0,
-		TestSkipped:  state.targetSkipped || state.subSkipped > 0,
+		TestFailed:   state.targetFailed,
+		TestSkipped:  state.targetSkipped,
+		subtests:     state.subtests,
 		DurationMS:   durationMS,
 		Output:       output,
 	}
@@ -268,8 +270,7 @@ type goTestParseState struct {
 	targetPassed  bool
 	targetFailed  bool
 	targetSkipped bool
-	subFailed     int
-	subSkipped    int
+	subtests      map[string]string
 }
 
 func (s *goTestParseState) consumeLine(line []byte, targetTest string, outBuf io.Writer) {
@@ -312,10 +313,13 @@ func (s *goTestParseState) consumeLine(line []byte, targetTest string, outBuf io
 		}
 	case strings.HasPrefix(ev.Test, targetTest+"/"):
 		switch ev.Action {
-		case "fail":
-			s.subFailed++
+		case "pass", "fail":
+			if s.subtests == nil {
+				s.subtests = make(map[string]string)
+			}
+			s.subtests[ev.Test] = ev.Action
 		case "skip":
-			s.subSkipped++
+			s.targetSkipped = true
 		}
 	}
 }
@@ -411,4 +415,44 @@ func (b *cappedBuffer) Write(p []byte) (int, error) {
 
 func (b *cappedBuffer) Bytes() []byte {
 	return b.buf.Bytes()
+}
+
+// A passing parent can silently lose a failing child. Bind the full names of
+// failing descendants on base and the subset explicitly passing on head.
+// Keep the two fingerprints in the report, not the entire test event stream.
+func bindRegressionSubtests(base, head *RegressionRunResult) (missing string) {
+	var failed, passed []string
+	for _, name := range sortedMapKeys(base.subtests) {
+		if base.subtests[name] != "fail" {
+			continue
+		}
+		failed = append(failed, name)
+		if head.subtests[name] == "pass" {
+			passed = append(passed, name)
+		} else if missing == "" {
+			missing = name
+		}
+	}
+	base.subtests, head.subtests = nil, nil
+	if len(failed) != 0 {
+		digest := func(names []string) string {
+			data, _ := json.Marshal(names)
+			return fmt.Sprintf("%x", sha256.Sum256(data))
+		}
+		base.SubtestSHA256, head.SubtestSHA256 = digest(failed), digest(passed)
+	}
+	return missing
+}
+
+func classifyRegressionSubtests(base, head RegressionRunResult) (bool, RegressionVerdict, string) {
+	if head.TestSkipped {
+		return false, VerdictHeadTestSkipped, "подтест пропущен на проверяемом результате (head)"
+	}
+	if base.TestSkipped {
+		return false, VerdictBaseTestSkipped, "подтест пропущен на базовой версии (base)"
+	}
+	if base.SubtestSHA256 != head.SubtestSHA256 || base.SubtestSHA256 != "" && !sha256HexPattern.MatchString(base.SubtestSHA256) {
+		return false, VerdictHeadTestNotFound, "не все упавшие на базе подтесты прошли на проверяемом результате (head)"
+	}
+	return true, VerdictConfirmed, ""
 }

@@ -89,10 +89,12 @@ type RegressionRunResult struct {
 	TestPassed     bool              `json:"test_passed"`
 	TestFailed     bool              `json:"test_failed"`
 	TestSkipped    bool              `json:"test_skipped"`
+	SubtestSHA256  string            `json:"subtest_sha256,omitempty"`
 	DurationMS     int64             `json:"duration_ms"`
 	DirtyAfterEval bool              `json:"dirty_after_eval"`
 	DirtyFiles     []string          `json:"dirty_files,omitempty"`
 	Output         string            `json:"output,omitempty"`
+	subtests       map[string]string
 }
 
 // RegressionReport is the structured two-version regression evidence returned by EvaluateRegression.
@@ -195,7 +197,11 @@ func EvaluateRegression(ctx context.Context, req RegressionRequest) (RegressionR
 		baseRun.Passed = false
 	}
 
+	missing := bindRegressionSubtests(&baseRun, &headRun)
 	passed, verdict, reason := classifyRegressionVerdict(baseRun, headRun)
+	if verdict == VerdictHeadTestNotFound && missing != "" {
+		reason = fmt.Sprintf("нет успешного прогона подтеста %q на проверяемом результате (head)", missing)
+	}
 	testID := goPkg + "#" + testName
 	if req.Runner != "" && req.Runner != "go" {
 		testID = req.Runner + ":" + testID
@@ -234,6 +240,7 @@ type canonicalRegressionRun struct {
 	TestPassed     bool              `json:"test_passed"`
 	TestFailed     bool              `json:"test_failed"`
 	TestSkipped    bool              `json:"test_skipped"`
+	SubtestSHA256  string            `json:"subtest_sha256,omitempty"`
 	DirtyAfterEval bool              `json:"dirty_after_eval"`
 	DirtyFiles     []string          `json:"dirty_files,omitempty"`
 }
@@ -285,6 +292,7 @@ func (r RegressionReport) payloadDigest() string {
 			TestPassed:     r.BaseRun.TestPassed,
 			TestFailed:     r.BaseRun.TestFailed,
 			TestSkipped:    r.BaseRun.TestSkipped,
+			SubtestSHA256:  r.BaseRun.SubtestSHA256,
 			DirtyAfterEval: r.BaseRun.DirtyAfterEval,
 			DirtyFiles:     r.BaseRun.DirtyFiles,
 		},
@@ -296,6 +304,7 @@ func (r RegressionReport) payloadDigest() string {
 			TestPassed:     r.HeadRun.TestPassed,
 			TestFailed:     r.HeadRun.TestFailed,
 			TestSkipped:    r.HeadRun.TestSkipped,
+			SubtestSHA256:  r.HeadRun.SubtestSHA256,
 			DirtyAfterEval: r.HeadRun.DirtyAfterEval,
 			DirtyFiles:     r.HeadRun.DirtyFiles,
 		},
@@ -398,8 +407,7 @@ func ValidateRegressionEvidence(r RegressionReport) error {
 		return errors.New("eval: scenario_report не содержит согласованный evidence_sha256")
 	}
 	if r.Passed {
-		if r.Verdict != VerdictConfirmed || r.BaseRun.DirtyAfterEval || r.HeadRun.DirtyAfterEval ||
-			r.HeadRun.Outcome != OutcomePassed || r.BaseRun.Outcome != OutcomeAssertionFailed {
+		if ok, _, _ := classifyRegressionVerdict(r.BaseRun, r.HeadRun); !ok || r.Verdict != VerdictConfirmed {
 			return fmt.Errorf("eval: несогласованный статус passed в регрессионном отчёте (verdict=%s)", r.Verdict)
 		}
 		if _, err := ValidateIsolatedScenarioReport(r.ScenarioReport, r.Head.CommitSHA, r.Head.TreeSHA); err != nil {
@@ -568,7 +576,7 @@ func classifyRegressionVerdict(baseRun, headRun RegressionRunResult) (bool, Regr
 
 	switch baseRun.Outcome {
 	case OutcomeAssertionFailed:
-		return true, VerdictConfirmed, ""
+		return classifyRegressionSubtests(baseRun, headRun)
 	case OutcomePassed:
 		return false, VerdictBothPassed, "тест прошёл и на базе, и на результате: дефект на базе не воспроизведён"
 	case OutcomeTestNotFound:
