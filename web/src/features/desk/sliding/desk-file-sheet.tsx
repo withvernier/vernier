@@ -1,4 +1,3 @@
-import * as React from "react";
 import { FileText, PanelLeftClose, X } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { loadTaskFile } from "@/api/desk/task-files";
@@ -7,30 +6,11 @@ import { deskFileKey, deskFileLabel, type DeskFileTarget } from "@/lib/nav-graph
 import { Button } from "@/components/ui/button";
 import { FileContents } from "@/components/ui/file-preview";
 import { useT } from "@/lib/i18n";
+import { FileDocument } from "./file-markdown";
 
 async function loadFile(source: DeskFileTarget, signal: AbortSignal) {
   if (source.kind === "attachment") return { file: await loadTaskFile(source.id, signal) } as const;
   return await loadRepositoryFile(source, signal);
-}
-
-function FileTextContents({ text, line }: { text: string; line?: number }) {
-  const anchor = React.useRef<HTMLSpanElement>(null);
-  const lines = line ? text.split("\n") : [];
-  const index = (line ?? 1) - 1;
-  React.useEffect(() => {
-    const frame = requestAnimationFrame(() => anchor.current?.scrollIntoView?.({ block: "center" }));
-    return () => cancelAnimationFrame(frame);
-  }, [text, line]);
-
-  return (
-    <pre className="m-0 whitespace-pre-wrap break-words p-4 font-mono text-xs leading-relaxed">
-      {line && index < lines.length ? <>
-        {lines.slice(0, index).join("\n")}{index > 0 && "\n"}
-        <span ref={anchor} data-file-line={line} className="block rounded bg-surface-hover">{lines[index] || "\u00a0"}</span>
-        {lines.slice(index + 1).join("\n")}
-      </> : text}
-    </pre>
-  );
 }
 
 export function DeskFileSheet({ project, source, onFold, onClose }: {
@@ -58,13 +38,13 @@ export function DeskFileSheet({ project, source, onFold, onClose }: {
         <Button type="button" variant="ghost" size="icon-sm" aria-label={tr("common.close")}
           data-sheet-close="true" onClick={onClose}><X className="size-3.5" /></Button>
       </header>
-      <div className="min-h-0 flex-1 overflow-auto overscroll-contain">
+      <div data-file-scroll className="min-h-0 flex-1 overflow-auto overscroll-contain">
         {result.isError
           ? <p role="alert" className="p-4 text-sm">{result.error.message || tr("state.error")}</p>
           : content && "file" in content
-            ? <div className="p-4"><FileContents file={content.file} /></div>
+            ? <div className="p-4"><FileContents file={content.file} renderText={text => <FileDocument name={content.file.name} text={text} />} /></div>
             : content && source.kind === "repository"
-              ? <FileTextContents text={content.text} line={source.line} />
+              ? <FileDocument name={source.path} text={content.text} source={{ ...source, head: content.head }} />
               : <p role="status" className="p-4 text-sm">{tr("common.loading")}</p>}
       </div>
     </section>
