@@ -79,7 +79,7 @@ components:
   - id: gitcheck
     name: Проверки Git и локальное слияние
     container: server
-    code: [internal/gitcheck, internal/schedule]
+    code: [internal/gitcheck, internal/schedule, internal/projectid]
     capabilities: [worktree-git, spec-governance]
   - id: eval
     name: Изолированный read-only Evaluator по tree_sha
