@@ -13,6 +13,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/metricsdb"
+	"vernier/internal/desk/observability"
 	"vernier/internal/security"
 )
 
@@ -22,17 +23,15 @@ const (
 	FrictionStatusResolved = "resolved"
 	FrictionStatusWontFix  = "wontfix"
 
-	FrictionCorroborated   = "corroborated"
-	FrictionUncorroborated = "uncorroborated"
-	FrictionContradicted   = "contradicted"
+	FrictionCorroborated   = observability.FrictionCorroborated
+	FrictionUncorroborated = observability.FrictionUncorroborated
+	FrictionContradicted   = observability.FrictionContradicted
 
 	defaultFrictionListLimit = 50
 	maxFrictionListLimit     = 200
 	maxFrictionSummaryRunes  = 1000
 	maxFrictionSuggestRunes  = 1000
 	maxFrictionCmdRunes      = 300
-	slowTestCorroborateMs    = 5000
-	fastTestContradictMs     = 2000
 )
 
 var (
@@ -124,12 +123,6 @@ type OperatorFrictionReportView struct {
 	CorroboratingEventIDs []int64 `json:"corroborating_event_ids"`
 }
 
-type frictionCorroboration struct {
-	status   string
-	note     string
-	eventIDs []int64
-}
-
 func (a *App) submitFrictionReport(ctx context.Context, req FrictionSubmitRequest) (AgentFrictionSubmitResponse, error) {
 	if a == nil || a.db == nil {
 		return AgentFrictionSubmitResponse{}, errors.New("база данных не инициализирована")
@@ -146,7 +139,7 @@ func (a *App) submitFrictionReport(ctx context.Context, req FrictionSubmitReques
 		return AgentFrictionSubmitResponse{}, err
 	}
 	corr := a.corroborateFrictionReport(ctx, norm)
-	eventIDsJSON, err := json.Marshal(nonNilInt64s(corr.eventIDs))
+	eventIDsJSON, err := json.Marshal(nonNilInt64s(corr.EventIDs))
 	if err != nil {
 		eventIDsJSON = json.RawMessage(`[]`)
 	}
@@ -166,8 +159,8 @@ func (a *App) submitFrictionReport(ctx context.Context, req FrictionSubmitReques
 		Summary:             norm.Summary,
 		Suggestion:          norm.Suggestion,
 		CommandHint:         norm.CommandHint,
-		CorroborationStatus: corr.status,
-		CorroborationNote:   corr.note,
+		CorroborationStatus: corr.Status,
+		CorroborationNote:   corr.Note,
 		Column14:            eventIDsJSON,
 		Status:              status,
 	})
@@ -302,7 +295,7 @@ func auditFrictionText(ctx context.Context, summary, suggestion, cmdHint string)
 	return nil
 }
 
-func (a *App) corroborateFrictionReport(ctx context.Context, req FrictionSubmitRequest) frictionCorroboration {
+func (a *App) corroborateFrictionReport(ctx context.Context, req FrictionSubmitRequest) observability.Corroboration {
 	a.flushTelemetryEvents(ctx)
 	mq := metricsdb.New(a.db)
 	now := time.Now().UTC()
@@ -311,7 +304,7 @@ func (a *App) corroborateFrictionReport(ctx context.Context, req FrictionSubmitR
 		RowLimit: 2000,
 	})
 	if err != nil {
-		return frictionCorroboration{status: FrictionUncorroborated, note: "телеметрия harness_event недоступна"}
+		return observability.Corroboration{Status: FrictionUncorroborated, Note: "телеметрия harness_event недоступна"}
 	}
 	if len(rows) == 0 {
 		if older, oErr := mq.MetricsListHarnessEventsWindow(ctx, metricsdb.MetricsListHarnessEventsWindowParams{
@@ -321,159 +314,14 @@ func (a *App) corroborateFrictionReport(ctx context.Context, req FrictionSubmitR
 			rows = older
 		}
 	}
-	scoped := filterScopedHarnessEvents(rows, req, now)
-	return evaluateFrictionCorroboration(req, scoped)
-}
-
-func filterScopedHarnessEvents(rows []metricsdb.HarnessEvent, req FrictionSubmitRequest, now time.Time) []metricsdb.HarnessEvent {
-	out := make([]metricsdb.HarnessEvent, 0, 16)
-	for _, ev := range rows {
-		if req.RunID > 0 {
-			if ev.RunID == req.RunID {
-				out = append(out, ev)
-				continue
-			}
-			if ev.RunID == 0 && req.TaskKey != "" && strings.EqualFold(ev.TaskKey, req.TaskKey) && partMatches(ev.PartKey, req.PartKey) {
-				out = append(out, ev)
-			}
-			continue
-		}
-		if req.TaskKey != "" {
-			if strings.EqualFold(ev.TaskKey, req.TaskKey) && partMatches(ev.PartKey, req.PartKey) {
-				out = append(out, ev)
-			}
-			continue
-		}
-		if req.ProjectKey != "" && ev.ProjectKey == req.ProjectKey && ev.OccurredAt.After(now.Add(-time.Hour)) {
-			out = append(out, ev)
-		}
-	}
-	return out
-}
-
-func partMatches(evPart, reqPart string) bool {
-	ep, rp := strings.TrimSpace(evPart), strings.TrimSpace(reqPart)
-	return ep == "" || rp == "" || strings.EqualFold(ep, rp)
-}
-
-func evaluateFrictionCorroboration(req FrictionSubmitRequest, scoped []metricsdb.HarnessEvent) frictionCorroboration {
-	if len(scoped) == 0 {
-		return frictionCorroboration{status: FrictionUncorroborated, note: "нет событий harness_event в окне запуска/задачи"}
-	}
-	if req.Category == "none" {
-		errIDs := make([]int64, 0, 8)
-		allIDs := make([]int64, 0, min(len(scoped), 5))
-		for _, ev := range scoped {
-			if isHarnessErrorEvent(ev) {
-				errIDs = append(errIDs, ev.ID)
-			}
-			if len(allIDs) < 5 {
-				allIDs = append(allIDs, ev.ID)
-			}
-		}
-		if len(errIDs) > 0 {
-			return frictionCorroboration{
-				status:   FrictionContradicted,
-				note:     fmt.Sprintf("harness_event зафиксировал %d ошибок/блокировок при category=none", len(errIDs)),
-				eventIDs: clampIDs(errIDs, 10),
-			}
-		}
-		return frictionCorroboration{
-			status:   FrictionCorroborated,
-			note:     fmt.Sprintf("чистая телеметрия harness_event (%d событий без ошибок)", len(scoped)),
-			eventIDs: allIDs,
-		}
-	}
-	matched := make([]int64, 0, 8)
-	for _, ev := range scoped {
-		if harnessEventMatchesCategory(req.Category, req.CommandHint, ev) {
-			matched = append(matched, ev.ID)
-		}
-	}
-	if len(matched) > 0 {
-		return frictionCorroboration{
-			status:   FrictionCorroborated,
-			note:     fmt.Sprintf("подтверждено %d событиями harness_event", len(matched)),
-			eventIDs: clampIDs(matched, 10),
-		}
-	}
-	if note, ids, contradicted := detectFrictionContradiction(req.Category, scoped); contradicted {
-		return frictionCorroboration{status: FrictionContradicted, note: note, eventIDs: clampIDs(ids, 10)}
-	}
-	return frictionCorroboration{status: FrictionUncorroborated, note: "события harness_event не содержат совпадения для категории"}
-}
-
-func harnessEventMatchesCategory(cat, cmdHint string, ev metricsdb.HarnessEvent) bool {
-	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
-	code := strings.ToLower(strings.TrimSpace(ev.Code))
-	target := strings.ToLower(strings.TrimSpace(ev.Target))
-	if hint := strings.ToLower(strings.TrimSpace(cmdHint)); hint != "" && target != "" && isHarnessErrorEvent(ev) {
-		if strings.Contains(hint, target) || strings.Contains(target, hint) {
-			return true
-		}
-	}
-	switch cat {
-	case "hook_false_positive":
-		return (strings.Contains(kind, "hook") && kind != "hook_allow") ||
-			strings.Contains(code, "hook") || strings.Contains(code, "allowed_paths") || strings.Contains(code, "policy")
-	case "cli_ergonomics":
-		return kind == "cli_error" || kind == "cli_retry" || kind == "cmd_error" || ev.IsFirstError
-	case "path_conflict":
-		return kind == "path_conflict" || kind == "write_check_denied" || kind == "scope_block" || kind == "hook_block" ||
-			strings.Contains(code, "path") || strings.Contains(code, "scope") || strings.Contains(code, "conflict") || strings.Contains(code, "409")
-	case "missing_context":
-		return kind == "context_fetch" || kind == "search_query" || kind == "rag_search" || ev.IsFirstError
-	case "slow_tests":
-		return (kind == "eval_run" || kind == "test_run" || kind == "slow_test") &&
-			(ev.DurationMs >= slowTestCorroborateMs || ev.IsFirstError || strings.Contains(code, "slow") || strings.Contains(code, "timeout"))
-	case "env_tooling":
-		return kind == "env_error" || kind == "tool_error" || kind == "cli_error" || kind == "eval_run" || ev.IsFirstError
-	case "skill_unclear", "spec_ambiguity":
-		return isHarnessErrorEvent(ev) || kind == "context_fetch"
-	default:
-		return false
-	}
-}
-
-func detectFrictionContradiction(cat string, scoped []metricsdb.HarnessEvent) (string, []int64, bool) {
-	switch cat {
-	case "slow_tests":
-		evalIDs := make([]int64, 0, 5)
-		allFast := true
-		for _, ev := range scoped {
-			kind := strings.ToLower(strings.TrimSpace(ev.Kind))
-			if kind != "eval_run" && kind != "test_run" {
-				continue
-			}
-			evalIDs = append(evalIDs, ev.ID)
-			if ev.DurationMs <= 0 || ev.DurationMs >= fastTestContradictMs || ev.IsFirstError {
-				allFast = false
-			}
-		}
-		if len(evalIDs) > 0 && allFast {
-			return fmt.Sprintf("eval_run в harness_event завершились быстро (<%dms)", fastTestContradictMs), evalIDs, true
-		}
-	case "hook_false_positive":
-		ids := collectEventIDs(scoped, 5)
-		return "в harness_event есть телеметрия запуска, но нет блокировок хуков", ids, true
-	case "cli_ergonomics":
-		ids := collectEventIDs(scoped, 5)
-		return "в harness_event есть телеметрия запуска, но нет ошибок или повторов CLI", ids, true
-	}
-	return "", nil, false
-}
-
-func isHarnessErrorEvent(ev metricsdb.HarnessEvent) bool {
-	if ev.IsFirstError {
-		return true
-	}
-	kind := strings.ToLower(strings.TrimSpace(ev.Kind))
-	code := strings.ToLower(strings.TrimSpace(ev.Code))
-	switch kind {
-	case "hook_block", "hook_deny", "cli_error", "cli_retry", "eval_fail", "write_check_denied", "scope_block", "path_conflict", "env_error", "tool_error":
-		return true
-	}
-	return strings.Contains(code, "error") || strings.Contains(code, "denied") || strings.Contains(code, "block") || strings.Contains(code, "fail")
+	return observability.CorroborateFriction(observability.FrictionReport{
+		ProjectKey:  req.ProjectKey,
+		TaskKey:     req.TaskKey,
+		PartKey:     req.PartKey,
+		RunID:       req.RunID,
+		Category:    req.Category,
+		CommandHint: req.CommandHint,
+	}, rows, now)
 }
 
 func frictionStreamEventKind(severity string) string {
@@ -481,24 +329,6 @@ func frictionStreamEventKind(severity string) string {
 		return "friction_reported_high"
 	}
 	return "friction_reported"
-}
-
-func collectEventIDs(rows []metricsdb.HarnessEvent, limit int) []int64 {
-	out := make([]int64, 0, min(len(rows), limit))
-	for _, ev := range rows {
-		out = append(out, ev.ID)
-		if len(out) >= limit {
-			break
-		}
-	}
-	return out
-}
-
-func clampIDs(ids []int64, limit int) []int64 {
-	if len(ids) <= limit {
-		return ids
-	}
-	return ids[:limit]
 }
 
 func nonNilInt64s(in []int64) []int64 {
