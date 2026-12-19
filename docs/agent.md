@@ -14,7 +14,7 @@
 ./bin/vrn agent search 'worktree'
 ```
 
-Эти команды не меняют задачи. Последняя отправит явно указанный запрос в настроенную область OpenViking. В браузере та же операция выполняется кнопкой «Искать в OpenViking». Команда `thread` выводит доступные агенту сообщения в порядке их локальных номеров с полем `parent`. Сервер применяет fail-closed проекцию по субъекту (`ResolvePrincipal` + `filterStateForAgent` в [`internal/desk/state_projection.go`](../internal/desk/state_projection.go), [ADR-0013](adr/ADR-0013-external-ingress-provenance-and-claims.md)): для `vrn agent` все личные (`private`) письма удаляются на сервере до отправки `/api/state`, у публичных недоверенных (`untrusted`) внешних сигналов сырое тело маскируется (`body: ""`, `body_redacted: true`), `GET /api/blobs/{sha256}` проверяет ACL, а `GET /api/claims` вычисляет `claim_state` только по доступным агенту основаниям.
+Эти команды не меняют задачи. Последняя выполнит гибридный поиск во встроенном локальном индексе PostgreSQL 17 RAG (`internal/rag` + локальный Okapi BM25 fallback, [ADR-0026](adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md)). В браузере для поиска по всему рабочему пространству используется единый Universal Spotlight Search (`Cmd+K`, `POST /api/search/universal`). Команда `thread` выводит доступные агенту сообщения в порядке их локальных номеров с полем `parent`. Сервер применяет fail-closed проекцию по субъекту (`ResolvePrincipal` + `filterStateForAgent` в [`internal/desk/state_projection.go`](../internal/desk/state_projection.go), [ADR-0013](adr/ADR-0013-external-ingress-provenance-and-claims.md)): для `vrn agent` все личные (`private`) письма удаляются на сервере до отправки `/api/state`, у публичных недоверенных (`untrusted`) внешних сигналов сырое тело маскируется (`body: ""`, `body_redacted: true`), `GET /api/blobs/{sha256}` проверяет ACL, а `GET /api/claims` вычисляет `claim_state` только по доступным агенту основаниям.
 
 ## Как вернуться к задаче
 
@@ -46,7 +46,7 @@
 | Выбор варианта в письме 17 | `wait -letter 17 -timeout 2m` | Результат предложения, вопроса или отдельного запроса A3. |
 | Решение по версии 9 | `wait -request 9 -timeout 2m` | Решение по конкретному запросу плана или результата. |
 
-Ожидание ограничено по времени. При таймауте перечитайте состояние. Для следующего запуска сохраняйте имя потребителя. Команда `context` не запускает сеанс, не вызывает `ack` и показывает не более 12 доступных писем. Для поиска добавьте `--search "формат даты"`. Подсказки OpenViking не заменяют снимок в `review`.
+Ожидание ограничено по времени. При таймауте перечитайте состояние. Для следующего запуска сохраняйте имя потребителя. Команда `context` не запускает сеанс, не вызывает `ack` и показывает не более 12 доступных писем. Для поиска добавьте `--search "формат даты"`. Подсказки встроенного PG17 RAG не заменяют снимок в `review`.
 
 [Схема восстановления](../output/pdf/vernier-work-context.pdf) | [Пример изменения Excel](diagrams/atlas.html#s8)
 
@@ -310,9 +310,9 @@ bin/vrn-agent wait -request 10 -timeout 2m
 
 Тесты `go test -race ./cmd/vrn-agent` используют синтетические снимки. Сквозной TestAgentWorkflow поднимает временный PostgreSQL и репозиторий Git. Для него нужны pg_config и Git. Флаг -short пропускает этот тест.
 
-## Команды актуальной версии (`v0.1.0`)
+## Команды актуальной версии
 
-Единый бинарник `vrn` (см. [ADR-0006](adr/ADR-0006-hooks-and-cli-split.md)) разделяет операторские команды верхнего уровня (`ctx ...`, заголовок `X-VRN-Actor: operator`) и непривилегированный неинтерактивный JSON-интерфейс агента (`vrn agent ...` и переходный алиас `vrn-agent ...`, заголовок `X-VRN-Actor: agent`). Скрытая команда `vrn hook` вызывается внешними harness `agy` и `codex`. CLI работает на декларативном парсере Kong с обратной совместимостью флагов, а `watch` подписывается на SSE `/api/events` (с fallback на `/api/revision`).
+Единый бинарник `vrn` (см. [ADR-0006](adr/ADR-0006-hooks-and-cli-split.md)) разделяет операторские команды верхнего уровня (`vrn ...`, заголовок `X-VRN-Actor: operator`) и непривилегированный неинтерактивный JSON-интерфейс агента (`vrn agent ...` и переходный алиас `vrn-agent ...`, заголовок `X-VRN-Actor: agent`). Скрытая команда `vrn hook` вызывается внешними harness `agy` и `codex`. CLI работает на декларативном парсере Kong с обратной совместимостью флагов, а `watch` подписывается на SSE `/api/events` (с fallback на `/api/revision`).
 
 ### Операторские команды (`vrn`, только человек)
 

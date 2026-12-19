@@ -30,7 +30,7 @@ W, H = landscape(A4)
 TOTAL = 6
 
 doc = Canvas(str(out), pagesize=(W, H), invariant=True)
-doc.setTitle("Vernier. Контекст, цикл L0–L4 и RealityGraph")
+doc.setTitle("Vernier. Контекст, цикл A0–A4 и RealityGraph")
 doc.setAuthor("Vernier")
 doc.setCreator("Vernier")
 
@@ -138,7 +138,7 @@ def context():
         (645, "ВНЕШНИЕ СИСТЕМЫ", P.MUTED),
     ]:
         text(x, 125, label, 10.2, color, "bold")
-    node(30, 150, 148, "Разработчик", "Утверждает план L2,|принимает код и L4.", P.PAPER, P.INK, P.RULE_STRONG)
+    node(30, 150, 148, "Разработчик", "Утверждает план A2,|принимает код и A4.", P.PAPER, P.INK, P.RULE_STRONG)
     node(30, 248, 148, "Агент (agy/codex)", "Готовит план, код,|тесты и eval.", P.PAPER, P.INK, P.RULE_STRONG)
     node(30, 346, 148, "PreToolUse / Hook", "gitleaks/v8, 2D IFC,|AST-guard, check-write.", P.L3_BG, P.L3, P.L3_BORDER)
     arrow(104, 327, 104, 344, P.L3)
@@ -153,12 +153,12 @@ def context():
     line(419, 204, 583, 204, "#3A3732", 0.8)
     rows(419, 216, "Связывает Поток, треды|и карантин сигналов|с деревом задач.", 165, 11.8, P.PAPER, 16)
     line(419, 276, 583, 276, "#3A3732", 0.8)
-    rows(419, 288, "Проверяет план, eval,|L3 и права записи.|Фиксирует решения.", 165, 11.8, P.PAPER, 16)
+    rows(419, 288, "Проверяет план, eval,|A3 и права записи.|Фиксирует решения.", 165, 11.8, P.PAPER, 16)
     line(419, 348, 583, 348, "#3A3732", 0.8)
     rows(419, 360, "Сверяет принятый SHA|через 3-way merge-tree|и git_proof.", 165, 11.8, P.PAPER, 16)
 
     node(645, 150, 167, "Git и Worktrees", "Коммиты, tree_sha|для eval, слияние.", P.PAPER, P.INK, P.RULE_STRONG)
-    node(645, 248, 167, "OpenViking / Hub", "Опциональный поиск|с BM25 fallback.", P.PAPER, P.INK, P.RULE_STRONG)
+    node(645, 248, 167, "PG17 RAG и BM25", "Встроенный поиск|в PostgreSQL 17.", P.PAPER, P.INK, P.RULE_STRONG)
     node(645, 346, 167, "Jira и .eml", "Карантин сигналов|и 1 комментарий.", P.PAPER, P.INK, P.RULE_STRONG)
 
     for y in (189, 287, 385):
@@ -183,7 +183,7 @@ def context():
     rows(
         443,
         487,
-        "Встроенный гибридный поиск в PostgreSQL 17 (tsvector +|pg_trgm + RRF) работает без OpenViking и SQLite.|Jira подключается отдельно и не блокирует приёмку.",
+        "Встроенный гибридный RAG в PostgreSQL 17 (tsvector +|pg_trgm + RRF + Okapi BM25) работает без внешних демонов.|Jira подключается отдельно и не блокирует приёмку.",
         356,
         11.2,
         P.BODY,
@@ -195,7 +195,7 @@ def context():
 def lifecycle():
     page(
         2,
-        "ЖИЗНЕННЫЙ ЦИКЛ   /   L0–L4 И EVAL",
+        "ЖИЗНЕННЫЙ ЦИКЛ   /   A0–A4 И EVAL",
         "От предложения до проверяемого слияния",
         "Каждое решение привязано к точной версии плана, части результата и коммиту SHA. Группа закрывается по детям.",
         "Основание   docs/agent.md   /   internal/eval   /   internal/desk/{decisions,critical,merge}.go",
@@ -206,12 +206,12 @@ def lifecycle():
     line(484, 118, 484, 536, P.RULE, 0.9)
 
     steps = [
-        ("L2", "Предложение или внешний сигнал", "Агент или .eml/Jira создают предложение в Потоке.|Разработчик создаёт задачу, группу или оставляет в карантине.", P.L1, P.L1_BG),
-        ("L2", "CP1. План OpenSpec и C4", "Утверждаются критерии, пути, ADR и C4-границы.|Снимок замораживается по SHA-256 (CheckPinnedFiles).", P.L2, P.L2_BG),
-        ("L0", "Работа в worktree + изолированный eval", "Агент пишет код под PreToolUse/AST-guard и запускает|read-only eval по tree_sha (dirty_after_eval == false).", P.C4, P.C4_BG),
-        ("L2", "CP2. Приёмка по частям и Evidence", "Смешанные решения по частям R1/R2, Scenario Evidence|и инлайн-аннотации; критический риск требует отдельного L3.", P.L3, P.L3_BG),
-        ("L4", "Бесконтактное слияние (fast-forward / 3-way)", "Разработчик подтверждает L4 в Desk (git merge-tree)|или сливает сам в Git; при конфликте — merge-sync.", P.L4, P.L4_BG),
-        ("L0", "git_proof и обновление знаний", "observeGit фиксирует вхождение SHA в целевую ветку|и предлагает обновить базовые OpenSpec и ADR.", P.INK, P.SUBTLE),
+        ("A2", "Предложение или внешний сигнал", "Агент или .eml/Jira создают предложение в Потоке.|Разработчик создаёт задачу, группу или оставляет в карантине.", P.L1, P.L1_BG),
+        ("A2", "CP1. План OpenSpec и C4", "Утверждаются критерии, пути, ADR и C4-границы.|Снимок замораживается по SHA-256 (CheckPinnedFiles).", P.L2, P.L2_BG),
+        ("A0", "Работа в worktree + изолированный eval", "Агент пишет код под PreToolUse/AST-guard и запускает|read-only eval по tree_sha (dirty_after_eval == false).", P.C4, P.C4_BG),
+        ("A2", "CP2. Приёмка по частям и Evidence", "Смешанные решения по частям R1/R2, Scenario Evidence|и инлайн-аннотации; критический риск требует отдельного A3.", P.L3, P.L3_BG),
+        ("A4", "Бесконтактное слияние (fast-forward / 3-way)", "Разработчик подтверждает A4 в Desk (git merge-tree)|или сливает сам в Git; при конфликте — merge-sync.", P.L4, P.L4_BG),
+        ("A0", "git_proof и обновление знаний", "observeGit фиксирует вхождение SHA в целевую ветку|и предлагает обновить базовые OpenSpec и ADR.", P.INK, P.SUBTLE),
     ]
     for i, (level, label, body, color, bg) in enumerate(steps):
         y = 140 + i * 67
@@ -228,7 +228,7 @@ def lifecycle():
     line(575, 189, 739, 189, P.RULE_STRONG, 1.3)
     for x, label, state, bg, fg in [
         (575, "R1. Сборка чанков", "Принят по v1 [OK]", P.L4_BG, P.L4),
-        (739, "R2. XML-контракт", "Ждёт L3 · риск", P.L3_BG, P.L3),
+        (739, "R2. XML-контракт", "Ждёт A3 · риск", P.L3_BG, P.L3),
     ]:
         arrow(x, 189, x, 202, fg)
         rect(x - 73, 204, 146, 50, bg, r=8, stroke_color=fg, stroke_w=0.8)
@@ -237,12 +237,12 @@ def lifecycle():
 
     rows(502, 266, "Один план, два критерия. В v2 меняется XML-схема.|Независимый сборщик чанков (common) принят по v1.", 310, 11.5)
     rect(502, 308, 310, 68, P.L1_BG, r=8, stroke_color=P.L1, stroke_w=0.7)
-    text(514, 317, "L1. Уточнение", 12.5, P.L1, "bold", 286)
+    text(514, 317, "A1. Уточнение", 12.5, P.L1, "bold", 286)
     rows(514, 336, "«Обрабатывать дубль чанка идемпотентно?» Выбор|варианта закрывает вопрос и не открывает запись.", 286, 11.2, P.BODY, 15)
 
     rect(502, 388, 310, 90, P.DANGER_BG, r=8, stroke_color=P.DANGER, stroke_w=0.7)
-    text(514, 397, "L3. Критическое изменение", 12.5, P.DANGER, "bold", 286)
-    rows(514, 415, "Новый корень ORDER_RESPONSE меняет публичный API.|После CP1 v2 только R2 ждёт L3-одобрения.|Ответ в треде не снимает ограничение L3.", 286, 11.0, P.BODY, 14.5)
+    text(514, 397, "A3. Критическое изменение", 12.5, P.DANGER, "bold", 286)
+    rows(514, 415, "Новый корень ORDER_RESPONSE меняет публичный API.|После CP1 v2 только R2 ждёт A3-одобрения.|Ответ в треде не снимает ограничение A3.", 286, 11.0, P.BODY, 14.5)
 
     rect(502, 488, 310, 48, P.SUBTLE, r=8, stroke_color=P.RULE_STRONG, stroke_w=0.7)
     rows(514, 497, "Публикация в Jira при CP2 всегда opt-in:|разработчик отдельно подтверждает ключ и текст.", 286, 11.2, P.MUTED, 15)
@@ -352,7 +352,7 @@ def session():
     cards = [
         ("wait --reply-to 17", "Прямая реплика под письмом 17.|Ответ в соседней ветке игнорируется.", P.INK, P.PAPER, P.RULE_STRONG),
         ("PreToolUse + 2D IFC", "Shell-токенизатор, check-write,|gitleaks/v8 и контроль taint-меток.", P.L3, P.L3_BG, P.L3_BORDER),
-        ("Stop-gate + AST-guard", "gotreesitter блокирует t.Skip и|ослабление ассертов без L3 waiver.", P.DANGER, P.DANGER_BG, P.DANGER_BORDER),
+        ("Stop-gate + AST-guard", "gotreesitter блокирует t.Skip и|ослабление ассертов без A3 waiver.", P.DANGER, P.DANGER_BG, P.DANGER_BORDER),
     ]
     for i, (head, detail, col, bg, bdr) in enumerate(cards):
         x = 30 + i * 271
@@ -374,7 +374,7 @@ def sliding_desk_and_claims():
     )
     text(30, 118, "ТРИ ЧЕСТНЫХ КОНТУРА ЛИСТА «ПОТОК»", 10.5, P.MUTED, "bold")
     contours = [
-        ("1. Ждут решения (L1–L4)", "Только реальные запросы, где|нужен ответ человека: уточнения,|планы, части ревью и L4 merge.", P.INK, P.PAPER, P.RULE_STRONG),
+        ("1. Ждут решения (A1–A4)", "Только реальные запросы, где|нужен ответ человека: уточнения,|планы, части ревью и A4 merge.", P.INK, P.PAPER, P.RULE_STRONG),
         ("2. Внешние сигналы (Карантин)", "Сообщения .eml, Jira, чаты и|ответы внешних ИИ с provenance.|Не попадают агенту без вашего шага.", P.L3, P.L3_BG, P.L3_BORDER),
         ("3. Недавно в main (git_proof)", "Изменения, чьи коммиты уже|подтверждены в целевой ветке.|Архивный шум скрыт из очереди.", P.INK, P.PAPER, P.RULE_STRONG),
     ]
@@ -412,7 +412,7 @@ def sliding_desk_and_claims():
     rows(
         444,
         427,
-        "• Вся палитра Quiet Luxury спокойна: тёплый алебастр и тонкие|  границы снимают визуальную усталость на длинном ревью.|• Яркий терракотовый маркер ≠ зарезервирован строго для|  конфликтов с реальностью: опровергнутых Claims, расхождений|  Reflexion C4 и блокировок критического риска L3.",
+        "• Вся палитра Quiet Luxury спокойна: тёплый алебастр и тонкие|  границы снимают визуальную усталость на длинном ревью.|• Яркий терракотовый маркер ≠ зарезервирован строго для|  конфликтов с реальностью: опровергнутых Claims, расхождений|  Reflexion C4 и блокировок критического риска A3.",
         354,
         11.2,
         P.BODY,
@@ -432,8 +432,8 @@ def reality_graph_and_dual_lens():
     )
     text(30, 118, "5 СЛОЁВ КОНТЕКСТА И 4 ЭПИСТЕМИЧЕСКИХ УРОВНЯ", 10.5, P.MUTED, "bold")
     layers = [
-        ("Boundary (C4)", "11 компонентов,|контракты и код", P.C4, P.C4_BG, P.C4_BORDER),
-        ("Intent", "16 ADR и|6 OpenSpec", P.L2, P.L2_BG, P.L2_BORDER),
+        ("Boundary (C4)", "Компоненты C4,|контракты и код", P.C4, P.C4_BG, P.C4_BORDER),
+        ("Intent", "ADR и|6 OpenSpec", P.L2, P.L2_BG, P.L2_BORDER),
         ("Work", "Задачи VRN-N|и планы CP1", P.L1, P.L1_BG, P.L1_BORDER),
         ("Proof", "Диффы, eval,|git_proof", P.L4, P.L4_BG, P.L4_BORDER),
         ("Signal", "Карантин .eml|и Claims", P.L3, P.L3_BG, P.L3_BORDER),

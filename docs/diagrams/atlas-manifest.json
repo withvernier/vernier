@@ -100,10 +100,10 @@
     {
       "id": "s11", "chart_index": 11, "num": "12", "group": "mail",
       "status": "live", "status_label": "Работает",
-      "roles": ["dev", "agent", "arch"], "components": ["agent", "desk", "rag", "viking", "spec-catalog"],
+      "roles": ["dev", "agent", "arch"], "components": ["agent", "desk", "rag", "spec-catalog"],
       "title": "Контекст и поиск",
       "question": "Как отличить действующее требование от подсказки?",
-      "summary": "context собирает материалы с учётом этапа и разрешённых путей (--tier l0|l1|l2), сверяет Git-ссылки, расхождение ветки и git.changed_files. review открывает закреплённый снимок, а inbox и thread дают полную переписку. Поиск (--search, Почта, /api/rag/* и MCP /mcp на go-sdk) использует встроенный гибридный RAG в PostgreSQL 17 и локальный Okapi BM25 fallback (ADR-0026), не подменяя закреплённые версии.",
+      "summary": "context собирает материалы с учётом этапа и разрешённых путей (--tier l0|l1|l2), сверяет Git-ссылки, расхождение ветки и git.changed_files. review открывает закреплённый снимок, а inbox и thread дают полную переписку. Поиск (--search, единый Cmd+K Spotlight POST /api/search/universal, /api/rag/* и MCP /mcp на go-sdk) использует встроенный гибридный RAG в PostgreSQL 17 и локальный Okapi BM25 fallback (ADR-0026), не подменяя закреплённые версии.",
       "source_md": "02-mail-knowledge.md", "mermaid_index": 2, "details_heading": "## 3. Как агент собирает контекст",
       "try_commands": ["./bin/vrn-agent search \"worktree\"", "./bin/vrn-agent arch trace ADR-0005"],
       "mail_link": "http://127.0.0.1:8791/#knowledge", "mail_label": "Открыть Знания"
@@ -166,11 +166,11 @@
     {
       "id": "s17", "chart_index": 17, "num": "18", "group": "platform",
       "status": "live", "status_label": "Работает",
-      "roles": ["agent", "arch"], "components": ["desk", "ui-desk", "agent", "rag", "viking", "model"],
+      "roles": ["agent", "arch"], "components": ["desk", "ui-desk", "agent", "rag", "model"],
       "title": "Живые события, API и встроенный RAG",
-      "question": "Как связаны Почта, Kong CLI, MCP /mcp и гибридный поиск PG17?",
-      "summary": "vrn-desk отдаёт типизированный JSON API на Huma v2 + Chi (OpenAPI 3.1, RFC 9457 problem+json), миграции PostgreSQL ведёт goose/v3, Почта, watch и Chief Coordinator получают живые обновления через SSE (/api/events и /api/coordinator/chief/stream), внешние клиенты подключаются к Streamable HTTP MCP /mcp (go-sdk), а поиск опирается на встроенный гибридный RAG PostgreSQL 17 и локальный Okapi BM25 fallback (ADR-0026).",
-      "source_md": "04-architecture-main.md", "mermaid_index": 2, "details_heading": "## 3. Живые события, API и устойчивый поиск",
+      "question": "Как связаны Chat-First Desk, Kong CLI, MCP /mcp и гибридный поиск PG17?",
+      "summary": "vrn-desk отдаёт типизированный JSON API на Huma v2 + Chi (OpenAPI 3.1, RFC 9457 problem+json), миграции PostgreSQL ведёт goose/v3, Chat-First Sliding Desk (ChatLiveAgentsDock, ChatSettingsDrawer, Cmd+K Spotlight), watch и Chief Coordinator получают живые обновления через SSE (/api/events и /api/coordinator/chief/stream), внешние клиенты подключаются к Streamable HTTP MCP /mcp (go-sdk), а поиск опирается на встроенный гибридный RAG PostgreSQL 17 и локальный Okapi BM25 fallback (ADR-0026).",
+      "source_md": "04-architecture-main.md", "mermaid_index": 2, "details_heading": "## 3. Живые события, API и встроенный RAG",
       "try_commands": ["./bin/vrn-agent search \"worktree\"", "./bin/vrn-agent watch -timeout 10s"],
       "mail_link": "http://127.0.0.1:8791/#knowledge/map", "mail_label": "Открыть карту C4"
     },
@@ -188,7 +188,7 @@
     {
       "id": "s0", "chart_index": 0, "num": "01", "group": "archive",
       "status": "archive", "status_label": "Архив",
-      "roles": ["arch"], "components": ["desk", "viking"],
+      "roles": ["arch"], "components": ["desk"],
       "title": "Откуда берутся треды",
       "question": "Как восстановить разговор после импорта?",
       "summary": "Старый клиент получал сообщения из OWA и AChat, сопоставлял их с Jira и строил треды. В Next локальная переписка доступна из карточки задачи. Автоматический сбор из всех каналов остаётся целью.",

@@ -47,22 +47,22 @@ flowchart TD
 
 Даже при открытой в проекте ветке `main` с локальными неотслеживаемыми файлами Git защищает локальные правки (`--no-autostash --no-overwrite-ignore`) и не затирает их.
 
-## 3. Живые события, API и устойчивый поиск
+## 3. Живые события, API и встроенный RAG
 
-`vrn-desk` обслуживает Sliding Desk (`web/`), CLI (`vrn` / `vrn agent`) и MCP-клиенты из одного процесса: JSON API построен на Huma v2 + Chi (OpenAPI 3.1, Orval и RFC 9457 `problem+json`), миграции PostgreSQL 17 ведёт `goose/v3` (включая встроенный гибридный поиск `tsvector` + `pg_trgm` + RRF и таблицы `Claims`), а уведомления идут мгновенно через SSE `/api/events`.
+`vrn-desk` обслуживает Chat-First Sliding Desk (`web/`: `ChatLiveAgentsDock`, `ChatSettingsDrawer`, единый `Cmd+K` Spotlight `POST /api/search/universal`), CLI (`vrn` / `vrn agent`) и MCP-клиенты из одного процесса: JSON API построен на Huma v2 + Chi (OpenAPI 3.1, Orval и RFC 9457 `problem+json`), миграции PostgreSQL 17 ведёт `goose/v3` (включая встроенный гибридный RAG `tsvector` + `pg_trgm` + RRF и таблицы `Claims`), а уведомления идут мгновенно через SSE `/api/events`.
 
 ```mermaid
 flowchart LR
-    UI["Sliding Desk (web/, OKLCH)"] -->|HTTP + SSE /api/events| API["vrn-desk: Huma v2 + Chi"]
+    UI["Sliding Desk (web/, Chat-First, Cmd+K)"] -->|HTTP + SSE /api/events| API["vrn-desk: Huma v2 + Chi"]
     CLI["Kong CLI vrn / vrn agent"] -->|HTTP + watch SSE| API
     MCP["MCP-клиенты"] -->|Streamable HTTP /mcp| API
-    API -->|goose/v3 + pgx + RRF| PG[("PostgreSQL 17")]
-    API --> VK["internal/viking"]
-    VK -->|sony/gobreaker/v2 + backoff/v5| OV["OpenViking / CTX Hub"]
-    VK -.->|fallback при деградации| BM["Локальный BM25"]
+    API -->|goose/v3 + pgx| PG[("PostgreSQL 17")]
+    API --> RAG["internal/rag: PG17 гибридный RAG"]
+    RAG -->|tsvector + pg_trgm + RRF| PG
+    RAG -.->|локальный fallback без БД| BM["Okapi BM25"]
 ```
 
-Если OpenViking недоступен или сработал circuit breaker, закреплённые версии OpenSpec/ADR и локальный BM25-поиск продолжают работать без потери решений.
+Внешние сервисы поиска удалены ([ADR-0026](../adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md)): встроенный гибридный RAG PostgreSQL 17 работает полностью автономно, а в read-only и оффлайн-сценариях без БД подключается локальный Okapi BM25 fallback без потери закреплённых версий OpenSpec и ADR.
 
 ## 4. Жизненный цикл контракта OpenSpec + C4 + ADR
 
