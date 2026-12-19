@@ -78,9 +78,10 @@ Intent -> Spec -> Plan -> Code -> Pre-selected Checks -> Accept
 ### 3. Апгрейд `Evaluator`: полиглотная различимость и применимость среды (`eval`, `agent`, `desk`)
 
 - **Полиглотный `EvaluateRegression`:** обобщить существующий контур `BASE -> assertion_failed`, `HEAD -> passed` (с отбраковкой `both_passed`) с Go на TypeScript/JavaScript и другие стеки из [ADR-0022](ADR-0022-polyglot-treesitter-analysis-and-ui-c4.md) через декларативный проектный контракт в `.vernier/policy.yaml` (включая `worktree.bootstrap_cmd` взамен зашитого `linkSharedWebNodeModules`).
-- **Разделение исполнения и применимости:** `Evaluator` и проекция приёмки (`evidence.go`) раздельно фиксируют:
-  - *результат прогона* (`passed` / `failed` / `errored` + `tree_sha` + `evidence_sha256`);
-  - *наблюдаемые факты среды* (какая команда, какие сервисы/БД/мок-переменные окружения реально участвовали), позволяя явно отличать «тест прошёл на in-memory заглушке» от «транзакционный откат подтверждён на реальном PostgreSQL» без линейной шкалы и без самодекларируемых флагов.
+- **Применимость результата.** Требование «Наблюдаемые условия проверки» в `openspec/specs/work-review/spec.md` отделяет вердикт от наблюдений. В `facts_v1` входят разрешённые имена инструментов и переменных среды. Значения переменных, аргументы команд и вывод в эти наблюдения не входят. Присутствие `DATABASE_URL` само по себе не доказывает обращение к PostgreSQL и не меняет вердикт. Для такого вывода нужен тест, который действительно проверяет работу с БД.
+- **Привязка доказательства.** Desk сверяет целостность наблюдений и их связь с зарегистрированным исходом, запуском, коммитом и деревом. Для старых отчётов без наблюдений сохраняются прежние правила. По ним нельзя восстановить условия запуска. Формат приведён в `docs/agent.md`, правила подготовки рабочих копий — в [ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md).
+
+Целостность наблюдений проверяет `TestObservedEvidenceIntegrity` в `internal/eval/observations_test.go`, исключение сырых аргументов — `TestEvalScenarioOmitsRawArguments` в `internal/agentcli/eval_observations_test.go`, привязку к результату — `TestTreeSHAEvidenceAndCheckOutcomeBinding` в `internal/desk/evidence_test.go`.
 
 ### 4. Разделение `Discovery` и `Delivery` (`desk`, `coordinator`, `agent`)
 
