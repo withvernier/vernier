@@ -1,6 +1,6 @@
-import * as React from "react";
+import type * as React from "react";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
-import { normalizeShortcutKey } from "@/lib/keyboard";
+import { useDeskHotkeys } from "@/lib/use-desk-hotkeys";
 
 interface DeskShortcutOptions {
   activeOverlay: DeskOverlayMode;
@@ -19,87 +19,47 @@ export function useDeskShortcuts({
   activeOverlay, closeOverlay, toggleOverlay, openStreamSheet, searchInputRef,
   newTaskOpen, setNewTaskOpen, shortcutsOpen, setShortcutsOpen, toggleTheme,
 }: DeskShortcutOptions) {
-  // Global keyboard shortcuts (layout-independent: EN & RU) with Dialog > Overlay > Desk priority:
-  // ⌘K (Search) · O (Overview) · S (Штаб) · M (Чат) · B (Knowledge) · G (Graph) · Esc (Close) · H / C T ?
-  React.useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const key = normalizeShortcutKey(e);
-      const hasModalDialog =
-        newTaskOpen ||
-        shortcutsOpen ||
-        Boolean(document.querySelector('[data-slot="dialog-content"]'));
-      const hasOpenPopup = Boolean(
-        document.querySelector('[data-popup-open], [role="menu"]'),
-      );
+  const available = !newTaskOpen && !shortcutsOpen;
+  const onDesk = available && activeOverlay === null;
 
-      if ((e.metaKey || e.ctrlKey) && key === "k") {
-        if (hasModalDialog) return;
-        e.preventDefault();
-        toggleOverlay({ kind: "search" });
-        return;
-      }
+  // Cmd/Ctrl+K and Escape remain available in the overlay's input.
+  function search(event: KeyboardEvent) {
+    event.preventDefault();
+    toggleOverlay({ kind: "search" });
+  }
+  useDeskHotkeys("k", search, { enabled: available, mode: "search" });
+  useDeskHotkeys("k", search, { enabled: available, mode: "search", useKey: true });
 
-      if (
-        key === "escape" &&
-        activeOverlay !== null &&
-        !e.defaultPrevented &&
-        !hasModalDialog &&
-        !hasOpenPopup
-      ) {
-        e.preventDefault();
-        closeOverlay();
-        return;
-      }
+  useDeskHotkeys("escape", (event) => {
+    event.preventDefault();
+    closeOverlay();
+  }, { enabled: available && activeOverlay !== null, mode: "dismiss" });
 
-      if (hasModalDialog) return;
+  useDeskHotkeys("o,s,m,b,g", (event, key) => {
+    event.preventDefault();
+    switch (key) {
+      case "o": return toggleOverlay({ kind: "expose" });
+      case "s": return toggleOverlay({ kind: "coordinator" });
+      case "m": return toggleOverlay({ kind: "chat" });
+      case "b": return toggleOverlay({ kind: "knowledge", tab: "catalog" });
+      case "g": return toggleOverlay({ kind: "graph" });
+    }
+  }, { enabled: available });
 
-      const target = e.target as HTMLElement | null;
-      const inField =
-        target?.tagName === "INPUT" ||
-        target?.tagName === "TEXTAREA" ||
-        target?.isContentEditable;
-      if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
-
-      if (key === "o") {
-        e.preventDefault();
-        toggleOverlay({ kind: "expose" });
-      } else if (key === "s") {
-        e.preventDefault();
-        toggleOverlay({ kind: "coordinator" });
-      } else if (key === "m") {
-        e.preventDefault();
-        toggleOverlay({ kind: "chat" });
-      } else if (key === "b") {
-        e.preventDefault();
-        toggleOverlay({ kind: "knowledge", tab: "catalog" });
-      } else if (key === "g") {
-        e.preventDefault();
-        toggleOverlay({ kind: "graph" });
-      } else if (activeOverlay !== null) {
-        // Block background desk shortcuts while any blurred overlay is active
-        return;
-      } else if (key === "h") {
-        e.preventDefault();
-        openStreamSheet();
-      } else if (key === "/") {
-        e.preventDefault();
+  function deskCommand(event: KeyboardEvent, key: string) {
+    event.preventDefault();
+    switch (key) {
+      case "h": return openStreamSheet();
+      case "/":
         openStreamSheet();
         requestAnimationFrame(() => searchInputRef.current?.focus());
-      } else if (key === "?") {
-        e.preventDefault();
-        setShortcutsOpen((v) => !v);
-      } else if (key === "c") {
-        e.preventDefault();
-        setNewTaskOpen(true);
-      } else if (key === "t") {
-        e.preventDefault();
-        toggleTheme();
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [
-    openStreamSheet, activeOverlay, closeOverlay, toggleOverlay, newTaskOpen, shortcutsOpen,
-    searchInputRef, setShortcutsOpen, setNewTaskOpen, toggleTheme,
-  ]);
+        return;
+      case "?": return setShortcutsOpen((v) => !v);
+      case "c": return setNewTaskOpen(true);
+      case "t": return toggleTheme();
+    }
+  }
+  useDeskHotkeys("h,slash,c,t", deskCommand, { enabled: onDesk });
+  // Some layouts produce / and ? on other physical keys (e.g. Shift+Digit7).
+  useDeskHotkeys("/,?", deskCommand, { enabled: onDesk, useKey: true });
 }

@@ -1,0 +1,76 @@
+import { expect, type Page, type TestInfo } from "@playwright/test";
+import { taskTitle, test } from "./fixture";
+
+async function capture(page: Page, info: TestInfo, name: string) {
+  await expect.poll(() => page.evaluate(() =>
+    document.documentElement.scrollWidth - window.innerWidth,
+  )).toBeLessThanOrEqual(0);
+  // Sliding Desk animates the track with requestAnimationFrame, outside CSS.
+  await page.waitForTimeout(1000);
+  const path = info.outputPath(name + ".png");
+  await page.screenshot({ path, animations: "disabled" });
+  await info.attach(name, {
+    path,
+    contentType: "image/png",
+  });
+}
+
+test("Desk routes keyboard commands to the active layer once", async ({ page, openDesk }, info) => {
+  await page.route("https://desk.test/api/search/universal", (route) =>
+    route.fulfill({ json: { query: route.request().postDataJSON().query, status: "ok", hits: [], total: 0 } }),
+  );
+  await openDesk("#task-280");
+  const task = page.locator('[data-sheet-id="entity:VRN-280"]');
+  const graph = page.locator('[data-desk-overlay="graph"]');
+  const search = page.locator('[data-desk-overlay="search"]');
+  const expose = page.locator('[data-desk-overlay="expose"]');
+  const dialog = page.locator('[data-slot="dialog-content"]');
+  await expect(task).toHaveAttribute("data-focused", "true");
+  await expect(task.getByRole("heading", { name: taskTitle })).toBeInViewport();
+  await capture(page, info, "desk");
+
+  await page.keyboard.press("Shift+Slash");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("g");
+  await page.keyboard.press("Control+k");
+  await expect(graph).toHaveCount(0);
+  await expect(search).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  await page.keyboard.press("Meta+k");
+  const input = search.locator("input").first();
+  await expect(input).toBeFocused();
+  await page.keyboard.type("gocj");
+  await expect(input).toHaveValue("gocj");
+  await expect(graph).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(search).toHaveCount(0);
+  await page.keyboard.press("Control+k");
+  await expect(input).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await expect(search).toHaveCount(0);
+
+  // The physical KeyG produces п on a Russian keyboard.
+  await page.locator("body").dispatchEvent("keydown", { key: "п", code: "KeyG" });
+  const waves = graph.locator('[data-graph-mode-tab="waves"]');
+  await expect(waves).toHaveAttribute("aria-selected", "false");
+  await page.keyboard.press("v");
+  await expect(waves).toHaveAttribute("aria-selected", "true");
+  await capture(page, info, "graph");
+  await page.keyboard.press("c");
+  await expect(dialog).toHaveCount(0);
+  await page.keyboard.press("g");
+  await expect(graph).toHaveCount(0);
+  await page.keyboard.press("g");
+  await expect(waves).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(graph).toHaveCount(0);
+
+  await page.keyboard.press("o");
+  await expect(expose).toBeVisible();
+  await page.keyboard.press("j");
+  await expect(expose).toBeVisible();
+  await page.keyboard.press("1");
+  await expect(expose).toHaveCount(0);
+});

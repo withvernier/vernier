@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import type * as React from "react";
+import * as React from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { getGetStateQueryKey } from "@/api/generated/desk";
 import type { StateSnapshot } from "@/api/generated/model";
@@ -10,7 +11,7 @@ import { useDeskConnections } from "@/features/desk/sliding/use-desk-connections
 import { useDeskPointer } from "@/features/desk/sliding/use-desk-pointer";
 import { useDeskThread } from "@/features/desk/sliding/use-desk-thread";
 import { useDeskClaims } from "@/features/desk/sliding/use-desk-claims";
-import { listenDeskShortcuts } from "@/features/desk/sliding/use-desk-controls";
+import { useDeskKeyboardShortcuts } from "@/features/desk/sliding/use-desk-controls";
 import { useDeskQuarantine } from "@/features/desk/sliding/use-desk-quarantine";
 import { observeTuckedSheetClips } from "@/features/desk/sliding/use-desk-track";
 import { buildRealityGraph } from "@/lib/reality-graph";
@@ -46,7 +47,9 @@ function fakeDeskBrowser() {
   };
   const cancel = (id: number) => { frames.delete(id); };
   const restore = [
+    setTemporaryGlobal("IS_REACT_ACT_ENVIRONMENT", true),
     setTemporaryGlobal("window", Object.assign(events, {
+      HTMLIFrameElement: class {},
       requestAnimationFrame: request,
       cancelAnimationFrame: cancel,
       setTimeout: (fn: () => void) => {
@@ -56,7 +59,9 @@ function fakeDeskBrowser() {
       clearTimeout: (id: number) => { timers.delete(id); },
       getSelection: () => null,
     })),
-    setTemporaryGlobal("document", { body: { style }, querySelector: () => dialogOpen ? {} : null }),
+    setTemporaryGlobal("document", Object.assign(new EventTarget(), {
+      nodeType: 9, defaultView: events, body: { style }, querySelector: () => dialogOpen ? {} : null,
+    })),
     setTemporaryGlobal("requestAnimationFrame", request),
     setTemporaryGlobal("cancelAnimationFrame", cancel),
   ];
@@ -208,23 +213,45 @@ describe("Sliding Desk gestures and subscriptions", () => {
       const focus = record((_id: string) => {});
       const expose = record((_open: boolean) => {});
       const openEntity = record((_code: string) => {});
-      const close = listenDeskShortcuts({
-        entities: [task], sheets, focusedEntity: task, focusedSheet: sheets[0], overlayOpen: true,
-        overlayMode: "expose", onFocusSheet: focus, onExposeChange: expose, onOpenEntitySheet: openEntity,
-        onCloseSheet: () => {}, onStackDiffSheet: () => {}, onStackSpecSheet: () => {},
-        unfoldSheet: () => {}, openComposerFor: () => {}, requestApprove: () => {}, setReturnTargetCode: () => {},
-      });
-      browser.emit("keydown", { key: "j" });
+      const root = createRoot({
+        nodeType: 1, tagName: "DIV", ownerDocument: document, addEventListener() {},
+      } as unknown as Element);
+      function Probe({ mode }: { mode: "expose" | "graph" | null }) {
+        useDeskKeyboardShortcuts({
+          entities: [task], sheets, focusedEntity: task, focusedSheet: sheets[0], overlayOpen: mode !== null,
+          overlayMode: mode, onFocusSheet: focus, onExposeChange: expose, onOpenEntitySheet: openEntity,
+          onCloseSheet: () => {}, onStackDiffSheet: () => {}, onStackSpecSheet: () => {},
+          unfoldSheet: () => {}, openComposerFor: () => {}, requestApprove: () => {}, setReturnTargetCode: () => {},
+        });
+        return null;
+      }
+      const press = (key: string, code: string, ctrlKey = false) => {
+        const event = Object.assign(new Event("keydown", { cancelable: true }), { key, code, ctrlKey });
+        document.dispatchEvent(event);
+        return event.defaultPrevented;
+      };
+      React.act(() => root.render(<Probe mode="expose" />));
+      expect(press("j", "KeyJ")).toBe(false);
       expect(openEntity.calls).toHaveLength(0);
-      expect(browser.emit("keydown", { key: "2" }).defaultPrevented).toBe(true);
+      expect(press("2", "Digit2")).toBe(true);
       expect(expose.calls).toEqual([[false]]);
       expect(focus.calls).toEqual([["task"]]);
       browser.openDialog();
-      browser.emit("keydown", { key: "1" });
-      close();
+      expect(press("1", "Digit1")).toBe(false);
       browser.closeDialog();
-      browser.emit("keydown", { key: "2" });
-      expect(focus.calls).toHaveLength(1);
+      React.act(() => root.render(<Probe mode="graph" />));
+      expect(press("2", "Digit2")).toBe(false);
+      React.act(() => root.render(<Probe mode={null} />));
+      expect(press("л", "KeyK", true)).toBe(false);
+      expect(press("о", "KeyJ")).toBe(true);
+      expect(openEntity.calls).toEqual([[task.code]]);
+      expect(press("ъ", "BracketRight")).toBe(true);
+      expect(focus.calls).toEqual([["task"], ["task"]]);
+      React.act(() => root.unmount());
+      expect(press("2", "Digit2")).toBe(false);
+      expect(press("j", "KeyJ")).toBe(false);
+      expect(focus.calls).toHaveLength(2);
+      expect(openEntity.calls).toHaveLength(1);
     } finally {
       browser.close();
     }
