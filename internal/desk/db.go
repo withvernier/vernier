@@ -22,6 +22,7 @@ import (
 	"vernier/internal/gitcheck"
 	"vernier/internal/jira"
 	"vernier/internal/rag"
+	"vernier/internal/runtimeconfig"
 )
 
 // The local client owns a private cluster. It never uses the team connection string.
@@ -149,6 +150,13 @@ func open(ctx context.Context, root, path, branch string, project bool) (*App, e
 	if err = a.initIntegrations(ctx, root, path, branch, project); err != nil {
 		return nil, err
 	}
+	settings, err := runtimeconfig.LoadForProject(a.project)
+	if err != nil {
+		return nil, err
+	}
+	if err := publishMigrationTimeout(os.Getenv("VRN_DESK_STARTUP_DIR"), settings.Startup.MigrationIdleTimeout); err != nil {
+		log.Printf("Desk: ожидание миграции по умолчанию: %v", err)
+	}
 	a.cleanOrphanedWorktreeLocks(startTime)
 	if err = a.ensurePostgresRunning(root); err != nil {
 		return nil, err
@@ -168,7 +176,7 @@ func open(ctx context.Context, root, path, branch string, project bool) (*App, e
 	if a.embedder != nil {
 		a.triggerHybridWarmup()
 	}
-	a.startBackupScheduler(root)
+	a.startBackupScheduler(root, settings.Backup)
 	success = true
 	return a, nil
 }

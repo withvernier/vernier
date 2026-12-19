@@ -181,11 +181,11 @@ private func testConfigurationResolvers() throws {
         DeskProcessHelpers.resolveServerMode(envURL: "   ", savedMode: "external"),
         .external
     )
-    try XCTAssertEqual(
-        DeskProcessHelpers.resolveServerMode(envURL: nil, savedMode: "unknown"),
-        .managed
-    )
+    try XCTAssertEqual(DeskProcessHelpers.resolveServerMode(envURL: nil, savedMode: "unknown"), .managed)
 
+    try XCTAssertEqual(DeskProcessHelpers.resolvePort(envPort: "9001", sharedPort: "9456", savedPort: 8800), 9001)
+    try XCTAssertEqual(DeskProcessHelpers.resolvePort(envPort: nil, sharedPort: "9456", savedPort: 8800), 9456)
+    try XCTAssertEqual(DeskProcessHelpers.resolvePort(envPort: "bad", sharedPort: "80", savedPort: 8800), 8800)
     try XCTAssertEqual(DeskProcessHelpers.resolvePort(envPort: "9001", savedPort: 8800), 9001)
     try XCTAssertEqual(DeskProcessHelpers.resolvePort(envPort: "80", savedPort: 8800), 8800)
     try XCTAssertEqual(DeskProcessHelpers.resolvePort(envPort: "bad", savedPort: 70000), 8791)

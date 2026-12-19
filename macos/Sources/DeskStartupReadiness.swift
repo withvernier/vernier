@@ -39,6 +39,14 @@ struct DeskStartupReadiness {
         return now >= deadline
     }
 
+    private func migrationTimeout(_ directory: URL) -> Duration {
+        let marker = directory.appendingPathComponent("migration-idle-ms")
+        guard let raw = try? String(contentsOf: marker, encoding: .utf8),
+              let milliseconds = Int64(raw), (1_000...86_400_000).contains(milliseconds)
+        else { return idleTimeout }
+        return .milliseconds(milliseconds)
+    }
+
     private mutating func observeProgress(at now: SuspendingClock.Instant) {
         guard let directory else { return }
         for (rank, name) in Self.phases.enumerated() {
@@ -50,7 +58,7 @@ struct DeskStartupReadiness {
             if rank == phase && (name != "backup" || modified <= lastGrowth) { return }
             phase = rank
             lastGrowth = modified
-            deadline = now.advanced(by: name == "complete" ? readyTimeout : idleTimeout)
+            deadline = now.advanced(by: name == "complete" ? readyTimeout : migrationTimeout(directory))
             return
         }
     }

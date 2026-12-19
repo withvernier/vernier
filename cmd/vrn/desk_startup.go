@@ -7,10 +7,25 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"time"
+
+	"vernier/internal/runtimeconfig"
 )
 
-const deskMigrationIdleTimeout = 15 * time.Minute
+const deskMigrationIdleTimeout = runtimeconfig.MigrationIdle
+
+func startupIdle(dir string, fallback time.Duration) time.Duration {
+	raw, err := os.ReadFile(filepath.Join(dir, "migration-idle-ms"))
+	if err != nil {
+		return fallback
+	}
+	ms, err := strconv.ParseInt(string(raw), 10, 64)
+	if err != nil || ms < 1000 || ms > 86400000 {
+		return fallback
+	}
+	return time.Duration(ms) * time.Millisecond
+}
 
 // Newest phase first. vrn-desk publishes these markers in the private directory
 // for this launch. Only a phase change or growth of the dump extends the wait.
@@ -48,7 +63,7 @@ func (d *deskStartupDeadline) observe(dir string, now time.Time) {
 			return
 		}
 		d.phase, d.lastGrowth = rank, marker.ModTime()
-		d.timeout = d.idleTimeout
+		d.timeout = startupIdle(dir, d.idleTimeout)
 		if phase == "complete" {
 			d.timeout = d.readyTimeout
 		}
