@@ -8,8 +8,8 @@
 
 ## Установка из `.dmg` и первый запуск
 
-1. Скачайте **`Vernier-<version>-<arch>.dmg`** и `checksums.txt` из последнего [выпуска на GitHub](https://github.com/withvernier/vernier/releases).
-2. Проверьте контрольную сумму в терминале: `shasum -a 256 -c checksums.txt`.
+1. Для Mac с Apple Silicon скачайте образ `Vernier-v…-arm64.dmg` и соответствующий файл `.dmg.sha256` из одного [выпуска на GitHub](https://github.com/withvernier/vernier/releases). Сохраните оба файла в пустой папке.
+2. В терминале перейдите в эту папку и выполните `shasum -a 256 -c Vernier-v*-arm64.dmg.sha256`. Продолжайте только в том случае, если после имени образа появилось `OK`.
 3. Откройте `.dmg` и перетащите **`Vernier.app`** в папку **Applications**.
 4. Запустите приложение из **Applications** или Spotlight.
 

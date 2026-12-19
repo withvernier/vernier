@@ -8,8 +8,8 @@ It runs on a clean Mac with no Homebrew setup, no separate terminal window, and 
 
 ## Downloading, Installing `.dmg`, and First Run
 
-1. Download **`Vernier-<version>-<arch>.dmg`** and `checksums.txt` from the latest [GitHub Release](https://github.com/withvernier/vernier/releases).
-2. Verify the download checksum in Terminal: `shasum -a 256 -c checksums.txt`.
+1. On a Mac with Apple Silicon, download the `Vernier-v…-arm64.dmg` image and its matching `.dmg.sha256` file from the same [GitHub release](https://github.com/withvernier/vernier/releases). Save both files in an empty folder.
+2. In Terminal, open that folder and run `shasum -a 256 -c Vernier-v*-arm64.dmg.sha256`. Continue only if the image name is followed by `OK`.
 3. Mount the `.dmg` disk image and drag **`Vernier.app`** into **Applications**.
 4. Open **Vernier** from **Applications** or Spotlight.
 

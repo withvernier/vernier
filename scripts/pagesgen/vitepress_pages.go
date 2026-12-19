@@ -4,6 +4,7 @@ package pagesgen
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 )
 
@@ -252,6 +253,19 @@ func buildVitePressCLIMD(agentMD string, lctx LinkContext) string {
 	return b.String()
 }
 
+// The DMG filename contains the tag, so both files need a versioned release URL.
+var releaseHeading = regexp.MustCompile(`(?m)^## \[(v[0-9]+\.[0-9]+\.[0-9]+)\](?: - [0-9]{4}-[0-9]{2}-[0-9]{2})?[ \t\r]*$`)
+
+func macOSDownload(releasesURL, changelogMD string) (name, url string) {
+	match := releaseHeading.FindStringSubmatch(changelogMD)
+	if match == nil {
+		return "", ""
+	}
+	tag := match[1]
+	name = "Vernier-" + tag + "-arm64.dmg"
+	return name, releasesURL + "/download/" + tag + "/" + name
+}
+
 func buildVitePressDownloadsMD(repo, changelogMD string, lctx LinkContext) string {
 	repoURL := "https://github.com/" + repo
 	base := repoURL + "/releases/latest/download"
@@ -265,7 +279,13 @@ func buildVitePressDownloadsMD(repo, changelogMD string, lctx LinkContext) strin
 	b.WriteString("# Загрузки и установка Vernier\n\n")
 	b.WriteString(fmt.Sprintf("Релизные бинарники `vrn` и `vrn-desk` публикуются в [GitHub Releases](%s) вместе с контрольными суммами `checksums.txt` и установочными скриптами.\n\n", releasesURL))
 
-	b.WriteString("## Установка\n\n")
+	if name, url := macOSDownload(releasesURL, changelogMD); name != "" {
+		b.WriteString("## Vernier для macOS (Apple Silicon)\n\n")
+		fmt.Fprintf(&b, "Скачайте [%s](%s) и [файл SHA-256](%s.sha256) в одну папку.\n\n", name, url, url)
+		fmt.Fprintf(&b, "В терминале перейдите в эту папку и выполните `shasum -a 256 -c %s.sha256`. Если увидите `OK`, [установите приложение](/ru/guide/macos-app).\n\n", name)
+	}
+
+	b.WriteString("## Установка CLI и сервера Desk {#установка}\n\n")
 	b.WriteString("Скачайте установщик, проверьте его содержимое и только затем запустите. Для Windows используйте скрипт при наличии обоих файлов `.exe` для вашей архитектуры.\n\n")
 	b.WriteString("::: code-group\n\n")
 	b.WriteString("```sh [macOS / Linux (install.sh)]\n")
