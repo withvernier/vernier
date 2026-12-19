@@ -244,10 +244,7 @@ function useTaskEntityHandlers(
       },
       onHoverLinkSheet: (id: string | null) => latestRef.current.props.onHoverLinkSheet?.(id),
       onCleanupWorktreeChange: (checked: boolean) =>
-        latestRef.current.state.setCleanupWorktreeByCode((prev) => ({
-          ...prev,
-          [entityCode]: checked,
-        })),
+        latestRef.current.state.setCleanupWorktreeByCode(entityCode, checked),
       onRetryMerge: () => {
         const cur = latestRef.current;
         if (!cur.sheetEntity.inboxItem) return;

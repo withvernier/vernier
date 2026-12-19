@@ -193,6 +193,7 @@ export function useDeskData(mode: DataMode) {
   }, [daySummaryQuery.data]);
 
   const mutations = useDeskMutations({
+    mode,
     liveReady,
     rev,
     defaultRepo,

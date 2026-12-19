@@ -22,6 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { integrationKey } from "@/features/task-timeline/decision";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   buildMergeBatchPayload,
@@ -272,6 +273,32 @@ function BatchMergeDialogFooter({
   );
 }
 
+function useBatchMergeSession(open: boolean, batch: CompatibleMergeBatch | null) {
+  const batchKey = batch && JSON.stringify([
+    batch.repo, batch.target, batch.targetHead, batch.updateCheckout, batch.items.map(integrationKey),
+  ]);
+  const [openedKey, setOpenedKey] = React.useState(open ? batchKey : null);
+  const changed = openedKey !== null && openedKey !== batchKey;
+  const [cleanupWorktree, setCleanupWorktree] = React.useState(false);
+  const [result, setResult] = React.useState<MergeBatchResponse | null>(null);
+  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!open) {
+      setOpenedKey(null);
+      setCleanupWorktree(false);
+      setResult(null);
+      setErrorMsg(null);
+    } else {
+      setOpenedKey((key) => key ?? batchKey);
+    }
+  }, [open, batchKey]);
+
+  return { changed, cleanupWorktree, setCleanupWorktree, result, setResult,
+    errorMsg, setErrorMsg, submitting, setSubmitting };
+}
+
 export function BatchMergeDialog({
   open,
   onOpenChange,
@@ -280,24 +307,14 @@ export function BatchMergeDialog({
   onRefresh,
   submitMergeBatch,
 }: BatchMergeDialogProps) {
-  const [cleanupWorktree, setCleanupWorktree] = React.useState(true);
-  const [result, setResult] = React.useState<MergeBatchResponse | null>(null);
-  const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
-  const [submitting, setSubmitting] = React.useState(false);
+  const { changed, cleanupWorktree, setCleanupWorktree, result, setResult,
+    errorMsg, setErrorMsg, submitting, setSubmitting } = useBatchMergeSession(open, batch);
   const mergeBatchMutation = usePostGitMergeBatch();
-
-  React.useEffect(() => {
-    if (!open) {
-      setResult(null);
-      setErrorMsg(null);
-    }
-  }, [open]);
-
   const count = batch?.items.length ?? 0;
   const targetBranch = result?.target ?? batch?.target ?? "main";
 
   const handleConfirm = async () => {
-    if (!batch || count === 0 || submitting) return;
+    if (!batch || changed || count === 0 || submitting) return;
     setSubmitting(true);
     setErrorMsg(null);
     try {
@@ -339,6 +356,10 @@ export function BatchMergeDialog({
         <div className="space-y-3 px-5 pb-4">
           {result ? (
             <BatchMergeResultList result={result} />
+          ) : changed ? (
+            <p role="alert" className="text-[12.5px] text-warning-fg">
+              Состав слияния изменился. Откройте окно заново и проверьте ветки.
+            </p>
           ) : batch ? (
             <>
               <BatchMergeCandidateList batch={batch} />
@@ -382,7 +403,7 @@ export function BatchMergeDialog({
         <BatchMergeDialogFooter
           result={result}
           submitting={submitting}
-          canConfirm={Boolean(batch) && count > 0}
+          canConfirm={Boolean(batch) && !changed && count > 0}
           count={count}
           onClose={() => onOpenChange(false)}
           onConfirm={() => void handleConfirm()}

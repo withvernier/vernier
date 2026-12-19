@@ -470,7 +470,7 @@ describe("use-desk-data SSE controller, batch rev progression, and knowledge map
       },
     });
 
-    // Default (omitted): cleanup_worktree === true
+    // Without explicit opt-in the worktree must be preserved.
     await executeDecideItemsBatch({
       targets: [mergeItem],
       verdict: "approved",
@@ -496,7 +496,7 @@ describe("use-desk-data SSE controller, batch rev progression, and knowledge map
     });
 
     expect(mergePayloads).toHaveLength(2);
-    expect(mergePayloads[0].cleanup_worktree).toBe(true);
+    expect(mergePayloads[0].cleanup_worktree).toBe(false);
     expect(mergePayloads[0].confirm_l4).toBe(true);
     expect(mergePayloads[1].cleanup_worktree).toBe(false);
 

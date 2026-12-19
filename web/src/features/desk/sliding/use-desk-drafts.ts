@@ -125,12 +125,14 @@ export function useDeskDrafts({
   const [diffFocusByCode, setDiffFocusByCode] = React.useState<
     Record<string, DiffFocusTarget & { seq: number }>
   >({});
-  const [cleanupWorktreeByCode, setCleanupWorktreeByCode] = React.useState<
-    Record<string, boolean>
-  >({});
+  const [cleanupVersions, setCleanupVersions] = React.useState<Record<string, string | undefined>>({});
+  const setCleanupWorktreeByCode = React.useCallback((code: string, checked: boolean) => {
+    const version = checked ? versions.get(code) : undefined;
+    setCleanupVersions((prev) => ({ ...prev, [code]: version }));
+  }, [versions]);
   const isCleanupWorktree = React.useCallback(
-    (code: string) => cleanupWorktreeByCode[code] ?? true,
-    [cleanupWorktreeByCode],
+    (code: string) => Boolean(cleanupVersions[code]) && cleanupVersions[code] === versions.get(code),
+    [cleanupVersions, versions],
   );
 
   return {

@@ -259,7 +259,7 @@ export function buildMergeBatchPayload(
     })),
     updateCheckout: batch.updateCheckout,
     confirm_l4: true,
-    cleanup_worktree: options?.cleanupWorktree ?? true,
+    cleanup_worktree: options?.cleanupWorktree ?? false,
   };
 }
 

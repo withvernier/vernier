@@ -8,10 +8,11 @@ import {
   makeCommand,
   type DeskMergeRequest,
 } from "./commands";
-import type { DeskInboxItem, DeskTaskItem } from "./types";
+import type { DataMode, DeskInboxItem, DeskTaskItem } from "./types";
 import { appendDemoThreadReply, buildDemoCreatedTask } from "./desk-mutation-actions";
 
 interface DeskMutationOptions {
+  mode: DataMode;
   liveReady: boolean;
   rev: number;
   defaultRepo: string;
@@ -128,7 +129,7 @@ export async function runDecideItems(
       reason,
       initialRev: deps.rev,
       defaultRepo: deps.defaultRepo,
-      cleanupWorktree: options?.cleanupWorktree ?? true,
+      cleanupWorktree: options?.cleanupWorktree,
       diffComments: options?.diffComments,
       postAction: deps.postAction,
       postMerge: deps.postMerge,
@@ -358,16 +359,17 @@ function useThreadReplies({
 }
 
 function useTaskLifecycle({
-  liveReady, rev, defaultRepo, demoItems, postActionMutation, invalidateAll, setDemoItems,
+  mode, liveReady, rev, defaultRepo, demoItems, postActionMutation, invalidateAll, setDemoItems,
 }: ActionContext) {
   const createTask = React.useCallback(
-    async (title: string, body?: string, repo?: string) => {
-      if (!liveReady) {
+    async (title: string, body?: string, repo?: string): Promise<boolean> => {
+      if (mode === "demo") {
         const { created, nextNum } = buildDemoCreatedTask(title, body, demoItems.length);
         setDemoItems((prev) => [created, ...prev]);
         toast.success(`Создана задача VRN-${nextNum}`);
-        return;
+        return true;
       }
+      if (!liveReady) return false;
 
       try {
         const res = await postActionMutation.mutateAsync({
@@ -380,14 +382,16 @@ function useTaskLifecycle({
           }),
         });
         invalidateAll();
-        toast.success(`Задача создана в vrn-desk${res.task ? ` (${res.task.slice(0, 8)})` : ""}`);
+        if (!res?.task?.trim()) throw new Error("Desk не вернул идентификатор задачи");
+        toast.success(`Задача создана в vrn-desk (${res.task.slice(0, 8)})`);
+        return true;
       } catch (err) {
-        toast.error("Не удалось создать задачу", {
-          description: err instanceof Error ? err.message : String(err),
-        });
+        reportActionError(err, invalidateAll, "Состояние изменилось",
+          "Проверьте обновлённые данные и отправьте задачу ещё раз.", "Не удалось создать задачу");
+        return false;
       }
     },
-    [liveReady, rev, defaultRepo, demoItems.length, postActionMutation, invalidateAll, setDemoItems],
+    [mode, liveReady, rev, defaultRepo, demoItems.length, postActionMutation, invalidateAll, setDemoItems],
   );
 
   const closeTask = React.useCallback(
@@ -400,55 +404,6 @@ function useTaskLifecycle({
     [liveReady, rev, postActionMutation, invalidateAll, setDemoItems],
   );
   return { createTask, closeTask };
-}
-
-function useCriticalDecision({
-  liveReady, rev, postActionMutation, invalidateAll,
-}: ActionContext) {
-  const decideCritical = React.useCallback(
-    async (item: DeskInboxItem, verdict: "approve" | "return", reason?: string) => {
-      if (!liveReady || !item.liveRef?.letterId) {
-        toast.success(
-          verdict === "approve"
-            ? `Критичное отклонение ${item.task} подтверждено`
-            : `Критичное отклонение ${item.task} отклонено`,
-        );
-        return;
-      }
-      try {
-        await postActionMutation.mutateAsync({
-          data: makeCommand({
-            Action: "decide_critical",
-            ID: item.liveRef.letterId,
-            Task: item.liveRef.taskId ?? "",
-            Plan: item.liveRef.critical?.plan ?? 1,
-            Part: item.liveRef.critical?.part ?? "",
-            Verdict: verdict,
-            Body: reason ?? "",
-            Rev: rev,
-            page_sha256: item.liveRef.critical?.page_sha256 ?? "",
-            confirm_l3: true,
-          }),
-        });
-        invalidateAll();
-        toast.success(
-          verdict === "approve"
-            ? `Критичное отклонение ${item.task} подтверждено (A3)`
-            : `Критичное отклонение ${item.task} возвращено`,
-        );
-      } catch (err) {
-        reportActionError(
-          err,
-          invalidateAll,
-          "Состояние критического гейта A3 обновилось",
-          "Карточка синхронизирована с сервером — повторите решение при необходимости.",
-          "Ошибка решения A3",
-        );
-      }
-    },
-    [liveReady, rev, postActionMutation, invalidateAll],
-  );
-  return decideCritical;
 }
 
 function useBulkCloseTasks({
@@ -560,7 +515,15 @@ export function useDeskMutations(options: DeskMutationOptions) {
   const answerQuestion = useQuestionAnswer(context);
   const { sendReply, sendTaskReply } = useThreadReplies(context);
   const { createTask, closeTask } = useTaskLifecycle(context);
-  const decideCritical = useCriticalDecision(context);
+  const decideCritical = React.useCallback(
+    (item: DeskInboxItem, verdict: "approve" | "return", reason?: string) => {
+      if (options.mode === "live" && (!liveReady || !item.liveRef?.critical || !item.liveRef.letterId)) {
+        return Promise.resolve(false);
+      }
+      return decideItems([item], verdict === "approve" ? "approved" : "returned", reason);
+    },
+    [options.mode, liveReady, decideItems],
+  );
   const bulkCloseTasks = useBulkCloseTasks(context);
   const createNote = useCreateNote(context);
 
