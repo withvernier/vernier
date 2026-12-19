@@ -44,17 +44,8 @@ func initEvalTestRepo(t *testing.T) (dir, commitSHA, treeSHA string) {
 	return dir, commitSHA, treeSHA
 }
 
-func withMockEvalOutcomeClient(t *testing.T, srv *httptest.Server) {
-	t.Helper()
-	prev := evalOutcomeClientFn
-	evalOutcomeClientFn = func() client {
-		return client{
-			origin: srv.URL,
-			actor:  "agent",
-			http:   srv.Client(),
-		}
-	}
-	t.Cleanup(func() { evalOutcomeClientFn = prev })
+func mockEvalOutcomeClient(srv *httptest.Server) client {
+	return client{origin: srv.URL, actor: "agent", http: srv.Client()}
 }
 
 func TestRecordEvalReportOutcomePostsTreeSHAAndRetriesStaleRev(t *testing.T) {
@@ -111,7 +102,7 @@ func TestRecordEvalReportOutcomePostsTreeSHAAndRetriesStaleRev(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	withMockEvalOutcomeClient(t, srv)
+	c := mockEvalOutcomeClient(srv)
 
 	evDigest := strings.Repeat("a", 64)
 	report := eval.Report{
@@ -130,7 +121,7 @@ func TestRecordEvalReportOutcomePostsTreeSHAAndRetriesStaleRev(t *testing.T) {
 		}},
 	}
 
-	if !recordEvalReportOutcome(t.Context(), repoDir, report) {
+	if !c.recordEvalReportOutcome(t.Context(), repoDir, report) {
 		t.Fatal("expected recordEvalReportOutcome to succeed after stale-rev retry")
 	}
 	if got := postCount.Load(); got != 2 {
@@ -184,7 +175,7 @@ func TestRecordEvalReportOutcomeSkipsFailedDirtyMismatchedAndStandalone(t *testi
 		http.NotFound(w, r)
 	}))
 	defer srv.Close()
-	withMockEvalOutcomeClient(t, srv)
+	c := mockEvalOutcomeClient(srv)
 
 	base := eval.Report{
 		CommitSHA:      commitSHA,
@@ -196,19 +187,19 @@ func TestRecordEvalReportOutcomeSkipsFailedDirtyMismatchedAndStandalone(t *testi
 
 	failed := base
 	failed.Passed = false
-	if recordEvalReportOutcome(t.Context(), repoDir, failed) {
+	if c.recordEvalReportOutcome(t.Context(), repoDir, failed) {
 		t.Fatal("failed report must not record check-outcome")
 	}
 
 	dirty := base
 	dirty.DirtyAfterEval = true
-	if recordEvalReportOutcome(t.Context(), repoDir, dirty) {
+	if c.recordEvalReportOutcome(t.Context(), repoDir, dirty) {
 		t.Fatal("dirty report must not record check-outcome")
 	}
 
 	otherCommit := base
 	otherCommit.CommitSHA = strings.Repeat("1", 40)
-	if recordEvalReportOutcome(t.Context(), repoDir, otherCommit) {
+	if c.recordEvalReportOutcome(t.Context(), repoDir, otherCommit) {
 		t.Fatal("mismatched HEAD commit must not record check-outcome")
 	}
 
@@ -218,7 +209,7 @@ func TestRecordEvalReportOutcomeSkipsFailedDirtyMismatchedAndStandalone(t *testi
 
 	// Standalone mode (closed server) must silently return false.
 	srv.Close()
-	if recordEvalReportOutcome(t.Context(), repoDir, base) {
+	if c.recordEvalReportOutcome(t.Context(), repoDir, base) {
 		t.Fatal("standalone mode with unreachable server must return false")
 	}
 }
@@ -259,7 +250,7 @@ func TestRecordRegressionReportOutcomePostsEvalRegressionCheck(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	withMockEvalOutcomeClient(t, srv)
+	c := mockEvalOutcomeClient(srv)
 
 	rep := eval.RegressionReport{
 		Head:           eval.VersionRef{CommitSHA: commitSHA, TreeSHA: treeSHA},
@@ -269,7 +260,7 @@ func TestRecordRegressionReportOutcomePostsEvalRegressionCheck(t *testing.T) {
 		HeadRun:        eval.RegressionRunResult{Passed: true, DurationMS: 45, Output: "PASS"},
 	}
 
-	if !recordRegressionReportOutcome(t.Context(), repoDir, rep) {
+	if !c.recordRegressionReportOutcome(t.Context(), repoDir, rep) {
 		t.Fatal("expected regression report outcome to be recorded")
 	}
 	checks := received["checks"].([]any)

@@ -51,7 +51,7 @@ const evaluateUsage = `использование:
   vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-scenario NAME] -cmd "<cmd>" [-cmd ...]
   vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -test TEST [-runner go|bun|junit] [-scenario NAME]`
 
-func evaluateCommand(ctx context.Context, args []string, out io.Writer) error {
+func (c client) evaluateCommand(ctx context.Context, args []string, out io.Writer) error {
 	if err := checkCommonFlagMistakes("evaluate", args); err != nil {
 		return err
 	}
@@ -83,7 +83,7 @@ func evaluateCommand(ctx context.Context, args []string, out io.Writer) error {
 			return errors.New("флаг -compare-base несовместим с регрессионным режимом (-pkg/-test/-runner)")
 		}
 	} else if *runner != "" || baseTrim != "" || pkgTrim != "" || testTrim != "" {
-		return runRegressionEvaluate(ctx, out, strings.TrimSpace(*dir), baseTrim, strings.TrimSpace(*ref), pkgTrim, testTrim, scenarioTrim, *runner, []string(cmds), *timeout)
+		return c.runRegressionEvaluate(ctx, out, strings.TrimSpace(*dir), baseTrim, strings.TrimSpace(*ref), pkgTrim, testTrim, scenarioTrim, *runner, []string(cmds), *timeout)
 	}
 
 	if len(cmds) == 0 {
@@ -120,9 +120,9 @@ func evaluateCommand(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if !report.DirtyAfterEval {
 		if report.Passed {
-			payload.OutcomeRecorded = recordEvalReportOutcome(ctx, strings.TrimSpace(*dir), report)
+			payload.OutcomeRecorded = c.recordEvalReportOutcome(ctx, strings.TrimSpace(*dir), report)
 		}
-		payload.ArtifactRecorded = recordEvalReportArtifact(ctx, strings.TrimSpace(*dir), report)
+		payload.ArtifactRecorded = c.recordEvalReportArtifact(ctx, strings.TrimSpace(*dir), report)
 	}
 	if err := json.NewEncoder(out).Encode(payload); err != nil {
 		return err
@@ -140,7 +140,7 @@ func evaluateCommand(ctx context.Context, args []string, out io.Writer) error {
 	return nil
 }
 
-func runRegressionEvaluate(ctx context.Context, out io.Writer, dir, baseRef, headRef, pkg, testName, scenario, runner string, cmds []string, timeout time.Duration) error {
+func (c client) runRegressionEvaluate(ctx context.Context, out io.Writer, dir, baseRef, headRef, pkg, testName, scenario, runner string, cmds []string, timeout time.Duration) error {
 	var command string
 	if runner == "junit" {
 		if len(cmds) != 1 {
@@ -185,9 +185,9 @@ func runRegressionEvaluate(ctx context.Context, out io.Writer, dir, baseRef, hea
 	}
 	if !report.HeadRun.DirtyAfterEval && !report.BaseRun.DirtyAfterEval {
 		if report.Passed && report.Verdict == eval.VerdictConfirmed {
-			payload.OutcomeRecorded = recordRegressionReportOutcome(ctx, dir, report)
+			payload.OutcomeRecorded = c.recordRegressionReportOutcome(ctx, dir, report)
 		}
-		payload.ArtifactRecorded = recordRegressionReportArtifact(ctx, dir, report)
+		payload.ArtifactRecorded = c.recordRegressionReportArtifact(ctx, dir, report)
 	}
 
 	if err := json.NewEncoder(out).Encode(payload); err != nil {

@@ -283,18 +283,18 @@ func detectGitTreeSHA(ctx context.Context, dir string) (string, error) {
 
 // recordEvalReportArtifact best-effort uploads the full sanitized combined command log
 // of an isolated evaluation run to POST /api/review-artifacts with provenance=harness_captured.
-func recordEvalReportArtifact(ctx context.Context, dir string, report eval.Report) bool {
+func (c client) recordEvalReportArtifact(ctx context.Context, dir string, report eval.Report) bool {
 	if report.DirtyAfterEval || len(report.Checks) == 0 {
 		return false
 	}
 	logText := formatEvalCombinedLog(report)
 	caption := formatEvalArtifactCaption(formatEvalTestCommands(report.Checks), report.Passed)
-	return postHarnessEvalArtifact(ctx, dir, report.CommitSHA, report.TreeSHA, caption, logText)
+	return c.postHarnessEvalArtifact(ctx, dir, report.CommitSHA, report.TreeSHA, caption, logText)
 }
 
 // recordRegressionReportArtifact best-effort uploads the sanitized combined regression log
 // to POST /api/review-artifacts with provenance=harness_captured.
-func recordRegressionReportArtifact(ctx context.Context, dir string, report eval.RegressionReport) bool {
+func (c client) recordRegressionReportArtifact(ctx context.Context, dir string, report eval.RegressionReport) bool {
 	if report.HeadRun.DirtyAfterEval || report.BaseRun.DirtyAfterEval {
 		return false
 	}
@@ -315,7 +315,7 @@ func recordRegressionReportArtifact(ctx context.Context, dir string, report eval
 		}
 	}
 	caption := formatEvalArtifactCaption("regression "+report.TestID, report.Passed && report.Verdict == eval.VerdictConfirmed)
-	return postHarnessEvalArtifact(ctx, dir, report.Head.CommitSHA, report.Head.TreeSHA, caption, b.String())
+	return c.postHarnessEvalArtifact(ctx, dir, report.Head.CommitSHA, report.Head.TreeSHA, caption, b.String())
 }
 
 func formatEvalCombinedLog(report eval.Report) string {
@@ -373,7 +373,7 @@ func trimTailUTF8(raw string, maxBytes int) string {
 	return prefix + tail
 }
 
-func postHarnessEvalArtifact(ctx context.Context, dir, commitSHA, treeSHA, caption, logText string) bool {
+func (c client) postHarnessEvalArtifact(ctx context.Context, dir, commitSHA, treeSHA, caption, logText string) bool {
 	commitSHA = strings.ToLower(strings.TrimSpace(commitSHA))
 	treeSHA = strings.ToLower(strings.TrimSpace(treeSHA))
 	if !fullSHAPattern.MatchString(commitSHA) || !fullSHAPattern.MatchString(treeSHA) {
@@ -397,7 +397,6 @@ func postHarnessEvalArtifact(ctx context.Context, dir, commitSHA, treeSHA, capti
 	reqCtx, cancel := context.WithTimeout(ctx, evalOutcomeSyncTimeout)
 	defer cancel()
 
-	c := evalOutcomeClientFn()
 	bound, _, _, stateErr, runErr := c.resolveHookRunWithTaint(reqCtx, absDir, "", "", "", 0)
 	if stateErr != nil || runErr != nil || bound == nil {
 		return false
