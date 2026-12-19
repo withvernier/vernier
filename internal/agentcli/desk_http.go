@@ -3,16 +3,93 @@ package agentcli
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"vernier/internal/agentcli/deskapi"
 )
 
-func (c client) doDesk(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
+var portRetryBackoffs = []time.Duration{
+	150 * time.Millisecond,
+	350 * time.Millisecond,
+}
+
+func buildDeskHTTPClients(origin string) (*http.Client, *http.Client) {
+	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	httpClient := &http.Client{
+		Timeout:       15 * time.Second,
+		Transport:     newRepoGuardTransport(origin, &http.Transport{Proxy: nil}),
+		CheckRedirect: noRedirect,
+	}
+	streamClient := &http.Client{
+		Timeout:       0,
+		Transport:     newRepoGuardTransport(origin, &http.Transport{Proxy: nil}),
+		CheckRedirect: noRedirect,
+	}
+	return httpClient, streamClient
+}
+
+func (c *client) rebindPort(port int) {
+	if c == nil || !validPort(port) {
+		return
+	}
+	origin := fmt.Sprintf("http://127.0.0.1:%d", port)
+	if c.origin == origin {
+		return
+	}
+	if c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+	if c.stream != nil {
+		c.stream.CloseIdleConnections()
+	}
+	c.origin = origin
+	c.http, c.stream = buildDeskHTTPClients(origin)
+}
+
+func (c *client) tryReResolvePort() bool {
+	if c == nil || !c.autoPort {
+		return false
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		cwd = ""
+	}
+	nextPort, ok := reResolveLiveClientPort(cwd, c.origin)
+	if !ok {
+		return false
+	}
+	c.rebindPort(nextPort)
+	return true
+}
+
+func (c *client) doDesk(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
+	res, err := c.doDeskOnce(ctx, method, rawPath, data, bearer)
+	if err == nil || !c.autoPort || !isConnectionRefused(err) {
+		return res, err
+	}
+	for _, backoff := range portRetryBackoffs {
+		if !c.tryReResolvePort() {
+			if sleepErr := sleepWithContext(ctx, backoff); sleepErr != nil {
+				return nil, sleepErr
+			}
+			c.tryReResolvePort()
+		}
+		res, err = c.doDeskOnce(ctx, method, rawPath, data, bearer)
+		if err == nil || !isConnectionRefused(err) {
+			return res, err
+		}
+	}
+	return nil, err
+}
+
+func (c *client) doDeskOnce(ctx context.Context, method, rawPath string, data []byte, bearer string) (*http.Response, error) {
 	api, err := deskapi.NewClient(c.origin, deskapi.WithHTTPClient(c.http))
 	if err != nil {
 		return nil, err

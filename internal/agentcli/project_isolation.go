@@ -72,6 +72,8 @@ func LookupLiveRepoPort(cwd string) (int, bool) {
 	return lookupLiveRepoPortInDir(defaultRuntimePortsDir(), cwd)
 }
 
+var lookupLivePortFn = LookupLiveRepoPort
+
 func lookupLiveRepoPortInDir(dir, cwd string) (int, bool) {
 	if strings.TrimSpace(dir) == "" {
 		return 0, false
@@ -120,7 +122,7 @@ func ResolveAutoClientPort(cwd string, explicitPort int, portExplicit bool) int 
 	if dotPort, ok := readDotVernierPort(cwd); ok {
 		return dotPort
 	}
-	if livePort, ok := LookupLiveRepoPort(cwd); ok {
+	if livePort, ok := lookupLivePortFn(cwd); ok {
 		return livePort
 	}
 	if validPort(explicitPort) {
@@ -129,15 +131,71 @@ func ResolveAutoClientPort(cwd string, explicitPort int, portExplicit bool) int 
 	return defaultDeskPort
 }
 
-func resolveLocalClientPort(port int) int {
+func resolveLocalClientPort(port int) (int, bool) {
 	if port != defaultDeskPort {
-		return port
+		return port, true
+	}
+	if hasExplicitPortFlag(os.Args[1:]) {
+		return port, true
+	}
+	if envPort, ok := parsePortString(os.Getenv("VRN_PORT")); ok {
+		return envPort, true
 	}
 	cwd, err := os.Getwd()
 	if err != nil {
-		return port
+		return port, false
 	}
-	return ResolveAutoClientPort(cwd, port, hasExplicitPortFlag(os.Args[1:]))
+	return ResolveAutoClientPort(cwd, port, false), false
+}
+
+func isConnectionRefused(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, syscall.ECONNREFUSED) {
+		return true
+	}
+	return strings.Contains(strings.ToLower(err.Error()), "connection refused")
+}
+
+func reResolveLiveClientPort(cwd, currentOrigin string) (int, bool) {
+	currentPort := originPort(currentOrigin)
+	if livePort, ok := lookupLivePortFn(cwd); ok && validPort(livePort) {
+		if livePort != currentPort {
+			return livePort, true
+		}
+		return 0, false
+	}
+	if dotPort, ok := readDotVernierPort(cwd); ok && validPort(dotPort) && dotPort != currentPort {
+		return dotPort, true
+	}
+	return 0, false
+}
+
+func originPort(origin string) int {
+	u, err := url.Parse(strings.TrimSpace(origin))
+	if err != nil {
+		return 0
+	}
+	port, ok := parsePortString(u.Port())
+	if !ok {
+		return 0
+	}
+	return port
+}
+
+func sleepWithContext(ctx context.Context, d time.Duration) error {
+	if d <= 0 {
+		return ctx.Err()
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 func hasExplicitPortFlag(args []string) bool {
