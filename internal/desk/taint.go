@@ -24,6 +24,16 @@ func (e taintBlockedError) Error() string        { return e.msg }
 func (e taintBlockedError) Is(target error) bool { return target == ErrTaintBlocked }
 func (e taintBlockedError) Unwrap() error        { return ErrTaintBlocked }
 
+func runTaintState(row dbgen.TaintGetActiveRunStateRow) security.TaintState {
+	return security.TaintState{
+		Tainted:    row.Tainted,
+		Source:     row.TaintSource,
+		TaintedAt:  row.TaintedAt,
+		EndorsedAt: row.TaintEndorsedAt,
+		EndorsedBy: row.TaintEndorsedBy,
+	}
+}
+
 func readLineageTaintState(ctx context.Context, db dbgen.DBTX, runID int64, taskID string) (security.TaintState, error) {
 	q := dbgen.New(db)
 	var st security.TaintState
@@ -35,25 +45,13 @@ func readLineageTaintState(ctx context.Context, db dbgen.DBTX, runID int64, task
 		if err != nil {
 			return security.TaintState{Corrupted: true}, err
 		}
-		st = security.TaintState{
-			Tainted:    row.Tainted,
-			Source:     row.TaintSource,
-			TaintedAt:  row.TaintedAt,
-			EndorsedAt: row.TaintEndorsedAt,
-			EndorsedBy: row.TaintEndorsedBy,
-		}
+		st = runTaintState(dbgen.TaintGetActiveRunStateRow(row))
 	} else {
 		row, err := q.TaintGetActiveRunState(ctx, runID)
 		if err != nil {
 			return security.TaintState{Corrupted: true}, err
 		}
-		st = security.TaintState{
-			Tainted:    row.Tainted,
-			Source:     row.TaintSource,
-			TaintedAt:  row.TaintedAt,
-			EndorsedAt: row.TaintEndorsedAt,
-			EndorsedBy: row.TaintEndorsedBy,
-		}
+		st = runTaintState(row)
 	}
 	if st.IsActiveTaint() {
 		return st, nil
@@ -86,104 +84,48 @@ func readLineageTaintState(ctx context.Context, db dbgen.DBTX, runID int64, task
 	return peer, nil
 }
 
-func (w work) readTaintState(runID int64, taskID string) (security.TaintState, error) {
-	return readLineageTaintState(w.Context, w.Tx, runID, taskID)
-}
-
-// checkRunTaint enforces fail-closed lineage-scoped IFC taint checks for side-effect actions.
+// A command without a run or task has no local scope to check.
 func (w work) checkRunTaint(runID int64, taskID, action string) error {
-	if security.ClassifyAction(action) == security.ToolClassReadOnly {
+	if runID <= 0 && strings.TrimSpace(taskID) == "" {
 		return nil
 	}
-	if runID > 0 {
-		st, err := w.readTaintState(runID, taskID)
-		if err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
-				return err
-			}
-			// Fail-closed on any database read failure.
-			dec := security.Evaluate(security.TaintState{Corrupted: true}, action)
-			return taintBlockedError{msg: dec.Reason}
-		}
-		if dec := security.Evaluate(st, action); !dec.Allowed {
-			return taintBlockedError{msg: dec.Reason}
-		}
-		return nil
-	}
-	if strings.TrimSpace(taskID) == "" {
-		return nil
-	}
-	row, err := dbgen.New(w.Tx).TaintGetActiveUnendorsedByTask(w.Context, taskID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		dec := security.Evaluate(security.TaintState{Corrupted: true}, action)
-		return taintBlockedError{msg: dec.Reason}
-	}
-	st := security.TaintState{
-		Tainted:    row.Tainted,
-		Source:     row.TaintSource,
-		TaintedAt:  row.TaintedAt,
-		EndorsedAt: row.TaintEndorsedAt,
-		EndorsedBy: row.TaintEndorsedBy,
-	}
-	if dec := security.Evaluate(st, action); !dec.Allowed {
-		return taintBlockedError{msg: dec.Reason}
-	}
-	return nil
+	return w.checkRunTaintOrAnyActive(runID, taskID, action)
 }
 
-// checkRunTaintOrAnyActive enforces IFC taint for a specific run/task when provided,
-// or against any active unendorsed tainted work_run when neither runID nor taskID is specified.
 func (w work) checkRunTaintOrAnyActive(runID int64, taskID, action string) error {
-	if security.ClassifyAction(action) == security.ToolClassReadOnly {
-		return nil
-	}
-	if runID > 0 || strings.TrimSpace(taskID) != "" {
-		return w.checkRunTaint(runID, taskID, action)
-	}
-	row, err := dbgen.New(w.Tx).TaintGetAnyActiveUnendorsed(w.Context)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		dec := security.Evaluate(security.TaintState{Corrupted: true}, action)
-		return taintBlockedError{msg: dec.Reason}
-	}
-	st := security.TaintState{
-		Tainted:    row.Tainted,
-		Source:     row.TaintSource,
-		TaintedAt:  row.TaintedAt,
-		EndorsedAt: row.TaintEndorsedAt,
-		EndorsedBy: row.TaintEndorsedBy,
-	}
-	if dec := security.Evaluate(st, action); !dec.Allowed {
-		return taintBlockedError{msg: dec.Reason}
-	}
-	return nil
+	return checkScopedTaint(w.Context, w.Tx, runID, taskID, action)
 }
 
-// checkAnyActiveRunTaint blocks side-effecting agent endpoints when any active work_run
-// has an unendorsed IFC taint.
 func (a *App) checkAnyActiveRunTaint(ctx context.Context, action string) error {
+	return checkScopedTaint(ctx, a.db, 0, "", action)
+}
+
+// Without a run or task, check all active runs using the caller's transaction or pool.
+func checkScopedTaint(ctx context.Context, db dbgen.DBTX, runID int64, taskID, action string) error {
 	if security.ClassifyAction(action) == security.ToolClassReadOnly {
 		return nil
 	}
-	row, err := dbgen.New(a.db).TaintGetAnyActiveUnendorsed(ctx)
+	var st security.TaintState
+	var err error
+	switch {
+	case runID > 0:
+		st, err = readLineageTaintState(ctx, db, runID, taskID)
+	case strings.TrimSpace(taskID) != "":
+		row, readErr := dbgen.New(db).TaintGetActiveUnendorsedByTask(ctx, taskID)
+		st, err = runTaintState(dbgen.TaintGetActiveRunStateRow(row)), readErr
+	default:
+		row, readErr := dbgen.New(db).TaintGetAnyActiveUnendorsed(ctx)
+		st, err = runTaintState(dbgen.TaintGetActiveRunStateRow(row)), readErr
+	}
+	// A missing requested run is an error. An empty search for unendorsed runs is clean.
 	if errors.Is(err, pgx.ErrNoRows) {
+		if runID > 0 {
+			return err
+		}
 		return nil
 	}
 	if err != nil {
-		dec := security.Evaluate(security.TaintState{Corrupted: true}, action)
-		return taintBlockedError{msg: dec.Reason}
-	}
-	st := security.TaintState{
-		Tainted:    row.Tainted,
-		Source:     row.TaintSource,
-		TaintedAt:  row.TaintedAt,
-		EndorsedAt: row.TaintEndorsedAt,
-		EndorsedBy: row.TaintEndorsedBy,
+		st = security.TaintState{Corrupted: true}
 	}
 	if dec := security.Evaluate(st, action); !dec.Allowed {
 		return taintBlockedError{msg: dec.Reason}
