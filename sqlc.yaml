@@ -27,6 +27,7 @@ sql:
       - "internal/desk/sql/queries/recheck_eval.sql"
       - "internal/desk/sql/queries/review_artifacts.sql"
       - "internal/desk/sql/queries/runs.sql"
+      - "internal/desk/sql/queries/workspace.sql"
       - "internal/desk/sql/queries/runs_hooks.sql"
       - "internal/desk/sql/queries/search.sql"
       - "internal/desk/sql/queries/taint.sql"

@@ -105,6 +105,7 @@ func (a *App) mergeFromMail(ctx context.Context, input mergeRequest) (mergeRespo
 	if err != nil {
 		log.Printf("Ожидается сверка Git после слияния: %T", err)
 	}
+	a.previews.stopBranch(input.Source)
 	resp := mergeResponse{Merged: true, Verified: verified, Mode: mode}
 	if input.CleanupWorktree {
 		if repo, ok := a.repos[a.project]; ok {

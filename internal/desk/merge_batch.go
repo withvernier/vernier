@@ -173,6 +173,7 @@ func (a *App) mergeBatchFromMail(ctx context.Context, input mergeBatchRequest) (
 		MergedItems:  make([]mergeBatchMergedItem, 0, len(mergedPlans)),
 	}
 	for _, p := range mergedPlans {
+		a.previews.stopBranch(p.Source)
 		item := mergeBatchMergedItem{
 			Source: p.Source,
 			SHA:    p.SHA,

@@ -20,6 +20,7 @@ import { cn } from "@/lib/cn";
 import { RISK_COLOR } from "@/lib/color-coding";
 import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
+import { AgentWorkspace } from "./agent-workspace";
 import { RiskEvidenceChip } from "./sheet-labels";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
 
@@ -321,6 +322,15 @@ export function EntitySheetHeader({
             onOpenRelatedTask={onOpenRelatedTask}
           />
         )}
+
+        {entity.number > 0 &&
+          !entity.closedStatus &&
+          !isProposal(entity) &&
+          (entity.kind === "work" ||
+            entity.kind === "review" ||
+            entity.kind === "merge") && (
+            <AgentWorkspace key={entity.number} task={entity.number} />
+          )}
 
         <EntityPropertiesPopover
           entity={entity}
