@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/rag"
 )
@@ -24,9 +25,13 @@ func (a *App) activeSearchRepo() (gitcheck.Repository, bool) {
 }
 
 func (a *App) resolveHybridSearchRepo(repo gitcheck.Repository) gitcheck.Repository {
-	if activeRepo, ok := a.activeRepo(); ok && activeRepo.Key == repo.Key && activeRepo.Branch != "" {
+	return selectSearchRepo(repo, a.activeRepo, a.baseBranch)
+}
+
+func selectSearchRepo(repo gitcheck.Repository, active deskkit.RepoProvider[gitcheck.Repository], base func() string) gitcheck.Repository {
+	if activeRepo, ok := active(); ok && activeRepo.Key == repo.Key && activeRepo.Branch != "" {
 		curBranch := normalizeSearchBranch(repo.Branch)
-		baseBranch := normalizeSearchBranch(a.baseBranch())
+		baseBranch := normalizeSearchBranch(base())
 		activeBranch := normalizeSearchBranch(activeRepo.Branch)
 		if activeBranch != baseBranch || curBranch == "" || curBranch == baseBranch {
 			return activeRepo

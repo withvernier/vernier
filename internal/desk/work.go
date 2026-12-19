@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/openspec"
 	"vernier/internal/security"
 )
@@ -105,11 +106,9 @@ type Command struct {
 	Reason                                                     string        `json:"reason,omitempty"`
 	SupersededBy                                               string        `json:"superseded_by,omitempty"`
 }
-type problem string
+type problem = deskkit.Problem
 
-func (p problem) Error() string { return string(p) }
-
-const stale = problem("Карточка изменилась. Обновите страницу и проверьте новую версию.")
+const stale = deskkit.Stale
 
 type work struct {
 	context.Context

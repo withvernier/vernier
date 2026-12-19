@@ -12,16 +12,26 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"vernier/internal/desk/deskkit"
 )
 
-// PrincipalRole represents the server-verified trust role of a Desk caller.
-type PrincipalRole string
+// Keep the Desk API source-compatible for callers that import these types.
+type PrincipalRole = deskkit.PrincipalRole
+
+// Principal keeps canAccessAPI and the route registry local to the HTTP host.
+type Principal deskkit.Principal
+
+func (p Principal) IsOperator() bool     { return deskkit.Principal(p).IsOperator() }
+func (p Principal) IsAgent() bool        { return deskkit.Principal(p).IsAgent() }
+func (p Principal) IsConnector() bool    { return deskkit.Principal(p).IsConnector() }
+func (p Principal) CommandActor() string { return deskkit.Principal(p).CommandActor() }
 
 const (
-	RoleOperator  PrincipalRole = "operator"
-	RoleAgent     PrincipalRole = "agent"
-	RoleConnector PrincipalRole = "connector"
-	RoleUnknown   PrincipalRole = "unknown"
+	RoleOperator  = deskkit.RoleOperator
+	RoleAgent     = deskkit.RoleAgent
+	RoleConnector = deskkit.RoleConnector
+	RoleUnknown   = deskkit.RoleUnknown
 
 	operatorSessionCookieName    = "ctx_operator_session"
 	operatorTokenFileName        = "operator.token"
@@ -29,30 +39,12 @@ const (
 	sessionSecretDerivationLabel = "vrn-session-secret-v1"
 )
 
-// Principal identifies the authenticated caller as resolved strictly by the server.
-type Principal struct {
-	Role PrincipalRole
-	ID   string
-}
-
-func (p Principal) IsOperator() bool  { return p.Role == RoleOperator }
-func (p Principal) IsAgent() bool     { return p.Role == RoleAgent }
-func (p Principal) IsConnector() bool { return p.Role == RoleConnector }
-
-type principalCtxKey struct{}
-
 func withPrincipal(ctx context.Context, p Principal) context.Context {
-	return context.WithValue(ctx, principalCtxKey{}, p)
+	return deskkit.WithPrincipal(ctx, deskkit.Principal(p))
 }
 
 func principalFromContext(ctx context.Context) Principal {
-	if ctx == nil {
-		return Principal{Role: RoleUnknown, ID: "unknown"}
-	}
-	if p, ok := ctx.Value(principalCtxKey{}).(Principal); ok && p.Role != "" {
-		return p
-	}
-	return Principal{Role: RoleUnknown, ID: "unknown"}
+	return Principal(deskkit.PrincipalFromContext(ctx))
 }
 
 func randomHexToken(numBytes int) string {

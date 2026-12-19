@@ -7,13 +7,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 )
 
-// The legacy repo key still selects the checked-out target and its Git policy.
-type projectIdentity struct {
-	projectID    string
-	repositoryID string
-}
+type projectIdentity = deskkit.ProjectIdentity
 
 func (a *App) bindProject(ctx context.Context, tx pgx.Tx, fresh bool) error {
 	q := dbgen.New(tx)
@@ -40,8 +37,8 @@ func (a *App) bindProject(ctx context.Context, tx pgx.Tx, fresh bool) error {
 		return err
 	}
 	a.identity = projectIdentity{
-		projectID:    row.ProjectID,
-		repositoryID: row.RepositoryID,
+		ProjectID:    row.ProjectID,
+		RepositoryID: row.RepositoryID,
 	}
 	return a.initProjectBranchesTx(ctx, q)
 }

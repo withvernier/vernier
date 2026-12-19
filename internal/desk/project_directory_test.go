@@ -16,7 +16,7 @@ const directorySouth = "3ab7ed39-45b1-4aeb-8440-f6f1307a1874"
 func TestLocalProjectDirectory(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	a := App{identity: projectIdentity{projectID: directoryNorth}}
+	a := App{identity: projectIdentity{ProjectID: directoryNorth}}
 	if a.projectDirectory(testHost) != nil {
 		t.Fatal("missing registry")
 	}
@@ -77,7 +77,7 @@ func TestProjectDestination(t *testing.T) {
 	defer a.Close()
 	b := identityProject(t, newTempDeskDir(t, "ctx-south-"), repo)
 	defer b.Close()
-	prefix := "/p/" + a.identity.projectID
+	prefix := "/p/" + a.identity.ProjectID
 	call := func(h http.Handler, method, path string, allowed bool) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, origin+path, strings.NewReader("{}"))
 		if allowed {
@@ -96,7 +96,7 @@ func TestProjectDestination(t *testing.T) {
 			if rec.Code != 200 {
 				t.Fatalf("%s HTTP %d: %s", path, rec.Code, rec.Body)
 			}
-			if path == "/api/state" && !strings.Contains(rec.Body.String(), a.identity.projectID) {
+			if path == "/api/state" && !strings.Contains(rec.Body.String(), a.identity.ProjectID) {
 				t.Fatal("project missing")
 			}
 		}
@@ -106,7 +106,7 @@ func TestProjectDestination(t *testing.T) {
 	}
 	for _, tc := range [][2]string{{"GET", "/"}, {"GET", "/api/state"}, {"GET", "/api/events"}, {"GET", "/files/1/doc.pdf"}, {"POST", "/api/action"}, {"POST", "/api/git/merge"}} {
 		rec := call(south, tc[0], prefix+tc[1], true)
-		if rec.Code != 404 || !strings.Contains(rec.Body.String(), "Проект недоступен") || strings.Contains(rec.Body.String(), b.identity.projectID) {
+		if rec.Code != 404 || !strings.Contains(rec.Body.String(), "Проект недоступен") || strings.Contains(rec.Body.String(), b.identity.ProjectID) {
 			t.Fatalf("wrong destination %s: %d", tc[1], rec.Code)
 		}
 	}

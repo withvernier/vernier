@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 )
 
 const (
@@ -33,14 +34,6 @@ type commandRecord struct {
 	Status        string          `json:"status"`
 	Result        json.RawMessage `json:"result,omitempty"`
 	Error         string          `json:"error,omitempty"`
-}
-
-func normalizeCommandActor(actor string) string {
-	trimmed := strings.ToLower(strings.TrimSpace(actor))
-	if trimmed == "" {
-		return "developer"
-	}
-	return trimmed
 }
 
 func canonicalRequestSHA(payload any) (string, error) {
@@ -84,7 +77,7 @@ func (a *App) reserveCommand(ctx context.Context, actor, operation, id string, p
 	if err != nil {
 		return nil, err
 	}
-	normActor := normalizeCommandActor(actor)
+	normActor := deskkit.NormalizeCommandActor(actor)
 
 	inserted, err := dbgen.New(a.db).CommandReserve(ctx, dbgen.CommandReserveParams{
 		CommandID:     id,

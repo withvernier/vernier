@@ -9,12 +9,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/security"
 )
 
-// ErrTaintBlocked signals that a side-effect operation was rejected by IFC Taint Policy
-// until an explicit human Endorsed confirmation is recorded for the active work_run.
-var ErrTaintBlocked = errors.New("IFC taint: требуется явное подтверждение Endorsed")
+// ErrTaintBlocked preserves the public sentinel used with errors.Is.
+var ErrTaintBlocked = deskkit.ErrTaintBlocked
 
 type taintBlockedError struct {
 	msg string

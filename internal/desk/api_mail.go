@@ -175,8 +175,8 @@ func (a *App) registerMailCoreAPI(api huma.API, host string) {
 		checkoutBranch, checkoutDirty := a.checkoutStatus(ctx)
 		snapshot := StateSnapshot{
 			Projects:       a.projectDirectory(host),
-			ProjectID:      a.identity.projectID,
-			RepositoryID:   a.identity.repositoryID,
+			ProjectID:      a.identity.ProjectID,
+			RepositoryID:   a.identity.RepositoryID,
 			BaseBranch:     a.baseBranch(),
 			ActiveBranch:   a.activeBranch(),
 			CheckoutBranch: checkoutBranch,
@@ -242,10 +242,7 @@ func (a *App) postMailAction(ctx context.Context, in *actionInput) (*actionOutpu
 			return nil, huma.Error403Forbidden("Действие доступно только разработчику в Почте.")
 		}
 	}
-	cmdActor := string(p.Role)
-	if p.IsOperator() {
-		cmdActor = "developer"
-	}
+	cmdActor := p.CommandActor()
 	cmdID := in.Body.CommandID
 	hashPayload := in.Body
 	hashPayload.CommandID = ""

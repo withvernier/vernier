@@ -22,6 +22,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 )
 
 //go:embed ui
@@ -554,13 +555,7 @@ func isAgentExtraRoute(p Principal, method, path string) bool {
 }
 
 func writeSecurityError(w http.ResponseWriter, r *http.Request, status int, detail string) {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
-		w.Header().Set("Content-Type", "application/problem+json")
-		w.WriteHeader(status)
-		_ = json.NewEncoder(w).Encode(map[string]any{"title": http.StatusText(status), "status": status, "detail": detail})
-		return
-	}
-	http.Error(w, detail, status)
+	deskkit.WriteSecurityError(w, r, status, detail)
 }
 
 // readGitStatus only reads branch tips. The watcher records confirmed inclusion.
