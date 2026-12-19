@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"vernier/internal/rag"
 )
@@ -515,6 +516,7 @@ func TestHybridSearchDeduplicationAndInformativeSnippets(t *testing.T) {
 		fmt.Fprintf(&bigSpec, "\n### Requirement: Worktree policy %d\nWorktree isolation rule %d for safe edits.\n\n#### Scenario: Worktree guard %d\n- **WHEN** агент меняет файлы в worktree %d\n- **THEN** проверка границ worktree %d подтверждает путь\n- Test: `internal/desk/wt_test.go#TestWorktreeUniqueGuard%d`\n", i, i, i, i, i, i)
 	}
 	writeAndCommit(t, repoDir, map[string]string{
+		"docs/dev/long-context.md":            strings.Repeat("ф", 315) + "\n- Test: ЯкорьСниппета\n",
 		"openspec/specs/worktree-git/spec.md": bigSpec.String(),
 		"docs/adr/ADR-0003-worktree.md":       "# ADR-0003: Worktree Isolation\n\n## Decision\n\nEach run uses an isolated worktree directory.\n",
 		"docs/dev/worktree-guide.md":          "# Worktree Guide\n\n## Workflow\n\nUse worktree branches for every task part.\n",
@@ -558,5 +560,21 @@ func TestHybridSearchDeduplicationAndInformativeSnippets(t *testing.T) {
 	abs := snipRes.Hits[0].Abstract
 	if strings.HasPrefix(strings.TrimSpace(abs), "- Test:") || !strings.Contains(abs, "WHEN") || !strings.Contains(abs, "THEN") {
 		t.Fatalf("expected informative scenario context around test match, got Abstract=%q", abs)
+	}
+
+	// Long context must leave room for the line that matched the query.
+	long, _, err := app.searchHybridLocal(t.Context(), repo, scope, "ЯкорьСниппета")
+	if err != nil || len(long.Hits) == 0 {
+		t.Fatalf("missing long-context result: %v, %v", long.Hits, err)
+	}
+	var snippet string
+	for _, hit := range long.Hits {
+		if strings.HasSuffix(hit.URI, "/docs/dev/long-context.md") {
+			snippet = hit.Abstract
+			break
+		}
+	}
+	if !strings.Contains(snippet, "ЯкорьСниппета") || !utf8.ValidString(snippet) || utf8.RuneCountInString(snippet) > 320 {
+		t.Fatalf("lost matching line or exceeded snippet limit: %q", snippet)
 	}
 }

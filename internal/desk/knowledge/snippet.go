@@ -61,7 +61,7 @@ func buildInformativeChunkSnippet(chunk rag.DocChunk, query string) string {
 			head = strings.TrimSpace(head[idx+3:])
 		}
 		if head != "" && !strings.Contains(strings.ToLower(snippet), strings.ToLower(head)) {
-			snippet = head + " — " + snippet
+			snippet = prependSnippetContext(head, " — ", snippet)
 		}
 	}
 	return truncateSnippetRunes(strings.Join(strings.Fields(snippet), " "), maxChunkSnippetRunes)
@@ -93,46 +93,45 @@ func parseSnippetLines(body string) []snippetLine {
 	return out
 }
 
-func assembleSnippetWindow(lines []snippetLine, anchor int) string {
-	var parts []string
-	total := 0
-	add := func(text string) bool {
-		clean := strings.Join(strings.Fields(text), " ")
-		if clean == "" {
-			return false
-		}
-		n := utf8.RuneCountInString(clean)
-		if len(parts) > 0 && total+1+n > maxChunkSnippetRunes {
-			return false
-		}
-		parts = append(parts, clean)
-		total += n + 1
-		return true
+// Reserve room for the matching line and any closer context already selected.
+func prependSnippetContext(prefix, separator, snippet string) string {
+	available := maxChunkSnippetRunes - utf8.RuneCountInString(snippet) - utf8.RuneCountInString(separator)
+	if available < 2 {
+		return snippet
 	}
-	if lines[anchor].testBullet {
-		for i := max(0, anchor-2); i < anchor; i++ {
+	prefix = strings.Join(strings.Fields(prefix), " ")
+	return truncateSnippetRunes(prefix, available) + separator + snippet
+}
+
+func assembleSnippetWindow(lines []snippetLine, anchor int) string {
+	line := lines[anchor]
+	snippet := strings.Join(strings.Fields(line.text), " ")
+	if line.testBullet {
+		for i := anchor - 1; i >= max(0, anchor-2); i-- {
 			if lines[i].substantive {
-				add(lines[i].text)
+				snippet = prependSnippetContext(lines[i].text, " ", snippet)
 			}
 		}
-		add(lines[anchor].text)
-	} else if lines[anchor].heading {
-		add(strings.TrimSpace(strings.TrimLeft(lines[anchor].text, "#")))
-		for i := anchor + 1; i < len(lines) && total < maxChunkSnippetRunes-40; i++ {
-			if lines[i].substantive && !add(lines[i].text) {
-				break
-			}
+		return snippet
+	}
+	if line.heading {
+		snippet = strings.TrimSpace(strings.TrimLeft(snippet, "#"))
+	} else if anchor > 0 && lines[anchor-1].substantive && (utf8.RuneCountInString(line.text) < 90 || strings.HasPrefix(strings.ToLower(line.text), "- **then**")) {
+		snippet = prependSnippetContext(lines[anchor-1].text, " ", snippet)
+	}
+
+	total := utf8.RuneCountInString(snippet)
+	parts := []string{snippet}
+	for i := anchor + 1; i < len(lines) && total < maxChunkSnippetRunes-40; i++ {
+		if !lines[i].substantive {
+			continue
 		}
-	} else {
-		if anchor > 0 && lines[anchor-1].substantive && (utf8.RuneCountInString(lines[anchor].text) < 90 || strings.HasPrefix(strings.ToLower(lines[anchor].text), "- **then**")) {
-			add(lines[anchor-1].text)
+		next := strings.Join(strings.Fields(lines[i].text), " ")
+		total += 1 + utf8.RuneCountInString(next)
+		if total > maxChunkSnippetRunes {
+			break
 		}
-		add(lines[anchor].text)
-		for i := anchor + 1; i < len(lines) && total < maxChunkSnippetRunes-40; i++ {
-			if lines[i].substantive && !add(lines[i].text) {
-				break
-			}
-		}
+		parts = append(parts, next)
 	}
 	return strings.Join(parts, " ")
 }
