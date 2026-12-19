@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
 	"vernier/internal/desk/pgops"
@@ -527,7 +528,7 @@ func (c *deskCoordinator) reconcileOrphanedChiefTurns(ctx context.Context) {
 	c.wg.Add(1)
 	go func() {
 		defer c.wg.Done()
-		wakeCtx, wakeCancel := context.WithTimeout(ctx, chiefRecoveryBudget(c.executionConfig()))
+		wakeCtx, wakeCancel := context.WithTimeout(ctx, coord.ChiefRecoveryBudget(c.executionConfig()))
 		defer wakeCancel()
 		if _, wakeErr := c.app.chiefEngine().wake(wakeCtx, CoordinatorChiefWakeRequest{Instruction: chiefRecoveryWakeInstruction, ProfileID: wakeProfileID}); wakeErr != nil && !errors.Is(wakeErr, context.Canceled) {
 			log.Printf("coordinator chief recovery wake error: %v", wakeErr)
