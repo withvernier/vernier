@@ -14,6 +14,7 @@ import (
 )
 
 func TestSharedPGClusterForegroundPGIDAndTemplates(t *testing.T) {
+	requireDeskPostgres(t)
 	if sharedPG == nil {
 		t.Fatal("expected sharedPG cluster to be initialized by TestMain")
 	}
@@ -66,6 +67,7 @@ func TestSharedPGClusterForegroundPGIDAndTemplates(t *testing.T) {
 }
 
 func TestSharedPGTemplateIsolationAndCleanup(t *testing.T) {
+	requireDeskPostgres(t)
 	if sharedPG == nil {
 		t.Fatal("expected sharedPG cluster to be initialized by TestMain")
 	}

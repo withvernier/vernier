@@ -140,6 +140,7 @@ func assertRepeatMigrateNoop(t *testing.T, ctx context.Context, app *App) {
 }
 
 func TestMigrationsFreshOpenAndIdempotentRestart(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	ctx := t.Context()
 	dataDir := newTempDeskDir(t, "ctx-mig-new-")
@@ -180,6 +181,7 @@ func TestMigrationsFreshOpenAndIdempotentRestart(t *testing.T) {
 }
 
 func TestMigrationsOpenProjectAndWrongModeRejected(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	ctx := t.Context()
 	dataDir, repo := newTempDeskDir(t, "ctx-mig-proj-"), initTestGitRepo(t)
@@ -305,6 +307,7 @@ func assertNoSchemaDDLReapplied(t *testing.T, executed []string) {
 
 func bootstrapLocalPGData(t *testing.T, prefix string) (bin, dataDir, pgData string) {
 	t.Helper()
+	requireDeskPostgres(t)
 	dataDir = newTempDeskDir(t, prefix)
 	pgData = filepath.Join(dataDir, "postgres")
 	var err error

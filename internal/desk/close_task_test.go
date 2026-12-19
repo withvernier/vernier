@@ -38,6 +38,7 @@ type closeTaskStateSnapshot struct {
 
 func openCloseTaskTestApp(t *testing.T) (*App, http.Handler, string) {
 	t.Helper()
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dir, err := os.MkdirTemp("/tmp", "ctx-close-task-")
 	if err != nil {

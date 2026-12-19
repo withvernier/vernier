@@ -154,6 +154,7 @@ func TestBackupSchedulerRollingRotation(t *testing.T) {
 }
 
 func TestBackupSchedulerOnLocalPG17(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_AUTO_BACKUP", "0")
 

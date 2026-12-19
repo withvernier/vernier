@@ -350,6 +350,7 @@ func TestOnboardingSetupSkillsAndNonDestructiveRunnersSeed(t *testing.T) {
 }
 
 func TestOnboardingPrepareProjectIdempotentAndDismiss(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 

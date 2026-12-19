@@ -75,6 +75,7 @@ func TestUniversalSearchOperatorOnly(t *testing.T) {
 }
 
 func TestUniversalSearchUnifiedSourcesAndDedupe(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_EMBED_URL", "")
 	repoDir := initTestGitRepo(t)
 	writeAndCommit(t, repoDir, map[string]string{

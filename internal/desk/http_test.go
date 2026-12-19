@@ -101,9 +101,7 @@ func TestLocalAPIHeaders(t *testing.T) {
 }
 
 func TestDeskPostgres(t *testing.T) {
-	if testing.Short() {
-		t.Skip("requires local PostgreSQL and Git")
-	}
+	requireDeskPostgres(t)
 	if _, err := exec.LookPath("pg_config"); err != nil {
 		t.Skip("pg_config unavailable")
 	}
@@ -251,9 +249,7 @@ func assertDeskSelectiveApprovalAndExactGitProof(t *testing.T, c *client, a *App
 }
 
 func TestWorkingProject(t *testing.T) {
-	if testing.Short() {
-		t.Skip("requires local PostgreSQL and Git")
-	}
+	requireDeskPostgres(t)
 	if _, err := exec.LookPath("pg_config"); err != nil {
 		t.Skip("pg_config unavailable")
 	}

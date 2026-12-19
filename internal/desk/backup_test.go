@@ -67,6 +67,7 @@ func TestSanitizeDSN(t *testing.T) {
 }
 
 func TestBackupLifecycleOnLocalPG17(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dataDir, err := os.MkdirTemp("/tmp", "ctx-bk-")
 	if err != nil {
@@ -286,6 +287,7 @@ func TestRestoreWithoutTrigrams(t *testing.T) {
 }
 
 func TestRestoreRollback(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dir, err := os.MkdirTemp("/tmp", "ctx-bk-")
 	if err != nil {

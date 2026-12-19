@@ -20,6 +20,7 @@ import (
 )
 
 func TestADR0013FailClosedAuthProjectionsBlobsAndSSE(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dir := newTempDeskDir(t, "ctx-adr13-auth-")

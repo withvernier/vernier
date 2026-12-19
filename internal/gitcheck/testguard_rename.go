@@ -70,7 +70,7 @@ func isCleanCrossPackageGoMove(beforeRef, afterRef fileTestRef) bool {
 	if len(afterRef.fn.skipLines) > len(beforeRef.fn.skipLines) {
 		return false
 	}
-	return afterRef.fn.assertions > 0 || beforeRef.fn.bodyHash == afterRef.fn.bodyHash
+	return preservesGoMoveBody(beforeRef.fn, afterRef.fn)
 }
 
 func compareAnalyzedTestFiles(files []analyzedTestFile) []TestWeakeningFinding {

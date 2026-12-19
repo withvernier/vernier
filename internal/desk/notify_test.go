@@ -145,9 +145,7 @@ func (r *recordingNotifier) snapshot() []NotifyEvent {
 }
 
 func TestAppNotifyEventsAndPrivacy(t *testing.T) {
-	if testing.Short() {
-		t.Skip("requires local PostgreSQL")
-	}
+	requireDeskPostgres(t)
 	if _, err := exec.LookPath("pg_config"); err != nil {
 		t.Skip("pg_config unavailable")
 	}

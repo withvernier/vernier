@@ -53,6 +53,7 @@ func (s *recordingResumeSupervisor) resumedList() []CoordinatorDispatch {
 
 func initRecoveryTestEnv(t *testing.T) (dataDir, repoDir, cfgDir, logDir string) {
 	t.Helper()
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dataDir, repoDir = newTempDeskDir(t, "ctx-rec-data-"), initTestGitRepo(t)
 	for _, rel := range []string{"pkg/a.go", "pkg/b.go", "pkg/c.go", "pkg/d.go"} {
@@ -66,7 +67,6 @@ func initRecoveryTestEnv(t *testing.T) (dataDir, repoDir, cfgDir, logDir string)
 	}
 	return dataDir, repoDir, newTempDeskDir(t, "ctx-rec-cfg-"), newTempDeskDir(t, "ctx-rec-logs-")
 }
-
 func closeRecoveryApp(app *App) { app.Close() }
 
 func reopenRecoveryApp(t *testing.T, dataDir, repoDir, cfgDir string) *App {

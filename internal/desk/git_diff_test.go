@@ -12,6 +12,7 @@ import (
 )
 
 func TestHTTPGitDiffEndpoint(t *testing.T) {
+	requireDeskPostgres(t)
 	repoDir := t.TempDir()
 	runGit := func(args ...string) string {
 		t.Helper()

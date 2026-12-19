@@ -10,6 +10,7 @@ import (
 )
 
 func TestIdempotentCommandsLifecycle(t *testing.T) {
+	requireDeskPostgres(t)
 	dir, err := os.MkdirTemp("/tmp", "ctx-cmd-")
 	if err != nil {
 		t.Fatalf("MkdirTemp: %v", err)

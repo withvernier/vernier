@@ -62,6 +62,7 @@ type testFuncSummary struct {
 	assertions int
 	skipLines  []int
 	bodyHash   string
+	moveBody   goMoveBody
 }
 
 type helperSummary struct {

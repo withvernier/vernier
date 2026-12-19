@@ -69,6 +69,7 @@ type coordTestFixture struct {
 
 func newCoordinatorFixture(t *testing.T) *coordTestFixture {
 	t.Helper()
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dataDir := newTempDeskDir(t, "ctx-coord-test-")
 	repoDir := initTestGitRepo(t)
@@ -334,6 +335,7 @@ func TestCoordinatorRunnersSaveAndDryRunAPI(t *testing.T) {
 
 func openBareCoordinatorApp(t *testing.T) (*App, string) {
 	t.Helper()
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dataDir, repoDir, cfgDir := newTempDeskDir(t, "ctx-coord-bare-"), initTestGitRepo(t), newTempDeskDir(t, "ctx-coord-bare-cfg-")
 	app, err := OpenProject(t.Context(), dataDir, repoDir, "main")

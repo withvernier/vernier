@@ -88,6 +88,7 @@ func newMapReduceTestExecutor() (*int, coordinator.IntakeExecutor) {
 }
 
 func TestCoordinatorIntakeMapReduceIFCAndPrivateIsolation(t *testing.T) {
+	requireDeskPostgres(t)
 	dir := newTempDeskDir(t, "ctx-intake-ifc-")
 	app, err := Open(t.Context(), dir, "", "main")
 	if err != nil {
@@ -193,6 +194,7 @@ func TestCoordinatorIntakeMapReduceIFCAndPrivateIsolation(t *testing.T) {
 }
 
 func TestCoordinatorIntakeRejectsPromptInjectionViaSecurityAuditText(t *testing.T) {
+	requireDeskPostgres(t)
 	dir := newTempDeskDir(t, "ctx-intake-inj-")
 	app, err := Open(t.Context(), dir, "", "main")
 	if err != nil {
@@ -240,6 +242,7 @@ func TestCoordinatorIntakeRejectsPromptInjectionViaSecurityAuditText(t *testing.
 }
 
 func TestCoordinatorIntakeAutoEnqueueFromIngestAndAgentFleetEndpoints(t *testing.T) {
+	requireDeskPostgres(t)
 	dir := newTempDeskDir(t, "ctx-intake-auto-")
 	app, err := Open(t.Context(), dir, "", "main")
 	if err != nil {

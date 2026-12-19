@@ -119,6 +119,7 @@ func TestBackgroundMergeStale(t *testing.T) {
 }
 
 func TestBackgroundMergeRestart(t *testing.T) {
+	requireDeskPostgres(t)
 	root, err := os.MkdirTemp("/tmp", "ctx-restart-")
 	if err != nil {
 		t.Fatal(err)

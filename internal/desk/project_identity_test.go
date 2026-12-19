@@ -10,6 +10,7 @@ import (
 
 func identityProject(t *testing.T, dir, repo string) *App {
 	t.Helper()
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_EMBED_MODEL", "")

@@ -10,6 +10,7 @@ import (
 )
 
 func TestZonesBlobsTelemetryDayAndSyncSnapshot(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dir := newTempDeskDir(t, "ctx-zones-")
 	app, err := Open(t.Context(), dir, "", "main")
@@ -248,6 +249,7 @@ func assertTelemetryAndDayMode(t *testing.T, doReq func(method string, path stri
 }
 
 func TestZonesAgentFilteringAndFailClosedBoundary(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dir := newTempDeskDir(t, "ctx-zones-actor-")
 	app, err := Open(t.Context(), dir, "", "main")
@@ -354,6 +356,7 @@ func TestZonesAgentFilteringAndFailClosedBoundary(t *testing.T) {
 }
 
 func TestAgentZonesBlobBypassClosedAndNoOracle(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dir := newTempDeskDir(t, "ctx-zones-blob-acl-")
 	app, err := Open(t.Context(), dir, "", "main")
@@ -466,6 +469,7 @@ func TestAgentZonesBlobBypassClosedAndNoOracle(t *testing.T) {
 }
 
 func TestAgentReceiveCannotSpoofSystemDeskOrigin(t *testing.T) {
+	requireDeskPostgres(t)
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	dir := newTempDeskDir(t, "ctx-receive-spoof-")
 	app, err := Open(t.Context(), dir, "", "main")

@@ -331,6 +331,7 @@ func TestPGResolveRejectsCorruptChecksumAndZipSlip(t *testing.T) {
 }
 
 func TestPGOpenDemoWithoutPGCtlInPathPreservesSystemPG17(t *testing.T) {
+	requireDeskPostgres(t)
 	// Locate real PostgreSQL 17 before stripping PATH so we can also verify
 	// fallback on hosts with non-standard PG17 install directories.
 	origRes, err := resolvePGBinDir(t.Context(), pgResolveOptions{

@@ -478,6 +478,7 @@ func analyzeGoTestSource(filename string, src []byte) (map[string]testFuncSummar
 			assertions: count,
 			skipLines:  skips,
 			bodyHash:   hashGoFuncBody(fset, fn.Body, src),
+			moveBody:   summarizeGoMove(fset, file.Name.Name, fn.Body, src),
 		}
 	}
 	return result, nil
