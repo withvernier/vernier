@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -18,26 +19,41 @@ import (
 
 var errHookBindingEndpointNotFound = errors.New("hook binding endpoint not found")
 
-type hookBindingItemWire struct {
-	RunID           int64      `json:"run_id"`
-	TaskID          string     `json:"task_id"`
-	TaskKey         string     `json:"task_key"`
-	TaskNumber      int64      `json:"task_number"`
-	Part            string     `json:"part"`
-	Plan            int64      `json:"plan"`
-	Phase           string     `json:"phase"`
-	Verdict         string     `json:"verdict"`
-	PartState       string     `json:"part_state"`
-	AllowedPaths    []string   `json:"allowed_paths"`
+// The binding and legacy state endpoints use the same taint fields.
+type hookTaintWire struct {
 	Tainted         bool       `json:"tainted"`
 	TaintSource     string     `json:"taint_source"`
 	TaintedAt       *time.Time `json:"tainted_at"`
 	TaintEndorsedAt *time.Time `json:"taint_endorsed_at"`
 	TaintEndorsedBy string     `json:"taint_endorsed_by"`
-	WorktreePath    string     `json:"worktree_path"`
-	Branch          string     `json:"branch"`
-	BaseSHA         string     `json:"base_sha"`
-	Holder          string     `json:"holder"`
+}
+
+func (w hookTaintWire) state() security.TaintState {
+	return security.TaintState{
+		Tainted:    w.Tainted,
+		Source:     w.TaintSource,
+		TaintedAt:  w.TaintedAt,
+		EndorsedAt: w.TaintEndorsedAt,
+		EndorsedBy: w.TaintEndorsedBy,
+	}
+}
+
+type hookBindingItemWire struct {
+	RunID        int64    `json:"run_id"`
+	TaskID       string   `json:"task_id"`
+	TaskKey      string   `json:"task_key"`
+	TaskNumber   int64    `json:"task_number"`
+	Part         string   `json:"part"`
+	Plan         int64    `json:"plan"`
+	Phase        string   `json:"phase"`
+	Verdict      string   `json:"verdict"`
+	PartState    string   `json:"part_state"`
+	AllowedPaths []string `json:"allowed_paths"`
+	hookTaintWire
+	WorktreePath string `json:"worktree_path"`
+	Branch       string `json:"branch"`
+	BaseSHA      string `json:"base_sha"`
+	Holder       string `json:"holder"`
 }
 
 type hookBindingResponseWire struct {
@@ -48,19 +64,39 @@ type hookBindingResponseWire struct {
 	Bindings []hookBindingItemWire `json:"bindings"`
 }
 
-func (c client) readHookBinding(ctx context.Context, workDir, taskFlag, partFlag string, runFlag int64) (hookBindingResponseWire, error) {
+type hookRunQuery struct {
+	workDir, task, part, holder string
+	run                         int64
+}
+
+// An explicit run replaces the checkout filter, never the part filter.
+func (q hookRunQuery) matches(id int64, part, root string) bool {
+	if q.run > 0 && id != q.run || q.part != "" && part != q.part {
+		return false
+	}
+	return q.run != 0 || q.workDir == "" || sameOrChildPath(root, q.workDir)
+}
+
+func (q hookRunQuery) missing() error {
+	if q.task != "" {
+		return fmt.Errorf("активный запуск для %s не найден", q.task)
+	}
+	return errors.New("активный запуск не найден")
+}
+
+func (c client) readHookBinding(ctx context.Context, query hookRunQuery) (hookBindingResponseWire, error) {
 	q := url.Values{}
-	if taskFlag != "" {
-		q.Set("task", taskFlag)
+	if query.task != "" {
+		q.Set("task", query.task)
 	}
-	if runFlag > 0 {
-		q.Set("run", strconv.FormatInt(runFlag, 10))
+	if query.run > 0 {
+		q.Set("run", strconv.FormatInt(query.run, 10))
 	}
-	if partFlag != "" {
-		q.Set("part", partFlag)
+	if query.part != "" {
+		q.Set("part", query.part)
 	}
-	if runFlag == 0 && workDir != "" {
-		q.Set("worktree", workDir)
+	if query.run == 0 && query.workDir != "" {
+		q.Set("worktree", query.workDir)
 	}
 	target := c.origin + "/api/hook/binding"
 	if encoded := q.Encode(); encoded != "" {
@@ -118,12 +154,8 @@ func (c client) readHookStateWithTaint(ctx context.Context) (state, map[int64]se
 		Data struct {
 			Tasks []struct {
 				Runs []struct {
-					ID              int64      `json:"id"`
-					Tainted         bool       `json:"tainted"`
-					TaintSource     string     `json:"taint_source"`
-					TaintedAt       *time.Time `json:"tainted_at"`
-					TaintEndorsedAt *time.Time `json:"taint_endorsed_at"`
-					TaintEndorsedBy string     `json:"taint_endorsed_by"`
+					ID int64 `json:"id"`
+					hookTaintWire
 				} `json:"runs"`
 			} `json:"tasks"`
 		} `json:"data"`
@@ -132,13 +164,7 @@ func (c client) readHookStateWithTaint(ctx context.Context) (state, map[int64]se
 	if err := json.Unmarshal(raw, &taintDoc); err == nil {
 		for _, t := range taintDoc.Data.Tasks {
 			for _, u := range t.Runs {
-				taintByRun[u.ID] = security.TaintState{
-					Tainted:    u.Tainted,
-					Source:     u.TaintSource,
-					TaintedAt:  u.TaintedAt,
-					EndorsedAt: u.TaintEndorsedAt,
-					EndorsedBy: u.TaintEndorsedBy,
-				}
+				taintByRun[u.ID] = u.hookTaintWire.state()
 			}
 		}
 	}
@@ -146,9 +172,15 @@ func (c client) readHookStateWithTaint(ctx context.Context) (state, map[int64]se
 }
 
 func (c client) resolveHookRunWithTaint(ctx context.Context, workDir, taskFlag, partFlag, holderFlag string, runFlag int64) (*hookRunBinding, state, map[int64]security.TaintState, error, error) {
-	resp, err := c.readHookBinding(ctx, workDir, taskFlag, partFlag, runFlag)
+	query := hookRunQuery{workDir: workDir, task: taskFlag, part: partFlag, holder: holderFlag, run: runFlag}
+	resp, err := c.readHookBinding(ctx, query)
 	if errors.Is(err, errHookBindingEndpointNotFound) {
-		return c.resolveHookRunWithTaintFromState(ctx, workDir, taskFlag, partFlag, holderFlag, runFlag)
+		s, taints, err := c.readHookStateWithTaint(ctx)
+		if err != nil {
+			return nil, state{}, nil, err, nil
+		}
+		matched, runErr := query.fromState(ctx, s)
+		return matched, s, taints, nil, runErr
 	}
 	if err != nil {
 		return nil, state{}, nil, err, nil
@@ -169,40 +201,19 @@ func (c client) resolveHookRunWithTaint(ctx context.Context, workDir, taskFlag, 
 	}
 
 	var matched *hookBindingItemWire
+	taintByRun := make(map[int64]security.TaintState, len(candidates))
 	for i := range candidates {
 		item := &candidates[i]
-		if runFlag > 0 && item.RunID != runFlag {
+		taintByRun[item.RunID] = item.hookTaintWire.state()
+		if matched != nil || taskFlag != "" && item.TaskKey != taskFlag && item.TaskID != taskFlag {
 			continue
 		}
-		if taskFlag != "" && item.TaskKey != taskFlag && item.TaskID != taskFlag {
-			continue
-		}
-		if partFlag != "" && item.Part != partFlag {
-			continue
-		}
-		if runFlag == 0 && workDir != "" && !sameOrChildPath(item.WorktreePath, workDir) {
-			continue
-		}
-		matched = item
-		break
-	}
-
-	taintByRun := make(map[int64]security.TaintState, len(candidates))
-	for _, item := range candidates {
-		taintByRun[item.RunID] = security.TaintState{
-			Tainted:    item.Tainted,
-			Source:     item.TaintSource,
-			TaintedAt:  item.TaintedAt,
-			EndorsedAt: item.TaintEndorsedAt,
-			EndorsedBy: item.TaintEndorsedBy,
+		if query.matches(item.RunID, item.Part, item.WorktreePath) {
+			matched = item
 		}
 	}
-
 	if matched == nil {
-		if taskFlag != "" {
-			return nil, s, taintByRun, nil, fmt.Errorf("активный запуск для %s не найден", taskFlag)
-		}
-		return nil, s, taintByRun, nil, errors.New("активный запуск не найден")
+		return nil, s, taintByRun, nil, query.missing()
 	}
 
 	verdict := matched.Verdict
@@ -230,157 +241,62 @@ func (c client) resolveHookRunWithTaint(ctx context.Context, workDir, taskFlag, 
 		}},
 	}}
 
-	return resp.resolveCheckout(ctx, matched, workDir, holderFlag), s, taintByRun, nil, nil
+	key := matched.TaskKey
+	if key == "" && matched.TaskNumber > 0 {
+		key = fmt.Sprintf("VRN-%d", matched.TaskNumber)
+	}
+	bound := query.resolveCheckout(ctx, resp.RepoRoot, hookRunBinding{
+		Rev: resp.Rev, Repo: resp.Project, TaskID: matched.TaskID, TaskKey: key,
+		Plan: int(matched.Plan), Part: matched.Part, RunID: matched.RunID,
+		Root: matched.WorktreePath, Branch: matched.Branch, HeadSHA: matched.BaseSHA, Holder: matched.Holder,
+	})
+	return bound, s, taintByRun, nil, nil
 }
 
-func (resp hookBindingResponseWire) resolveCheckout(ctx context.Context, matched *hookBindingItemWire, workDir, holderFlag string) *hookRunBinding {
-	expectedRoot := matched.WorktreePath
-	if resp.RepoRoot != "" {
-		expectedRoot = resp.RepoRoot
-	}
-	inspectDir := workDir
-	if inspectDir == "" {
-		inspectDir = matched.WorktreePath
-	} else if info, err := os.Stat(inspectDir); err != nil || !info.IsDir() {
-		inspectDir = matched.WorktreePath
-	}
-	root := matched.WorktreePath
-	branch := matched.Branch
-	head := matched.BaseSHA
-	if info, err := inspectCheckout(ctx, expectedRoot, inspectDir); err == nil {
-		if r, ok := info["root"].(string); ok && r != "" {
-			root = r
-		}
-		if b, ok := info["branch"].(string); ok && b != "" {
-			branch = b
-		}
-		if h, ok := info["head"].(string); ok && h != "" {
-			head = h
-		}
-	}
-
-	holder := holderFlag
-	if holder == "" {
-		holder = matched.Holder
-	}
-	taskKeyOut := matched.TaskKey
-	if taskKeyOut == "" && matched.TaskNumber > 0 {
-		taskKeyOut = fmt.Sprintf("VRN-%d", matched.TaskNumber)
-	}
-
-	return &hookRunBinding{
-		Rev:     resp.Rev,
-		TaskID:  matched.TaskID,
-		TaskKey: taskKeyOut,
-		Plan:    int(matched.Plan),
-		Part:    matched.Part,
-		RunID:   matched.RunID,
-		Repo:    resp.Project,
-		Root:    root,
-		Branch:  branch,
-		HeadSHA: head,
-		Holder:  holder,
-	}
-}
-
-func (c client) resolveHookRunWithTaintFromState(ctx context.Context, workDir, taskFlag, partFlag, holderFlag string, runFlag int64) (*hookRunBinding, state, map[int64]security.TaintState, error, error) {
-	s, taintByRun, err := c.readHookStateWithTaint(ctx)
-	if err != nil {
-		return nil, state{}, nil, err, nil
-	}
-
-	var matchedTask *task
-	var matchedRun *binding
-
-	findRunInTask := func(t *task) *binding {
-		for i := range t.Runs {
-			u := &t.Runs[i]
-			if runFlag > 0 && u.ID != runFlag {
-				continue
-			}
-			if partFlag != "" && u.Part != partFlag {
-				continue
-			}
-			if runFlag == 0 && workDir != "" && !sameOrChildPath(u.Root, workDir) {
-				continue
-			}
-			return u
-		}
-		if runFlag == 0 && len(t.Runs) == 1 && (partFlag == "" || t.Runs[0].Part == partFlag) {
-			if workDir == "" || sameOrChildPath(t.Runs[0].Root, workDir) {
-				return &t.Runs[0]
-			}
-		}
-		return nil
-	}
-
-	if taskFlag != "" {
-		t, err := s.lookup(taskFlag)
+func (q hookRunQuery) fromState(ctx context.Context, s state) (*hookRunBinding, error) {
+	tasks := s.Data.Tasks
+	// Legacy state resolves task keys through the same lookup used by the CLI.
+	if q.task != "" {
+		t, err := s.lookup(q.task)
 		if err != nil {
-			return nil, s, taintByRun, nil, err
+			return nil, err
 		}
-		u := findRunInTask(&t)
-		if u == nil {
-			return nil, s, taintByRun, nil, fmt.Errorf("активный запуск для %s не найден", taskFlag)
-		}
-		matchedTask, matchedRun = &t, u
-	} else {
-		for i := range s.Data.Tasks {
-			t := &s.Data.Tasks[i]
-			if u := findRunInTask(t); u != nil {
-				matchedTask, matchedRun = t, u
-				break
+		tasks = []task{t}
+	}
+	for i := range tasks {
+		t := &tasks[i]
+		for _, run := range t.Runs {
+			if !q.matches(run.ID, run.Part, run.Root) {
+				continue
 			}
+			return q.resolveCheckout(ctx, s.Repos[s.Project].Path, hookRunBinding{
+				Rev: s.Data.Rev, Repo: s.Project, TaskID: t.ID, TaskKey: t.key(),
+				Plan: int(run.Plan), Part: run.Part, RunID: run.ID,
+				Root: run.Root, Branch: run.Branch, HeadSHA: run.Base, Holder: run.Holder,
+			}), nil
 		}
 	}
+	return nil, q.missing()
+}
 
-	if matchedTask == nil || matchedRun == nil {
-		return nil, s, taintByRun, nil, errors.New("активный запуск не найден")
+// Keep the recorded checkout when the local Git inspection fails.
+func (q hookRunQuery) resolveCheckout(ctx context.Context, repoRoot string, bound hookRunBinding) *hookRunBinding {
+	dir := q.workDir
+	if dir == "" {
+		dir = bound.Root
+	} else if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+		dir = bound.Root
 	}
-
-	expectedRoot := matchedRun.Root
-	if repoInfo, ok := s.Repos[s.Project]; ok && repoInfo.Path != "" {
-		expectedRoot = repoInfo.Path
+	bound.Holder = cmp.Or(q.holder, bound.Holder)
+	if info, err := inspectCheckout(ctx, cmp.Or(repoRoot, bound.Root), dir); err == nil {
+		root, _ := info["root"].(string)
+		branch, _ := info["branch"].(string)
+		head, _ := info["head"].(string)
+		bound.Root = cmp.Or(root, bound.Root)
+		bound.Branch = cmp.Or(branch, bound.Branch)
+		bound.HeadSHA = cmp.Or(head, bound.HeadSHA)
 	}
-	inspectDir := workDir
-	if inspectDir == "" {
-		inspectDir = matchedRun.Root
-	} else if info, err := os.Stat(inspectDir); err != nil || !info.IsDir() {
-		inspectDir = matchedRun.Root
-	}
-	root := matchedRun.Root
-	branch := matchedRun.Branch
-	head := matchedRun.Base
-	if info, err := inspectCheckout(ctx, expectedRoot, inspectDir); err == nil {
-		if r, ok := info["root"].(string); ok && r != "" {
-			root = r
-		}
-		if b, ok := info["branch"].(string); ok && b != "" {
-			branch = b
-		}
-		if h, ok := info["head"].(string); ok && h != "" {
-			head = h
-		}
-	}
-
-	holder := holderFlag
-	if holder == "" {
-		holder = matchedRun.Holder
-	}
-
-	return &hookRunBinding{
-		Rev:     s.Data.Rev,
-		TaskID:  matchedTask.ID,
-		TaskKey: matchedTask.key(),
-		Plan:    int(matchedRun.Plan),
-		Part:    matchedRun.Part,
-		RunID:   matchedRun.ID,
-		Repo:    s.Project,
-		Root:    root,
-		Branch:  branch,
-		HeadSHA: head,
-		Holder:  holder,
-	}, s, taintByRun, nil, nil
+	return &bound
 }
 
 func resolveRunPhaseAndPaths(s state, bound *hookRunBinding) (hook.Phase, []string) {
