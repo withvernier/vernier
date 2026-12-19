@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/observability"
 )
 
 const (
@@ -432,7 +433,7 @@ func (a *App) listTelemetry(ctx context.Context, taskID string, runID int64) (te
 	return telemetryListResponse{Totals: totals, Records: records}, nil
 }
 
-func roundUSD(v float64) float64 { return math.Round(v*1e6) / 1e6 }
+func roundUSD(v float64) float64 { return observability.RoundUSD(v) }
 
 // buildSyncSnapshot constructs a deterministic Team Hub sync snapshot containing
 // STRICTLY the `confirmed` context zone and ONLY blobs referenced by confirmed records.

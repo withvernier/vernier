@@ -3,7 +3,6 @@ package desk
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"math"
 	"regexp"
 	"slices"
@@ -541,18 +540,4 @@ func pctRatio(num, denom int64) float64 {
 		v = 100
 	}
 	return math.Round(v*100) / 100
-}
-
-func formatMetricFloat(v float64) string {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return "0"
-	}
-	return strconv.FormatFloat(v, 'f', -1, 64)
-}
-
-func formatMetricSeconds(ms int64) string {
-	if ms <= 0 {
-		return "0"
-	}
-	return fmt.Sprintf("%.6f", float64(ms)/1000.0)
 }
