@@ -10,6 +10,7 @@ import (
 	"strings"
 )
 
+const legacyHooksError = "обнаружены устаревшие записи хуков (ctx-next / ctx hook); выполните vrn init --git-hooks"
 const legacyHooksRemediationHint = "выполните vrn init --git-hooks для очистки устаревших записей хуков"
 
 func checkHooks(repoRoot string) (object, bool) {
@@ -39,7 +40,7 @@ func checkHooks(repoRoot string) (object, bool) {
 	}
 	if !ok {
 		if len(legacyAll) > 0 {
-			res["error"] = "обнаружены устаревшие записи хуков (ctx-next / ctx hook); выполните vrn init --git-hooks"
+			res["error"] = legacyHooksError
 		} else if !gitHooksOK && agyOK && codexOK {
 			res["error"] = "git-хуки Vernier (pre-commit / pre-push) не установлены; выполните vrn init --git-hooks"
 		} else {
@@ -73,151 +74,74 @@ func inspectHookFile(repoRoot, rel string) (object, bool) {
 		return object{"path": rel, "ok": false, "status": "invalid_json", "error": "некорректный JSON"}, false
 	}
 
-	if harnessForHooksRel(rel) == "agy" {
-		return inspectAgyHookDocReport(rel, doc)
-	}
-
-	legacyHooks := findLegacyHooksInDoc(doc)
-	events, cmds, err := inspectHooksDoc(doc)
-	if err != nil {
-		return object{"path": rel, "ok": false, "status": "invalid_schema", "error": err.Error()}, false
-	}
-	if len(cmds) == 0 {
-		rep := object{"path": rel, "ok": false, "status": "missing_ctx_hook", "error": "нет записи хука ctx"}
-		if len(legacyHooks) > 0 {
-			rep["status"] = "legacy_hooks"
-			rep["legacy_hooks"] = legacyHooks
-			rep["hint"] = legacyHooksRemediationHint
-			rep["error"] = "обнаружены устаревшие записи хуков (ctx-next / ctx hook); выполните vrn init --git-hooks"
-		}
-		return rep, false
-	}
-	var missingEvents []string
-	for _, spec := range lifecycleHookSpecs {
-		if !slices.Contains(events, spec.HookKey) {
-			missingEvents = append(missingEvents, spec.HookKey)
-		}
-	}
-	if len(missingEvents) > 0 {
-		rep := object{
-			"path":           rel,
-			"ok":             false,
-			"status":         "incomplete_lifecycle",
-			"events":         events,
-			"missing_events": missingEvents,
-			"commands":       cmds,
-			"error":          "настроены не все 5 событий жизненного цикла хуков; выполните vrn init",
-		}
-		if len(legacyHooks) > 0 {
-			rep["legacy_hooks"] = legacyHooks
-			rep["hint"] = legacyHooksRemediationHint
-		}
-		return rep, false
-	}
-	if len(legacyHooks) > 0 {
-		return object{
-			"path":           rel,
-			"ok":             false,
-			"status":         "legacy_hooks",
-			"full_lifecycle": true,
-			"events":         events,
-			"commands":       cmds,
-			"legacy_hooks":   legacyHooks,
-			"hint":           legacyHooksRemediationHint,
-			"error":          "обнаружены устаревшие записи хуков (ctx-next / ctx hook); выполните vrn init --git-hooks",
-		}, false
-	}
-	return object{
-		"path":           rel,
-		"ok":             true,
-		"status":         "ok",
-		"full_lifecycle": true,
-		"events":         events,
-		"commands":       cmds,
-	}, true
+	return hookLifecycleReport(rel, doc)
 }
 
-func inspectAgyHookDocReport(rel string, doc map[string]any) (object, bool) {
-	legacyHooks := findLegacyHooksInDoc(doc)
-	events, cmds, hasNativeGroup, err := inspectAgyHooksDoc(doc)
+func hookLifecycleReport(rel string, doc map[string]any) (object, bool) {
+	native := harnessForHooksRel(rel) == "agy"
+	group, specs := "hooks", lifecycleHookSpecs
+	incomplete := "настроены не все 5 событий жизненного цикла хуков; выполните vrn init"
+	if native {
+		group, specs = agyHookGroupKey, agyLifecycleHookSpecs
+		incomplete = "настроены не все 5 событий нативного жизненного цикла Antigravity (включая PreInvocation и PreToolUse); выполните vrn init"
+	}
+
+	events, cmds, present, err := inspectHookGroup(doc, group)
 	if err != nil {
 		return object{"path": rel, "ok": false, "status": "invalid_schema", "error": err.Error()}, false
 	}
-	if !hasNativeGroup {
-		_, legacyCmds, legacyErr := inspectHooksDoc(doc)
-		if legacyErr != nil {
-			return object{"path": rel, "ok": false, "status": "invalid_schema", "error": legacyErr.Error()}, false
+	rep := object{"path": rel, "ok": false}
+	legacy := findLegacyHooksInDoc(doc)
+	if len(legacy) > 0 {
+		rep["legacy_hooks"], rep["hint"] = legacy, legacyHooksRemediationHint
+	}
+	// Only a missing native group can be diagnosed as the old hooks schema.
+	if native && !present {
+		_, oldCmds, err := inspectHooksDoc(doc)
+		if err != nil {
+			return object{"path": rel, "ok": false, "status": "invalid_schema", "error": err.Error()}, false
 		}
-		status := "missing_vrn_hook"
-		errMsg := "нет нативной секции vernier в .agents/hooks.json; выполните vrn init"
-		if len(legacyCmds) > 0 {
-			status = "legacy_schema"
-			errMsg = "устаревшая схема .agents/hooks.json (hooks вместо vernier с PreInvocation и PreToolUse); выполните vrn init"
-		} else if len(legacyHooks) > 0 {
-			status = "legacy_hooks"
-			errMsg = "обнаружены устаревшие записи хуков (ctx-next / ctx hook); выполните vrn init --git-hooks"
+		if len(oldCmds) > 0 {
+			rep["status"], rep["error"] = "legacy_schema", "устаревшая схема .agents/hooks.json (hooks вместо vernier с PreInvocation и PreToolUse); выполните vrn init"
+			return rep, false
 		}
-		rep := object{"path": rel, "ok": false, "status": status, "error": errMsg}
-		if len(legacyHooks) > 0 {
-			rep["legacy_hooks"] = legacyHooks
-			rep["hint"] = legacyHooksRemediationHint
-		}
-		return rep, false
 	}
 	if len(cmds) == 0 {
-		rep := object{"path": rel, "ok": false, "status": "missing_vrn_hook", "error": "нет записи хука vrn в секции vernier"}
-		if len(legacyHooks) > 0 {
-			rep["legacy_hooks"] = legacyHooks
-			rep["hint"] = legacyHooksRemediationHint
+		switch {
+		case native && present:
+			rep["status"], rep["error"] = "missing_vrn_hook", "нет записи хука vrn в секции vernier"
+		case len(legacy) > 0:
+			rep["status"], rep["error"] = "legacy_hooks", legacyHooksError
+		case native:
+			rep["status"], rep["error"] = "missing_vrn_hook", "нет нативной секции vernier в .agents/hooks.json; выполните vrn init"
+		default:
+			rep["status"], rep["error"] = "missing_ctx_hook", "нет записи хука ctx"
 		}
 		return rep, false
 	}
-	var missingEvents []string
-	for _, spec := range agyLifecycleHookSpecs {
+
+	rep["events"], rep["commands"] = events, cmds
+	if native {
+		rep["schema"] = "agy_native"
+	}
+	var missing []string
+	for _, spec := range specs {
 		if !slices.Contains(events, spec.HookKey) {
-			missingEvents = append(missingEvents, spec.HookKey)
+			missing = append(missing, spec.HookKey)
 		}
 	}
-	if len(missingEvents) > 0 {
-		rep := object{
-			"path":           rel,
-			"ok":             false,
-			"status":         "incomplete_lifecycle",
-			"schema":         "agy_native",
-			"events":         events,
-			"missing_events": missingEvents,
-			"commands":       cmds,
-			"error":          "настроены не все 5 событий нативного жизненного цикла Antigravity (включая PreInvocation и PreToolUse); выполните vrn init",
-		}
-		if len(legacyHooks) > 0 {
-			rep["legacy_hooks"] = legacyHooks
-			rep["hint"] = legacyHooksRemediationHint
-		}
+	if len(missing) > 0 {
+		rep["status"], rep["error"] = "incomplete_lifecycle", incomplete
+		rep["missing_events"] = missing
 		return rep, false
 	}
-	if len(legacyHooks) > 0 {
-		return object{
-			"path":           rel,
-			"ok":             false,
-			"status":         "legacy_hooks",
-			"schema":         "agy_native",
-			"full_lifecycle": true,
-			"events":         events,
-			"commands":       cmds,
-			"legacy_hooks":   legacyHooks,
-			"hint":           legacyHooksRemediationHint,
-			"error":          "обнаружены устаревшие записи хуков (ctx-next / ctx hook); выполните vrn init --git-hooks",
-		}, false
+	rep["full_lifecycle"] = true
+	if len(legacy) > 0 {
+		rep["status"], rep["error"] = "legacy_hooks", legacyHooksError
+		return rep, false
 	}
-	return object{
-		"path":           rel,
-		"ok":             true,
-		"status":         "ok",
-		"schema":         "agy_native",
-		"full_lifecycle": true,
-		"events":         events,
-		"commands":       cmds,
-	}, true
+	rep["ok"], rep["status"] = true, "ok"
+	return rep, true
 }
 
 func inspectGitHooks(repoRoot string) object {
