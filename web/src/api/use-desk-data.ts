@@ -197,6 +197,7 @@ export function useDeskData(mode: DataMode) {
 
   const mutations = useDeskMutations({
     mode,
+    snapshot: stateQuery.data,
     liveReady,
     rev,
     defaultRepo,
