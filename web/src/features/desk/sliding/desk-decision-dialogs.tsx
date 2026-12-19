@@ -6,6 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Textarea } from "@/components/ui/input";
 import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 
@@ -54,7 +55,10 @@ function DeskReturnDialog({ props, state }: DecisionDialogProps) {
         </DialogHeader>
         <form onSubmit={handleReturnSubmit} className="space-y-4 px-5 pb-5">
           {returnRemarks.length > 0 && (
-            <div className="max-h-36 overflow-y-auto rounded-xl border border-border-subtle bg-surface-subtle/50 p-3 space-y-1.5 text-[12px]">
+            <ScrollFade
+              fadeSize={16}
+              className="max-h-36 overflow-y-auto rounded-xl border border-border-subtle bg-surface-subtle/50 p-3 space-y-1.5 text-[12px]"
+            >
               {returnRemarks.map((rm) => (
                 <div key={rm.id} className="flex items-start gap-1.5">
                   <Lightbulb className="mt-0.5 size-3 shrink-0 text-info-fg" />
@@ -66,7 +70,7 @@ function DeskReturnDialog({ props, state }: DecisionDialogProps) {
                   </span>
                 </div>
               ))}
-            </div>
+            </ScrollFade>
           )}
           <Textarea
             autoFocus

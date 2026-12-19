@@ -8,6 +8,7 @@ import type {
 } from "@/lib/vernier-insights";
 import { LEVEL_COLOR } from "@/lib/color-coding";
 import { cn } from "@/lib/cn";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 
 interface EdgeListProps {
   edges: CausalWaveEdge[];
@@ -162,8 +163,12 @@ export function CausalWavesInspector({
   onSelect,
   onOpenEntity,
 }: CausalWavesInspectorProps) {
+  const asideRef = useScrollFadeCallback<HTMLElement>("y", { fadeSize: 24 });
   return (
-    <aside className="overflow-y-auto border-l border-border-subtle bg-surface/65 p-4 space-y-3.5">
+    <aside
+      ref={asideRef}
+      className="overflow-y-auto border-l border-border-subtle bg-surface/65 p-4 space-y-3.5"
+    >
       {activeSelected && (
         <>
           <div className="space-y-1.5">
