@@ -7,18 +7,22 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   BUNDLED_LOCALES,
   detectInitialLocale,
+  ensureLocaleLoaded,
   formatDateTime,
   formatShortDate,
   formatTime,
+  getLoadedLocaleCatalog,
   getLocale,
   INTL_LOCALE_BY_CODE,
   isBundledLocale,
+  isLocaleLoaded,
   LOCALE_CATALOGS,
   type Locale,
   type MessageKey,
   normalizeLocale,
   SUPPORTED_LOCALES,
   setLocale,
+  subscribeLocale,
   t,
 } from "@/lib/i18n";
 import deMessages from "@/lib/i18n/locales/de.json";
@@ -81,13 +85,75 @@ afterEach(() => {
   setLocale(INITIAL_TEST_LOCALE, { persist: false, notifyBridge: false });
 });
 
+describe("dynamic lazy locale loading", () => {
+  it("preloads only en synchronously and lazy-loads other locales with in-flight deduplication", async () => {
+    expect(isLocaleLoaded("en")).toBe(true);
+    expect(LOCALE_CATALOGS.en).toBe(DIRECT_CATALOGS.en);
+    expect(getLoadedLocaleCatalog("en")).toBe(DIRECT_CATALOGS.en);
+
+    expect(isLocaleLoaded("ko")).toBe(false);
+    expect(getLoadedLocaleCatalog("ko")).toBeUndefined();
+
+    let notifications = 0;
+    const unsubscribe = subscribeLocale(() => {
+      notifications += 1;
+    });
+
+    try {
+      const firstLoad = ensureLocaleLoaded("ko");
+      const secondLoad = ensureLocaleLoaded("ko");
+      expect(firstLoad).toBe(secondLoad);
+
+      const loaded = await firstLoad;
+      expect(loaded).toBe(DIRECT_CATALOGS.ko);
+      expect(isLocaleLoaded("ko")).toBe(true);
+      expect(LOCALE_CATALOGS.ko).toBe(DIRECT_CATALOGS.ko);
+      expect(getLoadedLocaleCatalog("ko")).toBe(DIRECT_CATALOGS.ko);
+      expect(notifications).toBe(1);
+
+      const cachedAgain = await ensureLocaleLoaded("ko");
+      expect(cachedAgain).toBe(DIRECT_CATALOGS.ko);
+      expect(notifications).toBe(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("triggers background loading and notifies subscribers when setLocale selects an unloaded locale", async () => {
+    expect(isLocaleLoaded("fr")).toBe(false);
+
+    let notifications = 0;
+    const unsubscribe = subscribeLocale(() => {
+      notifications += 1;
+    });
+
+    try {
+      const applied = setLocale("fr", { persist: false, notifyBridge: false });
+      expect(applied).toBe("fr");
+      expect(getLocale()).toBe("fr");
+      expect(notifications).toBe(1);
+
+      const loaded = await ensureLocaleLoaded("fr");
+      expect(loaded).toBe(DIRECT_CATALOGS.fr);
+      expect(isLocaleLoaded("fr")).toBe(true);
+      expect(LOCALE_CATALOGS.fr).toBe(DIRECT_CATALOGS.fr);
+      expect(notifications).toBe(2);
+    } finally {
+      unsubscribe();
+    }
+  });
+});
+
 describe("CI i18n parity gate across all 9 locales", () => {
-  it("registers and bundles all 9 supported locales with Intl mappings", () => {
+  it("registers and bundles all 9 supported locales with Intl mappings", async () => {
     expect(SUPPORTED_LOCALES.map((item) => item.code)).toEqual([...ALL_LOCALES]);
     expect(BUNDLED_LOCALES.map((item) => item.code)).toEqual([...ALL_LOCALES]);
 
     for (const locale of ALL_LOCALES) {
       expect(isBundledLocale(locale)).toBe(true);
+      const loaded = await ensureLocaleLoaded(locale);
+      expect(loaded).toBe(DIRECT_CATALOGS[locale]);
+      expect(isLocaleLoaded(locale)).toBe(true);
       expect(LOCALE_CATALOGS[locale]).toBe(DIRECT_CATALOGS[locale]);
       expect(INTL_LOCALE_BY_CODE[locale]).toBe(locale);
     }

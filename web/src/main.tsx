@@ -6,6 +6,7 @@ import { Toaster } from "sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { App } from "@/app";
 import { startBootSplashTelemetry } from "@/app/boot-splash";
+import { ensureLocaleLoaded, getLocale } from "@/lib/i18n";
 import { TRANSITION } from "@/lib/motion";
 import "@/styles/globals.css";
 
@@ -70,15 +71,21 @@ function AppToaster() {
   );
 }
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <MotionConfig reducedMotion="user" transition={TRANSITION.enterSilk}>
-      <QueryClientProvider client={queryClient}>
-        <TooltipProvider>
-          <App />
-          <AppToaster />
-        </TooltipProvider>
-      </QueryClientProvider>
-    </MotionConfig>
-  </StrictMode>,
-);
+function mountApp(): void {
+  createRoot(document.getElementById("root")!).render(
+    <StrictMode>
+      <MotionConfig reducedMotion="user" transition={TRANSITION.enterSilk}>
+        <QueryClientProvider client={queryClient}>
+          <TooltipProvider>
+            <App />
+            <AppToaster />
+          </TooltipProvider>
+        </QueryClientProvider>
+      </MotionConfig>
+    </StrictMode>,
+  );
+}
+
+void ensureLocaleLoaded(getLocale())
+  .catch(() => undefined)
+  .finally(mountApp);
