@@ -1,7 +1,9 @@
 import { describe, expect, it } from "bun:test";
 import type { DeskInboxItem, DeskReviewItem, DeskTaskItem } from "@/api/use-desk-data";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
+import { buildRawDiffFiles, parsePatchToLines } from "@/features/stream/stream-diff-data";
 import {
+  buildDiffCommentsByFile,
   collectEntityDiffTargets,
   resolveEntityGitDiffTarget,
 } from "@/features/stream/stream-diff-pane";
@@ -392,5 +394,56 @@ describe("stream entities and plan contracts", () => {
     expect(affected.specs.map((s) => s.slug)).toEqual(["desk-ui"]);
     expect(affected.specs[0].docQuery).toBe("openspec/specs/desk-ui/spec.md");
     expect(affected.adrs.map((a) => a.code)).toEqual(["ADR-0015"]);
+  });
+});
+
+describe("stream patch lines", () => {
+  it("distinguishes file headers from content and resets both counters at each hunk", () => {
+    const patch = [
+      "--- a/demo.ts", "+++ b/demo.ts",
+      "@@ -7,2 +12,2 @@ fn", "---i", "+++i", " next",
+      "@@ -23 +28 @@", "----", "++++",
+    ].join("\n");
+    expect(parsePatchToLines(patch)).toEqual({
+      additions: 2,
+      deletions: 2,
+      lines: [
+        { type: "hunk", text: "@@ -7,2 +12,2 @@ fn" },
+        { type: "del", oldLine: 7, text: "--i" },
+        { type: "add", newLine: 12, text: "++i" },
+        { type: "ctx", oldLine: 8, newLine: 13, text: "next" },
+        { type: "hunk", text: "@@ -23 +28 @@" },
+        { type: "del", oldLine: 23, text: "---" },
+        { type: "add", newLine: 28, text: "+++" },
+      ],
+    });
+  });
+
+  it("keeps visible rows and comment anchors when the Git response stops mid-hunk", () => {
+    const path = "demo.ts";
+    const [entity] = buildStreamEntities([makeTask({})], [], []);
+    const files = buildRawDiffFiles({
+      entityCode: entity.code, isLive: true, demoDiffFixtures: null, openspecFiles: [],
+      gitDiff: {
+        repo: "demo", head: "abcdef1",
+        files: [{
+          path, status: "modified", additions: 3, deletions: 1, truncated: true,
+          patch: "@@ -7,2 +12,4 @@\n---i\n+++i",
+        }],
+      },
+    });
+    expect(files[0].additions).toBe(3);
+    expect(files[0].deletions).toBe(1);
+    expect(files[0].lines).toEqual([
+      { type: "hunk", text: "@@ -7,2 +12,4 @@" },
+      { type: "del", oldLine: 7, text: "--i" },
+      { type: "add", newLine: 12, text: "++i" },
+      { type: "hunk", text: "@@ … патч файла усечён по лимиту размера @@" },
+    ]);
+    const comments = buildDiffCommentsByFile([
+      { id: "1", source: "code", anchor: path, filePath: path, lineNum: 7, note: "before" },
+      { id: "2", source: "code", anchor: path, filePath: path, lineNum: 12, note: "after" },
+    ], entity, null, files);
+    expect(comments[path].map((c) => c.lineKey)).toEqual(["demo.ts:1", "demo.ts:2"]);
   });
 });
