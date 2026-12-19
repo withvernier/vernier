@@ -178,20 +178,10 @@ func (c *deskCoordinator) isPartBlockedForPlan(ctx context.Context, q *dbgen.Que
 }
 
 func (c *deskCoordinator) isPartRetryCapReached(ctx context.Context, q *dbgen.Queries, taskKey, partKey string, planVersion int64) (bool, error) {
-	rows, err := q.CoordinatorListDispatches(ctx, 256)
-	if err != nil {
-		return false, err
-	}
-	failed := 0
-	for _, row := range rows {
-		if row.TaskKey == taskKey && row.PartKey == partKey && row.PlanVersion == planVersion && row.Status == coordinator.DispatchFailed {
-			failed++
-			if failed >= coordinatorPartRetryCap {
-				return true, nil
-			}
-		}
-	}
-	return false, nil
+	failed, err := q.CoordinatorCountFailedForPlan(ctx, dbgen.CoordinatorCountFailedForPlanParams{
+		TaskKey: taskKey, PartKey: partKey, PlanVersion: planVersion,
+	})
+	return failed >= coordinatorPartRetryCap, err
 }
 
 func isUnsubmittedPartState(state string) bool {

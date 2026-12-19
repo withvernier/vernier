@@ -72,6 +72,25 @@ func (q *Queries) CoordinatorApproveDispatch(ctx context.Context, arg Coordinato
 	return i, err
 }
 
+const coordinatorCountFailedForPlan = `-- name: CoordinatorCountFailedForPlan :one
+SELECT count(*)
+FROM coordinator_dispatch
+WHERE task_key = $1 AND part_key = $2 AND plan_version = $3 AND status = 'failed'
+`
+
+type CoordinatorCountFailedForPlanParams struct {
+	TaskKey     string `json:"task_key"`
+	PartKey     string `json:"part_key"`
+	PlanVersion int64  `json:"plan_version"`
+}
+
+func (q *Queries) CoordinatorCountFailedForPlan(ctx context.Context, arg CoordinatorCountFailedForPlanParams) (int64, error) {
+	row := q.db.QueryRow(ctx, coordinatorCountFailedForPlan, arg.TaskKey, arg.PartKey, arg.PlanVersion)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const coordinatorCountRunningDispatches = `-- name: CoordinatorCountRunningDispatches :one
 SELECT count(*)::integer
 FROM coordinator_dispatch

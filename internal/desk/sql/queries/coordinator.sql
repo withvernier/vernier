@@ -111,6 +111,11 @@ SELECT EXISTS (
 	WHERE task_key = $1 AND part_key = $2 AND plan_version = $3 AND status = 'skipped'
 );
 
+-- name: CoordinatorCountFailedForPlan :one
+SELECT count(*)
+FROM coordinator_dispatch
+WHERE task_key = $1 AND part_key = $2 AND plan_version = $3 AND status = 'failed';
+
 -- name: CoordinatorCountRunningDispatches :one
 SELECT count(*)::integer
 FROM coordinator_dispatch
