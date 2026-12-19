@@ -64,7 +64,8 @@ exec "$REAL_BIN/initdb" "$@"
 func buildPGCtlShimScript(realBin, trackedFile string) string {
 	return fmt.Sprintf(`#!/bin/sh
 set -eu
-REAL_BIN=%s; TRACKED=%s; PGDATA=''; LOGFILE='/dev/null'; ACTION=''; PREV=''
+umask 077
+REAL_BIN=%s; TRACKED=%s; CLUSTER=%s; PGDATA=''; LOGFILE='/dev/null'; ACTION=''; PREV=''
 for arg in "$@"; do
   if [ "$PREV" = "-D" ]; then PGDATA="$arg"; PREV=""; continue; fi
   if [ "$PREV" = "-l" ]; then LOGFILE="$arg"; PREV=""; continue; fi
@@ -78,7 +79,7 @@ done
 if [ "$ACTION" = "status" ] && [ -n "$PGDATA" ] && [ ! -f "$PGDATA/postmaster.pid" ]; then exit 3; fi
 if [ "$ACTION" != "start" ] || [ -z "$PGDATA" ]; then exec "$REAL_BIN/pg_ctl" "$@"; fi
 printf '%%s\n' "$PGDATA" >> "$TRACKED"
-"$REAL_BIN/postgres" -D "$PGDATA" -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c wal_level=minimal -c max_wal_senders=0 -c checkpoint_timeout=30min -c jit=off </dev/null >>"$LOGFILE" 2>&1 &
+"$REAL_BIN/postgres" -D "$PGDATA" -c "cluster_name=$CLUSTER" -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c autovacuum=off -c wal_level=minimal -c max_wal_senders=0 -c checkpoint_timeout=30min -c jit=off </dev/null >>"$LOGFILE" 2>&1 &
 PGPID=$!
 i=0
 while [ "$i" -lt 3000 ]; do
@@ -90,10 +91,13 @@ while [ "$i" -lt 3000 ]; do
   fi
   sleep 0.01; i=$((i + 1))
 done
-kill -INT "$PGPID" 2>/dev/null || true
+# The child may have exited during the timeout. Never signal a reused PID.
+case "$(ps -p "$PGPID" -o args= 2>/dev/null || true)" in
+  "$REAL_BIN/postgres -D $PGDATA -c cluster_name=$CLUSTER -c fsync=off "*) kill -INT "$PGPID" 2>/dev/null || true ;;
+esac
 tail -n 40 "$LOGFILE" >&2 2>/dev/null || true
 exit 1
-`, shellSingleQuote(realBin), shellSingleQuote(trackedFile))
+`, shellSingleQuote(realBin), shellSingleQuote(trackedFile), shellSingleQuote(filepath.Base(filepath.Dir(trackedFile))))
 }
 
 func clonePGDataDir(src, dst string) error {

@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -15,24 +16,26 @@ import (
 	"vernier/internal/desk/pgops"
 )
 
-var pgProcessAliveFn = func(pid int) error { return syscall.Kill(pid, 0) }
-
 func TestSharedPGClusterForegroundPGIDAndTemplates(t *testing.T) {
 	requireDeskPostgres(t)
 	if sharedPG == nil {
 		t.Fatal("expected sharedPG cluster to be initialized by TestMain")
 	}
 
-	selfPGID, err := syscall.Getpgid(os.Getpid())
+	owner, ok := readPIDFile(filepath.Join(sharedPG.Socket(), "owner.pid"))
+	if !ok {
+		t.Fatal("invalid PG owner PID")
+	}
+	ownerPGID, err := syscall.Getpgid(owner)
 	if err != nil {
-		t.Fatalf("getpgid(self): %v", err)
+		t.Fatalf("getpgid(owner): %v", err)
 	}
 	pgPGID, err := syscall.Getpgid(sharedPG.PID())
 	if err != nil {
 		t.Fatalf("getpgid(postgres): %v", err)
 	}
-	if pgPGID != selfPGID {
-		t.Fatalf("shared postgres PGID=%d differs from test binary PGID=%d (must stay foreground without setsid)", pgPGID, selfPGID)
+	if pgPGID != ownerPGID {
+		t.Fatalf("shared postgres PGID=%d differs from owner PGID=%d (must stay foreground without setsid)", pgPGID, ownerPGID)
 	}
 
 	conn, err := sharedPG.ConnectAdmin(t.Context())
@@ -138,9 +141,6 @@ func TestSharedPGTemplateIsolationAndCleanup(t *testing.T) {
 }
 
 func TestReapStalePGTestClusters(t *testing.T) {
-	origAlive := pgProcessAliveFn
-	t.Cleanup(func() { pgProcessAliveFn = origAlive })
-
 	baseDir := t.TempDir()
 	deadDir := filepath.Join(baseDir, testPGClusterPrefix+"dead-1")
 	liveDir := filepath.Join(baseDir, testPGClusterPrefix+"live-1")
@@ -157,14 +157,15 @@ func TestReapStalePGTestClusters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	pgProcessAliveFn = func(pid int) error {
-		if pid == 99999999 {
-			return syscall.ESRCH
+	writeTestClusterMarkers(t, deadDir)
+	writeTestClusterMarkers(t, liveDir)
+	cleaner := pgTestCleaner{signal: func(pid int, sig syscall.Signal) error {
+		if sig != 0 {
+			t.Fatalf("unexpected signal %v", sig)
 		}
-		return nil
-	}
-
-	reaped := reapStalePGTestClusters(baseDir)
+		return syscall.ESRCH
+	}}
+	reaped := cleaner.reap(baseDir)
 	if reaped != 1 {
 		t.Fatalf("reapStalePGTestClusters = %d, want 1", reaped)
 	}
@@ -190,26 +191,84 @@ func TestReapStalePGTestClusters(t *testing.T) {
 	}
 }
 
-func reapStalePGTestClusters(baseDir string) int {
-	matches, err := filepath.Glob(filepath.Join(baseDir, testPGClusterPrefix+"*"))
+type pgTestCleaner struct {
+	signal  func(int, syscall.Signal) error
+	inspect func(int) (string, string, error)
+	grace   time.Duration
+}
+
+var testCleaner = pgTestCleaner{syscall.Kill, pgops.InspectProcessCommand, 2 * time.Second}
+
+func reapStalePGTestClusters(baseDir string) int { return testCleaner.reap(baseDir) }
+
+func stopTrackedSubClusters(trackedPath string) { testCleaner.stopTracked(trackedPath) }
+
+func privateTestDir(path string) bool {
+	fi, err := os.Lstat(path)
+	return err == nil && fi.IsDir() && fi.Mode().Perm() == 0700 && fi.Sys().(*syscall.Stat_t).Uid == uint32(os.Geteuid())
+}
+
+func readTestMarker(path string) ([]byte, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	stat := fi.Sys().(*syscall.Stat_t)
+	if !fi.Mode().IsRegular() || fi.Mode().Perm() != 0600 || stat.Uid != uint32(os.Geteuid()) || stat.Nlink != 1 {
+		return nil, os.ErrPermission
+	}
+	return os.ReadFile(path)
+}
+
+func readPIDFile(path string) (int, bool) {
+	raw, err := readTestMarker(path)
+	if err != nil {
+		return 0, false
+	}
+	pid, err := strconv.ParseInt(strings.TrimSpace(string(raw)), 10, 32)
+	return int(pid), err == nil && pid > 1
+}
+
+// A name or an old mtime is not evidence that the directory is disposable.
+// Only reap a completed test fixture with a dead owner and consistent PID files.
+func (c pgTestCleaner) staleCluster(dir string) (int, bool) {
+	if !privateTestDir(dir) || !privateTestDir(filepath.Join(dir, "postgres")) {
+		return 0, false
+	}
+	owner, ok := readPIDFile(filepath.Join(dir, "owner.pid"))
+	if !ok || owner == os.Getpid() || !errors.Is(c.signal(owner, 0), syscall.ESRCH) {
+		return 0, false
+	}
+	pid, ok := readPIDFile(filepath.Join(dir, "postgres.pid"))
+	raw, err := readTestMarker(filepath.Join(dir, "desktest.json"))
+	var manifest struct {
+		PID    int
+		BinDir string
+	}
+	return pid, ok && err == nil && json.Unmarshal(raw, &manifest) == nil &&
+		manifest.PID == pid && filepath.IsAbs(manifest.BinDir)
+}
+
+func (c pgTestCleaner) reap(baseDir string) int {
+	entries, err := os.ReadDir(baseDir)
 	if err != nil {
 		return 0
 	}
-	reaped, selfPID := 0, os.Getpid()
-	for _, dir := range matches {
-		fi, err := os.Stat(dir)
-		if err != nil || !fi.IsDir() {
+	reaped := 0
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), testPGClusterPrefix) {
 			continue
 		}
-		if ownerPID, ok := readPIDFile(filepath.Join(dir, "owner.pid")); ok {
-			if ownerPID == selfPID || isPIDAlive(ownerPID) {
-				continue
-			}
-		} else if time.Since(fi.ModTime()) < 5*time.Second {
+		dir := filepath.Join(baseDir, entry.Name())
+		pid, ok := c.staleCluster(dir)
+		if !ok || !c.stop(pid, filepath.Join(dir, "postgres"), dir) {
 			continue
 		}
-		stopTrackedSubClusters(filepath.Join(dir, "tracked-clusters.log"))
-		stopClusterFromPIDFiles(filepath.Join(dir, "postgres"), filepath.Join(dir, "postgres.pid"))
+		c.stopTracked(filepath.Join(dir, "tracked-clusters.log"))
+		// The grace period may have allowed another server to start.
+		if current, ok := c.staleCluster(dir); !ok || current != pid || !c.stopped(pid, filepath.Join(dir, "postgres")) {
+			continue
+		}
 		if err := os.RemoveAll(dir); err == nil {
 			reaped++
 		}
@@ -217,75 +276,125 @@ func reapStalePGTestClusters(baseDir string) int {
 	return reaped
 }
 
-func stopTrackedSubClusters(trackedPath string) {
-	raw, err := os.ReadFile(trackedPath)
+func (c pgTestCleaner) stopTracked(trackedPath string) {
+	root := filepath.Dir(trackedPath)
+	if !privateTestDir(root) || !strings.HasPrefix(filepath.Base(root), testPGClusterPrefix) {
+		return
+	}
+	raw, err := readTestMarker(trackedPath)
 	if err != nil {
 		return
 	}
-	seen := make(map[string]struct{})
-	for _, line := range strings.Split(string(raw), "\n") {
-		pgData := strings.TrimSpace(line)
-		if pgData == "" {
+	for _, data := range strings.Split(string(raw), "\n") {
+		// The shim uses private test directories below the same temp root.
+		if data == filepath.Join(root, "postgres") || !safeTrackedPath(filepath.Dir(root), data) {
 			continue
 		}
-		if _, dup := seen[pgData]; dup {
-			continue
-		}
-		seen[pgData] = struct{}{}
-		stopClusterFromPIDFiles(pgData, "")
-	}
-}
-
-func stopClusterFromPIDFiles(pgData, extraPIDFile string) {
-	if raw, err := os.ReadFile(filepath.Join(pgData, "postmaster.pid")); err == nil {
-		if info, err := pgops.ParsePostmasterPID(raw); err == nil && info.PID > 0 {
-			stopStalePostgresPID(info.PID, pgData)
-		}
-	}
-	if extraPIDFile != "" {
-		if pid, ok := readPIDFile(extraPIDFile); ok && pid > 0 {
-			stopStalePostgresPID(pid, pgData)
+		if pid, err := testPostmaster(data); err == nil {
+			c.stop(pid, data, root)
 		}
 	}
 }
 
-func stopStalePostgresPID(pid int, pgData string) {
-	if !isPIDAlive(pid) {
-		return
-	}
-	comm, args, err := pgops.InspectProcessCommand(pid)
-	if err != nil || !isTestPostgresForDir(comm, args, pgData) {
-		return
-	}
-	_ = syscall.Kill(pid, syscall.SIGINT)
-	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
-		if !isPIDAlive(pid) {
-			return
-		}
-	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
-}
-
-func isTestPostgresForDir(comm, args, pgData string) bool {
-	if !pgops.IsPostgresCommand(comm, args) {
+func safeTrackedPath(base, data string) bool {
+	if !filepath.IsAbs(data) || filepath.Clean(data) != data || filepath.Base(data) != "postgres" {
 		return false
 	}
-	return pgData == "" || args == "" || strings.Contains(args, pgData)
-}
-
-func readPIDFile(path string) (int, bool) {
-	raw, err := os.ReadFile(path)
+	// macOS exposes /tmp as /private/tmp. Only the temporary root may
+	// resolve differently. Any symlink below that boundary is unsafe.
+	root, err := filepath.EvalSymlinks(base)
 	if err != nil {
-		return 0, false
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(strings.SplitN(string(raw), "\n", 2)[0]))
-	return pid, err == nil && pid > 0
-}
-
-func isPIDAlive(pid int) bool {
-	if pid <= 0 {
 		return false
 	}
-	err := pgProcessAliveFn(pid)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	resolved, err := filepath.EvalSymlinks(data)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(root, resolved)
+	return err == nil && filepath.IsLocal(rel) && (data == resolved || data == filepath.Join(base, rel)) &&
+		privateTestDir(filepath.Dir(data)) && privateTestDir(data)
+}
+
+func sameTestDataDir(data, reported string) bool {
+	if data == reported {
+		return true
+	}
+	// PostgreSQL may record the physical path while -D used the temporary alias.
+	resolved, err := filepath.EvalSymlinks(data)
+	return err == nil && reported == resolved
+}
+
+func testPostmaster(data string) (int, error) {
+	raw, err := readTestMarker(filepath.Join(data, "postmaster.pid"))
+	if err != nil {
+		return 0, err
+	}
+	info, err := pgops.ParsePostmasterPID(raw)
+	if err != nil || info.PID <= 1 || info.PID > 1<<31-1 || !sameTestDataDir(data, info.DataDir) {
+		return 0, os.ErrInvalid
+	}
+	return info.PID, nil
+}
+
+func (c pgTestCleaner) stopped(pid int, data string) bool {
+	server, err := testPostmaster(data)
+	return (os.IsNotExist(err) || (err == nil && server == pid)) && errors.Is(c.signal(pid, 0), syscall.ESRCH)
+}
+
+func (c pgTestCleaner) stop(pid int, data, root string) bool {
+	marker := filepath.Base(root)
+	if data == filepath.Join(root, "postgres") {
+		marker = ""
+	}
+	for _, sig := range []syscall.Signal{syscall.SIGINT, syscall.SIGKILL} {
+		if c.stopped(pid, data) {
+			return true
+		}
+		server, err := testPostmaster(data)
+		if err != nil || server != pid || c.signal(pid, 0) != nil {
+			return false
+		}
+		if marker == "" {
+			if current, ok := c.staleCluster(root); !ok || current != pid {
+				return false
+			}
+		} else if !safeTrackedPath(filepath.Dir(root), data) || !privateTestDir(root) {
+			return false
+		}
+		comm, args, err := c.inspect(pid)
+		if err != nil || !isTestPostgresForDir(comm, args, data) || !matchesTestOwner(args, marker) {
+			return false
+		}
+		if err := c.signal(pid, sig); err != nil {
+			return false
+		}
+		for deadline := time.Now().Add(c.grace); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+			if errors.Is(c.signal(pid, 0), syscall.ESRCH) {
+				return true
+			}
+		}
+	}
+	return c.stopped(pid, data)
+}
+
+func isTestPostgresForDir(comm, args, data string) bool {
+	fields := strings.Fields(args)
+	return len(fields) >= 3 && pgops.IsPostgresCommand(comm, "") && pgops.IsPostgresCommand("", args) &&
+		fields[1] == "-D" && sameTestDataDir(data, fields[2])
+}
+
+func matchesTestOwner(args, marker string) bool {
+	fields := strings.Fields(args)
+	if marker == "" {
+		return len(fields) == 3
+	}
+	if len(fields) < 5 || fields[3] != "-c" || fields[4] != "cluster_name="+marker {
+		return false
+	}
+	for i := 5; i < len(fields); i += 2 {
+		if fields[i] != "-c" || i+1 == len(fields) || strings.HasPrefix(fields[i+1], "cluster_name=") || strings.HasPrefix(fields[i+1], "data_directory=") {
+			return false
+		}
+	}
+	return true
 }
