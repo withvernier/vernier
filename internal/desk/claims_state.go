@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
 )
 
@@ -36,23 +37,7 @@ type claimSourceRefEnvelope struct {
 	Inputs  []ClaimSourceInput `json:"inputs,omitempty"`
 }
 
-type claimEvidenceRecord struct {
-	ID              string          `json:"id"`
-	ClaimID         string          `json:"claim_id"`
-	Kind            string          `json:"kind"`
-	Relation        string          `json:"relation"`
-	SourceRef       json.RawMessage `json:"source_ref"`
-	ActorID         string          `json:"actor_id,omitempty"`
-	Integrity       string          `json:"integrity"`
-	Confidentiality string          `json:"confidentiality"`
-	InputDigest     string          `json:"input_digest,omitempty"`
-	ValidFrom       *time.Time      `json:"valid_from,omitempty"`
-	ValidUntil      *time.Time      `json:"valid_until,omitempty"`
-	RecordedAt      time.Time       `json:"recorded_at"`
-	SupersedesID    string          `json:"supersedes_id,omitempty"`
-	Stale           bool            `json:"stale,omitempty"`
-	Superseded      bool            `json:"superseded,omitempty"`
-}
+type claimEvidenceRecord = knowledge.ClaimEvidenceRecord
 
 type claimView struct {
 	ID              string                `json:"id"`
@@ -131,30 +116,6 @@ func extractInputsFromSourceRef(raw json.RawMessage) []ClaimSourceInput {
 	return env.Inputs
 }
 
-func evidenceActiveAt(ev claimEvidenceRecord, validAt *time.Time) bool {
-	if validAt == nil {
-		return true
-	}
-	t := *validAt
-	if ev.ValidFrom != nil && t.Before(*ev.ValidFrom) {
-		return false
-	}
-	if ev.ValidUntil != nil && !t.Before(*ev.ValidUntil) {
-		return false
-	}
-	return true
-}
-
-func intervalsOverlap(aFrom, aUntil, bFrom, bUntil *time.Time) bool {
-	if aUntil != nil && bFrom != nil && !aUntil.After(*bFrom) {
-		return false
-	}
-	if bUntil != nil && aFrom != nil && !bUntil.After(*aFrom) {
-		return false
-	}
-	return true
-}
-
 type claimGitSnapshot struct {
 	available bool
 	head      string
@@ -173,20 +134,6 @@ func isSafeGitRelPath(p string) bool {
 	return true
 }
 
-func isDraftEvidence(ev claimEvidenceRecord) bool {
-	if ev.Kind != "decision" || len(ev.SourceRef) == 0 {
-		return false
-	}
-	var ref struct {
-		DraftTarget  string `json:"draft_target"`
-		EvidenceRole string `json:"evidence_role"`
-	}
-	if err := json.Unmarshal(ev.SourceRef, &ref); err != nil {
-		return false
-	}
-	return strings.TrimSpace(ref.DraftTarget) != "" || strings.TrimSpace(ref.EvidenceRole) == "draft_link"
-}
-
 func (a *App) loadClaimGitSnapshot(ctx context.Context, claims []claimView, recordedAt, validAt *time.Time) *claimGitSnapshot {
 	if a.project == "" {
 		return &claimGitSnapshot{}
@@ -203,7 +150,7 @@ func (a *App) loadClaimGitSnapshot(ctx context.Context, claims []claimView, reco
 			if recordedAt != nil && ev.RecordedAt.After(*recordedAt) {
 				continue
 			}
-			if ev.Kind != "observation" || ev.InputDigest == "" || ev.Relation == "supersedes" || !evidenceActiveAt(ev, validAt) {
+			if ev.Kind != "observation" || ev.InputDigest == "" || ev.Relation == "supersedes" || !knowledge.EvidenceActiveAt(ev, validAt) {
 				continue
 			}
 			for _, in := range extractInputsFromSourceRef(ev.SourceRef) {
@@ -315,95 +262,7 @@ func (a *App) currentDigestForObservationWithSnapshot(ctx context.Context, sourc
 }
 
 func (a *App) evaluateClaimStateWithSnapshot(ctx context.Context, all []claimEvidenceRecord, recordedAt, validAt *time.Time, snapshot *claimGitSnapshot) (string, []claimEvidenceRecord) {
-	visible := make([]claimEvidenceRecord, 0, len(all))
-	for _, ev := range all {
-		if recordedAt != nil && ev.RecordedAt.After(*recordedAt) {
-			continue
-		}
-		visible = append(visible, ev)
-	}
-
-	// Mark superseded evidence within the visible timeline.
-	superseded := make(map[string]bool)
-	for _, ev := range visible {
-		if ev.Relation == "supersedes" && ev.SupersedesID != "" && evidenceActiveAt(ev, validAt) {
-			superseded[ev.SupersedesID] = true
-		}
-	}
-
-	var activeSupports []claimEvidenceRecord
-	var activeContradicts []claimEvidenceRecord
-	hasFreshSupport := false
-	hasStaleObservation := false
-
-	for i := range visible {
-		if superseded[visible[i].ID] {
-			visible[i].Superseded = true
-			continue
-		}
-		if visible[i].Relation == "supersedes" {
-			continue
-		}
-		if !evidenceActiveAt(visible[i], validAt) {
-			continue
-		}
-		if isDraftEvidence(visible[i]) {
-			continue
-		}
-
-		// Check observation staleness against canonical input_digest.
-		if visible[i].Kind == "observation" && visible[i].InputDigest != "" {
-			if curDigest, deleted, ok := a.currentDigestForObservationWithSnapshot(ctx, visible[i].SourceRef, snapshot); ok && (deleted || (curDigest != "" && curDigest != visible[i].InputDigest)) {
-				visible[i].Stale = true
-			}
-		}
-
-		switch visible[i].Relation {
-		case "supports":
-			if visible[i].Integrity != "trusted" {
-				continue
-			}
-			activeSupports = append(activeSupports, visible[i])
-			if visible[i].Stale {
-				hasStaleObservation = true
-			} else {
-				hasFreshSupport = true
-			}
-		case "contradicts":
-			activeContradicts = append(activeContradicts, visible[i])
-			if visible[i].Stale {
-				hasStaleObservation = true
-			}
-		}
-	}
-
-	if len(activeSupports) == 0 && len(activeContradicts) == 0 {
-		return ClaimStateUnverified, visible
-	}
-
-	// Check for fresh contradictions (and overlapping validity windows when validAt is nil).
-	for _, c := range activeContradicts {
-		if c.Stale {
-			continue
-		}
-		if len(activeSupports) == 0 {
-			return ClaimStateContradicted, visible
-		}
-		for _, s := range activeSupports {
-			if s.Stale {
-				continue
-			}
-			if validAt != nil || intervalsOverlap(c.ValidFrom, c.ValidUntil, s.ValidFrom, s.ValidUntil) {
-				return ClaimStateContradicted, visible
-			}
-		}
-	}
-
-	if hasFreshSupport {
-		return ClaimStateVerified, visible
-	}
-	if hasStaleObservation {
-		return ClaimStateStaleInput, visible
-	}
-	return ClaimStateUnverified, visible
+	return knowledge.EvaluateClaimState(ctx, all, recordedAt, validAt, func(ctx context.Context, raw json.RawMessage) (string, bool, bool) {
+		return a.currentDigestForObservationWithSnapshot(ctx, raw, snapshot)
+	})
 }
