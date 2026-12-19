@@ -72,7 +72,9 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         isFullScreenTransitioningOrActive || window.styleMask.contains(.fullScreen)
     }
 
-    var canReceiveNotifications: Bool {
+    var canReceiveNotifications: Bool { isDeskReadyForNativeCommands }
+
+    var isDeskReadyForNativeCommands: Bool {
         activeDeskURL != nil && !isShowingBootScreen && webView.url.map(isActiveDeskOrigin) == true
     }
 
@@ -125,6 +127,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
             wv.isInspectable = true
         }
         win.contentView?.addSubview(wv)
+        win.representedURL = projectDirectory
         win.delegate = self
 
         setupDeskLifecycleHandlers()

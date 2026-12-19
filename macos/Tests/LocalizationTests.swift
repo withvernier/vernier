@@ -391,6 +391,64 @@ private func testWKWebViewLocaleBridgeAndSync() async throws {
     print("PASS WKWebView locale bridge and sync for all 9 locales")
 }
 
+@MainActor
+private func testNativeProjectMenu() throws {
+    let delegate = VernierAppDelegate()
+    for locale in VernierL10n.supportedLocales {
+        delegate.buildMainMenu(locale: locale)
+        let menus = try XCTUnwrap(NSApp.mainMenu)
+        let file = try XCTUnwrap(menus.item(at: 1)?.submenu)
+        for key in ["menu.file.revealProject", "menu.file.openTerminal", "menu.file.copyProjectPath"] {
+            let item = try XCTUnwrap(file.item(withTitle: VernierL10n.t(key, locale: locale)))
+            try XCTAssertTrue(item.target === delegate)
+            try XCTAssertFalse(delegate.validateMenuItem(item), "no active project")
+        }
+        let desk = try XCTUnwrap(menus.item(at: 3)?.submenu)
+        let branches = try XCTUnwrap(desk.item(withTitle: VernierL10n.t("menu.desk.agentWorkspace", locale: locale)))
+        try XCTAssertEqual(branches.action, #selector(VernierAppDelegate.menuOpenAgentWorkspace))
+        try XCTAssertEqual(branches.keyEquivalent.lowercased(), "e")
+        try XCTAssertEqual(branches.keyEquivalentModifierMask, [.command, .shift])
+        try XCTAssertFalse(delegate.validateMenuItem(branches))
+    }
+
+    let (defaults, suite) = makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let registry = ProjectWindowRegistry(defaults: defaults, autoStartOnOpen: false, isPortAvailable: { _ in true })
+    let manager = FileManager.default
+    let root = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let a = root.appendingPathComponent("Альфа & 'beta' $HOME")
+    let b = root.appendingPathComponent("second")
+    defer {
+        for controller in registry.orderedControllers { registry.closeController(controller) }
+        try? manager.removeItem(at: root)
+    }
+    try manager.createDirectory(at: a, withIntermediateDirectories: true)
+    try manager.createDirectory(at: b, withIntermediateDirectories: true)
+    let first = try XCTUnwrap(registry.openOrFocus(repoPath: a.path))
+    let second = try XCTUnwrap(registry.openOrFocus(repoPath: b.path))
+    let folder = try XCTUnwrap(registry.projectForMenu(keyWindow: first.window)?.projectDirectory)
+    try XCTAssertEqual(folder.path, a.resolvingSymlinksInPath().path)
+    try XCTAssertEqual(first.window.representedURL?.path, folder.path)
+    try XCTAssertEqual(registry.projectForMenu(keyWindow: second.window)?.projectDirectory?.path, second.repoPath)
+    try XCTAssertNil(registry.projectForMenu(keyWindow: NSWindow()), "unrelated key window")
+    let clipboard = NSPasteboard.withUniqueName()
+    defer { clipboard.releaseGlobally() }
+    try XCTAssertTrue(VernierAppDelegate.copyProjectPath(folder, to: clipboard))
+    try XCTAssertEqual(clipboard.string(forType: .string), folder.path)
+
+    let demo = try XCTUnwrap(registry.openOrFocusDemo())
+    let remote = try XCTUnwrap(registry.openOrFocusExternal(url: URL(string: "https://example.test")!))
+    for other in [demo, remote] {
+        try XCTAssertNil(other.window.representedURL)
+        try XCTAssertNil(registry.projectForMenu(keyWindow: other.window)?.projectDirectory)
+    }
+    try manager.removeItem(at: a)
+    try XCTAssertNil(first.projectDirectory)
+    try manager.createSymbolicLink(at: a, withDestinationURL: b)
+    try XCTAssertNil(first.projectDirectory, "a replaced folder must not redirect a command")
+    print("PASS macOS project menu, active window, path copying and workspace shortcut")
+}
+
 @main
 struct LocalizationTests {
     @MainActor
@@ -411,6 +469,7 @@ struct LocalizationTests {
         try testCatalogParityAndPlaceholders()
         try testXCStringsAndInfoPlist(xcstringsPath: xcstringsPath, plistPath: plistPath)
         try testNativeMenusAndBootScreenHTML()
+        try testNativeProjectMenu()
         try await testWKWebViewLocaleBridgeAndSync()
     }
 }

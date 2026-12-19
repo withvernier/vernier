@@ -510,6 +510,7 @@ extension VernierAppDelegate {
         fileMenu.addItem(recentItem)
         fileMenu.addItem(withTitle: t("menu.file.openDemo"), action: #selector(menuOpenDemoMode), keyEquivalent: "")
         fileMenu.addItem(.separator())
+        addProjectActions(to: fileMenu, locale: locale)
         let rebuildItem = fileMenu.addItem(withTitle: t("menu.file.rebuild"), action: #selector(menuRebuildAndRelaunch), keyEquivalent: "B")
         rebuildItem.keyEquivalentModifierMask = [.command, .shift]
         fileMenu.addItem(withTitle: t("menu.file.restartServer"), action: #selector(menuRestartServer), keyEquivalent: "")
@@ -545,6 +546,9 @@ extension VernierAppDelegate {
         deskMenu.addItem(withTitle: t("menu.desk.search"), action: #selector(menuOpenSearch), keyEquivalent: "k")
         let newTaskItem = deskMenu.addItem(withTitle: t("menu.desk.newTask"), action: #selector(menuNewTask), keyEquivalent: "N")
         newTaskItem.keyEquivalentModifierMask = [.command, .shift]
+        let branches = deskMenu.addItem(withTitle: t("menu.desk.agentWorkspace"), action: #selector(menuOpenAgentWorkspace), keyEquivalent: "e")
+        branches.keyEquivalentModifierMask = [.command, .shift]
+        branches.target = self
         deskItem.submenu = deskMenu
         return deskItem
     }
