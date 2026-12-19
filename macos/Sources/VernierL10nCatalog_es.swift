@@ -212,6 +212,6 @@ extension VernierL10nCatalog {
         "desk.error.exitedTitle": "El vrn-desk integrado finalizó (código {status})",
         "desk.error.exitedDetail": "Comprueba el repositorio seleccionado o asegúrate de que el directorio de datos no esté siendo usado por otro proceso de Vernier.",
         "desk.error.timeoutTitle": "Se agotó el tiempo de espera para vrn-desk",
-        "desk.error.timeoutDetail": "El servidor no respondió en {url} en 25 segundos. El proceso iniciado fue detenido.",
+        "desk.error.timeoutDetail": "El servidor no respondió a tiempo en {url}. El proceso iniciado fue detenido.",
     ]
 }

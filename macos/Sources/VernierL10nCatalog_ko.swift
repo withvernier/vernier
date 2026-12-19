@@ -212,6 +212,6 @@ extension VernierL10nCatalog {
         "desk.error.exitedTitle": "내장 vrn-desk 종료됨 (코드 {status})",
         "desk.error.exitedDetail": "선택한 저장소를 확인하거나 다른 Vernier 프로세스가 데이터 디렉터리를 사용 중이지 않은지 확인하세요.",
         "desk.error.timeoutTitle": "vrn-desk 대기 시간 초과",
-        "desk.error.timeoutDetail": "서버가 25초 내에 {url}에서 응답하지 않았습니다. 실행된 프로세스가 중지되었습니다.",
+        "desk.error.timeoutDetail": "서버가 {url}에서 제때 응답하지 않았습니다. 실행된 프로세스가 중지되었습니다.",
     ]
 }

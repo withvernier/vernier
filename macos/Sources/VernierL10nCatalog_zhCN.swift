@@ -212,6 +212,6 @@ extension VernierL10nCatalog {
         "desk.error.exitedTitle": "内置 vrn-desk 已退出（退出码 {status}）",
         "desk.error.exitedDetail": "请检查所选仓库，或确认数据目录未被其他 Vernier 进程占用。",
         "desk.error.timeoutTitle": "等待 vrn-desk 启动超时",
-        "desk.error.timeoutDetail": "服务器在 25 秒内未响应 {url}。已停止刚启动的进程。",
+        "desk.error.timeoutDetail": "服务器在 {url} 的响应超时。已停止刚启动的进程。",
     ]
 }

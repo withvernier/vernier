@@ -148,7 +148,7 @@ func TestDeskRestartStopsStartsForwardsUIDirAndVerifiesReadiness(t *testing.T) {
 		waitedPort = port
 		return nil
 	}
-	startDeskBackgroundFn = func(bin string, args []string, port int) (int, string, <-chan error, error) {
+	startDeskBackgroundFn = func(bin string, args []string, port int, startupDir string) (int, string, <-chan error, error) {
 		startedBin = bin
 		startedArgs = append([]string(nil), args...)
 		if port != 8799 {
@@ -220,7 +220,7 @@ func TestDeskRestartNotRunningCrashStopAndPortRelease(t *testing.T) {
 		}
 		return nil, errDeskNotRunning
 	}
-	startDeskBackgroundFn = func(bin string, args []string, port int) (int, string, <-chan error, error) {
+	startDeskBackgroundFn = func(bin string, args []string, port int, startupDir string) (int, string, <-chan error, error) {
 		startedArgs = append([]string(nil), args...)
 		return 6161, "", make(chan error, 1), nil
 	}
@@ -244,7 +244,7 @@ func TestDeskRestartNotRunningCrashStopAndPortRelease(t *testing.T) {
 	}
 
 	// 2. Startup crash: fails fast when child exits before becoming ready.
-	startDeskBackgroundFn = func(bin string, args []string, port int) (int, string, <-chan error, error) {
+	startDeskBackgroundFn = func(bin string, args []string, port int, startupDir string) (int, string, <-chan error, error) {
 		ch := make(chan error, 1)
 		ch <- errors.New("exit status 2")
 		return 7171, "/tmp/vrn-desk-8801.log", ch, nil
@@ -302,5 +302,106 @@ func TestDeskRestartNotRunningCrashStopAndPortRelease(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "restart") || !strings.Contains(out.String(), "--ui-dir") {
 		t.Fatalf("desk --help missing restart/--ui-dir:\n%s", out.String())
+	}
+}
+
+func TestDeskStartupDeadline(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	readyTimeout, idleTimeout := 2*time.Second, 10*time.Second
+	deadline := newDeskStartupDeadline(now, readyTimeout, idleTimeout)
+	deadline.observe(dir, now.Add(time.Second))
+	if want := now.Add(readyTimeout); deadline.at != want {
+		t.Fatalf("quiet startup deadline = %v, want %v", deadline.at, want)
+	}
+
+	backup := filepath.Join(dir, "backup")
+	if err := os.Mkdir(backup, 0700); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Unix(1_000, 0)
+	if err := os.Chtimes(backup, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	deadline.observe(dir, now.Add(time.Second))
+	if want := now.Add(time.Second + idleTimeout); deadline.at != want {
+		t.Fatalf("backup deadline = %v, want %v", deadline.at, want)
+	}
+	stamp = stamp.Add(time.Second)
+	if err := os.Chtimes(backup, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	deadline.observe(dir, now.Add(5*time.Second))
+	deadline.observe(dir, now.Add(7*time.Second))
+	if want := now.Add(5*time.Second + idleTimeout); deadline.at != want {
+		t.Fatalf("backup deadline after progress and stalling = %v, want %v", deadline.at, want)
+	}
+
+	if err := os.Mkdir(filepath.Join(dir, "complete"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	deadline.observe(dir, now.Add(8*time.Second))
+	if want := now.Add(8*time.Second + readyTimeout); deadline.at != want {
+		t.Fatalf("HTTP startup deadline = %v, want %v", deadline.at, want)
+	}
+}
+
+func TestDeskStartupWaitsForHTTPAfterSlowMigration(t *testing.T) {
+	origProbe, origPoll := probeDeskRevisionFn, deskPollInterval
+	t.Cleanup(func() { probeDeskRevisionFn, deskPollInterval = origProbe, origPoll })
+	deskPollInterval = time.Millisecond
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "migrate"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const timeout = 5 * time.Millisecond
+	calls := 0
+	probeDeskRevisionFn = func(ctx context.Context, port int) (int64, int, error) {
+		calls++
+		if calls == 1 {
+			time.Sleep(2 * timeout)
+			return 0, 0, errors.New("starting")
+		}
+		return 123, http.StatusOK, nil
+	}
+	rev, err := waitDeskReadyWithProgress(t.Context(), 8799, nil, dir, timeout)
+	if err != nil || rev != 123 || calls != 2 {
+		t.Fatalf("slow launch: revision=%d, probes=%d, error=%v", rev, calls, err)
+	}
+}
+
+func TestDeskStartupCancellationDuringMigration(t *testing.T) {
+	origProbe := probeDeskRevisionFn
+	t.Cleanup(func() { probeDeskRevisionFn = origProbe })
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "migrate"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	probeDeskRevisionFn = func(ctx context.Context, port int) (int64, int, error) {
+		cancel()
+		return 0, 0, ctx.Err()
+	}
+	if _, err := waitDeskReadyWithProgress(ctx, 8799, nil, dir, time.Second); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled launch: %v", err)
+	}
+}
+
+func TestDeskStartupExitDuringMigration(t *testing.T) {
+	origProbe := probeDeskRevisionFn
+	t.Cleanup(func() { probeDeskRevisionFn = origProbe })
+	dir := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dir, "migrate"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	crash := errors.New("exit status 2")
+	exitCh := make(chan error, 1)
+	probeDeskRevisionFn = func(ctx context.Context, port int) (int64, int, error) {
+		exitCh <- crash
+		return 0, 0, errors.New("connection refused")
+	}
+	if _, err := waitDeskReadyWithProgress(t.Context(), 8799, exitCh, dir, time.Second); !errors.Is(err, crash) {
+		t.Fatalf("failed migration: %v", err)
 	}
 }

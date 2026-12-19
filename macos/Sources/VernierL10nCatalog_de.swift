@@ -212,6 +212,6 @@ extension VernierL10nCatalog {
         "desk.error.exitedTitle": "Eingebetteter vrn-desk beendet (Code {status})",
         "desk.error.exitedDetail": "Prüfe das ausgewählte Repository oder stelle sicher, dass das Datenverzeichnis nicht von einem anderen Vernier-Prozess verwendet wird.",
         "desk.error.timeoutTitle": "Zeitüberschreitung beim Warten auf vrn-desk",
-        "desk.error.timeoutDetail": "Der Server hat innerhalb von 25 Sekunden nicht auf {url} geantwortet. Der gestartete Prozess wurde beendet.",
+        "desk.error.timeoutDetail": "Der Server hat nicht rechtzeitig auf {url} geantwortet. Der gestartete Prozess wurde beendet.",
     ]
 }

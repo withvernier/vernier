@@ -212,7 +212,7 @@ enum VernierL10nCatalog {
         "desk.error.exitedTitle": "Embedded vrn-desk exited (code {status})",
         "desk.error.exitedDetail": "Check the selected repository or make sure the data directory is not used by another Vernier process.",
         "desk.error.timeoutTitle": "Timed out waiting for vrn-desk",
-        "desk.error.timeoutDetail": "The server did not respond on {url} within 25 seconds. The launched process was stopped.",
+        "desk.error.timeoutDetail": "The server took too long to respond on {url}. The launched process was stopped.",
     ]
 
     nonisolated static let ru: [String: String] = [
@@ -426,7 +426,7 @@ enum VernierL10nCatalog {
         "desk.error.exitedTitle": "Встроенный vrn-desk завершился (код {status})",
         "desk.error.exitedDetail": "Проверьте выбранный репозиторий или убедитесь, что каталог данных не занят другим процессом Vernier.",
         "desk.error.timeoutTitle": "Превышено время ожидания запуска vrn-desk",
-        "desk.error.timeoutDetail": "Сервер не ответил на {url} за 25 секунд. Запущенный процесс был остановлен.",
+        "desk.error.timeoutDetail": "Сервер не ответил вовремя на {url}. Запущенный процесс был остановлен.",
     ]
 
     nonisolated static let tables: [String: [String: String]] = [

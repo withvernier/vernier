@@ -4196,55 +4196,55 @@
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Der Server hat innerhalb von 25 Sekunden nicht auf {url} geantwortet. Der gestartete Prozess wurde beendet."
+            "value" : "Der Server hat nicht rechtzeitig auf {url} geantwortet. Der gestartete Prozess wurde beendet."
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "The server did not respond on {url} within 25 seconds. The launched process was stopped."
+            "value" : "The server took too long to respond on {url}. The launched process was stopped."
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "El servidor no respondió en {url} en 25 segundos. El proceso iniciado fue detenido."
+            "value" : "El servidor no respondió a tiempo en {url}. El proceso iniciado fue detenido."
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Le serveur n'a pas répondu sur {url} sous 25 secondes. Le processus lancé a été arrêté."
+            "value" : "Le serveur n'a pas répondu à temps sur {url}. Le processus lancé a été arrêté."
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "サーバーが 25 秒以内に {url} で応答しませんでした。起動したプロセスを停止しました。"
+            "value" : "{url} でサーバーからの応答を待機中にタイムアウトしました。起動したプロセスを停止しました。"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "서버가 25초 내에 {url}에서 응답하지 않았습니다. 실행된 프로세스가 중지되었습니다."
+            "value" : "서버가 {url}에서 제때 응답하지 않았습니다. 실행된 프로세스가 중지되었습니다."
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "O servidor não respondeu em {url} dentro de 25 segundos. O processo iniciado foi encerrado."
+            "value" : "O servidor não respondeu a tempo em {url}. O processo iniciado foi encerrado."
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Сервер не ответил на {url} за 25 секунд. Запущенный процесс был остановлен."
+            "value" : "Сервер не ответил вовремя на {url}. Запущенный процесс был остановлен."
           }
         },
         "zh-CN" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "服务器在 25 秒内未响应 {url}。已停止刚启动的进程。"
+            "value" : "服务器在 {url} 的响应超时。已停止刚启动的进程。"
           }
         }
       }
