@@ -443,6 +443,7 @@ func (a *App) Handler(host string) http.Handler {
 	r.Get("/metrics", a.handlePrometheusMetrics)
 	r.Get("/files/{id}/{name}", a.pdf)
 	r.Get("/api/events", a.handleEvents)
+	r.Get("/api/coordinator/chief/stream", a.handleCoordinatorChiefStream)
 	r.Post("/api/rag/models/pull", a.handleRAGPullModel)
 	mcpH := a.mcpHandler()
 	r.Method(http.MethodPost, "/mcp", mcpH)
@@ -502,7 +503,7 @@ func (a *App) securityMiddleware(host string) func(http.Handler) http.Handler {
 			}
 
 			hasBearer := strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer ")
-			if (r.URL.Path == "/api/events" || isReviewArtifactContentPath(r.URL.Path)) && r.Method == http.MethodGet {
+			if (r.URL.Path == "/api/events" || r.URL.Path == "/api/coordinator/chief/stream" || isReviewArtifactContentPath(r.URL.Path)) && r.Method == http.MethodGet {
 				site := r.Header.Get("Sec-Fetch-Site")
 				if site == "cross-site" || site == "same-site" {
 					writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")

@@ -219,7 +219,7 @@ func (a *App) ResolvePrincipal(r *http.Request, host string) Principal {
 		site := r.Header.Get("Sec-Fetch-Site")
 		if strings.HasPrefix(path, "/api/") {
 			if site == "same-origin" {
-				if path == "/api/events" || path == "/api/coordinator/events" || strings.HasSuffix(path, "/logs/stream") || r.Header.Get("X-VRN-Desk") == "1" {
+				if path == "/api/events" || path == "/api/coordinator/events" || path == "/api/coordinator/chief/stream" || strings.HasSuffix(path, "/logs/stream") || r.Header.Get("X-VRN-Desk") == "1" {
 					return Principal{Role: RoleOperator, ID: "operator:session"}
 				}
 			}

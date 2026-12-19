@@ -25,10 +25,26 @@ type deskChiefEngine struct {
 	turnMu       sync.Mutex
 	executor     coordinator.ChiefExecutor
 	coalescer    *coordinator.EventCoalescer
+	stream       *chiefTurnStreamHub
 	lastIntakeID int64
 	started      bool
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
+}
+
+func (e *deskChiefEngine) streamHub() *chiefTurnStreamHub {
+	e.mu.RLock()
+	hub := e.stream
+	e.mu.RUnlock()
+	if hub != nil {
+		return hub
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.stream == nil {
+		e.stream = newChiefTurnStreamHub()
+	}
+	return e.stream
 }
 
 func (a *App) chiefEngine() *deskChiefEngine {
@@ -60,6 +76,7 @@ func (a *App) StopCoordinatorChief() {
 		if cancel != nil {
 			cancel()
 		}
+		eng.streamHub().CancelTurn(0)
 		eng.coalescer.Stop()
 		eng.wg.Wait()
 	}

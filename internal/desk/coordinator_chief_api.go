@@ -108,6 +108,10 @@ type CoordinatorChiefWakeResponse struct {
 type CoordinatorChiefResetRequest struct {
 	Reason string `json:"reason,omitempty"`
 }
+type CoordinatorChiefCancelTurnResponse struct {
+	Cancelled bool  `json:"cancelled"`
+	TurnID    int64 `json:"turn_id"`
+}
 type CoordinatorCardsListResponse struct {
 	Cards       []CoordinatorActionCardView `json:"cards"`
 	StateDigest string                      `json:"state_digest"`
@@ -144,6 +148,10 @@ type chiefCardDecideInput struct {
 	Body CoordinatorCardDecideRequest
 }
 type chiefCardDecideOutput struct{ Body CoordinatorCardDecideResponse }
+type chiefTurnCancelInput struct {
+	ID int64 `path:"id" doc:"Chief Coordinator turn identifier (0 cancels active turn)"`
+}
+type chiefTurnCancelOutput struct{ Body CoordinatorChiefCancelTurnResponse }
 
 func (a *App) registerCoordinatorChiefAPI(api huma.API, _ *deskCoordinator, errs []int) {
 	eng := a.chiefEngine()
@@ -210,6 +218,17 @@ func (a *App) registerCoordinatorChiefAPI(api huma.API, _ *deskCoordinator, errs
 		}
 		res, err := eng.decideCard(ctx, in.ID, in.Body)
 		return &chiefCardDecideOutput{Body: res}, mapChiefErr(err)
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "post-coordinator-chief-turn-cancel", Method: http.MethodPost, Path: "/api/coordinator/chief/turns/{id}/cancel",
+		Summary: "Cancel an in-flight Chief Coordinator turn (operator-only)",
+		Errors:  errs,
+	}, func(ctx context.Context, in *chiefTurnCancelInput) (*chiefTurnCancelOutput, error) {
+		if err := opOnly(ctx); err != nil {
+			return nil, err
+		}
+		cancelled, activeID := eng.streamHub().CancelTurn(in.ID)
+		return &chiefTurnCancelOutput{Body: CoordinatorChiefCancelTurnResponse{Cancelled: cancelled, TurnID: activeID}}, nil
 	})
 	a.registerCoordinatorChiefHistoryAPI(api, eng, opOnly, errs)
 }
