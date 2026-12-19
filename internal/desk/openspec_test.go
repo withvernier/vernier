@@ -4,10 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"vernier/internal/openspec"
 )
 
@@ -34,8 +34,11 @@ func TestOpenSpecSubmission(t *testing.T) {
 	f.post(t, plan, 200)
 	request := f.Tasks[0].Request
 	original := f.Tasks[0].History[0]
-	if !reflect.DeepEqual(original.OpenSpec, bundle) || original.Spec != bundle.Markdown() {
+	if original.Spec != bundle.Markdown() {
 		t.Fatal("plan did not expose both pinned forms")
+	}
+	if diff := cmp.Diff(bundle, original.OpenSpec); diff != "" {
+		t.Fatalf("pinned OpenSpec (-want +got):\n%s", diff)
 	}
 	for _, sql := range []string{"update desk_openspec set bundle='{}' where request_id=$1", "delete from desk_openspec where request_id=$1"} {
 		if _, err := f.app.db.Exec(t.Context(), sql, request); err == nil {
@@ -93,8 +96,11 @@ func TestOpenSpecSubmission(t *testing.T) {
 	write(delta, changed)
 	f.post(t, cmd, 200)
 	current := f.Tasks[0]
-	if len(current.History) != 2 || current.History[0].OpenSpec != nil || current.History[1].Spec != original.Spec || !reflect.DeepEqual(current.History[1].OpenSpec, bundle) {
+	if len(current.History) != 2 || current.History[0].OpenSpec != nil || current.History[1].Spec != original.Spec {
 		t.Fatal("expected the original bundle only on the plan")
+	}
+	if diff := cmp.Diff(bundle, current.History[1].OpenSpec); diff != "" {
+		t.Fatalf("pinned OpenSpec (-want +got):\n%s", diff)
 	}
 	f.post(t, Command{Action: "approve", ID: current.Parts[0].Request}, 200)
 	plain := plan

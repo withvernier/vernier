@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 type invalidChiefSchemaCase struct {
@@ -407,8 +408,8 @@ func TestChiefTurnOutputStringRationaleNormalization(t *testing.T) {
 			if got == nil {
 				t.Fatalf("expected non-nil rationale slice, got nil")
 			}
-			if !reflect.DeepEqual(got, tc.wantRationale) {
-				t.Fatalf("rationale = %#v, want %#v", got, tc.wantRationale)
+			if diff := cmp.Diff(tc.wantRationale, got); diff != "" {
+				t.Fatalf("rationale (-want +got):\n%s", diff)
 			}
 		})
 	}

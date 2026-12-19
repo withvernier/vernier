@@ -6,9 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func checkoutGit(t *testing.T, dir string, args ...string) string {
@@ -43,8 +44,11 @@ func TestInspectCheckout(t *testing.T) {
 		t.Helper()
 		got, err := inspectCheckout(t.Context(), link, sub)
 		want := object{"root": root, "branch": branch, "head": head, "dirty": dirty, "staged": staged}
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Fatalf("inspectCheckout = %v, %v, want %v", got, err, want)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("checkout (-want +got):\n%s", diff)
 		}
 	}
 	check("main", "", false, false)

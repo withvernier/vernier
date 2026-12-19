@@ -3,10 +3,11 @@ package openspec
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func setupDriftFixture(t *testing.T) (string, Bundle, []PartScope) {
@@ -50,13 +51,13 @@ capabilities: [export-excel]
 	excelDelta := "## ADDED Requirements\n\n### Requirement: Точность Excel\nСистема SHALL округлять суммы в Excel до 2 знаков.\n\n#### Scenario: Итоговая строка\n- **WHEN** формируется отчёт Excel\n- **THEN** итоги округляются до 2 знаков\n"
 
 	files := map[string]string{
-		manifest:                             archBody,
-		"docs/adr/ADR-0001-excel.md":         adrExcel,
-		prefix + "proposal.md":               propBody,
-		prefix + "specs/export-csv/spec.md":  csvDelta,
+		manifest:                              archBody,
+		"docs/adr/ADR-0001-excel.md":          adrExcel,
+		prefix + "proposal.md":                propBody,
+		prefix + "specs/export-csv/spec.md":   csvDelta,
 		prefix + "specs/export-excel/spec.md": excelDelta,
-		prefix + "design.md":                 "# Design\n",
-		prefix + "tasks.md":                  "- [ ] R1 CSV\n- [ ] R2 Excel\n",
+		prefix + "design.md":                  "# Design\n",
+		prefix + "tasks.md":                   "- [ ] R1 CSV\n- [ ] R2 Excel\n",
 	}
 	for rel, body := range files {
 		full := filepath.Join(dir, rel)
@@ -287,8 +288,8 @@ func TestParseBundleMarkdownRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(parsed, bundle) {
-		t.Fatalf("round-trip mismatch:\ngot:  %+v\nwant: %+v", parsed, bundle)
+	if diff := cmp.Diff(bundle, parsed); diff != "" {
+		t.Fatalf("round trip (-want +got):\n%s", diff)
 	}
 
 	// Tampered content must fail SHA-256 verification.

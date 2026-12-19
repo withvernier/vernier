@@ -8,13 +8,13 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"vernier/internal/desk/dbgen"
 )
 
@@ -74,8 +74,8 @@ func TestRunnerPresetHeadlessArgs(t *testing.T) {
 		if bin != tc.wantBin {
 			t.Fatalf("resolveCommand(%q) bin = %q, want %q", tc.preset, bin, tc.wantBin)
 		}
-		if !reflect.DeepEqual(args, tc.wantArgs) {
-			t.Fatalf("resolveCommand(%q) args = %#v, want %#v", tc.preset, args, tc.wantArgs)
+		if diff := cmp.Diff(tc.wantArgs, args); diff != "" {
+			t.Fatalf("resolveCommand(%q) args (-want +got):\n%s", tc.preset, diff)
 		}
 	}
 }

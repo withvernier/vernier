@@ -9,11 +9,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"vernier/internal/openspec"
 )
 
@@ -136,8 +136,11 @@ func (f *mergeFixture) reject(t *testing.T, input map[string]any) {
 	if rec.Code != 400 && rec.Code != 409 {
 		t.Fatalf("expected rejection of %v, HTTP %d: %s", input, rec.Code, rec.Body)
 	}
-	if !reflect.DeepEqual(before, f.snapshot) || refs != f.git("show-ref", "--head") || log != f.git("reflog", "main") {
-		t.Fatalf("rejected merge changed Git or Desk: %v", input)
+	if refs != f.git("show-ref", "--head") || log != f.git("reflog", "main") {
+		t.Fatal("rejected merge changed Git refs or reflog")
+	}
+	if diff := cmp.Diff(before, f.snapshot); diff != "" {
+		t.Fatalf("merge state (-want +got):\n%s", diff)
 	}
 }
 
@@ -199,8 +202,11 @@ func TestMergeAcceptedChain(t *testing.T) {
 	if f.Rev != input["rev"].(int64)+1 {
 		t.Fatalf("expected one revision for both proofs, got %d after %v", f.Rev, input["rev"])
 	}
-	if !reflect.DeepEqual(before, work()) || git("ls-tree", "--name-only", "main") != "" {
-		t.Fatal("merge changed the checkout or included local edits")
+	if git("ls-tree", "--name-only", "main") != "" {
+		t.Fatal("merge included local edits")
+	}
+	if diff := cmp.Diff(before, work()); diff != "" {
+		t.Fatalf("checkout (-want +got):\n%s", diff)
 	}
 	if len(f.Tasks) != 2 {
 		t.Fatal(f.Tasks)

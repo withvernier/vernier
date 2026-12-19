@@ -6,10 +6,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func (f *mergeFixture) preflight(t *testing.T, in writeRequest, want int) bool {
@@ -30,8 +31,8 @@ func (f *mergeFixture) preflight(t *testing.T, in writeRequest, want int) bool {
 		t.Fatalf("%s HTTP %d want %d: %s", in.Part, rec.Code, want, rec.Body)
 	}
 	f.read(t)
-	if !reflect.DeepEqual(before, f.snapshot) {
-		t.Fatal("preflight changed desk state")
+	if diff := cmp.Diff(before, f.snapshot); diff != "" {
+		t.Fatalf("preflight state (-want +got):\n%s", diff)
 	}
 	var result struct {
 		Allowed  bool

@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 type inboxPageResponse struct {
@@ -57,8 +59,11 @@ func TestInboxSummaryAndPagesMatchFullDelivery(t *testing.T) {
 	full, _ := inboxTestRead(t, "inbox", "-consumer", "full")
 	page, _ := inboxTestRead(t, "inbox", "-consumer", "paged", "-page-size", "97")
 	got, last := collectInboxPages(t, page, "paged")
-	if !reflect.DeepEqual(got, full.Changes) || len(got) != 1004 {
+	if len(got) != 1004 {
 		t.Fatalf("pages returned %d events, full returned %d", len(got), len(full.Changes))
+	}
+	if diff := cmp.Diff(full.Changes, got); diff != "" {
+		t.Fatalf("changes (-want +got):\n%s", diff)
 	}
 	inboxTestRead(t, "ack", "-consumer", "paged", "-cursor", last.Cursor)
 	empty, _ := inboxTestRead(t, "inbox", "-consumer", "paged")
@@ -84,6 +89,7 @@ func TestInboxPagesKeepArrivalsUnreadAcrossRestart(t *testing.T) {
 	// Each read uses RunAgent with a fresh CLI instance and the same on-disk position.
 	second, _ := inboxTestRead(t, "inbox", "-consumer", "worker", "-page", first.NextPage)
 	retry, _ := inboxTestRead(t, "inbox", "-consumer", "worker", "-page", first.NextPage)
+	// Include inboxDecision.when and compare its full time.Time representation.
 	if !reflect.DeepEqual(retry, second) || second.Rev != first.Rev || second.Total != first.Total {
 		t.Fatalf("replayed continuation changed snapshot: first %+v, second %+v, retry %+v", first, second, retry)
 	}
@@ -281,8 +287,11 @@ func TestInboxPreservesIntermediateDecisionsAcrossSummaryAndPages(t *testing.T) 
 	if len(full.Changes) != 2 || full.Changes[0]["decision"] != "return" || full.Changes[1]["decision"] != "approve" {
 		t.Fatalf("full inbox collapsed intermediate decision: %+v", full.Changes)
 	}
-	if repeatFull.Cursor != full.Cursor || !reflect.DeepEqual(repeatFull.Changes, full.Changes) {
-		t.Fatalf("repeated delivery duplicated decision: full=%+v repeat=%+v", full, repeatFull)
+	if repeatFull.Cursor != full.Cursor {
+		t.Fatal("repeated delivery changed cursor")
+	}
+	if diff := cmp.Diff(full.Changes, repeatFull.Changes); diff != "" {
+		t.Fatalf("changes (-want +got):\n%s", diff)
 	}
 
 	// Paginated read matches full sequence while keeping new arrivals unread.
@@ -293,8 +302,8 @@ func TestInboxPreservesIntermediateDecisionsAcrossSummaryAndPages(t *testing.T) 
 	s3.Data.Letters = []letter{inboxTestLetter(12)}
 	fixture.snapshot.Store(&s3)
 	got, last := collectInboxPages(t, page1, "worker")
-	if !reflect.DeepEqual(got, full.Changes) {
-		t.Fatalf("paged events %+v != full %+v", got, full.Changes)
+	if diff := cmp.Diff(full.Changes, got); diff != "" {
+		t.Fatalf("changes (-want +got):\n%s", diff)
 	}
 	if _, err := runInboxTestCLI(t, "ack", "-consumer", "worker", "-cursor", first.Cursor); err == nil {
 		t.Fatal("ack accepted superseded cursor from first decision")

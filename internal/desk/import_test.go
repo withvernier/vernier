@@ -8,9 +8,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func emlFixture(id, headers, body string) string {
@@ -81,8 +82,11 @@ func TestImportMail(t *testing.T) {
 		t.Fatalf("first import: %d %v", n, err)
 	}
 	c.read(t)
-	if c.Rev != before.Rev+1 || len(c.Letters) != len(before.Letters)+3 || !reflect.DeepEqual(before.Tasks, c.Tasks) {
+	if c.Rev != before.Rev+1 || len(c.Letters) != len(before.Letters)+3 {
 		t.Fatal("unexpected state after import")
+	}
+	if diff := cmp.Diff(before.Tasks, c.Tasks); diff != "" {
+		t.Fatalf("import state (-want +got):\n%s", diff)
 	}
 	for i, id := range []string{"end", "mid", "start"} {
 		l := c.Letters[i]
@@ -109,8 +113,8 @@ func TestImportMail(t *testing.T) {
 		t.Fatalf("duplicate import %d: %v", n, err)
 	}
 	c.read(t)
-	if !reflect.DeepEqual(snapshot1, c.snapshot) {
-		t.Fatal("duplicate import mutated state")
+	if diff := cmp.Diff(snapshot1, c.snapshot); diff != "" {
+		t.Fatalf("import state (-want +got):\n%s", diff)
 	}
 	writeImportFixture(t, dir, "broken.eml", "private text")
 	writeImportFixture(t, dir, "cycle1.eml", emlFixture("x", "In-Reply-To: <y@mail.test>\r\n", "x"))
@@ -134,8 +138,8 @@ func TestImportMail(t *testing.T) {
 	}
 	snapshot2 := c.snapshot
 	c.read(t)
-	if !reflect.DeepEqual(snapshot2, c.snapshot) {
-		t.Fatal("no new mail but state changed")
+	if diff := cmp.Diff(snapshot2, c.snapshot); diff != "" {
+		t.Fatalf("import state (-want +got):\n%s", diff)
 	}
 	assertImportRollbackDeduplicationAndQuarantine(t, a, &c, snapshot2)
 }
@@ -160,8 +164,8 @@ func assertImportRollbackDeduplicationAndQuarantine(t *testing.T, a *App, c *cli
 		t.Fatalf("failed transaction: %d %v", n, err)
 	}
 	c.read(t)
-	if !reflect.DeepEqual(snapshot2, c.snapshot) {
-		t.Fatal("partial transaction persisted")
+	if diff := cmp.Diff(snapshot2, c.snapshot); diff != "" {
+		t.Fatalf("import state (-want +got):\n%s", diff)
 	}
 	if _, err := a.db.Exec(t.Context(), "alter table letter drop constraint reject_second"); err != nil {
 		t.Fatal(err)

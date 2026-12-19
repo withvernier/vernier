@@ -2,9 +2,10 @@ package contextdelta
 
 import (
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 type object map[string]any
@@ -26,13 +27,13 @@ func TestDeltaCursorV2Compatibility(t *testing.T) {
 	s.Apply(full, "project/task", "")
 	want := object{"next": "inspect", "mode": "full", "cursor": token, "work": s.Work, "git": s.Git,
 		"materials": s.Materials, "mail": object{"messages": s.Letters, "total": 1, "omitted": 0}}
-	if !reflect.DeepEqual(full, want) {
-		t.Fatalf("full response = %#v", full)
+	if diff := cmp.Diff(want, full); diff != "" {
+		t.Fatalf("full response (-want +got):\n%s", diff)
 	}
 	delta := object{"next": "inspect"}
 	s.Apply(delta, "project/task", token)
-	if !reflect.DeepEqual(delta, object{"next": "inspect", "mode": "delta", "cursor": token}) {
-		t.Fatalf("unchanged delta = %#v", delta)
+	if diff := cmp.Diff(object{"next": "inspect", "mode": "delta", "cursor": token}, delta); diff != "" {
+		t.Fatalf("unchanged delta (-want +got):\n%s", diff)
 	}
 }
 
@@ -47,11 +48,17 @@ func TestDeltaFilesAndSections(t *testing.T) {
 	out := object{}
 	s.Apply(out, "task", full["cursor"].(string))
 	git, _ := out["git"].(object)
-	if out["mode"] != "delta" || git["verified"] != true || !reflect.DeepEqual(git["changed_files"], []string{"a", "b", "z"}) || len(s.Git) != 1 {
+	if out["mode"] != "delta" || git["verified"] != true || len(s.Git) != 1 {
 		t.Fatalf("file delta = %v, input = %v", git, s.Git)
 	}
-	if !reflect.DeepEqual(out["materials"], s.Materials) || !reflect.DeepEqual(out["mail"], object{"messages": s.Letters[1:], "total": 2, "omitted": 0}) {
-		t.Fatalf("section delta = %v", out)
+	if diff := cmp.Diff([]string{"a", "b", "z"}, git["changed_files"]); diff != "" {
+		t.Fatalf("changed files (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(s.Materials, out["materials"]); diff != "" {
+		t.Fatalf("materials (-want +got):\n%s", diff)
+	}
+	if diff := cmp.Diff(object{"messages": s.Letters[1:], "total": 2, "omitted": 0}, out["mail"]); diff != "" {
+		t.Fatalf("mail (-want +got):\n%s", diff)
 	}
 	s.FileScope = "other"
 	other := object{}

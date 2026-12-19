@@ -4,9 +4,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"vernier/internal/gitcheck"
 )
 
@@ -59,8 +59,8 @@ func reject(t *testing.T, file string, c change, approved bool) {
 	if err := confirm(t.Context(), file, c, approved); err == nil {
 		t.Fatal("unexpected confirmation")
 	}
-	if !reflect.DeepEqual(before, load(t, file)) {
-		t.Fatal("rejection changed registry")
+	if diff := cmp.Diff(before, load(t, file)); diff != "" {
+		t.Fatalf("registry (-want +got):\n%s", diff)
 	}
 }
 
@@ -93,9 +93,14 @@ func TestRelocationAndRollback(t *testing.T) {
 		if p.Current != c.After || p.Write || p.Merge || p.Epoch != i+2 {
 			t.Fatal("wrong binding or retained rights")
 		}
-		if len(after.Projects) != 2 || !reflect.DeepEqual(p.Journal, original.Projects["north"].Journal) ||
-			!reflect.DeepEqual(after.Projects["south"], original.Projects["south"]) {
+		if len(after.Projects) != 2 {
 			t.Fatal("project history mismatch")
+		}
+		if diff := cmp.Diff(original.Projects["north"].Journal, p.Journal); diff != "" {
+			t.Fatalf("north journal (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff(original.Projects["south"], after.Projects["south"]); diff != "" {
+			t.Fatalf("south project (-want +got):\n%s", diff)
 		}
 		keys = append(keys, p.Current.Key)
 		for _, key := range keys {

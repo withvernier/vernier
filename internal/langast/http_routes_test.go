@@ -2,8 +2,9 @@ package langast
 
 import (
 	"os"
-	"reflect"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestHTTPCalls(t *testing.T) {
@@ -28,8 +29,11 @@ func TestHTTPCalls(t *testing.T) {
 	if err != nil || len(calls) != 7 || cov.IndexedFiles != 1 {
 		t.Fatalf("%v %+v %+v", err, cov, calls)
 	}
-	if !reflect.DeepEqual(calls[0].Handler, &HTTPSource{File: "app.ts", Line: 3, Symbol: "count", Response: "Promise<Count>"}) || calls[0].Source.Response != "Count" {
-		t.Errorf("%+v %+v", calls[0], calls[0].Handler)
+	if calls[0].Source.Response != "Count" {
+		t.Errorf("response = %q, want Count", calls[0].Source.Response)
+	}
+	if diff := cmp.Diff(&HTTPSource{File: "app.ts", Line: 3, Symbol: "count", Response: "Promise<Count>"}, calls[0].Handler); diff != "" {
+		t.Errorf("handler (-want +got):\n%s", diff)
 	}
 	if calls[1].Method != "POST" || calls[1].Handler.Response != "Promise<Item>" || calls[2].Path != "/items/:param" || calls[3].Source.Response != "Item" || calls[4].Path != "" || calls[5].Path != "" || calls[6].Method != "" {
 		t.Errorf("%+v %+v", calls, calls[1].Handler)

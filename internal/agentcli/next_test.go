@@ -4,10 +4,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestNextEmitsStackBaseAndPlanPathDrift(t *testing.T) {
@@ -98,8 +99,11 @@ func TestNextShowsLiveMergeCheckWarnings(t *testing.T) {
 	}
 	task := snapshot.Data.Tasks[0]
 	out, err := local(8791).projectNext(snapshot, task, nil)
-	if err != nil || out["next"] != "wait_plan" || !reflect.DeepEqual(out["warnings"], task.MergeCheckWarnings) {
+	if err != nil || out["next"] != "wait_plan" {
 		t.Fatalf("next: %+v, %v", out, err)
+	}
+	if diff := cmp.Diff(task.MergeCheckWarnings, out["warnings"]); diff != "" {
+		t.Fatalf("warnings (-want +got):\n%s", diff)
 	}
 	task.MergeCheckWarnings = nil
 	out, err = local(8791).projectNext(snapshot, task, nil)
@@ -195,9 +199,14 @@ func TestNextResultPriorityAndPublicHandoffQuestions(t *testing.T) {
 			continue
 		}
 		link := c.link("msg", q.ID)
-		if n["next"] != "review_questions" || !reflect.DeepEqual(n["questions"], []object{{"letter": q.ID, "url": link}}) ||
-			!reflect.DeepEqual(qs, []object{{"letter": q.ID, "url": link, "title": q.Title}}) {
-			t.Fatal(n, qs)
+		if n["next"] != "review_questions" {
+			t.Fatalf("next = %v, want review_questions", n["next"])
+		}
+		if diff := cmp.Diff([]object{{"letter": q.ID, "url": link}}, n["questions"]); diff != "" {
+			t.Fatalf("questions (-want +got):\n%s", diff)
+		}
+		if diff := cmp.Diff([]object{{"letter": q.ID, "url": link, "title": q.Title}}, qs); diff != "" {
+			t.Fatalf("questions with titles (-want +got):\n%s", diff)
 		}
 	}
 }

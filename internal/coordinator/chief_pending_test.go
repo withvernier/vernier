@@ -1,8 +1,9 @@
 package coordinator
 
 import (
-	"reflect"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestChiefPendingSelectionAndOrder(t *testing.T) {
@@ -42,8 +43,8 @@ func TestChiefPendingSelectionAndOrder(t *testing.T) {
 		{Gate: "A2", Kind: "submit", RequestID: 22, TaskKey: "VRN-42", PartKey: "R1", Title: "Task", RiskTier: "high", SHA: "abc", Integrity: "trusted"},
 		{Gate: "A4", SHA: "a"}, {Gate: "A4", SHA: "z"},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("pending decisions = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("pending decisions (-want +got):\n%s", diff)
 	}
 }
 

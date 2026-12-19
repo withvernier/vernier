@@ -10,12 +10,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/go-cmp/cmp"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -163,8 +163,8 @@ func TestDeskPostgres(t *testing.T) {
 	a = start()
 	c.handler = a.Handler(testHost)
 	c.read(t)
-	if !reflect.DeepEqual(before, c.snapshot) {
-		t.Fatal("state changed across restart")
+	if diff := cmp.Diff(before, c.snapshot); diff != "" {
+		t.Fatalf("state after restart (-want +got):\n%s", diff)
 	}
 }
 

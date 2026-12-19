@@ -2,7 +2,6 @@ package hook
 
 import (
 	"fmt"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -98,13 +97,7 @@ func TestTokenizeShellSyntaxSecurityEdges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("TokenizeShell error: %v", err)
 		}
-		found := false
-		for _, c := range cmds {
-			if reflect.DeepEqual(c.Args, []string{"cat", ".env"}) {
-				found = true
-			}
-		}
-		if !found {
+		if !containsEnvRead(cmds) {
 			t.Fatalf("expected inner cat .env from C-style for loop, got %+v", cmds)
 		}
 	})
@@ -114,13 +107,7 @@ func TestTokenizeShellSyntaxSecurityEdges(t *testing.T) {
 		if err != nil {
 			t.Fatalf("TokenizeShell error: %v", err)
 		}
-		found := false
-		for _, c := range cmds {
-			if reflect.DeepEqual(c.Args, []string{"cat", ".env"}) {
-				found = true
-			}
-		}
-		if !found {
+		if !containsEnvRead(cmds) {
 			t.Fatalf("expected inner cat .env from array element index, got %+v", cmds)
 		}
 	})
