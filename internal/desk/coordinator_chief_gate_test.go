@@ -1,0 +1,31 @@
+package desk
+
+import "testing"
+
+func TestChiefPendingControlLevels(t *testing.T) {
+	e := &deskChiefEngine{}
+	raw := []byte(`{"letters":[{"id":1,"status":"pending"},{"id":2,"critical":{}}],"tasks":[{"history":[{"id":3}]}]}`)
+	for _, tc := range []struct {
+		level  string
+		a1, a2 bool
+	}{
+		{ControlLevelA0, false, false},
+		{ControlLevelA1, true, false},
+		{ControlLevelA2, true, true},
+		{ControlLevelA4, true, true},
+		{"a3", false, false},
+		{"unknown", false, false},
+	} {
+		got := e.loadPendingDecisionsForPacket(t.Context(), raw, tc.level)
+		if len(got) != 3 || got[0].Gate != "A3" || got[0].Delegable ||
+			got[1].Gate != "A1" || got[1].Delegable != tc.a1 ||
+			got[2].Gate != "A2" || got[2].Delegable != tc.a2 {
+			t.Errorf("control level %q: %+v", tc.level, got)
+		}
+	}
+	for _, invalid := range []string{"", "{", `{"tasks":true}`} {
+		if got := e.loadPendingDecisionsForPacket(t.Context(), []byte(invalid), ControlLevelA4); got != nil {
+			t.Errorf("malformed snapshot %q: %+v", invalid, got)
+		}
+	}
+}
