@@ -3,7 +3,8 @@ package desk
 import (
 	"encoding/json"
 	"net/http"
-	"time"
+
+	deskruntime "vernier/internal/desk/runtime"
 )
 
 type pairStartRequest struct {
@@ -66,39 +67,14 @@ type pairAbortResponse struct {
 	Status  string `json:"status"`
 }
 
-type waveWorkerSpec struct {
-	Holder       string   `json:"holder"`
-	Root         string   `json:"root"`
-	Branch       string   `json:"branch"`
-	BaseSHA      string   `json:"base_sha"`
-	AllowedPaths []string `json:"allowed_paths"`
-	Role         string   `json:"role,omitempty"`
-}
+type waveWorkerSpec = deskruntime.WaveWorkerSpec
 
 type waveSpawnRequest struct {
 	ParentRunID int64            `json:"parent_run_id"`
 	Workers     []waveWorkerSpec `json:"workers"`
 }
 
-type waveWorkerInfo struct {
-	RunID           int64      `json:"run_id"`
-	ParentRunID     int64      `json:"parent_run_id"`
-	WaveID          string     `json:"wave_id"`
-	SessionMode     string     `json:"session_mode"`
-	Holder          string     `json:"holder"`
-	Root            string     `json:"root"`
-	Branch          string     `json:"branch"`
-	BaseSHA         string     `json:"base_sha"`
-	AllowedPaths    []string   `json:"allowed_paths"`
-	Tainted         bool       `json:"tainted"`
-	TaintSource     string     `json:"taint_source,omitempty"`
-	TaintedAt       *time.Time `json:"tainted_at,omitempty"`
-	TaintEndorsedAt *time.Time `json:"taint_endorsed_at,omitempty"`
-	TaintEndorsedBy string     `json:"taint_endorsed_by,omitempty"`
-	Outcome         string     `json:"outcome,omitempty"`
-	StartedAt       time.Time  `json:"started_at"`
-	EndedAt         *time.Time `json:"ended_at,omitempty"`
-}
+type waveWorkerInfo = deskruntime.WaveWorkerInfo
 
 type waveSpawnResponse struct {
 	Rev         int64            `json:"rev"`
@@ -110,25 +86,7 @@ type waveSpawnResponse struct {
 	Workers     []waveWorkerInfo `json:"workers"`
 }
 
-type waveTaintEntry struct {
-	RunID       int64      `json:"run_id"`
-	SessionMode string     `json:"session_mode"`
-	TaintSource string     `json:"taint_source"`
-	TaintedAt   *time.Time `json:"tainted_at,omitempty"`
-}
-
-type waveStatusResponse struct {
-	WaveID         string           `json:"wave_id"`
-	ParentRunID    int64            `json:"parent_run_id"`
-	TaskID         string           `json:"task_id"`
-	TaskKey        string           `json:"task_key"`
-	Part           string           `json:"part"`
-	Status         string           `json:"status"`
-	ParentTainted  bool             `json:"parent_tainted"`
-	LineageTainted bool             `json:"lineage_tainted"`
-	TaintedRuns    []waveTaintEntry `json:"tainted_runs"`
-	Workers        []waveWorkerInfo `json:"workers"`
-}
+type waveStatusResponse = deskruntime.WaveStatusResponse
 
 func decodeJSONRequest(r *http.Request, dst any) error {
 	dec := json.NewDecoder(r.Body)
