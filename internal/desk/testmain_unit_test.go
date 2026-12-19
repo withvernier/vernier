@@ -30,7 +30,13 @@ var defaultSharedPG = &lazySharedPG{
 	start: func() (*sharedPGCluster, error) {
 		cluster, err := startSharedPGCluster()
 		if err == nil && cluster != nil {
+			if err := os.Setenv("VRN_PG_BIN", cluster.ShimBin()); err != nil {
+				cluster.Close()
+				return nil, err
+			}
+			cluster.Prewarm()
 			sharedPG = cluster
+			watchSharedPGSignals()
 		}
 		return cluster, err
 	},
@@ -145,10 +151,11 @@ func TestSharedPGPoolConfig(t *testing.T) {
 		t.Fatalf("sharedPGDropWorkers = %d, want >= 1", sharedPGDropWorkers)
 	}
 	if sharedPG != nil {
-		if got := cap(sharedPG.readyProjDBs); got != sharedPGReadyProjDBBuf {
+		ready, drops := sharedPG.Capacities()
+		if got := ready; got != sharedPGReadyProjDBBuf {
 			t.Fatalf("cap(sharedPG.readyProjDBs) = %d, want %d", got, sharedPGReadyProjDBBuf)
 		}
-		if got := cap(sharedPG.dropCh); got != sharedPGDropChBuf {
+		if got := drops; got != sharedPGDropChBuf {
 			t.Fatalf("cap(sharedPG.dropCh) = %d, want %d", got, sharedPGDropChBuf)
 		}
 	}

@@ -451,7 +451,7 @@ func TestPGOpenDemoWithoutPGCtlInPathPreservesSystemPG17(t *testing.T) {
 	}
 	realBin := origRes.BinDir
 	if sharedPG != nil {
-		realBin = sharedPG.realBin
+		realBin = sharedPG.BinDir()
 	}
 
 	// Expose only git. On Linux /bin may also expose pg_config via /usr/bin.

@@ -23,7 +23,7 @@ func TestSharedPGClusterForegroundPGIDAndTemplates(t *testing.T) {
 	if err != nil {
 		t.Fatalf("getpgid(self): %v", err)
 	}
-	pgPGID, err := syscall.Getpgid(sharedPG.cmd.Process.Pid)
+	pgPGID, err := syscall.Getpgid(sharedPG.PID())
 	if err != nil {
 		t.Fatalf("getpgid(postgres): %v", err)
 	}
@@ -31,7 +31,7 @@ func TestSharedPGClusterForegroundPGIDAndTemplates(t *testing.T) {
 		t.Fatalf("shared postgres PGID=%d differs from test binary PGID=%d (must stay foreground without setsid)", pgPGID, selfPGID)
 	}
 
-	conn, err := sharedPG.connectAdmin(t.Context())
+	conn, err := sharedPG.ConnectAdmin(t.Context())
 	if err != nil {
 		t.Fatalf("connect admin: %v", err)
 	}
@@ -119,7 +119,7 @@ func TestSharedPGTemplateIsolationAndCleanup(t *testing.T) {
 		poolName, _ = createSharedTestDB(t, testPGTemplateProj)
 		droppedDB = poolName
 	})
-	conn, err := sharedPG.connectAdmin(t.Context())
+	conn, err := sharedPG.ConnectAdmin(t.Context())
 	if err != nil {
 		t.Fatalf("connect admin: %v", err)
 	}
