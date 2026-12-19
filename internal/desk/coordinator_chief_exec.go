@@ -67,10 +67,14 @@ type planProposalPayload struct {
 
 // isCardActionExecutable reports whether accepting a card triggers a concrete A1-A4 desk or Contour 3 action.
 func isCardActionExecutable(kind string, proposedAction json.RawMessage) bool {
+	k := strings.ToLower(strings.TrimSpace(kind))
+	if k == coordinator.CardKindHarnessImprovement {
+		return isHarnessImprovementExecutable(k, proposedAction)
+	}
 	if len(strings.TrimSpace(string(proposedAction))) == 0 {
 		return false
 	}
-	switch strings.ToLower(strings.TrimSpace(kind)) {
+	switch k {
 	case coordinator.CardKindDispatchBatch:
 		var req dispatchBatchPayload
 		return json.Unmarshal(proposedAction, &req) == nil &&
@@ -99,16 +103,9 @@ func isCardActionExecutable(kind string, proposedAction json.RawMessage) bool {
 		if json.Unmarshal(proposedAction, &req) != nil {
 			return false
 		}
-		switch strings.ToLower(strings.TrimSpace(req.Action)) {
-		case "link_task", "link":
-			return strings.TrimSpace(req.TaskKey) != "" || hasIntakeRef(req)
-		case "dismiss":
-			return hasIntakeRef(req)
-		case "create_proposal", "promote":
-			return true
-		default:
-			return false
-		}
+		act := strings.ToLower(strings.TrimSpace(req.Action))
+		return ((act == "link_task" || act == "link") && (strings.TrimSpace(req.TaskKey) != "" || hasIntakeRef(req))) ||
+			(act == "dismiss" && hasIntakeRef(req)) || act == "create_proposal" || act == "promote"
 	case coordinator.CardKindPlanProposal:
 		var req planProposalPayload
 		if json.Unmarshal(proposedAction, &req) != nil {
@@ -116,16 +113,10 @@ func isCardActionExecutable(kind string, proposedAction json.RawMessage) bool {
 		}
 		hasRows := hasValidCriteriaRows(req.Rows)
 		hasText := strings.TrimSpace(req.Title) != "" && strings.TrimSpace(req.Body) != ""
-		switch strings.ToLower(strings.TrimSpace(req.Action)) {
-		case "plan":
-			return hasRows
-		case "receive", "create_proposal":
-			return hasText || strings.TrimSpace(req.Title) != "" || hasRows
-		case "":
-			return (hasRows && strings.TrimSpace(req.TaskKey) != "") || hasText
-		default:
-			return false
-		}
+		act := strings.ToLower(strings.TrimSpace(req.Action))
+		return (act == "plan" && hasRows) ||
+			((act == "receive" || act == "create_proposal") && (hasText || strings.TrimSpace(req.Title) != "" || hasRows)) ||
+			(act == "" && ((hasRows && strings.TrimSpace(req.TaskKey) != "") || hasText))
 	case coordinator.CardKindGateDecision:
 		return isGateDecisionExecutable(proposedAction)
 	default:
@@ -170,6 +161,8 @@ func (e *deskChiefEngine) executeCardContour3(ctx context.Context, q *dbgen.Quer
 		return e.routeTriageIntakeContour3(ctx, q, card, payload)
 	case coordinator.CardKindPlanProposal:
 		return e.routePlanProposalContour3(ctx, q, card, payload)
+	case coordinator.CardKindHarnessImprovement:
+		return e.routeHarnessImprovementContour3(ctx, q, card, payload)
 	case coordinator.CardKindGateDecision:
 		return e.routeGateDecisionContour3(ctx, q, card, payload)
 	default:
@@ -501,7 +494,8 @@ func (e *deskChiefEngine) routePlanProposalContour3(ctx context.Context, q *dbge
 		return nil, fmt.Sprintf("создан запрос на утверждение плана A2 #%d для задачи %s", res.Request, taskRef), nil
 	}
 	if action == "receive" || action == "create_proposal" || (action == "" && hasText) {
-		title, body := firstNonEmptyTrimmed(req.Title, card.Title), firstNonEmptyTrimmed(req.Body, card.Summary)
+		title := firstNonEmptyTrimmed(req.Title, card.Title)
+		body := firstNonEmptyTrimmed(req.Body, card.Summary, joinCardRationale(card.Rationale))
 		if title == "" || body == "" {
 			return nil, "", problem("Для plan_proposal (A1) укажите title и body")
 		}
@@ -575,6 +569,14 @@ func ensureStandaloneProposalBody(title, body, origin string) string {
 		return fmt.Sprintf("Discovered-From: %s\n\n%s", origin, body)
 	}
 	return body
+}
+
+func joinCardRationale(raw []byte) string {
+	var lines []string
+	if len(raw) == 0 || json.Unmarshal(raw, &lines) != nil {
+		return ""
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
 func firstNonEmptyTrimmed(vals ...string) string {

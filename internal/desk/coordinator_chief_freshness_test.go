@@ -250,7 +250,7 @@ func TestCoordinatorChiefCardFreshnessFailsClosedOnBreakerPausedAndMismatch(t *t
 		t.Fatalf("mismatched expected_state_digest must not expire card, got status=%q", row.Status)
 	}
 
-	// 2. FailFastBreaker tripping -> 409 + card marked expired.
+	// 2. FailFastBreaker tripping -> blocks worker-dispatching cards (409 + expired), allows non-dispatch cards.
 	cardBreakerDispatch := wakeSingleChiefCard(t, f, coordinator.ActionCardDraft{
 		Kind: coordinator.CardKindDispatchBatch, Priority: 1, RiskLevel: coordinator.RiskMedium,
 		DedupeKey: "safety:breaker:dispatch", TaskKey: taskA, PartKey: "R1", Title: "Breaker dispatch",
@@ -265,24 +265,54 @@ func TestCoordinatorChiefCardFreshnessFailsClosedOnBreakerPausedAndMismatch(t *t
 		t.Fatalf("trip breaker: %v", err)
 	}
 	assertDecideConflictExpired(t, f, q, cardBreakerDispatch, coordinator.CardStatusExpired)
-	assertDecideConflictExpired(t, f, q, cardBreakerPlan, coordinator.CardStatusExpired)
+	planRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardBreakerPlan.ID), CoordinatorCardDecideRequest{
+		Decision: "accept", ExpectedStateDigest: cardBreakerPlan.StateDigest,
+	})
+	if planRec.Code != http.StatusOK {
+		t.Fatalf("non-dispatch plan_proposal must succeed while breaker tripped, got %d %s", planRec.Code, planRec.Body.String())
+	}
 
-	// 3. Manual mode=paused -> 409 + card marked expired.
+	// 3. Manual mode=paused -> blocks dispatch_batch and recovery retry/resume (409 + expired), allows non-dispatch cards.
 	cur, _ := q.CoordinatorGetSettings(t.Context())
 	_, _ = q.CoordinatorUpdateSettings(t.Context(), dbgen.CoordinatorUpdateSettingsParams{
 		Mode: coordinator.ModeSuggest, MaxParallel: cur.MaxParallel, WaveBudget: cur.WaveBudget,
 		DefaultProfile: cur.DefaultProfile, PauseReason: "", PausedByBreaker: false,
 	})
-	cardPaused := wakeSingleChiefCard(t, f, coordinator.ActionCardDraft{
+	cardPausedDispatch := wakeSingleChiefCard(t, f, coordinator.ActionCardDraft{
+		Kind: coordinator.CardKindDispatchBatch, Priority: 1, RiskLevel: coordinator.RiskMedium,
+		DedupeKey: "safety:paused:dispatch", TaskKey: taskA, PartKey: "R1", Title: "Paused dispatch",
+		Rationale: []string{taskA}, ProposedAction: dispatchPayload,
+	})
+	cardPausedRetry := wakeSingleChiefCard(t, f, coordinator.ActionCardDraft{
+		Kind: coordinator.CardKindRecoveryAction, Priority: 1, RiskLevel: coordinator.RiskMedium,
+		DedupeKey: "safety:paused:retry", TaskKey: taskA, PartKey: "R1", Title: "Paused retry",
+		Rationale:      []string{taskA},
+		ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"retry","dispatch_id":%d}`, st.Dispatches[0].ID)),
+	})
+	cardPausedResume := wakeSingleChiefCard(t, f, coordinator.ActionCardDraft{
+		Kind: coordinator.CardKindRecoveryAction, Priority: 1, RiskLevel: coordinator.RiskMedium,
+		DedupeKey: "safety:paused:resume", TaskKey: taskA, PartKey: "R1", Title: "Paused resume",
+		Rationale:      []string{taskA},
+		ProposedAction: json.RawMessage(fmt.Sprintf(`{"action":"resume","dispatch_id":%d}`, st.Dispatches[0].ID)),
+	})
+	cardPausedUnblock := wakeSingleChiefCard(t, f, coordinator.ActionCardDraft{
 		Kind: coordinator.CardKindUnblockConflict, Priority: 1, RiskLevel: coordinator.RiskMedium,
-		DedupeKey: "safety:paused", TaskKey: taskA, Title: "Paused unblock",
+		DedupeKey: "safety:paused:unblock", TaskKey: taskA, Title: "Paused unblock",
 		Rationale: []string{taskA}, ProposedAction: json.RawMessage(`{"action":"narrow"}`),
 	})
 	_, _ = q.CoordinatorUpdateSettings(t.Context(), dbgen.CoordinatorUpdateSettingsParams{
 		Mode: coordinator.ModePaused, MaxParallel: cur.MaxParallel, WaveBudget: cur.WaveBudget,
 		DefaultProfile: cur.DefaultProfile, PauseReason: "manual pause", PausedByBreaker: false,
 	})
-	assertDecideConflictExpired(t, f, q, cardPaused, coordinator.CardStatusExpired)
+	assertDecideConflictExpired(t, f, q, cardPausedDispatch, coordinator.CardStatusExpired)
+	assertDecideConflictExpired(t, f, q, cardPausedRetry, coordinator.CardStatusExpired)
+	assertDecideConflictExpired(t, f, q, cardPausedResume, coordinator.CardStatusExpired)
+	unblockRec := f.doOperator(t, http.MethodPost, fmt.Sprintf("/api/coordinator/cards/%d/decide", cardPausedUnblock.ID), CoordinatorCardDecideRequest{
+		Decision: "accept", ExpectedStateDigest: cardPausedUnblock.StateDigest,
+	})
+	if unblockRec.Code != http.StatusOK {
+		t.Fatalf("non-dispatch unblock_conflict must succeed while paused, got %d %s", unblockRec.Code, unblockRec.Body.String())
+	}
 	if f.sup.startedCount() != 0 {
 		t.Fatalf("no workers should start under safety conflicts, got %d", f.sup.startedCount())
 	}
@@ -422,4 +452,83 @@ func TestCoordinatorChiefCardFreshnessCardScopedDispatchAndRecovery(t *testing.T
 		ProposedAction: json.RawMessage(`{"action":"reset_breaker"}`),
 	})
 	assertDecideConflictExpired(t, f, q, staleResetCard, coordinator.CardStatusExpired)
+}
+
+func TestCoordinatorChiefBuildStateSnapshotMergesManualActiveRuns(t *testing.T) {
+	f := newChiefFixture(t)
+	q := dbgen.New(f.app.db)
+	taskCoordID := f.createApprovedTask(t, "P1 · Coordinator run", []string{"pkg/a.go"})
+	taskManualID := f.createApprovedTask(t, "P1 · Manual run", []string{"pkg/b.go"})
+	_ = f.doOperator(t, http.MethodPost, "/api/coordinator/refresh", nil)
+	st := f.getStatus(t)
+	var coordDispatch CoordinatorDispatch
+	for _, d := range st.Dispatches {
+		if d.TaskID == taskCoordID {
+			coordDispatch = d
+			break
+		}
+	}
+	if coordDispatch.ID == 0 {
+		t.Fatalf("expected pending dispatch for %s, got %+v", taskCoordID, st.Dispatches)
+	}
+	appRec := f.doOperator(t, http.MethodPost, "/api/coordinator/dispatches/approve", CoordinatorApproveRequest{
+		IDs: []int64{coordDispatch.ID}, ProfileID: "claude",
+	})
+	if appRec.Code != http.StatusOK {
+		t.Fatalf("approve coordDispatch = %d %s", appRec.Code, appRec.Body.String())
+	}
+
+	// Start a manual run via /api/action (simulating manual `vrn agent start`) on taskManualID.
+	repo := f.app.repos[f.app.project]
+	headSHA := runExecGit(t, repo.Path, "rev-parse", "HEAD")
+	wtDir := repo.Path + "/.worktrees/manual-active"
+	runExecGit(t, repo.Path, "worktree", "add", "-b", "feat/manual-active", wtDir)
+	startRec := f.doOperator(t, http.MethodPost, "/api/action", Command{
+		Action: "start", Task: taskManualID, Part: "R1", Repo: repo.Key,
+		Root: wtDir, Branch: "feat/manual-active", SHA: headSHA, Holder: "manual-holder", Rev: f.currentRev(t),
+	})
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("manual start = %d %s", startRec.Code, startRec.Body.String())
+	}
+	var started actionResult
+	_ = json.Unmarshal(startRec.Body.Bytes(), &started)
+
+	snap, err := f.app.chiefEngine().buildStateSnapshot(t.Context(), q)
+	if err != nil {
+		t.Fatalf("buildStateSnapshot: %v", err)
+	}
+	var sawCoord, sawManual int
+	for _, r := range snap.schedule.Active {
+		if r.TaskKey == coordDispatch.TaskKey && r.PartKey == "R1" {
+			sawCoord++
+			if r.DispatchID != coordDispatch.ID {
+				t.Fatalf("coordinator run lost dispatch_id: %+v", r)
+			}
+		}
+		if r.WorkRunID == started.Run && r.Holder == "manual-holder" {
+			sawManual++
+			if r.Status != "active" || r.Branch != "feat/manual-active" || r.DispatchID != 0 {
+				t.Fatalf("unexpected manual active run projection: %+v", r)
+			}
+		}
+	}
+	if sawCoord != 1 || sawManual != 1 {
+		t.Fatalf("expected 1 coord run and 1 manual run without duplicates, got coord=%d manual=%d active=%+v", sawCoord, sawManual, snap.schedule.Active)
+	}
+
+	// Verify buildChiefActiveRuns deduplicates both by TaskKey:PartKey and by WorkRunID.
+	_, merged := buildChiefActiveRuns(
+		[]dbgen.CoordinatorDispatch{
+			{ID: 10, WorkRunID: 101, TaskKey: "VRN-10", PartKey: "R1", Holder: "w1", Status: coordinator.DispatchRunning, Branch: "feat/10"},
+			{ID: 11, WorkRunID: 0, TaskKey: "VRN-11", PartKey: "R1", Holder: "w2", Status: coordinator.DispatchPendingConfirm},
+		},
+		[]schedule.Active{
+			{Task: "VRN-10", Part: "R1", Run: 101, Holder: "w1", Branch: "feat/10"},
+			{Task: "VRN-10-DUP-RUN", Part: "R2", Run: 101, Holder: "w1", Branch: "feat/10"},
+			{Task: "VRN-11", Part: "R1", Run: 202, Holder: "manual-11", Branch: "feat/11"},
+		},
+	)
+	if len(merged) != 2 || merged[0].DispatchID != 10 || merged[1].WorkRunID != 202 || merged[1].Status != "active" {
+		t.Fatalf("unexpected deduped active runs: %+v", merged)
+	}
 }
