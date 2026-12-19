@@ -8,6 +8,7 @@ import { findKnowledgeDoc, sheetShortLabel, sheetAccentClass, defaultSheetWidth,
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 import type { DeskPaneProps } from "./pane-props";
+import { resolveEntityGitDiffTarget } from "@/features/stream/stream-diff-comments";
 import { DeskPaneBody } from "./desk-pane-body";
 import { DeskPaneActions } from "./desk-pane-actions";
 import type { DeskSheet } from "./desk-sheets";
@@ -91,12 +92,19 @@ type RenderedPaneProps = {
 };
 
 function createSheetNavigator(
-  { onStackEntitySheet, onStackDiffSheet, onStackDocSheet, onOpenZones, nav }: SlidingDeskProps,
+  { onStackEntitySheet, onStackDiffSheet, onStackDocSheet, onOpenZones, nav, isLive }: SlidingDeskProps,
   sheet: DeskSheet,
+  entity?: DeskPaneProps["sheetEntity"],
 ): DeskNavigator {
   return {
     openTask: (code) => onStackEntitySheet(code, sheet.id),
     openTaskThread: (code) => onStackEntitySheet(code, sheet.id),
+    openFile: isLive && entity && nav.openFile ? (source) => {
+      const revision = source.kind === "repository" ? resolveEntityGitDiffTarget(entity) : null;
+      nav.openFile?.(source.kind === "repository"
+        ? { ...source, head: revision?.head, repo: revision?.repo }
+        : source, sheet.id);
+    } : undefined,
     openReview: ({ taskCode }) => {
       if (taskCode) onStackDiffSheet(taskCode, sheet.id);
     },
@@ -393,7 +401,7 @@ export function renderDeskPane(
     sheet.kind === "entity" || sheet.kind === "diff" || sheet.kind === "spec"
       ? props.entities.find((e) => e.code === sheet.code)
       : undefined;
-  const details = { sheet, idx, isFocused, matchedDoc, sheetEntity, sheetNav: createSheetNavigator(props, sheet) };
+  const details = { sheet, idx, isFocused, matchedDoc, sheetEntity, sheetNav: createSheetNavigator(props, sheet, sheetEntity) };
   const geometry = paneGeometry({ props, state, details });
   const positioned = { props, state, details, geometry };
   return (

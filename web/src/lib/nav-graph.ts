@@ -1,5 +1,39 @@
 import * as React from "react";
 
+export type RepositoryFileTarget = {
+  kind: "repository";
+  path: string;
+  line?: number;
+  head?: string;
+  repo?: string;
+};
+
+export type DeskFileTarget = RepositoryFileTarget | { kind: "attachment"; id: string; label?: string };
+
+export function parseRepositoryFileTarget(href: string): RepositoryFileTarget | undefined {
+  const match = /^(?:\.\/)?([^#?]+)(?:#L([1-9]\d{0,7}))?$/.exec(href);
+  if (!match) return;
+  let path: string;
+  try {
+    path = decodeURIComponent(match[1]);
+  } catch {
+    return;
+  }
+  if (path.length > 1024 || /[\\%:?#\u0000-\u001f\u007f]/.test(path) ||
+      path.split("/").some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) return;
+  return { kind: "repository", path, ...(match[2] ? { line: Number(match[2]) } : {}) };
+}
+
+export function deskFileKey(source: DeskFileTarget): string {
+  return source.kind === "attachment"
+    ? `file:attachment:${source.id}`
+    : `file:git:${[source.repo, source.head, source.path, source.line].map(value => encodeURIComponent(value ?? "")).join(":")}`;
+}
+
+export function deskFileLabel(source: DeskFileTarget): string {
+  return source.kind === "repository" ? source.path : source.label || "📎";
+}
+
 export interface DeskNavTarget {
   section: "inbox" | "day" | "tasks" | "review" | "knowledge" | "design-system";
   label: string;
@@ -13,6 +47,7 @@ export interface DeskNavTarget {
 export interface DeskNavigator {
   openTask: (taskCode: string) => void;
   openTaskThread: (taskCode: string) => void;
+  openFile?: (source: DeskFileTarget, afterSheetId?: string) => void;
   openReview: (opts: { taskCode?: string; requestId?: number }) => void;
   openKnowledge: (opts: { docQuery?: string; mode?: "catalog" | "search" | "zones" }) => void;
 }

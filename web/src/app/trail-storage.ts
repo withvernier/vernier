@@ -150,6 +150,17 @@ const sheetBase = z.object({ id: z.string().min(1), fromSheetId: z.string().opti
 const storedSheet = z.discriminatedUnion("kind", [
   sheetBase.extend({ kind: z.enum(["entity", "diff", "spec"]), code: z.string().min(1) }),
   sheetBase.extend({ kind: z.literal("doc"), docQuery: z.string() }),
+  sheetBase.extend({
+    kind: z.literal("file"),
+    source: z.discriminatedUnion("kind", [
+      z.object({ kind: z.literal("attachment"), id: z.string().regex(/^[0-9a-f]{64}$/), label: z.string().optional() }),
+      z.object({
+        kind: z.literal("repository"), path: z.string().min(1).max(1024),
+        line: z.number().int().positive().optional(),
+        head: z.string().regex(/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/).optional(), repo: z.string().optional(),
+      }),
+    ]),
+  }),
   sheetBase.extend({ kind: z.literal("c4"), nodeId: z.string().min(1) }),
   sheetBase.extend({ kind: z.enum(["stream", "today"]) }),
   sheetBase.extend({
