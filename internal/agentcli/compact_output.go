@@ -301,6 +301,20 @@ func compactNextOutput(res object) object {
 		out["title"] = excerpt(title, 100)
 	}
 	delete(out, "plan_url")
+	if wait, ok := out["merge_wait"].(*mergeWait); ok {
+		short := *wait
+		short.Accepted = make([]waitingResult, len(wait.Accepted))
+		for i, result := range wait.Accepted {
+			result.SHA = shortRef(result.SHA)
+			short.Accepted[i] = result
+		}
+		short.ChecksDue = nil
+		short.CheckCounts = make(map[string]int, len(wait.ChecksDue))
+		for key, checks := range wait.ChecksDue {
+			short.CheckCounts[key] = len(checks)
+		}
+		out["merge_wait"] = &short
+	}
 	if levels, ok := out["participation"].(participation); ok && len(levels) == 0 {
 		delete(out, "participation")
 	}
