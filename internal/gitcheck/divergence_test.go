@@ -42,6 +42,11 @@ func snapshotRepo(t *testing.T, r Repository) repoSnapshot {
 		if err != nil {
 			return err
 		}
+		// Background maintenance can finish between two snapshots. Its
+		// transient lock at the object root is not part of the object set.
+		if rel == "maintenance.lock" && d.Type().IsRegular() {
+			return nil
+		}
 		objects = append(objects, rel)
 		return nil
 	})
@@ -308,5 +313,35 @@ func TestCheckDivergenceUnverifiedCases(t *testing.T) {
 	shallow := shallowRepo.CheckDivergence(ctx, "", "main", "")
 	if shallow.Status != DivergenceUnverified || shallow.Diverged || shallow.Reason == "" {
 		t.Fatalf("shallow repo: %+v", shallow)
+	}
+}
+
+func TestSnapshotIgnoresOnlyMaintenanceLock(t *testing.T) {
+	r := Repository{Path: t.TempDir(), Branch: "main"}
+	git := func(args ...string) string {
+		t.Helper()
+		out, err := r.git(t.Context(), args...)
+		if err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+		return out
+	}
+	git("init", "--template=", "-b", "main")
+	git("config", "maintenance.auto", "false")
+	git("commit", "--allow-empty", "-m", "fixture")
+	dir := git("rev-parse", "--path-format=absolute", "--git-path", "objects")
+	lock := filepath.Join(dir, "maintenance.lock")
+	if err := os.WriteFile(lock, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	before := snapshotRepo(t, r)
+	if err := os.Remove(lock); err != nil {
+		t.Fatal(err)
+	}
+	assertSnapshotEqual(t, before, snapshotRepo(t, r))
+	oid := git("hash-object", "-w", "--stdin")
+	after := snapshotRepo(t, r)
+	if len(after.objects) != len(before.objects)+1 || !slices.Contains(after.objects, filepath.Join(oid[:2], oid[2:])) {
+		t.Fatalf("new loose object %s missing from snapshot: %v", oid, after.objects)
 	}
 }

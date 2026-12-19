@@ -149,6 +149,8 @@ func TestCandidateAcceptedCommitUsesActualDiff(t *testing.T) {
 func TestCandidateSubmitUsesActualCommitDiff(t *testing.T) {
 	f := newMergeFixture(t)
 	repo := f.app.repos[f.app.project]
+	// Fail if the fixture accidentally relies on Git inferring the author's identity.
+	f.git("config", "--local", "user.useConfigOnly", "true")
 	const shared = "web/openapi.json"
 
 	// Configure web/openapi.json as a valid derived path on main so parallel runs may share it in their plans.
@@ -202,9 +204,9 @@ func TestCandidateSubmitUsesActualCommitDiff(t *testing.T) {
 		t.Helper()
 		writeFiles(wt, files)
 		for rel := range files {
-			mustGitDir(t, wt, "add", "--", rel)
+			gitIn(t, wt, "add", "--", rel)
 		}
-		mustGitDir(t, wt, "commit", "-m", msg)
+		gitIn(t, wt, "commit", "-m", msg)
 		return strings.TrimSpace(mustGitDir(t, wt, "rev-parse", "HEAD"))
 	}
 
