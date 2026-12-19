@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.26-bookworm AS builder
+FROM golang:1.26.10-bookworm@sha256:5de7c99eb78ca5e515a4c340235d0955ec5964a5071c492c15503d7c267da473 AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./
@@ -11,7 +11,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/ctx ./cmd/vrn && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/vrn-agent ./cmd/vrn-agent && \
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/vrn-desk ./cmd/vrn-desk
 
-FROM postgres:17-bookworm AS runtime
+FROM postgres:17.12-bookworm@sha256:b05ed042e6779f57c6a9b67eb475035c254a7ac8b6dfb1280491aa5bd83da3b8 AS runtime
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends ca-certificates curl git && \

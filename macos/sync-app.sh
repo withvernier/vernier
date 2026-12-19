@@ -45,82 +45,8 @@ while [[ $# -gt 0 ]]; do
   esac
 done
 
-is_positive_pid() {
-  [[ "$1" =~ ^[1-9][0-9]*$ ]]
-}
-
-find_pids_by_exact_substring() {
-  local needle="$1"
-  ps -axo pid=,command= | awk -v target="$needle" -v self="$$" '
-    {
-      pid = $1
-      if (pid == self) next
-      sub(/^[[:space:]]*[0-9]+[[:space:]]+/, "", $0)
-      if (index($0, target) > 0) print pid
-    }
-  '
-}
-
-wait_for_pid_exit() {
-  local pid="$1"
-  local grace_tenths="$2"
-  local max_tenths="$3"
-  local i=0
-  is_positive_pid "$pid" || return 0
-  while kill -0 "$pid" 2>/dev/null; do
-    if (( i == grace_tenths )); then
-      kill -TERM "$pid" 2>/dev/null || true
-    elif (( i >= max_tenths )); then
-      kill -KILL "$pid" 2>/dev/null || true
-      break
-    fi
-    sleep 0.1
-    (( i += 1 ))
-  done
-}
-
-stop_bundle_processes() {
-  local app_bin="$APP_DST/Contents/MacOS/Vernier"
-  local desk_bin="$APP_DST/Contents/Helpers/vrn-desk"
-
-  # 1. Wait for caller-reported PIDs (Vernier.app shuts down vrn-desk cleanly via applicationWillTerminate).
-  if is_positive_pid "$WAIT_PID"; then
-    wait_for_pid_exit "$WAIT_PID" 40 80
-  fi
-  if is_positive_pid "$WAIT_DESK_PID"; then
-    wait_for_pid_exit "$WAIT_DESK_PID" 30 60
-  fi
-
-  # 2. Ensure no remaining Vernier.app or bundled vrn-desk processes still hold binaries open.
-  local pid
-  for target in "$app_bin" "$desk_bin"; do
-    while IFS= read -r pid; do
-      is_positive_pid "$pid" || continue
-      kill -TERM "$pid" 2>/dev/null || true
-    done < <(find_pids_by_exact_substring "$target")
-  done
-
-  local i=0
-  while (( i < 50 )); do
-    local alive=0
-    for target in "$app_bin" "$desk_bin"; do
-      if [[ -n "$(find_pids_by_exact_substring "$target")" ]]; then
-        alive=1
-        break
-      fi
-    done
-    (( alive == 0 )) && break
-    sleep 0.1
-    (( i += 1 ))
-  done
-
-  for target in "$app_bin" "$desk_bin"; do
-    while IFS= read -r pid; do
-      is_positive_pid "$pid" || continue
-      kill -KILL "$pid" 2>/dev/null || true
-    done < <(find_pids_by_exact_substring "$target")
-  done
-}
+source "$MACOS_DIR/scripts/app-destination.sh"
+APP_DST="$(resolve_app_destination "$APP_DST")"
 
 sign_item() {
   local target="$1"
@@ -136,7 +62,7 @@ install_binary_atomic() {
   local dst="$2"
   local tmp="${dst}.tmp.$$"
   cp "$src" "$tmp"
-  chmod 755 "$tmp"
+  chmod "${3:-755}" "$tmp"
   mv -f "$tmp" "$dst"
 }
 
@@ -145,11 +71,12 @@ swap_and_sign() {
   STAGE_BIN="$stage_bin"
   trap 'rm -f "${STAGE_BIN:-}"' EXIT
 
-  stop_bundle_processes
+  verify_vernier_bundle "$APP_DST"
+  stop_bundle_processes "$APP_DST" "$WAIT_PID" "$WAIT_DESK_PID"
 
   mkdir -p "$APP_DST/Contents/MacOS" "$APP_DST/Contents/Helpers" "$APP_DST/Contents/Resources"
   cp "$MACOS_DIR/Info.plist" "$APP_DST/Contents/Info.plist"
-  cp "$MACOS_DIR/Resources/Vernier.icns" "$APP_DST/Contents/Resources/Vernier.icns"
+  install_binary_atomic "$MACOS_DIR/Resources/Vernier.icns" "$APP_DST/Contents/Resources/Vernier.icns" 644
 
   install_binary_atomic "$stage_bin" "$APP_DST/Contents/MacOS/Vernier"
   rm -f "$stage_bin"
@@ -196,12 +123,21 @@ if [[ "$APPLY_SWAP" == "1" ]]; then
   exit 0
 fi
 
-# If target Vernier.app does not exist yet, fall back to full install
-if [[ ! -d "$APP_DST/Contents/MacOS" ]]; then
-  echo "No existing $APP_DST found — running full macos-install..."
-  (cd "$ROOT_DIR" && make macos-install)
+# If this destination has no app yet, pass it through to the full install.
+if [[ ! -e "$APP_DST" ]]; then
+  echo "No existing $APP_DST found — running full install..."
+  if [[ "$SKIP_BUILD" != 1 ]]; then
+    (cd "$ROOT_DIR" && make macos-app)
+  fi
+  export VERNIER_APP_DST="$APP_DST"
+  if [[ "$NO_LAUNCH" == 1 ]]; then
+    bash "$MACOS_DIR/install-app.sh" --no-launch
+  else
+    bash "$MACOS_DIR/install-app.sh"
+  fi
   exit 0
 fi
+verify_vernier_bundle "$APP_DST"
 
 if [[ "$SKIP_BUILD" != "1" ]]; then
   echo "[1/4] Building WebUI + Go binaries..."
