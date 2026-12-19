@@ -98,17 +98,21 @@ function usePaletteResults(query: string, selectedFilter: SearchFilter, actions:
     filter,
     isLive: Boolean(bridge?.isLive),
     fetchUniversal: bridge?.fetchUniversal,
+    workspace: bridge?.workspace,
+    code: bridge?.code,
   });
   const items = React.useMemo(
     () => mergeUniversalResults({
       clientActions: actions,
+      code: bridge?.code,
+      verifiedOnly: bridge?.isLive && !bridge.fetchUniversal && !failed,
       serverHits,
       cleanQuery,
       filter,
       onOpenHit: bridge?.onOpenHit ?? (() => {}),
       serverGroupLabel: tr("search.groupResults"),
     }),
-    [actions, serverHits, cleanQuery, filter, bridge, tr],
+    [actions, serverHits, cleanQuery, filter, bridge, tr, failed],
   );
   const heading = tr("search.groupResults");
   const sections = React.useMemo(

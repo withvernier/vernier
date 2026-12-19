@@ -464,6 +464,7 @@ function useWorkspaceControls(workspace: AppWorkspace) {
   });
 
   const paletteActions = useDeskPalette({
+    openFile: navigation.navigator.openFile,
     entities,
     c4Nodes: realityGraph.c4Nodes,
     docs: desk.knowledgeDocs,

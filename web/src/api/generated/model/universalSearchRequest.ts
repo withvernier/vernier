@@ -4,10 +4,18 @@
  * Vernier Desk API
  * OpenAPI spec version: 1.0.0
  */
+import type { UniversalSearchRequestPreferredPaths } from './universalSearchRequestPreferredPaths';
 
 export interface UniversalSearchRequest {
   /** Maximum number of unified results (default 20, max 50) */
   limit?: number;
+  /**
+   * Project-relative paths to validate and prioritize in empty code searches
+   * @maxItems 16
+   */
+  preferred_paths?: UniversalSearchRequestPreferredPaths;
   /** Free-text search query across the whole project */
   query?: string;
+  /** Use code for file names and contents, or recently changed files when the query is empty */
+  scope?: string;
 }

@@ -1,5 +1,8 @@
 import type { UniversalSearchHit } from "@/api/generated/model";
+import { t } from "@/lib/i18n";
+import { parseRepositoryFileTarget } from "@/lib/nav-graph";
 import type {
+  CodeSearch,
   SearchFilter,
   SearchItemKind,
   UniversalSearchActionInput,
@@ -279,7 +282,41 @@ export function initialSearchOptions(actions: readonly UniversalSearchActionInpu
   return (["commands", "tasks", "docs", "code"] as const).flatMap(category => groups.get(category) ?? []);
 }
 
+function codeAction(code: CodeSearch, path?: string, line?: number) {
+  const fileTarget = path && parseRepositoryFileTarget(path);
+  if (!fileTarget || fileTarget.path !== path) return;
+  if (line) fileTarget.line = line;
+  return { fileTarget, onSelect: () => code.openFile(fileTarget) };
+}
+
+function localCodeItems(code: CodeSearch, query: string, verified?: readonly UniversalSearchHit[]) {
+  const items = new Map<string, UniversalSearchItem>();
+  for (const { path, group, detail } of code.suggestions) {
+    if (verified && !verified.some(hit => hit.kind === "code" && !hit.private && hit.path === path)) continue;
+    const key = "code:" + path.toLowerCase();
+    if (items.has(key) || !path.toLowerCase().includes(query.toLowerCase())) continue;
+    const action = codeAction(code, path);
+    if (!action) continue;
+    const item = normalizeClientAction({
+      id: key,
+      canonicalKey: key,
+      label: path.split("/").pop() || path,
+      path,
+      hint: detail ? path + " · " + detail : path,
+      snippet: detail,
+      group: t(group === "agent" ? "search.codeAgents" : "search.codeOpened"),
+      kind: "code",
+      category: "code",
+      onSelect: action.onSelect,
+    });
+    items.set(key, { ...item, fileTarget: action.fileTarget });
+  }
+  return items;
+}
+
 export function mergeUniversalResults(params: {
+  code?: CodeSearch;
+  verifiedOnly?: boolean;
   clientActions: readonly UniversalSearchActionInput[];
   serverHits: readonly UniversalSearchHit[];
   cleanQuery: string;
@@ -289,7 +326,11 @@ export function mergeUniversalResults(params: {
 }): UniversalSearchItem[] {
   const { clientActions, serverHits, cleanQuery, filter, onOpenHit, serverGroupLabel } = params;
   const hasQuery = cleanQuery.length > 0;
-  const merged = new Map<string, UniversalSearchItem>();
+  const code = filter === "code" ? params.code : undefined;
+  const suggest = filter === "code" && cleanQuery.length < 2;
+  const merged = suggest && code
+    ? localCodeItems(code, cleanQuery, params.verifiedOnly ? serverHits : undefined)
+    : new Map<string, UniversalSearchItem>();
 
   for (const rawAction of clientActions) {
     const item = normalizeClientAction(rawAction);
@@ -301,10 +342,17 @@ export function mergeUniversalResults(params: {
     }
   }
 
-  if (hasQuery && filter !== "commands") {
+  if ((hasQuery || suggest) && filter !== "commands") {
     for (const hit of serverHits) {
-      const srv = mapServerHitToItem(hit, onOpenHit, serverGroupLabel);
+      const srv = mapServerHitToItem(hit, onOpenHit, suggest ? t("search.codeChanged") : serverGroupLabel);
       if (filter !== "all" && srv.category !== filter) continue;
+      if (suggest && !srv.path?.toLowerCase().includes(cleanQuery.toLowerCase())) continue;
+      if (code && !srv.isPrivate) {
+        if (srv.status === "active") srv.status = undefined;
+        const action = codeAction(code, srv.path, srv.line);
+        if (!action) continue;
+        Object.assign(srv, action);
+      }
       const existing = merged.get(srv.canonicalKey);
       if (!existing) {
         merged.set(srv.canonicalKey, srv);
@@ -324,7 +372,7 @@ export function mergeUniversalResults(params: {
   }
 
   const list = Array.from(merged.values());
-  if (!hasQuery) return list;
+  if (!hasQuery || suggest) return list;
 
   return list.sort((a, b) => {
     if (Boolean(a.stale) !== Boolean(b.stale)) return a.stale ? 1 : -1;

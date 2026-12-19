@@ -333,6 +333,29 @@ describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordina
     expect(panel(">a")).not.toContain('data-search-kind="task"');
   });
 
+  it("shows recent and active files immediately on the web Code tab without showing commands", () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const html = renderToStaticMarkup(
+      <CommandPalettePanel actions={[]} initialFilter="code" onClose={() => {}}
+        universalSearch={{
+          isLive: true,
+          onOpenHit() {},
+          fetchUniversal: async query => ({ query, hits: [], status: "ok", total: 0 }),
+          code: {
+            openFile() {},
+            suggestions: [
+              { path: "app/active.swift", group: "agent", detail: "VRN-1" },
+              { path: "ui/index.tsx", group: "opened" },
+            ],
+          },
+        }} />,
+    );
+    expect(html).toContain("active.swift");
+    expect(html).toContain("ui/index.tsx");
+    expect(html).toContain("Open file");
+    expect(html).not.toContain('data-search-kind="command"');
+  });
+
   it("drops previous results synchronously across edits, clearing, failures and repeated queries", () => {
     const run = async (query: string) => ({ query, status: "ok", hits: [], total: 0 });
     const request = { cleanQuery: "search", run };

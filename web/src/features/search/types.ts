@@ -1,4 +1,6 @@
 import type * as React from "react";
+import type { RepositoryFileTarget } from "@/lib/nav-graph";
+import type { CodeSuggestion } from "./code-suggestions";
 import type {
   UniversalSearchHit,
   UniversalSearchResponse,
@@ -64,17 +66,26 @@ export interface UniversalSearchItem {
   shortcut?: string;
   icon?: React.ReactNode;
   source: "client" | "server";
+  fileTarget?: RepositoryFileTarget;
   score: number;
   searchText: string;
   onSelect: () => void;
 }
 
+export interface CodeSearch {
+  suggestions: readonly CodeSuggestion[];
+  openFile: (target: RepositoryFileTarget) => void;
+}
+
 export interface UniversalSearchBridge {
   isLive: boolean;
+  code?: CodeSearch;
+  workspace?: string;
   onOpenHit: (hit: UniversalSearchHit) => void;
   onAskCoordinator?: (query: string) => void;
   fetchUniversal?: (
     query: string,
     signal?: AbortSignal,
+    scope?: "code",
   ) => Promise<UniversalSearchResponse>;
 }

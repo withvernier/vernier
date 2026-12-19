@@ -1,12 +1,11 @@
 import * as React from "react";
-import { postSearchUniversal } from "@/api/generated/desk";
+import { projectSearch } from "./use-universal-search";
 import type { UniversalSearchHit } from "@/api/generated/model";
 import { type MessageKey, t } from "@/lib/i18n";
 import { buildDisplaySections } from "./universal-search-list";
 import { searchKindLabelKey } from "./universal-search-preview";
 import type {
   UniversalSearchActionInput,
-  UniversalSearchBridge,
   UniversalSearchItem,
 } from "./types";
 import { getUniversalSearchBridge } from "./universal-search-bridge";
@@ -69,11 +68,9 @@ const encoder = new TextEncoder();
 const SERVER_TIMEOUT_MS = 4000;
 
 async function fetchHits(
-  query: string,
-  bridge: UniversalSearchBridge,
+  request: NonNullable<ReturnType<typeof projectSearch>>,
   controller: AbortController,
   timeoutMs: number,
-  limit: number,
 ) {
   const { signal } = controller;
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -85,9 +82,7 @@ async function fetchHits(
   });
   try {
     const response = await Promise.race([
-      bridge.fetchUniversal
-        ? bridge.fetchUniversal(query, signal)
-        : postSearchUniversal({ query, limit }, { signal }),
+      request.run(request.cleanQuery, signal),
       interrupted,
     ]);
     return response.hits ?? [];
@@ -173,7 +168,7 @@ function publicRow(choice: Choice, id: string, paged: boolean): SpotlightRow {
     ...row,
     group: displayText(choice.group),
     kindLabel: t(searchKindLabelKey(item.kind)),
-    action: t(actionKeys[item.kind]),
+    action: t(item.fileTarget ? "search.previewOpenFile" : actionKeys[item.kind]),
     ...(item.shortcut && { shortcut: displayText(item.shortcut) }),
     ...(item.status && { status: displayText(item.status) }),
     ...(location && { location: displayText(location) }),
@@ -213,6 +208,12 @@ function activate(choice: Choice, latest: Actions) {
     return true;
   }
   const { item } = choice;
+  if (item.fileTarget) {
+    const code = getUniversalSearchBridge(latest)?.code;
+    if (!code || (item.source === "client" && !code.suggestions.some(({ path }) => path === item.path))) return false;
+    code.openFile(item.fileTarget);
+    return true;
+  }
   // SSE replaces closures, and can remove a command while its row is visible.
   const action =
     item.source === "client"
@@ -235,19 +236,13 @@ async function searchChoices(
   );
   const bridge = getUniversalSearchBridge(latest());
   let serverHits: UniversalSearchHit[] = [];
-  if (
-    bridge?.isLive &&
-    effectiveFilter !== "commands" &&
-    cleanQuery.length >= 2
-  ) {
+  const request = bridge?.isLive
+    ? projectSearch(effectiveFilter, cleanQuery, bridge.fetchUniversal, session.paged ? 50 : MAX_RESULTS * 2,
+        bridge.code?.suggestions.map(item => item.path))
+    : null;
+  if (request) {
     try {
-      serverHits = await fetchHits(
-        cleanQuery,
-        bridge,
-        session.controller,
-        timeoutMs,
-        session.paged ? 50 : MAX_RESULTS * 2,
-      );
+      serverHits = await fetchHits(request, session.controller, timeoutMs);
     } catch {
       session.error = true;
     }
@@ -258,6 +253,8 @@ async function searchChoices(
       ? initialSearchOptions(latest())
       : mergeUniversalResults({
           clientActions: latest(),
+          code: getUniversalSearchBridge(latest())?.code,
+          verifiedOnly: bridge?.isLive && !bridge.fetchUniversal && !session.error,
           serverHits: hits,
           cleanQuery,
           filter: effectiveFilter,

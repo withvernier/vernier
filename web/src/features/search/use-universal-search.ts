@@ -4,7 +4,7 @@ import type {
   UniversalSearchHit,
   UniversalSearchResponse,
 } from "@/api/generated/model";
-import type { SearchFilter } from "./types";
+import type { CodeSearch, SearchFilter, UniversalSearchBridge } from "./types";
 
 const DEFAULT_DEBOUNCE_MS = 160;
 const DEFAULT_LIMIT = 24;
@@ -13,11 +13,10 @@ export interface UseUniversalSearchOptions {
   cleanQuery: string;
   filter: SearchFilter;
   isLive: boolean;
+  workspace?: string;
+  code?: CodeSearch;
   debounceMs?: number;
-  fetchUniversal?: (
-    query: string,
-    signal?: AbortSignal,
-  ) => Promise<UniversalSearchResponse>;
+  fetchUniversal?: UniversalSearchBridge["fetchUniversal"];
 }
 
 export interface UseUniversalSearchResult {
@@ -29,8 +28,25 @@ export interface UseUniversalSearchResult {
 
 const NO_HITS: UniversalSearchHit[] = [];
 
-function fetchProject(query: string, signal?: AbortSignal) {
-  return postSearchUniversal({ query, limit: DEFAULT_LIMIT }, { signal });
+export function projectSearch(
+  filter: SearchFilter,
+  query: string,
+  fetchUniversal?: UniversalSearchBridge["fetchUniversal"],
+  limit = DEFAULT_LIMIT,
+  paths?: string[],
+): SearchRequest | null {
+  if (filter === "commands" || (filter !== "code" && query.length < 2)) return null;
+  const scope = filter === "code" ? "code" : undefined;
+  // A single character narrows the suggestions without a repository-wide grep.
+  const cleanQuery = query.length < 2 ? "" : query;
+  const run = (text: string, signal?: AbortSignal): Promise<UniversalSearchResponse> =>
+    fetchUniversal
+      ? fetchUniversal(text, signal, scope)
+      : postSearchUniversal({
+          query: text, limit, scope,
+          preferred_paths: scope && !text && paths?.length ? paths : undefined,
+        }, { signal });
+  return { cleanQuery, run };
 }
 
 interface SearchRequest {
@@ -58,16 +74,19 @@ export function useUniversalSearch({
   cleanQuery,
   filter,
   isLive,
+  workspace,
+  code,
   debounceMs = DEFAULT_DEBOUNCE_MS,
   fetchUniversal,
 }: UseUniversalSearchOptions): UseUniversalSearchResult {
+  // SSE can rebuild the palette without changing any of the suggested paths.
+  const paths = filter === "code" && cleanQuery.length < 2 && code
+    ? JSON.stringify(code.suggestions.map(item => item.path)) : "";
   // Every transition has its own identity, even when going from A to B back to A.
   // Never expose the previous result while waiting for effect cleanup or debounce.
   const request = React.useMemo(
-    () => isLive && filter !== "commands" && cleanQuery.length >= 2
-      ? { cleanQuery, run: fetchUniversal ?? fetchProject }
-      : null,
-    [cleanQuery, filter, isLive, fetchUniversal],
+    () => isLive ? projectSearch(filter, cleanQuery, fetchUniversal, DEFAULT_LIMIT, paths ? JSON.parse(paths) : undefined) : null,
+    [cleanQuery, filter, isLive, fetchUniversal, workspace, paths],
   );
   const [result, setResult] = React.useState<SearchResult>();
 
@@ -84,7 +103,7 @@ export function useUniversalSearch({
       } catch {
         if (!signal.aborted) setResult({ request, hits: NO_HITS, failed: true });
       }
-    }, debounceMs);
+    }, request.cleanQuery ? debounceMs : 0);
     return () => {
       globalThis.clearTimeout(timer);
       controller.abort();

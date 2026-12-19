@@ -445,6 +445,7 @@ export * from './unblockHint';
 export * from './unblockedTask';
 export * from './universalSearchHit';
 export * from './universalSearchRequest';
+export * from './universalSearchRequestPreferredPaths';
 export * from './universalSearchResponse';
 export * from './universalSearchResponseHits';
 export * from './waiting';

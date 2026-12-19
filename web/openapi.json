@@ -8951,8 +8951,23 @@
             "format": "int64",
             "type": "integer"
           },
+          "preferred_paths": {
+            "description": "Project-relative paths to validate and prioritize in empty code searches",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "query": {
             "description": "Free-text search query across the whole project",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Use code for file names and contents, or recently changed files when the query is empty",
             "type": "string"
           }
         },

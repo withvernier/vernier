@@ -77,6 +77,90 @@ function setup(
 }
 
 describe("Spotlight bridge", () => {
+  it("uses the current Git tree to exclude deleted history and not-yet-created agent files", async () => {
+    const previous = globalThis.fetch;
+    const requests: unknown[] = [];
+    globalThis.fetch = (async (_url, init) => {
+      requests.push(JSON.parse(String(init?.body)));
+      return Response.json(reply([{ ...codeHit, path: "exists.go", line: undefined }]));
+    }) as typeof fetch;
+    const { api, update, dispose } = setup();
+    try {
+      update(demoActions, {
+        isLive: true,
+        code: {
+          openFile() {},
+          suggestions: [
+            { path: "future.go", group: "agent" },
+            { path: "exists.go", group: "agent" },
+            { path: "gone.go", group: "opened" },
+          ],
+        },
+      });
+      const { items } = await api.search("/", "git", 0);
+      expect(items.map(row => row.location)).toEqual(["exists.go"]);
+      expect(items[0].group).toBe(t("search.codeAgents"));
+      await api.search("/method", "typed", 0);
+      expect(requests).toEqual([
+        { scope: "code", query: "", limit: 50, preferred_paths: ["future.go", "exists.go", "gone.go"] },
+        { scope: "code", query: "method", limit: 50 },
+      ]);
+    } finally {
+      dispose?.();
+      globalThis.fetch = previous;
+    }
+  });
+
+  it("shows grouped Code suggestions, narrows one letter, then searches files and opens the matching line", async () => {
+    const calls: unknown[] = [];
+    const files: unknown[] = [];
+    const { api, update } = setup(async (query, _, scope) => {
+      calls.push([query, scope]);
+      return reply(query ? [codeHit] : [
+        { ...codeHit, path: "src/active.go", line: undefined },
+        { ...codeHit, path: "file.swift", title: "file.swift", line: undefined },
+        { ...codeHit, path: "private.go", private: true },
+      ]);
+    });
+    update(demoActions, {
+      code: {
+        openFile: file => files.push(file),
+        suggestions: [
+          { path: "src/active.go", group: "agent", detail: "VRN-1" },
+          { path: "last.ts", group: "opened" },
+          { path: "../outside.go", group: "opened" },
+        ],
+      },
+    });
+    const initial = await api.search("/", "start", 0);
+    expect(initial.items.map(row => row.group)).toEqual([
+      t("search.codeAgents"), t("search.codeOpened"), t("search.codeChanged"),
+    ]);
+    expect(initial.items.map(row => row.location)).toEqual(["src/active.go", "last.ts", "file.swift"]);
+    expect(initial.items[0].detail).toContain("VRN-1");
+    expect(initial.items.every(row => row.action === t("search.previewOpenFile"))).toBe(true);
+    expect(api.select("start", initial.items[1].id)).toBe(true);
+    expect((await api.search("/f", "one", 0)).items.map(row => row.title)).toEqual(["file.swift"]);
+    const found = await api.search("/agent", "typed", 0);
+    expect(calls).toEqual([["", "code"], ["", "code"], ["agent", "code"]]);
+    expect(api.select("typed", found.items[0].id)).toBe(true);
+    expect(files).toEqual([{ kind: "repository", path: "last.ts" }, { kind: "repository", path: "agent.go", line: 42 }]);
+  });
+
+  it("keeps local files when Git is unavailable, rejects stale choices and leaves All untouched", async () => {
+    const { api, update } = setup(async () => { throw new Error("offline"); });
+    update(demoActions, { code: {
+      openFile: () => { throw new Error("stale choice"); },
+      suggestions: [{ path: "repo.go", group: "opened" }],
+    } });
+    expect((await api.search("", "all", 0)).items.some(item => item.kind === "code")).toBe(false);
+    const result = await api.search("/", "local", 0);
+    expect(result.error).toBe(true);
+    expect(result.items.map(item => item.title)).toEqual(["repo.go"]);
+    update(demoActions);
+    expect(api.select("local", result.items[0].id)).toBe(false);
+  });
+
   it("only installs in the native shell and only exposes search, select and cancel", () => {
     const browser = {} as Window;
     installSpotlightBridge(browser, () => demoActions);

@@ -1,5 +1,7 @@
 import { FileText, PanelLeftClose, X } from "lucide-react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { recordOpenedCode, useCodeHistoryKey } from "@/features/search/code-suggestions";
 import { loadTaskFile } from "@/api/desk/task-files";
 import { loadRepositoryFile } from "@/api/desk/repository-file";
 import { deskFileKey, deskFileLabel, type DeskFileTarget } from "@/lib/nav-graph";
@@ -17,13 +19,24 @@ export function DeskFileSheet({ project, source, onFold, onClose }: {
   project: string; source: DeskFileTarget; onFold: () => void; onClose: () => void;
 }) {
   const tr = useT();
+  const client = useQueryClient();
+  const historyKey = useCodeHistoryKey(Boolean(project));
+  const fileKey = deskFileKey(source);
   const result = useQuery({
-    queryKey: ["desk-file", project, deskFileKey(source)],
+    queryKey: ["desk-file", historyKey || project, fileKey],
     queryFn: ({ signal }) => loadFile(source, signal),
     retry: false,
     staleTime: source.kind === "repository" && !source.head ? 0 : Infinity,
   });
   const content = result.data;
+  const opened = useRef<string | null>(null);
+  const path = result.isSuccess && !result.isFetching && content && "path" in content ? content.path : undefined;
+  useEffect(() => {
+    const id = historyKey + fileKey;
+    if (!path || opened.current === id) return;
+    opened.current = id;
+    recordOpenedCode(client, historyKey, path);
+  }, [client, fileKey, historyKey, path]);
   const title = content && "file" in content ? content.file.name : deskFileLabel(source);
   const head = content && "head" in content && content.head;
   return (

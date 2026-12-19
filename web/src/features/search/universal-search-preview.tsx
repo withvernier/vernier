@@ -209,7 +209,7 @@ export function UniversalSearchPreview({
       <div className="shrink-0 flex items-center justify-between gap-2 border-t border-border-subtle/80 px-4 py-2 text-[11px] text-muted-foreground">
         <span className="inline-flex items-center gap-1.5">
           <Kbd>↵</Kbd>
-          <span>{tr(ACTION_LABEL_KEY[item.kind])}</span>
+          <span>{tr(item.fileTarget ? "search.previewOpenFile" : ACTION_LABEL_KEY[item.kind])}</span>
         </span>
         {item.shortcut && <Kbd>{item.shortcut}</Kbd>}
       </div>

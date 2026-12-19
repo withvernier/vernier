@@ -85,8 +85,10 @@ type searchOutput struct {
 
 // UniversalSearchRequest is the payload for POST /api/search/universal.
 type UniversalSearchRequest struct {
-	Query string `json:"query" required:"false" doc:"Free-text search query across the whole project"`
-	Limit int    `json:"limit,omitempty" doc:"Maximum number of unified results (default 20, max 50)"`
+	PreferredPaths []string `json:"preferred_paths,omitempty" maxItems:"16" doc:"Project-relative paths to validate and prioritize in empty code searches"`
+	Query          string   `json:"query" required:"false" doc:"Free-text search query across the whole project"`
+	Scope          string   `json:"scope,omitempty" doc:"Use code for file names and contents, or recently changed files when the query is empty"`
+	Limit          int      `json:"limit,omitempty" doc:"Maximum number of unified results (default 20, max 50)"`
 }
 
 // UniversalSearchHit describes one deduplicated, authority-ranked hit across project sources.

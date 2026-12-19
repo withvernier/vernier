@@ -92,19 +92,25 @@ type universalStateSnapshot struct {
 
 func (a *App) searchUniversal(ctx context.Context, req UniversalSearchRequest) (UniversalSearchResponse, int) {
 	raw := strings.TrimSpace(req.Query)
-	if rag.ValidateQuery(raw) != nil {
+	limit := min(max(req.Limit, 0), universalMaxLimit)
+	if limit == 0 {
+		limit = universalDefaultLimit
+	}
+	if req.Scope == "code" && raw == "" {
+		return a.searchCodeFiles(ctx, universalQuery{}, limit, req.PreferredPaths)
+	}
+	if (req.Scope != "" && req.Scope != "code") || rag.ValidateQuery(raw) != nil {
 		return UniversalSearchResponse{Status: rag.StatusBadQuery, Hits: []UniversalSearchHit{}}, http.StatusBadRequest
 	}
 	if hasSecret, _, err := security.HasSecrets(ctx, raw); err != nil || hasSecret {
 		return UniversalSearchResponse{Status: rag.StatusBadQuery, Hits: []UniversalSearchHit{}}, http.StatusBadRequest
 	}
-	limit := min(max(req.Limit, 0), universalMaxLimit)
-	if limit == 0 {
-		limit = universalDefaultLimit
-	}
 	lower := strings.ToLower(raw)
 	uq := universalQuery{raw: raw, lower: lower, tokens: tokenizeUniversalQuery(lower)}
 
+	if req.Scope == "code" {
+		return a.searchCodeFiles(ctx, uq, limit, nil)
+	}
 	var cands []universalCandidate
 	a.collectUniversalDocsAndC4(ctx, uq, &cands)
 	a.collectUniversalDBEntities(ctx, uq, &cands)
@@ -299,17 +305,15 @@ func (a *App) collectUniversalCodeAndRAG(ctx context.Context, uq universalQuery,
 		}
 	}
 	if repo, ok := a.activeSearchRepo(); ok {
-		collectUniversalGitCodeHits(codeCtx, repo, uq, out)
+		if sha, err := repo.Head(codeCtx, repo.Branch); err == nil && sha != "" {
+			collectUniversalGitCodeHits(codeCtx, repo, sha, uq, out)
+		}
 	}
 }
 
-func collectUniversalGitCodeHits(ctx context.Context, repo gitcheck.Repository, uq universalQuery, out *[]universalCandidate) {
-	sha, err := repo.Head(ctx, repo.Branch)
-	if err != nil || sha == "" {
-		return
-	}
-	if rawList, lErr := runReadOnlyGit(ctx, repo.Path, "ls-tree", "-r", "--name-only", sha); lErr == nil {
-		for rel := range strings.SplitSeq(rawList, "\n") {
+func collectUniversalGitCodeHits(ctx context.Context, repo gitcheck.Repository, sha string, uq universalQuery, out *[]universalCandidate) {
+	if rawList, lErr := runReadOnlyGit(ctx, repo.Path, "ls-tree", "-rz", "--name-only", sha); lErr == nil {
+		for rel := range strings.SplitSeq(rawList, "\x00") {
 			if rel = strings.TrimSpace(rel); rel == "" || isUniversalNoisePath(rel) || !isUniversalCodePath(rel) {
 				continue
 			}

@@ -13,6 +13,8 @@ import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
 import { useSpotlightBridge } from "@/features/search/spotlight-bridge";
+import { useCodeSuggestions } from "@/features/search/code-suggestions";
+import type { DeskNavigator } from "@/lib/nav-graph";
 import { registerUniversalSearchBridge } from "@/features/search/universal-search-bridge";
 import { t } from "@/lib/i18n";
 import type { RealityGraph } from "@/lib/reality-graph";
@@ -20,6 +22,7 @@ import { entityStateMeta, parsePriorityPrefix, type StreamEntity } from "@/lib/s
 import { THEME_PRESETS, type ThemePreference, type ThemePreset } from "./theme";
 
 interface DeskPaletteOptions {
+  openFile: DeskNavigator["openFile"];
   entities: StreamEntity[];
   c4Nodes: RealityGraph["c4Nodes"];
   docs: KnowledgeDoc[];
@@ -391,10 +394,13 @@ function buildC4PaletteActions(
 }
 
 export function useDeskPalette({
+  openFile,
   entities, c4Nodes, docs, dataMode, dark, themePreference, activeThemePreset,
   setActiveOverlay, setNewTaskOpen, setDataMode, setThemePreference, toggleTheme,
   setKitOpen, openStreamSheet, openPrimaryEntity, stackC4Sheet, stackDocSheet,
 }: DeskPaletteOptions) {
+  const { key, suggestions } = useCodeSuggestions(dataMode === "live", entities);
+  const workspace = key || dataMode;
   const { enabled: coordEnabled, status: coordStatus, setMode: coordSetMode, refreshPlan: coordRefreshPlan, stopAll: coordStopAll } =
     useCoordinator(dataMode === "live");
   const palette = React.useMemo<CommandAction[]>(() => {
@@ -459,6 +465,8 @@ export function useDeskPalette({
 
     return registerUniversalSearchBridge(actions, {
       isLive: dataMode === "live",
+      workspace,
+      code: dataMode === "live" && openFile ? { suggestions, openFile } : undefined,
       onOpenHit: (hit) =>
         openUniversalSearchHit(hit, {
           openPrimaryEntity,
@@ -472,11 +480,12 @@ export function useDeskPalette({
       },
     });
   }, [
+    workspace, suggestions, openFile,
     entities, c4Nodes, docs, dataMode, dark, themePreference, activeThemePreset,
     setActiveOverlay, setNewTaskOpen, setDataMode, setThemePreference, toggleTheme, setKitOpen,
     openStreamSheet, openPrimaryEntity, stackC4Sheet, stackDocSheet,
     coordEnabled, coordStatus, coordSetMode, coordRefreshPlan, coordStopAll,
   ]);
-  useSpotlightBridge(palette, dataMode);
+  useSpotlightBridge(palette, workspace);
   return palette;
 }
