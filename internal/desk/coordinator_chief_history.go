@@ -5,14 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 )
 
@@ -23,20 +22,10 @@ const (
 	maxChiefSessionsLimit     = 100
 )
 
-var errChiefSessionNotFound = errors.New("сессия координатора не найдена")
+var errChiefSessionNotFound = coord.ErrChiefSessionNotFound
 
-type CoordinatorChiefTurnsResponse struct {
-	Session     *CoordinatorSessionView     `json:"session,omitempty"`
-	Turns       []CoordinatorTurnView       `json:"turns"`
-	Cards       []CoordinatorActionCardView `json:"cards"`
-	StateDigest string                      `json:"state_digest"`
-	Rev         int64                       `json:"rev"`
-}
-
-type CoordinatorChiefSessionsResponse struct {
-	Sessions        []CoordinatorSessionView `json:"sessions"`
-	ActiveSessionID int64                    `json:"active_session_id"`
-}
+type CoordinatorChiefTurnsResponse = coord.CoordinatorChiefTurnsResponse
+type CoordinatorChiefSessionsResponse = coord.CoordinatorChiefSessionsResponse
 
 type chiefTurnsInput struct {
 	SessionID int64 `query:"session_id" required:"false"`
@@ -134,39 +123,6 @@ func (a *App) registerCoordinatorChiefHistoryAPI(api huma.API, eng *deskChiefEng
 	})
 }
 
-func (e *deskChiefEngine) resolveSessionForHistory(ctx context.Context, q *dbgen.Queries, sessionID int64) (*dbgen.CoordinatorSession, error) {
-	if sessionID < 0 {
-		return nil, problem("session_id должен быть неотрицательным")
-	}
-	if sessionID > 0 {
-		sess, err := q.CoordinatorChiefGetSessionByID(ctx, sessionID)
-		if errors.Is(err, pgx.ErrNoRows) || (err == nil && sess.ProjectKey != e.projectKey()) {
-			return nil, errChiefSessionNotFound
-		}
-		if err != nil {
-			return nil, err
-		}
-		return &sess, nil
-	}
-	sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.projectKey())
-	if err == nil {
-		return &sess, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return nil, err
-	}
-	latest, err := q.CoordinatorChiefListSessions(ctx, dbgen.CoordinatorChiefListSessionsParams{
-		ProjectKey: e.projectKey(), Limit: 1,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(latest) == 0 {
-		return nil, nil
-	}
-	return &latest[0], nil
-}
-
 func (e *deskChiefEngine) listTurns(ctx context.Context, sessionID int64, limit int) (CoordinatorChiefTurnsResponse, error) {
 	if e.app == nil || e.app.db == nil {
 		return CoordinatorChiefTurnsResponse{}, errors.New("база данных не инициализирована")
@@ -176,76 +132,12 @@ func (e *deskChiefEngine) listTurns(ctx context.Context, sessionID int64, limit 
 	if err != nil {
 		return CoordinatorChiefTurnsResponse{}, err
 	}
-	sess, err := e.resolveSessionForHistory(ctx, q, sessionID)
-	if err != nil {
-		return CoordinatorChiefTurnsResponse{}, err
-	}
-	emptyResp := CoordinatorChiefTurnsResponse{
-		Turns: []CoordinatorTurnView{}, Cards: []CoordinatorActionCardView{},
-		StateDigest: snap.stateDigest, Rev: snap.rev,
-	}
-	if sess == nil {
-		return emptyResp, nil
-	}
-	if limit <= 0 {
-		limit = defaultChiefTurnsLimit
-	}
-	turnRows, err := q.CoordinatorChiefListTurnsBySession(ctx, dbgen.CoordinatorChiefListTurnsBySessionParams{
-		SessionID: sess.ID, Limit: int32(min(limit, maxChiefTurnsLimit)),
-	})
-	if err != nil {
-		return CoordinatorChiefTurnsResponse{}, err
-	}
-	slices.Reverse(turnRows)
-	turns := make([]CoordinatorTurnView, 0, len(turnRows))
-	turnIDs := make([]int64, 0, len(turnRows))
-	for _, r := range turnRows {
-		turns = append(turns, turnViewFromRow(r))
-		turnIDs = append(turnIDs, r.ID)
-	}
-	cards := []CoordinatorActionCardView{}
-	if len(turnIDs) > 0 {
-		_ = q.CoordinatorCardExpireStale(ctx)
-		cardRows, err := q.CoordinatorCardListByTurnIDs(ctx, turnIDs)
-		if err != nil {
-			return CoordinatorChiefTurnsResponse{}, err
-		}
-		cards = make([]CoordinatorActionCardView, 0, len(cardRows))
-		for _, c := range cardRows {
-			cards = append(cards, mapCoordinatorCardRow(c))
-		}
-	}
-	sessView := mapCoordinatorSessionRow(*sess)
-	return CoordinatorChiefTurnsResponse{
-		Session: &sessView, Turns: turns, Cards: cards, StateDigest: snap.stateDigest, Rev: snap.rev,
-	}, nil
+	return coord.ListChiefTurns(ctx, q, e.projectKey(), sessionID, limit, snap.stateDigest, snap.rev, chiefCardExecutable)
 }
 
 func (e *deskChiefEngine) listSessions(ctx context.Context, limit int) (CoordinatorChiefSessionsResponse, error) {
 	if e.app == nil || e.app.db == nil {
 		return CoordinatorChiefSessionsResponse{}, errors.New("база данных не инициализирована")
 	}
-	q := dbgen.New(e.app.db)
-	if limit <= 0 {
-		limit = defaultChiefSessionsLimit
-	}
-	rows, err := q.CoordinatorChiefListSessions(ctx, dbgen.CoordinatorChiefListSessionsParams{
-		ProjectKey: e.projectKey(), Limit: int32(min(limit, maxChiefSessionsLimit)),
-	})
-	if err != nil {
-		return CoordinatorChiefSessionsResponse{}, err
-	}
-	sessions := make([]CoordinatorSessionView, 0, len(rows))
-	for _, r := range rows {
-		sessions = append(sessions, mapCoordinatorSessionRow(r))
-	}
-	var activeID int64
-	if active, err := q.CoordinatorChiefGetActiveSession(ctx, e.projectKey()); err == nil {
-		activeID = active.ID
-	} else if !errors.Is(err, pgx.ErrNoRows) {
-		return CoordinatorChiefSessionsResponse{}, err
-	}
-	return CoordinatorChiefSessionsResponse{
-		Sessions: sessions, ActiveSessionID: activeID,
-	}, nil
+	return coord.ListChiefSessions(ctx, dbgen.New(e.app.db), e.projectKey(), limit)
 }

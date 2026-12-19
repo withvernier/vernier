@@ -33,58 +33,19 @@ func (e chiefConflictError) Is(target error) bool { return target == errChiefCar
 func (e chiefConflictError) Unwrap() error        { return errChiefCardConflict }
 
 func mapChiefSettingsRow(r dbgen.CoordinatorChiefGetSettingsRow) CoordinatorChiefSettingsView {
-	return CoordinatorChiefSettingsView{
-		ChiefEnabled: r.ChiefEnabled, ChiefProfile: r.ChiefProfile, IntakeProfile: r.IntakeProfile,
-		CoalesceWindowMs: int(r.CoalesceWindowMs), MaxTurnsPerSession: int(r.MaxTurnsPerSession),
-		InterventionBudgetPct: int(r.InterventionBudgetPct), UpdatedAt: r.UpdatedAt,
-	}
+	return coord.MapChiefSettingsRow(r)
 }
-
 func mapCoordinatorSessionRow(r dbgen.CoordinatorSession) CoordinatorSessionView {
-	return CoordinatorSessionView{
-		ID: r.ID, ProjectKey: r.ProjectKey, ProfileID: r.ProfileID, CliSessionID: r.CliSessionID,
-		Status: r.Status, TurnCount: int(r.TurnCount), TokensIn: r.TokensIn, TokensOut: r.TokensOut,
-		CompactionSummary: r.CompactionSummary, LastTurnAt: r.LastTurnAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}
+	return coord.MapCoordinatorSessionRow(r)
 }
-
 func mapCoordinatorTurnRow(r dbgen.CoordinatorTurn) CoordinatorTurnView {
-	var kinds []string
-	if len(r.TriggerKinds) > 0 {
-		_ = json.Unmarshal(r.TriggerKinds, &kinds)
-	}
-	if kinds == nil {
-		kinds = []string{}
-	}
-	return CoordinatorTurnView{
-		ID: r.ID, SessionID: r.SessionID, TriggerBatchID: r.TriggerBatchID, TriggerKinds: kinds,
-		TriggerRev: r.TriggerRev, InputDigest: r.InputDigest, PacketBytes: int(r.PacketBytes),
-		Status: r.Status, TurnSummary: r.TurnSummary, RawOutputBlobSHA256: r.RawOutputBlobSha256,
-		ErrorMessage: r.ErrorMessage, StartedAt: r.StartedAt, EndedAt: r.EndedAt,
-	}
+	return coord.MapCoordinatorTurnRow(r)
 }
-
+func chiefCardExecutable(kind string, action json.RawMessage) bool {
+	return coordinator.IsCardActionExecutable(kind, action, hasValidCriteriaRows)
+}
 func mapCoordinatorCardRow(r dbgen.CoordinatorActionCard) CoordinatorActionCardView {
-	var rationale []string
-	if len(r.Rationale) > 0 {
-		_ = json.Unmarshal(r.Rationale, &rationale)
-	}
-	if rationale == nil {
-		rationale = []string{}
-	}
-	action := r.ProposedAction
-	if len(action) == 0 {
-		action = json.RawMessage(`{}`)
-	}
-	return CoordinatorActionCardView{
-		ID: r.ID, TurnID: r.TurnID, Kind: r.Kind, Priority: int(r.Priority), RiskLevel: r.RiskLevel,
-		Confidentiality: r.Confidentiality, DedupeKey: r.DedupeKey, StateDigest: r.StateDigest,
-		TaskKey: r.TaskKey, PartKey: r.PartKey, Title: r.Title, Summary: r.Summary,
-		Rationale: rationale, ProposedAction: action, Foil: r.Foil, Status: r.Status,
-		Executable: coordinator.IsCardActionExecutable(r.Kind, action, hasValidCriteriaRows),
-		DecidedBy:  r.DecidedBy, DecidedAt: r.DecidedAt, DecisionNote: r.DecisionNote,
-		ExpiresAt: r.ExpiresAt, CreatedAt: r.CreatedAt, UpdatedAt: r.UpdatedAt,
-	}
+	return coord.MapCoordinatorCardRow(r, chiefCardExecutable)
 }
 
 func (e *deskChiefEngine) listCards(ctx context.Context, status, kind, taskKey string, limit int) (CoordinatorCardsListResponse, error) {
