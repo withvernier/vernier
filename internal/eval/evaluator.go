@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -265,10 +266,14 @@ func (r Report) payloadDigest() string {
 func runSingleCommand(ctx context.Context, dir string, env []string, command string) CheckResult {
 	start := time.Now()
 	buf := newTailBuffer(MaxOutputBytes)
-	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	script, events := goTestCommand(command)
+	cmd := exec.CommandContext(ctx, "sh", "-c", script)
 	cmd.Dir = dir
 	cmd.Env = env
 	cmd.Stdout = buf
+	if events != nil {
+		cmd.Stdout = io.MultiWriter(buf, events)
+	}
 	cmd.Stderr = buf
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	deadlineKilledProcess := false
@@ -314,7 +319,7 @@ func runSingleCommand(ctx context.Context, dir string, env []string, command str
 		if deadlineKilledProcess || errors.Is(err, context.DeadlineExceeded) {
 			res.FailureKind = FailureTimeout
 		}
-	} else if zeroReason := checkZeroTestsExecuted(command, res.Output); zeroReason != "" {
+	} else if zeroReason := checkZeroTestsExecuted(command, res.Output, events); zeroReason != "" {
 		res.Passed = false
 		res.FailureKind = FailureAssertion
 		if res.Output != "" {
@@ -330,46 +335,19 @@ func runSingleCommand(ctx context.Context, dir string, env []string, command str
 }
 
 var (
-	goTestCmdRe    = regexp.MustCompile(`(?:^|[\s;&|()])go\s+test(?:\s|$)`)
-	goTestOKLineRe = regexp.MustCompile(`^ok\s+\S+`)
-	pytestCmdRe    = regexp.MustCompile(`(?:^|[\s;&|()])(?:python3?\s+-m\s+)?pytest(?:\s|$)`)
-	jsTestCmdRe    = regexp.MustCompile(`(?:^|[\s;&|()])(?:vitest|jest)(?:\s|$)`)
+	pytestCmdRe = regexp.MustCompile(`(?:^|[\s;&|()])(?:python3?\s+-m\s+)?pytest(?:\s|$)`)
+	jsTestCmdRe = regexp.MustCompile(`(?:^|[\s;&|()])(?:vitest|jest)(?:\s|$)`)
 )
 
 // checkZeroTestsExecuted rejects test-runner commands that exit 0 without executing
 // any real tests (e.g. go test -run NoMatch, [no test files], all skipped, or suppressed output).
-func checkZeroTestsExecuted(command, output string) string {
-	if goTestCmdRe.MatchString(command) {
-		hasRealOK := false
-		hasVerbosePass := false
-		hasVerboseSkip := false
-		hasJSONPass := false
-		for line := range strings.SplitSeq(output, "\n") {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" {
-				continue
-			}
-			if strings.HasPrefix(trimmed, "--- PASS:") {
-				hasVerbosePass = true
-			}
-			if strings.HasPrefix(trimmed, "--- SKIP:") {
-				hasVerboseSkip = true
-			}
-			if strings.Contains(trimmed, `"Action":"pass"`) && strings.Contains(trimmed, `"Test":"`) && !strings.Contains(trimmed, `"Test":""`) {
-				hasJSONPass = true
-			}
-			if goTestOKLineRe.MatchString(trimmed) && !strings.Contains(trimmed, "[no tests to run]") && !strings.Contains(trimmed, "[no test files]") {
-				hasRealOK = true
-			}
+func checkZeroTestsExecuted(command, output string, events *goTestEvents) string {
+	if events != nil && (!events.passed || events.remaining != 1) {
+		if events.remaining > 1 {
+			return "eval: не каждый вызов go test подтвердил выполнение тестов. Передайте независимые проверки отдельными командами."
 		}
-		if hasVerbosePass || hasJSONPass {
-			return ""
-		}
-		if hasVerboseSkip {
+		if events.skipped {
 			return "eval: go test завершился с кодом 0, но все тесты были пропущены (0 пройденных)"
-		}
-		if hasRealOK {
-			return ""
 		}
 		return "eval: go test завершился с кодом 0, но не выполнил ни одного теста (0 тестов)"
 	}
