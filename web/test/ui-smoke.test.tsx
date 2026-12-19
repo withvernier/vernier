@@ -281,7 +281,8 @@ describe("Desk UI sheet rendering smoke tests", () => {
     expect(renderMode(null)).toBe("");
     expect(renderMode({ kind: "expose" })).toContain('data-desk-overlay="expose"');
     expect(renderMode({ kind: "today" })).toContain('data-desk-overlay="today"');
-    expect(renderMode({ kind: "today" })).toContain("Сегодня");
+    expect(renderMode({ kind: "today" })).toContain('data-agent-chat-overlay="true"');
+    expect(renderMode({ kind: "today" })).toContain("Чат с агентом");
     // Trigger lazy overlay chunks (KnowledgeNavigatorSheet, GraphOverlay) and await module resolution
     renderMode({ kind: "knowledge", tab: "catalog" });
     renderMode({ kind: "graph" });

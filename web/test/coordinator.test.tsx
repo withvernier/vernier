@@ -461,10 +461,11 @@ describe("Unified App Shell (4 spaces) and HQ overlay (#day + #coordinator)", ()
       }))),
     );
     expect(html).toContain('data-desk-commands="true"');
-    expect(html).toContain('data-coordinator-header-pill="true"');
-    expect(html).toContain('data-coordinator-active="true"');
+    expect(html).not.toContain('data-coordinator-header-pill="true"');
+    expect(html).not.toContain("Штаб");
     expect(html).toContain('data-desk-chat-trigger="true"');
-    expect(html).toContain("Штаб");
+    expect(html).toContain('data-desk-chat-active="true"');
+    expect(html).toContain('data-desk-chat-live-runs="1"');
     expect(html).toContain("Чат");
     expect(html).toContain("Знания");
     expect(html).toContain("Граф");
@@ -488,19 +489,16 @@ describe("Unified App Shell (4 spaces) and HQ overlay (#day + #coordinator)", ()
     );
     for (const mode of [{ kind: "today" }, { kind: "coordinator" }] as DeskOverlayMode[]) {
       const html = renderStage(mode);
-      expect(html).toContain('data-coordinator-overlay="true"');
-      expect(html).toContain('aria-label="Штаб"');
-      expect(html).toContain("max-w-[1040px]");
-      expect(html).toContain('data-slot="overlay-header"');
-      expect(html).toContain('data-coordinator-metric-strip="true"');
-      expect(html).toContain('data-coordinator-open-chat="true"');
-      expect(html).toContain("Слияний сегодня");
-      expect(html).toContain('data-coordinator-tab="dispatches"');
-      expect(html).toContain('data-coordinator-tab="chief"');
-      expect(html).toContain('data-coordinator-tab="intake"');
-      expect(html).toContain('data-coordinator-tab="journal"');
-      expect(html).toContain('data-coordinator-tab="runners"');
+      expect(html).toContain('data-agent-chat-overlay="true"'); expect(html).toContain('aria-label="Чат с агентом"');
+      expect(html).toContain("max-w-[1040px]"); expect(html).toContain('data-slot="overlay-header"');
+      expect(html).toContain('data-chat-live-dock="true"'); expect(html).toContain('data-agent-chat-toggle-settings="true"');
+      expect(html).toContain('data-agent-chat-toggle-sessions="true"'); expect(html).toContain('data-agent-chat-cards-filter="true"');
+      expect(html).toContain('data-slot="agent-chat-composer"'); expect(html).not.toContain('data-coordinator-overlay="true"');
     }
+    const runnersHtml = renderStage({ kind: "coordinator", tab: "runners" });
+    expect(runnersHtml).toContain('data-agent-chat-overlay="true"');
+    expect(runnersHtml).toContain('data-chat-settings-drawer="true"');
+    expect(runnersHtml).toContain('data-chat-settings-section="runners"');
     expect(parseHashDeepLink("#chat")).toEqual({ kind: "chat" });
     const chatHtml = renderStage({ kind: "chat" });
     expect(chatHtml).toContain('data-desk-overlay="chat"');

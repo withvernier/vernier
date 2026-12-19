@@ -6,7 +6,7 @@ import { CommandPalettePanel, type CommandAction } from "@/components/ui/command
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { AgentChatOverlay } from "@/features/coordinator/agent-chat-overlay";
-import { CoordinatorOverlay } from "@/features/coordinator/coordinator-overlay";
+import type { ChatSettingsSection } from "@/features/coordinator/chat-settings-drawer";
 import { findKnowledgeDoc, normalizeKnowledgeDocQuery, sheetShortLabel, type DeskSheet } from "@/features/desk/sliding-desk";
 import { cn } from "@/lib/cn";
 import { LEVEL_COLOR } from "@/lib/color-coding";
@@ -28,7 +28,7 @@ export type DeskOverlayMode =
   | { kind: "expose" }
   | { kind: "today" }
   | { kind: "coordinator"; tab?: "dispatches" | "runners" }
-  | { kind: "chat" }
+  | { kind: "chat"; settingsOpen?: boolean; settingsSection?: ChatSettingsSection }
   | { kind: "knowledge"; tab: "catalog" | "search" | "zones" | "rag" }
   | { kind: "graph" }
   | { kind: "search" };
@@ -317,10 +317,10 @@ export interface DeskOverlayStageProps {
 export function DeskOverlayStage(props: DeskOverlayStageProps) {
   const tr = useT();
   const {
-    mode, onClose, onSwitchMode, sheets, focusedSheetId, entities, docs, daySummary,
-    isLive, isInboxZero, realityGraph, graphLens, onGraphLensChange, paletteActions,
+    mode, onClose, sheets, focusedSheetId, entities, docs, daySummary,
+    isLive, realityGraph, graphLens, onGraphLensChange, paletteActions,
     onFocusSheet, onCloseSheet, onReorderSheet, onSelectGraphNode,
-    onOpenEntityFromOverlay, onOpenDocFromOverlay, onSwitchToThreads, onRefresh,
+    onOpenEntityFromOverlay, onOpenDocFromOverlay,
     chiefChatDraft, onChiefChatDraftChange,
   } = props;
   const openDocIds = React.useMemo(
@@ -350,28 +350,26 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
                 onFocusSheet={onFocusSheet} onCloseSheet={onCloseSheet} onReorderSheet={onReorderSheet} onClose={onClose}
               />
             )}
-            {(mode.kind === "today" || mode.kind === "coordinator") && (
-              <CoordinatorOverlay
-                key="overlay-hq"
-                isLive={isLive}
-                initialTab={mode.kind === "coordinator" ? mode.tab : undefined}
-                daySummary={daySummary}
-                entities={entities}
-                isInboxZero={isInboxZero}
-                onRefreshSummary={onRefresh}
-                onSwitchToThreads={onSwitchToThreads}
-                onOpenZones={() => onSwitchMode({ kind: "knowledge", tab: "zones" })}
-                onOpenChat={() => onSwitchMode({ kind: "chat" })}
-                onClose={onClose}
-                onOpenEntity={onOpenEntityFromOverlay}
-              />
-            )}
-            {mode.kind === "chat" && (
+            {(mode.kind === "today" || mode.kind === "coordinator" || mode.kind === "chat") && (
               <AgentChatOverlay
                 key="overlay-chat"
                 isLive={isLive}
                 draft={chiefChatDraft}
                 onDraftChange={onChiefChatDraftChange}
+                initialSettingsOpen={
+                  mode.kind === "coordinator"
+                    ? mode.tab === "runners"
+                    : mode.kind === "chat"
+                      ? Boolean(mode.settingsOpen)
+                      : false
+                }
+                initialSettingsSection={
+                  mode.kind === "coordinator" && mode.tab === "runners"
+                    ? "runners"
+                    : mode.kind === "chat"
+                      ? mode.settingsSection
+                      : undefined
+                }
                 onClose={onClose}
                 onOpenEntity={onOpenEntityFromOverlay}
               />

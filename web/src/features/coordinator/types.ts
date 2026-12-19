@@ -12,7 +12,7 @@ import type {
   CoordinatorIntakeJobView,
   CoordinatorIntakeListResponse,
   CoordinatorSessionView,
-  CoordinatorStatusResponse,
+  CoordinatorStatusResponse as GeneratedCoordinatorStatusResponse,
   CoordinatorTurnView,
   DetectedRunner,
   Dispatch,
@@ -43,7 +43,6 @@ export type {
   CoordinatorIntakeJobView,
   CoordinatorIntakeListResponse,
   CoordinatorSessionView,
-  CoordinatorStatusResponse,
   CoordinatorTurnView,
   DetectedRunner,
   Dispatch,
@@ -57,6 +56,21 @@ export type {
   RunnersResponse,
   Waiting,
 };
+
+export interface CoordinatorManualRun {
+  run_id: number;
+  task_key: string;
+  part_key?: string;
+  title?: string;
+  holder?: string;
+  branch?: string;
+  started_at?: string;
+}
+
+export interface CoordinatorStatusResponse extends GeneratedCoordinatorStatusResponse {
+  total_active_runs?: number;
+  manual_runs?: CoordinatorManualRun[];
+}
 
 export type DiceStatusVariant = "success" | "warning" | "danger" | "info" | "neutral";
 export type CoordinatorMode = "suggest" | "armed" | "paused";
@@ -244,6 +258,27 @@ export function normalizeRunners(runners?: DetectedRunner[] | null): DetectedRun
 
 export function normalizeWaiting(status?: CoordinatorStatusResponse | null): Waiting[] {
   return Array.isArray(status?.waiting) ? status.waiting : [];
+}
+
+export function normalizeManualRuns(
+  status?: CoordinatorStatusResponse | null,
+): CoordinatorManualRun[] {
+  return Array.isArray(status?.manual_runs) ? status.manual_runs : [];
+}
+
+export function getTotalActiveRuns(status?: CoordinatorStatusResponse | null): number {
+  if (!status) return 0;
+  if (
+    typeof status.total_active_runs === "number" &&
+    Number.isFinite(status.total_active_runs)
+  ) {
+    return Math.max(0, status.total_active_runs);
+  }
+  const activeCount =
+    typeof status.active_count === "number" && Number.isFinite(status.active_count)
+      ? Math.max(0, status.active_count)
+      : 0;
+  return activeCount + normalizeManualRuns(status).length;
 }
 
 export interface GroupedDispatches {
