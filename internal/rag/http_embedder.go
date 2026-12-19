@@ -13,6 +13,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"vernier/internal/runtimeconfig"
 )
 
 const (
@@ -20,7 +22,6 @@ const (
 	EmbedProviderOllama = "ollama"
 	EmbedProviderOpenAI = "openai"
 
-	defaultEmbedTimeout   = 8 * time.Second
 	maxEmbedBatch         = 32
 	maxEmbedResponseBytes = 16 << 20
 )
@@ -52,6 +53,10 @@ func HTTPEmbedderFromEnv() (*HTTPEmbedder, error) {
 	if baseURL == "" {
 		return nil, nil
 	}
+	cfg, err := runtimeconfig.Load()
+	if err != nil {
+		return nil, err
+	}
 	allowHTTP := strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_EMBED_ALLOW_INSECURE_HTTP")), "true") ||
 		strings.TrimSpace(os.Getenv("VRN_EMBED_ALLOW_INSECURE_HTTP")) == "1"
 	return NewHTTPEmbedder(HTTPEmbedderConfig{
@@ -60,6 +65,7 @@ func HTTPEmbedderFromEnv() (*HTTPEmbedder, error) {
 		APIKey:            strings.TrimSpace(os.Getenv("VRN_EMBED_KEY")),
 		Provider:          strings.TrimSpace(os.Getenv("VRN_EMBED_PROVIDER")),
 		AllowInsecureHTTP: allowHTTP,
+		Timeout:           cfg.Integrations.EmbedHTTPTimeout,
 	})
 }
 
@@ -91,7 +97,7 @@ func NewHTTPEmbedder(cfg HTTPEmbedderConfig) (*HTTPEmbedder, error) {
 	if client == nil {
 		timeout := cfg.Timeout
 		if timeout <= 0 {
-			timeout = defaultEmbedTimeout
+			timeout = runtimeconfig.Defaults().Integrations.EmbedHTTPTimeout
 		}
 		client = &http.Client{
 			Timeout:       timeout,

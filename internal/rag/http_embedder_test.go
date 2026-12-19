@@ -4,7 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestEmbedderOllamaProtocol(t *testing.T) {
@@ -116,5 +119,28 @@ func TestEmbedderFromEnvUnsetReturnsNil(t *testing.T) {
 	emb, err := HTTPEmbedderFromEnv()
 	if err != nil || emb != nil {
 		t.Fatalf("expected (nil, nil) when unset, got (%v, %v)", emb, err)
+	}
+}
+
+func TestHTTPEmbedderLoadsRuntimeTimeout(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("VRN_EMBED_URL", "https://embeddings.example.invalid/v1")
+	t.Setenv("VRN_EMBED_MODEL", "test-model")
+	dir := filepath.Join(home, ".vernier")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	config := []byte("integrations:\n  embed_http_timeout: 4s\n")
+	if err := os.WriteFile(filepath.Join(dir, "runtime.yaml"), config, 0600); err != nil {
+		t.Fatal(err)
+	}
+	e, err := HTTPEmbedderFromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.client.Timeout != 4*time.Second {
+		t.Fatalf("unexpected HTTP embeddings timeout %v", e.client.Timeout)
 	}
 }

@@ -136,6 +136,7 @@ func (b *boundedBuffer) Write(p []byte) (int, error) {
 type ExtractOptions struct {
 	PDFConverter        PDFConverter
 	MaxOfficeEntryBytes int64
+	MaxFileBytes        int64
 }
 
 // Extract converts in-memory document bytes into a normalized ExtractedDoc.
@@ -179,7 +180,7 @@ func ExtractFile(ctx context.Context, rootPath, relPath string, opts ExtractOpti
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	data, err := ReadFileSafe(rootPath, relPath, DefaultMaxFileSize)
+	data, err := ReadFileSafe(rootPath, relPath, opts.MaxFileBytes)
 	if err != nil {
 		return nil, err
 	}

@@ -21,6 +21,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/cenkalti/backoff/v5"
+
+	"vernier/internal/runtimeconfig"
 )
 
 const (
@@ -92,10 +94,15 @@ func FromEnv() (*Client, error) {
 	if !bearer.MatchString(token) {
 		return nil, errors.New("укажите корректный VRN_JIRA_TOKEN")
 	}
+	cfg, err := runtimeconfig.Load()
+	if err != nil {
+		return nil, err
+	}
 	return &Client{
 		base: u.String(), token: token,
+		retry: RetryConfig{MaxElapsedTime: cfg.Integrations.JiraRetryBudget},
 		http: &http.Client{
-			Timeout: 5 * time.Second,
+			Timeout: cfg.Integrations.JiraTimeout,
 			Transport: &http.Transport{
 				MaxResponseHeaderBytes: 32 << 10,
 				IdleConnTimeout:        30 * time.Second,
@@ -185,6 +192,8 @@ func (c *Client) PostComment(ctx context.Context, issue, body string) (string, e
 	endpoint := c.base + "/rest/api/2/issue/" + url.PathEscape(issue) + "/comment"
 
 	cfg := c.retryConfig()
+	ctx, cancel := context.WithTimeout(ctx, cfg.MaxElapsedTime)
+	defer cancel()
 	exp := backoff.NewExponentialBackOff()
 	exp.InitialInterval = cfg.InitialInterval
 	exp.MaxInterval = cfg.MaxInterval
