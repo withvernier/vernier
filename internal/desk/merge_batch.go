@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
 )
 
@@ -206,7 +207,7 @@ func (a *App) prepareBatchMerge(
 	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
 		return empty, err
 	}
-	snap, err := parseMergeRevSnapshot(data)
+	snap, err := merge.ParseSnapshot(data)
 	if err != nil {
 		return empty, err
 	}
@@ -219,7 +220,7 @@ func (a *App) prepareBatchMerge(
 	if err != nil {
 		return empty, err
 	}
-	expectedReqs, err := validatePlanTaskRevs(snap, input.Rev, selected...)
+	expectedReqs, err := snap.PendingRequests(input.Rev, selected...)
 	if err != nil {
 		return empty, err
 	}
@@ -332,7 +333,7 @@ func (a *App) applyPreparedBatchMerge(
 	if err := a.db.QueryRow(applyCtx, stateQuery).Scan(&data); err != nil {
 		return nil, "", mapMergeTimeoutErr(applyCtx, err)
 	}
-	snap, err := parseMergeRevSnapshot(data)
+	snap, err := merge.ParseSnapshot(data)
 	if err != nil {
 		return nil, "", err
 	}
