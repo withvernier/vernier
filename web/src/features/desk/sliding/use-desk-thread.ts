@@ -191,15 +191,15 @@ export function useDeskThread(options: DeskThreadOptions) {
     await queryClient.invalidateQueries({ queryKey: getGetClaimsQueryKey() });
   }, [queryClient]);
 
-  const requestApprove = React.useCallback(
-    (entity: StreamEntity) => {
+  const requestApprove = React.useCallback<(entity: StreamEntity) => void>(
+    async (entity: StreamEntity) => {
       if (!entity.inboxItem || isMutating || !canApprove(entity)) return;
       const reasons = collectApproveConfirmReasons(entity, remarksByCode);
       if (reasons.length > 0) {
         setApproveConfirmTarget({ entity, reasons });
         return;
       }
-      onDecide(
+      const accepted = await onDecide(
         [entity.inboxItem],
         "approved",
         undefined,
@@ -207,7 +207,7 @@ export function useDeskThread(options: DeskThreadOptions) {
           ? { cleanupWorktree: isCleanupWorktree(entity.code) }
           : undefined,
       );
-      notifyNextPendingEntity(entities, entity.code, onStackEntitySheet);
+      if (accepted !== false) notifyNextPendingEntity(entities, entity.code, onStackEntitySheet);
     },
     [entities, onDecide, onStackEntitySheet, isCleanupWorktree, isMutating, remarksByCode, setApproveConfirmTarget],
   );

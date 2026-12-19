@@ -1,14 +1,14 @@
 import { submitTaskDraft, type DraftSubmission } from "./task-files";
 import * as React from "react";
 import { toast } from "sonner";
-import type { Command, DiffCommentInput, MergeRequest } from "@/api/generated/model";
+import type { Command, DiffCommentInput, MergeRequest, StateSnapshot } from "@/api/generated/model";
 import { usePostAction, usePostGitMerge } from "@/api/generated/desk";
 import {
-  executeDecideItemsBatch,
   isConflictError,
   makeCommand,
   type DeskMergeRequest,
 } from "./commands";
+import { executeDeskDecision } from "./decision-refresh";
 import type { DataMode, DeskInboxItem, DeskTaskItem } from "./types";
 import { appendDemoThreadReply, buildDemoCreatedTask } from "./desk-mutation-actions";
 
@@ -16,6 +16,7 @@ interface DeskMutationOptions {
   mode: DataMode;
   liveReady: boolean;
   rev: number;
+  snapshot?: StateSnapshot;
   defaultRepo: string;
   invalidateAll: () => void;
   demoItems: DeskInboxItem[];
@@ -51,6 +52,7 @@ export interface DeskToastNotifier {
 export interface RunDecideItemsDeps {
   liveReady: boolean;
   rev: number;
+  snapshot?: StateSnapshot;
   defaultRepo: string;
   invalidateAll: () => void;
   setDemoItems: React.Dispatch<React.SetStateAction<DeskInboxItem[]>>;
@@ -124,7 +126,7 @@ export async function runDecideItems(
   }
 
   try {
-    await executeDecideItemsBatch({
+    await executeDeskDecision({
       targets,
       verdict,
       reason,
@@ -134,16 +136,16 @@ export async function runDecideItems(
       diffComments: options?.diffComments,
       postAction: deps.postAction,
       postMerge: deps.postMerge,
-    });
+    }, deps.snapshot);
     clearMergeErrorsForCodes(deps.setMergeErrorsByCode, targetCodes);
-    deps.invalidateAll();
+    await deps.invalidateAll();
     notify.success(
       verdict === "approved" ? `Подтверждено в vrn-desk (${targets.length})` : returnSuccess(targets.length),
     );
     return true;
   } catch (err) {
     const msg = formatMutationError(err);
-    deps.invalidateAll();
+    await deps.invalidateAll();
     if (isConflictError(err)) {
       const detail = msg.replace(/\.+$/, "").trim();
       const generic = msg === DEFAULT_ACTION_ERROR || detail.startsWith("Карточка изменилась");
@@ -487,7 +489,10 @@ function useCreateNote({
 }
 
 export function useDeskMutations(options: DeskMutationOptions) {
-  const { mode, liveReady, rev, defaultRepo, invalidateAll, setDemoItems } = options;
+  const { mode, liveReady, rev, snapshot, defaultRepo, invalidateAll, setDemoItems } = options;
+  // A second keydown/click can arrive before React commits isPending.
+  const deciding = React.useRef(false);
+  const [isDeciding, setIsDeciding] = React.useState(false);
   const postActionMutation = usePostAction();
   const postMergeMutation = usePostGitMerge();
   const [mergeErrorsByCode, setMergeErrorsByCode] = React.useState<Record<string, string>>({});
@@ -508,24 +513,33 @@ export function useDeskMutations(options: DeskMutationOptions) {
         toast.warning("Дождитесь загрузки актуальной версии карточки.");
         return false;
       }
-      return runDecideItems(
-        {
-          liveReady,
-          rev,
-          defaultRepo,
-          invalidateAll,
-          setDemoItems,
-          setMergeErrorsByCode,
-          postAction: (data) => postActionMutation.mutateAsync({ data }),
-          postMerge: (data) => postMergeMutation.mutateAsync({ data: data as MergeRequest }),
-        },
-        targets,
-        verdict,
-        reason,
-        options,
-      );
+      if (deciding.current) return false;
+      deciding.current = true;
+      setIsDeciding(true);
+      try {
+        return await runDecideItems(
+          {
+            liveReady,
+            rev,
+            snapshot,
+            defaultRepo,
+            invalidateAll,
+            setDemoItems,
+            setMergeErrorsByCode,
+            postAction: (data) => postActionMutation.mutateAsync({ data }),
+            postMerge: (data) => postMergeMutation.mutateAsync({ data: data as MergeRequest }),
+          },
+          targets,
+          verdict,
+          reason,
+          options,
+        );
+      } finally {
+        deciding.current = false;
+        setIsDeciding(false);
+      }
     },
-    [mode, liveReady, rev, defaultRepo, postActionMutation, postMergeMutation, invalidateAll, setDemoItems],
+    [mode, liveReady, rev, snapshot, defaultRepo, postActionMutation, postMergeMutation, invalidateAll, setDemoItems],
   );
 
   const context = { ...options, postActionMutation };
@@ -545,7 +559,7 @@ export function useDeskMutations(options: DeskMutationOptions) {
   const createNote = useCreateNote(context);
 
   return {
-    isMutating: postActionMutation.isPending || postMergeMutation.isPending,
+    isMutating: isDeciding || postActionMutation.isPending || postMergeMutation.isPending,
     mergeErrorsByCode,
     clearMergeError,
     decideItems,

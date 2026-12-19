@@ -58,7 +58,7 @@ export interface SlidingDeskProps {
     decision: "approved" | "returned",
     reason?: string,
     options?: { cleanupWorktree?: boolean; diffComments?: DiffCommentInput[] },
-  ) => void;
+  ) => void | boolean | Promise<boolean | void>;
   onDecideCritical: (item: DeskInboxItem, verdict: "approve" | "return") => void;
   onAnswerQuestion: (item: DeskInboxItem, option: string) => void;
   onReplyInbox: (item: DeskInboxItem, text: string, targetLetterId?: number) => void;
