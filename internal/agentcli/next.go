@@ -52,6 +52,9 @@ func (c client) projectNextCtx(ctx context.Context, s state, t task, checkout ob
 		parts = append(parts, object{"key": p.Key, "paths": p.Paths})
 	}
 	out["parts"] = parts
+	if wait := projectMergeWait(s, t); wait != nil {
+		out["merge_wait"] = wait
+	}
 	if pins, _, _ := c.projectSources(s, t); len(pins) > 0 {
 		out["sources"] = pins
 	}

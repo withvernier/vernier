@@ -291,3 +291,29 @@ func TestHelpDocumentsCompactAndIndexL0(t *testing.T) {
 		t.Fatalf("inbox --help should document summary cursor for ack:\n%s", inboxHelp.String())
 	}
 }
+
+func TestNextMergeWaitCompactKeepsDecisionFacts(t *testing.T) {
+	work := mergeWaitFixture()
+	work.Parts[0].ChecksDue = []string{strings.Repeat("long check", 15)}
+	work.Parts[1].Depends = []string{"R1"}
+	full, err := local(8791).projectNext(state{}, work, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compact := compactNextOutput(full)
+	wait := compact["merge_wait"].(*mergeWait)
+	if compact["next"] != "wait_result" || wait.Readiness != "results_due" || len(wait.Accepted) != 1 ||
+		wait.Accepted[0].ApprovedAt != work.History[1].When || wait.Accepted[0].Request != 12 ||
+		wait.Accepted[0].SHA != strings.Repeat("a", 12) || wait.Unfinished["R2"] != "review" ||
+		len(wait.Depends["R2"]) != 1 || wait.Depends["R2"][0] != "R1" || wait.CheckCounts["R1"] != 1 {
+		t.Fatalf("compact wait missing decision facts: %+v", wait)
+	}
+	original := full["merge_wait"].(*mergeWait)
+	if len(original.Accepted[0].SHA) != 40 || len(original.ChecksDue["R1"]) != 1 {
+		t.Fatalf("compact projection mutated the full report: %+v", original)
+	}
+	raw, err := json.Marshal(compact)
+	if err != nil || bytes.Contains(raw, []byte("long check")) || !bytes.Contains(raw, []byte(`"checks_due_count":{"R1":1}`)) {
+		t.Fatalf("unexpected compact checks: %s (%v)", raw, err)
+	}
+}
