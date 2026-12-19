@@ -5,187 +5,217 @@ package pagesgen
 import (
 	"fmt"
 	stdhtml "html"
+	"net/url"
 	"path"
 	"strings"
 	"unicode"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/ast"
+	"github.com/yuin/goldmark/extension"
+	extast "github.com/yuin/goldmark/extension/ast"
+	"github.com/yuin/goldmark/parser"
+	"github.com/yuin/goldmark/renderer"
+	"github.com/yuin/goldmark/text"
+	"github.com/yuin/goldmark/util"
 )
 
-// RenderMarkdown converts Markdown to clean semantic HTML with repo-aware link rewriting.
+// RenderMarkdown converts Markdown to semantic HTML with repo-aware links.
 func RenderMarkdown(md, srcRepoRel, rootPrefix string, lctx LinkContext) string {
-	lines := strings.Split(strings.ReplaceAll(md, "\r\n", "\n"), "\n")
+	return portalRenderer{srcRepoRel, rootPrefix, lctx, false}.render(md)
+}
+
+// RenderInline parses inline markup without interpreting a leading # or - as a block.
+func RenderInline(md, srcRepoRel, rootPrefix string, lctx LinkContext) string {
+	return portalRenderer{srcRepoRel, rootPrefix, lctx, true}.render(md)
+}
+
+type portalRenderer struct {
+	src, root string
+	links     LinkContext
+	inline    bool
+}
+
+func (r portalRenderer) render(md string) string {
+	opts := []goldmark.Option{goldmark.WithRendererOptions(renderer.WithNodeRenderers(util.Prioritized(r, 100)))}
+	if r.inline {
+		opts = append(opts, goldmark.WithParser(parser.NewParser(
+			parser.WithBlockParsers(util.Prioritized(parser.NewParagraphParser(), 1000)),
+			parser.WithInlineParsers(parser.DefaultInlineParsers()...),
+		)), goldmark.WithExtensions(extension.Strikethrough))
+	} else {
+		opts = append(opts, goldmark.WithExtensions(extension.Table, extension.TaskList, extension.Strikethrough),
+			goldmark.WithParserOptions(parser.WithParagraphTransformers(util.Prioritized(calloutMarker{}, 50))))
+	}
+	opts = append(opts, goldmark.WithParserOptions(parser.WithASTTransformers(util.Prioritized(r, 100))))
 	var out strings.Builder
-	i := 0
-	for i < len(lines) {
-		trim := strings.TrimSpace(lines[i])
-		if trim == "" {
-			i++
-			continue
-		}
-		if strings.HasPrefix(trim, "```") {
-			i = consumeCodeBlock(&out, lines, i)
-			continue
-		}
-		if trim == "---" || trim == "***" || trim == "___" {
-			out.WriteString("<hr>\n")
-			i++
-			continue
-		}
-		if level, text, ok := parseHeading(trim); ok {
-			id := slugifyHeading(cleanInlineMarkdown(text))
-			out.WriteString(fmt.Sprintf(`<h%d id="%s">%s</h%d>`+"\n",
-				level, stdhtml.EscapeString(id), RenderInline(text, srcRepoRel, rootPrefix, lctx), level))
-			i++
-			continue
-		}
-		if strings.HasPrefix(trim, ">") {
-			i = consumeBlockquote(&out, lines, i, srcRepoRel, rootPrefix, lctx)
-			continue
-		}
-		if strings.HasPrefix(trim, "|") && i+1 < len(lines) && isTableSeparator(lines[i+1]) {
-			i = consumePipeTable(&out, lines, i, srcRepoRel, rootPrefix, lctx)
-			continue
-		}
-		if strings.HasPrefix(trim, "- ") || strings.HasPrefix(trim, "* ") {
-			i = consumeUnorderedList(&out, lines, i, srcRepoRel, rootPrefix, lctx)
-			continue
-		}
-		if orderedListRe.MatchString(trim) {
-			i = consumeOrderedList(&out, lines, i, srcRepoRel, rootPrefix, lctx)
-			continue
-		}
-		i = consumeParagraph(&out, lines, i, srcRepoRel, rootPrefix, lctx)
+	source := []byte(strings.ReplaceAll(md, "\r\n", "\n"))
+	if err := goldmark.New(opts...).Convert(source, &out); err != nil {
+		return stdhtml.EscapeString(md)
 	}
 	return out.String()
 }
 
-func consumeCodeBlock(out *strings.Builder, lines []string, i int) int {
-	lang := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(lines[i]), "```"))
-	i++
-	var codeLines []string
-	for i < len(lines) && !strings.HasPrefix(strings.TrimSpace(lines[i]), "```") {
-		codeLines = append(codeLines, lines[i])
-		i++
+// Strip just the alert marker before Goldmark parses the paragraph's inline nodes.
+type calloutMarker struct{}
+
+func (calloutMarker) Transform(p *ast.Paragraph, reader text.Reader, _ parser.Context) {
+	q, ok := p.Parent().(*ast.Blockquote)
+	if !ok || q.FirstChild() != p || p.Lines().Len() == 0 {
+		return
 	}
-	if i < len(lines) {
-		i++
+	lines := p.Lines()
+	first := lines.At(0)
+	match := alertPrefixRe.FindSubmatch(first.Value(reader.Source()))
+	if match == nil {
+		return
 	}
-	out.WriteString(renderCodeBlock(lang, strings.Join(codeLines, "\n")))
-	return i
+	q.SetAttributeString("callout", string(match[1]))
+	first.Start += len(match[0])
+	if first.Start >= first.Stop && lines.Len() > 1 {
+		lines.SetSliced(1, lines.Len())
+	} else {
+		lines.Set(0, first)
+	}
 }
 
-func consumeBlockquote(out *strings.Builder, lines []string, i int, srcRepoRel, rootPrefix string, lctx LinkContext) int {
-	var qLines []string
-	for i < len(lines) && strings.HasPrefix(strings.TrimSpace(lines[i]), ">") {
-		ql := strings.TrimSpace(lines[i])
-		ql = strings.TrimPrefix(ql, ">")
-		ql = strings.TrimPrefix(ql, " ")
-		qLines = append(qLines, ql)
-		i++
-	}
-	out.WriteString(renderBlockquote(qLines, srcRepoRel, rootPrefix, lctx))
-	return i
-}
-
-func consumePipeTable(out *strings.Builder, lines []string, i int, srcRepoRel, rootPrefix string, lctx LinkContext) int {
-	headers := splitTableRow(strings.TrimSpace(lines[i]))
-	i += 2
-	var rows [][]string
-	for i < len(lines) {
-		rt := strings.TrimSpace(lines[i])
-		if rt == "" || !strings.HasPrefix(rt, "|") {
-			break
-		}
-		rows = append(rows, splitTableRow(rt))
-		i++
-	}
-	out.WriteString(`<div class="table-wrap"><table><thead><tr>`)
-	for _, h := range headers {
-		out.WriteString("<th>" + RenderInline(h, srcRepoRel, rootPrefix, lctx) + "</th>")
-	}
-	out.WriteString("</tr></thead><tbody>")
-	for _, row := range rows {
-		out.WriteString("<tr>")
-		for c := 0; c < len(headers); c++ {
-			cell := ""
-			if c < len(row) {
-				cell = row[c]
+func (r portalRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer) {
+	reg.Register(ast.KindLink, r.renderLink)
+	reg.Register(ast.KindAutoLink, r.renderLink)
+	reg.Register(ast.KindRawHTML, escapeHTML)
+	if r.inline {
+		reg.Register(ast.KindParagraph, func(w util.BufWriter, _ []byte, n ast.Node, enter bool) (ast.WalkStatus, error) {
+			if enter && n.PreviousSibling() != nil {
+				w.WriteString("\n\n")
 			}
-			out.WriteString("<td>" + RenderInline(cell, srcRepoRel, rootPrefix, lctx) + "</td>")
-		}
-		out.WriteString("</tr>")
+			return ast.WalkContinue, nil
+		})
+		return
 	}
-	out.WriteString("</tbody></table></div>\n")
-	return i
+	reg.Register(ast.KindHTMLBlock, escapeHTML)
+
+	reg.Register(ast.KindBlockquote, renderQuote)
+	reg.Register(ast.KindFencedCodeBlock, renderFence)
+	reg.Register(extast.KindTable, renderTable)
+	reg.Register(extast.KindTaskCheckBox, renderCheckBox)
 }
 
-func consumeListContinuation(lines []string, i int, itemText string) (string, int) {
-	for i < len(lines) {
-		nextLine := lines[i]
-		nt := strings.TrimSpace(nextLine)
-		if nt == "" || strings.HasPrefix(nt, "- ") || strings.HasPrefix(nt, "* ") ||
-			orderedListRe.MatchString(nt) || strings.HasPrefix(nt, "#") ||
-			strings.HasPrefix(nt, "```") || strings.HasPrefix(nt, "|") || strings.HasPrefix(nt, ">") {
-			break
+// Keep Goldmark's heading and image renderers, including HTML escaping of
+// attributes and alt text. Repository images need raw content, not a blob viewer.
+func (r portalRenderer) Transform(doc *ast.Document, reader text.Reader, _ parser.Context) {
+	_ = ast.Walk(doc, func(n ast.Node, enter bool) (ast.WalkStatus, error) {
+		if !enter {
+			return ast.WalkContinue, nil
 		}
-		if strings.HasPrefix(nextLine, "  ") || strings.HasPrefix(nextLine, "\t") {
-			itemText += " " + nt
-			i++
-			continue
+		switch node := n.(type) {
+		case *ast.Heading:
+			heading := cleanInlineMarkdown(string(node.Lines().Value(reader.Source())))
+			node.SetAttributeString("id", slugifyHeading(heading))
+		case *ast.Image:
+			raw := markdownDestination(node.Destination)
+			href, _ := RewriteLink(raw, r.src, r.root, r.links)
+			blob := "https://github.com/" + r.links.GitHubRepo + "/blob/main/"
+			if path, ok := strings.CutPrefix(href, blob); ok {
+				href = "https://raw.githubusercontent.com/" + r.links.GitHubRepo + "/main/" + path
+			}
+			node.Destination = []byte(href)
 		}
-		break
-	}
-	return itemText, i
+		return ast.WalkContinue, nil
+	})
 }
 
-func consumeUnorderedList(out *strings.Builder, lines []string, i int, srcRepoRel, rootPrefix string, lctx LinkContext) int {
-	out.WriteString("<ul>\n")
-	for i < len(lines) {
-		lt := strings.TrimSpace(lines[i])
-		if !(strings.HasPrefix(lt, "- ") || strings.HasPrefix(lt, "* ")) {
-			break
-		}
-		itemText, nextI := consumeListContinuation(lines, i+1, strings.TrimSpace(lt[2:]))
-		i = nextI
-		out.WriteString("<li>" + renderListItem(itemText, srcRepoRel, rootPrefix, lctx) + "</li>\n")
-	}
-	out.WriteString("</ul>\n")
-	return i
+func markdownDestination(dest []byte) string {
+	return string(util.ResolveEntityNames(util.ResolveNumericReferences(util.UnescapePunctuations(dest))))
 }
 
-func consumeOrderedList(out *strings.Builder, lines []string, i int, srcRepoRel, rootPrefix string, lctx LinkContext) int {
-	out.WriteString("<ol>\n")
-	for i < len(lines) {
-		lt := strings.TrimSpace(lines[i])
-		m := orderedListRe.FindStringSubmatch(lt)
-		if len(m) < 2 {
-			break
+func renderQuote(w util.BufWriter, _ []byte, n ast.Node, enter bool) (ast.WalkStatus, error) {
+	if kind, ok := n.AttributeString("callout"); ok {
+		if enter {
+			fmt.Fprintf(w, `<div class="callout callout-%s"><div class="callout-title">%s</div>`, strings.ToLower(kind.(string)), kind)
+		} else {
+			w.WriteString("</div>\n")
 		}
-		itemText, nextI := consumeListContinuation(lines, i+1, strings.TrimSpace(m[1]))
-		i = nextI
-		out.WriteString("<li>" + RenderInline(itemText, srcRepoRel, rootPrefix, lctx) + "</li>\n")
+	} else if enter {
+		w.WriteString("<blockquote>\n")
+	} else {
+		w.WriteString("</blockquote>\n")
 	}
-	out.WriteString("</ol>\n")
-	return i
+	return ast.WalkContinue, nil
 }
 
-func consumeParagraph(out *strings.Builder, lines []string, i int, srcRepoRel, rootPrefix string, lctx LinkContext) int {
-	var paraLines []string
-	for i < len(lines) {
-		pt := strings.TrimSpace(lines[i])
-		if pt == "" || strings.HasPrefix(pt, "#") || strings.HasPrefix(pt, "```") ||
-			strings.HasPrefix(pt, ">") || strings.HasPrefix(pt, "- ") || strings.HasPrefix(pt, "* ") ||
-			orderedListRe.MatchString(pt) || pt == "---" || pt == "***" || pt == "___" ||
-			(strings.HasPrefix(pt, "|") && i+1 < len(lines) && isTableSeparator(lines[i+1])) {
-			break
+func renderTable(w util.BufWriter, _ []byte, _ ast.Node, enter bool) (ast.WalkStatus, error) {
+	if enter {
+		w.WriteString(`<div class="table-wrap"><table>`)
+	} else {
+		w.WriteString("</table></div>\n")
+	}
+	return ast.WalkContinue, nil
+}
+
+func renderCheckBox(w util.BufWriter, _ []byte, n ast.Node, enter bool) (ast.WalkStatus, error) {
+	if enter {
+		if n.(*extast.TaskCheckBox).IsChecked {
+			w.WriteString(`<span class="task-done" aria-label="выполнено">✓</span> `)
+		} else {
+			w.WriteString(`<span class="task-todo" aria-label="в плане">○</span> `)
 		}
-		paraLines = append(paraLines, pt)
-		i++
 	}
-	if len(paraLines) > 0 {
-		out.WriteString("<p>" + RenderInline(strings.Join(paraLines, " "), srcRepoRel, rootPrefix, lctx) + "</p>\n")
-		return i
+	return ast.WalkContinue, nil
+}
+
+func renderFence(w util.BufWriter, source []byte, n ast.Node, enter bool) (ast.WalkStatus, error) {
+	if enter {
+		fence := n.(*ast.FencedCodeBlock)
+		code := strings.TrimSuffix(string(fence.Lines().Value(source)), "\n")
+		w.WriteString(renderCodeBlock(string(fence.Language(source)), code))
 	}
-	return i + 1
+	return ast.WalkContinue, nil
+}
+
+// Display HTML examples literally, including the closing line of a block.
+func escapeHTML(w util.BufWriter, source []byte, n ast.Node, enter bool) (ast.WalkStatus, error) {
+	if enter {
+		switch node := n.(type) {
+		case *ast.RawHTML:
+			w.Write(util.EscapeHTML(node.Segments.Value(source)))
+		case *ast.HTMLBlock:
+			w.Write(util.EscapeHTML(node.Lines().Value(source)))
+			if node.HasClosure() {
+				w.Write(util.EscapeHTML(node.ClosureLine.Value(source)))
+			}
+		}
+	}
+	return ast.WalkContinue, nil
+}
+
+func (r portalRenderer) renderLink(w util.BufWriter, source []byte, n ast.Node, enter bool) (ast.WalkStatus, error) {
+	if !enter {
+		w.WriteString("</a>")
+		return ast.WalkContinue, nil
+	}
+	var raw, title, label string
+	switch link := n.(type) {
+	case *ast.Link:
+		raw = markdownDestination(link.Destination)
+		title = string(link.Title)
+	case *ast.AutoLink:
+		raw = string(link.URL(source))
+		label = string(link.Label(source))
+		if link.AutoLinkType == ast.AutoLinkEmail && !strings.HasPrefix(strings.ToLower(raw), "mailto:") {
+			raw = "mailto:" + raw
+		}
+	}
+	href, ext := RewriteLink(raw, r.src, r.root, r.links)
+	fmt.Fprintf(w, `<a href="%s"`, stdhtml.EscapeString(href))
+	if ext {
+		w.WriteString(` target="_blank" rel="noopener"`)
+	}
+	if title != "" {
+		fmt.Fprintf(w, ` title="%s"`, stdhtml.EscapeString(title))
+	}
+	w.WriteByte('>')
+	w.WriteString(stdhtml.EscapeString(label))
+	return ast.WalkContinue, nil
 }
 
 func renderCodeBlock(lang, code string) string {
@@ -201,122 +231,24 @@ func renderCodeBlock(lang, code string) string {
 	return b.String()
 }
 
-func renderBlockquote(qLines []string, srcRepoRel, rootPrefix string, lctx LinkContext) string {
-	if len(qLines) == 0 {
-		return ""
-	}
-	if m := alertPrefixRe.FindStringSubmatch(strings.TrimSpace(qLines[0])); len(m) == 3 {
-		kind := strings.ToLower(m[1])
-		bodyLines := []string{}
-		if strings.TrimSpace(m[2]) != "" {
-			bodyLines = append(bodyLines, strings.TrimSpace(m[2]))
-		}
-		bodyLines = append(bodyLines, qLines[1:]...)
-		return fmt.Sprintf(`<div class="callout callout-%s"><div class="callout-title">%s</div><p>%s</p></div>`+"\n",
-			kind, stdhtml.EscapeString(m[1]), RenderInline(strings.TrimSpace(strings.Join(bodyLines, " ")), srcRepoRel, rootPrefix, lctx))
-	}
-	return "<blockquote><p>" + RenderInline(strings.TrimSpace(strings.Join(qLines, " ")), srcRepoRel, rootPrefix, lctx) + "</p></blockquote>\n"
-}
-
-func renderListItem(text, srcRepoRel, rootPrefix string, lctx LinkContext) string {
-	if strings.HasPrefix(text, "[x] ") || strings.HasPrefix(text, "[X] ") {
-		return `<span class="task-done" aria-label="выполнено">✓</span> ` + RenderInline(text[4:], srcRepoRel, rootPrefix, lctx)
-	}
-	if strings.HasPrefix(text, "[ ] ") {
-		return `<span class="task-todo" aria-label="в плане">○</span> ` + RenderInline(text[4:], srcRepoRel, rootPrefix, lctx)
-	}
-	return RenderInline(text, srcRepoRel, rootPrefix, lctx)
-}
-
-func RenderInline(text, srcRepoRel, rootPrefix string, lctx LinkContext) string {
-	// Mask inline code spans with placeholders first so emphasis (**...`code`...**)
-	// and links ([...`code`...](url)) can span across inline code without leaking raw markers.
-	type codePlaceholder struct {
-		token string
-		html  string
-	}
-	var codes []codePlaceholder
-	var masked strings.Builder
-	pos := 0
-	for pos < len(text) {
-		tick := strings.IndexByte(text[pos:], '`')
-		if tick < 0 {
-			masked.WriteString(text[pos:])
-			break
-		}
-		if tick > 0 {
-			masked.WriteString(text[pos : pos+tick])
-		}
-		rest := text[pos+tick+1:]
-		end := strings.IndexByte(rest, '`')
-		if end < 0 {
-			masked.WriteString(text[pos+tick:])
-			break
-		}
-		tok := fmt.Sprintf("\x00CODE%d\x00", len(codes))
-		codes = append(codes, codePlaceholder{
-			token: tok,
-			html:  "<code>" + stdhtml.EscapeString(rest[:end]) + "</code>",
-		})
-		masked.WriteString(tok)
-		pos = pos + tick + 1 + end + 1
-	}
-	rendered := renderInlineNonCode(masked.String(), srcRepoRel, rootPrefix, lctx)
-	for _, cp := range codes {
-		rendered = strings.ReplaceAll(rendered, cp.token, cp.html)
-	}
-	return rendered
-}
-
-func renderInlineNonCode(segment, srcRepoRel, rootPrefix string, lctx LinkContext) string {
-	type placeholder struct {
-		token string
-		html  string
-	}
-	var links []placeholder
-	replaced := inlineLinkRe.ReplaceAllStringFunc(segment, func(match string) string {
-		m := inlineLinkRe.FindStringSubmatch(match)
-		if len(m) != 3 {
-			return match
-		}
-		label := m[1]
-		rawURL := m[2]
-		rewritten, external := RewriteLink(rawURL, srcRepoRel, rootPrefix, lctx)
-		labelHTML := renderInlineEmphasis(stdhtml.EscapeString(label))
-		var aTag string
-		if external {
-			aTag = fmt.Sprintf(`<a href="%s" target="_blank" rel="noopener">%s</a>`, stdhtml.EscapeString(rewritten), labelHTML)
-		} else {
-			aTag = fmt.Sprintf(`<a href="%s">%s</a>`, stdhtml.EscapeString(rewritten), labelHTML)
-		}
-		tok := fmt.Sprintf("\x00LINK%d\x00", len(links))
-		links = append(links, placeholder{token: tok, html: aTag})
-		return tok
-	})
-
-	escaped := stdhtml.EscapeString(replaced)
-	escaped = renderInlineEmphasis(escaped)
-	for _, p := range links {
-		escaped = strings.ReplaceAll(escaped, p.token, p.html)
-	}
-	return escaped
-}
-
-func renderInlineEmphasis(escaped string) string {
-	escaped = inlineBoldRe.ReplaceAllString(escaped, "<strong>$1</strong>")
-	escaped = inlineItalicRe.ReplaceAllString(escaped, "<em>$1</em>")
-	return escaped
-}
-
 func RewriteLink(rawURL, srcRepoRel, rootPrefix string, lctx LinkContext) (href string, external bool) {
 	u := strings.TrimSpace(rawURL)
-	if u == "" || strings.HasPrefix(u, "#") || strings.HasPrefix(u, "mailto:") {
+	if u == "" || strings.HasPrefix(u, "#") {
 		return u, false
 	}
-	if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
-		return u, true
+	parsed, err := url.Parse(u)
+	if err != nil || strings.HasPrefix(u, "//") || strings.Contains(u, `\`) {
+		return "", false
 	}
-
+	switch parsed.Scheme {
+	case "mailto":
+		return u, false
+	case "http", "https":
+		return u, true
+	case "":
+	default:
+		return "", false
+	}
 	target := u
 	frag := ""
 	if hash := strings.IndexByte(u, '#'); hash >= 0 {
@@ -363,45 +295,6 @@ func RewriteLink(rawURL, srcRepoRel, rootPrefix string, lctx LinkContext) (href 
 		cleanRepoPath = strings.TrimPrefix(cleanRepoPath, "../")
 	}
 	return fmt.Sprintf("https://github.com/%s/blob/main/%s%s", lctx.GitHubRepo, cleanRepoPath, frag), true
-}
-
-func parseHeading(line string) (int, string, bool) {
-	level := 0
-	for level < len(line) && level < 6 && line[level] == '#' {
-		level++
-	}
-	if level == 0 || level >= len(line) || line[level] != ' ' {
-		return 0, "", false
-	}
-	return level, strings.TrimSpace(line[level+1:]), true
-}
-
-func isTableSeparator(line string) bool {
-	trim := strings.TrimSpace(line)
-	if !strings.HasPrefix(trim, "|") {
-		return false
-	}
-	cells := splitTableRow(trim)
-	if len(cells) == 0 {
-		return false
-	}
-	for _, c := range cells {
-		if !tableSepCellRe.MatchString(strings.TrimSpace(c)) {
-			return false
-		}
-	}
-	return true
-}
-
-func splitTableRow(line string) []string {
-	trim := strings.TrimSpace(line)
-	trim = strings.TrimPrefix(trim, "|")
-	trim = strings.TrimSuffix(trim, "|")
-	parts := strings.Split(trim, "|")
-	for i := range parts {
-		parts[i] = strings.TrimSpace(parts[i])
-	}
-	return parts
 }
 
 func slugifyHeading(s string) string {

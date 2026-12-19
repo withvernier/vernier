@@ -160,11 +160,9 @@ type portalData struct {
 var (
 	adrIDRe        = regexp.MustCompile(`^(ADR-\d{4})`)
 	inlineLinkRe   = regexp.MustCompile(`\[([^\]]+)\]\(([^)\s]+)\)`)
-	inlineBoldRe   = regexp.MustCompile(`\*\*([^*]+)\*\*`)
 	inlineItalicRe = regexp.MustCompile(`\*([^*\n]+)\*`)
 	orderedListRe  = regexp.MustCompile(`^\d+\.\s+(.*)$`)
-	tableSepCellRe = regexp.MustCompile(`^:?-{2,}:?$`)
-	alertPrefixRe  = regexp.MustCompile(`^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$`)
+	alertPrefixRe  = regexp.MustCompile(`^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*`)
 	vueTagRe       = regexp.MustCompile(`<(/?)([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9._:-]*)([^>\n]*)>`)
 	allowedVueTags = map[string]bool{
 		"Badge":   true,
