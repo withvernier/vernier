@@ -241,19 +241,25 @@ func parseNullPaths(raw []byte) []string {
 
 func materializeDerivedArtifacts(ctx context.Context, repo gitcheck.Repository, targetHead, mergeTreeOID string, rules []DerivedArtifactRule) (string, error) {
 	currentTree := mergeTreeOID
-	for _, rule := range rules {
-		changed, err := repo.TreeDiffPaths(ctx, targetHead, currentTree)
-		if err != nil {
-			return "", err
+	// Verify against the final candidate, even if a later build changes inputs.
+	for _, verify := range []bool{false, true} {
+		for _, rule := range rules {
+			if bool(rule.VerifyOnly) != verify {
+				continue
+			}
+			changed, err := repo.TreeDiffPaths(ctx, targetHead, currentTree)
+			if err != nil {
+				return "", err
+			}
+			if !anyPathMatchesScope(changed, rule.Triggers) {
+				continue
+			}
+			nextTree, err := runDerivedArtifactRule(ctx, repo, currentTree, rule)
+			if err != nil {
+				return "", err
+			}
+			currentTree = nextTree
 		}
-		if !anyPathMatchesScope(changed, rule.Triggers) {
-			continue
-		}
-		nextTree, err := runDerivedArtifactRule(ctx, repo, currentTree, rule)
-		if err != nil {
-			return "", err
-		}
-		currentTree = nextTree
 	}
 	return currentTree, nil
 }
@@ -339,6 +345,9 @@ func runDerivedArtifactRule(ctx context.Context, repo gitcheck.Repository, baseT
 	}
 	if len(changedPaths) == 0 {
 		return baseTreeOID, nil
+	}
+	if rule.VerifyOnly {
+		return "", fmt.Errorf("derived_artifacts verify_only: генерация расходится с деревом слияния (%d), первые пути %q", len(changedPaths), changedPaths[:min(5, len(changedPaths))])
 	}
 	if err := repo.PublishVerifiedTree(ctx, baseTreeOID, newTreeOID, workDir, changedPaths); err != nil {
 		return "", err
