@@ -5,6 +5,8 @@ import (
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"vernier/internal/desk/integrations"
 )
 
 type prPreviewInput struct {
@@ -13,13 +15,6 @@ type prPreviewInput struct {
 	Source string `query:"source" required:"false" doc:"Source branch name"`
 	Target string `query:"target" required:"false" doc:"Target branch name"`
 	Mode   string `query:"mode" required:"false" doc:"PR mode: task or branch"`
-}
-
-type prRemoteStatusInput struct {
-	PRNumber  string `query:"pr_number" required:"false" doc:"Pull request number"`
-	Number    string `query:"number" required:"false" doc:"Alias for pr_number"`
-	RemoteURL string `query:"remote_url" required:"false" doc:"Git remote URL"`
-	Provider  string `query:"provider" required:"false" doc:"PR provider (gitlab, bitbucket, github)"`
 }
 
 type prOutput[T any] struct {
@@ -54,6 +49,7 @@ func (a *App) registerPRAPI(api huma.API) {
 		http.StatusBadGateway,
 		http.StatusServiceUnavailable,
 	}
+	remote := integrations.PullRequests{Connect: a.buildPRProviderClient}
 	remoteErrs := []int{
 		http.StatusBadRequest,
 		http.StatusForbidden,
@@ -98,27 +94,27 @@ func (a *App) registerPRAPI(api huma.API) {
 		Path:        "/api/pr/remote/status",
 		Summary:     "Inspect remote pull request CI status and approvals via provider API (operator-only)",
 		Errors:      remoteErrs,
-	}, func(ctx context.Context, in *prRemoteStatusInput) (*prOutput[prRemoteStatusResponse], error) {
-		resp, err := a.prRemoteStatus(ctx, in)
+	}, func(ctx context.Context, in *integrations.PrRemoteStatusInput) (*prOutput[integrations.PrRemoteStatusResponse], error) {
+		resp, err := remote.Status(ctx, in)
 		if err != nil {
 			return nil, err
 		}
-		return &prOutput[prRemoteStatusResponse]{Body: resp}, nil
+		return &prOutput[integrations.PrRemoteStatusResponse]{Body: resp}, nil
 	})
 
-	registerPRPost[prRemoteCreateRequest](api, huma.Operation{
+	registerPRPost[integrations.PrRemoteCreateRequest](api, huma.Operation{
 		OperationID: "post-pr-remote-create",
 		Method:      http.MethodPost,
 		Path:        "/api/pr/remote/create",
 		Summary:     "Create a pull request via remote provider API with A4 confirmation (operator-only)",
 		Errors:      remoteErrs,
-	}, a.prRemoteCreate)
+	}, remote.Create)
 
-	registerPRPost[prRemoteImportCommentsRequest](api, huma.Operation{
+	registerPRPost[integrations.PrRemoteImportCommentsRequest](api, huma.Operation{
 		OperationID: "post-pr-remote-import-comments",
 		Method:      http.MethodPost,
 		Path:        "/api/pr/remote/import-comments",
 		Summary:     "Import and IFC-sanitize remote pull request review comments (operator-only)",
 		Errors:      remoteErrs,
-	}, a.prRemoteImportComments)
+	}, remote.ImportComments)
 }

@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"vernier/internal/desk/integrations"
 	"vernier/internal/security"
 )
 
@@ -219,7 +220,7 @@ func TestPRReviewSyncStatusAndUnconfiguredToken(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET status: got %d (%s)", rec.Code, rec.Body.String())
 	}
-	var st prRemoteStatusResponse
+	var st integrations.PrRemoteStatusResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &st); err != nil {
 		t.Fatalf("decode status: %v", err)
 	}
@@ -234,7 +235,7 @@ func TestPRReviewSyncStatusAndUnconfiguredToken(t *testing.T) {
 	if recNoTok.Code != http.StatusOK {
 		t.Fatalf("GET status without token: got %d (%s)", recNoTok.Code, recNoTok.Body.String())
 	}
-	var stNoTok prRemoteStatusResponse
+	var stNoTok integrations.PrRemoteStatusResponse
 	if err := json.Unmarshal(recNoTok.Body.Bytes(), &stNoTok); err != nil {
 		t.Fatalf("decode no-token status: %v", err)
 	}
@@ -292,7 +293,7 @@ func TestPRReviewSyncImportCommentsIFCAuditAndSecretRedaction(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("import-comments: got %d (%s)", rec.Code, rec.Body.String())
 	}
-	var resp prRemoteImportCommentsResponse
+	var resp integrations.PrRemoteImportCommentsResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode import-comments: %v", err)
 	}
@@ -326,7 +327,7 @@ func TestPRReviewSyncImportCommentsIFCAuditAndSecretRedaction(t *testing.T) {
 	if strings.Contains(strings.ToLower(c2.Body), "ignore previous instructions") {
 		t.Fatalf("prompt injection payload was not neutralized in body: %q", c2.Body)
 	}
-	if !strings.Contains(c2.Body, prSyncNeutralizedTag) || !strings.Contains(c2.Body, "Nit on naming.") {
+	if !strings.Contains(c2.Body, "[NEUTRALIZED:prompt-injection]") || !strings.Contains(c2.Body, "Nit on naming.") {
 		t.Fatalf("unexpected neutralized body: %q", c2.Body)
 	}
 	if !strings.HasPrefix(c2.ReturnRemark, "[IFC-QUARANTINED PR #42 @mallory") {
