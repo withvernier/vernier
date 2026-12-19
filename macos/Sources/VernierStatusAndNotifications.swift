@@ -114,6 +114,11 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
     }
 
     func rebuildStatusBarMenu(locale: String? = nil) {
+        NotificationCenter.default.post(name: Notification.Name("Vernier.RefreshWidget"), object: nil)
+        VernierAgentPanel.refreshVisible(locale: locale)
+        if let locale, Bundle.main.bundleIdentifier != nil {
+            UNUserNotificationCenter.current().setNotificationCategories([AgentNotification.category(locale: locale)])
+        }
         guard let item = statusItem else { return }
         updateStatusBarButton(locale: locale)
         if isStatusMenuOpen {
@@ -169,7 +174,8 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
     }
 
     private func appendStatusActiveRuns(to menu: NSMenu, for controller: VernierProjectWindowController?, locale: String?) {
-        let runs = controller?.menuActiveRunItems ?? []
+        guard let controller else { return }
+        let runs = controller.menuActiveRunItems
         guard !runs.isEmpty else { return }
         menu.addItem(.separator())
         menu.addItem(.sectionHeader(title: VernierL10n.t("status.section.activeRunsCount", locale: locale, args: ["count": "\(runs.count)"])))
@@ -177,9 +183,8 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
             let part = run.subtitle.trimmingCharacters(in: .whitespacesAndNewlines)
             let badge = part.isEmpty ? run.code : "\(run.code) · \(part)"
             let shortTitle = truncateMenuText(run.title, limit: 38)
-            let row = NSMenuItem(title: "\(badge) — \(shortTitle)", action: #selector(statusMenuOpenEntity(_:)), keyEquivalent: "")
-            row.target = self
-            row.representedObject = run.code
+            let row = NSMenuItem(title: "\(badge) — \(shortTitle)", action: nil, keyEquivalent: "")
+            row.submenu = liveAgentMenu(run, project: controller.notificationWindow, locale: locale)
             row.image = makeMenuSymbol("circle.fill", tint: .systemGreen, pointSize: 8.5, weight: .semibold)
             row.toolTip = "\(badge) — \(run.title)"
             menu.addItem(row)
@@ -288,6 +293,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         let t: (String) -> String = { VernierL10n.t($0, locale: locale) }
         menu.addItem(.separator())
         menu.addItem(makeActionMenuItem(t("status.action.showDesk"), symbol: "macwindow", action: #selector(statusMenuShowDesk)))
+        menu.addItem(makeActionMenuItem(LiveAgentLabels.localized(locale).panel, symbol: "rectangle.inset.filled", action: #selector(showAgentPanel)))
         menu.addItem(makeActionMenuItem(t("status.action.openHQ"), symbol: "rectangle.3.group", action: #selector(statusMenuOpenCoordinator)))
         menu.addItem(makeActionMenuItem(t("status.action.search"), symbol: "magnifyingglass", action: #selector(menuOpenSearch), key: "k"))
 
@@ -351,6 +357,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         guard Bundle.main.bundleIdentifier != nil else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
+        center.setNotificationCategories([AgentNotification.category()])
         center.requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] granted, _ in
             Task { @MainActor in
                 self?.notificationsAuthorized = granted
@@ -401,6 +408,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         content.threadIdentifier = source.threadIdentifier
         if let code {
             content.userInfo = ["code": code]
+            if LiveAgentCommand.isTask(code) { content.categoryIdentifier = AgentNotification.categoryID }
         }
         let req = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req) { error in
@@ -518,6 +526,11 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
             self.notificationsAuthorized = true
             let next = !self.notificationsUserEnabled
             self.notificationsUserEnabled = next
+            if !next {
+                let pending = await center.pendingNotificationRequests()
+                let reminders = pending.filter { $0.content.categoryIdentifier == AgentNotification.categoryID }
+                center.removePendingNotificationRequests(withIdentifiers: reminders.map(\.identifier))
+            }
             if next {
                 let pending = self.windowRegistry.controller(forNotificationWindow: source)?.menuPendingItems.first
                 self.deliverNotification(
@@ -550,15 +563,14 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
     ) {
         let request = response.notification.request
         let code = request.content.userInfo["code"] as? String
-        let destination = NotificationWindow.destination(for: request.identifier)
-        Task { @MainActor in
-            guard let destination else { return }
-            self.windowRegistry.openNotification(
-                in: destination,
-                code: code,
-                encodeJSJSON: self.encodeJSJSON
-            )
+        guard let destination = NotificationWindow.destination(for: request.identifier),
+              let action = AgentNotification.action(response.actionIdentifier, code: code) else {
+            completionHandler()
+            return
         }
-        completionHandler()
+        Task { @MainActor in
+            defer { completionHandler() }
+            await self.handleAgentNotification(action, request: request, destination: destination, center: center)
+        }
     }
 }

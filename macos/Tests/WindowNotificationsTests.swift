@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import WebKit
+import UserNotifications
 @testable import VernierShell
 
 private struct TestFailure: Error, CustomStringConvertible {
@@ -454,12 +455,86 @@ private func testMarkControllerActiveIdempotency() throws {
     print("PASS markControllerActive idempotency")
 }
 
+@MainActor
+private func testNotificationActions() throws {
+    let code = "VRN-17"
+    typealias Action = AgentNotification
+    let actions = Action.category(locale: "ru").actions
+    try XCTAssertEqual(actions.map(\.identifier), [Action.result, Action.changes, Action.remind])
+    try XCTAssertEqual(actions.last?.title, "Напомнить через 10 минут")
+    try XCTAssertEqual(Action.action(Action.result, code: code), .open(code))
+    try XCTAssertEqual(Action.action(Action.changes, code: code), .showChanges(code))
+    try XCTAssertEqual(Action.action(Action.remind, code: code), .snooze)
+    try XCTAssertEqual(Action.action(UNNotificationDefaultActionIdentifier, code: "coordinator"), .open("coordinator"))
+    try XCTAssertNil(Action.action(UNNotificationDismissActionIdentifier, code: code))
+    try XCTAssertNil(Action.action("approve", code: code))
+    try XCTAssertNil(Action.action(Action.changes, code: "VRN-1:approve"))
+    try XCTAssertNil(Action.action(Action.changes, code: "VRN-1\n"))
+    let source = NotificationWindow.project("/demo/test")
+    let id = try XCTUnwrap(source.identifier("VRN-17:req:51"))
+    let content = UNMutableNotificationContent()
+    content.userInfo = ["code": code]
+    content.categoryIdentifier = Action.categoryID
+    let request = UNNotificationRequest(identifier: id, content: content, trigger: nil)
+    let reminder = Action.reminder(request)
+    try XCTAssertEqual(reminder.identifier, id, "dismissal cancels reminder with same id")
+    try XCTAssertEqual(NotificationWindow.destination(for: reminder.identifier), source)
+    try XCTAssertEqual(reminder.content.userInfo["code"] as? String, code)
+    let trigger = try XCTUnwrap(reminder.trigger as? UNTimeIntervalNotificationTrigger)
+    try XCTAssertEqual(trigger.timeInterval, 600)
+    try XCTAssertFalse(trigger.repeats)
+    print("PASS notification actions, scoped snooze and dismissal")
+}
+
+@MainActor
+private func testLiveAgents() throws {
+    let (defaults, suite) = makeIsolatedDefaults()
+    defer { defaults.removePersistentDomain(forName: suite) }
+    let registry = ProjectWindowRegistry(defaults: defaults, autoStartOnOpen: false,
+                                         directoryExists: { _ in true }, isPortAvailable: { _ in true })
+    defer { registry.stopAllForTermination() }
+    let first = try XCTUnwrap(registry.openOrFocus(repoPath: "/demo/first/repo"))
+    let second = try XCTUnwrap(registry.openOrFocus(repoPath: "/demo/second/repo"))
+    let run = MenuQueueItem(code: "VRN-17", title: "Test", subtitle: "R2 · #43")
+    first.menuActiveRunItems = [run]
+    second.menuActiveRunItems = [run]
+    let menu = VernierAppDelegate().liveAgentMenu(run, project: first.notificationWindow, locale: "en")
+    let targets = menu.items.compactMap { $0.representedObject as? LiveAgentTarget }
+    try XCTAssertTrue(menu.items.allSatisfy { $0.isSeparatorItem || $0.image != nil })
+    try XCTAssertTrue(targets.allSatisfy { $0.project == first.notificationWindow })
+    try XCTAssertEqual(targets.map(\.command), [
+        "open:VRN-17", "live:changes:VRN-17", "live:editor:VRN-17:R2:43", "live:terminal:VRN-17:R2:43",
+    ])
+    for subtitle in ["", "R2", "R2 · #0", "R2 · #43:accept", "R2 · #4\n"] {
+        try XCTAssertNil(LiveAgentCommand.workspaceID(MenuQueueItem(code: run.code, title: run.title, subtitle: subtitle)))
+    }
+    let agents = VernierAgentPanel(registry: registry, defaults: defaults)
+    agents.refresh(locale: "ru")
+    try XCTAssertEqual(agents.panel.title, "Панель агентов")
+    try XCTAssertEqual(agents.panel.level, .floating)
+    agents.setPinned(false)
+    try XCTAssertEqual(agents.panel.level, .normal)
+    try XCTAssertEqual(agents.target(at: 0)?.project, second.notificationWindow)
+    agents.refresh(project: first.registryKey)
+    try XCTAssertEqual(agents.target(at: 0)?.project, first.notificationWindow)
+    try XCTAssertEqual(agents.target(at: 0)?.command, "open:VRN-17")
+    first.menuActiveRunItems = []
+    agents.refresh()
+    try XCTAssertNil(agents.target(at: 0))
+    registry.closeController(first)
+    agents.refresh()
+    try XCTAssertEqual(agents.target(at: 0)?.project, second.notificationWindow)
+    print("PASS status commands and agent panel routing")
+}
+
 @main
 struct WindowNotificationsTests {
     @MainActor
     static func main() async throws {
         _ = NSApplication.shared
         try testNotificationRoutingAndIsolation()
+        try testNotificationActions()
+        try testLiveAgents()
         try testNotificationSubtitleFormatting()
         try testProjectDataDirResolutionAndLegacyReuse()
         try await testPeerWindowWebViewHandlersAndCleanup()

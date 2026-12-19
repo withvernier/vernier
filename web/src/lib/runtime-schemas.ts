@@ -142,6 +142,7 @@ export const MacosOpenNativeCommandSchema = z.string().refine(
 export const MacosNativeCommandSchema = z.union([
   MacosStaticNativeCommandSchema,
   MacosOpenNativeCommandSchema,
+  z.string().regex(/^live:(?:changes:VRN-[1-9]\d{0,14}|(?:editor|terminal):VRN-[1-9]\d{0,14}:R[1-9]\d{0,14}:[1-9]\d{0,14})$/),
 ]);
 export type MacosNativeCommand = z.infer<typeof MacosNativeCommandSchema>;
 

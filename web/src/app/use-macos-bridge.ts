@@ -1,3 +1,4 @@
+import { openAgentChanges, openLiveWorkspace } from "./macos-live-actions";
 import * as React from "react";
 import { toast } from "sonner";
 import { z } from "zod";
@@ -302,12 +303,13 @@ export function buildNativeMenuPayload(
     }));
   const activeRuns = entities
     .filter((e) => !e.closedStatus && e.runs.length > 0)
-    .slice(0, 6)
-    .map((e) => ({
+    .flatMap((e) => e.runs.map((run) => ({
       code: e.code,
       title: parsePriorityPrefix(e.taskItem?.title || e.title).cleanTitle,
-      part: e.runs[0]?.part || "",
-    }));
+      // The native queue has one subtitle. Include the run number so a
+      // replacement on the same part cannot inherit an old menu action.
+      part: run.id ? `${run.part} · #${run.id}` : run.part || "",
+    })));
   const branch = activeBranch?.trim();
   return {
     project: displayProject,
@@ -328,7 +330,7 @@ export type NativeCommandOptions = Pick<
   | "toggleTheme"
   | "setDark"
   | "refresh"
->;
+> & { entities?: StreamEntity[] };
 
 export function dispatchNativeCommand(
   rawCmd: unknown,
@@ -344,6 +346,18 @@ export function dispatchNativeCommand(
   if (!parsed.ok) return false;
   const cmd = parsed.data;
 
+  if (cmd.startsWith("live:changes:")) {
+    const code = cmd.slice("live:changes:".length);
+    opts.setKitOpen(false);
+    opts.setActiveOverlay(null);
+    opts.openPrimaryEntity(code);
+    openAgentChanges(code);
+    return true;
+  }
+  if (cmd.startsWith("live:")) {
+    openLiveWorkspace(cmd, opts.entities ?? []);
+    return true;
+  }
   if (cmd.startsWith("open:")) {
     const code = cmd.slice(5).trim();
     if (code.toLowerCase() === "coordinator") {
@@ -512,6 +526,7 @@ export function useMacosBridge({
   React.useEffect(() => {
     window.__vernierNativeCommand = (rawCmd: unknown) => {
       dispatchNativeCommand(rawCmd, {
+        entities,
         setKitOpen,
         setActiveOverlay,
         toggleOverlay,
@@ -526,7 +541,7 @@ export function useMacosBridge({
     return () => {
       delete window.__vernierNativeCommand;
     };
-  }, [refresh, openPrimaryEntity, openStreamSheet, toggleOverlay, setKitOpen, setActiveOverlay, setNewTaskOpen, toggleTheme, setDark]);
+  }, [entities, refresh, openPrimaryEntity, openStreamSheet, toggleOverlay, setKitOpen, setActiveOverlay, setNewTaskOpen, toggleTheme, setDark]);
 
   React.useEffect(() => {
     if (!isNativeMacApp) return;
