@@ -188,6 +188,7 @@
   "sheet.closeTaskPlaceholder": "关闭原因…",
   "sheet.closeTaskSubmit": "关闭",
   "footer.merge": "合并",
+  "footer.merging": "正在合并…",
   "footer.mergeBlocked": "合并（已阻塞）",
   "footer.toPlanOpenSpec": "转为计划 / OpenSpec",
   "footer.acceptProposal": "接受提案",

@@ -188,6 +188,7 @@
   "sheet.closeTaskPlaceholder": "Причина закрытия…",
   "sheet.closeTaskSubmit": "Закрыть",
   "footer.merge": "Слить",
+  "footer.merging": "Слияние…",
   "footer.mergeBlocked": "Слить (блок)",
   "footer.toPlanOpenSpec": "В план / OpenSpec",
   "footer.acceptProposal": "Принять предложение",

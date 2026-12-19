@@ -7,6 +7,7 @@ import { EntityConversation } from "@/features/desk/sheets/entity-conversation";
 import { EntitySheetHeader } from "@/features/desk/sheets/entity-sheet-header";
 import { VernierCaliperBar } from "@/features/desk/sheets/vernier-caliper-bar";
 import { LEVEL_COLOR } from "@/lib/color-coding";
+import { getLocale, setLocale } from "@/lib/i18n";
 import { entityStateMeta, type StreamEntity } from "@/lib/stream-items";
 import { computeEntityCalibration } from "@/lib/vernier-insights";
 import type { SlidingDeskProps } from "./desk-props";
@@ -31,36 +32,13 @@ function makeInboxItem(overrides: Partial<DeskInboxItem> = {}): DeskInboxItem {
 
 function makeEntity(overrides: Partial<StreamEntity> = {}): StreamEntity {
   return {
-    id: "VRN-545",
-    code: "VRN-545",
-    number: 545,
-    title: "Уточнение по L1",
-    kind: "review",
-    level: "L2",
-    risk: "low",
-    riskReason: "test",
-    origin: "internal",
-    isPending: true,
-    state: "review_due",
-    unread: false,
-    time: "12:00",
-    author: "agent",
-    summary: "summary",
-    branch: "vrn-545-r1",
-    parentTaskId: null,
-    paths: [],
-    unblocks: [],
-    openspecFiles: [],
-    parts: [],
-    runs: [],
-    inputChecks: [],
-    history: [],
-    letters: [],
-    timeline: [],
-    markdownBody: "",
-    inboxItem: makeInboxItem({ kind: "review" }),
-    hasConversation: true,
-    hasDiff: false,
+    id: "VRN-545", code: "VRN-545", number: 545, title: "Уточнение по L1",
+    kind: "review", level: "L2", risk: "low", riskReason: "test", origin: "internal",
+    isPending: true, state: "review_due", unread: false, time: "12:00",
+    author: "agent", summary: "summary", branch: "vrn-545-r1", parentTaskId: null,
+    paths: [], unblocks: [], openspecFiles: [], parts: [], runs: [],
+    inputChecks: [], history: [], letters: [], timeline: [], markdownBody: "",
+    inboxItem: makeInboxItem({ kind: "review" }), hasConversation: true, hasDiff: false,
     ...overrides,
   };
 }
@@ -71,48 +49,31 @@ function makeFooterArgs(
     isFocused?: boolean;
     isMutating?: boolean;
     requestApprove?: (e: StreamEntity) => void;
-    onDecideCritical?: (
-      item: DeskInboxItem,
-      verdict: "approve" | "return",
-    ) => void;
+    onDecideCritical?: (item: DeskInboxItem, verdict: "approve" | "return") => void;
   } = {},
 ) {
+  const noop = () => {};
   const props = {
     isMutating: overrides.isMutating ?? false,
-    onRefresh: () => {},
-    onFocusSheet: () => {},
-    onDecideCritical: overrides.onDecideCritical,
+    onRefresh: noop, onFocusSheet: noop, onDecideCritical: overrides.onDecideCritical,
   } as unknown as SlidingDeskProps;
 
   const state = {
-    requestApprove: overrides.requestApprove ?? (() => {}),
-    setReturnTargetCode: () => {},
-    openComposerFor: () => {},
-    remarksSheetId: null,
-    setRemarksSheetId: () => {},
-    setCloseTargetCode: () => {},
-    handleQuarantineAction: async () => {},
-    handleOpenDiscrepancy: () => {},
-    setReplyTextFor: () => {},
-    handleUseInPlan: () => {},
+    requestApprove: overrides.requestApprove ?? noop,
+    setReturnTargetCode: noop, openComposerFor: noop, remarksSheetId: null,
+    setRemarksSheetId: noop, setCloseTargetCode: noop, handleQuarantineAction: async () => {},
+    handleOpenDiscrepancy: noop, setReplyTextFor: noop, handleUseInPlan: noop,
   } as unknown as SlidingDeskState;
 
   const pane = {
     sheet: { id: "sheet-vrn-545", kind: "entity", code: entity.code },
-    idx: 1,
-    isFocused: overrides.isFocused ?? true,
-    matchedDoc: undefined,
-    sheetEntity: entity,
-    sheetNav: {} as DeskPaneProps["sheetNav"],
+    idx: 1, isFocused: overrides.isFocused ?? true, matchedDoc: undefined,
+    sheetEntity: entity, sheetNav: {} as DeskPaneProps["sheetNav"],
   } as DeskPaneProps;
 
   const actions: DeskPaneActionProps = {
-    sheetRemarks: [],
-    showComposer: false,
-    diffAlreadyOpen: false,
-    specAlreadyOpen: false,
-    hasSpecContent: false,
-    groupProg: null,
+    sheetRemarks: [], showComposer: false, diffAlreadyOpen: false,
+    specAlreadyOpen: false, hasSpecContent: false, groupProg: null,
   };
 
   return { props, state, pane, actions };
@@ -158,25 +119,12 @@ function renderConversation(entity: StreamEntity): string {
   const noop = () => {};
   return renderToStaticMarkup(
     React.createElement(EntityConversation, {
-      entity,
-      isMutating: false,
-      remarks: [],
-      replyTargetId: null,
-      onOpenRelatedTask: noop,
-      onSelectReplyTarget: noop,
-      onQuoteToReply: noop,
-      onUpdateRemark: noop,
-      onDeleteRemark: noop,
-      onOpenDiscrepancy: noop,
-      onAnswerQuestion: noop,
-      onDecideCritical: noop,
-      onOpenReturnDialog: noop,
-      progress: null,
-      handleVerifyMessage: noop,
-      handleUseMessageInPlan: noop,
-      handleDisputeMessage: noop,
-      parentEntity: undefined,
-      childEntities: [],
+      entity, isMutating: false, remarks: [], replyTargetId: null,
+      onOpenRelatedTask: noop, onSelectReplyTarget: noop, onQuoteToReply: noop,
+      onUpdateRemark: noop, onDeleteRemark: noop, onOpenDiscrepancy: noop,
+      onAnswerQuestion: noop, onDecideCritical: noop, onOpenReturnDialog: noop,
+      progress: null, handleVerifyMessage: noop, handleUseMessageInPlan: noop,
+      handleDisputeMessage: noop, parentEntity: undefined, childEntities: [],
     }),
   );
 }
@@ -581,5 +529,61 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     ]);
     expect(caliperHtml).toContain("border-c4-border bg-c4-bg");
     expect(caliperHtml).toContain("text-c4-fg");
+  });
+
+  it("shows explicit spinner, localized Merging label, disabled and aria-busy while L4 merge is in-flight", () => {
+    const mergeEntity = makeEntity({
+      kind: "merge", level: "L4", inboxItem: makeInboxItem({ kind: "merge" }),
+      liveRef: {
+        taskId: "task-545",
+        merge: {
+          repo: "vernier", target: "main", sha: "b".repeat(40), mergeMode: "fast_forward",
+          commits: ["b".repeat(40)], tasks: ["VRN-545"], canMerge: true,
+        },
+      },
+    });
+    const idleHtml = renderToStaticMarkup(
+      React.createElement(DeskTaskFooter, makeFooterArgs(mergeEntity, { isMutating: false })),
+    );
+    expect(idleHtml).toContain("Слить");
+    expect(idleHtml).not.toContain("Слияние…");
+    expect(idleHtml).not.toContain("animate-spin");
+    expect(idleHtml).not.toContain('aria-busy="true"');
+
+    const pendingArgs = makeFooterArgs(mergeEntity, { isMutating: true });
+    const pendingHtml = renderToStaticMarkup(React.createElement(DeskTaskFooter, pendingArgs));
+    expect(pendingHtml).toContain("Слияние…");
+    expect(pendingHtml).toContain("animate-spin");
+    expect(pendingHtml).toContain('aria-busy="true"');
+    expect(pendingHtml).toContain('data-merge-pending="true"');
+    expect(pendingHtml).toContain('disabled=""');
+    expect(pendingHtml).not.toContain(">A</kbd>");
+
+    const pendingBtn = collectElements(DeskTaskFooter(pendingArgs)).find(
+      (el) => (el.props as Record<string, unknown>)["data-merge-pending"] === "true",
+    );
+    expect(pendingBtn).toBeDefined();
+    expect((pendingBtn!.props as { disabled?: boolean }).disabled).toBe(true);
+
+    const prevLocale = getLocale();
+    try {
+      setLocale("en", { persist: false, notifyBridge: false });
+      const enPendingHtml = renderToStaticMarkup(React.createElement(DeskTaskFooter, pendingArgs));
+      expect(enPendingHtml).toContain("Merging…");
+      expect(enPendingHtml).toContain("animate-spin");
+      expect(enPendingHtml).toContain('aria-busy="true"');
+    } finally {
+      setLocale(prevLocale, { persist: false, notifyBridge: false });
+    }
+
+    const reviewMutatingHtml = renderToStaticMarkup(
+      React.createElement(
+        DeskTaskFooter,
+        makeFooterArgs(makeEntity({ liveRef: { taskId: "t", requestId: 9, partKey: "R1" } }), { isMutating: true }),
+      ),
+    );
+    expect(reviewMutatingHtml).toContain("Принять R1");
+    expect(reviewMutatingHtml).not.toContain("animate-spin");
+    expect(reviewMutatingHtml).not.toContain('aria-busy="true"');
   });
 });
