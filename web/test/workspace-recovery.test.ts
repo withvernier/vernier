@@ -14,6 +14,8 @@ import {
   overlayToPersistedSpace,
   patchWorkspaceRecovery,
   persistedSpaceToOverlay,
+  sanitizePersistedSpace,
+  sanitizeStreamFilters,
   saveActiveSpace,
   saveChiefChatDraft,
   savePersistedTrails,
@@ -334,6 +336,22 @@ describe("VRN-390 R2: workspace recovery persistence & reload hydration", () => 
       risks: ["high"],
     });
     expect(sanitized.chiefChatDraft.length).toBe(20_000);
+  });
+
+  it("recovers valid fields independently when stored selections and tabs are malformed", () => {
+    expect(sanitizeStreamFilters({
+      scope: "pending",
+      query: 42,
+      levels: ["L3", null, "L1", "L3", {}, "L9"],
+      risks: "medium",
+    })).toEqual({ scope: "pending", query: "", levels: ["L3", "L1"], risks: [] });
+    expect(sanitizeStreamFilters(null)).toEqual({ scope: "active", query: "", levels: [], risks: [] });
+    expect(sanitizePersistedSpace({ kind: "knowledge", tab: false }))
+      .toEqual({ kind: "knowledge", tab: "catalog" });
+    expect(sanitizePersistedSpace({ kind: "coordinator", tab: "  RUNNERS  ", extra: true }))
+      .toEqual({ kind: "coordinator", tab: "runners" });
+    expect(sanitizePersistedSpace({ kind: "coordinator", tab: "a".repeat(65) }))
+      .toStrictEqual({ kind: "coordinator" });
   });
 
   it("restores saved trail stack and Штаб space on reload even when ?open= matches saved focused sheet", () => {

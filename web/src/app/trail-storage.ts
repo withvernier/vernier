@@ -1,9 +1,7 @@
+import { z } from "zod";
 import type { DataMode } from "@/api/use-desk-data";
-import type { RiskLevel } from "@/data/mock-desk-types";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
-import type { StreamScope } from "@/features/desk/stream-sheet";
-import type { DecisionLevel } from "@/lib/color-coding";
 
 const STORAGE_TRAILS_PREFIX = "vrn-next-ui-trails-v1:";
 const STORAGE_WORKSPACE_PREFIX = "vrn-next-ui-workspace-v1:";
@@ -12,15 +10,31 @@ export const TRAIL_TTL_MS = 7 * 86_400 * 1000;
 
 const MAX_QUERY_LENGTH = 500;
 const MAX_CHAT_DRAFT_LENGTH = 20_000;
-const VALID_SCOPES = new Set<StreamScope>(["active", "pending", "all"]);
-const VALID_LEVELS = new Set<DecisionLevel>(["L1", "L2", "L3", "L4"]);
-const VALID_RISKS = new Set<RiskLevel>(["low", "medium", "high"]);
-const VALID_KNOWLEDGE_TABS = new Set<"catalog" | "search" | "zones" | "rag">([
-  "catalog",
-  "search",
-  "zones",
-  "rag",
-]);
+const coordinatorTabSchema = z.string().trim().toLowerCase().min(1).max(64);
+const spaceSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("desk") }),
+  z.object({ kind: z.literal("today") }),
+  z.object({ kind: z.literal("chat") }),
+  z.object({ kind: z.literal("graph") }),
+  z.object({ kind: z.literal("coordinator"), tab: coordinatorTabSchema.optional().catch(undefined) }),
+  z.object({
+    kind: z.literal("knowledge"),
+    tab: z.enum(["catalog", "search", "zones", "rag"]).catch("catalog"),
+  }),
+]).catch({ kind: "desk" });
+
+// Drop only invalid entries so one obsolete filter doesn't reset the entire selection.
+function selections<const T extends readonly string[]>(values: T) {
+  return z.array(z.enum(values).optional().catch(undefined)).catch([])
+    .transform(items => [...new Set(items.filter(item => item !== undefined))]);
+}
+
+const streamFiltersSchema = z.object({
+  scope: z.enum(["active", "pending", "all"]).catch("active"),
+  query: z.string().catch("").transform(value => value.slice(0, MAX_QUERY_LENGTH)),
+  levels: selections(["L1", "L2", "L3", "L4"]),
+  risks: selections(["low", "medium", "high"]),
+});
 
 export interface SavedTrail {
   sheets: DeskSheet[];
@@ -35,20 +49,8 @@ export interface PersistedTrails {
   trails: Record<string, SavedTrail>;
 }
 
-export type PersistedSpace =
-  | { kind: "desk" }
-  | { kind: "today" }
-  | { kind: "chat" }
-  | { kind: "coordinator"; tab?: string }
-  | { kind: "knowledge"; tab: "catalog" | "search" | "zones" | "rag" }
-  | { kind: "graph" };
-
-export interface PersistedStreamFilters {
-  scope: StreamScope;
-  query: string;
-  levels: DecisionLevel[];
-  risks: RiskLevel[];
-}
+export type PersistedSpace = z.infer<typeof spaceSchema>;
+export type PersistedStreamFilters = z.infer<typeof streamFiltersSchema>;
 
 export interface PersistedWorkspaceRecovery {
   version: 1;
@@ -91,72 +93,16 @@ export function sanitizeCoordinatorTab(
   raw: unknown,
   fallback = "dispatches",
 ): string {
-  if (typeof raw !== "string") return fallback;
-  const trimmed = raw.trim().toLowerCase();
-  if (!trimmed || trimmed.length > 64) return fallback;
-  return trimmed;
+  return coordinatorTabSchema.safeParse(raw).data ?? fallback;
 }
 
 export function sanitizePersistedSpace(raw: unknown): PersistedSpace {
-  if (!raw || typeof raw !== "object") return { kind: "desk" };
-  const candidate = raw as { kind?: unknown; tab?: unknown };
-  switch (candidate.kind) {
-    case "desk":
-      return { kind: "desk" };
-    case "today":
-      return { kind: "today" };
-    case "chat":
-      return { kind: "chat" };
-    case "graph":
-      return { kind: "graph" };
-    case "knowledge": {
-      const tab =
-        typeof candidate.tab === "string" &&
-        VALID_KNOWLEDGE_TABS.has(candidate.tab as "catalog" | "search" | "zones" | "rag")
-          ? (candidate.tab as "catalog" | "search" | "zones" | "rag")
-          : "catalog";
-      return { kind: "knowledge", tab };
-    }
-    case "coordinator": {
-      const tab = sanitizeCoordinatorTab(candidate.tab, "");
-      return tab ? { kind: "coordinator", tab } : { kind: "coordinator" };
-    }
-    default:
-      return { kind: "desk" };
-  }
+  const space = spaceSchema.parse(raw);
+  return space.kind === "coordinator" && !space.tab ? { kind: "coordinator" } : space;
 }
 
-export function sanitizeStreamFilters(
-  raw?: Partial<PersistedStreamFilters> | null,
-): PersistedStreamFilters {
-  if (!raw || typeof raw !== "object") return defaultStreamFilters();
-  const scope: StreamScope =
-    typeof raw.scope === "string" && VALID_SCOPES.has(raw.scope as StreamScope)
-      ? (raw.scope as StreamScope)
-      : "active";
-  const query =
-    typeof raw.query === "string" ? raw.query.slice(0, MAX_QUERY_LENGTH) : "";
-  const levels = Array.isArray(raw.levels)
-    ? Array.from(
-        new Set(
-          raw.levels.filter(
-            (lvl): lvl is DecisionLevel =>
-              typeof lvl === "string" && VALID_LEVELS.has(lvl as DecisionLevel),
-          ),
-        ),
-      )
-    : [];
-  const risks = Array.isArray(raw.risks)
-    ? Array.from(
-        new Set(
-          raw.risks.filter(
-            (risk): risk is RiskLevel =>
-              typeof risk === "string" && VALID_RISKS.has(risk as RiskLevel),
-          ),
-        ),
-      )
-    : [];
-  return { scope, query, levels, risks };
+export function sanitizeStreamFilters(raw?: unknown): PersistedStreamFilters {
+  return streamFiltersSchema.safeParse(raw).data ?? defaultStreamFilters();
 }
 
 export function sanitizeChiefChatDraft(raw: unknown): string {
