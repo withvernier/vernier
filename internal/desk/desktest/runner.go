@@ -73,6 +73,13 @@ func (s *Suite) Database(t testing.TB, template string) (string, *pgxpool.Pool) 
 		t.Skip("PostgreSQL integration test disabled")
 	}
 	s.once.Do(func() {
+		if packageDirErr != nil {
+			s.err = packageDirErr
+			return
+		}
+		if s.err = trackFixtureInputs(packageDir); s.err != nil {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		if dir := InheritedSocket(); dir != "" {
