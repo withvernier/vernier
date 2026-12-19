@@ -151,6 +151,9 @@ describe("CI i18n parity gate across all 9 locales", () => {
       "stream.sectionWaiting",
       "coordinator.tabSettings",
       "today.chronologyTitle",
+      "onboarding.title",
+      "onboarding.repoModeLocalTitle",
+      "onboarding.controlLevelA3Title",
     ];
 
     for (const locale of TIER2_LOCALES) {

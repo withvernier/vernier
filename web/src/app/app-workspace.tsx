@@ -2,6 +2,7 @@ import * as React from "react";
 import { DeskOverlayStage } from "@/features/desk/desk-overlay-stage";
 import { SlidingDesk } from "@/features/desk/sliding-desk";
 import { DeskStreamRuntimeContext } from "@/features/desk/stream-sheet";
+import { OnboardingController } from "@/features/onboarding/onboarding-dialog";
 import { setHoveredLinkSheet } from "@/lib/hover-link-store";
 import { useT } from "@/lib/i18n";
 
@@ -124,6 +125,9 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
     toggleOverlay,
     dataMode,
     setDataMode,
+    themePreference,
+    activeThemePreset,
+    setThemePreference,
     desk,
     navigation,
   } = workspace;
@@ -151,6 +155,16 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
       ) : (
         <AppDeskCanvas workspace={workspace} controls={controls} />
       )}
+      <OnboardingController
+        dataMode={dataMode}
+        liveReady={desk.liveReady}
+        themePreference={themePreference}
+        activeThemePreset={activeThemePreset}
+        setThemePreference={setThemePreference}
+        onOpenDemo={() => setDataMode("demo")}
+        onOpenTask={(taskKey) => navigation.openPrimaryEntity(taskKey)}
+        onRefreshDesk={desk.refresh}
+      />
     </main>
   );
 }

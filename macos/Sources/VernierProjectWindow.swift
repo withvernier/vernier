@@ -12,6 +12,7 @@ let kProjectWindowScriptHandlers: [String] = [
     "vernierStatus",
     "vernierLauncher",
     "vernierRebuildApp",
+    "vernierInstallCLI",
     "vernierSetLocale",
     "vernierLocale",
 ] + NotificationWindow.handlers

@@ -3,6 +3,7 @@ import { toast } from "sonner";
 import { z } from "zod";
 import { requestOpenCoordinatorSheet } from "@/features/coordinator/types";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
+import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
 import {
   applyExternalLocale,
   getLocale,
@@ -63,12 +64,18 @@ declare global {
         vernierSetLocale?: {
           postMessage: (locale: string) => void;
         };
+        vernierInstallCLI?: {
+          postMessage: (
+            action: "install" | "status" | { action: "install" | "status" },
+          ) => void;
+        };
       };
     };
     __VERNIER_LOCALE__?: string;
     __vernierNativeLocale?: (locale: unknown) => void;
     __vernierNativeCommand?: (cmd: unknown) => void;
     __vernierNativeNotifyStatus?: (payload: unknown) => void;
+    __vernierNativeCLIStatus?: (payload: unknown) => void;
   }
 }
 
@@ -324,6 +331,12 @@ export function dispatchNativeCommand(
   rawCmd: unknown,
   opts: NativeCommandOptions,
 ): boolean {
+  if (typeof rawCmd === "string" && rawCmd.trim() === "onboarding") {
+    opts.setKitOpen(false);
+    opts.setActiveOverlay(null);
+    openOnboardingModal();
+    return true;
+  }
   const parsed = parseMacosNativeCommand(rawCmd);
   if (!parsed.ok) return false;
   const cmd = parsed.data;
