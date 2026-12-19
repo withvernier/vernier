@@ -20,32 +20,114 @@ final class VernierSearchMotion {
     var selectionFrame: CGRect { indicator.frame }
     var isMoving: Bool { indicator.animation(forKey: Self.travel) != nil }
 
+    private static let departure = "search.departure"
+    private(set) var outgoing: NSPanel?
+    private var interruptedOpacity: Float?
+
     func present(_ window: NSPanel) {
+        interruptClose(window)
         window.animationBehavior = .none
+        let start = interruptedOpacity ?? 0
+        interruptedOpacity = nil
         guard let layer = window.contentView?.layer else { return }
         layer.removeAnimation(forKey: Self.arrival)
         guard !reduceMotion() else { return }
-        let opacity = CABasicAnimation(keyPath: "opacity")
-        opacity.fromValue = 0
-        opacity.toValue = 1
-        let lift = CABasicAnimation(keyPath: "transform.translation.y")
-        lift.fromValue = layer.isGeometryFlipped ? 6 : -6
-        lift.toValue = 0
-        let group = CAAnimationGroup()
-        group.duration = 0.16
-        opacity.duration = group.duration
-        lift.duration = group.duration
-        group.animations = [opacity, lift]
-        group.timingFunction = CAMediaTimingFunction(name: .easeOut)
-        layer.add(group, forKey: Self.arrival)
+        animate(layer, from: start, to: 1)
     }
 
-    func close(_ window: NSPanel, selecting: Bool) {
-        window.contentView?.layer?.removeAnimation(forKey: Self.arrival)
-        // Let the window server animate the outgoing window. No delay, snapshot
-        // or completion handler can keep the keyboard or hide a reopened panel.
-        window.animationBehavior = selecting || reduceMotion() ? .none : .utilityWindow
-        window.orderOut(nil)
+    private func animate(_ layer: CALayer, from: Float, to: Float) {
+        let arriving = to == 1
+        let duration = (arriving ? 0.21 : 0.145) * max(0.35, Double(abs(to - from)))
+        let opacity = CABasicAnimation(keyPath: "opacity")
+        opacity.fromValue = from
+        opacity.toValue = to
+        opacity.duration = duration
+        // Layer-backed AppKit views can have an off-centre anchor. Keep the
+        // optical centre fixed as the panel settles into its final position.
+        func pose(_ progress: Float) -> CATransform3D {
+            let rest = CGFloat(1 - progress)
+            let inset = 0.016 * rest
+            let dx = layer.bounds.width * (0.5 - layer.anchorPoint.x) * inset
+            let dy = layer.bounds.height * (0.5 - layer.anchorPoint.y) * inset
+            let shift = (layer.isGeometryFlipped ? 7 : -7) * rest
+            return CATransform3DScale(CATransform3DMakeTranslation(dx, dy + shift, 0), 1 - inset, 1 - inset, 1)
+        }
+        let transform = CABasicAnimation(keyPath: "transform")
+        transform.fromValue = NSValue(caTransform3D: pose(from))
+        transform.toValue = NSValue(caTransform3D: pose(to))
+        transform.duration = duration
+        let group = CAAnimationGroup()
+        group.duration = duration
+        group.animations = [opacity, transform]
+        group.timingFunction = arriving
+            ? CAMediaTimingFunction(controlPoints: 0.22, 0.75, 0.22, 1)
+            : CAMediaTimingFunction(controlPoints: 0.35, 0, 0.65, 1)
+        if !arriving {
+            group.fillMode = .forwards
+            group.isRemovedOnCompletion = false
+        }
+        layer.add(group, forKey: arriving ? Self.arrival : Self.departure)
+    }
+
+    func close(_ window: NSPanel, selecting: Bool, cleanup: @escaping () -> Void = {}) {
+        guard outgoing == nil else { return }
+        window.animationBehavior = .none
+        let view = window.contentView
+        let start = view?.layer?.presentation()?.opacity ?? 1
+        view?.layer?.removeAnimation(forKey: Self.arrival)
+        let visible = window.isVisible && window.isOnActiveSpace
+        if window.isVisible { window.orderOut(nil) }
+        guard visible, !selecting, !reduceMotion(), start > 0, let view, view.layer != nil else {
+            cleanup()
+            return
+        }
+
+        // Release keyboard focus immediately. A passive panel carries the live
+        // material during the fade, without capturing the screen or query.
+        let exit = NSPanel(contentRect: window.frame, styleMask: [.borderless, .nonactivatingPanel],
+                           backing: .buffered, defer: false)
+        exit.animationBehavior = .none
+        exit.collectionBehavior = window.collectionBehavior
+        exit.hidesOnDeactivate = false
+        exit.ignoresMouseEvents = true
+        exit.isOpaque = false
+        exit.backgroundColor = .clear
+        exit.level = window.level
+        exit.hasShadow = window.hasShadow
+        exit.appearance = window.appearance
+        window.contentView = nil
+        exit.contentView = view
+        outgoing = exit
+        exit.orderFront(nil)
+        CATransaction.begin()
+        CATransaction.setCompletionBlock { [weak self, weak exit, weak window] in
+            Task { @MainActor in
+                guard let exit else { return }
+                guard let self, self.outgoing === exit, let window else {
+                    exit.orderOut(nil)
+                    return
+                }
+                self.restore(window, from: exit)
+                cleanup()
+            }
+        }
+        if let layer = view.layer { animate(layer, from: start, to: 0) }
+        CATransaction.commit()
+    }
+
+    func interruptClose(_ window: NSPanel) {
+        guard let exit = outgoing else { return }
+        interruptedOpacity = exit.contentView?.layer?.presentation()?.opacity
+        restore(window, from: exit)
+    }
+
+    private func restore(_ window: NSPanel, from exit: NSPanel) {
+        outgoing = nil
+        exit.orderOut(nil)
+        let view = exit.contentView
+        view?.layer?.removeAnimation(forKey: Self.departure)
+        exit.contentView = nil
+        window.contentView = view
     }
 
     func reset(_ preview: SearchPreview) {

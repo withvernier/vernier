@@ -211,6 +211,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
     }
 
     func prepare(source: SpotlightSource?, screen: NSRect) {
+        motion.interruptClose(panel)
         invalidate()
         self.source = source
         bounds = screen
@@ -233,10 +234,11 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         defer { dismissing = false }
         let accepted = selecting
         invalidate()
-        if panel.isVisible { motion.close(panel, selecting: accepted) }
         source = nil
-        input.stringValue = ""
-        display([])
+        motion.close(panel, selecting: accepted) { [weak self] in
+            self?.input.stringValue = ""
+            self?.display([])
+        }
     }
 
     func windowDidResignKey(_ notification: Notification) {

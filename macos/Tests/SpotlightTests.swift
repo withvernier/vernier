@@ -108,6 +108,7 @@ struct SpotlightTests {
         try await testScript()
         try testBackdrop()
         try testMotion()
+        try await testSearchDeparture()
         try await testSearchAlignment()
         try testNativeMenu()
     }
@@ -159,7 +160,7 @@ struct SpotlightTests {
         try XCTAssertTrue(ui.preview.details.layer?.animation(forKey: "search.detail") != nil)
         normal.reset(ui.preview)
         normal.close(panel, selecting: false)
-        try XCTAssertTrue(panel.animationBehavior == .utilityWindow && !panel.isVisible)
+        try XCTAssertTrue(panel.animationBehavior == .none && !panel.isVisible && normal.outgoing == nil)
         try XCTAssertTrue(ui.preview.details.layer?.animation(forKey: "search.detail") == nil)
         normal.present(panel)
         normal.close(panel, selecting: true)
@@ -174,6 +175,42 @@ struct SpotlightTests {
         reduced.close(panel, selecting: false)
         try XCTAssertTrue(panel.animationBehavior == .none)
         print("PASS Motion timings, immediate target, long jumps, cancellation and Reduce Motion")
+    }
+
+    @MainActor
+    private static func testSearchDeparture() async throws {
+        guard let screen = NSScreen.main else { return }
+        let ui = VernierSpotlight()
+        let panel = ui.panel
+        ui.prepare(source: nil, screen: screen.visibleFrame)
+        let original = panel.contentView
+        let motion = VernierSearchMotion(reduceMotion: { false })
+        var cleanups = 0
+        panel.orderFront(nil)
+        motion.close(panel, selecting: false) { cleanups += 1 }
+        guard let exit = motion.outgoing,
+              let fade = exit.contentView?.layer?.animation(forKey: "search.departure") as? CAAnimationGroup else {
+            throw SpotlightFailure(description: "Missing departure animation")
+        }
+        try XCTAssertTrue(!panel.isVisible && exit.isVisible && exit.ignoresMouseEvents && !exit.isKeyWindow)
+        try XCTAssertTrue(exit.contentView === original && fade.duration > 0 && fade.duration < 0.2)
+        try XCTAssertTrue(fade.animations?.count == 2 && cleanups == 0)
+        motion.present(panel)
+        panel.orderFront(nil)
+        try XCTAssertTrue(!exit.isVisible && panel.contentView === original && motion.outgoing == nil)
+        try await Task.sleep(for: .milliseconds(260))
+        try XCTAssertTrue(panel.isVisible && cleanups == 0 && panel.contentView?.layer?.opacity == 1)
+        motion.close(panel, selecting: false) { cleanups += 1 }
+        try await waitFor { cleanups == 1 }
+        try XCTAssertTrue(!panel.isVisible && motion.outgoing == nil && panel.contentView === original)
+        for selecting in [false, true] {
+            let instant = VernierSearchMotion(reduceMotion: { !selecting })
+            panel.orderFront(nil)
+            instant.close(panel, selecting: selecting) { cleanups += 1 }
+            try XCTAssertTrue(!panel.isVisible && instant.outgoing == nil)
+        }
+        try XCTAssertTrue(cleanups == 3)
+        print("PASS Search releases focus, reverses dismissal, preserves content and cleans up once")
     }
 
     @MainActor
@@ -196,6 +233,11 @@ struct SpotlightTests {
             try XCTAssertTrue(ui.columnRule.superview === root && ui.columnRule.frame.height == ui.scroll.frame.height)
             try XCTAssertTrue(ui.preview.details.frame.minX > 0 && ui.preview.details.frame.minY > 0)
             let edge = ui.columnRule.frame
+            let key = ui.footer.close.keys[0]
+            let bounds = key.convert(key.bounds, to: root)
+            let fill = try brightness(root, at: NSPoint(x: bounds.minX + 3, y: bounds.midY))
+            let background = try brightness(root, at: NSPoint(x: bounds.minX - 4, y: bounds.midY))
+            try XCTAssertTrue(fill > background + 0.02 && fill < background + 0.2)
             let before = try dividerPixel(root, edge)
             for _ in 0..<3 {
                 ui.move(1)
@@ -233,13 +275,19 @@ struct SpotlightTests {
 
     @MainActor
     private static func dividerPixel(_ view: NSView, _ divider: CGRect) throws -> CGFloat {
+        try brightness(view, at: CGPoint(x: divider.midX, y: view.bounds.midY))
+    }
+
+    @MainActor
+    private static func brightness(_ view: NSView, at point: CGPoint) throws -> CGFloat {
         guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             throw SpotlightFailure(description: "Missing search bitmap")
         }
         view.cacheDisplay(in: view.bounds, to: bitmap)
-        let x = Int(divider.midX * CGFloat(bitmap.pixelsWide) / view.bounds.width)
-        guard let sample = bitmap.colorAt(x: x, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.deviceRGB) else {
-            throw SpotlightFailure(description: "Missing separator sample")
+        let x = Int(point.x * CGFloat(bitmap.pixelsWide) / view.bounds.width)
+        let y = Int((view.isFlipped ? point.y : view.bounds.height - point.y) * CGFloat(bitmap.pixelsHigh) / view.bounds.height)
+        guard let sample = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
+            throw SpotlightFailure(description: "Missing pixel sample")
         }
         return sample.brightnessComponent
     }

@@ -41,9 +41,10 @@ final class SearchKeycap: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let box = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 5, yRadius: 5)
-        NSColor.controlBackgroundColor.withAlphaComponent(0.55).setFill()
+        let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        NSColor.white.withAlphaComponent(dark ? 0.12 : 0.52).setFill()
         box.fill()
-        NSColor.labelColor.withAlphaComponent(0.20).setStroke()
+        NSColor.labelColor.withAlphaComponent(0.16).setStroke()
         box.stroke()
     }
 
