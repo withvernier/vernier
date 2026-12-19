@@ -285,6 +285,14 @@ func buildDownloadsPage(repo, changelogMD string, lctx LinkContext) template.HTM
 	b.WriteString(fmt.Sprintf(`<p class="page-lead">Кросс-платформенные релизные бинарники <code>vrn</code> и <code>vrn-desk</code> публикуются через GitHub Releases вместе с <code>checksums.txt</code> и установочными скриптами. <a href="%s" target="_blank" rel="noopener">Открыть все релизы на GitHub ↗</a></p>`, stdhtml.EscapeString(releasesURL)))
 	b.WriteString(`</header>`)
 
+	if name, url := macOSDownload(releasesURL, changelogMD); name != "" {
+		b.WriteString(`<section class="panel"><h2>Vernier для macOS (Apple Silicon)</h2>`)
+		fmt.Fprintf(&b, `<p>Скачайте <a href="%s">%s</a> и <a href="%s.sha256">файл SHA-256</a> в одну папку.</p>`,
+			stdhtml.EscapeString(url), stdhtml.EscapeString(name), stdhtml.EscapeString(url))
+		fmt.Fprintf(&b, `<p>В терминале перейдите в эту папку и выполните <code>shasum -a 256 -c %s.sha256</code>. Открывайте образ только после сообщения <code>OK</code>.</p>`, stdhtml.EscapeString(name))
+		b.WriteString(`</section>`)
+	}
+
 	b.WriteString(`<section class="two-col">`)
 	b.WriteString(`<div class="panel">`)
 	b.WriteString(`<h2>macOS и Linux (install.sh)</h2>`)

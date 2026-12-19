@@ -305,7 +305,13 @@ func buildVitePressDownloadsENMD(repo, changelogMD string, lctx LinkContext) str
 	b.WriteString("# Downloads & Installation\n\n")
 	b.WriteString(fmt.Sprintf("Release binaries for `vrn` and `vrn-desk` are published in [GitHub Releases](%s) alongside `checksums.txt` and installer scripts.\n\n", releasesURL))
 
-	b.WriteString("## Install\n\n")
+	if name, url := macOSDownload(releasesURL, changelogMD); name != "" {
+		b.WriteString("## Vernier for macOS (Apple Silicon)\n\n")
+		fmt.Fprintf(&b, "Download [%s](%s) and its [SHA-256 file](%s.sha256) to the same folder.\n\n", name, url, url)
+		fmt.Fprintf(&b, "In Terminal, run `shasum -a 256 -c %s.sha256` in that folder. If it prints `OK`, [install the app](/guide/macos-app).\n\n", name)
+	}
+
+	b.WriteString("## Install the CLI and Desk server {#install}\n\n")
 	b.WriteString("Download the installer, inspect its contents first, and then run it. On Windows, use the PowerShell script when both `.exe` assets for your architecture are present in the release.\n\n")
 	b.WriteString("::: code-group\n\n")
 	b.WriteString("```sh [macOS / Linux (install.sh)]\n")
