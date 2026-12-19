@@ -1,3 +1,4 @@
+import { QuickLookDialog, useQuickLookTrigger } from "./file-preview";
 import { useClipboard } from "./use-clipboard";
 import * as React from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -242,6 +243,7 @@ function VirtualizedDiffTable({
 }
 
 interface CodeDiffHeaderProps {
+  onPreview?: React.KeyboardEventHandler<HTMLDivElement>;
   filePath: string;
   additions: number;
   deletions: number;
@@ -270,9 +272,12 @@ function CodeDiffHeader(p: CodeDiffHeaderProps) {
       onClick={p.onToggleCollapse}
       role="button"
       tabIndex={0}
-      aria-expanded={!p.collapsed}
+      aria-expanded={!p.collapsed} aria-keyshortcuts={p.onPreview ? "Space" : undefined}
+      title={p.onPreview ? "Quick Look · Space" : undefined}
       onKeyDown={(e) => {
-        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); p.onToggleCollapse(); }
+        if (e.currentTarget !== e.target) return;
+        if (e.key === "Enter") { e.preventDefault(); p.onToggleCollapse(); }
+        else p.onPreview?.(e);
       }}
       className={cn(
         "@container/diffcard sticky top-0 z-10 flex items-center justify-between gap-2 bg-surface/98 backdrop-blur-sm px-3 py-2",
@@ -428,6 +433,7 @@ function useCodeDiffNavigation({
 }
 
 export interface CodeDiffCardProps {
+  preview?: boolean;
   filePath: string;
   additions: number;
   deletions: number;
@@ -472,12 +478,14 @@ function useCopyPath(filePath: string) {
 }
 
 export const CodeDiffCard = React.memo(function CodeDiffCard({
-  filePath, additions, deletions, lines, isGenerated = false, badge,
+  filePath, additions, deletions, lines, isGenerated = false, badge, preview,
   mode = "unified", wrap = true, viewed = false, onToggleViewed,
   collapsed: controlledCollapsed, onToggleCollapsed, comments = [],
   onAddComment, onDeleteComment, onModeChange, onWrapChange, showControls = false,
   scrollContainerRef, maxHeightClassName, activeLineNumber, focusLineSeq,
 }: CodeDiffCardProps) {
+  const [looking, setLooking] = React.useState(false);
+  const { onKeyDown, ...hover } = useQuickLookTrigger(() => setLooking(true));
   const cardRef = React.useRef<HTMLDivElement | null>(null);
   const curtainSentinelRef = React.useRef<HTMLDivElement | null>(null);
   const scrollToIndexRef = React.useRef<((index: number, align?: "start" | "center") => void) | null>(null);
@@ -538,8 +546,12 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
   };
 
   return (
-    <div ref={cardRef} data-slot="code-diff-card" data-viewed={viewed ? "true" : undefined} className={cn("rounded-xl border bg-surface coss-panel transition-[border-color,opacity] duration-150", viewed ? "border-border-subtle opacity-80 hover:opacity-100" : "border-border")}>
-      <CodeDiffHeader
+    <div ref={cardRef} {...(preview ? {} : hover)} data-slot="code-diff-card" data-viewed={viewed ? "true" : undefined} className={cn("rounded-xl border bg-surface coss-panel transition-[border-color,opacity] duration-150", viewed ? "border-border-subtle opacity-80 hover:opacity-100" : "border-border")}>
+      {looking && <QuickLookDialog title={filePath} onClose={() => setLooking(false)}>
+        <CodeDiffCard preview filePath={filePath} additions={additions} deletions={deletions}
+          lines={lines} mode={activeMode} wrap={activeWrap} showControls maxHeightClassName="max-h-[65dvh]" />
+      </QuickLookDialog>}
+      <CodeDiffHeader onPreview={preview ? undefined : onKeyDown}
         filePath={filePath} additions={additions} deletions={deletions} badge={badge}
         commentsCount={comments.length} collapsed={collapsed} activeMode={activeMode}
         activeWrap={activeWrap} viewed={viewed} copied={copied} hasDraft={draftLineKey !== null}

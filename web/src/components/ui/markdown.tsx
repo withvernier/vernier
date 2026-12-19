@@ -1,3 +1,4 @@
+import { TaskFileLink } from "@/app/draft-files";
 import * as React from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -28,6 +29,7 @@ const MARKDOWN_DOC_EXT_RE = /\.md$/i;
 const ANY_FILE_EXT_RE = /\.[a-z0-9]+$/i;
 
 export type MarkdownLinkTarget =
+  | { kind: "file"; id: string }
   | { kind: "task"; code: string }
   | { kind: "doc"; docQuery: string }
   | { kind: "external"; href: string }
@@ -43,6 +45,9 @@ export function resolveMarkdownLink(rawHref?: string): MarkdownLinkTarget {
   if (!trimmed) {
     return { kind: "blocked", href: "" };
   }
+
+  const file = /^#vrn-file-([a-f0-9]{64})$/.exec(trimmed);
+  if (file) return { kind: "file", id: file[1] };
 
   const taskMatch = HASH_TASK_RE.exec(trimmed) ?? TRAILING_HASH_TASK_RE.exec(trimmed);
   if (taskMatch?.[1]) {
@@ -117,6 +122,7 @@ export function MarkdownLink({
 }) {
   const nav = useDeskNav();
   const target = resolveMarkdownLink(href);
+  if (target.kind === "file") return <TaskFileLink id={target.id}>{children}</TaskFileLink>;
 
   if (target.kind === "external") {
     return (

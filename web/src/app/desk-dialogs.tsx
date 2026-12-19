@@ -1,10 +1,12 @@
 import * as React from "react";
+import { MAX_TASK_TITLE, taskTitleTooLong } from "@/api/desk/task-files";
 import type { useDeskData } from "@/api/use-desk-data";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input, Textarea } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
-import { useT } from "@/lib/i18n";
+import { DraftFiles, useTaskDraft } from "./draft-files";
+import { useLocale, useT } from "@/lib/i18n";
 
 interface NewTaskDialogProps {
   open: boolean;
@@ -19,61 +21,80 @@ export function NewTaskDialog({
   open, onOpenChange, displayProject, createTask, isMutating, canCreate,
 }: NewTaskDialogProps) {
   const t = useT();
-  const [newTitle, setNewTitle] = React.useState("");
-  const [newBody, setNewBody] = React.useState("");
-  const handleCreateTask = async (e: React.FormEvent) => {
+  const [locale] = useLocale();
+  const { draft, update, invalid, add, saving, submit } = useTaskDraft(onOpenChange);
+  const disabled = isMutating || saving;
+  const tooLong = taskTitleTooLong(draft.title);
+  const canSubmit = canCreate && !disabled && !tooLong && !!draft.title.trim();
+  const handleCreateTask = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!canCreate || isMutating || !newTitle.trim()) return;
-    if (!(await createTask(newTitle.trim(), newBody.trim()))) return;
-    setNewTitle("");
-    setNewBody("");
-    onOpenChange(false);
+    if (!canSubmit) return;
+    void submit(({ title, body, files, taskId }) =>
+      createTask(title.trim(), body.trim(), undefined, {
+        files, taskId, onCreated: id => update({ taskId: id }),
+      }),
+    );
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent>
+    <Dialog open={open} onOpenChange={next => { if (!saving) onOpenChange(next); }}>
+      <DialogContent className="max-h-[92dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>{t("dialog.newTaskTitle", { project: displayProject })}</DialogTitle>
           <DialogDescription>
             {t("dialog.newTaskDesc")}
           </DialogDescription>
         </DialogHeader>
-        <form onSubmit={handleCreateTask} className="space-y-4 px-5 pb-5">
+        <form onSubmit={handleCreateTask} onPaste={e => {
+          if (!e.clipboardData.files.length) return;
+          e.preventDefault();
+          add(Array.from(e.clipboardData.files));
+        }} className="space-y-4 px-5 pb-5">
           <div className="space-y-1.5">
             <label className="text-[12px] font-medium text-foreground">
               {t("dialog.taskTitleLabel")}
             </label>
             <Input
               autoFocus
-              disabled={isMutating}
-              value={newTitle}
-              onChange={(e) => setNewTitle(e.target.value)}
+              disabled={disabled || !!draft.taskId}
+              aria-invalid={tooLong || undefined}
+              value={draft.title}
+              onChange={(e) => update({ title: e.target.value })}
               placeholder={t("dialog.taskTitlePlaceholder")}
             />
+            {tooLong && <p role="alert" className="text-xs text-danger-fg">
+              {locale === "ru" ? `Сократите заголовок до ${MAX_TASK_TITLE} символов.` :
+                `Shorten the title to ${MAX_TASK_TITLE} characters.`}
+            </p>}
           </div>
           <div className="space-y-1.5">
             <label className="text-[12px] font-medium text-foreground">
               {t("dialog.taskContextLabel")}
             </label>
             <Textarea
-              disabled={isMutating}
-              value={newBody}
-              onChange={(e) => setNewBody(e.target.value)}
+              disabled={disabled}
+              value={draft.body}
+              onChange={(e) => update({ body: e.target.value })}
               placeholder={t("dialog.taskContextPlaceholder")}
             />
           </div>
+          <DraftFiles files={draft.files} add={add} disabled={disabled} invalid={invalid}
+            remove={index => update({ files: draft.files.filter((_, i) => i !== index) })} />
+          {draft.taskId && !saving && <p role="alert" className="text-xs text-danger-fg">
+            {locale === "ru" ? "Задача создана. Повторите сохранение контекста и файлов." :
+              "Task created. Retry saving the context and files."}
+          </p>}
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" size="sm" onClick={() => onOpenChange(false)}>
+            <Button variant="ghost" size="sm" disabled={saving} onClick={() => onOpenChange(false)}>
               {t("common.cancel")}
             </Button>
             <Button
               variant="primary"
               size="sm"
               type="submit"
-              disabled={!canCreate || isMutating || !newTitle.trim()}
+              disabled={!canSubmit}
             >
-              {t("dialog.createTask")}
+              {t(saving ? "common.loading" : draft.taskId ? "common.retry" : "dialog.createTask")}
             </Button>
           </div>
         </form>
