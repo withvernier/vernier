@@ -68,9 +68,6 @@ const MARKDOWN_PREFIXES = ["remark-", "rehype-", "mdast-", "micromark", "hast-",
 
 export function resolveManualChunk(id: string): string | undefined {
   const normalized = id.replace(/\\/g, "/");
-  if (normalized.includes("/src/lib/i18n/locales/")) {
-    return "vendor-locales";
-  }
   const nmMarker = "/node_modules/";
   const nmIndex = normalized.lastIndexOf(nmMarker);
   if (nmIndex === -1) return undefined;

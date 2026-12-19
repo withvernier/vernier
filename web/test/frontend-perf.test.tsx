@@ -426,7 +426,10 @@ describe("vite manualChunks vendor and locale routing", () => {
     expect(resolveManualChunk("/repo/web/node_modules/unist-util-visit/index.js")).toBe("vendor-markdown");
     expect(resolveManualChunk("/repo/web/node_modules/vfile/index.js")).toBe("vendor-markdown");
     expect(resolveManualChunk("/repo/web/node_modules/lucide-react/dist/esm/icons/x.js")).toBe("vendor-icons");
-    expect(resolveManualChunk("/repo/web/src/lib/i18n/locales/en.json")).toBe("vendor-locales");
+    // Dynamic locale JSONs must stay unmapped so Rollup emits one lazy chunk per non-English locale.
+    expect(resolveManualChunk("/repo/web/src/lib/i18n/locales/en.json")).toBeUndefined();
+    expect(resolveManualChunk("/repo/web/src/lib/i18n/locales/ru.json")).toBeUndefined();
+    expect(resolveManualChunk("/repo/web/src/lib/i18n/locales/zh-CN.json")).toBeUndefined();
     expect(resolveManualChunk("/repo/web/src/app.tsx")).toBeUndefined();
     expect(resolveManualChunk("/repo/web/src/features/desk/stream-sheet.tsx")).toBeUndefined();
   });
