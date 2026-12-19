@@ -100,6 +100,7 @@ type CLI struct {
 	Submit   SubmitCmd   `cmd:"" help:"Сдать результат части плана на приёмку."`
 
 	// Delegated commands with dedicated modules (strictly agent-safe).
+	Metrics    MetricsCmd    `cmd:"" help:"Сдачи и возвраты проекта, подтверждённые ответы оператора и затраты по профилям."`
 	Inbox      InboxCmd      `cmd:"" passthrough:"" help:"Получить входящие события."`
 	Watch      WatchCmd      `cmd:"" passthrough:"" help:"Ожидать новые события во входящих."`
 	Ack        AckCmd        `cmd:"" passthrough:"" help:"Подтвердить курсор входящих событий."`
