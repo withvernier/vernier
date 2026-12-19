@@ -4,12 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/google/go-cmp/cmp"
 	"vernier/internal/eval"
 )
 
@@ -85,8 +85,11 @@ func TestMergeDiagArtifactHeader(t *testing.T) {
 	}
 	parsed, ok := ParseLog(strings.ReplaceAll(log, "\n", "\r\n"))
 	d.Output = ""
-	if !ok || !reflect.DeepEqual(parsed, d) {
-		t.Fatalf("parsed %+v, want %+v", parsed, d)
+	if !ok {
+		t.Fatal("diagnostic not parsed")
+	}
+	if diff := cmp.Diff(d, parsed); diff != "" {
+		t.Fatalf("diagnostic (-want +got):\n%s", diff)
 	}
 	if _, ok := ParseLog("--- output ---\ncode: fake"); ok {
 		t.Fatal("code accepted from command output")

@@ -1,10 +1,18 @@
 package hook
 
 import (
-	"reflect"
+	"slices"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
+
+func containsEnvRead(cmds []ShellCommand) bool {
+	return slices.ContainsFunc(cmds, func(cmd ShellCommand) bool {
+		return slices.Equal(cmd.Args, []string{"cat", ".env"})
+	})
+}
 
 func TestTokenizeShellQuotesAndConcatenation(t *testing.T) {
 	tests := []struct {
@@ -83,8 +91,8 @@ func TestTokenizeShellQuotesAndConcatenation(t *testing.T) {
 			if len(cmds) != 1 {
 				t.Fatalf("expected 1 command, got %d: %+v", len(cmds), cmds)
 			}
-			if !reflect.DeepEqual(cmds[0].Args, tc.wantArgs) {
-				t.Fatalf("Args = %#v, want %#v", cmds[0].Args, tc.wantArgs)
+			if diff := cmp.Diff(tc.wantArgs, cmds[0].Args); diff != "" {
+				t.Fatalf("args (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -198,11 +206,11 @@ func TestTokenizeShellRedirections(t *testing.T) {
 			if len(cmds) != 1 {
 				t.Fatalf("got %d cmds, want 1: %+v", len(cmds), cmds)
 			}
-			if !reflect.DeepEqual(cmds[0].Args, tc.wantArgs) {
-				t.Errorf("Args = %#v, want %#v", cmds[0].Args, tc.wantArgs)
+			if diff := cmp.Diff(tc.wantArgs, cmds[0].Args); diff != "" {
+				t.Errorf("args (-want +got):\n%s", diff)
 			}
-			if !reflect.DeepEqual(cmds[0].Redirections, tc.wantRedirs) {
-				t.Errorf("Redirections = %#v, want %#v", cmds[0].Redirections, tc.wantRedirs)
+			if diff := cmp.Diff(tc.wantRedirs, cmds[0].Redirections); diff != "" {
+				t.Errorf("redirections (-want +got):\n%s", diff)
 			}
 		})
 	}
@@ -226,8 +234,8 @@ func TestTokenizeShellPipelinesListsAndSubstitutions(t *testing.T) {
 			{"pwd"},
 			{"ls"},
 		}
-		if !reflect.DeepEqual(got, want) {
-			t.Fatalf("got %#v, want %#v", got, want)
+		if diff := cmp.Diff(want, got); diff != "" {
+			t.Fatalf("commands (-want +got):\n%s", diff)
 		}
 	})
 
@@ -239,8 +247,11 @@ func TestTokenizeShellPipelinesListsAndSubstitutions(t *testing.T) {
 		if len(cmds) != 2 {
 			t.Fatalf("expected 2 commands (inner + outer), got %d: %+v", len(cmds), cmds)
 		}
-		if !reflect.DeepEqual(cmds[0].Args, []string{"cat", ".env"}) || !cmds[0].HasSubshell {
-			t.Errorf("inner cmd = %+v", cmds[0])
+		if !cmds[0].HasSubshell {
+			t.Error("missing subshell flag")
+		}
+		if diff := cmp.Diff([]string{"cat", ".env"}, cmds[0].Args); diff != "" {
+			t.Errorf("args (-want +got):\n%s", diff)
 		}
 		if !cmds[1].HasSubshell || cmds[1].Args[0] != "echo" {
 			t.Errorf("outer cmd = %+v", cmds[1])
@@ -255,8 +266,8 @@ func TestTokenizeShellPipelinesListsAndSubstitutions(t *testing.T) {
 		if len(cmds) != 2 {
 			t.Fatalf("expected 2 commands, got %d: %+v", len(cmds), cmds)
 		}
-		if !reflect.DeepEqual(cmds[0].Args, []string{"sed", "-i", "s/a/b/", "foo.go"}) {
-			t.Errorf("inner cmd = %+v", cmds[0])
+		if diff := cmp.Diff([]string{"sed", "-i", "s/a/b/", "foo.go"}, cmds[0].Args); diff != "" {
+			t.Errorf("args (-want +got):\n%s", diff)
 		}
 	})
 
@@ -265,19 +276,15 @@ func TestTokenizeShellPipelinesListsAndSubstitutions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		foundEnv := false
 		foundWrite := false
 		for _, c := range cmds {
-			if reflect.DeepEqual(c.Args, []string{"cat", ".env"}) {
-				foundEnv = true
-			}
 			for _, r := range c.Redirections {
 				if r.Writes && r.Target == "out.txt" {
 					foundWrite = true
 				}
 			}
 		}
-		if !foundEnv || !foundWrite {
+		if foundEnv := containsEnvRead(cmds); !foundEnv || !foundWrite {
 			t.Fatalf("foundEnv=%v foundWrite=%v cmds=%+v", foundEnv, foundWrite, cmds)
 		}
 	})
@@ -288,13 +295,7 @@ func TestTokenizeShellPipelinesListsAndSubstitutions(t *testing.T) {
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
-		foundEnv := false
-		for _, c := range cmds {
-			if reflect.DeepEqual(c.Args, []string{"cat", ".env"}) {
-				foundEnv = true
-			}
-		}
-		if !foundEnv {
+		if !containsEnvRead(cmds) {
 			t.Fatalf("expected heredoc substitution command to be extracted, got %+v", cmds)
 		}
 	})
@@ -305,13 +306,7 @@ func TestTokenizeShellPipelinesListsAndSubstitutions(t *testing.T) {
 			if err != nil {
 				t.Fatalf("TokenizeShell(%q) error: %v", input, err)
 			}
-			found := false
-			for _, c := range cmds {
-				if reflect.DeepEqual(c.Args, []string{"cat", ".env"}) {
-					found = true
-				}
-			}
-			if !found {
+			if !containsEnvRead(cmds) {
 				t.Fatalf("TokenizeShell(%q) missed inner command: %+v", input, cmds)
 			}
 		}
@@ -339,15 +334,19 @@ func TestUnwrapCommandWrappers(t *testing.T) {
 				t.Fatalf("got %d unwrapped cmds, want %d: %+v", len(got), len(tc.wantArgs), got)
 			}
 			for i := range tc.wantArgs {
-				if !reflect.DeepEqual(got[i].Args, tc.wantArgs[i]) {
-					t.Errorf("cmd[%d].Args = %#v, want %#v", i, got[i].Args, tc.wantArgs[i])
+				if diff := cmp.Diff(tc.wantArgs[i], got[i].Args); diff != "" {
+					t.Errorf("cmd[%d].Args (-want +got):\n%s", i, diff)
 				}
 			}
-			if tc.wantUnwrappedFrom != nil && !reflect.DeepEqual(got[0].UnwrappedFrom, tc.wantUnwrappedFrom) {
-				t.Errorf("UnwrappedFrom = %#v, want %#v", got[0].UnwrappedFrom, tc.wantUnwrappedFrom)
+			if tc.wantUnwrappedFrom != nil {
+				if diff := cmp.Diff(tc.wantUnwrappedFrom, got[0].UnwrappedFrom); diff != "" {
+					t.Errorf("wrapper (-want +got):\n%s", diff)
+				}
 			}
-			if tc.wantEnvAssigns != nil && !reflect.DeepEqual(got[0].EnvAssigns, tc.wantEnvAssigns) {
-				t.Errorf("EnvAssigns = %#v, want %#v", got[0].EnvAssigns, tc.wantEnvAssigns)
+			if tc.wantEnvAssigns != nil {
+				if diff := cmp.Diff(tc.wantEnvAssigns, got[0].EnvAssigns); diff != "" {
+					t.Errorf("environment (-want +got):\n%s", diff)
+				}
 			}
 		})
 	}

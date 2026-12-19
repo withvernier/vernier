@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"vernier/internal/openspec"
 )
 
@@ -115,8 +115,8 @@ func (c *client) post(t *testing.T, cmd Command, want int) string {
 	}
 	c.read(t)
 	if want != 200 {
-		if !reflect.DeepEqual(before, c.snapshot) {
-			t.Fatal("rejected action modified state")
+		if diff := cmp.Diff(before, c.snapshot); diff != "" {
+			t.Fatalf("desk state (-want +got):\n%s", diff)
 		}
 		return ""
 	}
@@ -148,8 +148,8 @@ func assertDeskReplyMigrationAndLateThreadBinding(t *testing.T, c *client, a *Ap
 		a = start()
 		c.handler = a.Handler(testHost)
 		c.read(t)
-		if !reflect.DeepEqual(before, c.snapshot) {
-			t.Fatal("migration changed existing data")
+		if diff := cmp.Diff(before, c.snapshot); diff != "" {
+			t.Fatalf("desk state (-want +got):\n%s", diff)
 		}
 		cmd := Command{Action: "receive", Title: "Re: report", Body: "See VRN-103", Sender: "Вы"}
 		cmd.ID = initial.ID + 1000

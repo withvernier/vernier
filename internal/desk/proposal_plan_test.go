@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"vernier/internal/security"
 )
 
@@ -462,8 +462,8 @@ func TestProposalPlanDraftParityFieldsAndCases(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("%s: unexpected result found=%v err=%v", tc.name, found, err)
 		}
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Fatalf("%s: mismatch\ngot:  %#v\nwant: %#v", tc.name, got, tc.want)
+		if diff := cmp.Diff(tc.want, got); diff != "" {
+			t.Fatalf("%s (-want +got):\n%s", tc.name, diff)
 		}
 	}
 }

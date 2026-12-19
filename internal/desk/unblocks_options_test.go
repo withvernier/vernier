@@ -2,8 +2,9 @@ package desk
 
 import (
 	"encoding/json"
-	"reflect"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestUnblocksOptionReasons(t *testing.T) {
@@ -40,8 +41,8 @@ func TestUnblocksOptionReasons(t *testing.T) {
 		}},
 		"msg-2": {Tasks: []UnblockedTask{}},
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("unblocks = %+v, want %+v", got, want)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Fatalf("unblocks (-want +got):\n%s", diff)
 	}
 }
 

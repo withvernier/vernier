@@ -9,13 +9,13 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"vernier/internal/openspec"
 )
 
@@ -120,8 +120,11 @@ func TestKnowledgeTarget(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &v); err != nil || v.SHA != sha || v.Branch != "main" || len(v.Specs) == 0 || len(v.ADRs) == 0 || len(v.Architecture.Components) == 0 || v.Reflexion == nil || strings.Contains(body, "unrelated-document") {
 		t.Fatalf("incorrect snapshot at %q: %v", v.SHA, err)
 	}
-	if len(v.Checklists) != 1 || !reflect.DeepEqual(v.Checklists["check-export"], openspec.Checklist{Task: "VRN-115", Body: "- [x] Export"}) {
-		t.Fatalf("invalid checklists: %+v", v.Checklists)
+	if len(v.Checklists) != 1 {
+		t.Fatalf("expected one checklist, got %d", len(v.Checklists))
+	}
+	if diff := cmp.Diff(openspec.Checklist{Task: "VRN-115", Body: "- [x] Export"}, v.Checklists["check-export"]); diff != "" {
+		t.Fatalf("checklist (-want +got):\n%s", diff)
 	}
 	f.git("switch", "main")
 	if err := os.Symlink("design.md", filepath.Join(repo.Path, change, "tasks-link")); err != nil {

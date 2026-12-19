@@ -1,9 +1,10 @@
 package mergepolicy
 
 import (
-	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestParseChecks(t *testing.T) {
@@ -16,8 +17,11 @@ func TestParseChecks(t *testing.T) {
 		"*":            {Command: "make check", AcceptVerified: true},
 		"API contract": {Command: "go test ./api"},
 	}
-	if err != nil || !reflect.DeepEqual(got.Checks, want) || got.DerivedArtifacts == nil || len(got.DerivedArtifacts) != 0 {
+	if err != nil || got.DerivedArtifacts == nil || len(got.DerivedArtifacts) != 0 {
 		t.Fatalf("mixed checks = %+v, %v", got, err)
+	}
+	if diff := cmp.Diff(want, got.Checks); diff != "" {
+		t.Fatalf("mixed checks (-want +got):\n%s", diff)
 	}
 	got, err = Parse([]byte(`{"*":"make check"}`))
 	if err != nil || got.DerivedArtifacts != nil || got.Checks["*"] != (Check{Command: "make check"}) {
@@ -34,8 +38,11 @@ func TestParseDerivedOnlyPreservesBuildOrder(t *testing.T) {
 		{Triggers: []string{"config", "src/"}, Outputs: []string{"gen/", "tmp/"}, Command: "generate"},
 		{Triggers: []string{"gen/"}, Outputs: []string{"dist/"}, Command: "bundle"},
 	}
-	if err != nil || len(got.Checks) != 0 || !reflect.DeepEqual(got.DerivedArtifacts, want) {
+	if err != nil || len(got.Checks) != 0 {
 		t.Fatalf("derived-only policy = %+v, %v", got, err)
+	}
+	if diff := cmp.Diff(want, got.DerivedArtifacts); diff != "" {
+		t.Fatalf("derived-only policy (-want +got):\n%s", diff)
 	}
 }
 

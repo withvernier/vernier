@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	"vernier/internal/openspec"
 )
 
@@ -91,8 +91,11 @@ func TestRefreshKnowledge(t *testing.T) {
 		t.Fatal("missing manifest")
 	}
 	f.read(t)
-	if len(f.Letters) > 0 || !reflect.DeepEqual(prior, f.Tasks) {
+	if len(f.Letters) > 0 {
 		t.Fatal("proof or mail changed")
+	}
+	if diff := cmp.Diff(prior, f.Tasks); diff != "" {
+		t.Fatalf("tasks (-want +got):\n%s", diff)
 	}
 	f.git("revert", "--no-edit", "HEAD")
 	f.git("update-ref", "refs/heads/main", f.git("rev-parse", "HEAD"))
@@ -106,8 +109,11 @@ func TestRefreshKnowledge(t *testing.T) {
 		}
 	}
 	refresh()
-	if len(f.Letters) != 1 || f.Letters[0].Status != "pending" || f.Letters[0].Task != "" || !reflect.DeepEqual(prior, f.Tasks) {
+	if len(f.Letters) != 1 || f.Letters[0].Status != "pending" || f.Letters[0].Task != "" {
 		t.Fatal("expected one independent proposal")
+	}
+	if diff := cmp.Diff(prior, f.Tasks); diff != "" {
+		t.Fatalf("tasks (-want +got):\n%s", diff)
 	}
 	var body string
 	if err := f.app.db.QueryRow(ctx, "select body from letter where id=$1", f.Letters[0].ID).Scan(&body); err != nil {

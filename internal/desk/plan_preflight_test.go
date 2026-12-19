@@ -6,12 +6,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/go-cmp/cmp"
 	"vernier/internal/openspec"
 )
 
@@ -220,8 +220,11 @@ func TestPlanPreflightWarningSourcesPreserveWarnAndBlock(t *testing.T) {
 			}
 			policy.PlanPreflight = PlanPreflightModeBlock
 			block, err := runDeskPlanPreflight(t.Context(), dir, policy, rows)
-			if err == nil || !strings.Contains(err.Error(), tc.code) || !reflect.DeepEqual(block, warn) {
+			if err == nil || !strings.Contains(err.Error(), tc.code) {
 				t.Fatalf("block changed findings or accepted warning: %+v, %v", block, err)
+			}
+			if diff := cmp.Diff(warn, block); diff != "" {
+				t.Fatalf("block vs warn (-want +got):\n%s", diff)
 			}
 			if !slices.Equal(rows[0].Paths, tc.paths) {
 				t.Fatalf("preflight modified the planned scope: %v", rows[0].Paths)
