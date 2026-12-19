@@ -31,11 +31,6 @@ func (c client) doctorCmd(ctx context.Context, args []string) (object, error) {
 	}), nil
 }
 
-// doctor performs strictly read-only environment checks without failing early on partial degradation.
-func (c client) doctor(ctx context.Context) object {
-	return c.doctorWithOptions(ctx, doctorOptions{})
-}
-
 func (c client) doctorWithOptions(ctx context.Context, opts doctorOptions) object {
 	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()

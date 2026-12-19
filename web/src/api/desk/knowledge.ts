@@ -1,7 +1,7 @@
 import type { KnowledgeResponse } from "@/api/generated/model";
 import type { C4Node, KnowledgeDoc } from "@/data/mock-desk-types";
 
-function extractCleanMarkdownLead(md: string, maxLen = 220): string {
+export function extractCleanMarkdownLead(md: string, maxLen = 220): string {
   const withoutFrontmatter = md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "");
   const lines = withoutFrontmatter
     .split("\n")
@@ -23,7 +23,7 @@ type OptionalKnowledgeMeta = {
   updated_sha?: string;
 };
 
-function formatKnowledgeUpdated(
+export function formatKnowledgeUpdated(
   item: OptionalKnowledgeMeta,
   fallbackSha: string,
 ): string {

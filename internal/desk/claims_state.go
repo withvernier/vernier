@@ -269,10 +269,6 @@ func (a *App) fetchClaimGitSnapshot(ctx context.Context, repo gitcheck.Repositor
 	}
 }
 
-func (a *App) currentDigestForObservation(ctx context.Context, sourceRef json.RawMessage) (string, bool, bool) {
-	return a.currentDigestForObservationWithSnapshot(ctx, sourceRef, nil)
-}
-
 // currentDigestForObservationWithSnapshot resolves live git_file content SHA-256 against a batched
 // Git snapshot. It distinguishes a deleted git_file at HEAD (deleted=true, ok=true -> stale_input)
 // from Git unavailability (ok=false -> preserve existing history without false staleness).
@@ -316,10 +312,6 @@ func (a *App) currentDigestForObservationWithSnapshot(ctx context.Context, sourc
 		}
 	}
 	return CanonicalSourceInputsDigest(resolved), false, true
-}
-
-func (a *App) evaluateClaimState(ctx context.Context, all []claimEvidenceRecord, recordedAt, validAt *time.Time) (string, []claimEvidenceRecord) {
-	return a.evaluateClaimStateWithSnapshot(ctx, all, recordedAt, validAt, nil)
 }
 
 func (a *App) evaluateClaimStateWithSnapshot(ctx context.Context, all []claimEvidenceRecord, recordedAt, validAt *time.Time, snapshot *claimGitSnapshot) (string, []claimEvidenceRecord) {

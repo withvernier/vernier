@@ -151,10 +151,6 @@ func isValidContextZone(z string) bool {
 	return z == ZoneConfirmed || z == ZonePrivate || z == ZoneDerived
 }
 
-func (a *App) putBlob(ctx context.Context, req blobCreateRequest) (blobCreateResponse, error) {
-	return a.putBlobForPrincipal(ctx, req, Principal{Role: RoleOperator, ID: "operator:internal"})
-}
-
 func (a *App) blobReadableByAgent(ctx context.Context, digest string) (bool, error) {
 	// Fail-closed: blob is readable by agent ONLY if referenced by at least one public/non-private
 	// confirmed/derived record AND NOT referenced by any private zone or private/untrusted message_provenance.
@@ -227,10 +223,6 @@ func (a *App) putBlobForPrincipal(ctx context.Context, req blobCreateRequest, p 
 	return blobCreateResponse{
 		SHA256: digest, MediaType: storedMedia, SizeBytes: storedSize, Deduplicated: deduplicated,
 	}, nil
-}
-
-func (a *App) getBlob(ctx context.Context, shaHex string) (blobGetResponse, int, error) {
-	return a.getBlobForPrincipal(ctx, shaHex, Principal{Role: RoleOperator, ID: "operator:internal"})
 }
 
 func (a *App) getBlobForPrincipal(ctx context.Context, shaHex string, p Principal) (blobGetResponse, int, error) {

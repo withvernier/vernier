@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
 
@@ -235,100 +234,6 @@ func countPendingMerges(s state) int {
 		}
 	}
 	return len(seen)
-}
-
-func buildUnblockHint(s state, t task, p part, reasons []scheduleReason, byKey map[string]task) string {
-	var hints []string
-	for _, r := range reasons {
-		var h string
-		switch r.Code {
-		case "path_conflict", "pending_result":
-			h = pathOverlapUnblockHint(s, t, p, r, byKey)
-		case "openspec_not_ready":
-			h = fmt.Sprintf("сначала примите части с файлами OpenSpec (%s): %s", strings.Join(r.Providers, ", "), strings.Join(r.Files, ", "))
-		case "dependency":
-			h = fmt.Sprintf("сначала примите зависимость %s (статус: %s)", strings.Join(r.Depends, ", "), r.Status)
-		case "critical_l3":
-			if r.Letter > 0 {
-				h = fmt.Sprintf("дождитесь решения A3: vrn agent wait -letter %d -timeout 2m", r.Letter)
-			} else {
-				h = "дождитесь решения A3 по критическому изменению"
-			}
-		case "holder_busy":
-			if r.Owner != nil {
-				h = fmt.Sprintf("дождитесь завершения %s %s исполнителя %s или укажите свободный -holder", r.Owner.Task, r.Owner.Part, r.Holder)
-			}
-		case "git_unverified":
-			h = fmt.Sprintf("проверьте ветку и основу запуска в Git: vrn agent next %s", t.key())
-		}
-		if h != "" {
-			hints = appendUnique(hints, h)
-		}
-	}
-	return strings.Join(hints, "; ")
-}
-
-func pathOverlapUnblockHint(s state, t task, p part, r scheduleReason, byKey map[string]task) string {
-	if r.Owner == nil {
-		return ""
-	}
-	ownerRef := fmt.Sprintf("%s %s", r.Owner.Task, r.Owner.Part)
-	ownerPaths := lookupPartPaths(byKey, r.Owner.Task, r.Owner.Part)
-	if len(ownerPaths) == 0 {
-		ownerPaths = r.Paths
-	}
-	details := gitcheck.OverlapDetails(p.Paths, ownerPaths)
-	var myBroadDirs, ownerBroadDirs, myFiles, ownerFiles []string
-	for _, d := range details {
-		if strings.HasSuffix(d.Left, "/") {
-			myBroadDirs = appendUnique(myBroadDirs, d.Left)
-		} else {
-			myFiles = appendUnique(myFiles, d.Left)
-		}
-		if strings.HasSuffix(d.Right, "/") {
-			ownerBroadDirs = appendUnique(ownerBroadDirs, d.Right)
-		} else {
-			ownerFiles = appendUnique(ownerFiles, d.Right)
-		}
-	}
-	planCmd := fmt.Sprintf("vrn agent plan %s -rev %d -impact %s ...", t.key(), s.Data.Rev, p.Key)
-	switch {
-	case len(myBroadDirs) > 0 && len(ownerFiles) > 0:
-		return fmt.Sprintf("сузьте каталог %s в %s %s до точных файлов (исключив %s, занято %s): %s",
-			strings.Join(myBroadDirs, ", "), t.key(), p.Key, strings.Join(ownerFiles, ", "), ownerRef, planCmd)
-	case len(myBroadDirs) > 0:
-		return fmt.Sprintf("сузьте каталог %s в %s %s до точных файлов без пересечения с %s (%s): %s",
-			strings.Join(myBroadDirs, ", "), t.key(), p.Key, ownerRef, strings.Join(ownerBroadDirs, ", "), planCmd)
-	case len(ownerBroadDirs) > 0 && r.Owner.Kind == "compatible_part":
-		ownerPlanCmd := fmt.Sprintf("vrn agent plan %s -rev %d -impact %s ...", r.Owner.Task, s.Data.Rev, r.Owner.Part)
-		return fmt.Sprintf("сузьте широкий каталог %s в ещё не запущенной %s (исключив %s): %s",
-			strings.Join(ownerBroadDirs, ", "), ownerRef, strings.Join(myFiles, ", "), ownerPlanCmd)
-	case len(ownerBroadDirs) > 0:
-		return fmt.Sprintf("путь %s перекрыт широким каталогом %s в %s; дождитесь завершения или сузьте область после освобождения",
-			strings.Join(myFiles, ", "), strings.Join(ownerBroadDirs, ", "), ownerRef)
-	case r.Owner.Kind == "active_run":
-		return fmt.Sprintf("общий файл %s занят активным запуском %s (владелец: %s); дождитесь завершения или уберите его из %s %s (%s)",
-			strings.Join(r.Paths, ", "), ownerRef, r.Owner.Holder, t.key(), p.Key, planCmd)
-	case r.Owner.Kind == "pending_result":
-		return fmt.Sprintf("общий файл %s занят ожидающим результатом %s; дождитесь слияния или исключите его из %s %s (%s)",
-			strings.Join(r.Paths, ", "), ownerRef, t.key(), p.Key, planCmd)
-	default:
-		return fmt.Sprintf("общий файл %s с выбранной %s; выполняйте последовательно или разделите файлы в плане (%s)",
-			strings.Join(r.Paths, ", "), ownerRef, planCmd)
-	}
-}
-
-func lookupPartPaths(byKey map[string]task, taskRef, partKeyStr string) []string {
-	t, ok := byKey[taskRef]
-	if !ok {
-		return nil
-	}
-	for _, p := range t.Parts {
-		if p.Key == partKeyStr {
-			return p.Paths
-		}
-	}
-	return nil
 }
 
 func appendUnique(dst []string, item string) []string {

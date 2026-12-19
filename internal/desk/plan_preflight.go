@@ -22,10 +22,6 @@ type preflightTaskCheckEntry struct {
 	Checks []string
 }
 
-func (w work) evaluatePlanPreflightForRepo(repoKey string, rows []Criteria) ([]openspec.PlanPreflightWarning, error) {
-	return w.evaluatePlanPreflightForTask(repoKey, "", "", rows)
-}
-
 func (w work) evaluatePlanPreflightForTask(repoKey, branch, taskID string, rows []Criteria) ([]openspec.PlanPreflightWarning, error) {
 	if w.app == nil || len(rows) == 0 {
 		return nil, nil

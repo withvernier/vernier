@@ -253,7 +253,11 @@ func topCandidates(scored []scoredCandidate, limit int) []string {
 }
 
 func levenshteinDistance(a, b string) int {
-	ar, br := []rune(a), []rune(b)
+	return LevenshteinDistance([]rune(a), []rune(b))
+}
+
+// LevenshteinDistance counts rune insertions, deletions and substitutions.
+func LevenshteinDistance(ar, br []rune) int {
 	la, lb := len(ar), len(br)
 	if la == 0 {
 		return lb

@@ -3,7 +3,6 @@ package gitcheck
 import (
 	"context"
 	"errors"
-	"strings"
 	"time"
 )
 
@@ -23,39 +22,7 @@ type VerifiedIntegration struct {
 type IntegrationCheck func(ctx context.Context, commit string) (IntegrationProof, error)
 
 func (r Repository) CheckIntegration(ctx context.Context, p Integration, checks string, run IntegrationCheck) (VerifiedIntegration, error) {
-	var zero VerifiedIntegration
-	if err := r.validateIntegrationPlan(p); err != nil {
-		return zero, err
-	}
-	if p.MergeMode != MergeModeThreeWay || p.SyncHead != "" || !p.CanMerge || strings.TrimSpace(checks) == "" || run == nil {
-		return zero, errors.New("нет согласованной проверки трёхстороннего слияния")
-	}
-	if err := r.verifyLockedPlan(ctx, p); err != nil {
-		return zero, err
-	}
-	base, err := r.mergeBase(ctx, p.TargetHead, p.SHA)
-	if err != nil || base == p.TargetHead || base == p.SHA {
-		return zero, errors.New("ожидались две разошедшиеся ветки")
-	}
-	tree, err := r.writeMergeTree(ctx, p.TargetHead, p.SHA)
-	if err != nil {
-		return zero, err
-	}
-	commit, err := r.createMergeCommit(ctx, tree, p)
-	if err != nil {
-		return zero, err
-	}
-	proof, err := run(ctx, commit)
-	if err != nil {
-		return zero, err
-	}
-	if err = ctx.Err(); err != nil {
-		return zero, err
-	}
-	if !proof.Passed || proof.Tree != tree || proof.Checks != checks {
-		return zero, errors.New("нет подтверждения обязательных проверок итогового дерева")
-	}
-	return VerifiedIntegration{repo: r, source: p.Source, targetHead: p.TargetHead, sha: p.SHA, checkout: p.UpdateCheckout, commit: commit, tree: tree, checks: checks}, nil
+	return r.CheckIntegrationWithTransform(ctx, p, checks, nil, run)
 }
 
 // ApplyVerified rechecks live refs under the merge lock and publishes only the tested commit.

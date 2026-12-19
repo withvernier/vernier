@@ -90,10 +90,6 @@ func discoverExtraMigrations(fsys fs.FS, dir string) ([]discoveredExtraMigration
 	return discovered, nil
 }
 
-func applyExtraMigrations(ctx context.Context, db *pgxpool.Pool) ([]string, error) {
-	return applyExtraMigrationsFromFS(ctx, db, extraMigrationFS, extraMigrationsDir)
-}
-
 func applyExtraMigrationsFromFS(ctx context.Context, db *pgxpool.Pool, fsys fs.FS, dir string) ([]string, error) {
 	discovered, err := discoverExtraMigrations(fsys, dir)
 	if err != nil {

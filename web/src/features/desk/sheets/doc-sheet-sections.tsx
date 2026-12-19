@@ -5,7 +5,6 @@ import {
   Clock,
   Layers,
   ListTree,
-  PanelLeftClose,
   ShieldAlert,
   X,
 } from "lucide-react";
@@ -20,6 +19,7 @@ import { type RealityGraph } from "@/lib/reality-graph";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import type { DocPassport, DocSheetProps, useDocDrift } from "./doc-sheet";
+import { SheetActions } from "./sheet-actions";
 
 export function DocSheetHeader({
   activeDoc,
@@ -84,34 +84,7 @@ export function DocSheetHeader({
             </Button>
           </Tooltip>
         )}
-        {onFoldSheet && (
-          <Tooltip content="Свернуть в корешок">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              data-fold-trigger="true"
-              aria-label="Свернуть лист в корешок"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                onFoldSheet();
-              }}
-            >
-              <PanelLeftClose className="size-3.5" />
-            </Button>
-          </Tooltip>
-        )}
-        <Tooltip content="Закрыть лист (W)">
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            data-sheet-close="true"
-            aria-label="Закрыть лист"
-            onClick={onCloseSheet}
-          >
-            <X className="size-3.5" />
-          </Button>
-        </Tooltip>
+        <SheetActions onFoldSheet={onFoldSheet} onCloseSheet={onCloseSheet} />
       </div>
     </header>
   );

@@ -387,37 +387,34 @@ func checkZeroTestsExecuted(command, output string) string {
 }
 
 func verifyReadOnlyInvariant(worktreeDir, expectedTreeSHA string) (bool, []string) {
+	return verifyReadOnlyTree(worktreeDir, expectedTreeSHA, nil)
+}
+
+func verifyReadOnlyTree(worktreeDir, expectedTreeSHA string, overlay *regressionOverlay) (bool, []string) {
 	verifyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	var dirtyFiles []string
-	dirty := false
-
 	statusRaw, statusErr := gitRaw(verifyCtx, worktreeDir, "status", "--porcelain", "--untracked-files=all")
+	var dirtyFiles []string
+	if statusErr == nil {
+		dirtyFiles = parsePorcelainFiles(statusRaw)
+	}
+	if overlay != nil {
+		dirtyFiles = overlay.unexpectedChanges(worktreeDir, dirtyFiles)
+	}
 	if statusErr != nil {
-		dirty = true
 		dirtyFiles = append(dirtyFiles, "git-status-error: "+statusErr.Error())
-	} else {
-		dirtyFiles = append(dirtyFiles, parsePorcelainFiles(statusRaw)...)
-		if len(dirtyFiles) > 0 {
-			dirty = true
-		}
 	}
 
 	afterTreeSHA, treeErr := gitOutput(verifyCtx, worktreeDir, "rev-parse", "--verify", "HEAD^{tree}")
 	if treeErr != nil {
-		dirty = true
 		dirtyFiles = append(dirtyFiles, "head-tree-error: "+treeErr.Error())
 	} else if afterTreeSHA != expectedTreeSHA {
-		dirty = true
 		dirtyFiles = append(dirtyFiles, fmt.Sprintf("HEAD^{tree} modified: %s -> %s", expectedTreeSHA, afterTreeSHA))
 	}
 
-	if len(dirtyFiles) > 0 {
-		slices.Sort(dirtyFiles)
-		dirtyFiles = slices.Compact(dirtyFiles)
-	}
-	return dirty, dirtyFiles
+	slices.Sort(dirtyFiles)
+	return len(dirtyFiles) > 0, slices.Compact(dirtyFiles)
 }
 
 func parsePorcelainFiles(raw []byte) []string {

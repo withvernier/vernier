@@ -346,13 +346,6 @@ func (a *App) syncHybridIndex(ctx context.Context, repo gitcheck.Repository, sha
 	return true, issues, nil
 }
 
-func (a *App) hasIndexedChunks(ctx context.Context, repoKey, sha string) (bool, error) {
-	return dbgen.New(a.db).SearchHasIndexedChunks(ctx, dbgen.SearchHasIndexedChunksParams{
-		RepoKey:   repoKey,
-		CommitSha: sha,
-	})
-}
-
 func vikingChunkFromFields(sha, path string, chunkIndex int32, uri, title, heading, anchor, body, hash, zone, tier string) rag.DocChunk {
 	return rag.DocChunk{
 		Path: path, ChunkIndex: int(chunkIndex), URI: uri, Title: title, Heading: heading,

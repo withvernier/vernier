@@ -1,13 +1,13 @@
 import * as React from "react";
-import { FileCode2, Layers, PanelLeftClose, X } from "lucide-react";
+import { FileCode2, Layers } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { StreamDiffPane, type DiffFocusTarget, type UnifiedRemark } from "@/features/stream/stream-diff-pane";
 import { useT } from "@/lib/i18n";
 import { type StreamEntity } from "@/lib/stream-items";
 import { RiskEvidenceChip } from "./sheet-labels";
+import { SheetActions } from "./sheet-actions";
 
 export const DiffSheet = React.memo(function DiffSheet({
   entity,
@@ -70,34 +70,7 @@ export const DiffSheet = React.memo(function DiffSheet({
               <span className="hidden sm:inline">{t("nav.plan")}</span>
             </Button>
           )}
-          {onFoldSheet && (
-            <Tooltip content={t("common.foldSheetTooltip")}>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                data-fold-trigger="true"
-                aria-label={t("common.foldSheetAria")}
-                onMouseDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onFoldSheet();
-                }}
-              >
-                <PanelLeftClose className="size-3.5" />
-              </Button>
-            </Tooltip>
-          )}
-          <Tooltip content={t("common.closeSheetTooltip")}>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              data-sheet-close="true"
-              aria-label={t("nav.closeSheet")}
-              onClick={onCloseSheet}
-            >
-              <X className="size-3.5" />
-            </Button>
-          </Tooltip>
+          <SheetActions onFoldSheet={onFoldSheet} onCloseSheet={onCloseSheet} t={t} />
         </div>
       </header>
 

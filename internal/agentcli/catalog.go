@@ -153,10 +153,6 @@ func archTraceCompactCommand(args []string) (object, error) {
 	return traceViewWithOptions(catalog, key, full, includeTrace)
 }
 
-func traceView(c openspec.Catalog, key string, full bool) (object, error) {
-	return traceViewWithOptions(c, key, full, full)
-}
-
 func traceViewWithOptions(c openspec.Catalog, key string, full, includeTrace bool) (object, error) {
 	selected, query := map[string]bool{}, strings.TrimSuffix(key, "/")
 	if strings.Contains(key, "/") {

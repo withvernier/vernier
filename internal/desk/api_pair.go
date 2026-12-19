@@ -2,14 +2,8 @@ package desk
 
 import (
 	"encoding/json"
-	"errors"
-	"log"
 	"net/http"
-	"strings"
 	"time"
-
-	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 )
 
 type pairStartRequest struct {
@@ -136,128 +130,10 @@ type waveStatusResponse struct {
 	Workers        []waveWorkerInfo `json:"workers"`
 }
 
-func writePairOrWaveError(w http.ResponseWriter, r *http.Request, err error) {
-	if err == nil {
-		return
-	}
-	var p problem
-	switch {
-	case errors.Is(err, ErrTaintBlocked):
-		writeSecurityError(w, r, http.StatusForbidden, err.Error())
-	case errors.Is(err, stale) || errors.Is(err, pgx.ErrNoRows):
-		writeSecurityError(w, r, http.StatusConflict, stale.Error())
-	case errors.As(err, &p):
-		writeSecurityError(w, r, http.StatusBadRequest, p.Error())
-	default:
-		log.Printf("ошибка pair/wave операции: %T: %v", err, err)
-		writeSecurityError(w, r, http.StatusInternalServerError, internalAPIErrorMessage)
-	}
-}
-
 func decodeJSONRequest(r *http.Request, dst any) error {
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(dst); err != nil {
 		return problem("Некорректный JSON-запрос")
 	}
 	return nil
-}
-
-func (a *App) handlePairStart(w http.ResponseWriter, r *http.Request) {
-	p := principalFromContext(r.Context())
-	if !p.IsOperator() {
-		writeSecurityError(w, r, http.StatusForbidden, "Режим pair доступен только оператору.")
-		return
-	}
-	var req pairStartRequest
-	if err := decodeJSONRequest(r, &req); err != nil {
-		writePairOrWaveError(w, r, err)
-		return
-	}
-	resp, err := a.pairStart(r.Context(), req)
-	if err != nil {
-		writePairOrWaveError(w, r, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
-}
-
-func (a *App) handlePairFinish(w http.ResponseWriter, r *http.Request) {
-	p := principalFromContext(r.Context())
-	if !p.IsOperator() {
-		writeSecurityError(w, r, http.StatusForbidden, "Режим pair доступен только оператору.")
-		return
-	}
-	var req pairFinishRequest
-	if err := decodeJSONRequest(r, &req); err != nil {
-		writePairOrWaveError(w, r, err)
-		return
-	}
-	resp, err := a.pairFinish(r.Context(), req)
-	if err != nil {
-		writePairOrWaveError(w, r, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
-}
-
-func (a *App) handlePairAbort(w http.ResponseWriter, r *http.Request) {
-	p := principalFromContext(r.Context())
-	if !p.IsOperator() {
-		writeSecurityError(w, r, http.StatusForbidden, "Режим pair доступен только оператору.")
-		return
-	}
-	var req pairAbortRequest
-	if err := decodeJSONRequest(r, &req); err != nil {
-		writePairOrWaveError(w, r, err)
-		return
-	}
-	resp, err := a.pairAbort(r.Context(), req)
-	if err != nil {
-		writePairOrWaveError(w, r, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
-}
-
-func (a *App) handleWaveSpawn(w http.ResponseWriter, r *http.Request) {
-	p := principalFromContext(r.Context())
-	if !p.IsOperator() && !p.IsAgent() {
-		writeSecurityError(w, r, http.StatusForbidden, "Доступ к запуску волн запрещён.")
-		return
-	}
-	var req waveSpawnRequest
-	if err := decodeJSONRequest(r, &req); err != nil {
-		writePairOrWaveError(w, r, err)
-		return
-	}
-	resp, err := a.waveSpawn(r.Context(), req)
-	if err != nil {
-		writePairOrWaveError(w, r, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
-}
-
-func (a *App) handleWaveStatus(w http.ResponseWriter, r *http.Request) {
-	p := principalFromContext(r.Context())
-	if !p.IsOperator() && !p.IsAgent() {
-		writeSecurityError(w, r, http.StatusForbidden, "Доступ к статусу волны запрещён.")
-		return
-	}
-	waveID := strings.TrimSpace(chi.URLParam(r, "wave_id"))
-	resp, err := a.waveStatus(r.Context(), waveID)
-	if errors.Is(err, errWaveNotFound) {
-		writeSecurityError(w, r, http.StatusNotFound, err.Error())
-		return
-	}
-	if err != nil {
-		writePairOrWaveError(w, r, err)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(resp)
 }

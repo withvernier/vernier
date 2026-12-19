@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"slices"
@@ -97,26 +98,30 @@ func defaultLifecycleHooksDoc(harness string) map[string]any {
 	}
 }
 
-func hookArrayHasCtxEvent(arr []any, harness, eventName string) bool {
-	wantCmd := lifecycleHookCommand(harness, eventName)
-	for _, item := range arr {
-		obj, ok := item.(map[string]any)
-		if !ok {
-			continue
-		}
-		if cmdStr, ok := obj["command"].(string); ok && (strings.TrimSpace(cmdStr) == wantCmd || hasCtxHookEvent(cmdStr, eventName)) {
-			return true
-		}
-		if nested, ok := obj["hooks"].([]any); ok {
+// hookCommands yields direct commands and commands one level inside a hook group.
+func hookCommands(arr []any) iter.Seq2[string, bool] {
+	return func(yield func(command string, nested bool) bool) {
+		for _, item := range arr {
+			obj, _ := item.(map[string]any)
+			if cmd, ok := obj["command"].(string); ok && !yield(cmd, false) {
+				return
+			}
+			nested, _ := obj["hooks"].([]any)
 			for _, sub := range nested {
-				subObj, ok := sub.(map[string]any)
-				if !ok {
-					continue
-				}
-				if cmdStr, ok := subObj["command"].(string); ok && (strings.TrimSpace(cmdStr) == wantCmd || hasCtxHookEvent(cmdStr, eventName)) {
-					return true
+				entry, _ := sub.(map[string]any)
+				if cmd, ok := entry["command"].(string); ok && !yield(cmd, true) {
+					return
 				}
 			}
+		}
+	}
+}
+
+func hookArrayHasCtxEvent(arr []any, harness, eventName string) bool {
+	wantCmd := lifecycleHookCommand(harness, eventName)
+	for cmd := range hookCommands(arr) {
+		if strings.TrimSpace(cmd) == wantCmd || hasCtxHookEvent(cmd, eventName) {
+			return true
 		}
 	}
 	return false
@@ -127,11 +132,7 @@ func hasCtxHookEvent(cmd, eventName string) bool {
 	isCtxHook := false
 	for i, f := range fields {
 		base := filepath.Base(f)
-		if base == "vrn" && i+1 < len(fields) && fields[i+1] == "hook" {
-			isCtxHook = true
-			break
-		}
-		if base == "vrn-agent" && i+1 < len(fields) && fields[i+1] == "hook" {
+		if (base == "vrn" || base == "vrn-agent") && i+1 < len(fields) && fields[i+1] == "hook" {
 			isCtxHook = true
 			break
 		}
@@ -152,27 +153,12 @@ func hasCtxHookEvent(cmd, eventName string) bool {
 
 func agyHookArrayHasValidEvent(arr []any, spec lifecycleHookSpec) bool {
 	wantCmd := lifecycleHookCommand("agy", spec.EventName)
-	for _, item := range arr {
-		obj, ok := item.(map[string]any)
-		if !ok {
+	for cmd, nested := range hookCommands(arr) {
+		if nested != (spec.Matcher != "") {
 			continue
 		}
-		if spec.Matcher == "" {
-			if cmdStr, ok := obj["command"].(string); ok && (strings.TrimSpace(cmdStr) == wantCmd || hasCtxHookEvent(cmdStr, spec.EventName)) {
-				return true
-			}
-			continue
-		}
-		if nested, ok := obj["hooks"].([]any); ok {
-			for _, sub := range nested {
-				subObj, ok := sub.(map[string]any)
-				if !ok {
-					continue
-				}
-				if cmdStr, ok := subObj["command"].(string); ok && (strings.TrimSpace(cmdStr) == wantCmd || hasCtxHookEvent(cmdStr, spec.EventName)) {
-					return true
-				}
-			}
+		if strings.TrimSpace(cmd) == wantCmd || hasCtxHookEvent(cmd, spec.EventName) {
+			return true
 		}
 	}
 	return false
@@ -393,99 +379,43 @@ func planOrMergeHooksFile(root, rel string, dryRun bool) (initAction, error) {
 }
 
 func inspectAgyHooksDoc(doc map[string]any) ([]string, []string, bool, error) {
-	rawGroup, exists := doc[agyHookGroupKey]
+	return inspectHookGroup(doc, agyHookGroupKey)
+}
+
+func inspectHooksDoc(doc map[string]any) ([]string, []string, error) {
+	events, commands, _, err := inspectHookGroup(doc, "hooks")
+	return events, commands, err
+}
+
+func inspectHookGroup(doc map[string]any, key string) ([]string, []string, bool, error) {
+	rawGroup, exists := doc[key]
 	if !exists {
 		return nil, nil, false, nil
 	}
 	group, ok := rawGroup.(map[string]any)
 	if !ok {
-		return nil, nil, false, fmt.Errorf("поле %s должно быть JSON-объектом", agyHookGroupKey)
+		return nil, nil, false, fmt.Errorf("поле %s должно быть JSON-объектом", key)
 	}
 	var events []string
 	var commands []string
 	for event, val := range group {
 		arr, ok := val.([]any)
 		if !ok {
-			return nil, nil, true, fmt.Errorf("поле %s.%s должно быть массивом", agyHookGroupKey, event)
+			return nil, nil, true, fmt.Errorf("поле %s.%s должно быть массивом", key, event)
 		}
-		foundInEvent := false
-		for _, item := range arr {
-			obj, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if cmdStr, ok := obj["command"].(string); ok && hasCtxAgentCommand(cmdStr) {
-				commands = append(commands, cmdStr)
-				foundInEvent = true
-			}
-			if nested, ok := obj["hooks"].([]any); ok {
-				for _, sub := range nested {
-					subObj, ok := sub.(map[string]any)
-					if !ok {
-						continue
-					}
-					if cmdStr, ok := subObj["command"].(string); ok && hasCtxAgentCommand(cmdStr) {
-						commands = append(commands, cmdStr)
-						foundInEvent = true
-					}
-				}
+		before := len(commands)
+		for cmd := range hookCommands(arr) {
+			if hasCtxAgentCommand(cmd) {
+				commands = append(commands, cmd)
 			}
 		}
-		if foundInEvent {
+		if len(commands) > before {
 			events = append(events, event)
 		}
 	}
 	slices.Sort(events)
 	slices.Sort(commands)
 	return events, commands, true, nil
-}
-
-func inspectHooksDoc(doc map[string]any) ([]string, []string, error) {
-	rawHooks, exists := doc["hooks"]
-	if !exists {
-		return nil, nil, nil
-	}
-	hooksMap, ok := rawHooks.(map[string]any)
-	if !ok {
-		return nil, nil, errors.New("поле hooks должно быть JSON-объектом")
-	}
-	var events []string
-	var commands []string
-	for event, val := range hooksMap {
-		arr, ok := val.([]any)
-		if !ok {
-			return nil, nil, fmt.Errorf("поле hooks.%s должно быть массивом", event)
-		}
-		foundInEvent := false
-		for _, item := range arr {
-			obj, ok := item.(map[string]any)
-			if !ok {
-				continue
-			}
-			if cmdStr, ok := obj["command"].(string); ok && hasCtxAgentCommand(cmdStr) {
-				commands = append(commands, cmdStr)
-				foundInEvent = true
-			}
-			if nested, ok := obj["hooks"].([]any); ok {
-				for _, sub := range nested {
-					subObj, ok := sub.(map[string]any)
-					if !ok {
-						continue
-					}
-					if cmdStr, ok := subObj["command"].(string); ok && hasCtxAgentCommand(cmdStr) {
-						commands = append(commands, cmdStr)
-						foundInEvent = true
-					}
-				}
-			}
-		}
-		if foundInEvent {
-			events = append(events, event)
-		}
-	}
-	slices.Sort(events)
-	slices.Sort(commands)
-	return events, commands, nil
 }
 
 func hasCtxAgentCommand(cmd string) bool {

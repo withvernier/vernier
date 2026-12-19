@@ -2,7 +2,6 @@ package eval
 
 import (
 	"bytes"
-	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -12,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 )
 
 type regressionOverlay struct {
@@ -198,55 +196,31 @@ func computeTestFingerprint(goPkg, testName string, files []testFileDigest) stri
 }
 
 func verifyOverlayReadOnlyInvariant(worktreeDir, expectedTreeSHA string, overlay regressionOverlay) (bool, []string) {
-	verifyCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+	return verifyReadOnlyTree(worktreeDir, expectedTreeSHA, &overlay)
+}
 
+func (overlay regressionOverlay) unexpectedChanges(worktreeDir string, entries []string) []string {
 	var dirtyFiles []string
-	dirty := false
-
-	statusRaw, statusErr := gitRaw(verifyCtx, worktreeDir, "status", "--porcelain", "--untracked-files=all")
-	if statusErr != nil {
-		dirty = true
-		dirtyFiles = append(dirtyFiles, "git-status-error: "+statusErr.Error())
-	} else {
-		for _, entry := range parsePorcelainFiles(statusRaw) {
-			norm := filepath.ToSlash(entry)
-			if _, ok := overlay.expected[norm]; ok || overlay.removed[norm] {
-				continue
-			}
-			dirty = true
-			dirtyFiles = append(dirtyFiles, norm)
+	for _, entry := range entries {
+		norm := filepath.ToSlash(entry)
+		if _, ok := overlay.expected[norm]; ok || overlay.removed[norm] {
+			continue
 		}
+		dirtyFiles = append(dirtyFiles, norm)
 	}
-
 	for _, rel := range sortedMapKeys(overlay.expected) {
 		if !overlayFileMatches(worktreeDir, rel, overlay.expected[rel]) {
-			dirty = true
 			dirtyFiles = append(dirtyFiles, rel)
 		}
 	}
 
 	for _, rel := range sortedMapKeys(overlay.removed) {
 		if _, err := os.Lstat(filepath.Join(worktreeDir, filepath.FromSlash(rel))); !errors.Is(err, os.ErrNotExist) {
-			dirty = true
 			dirtyFiles = append(dirtyFiles, rel)
 		}
 	}
 
-	afterTreeSHA, treeErr := gitOutput(verifyCtx, worktreeDir, "rev-parse", "--verify", "HEAD^{tree}")
-	if treeErr != nil {
-		dirty = true
-		dirtyFiles = append(dirtyFiles, "head-tree-error: "+treeErr.Error())
-	} else if afterTreeSHA != expectedTreeSHA {
-		dirty = true
-		dirtyFiles = append(dirtyFiles, fmt.Sprintf("HEAD^{tree} modified: %s -> %s", expectedTreeSHA, afterTreeSHA))
-	}
-
-	if len(dirtyFiles) > 0 {
-		slices.Sort(dirtyFiles)
-		dirtyFiles = slices.Compact(dirtyFiles)
-	}
-	return dirty, dirtyFiles
+	return dirtyFiles
 }
 
 func overlayFileMatches(worktreeDir, rel, expectedHash string) bool {

@@ -1,5 +1,6 @@
 import * as React from "react";
 import { QueryClient, QueryClientContext } from "@tanstack/react-query";
+import { extractCleanMarkdownLead, formatKnowledgeUpdated } from "@/api/desk/knowledge";
 import { useGetKnowledgeDoc } from "@/api/generated/desk";
 import type { KnowledgeDocResponse } from "@/api/generated/model";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
@@ -7,36 +8,6 @@ import {
   isIndexedKnowledgeDocPath,
   normalizeKnowledgeDocQuery,
 } from "@/features/desk/sliding/desk-sheets";
-
-function extractIndexedDocLead(body: string, isMarkdown: boolean, maxLen = 220): string {
-  if (!isMarkdown) return "";
-  const withoutFrontmatter = body.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "");
-  const lines = withoutFrontmatter
-    .split("\n")
-    .map((l) => l.trim())
-    .filter((l) => l && !l.startsWith("#") && !l.startsWith("---") && !l.startsWith("<!--"));
-  const joined = lines
-    .slice(0, 3)
-    .join(" ")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/[`*_~]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-  if (joined.length <= maxLen) return joined;
-  return joined.slice(0, maxLen).replace(/\s+\S*$/, "") + "…";
-}
-
-function formatIndexedDocUpdated(resp: KnowledgeDocResponse): string {
-  const rawAt = typeof resp.updated_at === "string" ? resp.updated_at.trim() : "";
-  const rawSha = typeof resp.updated_sha === "string" ? resp.updated_sha.trim() : "";
-  const formattedAt =
-    rawAt && /^\d{4}-\d{2}-\d{2}T/.test(rawAt) ? rawAt.slice(0, 10) : rawAt;
-  const shortSha = rawSha ? rawSha.slice(0, 7) : "";
-  if (formattedAt && shortSha) return `${formattedAt} · ${shortSha}`;
-  if (formattedAt) return formattedAt;
-  if (shortSha) return shortSha;
-  return resp.sha ? resp.sha.slice(0, 7) : "";
-}
 
 function formatIndexedDocBody(path: string, body: string): { content: string; isMarkdown: boolean } {
   const lower = path.toLowerCase();
@@ -57,8 +28,8 @@ export function mapIndexedDocResponse(resp: KnowledgeDocResponse): KnowledgeDoc 
     code: resp.path,
     title: resp.title || resp.path,
     status: resp.branch ? `Live · ${resp.branch}` : "Live",
-    updated: formatIndexedDocUpdated(resp),
-    summary: extractIndexedDocLead(resp.body, isMarkdown),
+    updated: formatKnowledgeUpdated(resp, resp.sha ?? ""),
+    summary: isMarkdown ? extractCleanMarkdownLead(resp.body) : "",
     filePath: resp.path,
     sections: [{ heading: resp.title || resp.path, body: content }],
   };
