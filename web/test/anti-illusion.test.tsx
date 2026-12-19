@@ -318,8 +318,8 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
         }),
       );
       expect(barHtml).toContain('data-calibration-status="pending"');
-      expect(barHtml).toContain("var(--warning-fg)");
-      expect(barHtml).not.toContain("var(--success-fg)");
+      expect(barHtml).toContain("lucide-clock");
+      expect(barHtml).not.toContain("lucide-circle-check");
       expect(barHtml).not.toContain("0.00");
     });
 
