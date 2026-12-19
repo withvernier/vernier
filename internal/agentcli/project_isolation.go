@@ -2,8 +2,6 @@ package agentcli
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,65 +9,45 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	"vernier/internal/projectid"
 )
 
-const headerRepoHash = "X-VRN-Repo-Hash"
+const headerRepoHash = projectid.HeaderRepoHash
 
 // ErrProjectIsolationMismatch indicates that the contacted vrn-desk server serves
 // a different git repository than the caller's current working directory.
 var ErrProjectIsolationMismatch = errors.New("ошибка изоляции проектов")
 
-type runtimePortRecord struct {
-	Repo     string `json:"repo"`
-	RepoHash string `json:"repo_hash"`
-	Port     int    `json:"port"`
-	PID      int    `json:"pid"`
-}
+type runtimePortRecord = projectid.PortRecord
 
 // CanonicalGitRepoRoot resolves the canonical main git repository root for dir
 // (handling symlinks, subdirectories, and linked worktrees via git-common-dir).
 // It returns ("", false) when dir is not inside a git repository.
 func CanonicalGitRepoRoot(dir string) (string, bool) {
-	cleaned := canonicalCleanPath(dir)
-	if cleaned == "" {
-		return "", false
-	}
-	common, ok := runGitRevParse(cleaned, "--git-common-dir")
+	root, ok := projectid.Resolve(dir)
 	if !ok {
 		return "", false
 	}
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(cleaned, common)
-	}
-	common = canonicalCleanPath(common)
-	if filepath.Base(common) == ".git" {
-		return canonicalCleanPath(filepath.Dir(common)), true
-	}
-	return common, true
+	return root, true
 }
 
 // RepoRootHash returns the lowercase 64-char hex SHA-256 digest of canonicalRoot.
 func RepoRootHash(canonicalRoot string) string {
-	trimmed := strings.TrimSpace(canonicalRoot)
-	if trimmed == "" {
-		return ""
-	}
-	sum := sha256.Sum256([]byte(trimmed))
-	return hex.EncodeToString(sum[:])
+	return projectid.Hash(canonicalRoot)
 }
 
 // LookupLiveRepoPort looks up the active vrn-desk port for the git repository
 // containing cwd from ~/.vernier/runtime/ports/<sha16>.json, verifying repo hash
 // match and PID liveness.
 func LookupLiveRepoPort(cwd string) (int, bool) {
-	return lookupLiveRepoPortInDir(defaultRuntimePortsDir(), cwd)
+	return lookupLiveRepoPortInDir(projectid.PortsDir(), cwd)
 }
 
 var lookupLivePortFn = LookupLiveRepoPort
@@ -212,7 +190,7 @@ func hasExplicitPortFlag(args []string) bool {
 }
 
 func readDotVernierPort(cwd string) (int, bool) {
-	start := canonicalCleanPath(cwd)
+	start := projectid.CleanPath(cwd)
 	if start == "" {
 		return 0, false
 	}
@@ -221,11 +199,8 @@ func readDotVernierPort(cwd string) (int, bool) {
 		return parsePortFile(filepath.Join(start, ".vernier", "port"))
 	}
 	stopRoot := commonRoot
-	if top, ok := runGitRevParse(start, "--show-toplevel"); ok {
-		if !filepath.IsAbs(top) {
-			top = filepath.Join(start, top)
-		}
-		stopRoot = canonicalCleanPath(top)
+	if top, ok := projectid.WorktreeRoot(start); ok {
+		stopRoot = top
 	}
 	cur := start
 	for {
@@ -276,64 +251,12 @@ func validPort(port int) bool {
 	return port >= 1 && port <= 65535
 }
 
-func defaultRuntimePortsDir() string {
-	if override := strings.TrimSpace(os.Getenv("VRN_RUNTIME_PORTS_DIR")); override != "" {
-		return override
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(home) == "" {
-		return ""
-	}
-	return filepath.Join(home, ".vernier", "runtime", "ports")
-}
-
 func isPIDAlive(pid int) bool {
 	if pid <= 0 {
 		return false
 	}
 	err := syscall.Kill(pid, 0)
 	return err == nil || errors.Is(err, syscall.EPERM)
-}
-
-func canonicalCleanPath(p string) string {
-	trimmed := strings.TrimSpace(p)
-	if trimmed == "" {
-		return ""
-	}
-	if abs, err := filepath.Abs(trimmed); err == nil {
-		trimmed = abs
-	}
-	if resolved, err := filepath.EvalSymlinks(trimmed); err == nil {
-		trimmed = resolved
-	}
-	return filepath.Clean(trimmed)
-}
-
-func runGitRevParse(absDir, flag string) (string, bool) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", absDir,
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-		"rev-parse", flag)
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"),
-		"LC_ALL=C",
-		"GIT_CONFIG_GLOBAL=/dev/null",
-		"GIT_CONFIG_NOSYSTEM=1",
-		"GIT_TERMINAL_PROMPT=0",
-		"GIT_ALLOW_PROTOCOL=",
-		"GIT_NO_LAZY_FETCH=1",
-		"GIT_NO_REPLACE_OBJECTS=1",
-		"GIT_OPTIONAL_LOCKS=0",
-	}
-	cmd.WaitDelay = 250 * time.Millisecond
-	out, err := cmd.Output()
-	if err != nil {
-		return "", false
-	}
-	val := strings.TrimSpace(string(out))
-	return val, val != ""
 }
 
 type repoGuardTransport struct {
