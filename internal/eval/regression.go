@@ -527,17 +527,14 @@ func createDetachedWorktree(ctx context.Context, repoRoot, commitSHA, prefix str
 		tmpDir = resolved
 	}
 
-	worktreeAdded := false
 	cleanup := func() {
+		// An interrupted add may register and lock the tree before writing
+		// its .git file. Remove our temporary directory first so Git can
+		// unregister that exact missing path without validating a partial checkout.
+		_ = os.RemoveAll(tmpDir)
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		if worktreeAdded {
-			_, _ = gitRaw(cleanupCtx, repoRoot, "worktree", "remove", "--force", tmpDir)
-		}
-		_ = os.RemoveAll(tmpDir)
-		if worktreeAdded {
-			_, _ = gitRaw(cleanupCtx, repoRoot, "worktree", "prune")
-		}
+		_, _ = gitRaw(cleanupCtx, repoRoot, "worktree", "remove", "--force", "--force", "--", tmpDir)
 	}
 
 	if out, addErr := gitCombined(ctx, repoRoot, "worktree", "add", "--detach", tmpDir, commitSHA); addErr != nil {
@@ -547,7 +544,6 @@ func createDetachedWorktree(ctx context.Context, repoRoot, commitSHA, prefix str
 		}
 		return "", func() {}, fmt.Errorf("eval: create detached worktree: %w (%s)", addErr, strings.TrimSpace(string(out)))
 	}
-	worktreeAdded = true
 	return tmpDir, cleanup, nil
 }
 

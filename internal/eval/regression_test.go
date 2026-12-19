@@ -3,6 +3,7 @@ package eval
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -248,7 +249,23 @@ func TestEvaluateRegressionCancelAndErrorPreserveRepoAndRefs(t *testing.T) {
 	baseCommit, _ := repo.commitAll("base slow")
 
 	repo.write("calc/calc.go", "package calc\n\nimport \"time\"\n\nfunc Slow() int {\n\ttime.Sleep(10 * time.Second)\n\treturn 2\n}\n")
-	repo.write("calc/calc_test.go", "package calc\n\nimport \"testing\"\n\nfunc TestSlowCancel(t *testing.T) {\n\tif got := Slow(); got != 2 {\n\t\tt.Fatalf(\"got %d, want 2\", got)\n\t}\n}\n")
+	started := filepath.Join(t.TempDir(), "started")
+	repo.write("calc/calc_test.go", fmt.Sprintf(`package calc
+
+import (
+	"os"
+	"testing"
+)
+
+func TestSlowCancel(t *testing.T) {
+	if err := os.WriteFile(%q, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := Slow(); got != 2 {
+		t.Fatalf("got %%d, want 2", got)
+	}
+}
+`, started))
 	headCommit, _ := repo.commitAll("head slow")
 
 	// Dirty the source repo with tracked, staged, and untracked changes to verify complete isolation.
@@ -262,10 +279,9 @@ func TestEvaluateRegressionCancelAndErrorPreserveRepoAndRefs(t *testing.T) {
 	statusBefore := repo.git("status", "--porcelain", "--untracked-files=all")
 
 	cancelCtx, cancel := context.WithCancel(t.Context())
-	go func() {
-		time.Sleep(250 * time.Millisecond)
-		cancel()
-	}()
+	defer cancel()
+	// Wait for the command to run even when Git setup is slow under -race.
+	go cancelWhenReady(cancelCtx, cancel, started)
 	_, err := EvaluateRegression(cancelCtx, RegressionRequest{
 		RepoDir: repo.dir,
 		BaseRef: baseCommit,
@@ -274,6 +290,9 @@ func TestEvaluateRegressionCancelAndErrorPreserveRepoAndRefs(t *testing.T) {
 		Test:    "TestSlowCancel",
 		Timeout: 30 * time.Second,
 	})
+	if _, statErr := os.Stat(started); statErr != nil {
+		t.Fatalf("regression test never started: %v (evaluation: %v)", statErr, err)
+	}
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("expected context.Canceled on cancel, got %v", err)
 	}

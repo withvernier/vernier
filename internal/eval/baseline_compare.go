@@ -346,6 +346,10 @@ func runBaselineCompare(
 		if baseWT != "" {
 			return nil
 		}
+		plan, err := resolveBootstrap(ctx, repoRoot, baseSHA)
+		if err != nil {
+			return err
+		}
 		baseCtx, baseCancel = context.WithTimeout(ctx, timeout)
 		var wtErr error
 		baseWT, cleanupBase, wtErr = createDetachedWorktree(baseCtx, repoRoot, baseSHA, "ctx-eval-base-cmp-*")
@@ -353,7 +357,7 @@ func runBaselineCompare(
 			return wtErr
 		}
 		var bootErr error
-		boot, bootErr = prepareBootstrap(baseCtx, repoRoot, baseSHA, "", baseWT)
+		boot, bootErr = plan.prepare(baseCtx, "", baseWT)
 		if bootErr != nil {
 			return bootErr
 		}
