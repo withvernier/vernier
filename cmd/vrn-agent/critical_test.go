@@ -70,7 +70,7 @@ func TestCriticalActions(t *testing.T) {
 			}
 			continue
 		}
-		if out["resume"] != nil || out["participation"].(participation)["critical"] != "L3" {
+		if out["resume"] != nil || out["participation"].(participation)["critical"] != "A3" {
 			t.Fatal(out)
 		}
 		block := out["critical"].([]object)[0]
@@ -107,7 +107,7 @@ func TestCriticalMail(t *testing.T) {
 	port := strings.TrimPrefix(srv.URL, "http://127.0.0.1:")
 	for line, want := range map[string]string{
 		"brief":           `"mail":["` + srv.URL + `/#msg-35"]`,
-		"next VRN-102":    `"critical":"L3"`,
+		"next VRN-102":    `"critical":"A3"`,
 		"show VRN-102":    `"change":"Excel"`,
 		"thread 35":       `"page_sha256":"abc"`,
 		"wait -letter 37": `"status":"obsolete"`,

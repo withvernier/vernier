@@ -401,7 +401,7 @@ func TestFrictionChiefPacketAndHarnessImprovementCardCreatesL1Proposal(t *testin
 	if err := json.Unmarshal(decideRec.Body.Bytes(), &decideResp); err != nil {
 		t.Fatalf("decode decide response: %v", err)
 	}
-	if !strings.Contains(decideResp.ExecutionNote, "L1-предложение") {
+	if !strings.Contains(decideResp.ExecutionNote, "A1-предложение") {
 		t.Fatalf("expected L1 proposal execution note, got %q", decideResp.ExecutionNote)
 	}
 

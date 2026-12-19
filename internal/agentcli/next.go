@@ -73,7 +73,7 @@ func (c client) projectNextCtx(ctx context.Context, s state, t task, checkout ob
 	}
 	if len(questions) > 0 {
 		out["questions"] = questions
-		levels["clarify"] = "L1"
+		levels["clarify"] = "A1"
 	}
 	switch {
 	case t.Kind == "group":

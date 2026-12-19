@@ -65,7 +65,7 @@ type planProposalPayload struct {
 	Rows    []Criteria `json:"rows"`
 }
 
-// isCardActionExecutable reports whether accepting a card triggers a concrete L1-L4 desk or Contour 3 action.
+// isCardActionExecutable reports whether accepting a card triggers a concrete A1-A4 desk or Contour 3 action.
 func isCardActionExecutable(kind string, proposedAction json.RawMessage) bool {
 	if len(strings.TrimSpace(string(proposedAction))) == 0 {
 		return false
@@ -126,6 +126,8 @@ func isCardActionExecutable(kind string, proposedAction json.RawMessage) bool {
 		default:
 			return false
 		}
+	case coordinator.CardKindGateDecision:
+		return isGateDecisionExecutable(proposedAction)
 	default:
 		return false
 	}
@@ -168,8 +170,10 @@ func (e *deskChiefEngine) executeCardContour3(ctx context.Context, q *dbgen.Quer
 		return e.routeTriageIntakeContour3(ctx, q, card, payload)
 	case coordinator.CardKindPlanProposal:
 		return e.routePlanProposalContour3(ctx, q, card, payload)
+	case coordinator.CardKindGateDecision:
+		return e.routeGateDecisionContour3(ctx, q, card, payload)
 	default:
-		return nil, fmt.Sprintf("консультативная карточка %s зафиксирована оператором (автоматических действий не выполнялось; гейты L1–L4 сохранены)", card.Kind), nil
+		return nil, fmt.Sprintf("консультативная карточка %s зафиксирована оператором (автоматических действий не выполнялось; гейты A1–A4 сохранены)", card.Kind), nil
 	}
 }
 
@@ -254,7 +258,7 @@ func (e *deskChiefEngine) routeUnblockMergeResultContour3(ctx context.Context, c
 	repoKey := strings.TrimSpace(e.app.project)
 	repo, ok := e.app.repos[repoKey]
 	if !ok || repoKey == "" {
-		return nil, "", problem("Проект не подключён к Git-репозиторию для L4-слияния")
+		return nil, "", problem("Проект не подключён к Git-репозиторию для A4-слияния")
 	}
 	var rawState json.RawMessage
 	if err := e.app.db.QueryRow(ctx, stateQuery).Scan(&rawState); err != nil {
@@ -281,7 +285,7 @@ func (e *deskChiefEngine) routeUnblockMergeResultContour3(ctx context.Context, c
 	if err != nil {
 		return nil, "", err
 	}
-	return nil, fmt.Sprintf("результат влит через штатный L4-гейт (%s -> %s, режим %s, verified=%v)", matched.Source, target, resp.Mode, resp.Verified), nil
+	return nil, fmt.Sprintf("результат влит через штатный A4-гейт (%s -> %s, режим %s, verified=%v)", matched.Source, target, resp.Mode, resp.Verified), nil
 }
 
 func resolveUnblockMergeTarget(rawState json.RawMessage, repoKey string, card dbgen.CoordinatorActionCard, req unblockConflictPayload) (int64, string, error) {
@@ -344,11 +348,11 @@ func selectIntegrationPlan(plans []gitcheck.Integration, sha, source string) (gi
 			return gitcheck.Integration{}, problem(plan.MergeBlocked)
 		}
 		if !plan.CanMerge {
-			return gitcheck.Integration{}, chiefConflictError{msg: "слияние недоступно по L4-проверкам Git (dirty tree, конфликт или устаревшая ветка)"}
+			return gitcheck.Integration{}, chiefConflictError{msg: "слияние недоступно по A4-проверкам Git (dirty tree, конфликт или устаревшая ветка)"}
 		}
 		return plan, nil
 	}
-	return gitcheck.Integration{}, chiefConflictError{msg: "не найден готовый к L4-слиянию результат в очереди Git"}
+	return gitcheck.Integration{}, chiefConflictError{msg: "не найден готовый к A4-слиянию результат в очереди Git"}
 }
 
 func (e *deskChiefEngine) routeUnblockReplanContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, req unblockConflictPayload) ([]CoordinatorDispatch, string, error) {
@@ -362,7 +366,7 @@ func (e *deskChiefEngine) routeUnblockReplanContour3(ctx context.Context, q *dbg
 	if err != nil {
 		return nil, "", err
 	}
-	return nil, fmt.Sprintf("создано письмо предложения перепланирования #%d через L1/L2-гейт", res.Letter), nil
+	return nil, fmt.Sprintf("создано письмо предложения перепланирования #%d через A1/A2-гейт", res.Letter), nil
 }
 
 func (e *deskChiefEngine) routeTriageIntakeContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
@@ -431,7 +435,7 @@ func (e *deskChiefEngine) routeTriageLinkTask(ctx context.Context, q *dbgen.Quer
 		if _, err := e.applyDeskCmd(ctx, q, Command{Action: "link", ID: letterID, Task: taskID}); err != nil {
 			return nil, "", err
 		}
-		return nil, fmt.Sprintf("письмо #%d привязано к задаче %s через L1-гейт", letterID, taskRef), nil
+		return nil, fmt.Sprintf("письмо #%d привязано к задаче %s через A1-гейт", letterID, taskRef), nil
 	}
 	title, body := intakeProposalText(card, req, job)
 	res, err := e.applyDeskCmd(ctx, q, Command{Action: "receive", Task: taskID, Title: clampRuneLen(title, 160), Body: body, Sender: "Вы"})
@@ -446,7 +450,7 @@ func (e *deskChiefEngine) routeTriageDismiss(ctx context.Context, q *dbgen.Queri
 		if _, err := e.applyDeskCmd(ctx, q, Command{Action: "dismiss", ID: letterID}); err != nil {
 			return nil, "", err
 		}
-		return nil, fmt.Sprintf("входящее письмо #%d отклонено (dismiss) через L1-гейт", letterID), nil
+		return nil, fmt.Sprintf("входящее письмо #%d отклонено (dismiss) через A1-гейт", letterID), nil
 	}
 	if job != nil {
 		return nil, fmt.Sprintf("материал intake #%d (%s) отклонён оператором (без создания письма)", job.ID, job.SourceRef), nil
@@ -460,7 +464,7 @@ func (e *deskChiefEngine) routeTriagePromote(ctx context.Context, q *dbgen.Queri
 		if err != nil {
 			return nil, "", err
 		}
-		return nil, fmt.Sprintf("входящее письмо #%d переведено в задачу %s через L1-гейт", letterID, res.Task), nil
+		return nil, fmt.Sprintf("входящее письмо #%d переведено в задачу %s через A1-гейт", letterID, res.Task), nil
 	}
 	title, body := intakeProposalText(card, req, job)
 	body = ensureStandaloneProposalBody(title, body, "coordinator-intake")
@@ -468,7 +472,7 @@ func (e *deskChiefEngine) routeTriagePromote(ctx context.Context, q *dbgen.Queri
 	if err != nil {
 		return nil, "", err
 	}
-	return nil, fmt.Sprintf("создано L1-предложение #%d из intake (требуется утверждение оператора)", res.Letter), nil
+	return nil, fmt.Sprintf("создано A1-предложение #%d из intake (требуется утверждение оператора)", res.Letter), nil
 }
 
 func (e *deskChiefEngine) routePlanProposalContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
@@ -494,12 +498,12 @@ func (e *deskChiefEngine) routePlanProposalContour3(ctx context.Context, q *dbge
 		if err != nil {
 			return nil, "", err
 		}
-		return nil, fmt.Sprintf("создан запрос на утверждение плана L2 #%d для задачи %s", res.Request, taskRef), nil
+		return nil, fmt.Sprintf("создан запрос на утверждение плана A2 #%d для задачи %s", res.Request, taskRef), nil
 	}
 	if action == "receive" || action == "create_proposal" || (action == "" && hasText) {
 		title, body := firstNonEmptyTrimmed(req.Title, card.Title), firstNonEmptyTrimmed(req.Body, card.Summary)
 		if title == "" || body == "" {
-			return nil, "", problem("Для plan_proposal (L1) укажите title и body")
+			return nil, "", problem("Для plan_proposal (A1) укажите title и body")
 		}
 		var taskID string
 		if action != "create_proposal" && taskRef != "" {
@@ -515,7 +519,7 @@ func (e *deskChiefEngine) routePlanProposalContour3(ctx context.Context, q *dbge
 		if err != nil {
 			return nil, "", err
 		}
-		return nil, fmt.Sprintf("создано L1-предложение #%d на доске (требуется утверждение оператора)", res.Letter), nil
+		return nil, fmt.Sprintf("создано A1-предложение #%d на доске (требуется утверждение оператора)", res.Letter), nil
 	}
 	return nil, "консультативная карточка plan_proposal зафиксирована оператором (действий на доске не выполнялось)", nil
 }

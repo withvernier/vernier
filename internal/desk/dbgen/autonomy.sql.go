@@ -11,12 +11,104 @@ import (
 	"time"
 )
 
+const autonomyCalibrationCounts = `-- name: AutonomyCalibrationCounts :one
+SELECT
+	count(*) FILTER (
+		WHERE stage IN ('A1', 'A2', 'A4')
+			AND (action IN ('auto_accept', 'auto_answer', 'auto_merged', 'overridden') OR overridden_at IS NOT NULL)
+	)::integer AS delegated_count,
+	count(*) FILTER (
+		WHERE stage IN ('A1', 'A2', 'A4')
+			AND (overridden_at IS NOT NULL OR status = 'overridden' OR action = 'overridden')
+	)::integer AS override_count,
+	count(*) FILTER (
+		WHERE stage = 'A1'
+			AND (action IN ('auto_accept', 'auto_answer', 'overridden') OR overridden_at IS NOT NULL)
+			AND followed_recommendation IS TRUE
+	)::integer AS a1_followed_count,
+	count(*) FILTER (
+		WHERE stage = 'A1'
+			AND (action IN ('auto_accept', 'auto_answer', 'overridden') OR overridden_at IS NOT NULL)
+	)::integer AS a1_total_count
+FROM autonomy_audit_log
+`
+
+type AutonomyCalibrationCountsRow struct {
+	DelegatedCount  int32 `json:"delegated_count"`
+	OverrideCount   int32 `json:"override_count"`
+	A1FollowedCount int32 `json:"a1_followed_count"`
+	A1TotalCount    int32 `json:"a1_total_count"`
+}
+
+func (q *Queries) AutonomyCalibrationCounts(ctx context.Context) (AutonomyCalibrationCountsRow, error) {
+	row := q.db.QueryRow(ctx, autonomyCalibrationCounts)
+	var i AutonomyCalibrationCountsRow
+	err := row.Scan(
+		&i.DelegatedCount,
+		&i.OverrideCount,
+		&i.A1FollowedCount,
+		&i.A1TotalCount,
+	)
+	return i, err
+}
+
+const autonomyGetAuditByCardID = `-- name: AutonomyGetAuditByCardID :one
+SELECT id, task_id, task_key, part_key, plan_version, request_id,
+	stage, action, actor_id, autonomy_mode, risk_tier,
+	audit_sampled, commit_sha, source_branch, target_branch,
+	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
+FROM autonomy_audit_log
+WHERE card_id = $1
+ORDER BY id DESC
+LIMIT 1
+`
+
+func (q *Queries) AutonomyGetAuditByCardID(ctx context.Context, cardID int64) (AutonomyAuditLog, error) {
+	row := q.db.QueryRow(ctx, autonomyGetAuditByCardID, cardID)
+	var i AutonomyAuditLog
+	err := row.Scan(
+		&i.ID,
+		&i.TaskID,
+		&i.TaskKey,
+		&i.PartKey,
+		&i.PlanVersion,
+		&i.RequestID,
+		&i.Stage,
+		&i.Action,
+		&i.ActorID,
+		&i.AutonomyMode,
+		&i.RiskTier,
+		&i.AuditSampled,
+		&i.CommitSha,
+		&i.SourceBranch,
+		&i.TargetBranch,
+		&i.PreMergeSha,
+		&i.MergedSha,
+		&i.RevertedSha,
+		&i.Status,
+		&i.VetoUntil,
+		&i.Reason,
+		&i.GateSnapshot,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CardID,
+		&i.FollowedRecommendation,
+		&i.OverriddenAt,
+		&i.OverrideReason,
+		&i.OverrideActor,
+	)
+	return i, err
+}
+
 const autonomyGetAuditByID = `-- name: AutonomyGetAuditByID :one
 SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 FROM autonomy_audit_log
 WHERE id = $1
 `
@@ -49,6 +141,11 @@ func (q *Queries) AutonomyGetAuditByID(ctx context.Context, id int64) (AutonomyA
 		&i.GateSnapshot,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CardID,
+		&i.FollowedRecommendation,
+		&i.OverriddenAt,
+		&i.OverrideReason,
+		&i.OverrideActor,
 	)
 	return i, err
 }
@@ -85,17 +182,125 @@ func (q *Queries) AutonomyGetPlanContext(ctx context.Context, id int64) (Autonom
 	return i, err
 }
 
+const autonomyGetProposalContext = `-- name: AutonomyGetProposalContext :one
+SELECT l.id,
+	l.status,
+	l.private,
+	l.title,
+	l.body,
+	COALESCE(mp.integrity, CASE WHEN m.account = 'maildir' THEN 'untrusted' ELSE 'trusted' END)::text AS integrity,
+	(m.account = 'maildir')::boolean AS imported,
+	EXISTS (SELECT 1 FROM question q WHERE q.letter_id = l.id)::boolean AS is_question,
+	EXISTS (SELECT 1 FROM critical_request cr WHERE cr.letter_id = l.id)::boolean AS is_critical
+FROM letter l
+JOIN message m ON m.id = l.id
+LEFT JOIN message_provenance mp ON mp.message_id = l.id
+WHERE l.id = $1
+`
+
+type AutonomyGetProposalContextRow struct {
+	ID         int64  `json:"id"`
+	Status     string `json:"status"`
+	Private    bool   `json:"private"`
+	Title      string `json:"title"`
+	Body       string `json:"body"`
+	Integrity  string `json:"integrity"`
+	Imported   bool   `json:"imported"`
+	IsQuestion bool   `json:"is_question"`
+	IsCritical bool   `json:"is_critical"`
+}
+
+func (q *Queries) AutonomyGetProposalContext(ctx context.Context, id int64) (AutonomyGetProposalContextRow, error) {
+	row := q.db.QueryRow(ctx, autonomyGetProposalContext, id)
+	var i AutonomyGetProposalContextRow
+	err := row.Scan(
+		&i.ID,
+		&i.Status,
+		&i.Private,
+		&i.Title,
+		&i.Body,
+		&i.Integrity,
+		&i.Imported,
+		&i.IsQuestion,
+		&i.IsCritical,
+	)
+	return i, err
+}
+
+const autonomyGetQuestionContext = `-- name: AutonomyGetQuestionContext :one
+SELECT q.letter_id,
+	q.plan_rev,
+	q.options,
+	COALESCE(q.answer, '')::text AS answer,
+	q.recommended_option,
+	q.recommend_reason,
+	l.private,
+	l.title,
+	mt.task_id::text AS task_id,
+	COALESCE(i.number, 0)::integer AS task_number,
+	COALESCE(cp.plan_rev, 0)::integer AS current_plan_rev,
+	COALESCE(mp.integrity, CASE WHEN m.account = 'maildir' THEN 'untrusted' ELSE 'trusted' END)::text AS integrity,
+	(m.account = 'maildir')::boolean AS imported
+FROM question q
+JOIN letter l ON l.id = q.letter_id
+JOIN message m ON m.id = q.letter_id
+JOIN message_task mt ON mt.message_id = q.letter_id
+JOIN item i ON i.task_id = mt.task_id
+LEFT JOIN current_plan cp ON cp.task_id = mt.task_id
+LEFT JOIN message_provenance mp ON mp.message_id = q.letter_id
+WHERE q.letter_id = $1
+`
+
+type AutonomyGetQuestionContextRow struct {
+	LetterID          int64    `json:"letter_id"`
+	PlanRev           int32    `json:"plan_rev"`
+	Options           []string `json:"options"`
+	Answer            string   `json:"answer"`
+	RecommendedOption string   `json:"recommended_option"`
+	RecommendReason   string   `json:"recommend_reason"`
+	Private           bool     `json:"private"`
+	Title             string   `json:"title"`
+	TaskID            string   `json:"task_id"`
+	TaskNumber        int32    `json:"task_number"`
+	CurrentPlanRev    int32    `json:"current_plan_rev"`
+	Integrity         string   `json:"integrity"`
+	Imported          bool     `json:"imported"`
+}
+
+func (q *Queries) AutonomyGetQuestionContext(ctx context.Context, letterID int64) (AutonomyGetQuestionContextRow, error) {
+	row := q.db.QueryRow(ctx, autonomyGetQuestionContext, letterID)
+	var i AutonomyGetQuestionContextRow
+	err := row.Scan(
+		&i.LetterID,
+		&i.PlanRev,
+		&i.Options,
+		&i.Answer,
+		&i.RecommendedOption,
+		&i.RecommendReason,
+		&i.Private,
+		&i.Title,
+		&i.TaskID,
+		&i.TaskNumber,
+		&i.CurrentPlanRev,
+		&i.Integrity,
+		&i.Imported,
+	)
+	return i, err
+}
+
 const autonomyGetSettings = `-- name: AutonomyGetSettings :one
-SELECT id, autonomy_mode, audit_sample_pct, merge_veto_seconds, updated_at
+SELECT id, control_level, autonomy_mode, audit_sample_pct, merge_veto_seconds, chief_enabled, updated_at
 FROM coordinator_settings
 WHERE id = 1
 `
 
 type AutonomyGetSettingsRow struct {
 	ID               int32     `json:"id"`
+	ControlLevel     string    `json:"control_level"`
 	AutonomyMode     string    `json:"autonomy_mode"`
 	AuditSamplePct   int32     `json:"audit_sample_pct"`
 	MergeVetoSeconds int32     `json:"merge_veto_seconds"`
+	ChiefEnabled     bool      `json:"chief_enabled"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
 
@@ -104,9 +309,11 @@ func (q *Queries) AutonomyGetSettings(ctx context.Context) (AutonomyGetSettingsR
 	var i AutonomyGetSettingsRow
 	err := row.Scan(
 		&i.ID,
+		&i.ControlLevel,
 		&i.AutonomyMode,
 		&i.AuditSamplePct,
 		&i.MergeVetoSeconds,
+		&i.ChiefEnabled,
 		&i.UpdatedAt,
 	)
 	return i, err
@@ -202,7 +409,7 @@ func (q *Queries) AutonomyHasDecision(ctx context.Context, requestID int64) (boo
 	return exists, err
 }
 
-const autonomyHasOpenL1Blocker = `-- name: AutonomyHasOpenL1Blocker :one
+const autonomyHasOpenA1Blocker = `-- name: AutonomyHasOpenA1Blocker :one
 SELECT (
 	EXISTS (
 		SELECT 1
@@ -218,8 +425,8 @@ SELECT (
 )::boolean AS has_blocker
 `
 
-func (q *Queries) AutonomyHasOpenL1Blocker(ctx context.Context, taskID string) (bool, error) {
-	row := q.db.QueryRow(ctx, autonomyHasOpenL1Blocker, taskID)
+func (q *Queries) AutonomyHasOpenA1Blocker(ctx context.Context, taskID string) (bool, error) {
+	row := q.db.QueryRow(ctx, autonomyHasOpenA1Blocker, taskID)
 	var has_blocker bool
 	err := row.Scan(&has_blocker)
 	return has_blocker, err
@@ -252,44 +459,47 @@ INSERT INTO autonomy_audit_log (
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot
+	reason, gate_snapshot, card_id, followed_recommendation
 ) VALUES (
-	NULLIF($21::text, '')::uuid,
+	NULLIF($23::text, '')::uuid,
 	$1, $2, $3, $4,
 	$5, $6, $7, $8, $9,
 	$10, $11, $12, $13,
 	$14, $15, $16, $17, $18,
-	$19, $20
+	$19, $20, $21, $22
 )
 RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 `
 
 type AutonomyInsertAuditLogParams struct {
-	TaskKey      string          `json:"task_key"`
-	PartKey      string          `json:"part_key"`
-	PlanVersion  int32           `json:"plan_version"`
-	RequestID    int64           `json:"request_id"`
-	Stage        string          `json:"stage"`
-	Action       string          `json:"action"`
-	ActorID      string          `json:"actor_id"`
-	AutonomyMode string          `json:"autonomy_mode"`
-	RiskTier     string          `json:"risk_tier"`
-	AuditSampled bool            `json:"audit_sampled"`
-	CommitSha    string          `json:"commit_sha"`
-	SourceBranch string          `json:"source_branch"`
-	TargetBranch string          `json:"target_branch"`
-	PreMergeSha  string          `json:"pre_merge_sha"`
-	MergedSha    string          `json:"merged_sha"`
-	RevertedSha  string          `json:"reverted_sha"`
-	Status       string          `json:"status"`
-	VetoUntil    *time.Time      `json:"veto_until"`
-	Reason       string          `json:"reason"`
-	GateSnapshot json.RawMessage `json:"gate_snapshot"`
-	TaskID       string          `json:"task_id"`
+	TaskKey                string          `json:"task_key"`
+	PartKey                string          `json:"part_key"`
+	PlanVersion            int32           `json:"plan_version"`
+	RequestID              int64           `json:"request_id"`
+	Stage                  string          `json:"stage"`
+	Action                 string          `json:"action"`
+	ActorID                string          `json:"actor_id"`
+	AutonomyMode           string          `json:"autonomy_mode"`
+	RiskTier               string          `json:"risk_tier"`
+	AuditSampled           bool            `json:"audit_sampled"`
+	CommitSha              string          `json:"commit_sha"`
+	SourceBranch           string          `json:"source_branch"`
+	TargetBranch           string          `json:"target_branch"`
+	PreMergeSha            string          `json:"pre_merge_sha"`
+	MergedSha              string          `json:"merged_sha"`
+	RevertedSha            string          `json:"reverted_sha"`
+	Status                 string          `json:"status"`
+	VetoUntil              *time.Time      `json:"veto_until"`
+	Reason                 string          `json:"reason"`
+	GateSnapshot           json.RawMessage `json:"gate_snapshot"`
+	CardID                 int64           `json:"card_id"`
+	FollowedRecommendation *bool           `json:"followed_recommendation"`
+	TaskID                 string          `json:"task_id"`
 }
 
 func (q *Queries) AutonomyInsertAuditLog(ctx context.Context, arg AutonomyInsertAuditLogParams) (AutonomyAuditLog, error) {
@@ -314,6 +524,8 @@ func (q *Queries) AutonomyInsertAuditLog(ctx context.Context, arg AutonomyInsert
 		arg.VetoUntil,
 		arg.Reason,
 		arg.GateSnapshot,
+		arg.CardID,
+		arg.FollowedRecommendation,
 		arg.TaskID,
 	)
 	var i AutonomyAuditLog
@@ -342,6 +554,11 @@ func (q *Queries) AutonomyInsertAuditLog(ctx context.Context, arg AutonomyInsert
 		&i.GateSnapshot,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CardID,
+		&i.FollowedRecommendation,
+		&i.OverriddenAt,
+		&i.OverrideReason,
+		&i.OverrideActor,
 	)
 	return i, err
 }
@@ -373,7 +590,8 @@ SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 FROM autonomy_audit_log
 ORDER BY id DESC
 LIMIT $1
@@ -413,6 +631,11 @@ func (q *Queries) AutonomyListAuditLog(ctx context.Context, limit int32) ([]Auto
 			&i.GateSnapshot,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CardID,
+			&i.FollowedRecommendation,
+			&i.OverriddenAt,
+			&i.OverrideReason,
+			&i.OverrideActor,
 		); err != nil {
 			return nil, err
 		}
@@ -429,7 +652,8 @@ SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 FROM autonomy_audit_log
 WHERE status = 'veto_pending'
 ORDER BY veto_until ASC, id ASC
@@ -469,6 +693,11 @@ func (q *Queries) AutonomyListPendingVetoes(ctx context.Context) ([]AutonomyAudi
 			&i.GateSnapshot,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CardID,
+			&i.FollowedRecommendation,
+			&i.OverriddenAt,
+			&i.OverrideReason,
+			&i.OverrideActor,
 		); err != nil {
 			return nil, err
 		}
@@ -480,21 +709,49 @@ func (q *Queries) AutonomyListPendingVetoes(ctx context.Context) ([]AutonomyAudi
 	return items, nil
 }
 
-const autonomyListRecentL4 = `-- name: AutonomyListRecentL4 :many
+const autonomyListPlanPathsByRequest = `-- name: AutonomyListPlanPathsByRequest :many
+SELECT COALESCE(ds.paths, '[]'::jsonb) AS paths
+FROM review_request r
+JOIN desk_scope ds ON ds.task_id = r.task_id AND ds.plan_rev = r.plan_rev
+WHERE r.id = $1
+`
+
+func (q *Queries) AutonomyListPlanPathsByRequest(ctx context.Context, id int64) ([]interface{}, error) {
+	rows, err := q.db.Query(ctx, autonomyListPlanPathsByRequest, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []interface{}{}
+	for rows.Next() {
+		var paths interface{}
+		if err := rows.Scan(&paths); err != nil {
+			return nil, err
+		}
+		items = append(items, paths)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const autonomyListRecentA4 = `-- name: AutonomyListRecentA4 :many
 SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 FROM autonomy_audit_log
-WHERE stage = 'L4'
-	AND status IN ('veto_pending', 'merged', 'vetoed', 'reverted', 'failed')
+WHERE stage = 'A4'
+	AND status IN ('veto_pending', 'merged', 'vetoed', 'reverted', 'overridden', 'failed')
 ORDER BY id DESC
 LIMIT $1
 `
 
-func (q *Queries) AutonomyListRecentL4(ctx context.Context, limit int32) ([]AutonomyAuditLog, error) {
-	rows, err := q.db.Query(ctx, autonomyListRecentL4, limit)
+func (q *Queries) AutonomyListRecentA4(ctx context.Context, limit int32) ([]AutonomyAuditLog, error) {
+	rows, err := q.db.Query(ctx, autonomyListRecentA4, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -527,6 +784,11 @@ func (q *Queries) AutonomyListRecentL4(ctx context.Context, limit int32) ([]Auto
 			&i.GateSnapshot,
 			&i.CreatedAt,
 			&i.UpdatedAt,
+			&i.CardID,
+			&i.FollowedRecommendation,
+			&i.OverriddenAt,
+			&i.OverrideReason,
+			&i.OverrideActor,
 		); err != nil {
 			return nil, err
 		}
@@ -620,6 +882,33 @@ func (q *Queries) AutonomyListScenarioEvidence(ctx context.Context, requestID in
 	return items, nil
 }
 
+const autonomyListTaskPlanPaths = `-- name: AutonomyListTaskPlanPaths :many
+SELECT COALESCE(ds.paths, '[]'::jsonb) AS paths
+FROM current_plan cp
+JOIN desk_scope ds ON ds.task_id = cp.task_id AND ds.plan_rev = cp.plan_rev
+WHERE cp.task_id = $1::uuid
+`
+
+func (q *Queries) AutonomyListTaskPlanPaths(ctx context.Context, taskID string) ([]interface{}, error) {
+	rows, err := q.db.Query(ctx, autonomyListTaskPlanPaths, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []interface{}{}
+	for rows.Next() {
+		var paths interface{}
+		if err := rows.Scan(&paths); err != nil {
+			return nil, err
+		}
+		items = append(items, paths)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const autonomyMarkFailed = `-- name: AutonomyMarkFailed :one
 UPDATE autonomy_audit_log
 SET status = 'failed',
@@ -630,7 +919,8 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 `
 
 type AutonomyMarkFailedParams struct {
@@ -666,6 +956,11 @@ func (q *Queries) AutonomyMarkFailed(ctx context.Context, arg AutonomyMarkFailed
 		&i.GateSnapshot,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CardID,
+		&i.FollowedRecommendation,
+		&i.OverriddenAt,
+		&i.OverrideReason,
+		&i.OverrideActor,
 	)
 	return i, err
 }
@@ -684,7 +979,8 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 `
 
 type AutonomyMarkMergedParams struct {
@@ -729,6 +1025,72 @@ func (q *Queries) AutonomyMarkMerged(ctx context.Context, arg AutonomyMarkMerged
 		&i.GateSnapshot,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CardID,
+		&i.FollowedRecommendation,
+		&i.OverriddenAt,
+		&i.OverrideReason,
+		&i.OverrideActor,
+	)
+	return i, err
+}
+
+const autonomyMarkOverridden = `-- name: AutonomyMarkOverridden :one
+UPDATE autonomy_audit_log
+SET status = 'overridden',
+	overridden_at = now(),
+	override_reason = $2,
+	override_actor = $3,
+	updated_at = now()
+WHERE id = $1
+	AND overridden_at IS NULL
+	AND stage <> 'config'
+RETURNING id, task_id, task_key, part_key, plan_version, request_id,
+	stage, action, actor_id, autonomy_mode, risk_tier,
+	audit_sampled, commit_sha, source_branch, target_branch,
+	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
+`
+
+type AutonomyMarkOverriddenParams struct {
+	ID             int64  `json:"id"`
+	OverrideReason string `json:"override_reason"`
+	OverrideActor  string `json:"override_actor"`
+}
+
+func (q *Queries) AutonomyMarkOverridden(ctx context.Context, arg AutonomyMarkOverriddenParams) (AutonomyAuditLog, error) {
+	row := q.db.QueryRow(ctx, autonomyMarkOverridden, arg.ID, arg.OverrideReason, arg.OverrideActor)
+	var i AutonomyAuditLog
+	err := row.Scan(
+		&i.ID,
+		&i.TaskID,
+		&i.TaskKey,
+		&i.PartKey,
+		&i.PlanVersion,
+		&i.RequestID,
+		&i.Stage,
+		&i.Action,
+		&i.ActorID,
+		&i.AutonomyMode,
+		&i.RiskTier,
+		&i.AuditSampled,
+		&i.CommitSha,
+		&i.SourceBranch,
+		&i.TargetBranch,
+		&i.PreMergeSha,
+		&i.MergedSha,
+		&i.RevertedSha,
+		&i.Status,
+		&i.VetoUntil,
+		&i.Reason,
+		&i.GateSnapshot,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.CardID,
+		&i.FollowedRecommendation,
+		&i.OverriddenAt,
+		&i.OverrideReason,
+		&i.OverrideActor,
 	)
 	return i, err
 }
@@ -745,7 +1107,8 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 `
 
 type AutonomyMarkRevertedParams struct {
@@ -782,6 +1145,11 @@ func (q *Queries) AutonomyMarkReverted(ctx context.Context, arg AutonomyMarkReve
 		&i.GateSnapshot,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CardID,
+		&i.FollowedRecommendation,
+		&i.OverriddenAt,
+		&i.OverrideReason,
+		&i.OverrideActor,
 	)
 	return i, err
 }
@@ -797,7 +1165,8 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 `
 
 type AutonomyMarkVetoedParams struct {
@@ -833,21 +1202,28 @@ func (q *Queries) AutonomyMarkVetoed(ctx context.Context, arg AutonomyMarkVetoed
 		&i.GateSnapshot,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.CardID,
+		&i.FollowedRecommendation,
+		&i.OverriddenAt,
+		&i.OverrideReason,
+		&i.OverrideActor,
 	)
 	return i, err
 }
 
 const autonomyUpdateSettings = `-- name: AutonomyUpdateSettings :one
 UPDATE coordinator_settings
-SET autonomy_mode = $1,
-	audit_sample_pct = $2,
-	merge_veto_seconds = $3,
+SET control_level = $1,
+	autonomy_mode = $2,
+	audit_sample_pct = $3,
+	merge_veto_seconds = $4,
 	updated_at = now()
 WHERE id = 1
-RETURNING id, autonomy_mode, audit_sample_pct, merge_veto_seconds, updated_at
+RETURNING id, control_level, autonomy_mode, audit_sample_pct, merge_veto_seconds, chief_enabled, updated_at
 `
 
 type AutonomyUpdateSettingsParams struct {
+	ControlLevel     string `json:"control_level"`
 	AutonomyMode     string `json:"autonomy_mode"`
 	AuditSamplePct   int32  `json:"audit_sample_pct"`
 	MergeVetoSeconds int32  `json:"merge_veto_seconds"`
@@ -855,20 +1231,29 @@ type AutonomyUpdateSettingsParams struct {
 
 type AutonomyUpdateSettingsRow struct {
 	ID               int32     `json:"id"`
+	ControlLevel     string    `json:"control_level"`
 	AutonomyMode     string    `json:"autonomy_mode"`
 	AuditSamplePct   int32     `json:"audit_sample_pct"`
 	MergeVetoSeconds int32     `json:"merge_veto_seconds"`
+	ChiefEnabled     bool      `json:"chief_enabled"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 func (q *Queries) AutonomyUpdateSettings(ctx context.Context, arg AutonomyUpdateSettingsParams) (AutonomyUpdateSettingsRow, error) {
-	row := q.db.QueryRow(ctx, autonomyUpdateSettings, arg.AutonomyMode, arg.AuditSamplePct, arg.MergeVetoSeconds)
+	row := q.db.QueryRow(ctx, autonomyUpdateSettings,
+		arg.ControlLevel,
+		arg.AutonomyMode,
+		arg.AuditSamplePct,
+		arg.MergeVetoSeconds,
+	)
 	var i AutonomyUpdateSettingsRow
 	err := row.Scan(
 		&i.ID,
+		&i.ControlLevel,
 		&i.AutonomyMode,
 		&i.AuditSamplePct,
 		&i.MergeVetoSeconds,
+		&i.ChiefEnabled,
 		&i.UpdatedAt,
 	)
 	return i, err

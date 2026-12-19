@@ -38,7 +38,7 @@ rules:
 			t.Fatalf("unexpected thresholds: %+v", p.Thresholds)
 		}
 		risk := AssessRiskWithPolicy([]string{"internal/billing/ledger.go"}, 10, p)
-		if risk.Tier != RiskHigh || risk.Route != RouteStrict || risk.PolicyProfile != strictPolicyProfile || risk.PolicyLevel != "L4" {
+		if risk.Tier != RiskHigh || risk.Route != RouteStrict || risk.PolicyProfile != strictPolicyProfile || risk.PolicyLevel != "A4" {
 			t.Fatalf("unexpected risk profile: %+v", risk)
 		}
 		if !strings.Contains(strings.Join(risk.Reasons, " "), "Критичный биллинговый контур") {
@@ -61,7 +61,7 @@ rules:
 			t.Fatalf("expected fail-closed invalid policy, got %+v", p)
 		}
 		risk := AssessRiskWithPolicy([]string{"docs/readme.md"}, 5, p)
-		if risk.Tier != RiskHigh || risk.Route != RouteStrict || risk.LightweightEligible || risk.PolicyProfile != failClosedPolicyProfile || risk.PolicyLevel != "L3" {
+		if risk.Tier != RiskHigh || risk.Route != RouteStrict || risk.LightweightEligible || risk.PolicyProfile != failClosedPolicyProfile || risk.PolicyLevel != "A3" {
 			t.Fatalf("invalid policy must fail-closed to RiskHigh/RouteStrict, got %+v", risk)
 		}
 		if !strings.Contains(strings.Join(risk.Reasons, " "), "fail-closed") {
@@ -175,8 +175,8 @@ rules:
 			Paths: []string{target},
 			Lines: 5,
 		}, nil, pairFinishRequest{ChecksPassed: true}, p)
-		if len(esc.Reasons) == 0 || policyLevelRank(esc.Level) < policyLevelRank("L3") {
-			t.Fatalf("%s: pair escalation must stay >= L3, got %+v", target, esc)
+		if len(esc.Reasons) == 0 || policyLevelRank(esc.Level) < policyLevelRank("A3") {
+			t.Fatalf("%s: pair escalation must stay >= A3, got %+v", target, esc)
 		}
 	}
 
@@ -189,8 +189,8 @@ rules:
 			Paths: []string{target},
 			Lines: 5,
 		}, nil, pairFinishRequest{ChecksPassed: true}, p)
-		if len(esc.Reasons) == 0 || policyLevelRank(esc.Level) < policyLevelRank("L2") {
-			t.Fatalf("%s: contract pair escalation must stay >= L2, got %+v", target, esc)
+		if len(esc.Reasons) == 0 || policyLevelRank(esc.Level) < policyLevelRank("A2") {
+			t.Fatalf("%s: contract pair escalation must stay >= A2, got %+v", target, esc)
 		}
 	}
 }

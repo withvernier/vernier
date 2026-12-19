@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"os/exec"
 	"slices"
 	"strings"
 	"sync"
@@ -44,6 +43,7 @@ var (
 )
 
 type AutonomySettings struct {
+	ControlLevel     string    `json:"control_level"`
 	AutonomyMode     string    `json:"autonomy_mode"`
 	AuditSamplePct   int       `json:"audit_sample_pct"`
 	MergeVetoSeconds int       `json:"merge_veto_seconds"`
@@ -57,11 +57,17 @@ type AutonomyGateInput struct {
 	PartKey           string   `json:"part_key,omitempty"`
 	PlanVersion       int      `json:"plan_version"`
 	RequestID         int64    `json:"request_id,omitempty"`
+	LetterID          int64    `json:"letter_id,omitempty"`
 	Risk              RiskTier `json:"risk"`
 	Paths             []string `json:"paths,omitempty"`
 	DiffLOC           int      `json:"diff_loc"`
 	Tainted           bool     `json:"tainted"`
+	HasOpenA1         bool     `json:"has_open_a1,omitempty"`
 	HasOpenL1         bool     `json:"has_open_l1,omitempty"`
+	CoordinatorActor  bool     `json:"coordinator_actor,omitempty"`
+	SourceUntrusted   bool     `json:"source_untrusted,omitempty"`
+	Answer            string   `json:"answer,omitempty"`
+	AnswerValid       *bool    `json:"answer_valid,omitempty"`
 	PreflightWarnings int      `json:"preflight_warnings"`
 	PreflightFailed   bool     `json:"preflight_failed,omitempty"`
 	EvaluatorPassed   *bool    `json:"evaluator_passed,omitempty"`
@@ -74,6 +80,7 @@ type AutonomyGateInput struct {
 }
 type AutonomyGateSnapshot struct {
 	AutonomyGateInput
+	ControlLevel   string   `json:"control_level"`
 	Mode           string   `json:"autonomy_mode"`
 	AuditSamplePct int      `json:"audit_sample_pct"`
 	AuditBucket    int      `json:"audit_bucket"`
@@ -91,12 +98,14 @@ type AutonomyDecision struct {
 type AutonomyAuditEntry = dbgen.AutonomyAuditLog
 type CoordinatorAutonomyStatusResponse struct {
 	AutonomySettings
-	PendingMerges []AutonomyAuditEntry `json:"pending_merges"`
-	RecentMerges  []AutonomyAuditEntry `json:"recent_merges"`
-	AuditLog      []AutonomyAuditEntry `json:"audit_log"`
-	Rev           int64                `json:"rev"`
+	Calibration   AutonomyCalibrationStats `json:"calibration"`
+	PendingMerges []AutonomyAuditEntry     `json:"pending_merges"`
+	RecentMerges  []AutonomyAuditEntry     `json:"recent_merges"`
+	AuditLog      []AutonomyAuditEntry     `json:"audit_log"`
+	Rev           int64                    `json:"rev"`
 }
 type CoordinatorAutonomyUpdateRequest struct {
+	ControlLevel     *string `json:"control_level,omitempty"`
 	AutonomyMode     *string `json:"autonomy_mode,omitempty"`
 	AuditSamplePct   *int    `json:"audit_sample_pct,omitempty"`
 	MergeVetoSeconds *int    `json:"merge_veto_seconds,omitempty"`
@@ -109,16 +118,16 @@ type deskAutonomy struct {
 	app     *App
 	mergeMu sync.Mutex
 }
-type l4AutoCandidate struct {
-	TaskID, TaskKey, PartKey, CommitSHA string
-	PlanVersion                         int
-	RequestID                           int64
-	GateInput                           AutonomyGateInput
-	Settings                            AutonomySettings
+type a4AutoCandidate struct {
+	TaskID, TaskKey, PartKey, CommitSHA, ActorID string
+	PlanVersion                                  int
+	RequestID, CardID                            int64
+	GateInput                                    AutonomyGateInput
+	Settings                                     AutonomySettings
 }
 
 func ValidAutonomyMode(mode string) bool {
-	return mode == AutonomyModeStrict || mode == AutonomyModeSemiAuto || mode == AutonomyModeGreenAutopilot
+	return ValidControlLevel(mode)
 }
 func IsProtectedPerimeterPath(raw string) bool {
 	return riskpath.Protected(raw)
@@ -134,59 +143,6 @@ func ShouldAutonomyAuditSample(taskID string, planVersion, auditSamplePct, diffL
 		return true, b, AutonomyAuditSampleReason
 	}
 	return false, b, ""
-}
-
-func EvaluateAutonomyGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDecision {
-	in.Stage, in.ItemKind, in.Paths = strings.ToUpper(strings.TrimSpace(in.Stage)), strings.ToLower(strings.TrimSpace(in.ItemKind)), riskpath.Normalize(in.Paths)
-	bucket := AutonomyAuditBucket(in.TaskID, in.PlanVersion)
-	snap := AutonomyGateSnapshot{AutonomyGateInput: in, Mode: cfg.AutonomyMode, AuditSamplePct: cfg.AuditSamplePct, AuditBucket: bucket}
-	if !ValidAutonomyMode(cfg.AutonomyMode) || cfg.AutonomyMode == AutonomyModeStrict {
-		snap.Blockers = []string{"Режим strict: требуется подтверждение оператора"}
-		return AutonomyDecision{AuditBucket: bucket, Reason: snap.Blockers[0], Blockers: snap.Blockers, GateSnapshot: snap}
-	}
-	if blockers := collectAutonomyBlockers(cfg, in); len(blockers) > 0 {
-		snap.Blockers = blockers
-		return AutonomyDecision{AuditBucket: bucket, Reason: strings.Join(blockers, "; "), Blockers: blockers, GateSnapshot: snap}
-	}
-	if sampled, b, reason := ShouldAutonomyAuditSample(in.TaskID, in.PlanVersion, cfg.AuditSamplePct, in.DiffLOC); sampled {
-		snap.AuditSampled, snap.Blockers = true, []string{reason}
-		return AutonomyDecision{AuditSampled: true, AuditBucket: b, Reason: reason, Blockers: snap.Blockers, GateSnapshot: snap}
-	}
-	return AutonomyDecision{Allowed: true, AuditBucket: bucket, Reason: "Авто-принято (100% зелёные гейты)", GateSnapshot: snap}
-}
-
-func collectAutonomyBlockers(cfg AutonomySettings, in AutonomyGateInput) []string {
-	var b, perim []string
-	add := func(cond bool, msg string) {
-		if cond {
-			b = append(b, msg)
-		}
-	}
-	add(in.Stage == "L1" || in.ItemKind == "proposal" || in.ItemKind == "ask" || in.ItemKind == "critical", "L1 всегда требует решения оператора")
-	add(in.Stage != "L1" && in.Stage != "L2" && in.Stage != "L3" && in.Stage != "L4", "Неизвестная стадия: fail-closed эскалация")
-	add(in.Stage == "L4" && cfg.AutonomyMode != AutonomyModeGreenAutopilot, "Авто-слияние L4 доступно только в режиме green_autopilot")
-	add(in.HasOpenL1, "Открыт L1-блокер задачи")
-	add(in.Risk != RiskLow && in.Risk != RiskMedium, "Риск high или не классифицирован")
-	for _, p := range in.Paths {
-		if IsProtectedPerimeterPath(p) {
-			perim = append(perim, p)
-		}
-	}
-	add(len(perim) > 0, "Затронут защищённый периметр: "+strings.Join(perim, ", "))
-	add(in.Tainted, "Активен IFC taint")
-	add(in.PreflightFailed || in.PreflightWarnings > 0, "Предупреждения или ошибки Plan Preflight")
-	if in.Stage == "L3" || in.Stage == "L4" {
-		add(in.EvaluatorPassed == nil || !*in.EvaluatorPassed, "Отсутствует или не пройден Evaluator / ScenarioEvidence")
-		add(in.TreeSHAMatched == nil || !*in.TreeSHAMatched, "Отсутствует или не совпадает tree_sha в ScenarioEvidence")
-		add(in.TestGuardPassed == nil || !*in.TestGuardPassed, "Отсутствует или не пройден test-guard")
-		add(in.ReflexionPassed == nil || !*in.ReflexionPassed, "Отсутствует или не пройдена проверка reflexion")
-		add(in.ErosionPassed == nil || !*in.ErosionPassed, "Отсутствует или не пройдена проверка erosion")
-	}
-	if in.Stage == "L4" {
-		add(in.MergeChecksPassed == nil || !*in.MergeChecksPassed, "Отсутствуют или не пройдены merge_checks")
-		add(len(in.DirtyPaths) > 0, "Целевая ветка содержит dirtyPaths: "+strings.Join(in.DirtyPaths, ", "))
-	}
-	return b
 }
 
 func (a *App) autonomyEngine() *deskAutonomy {
@@ -212,15 +168,30 @@ func (e *deskAutonomy) status(ctx context.Context) (CoordinatorAutonomyStatusRes
 	eErr := q.CoordinatorEnsureSettings(ctx)
 	s, sErr := q.AutonomyGetSettings(ctx)
 	pending, pErr := q.AutonomyListPendingVetoes(ctx)
-	recent, rErr := q.AutonomyListRecentL4(ctx, autonomyAuditListLimit)
+	recent, rErr := q.AutonomyListRecentA4(ctx, autonomyAuditListLimit)
 	logs, lErr := q.AutonomyListAuditLog(ctx, autonomyAuditListLimit)
-	if err := errors.Join(eErr, sErr, pErr, rErr, lErr); err != nil {
+	calCounts, cErr := q.AutonomyCalibrationCounts(ctx)
+	if err := errors.Join(eErr, sErr, pErr, rErr, lErr, cErr); err != nil {
 		return CoordinatorAutonomyStatusResponse{}, err
+	}
+	ctrlLevel, ok := NormalizeControlLevel(s.ControlLevel)
+	if !ok {
+		ctrlLevel, _ = NormalizeControlLevel(s.AutonomyMode)
+	}
+	if ctrlLevel == "" {
+		ctrlLevel = ControlLevelA0
 	}
 	rev, _ := q.GetDeskRev(ctx)
 	return CoordinatorAutonomyStatusResponse{
-		AutonomySettings: AutonomySettings{AutonomyMode: s.AutonomyMode, AuditSamplePct: int(s.AuditSamplePct), MergeVetoSeconds: int(s.MergeVetoSeconds), UpdatedAt: s.UpdatedAt},
-		PendingMerges:    pending, RecentMerges: recent, AuditLog: logs, Rev: rev,
+		AutonomySettings: AutonomySettings{
+			ControlLevel:     ctrlLevel,
+			AutonomyMode:     ControlLevelToLegacyMode(ctrlLevel),
+			AuditSamplePct:   int(s.AuditSamplePct),
+			MergeVetoSeconds: int(s.MergeVetoSeconds),
+			UpdatedAt:        s.UpdatedAt,
+		},
+		Calibration:   computeAutonomyCalibration(ctrlLevel, calCounts),
+		PendingMerges: pending, RecentMerges: recent, AuditLog: logs, Rev: rev,
 	}, nil
 }
 
@@ -231,12 +202,28 @@ func (e *deskAutonomy) updateSettings(ctx context.Context, req CoordinatorAutono
 	if err := errors.Join(eErr, gErr); err != nil {
 		return CoordinatorAutonomyStatusResponse{}, err
 	}
-	mode, samplePct, vetoSec := cur.AutonomyMode, int(cur.AuditSamplePct), int(cur.MergeVetoSeconds)
-	if req.AutonomyMode != nil {
-		if mode = strings.ToLower(strings.TrimSpace(*req.AutonomyMode)); !ValidAutonomyMode(mode) {
-			return CoordinatorAutonomyStatusResponse{}, problem("Недопустимый autonomy_mode (strict, semi_auto, green_autopilot)")
-		}
+	ctrlLevel, ok := NormalizeControlLevel(cur.ControlLevel)
+	if !ok {
+		ctrlLevel, _ = NormalizeControlLevel(cur.AutonomyMode)
 	}
+	if ctrlLevel == "" {
+		ctrlLevel = ControlLevelA0
+	}
+	samplePct, vetoSec := int(cur.AuditSamplePct), int(cur.MergeVetoSeconds)
+	if req.ControlLevel != nil {
+		next, valid := NormalizeControlLevel(*req.ControlLevel)
+		if !valid {
+			return CoordinatorAutonomyStatusResponse{}, problem("Недопустимый control_level (разрешены: a0, a1, a2, a4; a3 всегда требует оператора)")
+		}
+		ctrlLevel = next
+	} else if req.AutonomyMode != nil {
+		next, valid := NormalizeControlLevel(*req.AutonomyMode)
+		if !valid {
+			return CoordinatorAutonomyStatusResponse{}, problem("Недопустимый autonomy_mode (strict/a0, a1, semi_auto/a2, green_autopilot/a4)")
+		}
+		ctrlLevel = next
+	}
+	mode := ControlLevelToLegacyMode(ctrlLevel)
 	if req.AuditSamplePct != nil {
 		if samplePct = *req.AuditSamplePct; samplePct < 0 || samplePct > AutonomyAuditSampleMax {
 			return CoordinatorAutonomyStatusResponse{}, problem("audit_sample_pct должен быть от 0 до 50")
@@ -247,11 +234,26 @@ func (e *deskAutonomy) updateSettings(ctx context.Context, req CoordinatorAutono
 			return CoordinatorAutonomyStatusResponse{}, problem("merge_veto_seconds должен быть от 0 до 60")
 		}
 	}
-	if _, err := q.AutonomyUpdateSettings(ctx, dbgen.AutonomyUpdateSettingsParams{AutonomyMode: mode, AuditSamplePct: int32(samplePct), MergeVetoSeconds: int32(vetoSec)}); err != nil {
+	if _, err := q.AutonomyUpdateSettings(ctx, dbgen.AutonomyUpdateSettingsParams{
+		ControlLevel:     ctrlLevel,
+		AutonomyMode:     mode,
+		AuditSamplePct:   int32(samplePct),
+		MergeVetoSeconds: int32(vetoSec),
+	}); err != nil {
 		return CoordinatorAutonomyStatusResponse{}, err
 	}
-	snapJSON, _ := json.Marshal(map[string]any{"prev_mode": cur.AutonomyMode, "autonomy_mode": mode, "audit_sample_pct": samplePct, "merge_veto_seconds": vetoSec})
-	_, _ = q.AutonomyInsertAuditLog(ctx, dbgen.AutonomyInsertAuditLogParams{Stage: "config", Action: "config_change", ActorID: "operator", AutonomyMode: mode, Status: "recorded", GateSnapshot: snapJSON, Reason: fmt.Sprintf("Режим %s (audit=%d%%, veto=%ds)", mode, samplePct, vetoSec)})
+	snapJSON, _ := json.Marshal(map[string]any{
+		"prev_control_level": cur.ControlLevel,
+		"control_level":      ctrlLevel,
+		"prev_mode":          cur.AutonomyMode,
+		"autonomy_mode":      mode,
+		"audit_sample_pct":   samplePct,
+		"merge_veto_seconds": vetoSec,
+	})
+	_, _ = q.AutonomyInsertAuditLog(ctx, dbgen.AutonomyInsertAuditLogParams{
+		Stage: "config", Action: "config_change", ActorID: "operator", AutonomyMode: mode, Status: "recorded",
+		GateSnapshot: snapJSON, Reason: fmt.Sprintf("Уровень контроля %s / %s (audit=%d%%, veto=%ds)", strings.ToUpper(ctrlLevel), mode, samplePct, vetoSec),
+	})
 	res, err := e.status(ctx)
 	if err == nil {
 		e.app.publishEvent(StreamEvent{Rev: res.Rev, Kind: "autonomy", Private: true})
@@ -288,7 +290,7 @@ func (w work) buildSubmitAutonomyInput(taskID string, c Command, sub dbgen.Auton
 	} else if sub.Repo == "" {
 		riskTier = RiskMedium
 	}
-	hasL1, _ := q.AutonomyHasOpenL1Blocker(w.Context, taskID)
+	hasA1, _ := q.AutonomyHasOpenA1Blocker(w.Context, taskID)
 	tainted, _ := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: c.Run})
 	evalOK, treeOK := w.checkSubmitEvaluatorGate(sub, sha)
 	reqID := sub.ID
@@ -296,8 +298,8 @@ func (w work) buildSubmitAutonomyInput(taskID string, c Command, sub dbgen.Auton
 	tgOK := tgErr == nil && tgRow.Passed && tgRow.WaivedByLetter == nil
 	refOK, eroOK := w.checkSubmitArchGates(c.Run, sub.Repo, sha)
 	return AutonomyGateInput{
-		Stage: "L3", ItemKind: "submit", TaskID: taskID, TaskKey: fmt.Sprintf("VRN-%d", sub.Number), PartKey: sub.Part, PlanVersion: int(sub.PlanRev), RequestID: sub.ID,
-		Risk: riskTier, Paths: riskpath.Normalize(paths), DiffLOC: diffLOC, Tainted: tainted, HasOpenL1: hasL1,
+		Stage: "A2", ItemKind: "submit", TaskID: taskID, TaskKey: fmt.Sprintf("VRN-%d", sub.Number), PartKey: sub.Part, PlanVersion: int(sub.PlanRev), RequestID: sub.ID,
+		Risk: riskTier, Paths: riskpath.Normalize(paths), DiffLOC: diffLOC, Tainted: tainted, HasOpenA1: hasA1, HasOpenL1: hasA1,
 		EvaluatorPassed: &evalOK, TreeSHAMatched: &treeOK, TestGuardPassed: &tgOK, ReflexionPassed: &refOK, ErosionPassed: &eroOK,
 	}, sha
 }
@@ -372,7 +374,7 @@ func (e *deskAutonomy) loadMergePlan(ctx context.Context, sha string) (json.RawM
 	}
 	return state, meta.Rev, gitcheck.Integration{}, false, nil
 }
-func (e *deskAutonomy) schedulePostCommitL4(cand l4AutoCandidate) {
+func (e *deskAutonomy) schedulePostCommitA4(cand a4AutoCandidate) {
 	a := e.app
 	if a == nil || a.db == nil || a.warmupCtx == nil {
 		return
@@ -387,15 +389,17 @@ func (e *deskAutonomy) schedulePostCommitL4(cand l4AutoCandidate) {
 	go func() {
 		defer a.warmupWG.Done()
 		ctx, q := a.warmupCtx, dbgen.New(a.db)
-		for range 40 {
-			if decided, err := q.AutonomyHasDecision(ctx, cand.RequestID); err == nil && decided {
-				break
-			}
-			if !sleepCtx(ctx, 15*time.Millisecond) {
-				return
+		if cand.RequestID > 0 {
+			for range 40 {
+				if decided, err := q.AutonomyHasDecision(ctx, cand.RequestID); err == nil && decided {
+					break
+				}
+				if !sleepCtx(ctx, 15*time.Millisecond) {
+					return
+				}
 			}
 		}
-		if entry, queued := e.queueL4AutoMerge(ctx, cand); queued && (entry.VetoUntil == nil || sleepCtx(ctx, time.Until(*entry.VetoUntil))) {
+		if entry, queued := e.queueA4AutoMerge(ctx, cand); queued && (entry.VetoUntil == nil || sleepCtx(ctx, time.Until(*entry.VetoUntil))) {
 			_, _ = e.executePendingAutoMerge(ctx, entry.ID)
 		}
 	}()
@@ -414,10 +418,10 @@ func sleepCtx(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-func (e *deskAutonomy) queueL4AutoMerge(ctx context.Context, cand l4AutoCandidate) (AutonomyAuditEntry, bool) {
+func (e *deskAutonomy) queueA4AutoMerge(ctx context.Context, cand a4AutoCandidate) (AutonomyAuditEntry, bool) {
 	q := dbgen.New(e.app.db)
-	cfg, ok := loadAutonomySettings(ctx, q)
-	if !ok || cfg.AutonomyMode != AutonomyModeGreenAutopilot {
+	cfg, _, ok := loadAutonomySettingsWithChief(ctx, q)
+	if !ok || cfg.ControlLevel != ControlLevelA4 {
 		return AutonomyAuditEntry{}, false
 	}
 	state, _, plan, found, err := e.loadMergePlan(ctx, cand.CommitSHA)
@@ -432,16 +436,26 @@ func (e *deskAutonomy) queueL4AutoMerge(ctx context.Context, cand l4AutoCandidat
 		_, sErr := integrationSuite(ctx, repo, plan, state)
 		mergeOK = sErr == nil
 	}
-	l4In := cand.GateInput
-	l4In.Stage, l4In.ItemKind, l4In.MergeChecksPassed, l4In.DirtyPaths = "L4", "merge", &mergeOK, dirtyPaths
-	dec := EvaluateAutonomyGate(cfg, l4In)
+	actorID := strings.TrimSpace(cand.ActorID)
+	if actorID == "" {
+		actorID = AutonomyActorSystem
+	}
+	a4In := cand.GateInput
+	a4In.Stage, a4In.ItemKind, a4In.MergeChecksPassed, a4In.DirtyPaths = "A4", "merge", &mergeOK, dirtyPaths
+	dec := EvaluateAutonomyGate(cfg, a4In)
 	if !dec.Allowed {
-		recordAutonomyDecisionLog(ctx, q, cand.TaskID, cand.TaskKey, cand.PartKey, cand.PlanVersion, cand.RequestID, "L4", cand.CommitSHA, plan.Source, plan.Target, cfg.AutonomyMode, l4In.Risk, dec)
+		recordAutonomyDecisionLog(ctx, q, cand.TaskID, cand.TaskKey, cand.PartKey, cand.PlanVersion, cand.RequestID, "A4", cand.CommitSHA, plan.Source, plan.Target, cfg.AutonomyMode, a4In.Risk, dec)
 		return AutonomyAuditEntry{}, false
 	}
 	snapJSON, _ := json.Marshal(dec.GateSnapshot)
 	vetoUntil := time.Now().Add(time.Duration(cfg.MergeVetoSeconds) * time.Second)
-	row, err := q.AutonomyInsertAuditLog(ctx, dbgen.AutonomyInsertAuditLogParams{TaskID: cand.TaskID, TaskKey: cand.TaskKey, PartKey: cand.PartKey, PlanVersion: int32(cand.PlanVersion), RequestID: cand.RequestID, Stage: "L4", Action: "veto_queued", ActorID: AutonomyActorSystem, AutonomyMode: cfg.AutonomyMode, RiskTier: string(l4In.Risk), CommitSha: cand.CommitSHA, SourceBranch: plan.Source, TargetBranch: plan.Target, PreMergeSha: plan.TargetHead, Status: "veto_pending", VetoUntil: &vetoUntil, Reason: fmt.Sprintf("Окно вето %dс перед авто-слиянием", cfg.MergeVetoSeconds), GateSnapshot: snapJSON})
+	row, err := q.AutonomyInsertAuditLog(ctx, dbgen.AutonomyInsertAuditLogParams{
+		TaskID: cand.TaskID, TaskKey: cand.TaskKey, PartKey: cand.PartKey, PlanVersion: int32(cand.PlanVersion), RequestID: cand.RequestID,
+		Stage: "A4", Action: "veto_queued", ActorID: actorID, AutonomyMode: cfg.AutonomyMode, RiskTier: string(a4In.Risk),
+		CommitSha: cand.CommitSHA, SourceBranch: plan.Source, TargetBranch: plan.Target, PreMergeSha: plan.TargetHead,
+		Status: "veto_pending", VetoUntil: &vetoUntil, Reason: fmt.Sprintf("Окно вето %dс перед A4 авто-слиянием", cfg.MergeVetoSeconds),
+		GateSnapshot: snapJSON, CardID: cand.CardID,
+	})
 	if err != nil {
 		return AutonomyAuditEntry{}, false
 	}
@@ -457,8 +471,8 @@ func (e *deskAutonomy) executePendingAutoMerge(ctx context.Context, id int64) (A
 	if err != nil || row.Status != "veto_pending" {
 		return row, err
 	}
-	if cfg, ok := loadAutonomySettings(ctx, q); !ok || cfg.AutonomyMode != AutonomyModeGreenAutopilot {
-		return q.AutonomyMarkVetoed(ctx, dbgen.AutonomyMarkVetoedParams{ID: id, Reason: "Режим автономии снижен во время окна вето"})
+	if cfg, _, ok := loadAutonomySettingsWithChief(ctx, q); !ok || cfg.ControlLevel != ControlLevelA4 {
+		return q.AutonomyMarkVetoed(ctx, dbgen.AutonomyMarkVetoedParams{ID: id, Reason: "Уровень контроля снижен во время окна вето"})
 	}
 	_, rev, plan, found, err := e.loadMergePlan(ctx, row.CommitSha)
 	if err != nil {
@@ -474,18 +488,22 @@ func (e *deskAutonomy) executePendingAutoMerge(ctx context.Context, id int64) (A
 	}
 	preMergeSHA, _ := repo.Head(ctx, repo.Branch)
 	if _, err := e.app.mergeFromMail(ctx, mergeRequest{Rev: rev, Repo: e.app.project, Source: plan.Source, Target: plan.Target, SHA: plan.SHA, TargetHead: plan.TargetHead, SyncHead: plan.SyncHead, UpdateCheckout: plan.UpdateCheckout, Confirm: true}); err != nil {
-		log.Printf("autonomy L4 auto-merge %d failed: %v", id, err)
+		log.Printf("autonomy A4 auto-merge %d failed: %v", id, err)
 		failed, _ := q.AutonomyMarkFailed(ctx, dbgen.AutonomyMarkFailedParams{ID: id, Reason: err.Error()})
 		return failed, err
 	}
 	mergedSHA, _ := repo.Head(ctx, repo.Branch)
-	updated, err := q.AutonomyMarkMerged(ctx, dbgen.AutonomyMarkMergedParams{ID: id, PreMergeSha: preMergeSHA, MergedSha: mergedSHA, Reason: "Авто-слияние (" + AutonomyActorSystem + ")", GateSnapshot: row.GateSnapshot})
+	actor := row.ActorID
+	if strings.TrimSpace(actor) == "" {
+		actor = AutonomyActorSystem
+	}
+	updated, err := q.AutonomyMarkMerged(ctx, dbgen.AutonomyMarkMergedParams{ID: id, PreMergeSha: preMergeSHA, MergedSha: mergedSHA, Reason: "Авто-слияние (" + actor + ")", GateSnapshot: row.GateSnapshot})
 	if err == nil {
 		e.publishEvent(ctx, q, "", id)
 	}
 	return updated, err
 }
-func (e *deskAutonomy) transitionL4(ctx context.Context, id int64, reason string, undo bool) (AutonomyAuditEntry, error) {
+func (e *deskAutonomy) transitionA4(ctx context.Context, id int64, reason string, undo bool) (AutonomyAuditEntry, error) {
 	if id <= 0 {
 		return AutonomyAuditEntry{}, problem("Укажите id записи авто-слияния")
 	}
@@ -509,7 +527,7 @@ func (e *deskAutonomy) transitionL4(ctx context.Context, id int64, reason string
 			return AutonomyAuditEntry{}, errAutonomyConflict
 		}
 	} else {
-		if cur.Stage != "L4" || cur.Status != "merged" {
+		if (cur.Stage != "A4" && cur.Stage != "L4") || cur.Status != "merged" {
 			return AutonomyAuditEntry{}, errAutonomyConflict
 		}
 		revertedSHA, rErr := e.app.revertAutoMerge(ctx, cur.TargetBranch, cur.PreMergeSha, cur.MergedSha)
@@ -517,7 +535,7 @@ func (e *deskAutonomy) transitionL4(ctx context.Context, id int64, reason string
 			return AutonomyAuditEntry{}, rErr
 		}
 		if reason == "" {
-			reason = "Откат L4 авто-слияния оператором"
+			reason = "Откат A4 авто-слияния оператором"
 		}
 		updated, err = q.AutonomyMarkReverted(ctx, dbgen.AutonomyMarkRevertedParams{ID: id, RevertedSha: revertedSHA, Reason: reason})
 	}
@@ -529,65 +547,4 @@ func (e *deskAutonomy) transitionL4(ctx context.Context, id int64, reason string
 func (e *deskAutonomy) publishEvent(ctx context.Context, q *dbgen.Queries, taskID string, reqID int64) {
 	rev, _ := q.GetDeskRev(ctx)
 	e.app.publishEvent(StreamEvent{Rev: rev, Kind: "autonomy", Task: taskID, Request: reqID, Private: true})
-}
-func revertAutoMergeGit(ctx context.Context, repo gitcheck.Repository, head, preMergeSHA, mergedSHA string) (string, error) {
-	checkout, err := repo.CheckoutTarget(ctx)
-	if err != nil {
-		return "", err
-	}
-	runGit := func(args ...string) ([]byte, error) {
-		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo.Path}, args...)...)
-		cmd.Env = scratchGitEnv("", "", "")
-		return cmd.CombinedOutput()
-	}
-	if head == mergedSHA {
-		args := []string{"update-ref", "refs/heads/" + repo.Branch, preMergeSHA, mergedSHA}
-		if checkout {
-			args = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "reset", "--hard", preMergeSHA}
-		}
-		if out, err := runGit(args...); err != nil {
-			return "", fmt.Errorf("не удалось откатить ветку: %s", strings.TrimSpace(string(out)))
-		}
-		return preMergeSHA, nil
-	}
-	if !checkout {
-		return "", errors.New("целевая ветка не активна для revert")
-	}
-	pOut, err := runGit("rev-list", "--parents", "-n", "1", mergedSHA)
-	if err != nil {
-		return "", errors.New("не удалось прочитать родителей коммита для revert")
-	}
-	args := []string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "user.name=Vernier Desk", "-c", "user.email=vrn-desk@local", "revert", "--no-edit"}
-	if len(strings.Fields(string(pOut))) > 2 {
-		args = append(args, "-m", "1")
-	}
-	if out, err := runGit(append(args, mergedSHA)...); err != nil {
-		_, _ = runGit("revert", "--abort")
-		return "", fmt.Errorf("git revert не выполнен: %s", strings.TrimSpace(string(out)))
-	}
-	return repo.Head(ctx, repo.Branch)
-}
-func loadAutonomySettings(ctx context.Context, q *dbgen.Queries) (AutonomySettings, bool) {
-	s, err := q.AutonomyGetSettings(ctx)
-	if err != nil {
-		return AutonomySettings{AutonomyMode: AutonomyModeStrict, AuditSamplePct: AutonomyAuditSampleDefault, MergeVetoSeconds: AutonomyVetoSecondsDefault}, false
-	}
-	return AutonomySettings{AutonomyMode: s.AutonomyMode, AuditSamplePct: int(s.AuditSamplePct), MergeVetoSeconds: int(s.MergeVetoSeconds), UpdatedAt: s.UpdatedAt}, true
-}
-func recordAutonomyDecisionLog(ctx context.Context, q *dbgen.Queries, taskID, taskKey, partKey string, planRev int, reqID int64, stage, sha, srcBranch, tgtBranch, mode string, risk RiskTier, dec AutonomyDecision) {
-	action := "escalated"
-	if dec.Allowed {
-		action = "auto_accept"
-	} else if dec.AuditSampled {
-		action = "audit_sample"
-	}
-	snapJSON, _ := json.Marshal(dec.GateSnapshot)
-	_, _ = q.AutonomyInsertAuditLog(ctx, dbgen.AutonomyInsertAuditLogParams{TaskID: taskID, TaskKey: taskKey, PartKey: partKey, PlanVersion: int32(planRev), RequestID: reqID, Stage: stage, Action: action, ActorID: AutonomyActorSystem, AutonomyMode: mode, RiskTier: string(risk), AuditSampled: dec.AuditSampled, CommitSha: sha, SourceBranch: srcBranch, TargetBranch: tgtBranch, Status: "recorded", Reason: dec.Reason, GateSnapshot: snapJSON})
-}
-func patchCoordinatorOpenAPI(api huma.API) {
-	if oa := api.OpenAPI(); oa != nil && oa.Components != nil && oa.Components.Schemas != nil {
-		if s := oa.Components.Schemas.Map()["CoordinatorActionCardView"]; s != nil {
-			s.Required = slices.DeleteFunc(s.Required, func(f string) bool { return f == "executable" })
-		}
-	}
 }

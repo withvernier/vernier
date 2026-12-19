@@ -273,12 +273,12 @@ func TestParticipationBelongsToActions(t *testing.T) {
 	s.Data.Letters[1].Answer = ""
 	s.Data.Tasks = append(s.Data.Tasks, task{Number: 104, State: "merge_due"})
 	b := c.brief(s)
-	want := participation{"clarify": "L1", "proposal": "L2", "review": "L2", "merge": "L4", "verify_git": "L0"}
+	want := participation{"clarify": "A1", "proposal": "A1", "review": "A2", "merge": "A4", "verify_git": "A0"}
 	if !maps.Equal(b["participation"].(participation), want) {
 		t.Fatal(b)
 	}
 	out, err := c.next(t.Context(), s, s.Data.Tasks[1])
-	if err != nil || !maps.Equal(out["participation"].(participation), participation{"review": "L2"}) {
+	if err != nil || !maps.Equal(out["participation"].(participation), participation{"review": "A2"}) {
 		t.Fatal(out, err)
 	}
 	s.Data.Letters[1].Obsolete = true
@@ -288,9 +288,9 @@ func TestParticipationBelongsToActions(t *testing.T) {
 	for _, project := range []string{"local", ""} {
 		s.Project = project
 		out, err := c.next(t.Context(), s, s.Data.Tasks[2])
-		want := participation{"merge": "L4"}
+		want := participation{"merge": "A4"}
 		if project != "" {
-			want["verify_git"] = "L0"
+			want["verify_git"] = "A0"
 		}
 		if err != nil || !maps.Equal(out["participation"].(participation), want) {
 			t.Fatal(out, err)

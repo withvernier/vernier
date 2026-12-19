@@ -265,7 +265,7 @@ func (c client) handoffPrepare(ctx context.Context, sub, key string, args []stri
 	}
 
 	if p.criticalStep() != "" {
-		return nil, fmt.Errorf("для %s требуется решение L3, проверьте next", p.Key)
+		return nil, fmt.Errorf("для %s требуется решение A3, проверьте next", p.Key)
 	}
 	if work["branch"] == "" || work["branch"] == t.Branch || work["head"] == "" || work["root"] != u.Root || work["branch"] != u.Branch {
 		return nil, errors.New("проверьте номер запуска, часть, каталог и ветку через next")
@@ -330,7 +330,7 @@ func (c client) buildHandoffBrief(s state, t task, u binding, p part, recipient 
 		}
 	}
 	if len(questions) > 0 {
-		levels["clarify"] = "L1"
+		levels["clarify"] = "A1"
 	}
 	if changedPaths == nil {
 		changedPaths = []string{}
@@ -420,7 +420,7 @@ func (c client) handoffAcceptCmd(ctx context.Context, key string, args []string,
 	}
 	for _, p := range t.Parts {
 		if p.Key == h.Part && p.criticalStep() != "" {
-			return nil, fmt.Errorf("для %s требуется решение L3, проверьте next", h.Part)
+			return nil, fmt.Errorf("для %s требуется решение A3, проверьте next", h.Part)
 		}
 	}
 	work, err := workingBranch(ctx, s, t)

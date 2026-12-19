@@ -165,7 +165,7 @@ func (s state) inspect(letterID, requestID int64) (object, error) {
 			case q.Verdict == "return":
 				out["status"], out["reason"] = "return", q.Reason
 			default:
-				return nil, errors.New("неизвестное решение L3")
+				return nil, errors.New("неизвестное решение A3")
 			}
 			return out, nil
 		}

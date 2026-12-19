@@ -405,8 +405,8 @@ rules:
 	}
 	var res2 pairFinishResponse
 	_ = json.Unmarshal(fin2.Body.Bytes(), &res2)
-	if res2.Status != "escalated" || res2.PolicyProfile != failClosedPolicyProfile || res2.EscalationLevel != "L3" {
-		t.Fatalf("corrupt policy must fail-closed to L3, got %+v", res2)
+	if res2.Status != "escalated" || res2.PolicyProfile != failClosedPolicyProfile || res2.EscalationLevel != "A3" {
+		t.Fatalf("corrupt policy must fail-closed to A3, got %+v", res2)
 	}
 }
 

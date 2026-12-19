@@ -569,14 +569,14 @@ type coordinatorAutonomyEntryOutput struct{ Body AutonomyAuditEntry }
 func (a *App) registerCoordinatorAutonomyAPI(api huma.API, errs []int) {
 	eng := a.autonomyEngine()
 	patchCoordinatorOpenAPI(api)
-	huma.Register(api, huma.Operation{OperationID: "get-coordinator-autonomy", Method: http.MethodGet, Path: "/api/coordinator/autonomy", Summary: "Read Autonomy Dial settings, pending L4 vetoes, recent auto-merges, and audit log (operator-only)", Errors: []int{http.StatusForbidden, http.StatusInternalServerError}}, func(ctx context.Context, _ *struct{}) (*coordinatorAutonomyStatusOutput, error) {
+	huma.Register(api, huma.Operation{OperationID: "get-coordinator-autonomy", Method: http.MethodGet, Path: "/api/coordinator/autonomy", Summary: "Read Control Level settings, calibration stats, pending A4 vetoes, recent auto-merges, and audit log (operator-only)", Errors: []int{http.StatusForbidden, http.StatusInternalServerError}}, func(ctx context.Context, _ *struct{}) (*coordinatorAutonomyStatusOutput, error) {
 		if !principalFromContext(ctx).IsOperator() {
 			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
 		}
 		res, err := eng.status(ctx)
 		return &coordinatorAutonomyStatusOutput{Body: res}, mapAutonomyErr(err)
 	})
-	huma.Register(api, huma.Operation{OperationID: "put-coordinator-autonomy", Method: http.MethodPut, Path: "/api/coordinator/autonomy", Summary: "Update Autonomy Dial mode, audit_sample_pct, and merge_veto_seconds (operator-only)", MaxBodyBytes: maxAPIBodyBytes, SkipValidateBody: true, Errors: errs}, func(ctx context.Context, in *coordinatorAutonomyUpdateInput) (*coordinatorAutonomyStatusOutput, error) {
+	huma.Register(api, huma.Operation{OperationID: "put-coordinator-autonomy", Method: http.MethodPut, Path: "/api/coordinator/autonomy", Summary: "Update Control Level (a0/a1/a2/a4), audit_sample_pct, and merge_veto_seconds (operator-only)", MaxBodyBytes: maxAPIBodyBytes, SkipValidateBody: true, Errors: errs}, func(ctx context.Context, in *coordinatorAutonomyUpdateInput) (*coordinatorAutonomyStatusOutput, error) {
 		if !principalFromContext(ctx).IsOperator() {
 			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
 		}
@@ -586,13 +586,14 @@ func (a *App) registerCoordinatorAutonomyAPI(api huma.API, errs []int) {
 	for _, op := range []struct {
 		id, path, sum string
 		undo          bool
-	}{{"post-coordinator-autonomy-veto", "/api/coordinator/autonomy/veto", "Veto a pending L4 auto-merge before its veto window expires (operator-only)", false}, {"post-coordinator-autonomy-undo", "/api/coordinator/autonomy/undo", "Safely undo/revert a recently auto-merged local L4 commit (operator-only)", true}} {
+	}{{"post-coordinator-autonomy-veto", "/api/coordinator/autonomy/veto", "Veto a pending A4 auto-merge before its veto window expires (operator-only)", false}, {"post-coordinator-autonomy-undo", "/api/coordinator/autonomy/undo", "Safely undo/revert a recently auto-merged local A4 commit (operator-only)", true}} {
 		huma.Register(api, huma.Operation{OperationID: op.id, Method: http.MethodPost, Path: op.path, Summary: op.sum, MaxBodyBytes: maxAPIBodyBytes, SkipValidateBody: true, Errors: errs}, func(ctx context.Context, in *coordinatorAutonomyActionInput) (*coordinatorAutonomyEntryOutput, error) {
 			if !principalFromContext(ctx).IsOperator() {
 				return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
 			}
-			res, err := eng.transitionL4(ctx, in.Body.ID, in.Body.Reason, op.undo)
+			res, err := eng.transitionA4(ctx, in.Body.ID, in.Body.Reason, op.undo)
 			return &coordinatorAutonomyEntryOutput{Body: res}, mapAutonomyErr(err)
 		})
 	}
+	registerCoordinatorAutonomyOverrideRoute(api, eng, errs)
 }

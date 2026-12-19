@@ -67,7 +67,7 @@ func (c client) checkWrite(ctx context.Context, s state, t task, args []string) 
 		return nil, fmt.Errorf("проверьте в next, что %s входит в утверждённый план и ожидает результата", *key)
 	}
 	if t.Parts[i].criticalStep() != "" {
-		return nil, fmt.Errorf("для %s требуется решение L3, проверьте next", *key)
+		return nil, fmt.Errorf("для %s требуется решение A3, проверьте next", *key)
 	}
 	if len(t.Parts[i].Paths) == 0 {
 		return nil, fmt.Errorf("для %s нет разрешённых путей, согласуйте новую версию плана", *key)

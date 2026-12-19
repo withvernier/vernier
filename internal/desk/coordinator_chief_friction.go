@@ -56,7 +56,7 @@ func (e *deskChiefEngine) routeHarnessImprovementContour3(
 	title := firstNonEmptyTrimmed(req.Title, card.Title)
 	body := firstNonEmptyTrimmed(req.Body, card.Summary)
 	if title == "" || body == "" {
-		return nil, "", problem("Для harness_improvement (L1) укажите title и body")
+		return nil, "", problem("Для harness_improvement (A1) укажите title и body")
 	}
 	var meta []string
 	if cat := strings.TrimSpace(req.Category); cat != "" && !strings.Contains(body, cat) {
@@ -98,7 +98,7 @@ func (e *deskChiefEngine) routeHarnessImprovementContour3(
 		})
 		logNonFatalErrf(rErr, "chief.mark_friction_resolved(card=%d)", card.ID)
 	}
-	return nil, fmt.Sprintf("создано L1-предложение #%d по улучшению harness (требуется утверждение оператора)", res.Letter), nil
+	return nil, fmt.Sprintf("создано A1-предложение #%d по улучшению harness (требуется утверждение оператора)", res.Letter), nil
 }
 
 func (e *deskChiefEngine) loadFrictionContextForPacket(ctx context.Context, q *dbgen.Queries) []coordinator.ChiefFrictionGroup {

@@ -192,7 +192,7 @@ func (a *App) registerWorkMutationAPI(api huma.API) {
 		OperationID:  "post-git-merge",
 		Method:       http.MethodPost,
 		Path:         "/api/git/merge",
-		Summary:      "Merge reviewed commits from the project mailbox (L4)",
+		Summary:      "Merge reviewed commits from the project mailbox (A4)",
 		MaxBodyBytes: maxAPIBodyBytes,
 		Errors: []int{
 			http.StatusBadRequest,
@@ -275,7 +275,7 @@ func (a *App) registerBatchWorkAPI(api huma.API) {
 		OperationID:  "post-git-merge-batch",
 		Method:       http.MethodPost,
 		Path:         "/api/git/merge-batch",
-		Summary:      "Batch-merge compatible reviewed branches in one atomic update (L4)",
+		Summary:      "Batch-merge compatible reviewed branches in one atomic update (A4)",
 		MaxBodyBytes: maxAPIBodyBytes,
 		Errors: []int{
 			http.StatusBadRequest,
@@ -307,7 +307,7 @@ func (a *App) registerBatchWorkAPI(api huma.API) {
 		OperationID:  "post-decisions-batch",
 		Method:       http.MethodPost,
 		Path:         "/api/decisions/batch",
-		Summary:      "Apply atomic cross-task review decisions with fail-closed risk and L3 guards",
+		Summary:      "Apply atomic cross-task review decisions with fail-closed risk and A3 guards",
 		MaxBodyBytes: maxAPIBodyBytes,
 		Errors: []int{
 			http.StatusBadRequest,

@@ -121,7 +121,7 @@ func builtInFloorRules() []PolicyRule {
 			Name:         "floor:sql-migrations",
 			Patterns:     []string{"**/*.sql", "**/migrations/**", "**/migrations.go"},
 			Tier:         RiskHigh,
-			Level:        "L3",
+			Level:        "A3",
 			EscalatePair: true,
 			Reason:       "Затронуты SQL-схема или миграции БД",
 			BuiltInFloor: true,
@@ -130,7 +130,7 @@ func builtInFloorRules() []PolicyRule {
 			Name:         "floor:security-hooks",
 			Patterns:     []string{"**/security/**", "internal/security/**", "internal/hook/**"},
 			Tier:         RiskHigh,
-			Level:        "L3",
+			Level:        "A3",
 			EscalatePair: true,
 			Reason:       "Затронуты контур безопасности или хуки",
 			BuiltInFloor: true,
@@ -139,7 +139,7 @@ func builtInFloorRules() []PolicyRule {
 			Name:         "floor:gitcheck",
 			Patterns:     []string{"internal/gitcheck/**"},
 			Tier:         RiskHigh,
-			Level:        "L3",
+			Level:        "A3",
 			EscalatePair: true,
 			Reason:       "Затронуты проверки Git-инвариантов",
 			BuiltInFloor: true,
@@ -148,7 +148,7 @@ func builtInFloorRules() []PolicyRule {
 			Name:         "floor:architecture",
 			Patterns:     []string{"openspec/architecture.yaml"},
 			Tier:         RiskHigh,
-			Level:        "L3",
+			Level:        "A3",
 			EscalatePair: true,
 			Reason:       "Затронута архитектурная карта C4",
 			BuiltInFloor: true,
@@ -157,7 +157,7 @@ func builtInFloorRules() []PolicyRule {
 			Name:         "floor:policy-config",
 			Patterns:     []string{".vernier/policy.yaml", "**/.vernier/policy.yaml"},
 			Tier:         RiskHigh,
-			Level:        "L3",
+			Level:        "A3",
 			EscalatePair: true,
 			Reason:       "Затронута политика риска .vernier/policy.yaml",
 			BuiltInFloor: true,
@@ -165,7 +165,7 @@ func builtInFloorRules() []PolicyRule {
 		{
 			Name:         "floor:openspec",
 			Patterns:     []string{"openspec/**"},
-			Level:        "L2",
+			Level:        "A2",
 			EscalatePair: true,
 			Reason:       "Затронуты контракты OpenSpec",
 			BuiltInFloor: true,
@@ -173,7 +173,7 @@ func builtInFloorRules() []PolicyRule {
 		{
 			Name:         "floor:adr",
 			Patterns:     []string{"docs/adr/**"},
-			Level:        "L2",
+			Level:        "A2",
 			EscalatePair: true,
 			Reason:       "Затронуты архитектурные решения ADR",
 			BuiltInFloor: true,
@@ -352,7 +352,7 @@ func parsePolicyRules(raw []rawPolicyRuleConfig) ([]PolicyRule, error) {
 		if err != nil {
 			return nil, fmt.Errorf("правило %q: %w", name, err)
 		}
-		escalatePair := r.EscalatePair || policyLevelRank(level) >= policyLevelRank("L2") || tier == RiskHigh
+		escalatePair := r.EscalatePair || policyLevelRank(level) >= policyLevelRank("A2") || tier == RiskHigh
 		out = append(out, PolicyRule{
 			Name:         name,
 			Patterns:     patterns,
@@ -391,14 +391,14 @@ func parsePolicyTier(raw string) (RiskTier, error) {
 }
 
 func parsePolicyLevel(raw string) (string, error) {
-	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case "":
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
 		return "", nil
-	case "L0", "L1", "L2", "L3", "L4":
-		return strings.ToUpper(strings.TrimSpace(raw)), nil
-	default:
-		return "", fmt.Errorf("неизвестный уровень эскалации %q (допустимы: L0, L1, L2, L3, L4)", raw)
 	}
+	if norm, ok := NormalizeGateStage(trimmed); ok {
+		return norm, nil
+	}
+	return "", fmt.Errorf("неизвестный уровень эскалации %q (допустимы: A0, A1, A2, A3, A4)", raw)
 }
 
 func loadPolicyFromGitBranch(ctx context.Context, repoPath, branch string) (RiskPolicy, bool) {

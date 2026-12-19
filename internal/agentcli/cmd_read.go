@@ -243,9 +243,9 @@ func buildUnblockHint(s state, t task, p part, reasons []scheduleReason, byKey m
 			h = fmt.Sprintf("сначала примите зависимость %s (статус: %s)", strings.Join(r.Depends, ", "), r.Status)
 		case "critical_l3":
 			if r.Letter > 0 {
-				h = fmt.Sprintf("дождитесь решения L3: vrn agent wait -letter %d -timeout 2m", r.Letter)
+				h = fmt.Sprintf("дождитесь решения A3: vrn agent wait -letter %d -timeout 2m", r.Letter)
 			} else {
-				h = "дождитесь решения L3 по критическому изменению"
+				h = "дождитесь решения A3 по критическому изменению"
 			}
 		case "holder_busy":
 			if r.Owner != nil {

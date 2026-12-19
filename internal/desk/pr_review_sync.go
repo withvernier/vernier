@@ -136,7 +136,7 @@ func (a *App) prRemoteCreate(ctx context.Context, rawBody []byte) (gitcheck.PRIn
 		return gitcheck.PRInfo{}, huma.Error400BadRequest("Invalid JSON request body.")
 	}
 	if !req.ConfirmL4 {
-		return gitcheck.PRInfo{}, huma.Error400BadRequest("Explicit L4 confirmation (confirm_l4: true) is required.")
+		return gitcheck.PRInfo{}, huma.Error400BadRequest("Explicit A4 confirmation (confirm_l4: true) is required.")
 	}
 	client, _, tokenConfigured, status, msg := a.buildPRProviderClient(ctx, req.RemoteURL, req.Provider)
 	if msg != "" {

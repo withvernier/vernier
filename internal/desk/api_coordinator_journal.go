@@ -277,13 +277,13 @@ func buildFactualDigestFallback(entryDate, kind string, facts map[string]any) (s
 	breaker, _ := facts["breaker_trips"].(int)
 	cards, _ := facts["card_decisions"].(int)
 	tokens, _ := facts["tokens_total"].(int64)
-	title := fmt.Sprintf("%s %s: влито %d, откаты L4 %d", prefix, entryDate, len(merged), l4)
+	title := fmt.Sprintf("%s %s: влито %d, откаты A4 %d", prefix, entryDate, len(merged), l4)
 	mergedText := "нет"
 	if len(merged) > 0 {
 		mergedText = strings.Join(merged, ", ")
 	}
 	body := fmt.Sprintf(
-		"- Влитые задачи: %s\n- Откаты L4: %d\n- Сработки FailFastBreaker: %d\n- Решения по Action Cards: %d\n- Суммарные токены: %d",
+		"- Влитые задачи: %s\n- Откаты A4: %d\n- Сработки FailFastBreaker: %d\n- Решения по Action Cards: %d\n- Суммарные токены: %d",
 		mergedText, l4, breaker, cards, tokens,
 	)
 	return title, body

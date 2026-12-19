@@ -233,7 +233,7 @@ func (a *App) prPublish(ctx context.Context, rawBody []byte) (prPublishResponse,
 		return prPublishResponse{}, huma.Error400BadRequest("Invalid JSON request body.")
 	}
 	if !req.ConfirmL4 {
-		return prPublishResponse{}, huma.Error400BadRequest("Explicit L4 confirmation (confirm_l4: true) is required.")
+		return prPublishResponse{}, huma.Error400BadRequest("Explicit A4 confirmation (confirm_l4: true) is required.")
 	}
 	repo, ok := a.resolvePRRepo(req.Repo)
 	if !ok {

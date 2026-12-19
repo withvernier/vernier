@@ -80,6 +80,8 @@ type Command struct {
 	PDF                                                        []string
 	Replace                                                    bool
 	Options                                                    []string
+	RecommendedOption                                          string           `json:"recommended_option,omitempty"`
+	RecommendReason                                            string           `json:"recommend_reason,omitempty"`
 	Impacts                                                    []QuestionImpact `json:"impacts,omitempty"`
 	Answer, Issue, JiraBody                                    string
 	Publish                                                    bool

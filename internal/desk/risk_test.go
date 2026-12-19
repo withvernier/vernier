@@ -379,15 +379,15 @@ rules:
 	}
 	got := computeRisksWithPolicy(raw, p)
 	prof := got["task:task-custom"]
-	if prof.Tier != RiskHigh || prof.Route != RouteStrict || prof.PolicyProfile != strictPolicyProfile || prof.PolicyLevel != "L4" {
-		t.Fatalf("expected strict policy high/L4, got %+v", prof)
+	if prof.Tier != RiskHigh || prof.Route != RouteStrict || prof.PolicyProfile != strictPolicyProfile || prof.PolicyLevel != "A4" {
+		t.Fatalf("expected strict policy high/A4, got %+v", prof)
 	}
 
 	invalid := failClosedPolicy(nil)
 	gotBad := computeRisksWithPolicy(raw, invalid)
 	badProf := gotBad["task:task-custom"]
-	if badProf.Tier != RiskHigh || badProf.Route != RouteStrict || badProf.PolicyProfile != failClosedPolicyProfile || badProf.PolicyLevel != "L3" {
-		t.Fatalf("expected fail-closed high/L3, got %+v", badProf)
+	if badProf.Tier != RiskHigh || badProf.Route != RouteStrict || badProf.PolicyProfile != failClosedPolicyProfile || badProf.PolicyLevel != "A3" {
+		t.Fatalf("expected fail-closed high/A3, got %+v", badProf)
 	}
 }
 
@@ -433,7 +433,7 @@ rules:
 	}
 
 	got := computeRisksWithPolicy(raw, strictPol)
-	if r1 := got["review:602"]; r1.Tier != RiskHigh || r1.Route != RouteStrict || r1.Source != "measured" || r1.PolicyLevel != "L4" {
+	if r1 := got["review:602"]; r1.Tier != RiskHigh || r1.Route != RouteStrict || r1.Source != "measured" || r1.PolicyLevel != "A4" {
 		t.Fatalf("cached R1 must upgrade under strict custom rule, got %+v", r1)
 	}
 	if r2 := got["review:603"]; r2.Tier != RiskHigh || r2.Route != RouteStrict || r2.Source != "measured" || r2.ChangedLines != 300 {
@@ -442,13 +442,13 @@ rules:
 
 	// Standard policy must never downgrade an already-high cached profile.
 	stdGot := computeRisksWithPolicy(raw, DefaultRiskPolicy())
-	if rHigh := stdGot["review:604"]; rHigh.Tier != RiskHigh || rHigh.Route != RouteStrict || rHigh.PolicyLevel != "L4" {
+	if rHigh := stdGot["review:604"]; rHigh.Tier != RiskHigh || rHigh.Route != RouteStrict || rHigh.PolicyLevel != "A4" {
 		t.Fatalf("standard policy downgraded cached RiskHigh: %+v", rHigh)
 	}
 
-	// Corrupt/fail-closed policy must escalate cached profiles to high/L3.
+	// Corrupt/fail-closed policy must escalate cached profiles to high/A3.
 	badGot := computeRisksWithPolicy(raw, failClosedPolicy(nil))
-	if rBad := badGot["review:602"]; rBad.Tier != RiskHigh || rBad.PolicyProfile != failClosedPolicyProfile || rBad.PolicyLevel != "L3" {
+	if rBad := badGot["review:602"]; rBad.Tier != RiskHigh || rBad.PolicyProfile != failClosedPolicyProfile || rBad.PolicyLevel != "A3" {
 		t.Fatalf("fail-closed policy must escalate cached review, got %+v", rBad)
 	}
 }

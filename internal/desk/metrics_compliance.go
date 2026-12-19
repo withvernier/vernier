@@ -17,7 +17,7 @@ const complianceQueryRowLimit = 5000
 // ComplianceMetrics aggregates Desk workflow compliance signals across a time window.
 type ComplianceMetrics struct {
 	RepeatedStartParts    int64   `json:"repeated_start_parts" doc:"Количество частей (task, part) с более чем одним запуском (повторный start)"`
-	TotalReturns          int64   `json:"total_returns" doc:"Общее число возвратов частей на доработку (включая возвраты L4)"`
+	TotalReturns          int64   `json:"total_returns" doc:"Общее число возвратов частей на доработку (включая возвраты A4)"`
 	ReturnsWithFriction   int64   `json:"returns_with_friction" doc:"Число возвратов, покрытых зафиксированным отчётом friction"`
 	FrictionCoverageRatio float64 `json:"friction_coverage_ratio" doc:"Доля возвратов с зафиксированным отчётом friction (0..1)"`
 }
@@ -30,7 +30,7 @@ type ComplianceRunFact struct {
 	StartedAt time.Time
 }
 
-// ComplianceReturnFact represents one observed part return (review return or L4 failure).
+// ComplianceReturnFact represents one observed part return (review return or A4 failure).
 type ComplianceReturnFact struct {
 	TaskKey    string
 	PartKey    string
@@ -217,8 +217,8 @@ func (a *App) computeComplianceMetrics(ctx context.Context, since time.Time) (Co
 		return ComplianceMetrics{}, err
 	}
 	q := dbgen.New(a.db)
-	if l4Rows, l4Err := q.AutonomyListRecentL4(ctx, 500); l4Err == nil {
-		for _, r := range l4Rows {
+	if a4Rows, a4Err := q.AutonomyListRecentA4(ctx, 500); a4Err == nil {
+		for _, r := range a4Rows {
 			if r.Status != "failed" || strings.TrimSpace(r.PartKey) == "" {
 				continue
 			}

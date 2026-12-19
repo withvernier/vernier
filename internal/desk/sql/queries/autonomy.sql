@@ -1,16 +1,17 @@
 -- name: AutonomyGetSettings :one
-SELECT id, autonomy_mode, audit_sample_pct, merge_veto_seconds, updated_at
+SELECT id, control_level, autonomy_mode, audit_sample_pct, merge_veto_seconds, chief_enabled, updated_at
 FROM coordinator_settings
 WHERE id = 1;
 
 -- name: AutonomyUpdateSettings :one
 UPDATE coordinator_settings
-SET autonomy_mode = $1,
-	audit_sample_pct = $2,
-	merge_veto_seconds = $3,
+SET control_level = $1,
+	autonomy_mode = $2,
+	audit_sample_pct = $3,
+	merge_veto_seconds = $4,
 	updated_at = now()
 WHERE id = 1
-RETURNING id, autonomy_mode, audit_sample_pct, merge_veto_seconds, updated_at;
+RETURNING id, control_level, autonomy_mode, audit_sample_pct, merge_veto_seconds, chief_enabled, updated_at;
 
 -- name: AutonomyInsertDecision :exec
 INSERT INTO decision (request_id, actor_id, verdict, reason)
@@ -27,36 +28,51 @@ INSERT INTO autonomy_audit_log (
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot
+	reason, gate_snapshot, card_id, followed_recommendation
 ) VALUES (
 	NULLIF(sqlc.arg(task_id)::text, '')::uuid,
 	$1, $2, $3, $4,
 	$5, $6, $7, $8, $9,
 	$10, $11, $12, $13,
 	$14, $15, $16, $17, $18,
-	$19, $20
+	$19, $20, $21, $22
 )
 RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at;
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
 
 -- name: AutonomyGetAuditByID :one
 SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 FROM autonomy_audit_log
 WHERE id = $1;
+
+-- name: AutonomyGetAuditByCardID :one
+SELECT id, task_id, task_key, part_key, plan_version, request_id,
+	stage, action, actor_id, autonomy_mode, risk_tier,
+	audit_sampled, commit_sha, source_branch, target_branch,
+	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
+FROM autonomy_audit_log
+WHERE card_id = $1
+ORDER BY id DESC
+LIMIT 1;
 
 -- name: AutonomyListAuditLog :many
 SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 FROM autonomy_audit_log
 ORDER BY id DESC
 LIMIT $1;
@@ -66,22 +82,45 @@ SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 FROM autonomy_audit_log
 WHERE status = 'veto_pending'
 ORDER BY veto_until ASC, id ASC;
 
--- name: AutonomyListRecentL4 :many
+-- name: AutonomyListRecentA4 :many
 SELECT id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor
 FROM autonomy_audit_log
-WHERE stage = 'L4'
-	AND status IN ('veto_pending', 'merged', 'vetoed', 'reverted', 'failed')
+WHERE stage = 'A4'
+	AND status IN ('veto_pending', 'merged', 'vetoed', 'reverted', 'overridden', 'failed')
 ORDER BY id DESC
 LIMIT $1;
+
+-- name: AutonomyCalibrationCounts :one
+SELECT
+	count(*) FILTER (
+		WHERE stage IN ('A1', 'A2', 'A4')
+			AND (action IN ('auto_accept', 'auto_answer', 'auto_merged', 'overridden') OR overridden_at IS NOT NULL)
+	)::integer AS delegated_count,
+	count(*) FILTER (
+		WHERE stage IN ('A1', 'A2', 'A4')
+			AND (overridden_at IS NOT NULL OR status = 'overridden' OR action = 'overridden')
+	)::integer AS override_count,
+	count(*) FILTER (
+		WHERE stage = 'A1'
+			AND (action IN ('auto_accept', 'auto_answer', 'overridden') OR overridden_at IS NOT NULL)
+			AND followed_recommendation IS TRUE
+	)::integer AS a1_followed_count,
+	count(*) FILTER (
+		WHERE stage = 'A1'
+			AND (action IN ('auto_accept', 'auto_answer', 'overridden') OR overridden_at IS NOT NULL)
+	)::integer AS a1_total_count
+FROM autonomy_audit_log;
 
 -- name: AutonomyMarkVetoed :one
 UPDATE autonomy_audit_log
@@ -94,7 +133,8 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at;
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
 
 -- name: AutonomyMarkMerged :one
 UPDATE autonomy_audit_log
@@ -110,7 +150,8 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at;
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
 
 -- name: AutonomyMarkFailed :one
 UPDATE autonomy_audit_log
@@ -122,7 +163,8 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at;
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
 
 -- name: AutonomyMarkReverted :one
 UPDATE autonomy_audit_log
@@ -136,7 +178,25 @@ RETURNING id, task_id, task_key, part_key, plan_version, request_id,
 	stage, action, actor_id, autonomy_mode, risk_tier,
 	audit_sampled, commit_sha, source_branch, target_branch,
 	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
-	reason, gate_snapshot, created_at, updated_at;
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
+
+-- name: AutonomyMarkOverridden :one
+UPDATE autonomy_audit_log
+SET status = 'overridden',
+	overridden_at = now(),
+	override_reason = $2,
+	override_actor = $3,
+	updated_at = now()
+WHERE id = $1
+	AND overridden_at IS NULL
+	AND stage <> 'config'
+RETURNING id, task_id, task_key, part_key, plan_version, request_id,
+	stage, action, actor_id, autonomy_mode, risk_tier,
+	audit_sampled, commit_sha, source_branch, target_branch,
+	pre_merge_sha, merged_sha, reverted_sha, status, veto_until,
+	reason, gate_snapshot, created_at, updated_at,
+	card_id, followed_recommendation, overridden_at, override_reason, override_actor;
 
 -- name: AutonomyGetPlanContext :one
 SELECT r.task_id::text AS task_id,
@@ -179,7 +239,7 @@ WHERE request_id = $1
 ORDER BY id DESC
 LIMIT 1;
 
--- name: AutonomyHasOpenL1Blocker :one
+-- name: AutonomyHasOpenA1Blocker :one
 SELECT (
 	EXISTS (
 		SELECT 1
@@ -207,3 +267,53 @@ SELECT DISTINCT ON (check_key) check_key, passed, tree_sha, code_sha
 FROM run_check_outcome
 WHERE run_id = $1
 ORDER BY check_key, id DESC;
+
+-- name: AutonomyGetQuestionContext :one
+SELECT q.letter_id,
+	q.plan_rev,
+	q.options,
+	COALESCE(q.answer, '')::text AS answer,
+	q.recommended_option,
+	q.recommend_reason,
+	l.private,
+	l.title,
+	mt.task_id::text AS task_id,
+	COALESCE(i.number, 0)::integer AS task_number,
+	COALESCE(cp.plan_rev, 0)::integer AS current_plan_rev,
+	COALESCE(mp.integrity, CASE WHEN m.account = 'maildir' THEN 'untrusted' ELSE 'trusted' END)::text AS integrity,
+	(m.account = 'maildir')::boolean AS imported
+FROM question q
+JOIN letter l ON l.id = q.letter_id
+JOIN message m ON m.id = q.letter_id
+JOIN message_task mt ON mt.message_id = q.letter_id
+JOIN item i ON i.task_id = mt.task_id
+LEFT JOIN current_plan cp ON cp.task_id = mt.task_id
+LEFT JOIN message_provenance mp ON mp.message_id = q.letter_id
+WHERE q.letter_id = $1;
+
+-- name: AutonomyGetProposalContext :one
+SELECT l.id,
+	l.status,
+	l.private,
+	l.title,
+	l.body,
+	COALESCE(mp.integrity, CASE WHEN m.account = 'maildir' THEN 'untrusted' ELSE 'trusted' END)::text AS integrity,
+	(m.account = 'maildir')::boolean AS imported,
+	EXISTS (SELECT 1 FROM question q WHERE q.letter_id = l.id)::boolean AS is_question,
+	EXISTS (SELECT 1 FROM critical_request cr WHERE cr.letter_id = l.id)::boolean AS is_critical
+FROM letter l
+JOIN message m ON m.id = l.id
+LEFT JOIN message_provenance mp ON mp.message_id = l.id
+WHERE l.id = $1;
+
+-- name: AutonomyListTaskPlanPaths :many
+SELECT COALESCE(ds.paths, '[]'::jsonb) AS paths
+FROM current_plan cp
+JOIN desk_scope ds ON ds.task_id = cp.task_id AND ds.plan_rev = cp.plan_rev
+WHERE cp.task_id = sqlc.arg(task_id)::uuid;
+
+-- name: AutonomyListPlanPathsByRequest :many
+SELECT COALESCE(ds.paths, '[]'::jsonb) AS paths
+FROM review_request r
+JOIN desk_scope ds ON ds.task_id = r.task_id AND ds.plan_rev = r.plan_rev
+WHERE r.id = $1;

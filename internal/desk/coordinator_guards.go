@@ -69,14 +69,14 @@ func activeTaintsFailClosed(ctx context.Context, q *dbgen.Queries) []string {
 }
 
 // verifyActionCardReferences checks that every verifiable reference cited in a
-// high-risk or escalation_l3 Action Card actually exists in PostgreSQL or Git.
+// high-risk or escalation_a3 Action Card actually exists in PostgreSQL or Git.
 func (e *deskChiefEngine) verifyActionCardReferences(ctx context.Context, q *dbgen.Queries, card coordinator.ActionCardDraft) error {
-	if card.RiskLevel != coordinator.RiskHigh && card.Kind != coordinator.CardKindEscalationL3 {
+	if card.RiskLevel != coordinator.RiskHigh && !coordinator.IsEscalationA3Kind(card.Kind) {
 		return nil
 	}
 	refs := coordinator.ExtractVerifiableRefs(card.Rationale)
 	if len(refs) == 0 {
-		return errors.New("для high-риска и escalation_l3 требуется минимум одна проверяемая ссылка в rationale")
+		return errors.New("для high-риска и escalation_a3 требуется минимум одна проверяемая ссылка в rationale")
 	}
 	for _, ref := range refs {
 		if err := e.verifySingleActionCardRef(ctx, q, ref); err != nil {

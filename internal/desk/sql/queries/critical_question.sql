@@ -49,11 +49,13 @@ FROM task
 WHERE id::text = $1;
 
 -- name: QuestionInsert :exec
-INSERT INTO question (letter_id, plan_rev, options)
+INSERT INTO question (letter_id, plan_rev, options, recommended_option, recommend_reason)
 VALUES (
     sqlc.arg(letter_id)::bigint,
     COALESCE((SELECT plan_rev FROM current_plan WHERE task_id = sqlc.arg(task_id)::uuid), 0),
-    sqlc.arg(options)::text[]
+    sqlc.arg(options)::text[],
+    sqlc.arg(recommended_option)::text,
+    sqlc.arg(recommend_reason)::text
 );
 
 -- name: QuestionInsertImpact :exec
@@ -63,12 +65,24 @@ VALUES ($1, $2::uuid, $3, $4);
 -- name: QuestionAnswer :one
 UPDATE question q
 SET answer = sqlc.arg(answer)::text,
-    answered_at = clock_timestamp()
+    answered_at = clock_timestamp(),
+    answered_by = sqlc.arg(answered_by)::text
 FROM message_task mt
 LEFT JOIN current_plan p ON p.task_id = mt.task_id
 WHERE mt.message_id = q.letter_id
   AND q.letter_id = sqlc.arg(letter_id)::bigint
   AND q.answer IS NULL
   AND q.plan_rev = COALESCE(p.plan_rev, 0)
+  AND sqlc.arg(answer)::text = ANY(q.options)
+RETURNING mt.task_id::text AS task_id;
+
+-- name: QuestionOverrideAnswer :one
+UPDATE question q
+SET answer = sqlc.arg(answer)::text,
+    answered_at = clock_timestamp(),
+    answered_by = sqlc.arg(answered_by)::text
+FROM message_task mt
+WHERE mt.message_id = q.letter_id
+  AND q.letter_id = sqlc.arg(letter_id)::bigint
   AND sqlc.arg(answer)::text = ANY(q.options)
 RETURNING mt.task_id::text AS task_id;

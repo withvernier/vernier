@@ -56,7 +56,7 @@ type RiskProfile struct {
 }
 
 // AssessRisk deterministically classifies a change into low/medium/high risk and
-// lightweight/standard/strict review route without bypassing mandatory L2/L4 gates.
+// lightweight/standard/strict review route without bypassing mandatory A2/A4 gates.
 func AssessRisk(paths []string, changedLines int) RiskProfile {
 	return AssessRiskWithPolicy(paths, changedLines, DefaultRiskPolicy())
 }
@@ -74,14 +74,14 @@ func AssessRiskWithPolicy(paths []string, changedLines int, policy RiskPolicy) R
 		FileCount:     len(norm),
 		ChangedLines:  changedLines,
 		PolicyProfile: eff.Profile,
-		PolicyLevel:   "L2",
+		PolicyLevel:   "A2",
 	}
 
 	if eff.Invalid {
 		profile.Tier = RiskHigh
 		profile.Route = RouteStrict
 		profile.PolicyProfile = failClosedPolicyProfile
-		profile.PolicyLevel = "L3"
+		profile.PolicyLevel = "A3"
 		profile.MatchedRules = []string{"policy:invalid"}
 		profile.Reasons = []string{
 			fmt.Sprintf("Ошибка политики %s (fail-closed эскалация): %s", repoPolicyRelPath, eff.ParseError),
@@ -93,7 +93,7 @@ func AssessRiskWithPolicy(paths []string, changedLines int, policy RiskPolicy) R
 		if changedLines > eff.Thresholds.HighMinLines {
 			profile.Tier = RiskHigh
 			profile.Route = RouteStrict
-			profile.PolicyLevel = "L3"
+			profile.PolicyLevel = "A3"
 			profile.Reasons = []string{
 				fmt.Sprintf("Объём изменений превышает порог строгого ревью (%d > %d строк).", changedLines, eff.Thresholds.HighMinLines),
 			}
@@ -116,7 +116,7 @@ func assessNormalizedPathsWithPolicy(profile RiskProfile, norm []string, eff Ris
 	var mediumReasons []string
 	var matchedRuleNames []string
 	minTier := RiskLow
-	level := "L2"
+	level := "A2"
 
 	for _, m := range matches {
 		matchedRuleNames = append(matchedRuleNames, m.Rule.Name)
@@ -151,7 +151,7 @@ func assessNormalizedPathsWithPolicy(profile RiskProfile, norm []string, eff Ris
 	if len(highReasons) > 0 || minTier == RiskHigh {
 		profile.Tier = RiskHigh
 		profile.Route = RouteStrict
-		profile.PolicyLevel = maxPolicyLevel(level, "L3")
+		profile.PolicyLevel = maxPolicyLevel(level, "A3")
 		profile.Reasons = highReasons
 		return profile
 	}
@@ -426,7 +426,7 @@ func reconcileCachedResultRisk(cached RiskProfile, paths []string, eff RiskPolic
 			reassessed.Tier = RiskHigh
 			reassessed.Route = RouteStrict
 			reassessed.LightweightEligible = false
-			reassessed.PolicyLevel = maxPolicyLevel(reassessed.PolicyLevel, "L3")
+			reassessed.PolicyLevel = maxPolicyLevel(reassessed.PolicyLevel, "A3")
 			reassessed.Reasons = append(reassessed.Reasons, fmt.Sprintf("Затронуто более %d файлов (%d).", eff.Thresholds.HighMinFiles, actualFiles))
 		} else if actualFiles > eff.Thresholds.LowMaxFiles && reassessed.Tier == RiskLow {
 			reassessed.Tier = RiskMedium

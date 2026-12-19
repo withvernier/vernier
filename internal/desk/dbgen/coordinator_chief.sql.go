@@ -462,6 +462,57 @@ func (q *Queries) CoordinatorCardListPendingPublic(ctx context.Context, limit in
 	return items, nil
 }
 
+const coordinatorCardMarkAutoExecuted = `-- name: CoordinatorCardMarkAutoExecuted :one
+UPDATE coordinator_action_card
+SET status = 'auto_executed',
+	decided_by = $1::text,
+	decided_at = now(),
+	decision_note = $2::text,
+	updated_at = now()
+WHERE id = $3::bigint AND status = 'pending'
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
+	dedupe_key, state_digest, task_key, part_key,
+	title, summary, rationale, proposed_action, foil,
+	status, decided_by, decided_at, decision_note, expires_at,
+	created_at, updated_at
+`
+
+type CoordinatorCardMarkAutoExecutedParams struct {
+	DecidedBy    string `json:"decided_by"`
+	DecisionNote string `json:"decision_note"`
+	ID           int64  `json:"id"`
+}
+
+func (q *Queries) CoordinatorCardMarkAutoExecuted(ctx context.Context, arg CoordinatorCardMarkAutoExecutedParams) (CoordinatorActionCard, error) {
+	row := q.db.QueryRow(ctx, coordinatorCardMarkAutoExecuted, arg.DecidedBy, arg.DecisionNote, arg.ID)
+	var i CoordinatorActionCard
+	err := row.Scan(
+		&i.ID,
+		&i.TurnID,
+		&i.Kind,
+		&i.Priority,
+		&i.RiskLevel,
+		&i.Confidentiality,
+		&i.DedupeKey,
+		&i.StateDigest,
+		&i.TaskKey,
+		&i.PartKey,
+		&i.Title,
+		&i.Summary,
+		&i.Rationale,
+		&i.ProposedAction,
+		&i.Foil,
+		&i.Status,
+		&i.DecidedBy,
+		&i.DecidedAt,
+		&i.DecisionNote,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const coordinatorCardMarkExpired = `-- name: CoordinatorCardMarkExpired :one
 UPDATE coordinator_action_card
 SET status = 'expired',
@@ -476,6 +527,104 @@ RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
 
 func (q *Queries) CoordinatorCardMarkExpired(ctx context.Context, id int64) (CoordinatorActionCard, error) {
 	row := q.db.QueryRow(ctx, coordinatorCardMarkExpired, id)
+	var i CoordinatorActionCard
+	err := row.Scan(
+		&i.ID,
+		&i.TurnID,
+		&i.Kind,
+		&i.Priority,
+		&i.RiskLevel,
+		&i.Confidentiality,
+		&i.DedupeKey,
+		&i.StateDigest,
+		&i.TaskKey,
+		&i.PartKey,
+		&i.Title,
+		&i.Summary,
+		&i.Rationale,
+		&i.ProposedAction,
+		&i.Foil,
+		&i.Status,
+		&i.DecidedBy,
+		&i.DecidedAt,
+		&i.DecisionNote,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const coordinatorCardMarkOverridden = `-- name: CoordinatorCardMarkOverridden :one
+UPDATE coordinator_action_card
+SET status = 'overridden',
+	decided_by = $1::text,
+	decided_at = now(),
+	decision_note = $2::text,
+	updated_at = now()
+WHERE id = $3::bigint AND status = 'auto_executed'
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
+	dedupe_key, state_digest, task_key, part_key,
+	title, summary, rationale, proposed_action, foil,
+	status, decided_by, decided_at, decision_note, expires_at,
+	created_at, updated_at
+`
+
+type CoordinatorCardMarkOverriddenParams struct {
+	DecidedBy    string `json:"decided_by"`
+	DecisionNote string `json:"decision_note"`
+	ID           int64  `json:"id"`
+}
+
+func (q *Queries) CoordinatorCardMarkOverridden(ctx context.Context, arg CoordinatorCardMarkOverriddenParams) (CoordinatorActionCard, error) {
+	row := q.db.QueryRow(ctx, coordinatorCardMarkOverridden, arg.DecidedBy, arg.DecisionNote, arg.ID)
+	var i CoordinatorActionCard
+	err := row.Scan(
+		&i.ID,
+		&i.TurnID,
+		&i.Kind,
+		&i.Priority,
+		&i.RiskLevel,
+		&i.Confidentiality,
+		&i.DedupeKey,
+		&i.StateDigest,
+		&i.TaskKey,
+		&i.PartKey,
+		&i.Title,
+		&i.Summary,
+		&i.Rationale,
+		&i.ProposedAction,
+		&i.Foil,
+		&i.Status,
+		&i.DecidedBy,
+		&i.DecidedAt,
+		&i.DecisionNote,
+		&i.ExpiresAt,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const coordinatorCardSetDecisionNote = `-- name: CoordinatorCardSetDecisionNote :one
+UPDATE coordinator_action_card
+SET decision_note = $1::text,
+	updated_at = now()
+WHERE id = $2::bigint AND status = 'pending'
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
+	dedupe_key, state_digest, task_key, part_key,
+	title, summary, rationale, proposed_action, foil,
+	status, decided_by, decided_at, decision_note, expires_at,
+	created_at, updated_at
+`
+
+type CoordinatorCardSetDecisionNoteParams struct {
+	DecisionNote string `json:"decision_note"`
+	ID           int64  `json:"id"`
+}
+
+func (q *Queries) CoordinatorCardSetDecisionNote(ctx context.Context, arg CoordinatorCardSetDecisionNoteParams) (CoordinatorActionCard, error) {
+	row := q.db.QueryRow(ctx, coordinatorCardSetDecisionNote, arg.DecisionNote, arg.ID)
 	var i CoordinatorActionCard
 	err := row.Scan(
 		&i.ID,

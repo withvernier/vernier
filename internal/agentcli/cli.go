@@ -93,7 +93,7 @@ type CLI struct {
 	Discover DiscoverCmd `cmd:"" help:"Зафиксировать находку вне write-scope как новое предложение со ссылкой на исходный запуск."`
 	Progress ProgressCmd `cmd:"" help:"Отправить сообщение о ходе работы или ответ в ветку."`
 	Ask      AskCmd      `cmd:"" help:"Задать вопрос с вариантами выбора."`
-	Critical CriticalCmd `cmd:"" help:"Запросить решение L3 по критичному изменению."`
+	Critical CriticalCmd `cmd:"" help:"Запросить решение A3 по критичному изменению."`
 	Plan     PlanCmd     `cmd:"" passthrough:"" help:"Предложить или заменить план задачи."`
 	Start    StartCmd    `cmd:"" help:"Начать выполнение части плана."`
 	Stop     StopCmd     `cmd:"" help:"Остановить активный запуск части плана."`
@@ -125,7 +125,7 @@ type CLI struct {
 	RAG        RAGCmd        `cmd:"" name:"rag" passthrough:"" help:"Read-only поиск и чтение локальной базы знаний RAG (sources, search, read)."`
 	Research   ResearchCmd   `cmd:"" name:"research" passthrough:"" help:"Read-only поиск и чтение научных статей arXiv/OpenAlex с IFC-санитизацией и кэшем PG17 (search, fetch)."`
 	Friction    FrictionCmd    `cmd:"" passthrough:"" help:"Отправить безоценочный отчёт о трении или просмотреть открытые отчёты (list)."`
-	MergeChecks MergeChecksCmd `cmd:"" name:"merge-checks" passthrough:"" help:"Read-only список зарегистрированных имён проверок L4 (list)."`
+	MergeChecks MergeChecksCmd `cmd:"" name:"merge-checks" passthrough:"" help:"Read-only список зарегистрированных имён проверок A4 (list)."`
 	MergeSync   MergeSyncCmd   `cmd:"" name:"merge-sync" help:"Безопасно влить целевую ветку в текущий Git worktree."`
 }
 

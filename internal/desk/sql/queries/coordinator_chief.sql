@@ -228,6 +228,45 @@ RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
 	status, decided_by, decided_at, decision_note, expires_at,
 	created_at, updated_at;
 
+-- name: CoordinatorCardMarkAutoExecuted :one
+UPDATE coordinator_action_card
+SET status = 'auto_executed',
+	decided_by = sqlc.arg(decided_by)::text,
+	decided_at = now(),
+	decision_note = sqlc.arg(decision_note)::text,
+	updated_at = now()
+WHERE id = sqlc.arg(id)::bigint AND status = 'pending'
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
+	dedupe_key, state_digest, task_key, part_key,
+	title, summary, rationale, proposed_action, foil,
+	status, decided_by, decided_at, decision_note, expires_at,
+	created_at, updated_at;
+
+-- name: CoordinatorCardSetDecisionNote :one
+UPDATE coordinator_action_card
+SET decision_note = sqlc.arg(decision_note)::text,
+	updated_at = now()
+WHERE id = sqlc.arg(id)::bigint AND status = 'pending'
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
+	dedupe_key, state_digest, task_key, part_key,
+	title, summary, rationale, proposed_action, foil,
+	status, decided_by, decided_at, decision_note, expires_at,
+	created_at, updated_at;
+
+-- name: CoordinatorCardMarkOverridden :one
+UPDATE coordinator_action_card
+SET status = 'overridden',
+	decided_by = sqlc.arg(decided_by)::text,
+	decided_at = now(),
+	decision_note = sqlc.arg(decision_note)::text,
+	updated_at = now()
+WHERE id = sqlc.arg(id)::bigint AND status = 'auto_executed'
+RETURNING id, turn_id, kind, priority, risk_level, confidentiality,
+	dedupe_key, state_digest, task_key, part_key,
+	title, summary, rationale, proposed_action, foil,
+	status, decided_by, decided_at, decision_note, expires_at,
+	created_at, updated_at;
+
 -- name: CoordinatorCardExpireStale :exec
 UPDATE coordinator_action_card
 SET status = 'expired',

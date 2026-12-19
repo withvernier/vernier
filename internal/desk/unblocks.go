@@ -115,7 +115,7 @@ func computeUnblocks(data json.RawMessage) map[string]DecisionUnblocks {
 		switch {
 		case l.Critical != nil:
 			if l.Critical.Allowed && l.Critical.Verdict == "" {
-				reason := fmt.Sprintf("Согласование L3 для %s снимает последнее препятствие", l.Critical.Part)
+				reason := fmt.Sprintf("Согласование A3 для %s снимает последнее препятствие", l.Critical.Part)
 				out[key] = index.approval(index.tasks[l.Task], key, "Подтвердить", reason)
 			}
 		case len(l.Options) > 0 && l.Answer == "":
