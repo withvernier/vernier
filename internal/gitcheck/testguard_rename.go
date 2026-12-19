@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +49,28 @@ func isCleanTestRename(beforeFn, afterFn testFuncSummary) bool {
 	return beforeFn.bodyHash == afterFn.bodyHash &&
 		afterFn.assertions >= beforeFn.assertions &&
 		len(afterFn.skipLines) <= len(beforeFn.skipLines)
+}
+
+func isCleanCrossPackageGoMove(beforeRef, afterRef fileTestRef) bool {
+	if beforeRef.lang != langGo || afterRef.lang != langGo {
+		return false
+	}
+	if !isGoTestName(beforeRef.fn.name) || beforeRef.fn.name != afterRef.fn.name {
+		return false
+	}
+	if path.Dir(filepath.ToSlash(beforeRef.file)) == path.Dir(filepath.ToSlash(afterRef.file)) {
+		return false
+	}
+	if beforeRef.fn.bodyHash == "" || afterRef.fn.bodyHash == "" {
+		return false
+	}
+	if afterRef.fn.assertions < beforeRef.fn.assertions {
+		return false
+	}
+	if len(afterRef.fn.skipLines) > len(beforeRef.fn.skipLines) {
+		return false
+	}
+	return afterRef.fn.assertions > 0 || beforeRef.fn.bodyHash == afterRef.fn.bodyHash
 }
 
 func compareAnalyzedTestFiles(files []analyzedTestFile) []TestWeakeningFinding {
@@ -142,7 +166,7 @@ func matchCrossFileRenames(files []analyzedTestFile, beforeMatched, afterMatched
 	sortFileTestRefs(deleted)
 	sortFileTestRefs(added)
 
-	matchPass := func(requireSameName bool) {
+	matchPass := func(matches func(beforeRef, afterRef fileTestRef) bool) {
 		for _, d := range deleted {
 			dKey := fileFuncKey{file: d.file, name: d.fn.name}
 			if beforeMatched[dKey] {
@@ -153,24 +177,25 @@ func matchCrossFileRenames(files []analyzedTestFile, beforeMatched, afterMatched
 				if afterMatched[aKey] {
 					continue
 				}
-				if !sameTestLangFamily(d.lang, a.lang) {
+				if !matches(d, a) {
 					continue
 				}
-				if requireSameName && d.fn.name != a.fn.name {
-					continue
-				}
-				if isCleanTestRename(d.fn, a.fn) {
-					beforeMatched[dKey] = true
-					afterMatched[aKey] = true
-					break
-				}
+				beforeMatched[dKey] = true
+				afterMatched[aKey] = true
+				break
 			}
 		}
 	}
 
-	// Prefer exact function-name matches across files first (e.g. git mv), then body-only renames.
-	matchPass(true)
-	matchPass(false)
+	// Prefer exact function-name + bodyHash matches across files first (e.g. git mv),
+	// then body-only renames, then clean cross-package Go moves with package/symbol renames.
+	matchPass(func(d, a fileTestRef) bool {
+		return sameTestLangFamily(d.lang, a.lang) && d.fn.name == a.fn.name && isCleanTestRename(d.fn, a.fn)
+	})
+	matchPass(func(d, a fileTestRef) bool {
+		return sameTestLangFamily(d.lang, a.lang) && isCleanTestRename(d.fn, a.fn)
+	})
+	matchPass(isCleanCrossPackageGoMove)
 }
 
 func collectUnmatchedFindings(files []analyzedTestFile, beforeMatched, afterMatched map[fileFuncKey]bool) []TestWeakeningFinding {
