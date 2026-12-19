@@ -1,6 +1,8 @@
 package eval
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 )
@@ -299,5 +301,104 @@ func TestLog(t *testing.T) {
 				t.Fatalf("base=%+v head=%+v verdict=%s passed=%t", report.BaseRun, report.HeadRun, report.Verdict, report.Passed)
 			}
 		})
+	}
+}
+
+func TestGoRegressionRequiresFailingSubtestsOnHead(t *testing.T) {
+	repo := newGoFixtureRepo(t)
+	repo.write("calc/calc_test.go", `package calc
+
+import (
+	"strconv"
+	"testing"
+)
+
+func TestAbs(t *testing.T) {
+	t.Run("numbers", func(t *testing.T) {
+		for _, n := range Samples {
+			t.Run(strconv.Itoa(n), func(t *testing.T) {
+				if Abs(n) < 0 { t.Error("negative result") }
+			})
+		}
+	})
+}
+
+func TestMixed(t *testing.T) {
+	t.Run("setup", func(t *testing.T) {
+		if Abs(-1) < 0 { t.Skip("not ready") }
+	})
+	t.Run("value", func(t *testing.T) {
+		if Abs(-1) < 0 { t.Error("negative result") }
+	})
+}
+`)
+	const samples = "package calc\nvar Samples = []int{0,-1,-2}\n"
+	repo.write("calc/calc.go", samples+"func Abs(n int) int { return n }\n")
+	base, _ := repo.commitAll("two failing cases")
+	repo.write("calc/calc.go", "package calc\nvar Samples = []int{0,-1}\nfunc Abs(n int) int { if n == -1 { return 1 }; return n }\n")
+	missing, _ := repo.commitAll("fix one case and drop the other")
+	repo.write("calc/calc.go", samples+"func Abs(n int) int { if n < 0 { return -n }; return n }\n")
+	fixed, _ := repo.commitAll("fix both cases")
+	for _, tc := range []struct {
+		name, test, head string
+		want             RegressionVerdict
+	}{
+		{"missing nested case", "TestAbs", missing, VerdictHeadTestNotFound},
+		{"missing exact case", "TestAbs/numbers/-2", missing, VerdictHeadTestNotFound},
+		{"mixed skip and failure", "TestMixed", fixed, VerdictBaseTestSkipped},
+		{"all failures fixed", "TestAbs", fixed, VerdictConfirmed},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			report, err := EvaluateRegression(t.Context(), RegressionRequest{
+				RepoDir: repo.dir, BaseRef: base, HeadRef: tc.head, Package: "./calc", Test: tc.test,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if report.Verdict != tc.want || report.Passed != (tc.want == VerdictConfirmed) || !report.BaseRun.TestFailed {
+				t.Fatalf("want %s, got %+v", tc.want, report)
+			}
+			if tc.test == "TestAbs" && tc.head == missing && !strings.Contains(report.FailureReason, "TestAbs/numbers/-2") {
+				t.Fatalf("missing subtest not identified: %s", report.FailureReason)
+			}
+			if report.Passed {
+				assertSubtestEvidenceRoundTrip(t, report)
+			}
+		})
+	}
+}
+
+func assertSubtestEvidenceRoundTrip(t *testing.T, report RegressionReport) {
+	t.Helper()
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved RegressionReport
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	if saved.BaseRun.SubtestSHA256 == "" || saved.BaseRun.SubtestSHA256 != saved.HeadRun.SubtestSHA256 || ValidateRegressionEvidence(saved) != nil {
+		t.Fatal("lost matching subtests after JSON round trip")
+	}
+	saved.HeadRun.SubtestSHA256 = ""
+	if ComputeRegressionEvidenceSHA256(saved) == report.EvidenceSHA256 {
+		t.Fatal("subtest evidence was not bound to the report")
+	}
+	saved.EvidenceSHA256 = ComputeRegressionEvidenceSHA256(saved)
+	saved.ScenarioReport = FormatScenarioReport(saved)
+	if ValidateRegressionEvidence(saved) == nil {
+		t.Fatal("accepted confirmed report without matching subtests")
+	}
+}
+
+func TestGoRegressionRequiresCompleteParentEvent(t *testing.T) {
+	// A partial stream might omit later failing cases.
+	stream := `{"Action":"run","Test":"TestAbs"}
+{"Action":"fail","Test":"TestAbs/first"}
+`
+	got := parseGoTestRun([]byte(stream), "", "go test", "TestAbs", 1, 0, false, nil)
+	if got.Outcome != OutcomeSetupFailed {
+		t.Fatalf("incomplete test: %+v", got)
 	}
 }
