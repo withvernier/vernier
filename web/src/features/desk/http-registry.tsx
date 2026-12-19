@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ChevronRight, RefreshCw, Search } from "lucide-react";
 import { deskFetch } from "@/api/mutator";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 
 type Source = {
   file: string;
@@ -185,6 +186,7 @@ export function HTTPResults({
 
 export function HTTPRegistryPanel() {
   const [query, setQuery] = useState("");
+  const scrollRef = useScrollFadeCallback<HTMLElement>("y", { fadeSize: 24 });
   const {
     data: report,
     isError: error,
@@ -200,6 +202,7 @@ export function HTTPRegistryPanel() {
   });
   return (
     <section
+      ref={scrollRef}
       aria-label="Реестр HTTP"
       className="min-h-0 flex-1 overflow-y-auto px-3 pb-4 text-xs text-foreground sm:px-6"
     >

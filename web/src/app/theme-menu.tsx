@@ -11,6 +11,7 @@ import {
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { type MessageKey, useT } from "@/lib/i18n";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   DARK_THEME_PRESETS,
   LIGHT_THEME_PRESETS,
@@ -203,16 +204,18 @@ export function ThemeMenu({
           }
         />
       </Tooltip>
-      <MenuContent
-        align="end"
-        className="w-[252px] max-h-[min(75vh,480px)] overflow-y-auto overscroll-contain"
-      >
-        <ThemeMenuBody
-          preference={preference}
-          activePreset={activePreset}
-          systemPreset={systemPreset}
-          onSelect={onSelect}
-        />
+      <MenuContent align="end" className="w-[252px]">
+        <ScrollFade
+          fadeSize={16}
+          className="max-h-[min(75vh,480px)] overflow-y-auto overscroll-contain"
+        >
+          <ThemeMenuBody
+            preference={preference}
+            activePreset={activePreset}
+            systemPreset={systemPreset}
+            onSelect={onSelect}
+          />
+        </ScrollFade>
       </MenuContent>
     </Menu>
   );

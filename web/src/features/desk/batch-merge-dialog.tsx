@@ -22,6 +22,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   buildMergeBatchPayload,
   type CompatibleMergeBatch,
@@ -55,7 +56,8 @@ export function BatchMergeCandidateList({ batch }: { batch: CompatibleMergeBatch
         </div>
       )}
 
-      <div
+      <ScrollFade
+        fadeSize={18}
         data-batch-merge-candidates="true"
         className="max-h-[260px] divide-y divide-border-subtle overflow-y-auto rounded-xl border border-border-subtle bg-surface-subtle/35"
       >
@@ -87,7 +89,7 @@ export function BatchMergeCandidateList({ batch }: { batch: CompatibleMergeBatch
             </span>
           </div>
         ))}
-      </div>
+      </ScrollFade>
 
       {batch.excluded.length > 0 && <BatchMergeExcludedList excluded={batch.excluded} />}
     </div>
@@ -175,7 +177,10 @@ export function BatchMergeResultList({ result }: { result: MergeBatchResponse })
         </div>
       </div>
 
-      <div className="max-h-[260px] divide-y divide-border-subtle overflow-y-auto rounded-xl border border-border-subtle bg-surface">
+      <ScrollFade
+        fadeSize={18}
+        className="max-h-[260px] divide-y divide-border-subtle overflow-y-auto rounded-xl border border-border-subtle bg-surface"
+      >
         {items.map((item) => (
           <div
             key={`${item.source}:${item.sha}`}
@@ -215,7 +220,7 @@ export function BatchMergeResultList({ result }: { result: MergeBatchResponse })
             )}
           </div>
         ))}
-      </div>
+      </ScrollFade>
     </div>
   );
 }

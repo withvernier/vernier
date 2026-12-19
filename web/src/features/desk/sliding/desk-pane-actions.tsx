@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { StickyReplyComposer } from "@/features/inbox/thread-stream";
 import { cn } from "@/lib/cn";
 import { computeEntityProgress } from "@/lib/stream-items";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 import type { DeskPaneProps } from "./pane-props";
@@ -125,7 +126,10 @@ function renderRemarksDrawer({ props, state, pane, sheetEntity, sheetRemarks }:
             </button>
           </div>
         </div>
-        <div className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5">
+        <ScrollFade
+          fadeSize={16}
+          className="max-h-44 space-y-1.5 overflow-y-auto pr-0.5"
+        >
           {sheetRemarks.map((rm) => (
             <DeskRemarkItemRow
               key={rm.id}
@@ -148,7 +152,7 @@ function renderRemarksDrawer({ props, state, pane, sheetEntity, sheetRemarks }:
               onUpdate={(v) => updateRemark(sheetEntity.code, rm.id, v)}
             />
           ))}
-        </div>
+        </ScrollFade>
       </div>
     </motion.div>
   );

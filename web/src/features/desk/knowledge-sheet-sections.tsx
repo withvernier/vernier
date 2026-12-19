@@ -226,6 +226,7 @@ export function KnowledgeCatalogTab({
       </div>
 
       <ScrollFade
+        fadeSize={24}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto no-scrollbar space-y-5",
           isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5",
@@ -454,6 +455,7 @@ export function KnowledgeSearchTab({
       )}
 
       <ScrollFade
+        fadeSize={24}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto space-y-2",
           isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5",
@@ -567,6 +569,7 @@ export function KnowledgeZonesTab({
       </div>
 
       <ScrollFade
+        fadeSize={24}
         className={cn(
           "min-h-0 flex-1 overflow-y-auto space-y-2",
           isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5",
