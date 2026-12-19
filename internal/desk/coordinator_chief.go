@@ -14,6 +14,7 @@ import (
 	"github.com/tmaxmax/go-sse"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 )
 
@@ -25,14 +26,14 @@ type deskChiefEngine struct {
 	turnMu       sync.Mutex
 	executor     coordinator.ChiefExecutor
 	coalescer    *coordinator.EventCoalescer
-	stream       *chiefTurnStreamHub
+	stream       *coord.ChiefTurnStreamHub
 	lastIntakeID int64
 	started      bool
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
 }
 
-func (e *deskChiefEngine) streamHub() *chiefTurnStreamHub {
+func (e *deskChiefEngine) streamHub() *coord.ChiefTurnStreamHub {
 	e.mu.RLock()
 	hub := e.stream
 	e.mu.RUnlock()
@@ -42,7 +43,7 @@ func (e *deskChiefEngine) streamHub() *chiefTurnStreamHub {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.stream == nil {
-		e.stream = newChiefTurnStreamHub()
+		e.stream = coord.NewChiefTurnStreamHub()
 	}
 	return e.stream
 }
