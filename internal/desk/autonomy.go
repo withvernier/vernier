@@ -2,8 +2,6 @@ package desk
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +14,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/riskpath"
 	"vernier/internal/gitcheck"
@@ -27,8 +26,8 @@ const (
 	AutonomyModeSemiAuto       = "semi_auto"
 	AutonomyModeGreenAutopilot = "green_autopilot"
 	AutonomyActorSystem        = "system:green_autopilot"
-	AutonomyAuditSampleReason  = "Выборочный аудит (анти-дрейф)"
-	AutonomyMaxAutoLOC         = 350
+	AutonomyAuditSampleReason  = coord.AutonomyAuditSampleReason
+	AutonomyMaxAutoLOC         = coord.AutonomyMaxAutoLOC
 	AutonomyAuditSampleDefault = 10
 	AutonomyAuditSampleMax     = 50
 	AutonomyVetoSecondsDefault = 15
@@ -134,15 +133,10 @@ func IsProtectedPerimeterPath(raw string) bool {
 }
 
 func AutonomyAuditBucket(taskID string, planVersion int) int {
-	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%d", strings.TrimSpace(taskID), planVersion)))
-	return int(binary.BigEndian.Uint32(sum[:4]) % 100)
+	return coord.AutonomyAuditBucket(taskID, planVersion)
 }
 func ShouldAutonomyAuditSample(taskID string, planVersion, auditSamplePct, diffLOC int) (bool, int, string) {
-	b := AutonomyAuditBucket(taskID, planVersion)
-	if diffLOC > AutonomyMaxAutoLOC || (auditSamplePct > 0 && b < auditSamplePct) {
-		return true, b, AutonomyAuditSampleReason
-	}
-	return false, b, ""
+	return coord.ShouldAutonomyAuditSample(taskID, planVersion, auditSamplePct, diffLOC)
 }
 
 func (a *App) autonomyEngine() *deskAutonomy {
