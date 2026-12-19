@@ -5,36 +5,70 @@
 Команда `evaluate` выполняет read-only проверки коммита в чистом detached Git worktree, гарантируя воспроизводимость:
 
 ```text
-vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-scenario "<EXACT_CHECK>"] -cmd "<cmd>" [-cmd ...]
-vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -test TEST [-scenario "<EXACT_CHECK>"]
+vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-scenario "<EXACT_CHECK>"] -cmd "<cmd>" [-cmd ...]
+vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -test TEST [-runner go|bun|junit] [-cmd "<cmd>"] [-scenario "<EXACT_CHECK>"]
 ```
 
-При вызове из привязанного worktree с активным запуском на `HEAD` успешный прогон (`passed: true`, `dirty_after_eval: false`) автоматически отправляет `POST /api/check-outcome` (`source=evaluate`, `sha`, `tree_sha`, `checks`) в `vrn-desk`.
+При вызове из привязанного worktree с активным запуском на `HEAD` успешный прогон (`passed: true`, `dirty_after_eval: false`; в регрессионном режиме также `verdict: "confirmed"`) автоматически отправляет `POST /api/check-outcome` (`source=evaluate`, `sha`, `tree_sha`, `checks`) в `vrn-desk`.
 
 Ключевые поля JSON-отчёта `evaluate`:
-- `commit_sha` и `tree_sha` — полные SHA проверяемого коммита и его Git-дерева;
-- `dirty_after_eval` и `dirty_files` — проверка отсутствия побочных правок во время прогона (`dirty_after_eval: true` проваливает проверку);
-- `evidence_sha256` — криптографический дайджест отчёта `evaluate`;
-- `outcome_recorded` — `true`, если `vrn-desk` зафиксировал прогон для текущего `run` и `tree_sha`;
-- `scenario_evidence` — готовый объект `openspec.ScenarioEvidence` (при переданном `-scenario`), содержащий точный `sha`, `tree_sha` и верифицированный формат `report`:
-  `eval=passed commit=<sha> tree=<tree_sha> dirty=false checks=<N> evidence_sha256=<hash>`.
+- `commit_sha` и `tree_sha` (или `base`/`head` в регрессии) - полные SHA проверяемого коммита и его Git-дерева;
+- `dirty_after_eval` и `dirty_files` - проверка отсутствия побочных правок во время прогона (`dirty_after_eval: true` проваливает проверку);
+- `bootstrap` - применённый профиль подготовки зависимостей из `.vernier/policy.yaml` (`copy-node-modules`, `copy-web-node-modules`, `none`);
+- `facts` - безопасные наблюдения о запуске (`commands` из allowlist инструментов и `environment` только из имён известных переменных, без значений и сырых аргументов);
+- `baseline_compare` (при `-compare-base`) - сравнение кода возврата команды на `BASE` и `HEAD` (`base_sha`, `base_exit_code`, `head_exit_code`, `preexisting_base_failure`, `cached`); провал на `BASE` не отменяет провал `HEAD`;
+- `evidence_sha256` - криптографический дайджест отчёта `evaluate` (связанный с `bootstrap` и `facts_v1`);
+- `outcome_recorded` - `true`, если `vrn-desk` зафиксировал прогон для текущего `run` и `tree_sha`;
+- `scenario_evidence` - готовый объект `openspec.ScenarioEvidence` (при переданном `-scenario`), содержащий точный `sha`, `tree_sha` и верифицированный формат `report`:
+  - для обычного прогона: `eval=passed commit=<sha> tree=<tree_sha> dirty=false checks=<N> evidence_sha256=<hash> facts_v1=<cmds>:<env>:<payload_sha256>`;
+  - для регрессии BASE vs HEAD: `regression=confirmed test=<test_id> test_sha256=<hash> base=<base_sha>(tree:<base_tree>,assertion_failed) head=<head_sha>(tree:<head_tree>,passed) overlay=<bool> evidence_sha256=<hash> facts_v1=<cmds>:<env>:<payload_sha256>`.
 
-> **Важно**: корневой JSON-вывод `evaluate` — это **не** формат `submit -evidence`. Для `submit -evidence` нужно извлечь поле `.scenario_evidence` каждого прогона в JSON-массив.
+> **Важно**: корневой JSON-вывод `evaluate` - это **не** формат `submit -evidence`. Для `submit -evidence` нужно извлечь поле `.scenario_evidence` каждого прогона в JSON-массив.
+
+### Сравнение BASE и HEAD (`-compare-base` и регрессия `go` / `bun` / `junit`)
+
+1. **Обычное сравнение команд (`-compare-base`)**:
+   ```sh
+   vrn agent evaluate -ref HEAD -compare-base -base main -cmd "bun test ./web/test/stream-contracts.test.ts"
+   ```
+   Возвращает `baseline_compare` с `base_exit_code`, `head_exit_code` и `preexisting_base_failure` (с TTL-кэшем по `(repo, base_sha, cmd)`), но не превращает упавший `HEAD` в `passed: true`.
+
+2. **Регрессия одного именованного теста (Go, Bun, JUnit XML)**:
+   ```sh
+   # Go (по умолчанию, без -cmd):
+   vrn agent evaluate -base "$BASE" -ref HEAD -pkg ./internal/calc -test TestRegressionCase -scenario "<EXACT_CHECK>"
+
+   # Bun (TS/JS, без -cmd; -pkg - путь к файлу теста, -test - группы describe и имя кейса через пробел):
+   vrn agent evaluate -runner bun -base "$BASE" -ref HEAD -pkg src/value.test.ts -test "group value (1)" -scenario "<EXACT_CHECK>"
+
+   # JUnit XML (ровно одна -cmd; получает VRN_TEST_FILE, VRN_TEST_NAME, VRN_JUNIT_XML):
+   vrn agent evaluate -runner junit -base "$BASE" -ref HEAD -pkg src/test/ValueTest.java -test "ValueTest#value" \
+     -cmd './gradlew test --tests "$VRN_TEST_NAME" && cp build/test-results/test/TEST-ValueTest.xml "$VRN_JUNIT_XML"' \
+     -scenario "<EXACT_CHECK>"
+   ```
+   - `HEAD` и `BASE` запускаются в двух чистых detached worktree; выбранный тестовый файл (или `*_test.go` + `testdata/` для Go) из `HEAD` накладывается на `BASE` (`test_overlay_applied: true`), остальной код `BASE` не меняется.
+   - Для `bun` отклоняются тесты с `.failing(` и кейсы с `assertions="0"`. Для `junit` команда обязана записать один валидный JUnit XML в `$VRN_JUNIT_XML` и сохранить код возврата (`0` на проход, `1` на ошибку утверждения).
+   - **Границы подтверждения**: вердикт `confirmed` (`passed: true`) выдаётся **только** при чистых деревьях (`dirty_after_eval: false`), точном совпадении одного выполненного теста (без лишних непропущенных кейсов и дубликатов), `assertion_failed` (код `1` + распознанный `<failure type="AssertionError|java.lang.AssertionError|org.opentest4j.AssertionFailedError|junit.framework.AssertionFailedError">` или assertion failure Go) на `BASE` и `passed` (код `0`) на `HEAD`. Два успеха дают `both_passed`; пропуск (`test_skipped`), ошибка сборки (`build_failed`), паника (`base_panic`), таймаут (`timeout`), сбой XML/подготовки (`base_setup_failed`) или правка дерева (`dirty_after_eval`) не подтверждают исправление.
+
+### Наблюдения (`facts_v1`) и подготовка зависимостей (`worktree.bootstrap_cmd`)
+
+- **Наблюдения отдельно от вердикта**: `facts` фиксирует только разрешённые имена инструментов (`go`, `bun`, `node`, `npm`, `pnpm`, `yarn`, `deno`, `java`, `gradle`, `gradlew`, `mvn`, `mvnw`, `python`, `python3`, `pytest`, `cargo`, `make`, `sh`, `bash`, иначе `shell`) и имена переменных из allowlist (`DATABASE_URL`, `PGHOST`, `PGPORT`, `PGDATABASE`, `REDIS_URL`, `DOCKER_HOST`, `MOCK_SERVER_URL`, `MOCK_MODE`) без значений, сырых аргументов и вывода. При сдаче Desk проверяет целостность `facts_v1` и привязку `sha256:<evidence_sha256>` к зарегистрированному прогону для этого `run`, `commit_sha` и `tree_sha`; старые отчёты без `facts_v1` сохраняют обратную совместимость. **Наличие имени переменной окружения не подтверждает обращения к сервису и не меняет вердикт.**
+- **Профили подготовки в `.vernier/policy.yaml`**: `worktree.bootstrap_cmd` принимает только имена встроенных профилей (`copy-node-modules`, `copy-web-node-modules`, `none`) и никогда не выполняет произвольную shell-команду из проверяемого коммита. Для регрессии берётся политика `BASE` (обе копии `BASE` и `HEAD` получают изолированные копии `node_modules` в пределах `-timeout`, с очисткой внешних симлинков и удалением копии до проверки `dirty_after_eval`); для обычного прогона берётся зафиксированный `HEAD` основной рабочей копии (при отсутствии настройки сохраняется прежний read-only симлинк `web/node_modules`, а для `bun`-регрессии - fallback на `copy-web-node-modules` при наличии `web/` и `web/node_modules`). Неизвестный профиль, занятый каталог назначения или прерывание останавливают проверку без подтверждения регрессии и без изменения исходного дерева.
 
 ## Схема `openspec.ScenarioEvidence` и сборка `-evidence`
 
-> **Критично**: **никогда не сдавай задачу с `-check` без `-evidence`** — иначе часть повиснет в состоянии `checks_due`. Для кодовых частей со статусом `"passed"` поля `sha`, `tree_sha`, `test` и верифицированный `report` из `evaluate` **обязательны** (сервер и CLI проверяют совпадение `sha`, `tree_sha`, `evidence_sha256` и наличие зафиксированного `check-outcome`).
+> **Критично**: **никогда не сдавай задачу с `-check` без `-evidence`** - иначе часть повиснет в состоянии `checks_due`. Для кодовых частей со статусом `"passed"` поля `sha`, `tree_sha`, `test` и верифицированный `report` из `evaluate` **обязательны** (сервер и CLI проверяют совпадение `sha`, `tree_sha`, `evidence_sha256`, целостность `facts_v1` и наличие зафиксированного `check-outcome`).
 
 Формат `-evidence FILE.json` (или `-evidence -` из stdin; UTF-8 до 64 КиБ; нельзя одновременно читать `-body -` и `-evidence -` из stdin): JSON-массив `[]ScenarioEvidence` или обёртка `{"evidence": [...]}`.
 
 Поля `openspec.ScenarioEvidence`:
-- `"scenario"` (string, обязательное, уникальное, ≤200 символов) — **точное** имя сценария из `-check` плана;
-- `"required"` (bool) — обязательность проверки (сверяется с планом);
-- `"status"` (string, обязательное) — `"passed"`, `"failed"`, `"skipped"` или `"missing"`;
-- `"test"` (string) — фактически выполненная команда теста (обязателен при `"status": "passed"`; декларативный `c4_test` не засчитывается);
-- `"sha"` (string) — полный 40-символьный SHA коммита (обязателен для кодовой части при `"passed"`, совпадает с `-sha`);
-- `"tree_sha"` (string) — полный 40-символьный SHA Git-дерева коммита (обязателен для кодовой части при `"passed"`; берётся из `.scenario_evidence` команды `evaluate`);
-- `"report"` (string, ≤4000 символов) — верифицированный отчёт `eval=passed commit=... tree=... dirty=false checks=... evidence_sha256=...` из `.scenario_evidence`;
+- `"scenario"` (string, обязательное, уникальное, <=200 символов) - **точное** имя сценария из `-check` плана;
+- `"required"` (bool) - обязательность проверки (сверяется с планом);
+- `"status"` (string, обязательное) - `"passed"`, `"failed"`, `"skipped"` или `"missing"`;
+- `"test"` (string) - идентификатор выполненной проверки: для обычного `evaluate` безопасная сводка инструментов из `facts` (например, `"go"`, `"bun"`, без сырых аргументов), для регрессии - `test_id` (например, `"bun:src/value.test.ts#group value (1)"` или `"junit:src/test/ValueTest.java#ValueTest#value"`); обязателен при `"status": "passed"` (декларативный `c4_test` не засчитывается);
+- `"sha"` (string) - полный 40-символьный SHA коммита (обязателен для кодовой части при `"passed"`, совпадает с `-sha`);
+- `"tree_sha"` (string) - полный 40-символьный SHA Git-дерева коммита (обязателен для кодовой части при `"passed"`; берётся из `.scenario_evidence` команды `evaluate`);
+- `"report"` (string, <=4000 символов) - верифицированный отчёт `eval=passed ...` или `regression=confirmed ...` из `.scenario_evidence`;
 - опциональные поля OpenSpec: `capability`, `requirement`, `requirement_version`, `c4_test`.
 
 Пример элемента `.scenario_evidence`, генерируемого `vrn agent evaluate -ref HEAD -scenario ...`:
@@ -44,10 +78,10 @@ vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -tes
   "scenario": "Точное имя сценария из -check плана",
   "required": true,
   "status": "passed",
-  "test": "<выполненная команда -cmd>",
+  "test": "go",
   "sha": "<40-символьный commit_sha>",
   "tree_sha": "<40-символьный tree_sha>",
-  "report": "eval=passed commit=<sha> tree=<tree_sha> dirty=false checks=1 evidence_sha256=<hash>"
+  "report": "eval=passed commit=<sha> tree=<tree_sha> dirty=false checks=1 evidence_sha256=<hash> facts_v1=go::<payload_sha256>"
 }
 ```
 

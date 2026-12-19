@@ -338,7 +338,7 @@ bin/vrn-agent wait -request 10 -timeout 2m
 | `plan ... -path dir/ -input VRN-M:R1 -check SCENARIO` | Версия плана с путями (каталоги строго с завершающим `/`; широкие каталоги возвращают неблокирующее предупреждение `warnings`), версионными входами и обязательными проверками |
 | `check VRN-N -rev N -check ID (-pass \| -fail)` | Запись исхода обязательной проверки с опциональным `-digest` |
 | `submit ... -evidence FILE.json\|-` | Передача доказательств проверки сценариев вместе с результатом части |
-| `evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] -cmd "<cmd>" [...]` / `evaluate -base BASE [-ref HEAD] -pkg PKG -test TEST [-scenario NAME]` | Изолированный read-only прогон проверок во временном detached worktree по точному `tree_sha` или добровольное двухверсионное сравнение одного Go-теста на базе и результате |
+| `evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-scenario NAME] -cmd "<cmd>" [...]` / `evaluate -base BASE [-ref HEAD] -pkg PKG -test TEST [-runner go\|bun\|junit] [-cmd "<cmd>"] [-scenario NAME]` | Изолированный read-only прогон проверок во временном detached worktree по точному `tree_sha` (с опциональным `-compare-base`) или добровольное двухверсионное сравнение одного именованного теста (Go, Bun или JUnit XML) на BASE и HEAD |
 | `consult VRN-N` и `handoff offer\|accept\|decline\|cancel` | Read-only консультация без прав записи и атомарная передача активного запуска |
 | `wave spawn\|status` | Монотонное Progent-сужение `allowed_paths` родительского запуска в попарно непересекающиеся worktree-воркеры (`--parent-run ID --workers JSON\|--workers-file PATH`) и мониторинг волны (`wave status <wave_id>`) с lineage-scoped IFC taint |
 | `merge-sync` | Безопасная синхронизация worktree после `request_sync` при конфликте 3-way слияния |
@@ -389,31 +389,86 @@ vrn agent discover \
 vrn agent evaluate -ref HEAD -timeout 2m \
   -cmd "go test ./internal/eval/..." \
   -cmd "vrn agent spec validate"
+
+# Сравнение кода возврата команды между BASE и HEAD без ослабления вердикта HEAD:
+vrn agent evaluate -ref HEAD -compare-base -base main -timeout 2m \
+  -cmd "bun test ./web/test/stream-contracts.test.ts"
 ```
 
-1. Резолвит `-ref` в точные `commit_sha` и `tree_sha` и разворачивает временный detached worktree вне рабочего каталога.
+1. Резолвит `-ref` в точные `commit_sha` и `tree_sha` и разворачивает изолированный detached worktree слот вне рабочего каталога.
 2. Последовательно выполняет все `-cmd` с ограничением `-timeout` и обрезкой вывода до последних 8 КиБ на команду.
 3. Проверяет инвариант неизменности дерева: если любая команда модифицировала или создала файлы в worktree, отчёт возвращает `passed: false`, `dirty_after_eval: true` и список `dirty_files`, а команда завершается ненулевым кодом.
-4. Вычисляет детерминированную контрольную сумму доказательства `evidence_sha256` и удаляет временный worktree.
+4. При `-compare-base` (опционально с `-base BASE`, несовместим с `-pkg`/`-test`/`-runner`) сравнивает код возврата команд между `BASE` и `HEAD` с TTL-кэшированием по `(repo, base_sha, cmd)` и заполняет `baseline_compare` (`base_sha`, `base_exit_code`, `head_exit_code`, `preexisting_base_failure`, `cached`). Провал на `BASE` не отменяет провал `HEAD`: при `passed: false` команда по-прежнему завершается ошибкой.
+5. Вычисляет детерминированную контрольную сумму доказательства `evidence_sha256` (связанную с `bootstrap` и `facts`), удаляет/освобождает временное дерево и при вызове из активного запуска с `passed: true`, `dirty_after_eval: false` регистрирует `check-outcome` (`outcome_recorded: true`).
 
-#### Регрессионный режим сравнения одного Go-теста на двух версиях
+#### Регрессионный режим сравнения одного теста на BASE и HEAD (Go, Bun, JUnit XML)
 
-Для подтверждения исправления дефекта доступен добровольный регрессионный режим `vrn agent evaluate` (обычный режим `-cmd` и формат `submit -evidence` сохраняют полную совместимость):
+Для подтверждения исправления дефекта доступен добровольный двухверсионный режим `vrn agent evaluate` (обычный режим `-cmd` и формат `submit -evidence` сохраняют полную совместимость). Режим поддерживает раннеры `-runner go` (по умолчанию), `-runner bun` и `-runner junit`:
 
 ```sh
+# 1. Go (режим по умолчанию, без -cmd):
 vrn agent evaluate \
-  -base <BASE_SHA> \
-  -ref HEAD \
-  -pkg ./internal/calc \
-  -test TestRegressionCase \
+  -base <BASE_SHA> -ref HEAD \
+  -pkg ./internal/calc -test TestRegressionCase \
+  -scenario "Точное имя сценария из -check плана"
+
+# 2. Bun (TS/JS, без -cmd; -pkg - путь к файлу теста, -test - имя с группами describe через пробел):
+vrn agent evaluate \
+  -runner bun -base <BASE_SHA> -ref HEAD \
+  -pkg src/value.test.ts -test "group value (1)" \
+  -scenario "Точное имя сценария из -check плана"
+
+# 3. JUnit XML (ровно одна команда -cmd; получает VRN_TEST_FILE, VRN_TEST_NAME и VRN_JUNIT_XML):
+vrn agent evaluate \
+  -runner junit -base <BASE_SHA> -ref HEAD \
+  -pkg src/test/ValueTest.java -test "ValueTest#value" \
+  -cmd './gradlew test --tests "$VRN_TEST_NAME" && cp build/test-results/test/TEST-ValueTest.xml "$VRN_JUNIT_XML"' \
   -scenario "Точное имя сценария из -check плана"
 ```
 
-1. Резолвит обе версии (`base` и `head`) в точные `commit_sha` и `tree_sha` и разворачивает два изолированных временных detached worktree, не затрагивая исходную рабочую копию и ссылки Git (включая случаи отмены и ошибок).
-2. Вычисляет детерминированный отпечаток теста `test_sha256` по пакету, имени теста и файлам `*_test.go` (включая `testdata/`) из `head`; если тест появился или изменился вместе с исправлением, синхронизирует те же тестовые файлы поверх базового worktree (`test_overlay_applied: true`), оставляя продакшен-код `base` неизменным.
-3. Запускает `go test -json -count=1 -v -run ^TestName$ <pkg>` на обеих версиях и проверяет read-only инвариант на обоих деревьях.
-4. Подтверждает исправление (`passed: true`, `verdict: "confirmed"`) **только** когда на `base` воспроизведена ошибка утверждения (`assertion_failed`), а на `head` тест прошёл (`passed`). Отсутствие теста (`test_not_found`), пропуск (`test_skipped`), ошибка сборки (`build_failed`), таймаут (`timeout`), два успешных прогона (`both_passed`), падение на результате (`head_failed`) и модификация дерева (`dirty_after_eval`) фиксируются различимой причиной и не дают доказательства исправления.
-5. Возвращает детерминированный `evidence_sha256`, краткую сводку `scenario_report` для поля `report` и (при указании `-scenario`) готовый объект `scenario_evidence` в формате `openspec.ScenarioEvidence`, который можно передать массивом в `vrn agent submit ... -evidence FILE.json`.
+Правила работы регрессионного режима по раннерам:
+
+1. Резолвит `BASE` и `HEAD` в точные `commit_sha` и `tree_sha` и разворачивает два изолированных временных detached worktree, не затрагивая исходную рабочую копию и ссылки Git (включая отмену и ошибки).
+2. Вычисляет детерминированный отпечаток `test_sha256` по раннеру, команде, пути/пакету, имени теста и хешу тестовых файлов из `HEAD`. При отличии от `BASE` накладывает ровно выбранный тестовый файл (или `*_test.go` + `testdata/` для Go) из `HEAD` поверх `BASE` (`test_overlay_applied: true`), оставляя остальной код `BASE` неизменным.
+3. Особенности раннеров:
+   - **`go`** (по умолчанию, без `-cmd`): запускает `go test -json -count=1 -v -run ^TestName$ <pkg>`.
+   - **`bun`** (без `-cmd`): `-pkg` должен соответствовать `*.(test|spec).(ts|tsx|js|jsx|cjs|mjs)`; выполняется `bun test "./$VRN_TEST_FILE" -t "$VRN_TEST_PATTERN" --reporter=junit --reporter-outfile "$VRN_JUNIT_XML"`. Тесты с `.failing(` отклоняются; для подтверждения требуется `assertions > 0` и точное совпадение `file` и полного имени теста (группы `describe` + имя кейса через пробел).
+   - **`junit`** (ровно одна команда `-cmd`): `-pkg` должен указывать на тестовый файл (каталоги `test/`, `tests/`, `integrationTest/`, файлы `*Test|Tests|IT.{java,kt,scala}` или `test_*.py`/`*_test.py`), а `-test` - селектор `ClassName#methodName` (например, `ValueTest#value` или `ValueTest#check()` у Gradle). Команда получает `VRN_TEST_FILE`, `VRN_TEST_NAME`, `VRN_JUNIT_XML`, обязана записать один валидный JUnit XML в `$VRN_JUNIT_XML` и сохранить код возврата (`0` при проходе, `1` при нарушении утверждения).
+4. **Границы доказательства BASE vs HEAD**: статус `confirmed` (`passed: true`) выдаётся **только** когда оба дерева чисты (`dirty_after_eval: false`), выполнен ровно один целевой тест (без лишних непропущенных тестов и дубликатов), на `BASE` зафиксирован код возврата `1` и распознанная ошибка утверждения (`assertion_failed`; в JUnit XML - `<failure type="...">` с одним из типов `AssertionError`, `java.lang.AssertionError`, `org.opentest4j.AssertionFailedError`, `junit.framework.AssertionFailedError`), а на `HEAD` - код `0` и `passed`.
+5. Недоказательные исходы классифицируются отдельно и не подтверждают исправление: два успеха (`both_passed`), отсутствие теста (`base_test_not_found`, `head_test_not_found`), пропуск (`base_test_skipped`, `head_test_skipped`), ошибка сборки (`base_build_failed`, `head_build_failed`), таймаут (`base_timeout`, `head_timeout`), падение на `HEAD` (`head_failed`), паника/ошибка рантайма (`base_panic`), сбой подготовки/XML (`base_setup_failed`) и модификация дерева (`dirty_after_eval`).
+6. Пример сводки `scenario_report` для подтверждённого сравнения BASE и HEAD (Bun):
+   ```text
+   regression=confirmed test=bun:src/value.test.ts#group value (1) test_sha256=<64-hex> base=<base_sha>(tree:<base_tree>,assertion_failed) head=<head_sha>(tree:<head_tree>,passed) overlay=true evidence_sha256=<64-hex> facts_v1=bun::<payload_sha256>
+   ```
+   При переданном `-scenario` в JSON-отчёте также формируется готовый объект `scenario_evidence` для передачи массивом в `vrn agent submit ... -evidence FILE.json`.
+
+#### Наблюдаемые условия запуска (`facts_v1`) и границы доказательства
+
+Evaluator фиксирует в поле `facts` (`RunFacts`) только безопасные метаданные запуска, отдельно от вердикта:
+
+- `commands`: только известные имена инструментов из allowlist (`go`, `bun`, `node`, `npm`, `pnpm`, `yarn`, `deno`, `java`, `gradle`, `gradlew`, `mvn`, `mvnw`, `python`, `python3`, `pytest`, `cargo`, `make`, `sh`, `bash`) либо обобщённое `shell`. Сырые аргументы команд и вывод процессов в наблюдения не попадают (для обычного `evaluate` поле `scenario_evidence.test` также содержит только сводку инструментов, без сырых аргументов).
+- `environment`: только имена присутствующих переменных среды из фиксированного списка (`DATABASE_URL`, `PGHOST`, `PGPORT`, `PGDATABASE`, `REDIS_URL`, `DOCKER_HOST`, `MOCK_SERVER_URL`, `MOCK_MODE`) без их значений.
+- Для успешных прогонов в конец `scenario_report` добавляется маркер `facts_v1=<commands>:<env_names>:<payload_sha256>`, а `evidence_sha256` криптографически связывает хеш отчёта и `facts_v1`.
+- При `vrn agent submit` сервер Desk проверяет целостность `facts_v1` и привязку `sha256:<evidence_sha256>` к зарегистрированному `check-outcome` именно для этого `run`, `commit_sha` и `tree_sha`. Старые доказательства без `facts_v1` принимаются по прежним правилам без вывода об условиях запуска.
+- **Граница доказательства**: наличие имени переменной окружения (например, `DATABASE_URL` или `MOCK_MODE`) не доказывает фактического обращения теста к внешнему сервису и не меняет вердикт проверки.
+
+#### Декларативная подготовка зависимостей (`worktree.bootstrap_cmd`)
+
+Для воспроизводимого запуска JS/TS-проверок в изолированных копиях используется декларативный профиль `worktree.bootstrap_cmd` в зафиксированной в Git политике `.vernier/policy.yaml` (произвольные команды оболочки из проверяемого коммита запрещены):
+
+```yaml
+version: 1
+worktree:
+  bootstrap_cmd: copy-web-node-modules
+```
+
+- Разрешённые значения профиля:
+  - `copy-node-modules` - копирует локальный `node_modules` из корня основного репозитория в корень каждой изолированной рабочей копии (на macOS через клон `/bin/cp -cRP`, на других ОС `-RP`) и удаляет симлинки, ведущие наружу за пределы копии;
+  - `copy-web-node-modules` - копирует локальный `web/node_modules` в `<worktree>/web/node_modules` каждой изолированной копии;
+  - `none` - отключает подготовку зависимостей;
+  - поле не задано - для обычного прогона сохраняется прежний read-only симлинк на общий `web/node_modules` (если есть `web/`), а для `bun`-регрессии автоматически применяется `copy-web-node-modules`, когда `web/` есть в обеих копиях и в основном репозитории существует `web/node_modules`.
+- Источник политики: для обычного `evaluate` читается зафиксированный `.vernier/policy.yaml` из `HEAD` основной рабочей копии, для проверки слияния - политика целевой ветки, а для двухверсионной регрессии - политика коммита `BASE` (обе копии `BASE` и `HEAD` готовятся по одному профилю, каждая получает собственный каталог зависимостей, который удаляется до проверки инварианта `dirty_after_eval`).
+- Выбранный профиль фиксируется в поле `bootstrap` отчёта и включается в `evidence_sha256`. Подготовка выполняется в пределах общего `-timeout`; при неизвестном профиле, некорректном YAML, занятом каталоге назначения, отсутствии исходных зависимостей или прерывании по таймауту проверка останавливается без подтверждения регрессии и без изменения исходного дерева.
 
 ### Контракт самокоррекции (`remediation`)
 
