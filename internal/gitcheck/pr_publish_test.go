@@ -2,6 +2,9 @@ package gitcheck
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
@@ -9,6 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"vernier/internal/runtimeconfig"
 )
 
 func runTestGit(t *testing.T, dir string, args ...string) string {
@@ -377,5 +383,84 @@ func TestPRPublishBuildPreviewDataAndSanitization(t *testing.T) {
 	cleaned := SanitizePRText("CTX: [VRN-441] ORD-168: fix bug\nGenerated with Vernier\nCo-Authored-By: Claude <bot@example.com>\nClean detail line")
 	if cleaned != "ORD-168: fix bug\nClean detail line" {
 		t.Fatalf("unexpected SanitizePRText output: %q", cleaned)
+	}
+}
+
+func setPRRuntimeConfig(t *testing.T, data string) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".vernier")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "runtime.yaml"), []byte(data), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPRRuntimeProfileAlignsPublishAndReview(t *testing.T) {
+	setPRRuntimeConfig(t, `integrations:
+  pr_timeout: 7s
+  pr_hosts:
+    code.example.invalid:8443:
+      provider: github
+      api_base: https://code.example.invalid:8443/enterprise/api/v3
+`)
+	const remoteURL = "https://code.example.invalid:8443/team/repo.git"
+	dir := t.TempDir()
+	runTestGit(t, dir, "init", "--template=", "-b", "main")
+	runTestGit(t, dir, "remote", "add", "origin", remoteURL)
+	publish, err := DetectPRRemote(t.Context(), Repository{Path: dir}, "origin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := runtimeconfig.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := ParsePRRemoteWithProfile(remoteURL, "gitlab", cfg.Integrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if publish.Provider != PRProviderGitHub || review.Provider != publish.Provider || review.Host != publish.Host ||
+		review.ProjectPath != publish.RepoPath || review.APIBaseURL != "https://code.example.invalid:8443/enterprise/api/v3" {
+		t.Fatalf("publication %+v and review %+v did not use the same host profile", publish, review)
+	}
+	if link := BuildCreatePRURL(publish, "feature", "main", "", ""); !strings.Contains(link, "/team/repo/compare/main...feature") {
+		t.Fatalf("expected GitHub publication URL, got %q", link)
+	}
+	client, err := NewPRProviderClient(review, "test-pat", PRProviderClientConfig{Timeout: cfg.Integrations.PRTimeout})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.httpClient.Timeout != 7*time.Second {
+		t.Fatalf("unexpected configured PR timeout: %s", client.httpClient.Timeout)
+	}
+	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		const want = "https://code.example.invalid:8443/enterprise/api/v3/repos/team/repo/pulls"
+		if r.Method != http.MethodPost || r.URL.String() != want || r.Header.Get("Authorization") != "Bearer test-pat" {
+			t.Fatalf("unexpected API destination or authorization (method %s, path %s)", r.Method, r.URL)
+		}
+		return &http.Response{StatusCode: http.StatusCreated, Body: io.NopCloser(strings.NewReader(`{"number":12,"state":"open"}`))}, nil
+	})
+	pr, err := client.CreatePR(t.Context(), CreatePRRequest{SourceBranch: "feature", TargetBranch: "main", Title: "test"})
+	if err != nil || pr.Number != 12 {
+		t.Fatalf("unexpected PR response %+v, error %v", pr, err)
+	}
+}
+
+func TestFetchOriginUsesRuntimeRemoteTimeout(t *testing.T) {
+	setPRRuntimeConfig(t, "integrations:\n  git_remote_timeout: 1s\n")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte("#!/bin/sh\nexec /bin/sleep 6\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	start := time.Now()
+	err := FetchOrigin(t.Context(), Repository{Path: t.TempDir()}, "origin")
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 4*time.Second {
+		t.Fatalf("expected the configured remote deadline, got %v after %v", err, time.Since(start))
 	}
 }

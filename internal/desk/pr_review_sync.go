@@ -16,6 +16,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"vernier/internal/gitcheck"
+	"vernier/internal/runtimeconfig"
 	"vernier/internal/security"
 )
 
@@ -257,17 +258,23 @@ func (a *App) buildPRProviderClient(ctx context.Context, reqRemoteURL, reqProvid
 	if provider == "" && hasOverride {
 		provider = strings.TrimSpace(ov.provider)
 	}
-	if remoteURL == "" && a != nil && a.project != "" {
+	var originURL string
+	if a != nil && a.project != "" {
 		if repo, ok := a.repos[a.project]; ok {
-			if detected, err := repo.RemoteURL(ctx, "origin"); err == nil {
-				remoteURL = detected
-			}
+			originURL, _ = repo.RemoteURL(ctx, "origin")
 		}
+	}
+	if remoteURL == "" {
+		remoteURL = originURL
 	}
 	if remoteURL == "" {
 		return nil, gitcheck.PRAPIRemoteInfo{}, false, http.StatusBadRequest, "Remote URL is required or repository origin remote must be configured."
 	}
-	remote, err := gitcheck.ParsePRRemoteWithProvider(remoteURL, provider)
+	profile, err := runtimeconfig.Load()
+	if err != nil {
+		return nil, gitcheck.PRAPIRemoteInfo{}, false, http.StatusInternalServerError, err.Error()
+	}
+	remote, err := gitcheck.ParsePRRemoteWithProfile(remoteURL, provider, profile.Integrations)
 	if err != nil {
 		return nil, gitcheck.PRAPIRemoteInfo{}, false, http.StatusBadRequest, err.Error()
 	}
@@ -276,7 +283,8 @@ func (a *App) buildPRProviderClient(ctx context.Context, reqRemoteURL, reqProvid
 	if hasOverride && ov.token != "" {
 		token = ov.token
 	} else {
-		tok, tokErr := gitcheck.LoadOperatorPRToken(remote.Host)
+		origin, _ := gitcheck.ParsePRRemoteWithProfile(originURL, "", profile.Integrations)
+		tok, tokErr := gitcheck.LoadOperatorPRTokenForRemote(remote.Host, origin.Host)
 		if errors.Is(tokErr, gitcheck.ErrPRTokenNotConfigured) {
 			return nil, remote, false, http.StatusOK, ""
 		}
@@ -286,7 +294,7 @@ func (a *App) buildPRProviderClient(ctx context.Context, reqRemoteURL, reqProvid
 		token = tok
 	}
 
-	cfg := gitcheck.PRProviderClientConfig{}
+	cfg := gitcheck.PRProviderClientConfig{Timeout: profile.Integrations.PRTimeout}
 	if hasOverride {
 		cfg.BaseURL = ov.baseURL
 		cfg.HTTPClient = ov.client

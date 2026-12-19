@@ -281,3 +281,39 @@ func TestSourceTreeFSReadsPolyglotSourcesAndExcludesBuildDirs(t *testing.T) {
 		}
 	}
 }
+
+func TestSourceTreeFSFollowsConfiguredProfile(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	configDir := filepath.Join(home, ".vernier")
+	if err := os.Mkdir(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(configDir, "runtime.yaml")
+	dir, git := initDocsTestRepo(t)
+	content := "package tree\n" + strings.Repeat("// synthetic source\n", 100)
+	for _, name := range []string{"a.go", "b.go"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", "a.go", "b.go")
+	git("commit", "-m", "source fixture")
+	sha := git("rev-parse", "HEAD")
+	repo := gitcheck.Repository{Path: dir}
+	for _, tc := range []struct {
+		key, value string
+	}{
+		{"tree_max_files", "1"},
+		{"tree_max_bytes", "1024"},
+	} {
+		config := fmt.Sprintf("integrations:\n  %s: %s\n", tc.key, tc.value)
+		if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := repo.SourceTreeFS(t.Context(), sha); err == nil || !strings.Contains(err.Error(), tc.key) {
+			t.Fatalf("expected diagnostic for %s, got %v", tc.key, err)
+		}
+	}
+}

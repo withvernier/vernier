@@ -472,3 +472,24 @@ func TestPRProviderAPISecurityAndNoTokenLeak(t *testing.T) {
 		t.Fatal("expected oversized response to fail")
 	}
 }
+
+func TestPRProfileCannotRedirectCredentialsAndUnscopedTokenUsesOrigin(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("VRN_PR_TOKEN", "test-origin-pat")
+	const origin = "gitlab.example.invalid"
+	remote, err := ParsePRRemote("https://" + origin + "/owner/repo.git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewPRProviderClient(remote, "test-pat", PRProviderClientConfig{
+		BaseURL: "https://mirror.example.invalid/api/v4",
+	}); err == nil {
+		t.Fatal("expected credentials to remain bound to the resolved API host")
+	}
+	if _, err := LoadOperatorPRTokenForRemote("mirror.example.invalid", origin); !errors.Is(err, ErrPRTokenNotConfigured) {
+		t.Fatalf("unscoped token should be unavailable for an unrelated host: %v", err)
+	}
+	if token, err := LoadOperatorPRTokenForRemote(origin, origin); err != nil || token == "" {
+		t.Fatalf("origin should still accept the legacy environment fallback: %v", err)
+	}
+}

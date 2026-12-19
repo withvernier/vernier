@@ -75,9 +75,10 @@ type ScannedFile struct {
 
 // ScanResult contains all accepted files in deterministic RelPath order.
 type ScanResult struct {
-	RootPath string        `json:"root_path"`
-	Files    []ScannedFile `json:"files"`
-	Skipped  int           `json:"skipped"`
+	RootPath        string        `json:"root_path"`
+	Files           []ScannedFile `json:"files"`
+	Skipped         int           `json:"skipped"`
+	SkippedTooLarge int           `json:"skipped_too_large"`
 }
 
 // IsSupportedExt reports whether ext (with leading dot) is in the default allowlist.
@@ -220,7 +221,7 @@ func (w *rootWalker) walkDir(ctx context.Context, relDir string) error {
 }
 
 func (w *rootWalker) processFile(relPath, name string, info os.FileInfo) error {
-	if IsExcludedFileName(name) || info.Size() > w.maxSize {
+	if IsExcludedFileName(name) {
 		w.res.Skipped++
 		return nil
 	}
@@ -240,10 +241,18 @@ func (w *rootWalker) processFile(relPath, name string, info os.FileInfo) error {
 		return nil
 	}
 
+	if info.Size() > w.maxSize {
+		w.res.Skipped++
+		w.res.SkippedTooLarge++
+		return nil
+	}
 	hashHex, size, err := hashRootFile(w.root, relPath, w.maxSize)
 	if err != nil {
 		if errors.Is(err, ErrFileTooLarge) || errors.Is(err, ErrUnsafePath) {
 			w.res.Skipped++
+			if errors.Is(err, ErrFileTooLarge) {
+				w.res.SkippedTooLarge++
+			}
 			return nil
 		}
 		return err

@@ -482,3 +482,27 @@ func buildSyntheticDOCX(t *testing.T) []byte {
 		"word/document.xml": `<?xml version="1.0" encoding="UTF-8"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Контракт интеграции</w:t></w:r></w:p><w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Требования SLA</w:t></w:r></w:p><w:p><w:r><w:t>Время ответа сервиса не превышает 500ms.</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>Параметр</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>Значение</w:t></w:r></w:p></w:tc></w:tr><w:tr><w:tc><w:p><w:r><w:t>timeout</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>15s</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>`,
 	})
 }
+
+func TestConfiguredFileLimitAppliesToScanAndExtraction(t *testing.T) {
+	root := t.TempDir()
+	const limit = 32
+	for name, size := range map[string]int{"ready.md": limit, "too-large.md": limit + 1} {
+		if err := os.WriteFile(filepath.Join(root, name), bytes.Repeat([]byte("x"), size), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	res, err := ScanDir(t.Context(), root, ScanOptions{MaxFileSize: limit})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Files) != 1 || res.Files[0].RelPath != "ready.md" || res.Skipped != 1 || res.SkippedTooLarge != 1 {
+		t.Fatalf("expected one eligible file and one size skip, got %+v", res)
+	}
+	opts := ExtractOptions{MaxFileBytes: limit}
+	if _, err := ExtractFile(t.Context(), root, "ready.md", opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ExtractFile(t.Context(), root, "too-large.md", opts); !errors.Is(err, ErrFileTooLarge) {
+		t.Fatalf("expected size rejection during extraction, got %v", err)
+	}
+}

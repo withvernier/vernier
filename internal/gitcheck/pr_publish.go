@@ -11,8 +11,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
+
+	"vernier/internal/runtimeconfig"
 )
 
 // PRProvider identifies the Git hosting provider detected from a remote URL.
@@ -25,7 +26,6 @@ const (
 	PRProviderUnknown   PRProvider = "unknown"
 
 	defaultPRRemoteName   = "origin"
-	prRemoteOpTimeout     = 60 * time.Second
 	prURLDescriptionLimit = 4000
 	prMaxPreviewCommits   = 100
 )
@@ -115,6 +115,14 @@ func validateRemoteName(name string) (string, error) {
 
 // DetectPRRemote reads the configured URL for remoteName and classifies the PR hosting provider.
 func DetectPRRemote(ctx context.Context, repo Repository, remoteName string) (PRRemoteInfo, error) {
+	cfg, err := runtimeconfig.Load()
+	if err != nil {
+		return PRRemoteInfo{}, err
+	}
+	return detectPRRemoteWithProfile(ctx, repo, remoteName, cfg.Integrations)
+}
+
+func detectPRRemoteWithProfile(ctx context.Context, repo Repository, remoteName string, cfg runtimeconfig.Integrations) (PRRemoteInfo, error) {
 	remote, err := validateRemoteName(remoteName)
 	if err != nil {
 		return PRRemoteInfo{}, err
@@ -123,11 +131,15 @@ func DetectPRRemote(ctx context.Context, repo Repository, remoteName string) (PR
 	if err != nil {
 		return PRRemoteInfo{Provider: PRProviderUnknown, RemoteName: remote}, gitOperationError{"failed to read git remote URL", err}
 	}
-	return ParsePRRemoteURL(remote, rawURL), nil
+	return parsePRPublishRemote(remote, rawURL, cfg), nil
 }
 
 // ParsePRRemoteURL parses an SSH, SCP-like, or HTTP(S) Git remote URL and detects the provider.
 func ParsePRRemoteURL(remoteName, rawURL string) PRRemoteInfo {
+	return parsePRPublishRemote(remoteName, rawURL, runtimeconfig.Integrations{})
+}
+
+func parsePRPublishRemote(remoteName, rawURL string, cfg runtimeconfig.Integrations) PRRemoteInfo {
 	if remoteName = strings.TrimSpace(remoteName); remoteName == "" {
 		remoteName = defaultPRRemoteName
 	}
@@ -141,20 +153,17 @@ func ParsePRRemoteURL(remoteName, rawURL string) PRRemoteInfo {
 		return info
 	}
 	info.RemoteURL, info.Scheme = cleanURL, scheme
-	segments := splitNonEmptyPath(strings.TrimSuffix(strings.Trim(rawPath, "/"), ".git"))
-	if len(segments) < 2 {
-		info.Host = host
-		return info
-	}
-	webHost := host
-	if port != "" && scheme != "ssh" && !((scheme == "https" && port == "443") || (scheme == "http" && port == "80")) {
-		webHost = host + ":" + port
-	}
-	info.Host = webHost
+	info.Host = prRemoteAuthority(scheme, host, port)
 	if scheme == "ssh" {
 		info.Scheme = "https"
 	}
-	classifyPRProvider(&info, strings.ToLower(host), port, segments)
+	provider, _ := resolveConfiguredPRHost(cfg, info.Host, host, port, rawPath, "")
+	if provider != PRProviderUnknown {
+		ns, repo, err := parseProviderRepoPath(provider, rawPath)
+		if err == nil {
+			info.Provider, info.Project, info.Repo, info.RepoPath = provider, ns, repo, ns+"/"+repo
+		}
+	}
 	return info
 }
 
@@ -189,22 +198,6 @@ func splitNonEmptyPath(p string) []string {
 		}
 	}
 	return out
-}
-
-func classifyPRProvider(info *PRRemoteInfo, hostLower, port string, segs []string) {
-	switch {
-	case strings.EqualFold(segs[0], "scm") && len(segs) >= 3:
-		info.Provider, info.Project, info.Repo, info.RepoPath = PRProviderBitbucket, segs[1], segs[2], segs[1]+"/"+segs[2]
-	case len(segs) >= 4 && strings.EqualFold(segs[0], "projects") && strings.EqualFold(segs[2], "repos"):
-		info.Provider, info.Project, info.Repo, info.RepoPath = PRProviderBitbucket, segs[1], segs[3], segs[1]+"/"+segs[3]
-	case hostLower == "github.com" || strings.HasSuffix(hostLower, ".github.com") || strings.Contains(hostLower, "github"):
-		info.Provider, info.Project, info.Repo, info.RepoPath = PRProviderGitHub, segs[0], segs[1], segs[0]+"/"+segs[1]
-	case strings.Contains(hostLower, "bitbucket") || strings.Contains(hostLower, "stash") || port == "7999":
-		info.Provider, info.Project, info.Repo, info.RepoPath = PRProviderBitbucket, segs[0], segs[1], segs[0]+"/"+segs[1]
-	case hostLower == "gitlab.com" || strings.HasSuffix(hostLower, ".gitlab.com") || strings.Contains(hostLower, "gitlab"):
-		info.Provider, info.Repo = PRProviderGitLab, segs[len(segs)-1]
-		info.Project, info.RepoPath = strings.Join(segs[:len(segs)-1], "/"), strings.Join(segs, "/")
-	}
 }
 
 // BuildCreatePRURL constructs a provider-specific browser URL to open a pre-filled PR/MR form.
@@ -297,7 +290,11 @@ func PushBranch(ctx context.Context, repo Repository, remoteName, source string,
 	if err != nil {
 		return "", err
 	}
-	opCtx, cancel := context.WithTimeout(ctx, prRemoteOpTimeout)
+	cfg, err := runtimeconfig.Load()
+	if err != nil {
+		return "", err
+	}
+	opCtx, cancel := context.WithTimeout(ctx, cfg.Integrations.GitRemoteTimeout)
 	defer cancel()
 	refspec := "refs/heads/" + source + ":refs/heads/" + source
 	if _, err := gitCommandOutput(opCtx, repo.gitOperatorRemoteCommand(opCtx, "push", "-u", remote, refspec)); err != nil {
@@ -312,7 +309,11 @@ func FetchOrigin(ctx context.Context, repo Repository, remoteName string) error 
 	if err != nil {
 		return err
 	}
-	opCtx, cancel := context.WithTimeout(ctx, prRemoteOpTimeout)
+	cfg, err := runtimeconfig.Load()
+	if err != nil {
+		return err
+	}
+	opCtx, cancel := context.WithTimeout(ctx, cfg.Integrations.GitRemoteTimeout)
 	defer cancel()
 	if _, err := gitCommandOutput(opCtx, repo.gitOperatorRemoteCommand(opCtx, "fetch", "--prune", remote)); err != nil {
 		return gitOperationError{"failed to fetch remote refs", err}
@@ -440,7 +441,11 @@ func BuildPRPreviewData(ctx context.Context, repo Repository, remoteName, source
 	if err != nil {
 		return PRPreviewData{}, err
 	}
-	remoteInfo, _ := DetectPRRemote(ctx, repo, remote)
+	cfg, err := runtimeconfig.Load()
+	if err != nil {
+		return PRPreviewData{}, err
+	}
+	remoteInfo, _ := detectPRRemoteWithProfile(ctx, repo, remote, cfg.Integrations)
 	sourceRef := "refs/heads/" + source
 	var behind, ahead int
 	if out, err := repo.git(ctx, "rev-list", "--left-right", "--count", targetRef+"..."+sourceRef); err == nil {
@@ -464,7 +469,7 @@ func BuildPRPreviewData(ctx context.Context, repo Repository, remoteName, source
 		Remote: remoteInfo, Source: source, Target: target, HeadSHA: headSHA,
 		Title: title, Description: description,
 		CreatePRURL: BuildCreatePRURL(remoteInfo, source, target, title, description),
-		Ahead: ahead, Behind: behind, Commits: commits, Files: files,
+		Ahead:       ahead, Behind: behind, Commits: commits, Files: files,
 		DiffStat: strings.TrimSpace(diffStat), Checks: cleanChecks,
 	}, nil
 }

@@ -21,6 +21,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/rag"
+	"vernier/internal/runtimeconfig"
 	"vernier/internal/security"
 )
 
@@ -74,11 +75,15 @@ type ragAppState struct {
 }
 
 type ragReindexResponse struct {
-	IndexedDocs      int    `json:"indexed_docs"`
-	IndexedChunks    int    `json:"indexed_chunks"`
-	EmbeddedChunks   int    `json:"embedded_chunks"`
-	SkippedUnchanged int    `json:"skipped_unchanged"`
-	Mode             string `json:"mode"`
+	IndexedDocs       int    `json:"indexed_docs"`
+	IndexedChunks     int    `json:"indexed_chunks"`
+	EmbeddedChunks    int    `json:"embedded_chunks"`
+	SkippedUnchanged  int    `json:"skipped_unchanged"`
+	SkippedTooLarge   int    `json:"skipped_too_large"`
+	SkippedExcluded   int    `json:"skipped_excluded"`
+	SkippedExtractor  int    `json:"skipped_extractor"`
+	SkippedPDFTimeout int    `json:"skipped_pdf_timeout"`
+	Mode              string `json:"mode"`
 }
 
 func (a *App) ragState() *ragAppState {
@@ -203,6 +208,11 @@ func (a *App) handleRAGReindex(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	profile, err := runtimeconfig.Load()
+	if err != nil {
+		writeSecurityError(w, r, http.StatusInternalServerError, err.Error())
+		return
+	}
 	sources, err := dbgen.New(a.db).RagListSources(r.Context())
 	if err != nil {
 		writeSecurityError(w, r, http.StatusInternalServerError, internalAPIErrorMessage)
@@ -217,9 +227,12 @@ func (a *App) handleRAGReindex(w http.ResponseWriter, r *http.Request) {
 	}
 	emb := a.resolveRAGEmbedder()
 	embedAvail := emb != nil && emb.Available(r.Context())
+	pdf := rag.DefaultPDFToTextConverter()
+	pdf.Timeout = profile.Integrations.PDFTimeout
+	extract := rag.ExtractOptions{PDFConverter: pdf, MaxFileBytes: int64(profile.Integrations.MaxFileBytes)}
 	resp := ragReindexResponse{Mode: "lexical_only"}
 	for _, src := range sources {
-		if err := a.reindexRAGSource(r.Context(), src, req.Force, emb, &embedAvail, &resp); err != nil {
+		if err := a.reindexRAGSource(r.Context(), src, req.Force, emb, &embedAvail, &resp, extract); err != nil {
 			writeSecurityError(w, r, http.StatusInternalServerError, fmt.Sprintf("Ошибка переиндексации %s: %v", src.SourceKey, err))
 			return
 		}
@@ -231,8 +244,8 @@ func (a *App) handleRAGReindex(w http.ResponseWriter, r *http.Request) {
 	writeArtifactJSON(w, http.StatusOK, resp)
 }
 
-func (a *App) reindexRAGSource(ctx context.Context, src dbgen.RagListSourcesRow, force bool, emb rag.Embedder, embedAvail *bool, stats *ragReindexResponse) error {
-	scanRes, err := rag.ScanDir(ctx, src.RootPath, rag.ScanOptions{IncludeGlobs: unmarshalJSONSlice[string](src.IncludeGlobs)})
+func (a *App) reindexRAGSource(ctx context.Context, src dbgen.RagListSourcesRow, force bool, emb rag.Embedder, embedAvail *bool, stats *ragReindexResponse, extract rag.ExtractOptions) error {
+	scanRes, err := rag.ScanDir(ctx, src.RootPath, rag.ScanOptions{IncludeGlobs: unmarshalJSONSlice[string](src.IncludeGlobs), MaxFileSize: extract.MaxFileBytes})
 	if err != nil {
 		return err
 	}
@@ -241,20 +254,24 @@ func (a *App) reindexRAGSource(ctx context.Context, src dbgen.RagListSourcesRow,
 	if err != nil {
 		return err
 	}
+	stats.SkippedTooLarge += scanRes.SkippedTooLarge
+	stats.SkippedExcluded += scanRes.Skipped - scanRes.SkippedTooLarge
 	existingSHA := make(map[string]string, len(existingRows))
 	for _, row := range existingRows {
 		existingSHA[row.RelPath] = row.ContentSha256
 	}
 	keepPaths := make([]string, 0, len(scanRes.Files))
 	for _, f := range scanRes.Files {
-		keepPaths = append(keepPaths, f.RelPath)
 		if !force && existingSHA[f.RelPath] == f.ContentSHA256 {
 			stats.SkippedUnchanged++
-			continue
-		}
-		if err := a.indexSingleRAGFile(ctx, src, f, stats); err != nil {
+		} else if err := a.indexSingleRAGFile(ctx, src, f, stats, extract); err != nil {
+			if errors.Is(err, rag.ErrFileTooLarge) {
+				stats.SkippedTooLarge++
+				continue
+			}
 			return err
 		}
+		keepPaths = append(keepPaths, f.RelPath)
 	}
 	if err := q.RagDeleteStaleDocuments(ctx, dbgen.RagDeleteStaleDocumentsParams{SourceKey: src.SourceKey, KeepRelPaths: keepPaths}); err != nil {
 		return err
@@ -265,10 +282,15 @@ func (a *App) reindexRAGSource(ctx context.Context, src dbgen.RagListSourcesRow,
 	return q.RagTouchSourceIndexedAt(ctx, src.SourceKey)
 }
 
-func (a *App) indexSingleRAGFile(ctx context.Context, src dbgen.RagListSourcesRow, f rag.ScannedFile, stats *ragReindexResponse) error {
-	extracted, err := rag.ExtractFile(ctx, src.RootPath, f.RelPath, rag.ExtractOptions{})
+func (a *App) indexSingleRAGFile(ctx context.Context, src dbgen.RagListSourcesRow, f rag.ScannedFile, stats *ragReindexResponse, opts rag.ExtractOptions) error {
+	extracted, err := rag.ExtractFile(ctx, src.RootPath, f.RelPath, opts)
 	if err != nil {
 		if errors.Is(err, rag.ErrUnsupportedFormat) || errors.Is(err, rag.ErrPDFConverterUnavailable) {
+			stats.SkippedExtractor++
+			return nil
+		}
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			stats.SkippedPDFTimeout++
 			return nil
 		}
 		return err

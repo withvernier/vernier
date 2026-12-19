@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"strconv"
 	"strings"
@@ -11,13 +12,12 @@ import (
 	"time"
 
 	"vernier/internal/langast"
+	"vernier/internal/runtimeconfig"
 )
 
 const (
 	defaultDocumentsMaxFiles = 4096
 	defaultDocumentsMaxBytes = 16 << 20
-	sourceTreeMaxFiles       = 16384
-	sourceTreeMaxBytes       = 64 << 20
 )
 
 // Documents reads ordinary files from one commit. No checkout or Git filters are involved.
@@ -90,6 +90,11 @@ func (r Repository) SourceTreeFS(ctx context.Context, sha string) (fs.FS, error)
 	if !shaPattern.MatchString(sha) {
 		return nil, invalid
 	}
+	cfg, err := runtimeconfig.Load()
+	if err != nil {
+		return nil, err
+	}
+	limits := cfg.Integrations
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	list, err := r.git(ctx, "--literal-pathspecs", "ls-tree", "-rlz", "--full-tree", sha)
@@ -121,8 +126,11 @@ func (r Repository) SourceTreeFS(ctx context.Context, sha string) (fs.FS, error)
 			mapFS[name] = &fstest.MapFile{Mode: 0o644}
 			continue
 		}
-		if n > sourceTreeMaxBytes-total || len(toFetch) >= sourceTreeMaxFiles {
-			return nil, invalid
+		if n > limits.TreeMaxBytes-total {
+			return nil, fmt.Errorf("%w: превышен предел integrations.tree_max_bytes (%d)", invalid, limits.TreeMaxBytes)
+		}
+		if len(toFetch) >= limits.TreeMaxFiles {
+			return nil, fmt.Errorf("%w: превышен предел integrations.tree_max_files (%d)", invalid, limits.TreeMaxFiles)
 		}
 		total += n
 		toFetch = append(toFetch, entry{name, f[2], n})

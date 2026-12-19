@@ -117,6 +117,9 @@ relations:
   - {from: gitcheck, to: spec-catalog, label: Учитывает ограничения и пути OpenSpec при планировании}
   - {from: eval, to: repository, label: Создаёт временный detached worktree по tree_sha без записи}
   - {from: desk, to: security, label: "Проверяет секреты, вложения и настройки владельца установки"}
+  - {from: gitcheck, to: security, label: Читает доверенные лимиты Git и профили PR}
+  - {from: jira, to: security, label: Читает доверенные бюджеты запроса и повторов}
+  - {from: rag, to: security, label: Читает доверенный таймаут HTTP-эмбеддера}
   - {from: ctx-compare, to: hub, label: Читает снимок задачи CTX Hub без записи}
   - {from: developer, to: mailbox, label: Читает письма и подтверждает решения}
   - {from: executor, to: cli, label: Вызывает команды от имени исполнителя}

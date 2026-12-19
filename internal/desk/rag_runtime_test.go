@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -348,4 +350,107 @@ func TestRAGAppCloseShutsDownManagedLlamaProcess(t *testing.T) {
 		time.Sleep(25 * time.Millisecond)
 	}
 	t.Fatalf("orphan llama-server process pid=%d still alive after App.Close()", pid)
+}
+
+func setRAGRuntimeProfile(t *testing.T, yaml string) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	configDir := filepath.Join(home, ".vernier")
+	if err := os.Mkdir(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(configDir, "runtime.yaml"), []byte(yaml), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+func TestRAGManagedLlamaUsesRuntimeStartupTimeout(t *testing.T) {
+	_, modelsDir, _ := isolateRAGEnv(t)
+	home := setRAGRuntimeProfile(t, "integrations:\n  llama_startup_timeout: 1s\n")
+	bin := filepath.Join(home, "llama-server")
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\nexec /bin/sleep 8\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	spec, _ := rag.DefaultLlamaModelSpec(rag.LlamaRoleEmbed)
+	writeFakeDeskGGUF(t, modelsDir, spec.FileName)
+	t.Setenv("VRN_LLAMA_SERVER_BIN", bin)
+	t.Setenv("VRN_RAG_EMBED_PROVIDER", "llama")
+	app := &App{}
+	t.Cleanup(app.Close)
+	embedder := app.resolveRAGEmbedder()
+	if embedder == nil {
+		t.Fatal("configured model is unavailable")
+	}
+	start := time.Now()
+	_, err := embedder.Embed(t.Context(), []string{"test"})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 4*time.Second {
+		t.Fatalf("expected the configured startup deadline, got %v after %v", err, time.Since(start))
+	}
+}
+
+func TestRAGReindexAppliesRuntimeFileAndPDFLimits(t *testing.T) {
+	setRAGRuntimeProfile(t, "integrations:\n  max_file_bytes: 32\n  pdf_timeout: 1s\n")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "pdftotext"), []byte("#!/bin/sh\nexec /bin/sleep 6\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	f := setupRAGFixture(t)
+	source := t.TempDir()
+	for name, content := range map[string]string{
+		"keep.md":  "# Local fixture",
+		"large.md": strings.Repeat("x", 33),
+		"slow.pdf": "%PDF-fixture",
+	} {
+		if err := os.WriteFile(filepath.Join(source, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := f.do(t, http.MethodPost, "/api/rag/sources", "operator", map[string]any{
+		"source_key": "runtime-profile", "title": "Fixtures", "root_path": source, "authority": 1, "trust": "trusted",
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("mount source: got %d: %s", rec.Code, rec.Body.String())
+	}
+	rec = f.do(t, http.MethodPost, "/api/rag/reindex", "operator", map[string]any{"source_key": "runtime-profile"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reindex with bounded PDF: got %d: %s", rec.Code, rec.Body.String())
+	}
+	var result ragReindexResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.IndexedDocs != 1 || result.SkippedTooLarge != 1 || result.SkippedPDFTimeout != 1 {
+		t.Fatalf("expected one indexed doc and two distinct skip reasons, got %+v", result)
+	}
+}
+
+func TestRAGBatchUsesRuntimeTimeout(t *testing.T) {
+	isolateRAGEnv(t)
+	setRAGRuntimeProfile(t, "integrations:\n  embed_timeout: 1s\n")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-r.Context().Done():
+		case <-time.After(4 * time.Second):
+			_, _ = w.Write([]byte(`{"embeddings":[[1,2]]}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("VRN_RAG_EMBED_PROVIDER", "ollama")
+	t.Setenv("VRN_RAG_EMBED_URL", srv.URL)
+	app := &App{}
+	t.Cleanup(app.Close)
+	embedder := app.resolveRAGEmbedder()
+	if embedder == nil {
+		t.Fatal("configured Ollama embedder is unavailable")
+	}
+	start := time.Now()
+	_, err := embedder.Embed(t.Context(), []string{"test"})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 3*time.Second {
+		t.Fatalf("expected the configured embedding deadline, got %v after %v", err, time.Since(start))
+	}
 }

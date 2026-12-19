@@ -9,13 +9,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
+
+	"vernier/internal/runtimeconfig"
 )
 
 var (
@@ -107,6 +106,11 @@ func ParsePRRemote(remoteURL string) (PRAPIRemoteInfo, error) {
 
 // ParsePRRemoteWithProvider parses a Git remote URL with an optional explicit provider override.
 func ParsePRRemoteWithProvider(remoteURL, providerOverride string) (PRAPIRemoteInfo, error) {
+	return ParsePRRemoteWithProfile(remoteURL, providerOverride, runtimeconfig.Integrations{})
+}
+
+// ParsePRRemoteWithProfile applies an operator-owned host profile before a caller's provider hint.
+func ParsePRRemoteWithProfile(remoteURL, providerOverride string, cfg runtimeconfig.Integrations) (PRAPIRemoteInfo, error) {
 	raw, provider := strings.TrimSpace(remoteURL), PRProvider(strings.ToLower(strings.TrimSpace(providerOverride)))
 	if raw == "" || strings.ContainsAny(raw, " \t\r\n\x00") {
 		return PRAPIRemoteInfo{}, errors.New("invalid remote URL")
@@ -129,30 +133,17 @@ func ParsePRRemoteWithProvider(remoteURL, providerOverride string) (PRAPIRemoteI
 	} else {
 		return PRAPIRemoteInfo{}, errors.New("unsupported remote URL format")
 	}
-	if provider == "" {
-		lp := strings.ToLower(rawPath)
-		switch {
-		case host == "github.com" || strings.HasSuffix(host, ".github.com"):
-			provider = PRProviderGitHub
-		case port == "7999" || strings.HasPrefix(lp, "/scm/") || (strings.Contains(lp, "/projects/") && strings.Contains(lp, "/repos/")) || strings.Contains(host, "bitbucket") || strings.HasPrefix(host, "stash."):
-			provider = PRProviderBitbucket
-		default:
-			provider = PRProviderGitLab
-		}
+	apiHost := prRemoteAuthority(scheme, host, port)
+	provider, apiBase := resolveConfiguredPRHost(cfg, apiHost, host, port, rawPath, provider)
+	if provider == PRProviderUnknown {
+		provider = PRProviderGitLab // Legacy REST inference for unrecognized hosts.
 	}
 	ns, repo, err := parseProviderRepoPath(provider, rawPath)
 	if err != nil {
 		return PRAPIRemoteInfo{}, err
 	}
-	apiHost := host
-	if port != "" && (scheme == "https" || scheme == "http") && port != "443" && port != "80" {
-		apiHost = host + ":" + port
-	}
-	apiBase := "https://" + apiHost
-	if provider == PRProviderGitHub && host == "github.com" {
-		apiBase = "https://api.github.com"
-	} else if provider == PRProviderGitHub {
-		apiBase = "https://" + apiHost + "/api/v3"
+	if apiBase == "" {
+		apiBase = defaultPRAPIBase(provider, host, apiHost)
 	}
 	return PRAPIRemoteInfo{Provider: provider, Host: apiHost, APIBaseURL: apiBase, Namespace: ns, Repo: repo, ProjectPath: ns + "/" + repo}, nil
 }
@@ -188,69 +179,6 @@ func parseProviderRepoPath(provider PRProvider, rawPath string) (string, string,
 	return strings.Join(parts[:len(parts)-1], "/"), parts[len(parts)-1], nil
 }
 
-// LoadOperatorPRToken loads an operator-owned PAT for host from ~/.vernier/pr-tokens.json
-// (requiring regular file, current UID ownership, and 0600 mode) or falls back to VRN_PR_TOKEN.
-func LoadOperatorPRToken(host string) (string, error) {
-	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
-		dir := filepath.Join(home, ".vernier")
-		if info, err := os.Lstat(dir); err == nil {
-			if !info.IsDir() || !isOwnedByCurrentUser(info) || info.Mode().Perm()&0022 != 0 {
-				return "", errors.New("operator token directory permissions or ownership check failed")
-			}
-			if tok, found, fileErr := readOperatorPRTokenFile(filepath.Join(dir, "pr-tokens.json"), host); fileErr != nil || found {
-				return tok, fileErr
-			}
-		} else if !os.IsNotExist(err) {
-			return "", errors.New("failed to inspect operator token directory")
-		}
-	}
-	tok := strings.TrimSpace(os.Getenv("VRN_PR_TOKEN"))
-	return tok, validatePRToken(tok)
-}
-
-// HasOperatorPRToken reports whether a valid operator PAT is configured for host.
-func HasOperatorPRToken(host string) bool {
-	tok, err := LoadOperatorPRToken(host)
-	return err == nil && tok != ""
-}
-func readOperatorPRTokenFile(path, host string) (string, bool, error) {
-	before, err := os.Lstat(path)
-	if os.IsNotExist(err) {
-		return "", false, nil
-	}
-	if err != nil || !before.Mode().IsRegular() || !isOwnedByCurrentUser(before) || before.Mode().Perm()&0077 != 0 {
-		return "", false, errors.New("operator token file must be a regular file owned by current user with 0600 permissions")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return "", false, errors.New("failed to open operator token file")
-	}
-	defer f.Close()
-	if after, err := f.Stat(); err != nil || !os.SameFile(after, before) || !isOwnedByCurrentUser(after) || after.Mode().Perm()&0077 != 0 {
-		return "", false, errors.New("operator token file verification failed")
-	}
-	raw, err := io.ReadAll(io.LimitReader(f, (64<<10)+1))
-	var entries map[string]string
-	if err != nil || len(raw) == 0 || len(raw) > 64<<10 || json.Unmarshal(raw, &entries) != nil {
-		return "", false, errors.New("operator token file is empty, oversized, or invalid JSON")
-	}
-	norm := strings.ToLower(strings.TrimSpace(host))
-	hostOnly, _, _ := strings.Cut(norm, ":")
-	lower := make(map[string]string, len(entries))
-	for k, v := range entries {
-		lower[strings.ToLower(strings.TrimSpace(k))] = strings.TrimSpace(v)
-	}
-	for _, key := range []string{norm, hostOnly, "*", "default"} {
-		if tok := lower[key]; key != "" && tok != "" {
-			return tok, true, validatePRToken(tok)
-		}
-	}
-	return "", false, nil
-}
-func isOwnedByCurrentUser(info os.FileInfo) bool {
-	stat, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(stat.Uid) == os.Geteuid() && (info.IsDir() || stat.Nlink == 1)
-}
 func validatePRToken(token string) error {
 	if strings.TrimSpace(token) == "" {
 		return ErrPRTokenNotConfigured
@@ -279,8 +207,14 @@ func NewPRProviderClient(remote PRAPIRemoteInfo, token string, cfg PRProviderCli
 	if s := strings.ToLower(u.Scheme); s != "https" && !(cfg.AllowHTTPForTest && s == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || strings.EqualFold(u.Hostname(), "localhost"))) {
 		return nil, errors.New("PR provider base URL must use https")
 	}
+	if !cfg.AllowHTTPForTest && cfg.BaseURL != "" {
+		base, baseErr := url.Parse(remote.APIBaseURL)
+		if baseErr != nil || base == nil || !strings.EqualFold(u.Host, base.Host) {
+			return nil, errors.New("PR API override must use the resolved API host")
+		}
+	}
 	if cfg.Timeout <= 0 {
-		cfg.Timeout = 10 * time.Second
+		cfg.Timeout = runtimeconfig.Defaults().Integrations.PRTimeout
 	}
 	if cfg.MaxBodyBytes <= 0 {
 		cfg.MaxBodyBytes = 1 << 20

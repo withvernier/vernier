@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -360,4 +362,44 @@ func TestPostIDWithNoPrecisionLoss(t *testing.T) {
 	if id, err := c.PostComment(t.Context(), issue, comment); err != nil || id != "9007199254740993" {
 		t.Fatalf("id=%q, err=%v", id, err)
 	}
+}
+
+func TestJiraRuntimeProfileSetsTimeoutAndRetryBudget(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	configDir := filepath.Join(home, ".vernier")
+	if err := os.Mkdir(configDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := []byte("integrations:\n  jira_timeout: 1s\n  jira_retry_budget: 2s\n")
+	if err := os.WriteFile(filepath.Join(configDir, "runtime.yaml"), cfg, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Run("request timeout finishes before a late response", func(t *testing.T) {
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			select {
+			case <-r.Context().Done():
+			case <-time.After(4 * time.Second):
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, `{"id":"123"}`)
+			}
+		})
+		start := time.Now()
+		if _, err := c.PostComment(t.Context(), issue, comment); err == nil || time.Since(start) >= 2*time.Second {
+			t.Fatalf("expected a 1s request deadline, got %v after %v", err, time.Since(start))
+		}
+	})
+	t.Run("retry-after outside the budget is not attempted", func(t *testing.T) {
+		var calls atomic.Int32
+		c := testClient(t, func(w http.ResponseWriter, r *http.Request) {
+			calls.Add(1)
+			w.Header().Set("Retry-After", "3")
+			w.WriteHeader(http.StatusTooManyRequests)
+		})
+		if _, err := c.PostComment(t.Context(), issue, comment); err == nil || calls.Load() != 1 {
+			t.Fatalf("expected only the first Jira attempt, got %v in %d calls", err, calls.Load())
+		}
+	})
 }
