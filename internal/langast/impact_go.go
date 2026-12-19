@@ -1,6 +1,7 @@
 package langast
 
 import (
+	"bytes"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -8,8 +9,14 @@ import (
 	"os"
 	"path"
 	"strconv"
-	"strings"
+
+	"golang.org/x/mod/modfile"
 )
+
+// GoModulePath extracts the module directive, tolerating a leading UTF-8 BOM.
+func GoModulePath(raw []byte) string {
+	return modfile.ModulePath(bytes.TrimPrefix(raw, []byte("\uFEFF")))
+}
 
 type modulePaths struct {
 	fsys fs.FS
@@ -22,17 +29,7 @@ func (m modulePaths) importPath(dir string) string {
 	}
 	var name string
 	if raw, err := fs.ReadFile(m.fsys, path.Join(dir, "go.mod")); err == nil {
-		for line := range strings.SplitSeq(string(raw), "\n") {
-			fields := strings.Fields(strings.TrimPrefix(line, "\uFEFF"))
-			if len(fields) < 2 || fields[0] != "module" {
-				continue
-			}
-			name = fields[1]
-			if parsed, err := strconv.Unquote(name); err == nil {
-				name = parsed
-			}
-			break
-		}
+		name = GoModulePath(raw)
 	} else if dir != "." {
 		if parent := m.importPath(path.Dir(dir)); parent != "" {
 			name = path.Join(parent, path.Base(dir))

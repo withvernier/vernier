@@ -3,6 +3,7 @@ package langast
 import (
 	"slices"
 	"testing"
+	"testing/fstest"
 )
 
 func TestImpactGoPackageBindings(t *testing.T) {
@@ -151,5 +152,23 @@ func checkLocal() {
 	}
 	if slices.ContainsFunc(impact.VerificationTargets, func(e ImpactEvidence) bool { return e.Path == "pkg/other_claim_test.go" }) {
 		t.Fatalf("unrelated method reached verification: %+v", impact.VerificationTargets)
+	}
+}
+
+func TestModulePathsNestedGoMod(t *testing.T) {
+	files := fstest.MapFS{
+		"go.mod":        {Data: []byte("\uFEFFmodule\t\"example.test/root\" // module comment\n")},
+		"nested/go.mod": {Data: []byte("// generated\nmodule example.test/nested//comment\n")},
+		"broken/go.mod": {Data: []byte("module \"unterminated\n")},
+	}
+	modules := modulePaths{fsys: files, dirs: map[string]string{}}
+	for dir, want := range map[string]string{
+		"internal/api": "example.test/root/internal/api",
+		"nested/pkg":   "example.test/nested/pkg",
+		"broken/pkg":   "",
+	} {
+		if got := modules.importPath(dir); got != want {
+			t.Errorf("importPath(%q) = %q, want %q", dir, got, want)
+		}
 	}
 }
