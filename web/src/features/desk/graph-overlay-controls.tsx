@@ -1,4 +1,12 @@
-import { Maximize2, Minus, Network, Plus } from "lucide-react";
+import {
+  Maximize2,
+  Minus,
+  Network,
+  Plus,
+  ShieldAlert,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { Kbd } from "@/components/ui/kbd";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
@@ -7,6 +15,228 @@ import { useT } from "@/lib/i18n";
 import type { GraphLens } from "@/lib/reality-graph";
 
 export type GraphViewMode = "horizon" | "waves" | "layers" | "http";
+
+export interface AdrCoverageGapItem {
+  id: string;
+  kind: "orphan_c4" | "c4_unmediated" | "work_unmediated";
+  nodeId: string;
+  nodeLabel: string;
+  targetNodeId?: string;
+  targetLabel?: string;
+  edgeId?: string;
+}
+
+export interface AdrCoverageSummary {
+  c4Total: number;
+  c4Governed: number;
+  c4ProposedOnly: number;
+  c4Covered: number;
+  orphanC4Ids: string[];
+  proposedOnlyC4Ids: string[];
+  specsTotal: number;
+  specsGoverned: number;
+  c4LinksTotal: number;
+  c4LinksMediated: number;
+  unmediatedEdges: number;
+  unmediatedEdgeIds: string[];
+  gapNodeIds: string[];
+  gaps: AdrCoverageGapItem[];
+  gapsCount: number;
+}
+
+function buildAdrCoverageTooltip(
+  coverage: AdrCoverageSummary,
+  t: ReturnType<typeof useT>,
+): string {
+  const lines: string[] = [];
+  if (coverage.c4Total > 0) {
+    lines.push(t("graph.adrCoverageTooltipC4", { governed: coverage.c4Governed, total: coverage.c4Total }));
+  }
+  if (coverage.c4ProposedOnly > 0) {
+    lines.push(t("graph.adrCoverageTooltipProposed", { count: coverage.c4ProposedOnly }));
+  }
+  if (coverage.specsTotal > 0) {
+    lines.push(t("graph.adrCoverageTooltipSpecs", { governed: coverage.specsGoverned, total: coverage.specsTotal }));
+  }
+  if (coverage.c4LinksTotal > 0) {
+    lines.push(t("graph.adrCoverageTooltipLinks", { mediated: coverage.c4LinksMediated, total: coverage.c4LinksTotal }));
+  }
+  const orphans = coverage.gaps.filter((g) => g.kind === "orphan_c4").map((g) => g.nodeLabel);
+  if (orphans.length > 0) {
+    lines.push(t("graph.adrCoverageTooltipOrphans", { items: orphans.join(", ") }));
+  }
+  const bypasses = coverage.gaps
+    .filter((g) => g.kind !== "orphan_c4")
+    .map((g) => (g.targetLabel ? `${g.nodeLabel} -> ${g.targetLabel}` : g.nodeLabel));
+  if (bypasses.length > 0) {
+    lines.push(t("graph.adrCoverageTooltipBypasses", { items: bypasses.join(", ") }));
+  }
+  return lines.join("\n");
+}
+
+export function GraphAdrCoverageBadge({
+  coverage,
+  spotlightOpen,
+  onToggleSpotlight,
+}: {
+  coverage: AdrCoverageSummary;
+  spotlightOpen: boolean;
+  onToggleSpotlight?: () => void;
+}) {
+  const t = useT();
+  if (coverage.c4Total === 0 && coverage.specsTotal === 0 && coverage.unmediatedEdges === 0) {
+    return null;
+  }
+  const hasGaps = coverage.gapsCount > 0;
+  const state = hasGaps ? "gaps" : coverage.c4ProposedOnly > 0 ? "proposed" : "clean";
+  const label = hasGaps
+    ? coverage.c4Total > 0
+      ? t("graph.adrCoverageGaps", {
+          covered: coverage.c4Covered,
+          total: coverage.c4Total,
+          gaps: coverage.gapsCount,
+        })
+      : t("graph.adrCoverageGapsOnly", { gaps: coverage.gapsCount })
+    : t("graph.adrCoverageClean", {
+        covered: coverage.c4Governed,
+        total: coverage.c4Total,
+      });
+  const tooltip = buildAdrCoverageTooltip(coverage, t);
+  const Icon = hasGaps ? ShieldAlert : ShieldCheck;
+
+  return (
+    <button
+      type="button"
+      data-graph-adr-coverage="true"
+      data-adr-coverage-state={state}
+      data-adr-gaps-count={String(coverage.gapsCount)}
+      aria-pressed={spotlightOpen}
+      aria-label={`${t("graph.adrCoverageAria")}: ${label}`}
+      title={tooltip}
+      onClick={onToggleSpotlight}
+      className={cn(
+        "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium whitespace-nowrap transition-colors cursor-pointer",
+        hasGaps
+          ? "border-warning-border bg-warning-bg/75 text-warning-fg hover:bg-warning-bg"
+          : coverage.c4ProposedOnly > 0
+            ? "border-border-strong/75 bg-surface-subtle text-foreground hover:bg-surface"
+            : "border-success-border/75 bg-success-bg/45 text-success-fg hover:bg-success-bg/70",
+        spotlightOpen &&
+          (hasGaps
+            ? "ring-1 ring-warning-fg/45 bg-warning-bg"
+            : "ring-1 ring-border-strong"),
+      )}
+    >
+      <Icon className="size-3 shrink-0" />
+      <span>{label}</span>
+    </button>
+  );
+}
+
+export function GraphAdrCoverageStrip({
+  embedded,
+  coverage,
+  focusedGapNodeId,
+  focusedGapEdgeId,
+  onFocusGap,
+  onDismiss,
+}: {
+  embedded: boolean;
+  coverage: AdrCoverageSummary;
+  focusedGapNodeId: string | null;
+  focusedGapEdgeId: string | null;
+  onFocusGap: (gap: AdrCoverageGapItem) => void;
+  onDismiss: () => void;
+}) {
+  const t = useT();
+  const hasGaps = coverage.gapsCount > 0;
+  return (
+    <div
+      role="region"
+      aria-label={t("graph.adrCoverageSpotlightAria")}
+      data-graph-adr-spotlight="true"
+      onClick={(e) => e.stopPropagation()}
+      className={cn(
+        "shrink-0 flex flex-wrap items-center justify-between gap-2 text-[11px]",
+        embedded
+          ? "desk-glass-island mx-1 mb-1.5 rounded-2xl px-3 py-1.5"
+          : "border-b px-4 py-1.5",
+        hasGaps
+          ? "border-warning-border/80 bg-warning-bg/35 text-foreground"
+          : "border-success-border/70 bg-success-bg/30 text-foreground",
+      )}
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+        <span
+          className={cn(
+            "inline-flex items-center gap-1 font-mono text-[10.5px] font-semibold whitespace-nowrap",
+            hasGaps ? "text-warning-fg" : "text-success-fg",
+          )}
+        >
+          {hasGaps ? (
+            <ShieldAlert className="size-3.5 shrink-0" />
+          ) : (
+            <ShieldCheck className="size-3.5 shrink-0" />
+          )}
+          {hasGaps
+            ? t("graph.adrCoverageSpotlightGaps", { count: coverage.gapsCount })
+            : t("graph.adrCoverageSpotlightClean")}
+        </span>
+        {coverage.c4Total > 0 && (
+          <span className="font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+            C4 {coverage.c4Governed}/{coverage.c4Total}
+            {coverage.c4ProposedOnly > 0 ? ` (+${coverage.c4ProposedOnly} proposed)` : ""}
+          </span>
+        )}
+        {coverage.specsTotal > 0 && (
+          <span className="font-mono text-[10px] text-muted-foreground whitespace-nowrap">
+            OpenSpec {coverage.specsGoverned}/{coverage.specsTotal}
+          </span>
+        )}
+        {coverage.gaps.map((gap) => {
+          const isFocused = gap.edgeId
+            ? focusedGapEdgeId === gap.edgeId
+            : focusedGapNodeId === gap.nodeId && !focusedGapEdgeId;
+          const tag =
+            gap.kind === "orphan_c4"
+              ? t("graph.adrCoverageOrphanTag")
+              : t("graph.adrCoverageBypassTag");
+          return (
+            <button
+              key={gap.id}
+              type="button"
+              data-adr-gap-item={gap.id}
+              data-adr-gap-node={gap.nodeId}
+              aria-pressed={isFocused}
+              onClick={() => onFocusGap(gap)}
+              className={cn(
+                "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 font-mono text-[10px] transition-colors cursor-pointer",
+                isFocused
+                  ? "border-warning-fg/60 bg-warning-bg text-warning-fg font-semibold"
+                  : "border-warning-border/75 bg-surface/85 text-foreground hover:bg-surface",
+              )}
+            >
+              <span>
+                {gap.targetLabel ? `${gap.nodeLabel} -> ${gap.targetLabel}` : gap.nodeLabel}
+              </span>
+              <span className="text-warning-fg/85">· {tag}</span>
+            </button>
+          );
+        })}
+      </div>
+      <button
+        type="button"
+        data-graph-adr-spotlight-close="true"
+        aria-label={t("graph.adrCoverageCloseSpotlight")}
+        title={t("graph.adrCoverageCloseSpotlight")}
+        onClick={onDismiss}
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface hover:text-foreground cursor-pointer"
+      >
+        <X className="size-3" />
+      </button>
+    </div>
+  );
+}
 
 export function GraphZoomControls({
   zoom,
@@ -168,6 +398,9 @@ export function GraphOverlayHeader({
   zoom,
   zoomMin,
   zoomMax,
+  adrCoverage,
+  adrSpotlightOpen = false,
+  onToggleAdrSpotlight,
   onViewModeChange,
   onLensChange,
   onZoomOut,
@@ -186,6 +419,9 @@ export function GraphOverlayHeader({
   zoom: number;
   zoomMin: number;
   zoomMax: number;
+  adrCoverage?: AdrCoverageSummary;
+  adrSpotlightOpen?: boolean;
+  onToggleAdrSpotlight?: () => void;
   onViewModeChange: (next: GraphViewMode) => void;
   onLensChange?: (next: GraphLens) => void;
   onZoomOut: () => void;
@@ -201,11 +437,22 @@ export function GraphOverlayHeader({
       onClick={(e) => e.stopPropagation()}
       icon={<Network className="size-4 text-l2-fg" />}
       title={t("graph.title")}
-      meta={viewMode !== "http" &&
-        <span className="font-mono text-[11px] text-muted-foreground">
-          {nodeCount} · {edgeCount}
-          {hiddenArchiveCount > 0 ? t("graph.hiddenArchive", { count: hiddenArchiveCount }) : ""}
-        </span>
+      meta={
+        viewMode !== "http" && (
+          <>
+            <span className="font-mono text-[11px] text-muted-foreground">
+              {nodeCount} · {edgeCount}
+              {hiddenArchiveCount > 0 ? t("graph.hiddenArchive", { count: hiddenArchiveCount }) : ""}
+            </span>
+            {adrCoverage && (
+              <GraphAdrCoverageBadge
+                coverage={adrCoverage}
+                spotlightOpen={adrSpotlightOpen}
+                onToggleSpotlight={onToggleAdrSpotlight}
+              />
+            )}
+          </>
+        )
       }
       hint={viewMode === "http" ? t("graph.hintHttp") : t("graph.hintDefault")}
       tabs={

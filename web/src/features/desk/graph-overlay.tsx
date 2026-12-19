@@ -5,8 +5,11 @@ import { CausalWavesGraph } from "@/features/desk/causal-waves-graph";
 import { HTTPRegistryPanel } from "@/features/desk/http-registry";
 import { GraphOverlayCanvas } from "@/features/desk/graph-overlay-canvas";
 import {
+  GraphAdrCoverageStrip,
   GraphOverlayHeader,
   GraphOverlayLegendFooter,
+  type AdrCoverageGapItem,
+  type AdrCoverageSummary,
   type GraphViewMode,
 } from "@/features/desk/graph-overlay-controls";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
@@ -19,6 +22,7 @@ import {
   selectEgoGraph,
   selectStratifiedGraph,
   sheetToGraphNodeId,
+  type GraphEdge,
   type GraphLens,
   type GraphNode,
   type RealityGraph,
@@ -26,6 +30,7 @@ import {
 import type { StreamEntity } from "@/lib/stream-items";
 
 export { buildGraphBezier } from "@/features/desk/graph-overlay-canvas";
+export type { AdrCoverageGapItem, AdrCoverageSummary } from "@/features/desk/graph-overlay-controls";
 
 const ZOOM_MIN = 0.5;
 const ZOOM_MAX = 1.25;
@@ -33,6 +38,178 @@ const ZOOM_STEP = 0.1;
 
 function clampZoom(v: number): number {
   return Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(v * 100) / 100));
+}
+
+function classifyAdrStatus(status?: string): "accepted" | "proposed" | "inactive" {
+  const s = (status ?? "").trim().toLowerCase();
+  if (s === "deprecated" || s === "superseded" || s === "rejected" || s === "archived") return "inactive";
+  if (s === "proposed" || s === "draft" || s === "предложено") return "proposed";
+  return "accepted";
+}
+
+function shortNodeLabel(graph: RealityGraph, nodeId: string): string {
+  const node = graph.nodesById.get(nodeId);
+  if (!node) return nodeId;
+  return node.kind === "c4_component" ? node.meta?.c4Node?.id || node.badge : node.badge || node.title || nodeId;
+}
+
+function collectCoverageEdges(graph: RealityGraph) {
+  const acceptedC4 = new Set<string>();
+  const proposedC4 = new Set<string>();
+  const governedSpecs = new Set<string>();
+  const bypassEdges: GraphEdge[] = [];
+  for (const edge of graph.edgesById.values()) {
+    const a = graph.nodesById.get(edge.from);
+    const b = graph.nodesById.get(edge.to);
+    if (edge.kind === "governs_component" && a && b) {
+      const adr = a.kind === "adr" ? a : b.kind === "adr" ? b : null;
+      const c4 = a.kind === "c4_component" ? a : b.kind === "c4_component" ? b : null;
+      if (adr && c4) {
+        const cls = classifyAdrStatus(adr.status);
+        if (cls === "accepted") acceptedC4.add(c4.id);
+        else if (cls === "proposed") proposedC4.add(c4.id);
+      }
+    }
+    if (edge.kind === "governs_capability" && a && b) {
+      const adr = a.kind === "adr" ? a : b.kind === "adr" ? b : null;
+      const spec = a.kind === "openspec" ? a : b.kind === "openspec" ? b : null;
+      if (adr && spec && classifyAdrStatus(adr.status) !== "inactive") governedSpecs.add(spec.id);
+    }
+    const touchesSpec = a?.kind === "openspec" || b?.kind === "openspec";
+    const touchesAdr = a?.kind === "adr" || b?.kind === "adr";
+    if (edge.unmediatedAdrBypass || (touchesSpec && !touchesAdr)) bypassEdges.push(edge);
+  }
+  bypassEdges.sort((x, y) => x.id.localeCompare(y.id));
+  return { acceptedC4, proposedC4, governedSpecs, bypassEdges };
+}
+
+export function computeAdrCoverageSummary(graph: RealityGraph): AdrCoverageSummary {
+  const c4Nodes = Array.from(graph.nodesById.values())
+    .filter((n) => n.kind === "c4_component")
+    .sort((a, b) => a.id.localeCompare(b.id));
+  const specsCount = Array.from(graph.nodesById.values()).filter((n) => n.kind === "openspec").length;
+  const { acceptedC4, proposedC4, governedSpecs, bypassEdges } = collectCoverageEdges(graph);
+
+  let c4Governed = 0;
+  const proposedOnlyC4Ids: string[] = [];
+  const orphanC4Ids: string[] = [];
+  for (const node of c4Nodes) {
+    if (acceptedC4.has(node.id)) c4Governed += 1;
+    else if (proposedC4.has(node.id)) proposedOnlyC4Ids.push(node.id);
+    else orphanC4Ids.push(node.id);
+  }
+
+  const gapNodeSet = new Set<string>(orphanC4Ids);
+  const gaps: AdrCoverageGapItem[] = orphanC4Ids.map((c4Id) => ({
+    id: `orphan:${c4Id}`,
+    kind: "orphan_c4",
+    nodeId: c4Id,
+    nodeLabel: shortNodeLabel(graph, c4Id),
+  }));
+  const seenPairs = new Set<string>();
+  for (const edge of bypassEdges) {
+    const fromNode = graph.nodesById.get(edge.from);
+    if (fromNode) gapNodeSet.add(edge.from);
+    if (graph.nodesById.has(edge.to)) gapNodeSet.add(edge.to);
+    seenPairs.add(`${edge.from}->${edge.to}`);
+    gaps.push({
+      id: `edge:${edge.id}`,
+      kind: fromNode?.kind === "c4_component" ? "c4_unmediated" : "work_unmediated",
+      nodeId: edge.from,
+      nodeLabel: shortNodeLabel(graph, edge.from),
+      targetNodeId: edge.to,
+      targetLabel: shortNodeLabel(graph, edge.to),
+      edgeId: edge.id,
+    });
+  }
+  for (const f of graph.adrMediation?.findings ?? []) {
+    if (f.kind === "spec_orphan" || seenPairs.has(`${f.from}->${f.to}`)) continue;
+    if (graph.nodesById.has(f.from)) gapNodeSet.add(f.from);
+    if (graph.nodesById.has(f.to)) gapNodeSet.add(f.to);
+    gaps.push({
+      id: `finding:${f.kind}:${f.from}:${f.to}`,
+      kind: f.kind,
+      nodeId: f.from,
+      nodeLabel: shortNodeLabel(graph, f.from),
+      targetNodeId: f.to,
+      targetLabel: shortNodeLabel(graph, f.to),
+    });
+  }
+
+  const m = graph.adrMediation;
+  const unmediatedEdges = m?.unmediatedEdges ?? bypassEdges.length;
+  const c4ProposedOnly = proposedOnlyC4Ids.length;
+  return {
+    c4Total: c4Nodes.length,
+    c4Governed,
+    c4ProposedOnly,
+    c4Covered: c4Governed + c4ProposedOnly,
+    orphanC4Ids,
+    proposedOnlyC4Ids,
+    specsTotal: m?.specsTotal ?? specsCount,
+    specsGoverned: m?.specsGoverned ?? governedSpecs.size,
+    c4LinksTotal: m?.c4LinksTotal ?? 0,
+    c4LinksMediated: m?.c4LinksMediated ?? 0,
+    unmediatedEdges,
+    unmediatedEdgeIds: bypassEdges.map((e) => e.id),
+    gapNodeIds: Array.from(gapNodeSet),
+    gaps,
+    gapsCount: orphanC4Ids.length + unmediatedEdges,
+  };
+}
+
+interface AdrSpotlightState {
+  coverage: AdrCoverageSummary;
+  open: boolean;
+  focusedNodeId: string | null;
+  focusedEdgeId: string | null;
+  toggle: () => void;
+  dismiss: () => void;
+  focusGap: (gap: AdrCoverageGapItem) => void;
+}
+
+export function useAdrCoverageSpotlight(
+  graph: RealityGraph,
+  viewMode: GraphViewMode,
+  setViewMode: React.Dispatch<React.SetStateAction<GraphViewMode>>,
+): AdrSpotlightState {
+  const coverage = React.useMemo(() => computeAdrCoverageSummary(graph), [graph]);
+  const [open, setOpen] = React.useState(false);
+  const [focusedNodeId, setFocusedNodeId] = React.useState<string | null>(null);
+  const [focusedEdgeId, setFocusedEdgeId] = React.useState<string | null>(null);
+
+  const toggle = React.useCallback(() => {
+    setOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        const first = coverage.gaps[0] ?? null;
+        setFocusedNodeId(first?.nodeId ?? null);
+        setFocusedEdgeId(first?.edgeId ?? null);
+        if (first && viewMode !== "layers") setViewMode("layers");
+      } else {
+        setFocusedNodeId(null);
+        setFocusedEdgeId(null);
+      }
+      return next;
+    });
+  }, [coverage.gaps, viewMode, setViewMode]);
+
+  const dismiss = React.useCallback(() => {
+    setOpen(false);
+    setFocusedNodeId(null);
+    setFocusedEdgeId(null);
+  }, []);
+
+  const focusGap = React.useCallback(
+    (gap: AdrCoverageGapItem) => {
+      setFocusedNodeId(gap.nodeId);
+      setFocusedEdgeId(gap.edgeId ?? null);
+      if (viewMode === "waves" || viewMode === "http") setViewMode("layers");
+    },
+    [viewMode, setViewMode],
+  );
+
+  return { coverage, open, focusedNodeId, focusedEdgeId, toggle, dismiss, focusGap };
 }
 
 function useGraphOverlayShortcuts(
@@ -46,27 +223,14 @@ function useGraphOverlayShortcuts(
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
-      if (
-        t?.tagName === "INPUT" ||
-        t?.tagName === "TEXTAREA" ||
-        t?.isContentEditable ||
-        e.metaKey ||
-        e.ctrlKey ||
-        e.altKey
-      ) {
+      if (t?.tagName === "INPUT" || t?.tagName === "TEXTAREA" || t?.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) {
         return;
       }
       const key = normalizeShortcutKey(e);
       if (key === "v") {
         e.preventDefault();
         setViewMode((m) =>
-          m === "horizon"
-            ? hasWavesData
-              ? "waves"
-              : "layers"
-            : m === "waves"
-              ? "layers"
-              : m === "layers" ? "http" : "horizon",
+          m === "horizon" ? (hasWavesData ? "waves" : "layers") : m === "waves" ? "layers" : m === "layers" ? "http" : "horizon",
         );
         return;
       }
@@ -88,13 +252,18 @@ function useGraphOverlayScene(
   viewMode: GraphViewMode,
   hoveredNodeId: string | null,
   hoveredEdgeId: string | null,
+  spotlight: AdrSpotlightState,
 ) {
   const focusedSheet =
     sheets.find((s) => s.id === focusedSheetId) ?? sheets[sheets.length - 1];
-  const anchorNodeId = React.useMemo(
+  const baseAnchorId = React.useMemo(
     () => sheetToGraphNodeId(focusedSheet, graph),
     [focusedSheet, graph],
   );
+  const anchorNodeId =
+    spotlight.open && spotlight.focusedNodeId && graph.nodesById.has(spotlight.focusedNodeId)
+      ? spotlight.focusedNodeId
+      : baseAnchorId;
   const openTrailNodeIds = React.useMemo(() => {
     const out: string[] = [];
     for (const s of sheets) {
@@ -128,18 +297,37 @@ function useGraphOverlayScene(
   const hoveredEdge = hoveredEdgeId
     ? (scene.edges.find((e) => e.id === hoveredEdgeId) ?? null)
     : null;
+  const effectiveHoveredNodeId =
+    hoveredNodeId ??
+    (hoveredEdgeId ? null : spotlight.open && !spotlight.focusedEdgeId ? spotlight.focusedNodeId : null);
+  const effectiveHoveredEdgeId =
+    hoveredEdgeId ??
+    (hoveredNodeId ? null : spotlight.open ? spotlight.focusedEdgeId : null);
   const connectedSet = React.useMemo(() => {
     if (hoveredEdge) return new Set<string>([hoveredEdge.from, hoveredEdge.to]);
-    if (!hoveredNodeId) return null;
-    const set = new Set<string>([hoveredNodeId]);
-    for (const e of scene.edges) {
-      if (e.from === hoveredNodeId) set.add(e.to);
-      if (e.to === hoveredNodeId) set.add(e.from);
+    if (hoveredNodeId) {
+      const set = new Set<string>([hoveredNodeId]);
+      for (const e of scene.edges) {
+        if (e.from === hoveredNodeId) set.add(e.to);
+        if (e.to === hoveredNodeId) set.add(e.from);
+      }
+      return set;
     }
-    return set;
-  }, [hoveredNodeId, hoveredEdge, scene.edges]);
+    if (spotlight.open && spotlight.coverage.gapNodeIds.length > 0) {
+      return new Set<string>(spotlight.coverage.gapNodeIds);
+    }
+    return null;
+  }, [hoveredNodeId, hoveredEdge, scene.edges, spotlight.open, spotlight.coverage.gapNodeIds]);
 
-  return { effectiveLens, scene, nodeMap, hoveredEdge, connectedSet };
+  return {
+    effectiveLens,
+    scene,
+    nodeMap,
+    hoveredEdge,
+    effectiveHoveredNodeId,
+    effectiveHoveredEdgeId,
+    connectedSet,
+  };
 }
 
 export interface GraphOverlayProps {
@@ -159,65 +347,31 @@ export interface GraphOverlayProps {
   embedded?: boolean;
 }
 
+type GraphSceneState = ReturnType<typeof useGraphOverlayScene>;
+
 interface GraphOverlayPanelProps {
   embedded: boolean;
   hasWavesData: boolean;
   viewMode: GraphViewMode;
-  effectiveLens: GraphLens;
   zoom: number;
-  scene: ReturnType<typeof useGraphOverlayScene>["scene"];
-  nodeMap: ReturnType<typeof useGraphOverlayScene>["nodeMap"];
+  sceneState: GraphSceneState;
+  adrSpotlight: AdrSpotlightState;
   entities?: StreamEntity[];
   docs?: KnowledgeDoc[];
   canvasScrollRef: React.RefObject<HTMLDivElement | null>;
-  hoveredNodeId: string | null;
-  hoveredEdgeId: string | null;
-  hoveredEdge: ReturnType<typeof useGraphOverlayScene>["hoveredEdge"];
-  connectedSet: Set<string> | null;
   onViewModeChange: (next: GraphViewMode) => void;
   onLensChange?: (next: GraphLens) => void;
-  onZoomOut: () => void;
-  onZoomIn: () => void;
-  onResetOrFit: () => void;
-  onFit: () => void;
-  onHoverNode: (id: string) => void;
-  onLeaveNode: (id: string) => void;
-  onHoverEdge: (id: string) => void;
-  onLeaveEdge: (id: string) => void;
+  onZoomChange: (next: "in" | "out" | "resetOrFit" | "fit") => void;
+  onHoverNode: React.Dispatch<React.SetStateAction<string | null>>;
+  onHoverEdge: React.Dispatch<React.SetStateAction<string | null>>;
   onSelectNode: (node: GraphNode, opts: { shiftKey: boolean }) => void;
   onOpenWaveEntity: (code: string) => void;
   onClose: () => void;
 }
 
-function GraphOverlayPanel({
-  embedded,
-  hasWavesData,
-  viewMode,
-  effectiveLens,
-  zoom,
-  scene,
-  nodeMap,
-  entities,
-  docs,
-  canvasScrollRef,
-  hoveredNodeId,
-  hoveredEdgeId,
-  hoveredEdge,
-  connectedSet,
-  onViewModeChange,
-  onLensChange,
-  onZoomOut,
-  onZoomIn,
-  onResetOrFit,
-  onFit,
-  onHoverNode,
-  onLeaveNode,
-  onHoverEdge,
-  onLeaveEdge,
-  onSelectNode,
-  onOpenWaveEntity,
-  onClose,
-}: GraphOverlayPanelProps) {
+function GraphOverlayPanel(props: GraphOverlayPanelProps) {
+  const { embedded, hasWavesData, viewMode, sceneState, adrSpotlight, onClose } = props;
+  const { scene } = sceneState;
   const t = useT();
   return (
     <motion.div
@@ -246,46 +400,62 @@ function GraphOverlayPanel({
         hiddenArchiveCount={scene.hiddenArchiveCount}
         viewMode={viewMode}
         hasWavesData={hasWavesData}
-        effectiveLens={effectiveLens}
-        zoom={zoom}
+        effectiveLens={sceneState.effectiveLens}
+        zoom={props.zoom}
         zoomMin={ZOOM_MIN}
         zoomMax={ZOOM_MAX}
-        onViewModeChange={onViewModeChange}
-        onLensChange={onLensChange}
-        onZoomOut={onZoomOut}
-        onZoomIn={onZoomIn}
-        onResetOrFit={onResetOrFit}
-        onFit={onFit}
+        adrCoverage={adrSpotlight.coverage}
+        adrSpotlightOpen={adrSpotlight.open}
+        onToggleAdrSpotlight={adrSpotlight.toggle}
+        onViewModeChange={props.onViewModeChange}
+        onLensChange={props.onLensChange}
+        onZoomOut={() => props.onZoomChange("out")}
+        onZoomIn={() => props.onZoomChange("in")}
+        onResetOrFit={() => props.onZoomChange("resetOrFit")}
+        onFit={() => props.onZoomChange("fit")}
         onClose={onClose}
       />
 
-      {viewMode === "http" ? <HTTPRegistryPanel /> : viewMode === "waves" && hasWavesData ? (
+      {adrSpotlight.open && viewMode !== "http" && (
+        <GraphAdrCoverageStrip
+          embedded={embedded}
+          coverage={adrSpotlight.coverage}
+          focusedGapNodeId={adrSpotlight.focusedNodeId}
+          focusedGapEdgeId={adrSpotlight.focusedEdgeId}
+          onFocusGap={adrSpotlight.focusGap}
+          onDismiss={adrSpotlight.dismiss}
+        />
+      )}
+
+      {viewMode === "http" ? (
+        <HTTPRegistryPanel />
+      ) : viewMode === "waves" && hasWavesData ? (
         <div
           onClick={(e) => e.stopPropagation()}
           className="relative min-h-0 flex-1 overflow-hidden p-1 sm:p-2"
         >
           <CausalWavesGraph
-            entities={entities ?? []}
-            docs={docs ?? []}
-            onOpenEntity={onOpenWaveEntity}
+            entities={props.entities ?? []}
+            docs={props.docs ?? []}
+            onOpenEntity={props.onOpenWaveEntity}
           />
         </div>
       ) : (
         <GraphOverlayCanvas
           scene={scene}
-          nodeMap={nodeMap}
-          zoom={zoom}
+          nodeMap={sceneState.nodeMap}
+          zoom={props.zoom}
           embedded={embedded}
-          canvasScrollRef={canvasScrollRef}
-          hoveredNodeId={hoveredNodeId}
-          hoveredEdgeId={hoveredEdgeId}
-          hoveredEdge={hoveredEdge}
-          connectedSet={connectedSet}
-          onHoverNode={onHoverNode}
-          onLeaveNode={onLeaveNode}
-          onHoverEdge={onHoverEdge}
-          onLeaveEdge={onLeaveEdge}
-          onSelectNode={onSelectNode}
+          canvasScrollRef={props.canvasScrollRef}
+          hoveredNodeId={sceneState.effectiveHoveredNodeId}
+          hoveredEdgeId={sceneState.effectiveHoveredEdgeId}
+          hoveredEdge={sceneState.hoveredEdge}
+          connectedSet={sceneState.connectedSet}
+          onHoverNode={props.onHoverNode}
+          onLeaveNode={(id) => props.onHoverNode((cur) => (cur === id ? null : cur))}
+          onHoverEdge={props.onHoverEdge}
+          onLeaveEdge={(id) => props.onHoverEdge((cur) => (cur === id ? null : cur))}
+          onSelectNode={props.onSelectNode}
           onClose={onClose}
         />
       )}
@@ -323,27 +493,32 @@ export function GraphOverlay({
   }, [viewMode]);
   useGraphOverlayShortcuts(open, embedded, hasWavesData, onClose, setViewMode);
 
-  const { effectiveLens, scene, nodeMap, hoveredEdge, connectedSet } =
-    useGraphOverlayScene(
-      graph,
-      sheets,
-      focusedSheetId,
-      lens,
-      viewMode,
-      hoveredNodeId,
-      hoveredEdgeId,
-    );
+  const adrSpotlight = useAdrCoverageSpotlight(graph, viewMode, setViewMode);
+  const sceneState = useGraphOverlayScene(
+    graph,
+    sheets,
+    focusedSheetId,
+    lens,
+    viewMode,
+    hoveredNodeId,
+    hoveredEdgeId,
+    adrSpotlight,
+  );
 
-  const handleFitZoom = React.useCallback(() => {
-    const el = canvasScrollRef.current;
-    if (!el || scene.width <= 0 || scene.height <= 0) {
-      setZoom(1);
-      return;
-    }
-    const availW = Math.max(320, el.clientWidth - 32);
-    const availH = Math.max(240, el.clientHeight - 32);
-    setZoom(clampZoom(Math.min(availW / scene.width, availH / scene.height, 1)));
-  }, [scene.width, scene.height]);
+  const handleZoomChange = React.useCallback(
+    (action: "in" | "out" | "resetOrFit" | "fit") => {
+      if (action === "in") return setZoom((z) => clampZoom(z + ZOOM_STEP));
+      if (action === "out") return setZoom((z) => clampZoom(z - ZOOM_STEP));
+      if (action === "resetOrFit" && zoom !== 1) return setZoom(1);
+      const el = canvasScrollRef.current;
+      const { width, height } = sceneState.scene;
+      if (!el || width <= 0 || height <= 0) return setZoom(1);
+      const availW = Math.max(320, el.clientWidth - 32);
+      const availH = Math.max(240, el.clientHeight - 32);
+      setZoom(clampZoom(Math.min(availW / width, availH / height, 1)));
+    },
+    [zoom, sceneState.scene],
+  );
 
   const handleOpenWaveEntity = (code: string) => {
     if (onOpenEntity) {
@@ -365,27 +540,17 @@ export function GraphOverlay({
       embedded={embedded}
       hasWavesData={hasWavesData}
       viewMode={viewMode}
-      effectiveLens={effectiveLens}
       zoom={zoom}
-      scene={scene}
-      nodeMap={nodeMap}
+      sceneState={sceneState}
+      adrSpotlight={adrSpotlight}
       entities={entities}
       docs={docs}
       canvasScrollRef={canvasScrollRef}
-      hoveredNodeId={hoveredNodeId}
-      hoveredEdgeId={hoveredEdgeId}
-      hoveredEdge={hoveredEdge}
-      connectedSet={connectedSet}
       onViewModeChange={setViewMode}
       onLensChange={onLensChange}
-      onZoomOut={() => setZoom((z) => clampZoom(z - ZOOM_STEP))}
-      onZoomIn={() => setZoom((z) => clampZoom(z + ZOOM_STEP))}
-      onResetOrFit={() => (zoom === 1 ? handleFitZoom() : setZoom(1))}
-      onFit={handleFitZoom}
+      onZoomChange={handleZoomChange}
       onHoverNode={setHoveredNodeId}
-      onLeaveNode={(id) => setHoveredNodeId((cur) => (cur === id ? null : cur))}
       onHoverEdge={setHoveredEdgeId}
-      onLeaveEdge={(id) => setHoveredEdgeId((cur) => (cur === id ? null : cur))}
       onSelectNode={onSelectNode}
       onOpenWaveEntity={handleOpenWaveEntity}
       onClose={onClose}
