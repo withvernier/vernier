@@ -1,13 +1,19 @@
-import type * as React from "react";
-import { Bell, BellOff, BookOpen, Cpu, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Plus, Search, Sun } from "lucide-react";
+import * as React from "react";
+import { Bell, BellOff, BookOpen, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Plus, Search, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { ControlLevelSwitcher } from "@/features/coordinator/control-level-switcher";
-import { CoordinatorHeaderPill } from "@/features/coordinator/coordinator-header-pill";
+import {
+  getCoordinatorLiveMode,
+  getTotalActiveRuns,
+  subscribeCoordinatorLiveMode,
+} from "@/features/coordinator/types";
 import { useCoordinatorUIStore } from "@/features/coordinator/ui-store";
+import { useChiefCoordinator } from "@/features/coordinator/use-chief-coordinator";
+import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { getLocaleMetadata, type MessageKey, useLocale, useT } from "@/lib/i18n";
 import { LocaleMenu } from "./locale-menu";
@@ -83,17 +89,12 @@ function DeskCommandsOverflowMenu({
           <span className="flex-1">{t("graph.title")}</span>
           <Kbd>G</Kbd>
         </MenuItem>
-        <MenuItem onClick={() => toggleOverlay({ kind: "coordinator" })}>
-          <Cpu className="text-info-fg" />
-          <span className="flex-1">{t("nav.hq")}</span>
-          {activeRunsCount > 0 && (
-            <span className="size-1.5 rounded-full bg-info-fg" />
-          )}
-          <Kbd>S</Kbd>
-        </MenuItem>
         <MenuItem onClick={() => toggleOverlay({ kind: "chat" })}>
           <MessageSquare />
           <span className="flex-1">{t("nav.chatAgent")}</span>
+          {activeRunsCount > 0 && (
+            <span className="size-1.5 rounded-full bg-success-fg" />
+          )}
           <Kbd>M</Kbd>
         </MenuItem>
         <MenuItem
@@ -141,29 +142,72 @@ function DeskCommandsOverflowMenu({
 
 function ChatOverlayButton({
   active,
+  activeRunsCount,
+  stalledCount,
+  hasError,
+  isBreakerPaused,
   unreadCount,
   onClick,
 }: {
   active: boolean;
+  activeRunsCount: number;
+  stalledCount: number;
+  hasError: boolean;
+  isBreakerPaused: boolean;
   unreadCount: number;
   onClick: () => void;
 }) {
   const t = useT();
+  const tooltipText =
+    activeRunsCount > 0
+      ? `${t("nav.chatAgentTooltip")} · ${t("nav.chatActiveRunsTooltip", { count: activeRunsCount })}`
+      : t("nav.chatAgentTooltip");
+  const liveVariant = hasError
+    ? "danger"
+    : stalledCount > 0 || isBreakerPaused
+      ? "warning"
+      : "success";
+  const dotClass = hasError
+    ? "bg-danger-fg"
+    : stalledCount > 0 || isBreakerPaused
+      ? "bg-warning-fg"
+      : "bg-success-fg";
+
   return (
-    <Tooltip content={t("nav.chatAgentTooltip")}>
+    <Tooltip content={tooltipText}>
       <Button
         variant={active ? "secondary" : "ghost"}
         size="xs"
         aria-label={t("nav.chatAgent")}
         aria-pressed={active}
         data-desk-chat-trigger="true"
+        data-desk-chat-active={active ? "true" : "false"}
         onClick={onClick}
         className="hidden md:inline-flex active:scale-[0.97]"
       >
         <MessageSquare className="size-3.5" />
         <span className="hidden lg:inline">{t("nav.chat")}</span>
+        {activeRunsCount > 0 && (
+          <Badge
+            variant={liveVariant}
+            mono
+            data-desk-chat-live-runs={activeRunsCount}
+            className="h-4 gap-1 px-1.5 py-0 text-[10px] leading-none"
+          >
+            <span
+              aria-hidden="true"
+              className={`size-1.5 rounded-full ${dotClass} ${!hasError && !isBreakerPaused ? "animate-pulse" : ""}`}
+            />
+            {activeRunsCount}
+          </Badge>
+        )}
         {unreadCount > 0 && (
-          <Badge variant="info" mono data-desk-chat-unread={unreadCount} className="h-4 px-1 py-0 text-[10px] leading-none">
+          <Badge
+            variant="info"
+            mono
+            data-desk-chat-unread={unreadCount}
+            className="h-4 px-1 py-0 text-[10px] leading-none"
+          >
             {unreadCount}
           </Badge>
         )}
@@ -235,9 +279,28 @@ export function DeskCommands({
   notifyEnabled, toggleNotifications, setNewTaskOpen, setShortcutsOpen,
 }: DeskCommandsProps) {
   const t = useT();
-  const isHqActive = activeOverlay?.kind === "coordinator" || activeOverlay?.kind === "today";
-  const isChatActive = activeOverlay?.kind === "chat";
+  const isChatActive =
+    activeOverlay?.kind === "chat" ||
+    activeOverlay?.kind === "coordinator" ||
+    activeOverlay?.kind === "today";
   const chiefUnreadCount = useCoordinatorUIStore((s) => s.chiefUnreadCount);
+  const liveFromStore = React.useSyncExternalStore(
+    subscribeCoordinatorLiveMode,
+    getCoordinatorLiveMode,
+    () => true,
+  );
+  const coord = useCoordinator(liveFromStore);
+  const chief = useChiefCoordinator(liveFromStore);
+  const totalActiveRuns = Math.max(activeRunsCount, getTotalActiveRuns(coord.status));
+  const pendingCardsCount =
+    chief.chiefStatus?.pending_cards ??
+    chief.cards.filter((c) => c.status === "pending").length;
+  const chatBadgeUnread = Math.max(chiefUnreadCount, pendingCardsCount);
+  const stalledCount = coord.status?.stalled_count ?? 0;
+  const hasCoordError = Boolean(
+    liveFromStore && (coord.isError || coord.status?.config_error?.trim()),
+  );
+  const isBreakerPaused = Boolean(liveFromStore && coord.status?.paused_by_breaker);
   const resolvedPreset = activeThemePreset ?? resolveTheme(dark ? "graphite" : "alabaster", dark);
   const resolvedPreference = themePreference ?? resolvedPreset.id;
   const resolvedSystemPreset = systemThemePreset ?? resolveTheme("system", dark);
@@ -248,22 +311,26 @@ export function DeskCommands({
   const handleToggleTheme = toggleTheme ?? (() => {
     setDark?.((v) => !v);
   });
+  const handleToggleChat = () => {
+    if (activeOverlay?.kind === "coordinator" || activeOverlay?.kind === "today") {
+      toggleOverlay(activeOverlay);
+      return;
+    }
+    toggleOverlay({ kind: "chat" });
+  };
   return (
     <div data-desk-commands="true" className="desk-glass-island pointer-events-auto flex h-[38px] items-center gap-1 rounded-2xl px-1.5 shrink-0">
-      <CoordinatorHeaderPill
-        active={isHqActive}
-        onToggleOverlay={() => toggleOverlay({ kind: "coordinator" })}
-        onOpenCoordinator={(tab) => openOverlay({ kind: "coordinator", tab })}
-        onOpenChat={() => openOverlay({ kind: "chat" })}
+      <ChatOverlayButton
+        active={isChatActive}
+        activeRunsCount={totalActiveRuns}
+        stalledCount={stalledCount}
+        hasError={hasCoordError}
+        isBreakerPaused={isBreakerPaused}
+        unreadCount={chatBadgeUnread}
+        onClick={handleToggleChat}
       />
 
       <ControlLevelSwitcher onOpenChat={() => openOverlay({ kind: "chat" })} />
-
-      <ChatOverlayButton
-        active={isChatActive}
-        unreadCount={chiefUnreadCount}
-        onClick={() => toggleOverlay({ kind: "chat" })}
-      />
 
       <DeskCommandsNavButtons activeOverlay={activeOverlay} toggleOverlay={toggleOverlay} />
 
@@ -312,7 +379,7 @@ export function DeskCommands({
 
       <DeskCommandsOverflowMenu
         toggleOverlay={toggleOverlay}
-        activeRunsCount={activeRunsCount}
+        activeRunsCount={totalActiveRuns}
         dark={dark}
         activeThemeLabel={activeThemeLabel}
         onToggleTheme={handleToggleTheme}

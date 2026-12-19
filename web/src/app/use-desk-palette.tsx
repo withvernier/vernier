@@ -206,30 +206,17 @@ function buildCoordinatorPaletteActions(
   setActiveOverlay: (overlay: DeskOverlayMode) => void,
 ): CommandAction[] {
   const modeMeta = getCoordinatorModeMeta(coord.enabled && coord.status ? coord.status.mode : "off");
-  const openCoord = (tab: "dispatches" | "runners" = "dispatches") => {
-    setActiveOverlay({ kind: "coordinator", tab });
-  };
   const actions: CommandAction[] = [
     {
-      id: "coord-open",
-      group: "Штаб",
-      label: "Открыть Штаб (Сегодня и Координатор)",
-      shortcut: "S",
-      hint: `Режим: ${modeMeta.label} · #day / #coordinator`,
-      icon: <Cpu />,
-      category: "commands",
-      kind: "command",
-      onSelect: () => openCoord("dispatches"),
-    },
-    {
-      id: "coord-runners",
-      group: "Штаб",
-      label: "Штаб: настройки агентов и Dry-run",
-      hint: "codex · claude · agy",
+      id: "coord-settings",
+      group: t("nav.chat"),
+      label: t("coordinator.paletteChatSettings"),
+      hint: `${modeMeta.label} · codex · claude · agy`,
       icon: <Settings2 />,
       category: "commands",
       kind: "command",
-      onSelect: () => openCoord("runners"),
+      onSelect: () =>
+        setActiveOverlay({ kind: "chat", settingsOpen: true, settingsSection: "runners" }),
     },
   ];
   if (!coord.enabled) return actions;
@@ -353,9 +340,9 @@ function buildPanelPaletteActions(
     {
       id: "a-chat",
       group: "Панели и стол",
-      label: "Чат с агентом",
+      label: t("nav.chatAgent"),
       shortcut: "M",
-      hint: "#chat · диалог, история сессий и Action Cards",
+      hint: t("coordinator.paletteChatHint"),
       icon: <MessageSquare />,
       category: "commands",
       kind: "command",
