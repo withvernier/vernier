@@ -9,58 +9,72 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/ulikunitz/xz"
 )
 
 func resolvePGBinDir(ctx context.Context, opts pgResolveOptions) (PGResolution, error) {
 	opts = normalizePGResolveOptions(opts)
+	major, err := localPGClusterMajor(opts.DataDir)
+	if err != nil {
+		return PGResolution{}, err
+	}
 
-	// Tier 1: explicit VRN_PG_BIN override.
 	if opts.BinOverride != "" {
-		if !hasPGCoreTools(opts.BinOverride) {
-			return PGResolution{}, fmt.Errorf("VRN_PG_BIN=%q не содержит initdb и pg_ctl", opts.BinOverride)
+		if err := checkPGServer(ctx, opts.BinOverride, major); err != nil {
+			return PGResolution{}, fmt.Errorf("VRN_PG_BIN=%q: %w", opts.BinOverride, err)
 		}
 		return PGResolution{BinDir: opts.BinOverride, Source: "env"}, nil
 	}
 
-	// Tier 2: standard PATH (pg_config --bindir or direct initdb+pg_ctl in PATH).
-	if opts.Mode != PGModeManaged {
-		if bin, ok := resolvePGFromPath(ctx, opts.PathEnv); ok {
-			return PGResolution{BinDir: bin, Source: "path"}, nil
-		}
-		if opts.Mode == PGModeSystem {
-			return PGResolution{}, errors.New("требуется PostgreSQL 17 в PATH (pg_config, initdb, pg_ctl) или VRN_PG_BIN при VRN_PG_MODE=system")
+	if opts.Mode == PGModeAuto && opts.GOOS == "darwin" {
+		if bin := bundledPGBinDir(opts.ExecutablePath); bin != "" && checkPGServer(ctx, bin, major) == nil {
+			return PGResolution{BinDir: bin, Source: "bundle"}, nil
 		}
 	}
 
-	// Tier 3: well-known local PG17 installations (Homebrew, Postgres.app, PGDG).
 	if opts.Mode != PGModeManaged {
-		for _, dir := range opts.LocalSearchDirs {
-			if hasPGCoreTools(dir) {
+		for bin := range pgPathCandidates(ctx, opts.PathEnv) {
+			if checkPGServer(ctx, bin, major) == nil {
+				return PGResolution{BinDir: bin, Source: "path"}, nil
+			}
+		}
+		if opts.Mode == PGModeSystem {
+			return PGResolution{}, fmt.Errorf("требуется совместимый PostgreSQL %d в PATH или VRN_PG_BIN при VRN_PG_MODE=system", major)
+		}
+		localDirs := opts.LocalSearchDirs
+		if localDirs == nil {
+			localDirs = defaultLocalPGDirs(opts.GOOS, major)
+		}
+		for _, dir := range localDirs {
+			if checkPGServer(ctx, dir, major) == nil {
 				return PGResolution{BinDir: dir, Source: "local"}, nil
 			}
 		}
 	}
 
-	// Tier 3b / Tier 4: cached or freshly bootstrapped portable PostgreSQL 17 runtime.
+	if major != defaultPGMajor {
+		return PGResolution{}, fmt.Errorf("для существующего кластера требуется PostgreSQL %d; укажите совместимый VRN_PG_BIN (встроенный runtime: PostgreSQL %d)", major, defaultPGMajor)
+	}
 	artifact, err := selectPGPortableArtifact(opts)
 	if err != nil {
-		return PGResolution{}, fmt.Errorf("PostgreSQL 17 не найден в PATH и локальных каталогах (%w); установите PostgreSQL 17 или задайте VRN_PG_BIN", err)
+		return PGResolution{}, fmt.Errorf("PostgreSQL %d не найден в PATH и локальных каталогах (%w); установите PostgreSQL %d или задайте VRN_PG_BIN", major, err, major)
 	}
 	cachedBin := managedPGBinDir(opts.CacheDir, artifact)
-	if hasPGCoreTools(cachedBin) {
+	if checkPGServer(ctx, cachedBin, major) == nil {
 		return PGResolution{BinDir: cachedBin, Source: "cache", Version: artifact.Version}, nil
 	}
 
 	if !opts.AllowManagedDownload || pgNoDownloadFromEnv() {
-		return PGResolution{}, errors.New("требуется PostgreSQL 17 (pg_config/pg_ctl не найдены в PATH); запустите `vrn demo`, задайте VRN_PG_BIN или установите PostgreSQL 17")
+		return PGResolution{}, fmt.Errorf("требуется совместимый PostgreSQL %d; запустите `vrn demo`, задайте VRN_PG_BIN или установите PostgreSQL %d", major, major)
 	}
 
 	binDir, err := ensureManagedPGRuntime(ctx, opts, artifact)
@@ -70,50 +84,53 @@ func resolvePGBinDir(ctx context.Context, opts pgResolveOptions) (PGResolution, 
 	return PGResolution{BinDir: binDir, Source: "managed", Version: artifact.Version}, nil
 }
 
-func resolvePGFromPath(ctx context.Context, pathEnv string) (string, bool) {
-	if strings.TrimSpace(pathEnv) == "" {
-		return "", false
+func bundledPGBinDir(executable string) string {
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		executable = resolved
 	}
-	if pgConfig, ok := lookToolInPath("pg_config", pathEnv); ok {
-		cmd := exec.CommandContext(ctx, pgConfig, "--bindir")
-		cmd.Env = []string{"PATH=" + pathEnv, "HOME=" + os.Getenv("HOME"), "LC_ALL=C"}
-		if out, err := cmd.Output(); err == nil {
-			bin := strings.TrimSpace(string(out))
-			if hasPGCoreTools(bin) {
-				return bin, true
+	helpers := filepath.Dir(executable)
+	contents := filepath.Dir(helpers)
+	if filepath.Base(helpers) != "Helpers" || filepath.Base(contents) != "Contents" || filepath.Ext(filepath.Dir(contents)) != ".app" {
+		return ""
+	}
+	return filepath.Join(helpers, "postgres", "bin")
+}
+
+func pgPathCandidates(ctx context.Context, pathEnv string) iter.Seq[string] {
+	return func(yield func(string) bool) {
+		seen := map[string]bool{}
+		for _, dir := range filepath.SplitList(pathEnv) {
+			if !filepath.IsAbs(dir) || ctx.Err() != nil {
+				continue
+			}
+			configDir := pgConfigBinDir(ctx, dir, pathEnv)
+			for _, bin := range []string{configDir, dir} {
+				if !filepath.IsAbs(bin) || seen[bin] {
+					continue
+				}
+				seen[bin] = true
+				if !yield(bin) {
+					return
+				}
 			}
 		}
 	}
-	initdbPath, okInit := lookToolInPath("initdb", pathEnv)
-	pgCtlPath, okCtl := lookToolInPath("pg_ctl", pathEnv)
-	if okInit && okCtl {
-		bin := filepath.Dir(initdbPath)
-		if filepath.Dir(pgCtlPath) == bin && hasPGCoreTools(bin) {
-			return bin, true
-		}
-	}
-	return "", false
 }
 
-func lookToolInPath(name, pathEnv string) (string, bool) {
-	for _, dir := range filepath.SplitList(pathEnv) {
-		if dir == "" {
-			continue
-		}
-		candidate := filepath.Join(dir, name)
-		if isExecutableFile(candidate) {
-			return candidate, true
-		}
+func pgConfigBinDir(ctx context.Context, dir, pathEnv string) string {
+	pgConfig := filepath.Join(dir, "pg_config")
+	if !isExecutableFile(pgConfig) {
+		return ""
 	}
-	return "", false
-}
-
-func hasPGCoreTools(binDir string) bool {
-	if strings.TrimSpace(binDir) == "" {
-		return false
+	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(probeCtx, pgConfig, "--bindir")
+	cmd.Env = []string{"PATH=" + pathEnv, "HOME=" + os.Getenv("HOME"), "LC_ALL=C"}
+	out, err := cmd.Output()
+	if err != nil {
+		return ""
 	}
-	return isExecutableFile(filepath.Join(binDir, "initdb")) &&
-		isExecutableFile(filepath.Join(binDir, "pg_ctl"))
+	return strings.TrimSpace(string(out))
 }
 
 func isExecutableFile(path string) bool {
@@ -141,7 +158,7 @@ func ensureManagedPGRuntime(ctx context.Context, opts pgResolveOptions, art pgPo
 
 	finalRoot := managedPGRootDir(opts.CacheDir, art)
 	finalBin := filepath.Join(finalRoot, "bin")
-	if hasPGCoreTools(finalBin) {
+	if checkPGServer(ctx, finalBin, defaultPGMajor) == nil {
 		return finalBin, nil
 	}
 
@@ -167,8 +184,8 @@ func ensureManagedPGRuntime(ctx context.Context, opts pgResolveOptions, art pgPo
 	if err := extractPGArchive(jarPath, tmpDir); err != nil {
 		return "", err
 	}
-	if !hasPGCoreTools(filepath.Join(tmpDir, "bin")) {
-		return "", errors.New("в распакованном архиве PostgreSQL 17 не найдены bin/initdb и bin/pg_ctl")
+	if err := checkPGServer(ctx, filepath.Join(tmpDir, "bin"), defaultPGMajor); err != nil {
+		return "", fmt.Errorf("несовместимые утилиты распакованного runtime: %w", err)
 	}
 	_ = os.RemoveAll(finalRoot)
 	if err := os.Rename(tmpDir, finalRoot); err != nil {

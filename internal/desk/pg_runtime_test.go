@@ -19,18 +19,29 @@ import (
 	"github.com/ulikunitz/xz"
 )
 
-func makeFakePGBinDir(t *testing.T, dir string) string {
+func makeFakePGBinDir(t *testing.T, dir, version string) string {
 	t.Helper()
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatalf("mkdir %s: %v", dir, err)
 	}
-	for _, tool := range []string{"initdb", "pg_ctl"} {
-		p := filepath.Join(dir, tool)
-		if err := os.WriteFile(p, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
-			t.Fatalf("write %s: %v", p, err)
+	for _, tool := range []string{"postgres", "initdb", "pg_ctl"} {
+		if err := writeFakePGTool(dir, tool, version); err != nil {
+			t.Fatalf("write %s: %v", filepath.Join(dir, tool), err)
 		}
 	}
 	return dir
+}
+
+func makeFakePGTool(t *testing.T, dir, tool, version string) {
+	t.Helper()
+	if err := writeFakePGTool(dir, tool, version); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeFakePGTool(dir, tool, version string) error {
+	script := "#!/bin/sh\nprintf '%s\\n' '" + tool + " (PostgreSQL) " + version + "'\n"
+	return os.WriteFile(filepath.Join(dir, tool), []byte(script), 0700)
 }
 
 func makeTestPGJar(t *testing.T, files map[string]struct {
@@ -124,9 +135,9 @@ func TestPGResolveTiersAndSystemMode(t *testing.T) {
 	t.Setenv("VRN_PG_BIN", "")
 	t.Setenv("VRN_PG_NO_DOWNLOAD", "")
 
-	envDir := makeFakePGBinDir(t, filepath.Join(t.TempDir(), "env-bin"))
-	pathDir := makeFakePGBinDir(t, filepath.Join(t.TempDir(), "path-bin"))
-	localDir := makeFakePGBinDir(t, filepath.Join(t.TempDir(), "local-bin"))
+	envDir := makeFakePGBinDir(t, filepath.Join(t.TempDir(), "env-bin"), "17.12")
+	pathDir := makeFakePGBinDir(t, filepath.Join(t.TempDir(), "path-bin"), "17.12")
+	localDir := makeFakePGBinDir(t, filepath.Join(t.TempDir(), "local-bin"), "17.12")
 
 	// Tier 1: explicit VRN_PG_BIN wins over PATH and local.
 	res, err := resolvePGBinDir(t.Context(), pgResolveOptions{
@@ -189,6 +200,101 @@ func TestPGResolveTiersAndSystemMode(t *testing.T) {
 	}
 }
 
+func TestPGResolveMatchesClusterAndSkipsMixedInstallations(t *testing.T) {
+	t.Setenv("VRN_PG_BIN", "")
+	newer := makeFakePGBinDir(t, t.TempDir(), "17.12")
+	mixed := makeFakePGBinDir(t, t.TempDir(), "16.11")
+	makeFakePGTool(t, mixed, "initdb", "16.12")
+	older := makeFakePGBinDir(t, t.TempDir(), "16.11")
+	data := t.TempDir()
+	path := newer + string(os.PathListSeparator) + mixed + string(os.PathListSeparator) + older
+	opts := pgResolveOptions{DataDir: data, Mode: PGModeSystem, PathEnv: path}
+
+	fresh, err := resolvePGBinDir(t.Context(), opts)
+	if err != nil || fresh.BinDir != newer {
+		t.Fatalf("new cluster: %+v, %v", fresh, err)
+	}
+	filename := filepath.Join(data, "PG_VERSION")
+	if err := os.WriteFile(filename, []byte("16\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	existing, err := resolvePGBinDir(t.Context(), opts)
+	if err != nil || existing.BinDir != older {
+		t.Fatalf("existing cluster: %+v, %v", existing, err)
+	}
+	opts.BinOverride = newer
+	if _, err := resolvePGBinDir(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "требуется PostgreSQL 16") {
+		t.Fatalf("incompatible override: %v", err)
+	}
+	if err := os.WriteFile(filename, []byte("unknown\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := resolvePGBinDir(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "PG_VERSION") {
+		t.Fatalf("invalid cluster marker: %v", err)
+	}
+}
+
+func TestPGResolveBundledRuntimeFromExecutable(t *testing.T) {
+	t.Setenv("VRN_PG_BIN", "")
+	helpers := filepath.Join(t.TempDir(), "Vernier.app", "Contents", "Helpers")
+	bundled := makeFakePGBinDir(t, filepath.Join(helpers, "postgres", "bin"), "17.12")
+	executable := filepath.Join(helpers, "vrn-desk")
+	if err := os.WriteFile(executable, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	symlink := filepath.Join(t.TempDir(), "vrn-desk")
+	if err := os.Symlink(executable, symlink); err != nil {
+		t.Fatal(err)
+	}
+	opts := pgResolveOptions{
+		GOOS: "darwin", ExecutablePath: symlink,
+		UseExplicitPathEnv: true, LocalSearchDirs: []string{},
+		CacheDir: t.TempDir(), DataDir: t.TempDir(),
+	}
+	expected, err := filepath.EvalSymlinks(bundled)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := resolvePGBinDir(t.Context(), opts)
+	if err != nil || res.BinDir != expected || res.Source != "bundle" {
+		t.Fatalf("bundled runtime: %+v, %v", res, err)
+	}
+	if err := os.WriteFile(filepath.Join(opts.DataDir, "PG_VERSION"), []byte("16\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	matching := makeFakePGBinDir(t, t.TempDir(), "16.12")
+	opts.PathEnv = matching
+	res, err = resolvePGBinDir(t.Context(), opts)
+	if err != nil || res.BinDir != matching || res.Source != "path" {
+		t.Fatalf("existing cluster requires matching PATH runtime: %+v, %v", res, err)
+	}
+}
+
+func TestPGClientVersionSelection(t *testing.T) {
+	primary := makeFakePGBinDir(t, t.TempDir(), "17.12")
+	first, second := t.TempDir(), t.TempDir()
+	makeFakePGTool(t, primary, "pg_dump", "16.12")
+	makeFakePGTool(t, primary, "psql", "17.5")
+	makeFakePGTool(t, first, "pg_dump", "18.5")
+	makeFakePGTool(t, first, "psql", "16.12")
+	makeFakePGTool(t, second, "pg_dump", "17.12")
+	makeFakePGTool(t, second, "psql", "18.5")
+	t.Setenv("PATH", first+string(os.PathListSeparator)+second)
+
+	bin, err := resolvePGClientToolBinDir(t.Context(), primary, "pg_dump")
+	if err != nil || bin != second {
+		t.Fatalf("pg_dump: %q, %v", bin, err)
+	}
+	bin, err = resolvePGRestoreClient(t.Context(), primary, []byte("-- database dump\n\\restrict token\n"))
+	if err != nil || bin != second {
+		t.Fatalf("psql for restricted dump: %q, %v", bin, err)
+	}
+	bin, err = resolvePGRestoreClient(t.Context(), primary, []byte("-- old database dump\n"))
+	if err != nil || bin != primary {
+		t.Fatalf("psql for older dump: %q, %v", bin, err)
+	}
+}
+
 func TestPGResolveManagedBootstrapVerifyAndCache(t *testing.T) {
 	t.Setenv("VRN_PG_BIN", "")
 	t.Setenv("VRN_PG_NO_DOWNLOAD", "")
@@ -199,8 +305,9 @@ func TestPGResolveManagedBootstrapVerifyAndCache(t *testing.T) {
 		link string
 		kind byte
 	}{
-		"bin/initdb": {mode: 0755, body: "#!/bin/sh\nexit 0\n"},
-		"bin/pg_ctl": {mode: 0755, body: "#!/bin/sh\nexit 0\n"},
+		"bin/postgres": {mode: 0755, body: "#!/bin/sh\necho 'postgres (PostgreSQL) 17.12'\n"},
+		"bin/initdb":   {mode: 0755, body: "#!/bin/sh\necho 'initdb (PostgreSQL) 17.12'\n"},
+		"bin/pg_ctl":   {mode: 0755, body: "#!/bin/sh\necho 'pg_ctl (PostgreSQL) 17.12'\n"},
 	})
 
 	var hits int
@@ -236,7 +343,7 @@ func TestPGResolveManagedBootstrapVerifyAndCache(t *testing.T) {
 	if err != nil {
 		t.Fatalf("managed bootstrap failed: %v", err)
 	}
-	if res.Source != "managed" || !hasPGCoreTools(res.BinDir) || hits != 1 {
+	if res.Source != "managed" || checkPGServer(t.Context(), res.BinDir, defaultPGMajor) != nil || hits != 1 {
 		t.Fatalf("unexpected managed result: res=%+v hits=%d", res, hits)
 	}
 
@@ -271,8 +378,9 @@ func TestPGResolveRejectsCorruptChecksumAndZipSlip(t *testing.T) {
 		link string
 		kind byte
 	}{
-		"bin/initdb": {mode: 0755, body: "#!/bin/sh\nexit 0\n"},
-		"bin/pg_ctl": {mode: 0755, body: "#!/bin/sh\nexit 0\n"},
+		"bin/postgres": {mode: 0755, body: "#!/bin/sh\necho 'postgres (PostgreSQL) 17.12'\n"},
+		"bin/initdb":   {mode: 0755, body: "#!/bin/sh\necho 'initdb (PostgreSQL) 17.12'\n"},
+		"bin/pg_ctl":   {mode: 0755, body: "#!/bin/sh\necho 'pg_ctl (PostgreSQL) 17.12'\n"},
 	})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write(jarBytes)
@@ -373,7 +481,7 @@ func TestPGOpenDemoWithoutPGCtlInPathPreservesSystemPG17(t *testing.T) {
 
 	// Only installations in the resolver's search list can be discovered without PATH.
 	t.Setenv("VRN_PG_MODE", "auto")
-	if !slices.Contains(defaultLocalPGDirs(runtime.GOOS), realBin) {
+	if !slices.Contains(defaultLocalPGDirs(runtime.GOOS, defaultPGMajor), realBin) {
 		t.Setenv("VRN_PG_BIN", realBin)
 	}
 	dataDir, err := os.MkdirTemp("/tmp", "vrn-demo-zeroconfig-")

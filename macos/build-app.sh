@@ -111,4 +111,9 @@ done < <(find "$HELPERS" -type f -perm -111 -print0)
 sign_item "$MACOS_BIN"
 sign_item "$APP_BUNDLE"
 
+if [[ "$BUNDLE_POSTGRES" == "1" ]]; then
+  codesign --verify --deep --strict "$APP_BUNDLE"
+  bash "$MACOS_DIR/scripts/test-bundle-postgres.sh" "$HELPERS/postgres"
+fi
+
 echo "Done: $APP_BUNDLE ($(du -sh "$APP_BUNDLE" | awk '{print $1}'))"

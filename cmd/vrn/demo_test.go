@@ -352,29 +352,32 @@ func TestBackupRestoreDryRunFindsPsqlFallbackWhenZonkyBinLacksClientTools(t *tes
 		t.Fatal(err)
 	}
 
-	// Simulate Zonky portable VRN_PG_BIN containing only server tools (initdb + pg_ctl), without psql/pg_dump.
+	// Simulate Zonky portable VRN_PG_BIN containing only server tools, without psql/pg_dump.
 	zonkyBin := filepath.Join(t.TempDir(), "zonky-bin")
 	if err := os.MkdirAll(zonkyBin, 0755); err != nil {
 		t.Fatal(err)
 	}
-	for _, tool := range []string{"initdb", "pg_ctl"} {
-		if err := os.WriteFile(filepath.Join(zonkyBin, tool), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+	for _, tool := range []string{"postgres", "initdb", "pg_ctl"} {
+		script := "#!/bin/sh\ntest \"$1\" = --version || exit 1\necho '" + tool + " (PostgreSQL) 17.12'\n"
+		if err := os.WriteFile(filepath.Join(zonkyBin, tool), []byte(script), 0755); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	// Provide psql only in fallback PATH directory.
+	// Provide a psql that records the version probe and refuses other calls.
 	fallbackPathDir := filepath.Join(t.TempDir(), "pg-client-bin")
 	if err := os.MkdirAll(fallbackPathDir, 0755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fallbackPathDir, "psql"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+	script := "#!/bin/sh\ntest \"$1\" = --version || exit 1\ntouch \"$HOME/psql-probed\"\necho 'psql (PostgreSQL) 17.12'\n"
+	if err := os.WriteFile(filepath.Join(fallbackPathDir, "psql"), []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
+	home := t.TempDir()
 
 	cmd := exec.CommandContext(t.Context(), deskBin, "backup", "restore", "-backup", backupDir, "--dry-run")
 	cmd.Env = []string{
-		"HOME=" + t.TempDir(),
+		"HOME=" + home,
 		"VRN_PG_BIN=" + zonkyBin,
 		"PATH=" + fallbackPathDir + ":/usr/bin:/bin",
 	}
@@ -384,6 +387,9 @@ func TestBackupRestoreDryRunFindsPsqlFallbackWhenZonkyBinLacksClientTools(t *tes
 	}
 	if !strings.Contains(string(out), `"verified": true`) && !strings.Contains(string(out), `"verified":true`) {
 		t.Fatalf("unexpected dry-run backup restore output: %s", out)
+	}
+	if _, err := os.Stat(filepath.Join(home, "psql-probed")); err != nil {
+		t.Fatalf("fallback psql was not probed: %v", err)
 	}
 }
 

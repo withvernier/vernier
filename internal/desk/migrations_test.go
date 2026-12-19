@@ -311,7 +311,7 @@ func bootstrapLocalPGData(t *testing.T, prefix string) (bin, dataDir, pgData str
 	dataDir = newTempDeskDir(t, prefix)
 	pgData = filepath.Join(dataDir, "postgres")
 	var err error
-	if bin, err = pgBinDir(t.Context()); err != nil {
+	if bin, err = pgBinDir(t.Context(), pgData); err != nil {
 		t.Fatalf("pgBinDir: %v", err)
 	}
 	if _, err := runPGTool(t.Context(), bin, "initdb", nil, "-D", pgData, "--no-locale", "-E", "UTF8", "-A", "trust", "-U", "ctx_local"); err != nil {

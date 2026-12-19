@@ -115,21 +115,7 @@ func open(ctx context.Context, root, path, branch string, project bool) (*App, e
 	if err != nil {
 		return nil, err
 	}
-	mode, err := PGModeFromEnv()
-	if err != nil {
-		return nil, err
-	}
-	pgRes, err := resolvePGBinDir(ctx, pgResolveOptions{
-		Mode:                 mode,
-		AllowManagedDownload: !project || mode == PGModeManaged || pgAutoDownloadFromEnv(),
-	})
-	if err != nil {
-		return nil, err
-	}
-	if pgRes.Source != "path" {
-		log.Printf("PostgreSQL 17 runtime: %s (%s)", pgRes.Source, pgRes.BinDir)
-	}
-	a := &App{data: filepath.Join(root, "postgres"), authRoot: root, bin: pgRes.BinDir, pgSource: pgRes.Source, repos: map[string]gitcheck.Repository{}}
+	a := &App{data: filepath.Join(root, "postgres"), authRoot: root, repos: map[string]gitcheck.Repository{}}
 	a.ensureAuth()
 	a.lock, err = os.OpenFile(filepath.Join(root, "desk.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
@@ -143,6 +129,22 @@ func open(ctx context.Context, root, path, branch string, project bool) (*App, e
 	}()
 	if syscall.Flock(int(a.lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) != nil {
 		return nil, errors.New("этот каталог уже используется Vernier")
+	}
+	mode, err := PGModeFromEnv()
+	if err != nil {
+		return nil, err
+	}
+	pgRes, err := resolvePGBinDir(ctx, pgResolveOptions{
+		DataDir:              a.data,
+		Mode:                 mode,
+		AllowManagedDownload: !project || mode == PGModeManaged || pgAutoDownloadFromEnv(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	a.bin, a.pgSource = pgRes.BinDir, pgRes.Source
+	if pgRes.Source != "path" {
+		log.Printf("PostgreSQL runtime: %s (%s)", pgRes.Source, pgRes.BinDir)
 	}
 	if err = a.initIntegrations(ctx, root, path, branch, project); err != nil {
 		return nil, err
@@ -238,7 +240,7 @@ func (a *App) initIntegrations(ctx context.Context, root, path, branch string, p
 
 func (a *App) ensurePostgresRunning(root string) error {
 	if _, err := os.Stat(filepath.Join(a.data, "PG_VERSION")); errors.Is(err, os.ErrNotExist) {
-		if err = a.control("initdb", "-D", a.data, "--no-locale", "-E", "UTF8", "-A", "trust", "-U", "ctx_local"); err != nil {
+		if err = a.control("initdb", "-D", a.data, "--no-locale", "-E", "UTF8", "-A", "trust", "-U", localPGUser); err != nil {
 			return err
 		}
 		confPath := filepath.Join(a.data, "postgresql.conf")
@@ -279,8 +281,8 @@ func postgresInitExtraConf(root, goos string) string {
 		walSync = "wal_sync_method = 'fsync_writethrough'\n"
 	}
 	return fmt.Sprintf(
-		"\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nmax_connections = 14\nshared_buffers = '16MB'\nfsync = on\nfull_page_writes = on\n%s",
-		strings.ReplaceAll(root, "'", "''"), walSync,
+		"\nlisten_addresses = ''\nunix_socket_directories = '%s'\nunix_socket_permissions = 0700\nport = %s\nmax_connections = 14\nshared_buffers = '16MB'\nfsync = on\nfull_page_writes = on\n%s",
+		strings.ReplaceAll(root, "'", "''"), localPGPort, walSync,
 	)
 }
 
@@ -341,7 +343,7 @@ func (a *App) reconcileReservedCommands(ctx context.Context) error {
 }
 
 func (a *App) connectAndInitializeDB(ctx context.Context, root string, project bool) error {
-	cfg, err := pgxpool.ParseConfig("user=ctx_local dbname=postgres sslmode=disable port=5432")
+	cfg, err := pgxpool.ParseConfig(localPGDSN)
 	if err != nil {
 		return err
 	}
