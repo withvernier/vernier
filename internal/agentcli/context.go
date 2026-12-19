@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"vernier/internal/agentcli/contextdelta"
 	"vernier/internal/openspec"
 )
 
@@ -106,7 +107,7 @@ func (c client) taskContext(ctx context.Context, args []string) (object, error) 
 		tier: tier,
 	})
 	scope := c.scope(s, "context-v1/"+t.key()+"/"+t.ID)
-	contextChanges(step, scope, *since, s.Data.Rev, work, letters, git, snap, materials)
+	ContextChanges(step, scope, *since, s.Data.Rev, work, letters, git, snap, materials)
 	if compactL0 && !*withCursor && *since == "" {
 		delete(step, "cursor")
 	}
@@ -115,6 +116,15 @@ func (c client) taskContext(ctx context.Context, args []string) (object, error) 
 		step["search"] = c.contextSearchResult(ctx, *search)
 	}
 	return step, nil
+}
+
+// ContextChanges augments the CLI action with the sections updated since the supplied cursor.
+func ContextChanges(out Object, scope, since string, rev int64, work Object, letters []Object, git Object, snap FileSnapshot, materials Object) {
+	snapshot := contextdelta.Snapshot[Object]{
+		Rev: rev, Work: work, Letters: letters, Git: git, Materials: materials,
+		FileScope: snap.scope, Files: snap.files,
+	}
+	snapshot.Apply(out, scope, since)
 }
 
 func (c client) contextSearchResult(ctx context.Context, query string) object {

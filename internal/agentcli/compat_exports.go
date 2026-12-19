@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"os"
 	"time"
+
+	"vernier/internal/agentcli/contextdelta"
 )
 
 // Exported type aliases, constants, and thin helpers for compatibility shims and
@@ -31,7 +33,7 @@ type (
 	InitAction      = initAction
 	SetupFileReport = setupFileReport
 	Row             = row
-	ContextCursor   = contextCursor
+	ContextCursor   = contextdelta.Cursor
 	QuestionImpact  = questionImpact
 	FileSnapshot    = fileSnapshot
 	Participation   = participation
@@ -39,9 +41,9 @@ type (
 )
 
 const (
-	ContextCursorMaxBytes     = contextCursorMaxBytes
-	ContextCursorMaxFiles     = contextCursorMaxFiles
-	ContextFileDigestLength   = contextFileDigestLength
+	ContextCursorMaxBytes     = contextdelta.MaxBytes
+	ContextCursorMaxFiles     = contextdelta.MaxFiles
+	ContextFileDigestLength   = contextdelta.FileDigestLength
 	ContextMaterialsLimit     = contextMaterialsLimit
 	HookLatencyWarnThresholdM = hookLatencyWarnThresholdMS
 )
@@ -63,10 +65,10 @@ func (c Client) Exchange(ctx context.Context, data []byte, result any) error {
 func (c Client) RequestForPart(ctx context.Context, method, path string, data []byte, result any, part string) error {
 	return c.requestForPart(ctx, method, path, data, result, part)
 }
-func (c Client) Read(ctx context.Context) (State, error)             { return c.read(ctx) }
-func (c Client) Link(kind string, id int64) string                   { return c.link(kind, id) }
-func (c Client) Brief(s State) Object                                { return c.brief(s) }
-func (c Client) ContextLetters(s State, t Task) []Object             { return c.contextLetters(s, t) }
+func (c Client) Read(ctx context.Context) (State, error) { return c.read(ctx) }
+func (c Client) Link(kind string, id int64) string       { return c.link(kind, id) }
+func (c Client) Brief(s State) Object                    { return c.brief(s) }
+func (c Client) ContextLetters(s State, t Task) []Object { return c.contextLetters(s, t) }
 func (c Client) ContextTask(ctx context.Context, s State, key string) (Task, Object, []Object, error) {
 	return c.contextTask(ctx, s, key)
 }
@@ -96,11 +98,8 @@ func UpdatePosition(scope string, fn func(*Position) (bool, error)) error {
 func TraceCatalog(args []string) (Object, error) {
 	return catalogCommand("arch", append([]string{"trace"}, args...))
 }
-func ContextChanges(out Object, scope, since string, rev int64, work Object, letters []Object, git Object, snap FileSnapshot, materials Object) {
-	contextChanges(out, scope, since, rev, work, letters, git, snap, materials)
-}
-func ShortRef(s string) string                                     { return shortRef(s) }
-func Fingerprint(v any) string                                     { return fingerprint(v) }
+func ShortRef(s string) string { return shortRef(s) }
+func Fingerprint(v any) string { return fingerprint(v) }
 func WatchScope(project, consumer, taskID, taskKey string, run int64) string {
 	return watchScope(project, consumer, taskID, taskKey, run)
 }
