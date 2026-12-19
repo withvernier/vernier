@@ -9,6 +9,45 @@ private func label(_ size: CGFloat, _ weight: NSFont.Weight = .regular, secondar
     return field
 }
 
+/// Only the panel samples the windows beneath it. Keep text and controls opaque.
+final class SearchBackdrop: NSVisualEffectView {
+    private let tint = NSBox()
+
+    init() {
+        super.init(frame: .zero)
+        blendingMode = .behindWindow
+        material = .sidebar
+        state = .active
+        wantsLayer = true
+        layer?.cornerRadius = 18
+        layer?.cornerCurve = .continuous
+        layer?.masksToBounds = true
+        tint.boxType = .custom
+        tint.borderWidth = 0
+        tint.frame = bounds
+        tint.autoresizingMask = [.width, .height]
+        addSubview(tint)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(refreshContrast),
+            name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil
+        )
+        refreshContrast()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    @objc private func refreshContrast() {
+        let workspace = NSWorkspace.shared
+        setContrast(opaque: workspace.accessibilityDisplayShouldReduceTransparency,
+                    highContrast: workspace.accessibilityDisplayShouldIncreaseContrast)
+    }
+
+    func setContrast(opaque: Bool, highContrast: Bool) {
+        let opacity: CGFloat = opaque ? 1 : (highContrast ? 0.65 : 0.12)
+        tint.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(opacity)
+    }
+}
+
 final class SearchFilters: NSControl {
     private var buttons: [NSButton] = []
     var segmentCount: Int { buttons.count }
@@ -165,10 +204,8 @@ final class SearchTable: NSTableView {
 final class SpotlightRow: NSTableRowView {
     override var interiorBackgroundStyle: NSView.BackgroundStyle { .normal }
 
-    override func drawSelection(in dirtyRect: NSRect) {
-        NSColor.labelColor.withAlphaComponent(0.08).setFill()
-        NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 9, yRadius: 9).fill()
-    }
+    // A single highlight layer follows the selected row across group boundaries.
+    override func drawSelection(in dirtyRect: NSRect) {}
 }
 
 final class SpotlightCell: NSTableCellView {

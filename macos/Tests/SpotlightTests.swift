@@ -106,7 +106,73 @@ struct SpotlightTests {
         try await testSuggestionsAndDragging()
         try testWindowIdentity()
         try await testScript()
+        try testBackdrop()
+        try testMotion()
         try testNativeMenu()
+    }
+
+    @MainActor
+    private static func testBackdrop() throws {
+        let ui = VernierSpotlight()
+        let screen = NSRect(x: 0, y: 0, width: 1440, height: 900)
+        ui.prepare(source: nil, screen: screen)
+        defer { ui.dismiss() }
+        guard let glass = ui.panel.contentView as? SearchBackdrop,
+              let tint = glass.subviews.first(where: { ($0 as? NSBox)?.boxType == .custom }) as? NSBox else {
+            throw SpotlightFailure(description: "Missing search material")
+        }
+        try XCTAssertTrue(glass.blendingMode == .behindWindow && glass.material == .sidebar && glass.state == .active)
+        try XCTAssertTrue(!ui.panel.isOpaque && ui.panel.alphaValue == 1 && glass.layer?.masksToBounds == true)
+        try XCTAssertTrue(tint.frame == glass.bounds && glass.bounds.width < screen.width)
+        glass.setContrast(opaque: false, highContrast: false)
+        let normal = tint.fillColor.alphaComponent
+        try XCTAssertTrue(normal > 0 && normal < 1)
+        glass.setContrast(opaque: false, highContrast: true)
+        try XCTAssertTrue(tint.fillColor.alphaComponent > normal)
+        glass.setContrast(opaque: true, highContrast: false)
+        try XCTAssertTrue(tint.fillColor.alphaComponent == 1)
+        print("PASS Window-only blur and contrast preferences with opaque controls")
+    }
+
+    @MainActor
+    private static func testMotion() throws {
+        let ui = VernierSpotlight()
+        let panel = ui.panel
+        let table = NSTableView(frame: NSRect(x: 0, y: 0, width: 420, height: 360))
+        table.wantsLayer = true
+        let first = CGRect(x: 0, y: 0, width: 400, height: 36)
+        let next = CGRect(x: 0, y: 36, width: 400, height: 50)
+        let last = CGRect(x: 0, y: 300, width: 400, height: 50)
+        let normal = VernierSearchMotion(reduceMotion: { false })
+        let reduced = VernierSearchMotion(reduceMotion: { true })
+        normal.present(panel)
+        let arrival = panel.contentView?.layer?.animation(forKey: "search.arrival") as? CAAnimationGroup
+        try XCTAssertTrue(arrival?.animations?.count == 2 && arrival?.duration ?? 0 > 0)
+        normal.highlight(first, in: table)
+        try XCTAssertTrue(!normal.isMoving)
+        normal.highlight(next, in: table)
+        try XCTAssertTrue(normal.isMoving && normal.selectionFrame == next.insetBy(dx: 1, dy: 1))
+        normal.highlight(last, in: table)
+        try XCTAssertTrue(!normal.isMoving && normal.selectionFrame == last.insetBy(dx: 1, dy: 1))
+        normal.changePreview(ui.preview)
+        try XCTAssertTrue(ui.preview.layer?.animation(forKey: "transition") != nil)
+        normal.reset(ui.preview)
+        normal.close(panel, selecting: false)
+        try XCTAssertTrue(panel.animationBehavior == .utilityWindow && !panel.isVisible)
+        try XCTAssertTrue(ui.preview.layer?.animation(forKey: "transition") == nil)
+        normal.present(panel)
+        normal.close(panel, selecting: true)
+        try XCTAssertTrue(panel.animationBehavior == .none)
+        reduced.present(panel)
+        try XCTAssertTrue(panel.contentView?.layer?.animation(forKey: "search.arrival") == nil)
+        reduced.highlight(first, in: table)
+        reduced.highlight(next, in: table)
+        try XCTAssertTrue(!reduced.isMoving && reduced.selectionFrame == next.insetBy(dx: 1, dy: 1))
+        reduced.changePreview(ui.preview)
+        try XCTAssertTrue(ui.preview.layer?.animation(forKey: "transition") == nil)
+        reduced.close(panel, selecting: false)
+        try XCTAssertTrue(panel.animationBehavior == .none)
+        print("PASS Motion timings, immediate target, long jumps, cancellation and Reduce Motion")
     }
 
     @MainActor
@@ -130,6 +196,8 @@ struct SpotlightTests {
         try XCTAssertTrue(delegate.spotlight.input.currentEditor() != nil && delegate.activeController == nil)
         try XCTAssertTrue(NSApp.sendAction(action, to: delegate, from: command))
         try XCTAssertTrue(!panel.isVisible && delegate.activeController == nil)
+        try XCTAssertTrue(NSApp.sendAction(action, to: delegate, from: command))
+        try XCTAssertTrue(panel.isVisible && delegate.spotlight.input.currentEditor() != nil)
         print("PASS Native search menu and Command-K toggle a focused panel without opening the project")
     }
 

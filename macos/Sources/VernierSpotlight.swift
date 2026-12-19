@@ -82,6 +82,7 @@ final class SpotlightWindow: NSPanel {
 final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, NSTableViewDataSource, NSTableViewDelegate {
     let panel = SpotlightWindow(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                                 backing: .buffered, defer: false)
+    let motion = VernierSearchMotion()
     let input = NSTextField()
     let tabs = SearchFilters()
     let preview = SearchPreview(frame: .zero)
@@ -99,7 +100,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
     private var selectedTab = 0
     private let dragArea = SpotlightDragArea()
     private var topLeft: NSPoint?
-    private let glass = NSVisualEffectView()
+    private let glass = SearchBackdrop()
     private let lens = NSImageView()
     private let scroll = NSScrollView()
     private let table = SearchTable()
@@ -129,13 +130,9 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        glass.material = .windowBackground
-        glass.state = .active
-        glass.wantsLayer = true
-        glass.layer?.cornerRadius = 18
-        glass.layer?.cornerCurve = .continuous
-        glass.layer?.masksToBounds = true
         panel.contentView = glass
+        preview.wantsLayer = true
+        table.wantsLayer = true
         lens.image = makeMenuSymbol("magnifyingglass", pointSize: 16, weight: .regular)
         lens.contentTintColor = .secondaryLabelColor
         input.isBordered = false
@@ -209,6 +206,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
         guard let screen else { return }
         prepare(source: source, screen: screen.visibleFrame)
+        motion.present(panel)
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(input)
     }
@@ -234,11 +232,12 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         guard !dismissing else { return }
         dismissing = true
         defer { dismissing = false }
+        let accepted = selecting
         invalidate()
+        if panel.isVisible { motion.close(panel, selecting: accepted) }
         source = nil
         input.stringValue = ""
         display([])
-        if panel.isVisible { panel.orderOut(nil) }
     }
 
     func windowDidResignKey(_ notification: Notification) {
@@ -360,11 +359,13 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
 
     private func select(_ index: Int, reveal: Bool = true) {
         guard rows.indices.contains(index), !selecting else { return }
+        if currentIndex != -1 && currentIndex != index { motion.changePreview(preview) }
         currentIndex = index
         let position = positions[index]
         table.selectRowIndexes(IndexSet(integer: position), byExtendingSelection: false)
         preview.show(rows[index])
         if reveal { table.scrollRowToVisible(index == 0 ? 0 : position) }
+        motion.highlight(table.rect(ofRow: position), in: table)
     }
 
     @objc private func clickResult() {
@@ -409,6 +410,7 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
     }
 
     private func display(_ results: [SpotlightItem], message: String = "") {
+        motion.reset(preview)
         rows = results
         currentIndex = -1
         entries.removeAll(keepingCapacity: true)
