@@ -9,6 +9,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/reviewpolicy"
 )
 
 func TestControlLevelNormalizersAndGateMatrix(t *testing.T) {
@@ -48,7 +49,7 @@ func TestControlLevelNormalizersAndGateMatrix(t *testing.T) {
 
 	validAsk := AutonomyGateInput{
 		Stage: "A1", ItemKind: "ask", TaskID: "t-1", PlanVersion: 1,
-		Risk: RiskLow, CoordinatorActor: true, Answer: "CSV", AnswerValid: boolPtr(true),
+		Risk: reviewpolicy.RiskLow, CoordinatorActor: true, Answer: "CSV", AnswerValid: boolPtr(true),
 	}
 	if dec := EvaluateControlGate(a0Cfg, validAsk); dec.Allowed {
 		t.Fatalf("A0 must block A1 ask: %+v", dec)
@@ -66,7 +67,7 @@ func TestControlLevelNormalizersAndGateMatrix(t *testing.T) {
 		mut  func(*AutonomyGateInput)
 	}{
 		{"without coordinator actor", func(in *AutonomyGateInput) { in.CoordinatorActor = false }},
-		{"medium risk", func(in *AutonomyGateInput) { in.Risk = RiskMedium }},
+		{"medium risk", func(in *AutonomyGateInput) { in.Risk = reviewpolicy.RiskMedium }},
 		{"untrusted source", func(in *AutonomyGateInput) { in.SourceUntrusted = true }},
 		{"empty answer", func(in *AutonomyGateInput) { in.Answer = "" }},
 		{"invalid answer", func(in *AutonomyGateInput) { in.AnswerValid = boolPtr(false) }},
@@ -83,7 +84,7 @@ func TestControlLevelNormalizersAndGateMatrix(t *testing.T) {
 
 	// A2 plan blocked at A1, allowed at A2/A4.
 	planIn := AutonomyGateInput{
-		Stage: "A2", ItemKind: "plan", TaskID: "t-2", PlanVersion: 1, Risk: RiskMedium, Paths: []string{"docs/a.md"},
+		Stage: "A2", ItemKind: "plan", TaskID: "t-2", PlanVersion: 1, Risk: reviewpolicy.RiskMedium, Paths: []string{"docs/a.md"},
 	}
 	if dec := EvaluateControlGate(a1Cfg, planIn); dec.Allowed {
 		t.Fatalf("A1 must block A2 plan: %+v", dec)
@@ -94,7 +95,7 @@ func TestControlLevelNormalizersAndGateMatrix(t *testing.T) {
 
 	// A3 is ALWAYS hard-blocked even at A4.
 	a3In := AutonomyGateInput{
-		Stage: "A3", ItemKind: "critical", TaskID: "t-3", PlanVersion: 1, Risk: RiskLow, CoordinatorActor: true,
+		Stage: "A3", ItemKind: "critical", TaskID: "t-3", PlanVersion: 1, Risk: reviewpolicy.RiskLow, CoordinatorActor: true,
 	}
 	if dec := EvaluateControlGate(a4Cfg, a3In); dec.Allowed {
 		t.Fatalf("A3 must ALWAYS be blocked: %+v", dec)

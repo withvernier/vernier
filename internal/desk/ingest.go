@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/mail"
 	"vernier/internal/security"
 )
 
@@ -321,3 +322,137 @@ func existingIngestResponse(existing dbgen.IngestFindExistingMessageRow) ingestR
 	}
 	return resp
 }
+
+const mailAccount = "maildir"
+
+// ImportMail commits one batch of valid messages. A positive count with an
+// error means that some files were skipped without blocking other threads.
+func (a *App) ImportMail(ctx context.Context, dir string) (int, error) {
+	batch, err := mail.Load(ctx, dir, maxBlobBytes)
+	if err != nil {
+		return 0, err
+	}
+	skipped := batch.Skipped
+	count := 0
+	var nextRev int64
+	if len(batch.Order) > 0 {
+		ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		defer cancel()
+		err = pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
+			q := dbgen.New(tx)
+			if _, e := q.LockDeskRevForUpdate(ctx); e != nil {
+				return e
+			}
+			w := work{ctx, tx, a}
+			added, bad, e := w.importBatch(batch.Order, batch.Messages)
+			if e != nil {
+				return e
+			}
+			count = added
+			skipped += bad
+			if count == 0 {
+				return nil
+			}
+			nextRev, e = q.BumpDeskRev(ctx)
+			return e
+		})
+		if err != nil {
+			if ctx.Err() != nil {
+				return 0, ctx.Err()
+			}
+			return 0, errors.New("ошибка записи почты в локальную базу")
+		}
+		if nextRev > 0 {
+			// Imported EML mail is always private — publish strictly to events:operator.
+			a.publishEvent(StreamEvent{Rev: nextRev, Kind: "mail", Private: true})
+		}
+	}
+	if skipped > 0 {
+		return count, fmt.Errorf("пропущено писем .eml: %d", skipped)
+	}
+	return count, nil
+}
+
+// Resolve parents before children even when filenames are in reverse order.
+// Deduplication against existing messages runs BEFORE writing sanitized blobs into desk_blobs.
+func (w work) importBatch(order []string, batch map[string]mail.Message) (int, int, error) {
+	q := dbgen.New(w.Tx)
+	existingRows, err := q.ImportListAccountMessages(w.Context, mailAccount)
+	if err != nil {
+		return 0, 0, err
+	}
+	known := make(map[string]int64, len(existingRows))
+	for _, r := range existingRows {
+		known[r.ExternalID] = r.ID
+	}
+
+	var added, skipped int
+	var visit func(string) error
+	visit = func(ext string) error {
+		if _, seen := known[ext]; seen {
+			return nil
+		}
+		m := batch[ext]
+		cmd := Command{Sender: m.Sender, Title: m.Title, Body: m.Body, Private: true}
+		// A zero marks an unfinished or cyclic branch.
+		known[ext] = 0
+		for _, parent := range m.Parents {
+			_, stored := known[parent]
+			_, queued := batch[parent]
+			if !stored && !queued {
+				continue
+			}
+			if err := visit(parent); err != nil {
+				return err
+			}
+			if known[parent] == 0 {
+				skipped++
+				return nil
+			}
+			cmd.ID = known[parent]
+			break
+		}
+
+		// Store sanitized payload in desk_blobs only AFTER deduplication confirms this message is new.
+		sanitizedBlobSHA := ""
+		if len(m.SanitizedBlob) > 0 && len(m.SanitizedBlob) <= maxBlobBytes {
+			sum := sha256.Sum256(m.SanitizedBlob)
+			digest := hex.EncodeToString(sum[:])
+			if err := q.IngestInsertSanitizedBlob(w.Context, dbgen.IngestInsertSanitizedBlobParams{
+				Sha256:    digest,
+				SizeBytes: int64(len(m.SanitizedBlob)),
+				Data:      m.SanitizedBlob,
+			}); err != nil {
+				return err
+			}
+			sanitizedBlobSHA = digest
+		}
+
+		prov := provenanceInput{
+			Channel:             "eml",
+			SenderKind:          "unknown",
+			IngressPrincipalID:  "maildir",
+			Integrity:           "untrusted",
+			Confidentiality:     "private",
+			SanitizedBlobSHA256: sanitizedBlobSHA,
+			OriginalSHA256:      m.RawSHA256,
+			AuditFindings:       m.AuditFindings,
+		}
+
+		_, id, _, err := w.receiveWithProvenance(cmd, mailAccount, ext, prov, true)
+		if err != nil {
+			return err
+		}
+		known[ext] = id
+		added++
+		return nil
+	}
+	for _, ext := range order {
+		if err := visit(ext); err != nil {
+			return 0, 0, err
+		}
+	}
+	return added, skipped, nil
+}
+
+func normalizeImportedTitle(title string) string { return mail.NormalizeTitle(title) }

@@ -1,30 +1,13 @@
 package desk
 
 import (
-	"strings"
-
 	"vernier/internal/desk/dbgen"
 )
 
 func (w work) apply(c Command, out *actionResult, changedTasks *[]string) (string, error) {
-	if c.OpenSpec != nil && c.Action != "plan" {
-		return "", problem("Укажите OpenSpec только при подаче плана")
+	if err := c.Prepare(); err != nil {
+		return "", err
 	}
-	if len(c.Evidence) > 0 && c.Action != "submit" {
-		return "", problem("Укажите доказательства сценариев только при подаче результата")
-	}
-	if len(c.DiffComments) > 0 && c.Action != "return" && c.Action != "return_merge" {
-		return "", problem("Построчные комментарии к diff указываются только при возврате результата")
-	}
-	if len(c.Impacts) > 0 && c.Action != "ask" {
-		return "", problem("Связи ожидания указываются только для уточнения")
-	}
-	if (strings.TrimSpace(c.RecommendedOption) != "" || strings.TrimSpace(c.RecommendReason) != "") && c.Action != "ask" {
-		return "", problem("Рекомендуемый вариант указывается только для уточнения")
-	}
-	c.Body = strings.TrimSpace(c.Body)
-	c.Title = strings.TrimSpace(c.Title)
-	c.SHA = strings.TrimSpace(c.SHA)
 	switch c.Action {
 	case "create":
 		return w.create(c.Title, c.Parent, "", c.Repo, c.Group)

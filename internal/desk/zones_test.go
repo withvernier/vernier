@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"vernier/internal/desk/knowledge"
 )
 
 func TestZonesBlobsTelemetryDayAndSyncSnapshot(t *testing.T) {
@@ -123,7 +125,7 @@ func assertZoneAccessAndSyncSnapshot(t *testing.T, wantSHA string, privBlob blob
 	if err := json.Unmarshal(snap1Rec.Body.Bytes(), &snap1); err != nil {
 		t.Fatal(err)
 	}
-	if snap1.Zone != ZoneConfirmed || !validBlobSHA256.MatchString(snap1.SnapshotSHA256) {
+	if snap1.Zone != ZoneConfirmed || !knowledge.ValidBlobSHA256(snap1.SnapshotSHA256) {
 		t.Fatalf("invalid snapshot metadata: %+v", snap1)
 	}
 	if len(snap1.Records) != 1 || snap1.Records[0].EntityKey != "context-sources/v1" {

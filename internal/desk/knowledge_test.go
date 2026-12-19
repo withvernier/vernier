@@ -46,7 +46,7 @@ func copyVernierCatalog(t *testing.T, root string) {
 	}
 }
 
-func getKnowledgeRaw(t *testing.T, f *mergeFixture, rawURL string, status int) string {
+func getKnowledgeRaw(t *testing.T, f *projectFixture, rawURL string, status int) string {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, origin+rawURL, nil)
 	req.Header.Set("X-VRN-Desk", "1")
@@ -59,7 +59,7 @@ func getKnowledgeRaw(t *testing.T, f *mergeFixture, rawURL string, status int) s
 	return rec.Body.String()
 }
 
-func getKnowledgeSnap(t *testing.T, f *mergeFixture) knowledge.KnowledgeResponse {
+func getKnowledgeSnap(t *testing.T, f *projectFixture) knowledge.KnowledgeResponse {
 	t.Helper()
 	body := getKnowledgeRaw(t, f, "/api/knowledge", http.StatusOK)
 	var resp knowledge.KnowledgeResponse
@@ -80,7 +80,7 @@ func assertUpdatedMeta(t *testing.T, label, gotSHA, wantSHA, gotAt string) {
 }
 
 func TestKnowledgeTarget(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	get := func(u string, status int) string { return getKnowledgeRaw(t, f, u, status) }
 	write := func(name, body string) { writeKnowledgeFile(t, repo.Path, name, body) }
@@ -147,7 +147,7 @@ func TestKnowledgeTarget(t *testing.T) {
 }
 
 func TestKnowledgeReflexion(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	write := func(name, body string) { writeKnowledgeFile(t, repo.Path, name, body) }
 
@@ -197,7 +197,7 @@ func TestKnowledgeReflexion(t *testing.T) {
 }
 
 func TestKnowledgeCacheHitPerFileUpdatedAtAndReflexionError(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	write := func(name, body string) { writeKnowledgeFile(t, repo.Path, name, body) }
 	getKnowledge := func() knowledge.KnowledgeResponse { return getKnowledgeSnap(t, f) }
@@ -256,7 +256,7 @@ func TestKnowledgeCacheHitPerFileUpdatedAtAndReflexionError(t *testing.T) {
 	assertKnowledgeReportsReflexionError(t, f, write, getKnowledge)
 }
 
-func assertKnowledgeReportsReflexionError(t *testing.T, f *mergeFixture, write func(name string, body string), getKnowledge func() knowledge.KnowledgeResponse) {
+func assertKnowledgeReportsReflexionError(t *testing.T, f *projectFixture, write func(name string, body string), getKnowledge func() knowledge.KnowledgeResponse) {
 	t.Helper()
 	f.git("rm", "-f", "go.mod")
 	write("go.mod/placeholder.txt", "not a regular file")
@@ -280,7 +280,7 @@ func assertKnowledgeReportsReflexionError(t *testing.T, f *mergeFixture, write f
 }
 
 func TestKnowledgeDocReadAndSecurity(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	write := func(name, body string) { writeKnowledgeFile(t, repo.Path, name, body) }
 	doReq := func(method, rawURL, role string) *httptest.ResponseRecorder {
@@ -410,7 +410,7 @@ func assertKnowledgeDocRejections(t *testing.T, doReq func(method, rawURL, role 
 }
 
 func TestKnowledgeShadowModeFallbackCacheGitPriorityAndSymlinks(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	write := func(name, body string) { writeKnowledgeFile(t, repo.Path, name, body) }
 	symlink := func(target, rel string) {

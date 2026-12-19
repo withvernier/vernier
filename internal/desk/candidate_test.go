@@ -8,10 +8,11 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
 )
 
-func (f *mergeFixture) candidateStart(t *testing.T, title string, paths ...string) Command {
+func (f *projectFixture) candidateStart(t *testing.T, title string, paths ...string) Command {
 	t.Helper()
 	id := f.post(t, Command{Action: "create", Repo: f.app.project, Title: title}, 200)
 	f.post(t, Command{Action: "plan", Task: id, Rows: []Criteria{{Text: title, Paths: paths}}}, 200)
@@ -19,7 +20,7 @@ func (f *mergeFixture) candidateStart(t *testing.T, title string, paths ...strin
 	return Command{Task: id, Action: "start", Root: f.app.repos[f.app.project].Path, Branch: f.git("branch", "--show-current"), SHA: f.git("rev-parse", "HEAD"), Part: "R1"}
 }
 
-func (f *mergeFixture) blockedCandidate(t *testing.T, c Command, want ...string) {
+func (f *projectFixture) blockedCandidate(t *testing.T, c Command, want ...string) {
 	t.Helper()
 	c.Rev = f.Rev
 	rec := postFeature(f.handler, c)
@@ -39,7 +40,7 @@ func (f *mergeFixture) blockedCandidate(t *testing.T, c Command, want ...string)
 }
 
 func TestCandidateRetryPreservesRunAndReturn(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	start := f.candidateStart(t, "retry")
 	c := start
 	c.Run = criticalAccept(t, &f.client, c).Run
@@ -65,7 +66,7 @@ func TestCandidateRetryPreservesRunAndReturn(t *testing.T) {
 }
 
 func TestCandidateScopeUntilMerge(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	const bundle = "internal/desk/ui/app.js"
 	c := f.candidateStart(t, "first", "web/src/", bundle)
 	c.Run = criticalAccept(t, &f.client, c).Run
@@ -92,7 +93,7 @@ func TestCandidateScopeUntilMerge(t *testing.T) {
 }
 
 func TestCandidateAcceptedCommitUsesActualDiff(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	// Task 1 declares broad directory internal/desk/, but only edits internal/desk/foo.go.
 	c := f.candidateStart(t, "broad-dir", "internal/desk/")
@@ -135,19 +136,19 @@ func TestCandidateAcceptedCommitUsesActualDiff(t *testing.T) {
 
 	// Fail-closed: invalid or missing commit SHA falls back to declared paths.
 	declared := []string{"internal/desk/"}
-	got := acceptedCommitPaths(t.Context(), repo, f.git("rev-parse", "main"), "0000000000000000000000000000000000000000", declared)
+	got := merge.AcceptedCommitPaths(t.Context(), repo, f.git("rev-parse", "main"), "0000000000000000000000000000000000000000", declared)
 	if !slices.Equal(got, declared) {
 		t.Fatalf("expected fail-closed fallback %v, got %v", declared, got)
 	}
 	badRepo := gitcheck.Repository{Path: filepath.Join(t.TempDir(), "nonexistent")}
-	gotBad := acceptedCommitPaths(t.Context(), badRepo, f.git("rev-parse", "main"), c.SHA, declared)
+	gotBad := merge.AcceptedCommitPaths(t.Context(), badRepo, f.git("rev-parse", "main"), c.SHA, declared)
 	if !slices.Equal(gotBad, declared) {
 		t.Fatalf("expected fail-closed fallback on git error %v, got %v", declared, gotBad)
 	}
 }
 
 func TestCandidateSubmitUsesActualCommitDiff(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	// Fail if the fixture accidentally relies on Git inferring the author's identity.
 	f.git("config", "--local", "user.useConfigOnly", "true")
@@ -272,7 +273,7 @@ func TestOverlapReasonCompactsDerivedArtifacts(t *testing.T) {
 	for i := 1; i <= 15; i++ {
 		paths = append(paths, fmt.Sprintf("web/src/api/generated/model/item%02d.ts", i))
 	}
-	got := overlapReason(paths)
+	got := merge.OverlapReason(paths)
 	if !strings.Contains(got, "Общие пути: internal/desk/candidate.go.") {
 		t.Fatalf("expected normal source path in reason, got %q", got)
 	}
@@ -298,7 +299,7 @@ func TestOverlapReasonCompactsDerivedArtifacts(t *testing.T) {
 		"api/v1/c.pb.go",
 		"api/v1/d.pb.go",
 	}
-	gotMulti := overlapReason(multi)
+	gotMulti := merge.OverlapReason(multi)
 	for _, want := range []string{
 		"Общие файлы сборки:",
 		"internal/desk/ui/dist/ (3 файла)",

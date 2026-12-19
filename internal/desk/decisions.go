@@ -11,19 +11,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/core/action"
+	"vernier/internal/desk/core/review"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/reviewpolicy"
 )
 
-const maxBatchDecisions = 24
-
-type PartDecision struct {
-	ID           int64              `json:"id"`
-	Task         string             `json:"task,omitempty" required:"false"`
-	Verdict      string             `json:"verdict"`
-	Reason       string             `json:"reason,omitempty"`
-	Publish      bool               `json:"publish,omitempty" required:"false"`
-	DiffComments []DiffCommentInput `json:"diff_comments,omitempty" required:"false"`
-}
+type PartDecision = action.PartDecision
 
 type decideBatchRequest struct {
 	CommandID string         `json:"command_id,omitempty" required:"false"`
@@ -46,7 +41,7 @@ func (w work) decideParts(c Command) ([]string, error) {
 	if c.Task == "" {
 		return w.decideBatch(c)
 	}
-	if len(c.Decisions) == 0 || len(c.Decisions) > maxBatchDecisions {
+	if len(c.Decisions) == 0 || len(c.Decisions) > review.MaxBatchDecisions {
 		return nil, problem("Выберите результаты одной задачи")
 	}
 	if c.Publish || c.Issue != "" || c.JiraBody != "" {
@@ -130,134 +125,11 @@ func (w work) decideParts(c Command) ([]string, error) {
 	return []string{c.Task}, nil
 }
 
-type batchSnapshot struct {
-	Tasks   []batchSnapshotTask   `json:"tasks"`
-	Letters []batchSnapshotLetter `json:"letters"`
-}
-
-type batchSnapshotTask struct {
-	ID           string                `json:"id"`
-	Repo         string                `json:"repo"`
-	ClosedStatus string                `json:"closed_status"`
-	Parts        []batchSnapshotPart   `json:"parts"`
-	History      []batchSnapshotReview `json:"history"`
-}
-
-type batchSnapshotPart struct {
-	Key      string                 `json:"key"`
-	State    string                 `json:"state"`
-	Request  int64                  `json:"request"`
-	Critical *batchSnapshotCritical `json:"critical"`
-}
-
-type batchSnapshotCritical struct {
-	Letter int64  `json:"letter"`
-	Status string `json:"status"`
-}
-
-type batchSnapshotReview struct {
-	ID          int64           `json:"id"`
-	Key         string          `json:"key"`
-	Decision    string          `json:"decision"`
-	Publication json.RawMessage `json:"publication"`
-}
-
-type batchSnapshotLetter struct {
-	ID       int64           `json:"id"`
-	Critical json.RawMessage `json:"critical"`
-}
-
-type batchReviewCandidate struct {
-	task                batchSnapshotTask
-	part                batchSnapshotPart
-	review              *batchSnapshotReview
-	taskHasOpenCritical bool
-}
-
-func validateBatchCommandItems(c Command) ([]PartDecision, error) {
-	if len(c.Decisions) == 0 || len(c.Decisions) > maxBatchDecisions {
-		return nil, problem("Выберите от 1 до 24 результатов для пакетного решения")
-	}
-	if c.Publish || c.Issue != "" || c.JiraBody != "" {
-		return nil, problem("Публикацию в Jira нужно подтвердить отдельно")
-	}
-	if c.SHA != "" || c.Branch != "" || c.Repo != "" {
-		return nil, problem("Слияние в Git выполняется отдельным действием")
-	}
-	seen := make(map[int64]struct{}, len(c.Decisions))
-	cleaned := make([]PartDecision, 0, len(c.Decisions))
-	for _, d := range c.Decisions {
-		if d.Publish {
-			return nil, problem("Публикацию в Jira нужно подтвердить отдельно")
-		}
-		if d.ID <= 0 || (d.Verdict != "approve" && d.Verdict != "return") {
-			return nil, problem("Проверьте решение по каждой части")
-		}
-		if _, dup := seen[d.ID]; dup {
-			return nil, stale
-		}
-		seen[d.ID] = struct{}{}
-		if d.Verdict != "return" && len(d.DiffComments) > 0 {
-			return nil, problem("Построчные комментарии к diff указываются только при возврате результата")
-		}
-		reason := ""
-		if d.Verdict == "return" {
-			reason = strings.TrimSpace(d.Reason)
-			if reason == "" && len(d.DiffComments) == 0 {
-				return nil, problem("Укажите, что доработать")
-			}
-		}
-		cleaned = append(cleaned, PartDecision{
-			ID:           d.ID,
-			Task:         strings.TrimSpace(d.Task),
-			Verdict:      d.Verdict,
-			Reason:       reason,
-			DiffComments: d.DiffComments,
-		})
-	}
-	return cleaned, nil
-}
-
-func indexBatchCandidates(snap batchSnapshot) (map[int64]batchReviewCandidate, map[int64]bool) {
-	criticalLetters := make(map[int64]bool)
-	for _, l := range snap.Letters {
-		if len(l.Critical) > 0 && string(l.Critical) != "null" {
-			criticalLetters[l.ID] = true
-		}
-	}
-	candidates := make(map[int64]batchReviewCandidate)
-	for _, t := range snap.Tasks {
-		taskHasOpenCritical := false
-		for _, p := range t.Parts {
-			if p.Critical != nil && (p.Critical.Status == "pending" || p.Critical.Status == "unauthorized") {
-				taskHasOpenCritical = true
-				break
-			}
-		}
-		reviewByID := make(map[int64]*batchSnapshotReview, len(t.History))
-		for i := range t.History {
-			reviewByID[t.History[i].ID] = &t.History[i]
-		}
-		for _, p := range t.Parts {
-			if p.Request <= 0 {
-				continue
-			}
-			candidates[p.Request] = batchReviewCandidate{
-				task:                t,
-				part:                p,
-				review:              reviewByID[p.Request],
-				taskHasOpenCritical: taskHasOpenCritical,
-			}
-		}
-	}
-	return candidates, criticalLetters
-}
-
 // decideBatch atomically applies decisions across multiple tasks inside one locked transaction.
 // Fail-closed: rejects the entire batch if any element involves critical_l3, Jira publication,
 // RiskHigh, unknown risk source, or a stale/obsolete request_id.
 func (w work) decideBatch(c Command) ([]string, error) {
-	cleaned, err := validateBatchCommandItems(c)
+	cleaned, err := review.PrepareBatch(c)
 	if err != nil {
 		return nil, err
 	}
@@ -265,38 +137,22 @@ func (w work) decideBatch(c Command) ([]string, error) {
 	if err := w.QueryRow(w.Context, stateQuery).Scan(&raw); err != nil {
 		return nil, err
 	}
-	var snap batchSnapshot
-	if err := json.Unmarshal(raw, &snap); err != nil {
+	batch, err := review.ParseBatch(raw)
+	if err != nil {
 		return nil, err
 	}
-	risks := computeRisksWithPolicy(raw, w.app.loadActivePolicy())
-	candidates, criticalLetters := indexBatchCandidates(snap)
+	risks := reviewpolicy.ComputeRisksWithPolicy(raw, w.app.loadActivePolicy())
 
 	q := dbgen.New(w.Tx)
 	byTask := make(map[string][]int64)
 	for _, d := range cleaned {
-		if criticalLetters[d.ID] {
-			return nil, problem("Критическое изменение A3 нельзя принять в пакете")
-		}
-		cand, ok := candidates[d.ID]
-		if !ok || cand.task.ClosedStatus != "" || cand.part.State != "review" {
-			return nil, stale
-		}
-		if cand.review == nil || cand.review.Key != cand.part.Key || cand.review.Decision != "" {
-			return nil, stale
-		}
-		if d.Task != "" && d.Task != cand.task.ID {
-			return nil, stale
-		}
-		if len(cand.review.Publication) > 0 && string(cand.review.Publication) != "null" {
-			return nil, problem("Публикацию в Jira нужно подтвердить отдельно")
-		}
-		if cand.part.Critical != nil || cand.taskHasOpenCritical {
-			return nil, problem("Элемент с критическим изменением A3 нельзя принять в пакете")
+		target, err := batch.Target(d)
+		if err != nil {
+			return nil, err
 		}
 		gateStatus, gateErr := q.CriticalGetGateStatus(w.Context, dbgen.CriticalGetGateStatusParams{
-			TaskID: cand.task.ID,
-			Part:   cand.part.Key,
+			TaskID: target.TaskID,
+			Part:   target.Part,
 		})
 		if gateErr != nil && !errors.Is(gateErr, pgx.ErrNoRows) {
 			return nil, gateErr
@@ -304,10 +160,10 @@ func (w work) decideBatch(c Command) ([]string, error) {
 		if gateErr == nil && gateStatus != "" {
 			return nil, problem("Элемент с критическим изменением A3 нельзя принять в пакете")
 		}
-		if err := validateBatchItemRisk(cand.task.Repo, d.ID, risks); err != nil {
+		if err := validateBatchItemRisk(target.Repo, d.ID, risks); err != nil {
 			return nil, err
 		}
-		byTask[cand.task.ID] = append(byTask[cand.task.ID], d.ID)
+		byTask[target.TaskID] = append(byTask[target.TaskID], d.ID)
 	}
 
 	taskIDs := make([]string, 0, len(byTask))
@@ -363,10 +219,10 @@ func (w work) decideBatch(c Command) ([]string, error) {
 	return taskIDs, nil
 }
 
-func validateBatchItemRisk(repo string, requestID int64, risks map[string]RiskProfile) error {
+func validateBatchItemRisk(repo string, requestID int64, risks map[string]reviewpolicy.RiskProfile) error {
 	profile, hasRisk := risks["review:"+strconv.FormatInt(requestID, 10)]
 	if hasRisk {
-		if profile.Tier == RiskHigh {
+		if profile.Tier == reviewpolicy.RiskHigh {
 			return problem("Элемент высокого риска (high) требует отдельного решения")
 		}
 		if profile.Source == "unknown" {
@@ -389,7 +245,7 @@ func (a *App) resolveBatchDecisionTaskIDs(ctx context.Context, decisions []PartD
 	out := make([]string, 0, len(decisions))
 	add := func(id string) {
 		id = strings.TrimSpace(id)
-		if !uuidPattern.MatchString(id) {
+		if !deskkit.IsUUID(id) {
 			return
 		}
 		if _, dup := seen[id]; dup {

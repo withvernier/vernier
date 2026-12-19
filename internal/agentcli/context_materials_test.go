@@ -302,7 +302,7 @@ func TestContextUsageSpecsTiersNoDuplicationAndBudget(t *testing.T) {
 	for _, s := range cat.Specs {
 		lib.Specs = append(lib.Specs, openspec.SpecDocument{Spec: s})
 	}
-	focus := &part{Key: "R1", Text: "Edit desk handler", Paths: []string{"internal/desk/search.go"}, Version: 1, State: "missing"}
+	focus := &part{Key: "R1", Text: "Edit desk handler", Paths: []string{"internal/desk/api.go"}, Version: 1, State: "missing"}
 	tk := task{ID: "t362", Number: 362, Kind: "work", Repo: "local", Branch: "main", State: "results_due", Plan: 1, Parts: []part{*focus}}
 	c := client{}
 

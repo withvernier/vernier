@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/integrations"
 	"vernier/internal/gitcheck"
 )
 
@@ -140,7 +141,7 @@ func TestPRBranchMultiTaskPreviewAndPublish(t *testing.T) {
 	if prev.Source != branch || prev.Target != "dev" || prev.Ahead != 2 || prev.Behind != 0 {
 		t.Fatalf("unexpected preview branch stats: %+v", prev)
 	}
-	gotTaskKeys := prTaskKeys(prev.Tasks)
+	gotTaskKeys := integrations.TaskKeys(prev.Tasks)
 	if !slices.Equal(gotTaskKeys, []string{task1, task2}) {
 		t.Fatalf("preview tasks=%v, want [%s %s] (must exclude %s)", gotTaskKeys, task1, task2, taskOnDev)
 	}
@@ -174,7 +175,7 @@ func TestPRBranchMultiTaskPreviewAndPublish(t *testing.T) {
 	if !pub.Published || pub.HeadSHA != sha2 || pub.Delivery == nil || pub.Delivery.Status != "published" {
 		t.Fatalf("unexpected publish response: %+v", pub)
 	}
-	if !slices.Equal(prTaskKeys(pub.Delivery.Tasks), []string{task1, task2}) {
+	if !slices.Equal(integrations.TaskKeys(pub.Delivery.Tasks), []string{task1, task2}) {
 		t.Fatalf("delivery.tasks=%+v, want [%s %s]", pub.Delivery.Tasks, task1, task2)
 	}
 	if remoteSHA := runPRTestGit(t, f.bareDir, "rev-parse", "refs/heads/"+branch); remoteSHA != sha2 {
@@ -253,8 +254,8 @@ func TestPRBranchRepublishAddsNewTaskWithoutDuplicates(t *testing.T) {
 	if pub2.HeadSHA != sha3 {
 		t.Fatalf("republish head_sha=%s, want %s", pub2.HeadSHA, sha3)
 	}
-	if !slices.Equal(prTaskKeys(pub2.Delivery.Tasks), []string{task1, task2, task3}) {
-		t.Fatalf("republish tasks=%v, want [%s %s %s]", prTaskKeys(pub2.Delivery.Tasks), task1, task2, task3)
+	if !slices.Equal(integrations.TaskKeys(pub2.Delivery.Tasks), []string{task1, task2, task3}) {
+		t.Fatalf("republish tasks=%v, want [%s %s %s]", integrations.TaskKeys(pub2.Delivery.Tasks), task1, task2, task3)
 	}
 	assertRowInt(t, t.Context(), f.app.db, "SELECT count(*) FROM ctx_next.pr_deliveries", 1)
 	assertRowInt(t, t.Context(), f.app.db, "SELECT count(*) FROM ctx_next.pr_delivery_tasks", 3)
@@ -308,7 +309,7 @@ func TestPRBranchSyncHandlesMergeAndSquashMerge(t *testing.T) {
 	if syncResp.Status != "merged" || !syncResp.Merged || syncResp.Method != "ancestor" || syncResp.Delivery == nil || syncResp.Delivery.Status != "merged" {
 		t.Fatalf("unexpected merge sync response: %+v", syncResp)
 	}
-	if !slices.Equal(syncResp.TaskKeys, []string{t1, t2}) || !slices.Equal(prTaskKeys(syncResp.Delivery.Tasks), []string{t1, t2}) {
+	if !slices.Equal(syncResp.TaskKeys, []string{t1, t2}) || !slices.Equal(integrations.TaskKeys(syncResp.Delivery.Tasks), []string{t1, t2}) {
 		t.Fatalf("expected tasks [%s %s], got task_keys=%v delivery.tasks=%+v", t1, t2, syncResp.TaskKeys, syncResp.Delivery.Tasks)
 	}
 

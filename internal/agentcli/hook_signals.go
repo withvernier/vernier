@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
+	"vernier/internal/agentcli/delivery"
+	"vernier/internal/agentcli/ops"
+	"vernier/internal/agentcli/workflow"
 	"vernier/internal/hook"
 	"vernier/skills"
 )
@@ -29,7 +32,7 @@ func (c client) hookInboxSignals(ctx context.Context, workDir, taskFlag, partFla
 
 	sub := subscription{consumer: consumer}
 	if onlyTask != nil {
-		sub.task = onlyTask.key()
+		sub.task = onlyTask.Key()
 		if boundRun != nil {
 			sub.run = boundRun.ID
 		} else if runFlag > 0 {
@@ -38,14 +41,14 @@ func (c client) hookInboxSignals(ctx context.Context, workDir, taskFlag, partFla
 	}
 	scope, _, err := c.resolveSubscription(s, sub)
 	if err != nil {
-		scope = inboxScope(c.projectID(s), consumer)
+		scope = delivery.InboxScope(c.projectID(s), consumer)
 	}
 	acked := readOnlyAckedItems(scope)
 
 	notices := c.taskNotices(s, *onlyTask)
 	currentItems := make(map[string]string, len(notices))
 	for _, n := range notices {
-		currentItems[n.key] = n.hash
+		currentItems[n.Key] = n.Hash
 	}
 
 	cursorSession := strings.TrimSpace(sessionKey)
@@ -64,12 +67,12 @@ func (c client) hookInboxSignals(ctx context.Context, workDir, taskFlag, partFla
 		if boundRun != nil {
 			signals = append(signals, fmt.Sprintf(
 				"Сессия Vernier: %s %s (run #%d, plan v%d, статус=%s) %s",
-				onlyTask.key(), boundRun.Part, boundRun.ID, boundRun.Plan, onlyTask.State, c.link("task", onlyTask.Number),
+				onlyTask.Key(), boundRun.Part, boundRun.ID, boundRun.Plan, onlyTask.State, c.link("task", onlyTask.Number),
 			))
 		} else {
 			signals = append(signals, fmt.Sprintf(
 				"Сессия Vernier: %s (plan v%d, статус=%s) %s",
-				onlyTask.key(), onlyTask.Plan, onlyTask.State, c.link("task", onlyTask.Number),
+				onlyTask.Key(), onlyTask.Plan, onlyTask.State, c.link("task", onlyTask.Number),
 			))
 		}
 		writeHookSignalCursor(cursorPath, hookSignalCursor{Rev: s.Data.Rev, Items: currentItems})
@@ -92,23 +95,23 @@ func (c client) hookInboxSignals(ctx context.Context, workDir, taskFlag, partFla
 
 	const maxSignals = 8
 	for _, n := range notices {
-		if seenCursor.Items[n.key] == n.hash {
+		if seenCursor.Items[n.Key] == n.Hash {
 			continue
 		}
-		if acked != nil && acked[n.key] == n.hash {
-			nextItems[n.key] = n.hash
+		if acked != nil && acked[n.Key] == n.Hash {
+			nextItems[n.Key] = n.Hash
 			continue
 		}
 		sig := formatHookNoticeSignal(n, false)
 		if sig == "" {
-			nextItems[n.key] = n.hash
+			nextItems[n.Key] = n.Hash
 			continue
 		}
 		if len(signals) >= maxSignals {
 			break
 		}
 		signals = append(signals, sig)
-		nextItems[n.key] = n.hash
+		nextItems[n.Key] = n.Hash
 	}
 
 	writeHookSignalCursor(cursorPath, hookSignalCursor{Rev: s.Data.Rev, Items: nextItems})
@@ -133,7 +136,7 @@ func hookSignalCursorPath(scope, sessionKey string) string {
 		}
 		baseDir = filepath.Join(home, ".local", "state", "vrn-agent", "hook-signals")
 	}
-	digest := sha256Hex([]byte(scope + "\x00" + sessionKey))
+	digest := ops.SHA256Hex([]byte(scope + "\x00" + sessionKey))
 	if len(digest) > 24 {
 		digest = digest[:24]
 	}
@@ -205,7 +208,7 @@ func findHookInboxTarget(s *state, workDir, taskFlag, partFlag string, runFlag i
 			t := &s.Data.Tasks[i]
 			for j := range t.Runs {
 				u := &t.Runs[j]
-				if (runFlag > 0 && u.ID == runFlag) || (runFlag == 0 && sameOrChildPath(u.Root, workDir) && (partFlag == "" || u.Part == partFlag)) {
+				if (runFlag > 0 && u.ID == runFlag) || (runFlag == 0 && workflow.SameOrChildPath(u.Root, workDir) && (partFlag == "" || u.Part == partFlag)) {
 					return t, u
 				}
 			}
@@ -225,11 +228,11 @@ func findHookInboxTarget(s *state, workDir, taskFlag, partFlag string, runFlag i
 }
 
 func formatHookNoticeSignal(n notice, sessionStart bool) string {
-	kind, _ := n.item["kind"].(string)
-	status, _ := n.item["status"].(string)
-	url, _ := n.item["url"].(string)
-	taskRef, _ := n.item["task"].(string)
-	partRef, _ := n.item["part"].(string)
+	kind, _ := n.Item["kind"].(string)
+	status, _ := n.Item["status"].(string)
+	url, _ := n.Item["url"].(string)
+	taskRef, _ := n.Item["task"].(string)
+	partRef, _ := n.Item["part"].(string)
 
 	switch kind {
 	case "review":
@@ -239,7 +242,7 @@ func formatHookNoticeSignal(n notice, sessionStart bool) string {
 		if !sessionStart && status != "approve" && status != "return" {
 			return ""
 		}
-		reqID := n.item["request"]
+		reqID := n.Item["request"]
 		target := taskRef
 		if partRef != "" {
 			target = strings.TrimSpace(target + " " + partRef)
@@ -250,7 +253,7 @@ func formatHookNoticeSignal(n notice, sessionStart bool) string {
 		if status == "obsolete" {
 			return ""
 		}
-		letterID := n.item["letter"]
+		letterID := n.Item["letter"]
 		target := taskRef
 		if partRef != "" {
 			target = strings.TrimSpace(target + " " + partRef)
@@ -279,7 +282,7 @@ func readOnlyAckedItems(scope string) map[string]string {
 	if err != nil {
 		return nil
 	}
-	var p position
+	var p delivery.Position
 	if json.Unmarshal(raw, &p) != nil {
 		return nil
 	}
@@ -313,7 +316,7 @@ func checkInstalledSkillDriftNotice(harness hook.Harness, homeOverride string) s
 	if resolved, err := filepath.EvalSymlinks(home); err == nil {
 		home = resolved
 	}
-	full, err := ensureSafePath(home, rel)
+	full, err := ops.EnsureSafePath(home, rel)
 	if err != nil {
 		return ""
 	}
@@ -329,7 +332,7 @@ func checkInstalledSkillDriftNotice(harness hook.Harness, homeOverride string) s
 	if err != nil {
 		return ""
 	}
-	if sha256Hex(installed) != sha256Hex(embedded) {
+	if ops.SHA256Hex(installed) != ops.SHA256Hex(embedded) {
 		return sessionStartSkillDriftNotice
 	}
 	return ""

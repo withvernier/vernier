@@ -89,7 +89,7 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
    - **Защита `Intervention Budget` (`10–18%`, по умолчанию `15%`) от инфляции знаменателя:** доля вмешательств оператора считается как `operator_interventions / substantive_work_units`, где знаменатель включает только уникальные содержательные завершённые циклы `(task_id, part_key, plan_version)` с непустым валидированным результатом либо завершённые диспатчи с реальной работой; холостые ходы, отклонённые/пустые прогоны и повторные ретраи не увеличивают знаменатель.
    - **Контур улучшений через человека (L1):** Шеф-координатор при обнаружении устойчивого кластера (`harness_event` + `corroborated` friction на конкретном `skill_sha`) может создать карточку `kind = 'harness_improvement'` (миграция 023) с обязательным контрпримером (`foil`: риск раздувания `SKILL.md` по ETH *Evaluating AGENTS.md*). Одобрение оператором создаёт обычное L1-предложение; прямая мутация навыков/хуков остаётся строго запрещена (`403`).
 4. **Наблюдаемость (Prometheus + PG17 когорты + OTel GenAI JSONL):**
-   - `GET /metrics` (`internal/desk/metrics_prometheus.go`): текстовый формат Prometheus на loopback с жёстким **allowlist лейблов** (`component`, `event_kind`, `status`, `profile_id`, `outcome`). Высококардинальные поля (`task_id`, `run_id`, `worktree`, `path`, `branch`, `skill_sha`, `holder`) запрещены на уровне конструктора метрик и проверяются юнит-тестом.
+   - `GET /metrics` (`internal/desk/observability/metrics_prometheus.go`): текстовый формат Prometheus на loopback с жёстким **allowlist лейблов** (`component`, `event_kind`, `status`, `profile_id`, `outcome`). Высококардинальные поля (`task_id`, `run_id`, `worktree`, `path`, `branch`, `skill_sha`, `holder`) запрещены на уровне конструктора метрик и проверяются юнит-тестом.
    - Когортная аналитика в PG17 (`sqlc`-запросы): сравнение `skill_sha × profile_id` по `first_pass_rate`, медиане `tokens_in`/`tokens_out`/`cache_read_tokens`, `rework_count` и плотности `harness_event`.
    - Опциональный локальный экспорт в формате OpenTelemetry GenAI Semantic Conventions (`OTel GenAI JSONL`, локальный ротируемый файл без внешней сети по умолчанию).
 
@@ -109,7 +109,7 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
      - **Проход 2 (при выдаче в контекст):** повторный прогон `security.AuditText` при сборке пакета для эфемерного хода Шефа (защита от деградации правил детектора между кешированием и чтением).
    - **PG17 FTS offline-кэш (`research_paper`, миграция 024):**
      - Хранение структурированных метаданных с `search_tsv tsvector` + GIN-индексом и `expires_at` позволяет выполнять мгновенный полнотекстовый поиск офлайн без сетевых вызовов.
-   - **Эфемерные ходы Шефа и Citation Grounding Gate (`internal/desk/api_research.go`):**
+   - **Эфемерные ходы Шефа и Citation Grounding Gate (`internal/desk/knowledge/research_http.go`):**
      - Запрос к `research` и синтез научной справки выполняются в отдельном эфемерном ходе Шефа без инструментов записи и без доступа к `zone = 'private'` (инвариант конфиденциальности: приватный контекст никогда не покидает локальный контур в виде поисковых запросов к arXiv/OpenAlex).
      - **Citation Grounding Gate:** любая ссылка на научную публикацию в карточках Шефа или исследовательских справках обязана ссылаться на существующую запись в `research_paper` по каноническому идентификатору (`source + external_id` или `doi`) и фиксироваться в `research_citation`; неподтверждённые/галлюцинированные ссылки отклоняются гейтом.
 2. **Полиглотный глубокий анализ кода `vrn agent code` (`internal/langast/`, `internal/agentcli/code_cmd.go`):**
@@ -133,11 +133,11 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
 
 ### Анти-эрозийное разбиение sibling-файлов (`<= 600` строк/файл, `<= 120` строк/функция)
 
-Чтобы не нарушать бюджет эрозии `vrn agent arch check -erosion` (в частности, `macos/Sources/DeskProcessManager.swift` уже насчитывает 597 строк, `internal/coordinator/parsers.go` — 530 строк, `internal/desk/coordinator_supervisor_cleanup.go` — 465 строк), новая логика выносится в изолированные sibling-файлы:
+Чтобы не нарушать бюджет эрозии `vrn agent arch check -erosion` (в частности, `macos/Sources/DeskProcessManager.swift` уже насчитывает 597 строк, `internal/coordinator/parsers.go` — 530 строк, `internal/desk/coord/supervisor_cleanup.go` — 465 строк), новая логика выносится в изолированные sibling-файлы:
 
-- **Опора 1 (C1):** `internal/desk/fsutil_durable.go`, `internal/desk/pg_runtime.go`, `internal/desk/coordinator_recovery.go`, `internal/desk/crash_locks.go`, `internal/desk/coordinator_supervisor_resume.go`, `macos/Sources/DeskLifecycleMonitor.swift`.
-- **Опора 2 (C2):** `internal/coordinator/usage.go`, `skills/checksum.go`, `internal/desk/coordinator_telemetry.go`, `internal/desk/friction.go`, `internal/desk/metrics_prometheus.go`, `internal/agentcli/friction_cmd.go`.
-- **Опора 3 (C3–C4):** `internal/research/{client,security,arxiv,openalex,citations}.go`, `internal/desk/api_research.go`, `internal/langast/{code_map,code_refs,code_impact}.go`, `internal/agentcli/code_cmd.go`.
+- **Опора 1 (C1):** `internal/desk/pgops/fsutil_durable.go`, `internal/desk/pgops/pg_runtime.go`, `internal/desk/coordinator_recovery.go`, `internal/desk/crash_locks.go`, `internal/desk/coord/supervisor_resume.go`, `macos/Sources/DeskLifecycleMonitor.swift`.
+- **Опора 2 (C2):** `internal/coordinator/usage.go`, `skills/checksum.go`, `internal/desk/coordinator_telemetry.go`, `internal/desk/observability/friction_reports.go`, `internal/desk/observability/metrics_prometheus.go`, `internal/agentcli/friction_cmd.go`.
+- **Опора 3 (C3–C4):** `internal/research/{client,security,arxiv,openalex,citations}.go`, `internal/desk/knowledge/research_http.go`, `internal/langast/{code_map,code_refs,code_impact}.go`, `internal/agentcli/code_cmd.go`.
 
 ### Поэтапное внедрение
 

@@ -21,7 +21,7 @@ import (
 )
 
 func TestIFCTaintLifecycleAndFailClosed(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "IFC taint guard"}, 200)
@@ -112,7 +112,7 @@ func TestIFCTaintLifecycleAndFailClosed(t *testing.T) {
 	assertTaintedSubmitAndEndorsementLifecycle(t, repo, f, task, runID, writeReq)
 }
 
-func assertTaintedSubmitAndEndorsementLifecycle(t *testing.T, repo gitcheck.Repository, f *mergeFixture, task string, runID int64, writeReq func(sha string) writeRequest) {
+func assertTaintedSubmitAndEndorsementLifecycle(t *testing.T, repo gitcheck.Repository, f *projectFixture, task string, runID int64, writeReq func(sha string) writeRequest) {
 	t.Helper()
 	reportPath := filepath.Join(repo.Path, "reports", "out.txt")
 	if err := os.MkdirAll(filepath.Dir(reportPath), 0700); err != nil {
@@ -206,7 +206,7 @@ func TestTaintBlockedMapsTo403AndNotProblem(t *testing.T) {
 }
 
 func TestTaintPropagationStopStartHandoffAndSideEffects(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Taint propagation"}, 200)
@@ -307,7 +307,7 @@ func TestTaintPropagationStopStartHandoffAndSideEffects(t *testing.T) {
 	assertTaintSurvivesRestartAndHandoff(t, f, task, run1, repo, head)
 }
 
-func assertTaintSurvivesRestartAndHandoff(t *testing.T, f *mergeFixture, task string, run1 int64, repo gitcheck.Repository, head string) {
+func assertTaintSurvivesRestartAndHandoff(t *testing.T, f *projectFixture, task string, run1 int64, repo gitcheck.Repository, head string) {
 	t.Helper()
 	f.post(t, Command{Action: "stop", Task: task, Run: run1, Holder: "agent-a"}, http.StatusOK)
 	run2 := criticalAccept(t, &f.client, Command{
@@ -375,7 +375,7 @@ func assertTaintSurvivesRestartAndHandoff(t *testing.T, f *mergeFixture, task st
 }
 
 func TestLineageScopedIFCTaintDoesNotFreezeUnrelatedTasks(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	agentAuth := func(r *http.Request) { r.Header.Set("X-VRN-Actor", "agent") }
 

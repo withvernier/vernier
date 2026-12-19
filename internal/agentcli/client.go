@@ -2,17 +2,16 @@ package agentcli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"net/http"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
+
+	"vernier/internal/agentcli/deskclient"
 )
 
 type client struct {
@@ -29,13 +28,17 @@ func local(port int) client {
 }
 
 func localWithActor(port int, actor string) client {
-	resolvedPort, pinned := resolveLocalClientPort(port)
+	resolvedPort, pinned := lookupLivePortFn.ResolveLocalClientPort(port)
+	return newLocalClient(resolvedPort, actor, pinned)
+}
+
+func newLocalClient(resolvedPort int, actor string, pinned bool) client {
 	bearer := ""
 	if actor == "operator" {
 		bearer = loadOperatorBearerToken()
 	}
 	origin := fmt.Sprintf("http://127.0.0.1:%d", resolvedPort)
-	httpClient, streamClient := buildDeskHTTPClients(origin)
+	httpClient, streamClient := deskclient.BuildDeskHTTPClients(origin)
 	return client{
 		origin:   origin,
 		actor:    actor,
@@ -57,9 +60,22 @@ func (c client) applyHeaders(req *http.Request) {
 	}
 }
 
-var errTemporary = errors.New("временная ошибка Vernier")
+var errTemporary = deskclient.ErrTemporary
+var stale = deskclient.ErrStale
 
-var stale = errors.New("снимок устарел, заново прочитайте brief или show и сверьте изменения")
+func refusalReason(res *http.Response) string { return deskclient.RefusalReason(res) }
+
+func (c *client) requestForPart(ctx context.Context, method, path string, data []byte, result any, part string) error {
+	return deskclient.Request(c.doDesk).RequestForPart(ctx, method, path, data, result, part)
+}
+
+func (c *client) requestSearch(ctx context.Context, payload []byte) (searchResponse, error) {
+	return deskclient.Request(c.doDesk).RequestSearch(ctx, payload)
+}
+
+func (c *client) requestWithProblem(ctx context.Context, method, path string, data []byte, out any) error {
+	return deskclient.Request(c.doDesk).RequestWithProblem(ctx, method, path, data, out)
+}
 
 func (c *client) exchange(ctx context.Context, data []byte, result any) error {
 	method, path := "GET", "/api/state"
@@ -71,199 +87,6 @@ func (c *client) exchange(ctx context.Context, data []byte, result any) error {
 
 func (c *client) request(ctx context.Context, method, path string, data []byte, result any) error {
 	return c.requestForPart(ctx, method, path, data, result, "")
-}
-
-func (c *client) requestForPart(ctx context.Context, method, path string, data []byte, result any, part string) error {
-	res, err := c.doDesk(ctx, method, path, data, "")
-	if err != nil {
-		return unwrapProjectIsolationError(err)
-	}
-	defer res.Body.Close()
-	if part != "" && (res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusUnprocessableEntity) {
-		if reason := refusalReason(res); reason != "" {
-			if !strings.HasPrefix(reason, part+":") && !strings.HasPrefix(reason, "Проверка "+part+" ") {
-				reason = part + ": " + reason
-			}
-			if !strings.HasSuffix(reason, ".") {
-				reason += ". Проверьте next"
-			}
-			return errors.New(reason)
-		}
-	}
-	if res.StatusCode == 409 {
-		return stale
-	}
-	if res.StatusCode >= 500 {
-		return fmt.Errorf("%w: HTTP %d", errTemporary, res.StatusCode)
-	}
-	if res.StatusCode != 200 {
-		return fmt.Errorf("%s %s: HTTP %d", method, path, res.StatusCode)
-	}
-	const limit = 16 << 20
-	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil {
-		return fmt.Errorf("%w: %w", errTemporary, err)
-	}
-	if len(raw) > limit || json.Unmarshal(raw, result) != nil {
-		return errors.New("не удалось прочитать ответ Vernier")
-	}
-	return nil
-}
-
-func refusalReason(res *http.Response) string {
-	media, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
-	media = strings.ToLower(strings.TrimSpace(media))
-	switch media {
-	case "application/problem+json":
-		const limit = 4096
-		raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-		if err != nil || len(raw) > limit {
-			return ""
-		}
-		var problem struct {
-			Detail string `json:"detail"`
-			Title  string `json:"title"`
-		}
-		if json.Unmarshal(raw, &problem) != nil {
-			return ""
-		}
-		if text := sanitizeReasonText(problem.Detail); text != "" {
-			return text
-		}
-		return sanitizeReasonText(problem.Title)
-	case "text/plain":
-		const limit = 1024
-		raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-		if err != nil || len(raw) > limit {
-			return ""
-		}
-		return sanitizeReasonText(string(raw))
-	default:
-		return ""
-	}
-}
-
-func sanitizeReasonText(raw string) string {
-	text := strings.Map(func(r rune) rune {
-		if !unicode.IsPrint(r) {
-			return ' '
-		}
-		return r
-	}, raw)
-	return strings.Join(strings.Fields(text), " ")
-}
-
-func (c *client) requestSearch(ctx context.Context, payload []byte) (searchResponse, error) {
-	res, err := c.doDesk(ctx, http.MethodPost, "/api/search", payload, "")
-	if err != nil {
-		return searchResponse{}, unwrapProjectIsolationError(err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusNotFound {
-		return c.requestLegacyFind(ctx, payload)
-	}
-	const limit = 16 << 20
-	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil {
-		return searchResponse{}, fmt.Errorf("%w: %w", errTemporary, err)
-	}
-	if len(raw) > limit {
-		return searchResponse{}, errors.New("не удалось прочитать ответ Vernier")
-	}
-	switch res.StatusCode {
-	case http.StatusForbidden:
-		var reason struct{ Status string }
-		if json.Unmarshal(raw, &reason) == nil && reason.Status == "access_denied" {
-			return searchResponse{Status: "access_denied", Reason: "Нет доступа к источнику.", Hits: []object{}}, nil
-		}
-		return fallbackSearchStatus(http.StatusForbidden), nil
-	case http.StatusOK, http.StatusBadRequest, http.StatusNotImplemented, http.StatusServiceUnavailable:
-		var out searchResponse
-		if json.Unmarshal(raw, &out) == nil && out.Status != "" {
-			if out.Hits == nil {
-				out.Hits = []object{}
-			}
-			return out, nil
-		}
-		return fallbackSearchStatus(res.StatusCode), nil
-	default:
-		if res.StatusCode >= 500 {
-			return searchResponse{}, fmt.Errorf("%w: HTTP %d", errTemporary, res.StatusCode)
-		}
-		return searchResponse{}, fmt.Errorf("POST /api/search: HTTP %d", res.StatusCode)
-	}
-}
-
-func (c *client) requestLegacyFind(ctx context.Context, payload []byte) (searchResponse, error) {
-	res, err := c.doDesk(ctx, http.MethodPost, "/api/find", payload, "")
-	if err != nil {
-		return searchResponse{}, unwrapProjectIsolationError(err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode != http.StatusOK {
-		if res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusNotImplemented || res.StatusCode == http.StatusServiceUnavailable {
-			return fallbackSearchStatus(res.StatusCode), nil
-		}
-		if res.StatusCode >= 500 {
-			return searchResponse{}, fmt.Errorf("%w: HTTP %d", errTemporary, res.StatusCode)
-		}
-		return searchResponse{}, fmt.Errorf("POST /api/find: HTTP %d", res.StatusCode)
-	}
-	const limit = 16 << 20
-	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil {
-		return searchResponse{}, fmt.Errorf("%w: %w", errTemporary, err)
-	}
-	var hits []object
-	if len(raw) > limit || json.Unmarshal(raw, &hits) != nil {
-		return searchResponse{}, errors.New("не удалось прочитать ответ Vernier")
-	}
-	if hits == nil {
-		hits = []object{}
-	}
-	status := "ok"
-	reason := "Найдены совпадения через устаревший эндпоинт /api/find."
-	if len(hits) == 0 {
-		status = "no_matches"
-		reason = "Совпадений не найдено."
-	}
-	return searchResponse{
-		Available:  true,
-		Status:     status,
-		Mode:       "undisclosed",
-		Reason:     reason,
-		Limitation: "Сервер Desk не поддерживает диагностику /api/search; способ поиска не раскрыт.",
-		Hits:       hits,
-	}, nil
-}
-
-func fallbackSearchStatus(code int) searchResponse {
-	switch code {
-	case http.StatusForbidden:
-		return searchResponse{Status: "access_unknown", Reason: "Доступ к источнику не подтверждён.", Hits: []object{}}
-	case http.StatusBadRequest:
-		return searchResponse{
-			Available: false,
-			Status:    "bad_query",
-			Reason:    "Некорректный запрос поиска.",
-			Hits:      []object{},
-		}
-	case http.StatusNotImplemented:
-		return searchResponse{
-			Available:  false,
-			Status:     "unconfigured",
-			Reason:     "Поиск не настроен: не подключён локальный репозиторий проекта.",
-			Limitation: "Откройте локальный Git-репозиторий проекта в vrn-desk, чтобы искать по материалам.",
-			Hits:       []object{},
-		}
-	default:
-		return searchResponse{
-			Available: false,
-			Status:    "index_unavailable",
-			Reason:    "Индекс поиска недоступен.",
-			Hits:      []object{},
-		}
-	}
 }
 
 func (c *client) read(ctx context.Context) (state, error) {
@@ -532,33 +355,4 @@ func (c client) fetchJournal(ctx context.Context, basePath string, p journalQuer
 		path += "?" + enc
 	}
 	return c.request(ctx, http.MethodGet, path, nil, out)
-}
-
-func (c *client) requestWithProblem(ctx context.Context, method, path string, data []byte, out any) error {
-	res, err := c.doDesk(ctx, method, path, data, "")
-	if err != nil {
-		return unwrapProjectIsolationError(err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusBadRequest || res.StatusCode == http.StatusForbidden || res.StatusCode == http.StatusNotFound || res.StatusCode == http.StatusConflict || res.StatusCode == http.StatusUnprocessableEntity || res.StatusCode == http.StatusBadGateway {
-		if reason := refusalReason(res); reason != "" {
-			return errors.New(reason)
-		}
-		return fmt.Errorf("%s %s: HTTP %d", method, path, res.StatusCode)
-	}
-	if res.StatusCode >= 500 {
-		return fmt.Errorf("%w: HTTP %d", errTemporary, res.StatusCode)
-	}
-	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
-		return fmt.Errorf("%s %s: HTTP %d", method, path, res.StatusCode)
-	}
-	const limit = 16 << 20
-	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
-	if err != nil {
-		return fmt.Errorf("%w: %w", errTemporary, err)
-	}
-	if len(raw) > limit || json.Unmarshal(raw, out) != nil {
-		return errors.New("не удалось прочитать ответ Vernier")
-	}
-	return nil
 }

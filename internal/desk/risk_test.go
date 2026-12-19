@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"vernier/internal/desk/reviewpolicy"
 )
 
 func TestAssessRiskTiersAndRoutes(t *testing.T) {
@@ -14,7 +16,7 @@ func TestAssessRiskTiersAndRoutes(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := AssessRisk(tc.paths, tc.changedLines)
+			got := reviewpolicy.AssessRisk(tc.paths, tc.changedLines)
 			if got.Tier != tc.wantTier {
 				t.Fatalf("Tier = %q, want %q (profile=%+v)", got.Tier, tc.wantTier, got)
 			}
@@ -43,10 +45,10 @@ func TestAssessRiskTiersAndRoutes(t *testing.T) {
 
 func TestComputeRisksUnit(t *testing.T) {
 	// Empty or invalid JSON never fails and yields an empty map.
-	if got := computeRisks(nil); len(got) != 0 {
+	if got := reviewpolicy.ComputeRisks(nil); len(got) != 0 {
 		t.Fatalf("nil state: expected empty map, got %+v", got)
 	}
-	if got := computeRisks(json.RawMessage(`{invalid`)); len(got) != 0 {
+	if got := reviewpolicy.ComputeRisks(json.RawMessage(`{invalid`)); len(got) != 0 {
 		t.Fatalf("invalid json: expected empty map, got %+v", got)
 	}
 
@@ -97,9 +99,9 @@ func TestComputeRisksUnit(t *testing.T) {
 		]
 	}`)
 
-	got := computeRisks(raw)
+	got := reviewpolicy.ComputeRisks(raw)
 
-	check := func(key string, wantTier RiskTier, wantRoute ReviewRoute, wantFiles int) {
+	check := func(key string, wantTier reviewpolicy.RiskTier, wantRoute reviewpolicy.ReviewRoute, wantFiles int) {
 		t.Helper()
 		p, ok := got[key]
 		if !ok {
@@ -111,22 +113,22 @@ func TestComputeRisksUnit(t *testing.T) {
 		}
 	}
 
-	check("task:task-low", RiskLow, RouteLightweight, 2)
-	check("review:101", RiskLow, RouteLightweight, 2)
-	check("review:102", RiskLow, RouteLightweight, 2)
-	check("task:task-med", RiskMedium, RouteStandard, 2)
-	check("review:201", RiskMedium, RouteStandard, 2)
-	check("task:task-high", RiskHigh, RouteStrict, 2)
-	check("review:301", RiskLow, RouteLightweight, 1)
-	check("review:302", RiskHigh, RouteStrict, 2)
-	check("review:303", RiskHigh, RouteStrict, 1)
+	check("task:task-low", reviewpolicy.RiskLow, reviewpolicy.RouteLightweight, 2)
+	check("review:101", reviewpolicy.RiskLow, reviewpolicy.RouteLightweight, 2)
+	check("review:102", reviewpolicy.RiskLow, reviewpolicy.RouteLightweight, 2)
+	check("task:task-med", reviewpolicy.RiskMedium, reviewpolicy.RouteStandard, 2)
+	check("review:201", reviewpolicy.RiskMedium, reviewpolicy.RouteStandard, 2)
+	check("task:task-high", reviewpolicy.RiskHigh, reviewpolicy.RouteStrict, 2)
+	check("review:301", reviewpolicy.RiskLow, reviewpolicy.RouteLightweight, 1)
+	check("review:302", reviewpolicy.RiskHigh, reviewpolicy.RouteStrict, 2)
+	check("review:303", reviewpolicy.RiskHigh, reviewpolicy.RouteStrict, 1)
 	if _, exists := got["task:task-empty"]; exists {
 		t.Fatalf("task without paths should not produce risk entry, got %+v", got["task:task-empty"])
 	}
 }
 
 func TestStateEndpointReturnsRiskProfiles(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 
 	lowTask := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Задача с низким риском"}, 200)
@@ -170,7 +172,7 @@ func TestStateEndpointReturnsRiskProfiles(t *testing.T) {
 		t.Fatalf("decode StateSnapshot: %v", err)
 	}
 
-	assertRisk := func(key string, wantTier RiskTier, wantRoute ReviewRoute) {
+	assertRisk := func(key string, wantTier reviewpolicy.RiskTier, wantRoute reviewpolicy.ReviewRoute) {
 		t.Helper()
 		profile, ok := snap.Risks[key]
 		if !ok {
@@ -181,20 +183,20 @@ func TestStateEndpointReturnsRiskProfiles(t *testing.T) {
 		}
 	}
 
-	assertRisk("task:"+lowTask, RiskLow, RouteLightweight)
-	assertRisk("review:"+strconv.FormatInt(lowPlanRes.Request, 10), RiskLow, RouteLightweight)
-	assertRisk("task:"+medTask, RiskMedium, RouteStandard)
-	assertRisk("review:"+strconv.FormatInt(medPlanRes.Request, 10), RiskMedium, RouteStandard)
-	assertRisk("task:"+highTask, RiskHigh, RouteStrict)
-	assertRisk("review:"+strconv.FormatInt(highPlanRes.Request, 10), RiskHigh, RouteStrict)
+	assertRisk("task:"+lowTask, reviewpolicy.RiskLow, reviewpolicy.RouteLightweight)
+	assertRisk("review:"+strconv.FormatInt(lowPlanRes.Request, 10), reviewpolicy.RiskLow, reviewpolicy.RouteLightweight)
+	assertRisk("task:"+medTask, reviewpolicy.RiskMedium, reviewpolicy.RouteStandard)
+	assertRisk("review:"+strconv.FormatInt(medPlanRes.Request, 10), reviewpolicy.RiskMedium, reviewpolicy.RouteStandard)
+	assertRisk("task:"+highTask, reviewpolicy.RiskHigh, reviewpolicy.RouteStrict)
+	assertRisk("review:"+strconv.FormatInt(highPlanRes.Request, 10), reviewpolicy.RiskHigh, reviewpolicy.RouteStrict)
 }
 
 type riskRouteCase struct {
 	name            string
 	paths           []string
 	changedLines    int
-	wantTier        RiskTier
-	wantRoute       ReviewRoute
+	wantTier        reviewpolicy.RiskTier
+	wantRoute       reviewpolicy.ReviewRoute
 	wantLightweight bool
 	wantFileCount   int
 	wantReasonSub   string
@@ -206,8 +208,8 @@ func lightAndStandardRiskCases() []riskRouteCase {
 			name:            "docs and tests within threshold -> low/lightweight",
 			paths:           []string{"docs/guide.md", "README.md", "internal/desk/risk_test.go", "web/test/ui.spec.js", "openspec/changes/foo/proposal.md"},
 			changedLines:    200,
-			wantTier:        RiskLow,
-			wantRoute:       RouteLightweight,
+			wantTier:        reviewpolicy.RiskLow,
+			wantRoute:       reviewpolicy.RouteLightweight,
 			wantLightweight: true,
 			wantFileCount:   5,
 			wantReasonSub:   "облегчённый маршрут",
@@ -216,8 +218,8 @@ func lightAndStandardRiskCases() []riskRouteCase {
 			name:            "deduplicates and normalizes paths",
 			paths:           []string{"./docs/a.md", "docs/a.md", "docs\\a.md", " ", "."},
 			changedLines:    -5,
-			wantTier:        RiskLow,
-			wantRoute:       RouteLightweight,
+			wantTier:        reviewpolicy.RiskLow,
+			wantRoute:       reviewpolicy.RouteLightweight,
 			wantLightweight: true,
 			wantFileCount:   1,
 			wantReasonSub:   "1/5",
@@ -226,8 +228,8 @@ func lightAndStandardRiskCases() []riskRouteCase {
 			name:            "docs exceeding low file limit -> medium/standard",
 			paths:           []string{"docs/1.md", "docs/2.md", "docs/3.md", "docs/4.md", "docs/5.md", "docs/6.md"},
 			changedLines:    50,
-			wantTier:        RiskMedium,
-			wantRoute:       RouteStandard,
+			wantTier:        reviewpolicy.RiskMedium,
+			wantRoute:       reviewpolicy.RouteStandard,
 			wantLightweight: false,
 			wantFileCount:   6,
 			wantReasonSub:   "выходят за порог",
@@ -236,8 +238,8 @@ func lightAndStandardRiskCases() []riskRouteCase {
 			name:            "docs exceeding low lines limit -> medium/standard",
 			paths:           []string{"docs/1.md"},
 			changedLines:    201,
-			wantTier:        RiskMedium,
-			wantRoute:       RouteStandard,
+			wantTier:        reviewpolicy.RiskMedium,
+			wantRoute:       reviewpolicy.RouteStandard,
 			wantLightweight: false,
 			wantFileCount:   1,
 			wantReasonSub:   "выходят за порог",
@@ -246,8 +248,8 @@ func lightAndStandardRiskCases() []riskRouteCase {
 			name:            "regular application code -> medium/standard",
 			paths:           []string{"internal/desk/work.go", "internal/desk/work_test.go"},
 			changedLines:    80,
-			wantTier:        RiskMedium,
-			wantRoute:       RouteStandard,
+			wantTier:        reviewpolicy.RiskMedium,
+			wantRoute:       reviewpolicy.RouteStandard,
 			wantLightweight: false,
 			wantFileCount:   2,
 			wantReasonSub:   "рабочий код",
@@ -256,8 +258,8 @@ func lightAndStandardRiskCases() []riskRouteCase {
 			name:            "empty paths -> medium/standard",
 			paths:           nil,
 			changedLines:    0,
-			wantTier:        RiskMedium,
-			wantRoute:       RouteStandard,
+			wantTier:        reviewpolicy.RiskMedium,
+			wantRoute:       reviewpolicy.RouteStandard,
 			wantLightweight: false,
 			wantFileCount:   0,
 			wantReasonSub:   "пуст",
@@ -271,8 +273,8 @@ func strictRiskCases() []riskRouteCase {
 			name:            "sql schema change -> high/strict",
 			paths:           []string{"internal/desk/extensions.sql"},
 			changedLines:    10,
-			wantTier:        RiskHigh,
-			wantRoute:       RouteStrict,
+			wantTier:        reviewpolicy.RiskHigh,
+			wantRoute:       reviewpolicy.RouteStrict,
 			wantLightweight: false,
 			wantFileCount:   1,
 			wantReasonSub:   "SQL-схема",
@@ -281,8 +283,8 @@ func strictRiskCases() []riskRouteCase {
 			name:            "migrations.go -> high/strict",
 			paths:           []string{"internal/desk/migrations.go"},
 			changedLines:    5,
-			wantTier:        RiskHigh,
-			wantRoute:       RouteStrict,
+			wantTier:        reviewpolicy.RiskHigh,
+			wantRoute:       reviewpolicy.RouteStrict,
 			wantLightweight: false,
 			wantFileCount:   1,
 			wantReasonSub:   "миграции",
@@ -291,8 +293,8 @@ func strictRiskCases() []riskRouteCase {
 			name:            "internal/security -> high/strict",
 			paths:           []string{"internal/security/guard.go"},
 			changedLines:    12,
-			wantTier:        RiskHigh,
-			wantRoute:       RouteStrict,
+			wantTier:        reviewpolicy.RiskHigh,
+			wantRoute:       reviewpolicy.RouteStrict,
 			wantLightweight: false,
 			wantFileCount:   1,
 			wantReasonSub:   "безопасности",
@@ -301,8 +303,8 @@ func strictRiskCases() []riskRouteCase {
 			name:            "internal/hook even test file -> high/strict",
 			paths:           []string{"internal/hook/diagnostics_test.go"},
 			changedLines:    15,
-			wantTier:        RiskHigh,
-			wantRoute:       RouteStrict,
+			wantTier:        reviewpolicy.RiskHigh,
+			wantRoute:       reviewpolicy.RouteStrict,
 			wantLightweight: false,
 			wantFileCount:   1,
 			wantReasonSub:   "хуки",
@@ -311,8 +313,8 @@ func strictRiskCases() []riskRouteCase {
 			name:            "internal/gitcheck -> high/strict",
 			paths:           []string{"internal/gitcheck/scope.go"},
 			changedLines:    20,
-			wantTier:        RiskHigh,
-			wantRoute:       RouteStrict,
+			wantTier:        reviewpolicy.RiskHigh,
+			wantRoute:       reviewpolicy.RouteStrict,
 			wantLightweight: false,
 			wantFileCount:   1,
 			wantReasonSub:   "Git-инвариантов",
@@ -321,8 +323,8 @@ func strictRiskCases() []riskRouteCase {
 			name:            "openspec/architecture.yaml -> high/strict",
 			paths:           []string{"openspec/architecture.yaml"},
 			changedLines:    3,
-			wantTier:        RiskHigh,
-			wantRoute:       RouteStrict,
+			wantTier:        reviewpolicy.RiskHigh,
+			wantRoute:       reviewpolicy.RouteStrict,
 			wantLightweight: false,
 			wantFileCount:   1,
 			wantReasonSub:   "архитектурная карта",
@@ -334,8 +336,8 @@ func strictRiskCases() []riskRouteCase {
 				"docs/6.md", "docs/7.md", "docs/8.md", "docs/9.md", "docs/10.md", "docs/11.md",
 			},
 			changedLines:    30,
-			wantTier:        RiskHigh,
-			wantRoute:       RouteStrict,
+			wantTier:        reviewpolicy.RiskHigh,
+			wantRoute:       reviewpolicy.RouteStrict,
 			wantLightweight: false,
 			wantFileCount:   11,
 			wantReasonSub:   "более 10 файлов",
@@ -344,8 +346,8 @@ func strictRiskCases() []riskRouteCase {
 			name:            "more than 500 changed lines -> high/strict",
 			paths:           []string{"docs/big.md"},
 			changedLines:    501,
-			wantTier:        RiskHigh,
-			wantRoute:       RouteStrict,
+			wantTier:        reviewpolicy.RiskHigh,
+			wantRoute:       reviewpolicy.RouteStrict,
 			wantLightweight: false,
 			wantFileCount:   1,
 			wantReasonSub:   "превышает 500 строк",
@@ -364,7 +366,7 @@ func TestComputeRisksWithPolicyAndInvalidFailClosed(t *testing.T) {
 		}]
 	}`)
 
-	p, err := ParsePolicyYAML([]byte(`
+	p, err := reviewpolicy.ParsePolicyYAML([]byte(`
 version: 1
 profile: strict
 rules:
@@ -377,16 +379,16 @@ rules:
 	if err != nil {
 		t.Fatalf("ParsePolicyYAML: %v", err)
 	}
-	got := computeRisksWithPolicy(raw, p)
+	got := reviewpolicy.ComputeRisksWithPolicy(raw, p)
 	prof := got["task:task-custom"]
-	if prof.Tier != RiskHigh || prof.Route != RouteStrict || prof.PolicyProfile != strictPolicyProfile || prof.PolicyLevel != "A4" {
+	if prof.Tier != reviewpolicy.RiskHigh || prof.Route != reviewpolicy.RouteStrict || prof.PolicyProfile != reviewpolicy.StrictPolicyProfile || prof.PolicyLevel != "A4" {
 		t.Fatalf("expected strict policy high/A4, got %+v", prof)
 	}
 
-	invalid := failClosedPolicy(nil)
-	gotBad := computeRisksWithPolicy(raw, invalid)
+	invalid := reviewpolicy.FailClosedPolicy(nil)
+	gotBad := reviewpolicy.ComputeRisksWithPolicy(raw, invalid)
 	badProf := gotBad["task:task-custom"]
-	if badProf.Tier != RiskHigh || badProf.Route != RouteStrict || badProf.PolicyProfile != failClosedPolicyProfile || badProf.PolicyLevel != "A3" {
+	if badProf.Tier != reviewpolicy.RiskHigh || badProf.Route != reviewpolicy.RouteStrict || badProf.PolicyProfile != reviewpolicy.FailClosedPolicyProfile || badProf.PolicyLevel != "A3" {
 		t.Fatalf("expected fail-closed high/A3, got %+v", badProf)
 	}
 }
@@ -418,7 +420,7 @@ func TestComputeRisksReconcilesCachedResultRiskAgainstPolicy(t *testing.T) {
 		}]
 	}`)
 
-	strictPol, err := ParsePolicyYAML([]byte(`
+	strictPol, err := reviewpolicy.ParsePolicyYAML([]byte(`
 version: 1
 profile: strict
 rules:
@@ -432,23 +434,23 @@ rules:
 		t.Fatalf("ParsePolicyYAML: %v", err)
 	}
 
-	got := computeRisksWithPolicy(raw, strictPol)
-	if r1 := got["review:602"]; r1.Tier != RiskHigh || r1.Route != RouteStrict || r1.Source != "measured" || r1.PolicyLevel != "A4" {
+	got := reviewpolicy.ComputeRisksWithPolicy(raw, strictPol)
+	if r1 := got["review:602"]; r1.Tier != reviewpolicy.RiskHigh || r1.Route != reviewpolicy.RouteStrict || r1.Source != "measured" || r1.PolicyLevel != "A4" {
 		t.Fatalf("cached R1 must upgrade under strict custom rule, got %+v", r1)
 	}
-	if r2 := got["review:603"]; r2.Tier != RiskHigh || r2.Route != RouteStrict || r2.Source != "measured" || r2.ChangedLines != 300 {
+	if r2 := got["review:603"]; r2.Tier != reviewpolicy.RiskHigh || r2.Route != reviewpolicy.RouteStrict || r2.Source != "measured" || r2.ChangedLines != 300 {
 		t.Fatalf("cached R2 (300 lines, 7 files) must upgrade to high under strict thresholds, got %+v", r2)
 	}
 
 	// Standard policy must never downgrade an already-high cached profile.
-	stdGot := computeRisksWithPolicy(raw, DefaultRiskPolicy())
-	if rHigh := stdGot["review:604"]; rHigh.Tier != RiskHigh || rHigh.Route != RouteStrict || rHigh.PolicyLevel != "A4" {
+	stdGot := reviewpolicy.ComputeRisksWithPolicy(raw, reviewpolicy.DefaultRiskPolicy())
+	if rHigh := stdGot["review:604"]; rHigh.Tier != reviewpolicy.RiskHigh || rHigh.Route != reviewpolicy.RouteStrict || rHigh.PolicyLevel != "A4" {
 		t.Fatalf("standard policy downgraded cached RiskHigh: %+v", rHigh)
 	}
 
 	// Corrupt/fail-closed policy must escalate cached profiles to high/A3.
-	badGot := computeRisksWithPolicy(raw, failClosedPolicy(nil))
-	if rBad := badGot["review:602"]; rBad.Tier != RiskHigh || rBad.PolicyProfile != failClosedPolicyProfile || rBad.PolicyLevel != "A3" {
+	badGot := reviewpolicy.ComputeRisksWithPolicy(raw, reviewpolicy.FailClosedPolicy(nil))
+	if rBad := badGot["review:602"]; rBad.Tier != reviewpolicy.RiskHigh || rBad.PolicyProfile != reviewpolicy.FailClosedPolicyProfile || rBad.PolicyLevel != "A3" {
 		t.Fatalf("fail-closed policy must escalate cached review, got %+v", rBad)
 	}
 }

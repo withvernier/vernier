@@ -239,7 +239,7 @@ func (a *App) recordKnowledgeRefreshFacts(checked []knowledgeCandidate, publishe
 		taskKey := fmt.Sprintf("VRN-%d", c.Number)
 		revLabel := specRevisionLabel(c.Bundle.Change, c.Plan)
 		if publishedByPlan[c.Plan] {
-			store.recordSpecFact(taskKey, c.Plan, c.SHA, SpecPublicationFact{
+			store.RecordSpecFact(taskKey, c.Plan, c.SHA, SpecPublicationFact{
 				Status:       SpecFactPublished,
 				Revision:     revLabel,
 				PublishedSHA: head,
@@ -251,7 +251,7 @@ func (a *App) recordKnowledgeRefreshFacts(checked []knowledgeCandidate, publishe
 			})
 			continue
 		}
-		store.recordSpecFact(taskKey, c.Plan, c.SHA, SpecPublicationFact{
+		store.RecordSpecFact(taskKey, c.Plan, c.SHA, SpecPublicationFact{
 			Status:       SpecFactNeedsUpdate,
 			Revision:     revLabel,
 			ReviewedSHA:  c.SHA,

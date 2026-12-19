@@ -12,7 +12,13 @@ import (
 	"github.com/pressly/goose/v3"
 
 	model "vernier/experiments/data-model"
+	"vernier/internal/desk/pgops"
 )
+
+const extraMigrationsDir = "sql/migrations/extra"
+
+//go:embed all:sql/migrations/extra
+var extraMigrationFS embed.FS
 
 const gooseTableName = "ctx_next.goose_db_version"
 
@@ -199,7 +205,7 @@ func (a *App) migrateWithExtraFS(ctx context.Context, extraFS fs.FS, extraDir st
 		}
 	}
 	a.ensureTrgm(ctx, session)
-	extraExecuted, err := applyExtraMigrationsFromFS(ctx, a.db, extraFS, extraDir)
+	extraExecuted, err := pgops.ApplyExtraMigrationsFromFS(ctx, a.db, extraFS, extraDir)
 	if err != nil {
 		return nil, nil, err
 	}

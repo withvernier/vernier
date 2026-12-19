@@ -9,18 +9,21 @@ import (
 	"time"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/locale"
+	"vernier/internal/desk/observability"
 )
 
 func (e *deskChiefEngine) executeMainTurn(
 	ctx context.Context, q *dbgen.Queries, snap chiefStateSnapshot, sess dbgen.CoordinatorSession,
 	batch coordinator.CoalescedBatch, instruction, requestedProfile string,
 ) (dbgen.CoordinatorSession, dbgen.CoordinatorTurn, []CoordinatorActionCardView, int, []string, error) {
-	profileID, profile := e.resolveChiefProfile(snap.chiefSettings, requestedProfile)
+	profileID, profile := e.resolveChiefProfile(snap.ChiefSettings, requestedProfile)
 	journalCtx := e.loadJournalContextForPacket(ctx, q)
 	_, pktRaw, err := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
-		Batch: batch, Schedule: snap.schedule, OpenCards: snap.openCards, PendingDecisions: snap.pendingDecisions, Journal: journalCtx, Friction: e.loadFrictionContextForPacket(ctx, q),
-		Safety: snap.safety, SessionHandoff: sess.CompactionSummary, Instruction: instruction, EphemeralIntake: false,
+		Batch: batch, Schedule: snap.Schedule, OpenCards: snap.OpenCards, PendingDecisions: snap.PendingDecisions, Journal: journalCtx, Friction: coord.FrictionContext(ctx, q, observability.ShortSkillSHA),
+		Safety: snap.Safety, SessionHandoff: sess.CompactionSummary, Instruction: instruction, EphemeralIntake: false,
 	})
 	if err != nil {
 		return sess, dbgen.CoordinatorTurn{}, nil, 0, nil, err
@@ -29,12 +32,12 @@ func (e *deskChiefEngine) executeMainTurn(
 	logNonFatalErr("chief.marshal_trigger_kinds", kErr)
 	turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
 		SessionID: sess.ID, TriggerBatchID: batch.BatchID, TriggerKinds: kindsJSON,
-		TriggerRev: batch.TriggerRev, InputDigest: snap.stateDigest, PacketBytes: int32(len(pktRaw)), OperatorInstruction: truncateOperatorInstruction(instruction),
+		TriggerRev: batch.TriggerRev, InputDigest: snap.StateDigest, PacketBytes: int32(len(pktRaw)), OperatorInstruction: coord.TruncateOperatorInstruction(instruction),
 	})
 	if err != nil {
 		return sess, dbgen.CoordinatorTurn{}, nil, 0, nil, err
 	}
-	e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_turn", Request: turn.ID, Private: true})
+	e.app.publishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: turn.ID, Private: true})
 
 	exec, workDir, turnTimeout := e.resolveExecutor(), e.projectWorkDir(), e.app.coordinatorEngine().executionConfig().ChiefTurnTimeout(batch, instruction)
 	hub := e.streamHub()
@@ -46,7 +49,7 @@ func (e *deskChiefEngine) executeMainTurn(
 		hub.FinishTurn(activeTurnID, coordinator.TurnStatusFailed, "", "turn interrupted")
 	}()
 	execRes, execErr := exec.ExecuteTurn(turnCtx, coordinator.ChiefExecRequest{
-		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, deskLocaleFromContext(ctx)),
+		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, locale.FromContext(ctx)),
 		ResumeSessionID: sess.CliSessionID, Port: e.chiefListenPort(), Ephemeral: false, Timeout: turnTimeout,
 		OnEvent: func(ev coordinator.ParsedEvent) { hub.ObserveEvent(turn.ID, ev) },
 	})
@@ -69,11 +72,11 @@ func (e *deskChiefEngine) executeMainTurn(
 		} else if execRes.TimedOut {
 			st = coordinator.TurnStatusTimedOut
 		}
-		return e.failChiefTurn(ctx, q, sess, turn.ID, st, rawBlobSHA, errMsg, snap.rev)
+		return e.failChiefTurn(ctx, q, sess, turn.ID, st, rawBlobSHA, errMsg, snap.Rev)
 	}
 	parsed, parseErr := coordinator.ParseChiefTurnOutput(execRes.Output)
 	if parseErr != nil {
-		return e.failChiefTurn(ctx, q, sess, turn.ID, coordinator.TurnStatusFailed, rawBlobSHA, parseErr.Error(), snap.rev)
+		return e.failChiefTurn(ctx, q, sess, turn.ID, coordinator.TurnStatusFailed, rawBlobSHA, parseErr.Error(), snap.Rev)
 	}
 	if updated, rErr := q.CoordinatorChiefRecordSessionTurn(ctx, dbgen.CoordinatorChiefRecordSessionTurnParams{
 		CliSessionID: execRes.SessionID, TokensInDelta: execRes.Usage.InputTokens, TokensOutDelta: execRes.Usage.OutputTokens, ID: sess.ID,
@@ -95,9 +98,9 @@ func (e *deskChiefEngine) executeMainTurn(
 			rejected = append(rejected, fmt.Sprintf("journal_note: %v", jErr))
 		}
 	}
-	e.coalescer.RecordTurnCompleted(snap.stateDigest, dedupeKeys)
-	if ok, _ := coordinator.ShouldCompactSession(int(sess.TurnCount), int(snap.chiefSettings.MaxTurnsPerSession), sess.TokensIn, sess.TokensOut, coordinator.DefaultChiefMaxTokens); ok {
-		summary := coordinator.BuildCompactionSummary(snap.openCards, snap.schedule, parsed.TurnSummary)
+	e.coalescer.RecordTurnCompleted(snap.StateDigest, dedupeKeys)
+	if ok, _ := coordinator.ShouldCompactSession(int(sess.TurnCount), int(snap.ChiefSettings.MaxTurnsPerSession), sess.TokensIn, sess.TokensOut, coordinator.DefaultChiefMaxTokens); ok {
+		summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, parsed.TurnSummary)
 		if compacted, cErr := q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary}); cErr == nil {
 			sess = compacted
 		} else {
@@ -105,7 +108,7 @@ func (e *deskChiefEngine) executeMainTurn(
 		}
 	}
 	hub.FinishTurn(finished.ID, coordinator.TurnStatusCompleted, parsed.TurnSummary, "")
-	e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_turn", Request: finished.ID, Private: true})
+	e.app.publishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: finished.ID, Private: true})
 	return sess, finished, cards, deferred, rejected, nil
 }
 
@@ -126,9 +129,9 @@ func (e *deskChiefEngine) retryAfterResumeFailure(
 		})
 		logNonFatalErrf(fErr, "chief.retry_finish_prev_turn(id=%d)", prevTurnID)
 		hub.FinishTurn(prevTurnID, coordinator.TurnStatusFailed, "", errMsg)
-		e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_turn", Request: prevTurnID, Private: true})
+		e.app.publishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: prevTurnID, Private: true})
 	}
-	summary := coordinator.BuildCompactionSummary(snap.openCards, snap.schedule, "откат после сбоя --resume")
+	summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, "откат после сбоя --resume")
 	_, closeErr := q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{ID: sess.ID, Status: coordinator.SessionStatusFailed, CompactionSummary: summary})
 	logNonFatalErrf(closeErr, "chief.retry_close_session(id=%d)", sess.ID)
 	freshSess, err := q.CoordinatorChiefCreateSession(ctx, dbgen.CoordinatorChiefCreateSessionParams{ProjectKey: e.projectKey(), ProfileID: profileID, CompactionSummary: summary})
@@ -136,20 +139,20 @@ func (e *deskChiefEngine) retryAfterResumeFailure(
 		return sess, dbgen.CoordinatorTurn{}, coordinator.ChiefExecResult{}, err, false
 	}
 	_, pktRaw, pktErr := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
-		Batch: batch, Schedule: snap.schedule, OpenCards: snap.openCards, PendingDecisions: snap.pendingDecisions, Journal: e.loadJournalContextForPacket(ctx, q), Friction: e.loadFrictionContextForPacket(ctx, q),
-		Safety: snap.safety, SessionHandoff: summary, Instruction: instruction, EphemeralIntake: false,
+		Batch: batch, Schedule: snap.Schedule, OpenCards: snap.OpenCards, PendingDecisions: snap.PendingDecisions, Journal: e.loadJournalContextForPacket(ctx, q), Friction: coord.FrictionContext(ctx, q, observability.ShortSkillSHA),
+		Safety: snap.Safety, SessionHandoff: summary, Instruction: instruction, EphemeralIntake: false,
 	})
 	logNonFatalErr("chief.retry_build_packet", pktErr)
 	turn, insErr := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
 		SessionID: freshSess.ID, TriggerBatchID: batch.BatchID + "-fallback", TriggerKinds: kindsJSON,
-		TriggerRev: batch.TriggerRev, InputDigest: snap.stateDigest, PacketBytes: int32(len(pktRaw)), OperatorInstruction: truncateOperatorInstruction(instruction),
+		TriggerRev: batch.TriggerRev, InputDigest: snap.StateDigest, PacketBytes: int32(len(pktRaw)), OperatorInstruction: coord.TruncateOperatorInstruction(instruction),
 	})
 	logNonFatalErrf(insErr, "chief.retry_insert_turn(session=%d)", freshSess.ID)
 	retryCtx, cancelRetry := context.WithCancel(ctx)
 	defer cancelRetry()
 	hub.BeginTurn(turn.ID, freshSess.ID, profileID, cancelRetry)
 	res, runErr := e.resolveExecutor().ExecuteTurn(retryCtx, coordinator.ChiefExecRequest{
-		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, deskLocaleFromContext(ctx)),
+		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, locale.FromContext(ctx)),
 		ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: false, Timeout: turnTimeout,
 		OnEvent: func(ev coordinator.ParsedEvent) { hub.ObserveEvent(turn.ID, ev) },
 	})
@@ -191,11 +194,11 @@ func (e *deskChiefEngine) runEphemeralIntakeTurn(
 	now := time.Now().UTC()
 	batch := coordinator.CoalescedBatch{
 		BatchID: fmt.Sprintf("intake-eph-%d", now.UnixMilli()), Priority: coordinator.PriorityP2,
-		TriggerKinds: []string{"intake_ready"}, TriggerRev: snap.rev, StateDigest: snap.stateDigest,
+		TriggerKinds: []string{"intake_ready"}, TriggerRev: snap.Rev, StateDigest: snap.StateDigest,
 		RawEventCount: len(briefs), FirstEventAt: now, FlushedAt: now,
 	}
 	_, pktRaw, err := coordinator.BuildChiefTurnPacket(coordinator.ChiefPacketInput{
-		Batch: batch, Schedule: snap.schedule, OpenCards: snap.openCards, IntakeBriefs: briefs, Safety: snap.safety, EphemeralIntake: true,
+		Batch: batch, Schedule: snap.Schedule, OpenCards: snap.OpenCards, IntakeBriefs: briefs, Safety: snap.Safety, EphemeralIntake: true,
 	})
 	if err != nil {
 		return dbgen.CoordinatorTurn{}, nil, 0, nil, false
@@ -204,16 +207,16 @@ func (e *deskChiefEngine) runEphemeralIntakeTurn(
 	logNonFatalErr("chief.ephemeral_marshal_trigger_kinds", kErr)
 	turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
 		SessionID: sessionID, TriggerBatchID: batch.BatchID, TriggerKinds: kindsJSON,
-		TriggerRev: snap.rev, InputDigest: snap.stateDigest, PacketBytes: int32(len(pktRaw)),
+		TriggerRev: snap.Rev, InputDigest: snap.StateDigest, PacketBytes: int32(len(pktRaw)),
 	})
 	if err != nil {
 		logNonFatalErrf(err, "chief.ephemeral_insert_turn(session=%d)", sessionID)
 		return dbgen.CoordinatorTurn{}, nil, 0, nil, false
 	}
-	profileID, profile := e.resolveChiefProfile(snap.chiefSettings, requestedProfile)
+	profileID, profile := e.resolveChiefProfile(snap.ChiefSettings, requestedProfile)
 	execRes, execErr := e.resolveExecutor().ExecuteTurn(ctx, coordinator.ChiefExecRequest{
 		ProfileID: profileID, Profile: profile, WorkDir: e.projectWorkDir(),
-		Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, true, deskLocaleFromContext(ctx)), ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: true, Timeout: e.app.coordinatorEngine().executionConfig().ChiefExecutionTimeout(),
+		Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, true, locale.FromContext(ctx)), ResumeSessionID: "", Port: e.chiefListenPort(), Ephemeral: true, Timeout: e.app.coordinatorEngine().executionConfig().ChiefExecutionTimeout(),
 	})
 	rawBlobSHA := e.storeRawOutputBestEffort(ctx, q, execRes.RawOutput)
 	if execErr != nil {
@@ -236,7 +239,7 @@ func (e *deskChiefEngine) runEphemeralIntakeTurn(
 	e.mu.Lock()
 	e.lastIntakeID = max(e.lastIntakeID, max(maxJobID, persisted))
 	e.mu.Unlock()
-	e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_turn", Request: fin.ID, Private: true})
+	e.app.publishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: fin.ID, Private: true})
 	return fin, cards, deferred, rejected, true
 }
 
@@ -316,4 +319,13 @@ func (e *deskChiefEngine) storeRawOutputBestEffort(ctx context.Context, q *dbgen
 	sha, err := sanitizeAndStoreIntakeBlob(ctx, q, raw)
 	logNonFatalErr("chief.store_raw_output_blob", err)
 	return sha
+}
+
+func (e *deskChiefEngine) maybeRunEphemeralIntake(
+	ctx context.Context, q *dbgen.Queries, snap chiefStateSnapshot, sessionID int64, req CoordinatorChiefWakeRequest,
+) (dbgen.CoordinatorTurn, []CoordinatorActionCardView, int, []string, bool) {
+	if req.skipIntake {
+		return dbgen.CoordinatorTurn{}, nil, 0, nil, false
+	}
+	return e.runEphemeralIntakeTurn(ctx, q, snap, sessionID, req.ProfileID)
 }

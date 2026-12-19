@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -107,7 +108,7 @@ func (a *App) revalidatePreparedPlan(
 		if err != nil {
 			return gitcheck.Integration{}, mergeSuite{}, err
 		}
-		if prep.suite.id == "" || liveSuite.id != prep.suite.id {
+		if prep.suite.ID == "" || liveSuite.ID != prep.suite.ID {
 			return gitcheck.Integration{}, mergeSuite{}, stale
 		}
 		return prep.plan, prep.suite, nil
@@ -132,12 +133,12 @@ func (a *App) revalidatePreparedPlan(
 	if !modeMatches || livePlan.UpdateCheckout != prep.plan.UpdateCheckout {
 		return gitcheck.Integration{}, mergeSuite{}, stale
 	}
-	if prep.suite.id != "" {
+	if prep.suite.ID != "" {
 		liveSuite, err := integrationSuite(ctx, repo, *livePlan, data)
 		if err != nil {
 			return gitcheck.Integration{}, mergeSuite{}, err
 		}
-		if liveSuite.id != prep.suite.id {
+		if liveSuite.ID != prep.suite.ID {
 			return gitcheck.Integration{}, mergeSuite{}, stale
 		}
 	}
@@ -171,7 +172,7 @@ func (a *App) revalidatePreparedBatchMerge(
 	if err != nil {
 		return err
 	}
-	if prep.suite.id == "" || liveSuite.id != prep.suite.id {
+	if prep.suite.ID == "" || liveSuite.ID != prep.suite.ID {
 		return stale
 	}
 	return nil
@@ -227,4 +228,60 @@ func (a *App) pendingMergeRequests(ctx context.Context, repo gitcheck.Repository
 		return nil
 	})
 	return requests, primaryTaskID, err
+}
+
+// Single, batch and pair merges all hold the same gate from the last
+// snapshot check through the Git write. Never wait for a merge while
+// holding a database lock. The losing return must refresh its snapshot.
+func (a *App) guardMergeReturn(ctx context.Context) (func(), error) {
+	repo, ok := a.repos[a.project]
+	if !ok || repo.Path == "" {
+		return nil, stale
+	}
+	gate := repoMergeGate(repo.Path)
+	select {
+	case gate <- struct{}{}:
+	default:
+		return nil, stale
+	}
+	unlock := func() { <-gate }
+	// A merge may just have published its refs and not yet recorded proofs.
+	// Reconcile before opening the return transaction, which rechecks rev.
+	if err := a.observeGit(ctx); err != nil {
+		unlock()
+		return nil, err
+	}
+	return unlock, nil
+}
+
+func (a *App) resolveReturnMergeSHATaskIDs(ctx context.Context, q *dbgen.Queries, rawRepo, rawSHA string) []string {
+	repoKey := strings.TrimSpace(rawRepo)
+	if repoKey == "" {
+		repoKey = a.project
+	}
+	repo, ok := a.repos[repoKey]
+	if !ok {
+		return nil
+	}
+	sha := strings.TrimSpace(rawSHA)
+	targetBranch := a.activeBranch()
+	if targetBranch == "" {
+		targetBranch = repo.Branch
+	}
+	rows, err := q.MergeListPendingRequestsByCommits(ctx, dbgen.MergeListPendingRequestsByCommitsParams{
+		Repo: repo.Key, Branch: targetBranch, Commits: []string{sha},
+	})
+	if (err != nil || len(rows) == 0) && repo.Branch != "" && repo.Branch != targetBranch {
+		rows, err = q.MergeListPendingRequestsByCommits(ctx, dbgen.MergeListPendingRequestsByCommitsParams{
+			Repo: repo.Key, Branch: repo.Branch, Commits: []string{sha},
+		})
+	}
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, row.TaskID)
+	}
+	return out
 }

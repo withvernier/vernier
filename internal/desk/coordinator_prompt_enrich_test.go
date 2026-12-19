@@ -2,7 +2,6 @@ package desk
 
 import (
 	"encoding/json"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -10,7 +9,7 @@ import (
 	"testing"
 
 	"vernier/internal/coordinator"
-	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/coord"
 )
 
 func TestCollectPromptFileBudgetsAndGoPackages(t *testing.T) {
@@ -37,7 +36,7 @@ func TestCollectPromptFileBudgetsAndGoPackages(t *testing.T) {
 		"../escape.go",
 	}
 
-	budgets := collectPromptFileBudgets(wt, allowed)
+	budgets := coord.CollectPromptFileBudgets(wt, allowed)
 	if len(budgets) != 3 {
 		t.Fatalf("expected 3 file budgets, got %d: %+v", len(budgets), budgets)
 	}
@@ -51,7 +50,7 @@ func TestCollectPromptFileBudgetsAndGoPackages(t *testing.T) {
 		t.Fatalf("unexpected budget[2]: %+v", budgets[2])
 	}
 
-	pkgs := collectPromptGoPackages(wt, allowed)
+	pkgs := coord.CollectPromptGoPackages(wt, allowed)
 	wantPkgs := []string{"./internal/coordinator", "./internal/desk"}
 	if !slices.Equal(pkgs, wantPkgs) {
 		t.Fatalf("collectPromptGoPackages = %v, want %v", pkgs, wantPkgs)
@@ -94,7 +93,7 @@ relations:
 		t.Fatal(err)
 	}
 
-	comps := collectPromptComponentBoundaries(wt, []string{
+	comps := coord.CollectPromptComponentBoundaries(wt, []string{
 		"internal/coordinator/prompt.go",
 		"internal/desk/coordinator_prompt_enrich.go",
 	})
@@ -137,15 +136,15 @@ func TestExtractPromptPartContextAndBuildDispatchPrompt(t *testing.T) {
 		]
 	}`)
 
-	partCtx := extractPromptPartContext(rawState, "task-uuid-1", "R2")
-	if partCtx.deskRev != 2739 {
-		t.Fatalf("deskRev = %d, want 2739", partCtx.deskRev)
+	partCtx := coord.ExtractPromptPartContext(rawState, "task-uuid-1", "R2")
+	if partCtx.DeskRev != 2739 {
+		t.Fatalf("deskRev = %d, want 2739", partCtx.DeskRev)
 	}
-	if !strings.Contains(partCtx.criterion, "Обогатить Turn-1 Dispatch Prompt") {
-		t.Fatalf("unexpected criterion: %q", partCtx.criterion)
+	if !strings.Contains(partCtx.Criterion, "Обогатить Turn-1 Dispatch Prompt") {
+		t.Fatalf("unexpected criterion: %q", partCtx.Criterion)
 	}
-	if len(partCtx.diffComments) != 1 || partCtx.diffComments[0].LineNumber != 95 {
-		t.Fatalf("unexpected diffComments: %+v", partCtx.diffComments)
+	if len(partCtx.DiffComments) != 1 || partCtx.DiffComments[0].LineNumber != 95 {
+		t.Fatalf("unexpected diffComments: %+v", partCtx.DiffComments)
 	}
 
 	prompt, err := coordinator.BuildDispatchPrompt(coordinator.PromptInput{
@@ -153,15 +152,15 @@ func TestExtractPromptPartContextAndBuildDispatchPrompt(t *testing.T) {
 		PartKey:        "R2",
 		PlanVersion:    1,
 		WorkRunID:      466,
-		DeskRev:        partCtx.deskRev,
-		Criterion:      partCtx.criterion,
-		ReturnReason:   partCtx.returnReason,
-		DiffComments:   partCtx.diffComments,
+		DeskRev:        partCtx.DeskRev,
+		Criterion:      partCtx.Criterion,
+		ReturnReason:   partCtx.ReturnReason,
+		DiffComments:   partCtx.DiffComments,
 		AllowedPaths:   []string{"internal/coordinator/prompt.go", "internal/desk/coordinator_prompt_enrich.go"},
 		FileBudgets:    []coordinator.FileLineBudget{{Path: "internal/coordinator/prompt.go", Lines: 294, MaxFile: 600, MaxFunc: 120}},
 		Components:     []coordinator.ComponentBoundary{{ID: "coordinator", Container: "server", AllowedOutgoing: []string{"coordinator -> executor"}}},
 		GoPackages:     []string{"./internal/coordinator", "./internal/desk"},
-		RequiredChecks: partCtx.requiredChecks,
+		RequiredChecks: partCtx.RequiredChecks,
 	})
 	if err != nil {
 		t.Fatalf("BuildDispatchPrompt: %v", err)
@@ -181,125 +180,4 @@ func TestExtractPromptPartContextAndBuildDispatchPrompt(t *testing.T) {
 			t.Fatalf("prompt missing %q:\n%s", want, prompt)
 		}
 	}
-}
-
-func TestSupervisorBuildPromptAndResumePromptEnrichedEndToEnd(t *testing.T) {
-	f, sup, _ := newSupervisorFixture(t)
-	repoDir := f.app.repos[f.app.project].Path
-	archYAML := strings.TrimSpace(`
-system: {id: vernier, name: Vernier}
-containers:
-  - {id: server, name: Сервер}
-components:
-  - id: desk
-    name: HTTP и обработка команд
-    container: server
-    code: [pkg]
-  - id: model
-    name: Данные
-    container: server
-    code: [sql]
-relations:
-  - {from: desk, to: model, label: Читает состояние}
-`) + "\n"
-	archPath := filepath.Join(repoDir, "openspec", "architecture.yaml")
-	if err := os.MkdirAll(filepath.Dir(archPath), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(archPath, []byte(archYAML), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	taskID := createEnrichApprovedTask(t, f, "Enriched prompt task", []Criteria{{
-		Text:           "Реальный критерий части R1 для Turn-1 промпта",
-		Paths:          []string{"pkg/a.go", "pkg/new_part.go"},
-		RequiredChecks: []string{"Реальная проверка R1 проходит без плейсхолдеров"},
-	}})
-	taskKey := "VRN-1"
-
-	q := dbgen.New(f.app.db)
-	d := CoordinatorDispatch{
-		TaskID:      taskID,
-		TaskKey:     taskKey,
-		TaskTitle:   "Enriched prompt task",
-		PartKey:     "R1",
-		PlanVersion: 1,
-		Paths:       []string{"pkg/a.go", "pkg/new_part.go"},
-	}
-
-	prompt, err := sup.buildPrompt(t.Context(), q, d, taskID, 99, "codex-r1", repoDir, "coord/r1", "main")
-	if err != nil {
-		t.Fatalf("buildPrompt: %v", err)
-	}
-	for _, want := range []string{
-		"Part criterion:",
-		"Реальный критерий части R1 для Turn-1 промпта",
-		"| File | Lines | Budget (600/120) |",
-		"| pkg/a.go | 1 | 599 remaining (of 600) |",
-		"| pkg/new_part.go | new | 600 remaining (of 600) |",
-		"desk (server) — HTTP и обработка команд",
-		"Allowed outgoing: desk -> model",
-		"go test -race ./pkg && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree",
-		`EV=$(vrn agent evaluate -ref HEAD -scenario 'Реальная проверка R1 проходит без плейсхолдеров' -cmd 'go test -race ./pkg' | jq -c '[.scenario_evidence]')`,
-	} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("buildPrompt missing %q:\n%s", want, prompt)
-		}
-	}
-	for _, forbidden := range []string{"<PKG>", "<REQUIRED_CHECK>", "<REV>"} {
-		if strings.Contains(prompt, forbidden) {
-			t.Fatalf("buildPrompt must not contain %q:\n%s", forbidden, prompt)
-		}
-	}
-
-	resumePrompt, err := sup.buildResumePrompt(t.Context(), q, d, d, taskID, 100, "codex-r1", repoDir, "coord/r1", "main", " M pkg/a.go", "finish", true)
-	if err != nil {
-		t.Fatalf("buildResumePrompt: %v", err)
-	}
-	for _, want := range []string{
-		"Resume Task:",
-		"| pkg/a.go | 1 | 599 remaining (of 600) |",
-		"go test -race ./pkg && vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base main && vrn agent test-guard -worktree",
-		`EV=$(vrn agent evaluate -ref HEAD -scenario 'Реальная проверка R1 проходит без плейсхолдеров' -cmd 'go test -race ./pkg' | jq -c '[.scenario_evidence]')`,
-	} {
-		if !strings.Contains(resumePrompt, want) {
-			t.Fatalf("buildResumePrompt missing %q:\n%s", want, resumePrompt)
-		}
-	}
-	for _, forbidden := range []string{"<PKG>", "<REQUIRED_CHECK>", "<REV>"} {
-		if strings.Contains(resumePrompt, forbidden) {
-			t.Fatalf("buildResumePrompt must not contain %q:\n%s", forbidden, resumePrompt)
-		}
-	}
-}
-
-func createEnrichApprovedTask(t *testing.T, f *coordTestFixture, title string, rows []Criteria) string {
-	t.Helper()
-	rec := f.doOperator(t, http.MethodPost, "/api/action", Command{
-		Action: "create", Title: title, Body: "task body", Repo: f.app.project, Rev: f.currentRev(t),
-	})
-	if rec.Code != http.StatusOK {
-		t.Fatalf("create task = %d %s", rec.Code, rec.Body.String())
-	}
-	var created actionResult
-	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
-		t.Fatal(err)
-	}
-	planRec := f.doOperator(t, http.MethodPost, "/api/action", Command{
-		Action: "plan", Task: created.Task, Rows: rows, Rev: f.currentRev(t),
-	})
-	if planRec.Code != http.StatusOK {
-		t.Fatalf("plan task = %d %s", planRec.Code, planRec.Body.String())
-	}
-	var planned actionResult
-	if err := json.Unmarshal(planRec.Body.Bytes(), &planned); err != nil {
-		t.Fatal(err)
-	}
-	appRec := f.doOperator(t, http.MethodPost, "/api/action", Command{
-		Action: "approve", ID: planned.Request, Rev: f.currentRev(t),
-	})
-	if appRec.Code != http.StatusOK {
-		t.Fatalf("approve plan = %d %s", appRec.Code, appRec.Body.String())
-	}
-	return created.Task
 }

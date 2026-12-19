@@ -13,6 +13,8 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/merge"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/rag"
 )
 
@@ -45,7 +47,7 @@ func (f *mergeFixture) submitAcceptedWorktreeTask(t *testing.T, title, workBranc
 		wtPath = resolved
 	}
 	t.Cleanup(func() {
-		_, _ = runCleanupGit(t.Context(), repo.Path, "worktree", "remove", "--force", wtPath)
+		_, _ = merge.RunCleanupGit(t.Context(), repo.Path, "worktree", "remove", "--force", wtPath)
 	})
 	baseSHA := runGitAt(t, wtPath, "rev-parse", "HEAD")
 
@@ -170,7 +172,7 @@ func TestBranchIsolationCompletionFactsByBranchSHA(t *testing.T) {
 	const featHead = "2222222222222222222222222222222222222222"
 
 	// Record code completion fact ONLY for branch feat/x.
-	store.recordCodeFact("", BuildCodeCompletionFact(sharedSHA, "feat/x", featHead, true, &now))
+	store.RecordCodeFact("", BuildCodeCompletionFact(sharedSHA, "feat/x", featHead, true, &now))
 
 	// A task targeting main with the SAME reviewed SHA must NOT get a false positive.
 	mainTask := completionFactsTaskRow{
@@ -328,7 +330,7 @@ func TestBranchIsolationPolicyReadsFromActiveBranch(t *testing.T) {
 	defer app.Close()
 
 	// On main, policy is standard.
-	if pol := app.loadActivePolicy(); pol.Profile != defaultPolicyProfile {
+	if pol := app.loadActivePolicy(); pol.Profile != reviewpolicy.DefaultPolicyProfile {
 		t.Fatalf("expected standard policy on main, got %+v", pol)
 	}
 
@@ -337,7 +339,7 @@ func TestBranchIsolationPolicyReadsFromActiveBranch(t *testing.T) {
 
 	// loadActivePolicy MUST read strict policy from feat/policy-branch commit tree, NOT main checkout!
 	pol := app.loadActivePolicy()
-	if pol.Invalid || pol.Profile != strictPolicyProfile {
+	if pol.Invalid || pol.Profile != reviewpolicy.StrictPolicyProfile {
 		t.Fatalf("expected strict policy from active_branch commit, got %+v", pol)
 	}
 	foundCustom := false

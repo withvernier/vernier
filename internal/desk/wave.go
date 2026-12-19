@@ -5,20 +5,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"regexp"
-	"strings"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
 )
-
-var uuidPattern = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
 func insertWaveWorkers(ctx context.Context, q *dbgen.Queries, parent dbgen.PairLockActiveRunRow, parentRunID int64, waveID string, prepared []deskruntime.PreparedWorker) ([]waveWorkerInfo, error) {
 	workers := make([]waveWorkerInfo, 0, len(prepared))
@@ -189,7 +184,7 @@ func (w work) checkWaveConflicts(taskID string, prepared []deskruntime.PreparedW
 }
 
 func (a *App) waveStatus(ctx context.Context, waveID string) (waveStatusResponse, error) {
-	if !uuidPattern.MatchString(waveID) {
+	if !deskkit.IsUUID(waveID) {
 		return waveStatusResponse{}, problem("Некорректный формат wave_id (ожидается UUID)")
 	}
 	qCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -198,71 +193,8 @@ func (a *App) waveStatus(ctx context.Context, waveID string) (waveStatusResponse
 	return deskruntime.WaveStatus(qCtx, dbgen.New(a.db), waveID)
 }
 
-type waveSpawnInput struct {
-	Body waveSpawnRequest
-}
-
-type waveSpawnOutput struct {
-	Body waveSpawnResponse
-}
-
-type waveStatusInput struct {
-	WaveID string `path:"wave_id"`
-}
-
-type waveStatusOutput struct {
-	Body waveStatusResponse
-}
-
-func (a *App) registerWaveAPI(api huma.API) {
-	huma.Register(api, huma.Operation{
-		OperationID:      "post-wave-spawn",
-		Method:           http.MethodPost,
-		Path:             "/api/waves/spawn",
-		Summary:          "Spawn a wave of isolated child worker runs with monotonic scope narrowing",
-		MaxBodyBytes:     maxAPIBodyBytes,
-		SkipValidateBody: true,
-		Errors: []int{
-			http.StatusBadRequest,
-			http.StatusForbidden,
-			http.StatusConflict,
-			http.StatusInternalServerError,
-		},
-	}, func(ctx context.Context, in *waveSpawnInput) (*waveSpawnOutput, error) {
-		p := principalFromContext(ctx)
-		if !p.IsOperator() && !p.IsAgent() {
-			return nil, huma.Error403Forbidden("Доступ к запуску волн запрещён.")
-		}
-		resp, err := a.waveSpawn(ctx, in.Body)
-		if err != nil {
-			return nil, mapAPIError(err)
-		}
-		return &waveSpawnOutput{Body: resp}, nil
-	})
-
-	huma.Register(api, huma.Operation{
-		OperationID: "get-wave-status",
-		Method:      http.MethodGet,
-		Path:        "/api/waves/{wave_id}",
-		Summary:     "Read wave worker statuses and lineage-scoped taint summary",
-		Errors: []int{
-			http.StatusBadRequest,
-			http.StatusForbidden,
-			http.StatusNotFound,
-			http.StatusInternalServerError,
-		},
-	}, func(ctx context.Context, in *waveStatusInput) (*waveStatusOutput, error) {
-		p := principalFromContext(ctx)
-		if !p.IsOperator() && !p.IsAgent() {
-			return nil, huma.Error403Forbidden("Доступ к статусу волны запрещён.")
-		}
-		resp, err := a.waveStatus(ctx, strings.TrimSpace(in.WaveID))
-		if errors.Is(err, deskruntime.ErrWaveNotFound) {
-			return nil, huma.Error404NotFound(err.Error())
-		}
-		if err != nil {
-			return nil, mapAPIError(err)
-		}
-		return &waveStatusOutput{Body: resp}, nil
-	})
-}
+type waveSpawnRequest = deskruntime.WaveSpawnRequest
+type waveSpawnResponse = deskruntime.WaveSpawnResponse
+type waveWorkerSpec = deskruntime.WaveWorkerSpec
+type waveWorkerInfo = deskruntime.WaveWorkerInfo
+type waveStatusResponse = deskruntime.WaveStatusResponse

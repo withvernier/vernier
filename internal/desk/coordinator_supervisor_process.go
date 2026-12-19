@@ -9,10 +9,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"vernier/internal/coordinator"
-	"vernier/internal/desk/dbgen"
 
 	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
+	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/dbgen/crashdb"
 )
 
 type activeDispatch struct {
@@ -24,7 +27,7 @@ type activeDispatch struct {
 	procMu                     sync.Mutex
 	proc                       *coordinator.ManagedProcess
 	watchdog                   *coordinator.RunWatchdog
-	logStream                  *dispatchLogStream
+	logStream                  *coord.DispatchLogStream
 	done                       chan struct{}
 	resumed                    bool
 	resumeMeta                 *resumeFallbackMeta
@@ -47,7 +50,7 @@ type managedDispatchSpec struct {
 	prompt          string
 	resumeSessionID string
 	resumed         bool
-	logStream       *dispatchLogStream
+	logStream       *coord.DispatchLogStream
 }
 
 func (s *DeskCoordinatorSupervisor) launchManagedDispatch(spec managedDispatchSpec) (*activeDispatch, error) {
@@ -160,7 +163,7 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *activeDispatch) {
 		if status == coordinator.DispatchCompleted {
 			status, errMsg = s.verifyExitZeroOutcome(ad)
 		}
-		s.maybeCleanupFastFailedWorktree(ad, res, status, maxTimedOut)
+		coordinatorWorktrees().CleanupFastFailure(res, status, maxTimedOut, ad.resumed, s.fastFailCleanupWindow(), ad.repoPath, ad.worktreePath, ad.branch, ad.baseSHA)
 		s.withDB(func(ctx context.Context, q *dbgen.Queries) {
 			_, _ = q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
 				ID: ad.id, Status: status, ExitCode: &exitCode32, ErrorMessage: errMsg,
@@ -274,7 +277,7 @@ func (s *DeskCoordinatorSupervisor) ReadLogTail(dispatchID int64, maxLines int) 
 	if err != nil || row.LogPath == "" {
 		return "", err
 	}
-	return readTailFromFile(row.LogPath, maxLines)
+	return coord.ReadTailFromFile(row.LogPath, maxLines)
 }
 
 func (s *DeskCoordinatorSupervisor) handleBreakerTrip(reason string) {
@@ -345,7 +348,7 @@ func (s *DeskCoordinatorSupervisor) verifyExitZeroOutcome(ad *activeDispatch) (s
 		partState, stateErr = q.RunGetPartState(ctx, dbgen.RunGetPartStateParams{
 			TaskID: ad.taskID, PlanRev: int32(max(ad.planVersion, 1)), Part: ad.partKey,
 		})
-		if stateErr != nil || !isUnsubmittedPartState(partState) {
+		if stateErr != nil || !coord.UnsubmittedPartState(partState) {
 			return
 		}
 		if qs, err := q.HandoffListOpenPublicQuestions(ctx, ad.taskID); err == nil && len(qs) > 0 {
@@ -354,16 +357,57 @@ func (s *DeskCoordinatorSupervisor) verifyExitZeroOutcome(ad *activeDispatch) (s
 			hasPendingGate = true
 		}
 	})
-	if stateErr != nil || hasPendingGate || !isUnsubmittedPartState(partState) {
+	if stateErr != nil || hasPendingGate || !coord.UnsubmittedPartState(partState) {
 		return coordinator.DispatchCompleted, ""
 	}
 	if ad.resumed {
-		ctx, cancel := context.WithTimeout(context.Background(), coordCleanupGitTimeout)
-		empty := isCoordinatorWorktreeEmpty(ctx, ad.repoPath, ad.worktreePath, ad.branch, ad.baseSHA)
+		ctx, cancel := context.WithTimeout(context.Background(), coord.CleanupGitTimeout)
+		empty := coordinatorWorktrees().Empty(ctx, ad.repoPath, ad.worktreePath, ad.branch, ad.baseSHA)
 		cancel()
 		if !empty {
 			return coordinator.DispatchCompleted, ""
 		}
 	}
-	return coordinator.DispatchFailed, fmt.Sprintf("%s (состояние части: %s)", exitedWithoutSubmitMsg, partState)
+	return coordinator.DispatchFailed, fmt.Sprintf("%s (состояние части: %s)", coord.ExitedWithoutSubmitMsg, partState)
+}
+
+func (s *DeskCoordinatorSupervisor) tryFallbackResumeWorktreeOnly(ad *activeDispatch, res coordinator.RunResult) bool {
+	if ad == nil || !ad.resumed || ad.resumeMeta == nil || ad.resumeMeta.fallbackAttempted {
+		return false
+	}
+	if strings.TrimSpace(ad.resumeMeta.resumeSessionID) == "" || !coord.IsFastFailedDispatch(res, coordinator.DispatchFailed, false, s.fastFailCleanupWindow()) {
+		return false
+	}
+	meta := ad.resumeMeta
+	meta.fallbackAttempted, meta.resumeSessionID = true, ""
+	ad.logStream.Append(coordinator.StreamStderr, "stale provider session failed quickly; falling back to worktree-only resume")
+	ctx, cancel := context.WithTimeout(context.Background(), coord.CleanupGitTimeout)
+	defer cancel()
+	gitStatus, _ := coordinatorWorktrees().GitOutput(ctx, ad.worktreePath, "status", "--short")
+	q := dbgen.New(s.app.db)
+	d := meta.dispatch
+	d.ProviderSessionID = ""
+	repo, err := s.resolveDispatchRepo(d.Repo)
+	if err != nil {
+		return false
+	}
+	prompt, err := s.buildResumePrompt(ctx, q, d, meta.prev, ad.taskID, ad.workRunID, ad.holder, ad.worktreePath, ad.branch, coord.ResolveDispatchBaseRef(d, repo.Branch), gitStatus, meta.operatorNote, false)
+	if err != nil {
+		return false
+	}
+	fallbackAD, err := s.launchManagedDispatch(managedDispatchSpec{
+		dispatch: d, profile: meta.profile, binPath: meta.binPath, taskID: ad.taskID, workRunID: ad.workRunID,
+		holder: ad.holder, repoPath: ad.repoPath, wtPath: ad.worktreePath, branch: ad.branch, baseSHA: ad.baseSHA,
+		prompt: prompt, resumeSessionID: "", resumed: true, logStream: ad.logStream,
+	})
+	if err != nil {
+		return false
+	}
+	ad.swapRuntime(fallbackAD.proc, fallbackAD.watchdog)
+	_ = crashdb.New(s.app.db).CrashUpdateDispatchRunningProcess(ctx, crashdb.CrashUpdateDispatchRunningProcessParams{
+		ID: ad.id, Pid: int32(fallbackAD.proc.PID()), Pgid: int32(fallbackAD.proc.PGID()),
+	})
+	fallbackAD.watchdog.Start(context.Background())
+	s.publishCoordinatorEvent("coordinator", ad.id)
+	return true
 }

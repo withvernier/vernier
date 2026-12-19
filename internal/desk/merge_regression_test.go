@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/gofrs/flock"
+
+	"vernier/internal/desk/merge"
 )
 
 func TestMergeReturnExcludesGitWrite(t *testing.T) {
@@ -175,7 +178,7 @@ func TestMergeCleanupRequiresOriginalPathAndSHA(t *testing.T) {
 				runTestGit(t, wt, "commit", "--allow-empty", "-m", "different commit")
 				runTestGit(t, repo, "merge", "--ff-only", "feat/pin")
 			}
-			cleaned, branch, warn := cleanupMergedWorktreesWithProtected(t.Context(), repo, "feat/pin", "main", nil, nil, pin)
+			cleaned, branch, warn := merge.CleanupMergedWorktreesWithProtected(t.Context(), repo, "feat/pin", "main", nil, nil, pin)
 			if cleaned != "" || branch != "" || warn == "" {
 				t.Fatalf("cleanup should be refused: %q %q %q", cleaned, branch, warn)
 			}
@@ -188,5 +191,30 @@ func TestMergeCleanupRequiresOriginalPathAndSHA(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestMergeRejectsPolicyChangeWithoutDeskRevision(t *testing.T) {
+	f := newMergeFixture(t)
+	dir := isolateMergeHome(t)
+	sha := f.accept(t, "policy changes during verification")
+	base := f.git("rev-parse", "main")
+	path := filepath.Join(dir, f.app.project+".json")
+	// Replace the isolated policy as the original successful check finishes.
+	const replacement = `{"*":"false"}`
+	if err := os.WriteFile(path+".next", []byte(replacement), 0600); err != nil {
+		t.Fatal(err)
+	}
+	policy := fmt.Sprintf(`{"*":"mv '%s.next' '%s'"}`, path, path)
+	if err := os.WriteFile(path, []byte(policy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	input := mergeRequest{Rev: f.Rev, Repo: f.app.project, Source: "feat/one", Target: "main", SHA: sha, TargetHead: base, Confirm: true}
+	_, _, err := f.app.mergeReviewed(t.Context(), input)
+	if got, readErr := os.ReadFile(path); readErr != nil || string(got) != replacement {
+		t.Fatalf("check did not update policy: %s (%v)", got, readErr)
+	}
+	if !errors.Is(err, stale) || f.git("rev-parse", "main") != base {
+		t.Fatalf("expected stale proof and unchanged main, got %v", err)
 	}
 }

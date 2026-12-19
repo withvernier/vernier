@@ -4,42 +4,12 @@ import (
 	"errors"
 	"fmt"
 
+	"vernier/internal/agentcli/clitypes"
+	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/openspec"
 )
 
-type searchResolvedRef struct {
-	URI      string `json:"uri,omitempty"`
-	Path     string `json:"path,omitempty"`
-	ADR      string `json:"adr,omitempty"`
-	Branch   string `json:"branch"`
-	SHA      string `json:"sha,omitempty"`
-	Status   string `json:"status"`
-	Verified bool   `json:"verified"`
-	Reason   string `json:"reason,omitempty"`
-}
-
-type searchGitRef struct {
-	Branch string              `json:"branch"`
-	SHA    string              `json:"sha,omitempty"`
-	Status string              `json:"status"`
-	Reason string              `json:"reason,omitempty"`
-	Refs   []searchResolvedRef `json:"refs"`
-}
-
-type searchResponse struct {
-	Available      bool          `json:"available"`
-	Status         string        `json:"status"`
-	Scope          string        `json:"scope,omitempty"`
-	RequestedScope string        `json:"requested_scope,omitempty"`
-	Backend        string        `json:"backend,omitempty"`
-	Mode           string        `json:"mode,omitempty"`
-	Reason         string        `json:"reason,omitempty"`
-	Limitation     string        `json:"limitation,omitempty"`
-	FilteredOut    int           `json:"filtered_out,omitempty"`
-	Truncated      int           `json:"truncated,omitempty"`
-	Hits           []object      `json:"hits"`
-	GitRef         *searchGitRef `json:"git_ref,omitempty"`
-}
+type searchResponse = deskclient.SearchResponse
 
 type state struct {
 	BaseBranch     string `json:"base_branch,omitempty"`
@@ -199,7 +169,7 @@ type review struct {
 	Proof    string `json:"proof,omitempty"`
 }
 
-type object map[string]any
+type object = clitypes.Object
 
 // Levels describe individual actions. They grant no authority over a task.
 type participation map[string]string

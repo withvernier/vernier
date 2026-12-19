@@ -1,11 +1,15 @@
 package desk
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
@@ -114,7 +118,7 @@ func TestCoordinatorConfiguredRetryCapCountsFailuresPerPlan(t *testing.T) {
 	if _, err := q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{ID: dispatch.ID, Status: coordinator.DispatchFailed}); err != nil {
 		t.Fatal(err)
 	}
-	if blocked, err := c.isPartRetryCapReached(ctx, q, task, "R1", 1); blocked || err != nil {
+	if blocked, err := c.dispatcher().PartRetryCapReached(ctx, q, task, "R1", 1); blocked || err != nil {
 		t.Fatalf("default cap blocked after one failure: %t (%v)", blocked, err)
 	}
 	path := filepath.Join(f.cfgDir, coordinator.CoordinatorConfigFilename)
@@ -122,10 +126,10 @@ func TestCoordinatorConfiguredRetryCapCountsFailuresPerPlan(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.loadConfigsFromDisk()
-	if blocked, err := c.isPartRetryCapReached(ctx, q, task, "R1", 1); !blocked || err != nil {
+	if blocked, err := c.dispatcher().PartRetryCapReached(ctx, q, task, "R1", 1); !blocked || err != nil {
 		t.Fatalf("configured cap did not block after one failure: %t (%v)", blocked, err)
 	}
-	if blocked, err := c.isPartRetryCapReached(ctx, q, task, "R1", 2); blocked || err != nil {
+	if blocked, err := c.dispatcher().PartRetryCapReached(ctx, q, task, "R1", 2); blocked || err != nil {
 		t.Fatalf("failed earlier plan affected the new plan: %t (%v)", blocked, err)
 	}
 }
@@ -173,5 +177,142 @@ func TestCoordinatorOperationResponseTimeoutFollowsExecutionBudget(t *testing.T)
 		if got := app.operationResponseTimeout(tc.path); got != tc.want {
 			t.Errorf("response deadline for %s = %s, want %s", tc.path, got, tc.want)
 		}
+	}
+}
+
+func TestCoordinatorScheduleTimeoutKeepsPendingAndRejectsCardSnapshot(t *testing.T) {
+	f := newCoordinatorFixture(t)
+	f.createApprovedTask(t, "Ready task", []string{"pkg/a.go"})
+	c := f.app.coordinatorEngine()
+	ctx := t.Context()
+	before, err := c.Refresh(ctx, "test_baseline", 0)
+	if err != nil || before.ReadyCount != 1 || len(before.Dispatches) != 1 {
+		t.Fatalf("expected one pending dispatch, got %+v: %v", before, err)
+	}
+	id := before.Dispatches[0].ID
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	shim := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *"rev-parse --verify refs/heads/main^{commit}"*) exec /bin/sleep 30 ;;
+esac
+exec "%s" "$@"
+`, git)
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(shim), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, err = c.Refresh(ctx, "test_timeout", 0)
+	assertScheduleTimeout(t, err)
+	q := dbgen.New(f.app.db)
+	row, err := q.CoordinatorGetDispatchByID(ctx, id)
+	if err != nil || row.Status != coordinator.DispatchPendingConfirm || f.sup.startedCount() != 0 {
+		t.Fatalf("refresh altered the pending dispatch: %+v, err=%v, starts=%d", row, err, f.sup.startedCount())
+	}
+	chief := &deskChiefEngine{app: f.app}
+	_, err = chief.listCards(ctx, "", "", "", 10)
+	assertScheduleTimeout(t, err)
+}
+
+func assertScheduleTimeout(t *testing.T, err error) {
+	t.Helper()
+	var failure *schedule.AssessmentFailure
+	if !errors.As(err, &failure) || !errors.Is(err, context.DeadlineExceeded) || failure.Code != "assessment_timeout" {
+		t.Fatalf("expected scheduling timeout, got %v", err)
+	}
+}
+
+func TestCoordinatorServicesConcurrentLookupAndIndependentRestart(t *testing.T) {
+	type engines struct {
+		coordinator *deskCoordinator
+		chief       *deskChiefEngine
+		intake      *deskIntakeEngine
+	}
+	lookup := func(app *App) engines {
+		return engines{app.coordinatorEngine(), app.chiefEngine(), app.intakeEngine()}
+	}
+	app, other := &App{}, &App{}
+	for _, a := range []*App{app, other} {
+		t.Cleanup(a.StopCoordinator)
+		t.Cleanup(a.StopCoordinatorIntake)
+		t.Cleanup(a.StopCoordinatorChief)
+	}
+	const workers = 32
+	ready := make(chan struct{})
+	got := make(chan engines, workers)
+	for range workers {
+		go func() { <-ready; got <- lookup(app) }()
+	}
+	close(ready)
+	first := <-got
+	for range workers - 1 {
+		if next := <-got; next != first {
+			t.Fatal("concurrent lookups returned different coordinator engines")
+		}
+	}
+	second := lookup(other)
+	if first.coordinator == second.coordinator || first.chief == second.chief || first.intake == second.intake {
+		t.Fatal("two applications share a coordinator engine")
+	}
+	app.StopCoordinatorChief()
+	app.StopCoordinatorChief()
+	restarted := lookup(app)
+	if restarted.chief == first.chief || restarted.coordinator != first.coordinator || restarted.intake != first.intake {
+		t.Fatal("stopping chief must replace only the chief engine")
+	}
+	app.StopCoordinatorIntake()
+	app.StopCoordinator()
+	last := lookup(app)
+	if last.intake == first.intake || last.coordinator == first.coordinator || last.chief != restarted.chief {
+		t.Fatal("coordinator and intake should restart independently of chief")
+	}
+	if lookup(other) != second {
+		t.Fatal("stopping one application changed the other")
+	}
+}
+
+func TestCoordinatorServicesStopDuringStartup(t *testing.T) {
+	f := newChiefFixture(t)
+	app := f.app
+	app.StopCoordinatorChief()
+	app.StopCoordinatorIntake()
+	app.StopCoordinator()
+	app.SetCoordinatorConfigDir(f.cfgDir)
+	app.SetCoordinatorSupervisor(f.sup)
+	c, chief, intake := app.coordinatorEngine(), app.chiefEngine(), app.intakeEngine()
+	for _, tc := range []struct {
+		name        string
+		start, stop func()
+	}{
+		{"coordinator", c.start, app.StopCoordinator},
+		{"chief", chief.start, app.StopCoordinatorChief},
+		{"intake", intake.start, app.StopCoordinatorIntake},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gate := make(chan struct{})
+			var wg sync.WaitGroup
+			for _, op := range []func(){tc.start, tc.start, tc.stop, tc.stop} {
+				wg.Go(func() { <-gate; op() })
+			}
+			close(gate)
+			wg.Wait()
+			// A handler may still have the old pointer after Stop detached it.
+			tc.start()
+		})
+	}
+	if c == app.coordinatorEngine() || chief == app.chiefEngine() || intake == app.intakeEngine() {
+		t.Fatal("detached engine was reused")
+	}
+	app.SetCoordinatorConfigDir(f.cfgDir)
+	app.SetCoordinatorSupervisor(f.sup)
+	app.coordinatorEngine().start()
+	app.chiefEngine().start()
+	app.intakeEngine().start()
+	if _, err := app.RefreshCoordinator(t.Context(), "manual", 0); err != nil {
+		t.Fatalf("refresh after restart: %v", err)
 	}
 }

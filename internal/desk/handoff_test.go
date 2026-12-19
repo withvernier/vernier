@@ -33,7 +33,7 @@ type runView struct {
 	Holder string `json:"holder"`
 }
 
-func readTaskHandoffState(t *testing.T, f *mergeFixture) (runs []runView, handoffs []handoffView, raw string) {
+func readTaskHandoffState(t *testing.T, f *projectFixture) (runs []runView, handoffs []handoffView, raw string) {
 	t.Helper()
 	req := httptest.NewRequest("GET", origin+"/api/state", nil)
 	req.Header.Set("X-VRN-Desk", "1")
@@ -62,7 +62,7 @@ func readTaskHandoffState(t *testing.T, f *mergeFixture) (runs []runView, handof
 }
 
 func TestConsultPreservesRunAndPublicBoundary(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Consult boundary"}, 200)
 	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{{Text: "CSV", Paths: []string{"reports/csv/"}}}}, 200)
@@ -95,7 +95,7 @@ func TestConsultPreservesRunAndPublicBoundary(t *testing.T) {
 }
 
 func TestHandoffAtomicAcceptRevokesOldRun(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	other := filepath.Join(filepath.Dir(repo.Path), "bob-wt")
 	f.git("worktree", "add", "-b", "feat/bob", other, "main")
@@ -227,7 +227,7 @@ func gitIn(t *testing.T, dir string, args ...string) string {
 }
 
 func TestHandoffDeclineAndCancelPreserveState(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Decline handoff"}, 200)
 	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{{Text: "CSV", Paths: []string{"reports/csv/"}}}}, 200)
@@ -289,7 +289,7 @@ func TestHandoffDeclineAndCancelPreserveState(t *testing.T) {
 }
 
 func TestHandoffBlockedByOccupiedWorktreeL3AndAuthority(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	wt2 := filepath.Join(filepath.Dir(repo.Path), "wt2")
 	wt3 := filepath.Join(filepath.Dir(repo.Path), "wt3")
@@ -372,7 +372,7 @@ func TestHandoffBlockedByOccupiedWorktreeL3AndAuthority(t *testing.T) {
 }
 
 func TestHandoffSameWorktreePreservesBaseAndConcurrency(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Same worktree handoff"}, 200)
 	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{{Text: "CSV", Paths: []string{"reports/csv/"}}}}, 200)

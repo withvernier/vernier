@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"vernier/internal/agentcli/delivery"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
@@ -132,7 +133,7 @@ func contextScopeFingerprints(t task, checkout object, out object) fileSnapshot 
 		out["files_warnings"] = warnings
 	}
 	return fileSnapshot{
-		scope: fingerprint([]any{root, normalized})[:32],
+		scope: delivery.Fingerprint([]any{root, normalized})[:32],
 		files: digests,
 	}
 }

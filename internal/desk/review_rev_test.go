@@ -1,9 +1,11 @@
 package desk
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestReviewRevOnlyUnrelatedChangesAreAllowed(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	for _, action := range []string{"approve", "return"} {
 		id := f.post(t, Command{Action: "create", Repo: f.app.project, Title: "Plan for " + action}, 200)
 		beforePlan := f.Rev
@@ -37,7 +39,7 @@ func TestReviewRevOnlyUnrelatedChangesAreAllowed(t *testing.T) {
 }
 
 func TestReviewRevChangedTaskKeepsPendingRequest(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	id := f.post(t, Command{Action: "create", Repo: f.app.project, Title: "Review"}, 200)
 	f.post(t, Command{Action: "plan", Task: id, Rows: []Criteria{{Text: "initial plan"}}}, 200)
 	request := f.Tasks[len(f.Tasks)-1].Request

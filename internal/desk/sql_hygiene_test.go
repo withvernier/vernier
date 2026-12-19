@@ -17,23 +17,31 @@ var inlineSQLPattern = regexp.MustCompile(`(?i)^\s*(?:with\s+[a-z_][a-z0-9_]*\s+
 // TestNoInlineSQLInDeskGoFiles enforces that all database queries and DDL live
 // in sqlc/embedded .sql files rather than inline Go string literals.
 func TestNoInlineSQLInDeskGoFiles(t *testing.T) {
-	entries, err := os.ReadDir(".")
-	if err != nil {
-		t.Fatalf("read internal/desk: %v", err)
-	}
 	fset := token.NewFileSet()
 	var violations []string
-	for _, entry := range entries {
+	var checkedRoot, checkedDomain bool
+	err := filepath.WalkDir(".", func(name string, entry os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
 		if entry.IsDir() {
-			continue
+			switch entry.Name() {
+			case "dbgen", "desktest", "testdata", "ui":
+				return filepath.SkipDir
+			}
+			return nil
 		}
-		name := entry.Name()
 		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
-			continue
+			return nil
 		}
-		// backup_ops.go rewrites pg_dump schema text (not DB query execution).
-		if name == "backup_ops.go" {
-			continue
+		// The backup filter rewrites pg_dump schema text without executing it.
+		if filepath.ToSlash(name) == "pgops/backup_ops.go" {
+			return nil
+		}
+		if filepath.Dir(name) == "." {
+			checkedRoot = true
+		} else {
+			checkedDomain = true
 		}
 		file, err := parser.ParseFile(fset, name, nil, 0)
 		if err != nil {
@@ -58,12 +66,19 @@ func TestNoInlineSQLInDeskGoFiles(t *testing.T) {
 				if len(snippet) > 80 {
 					snippet = snippet[:80] + "..."
 				}
-				violations = append(violations, filepath.Base(pos.Filename)+":"+strconv.Itoa(pos.Line)+": "+snippet)
+				violations = append(violations, filepath.ToSlash(pos.Filename)+":"+strconv.Itoa(pos.Line)+": "+snippet)
 			}
 			return true
 		})
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !checkedRoot || !checkedDomain {
+		t.Fatal("SQL guard must inspect both the Desk root and its Go subpackages")
 	}
 	if len(violations) > 0 {
-		t.Fatalf("inline SQL found in internal/desk/*.go (move to internal/desk/sql/queries/*.sql + make sqlc):\n%s", strings.Join(violations, "\n"))
+		t.Fatalf("inline SQL found in internal/desk (move to internal/desk/sql/queries/*.sql + make sqlc):\n%s", strings.Join(violations, "\n"))
 	}
 }

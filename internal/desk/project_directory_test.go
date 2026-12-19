@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"vernier/internal/desk/project"
 )
 
 const directoryNorth = "f4bf4b98-8029-46b2-a0b8-8ee8eaeb2169"
@@ -25,7 +27,7 @@ func TestLocalProjectDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "projects.json")
-	entries := []projectEntry{{directoryNorth, "Север", 19876}, {directorySouth, "Юг", 19877}}
+	entries := []projectEntry{{ID: directoryNorth, Name: "Север", Port: 19876}, {ID: directorySouth, Name: "Юг", Port: 19877}}
 	data, err := json.Marshal(entries)
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +66,7 @@ func TestLocalProjectDirectory(t *testing.T) {
 		strings.ReplaceAll(string(data), directoryNorth, "13010b0f-36a8-4597-ab94-57bb07faf555"),
 		strings.ReplaceAll(string(data), "Юг", "Юг\u202e"), strings.ReplaceAll(string(data), `"port":`, `"url":"invalid","port":`),
 	} {
-		if parseProjectDirectory([]byte(bad), directoryNorth, testHost) != nil {
+		if project.ParseDirectory([]byte(bad), directoryNorth, testHost) != nil {
 			t.Fatal("malformed or foreign registry accepted")
 		}
 	}

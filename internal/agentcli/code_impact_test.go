@@ -20,7 +20,7 @@ func TestCodeImpactRiskpathAndForwardHorizon(t *testing.T) {
 		t.Fatalf("unexpected write scope: %v", got)
 	}
 	read := impactRows(t, out, "read_context")
-	assertImpactRow(t, read, "internal/desk/risk.go", "go_import_reference")
+	assertImpactRow(t, read, "internal/desk/reviewpolicy/risk.go", "go_import_reference")
 	assertImpactRow(t, read, "web/src/lib/reality-graph.ts", "ts_reexport")
 	assertImpactRow(t, read, "web/src/features/desk/sliding/use-desk-connections.ts", "ts_import_binding")
 	tests := impactRows(t, out, "verification_targets")

@@ -13,7 +13,7 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-func (f *mergeFixture) preflight(t *testing.T, in writeRequest, want int) bool {
+func (f *projectFixture) preflight(t *testing.T, in writeRequest, want int) bool {
 	t.Helper()
 	before := f.snapshot
 	raw, err := json.Marshal(in)
@@ -49,7 +49,7 @@ func (f *mergeFixture) preflight(t *testing.T, in writeRequest, want int) bool {
 }
 
 func TestWriteCheckTwoWorktrees(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	other := filepath.Join(filepath.Dir(repo.Path), "excel")
 	f.git("worktree", "add", "-b", "feat/two", other, "main")
@@ -138,7 +138,7 @@ func TestWriteCheckTwoWorktrees(t *testing.T) {
 }
 
 func TestWriteScopeSubmissionAndReapproval(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Export"}, 200)
 	plan := Command{Action: "plan", Task: task, Rows: []Criteria{{Text: "CSV", Paths: []string{"a.csv"}}, {Text: "Excel", Paths: []string{"b.xlsx"}}, {Text: "Read only"}}}
@@ -191,7 +191,7 @@ func TestWriteScopeSubmissionAndReapproval(t *testing.T) {
 }
 
 func TestWriteScopeConcurrentStarts(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	other := filepath.Join(filepath.Dir(repo.Path), "second")
 	f.git("worktree", "add", "-b", "feat/two", other, "main")
@@ -247,7 +247,7 @@ func TestWriteScopeConcurrentStarts(t *testing.T) {
 }
 
 func TestWriteCheckRevokedAfterHandoff(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	other := filepath.Join(filepath.Dir(repo.Path), "handoff-wt")
 	f.git("worktree", "add", "-b", "feat/two", other, "main")

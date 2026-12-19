@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 )
 
@@ -306,7 +307,7 @@ func TestCoordinatorSupervisorPathConflictDoesNotTripBreaker(t *testing.T) {
 	// Occupy pkg/a.go with an active work_run on task 1.
 	holderTask := f.createApprovedTask(t, "P1 · active holder", []string{"pkg/a.go"})
 	repo := f.app.repos[f.app.project]
-	holdWT, holdBranch, holdSHA, err := createCoordinatorWorktree(t.Context(), repo, "VRN-1", "R1", "hold", repo.Branch)
+	holdWT, holdBranch, holdSHA, err := coordinatorWorktrees().Create(t.Context(), repo, "VRN-1", "R1", "hold", repo.Branch)
 	if err != nil {
 		t.Fatalf("create holder worktree: %v", err)
 	}
@@ -326,7 +327,7 @@ func TestCoordinatorSupervisorPathConflictDoesNotTripBreaker(t *testing.T) {
 		if err == nil {
 			t.Fatalf("attempt %d: expected path conflict error, got nil", attempt)
 		}
-		if !isStartWorkRunPathConflict(err) {
+		if !coord.IsStartWorkRunPathConflict(err) {
 			t.Fatalf("attempt %d: expected path conflict classification for %q", attempt, err.Error())
 		}
 	}
@@ -348,7 +349,7 @@ func TestCoordinatorSupervisorPathConflictDoesNotTripBreaker(t *testing.T) {
 		errors.New("Git не подтвердил рабочую ветку и каталог проекта"),
 		errors.New("Нет полномочий на запуск этой задачи"),
 	} {
-		if isStartWorkRunPathConflict(nonConflict) {
+		if coord.IsStartWorkRunPathConflict(nonConflict) {
 			t.Fatalf("unexpectedly classified %q as path conflict", nonConflict)
 		}
 	}

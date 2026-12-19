@@ -14,7 +14,7 @@ import (
 )
 
 func TestHookBindingEndpoint(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 
 	taskID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Hook Binding"}, 200)
@@ -125,7 +125,7 @@ func TestHookBindingEndpoint(t *testing.T) {
 	}
 }
 
-func assertAgentGetsTaintedRunBinding(t *testing.T, repo gitcheck.Repository, taskKey string, runID int64, doGet func(rawQuery string, configure func(*http.Request)) *httptest.ResponseRecorder, f *mergeFixture, taskID string, head string) {
+func assertAgentGetsTaintedRunBinding(t *testing.T, repo gitcheck.Repository, taskKey string, runID int64, doGet func(rawQuery string, configure func(*http.Request)) *httptest.ResponseRecorder, f *projectFixture, taskID string, head string) {
 	t.Helper()
 	subDir := filepath.Join(repo.Path, "internal", "desk")
 	if err := os.MkdirAll(subDir, 0o755); err != nil {

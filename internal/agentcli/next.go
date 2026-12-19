@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"vernier/internal/agentcli/workflow"
 )
 
 // next projects the current task. It never advances a phase or claims a checkout.
@@ -257,7 +259,7 @@ func workingCopyChanges(ctx context.Context, s state, t task) (object, []string,
 	if err != nil {
 		return nil, nil, err
 	}
-	return inspectCheckoutChanges(ctx, repo.Path, cwd)
+	return workflow.InspectCheckoutChanges(ctx, repo.Path, cwd)
 }
 
 func (c client) thread(s state, id int64) (object, error) {

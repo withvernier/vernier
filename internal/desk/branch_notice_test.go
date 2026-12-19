@@ -7,7 +7,7 @@ import (
 )
 
 func TestBranchNoticeGroupsRechecksAndIgnoresStalePairs(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	r := f.app.repos[f.app.project]
 	ctx := t.Context()
 	c := f.candidateStart(t, "report", "report.txt")

@@ -12,27 +12,28 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
 	"vernier/internal/rag"
 )
 
 // StateSnapshot is the typed response returned by GET /api/state.
 type StateSnapshot struct {
-	Projects       []projectEntry                 `json:"projects,omitempty"`
-	ProjectID      string                         `json:"projectId,omitempty"`
-	RepositoryID   string                         `json:"repositoryId,omitempty"`
-	BaseBranch     string                         `json:"base_branch,omitempty"`
-	ActiveBranch   string                         `json:"active_branch,omitempty"`
-	CheckoutBranch string                         `json:"checkout_branch,omitempty"`
-	CheckoutDirty  bool                           `json:"checkout_dirty,omitempty"`
-	Merges         []gitcheck.Integration         `json:"merges"`
-	Unblocks       map[string]DecisionUnblocks    `json:"unblocks"`
-	Risks          map[string]RiskProfile         `json:"risks,omitempty"`
-	Project        string                         `json:"project"`
-	Data           json.RawMessage                `json:"data"`
-	Repos          map[string]gitcheck.Repository `json:"repos"`
-	Scope          string                         `json:"scope"`
-	MergeOrigin    string                         `json:"mergeOrigin,omitempty"`
+	Projects       []projectEntry                      `json:"projects,omitempty"`
+	ProjectID      string                              `json:"projectId,omitempty"`
+	RepositoryID   string                              `json:"repositoryId,omitempty"`
+	BaseBranch     string                              `json:"base_branch,omitempty"`
+	ActiveBranch   string                              `json:"active_branch,omitempty"`
+	CheckoutBranch string                              `json:"checkout_branch,omitempty"`
+	CheckoutDirty  bool                                `json:"checkout_dirty,omitempty"`
+	Merges         []gitcheck.Integration              `json:"merges"`
+	Unblocks       map[string]DecisionUnblocks         `json:"unblocks"`
+	Risks          map[string]reviewpolicy.RiskProfile `json:"risks,omitempty"`
+	Project        string                              `json:"project"`
+	Data           json.RawMessage                     `json:"data"`
+	Repos          map[string]gitcheck.Repository      `json:"repos"`
+	Scope          string                              `json:"scope"`
+	MergeOrigin    string                              `json:"mergeOrigin,omitempty"`
 }
 
 type revisionOutput struct {
@@ -78,22 +79,12 @@ type searchOutput struct {
 }
 
 // UniversalSearchRequest is the payload for POST /api/search/universal.
-type UniversalSearchRequest struct {
-	PreferredPaths []string `json:"preferred_paths,omitempty" maxItems:"16" doc:"Project-relative paths to validate and prioritize in empty code searches"`
-	Query          string   `json:"query" required:"false" doc:"Free-text search query across the whole project"`
-	Scope          string   `json:"scope,omitempty" doc:"Use code for file names and contents, or recently changed files when the query is empty"`
-	Limit          int      `json:"limit,omitempty" doc:"Maximum number of unified results (default 20, max 50)"`
-}
+type UniversalSearchRequest = knowledge.UniversalSearchRequest
 
 type UniversalSearchHit = knowledge.UniversalSearchHit
 
 // UniversalSearchResponse is the typed envelope returned by POST /api/search/universal.
-type UniversalSearchResponse struct {
-	Query  string               `json:"query"`
-	Status string               `json:"status"`
-	Hits   []UniversalSearchHit `json:"hits"`
-	Total  int                  `json:"total"`
-}
+type UniversalSearchResponse = knowledge.UniversalSearchResponse
 
 type universalSearchInput struct {
 	Body UniversalSearchRequest
@@ -162,7 +153,7 @@ func (a *App) registerMailCoreAPI(api huma.API, host string) {
 			CheckoutDirty:  checkoutDirty,
 			Merges:         a.integrations(ctx, state),
 			Unblocks:       computeUnblocks(state),
-			Risks:          computeRisksWithPolicy(state, a.loadActivePolicy()),
+			Risks:          reviewpolicy.ComputeRisksWithPolicy(state, a.loadActivePolicy()),
 			Project:        a.project,
 			Data:           state,
 			Repos:          a.repos,

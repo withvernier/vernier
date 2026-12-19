@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"vernier/internal/agentcli/ops"
 )
 
 func TestInitNativeAgyHooksAndCodexFormat(t *testing.T) {
@@ -93,7 +95,7 @@ func TestInitNativeAgyHooksAndCodexFormat(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second runInit failed: %v", err)
 	}
-	for _, act := range res2["actions"].([]initAction) {
+	for _, act := range res2["actions"].([]ops.InitAction) {
 		if act.Action != "unchanged" {
 			t.Fatalf("expected unchanged on second runInit, got %+v", act)
 		}
@@ -184,7 +186,7 @@ func TestInitGitHooksInstallerIdempotentAndPreservesExisting(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(string(preCommitRaw), "echo user-pre-commit") ||
-		!strings.Contains(string(preCommitRaw), gitHookBeginMarker) ||
+		!strings.Contains(string(preCommitRaw), ops.GitHookBeginMarker) ||
 		!strings.Contains(string(preCommitRaw), "vrn hook --harness git --event pre_commit") {
 		t.Fatalf("unexpected merged pre-commit: %s", preCommitRaw)
 	}
@@ -207,20 +209,20 @@ func TestInitGitHooksInstallerIdempotentAndPreservesExisting(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second runInit --git-hooks failed: %v", err)
 	}
-	for _, act := range res2["actions"].([]initAction) {
+	for _, act := range res2["actions"].([]ops.InitAction) {
 		if act.Action != "unchanged" {
 			t.Fatalf("expected unchanged on second --git-hooks run, got %+v", act)
 		}
 	}
 
-	// Helper installGitHooks directly is also idempotent.
-	acts, err := installGitHooks(repo)
+	// Helper ops.InstallGitHooks directly is also idempotent.
+	acts, err := ops.InstallGitHooks(repo)
 	if err != nil {
-		t.Fatalf("installGitHooks failed: %v", err)
+		t.Fatalf("ops.InstallGitHooks failed: %v", err)
 	}
 	for _, a := range acts {
 		if a.Action != "unchanged" {
-			t.Fatalf("expected unchanged from installGitHooks, got %+v", a)
+			t.Fatalf("expected unchanged from ops.InstallGitHooks, got %+v", a)
 		}
 	}
 }
@@ -325,7 +327,7 @@ func TestInitCleansLegacyCtxNextAndDedupesCodexHooksWhilePreservingUserHooks(t *
 	if err != nil {
 		t.Fatalf("second runInit failed: %v", err)
 	}
-	for _, act := range res2["actions"].([]initAction) {
+	for _, act := range res2["actions"].([]ops.InitAction) {
 		if act.Action != "unchanged" {
 			t.Fatalf("expected unchanged on second runInit, got %+v", act)
 		}

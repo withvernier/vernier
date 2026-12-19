@@ -12,6 +12,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
+
+	"vernier/internal/desk/routes"
 )
 
 type demoFeatureResp struct {
@@ -28,7 +30,7 @@ type demoFeatureIDInput struct {
 
 func registerDemoFeatureForTest(t *testing.T) {
 	t.Helper()
-	t.Cleanup(resetRouteRegistryForTest())
+	t.Cleanup(defaultRouteRegistry.ResetForTest())
 
 	RegisterFeatureAPI("demo-feature", func(api huma.API, _ *App) {
 		huma.Register(api, huma.Operation{
@@ -416,7 +418,7 @@ func TestRouteRegistryDeterministicOrderAndPanics(t *testing.T) {
 	})
 
 	t.Run("package_helpers_panic_fail_closed", func(t *testing.T) {
-		t.Cleanup(resetRouteRegistryForTest())
+		t.Cleanup(defaultRouteRegistry.ResetForTest())
 		assertPanics := func(label string, fn func()) {
 			t.Helper()
 			defer func() {
@@ -458,7 +460,7 @@ func TestRouteRegistryDeterministicOrderAndPanics(t *testing.T) {
 			w.WriteHeader(http.StatusTeapot)
 		})
 		nextCalled := false
-		mw := featureMuxDispatchMiddleware(mux)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		mw := routes.DispatchMiddleware(mux)(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			nextCalled = true
 			w.WriteHeader(http.StatusOK)
 		}))

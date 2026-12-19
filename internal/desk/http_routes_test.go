@@ -9,6 +9,9 @@ import (
 	"strings"
 	"testing"
 	"testing/fstest"
+
+	"vernier/internal/gitcheck"
+	"vernier/internal/openspec"
 )
 
 func TestScalarRevisionAndProblemJSON(t *testing.T) {
@@ -192,9 +195,9 @@ func TestEmbeddedUIDistAndFallback(t *testing.T) {
 
 	t.Run("built_ui_dist", func(t *testing.T) {
 		builtFS := fstest.MapFS{
-			"ui/placeholder.txt":     {Data: []byte("placeholder")},
-			"ui/dist/index.html":     {Data: []byte("<!doctype html><title>Vernier</title>")},
-			"ui/dist/app.js":         {Data: []byte("console.log('desk');")},
+			"ui/placeholder.txt":      {Data: []byte("placeholder")},
+			"ui/dist/index.html":      {Data: []byte("<!doctype html><title>Vernier</title>")},
+			"ui/dist/app.js":          {Data: []byte("console.log('desk');")},
 			"ui/dist/assets/chunk.js": {Data: []byte("export const ok = 1;")},
 		}
 		sub, ok := embeddedUIFS(builtFS)
@@ -290,4 +293,79 @@ func TestServeUISPAFallbackAndMissingAssets(t *testing.T) {
 			t.Fatalf("GET /assets/chunk.js = HTTP %d body=%q", rec.Code, rec.Body.String())
 		}
 	})
+}
+
+func TestHTTPRegistryEndpoint(t *testing.T) {
+	for _, role := range []PrincipalRole{RoleAgent, RoleOperator} {
+		allowed, matched := defaultRouteRegistry.Authorize(role, http.MethodGet, httpRegistryPath)
+		if !matched || allowed != (role == RoleOperator) {
+			t.Fatalf("role %v: matched %t allowed %t", role, matched, allowed)
+		}
+	}
+	root := t.TempDir()
+	if err := os.WriteFile(root+"/api.ts", []byte("const app = Fastify(); app.get('/ready', ready)"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	a := &App{project: "demo", repos: map[string]gitcheck.Repository{"demo": {Path: root}}}
+	request := httptest.NewRequest(http.MethodGet, httpRegistryPath+"?dir=other", nil)
+	w := httptest.NewRecorder()
+	a.handleHTTPRegistry(w, request)
+	var reg openspec.HTTPRegistry
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &reg) != nil || len(reg.Routes) != 1 || reg.Routes[0].Path != "/ready" {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	a.project = "missing"
+	w = httptest.NewRecorder()
+	a.handleHTTPRegistry(w, request)
+	if w.Code != 404 {
+		t.Fatal(w.Code)
+	}
+}
+
+func TestLongRunningWriteRouteMatching(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		method string
+		path   string
+		want   bool
+	}{
+		{http.MethodPost, "/api/coordinator/chief/wake", true},
+		{http.MethodPost, "/api/coordinator/intake", true},
+		{http.MethodPost, "/api/coordinator/intake/enqueue", true},
+		{http.MethodPost, "/api/git/merge", true},
+		{http.MethodPost, "/api/git/merge-batch", true},
+		{http.MethodPost, "/api/coordinator/cards/42/decide", true},
+		{http.MethodPost, "/p/proj-1/api/git/merge", true},
+		{http.MethodPost, "/p/proj-1/api/git/merge-batch", true},
+		{http.MethodPost, "/p/proj-1/api/coordinator/cards/99/decide", true},
+		{http.MethodPost, "/p/proj-1/api/coordinator/chief/wake", true},
+		{http.MethodGet, "/api/git/merge", false},
+		{http.MethodGet, "/api/git/merge-batch", false},
+		{http.MethodGet, "/api/state", false},
+		{http.MethodPost, "/api/action", false},
+		{http.MethodPost, "/api/check-write", false},
+		{http.MethodPost, "/api/coordinator/cards//decide", false},
+		{http.MethodPost, "/api/coordinator/cards/1/extra/decide", false},
+		{http.MethodPost, "/p//api/git/merge", false},
+	}
+	for _, tc := range cases {
+		if got := isLongRunningWriteRoute(tc.method, tc.path); got != tc.want {
+			t.Errorf("isLongRunningWriteRoute(%q, %q) = %v, want %v", tc.method, tc.path, got, tc.want)
+		}
+	}
+}
+
+func TestLongRunningWriteRouteMiddlewarePassesThrough(t *testing.T) {
+	t.Parallel()
+	called := false
+	h := longRunningWriteDeadlineMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		called = true
+		w.WriteHeader(http.StatusOK)
+	}))
+	req := httptest.NewRequest(http.MethodPost, "/api/git/merge", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if !called || rec.Code != http.StatusOK {
+		t.Fatalf("middleware failed: called=%v code=%d", called, rec.Code)
+	}
 }

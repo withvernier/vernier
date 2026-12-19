@@ -55,7 +55,7 @@ func (w work) claimComment(id int64) error {
 
 func (a *App) publishComment(ctx context.Context, id int64) string {
 	store := a.completionStore()
-	if existing, ok := store.getSpecFact("", id, ""); ok {
+	if existing, ok := store.GetSpecFact("", id, ""); ok {
 		switch existing.Status {
 		case SpecFactUnknown:
 			// Never auto-retry once an earlier attempt produced an unknown outcome.
@@ -71,7 +71,7 @@ func (a *App) publishComment(ctx context.Context, id int64) string {
 			msg = err.Error()
 		}
 		ts := time.Now().UTC()
-		store.recordSpecFact("", id, "", SpecPublicationFact{
+		store.RecordSpecFact("", id, "", SpecPublicationFact{
 			Status:       SpecFactUnknown,
 			RequestID:    id,
 			CanAutoRetry: false,
@@ -88,7 +88,7 @@ func (a *App) publishComment(ctx context.Context, id int64) string {
 		return recordUnknown(err)
 	}
 	// Mark unknown before external side effect so concurrent or automatic retries are blocked.
-	store.recordSpecFact("", id, "", SpecPublicationFact{
+	store.RecordSpecFact("", id, "", SpecPublicationFact{
 		Status:       SpecFactUnknown,
 		RequestID:    id,
 		CanAutoRetry: false,
@@ -117,7 +117,7 @@ func (a *App) publishComment(ctx context.Context, id int64) string {
 		return recordUnknown(err)
 	}
 	sentAt := time.Now().UTC()
-	store.recordSpecFact("", id, "", SpecPublicationFact{
+	store.RecordSpecFact("", id, "", SpecPublicationFact{
 		Status:       SpecFactPublished,
 		RequestID:    id,
 		CommentID:    key,
@@ -141,7 +141,7 @@ func (a *App) PublishSpecRevision(ctx context.Context, target SpecPublicationTar
 	target.ReviewedSHA = strings.TrimSpace(target.ReviewedSHA)
 
 	store := a.completionStore()
-	if existing, ok := store.getSpecFact(target.TaskKey, target.RequestID, target.ReviewedSHA); ok {
+	if existing, ok := store.GetSpecFact(target.TaskKey, target.RequestID, target.ReviewedSHA); ok {
 		if existing.Status == SpecFactUnknown {
 			return existing, ErrPublicationOutcomeUnknown
 		}
@@ -160,7 +160,7 @@ func (a *App) PublishSpecRevision(ctx context.Context, target SpecPublicationTar
 		CanAutoRetry: false,
 		UpdatedAt:    &claimedAt,
 	})
-	store.recordSpecFact(target.TaskKey, target.RequestID, target.ReviewedSHA, unknownFact)
+	store.RecordSpecFact(target.TaskKey, target.RequestID, target.ReviewedSHA, unknownFact)
 
 	publishedSHA, err := publish(ctx, target)
 	publishedSHA = strings.TrimSpace(publishedSHA)
@@ -172,7 +172,7 @@ func (a *App) PublishSpecRevision(ctx context.Context, target SpecPublicationTar
 		unknownFact.LastError = err.Error()
 		unknownFact.UpdatedAt = &failedAt
 		unknownFact = NormalizeSpecPublicationFact(unknownFact)
-		store.recordSpecFact(target.TaskKey, target.RequestID, target.ReviewedSHA, unknownFact)
+		store.RecordSpecFact(target.TaskKey, target.RequestID, target.ReviewedSHA, unknownFact)
 		return unknownFact, err
 	}
 
@@ -187,7 +187,7 @@ func (a *App) PublishSpecRevision(ctx context.Context, target SpecPublicationTar
 		CanAutoRetry: false,
 		UpdatedAt:    &doneAt,
 	})
-	store.recordSpecFact(target.TaskKey, target.RequestID, target.ReviewedSHA, publishedFact)
+	store.RecordSpecFact(target.TaskKey, target.RequestID, target.ReviewedSHA, publishedFact)
 	return publishedFact, nil
 }
 
@@ -205,7 +205,7 @@ func (a *App) ResolveUnknownPublication(taskKey string, requestID int64, reviewe
 		CanAutoRetry: false,
 		UpdatedAt:    &now,
 	})
-	a.completionStore().recordSpecFact(taskKey, requestID, reviewedSHA, fact)
+	a.completionStore().RecordSpecFact(taskKey, requestID, reviewedSHA, fact)
 	return fact
 }
 
@@ -240,7 +240,7 @@ func deriveSpecFact(store *completionFactsStore, task completionFactsTaskRow, ta
 	} else if lookupReqID == 0 {
 		lookupReqID = specPlanID
 	}
-	stored, hasStored := store.getSpecFact(taskKey, lookupReqID, reviewedSHA)
+	stored, hasStored := store.GetSpecFact(taskKey, lookupReqID, reviewedSHA)
 	if pubStatus == "unknown" || (hasStored && stored.Status == SpecFactUnknown) {
 		fact := stored
 		fact.Status = SpecFactUnknown

@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,36 +17,12 @@ import (
 )
 
 type mergeFixture struct {
-	client
-	app *App
-	git func(...string) string
+	*projectFixture
 }
 
 func newMergeFixture(t *testing.T) *mergeFixture {
 	t.Helper()
-	t.Setenv("VRN_OV_HUB_REPO", "")
-	a := featureProject(t, "")
-	t.Cleanup(func() {
-		a.StopCoordinatorChief()
-		a.StopCoordinatorIntake()
-		a.StopCoordinator()
-	})
-	root := a.repos[a.project].Path
-	git := func(args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", root, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null"}, args...)...)
-		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
-		raw, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v: %s", args, err, raw)
-		}
-		return strings.TrimSpace(string(raw))
-	}
-	git("commit", "--allow-empty", "-m", "test: baseline")
-	git("switch", "-c", "feat/one")
-	f := &mergeFixture{client{handler: a.Handler(testHost)}, a, git}
-	f.read(t)
-	return f
+	return &mergeFixture{newProjectFixture(t)}
 }
 
 func (f *mergeFixture) accept(t *testing.T, title string) string {
@@ -512,14 +487,14 @@ func TestMergeFastForwardRunsL4MergeChecksAndVerifiesTreeSHA(t *testing.T) {
 			}},
 		}}
 	}
-	if _, ok := part.verificationKey(makeHist(""), "repo", "S", treeA); ok {
+	if _, ok := part.VerificationKey(makeHist(""), "repo", "S", treeA); ok {
 		t.Fatal("expected empty TreeSHA to be rejected by verificationKey")
 	}
-	if _, ok := part.verificationKey(makeHist(treeB), "repo", "S", treeA); ok {
+	if _, ok := part.VerificationKey(makeHist(treeB), "repo", "S", treeA); ok {
 		t.Fatal("expected mismatched TreeSHA to be rejected by verificationKey")
 	}
-	kA, okA := part.verificationKey(makeHist(treeA), "repo", "S", treeA)
-	kB, okB := part.verificationKey(makeHist(treeB), "repo", "S", treeB)
+	kA, okA := part.VerificationKey(makeHist(treeA), "repo", "S", treeA)
+	kB, okB := part.VerificationKey(makeHist(treeB), "repo", "S", treeB)
 	if !okA || !okB || kA == kB || !strings.Contains(kA, treeA) {
 		t.Fatalf("verificationKey did not bind TreeSHA: kA=%q (%v) kB=%q (%v)", kA, okA, kB, okB)
 	}

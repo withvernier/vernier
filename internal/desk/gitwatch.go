@@ -3,7 +3,9 @@ package desk
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -139,7 +141,7 @@ func (a *App) observeGitRepo(ctx context.Context, repo gitcheck.Repository) erro
 		now := time.Now().UTC()
 		store := a.completionStore()
 		for i, sha := range reviewed {
-			store.recordCodeFact("", BuildCodeCompletionFact(sha, repo.Branch, heads[i], true, &now))
+			store.RecordCodeFact("", BuildCodeCompletionFact(sha, repo.Branch, heads[i], true, &now))
 		}
 		if nextRev > 0 {
 			a.publishEvent(StreamEvent{Rev: nextRev, Kind: "git"})
@@ -320,28 +322,28 @@ func (a *App) observeSearchIndexRepo(ctx context.Context, repo gitcheck.Reposito
 	store := a.completionStore()
 	targetSHA, err := repo.Head(ctx, repo.Branch)
 	if err != nil {
-		store.recordSearchFact(repo.Key, repo.Branch, "", "", err, true, now)
+		store.RecordSearchFact(repo.Key, repo.Branch, "", "", err, true, now)
 		return err
 	}
 	if targetSHA == "" {
-		store.recordSearchFact(repo.Key, repo.Branch, "", "", nil, true, now)
+		store.RecordSearchFact(repo.Key, repo.Branch, "", "", nil, true, now)
 		return nil
 	}
 	if a.db == nil {
-		store.recordSearchFact(repo.Key, repo.Branch, targetSHA, "", nil, true, now)
+		store.RecordSearchFact(repo.Key, repo.Branch, targetSHA, "", nil, true, now)
 		return nil
 	}
-	exists, err := a.hasIndexedChunksForBranch(ctx, repo.Key, repo.Branch, targetSHA)
+	exists, err := a.hybridIndex().HasIndexedChunks(ctx, repo.Key, repo.Branch, targetSHA)
 	if err != nil {
-		store.recordSearchFact(repo.Key, repo.Branch, targetSHA, "", err, true, now)
+		store.RecordSearchFact(repo.Key, repo.Branch, targetSHA, "", err, true, now)
 		return err
 	}
 	if exists {
-		store.recordSearchFact(repo.Key, repo.Branch, targetSHA, targetSHA, nil, false, now)
+		store.RecordSearchFact(repo.Key, repo.Branch, targetSHA, targetSHA, nil, false, now)
 		return nil
 	}
-	prevSHA := a.verifiedIndexedSHA(ctx, repo.Key, repo.Branch, store.prevIndexedSHA(repo.Key, repo.Branch))
-	store.recordSearchFact(repo.Key, repo.Branch, targetSHA, prevSHA, nil, false, now)
+	prevSHA := a.verifiedIndexedSHA(ctx, repo.Key, repo.Branch, store.PrevIndexedSHA(repo.Key, repo.Branch))
+	store.RecordSearchFact(repo.Key, repo.Branch, targetSHA, prevSHA, nil, false, now)
 	return nil
 }
 
@@ -350,7 +352,7 @@ func (a *App) verifiedIndexedSHA(ctx context.Context, repoKey, branch, candidate
 	if candidateSHA == "" || a.db == nil {
 		return candidateSHA
 	}
-	exists, err := a.hasIndexedChunksForBranch(ctx, repoKey, branch, candidateSHA)
+	exists, err := a.hybridIndex().HasIndexedChunks(ctx, repoKey, branch, candidateSHA)
 	if err != nil {
 		return candidateSHA
 	}
@@ -375,22 +377,22 @@ func (a *App) reindexSearchWith(ctx context.Context, syncFn searchIndexSyncFunc)
 	store := a.completionStore()
 	targetSHA, err := repo.Head(ctx, repo.Branch)
 	if err != nil {
-		return store.recordSearchFact(repo.Key, repo.Branch, "", "", err, true, now), err
+		return store.RecordSearchFact(repo.Key, repo.Branch, "", "", err, true, now), err
 	}
 	if targetSHA == "" {
 		err = errors.New("не удалось определить целевой SHA для индексации")
-		return store.recordSearchFact(repo.Key, repo.Branch, "", "", err, true, now), err
+		return store.RecordSearchFact(repo.Key, repo.Branch, "", "", err, true, now), err
 	}
 	indexed, _, syncErr := syncFn(ctx, repo, targetSHA, a.defaultFallbackScope())
 	if syncErr != nil {
-		prevSHA := a.verifiedIndexedSHA(ctx, repo.Key, repo.Branch, store.prevIndexedSHA(repo.Key, repo.Branch))
-		return store.recordSearchFact(repo.Key, repo.Branch, targetSHA, prevSHA, syncErr, false, now), syncErr
+		prevSHA := a.verifiedIndexedSHA(ctx, repo.Key, repo.Branch, store.PrevIndexedSHA(repo.Key, repo.Branch))
+		return store.RecordSearchFact(repo.Key, repo.Branch, targetSHA, prevSHA, syncErr, false, now), syncErr
 	}
 	if indexed {
-		return store.recordSearchFact(repo.Key, repo.Branch, targetSHA, targetSHA, nil, false, now), nil
+		return store.RecordSearchFact(repo.Key, repo.Branch, targetSHA, targetSHA, nil, false, now), nil
 	}
-	prevSHA := a.verifiedIndexedSHA(ctx, repo.Key, repo.Branch, store.prevIndexedSHA(repo.Key, repo.Branch))
-	return store.recordSearchFact(repo.Key, repo.Branch, targetSHA, prevSHA, nil, false, now), nil
+	prevSHA := a.verifiedIndexedSHA(ctx, repo.Key, repo.Branch, store.PrevIndexedSHA(repo.Key, repo.Branch))
+	return store.RecordSearchFact(repo.Key, repo.Branch, targetSHA, prevSHA, nil, false, now), nil
 }
 
 // SearchIndexFact returns the current search index freshness fact for the active repository.
@@ -406,7 +408,7 @@ func (a *App) resolveSearchFactForRepo(ctx context.Context, repoKey, branch stri
 	store := a.completionStore()
 	repo, ok := a.repos[repoKey]
 	if !ok {
-		if stored, hasStored := store.getSearchFact(repoKey, branch); hasStored {
+		if stored, hasStored := store.GetSearchFact(repoKey, branch); hasStored {
 			return stored
 		}
 		return ComputeSearchIndexFact(repoKey, branch, "", "", nil, nil)
@@ -418,19 +420,19 @@ func (a *App) resolveSearchFactForRepo(ctx context.Context, repoKey, branch stri
 			branch = repo.Branch
 		}
 	}
-	stored, hasStored := store.getSearchFact(repoKey, branch)
+	stored, hasStored := store.GetSearchFact(repoKey, branch)
 	now := time.Now().UTC()
 	targetSHA, headErr := repo.Head(ctx, branch)
 	if headErr != nil {
 		return ComputeSearchIndexFact(repoKey, branch, stored.TargetSHA, stored.IndexedSHA, headErr, &now)
 	}
 	if a.db != nil && targetSHA != "" {
-		exists, err := a.hasIndexedChunksForBranch(ctx, repoKey, branch, targetSHA)
+		exists, err := a.hybridIndex().HasIndexedChunks(ctx, repoKey, branch, targetSHA)
 		if err != nil {
 			return ComputeSearchIndexFact(repoKey, branch, targetSHA, stored.IndexedSHA, err, &now)
 		}
 		if exists {
-			return store.recordSearchFact(repoKey, branch, targetSHA, targetSHA, nil, false, now)
+			return store.RecordSearchFact(repoKey, branch, targetSHA, targetSHA, nil, false, now)
 		}
 		prevSHA := ""
 		if hasStored && stored.IndexedSHA != "" && stored.IndexedSHA != targetSHA {
@@ -447,4 +449,106 @@ func (a *App) resolveSearchFactForRepo(ctx context.Context, repoKey, branch stri
 		prevErr = errors.New(stored.LastError)
 	}
 	return ComputeSearchIndexFact(repoKey, branch, targetSHA, stored.IndexedSHA, prevErr, &now)
+}
+
+type watchedBranch struct{ Task, Branch string }
+type branchPair struct{ targetBranch, target, tip string }
+
+// Cache only successful checks of live pairs. Persistent deduplication lives in message.
+func (a *App) checkBranches(ctx context.Context, seen map[watchedBranch]branchPair) error {
+	repos := a.watchedRepos(ctx, true)
+	if len(repos) == 0 {
+		clear(seen)
+		return nil
+	}
+	live := make(map[watchedBranch]branchPair)
+	for _, r := range repos {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		rows, err := dbgen.New(a.db).BranchNoticeListWatched(ctx, dbgen.BranchNoticeListWatchedParams{
+			Repo:   r.Key,
+			Branch: r.Branch,
+		})
+		if err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			continue
+		}
+		target, err := r.Head(ctx, r.Branch)
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			b := watchedBranch{Task: row.Task, Branch: row.Branch}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			tip, err := r.Head(ctx, b.Branch)
+			if err != nil {
+				continue
+			}
+			pair := branchPair{targetBranch: r.Branch, target: target, tip: tip}
+			if seen[b] != pair {
+				d := r.CheckDivergence(ctx, target, b.Branch, tip)
+				if d.Status == gitcheck.DivergenceUnverified {
+					continue
+				}
+				if d.Status == gitcheck.DivergenceConflict {
+					if err := a.recordConflictForRepo(ctx, r, b, d); err != nil {
+						return err
+					}
+				}
+			}
+			live[b] = pair
+		}
+	}
+	clear(seen)
+	maps.Copy(seen, live)
+	return nil
+}
+
+func (a *App) recordConflict(ctx context.Context, b watchedBranch, d gitcheck.Divergence) error {
+	r, ok := a.repoForBranch(a.project, d.Target)
+	if !ok {
+		return nil
+	}
+	return a.recordConflictForRepo(ctx, r, b, d)
+}
+
+func (a *App) recordConflictForRepo(ctx context.Context, r gitcheck.Repository, b watchedBranch, d gitcheck.Divergence) error {
+	if d.Status != gitcheck.DivergenceConflict || b.Branch != d.Branch || !r.StillCurrent(ctx, d) {
+		return nil
+	}
+	const account = "git-conflict"
+	key := b.Task + "/" + d.TargetSHA + "/" + d.BranchSHA
+	return pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
+		q := dbgen.New(tx)
+		w := work{ctx, tx, a}
+		if _, err := q.LockDeskRevForUpdate(ctx); err != nil {
+			return err
+		}
+		state, err := q.BranchNoticeCheckConflictState(ctx, dbgen.BranchNoticeCheckConflictStateParams{
+			Repo:       r.Key,
+			Branch:     r.Branch,
+			TaskID:     b.Task,
+			WorkBranch: b.Branch,
+			Account:    account,
+			ExternalID: key,
+		})
+		if err != nil || !state.Active || state.Exists {
+			return err
+		}
+		if !r.StillCurrent(ctx, d) {
+			return nil
+		}
+		msg := Command{Task: b.Task, ID: state.Root, Sender: "Git", Title: "Конфликты с целевой веткой",
+			Body: fmt.Sprintf("Ветка %s (%.7s) конфликтует с %s (%.7s). Проверьте файлы до сдачи или слияния.\n\n%s", d.Branch, d.BranchSHA, d.Target, d.TargetSHA, formatOverlapPaths(d.Conflicts))}
+		if _, _, err = w.receiveID(msg, account, key); err != nil {
+			return err
+		}
+		_, err = q.BumpDeskRev(ctx)
+		return err
+	})
 }

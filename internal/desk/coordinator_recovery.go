@@ -142,7 +142,7 @@ func (c *deskCoordinator) isAutoResumeBlocked(
 	if dsup, ok := sup.(*DeskCoordinatorSupervisor); ok && dsup != nil && dsup.IsBreakerOpen() {
 		return true
 	}
-	return hasActiveTaintFailClosed(ctx, q)
+	return coord.HasActiveTaintFailClosed(ctx, q)
 }
 
 func (c *deskCoordinator) isPartTaintedForAutoResume(ctx context.Context, q *dbgen.Queries, prev dbgen.CoordinatorDispatch) bool {
@@ -150,7 +150,7 @@ func (c *deskCoordinator) isPartTaintedForAutoResume(ctx context.Context, q *dbg
 	if err != nil || strings.TrimSpace(taskID) == "" {
 		return true
 	}
-	if hasActiveTaskTaintFailClosed(ctx, q, taskID) {
+	if coord.HasActiveTaskTaintFailClosed(ctx, q, taskID) {
 		return true
 	}
 	endedRow, err := q.RunGetLatestEndedTaint(ctx, dbgen.RunGetLatestEndedTaintParams{
@@ -173,7 +173,7 @@ func isAutoResumeCandidateValid(prev dbgen.CoordinatorDispatch, part schedule.Pa
 	if prev.PlanVersion != part.Plan || strings.TrimSpace(prev.ProviderSessionID) == "" {
 		return false
 	}
-	return hasLiveResumeWorktree(prev.WorktreePath, prev.Branch)
+	return coord.HasLiveResumeWorktree(prev.WorktreePath, prev.Branch)
 }
 
 func (c *deskCoordinator) claimAndInsertAutoResume(
@@ -182,7 +182,7 @@ func (c *deskCoordinator) claimAndInsertAutoResume(
 	var created dbgen.CoordinatorDispatch
 	err := pgx.BeginFunc(ctx, c.app.db, func(tx pgx.Tx) error {
 		qTx := dbgen.New(tx)
-		holder := buildCoordinatorHolder(resolvedID, prev.TaskKey, prev.PartKey)
+		holder := coord.Holder(resolvedID, prev.TaskKey, prev.PartKey)
 		candidate, checkErr := c.checkRecoveryClaim(ctx, tx, qTx, prev, holder, rev)
 		if checkErr != nil {
 			return checkErr
@@ -253,7 +253,7 @@ func (c *deskCoordinator) launchAutoResume(
 	}
 	// Auto-resume continues work already paid before restart: never double-increment wave_used.
 	*runningCount++
-	if !c.resumeViaSupervisor(ctx, q, sup, created, prev, profile, "") {
+	if !c.dispatcher().ResumeViaSupervisor(ctx, q, sup, created, prev, profile, "") {
 		*runningCount--
 	}
 	return true, settings.WaveUsed, nil
@@ -339,7 +339,7 @@ func (c *deskCoordinator) autoResumeInterruptedDispatches(ctx context.Context) {
 		if refusal != "" {
 			continue
 		}
-		blocked, blockErr := c.isPartBlockedForPlan(rCtx, q, part)
+		blocked, blockErr := c.dispatcher().PartBlockedForPlan(rCtx, q, part)
 		if blockErr != nil || blocked {
 			continue
 		}
@@ -561,4 +561,17 @@ func (c *deskCoordinator) reconcileOrphanedIntakeJobs(ctx context.Context) {
 		defer c.wg.Done()
 		c.app.intakeEngine().drainQueuedJobs(ctx)
 	}()
+}
+
+func (c *deskCoordinator) reconcileOrphanedDispatches(ctx context.Context) {
+	if c.app.db == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, coordinatorRefreshWindow)
+	defer cancel()
+	coord.ReconcileOrphans(ctx, dbgen.New(c.app.db), c.resolveSupervisor, terminateOrphanDispatchProcessGroup, func(ctx context.Context, row dbgen.CoordinatorDispatch) {
+		if taskID, err := (&DeskCoordinatorSupervisor{app: c.app}).resolveDispatchTaskID(ctx, mapDispatchRow(row)); err == nil {
+			c.app.stopRunnerWorkRunBestEffort(taskID, row.WorkRunID, row.Holder)
+		}
+	})
 }

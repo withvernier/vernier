@@ -254,7 +254,7 @@ func lookupRecoveryTaskKey(t *testing.T, ctx context.Context, app *App, taskID s
 func mustCreateTestWorktree(t *testing.T, app *App, taskKey string) (wt, branch, head string) {
 	t.Helper()
 	var err error
-	if wt, branch, head, err = createCoordinatorWorktree(t.Context(), app.repos[app.project], taskKey, "R1", "agy", "main"); err != nil {
+	if wt, branch, head, err = coordinatorWorktrees().Create(t.Context(), app.repos[app.project], taskKey, "R1", "agy", "main"); err != nil {
 		t.Fatalf("create worktree %s: %v", taskKey, err)
 	}
 	return wt, branch, head

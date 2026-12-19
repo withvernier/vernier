@@ -39,7 +39,7 @@ func claimTestDoJSON(t *testing.T, h http.Handler, method, path, bearer, actor s
 }
 
 func TestClaimsDeletedGitFileMarksStaleInput(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	h := f.handler
 	opToken := f.app.OperatorToken()
@@ -128,7 +128,7 @@ func TestClaimsDeletedGitFileMarksStaleInput(t *testing.T) {
 }
 
 func TestClaimsCriterionDraftDoesNotVerifyUnverifiedClaim(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	h := f.handler
 	opToken := f.app.OperatorToken()
 
@@ -176,7 +176,7 @@ func TestClaimsCriterionDraftDoesNotVerifyUnverifiedClaim(t *testing.T) {
 }
 
 func TestClaimsUntrustedEvidenceCannotVerifyClaim(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	h := f.handler
 	opToken := f.app.OperatorToken()
 
@@ -222,7 +222,7 @@ func TestClaimsUntrustedEvidenceCannotVerifyClaim(t *testing.T) {
 }
 
 func TestClaimsBatchedGitSnapshotMultipleClaims(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	h := f.handler
 	opToken := f.app.OperatorToken()

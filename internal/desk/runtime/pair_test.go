@@ -6,8 +6,10 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
 	"vernier/internal/gitcheck"
 )
 
@@ -70,5 +72,35 @@ func TestPreparePairStartValidation(t *testing.T) {
 	denied := errors.New("secret")
 	if _, err := PreparePairStart(ctx, base, "main", resolve, func(context.Context, ...string) error { return denied }, holder); !errors.Is(err, denied) {
 		t.Fatalf("secret validation: %v", err)
+	}
+}
+
+func TestPairScopeDirectoryAndExactFile(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Mkdir(filepath.Join(root, "desk"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "file"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := pairScope(root, []string{"desk", "desk/", "file", "future", "new/"})
+	if err != nil || !slices.Equal(got, []string{"desk/", "file", "future", "new/"}) {
+		t.Fatalf("scope %q: %v", got, err)
+	}
+	if err := gitcheck.CheckWritePaths(root, got, []string{"desk/sub/code.go", "file", "future", "new/code.go"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"desk2/code.go", "future/sub.go", "file/other"} {
+		if gitcheck.CheckWritePaths(root, got, []string{name}) == nil {
+			t.Fatalf("scope widened to %q", name)
+		}
+	}
+	if err := os.Symlink("desk", filepath.Join(root, "alias")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"alias", "alias/", "alias/sub", "file/"} {
+		if _, err := pairScope(root, []string{name}); err == nil {
+			t.Fatalf("accepted %q", name)
+		}
 	}
 }

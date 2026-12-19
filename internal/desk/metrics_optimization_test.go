@@ -431,11 +431,11 @@ func TestOptimizationMetricsReturnCodesAndStageLatencies(t *testing.T) {
 	seedTask("55555555-5555-5555-5555-555555555505", "T5", "sha5", 90*time.Second, 100*time.Second, 45*time.Second, 0, "Проверка изменила файлы [l4_dirty_eval: dirty_files=a.go]")
 	seedTask("55555555-5555-5555-5555-555555555506", "T6", "sha6", 110*time.Second, 120*time.Second, 55*time.Second, 0, "Уточнить обработку ошибок")
 
-	day, err := app.buildDaySummary(ctx)
+	day, err := app.metrics().DaySummary(ctx)
 	if err != nil {
 		t.Fatalf("buildDaySummary: %v", err)
 	}
-	opt, err := app.buildOptimizationMetrics(ctx, "7d")
+	opt, err := app.metrics().Optimization(ctx, "7d")
 	if err != nil {
 		t.Fatalf("buildOptimizationMetrics: %v", err)
 	}

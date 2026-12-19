@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 )
 
@@ -106,7 +107,7 @@ func TestCoordinatorJournalCRUDMirrorPinAndAuthBoundaries(t *testing.T) {
 	}
 
 	// Verify local Markdown mirror exists outside Git repo with 0600 permissions.
-	mirrorPath := filepath.Join(journalRoot, safeJournalProjectSlug(f.app.chiefEngine().projectKey()), today+".md")
+	mirrorPath := filepath.Join(journalRoot, coord.SafeJournalProjectSlug(f.app.chiefEngine().projectKey()), today+".md")
 	info, err := os.Stat(mirrorPath)
 	if err != nil {
 		t.Fatalf("expected mirror file %s: %v", mirrorPath, err)
@@ -231,13 +232,13 @@ func TestCoordinatorJournalChiefTurnNoteAndPacketInjection(t *testing.T) {
 	taskKey := seedJournalTaskKey(t, f)
 
 	eng := f.app.chiefEngine()
-	if _, err := eng.createOperatorJournalNote(t.Context(), CoordinatorJournalNoteRequest{
+	if _, err := eng.journal().CreateOperatorNote(t.Context(), CoordinatorJournalNoteRequest{
 		Title: "Закреплённый урок", BodyMarkdown: fmt.Sprintf("Сверять %s перед запуском волны.", taskKey), Pinned: true,
 	}); err != nil {
 		t.Fatalf("seed pinned note: %v", err)
 	}
 	for i := 1; i <= 4; i++ {
-		if _, err := eng.createOperatorJournalNote(t.Context(), CoordinatorJournalNoteRequest{
+		if _, err := eng.journal().CreateOperatorNote(t.Context(), CoordinatorJournalNoteRequest{
 			Title: fmt.Sprintf("Запись #%d", i), BodyMarkdown: fmt.Sprintf("Хроника смены %d для %s.", i, taskKey), Pinned: false,
 		}); err != nil {
 			t.Fatalf("seed recent note %d: %v", i, err)
@@ -290,14 +291,14 @@ func TestCoordinatorJournalChiefTurnNoteAndPacketInjection(t *testing.T) {
 		t.Fatalf("expected <= %d recent non-pinned entries in packet, got %d", coordinator.MaxChiefJournalRecentEntries, nonPinned)
 	}
 
-	listed, err := eng.listJournalEntries(t.Context(), journalListFilter{Kind: coordinator.JournalKindNote, Limit: 10})
+	listed, err := eng.journal().List(t.Context(), coord.JournalListFilter{Kind: coordinator.JournalKindNote, Limit: 10})
 	if err != nil {
 		t.Fatalf("list note entries: %v", err)
 	}
 	if len(listed.Entries) != 1 || listed.Entries[0].Title != "Наблюдение Шефа" || listed.Entries[0].TurnID == nil {
 		t.Fatalf("expected persisted Chief journal_note with turn_id, got %+v", listed.Entries)
 	}
-	mirrorPath, _ := eng.journalMirrorPath(listed.Entries[0].EntryDate)
+	mirrorPath, _ := eng.journal().MirrorPath(listed.Entries[0].EntryDate)
 	mdBytes, err := os.ReadFile(mirrorPath)
 	if err != nil || !strings.Contains(string(mdBytes), "Наблюдение Шефа") {
 		t.Fatalf("expected Chief journal_note in mirror %s (err=%v):\n%s", mirrorPath, err, string(mdBytes))
@@ -371,7 +372,7 @@ func TestCoordinatorJournalDailyDigestUsesAgyFastAndCollectsPG17Facts(t *testing
 		t.Fatalf("expected breaker_trips=1 in facts_json, got %v", digest.FactsJSON["breaker_trips"])
 	}
 
-	mirrorPath, _ := f.app.chiefEngine().journalMirrorPath(today)
+	mirrorPath, _ := f.app.chiefEngine().journal().MirrorPath(today)
 	rawMD, err := os.ReadFile(mirrorPath)
 	if err != nil || !strings.Contains(string(rawMD), "Итог смены "+today) {
 		t.Fatalf("expected daily_digest in mirror %s (err=%v):\n%s", mirrorPath, err, string(rawMD))

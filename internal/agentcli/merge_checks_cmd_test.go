@@ -139,7 +139,7 @@ func TestPlanCommandExposesMergeCheckWarnings(t *testing.T) {
 		"agent", "-port", port,
 		"plan", "VRN-42", "-rev", "5",
 		"-row", "Implement feature",
-		"-path", "internal/desk/api_merge_checks.go",
+		"-path", "internal/desk/merge/api_checks.go",
 		"-check", "go test ./internal/desk",
 	}, strings.NewReader(""), &out)
 	if err != nil {

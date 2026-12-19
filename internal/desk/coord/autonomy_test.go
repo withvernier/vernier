@@ -2,7 +2,9 @@ package coord
 
 import (
 	"testing"
+
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 )
 
 func TestControlLevelsAndCalibration(t *testing.T) {
@@ -16,7 +18,7 @@ func TestControlLevelsAndCalibration(t *testing.T) {
 			t.Fatalf("%q: %q %v", raw, got, ok)
 		}
 	}
-	if stage, ok := NormalizeGateStage("l3"); !ok || stage != "A3" {
+	if stage, ok := deskkit.NormalizeGateStage("l3"); !ok || stage != "A3" {
 		t.Fatalf("stage %q %v", stage, ok)
 	}
 	down := ComputeAutonomyCalibration("a4", dbgen.AutonomyCalibrationCountsRow{DelegatedCount: 8, OverrideCount: 2})

@@ -11,6 +11,7 @@ import (
 	"sync"
 	"testing"
 
+	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
 )
 
@@ -49,13 +50,13 @@ func initCleanupRepo(t *testing.T) string {
 func testCleanupPin(t *testing.T, repo, source string) gitcheck.WorktreeEntry {
 	t.Helper()
 	sha := runTestGit(t, repo, "rev-parse", "refs/heads/"+source)
-	return captureCleanupPins(t.Context(), repo).forSource(source, sha, "")
+	return merge.CaptureCleanupPins(t.Context(), repo).ForSource(source, sha, "")
 }
 
 func cleanupMergedWorktree(ctx context.Context, repo, source, target string) (string, string, string) {
 	sha, _ := (gitcheck.Repository{Path: repo}).Head(ctx, source)
-	pin := captureCleanupPins(ctx, repo).forSource(source, sha, "")
-	return cleanupMergedWorktreesWithProtected(ctx, repo, source, target, nil, nil, pin)
+	pin := merge.CaptureCleanupPins(ctx, repo).ForSource(source, sha, "")
+	return merge.CleanupMergedWorktreesWithProtected(ctx, repo, source, target, nil, nil, pin)
 }
 
 func TestMergeCleanupUnitGuardsAndBehavior(t *testing.T) {
@@ -74,7 +75,7 @@ func TestMergeCleanupUnitGuardsAndBehavior(t *testing.T) {
 		if warn != "" {
 			t.Fatalf("unexpected cleanup warning: %q", warn)
 		}
-		if canonicalCleanupPath(cleanedWT) != canonicalCleanupPath(wt) {
+		if merge.CanonicalCleanupPath(cleanedWT) != merge.CanonicalCleanupPath(wt) {
 			t.Fatalf("cleanedWT=%q, want %q", cleanedWT, wt)
 		}
 		if cleanedBranch != "feat/clean" {
@@ -175,15 +176,10 @@ func TestMergeCleanupEndToEndL4(t *testing.T) {
 		repo := a.repos[a.project]
 		runTestGit(t, repo.Path, "commit", "--allow-empty", "-m", "test: baseline")
 
-		wtDir := filepath.Join(canonicalCleanupPath(t.TempDir()), "wt-r1")
+		wtDir := filepath.Join(merge.CanonicalCleanupPath(t.TempDir()), "wt-r1")
 		runTestGit(t, repo.Path, "worktree", "add", "-b", "feat/cleanup-ok", wtDir, "main")
 
-		f := &mergeFixture{
-			client: client{handler: a.Handler(testHost)},
-			app:    a,
-			git:    func(args ...string) string { return runTestGit(t, repo.Path, args...) },
-		}
-		f.read(t)
+		f := &mergeFixture{projectFixtureForApp(t, a)}
 
 		taskID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Cleanup ok"}, 200)
 		f.post(t, Command{Action: "plan", Task: taskID, Rows: []Criteria{{Text: "Cleanup ok"}}}, 200)
@@ -238,7 +234,7 @@ func TestMergeCleanupEndToEndL4(t *testing.T) {
 		if !resp.Merged || !resp.Verified {
 			t.Fatalf("expected merged+verified response, got %+v", resp)
 		}
-		if canonicalCleanupPath(resp.CleanedWorktree) != canonicalCleanupPath(wtDir) {
+		if merge.CanonicalCleanupPath(resp.CleanedWorktree) != merge.CanonicalCleanupPath(wtDir) {
 			t.Fatalf("cleaned_worktree=%q, want %q", resp.CleanedWorktree, wtDir)
 		}
 		if resp.CleanedBranch != "feat/cleanup-ok" || resp.CleanupWarning != "" {
@@ -263,15 +259,10 @@ func assertL4KeepsDirtyLinkedWorktree(t *testing.T) {
 		repo := a.repos[a.project]
 		runTestGit(t, repo.Path, "commit", "--allow-empty", "-m", "test: baseline")
 
-		wtDir := filepath.Join(canonicalCleanupPath(t.TempDir()), "wt-dirty-l4")
+		wtDir := filepath.Join(merge.CanonicalCleanupPath(t.TempDir()), "wt-dirty-l4")
 		runTestGit(t, repo.Path, "worktree", "add", "-b", "feat/cleanup-dirty", wtDir, "main")
 
-		f := &mergeFixture{
-			client: client{handler: a.Handler(testHost)},
-			app:    a,
-			git:    func(args ...string) string { return runTestGit(t, repo.Path, args...) },
-		}
-		f.read(t)
+		f := &mergeFixture{projectFixtureForApp(t, a)}
 
 		taskID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Cleanup dirty"}, 200)
 		f.post(t, Command{Action: "plan", Task: taskID, Rows: []Criteria{{Text: "Cleanup dirty"}}}, 200)
@@ -356,8 +347,8 @@ func TestIntegrationProofCacheMultiTreeAndSingleflight(t *testing.T) {
 	sha2 := commitFile("two.txt", "2\n")
 
 	suite := mergeSuite{
-		id:       "multi-tree-sf-" + t.Name(),
-		commands: []string{`sleep 0.05 && echo run >> "$VRN_TEST_RUN_LOG"`},
+		ID:       "multi-tree-sf-" + t.Name(),
+		Commands: []string{`sleep 0.05 && echo run >> "$VRN_TEST_RUN_LOG"`},
 	}
 
 	// Concurrent calls on the same tree must coalesce via singleflight into one eval run.
@@ -367,7 +358,7 @@ func TestIntegrationProofCacheMultiTreeAndSingleflight(t *testing.T) {
 		wg.Add(1)
 		go func(idx int) {
 			defer wg.Done()
-			_, errs[idx] = suite.run(repo)(t.Context(), sha1)
+			_, errs[idx] = suite.Run(repo)(t.Context(), sha1)
 		}(i)
 	}
 	wg.Wait()
@@ -378,10 +369,10 @@ func TestIntegrationProofCacheMultiTreeAndSingleflight(t *testing.T) {
 	}
 
 	// Evaluate a second distinct tree, then re-check the first tree — must hit multi-entry cache.
-	if _, err := suite.run(repo)(t.Context(), sha2); err != nil {
+	if _, err := suite.Run(repo)(t.Context(), sha2); err != nil {
 		t.Fatalf("sha2 failed: %v", err)
 	}
-	if _, err := suite.run(repo)(t.Context(), sha1); err != nil {
+	if _, err := suite.Run(repo)(t.Context(), sha1); err != nil {
 		t.Fatalf("sha1 cached recheck failed: %v", err)
 	}
 
@@ -424,7 +415,7 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 		}
 
 		// Protected branch/path refuses direct cleanup.
-		wt, br, warn := cleanupMergedWorktreesWithProtected(
+		wt, br, warn := merge.CleanupMergedWorktreesWithProtected(
 			t.Context(), repo, "feat/active", "main",
 			map[string]bool{wtActive: true}, map[string]bool{"feat/active": true}, testCleanupPin(t, repo, "feat/active"),
 		)
@@ -433,11 +424,11 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 		}
 
 		// Even an ancestor of the selected source is not an explicit cleanup target.
-		cleanedWT, cleanedBr, warn := cleanupMergedWorktreesWithProtected(
+		cleanedWT, cleanedBr, warn := merge.CleanupMergedWorktreesWithProtected(
 			t.Context(), repo, "feat/r2", "main",
 			map[string]bool{wtActive: true}, map[string]bool{"feat/active": true}, testCleanupPin(t, repo, "feat/r2"),
 		)
-		if warn != "" || canonicalCleanupPath(cleanedWT) != canonicalCleanupPath(wtR2) || cleanedBr != "feat/r2" {
+		if warn != "" || merge.CanonicalCleanupPath(cleanedWT) != merge.CanonicalCleanupPath(wtR2) || cleanedBr != "feat/r2" {
 			t.Fatalf("unexpected chain cleanup: wt=%q br=%q warn=%q", cleanedWT, cleanedBr, warn)
 		}
 		if _, err := os.Stat(wtR2); !os.IsNotExist(err) {
@@ -462,19 +453,14 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 		repo := a.repos[a.project]
 		runTestGit(t, repo.Path, "commit", "--allow-empty", "-m", "test: base")
 
-		wtActive := filepath.Join(canonicalCleanupPath(t.TempDir()), "wt-db-active")
-		wtMerged := filepath.Join(canonicalCleanupPath(t.TempDir()), "wt-db-merged")
+		wtActive := filepath.Join(merge.CanonicalCleanupPath(t.TempDir()), "wt-db-active")
+		wtMerged := filepath.Join(merge.CanonicalCleanupPath(t.TempDir()), "wt-db-merged")
 		runTestGit(t, repo.Path, "worktree", "add", "-b", "feat/db-merged", wtMerged, "main")
 		runTestGit(t, wtMerged, "commit", "--allow-empty", "-m", "test: merged")
 		runTestGit(t, repo.Path, "merge", "--ff-only", "feat/db-merged")
 		runTestGit(t, repo.Path, "worktree", "add", "-b", "feat/db-active", wtActive, "main")
 
-		f := &mergeFixture{
-			client: client{handler: a.Handler(testHost)},
-			app:    a,
-			git:    func(args ...string) string { return runTestGit(t, repo.Path, args...) },
-		}
-		f.read(t)
+		f := &mergeFixture{projectFixtureForApp(t, a)}
 		taskID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Active run protection"}, 200)
 		f.post(t, Command{Action: "plan", Task: taskID, Rows: []Criteria{{Text: "Protect active"}}}, 200)
 		cur := func() card { return f.Tasks[len(f.Tasks)-1] }
@@ -495,7 +481,7 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 
 		// Cleanup of inactive merged branch succeeds while keeping active work_run intact.
 		wt, br, warn = a.cleanupMergedWorktree(t.Context(), repo.Path, "feat/db-merged", "main", testCleanupPin(t, repo.Path, "feat/db-merged"))
-		if warn != "" || canonicalCleanupPath(wt) != canonicalCleanupPath(wtMerged) || br != "feat/db-merged" {
+		if warn != "" || merge.CanonicalCleanupPath(wt) != merge.CanonicalCleanupPath(wtMerged) || br != "feat/db-merged" {
 			t.Fatalf("expected inactive merged worktree cleaned, got wt=%q br=%q warn=%q", wt, br, warn)
 		}
 		if _, err := os.Stat(wtActive); err != nil {

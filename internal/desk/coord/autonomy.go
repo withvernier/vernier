@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/riskpath"
 )
 
@@ -20,14 +22,15 @@ const (
 	AutonomyModeGreenAutopilot = "green_autopilot"
 )
 
-type CalibrationStats struct {
-	DelegatedCount   int
-	OverrideCount    int
-	OverrideRate     float64
-	A1FollowedCount  int
-	A1TotalCount     int
-	SuggestedLevel   string
-	SuggestionReason string
+// AutonomyCalibrationStats summarizes delegation and override telemetry for control-level calibration.
+type AutonomyCalibrationStats struct {
+	DelegatedCount   int     `json:"delegated_count"`
+	OverrideCount    int     `json:"override_count"`
+	OverrideRate     float64 `json:"override_rate"`
+	A1FollowedCount  int     `json:"a1_followed_count"`
+	A1TotalCount     int     `json:"a1_total_count"`
+	SuggestedLevel   string  `json:"suggested_level,omitempty"`
+	SuggestionReason string  `json:"suggestion_reason,omitempty"`
 }
 
 // NormalizeControlLevel normalizes canonical A0/A1/A2/A4 and legacy autonomy_mode values.
@@ -71,24 +74,6 @@ func ControlLevelToLegacyMode(level string) string {
 	}
 }
 
-// NormalizeGateStage normalizes canonical A0..A4 and legacy L0..L4 approval gate stages.
-func NormalizeGateStage(raw string) (string, bool) {
-	switch strings.ToUpper(strings.TrimSpace(raw)) {
-	case "A0", "L0":
-		return "A0", true
-	case "A1", "L1":
-		return "A1", true
-	case "A2", "L2":
-		return "A2", true
-	case "A3", "L3":
-		return "A3", true
-	case "A4", "L4":
-		return "A4", true
-	default:
-		return "", false
-	}
-}
-
 func ControlLevelRank(level string) int {
 	switch level {
 	case ControlLevelA0:
@@ -104,12 +89,12 @@ func ControlLevelRank(level string) int {
 	}
 }
 
-func ComputeAutonomyCalibration(curLevel string, counts dbgen.AutonomyCalibrationCountsRow) CalibrationStats {
+func ComputeAutonomyCalibration(curLevel string, counts dbgen.AutonomyCalibrationCountsRow) AutonomyCalibrationStats {
 	norm, ok := NormalizeControlLevel(curLevel)
 	if !ok {
 		norm = ControlLevelA0
 	}
-	stats := CalibrationStats{
+	stats := AutonomyCalibrationStats{
 		DelegatedCount:  int(counts.DelegatedCount),
 		OverrideCount:   int(counts.OverrideCount),
 		A1FollowedCount: int(counts.A1FollowedCount),
@@ -157,33 +142,33 @@ type AutonomySettings struct {
 	UpdatedAt        time.Time `json:"updated_at,omitempty"`
 }
 type AutonomyGateInput struct {
-	Stage             string   `json:"stage"`
-	ItemKind          string   `json:"item_kind,omitempty"`
-	TaskID            string   `json:"task_id"`
-	TaskKey           string   `json:"task_key,omitempty"`
-	PartKey           string   `json:"part_key,omitempty"`
-	PlanVersion       int      `json:"plan_version"`
-	RequestID         int64    `json:"request_id,omitempty"`
-	LetterID          int64    `json:"letter_id,omitempty"`
-	Risk              string   `json:"risk"`
-	Paths             []string `json:"paths,omitempty"`
-	DiffLOC           int      `json:"diff_loc"`
-	Tainted           bool     `json:"tainted"`
-	HasOpenA1         bool     `json:"has_open_a1,omitempty"`
-	HasOpenL1         bool     `json:"has_open_l1,omitempty"`
-	CoordinatorActor  bool     `json:"coordinator_actor,omitempty"`
-	SourceUntrusted   bool     `json:"source_untrusted,omitempty"`
-	Answer            string   `json:"answer,omitempty"`
-	AnswerValid       *bool    `json:"answer_valid,omitempty"`
-	PreflightWarnings int      `json:"preflight_warnings"`
-	PreflightFailed   bool     `json:"preflight_failed,omitempty"`
-	EvaluatorPassed   *bool    `json:"evaluator_passed,omitempty"`
-	TreeSHAMatched    *bool    `json:"tree_sha_matched,omitempty"`
-	TestGuardPassed   *bool    `json:"test_guard_passed,omitempty"`
-	ReflexionPassed   *bool    `json:"reflexion_passed,omitempty"`
-	ErosionPassed     *bool    `json:"erosion_passed,omitempty"`
-	MergeChecksPassed *bool    `json:"merge_checks_passed,omitempty"`
-	DirtyPaths        []string `json:"dirty_paths,omitempty"`
+	Stage             string           `json:"stage"`
+	ItemKind          string           `json:"item_kind,omitempty"`
+	TaskID            string           `json:"task_id"`
+	TaskKey           string           `json:"task_key,omitempty"`
+	PartKey           string           `json:"part_key,omitempty"`
+	PlanVersion       int              `json:"plan_version"`
+	RequestID         int64            `json:"request_id,omitempty"`
+	LetterID          int64            `json:"letter_id,omitempty"`
+	Risk              deskkit.RiskTier `json:"risk"`
+	Paths             []string         `json:"paths,omitempty"`
+	DiffLOC           int              `json:"diff_loc"`
+	Tainted           bool             `json:"tainted"`
+	HasOpenA1         bool             `json:"has_open_a1,omitempty"`
+	HasOpenL1         bool             `json:"has_open_l1,omitempty"`
+	CoordinatorActor  bool             `json:"coordinator_actor,omitempty"`
+	SourceUntrusted   bool             `json:"source_untrusted,omitempty"`
+	Answer            string           `json:"answer,omitempty"`
+	AnswerValid       *bool            `json:"answer_valid,omitempty"`
+	PreflightWarnings int              `json:"preflight_warnings"`
+	PreflightFailed   bool             `json:"preflight_failed,omitempty"`
+	EvaluatorPassed   *bool            `json:"evaluator_passed,omitempty"`
+	TreeSHAMatched    *bool            `json:"tree_sha_matched,omitempty"`
+	TestGuardPassed   *bool            `json:"test_guard_passed,omitempty"`
+	ReflexionPassed   *bool            `json:"reflexion_passed,omitempty"`
+	ErosionPassed     *bool            `json:"erosion_passed,omitempty"`
+	MergeChecksPassed *bool            `json:"merge_checks_passed,omitempty"`
+	DirtyPaths        []string         `json:"dirty_paths,omitempty"`
 }
 type AutonomyGateSnapshot struct {
 	AutonomyGateInput
@@ -204,8 +189,8 @@ type AutonomyDecision struct {
 }
 
 const (
-	RiskLow                   = "low"
-	RiskMedium                = "medium"
+	RiskLow                   = deskkit.RiskLow
+	RiskMedium                = deskkit.RiskMedium
 	AutonomyMaxAutoLOC        = 350
 	AutonomyAuditSampleReason = "Выборочный аудит (анти-дрейф)"
 )
@@ -241,7 +226,7 @@ func EvaluateControlGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDec
 func EvaluateAutonomyGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDecision {
 	in.ItemKind = strings.ToLower(strings.TrimSpace(in.ItemKind))
 	in.Paths = riskpath.Normalize(in.Paths)
-	stage, stageOK := NormalizeGateStage(in.Stage)
+	stage, stageOK := deskkit.NormalizeGateStage(in.Stage)
 	if stageOK {
 		in.Stage = stage
 	} else {

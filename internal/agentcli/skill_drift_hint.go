@@ -3,6 +3,8 @@ package agentcli
 import (
 	"os"
 	"strings"
+
+	"vernier/internal/agentcli/ops"
 )
 
 const (
@@ -46,7 +48,7 @@ func defaultCollectBriefDoctorWarnings() []object {
 }
 
 func collectSkillDriftWarningsForHome(home string) []object {
-	paths := findDriftedSkillPaths(home)
+	paths := ops.FindDriftedSkillPaths(home)
 	if len(paths) == 0 {
 		return nil
 	}

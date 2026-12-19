@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/agentcli/ops"
 	"vernier/skills"
 )
 
@@ -19,18 +20,18 @@ func TestSetupThreeWayAutoUpgradeAndLocalConflict(t *testing.T) {
 	}
 
 	// 1. Initial install installs SKILL.md, openai.yaml, all references/*.md, vrn.rules, and writes setup-state.json manifest.
-	res1, err := runSetup(absHome, false, false, false, false)
+	res1, err := ops.RunSetup(absHome, false, false, false, false)
 	if err != nil {
-		t.Fatalf("initial runSetup failed: %v", err)
+		t.Fatalf("initial ops.RunSetup failed: %v", err)
 	}
 	if res1["ok"] != true || res1["drifted"] != 0 {
 		t.Fatalf("unexpected initial setup result: %+v", res1)
 	}
 
 	manifestPath := filepath.Join(absHome, ".vernier", "setup-state.json")
-	manifest, err := loadSetupManifest(manifestPath)
+	manifest, err := ops.LoadSetupManifest(manifestPath)
 	if err != nil {
-		t.Fatalf("loadSetupManifest failed: %v", err)
+		t.Fatalf("ops.LoadSetupManifest failed: %v", err)
 	}
 	skillFiles, err := skills.ListSkillFiles()
 	if err != nil {
@@ -56,9 +57,9 @@ func TestSetupThreeWayAutoUpgradeAndLocalConflict(t *testing.T) {
 	}
 
 	// 2. Untouched auto-upgrade WITHOUT --force: simulate a newer binary embedding updated SKILL.md and a reference.
-	targetsV2, err := loadSetupTargets(absHome)
+	targetsV2, err := ops.LoadSetupTargets(absHome)
 	if err != nil {
-		t.Fatalf("loadSetupTargets failed: %v", err)
+		t.Fatalf("ops.LoadSetupTargets failed: %v", err)
 	}
 	upgradedSkillBody := []byte("# Vernier v2 (upgraded binary)\n")
 	upgradedRefBody := []byte("# OpenSpec v2 (upgraded binary)\n")
@@ -71,9 +72,9 @@ func TestSetupThreeWayAutoUpgradeAndLocalConflict(t *testing.T) {
 		}
 	}
 
-	resUpgrade, err := runSetupWithTargets(absHome, targetsV2, false, false, false, false)
+	resUpgrade, err := ops.RunSetupWithTargets(absHome, targetsV2, false, false, false, false)
 	if err != nil {
-		t.Fatalf("auto-upgrade runSetupWithTargets failed: %v", err)
+		t.Fatalf("auto-upgrade ops.RunSetupWithTargets failed: %v", err)
 	}
 	if resUpgrade["ok"] != true || resUpgrade["drifted"] != 0 {
 		t.Fatalf("expected ok=true drifted=0 on untouched auto-upgrade, got %+v", resUpgrade)
@@ -81,7 +82,7 @@ func TestSetupThreeWayAutoUpgradeAndLocalConflict(t *testing.T) {
 	if resUpgrade["upgraded"] != 3 {
 		t.Fatalf("expected 3 upgraded files without --force, got %+v", resUpgrade["upgraded"])
 	}
-	reportsV2, _ := resUpgrade["files"].([]setupFileReport)
+	reportsV2, _ := resUpgrade["files"].([]ops.SetupFileReport)
 	upgradedPaths := map[string]bool{}
 	for _, rep := range reportsV2 {
 		if rep.Status == "upgraded" {
@@ -114,15 +115,15 @@ func assertSetupPreservesConflictUntilForced(t *testing.T, agySkillFull string, 
 		t.Fatal(err)
 	}
 
-	resConflict, err := runSetup(absHome, false, false, false, true)
+	resConflict, err := ops.RunSetup(absHome, false, false, false, true)
 	if err != nil {
-		t.Fatalf("conflict runSetup failed: %v", err)
+		t.Fatalf("conflict ops.RunSetup failed: %v", err)
 	}
 	if resConflict["ok"] != false || resConflict["drifted"] != 1 || resConflict["diff"] != true {
 		t.Fatalf("expected ok=false drifted=1 diff=true, got %+v", resConflict)
 	}
-	conflictReports, _ := resConflict["files"].([]setupFileReport)
-	var agyRep *setupFileReport
+	conflictReports, _ := resConflict["files"].([]ops.SetupFileReport)
+	var agyRep *ops.SetupFileReport
 	for i := range conflictReports {
 		if conflictReports[i].Path == agySkillFull {
 			agyRep = &conflictReports[i]
@@ -144,9 +145,9 @@ func assertSetupPreservesConflictUntilForced(t *testing.T, agySkillFull string, 
 	}
 
 	// 4. --force overwrites the locally modified file and reports status=updated.
-	resForce, err := runSetup(absHome, false, true, false, false)
+	resForce, err := ops.RunSetup(absHome, false, true, false, false)
 	if err != nil {
-		t.Fatalf("force runSetup failed: %v", err)
+		t.Fatalf("force ops.RunSetup failed: %v", err)
 	}
 	if resForce["ok"] != true || resForce["drifted"] != 0 {
 		t.Fatalf("expected ok=true drifted=0 after --force, got %+v", resForce)
@@ -164,8 +165,8 @@ func TestSetupPrunesStaleReferencesSafely(t *testing.T) {
 		absHome = home
 	}
 
-	if _, err := runSetup(absHome, false, false, false, false); err != nil {
-		t.Fatalf("initial runSetup failed: %v", err)
+	if _, err := ops.RunSetup(absHome, false, false, false, false); err != nil {
+		t.Fatalf("initial ops.RunSetup failed: %v", err)
 	}
 
 	// Inject two stale managed references into disk + manifest: one untouched, one locally modified.
@@ -181,20 +182,20 @@ func TestSetupPrunesStaleReferencesSafely(t *testing.T) {
 	}
 
 	manifestPath := filepath.Join(absHome, ".vernier", "setup-state.json")
-	m, err := loadSetupManifest(manifestPath)
+	m, err := ops.LoadSetupManifest(manifestPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	m[untouchedRel] = sha256Hex([]byte("# old ref\n"))
-	m[editedRel] = sha256Hex([]byte("# original old ref before user edit\n"))
-	if err := saveSetupManifest(manifestPath, m); err != nil {
+	m[untouchedRel] = ops.SHA256Hex([]byte("# old ref\n"))
+	m[editedRel] = ops.SHA256Hex([]byte("# original old ref before user edit\n"))
+	if err := ops.SaveSetupManifest(manifestPath, m); err != nil {
 		t.Fatal(err)
 	}
 
 	// Re-run without --force: untouched stale ref is pruned, edited stale ref is kept as drifted local_conflict.
-	res, err := runSetup(absHome, false, false, false, false)
+	res, err := ops.RunSetup(absHome, false, false, false, false)
 	if err != nil {
-		t.Fatalf("prune runSetup failed: %v", err)
+		t.Fatalf("prune ops.RunSetup failed: %v", err)
 	}
 	if res["ok"] != false || res["drifted"] != 1 {
 		t.Fatalf("expected ok=false drifted=1 for edited stale ref, got %+v", res)
@@ -225,14 +226,14 @@ func TestSetupPrunesStaleReferencesSafely(t *testing.T) {
 }
 
 func TestSetupIncludesAgyRecipesDryRunAndWrite(t *testing.T) {
-	if !includeAgySkillAsset("recipes/plan-l2.md") {
-		t.Fatalf("expected includeAgySkillAsset to accept recipes/*.md")
+	if !ops.IncludeAgySkillAsset("recipes/plan-l2.md") {
+		t.Fatalf("expected ops.IncludeAgySkillAsset to accept recipes/*.md")
 	}
-	if includeAgySkillAsset("recipes/notes.txt") || includeAgySkillAsset("agents/openai.yaml") {
-		t.Fatalf("expected includeAgySkillAsset to reject non-markdown recipes and openai.yaml")
+	if ops.IncludeAgySkillAsset("recipes/notes.txt") || ops.IncludeAgySkillAsset("agents/openai.yaml") {
+		t.Fatalf("expected ops.IncludeAgySkillAsset to reject non-markdown recipes and openai.yaml")
 	}
-	if got := skillAssetKind("recipes/plan-l2.md"); got != "recipe" {
-		t.Fatalf("expected skillAssetKind for recipes/ to be recipe, got %q", got)
+	if got := ops.SkillAssetKind("recipes/plan-l2.md"); got != "recipe" {
+		t.Fatalf("expected ops.SkillAssetKind for recipes/ to be recipe, got %q", got)
 	}
 
 	skillFiles, err := skills.ListSkillFiles()
@@ -260,9 +261,9 @@ func TestSetupIncludesAgyRecipesDryRunAndWrite(t *testing.T) {
 	}
 
 	// 1. Dry-run reports every embedded recipe for agy without creating files on disk.
-	resDry, err := runSetup(absHome, true, false, false, false)
+	resDry, err := ops.RunSetup(absHome, true, false, false, false)
 	if err != nil {
-		t.Fatalf("dry-run runSetup failed: %v", err)
+		t.Fatalf("dry-run ops.RunSetup failed: %v", err)
 	}
 	if resDry["ok"] != true || resDry["drifted"] != 0 || resDry["dry_run"] != true {
 		t.Fatalf("unexpected dry-run setup result: %+v", resDry)
@@ -276,18 +277,18 @@ func TestSetupIncludesAgyRecipesDryRunAndWrite(t *testing.T) {
 	}
 
 	// 2. Actual write installs every embedded recipe under .gemini/config/skills/vernier/ byte-for-byte.
-	resWrite, err := runSetup(absHome, false, false, false, false)
+	resWrite, err := ops.RunSetup(absHome, false, false, false, false)
 	if err != nil {
-		t.Fatalf("write runSetup failed: %v", err)
+		t.Fatalf("write ops.RunSetup failed: %v", err)
 	}
 	if resWrite["ok"] != true || resWrite["drifted"] != 0 || resWrite["dry_run"] != false {
 		t.Fatalf("unexpected write setup result: %+v", resWrite)
 	}
 	assertAgyRecipeReports(t, absHome, resWrite, embeddedRecipes, "installed")
 
-	manifest, err := loadSetupManifest(filepath.Join(absHome, ".vernier", "setup-state.json"))
+	manifest, err := ops.LoadSetupManifest(filepath.Join(absHome, ".vernier", "setup-state.json"))
 	if err != nil {
-		t.Fatalf("loadSetupManifest failed: %v", err)
+		t.Fatalf("ops.LoadSetupManifest failed: %v", err)
 	}
 	for rel, want := range embeddedRecipes {
 		relPath := ".gemini/config/skills/vernier/" + rel
@@ -299,15 +300,15 @@ func TestSetupIncludesAgyRecipesDryRunAndWrite(t *testing.T) {
 		if !bytes.Equal(got, want) {
 			t.Fatalf("agy recipe %s content mismatch", rel)
 		}
-		if manifest[relPath] != sha256Hex(want) {
-			t.Fatalf("manifest SHA mismatch for %s: got %q want %q", relPath, manifest[relPath], sha256Hex(want))
+		if manifest[relPath] != ops.SHA256Hex(want) {
+			t.Fatalf("manifest SHA mismatch for %s: got %q want %q", relPath, manifest[relPath], ops.SHA256Hex(want))
 		}
 	}
 
 	// 3. Subsequent run reports all installed agy recipes as up_to_date.
-	resUpToDate, err := runSetup(absHome, false, false, false, false)
+	resUpToDate, err := ops.RunSetup(absHome, false, false, false, false)
 	if err != nil {
-		t.Fatalf("second runSetup failed: %v", err)
+		t.Fatalf("second ops.RunSetup failed: %v", err)
 	}
 	if resUpToDate["ok"] != true || resUpToDate["drifted"] != 0 {
 		t.Fatalf("unexpected second setup result: %+v", resUpToDate)
@@ -317,11 +318,11 @@ func TestSetupIncludesAgyRecipesDryRunAndWrite(t *testing.T) {
 
 func assertAgyRecipeReports(t *testing.T, absHome string, res object, embeddedRecipes map[string][]byte, wantStatus string) {
 	t.Helper()
-	reports, ok := res["files"].([]setupFileReport)
+	reports, ok := res["files"].([]ops.SetupFileReport)
 	if !ok {
-		t.Fatalf("expected []setupFileReport in result, got %T", res["files"])
+		t.Fatalf("expected []ops.SetupFileReport in result, got %T", res["files"])
 	}
-	byPath := make(map[string]setupFileReport, len(reports))
+	byPath := make(map[string]ops.SetupFileReport, len(reports))
 	for _, rep := range reports {
 		byPath[rep.Path] = rep
 	}
@@ -335,8 +336,8 @@ func assertAgyRecipeReports(t *testing.T, absHome string, res object, embeddedRe
 			t.Fatalf("unexpected report for %s: got env=%q kind=%q status=%q, want env=agy kind=recipe status=%q",
 				rel, rep.Env, rep.Kind, rep.Status, wantStatus)
 		}
-		if rep.ExpectedSHA256 != sha256Hex(want) {
-			t.Fatalf("unexpected expected_sha256 for %s: got %q want %q", rel, rep.ExpectedSHA256, sha256Hex(want))
+		if rep.ExpectedSHA256 != ops.SHA256Hex(want) {
+			t.Fatalf("unexpected expected_sha256 for %s: got %q want %q", rel, rep.ExpectedSHA256, ops.SHA256Hex(want))
 		}
 	}
 }

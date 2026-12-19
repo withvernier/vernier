@@ -1,9 +1,12 @@
 package desk
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
+	"vernier/internal/desk/artifacts"
 
 	"vernier/internal/desk/dbgen"
 )
@@ -55,4 +58,40 @@ func markedRows(rows []Criteria, impact map[string]bool) []byte {
 	}
 	body, _ := json.Marshal(marked)
 	return body
+}
+
+type attachment = artifacts.PDF
+
+func (w work) freeze(c Command, rows []byte) (string, []attachment, error) {
+	limit := 32
+	if c.OpenSpec != nil {
+		limit = 96
+	}
+	if len(c.Spec) > limit<<10 || strings.ContainsRune(c.Spec, 0) || len(c.PDF) > 3 {
+		return "", nil, problem(fmt.Sprintf("Спецификация до %d КиБ и не более трех PDF", limit))
+	}
+	var files []attachment
+	if len(c.PDF) > 0 {
+		if w.app.project == "" {
+			return "", nil, problem("Для PDF нужен рабочий проект")
+		}
+		var err error
+		files, err = artifacts.ReadPDFs(w.app.repos[w.app.project].Path, c.PDF)
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	if c.Spec != "" || len(files) > 0 {
+		var err error
+		rows, err = json.Marshal(struct {
+			Rows     []Criteria
+			Spec     string
+			Files    []attachment
+			OpenSpec bool `json:",omitempty"`
+		}{c.Rows, c.Spec, files, c.OpenSpec != nil})
+		if err != nil {
+			return "", nil, err
+		}
+	}
+	return fmt.Sprintf("sha256:%x", sha256.Sum256(rows)), files, nil
 }

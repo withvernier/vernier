@@ -16,6 +16,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/project"
 	"vernier/internal/gitcheck"
 )
 
@@ -353,7 +354,7 @@ func TestProjectBranchRunStartSubmitOnActiveBranch(t *testing.T) {
 	})
 	badStart := Command{
 		Rev: c.Rev, Action: "start", Task: taskID, Part: "R1",
-		Root: canonicalPath(wtTarget), Branch: "feat/work", SHA: featHead,
+		Root: project.CanonicalPath(wtTarget), Branch: "feat/work", SHA: featHead,
 	}
 	badRec := postFeature(c.handler, badStart)
 	if badRec.Code != http.StatusBadRequest {
@@ -366,7 +367,7 @@ func TestProjectBranchRunStartSubmitOnActiveBranch(t *testing.T) {
 	t.Cleanup(func() {
 		_ = exec.Command("git", "-C", repo, "worktree", "remove", "--force", wtWork).Run()
 	})
-	wtWorkCanonical := canonicalPath(wtWork)
+	wtWorkCanonical := project.CanonicalPath(wtWork)
 	startCmd := Command{
 		Rev: c.Rev, Action: "start", Task: taskID, Part: "R1",
 		Root: wtWorkCanonical, Branch: "feat/work-r1", SHA: featHead,
@@ -533,7 +534,7 @@ func TestProjectBranchMergePrewarmPrepareAndReturn(t *testing.T) {
 	wtWork := filepath.Join(t.TempDir(), "wt-mpr-r1")
 	runBranchTestGit(t, repo, "worktree", "add", "-b", "feat/mpr-r1", wtWork, "feat/work")
 	t.Cleanup(func() { _ = exec.Command("git", "-C", repo, "worktree", "remove", "--force", wtWork).Run() })
-	wtCanonical := canonicalPath(wtWork)
+	wtCanonical := project.CanonicalPath(wtWork)
 	runID := acceptedAction(t, postFeature(c.handler, Command{
 		Rev: c.Rev, Action: "start", Task: taskID, Part: "R1", Root: wtCanonical, Branch: "feat/mpr-r1", SHA: featHead,
 	})).Run
@@ -577,7 +578,7 @@ func TestProjectBranchMergePrewarmPrepareAndReturn(t *testing.T) {
 	okPrep, err := app.prepareMerge(t.Context(), mergeRequest{
 		Rev: c.Rev, Repo: app.project, Source: "feat/mpr-r1", Target: "feat/work", SHA: tipSHA, TargetHead: featTargetHead,
 	}, baseRepo)
-	if err != nil || !okPrep.hasPlan || okPrep.plan.Target != "feat/work" || okPrep.suite.id == "" {
+	if err != nil || !okPrep.hasPlan || okPrep.plan.Target != "feat/work" || okPrep.suite.ID == "" {
 		t.Fatalf("prepareMerge on feat/work failed: prep=%+v err=%v", okPrep, err)
 	}
 

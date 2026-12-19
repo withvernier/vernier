@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"vernier/internal/agentcli/delivery"
 )
 
 func (s state) visibleLetters() map[int64]bool {
@@ -90,12 +92,7 @@ func (c client) review(s state, id int64) (object, error) {
 	return nil, errors.New("нет такого запроса решения")
 }
 
-type notice struct {
-	key       string
-	item      object
-	hash      string
-	decidedAt string
-}
+type notice = delivery.Notice
 
 func (c client) notices(s state) []notice { return c.noticesFor(s, nil) }
 
@@ -104,7 +101,7 @@ func (c client) taskNotices(s state, t task) []notice { return c.noticesFor(s, &
 func (c client) noticesFor(s state, only *task) []notice {
 	var items []notice
 	add := func(key string, item object, source any) {
-		items = append(items, notice{key: key, item: item, hash: fingerprint(source)})
+		items = append(items, notice{Key: key, Item: item, Hash: delivery.Fingerprint(source)})
 	}
 	tasks := map[string]string{}
 	addTask := func(t task) {
@@ -115,7 +112,7 @@ func (c client) noticesFor(s state, only *task) []notice {
 		for _, r := range t.History {
 			item := c.reviewSummary(t, r)
 			add(fmt.Sprint("review-", r.ID), item, []any{r, item["status"]})
-			items[len(items)-1].decidedAt = r.When
+			items[len(items)-1].DecidedAt = r.When
 		}
 	}
 	if only != nil {

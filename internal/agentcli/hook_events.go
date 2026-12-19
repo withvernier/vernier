@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"vernier/internal/agentcli/workflow"
 	"vernier/internal/gitcheck"
 	"vernier/internal/hook"
 	"vernier/internal/openspec"
@@ -26,14 +27,14 @@ func (c client) hookGitCheck(ctx context.Context, workDir string, ev hook.HookEv
 		}
 	}
 
-	branch, err := gitCurrentBranch(ctx, dir)
+	branch, err := workflow.GitCurrentBranch(ctx, dir)
 	if err != nil {
 		return hook.LifecycleResult{
 			Allowed: false,
 			Reason:  fmt.Sprintf("git-хук (%s): fail-closed: не удалось определить текущую ветку: %v", ev.Event, err),
 		}, nil
 	}
-	if isTargetMainBranch(branch) {
+	if workflow.IsTargetMainBranch(branch) {
 		if os.Getenv("VRN_ALLOW_DIRECT_MAIN") != "1" {
 			return hook.LifecycleResult{
 				Allowed: false,
@@ -59,7 +60,7 @@ func (c client) hookGitCheck(ctx context.Context, workDir string, ev hook.HookEv
 }
 
 func hookGitPreCommitCheck(ctx context.Context, dir string) (hook.LifecycleResult, error) {
-	namesOut, err := runGitCommandOutput(ctx, dir, "diff", "--cached", "--name-only")
+	namesOut, err := workflow.RunGitCommandOutput(ctx, dir, "diff", "--cached", "--name-only")
 	if err != nil {
 		return hook.LifecycleResult{
 			Allowed: false,
@@ -75,7 +76,7 @@ func hookGitPreCommitCheck(ctx context.Context, dir string) (hook.LifecycleResul
 			return hook.LifecycleResult{Allowed: false, Reason: "pre-commit: " + m.Reason}, nil
 		}
 	}
-	diffOut, err := runGitCommandOutput(ctx, dir, "diff", "--cached", "--unified=0")
+	diffOut, err := workflow.RunGitCommandOutput(ctx, dir, "diff", "--cached", "--unified=0")
 	if err != nil {
 		return hook.LifecycleResult{
 			Allowed: false,
@@ -106,7 +107,7 @@ func hookGitPreCommitCheck(ctx context.Context, dir string) (hook.LifecycleResul
 
 func hookGitPrePushCheck(dir, toolPayload string) (hook.LifecycleResult, error) {
 	if os.Getenv("VRN_ALLOW_DIRECT_MAIN") != "1" {
-		if branch, blocked := protectedPrePushRemoteBranch(toolPayload); blocked {
+		if branch, blocked := workflow.ProtectedPrePushRemoteBranch(toolPayload); blocked {
 			return hook.LifecycleResult{
 				Allowed: false,
 				Reason: fmt.Sprintf(
@@ -211,19 +212,19 @@ func (c client) hookPreToolCheck(ctx context.Context, workDir, taskFlag, partFla
 		if !dec.Allowed {
 			return hook.LifecycleResult{Allowed: false, Reason: dec.Reason}, nil
 		}
-		if taintState.IsActiveTaint() && !isShellCommandReadOnlyForTaint(ev.Command, polDir) {
+		if taintState.IsActiveTaint() && !workflow.IsShellCommandReadOnlyForTaint(ev.Command, polDir) {
 			tDec := security.Evaluate(taintState, security.ActionWrite)
 			return hook.LifecycleResult{Allowed: false, Reason: tDec.Reason}, nil
 		}
 	}
 
-	if !hasPaths || isReadOnlyToolName(ev.ToolName) {
+	if !hasPaths || workflow.IsReadOnlyToolName(ev.ToolName) {
 		return hook.LifecycleResult{Allowed: true}, nil
 	}
 
 	checkPaths := ev.FilePaths
 	if resolvedFromHint {
-		checkPaths = prepareCheckWritePathsForBoundRoot(workDir, bound.Root, ev.FilePaths)
+		checkPaths = workflow.PrepareCheckWritePathsForBoundRoot(workDir, bound.Root, ev.FilePaths)
 	}
 
 	payload := object{
@@ -288,9 +289,9 @@ func checkUnboundMainBranch(ctx context.Context, workDir string, ev hook.HookEve
 	if !isBoundProjectWorktree(workDir) {
 		return hook.LifecycleResult{}, false
 	}
-	branch, err := gitCurrentBranch(ctx, workDir)
+	branch, err := workflow.GitCurrentBranch(ctx, workDir)
 	if err != nil {
-		if ok, _ := isUnboundMainReadOnly(ev, workDir); ok {
+		if ok, _ := workflow.IsUnboundMainReadOnly(ev, workDir); ok {
 			return hook.LifecycleResult{}, false
 		}
 		return hook.LifecycleResult{
@@ -298,10 +299,10 @@ func checkUnboundMainBranch(ctx context.Context, workDir string, ev hook.HookEve
 			Reason:  fmt.Sprintf("fail-closed: не удалось определить текущую ветку git в привязанном worktree: %v", err),
 		}, true
 	}
-	if !isTargetMainBranch(branch) {
+	if !workflow.IsTargetMainBranch(branch) {
 		return hook.LifecycleResult{}, false
 	}
-	ok, reason := isUnboundMainReadOnly(ev, workDir)
+	ok, reason := workflow.IsUnboundMainReadOnly(ev, workDir)
 	if ok {
 		return hook.LifecycleResult{}, false
 	}
@@ -413,11 +414,11 @@ func (c client) resolveHookRunForPreTool(
 		return bound, s, taintByRun, false, stateErr, runErr
 	}
 
-	resolvedFiles := resolveHookEventFilePaths(workDir, ev.FilePaths)
-	cdDirs, hasCd := extractHookCdDirs(workDir, ev.Command)
+	resolvedFiles := workflow.ResolveHookEventFilePaths(workDir, ev.FilePaths)
+	cdDirs, hasCd := workflow.ExtractHookCdDirs(workDir, ev.Command)
 	hasCmd := strings.TrimSpace(ev.Command) != ""
 
-	candidates := collectHookHintDirs(workDir, resolvedFiles, cdDirs)
+	candidates := workflow.CollectHookHintDirs(workDir, resolvedFiles, cdDirs)
 	for _, candDir := range candidates {
 		cb, cs, ct, cStateErr, cRunErr := c.resolveHookRunWithTaint(ctx, candDir, taskFlag, partFlag, holderFlag, runFlag)
 		if cStateErr != nil {
@@ -426,7 +427,7 @@ func (c client) resolveHookRunForPreTool(
 		if cRunErr != nil || cb == nil {
 			continue
 		}
-		if !hookEventContainedInRoot(cb.Root, resolvedFiles, hasCmd, cdDirs, hasCd) {
+		if !workflow.HookEventContainedInRoot(cb.Root, resolvedFiles, hasCmd, cdDirs, hasCd) {
 			continue
 		}
 		return cb, cs, ct, true, nil, nil

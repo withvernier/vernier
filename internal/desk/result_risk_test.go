@@ -9,30 +9,31 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
 )
 
 func TestResultRiskLimits(t *testing.T) {
-	for lines, tier := range map[int]RiskTier{200: RiskLow, 201: RiskMedium, 500: RiskMedium, 501: RiskHigh, 600: RiskHigh} {
-		got := resultRisk(gitcheck.DiffStats{Paths: []string{"docs/example.md"}, Lines: lines})
+	for lines, tier := range map[int]reviewpolicy.RiskTier{200: reviewpolicy.RiskLow, 201: reviewpolicy.RiskMedium, 500: reviewpolicy.RiskMedium, 501: reviewpolicy.RiskHigh, 600: reviewpolicy.RiskHigh} {
+		got := reviewpolicy.ResultRisk(gitcheck.DiffStats{Paths: []string{"docs/example.md"}, Lines: lines})
 		if got.Tier != tier || got.Source != "measured" || got.ChangedLines != lines {
 			t.Fatal(got)
 		}
 	}
-	for path, tier := range map[string]RiskTier{"docs/example.md": RiskMedium, "internal/hook/x.go": RiskHigh} {
-		p := resultRisk(gitcheck.DiffStats{Paths: []string{path}, Unknown: true})
+	for path, tier := range map[string]reviewpolicy.RiskTier{"docs/example.md": reviewpolicy.RiskMedium, "internal/hook/x.go": reviewpolicy.RiskHigh} {
+		p := reviewpolicy.ResultRisk(gitcheck.DiffStats{Paths: []string{path}, Unknown: true})
 		if p.Tier != tier || p.LightweightEligible || p.Source != "unknown" {
 			t.Fatal(p)
 		}
 	}
-	historical := computeRisks(json.RawMessage(`{"tasks":[{"history":[{"id":1,"key":"R1","commits":{"repo":"sha"},"paths":["a.md"]}]}]}`))
-	if historical["review:1"].Route != RouteStandard {
+	historical := reviewpolicy.ComputeRisks(json.RawMessage(`{"tasks":[{"history":[{"id":1,"key":"R1","commits":{"repo":"sha"},"paths":["a.md"]}]}]}`))
+	if historical["review:1"].Route != reviewpolicy.RouteStandard {
 		t.Fatal(historical)
 	}
 }
 
 func TestStateMeasuredResultRisk(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	id := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Объём"}, 200)
 	f.post(t, Command{Action: "plan", Task: id, Rows: []Criteria{{Text: "Документация", Paths: []string{"example.md"}}}}, 200)
@@ -58,10 +59,10 @@ func TestStateMeasuredResultRisk(t *testing.T) {
 		t.Fatal(rec.Code)
 	}
 	p := snap.Risks["review:"+strconv.FormatInt(result, 10)]
-	if p.Route != RouteStrict || p.ChangedLines != 600 || p.Source != "measured" || p.FileCount != 1 {
+	if p.Route != reviewpolicy.RouteStrict || p.ChangedLines != 600 || p.Source != "measured" || p.FileCount != 1 {
 		t.Fatal(p)
 	}
-	if snap.Risks["task:"+id].Route != RouteStrict {
+	if snap.Risks["task:"+id].Route != reviewpolicy.RouteStrict {
 		t.Fatal("task risk stayed low")
 	}
 	if snap.Risks["review:"+strconv.FormatInt(plan, 10)].Source != "plan" {
@@ -71,10 +72,10 @@ func TestStateMeasuredResultRisk(t *testing.T) {
 
 func TestResultRiskMixedBuild(t *testing.T) {
 	const built = "internal/desk/ui/style.css"
-	for path, tier := range map[string]RiskTier{"docs/example.md": RiskMedium, "internal/security/x.go": RiskHigh} {
-		p := resultRisk(gitcheck.DiffStats{Paths: []string{path, built, "blob"}, Lines: 3, MeasuredFiles: 1, Added: 2, Removed: 1, BuiltPaths: []string{built}, UnmeasuredPaths: []string{"blob"}, Unknown: true})
+	for path, tier := range map[string]reviewpolicy.RiskTier{"docs/example.md": reviewpolicy.RiskMedium, "internal/security/x.go": reviewpolicy.RiskHigh} {
+		p := reviewpolicy.ResultRisk(gitcheck.DiffStats{Paths: []string{path, built, "blob"}, Lines: 3, MeasuredFiles: 1, Added: 2, Removed: 1, BuiltPaths: []string{built}, UnmeasuredPaths: []string{"blob"}, Unknown: true})
 		raw, err := json.Marshal(p)
-		var saved RiskProfile
+		var saved reviewpolicy.RiskProfile
 		if err != nil || json.Unmarshal(raw, &saved) != nil || saved.Source != "unknown" || saved.Tier != tier || saved.LightweightEligible ||
 			saved.FileCount != 3 || saved.MeasuredFiles != 1 || saved.Added != 2 || saved.Removed != 1 || saved.ChangedLines != 3 ||
 			len(saved.BuiltPaths) != 1 || saved.BuiltPaths[0] != built || len(saved.UnmeasuredPaths) != 1 || saved.UnmeasuredPaths[0] != "blob" {
@@ -85,8 +86,8 @@ func TestResultRiskMixedBuild(t *testing.T) {
 
 func TestNumericBundleKeepsStrictRoute(t *testing.T) {
 	paths := []string{"internal/desk/ui/app.js"}
-	p := resultRisk(gitcheck.DiffStats{Paths: paths, BuiltPaths: paths, BuiltLines: 501})
-	if p.Route != RouteStrict || p.ChangedLines != 0 || p.Source != "unknown" {
+	p := reviewpolicy.ResultRisk(gitcheck.DiffStats{Paths: paths, BuiltPaths: paths, BuiltLines: 501})
+	if p.Route != reviewpolicy.RouteStrict || p.ChangedLines != 0 || p.Source != "unknown" {
 		t.Fatal(p)
 	}
 }

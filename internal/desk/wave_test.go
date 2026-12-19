@@ -14,7 +14,7 @@ import (
 )
 
 func TestWaveSpawnMonotonicNarrowingAndStatus(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	agentAuth := func(r *http.Request) { r.Header.Set("X-VRN-Actor", "agent") }
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
@@ -115,7 +115,7 @@ func TestWaveSpawnMonotonicNarrowingAndStatus(t *testing.T) {
 	assertWaveScopeAndTaintStatus(t, f, w1, task, repo, wt1, h1, spoke, wtSpoke, hSpoke, spawned, opAuth, parentRun, agentAuth)
 }
 
-func assertWaveScopeAndTaintStatus(t *testing.T, f *mergeFixture, w1 waveWorkerInfo, task string, repo gitcheck.Repository, wt1 string, h1 string, spoke waveWorkerInfo, wtSpoke string, hSpoke string, spawned waveSpawnResponse, opAuth func(r *http.Request), parentRun int64, agentAuth func(r *http.Request)) {
+func assertWaveScopeAndTaintStatus(t *testing.T, f *projectFixture, w1 waveWorkerInfo, task string, repo gitcheck.Repository, wt1 string, h1 string, spoke waveWorkerInfo, wtSpoke string, hSpoke string, spawned waveSpawnResponse, opAuth func(r *http.Request), parentRun int64, agentAuth func(r *http.Request)) {
 	t.Helper()
 	f.read(t)
 	f.preflight(t, writeRequest{
@@ -171,7 +171,7 @@ func assertWaveScopeAndTaintStatus(t *testing.T, f *mergeFixture, w1 waveWorkerI
 }
 
 func TestWaveSpawnConcurrentOverlapRejected(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	agentAuth := func(r *http.Request) { r.Header.Set("X-VRN-Actor", "agent") }
 

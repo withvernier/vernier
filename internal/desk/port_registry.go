@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"context"
 	"encoding/json"
 	"log"
 	"net/http"
@@ -10,6 +11,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/project"
 	"vernier/internal/projectid"
 )
 
@@ -21,30 +27,35 @@ const defaultListenPort = "8791"
 // RuntimePortRecord is the JSON payload published under ~/.vernier/runtime/ports/<sha16>.json.
 type RuntimePortRecord = projectid.PortRecord
 
-var appListenPorts sync.Map
+// Serialize publication and cleanup of the same project's runtime file.
+type runtimePort struct {
+	mu      sync.Mutex
+	current *string
+}
 
-// SetListenPort records the active HTTP listen port for this App instance.
+// SetListenPort records the active HTTP listen port on App.
 func (a *App) SetListenPort(port string) {
 	if a == nil {
 		return
 	}
-	trimmed := strings.TrimSpace(port)
-	n, err := strconv.Atoi(trimmed)
+	a.listenPort.mu.Lock()
+	defer a.listenPort.mu.Unlock()
+	n, err := strconv.Atoi(strings.TrimSpace(port))
 	if err != nil || n < 1 || n > 65535 {
-		appListenPorts.Delete(a)
+		a.listenPort.current = nil
 		return
 	}
-	appListenPorts.Store(a, strconv.Itoa(n))
+	canonical := strconv.Itoa(n)
+	a.listenPort.current = &canonical
 }
 
-// ListenPort returns the active HTTP listen port as a decimal string, or "8791" when unset.
+// ListenPort returns the active HTTP listen port in decimal or the default.
 func (a *App) ListenPort() string {
-	if a == nil {
-		return defaultListenPort
-	}
-	if v, ok := appListenPorts.Load(a); ok {
-		if port, ok := v.(string); ok && port != "" {
-			return port
+	if a != nil {
+		a.listenPort.mu.Lock()
+		defer a.listenPort.mu.Unlock()
+		if port := a.listenPort.current; port != nil {
+			return *port
 		}
 	}
 	return defaultListenPort
@@ -75,46 +86,41 @@ func (a *App) RegisterRuntimePortInDir(dir string, port int) func() {
 	if a == nil {
 		return func() {}
 	}
-	portStr := ""
-	if port >= 1 && port <= 65535 {
-		portStr = strconv.Itoa(port)
+	a.listenPort.mu.Lock()
+	defer a.listenPort.mu.Unlock()
+	if port < 1 || port > 65535 {
+		a.listenPort.current = nil
+		return func() {}
 	}
-	a.SetListenPort(portStr)
-	cleanupPort := func() {
-		if portStr != "" {
-			appListenPorts.CompareAndDelete(a, portStr)
+	// A registration has its own identity even when the OS reuses a port.
+	portStr := strconv.Itoa(port)
+	a.listenPort.current = &portStr
+	var published string
+	rec := RuntimePortRecord{Port: port, PID: os.Getpid()}
+	if repoPath := a.projectRepoPath(); repoPath != "" && strings.TrimSpace(dir) != "" {
+		rec.Repo = CanonicalRepoRoot(repoPath)
+		rec.RepoHash = RepoRootHash(rec.Repo)
+		if len(rec.RepoHash) >= 16 {
+			filePath := filepath.Join(dir, rec.RepoHash[:16]+".json")
+			if err := writeRuntimePortRecord(dir, filePath, rec); err != nil {
+				log.Printf("vrn-desk: runtime port registry write skipped: %v", err)
+			} else {
+				published = filePath
+			}
 		}
 	}
-	repoPath := a.projectRepoPath()
-	if repoPath == "" || port < 1 || port > 65535 || strings.TrimSpace(dir) == "" {
-		var once sync.Once
-		return func() { once.Do(cleanupPort) }
-	}
-	canonical := CanonicalRepoRoot(repoPath)
-	hash := RepoRootHash(canonical)
-	if len(hash) < 16 {
-		var once sync.Once
-		return func() { once.Do(cleanupPort) }
-	}
-	rec := RuntimePortRecord{
-		Repo:     canonical,
-		RepoHash: hash,
-		Port:     port,
-		PID:      os.Getpid(),
-	}
-	filePath := filepath.Join(dir, hash[:16]+".json")
-	if err := writeRuntimePortRecord(dir, filePath, rec); err != nil {
-		log.Printf("vrn-desk: runtime port registry write skipped: %v", err)
-		var once sync.Once
-		return func() { once.Do(cleanupPort) }
-	}
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			cleanupPort()
-			removeOwnedRuntimePortRecord(filePath, rec.PID, rec.Port)
-		})
-	}
+	return sync.OnceFunc(func() {
+		a.listenPort.mu.Lock()
+		defer a.listenPort.mu.Unlock()
+		if a.listenPort.current == &portStr {
+			a.listenPort.current = nil
+		} else if current := a.listenPort.current; current != nil && *current == portStr {
+			return
+		}
+		if published != "" {
+			removeOwnedRuntimePortRecord(published, rec.PID, rec.Port)
+		}
+	})
 }
 
 func (a *App) withProjectIdentityHeader(next http.Handler) http.Handler {
@@ -193,4 +199,47 @@ func removeOwnedRuntimePortRecord(filePath string, pid, port int) {
 	if current.PID == pid && current.Port == port {
 		_ = os.Remove(filePath)
 	}
+}
+
+type projectIdentity = deskkit.ProjectIdentity
+
+func (a *App) bindProject(ctx context.Context, tx pgx.Tx, fresh bool) error {
+	q := dbgen.New(tx)
+	if fresh {
+		if _, err := tx.Exec(ctx, mustLoadMigrationSQL("013_create_desk_project.sql")); err != nil {
+			return err
+		}
+		if err := q.InsertDeskProject(ctx, a.project); err != nil {
+			return err
+		}
+	}
+	// Both IDs are assigned once in the same transaction, including on legacy databases.
+	if _, err := tx.Exec(ctx, mustLoadMigrationSQL("014_alter_desk_project_ids.sql")); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, mustLoadExtraMigrationSQL("032_project_branches.sql")); err != nil {
+		return err
+	}
+	repo, _ := a.primaryRepo()
+	binding, err := project.LoadBinding(ctx, q, a.project, repo.Branch)
+	if err != nil {
+		return err
+	}
+	a.identity = binding.Identity
+	a.setBranchMirror(binding.BaseBranch, binding.ActiveBranch)
+	return nil
+}
+
+type projectEntry = project.ProjectEntry
+
+func (a *App) projectDirectory(host string) []projectEntry {
+	var root *string
+	if repo, ok := a.repos[a.project]; ok {
+		root = &repo.Path
+	}
+	return project.Directory(a.identity.ProjectID, host, root)
+}
+
+func (a *App) projectRoutes(next http.Handler) http.Handler {
+	return project.Routes(func() string { return a.identity.ProjectID }, next)
 }

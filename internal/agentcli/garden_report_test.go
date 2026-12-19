@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"vernier/internal/agentcli/ops"
 )
 
 func TestGardenRecommendations(t *testing.T) {
@@ -21,8 +23,8 @@ func TestGardenRecommendations(t *testing.T) {
 	writeTestFile(t, repo, "docs/adr/ADR-0002-accepted.md", "---\nstatus: accepted\n---\n# Accepted\n")
 	writeTestFile(t, repo, "docs/adr/ADR-0003-unresolved.md", "---\nstatus: ???\n---\n# Unresolved\n")
 	before := gardenFixtureSnapshot(t, repo)
-	report, _ := checkGarden(repo)
-	got := report["recommendations"].([]gardenRecommendation)
+	report, _ := ops.CheckGarden(repo)
+	got := report["recommendations"].([]ops.GardenRecommendation)
 
 	want := []struct{ kind, id, status, source, reason, nextCmd string }{
 		{"change", "active", "active", "openspec/changes/active/tasks.md", "1 из 2", ""},
@@ -55,7 +57,7 @@ func TestGardenRecommendations(t *testing.T) {
 	if !strings.Contains(string(first), `"next_cmd":"vrn agent spec archive complete --dry-run"`) {
 		t.Fatalf("expected next_cmd in marshaled garden report JSON, got: %s", first)
 	}
-	repeated, _ := checkGarden(repo)
+	repeated, _ := ops.CheckGarden(repo)
 	second, err := json.Marshal(repeated)
 	if err != nil {
 		t.Fatal(err)

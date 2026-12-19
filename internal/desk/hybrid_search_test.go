@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"vernier/internal/desk/knowledge"
 	"vernier/internal/rag"
 )
 
@@ -361,15 +362,18 @@ func TestHybridSearchPersistsCompletedBatchesOnPartialFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	index := app.hybridIndex()
+	index.Embedder = emb
+
 	// First run: batch 1 persists 16 vectors, batch 2 fails.
-	vecs, rem, err := app.ensureChunkEmbeddings(t.Context(), repo.Key, sha, emb)
-	if err == nil || rem == 0 || len(vecs) != hybridEmbedBatchSize {
-		t.Fatalf("expected partial persistence of %d vectors with error, got len=%d rem=%d err=%v", hybridEmbedBatchSize, len(vecs), rem, err)
+	vecs, rem, err := index.EnsureEmbeddings(t.Context(), repo.Key, "", sha)
+	if err == nil || rem == 0 || len(vecs) != knowledge.HybridEmbedBatchSize {
+		t.Fatalf("expected partial persistence of %d vectors with error, got len=%d rem=%d err=%v", knowledge.HybridEmbedBatchSize, len(vecs), rem, err)
 	}
 
 	// Second run: only the remaining chunks are embedded (1 call, not 2!).
 	batchCalls.Store(0)
-	vecs2, rem2, err := app.ensureChunkEmbeddings(t.Context(), repo.Key, sha, emb)
+	vecs2, rem2, err := index.EnsureEmbeddings(t.Context(), repo.Key, "", sha)
 	if err != nil || rem2 != 0 || len(vecs2) < 20 {
 		t.Fatalf("expected second run to finish cleanly, got len=%d rem=%d err=%v", len(vecs2), rem2, err)
 	}
@@ -435,7 +439,7 @@ func TestHybridSearchBoundedBudgetTriggersBackgroundWarmup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cold query failed: %v", err)
 	}
-	if res.Mode != rag.ModeLexical || !inProgressIssue(issues) || len(res.Hits) == 0 {
+	if res.Mode != rag.ModeLexical || !knowledge.IndexingInProgress(issues) || len(res.Hits) == 0 {
 		t.Fatalf("expected fast lexical result with indexing_in_progress, got res=%+v issues=%+v", res, issues)
 	}
 
@@ -446,7 +450,7 @@ func TestHybridSearchBoundedBudgetTriggersBackgroundWarmup(t *testing.T) {
 	if err != nil {
 		t.Fatalf("warm query failed: %v", err)
 	}
-	if res2.Mode != rag.ModeHybrid || res2.Degraded || inProgressIssue(issues2) || len(res2.Hits) == 0 {
+	if res2.Mode != rag.ModeHybrid || res2.Degraded || knowledge.IndexingInProgress(issues2) || len(res2.Hits) == 0 {
 		t.Fatalf("expected full hybrid mode after warmup, got res=%+v issues=%+v", res2, issues2)
 	}
 }
@@ -533,7 +537,7 @@ func TestHybridSearchDeduplicationAndInformativeSnippets(t *testing.T) {
 	repo, _ := app.searchRepo()
 	scope := app.defaultFallbackScope()
 
-	// 1. Deduplication caps hits per unique document URI at hybridMaxHitsPerURI (2), preserving diversity.
+	// 1. Deduplication caps hits per unique document URI at knowledge.HybridMaxHitsPerURI (2), preserving diversity.
 	res, _, err := app.searchHybridLocal(t.Context(), repo, scope, "worktree")
 	if err != nil {
 		t.Fatalf("searchHybridLocal failed: %v", err)
@@ -541,8 +545,8 @@ func TestHybridSearchDeduplicationAndInformativeSnippets(t *testing.T) {
 	uriCounts := map[string]int{}
 	for _, h := range res.Hits {
 		uriCounts[h.URI]++
-		if uriCounts[h.URI] > hybridMaxHitsPerURI {
-			t.Fatalf("URI %s exceeded per-URI cap %d: got %d hits in %+v", h.URI, hybridMaxHitsPerURI, uriCounts[h.URI], res.Hits)
+		if uriCounts[h.URI] > knowledge.HybridMaxHitsPerURI {
+			t.Fatalf("URI %s exceeded per-URI cap %d: got %d hits in %+v", h.URI, knowledge.HybridMaxHitsPerURI, uriCounts[h.URI], res.Hits)
 		}
 	}
 	if len(uriCounts) < 3 {

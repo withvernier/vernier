@@ -278,7 +278,7 @@ func readPGDumpHeader(path string) ([]byte, error) {
 
 // BackupRestore verifies the backup first and either checks readiness (--dry-run)
 // or restores ctx_next inside a single PostgreSQL transaction.
-func BackupRestore(ctx context.Context, opts BackupRestoreOptions, writeSchemaDump func(*bytes.Buffer, []byte)) (BackupRestoreResult, error) {
+func BackupRestore(ctx context.Context, opts BackupRestoreOptions, extensionSQL string) (BackupRestoreResult, error) {
 	manifest, err := BackupVerify(ctx, opts.BackupDir)
 	if err != nil {
 		return BackupRestoreResult{}, err
@@ -333,7 +333,7 @@ func BackupRestore(ctx context.Context, opts BackupRestoreOptions, writeSchemaDu
 
 	var script bytes.Buffer
 	script.WriteString("DROP SCHEMA IF EXISTS ctx_next CASCADE;\n")
-	writeSchemaDump(&script, dumpData)
+	WriteSchemaDump(&script, dumpData, extensionSQL)
 
 	if _, err := runPGTool(ctx, psqlBin, "psql", &script,
 		"-h", absRoot,
@@ -449,4 +449,18 @@ func BackupPrune(ctx context.Context, backupsRoot string, keep int) (BackupPrune
 		res.Removed = append(res.Removed, item.name)
 	}
 	return res, nil
+}
+
+// A schema-only selection includes the trigram index but omits its extension.
+func WriteSchemaDump(script *bytes.Buffer, dump []byte, extensionSQL string) {
+	const schema = "\nCREATE SCHEMA ctx_next;\n"
+	const index = "\nCREATE INDEX idx_search_chunks_trgm ON ctx_next.search_chunks USING gin "
+	before, after, found := bytes.Cut(dump, []byte(schema))
+	if found && bytes.Contains(after, []byte(index)) {
+		script.Write(before)
+		script.WriteString(schema)
+		script.WriteString(extensionSQL + ";\n")
+		dump = after
+	}
+	script.Write(dump)
 }

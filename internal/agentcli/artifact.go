@@ -17,6 +17,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/eval"
 	"vernier/internal/security"
 )
@@ -150,7 +151,7 @@ func (c client) postReviewArtifact(ctx context.Context, payload object) (object,
 	}
 	res, err := c.doDesk(ctx, http.MethodPost, "/api/review-artifacts", raw, "")
 	if err != nil {
-		return nil, unwrapProjectIsolationError(err)
+		return nil, deskclient.UnwrapProjectIsolationError(err)
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
 )
 
@@ -27,18 +28,18 @@ rules:
     escalate_pair: true
     reason: "Критичный биллинговый контур"
 `)
-		p, err := ParsePolicyYAML(raw)
+		p, err := reviewpolicy.ParsePolicyYAML(raw)
 		if err != nil {
 			t.Fatalf("ParsePolicyYAML: %v", err)
 		}
-		if p.Profile != strictPolicyProfile || p.Invalid {
+		if p.Profile != reviewpolicy.StrictPolicyProfile || p.Invalid {
 			t.Fatalf("unexpected policy: %+v", p)
 		}
 		if p.Thresholds.PairMaxLines != 120 || p.Thresholds.HighMinLines != 250 {
 			t.Fatalf("unexpected thresholds: %+v", p.Thresholds)
 		}
-		risk := AssessRiskWithPolicy([]string{"internal/billing/ledger.go"}, 10, p)
-		if risk.Tier != RiskHigh || risk.Route != RouteStrict || risk.PolicyProfile != strictPolicyProfile || risk.PolicyLevel != "A4" {
+		risk := reviewpolicy.AssessRiskWithPolicy([]string{"internal/billing/ledger.go"}, 10, p)
+		if risk.Tier != reviewpolicy.RiskHigh || risk.Route != reviewpolicy.RouteStrict || risk.PolicyProfile != reviewpolicy.StrictPolicyProfile || risk.PolicyLevel != "A4" {
 			t.Fatalf("unexpected risk profile: %+v", risk)
 		}
 		if !strings.Contains(strings.Join(risk.Reasons, " "), "Критичный биллинговый контур") {
@@ -56,12 +57,12 @@ rules:
 		if err := os.WriteFile(filepath.Join(policyDir, "policy.yaml"), bad, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		p := LoadRepoPolicy(dir)
-		if !p.Invalid || p.Profile != failClosedPolicyProfile || p.ParseError == "" {
+		p := reviewpolicy.LoadRepoPolicy(dir)
+		if !p.Invalid || p.Profile != reviewpolicy.FailClosedPolicyProfile || p.ParseError == "" {
 			t.Fatalf("expected fail-closed invalid policy, got %+v", p)
 		}
-		risk := AssessRiskWithPolicy([]string{"docs/readme.md"}, 5, p)
-		if risk.Tier != RiskHigh || risk.Route != RouteStrict || risk.LightweightEligible || risk.PolicyProfile != failClosedPolicyProfile || risk.PolicyLevel != "A3" {
+		risk := reviewpolicy.AssessRiskWithPolicy([]string{"docs/readme.md"}, 5, p)
+		if risk.Tier != reviewpolicy.RiskHigh || risk.Route != reviewpolicy.RouteStrict || risk.LightweightEligible || risk.PolicyProfile != reviewpolicy.FailClosedPolicyProfile || risk.PolicyLevel != "A3" {
 			t.Fatalf("invalid policy must fail-closed to RiskHigh/RouteStrict, got %+v", risk)
 		}
 		if !strings.Contains(strings.Join(risk.Reasons, " "), "fail-closed") {
@@ -70,22 +71,22 @@ rules:
 	})
 
 	t.Run("syntax error, extra YAML doc, and invalid glob fail closed", func(t *testing.T) {
-		if _, err := ParsePolicyYAML([]byte("version: [broken")); err == nil {
+		if _, err := reviewpolicy.ParsePolicyYAML([]byte("version: [broken")); err == nil {
 			t.Fatal("expected syntax error")
 		}
-		if _, err := ParsePolicyYAML([]byte("version: 1\nprofile: standard\n---\nprofile: strict\n")); err == nil {
+		if _, err := reviewpolicy.ParsePolicyYAML([]byte("version: 1\nprofile: standard\n---\nprofile: strict\n")); err == nil {
 			t.Fatal("expected extra second YAML document error")
 		}
-		if _, err := ParsePolicyYAML([]byte("version: 1\nprofile: standard\n---\n")); err == nil {
+		if _, err := reviewpolicy.ParsePolicyYAML([]byte("version: 1\nprofile: standard\n---\n")); err == nil {
 			t.Fatal("expected trailing second YAML document error")
 		}
-		if _, err := ParsePolicyYAML([]byte("version: 1\nrules:\n  - name: bad\n    paths: ['[unclosed']\n")); err == nil {
+		if _, err := reviewpolicy.ParsePolicyYAML([]byte("version: 1\nrules:\n  - name: bad\n    paths: ['[unclosed']\n")); err == nil {
 			t.Fatal("expected invalid glob error")
 		}
-		if _, err := ParsePolicyYAML([]byte("version: 2\n")); err == nil {
+		if _, err := reviewpolicy.ParsePolicyYAML([]byte("version: 2\n")); err == nil {
 			t.Fatal("expected unsupported version error")
 		}
-		if _, err := ParsePolicyYAML([]byte("version: 1\nprofile: yolo\n")); err == nil {
+		if _, err := reviewpolicy.ParsePolicyYAML([]byte("version: 1\nprofile: yolo\n")); err == nil {
 			t.Fatal("expected unknown profile error")
 		}
 	})
@@ -101,15 +102,15 @@ thresholds:
   high_min_lines: 500
   pair_max_lines: 400
 `)
-		p, err := ParsePolicyYAML(raw)
+		p, err := reviewpolicy.ParsePolicyYAML(raw)
 		if err != nil {
 			t.Fatalf("ParsePolicyYAML(strict): %v", err)
 		}
-		want := strictPolicyThresholds()
+		want := reviewpolicy.StrictPolicyThresholds()
 		if p.Thresholds != want {
 			t.Fatalf("strict thresholds weakened: got %+v, want %+v", p.Thresholds, want)
 		}
-		eff := (RiskPolicy{Profile: strictPolicyProfile, Thresholds: standardPolicyThresholds()}).effective()
+		eff := (reviewpolicy.RiskPolicy{Profile: reviewpolicy.StrictPolicyProfile, Thresholds: reviewpolicy.StandardPolicyThresholds()}).Effective()
 		if eff.Thresholds != want {
 			t.Fatalf("effective() weakened strict thresholds: got %+v, want %+v", eff.Thresholds, want)
 		}
@@ -146,11 +147,11 @@ rules:
     level: L0
     escalate_pair: false
 `)
-	p, err := ParsePolicyYAML(raw)
+	p, err := reviewpolicy.ParsePolicyYAML(raw)
 	if err != nil {
 		t.Fatalf("ParsePolicyYAML: %v", err)
 	}
-	if p.Thresholds.PairMaxLines != pairHighRiskLineThreshold || p.Thresholds.HighMinLines != riskHighMinLines {
+	if p.Thresholds.PairMaxLines != reviewpolicy.PairHighRiskLineThreshold || p.Thresholds.HighMinLines != reviewpolicy.RiskHighMinLines {
 		t.Fatalf("thresholds must clamp to built-in ceilings, got %+v", p.Thresholds)
 	}
 
@@ -167,15 +168,15 @@ rules:
 		".vernier/policy.yaml",
 	}
 	for _, target := range highFloorPaths {
-		risk := AssessRiskWithPolicy([]string{target}, 5, p)
-		if risk.Tier != RiskHigh || risk.Route != RouteStrict || risk.LightweightEligible {
+		risk := reviewpolicy.AssessRiskWithPolicy([]string{target}, 5, p)
+		if risk.Tier != reviewpolicy.RiskHigh || risk.Route != reviewpolicy.RouteStrict || risk.LightweightEligible {
 			t.Fatalf("%s: security floor downgraded! got %+v", target, risk)
 		}
 		esc := evaluatePairEscalation("R1", gitcheck.TestWeakeningReport{Passed: true}, gitcheck.DiffStats{
 			Paths: []string{target},
 			Lines: 5,
 		}, nil, pairFinishRequest{ChecksPassed: true}, p)
-		if len(esc.Reasons) == 0 || policyLevelRank(esc.Level) < policyLevelRank("A3") {
+		if len(esc.Reasons) == 0 || reviewpolicy.PolicyLevelRank(esc.Level) < reviewpolicy.PolicyLevelRank("A3") {
 			t.Fatalf("%s: pair escalation must stay >= A3, got %+v", target, esc)
 		}
 	}
@@ -189,7 +190,7 @@ rules:
 			Paths: []string{target},
 			Lines: 5,
 		}, nil, pairFinishRequest{ChecksPassed: true}, p)
-		if len(esc.Reasons) == 0 || policyLevelRank(esc.Level) < policyLevelRank("A2") {
+		if len(esc.Reasons) == 0 || reviewpolicy.PolicyLevelRank(esc.Level) < reviewpolicy.PolicyLevelRank("A2") {
 			t.Fatalf("%s: contract pair escalation must stay >= A2, got %+v", target, esc)
 		}
 	}
@@ -197,11 +198,11 @@ rules:
 
 func TestWorktreeBootstrapPolicy(t *testing.T) {
 	for _, cmd := range []string{"copy-node-modules", "copy-web-node-modules", "none"} {
-		if _, err := ParsePolicyYAML([]byte("worktree: {bootstrap_cmd: " + cmd + "}")); err != nil {
+		if _, err := reviewpolicy.ParsePolicyYAML([]byte("worktree: {bootstrap_cmd: " + cmd + "}")); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := ParsePolicyYAML([]byte("worktree: {bootstrap_cmd: 'echo bad'}")); err == nil {
+	if _, err := reviewpolicy.ParsePolicyYAML([]byte("worktree: {bootstrap_cmd: 'echo bad'}")); err == nil {
 		t.Fatal("accepted shell command")
 	}
 }

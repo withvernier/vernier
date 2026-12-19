@@ -330,7 +330,7 @@ func waitForLetterUpdate(t *testing.T, events <-chan sse.Event, want, forbidden 
 }
 
 func TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	h := f.handler
 
@@ -422,7 +422,7 @@ func TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft(t *
 	assertClaimDriftDraftsAndImmutability(t, repo, targetPath, f, listClaimsFor, doJSON, createdClaim, ev1)
 }
 
-func assertClaimHistoryAndPrivateContradiction(t *testing.T, repo gitcheck.Repository, f *mergeFixture, doJSON func(method string, path string, bearer string, actor string, body any) *httptest.ResponseRecorder, createdClaim claimView) func(bearer string, actor string, query string) claimsListResponse {
+func assertClaimHistoryAndPrivateContradiction(t *testing.T, repo gitcheck.Repository, f *projectFixture, doJSON func(method string, path string, bearer string, actor string, body any) *httptest.ResponseRecorder, createdClaim claimView) func(bearer string, actor string, query string) claimsListResponse {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(repo.Path, "UNRELATED.md"), []byte("unrelated\n"), 0600); err != nil {
 		t.Fatal(err)
@@ -496,7 +496,7 @@ func assertClaimHistoryAndPrivateContradiction(t *testing.T, repo gitcheck.Repos
 	return listClaimsFor
 }
 
-func assertClaimDriftDraftsAndImmutability(t *testing.T, repo gitcheck.Repository, targetPath string, f *mergeFixture, listClaimsFor func(bearer string, actor string, query string) claimsListResponse, doJSON func(method string, path string, bearer string, actor string, body any) *httptest.ResponseRecorder, createdClaim claimView, ev1 claimEvidenceRecord) {
+func assertClaimDriftDraftsAndImmutability(t *testing.T, repo gitcheck.Repository, targetPath string, f *projectFixture, listClaimsFor func(bearer string, actor string, query string) claimsListResponse, doJSON func(method string, path string, bearer string, actor string, body any) *httptest.ResponseRecorder, createdClaim claimView, ev1 claimEvidenceRecord) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(repo.Path, targetPath), []byte("package billing\n// modified v2\n"), 0600); err != nil {
 		t.Fatal(err)

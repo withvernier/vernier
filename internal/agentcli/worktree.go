@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"vernier/internal/agentcli/workflow"
 	"vernier/internal/gitcheck"
 	"vernier/internal/i18n"
 )
@@ -129,7 +130,7 @@ func buildProtectedWorktreePaths(entries []gitcheck.WorktreeEntry, runLookup map
 		if wt.Main || wt.Bare || wt.Path == "" {
 			continue
 		}
-		if len(runLookup[[2]string{normalizeHookHintPath(wt.Path), wt.Branch}]) > 0 {
+		if len(runLookup[[2]string{workflow.NormalizeHookHintPath(wt.Path), wt.Branch}]) > 0 {
 			protected[wt.Path] = true
 		}
 	}
@@ -166,7 +167,7 @@ func reportWorktreeAudit(path string, res gitcheck.WorktreeAuditResult, runLooku
 		}
 		if desk == "available" {
 			entry.RunStatus = "inactive"
-			entry.Runs = runLookup[[2]string{normalizeHookHintPath(wt.Path), wt.Branch}]
+			entry.Runs = runLookup[[2]string{workflow.NormalizeHookHintPath(wt.Path), wt.Branch}]
 			if len(entry.Runs) > 0 {
 				entry.RunStatus = "active"
 				active = append(active, entry)
@@ -220,7 +221,7 @@ func (c client) worktreeRunLookup(ctx context.Context, mainRoot string) (map[[2]
 	if err != nil {
 		return nil, nil, "unavailable"
 	}
-	if mainRoot == "" || normalizeHookHintPath(mainRoot) != normalizeHookHintPath(s.Repos[s.Project].Path) {
+	if mainRoot == "" || workflow.NormalizeHookHintPath(mainRoot) != workflow.NormalizeHookHintPath(s.Repos[s.Project].Path) {
 		return nil, nil, "unlinked"
 	}
 
@@ -231,7 +232,7 @@ func (c client) worktreeRunLookup(ctx context.Context, mainRoot string) (map[[2]
 		if a.Repo != s.Project || a.Root == "" {
 			continue
 		}
-		normRoot := normalizeHookHintPath(a.Root)
+		normRoot := workflow.NormalizeHookHintPath(a.Root)
 		roots[normRoot] = true
 		key := [2]string{normRoot, a.Branch}
 		runs[key] = append(runs[key], auditWorktreeRun{Run: a.Run, Task: a.Task, Part: a.Part, Holder: a.Holder})

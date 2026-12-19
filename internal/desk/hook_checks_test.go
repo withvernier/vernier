@@ -10,7 +10,7 @@ import (
 	"vernier/internal/gitcheck"
 )
 
-func (f *mergeFixture) postCheckOutcome(t *testing.T, in checkOutcomeRequest, want int) map[string]any {
+func (f *projectFixture) postCheckOutcome(t *testing.T, in checkOutcomeRequest, want int) map[string]any {
 	t.Helper()
 	raw, err := json.Marshal(in)
 	if err != nil {
@@ -75,7 +75,7 @@ type rawStateSnapshot struct {
 	} `json:"data"`
 }
 
-func (f *mergeFixture) readRawState(t *testing.T) rawStateSnapshot {
+func (f *projectFixture) readRawState(t *testing.T) rawStateSnapshot {
 	t.Helper()
 	req := httptest.NewRequest("GET", origin+"/api/state", nil)
 	req.Header.Set("X-VRN-Desk", "1")
@@ -115,7 +115,7 @@ func TestCheckOutcomeLocalGuards(t *testing.T) {
 }
 
 func TestCheckOutcomeRecordsImmutableAndMirrorsOpenReview(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Stop-gate check outcomes"}, 200)
 	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{
@@ -231,7 +231,7 @@ func TestCheckOutcomeRecordsImmutableAndMirrorsOpenReview(t *testing.T) {
 	assertCheckOutcomeMirrorsOpenReviewAndStopsAtRunEnd(t, f, task, repo, head, openReqID, baseReq, runID)
 }
 
-func assertCheckOutcomeMirrorsOpenReviewAndStopsAtRunEnd(t *testing.T, f *mergeFixture, task string, repo gitcheck.Repository, head string, openReqID int64, baseReq checkOutcomeRequest, runID int64) {
+func assertCheckOutcomeMirrorsOpenReviewAndStopsAtRunEnd(t *testing.T, f *projectFixture, task string, repo gitcheck.Repository, head string, openReqID int64, baseReq checkOutcomeRequest, runID int64) {
 	t.Helper()
 	if err := f.app.db.QueryRow(t.Context(), `insert into review_request(task_id,plan_rev,part,reviewer,requested_by,artifact_ref,commits)
 		values($1,1,'R1','local','agent','draft-ref',jsonb_build_object($2::text,$3::text)) returning id`,
@@ -288,7 +288,7 @@ func assertCheckOutcomeMirrorsOpenReviewAndStopsAtRunEnd(t *testing.T, f *mergeF
 	f.postCheckOutcome(t, afterStop, 409)
 }
 
-func assertCheckOutcomesAreAppendOnly(t *testing.T, f *mergeFixture, runID int64) {
+func assertCheckOutcomesAreAppendOnly(t *testing.T, f *projectFixture, runID int64) {
 	t.Helper()
 	for _, stmt := range []string{
 		"update run_check_outcome set passed=true",

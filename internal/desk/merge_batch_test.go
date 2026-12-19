@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/merge"
 )
 
 func mergeBatchHTTPRequest(t *testing.T, input map[string]any) *http.Request {
@@ -336,7 +337,7 @@ func TestMergeBatchDerivedArtifactsMaterializeAndFailClosedOnMalformedPolicy(t *
 	os.Unsetenv("VRN_MERGE_CHECKS")
 	buildCmd := `mkdir -p dist && cat src/a.txt src/b.txt main.txt > dist/bundle.txt`
 	verifyCmd := `test -f dist/bundle.txt && grep -q "from-a" dist/bundle.txt && grep -q "from-b" dist/bundle.txt && grep -q "main" dist/bundle.txt`
-	writeDerivedPolicy(t, policyDir, repo.Key, verifyCmd, []DerivedArtifactRule{
+	writeDerivedPolicy(t, policyDir, repo.Key, verifyCmd, []merge.DerivedArtifactRule{
 		{Triggers: []string{"src/"}, Outputs: []string{"dist/"}, Command: buildCmd},
 	})
 

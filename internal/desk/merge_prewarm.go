@@ -9,6 +9,7 @@ import (
 
 	"github.com/tmaxmax/go-sse"
 
+	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
 )
 
@@ -178,7 +179,7 @@ func (a *App) runMergePrewarmPass(ctx context.Context, req prewarmTrigger) {
 	if len(ready) == 0 {
 		return
 	}
-	rules, ruleErr := approvedDerivedArtifactRules(repo)
+	rules, ruleErr := merge.ApprovedDerivedArtifactRules(repo)
 	if ruleErr != nil {
 		logNonFatalErr("merge_prewarm.derived_rules", ruleErr, context.Canceled)
 		return
@@ -191,19 +192,19 @@ func (a *App) runMergePrewarmPass(ctx context.Context, req prewarmTrigger) {
 		if !ok {
 			continue
 		}
-		transform := derivedTreeTransform(targetRepo, rules)
+		transform := merge.DerivedTreeTransform(targetRepo, rules, derivedCommandTimeout)
 		if plan.MergeMode == gitcheck.MergeModeThreeWay {
 			suite, suiteErr := integrationSuite(ctx, targetRepo, plan, data)
 			if suiteErr != nil {
 				logNonFatalErr("merge_prewarm.integration_suite", suiteErr, context.Canceled)
 				continue
 			}
-			_, checkErr := targetRepo.CheckIntegrationWithTransform(ctx, plan, suite.id, transform, suite.runCancelable(targetRepo))
+			_, checkErr := targetRepo.CheckIntegrationWithTransform(ctx, plan, suite.ID, transform, suite.RunCancelable(targetRepo))
 			logNonFatalErr("merge_prewarm.check_integration", checkErr, context.Canceled)
 			continue
 		}
 		if len(rules) > 0 && plan.SyncHead == "" {
-			triggered, _, trigErr := planTriggersDerivedRules(ctx, targetRepo, plan, rules)
+			triggered, _, trigErr := merge.PlanTriggersDerivedRules(ctx, targetRepo, plan, rules)
 			if trigErr != nil {
 				logNonFatalErr("merge_prewarm.check_derived_trigger", trigErr, context.Canceled)
 				continue
@@ -216,14 +217,14 @@ func (a *App) runMergePrewarmPass(ctx context.Context, req prewarmTrigger) {
 				logNonFatalErr("merge_prewarm.ff_integration_suite", suiteErr, context.Canceled)
 				continue
 			}
-			_, checkErr := targetRepo.CheckFastForwardWithTransform(ctx, plan, suite.id, transform, suite.runCancelable(targetRepo))
+			_, checkErr := targetRepo.CheckFastForwardWithTransform(ctx, plan, suite.ID, transform, suite.RunCancelable(targetRepo))
 			logNonFatalErr("merge_prewarm.check_fast_forward", checkErr, context.Canceled)
 		}
 	}
 	a.prewarmReadyBatches(ctx, repo, ready, data, rules)
 }
 
-func (a *App) prewarmReadyBatches(ctx context.Context, repo gitcheck.Repository, ready []gitcheck.Integration, data json.RawMessage, rules []DerivedArtifactRule) {
+func (a *App) prewarmReadyBatches(ctx context.Context, repo gitcheck.Repository, ready []gitcheck.Integration, data json.RawMessage, rules []merge.DerivedArtifactRule) {
 	if ctx.Err() != nil || len(ready) < 2 {
 		return
 	}
@@ -262,8 +263,8 @@ func (a *App) prewarmReadyBatches(ctx context.Context, repo gitcheck.Repository,
 			logNonFatalErr("merge_prewarm.batch_integration_suite", suiteErr, context.Canceled)
 			continue
 		}
-		transform := derivedTreeTransform(targetRepo, rules)
-		_, _, batchErr := targetRepo.CheckBatchIntegrationWithTransform(ctx, targetHead, compat.Compatible, batchSuite.id, transform, batchSuite.runCancelable(targetRepo))
+		transform := merge.DerivedTreeTransform(targetRepo, rules, derivedCommandTimeout)
+		_, _, batchErr := targetRepo.CheckBatchIntegrationWithTransform(ctx, targetHead, compat.Compatible, batchSuite.ID, transform, batchSuite.RunCancelable(targetRepo))
 		logNonFatalErr("merge_prewarm.check_batch_integration", batchErr, context.Canceled)
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/schedule"
 	"vernier/internal/security"
@@ -100,8 +101,8 @@ func TestCoordinatorChiefCanonicalDigestStabilizesWaitingAndIgnoresRev(t *testin
 		},
 	}
 
-	dA := computeCanonicalStateDigest(settings, dispatches, reportA, nil)
-	dB := computeCanonicalStateDigest(settings, []dbgen.CoordinatorDispatch{dispatches[1], dispatches[0]}, reportB, nil)
+	dA := coord.CanonicalStateDigest(settings, dispatches, reportA, nil)
+	dB := coord.CanonicalStateDigest(settings, []dbgen.CoordinatorDispatch{dispatches[1], dispatches[0]}, reportB, nil)
 	if dA != dB {
 		t.Fatalf("digest must ignore prose, UnblockHint, and ordering:\nA=%s\nB=%s", dA, dB)
 	}
@@ -109,13 +110,13 @@ func TestCoordinatorChiefCanonicalDigestStabilizesWaitingAndIgnoresRev(t *testin
 	reportChangedCode := reportB
 	reportChangedCode.Waiting = append([]schedule.Waiting(nil), reportB.Waiting...)
 	reportChangedCode.Waiting[0].Reasons = []schedule.Reason{{Code: "critical_l3", Message: "l3"}}
-	if dCode := computeCanonicalStateDigest(settings, dispatches, reportChangedCode, nil); dCode == dA {
+	if dCode := coord.CanonicalStateDigest(settings, dispatches, reportChangedCode, nil); dCode == dA {
 		t.Fatal("expected canonical digest to change when waiting reason code changes")
 	}
-	if dBreaker := computeCanonicalStateDigest(dbgen.CoordinatorSetting{Mode: coordinator.ModePaused, PausedByBreaker: true, WaveUsed: 1}, dispatches, reportA, nil); dBreaker == dA {
+	if dBreaker := coord.CanonicalStateDigest(dbgen.CoordinatorSetting{Mode: coordinator.ModePaused, PausedByBreaker: true, WaveUsed: 1}, dispatches, reportA, nil); dBreaker == dA {
 		t.Fatal("expected canonical digest to change when breaker trips")
 	}
-	if dTaint := computeCanonicalStateDigest(settings, dispatches, reportA, []string{"mail:untrusted"}); dTaint == dA {
+	if dTaint := coord.CanonicalStateDigest(settings, dispatches, reportA, []string{"mail:untrusted"}); dTaint == dA {
 		t.Fatal("expected canonical digest to change when taint is active")
 	}
 }
@@ -498,7 +499,7 @@ func TestCoordinatorChiefBuildStateSnapshotMergesManualActiveRuns(t *testing.T) 
 		t.Fatalf("buildStateSnapshot: %v", err)
 	}
 	var sawCoord, sawManual int
-	for _, r := range snap.schedule.Active {
+	for _, r := range snap.Schedule.Active {
 		if r.TaskKey == coordDispatch.TaskKey && r.PartKey == "R1" {
 			sawCoord++
 			if r.DispatchID != coordDispatch.ID {
@@ -513,11 +514,11 @@ func TestCoordinatorChiefBuildStateSnapshotMergesManualActiveRuns(t *testing.T) 
 		}
 	}
 	if sawCoord != 1 || sawManual != 1 {
-		t.Fatalf("expected 1 coord run and 1 manual run without duplicates, got coord=%d manual=%d active=%+v", sawCoord, sawManual, snap.schedule.Active)
+		t.Fatalf("expected 1 coord run and 1 manual run without duplicates, got coord=%d manual=%d active=%+v", sawCoord, sawManual, snap.Schedule.Active)
 	}
 
 	// Verify buildChiefActiveRuns deduplicates both by TaskKey:PartKey and by WorkRunID.
-	_, merged := buildChiefActiveRuns(
+	_, merged := coord.BuildChiefActiveRuns(
 		[]dbgen.CoordinatorDispatch{
 			{ID: 10, WorkRunID: 101, TaskKey: "VRN-10", PartKey: "R1", Holder: "w1", Status: coordinator.DispatchRunning, Branch: "feat/10"},
 			{ID: 11, WorkRunID: 0, TaskKey: "VRN-11", PartKey: "R1", Holder: "w2", Status: coordinator.DispatchPendingConfirm},

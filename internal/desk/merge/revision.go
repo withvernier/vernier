@@ -32,13 +32,8 @@ type Snapshot struct {
 	Tasks []taskSnapshot `json:"tasks"`
 }
 
-// ValidateRevFloor rejects missing or future client revisions while permitting
-// unrelated global desk_meta.rev advances when target task revisions and Git pins still match.
 func ValidateRevFloor(inputRev, currentRev int64) error {
-	if inputRev <= 0 || inputRev > currentRev {
-		return deskkit.Stale
-	}
-	return nil
+	return deskkit.ValidateRevFloor(inputRev, currentRev)
 }
 
 // ParseSnapshot decodes the projection using the same stale-state error as revision conflicts.

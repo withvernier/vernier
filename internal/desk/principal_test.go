@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"vernier/internal/desk/pgops"
 )
 
 func TestPrincipalCanAccessMergeBatchAndDecideBatch(t *testing.T) {
@@ -436,7 +438,7 @@ func TestOperatorSessionSecretSurvivesRestartWithout403(t *testing.T) {
 
 	// Rotating operator.token must immediately invalidate old session cookies.
 	rotatedTok := randomHexToken(32)
-	if err := WriteFileDurable(filepath.Join(dir, operatorTokenFileName), []byte(rotatedTok+"\n"), 0600); err != nil {
+	if err := pgops.WriteFileDurable(filepath.Join(dir, operatorTokenFileName), []byte(rotatedTok+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	app3 := &App{authRoot: dir}

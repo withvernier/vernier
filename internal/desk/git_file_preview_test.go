@@ -65,11 +65,11 @@ func TestGitFilePreviewCommittedText(t *testing.T) {
 	app := &App{project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}}
 	h := app.Handler(testHost)
 	read := func(query string) gitFilePreview { return getGitFilePreview(t, h, query, true, http.StatusOK) }
-	if got := read("path=README.md"); got != (gitFilePreview{"README.md", main, "hello\n"}) {
+	if got := read("path=README.md"); got != (gitFilePreview{Path: "README.md", Head: main, Text: "hello\n"}) {
 		t.Errorf("target branch: %+v", got)
 	}
 	app.setBranchMirror("main", "feature")
-	if got := read("path=README.md&repo=" + url.QueryEscape(repo.Key)); got != (gitFilePreview{"README.md", head, "Feature\n"}) {
+	if got := read("path=README.md&repo=" + url.QueryEscape(repo.Key)); got != (gitFilePreview{Path: "README.md", Head: head, Text: "Feature\n"}) {
 		t.Errorf("active branch: %+v", got)
 	}
 	if got := read("path=README.md&head=" + main); got.Head != main || got.Text != "hello\n" {

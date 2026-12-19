@@ -4,12 +4,13 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 
+	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
@@ -131,7 +132,7 @@ func (w work) normalizePlanCriteria(task, repo string, number int, rows []Criter
 	if err := w.normalizePlanInputs(task, rows); err != nil {
 		return err
 	}
-	return normalizeDepends(rows, number)
+	return planning.NormalizeDepends(rows, number)
 }
 
 func (w work) savePlanParts(task string, rev int, repo, branch string, rows []Criteria, impact map[string]bool) error {
@@ -259,84 +260,48 @@ func (w work) savePlanSubmission(c Command, task string, rev int, ref string, bl
 			RequestID: id,
 			Name:      file.Name,
 			Digest:    file.Digest,
-			Content:   file.content,
+			Content:   file.Content,
 		})
 	}
 	return id, err
 }
 
-var (
-	depPartPattern     = regexp.MustCompile(`^R[1-9][0-9]?$`)
-	depTaskPattern     = regexp.MustCompile(`^VRN-[1-9][0-9]*$`)
-	depTaskPartPattern = regexp.MustCompile(`^VRN-[1-9][0-9]*:R[1-9][0-9]?$`)
-)
-
-func normalizeDepends(rows []Criteria, taskNumber int) error {
-	selfTask := fmt.Sprintf("VRN-%d", taskNumber)
-	edges := make(map[int][]int, len(rows))
-	for i := range rows {
-		if len(rows[i].Depends) == 0 {
-			rows[i].Depends = nil
-			continue
-		}
-		selfPart := fmt.Sprintf("R%d", i+1)
-		seen := make(map[string]bool, len(rows[i].Depends))
-		norm := make([]string, 0, len(rows[i].Depends))
-		for _, raw := range rows[i].Depends {
-			dep := strings.ToUpper(strings.TrimSpace(raw))
-			if dep == "" {
-				return problem(fmt.Sprintf("%s: пустая зависимость", selfPart))
-			}
-			if depTaskPartPattern.MatchString(dep) {
-				taskKey, partKey, _ := strings.Cut(dep, ":")
-				if taskKey == selfTask {
-					dep = partKey
-				}
-			}
-			switch {
-			case depPartPattern.MatchString(dep):
-				target, _ := strconv.Atoi(dep[1:])
-				if target < 1 || target > len(rows) {
-					return problem(fmt.Sprintf("%s: зависимость %s отсутствует в текущем плане", selfPart, dep))
-				}
-				if dep == selfPart {
-					return problem(fmt.Sprintf("%s: часть не может зависеть сама от себя", selfPart))
-				}
-				edges[i+1] = append(edges[i+1], target)
-			case depTaskPattern.MatchString(dep):
-				if dep == selfTask {
-					return problem(fmt.Sprintf("%s: часть не может зависеть от своей задачи %s", selfPart, dep))
-				}
-			case depTaskPartPattern.MatchString(dep):
-				// Valid cross-task part dependency.
-			default:
-				return problem(fmt.Sprintf("%s: недопустимая зависимость %q. Укажите R1, VRN-101 или VRN-101:R1", selfPart, raw))
-			}
-			if !seen[dep] {
-				seen[dep] = true
-				norm = append(norm, dep)
-			}
-		}
-		slices.Sort(norm)
-		rows[i].Depends = norm
+func (w work) maybeAutoAcceptPlan(taskID string, c Command, out *actionResult) {
+	if out == nil || out.Request <= 0 || w.app == nil {
+		return
 	}
-	// Detect circular intra-task dependencies via 3-color DFS.
-	color := make([]int, len(rows)+1)
-	var visit func(int) bool
-	visit = func(u int) bool {
-		color[u] = 1
-		for _, v := range edges[u] {
-			if color[v] == 1 || (color[v] == 0 && visit(v)) {
-				return true
-			}
-		}
-		color[u] = 2
-		return false
+	q := dbgen.New(w.Tx)
+	cfg, chiefEnabled, ok := loadAutonomySettingsWithChief(w.Context, q)
+	if !ok || chiefEnabled || controlLevelRank(cfg.ControlLevel) < controlLevelRank(ControlLevelA2) {
+		return
 	}
-	for i := 1; i <= len(rows); i++ {
-		if color[i] == 0 && visit(i) {
-			return problem("Обнаружена циклическая зависимость между частями плана")
-		}
+	planCtx, err := q.AutonomyGetPlanContext(w.Context, out.Request)
+	if err != nil {
+		return
 	}
-	return nil
+	var allPaths []string
+	for _, r := range c.Rows {
+		allPaths = append(allPaths, r.Paths...)
+	}
+	risk := reviewpolicy.AssessRiskWithPolicy(allPaths, 0, w.app.loadActivePolicy())
+	hasA1, _ := q.AutonomyHasOpenA1Blocker(w.Context, taskID)
+	tainted, _ := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: c.Run})
+	taskKey := fmt.Sprintf("VRN-%d", planCtx.Number)
+	dec := EvaluateAutonomyGate(cfg, AutonomyGateInput{
+		Stage: "A2", ItemKind: "plan", TaskID: taskID, TaskKey: taskKey,
+		PlanVersion: int(planCtx.PlanRev), RequestID: out.Request,
+		Risk: risk.Tier, Paths: allPaths, Tainted: tainted, HasOpenA1: hasA1, HasOpenL1: hasA1,
+		PreflightWarnings: planning.CountBlockingWarnings(out.Warnings),
+	})
+	recordAutonomyDecisionLog(w.Context, q, taskID, taskKey, "", int(planCtx.PlanRev), out.Request, "A2", "", "", planCtx.Branch, cfg.AutonomyMode, risk.Tier, dec)
+	if !dec.Allowed {
+		return
+	}
+	reason := dec.Reason
+	if err := q.AutonomyInsertDecision(w.Context, dbgen.AutonomyInsertDecisionParams{
+		RequestID: out.Request, ActorID: AutonomyActorSystem, Verdict: "approve", Reason: &reason,
+	}); err != nil {
+		return
+	}
+	_ = w.afterApprove(out.Request)
 }

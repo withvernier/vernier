@@ -13,7 +13,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/dbgen/crashdb"
 )
 
 const coordinatorOperatorOnlyMsg = "Управление встроенным координатором доступно только оператору."
@@ -289,6 +291,21 @@ func (c *deskCoordinator) updateMode(ctx context.Context, req CoordinatorModeReq
 	return status, nil
 }
 
+// Serialize capacity checks with refresh. Commit the entire batch before
+// launching any process, since a launch cannot be rolled back by PostgreSQL.
+func (c *deskCoordinator) reserveDispatches(ctx context.Context, ids []int64, profileID string) ([]dbgen.CoordinatorDispatch, coordinator.RunnerProfile, error) {
+	c.refreshMu.Lock()
+	defer c.refreshMu.Unlock()
+	var rows []dbgen.CoordinatorDispatch
+	var profile coordinator.RunnerProfile
+	err := pgx.BeginFunc(ctx, c.app.db, func(tx pgx.Tx) error {
+		var err error
+		rows, profile, err = c.dispatcher().Reserve(ctx, dbgen.New(tx), ids, profileID)
+		return err
+	})
+	return rows, profile, err
+}
+
 func (c *deskCoordinator) approveDispatches(ctx context.Context, ids []int64, profileID string) ([]CoordinatorDispatch, error) {
 	if len(ids) == 0 {
 		return nil, problem("Укажите хотя бы один запуск (ids)")
@@ -299,6 +316,7 @@ func (c *deskCoordinator) approveDispatches(ctx context.Context, ids []int64, pr
 	}
 	q := dbgen.New(c.app.db)
 	sup := c.resolveSupervisor()
+	dispatcher := c.dispatcher()
 	out := make([]CoordinatorDispatch, 0, len(rows))
 	for _, row := range rows {
 		// An operator can stop a queued dispatch while the previous one starts.
@@ -307,8 +325,8 @@ func (c *deskCoordinator) approveDispatches(ctx context.Context, ids []int64, pr
 			out = append(out, mapDispatchRow(current))
 			continue
 		}
-		accepted := err == nil && c.startViaSupervisor(ctx, q, sup, row, profile, true)
-		out = append(out, dispatchOutcome(ctx, q, row, accepted))
+		accepted := err == nil && dispatcher.StartViaSupervisor(ctx, q, sup, row, profile, true)
+		out = append(out, dispatcher.Outcome(ctx, q, row, accepted))
 	}
 	rev, _ := q.GetDeskRev(ctx)
 	c.app.publishEvent(StreamEvent{Rev: rev, Kind: "coordinator", Private: true})
@@ -362,6 +380,10 @@ func (c *deskCoordinator) stopDispatch(ctx context.Context, id int64) (Coordinat
 	return mapDispatchRow(finished), nil
 }
 
+func (c *deskCoordinator) resumeDispatch(ctx context.Context, id int64, req CoordinatorResumeRequest) (CoordinatorDispatch, error) {
+	return coord.Resume(ctx, c.dispatcher, dbgen.New(c.app.db), crashdb.New(c.app.db), id, req, c.app.publishEvent)
+}
+
 func (c *deskCoordinator) retryDispatch(ctx context.Context, id int64, profileID string) (CoordinatorDispatch, error) {
 	q := dbgen.New(c.app.db)
 	prev, err := q.CoordinatorGetDispatchByID(ctx, id)
@@ -396,14 +418,14 @@ func (c *deskCoordinator) retryDispatch(ctx context.Context, id int64, profileID
 	created, err := q.CoordinatorInsertQueuedRetry(ctx, dbgen.CoordinatorInsertQueuedRetryParams{
 		TaskID: prev.TaskID, TaskKey: prev.TaskKey, TaskTitle: prev.TaskTitle, PartKey: prev.PartKey,
 		PlanVersion: prev.PlanVersion, Repo: prev.Repo, Priority: prev.Priority, ProfileID: resolvedID,
-		Holder: buildCoordinatorHolder(resolvedID, prev.TaskKey, prev.PartKey), BaseRef: prev.BaseRef,
+		Holder: coord.Holder(resolvedID, prev.TaskKey, prev.PartKey), BaseRef: prev.BaseRef,
 		StackBasePart: prev.StackBasePart, StackBaseBranch: prev.StackBaseBranch, StackBaseSha: prev.StackBaseSha,
 		TriggerEvent: "retry", TriggerRev: prev.TriggerRev, Paths: prev.Paths,
 	})
 	if err != nil {
 		return CoordinatorDispatch{}, err
 	}
-	if !c.startViaSupervisor(ctx, q, sup, created, profile, true) {
+	if !c.dispatcher().StartViaSupervisor(ctx, q, sup, created, profile, true) {
 		created, _ = q.CoordinatorGetDispatchByID(ctx, created.ID)
 	}
 	rev, _ := q.GetDeskRev(ctx)

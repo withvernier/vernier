@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"vernier/internal/desk/project"
 	"vernier/internal/gitcheck"
 )
 
@@ -35,10 +36,10 @@ func (a *App) resolveMergeTargetRepo(ctx context.Context, repoKey, target string
 		return gitcheck.Repository{}, problem("Проверьте проект и целевую ветку.")
 	}
 	if target != baseRepo.Branch && target != a.activeBranch() {
-		if err := validateProjectBranchName(ctx, baseRepo.Path, target); err != nil {
+		if err := project.ValidateBranchName(ctx, baseRepo.Path, target); err != nil {
 			return gitcheck.Repository{}, problem("Проверьте проект и целевую ветку.")
 		}
-		exists, err := localBranchExists(ctx, baseRepo.Path, target)
+		exists, err := project.LocalBranchExists(ctx, baseRepo.Path, target)
 		if err != nil || !exists {
 			return gitcheck.Repository{}, problem("Проверьте проект и целевую ветку.")
 		}

@@ -2,62 +2,22 @@ package desk
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"net/http"
-	"os"
-	"path/filepath"
-	"slices"
-	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 )
 
-type CoordinatorJournalEntryView struct {
-	ID              int64          `json:"id"`
-	EntryDate       string         `json:"entry_date"`
-	Kind            string         `json:"kind"`
-	Title           string         `json:"title"`
-	BodyMarkdown    string         `json:"body_markdown"`
-	FactsJSON       map[string]any `json:"facts_json,omitempty"`
-	RefsJSON        []string       `json:"refs_json,omitempty"`
-	SkillSHA        string         `json:"skill_sha,omitempty"`
-	TurnID          *int64         `json:"turn_id,omitempty"`
-	Confidentiality string         `json:"confidentiality"`
-	Pinned          bool           `json:"pinned"`
-	CreatedAt       time.Time      `json:"created_at"`
-	UpdatedAt       time.Time      `json:"updated_at"`
-}
-
-type CoordinatorJournalListResponse struct {
-	Entries []CoordinatorJournalEntryView `json:"entries"`
-	Total   int                           `json:"total"`
-}
-
-type CoordinatorJournalNoteRequest struct {
-	Title           string   `json:"title,omitempty"`
-	BodyMarkdown    string   `json:"body_markdown"`
-	Pinned          bool     `json:"pinned,omitempty"`
-	EntryDate       string   `json:"entry_date,omitempty"`
-	Kind            string   `json:"kind,omitempty"`
-	Refs            []string `json:"refs,omitempty"`
-	Confidentiality string   `json:"confidentiality,omitempty"`
-}
-
-type CoordinatorJournalPinRequest struct {
-	Pinned bool `json:"pinned"`
-}
-
-type CoordinatorJournalDigestRequest struct {
-	EntryDate string `json:"entry_date,omitempty"`
-	Kind      string `json:"kind,omitempty"`
-	ProfileID string `json:"profile_id,omitempty"`
-}
+type CoordinatorJournalEntryView = coord.CoordinatorJournalEntryView
+type CoordinatorJournalListResponse = coord.CoordinatorJournalListResponse
+type CoordinatorJournalNoteRequest = coord.CoordinatorJournalNoteRequest
+type CoordinatorJournalPinRequest = coord.CoordinatorJournalPinRequest
+type CoordinatorJournalDigestRequest = coord.CoordinatorJournalDigestRequest
 
 type coordinatorJournalListInput struct {
 	Pinned bool   `query:"pinned" required:"false" doc:"Return only pinned lessons"`
@@ -117,7 +77,7 @@ func (a *App) registerCoordinatorJournalAPI(api huma.API) {
 		if err := opOnly(ctx); err != nil {
 			return nil, err
 		}
-		res, err := eng.listJournalEntries(ctx, journalListFilter{
+		res, err := eng.journal().List(ctx, coord.JournalListFilter{
 			Kind: in.Kind, PinnedOnly: in.Pinned, EntryDate: in.Date,
 			DateFrom: in.From, DateTo: in.To, Query: in.Q, Limit: in.Limit,
 		})
@@ -131,7 +91,7 @@ func (a *App) registerCoordinatorJournalAPI(api huma.API) {
 		if err := opOnly(ctx); err != nil {
 			return nil, err
 		}
-		res, err := eng.getJournalEntry(ctx, in.ID)
+		res, err := eng.journal().Get(ctx, in.ID)
 		return &coordinatorJournalEntryOutput{Body: res}, mapJournalErr(err)
 	})
 
@@ -143,7 +103,7 @@ func (a *App) registerCoordinatorJournalAPI(api huma.API) {
 		if err := opOnly(ctx); err != nil {
 			return nil, err
 		}
-		res, err := eng.createOperatorJournalNote(ctx, in.Body)
+		res, err := eng.journal().CreateOperatorNote(ctx, in.Body)
 		return &coordinatorJournalEntryOutput{Body: res}, mapJournalErr(err)
 	})
 
@@ -155,7 +115,7 @@ func (a *App) registerCoordinatorJournalAPI(api huma.API) {
 		if err := opOnly(ctx); err != nil {
 			return nil, err
 		}
-		res, err := eng.setJournalEntryPinned(ctx, in.ID, in.Body.Pinned)
+		res, err := eng.journal().SetPinned(ctx, in.ID, in.Body.Pinned)
 		return &coordinatorJournalEntryOutput{Body: res}, mapJournalErr(err)
 	})
 
@@ -167,7 +127,7 @@ func (a *App) registerCoordinatorJournalAPI(api huma.API) {
 		if err := opOnly(ctx); err != nil {
 			return nil, err
 		}
-		res, err := eng.generateJournalDigest(ctx, in.Body)
+		res, err := eng.journal().GenerateDigest(ctx, in.Body, eng.journalDigestRunner())
 		return &coordinatorJournalEntryOutput{Body: res}, mapJournalErr(err)
 	})
 
@@ -178,7 +138,7 @@ func (a *App) registerCoordinatorJournalAPI(api huma.API) {
 		if err := allowAgent(ctx); err != nil {
 			return nil, err
 		}
-		res, err := eng.listJournalEntries(ctx, journalListFilter{
+		res, err := eng.journal().List(ctx, coord.JournalListFilter{
 			Kind: in.Kind, PinnedOnly: in.Pinned, EntryDate: in.Date,
 			DateFrom: in.From, DateTo: in.To, Query: in.Q, Limit: in.Limit,
 		})
@@ -192,209 +152,47 @@ func (a *App) registerCoordinatorJournalAPI(api huma.API) {
 		if err := allowAgent(ctx); err != nil {
 			return nil, err
 		}
-		res, err := eng.getJournalEntry(ctx, in.ID)
+		res, err := eng.journal().Get(ctx, in.ID)
 		return &coordinatorJournalEntryOutput{Body: res}, mapJournalErr(err)
 	})
 }
 
 func mapJournalErr(err error) error {
-	if errors.Is(err, errJournalEntryNotFound) {
+	if errors.Is(err, coord.ErrJournalEntryNotFound) {
 		return huma.Error404NotFound(err.Error())
 	}
 	return mapAPIError(err)
 }
 
-func writeFileAtomic0600(targetPath string, data []byte) error {
-	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("создание каталога дневника: %w", err)
+func (e *deskChiefEngine) journal() coord.Journal {
+	if e.app == nil || e.app.db == nil {
+		return coord.Journal{}
 	}
-	tmp, err := os.CreateTemp(dir, ".journal-*.tmp")
-	if err != nil {
-		return fmt.Errorf("создание временного файла дневника: %w", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, targetPath); err != nil {
-		return fmt.Errorf("атомарная запись зеркала дневника: %w", err)
-	}
-	cleanup = false
-	return nil
+	return e.journalWithQueries(dbgen.New(e.app.db))
 }
 
-func renderJournalDayMarkdown(project, entryDate string, rows []dbgen.CoordinatorJournalListByDateRow) string {
-	var b strings.Builder
-	fmt.Fprintf(&b, "# Дневник Координатора — %s (%s)\n\n", entryDate, project)
-	fmt.Fprintf(&b, "_Зеркало PG17 (`confidentiality: public`, derived-only)._\n\n")
-	for _, r := range rows {
-		pinTag := ""
-		if r.Pinned {
-			pinTag = " [PINNED]"
-		}
-		fmt.Fprintf(&b, "## [%s] %s: %s%s\n\n", r.CreatedAt.UTC().Format("15:04"), r.Kind, r.Title, pinTag)
-		meta := []string{fmt.Sprintf("id=%d", r.ID), "confidentiality=" + r.Confidentiality}
-		if r.TurnID != nil {
-			meta = append(meta, fmt.Sprintf("turn_id=%d", *r.TurnID))
-		}
-		if r.SkillSha != "" {
-			meta = append(meta, "skill="+r.SkillSha[:min(12, len(r.SkillSha))])
-		}
-		if refs := decodeJournalRefs(r.RefsJson); len(refs) > 0 {
-			meta = append(meta, "refs="+strings.Join(refs, ", "))
-		}
-		fmt.Fprintf(&b, "- %s\n\n%s\n\n", strings.Join(meta, " · "), strings.TrimSpace(r.BodyMarkdown))
-	}
-	return b.String()
+func (e *deskChiefEngine) journalWithQueries(q *dbgen.Queries) coord.Journal {
+	return coord.Journal{Queries: q, Project: e.projectKey(), WorkDir: e.projectWorkDir(), References: e.referenceVerifier(), Publish: e.app.publishEvent}
 }
 
-func buildFactualDigestFallback(entryDate, kind string, facts map[string]any) (string, string) {
-	prefix := "Итог дня"
-	if kind == coordinator.JournalKindWaveSummary {
-		prefix = "Итог волны"
+func (e *deskChiefEngine) journalDigestRunner() coord.JournalDigestRunner {
+	return coord.JournalDigestRunner{
+		Runners: func() (coordinator.RunnersConfig, func(string) (string, error)) {
+			engine := e.app.coordinatorEngine()
+			engine.mu.RLock()
+			defer engine.mu.RUnlock()
+			return engine.runnersCfg, engine.lookPath
+		},
+		ChiefProfile: e.resolveChiefProfile,
+		Executor:     e.resolveExecutor,
+		Timeout:      func() time.Duration { return e.app.coordinatorEngine().executionConfig().ChiefExecutionTimeout() },
 	}
-	merged, _ := facts["merged_tasks"].([]string)
-	l4, _ := facts["l4_rollbacks"].(int)
-	breaker, _ := facts["breaker_trips"].(int)
-	cards, _ := facts["card_decisions"].(int)
-	tokens, _ := facts["tokens_total"].(int64)
-	title := fmt.Sprintf("%s %s: влито %d, откаты A4 %d", prefix, entryDate, len(merged), l4)
-	mergedText := "нет"
-	if len(merged) > 0 {
-		mergedText = strings.Join(merged, ", ")
-	}
-	body := fmt.Sprintf(
-		"- Влитые задачи: %s\n- Откаты A4: %d\n- Сработки FailFastBreaker: %d\n- Решения по Action Cards: %d\n- Суммарные токены: %d",
-		mergedText, l4, breaker, cards, tokens,
-	)
-	return title, body
 }
 
-func safeJournalProjectSlug(project string) string {
-	trimmed := strings.TrimSpace(project)
-	if trimmed == "" || trimmed == "." || trimmed == ".." {
-		return "default"
-	}
-	var b strings.Builder
-	for _, r := range trimmed {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.' {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('_')
-		}
-	}
-	slug := strings.Trim(b.String(), ".")
-	if slug == "" {
-		return "default"
-	}
-	return slug
+func (e *deskChiefEngine) recordChiefTurnJournalNote(ctx context.Context, q *dbgen.Queries, turnID int64, note *coordinator.ChiefJournalNote) error {
+	return e.journalWithQueries(q).RecordTurnNote(ctx, turnID, note)
 }
 
-func normalizeJournalDate(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return time.Now().UTC().Format("2006-01-02"), nil
-	}
-	if _, err := time.Parse("2006-01-02", trimmed); err != nil {
-		return "", problem("Некорректная дата entry_date (ожидается формат YYYY-MM-DD)")
-	}
-	return trimmed, nil
-}
-
-func parseOptionalJournalDate(raw string) (string, error) {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return "", nil
-	}
-	if _, err := time.Parse("2006-01-02", trimmed); err != nil {
-		return "", problem("Некорректный фильтр даты (ожидается формат YYYY-MM-DD)")
-	}
-	return trimmed, nil
-}
-
-func mergeJournalRefs(a, b []string) []string {
-	seen := make(map[string]bool)
-	var out []string
-	for _, list := range [][]string{a, b} {
-		for _, item := range list {
-			s := strings.TrimSpace(item)
-			if s == "" {
-				continue
-			}
-			key := strings.ToLower(s)
-			if strings.HasPrefix(strings.ToUpper(s), "VRN-") {
-				s = strings.ToUpper(s)
-				key = s
-			}
-			if !seen[key] {
-				seen[key] = true
-				out = append(out, s)
-			}
-		}
-	}
-	slices.Sort(out)
-	return out
-}
-
-func decodeJournalRefs(raw json.RawMessage) []string {
-	if len(raw) == 0 {
-		return nil
-	}
-	var arr []string
-	if json.Unmarshal(raw, &arr) == nil {
-		return arr
-	}
-	var obj map[string]any
-	if json.Unmarshal(raw, &obj) == nil {
-		var out []string
-		for _, v := range obj {
-			if list, ok := v.([]any); ok {
-				for _, item := range list {
-					if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-						out = append(out, strings.TrimSpace(s))
-					}
-				}
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func mapJournalListRow(r dbgen.CoordinatorJournalListRow) CoordinatorJournalEntryView {
-	return mapJournalRow(r.ID, r.EntryDate, r.Kind, r.Title, r.BodyMarkdown, r.FactsJson, r.RefsJson, r.SkillSha, r.TurnID, r.Confidentiality, r.Pinned, r.CreatedAt, r.UpdatedAt)
-}
-
-func mapJournalRow(
-	id int64, entryDate, kind, title, body string, factsRaw, refsRaw json.RawMessage,
-	skillSHA string, turnID *int64, conf string, pinned bool, createdAt, updatedAt time.Time,
-) CoordinatorJournalEntryView {
-	var facts map[string]any
-	if len(factsRaw) > 2 {
-		_ = json.Unmarshal(factsRaw, &facts)
-	}
-	return CoordinatorJournalEntryView{
-		ID: id, EntryDate: entryDate, Kind: kind, Title: title, BodyMarkdown: body,
-		FactsJSON: facts, RefsJSON: decodeJournalRefs(refsRaw), SkillSHA: skillSHA,
-		TurnID: turnID, Confidentiality: conf, Pinned: pinned, CreatedAt: createdAt, UpdatedAt: updatedAt,
-	}
+func (e *deskChiefEngine) loadJournalContextForPacket(ctx context.Context, q *dbgen.Queries) []coordinator.ChiefJournalContext {
+	return coord.JournalContext(ctx, q)
 }

@@ -136,7 +136,7 @@ func writeTestRunnerScript(t *testing.T, name, body string) string {
 	return p
 }
 
-func waitRunnerStatus(t *testing.T, f *mergeFixture, opAuth func(*http.Request), id string, want string) RunnerSession {
+func waitRunnerStatus(t *testing.T, f *projectFixture, opAuth func(*http.Request), id string, want string) RunnerSession {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
@@ -159,7 +159,7 @@ func waitRunnerStatus(t *testing.T, f *mergeFixture, opAuth func(*http.Request),
 	return RunnerSession{}
 }
 
-func waitWorkRunStopped(t *testing.T, f *mergeFixture, runID int64) {
+func waitWorkRunStopped(t *testing.T, f *projectFixture, runID int64) {
 	t.Helper()
 	deadline := time.Now().Add(5 * time.Second)
 	var outcome string
@@ -175,7 +175,7 @@ func waitWorkRunStopped(t *testing.T, f *mergeFixture, runID int64) {
 }
 
 func TestRunnerLaunchWorktreeEnvStopAndAppClose(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 
@@ -284,7 +284,7 @@ func TestRunnerLaunchWorktreeEnvStopAndAppClose(t *testing.T) {
 }
 
 func TestRunnerStoppedOnAppClose(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 
@@ -328,7 +328,7 @@ func TestRunnerStoppedOnAppClose(t *testing.T) {
 }
 
 func TestRunnerAutoReleasesWorkRunOnEarlyExit(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 
@@ -408,7 +408,7 @@ func TestRunnerAutoReleasesWorkRunOnEarlyExit(t *testing.T) {
 }
 
 func TestRunnerStaleRetryCapAndClosedRejection(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 

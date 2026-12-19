@@ -14,17 +14,19 @@ import (
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
+
+	"vernier/internal/agentcli/delivery"
 )
 
 type inboxPageResponse struct {
-	Kind      string          `json:"kind"`
-	Rev       int64           `json:"rev"`
-	Total     int             `json:"total"`
-	Unread    int             `json:"unread"`
-	Cursor    string          `json:"cursor"`
-	NextPage  string          `json:"next_page"`
-	Changes   []object        `json:"changes"`
-	Decisions []inboxDecision `json:"decisions"`
+	Kind      string                   `json:"kind"`
+	Rev       int64                    `json:"rev"`
+	Total     int                      `json:"total"`
+	Unread    int                      `json:"unread"`
+	Cursor    string                   `json:"cursor"`
+	NextPage  string                   `json:"next_page"`
+	Changes   []object                 `json:"changes"`
+	Decisions []delivery.InboxDecision `json:"decisions"`
 }
 
 func TestInboxSummaryAndPagesMatchFullDelivery(t *testing.T) {
@@ -43,10 +45,10 @@ func TestInboxSummaryAndPagesMatchFullDelivery(t *testing.T) {
 	if summary.Kind != "inbox_summary" || summary.Unread != 1004 || size > 8*1024 {
 		t.Fatalf("summary kind=%q unread=%d bytes=%d", summary.Kind, summary.Unread, size)
 	}
-	if len(summary.Decisions) != inboxDecisionLimit || summary.Decisions[0].Request != 3 || summary.Decisions[1].Request != 2 {
+	if len(summary.Decisions) != delivery.InboxDecisionLimit || summary.Decisions[0].Request != 3 || summary.Decisions[1].Request != 2 {
 		t.Fatalf("new decisions missing from summary: %+v", summary.Decisions)
 	}
-	if summary.Cursor == "" || strings.HasPrefix(summary.Cursor, pageTokenPrefix) {
+	if summary.Cursor == "" || strings.HasPrefix(summary.Cursor, delivery.PageTokenPrefix) {
 		t.Fatalf("expected ack-compatible cursor in summary: %+v", summary)
 	}
 	if _, err := runInboxTestCLI(t, "ack", "-consumer", "paged", "-cursor", ""); err == nil {
@@ -89,7 +91,7 @@ func TestInboxPagesKeepArrivalsUnreadAcrossRestart(t *testing.T) {
 	// Each read uses RunAgent with a fresh CLI instance and the same on-disk position.
 	second, _ := inboxTestRead(t, "inbox", "-consumer", "worker", "-page", first.NextPage)
 	retry, _ := inboxTestRead(t, "inbox", "-consumer", "worker", "-page", first.NextPage)
-	// Include inboxDecision.when and compare its full time.Time representation.
+	// Include delivery.InboxDecision.when and compare its full time.Time representation.
 	if !reflect.DeepEqual(retry, second) || second.Rev != first.Rev || second.Total != first.Total {
 		t.Fatalf("replayed continuation changed snapshot: first %+v, second %+v, retry %+v", first, second, retry)
 	}
@@ -356,13 +358,13 @@ func TestInboxMaterializesEventsBeforeCursorAndSurvivesRollbackToAcked(t *testin
 	if err != nil || strings.Contains(string(evRaw), "private-note-b") || strings.Contains(string(evRaw), "crasher") {
 		t.Fatalf("event log leaked sensitive text: %v %s", err, string(evRaw))
 	}
-	var pos position
+	var pos delivery.Position
 	rawPos, err := os.ReadFile(posFiles[0])
 	if err != nil || json.Unmarshal(rawPos, &pos) != nil {
 		t.Fatalf("read position: %v", err)
 	}
-	pos.Pending = checkpoint{}
-	if err := pos.save(posFiles[0]); err != nil {
+	pos.Pending = delivery.Checkpoint{}
+	if err := pos.Save(posFiles[0]); err != nil {
 		t.Fatal(err)
 	}
 

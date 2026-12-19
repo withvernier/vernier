@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vernier/internal/desk/pgops"
 )
 
 func TestSanitizeDSN(t *testing.T) {
@@ -282,7 +284,7 @@ func copyDirFiles(t *testing.T, src, dst string) {
 func TestRestoreWithoutTrigrams(t *testing.T) {
 	dump := "\nCREATE SCHEMA ctx_next;\nCOPY ctx_next.task FROM stdin;\nctx_next.gin_trgm_ops\n\\.\n"
 	var script bytes.Buffer
-	writeSchemaDump(&script, []byte(dump))
+	pgops.WriteSchemaDump(&script, []byte(dump), createTrgmExtensionSQL)
 	if script.String() != dump {
 		t.Fatal("unexpected dependency in plain dump")
 	}

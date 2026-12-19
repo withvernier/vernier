@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
 )
@@ -96,7 +97,7 @@ func doDeskJSON(t *testing.T, h http.Handler, method, path string, body any, con
 }
 
 func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 	agentAuth := func(r *http.Request) { r.Header.Set("X-VRN-Actor", "agent") }
@@ -113,10 +114,14 @@ func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 		}
 	}
 
+	// Existing directories are recognized even without a trailing slash.
+	if err := os.MkdirAll(filepath.Join(wt, "notes"), 0755); err != nil {
+		t.Fatal(err)
+	}
 	// 2. Operator starts pair session atomically.
 	startRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
 		Title:   "Fast fix",
-		Paths:   []string{"notes/"},
+		Paths:   []string{"notes"},
 		Root:    wt,
 		Branch:  "pair/clean",
 		BaseSHA: base,
@@ -194,7 +199,7 @@ func TestPairOperatorOnlyBoundaryAndAutoMerge(t *testing.T) {
 }
 
 func TestPairFinishEscalationTaintScopeAndAbort(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 
@@ -272,7 +277,7 @@ func TestPairFinishEscalationTaintScopeAndAbort(t *testing.T) {
 	assertPairEscalatesOnRiskAndWeakening(t, repo, f, opAuth)
 }
 
-func assertPairEscalatesOnRiskAndWeakening(t *testing.T, repo gitcheck.Repository, f *mergeFixture, opAuth func(r *http.Request)) {
+func assertPairEscalatesOnRiskAndWeakening(t *testing.T, repo gitcheck.Repository, f *projectFixture, opAuth func(r *http.Request)) {
 	t.Helper()
 	wtC, baseC := addTestWorktree(t, repo.Path, "pair/bigdiff")
 	recC := doDeskJSON(t, f.handler, http.MethodPost, "/api/pair/start", pairStartRequest{
@@ -331,7 +336,7 @@ func assertPairEscalatesOnRiskAndWeakening(t *testing.T, repo gitcheck.Repositor
 }
 
 func TestPairFinishPolicyYAMLProfileAndFailClosed(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 
@@ -375,7 +380,7 @@ rules:
 	}
 	var res1 pairFinishResponse
 	_ = json.Unmarshal(fin1.Body.Bytes(), &res1)
-	if res1.Status != "escalated" || res1.PolicyProfile != strictPolicyProfile || res1.EscalationLevel == "" {
+	if res1.Status != "escalated" || res1.PolicyProfile != reviewpolicy.StrictPolicyProfile || res1.EscalationLevel == "" {
 		t.Fatalf("expected escalated with strict profile, got %+v", res1)
 	}
 	if !strings.Contains(strings.Join(res1.EscalationReasons, " "), "15 строк") {
@@ -405,13 +410,13 @@ rules:
 	}
 	var res2 pairFinishResponse
 	_ = json.Unmarshal(fin2.Body.Bytes(), &res2)
-	if res2.Status != "escalated" || res2.PolicyProfile != failClosedPolicyProfile || res2.EscalationLevel != "A3" {
+	if res2.Status != "escalated" || res2.PolicyProfile != reviewpolicy.FailClosedPolicyProfile || res2.EscalationLevel != "A3" {
 		t.Fatalf("corrupt policy must fail-closed to A3, got %+v", res2)
 	}
 }
 
 func TestPairStartVsStartRunScopeRace(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 
@@ -482,7 +487,7 @@ func TestPairStartVsStartRunScopeRace(t *testing.T) {
 }
 
 func TestPairFinishCheckOutcomeTaintNoDeadlock(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 

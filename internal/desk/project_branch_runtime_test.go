@@ -34,7 +34,7 @@ func addTestWorktreeFrom(t *testing.T, repoPath, startPoint, branch string) (wtP
 	return wtPath, head
 }
 
-func setupActiveProjectBranch(t *testing.T, f *mergeFixture, activeBranch string) (mainHead, activeHead string) {
+func setupActiveProjectBranch(t *testing.T, f *projectFixture, activeBranch string) (mainHead, activeHead string) {
 	t.Helper()
 	mainHead = f.git("rev-parse", "main")
 	f.git("switch", "-c", activeBranch, "main")
@@ -58,7 +58,7 @@ func setupActiveProjectBranch(t *testing.T, f *mergeFixture, activeBranch string
 }
 
 func TestProjectBranchPairRejectsActiveAndAutoMergesToActive(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 
@@ -140,7 +140,7 @@ func TestProjectBranchPairRejectsActiveAndAutoMergesToActive(t *testing.T) {
 }
 
 func TestProjectBranchRunnerCreatesWorktreeFromTaskTargetBranch(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 
@@ -187,7 +187,7 @@ func TestProjectBranchRunnerCreatesWorktreeFromTaskTargetBranch(t *testing.T) {
 }
 
 func TestProjectBranchHandoffAndWaveValidateAgainstTargetBranch(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	agentAuth := func(r *http.Request) { r.Header.Set("X-VRN-Actor", "agent") }
 

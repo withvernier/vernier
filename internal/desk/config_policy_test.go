@@ -5,12 +5,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vernier/internal/desk/merge"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/eval"
 	"vernier/internal/gitcheck"
 )
 
 func TestConfigPolicyErosion(t *testing.T) {
-	p, err := ParsePolicyYAML([]byte("version: 1\nerosion: {max_file_lines: 400, max_func_lines: 90}\n"))
+	p, err := reviewpolicy.ParsePolicyYAML([]byte("version: 1\nerosion: {max_file_lines: 400, max_func_lines: 90}\n"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -18,10 +21,11 @@ func TestConfigPolicyErosion(t *testing.T) {
 	if err != nil || b.MaxFuncLines != 90 || opts.ErosionWarnLines != 400 || opts.ErosionLimitLines != 400 {
 		t.Fatal(b, opts, err)
 	}
-	if _, err := ParsePolicyYAML([]byte("version: 1\nerosion: {max_file_lines: 700}")); err == nil {
+	if _, err := reviewpolicy.ParsePolicyYAML([]byte("version: 1\nerosion: {max_file_lines: 700}")); err == nil {
 		t.Fatal("relaxed policy")
 	}
 }
+
 func TestConfigPolicyMergeSuite(t *testing.T) {
 	build := func(raw string) mergeSuite {
 		t.Helper()
@@ -34,10 +38,10 @@ func TestConfigPolicyMergeSuite(t *testing.T) {
 	}
 	original := build(`{"*":"true"}`)
 	custom := build(`{"*":"true","$limits":{"checks_sec":302}}`)
-	if original.deadline() != eval.DefaultTimeout || custom.deadline() != 302*time.Second || custom.id == original.id {
+	if original.Deadline() != eval.DefaultTimeout || custom.Deadline() != 302*time.Second || custom.ID == original.ID {
 		t.Fatal(original, custom)
 	}
-	if err := runDerivedWithTimeout(t.Context(), t.TempDir(), "sleep 5", 30*time.Millisecond); err == nil || !strings.Contains(err.Error(), "таймаут") {
+	if err := merge.RunDerivedWithTimeout(t.Context(), t.TempDir(), "sleep 5", 30*time.Millisecond); err == nil || !strings.Contains(err.Error(), "таймаут") {
 		t.Fatal(err)
 	}
 }

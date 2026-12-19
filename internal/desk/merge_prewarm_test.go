@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vernier/internal/desk/merge"
 )
 
 func TestMergePrewarmEventDrivenAfterApproveNotOnRead(t *testing.T) {
@@ -267,7 +269,7 @@ func TestMergePrewarmAppliesDerivedArtifactsAndSkipsBrokenPolicy(t *testing.T) {
 
 	evalLog := filepath.Join(t.TempDir(), "prewarm-derived.log")
 	t.Setenv("VRN_TEST_PW_DERIVED_LOG", evalLog)
-	writeDerivedPolicy(t, policyDir, repo.Key, `test -f dist/out.txt && echo warm >> "$VRN_TEST_PW_DERIVED_LOG"`, []DerivedArtifactRule{
+	writeDerivedPolicy(t, policyDir, repo.Key, `test -f dist/out.txt && echo warm >> "$VRN_TEST_PW_DERIVED_LOG"`, []merge.DerivedArtifactRule{
 		{
 			Triggers: []string{"src/"},
 			Outputs:  []string{"dist/"},

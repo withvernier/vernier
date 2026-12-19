@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"vernier/internal/agentcli/contextdelta"
+	"vernier/internal/agentcli/workflow"
 	"vernier/internal/openspec"
 )
 
@@ -150,7 +151,7 @@ func (c client) contextTask(ctx context.Context, s state, key string) (task, obj
 	var checkout object
 	if repo := s.Repos[s.Project]; s.Project != "" && repo.Path != "" {
 		if cwd, err := os.Getwd(); err == nil {
-			checkout, _ = inspectCheckout(ctx, repo.Path, cwd)
+			checkout, _ = workflow.InspectCheckout(ctx, repo.Path, cwd)
 		}
 	}
 	activeBranch := effectiveActiveBranch(s)

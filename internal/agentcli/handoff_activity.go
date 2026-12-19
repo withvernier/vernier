@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"vernier/internal/agentcli/delivery"
 	"vernier/internal/gitcheck"
 )
 
@@ -66,7 +67,7 @@ func (w *handoffWatch) activity(ctx context.Context, s state, t task) (string, o
 		progress = append(progress, l)
 	}
 	// Exclude the global revision and the offer itself: neither implies work on this part.
-	return fingerprint([]any{t.ID, run, part, work, paths, files, progress, w.checks}), work, nil
+	return delivery.Fingerprint([]any{t.ID, run, part, work, paths, files, progress, w.checks}), work, nil
 }
 
 // Read activity fields omitted from the compact CLI binding from the same snapshot.
@@ -98,7 +99,7 @@ func (w *handoffWatch) snapshot(ctx context.Context, c client) (state, error) {
 				if (w.offer || w.accept) && r.Mode != "standard" {
 					return s, errors.New("автопередача доступна только для обычных запусков")
 				}
-				w.checks = fingerprint(r)
+				w.checks = delivery.Fingerprint(r)
 				return s, nil
 			}
 		}

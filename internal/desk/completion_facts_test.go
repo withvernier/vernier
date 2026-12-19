@@ -70,7 +70,7 @@ func TestCompletionFactsPureIndependence(t *testing.T) {
 }
 
 func TestCompletionFactsSearchLagKeepsAcceptanceAndAllowsReindex(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	ctx := t.Context()
 	repo := f.app.repos[f.app.project]
 
@@ -152,7 +152,7 @@ func TestCompletionFactsSearchLagKeepsAcceptanceAndAllowsReindex(t *testing.T) {
 }
 
 func TestCompletionFactsSearchFailureWithNoPriorIndex(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	ctx := t.Context()
 
 	sha := submitKnowledge(t, f, "no-prior-index")
@@ -184,7 +184,7 @@ func TestCompletionFactsSearchFailureWithNoPriorIndex(t *testing.T) {
 
 func TestCompletionFactsSpecPublicationLifecycleFromRefresh(t *testing.T) {
 	t.Run("gaps_recorded_as_needs_update", func(t *testing.T) {
-		f := newMergeFixture(t)
+		f := newProjectFixture(t)
 		ctx := t.Context()
 		sha := submitKnowledge(t, f, "facts-gap")
 		f.git("update-ref", "refs/heads/main", sha)
@@ -206,7 +206,7 @@ func TestCompletionFactsSpecPublicationLifecycleFromRefresh(t *testing.T) {
 	})
 
 	t.Run("promoted_and_archived_recorded_as_published_with_revision_and_sha", func(t *testing.T) {
-		f := newMergeFixture(t)
+		f := newProjectFixture(t)
 		ctx := t.Context()
 		reviewedSHA := submitKnowledge(t, f, "facts-done")
 		repo := f.app.repos[f.app.project]
@@ -340,17 +340,17 @@ func TestCompletionFactsConcurrentAccess(t *testing.T) {
 			defer wg.Done()
 			key := fmt.Sprintf("VRN-%d", 100+idx)
 			sha := fmt.Sprintf("sha-%d", idx)
-			store.recordCodeFact(key, BuildCodeCompletionFact(sha, "main", "head-1", true, &now))
-			store.recordSpecFact(key, int64(idx+1), sha, SpecPublicationFact{
+			store.RecordCodeFact(key, BuildCodeCompletionFact(sha, "main", "head-1", true, &now))
+			store.RecordSpecFact(key, int64(idx+1), sha, SpecPublicationFact{
 				Status:       SpecFactPublished,
 				Revision:     fmt.Sprintf("plan-%d", idx+1),
 				PublishedSHA: "head-1",
 				ReviewedSHA:  sha,
 			})
-			store.recordSearchFact("repo", "main", "head-2", "head-1", nil, false, now)
-			_, _ = store.getCodeFact(key, sha)
-			_, _ = store.getSpecFact(key, int64(idx+1), sha)
-			_, _ = store.getSearchFact("repo", "main")
+			store.RecordSearchFact("repo", "main", "head-2", "head-1", nil, false, now)
+			_, _ = store.GetCodeFactForBranch(key, "main", sha)
+			_, _ = store.GetSpecFact(key, int64(idx+1), sha)
+			_, _ = store.GetSearchFact("repo", "main")
 		}(i)
 	}
 	wg.Wait()
@@ -364,5 +364,42 @@ func writeCompletionFactFile(t *testing.T, repoPath, relPath, content string) {
 	}
 	if err := os.WriteFile(full, []byte(content), 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCompletionStoreConcurrentFirstUse(t *testing.T) {
+	var app App
+	if app.facts.Load() != nil {
+		t.Fatal("new App already has a store")
+	}
+	const workers = 32
+	start := make(chan struct{})
+	stores := make(chan *completionFactsStore, workers)
+	for i := range workers {
+		go func() {
+			<-start
+			store := app.completionStore()
+			store.RecordSpecFact("", int64(i+1), "", SpecPublicationFact{Status: SpecFactPublished})
+			stores <- store
+		}()
+	}
+	close(start)
+	for range workers {
+		if store := <-stores; store == nil || store != app.facts.Load() {
+			t.Fatal("concurrent caller received a detached store")
+		}
+	}
+	var other App
+	if other.completionStore() == app.completionStore() {
+		t.Fatal("different apps share a store")
+	}
+	for i := range workers {
+		id := int64(i + 1)
+		if fact, ok := app.completionStore().GetSpecFact("", id, ""); !ok || fact.RequestID != id {
+			t.Fatalf("missing concurrent write for request %d", id)
+		}
+		if _, ok := other.completionStore().GetSpecFact("", id, ""); ok {
+			t.Fatalf("request %d leaked into another App", id)
+		}
 	}
 }

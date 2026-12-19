@@ -134,9 +134,9 @@ func (a *App) mergeBatchFromMail(ctx context.Context, input mergeBatchRequest) (
 	if err != nil {
 		return mergeBatchResponse{}, err
 	}
-	var pins cleanupPins
+	var pins merge.CleanupPins
 	if input.CleanupWorktree {
-		pins = captureCleanupPins(ctx, repo.Path)
+		pins = merge.CaptureCleanupPins(ctx, repo.Path)
 	}
 	prep, err := a.prepareBatchMerge(ctx, input, items, repo)
 	if err != nil {
@@ -174,7 +174,7 @@ func (a *App) mergeBatchFromMail(ctx context.Context, input mergeBatchRequest) (
 		MergedItems:  make([]mergeBatchMergedItem, 0, len(mergedPlans)),
 	}
 	for _, p := range mergedPlans {
-		a.previews.stopBranch(p.Source)
+		a.workspace.StopBranch(p.Source)
 		item := mergeBatchMergedItem{
 			Source: p.Source,
 			SHA:    p.SHA,
@@ -183,7 +183,7 @@ func (a *App) mergeBatchFromMail(ctx context.Context, input mergeBatchRequest) (
 		if input.CleanupWorktree {
 			cleanCtx, cleanCancel := context.WithTimeout(ctx, 15*time.Second)
 			if unlock, lockErr := lockRepoMerge(cleanCtx, repo.Path); lockErr == nil {
-				item.CleanedWorktree, item.CleanedBranch, item.CleanupWarning = a.cleanupMergedWorktree(cleanCtx, repo.Path, p.Source, input.Target, pins.forSource(p.Source, p.SHA, p.SyncHead))
+				item.CleanedWorktree, item.CleanedBranch, item.CleanupWarning = a.cleanupMergedWorktree(cleanCtx, repo.Path, p.Source, input.Target, pins.ForSource(p.Source, p.SHA, p.SyncHead))
 				unlock()
 			} else {
 				item.CleanupWarning = "Не удалось получить блокировку репозитория для очистки worktree: " + lockErr.Error()
@@ -225,7 +225,7 @@ func (a *App) prepareBatchMerge(
 		return empty, err
 	}
 
-	rules, err := approvedDerivedArtifactRules(repo)
+	rules, err := merge.ApprovedDerivedArtifactRules(repo)
 	if err != nil {
 		return empty, err
 	}
@@ -237,8 +237,8 @@ func (a *App) prepareBatchMerge(
 	if err != nil {
 		return empty, err
 	}
-	transform := derivedTreeTransform(repo, rules)
-	verified, verifiedCompat, err := repo.CheckBatchIntegrationWithTransform(ctx, input.TargetHead, selected, suite.id, transform, suite.run(repo))
+	transform := merge.DerivedTreeTransform(repo, rules, derivedCommandTimeout)
+	verified, verifiedCompat, err := repo.CheckBatchIntegrationWithTransform(ctx, input.TargetHead, selected, suite.ID, transform, suite.Run(repo))
 	if err != nil {
 		return empty, problem(err.Error())
 	}
@@ -321,7 +321,7 @@ func (a *App) applyPreparedBatchMerge(
 		return nil, "", err
 	}
 
-	if err := repo.ApplyVerifiedBatch(applyCtx, prep.verified, prep.suite.id); err != nil {
+	if err := repo.ApplyVerifiedBatch(applyCtx, prep.verified, prep.suite.ID); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(applyCtx.Err(), context.DeadlineExceeded) {
 			return nil, "", problem("Проверка заняла слишком много времени. Обновите письмо и сверьте Git.")
 		}

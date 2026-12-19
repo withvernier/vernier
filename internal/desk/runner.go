@@ -4,14 +4,18 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	deskruntime "vernier/internal/desk/runtime"
+	"vernier/internal/gitcheck"
 )
 
 const runnerMaxPromptRunes = 4000
@@ -81,7 +85,7 @@ func (a *App) launchRunner(ctx context.Context, host string, req RunnerLaunchReq
 	}
 	preset := strings.ToLower(strings.TrimSpace(req.Preset))
 	part := strings.ToUpper(strings.TrimSpace(req.Part))
-	if !depPartPattern.MatchString(part) {
+	if !planning.IsPart(part) {
 		return RunnerSession{}, problem("Укажите корректную часть плана (например, R1 или R2)")
 	}
 	taskID, taskKey, err := a.resolveRunnerTask(ctx, req.Task)
@@ -219,3 +223,60 @@ func (a *App) stopRunnerWorkRunWithContext(parent context.Context, mgr *deskRunn
 		}
 	}
 }
+
+func runnerShortSuffix() string { return deskruntime.RunnerShortSuffix() }
+func runnerGitEnv() []string    { return deskruntime.RunnerGitEnv() }
+func (a *App) resolveRunnerTask(ctx context.Context, rawTask string) (taskID, taskKey string, err error) {
+	q := dbgen.New(a.db)
+	trimmed := strings.TrimSpace(rawTask)
+	if trimmed == "" {
+		return "", "", problem("Укажите задачу (task)")
+	}
+	if deskkit.IsUUID(trimmed) {
+		numPtr, numErr := q.PairGetTaskNumber(ctx, trimmed)
+		if errors.Is(numErr, pgx.ErrNoRows) {
+			return "", "", problem("Задача не найдена")
+		}
+		if numErr != nil {
+			return "", "", numErr
+		}
+		return trimmed, fmt.Sprintf("VRN-%d", runTaskNumber(numPtr)), nil
+	}
+	upper := strings.ToUpper(trimmed)
+	if !planning.IsTask(upper) {
+		return "", "", problem("Некорректный идентификатор задачи (ожидается VRN-N или UUID)")
+	}
+	num, convErr := strconv.Atoi(strings.TrimPrefix(upper, "VRN-"))
+	if convErr != nil || num <= 0 {
+		return "", "", problem("Некорректный номер задачи")
+	}
+	n32 := int32(num)
+	row, rowErr := q.WorkGetTaskForCloseByNumber(ctx, &n32)
+	if errors.Is(rowErr, pgx.ErrNoRows) {
+		return "", "", problem("Задача не найдена")
+	}
+	if rowErr != nil {
+		return "", "", rowErr
+	}
+	return row.ID, fmt.Sprintf("VRN-%d", num), nil
+}
+
+func createRunnerWorktree(ctx context.Context, repo gitcheck.Repository, taskKey, part, preset string) (string, string, string, error) {
+	return deskruntime.CreateRunnerWorktree(ctx, repo, taskKey, part, preset)
+}
+func pathsTouchWebUI(paths []string) bool { return deskruntime.PathsTouchWebUI(paths) }
+func provisionWorktreeNodeModules(ctx context.Context, repoPath, wtPath string) {
+	deskruntime.ProvisionWorktreeNodeModules(ctx, repoPath, wtPath)
+}
+func cleanupRunnerWorktree(repoPath, wtPath, branch string) {
+	deskruntime.CleanupRunnerWorktree(repoPath, wtPath, branch)
+}
+
+// RunnerPresetInfo preserves the Desk API for available runner presets.
+type RunnerPresetInfo = deskruntime.RunnerPresetInfo
+
+// RunnerSession is the public snapshot of a Desk-launched process.
+type RunnerSession = deskruntime.RunnerSession
+
+type RunnersListResponse = deskruntime.RunnersListResponse
+type RunnerLaunchRequest = deskruntime.RunnerLaunchRequest

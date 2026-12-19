@@ -11,6 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"vernier/internal/desk/pgops"
+	"vernier/internal/runtimeconfig"
 )
 
 func writeFakeValidBackup(t *testing.T, backupsRoot, name string, createdAt time.Time) BackupCreateResult {
@@ -48,14 +51,14 @@ func TestBackupSchedulerInitialWaitDuration(t *testing.T) {
 	now := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 
 	t.Run("no backups triggers immediately", func(t *testing.T) {
-		sched := newBackupScheduler(BackupScheduleConfig{
+		sched := pgops.NewBackupScheduler(BackupScheduleConfig{
 			DataDir:    t.TempDir(),
 			BackupsDir: filepath.Join(t.TempDir(), "backups"),
 			Interval:   6 * time.Hour,
 			Keep:       5,
 			Now:        func() time.Time { return now },
 		})
-		if got := sched.initialWaitDuration(); got != 0 {
+		if got := sched.InitialWaitDuration(); got != 0 {
 			t.Fatalf("expected 0 wait when no backups exist, got %v", got)
 		}
 	})
@@ -64,14 +67,14 @@ func TestBackupSchedulerInitialWaitDuration(t *testing.T) {
 		backupsDir := filepath.Join(t.TempDir(), "backups")
 		writeFakeValidBackup(t, backupsDir, "backup-stale", now.Add(-7*time.Hour))
 
-		sched := newBackupScheduler(BackupScheduleConfig{
+		sched := pgops.NewBackupScheduler(BackupScheduleConfig{
 			DataDir:    t.TempDir(),
 			BackupsDir: backupsDir,
 			Interval:   6 * time.Hour,
 			Keep:       5,
 			Now:        func() time.Time { return now },
 		})
-		if got := sched.initialWaitDuration(); got != 0 {
+		if got := sched.InitialWaitDuration(); got != 0 {
 			t.Fatalf("expected 0 wait after >6h idle, got %v", got)
 		}
 	})
@@ -80,14 +83,14 @@ func TestBackupSchedulerInitialWaitDuration(t *testing.T) {
 		backupsDir := filepath.Join(t.TempDir(), "backups")
 		writeFakeValidBackup(t, backupsDir, "backup-recent", now.Add(-2*time.Hour))
 
-		sched := newBackupScheduler(BackupScheduleConfig{
+		sched := pgops.NewBackupScheduler(BackupScheduleConfig{
 			DataDir:    t.TempDir(),
 			BackupsDir: backupsDir,
 			Interval:   6 * time.Hour,
 			Keep:       5,
 			Now:        func() time.Time { return now },
 		})
-		if got := sched.initialWaitDuration(); got != 4*time.Hour {
+		if got := sched.InitialWaitDuration(); got != 4*time.Hour {
 			t.Fatalf("expected 4h remaining wait, got %v", got)
 		}
 	})
@@ -100,7 +103,7 @@ func TestBackupSchedulerRollingRotation(t *testing.T) {
 	var seq atomic.Int64
 	doneCh := make(chan struct{}, 1)
 
-	sched := newBackupScheduler(BackupScheduleConfig{
+	sched := pgops.NewBackupScheduler(BackupScheduleConfig{
 		DataDir:      t.TempDir(),
 		BackupsDir:   backupsDir,
 		Interval:     15 * time.Millisecond,
@@ -174,14 +177,14 @@ func TestBackupSchedulerOnLocalPG17(t *testing.T) {
 	t.Cleanup(app.Close)
 
 	backupsDir := filepath.Join(dataDir, "backups")
-	sched := newBackupScheduler(BackupScheduleConfig{
+	sched := pgops.NewBackupScheduler(BackupScheduleConfig{
 		DataDir:      dataDir,
 		BackupsDir:   backupsDir,
 		Interval:     6 * time.Hour,
 		Keep:         5,
 		InitialDelay: 0,
 	})
-	sched.runOnce()
+	sched.RunOnce()
 
 	entries, err := os.ReadDir(backupsDir)
 	if err != nil {
@@ -192,5 +195,23 @@ func TestBackupSchedulerOnLocalPG17(t *testing.T) {
 	}
 	if _, err := BackupVerify(t.Context(), filepath.Join(backupsDir, entries[0].Name())); err != nil {
 		t.Fatalf("BackupVerify failed: %v", err)
+	}
+}
+
+func TestRuntimeBackupInspection(t *testing.T) {
+	t.Setenv("VRN_AUTO_BACKUP", "1")
+	root := t.TempDir()
+	b := runtimeconfig.Defaults().Backup
+	b.Keep = 1
+	dir := filepath.Join(root, "backups")
+	for i, name := range []string{"backup-old", "backup-new"} {
+		writeFakeValidBackup(t, dir, name, time.Now().Add(-time.Duration(16-i)*time.Hour))
+	}
+	writeFakeValidBackup(t, filepath.Join(dir, "pre-migration"), "backup-snapshot", time.Now())
+	for range 2 {
+		s, err := InspectBackups(t.Context(), root, b)
+		if err != nil || !s.Overdue || s.Valid != 2 || s.Excess != 1 || len(s.Migration) != 1 {
+			t.Fatal(s, err)
+		}
 	}
 }

@@ -13,6 +13,8 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"vernier/internal/desk/artifacts"
 )
 
 func makeValidPNG(t *testing.T, width, height int) []byte {
@@ -135,15 +137,15 @@ func (f artifactFixture) do(t *testing.T, method, path, caller string, body any)
 	return rec
 }
 
-func (f artifactFixture) mustPostArtifact(t *testing.T, caller string, body map[string]any) reviewArtifactDTO {
+func (f artifactFixture) mustPostArtifact(t *testing.T, caller string, body map[string]any) artifacts.Record {
 	t.Helper()
 	rec := f.do(t, http.MethodPost, "/api/review-artifacts", caller, body)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/review-artifacts (%s): got %d (%s)", caller, rec.Code, rec.Body.String())
 	}
-	var dto reviewArtifactDTO
+	var dto artifacts.Record
 	if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil {
-		t.Fatalf("decode reviewArtifactDTO: %v", err)
+		t.Fatalf("decode artifacts.Record: %v", err)
 	}
 	return dto
 }
@@ -180,7 +182,7 @@ func TestReviewArtifactsLifecycleLinkingAndHeaders(t *testing.T) {
 		t.Fatalf("GET list by request_id: got %d (%s)", recList.Code, recList.Body.String())
 	}
 	var listResp struct {
-		Artifacts []reviewArtifactDTO `json:"artifacts"`
+		Artifacts []artifacts.Record `json:"artifacts"`
 	}
 	if err := json.Unmarshal(recList.Body.Bytes(), &listResp); err != nil || len(listResp.Artifacts) != 3 {
 		t.Fatalf("listResp err=%v len=%d", err, len(listResp.Artifacts))
@@ -229,7 +231,7 @@ func TestReviewArtifactsSecurityMIMEAndScrubbing(t *testing.T) {
 		{"spoofed_webp", map[string]any{"run_id": f.runID, "tree_sha": f.treeSHA, "kind": "screenshot", "media_type": "image/webp", "content_base64": base64.StdEncoding.EncodeToString([]byte("RIFFxxxxNOTW"))}},
 		{"invalid_json", map[string]any{"run_id": f.runID, "tree_sha": f.treeSHA, "kind": "http_trace", "media_type": "application/json", "content_text": "{broken"}},
 		{"bad_tree_sha", map[string]any{"run_id": f.runID, "tree_sha": "not-a-sha", "kind": "command_log", "media_type": "text/plain", "content_text": "ok"}},
-		{"text_over_256k", map[string]any{"run_id": f.runID, "tree_sha": f.treeSHA, "kind": "command_log", "media_type": "text/plain", "content_text": strings.Repeat("a", reviewArtifactMaxTextBytes+1)}},
+		{"text_over_256k", map[string]any{"run_id": f.runID, "tree_sha": f.treeSHA, "kind": "command_log", "media_type": "text/plain", "content_text": strings.Repeat("a", artifacts.MaxTextBytes+1)}},
 	}
 	for _, tc := range badPayloads {
 		rec := f.do(t, http.MethodPost, "/api/review-artifacts", "agent", tc.body)
@@ -277,7 +279,7 @@ func TestReviewArtifactsSecurityMIMEAndScrubbing(t *testing.T) {
 	if recScrub.Code != http.StatusOK {
 		t.Fatalf("POST secretLog: got %d (%s)", recScrub.Code, recScrub.Body.String())
 	}
-	var scrubDTO reviewArtifactDTO
+	var scrubDTO artifacts.Record
 	if err := json.Unmarshal(recScrub.Body.Bytes(), &scrubDTO); err != nil {
 		t.Fatal(err)
 	}
@@ -310,7 +312,7 @@ func TestReviewArtifactsSecurityMIMEAndScrubbing(t *testing.T) {
 	if recJSON.Code != http.StatusOK {
 		t.Fatalf("POST json trace: got %d (%s)", recJSON.Code, recJSON.Body.String())
 	}
-	var jsonDTO reviewArtifactDTO
+	var jsonDTO artifacts.Record
 	_ = json.Unmarshal(recJSON.Body.Bytes(), &jsonDTO)
 	recJSONContent := f.do(t, http.MethodGet, jsonDTO.ContentURL, "operator", nil)
 	if recJSONContent.Code != http.StatusOK || !json.Valid(recJSONContent.Body.Bytes()) {
@@ -325,7 +327,7 @@ func TestReviewArtifactsSecurityMIMEAndScrubbing(t *testing.T) {
 
 func TestReviewArtifactsPerScopeLimit12(t *testing.T) {
 	f := setupReviewArtifactsFixture(t)
-	for i := 1; i <= reviewArtifactMaxPerScope; i++ {
+	for i := 1; i <= artifacts.MaxPerScope; i++ {
 		rec := f.do(t, http.MethodPost, "/api/review-artifacts", "agent", map[string]any{
 			"request_id":   f.requestID,
 			"tree_sha":     f.treeSHA,

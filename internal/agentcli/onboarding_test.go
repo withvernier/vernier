@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"vernier/internal/agentcli/ops"
 )
 
 // Exercise the PATH and version checks used by doctor. Desk owns the
@@ -14,7 +16,7 @@ func TestInspectOnboardingCLIAndRunnersReadOnly(t *testing.T) {
 	home, bin := t.TempDir(), t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("PATH", bin)
-	missing := checkCLIInPath()
+	missing := ops.CheckCLIInPath()
 	if missing["ok"] != false || missing["status"] != "not_in_path" {
 		t.Fatalf("unexpected missing CLI result: %v", missing)
 	}
@@ -25,7 +27,7 @@ func TestInspectOnboardingCLIAndRunnersReadOnly(t *testing.T) {
 	if err := os.WriteFile(vrn, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	found := checkCLIInPath()
+	found := ops.CheckCLIInPath()
 	want, err := filepath.EvalSymlinks(vrn)
 	if err != nil {
 		t.Fatal(err)
@@ -34,14 +36,14 @@ func TestInspectOnboardingCLIAndRunnersReadOnly(t *testing.T) {
 		t.Fatalf("unexpected CLI info: %v", found)
 	}
 	for _, name := range []string{"git", "pg_config"} {
-		if result, ok := checkBinaryVersion(t.Context(), name, "--version"); ok || result["ok"] != false || result["error"] == nil {
+		if result, ok := ops.CheckBinaryVersion(t.Context(), name, "--version"); ok || result["ok"] != false || result["error"] == nil {
 			t.Fatalf("missing %s: %v", name, result)
 		}
 		script := "#!/bin/sh\n[ \"$1\" = --version ] || exit 1\necho " + name + " 1.2.3\n"
 		if err := os.WriteFile(filepath.Join(bin, name), []byte(script), 0755); err != nil {
 			t.Fatal(err)
 		}
-		if result, ok := checkBinaryVersion(t.Context(), name, "--version"); !ok || result["version"] != name+" 1.2.3" {
+		if result, ok := ops.CheckBinaryVersion(t.Context(), name, "--version"); !ok || result["version"] != name+" 1.2.3" {
 			t.Fatalf("%s version: %v", name, result)
 		}
 	}
@@ -52,7 +54,7 @@ func TestInspectOnboardingCLIAndRunnersReadOnly(t *testing.T) {
 
 func TestInspectAndSetupOnboardingSkillsLifecycle(t *testing.T) {
 	home := t.TempDir()
-	missing, ok := checkCodexRulesAndSkills(home)
+	missing, ok := ops.CheckCodexRulesAndSkills(home)
 	if ok || missing["rules"].(object)["status"] != "missing" {
 		t.Fatalf("unexpected fresh HOME: %v", missing)
 	}
@@ -64,14 +66,14 @@ func TestInspectAndSetupOnboardingSkillsLifecycle(t *testing.T) {
 	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
 		t.Fatalf("inspection changed HOME: %v, %v", entries, err)
 	}
-	setup, err := runSetup(home, false, false, false, false)
+	setup, err := ops.RunSetup(home, false, false, false, false)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if setup["ok"] != true || setup["drifted"] != 0 {
 		t.Fatalf("unexpected setup result: %v", setup)
 	}
-	fresh, ok := checkCodexRulesAndSkills(home)
+	fresh, ok := ops.CheckCodexRulesAndSkills(home)
 	if !ok || fresh["rules"].(object)["status"] != "ok" {
 		t.Fatalf("expected fresh skills and rules: %v", fresh)
 	}
@@ -96,23 +98,23 @@ func TestInspectAndSetupOnboardingSkillsLifecycle(t *testing.T) {
 	if err := os.WriteFile(path, []byte(edit), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := checkCodexRulesAndSkills(home); ok {
+	if _, ok := ops.CheckCodexRulesAndSkills(home); ok {
 		t.Fatal("doctor missed a local edit")
 	}
-	conflict, err := runSetup(home, false, false, false, false)
+	conflict, err := ops.RunSetup(home, false, false, false, false)
 	if err != nil || conflict["ok"] != false || conflict["drifted"] != 1 {
 		t.Fatalf("expected one conflict: %v, %v", conflict, err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != edit {
 		t.Fatalf("setup clobbered local edit: %q, %v", got, err)
 	}
-	if _, err := runSetup(home, false, true, false, false); err != nil {
+	if _, err := ops.RunSetup(home, false, true, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if got, err := os.ReadFile(path); err != nil || string(got) != string(before) {
 		t.Fatalf("force setup failed to restore skill: %v", err)
 	}
-	if res, ok := checkCodexRulesAndSkills(home); !ok {
+	if res, ok := ops.CheckCodexRulesAndSkills(home); !ok {
 		t.Fatalf("expected fresh after force sync: %v", res)
 	}
 }
@@ -136,8 +138,8 @@ func TestRunOnboardingInitDryRunLocalOnlyAndTracked(t *testing.T) {
 	if preview["dry_run"] != true || preview["shadow"] != true || preview["ok"] != true {
 		t.Fatalf("unexpected dry-run preview: %+v", preview)
 	}
-	acts := preview["actions"].([]initAction)
-	if !slices.ContainsFunc(acts, func(a initAction) bool { return a.Path == ".git/info/exclude" }) || slices.ContainsFunc(acts, func(a initAction) bool { return a.Path == ".gitignore" }) {
+	acts := preview["actions"].([]ops.InitAction)
+	if !slices.ContainsFunc(acts, func(a ops.InitAction) bool { return a.Path == ".git/info/exclude" }) || slices.ContainsFunc(acts, func(a ops.InitAction) bool { return a.Path == ".gitignore" }) {
 		t.Fatalf("unexpected shadow plan: %v", acts)
 	}
 	if _, err := os.Stat(filepath.Join(repo1, "openspec")); !os.IsNotExist(err) {

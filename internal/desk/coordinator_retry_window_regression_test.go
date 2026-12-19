@@ -51,13 +51,13 @@ func TestCoordinatorRetryCapSurvivesUnrelatedHistory(t *testing.T) {
 		}
 		finish(other.ID, coordinator.DispatchCompleted)
 		if n >= 255 {
-			if blocked, err := c.isPartRetryCapReached(ctx, q, part.TaskKey, part.PartKey, part.PlanVersion); err != nil || !blocked {
+			if blocked, err := c.dispatcher().PartRetryCapReached(ctx, q, part.TaskKey, part.PartKey, part.PlanVersion); err != nil || !blocked {
 				t.Errorf("after %d other dispatches, cap reached=%t err=%v", n, blocked, err)
 			}
 		}
 	}
 	for _, key := range [][2]string{{part.TaskKey, "R2"}, {"VRN-10001", part.PartKey}} {
-		if blocked, err := c.isPartRetryCapReached(ctx, q, key[0], key[1], part.PlanVersion); err != nil || blocked {
+		if blocked, err := c.dispatcher().PartRetryCapReached(ctx, q, key[0], key[1], part.PlanVersion); err != nil || blocked {
 			t.Errorf("unrelated %s/%s: cap reached=%t err=%v", key[0], key[1], blocked, err)
 		}
 	}

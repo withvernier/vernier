@@ -31,7 +31,7 @@ traces:
 `
 
 func TestWriteCheckReturnsC4PathHintsOnAllowAndDeny(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	if err := os.MkdirAll(filepath.Join(repo.Path, "openspec"), 0o755); err != nil {
 		t.Fatal(err)
@@ -111,7 +111,7 @@ func TestWriteCheckReturnsC4PathHintsOnAllowAndDeny(t *testing.T) {
 }
 
 func TestDiscoverReceiveDoesNotAutoLinkSourceTask(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	taskID := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Original task"}, 200)
 	f.post(t, Command{Action: "plan", Task: taskID, Rows: []Criteria{

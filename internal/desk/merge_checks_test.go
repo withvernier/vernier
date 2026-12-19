@@ -87,9 +87,9 @@ func TestMergeRejectsIncompatibleGreenBranches(t *testing.T) {
 		t.Fatal(rec.Body)
 	}
 	const check = "test ! -e feature.cfg || test ! -e other.cfg"
-	suite := mergeSuite{id: "fixture", commands: []string{check}}
+	suite := mergeSuite{ID: "fixture", Commands: []string{check}}
 	for _, ref := range []string{head, sha} {
-		if _, err := suite.run(repo)(t.Context(), ref); err != nil {
+		if _, err := suite.Run(repo)(t.Context(), ref); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -121,7 +121,7 @@ func TestIntegrationCheckPolicy(t *testing.T) {
 	}
 	t.Setenv("VRN_MERGE_CHECKS", `{"contract":"false"}`)
 	next, err := integrationSuite(t.Context(), repo, plan, data)
-	if err != nil || first.id == next.id {
+	if err != nil || first.ID == next.ID {
 		t.Fatal("policy change not detected")
 	}
 }
@@ -142,7 +142,7 @@ func TestMergeProofReuseOnlyForSameTreeAndSuite(t *testing.T) {
 	f.git("commit", "--allow-empty", "-m", "test: second")
 	tip := f.git("rev-parse", "HEAD")
 	for range 2 {
-		if _, err = checks.run(repo)(t.Context(), tip); err != nil {
+		if _, err = checks.Run(repo)(t.Context(), tip); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -151,7 +151,7 @@ func TestMergeProofReuseOnlyForSameTreeAndSuite(t *testing.T) {
 	}
 	f.git("add", "another.txt")
 	f.git("commit", "-m", "test: tree changed")
-	if _, err = checks.run(repo)(t.Context(), f.git("rev-parse", "HEAD")); err != nil {
+	if _, err = checks.Run(repo)(t.Context(), f.git("rev-parse", "HEAD")); err != nil {
 		t.Fatal(err)
 	}
 	body, err := os.ReadFile(log)
@@ -168,8 +168,8 @@ func TestMergeInterruptedCheck(t *testing.T) {
 		{"kill -TERM $$", "прервана"},
 		{"exit 2", "не прошла (код 2)"},
 	} {
-		suite := mergeSuite{id: tc.command, commands: []string{tc.command}}
-		_, err := suite.run(repo)(t.Context(), sha)
+		suite := mergeSuite{ID: tc.command, Commands: []string{tc.command}}
+		_, err := suite.Run(repo)(t.Context(), sha)
 		if err == nil || !strings.Contains(err.Error(), tc.want) || strings.Contains(err.Error(), "код -1") {
 			t.Fatal(err)
 		}
@@ -220,12 +220,12 @@ func TestBatchIntegrationSuiteDiffCheckCatchesEarlierBranchInChain(t *testing.T)
 		t.Fatalf("batchIntegrationSuite failed: %v", err)
 	}
 	wantDiff := "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check " + base + " HEAD --"
-	if len(suite.commands) == 0 || suite.commands[0] != wantDiff {
-		t.Fatalf("commands[0] = %q, want %q", suite.commands[0], wantDiff)
+	if len(suite.Commands) == 0 || suite.Commands[0] != wantDiff {
+		t.Fatalf("commands[0] = %q, want %q", suite.Commands[0], wantDiff)
 	}
 
 	// Running CheckBatchIntegration must fail on `git diff --check <targetHead> HEAD --`.
-	if _, _, err := repo.CheckBatchIntegration(t.Context(), base, plans, suite.id, suite.run(repo)); err == nil || !strings.Contains(err.Error(), "не прошла") {
+	if _, _, err := repo.CheckBatchIntegration(t.Context(), base, plans, suite.ID, suite.Run(repo)); err == nil || !strings.Contains(err.Error(), "не прошла") {
 		t.Fatalf("expected diff --check failure on batch with trailing whitespace, got %v", err)
 	}
 }
@@ -238,12 +238,12 @@ func TestMergeSuiteRunCancelableRespectsCtxDoneOnSharedSingleflight(t *testing.T
 	started := filepath.Join(t.TempDir(), "sf-started")
 	release := filepath.Join(t.TempDir(), "sf-release")
 	cmd := `touch '` + started + `'; while [ ! -f '` + release + `' ]; do sleep 0.05; done`
-	suite := mergeSuite{id: "shared-sf-cancel-" + sha, commands: []string{cmd}}
+	suite := mergeSuite{ID: "shared-sf-cancel-" + sha, Commands: []string{cmd}}
 
 	// Start a non-cancelable foreground caller that owns the singleflight execution.
 	leaderDone := make(chan error, 1)
 	go func() {
-		_, err := suite.run(repo)(context.Background(), sha)
+		_, err := suite.Run(repo)(context.Background(), sha)
 		leaderDone <- err
 	}()
 	deadline := time.Now().Add(5 * time.Second)
@@ -265,7 +265,7 @@ func TestMergeSuiteRunCancelableRespectsCtxDoneOnSharedSingleflight(t *testing.T
 	cancelCtx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 	defer cancel()
 	start := time.Now()
-	_, err := suite.runCancelable(repo)(cancelCtx, sha)
+	_, err := suite.RunCancelable(repo)(cancelCtx, sha)
 	elapsed := time.Since(start)
 	if err == nil || !strings.Contains(err.Error(), "прервана") {
 		t.Fatalf("expected cancellation error, got %v", err)

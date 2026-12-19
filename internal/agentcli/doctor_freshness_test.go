@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vernier/internal/agentcli/ops"
 )
 
 var doctorFixtureBuildTime = time.Date(2026, 1, 2, 0, 0, 0, 0, time.UTC)
@@ -84,19 +86,19 @@ func TestDoctorFreshnessIgnoresTestsAndAdministrativeHead(t *testing.T) {
 		writeTestFile(t, repo, path, "synthetic test")
 		setDoctorFileTime(t, filepath.Join(repo, path), newer)
 	}
-	res, ok := checkBinaryFreshness(t.Context(), repo, true, binary)
+	res, ok := ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 	assertDoctorFreshness(t, res, ok, "fresh", "")
 
 	doctorFixtureGit(t, repo, newer, "add", "--", "internal", "web")
 	doctorFixtureGit(t, repo, newer, "commit", "-m", "test-only change")
-	res, ok = checkBinaryFreshness(t.Context(), repo, true, binary)
+	res, ok = ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 	assertDoctorFreshness(t, res, ok, "fresh", "")
 
 	writeTestFile(t, repo, "README.md", "updated docs")
 	doctorFixtureGit(t, repo, newer, "add", "--", "README.md")
 	doctorFixtureGit(t, repo, newer, "commit", "-m", "administrative change")
 	head := doctorFixtureGit(t, repo, newer, "rev-parse", "HEAD")
-	res, ok = checkBinaryFreshness(t.Context(), repo, true, binary)
+	res, ok = ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 	assertDoctorFreshness(t, res, ok, "fresh", "")
 	if res["head_sha"] != head || res["head_time"] != newer.Format(time.RFC3339) {
 		t.Fatalf("reported HEAD metadata does not identify the administrative commit: %+v", res)
@@ -114,13 +116,13 @@ func TestDoctorFreshnessDetectsRuntimeCommitsAndDependencies(t *testing.T) {
 			newer := doctorFixtureBuildTime.Add(time.Hour)
 			writeTestFile(t, repo, path, "updated source")
 			setDoctorFileTime(t, filepath.Join(repo, path), newer)
-			res, ok := checkBinaryFreshness(t.Context(), repo, true, binary)
+			res, ok := ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 			assertDoctorFreshness(t, res, ok, "stale", path)
 			doctorFixtureGit(t, repo, newer, "add", "--", path)
 			doctorFixtureGit(t, repo, newer, "commit", "-m", "update runtime or dependencies")
 			// Old filesystem times must not hide a commit that changed the build input.
 			setDoctorFileTime(t, filepath.Join(repo, path), doctorFixtureBuildTime.Add(-time.Hour))
-			res, ok = checkBinaryFreshness(t.Context(), repo, true, binary)
+			res, ok = ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 			assertDoctorFreshness(t, res, ok, "stale", "последнего коммита")
 		})
 	}
@@ -135,25 +137,25 @@ func TestDoctorFreshnessDetectsSourceDeletion(t *testing.T) {
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	res, ok := checkBinaryFreshness(t.Context(), repo, true, binary)
+	res, ok := ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 	assertDoctorFreshness(t, res, ok, "stale", "удалён: cmd/vrn/main.go")
 	newer := doctorFixtureBuildTime.Add(time.Hour)
 	doctorFixtureGit(t, repo, newer, "add", "-u", "--", "cmd/vrn")
-	res, ok = checkBinaryFreshness(t.Context(), repo, true, binary)
+	res, ok = ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 	assertDoctorFreshness(t, res, ok, "stale", "удалён: cmd/vrn/main.go")
 	doctorFixtureGit(t, repo, newer, "commit", "-m", "delete CLI source")
-	res, ok = checkBinaryFreshness(t.Context(), repo, true, binary)
+	res, ok = ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 	assertDoctorFreshness(t, res, ok, "stale", "последнего коммита")
 }
 
 func TestDoctorFreshnessReportsUnknownMetadataAndExternalRepo(t *testing.T) {
 	repo, binary := newDoctorFreshnessFixture(t)
-	res, ok := checkBinaryFreshness(t.Context(), repo, true, binary)
+	res, ok := ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 	assertDoctorFreshness(t, res, ok, "external_repo", "")
 
 	writeTestFile(t, repo, "cmd/vrn/main.go", "uncommitted source")
 	setDoctorFileTime(t, filepath.Join(repo, "cmd/vrn/main.go"), doctorFixtureBuildTime.Add(-time.Hour))
-	res, ok = checkBinaryFreshness(t.Context(), repo, true, binary)
+	res, ok = ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 	assertDoctorFreshness(t, res, ok, "unknown", "метаданным Git")
 	if _, exists := res["head_sha"]; exists {
 		t.Fatalf("unborn HEAD must not have a fabricated SHA: %+v", res)
@@ -174,6 +176,6 @@ func TestDoctorFreshnessKeepsMergeWithRuntimeChanges(t *testing.T) {
 	doctorFixtureGit(t, repo, newer, "merge", "--no-ff", "-m", "bring runtime to main", "runtime")
 	setDoctorFileTime(t, filepath.Join(repo, runtimePath), older)
 
-	res, ok := checkBinaryFreshness(t.Context(), repo, true, binary)
+	res, ok := ops.CheckBinaryFreshness(t.Context(), repo, true, binary)
 	assertDoctorFreshness(t, res, ok, "stale", "последнего коммита")
 }

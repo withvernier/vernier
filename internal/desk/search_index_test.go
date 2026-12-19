@@ -122,7 +122,7 @@ func TestSearchRejectsSecretQueryAndRedactsHitBodies(t *testing.T) {
 
 	// 3. Direct finalizeSearchResponse check also redacts Hit.Title without mutating input slice.
 	origHits := []rag.Hit{{URI: "viking://resources/git/test/a.md", Title: "Key " + aws, Abstract: "PAT " + ghp}}
-	finalized := (&App{}).finalizeSearchResponse(t.Context(), rag.SearchResult{Status: rag.StatusOK, Hits: origHits})
+	finalized := (&App{}).searchService().Finalize(t.Context(), rag.SearchResult{Status: rag.StatusOK, Hits: origHits})
 	if len(finalized.Hits) != 1 || !strings.Contains(finalized.Hits[0].Title, "[REDACTED:aws-access-token]") || !strings.Contains(finalized.Hits[0].Abstract, "[REDACTED:github-pat]") {
 		t.Fatalf("finalizeSearchResponse did not redact title/abstract: %+v", finalized.Hits)
 	}

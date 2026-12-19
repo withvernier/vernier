@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -52,17 +55,8 @@ type CoordinatorChiefCancelTurnResponse struct {
 	Cancelled bool  `json:"cancelled"`
 	TurnID    int64 `json:"turn_id"`
 }
-type CoordinatorCardsListResponse struct {
-	Cards       []CoordinatorActionCardView `json:"cards"`
-	StateDigest string                      `json:"state_digest"`
-	Rev         int64                       `json:"rev"`
-}
-type CoordinatorCardDecideRequest struct {
-	Decision            string          `json:"decision"`
-	ExpectedStateDigest string          `json:"expected_state_digest,omitempty"`
-	Note                string          `json:"note,omitempty"`
-	OverridePayload     json.RawMessage `json:"override_payload,omitempty"`
-}
+type CoordinatorCardsListResponse = coord.CoordinatorCardsListResponse
+type CoordinatorCardDecideRequest = coord.CoordinatorCardDecideRequest
 type CoordinatorCardDecideResponse struct {
 	Card          CoordinatorActionCardView `json:"card"`
 	Dispatches    []CoordinatorDispatch     `json:"dispatches,omitempty"`
@@ -176,9 +170,9 @@ func mapChiefErr(err error) error {
 	switch {
 	case err == nil:
 		return nil
-	case errors.Is(err, errChiefCardNotFound), errors.Is(err, errChiefSessionNotFound), errors.Is(err, errDispatchNotFound):
+	case errors.Is(err, coord.ErrChiefCardNotFound), errors.Is(err, errChiefSessionNotFound), errors.Is(err, errDispatchNotFound):
 		return huma.Error404NotFound(err.Error())
-	case errors.Is(err, errChiefCardConflict):
+	case errors.Is(err, coord.ErrChiefCardConflict):
 		return huma.Error409Conflict(err.Error())
 	default:
 		return mapAPIError(err)
@@ -196,12 +190,12 @@ func (e *deskChiefEngine) status(ctx context.Context) (CoordinatorChiefStatusRes
 	}
 	var sessView *CoordinatorSessionView
 	if sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.projectKey()); err == nil {
-		v := mapCoordinatorSessionRow(sess)
+		v := coord.MapCoordinatorSessionRow(sess)
 		sessView = &v
 	}
 	var turnView *CoordinatorTurnView
 	if turn, err := q.CoordinatorChiefGetLatestCompletedTurn(ctx, e.projectKey()); err == nil {
-		v := turnViewFromRow(turn)
+		v := coord.TurnViewFromRow(turn)
 		turnView = &v
 	}
 	counts := map[string]int{}
@@ -211,9 +205,9 @@ func (e *deskChiefEngine) status(ctx context.Context) (CoordinatorChiefStatusRes
 		}
 	}
 	return CoordinatorChiefStatusResponse{
-		Settings: mapChiefSettingsRow(snap.chiefSettings), Session: sessView, LatestTurn: turnView,
+		Settings: coord.MapChiefSettingsRow(snap.ChiefSettings), Session: sessView, LatestTurn: turnView,
 		Coalescer: e.coalescer.Stats(), CardCounts: counts, PendingCards: counts[coordinator.CardStatusPending],
-		StateDigest: snap.stateDigest, Rev: snap.rev,
+		StateDigest: snap.StateDigest, Rev: snap.Rev,
 	}, nil
 }
 
@@ -225,14 +219,187 @@ func (e *deskChiefEngine) resetSession(ctx context.Context, reason string) (Coor
 	q := dbgen.New(e.app.db)
 	snap, snapErr := e.buildStateSnapshot(ctx, q)
 	if sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.projectKey()); err == nil {
-		summary := coordinator.BuildCompactionSummary(snap.openCards, snap.schedule, strings.TrimSpace(reason))
+		summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, strings.TrimSpace(reason))
 		_, _ = q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{
 			ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary,
 		})
 		if snapErr == nil {
-			e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_turn", Request: sess.ID, Private: true})
+			e.app.publishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: sess.ID, Private: true})
 		}
 	}
 	e.turnMu.Unlock()
 	return e.status(ctx)
+}
+
+var errChiefSessionNotFound = coord.ErrChiefSessionNotFound
+
+type CoordinatorChiefTurnsResponse = coord.CoordinatorChiefTurnsResponse
+type CoordinatorChiefSessionsResponse = coord.CoordinatorChiefSessionsResponse
+
+type chiefTurnsInput struct {
+	SessionID int64 `query:"session_id" required:"false"`
+	Limit     int   `query:"limit" required:"false"`
+}
+
+type chiefTurnsOutput struct{ Body CoordinatorChiefTurnsResponse }
+
+type chiefSessionsInput struct {
+	Limit int `query:"limit" required:"false"`
+}
+
+type chiefSessionsOutput struct {
+	Body CoordinatorChiefSessionsResponse
+}
+
+// UnmarshalJSON tracks explicit include_intake=false while keeping omitted fields defaulted to true.
+func (r *CoordinatorChiefWakeRequest) UnmarshalJSON(data []byte) error {
+	var aux struct {
+		Instruction   string `json:"instruction,omitempty"`
+		ProfileID     string `json:"profile_id,omitempty"`
+		IncludeIntake *bool  `json:"include_intake,omitempty"`
+		Force         bool   `json:"force,omitempty"`
+	}
+	if err := json.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	r.Instruction = aux.Instruction
+	r.ProfileID = aux.ProfileID
+	r.Force = aux.Force
+	if aux.IncludeIntake != nil {
+		r.IncludeIntake = *aux.IncludeIntake
+		r.skipIntake = !*aux.IncludeIntake
+	} else {
+		r.IncludeIntake = false
+		r.skipIntake = false
+	}
+	return nil
+}
+
+func (a *App) registerCoordinatorChiefHistoryAPI(api huma.API, eng *deskChiefEngine, opOnly func(context.Context) error, errs []int) {
+	huma.Register(api, huma.Operation{
+		OperationID: "get-coordinator-chief-turns",
+		Method:      http.MethodGet,
+		Path:        "/api/coordinator/chief/turns",
+		Summary:     "List Chief Coordinator turn history and linked Action Cards for a session in chronological order (operator-only)",
+		Errors:      errs,
+	}, func(ctx context.Context, in *chiefTurnsInput) (*chiefTurnsOutput, error) {
+		if err := opOnly(ctx); err != nil {
+			return nil, err
+		}
+		res, err := eng.listTurns(ctx, in.SessionID, in.Limit)
+		return &chiefTurnsOutput{Body: res}, mapChiefErr(err)
+	})
+	huma.Register(api, huma.Operation{
+		OperationID: "get-coordinator-chief-sessions",
+		Method:      http.MethodGet,
+		Path:        "/api/coordinator/chief/sessions",
+		Summary:     "List Chief Coordinator sessions for the current project along with active_session_id (operator-only)",
+		Errors:      errs,
+	}, func(ctx context.Context, in *chiefSessionsInput) (*chiefSessionsOutput, error) {
+		if err := opOnly(ctx); err != nil {
+			return nil, err
+		}
+		res, err := eng.listSessions(ctx, in.Limit)
+		return &chiefSessionsOutput{Body: res}, mapChiefErr(err)
+	})
+}
+
+func (e *deskChiefEngine) listTurns(ctx context.Context, sessionID int64, limit int) (CoordinatorChiefTurnsResponse, error) {
+	if e.app == nil || e.app.db == nil {
+		return CoordinatorChiefTurnsResponse{}, errors.New("база данных не инициализирована")
+	}
+	q := dbgen.New(e.app.db)
+	snap, err := e.buildStateSnapshot(ctx, q)
+	if err != nil {
+		return CoordinatorChiefTurnsResponse{}, err
+	}
+	return coord.ListChiefTurns(ctx, q, e.projectKey(), sessionID, limit, snap.StateDigest, snap.Rev, chiefCardExecutable)
+}
+
+func (e *deskChiefEngine) listSessions(ctx context.Context, limit int) (CoordinatorChiefSessionsResponse, error) {
+	if e.app == nil || e.app.db == nil {
+		return CoordinatorChiefSessionsResponse{}, errors.New("база данных не инициализирована")
+	}
+	return coord.ListChiefSessions(ctx, dbgen.New(e.app.db), e.projectKey(), limit)
+}
+
+type ChiefStreamEvent = coord.ChiefStreamEvent
+
+func writeChiefSSEEvent(w http.ResponseWriter, flusher http.Flusher, ev ChiefStreamEvent) error {
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	if _, err := fmt.Fprintf(w, "event: %s\ndata: %s\n\n", ev.Type, payload); err != nil {
+		return err
+	}
+	flusher.Flush()
+	return nil
+}
+
+func (a *App) handleCoordinatorChiefStream(w http.ResponseWriter, r *http.Request) {
+	if !principalFromContext(r.Context()).IsOperator() {
+		writeSecurityError(w, r, http.StatusForbidden, coordinatorOperatorOnlyMsg)
+		return
+	}
+	var requestedTurnID int64
+	if raw := strings.TrimSpace(r.URL.Query().Get("turn_id")); raw != "" {
+		id, err := strconv.ParseInt(raw, 10, 64)
+		if err != nil || id < 0 {
+			writeSecurityError(w, r, http.StatusBadRequest, "invalid turn_id")
+			return
+		}
+		requestedTurnID = id
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeSecurityError(w, r, http.StatusInternalServerError, "streaming unsupported")
+		return
+	}
+	rc := http.NewResponseController(w)
+	logNonFatalErr("chief.stream.clear_write_deadline", rc.SetWriteDeadline(time.Time{}), http.ErrNotSupported)
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	w.WriteHeader(http.StatusOK)
+
+	hub := a.chiefEngine().streamHub()
+	activeTurnID, replay, ch, unsub := hub.Subscribe(requestedTurnID)
+	defer unsub()
+
+	connected := ChiefStreamEvent{
+		Type:      "connected",
+		TurnID:    activeTurnID,
+		Timestamp: hub.Now().UTC().Format(time.RFC3339Nano),
+	}
+	if err := writeChiefSSEEvent(w, flusher, connected); err != nil {
+		return
+	}
+	for _, ev := range replay {
+		if err := writeChiefSSEEvent(w, flusher, ev); err != nil {
+			return
+		}
+	}
+	ticker := time.NewTicker(hub.KeepaliveInterval())
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
+			if err := writeChiefSSEEvent(w, flusher, ev); err != nil {
+				return
+			}
+		case <-ticker.C:
+			if _, err := fmt.Fprint(w, ": keepalive\n\n"); err != nil {
+				return
+			}
+			flusher.Flush()
+		}
+	}
 }

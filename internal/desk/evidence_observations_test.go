@@ -9,7 +9,7 @@ import (
 )
 
 func TestSubmitObservedEvidence(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Run facts"}, 200)
 	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{{Text: "Run facts", Paths: []string{"export.txt"}, RequiredChecks: []string{"unit"}}}}, 200)

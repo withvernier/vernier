@@ -5,14 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
@@ -265,7 +265,7 @@ func (w work) checkPairFinishCheckout(run dbgen.PairLockActiveRunRow, req pairFi
 		return pairFinishCheckout{}, problem(err.Error())
 	}
 	diffStats, statsErr := repo.DiffStats(w.Context, run.BaseSha, sha)
-	policy := LoadRepoPolicy(repo.Path)
+	policy := reviewpolicy.LoadRepoPolicy(repo.Path)
 	return pairFinishCheckout{
 		repo:       repo,
 		sha:        sha,
@@ -423,52 +423,75 @@ func (a *App) pairAbort(ctx context.Context, req pairAbortRequest) (pairAbortRes
 	return resp, nil
 }
 
-type pairStartInput struct{ Body pairStartRequest }
-type pairStartOutput struct{ Body pairStartResponse }
-type pairFinishInput struct{ Body pairFinishRequest }
-type pairFinishOutput struct{ Body pairFinishResponse }
-type pairAbortInput struct{ Body pairAbortRequest }
-type pairAbortOutput struct{ Body pairAbortResponse }
+type pairStartRequest = runtime.PairStartRequest
+type pairStartResponse = runtime.PairStartResponse
+type pairFinishRequest = runtime.PairFinishRequest
+type pairFinishResponse = runtime.PairFinishResponse
+type pairAbortRequest = runtime.PairAbortRequest
+type pairAbortResponse = runtime.PairAbortResponse
 
-func (a *App) registerPairAPI(api huma.API) {
-	errs := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusConflict, http.StatusInternalServerError}
-	huma.Register(api, huma.Operation{
-		OperationID: "post-pair-start", Method: http.MethodPost, Path: "/api/pair/start",
-		Summary: "Start an operator-only pair fast-track session", MaxBodyBytes: maxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
-	}, func(ctx context.Context, in *pairStartInput) (*pairStartOutput, error) {
-		if !principalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Режим pair доступен только оператору.")
+func (a *App) tryPairAutoMerge(ctx context.Context, repo gitcheck.Repository, finish pairFinishResponse, branch, sha string) (bool, error) {
+	if resolved, ok := a.repoForBranch(repo.Key, repo.Branch); ok {
+		repo = resolved
+	}
+	data, snap, err := a.mergeSnapshot(ctx, finish.Rev)
+	if err != nil {
+		return false, err
+	}
+	var matched *gitcheck.Integration
+	for _, plan := range a.integrations(ctx, data) {
+		if plan.Repo != repo.Key || plan.SHA != sha || plan.Source != branch || !plan.CanMerge || len(plan.Warnings) != 0 || plan.MergeBlocked != "" {
+			continue
 		}
-		resp, err := a.pairStart(ctx, in.Body)
-		if err != nil {
-			return nil, mapAPIError(err)
+		if repo.Branch != "" && plan.Target != "" && plan.Target != repo.Branch {
+			continue
 		}
-		return &pairStartOutput{Body: resp}, nil
-	})
-	huma.Register(api, huma.Operation{
-		OperationID: "post-pair-finish", Method: http.MethodPost, Path: "/api/pair/finish",
-		Summary: "Finish an operator-only pair fast-track session", MaxBodyBytes: maxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
-	}, func(ctx context.Context, in *pairFinishInput) (*pairFinishOutput, error) {
-		if !principalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Режим pair доступен только оператору.")
-		}
-		resp, err := a.pairFinish(ctx, in.Body)
-		if err != nil {
-			return nil, mapAPIError(err)
-		}
-		return &pairFinishOutput{Body: resp}, nil
-	})
-	huma.Register(api, huma.Operation{
-		OperationID: "post-pair-abort", Method: http.MethodPost, Path: "/api/pair/abort",
-		Summary: "Abort an active operator-only pair session", MaxBodyBytes: maxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
-	}, func(ctx context.Context, in *pairAbortInput) (*pairAbortOutput, error) {
-		if !principalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Режим pair доступен только оператору.")
-		}
-		resp, err := a.pairAbort(ctx, in.Body)
-		if err != nil {
-			return nil, mapAPIError(err)
-		}
-		return &pairAbortOutput{Body: resp}, nil
-	})
+		p := plan
+		matched = &p
+		break
+	}
+	if matched == nil {
+		return false, errors.New("автоматическое fast-forward слияние недоступно; выполните слияние через Почту")
+	}
+	if matched.MergeMode == gitcheck.MergeModeThreeWay {
+		return false, errors.New("целевая ветка разошлась (требуется 3-way merge в Почте)")
+	}
+	repo.Branch = firstNonEmptyTrimmed(matched.Target, repo.Branch)
+	prep, err := pinMergePlan(snap, finish.Rev, *matched)
+	if err != nil {
+		return false, err
+	}
+	if !slices.Contains(prep.expectedReqs, finish.RequestID) {
+		return false, stale
+	}
+	prep.suite, prep.ffProof, err = verifyFastForwardSuite(ctx, repo, *matched, data)
+	if err != nil {
+		return false, err
+	}
+
+	unlock, err := lockRepoMerge(ctx, repo.Path)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	input := mergeRequest{
+		Rev: finish.Rev, Target: matched.Target, Source: branch, SHA: sha,
+		TargetHead: matched.TargetHead, SyncHead: matched.SyncHead, UpdateCheckout: matched.UpdateCheckout,
+	}
+	receipt, err := a.applyPendingMerge(ctx, repo, input, prep)
+	if err != nil {
+		return false, err
+	}
+	if err := dbgen.New(a.db).PairInsertMergeLog(ctx, dbgen.PairInsertMergeLogParams{
+		Repo:       repo.Key,
+		Branch:     repo.Branch,
+		AppliedSha: firstNonEmptyTrimmed(receipt.plan.SyncHead, receipt.plan.SHA),
+		SourceSha:  sha,
+		TaskID:     finish.TaskID,
+		RequestID:  finish.RequestID,
+	}); err != nil {
+		return false, err
+	}
+	_ = a.observeGit(ctx)
+	return true, nil
 }

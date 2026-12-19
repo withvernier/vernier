@@ -327,6 +327,10 @@ func (a *App) publishEvent(ev StreamEvent) {
 // so HTTP server shutdown and App.Close return cleanly without orphaned children.
 func (a *App) ShutdownEvents(ctx context.Context) error {
 	a.shutdownRunners(ctx)
+	return a.shutdownBroker(ctx)
+}
+
+func (a *App) shutdownBroker(ctx context.Context) error {
 	a.brokerMu.Lock()
 	b := a.broker
 	a.brokerMu.Unlock()

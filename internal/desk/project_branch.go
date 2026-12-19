@@ -14,17 +14,11 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/project"
 	"vernier/internal/gitcheck"
 )
 
-// ProjectBranchItem describes one local branch in the connected repository.
-type ProjectBranchItem struct {
-	Name      string `json:"name"`
-	HeadSHA   string `json:"head_sha" required:"false"`
-	IsBase    bool   `json:"is_base"`
-	IsActive  bool   `json:"is_active" required:"false"`
-	TaskCount int    `json:"task_count" required:"false"`
-}
+type ProjectBranchItem = project.ProjectBranchItem
 
 // ProjectBranchActiveRun describes an active work run targeting a branch other than active_branch.
 type ProjectBranchActiveRun struct {
@@ -223,23 +217,7 @@ func (a *App) checkoutStatus(ctx context.Context) (string, bool) {
 	if !ok || strings.TrimSpace(repo.Path) == "" {
 		return "", false
 	}
-	return inspectRepoCheckout(ctx, repo.Path)
-}
-
-func (a *App) initProjectBranchesTx(ctx context.Context, q *dbgen.Queries) error {
-	defaultBranch := ""
-	if repo, ok := a.primaryRepo(); ok {
-		defaultBranch = strings.TrimSpace(repo.Branch)
-	}
-	row, err := q.InitProjectBranches(ctx, dbgen.InitProjectBranchesParams{
-		Repo:          a.project,
-		DefaultBranch: defaultBranch,
-	})
-	if err != nil {
-		return err
-	}
-	a.setBranchMirror(row.BaseBranch, row.ActiveBranch)
-	return nil
+	return project.InspectCheckout(ctx, repo.Path)
 }
 
 func (a *App) getProjectBranch(ctx context.Context) (ProjectBranchGetResponse, error) {
@@ -254,11 +232,11 @@ func (a *App) getProjectBranch(ctx context.Context) (ProjectBranchGetResponse, e
 	if err != nil {
 		return ProjectBranchGetResponse{}, huma.Error500InternalServerError(internalAPIErrorMessage)
 	}
-	branches, err := listLocalGitBranches(ctx, repo.Path, base, active, taskCounts)
+	branches, err := project.ListLocalBranches(ctx, repo.Path, base, active, taskCounts)
 	if err != nil {
 		return ProjectBranchGetResponse{}, huma.Error500InternalServerError("Не удалось прочитать список локальных веток Git.")
 	}
-	checkoutBranch, checkoutDirty := inspectRepoCheckout(ctx, repo.Path)
+	checkoutBranch, checkoutDirty := project.InspectCheckout(ctx, repo.Path)
 	return ProjectBranchGetResponse{
 		BaseBranch:              base,
 		ActiveBranch:            active,
@@ -328,14 +306,14 @@ func (a *App) postProjectBranch(ctx context.Context, rawBody []byte) (ProjectBra
 	if status != 0 {
 		return ProjectBranchSwitchResponse{}, huma.NewError(status, msg)
 	}
-	if err := validateProjectBranchName(ctx, repo.Path, req.Branch); err != nil {
+	if err := project.ValidateBranchName(ctx, repo.Path, req.Branch); err != nil {
 		return ProjectBranchSwitchResponse{}, huma.Error400BadRequest(err.Error())
 	}
 
 	a.branchSwitchMu.Lock()
 	defer a.branchSwitchMu.Unlock()
 
-	created, status, msg := ensureTargetBranch(ctx, repo.Path, req.Branch, a.baseBranch(), req.CreateFromBase)
+	created, status, msg := project.EnsureTargetBranch(ctx, repo.Path, req.Branch, a.baseBranch(), req.CreateFromBase)
 	if status != 0 {
 		return ProjectBranchSwitchResponse{}, huma.NewError(status, msg)
 	}
@@ -364,9 +342,9 @@ func (a *App) postProjectBranch(ctx context.Context, rawBody []byte) (ProjectBra
 	var synced bool
 	var skipReason, checkoutBranch string
 	if req.SyncCheckout {
-		synced, skipReason, checkoutBranch = trySyncMainCheckout(ctx, repo.Path, req.Branch)
+		synced, skipReason, checkoutBranch = project.TrySyncMainCheckout(ctx, repo.Path, req.Branch)
 	} else {
-		checkoutBranch, _ = inspectRepoCheckout(ctx, repo.Path)
+		checkoutBranch, _ = project.InspectCheckout(ctx, repo.Path)
 	}
 
 	a.publishEvent(StreamEvent{Rev: nextRev, Kind: "git"})

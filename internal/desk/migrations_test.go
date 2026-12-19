@@ -20,6 +20,7 @@ import (
 	model "vernier/experiments/data-model"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/pgops"
+	"vernier/internal/desk/reviewpolicy"
 )
 
 // Test-only SQL helpers for refresh_test.go (kept out of production work.go).
@@ -516,7 +517,7 @@ func TestMigrationsExtraAutoDiscoveryAndIdempotency(t *testing.T) {
 	ctx := t.Context()
 	pool, _ := initTempPGPool(t, "ctx-mig-extra-")
 	app := &App{db: pool}
-	if ran, err := applyExtraMigrationsFromFS(ctx, pool, fstest.MapFS{"sql/migrations/extra/.gitkeep": {}}, extraMigrationsDir); err != nil || len(ran) != 0 {
+	if ran, err := pgops.ApplyExtraMigrationsFromFS(ctx, pool, fstest.MapFS{"sql/migrations/extra/.gitkeep": {}}, extraMigrationsDir); err != nil || len(ran) != 0 {
 		t.Fatalf("empty extra dir: ran=%v err=%v", ran, err)
 	}
 	extraFS := fstest.MapFS{
@@ -562,10 +563,10 @@ func TestMigrationsExtraAutoDiscoveryAndIdempotency(t *testing.T) {
 }
 
 func TestMigrationsExtraValidationAndSQLCConfig(t *testing.T) {
-	if _, err := discoverExtraMigrations(fstest.MapFS{"d/no_prefix.sql": {Data: []byte("SELECT 1;")}}, "d"); err == nil {
+	if _, err := pgops.DiscoverExtraMigrations(fstest.MapFS{"d/no_prefix.sql": {Data: []byte("SELECT 1;")}}, "d"); err == nil {
 		t.Fatal("expected error for extra migration without numeric prefix")
 	}
-	if _, err := discoverExtraMigrations(fstest.MapFS{"d/027_a.sql": {Data: []byte("SELECT 1;")}, "d/027_b.sql": {Data: []byte("SELECT 1;")}}, "d"); err == nil {
+	if _, err := pgops.DiscoverExtraMigrations(fstest.MapFS{"d/027_a.sql": {Data: []byte("SELECT 1;")}, "d/027_b.sql": {Data: []byte("SELECT 1;")}}, "d"); err == nil {
 		t.Fatal("expected error for duplicate extra migration numeric version")
 	}
 	raw, err := os.ReadFile(filepath.Join("..", "..", "sqlc.yaml"))
@@ -581,11 +582,11 @@ func TestMigrationsExtraValidationAndSQLCConfig(t *testing.T) {
 			t.Fatalf("sqlc.yaml sql[%d].schema missing internal/desk/sql/migrations/extra: %v", i, target.Schema)
 		}
 	}
-	pol := LoadRepoPolicy(filepath.Join("..", ".."))
+	pol := reviewpolicy.LoadRepoPolicy(filepath.Join("..", ".."))
 	if pol.Invalid {
 		t.Fatalf("LoadRepoPolicy failed: %s", pol.ParseError)
 	}
-	warnings := EvaluatePolicyCoupling(pol.PlanCoupling, "R1", []string{"internal/desk/sql/migrations/extra/027_test_extra.sql"})
+	warnings := reviewpolicy.EvaluatePolicyCoupling(pol.PlanCoupling, "R1", []string{"internal/desk/sql/migrations/extra/027_test_extra.sql"})
 	if len(warnings) != 1 || slices.Contains(warnings[0].Candidates, "internal/desk/migrations.go") || slices.Contains(warnings[0].Candidates, "sqlc.yaml") {
 		t.Fatalf("unexpected coupling warnings for extra migration: %+v", warnings)
 	}

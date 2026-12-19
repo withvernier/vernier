@@ -12,7 +12,7 @@ import (
 )
 
 func TestOpenSpecSubmission(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Export"}, 200)
 	bundle := &openspec.Bundle{Change: "add-export", Files: []openspec.File{

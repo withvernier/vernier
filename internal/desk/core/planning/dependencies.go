@@ -1,0 +1,93 @@
+// Package planning validates plan dependencies and shared check scenarios.
+package planning
+
+import (
+	"fmt"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+
+	"vernier/internal/desk/core/action"
+	"vernier/internal/desk/deskkit"
+)
+
+var (
+	depPartPattern     = regexp.MustCompile(`^R[1-9][0-9]?$`)
+	depTaskPattern     = regexp.MustCompile(`^VRN-[1-9][0-9]*$`)
+	depTaskPartPattern = regexp.MustCompile(`^VRN-[1-9][0-9]*:R[1-9][0-9]?$`)
+)
+
+func NormalizeDepends(rows []action.Criteria, taskNumber int) error {
+	selfTask := fmt.Sprintf("VRN-%d", taskNumber)
+	edges := make(map[int][]int, len(rows))
+	for i := range rows {
+		if len(rows[i].Depends) == 0 {
+			rows[i].Depends = nil
+			continue
+		}
+		selfPart := fmt.Sprintf("R%d", i+1)
+		seen := make(map[string]bool, len(rows[i].Depends))
+		norm := make([]string, 0, len(rows[i].Depends))
+		for _, raw := range rows[i].Depends {
+			dep := strings.ToUpper(strings.TrimSpace(raw))
+			if dep == "" {
+				return deskkit.Problem(fmt.Sprintf("%s: пустая зависимость", selfPart))
+			}
+			if depTaskPartPattern.MatchString(dep) {
+				taskKey, partKey, _ := strings.Cut(dep, ":")
+				if taskKey == selfTask {
+					dep = partKey
+				}
+			}
+			switch {
+			case depPartPattern.MatchString(dep):
+				target, _ := strconv.Atoi(dep[1:])
+				if target < 1 || target > len(rows) {
+					return deskkit.Problem(fmt.Sprintf("%s: зависимость %s отсутствует в текущем плане", selfPart, dep))
+				}
+				if dep == selfPart {
+					return deskkit.Problem(fmt.Sprintf("%s: часть не может зависеть сама от себя", selfPart))
+				}
+				edges[i+1] = append(edges[i+1], target)
+			case depTaskPattern.MatchString(dep):
+				if dep == selfTask {
+					return deskkit.Problem(fmt.Sprintf("%s: часть не может зависеть от своей задачи %s", selfPart, dep))
+				}
+			case depTaskPartPattern.MatchString(dep):
+				// Valid cross-task part dependency.
+			default:
+				return deskkit.Problem(fmt.Sprintf("%s: недопустимая зависимость %q. Укажите R1, VRN-101 или VRN-101:R1", selfPart, raw))
+			}
+			if !seen[dep] {
+				seen[dep] = true
+				norm = append(norm, dep)
+			}
+		}
+		slices.Sort(norm)
+		rows[i].Depends = norm
+	}
+	// Detect circular intra-task dependencies via 3-color DFS.
+	color := make([]int, len(rows)+1)
+	var visit func(int) bool
+	visit = func(u int) bool {
+		color[u] = 1
+		for _, v := range edges[u] {
+			if color[v] == 1 || (color[v] == 0 && visit(v)) {
+				return true
+			}
+		}
+		color[u] = 2
+		return false
+	}
+	for i := 1; i <= len(rows); i++ {
+		if color[i] == 0 && visit(i) {
+			return deskkit.Problem("Обнаружена циклическая зависимость между частями плана")
+		}
+	}
+	return nil
+}
+
+func IsPart(key string) bool     { return depPartPattern.MatchString(key) }
+func IsTask(key string) bool     { return depTaskPattern.MatchString(key) }
+func IsTaskPart(key string) bool { return depTaskPartPattern.MatchString(key) }

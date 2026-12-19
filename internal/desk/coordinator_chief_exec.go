@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
@@ -36,16 +37,25 @@ func invokeChiefAction(ctx context.Context, state deskkit.StateReader, invoke de
 
 func (e *deskChiefEngine) executeCardContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
 	if strings.EqualFold(strings.TrimSpace(card.Kind), coordinator.CardKindHarnessImprovement) {
-		return e.routeHarnessImprovementContour3(ctx, q, card, payload)
+		return coord.ReceiveHarnessImprovement(ctx, q, card, payload, func(title, body string, rows []Criteria) (int64, error) {
+			res, err := e.applyDeskCmd(ctx, q, Command{Action: "receive", Title: clampRuneLen(title, 160), Body: ensureStandaloneProposalBody(title, body, "coordinator-friction"), Rows: rows, Sender: "Вы"})
+			return res.Letter, err
+		}, logNonFatalErrf)
 	}
 	switch card.Kind {
 	case coordinator.CardKindDispatchBatch:
 		return e.routeDispatchBatchContour3(ctx, q, e.app.coordinatorEngine(), payload)
 	case coordinator.CardKindRecoveryAction:
-		if err := validateRecoveryActionPayload(payload); err != nil {
+		if err := coord.ValidateRecoveryActionPayload(payload); err != nil {
 			return nil, "", err
 		}
-		return e.routeRecoveryActionContour3(ctx, q, e.app.coordinatorEngine(), payload)
+		engine := e.app.coordinatorEngine()
+		actions := coord.RecoveryActions{Retry: engine.retryDispatch, Resume: engine.resumeDispatch, ResetBreaker: func() {
+			if sup, ok := engine.resolveSupervisor().(*DeskCoordinatorSupervisor); ok && sup != nil {
+				sup.ResetBreaker()
+			}
+		}}
+		return actions.Execute(ctx, q, payload)
 	case coordinator.CardKindUnblockConflict:
 		return e.routeUnblockConflictContour3(ctx, q, card, payload)
 	case coordinator.CardKindTriageIntake:
@@ -53,32 +63,45 @@ func (e *deskChiefEngine) executeCardContour3(ctx context.Context, q *dbgen.Quer
 	case coordinator.CardKindPlanProposal:
 		return e.routePlanProposalContour3(ctx, q, card, payload)
 	case coordinator.CardKindGateDecision:
-		return e.routeGateDecisionContour3(ctx, q, card, payload)
+		actions := coord.GateActions{
+			Apply: func(in coord.GateCommand) (string, error) {
+				cmd := Command{Action: in.Action, ID: in.ID, Answer: in.Answer, Reason: in.Reason}
+				if in.Action == "take" {
+					cmd.Repo = e.app.project
+				}
+				res, err := e.applyDeskCmd(ctx, q, cmd)
+				return res.Task, err
+			},
+			Merge: func(in coordinator.UnblockConflictPayload) ([]CoordinatorDispatch, string, error) {
+				return e.routeUnblockMergeResultContour3(ctx, card, in)
+			},
+		}
+		return actions.Execute(payload)
 	default:
 		return nil, fmt.Sprintf("консультативная карточка %s зафиксирована оператором (автоматических действий не выполнялось; гейты A1–A4 сохранены)", card.Kind), nil
 	}
 }
 
-func (e *deskChiefEngine) routeDispatchBatchContour3(ctx context.Context, q *dbgen.Queries, coord *deskCoordinator, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
+func (e *deskChiefEngine) routeDispatchBatchContour3(ctx context.Context, q *dbgen.Queries, engine *deskCoordinator, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
 	settings, err := q.CoordinatorGetSettings(ctx)
 	if err != nil {
 		return nil, "", err
 	}
 	if settings.PausedByBreaker {
-		return nil, "", chiefConflictError{msg: "Контур 3 заблокирован: сработал FailFastBreaker"}
+		return nil, "", coord.ChiefConflictError{Message: "Контур 3 заблокирован: сработал FailFastBreaker"}
 	}
-	if sup, ok := coord.resolveSupervisor().(*DeskCoordinatorSupervisor); ok && sup != nil && sup.breaker != nil && sup.breaker.IsOpen() {
-		return nil, "", chiefConflictError{msg: "Контур 3 заблокирован: circuit breaker в состоянии Open"}
+	if sup, ok := engine.resolveSupervisor().(*DeskCoordinatorSupervisor); ok && sup != nil && sup.breaker != nil && sup.breaker.IsOpen() {
+		return nil, "", coord.ChiefConflictError{Message: "Контур 3 заблокирован: circuit breaker в состоянии Open"}
 	}
-	if hasActiveTaintFailClosed(ctx, q) {
+	if coord.HasActiveTaintFailClosed(ctx, q) {
 		return nil, "", ErrTaintBlocked
 	}
-	if _, err := coord.Refresh(ctx, "card_accept", 0); err != nil {
+	if _, err := engine.Refresh(ctx, "card_accept", 0); err != nil {
 		return nil, "", err
 	}
-	coord.mu.RLock()
-	compat := slices.Clone(coord.lastReport.Compatible)
-	coord.mu.RUnlock()
+	engine.mu.RLock()
+	compat := slices.Clone(engine.lastReport.Compatible)
+	engine.mu.RUnlock()
 	compatSet := make(map[string]bool, len(compat))
 	for _, p := range compat {
 		compatSet[p.Task+":"+p.Part] = true
@@ -97,7 +120,7 @@ func (e *deskChiefEngine) routeDispatchBatchContour3(ctx context.Context, q *dbg
 	for _, p := range req.Parts {
 		key := strings.TrimSpace(p.TaskKey) + ":" + strings.TrimSpace(p.PartKey)
 		if !compatSet[key] {
-			return nil, "", chiefConflictError{msg: fmt.Sprintf("часть %s несовместима по актуальному MWIS (schedule.Build)", key)}
+			return nil, "", coord.ChiefConflictError{Message: fmt.Sprintf("часть %s несовместима по актуальному MWIS (schedule.Build)", key)}
 		}
 		if row, ok := byKey[key]; ok && !slices.Contains(ids, row.ID) {
 			ids = append(ids, row.ID)
@@ -110,15 +133,15 @@ func (e *deskChiefEngine) routeDispatchBatchContour3(ctx context.Context, q *dbg
 	for _, id := range ids {
 		row, ok := byID[id]
 		if !ok || row.Status != coordinator.DispatchPendingConfirm || !compatSet[row.TaskKey+":"+row.PartKey] {
-			return nil, "", chiefConflictError{msg: fmt.Sprintf("запуск #%d больше не совместим по MWIS или уже не в pending_confirm", id)}
+			return nil, "", coord.ChiefConflictError{Message: fmt.Sprintf("запуск #%d больше не совместим по MWIS или уже не в pending_confirm", id)}
 		}
 		verified = append(verified, id)
 	}
-	dispatches, err := coord.approveDispatches(ctx, verified, req.ProfileID)
+	dispatches, err := engine.approveDispatches(ctx, verified, req.ProfileID)
 	if err != nil {
 		return nil, "", err
 	}
-	return dispatches, dispatchBatchNote(dispatches), nil
+	return dispatches, coord.DispatchBatchNote(dispatches), nil
 }
 
 func (e *deskChiefEngine) routeUnblockConflictContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {
@@ -230,11 +253,11 @@ func selectIntegrationPlan(plans []gitcheck.Integration, sha, source string) (gi
 			return gitcheck.Integration{}, problem(plan.MergeBlocked)
 		}
 		if !plan.CanMerge {
-			return gitcheck.Integration{}, chiefConflictError{msg: "слияние недоступно по A4-проверкам Git (dirty tree, конфликт или устаревшая ветка)"}
+			return gitcheck.Integration{}, coord.ChiefConflictError{Message: "слияние недоступно по A4-проверкам Git (dirty tree, конфликт или устаревшая ветка)"}
 		}
 		return plan, nil
 	}
-	return gitcheck.Integration{}, chiefConflictError{msg: "не найден готовый к A4-слиянию результат в очереди Git"}
+	return gitcheck.Integration{}, coord.ChiefConflictError{Message: "не найден готовый к A4-слиянию результат в очереди Git"}
 }
 
 func (e *deskChiefEngine) routeUnblockReplanContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, req coordinator.UnblockConflictPayload) ([]CoordinatorDispatch, string, error) {
@@ -409,7 +432,7 @@ func (e *deskChiefEngine) routePlanProposalContour3(ctx context.Context, q *dbge
 
 func resolveChiefTaskID(ctx context.Context, q *dbgen.Queries, ref string) (string, error) {
 	ref = strings.TrimSpace(ref)
-	if ref == "" || uuidPattern.MatchString(ref) {
+	if ref == "" || deskkit.IsUUID(ref) {
 		return ref, nil
 	}
 	upper := strings.ToUpper(ref)

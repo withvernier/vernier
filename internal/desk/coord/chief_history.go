@@ -4,9 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/jackc/pgx/v5"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 )
@@ -153,7 +158,7 @@ func MapCoordinatorCardRow(r dbgen.CoordinatorActionCard, executable func(string
 	}
 }
 
-func turnViewFromRow(r dbgen.CoordinatorTurn) CoordinatorTurnView {
+func TurnViewFromRow(r dbgen.CoordinatorTurn) CoordinatorTurnView {
 	v := MapCoordinatorTurnRow(r)
 	v.OperatorInstruction = r.OperatorInstruction
 	return v
@@ -216,7 +221,7 @@ func ListChiefTurns(ctx context.Context, q *dbgen.Queries, project string, sessi
 	turns := make([]CoordinatorTurnView, 0, len(turnRows))
 	turnIDs := make([]int64, 0, len(turnRows))
 	for _, r := range turnRows {
-		turns = append(turns, turnViewFromRow(r))
+		turns = append(turns, TurnViewFromRow(r))
 		turnIDs = append(turnIDs, r.ID)
 	}
 	cards := []CoordinatorActionCardView{}
@@ -260,4 +265,17 @@ func ListChiefSessions(ctx context.Context, q *dbgen.Queries, project string, li
 	return CoordinatorChiefSessionsResponse{
 		Sessions: sessions, ActiveSessionID: activeID,
 	}, nil
+}
+
+func TruncateOperatorInstruction(raw string) string {
+	s := strings.TrimSpace(raw)
+	maxBytes := coordinator.MaxChiefOperatorInstructionBytes
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	i := maxBytes
+	for i > 0 && !utf8.RuneStart(s[i]) {
+		i--
+	}
+	return s[:i]
 }

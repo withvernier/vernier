@@ -10,17 +10,14 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/core/action"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/security"
 )
 
 // HandoffSummary carries uncommitted working tree observations supplied by the caller.
-type HandoffSummary struct {
-	Dirty  bool     `json:"dirty"`
-	Staged bool     `json:"staged"`
-	Paths  []string `json:"paths,omitempty"`
-}
+type HandoffSummary = action.HandoffSummary
 
 func parseHolder(raw string, allowDefault bool) (string, error) {
 	return deskkit.ParseHolder(raw, allowDefault)

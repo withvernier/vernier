@@ -9,6 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/gitcheck"
 	"vernier/internal/security"
 )
 
@@ -235,4 +237,70 @@ func (w work) resolve(c Command, out *actionResult) (string, error) {
 		}
 	}
 	return id, nil
+}
+
+// Store the assessment with the immutable request so reads never depend on the checkout.
+func (w work) saveResultRisk(c Command, request int64, repo gitcheck.Repository) error {
+	q := dbgen.New(w.Tx)
+	var base string
+	var scope []string
+	if c.Run > 0 {
+		row, err := q.ResultRiskGetRunBaseScope(w.Context, dbgen.ResultRiskGetRunBaseScopeParams{
+			ID:     c.Run,
+			TaskID: c.Task,
+			Part:   c.Part,
+		})
+		if err != nil {
+			return err
+		}
+		base = row.BaseSha
+		scope = reviewpolicy.JSONPathsToStrings(row.Paths)
+	}
+	stats, err := repo.DiffStats(w.Context, base, c.SHA)
+	if err != nil {
+		stats = gitcheck.DiffStats{Paths: scope, Unknown: true}
+	}
+	policy := reviewpolicy.LoadRepoPolicy(repo.Path)
+	body, err := json.Marshal(reviewpolicy.ResultRiskWithPolicy(stats, policy))
+	if err != nil {
+		return err
+	}
+	return q.ResultRiskInsert(w.Context, dbgen.ResultRiskInsertParams{
+		RequestID: request,
+		Profile:   json.RawMessage(body),
+	})
+}
+
+func (w work) maybeAutoAcceptSubmit(taskID string, c Command, out *actionResult) {
+	if out == nil || out.Request <= 0 || w.app == nil {
+		return
+	}
+	q := dbgen.New(w.Tx)
+	cfg, chiefEnabled, ok := loadAutonomySettingsWithChief(w.Context, q)
+	if !ok || chiefEnabled || controlLevelRank(cfg.ControlLevel) < controlLevelRank(ControlLevelA2) {
+		return
+	}
+	sub, err := q.AutonomyGetSubmitContext(w.Context, out.Request)
+	if err != nil {
+		return
+	}
+	in, sha := w.buildSubmitAutonomyInput(taskID, c, sub)
+	dec := EvaluateAutonomyGate(cfg, in)
+	recordAutonomyDecisionLog(w.Context, q, taskID, in.TaskKey, sub.Part, int(sub.PlanRev), out.Request, "A2", sha, "", sub.Branch, cfg.AutonomyMode, in.Risk, dec)
+	if !dec.Allowed {
+		return
+	}
+	reason := dec.Reason
+	if err := q.AutonomyInsertDecision(w.Context, dbgen.AutonomyInsertDecisionParams{
+		RequestID: out.Request, ActorID: AutonomyActorSystem, Verdict: "approve", Reason: &reason,
+	}); err != nil {
+		return
+	}
+	_ = w.afterApprove(out.Request)
+	if cfg.ControlLevel == ControlLevelA4 && sub.Repo != "" && sha != "" {
+		w.app.autonomyEngine().schedulePostCommitA4(a4AutoCandidate{
+			TaskID: taskID, TaskKey: in.TaskKey, PartKey: sub.Part, PlanVersion: int(sub.PlanRev),
+			RequestID: out.Request, CommitSHA: sha, ActorID: AutonomyActorSystem, GateInput: in, Settings: cfg,
+		})
+	}
 }

@@ -26,7 +26,7 @@ func validEvalScenarioReport(sha, tree string) string {
 	return eval.FormatEvalScenarioReport(r)
 }
 
-func recordPassedCheckOutcome(t *testing.T, f *mergeFixture, runID int64, task string, repo gitcheck.Repository, branch, sha, tree, ref string) {
+func (f *projectFixture) recordPassedCheckOutcome(t *testing.T, runID int64, task string, repo gitcheck.Repository, branch, sha, tree, ref string) {
 	t.Helper()
 	f.postCheckOutcome(t, checkOutcomeRequest{
 		Rev: f.Rev, Run: runID, Plan: 1, Task: task, Part: "R1",
@@ -75,7 +75,7 @@ func readEvidenceState(t *testing.T, h http.Handler) evidenceStateView {
 }
 
 func TestScenarioEvidenceImmutableAndHistoryPreserved(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Export verification"}, 200)
 	number := f.Tasks[0].Number
@@ -151,7 +151,7 @@ traces:
 	assertResubmissionRetainsPriorScenarioEvidence(t, f, reqA, task, repo, shaA, writeFile, planReqID, origPlanBody)
 }
 
-func prepareEvidencePlanAndRejectInvalidResults(t *testing.T, f *mergeFixture, task string, bundle *openspec.Bundle, repo gitcheck.Repository) (int64, string, func(rel string, body string), int64, string) {
+func prepareEvidencePlanAndRejectInvalidResults(t *testing.T, f *projectFixture, task string, bundle *openspec.Bundle, repo gitcheck.Repository) (int64, string, func(rel string, body string), int64, string) {
 	t.Helper()
 	f.post(t, Command{
 		Action: "plan",
@@ -244,7 +244,7 @@ func prepareEvidencePlanAndRejectInvalidResults(t *testing.T, f *mergeFixture, t
 	}, 400)
 
 	// Record matching check outcome for runA on treeA, then verify forged report without eval digest is still rejected.
-	recordPassedCheckOutcome(t, f, runA, task, repo, "feat/one", shaA, treeA, "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	f.recordPassedCheckOutcome(t, runA, task, repo, "feat/one", shaA, treeA, "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	// 6) forged ScenarioEvidence without isolated eval report must be rejected.
 	f.post(t, Command{
 		Action: "submit", Task: task, Part: "R1", Run: runA, Root: repo.Path, Branch: "feat/one", SHA: shaA,
@@ -256,7 +256,7 @@ func prepareEvidencePlanAndRejectInvalidResults(t *testing.T, f *mergeFixture, t
 	return planReqID, origPlanBody, writeFile, runA, shaA
 }
 
-func assertFirstSubmissionPreservesEvidenceAndChecks(t *testing.T, f *mergeFixture, task string, runA int64, repo gitcheck.Repository, shaA string, specs []openspec.ScenarioSpec) int64 {
+func assertFirstSubmissionPreservesEvidenceAndChecks(t *testing.T, f *projectFixture, task string, runA int64, repo gitcheck.Repository, shaA string, specs []openspec.ScenarioSpec) int64 {
 	t.Helper()
 	treeA := f.git("rev-parse", "--verify", shaA+"^{tree}")
 	f.post(t, Command{
@@ -313,7 +313,7 @@ func assertFirstSubmissionPreservesEvidenceAndChecks(t *testing.T, f *mergeFixtu
 	return reqA
 }
 
-func assertResubmissionRetainsPriorScenarioEvidence(t *testing.T, f *mergeFixture, reqA int64, task string, repo gitcheck.Repository, shaA string, writeFile func(rel string, body string), planReqID int64, origPlanBody string) {
+func assertResubmissionRetainsPriorScenarioEvidence(t *testing.T, f *projectFixture, reqA int64, task string, repo gitcheck.Repository, shaA string, writeFile func(rel string, body string), planReqID int64, origPlanBody string) {
 	t.Helper()
 	f.post(t, Command{Action: "return", ID: reqA, Body: "Включите тест Excel"}, 200)
 
@@ -328,7 +328,7 @@ func assertResubmissionRetainsPriorScenarioEvidence(t *testing.T, f *mergeFixtur
 	shaB := f.git("rev-parse", "HEAD")
 	treeB := f.git("rev-parse", "--verify", shaB+"^{tree}")
 
-	recordPassedCheckOutcome(t, f, runB, task, repo, "feat/retry", shaB, treeB, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	f.recordPassedCheckOutcome(t, runB, task, repo, "feat/retry", shaB, treeB, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 
 	f.post(t, Command{
 		Action: "submit", Task: task, Part: "R1", Run: runB, Root: repo.Path, Branch: "feat/retry", SHA: shaB,
@@ -409,7 +409,7 @@ func TestRequiredCheckBlocksReadinessUntilPassed(t *testing.T) {
 }
 
 func TestTreeSHAEvidenceAndCheckOutcomeBinding(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Tree SHA binding"}, 200)
 	f.post(t, Command{
@@ -492,7 +492,7 @@ func TestTreeSHAEvidenceAndCheckOutcomeBinding(t *testing.T) {
 	assertEvidenceTreeMatchesCheckOutcome(t, f, runID, task, repo, shaV2, treeV2, rec, postRaw, treeV1)
 }
 
-func assertEvidenceTreeMatchesCheckOutcome(t *testing.T, f *mergeFixture, runID int64, task string, repo gitcheck.Repository, shaV2 string, treeV2 string, rec *httptest.ResponseRecorder, postRaw func(cmd Command) *httptest.ResponseRecorder, treeV1 string) {
+func assertEvidenceTreeMatchesCheckOutcome(t *testing.T, f *projectFixture, runID int64, task string, repo gitcheck.Repository, shaV2 string, treeV2 string, rec *httptest.ResponseRecorder, postRaw func(cmd Command) *httptest.ResponseRecorder, treeV1 string) {
 	t.Helper()
 	f.postCheckOutcome(t, checkOutcomeRequest{
 		Rev: f.Rev, Run: runID, Plan: 1, Task: task, Part: "R1",
@@ -591,7 +591,9 @@ func assertStateEvidenceTreeSHA(t *testing.T, app *App, wantTree string) {
 	if err := app.db.QueryRow(t.Context(), stateQuery).Scan(&stateJSON); err != nil {
 		t.Fatalf("stateQuery failed: %v", err)
 	}
-	var st struct{ Tasks []struct{ History []mergeReview } }
+	var st struct {
+		Tasks []struct{ History []mergeReview }
+	}
 	if err := json.Unmarshal(stateJSON, &st); err != nil || len(st.Tasks) == 0 || len(st.Tasks[0].History) == 0 || len(st.Tasks[0].History[0].Evidence) == 0 || st.Tasks[0].History[0].Evidence[0].TreeSHA != wantTree {
 		t.Fatalf("state.sql history[].evidence missing tree_sha=%q: err=%v tasks=%+v", wantTree, err, st.Tasks)
 	}

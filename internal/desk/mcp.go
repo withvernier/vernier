@@ -9,6 +9,8 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/integrations"
+	"vernier/internal/gitcheck"
+	"vernier/internal/rag"
 	"vernier/internal/security"
 )
 
@@ -19,9 +21,11 @@ const (
 
 func (a *App) mcpHandler() http.Handler {
 	tools := integrations.MCP[SearchResponse]{
-		Repo:      a.searchRepo,
-		ListTasks: a.mcpListTasks,
-		Search:    a.mcpSearch,
+		Repo: a.searchRepo,
+		ListTasks: func(ctx context.Context, filter string) ([]integrations.MCPTaskSummary, error) {
+			return integrations.ListMCPTasks(ctx, a.db, filter)
+		},
+		Search: a.mcpSearch,
 	}
 	if a.db != nil {
 		tools.Propose = func(ctx context.Context, title, body string, findings []security.AuditFinding) (int64, string, error) {
@@ -71,4 +75,15 @@ func (a *App) createMCPProposalLetter(ctx context.Context, title, body string, f
 		a.publishEvent(StreamEvent{Rev: nextRev, Kind: "mail", Letter: letterID})
 	}
 	return letterID, err
+}
+
+func (a *App) mcpSearch(ctx context.Context, query string) SearchResponse {
+	resp, _ := a.searchContext(ctx, query)
+	if resp.Hits == nil {
+		resp.Hits = []rag.Hit{}
+	}
+	if resp.GitRef != nil && resp.GitRef.Refs == nil {
+		resp.GitRef.Refs = []gitcheck.ResolvedRef{}
+	}
+	return resp
 }

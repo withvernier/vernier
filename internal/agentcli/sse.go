@@ -12,6 +12,8 @@ import (
 	"time"
 
 	"github.com/tmaxmax/go-sse"
+
+	"vernier/internal/agentcli/deskclient"
 )
 
 var errSSEUnavailable = errors.New("SSE-эндпоинт /api/events недоступен")
@@ -27,7 +29,7 @@ func (c client) waitRevisionEvent(ctx context.Context, lastRev int64) error {
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Last-Event-ID", strconv.FormatInt(lastRev, 10))
 	if c.stream == nil {
-		_, c.stream = buildDeskHTTPClients(c.origin)
+		_, c.stream = deskclient.BuildDeskHTTPClients(c.origin)
 	}
 	res, err := c.stream.Do(req)
 	if err != nil {
@@ -76,7 +78,7 @@ var (
 
 func isWatchRetryableError(err error) bool {
 	var network net.Error
-	return errors.As(err, &network) || errors.Is(err, errTemporary) || isConnectionRefused(err)
+	return errors.As(err, &network) || errors.Is(err, errTemporary) || deskclient.IsConnectionRefused(err)
 }
 
 // A notification is only a wake-up hint. Always derive answers from a filtered snapshot.
@@ -122,7 +124,7 @@ func (w *revisionWaiter) next(ctx context.Context, c *client) (state, error) {
 		}
 		c.tryReResolvePort()
 		delay = min(max(2*delay, watchReconnectInitial), watchReconnectMax)
-		if err := sleepWithContext(ctx, delay); err != nil {
+		if err := deskclient.SleepWithContext(ctx, delay); err != nil {
 			return state{}, err
 		}
 		c.tryReResolvePort()
@@ -159,7 +161,7 @@ func (w *revisionWaiter) changed(ctx context.Context, c *client, refresh time.Ti
 	} else if w.watch && !recovering {
 		pollDelay = time.Second
 	}
-	if err := sleepWithContext(ctx, pollDelay); err != nil || w.noRevision {
+	if err := deskclient.SleepWithContext(ctx, pollDelay); err != nil || w.noRevision {
 		return true, err
 	}
 	var rev int64

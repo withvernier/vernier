@@ -16,7 +16,9 @@ import (
 	"github.com/tmaxmax/go-sse"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/schedule"
 )
 
@@ -25,52 +27,27 @@ const (
 	coordinatorRefreshWindow = 10 * time.Second
 )
 
-var (
-	errDispatchNotFound = errors.New("запуск координатора не найден")
-	appCoordinators     sync.Map // map[*App]*deskCoordinator
-)
+var errDispatchNotFound = coord.ErrDispatchNotFound
+
+// coordinatorServices owns one lazy instance of each engine per App. Detach
+// under mu and release it before cancellation, callbacks or waiting for workers.
+type coordinatorServices struct {
+	closing     bool
+	mu          sync.Mutex
+	coordinator *deskCoordinator
+	chief       *deskChiefEngine
+	intake      *deskIntakeEngine
+}
 
 // CoordinatorDispatch is the API projection of a coordinator_dispatch row.
 type CoordinatorDispatch = coordinator.Dispatch
 
-// CoordinatorManualRun represents an active work_run started outside the coordinator.
-type CoordinatorManualRun struct {
-	RunID     int64      `json:"run_id"`
-	TaskKey   string     `json:"task_key"`
-	PartKey   string     `json:"part_key,omitempty"`
-	Title     string     `json:"title,omitempty"`
-	Holder    string     `json:"holder,omitempty"`
-	Branch    string     `json:"branch,omitempty"`
-	StartedAt *time.Time `json:"started_at,omitempty"`
-}
+type CoordinatorManualRun = coord.CoordinatorManualRun
 
-// CoordinatorSupervisor executes and monitors approved dispatches (implemented in VRN-347).
-type CoordinatorSupervisor interface {
-	StartDispatch(ctx context.Context, d CoordinatorDispatch, profile coordinator.RunnerProfile) error
-	StopDispatch(ctx context.Context, dispatchID int64) error
-	ReadLogTail(dispatchID int64, maxLines int) (string, error)
-}
+// CoordinatorSupervisor executes and monitors approved dispatches.
+type CoordinatorSupervisor = coord.Supervisor
 
-// CoordinatorStatusResponse is returned by GET /api/coordinator/status.
-type CoordinatorStatusResponse struct {
-	Mode            string                       `json:"mode"`
-	MaxParallel     int                          `json:"max_parallel"`
-	WaveBudget      int                          `json:"wave_budget"`
-	WaveUsed        int                          `json:"wave_used"`
-	DefaultProfile  string                       `json:"default_profile,omitempty"`
-	PauseReason     string                       `json:"pause_reason,omitempty"`
-	PausedByBreaker bool                         `json:"paused_by_breaker"`
-	Rev             int64                        `json:"rev"`
-	ActiveCount     int                          `json:"active_count"`
-	ReadyCount      int                          `json:"ready_count"`
-	StalledCount    int                          `json:"stalled_count"`
-	TotalActiveRuns int                          `json:"total_active_runs"`
-	Dispatches      []CoordinatorDispatch        `json:"dispatches"`
-	ManualRuns      []CoordinatorManualRun       `json:"manual_runs"`
-	Waiting         []schedule.Waiting           `json:"waiting"`
-	Runners         []coordinator.DetectedRunner `json:"runners"`
-	ConfigError     string                       `json:"config_error,omitempty"`
-}
+type CoordinatorStatusResponse = coord.CoordinatorStatusResponse
 
 type deskCoordinator struct {
 	app        *App
@@ -84,22 +61,26 @@ type deskCoordinator struct {
 	supervisor CoordinatorSupervisor
 	lastReport schedule.Report
 	started    bool
+	stopped    bool
 	cancel     context.CancelFunc
 	watcher    *coordinator.ConfigWatcher
 	wg         sync.WaitGroup
 }
 
 func (a *App) coordinatorEngine() *deskCoordinator {
-	if v, ok := appCoordinators.Load(a); ok {
-		return v.(*deskCoordinator)
+	services := &a.coordinatorServices
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	if services.coordinator != nil {
+		return services.coordinator
 	}
 	c := &deskCoordinator{
-		app: a, coordCfg: coordinator.DefaultCoordinatorConfig(),
+		app: a, stopped: services.closing, coordCfg: coordinator.DefaultCoordinatorConfig(),
 		runnersCfg: coordinator.DefaultRunnersConfig(), lookPath: exec.LookPath,
 		lastReport: schedule.Report{Compatible: []schedule.Part{}, Waiting: []schedule.Waiting{}, Active: []schedule.Active{}},
 	}
-	actual, _ := appCoordinators.LoadOrStore(a, c)
-	return actual.(*deskCoordinator)
+	services.coordinator = c
+	return c
 }
 
 // SetCoordinatorSupervisor attaches the CLI agent supervisor (implemented by VRN-347).
@@ -174,7 +155,7 @@ func (c *deskCoordinator) loadConfigsFromDisk() {
 
 func (c *deskCoordinator) start() {
 	c.mu.Lock()
-	if c.started {
+	if c.started || c.stopped {
 		c.mu.Unlock()
 		return
 	}
@@ -185,6 +166,8 @@ func (c *deskCoordinator) start() {
 	}
 	ctx, cancel := context.WithCancel(parent)
 	c.cancel = cancel
+	// Register workers before Stop can observe a started engine and wait.
+	c.wg.Add(2)
 	c.mu.Unlock()
 
 	c.loadConfigsFromDisk()
@@ -209,7 +192,6 @@ func (c *deskCoordinator) start() {
 
 	evCh := make(chan StreamEvent, 32)
 	broker := c.app.ensureBroker()
-	c.wg.Add(2)
 	go func() {
 		defer c.wg.Done()
 		defer close(evCh)
@@ -229,7 +211,7 @@ func (c *deskCoordinator) ensureDefaultSupervisor() {
 	if c.resolveSupervisor() != nil {
 		return
 	}
-	sup := NewDeskCoordinatorSupervisor(c.app, WithSupervisorPort(c.app.ListenPort()))
+	sup := newDeskCoordinatorSupervisor(c.app, c.executionConfig(), WithSupervisorPort(c.app.ListenPort()))
 	c.mu.Lock()
 	if c.supervisor == nil {
 		c.supervisor = sup
@@ -254,12 +236,16 @@ func (c *deskCoordinator) cleanupOnExit() {
 
 // StopCoordinator terminates the background SSE listener, config watcher, and supervised process groups.
 func (a *App) StopCoordinator() {
-	v, ok := appCoordinators.LoadAndDelete(a)
-	if !ok {
+	services := &a.coordinatorServices
+	services.mu.Lock()
+	c := services.coordinator
+	services.coordinator = nil
+	services.mu.Unlock()
+	if c == nil {
 		return
 	}
-	c := v.(*deskCoordinator)
 	c.mu.Lock()
+	c.stopped = true
 	cancel, w, started := c.cancel, c.watcher, c.started
 	c.watcher = nil
 	c.mu.Unlock()
@@ -383,7 +369,7 @@ func (c *deskCoordinator) Refresh(ctx context.Context, triggerKind string, _ int
 	for _, t := range snap.Tasks {
 		taskByKey[t.Key()] = t
 	}
-	changed, err := c.syncCompatibleDispatches(ctx, q, settings, report.Compatible, taskByKey, triggerKind, snap.Rev)
+	changed, err := c.dispatcher().SyncCompatible(ctx, q, settings, report.Compatible, taskByKey, triggerKind, snap.Rev)
 	if err != nil {
 		return CoordinatorStatusResponse{}, err
 	}
@@ -510,4 +496,39 @@ func (c *deskCoordinator) resolveSupervisor() CoordinatorSupervisor {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.supervisor
+}
+
+// Snapshot the selected runners and supervisor together. Retry limits are
+// read at the time of each check, so a config reload takes effect promptly.
+func (c *deskCoordinator) dispatcher() coord.Dispatcher {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return coord.Dispatcher{
+		Runners: c.runnersCfg, LookPath: c.lookPath, Supervisor: c.supervisor,
+		RetryCap:  func() int { return c.executionConfig().EffectivePartRetryCap() },
+		TryResume: c.tryAutoResumeCompatiblePart,
+		IsUUID:    deskkit.IsUUID, Report: logNonFatalErr,
+	}
+}
+
+func mapDispatchRow(row dbgen.CoordinatorDispatch) CoordinatorDispatch {
+	return coord.MapDispatchRow(row, logNonFatalErr)
+}
+
+func (c *deskCoordinator) executionConfig() coordinator.CoordinatorConfig {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.coordCfg
+}
+
+func (c *deskCoordinator) applyTaskPriorities(snap *schedule.Snapshot) {
+	coord.ApplyPriorities(snap, c.executionConfig().TaskPriorities)
+}
+
+func (c *deskCoordinator) annotateTaskPriorities(raw json.RawMessage) (json.RawMessage, error) {
+	return coord.AnnotatePriorities(raw, c.executionConfig().TaskPriorities)
+}
+
+func synchronousIntakeJobBudget(operationTimeout time.Duration) time.Duration {
+	return max(longRunningWriteTimeout, coord.IntakeJobBudget(operationTimeout))
 }

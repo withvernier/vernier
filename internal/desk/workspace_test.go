@@ -12,6 +12,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/workspace"
 	"vernier/internal/gitcheck"
 )
 
@@ -63,12 +64,12 @@ func TestWorkspaceEditorThroughDesk(t *testing.T) {
 	if err != nil || n < 1 {
 		t.Fatal(meta, err)
 	}
-	var list workspaceResponse
-	f.mustOperatorJSON(t, http.MethodPost, endpoint, workspaceAction{Task: int32(n), Action: "list"}, &list)
+	var list workspace.Response
+	f.mustOperatorJSON(t, http.MethodPost, endpoint, workspace.Action{Task: int32(n), Action: "list"}, &list)
 	if !list.Preview || len(list.Rows) != 1 || list.Rows[0].Head != head || list.Rows[0].TargetHead != head || list.Rows[0].Run != started.Run {
 		t.Fatalf("bad list: %+v", list)
 	}
-	req := workspaceAction{Task: int32(n), Action: "editor", Run: started.Run, Head: head, Editor: "custom"}
+	req := workspace.Action{Task: int32(n), Action: "editor", Run: started.Run, Head: head, Editor: "custom"}
 	bad := req
 	bad.Editor = "/bin/sh"
 	if rec := f.doOperator(t, http.MethodPost, endpoint, bad); rec.Code != 422 {
@@ -115,7 +116,7 @@ func TestWorkspaceBindingRejectsMainAndMovedWorktrees(t *testing.T) {
 		{Branch: "feat", Path: "/other", Head: "b"},
 		{Branch: "feat", Prunable: true, Path: r.Root, Head: "c"},
 	} {
-		got, _ := workspaceBinding(gitcheck.Repository{Branch: "main"}, []gitcheck.WorktreeEntry{wt}, r)
+		got, _ := workspace.Binding(gitcheck.Repository{Branch: "main"}, []gitcheck.WorktreeEntry{wt}, r)
 		if got.Head != "" {
 			t.Fatal(got)
 		}

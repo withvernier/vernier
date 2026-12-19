@@ -11,7 +11,7 @@ import (
 	"testing"
 )
 
-func doMergeChecksReq(t *testing.T, f *mergeFixture, method, path, actor, bearer string) *httptest.ResponseRecorder {
+func doMergeChecksReq(t *testing.T, f *projectFixture, method, path, actor, bearer string) *httptest.ResponseRecorder {
 	t.Helper()
 	var body *bytes.Reader
 	if method == http.MethodPost || method == http.MethodPut {
@@ -37,7 +37,7 @@ func doMergeChecksReq(t *testing.T, f *mergeFixture, method, path, actor, bearer
 }
 
 func TestAgentMergeChecksListReadOnlyAndNoCommandLeak(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	const (
 		secretUnit     = "echo SECRET_UNIT_SHELL_CMD_123 && go test ./internal/desk"
@@ -157,7 +157,7 @@ func TestAgentMergeChecksListReadOnlyAndNoCommandLeak(t *testing.T) {
 }
 
 func TestAgentMergeChecksAuthorizationMatrix(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	t.Setenv("VRN_MERGE_CHECKS", `{"unit":"true"}`)
 
 	if rec := doMergeChecksReq(t, f, http.MethodGet, "/api/agent/merge-checks", "agent", ""); rec.Code != http.StatusOK {

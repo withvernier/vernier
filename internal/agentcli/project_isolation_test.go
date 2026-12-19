@@ -14,6 +14,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/agentcli/ops"
 )
 
 func initIsolationGitRepo(t *testing.T) string {
@@ -43,7 +46,7 @@ func writeTestRuntimePortFile(t *testing.T, portsDir, canonicalRoot string, port
 		t.Fatal(err)
 	}
 	hash := RepoRootHash(canonicalRoot)
-	raw, err := json.Marshal(runtimePortRecord{
+	raw, err := json.Marshal(deskclient.RuntimePortRecord{
 		Repo:     canonicalRoot,
 		RepoHash: hash,
 		Port:     port,
@@ -116,7 +119,7 @@ func TestProjectIsolationCanonicalRootAndLookup(t *testing.T) {
 
 	// Hash mismatch inside file is ignored.
 	hash := RepoRootHash(rootMain)
-	badRaw, _ := json.Marshal(runtimePortRecord{
+	badRaw, _ := json.Marshal(deskclient.RuntimePortRecord{
 		Repo:     rootMain,
 		RepoHash: strings.Repeat("0", 64),
 		Port:     8795,
@@ -204,7 +207,7 @@ func TestProjectIsolationAutoRouteAndFailClosedBarrier(t *testing.T) {
 		t.Helper()
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if repoHash != "" {
-				w.Header().Set(headerRepoHash, repoHash)
+				w.Header().Set(deskclient.HeaderRepoHash, repoHash)
 			}
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{
@@ -234,7 +237,7 @@ func TestProjectIsolationAutoRouteAndFailClosedBarrier(t *testing.T) {
 
 	// 1. From repo B worktree without VRN_PORT, local(8791) auto-routes to port B and succeeds.
 	t.Chdir(wtB)
-	cAuto := local(defaultDeskPort)
+	cAuto := local(ops.DefaultDeskPort)
 	t.Cleanup(cAuto.http.CloseIdleConnections)
 	st, err := cAuto.read(t.Context())
 	if err != nil {
@@ -330,7 +333,7 @@ func TestPortAutoReResolveOnConnectionRefused(t *testing.T) {
 		return livePortB, true
 	}
 
-	c := local(defaultDeskPort)
+	c := local(ops.DefaultDeskPort)
 	t.Cleanup(func() {
 		c.http.CloseIdleConnections()
 		c.stream.CloseIdleConnections()
@@ -360,7 +363,7 @@ func TestPortAutoReResolveOnConnectionRefused(t *testing.T) {
 		}
 		return livePortB, true
 	}
-	cPost := local(defaultDeskPort)
+	cPost := local(ops.DefaultDeskPort)
 	t.Cleanup(func() {
 		cPost.http.CloseIdleConnections()
 		cPost.stream.CloseIdleConnections()
@@ -410,24 +413,35 @@ func TestPortPinnedDoesNotSwitchOnConnectionRefused(t *testing.T) {
 	if cExplicit.autoPort {
 		t.Fatal("expected autoPort=false for explicit port")
 	}
-	if _, err := cExplicit.read(t.Context()); err == nil || !isConnectionRefused(err) {
+	if _, err := cExplicit.read(t.Context()); err == nil || !deskclient.IsConnectionRefused(err) {
 		t.Fatalf("expected connection refused for pinned port, got: %v", err)
 	}
 	if hitsB.Load() != 0 {
 		t.Fatalf("pinned client must not contact alternate port B, got %d hits", hitsB.Load())
 	}
 
-	// Case 2: VRN_PORT env var pins port even when local(defaultDeskPort) is called.
+	// Case 2: VRN_PORT env var pins port even when local(ops.DefaultDeskPort) is called.
 	t.Setenv("VRN_PORT", strconv.Itoa(deadPort))
-	cEnv := local(defaultDeskPort)
+	cEnv := local(ops.DefaultDeskPort)
 	t.Cleanup(cEnv.http.CloseIdleConnections)
 	if cEnv.autoPort {
 		t.Fatal("expected autoPort=false when VRN_PORT is set")
 	}
-	if _, err := cEnv.read(t.Context()); err == nil || !isConnectionRefused(err) {
+	if _, err := cEnv.read(t.Context()); err == nil || !deskclient.IsConnectionRefused(err) {
 		t.Fatalf("expected connection refused for VRN_PORT pinned client, got: %v", err)
 	}
 	if hitsB.Load() != 0 {
 		t.Fatalf("VRN_PORT pinned client must not contact alternate port B, got %d hits", hitsB.Load())
+	}
+}
+
+func TestLocalClientPinsExplicitDefaultPort(t *testing.T) {
+	t.Setenv("VRN_PORT", "18793")
+	pinned := LocalClient(deskclient.DefaultPort)
+	if pinned.autoPort || pinned.Origin() != "http://127.0.0.1:"+strconv.Itoa(deskclient.DefaultPort) {
+		t.Fatalf("explicit port overridden: %s", pinned.Origin())
+	}
+	if got := local(deskclient.DefaultPort).Origin(); got != "http://127.0.0.1:18793" {
+		t.Fatalf("automatic CLI lookup ignored VRN_PORT: %s", got)
 	}
 }

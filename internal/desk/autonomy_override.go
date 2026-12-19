@@ -15,6 +15,8 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/merge"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
 )
 
@@ -200,7 +202,7 @@ func revertAutoMergeGit(ctx context.Context, repo gitcheck.Repository, head, pre
 	}
 	runGit := func(args ...string) ([]byte, error) {
 		cmd := exec.CommandContext(ctx, "git", append([]string{"-C", repo.Path}, args...)...)
-		cmd.Env = scratchGitEnv("", "", "")
+		cmd.Env = merge.ScratchGitEnv("", "", "")
 		return cmd.CombinedOutput()
 	}
 	if head == mergedSHA {
@@ -262,7 +264,7 @@ func loadAutonomySettings(ctx context.Context, q *dbgen.Queries) (AutonomySettin
 	return cfg, ok
 }
 
-func recordAutonomyDecisionLog(ctx context.Context, q *dbgen.Queries, taskID, taskKey, partKey string, planRev int, reqID int64, stage, sha, srcBranch, tgtBranch, mode string, risk RiskTier, dec AutonomyDecision) {
+func recordAutonomyDecisionLog(ctx context.Context, q *dbgen.Queries, taskID, taskKey, partKey string, planRev int, reqID int64, stage, sha, srcBranch, tgtBranch, mode string, risk reviewpolicy.RiskTier, dec AutonomyDecision) {
 	action := "escalated"
 	if dec.Allowed {
 		action = "auto_accept"

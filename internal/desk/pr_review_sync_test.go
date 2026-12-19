@@ -13,6 +13,16 @@ import (
 	"vernier/internal/security"
 )
 
+type prRemoteTestOverride struct {
+	baseURL, token, remoteURL, provider string
+	client                              *http.Client
+}
+
+func setPRRemoteTestOverride(a *App, ov prRemoteTestOverride) func() {
+	prev := a.prProvider.Swap(&integrations.ProviderConfig{BaseURL: ov.baseURL, Token: ov.token, RemoteURL: ov.remoteURL, Provider: ov.provider, Client: ov.client})
+	return func() { a.prProvider.Store(prev) }
+}
+
 type prSyncTestEnv struct {
 	app     *App
 	handler http.Handler

@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"vernier/internal/desk/dbgen"
 
 	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/desk/core/planning"
+	"vernier/internal/desk/dbgen"
 )
 
 func (w work) resolveTaskForClose(ref string, forUpdate bool) (id string, number int, kind, state, closedStatus string, err error) {
@@ -17,7 +19,7 @@ func (w work) resolveTaskForClose(ref string, forUpdate bool) (id string, number
 	}
 	q := dbgen.New(w.Tx)
 	upper := strings.ToUpper(ref)
-	if depTaskPattern.MatchString(upper) {
+	if planning.IsTask(upper) {
 		num, convErr := strconv.Atoi(strings.TrimPrefix(upper, "VRN-"))
 		if convErr != nil {
 			return "", 0, "", "", "", pgx.ErrNoRows

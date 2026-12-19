@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/riskpath"
 )
 
@@ -71,7 +73,7 @@ func (e *deskChiefEngine) markGateCardAutoExecuted(
 func (e *deskChiefEngine) recordChiefGateAudit(
 	ctx context.Context, q *dbgen.Queries,
 	cardID int64, taskID, taskKey, partKey string, planRev int, reqID int64,
-	stage, action, sha, srcBranch, tgtBranch, mode string, risk RiskTier,
+	stage, action, sha, srcBranch, tgtBranch, mode string, risk reviewpolicy.RiskTier,
 	dec AutonomyDecision, followedRec *bool,
 ) {
 	snapJSON, _ := json.Marshal(dec.GateSnapshot)
@@ -102,9 +104,9 @@ func (e *deskChiefEngine) autoExecuteGateA1Answer(
 		followedRec = &f
 	}
 	paths := loadTaskPlanPathsFlat(ctx, q, qCtx.TaskID)
-	risk := RiskLow
+	risk := reviewpolicy.RiskLow
 	if len(paths) > 0 {
-		risk = AssessRiskWithPolicy(paths, 0, e.app.loadActivePolicy()).Tier
+		risk = reviewpolicy.AssessRiskWithPolicy(paths, 0, e.app.loadActivePolicy()).Tier
 	}
 	tainted, _ := q.AutonomyHasTaskTaint(ctx, dbgen.AutonomyHasTaskTaintParams{TaskID: qCtx.TaskID, RunID: 0})
 	untrusted := qCtx.Imported || !strings.EqualFold(qCtx.Integrity, "trusted")
@@ -140,10 +142,10 @@ func (e *deskChiefEngine) autoExecuteGateA1Proposal(
 		return e.leaveGateCardPending(ctx, q, card, "Предложение недоступно или уже обработано")
 	}
 	untrusted := prop.Imported || !strings.EqualFold(prop.Integrity, "trusted")
-	tainted := hasActiveTaintFailClosed(ctx, q)
+	tainted := coord.HasActiveTaintFailClosed(ctx, q)
 	in := AutonomyGateInput{
 		Stage: "A1", ItemKind: "proposal", TaskID: fmt.Sprintf("letter:%d", prop.ID), PlanVersion: 1,
-		LetterID: prop.ID, Risk: RiskLow, Tainted: tainted, SourceUntrusted: untrusted, CoordinatorActor: true,
+		LetterID: prop.ID, Risk: reviewpolicy.RiskLow, Tainted: tainted, SourceUntrusted: untrusted, CoordinatorActor: true,
 	}
 	dec := EvaluateAutonomyGate(cfg, in)
 	if !dec.Allowed {
@@ -151,7 +153,7 @@ func (e *deskChiefEngine) autoExecuteGateA1Proposal(
 		if dec.AuditSampled {
 			action = "audit_sample"
 		}
-		e.recordChiefGateAudit(ctx, q, card.ID, "", "", "", 1, 0, "A1", action, "", "", "", cfg.AutonomyMode, RiskLow, dec, nil)
+		e.recordChiefGateAudit(ctx, q, card.ID, "", "", "", 1, 0, "A1", action, "", "", "", cfg.AutonomyMode, reviewpolicy.RiskLow, dec, nil)
 		return e.leaveGateCardPending(ctx, q, card, dec.Reason)
 	}
 	res, err := e.applyDeskCmd(ctx, q, Command{Action: "take", ID: prop.ID, Repo: e.app.project})
@@ -159,7 +161,7 @@ func (e *deskChiefEngine) autoExecuteGateA1Proposal(
 		return e.leaveGateCardPending(ctx, q, card, "Не удалось принять предложение A1: "+err.Error())
 	}
 	updated := e.markGateCardAutoExecuted(ctx, q, card, dec.Reason)
-	e.recordChiefGateAudit(ctx, q, card.ID, res.Task, card.TaskKey, "", 1, 0, "A1", "auto_accept", "", "", "", cfg.AutonomyMode, RiskLow, dec, nil)
+	e.recordChiefGateAudit(ctx, q, card.ID, res.Task, card.TaskKey, "", 1, 0, "A1", "auto_accept", "", "", "", cfg.AutonomyMode, reviewpolicy.RiskLow, dec, nil)
 	return updated
 }
 
@@ -172,7 +174,7 @@ func (e *deskChiefEngine) autoExecuteGateA2Plan(
 		return e.leaveGateCardPending(ctx, q, card, "Запрос утверждения плана не найден")
 	}
 	allPaths := loadPlanRequestPathsFlat(ctx, q, p.RequestID)
-	risk := AssessRiskWithPolicy(allPaths, 0, e.app.loadActivePolicy())
+	risk := reviewpolicy.AssessRiskWithPolicy(allPaths, 0, e.app.loadActivePolicy())
 	hasA1, _ := q.AutonomyHasOpenA1Blocker(ctx, planCtx.TaskID)
 	tainted, _ := q.AutonomyHasTaskTaint(ctx, dbgen.AutonomyHasTaskTaintParams{TaskID: planCtx.TaskID, RunID: 0})
 	taskKey := fmt.Sprintf("VRN-%d", planCtx.Number)
@@ -336,7 +338,7 @@ func loadTaskPlanPathsFlat(ctx context.Context, q *dbgen.Queries, taskID string)
 	}
 	var all []string
 	for _, raw := range rows {
-		all = append(all, jsonPathsToStrings(raw)...)
+		all = append(all, reviewpolicy.JSONPathsToStrings(raw)...)
 	}
 	return riskpath.Normalize(all)
 }
@@ -348,7 +350,7 @@ func loadPlanRequestPathsFlat(ctx context.Context, q *dbgen.Queries, reqID int64
 	}
 	var all []string
 	for _, raw := range rows {
-		all = append(all, jsonPathsToStrings(raw)...)
+		all = append(all, reviewpolicy.JSONPathsToStrings(raw)...)
 	}
 	return riskpath.Normalize(all)
 }

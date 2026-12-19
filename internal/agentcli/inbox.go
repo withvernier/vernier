@@ -2,23 +2,18 @@ package agentcli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
-	"maps"
-	"os"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
-	"github.com/google/renameio/v2"
+	"vernier/internal/agentcli/delivery"
 )
 
 var (
-	validConsumer       = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
-	errInboxOldRevision = errors.New("ревизия проекта старше позиции чтения, проверьте экземпляр CTX и потребителя")
+	validConsumer = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$`)
 )
 
 type subscription struct {
@@ -37,7 +32,9 @@ func (c client) projectID(s state) string {
 	return "demo:" + c.origin
 }
 
-func (c client) scope(s state, consumer string) string { return inboxScope(c.projectID(s), consumer) }
+func (c client) scope(s state, consumer string) string {
+	return delivery.InboxScope(c.projectID(s), consumer)
+}
 
 func (c client) resolveSubscription(s state, sub subscription) (string, *task, error) {
 	if sub.project != "" && s.Project != sub.project {
@@ -45,7 +42,7 @@ func (c client) resolveSubscription(s state, sub subscription) (string, *task, e
 	}
 	project := c.projectID(s)
 	if !sub.scoped() {
-		return inboxScope(project, sub.consumer), nil, nil
+		return delivery.InboxScope(project, sub.consumer), nil, nil
 	}
 	t, err := s.lookup(sub.task)
 	if err != nil {
@@ -54,7 +51,7 @@ func (c client) resolveSubscription(s state, sub subscription) (string, *task, e
 	if t.Repo != "" && s.Project != "" && t.Repo != s.Project {
 		return "", nil, errors.New("задача относится к другому проекту CTX")
 	}
-	return watchScope(project, sub.consumer, t.ID, t.key(), sub.run), &t, nil
+	return delivery.WatchScope(project, sub.consumer, t.ID, t.key(), sub.run), &t, nil
 }
 
 func (t task) runState(id int64) (string, *binding) {
@@ -94,7 +91,7 @@ func (c client) acknowledge(s state, consumer, cursor string) (object, error) {
 }
 
 func (c client) acknowledgeFor(s state, sub subscription, cursor string) (object, error) {
-	if strings.HasPrefix(cursor, pageTokenPrefix) {
+	if strings.HasPrefix(cursor, delivery.PageTokenPrefix) {
 		return nil, errors.New("ack требует курсор подтверждения с последней страницы, а не токен продолжения")
 	}
 	scope, target, err := c.resolveSubscription(s, sub)
@@ -108,30 +105,7 @@ func (c client) acknowledgeFor(s state, sub subscription, cursor string) (object
 	if sub.run > 0 {
 		out["run"] = sub.run
 	}
-	var acked bool
-	err = updatePosition(scope, func(p *position) (bool, error) {
-		if cursor == p.Acked.Cursor {
-			out["rev"] = p.Acked.Rev
-			return false, nil
-		}
-		if cursor != p.Pending.Cursor {
-			return false, errors.New("неизвестный или заменённый курсор, перечитайте inbox")
-		}
-		// Commit exactly the snapshot delivered, never the state at ack time.
-		p.Acked, p.Pending, p.Page = p.Pending, checkpoint{}, nil
-		out["rev"], acked = p.Acked.Rev, true
-		return true, nil
-	})
-	if err == nil && acked {
-		err = updatePosition(scope, func(p *position) (bool, error) {
-			log, exists, loadErr := loadEventLog(scope)
-			if loadErr != nil || !exists || !reconcileEventLog(p, &log) {
-				return false, loadErr
-			}
-			return false, saveEventLog(scope, log)
-		})
-	}
-	return out, err
+	return delivery.Acknowledge(scope, cursor, out)
 }
 
 func (c client) inbox(s state, consumer string) (object, bool, error) {
@@ -144,7 +118,7 @@ func (c client) inboxFor(s state, sub subscription, scope string, target *task) 
 		status, u := target.runState(sub.run)
 		if status != "active" {
 			if sub.pageToken != "" {
-				return nil, false, errInboxPage
+				return nil, false, delivery.ErrInboxPage
 			}
 			// An inactive, finished or superseded run never receives continuation changes.
 			out := object{
@@ -155,7 +129,7 @@ func (c client) inboxFor(s state, sub subscription, scope string, target *task) 
 			if sub.summary {
 				delete(out, "changes")
 				out["kind"], out["unread"], out["pending"] = "inbox_summary", 0, 0
-				out["counts"], out["decisions"], out["decisions_omitted"] = map[string]int{}, []inboxDecision{}, 0
+				out["counts"], out["decisions"], out["decisions_omitted"] = map[string]int{}, []delivery.InboxDecision{}, 0
 			} else if sub.pageSize > 0 {
 				delete(out, "cursor")
 				out["kind"], out["total"] = "inbox_page", 0
@@ -169,12 +143,12 @@ func (c client) inboxFor(s state, sub subscription, scope string, target *task) 
 		items = c.taskNotices(s, *target)
 	}
 	if sub.summary {
-		return summarizeInboxWithLog(scope, s.Data.Rev, items, c.inboxEnvelope(s, sub, target, activeRun))
+		return delivery.SummarizeInboxWithLog(scope, s.Data.Rev, items, c.inboxEnvelope(s, sub, target, activeRun))
 	}
 	if sub.pageSize > 0 || sub.pageToken != "" {
-		return readInboxPageWithLog(scope, s.Data.Rev, items, sub, c.inboxEnvelope(s, sub, target, activeRun))
+		return delivery.ReadInboxPageWithLog(scope, s.Data.Rev, items, delivery.PageRequest{Token: sub.pageToken, Size: sub.pageSize}, c.inboxEnvelope(s, sub, target, activeRun))
 	}
-	changes, cursor, err := deliverInboxEvents(scope, s.Data.Rev, items)
+	changes, cursor, err := delivery.DeliverInboxEvents(scope, s.Data.Rev, items)
 	if err != nil {
 		return nil, false, err
 	}
@@ -183,212 +157,6 @@ func (c client) inboxFor(s state, sub subscription, scope string, target *task) 
 		out = c.inboxEnvelope(s, sub, target, activeRun)
 	}
 	out["changes"], out["consumer"], out["cursor"] = changes, sub.consumer, cursor
-	return out, len(changes) > 0, nil
-}
-
-type inboxEvent struct {
-	Seq, Rev             int64
-	Key, Hash, DecidedAt string
-	Item                 object
-}
-
-type inboxEventLog struct {
-	NextSeq, AckedSeq, LastRev, PendingSeq int64
-	PendingCursor                          string
-	Events                                 []inboxEvent
-	Page                                   *inboxPage
-}
-
-func loadEventLog(scope string) (inboxEventLog, bool, error) {
-	path, err := positionPath(scope)
-	if err != nil {
-		return inboxEventLog{}, false, err
-	}
-	data, err := os.ReadFile(strings.TrimSuffix(path, ".json") + ".events")
-	if errors.Is(err, os.ErrNotExist) {
-		return inboxEventLog{NextSeq: 1}, false, nil
-	}
-	var log inboxEventLog
-	if err != nil {
-		return log, false, err
-	}
-	if json.Unmarshal(data, &log) != nil {
-		return log, false, errors.New("повреждён журнал событий vrn-agent")
-	}
-	log.NextSeq = max(log.NextSeq, 1)
-	for i := range log.Events {
-		for _, f := range []string{"plan", "request", "letter", "parent"} {
-			if v, ok := log.Events[i].Item[f].(float64); ok {
-				log.Events[i].Item[f] = int64(v)
-			}
-		}
-		log.NextSeq = max(log.NextSeq, log.Events[i].Seq+1)
-	}
-	return log, true, nil
-}
-
-func saveEventLog(scope string, log inboxEventLog) error {
-	path, err := positionPath(scope)
-	if err != nil {
-		return err
-	}
-	evPath := strings.TrimSuffix(path, ".json") + ".events"
-	if len(log.Events) == 0 && log.PendingCursor == "" && log.Page == nil {
-		if err = os.Remove(evPath); errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		return err
-	}
-	data, err := json.Marshal(log)
-	if err != nil {
-		return err
-	}
-	return renameio.WriteFile(evPath, append(data, '\n'), 0o600)
-}
-
-func reconcileEventLog(p *position, log *inboxEventLog) bool {
-	switch {
-	case log.AckedSeq > 0 && p.Acked.Rev == 0 && p.Pending.Rev == 0 && p.Page == nil:
-		*log = inboxEventLog{NextSeq: 1}
-		return true
-	case p.Acked.Cursor != "" && log.PendingCursor == p.Acked.Cursor && log.PendingSeq > 0:
-		cut := log.PendingSeq
-		log.Events = slices.DeleteFunc(log.Events, func(ev inboxEvent) bool { return ev.Seq <= cut })
-		log.AckedSeq, log.PendingCursor, log.PendingSeq, log.Page = max(log.AckedSeq, cut), "", 0, nil
-		return true
-	case p.Acked.Rev > 0 && log.PendingCursor == "" && len(log.Events) > 0:
-		n := len(log.Events)
-		log.Events = slices.DeleteFunc(log.Events, func(ev inboxEvent) bool { return ev.Rev <= p.Acked.Rev })
-		if len(log.Events) != n {
-			log.Page = nil
-			return true
-		}
-	}
-	return false
-}
-
-func openEventLog(scope string, p *position, rev int64) (inboxEventLog, bool, bool, error) {
-	log, exists, err := loadEventLog(scope)
-	if err != nil {
-		return log, false, false, err
-	}
-	dirty := reconcileEventLog(p, &log)
-	if rev < max(p.latestRevision(), log.LastRev) {
-		return log, exists, dirty, errInboxOldRevision
-	}
-	return log, exists, dirty, nil
-}
-
-func appendNewEvents(log *inboxEventLog, acked map[string]string, rev int64, items []notice) bool {
-	base := make(map[string]string, len(acked)+len(log.Events))
-	maps.Copy(base, acked)
-	for _, ev := range log.Events {
-		base[ev.Key] = ev.Hash
-	}
-	var added bool
-	for _, n := range items {
-		if prev, ok := base[n.key]; ok && prev == n.hash {
-			continue
-		}
-		log.Events = append(log.Events, inboxEvent{
-			Seq: log.NextSeq, Rev: rev, Key: n.key, Hash: n.hash, DecidedAt: n.decidedAt, Item: maps.Clone(n.item),
-		})
-		log.NextSeq++
-		base[n.key], added = n.hash, true
-	}
-	if added {
-		log.LastRev = max(log.LastRev, rev)
-	}
-	return added
-}
-
-func makeEventCheckpoint(scope string, current checkpoint, events []inboxEvent) checkpoint {
-	refs := make([][4]any, len(events))
-	for i, ev := range events {
-		refs[i] = [4]any{ev.Seq, ev.Rev, ev.Key, ev.Hash}
-	}
-	cp := checkpoint{Rev: current.Rev, Items: maps.Clone(current.Items)}
-	cp.Cursor = fingerprint([]any{scope, cp.Rev, cp.Items, refs})
-	return cp
-}
-
-func deliverInboxEvents(scope string, rev int64, items []notice) ([]object, string, error) {
-	events, cursor, err := materializePendingEvents(scope, rev, items)
-	if err != nil {
-		return nil, "", err
-	}
-	changes := make([]object, len(events))
-	for i, ev := range events {
-		changes[i] = ev.Item
-	}
-	return changes, cursor, nil
-}
-
-func readInboxPageWithLog(scope string, rev int64, items []notice, sub subscription, out object) (object, bool, error) {
-	var useLegacy bool
-	current, changes := makeInboxCheckpoint(scope, rev, items), []object{}
-	err := updatePosition(scope, func(p *position) (bool, error) {
-		log, _, dirty, err := openEventLog(scope, p, current.Rev)
-		if err != nil {
-			return false, err
-		}
-		if log.Page == nil && (len(log.Events) == 0 || (sub.pageToken != "" && p.Page != nil)) {
-			useLegacy = true
-			return false, nil
-		}
-		if sub.pageToken == "" {
-			dirty = appendNewEvents(&log, p.Acked.Items, current.Rev, items) || dirty
-		}
-		keys, byKey := make([]string, len(log.Events)), make(map[string]object, len(log.Events))
-		for i, ev := range log.Events {
-			k := strconv.FormatInt(ev.Seq, 10)
-			keys[i], byKey[k] = k, ev.Item
-		}
-		pg, offset := log.Page, 0
-		if sub.pageToken == "" {
-			if pg == nil || pg.Size != sub.pageSize || pg.Snapshot.Rev < p.Pending.Rev || !slices.Equal(pg.Keys, keys) {
-				pg = &inboxPage{Snapshot: makeEventCheckpoint(scope, current, log.Events), Keys: keys, Size: sub.pageSize}
-				log.Page, dirty = pg, true
-			}
-		} else if pg == nil || pg.Snapshot.Rev < p.Pending.Rev {
-			return false, errInboxPage
-		} else if offset, err = pg.offset(scope, sub.pageToken); err != nil {
-			return false, err
-		}
-		for _, k := range pg.Keys {
-			if _, ok := byKey[k]; !ok {
-				return false, errInboxPage
-			}
-		}
-		out["kind"], out["rev"], out["total"] = "inbox_page", pg.Snapshot.Rev, len(pg.Keys)
-		end, posChanged := min(offset+pg.Size, len(pg.Keys)), p.Page != nil
-		p.Page = nil
-		for _, k := range pg.Keys[offset:end] {
-			changes = append(changes, maps.Clone(byKey[k]))
-		}
-		if end < len(pg.Keys) {
-			out["next_page"] = pg.token(scope, end)
-			if dirty {
-				err = saveEventLog(scope, log)
-			}
-			return posChanged, err
-		}
-		lastSeq, _ := strconv.ParseInt(pg.Keys[len(pg.Keys)-1], 10, 64)
-		out["cursor"], log.PendingCursor, log.PendingSeq = pg.Snapshot.Cursor, pg.Snapshot.Cursor, lastSeq
-		if err = saveEventLog(scope, log); err != nil {
-			return false, err
-		}
-		changed := posChanged || p.Pending.Cursor != pg.Snapshot.Cursor
-		p.Pending = pg.Snapshot
-		return changed, nil
-	})
-	if err != nil {
-		return nil, false, err
-	}
-	if useLegacy {
-		return readInboxPage(scope, rev, items, sub, out)
-	}
-	out["changes"] = changes
 	return out, len(changes) > 0, nil
 }
 
@@ -431,7 +199,7 @@ func parseDeliveryFlags(cmd string, args []string) (subscription, string, time.D
 	if (seen["project"] && (strings.TrimSpace(sub.project) == "" || strings.TrimSpace(sub.project) != sub.project || strings.ContainsAny(sub.project, "\r\n\x00"))) ||
 		(seen["task"] && !taskKey.MatchString(sub.task)) ||
 		(seen["run"] && (sub.run < 1 || sub.task == "")) ||
-		(seen["page-size"] && (sub.pageSize < 1 || sub.pageSize > inboxPageLimit || seen["page"] || sub.summary)) ||
+		(seen["page-size"] && (sub.pageSize < 1 || sub.pageSize > delivery.InboxPageLimit || seen["page"] || sub.summary)) ||
 		(seen["page"] && (sub.pageToken == "" || sub.summary)) {
 		return subscription{}, "", 0, errors.New(usage)
 	}

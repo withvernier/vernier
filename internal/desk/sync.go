@@ -12,17 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/core/action"
 	"vernier/internal/desk/dbgen"
 )
 
 // SyncRequest describes one diverged/conflicting integration card for request_sync.
-type SyncRequest struct {
-	Source    string   `json:"source"`
-	Target    string   `json:"target"`
-	SHA       string   `json:"sha,omitempty"`
-	Conflicts []string `json:"conflicts,omitempty"`
-	Tasks     []string `json:"tasks,omitempty"`
-}
+type SyncRequest = action.SyncRequest
 
 var (
 	syncTaskCodePattern = regexp.MustCompile(`^VRN-([1-9][0-9]*)$`)

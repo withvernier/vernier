@@ -21,8 +21,11 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/core/planning"
+	"vernier/internal/desk/core/revision"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/routes"
 )
 
 //go:embed ui
@@ -114,26 +117,12 @@ var uiVersion = func() string {
 	return hex.EncodeToString(h.Sum(nil)[:12])
 }()
 
-func isPerTaskAction(c Command) bool {
-	if !uuidPattern.MatchString(strings.TrimSpace(c.Task)) {
-		return false
-	}
-	switch c.Action {
-	case "start", "submit", "stop", "plan", "ask", "critical",
-		"consult", "handoff_offer", "handoff_accept", "handoff_decline", "handoff_cancel",
-		"receive", "record_input_check", "sync_input_checks", "taint_run", "endorse_run":
-		return true
-	default:
-		return false
-	}
-}
-
 func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
 	seen := make(map[string]struct{})
 	var ids []string
 	add := func(id string) {
 		id = strings.TrimSpace(id)
-		if !uuidPattern.MatchString(id) {
+		if !deskkit.IsUUID(id) {
 			return
 		}
 		if _, dup := seen[id]; dup {
@@ -145,12 +134,12 @@ func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
 	q := dbgen.New(a.db)
 	addRef := func(ref string) {
 		ref = strings.TrimSpace(ref)
-		if uuidPattern.MatchString(ref) {
+		if deskkit.IsUUID(ref) {
 			add(ref)
 			return
 		}
 		upper := strings.ToUpper(ref)
-		if depTaskPattern.MatchString(upper) {
+		if planning.IsTask(upper) {
 			if num, err := strconv.Atoi(strings.TrimPrefix(upper, "VRN-")); err == nil && num > 0 {
 				n32 := int32(num)
 				if id, err := q.SubmitGetTaskIDByNumber(ctx, &n32); err == nil {
@@ -160,7 +149,7 @@ func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
 		}
 	}
 
-	if task := strings.TrimSpace(c.Task); uuidPattern.MatchString(task) {
+	if task := strings.TrimSpace(c.Task); deskkit.IsUUID(task) {
 		add(task)
 	}
 	switch c.Action {
@@ -236,100 +225,23 @@ func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
 	return ids
 }
 
-func (a *App) acquireChangeLocks(ctx context.Context, q *dbgen.Queries, c Command, perTask bool, preLockTasks []string, pf *actionPreflight) ([]string, error) {
-	if perTask {
-		if c.Action == "start" {
-			repo := a.project
-			if repo == "" && pf != nil {
-				repo = pf.repo
-			}
-			if repo != "" {
-				if err := q.LockRepoAdvisory(ctx, repo); err != nil {
-					return nil, err
-				}
-			}
-		}
-		itemRev, err := q.LockItemRevForUpdate(ctx, c.Task)
-		if err != nil {
-			return nil, err
-		}
-		globalRev, err := q.GetDeskRev(ctx)
-		if err != nil {
-			return nil, err
-		}
-		if err := checkActionRevFloor(ctx, q, c, itemRev.UpdatedRev, globalRev); err != nil {
-			return nil, err
-		}
-		return []string{c.Task}, nil
+func (a *App) preflightActionWithRevFloor(ctx context.Context, c Command) (*actionPreflight, error) {
+	pf, err := a.preflightAction(ctx, c)
+	if err == nil || !errors.Is(err, stale) || c.Rev < 1 {
+		return pf, err
 	}
-	var lockedItemRev int64
-	lockedTasks := make([]string, 0, len(preLockTasks))
-	for _, taskID := range preLockTasks {
-		if item, err := q.LockItemRevForUpdate(ctx, taskID); err == nil {
-			lockedItemRev = item.UpdatedRev
-			lockedTasks = append(lockedTasks, taskID)
-		} else if !errors.Is(err, pgx.ErrNoRows) {
-			return nil, err
-		}
-	}
-	rev, err := q.LockDeskRevForUpdate(ctx)
-	if err != nil {
+	q := dbgen.New(a.db)
+	if err := revision.CheckSnapshot(ctx, q, c); err != nil {
 		return nil, err
 	}
-	if err := checkGlobalActionRev(c, lockedTasks, rev); err != nil {
-		if err := checkSingleReviewRev(ctx, q, c, lockedTasks, lockedItemRev, rev); err != nil {
-			return nil, err
-		}
+	switch c.Action {
+	case "start":
+		return a.preflightStart(ctx, q, c)
+	case "submit":
+		return a.preflightSubmit(ctx, q, c)
+	default:
+		return nil, nil
 	}
-	return lockedTasks, nil
-}
-
-func bumpChangedItemRevInTx(ctx context.Context, q *dbgen.Queries, action string, perTask bool, lockedTasks []string, resultTask string, changedTasks []string, nextRev int64) error {
-	lockedSet := make(map[string]bool, len(lockedTasks))
-	for _, taskID := range lockedTasks {
-		if uuidPattern.MatchString(taskID) {
-			lockedSet[taskID] = true
-		}
-	}
-	seen := make(map[string]bool, len(lockedTasks)+len(changedTasks)+1)
-	toBump := make([]string, 0, len(lockedTasks)+len(changedTasks)+1)
-	add := func(taskID string) error {
-		taskID = strings.TrimSpace(taskID)
-		if !uuidPattern.MatchString(taskID) || seen[taskID] {
-			return nil
-		}
-		if !lockedSet[taskID] && action != "create" && action != "take" {
-			return stale
-		}
-		seen[taskID] = true
-		toBump = append(toBump, taskID)
-		return nil
-	}
-	if perTask || action == "request_sync" {
-		for _, taskID := range lockedTasks {
-			if err := add(taskID); err != nil {
-				return err
-			}
-		}
-	}
-	for _, taskID := range changedTasks {
-		if err := add(taskID); err != nil {
-			return err
-		}
-	}
-	if err := add(resultTask); err != nil {
-		return err
-	}
-	slices.Sort(toBump)
-	for _, taskID := range toBump {
-		if _, err := q.BumpItemRev(ctx, dbgen.BumpItemRevParams{
-			TaskID:    taskID,
-			GlobalRev: nextRev,
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
@@ -342,7 +254,7 @@ func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
 		}
 		defer unlock()
 	}
-	perTask := isPerTaskAction(c)
+	perTask := revision.PerTask(c)
 	var preflight *actionPreflight
 	if perTask && (c.Action == "start" || c.Action == "submit") {
 		var err error
@@ -360,8 +272,11 @@ func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
 	var event *NotifyEvent
 	var nextRev int64
 	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
-		q := dbgen.New(tx)
-		lockedTasks, err := a.acquireChangeLocks(ctx, q, c, perTask, preLockTasks, preflight)
+		repo := a.project
+		if repo == "" && preflight != nil {
+			repo = preflight.repo
+		}
+		locked, err := revision.Acquire(ctx, tx, c, preLockTasks, repo)
 		if err != nil {
 			return err
 		}
@@ -370,18 +285,8 @@ func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
 		if err != nil {
 			return err
 		}
-		nextRev, err = q.BumpDeskRev(ctx)
+		nextRev, err = locked.Advance(ctx, result.Task, changedTasks)
 		if err != nil {
-			return err
-		}
-		if perTask && (c.Action == "start" || c.Action == "submit") && c.Part != "" {
-			if err := q.RecordPartRevision(ctx, dbgen.RecordPartRevisionParams{
-				TaskID: c.Task, Part: c.Part, NextRev: nextRev,
-			}); err != nil {
-				return err
-			}
-		}
-		if err := bumpChangedItemRevInTx(ctx, q, c.Action, perTask, lockedTasks, result.Task, changedTasks, nextRev); err != nil {
 			return err
 		}
 		if a.notifier != nil {
@@ -412,24 +317,16 @@ func (a *App) Handler(host string) http.Handler {
 	r.Use(a.securityMiddleware(host))
 	r.Use(a.longRunningWriteDeadlineMiddleware)
 	featureMux := http.NewServeMux()
-	r.Use(featureMuxDispatchMiddleware(featureMux))
+	r.Use(routes.DispatchMiddleware(featureMux))
 
 	// Register all typed JSON endpoints and /api/openapi.json via Huma v2 on Chi.
 	api := a.registerAPI(r, host)
-	a.registerHookAPI(api)
-	a.registerPairAPI(api)
-	a.registerWaveAPI(api)
-	a.registerOOBAPI(api)
-	a.registerRunnerAPI(api, host)
-	a.registerCoordinatorJournalAPI(api)
-	a.registerProjectBranchAPI(api)
-	a.registerPRAPI(api)
-	a.registerMergeChecksAPI(api)
+	a.registerProjectRoutes(api, host)
 	applyRegisteredFeatureRoutes(api, featureMux, a)
 
 	// Non-JSON routes remain directly on Chi without Huma JSON wrapping.
-	r.Get("/metrics", a.handlePrometheusMetrics)
-	r.Get("/files/{id}/{name}", a.pdf)
+	r.Get("/metrics", a.metrics().HandlePrometheus)
+	r.Get("/files/{id}/{name}", a.reviewArtifacts().PDF)
 	r.Get("/api/events", a.handleEvents)
 	r.Get("/api/coordinator/chief/stream", a.handleCoordinatorChiefStream)
 	r.Post("/api/rag/models/pull", a.handleRAGPullModel)

@@ -43,7 +43,7 @@ func TestVerifiedProjectMerge(t *testing.T) {
 	if err != nil || !report.Passed || report.TreeSHA != treeSHA {
 		t.Fatalf("evaluate feature tree %s: %+v, %v", treeSHA, report, err)
 	}
-	recordPassedCheckOutcome(t, f, run, id, repo, start.Branch, sha, treeSHA, "sha256:"+report.EvidenceSHA256)
+	f.recordPassedCheckOutcome(t, run, id, repo, start.Branch, sha, treeSHA, "sha256:"+report.EvidenceSHA256)
 	var evidence []openspec.ScenarioEvidence
 	for _, name := range names {
 		evidence = append(evidence, openspec.ScenarioEvidence{Scenario: name, Status: "passed", Test: check, SHA: sha, TreeSHA: treeSHA, Report: eval.FormatEvalScenarioReport(report)})
@@ -106,7 +106,7 @@ func TestVerifiedMergePolicy(t *testing.T) {
 		return integrationSuite(t.Context(), repo, plan, []byte(snapshot))
 	}
 	first, err := suite(policy, data)
-	if err != nil || len(first.commands) != 3 || !slices.Equal(first.commands[1:], []string{"project", "extra"}) {
+	if err != nil || len(first.Commands) != 3 || !slices.Equal(first.Commands[1:], []string{"project", "extra"}) {
 		t.Fatal(first, err)
 	}
 	for _, bad := range []string{
@@ -130,7 +130,7 @@ func TestVerifiedMergePolicy(t *testing.T) {
 		}
 	}
 	changed, err := suite(policy, strings.ReplaceAll(data, "42", "43"))
-	if err != nil || changed.id == first.id {
+	if err != nil || changed.ID == first.ID {
 		t.Fatal("reused proof for a different request", err)
 	}
 }
@@ -165,7 +165,7 @@ func TestVerifiedMergeInputs(t *testing.T) {
 		}
 	}
 	next, err := suite(strings.Replace(data, `"id":17`, `"id":18`, 1))
-	if err != nil || next.id == first.id {
+	if err != nil || next.ID == first.ID {
 		t.Fatal("reused proof after input change", err)
 	}
 }

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/openspec"
 )
 
@@ -84,7 +85,7 @@ func TestAutonomyGateFilterAndSampling(t *testing.T) {
 	greenA2 := func(taskID string) AutonomyGateInput {
 		return AutonomyGateInput{
 			Stage: "A2", ItemKind: "submit", TaskID: taskID, PlanVersion: 1,
-			Risk: RiskLow, Paths: []string{"docs/guide.md"}, DiffLOC: 40,
+			Risk: reviewpolicy.RiskLow, Paths: []string{"docs/guide.md"}, DiffLOC: 40,
 			EvaluatorPassed: boolPtr(true), TreeSHAMatched: boolPtr(true),
 			TestGuardPassed: boolPtr(true), ReflexionPassed: boolPtr(true), ErosionPassed: boolPtr(true),
 		}
@@ -105,7 +106,7 @@ func TestAutonomyGateFilterAndSampling(t *testing.T) {
 		t.Fatalf("a2/semi_auto must allow green low A2 submit: %+v", dec)
 	}
 	medA2 := greenA2("task-1")
-	medA2.Risk = RiskMedium
+	medA2.Risk = reviewpolicy.RiskMedium
 	if dec := EvaluateAutonomyGate(semiCfg, medA2); !dec.Allowed {
 		t.Fatalf("a2/semi_auto must allow green medium A2 submit: %+v", dec)
 	}
@@ -142,7 +143,7 @@ func TestAutonomyGateFilterAndSampling(t *testing.T) {
 		{"critical kind", func(in *AutonomyGateInput) { in.ItemKind = "critical" }},
 		{"open A1 blocker", func(in *AutonomyGateInput) { in.HasOpenA1 = true }},
 		{"open legacy L1 blocker", func(in *AutonomyGateInput) { in.HasOpenL1 = true }},
-		{"high risk", func(in *AutonomyGateInput) { in.Risk = RiskHigh }},
+		{"high risk", func(in *AutonomyGateInput) { in.Risk = reviewpolicy.RiskHigh }},
 		{"tainted", func(in *AutonomyGateInput) { in.Tainted = true }},
 		{"untrusted source", func(in *AutonomyGateInput) { in.SourceUntrusted = true }},
 		{"preflight warnings", func(in *AutonomyGateInput) { in.PreflightWarnings = 1 }},
@@ -157,7 +158,9 @@ func TestAutonomyGateFilterAndSampling(t *testing.T) {
 		{"erosion missing", func(in *AutonomyGateInput) { in.ErosionPassed = nil }},
 		{"erosion failed", func(in *AutonomyGateInput) { in.ErosionPassed = boolPtr(false) }},
 		{"A4 merge_checks failed", func(in *AutonomyGateInput) { in.Stage, in.MergeChecksPassed = "A4", boolPtr(false) }},
-		{"A4 dirtyPaths", func(in *AutonomyGateInput) { in.Stage, in.MergeChecksPassed, in.DirtyPaths = "A4", boolPtr(true), []string{"README.md"} }},
+		{"A4 dirtyPaths", func(in *AutonomyGateInput) {
+			in.Stage, in.MergeChecksPassed, in.DirtyPaths = "A4", boolPtr(true), []string{"README.md"}
+		}},
 	}
 	for _, tc := range failCases {
 		in := greenA2("task-1")

@@ -15,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 	"vernier/internal/security"
@@ -25,11 +27,7 @@ const oobMailAccount = "git-oob"
 
 var errOOBNotFound = errors.New("Коммит вне процесса не найден.")
 
-type oobTaskOverlap struct {
-	TaskKey          string   `json:"task_key"`
-	TaskID           string   `json:"task_id"`
-	OverlappingPaths []string `json:"overlapping_paths"`
-}
+type oobTaskOverlap = deskkit.OOBTaskOverlap
 
 type oobStaleClaim struct {
 	ClaimID          string   `json:"claim_id"`
@@ -61,11 +59,21 @@ type oobImpact struct {
 	Absences      []openspec.ReflexionEdge
 }
 
-type activeTaskScope struct {
-	TaskID, TaskKey string
-	BaseSHA         string
-	CreatedAt       *time.Time
-	Paths           []string
+type activeTaskScope = merge.ActiveTaskScope
+type oobCommitRef = merge.OOBCommitRef
+
+func (a *App) resolveOOBRepo(repoKey string) (gitcheck.Repository, bool) {
+	if repoKey != "" {
+		if repo, ok := a.repos[repoKey]; ok {
+			return repo, true
+		}
+	}
+	if a.project != "" {
+		if repo, ok := a.repos[a.project]; ok {
+			return repo, true
+		}
+	}
+	return gitcheck.Repository{}, false
 }
 
 type preparedOOBCommit struct {
@@ -81,11 +89,11 @@ type preparedOOBCommit struct {
 }
 
 func (a *App) loadActiveTaskScopes(ctx context.Context, repoKey string) ([]activeTaskScope, error) {
-	return loadActiveTaskScopesWithBase(ctx, a.db, repoKey)
+	return merge.LoadActiveTaskScopesWithBase(ctx, a.db, repoKey)
 }
 
 func computeOOBTaskOverlaps(scopes []activeTaskScope, commitFiles []string) []oobTaskOverlap {
-	return mergeOOBTaskOverlaps(scopes, commitFiles)
+	return merge.MergeOOBTaskOverlaps(scopes, commitFiles)
 }
 
 func classifyOOBImpact(k knowledge.KnowledgeResponse, hasKnowledge bool, files []string) oobImpact {
@@ -152,7 +160,7 @@ func (a *App) prepareOOBCommit(ctx context.Context, repo gitcheck.Repository, c 
 		committedAt = &ts
 	}
 	impact := classifyOOBImpact(k, hasKnowledge, c.Files)
-	eligibleScopes := filterActiveTaskScopesForOOB(ctx, repo, oobCommitRef{SHA: c.SHA, CommittedAt: committedAt}, scopes)
+	eligibleScopes := merge.FilterActiveTaskScopesForOOB(ctx, repo, oobCommitRef{SHA: c.SHA, CommittedAt: committedAt}, scopes)
 	overlaps := computeOOBTaskOverlaps(eligibleScopes, c.Files)
 	suggestedTaskID := a.resolveOOBSuggestedTask(ctx, c.Subject, overlaps)
 	author, _ := security.StripIngressUnicode(strings.TrimSpace(c.Author))
@@ -404,7 +412,7 @@ func (a *App) checkOOBDrift(ctx context.Context, p Principal, idOrSHA string) (o
 		return oobDriftCheckResponse{}, err
 	}
 	repo, _ := a.resolveOOBRepo(repoKey)
-	eligibleScopes := filterActiveTaskScopesForOOB(ctx, repo, oobCommitRef{SHA: commitSHA}, scopes)
+	eligibleScopes := merge.FilterActiveTaskScopesForOOB(ctx, repo, oobCommitRef{SHA: commitSHA}, scopes)
 	overlaps := computeOOBTaskOverlaps(eligibleScopes, files)
 	staleClaims, err := a.findStaleClaimsForFiles(ctx, p, files)
 	if err != nil {

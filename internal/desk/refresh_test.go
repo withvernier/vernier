@@ -12,7 +12,7 @@ import (
 	"vernier/internal/openspec"
 )
 
-func submitKnowledge(t *testing.T, f *mergeFixture, name string) string {
+func submitKnowledge(t *testing.T, f *projectFixture, name string) string {
 	t.Helper()
 	repo := f.app.repos[f.app.project]
 	id := f.post(t, Command{Action: "create", Repo: repo.Key, Title: name}, 200)
@@ -57,7 +57,7 @@ func submitKnowledge(t *testing.T, f *mergeFixture, name string) string {
 }
 
 func TestRefreshKnowledge(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	ctx := t.Context()
 	refresh := func() {
 		t.Helper()
@@ -139,7 +139,7 @@ func TestRefreshKnowledge(t *testing.T) {
 }
 
 func TestRefreshAlreadyPromoted(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	ctx := t.Context()
 	submitKnowledge(t, f, "export-csv")
 	repo := f.app.repos[f.app.project]
@@ -194,7 +194,7 @@ func TestRefreshAlreadyPromoted(t *testing.T) {
 }
 
 func TestRefreshDeduplicatesPendingProposalAndOpenTask(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	ctx := t.Context()
 
 	mergeAndRefresh := func(sha string) {
@@ -287,7 +287,7 @@ func TestRefreshDeduplicatesPendingProposalAndOpenTask(t *testing.T) {
 }
 
 func assertDismissalAllowsFreshRefreshProposal(ctx context.Context, t *testing.T) {
-	f2 := newMergeFixture(t)
+	f2 := newProjectFixture(t)
 	s1 := submitKnowledge(t, f2, "after-dismiss-1")
 	f2.git("update-ref", "refs/heads/main", s1)
 	if err := f2.app.observeGit(ctx); err != nil {
@@ -323,7 +323,7 @@ func assertDismissalAllowsFreshRefreshProposal(ctx context.Context, t *testing.T
 }
 
 func TestRefreshSkipsClosedKnowledgeTasks(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	ctx := t.Context()
 	merge := func(name string) {
 		t.Helper()
@@ -388,7 +388,7 @@ func TestRefreshSkipsClosedKnowledgeTasks(t *testing.T) {
 }
 
 func TestRefreshThreadScope(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	ctx := t.Context()
 	tx, err := f.app.db.Begin(ctx)
 	if err != nil {
@@ -436,7 +436,7 @@ func TestRefreshThreadScope(t *testing.T) {
 
 func TestRefreshArchiveLifecycleBranches(t *testing.T) {
 	t.Run("promoted_but_unarchived_creates_ready_to_archive_letter", func(t *testing.T) {
-		f := newMergeFixture(t)
+		f := newProjectFixture(t)
 		ctx := t.Context()
 		submitKnowledge(t, f, "export-csv")
 		repo := f.app.repos[f.app.project]
@@ -481,7 +481,7 @@ func TestRefreshArchiveLifecycleBranches(t *testing.T) {
 	})
 
 	t.Run("unarchived_with_gaps_includes_promote_and_archive_steps", func(t *testing.T) {
-		f := newMergeFixture(t)
+		f := newProjectFixture(t)
 		ctx := t.Context()
 		sha := submitKnowledge(t, f, "export-json")
 		f.git("update-ref", "refs/heads/main", sha)
@@ -513,7 +513,7 @@ func TestRefreshArchiveLifecycleBranches(t *testing.T) {
 	})
 
 	t.Run("promoted_and_archived_creates_no_letter", func(t *testing.T) {
-		f := newMergeFixture(t)
+		f := newProjectFixture(t)
 		ctx := t.Context()
 		submitKnowledge(t, f, "export-parquet")
 		repo := f.app.repos[f.app.project]

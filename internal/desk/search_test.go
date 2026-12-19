@@ -305,7 +305,7 @@ func TestVerifyHybridSearchOriginsBoundaries(t *testing.T) {
 	scope := a.defaultFallbackScope()
 	adrPath := "docs/adr/ADR-0004-inbox-recovery.md"
 
-	okOut := a.finalizeSearchResponse(t.Context(), rag.SearchResult{
+	okOut := a.searchService().Finalize(t.Context(), rag.SearchResult{
 		Scope: scope, Backend: rag.BackendLocalHybrid, Mode: rag.ModeLexical, Status: rag.StatusOK,
 		Hits: []rag.Hit{{URI: scope + adrPath, Title: "ADR-0004", Abstract: "Inbox recovery.", Version: head, Score: 0.9}},
 	})
@@ -328,7 +328,7 @@ func TestVerifyHybridSearchOriginsBoundaries(t *testing.T) {
 		{name: "foreign repo", app: foreignApp, hit: rag.Hit{URI: scope + adrPath, Version: head, Score: 0.8}},
 	}
 	for _, tc := range unverifiedCases {
-		got := tc.app.finalizeSearchResponse(t.Context(), rag.SearchResult{
+		got := tc.app.searchService().Finalize(t.Context(), rag.SearchResult{
 			Scope: scope, Backend: rag.BackendLocalHybrid, Mode: rag.ModeLexical, Status: rag.StatusOK,
 			Hits: []rag.Hit{tc.hit},
 		})

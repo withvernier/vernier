@@ -10,6 +10,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/merge"
 )
 
 type mergeWorker struct {
@@ -102,4 +103,25 @@ func (a *App) finishMerge(ctx context.Context, id string, input mergeRequest) {
 		result, err := a.mergeFromMail(ctx, input)
 		return result, result.Merged || ctx.Err() != nil, mapAPIError(err)
 	})
+}
+
+func (a *App) mergeOperationBudget() time.Duration {
+	if a == nil || a.project == "" {
+		return merge.DefaultMergeBudget
+	}
+	repo, ok := a.repos[a.project]
+	if !ok {
+		return merge.DefaultMergeBudget
+	}
+	policy, err := merge.LoadPolicy(repo)
+	// This only estimates a deadline. prepareMerge and prepareBatchMerge still
+	// load and enforce the complete trusted policy, rejecting invalid input.
+	if err != nil {
+		return merge.DefaultMergeBudget
+	}
+	return merge.OperationBudget(policy, derivedCommandTimeout)
+}
+
+func (a *App) mergeContext(parent context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(parent, a.mergeOperationBudget())
 }

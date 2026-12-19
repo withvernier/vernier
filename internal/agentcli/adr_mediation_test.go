@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/agentcli/ops"
 	"vernier/internal/openspec"
 )
 
@@ -103,7 +104,7 @@ func TestSpecValidateADRMediationJSONAndText(t *testing.T) {
 func TestDoctorADRMediationCheck(t *testing.T) {
 	// 1. Unmediated component -> warning status.
 	warnRepo := writeADRFixtureRepo(t, false)
-	warnCheck := checkADRMediation(warnRepo)
+	warnCheck := ops.CheckADRMediation(warnRepo)
 	if ok, _ := warnCheck["ok"].(bool); ok {
 		t.Fatalf("expected adr_mediation ok=false with unmediated component, got %+v", warnCheck)
 	}
@@ -116,7 +117,7 @@ func TestDoctorADRMediationCheck(t *testing.T) {
 
 	// 2. 100% mediated -> clear/ok status.
 	cleanRepo := writeADRFixtureRepo(t, true)
-	cleanCheck := checkADRMediation(cleanRepo)
+	cleanCheck := ops.CheckADRMediation(cleanRepo)
 	if ok, _ := cleanCheck["ok"].(bool); !ok || cleanCheck["status"] != "ok" || cleanCheck["warning"] != false {
 		t.Fatalf("expected clean adr_mediation ok=true, got %+v", cleanCheck)
 	}

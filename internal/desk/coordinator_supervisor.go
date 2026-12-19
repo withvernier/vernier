@@ -2,7 +2,10 @@ package desk
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -10,7 +13,11 @@ import (
 	"time"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
+	deskruntime "vernier/internal/desk/runtime"
+	"vernier/internal/gitcheck"
 )
 
 const (
@@ -71,19 +78,22 @@ type DeskCoordinatorSupervisor struct {
 	breakerWindow                        time.Duration
 	mu                                   sync.Mutex
 	active                               map[int64]*activeDispatch
-	logs                                 *coordinatorLogStore
+	logs                                 *coord.LogStore
 	telemetry                            *supervisorTelemetryRegistry
 	breaker                              *coordinator.FailFastBreaker
 	pausedByBreaker                      atomic.Bool
 }
 
+func coordinatorWorktrees() coord.Worktrees {
+	return coord.Worktrees{GitEnv: runnerGitEnv, ShortSuffix: runnerShortSuffix, Cleanup: cleanupRunnerWorktree}
+}
+
 // NewDeskCoordinatorSupervisor creates a concrete CoordinatorSupervisor backed by App and PostgreSQL.
 func NewDeskCoordinatorSupervisor(app *App, opts ...CoordinatorSupervisorOption) *DeskCoordinatorSupervisor {
-	coord := app.coordinatorEngine()
-	coord.mu.RLock()
-	coordCfg := coord.coordCfg
-	coord.mu.RUnlock()
+	return newDeskCoordinatorSupervisor(app, app.coordinatorEngine().executionConfig(), opts...)
+}
 
+func newDeskCoordinatorSupervisor(app *App, coordCfg coordinator.CoordinatorConfig, opts ...CoordinatorSupervisorOption) *DeskCoordinatorSupervisor {
 	s := &DeskCoordinatorSupervisor{app: app, port: "8791", stopGrace: coordinator.DefaultStopGrace, active: make(map[int64]*activeDispatch)}
 	if app.authRoot != "" {
 		s.logDir = filepath.Join(app.authRoot, "coordinator-logs")
@@ -93,7 +103,7 @@ func NewDeskCoordinatorSupervisor(app *App, opts ...CoordinatorSupervisorOption)
 			opt(s)
 		}
 	}
-	s.logs = newCoordinatorLogStore(s.logDir, coordCfg.LogMaxBytes, func(id int64) { s.publishCoordinatorEvent("coordinator_log", id) })
+	s.logs = coord.NewLogStore(s.logDir, coordCfg.LogMaxBytes, func(id int64) { s.publishCoordinatorEvent("coordinator_log", id) }, func(size int) coord.LogBuffer { return deskruntime.NewLogBuffer(size) })
 	bCfg := coordinator.BreakerConfigFromCoordinator(coordCfg, s.handleBreakerTrip)
 	if s.breakerLimit > 0 {
 		bCfg.Limit = s.breakerLimit
@@ -157,8 +167,8 @@ func (s *DeskCoordinatorSupervisor) StartDispatch(ctx context.Context, d Coordin
 	if err != nil {
 		return err
 	}
-	baseRef := resolveDispatchBaseRef(d, launch.repo.Branch)
-	wtPath, branch, baseSHA, err := createCoordinatorWorktree(ctx, launch.repo, d.TaskKey, d.PartKey, d.ProfileID, baseRef)
+	baseRef := coord.ResolveDispatchBaseRef(d, launch.repo.Branch)
+	wtPath, branch, baseSHA, err := coordinatorWorktrees().Create(ctx, launch.repo, d.TaskKey, d.PartKey, d.ProfileID, baseRef)
 	if err != nil {
 		s.breaker.RecordFailure(err)
 		return err
@@ -170,4 +180,247 @@ func (s *DeskCoordinatorSupervisor) StartDispatch(ctx context.Context, d Coordin
 	return s.registerAndLaunchDispatch(ctx, launch, nil, func(workRunID int64, holder string) (string, error) {
 		return s.buildPrompt(ctx, launch.q, d, launch.spec.taskID, workRunID, holder, wtPath, branch, baseRef)
 	})
+}
+
+// WithSupervisorFastFailWindow overrides the runtime threshold for treating a
+// non-zero CLI exit without commits or working tree edits as a fast failure
+// whose empty coord/* worktree and branch are cleaned up automatically.
+func WithSupervisorFastFailWindow(window time.Duration) CoordinatorSupervisorOption {
+	return func(s *DeskCoordinatorSupervisor) {
+		if window > 0 {
+			s.fastFailWindow = window
+		}
+	}
+}
+
+func (s *DeskCoordinatorSupervisor) fastFailCleanupWindow() time.Duration {
+	if s != nil && s.fastFailWindow > 0 {
+		return s.fastFailWindow
+	}
+	return coord.DefaultFastFailCleanupWindow
+}
+
+// ResumeDispatch continues a failed/stopped/stalled dispatch in its preserved worktree and branch.
+func (s *DeskCoordinatorSupervisor) ResumeDispatch(
+	ctx context.Context, d, prev CoordinatorDispatch, profile coordinator.RunnerProfile, operatorNote string,
+) error {
+	launch, err := s.prepareDispatchLaunch(ctx, d, profile)
+	if err != nil {
+		return err
+	}
+	wtPath, headSHA, gitStatus, err := coordinatorWorktrees().ValidateResume(ctx, launch.repo, d.WorktreePath, d.Branch)
+	if err != nil {
+		return err
+	}
+	baseRef := coord.ResolveDispatchBaseRef(d, launch.repo.Branch)
+	sessionID := strings.TrimSpace(d.ProviderSessionID)
+	if launch.spec.isolation != nil {
+		// Containers have no persistent provider sessions. Resume from the worktree only.
+		sessionID = ""
+	}
+	hasNativeSession := sessionID != "" && coordinator.SupportsNativeResume(profile)
+	launch.spec.wtPath, launch.spec.branch, launch.spec.baseSHA = wtPath, d.Branch, headSHA
+	launch.spec.resumeSessionID, launch.spec.resumed = sessionID, true
+	var resumeMeta *resumeFallbackMeta
+	if sessionID != "" {
+		resumeMeta = &resumeFallbackMeta{
+			dispatch: d, prev: prev, profile: profile, binPath: launch.spec.binPath,
+			operatorNote: operatorNote, resumeSessionID: sessionID,
+		}
+	}
+	return s.registerAndLaunchDispatch(ctx, launch, resumeMeta, func(workRunID int64, holder string) (string, error) {
+		return s.buildResumePrompt(ctx, launch.q, d, prev, launch.spec.taskID, workRunID, holder, wtPath, d.Branch, baseRef, gitStatus, operatorNote, hasNativeSession)
+	})
+}
+
+type preparedDispatchLaunch struct {
+	repo gitcheck.Repository
+	q    *dbgen.Queries
+	spec managedDispatchSpec
+}
+
+func (s *DeskCoordinatorSupervisor) prepareDispatchLaunch(ctx context.Context, d CoordinatorDispatch, profile coordinator.RunnerProfile) (preparedDispatchLaunch, error) {
+	var zero preparedDispatchLaunch
+	if s.app == nil || s.app.db == nil {
+		return zero, errors.New("база данных не инициализирована")
+	}
+	q := dbgen.New(s.app.db)
+	if err := s.checkOrSyncBreaker(ctx, q); err != nil {
+		return zero, err
+	}
+	repo, err := s.resolveDispatchRepo(d.Repo)
+	if err != nil {
+		return zero, err
+	}
+	taskID, err := s.resolveDispatchTaskID(ctx, d)
+	if err != nil {
+		return zero, err
+	}
+	iso, err := coordinator.LoadIsolation(s.app.coordinatorEngine().resolvedConfigDir(), s.app.project, d.ProfileID)
+	if err != nil {
+		return zero, err
+	}
+	binary := profile.Binary
+	if iso != nil {
+		binary = "docker"
+	}
+	binPath, err := s.resolveBinary(binary)
+	if err != nil {
+		s.breaker.RecordFailure(err)
+		return zero, err
+	}
+	return preparedDispatchLaunch{
+		repo: repo, q: q,
+		spec: managedDispatchSpec{isolation: iso, dispatch: d, profile: profile, taskID: taskID, binPath: binPath, repoPath: repo.Path},
+	}, nil
+}
+
+func (s *DeskCoordinatorSupervisor) registerAndLaunchDispatch(
+	ctx context.Context, launch preparedDispatchLaunch, resumeMeta *resumeFallbackMeta,
+	buildPrompt func(workRunID int64, holder string) (string, error),
+) error {
+	spec := launch.spec
+	cleanupWorktree := func() {
+		if !spec.resumed {
+			cleanupRunnerWorktree(spec.repoPath, spec.wtPath, spec.branch)
+		}
+	}
+	holder, err := parseHolder(spec.dispatch.Holder, true)
+	if err != nil {
+		cleanupWorktree()
+		return err
+	}
+	spec.holder = holder
+	spec.workRunID, err = s.startWorkRun(ctx, launch.q, spec.dispatch, spec.taskID, spec.holder, spec.wtPath, spec.branch, spec.baseSHA)
+	if err != nil {
+		cleanupWorktree()
+		if !errors.Is(err, stale) && !coord.IsStartWorkRunPathConflict(err) {
+			s.breaker.RecordFailure(err)
+		}
+		return err
+	}
+	rollback := func() {
+		s.app.stopRunnerWorkRunBestEffort(spec.taskID, spec.workRunID, spec.holder)
+		cleanupWorktree()
+	}
+
+	spec.prompt, err = buildPrompt(spec.workRunID, spec.holder)
+	if err != nil {
+		rollback()
+		return err
+	}
+	logStream, logPath, err := s.logs.Open(spec.dispatch.ID)
+	if err != nil {
+		rollback()
+		return err
+	}
+	spec.logStream = logStream
+	ad, err := s.launchManagedDispatch(spec)
+	if err != nil {
+		logStream.Close()
+		rollback()
+		s.breaker.RecordFailure(err)
+		return err
+	}
+	ad.resumeMeta = resumeMeta
+	if err := s.activateDispatch(ctx, launch.q, ad, logPath); err != nil {
+		rollback()
+		return err
+	}
+	return nil
+}
+
+func (s *DeskCoordinatorSupervisor) resolveDispatchRepo(repoKey string) (gitcheck.Repository, error) {
+	key := strings.TrimSpace(repoKey)
+	if key == "" {
+		key = s.app.project
+	}
+	if key != "" && key == s.app.project {
+		if repo, ok := s.app.activeRepo(); ok {
+			return repo, nil
+		}
+	}
+	repo, ok := s.app.repos[key]
+	if !ok {
+		return gitcheck.Repository{}, fmt.Errorf("репозиторий %q не подключён", key)
+	}
+	return repo, nil
+}
+
+func (s *DeskCoordinatorSupervisor) resolveDispatchTaskID(ctx context.Context, d CoordinatorDispatch) (string, error) {
+	if deskkit.IsUUID(strings.TrimSpace(d.TaskID)) {
+		return strings.TrimSpace(d.TaskID), nil
+	}
+	taskID, _, err := s.app.resolveRunnerTask(ctx, d.TaskKey)
+	return taskID, err
+}
+
+func (s *DeskCoordinatorSupervisor) resolveBinary(binary string) (string, error) {
+	coord := s.app.coordinatorEngine()
+	coord.mu.RLock()
+	look := coord.lookPath
+	coord.mu.RUnlock()
+	if look == nil {
+		look = exec.LookPath
+	}
+	resolved, err := look(binary)
+	if err != nil {
+		return "", fmt.Errorf("бинарный файл CLI-агента %q не найден в PATH", binary)
+	}
+	return resolved, nil
+}
+
+func (s *DeskCoordinatorSupervisor) startWorkRun(
+	ctx context.Context, q *dbgen.Queries, d CoordinatorDispatch, taskID, holder, wtPath, branch, baseSHA string,
+) (int64, error) {
+	if d.PlanVersion <= 0 {
+		return 0, stale
+	}
+	rev, err := q.GetDeskRev(ctx)
+	if err != nil {
+		return 0, err
+	}
+	res, err := s.app.change(ctx, Command{
+		Action: "start", Rev: rev, Task: taskID, Part: d.PartKey, Plan: int(d.PlanVersion),
+		Holder: holder, Root: wtPath, Branch: branch, SHA: baseSHA,
+	})
+	if err != nil {
+		return 0, err
+	}
+	return res.Run, nil
+}
+
+func (s *DeskCoordinatorSupervisor) buildPrompt(
+	ctx context.Context, q *dbgen.Queries, d CoordinatorDispatch,
+	taskID string, workRunID int64, holder, wtPath, branch, baseRef string,
+) (string, error) {
+	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef)
+	return coordinator.BuildDispatchPromptWithRedactions(in, s.app.operatorToken, s.app.connectorToken)
+}
+
+func (s *DeskCoordinatorSupervisor) promptState(ctx context.Context) json.RawMessage {
+	if s == nil || s.app == nil || s.app.db == nil {
+		return nil
+	}
+	var state json.RawMessage
+	if err := s.app.db.QueryRow(ctx, stateQuery).Scan(&state); err != nil {
+		return nil
+	}
+	return state
+}
+
+func (s *DeskCoordinatorSupervisor) buildResumePrompt(
+	ctx context.Context, q *dbgen.Queries, d, prev CoordinatorDispatch,
+	taskID string, workRunID int64, holder, wtPath, branch, baseRef, gitStatus, operatorNote string, hasProviderSession bool,
+) (string, error) {
+	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef)
+	return coordinator.BuildResumePromptWithRedactions(coordinator.ResumePromptInput{
+		PromptInput:          in,
+		HasProviderSession:   hasProviderSession,
+		PreviousStatus:       prev.Status,
+		PreviousError:        prev.ErrorMessage,
+		InterruptedByRestart: prev.InterruptedByRestart,
+		GitStatusSummary:     gitStatus,
+		OperatorNote:         operatorNote,
+	}, s.app.operatorToken, s.app.connectorToken)
 }

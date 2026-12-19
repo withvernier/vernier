@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"vernier/internal/desk/deskkit"
-	"vernier/internal/desk/mergepolicy"
 	"vernier/internal/gitcheck"
 )
 
@@ -36,7 +35,7 @@ func validSHA(s string) bool {
 func BuildIntegrationSuite[P any, R any](
 	ctx context.Context,
 	repo gitcheck.Repository,
-	loadPolicy func() (mergepolicy.Policy, error), partData func(P, string) (string, []string), verify func(P, []R, string, string, string) (string, bool), match func(map[string]mergepolicy.Check, string) int, missing func(string) error,
+	partData func(P, string) (string, []string), verify func(P, []R, string, string, string) (string, bool), missing func(string) error,
 	targetHead string,
 	plans []gitcheck.Integration,
 	data json.RawMessage,
@@ -63,7 +62,7 @@ func BuildIntegrationSuite[P any, R any](
 	if err := json.Unmarshal(data, &snapshot); err != nil {
 		return Suite{}, err
 	}
-	settings, err := loadPolicy()
+	settings, err := LoadPolicy(repo)
 	if err != nil {
 		return Suite{}, err
 	}
@@ -85,11 +84,11 @@ func BuildIntegrationSuite[P any, R any](
 				continue
 			}
 			for _, name := range required {
-				switch match(approved, name) {
-				case 1:
+				switch MatchCheck(approved, name) {
+				case CheckExact:
 					names = append(names, name)
 					continue
-				case 0:
+				case CheckMissing:
 					return Suite{}, missing(name)
 				}
 				expectedTree := ""

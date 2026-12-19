@@ -203,3 +203,39 @@ func assertDeskReplyMigrationAndLateThreadBinding(t *testing.T, c *client, a *Ap
 	})
 	return a
 }
+
+type projectFixture struct {
+	client
+	app *App
+	git func(...string) string
+}
+
+func newProjectFixture(t *testing.T) *projectFixture {
+	t.Helper()
+	t.Setenv("VRN_OV_HUB_REPO", "")
+	a := featureProject(t, "")
+	t.Cleanup(func() {
+		a.StopCoordinatorChief()
+		a.StopCoordinatorIntake()
+		a.StopCoordinator()
+	})
+	root := a.repos[a.project].Path
+	runTestGit(t, root, "commit", "--allow-empty", "-m", "test: baseline")
+	runTestGit(t, root, "switch", "-c", "feat/one")
+	return projectFixtureForApp(t, a)
+}
+
+func projectFixtureForApp(t *testing.T, a *App) *projectFixture {
+	t.Helper()
+	root := a.repos[a.project].Path
+	f := &projectFixture{
+		client: client{handler: a.Handler(testHost)},
+		app:    a,
+		git: func(args ...string) string {
+			t.Helper()
+			return runTestGit(t, root, args...)
+		},
+	}
+	f.read(t)
+	return f
+}

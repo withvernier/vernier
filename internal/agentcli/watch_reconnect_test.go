@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"vernier/internal/agentcli/ops"
 )
 
 func watchReconnectState(rev int64, letterIDs ...int64) state {
@@ -108,7 +110,7 @@ func TestWatchReconnectOnDaemonPortSwitch(t *testing.T) {
 	}
 
 	// Read and ack initial state at rev 10 so watch blocks waiting for rev > 10.
-	c := local(defaultDeskPort)
+	c := local(ops.DefaultDeskPort)
 	t.Cleanup(func() {
 		c.http.CloseIdleConnections()
 		c.stream.CloseIdleConnections()
@@ -173,7 +175,7 @@ func TestWatchReconnectOnDaemonPortSwitch(t *testing.T) {
 	}
 
 	// Acking on the relocated server must succeed and leave 0 unread changes.
-	cAfter := local(defaultDeskPort)
+	cAfter := local(ops.DefaultDeskPort)
 	if _, err := cAfter.delivery(t.Context(), "ack", []string{"-consumer", "watcher", "-cursor", newCursor}); err != nil {
 		t.Fatalf("ack after reconnect: %v", err)
 	}
@@ -203,7 +205,7 @@ func TestWatchReconnectResumesSSEOnSameRevNewPort(t *testing.T) {
 		return p, true
 	}
 
-	c := local(defaultDeskPort)
+	c := local(ops.DefaultDeskPort)
 	initOut, err := c.delivery(t.Context(), "inbox", []string{"-consumer", "sse-watcher"})
 	if err != nil {
 		t.Fatal(err)

@@ -18,7 +18,11 @@ const desk = "vernier/internal/desk"
 // New subtrees are independent by default, so a new package cannot silently
 // acquire the right to import all of its siblings.
 func owner(rel string) string {
-	name, _, _ := strings.Cut(rel, "/")
+	name, rest, _ := strings.Cut(rel, "/")
+	if name == "core" && rest != "" {
+		domain, _, _ := strings.Cut(rest, "/")
+		return "core/" + domain
+	}
 	switch name {
 	case "mergepolicy", "mergediag":
 		return "merge"
@@ -47,6 +51,12 @@ func allowed(from, to string, test bool) bool {
 	// Generated SQL, path rules and shared contracts remain independent leaves.
 	if from == "dbgen" || from == "riskpath" || from == "deskkit" {
 		return false
+	}
+	if to == "core/action" {
+		return from == "core/revision" || from == "core/planning" || from == "core/review"
+	}
+	if from == "core/action" || from == "core/planning" || from == "core/review" {
+		return to == "deskkit"
 	}
 	return foundation(to)
 }
@@ -128,6 +138,14 @@ func TestImportRules(t *testing.T) {
 		{"knowledge", "desktest", true, true},
 		{"onboarding", "coord", true, false},
 		{"new-domain", "onboarding", false, false},
+		{"core/action", "dbgen", false, false},
+		{"core/review", "dbgen", false, false},
+		{"core/review", "core/action", false, true},
+		{"core/revision", "core/action", false, true},
+		{"core/planning", "core/action", false, true},
+		{"core/planning", "core/revision", false, false},
+		{"core/revision", "core/planning", false, false},
+		{"coord", "core/action", false, false},
 	} {
 		if got := allowed(owner(tc.from), owner(tc.to), tc.test); got != tc.want {
 			t.Errorf("%q -> %q (test=%v): allowed=%v, want %v", tc.from, tc.to, tc.test, got, tc.want)

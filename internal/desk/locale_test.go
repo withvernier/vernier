@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"vernier/internal/desk/locale"
 	"vernier/internal/i18n"
 )
 
@@ -78,9 +79,9 @@ func TestLocaleResolveAcceptLanguageAndEnvFallback(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			got := resolveDeskLocaleWithLookup(tc.req, envWith(tc.env))
+			got := locale.ResolveWithLookup(tc.req, envWith(tc.env))
 			if got != tc.expect {
-				t.Fatalf("resolveDeskLocaleWithLookup() = %q, want %q", got, tc.expect)
+				t.Fatalf("locale.ResolveWithLookup() = %q, want %q", got, tc.expect)
 			}
 		})
 	}
@@ -89,8 +90,8 @@ func TestLocaleResolveAcceptLanguageAndEnvFallback(t *testing.T) {
 func TestLocaleMiddlewareAndContextPropagation(t *testing.T) {
 	t.Setenv("VRN_LANG", "en")
 	var captured i18n.Locale
-	h := deskLocaleMiddleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		captured = deskLocaleFromContext(r.Context())
+	h := locale.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		captured = locale.FromContext(r.Context())
 		w.WriteHeader(http.StatusOK)
 	}))
 
@@ -105,25 +106,25 @@ func TestLocaleMiddlewareAndContextPropagation(t *testing.T) {
 
 	// Without context value, falls back to VRN_LANG.
 	t.Setenv("VRN_LANG", "ja")
-	if got := deskLocaleFromContext(context.Background()); got != i18n.LocaleJA {
-		t.Fatalf("deskLocaleFromContext(Background) = %q, want %q", got, i18n.LocaleJA)
+	if got := locale.FromContext(context.Background()); got != i18n.LocaleJA {
+		t.Fatalf("locale.FromContext(Background) = %q, want %q", got, i18n.LocaleJA)
 	}
 }
 
 func TestLocaleDeskMessagesAndNotifyEvents(t *testing.T) {
-	if got := deskStatusMessage(i18n.LocaleEN, "desk.status.ready"); got != "Vernier Desk is ready." {
+	if got := locale.StatusMessage(i18n.LocaleEN, "desk.status.ready"); got != "Vernier Desk is ready." {
 		t.Fatalf("en ready = %q", got)
 	}
-	if got := deskStatusMessage(i18n.LocaleRU, "desk.status.merge_required", "branch", "main"); got != "Требуется актуализировать ветку перед слиянием в main." {
+	if got := locale.StatusMessage(i18n.LocaleRU, "desk.status.merge_required", "branch", "main"); got != "Требуется актуализировать ветку перед слиянием в main." {
 		t.Fatalf("ru merge_required = %q", got)
 	}
-	if got := deskErrorMessage(i18n.LocaleEN, "desk.error.taint_blocked"); got != "Action blocked by information-flow taint policy." {
+	if got := locale.ErrorMessage(i18n.LocaleEN, "desk.error.taint_blocked"); got != "Action blocked by information-flow taint policy." {
 		t.Fatalf("en taint_blocked = %q", got)
 	}
 
 	// Verify localized notification events preserve machine fields (Level, Key, Rev) across locales.
-	enCtx := withDeskLocale(context.Background(), i18n.LocaleEN)
-	ruCtx := withDeskLocale(context.Background(), i18n.LocaleRU)
+	enCtx := locale.WithLocale(context.Background(), i18n.LocaleEN)
+	ruCtx := locale.WithLocale(context.Background(), i18n.LocaleRU)
 
 	cases := []struct {
 		name      string

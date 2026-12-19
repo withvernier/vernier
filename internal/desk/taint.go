@@ -137,7 +137,7 @@ func checkScopedTaint(ctx context.Context, db dbgen.DBTX, runID int64, taskID, a
 // and propagates taint upward to active parent_run_id ancestors in the same lineage.
 // Re-tainting an already endorsed run resets taint_endorsed_at and taint_endorsed_by.
 func (w work) taintRun(c Command, out *actionResult) (string, error) {
-	if c.Run <= 0 || !uuidPattern.MatchString(strings.TrimSpace(c.Task)) {
+	if c.Run <= 0 || !deskkit.IsUUID(strings.TrimSpace(c.Task)) {
 		return "", problem("Укажите задачу и активный запуск для фиксации taint")
 	}
 	level := security.TrustLevel(strings.TrimSpace(c.TrustLevel))
@@ -189,7 +189,7 @@ func (w work) endorseRun(c Command, out *actionResult) (string, error) {
 	if p := principalFromContext(w.Context); p.Role != RoleUnknown && !p.IsOperator() {
 		return "", taintBlockedError{msg: "IFC taint: подтверждение Endorsed доступно только оператору"}
 	}
-	if c.Run <= 0 || !uuidPattern.MatchString(strings.TrimSpace(c.Task)) {
+	if c.Run <= 0 || !deskkit.IsUUID(strings.TrimSpace(c.Task)) {
 		return "", problem("Укажите задачу и активный запуск для подтверждения Endorsed")
 	}
 	if !c.Endorsed {

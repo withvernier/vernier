@@ -1,9 +1,11 @@
 package desk
 
-import "testing"
+import (
+	"testing"
+)
 
 func TestRevFloorRejectsOldPlanDespiteActiveSibling(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	wt1, head1 := addTestWorktree(t, repo.Path, "feat/r1")
 	wt2, head2 := addTestWorktree(t, repo.Path, "feat/r2")

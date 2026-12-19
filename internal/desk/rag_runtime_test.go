@@ -329,17 +329,17 @@ func TestRAGAppCloseShutsDownManagedLlamaProcess(t *testing.T) {
 	}
 	pid := st.PID
 
-	// App.Close() must terminate child llama-server process and clean ragStates entry.
+	// App.Close() must terminate child llama-server process and release the app service.
 	app.Close()
 
 	if emb.Status().Running {
 		t.Fatalf("expected llama-server stopped after App.Close()")
 	}
-	ragStatesMu.Lock()
-	_, stillRegistered := ragStates[app]
-	ragStatesMu.Unlock()
+	app.ragMu.Lock()
+	stillRegistered := app.ragService != nil
+	app.ragMu.Unlock()
 	if stillRegistered {
-		t.Fatalf("expected ragStates[app] cleaned up after App.Close()")
+		t.Fatalf("expected RAG service released after App.Close()")
 	}
 
 	deadline := time.Now().Add(3 * time.Second)

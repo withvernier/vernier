@@ -13,8 +13,19 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/integrations"
 	"vernier/internal/gitcheck"
 )
+
+type prPreviewResponse = integrations.PreviewResponse
+type prPublishResponse = integrations.PublishResponse
+type prSyncResponse = integrations.SyncResponse
+type prPublishOps struct{ push integrations.PushFunc }
+
+func setPROpsForTest(a *App, ops prPublishOps) func() {
+	prev := a.prPush.Swap(&ops.push)
+	return func() { a.prPush.Store(prev) }
+}
 
 type prPublishTestFixture struct {
 	app     *App
@@ -203,7 +214,7 @@ func TestPRPublishConfirmL4AndProtectedBranchGuards(t *testing.T) {
 	runPRTestGit(t, f.repo.Path, "commit", "-m", "guard check")
 
 	pushCalled := false
-	t.Cleanup(setPROpsForTest(prPublishOps{
+	t.Cleanup(setPROpsForTest(f.app, prPublishOps{
 		push: func(ctx context.Context, repo gitcheck.Repository, remote, source string, opts gitcheck.PushBranchOptions) (string, error) {
 			pushCalled = true
 			return repo.Head(ctx, source)
@@ -275,7 +286,7 @@ func TestPRPublishPreviewAndInjectedPushLifecycle(t *testing.T) {
 
 	// 2. Publish using injectable pusher hook persists pr_deliveries row.
 	var pushedSource string
-	t.Cleanup(setPROpsForTest(prPublishOps{
+	t.Cleanup(setPROpsForTest(f.app, prPublishOps{
 		push: func(ctx context.Context, repo gitcheck.Repository, remote, source string, opts gitcheck.PushBranchOptions) (string, error) {
 			pushedSource = source
 			return repo.Head(ctx, source)

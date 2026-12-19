@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"time"
 
+	"vernier/internal/agentcli/workflow"
 	"vernier/internal/hook"
 	"vernier/internal/security"
 )
@@ -74,7 +75,7 @@ func (q hookRunQuery) matches(id int64, part, root string) bool {
 	if q.run > 0 && id != q.run || q.part != "" && part != q.part {
 		return false
 	}
-	return q.run != 0 || q.workDir == "" || sameOrChildPath(root, q.workDir)
+	return q.run != 0 || q.workDir == "" || workflow.SameOrChildPath(root, q.workDir)
 }
 
 func (q hookRunQuery) missing() error {
@@ -288,7 +289,7 @@ func (q hookRunQuery) resolveCheckout(ctx context.Context, repoRoot string, boun
 		dir = bound.Root
 	}
 	bound.Holder = cmp.Or(q.holder, bound.Holder)
-	if info, err := inspectCheckout(ctx, cmp.Or(repoRoot, bound.Root), dir); err == nil {
+	if info, err := workflow.InspectCheckout(ctx, cmp.Or(repoRoot, bound.Root), dir); err == nil {
 		root, _ := info["root"].(string)
 		branch, _ := info["branch"].(string)
 		head, _ := info["head"].(string)

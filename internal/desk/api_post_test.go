@@ -9,6 +9,8 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
+
+	"vernier/internal/desk/onboarding"
 )
 
 func TestOperatorPostContracts(t *testing.T) {
@@ -18,7 +20,7 @@ func TestOperatorPostContracts(t *testing.T) {
 	router := chi.NewRouter()
 	api := humachi.New(router, huma.DefaultConfig("test", "1.0.0"))
 	app := &App{}
-	app.registerOnboardingAPI(api)
+	onboarding.RegisterAPI(api, app.onboardingService())
 	app.registerPRAPI(api)
 	post := func(path, body string, role PrincipalRole) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))

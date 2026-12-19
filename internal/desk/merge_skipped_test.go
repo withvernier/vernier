@@ -36,8 +36,8 @@ func TestReady(t *testing.T){}`} {
 		{"-run ^TestReady$", true},
 	} {
 		cmd := "go test -count=1 " + tc.args + " ."
-		s := mergeSuite{id: cmd, commands: []string{cmd}, scenarios: []string{"integration"}}
-		p, err := s.run(repo)(t.Context(), head)
+		s := mergeSuite{ID: cmd, Commands: []string{cmd}, Scenarios: []string{"integration"}}
+		p, err := s.Run(repo)(t.Context(), head)
 		if (err == nil) != tc.want || p.Passed != tc.want {
 			t.Errorf("%q proof.passed=%v err=%v", cmd, p.Passed, err)
 		}

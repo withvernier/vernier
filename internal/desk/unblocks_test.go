@@ -38,7 +38,7 @@ func readUnblocksState(t *testing.T, h http.Handler) unblockStateResponse {
 }
 
 func TestQuestionImpactValidationAndImmutability(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	task1 := f.post(t, Command{Action: "create", Title: "Первая задача"}, 200)
 	task2 := f.post(t, Command{Action: "create", Title: "Вторая задача"}, 200)
 	group := f.post(t, Command{Action: "create", Title: "Группа задач", Group: true}, 200)
@@ -89,7 +89,7 @@ func TestQuestionImpactValidationAndImmutability(t *testing.T) {
 }
 
 func TestUnblocksScenarioAndBlockers(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 
 	// T1 and T2: explicitly linked to a single clarification question (no other blockers).
@@ -184,7 +184,7 @@ func TestUnblocksScenarioAndBlockers(t *testing.T) {
 	assertUnblocksCountsFollowOpenBlockers(t, f, planT4Res, qKey, t2, t4, t1, qRes)
 }
 
-func assertUnblocksCountsFollowOpenBlockers(t *testing.T, f *mergeFixture, planT4Res actionResult, qKey string, t2 string, t4 string, t1 string, qRes actionResult) {
+func assertUnblocksCountsFollowOpenBlockers(t *testing.T, f *projectFixture, planT4Res actionResult, qKey string, t2 string, t4 string, t1 string, qRes actionResult) {
 	t.Helper()
 	f.post(t, Command{Action: "approve", ID: planT4Res.Request}, 200)
 	snapAfterApprove := readUnblocksState(t, f.handler)
@@ -245,7 +245,7 @@ func assertUnblocksCountsFollowOpenBlockers(t *testing.T, f *mergeFixture, planT
 }
 
 func TestUnblocksOptionDependentAndMultiPartResult(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 
 	t1 := f.post(t, Command{Action: "create", Title: "Миграция БД"}, 200)

@@ -16,15 +16,17 @@ import (
 
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/riskpath"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
 
 const (
-	AutonomyModeStrict         = "strict"
-	AutonomyModeSemiAuto       = "semi_auto"
-	AutonomyModeGreenAutopilot = "green_autopilot"
+	AutonomyModeStrict         = coord.AutonomyModeStrict
+	AutonomyModeSemiAuto       = coord.AutonomyModeSemiAuto
+	AutonomyModeGreenAutopilot = coord.AutonomyModeGreenAutopilot
 	AutonomyActorSystem        = "system:green_autopilot"
 	AutonomyAuditSampleReason  = coord.AutonomyAuditSampleReason
 	AutonomyMaxAutoLOC         = coord.AutonomyMaxAutoLOC
@@ -38,62 +40,12 @@ const (
 var (
 	errAutonomyNotFound = errors.New("запись автономии не найдена")
 	errAutonomyConflict = errors.New("состояние записи автономии уже изменилось")
-	appAutonomyEngines  sync.Map
 )
 
-type AutonomySettings struct {
-	ControlLevel     string    `json:"control_level"`
-	AutonomyMode     string    `json:"autonomy_mode"`
-	AuditSamplePct   int       `json:"audit_sample_pct"`
-	MergeVetoSeconds int       `json:"merge_veto_seconds"`
-	UpdatedAt        time.Time `json:"updated_at,omitempty"`
-}
-type AutonomyGateInput struct {
-	Stage             string   `json:"stage"`
-	ItemKind          string   `json:"item_kind,omitempty"`
-	TaskID            string   `json:"task_id"`
-	TaskKey           string   `json:"task_key,omitempty"`
-	PartKey           string   `json:"part_key,omitempty"`
-	PlanVersion       int      `json:"plan_version"`
-	RequestID         int64    `json:"request_id,omitempty"`
-	LetterID          int64    `json:"letter_id,omitempty"`
-	Risk              RiskTier `json:"risk"`
-	Paths             []string `json:"paths,omitempty"`
-	DiffLOC           int      `json:"diff_loc"`
-	Tainted           bool     `json:"tainted"`
-	HasOpenA1         bool     `json:"has_open_a1,omitempty"`
-	HasOpenL1         bool     `json:"has_open_l1,omitempty"`
-	CoordinatorActor  bool     `json:"coordinator_actor,omitempty"`
-	SourceUntrusted   bool     `json:"source_untrusted,omitempty"`
-	Answer            string   `json:"answer,omitempty"`
-	AnswerValid       *bool    `json:"answer_valid,omitempty"`
-	PreflightWarnings int      `json:"preflight_warnings"`
-	PreflightFailed   bool     `json:"preflight_failed,omitempty"`
-	EvaluatorPassed   *bool    `json:"evaluator_passed,omitempty"`
-	TreeSHAMatched    *bool    `json:"tree_sha_matched,omitempty"`
-	TestGuardPassed   *bool    `json:"test_guard_passed,omitempty"`
-	ReflexionPassed   *bool    `json:"reflexion_passed,omitempty"`
-	ErosionPassed     *bool    `json:"erosion_passed,omitempty"`
-	MergeChecksPassed *bool    `json:"merge_checks_passed,omitempty"`
-	DirtyPaths        []string `json:"dirty_paths,omitempty"`
-}
-type AutonomyGateSnapshot struct {
-	AutonomyGateInput
-	ControlLevel   string   `json:"control_level"`
-	Mode           string   `json:"autonomy_mode"`
-	AuditSamplePct int      `json:"audit_sample_pct"`
-	AuditBucket    int      `json:"audit_bucket"`
-	AuditSampled   bool     `json:"audit_sampled"`
-	Blockers       []string `json:"blockers,omitempty"`
-}
-type AutonomyDecision struct {
-	Allowed      bool                 `json:"allowed"`
-	AuditSampled bool                 `json:"audit_sampled"`
-	AuditBucket  int                  `json:"audit_bucket"`
-	Reason       string               `json:"reason"`
-	Blockers     []string             `json:"blockers,omitempty"`
-	GateSnapshot AutonomyGateSnapshot `json:"gate_snapshot"`
-}
+type AutonomySettings = coord.AutonomySettings
+type AutonomyGateInput = coord.AutonomyGateInput
+type AutonomyGateSnapshot = coord.AutonomyGateSnapshot
+type AutonomyDecision = coord.AutonomyDecision
 type AutonomyAuditEntry = dbgen.AutonomyAuditLog
 type CoordinatorAutonomyStatusResponse struct {
 	AutonomySettings
@@ -140,11 +92,11 @@ func ShouldAutonomyAuditSample(taskID string, planVersion, auditSamplePct, diffL
 }
 
 func (a *App) autonomyEngine() *deskAutonomy {
-	if v, ok := appAutonomyEngines.Load(a); ok {
-		return v.(*deskAutonomy)
+	if engine := a.autonomy.Load(); engine != nil {
+		return engine
 	}
-	actual, _ := appAutonomyEngines.LoadOrStore(a, &deskAutonomy{app: a})
-	return actual.(*deskAutonomy)
+	a.autonomy.CompareAndSwap(nil, &deskAutonomy{app: a})
+	return a.autonomy.Load()
 }
 
 func mapAutonomyErr(err error) error {
@@ -268,7 +220,7 @@ func (w work) buildSubmitAutonomyInput(taskID string, c Command, sub dbgen.Auton
 	var diffLOC int
 	if c.Run > 0 {
 		if row, err := q.ResultRiskGetRunBaseScope(w.Context, dbgen.ResultRiskGetRunBaseScopeParams{ID: c.Run, TaskID: sub.TaskID, Part: sub.Part}); err == nil {
-			baseSHA, paths = row.BaseSha, append(paths, jsonPathsToStrings(row.Paths)...)
+			baseSHA, paths = row.BaseSha, append(paths, reviewpolicy.JSONPathsToStrings(row.Paths)...)
 		}
 	}
 	if repo, ok := w.app.repos[sub.Repo]; ok && sha != "" {
@@ -276,13 +228,13 @@ func (w work) buildSubmitAutonomyInput(taskID string, c Command, sub dbgen.Auton
 			paths, diffLOC = append(paths, stats.Paths...), stats.Lines+stats.BuiltLines
 		}
 	}
-	riskTier := RiskHigh
-	var rp RiskProfile
+	riskTier := reviewpolicy.RiskHigh
+	var rp reviewpolicy.RiskProfile
 	if len(sub.RiskProfile) > 0 && json.Unmarshal(sub.RiskProfile, &rp) == nil {
-		rec := reconcileCachedResultRisk(rp, paths, w.app.loadActivePolicy())
+		rec := reviewpolicy.ReconcileCachedResultRisk(rp, paths, w.app.loadActivePolicy())
 		riskTier, diffLOC, paths = rec.Tier, max(diffLOC, rec.ChangedLines), append(append(paths, rec.BuiltPaths...), rec.UnmeasuredPaths...)
 	} else if sub.Repo == "" {
-		riskTier = RiskMedium
+		riskTier = reviewpolicy.RiskMedium
 	}
 	hasA1, _ := q.AutonomyHasOpenA1Blocker(w.Context, taskID)
 	tainted, _ := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: c.Run})
@@ -546,4 +498,32 @@ func (e *deskAutonomy) transitionA4(ctx context.Context, id int64, reason string
 func (e *deskAutonomy) publishEvent(ctx context.Context, q *dbgen.Queries, taskID string, reqID int64) {
 	rev, _ := q.GetDeskRev(ctx)
 	e.app.publishEvent(StreamEvent{Rev: rev, Kind: "autonomy", Task: taskID, Request: reqID, Private: true})
+}
+
+const (
+	ControlLevelA0           = coord.ControlLevelA0
+	ControlLevelA1           = coord.ControlLevelA1
+	ControlLevelA2           = coord.ControlLevelA2
+	ControlLevelA4           = coord.ControlLevelA4
+	AutonomyActorCoordinator = "coordinator:chief"
+)
+
+type AutonomyCalibrationStats = coord.AutonomyCalibrationStats
+
+// NormalizeControlLevel normalizes control levels and legacy modes.
+func NormalizeControlLevel(raw string) (string, bool) { return coord.NormalizeControlLevel(raw) }
+func ValidControlLevel(level string) bool             { return coord.ValidControlLevel(level) }
+func ControlLevelToLegacyMode(level string) string    { return coord.ControlLevelToLegacyMode(level) }
+func NormalizeGateStage(raw string) (string, bool)    { return deskkit.NormalizeGateStage(raw) }
+func controlLevelRank(level string) int               { return coord.ControlLevelRank(level) }
+
+func EvaluateControlGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDecision {
+	return EvaluateAutonomyGate(cfg, in)
+}
+func EvaluateAutonomyGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDecision {
+	return coord.EvaluateAutonomyGate(cfg, in)
+}
+
+func computeAutonomyCalibration(level string, counts dbgen.AutonomyCalibrationCountsRow) AutonomyCalibrationStats {
+	return coord.ComputeAutonomyCalibration(level, counts)
 }

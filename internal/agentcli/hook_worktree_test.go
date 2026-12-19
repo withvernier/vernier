@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+
+	"vernier/internal/agentcli/workflow"
 )
 
 func createHookPairWorktree(t *testing.T, repo string) (string, string, string) {
@@ -97,7 +99,7 @@ func serveHookWorktree(t *testing.T, repo, wtDir, wtHead string, obs *worktreeHo
 			wtQuery := r.URL.Query().Get("worktree")
 			var bindings []any
 			var first any
-			if wtQuery == "" || sameOrChildPath(wtDir, wtQuery) {
+			if wtQuery == "" || workflow.SameOrChildPath(wtDir, wtQuery) {
 				allowed := obs.allowedPaths
 				if len(allowed) == 0 {
 					allowed = []string{"internal/desk/"}

@@ -4,23 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strconv"
 	"strings"
 
+	"vernier/internal/desk/core/planning"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/openspec"
 )
-
-const sharedCheckScenarioCode = "shared_check_scenario"
-
-type preflightTaskCheckEntry struct {
-	TaskID string
-	Label  string
-	Repo   string
-	Branch string
-	Part   string
-	Checks []string
-}
 
 func (w work) evaluatePlanPreflightForTask(repoKey, branch, taskID string, rows []Criteria) ([]openspec.PlanPreflightWarning, error) {
 	if w.app == nil || len(rows) == 0 {
@@ -44,7 +34,7 @@ func (w work) evaluatePlanPreflightForTask(repoKey, branch, taskID string, rows 
 			branch = activeRepo.Branch
 		}
 	}
-	policy := LoadRepoPolicy(repo.Path)
+	policy := reviewpolicy.LoadRepoPolicy(repo.Path)
 	existing := w.loadActiveBranchCheckScenarios(repoKey, branch, taskID)
 	return runDeskPlanPreflightWithChecks(w.Context, repo.Path, policy, branch, taskID, rows, existing)
 }
@@ -63,18 +53,18 @@ func (w work) evaluateProposalPreflight(c Command) ([]openspec.PlanPreflightWarn
 	return w.evaluatePlanPreflightForTask(c.Repo, c.Branch, c.Task, rows)
 }
 
-func runDeskPlanPreflight(ctx context.Context, repoPath string, policy RiskPolicy, rows []Criteria) ([]openspec.PlanPreflightWarning, error) {
+func runDeskPlanPreflight(ctx context.Context, repoPath string, policy reviewpolicy.RiskPolicy, rows []Criteria) ([]openspec.PlanPreflightWarning, error) {
 	return runDeskPlanPreflightWithChecks(ctx, repoPath, policy, "", "", rows, nil)
 }
 
 func runDeskPlanPreflightWithChecks(
 	ctx context.Context,
 	repoPath string,
-	policy RiskPolicy,
+	policy reviewpolicy.RiskPolicy,
 	branch string,
 	excludeTaskID string,
 	rows []Criteria,
-	existing []preflightTaskCheckEntry,
+	existing []planning.CheckEntry,
 ) ([]openspec.PlanPreflightWarning, error) {
 	if strings.TrimSpace(repoPath) == "" || len(rows) == 0 {
 		return nil, nil
@@ -97,27 +87,27 @@ func runDeskPlanPreflightWithChecks(
 		}
 		warnings = openspec.RunPlanPreflight(repoPath, parts, opts)
 		for _, part := range parts {
-			policyWarnings := EvaluatePolicyCoupling(policy.PlanCoupling, part.Part, part.Paths)
+			policyWarnings := reviewpolicy.EvaluatePolicyCoupling(policy.PlanCoupling, part.Part, part.Paths)
 			warnings = append(warnings, policyWarnings...)
-			warnings = append(warnings, gitPreflightWarnings(ctx, repoPath, part, policyWarnings)...)
+			warnings = append(warnings, reviewpolicy.GitPreflightWarnings(ctx, repoPath, part, policyWarnings)...)
 		}
 	}
-	warnings = append(warnings, sharedCheckScenarioWarnings(branch, excludeTaskID, rows, existing)...)
-	if policy.EffectivePlanPreflight() == PlanPreflightModeBlock {
+	warnings = append(warnings, planning.SharedCheckWarnings(branch, excludeTaskID, rows, existing)...)
+	if policy.EffectivePlanPreflight() == reviewpolicy.PlanPreflightModeBlock {
 		var blockers []openspec.PlanPreflightWarning
 		for _, warning := range warnings {
-			if warning.Code != gitHistoryUnavailable && warning.Code != sharedCheckScenarioCode {
+			if warning.Code != reviewpolicy.GitHistoryUnavailable && warning.Code != planning.SharedCheckScenarioCode {
 				blockers = append(blockers, warning)
 			}
 		}
 		if len(blockers) > 0 {
-			return warnings, problem(formatPlanPreflightBlockError(blockers))
+			return warnings, problem(planning.FormatBlockError(blockers))
 		}
 	}
 	return warnings, nil
 }
 
-func (w work) loadActiveBranchCheckScenarios(repoKey, branch, excludeTaskID string) []preflightTaskCheckEntry {
+func (w work) loadActiveBranchCheckScenarios(repoKey, branch, excludeTaskID string) []planning.CheckEntry {
 	branch = strings.TrimSpace(branch)
 	if branch == "" {
 		return nil
@@ -152,9 +142,9 @@ func (w work) loadActiveBranchCheckScenarios(repoKey, branch, excludeTaskID stri
 	if json.Unmarshal(raw, &snap) != nil {
 		return nil
 	}
-	out := make([]preflightTaskCheckEntry, 0)
+	out := make([]planning.CheckEntry, 0)
 	for _, task := range snap.Tasks {
-		if task.ID == excludeTaskID || !isActivePreflightTask(task.State, task.ClosedStatus) {
+		if task.ID == excludeTaskID || !planning.IsActiveTask(task.State, task.ClosedStatus) {
 			continue
 		}
 		if repoKey != "" && strings.TrimSpace(task.Repo) != repoKey {
@@ -175,7 +165,7 @@ func (w work) loadActiveBranchCheckScenarios(repoKey, branch, excludeTaskID stri
 			if strings.TrimSpace(part.Key) != "" {
 				label = taskLabel + ":" + strings.TrimSpace(part.Key)
 			}
-			out = append(out, preflightTaskCheckEntry{
+			out = append(out, planning.CheckEntry{
 				TaskID: task.ID,
 				Label:  label,
 				Repo:   strings.TrimSpace(task.Repo),
@@ -186,85 +176,4 @@ func (w work) loadActiveBranchCheckScenarios(repoKey, branch, excludeTaskID stri
 		}
 	}
 	return out
-}
-
-func isActivePreflightTask(state, closedStatus string) bool {
-	if strings.TrimSpace(closedStatus) != "" {
-		return false
-	}
-	switch strings.TrimSpace(state) {
-	case "evidence_complete", "cancelled", "superseded", "closed", "done", "merged":
-		return false
-	default:
-		return true
-	}
-}
-
-func sharedCheckScenarioWarnings(branch, excludeTaskID string, rows []Criteria, existing []preflightTaskCheckEntry) []openspec.PlanPreflightWarning {
-	branch = strings.TrimSpace(branch)
-	if branch == "" || len(rows) == 0 || len(existing) == 0 {
-		return nil
-	}
-	byCheck := make(map[string][]string)
-	for _, entry := range existing {
-		if strings.TrimSpace(entry.Branch) != branch {
-			continue
-		}
-		if excludeTaskID != "" && entry.TaskID == excludeTaskID {
-			continue
-		}
-		label := strings.TrimSpace(entry.Label)
-		if label == "" {
-			label = strings.TrimSpace(entry.TaskID)
-		}
-		for _, raw := range entry.Checks {
-			check := strings.TrimSpace(raw)
-			if check == "" {
-				continue
-			}
-			if !slices.Contains(byCheck[check], label) {
-				byCheck[check] = append(byCheck[check], label)
-			}
-		}
-	}
-	if len(byCheck) == 0 {
-		return nil
-	}
-	for check := range byCheck {
-		slices.Sort(byCheck[check])
-	}
-	var warnings []openspec.PlanPreflightWarning
-	for i, row := range rows {
-		partKey := "R" + strconv.Itoa(i+1)
-		seen := make(map[string]bool, len(row.RequiredChecks))
-		for _, raw := range row.RequiredChecks {
-			check := strings.TrimSpace(raw)
-			if check == "" || seen[check] {
-				continue
-			}
-			seen[check] = true
-			peers := byCheck[check]
-			if len(peers) == 0 {
-				continue
-			}
-			warnings = append(warnings, openspec.PlanPreflightWarning{
-				Code:       sharedCheckScenarioCode,
-				Part:       partKey,
-				Path:       check,
-				Overlaps:   slices.Clone(peers),
-				Message:    fmt.Sprintf("Сценарий -check «%s» на ветке %s уже используется в активных/запланированных задачах: %s", check, branch, strings.Join(peers, ", ")),
-				Suggestion: "Разведите имена сценариев -check или выполняйте задачи последовательно, чтобы избежать коллизий проверок на ветке.",
-			})
-		}
-	}
-	return warnings
-}
-
-func formatPlanPreflightBlockError(warnings []openspec.PlanPreflightWarning) string {
-	var b strings.Builder
-	b.WriteString("Plan Preflight (режим block) отклонил план:")
-	for _, w := range warnings {
-		fmt.Fprintf(&b, "\n- [%s] %s (%s): %s", w.Code, w.Part, w.Path, w.Message)
-	}
-	return b.String()
 }

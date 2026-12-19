@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -316,5 +318,162 @@ func TestUniversalSearchEmptyAndBadQuery(t *testing.T) {
 	code, resp := postUniversalSearch(t, h, `{"query":"zzxunmatcheduniversal999"}`)
 	if code != http.StatusOK || resp.Status != rag.StatusNoMatches || resp.Hits == nil || len(resp.Hits) != 0 || resp.Total != 0 {
 		t.Fatalf("unexpected no_matches response: HTTP %d %+v", code, resp)
+	}
+}
+
+func TestUniversalSearchRecentCodeFiles(t *testing.T) {
+	dir := initTestGitRepo(t)
+	writeAndCommit(t, dir, map[string]string{
+		"src/older.go": "package older", "src/removed.go": "package removed", "repeat.go": "package first",
+	}, "first")
+	runGitAt(t, dir, "rm", "src/removed.go")
+	if err := os.Symlink("repeat.go", filepath.Join(dir, "link.go")); err != nil {
+		t.Fatal(err)
+	}
+	writeAndCommit(t, dir, map[string]string{
+		"repeat.go": "package second", "src/тест 1.ts": "const a = 1",
+		"docs/readme.md": "# text", "dist/bundle.js": "minified", "vendor/lib.go": "package vendor",
+		"binary.go": "a\x00b", "big.ts": strings.Repeat("x", maxGitFilePreviewBytes+1),
+		"bad\u202ego.ts": "const b = 1", "invalid.ts": "\xff", "web/src/api/generated/test.ts": "generated",
+	}, "modify and delete")
+	runGitAt(t, dir, "checkout", "-b", "feature")
+	writeAndCommit(t, dir, map[string]string{"new.swift": "struct New {}"}, "on active branch")
+	runGitAt(t, dir, "checkout", "main")
+	writeAndCommit(t, dir, map[string]string{"other.go": "package other"}, "only main")
+	repo, err := gitcheck.Open(t.Context(), dir, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &App{project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}, activeBranchName: "feature"}
+	h := app.Handler(testHost)
+	code, resp := postUniversalSearch(t, h, `{"scope":"code","query":"  "}`)
+	var paths []string
+	for _, hit := range resp.Hits {
+		paths = append(paths, hit.Path)
+		if hit.Kind != "code" || hit.TargetKind != "code" || hit.TargetID != hit.Path || hit.Snippet != "" {
+			t.Fatalf("unexpected suggestion %+v", hit)
+		}
+	}
+	if code != http.StatusOK || resp.Status != rag.StatusOK || resp.Total != 4 ||
+		!slices.Equal(paths, []string{"new.swift", "repeat.go", "src/тест 1.ts", "src/older.go"}) {
+		t.Fatalf("unexpected recent files: HTTP %d %+v", code, resp)
+	}
+	code, resp = postUniversalSearch(t, h, `{"scope":"code","limit":1}`)
+	if code != http.StatusOK || resp.Total != 4 || len(resp.Hits) != 1 || resp.Hits[0].Path != "new.swift" {
+		t.Fatalf("unexpected limited suggestions: HTTP %d %+v", code, resp)
+	}
+	code, resp = postUniversalSearch(t, h, `{"scope":"code","preferred_paths":["../outside.go","other.go","not-created.ts","src/older.go","src/older.go","big.ts","vendor/lib.go"]}`)
+	if code != http.StatusOK || len(resp.Hits) != 4 || resp.Hits[0].Path != "src/older.go" || resp.Hits[1].Path != "new.swift" {
+		t.Fatalf("expected only valid paths on the active branch, preferred first: HTTP %d %+v", code, resp)
+	}
+}
+
+func TestUniversalSearchCodeScope(t *testing.T) {
+	dir := initTestGitRepo(t)
+	repo, err := gitcheck.Open(t.Context(), dir, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	app := &App{project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}}
+	h := app.Handler(testHost)
+	code, resp := postUniversalSearch(t, h, `{"scope":"code"}`)
+	if code != http.StatusOK || resp.Status != rag.StatusNoMatches || resp.Hits == nil || len(resp.Hits) != 0 {
+		t.Fatalf("empty code history: HTTP %d %+v", code, resp)
+	}
+	writeAndCommit(t, dir, map[string]string{
+		"docs/needle.md": "# needle", "src/runtime.go": "package demo\nfunc needle() {}",
+	}, "code and docs")
+	for _, query := range []string{"runtime.go", "needle"} {
+		code, resp := postUniversalSearch(t, h, `{"scope":"code","query":"`+query+`","limit":1}`)
+		if code != http.StatusOK || len(resp.Hits) != 1 || resp.Hits[0].Path != "src/runtime.go" ||
+			(query == "needle" && resp.Hits[0].Line != 2) {
+			t.Fatalf("code search %q: HTTP %d %+v", query, code, resp)
+		}
+	}
+	for _, body := range []string{`{"scope":"other","query":"needle"}`, `{"scope":"code","query":"` + testSyntheticGitHubPAT() + `"}`} {
+		if code, resp := postUniversalSearch(t, h, body); code != http.StatusBadRequest || resp.Status != rag.StatusBadQuery {
+			t.Fatalf("expected bad query, HTTP %d %+v", code, resp)
+		}
+	}
+}
+
+func TestUniversalSearchPrivateSourcesStayOutOfMCP(t *testing.T) {
+	requireDeskPostgres(t)
+	t.Setenv("VRN_EMBED_URL", "")
+	repoDir := initTestGitRepo(t)
+	writeAndCommit(t, repoDir, map[string]string{
+		"openspec/specs/mail/spec.md": "# mail Specification\n\n## Layout\n\nQuasar public layout guide.\n",
+	}, "seed public document")
+	app, err := OpenProject(t.Context(), newTempDeskDir(t, "vrn-univ-private-"), repoDir, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer app.Close()
+	h := app.Handler(testHost)
+	c := client{handler: h}
+	c.read(t)
+	c.post(t, Command{Action: "receive", Title: "Quasar correspondence", Body: "PrivateLetterMarker", Private: true}, http.StatusOK)
+	if _, err := app.upsertContextZone(t.Context(), contextZoneUpsertRequest{
+		Zone: ZonePrivate, EntityType: "memo", EntityKey: "quasar-zone",
+		Title: "Quasar checklist", Body: "PrivateZoneMarker",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	const query = `{"query":"quasar"}`
+	code, resp := postUniversalSearch(t, h, query)
+	if code != http.StatusOK || resp.Status != rag.StatusOK {
+		t.Fatalf("operator HTTP %d: %+v", code, resp)
+	}
+	var letter, zone bool
+	for _, hit := range resp.Hits {
+		if hit.Private && strings.HasPrefix(hit.ID, "note:letter:") && strings.Contains(hit.Snippet, "PrivateLetterMarker") {
+			letter = true
+		}
+		if hit.Private && hit.Code == "quasar-zone" && strings.Contains(hit.Snippet, "PrivateZoneMarker") {
+			zone = true
+		}
+	}
+	if !letter || !zone {
+		t.Fatalf("expected private records for operator: %+v", resp.Hits)
+	}
+
+	assertPublic := func(body string) {
+		t.Helper()
+		for _, private := range []string{"PrivateLetterMarker", "PrivateZoneMarker", "Quasar correspondence", "Quasar checklist", "quasar-zone"} {
+			if strings.Contains(body, private) {
+				t.Fatalf("operator-only record returned outside universal search: %s", body)
+			}
+		}
+	}
+	req := httptest.NewRequest(http.MethodPost, origin+"/api/search/universal", strings.NewReader(query))
+	req.Host = testHost
+	req.Header.Set("X-VRN-Desk", "1")
+	req.Header.Set("X-VRN-Actor", "agent")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Content-Type", "application/json")
+	denied := httptest.NewRecorder()
+	h.ServeHTTP(denied, req)
+	if denied.Code != http.StatusForbidden {
+		t.Fatalf("agent got HTTP %d", denied.Code)
+	}
+	assertPublic(denied.Body.String())
+
+	rec := postMCP(t, h, map[string]any{
+		"jsonrpc": "2.0", "id": 67, "method": "tools/call",
+		"params": map[string]any{"name": "sdd_search_context", "arguments": map[string]any{"query": "quasar"}},
+	})
+	assertPublic(rec.Body.String())
+	var response struct {
+		Result struct {
+			IsError bool           `json:"isError"`
+			Content SearchResponse `json:"structuredContent"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	result := response.Result
+	if rec.Code != http.StatusOK || result.IsError || result.Content.Status != rag.StatusOK || len(result.Content.Hits) == 0 || !strings.HasSuffix(result.Content.Hits[0].URI, "openspec/specs/mail/spec.md") {
+		t.Fatalf("MCP missed public document: %s", rec.Body.String())
 	}
 }

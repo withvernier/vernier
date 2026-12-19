@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"vernier/internal/agentcli/ops"
 )
 
 func unsetEnvForTest(t *testing.T, key string) {
@@ -81,7 +83,7 @@ func TestInitShadowWritesExcludeLeavesGitignoreAndStatusClean(t *testing.T) {
 	}
 	excludeText := string(excludeRaw)
 	for _, want := range []string{
-		shadowBeginMarker,
+		ops.ShadowBeginMarker,
 		"openspec/",
 		".vernier/",
 		".vrn/",
@@ -89,7 +91,7 @@ func TestInitShadowWritesExcludeLeavesGitignoreAndStatusClean(t *testing.T) {
 		".codex/hooks.json",
 		".worktrees/",
 		".ctxignore",
-		shadowEndMarker,
+		ops.ShadowEndMarker,
 	} {
 		if !strings.Contains(excludeText, want) {
 			t.Fatalf(".git/info/exclude missing %q:\n%s", want, excludeText)
@@ -130,7 +132,7 @@ func TestInitShadowWritesExcludeLeavesGitignoreAndStatusClean(t *testing.T) {
 	if err != nil {
 		t.Fatalf("second RunInit --shadow failed: %v", err)
 	}
-	for _, act := range res2["actions"].([]initAction) {
+	for _, act := range res2["actions"].([]ops.InitAction) {
 		if act.Action != "unchanged" {
 			t.Fatalf("expected unchanged on second shadow init, got %+v", act)
 		}
@@ -185,7 +187,7 @@ func TestInitShadowPreservesUserExcludeDryRunAndErrors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(gotExclude), "local-scratch.txt") || !strings.Contains(string(gotExclude), shadowBeginMarker) {
+	if !strings.Contains(string(gotExclude), "local-scratch.txt") || !strings.Contains(string(gotExclude), ops.ShadowBeginMarker) {
 		t.Fatalf("expected user exclude lines preserved alongside shadow block:\n%s", string(gotExclude))
 	}
 	if _, err := os.Stat(filepath.Join(repo, ".gitignore")); !os.IsNotExist(err) {
@@ -225,7 +227,7 @@ func TestInitShadowInWorktreeAndOperatorCLI(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read common exclude: %v", err)
 	}
-	if !strings.Contains(string(commonExclude), shadowBeginMarker) {
+	if !strings.Contains(string(commonExclude), ops.ShadowBeginMarker) {
 		t.Fatalf("expected shadow block in common exclude:\n%s", string(commonExclude))
 	}
 

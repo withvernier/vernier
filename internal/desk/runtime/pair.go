@@ -2,7 +2,9 @@ package runtime
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"vernier/internal/desk/deskkit"
@@ -79,7 +81,6 @@ func PreparePairStart(ctx context.Context, in PairStartInput, activeBranch strin
 	if err != nil {
 		return out, deskkit.Problem(err.Error())
 	}
-	out.Paths = paths
 	rawHolder := strings.TrimSpace(in.Holder)
 	if rawHolder == "" {
 		rawHolder = "operator"
@@ -96,6 +97,40 @@ func PreparePairStart(ctx context.Context, in PairStartInput, activeBranch strin
 	if base := strings.TrimSpace(in.BaseSHA); base != "" && base != sha {
 		return out, deskkit.Problem("base_sha не совпадает с HEAD рабочего дерева")
 	}
+	out.Paths, err = pairScope(out.Root, paths)
+	if err != nil {
+		return out, deskkit.Problem(err.Error())
+	}
 	out.BaseSHA = sha
 	return out, nil
+}
+
+// pairScope resolves validated operands in the verified checkout. Missing paths
+// stay exact unless the operator explicitly requested a future directory.
+func pairScope(root string, paths []string) ([]string, error) {
+	tree, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, fmt.Errorf("не удалось открыть рабочее дерево pair: %w", err)
+	}
+	defer tree.Close()
+	for i, name := range paths {
+		if strings.HasSuffix(name, "/") {
+			continue
+		}
+		info, err := tree.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("не удалось проверить путь pair %q: %w", name, err)
+		}
+		if info.IsDir() {
+			paths[i] += "/"
+		}
+	}
+	// Apply the same symlink, nested repository and file checks as check-write.
+	if err := gitcheck.CheckWritePaths(root, paths, paths); err != nil {
+		return nil, err
+	}
+	return gitcheck.NormalizeScope(paths)
 }

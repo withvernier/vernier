@@ -9,19 +9,21 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vernier/internal/agentcli/ops"
 )
 
 type gardenReportJSON struct {
-	OK                     bool                   `json:"ok"`
-	UnarchivedChanges      []string               `json:"unarchived_changes"`
-	UnarchivedChangesCount int                    `json:"unarchived_changes_count"`
-	ProposedADRs           []string               `json:"proposed_adrs"`
-	ProposedADRsCount      int                    `json:"proposed_adrs_count"`
-	UnmappedPackages       []string               `json:"unmapped_packages"`
-	UnmappedPackagesCount  int                    `json:"unmapped_packages_count"`
-	NeedsArchiving         bool                   `json:"needs_archiving"`
-	Recommendations        []gardenRecommendation `json:"recommendations"`
-	Warnings               []string               `json:"warnings"`
+	OK                     bool                       `json:"ok"`
+	UnarchivedChanges      []string                   `json:"unarchived_changes"`
+	UnarchivedChangesCount int                        `json:"unarchived_changes_count"`
+	ProposedADRs           []string                   `json:"proposed_adrs"`
+	ProposedADRsCount      int                        `json:"proposed_adrs_count"`
+	UnmappedPackages       []string                   `json:"unmapped_packages"`
+	UnmappedPackagesCount  int                        `json:"unmapped_packages_count"`
+	NeedsArchiving         bool                       `json:"needs_archiving"`
+	Recommendations        []ops.GardenRecommendation `json:"recommendations"`
+	Warnings               []string                   `json:"warnings"`
 }
 
 func writeTestFile(t *testing.T, root, rel, content string) {
@@ -167,7 +169,7 @@ components:
 	writeTestFile(t, repo, "internal/core/core.go", "package core\n")
 
 	// With unarchived changes only: ok=true, needs_archiving=true, warning emitted.
-	res, ok := checkGarden(repo)
+	res, ok := ops.CheckGarden(repo)
 	if !ok {
 		t.Fatalf("expected ok=true when only unarchived changes remain, got %+v", res)
 	}
@@ -187,7 +189,7 @@ components:
 	if err := os.RemoveAll(filepath.Join(repo, "openspec/changes/pending-change")); err != nil {
 		t.Fatal(err)
 	}
-	res2, ok2 := checkGarden(repo)
+	res2, ok2 := ops.CheckGarden(repo)
 	if !ok2 {
 		t.Fatalf("expected ok=true for completely clean garden, got %+v", res2)
 	}
@@ -209,7 +211,7 @@ func TestDoctorGardenCurrentRepo(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	res, ok := checkGarden(root)
+	res, ok := ops.CheckGarden(root)
 	raw, err := json.Marshal(res)
 	if err != nil {
 		t.Fatal(err)
@@ -233,13 +235,13 @@ func TestDoctorChecksModularReferencesDrift(t *testing.T) {
 	if err != nil {
 		absHome = home
 	}
-	if _, err := runSetup(absHome, false, false, false, false); err != nil {
-		t.Fatalf("runSetup failed: %v", err)
+	if _, err := ops.RunSetup(absHome, false, false, false, false); err != nil {
+		t.Fatalf("ops.RunSetup failed: %v", err)
 	}
 
-	resOK, ok := checkCodexRulesAndSkills(absHome)
+	resOK, ok := ops.CheckCodexRulesAndSkills(absHome)
 	if !ok {
-		t.Fatalf("expected checkCodexRulesAndSkills ok=true after setup, got %+v", resOK)
+		t.Fatalf("expected ops.CheckCodexRulesAndSkills ok=true after setup, got %+v", resOK)
 	}
 	skillsList, _ := resOK["skills"].([]object)
 	refEntries := 0
@@ -259,9 +261,9 @@ func TestDoctorChecksModularReferencesDrift(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resDrift, okDrift := checkCodexRulesAndSkills(absHome)
+	resDrift, okDrift := ops.CheckCodexRulesAndSkills(absHome)
 	if okDrift {
-		t.Fatalf("expected checkCodexRulesAndSkills ok=false when reference drifted, got %+v", resDrift)
+		t.Fatalf("expected ops.CheckCodexRulesAndSkills ok=false when reference drifted, got %+v", resDrift)
 	}
 	found := false
 	for _, entry := range resDrift["skills"].([]object) {
@@ -290,7 +292,7 @@ func TestDoctorChecksNativeAgySchemaAndGitHooks(t *testing.T) {
 			"Stop": [{"matcher":"","hooks":[{"type":"command","command":"vrn hook --harness agy --event stop"}]}]
 		}
 	}`)
-	agyLegacy, legacyOK := inspectHookFile(repo, ".agents/hooks.json")
+	agyLegacy, legacyOK := ops.InspectHookFile(repo, ".agents/hooks.json")
 	if legacyOK || agyLegacy["status"] != "legacy_schema" {
 		t.Fatalf("expected legacy_schema failure for old .agents/hooks.json, got ok=%v obj=%+v", legacyOK, agyLegacy)
 	}
@@ -302,18 +304,18 @@ func TestDoctorChecksNativeAgySchemaAndGitHooks(t *testing.T) {
 			"PreToolUse": [{"matcher":"run_command|edit_file|write_file","hooks":[{"type":"command","command":"vrn hook --harness agy --event pre_tool"}]}]
 		}
 	}`)
-	agyPartial, partialOK := inspectHookFile(repo, ".agents/hooks.json")
+	agyPartial, partialOK := ops.InspectHookFile(repo, ".agents/hooks.json")
 	if partialOK || agyPartial["status"] != "incomplete_lifecycle" {
 		t.Fatalf("expected incomplete_lifecycle, got ok=%v obj=%+v", partialOK, agyPartial)
 	}
 
-	// 3. After runInit without --git-hooks: agy + codex hooks ok, but checkHooks fails closed while git_hooks are missing.
+	// 3. After runInit without --git-hooks: agy + codex hooks ok, but ops.CheckHooks fails closed while git_hooks are missing.
 	if _, err := runInit(t.Context(), repo, false, false, false); err != nil {
 		t.Fatalf("runInit failed: %v", err)
 	}
-	hooksRep, hooksOK := checkHooks(repo)
+	hooksRep, hooksOK := ops.CheckHooks(repo)
 	if hooksOK {
-		t.Fatalf("expected checkHooks fail-closed ok=false without --git-hooks, got %+v", hooksRep)
+		t.Fatalf("expected ops.CheckHooks fail-closed ok=false without --git-hooks, got %+v", hooksRep)
 	}
 	if errMsg, _ := hooksRep["error"].(string); strings.TrimSpace(errMsg) == "" {
 		t.Fatalf("expected non-empty error when git_hooks are missing, got %+v", hooksRep)
@@ -334,9 +336,9 @@ func TestDoctorChecksNativeAgySchemaAndGitHooks(t *testing.T) {
 	if _, err := runInit(t.Context(), repo, false, false, true); err != nil {
 		t.Fatalf("runInit --git-hooks failed: %v", err)
 	}
-	hooksRepAfter, hooksOKAfter := checkHooks(repo)
+	hooksRepAfter, hooksOKAfter := ops.CheckHooks(repo)
 	if !hooksOKAfter {
-		t.Fatalf("expected checkHooks ok=true after --git-hooks, got %+v", hooksRepAfter)
+		t.Fatalf("expected ops.CheckHooks ok=true after --git-hooks, got %+v", hooksRepAfter)
 	}
 	gitHooksAfter := hooksRepAfter["git_hooks"].(object)
 	if gitHooksAfter["ok"] != true || gitHooksAfter["status"] != "ok" {
@@ -359,12 +361,12 @@ func TestDoctorHookLifecycleWithLegacyEntries(t *testing.T) {
 	} {
 		t.Run(tc.path+"/"+tc.status, func(t *testing.T) {
 			writeTestFile(t, repo, tc.path, `{"ctx-next":{},`+tc.doc+`}`)
-			rep, ok := inspectHookFile(repo, tc.path)
+			rep, ok := ops.InspectHookFile(repo, tc.path)
 			if ok || rep["ok"] != false || rep["status"] != tc.status {
 				t.Fatalf("unexpected hook diagnostics: %+v", rep)
 			}
 			legacy, _ := rep["legacy_hooks"].([]string)
-			if rep["hint"] != legacyHooksRemediationHint || !slices.Equal(legacy, []string{"ctx-next"}) {
+			if rep["hint"] != ops.LegacyHooksRemediationHint || !slices.Equal(legacy, []string{"ctx-next"}) {
 				t.Fatalf("missing legacy diagnostics: %+v", rep)
 			}
 			if tc.missing == "" {
@@ -433,9 +435,9 @@ func TestDoctorDetectsLegacyCtxHooksAndPassesAfterInit(t *testing.T) {
 	}
 
 	// 3. Doctor must detect legacy hooks in both files, report legacy_hooks and hint `vrn init --git-hooks`, and mark ok=false.
-	hooksRep, hooksOK := checkHooks(repo)
+	hooksRep, hooksOK := ops.CheckHooks(repo)
 	if hooksOK {
-		t.Fatalf("expected checkHooks ok=false with legacy hooks, got %+v", hooksRep)
+		t.Fatalf("expected ops.CheckHooks ok=false with legacy hooks, got %+v", hooksRep)
 	}
 	filesObj := hooksRep["files"].(object)
 	agyRep := filesObj["agy"].(object)
@@ -467,9 +469,9 @@ func TestDoctorDetectsLegacyCtxHooksAndPassesAfterInit(t *testing.T) {
 	if _, err := runInit(t.Context(), repo, false, false, true); err != nil {
 		t.Fatalf("remediation runInit failed: %v", err)
 	}
-	cleanRep, cleanOK := checkHooks(repo)
+	cleanRep, cleanOK := ops.CheckHooks(repo)
 	if !cleanOK {
-		t.Fatalf("expected checkHooks ok=true after remediation init, got %+v", cleanRep)
+		t.Fatalf("expected ops.CheckHooks ok=true after remediation init, got %+v", cleanRep)
 	}
 	afterAgy, _ := os.ReadFile(agyPath)
 	if !strings.Contains(string(afterAgy), "echo keep-doctor-test") {
@@ -502,7 +504,7 @@ func TestDoctorBinaryFreshnessCoversDeskAndWebSrc(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	freshRes, freshOK := checkBinaryFreshness(t.Context(), repo, false, binPath)
+	freshRes, freshOK := ops.CheckBinaryFreshness(t.Context(), repo, false, binPath)
 	if !freshOK || freshRes["stale"] != false || freshRes["status"] != "fresh" {
 		t.Fatalf("expected fresh binary when cmd/vrn-desk and web/src are older, got ok=%v res=%+v", freshOK, freshRes)
 	}
@@ -510,7 +512,7 @@ func TestDoctorBinaryFreshnessCoversDeskAndWebSrc(t *testing.T) {
 	if err := os.Chtimes(deskSrc, newer, newer); err != nil {
 		t.Fatal(err)
 	}
-	deskRes, deskOK := checkBinaryFreshness(t.Context(), repo, false, binPath)
+	deskRes, deskOK := ops.CheckBinaryFreshness(t.Context(), repo, false, binPath)
 	if deskOK || deskRes["stale"] != true || deskRes["newest_source"] != "cmd/vrn-desk/main.go" {
 		t.Fatalf("expected stale binary for newer cmd/vrn-desk/main.go, got ok=%v res=%+v", deskOK, deskRes)
 	}
@@ -521,7 +523,7 @@ func TestDoctorBinaryFreshnessCoversDeskAndWebSrc(t *testing.T) {
 	if err := os.Chtimes(webSrc, newer, newer); err != nil {
 		t.Fatal(err)
 	}
-	webRes, webOK := checkBinaryFreshness(t.Context(), repo, false, binPath)
+	webRes, webOK := ops.CheckBinaryFreshness(t.Context(), repo, false, binPath)
 	if webOK || webRes["stale"] != true || webRes["newest_source"] != "web/src/App.tsx" {
 		t.Fatalf("expected stale binary for newer web/src/App.tsx, got ok=%v res=%+v", webOK, webRes)
 	}

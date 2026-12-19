@@ -32,7 +32,7 @@ capabilities: [agent-inbox, mail, work-review]
 
 ## Решение
 
-### 1. Порядок разрешения PostgreSQL 17 (`internal/desk/pg_runtime.go`)
+### 1. Порядок разрешения PostgreSQL 17 (`internal/desk/pgops/pg_runtime.go`)
 
 ```mermaid
 flowchart LR

@@ -1,9 +1,12 @@
 package desk
 
-import "testing"
+import (
+	"testing"
+
+	"vernier/internal/desk/coord"
+)
 
 func TestChiefPendingControlLevels(t *testing.T) {
-	e := &deskChiefEngine{}
 	raw := []byte(`{"letters":[{"id":1,"status":"pending"},{"id":2,"critical":{}}],"tasks":[{"history":[{"id":3}]}]}`)
 	for _, tc := range []struct {
 		level  string
@@ -16,7 +19,7 @@ func TestChiefPendingControlLevels(t *testing.T) {
 		{"a3", false, false},
 		{"unknown", false, false},
 	} {
-		got := e.loadPendingDecisionsForPacket(t.Context(), raw, tc.level)
+		got := coord.PendingDecisions(t.Context(), raw, tc.level, nil)
 		if len(got) != 3 || got[0].Gate != "A3" || got[0].Delegable ||
 			got[1].Gate != "A1" || got[1].Delegable != tc.a1 ||
 			got[2].Gate != "A2" || got[2].Delegable != tc.a2 {
@@ -24,7 +27,7 @@ func TestChiefPendingControlLevels(t *testing.T) {
 		}
 	}
 	for _, invalid := range []string{"", "{", `{"tasks":true}`} {
-		if got := e.loadPendingDecisionsForPacket(t.Context(), []byte(invalid), ControlLevelA4); got != nil {
+		if got := coord.PendingDecisions(t.Context(), []byte(invalid), ControlLevelA4, nil); got != nil {
 			t.Errorf("malformed snapshot %q: %+v", invalid, got)
 		}
 	}

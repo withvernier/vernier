@@ -1,4 +1,4 @@
-// Package coord contains Desk coordinator policy independent of HTTP and storage.
+// Package coord implements Desk coordinator policies and dispatch services.
 package coord
 
 import (

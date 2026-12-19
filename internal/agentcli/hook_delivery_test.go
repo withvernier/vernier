@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"vernier/internal/agentcli/ops"
 	"vernier/internal/hook"
 )
 
@@ -60,8 +62,8 @@ func TestHookSessionStartSkillDriftNotice(t *testing.T) {
 	}
 
 	// 2. Installed and up-to-date SKILL.md -> silent.
-	if _, err := runSetup(home, false, false, false, false); err != nil {
-		t.Fatalf("runSetup failed: %v", err)
+	if _, err := ops.RunSetup(home, false, false, false, false); err != nil {
+		t.Fatalf("ops.RunSetup failed: %v", err)
 	}
 	for _, h := range []string{"agy", "codex"} {
 		if out := runSessionStart(h); strings.Contains(out, sessionStartSkillDriftNotice) {

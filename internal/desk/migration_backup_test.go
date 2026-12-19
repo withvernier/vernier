@@ -14,7 +14,7 @@ import (
 )
 
 // pg_dump targets the postgres database, so never use the shared test server.
-func migrationFixture(t *testing.T, version int64, extra []discoveredExtraMigration) (*App, string) {
+func migrationFixture(t *testing.T, version int64, extra []pgops.ExtraMigration) (*App, string) {
 	t.Helper()
 	ctx := t.Context()
 	bin, root, data := bootstrapLocalPGData(t, "vrn-up-")
@@ -50,7 +50,7 @@ func migrationFixture(t *testing.T, version int64, extra []discoveredExtraMigrat
 	if len(extra) > 0 {
 		app.ensureTrgm(ctx, newMigrationSession())
 		var executed []string
-		provider, err := newExtraMigrationProvider(sqlDB, extra, &executed)
+		provider, err := pgops.NewExtraMigrationProvider(sqlDB, extra, &executed)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -87,16 +87,16 @@ func migrationSnapshots(t *testing.T, root string, want int) string {
 }
 
 func TestMigrationBackupUpgradeMatrix(t *testing.T) {
-	all, err := discoverExtraMigrations(extraMigrationFS, extraMigrationsDir)
+	all, err := pgops.DiscoverExtraMigrations(extraMigrationFS, extraMigrationsDir)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bases := deskMigrations(newMigrationSession())
 	last := bases[len(bases)-1].Version
-	check := func(t *testing.T, version int64, extra []discoveredExtraMigration) {
+	check := func(t *testing.T, version int64, extra []pgops.ExtraMigration) {
 		ctx := t.Context()
 		old, root := migrationFixture(t, version, extra)
-		hasIndex := len(extra) > 0 && extra[len(extra)-1].version >= 30
+		hasIndex := len(extra) > 0 && extra[len(extra)-1].Version >= 30
 		if hasIndex {
 			mustExec(t, ctx, old.db, `INSERT INTO rag_sources(source_key,title,root_path,authority,trust)
 				VALUES ('manual','Руководство','docs',1,'trusted');
@@ -150,7 +150,7 @@ func TestMigrationBackupUpgradeMatrix(t *testing.T) {
 		t.Run(fmt.Sprintf("base-%d", base.Version), func(t *testing.T) { check(t, base.Version, nil) })
 	}
 	for i := 1; i < len(all); i++ {
-		t.Run(fmt.Sprintf("extra-%d", all[i-1].version), func(t *testing.T) { check(t, last, all[:i]) })
+		t.Run(fmt.Sprintf("extra-%d", all[i-1].Version), func(t *testing.T) { check(t, last, all[:i]) })
 	}
 }
 
@@ -235,7 +235,7 @@ func TestMigrationBackupRetainedAfterFailure(t *testing.T) {
 
 func TestMigrationBackupProbedRepair(t *testing.T) {
 	ctx := t.Context()
-	all, err := discoverExtraMigrations(extraMigrationFS, extraMigrationsDir)
+	all, err := pgops.DiscoverExtraMigrations(extraMigrationFS, extraMigrationsDir)
 	if err != nil {
 		t.Fatal(err)
 	}

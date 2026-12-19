@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
 )
 
@@ -33,7 +34,7 @@ func TestProjectCheckPersistence(t *testing.T) {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		got, err := approvedMergeChecks(repo)
+		got, err := merge.ApprovedChecks(repo)
 		if err != nil || got["*"].Command != "git status" {
 			t.Fatal(got, err)
 		}
@@ -41,21 +42,21 @@ func TestProjectCheckPersistence(t *testing.T) {
 	}
 	other := repo
 	other.Key = "local-" + strings.Repeat("b", 64)
-	if got, err := approvedMergeChecks(other); err != nil || len(got) != 0 {
+	if got, err := merge.ApprovedChecks(other); err != nil || len(got) != 0 {
 		t.Fatal(got, err)
 	}
 	if err := os.WriteFile(p, []byte(`{"*":"git diff"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := approvedMergeChecks(repo); err != nil || got["*"].Command != "git diff" {
+	if got, err := merge.ApprovedChecks(repo); err != nil || got["*"].Command != "git diff" {
 		t.Fatal(got, err)
 	}
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"git diff --check"}`)
-	if got, err := approvedMergeChecks(repo); err != nil || got["*"].Command != "git diff --check" {
+	if got, err := merge.ApprovedChecks(repo); err != nil || got["*"].Command != "git diff --check" {
 		t.Fatal(got, err)
 	}
 	t.Setenv("VRN_MERGE_CHECKS", "")
-	if _, err := approvedMergeChecks(repo); err == nil {
+	if _, err := merge.ApprovedChecks(repo); err == nil {
 		t.Fatal("invalid override ignored")
 	}
 }
@@ -73,7 +74,7 @@ func TestRejectUnsafeProjectChecks(t *testing.T) {
 	}
 	reject := func() {
 		t.Helper()
-		if got, err := approvedMergeChecks(repo); err == nil || len(got) != 0 || strings.Contains(err.Error(), "untrusted") {
+		if got, err := merge.ApprovedChecks(repo); err == nil || len(got) != 0 || strings.Contains(err.Error(), "untrusted") {
 			t.Fatal(got, err)
 		}
 	}
@@ -120,14 +121,14 @@ func TestDerivedArtifactsPolicyValidation(t *testing.T) {
 	if err := os.WriteFile(p, []byte(validJSON), 0600); err != nil {
 		t.Fatal(err)
 	}
-	checks, err := approvedMergeChecks(repo)
+	checks, err := merge.ApprovedChecks(repo)
 	if err != nil || checks["*"].Command != "go test ./..." || !checks["*"].AcceptVerified {
 		t.Fatalf("approvedMergeChecks failed with derived_artifacts: %+v, err=%v", checks, err)
 	}
 	if _, exists := checks["derived_artifacts"]; exists {
 		t.Fatal("derived_artifacts must not leak into merge check map")
 	}
-	rules, err := approvedDerivedArtifactRules(repo)
+	rules, err := merge.ApprovedDerivedArtifactRules(repo)
 	if err != nil || len(rules) != 1 {
 		t.Fatalf("approvedDerivedArtifactRules failed: %+v, err=%v", rules, err)
 	}
@@ -141,7 +142,7 @@ func TestDerivedArtifactsPolicyValidation(t *testing.T) {
 	if err := os.Chmod(p, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := approvedDerivedArtifactRules(repo); err == nil {
+	if _, err := merge.ApprovedDerivedArtifactRules(repo); err == nil {
 		t.Fatal("expected 0644 policy with derived_artifacts to be rejected")
 	}
 	if err := os.Chmod(p, 0600); err != nil {
@@ -167,10 +168,10 @@ func TestDerivedArtifactsPolicyValidation(t *testing.T) {
 		if err := os.WriteFile(p, []byte(raw), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := approvedDerivedArtifactRules(repo); err == nil {
+		if _, err := merge.ApprovedDerivedArtifactRules(repo); err == nil {
 			t.Errorf("accepted invalid derived_artifacts config: %s", raw)
 		}
-		if _, err := approvedMergeChecks(repo); err == nil {
+		if _, err := merge.ApprovedChecks(repo); err == nil {
 			t.Errorf("approvedMergeChecks accepted invalid derived_artifacts config: %s", raw)
 		}
 	}

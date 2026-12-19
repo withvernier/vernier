@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
@@ -30,7 +31,7 @@ func writeRepoFile(t *testing.T, root, rel, content string) {
 	}
 }
 
-func seedOOBOpenSpecCatalog(t *testing.T, f *mergeFixture) {
+func seedOOBOpenSpecCatalog(t *testing.T, f *projectFixture) {
 	t.Helper()
 	root := f.app.repos[f.app.project].Path
 	f.git("switch", "main")
@@ -121,7 +122,7 @@ func doOOBJSON(t *testing.T, h http.Handler, method, path string, asAgent bool, 
 }
 
 func TestOOBFirstRunCursorNoHistoricalSpam(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	f.git("switch", "main")
 	writeRepoFile(t, repo.Path, "hist1.txt", "1\n")
@@ -239,7 +240,7 @@ func TestOOBHarnessFFAndThreeWayMergeZeroFalsePositives(t *testing.T) {
 	f.git("commit", "-m", "feat: three-way branch commit")
 	sha2 := f.git("rev-parse", "HEAD")
 	tree2 := f.git("rev-parse", "--verify", sha2+"^{tree}")
-	recordPassedCheckOutcome(t, f, run2, id2, repo, "feat/one", sha2, tree2, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+	f.recordPassedCheckOutcome(t, run2, id2, repo, "feat/one", sha2, tree2, "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
 	f.post(t, Command{
 		Action: "submit", Task: id2, Part: "R1", Root: repo.Path, Branch: "feat/one", Run: run2, SHA: sha2, Body: "tested",
 		Evidence: []openspec.ScenarioEvidence{{Scenario: "unit", Status: "passed", Test: "TestUnit", SHA: sha2, TreeSHA: tree2, Report: validEvalScenarioReport(sha2, tree2)}},
@@ -283,7 +284,7 @@ func TestOOBHarnessFFAndThreeWayMergeZeroFalsePositives(t *testing.T) {
 }
 
 func TestOOBDirectCommitImpactDriftAndResolution(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	seedOOBOpenSpecCatalog(t, f)
 	repo := f.app.repos[f.app.project]
 
@@ -382,7 +383,7 @@ type oobStateView struct {
 	Status             string           `json:"status"`
 }
 
-func assertOOBStateAndRunImpact(t *testing.T, f *mergeFixture, revBefore int64, oobSHA string, taskID string) oobStateView {
+func assertOOBStateAndRunImpact(t *testing.T, f *projectFixture, revBefore int64, oobSHA string, taskID string) oobStateView {
 	t.Helper()
 	stateRec := doOOBJSON(t, f.handler, http.MethodGet, "/api/state", false, nil)
 	if stateRec.Code != 200 {
@@ -443,7 +444,7 @@ func assertOOBStateAndRunImpact(t *testing.T, f *mergeFixture, revBefore int64, 
 	return oob
 }
 
-func assertOOBDriftAndOperatorResolution(t *testing.T, f *mergeFixture, oob oobStateView, oobSHA string, createdClaim claimView, taskID string, repo gitcheck.Repository) {
+func assertOOBDriftAndOperatorResolution(t *testing.T, f *projectFixture, oob oobStateView, oobSHA string, createdClaim claimView, taskID string, repo gitcheck.Repository) {
 	t.Helper()
 	for _, asAgent := range []bool{false, true} {
 		driftRec := doOOBJSON(t, f.handler, http.MethodPost, fmt.Sprintf("/api/oob/%d/check-drift", oob.ID), asAgent, nil)
@@ -518,7 +519,7 @@ func assertOOBDriftAndOperatorResolution(t *testing.T, f *mergeFixture, oob oobS
 }
 
 func TestOOBOverlapsExcludeBaseAncestorsAndKeepLaterCommits(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	seedOOBOpenSpecCatalog(t, f)
 	repo := f.app.repos[f.app.project]
 	commitMain := func(rel, content, msg string, observe bool) string {
@@ -578,7 +579,7 @@ func TestOOBFilterTimestampFallbackWithoutRunBase(t *testing.T) {
 		{TaskID: "t-new", TaskKey: "VRN-2", CreatedAt: &newer, Paths: []string{"internal/desk/"}},
 		{TaskID: "t-same", TaskKey: "VRN-3", BaseSHA: "abc123", Paths: []string{"internal/desk/"}},
 	}
-	eligible := filterActiveTaskScopesForOOB(t.Context(), gitcheck.Repository{}, oobCommitRef{SHA: "abc123", CommittedAt: &ts}, scopes)
+	eligible := merge.FilterActiveTaskScopesForOOB(t.Context(), gitcheck.Repository{}, oobCommitRef{SHA: "abc123", CommittedAt: &ts}, scopes)
 	if got := computeOOBTaskOverlaps(eligible, []string{"internal/desk/oob_git.go"}); len(got) != 1 || got[0].TaskID != "t-old" {
 		t.Fatalf("expected only t-old overlap after filter, got %+v", got)
 	}

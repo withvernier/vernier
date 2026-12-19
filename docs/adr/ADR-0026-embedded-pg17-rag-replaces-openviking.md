@@ -14,7 +14,7 @@ capabilities: [context-sources]
 
 На раннем этапе Vernier использовал внешний демон OpenViking (через `github.com/volcengine/OpenViking/sdk/go`) и CLI-профиль CTX Hub (`ctx search`) для семантического поиска по документам, с `circuit breaker` (`gobreaker/v2`), экспоненциальными ретраями (`backoff/v5`) и резервным локальным Okapi BM25 fallback.
 
-С внедрением встроенного локального гибридного RAG на PostgreSQL 17 (`internal/rag`, `vrn agent rag`, `internal/desk/hybrid_search.go`) ситуация принципиально изменилась:
+С внедрением встроенного локального гибридного RAG на PostgreSQL 17 (`internal/rag`, `vrn agent rag`, `internal/desk/knowledge/hybrid.go`) ситуация принципиально изменилась:
 
 1. **Автономность и отсутствие внешних демонов (ADR-0019, ADR-0020).** Vernier работает из коробки с управляемым или системным PostgreSQL 17 без отдельного внешнего сервиса индексации и без конфигурации `VRN_OV_URL` / `VRN_OV_HUB_REPO`.
 2. **Качество поиска и гибридное ранжирование.** Встроенный RAG объединяет морфологический полнотекстовый поиск PostgreSQL 17 (`tsvector` для русского и английского языков), триграммный поиск (`pg_trgm`), опциональные локальные/совместимые эмбеддинги (Ollama / OpenAI-compatible) с инкрементальным кэшем по `content_sha256`, Reciprocal Rank Fusion (RRF) и опциональный cross-encoder reranker. При отсутствии БД в read-only тестах и автономных сценариях работает локальный Okapi BM25.

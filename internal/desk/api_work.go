@@ -2,12 +2,23 @@ package desk
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/gitcheck"
+	"vernier/internal/openspec"
 )
+
+type gitDiffResponse = knowledge.GitDiffResponse
 
 type gitStatusResponse struct {
 	Target   string            `json:"target"`
@@ -32,7 +43,7 @@ type planDiffInput struct {
 }
 
 type planDiffOutput struct {
-	Body planDiffResponse
+	Body reviewpolicy.PlanDiffResponse
 }
 
 type gitStatusInput struct {
@@ -104,12 +115,12 @@ func (a *App) registerGitDiffAPI(api huma.API) {
 			http.StatusNotFound,
 			http.StatusInternalServerError,
 		},
-	}, func(ctx context.Context, in *gitDiffInput) (*gitDiffOutput, error) {
-		resp, err := a.readGitDiff(ctx, in.Repo, in.Base, in.Head)
+	}, func(ctx context.Context, in *knowledge.GitDiffInput) (*knowledge.GitDiffOutput, error) {
+		resp, err := knowledge.ReadGitDiff(ctx, a.repos, a.project, in.Repo, in.Base, in.Head)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
-		return &gitDiffOutput{Body: resp}, nil
+		return &knowledge.GitDiffOutput{Body: resp}, nil
 	})
 }
 
@@ -164,7 +175,7 @@ func (a *App) registerWorkReadAPI(api huma.API) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *planDiffInput) (*planDiffOutput, error) {
-		resp, err := a.readPlanDiff(ctx, in.ID)
+		resp, err := reviewpolicy.ReadPlanDiff(ctx, dbgen.New(a.db), a.project, in.ID)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -336,4 +347,79 @@ func (a *App) registerBatchWorkAPI(api huma.API) {
 		}
 		return &decideBatchOutput{Body: resp}, nil
 	})
+}
+
+type planCheckInput struct {
+	ID   int64  `path:"id" minimum:"1"`
+	Plan int    `query:"plan" minimum:"1" required:"true"`
+	Part int    `query:"part" minimum:"1" required:"true"`
+	Base string `query:"base" required:"true"`
+	SHA  string `query:"sha" required:"true"`
+	Ref  string `query:"ref" required:"true"`
+}
+type planCheckOutput struct {
+	Body gitcheck.PlanCheck
+}
+
+func (a *App) registerPlanCheck(api huma.API) {
+	huma.Register(api, huma.Operation{
+		OperationID: "check-prepared-commit", Method: http.MethodGet, Path: "/api/plan-check/{id}",
+		Summary: "Compare an explicit commit with one part of the current plan",
+	}, func(ctx context.Context, in *planCheckInput) (*planCheckOutput, error) {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		report, err := a.checkPreparedCommit(ctx, in)
+		if err != nil {
+			return nil, mapAPIError(err)
+		}
+		return &planCheckOutput{Body: report}, nil
+	})
+}
+
+func (a *App) checkPreparedCommit(ctx context.Context, in *planCheckInput) (gitcheck.PlanCheck, error) {
+	var empty gitcheck.PlanCheck
+	var body string
+	var bundle openspec.Bundle
+	var branch string
+	repo, ok := a.repos[a.project]
+	if !ok || repo.Key != a.project || a.project == "" {
+		return empty, huma.Error404NotFound("Проект недоступен.")
+	}
+	row, err := dbgen.New(a.db).PlanCheckGetPendingSubmission(ctx, dbgen.PlanCheckGetPendingSubmissionParams{
+		Repo:        a.project,
+		ID:          in.ID,
+		PlanRev:     int32(in.Plan),
+		ArtifactRef: in.Ref,
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return empty, huma.Error404NotFound("Обновите план и повторите сверку.")
+	}
+	if err != nil {
+		return empty, err
+	}
+	body = row.Body
+	branch = row.Branch
+	if len(row.Bundle) > 0 {
+		if err := json.Unmarshal(row.Bundle, &bundle); err != nil {
+			return empty, err
+		}
+	}
+	var rows []Criteria
+	if json.Unmarshal([]byte(body), &rows) != nil || in.Part < 1 || in.Part > len(rows) || strings.TrimSpace(branch) == "" {
+		return empty, problem("Проверьте версию плана и номер критерия.")
+	}
+	repo.Branch = strings.TrimSpace(branch)
+	files := map[string]string{}
+	dir := ""
+	if bundle.Change != "" {
+		dir = "openspec/changes/" + bundle.Change + "/specs"
+		for _, file := range bundle.Files {
+			files[file.Path] = file.Body
+		}
+	}
+	report, err := repo.CheckPlan(ctx, in.Base, in.SHA, rows[in.Part-1].Paths, dir, files)
+	if err != nil {
+		return empty, problem("Проверьте полные SHA базы и коммита, их доступность и порядок в истории Git.")
+	}
+	return report, nil
 }

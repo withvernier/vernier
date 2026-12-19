@@ -335,7 +335,7 @@ func TestResearchCitationGroundingGateInChiefActionCards(t *testing.T) {
 		t.Fatalf("insert chief turn: %v", err)
 	}
 
-	snap := chiefStateSnapshot{rev: 1, stateDigest: "sha256:state-research-1"}
+	snap := chiefStateSnapshot{Rev: 1, StateDigest: "sha256:state-research-1"}
 	drafts := []coordinator.ActionCardDraft{
 		{
 			Kind:      coordinator.CardKindPlanProposal,

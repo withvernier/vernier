@@ -13,7 +13,7 @@ func TestComplianceMetricsFromDeskDB(t *testing.T) {
 	ctx := t.Context()
 
 	var nilApp *App
-	if got, err := nilApp.computeComplianceMetrics(ctx, time.Time{}); err != nil || got != (observability.ComplianceMetrics{}) {
+	if got, err := nilApp.metrics().Compliance(ctx, time.Time{}); err != nil || got != (observability.ComplianceMetrics{}) {
 		t.Fatalf("nil app computeComplianceMetrics = %+v, err=%v", got, err)
 	}
 
@@ -99,7 +99,7 @@ func TestComplianceMetricsFromDeskDB(t *testing.T) {
 	_ = run1b
 	_ = run2a
 
-	got, err := app.computeComplianceMetrics(ctx, now.Add(-24*time.Hour))
+	got, err := app.metrics().Compliance(ctx, now.Add(-24*time.Hour))
 	if err != nil {
 		t.Fatalf("computeComplianceMetrics: %v", err)
 	}

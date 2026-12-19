@@ -3,58 +3,15 @@ package desk
 import (
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
+
+	"vernier/internal/desk/pgops"
 )
-
-func TestSyncPostgresSocketDirAtomicRename(t *testing.T) {
-	dir := t.TempDir()
-	conf := filepath.Join(dir, "postgresql.conf")
-	initial := "listen_addresses = ''\nunix_socket_directories = '/old/.vernier'\n"
-	if err := os.WriteFile(conf, []byte(initial), 0600); err != nil {
-		t.Fatal(err)
-	}
-	beforeInfo, err := os.Stat(conf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	beforeStat, ok := beforeInfo.Sys().(*syscall.Stat_t)
-	if !ok {
-		t.Fatal("expected unix Stat_t")
-	}
-
-	if err := syncPostgresSocketDir(conf, "/new/.vernier"); err != nil {
-		t.Fatalf("syncPostgresSocketDir: %v", err)
-	}
-
-	afterInfo, err := os.Stat(conf)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if afterInfo.Mode().Perm() != 0600 {
-		t.Fatalf("expected 0600 perms, got %o", afterInfo.Mode().Perm())
-	}
-	afterStat, ok := afterInfo.Sys().(*syscall.Stat_t)
-	if !ok {
-		t.Fatal("expected unix Stat_t")
-	}
-	if beforeStat.Ino == afterStat.Ino {
-		t.Fatalf("expected atomic rename to replace inode, before=%d after=%d", beforeStat.Ino, afterStat.Ino)
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.Name(), ".tmp-") {
-			t.Fatalf("unexpected leftover temp file: %s", entry.Name())
-		}
-	}
-}
 
 func TestEnsurePostgresRunningCrashRecoveryOnLocalPG17(t *testing.T) {
 	requireDeskPostgres(t)
@@ -180,5 +137,67 @@ func TestCleanOrphanedWorktreeIndexLocks(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Fatalf("expected %s (%s) preserved, stat err=%v", name, path, err)
 		}
+	}
+}
+
+func TestPGOpenDemoWithoutPGCtlInPathPreservesSystemPG17(t *testing.T) {
+	requireDeskPostgres(t)
+	// Locate real PostgreSQL 17 before stripping PATH so we can also verify
+	// fallback on hosts with non-standard PG17 install directories.
+	origRes, err := pgops.ResolveLocal(t.Context())
+	if err != nil {
+		t.Fatalf("resolve host PostgreSQL 17: %v", err)
+	}
+	realBin := origRes.BinDir
+	if sharedPG != nil {
+		realBin = sharedPG.BinDir()
+	}
+
+	// Expose only git. On Linux /bin may also expose pg_config via /usr/bin.
+	gitPath, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatalf("git unavailable: %v", err)
+	}
+	cleanPathDir := t.TempDir()
+	if err := os.Symlink(gitPath, filepath.Join(cleanPathDir, "git")); err != nil {
+		t.Fatalf("symlink git: %v", err)
+	}
+	t.Setenv("PATH", cleanPathDir)
+	t.Setenv("VRN_PG_BIN", "")
+	t.Setenv("VRN_PG_NO_DOWNLOAD", "1")
+
+	for _, tool := range []string{"pg_config", "pg_ctl", "initdb"} {
+		if p, lookErr := exec.LookPath(tool); lookErr == nil {
+			t.Fatalf("expected %s to be absent from clean PATH, found %s", tool, p)
+		}
+	}
+
+	// Strict system mode rejects missing pg_ctl in PATH.
+	t.Setenv("VRN_PG_MODE", "system")
+	if _, openErr := Open(t.Context(), filepath.Join(t.TempDir(), "sys-fail"), "", "main"); openErr == nil || !strings.Contains(openErr.Error(), "VRN_PG_MODE=system") {
+		t.Fatalf("expected missing system PostgreSQL error, got %v", openErr)
+	}
+
+	// Only installations in the resolver's search list can be discovered without PATH.
+	t.Setenv("VRN_PG_MODE", "auto")
+	if !slices.Contains(pgops.DefaultBinDirs(), realBin) {
+		t.Setenv("VRN_PG_BIN", realBin)
+	}
+	dataDir, err := os.MkdirTemp("/tmp", "vrn-demo-zeroconfig-")
+	if err != nil {
+		t.Fatalf("mkdirtemp: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
+	if err := os.Chmod(dataDir, 0700); err != nil {
+		t.Fatalf("chmod: %v", err)
+	}
+
+	app, err := Open(t.Context(), dataDir, "", "main")
+	if err != nil {
+		t.Fatalf("Open demo without pg_ctl in PATH failed: %v", err)
+	}
+	defer app.Close()
+	if app.pg.Source == "path" {
+		t.Fatalf("expected non-path PG resolution without pg_ctl in PATH, got %q", app.pg.Source)
 	}
 }

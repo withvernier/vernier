@@ -2,6 +2,7 @@ package desk
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -17,110 +18,24 @@ import (
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
-	"vernier/internal/schedule"
 	"vernier/internal/security"
 )
 
 const (
-	defaultIntakeListLimit, maxIntakeListLimit = 50, 200
-	defaultFleetLogTail, maxFleetLogTail       = 120, 500
-	agentReadOnlyDenyMsg                       = "Доступ к read-only проекциям координатора разрешён только агенту или оператору."
+	maxIntakeListLimit = coord.MaxIntakeListLimit
+
+	agentReadOnlyDenyMsg = "Доступ к read-only проекциям координатора разрешён только агенту или оператору."
 )
 
-var (
-	errIntakeJobNotFound = errors.New("задание intake не найдено")
-	appIntakeEngines     sync.Map // map[*App]*deskIntakeEngine
-)
+var errIntakeJobNotFound = coord.ErrIntakeJobNotFound
 
-type CoordinatorIntakeJobView struct {
-	ID               int64                    `json:"id"`
-	SourceKind       string                   `json:"source_kind"`
-	SourceRef        string                   `json:"source_ref"`
-	SourceBlobSHA256 string                   `json:"source_blob_sha256"`
-	InputDigest      string                   `json:"input_digest"`
-	Integrity        string                   `json:"integrity"`
-	Confidentiality  string                   `json:"confidentiality"`
-	ChunkCount       int                      `json:"chunk_count"`
-	Status           string                   `json:"status"`
-	IntakeBrief      *coordinator.IntakeBrief `json:"intake_brief,omitempty"`
-	ValidationError  string                   `json:"validation_error,omitempty"`
-	CreatedAt        time.Time                `json:"created_at"`
-	CompletedAt      *time.Time               `json:"completed_at,omitempty"`
-}
-
-type CoordinatorIntakeListResponse struct {
-	Jobs []CoordinatorIntakeJobView `json:"jobs"`
-}
-
-type CoordinatorIntakeEnqueueRequest struct {
-	SourceKind       string `json:"source_kind"`
-	SourceRef        string `json:"source_ref"`
-	SourceBlobSHA256 string `json:"source_blob_sha256,omitempty"`
-	LetterID         int64  `json:"letter_id,omitempty"`
-	Header           string `json:"header,omitempty"`
-	Body             string `json:"body,omitempty"`
-	Confidentiality  string `json:"confidentiality,omitempty"`
-	Sync             bool   `json:"sync,omitempty"`
-}
-
-type AgentFleetDispatchView struct {
-	ID             int64      `json:"id"`
-	TaskKey        string     `json:"task_key"`
-	TaskTitle      string     `json:"task_title"`
-	PartKey        string     `json:"part_key"`
-	PlanVersion    int64      `json:"plan_version"`
-	Repo           string     `json:"repo,omitempty"`
-	Priority       int        `json:"priority"`
-	ProfileID      string     `json:"profile_id,omitempty"`
-	Holder         string     `json:"holder,omitempty"`
-	Status         string     `json:"status"`
-	WorkRunID      int64      `json:"work_run_id,omitempty"`
-	Branch         string     `json:"branch,omitempty"`
-	ExitCode       *int       `json:"exit_code,omitempty"`
-	ErrorMessage   string     `json:"error_message,omitempty"`
-	Paths          []string   `json:"paths"`
-	CreatedAt      time.Time  `json:"created_at"`
-	StartedAt      *time.Time `json:"started_at,omitempty"`
-	LastActivityAt *time.Time `json:"last_activity_at,omitempty"`
-	EndedAt        *time.Time `json:"ended_at,omitempty"`
-	UpdatedAt      time.Time  `json:"updated_at"`
-}
-
-type AgentFleetRunnerView struct {
-	ID            string `json:"id"`
-	Label         string `json:"label"`
-	Binary        string `json:"binary"`
-	Available     bool   `json:"available"`
-	HookSupported bool   `json:"hook_supported"`
-	HookStatus    string `json:"hook_status"`
-	Default       bool   `json:"default"`
-	Builtin       bool   `json:"builtin"`
-}
-
-type AgentFleetStatusResponse struct {
-	Mode            string                   `json:"mode"`
-	MaxParallel     int                      `json:"max_parallel"`
-	WaveBudget      int                      `json:"wave_budget"`
-	WaveUsed        int                      `json:"wave_used"`
-	DefaultProfile  string                   `json:"default_profile,omitempty"`
-	PauseReason     string                   `json:"pause_reason,omitempty"`
-	PausedByBreaker bool                     `json:"paused_by_breaker"`
-	Rev             int64                    `json:"rev"`
-	ActiveCount     int                      `json:"active_count"`
-	ReadyCount      int                      `json:"ready_count"`
-	StalledCount    int                      `json:"stalled_count"`
-	Dispatches      []AgentFleetDispatchView `json:"dispatches"`
-	Waiting         []schedule.Waiting       `json:"waiting"`
-	Runners         []AgentFleetRunnerView   `json:"runners"`
-}
-
-type AgentFleetLogsResponse struct {
-	DispatchID int64  `json:"dispatch_id"`
-	TaskKey    string `json:"task_key,omitempty"`
-	PartKey    string `json:"part_key,omitempty"`
-	Status     string `json:"status"`
-	Lines      string `json:"lines"`
-}
+type CoordinatorIntakeJobView = coord.CoordinatorIntakeJobView
+type CoordinatorIntakeListResponse = coord.CoordinatorIntakeListResponse
+type CoordinatorIntakeEnqueueRequest = coord.CoordinatorIntakeEnqueueRequest
+type AgentFleetDispatchView = coord.AgentFleetDispatchView
+type AgentFleetRunnerView = coord.AgentFleetRunnerView
+type AgentFleetStatusResponse = coord.AgentFleetStatusResponse
+type AgentFleetLogsResponse = coord.AgentFleetLogsResponse
 
 type intakeListInput struct {
 	Status string `query:"status" required:"false"`
@@ -148,18 +63,19 @@ type deskIntakeEngine struct {
 	drainCh  chan struct{}
 	executor coordinator.IntakeExecutor
 	started  bool
+	stopped  bool
 	cancel   context.CancelFunc
 	wg       sync.WaitGroup
 }
 
 func (a *App) intakeEngine() *deskIntakeEngine {
-	if v, ok := appIntakeEngines.Load(a); ok {
-		return v.(*deskIntakeEngine)
+	services := &a.coordinatorServices
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	if services.intake == nil {
+		services.intake = &deskIntakeEngine{app: a, stopped: services.closing, drainCh: make(chan struct{}, 1)}
 	}
-	actual, _ := appIntakeEngines.LoadOrStore(a, &deskIntakeEngine{
-		app: a, drainCh: make(chan struct{}, 1),
-	})
-	return actual.(*deskIntakeEngine)
+	return services.intake
 }
 
 func (a *App) SetCoordinatorIntakeExecutor(exec coordinator.IntakeExecutor) {
@@ -170,16 +86,22 @@ func (a *App) SetCoordinatorIntakeExecutor(exec coordinator.IntakeExecutor) {
 }
 
 func (a *App) StopCoordinatorIntake() {
-	if v, ok := appIntakeEngines.LoadAndDelete(a); ok {
-		eng := v.(*deskIntakeEngine)
-		eng.mu.Lock()
-		cancel := eng.cancel
-		eng.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-		eng.wg.Wait()
+	services := &a.coordinatorServices
+	services.mu.Lock()
+	eng := services.intake
+	services.intake = nil
+	services.mu.Unlock()
+	if eng == nil {
+		return
 	}
+	eng.mu.Lock()
+	eng.stopped = true
+	cancel := eng.cancel
+	eng.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	eng.wg.Wait()
 }
 
 func (e *deskIntakeEngine) start() {
@@ -187,16 +109,17 @@ func (e *deskIntakeEngine) start() {
 		return
 	}
 	e.mu.Lock()
-	if e.started {
+	if e.started || e.stopped {
 		e.mu.Unlock()
 		return
 	}
 	e.started = true
 	ctx, cancel := context.WithCancel(e.app.warmupCtx)
 	e.cancel = cancel
+	// Register workers before Stop can observe a started engine and wait.
+	e.wg.Add(3)
 	e.mu.Unlock()
 	evCh, broker := make(chan StreamEvent, 32), e.app.ensureBroker()
-	e.wg.Add(3)
 	go func() {
 		defer e.wg.Done()
 		defer close(evCh)
@@ -322,7 +245,7 @@ func (e *deskIntakeEngine) advanceLastSynthesizedIntakeID(ctx context.Context, i
 }
 
 func (a *App) registerCoordinatorIntakeAPI(api huma.API) {
-	eng, coord := a.intakeEngine(), a.coordinatorEngine()
+	eng, engine := a.intakeEngine(), a.coordinatorEngine()
 	eng.start()
 	errs := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError}
 	opOnly := func(ctx context.Context) error {
@@ -376,14 +299,14 @@ func (a *App) registerCoordinatorIntakeAPI(api huma.API) {
 		if err := allowAgent(ctx); err != nil {
 			return nil, err
 		}
-		status, err := coord.Status(ctx)
-		return &agentFleetStatusOutput{Body: projectAgentFleetStatus(status)}, mapAPIError(err)
+		status, err := engine.Status(ctx)
+		return &agentFleetStatusOutput{Body: coord.ProjectAgentFleetStatus(status)}, mapAPIError(err)
 	})
 	huma.Register(api, huma.Operation{OperationID: "get-agent-coordinator-fleet-logs", Method: http.MethodGet, Path: "/api/agent/coordinator/fleet/logs/{id}", Summary: "Read sanitized trailing log lines of a coordinator worker dispatch (agent read-only)", Errors: errs}, func(ctx context.Context, in *agentFleetLogsInput) (*agentFleetLogsOutput, error) {
 		if err := allowAgent(ctx); err != nil {
 			return nil, err
 		}
-		res, err := eng.readAgentFleetLogs(ctx, coord, in.ID, in.Tail)
+		res, err := coord.ReadAgentFleetLogs(ctx, eng.intakeQueries(), engine.readDispatchLogs, in.ID, in.Tail)
 		return &agentFleetLogsOutput{Body: res}, mapDispatchErr(err)
 	})
 }
@@ -438,7 +361,7 @@ func (e *deskIntakeEngine) enqueue(ctx context.Context, req CoordinatorIntakeEnq
 		return e.processSynchronousJob(ctx, row.ID, req.Header)
 	}
 	e.notifyDrain()
-	return mapIntakeJobRow(row), nil
+	return coord.MapIntakeJobRow(row), nil
 }
 
 func (e *deskIntakeEngine) processSynchronousJob(ctx context.Context, jobID int64, header string) (CoordinatorIntakeJobView, error) {
@@ -477,7 +400,7 @@ func (e *deskIntakeEngine) processJob(ctx context.Context, jobID int64, header s
 		exec = coordinator.ZeroToolCLIExecutor{Timeout: timeout}
 	}
 	spoke := &coordinator.IntakeSpoke{
-		ProfileID: profileID, BaseProfile: baseProf, Executor: exec, Auditor: deskIntakeAuditText, Timeout: timeout,
+		ProfileID: profileID, BaseProfile: baseProf, Executor: exec, Auditor: coord.DeskIntakeAuditText, Timeout: timeout,
 		OnProgress: func(pCtx context.Context, status string, chunkCount int) {
 			_, _ = q.CoordinatorIntakeUpdateProgress(pCtx, dbgen.CoordinatorIntakeUpdateProgressParams{ID: row.ID, Status: status, ChunkCount: int32(chunkCount)})
 		},
@@ -506,7 +429,7 @@ func (e *deskIntakeEngine) processJob(ctx context.Context, jobID int64, header s
 	if !isPriv {
 		e.app.publishEvent(StreamEvent{Rev: rev, Kind: "intake_ready", Private: false})
 	}
-	return mapIntakeJobRow(completed), nil
+	return coord.MapIntakeJobRow(completed), nil
 }
 
 func (e *deskIntakeEngine) failJob(ctx context.Context, q *dbgen.Queries, id int64, status, reason string) (CoordinatorIntakeJobView, error) {
@@ -516,5 +439,52 @@ func (e *deskIntakeEngine) failJob(ctx context.Context, q *dbgen.Queries, id int
 	}
 	rev, _ := q.GetDeskRev(ctx)
 	e.app.publishEvent(StreamEvent{Rev: rev, Kind: "coordinator_intake", Private: failed.Confidentiality == coordinator.IntakeConfidentialityPrivate})
-	return mapIntakeJobRow(failed), nil
+	return coord.MapIntakeJobRow(failed), nil
+}
+
+func mapIntakeErr(err error) error {
+	if errors.Is(err, errIntakeJobNotFound) {
+		return huma.Error404NotFound(err.Error())
+	}
+	return mapAPIError(err)
+}
+
+func (e *deskIntakeEngine) resolveIntakeProfile(ctx context.Context, q *dbgen.Queries) (string, coordinator.RunnerProfile) {
+	engine := e.app.coordinatorEngine()
+	engine.mu.RLock()
+	cfg, look := engine.runnersCfg, engine.lookPath
+	engine.mu.RUnlock()
+	return coord.ResolveIntakeProfile(ctx, q, cfg, look)
+}
+
+func (e *deskIntakeEngine) handleExternalMailSignal(ctx context.Context, letterID int64) {
+	if e.app.db == nil || letterID <= 0 {
+		return
+	}
+	rCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	var rawState json.RawMessage
+	if err := e.app.db.QueryRow(rCtx, stateQuery).Scan(&rawState); err != nil {
+		return
+	}
+	coord.HandleExternalMail(rCtx, dbgen.New(e.app.db), rawState, letterID, e.enqueue)
+}
+
+func (e *deskIntakeEngine) intakeQueries() *dbgen.Queries {
+	if e.app.db == nil {
+		return nil
+	}
+	return dbgen.New(e.app.db)
+}
+
+func (e *deskIntakeEngine) listJobs(ctx context.Context, status string, limit int, includePrivate bool) ([]CoordinatorIntakeJobView, error) {
+	return coord.ListIntakeJobs(ctx, e.intakeQueries(), status, limit, includePrivate)
+}
+
+func (e *deskIntakeEngine) getJob(ctx context.Context, id int64, includePrivate bool) (CoordinatorIntakeJobView, error) {
+	return coord.GetIntakeJob(ctx, e.intakeQueries(), id, includePrivate)
+}
+
+func sanitizeAndStoreIntakeBlob(ctx context.Context, q *dbgen.Queries, raw string) (string, error) {
+	return coord.SanitizeAndStoreIntakeBlob(ctx, q, raw, maxBlobBytes)
 }

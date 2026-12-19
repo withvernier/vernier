@@ -2,9 +2,17 @@ package desk
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/desk/coord"
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/observability"
 )
 
@@ -17,33 +25,8 @@ func init() {
 	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/metrics/otel", AllowedRoles: roles})
 }
 
-// HarnessEventIngestRequest is the payload for POST /api/telemetry/event.
-type HarnessEventIngestRequest struct {
-	OccurredAt    string         `json:"occurred_at,omitempty" doc:"Optional RFC3339 timestamp; defaults to server UTC now"`
-	ProjectKey    string         `json:"project_key,omitempty" doc:"Optional project key; defaults to current desk project"`
-	TaskKey       string         `json:"task_key,omitempty" doc:"Task key such as VRN-388"`
-	PartKey       string         `json:"part_key,omitempty" doc:"Plan part key such as R1"`
-	RunID         int64          `json:"run_id,omitempty" doc:"Optional work_run id"`
-	DispatchID    int64          `json:"dispatch_id,omitempty" doc:"Optional coordinator_dispatch id"`
-	RunnerProfile string         `json:"runner_profile,omitempty" doc:"Runner profile identifier (claude, agy, codex)"`
-	SkillSHA      string         `json:"skill_sha,omitempty" doc:"SHA-256 of embedded skills/vernier tree; defaults to current"`
-	Kind          string         `json:"kind" doc:"Event category: cli_error, cli_retry, hook_block, context_fetch, search_query, eval_run"`
-	Code          string         `json:"code,omitempty" doc:"Rule ID or structured error code"`
-	Target        string         `json:"target,omitempty" doc:"Target command, hook, or path"`
-	DurationMS    int64          `json:"duration_ms,omitempty" doc:"Elapsed duration in milliseconds"`
-	Bytes         int64          `json:"bytes,omitempty" doc:"Context/search payload volume in bytes"`
-	IsFirstError  bool           `json:"is_first_error,omitempty" doc:"Marks root-cause error in a failure cascade"`
-	Meta          map[string]any `json:"meta,omitempty" doc:"Optional structured metadata object (<= 4 KiB)"`
-}
-
-// HarnessEventIngestResponse acknowledges non-blocking telemetry event ingest.
-type HarnessEventIngestResponse struct {
-	Accepted   bool   `json:"accepted"`
-	Queued     bool   `json:"queued"`
-	Dropped    bool   `json:"dropped,omitempty"`
-	SkillSHA   string `json:"skill_sha"`
-	OccurredAt string `json:"occurred_at"`
-}
+type HarnessEventIngestRequest = observability.HarnessEventIngestRequest
+type HarnessEventIngestResponse = observability.HarnessEventIngestResponse
 
 type harnessEventIngestInput struct {
 	Body HarnessEventIngestRequest
@@ -75,7 +58,7 @@ func registerOptimizationMetricsAPI(api huma.API, a *App) {
 			http.StatusInternalServerError,
 		},
 	}, func(_ context.Context, in *harnessEventIngestInput) (*harnessEventIngestOutput, error) {
-		resp, err := a.ingestHarnessEvent(in.Body)
+		resp, err := a.metrics().Ingest(in.Body)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -93,7 +76,7 @@ func registerOptimizationMetricsAPI(api huma.API, a *App) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *optimizationMetricsInput) (*optimizationMetricsOutput, error) {
-		resp, err := a.buildOptimizationMetrics(ctx, in.Window)
+		resp, err := a.metrics().Optimization(ctx, in.Window)
 		if err != nil {
 			return nil, mapAPIError(err)
 		}
@@ -103,4 +86,114 @@ func registerOptimizationMetricsAPI(api huma.API, a *App) {
 
 func registerOptimizationMetricsOtelMux(mux *http.ServeMux, a *App) {
 	mux.HandleFunc("GET /api/metrics/otel", a.handleOTelMetricsExport)
+}
+
+// Keep the state query and the merge diagnostic vocabulary in Desk.
+func (a *App) metricsReports() observability.Reports {
+	if a == nil || a.db == nil {
+		return observability.Reports{}
+	}
+	return observability.NewReports(a.db, a.readMetricsState, reportL4Codes())
+}
+
+func (a *App) readMetricsState(ctx context.Context) (json.RawMessage, error) {
+	var raw json.RawMessage
+	err := a.db.QueryRow(ctx, stateQuery).Scan(&raw)
+	return raw, err
+}
+
+func reportL4Codes() observability.L4Codes {
+	return observability.L4Codes{
+		MissingCmd:  l4CodeMissingCmd,
+		CheckFailed: l4CodeCheckFailed,
+		DirtyEval:   l4CodeDirtyEval,
+	}
+}
+
+func (a *App) handleOTelMetricsExport(w http.ResponseWriter, r *http.Request) {
+	windowRaw := r.URL.Query().Get("window")
+	records, err := a.metrics().OTelRecords(r.Context(), windowRaw)
+	if err != nil {
+		writeSecurityError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	enc := json.NewEncoder(w)
+	enc.SetEscapeHTML(false)
+	for _, rec := range records {
+		_ = enc.Encode(rec)
+	}
+}
+
+func (a *App) metrics() *observability.Metrics {
+	m := &observability.Metrics{Reports: a.metricsReports(), SkillSHA: currentSkillSHA}
+	if a != nil {
+		m.DB = a.db
+		m.Project = a.project
+	}
+	return m
+}
+
+// Preserve the Desk API for callers of the friction endpoints.
+const (
+	FrictionStatusOpen     = observability.FrictionStatusOpen
+	FrictionStatusTriaged  = observability.FrictionStatusTriaged
+	FrictionStatusResolved = observability.FrictionStatusResolved
+	FrictionStatusWontFix  = observability.FrictionStatusWontFix
+	FrictionCorroborated   = observability.FrictionCorroborated
+	FrictionUncorroborated = observability.FrictionUncorroborated
+	FrictionContradicted   = observability.FrictionContradicted
+)
+
+type FrictionSubmitRequest = observability.FrictionSubmitRequest
+type AgentFrictionSubmitResponse = observability.AgentFrictionSubmitResponse
+type AgentFrictionReportView = observability.AgentFrictionReportView
+type OperatorFrictionReportView = observability.OperatorFrictionReportView
+
+func init() {
+	opOnly := []PrincipalRole{RoleOperator}
+	agentRoles := []PrincipalRole{RoleOperator, RoleAgent}
+	RegisterFeatureMux("agent-friction", func(mux *http.ServeMux, a *App) {
+		handler := &observability.FrictionHandler{
+			Metrics:    a.metrics(),
+			CheckTaint: a.checkFrictionTaint,
+			Publish:    a.publishEvent,
+		}
+		mux.HandleFunc("POST /api/agent/friction", handler.Submit)
+		mux.HandleFunc("GET /api/agent/friction", handler.List)
+		mux.HandleFunc("GET /api/coordinator/friction", handler.List)
+	})
+	RegisterRouteACL(RouteACLRule{Method: http.MethodPost, Path: "/api/agent/friction", AllowedRoles: agentRoles})
+	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/agent/friction", AllowedRoles: agentRoles})
+	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/coordinator/friction", AllowedRoles: opOnly})
+}
+
+func (a *App) checkFrictionTaint(ctx context.Context, q *dbgen.Queries, runID int64, taskKey string) error {
+	var taskID string
+	if strings.TrimSpace(taskKey) != "" {
+		if resolved, err := resolveChiefTaskID(ctx, q, taskKey); err == nil {
+			taskID = resolved
+		}
+	}
+	if runID > 0 {
+		st, err := readLineageTaintState(ctx, a.db, runID, taskID)
+		if err == nil {
+			if st.IsActiveTaint() {
+				return taintBlockedError{msg: fmt.Sprintf("IFC taint: отправка отчёта о трении заблокирована для run #%d (источник: %s)", runID, st.Source)}
+			}
+		} else if !errors.Is(err, pgx.ErrNoRows) {
+			return taintBlockedError{msg: "IFC taint: ошибка проверки статуса запуска (fail-closed)"}
+		}
+	}
+	if taskID != "" {
+		if coord.HasActiveTaskTaintFailClosed(ctx, q, taskID) {
+			return taintBlockedError{msg: fmt.Sprintf("IFC taint: отправка отчёта о трении заблокирована для задачи %s", taskKey)}
+		}
+		return nil
+	}
+	if runID == 0 && coord.HasActiveTaintFailClosed(ctx, q) {
+		return taintBlockedError{msg: "IFC taint: активен неподтверждённый taint в проекте"}
+	}
+	return nil
 }

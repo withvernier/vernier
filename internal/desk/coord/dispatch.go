@@ -1,0 +1,211 @@
+package coord
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"strings"
+
+	"vernier/internal/coordinator"
+	"vernier/internal/desk/dbgen"
+	"vernier/internal/schedule"
+)
+
+// Supervisor executes and monitors approved dispatches (implemented in VRN-347).
+type Supervisor interface {
+	StartDispatch(ctx context.Context, d coordinator.Dispatch, profile coordinator.RunnerProfile) error
+	StopDispatch(ctx context.Context, dispatchID int64) error
+	ReadLogTail(dispatchID int64, maxLines int) (string, error)
+}
+
+// Dispatcher schedules compatible parts using one runner configuration snapshot.
+type Dispatcher struct {
+	Runners    coordinator.RunnersConfig
+	LookPath   func(string) (string, error)
+	Supervisor Supervisor
+	RetryCap   func() int
+	TryResume  func(context.Context, *dbgen.Queries, schedule.Part, dbgen.CoordinatorSetting, coordinator.RunnersConfig, func(string) (string, error), Supervisor, int64, *int32) (bool, int32, error)
+	IsUUID     func(string) bool
+	Report     func(string, error, ...error)
+}
+
+func (c Dispatcher) SyncCompatible(
+	ctx context.Context, q *dbgen.Queries, settings dbgen.CoordinatorSetting,
+	compatible []schedule.Part, taskByKey map[string]schedule.Task, triggerKind string, rev int64,
+) (bool, error) {
+	if settings.Mode == coordinator.ModePaused {
+		return false, nil
+	}
+	runnersCfg, lookPath, sup := c.Runners, c.LookPath, c.Supervisor
+
+	profileID, profile, hasProfile := coordinator.ResolveProfile(runnersCfg, settings.DefaultProfile, lookPath)
+	runningCount, err := q.CoordinatorCountRunningDispatches(ctx)
+	if err != nil {
+		return false, err
+	}
+	waveUsed := settings.WaveUsed
+	changed := false
+	for _, part := range compatible {
+		blocked, err := c.PartBlockedForPlan(ctx, q, part)
+		if err != nil {
+			return changed, err
+		}
+		if blocked {
+			continue
+		}
+		if settings.Mode == coordinator.ModeArmed && runningCount < settings.MaxParallel && !waveBudgetExhausted(waveUsed, settings.WaveBudget) {
+			settings.WaveUsed = waveUsed
+			resumed, newWave, resumeErr := c.TryResume(ctx, q, part, settings, runnersCfg, lookPath, sup, rev, &runningCount)
+			if resumeErr != nil {
+				return changed, resumeErr
+			}
+			if resumed {
+				waveUsed, changed = newWave, true
+				continue
+			}
+		}
+		row, err := q.CoordinatorUpsertPendingDispatch(ctx, c.buildPendingDispatchParams(taskByKey[part.Task], part, profileID, triggerKind, rev))
+		if err != nil {
+			return changed, err
+		}
+		changed = true
+		if settings.Mode != coordinator.ModeArmed || row.Status != coordinator.DispatchPendingConfirm {
+			continue
+		}
+		if runningCount >= settings.MaxParallel || waveBudgetExhausted(waveUsed, settings.WaveBudget) {
+			continue
+		}
+		approved, err := q.CoordinatorApproveDispatch(ctx, dbgen.CoordinatorApproveDispatchParams{
+			ID: row.ID, ProfileID: profileID, Holder: Holder(profileID, part.Task, part.Part),
+		})
+		if err != nil {
+			return changed, err
+		}
+		upd, err := q.CoordinatorIncrementWaveUsed(ctx)
+		if err != nil {
+			return changed, err
+		}
+		waveUsed = upd.WaveUsed
+		runningCount++
+		if !c.StartViaSupervisor(ctx, q, sup, approved, profile, hasProfile) {
+			runningCount--
+		}
+	}
+	return changed, nil
+}
+
+func (c Dispatcher) buildPendingDispatchParams(t schedule.Task, part schedule.Part, profileID, triggerKind string, rev int64) dbgen.CoordinatorUpsertPendingDispatchParams {
+	var taskID *string
+	if c.IsUUID(t.ID) {
+		idCopy := t.ID
+		taskID = &idCopy
+	}
+	baseRef, sbPart, sbBranch, sbSHA := t.Branch, "", "", ""
+	if part.StackBase != nil {
+		sbPart, sbBranch, sbSHA = part.StackBase.Part, part.StackBase.Branch, part.StackBase.SHA
+		if sbBranch != "" {
+			baseRef = sbBranch
+		} else if sbSHA != "" {
+			baseRef = sbSHA
+		}
+	}
+	pathsJSON, err := json.Marshal(part.Paths)
+	c.Report("coordinator.marshal_dispatch_paths", err)
+	if len(pathsJSON) == 0 {
+		pathsJSON = []byte("[]")
+	}
+	return dbgen.CoordinatorUpsertPendingDispatchParams{
+		TaskID: taskID, TaskKey: part.Task, TaskTitle: part.Title, PartKey: part.Part,
+		PlanVersion: part.Plan, Repo: part.Repo, Priority: int32(part.PriorityTier()),
+		ProfileID: profileID, BaseRef: baseRef, StackBasePart: sbPart, StackBaseBranch: sbBranch,
+		StackBaseSha: sbSHA, TriggerEvent: triggerKind, TriggerRev: rev, Paths: pathsJSON,
+	}
+}
+
+func (c Dispatcher) StartViaSupervisor(ctx context.Context, q *dbgen.Queries, sup Supervisor, row dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, hasProfile bool) bool {
+	var errMsg string
+	switch {
+	case sup == nil:
+		errMsg = "супервизор координатора не подключён"
+	case !hasProfile:
+		errMsg = "не найден доступный профиль CLI-агента"
+	default:
+		if err := sup.StartDispatch(ctx, MapDispatchRow(row, c.Report), profile); err != nil {
+			errMsg = err.Error()
+		}
+	}
+	if errMsg != "" {
+		_, finishErr := q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{ID: row.ID, Status: coordinator.DispatchFailed, ErrorMessage: errMsg})
+		c.Report(fmt.Sprintf("coordinator.finish_dispatch(id=%d)", row.ID), finishErr)
+		return false
+	}
+	return true
+}
+
+func Holder(profileID, taskKey, partKey string) string {
+	prefix := strings.TrimSpace(profileID)
+	if prefix == "" {
+		prefix = "coord"
+	}
+	return strings.ToLower(fmt.Sprintf("%s-%s-%s", prefix, taskKey, partKey))
+}
+
+func MapDispatchRow(r dbgen.CoordinatorDispatch, report func(string, error, ...error)) coordinator.Dispatch {
+	var paths []string
+	if len(r.Paths) > 0 {
+		report(fmt.Sprintf("coordinator.unmarshal_dispatch_paths(id=%d)", r.ID), json.Unmarshal(r.Paths, &paths))
+	}
+	if paths == nil {
+		paths = []string{}
+	}
+	var taskID string
+	if r.TaskID != nil {
+		taskID = *r.TaskID
+	}
+	var exitCode *int
+	if r.ExitCode != nil {
+		v := int(*r.ExitCode)
+		exitCode = &v
+	}
+	return coordinator.Dispatch{
+		ID: r.ID, TaskID: taskID, TaskKey: r.TaskKey, TaskTitle: r.TaskTitle, PartKey: r.PartKey,
+		PlanVersion: r.PlanVersion, Repo: r.Repo, Priority: int(r.Priority), ProfileID: r.ProfileID,
+		Holder: r.Holder, Status: r.Status, BaseRef: r.BaseRef, StackBasePart: r.StackBasePart,
+		StackBaseBranch: r.StackBaseBranch, StackBaseSHA: r.StackBaseSha, WorkRunID: r.WorkRunID,
+		Branch: r.Branch, WorktreePath: r.WorktreePath, PID: int(r.Pid), ExitCode: exitCode,
+		LogPath: r.LogPath, ErrorMessage: r.ErrorMessage, ProviderSessionID: r.ProviderSessionID,
+		InterruptedByRestart: r.InterruptedByRestart, TriggerEvent: r.TriggerEvent,
+		TriggerRev: r.TriggerRev, Paths: paths, CreatedAt: r.CreatedAt, StartedAt: r.StartedAt,
+		LastActivityAt: r.LastActivityAt, EndedAt: r.EndedAt, UpdatedAt: r.UpdatedAt,
+	}
+}
+
+func waveBudgetExhausted(waveUsed, waveBudget int32) bool {
+	return waveBudget > 0 && waveUsed >= waveBudget
+}
+
+func (c Dispatcher) PartBlockedForPlan(ctx context.Context, q *dbgen.Queries, part schedule.Part) (bool, error) {
+	skipped, err := q.CoordinatorHasSkippedForPlan(ctx, dbgen.CoordinatorHasSkippedForPlanParams{
+		TaskKey: part.Task, PartKey: part.Part, PlanVersion: part.Plan,
+	})
+	if err != nil || skipped {
+		return skipped, err
+	}
+	return c.PartRetryCapReached(ctx, q, part.Task, part.Part, part.Plan)
+}
+
+func (c Dispatcher) PartRetryCapReached(ctx context.Context, q *dbgen.Queries, taskKey, partKey string, planVersion int64) (bool, error) {
+	failed, err := q.CoordinatorCountFailedForPlan(ctx, dbgen.CoordinatorCountFailedForPlanParams{
+		TaskKey: taskKey, PartKey: partKey, PlanVersion: planVersion,
+	})
+	return int(failed) >= c.RetryCap(), err
+}
+
+func UnsubmittedPartState(state string) bool {
+	switch strings.TrimSpace(state) {
+	case "missing", "returned", "stale", "resubmit":
+		return true
+	default:
+		return false
+	}
+}

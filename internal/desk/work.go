@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/core/action"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/openspec"
@@ -23,27 +24,10 @@ var tables string
 //go:embed state.sql
 var stateQuery string
 
-type Criteria struct {
-	Paths          []string
-	Depends        []string `json:",omitempty"`
-	Text           string
-	Source         int64
-	Inputs         []InputRef `json:"Inputs,omitempty"`
-	RequiredChecks []string   `json:"required_checks,omitempty"`
-}
-type QuestionImpact struct {
-	Task   string `json:"task"`
-	Option string `json:"option,omitempty"`
-	Reason string `json:"reason,omitempty"`
-}
+type Criteria = action.Criteria
+type QuestionImpact = action.QuestionImpact
 
-type DiffCommentInput struct {
-	FilePath   string `json:"file_path"`
-	LineNumber int    `json:"line_number"`
-	LineKey    string `json:"line_key,omitempty" required:"false"`
-	CommitSHA  string `json:"commit_sha,omitempty" required:"false"`
-	Body       string `json:"body"`
-}
+type DiffCommentInput = action.DiffCommentInput
 type actionResult struct {
 	Rev      int64                           `json:"rev,omitempty"`
 	Run      int64                           `json:"run,omitempty"`
@@ -59,53 +43,7 @@ type actionResult struct {
 	private  bool
 }
 
-type Command struct {
-	CommandID                                                  string `json:"command_id,omitempty"`
-	ConfirmL3                                                  bool   `json:"confirm_l3,omitempty"`
-	PageSHA256                                                 string `json:"page_sha256,omitempty"`
-	Passed                                                     *bool  `json:"passed,omitempty"`
-	Digest                                                     string `json:"digest,omitempty"`
-	Plan                                                       int
-	Change, Verdict                                            string
-	Decisions                                                  []PartDecision
-	Run                                                        int64
-	Handoff                                                    int64 `json:"handoff,omitempty"`
-	Holder, Recipient                                          string
-	Accept                                                     bool            `json:"accept,omitempty"`
-	HandoffSummary                                             *HandoffSummary `json:"handoff_summary,omitempty"`
-	Root, Branch                                               string
-	Spec                                                       string
-	OpenSpec                                                   *openspec.Bundle            `json:"openspec,omitempty"`
-	Evidence                                                   []openspec.ScenarioEvidence `json:"evidence,omitempty"`
-	DiffComments                                               []DiffCommentInput          `json:"diff_comments,omitempty" required:"false"`
-	Impact                                                     []string                    `json:"impact,omitempty"`
-	PDF                                                        []string
-	Replace                                                    bool
-	Options                                                    []string
-	RecommendedOption                                          string           `json:"recommended_option,omitempty"`
-	RecommendReason                                            string           `json:"recommend_reason,omitempty"`
-	Impacts                                                    []QuestionImpact `json:"impacts,omitempty"`
-	Answer, Issue, JiraBody                                    string
-	Publish                                                    bool
-	Rev                                                        int64
-	Action, Task, Title, Body, Sender, Repo, Parent, SHA, Part string
-	ID                                                         int64
-	Private, Group                                             bool
-	ApprovePlan                                                *bool `json:"approve_plan,omitempty"`
-	Rows                                                       []Criteria
-	TaintSource                                                string        `json:"taint_source,omitempty"`
-	TrustLevel                                                 string        `json:"trust_level,omitempty"`
-	Endorsed                                                   bool          `json:"endorsed,omitempty"`
-	EndorsedBy                                                 string        `json:"endorsed_by,omitempty"`
-	Source                                                     string        `json:"source,omitempty"`
-	Target                                                     string        `json:"target,omitempty"`
-	Conflicts                                                  []string      `json:"conflicts,omitempty"`
-	Tasks                                                      []string      `json:"tasks,omitempty"`
-	SyncItems                                                  []SyncRequest `json:"sync_items,omitempty"`
-	Status                                                     string        `json:"status,omitempty"`
-	Reason                                                     string        `json:"reason,omitempty"`
-	SupersededBy                                               string        `json:"superseded_by,omitempty"`
-}
+type Command = action.Command
 type problem = deskkit.Problem
 
 const stale = deskkit.Stale

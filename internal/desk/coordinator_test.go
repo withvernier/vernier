@@ -455,7 +455,7 @@ func TestCoordinatorStartReconcilesOrphanedDispatchesAndReleasesWorkRun(t *testi
 		t.Fatal(err)
 	}
 	rev, _ = q.GetDeskRev(ctx)
-	wtPath, branch, baseSHA, err := createCoordinatorWorktree(ctx, app.repos[app.project], "VRN-902", "R1", "codex", "main")
+	wtPath, branch, baseSHA, err := coordinatorWorktrees().Create(ctx, app.repos[app.project], "VRN-902", "R1", "codex", "main")
 	if err != nil {
 		t.Fatal(err)
 	}

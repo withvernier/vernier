@@ -26,6 +26,8 @@ const pairHelpText = `Использование:
   vrn pair finish [--run ID] [--summary "TEXT"] [--auto-merge] --checks-passed=true|false
   vrn pair abort [--run ID]
 
+В --paths существующие каталоги распознаются автоматически. Для нового каталога добавьте / в конце пути (например, src/).
+
 Интерактивный операторский режим pair fast-track (только для оператора, недоступен агенту).`
 
 // RunOperatorPair executes operator-only `vrn pair start|finish|abort`.

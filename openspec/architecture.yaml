@@ -56,6 +56,26 @@ components:
     container: server
     code: [cmd/vrn-desk, internal/desk]
     capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
+  - id: coord
+    name: Политика автономии и состояние Координатора
+    container: server
+    code: [internal/desk/coord]
+    capabilities: [agent-inbox, work-review, worktree-git]
+  - id: merge
+    name: Проверки слияния и диагностика
+    container: server
+    code: [internal/desk/merge, internal/desk/mergediag, internal/desk/mergepolicy]
+    capabilities: [work-review, worktree-git]
+  - id: knowledge
+    name: Поиск, индексация и проверка источников
+    container: server
+    code: [internal/desk/knowledge]
+    capabilities: [context-sources, spec-governance]
+  - id: desk-shared
+    name: Общие контракты Desk, правила путей и запросы sqlc
+    container: server
+    code: [internal/desk/deskkit, internal/desk/riskpath, internal/desk/dbgen]
+    capabilities: [work-review, worktree-git, context-sources]
   - id: coordinator
     name: Движок Агента-Координатора, карантинный intake и рантайм CLI-воркеров
     container: server
@@ -107,6 +127,26 @@ components:
     code: [experiments/data-model, internal/desk/tables.sql, internal/desk/extensions.sql, internal/desk/state.sql, internal/desk/sql]
     capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
 relations:
+  - {from: desk, to: coord, label: Проверяет автономию}
+  - {from: desk, to: merge, label: Готовит слияние}
+  - {from: desk, to: knowledge, label: Индексирует и ищет}
+  - {from: desk, to: desk-shared, label: Использует роли и sqlc}
+  - {from: coord, to: desk-shared, label: Проверяет пути и метрики}
+  - {from: coord, to: coordinator, label: Читает события}
+  - {from: coord, to: spec-catalog, label: Читает границы и лимиты}
+  - {from: coord, to: security, label: Проверяет дневник}
+  - {from: coord, to: gitcheck, label: Учитывает расписание работ}
+  - {from: merge, to: desk-shared, label: Формирует ошибки команд}
+  - {from: merge, to: gitcheck, label: Сверяет планы интеграции}
+  - {from: merge, to: spec-catalog, label: Проверяет сценарии}
+  - {from: merge, to: eval, label: Проверяет дерево}
+  - {from: merge, to: desk, via: http, label: Ссылается на журнал в ошибке}
+  - {from: knowledge, to: desk-shared, label: Читает источники через sqlc}
+  - {from: knowledge, to: gitcheck, label: Проверяет состояние репозитория}
+  - {from: knowledge, to: spec-catalog, label: Читает каталог OpenSpec}
+  - {from: knowledge, to: rag, label: Индексирует документы и ранжирует результаты}
+  - {from: knowledge, to: research, label: Обрабатывает научные источники}
+  - {from: knowledge, to: security, label: Проверяет настройки и очищает результаты поиска}
   - {from: agent, to: spec-catalog, label: Проверяет каталог через библиотеку Go}
   - {from: agent, to: skill-catalog, label: Читает и устанавливает встроенные файлы скилла skills/vernier}
   - {from: desk, to: spec-catalog, label: Проверяет материалы той же библиотекой Go}
@@ -127,6 +167,11 @@ relations:
   - {from: cli, to: server, label: Читает состояние и предъявляет работу по HTTP}
   - {from: server, to: postgres, label: Читает и меняет данные через Unix-сокет}
   - {from: ui-kit, to: ui-desk, via: import, label: "Палитра команд подключает единый поиск, список результатов и предпросмотр"}
+  - {from: agent, to: merge, via: http, label: Читает проверки слияния}
+  - {from: ui-api, to: merge, via: http, label: Читает проверки слияния}
+  - {from: ui-desk, to: knowledge, via: http, label: Сохраняет черновики claims}
+  - {from: ui-api, to: knowledge, via: http, label: Читает снимок}
+  - {from: desk, to: knowledge, via: http, label: Задаёт ACL снимка}
   - {from: ui-api, to: desk, via: http, label: "Запрашивает состояние, SSE-поток и отправляет команды по HTTP"}
   - {from: ui-api, to: ui-kit, label: Использует общие типы и локализацию для представления потока}
   - {from: ui-hq, to: desk, via: http, label: Подписывается на SSE-события Агента-Координатора}
@@ -155,6 +200,10 @@ relations:
   - {from: research, to: openalex, via: http, label: "Ищет публикации и получает метаданные по идентификатору OpenAlex или DOI"}
   - {from: research, to: security, label: "Выполняет двухпроходный AuditText и очистку скрытого Unicode для метаданных статей"}
 traces:
+  - {component: coord, file: internal/desk/coord/autonomy.go, symbol: EvaluateAutonomyGate, test: internal/desk/coord/autonomy_test.go#TestAutonomyGateRejectsUnsafeDecisions}
+  - {component: merge, file: internal/desk/merge/batch.go, symbol: SelectBatchPlans, test: internal/desk/merge/batch_test.go#TestSelectBatchPlans}
+  - {component: knowledge, file: internal/desk/knowledge/universal.go, symbol: NewOperatorSearch, test: internal/desk/knowledge/universal_test.go#TestUniversalSearchMergeRepositoryAndRAG}
+  - {component: desk-shared, file: internal/desk/deskkit/run.go, symbol: ParseHolder, test: internal/desk/deskkit/run_test.go#TestParseHolder}
   - {component: desk, file: internal/desk/work.go, symbol: presentResult, test: internal/desk/openspec_test.go#TestOpenSpecSubmission}
   - {component: agent, file: cmd/vrn-agent/catalog.go, symbol: trace, test: cmd/vrn-agent/catalog_test.go#TestCatalogCommands}
   - {component: gitcheck, file: internal/gitcheck/pinned.go, symbol: CheckPinnedFiles, test: internal/gitcheck/pinned_test.go#TestCheckPinnedFile}
@@ -169,7 +218,7 @@ traces:
   - {component: desk, file: internal/desk/gitwatch.go, symbol: observeGit, test: internal/desk/merge_test.go#TestMergeRecoversProof}
   - {component: gitcheck, file: internal/gitcheck/scope.go, symbol: CheckDiff, test: internal/gitcheck/scope_test.go#TestCheckDiffUsesExactTreesAndBothRenamePaths}
   - {component: gitcheck, file: internal/gitcheck/fastforward.go, symbol: FastForward, test: internal/gitcheck/fastforward_test.go#TestFastForwardRequiresBothExpectedTips}
-  - {component: desk, file: internal/desk/universal_search.go, symbol: searchUniversal, test: internal/desk/universal_search_test.go#TestUniversalSearchUnifiedSourcesAndDedupe}
+  - {component: knowledge, file: internal/desk/knowledge/universal_search.go, symbol: SearchUniversal, test: internal/desk/universal_search_test.go#TestUniversalSearchUnifiedSourcesAndDedupe}
   - {component: jira, file: internal/jira/client.go, symbol: PostComment, test: internal/jira/client_test.go#TestPostOneExactComment}
   - {component: rag, file: internal/rag/search_types.go, symbol: ValidateResourceURI, test: internal/rag/search_types_test.go#TestValidateResourceURIPathTraversal}
   - {component: rag, file: internal/rag/search.go, symbol: FuseRRF, test: internal/rag/rag_test.go#TestMemoryVectorIndexAndFuseRRF}
@@ -183,7 +232,7 @@ traces:
   - {component: ctx-compare, file: internal/acceptance/project.go, symbol: Project, test: internal/acceptance/project_test.go#TestIndependentResults}
   - {component: ctx-compare, file: internal/ctx/compare.go, symbol: Compare, test: internal/ctx/compare_test.go#TestOriginalWorkflow}
   - {component: eval, file: internal/eval/evaluator.go, symbol: Evaluate, test: internal/eval/evaluator_test.go#TestEvaluateReadOnlySuccessByTreeSHA}
-  - {component: desk, file: internal/desk/claims_state.go, symbol: CanonicalSourceInputsDigest, test: internal/desk/claims_test.go#TestClaimsDeletedGitFileMarksStaleInput}
+  - {component: knowledge, file: internal/desk/knowledge/claims_state.go, symbol: CanonicalSourceInputsDigest, test: internal/desk/claims_test.go#TestClaimsDeletedGitFileMarksStaleInput}
   - {component: desk, file: internal/desk/taint.go, symbol: CheckRunAction, test: internal/desk/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects}
   - {component: agent, file: internal/hook/policy.go, symbol: EvaluatePreToolPolicy, test: internal/hook/policy_test.go#TestEvaluatePreToolPolicySpecAndReview}
   - {component: spec-catalog, file: internal/openspec/reflexion.go, symbol: CheckReflexionFS, test: internal/openspec/reflexion_test.go#TestCheckReflexionCurrentRepo}

@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/pgops"
 )
 
 // Keep the Desk API source-compatible for callers that import these types.
@@ -64,7 +65,7 @@ func loadOrCreateTokenFile(path string) (string, error) {
 		}
 	}
 	tok := randomHexToken(32)
-	if err := WriteFileDurable(path, []byte(tok+"\n"), 0600); err != nil {
+	if err := pgops.WriteFileDurable(path, []byte(tok+"\n"), 0600); err != nil {
 		return "", err
 	}
 	return tok, nil

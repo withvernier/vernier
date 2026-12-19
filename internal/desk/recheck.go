@@ -11,38 +11,26 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/core/action"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/merge"
 )
 
-const inputCheckKey = "input_versions"
+const inputCheckKey = merge.InputCheckKey
 
 var inputPartPattern = regexp.MustCompile(`^R([1-9][0-9]?)$`)
 
 // InputRef declares a mandatory upstream dependency on a specific task part.
-type InputRef struct {
-	Task string `json:"task"`
-	Part string `json:"part"`
-}
+type InputRef = action.InputRef
 
-type inputSnapshot struct {
-	TaskID       string `json:"task_id"`
-	Task         string `json:"task"`
-	Title        string `json:"title"`
-	Part         string `json:"part"`
-	RequestID    int64  `json:"request_id"`
-	Version      int    `json:"version"`
-	CriterionRev int    `json:"criterion_rev"`
-	ArtifactRef  string `json:"artifact_ref"`
-	ContractSHA  string `json:"contract_sha,omitempty"`
-}
+type inputSnapshot = merge.InputSnapshot
 
-type canonicalInput struct {
-	TaskID       string `json:"task_id"`
-	Part         string `json:"part"`
-	RequestID    int64  `json:"request_id"`
-	CriterionRev int    `json:"criterion_rev"`
-	ArtifactRef  string `json:"artifact_ref"`
-	ContractSHA  string `json:"contract_sha,omitempty"`
+func inputSetDigest(in []inputSnapshot) string { return merge.InputSetDigest(in) }
+func ShouldCutoffRecheck(prev, curr []inputSnapshot) (bool, []string) {
+	return merge.ShouldCutoffRecheck(prev, curr)
+}
+func (w work) recheck() merge.Recheck {
+	return merge.Recheck{Context: w.Context, Queries: dbgen.New(w.Tx)}
 }
 
 func (w work) normalizePlanInputs(task string, rows []Criteria) error {
@@ -161,7 +149,7 @@ func (w work) afterApproveBatch(requestIDs []int64) error {
 	for _, it := range items {
 		if !seenTasks[it.TaskID] {
 			seenTasks[it.TaskID] = true
-			if _, err := w.syncTaskInputChecks(it.TaskID); err != nil {
+			if _, err := w.recheck().SyncTaskInputChecks(it.TaskID); err != nil {
 				return err
 			}
 		}
@@ -172,7 +160,7 @@ func (w work) afterApproveBatch(requestIDs []int64) error {
 			continue
 		}
 		seenParts[it] = true
-		if _, err := w.syncDependentInputChecks(it.TaskID, it.Part); err != nil {
+		if _, err := w.recheck().SyncDependentInputChecks(it.TaskID, it.Part); err != nil {
 			return err
 		}
 	}
@@ -225,7 +213,7 @@ func (w work) recordInputCheck(c Command, out *actionResult) (string, error) {
 	if !isLatest || int(approvedRev32) != planRev {
 		return "", problem("Эта проверка относится к устаревшему набору версий. Проверьте актуальную пару входов.")
 	}
-	snaps, ready, err := w.currentPartInputSnapshots(taskID, planRev, part)
+	snaps, ready, err := w.recheck().CurrentPartInputSnapshots(taskID, planRev, part)
 	if err != nil {
 		return "", err
 	}
@@ -260,7 +248,7 @@ func (w work) recordInputCheck(c Command, out *actionResult) (string, error) {
 		return "", err
 	}
 	if reqID > 0 {
-		if err := w.recordPartCheckOutcome(reqID, *c.Passed, evidence); err != nil {
+		if err := w.recheck().RecordPartCheckOutcome(reqID, *c.Passed, evidence); err != nil {
 			return "", err
 		}
 	}
@@ -281,7 +269,7 @@ func (w work) syncInputChecksCmd(c Command, out *actionResult) (string, error) {
 		return "", problem("Укажите существующую рабочую задачу")
 	}
 	var lastID int64
-	id, err := w.syncTaskInputChecks(c.Task)
+	id, err := w.recheck().SyncTaskInputChecks(c.Task)
 	if err != nil {
 		return "", err
 	}
@@ -289,7 +277,7 @@ func (w work) syncInputChecksCmd(c Command, out *actionResult) (string, error) {
 		lastID = id
 	}
 	if c.Part != "" {
-		id, err = w.syncDependentInputChecks(c.Task, c.Part)
+		id, err = w.recheck().SyncDependentInputChecks(c.Task, c.Part)
 		if err != nil {
 			return "", err
 		}
@@ -302,7 +290,7 @@ func (w work) syncInputChecksCmd(c Command, out *actionResult) (string, error) {
 			return "", err
 		}
 		for _, part := range parts {
-			id, err = w.syncDependentInputChecks(c.Task, part)
+			id, err = w.recheck().SyncDependentInputChecks(c.Task, part)
 			if err != nil {
 				return "", err
 			}

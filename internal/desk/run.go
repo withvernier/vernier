@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
@@ -366,7 +367,7 @@ func (w work) checkDependencies(task string, plan int, part string, depends []st
 	for _, raw := range depends {
 		dep := strings.ToUpper(strings.TrimSpace(raw))
 		switch {
-		case depPartPattern.MatchString(dep):
+		case planning.IsPart(dep):
 			state, err := q.RunGetPartState(w.Context, dbgen.RunGetPartStateParams{
 				TaskID:  task,
 				PlanRev: int32(plan),
@@ -381,7 +382,7 @@ func (w work) checkDependencies(task string, plan int, part string, depends []st
 			if state != "accepted" {
 				return problem(fmt.Sprintf("%s: зависимость %s ещё не принята (статус: %s). Дождитесь приёмки %s.", part, dep, state, dep))
 			}
-		case depTaskPartPattern.MatchString(dep):
+		case planning.IsTaskPart(dep):
 			taskKey, depPart, _ := strings.Cut(dep, ":")
 			num, _ := strconv.Atoi(strings.TrimPrefix(taskKey, "VRN-"))
 			state, err := q.RunGetCrossTaskPartState(w.Context, dbgen.RunGetCrossTaskPartStateParams{
@@ -397,7 +398,7 @@ func (w work) checkDependencies(task string, plan int, part string, depends []st
 			if state != "accepted" {
 				return problem(fmt.Sprintf("%s: зависимость %s ещё не принята (статус: %s). Дождитесь приёмки %s.", part, dep, state, dep))
 			}
-		case depTaskPattern.MatchString(dep):
+		case planning.IsTask(dep):
 			num, _ := strconv.Atoi(strings.TrimPrefix(dep, "VRN-"))
 			taskNum := int32(num)
 			state, err := q.RunGetTaskProgressState(w.Context, &taskNum)

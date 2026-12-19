@@ -7,9 +7,12 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"vernier/internal/desk/merge"
+	"vernier/internal/desk/reviewpolicy"
 )
 
-func writeDerivedPolicy(t *testing.T, policyDir, repoKey string, checkCmd string, rules []DerivedArtifactRule) {
+func writeDerivedPolicy(t *testing.T, policyDir, repoKey string, checkCmd string, rules []merge.DerivedArtifactRule) {
 	t.Helper()
 	payload := map[string]any{"*": checkCmd}
 	if rules != nil {
@@ -80,7 +83,7 @@ func TestMergeL4DerivedArtifactsMaterializeAndVerifyFinalTree(t *testing.T) {
 	// Merge check asserts the materialized artifact exists and old artifact is gone on the evaluated treeOID.
 	buildCmd := `mkdir -p dist && rm -f dist/old.txt && cat src/app.txt main.txt > dist/bundle.txt`
 	verifyCmd := `test -f dist/bundle.txt && test ! -e dist/old.txt && grep -q "app-v2" dist/bundle.txt && grep -q "main-v2" dist/bundle.txt`
-	writeDerivedPolicy(t, policyDir, repo.Key, verifyCmd, []DerivedArtifactRule{
+	writeDerivedPolicy(t, policyDir, repo.Key, verifyCmd, []merge.DerivedArtifactRule{
 		{
 			Triggers: []string{"src/"},
 			Outputs:  []string{"dist/"},
@@ -121,7 +124,7 @@ func TestMergeL4DerivedArtifactsSkipWhenTriggerNotMatched(t *testing.T) {
 	git := f.git
 
 	marker := filepath.Join(t.TempDir(), "should-not-run")
-	writeDerivedPolicy(t, policyDir, repo.Key, "test -f docs/note.txt && test -f main.txt", []DerivedArtifactRule{
+	writeDerivedPolicy(t, policyDir, repo.Key, "test -f docs/note.txt && test -f main.txt", []merge.DerivedArtifactRule{
 		{
 			Triggers: []string{"src/"},
 			Outputs:  []string{"dist/"},
@@ -211,7 +214,7 @@ func TestMergeL4DerivedArtifactsFailClosedOnViolations(t *testing.T) {
 			repo := f.app.repos[f.app.project]
 			git := f.git
 
-			writeDerivedPolicy(t, policyDir, repo.Key, tc.checkCmd, []DerivedArtifactRule{
+			writeDerivedPolicy(t, policyDir, repo.Key, tc.checkCmd, []merge.DerivedArtifactRule{
 				{
 					Triggers: []string{"src/"},
 					Outputs:  []string{"dist/"},
@@ -281,7 +284,7 @@ func TestMergeL4DerivedArtifactsFastForwardTriggerAndMalformedPolicyFailClosed(t
 	}
 
 	// 2. Valid derived_artifacts rule triggers on FF merge, materializes dist/ff-out.txt, verifies, and commits to main.
-	writeDerivedPolicy(t, policyDir, repo.Key, `test -f dist/ff-out.txt && grep -q "ff-payload" dist/ff-out.txt`, []DerivedArtifactRule{
+	writeDerivedPolicy(t, policyDir, repo.Key, `test -f dist/ff-out.txt && grep -q "ff-payload" dist/ff-out.txt`, []merge.DerivedArtifactRule{
 		{
 			Triggers: []string{"src/"},
 			Outputs:  []string{"dist/"},
@@ -490,13 +493,13 @@ func TestMergeDerivedPathsNoPolicyUnchanged(t *testing.T) {
 }
 
 func TestMergeDerivedRulesParsingAndMatching(t *testing.T) {
-	rules, err := parseLegacyDerivedMergeRules(nil)
+	rules, err := reviewpolicy.ParseLegacyDerivedMergeRules(nil)
 	if err != nil || len(rules) != 0 {
 		t.Fatalf("missing policy should return nil rules, got rules=%v err=%v", rules, err)
 	}
 
 	validYAML := "version: 1\nprofile: standard\nplan_preflight: warn\nderived_paths:\n  - paths: [\"web/openapi.json\"]\n    regen: \"make gen-api\"\n  - paths: [\"web/src/api/generated/\"]\n    regen: \"make gen-api\"\n  - paths: [\"internal/desk/dbgen/\"]\n    regen: \"make sqlc\"\n"
-	rules, err = parseLegacyDerivedMergeRules([]byte(validYAML))
+	rules, err = reviewpolicy.ParseLegacyDerivedMergeRules([]byte(validYAML))
 	if err != nil || len(rules) != 3 {
 		t.Fatalf("loadDerivedMergeRules failed: rules=%v err=%v", rules, err)
 	}
@@ -509,11 +512,11 @@ func TestMergeDerivedRulesParsingAndMatching(t *testing.T) {
 	if got := strings.Join(rules[2].Paths, ","); got != "internal/desk/dbgen/" || rules[2].Regen != "make sqlc" {
 		t.Fatalf("SQL rule changed: %+v", rules[2])
 	}
-	matched, ok := matchDerivedConflictRules([]string{"web/openapi.json", "web/src/api/generated/client.ts"}, rules)
+	matched, ok := merge.MatchDerivedConflictRules([]string{"web/openapi.json", "web/src/api/generated/client.ts"}, rules)
 	if !ok || len(matched) != 2 || matched[0].Regen != "make gen-api" || matched[1].Regen != "make gen-api" {
 		t.Fatalf("unexpected match: rules=%v ok=%v", matched, ok)
 	}
-	if _, ok := matchDerivedConflictRules([]string{"web/openapi.json", "src/main.go"}, rules); ok {
+	if _, ok := merge.MatchDerivedConflictRules([]string{"web/openapi.json", "src/main.go"}, rules); ok {
 		t.Fatal("expected fail-closed false when source file is present in conflicts")
 	}
 
@@ -524,7 +527,7 @@ func TestMergeDerivedRulesParsingAndMatching(t *testing.T) {
 		"derived_paths:\n  - paths: [\"gen/\"]\n    regen: \"rm -rf /\"\n",
 		"derived_paths:\n  - paths: [\"../escape\"]\n    regen: \"make sqlc\"\n",
 	} {
-		if _, err := parseLegacyDerivedMergeRules([]byte(badYAML)); err == nil {
+		if _, err := reviewpolicy.ParseLegacyDerivedMergeRules([]byte(badYAML)); err == nil {
 			t.Fatalf("expected error for invalid derived_paths YAML: %q", badYAML)
 		}
 	}
@@ -544,7 +547,7 @@ func TestBuiltinDerivedRecipeRejectsChangesAndErrors(t *testing.T) {
 			f.git("switch", "main")
 			seedDerivedSQLPolicy(t, repo.Path, f.git)
 			head := f.git("rev-parse", "HEAD")
-			rules, err := loadDerivedMergeRules(t.Context(), repo, head)
+			rules, err := reviewpolicy.LoadDerivedMergeRules(t.Context(), repo, head)
 			if err != nil || len(rules) != 1 {
 				t.Fatalf("SQL rule not loaded: %v, %v", rules, err)
 			}
@@ -557,19 +560,19 @@ func TestBuiltinDerivedRecipeRejectsChangesAndErrors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			tmp, work, gitDir, err := createScratchWorkspace(t.Context(), repo)
+			tmp, work, gitDir, err := merge.CreateScratchWorkspace(t.Context(), repo)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer os.RemoveAll(tmp)
 			index := filepath.Join(tmp, "input.index")
-			if _, err := runScratchGit(t.Context(), gitDir, work, index, "read-tree", baseTree); err != nil {
+			if _, err := merge.RunScratchGit(t.Context(), gitDir, work, index, "read-tree", baseTree); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := runScratchGit(t.Context(), gitDir, work, index, "checkout-index", "-a", "-f"); err != nil {
+			if _, err := merge.RunScratchGit(t.Context(), gitDir, work, index, "checkout-index", "-a", "-f"); err != nil {
 				t.Fatal(err)
 			}
-			_, err = regenerateDerivedConflicts(t.Context(), gitDir, work, tmp, baseTree, []string{generatedDBPath}, rules, rules)
+			_, err = merge.RegenerateDerivedConflicts(t.Context(), gitDir, work, tmp, baseTree, []string{generatedDBPath}, rules, rules, derivedCommandTimeout)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("generation error = %v, want %q", err, tc.want)
 			}

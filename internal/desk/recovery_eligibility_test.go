@@ -161,3 +161,5 @@ func TestRecoveryEligibilityLoadScheduleSnapshotPropagatesActiveBranch(t *testin
 		t.Fatalf("expected %s in waiting with branch_mismatch, got %+v", devTaskKey, report.Waiting)
 	}
 }
+
+const generatedDBPath = "internal/desk/dbgen/query.sql.go"

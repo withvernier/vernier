@@ -152,7 +152,7 @@ func TestIndexFailureKeepsPinnedSources(t *testing.T) {
 }
 
 func TestStartReverifiesOverlapDependenciesAndIdleCheckout(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	wt2 := filepath.Join(filepath.Dir(repo.Path), "wt-two")
 	wtIdle := filepath.Join(filepath.Dir(repo.Path), "wt-idle")
@@ -292,7 +292,7 @@ func postJSONWithOperator(handler http.Handler, path string, body any) *httptest
 	return rec
 }
 
-func setupParallelWorkers(t *testing.T, f *mergeFixture, count int) ([]parallelWorkerFixture, int64) {
+func setupParallelWorkers(t *testing.T, f *projectFixture, count int) ([]parallelWorkerFixture, int64) {
 	t.Helper()
 	repo := f.app.repos[f.app.project]
 	workers := make([]parallelWorkerFixture, 0, count)
@@ -337,7 +337,7 @@ func commitWorkerFile(t *testing.T, w *parallelWorkerFixture) {
 }
 
 func TestParallelIndependentTasksNoFalse409Storm(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	repo := f.app.repos[f.app.project]
 	workers, sharedStartRev := setupParallelWorkers(t, f, 4)
 
@@ -441,7 +441,7 @@ func TestParallelIndependentTasksNoFalse409Storm(t *testing.T) {
 }
 
 func TestStateSQLExposesTaskUpdatedRevAndPerTaskCAS(t *testing.T) {
-	f := newMergeFixture(t)
+	f := newProjectFixture(t)
 	workers, sharedRev := setupParallelWorkers(t, f, 2)
 
 	readTaskRevs := func() (int64, map[string]int64) {

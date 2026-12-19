@@ -16,9 +16,8 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/schedule"
 )
-
-var appChiefEngines sync.Map // map[*App]*deskChiefEngine
 
 type deskChiefEngine struct {
 	app          *App
@@ -29,6 +28,7 @@ type deskChiefEngine struct {
 	stream       *coord.ChiefTurnStreamHub
 	lastIntakeID int64
 	started      bool
+	stopped      bool
 	cancel       context.CancelFunc
 	wg           sync.WaitGroup
 }
@@ -49,16 +49,19 @@ func (e *deskChiefEngine) streamHub() *coord.ChiefTurnStreamHub {
 }
 
 func (a *App) chiefEngine() *deskChiefEngine {
-	if v, ok := appChiefEngines.Load(a); ok {
-		return v.(*deskChiefEngine)
+	services := &a.coordinatorServices
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	if services.chief != nil {
+		return services.chief
 	}
-	eng := &deskChiefEngine{app: a, executor: coordinator.ChiefCLIExecutor{}}
+	eng := &deskChiefEngine{app: a, stopped: services.closing, executor: coordinator.ChiefCLIExecutor{}}
 	eng.coalescer = coordinator.NewEventCoalescer(coordinator.CoalescerConfig{
 		StateDigestFunc: eng.computeStateDigest,
 		OnBatch:         eng.onCoalescedBatch,
 	})
-	actual, _ := appChiefEngines.LoadOrStore(a, eng)
-	return actual.(*deskChiefEngine)
+	services.chief = eng
+	return eng
 }
 
 func (a *App) SetCoordinatorChiefExecutor(exec coordinator.ChiefExecutor) {
@@ -69,18 +72,24 @@ func (a *App) SetCoordinatorChiefExecutor(exec coordinator.ChiefExecutor) {
 }
 
 func (a *App) StopCoordinatorChief() {
-	if v, ok := appChiefEngines.LoadAndDelete(a); ok {
-		eng := v.(*deskChiefEngine)
-		eng.mu.Lock()
-		cancel := eng.cancel
-		eng.mu.Unlock()
-		if cancel != nil {
-			cancel()
-		}
-		eng.streamHub().CancelTurn(0)
-		eng.coalescer.Stop()
-		eng.wg.Wait()
+	services := &a.coordinatorServices
+	services.mu.Lock()
+	eng := services.chief
+	services.chief = nil
+	services.mu.Unlock()
+	if eng == nil {
+		return
 	}
+	eng.mu.Lock()
+	eng.stopped = true
+	cancel := eng.cancel
+	eng.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	eng.streamHub().CancelTurn(0)
+	eng.wg.Wait()
+	eng.coalescer.Stop()
 }
 
 func (e *deskChiefEngine) projectKey() string {
@@ -94,13 +103,15 @@ func (e *deskChiefEngine) start() {
 		return
 	}
 	e.mu.Lock()
-	if e.started {
+	if e.started || e.stopped {
 		e.mu.Unlock()
 		return
 	}
 	e.started = true
 	ctx, cancel := context.WithCancel(e.app.warmupCtx)
 	e.cancel = cancel
+	// Register workers before Stop can observe a started engine and wait.
+	e.wg.Add(2)
 	e.mu.Unlock()
 
 	q := dbgen.New(e.app.db)
@@ -121,7 +132,6 @@ func (e *deskChiefEngine) start() {
 	}
 	e.coalescer.Start(ctx)
 	evCh, broker := make(chan StreamEvent, 32), e.app.ensureBroker()
-	e.wg.Add(2)
 	go func() {
 		defer e.wg.Done()
 		defer close(evCh)
@@ -172,7 +182,7 @@ func (e *deskChiefEngine) onCoalescedBatch(ctx context.Context, batch coordinato
 		return
 	}
 	if batch.StateDigest == "" {
-		batch.StateDigest = snap.stateDigest
+		batch.StateDigest = snap.StateDigest
 	}
 	sess, err := e.ensureActiveSession(ctx, q, snap, "")
 	if err != nil {
@@ -197,12 +207,12 @@ func (e *deskChiefEngine) wake(ctx context.Context, req CoordinatorChiefWakeRequ
 	if err != nil {
 		return CoordinatorChiefWakeResponse{}, err
 	}
-	now, instr := time.Now().UTC(), truncateOperatorInstruction(req.Instruction)
+	now, instr := time.Now().UTC(), coord.TruncateOperatorInstruction(req.Instruction)
 	batch := coordinator.CoalescedBatch{
 		BatchID: fmt.Sprintf("wake-%d", now.UnixMilli()), Priority: coordinator.PriorityP0,
-		TriggerKinds: []string{"operator_message"}, TriggerRev: snap.rev, StateDigest: snap.stateDigest,
+		TriggerKinds: []string{"operator_message"}, TriggerRev: snap.Rev, StateDigest: snap.StateDigest,
 		HasOperatorMsg: true, RawEventCount: 1, FirstEventAt: now, FlushedAt: now,
-		Events: []coordinator.CoalescedEvent{{Kind: "operator_message", EntityKey: "operator", Priority: coordinator.PriorityP0, Rev: snap.rev, Instruction: instr, CollapsedCount: 1, FirstSeenAt: now, LastSeenAt: now}},
+		Events: []coordinator.CoalescedEvent{{Kind: "operator_message", EntityKey: "operator", Priority: coordinator.PriorityP0, Rev: snap.Rev, Instruction: instr, CollapsedCount: 1, FirstSeenAt: now, LastSeenAt: now}},
 	}
 	e.coalescer.Budget().RecordProcessedEvents(1)
 	sess, err := e.ensureActiveSession(ctx, q, snap, req.ProfileID)
@@ -215,22 +225,22 @@ func (e *deskChiefEngine) wake(ctx context.Context, req CoordinatorChiefWakeRequ
 	}
 	var ephTurnView *CoordinatorTurnView
 	if ephTurn, ephCards, ephDeferred, ephRejected, ran := e.maybeRunEphemeralIntake(ctx, q, snap, sess.ID, req); ran {
-		v := turnViewFromRow(ephTurn)
+		v := coord.TurnViewFromRow(ephTurn)
 		ephTurnView = &v
 		cards, deferred, rejected = append(cards, ephCards...), deferred+ephDeferred, append(rejected, ephRejected...)
 	}
 	return CoordinatorChiefWakeResponse{
-		Session: mapCoordinatorSessionRow(sess), Turn: turnViewFromRow(turn), EphemeralTurn: ephTurnView,
-		Cards: cards, Silent: len(cards) == 0, DeferredCount: deferred, RejectedCards: rejected, StateDigest: snap.stateDigest,
+		Session: coord.MapCoordinatorSessionRow(sess), Turn: coord.TurnViewFromRow(turn), EphemeralTurn: ephTurnView,
+		Cards: cards, Silent: len(cards) == 0, DeferredCount: deferred, RejectedCards: rejected, StateDigest: snap.StateDigest,
 	}, nil
 }
 
 func (e *deskChiefEngine) ensureActiveSession(ctx context.Context, q *dbgen.Queries, snap chiefStateSnapshot, requestedProfile string) (dbgen.CoordinatorSession, error) {
-	profileID, _ := e.resolveChiefProfile(snap.chiefSettings, requestedProfile)
+	profileID, _ := e.resolveChiefProfile(snap.ChiefSettings, requestedProfile)
 	sess, err := q.CoordinatorChiefGetActiveSession(ctx, e.projectKey())
 	if err == nil {
-		if ok, reason := coordinator.ShouldCompactSession(int(sess.TurnCount), int(snap.chiefSettings.MaxTurnsPerSession), sess.TokensIn, sess.TokensOut, coordinator.DefaultChiefMaxTokens); ok {
-			summary := coordinator.BuildCompactionSummary(snap.openCards, snap.schedule, reason)
+		if ok, reason := coordinator.ShouldCompactSession(int(sess.TurnCount), int(snap.ChiefSettings.MaxTurnsPerSession), sess.TokensIn, sess.TokensOut, coordinator.DefaultChiefMaxTokens); ok {
+			summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, reason)
 			_, closeErr := q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary})
 			logNonFatalErrf(closeErr, "chief.close_compacted_session(id=%d)", sess.ID)
 			return q.CoordinatorChiefCreateSession(ctx, dbgen.CoordinatorChiefCreateSessionParams{ProjectKey: e.projectKey(), ProfileID: profileID, CompactionSummary: summary})
@@ -252,12 +262,12 @@ func (e *deskChiefEngine) persistActionCards(
 	var rejected, dedupeKeys []string
 	deferred := 0
 	for _, rawDraft := range drafts {
-		card, err := coordinator.ValidateActionCard(rawDraft, snap.stateDigest)
+		card, err := coordinator.ValidateActionCard(rawDraft, snap.StateDigest)
 		if err != nil {
 			rejected = append(rejected, fmt.Sprintf("%s: %v", rawDraft.DedupeKey, err))
 			continue
 		}
-		if err := e.verifyActionCardReferences(ctx, q, card); err != nil {
+		if err := e.referenceVerifier().VerifyActionCardReferences(ctx, q, card); err != nil {
 			rejected = append(rejected, fmt.Sprintf("%s: %v", card.DedupeKey, err))
 			continue
 		}
@@ -300,7 +310,7 @@ func (e *deskChiefEngine) persistActionCards(
 		}
 		view := mapCoordinatorCardRow(inserted)
 		cards, dedupeKeys = append(cards, view), append(dedupeKeys, card.DedupeKey)
-		e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_card", Task: view.TaskKey, Request: view.ID, Private: view.Confidentiality == coordinator.IntakeConfidentialityPrivate})
+		e.app.publishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_card", Task: view.TaskKey, Request: view.ID, Private: view.Confidentiality == coordinator.IntakeConfidentialityPrivate})
 	}
 	return cards, deferred, rejected, dedupeKeys
 }
@@ -309,20 +319,20 @@ func (e *deskChiefEngine) decideCard(ctx context.Context, cardID int64, req Coor
 	if e.app == nil || e.app.db == nil {
 		return CoordinatorCardDecideResponse{}, errors.New("база данных не инициализирована")
 	}
-	decision, targetStatus, hasOverride, err := validateCardDecisionRequest(req)
+	decision, targetStatus, hasOverride, err := coord.ValidateCardDecisionRequest(req)
 	if err != nil {
 		return CoordinatorCardDecideResponse{}, err
 	}
 	q := dbgen.New(e.app.db)
 	card, err := q.CoordinatorCardGetByID(ctx, cardID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return CoordinatorCardDecideResponse{}, errChiefCardNotFound
+		return CoordinatorCardDecideResponse{}, coord.ErrChiefCardNotFound
 	}
 	if err != nil {
 		return CoordinatorCardDecideResponse{}, err
 	}
 	if card.Status != coordinator.CardStatusPending {
-		return CoordinatorCardDecideResponse{}, chiefConflictError{msg: fmt.Sprintf("карточка #%d уже имеет статус %s", card.ID, card.Status)}
+		return CoordinatorCardDecideResponse{}, coord.ChiefConflictError{Message: fmt.Sprintf("карточка #%d уже имеет статус %s", card.ID, card.Status)}
 	}
 	snap, err := e.buildStateSnapshot(ctx, q)
 	if err != nil {
@@ -331,10 +341,11 @@ func (e *deskChiefEngine) decideCard(ctx context.Context, cardID int64, req Coor
 	if card.ExpiresAt != nil && !card.ExpiresAt.After(time.Now().UTC()) {
 		_, expErr := q.CoordinatorCardMarkExpired(ctx, card.ID)
 		logNonFatalErrf(expErr, "chief.mark_card_expired(id=%d)", card.ID)
-		e.app.publishEvent(StreamEvent{Rev: snap.rev, Kind: "coordinator_card", Task: card.TaskKey, Request: card.ID, Private: card.Confidentiality == coordinator.IntakeConfidentialityPrivate})
-		return CoordinatorCardDecideResponse{}, chiefConflictError{msg: "срок актуальности карточки истёк (expired)"}
+		e.app.publishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_card", Task: card.TaskKey, Request: card.ID, Private: card.Confidentiality == coordinator.IntakeConfidentialityPrivate})
+		return CoordinatorCardDecideResponse{}, coord.ChiefConflictError{Message: "срок актуальности карточки истёк (expired)"}
 	}
-	if err := e.verifyCardFreshness(ctx, q, card, snap, decision, strings.TrimSpace(req.ExpectedStateDigest)); err != nil {
+	verifier := coord.CardVerifier{BreakerOpen: e.isSupervisorBreakerOpen, Publish: e.app.publishEvent}
+	if err := verifier.VerifyFreshness(ctx, q, card, snap, decision, strings.TrimSpace(req.ExpectedStateDigest)); err != nil {
 		return CoordinatorCardDecideResponse{}, err
 	}
 
@@ -354,7 +365,7 @@ func (e *deskChiefEngine) decideCard(ctx context.Context, cardID int64, req Coor
 		HasOverrideAction: hasOverride, OverrideAction: req.OverridePayload, ID: card.ID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return CoordinatorCardDecideResponse{}, chiefConflictError{msg: "карточка уже была обработана"}
+		return CoordinatorCardDecideResponse{}, coord.ChiefConflictError{Message: "карточка уже была обработана"}
 	}
 	if err != nil {
 		return CoordinatorCardDecideResponse{}, err
@@ -365,4 +376,95 @@ func (e *deskChiefEngine) decideCard(ctx context.Context, cardID int64, req Coor
 	logNonFatalErr("chief.decide_card.get_desk_rev", revErr)
 	e.app.publishEvent(StreamEvent{Rev: rev, Kind: "coordinator_card", Task: updated.TaskKey, Request: updated.ID, Private: updated.Confidentiality == coordinator.IntakeConfidentialityPrivate})
 	return CoordinatorCardDecideResponse{Card: mapCoordinatorCardRow(updated), Dispatches: dispatches, ExecutionNote: execNote, StateDigest: newDigest}, nil
+}
+
+func (e *deskChiefEngine) referenceVerifier() coord.ReferenceVerifier {
+	if e.app == nil {
+		return nil
+	}
+	dirs := make(coord.ReferenceVerifier, 0, len(e.app.repos)+1)
+	for _, repo := range e.app.repos {
+		dirs = append(dirs, repo.Path)
+	}
+	return append(dirs, e.projectWorkDir())
+}
+
+func chiefCardExecutable(kind string, action json.RawMessage) bool {
+	return coordinator.IsCardActionExecutable(kind, action, hasValidCriteriaRows)
+}
+func mapCoordinatorCardRow(r dbgen.CoordinatorActionCard) CoordinatorActionCardView {
+	return coord.MapCoordinatorCardRow(r, chiefCardExecutable)
+}
+
+func (e *deskChiefEngine) computeScheduleReport(ctx context.Context) (schedule.Report, error) {
+	report, _, err := e.computeScheduleReportWithState(ctx)
+	return report, err
+}
+
+func (e *deskChiefEngine) computeScheduleReportWithState(ctx context.Context) (schedule.Report, json.RawMessage, error) {
+	if e.app == nil || e.app.db == nil {
+		return schedule.Report{}, nil, errors.New("база данных не инициализирована")
+	}
+	var rawState json.RawMessage
+	if err := e.app.db.QueryRow(ctx, stateQuery).Scan(&rawState); err != nil {
+		return schedule.Report{}, nil, err
+	}
+	repos := make(map[string]schedule.Repo, len(e.app.repos))
+	for k, r := range e.app.repos {
+		repos[k] = schedule.Repo{Path: r.Path, Branch: r.Branch}
+	}
+	snap, err := schedule.DecodeSnapshot(rawState, repos)
+	if err != nil {
+		return schedule.Report{}, rawState, err
+	}
+	if ab := e.app.activeBranch(); ab != "" {
+		snap.ActiveBranch = ab
+	}
+	e.app.coordinatorEngine().applyTaskPriorities(&snap)
+	snap.LoadRepoDerivedPaths(ctx)
+	report := schedule.Build(ctx, snap, "", schedule.Options{})
+	if report.Failure != nil {
+		return report, rawState, report.Failure
+	}
+	return report, rawState, nil
+}
+
+func (e *deskChiefEngine) isSupervisorBreakerOpen() bool {
+	if e.app == nil {
+		return false
+	}
+	sup, ok := e.app.coordinatorEngine().resolveSupervisor().(*DeskCoordinatorSupervisor)
+	return ok && sup != nil && sup.breaker != nil && sup.breaker.IsOpen()
+}
+
+type chiefStateSnapshot = coord.ChiefStateSnapshot
+
+func (e *deskChiefEngine) cards() coord.ChiefCards {
+	return coord.ChiefCards{
+		Schedule: e.computeScheduleReportWithState,
+		Level: func(ctx context.Context, q *dbgen.Queries) string {
+			cfg, _ := loadAutonomySettings(ctx, q)
+			return cfg.ControlLevel
+		},
+		Pending: func(ctx context.Context, state json.RawMessage, level string) []coordinator.ChiefPendingDecision {
+			return coord.PendingDecisions(ctx, state, level, e.app.integrations)
+		},
+	}
+}
+func (e *deskChiefEngine) buildStateSnapshot(ctx context.Context, q *dbgen.Queries) (chiefStateSnapshot, error) {
+	return e.cards().Snapshot(ctx, q)
+}
+func (e *deskChiefEngine) listCards(ctx context.Context, status, kind, taskKey string, limit int) (CoordinatorCardsListResponse, error) {
+	var q *dbgen.Queries
+	if e.app != nil && e.app.db != nil {
+		q = dbgen.New(e.app.db)
+	}
+	return e.cards().List(ctx, q, status, kind, taskKey, limit, chiefCardExecutable)
+}
+func (e *deskChiefEngine) computeStateDigest(ctx context.Context) (string, error) {
+	if e.app == nil || e.app.db == nil {
+		return "", errors.New("база данных не инициализирована")
+	}
+	snap, err := e.buildStateSnapshot(ctx, dbgen.New(e.app.db))
+	return snap.StateDigest, err
 }

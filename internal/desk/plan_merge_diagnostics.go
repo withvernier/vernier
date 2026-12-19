@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/merge"
 	"vernier/internal/desk/mergepolicy"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
@@ -39,7 +40,7 @@ type planMergePolicy struct {
 }
 
 func loadPlanMergePolicy(repo gitcheck.Repository) planMergePolicy {
-	checks, err := approvedMergeChecks(repo)
+	checks, err := merge.ApprovedChecks(repo)
 	return planMergePolicy{checks: checks, err: err}
 }
 
@@ -56,17 +57,17 @@ func planMergeWarnings(repo gitcheck.Repository, parts []planMergePart) []opensp
 
 func (policy planMergePolicy) warnings(repoKey string, parts []planMergePart) []openspec.PlanPreflightWarning {
 	path := "VRN_MERGE_CHECKS"
-	if localProjectKey.MatchString(repoKey) {
+	if merge.IsLocalProject(repoKey) {
 		path = "~/.vernier/merge-checks/" + repoKey + ".json"
 	}
 	var registered []string
 	if policy.err == nil {
-		registered, _, _ = registeredMergeCheckNames(policy.checks)
+		registered, _, _ = merge.RegisteredCheckNames(policy.checks)
 	}
 	var warnings []openspec.PlanPreflightWarning
 	for _, part := range parts {
 		for _, scenario := range part.RequiredChecks {
-			if policy.err == nil && matchMergeCheck(policy.checks, scenario) != mergeCheckMissing {
+			if policy.err == nil && merge.MatchCheck(policy.checks, scenario) != merge.CheckMissing {
 				continue
 			}
 			message := fmt.Sprintf("Для сценария «%s» нужна разрешённая команда A4.", scenario)
@@ -88,20 +89,6 @@ func (policy planMergePolicy) warnings(repoKey string, parts []planMergePart) []
 		}
 	}
 	return warnings
-}
-
-func registeredMergeCheckNames(checks map[string]mergepolicy.Check) (names []string, hasWildcard bool, acceptVerified bool) {
-	names = make([]string, 0, len(checks))
-	for name, check := range checks {
-		if name == "*" {
-			hasWildcard = true
-			acceptVerified = check.AcceptVerified
-			continue
-		}
-		names = append(names, name)
-	}
-	slices.Sort(names)
-	return names, hasWildcard, acceptVerified
 }
 
 type scoredMergeCheckName struct {
