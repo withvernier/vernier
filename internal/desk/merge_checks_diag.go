@@ -153,17 +153,6 @@ func (a *App) attachMergeFailureArtifact(
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l4ArtifactPersistTimeout)
 	defer cancel()
 
-	rawLog := mce.Diagnostic.ArtifactLog()
-	scrubbed, scrubErr := scrubArtifactText(persistCtx, rawLog, false)
-	if scrubErr != nil {
-		log.Printf("Не удалось очистить лог A4 перед сохранением артефакта: %v", scrubErr)
-		return err
-	}
-	scrubbed = mergediag.LimitLog(scrubbed)
-	caption := mce.Diagnostic.ArtifactCaption(reviewArtifactMaxCaptionRunes)
-	if scrubbedCaption, capErr := scrubArtifactText(persistCtx, caption, false); capErr == nil {
-		caption = mergediag.SingleLine(scrubbedCaption, reviewArtifactMaxCaptionRunes)
-	}
 	dto, status, errMsg := a.persistReviewArtifact(persistCtx, validatedArtifactInput{
 		requestID:  reqID,
 		taskKey:    taskKey,
@@ -171,10 +160,12 @@ func (a *App) attachMergeFailureArtifact(
 		treeSHA:    treeSHA,
 		kind:       "command_log",
 		provenance: "harness_captured",
-		caption:    caption,
+		caption:    mce.Diagnostic.ArtifactCaption(reviewArtifactMaxCaptionRunes),
+		data:       []byte(mce.Diagnostic.ArtifactLog()),
+		mergeLog:   true,
 		groupKey:   l4ArtifactGroupKey,
 		mediaType:  "text/plain",
-	}, []byte(scrubbed))
+	})
 	if status != http.StatusOK || dto.ID <= 0 {
 		log.Printf("Не удалось сохранить review_artifact для сбоя A4 (%d): %s", status, errMsg)
 		return err
