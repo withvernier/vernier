@@ -2,11 +2,13 @@ package observability
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"vernier/internal/desk/dbgen/metricsdb"
 )
@@ -15,6 +17,42 @@ const (
 	maxPromProfileCardinality = 16
 	maxPromCodeCardinality    = 16
 )
+
+// Prometheus collects the bounded counters and seven-day performance gauges.
+func (reports Reports) Prometheus(ctx context.Context, skillSHA string) (PrometheusSnapshot, error) {
+	snapshot := PrometheusSnapshot{SkillSHA: ShortSkillSHA(skillSHA)}
+	if reports.mq != nil {
+		mq := reports.mq
+		since7d := time.Now().UTC().Add(-7 * 24 * time.Hour)
+		var err error
+		if snapshot.Dispatches, err = mq.MetricsPromDispatchesTotal(ctx); err != nil {
+			return PrometheusSnapshot{}, err
+		}
+		if snapshot.Active, err = mq.MetricsPromDispatchesActive(ctx); err != nil {
+			return PrometheusSnapshot{}, err
+		}
+		if snapshot.Tokens, err = mq.MetricsPromTokensTotal(ctx); err != nil {
+			return PrometheusSnapshot{}, err
+		}
+		if snapshot.Friction, err = mq.MetricsPromFrictionTotal(ctx); err != nil {
+			return PrometheusSnapshot{}, err
+		}
+		fpy, err := loadFirstPassYield(ctx, mq, since7d)
+		if err != nil {
+			return PrometheusSnapshot{}, err
+		}
+		cycle, err := loadCycleTimeBreakdown(ctx, mq, since7d)
+		if err != nil {
+			return PrometheusSnapshot{}, err
+		}
+		snapshot.FirstPassYieldPct = fpy.FirstPassYieldPct
+		snapshot.QueueMS = cycle.Queue.AvgMS
+		snapshot.AgentMS = cycle.Agent.AvgMS
+		snapshot.EvalMS = cycle.Eval.AvgMS
+		snapshot.HumanMS = cycle.Human.AvgMS
+	}
+	return snapshot, nil
+}
 
 // prometheusAllowedLabels defines the strict low-cardinality label allowlist per metric family.
 var prometheusAllowedLabels = map[string]map[string]bool{

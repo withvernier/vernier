@@ -21,6 +21,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen/metricsdb"
+	"vernier/internal/desk/observability"
 	"vernier/skills"
 )
 
@@ -192,7 +193,7 @@ func TestOptimizationMetricsEndToEndFPYCycleTimeEconomicsFrictionAndSkills(t *te
 	if getRec.Code != http.StatusOK {
 		t.Fatalf("GET /api/metrics/optimization = %d: %s", getRec.Code, getRec.Body.String())
 	}
-	var got OptimizationMetricsResponse
+	var got observability.OptimizationMetricsResponse
 	if err := json.Unmarshal(getRec.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode optimization metrics: %v", err)
 	}
@@ -288,11 +289,11 @@ func TestOTelGenAIJSONLExportAndCLIMetrics(t *testing.T) {
 	}
 	var sawSpan, sawEvent bool
 	for _, line := range lines {
-		var rec OTelGenAIRecord
+		var rec observability.OTelGenAIRecord
 		if err := json.Unmarshal([]byte(line), &rec); err != nil {
 			t.Fatalf("invalid JSONL line %q: %v", line, err)
 		}
-		if rec.SchemaURL != otelGenAISchemaURL || rec.Resource["service.name"] != "vernier" || rec.Resource["vernier.skill.sha256"] != curSHA {
+		if rec.SchemaURL != "https://opentelemetry.io/schemas/1.37.0" || rec.Resource["service.name"] != "vernier" || rec.Resource["vernier.skill.sha256"] != curSHA {
 			t.Fatalf("unexpected OTel envelope: %+v", rec)
 		}
 		if rec.RecordType == "span" && rec.Attributes["gen_ai.operation.name"] == "invoke_agent" && rec.Attributes["gen_ai.provider.name"] == "anthropic" {
@@ -376,11 +377,11 @@ func TestOptimizationMetricsReturnCodesAndStageLatencies(t *testing.T) {
 		{"Проверка 1 из 2 не прошла (код 2). Ветка не изменена.", l4CodeCheckFailed},
 		{"Проверка («unit») изменила файлы [l4_dirty_eval: scenario=unit, dirty_files=a.go].", l4CodeDirtyEval},
 		{"Проверка изменила файлы. Исправьте проверку и повторите слияние.", l4CodeDirtyEval},
-		{"Нужно добавить тест граничного случая", returnCodeReview},
-		{"", returnCodeReview},
+		{"Нужно добавить тест граничного случая", observability.ReviewReturn},
+		{"", observability.ReviewReturn},
 	} {
-		if got := classifyReturnCode(tc.reason); got != tc.want {
-			t.Fatalf("classifyReturnCode(%q) = %q, want %q", tc.reason, got, tc.want)
+		if got := reportL4Codes().Classify(tc.reason); got != tc.want {
+			t.Fatalf("L4Codes.Classify(%q) = %q, want %q", tc.reason, got, tc.want)
 		}
 	}
 
@@ -438,17 +439,32 @@ func TestOptimizationMetricsReturnCodesAndStageLatencies(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildOptimizationMetrics: %v", err)
 	}
-	for name, rc := range map[string]ReturnCodeBreakdown{"day": day.ReturnCodes, "opt": opt.ReturnCodes} {
+	for name, rc := range map[string]observability.ReturnCodeBreakdown{"day": day.ReturnCodes, "opt": opt.ReturnCodes} {
 		if rc.Total != 4 || rc.L4MissingCmd != 1 || rc.L4CheckFailed != 1 || rc.L4DirtyEval != 1 || rc.ReviewReturn != 1 {
 			t.Fatalf("%s return_codes = %+v", name, rc)
 		}
 	}
-	for name, st := range map[string]StageLatencyBreakdown{"day": day.StageLatencies, "opt": opt.StageLatencies} {
-		if st.CreatedToApproved != (StageLatencyStats{Samples: 6, P50MS: 60000, P90MS: 100000}) ||
-			st.ApprovedToSubmitted != (StageLatencyStats{Samples: 6, P50MS: 70000, P90MS: 110000}) ||
-			st.SubmittedToDecided != (StageLatencyStats{Samples: 6, P50MS: 30000, P90MS: 50000}) ||
-			st.DecidedToMerged != (StageLatencyStats{Samples: 2, P50MS: 60000, P90MS: 84000}) {
+	for name, st := range map[string]observability.StageLatencyBreakdown{"day": day.StageLatencies, "opt": opt.StageLatencies} {
+		if st.CreatedToApproved != (observability.StageLatencyStats{Samples: 6, P50MS: 60000, P90MS: 100000}) ||
+			st.ApprovedToSubmitted != (observability.StageLatencyStats{Samples: 6, P50MS: 70000, P90MS: 110000}) ||
+			st.SubmittedToDecided != (observability.StageLatencyStats{Samples: 6, P50MS: 30000, P90MS: 50000}) ||
+			st.DecidedToMerged != (observability.StageLatencyStats{Samples: 2, P50MS: 60000, P90MS: 84000}) {
 			t.Fatalf("%s stage_latencies = %+v", name, st)
+		}
+	}
+}
+
+func TestOptimizationMetricsRouteAccess(t *testing.T) {
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/api/metrics/optimization"},
+		{http.MethodGet, "/api/metrics/otel"},
+		{http.MethodPost, "/api/telemetry/event"},
+	} {
+		for _, role := range []PrincipalRole{RoleAgent, RoleOperator, RoleConnector, RoleUnknown} {
+			allowed, matched := defaultRouteRegistry.Authorize(role, route.method, route.path)
+			if want := role == RoleAgent || role == RoleOperator; !matched || allowed != want {
+				t.Errorf("%s %s role=%v: allow=%t matched=%t, want allow=%t", route.method, route.path, role, allowed, matched, want)
+			}
 		}
 	}
 }

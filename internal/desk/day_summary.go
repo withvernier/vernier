@@ -4,15 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"math"
-	"slices"
-	"strings"
 	"time"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/observability"
 )
-
-const returnCodeReview = "review_return"
 
 type dayPriorityItem struct {
 	Level string `json:"level"`
@@ -73,17 +69,17 @@ type dayOOBCommit struct {
 }
 
 type daySummaryResponse struct {
-	Date           string                `json:"date"`
-	Rev            int64                 `json:"rev"`
-	Priorities     []dayPriorityItem     `json:"priorities"`
-	ActiveRuns     []dayActiveRunItem    `json:"active_runs"`
-	Telemetry      telemetryTotals       `json:"telemetry"`
-	Merges         dayMergesSummary      `json:"merges"`
-	Zones          dayZoneCounts         `json:"zones"`
-	OutOfBand      []dayOOBCommit        `json:"out_of_band,omitempty"`
-	OutOfBandCount int                   `json:"out_of_band_count,omitempty"`
-	ReturnCodes    ReturnCodeBreakdown   `json:"return_codes"`
-	StageLatencies StageLatencyBreakdown `json:"stage_latencies"`
+	Date           string                              `json:"date"`
+	Rev            int64                               `json:"rev"`
+	Priorities     []dayPriorityItem                   `json:"priorities"`
+	ActiveRuns     []dayActiveRunItem                  `json:"active_runs"`
+	Telemetry      telemetryTotals                     `json:"telemetry"`
+	Merges         dayMergesSummary                    `json:"merges"`
+	Zones          dayZoneCounts                       `json:"zones"`
+	OutOfBand      []dayOOBCommit                      `json:"out_of_band,omitempty"`
+	OutOfBandCount int                                 `json:"out_of_band_count,omitempty"`
+	ReturnCodes    observability.ReturnCodeBreakdown   `json:"return_codes"`
+	StageLatencies observability.StageLatencyBreakdown `json:"stage_latencies"`
 }
 
 func (a *App) buildDaySummary(ctx context.Context) (daySummaryResponse, error) {
@@ -116,7 +112,7 @@ func (a *App) buildDaySummary(ctx context.Context) (daySummaryResponse, error) {
 	if err != nil {
 		return daySummaryResponse{}, err
 	}
-	returnCodes, stageLatencies, err := a.loadDeskReturnAndStageStats(ctx, time.Time{})
+	returnCodes, stageLatencies, err := a.metricsReports().Lifecycle(ctx, time.Time{})
 	if err != nil {
 		return daySummaryResponse{}, err
 	}
@@ -328,242 +324,4 @@ func (a *App) dayOutOfBand(ctx context.Context) ([]dayOOBCommit, int, error) {
 		items = append(items, item)
 	}
 	return items, total, nil
-}
-
-func classifyReturnCode(reason string) string {
-	lower := strings.ToLower(strings.TrimSpace(reason))
-	switch {
-	case strings.Contains(lower, l4CodeMissingCmd):
-		return l4CodeMissingCmd
-	case strings.Contains(lower, l4CodeDirtyEval):
-		return l4CodeDirtyEval
-	case strings.Contains(lower, l4CodeCheckFailed):
-		return l4CodeCheckFailed
-	case strings.Contains(lower, "dirty_after_eval") || strings.Contains(lower, "изменила файлы"):
-		return l4CodeDirtyEval
-	case strings.Contains(lower, "нужна команда в файле проекта") ||
-		strings.Contains(lower, "для кода нужна проверка проекта") ||
-		strings.Contains(lower, "настройте vrn_merge_checks"):
-		return l4CodeMissingCmd
-	case strings.Contains(lower, "не прошла (код ") ||
-		(strings.Contains(lower, "проверка l4") && (strings.Contains(lower, "не прошла") || strings.Contains(lower, "exit_code="))):
-		return l4CodeCheckFailed
-	default:
-		return returnCodeReview
-	}
-}
-
-func (b *ReturnCodeBreakdown) addCode(code string) {
-	b.Total++
-	switch code {
-	case l4CodeMissingCmd:
-		b.L4MissingCmd++
-	case l4CodeCheckFailed:
-		b.L4CheckFailed++
-	case l4CodeDirtyEval:
-		b.L4DirtyEval++
-	default:
-		b.ReviewReturn++
-	}
-}
-
-func computeStageLatencyStats(samples []int64) StageLatencyStats {
-	valid := make([]int64, 0, len(samples))
-	for _, v := range samples {
-		if v >= 0 {
-			valid = append(valid, v)
-		}
-	}
-	if len(valid) == 0 {
-		return StageLatencyStats{}
-	}
-	slices.Sort(valid)
-	return StageLatencyStats{
-		Samples: int64(len(valid)),
-		P50MS:   percentileMS(valid, 0.50),
-		P90MS:   percentileMS(valid, 0.90),
-	}
-}
-
-func percentileMS(sorted []int64, p float64) int64 {
-	n := len(sorted)
-	if n == 0 {
-		return 0
-	}
-	if n == 1 || p <= 0 {
-		return sorted[0]
-	}
-	if p >= 1 {
-		return sorted[n-1]
-	}
-	pos := p * float64(n-1)
-	lo := int(math.Floor(pos))
-	hi := int(math.Ceil(pos))
-	if lo == hi {
-		return sorted[lo]
-	}
-	frac := pos - float64(lo)
-	return int64(math.Round(float64(sorted[lo]) + frac*float64(sorted[hi]-sorted[lo])))
-}
-
-type deskStateLifecycleSnap struct {
-	Tasks []deskStateLifecycleTask `json:"tasks"`
-}
-
-type deskStateLifecycleTask struct {
-	Number  int                       `json:"number"`
-	History []deskStateLifecycleEntry `json:"history"`
-}
-
-type deskStateLifecycleEntry struct {
-	ID       int64             `json:"id"`
-	Plan     int               `json:"plan"`
-	Key      string            `json:"key"`
-	At       *time.Time        `json:"at"`
-	Decision string            `json:"decision"`
-	Reason   string            `json:"reason"`
-	When     *time.Time        `json:"when"`
-	Commits  map[string]string `json:"commits"`
-}
-
-type mergeCommitKey struct {
-	number int
-	part   string
-	sha    string
-}
-
-type mergePartKey struct {
-	number int
-	part   string
-}
-
-func (a *App) loadDeskReturnAndStageStats(ctx context.Context, since time.Time) (ReturnCodeBreakdown, StageLatencyBreakdown, error) {
-	if a == nil || a.db == nil {
-		return ReturnCodeBreakdown{}, StageLatencyBreakdown{}, nil
-	}
-	var raw json.RawMessage
-	if err := a.db.QueryRow(ctx, stateQuery).Scan(&raw); err != nil {
-		return ReturnCodeBreakdown{}, StageLatencyBreakdown{}, err
-	}
-	var snap deskStateLifecycleSnap
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return ReturnCodeBreakdown{}, StageLatencyBreakdown{}, err
-	}
-	q := dbgen.New(a.db)
-	mergeStart := time.Unix(0, 0).UTC()
-	if !since.IsZero() {
-		mergeStart = since.UTC()
-	}
-	mergeRows, err := q.CoordinatorJournalFactsMerges(ctx, dbgen.CoordinatorJournalFactsMergesParams{
-		DayStart: mergeStart, DayEnd: time.Now().UTC().Add(24 * time.Hour),
-	})
-	if err != nil {
-		return ReturnCodeBreakdown{}, StageLatencyBreakdown{}, err
-	}
-	mergeByCommit, mergeByPart := indexDeskMergeTimestamps(mergeRows)
-	returns, latencies, countedReqs := aggregateDeskLifecycleStats(snap.Tasks, mergeByCommit, mergeByPart, since)
-	if a4Rows, a4Err := q.AutonomyListRecentA4(ctx, 500); a4Err == nil {
-		appendAutonomyL4Failures(&returns, a4Rows, countedReqs, since)
-	}
-	return returns, latencies, nil
-}
-
-func indexDeskMergeTimestamps(rows []dbgen.CoordinatorJournalFactsMergesRow) (map[mergeCommitKey]time.Time, map[mergePartKey]time.Time) {
-	byCommit := make(map[mergeCommitKey]time.Time, len(rows))
-	byPart := make(map[mergePartKey]time.Time, len(rows))
-	for _, r := range rows {
-		ts, part, sha := r.ObservedAt.UTC(), strings.TrimSpace(r.Part), strings.TrimSpace(r.ReviewedCommit)
-		if sha != "" {
-			byCommit[mergeCommitKey{number: int(r.Number), part: part, sha: sha}] = ts
-		}
-		pk := mergePartKey{number: int(r.Number), part: part}
-		if prev, ok := byPart[pk]; !ok || ts.After(prev) {
-			byPart[pk] = ts
-		}
-	}
-	return byCommit, byPart
-}
-
-func aggregateDeskLifecycleStats(
-	tasks []deskStateLifecycleTask,
-	mergeByCommit map[mergeCommitKey]time.Time,
-	mergeByPart map[mergePartKey]time.Time,
-	since time.Time,
-) (ReturnCodeBreakdown, StageLatencyBreakdown, map[int64]bool) {
-	var returns ReturnCodeBreakdown
-	var createdToApproved, approvedToSubmitted, submittedToDecided, decidedToMerged []int64
-	countedReqs := make(map[int64]bool)
-	for _, task := range tasks {
-		entries := slices.Clone(task.History)
-		slices.SortFunc(entries, func(a, b deskStateLifecycleEntry) int { return int(a.ID - b.ID) })
-		planApproved := make(map[int]time.Time)
-		firstPartSubmit := make(map[string]bool)
-		for _, h := range entries {
-			key := strings.TrimSpace(h.Key)
-			if key == "" {
-				if h.Decision == "approve" && h.At != nil && h.When != nil && !h.When.Before(*h.At) {
-					if _, exists := planApproved[h.Plan]; !exists {
-						planApproved[h.Plan] = h.When.UTC()
-					}
-					if withinStatsWindow(*h.When, since) {
-						createdToApproved = append(createdToApproved, h.When.Sub(*h.At).Milliseconds())
-					}
-				}
-				continue
-			}
-			partPlanID := fmt.Sprintf("%d:%s", h.Plan, key)
-			if approvedAt, ok := planApproved[h.Plan]; ok && h.At != nil && !firstPartSubmit[partPlanID] && !h.At.Before(approvedAt) {
-				firstPartSubmit[partPlanID] = true
-				if withinStatsWindow(*h.At, since) {
-					approvedToSubmitted = append(approvedToSubmitted, h.At.Sub(approvedAt).Milliseconds())
-				}
-			}
-			if h.At != nil && h.When != nil && !h.When.Before(*h.At) && withinStatsWindow(*h.When, since) {
-				submittedToDecided = append(submittedToDecided, h.When.Sub(*h.At).Milliseconds())
-			}
-			if h.Decision == "return" && (h.When == nil || withinStatsWindow(*h.When, since)) {
-				returns.addCode(classifyReturnCode(h.Reason))
-				countedReqs[h.ID] = true
-			}
-			if h.Decision == "approve" && h.When != nil {
-				if mergedAt, ok := lookupMergeTimestamp(task.Number, key, h.Commits, mergeByCommit, mergeByPart); ok && !mergedAt.Before(*h.When) && withinStatsWindow(mergedAt, since) {
-					decidedToMerged = append(decidedToMerged, mergedAt.Sub(*h.When).Milliseconds())
-				}
-			}
-		}
-	}
-	return returns, StageLatencyBreakdown{
-		CreatedToApproved:   computeStageLatencyStats(createdToApproved),
-		ApprovedToSubmitted: computeStageLatencyStats(approvedToSubmitted),
-		SubmittedToDecided:  computeStageLatencyStats(submittedToDecided),
-		DecidedToMerged:     computeStageLatencyStats(decidedToMerged),
-	}, countedReqs
-}
-
-func appendAutonomyL4Failures(returns *ReturnCodeBreakdown, rows []dbgen.AutonomyAuditLog, countedReqs map[int64]bool, since time.Time) {
-	for _, r := range rows {
-		if r.Status != "failed" || !withinStatsWindow(r.CreatedAt, since) || (r.RequestID > 0 && countedReqs[r.RequestID]) {
-			continue
-		}
-		if code := classifyReturnCode(r.Reason); code != returnCodeReview {
-			returns.addCode(code)
-			if r.RequestID > 0 {
-				countedReqs[r.RequestID] = true
-			}
-		}
-	}
-}
-
-func lookupMergeTimestamp(number int, part string, commits map[string]string, byCommit map[mergeCommitKey]time.Time, byPart map[mergePartKey]time.Time) (time.Time, bool) {
-	for _, sha := range commits {
-		if ts, ok := byCommit[mergeCommitKey{number: number, part: part, sha: strings.TrimSpace(sha)}]; ok {
-			return ts, true
-		}
-	}
-	ts, ok := byPart[mergePartKey{number: number, part: part}]
-	return ts, ok
-}
-
-func withinStatsWindow(ts, since time.Time) bool {
-	return since.IsZero() || !ts.UTC().Before(since.UTC())
 }
