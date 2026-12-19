@@ -277,6 +277,7 @@ func postWriteAction(r *cliContext, cmd string, rev int64, t task, partKeyStr, h
 		return errors.New("команда превышает 128 КиБ")
 	}
 	var res struct {
+		Rev                  int64
 		Letter, Request, Run int64
 		Warnings             []openspec.PlanPreflightWarning
 	}
@@ -291,7 +292,7 @@ func postWriteAction(r *cliContext, cmd string, rev int64, t task, partKeyStr, h
 	if err != nil {
 		return fmt.Errorf("%w. Перед повтором сверьте снимок и историю", err)
 	}
-	out := object{"action": cmd, "rev": rev + 1}
+	out := object{"action": cmd, "rev": committedRev(res.Rev, rev)}
 	if t.ID != "" {
 		out["task"] = t.key()
 	}
@@ -389,7 +390,7 @@ func (c *DiscoverCmd) Run(r *cliContext) error {
 	if err != nil || len(raw) > 128<<10 {
 		return errors.New("команда превышает 128 КиБ")
 	}
-	var res struct{ Letter int64 }
+	var res struct{ Rev, Letter int64 }
 	if err := r.client.exchange(r.ctx, raw, &res); err != nil {
 		return fmt.Errorf("%w. Перед повтором сверьте снимок и историю", err)
 	}
@@ -404,7 +405,7 @@ func (c *DiscoverCmd) Run(r *cliContext) error {
 		from["holder"] = src.Holder
 	}
 	out := object{
-		"action": "discover", "rev": rev + 1, "letter": res.Letter,
+		"action": "discover", "rev": committedRev(res.Rev, rev), "letter": res.Letter,
 		"url": r.client.link("msg", res.Letter), "write_scope_expanded": false, "discovered_from": from,
 	}
 	if len(paths) > 0 {

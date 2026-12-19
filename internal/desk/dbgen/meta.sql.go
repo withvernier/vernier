@@ -337,6 +337,56 @@ func (q *Queries) LockRepoAdvisory(ctx context.Context, repo string) error {
 	return err
 }
 
+const onlySiblingPartsChanged = `-- name: OnlySiblingPartsChanged :one
+SELECT EXISTS (
+    SELECT FROM task_part_revisions r
+    WHERE r.task_id = $1::uuid AND r.last_rev = $2::bigint
+      AND r.floor_rev <= $3::bigint
+      AND COALESCE((r.part_revs ->> $4::text)::bigint, 0) <= $3::bigint
+) AS unchanged
+`
+
+type OnlySiblingPartsChangedParams struct {
+	TaskID  string `json:"task_id"`
+	ItemRev int64  `json:"item_rev"`
+	Rev     int64  `json:"rev"`
+	Part    string `json:"part"`
+}
+
+func (q *Queries) OnlySiblingPartsChanged(ctx context.Context, arg OnlySiblingPartsChangedParams) (bool, error) {
+	row := q.db.QueryRow(ctx, onlySiblingPartsChanged,
+		arg.TaskID,
+		arg.ItemRev,
+		arg.Rev,
+		arg.Part,
+	)
+	var unchanged bool
+	err := row.Scan(&unchanged)
+	return unchanged, err
+}
+
+const recordPartRevision = `-- name: RecordPartRevision :exec
+INSERT INTO task_part_revisions AS prev (task_id, floor_rev, last_rev, part_revs)
+SELECT i.task_id, i.updated_rev, $1::bigint,
+       jsonb_build_object($2::text, $1::bigint)
+FROM item i WHERE i.task_id = $3::uuid
+ON CONFLICT (task_id) DO UPDATE SET
+    floor_rev = CASE WHEN prev.last_rev = excluded.floor_rev THEN prev.floor_rev ELSE excluded.floor_rev END,
+    last_rev = excluded.last_rev,
+    part_revs = CASE WHEN prev.last_rev = excluded.floor_rev THEN prev.part_revs || excluded.part_revs ELSE excluded.part_revs END
+`
+
+type RecordPartRevisionParams struct {
+	NextRev int64  `json:"next_rev"`
+	Part    string `json:"part"`
+	TaskID  string `json:"task_id"`
+}
+
+func (q *Queries) RecordPartRevision(ctx context.Context, arg RecordPartRevisionParams) error {
+	_, err := q.db.Exec(ctx, recordPartRevision, arg.NextRev, arg.Part, arg.TaskID)
+	return err
+}
+
 const setProjectActiveBranch = `-- name: SetProjectActiveBranch :one
 UPDATE desk_project
 SET active_branch = $1::text

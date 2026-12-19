@@ -213,6 +213,7 @@ func (c client) checkCmd(ctx context.Context, s state, t task, args []string, in
 		return nil, errors.New("команда превышает 128 КиБ")
 	}
 	var res struct {
+		Rev   int64
 		Check int64 `json:"check"`
 	}
 	if err := c.requestForPart(ctx, "POST", "/api/action", raw, &res, "check"); err != nil {
@@ -227,7 +228,7 @@ func (c client) checkCmd(ctx context.Context, s state, t task, args []string, in
 	}
 	return object{
 		"action": "check",
-		"rev":    effectiveWriteRev(s, *rev) + 1,
+		"rev":    committedRev(res.Rev, effectiveWriteRev(s, *rev)),
 		"task":   t.key(),
 		"check":  res.Check,
 		"part":   ic.Part,

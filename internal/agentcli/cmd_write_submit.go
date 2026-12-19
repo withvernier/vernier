@@ -26,7 +26,7 @@ func (c *StartCmd) Run(r *cliContext) error {
 	if err != nil {
 		return err
 	}
-	if err := checkTaskRev(s, t, c.Rev); err != nil {
+	if err := checkPartRev(s, t, c.Rev); err != nil {
 		return err
 	}
 	if err := validatePartNotCritical(t, c.Part); err != nil {
@@ -43,6 +43,7 @@ func (c *StartCmd) Run(r *cliContext) error {
 	}
 	holder := strings.TrimSpace(c.Holder)
 	msg := object{
+		"plan":   t.Plan,
 		"action": "start",
 		"rev":    c.Rev,
 		"task":   t.ID,
@@ -136,7 +137,7 @@ func (c *SubmitCmd) Run(r *cliContext) error {
 	if err != nil {
 		return err
 	}
-	if err := checkTaskRev(s, t, c.Rev); err != nil {
+	if err := checkPartRev(s, t, c.Rev); err != nil {
 		return err
 	}
 	body, err := readBodyFlag(c.Body, c.Evidence, r.in)
@@ -154,6 +155,7 @@ func (c *SubmitCmd) Run(r *cliContext) error {
 	}
 	holder := strings.TrimSpace(c.Holder)
 	msg := object{
+		"plan":   t.Plan,
 		"action": "submit",
 		"rev":    c.Rev,
 		"task":   t.ID,

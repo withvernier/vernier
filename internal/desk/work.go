@@ -44,13 +44,14 @@ type DiffCommentInput struct {
 	Body       string `json:"body"`
 }
 type actionResult struct {
-	Run      int64   `json:"run,omitempty"`
-	Handoff  int64   `json:"handoff,omitempty"`
-	Check    int64   `json:"check,omitempty"`
-	Task     string  `json:"task"`
-	Letter   int64   `json:"letter,omitempty"`
-	Letters  []int64 `json:"letters,omitempty"`
-	Synced   int     `json:"synced,omitempty"`
+	Rev      int64                           `json:"rev,omitempty"`
+	Run      int64                           `json:"run,omitempty"`
+	Handoff  int64                           `json:"handoff,omitempty"`
+	Check    int64                           `json:"check,omitempty"`
+	Task     string                          `json:"task"`
+	Letter   int64                           `json:"letter,omitempty"`
+	Letters  []int64                         `json:"letters,omitempty"`
+	Synced   int                             `json:"synced,omitempty"`
 	Request  int64                           `json:"request,omitempty"`
 	Delivery string                          `json:"delivery,omitempty"`
 	Warnings []openspec.PlanPreflightWarning `json:"warnings,omitempty"`
@@ -175,6 +176,9 @@ func (w work) presentResult(c Command) (int64, error) {
 		return 0, err
 	}
 	rev := row.PlanRev
+	if c.Plan > 0 && c.Plan != int(rev) {
+		return 0, stale
+	}
 	repo := row.Repo
 	requiredChecks := row.RequiredChecks
 	var pinned *openspec.Bundle

@@ -173,7 +173,7 @@ func (m *perTaskMockDesk) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		m.globalRev++
 		m.nextLetterID++
-		_ = json.NewEncoder(w).Encode(map[string]any{"letter": m.nextLetterID})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rev": m.globalRev, "letter": m.nextLetterID})
 		return
 	}
 	tk := m.findTask(taskID)
@@ -195,18 +195,18 @@ func (m *perTaskMockDesk) handle(w http.ResponseWriter, r *http.Request) {
 			ID: m.nextRunID, Plan: tk.plan, Part: partStr,
 			Root: rootStr, Branch: branchStr, Base: shaStr, Holder: holderStr,
 		})
-		_ = json.NewEncoder(w).Encode(map[string]any{"run": m.nextRunID, "task": tk.id})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rev": m.globalRev, "run": m.nextRunID, "task": tk.id})
 	case "stop":
 		runID := int64(body["run"].(float64))
 		tk.runs = nil
-		_ = json.NewEncoder(w).Encode(map[string]any{"run": runID, "task": tk.id})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rev": m.globalRev, "run": runID, "task": tk.id})
 	case "submit", "plan":
 		m.nextReqID++
 		if action == "submit" {
 			tk.runs = nil
 			tk.partState = "review"
 		}
-		_ = json.NewEncoder(w).Encode(map[string]any{"request": m.nextReqID, "task": tk.id})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rev": m.globalRev, "request": m.nextReqID, "task": tk.id})
 	case "handoff_offer":
 		m.nextHandoff++
 		runID := int64(body["run"].(float64))
@@ -214,22 +214,22 @@ func (m *perTaskMockDesk) handle(w http.ResponseWriter, r *http.Request) {
 		toStr, _ := body["recipient"].(string)
 		fromStr, _ := body["holder"].(string)
 		tk.handoffs = append(tk.handoffs, handoff{ID: m.nextHandoff, Run: runID, Plan: tk.plan, Part: partStr, From: fromStr, To: toStr, Status: "pending"})
-		_ = json.NewEncoder(w).Encode(map[string]any{"run": runID, "handoff": m.nextHandoff})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rev": m.globalRev, "run": runID, "handoff": m.nextHandoff})
 	case "handoff_accept":
 		m.nextRunID++
 		hid := int64(body["handoff"].(float64))
 		tk.handoffs = nil
-		_ = json.NewEncoder(w).Encode(map[string]any{"run": m.nextRunID, "handoff": hid})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rev": m.globalRev, "run": m.nextRunID, "handoff": hid})
 	case "handoff_decline", "handoff_cancel":
 		hid := int64(body["handoff"].(float64))
 		tk.handoffs = nil
-		_ = json.NewEncoder(w).Encode(map[string]any{"run": 55, "handoff": hid})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rev": m.globalRev, "run": 55, "handoff": hid})
 	case "record_input_check":
 		cid := int64(body["id"].(float64))
-		_ = json.NewEncoder(w).Encode(map[string]any{"check": cid})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rev": m.globalRev, "check": cid})
 	default:
 		m.nextLetterID++
-		_ = json.NewEncoder(w).Encode(map[string]any{"letter": m.nextLetterID, "task": tk.id})
+		_ = json.NewEncoder(w).Encode(map[string]any{"rev": m.globalRev, "letter": m.nextLetterID, "task": tk.id})
 	}
 }
 

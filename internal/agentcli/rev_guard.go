@@ -27,3 +27,20 @@ func effectiveWriteRev(s state, passedRev int64) int64 {
 	}
 	return passedRev
 }
+
+// Desk knows whether only sibling parts have changed. Forward a bounded
+// revision together with the plan pin, keeping strict CAS on legacy snapshots.
+func checkPartRev(s state, t task, rev int64) error {
+	if t.UpdatedRev > 0 && t.Plan > 0 && len(t.Parts) > 1 && rev >= 1 && rev <= s.Data.Rev {
+		return nil
+	}
+	return checkTaskRev(s, t, rev)
+}
+
+// Older Desk versions omitted the revision from successful writes.
+func committedRev(returned, snapshot int64) int64 {
+	if returned > 0 {
+		return returned
+	}
+	return snapshot + 1
+}

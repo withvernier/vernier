@@ -33,6 +33,10 @@
             "format": "int64",
             "type": "integer"
           },
+          "rev": {
+            "format": "int64",
+            "type": "integer"
+          },
           "run": {
             "format": "int64",
             "type": "integer"

@@ -133,6 +133,10 @@ func (a *App) mergeBatchFromMail(ctx context.Context, input mergeBatchRequest) (
 	if err != nil {
 		return mergeBatchResponse{}, err
 	}
+	var pins cleanupPins
+	if input.CleanupWorktree {
+		pins = captureCleanupPins(ctx, repo.Path)
+	}
 	prep, err := a.prepareBatchMerge(ctx, input, items, repo)
 	if err != nil {
 		return mergeBatchResponse{}, err
@@ -177,7 +181,7 @@ func (a *App) mergeBatchFromMail(ctx context.Context, input mergeBatchRequest) (
 		if input.CleanupWorktree {
 			cleanCtx, cleanCancel := context.WithTimeout(ctx, 15*time.Second)
 			if unlock, lockErr := lockRepoMerge(cleanCtx, repo.Path); lockErr == nil {
-				item.CleanedWorktree, item.CleanedBranch, item.CleanupWarning = a.cleanupMergedWorktree(cleanCtx, repo.Path, p.Source, input.Target)
+				item.CleanedWorktree, item.CleanedBranch, item.CleanupWarning = a.cleanupMergedWorktree(cleanCtx, repo.Path, p.Source, input.Target, pins.forSource(p.Source, p.SHA, p.SyncHead))
 				unlock()
 			} else {
 				item.CleanupWarning = "Не удалось получить блокировку репозитория для очистки worktree: " + lockErr.Error()

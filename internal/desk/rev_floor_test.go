@@ -245,10 +245,23 @@ func TestSiblingPartStartAndSubmitCAS(t *testing.T) {
 	// 3. Commit in both worktrees and submit R1, then submit sibling R2 with sharedWorkRev (< task updated_rev).
 	f.read(t)
 	sharedWorkRev := f.Rev
+	if r1Res.Rev != sharedStartRev+1 || r2Res.Rev != sharedWorkRev {
+		t.Fatalf("committed revisions: got %d and %d, want %d and %d", r1Res.Rev, r2Res.Rev, sharedStartRev+1, sharedWorkRev)
+	}
 	w1 := parallelWorkerFixture{task: task, holder: "sib-1", root: wt1, branch: "feat/sib-r1", file: "sib/r1.go", runID: r1Res.Run}
 	w2 := parallelWorkerFixture{task: task, holder: "sib-2", root: wt2, branch: "feat/sib-r2", file: "sib/r2.go", runID: r2Res.Run}
 	commitWorkerFile(t, &w1)
 	commitWorkerFile(t, &w2)
+
+	// R1 itself has advanced since sharedStartRev. R2's activity cannot
+	// make a revision preceding the target run valid for submission.
+	early := postFeature(f.handler, Command{
+		Action: "submit", Rev: sharedStartRev, Task: task, Part: "R1",
+		Run: w1.runID, Root: w1.root, Branch: w1.branch, SHA: w1.commitSHA, Holder: w1.holder, Body: "premature",
+	})
+	if early.Code != 409 {
+		t.Fatalf("submit based on a snapshot before its own start: HTTP %d, want 409", early.Code)
+	}
 
 	subR1 := postFeature(f.handler, Command{
 		Action: "submit", Rev: sharedWorkRev, Task: task, Part: "R1",
