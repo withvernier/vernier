@@ -85,7 +85,7 @@ export function previewKind(file: File) {
   return "binary";
 }
 
-export function FileContents({ file }: { file: File }) {
+export function FileContents({ file, renderText }: { file: File; renderText?: (text: string) => React.ReactNode }) {
   const [locale] = useLocale();
   const t = useT();
   const [url, setUrl] = React.useState("");
@@ -107,7 +107,7 @@ export function FileContents({ file }: { file: File }) {
   return (
     <div className="space-y-3">
       {kind === "image" && url && <img className="mx-auto max-h-[68dvh] object-contain" src={url} alt={file.name} />}
-      {kind === "text" && <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">{text ?? t("common.loading")}</pre>}
+      {kind === "text" && (text !== undefined && renderText ? renderText(text) : <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">{text ?? t("common.loading")}</pre>)}
       {kind === "binary" && <FileText className="mx-auto my-8 size-14 text-muted-foreground" />}
       <div className="flex items-center justify-between gap-3 text-xs">
         <span className="truncate text-muted-foreground">{fileSize(file.size)} · {file.type || "application/octet-stream"}</span>

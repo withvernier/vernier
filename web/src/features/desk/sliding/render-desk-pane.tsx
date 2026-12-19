@@ -99,10 +99,10 @@ function createSheetNavigator(
   return {
     openTask: (code) => onStackEntitySheet(code, sheet.id),
     openTaskThread: (code) => onStackEntitySheet(code, sheet.id),
-    openFile: isLive && entity && nav.openFile ? (source) => {
-      const revision = source.kind === "repository" ? resolveEntityGitDiffTarget(entity) : null;
+    openFile: isLive && (entity || sheet.kind === "file") && nav.openFile ? (source) => {
+      const revision = source.kind === "repository" && entity ? resolveEntityGitDiffTarget(entity) : null;
       nav.openFile?.(source.kind === "repository"
-        ? { ...source, head: revision?.head, repo: revision?.repo }
+        ? { ...source, head: revision?.head ?? source.head, repo: revision?.repo ?? source.repo }
         : source, sheet.id);
     } : undefined,
     openReview: ({ taskCode }) => {

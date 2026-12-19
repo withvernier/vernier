@@ -335,6 +335,11 @@ function matchServerPlanBlock(
   return blocks.find((b) => b.rawPayload.trim() === normalized) ?? null;
 }
 
+interface FileMarkdownOptions {
+  link: typeof MarkdownLink;
+  code: React.ComponentType<{ text: string; language?: string }>;
+}
+
 function MarkdownPreBlock({
   node,
   children,
@@ -342,6 +347,7 @@ function MarkdownPreBlock({
   blocks,
   allowOneClickPlanDraft,
   serverBlockAlreadyExtracted,
+  renderFileCode: RenderFileCode,
 }: {
   node?: MarkdownCodeNode;
   children?: React.ReactNode;
@@ -349,6 +355,7 @@ function MarkdownPreBlock({
   blocks: ProposalPlanBlockMatch[];
   allowOneClickPlanDraft: boolean;
   serverBlockAlreadyExtracted: boolean;
+  renderFileCode?: FileMarkdownOptions["code"];
 }) {
   const inBlockquote = React.useContext(InBlockquoteContext);
   const child = React.Children.count(children) === 1
@@ -369,6 +376,12 @@ function MarkdownPreBlock({
       : Array.isArray(child?.props?.children)
         ? child.props.children.join("")
         : "";
+
+  if (RenderFileCode) {
+    return <MarkdownCodeBlock language={language} rawCode={rawCode}>
+      <RenderFileCode text={rawCode} language={language} />
+    </MarkdownCodeBlock>;
+  }
 
   if (isMermaid) {
     return <MermaidBlock code={rawCode} />;
@@ -417,11 +430,13 @@ export const MarkdownProse = React.memo(function MarkdownProse({
   className,
   allowOneClickPlanDraft = false,
   serverBlockAlreadyExtracted = false,
+  filePreview,
 }: {
   content: string;
   className?: string;
   allowOneClickPlanDraft?: boolean;
   serverBlockAlreadyExtracted?: boolean;
+  filePreview?: FileMarkdownOptions;
 }) {
   const nav = useDeskNav();
   const cleaned = React.useMemo(
@@ -429,8 +444,8 @@ export const MarkdownProse = React.memo(function MarkdownProse({
     [content],
   );
   const draftBlocks = React.useMemo(
-    () => extractProposalPlanDraft(cleaned).blocks,
-    [cleaned],
+    () => filePreview ? [] : extractProposalPlanDraft(cleaned).blocks,
+    [cleaned, filePreview],
   );
 
   return (
@@ -458,7 +473,8 @@ export const MarkdownProse = React.memo(function MarkdownProse({
       <ReactMarkdown
         remarkPlugins={[remarkGfm]}
         components={{
-          a: MarkdownLink,
+          a: filePreview?.link ?? MarkdownLink,
+          img: filePreview ? ({ alt }) => <span>{alt}</span> : undefined,
           p: ({ children }) => <p>{linkifyNode(children, nav, "p")}</p>,
           li: ({ children }) => <li>{linkifyNode(children, nav, "li")}</li>,
           td: ({ children }) => (
@@ -488,6 +504,7 @@ export const MarkdownProse = React.memo(function MarkdownProse({
               blocks={draftBlocks}
               allowOneClickPlanDraft={allowOneClickPlanDraft}
               serverBlockAlreadyExtracted={serverBlockAlreadyExtracted}
+              renderFileCode={filePreview?.code}
             >
               {children}
             </MarkdownPreBlock>
