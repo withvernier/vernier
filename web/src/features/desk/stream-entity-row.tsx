@@ -22,6 +22,11 @@ import {
 } from "@/lib/stream-items";
 import type { StreamCollision } from "@/lib/vernier-insights";
 import type { useStreamBatchState } from "./stream-batch-panel";
+import {
+  StreamLiveDot,
+  StreamLivePartBadge,
+  StreamLiveRowBar,
+} from "./stream-live-indicator";
 
 export type StreamRowVariant =
   "waiting" | "external" | "work" | "maintenance" | "recent" | "archive";
@@ -143,16 +148,7 @@ function StreamRowLeadingIcon({ item, variant, m }: StreamRowSubProps) {
     return <Layers className="size-3 shrink-0 text-muted-foreground" />;
   }
   if (m.isLiveWorker) {
-    return (
-      <span
-        title={m.liveRunTooltip}
-        className="relative flex size-2.5 shrink-0 items-center justify-center overflow-visible"
-        aria-label={t("stream.activeAgentAria")}
-      >
-        <span className="absolute inline-flex size-1.5 animate-ping rounded-full bg-info-fg/65 opacity-75" />
-        <span className="relative inline-flex size-1.5 rounded-full bg-info-fg" />
-      </span>
-    );
+    return <StreamLiveDot title={m.liveRunTooltip} />;
   }
   return dot(STATE_DOT[m.meta.variant]);
 }
@@ -316,22 +312,11 @@ function StreamRowTopMeta({ item, variant, m }: StreamRowSubProps) {
               </span>
             )}
           {m.isLiveWorker && (
-            <span
+            <StreamLivePartBadge
+              part={item.runs[0]?.part}
+              runCount={item.runs.length}
               title={m.liveRunTooltip}
-              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-info-border/75 bg-info-bg/50 px-1.5 py-0 font-mono text-[9.5px] font-medium leading-[15px] text-info-fg"
-            >
-              {(Boolean(item.discrepancy) || variant === "waiting") && (
-                <span
-                  className="relative flex size-1.5 shrink-0"
-                  aria-hidden="true"
-                >
-                  <span className="absolute inline-flex size-full animate-ping rounded-full bg-info-fg/70 opacity-75" />
-                  <span className="relative inline-flex size-1.5 rounded-full bg-info-fg" />
-                </span>
-              )}
-              <span>{item.runs[0]?.part?.trim() || t("stream.agentFallback")}</span>
-              {item.runs.length > 1 && <span>×{item.runs.length}</span>}
-            </span>
+            />
           )}
           {m.statusText && (
             <span
@@ -517,18 +502,22 @@ export function StreamEntityRow(props: StreamEntityRowProps) {
         isExternalAI && "border-l-2 border-dashed border-l-border-strong/75",
         m.isFocused
           ? "bg-info-bg/40 dark:bg-info-bg/25"
-          : m.openSheetIdx >= 0
-            ? "bg-surface-subtle/65 hover:bg-surface-subtle"
-            : "hover:bg-surface-subtle/55",
+          : m.isLiveWorker
+            ? "bg-info-bg/20 hover:bg-info-bg/30 dark:bg-info-bg/15 dark:hover:bg-info-bg/25"
+            : m.openSheetIdx >= 0
+              ? "bg-surface-subtle/65 hover:bg-surface-subtle"
+              : "hover:bg-surface-subtle/55",
       )}
     >
-      {m.isFocused && (
+      {m.isFocused ? (
         <motion.span
           layoutId="stream-active-indicator"
           aria-hidden="true"
           transition={SPRING.indicator}
           className="pointer-events-none absolute inset-y-1.5 left-0 w-[2.5px] rounded-r-full bg-info-fg"
         />
+      ) : (
+        m.isLiveWorker && <StreamLiveRowBar />
       )}
 
       {hasBatchCheckbox && (
