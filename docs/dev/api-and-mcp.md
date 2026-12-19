@@ -48,22 +48,22 @@ Middleware `securityMiddleware(host)` применяет единые инвар
 | `POST /api/action` | `post-action` | Выполняет команду рабочего процесса в транзакции с блокировкой `SELECT rev FROM desk_meta FOR UPDATE`, проверкой `rev` (`409 Conflict` при устаревшем снимке) и опциональной идемпотентностью `command_id`. |
 | `GET /api/commands/{id}` | `get-command-status` | Возвращает сохранённый статус (`reserved`, `succeeded`, `failed`, `uncertain`) и результат идемпотентной команды из таблицы `desk_commands`. |
 | `POST /api/find` | `post-find` | Совместимый поиск аннотаций по базе знаний (`[]viking.Hit`). |
-| `POST /api/search` | `post-search` | Структурированный поиск с диагностикой OpenViking / локального гибридного поиска / BM25 fallback и проверкой Git-ссылок (`SearchResponse`). |
+| `POST /api/search` | `post-search` | Структурированный поиск с диагностикой встроенного гибридного индекса PostgreSQL 17 / локального Okapi BM25 fallback (`ADR-0026`) и проверкой Git-ссылок (`SearchResponse`). |
 
-### 2. Рабочий проект, OpenSpec, Git и хуки (`api_work.go`, `plan_check.go`)
+### 2. Рабочий проект, OpenSpec, Git и хуки (`api_work.go`, `plan_check.go`, `merge_rev_check.go`)
 
 Регистрируются в проектном режиме (`a.project != ""`):
 
 | Метод и путь | OperationID | Назначение |
 | :--- | :--- | :--- |
-| `GET /api/knowledge` | `get-knowledge` | Читает каталог OpenSpec, `ADR-0001..ADR-0021` (21 ADR), 12 C4-компонентов (включая `coordinator`), `Reflexion` AST и чек-листы (`Checklist.adrs`, `Checklist.capabilities`) из одного коммита целевой ветки Git. |
+| `GET /api/knowledge` | `get-knowledge` | Читает каталог OpenSpec, `ADR-0001..ADR-0029` (29 ADR), 19 C4-компонентов (19/19 ADR-медиированы), мультисигнальный `Reflexion` AST и чек-листы (`Checklist.adrs`, `Checklist.capabilities`) из одного коммита целевой ветки Git. |
 | `GET /api/knowledge/doc` | `get-knowledge-doc` | Читает содержимое выбранного документа OpenSpec, ADR или архитектурного файла из целевой ветки Git. |
 | `GET /api/git/diff` | `get-git-diff` | Возвращает дифф предъявленного коммита или рабочей ветки относительно целевой ветки. |
 | `GET /api/plan-diff/{id}` | `get-plan-diff` | Сравнивает соседние снимки OpenSpec-планов одной задачи (`go-udiff`). |
 | `GET /api/plan-check/{id}` | `check-prepared-commit` | Проверяет подготовленный коммит по запросу плана. |
 | `GET /api/git/{sha}` | `get-git-status` | Возвращает актуальные вершины целевой и рабочих веток для коммита `sha`. |
-| `POST /api/git/merge` | `post-git-merge` | Выполняет подтверждённое оператором слияние (A4: fast-forward или 3-way `git merge-tree` с проверкой по [`merge-checks.md`](merge-checks.md)), поддерживает `command_id`. |
-| `POST /api/git/merge-batch` | `post-git-merge-batch` | Пакетное локальное слияние (A4) нескольких принятых веток (только `operator`). |
+| `POST /api/git/merge` | `post-git-merge` | Выполняет подтверждённое оператором слияние (A4: fast-forward или 3-way `git merge-tree` с проверкой по [`merge-checks.md`](merge-checks.md)), валидируя задачную ревизию `updated_rev <= input.Rev` и живые Git-пины (`internal/desk/merge_rev_check.go`) вместо жёсткого `desk_meta.rev == input.Rev`; поддерживает `command_id`. |
+| `POST /api/git/merge-batch` | `post-git-merge-batch` | Пакетное локальное слияние (A4) нескольких принятых веток с тем же механизмом проверки `updated_rev` и живых Git-пинов (только `operator`). |
 | `POST /api/decisions/batch` | `post-decisions-batch` | Пакетное принятие однородных операторских решений в Потоке (только `operator`). |
 | `POST /api/check-write` | `post-check-write` | Проверяет разрешённую область путей и отсутствие `taint` для активного `work_run` (вызывается из `vrn agent check-write` и `vrn hook`). |
 | `POST /api/check-outcome` | `post-check-outcome` | Записывает авторитетные результаты проверок Stop-gate для активного `work_run`. |
@@ -71,35 +71,39 @@ Middleware `securityMiddleware(host)` применяет единые инвар
 | `POST /api/pair/start\|finish\|abort` | `post-pair-*` | Операторский fast-track `vrn pair` с автоэскалацией A2/A3 по `.vernier/policy.yaml` ([ADR-0017](../adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md); только `operator`). |
 | `POST /api/waves/spawn`, `GET /api/waves/{wave_id}` | `post-wave-spawn`, `get-wave-status` | Монотонные параллельные волны `vrn agent wave` с проверкой непересечения `allowed_paths` и lineage-scoped `taint`. |
 | `POST /api/oob/{id}/check-drift` | `post-oob-check-drift` | Проверка дрейфа внеполосного коммита `Git · main` по `Reflexion` AST, C4/OpenSpec/ADR и `stale_claims` (только `operator`). |
+| `GET/POST /api/project/branch`, `/api/pr/*` | `*-project-branch`, `*-pr-*` | Управление целевой веткой проекта и операторская публикация/синхронизация PR (только `operator`). |
 
-### 3. Встроенный Координатор («Штаб»), раннеры и Chief of Staff (`api_coordinator.go`, `api_runner.go`, `ADR-0021`)
+### 3. Встроенный Координатор («Штаб»), Control Level A0-A4 и Chief Coordinator (`api_coordinator*.go`, `coordinator_chief*.go`, `autonomy_override.go`, `ADR-0021`, `ADR-0029`)
 
-Все маршруты ниже — **строго `operator-only`** (`403 Forbidden` для `agent` и `connector`):
+Все маршруты `/api/coordinator/*` и `/api/runners/*` — **строго `operator-only`** (`403 Forbidden` для `agent` и `connector`). Для агентов выделены отдельные read-only проекции под префиксом `/api/agent/coordinator/*`.
 
 | Метод и путь | OperationID | Назначение |
 | :--- | :--- | :--- |
 | `GET /api/coordinator/status` | `get-coordinator-status` | Состояние встроенного Координатора, очередь MWIS-диспатчей, `waiting`-задачи с причинами, бюджет волн, статус `FailFastBreaker` и обнаруженные раннеры. |
-| `POST /api/coordinator/mode` | `post-coordinator-mode` | Переключение режима (`suggest` / `armed` / `paused`), настройка `max_parallel` (`1..32`), `wave_budget` (`1..100`) и `default_profile`. |
+| `POST /api/coordinator/mode` | `post-coordinator-mode` | Переключение режима (`suggest` / `armed` / `paused`), настройка `max_parallel` (`1..32`), `wave_budget` и `default_profile`. |
 | `POST /api/coordinator/refresh` | `post-coordinator-refresh` | Принудительный пересчёт MWIS-планировщика и обновление предложений. |
 | `POST /api/coordinator/stop-all` | `post-coordinator-stop-all` | Аварийная остановка: переводит Координатор в `paused` и завершает все активные process groups (`-pgid`). |
 | `POST /api/coordinator/dispatches/approve` | `post-coordinator-dispatches-approve` | Подтверждение одного или нескольких предложений `suggested` с выбранным профилем CLI-агента и запуском через `DeskCoordinatorSupervisor`. |
 | `POST /api/coordinator/dispatches/skip` | `post-coordinator-dispatches-skip` | Пропуск выбранных предложений для текущей версии плана. |
-| `POST /api/coordinator/dispatches/{id}/stop` | `post-coordinator-dispatch-stop` | Остановка конкретного активного диспатча (`-pgid`). |
-| `POST /api/coordinator/dispatches/{id}/retry` | `post-coordinator-dispatch-retry` | Повторный запуск `failed`, `stopped` или `stalled` диспатча. |
+| `POST /api/coordinator/dispatches/{id}/stop\|retry\|resume` | `post-coordinator-dispatch-*` | Остановка (`-pgid`), повторный запуск или возобновление конкретного диспатча. |
 | `GET /api/coordinator/dispatches/{id}/logs` | `get-coordinator-dispatch-logs` | Чтение хвоста логов (`?tail=`) конкретного диспатча. |
-| `GET /api/coordinator/runners`, `PUT /api/coordinator/runners` | `get-coordinator-runners`, `put-coordinator-runners` | Список профилей CLI-агентов (`codex`, `claude`, `agy`), проверка хуков и атомарное сохранение `runners.yaml` с правами `0600`. |
-| `POST /api/coordinator/runners/{id}/dry-run` | `post-coordinator-runner-dry-run` | Проверка наличия бинарника и версии профиля без мутации состояния. |
-| `GET /api/runners`, `POST /api/runners/launch`, `POST /api/runners/{id}/stop` | `get-runners`, `post-runners-launch`, `post-runners-stop` | Точечный запуск и остановка CLI-раннеров из карточки задачи в Sliding Desk. |
+| `GET/PUT /api/coordinator/runners`, `POST .../dry-run` | `*-coordinator-runner*` | Список профилей CLI-агентов (`codex`, `claude`, `agy`), проверка хуков, dry-run бинарника и атомарное сохранение `runners.yaml` с правами `0600`. |
+| `GET /api/runners`, `POST /api/runners/launch`, `POST /api/runners/{id}/stop` | `get-runners`, `post-runners-*` | Точечный запуск и остановка CLI-раннеров из карточки задачи в Sliding Desk. |
+| `GET /api/coordinator/autonomy`, `PUT /api/coordinator/autonomy` | `get-coordinator-autonomy`, `put-coordinator-autonomy` | Чтение и смена `control_level` (`a0\|a1\|a2\|a4`; гейт `A3` всегда заблокирован для делегирования), `audit_sample_pct`, `merge_veto_seconds`, журнала делегированных решений и метрик калибровки (`agreement_rate`, `override_rate`, `delegated_count`, рекомендательный `suggested_level`) ([ADR-0029](../adr/ADR-0029-control-level-and-a0-a4-gates.md)). |
+| `POST /api/coordinator/autonomy/override` | `post-coordinator-autonomy-override` | Операторская отмена делегированного A1/A2/A4-решения координатора в 1 клик (обновляет метрики калибровки, помечает карточку `overridden` и немедленно рассылает SSE-уведомление активным воркерам). |
+| `POST /api/coordinator/autonomy/veto`, `POST /api/coordinator/autonomy/undo` | `post-coordinator-autonomy-veto`, `post-coordinator-autonomy-undo` | Вето на ожидающее A4 авто-слияние до истечения окна вето и откат уже выполненного A4 авто-слияния (`git update-ref`/`git revert`). |
+| `GET /api/coordinator/chief/stream` | Chi SSE (`handleCoordinatorChiefStream`) | Живой операторский SSE-поток ходов Chief Coordinator (`internal/desk/coordinator_chief_stream.go`): опциональный `?turn_id=`, replay-буфер до 512 событий / 128 KiB, keepalive каждые 15 с, события `connected`, `turn_start`, `step` (`thinking`, `tool_start`, `tool_end`, `progress`, `cards_generating`), `text_delta`, `usage`, `turn_end`; клиент `use-chief-stream.ts` передаёт `after_seq` при переподключении. |
+| `POST /api/coordinator/chief/turns/{id}/cancel` | `post-coordinator-chief-turn-cancel` | Реальная отмена активного хода Chief Coordinator (отменяет контекст и завершает процесс CLI-раннера с публикацией `turn_end`). |
+| `GET /api/coordinator/chief/status`, `POST .../wake`, `POST .../session/reset`, `GET .../turns`, `GET .../sessions` | `*-coordinator-chief-*` | Состояние, пробуждение, сброс сессии и история ходов/сессий Chief Coordinator. |
+| `GET /api/coordinator/cards`, `POST /api/coordinator/cards/{id}/decide` | `get-coordinator-cards`, `post-coordinator-card-decide` | Просмотр Action Cards (включая видимые карточки `gate_decision`) и принятие решения с проверкой `expected_state_digest`. |
+| `GET /api/coordinator/intake*`, `POST /api/coordinator/intake/enqueue`, `/api/coordinator/journal*` | `*-coordinator-intake*`, `*-coordinator-journal*` | Контур карантинного приёма (`Quarantined Intake Spoke`) и журнал координатора. Read-only агентские проекции: `GET /api/agent/coordinator/{intake,fleet/status,fleet/logs/{id},journal}`. |
 
-| `GET /api/coordinator/autonomy`, `PUT /api/coordinator/autonomy` | `get-coordinator-autonomy`, `put-coordinator-autonomy` | Чтение и операторская смена `control_level` (`a0\|a1\|a2\|a4`; гейт `A3` всегда заблокирован для делегирования), `audit_sample_pct`, `merge_veto_seconds` и метрик калибровки (`agreement_rate`, `override_rate`, `delegated_count`, рекомендательный `suggested_level`) ([ADR-0029](../adr/ADR-0029-control-level-and-a0-a4-gates.md)). |
-| `POST /api/coordinator/autonomy/override` | `post-coordinator-autonomy-override` | Операторская отмена делегированного A1/A2-решения координатора в 1 клик с немедленным SSE-уведомлением активных воркеров (`403` для агентов). |
-
-Контракт трёхконтурного **Агента-Координатора (Chief of Staff)** по [ADR-0021](../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md) и [ADR-0029](../adr/ADR-0029-control-level-and-a0-a4-gates.md) дополняет это семейство операторскими маршрутами `GET /api/coordinator/chief/status`, `POST /api/coordinator/chief/wake`, `POST /api/coordinator/chief/session/reset`, `GET /api/coordinator/cards`, `POST /api/coordinator/cards/{id}/decide` (с проверкой `expected_state_digest`), `GET /api/coordinator/intake`, `POST /api/coordinator/intake/enqueue`, `POST /api/coordinator/autonomy/veto`, `POST /api/coordinator/autonomy/undo` и SSE-событиями `coordinator_turn`, `coordinator_card`, `coordinator_intake` в топике `events:operator`.
-
-### 4. Входящие сигналы, утверждения, блобы, зоны, телеметрия и «День» (`ingest.go`, `claims.go`, `api_zones.go`, `api_sync.go`)
+### 4. Встроенный RAG (`ADR-0026`), входящие сигналы, утверждения, блобы, зоны и телеметрия (`rag.go`, `ingest.go`, `claims_http.go`, `api_zones.go`, `api_metrics.go`)
 
 | Метод и путь | OperationID | Назначение |
 | :--- | :--- | :--- |
+| `GET /api/rag/sources`, `GET /api/rag/search`, `GET /api/rag/read` | Chi feature mux (`rag.go`) | Встроенный гибридный RAG на PostgreSQL 17 ([ADR-0026](../adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md)): список источников и статус эмбеддера/runtime, гибридный поиск и чтение фрагментов (`operator` и `agent`). |
+| `POST /api/rag/sources`, `DELETE /api/rag/sources/{key}`, `POST /api/rag/reindex`, `POST /api/rag/models/pull` | Chi feature mux (`rag.go`, `http.go`) | Регистрация/удаление локальных источников RAG, переиндексация и загрузка локальной модели `llama.cpp` (только `operator`). |
 | `POST /api/ingest` | `post-ingest` | Приём внешних сообщений (`eml`, `jira`, `messenger`; [ADR-0013](../adr/ADR-0013-external-ingress-provenance-and-claims.md)): дедупликация по `(channel, external_id, external_revision)`, fail-closed аудит, очистка невидимого Unicode (`StripIngressUnicode`), редактирование секретов до записи `sanitized_blob_sha256`, карантин без автопривязки к задачам. |
 | `GET /api/claims` | `get-claims` | Список структурированных утверждений (`claim`) и субъектно-вычисляемых состояний `claim_state` (с фильтрацией `private`-оснований для `agent`, поддержкой `?origin_message_id=`, `?topic_key=`, `?recorded_at=`, `?valid_at=`). |
 | `POST /api/claims` | `create-claim` | Создание утверждения из выделенной цитаты письма/сигнала (только `operator`). |
@@ -107,11 +111,10 @@ Middleware `securityMiddleware(host)` применяет единые инвар
 | `POST /api/claims/{id}/draft` | `draft-claim-criterion` | Идемпотентная подготовка черновика критерия (`plan`/`openspec`/`adr`) без мутации `plan_rev`/`current_plan`. |
 | `POST /api/blobs` | `post-blob` | Сохраняет content-addressed блоб с дедупликацией по SHA-256 (`desk_blobs`). |
 | `GET /api/blobs/{sha256}` | `get-blob` | Читает и верифицирует целостность блоба по SHA-256; для `agent` проверяет ACL и отклоняет `private` и «сиротские» блобы (`403`). |
-| `POST /api/zones` | `post-context-zone` | Создаёт или обновляет запись в зоне `confirmed`, `private` или `derived`. |
-| `GET /api/zones` | `get-context-zones` | Возвращает список записей зон (опциональный query-параметр `?zone=`). |
-| `POST /api/telemetry` | `post-telemetry` | Сохраняет ресурсную телеметрию запуска (`tokens_in`, `tokens_out`, `duration_ms`, `cost_usd`). |
-| `GET /api/telemetry` | `get-telemetry` | Возвращает записи и агрегаты телеметрии по `?task_id=` или `?run_id=`. |
-| `GET /api/day` | `get-day-summary` | Формирует сводку режима «День»: приоритеты A1–A3, активные запуски с телеметрией, ожидающие слияния и состояние зон. |
+| `POST /api/zones`, `GET /api/zones` | `post-context-zone`, `get-context-zones` | Создаёт, обновляет или читает записи в зонах `confirmed`, `private` или `derived`. |
+| `POST /api/telemetry`, `GET /api/telemetry`, `POST /api/telemetry/event`, `GET /api/metrics/optimization` | `*-telemetry*`, `get-optimization-metrics` | Ресурсная телеметрия запусков (`tokens_in`, `tokens_out`, `duration_ms`, `cost_usd`), события и метрики оптимизации. |
+| `GET/POST /api/agent/friction`, `GET /api/coordinator/friction`, `/api/review-artifacts*` | `*-friction*`, `*-review-artifacts*` | Регистрация и просмотр отчётов о трении агента и вложений ревью. |
+| `GET /api/day` | `get-day-summary` | Формирует сводку режима «День»: приоритеты A1-A3, активные запуски с телеметрией, ожидающие слияния и состояние зон. |
 | `GET /api/sync/snapshot` | `get-sync-snapshot` | Детерминированный экспорт Team Hub, включающий строго зону `confirmed` (только `operator`). |
 
 ### 5. Служебные маршруты, OpenAPI и SSE (`http.go`, `sse.go`)
@@ -120,6 +123,8 @@ Middleware `securityMiddleware(host)` применяет единые инвар
 | :--- | :--- |
 | `GET /api/openapi.json` | Спецификация OpenAPI 3.1, сгенерированная Huma v2 (`OpenAPIPath = "/api/openapi"`). |
 | `GET /api/events` | Поток Server-Sent Events (`text/event-stream`) на базе `tmaxmax/go-sse`, разделённый на два независимых канала `events:operator` и `events:agent` (у каждого своё кольцо воспроизведения на 128 событий и `Last-Event-ID`). События с флагом `Private` (личные письма и `.eml`) маршрутизируются строго в `events:operator`. |
+| `GET /api/coordinator/chief/stream` | Операторский SSE-поток живого выполнения хода Chief Coordinator (`connected`, `turn_start`, `step`, `text_delta`, `usage`, `turn_end`). |
+| `GET /metrics` | Метрики в формате Prometheus. |
 | `GET /files/{id}/{name}` | Отдача приложенных PDF-файлов задачи. |
 | `POST /mcp`, `DELETE /mcp` | Streamable HTTP MCP-сервер (`GET /mcp` возвращает `405 Method Not Allowed`). |
 | `GET /*` | Статические файлы встроенного Sliding Desk UI (`internal/desk/ui/`). |
@@ -159,7 +164,7 @@ go run scripts/gen_openapi.go -out web/openapi.json && cd web && bun run generat
 | **`sdd_get_adr`** | `read-only` | `id` (`ADR-NNNN`) | Читает документ ADR из каталога проекта целевой ветки, возвращает метаданные (`status`, `affects_c4`, `capabilities`), `sha` и тело. |
 | **`sdd_list_adrs`** | `read-only` | опционально `status` | Возвращает список метаданных всех ADR целевой ветки с опциональной фильтрацией по статусу (`accepted`, `proposed`, `deprecated`). |
 | **`sdd_get_context_pack`** | `read-only` | опционально `query`, `task`, `capability` | Собирает компактный срез: граф C4, релевантные спецификации (с фильтрацией по capability или локальному BM25), связанные ADR и статусы задач (`VRN-N`). Проверяет `query` через `gitleaks/v8`. |
-| **`sdd_search_context`** | `read-only` | `query` (до 1000 байт) | Выполняет поиск через OpenViking с circuit breaker, backoff и локальным Okapi BM25 fallback. Отклоняет запросы с секретами (`secret_detected`) и редактирует секреты в выдаче. |
+| **`sdd_search_context`** | `read-only` | `query` (до 1000 байт) | Выполняет поиск по встроенному гибридному индексу PostgreSQL 17 с автоматическим локальным Okapi BM25 fallback ([ADR-0026](../adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md)). Отклоняет запросы с секретами (`secret_detected`) и редактирует секреты в выдаче. |
 | **`sdd_propose_note`** | `propose-only` | `title` (≤ 160), `body` (≤ 32 KiB), `provenance`, `endorsed`, `source` | Создаёт входящее письмо со статусом `pending` (`auto_approved: false`, `sender: "MCP"`) для решения человека. По [ADR-0013](../adr/ADR-0013-external-ingress-provenance-and-claims.md) сервер **игнорирует** клиентские флаги доверия (`endorsed: true` / `provenance: trusted_local`), всегда записывает `channel='mcp'`, `integrity='untrusted'` в `message_provenance` и сканирует текст на секреты (`secret_detected`). Никогда не пишет в Git или Jira напрямую. |
 
 > [!TIP]

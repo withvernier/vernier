@@ -36,20 +36,26 @@ pg_config --version   # PostgreSQL 17.x
 
 | Команда | Что делает |
 | :--- | :--- |
-| `make build` | Собирает `bin/vrn`, `bin/vrn-agent` и `bin/vrn-desk` с `-trimpath -ldflags="-s -w"`. |
+| `make build` | Собирает `web-build`, затем `bin/vrn`, `bin/vrn-agent` и `bin/vrn-desk` с `-trimpath -ldflags="-s -w"`. |
+| `make sqlc` | Генерирует типобезопасный SQL-слой `internal/desk/dbgen/` из `internal/desk/sql/queries/*.sql`. |
+| `make generate-api` | Экспортирует `web/openapi.json` и перегенерирует клиент Orval (`web/src/api/generated/`). |
 | `make web-build` | Устанавливает зависимости основного Sliding Desk UI (`web/`, `bun install --frozen-lockfile`) и собирает Vite 6 бандл прямо в `internal/desk/ui/`. |
+| `make dogfood` | Собирает бинарники, устанавливает `vrn` и навыки, запускает `vrn init --git-hooks`, `vrn doctor` и синхронизирует `Vernier.app` (macOS). |
+| `make macos-install` / `macos-sync` / `macos-dmg` | Сборка, быстрое in-place обновление (`~5 с`) и упаковка `.dmg` приложения `Vernier.app` (macOS). |
+| `make lint` | Проверяет форматирование и статические правила фронтенда (`biome check`) и кодовой базы. |
 | `make test-go` | Выполняет `go vet ./...` и `go test -race -timeout 25m ./...`. |
 | `make test-pages` | Выполняет `go vet -tags pagesgen ./scripts/...` и `go test -race -tags pagesgen ./scripts/...`. |
-| `make test-web` | При необходимости устанавливает зависимости и запускает `tsc --noEmit`, `bun test` и `bun run build` в каталоге `web/`. |
+| `make test-web` | При необходимости устанавливает зависимости и запускает `tsc --noEmit`, `bun test` (включая `i18n-parity.test.ts` и `sheet-scroll-preservation.test.tsx`) и `bun run build` в каталоге `web/`. |
 | `make test` | Последовательно запускает `test-go`, `test-pages` и `test-web`. |
 | `make test-t0` | Быстрые модульные тесты без Git, PostgreSQL и Bun. |
 | `make test-t1` | T0 и тесты отдельных компонентов, включая индексатор и координатор. |
 | `make test-t2` | Все пакеты Go, включая тесты с Git и PostgreSQL. |
 | `make test-t3` | Полный `make test` с vet, детектором гонок, Pages и веб-проверками. |
 | `make health BASE=main` | Строгая сверка архитектуры, сравнение эрозии с указанным коммитом и тесты T1. |
-| `make spec-validate` | Проверяет `openspec/` и ADR в `docs/adr/` через `go run ./cmd/vrn agent spec validate`. |
+| `make spec-validate` | Проверяет `openspec/`, ADR-медиацию (`19/19` компонентов) и ADR в `docs/adr/` через `go run ./cmd/vrn agent spec validate`. |
 | `make arch-check` | Проверяет манифест C4 и правила зависимостей через `go run ./cmd/vrn agent arch check`. |
 | `make pages` | Генерирует контент VitePress (`scripts/gen_pages.go -format vitepress`), собирает сайт (`docs-site/.vitepress/dist`) и создаёт `.nojekyll`. |
+| `make pdfs` / `make test-pdfs` | Сборка печатных PDF-руководств (`output/pdf/`) и проверка свежести `docs/diagrams/atlas.html` (`python3 docs/print/check_guides.py`). |
 | `make release` | Кросс-компиляция релизных бинарников в `dist/$(VERSION)/` с `checksums.txt` и установочными скриптами. |
 | `make clean` | Удаляет временные каталоги сборки (`bin`, `dist`, `_site`, `docs-site/content`, `docs-site/.vitepress/{cache,dist,generated-sidebar.json}`). |
 
@@ -113,8 +119,10 @@ go test -race -v -tags pagesgen ./scripts/...
 ```sh
 cd web
 bun install --frozen-lockfile
-./node_modules/.bin/tsc --noEmit && bun run build
+./node_modules/.bin/tsc --noEmit && bun run lint:check && bun run build
 bun test
+# Точечная проверка паритета 9 локалей UI (ADR-0028):
+bun test test/i18n-parity.test.ts
 ```
 
 ### Синхронизация OpenAPI 3.1, клиента Orval и встроенного UI
@@ -182,9 +190,13 @@ kill "$SRV_PID"
 # Аудит свежести OpenSpec, ADR, C4 и документации (read-only)
 vrn doctor -garden
 
-# Проверка архитектурных связей C3/C4 и OpenSpec (включая строгую сверку imports/embed/HTTP/SSE)
+# Проверка архитектурных связей C3/C4, ADR-медиации и OpenSpec (строгий reflexion ratchet)
+vrn agent spec validate
 vrn agent arch check
 vrn agent arch check -reflexion -strict
+
+# Проверка свежести интерактивного атласа docs/diagrams/atlas.html и PDF-руководств
+python3 docs/print/check_guides.py
 
 # Полная строгая проверка бюджета эрозии: <= 600 строк/файл (Go/TS/TSX), <= 120 строк/функция (Go/TS/TSX), <= 15% clone ratio (Go)
 # Показывает разбивку main/test и исключает сгенерированный код (sqlc, Orval, @generated, .d.ts)
