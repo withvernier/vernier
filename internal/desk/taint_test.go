@@ -2,16 +2,19 @@ package desk
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
@@ -458,4 +461,52 @@ func TestLineageScopedIFCTaintDoesNotFreezeUnrelatedTasks(t *testing.T) {
 		Rev: f.Rev, Run: parentRun, Plan: 1, Task: task1, Part: "R1",
 		Repo: repo.Key, Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "coord", Paths: []string{"wave/a/x.go"},
 	}, http.StatusOK)
+}
+
+type taintReadErrorTx struct {
+	pgx.Tx
+	err  error
+	args []any
+}
+
+func (tx *taintReadErrorTx) QueryRow(_ context.Context, _ string, args ...any) pgx.Row {
+	tx.args = args
+	return tx
+}
+
+func (tx *taintReadErrorTx) Scan(...any) error { return tx.err }
+
+func TestTaintScopeReadErrors(t *testing.T) {
+	failure := errors.New("database unavailable")
+	for _, tc := range []struct {
+		name          string
+		run           int64
+		task          string
+		args          []any
+		readErr, want error
+	}{
+		{"missing run", 7, "", []any{int64(7)}, pgx.ErrNoRows, pgx.ErrNoRows},
+		{"wrong task", 7, "task", []any{int64(7), "task"}, pgx.ErrNoRows, pgx.ErrNoRows},
+		{"clean task", 0, "task", []any{"task"}, pgx.ErrNoRows, nil},
+		{"clean global", 0, "", nil, pgx.ErrNoRows, nil},
+		{"unreadable run", 7, "", []any{int64(7)}, failure, ErrTaintBlocked},
+		{"unreadable task", 0, "task", []any{"task"}, failure, ErrTaintBlocked},
+		{"unreadable global", 0, "", nil, failure, ErrTaintBlocked},
+	} {
+		tx := &taintReadErrorTx{err: tc.readErr}
+		w := work{Context: t.Context(), Tx: tx}
+		got := w.checkRunTaintOrAnyActive(tc.run, tc.task, security.ActionSubmit)
+		if !errors.Is(got, tc.want) || !slices.Equal(tx.args, tc.args) {
+			t.Errorf("%s: got %v, args %v, want %v, args %v", tc.name, got, tx.args, tc.want, tc.args)
+		}
+	}
+
+	// Neither a local check without a scope nor a read-only action may consult the database.
+	w := work{Context: t.Context()}
+	if err := w.checkRunTaint(0, " ", security.ActionSubmit); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.checkRunTaintOrAnyActive(7, "task", security.ActionShow); err != nil {
+		t.Fatal(err)
+	}
 }
