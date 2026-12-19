@@ -305,6 +305,7 @@ function useOverlayFocusTrap(stageRef: React.RefObject<HTMLDivElement | null>, m
     if (!modeKind) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;
+      if (modeKind === "search" && e.target instanceof HTMLInputElement && stageRef.current?.contains(e.target)) return;
       const stage = stageRef.current;
       if (!stage) return;
       const active = document.activeElement as HTMLElement | null;
@@ -365,7 +366,7 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
           className={cn(
             "inset-0 flex flex-col items-center p-4 sm:p-8 outline-none",
             mode.kind === "search"
-              ? "fixed z-50 justify-start pt-[clamp(72px,14dvh,120px)] sm:pt-[min(18dvh,160px)]"
+              ? "fixed z-50 justify-start pt-[9dvh] sm:pt-[9dvh]"
               : "absolute z-40 justify-center bg-canvas/20 dark:bg-canvas/55 backdrop-blur-[6px]",
           )}
         >
@@ -442,7 +443,7 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
               <motion.div
                 key="overlay-search" role="dialog" aria-modal="true" aria-label={tr("nav.searchTitle")}
                 variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
-                onClick={(e) => e.stopPropagation()} className="w-full max-w-[640px]"
+                onClick={(e) => e.stopPropagation()} className="w-full max-w-[900px]"
               >
                 <CommandPalettePanel frameless actions={paletteActions} onClose={onClose} />
               </motion.div>

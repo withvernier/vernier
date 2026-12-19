@@ -9,6 +9,7 @@ import type {
 } from "./types";
 import { getUniversalSearchBridge } from "./universal-search-bridge";
 import {
+  initialSearchOptions,
   mergeUniversalResults,
   parseSearchInput,
 } from "./universal-search-merge";
@@ -149,7 +150,7 @@ export function installSpotlightBridge(
       }
       if (current !== session) return empty;
       const merge = (hits: UniversalSearchHit[]) =>
-        mergeUniversalResults({
+        !cleanQuery && effectiveFilter === "all" ? initialSearchOptions(latest()) : mergeUniversalResults({
           clientActions: latest(),
           serverHits: hits,
           cleanQuery,

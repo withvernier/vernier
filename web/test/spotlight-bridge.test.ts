@@ -83,7 +83,6 @@ describe("Spotlight bridge", () => {
     expect(host.__vernierSpotlight).toBe(undefined);
   });
 
-  // A blank query shows local commands too. Text queries still require the command prefix.
   it("uses the palette filters and only offers actions after >, without sending commands or blanks", async () => {
     const sent: string[] = [];
     const { api } = setup(async (q) => {
@@ -101,7 +100,7 @@ describe("Spotlight bridge", () => {
     expect(await kinds("#agent")).toEqual(["task"]);
     expect(await kinds("@agent")).toEqual(["adr"]);
     expect(await kinds("/agent")).toEqual(["code"]);
-    expect((await kinds("agent")).sort()).toEqual(["adr", "code", "task"]);
+    expect((await kinds("agent")).sort()).toEqual(["adr", "code", "command", "task"]);
     expect(sent).toEqual(["agent", "agent", "agent", "agent"]);
   });
 

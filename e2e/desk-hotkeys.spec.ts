@@ -116,3 +116,66 @@ test("Desk search shows starter options and moves without losing the selected fi
   await page.keyboard.press("Escape");
   await expect(palette).toHaveCount(0);
 });
+
+test("Desk search supports keyboard filters, previews and an unsent coordinator draft", async ({ page, openDesk }, info) => {
+  await page.route("https://desk.test/api/search/universal", route =>
+    route.fulfill({ json: { query: route.request().postDataJSON().query, status: "ok", hits: [], total: 0 } }),
+  );
+  await openDesk("#task-280");
+  await page.keyboard.press("Meta+k");
+  const palette = page.locator('[data-slot="command-palette"]');
+  const input = palette.getByRole("combobox");
+  const selected = palette.locator('[role="option"][aria-selected="true"]');
+  const preview = palette.locator("[data-search-preview]");
+  await expect(input).toBeFocused();
+  await input.press("Tab");
+  await expect(palette.locator('[data-search-filter="tasks"]')).toHaveAttribute("aria-pressed", "true");
+  await expect(input).toBeFocused();
+  await expect(selected).toHaveAttribute("data-search-kind", "task");
+  if (page.viewportSize()!.width >= 900) {
+    await expect(preview).toBeVisible();
+    await expect(preview).toHaveAttribute("data-preview-kind", "task");
+  }
+  await input.press("Shift+Tab");
+  await expect(input).toBeFocused();
+  await input.fill("граф");
+  await expect(selected).toHaveAttribute("data-search-kind", "command");
+  await input.press("End");
+  await expect(selected).toHaveAttribute("data-search-ask-coordinator", "true");
+  await input.press("Home");
+  await expect(selected).toHaveAttribute("data-search-kind", "command");
+  await input.fill("#Экспорт");
+  await expect(selected).toHaveAttribute("data-search-kind", "task");
+  await capture(page, info, "preview-task");
+  await input.press("ArrowUp");
+  await expect(selected).toHaveAttribute("data-search-ask-coordinator", "true");
+  await input.press("Enter");
+  await expect(palette).toHaveCount(0);
+  await expect(page.locator("textarea[data-agent-chat-input]")).toHaveValue("Экспорт");
+});
+
+test("Desk search preserves keyboard selection when higher-ranked server hits arrive", async ({ page, openDesk }) => {
+  let release!: () => void;
+  const ready = new Promise<void>(resolve => { release = resolve; });
+  await page.route("https://desk.test/api/search/universal", async route => {
+    await ready;
+    const hit = { id: "doc:report", kind: "doc", title: "Отчёты", target_kind: "doc", target_id: "report", score: 10000 };
+    await route.fulfill({ json: { query: "отчёт", status: "ok", hits: [hit], total: 1 } });
+  });
+  await openDesk("#task-280");
+  await page.keyboard.press("Control+k");
+  const input = page.getByRole("combobox").first();
+  const list = page.locator('[data-slot="command-palette"] [role="listbox"]');
+  const selected = list.locator('[aria-selected="true"]');
+  await input.fill("отчёт");
+  await expect(list.locator('[data-search-kind="task"]').nth(1)).toBeAttached();
+  await input.press("ArrowDown");
+  const active = await selected.getAttribute("data-search-item-id");
+  expect(active).toBeTruthy();
+  release();
+  await expect(list.getByRole("option").first()).toHaveAttribute("data-search-kind", "doc");
+  await expect(selected).toHaveAttribute("data-search-item-id", active!);
+  await input.press("Enter");
+  await expect(list).toHaveCount(0);
+  await expect(page.locator('[data-sheet-id="entity:VRN-281"]')).toHaveAttribute("data-focused", "true");
+});

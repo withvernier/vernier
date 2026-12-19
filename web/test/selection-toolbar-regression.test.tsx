@@ -168,10 +168,10 @@ it("retains accessible preview, step states and palette shortcuts", () => {
     <CommandPalettePanel actions={[]} onClose={noAction} />,
   );
   expect(palette).toContain('role="combobox"');
-  expect(palette).toContain('aria-expanded="false"');
-  expect(palette).toContain('placeholder="Поиск"');
-  expect(palette).not.toContain("навигация");
-  expect(palette).not.toContain("Esc");
+  expect(palette).toContain('aria-expanded="true"');
+  expect(palette).toContain('data-search-preview="true"');
+  expect(palette).toContain("навигация");
+  expect(palette).toContain("Esc");
 });
 
 it("retains plan source, input action, checks and selected draft errors", () => {

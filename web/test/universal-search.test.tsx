@@ -277,14 +277,25 @@ describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordina
     );
   }
 
-  // The starting state now includes suggestions and category filters.
+  it("does not cap groups or skip actions when revisiting a group", () => {
+    const actions = Array.from({ length: 19 }, (_, i) => ({
+      id: "cmd-" + i, label: "Action " + i, group: i % 2 ? "Odd" : "Even", onSelect() {},
+    }));
+    const html = renderToStaticMarkup(<CommandPalettePanel actions={actions} onClose={() => {}} />);
+    expect(html.match(/role="option"/g)).toHaveLength(19);
+    const ids = [...html.matchAll(/data-search-item-id="cmd-(\d+)"/g)].map(match => Number(match[1]));
+    expect(ids.slice(8, 12)).toEqual([16, 18, 1, 3]);
+    expect(html).not.toContain("data-search-ask-coordinator");
+  });
+
+  // Keep the historical scenario name. The initial input now has the full list and preview.
   it("only exposes the input before a query in both languages", () => {
     for (const locale of ["ru", "en"] as const) {
       setLocale(locale, { persist: false, notifyBridge: false });
       for (const query of ["", "  "]) {
         const html = panel(query);
         expect(html).toContain('role="combobox"');
-        expect(html).toContain('placeholder="' + t("nav.search", {}, locale) + '"');
+        expect(html).toContain('placeholder="' + t("search.placeholder", {}, locale) + '"');
         expect(html).toContain('aria-expanded="true"');
         expect(html).toContain('role="listbox"');
         expect(html).toContain(t("search.filterCommands", {}, locale));
@@ -297,8 +308,10 @@ describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordina
   });
 
   it("offers commands at launch and keeps them separate during text searches", () => {
-    expect(panel("graph")).not.toContain("Live Reality Graph");
-    expect(panel("graph")).toContain('data-search-empty="true"');
+    expect(panel("#graph")).not.toContain("Live Reality Graph");
+    expect(panel("@graph")).not.toContain("Live Reality Graph");
+    expect(panel("graph")).toContain("Live Reality Graph");
+    expect(panel("graph")).toContain('data-search-kind="command"');
     for (const query of [">", "  >  ", ">gra", "> graph"]) {
       const html = panel(query);
       expect(html).toContain("Live Reality Graph");
@@ -311,6 +324,13 @@ describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordina
     expect(panel("@573")).not.toContain('data-search-kind="task"');
     expect(panel("@mail")).toContain('data-search-kind="spec"');
     expect(panel("/mail")).not.toContain('data-search-kind="spec"');
+  });
+
+  it("finds commands in All without a prefix and only commands with >", () => {
+    const html = panel("a");
+    expect(html).toContain('data-search-kind="task"');
+    expect(html).toContain('data-search-kind="command"');
+    expect(panel(">a")).not.toContain('data-search-kind="task"');
   });
 
   it("drops previous results synchronously across edits, clearing, failures and repeated queries", () => {
@@ -357,11 +377,11 @@ describe("CommandPalettePanel Spotlight UI, Live Preview, and Ask Chief Coordina
     expect(html).toContain("VRN-573");
     expect(html).toContain('data-search-filter="all"');
     expect(html).toContain('data-search-filter="commands"');
-    expect(html).not.toContain("data-search-preview");
-    expect(html).not.toContain("data-search-ask-coordinator");
+    expect(html).toContain("data-search-preview");
+    expect(html).toContain("data-search-ask-coordinator");
     expect(html).toContain('role="option"');
     expect(html).toContain('data-search-kind="task"');
-    expect(html).not.toContain("Ask Chief Coordinator");
+    expect(html).toContain("Ask Chief Coordinator");
     expect(html).not.toMatch(/\bRAG\b|\bBM25\b|OpenViking|гибридный поиск/i);
   });
 
@@ -469,7 +489,6 @@ describe("KnowledgeNavigatorSheet duplicate Search tab removal & palette cleanup
     );
   });
 
-  // The coordinator action remains callable through the bridge, outside the result list.
   it("wires WeakMap bridge registration on actions without global leakage and renders empty state with Ask Coordinator", () => {
     setLocale("en", { persist: false, notifyBridge: false });
     const asked: string[] = [];
@@ -495,8 +514,8 @@ describe("KnowledgeNavigatorSheet duplicate Search tab removal & palette cleanup
     expect(emptyHtml).toContain('data-search-loading="true"');
     expect(emptyHtml).toContain(t("search.searchingMore"));
     expect(emptyHtml).not.toContain("Nothing found");
-    expect(emptyHtml).not.toContain('data-search-ask-coordinator="true"');
-    expect(emptyHtml).not.toContain("Ask Chief Coordinator");
+    expect(emptyHtml).toContain('data-search-ask-coordinator="true"');
+    expect(emptyHtml).toContain("Ask Chief Coordinator");
     const noMatches = renderToStaticMarkup(
       <CommandPalettePanel actions={[]} initialQuery="absent" onClose={() => {}} />,
     );

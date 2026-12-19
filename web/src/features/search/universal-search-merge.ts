@@ -263,7 +263,7 @@ export function scoreClientItem(
 
 const STARTER_LIMITS = { commands: 4, tasks: 4, docs: 3, code: 1 };
 
-function initialSearchOptions(actions: readonly UniversalSearchActionInput[]): UniversalSearchItem[] {
+export function initialSearchOptions(actions: readonly UniversalSearchActionInput[]): UniversalSearchItem[] {
   const groups = new Map<string, UniversalSearchItem[]>();
   const seen = new Set<string>();
   for (const action of actions) {
@@ -289,12 +289,11 @@ export function mergeUniversalResults(params: {
 }): UniversalSearchItem[] {
   const { clientActions, serverHits, cleanQuery, filter, onOpenHit, serverGroupLabel } = params;
   const hasQuery = cleanQuery.length > 0;
-  if (!hasQuery && filter === "all") return initialSearchOptions(clientActions);
   const merged = new Map<string, UniversalSearchItem>();
 
   for (const rawAction of clientActions) {
     const item = normalizeClientAction(rawAction);
-    if (filter === "all" ? item.category === "commands" : item.category !== filter) continue;
+    if (filter !== "all" && item.category !== filter) continue;
     const score = hasQuery ? scoreClientItem(item, cleanQuery) : 1;
     if (hasQuery && score <= 0) continue;
     if (!merged.has(item.canonicalKey)) {

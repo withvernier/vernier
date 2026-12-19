@@ -296,7 +296,7 @@ describe("Desk UI sheet rendering smoke tests", () => {
     const search = renderMode({ kind: "search" });
     expect(search).toContain('data-desk-overlay="search"');
     expect(search).toContain('role="combobox"');
-    expect(search).toContain("max-w-[640px]");
+    expect(search).toContain("max-w-[900px]");
     expect(search).not.toContain("backdrop-blur");
     expect(search).not.toContain("bg-canvas/");
     expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain("backdrop-blur");
