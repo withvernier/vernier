@@ -14,6 +14,7 @@ import (
 	"github.com/tmaxmax/go-sse"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/dbgen/crashdb"
 	"vernier/internal/schedule"
@@ -280,7 +281,7 @@ func (e *deskIntakeEngine) drainQueuedJobs(ctx context.Context) {
 			}
 			processedAny = true
 			intakeTimeout := e.app.coordinatorEngine().executionConfig().IntakeExecutionTimeout()
-			jobCtx, jobCancel := context.WithTimeout(ctx, intakeJobBudget(intakeTimeout))
+			jobCtx, jobCancel := context.WithTimeout(ctx, coord.IntakeJobBudget(intakeTimeout))
 			if _, pErr := e.processJob(jobCtx, job.ID, "", intakeTimeout); pErr != nil && !errors.Is(pErr, context.Canceled) {
 				log.Printf("coordinator intake drain error (job=%d): %v", job.ID, pErr)
 			}

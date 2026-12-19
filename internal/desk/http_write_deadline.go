@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"vernier/internal/desk/coord"
 )
 
 const longRunningWriteTimeout = 6 * time.Minute
@@ -50,7 +52,7 @@ func isLongRunningWriteRoute(method, path string) bool {
 func (a *App) operationResponseTimeout(path string) time.Duration {
 	switch stripProjectAPIPrefix(path) {
 	case "/api/coordinator/chief/wake":
-		return max(longRunningWriteTimeout, chiefRecoveryBudget(a.coordinatorEngine().executionConfig()))
+		return max(longRunningWriteTimeout, coord.ChiefRecoveryBudget(a.coordinatorEngine().executionConfig()))
 	case "/api/coordinator/journal/digest":
 		return max(longRunningWriteTimeout, a.coordinatorEngine().executionConfig().ChiefExecutionTimeout()+15*time.Second)
 	case "/api/coordinator/intake", "/api/coordinator/intake/enqueue":

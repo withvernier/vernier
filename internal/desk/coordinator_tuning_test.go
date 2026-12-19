@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"vernier/internal/coordinator"
+	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/schedule"
 )
@@ -134,13 +135,13 @@ func TestCoordinatorRecoveryBudgetsFollowConfiguredTimeouts(t *testing.T) {
 	cfg := coordinator.CoordinatorConfig{ExecutionLimits: coordinator.ExecutionLimits{
 		ChiefDeepAnalysisTimeout: &deep, IntakeTimeout: &intake,
 	}}
-	if got := chiefRecoveryBudget(cfg); got != 14*time.Minute+15*time.Second {
+	if got := coord.ChiefRecoveryBudget(cfg); got != 14*time.Minute+15*time.Second {
 		t.Fatalf("Chief recovery budget=%s, want time for two deep attempts", got)
 	}
-	if got := intakeJobBudget(cfg.IntakeExecutionTimeout()); got != 150*time.Second {
+	if got := coord.IntakeJobBudget(cfg.IntakeExecutionTimeout()); got != 150*time.Second {
 		t.Fatalf("queued intake budget=%s, want 150s", got)
 	}
-	if got := intakeJobBudget(coordinator.DefaultIntakeTimeout); got != 2*time.Minute {
+	if got := coord.IntakeJobBudget(coordinator.DefaultIntakeTimeout); got != 2*time.Minute {
 		t.Fatalf("default queued intake budget=%s, want 2m", got)
 	}
 }
