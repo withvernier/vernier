@@ -248,39 +248,50 @@ export function TaskDescriptionBlock({
 
   if (!taskDescription) return null;
 
+  const isClamped = descNeedsClamp && !descExpanded;
+
   return (
-    <div data-task-description={entity.code} className="min-w-0 space-y-1">
+    <div data-task-description={entity.code} className="relative min-w-0">
       <div
+        data-slot="task-description-content"
+        data-clamped={isClamped ? "true" : "false"}
         className={cn(
-          "relative min-w-0",
-          descNeedsClamp && !descExpanded && "max-h-[144px] overflow-hidden",
+          "min-w-0",
+          isClamped &&
+            "max-h-[160px] overflow-hidden pb-6 [mask-image:linear-gradient(to_bottom,black_60%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_60%,transparent_100%)]",
         )}
       >
         <MarkdownProse
           content={formatReadableProse(taskDescription)}
-          className="text-[13px] leading-[1.58] text-foreground/90"
+          className="text-[13px] leading-[1.58] text-foreground/90 [&_ol]:min-w-0 [&_ul]:min-w-0 [&_li]:min-w-0 [&_li]:break-words"
         />
-        {descNeedsClamp && !descExpanded && (
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-surface via-surface/85 to-transparent"
-          />
-        )}
       </div>
       {descNeedsClamp && (
-        <button
-          type="button"
-          onClick={() => setDescExpanded((v) => !v)}
-          className="inline-flex items-center gap-1 text-[11.5px] font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
+        <div
+          data-slot="task-description-toggle-row"
+          className={cn(
+            "flex justify-center",
+            isClamped
+              ? "pointer-events-none absolute inset-x-0 bottom-0"
+              : "mt-1.5",
+          )}
         >
-          {descExpanded ? "Свернуть описание" : "Показать полностью"}
-          <ChevronDown
-            className={cn(
-              "size-3 transition-transform duration-150",
-              descExpanded && "rotate-180",
-            )}
-          />
-        </button>
+          <button
+            type="button"
+            data-slot="task-description-toggle"
+            aria-expanded={descExpanded}
+            onClick={() => setDescExpanded((v) => !v)}
+            className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface/90 px-3 py-1 text-[11.5px] font-medium text-foreground-secondary shadow-xs backdrop-blur-xs hover:border-border hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
+          >
+            {descExpanded ? "Свернуть описание" : "Показать полностью"}
+            <ChevronDown
+              className={cn(
+                "size-3 transition-transform duration-150",
+                descExpanded && "rotate-180",
+              )}
+            />
+          </button>
+        </div>
       )}
     </div>
   );

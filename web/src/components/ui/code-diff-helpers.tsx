@@ -296,6 +296,27 @@ export function CodeDiffHunkRibbon({
   );
 }
 
+export const DIFF_CURTAIN_MASK_IMAGE =
+  "linear-gradient(to bottom, black calc(100% - 56px), transparent 100%)";
+
+const useIsomorphicLayoutEffect =
+  typeof window !== "undefined" ? React.useLayoutEffect : React.useEffect;
+
+function applyCurtainMask(el: HTMLElement, maskImage: string): () => void {
+  const prevMask = el.style.getPropertyValue("mask-image");
+  const prevWebkitMask = el.style.getPropertyValue("-webkit-mask-image");
+  el.style.setProperty("mask-image", maskImage);
+  el.style.setProperty("-webkit-mask-image", maskImage);
+  el.setAttribute("data-diff-curtain-masked", "true");
+  return () => {
+    if (prevMask) el.style.setProperty("mask-image", prevMask);
+    else el.style.removeProperty("mask-image");
+    if (prevWebkitMask) el.style.setProperty("-webkit-mask-image", prevWebkitMask);
+    else el.style.removeProperty("-webkit-mask-image");
+    el.removeAttribute("data-diff-curtain-masked");
+  };
+}
+
 export function CodeDiffCurtain({
   showCurtain,
   hiddenLineCount,
@@ -307,25 +328,30 @@ export function CodeDiffCurtain({
   onExpandCurtain: () => void;
   sentinelRef: React.RefObject<HTMLDivElement | null>;
 }) {
+  const expandBtnRef = React.useRef<HTMLButtonElement | null>(null);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!showCurtain) return;
+    const prev = expandBtnRef.current?.previousElementSibling as HTMLElement | null;
+    if (!prev || typeof prev.style?.setProperty !== "function") return;
+    return applyCurtainMask(prev, DIFF_CURTAIN_MASK_IMAGE);
+  }, [showCurtain]);
+
   if (showCurtain) {
     return (
-      <>
-        <div
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-x-0 bottom-[34px] h-14 bg-gradient-to-t from-surface via-surface/85 to-transparent"
-        />
-        <button
-          type="button"
-          data-slot="code-diff-curtain-expand"
-          onClick={onExpandCurtain}
-          className="relative flex w-full items-center justify-center gap-1.5 border-t border-border-subtle bg-surface-subtle/35 px-3 py-2 font-sans text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle/75 hover:text-foreground cursor-pointer"
-        >
-          <ChevronDown className="size-3.5 shrink-0 opacity-75" />
-          <span className="truncate">
-            Показать целиком · ещё {hiddenLineCount} {pluralLinesRu(hiddenLineCount)}
-          </span>
-        </button>
-      </>
+      <button
+        ref={expandBtnRef}
+        type="button"
+        data-slot="code-diff-curtain-expand"
+        data-curtain-fade="mask-image"
+        onClick={onExpandCurtain}
+        className="relative flex w-full items-center justify-center gap-1.5 border-t border-border-subtle bg-surface-subtle/35 px-3 py-2 font-sans text-[11.5px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle/75 hover:text-foreground cursor-pointer"
+      >
+        <ChevronDown className="size-3.5 shrink-0 opacity-75" />
+        <span className="truncate">
+          Показать целиком · ещё {hiddenLineCount} {pluralLinesRu(hiddenLineCount)}
+        </span>
+      </button>
     );
   }
   if (hiddenLineCount > 0) {
