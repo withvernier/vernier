@@ -13,6 +13,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 )
 
@@ -21,12 +22,16 @@ func hasValidCriteriaRows(rows []Criteria) bool {
 }
 
 func (e *deskChiefEngine) applyDeskCmd(ctx context.Context, q *dbgen.Queries, cmd Command) (actionResult, error) {
-	rev, err := q.GetDeskRev(ctx)
+	return invokeChiefAction(ctx, q, e.app.change, cmd)
+}
+
+func invokeChiefAction(ctx context.Context, state deskkit.StateReader, invoke deskkit.ActionInvoker[Command, actionResult], cmd Command) (actionResult, error) {
+	rev, err := state.GetDeskRev(ctx)
 	if err != nil {
 		return actionResult{}, err
 	}
 	cmd.Rev = rev
-	return e.app.change(ctx, cmd)
+	return invoke(ctx, cmd)
 }
 
 func (e *deskChiefEngine) executeCardContour3(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, payload json.RawMessage) ([]CoordinatorDispatch, string, error) {

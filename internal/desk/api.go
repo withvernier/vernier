@@ -2,19 +2,18 @@ package desk
 
 import (
 	"bytes"
-	"errors"
-	"log"
 	"net/http"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/desk/deskkit"
 )
 
 const (
-	maxAPIBodyBytes         = 128 << 10
-	internalAPIErrorMessage = "Не удалось обработать запись. Проверьте данные и обновите страницу."
+	maxAPIBodyBytes         = deskkit.MaxAPIBodyBytes
+	internalAPIErrorMessage = deskkit.InternalAPIErrorMessage
 )
 
 // agentAllowedActions is the strict fail-closed allowlist of /api/action commands
@@ -40,27 +39,7 @@ var agentAllowedActions = map[string]bool{
 }
 
 func mapAPIError(err error) error {
-	if err == nil {
-		return nil
-	}
-	var statusErr huma.StatusError
-	if errors.As(err, &statusErr) {
-		return statusErr
-	}
-	var p problem
-	switch {
-	case errors.Is(err, stale) || errors.Is(err, pgx.ErrNoRows):
-		return huma.Error409Conflict(stale.Error())
-	case errors.Is(err, missingConfirmation):
-		return huma.Error422UnprocessableEntity(missingConfirmation.Error())
-	case errors.Is(err, ErrTaintBlocked):
-		return huma.Error403Forbidden(err.Error())
-	case errors.As(err, &p):
-		return huma.Error400BadRequest(p.Error())
-	default:
-		log.Printf("ошибка операции: %T", err)
-		return huma.Error500InternalServerError(internalAPIErrorMessage)
-	}
+	return deskkit.MapAPIError(err)
 }
 
 func (a *App) registerAPI(r chi.Router, host string) huma.API {

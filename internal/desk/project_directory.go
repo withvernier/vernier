@@ -21,7 +21,7 @@ type projectEntry struct {
 
 // Only the owner's private local file supplies destinations. Never probe another Desk.
 func (a *App) projectDirectory(host string) []projectEntry {
-	if a.identity.projectID == "" || !strings.HasPrefix(host, "127.0.0.1:") {
+	if a.identity.ProjectID == "" || !strings.HasPrefix(host, "127.0.0.1:") {
 		return nil
 	}
 	home, err := os.UserHomeDir()
@@ -61,7 +61,7 @@ func (a *App) projectDirectory(host string) []projectEntry {
 	if err != nil || len(data) > limit || !utf8.Valid(data) {
 		return nil
 	}
-	return parseProjectDirectory(data, a.identity.projectID, host)
+	return parseProjectDirectory(data, a.identity.ProjectID, host)
 }
 
 func parseProjectDirectory(data []byte, current, host string) []projectEntry {
@@ -100,7 +100,7 @@ func (a *App) projectRoutes(next http.Handler) http.Handler {
 			return
 		}
 		id, rest, ok := strings.Cut(strings.TrimPrefix(r.URL.Path, "/p/"), "/")
-		if !ok || id == "" || id != a.identity.projectID || (rest != "" && !strings.HasPrefix(rest, "api/") && !strings.HasPrefix(rest, "files/")) {
+		if !ok || id == "" || id != a.identity.ProjectID || (rest != "" && !strings.HasPrefix(rest, "api/") && !strings.HasPrefix(rest, "files/")) {
 			w.Header().Set("Cache-Control", "no-store")
 			w.Header().Set("Referrer-Policy", "no-referrer")
 			http.Error(w, "Проект недоступен по этому адресу. Проверьте порт в списке проектов.", http.StatusNotFound)

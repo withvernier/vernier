@@ -10,9 +10,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 )
 
-const missingConfirmation = problem("Подтвердите, что ознакомились с последствиями изменения")
+const missingConfirmation = deskkit.MissingConfirmation
 
 // A critical request never occupies the plan or result review slot.
 func (w work) requestCritical(c Command, out *actionResult) (string, error) {

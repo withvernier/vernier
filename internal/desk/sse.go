@@ -13,6 +13,7 @@ import (
 	"github.com/tmaxmax/go-sse"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 )
 
 const (
@@ -22,17 +23,7 @@ const (
 	defaultSSEHeartbeat = 15 * time.Second
 )
 
-// StreamEvent carries compact revision metadata without letter bodies or secrets.
-// Private events are published strictly to events:operator and never to events:agent.
-type StreamEvent struct {
-	Rev     int64  `json:"rev"`
-	Kind    string `json:"kind"`
-	Task    string `json:"task,omitempty"`
-	Letter  int64  `json:"letter,omitempty"`
-	Request int64  `json:"request,omitempty"`
-	TS      string `json:"ts"`
-	Private bool   `json:"-"`
-}
+type StreamEvent = deskkit.StreamEvent
 
 type safeMessageWriter struct {
 	mu     sync.Mutex
@@ -317,12 +308,18 @@ func (a *App) ensureBroker() *eventBroker {
 	return a.broker
 }
 
-func (a *App) publishEvent(ev StreamEvent) {
+func (a *App) eventPublisher() deskkit.EventPublisher {
 	a.brokerMu.Lock()
-	b := a.broker
-	a.brokerMu.Unlock()
-	if b != nil {
-		b.Publish(ev)
+	defer a.brokerMu.Unlock()
+	if a.broker == nil {
+		return nil
+	}
+	return a.broker
+}
+
+func (a *App) publishEvent(ev StreamEvent) {
+	if publisher := a.eventPublisher(); publisher != nil {
+		publisher.Publish(ev)
 	}
 }
 
