@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [desk, model, security, agent, ui-api, ui-desk]
 capabilities: [mail, context-sources, agent-inbox, work-review]
 ---

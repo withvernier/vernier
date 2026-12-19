@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [security, agent, desk, ui-api, ui-desk]
 capabilities: [worktree-git, context-sources, work-review]
 ---

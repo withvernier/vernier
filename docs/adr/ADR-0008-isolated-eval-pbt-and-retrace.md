@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [eval, gitcheck, spec-catalog, desk, agent]
 capabilities: [worktree-git, work-review, spec-governance]
 ---

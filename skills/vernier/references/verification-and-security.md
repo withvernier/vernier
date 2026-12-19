@@ -99,7 +99,7 @@ rm -f /tmp/ev1.json /tmp/ev2.json
 ## Тихие прогоны тестов и цепочка проверок
 
 - Запускай тестовый раннер репозитория (из `AGENTS.md` / `.vernier/policy.yaml`) в компактном режиме без подробного лога на проход; verbose-флаги включай только точечно на упавший тест.
-- Объединяй статические стражи перед `evaluate` в одну команду через `&&`:
+- Объединяй статические стражи перед `evaluate` в одну команду через `&&` (при изменениях в `docs/adr/` или `openspec/` включай `vrn agent spec validate` для проверки `adr_mediation` и отсутствия `adr.missing-path`):
   ```text
   vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base <base> && vrn agent test-guard -worktree
   ```
@@ -115,8 +115,9 @@ rm -f /tmp/ev1.json /tmp/ev2.json
 - Читай `remediation.next_cmd` и выполняй предложенный точечный шаг вместо повторных попыток вслепую.
 - При повторных отказах (`PreToolUse` / edit-thrashing) остановись, проверь `next VRN-N` и пересмотри подход.
 
-## Границы актора `X-VRN-Actor` и зоны контекста
+## Границы актора `X-VRN-Actor`, шкала гейтов `A0–A4` и зоны контекста
 
+- **Разделение шкал (`ADR-0029`)**: гейты участия — `A0–A4` (`A0` проверка Git, `A1` уточнение, `A2` предложение/план/приёмка, `A3` критическое изменение — всегда строго операторский инвариант, запрещён в `gate_decision`, `A4` слияние с 15-секундным окном вето / Undo при `control_level=a4`); шкала `L0/L1/L2` применяется исключительно к глубине контекста `--tier`.
 - `vrn agent` всегда отправляет заголовок `X-VRN-Actor: agent`.
 - Сервер `vrn-desk` отвечает `403 Forbidden` на агентские запросы:
   - решения A1–A4, изменение `control_level` (`PUT /api/coordinator/autonomy`), `POST /api/coordinator/autonomy/override`, приёмка, возврат, слияние Git, закрытие задач (`close_task`);

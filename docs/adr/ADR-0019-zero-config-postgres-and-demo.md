@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [agent, desk, model]
 capabilities: [agent-inbox, mail, work-review]
 ---

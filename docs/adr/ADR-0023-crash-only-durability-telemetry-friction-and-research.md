@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [desk, coordinator, agent, spec-catalog, security, gitcheck, ui-hq, ui-api, ui-desk, model, research]
 capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-governance]
 ---
@@ -55,7 +55,7 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
 2. **Долговечность хранения на APFS и POSIX (`internal/desk/durable_fs*.go`, `db.go`, `backup.go`, `principal.go`):**
    - При генерации/синхронизации `postgresql.conf` на `runtime.GOOS == "darwin"` обязательно выставляется `wal_sync_method = fsync_writethrough` (вызывает `F_FULLFSYNC` на APFS).
    - Все критичные файлы (`postgresql.conf`, `desk.v1`, `operator.token`, `connector.token`, конфиги координатора, манифесты бэкапов и состояние `LegacyDataMigrator`) записываются через единый `WriteFileDurable(path, data, perm)`: создание временного файла в том же каталоге (`0600`) → запись → `fcntl(F_FULLFSYNC)` на darwin / `fsync` на Unix → `Close` → `os.Rename` → `fsync` дескриптора родительского каталога (`parentDir`).
-3. **Единый startup reconcile в `desk.Open()` до старта HTTP/SSE (`internal/desk/startup_reconcile.go`):**
+3. **Единый startup reconcile в `desk.Open()` до старта HTTP/SSE (`internal/desk/coordinator_recovery.go`, `internal/desk/crash_locks.go`):**
    - Выполняется синхронно в `desk.Open()`/`OpenProject()` сразу после `connectAndInitializeDB` и **до** открытия HTTP-слушателя, SSE-брокера и запуска цикла координатора:
      1. **Завершение живых PGID прошлого поколения** по сохранённым `coordinator_dispatch.pgid` (`SIGTERM` → grace period `3s` → `SIGKILL` с предварительной проверкой `process_started_at` против PID-recycling) — **строго до** освобождения `work_run` и снятия блокировок путей.
      2. **Очистка stale Git lock-файлов** (`.git/index.lock`, `.git/HEAD.lock`, `.git/packed-refs.lock`, `.git/worktrees/*/index.lock`, `.git/worktrees/*/HEAD.lock`) в репозитории и worktree только при отсутствии активного процесса `git` в этом каталоге.
@@ -72,7 +72,7 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
 
 ### Опора 2: Самооптимизирующийся харнес без Goodhart-гейминга
 
-1. **`UsageAccumulator` и точный учёт токенов (`internal/coordinator/usage_accumulator.go`):**
+1. **`UsageAccumulator` и точный учёт токенов (`internal/coordinator/usage.go`):**
    - Единый stateful-аккумулятор для парсеров `claude_jsonl`, `agy` и `codex_jsonl` разделяет инкрементальные события (`assistant` / `turn.completed`) и финальный кумулятивный итог (`result`).
    - Инвариант отсутствия двойного счёта: если поток завершился событием `result` с валидным `usage`, итоговые метрики берутся из authoritative `result` (а не складываются с суммой `assistant`); при аварийном обрыве до `result` используется сумма уникальных `message_id`/шагов. Дополнительно извлекаются `cache_read_tokens` и `cache_creation_tokens`.
 2. **Детерминированный `skills.SkillSHA256()` и выделение `skill-catalog`:**
@@ -97,22 +97,22 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
 
 1. **Выделенный C4-компонент `research` (этап реализации C3) и 2D IFC карантин (CaMeL / FIDES):**
    - Архитектура связей C4 на этапе C3: `desk -> research -> security`, `research -> scholarly-apis` (внешняя система arXiv / OpenAlex). Компоненты `agent`, `coordinator` и дочерние CLI-воркеры не имеют прямого сетевого доступа к научным API.
-   - **Жёсткий сетевой периметр (`internal/research/ssrf_guard.go`, `client.go`):**
+   - **Жёсткий сетевой периметр (`internal/research/security.go`, `client.go`):**
      - Доменный allowlist: исключительно `https://export.arxiv.org` (Atom API) и `https://api.openalex.org` (REST JSON API) на порту `443`.
      - Защита от SSRF и DNS-rebinding: собственный `net.Dialer.Control` проверяет итоговый подключённый IP перед открытием сокета и отклоняет loopback (`127.0.0.0/8`, `::1`), link-local (`169.254.0.0/16`, `fe80::/10`), RFC1918 (`10/8`, `172.16/12`, `192.168/16`), ULA (`fc00::/7`), multicast и unspecified адреса.
      - Запрет HTTP-редиректов (`CheckRedirect` отклоняет любые перенаправления, исключая обход allowlist через open redirect).
      - Защита от XXE / XML-бомб (`internal/research/arxiv.go`): `encoding/xml` со `Strict = true`, пустой таблицей `Entity`, `io.LimitReader(body, 2<<20)` и таймаутом `15s`.
      - Защита от OpenAlex DoS / rate-limit (`internal/research/openalex.go`): локальный token-bucket (`<= 2 req/s`), `per-page <= 25`, `io.LimitReader(body, 2<<20)`, polite `User-Agent` и circuit breaker.
-   - **Двухпроходная санитизация и 2D IFC метки (`internal/research/sanitize.go`):**
+   - **Двухпроходная санитизация и 2D IFC метки (`internal/research/security.go`):**
      - Каждая запись из `scholarly-apis` принудительно получает метки `integrity = 'untrusted'`, `confidentiality = 'public'`.
      - **Проход 1 (на входе в кэш):** `security.AuditText` проверяет `title`, `abstract`, `venue`, `authors` на скрытый Unicode (bidi/zero-width), паттерны prompt-injection и утечки секретов; опасные фрагменты нейтрализуются/вырезаются, находки пишутся в `audit_findings`, а `abstract` жёстко ограничивается длиной `<= 1200` рун.
      - **Проход 2 (при выдаче в контекст):** повторный прогон `security.AuditText` при сборке пакета для эфемерного хода Шефа (защита от деградации правил детектора между кешированием и чтением).
    - **PG17 FTS offline-кэш (`research_paper`, миграция 024):**
      - Хранение структурированных метаданных с `search_tsv tsvector` + GIN-индексом и `expires_at` позволяет выполнять мгновенный полнотекстовый поиск офлайн без сетевых вызовов.
-   - **Эфемерные ходы Шефа и Citation Grounding Gate (`internal/desk/research_service.go`):**
+   - **Эфемерные ходы Шефа и Citation Grounding Gate (`internal/desk/api_research.go`):**
      - Запрос к `research` и синтез научной справки выполняются в отдельном эфемерном ходе Шефа без инструментов записи и без доступа к `zone = 'private'` (инвариант конфиденциальности: приватный контекст никогда не покидает локальный контур в виде поисковых запросов к arXiv/OpenAlex).
      - **Citation Grounding Gate:** любая ссылка на научную публикацию в карточках Шефа или исследовательских справках обязана ссылаться на существующую запись в `research_paper` по каноническому идентификатору (`source + external_id` или `doi`) и фиксироваться в `research_citation`; неподтверждённые/галлюцинированные ссылки отклоняются гейтом.
-2. **Полиглотный глубокий анализ кода `vrn agent code` (`internal/langast/`, `cmd/vrn-agent/code.go`):**
+2. **Полиглотный глубокий анализ кода `vrn agent code` (`internal/langast/`, `internal/agentcli/code_cmd.go`):**
    - Реализуется внутри уже существующего C4-компонента `spec-catalog` (`code: [internal/openspec, internal/langast]`), используя уже объявленное ребро `agent -> spec-catalog` — **без добавления новых C4-рёбер**.
    - Четыре read-only подкоманды для всех языков `internal/langast` (Go, TS/TSX/JS/JSX, Java 21, Kotlin, Swift, Python, Rust):
      - `vrn agent code map [path]` — компактная карта модулей, C4-компонентов и публичных символов с бюджетом вывода;
@@ -135,9 +135,9 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
 
 Чтобы не нарушать бюджет эрозии `vrn agent arch check -erosion` (в частности, `macos/Sources/DeskProcessManager.swift` уже насчитывает 597 строк, `internal/coordinator/parsers.go` — 530 строк, `internal/desk/coordinator_supervisor_cleanup.go` — 465 строк), новая логика выносится в изолированные sibling-файлы:
 
-- **Опора 1 (C1):** `internal/desk/durable_fs.go` (+ `durable_fs_darwin.go`, `durable_fs_unix.go`), `internal/desk/pg_pidguard.go` (+ `pg_pidguard_darwin.go`, `pg_pidguard_linux.go`), `internal/desk/startup_reconcile.go`, `internal/desk/coordinator_resume.go`, `macos/Sources/DeskLifecycleMonitor.swift`.
-- **Опора 2 (C2):** `internal/coordinator/usage_accumulator.go`, `skills/checksum.go`, `internal/desk/harness_telemetry.go`, `internal/desk/harness_friction.go`, `internal/desk/metrics_prometheus.go`, `cmd/vrn-agent/friction.go`.
-- **Опора 3 (C3–C4):** `internal/research/{client,ssrf_guard,arxiv,openalex,sanitize}.go`, `internal/desk/research_service.go`, `internal/langast/{code_map,code_refs,code_impact}.go`, `cmd/vrn-agent/code.go`.
+- **Опора 1 (C1):** `internal/desk/fsutil_durable.go`, `internal/desk/pg_runtime.go`, `internal/desk/coordinator_recovery.go`, `internal/desk/crash_locks.go`, `internal/desk/coordinator_supervisor_resume.go`, `macos/Sources/DeskLifecycleMonitor.swift`.
+- **Опора 2 (C2):** `internal/coordinator/usage.go`, `skills/checksum.go`, `internal/desk/coordinator_telemetry.go`, `internal/desk/friction.go`, `internal/desk/metrics_prometheus.go`, `internal/agentcli/friction_cmd.go`.
+- **Опора 3 (C3–C4):** `internal/research/{client,security,arxiv,openalex,citations}.go`, `internal/desk/api_research.go`, `internal/langast/{code_map,code_refs,code_impact}.go`, `internal/agentcli/code_cmd.go`.
 
 ### Поэтапное внедрение
 

@@ -318,3 +318,30 @@ Desk SHALL хранить операторскую политику обязат
 - Test: `internal/desk/merge_policy_test.go#TestRejectUnsafeProjectChecks`
 - Test: `internal/desk/merge_checks_test.go#TestMergeRejectsIncompatibleGreenBranches`
 - Test: `internal/desk/merge_checks_test.go#TestIntegrationCheckPolicy`
+
+### Requirement: Встроенный конвейер гибридного RAG (internal/rag, ADR-0026)
+
+Пакет `internal/rag` SHALL выполнять безопасное сканирование каталогов репозитория, структурированный чанкинг с оглавлением и чтением разделов, слияние лексического и векторного поиска через RRF и деградировать к безопасному fallback при сбое или таймауте локального реранкера или llama-рантайма.
+
+#### Scenario: Безопасное сканирование, чанкинг, RRF и деградация реранкера и llama-рантайма
+
+- **WHEN** `internal/rag` сканирует дерево файлов, строит оглавление и чанки, объединяет ранги через RRF либо сталкивается со сбоем или таймаутом реранкера или llama-процесса
+- **THEN** исключаются небезопасные пути, разделы читаются точно по оглавлению, RRF объединяет выдачу, а сбой реранкера или llama деградирует к безопасному fallback без потери поиска
+- Test: `internal/rag/rag_test.go#TestScanDirSafetyAndExclusions`
+- Test: `internal/rag/rag_test.go#TestChunkerTOCAndReadSection`
+- Test: `internal/rag/rag_test.go#TestMemoryVectorIndexAndFuseRRF`
+- Test: `internal/rag/reranker_test.go#TestRerankerGracefulFallback`
+- Test: `internal/rag/llama_runtime_test.go#TestLlamaRuntimeCrashAndTimeoutDegradeCleanly`
+
+### Requirement: Честная фильтрация коллизий в ленте Stream
+
+Лента Stream в Sliding Desk SHALL исключать пути уже принятых частей из расчёта коллизий между задачами (сохраняя их для ожидающего слияния A4), сопоставлять внеполосные OOB-коммиты строго по точному совпадению файлов (исключая закрытые OOB и пары MAIL-vs-MAIL) и ранжировать живые `active_run` коллизии `VRN-*` выше `oob_overlap`.
+
+#### Scenario: Исключение принятых частей, точный файловый OOB и приоритет active_run
+
+- **WHEN** UI вычисляет коллизии в ленте Stream для задач с уже принятыми частями, OOB-коммитов `Git · main` и активных запусков `VRN-*`
+- **THEN** принятые части не создают ложных коллизий между задачами, `oob_overlap` срабатывает только по точному совпадению файлов активных OOB-коммитов, а `active_run` коллизии `VRN-*` ранжируются выше `MAIL-*` `oob_overlap`
+- Test: `web/test/stream-collisions-and-dot.test.tsx#excludes already-accepted parts from collectEntityPaths even when e.paths was flattened`
+- Test: `web/test/stream-collisions-and-dot.test.tsx#keeps honest exact-file oob_overlap and ignores resolved or MAIL-vs-MAIL OOB pairs`
+- Test: `web/test/stream-collisions-and-dot.test.tsx#ranks live VRN-* active_run collisions above MAIL-* oob_overlap in stream map, blockers, and row alarm`
+- Test: `web/test/stream-collisions-and-dot.test.tsx#ignores accepted part paths when checking collisions between two VRN-* tasks`

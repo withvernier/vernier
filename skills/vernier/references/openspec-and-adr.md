@@ -6,13 +6,13 @@
 
 - `spec list` — список возможностей OpenSpec и активных изменений.
 - `spec show NAME` — открыть спецификацию конкретной возможности.
-- `spec validate [CHANGE]` — проверить синтаксис, YAML frontmatter, дельты и ссылки (без аргумента проверяет весь каталог, с именем `CHANGE` — конкретное изменение).
+- `spec validate [CHANGE]` — проверить синтаксис, YAML frontmatter, дельты, ссылки, отчёт `adr_mediation` (`components_governed`, `components_proposed_only`, `components_unmediated`, `pairs_*`, `specs_*`) и пути в backticks принятых ADR (`adr.missing-path` должны быть пустыми). Без аргумента проверяет весь каталог, с именем `CHANGE` — конкретное изменение.
 - `spec archive SLUG [--dry-run] [--dir DIR]` — проверить готовность изменения (перенесены ли требования в `openspec/specs/` без пробелов `KnowledgeGaps` и нет ли коллизии в `openspec/changes/archive/`) и перенести каталог `openspec/changes/<slug>/` в `openspec/changes/archive/<slug>/` (с `--dry-run` — безопасная проверка без перемещения; при неперенесённых требованиях возвращает `remediation.next_cmd`).
 - `adr list` и `adr show ADR-NNNN` — список и полный текст архитектурных решений.
 - `arch trace [CAPABILITY|COMPONENT|ADR-NNNN|FILE]` — проследить связь между возможностями, компонентами C4, ADR, файлами и тестами.
 - `code (map [DIR] [-budget 8192] | outline PATH | refs SYMBOL [DIR] | impact PATH_OR_SYMBOL...) [-dir ROOT]` — полиглотная AST-навигация (карта репозитория, структура файла, ссылки на символ, анализ влияния перед планом).
-- `arch check [-reflexion [-strict]] [-erosion] [-max-func-lines N] [-max-file-lines N] [-max-clone-ratio F] [-dir DIR]` — проверка C4-границ, многосигнальный Reflexion Check (`go_import`, `go_embed`, `http`, `sse`, `via:`; в `/api/knowledge` выполняется через `CheckReflexionFS` на закоммиченном Git-дереве `fs.FS`) и (с `-erosion`) структурной эрозии кода.
-- `doctor -garden` — read-only аудит свежести документации: незаархивированные изменения в `openspec/changes/` (с исполняемой командой `vrn agent spec archive <slug>` в `archive_candidate`), ADR в статусе `proposed` и пакеты `internal/*`, не привязанные к `openspec/architecture.yaml`. (Также доступен `doctor -brownfield` для оценки готовности проекта к OpenSpec.)
+- `arch check [-reflexion [-strict]] [-erosion] [-max-func-lines N] [-max-file-lines N] [-max-clone-ratio F] [-dir DIR]` — проверка C4-границ, многосигнальный Reflexion Check (`go_import`, `go_embed`, `http`, `sse`, `via:`; в `/api/knowledge` выполняется через `CheckReflexionFS` на закоммиченном Git-дереве `fs.FS`), ratchet ADR-опосредования (`adr_mediation_ratchet` в `-reflexion -strict` блокирует новые неопосредованные C4-компоненты) и (с `-erosion`) структурной эрозии кода.
+- `doctor` / `doctor -garden` — read-only аудит среды и свежести документации: включает проверку `adr_mediation`, незаархивированные изменения в `openspec/changes/` (с исполняемой командой `vrn agent spec archive <slug>` в `archive_candidate`), ADR в статусе `proposed` и пакеты `internal/*`, не привязанные к `openspec/architecture.yaml`. (Также доступен `doctor -brownfield` для оценки готовности проекта к OpenSpec.)
 
 ## Подготовка изменения (`-change` и `-draft`)
 

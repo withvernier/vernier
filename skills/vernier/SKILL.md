@@ -50,12 +50,12 @@ brief -> context [--tier l0|--since] -> code/arch -> plan -> start -> check-writ
 | File | Purpose |
 |---|---|
 | `recipes/discovery.md` | Code audit, local findings, selective publication |
-| `recipes/plan-l2.md` | Scope & Ready Standard, Preflight (520/600/120), `-check`, `-replace`/`-impact` |
-| `recipes/evaluate-and-submit.md` | `test-guard`, `arch check`, `evaluate -ref HEAD`, JSON without zsh `echo`, `submit` |
+| `recipes/plan-l2.md` | A2 plan Scope & Ready Standard, Preflight (520/600/120, ADR mediation), `-check`, `-replace`/`-impact` |
+| `recipes/evaluate-and-submit.md` | `test-guard`, `arch check`, `spec validate`, `evaluate -ref HEAD`, JSON without zsh `echo`, `submit -evidence -` |
 | `recipes/error-recovery.md` | `409`, `tree_sha`, `allowed_paths`, `dirty_after_eval`, `ErrTaintBlocked`, `checks_due`, `mergeBlocked` |
 | `recipes/adversarial-self-review.md` | 3-lens diff audit before `submit` (`ADR-0025`) |
-| `references/openspec-and-adr.md` | `spec`, `adr`, `arch`, `code`, `doctor -garden`, `spec archive`, `-change`/`-draft`, erosion, DB |
-| `references/verification-and-security.md` | `evaluate`, `.scenario_evidence`, `outcome_recorded`, `test-guard`, `audit`, `remediation`, `X-VRN-Actor`, zones, taint |
+| `references/openspec-and-adr.md` | `spec`, `adr`, `adr_mediation`, `arch`, `code`, `doctor -garden`, `spec archive`, `-change`/`-draft`, erosion, DB |
+| `references/verification-and-security.md` | `evaluate`, `.scenario_evidence`, `outcome_recorded`, `test-guard`, `audit`, `A0–A4` gates, `remediation`, `X-VRN-Actor`, zones, taint |
 | `references/ui-and-docs-verification.md` | Headless Chrome UI/docs verification, preview proxy, capture matrix |
 | `references/git-and-worktrees.md` | Worktrees, `vrn pair`, `wave`, `vrn init --git-hooks`, `make dogfood`, `check-write`, `merge-sync`, `schedule.compatible`, `handoff`/`consult` |
 | `references/inbox-and-watch.md` | `inbox`/`ack`/`watch`/`wait`, OOB Git Watcher (`Git · main`, `/api/oob/`), `context --since` |

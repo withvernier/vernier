@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [agent, desk, coordinator, spec-catalog, gitcheck, eval, ui-hq, ui-desk, ui-api, macos-shell, model]
 capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-sources]
 ---
@@ -8,7 +8,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 
 ## В четырёх опорах (объяснение за 60 секунд)
 
-1. **Опора A (W1 · Quick Wins P0 — снятие Harness Tax):** полиглотный `includeInErosionTree`, передача `-base main` в промпт, защита от `exit-0-без-submit` с `retry cap = 2`, поддержка префиксов `dir/` в `check-write`, сжатие вывода `arch trace`/`erosion`/`reflexion`/`brief`/`context --tier l0` на 95–98% и APFS CoW-клонирование `web/node_modules` под `.gitignore`.
+1. **Опора A (W1 · Quick Wins P0 — снятие Harness Tax):** полиглотный `includeInErosionTree`, передача `-base main` в промпт, защита от `exit-0-без-submit` с `retry cap = 2`, поддержка префиксов `dir/` в `check-write`, сжатие вывода `arch trace`/`erosion`/`reflexion`/`brief`/`context --tier l0` на 95–98% и APFS CoW-клонирование web/node_modules под `.gitignore`.
 2. **Опора B (W3 · ACI и хуки):** агрегированная проверка `vrn agent verify`, многосценарный `vrn agent evaluate` (таймаут `5m`) + `vrn agent submit --eval-cmd`, task-scoped OCC `-rev`, однострочные отказы хуков без упоминания запрещённого `vrn pair`, а также исправленные `StopGate` и `agy TrajectoryTracker`.
 3. **Опора C (W2 · Скорость PG17 + Turn-1 Prompt):** общий foreground PG17 `TestMain` + `TEMPLATE DB` (ускорение тестов `internal/desk` в 12–20× и `0` зомби-процессов `postgres`) и Pre-computed Turn-1 Dispatch Prompt с соблюдением анти-эрозийного бюджета строк `600/120`.
 4. **Опора D (W4 · Autonomy Dial LOA 5–7):** серверные режимы автономии `strict` / `semi_auto` / `green_autopilot` с **10% Probabilistic Audit Sampling** и **15-секундным окном вето / Undo** при 100% зелёных детерминированных гейтах; переключение режимов доступно только оператору (`ui-hq` / `ui-desk` / `macos-shell`), агентам по-прежнему возвращается `403 Forbidden`.
@@ -22,7 +22,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
    - `includeInErosionTree` в `internal/openspec/erosion.go` охватывает не все языки репозитория, а отсутствие `-base main` в промпте диспатча приводит к ложным сравнениям ветки.
    - `vrn agent check-write` (`internal/desk/writecheck.go`) отклоняет допустимые префиксы каталогов с завершающим `/` (например, `openspec/changes/agent-dx-and-autonomy-dial/`), вынуждая агента делать лишние повторные вызовы.
    - Воркер может завершиться с кодом выхода `0`, не вызвав `vrn agent submit` (тихая «пустая» остановка), либо уйти в избыточный цикл автоповторов без жёсткого `retry cap = 2`.
-   - Работа с фронтендом в изолированных worktree страдает либо от отсутствия `web/node_modules`, либо от дорогого полного копирования зависимостей вместо мгновенного APFS CoW (`clonefile`) и корректного `.gitignore`.
+   - Работа с фронтендом в изолированных worktree страдает либо от отсутствия web/node_modules, либо от дорогого полного копирования зависимостей вместо мгновенного APFS CoW (`clonefile`) и корректного `.gitignore`.
 
 2. **Трение в циклах проверки, OCC и хуках:**
    - Агент вынужден склеивать 4–5 отдельных команд проверки и ручной `jq`-пайплайн между `evaluate` и `submit`; таймаут `evaluate` слишком тесен для многосценарных прогонов (`internal/eval/`).
@@ -65,8 +65,8 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 5. **Сжатие вывода CLI на 95–98% (`internal/agentcli/`, `internal/openspec/`):**
    - По умолчанию команды `vrn agent arch trace`, `arch check -erosion`, `arch check -reflexion`, `brief` и `context --tier l0` выдают минимальный структурированный JSON-итог (статус `ok`, счётчики и список нарушений/отклонений, если они есть), сокращая объём вывода на **95–98%** по сравнению с полными графами рёбер и сэмплов.
    - Полные детали (все `convergences`, полные списки файлов и сэмплов) доступны по явному флагу `--verbose` / `--full` для отладки.
-6. **`.gitignore` и APFS CoW `web/node_modules` (`internal/desk/`, `internal/gitcheck/`):**
-   - При создании worktree на macOS/APFS выполняется copy-on-write клонирование `web/node_modules` (через `cp -cR` / `clonefile` при наличии чистого базового `web/node_modules`), а `.gitignore` гарантирует, что клонированный каталог не загрязняет `git status` и diff-проверки.
+6. **`.gitignore` и APFS CoW web/node_modules (`internal/desk/`, `internal/gitcheck/`):**
+   - При создании worktree на macOS/APFS выполняется copy-on-write клонирование web/node_modules (через `cp -cR` / `clonefile` при наличии чистого базового web/node_modules), а `.gitignore` гарантирует, что клонированный каталог не загрязняет `git status` и diff-проверки.
 
 ### Опора B (W3 · ACI и хуки без парадоксов)
 
@@ -85,7 +85,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 
 ### Опора C (W2 · Скорость PG17 + Pre-computed Turn-1 Prompt)
 
-1. **Общий foreground PG17 `TestMain` + `TEMPLATE DB` (`internal/desk/testmain_test.go`, `internal/desk/test_helpers_test.go`):**
+1. **Общий foreground PG17 `TestMain` + `TEMPLATE DB` (`internal/desk/testmain_test.go`, `internal/desk/db_test.go`):**
    - Один foreground-процесс PostgreSQL 17 запускается в `TestMain` пакета `internal/desk` (привязан к `ctx`/сигналам тестового бинарника, гарантированное завершение без зомби-процессов).
    - Миграции и базовая схема накатываются **один раз** в шаблонную БД (`vernier_test_template`); каждый тест получает изолированную БД за миллисекунды через `CREATE DATABASE <test_db> TEMPLATE vernier_test_template`.
    - Целевой эффект: ускорение прогона `go test -race ./internal/desk/...` в **12–20×** и **`0` зомби-процессов `postgres`**.
@@ -111,7 +111,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 ### Поэтапное внедрение (волны W0–W4)
 
 - **W0 (VRN-406, текущий этап):** `ADR-0024`, регистрация в `docs/adr/README.md` (24 ADR) и пакет `openspec/changes/agent-dx-and-autonomy-dial/`. Изменяются только документы ADR и OpenSpec; `openspec/architecture.yaml` не требует новых C4-компонентов или рёбер.
-- **W1 (Опора A · Quick Wins P0):** полиглотный `includeInErosionTree`, `-base main` в промпте, защита от `exit-0-без-submit` + `retry cap = 2`, `check-write` для `dir/`, сжатие вывода CLI на 95–98%, `.gitignore` + APFS CoW `web/node_modules`.
+- **W1 (Опора A · Quick Wins P0):** полиглотный `includeInErosionTree`, `-base main` в промпте, защита от `exit-0-без-submit` + `retry cap = 2`, `check-write` для `dir/`, сжатие вывода CLI на 95–98%, `.gitignore` + APFS CoW web/node_modules.
 - **W2 (Опора C · Скорость PG17 + Turn-1 Prompt):** общий foreground PG17 `TestMain` + `TEMPLATE DB` в `internal/desk` и Pre-computed Turn-1 Dispatch Prompt (`600/120`).
 - **W3 (Опора B · ACI и хуки):** `vrn agent verify`, многосценарный `evaluate` (`5m`) + `submit --eval-cmd`, task-scoped OCC `-rev`, 1-строчные отказы хуков без `vrn pair`, исправленный `StopGate` и `agy TrajectoryTracker`.
 - **W4 (Опора D · Autonomy Dial LOA 5–7):** серверные режимы `strict` / `semi_auto` / `green_autopilot`, 10% Probabilistic Audit Sampling, 15-секундное окно вето / Undo, UI-управление в `ui-hq` / `ui-desk` / `macos-shell` и строгий `403` для агентов.
@@ -130,7 +130,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 ## Проверка
 
 1. **Этап W0 (текущий):** `vrn agent spec validate agent-dx-and-autonomy-dial`, `vrn agent arch check -reflexion -strict`, `vrn agent arch check -erosion`, `vrn agent test-guard -worktree` и проверка регистрации 24 ADR в `docs/adr/README.md`.
-2. **Этап W1:** юнит-тесты полиглотного `includeInErosionTree`, `check-write` для `dir/`, `exit-0-без-submit` + `retry cap = 2`, замер сжатия байтов вывода CLI (`>= 95%`), тест APFS CoW `web/node_modules`.
+2. **Этап W1:** юнит-тесты полиглотного `includeInErosionTree`, `check-write` для `dir/`, `exit-0-без-submit` + `retry cap = 2`, замер сжатия байтов вывода CLI (`>= 95%`), тест APFS CoW web/node_modules.
 3. **Этап W2:** бенчмарк `go test -race ./internal/desk/...` (ускорение 12–20× и `0` оставшихся процессов `postgres`), тесты Pre-computed Turn-1 Prompt и соблюдения бюджета `600/120`.
 4. **Этап W3:** тесты `vrn agent verify`, многосценарного `evaluate` (`5m`) + `submit --eval-cmd`, конкурентных submit-ов разных задач под task-scoped `-rev`, 1-строчных отказов хуков (отсутствие `vrn pair`), `StopGate` и `agy TrajectoryTracker`.
 5. **Этап W4:** тесты конечного автомата `strict`/`semi_auto`/`green_autopilot`, статистическая проверка 10% Probabilistic Audit Sampling, таймера 15-сек вето / Undo, эскалации `high`/`tainted` и запрета `403 Forbidden` для агентских токенов.

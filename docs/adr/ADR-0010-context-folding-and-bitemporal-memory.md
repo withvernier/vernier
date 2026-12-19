@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [desk, viking, agent, model]
 capabilities: [context-sources, agent-inbox, worktree-git]
 ---

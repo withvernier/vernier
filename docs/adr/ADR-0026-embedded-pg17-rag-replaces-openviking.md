@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [desk, rag, viking, agent]
 capabilities: [context-sources]
 ---

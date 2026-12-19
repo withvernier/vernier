@@ -247,3 +247,18 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - **WHEN** один файл компонента содержит подтверждённый импорт, а в другом нарушен синтаксис
 - **THEN** наблюдаемая связь сохраняется, а неподтверждённая связь компонента получает unknown с диагностикой parse_error
 - Test: `internal/openspec/reflexion_observation_test.go#TestReflexionObservation`
+
+### Requirement: ADR-опосредованный Reality Graph и ratchet adr_mediation
+
+Каталог `openspec`, команды `spec validate` и `arch check -reflexion -strict`, а также `RealityGraph` в UI SHALL вычислять три состояния ADR-опосредования (`governed`, `proposed_only`, `unmediated`) для компонентов C4, пар компонент-возможность и спецификаций, блокировать появление новых неопосредованных C4-компонентов через `adr_mediation_ratchet` и различать опосредованные ADR правки от live `work_unmediated` конфликтов.
+
+#### Scenario: Проверка adr_mediation, ratchet для новых C4-компонентов и опосредование в RealityGraph
+
+- **WHEN** выполняются `spec validate`, `arch check -reflexion -strict` с `adr_mediation_ratchet` или построение рёбер `RealityGraph` для задач и OOB-коммитов с изменениями в `docs/adr/` и `openspec/`
+- **THEN** отчёт разделяет состояния `governed`, `proposed_only` и `unmediated`, ratchet отклоняет новый C4-компонент без ADR, а UI-граф опосредует изменения через ADR и сохраняет `work_unmediated` для активных неопосредованных конфликтов
+- Test: `internal/openspec/adr_mediation_test.go#TestADRMediationThreeStatesAndInactiveExclusion`
+- Test: `internal/openspec/adr_mediation_test.go#TestADRMediationAllFourRuleCodes`
+- Test: `internal/openspec/adr_mediation_test.go#TestCheckNewComponentADRRatchet`
+- Test: `internal/openspec/adr_mediation_test.go#TestCurrentRepoADRMediation100Percent`
+- Test: `web/test/reality-graph-regression.test.ts#mediates work and OOB spec edits via touchedC4Ids and docs/adr paths`
+- Test: `web/test/reality-graph-regression.test.ts#keeps live work_unmediated conflict for active tasks and unmediated OOB commits`

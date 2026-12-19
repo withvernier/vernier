@@ -280,3 +280,14 @@ Evaluator SHALL применять только разрешенный проф�
 - **THEN** обычная проверка сохраняет прежний механизм доступа к зависимостям web
 - Test: `internal/eval/bootstrap_test.go#TestBootstrapEvaluation`
 - Test: `internal/eval/evaluator_test.go#TestEvaluateReusesSharedWebNodeModulesCleanly`
+
+### Requirement: Задачная проверка ревизии при слиянии (merge_rev_check)
+
+Desk SHALL проверять актуальность одиночного и пакетного слияния по ревизии участвующих задач (`updated_rev <= input.Rev`) в сочетании с живой сверкой веток и SHA Git (`merge_rev_check.go`), исключая ложные HTTP 409 при сдвиге глобального `desk_meta.rev` несвязанными задачами и отклоняя устаревшую ревизию самой целевой задачи или сдвиг `TargetHead`.
+
+#### Scenario: Несвязанный сдвиг глобального rev допускается, а мутация целевой задачи или TargetHead отклоняется
+
+- **WHEN** между чтением снимка и командой одиночного или пакетного слияния другая задача увеличивает глобальный `desk_meta.rev`, либо изменяется сама целевая задача (`updated_rev > input.Rev`) или `TargetHead`
+- **THEN** слияние проходит при неизменных целевых задачах и Git-пинах, а при мутации участвующей задачи, превышении текущего глобального `rev` или сдвиге `TargetHead` отклоняется с HTTP 409
+- Test: `internal/desk/merge_checks_test.go#TestMergeAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations`
+- Test: `internal/desk/merge_batch_test.go#TestMergeBatchAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations`

@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [ui-api, ui-desk, desk, spec-catalog, model, gitcheck]
 capabilities: [spec-governance, context-sources, work-review, worktree-git, mail]
 ---

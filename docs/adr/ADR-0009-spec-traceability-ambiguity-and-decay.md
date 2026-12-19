@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [spec-catalog, agent, desk, ui-api, ui-desk]
 capabilities: [spec-governance, work-review, mail]
 ---

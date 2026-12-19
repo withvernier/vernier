@@ -290,3 +290,29 @@ Evaluator SHALL сравнивать один тест из HEAD на BASE и HE
 - Test: `internal/eval/regression_junit_test.go#TestParseJUnitRegressionBun`
 - Test: `internal/eval/regression_junit_test.go#TestParseJUnitRegressionJava`
 - Test: `internal/eval/regression_junit_test.go#TestParseJUnitRegressionSuiteErrors`
+
+### Requirement: Уровень контроля A0–A4, инвариант A3 и делегирование gate_decision (ADR-0029)
+
+Desk и Chief Coordinator SHALL разделять шкалу уровней контроля A0–A4 (`a0`, `a1`, `a2`, `a4`; `A3` всегда остаётся строго операторским и отклоняется в `gate_decision`) и шкалу глубины контекста `L0`–`L2` (`--tier`). Делегированные решения `gate_decision` SHALL проходить серверную проверку матрицы рисков и периметра, сохранять видимый след и поддерживать операторские `override`, вето и Undo.
+
+#### Scenario: Инвариант A3 и валидация gate_decision по матрице Control Level
+
+- **WHEN** клиент настраивает `control_level`, передаёт `A3` в `gate_decision` либо делегирует решения A1/A2 при активном уровне `a1` или `a2`
+- **THEN** уровень `a3` и карточка `gate_decision` с `gate=A3` отклоняются, решения A1/A2 проверяют матрицу рисков и границу периметра, а операторский `override` пересматривает делегированное решение
+- Test: `internal/desk/autonomy_control_test.go#TestControlLevelNormalizersAndGateMatrix`
+- Test: `internal/desk/autonomy_control_test.go#TestChiefGateDecisionA1AutoExecuteAndOperatorOverride`
+- Test: `internal/desk/autonomy_control_test.go#TestChiefGateDecisionA2DelegationAndPerimeterBlock`
+- Test: `internal/coordinator/chief_gate_test.go#TestGateDecisionCardValidationAndSchema`
+
+### Requirement: Живой SSE-стрим Chief Coordinator и отмена активного хода
+
+Desk SHALL транслировать события активного хода Chief Coordinator через операторский поток `GET /api/coordinator/chief/stream` с догонкой mid-turn событий и схлопыванием всплесков, поддерживать отмену выполняемого хода через `POST /api/coordinator/chief/turns/{id}/cancel` и возвращать HTTP 403 для агентского актора.
+
+#### Scenario: Стрим хода, mid-turn replay, отмена и операторская граница 403
+
+- **WHEN** оператор подключается к `/api/coordinator/chief/stream` в начале или середине хода, вызывает `/api/coordinator/chief/turns/{id}/cancel`, либо агент обращается к этим маршрутам
+- **THEN** оператор получает живые и буферизованные события хода без дублей, отмена завершает выполняемый ход, а запросы с `X-VRN-Actor: agent` отклоняются с HTTP 403
+- Test: `internal/desk/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamLiveEndToEndSSE`
+- Test: `internal/desk/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamMidTurnReplayAndCoalescing`
+- Test: `internal/desk/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamAndCancelOperatorOnlyForbidden`
+- Test: `internal/desk/coordinator_chief_stream_test.go#TestCoordinatorChiefTurnCancelAbortsInFlightTurn`

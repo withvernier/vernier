@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [coordinator, desk, model, agent, ui-hq, ui-api, ui-desk, security, gitcheck, spec-catalog]
 capabilities: [agent-inbox, mail, work-review, worktree-git, context-sources, spec-governance]
 ---
@@ -49,7 +49,7 @@ capabilities: [agent-inbox, mail, work-review, worktree-git, context-sources, sp
 3. **Паттерн Map-Reduce для больших входов:**
    - **Map:** длинный документ, тред `.eml` или сводка артефактов детерминированно режется на чанки `<= 8 KiB` с перекрытием заголовков; каждый чанк извлекает строго типизированный `ChunkExtract` (кандидаты `claim`, `intent`, `risk_signal`, `suggested_task_key`, `entities`) по закрытой JSON Schema.
    - **Reduce:** детерминированная агрегация и (при >1 чанке) финальная схемная свёртка формируют единый `IntakeBrief` ограниченного объёма (`<= 4 KiB`), со ссылками на `source_blob_sha256` и диапазоны цитат.
-4. **Серверная карантинная проверка (fail-closed):** `vrn-desk` валидирует выход по строгой JSON Schema, проверяет лимиты длины полей и прогоняет текстовые поля `IntakeBrief` через `internal/security.AuditText`. При нарушении схемы, обнаружении prompt-injection маркеров или секретов задание переводится в `failed_validation` и **не передаётся** в Контур 2.
+4. **Серверная карантинная проверка (fail-closed):** `vrn-desk` валидирует выход по строгой JSON Schema, проверяет лимиты длины полей и прогоняет текстовые поля `IntakeBrief` через `security.AuditText` (`internal/security`). При нарушении схемы, обнаружении prompt-injection маркеров или секретов задание переводится в `failed_validation` и **не передаётся** в Контур 2.
 5. **Инвариант IFC:** `IntakeBrief` никогда не получает `integrity = 'trusted'` автоматически, не привязывает письмо к рабочему треду без решения оператора ([ADR-0013](ADR-0013-external-ingress-provenance-and-claims.md)) и строго наследует `confidentiality = 'private'` (запрещая передачу приватного резюме в агентские проекции).
 
 ### Контур 2: Event Coalescer + Эфемерный синтез + Chief Coordinator (Per-Turn CLI Resume) + Action Cards

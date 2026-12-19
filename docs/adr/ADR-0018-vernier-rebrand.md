@@ -38,7 +38,7 @@ capabilities: [agent-inbox, context-sources, mail, spec-governance, work-review,
 | Продуктовый бренд | `CTX Next` | **Vernier** |
 | Go-модуль (`go.mod`) | `sdd-harness-next` | `vernier` |
 | Репозиторий и Pages | `sdd-harness-next` | `withvernier/vernier` |
-| CLI-бинарники (`cmd/`) | `cmd/ctx`, `cmd/ctx-desk`, `cmd/ctx-agent`, `cmd/ctx-next` | `cmd/vrn`, `cmd/vrn-desk`, `cmd/vrn-agent`, `cmd/vrn-compare` |
+| CLI-бинарники (`cmd/`) | cmd/ctx, cmd/ctx-desk, cmd/ctx-agent, cmd/ctx-next | `cmd/vrn`, `cmd/vrn-desk`, `cmd/vrn-agent`, `cmd/vrn-compare` |
 | Префикс задач | `CTX-N` | `VRN-N` (включая SQL-миграцию `015_rebrand_vrn_task_keys.sql`) |
 | Каталоги данных | `~/.ctx-next`, `~/.ctx-next-demo` | `~/.vernier`, `~/.vernier-demo` |
 | HTTP-заголовки | `X-CTX-Desk`, `X-CTX-Actor` | `X-VRN-Desk`, `X-VRN-Actor` |
@@ -75,4 +75,4 @@ capabilities: [agent-inbox, context-sources, mail, spec-governance, work-review,
 2. `vrn agent spec validate` и `vrn agent arch check -reflexion -strict`.
 3. `make test-web` и визуальная проверка **Vernier Sliding Desk** в headless Chrome (`1440px`/`1024px`/`390px`, light/dark).
 4. `make pages` (`ignoreDeadLinks: false`), `make pdfs` и `make test-pdfs`.
-5. Отсутствие непреднамеренных остатков `X-CTX-`, `CTX_PORT`, `CTX_DESK_BIN`, `~/.ctx-next`, `cmd/ctx` и `sdd-harness-next` вне исторических ADR/архивов и коннектора внешнего `CTX Hub`.
+5. Отсутствие непреднамеренных остатков `X-CTX-`, `CTX_PORT`, `CTX_DESK_BIN`, `~/.ctx-next`, cmd/ctx и `sdd-harness-next` вне исторических ADR/архивов и коннектора внешнего `CTX Hub`.
