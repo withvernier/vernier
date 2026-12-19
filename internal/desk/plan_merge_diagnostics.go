@@ -11,6 +11,7 @@ import (
 	"unicode"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/mergepolicy"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
@@ -33,7 +34,7 @@ func hasRequiredPlanChecks(row Criteria) bool {
 }
 
 type planMergePolicy struct {
-	checks map[string]mergeCheck
+	checks map[string]mergepolicy.Check
 	err    error
 }
 
@@ -89,7 +90,7 @@ func (policy planMergePolicy) warnings(repoKey string, parts []planMergePart) []
 	return warnings
 }
 
-func registeredMergeCheckNames(checks map[string]mergeCheck) (names []string, hasWildcard bool, acceptVerified bool) {
+func registeredMergeCheckNames(checks map[string]mergepolicy.Check) (names []string, hasWildcard bool, acceptVerified bool) {
 	names = make([]string, 0, len(checks))
 	for name, check := range checks {
 		if name == "*" {
