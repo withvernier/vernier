@@ -201,6 +201,42 @@ func TestExtractXLSXAndTableChunking(t *testing.T) {
 	}
 }
 
+func TestExtractXLSXWithoutWorkbook(t *testing.T) {
+	t.Parallel()
+	// Some exports contain only worksheets. Preserve sparse columns and the last empty cell.
+	const sheet = `<worksheet><sheetData><row>
+		<c r="A1" t="inlineStr"><is><r><t>Тест</t></r><r><t>овый</t></r></is></c>
+		<c r="C1" t="b"><v>1</v></c><c r="D1" t="b"><v>0</v></c><c r="E1"/>
+	</row></sheetData></worksheet>`
+	data := buildZipArchive(t, map[string]string{"xl/worksheets/sheet1.xml": sheet})
+	doc, err := Extract(t.Context(), "data.xlsx", data, ExtractOptions{MaxOfficeEntryBytes: int64(len(sheet))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const want = "# data\n\n## Sheet: Sheet1\n\n| Тестовый |  | TRUE | FALSE |  |\n| --- | --- | --- | --- | --- |\n"
+	if doc.Markdown != want {
+		t.Fatalf("unexpected worksheet Markdown: %q", doc.Markdown)
+	}
+	_, err = Extract(t.Context(), "data.xlsx", data, ExtractOptions{MaxOfficeEntryBytes: int64(len(sheet) - 1)})
+	if !errors.Is(err, ErrOfficeEntryTooLarge) {
+		t.Fatalf("over limit by one byte: got %v, want ErrOfficeEntryTooLarge", err)
+	}
+}
+
+func TestExtractXLSXRejectsBrokenXML(t *testing.T) {
+	t.Parallel()
+	for name, broken := range map[string]string{
+		"xl/worksheets/sheet1.xml": `<worksheet><row><c><v>42</v></row></worksheet>`,
+		"xl/sharedStrings.xml":     `<sst><si><t>unfinished`,
+	} {
+		data := buildZipArchive(t, map[string]string{name: broken})
+		_, err := Extract(t.Context(), "data.xlsx", data, ExtractOptions{})
+		if !errors.Is(err, ErrInvalidOfficeArchive) {
+			t.Errorf("%s: got %v, want ErrInvalidOfficeArchive", name, err)
+		}
+	}
+}
+
 func TestExtractDOCX(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
