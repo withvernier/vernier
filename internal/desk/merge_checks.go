@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/sync/singleflight"
 
+	"vernier/internal/desk/mergediag"
 	"vernier/internal/eval"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
@@ -339,8 +340,9 @@ func (s mergeSuite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.
 func (s mergeSuite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commit, tree string, key integrationProofKey) (gitcheck.IntegrationProof, error) {
 	var empty gitcheck.IntegrationProof
 	report, err := eval.Evaluate(ctx, eval.Request{PolicyCommit: key.policyCommit, RepoDir: repo.Path, Ref: commit, Commands: s.commands, Timeout: eval.DefaultTimeout})
-	if diagErr := diagnoseMergeEvalReport(s, commit, tree, report, err, ctx.Err()); diagErr != nil {
-		return empty, diagErr
+	suite := mergediag.Suite{Commands: s.commands, Scenarios: s.scenarios}
+	if diag := suite.Diagnose(commit, tree, report, err, ctx.Err()); diag != nil {
+		return empty, &mergeCheckError{Diagnostic: *diag}
 	}
 	proof := gitcheck.IntegrationProof{Tree: tree, Checks: s.id, Passed: true}
 	storeIntegrationProof(key, proof)
