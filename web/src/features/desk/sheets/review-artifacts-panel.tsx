@@ -1,4 +1,5 @@
 import * as React from "react";
+import { ScreenshotRemark } from "./screenshot-remark";
 import { createPortal } from "react-dom";
 import {
   AlertTriangle, Check, ChevronDown, ChevronRight, Columns2, Copy,
@@ -335,7 +336,7 @@ export function ScreenshotLightbox({
 }) {
   const isClient = React.useSyncExternalStore(noopSubscribe, () => true, () => false);
   const [mode, setMode] = React.useState<LightboxViewMode>(initialMode ?? (pair ? "compare" : "single"));
-  React.useEffect(() => { setMode(initialMode ?? (pair ? "compare" : "single")); }, [artifact.id, initialMode, pair]);
+  React.useEffect(() => { setMode(initialMode ?? (pair ? "compare" : "single")); }, [artifact.id, initialMode, pair?.before.id, pair?.after.id]);
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
@@ -380,7 +381,9 @@ export function ScreenshotLightbox({
         <div className="min-h-0 flex-1 overflow-auto bg-surface-subtle/35 p-4">
           {pair && mode === "compare" ? <LightboxCompareGrid pair={pair} expectedTreeSha={expectedTreeSha} /> : (
             <div className="flex flex-col items-center gap-2">
-              {isSafeArtifactUrl(activeSingle.content_url) && <img src={activeSingle.content_url} alt={heading} className="max-h-[72vh] w-full rounded-lg bg-black/5 object-contain" />}
+              {isSafeArtifactUrl(activeSingle.content_url) && <ScreenshotRemark
+                key={activeSingle.id} stale={isArtifactStale(activeSingle, expectedTreeSha)}
+                artifact={activeSingle} heading={heading} onClose={onClose} />}
               {activeSingle.caption && <p className="text-center text-[12px] text-muted-foreground">{activeSingle.caption}</p>}
             </div>
           )}

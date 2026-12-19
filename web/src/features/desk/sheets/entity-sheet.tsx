@@ -15,6 +15,7 @@ import { EntityConversation } from "./entity-conversation";
 import { EntityGitImpact } from "./entity-git-impact";
 import { EntityOverview } from "./entity-overview";
 import { EntityProvenanceFooter } from "./entity-provenance-footer";
+import { ScreenshotReview } from "./screenshot-remark";
 import { EntityQuarantine } from "./entity-quarantine";
 import { EntitySheetHeader } from "./entity-sheet-header";
 import { type EntitySheetProps, useEntitySheet } from "./use-entity-sheet";
@@ -231,7 +232,9 @@ export const EntitySheet = React.memo(function EntitySheet(
             childEntities={entity.kind === "group" ? [] : sheet.childEntities}
           />
           {entity.kind !== "group" && (
-            <EntityProvenanceFooter entity={entity} />
+            <ScreenshotReview.Provider value={props}>
+              <EntityProvenanceFooter entity={entity} />
+            </ScreenshotReview.Provider>
           )}
         </div>
 
