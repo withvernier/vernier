@@ -94,7 +94,11 @@ func TestBootstrapFailures(t *testing.T) {
 	if err := os.Symlink(f.dir, filepath.Join(b, "node_modules")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareBootstrap(t.Context(), f.dir, "", "bun", a, b); err == nil {
+	plan, err := resolveBootstrap(t.Context(), f.dir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.prepare(t.Context(), "bun", a, b); err == nil {
 		t.Fatal("accepted occupied destination")
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 0)

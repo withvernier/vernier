@@ -107,3 +107,38 @@ func TestGitRefResolutionOrdinaryFailure(t *testing.T) {
 		t.Fatalf("ordinary Git failure changed: %T %v", err, err)
 	}
 }
+
+// Validate the policy pinned to BASE even if no time is left to execute
+// either command. HEAD must not be able to override the selected profile.
+func TestRegressionBootstrapTimeout(t *testing.T) {
+	f := newGoFixtureRepo(t)
+	f.write(bootstrapPolicy, "worktree: {bootstrap_cmd: none}\n")
+	base, _ := f.commitAll("disable dependency setup")
+	f.write(bootstrapPolicy, "worktree: {bootstrap_cmd: unsupported}\n")
+	invalid, _ := f.commitAll("invalid policy")
+	f.write(bootstrapPolicy, "worktree: {bootstrap_cmd: copy-node-modules}\n")
+	copyBase, _ := f.commitAll("require dependencies")
+	f.write("src/test/ValueTest.java", "class ValueTest {}")
+	head, _ := f.commitAll("add JUnit test")
+	req := RegressionRequest{
+		Runner: "junit", RepoDir: f.dir, BaseRef: base, HeadRef: head,
+		Package: "src/test/ValueTest.java", Test: "ValueTest#value",
+		Command: "exit 1", Timeout: time.Nanosecond,
+	}
+	report, err := EvaluateRegression(t.Context(), req)
+	if err != nil || report.Passed || report.Bootstrap != "none" || report.Verdict != VerdictHeadTimeout ||
+		report.HeadRun.Outcome != OutcomeTimeout || report.BaseRun.Outcome != OutcomeTimeout {
+		t.Fatalf("expected a shared deadline and BASE profile: %+v, %v", report, err)
+	}
+	for ref, want := range map[string]string{invalid: "unsupported worktree.bootstrap_cmd", copyBase: copyModules} {
+		req.BaseRef = ref
+		report, err = EvaluateRegression(t.Context(), req)
+		if err == nil || !strings.Contains(err.Error(), want) || report.EvidenceSHA256 != "" || report.Passed {
+			t.Fatalf("expected bootstrap error for %s without evidence: %+v, %v", want, report, err)
+		}
+		if ref == copyBase && !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("copy ignored shared deadline: %v", err)
+		}
+	}
+	assertNoLingeringWorktrees(t, f.dir)
+}

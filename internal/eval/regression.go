@@ -168,10 +168,15 @@ func EvaluateRegression(ctx context.Context, req RegressionRequest) (RegressionR
 		return RegressionReport{}, err
 	}
 
+	// Resolve the pinned policy before starting the shared setup and execution budget.
+	plan, err := resolveBootstrap(ctx, repoRoot, baseVer.CommitSHA)
+	if err != nil {
+		return RegressionReport{}, err
+	}
 	evalCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	boot, err := prepareBootstrap(evalCtx, repoRoot, baseVer.CommitSHA, req.Runner, headWT, baseWT)
+	boot, err := plan.prepare(evalCtx, req.Runner, headWT, baseWT)
 	if err != nil {
 		return RegressionReport{}, err
 	}

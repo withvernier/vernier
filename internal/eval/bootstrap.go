@@ -97,15 +97,6 @@ func resolveBootstrap(ctx context.Context, repo, commit string) (bootstrapPlan, 
 	return bootstrapPlan{main: main, repo: repo, profile: profile}, nil
 }
 
-// Both regression trees are prepared before running either test.
-func prepareBootstrap(ctx context.Context, repo, commit, runner string, dirs ...string) (bootstrap, error) {
-	plan, err := resolveBootstrap(ctx, repo, commit)
-	if err != nil {
-		return bootstrap{}, err
-	}
-	return plan.prepare(ctx, runner, dirs...)
-}
-
 // Dependency setup and the commands that consume it share one deadline.
 func (plan bootstrapPlan) prepare(ctx context.Context, runner string, dirs ...string) (bootstrap, error) {
 	b := bootstrap{profile: plan.profile, clean: func() {}}
