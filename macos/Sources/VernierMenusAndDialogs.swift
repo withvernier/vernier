@@ -234,7 +234,7 @@ extension VernierAppDelegate {
     @objc func menuOpenKnowledge() { sendNativeCommand("knowledge") }
     @objc func menuOpenGraph() { sendNativeCommand("graph") }
     @objc func menuOpenExpose() { sendNativeCommand("expose") }
-    @objc func menuOpenSearch() { sendNativeCommand("search") }
+    @objc func menuOpenSearch() { toggleSpotlight() }
     @objc func menuNewTask() { sendNativeCommand("new-task") }
 
     @objc func menuToggleLaunchAtLogin() {
