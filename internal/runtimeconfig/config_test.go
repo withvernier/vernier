@@ -1,0 +1,108 @@
+package runtimeconfig
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+func testHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	for _, key := range []string{"VRN_BACKUP_INTERVAL", "VRN_BACKUP_KEEP", "VRN_BACKUP_TIMEOUT", "VRN_MIGRATION_IDLE_TIMEOUT"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	d := filepath.Join(home, ".vernier")
+	if err := os.Mkdir(d, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(d, "runtime.yaml")
+}
+
+func TestRuntimeConfigPrecedence(t *testing.T) {
+	path := testHome(t)
+	c, err := Load()
+	if err != nil || c.Backup.Keep != 5 || c.Backup.Interval != 6*time.Hour || c.Startup.MigrationIdleTimeout != 15*time.Minute || c.Integrations.JiraTimeout != 5*time.Second {
+		t.Fatal(c, err)
+	}
+	if err := os.WriteFile(path, []byte(`backup:
+  keep: 7
+  interval: 3h
+projects:
+  project-1:
+    backup:
+      keep: 12
+startup: {migration_idle_timeout: 45m}
+integrations:
+  tree_max_bytes: 4096
+  pr_hosts:
+    code.example.internal:8443:
+      provider: github
+      api_base: https://code.example.internal:8443/api/v3
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	c, err = LoadForProject("project-1")
+	if err != nil || c.Backup.Keep != 12 || c.Backup.Interval != 3*time.Hour || c.Backup.Timeout != 2*time.Minute || c.Sources["backup.keep"] != "projects.project-1" || c.Startup.MigrationIdleTimeout != 45*time.Minute || c.Integrations.TreeMaxBytes != 4096 || len(c.Integrations.PRHosts) != 1 {
+		t.Fatal(c, err)
+	}
+	c, err = LoadForProject("other")
+	if err != nil || c.Backup.Keep != 7 || c.Sources["backup.keep"] != "runtime.yaml" {
+		t.Fatal(c, err)
+	}
+	t.Setenv("VRN_BACKUP_KEEP", "16")
+	t.Setenv("VRN_MIGRATION_IDLE_TIMEOUT", "20m")
+	c, err = LoadForProject("project-1")
+	if err != nil || c.Backup.Keep != 16 || c.Sources["backup.keep"] != "VRN_BACKUP_KEEP" || c.Startup.MigrationIdleTimeout != 20*time.Minute {
+		t.Fatal(c, err)
+	}
+	t.Setenv("VRN_BACKUP_KEEP", "0")
+	if _, err = Load(); err == nil {
+		t.Fatal("zero retention")
+	}
+}
+
+func TestRuntimeConfigValidation(t *testing.T) {
+	testHome(t)
+	for _, raw := range []string{"backup: {kepp: 3}", "backup: {keep: 1, keep: 2}", "backup: {keep: null}", "backup: {keep: -1}", "backup: {timeout: 7}", "backup: {timeout: 0s}", "backup: {interval: 1s}", "backup: {directory: ../foo}", "startup: {migration_idle_timeout: 30h}", "backup: {}\n---\nbackup: {}", "integrations: {jira_timeout: -1s}", "integrations: {tree_max_bytes: 999999999}", "projects: {other: {backup: {keep: 0}}}", "projects: {other: {integrations: {}}}", "backup: &a {keep: 2}\nstartup: *a", "unknown: hello"} {
+		if _, err := parse([]byte(raw), ""); err == nil {
+			t.Errorf("accepted %q", raw)
+		}
+	}
+	for _, host := range []string{"a:0", "a:", "a:443", "a:65536", "a:0044", "User@a", "a/b", "a?bad", "a#x"} {
+		if _, err := parse([]byte("integrations:\n  pr_hosts:\n    '"+host+"': {provider: github}"), ""); err == nil {
+			t.Error(host)
+		}
+	}
+}
+
+func TestRuntimeConfigRejectsUnsafePath(t *testing.T) {
+	path := testHome(t)
+	if err := os.WriteFile(path, []byte("backup: {keep: 2}"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "0600") {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".saved"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".saved", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(); err == nil {
+		t.Fatal("symlink")
+	}
+}

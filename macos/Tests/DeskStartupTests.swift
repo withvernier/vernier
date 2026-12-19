@@ -24,6 +24,12 @@ struct DeskStartupTests {
         var stalled = readiness
         precondition(stalled.hasTimedOut(at: now.advanced(by: .seconds(21))), "a stalled dump expires")
 
+        let idle = directory.appendingPathComponent("migration-idle-ms")
+        try "31000".write(to: idle, atomically: true, encoding: .utf8)
+        var configured = DeskStartupReadiness(directory: directory, now: now)
+        precondition(!configured.hasTimedOut(at: now))
+        precondition(!configured.hasTimedOut(at: now.advanced(by: .seconds(30))))
+        precondition(configured.hasTimedOut(at: now.advanced(by: .seconds(31))))
         let complete = directory.appendingPathComponent("complete")
         try fm.createDirectory(at: complete, withIntermediateDirectories: false)
         precondition(!readiness.hasTimedOut(at: now.advanced(by: .seconds(20))), "HTTP can start after migration")

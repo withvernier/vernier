@@ -18,7 +18,9 @@ import (
 	"syscall"
 	"time"
 
+	"gopkg.in/yaml.v3"
 	"vernier/internal/desk"
+	"vernier/internal/runtimeconfig"
 )
 
 var (
@@ -72,7 +74,46 @@ const backupUsage = `vrn-desk backup COMMAND
   backup restore -backup DIR [-data DIR] [--dry-run]
   backup prune   [-dir DIR] [--keep N]`
 
+func printRuntimeConfig(out io.Writer, args []string) error {
+	flags := flag.NewFlagSet("config", flag.ContinueOnError)
+	data := flags.String("data", "", "Дополнительно проверить копии в каталоге данных")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() > 1 {
+		return errors.New("vrn-desk config [-data DIR] [project-key]")
+	}
+	project := flags.Arg(0)
+	cfg, err := runtimeconfig.LoadForProject(project)
+	if err != nil {
+		return err
+	}
+	var status *desk.BackupStatus
+	if *data != "" {
+		report, err := desk.InspectBackups(context.Background(), *data, cfg.Backup)
+		if err != nil {
+			return err
+		}
+		status = &report
+	}
+	enc := yaml.NewEncoder(out)
+	defer enc.Close()
+	enc.SetIndent(2)
+	return enc.Encode(struct {
+		Config     runtimeconfig.Config `yaml:"settings"`
+		Sources    map[string]string    `yaml:"overrides"`
+		AutoBackup bool                 `yaml:"auto_backup"`
+		Status     *desk.BackupStatus   `yaml:"backup_status,omitempty"`
+	}{cfg, cfg.Sources, desk.AutoBackupEnabled(), status})
+}
+
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "config" {
+		if err := printRuntimeConfig(os.Stdout, os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if len(os.Args) > 1 && os.Args[1] == "backup" {

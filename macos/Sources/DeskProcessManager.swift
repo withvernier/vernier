@@ -47,6 +47,7 @@ final class DeskProcessManager {
     static var defaultPort: Int {
         DeskProcessHelpers.resolvePort(
             envPort: ProcessInfo.processInfo.environment["VRN_DESK_PORT"],
+            sharedPort: ProcessInfo.processInfo.environment["VRN_PORT"],
             savedPort: UserDefaults.standard.integer(forKey: kDeskPortKey)
         )
     }

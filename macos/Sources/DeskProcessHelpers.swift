@@ -98,9 +98,11 @@ enum DeskProcessHelpers {
         return DeskLaunchMode(rawValue: raw) ?? .managed
     }
 
-    static func resolvePort(envPort: String?, savedPort: Int, defaultPort: Int = defaultPort) -> Int {
-        if let env = envPort, let parsed = Int(env), validPortRange.contains(parsed) {
-            return parsed
+    static func resolvePort(envPort: String?, sharedPort: String? = nil, savedPort: Int, defaultPort: Int = defaultPort) -> Int {
+        for raw in [envPort, sharedPort].compactMap({ $0 }) {
+            if let parsed = Int(raw), validPortRange.contains(parsed) {
+                return parsed
+            }
         }
         return validPortRange.contains(savedPort) ? savedPort : defaultPort
     }

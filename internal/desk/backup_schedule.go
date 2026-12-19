@@ -10,17 +10,20 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"vernier/internal/runtimeconfig"
 )
 
 const (
-	defaultAutoBackupInterval     = 6 * time.Hour
-	defaultAutoBackupKeep         = 5
-	defaultAutoBackupTimeout      = 2 * time.Minute
+	defaultAutoBackupInterval     = runtimeconfig.BackupInterval
+	defaultAutoBackupKeep         = runtimeconfig.BackupKeep
+	defaultAutoBackupTimeout      = runtimeconfig.BackupTimeout
 	defaultAutoBackupInitialDelay = 60 * time.Second
 )
 
 // BackupScheduleConfig configures the periodic local PG17 backup scheduler.
 type BackupScheduleConfig struct {
+	CheckTarget  func() error
 	DataDir      string
 	BackupsDir   string
 	Interval     time.Duration
@@ -141,8 +144,18 @@ func (s *backupScheduler) initialWaitDuration() time.Duration {
 	return s.cfg.Interval - age
 }
 
+func (s *backupScheduler) targetReady() bool {
+	if s.cfg.CheckTarget != nil {
+		if err := s.cfg.CheckTarget(); err != nil {
+			log.Printf("auto-backup: %v", err)
+			return false
+		}
+	}
+	return true
+}
+
 func (s *backupScheduler) runOnce() {
-	if s.ctx.Err() != nil {
+	if s.ctx.Err() != nil || !s.targetReady() {
 		return
 	}
 	runCtx, cancel := context.WithTimeout(s.ctx, s.cfg.RunTimeout)
@@ -159,6 +172,9 @@ func (s *backupScheduler) runOnce() {
 		return
 	}
 
+	if !s.targetReady() {
+		return
+	}
 	pruneRes, pruneErr := s.cfg.PruneFunc(runCtx, s.cfg.BackupsDir, s.cfg.Keep)
 	if pruneErr != nil {
 		if !errors.Is(pruneErr, context.Canceled) && s.ctx.Err() == nil {
@@ -211,18 +227,11 @@ func latestBackupTimestamp(backupsDir string) (time.Time, bool) {
 	return latest, found
 }
 
-func (a *App) startBackupScheduler(root string) {
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_AUTO_BACKUP")), "0") ||
-		strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_AUTO_BACKUP")), "false") {
+func (a *App) startBackupScheduler(root string, settings runtimeconfig.Backup) {
+	if !AutoBackupEnabled() {
 		return
 	}
-	a.backupSched = newBackupScheduler(BackupScheduleConfig{
-		DataDir:      root,
-		BackupsDir:   filepath.Join(root, "backups"),
-		Interval:     defaultAutoBackupInterval,
-		Keep:         defaultAutoBackupKeep,
-		InitialDelay: defaultAutoBackupInitialDelay,
-	})
+	a.backupSched = newBackupScheduler(scheduleForRoot(root, settings))
 	a.backupSched.Start()
 }
 
