@@ -3,6 +3,7 @@ package langast
 import (
 	"os"
 	"testing"
+	"testing/fstest"
 )
 
 func TestTSWorkspaceResolution(t *testing.T) {
@@ -47,4 +48,21 @@ func TestTSWorkspaceResolution(t *testing.T) {
 		t.Fatal(err)
 	}
 	findImpactEvidence(t, impact.ReadContext, from, "ts_import_binding")
+}
+
+func TestTSLocalPathsWithArrayExtends(t *testing.T) {
+	files := fstest.MapFS{
+		"tsconfig.json": {Data: []byte("\uFEFF" + `{
+			"extends": ["./base", "./shared"],
+			// Local paths remain usable even when the parents cannot be resolved.
+			"compilerOptions": {
+				"baseUrl": "src",
+				"paths": {"@/*": ["unused/*", "lib/*",],},
+			},
+		}`)},
+		"src/lib/client.ts": {},
+	}
+	if got := NewTSResolver(files).Resolve("src/main.ts", "@/client"); got.File != "src/lib/client.ts" {
+		t.Fatalf("local alias lost: %+v", got)
+	}
 }

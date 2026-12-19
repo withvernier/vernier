@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 func TestPlanPreflightExtReverseWebTests(t *testing.T) {
@@ -246,5 +247,23 @@ func Keep() { vikingutil.Util() }
 	}, PlanPreflightOptions{}))
 	if len(wCovered) != 0 {
 		t.Fatalf("expected 0 warnings when Go package dependents are covered, got %v\n%s", wCovered, coveredMsg)
+	}
+}
+
+func TestGoModulePathPreflightAndReflexion(t *testing.T) {
+	for raw, want := range map[string]string{
+		"\uFEFFmodule\t\"example.test/project\" // note\r\n": "example.test/project",
+		"// module ignored\nmodule example.test/real\n":      "example.test/real",
+		"module \"unterminated\n":                            "",
+		"require example.test/dep v1.2.3\n":                  "",
+	} {
+		ctx := &depAnalysisCtx{fileBytes: map[string][]byte{"go.mod": []byte(raw)}}
+		if got := readGoModulePath(ctx); got != want {
+			t.Errorf("preflight %q: got %q, want %q", raw, got, want)
+		}
+		got, err := readGoModuleFS(fstest.MapFS{"go.mod": {Data: []byte(raw)}})
+		if err != nil || got != want {
+			t.Errorf("reflexion %q: got %q, %v, want %q", raw, got, err, want)
+		}
 	}
 }

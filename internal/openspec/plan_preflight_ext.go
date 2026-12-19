@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"vernier/internal/langast"
 )
 
 const (
@@ -447,22 +449,7 @@ func analyzeGoPackageDirDeps(ctx *depAnalysisCtx, clean string) []depReason {
 }
 
 func readGoModulePath(ctx *depAnalysisCtx) string {
-	raw := ctx.readFileCapped("go.mod", maxDepFileReadBytes)
-	if len(raw) == 0 {
-		return ""
-	}
-	for _, line := range strings.Split(string(raw), "\n") {
-		trimmed := strings.TrimSpace(line)
-		rest, ok := strings.CutPrefix(trimmed, "module ")
-		if !ok {
-			continue
-		}
-		if idx := strings.Index(rest, "//"); idx >= 0 {
-			rest = rest[:idx]
-		}
-		return strings.Trim(strings.TrimSpace(rest), `"'`)
-	}
-	return ""
+	return langast.GoModulePath(ctx.readFileCapped("go.mod", maxDepFileReadBytes))
 }
 
 func isMakefilePath(rel string) bool {

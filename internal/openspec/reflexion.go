@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"vernier/internal/langast"
@@ -503,16 +502,7 @@ func readGoModuleFS(fsys fs.FS) (string, error) {
 	}
 	sc := bufio.NewScanner(f)
 	for sc.Scan() {
-		line := sc.Text()
-		if idx := strings.Index(line, "//"); idx >= 0 {
-			line = line[:idx]
-		}
-		fields := strings.Fields(line)
-		if len(fields) >= 2 && fields[0] == "module" {
-			mod := fields[1]
-			if unquoted, uerr := strconv.Unquote(mod); uerr == nil {
-				mod = unquoted
-			}
+		if mod := langast.GoModulePath(sc.Bytes()); mod != "" {
 			return strings.TrimSuffix(mod, "/"), nil
 		}
 	}
