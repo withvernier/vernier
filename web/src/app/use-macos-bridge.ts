@@ -4,6 +4,7 @@ import { z } from "zod";
 import { requestOpenCoordinatorSheet } from "@/features/coordinator/types";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
+import { LEVEL_COLOR } from "@/lib/color-coding";
 import {
   applyExternalLocale,
   getLocale,
@@ -230,7 +231,7 @@ export function createMacosNotificationTracker(): MacosNotificationTracker {
           id: key,
           title: t("common.waitingDecision", {
             code: entity.code,
-            level: entity.level,
+            level: LEVEL_COLOR[entity.level]?.gateCode ?? entity.level,
           }),
           body: cleanTitle,
           code: entity.code,

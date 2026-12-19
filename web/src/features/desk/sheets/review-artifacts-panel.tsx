@@ -71,9 +71,20 @@ export function isArtifactStale(artifact: Pick<ReviewArtifact, "tree_sha">, expe
 }
 
 function resolveExpectedTreeSha(
-  artifact: Pick<ReviewArtifact, "request_id">, expectedTreeSha?: string | null, expectedTreeShaByRequest?: Readonly<Record<number, string>>,
+  artifact: Pick<ReviewArtifact, "request_id" | "part_key">,
+  expectedTreeSha?: string | null,
+  expectedTreeShaByRequest?: Readonly<Record<number, string>>,
+  expectedTreeShaByPart?: Readonly<Record<string, string>>,
 ): string | undefined {
-  if (typeof artifact.request_id === "number" && expectedTreeShaByRequest?.[artifact.request_id]) return expectedTreeShaByRequest[artifact.request_id];
+  if (typeof artifact.request_id === "number" && expectedTreeShaByRequest?.[artifact.request_id]) {
+    return expectedTreeShaByRequest[artifact.request_id];
+  }
+  const partKey = (artifact.part_key ?? "").trim().toUpperCase();
+  if (partKey && expectedTreeShaByPart?.[partKey]) return expectedTreeShaByPart[partKey];
+  const partKeys = expectedTreeShaByPart ? Object.keys(expectedTreeShaByPart) : [];
+  if (partKeys.length > 1 || (partKeys.length === 1 && partKey && partKeys[0] !== partKey)) {
+    return undefined;
+  }
   return (expectedTreeSha ?? "").trim() || undefined;
 }
 
@@ -100,7 +111,8 @@ const logPriorityRank = (verdict: ArtifactCaptionVerdict, stale: boolean): numbe
   (verdict === "fail" ? 0 : verdict === "pass" ? 1 : 2) + (stale ? 3 : 0);
 
 export function partitionAndOrderLogArtifacts(
-  logs: readonly ReviewArtifact[], expectedTreeSha?: string | null, expectedTreeShaByRequest?: Readonly<Record<number, string>>,
+  logs: readonly ReviewArtifact[], expectedTreeSha?: string | null,
+  expectedTreeShaByRequest?: Readonly<Record<number, string>>, expectedTreeShaByPart?: Readonly<Record<string, string>>,
 ): PartitionedLogArtifacts {
   const verdicts = new Map<number, ArtifactCaptionVerdict>();
   const latestAnyPass = new Map<string, ReviewArtifact>();
@@ -130,7 +142,7 @@ export function partitionAndOrderLogArtifacts(
   const isStale = (item: ReviewArtifact) => {
     let val = staleById.get(item.id);
     if (val === undefined) {
-      val = isArtifactStale(item, resolveExpectedTreeSha(item, expectedTreeSha, expectedTreeShaByRequest));
+      val = isArtifactStale(item, resolveExpectedTreeSha(item, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart));
       staleById.set(item.id, val);
     }
     return val;
@@ -217,14 +229,15 @@ export function createArtifactTextLoader(fetcher: (url: string) => Promise<strin
 }
 
 function buildPanelSummary(
-  artifacts: readonly ReviewArtifact[], expectedTreeSha?: string | null, expectedTreeShaByRequest?: Readonly<Record<number, string>>,
+  artifacts: readonly ReviewArtifact[], expectedTreeSha?: string | null,
+  expectedTreeShaByRequest?: Readonly<Record<number, string>>, expectedTreeShaByPart?: Readonly<Record<string, string>>,
 ): { headerMeta: string; staleCount: number } {
   let harnessCount = 0;
   let staleCount = 0;
   const trees: string[] = [];
   for (const a of artifacts) {
     if (a.provenance === "harness_captured") harnessCount += 1;
-    if (isArtifactStale(a, resolveExpectedTreeSha(a, expectedTreeSha, expectedTreeShaByRequest))) staleCount += 1;
+    if (isArtifactStale(a, resolveExpectedTreeSha(a, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart))) staleCount += 1;
     const shortTree = a.tree_sha.trim().slice(0, 8);
     if (shortTree && !trees.includes(shortTree)) trees.push(shortTree);
   }
@@ -491,13 +504,14 @@ function SupersededAttemptsGroup({ items, renderItem, defaultOpen = false }: {
 export interface ReviewArtifactsPanelProps {
   requestId?: number | null; requestIds?: readonly number[];
   expectedTreeSha?: string | null; expectedTreeShaByRequest?: Readonly<Record<number, string>>;
+  expectedTreeShaByPart?: Readonly<Record<string, string>>;
   initialArtifacts?: ReviewArtifact[]; preloadedContent?: Record<number, string>;
   defaultExpandedLogIds?: number[]; defaultSupersededExpanded?: boolean;
   defaultLightboxArtifactId?: number | null; defaultLightboxMode?: LightboxViewMode; className?: string;
 }
 
 export const ReviewArtifactsPanel = React.memo(function ReviewArtifactsPanel({
-  requestId, requestIds, expectedTreeSha, expectedTreeShaByRequest, initialArtifacts,
+  requestId, requestIds, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart, initialArtifacts,
   preloadedContent, defaultExpandedLogIds, defaultSupersededExpanded = false,
   defaultLightboxArtifactId = null, defaultLightboxMode, className,
 }: ReviewArtifactsPanelProps) {
@@ -520,17 +534,17 @@ export const ReviewArtifactsPanel = React.memo(function ReviewArtifactsPanel({
     return () => { cancelled = true; };
   }, [initialArtifacts, requestIdsKey]);
 
-  const expectedFor = (a: ReviewArtifact) => resolveExpectedTreeSha(a, expectedTreeSha, expectedTreeShaByRequest);
+  const expectedFor = (a: ReviewArtifact) => resolveExpectedTreeSha(a, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart);
   const screenshots = React.useMemo(() => artifacts.filter((a) => a.kind === "screenshot").sort((a, b) => {
     const diff = Number(isArtifactStale(a, expectedFor(a))) - Number(isArtifactStale(b, expectedFor(b)));
     return diff !== 0 ? diff : a.id - b.id;
-  }), [artifacts, expectedTreeSha, expectedTreeShaByRequest]);
+  }), [artifacts, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart]);
   const logGroups = React.useMemo(
-    () => partitionAndOrderLogArtifacts(artifacts.filter((a) => a.kind !== "screenshot"), expectedTreeSha, expectedTreeShaByRequest),
-    [artifacts, expectedTreeSha, expectedTreeShaByRequest],
+    () => partitionAndOrderLogArtifacts(artifacts.filter((a) => a.kind !== "screenshot"), expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart),
+    [artifacts, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart],
   );
   const expandedSet = React.useMemo(() => new Set(defaultExpandedLogIds ?? []), [defaultExpandedLogIds]);
-  const summary = React.useMemo(() => buildPanelSummary(artifacts, expectedTreeSha, expectedTreeShaByRequest), [artifacts, expectedTreeSha, expectedTreeShaByRequest, tr]);
+  const summary = React.useMemo(() => buildPanelSummary(artifacts, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart), [artifacts, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart, tr]);
   if (artifacts.length === 0) return null;
 
   const lightboxArtifact = lightboxId != null ? screenshots.find((s) => s.id === lightboxId) ?? null : null;

@@ -283,10 +283,10 @@ describe("browser-notifications: bootstrap, dispatch, deduplication and onclick"
 
     expect(dispatchRes.dispatched).toHaveLength(4);
     expect(fake.created).toHaveLength(4);
-    expect(fake.created[0].title).toContain("L1 · VRN-324");
-    expect(fake.created[1].title).toContain("L2 · VRN-324 (R1)");
-    expect(fake.created[2].title).toContain("L3 · VRN-325");
-    expect(fake.created[3].title).toContain("L4 · VRN-326");
+    expect(fake.created[0].title).toContain("A1 · VRN-324");
+    expect(fake.created[1].title).toContain("A2 · VRN-324 (R1)");
+    expect(fake.created[2].title).toContain("A3 · VRN-325");
+    expect(fake.created[3].title).toContain("A4 · VRN-326");
     expect(fake.created[1].options?.body).toBe("Готово к приёмке R1");
     expect(fake.created[1].options?.tag).toBe("vrn-desk:live:vernier:live-req-540:req:540");
 

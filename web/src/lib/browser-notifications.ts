@@ -315,7 +315,7 @@ export function formatBrowserNotification(
 ): FormattedBrowserNotification {
   const levelMeta = LEVEL_COLOR[candidate.level];
   const partSuffix = candidate.part ? ` (${candidate.part})` : "";
-  const headingPrefix = `${candidate.level} · ${candidate.code}${partSuffix}`;
+  const headingPrefix = `${levelMeta?.gateCode ?? candidate.level} · ${candidate.code}${partSuffix}`;
   const cleanTitle = normalizeWhitespace(candidate.title);
   const baseTitle = cleanTitle
     ? `${headingPrefix} — ${cleanTitle}`

@@ -143,14 +143,14 @@ describe("notification window and branch context", () => {
     expect(sent).toHaveLength(2);
     expect(sent[0]).toEqual({
       id: macosNotificationKey(featureEntity),
-      title: "VRN-527 · L2 ждёт решения",
+      title: "VRN-527 · A2 ждёт решения",
       body: "Показывать контекст окна",
       code: "VRN-527",
       branch: "feat/checkout-flow",
     });
     expect(sent[1]).toEqual({
       id: macosNotificationKey(emptyBranchEntity),
-      title: "VRN-528 · L1 ждёт решения",
+      title: "VRN-528 · A1 ждёт решения",
       body: "Задача без ветки",
       code: "VRN-528",
     });
@@ -172,16 +172,16 @@ describe("notification window and branch context", () => {
       "live:acme-shop",
       "acme-shop",
     );
-    expect(withProject.title).toBe("acme-shop · L2 · VRN-527 (R2) — Контекст уведомлений");
+    expect(withProject.title).toBe("acme-shop · A2 · VRN-527 (R2) — Контекст уведомлений");
     expect(withProject.body).toBe("Готово к проверке");
     expect(withProject.tag).toBe("vrn-desk:live:acme-shop:live-req-527");
 
     const withoutProject = formatBrowserNotification(candidate, "live:acme-shop");
-    expect(withoutProject.title).toBe("L2 · VRN-527 (R2) — Контекст уведомлений");
+    expect(withoutProject.title).toBe("A2 · VRN-527 (R2) — Контекст уведомлений");
     expect(withoutProject.tag).toBe("vrn-desk:live:acme-shop:live-req-527");
 
     const blankProject = formatBrowserNotification(candidate, "default", "   ");
-    expect(blankProject.title).toBe("L2 · VRN-527 (R2) — Контекст уведомлений");
+    expect(blankProject.title).toBe("A2 · VRN-527 (R2) — Контекст уведомлений");
   });
 
   it("passes projectLabel through createBrowserNotificationTracker.sync into Notification title", () => {
@@ -216,7 +216,7 @@ describe("notification window and branch context", () => {
 
     expect(res.dispatched).toHaveLength(1);
     expect(fake.created).toHaveLength(1);
-    expect(fake.created[0].title).toBe("acme-shop · L3 · VRN-601 — Проверить релиз");
+    expect(fake.created[0].title).toBe("acme-shop · A3 · VRN-601 — Проверить релиз");
     expect(fake.created[0].options?.body).toBe("Требуется подтверждение оператора");
   });
 
@@ -249,7 +249,7 @@ describe("notification window and branch context", () => {
     });
 
     expect(res.dispatched).toHaveLength(1);
-    expect(fake.created[0].title).toBe("acme-shop · L2 · VRN-602 — Проверить уведомление");
+    expect(fake.created[0].title).toBe("acme-shop · A2 · VRN-602 — Проверить уведомление");
   });
 
   it("extracts projectLabel from 3-part scopeKey live:<project>:<branch> without gluing branch", () => {
@@ -288,7 +288,7 @@ describe("notification window and branch context", () => {
 
     expect(res.dispatched).toHaveLength(1);
     expect(fake.created[0].title).toBe(
-      "acme-shop · L2 · VRN-603 — Проверить 3-частный scope",
+      "acme-shop · A2 · VRN-603 — Проверить 3-частный scope",
     );
 
     const formattedWithBranch = formatBrowserNotification(
@@ -298,7 +298,7 @@ describe("notification window and branch context", () => {
       "feat/checkout-flow",
     );
     expect(formattedWithBranch.title).toBe(
-      "acme-shop · feat/checkout-flow · L2 · VRN-603 — Проверить 3-частный scope",
+      "acme-shop · feat/checkout-flow · A2 · VRN-603 — Проверить 3-частный scope",
     );
   });
 

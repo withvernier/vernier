@@ -62,6 +62,11 @@ function isPlanKey(key?: string | null): boolean {
   return (key ?? "").trim().toLowerCase() === "plan";
 }
 
+function normalizePartKey(key?: string | null): string | undefined {
+  const trimmed = (key ?? "").trim().toUpperCase();
+  return trimmed && trimmed !== "PLAN" ? trimmed : undefined;
+}
+
 function isResultHistoryEntry(entry: Review): boolean {
   if (!positiveId(entry.id) || isPlanKey(entry.key)) return false;
   return Boolean(
@@ -81,6 +86,7 @@ export interface TaskReviewContexts {
   requestIds: number[];
   expectedTreeSha?: string;
   expectedTreeShaByRequest: Record<number, string>;
+  expectedTreeShaByPart: Record<string, string>;
 }
 
 function collectHistoryResultRequestIds(entity: StreamEntity): number[] {
@@ -126,6 +132,84 @@ function collectHistoryResultRequestIds(entity: StreamEntity): number[] {
   return ids;
 }
 
+function resolvePartKeyForRequest(
+  entity: StreamEntity,
+  historyById: ReadonlyMap<number, Review>,
+  requestId?: number,
+  explicitKey?: string | null,
+): string | undefined {
+  const direct = normalizePartKey(explicitKey);
+  if (direct) return direct;
+  if (requestId) {
+    const partMatch = entity.parts.find((p) => positiveId(p.requestId) === requestId);
+    const fromPart = normalizePartKey(partMatch?.key);
+    if (fromPart) return fromPart;
+    const fromHistory = normalizePartKey(historyById.get(requestId)?.key);
+    if (fromHistory) return fromHistory;
+  }
+  return normalizePartKey(entity.part);
+}
+
+function collectExpectedTreeShaByPart(
+  entity: StreamEntity,
+  historyById: ReadonlyMap<number, Review>,
+  expectedTreeShaByRequest: Readonly<Record<number, string>>,
+  reviewItemId?: number,
+  reviewItemSha?: string,
+  liveId?: number,
+  liveSha?: string,
+): Record<string, string> {
+  const byPart: Record<string, string> = {};
+  const orderedHistory = [...entity.history]
+    .filter((h) => positiveId(h.id) && !isPlanKey(h.key))
+    .sort((a, b) => a.id - b.id);
+  for (const h of orderedHistory) {
+    const partKey = normalizePartKey(h.key);
+    const sha = extractExpectedTreeSha(h.evidence);
+    if (partKey && sha) byPart[partKey] = sha;
+  }
+  for (const h of orderedHistory) {
+    if (REJECTED_DECISIONS.has((h.decision ?? "").trim().toLowerCase())) continue;
+    const partKey = normalizePartKey(h.key);
+    const sha = extractExpectedTreeSha(h.evidence);
+    if (partKey && sha) byPart[partKey] = sha;
+  }
+  for (const part of entity.parts) {
+    const partKey = normalizePartKey(part.key);
+    if (!partKey) continue;
+    const partExtra = part as { evidence?: readonly EvidenceWithTreeSha[]; tree_sha?: string; treeSha?: string };
+    const partReqId = positiveId(part.requestId);
+    const partHist = partReqId ? historyById.get(partReqId) : undefined;
+    const isRejectedPartReq = Boolean(partHist && REJECTED_DECISIONS.has((partHist.decision ?? "").trim().toLowerCase()));
+    const partSha =
+      extractExpectedTreeSha(partExtra.evidence) ??
+      ((partExtra.tree_sha || partExtra.treeSha || "").trim() || undefined) ??
+      (partReqId && !isRejectedPartReq ? expectedTreeShaByRequest[partReqId] : undefined);
+    if (partSha) byPart[partKey] = partSha;
+  }
+  if (reviewItemSha) {
+    const reviewExtra = entity.reviewItem as { part?: string; partKey?: string } | undefined;
+    const partKey = resolvePartKeyForRequest(
+      entity,
+      historyById,
+      reviewItemId,
+      reviewExtra?.part ?? reviewExtra?.partKey,
+    );
+    if (partKey) byPart[partKey] = reviewItemSha;
+  }
+  if (liveSha) {
+    const liveExtra = entity.liveRef as { part?: string; partKey?: string } | undefined;
+    const partKey = resolvePartKeyForRequest(
+      entity,
+      historyById,
+      liveId,
+      liveExtra?.partKey ?? liveExtra?.part,
+    );
+    if (partKey) byPart[partKey] = liveSha;
+  }
+  return byPart;
+}
+
 export function resolveTaskReviewContexts(entity: StreamEntity): TaskReviewContexts {
   const historyById = new Map<number, Review>();
   const expectedTreeShaByRequest: Record<number, string> = {};
@@ -142,6 +226,15 @@ export function resolveTaskReviewContexts(entity: StreamEntity): TaskReviewConte
   const liveId = positiveId(entity.liveRef?.requestId);
   const liveSha = extractExpectedTreeSha(entity.liveRef?.evidence);
   if (liveId && liveSha) expectedTreeShaByRequest[liveId] = liveSha;
+  const expectedTreeShaByPart = collectExpectedTreeShaByPart(
+    entity,
+    historyById,
+    expectedTreeShaByRequest,
+    reviewItemId,
+    reviewItemSha,
+    liveId,
+    liveSha,
+  );
 
   const isPlanOnlyRequest = (id: number): boolean => {
     const entry = historyById.get(id);
@@ -170,7 +263,7 @@ export function resolveTaskReviewContexts(entity: StreamEntity): TaskReviewConte
   const primaryId = requestIds[0];
   const expectedTreeSha =
     liveSha ?? (primaryId ? expectedTreeShaByRequest[primaryId] : undefined) ?? reviewItemSha;
-  return { requestIds, expectedTreeSha, expectedTreeShaByRequest };
+  return { requestIds, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart };
 }
 
 export function resolveActiveReviewContext(entity: StreamEntity): {
@@ -302,6 +395,7 @@ export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter
     requestIds: reviewCtx.requestIds,
     expectedTreeSha: reviewCtx.expectedTreeSha,
     expectedTreeShaByRequest: reviewCtx.expectedTreeShaByRequest,
+    expectedTreeShaByPart: reviewCtx.expectedTreeShaByPart,
     initialArtifacts,
   };
 
