@@ -24,15 +24,50 @@ export interface DeskEventSourceLike {
 export interface DeskSSEInvalidationCallbacks {
   invalidateState: () => void;
   invalidateKnowledge: () => void;
+  invalidateClaims?: () => void;
   onConnectionChange?: (connected: boolean) => void;
 }
 
 const KNOWLEDGE_SSE_EVENT_KINDS = new Set(["git", "catalog", "knowledge", "merge"]);
+const CLAIMS_SSE_EVENT_KINDS = new Set([
+  "claim",
+  "claims",
+  "review",
+  "merge",
+  "git",
+  "knowledge",
+  "catalog",
+  "decision",
+  "spec",
+  "plan",
+  "state",
+  "refresh",
+]);
+const NON_CLAIMS_SSE_EVENT_KINDS = new Set([
+  "chat",
+  "run",
+  "runs",
+  "progress",
+  "mail",
+  "dispatch",
+  "dispatches",
+  "connected",
+  "ping",
+  "heartbeat",
+]);
 const IGNORED_SSE_EVENT_KINDS = new Set(["connected", "ping", "heartbeat"]);
 
 export function shouldInvalidateKnowledgeForSSEKind(kind: string | undefined): boolean {
   if (!kind) return false;
   return KNOWLEDGE_SSE_EVENT_KINDS.has(kind.trim().toLowerCase());
+}
+
+export function shouldInvalidateClaimsForSSEKind(kind: string | undefined): boolean {
+  const normalized = kind?.trim().toLowerCase() ?? "";
+  if (!normalized) return true;
+  if (NON_CLAIMS_SSE_EVENT_KINDS.has(normalized)) return false;
+  if (CLAIMS_SSE_EVENT_KINDS.has(normalized)) return true;
+  return true;
 }
 
 export const SSE_FALLBACK_POLL_MS = 5_000;
@@ -49,6 +84,7 @@ export function attachDeskSSE(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pendingState = false;
   let pendingKnowledge = false;
+  let pendingClaims = false;
   let hasOpened = false;
   let needsResync = false;
 
@@ -56,10 +92,13 @@ export function attachDeskSSE(
     timer = null;
     const doState = pendingState;
     const doKnowledge = pendingKnowledge;
+    const doClaims = pendingClaims;
     pendingState = false;
     pendingKnowledge = false;
+    pendingClaims = false;
     if (doState) callbacks.invalidateState();
     if (doKnowledge) callbacks.invalidateKnowledge();
+    if (doClaims) callbacks.invalidateClaims?.();
   };
 
   const handleEvent = (ev: Event) => {
@@ -73,6 +112,9 @@ export function attachDeskSSE(
     pendingState = true;
     if (shouldInvalidateKnowledgeForSSEKind(kind)) {
       pendingKnowledge = true;
+    }
+    if (shouldInvalidateClaimsForSSEKind(kind)) {
+      pendingClaims = true;
     }
 
     if (timer !== null) {
@@ -89,6 +131,7 @@ export function attachDeskSSE(
     if (isReconnect) {
       callbacks.invalidateState();
       callbacks.invalidateKnowledge();
+      callbacks.invalidateClaims?.();
     }
   };
   source.onerror = () => {
@@ -119,17 +162,21 @@ export function useDeskSync(mode: DataMode) {
   const invalidateState = React.useCallback(() => {
     queryClient.invalidateQueries({ queryKey: getGetStateQueryKey() });
     queryClient.invalidateQueries({ queryKey: getGetDaySummaryQueryKey() });
-    queryClient.invalidateQueries({ queryKey: getGetClaimsQueryKey() });
   }, [queryClient]);
 
   const invalidateKnowledge = React.useCallback(() => {
     queryClient.invalidateQueries({ queryKey: getGetKnowledgeQueryKey() });
   }, [queryClient]);
 
+  const invalidateClaims = React.useCallback(() => {
+    queryClient.invalidateQueries({ queryKey: getGetClaimsQueryKey() });
+  }, [queryClient]);
+
   const invalidateAll = React.useCallback(() => {
     invalidateState();
     invalidateKnowledge();
-  }, [invalidateState, invalidateKnowledge]);
+    invalidateClaims();
+  }, [invalidateState, invalidateKnowledge, invalidateClaims]);
 
   // Live SSE listener when connected to local vrn-desk via Vite proxy
   React.useEffect(() => {
@@ -141,9 +188,10 @@ export function useDeskSync(mode: DataMode) {
     return attachDeskSSE(source, {
       invalidateState,
       invalidateKnowledge,
+      invalidateClaims,
       onConnectionChange: setSseConnected,
     });
-  }, [mode, invalidateState, invalidateKnowledge]);
+  }, [mode, invalidateState, invalidateKnowledge, invalidateClaims]);
 
   return { sseConnected, invalidateAll };
 }

@@ -42,6 +42,52 @@ function resolveViteCacheDir(): string {
   return path.resolve(__dirname, "node_modules/.vite");
 }
 
+const REACT_PACKAGES = new Set(["react", "react-dom", "scheduler"]);
+const TANSTACK_PACKAGES = new Set([
+  "@tanstack/react-query",
+  "@tanstack/query-core",
+  "@tanstack/react-virtual",
+  "@tanstack/virtual-core",
+]);
+const BASE_UI_PACKAGES = new Set([
+  "@base-ui/react",
+  "@base-ui/utils",
+  "@floating-ui/react",
+  "@floating-ui/react-dom",
+  "@floating-ui/dom",
+  "@floating-ui/core",
+  "@floating-ui/utils",
+  "cmdk",
+  "sonner",
+  "zustand",
+  "use-sync-external-store",
+]);
+const MOTION_PACKAGES = new Set(["motion", "motion-dom", "motion-utils", "framer-motion"]);
+const MARKDOWN_EXACT_PACKAGES = new Set(["react-markdown", "unified", "vfile"]);
+const MARKDOWN_PREFIXES = ["remark-", "rehype-", "mdast-", "micromark", "hast-", "unist-", "vfile-"];
+
+export function resolveManualChunk(id: string): string | undefined {
+  const normalized = id.replace(/\\/g, "/");
+  if (normalized.includes("/src/lib/i18n/locales/")) {
+    return "vendor-locales";
+  }
+  const nmMarker = "/node_modules/";
+  const nmIndex = normalized.lastIndexOf(nmMarker);
+  if (nmIndex === -1) return undefined;
+  const pkgPath = normalized.slice(nmIndex + nmMarker.length);
+  const parts = pkgPath.split("/");
+  const pkg = parts[0]?.startsWith("@") ? `${parts[0]}/${parts[1] ?? ""}` : (parts[0] ?? "");
+  if (REACT_PACKAGES.has(pkg)) return "vendor-react";
+  if (TANSTACK_PACKAGES.has(pkg)) return "vendor-tanstack";
+  if (BASE_UI_PACKAGES.has(pkg)) return "vendor-base-ui";
+  if (MOTION_PACKAGES.has(pkg)) return "vendor-motion";
+  if (pkg === "lucide-react") return "vendor-icons";
+  if (MARKDOWN_EXACT_PACKAGES.has(pkg) || MARKDOWN_PREFIXES.some((prefix) => pkg.startsWith(prefix))) {
+    return "vendor-markdown";
+  }
+  return undefined;
+}
+
 export default defineConfig({
   cacheDir: resolveViteCacheDir(),
   plugins: [react(), tailwindcss()],
@@ -58,6 +104,7 @@ export default defineConfig({
       output: {
         entryFileNames: "app.js",
         chunkFileNames: "assets/[name]-[hash].js",
+        manualChunks: resolveManualChunk,
         assetFileNames: (info) =>
           info.name && info.name.endsWith(".css") ? "style.css" : "assets/[name]-[hash][extname]",
       },

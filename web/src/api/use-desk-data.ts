@@ -1,4 +1,5 @@
 import * as React from "react";
+import { keepPreviousData } from "@tanstack/react-query";
 import {
   useGetClaims,
   useGetDaySummary,
@@ -53,6 +54,7 @@ export { mapSnapshotToLiveItems } from "./desk/snapshot";
 export {
   attachDeskSSE,
   getLiveFallbackPollMs,
+  shouldInvalidateClaimsForSSEKind,
   shouldInvalidateKnowledgeForSSEKind,
   SSE_FALLBACK_POLL_MS,
   type DeskEventSourceLike,
@@ -309,6 +311,7 @@ function useLiveQueries(mode: DataMode, fallbackPollInterval: number | false) {
       retry: false,
       staleTime: 10_000,
       refetchInterval: fallbackPollInterval,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -317,6 +320,7 @@ function useLiveQueries(mode: DataMode, fallbackPollInterval: number | false) {
       enabled: mode === "live",
       retry: false,
       staleTime: 30_000,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -326,6 +330,7 @@ function useLiveQueries(mode: DataMode, fallbackPollInterval: number | false) {
       retry: false,
       staleTime: 15_000,
       refetchInterval: fallbackPollInterval,
+      placeholderData: keepPreviousData,
     },
   });
 
@@ -335,6 +340,7 @@ function useLiveQueries(mode: DataMode, fallbackPollInterval: number | false) {
       retry: false,
       staleTime: 15_000,
       refetchInterval: fallbackPollInterval,
+      placeholderData: keepPreviousData,
     },
   });
 

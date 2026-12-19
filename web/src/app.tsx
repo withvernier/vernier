@@ -9,7 +9,7 @@ import type { StreamScope } from "@/features/desk/stream-sheet";
 import type { DecisionLevel } from "@/lib/color-coding";
 import { DeskNavContext } from "@/lib/nav-graph";
 import { buildRealityGraph, type GraphLens } from "@/lib/reality-graph";
-import { buildStreamEntities } from "@/lib/stream-items";
+import { buildStreamEntities, reuseUnchangedEntities, type StreamEntity } from "@/lib/stream-items";
 import { dismissBootSplash } from "./app/boot-splash";
 import {
   clearOverlayDeepLinkHash,
@@ -218,11 +218,11 @@ function useAppWorkspace() {
   const searchInputRef = React.useRef<HTMLInputElement>(null);
   const desk = useDeskData(dataMode);
 
-  const entities = React.useMemo(
-    () => buildStreamEntities(desk.tasks, desk.inboxItems, desk.liveReviews),
-    [desk.tasks, desk.inboxItems, desk.liveReviews],
-  );
-  const entitiesRef = React.useRef(entities);
+  const entitiesRef = React.useRef<StreamEntity[]>([]);
+  const entities = React.useMemo(() => {
+    const next = buildStreamEntities(desk.tasks, desk.inboxItems, desk.liveReviews);
+    return reuseUnchangedEntities(entitiesRef.current, next);
+  }, [desk.tasks, desk.inboxItems, desk.liveReviews]);
   entitiesRef.current = entities;
 
   const realityGraph = React.useMemo(

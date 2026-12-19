@@ -2,10 +2,9 @@ import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Activity, ArrowLeft, ArrowRight, BookOpen, FileCode2, Layers, LayoutGrid, X } from "lucide-react";
 import type { DaySummaryResponse } from "@/api/generated/model";
-import { CommandPalettePanel, type CommandAction } from "@/components/ui/command-palette";
+import type { CommandAction } from "@/components/ui/command-palette";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
-import { AgentChatOverlay } from "@/features/coordinator/agent-chat-overlay";
 import type { ChatSettingsSection } from "@/features/coordinator/chat-settings-drawer";
 import { findKnowledgeDoc, normalizeKnowledgeDocQuery, sheetShortLabel, type DeskSheet } from "@/features/desk/sliding-desk";
 import { cn } from "@/lib/cn";
@@ -16,11 +15,43 @@ import type { GraphLens, GraphNode, RealityGraph } from "@/lib/reality-graph";
 import { entityStateMeta, parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 
+type BunImportMeta = ImportMeta & {
+  require?: (specifier: string) => Record<string, unknown>;
+};
+
+function lazyOverlay<M, K extends keyof M>(
+  loader: () => Promise<M>,
+  exportName: K,
+  ssrSpecifier: string,
+): M[K] {
+  if (typeof window === "undefined") {
+    const req = (import.meta as BunImportMeta).require;
+    if (typeof req === "function") {
+      return req(ssrSpecifier)[exportName as string] as M[K];
+    }
+  }
+  return React.lazy(() =>
+    loader().then((m) => ({
+      default: m[exportName] as unknown as React.ComponentType<object>,
+    })),
+  ) as unknown as M[K];
+}
+
 const LazyGraphOverlay = React.lazy(() =>
   import("@/features/desk/graph-overlay").then((m) => ({ default: m.GraphOverlay })),
 );
 const LazyKnowledgeNavigatorSheet = React.lazy(() =>
   import("@/features/desk/knowledge-sheet").then((m) => ({ default: m.KnowledgeNavigatorSheet })),
+);
+const LazyAgentChatOverlay = lazyOverlay(
+  () => import("@/features/coordinator/agent-chat-overlay"),
+  "AgentChatOverlay",
+  "../coordinator/agent-chat-overlay",
+);
+const LazyCommandPalettePanel = lazyOverlay(
+  () => import("@/components/ui/command-palette"),
+  "CommandPalettePanel",
+  "../../components/ui/command-palette",
 );
 
 export type DeskOverlayMode =
@@ -351,28 +382,36 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
               />
             )}
             {(mode.kind === "today" || mode.kind === "coordinator" || mode.kind === "chat") && (
-              <AgentChatOverlay
+              <React.Suspense
                 key="overlay-chat"
-                isLive={isLive}
-                draft={chiefChatDraft}
-                onDraftChange={onChiefChatDraftChange}
-                initialSettingsOpen={
-                  mode.kind === "coordinator"
-                    ? mode.tab === "runners"
-                    : mode.kind === "chat"
-                      ? Boolean(mode.settingsOpen)
-                      : false
+                fallback={
+                  <div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">
+                    {tr("common.loading")}
+                  </div>
                 }
-                initialSettingsSection={
-                  mode.kind === "coordinator" && mode.tab === "runners"
-                    ? "runners"
-                    : mode.kind === "chat"
-                      ? mode.settingsSection
-                      : undefined
-                }
-                onClose={onClose}
-                onOpenEntity={onOpenEntityFromOverlay}
-              />
+              >
+                <LazyAgentChatOverlay
+                  isLive={isLive}
+                  draft={chiefChatDraft}
+                  onDraftChange={onChiefChatDraftChange}
+                  initialSettingsOpen={
+                    mode.kind === "coordinator"
+                      ? mode.tab === "runners"
+                      : mode.kind === "chat"
+                        ? Boolean(mode.settingsOpen)
+                        : false
+                  }
+                  initialSettingsSection={
+                    mode.kind === "coordinator" && mode.tab === "runners"
+                      ? "runners"
+                      : mode.kind === "chat"
+                        ? mode.settingsSection
+                        : undefined
+                  }
+                  onClose={onClose}
+                  onOpenEntity={onOpenEntityFromOverlay}
+                />
+              </React.Suspense>
             )}
             {mode.kind === "knowledge" && (
               <motion.div
@@ -409,7 +448,15 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
                 variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
                 onClick={(e) => e.stopPropagation()} className="w-[min(92vw,680px)]"
               >
-                <CommandPalettePanel frameless actions={paletteActions} onClose={onClose} />
+                <React.Suspense
+                  fallback={
+                    <div className="flex min-h-[160px] w-full items-center justify-center text-[12px] text-muted-foreground">
+                      {tr("common.loading")}
+                    </div>
+                  }
+                >
+                  <LazyCommandPalettePanel frameless actions={paletteActions} onClose={onClose} />
+                </React.Suspense>
               </motion.div>
             )}
           </AnimatePresence>
