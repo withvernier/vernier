@@ -39,14 +39,18 @@ func checkActionRevFloor(ctx context.Context, q *dbgen.Queries, c Command, itemU
 	if itemUpdatedRev <= c.Rev {
 		return nil
 	}
-	if q == nil {
+	if q == nil || strings.TrimSpace(c.Part) == "" || (c.Action != "start" && c.Action != "submit") {
 		return stale
 	}
-	return checkSiblingPartRevFloor(ctx, q, c)
-}
-
-func checkSiblingPartRevFloor(ctx context.Context, q *dbgen.Queries, c Command) error {
-	if strings.TrimSpace(c.Part) == "" {
+	// A live sibling does not prove what changed since the caller's snapshot.
+	// Require a continuous history starting no later than its revision.
+	ok, err := q.OnlySiblingPartsChanged(ctx, dbgen.OnlySiblingPartsChangedParams{
+		TaskID: c.Task, Part: c.Part, ItemRev: itemUpdatedRev, Rev: c.Rev,
+	})
+	if err != nil {
+		return err
+	}
+	if !ok {
 		return stale
 	}
 	switch c.Action {
@@ -80,30 +84,10 @@ func checkSiblingStartRevFloor(ctx context.Context, q *dbgen.Queries, c Command)
 	if err != nil {
 		return err
 	}
-	hasSiblingActivity := false
 	for _, run := range runs {
 		if run.Part == c.Part {
 			return stale
 		}
-		hasSiblingActivity = true
-	}
-	if !hasSiblingActivity && cand.Repo != "" {
-		pending, err := q.CandidateListPendingParts(ctx, dbgen.CandidateListPendingPartsParams{
-			Repo:   cand.Repo,
-			Branch: cand.TargetBranch,
-		})
-		if err != nil {
-			return err
-		}
-		for _, row := range pending {
-			if row.TaskID == c.Task && row.Part != c.Part && row.State == "review" {
-				hasSiblingActivity = true
-				break
-			}
-		}
-	}
-	if c.Plan == 0 && !hasSiblingActivity {
-		return stale
 	}
 	return nil
 }

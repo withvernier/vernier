@@ -105,3 +105,21 @@ JOIN task t ON t.id = u.task_id
 WHERE i.repo = $1
   AND u.ended_at IS NULL
 ORDER BY u.id;
+
+-- name: RecordPartRevision :exec
+INSERT INTO task_part_revisions AS prev (task_id, floor_rev, last_rev, part_revs)
+SELECT i.task_id, i.updated_rev, sqlc.arg(next_rev)::bigint,
+       jsonb_build_object(sqlc.arg(part)::text, sqlc.arg(next_rev)::bigint)
+FROM item i WHERE i.task_id = sqlc.arg(task_id)::uuid
+ON CONFLICT (task_id) DO UPDATE SET
+    floor_rev = CASE WHEN prev.last_rev = excluded.floor_rev THEN prev.floor_rev ELSE excluded.floor_rev END,
+    last_rev = excluded.last_rev,
+    part_revs = CASE WHEN prev.last_rev = excluded.floor_rev THEN prev.part_revs || excluded.part_revs ELSE excluded.part_revs END;
+
+-- name: OnlySiblingPartsChanged :one
+SELECT EXISTS (
+    SELECT FROM task_part_revisions r
+    WHERE r.task_id = sqlc.arg(task_id)::uuid AND r.last_rev = sqlc.arg(item_rev)::bigint
+      AND r.floor_rev <= sqlc.arg(rev)::bigint
+      AND COALESCE((r.part_revs ->> sqlc.arg(part)::text)::bigint, 0) <= sqlc.arg(rev)::bigint
+) AS unchanged;

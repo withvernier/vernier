@@ -14,6 +14,7 @@ export interface ActionResult {
   letter?: number;
   letters?: ActionResultLetters;
   request?: number;
+  rev?: number;
   run?: number;
   synced?: number;
   task: string;

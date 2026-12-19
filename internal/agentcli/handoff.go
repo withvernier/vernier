@@ -102,14 +102,14 @@ func (c client) consultCmd(ctx context.Context, args []string, in io.Reader) (ob
 	if err != nil || len(raw) > 128<<10 {
 		return nil, errors.New("команда превышает 128 КиБ")
 	}
-	var res struct{ Letter int64 }
+	var res struct{ Rev, Letter int64 }
 	if err := c.requestForPart(ctx, "POST", "/api/action", raw, &res, "consult"); err != nil {
 		return nil, fmt.Errorf("%w. Перед повтором сверьте снимок и историю", err)
 	}
 	if res.Letter < 1 {
 		return nil, errors.New("нет номера письма, проверьте почту до повтора")
 	}
-	outRev := effectiveWriteRev(s, *rev) + 1
+	outRev := committedRev(res.Rev, effectiveWriteRev(s, *rev))
 	if fresh, err := c.read(ctx); err == nil {
 		if ft, err := fresh.lookup(key); err == nil {
 			s, t = fresh, ft
@@ -288,7 +288,7 @@ func (c client) handoffPrepare(ctx context.Context, sub, key string, args []stri
 	if err != nil || len(raw) > 128<<10 {
 		return nil, errors.New("команда превышает 128 КиБ")
 	}
-	var res struct{ Run, Handoff int64 }
+	var res struct{ Rev, Run, Handoff int64 }
 	if err := c.requestForPart(ctx, "POST", "/api/action", raw, &res, p.Key); err != nil {
 		return nil, fmt.Errorf("%w. Перед повтором сверьте снимок и историю", err)
 	}
@@ -297,7 +297,7 @@ func (c client) handoffPrepare(ctx context.Context, sub, key string, args []stri
 	}
 	return object{
 		"action":  "handoff_offer",
-		"rev":     effectiveWriteRev(s, rev) + 1,
+		"rev":     committedRev(res.Rev, effectiveWriteRev(s, rev)),
 		"task":    t.key(),
 		"handoff": res.Handoff,
 		"run":     res.Run,
@@ -447,7 +447,7 @@ func (c client) handoffAcceptCmd(ctx context.Context, key string, args []string,
 	if err != nil || len(raw) > 128<<10 {
 		return nil, errors.New("команда превышает 128 КиБ")
 	}
-	var res struct{ Run, Handoff int64 }
+	var res struct{ Rev, Run, Handoff int64 }
 	if err := c.requestForPart(ctx, "POST", "/api/action", raw, &res, h.Part); err != nil {
 		return nil, fmt.Errorf("%w. Перед повтором сверьте снимок и историю", err)
 	}
@@ -456,7 +456,7 @@ func (c client) handoffAcceptCmd(ctx context.Context, key string, args []string,
 	}
 	return object{
 		"action":  "handoff_accept",
-		"rev":     effectiveWriteRev(s, *rev) + 1,
+		"rev":     committedRev(res.Rev, effectiveWriteRev(s, *rev)),
 		"task":    t.key(),
 		"handoff": res.Handoff,
 		"run":     res.Run,
@@ -508,7 +508,7 @@ func (c client) handoffResolveCmd(ctx context.Context, sub, key string, args []s
 	if err != nil || len(raw) > 128<<10 {
 		return nil, errors.New("команда превышает 128 КиБ")
 	}
-	var res struct{ Run, Handoff int64 }
+	var res struct{ Rev, Run, Handoff int64 }
 	if err := c.requestForPart(ctx, "POST", "/api/action", raw, &res, "handoff"); err != nil {
 		return nil, fmt.Errorf("%w. Перед повтором сверьте снимок и историю", err)
 	}
@@ -518,7 +518,7 @@ func (c client) handoffResolveCmd(ctx context.Context, sub, key string, args []s
 	}
 	return object{
 		"action":  action,
-		"rev":     effectiveWriteRev(s, *rev) + 1,
+		"rev":     committedRev(res.Rev, effectiveWriteRev(s, *rev)),
 		"task":    t.key(),
 		"handoff": res.Handoff,
 		"run":     res.Run,

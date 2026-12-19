@@ -235,38 +235,6 @@ func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
 	return ids
 }
 
-func (a *App) resolveReturnMergeSHATaskIDs(ctx context.Context, q *dbgen.Queries, rawRepo, rawSHA string) []string {
-	repoKey := strings.TrimSpace(rawRepo)
-	if repoKey == "" {
-		repoKey = a.project
-	}
-	repo, ok := a.repos[repoKey]
-	if !ok {
-		return nil
-	}
-	sha := strings.TrimSpace(rawSHA)
-	targetBranch := a.activeBranch()
-	if targetBranch == "" {
-		targetBranch = repo.Branch
-	}
-	rows, err := q.MergeListPendingRequestsByCommits(ctx, dbgen.MergeListPendingRequestsByCommitsParams{
-		Repo: repo.Key, Branch: targetBranch, Commits: []string{sha},
-	})
-	if (err != nil || len(rows) == 0) && repo.Branch != "" && repo.Branch != targetBranch {
-		rows, err = q.MergeListPendingRequestsByCommits(ctx, dbgen.MergeListPendingRequestsByCommitsParams{
-			Repo: repo.Key, Branch: repo.Branch, Commits: []string{sha},
-		})
-	}
-	if err != nil {
-		return nil
-	}
-	out := make([]string, 0, len(rows))
-	for _, row := range rows {
-		out = append(out, row.TaskID)
-	}
-	return out
-}
-
 func (a *App) acquireChangeLocks(ctx context.Context, q *dbgen.Queries, c Command, perTask bool, preLockTasks []string, pf *actionPreflight) ([]string, error) {
 	if perTask {
 		if c.Action == "start" {
@@ -362,6 +330,13 @@ func bumpChangedItemRevInTx(ctx context.Context, q *dbgen.Queries, action string
 func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
+	if c.Action == "return_merge" {
+		unlock, err := a.guardMergeReturn(ctx)
+		if err != nil {
+			return actionResult{}, err
+		}
+		defer unlock()
+	}
 	perTask := isPerTaskAction(c)
 	var preflight *actionPreflight
 	if perTask && (c.Action == "start" || c.Action == "submit") {
@@ -394,6 +369,13 @@ func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
 		if err != nil {
 			return err
 		}
+		if perTask && (c.Action == "start" || c.Action == "submit") && c.Part != "" {
+			if err := q.RecordPartRevision(ctx, dbgen.RecordPartRevisionParams{
+				TaskID: c.Task, Part: c.Part, NextRev: nextRev,
+			}); err != nil {
+				return err
+			}
+		}
 		if err := bumpChangedItemRevInTx(ctx, q, c.Action, perTask, lockedTasks, result.Task, changedTasks, nextRev); err != nil {
 			return err
 		}
@@ -403,6 +385,7 @@ func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
 		return nil
 	})
 	if err == nil {
+		result.Rev = nextRev
 		kind := eventKindForAction(c.Action)
 		if c.Action == "return_merge" {
 			kind = "decision"

@@ -15,6 +15,7 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/gitcheck"
+	"vernier/internal/schedule"
 )
 
 type pendingPart struct {
@@ -109,11 +110,23 @@ func evaluateCandidate(ctx context.Context, c Command, r gitcheck.Repository, sc
 	if submitting && c.SHA != "" && hasOtherPendingParts(parts, c) {
 		effectiveScope = acceptedCommitPaths(ctx, r, d.TargetSHA, c.SHA, scope)
 	}
+	// Only a start may share generated outputs. Submissions still compare
+	// the actual changed files, including those outputs. Pin the policy to
+	// the same target commit as the divergence check and fail closed.
+	var derived []string
+	if !submitting && c.Action == "start" && hasOtherPendingParts(parts, c) {
+		rules, err := schedule.LoadDerivedRules(ctx, schedule.Repo{Path: r.Path, Branch: r.Branch}, d.TargetSHA)
+		if err == nil {
+			for _, rule := range rules {
+				derived = append(derived, rule.Paths...)
+			}
+		}
+	}
 	for _, p := range parts {
 		if p.task == c.Task && p.part == c.Part {
 			continue
 		}
-		paths := gitcheck.OverlappingPaths(effectiveScope, p.paths)
+		paths := schedule.NonDerivedOverlappingPaths(effectiveScope, p.paths, derived)
 		if len(paths) == 0 {
 			continue
 		}
@@ -126,7 +139,7 @@ func evaluateCandidate(ctx context.Context, c Command, r gitcheck.Repository, sc
 		}
 		if p.state == "accepted" {
 			actual := acceptedCommitPaths(ctx, r, d.TargetSHA, p.sha, p.paths)
-			paths = gitcheck.OverlappingPaths(effectiveScope, actual)
+			paths = schedule.NonDerivedOverlappingPaths(effectiveScope, actual, derived)
 			if len(paths) == 0 {
 				continue
 			}

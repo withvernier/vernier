@@ -1,6 +1,7 @@
 package desk
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -43,6 +44,18 @@ func initCleanupRepo(t *testing.T) string {
 	runTestGit(t, repo, "add", "README.md")
 	runTestGit(t, repo, "commit", "-m", "init")
 	return repo
+}
+
+func testCleanupPin(t *testing.T, repo, source string) gitcheck.WorktreeEntry {
+	t.Helper()
+	sha := runTestGit(t, repo, "rev-parse", "refs/heads/"+source)
+	return captureCleanupPins(t.Context(), repo).forSource(source, sha, "")
+}
+
+func cleanupMergedWorktree(ctx context.Context, repo, source, target string) (string, string, string) {
+	sha, _ := (gitcheck.Repository{Path: repo}).Head(ctx, source)
+	pin := captureCleanupPins(ctx, repo).forSource(source, sha, "")
+	return cleanupMergedWorktreesWithProtected(ctx, repo, source, target, nil, nil, pin)
 }
 
 func TestMergeCleanupUnitGuardsAndBehavior(t *testing.T) {
@@ -382,7 +395,7 @@ func TestIntegrationProofCacheMultiTreeAndSingleflight(t *testing.T) {
 }
 
 func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
-	t.Run("unit protected path/branch and merged chain sweep", func(t *testing.T) {
+	t.Run("only the selected branch is eligible for cleanup", func(t *testing.T) {
 		repo := initCleanupRepo(t)
 		wtR1 := filepath.Join(t.TempDir(), "wt-r1")
 		wtR2 := filepath.Join(t.TempDir(), "wt-r2")
@@ -413,29 +426,30 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 		// Protected branch/path refuses direct cleanup.
 		wt, br, warn := cleanupMergedWorktreesWithProtected(
 			t.Context(), repo, "feat/active", "main",
-			map[string]bool{wtActive: true}, map[string]bool{"feat/active": true}, true,
+			map[string]bool{wtActive: true}, map[string]bool{"feat/active": true}, testCleanupPin(t, repo, "feat/active"),
 		)
 		if wt != "" || br != "" || warn == "" {
 			t.Fatalf("expected active work_run refused, got wt=%q br=%q warn=%q", wt, br, warn)
 		}
 
-		// Cleaning feat/r2 sweeps inactive merged feat/r1 too, preserving active and dirty worktrees.
+		// Even an ancestor of the selected source is not an explicit cleanup target.
 		cleanedWT, cleanedBr, warn := cleanupMergedWorktreesWithProtected(
 			t.Context(), repo, "feat/r2", "main",
-			map[string]bool{wtActive: true}, map[string]bool{"feat/active": true}, true,
+			map[string]bool{wtActive: true}, map[string]bool{"feat/active": true}, testCleanupPin(t, repo, "feat/r2"),
 		)
 		if warn != "" || canonicalCleanupPath(cleanedWT) != canonicalCleanupPath(wtR2) || cleanedBr != "feat/r2" {
 			t.Fatalf("unexpected chain cleanup: wt=%q br=%q warn=%q", cleanedWT, cleanedBr, warn)
 		}
-		for _, gone := range []string{wtR1, wtR2} {
-			if _, err := os.Stat(gone); !os.IsNotExist(err) {
-				t.Fatalf("expected merged chain worktree %s removed, stat err=%v", gone, err)
-			}
+		if _, err := os.Stat(wtR2); !os.IsNotExist(err) {
+			t.Fatalf("expected selected worktree %s removed, stat err=%v", wtR2, err)
 		}
-		if brList := runTestGit(t, repo, "branch", "--list", "feat/r1", "feat/r2"); brList != "" {
-			t.Fatalf("expected merged chain branches deleted, got %q", brList)
+		if brList := runTestGit(t, repo, "branch", "--list", "feat/r2"); brList != "" {
+			t.Fatalf("expected selected branch deleted, got %q", brList)
 		}
-		for _, kept := range []string{wtActive, wtDirty} {
+		if got := runTestGit(t, repo, "branch", "--list", "feat/r1"); !strings.Contains(got, "feat/r1") {
+			t.Fatal("unselected ancestor branch removed")
+		}
+		for _, kept := range []string{wtR1, wtActive, wtDirty} {
 			if _, err := os.Stat(kept); err != nil {
 				t.Fatalf("protected/dirty worktree %s must remain intact: %v", kept, err)
 			}
@@ -471,7 +485,7 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 		}))
 
 		// Direct cleanup of active work_run branch is refused.
-		wt, br, warn := a.cleanupMergedWorktree(t.Context(), repo.Path, "feat/db-active", "main")
+		wt, br, warn := a.cleanupMergedWorktree(t.Context(), repo.Path, "feat/db-active", "main", testCleanupPin(t, repo.Path, "feat/db-active"))
 		if wt != "" || br != "" || warn == "" {
 			t.Fatalf("expected active work_run cleanup blocked, got wt=%q br=%q warn=%q", wt, br, warn)
 		}
@@ -480,7 +494,7 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 		}
 
 		// Cleanup of inactive merged branch succeeds while keeping active work_run intact.
-		wt, br, warn = a.cleanupMergedWorktree(t.Context(), repo.Path, "feat/db-merged", "main")
+		wt, br, warn = a.cleanupMergedWorktree(t.Context(), repo.Path, "feat/db-merged", "main", testCleanupPin(t, repo.Path, "feat/db-merged"))
 		if warn != "" || canonicalCleanupPath(wt) != canonicalCleanupPath(wtMerged) || br != "feat/db-merged" {
 			t.Fatalf("expected inactive merged worktree cleaned, got wt=%q br=%q warn=%q", wt, br, warn)
 		}
@@ -490,7 +504,7 @@ func TestMergeCleanupProtectsActiveWorkRunAndCleansChain(t *testing.T) {
 
 		// Fail-closed when DB is unavailable.
 		var nilApp App
-		wt, br, warn = nilApp.cleanupMergedWorktree(t.Context(), repo.Path, "feat/db-active", "main")
+		wt, br, warn = nilApp.cleanupMergedWorktree(t.Context(), repo.Path, "feat/db-active", "main", testCleanupPin(t, repo.Path, "feat/db-active"))
 		if wt != "" || br != "" || warn == "" {
 			t.Fatalf("expected fail-closed refusal without DB, got wt=%q br=%q warn=%q", wt, br, warn)
 		}

@@ -52,7 +52,7 @@ var repoMergeLocks struct {
 	locks map[string]chan struct{}
 }
 
-func lockRepoMerge(ctx context.Context, repoPath string) (func(), error) {
+func repoMergeGate(repoPath string) chan struct{} {
 	repoMergeLocks.mu.Lock()
 	if repoMergeLocks.locks == nil {
 		repoMergeLocks.locks = make(map[string]chan struct{})
@@ -63,7 +63,11 @@ func lockRepoMerge(ctx context.Context, repoPath string) (func(), error) {
 		repoMergeLocks.locks[repoPath] = ch
 	}
 	repoMergeLocks.mu.Unlock()
+	return ch
+}
 
+func lockRepoMerge(ctx context.Context, repoPath string) (func(), error) {
+	ch := repoMergeGate(repoPath)
 	select {
 	case ch <- struct{}{}:
 		return func() { <-ch }, nil
@@ -79,6 +83,10 @@ func (a *App) mergeFromMail(ctx context.Context, input mergeRequest) (mergeRespo
 	}
 	ctx, cancel := context.WithTimeout(ctx, 150*time.Second)
 	defer cancel()
+	var pins cleanupPins
+	if input.CleanupWorktree {
+		pins = captureCleanupPins(ctx, a.repos[a.project].Path)
+	}
 	requests, mode, err := a.mergeReviewed(ctx, input)
 	if err != nil {
 		return mergeResponse{}, err
@@ -103,7 +111,7 @@ func (a *App) mergeFromMail(ctx context.Context, input mergeRequest) (mergeRespo
 			cleanCtx, cleanCancel := context.WithTimeout(ctx, 15*time.Second)
 			defer cleanCancel()
 			if unlock, lockErr := lockRepoMerge(cleanCtx, repo.Path); lockErr == nil {
-				resp.CleanedWorktree, resp.CleanedBranch, resp.CleanupWarning = a.cleanupMergedWorktree(cleanCtx, repo.Path, input.Source, input.Target)
+				resp.CleanedWorktree, resp.CleanedBranch, resp.CleanupWarning = a.cleanupMergedWorktree(cleanCtx, repo.Path, input.Source, input.Target, pins.forSource(input.Source, input.SHA, input.SyncHead))
 				unlock()
 			} else {
 				resp.CleanupWarning = "Не удалось получить блокировку репозитория для очистки worktree: " + lockErr.Error()

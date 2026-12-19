@@ -228,6 +228,7 @@ func postPlanAction(r *cliContext, rev int64, t task, msg object, warnings []pla
 		return errors.New("команда превышает 128 КиБ")
 	}
 	var res struct {
+		Rev      int64
 		Request  int64
 		Warnings []openspec.PlanPreflightWarning
 	}
@@ -239,7 +240,7 @@ func postPlanAction(r *cliContext, rev int64, t task, msg object, warnings []pla
 	}
 	out := object{
 		"action":  "plan",
-		"rev":     rev + 1,
+		"rev":     committedRev(res.Rev, rev),
 		"task":    t.key(),
 		"request": res.Request,
 		"url":     r.client.link("review", res.Request),
