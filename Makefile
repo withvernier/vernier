@@ -15,7 +15,7 @@ export VERNIER_APP_DST ?= /Applications/Vernier.app
 include mk/test.mk
 
 .DEFAULT_GOAL := build
-.PHONY: build dogfood sqlc generate-api web-build macos-app macos-dmg macos-install macos-sync test test-go test-pages test-web lint spec-validate arch-check pages pdfs test-pdfs release clean
+.PHONY: build dogfood sqlc generate-api web-deps web-build macos-app macos-dmg macos-install macos-sync test test-go test-pages test-web lint spec-validate arch-check pages pdfs test-pdfs release clean
 
 build: web-build
 	mkdir -p bin
@@ -62,8 +62,12 @@ generate-api:
 	$(GO) run -mod=readonly scripts/gen_openapi.go -out web/openapi.json
 	cd web && $(BUN) install --frozen-lockfile --ignore-scripts && $(BUN) ./node_modules/.bin/orval --config orval.config.ts
 
-web-build:
-	cd web && ([ -d node_modules/.bin ] || $(BUN) install --frozen-lockfile --backend=hardlink || $(BUN) install --frozen-lockfile) && $(BUN) run build
+# A branch switch can leave node_modules/.bin present with an older dependency set.
+web-deps:
+	cd web && ($(BUN) install --frozen-lockfile --backend=hardlink || $(BUN) install --frozen-lockfile)
+
+web-build: web-deps
+	cd web && $(BUN) run build
 
 macos-app: web-build build
 	BUNDLE_POSTGRES=$(BUNDLE_POSTGRES) BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/build-app.sh
@@ -85,8 +89,8 @@ test-pages:
 	$(GO) vet -tags pagesgen ./scripts/...
 	$(GO) test -race -tags pagesgen ./scripts/...
 
-test-web:
-	cd web && ([ -d node_modules/.bin ] || $(BUN) install --frozen-lockfile --backend=hardlink || $(BUN) install --frozen-lockfile) && ./node_modules/.bin/tsc --noEmit && $(BUN) test && $(BUN) run build
+test-web: web-deps
+	cd web && ./node_modules/.bin/tsc --noEmit && $(BUN) test && $(BUN) run build
 
 test: test-go test-pages test-web
 
