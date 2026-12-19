@@ -50,6 +50,34 @@
 - **THEN** после восстановления watch выдаёт один пакет, до ack тот же пакет можно получить через inbox
 - Test: `cmd/vrn-agent/inbox_test.go#TestWatchAfterDisconnect`
 
+### Requirement: Смена порта Desk во время ожидания
+
+При автоматическом выборе порта `watch` SHALL восстановить подписку на события того же проекта после перезапуска Desk. Явно заданный порт SHALL оставаться фиксированным.
+
+#### Scenario: Новое письмо появилось во время перезапуска
+
+- **WHEN** потребитель подтвердил первый пакет, а Desk запустился на другом порту с новым письмом
+- **THEN** `watch` возвращает только новое письмо и новый курсор. После его подтверждения входящие пусты
+- Test: `internal/agentcli/watch_reconnect_test.go#TestWatchReconnectOnDaemonPortSwitch`
+
+#### Scenario: На новом порту ещё нет изменений
+
+- **WHEN** после смены порта ревизия осталась прежней
+- **THEN** `watch` возобновляет подписку SSE и получает следующее письмо при поступлении события
+- Test: `internal/agentcli/watch_reconnect_test.go#TestWatchReconnectResumesSSEOnSameRevNewPort`
+
+#### Scenario: Указанный порт недоступен
+
+- **WHEN** оператор явно задал порт, а Desk перезапустился на другом порту
+- **THEN** `watch` завершает ожидание по тайм-ауту без запросов на новый порт
+- Test: `internal/agentcli/watch_reconnect_test.go#TestWatchReconnectPinnedPortDoesNotSwitch`
+
+#### Scenario: На указанном порту отвечает другой проект
+
+- **WHEN** клиент читает состояние из рабочей копии Git и полученный `X-VRN-Repo-Hash` относится к другому репозиторию
+- **THEN** чтение завершается ошибкой `ErrProjectIsolationMismatch`
+- Test: `internal/agentcli/project_isolation_test.go#TestProjectIsolationAutoRouteAndFailClosedBarrier`
+
 ### Requirement: Содержание пакета и доступ к переписке
 
 Клиент SHALL отделять уведомления от чтения текста. Для уведомления используются вид объекта, идентификатор, состояние и ссылка. В общую выдачу не входят личные сообщения. Локальная позиция чтения не содержит текста писем и требований.
