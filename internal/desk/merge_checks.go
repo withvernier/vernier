@@ -2,17 +2,17 @@ package desk
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/sync/singleflight"
 
+	"vernier/internal/desk/merge"
 	"vernier/internal/desk/mergediag"
+	"vernier/internal/desk/mergepolicy"
 	"vernier/internal/eval"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
@@ -121,121 +121,18 @@ func isValidHexSHA40(s string) bool {
 	return true
 }
 
-func buildIntegrationSuite(
-	ctx context.Context,
-	repo gitcheck.Repository,
-	targetHead string,
-	plans []gitcheck.Integration,
-	data json.RawMessage,
-	isBatch bool,
-) (mergeSuite, error) {
-	if len(plans) == 0 {
-		return mergeSuite{}, problem("Не указаны ветки для проверки слияния.")
-	}
-	diffCmd := "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check HEAD^1 HEAD --"
-	if isBatch {
-		if !isValidHexSHA40(targetHead) {
-			return mergeSuite{}, problem("Некорректный SHA целевой ветки для пакетной проверки.")
-		}
-		diffCmd = "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check " + targetHead + " HEAD --"
-	} else if isValidHexSHA40(targetHead) {
-		diffCmd = "git -c core.hooksPath=/dev/null diff --no-ext-diff --no-textconv --check " + targetHead + " HEAD --"
-	}
-	var snapshot struct {
-		Tasks []struct {
-			Parts   []mergePart
-			History []mergeReview
-		}
-	}
-	if err := json.Unmarshal(data, &snapshot); err != nil {
-		return mergeSuite{}, err
-	}
-	settings, err := loadMergePolicy(repo)
-	approved := settings.Checks
+func buildIntegrationSuite(ctx context.Context, repo gitcheck.Repository, targetHead string, plans []gitcheck.Integration, data json.RawMessage, isBatch bool) (mergeSuite, error) {
+	suite, err := merge.BuildIntegrationSuite(ctx, repo, func() (mergepolicy.Policy, error) { return loadMergePolicy(repo) },
+		func(p mergePart, repo string) (string, []string) { return p.Commits[repo], p.Required },
+		func(p mergePart, history []mergeReview, repo, name, tree string) (string, bool) {
+			return p.verificationKey(history, repo, name, tree)
+		},
+		func(checks map[string]mergepolicy.Check, name string) int { return int(matchMergeCheck(checks, name)) },
+		newMissingMergeCheckError, targetHead, plans, data, isBatch)
 	if err != nil {
 		return mergeSuite{}, err
 	}
-	commitSet := make(map[string]struct{})
-	shas := make([]string, 0, len(plans))
-	for _, p := range plans {
-		shas = append(shas, p.SHA)
-		for _, c := range p.Commits {
-			commitSet[c] = struct{}{}
-		}
-	}
-	var names, verified []string
-	commitTrees := make(map[string]string)
-	for _, task := range snapshot.Tasks {
-		for _, part := range task.Parts {
-			partSHA := part.Commits[repo.Key]
-			if _, ok := commitSet[partSHA]; !ok {
-				continue
-			}
-			for _, name := range part.Required {
-				switch matchMergeCheck(approved, name) {
-				case mergeCheckExact:
-					names = append(names, name)
-					continue
-				case mergeCheckMissing:
-					return mergeSuite{}, newMissingMergeCheckError(name)
-				}
-				expectedTree := ""
-				if repo.Path != "" && partSHA != "" {
-					var cached bool
-					expectedTree, cached = commitTrees[partSHA]
-					if !cached {
-						var treeErr error
-						expectedTree, treeErr = repo.CommitTreeSHA(ctx, partSHA)
-						if treeErr != nil || expectedTree == "" {
-							return mergeSuite{}, problem("Не удалось определить tree_sha принятого коммита для сверки проверки.")
-						}
-						commitTrees[partSHA] = expectedTree
-					}
-				}
-				key, ok := part.verificationKey(task.History, repo.Key, name, expectedTree)
-				if !ok {
-					return mergeSuite{}, problem(fmt.Sprintf("Нет успешной проверки «%s» на принятом коммите. Сверьте результат и версию.", name))
-				}
-				verified = append(verified, key)
-			}
-		}
-	}
-	slices.Sort(verified)
-	if _, ok := approved["*"]; ok {
-		names = append(names, "*")
-	}
-	slices.Sort(names)
-	names = slices.Compact(names)
-	if len(names) == 0 {
-		for _, p := range plans {
-			stats, err := repo.DiffStats(ctx, p.TargetHead, p.SHA)
-			if err != nil || stats.Unknown {
-				return mergeSuite{}, problem("Не удалось определить состав проверки. Настройте VRN_MERGE_CHECKS.")
-			}
-			for _, path := range stats.Paths {
-				if !strings.HasSuffix(path, ".txt") && !strings.HasSuffix(path, ".md") {
-					return mergeSuite{}, newMissingMergeCheckError("*")
-				}
-			}
-		}
-	}
-	commands := []string{diffCmd}
-	scenarios := []string{"git diff --check"}
-	for _, name := range names {
-		commands = append(commands, approved[name].Command)
-		scenarios = append(scenarios, name)
-	}
-	var policy []byte
-	if isBatch {
-		slices.Sort(shas)
-		policy, _ = json.Marshal([]any{"batch", names, commands, targetHead, shas, approved["*"].AcceptVerified, verified})
-	} else {
-		policy, _ = json.Marshal([]any{names, commands, plans[0].TargetHead, plans[0].SHA, approved["*"].AcceptVerified, verified})
-	}
-	if settings.ChecksTimeout != 0 {
-		policy = fmt.Appendf(policy, "/timeout=%d", settings.ChecksTimeout)
-	}
-	return mergeSuite{timeout: settings.ChecksTimeout.Duration(), id: fmt.Sprintf("%x", sha256.Sum256(policy)), commands: commands, scenarios: scenarios}, nil
+	return mergeSuite{timeout: suite.Timeout, id: suite.ID, commands: suite.Commands, scenarios: suite.Scenarios}, nil
 }
 
 const (
