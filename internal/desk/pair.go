@@ -175,6 +175,8 @@ func (w work) checkPairStartScope(q *dbgen.Queries, repoKey, root, branch string
 }
 
 func (a *App) pairFinish(ctx context.Context, req pairFinishRequest) (pairFinishResponse, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
 	if req.RunID <= 0 {
 		return pairFinishResponse{}, problem("Укажите run_id активного pair-запуска")
 	}
@@ -186,9 +188,6 @@ func (a *App) pairFinish(ctx context.Context, req pairFinishRequest) (pairFinish
 		return pairFinishResponse{}, err
 	}
 
-	txCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-
 	var (
 		resp     pairFinishResponse
 		repo     gitcheck.Repository
@@ -196,19 +195,19 @@ func (a *App) pairFinish(ctx context.Context, req pairFinishRequest) (pairFinish
 		finalSHA string
 	)
 
-	runSnap, err := dbgen.New(a.db).RunGetActiveParentForWave(txCtx, req.RunID)
+	runSnap, err := dbgen.New(a.db).RunGetActiveParentForWave(ctx, req.RunID)
 	if err != nil {
 		return pairFinishResponse{}, err
 	}
 
-	err = pgx.BeginFunc(txCtx, a.db, func(tx pgx.Tx) error {
+	err = pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
 		q := dbgen.New(tx)
-		if _, err := q.LockItemRevForUpdate(txCtx, runSnap.TaskID); err != nil {
+		if _, err := q.LockItemRevForUpdate(ctx, runSnap.TaskID); err != nil {
 			return err
 		}
-		w := work{txCtx, tx, a}
+		w := work{ctx, tx, a}
 
-		run, err := q.PairLockActiveRun(txCtx, req.RunID)
+		run, err := q.PairLockActiveRun(ctx, req.RunID)
 		if err != nil {
 			return err
 		}
@@ -244,11 +243,11 @@ func (a *App) pairFinish(ctx context.Context, req pairFinishRequest) (pairFinish
 			}
 		}
 
-		newRev, err := q.BumpDeskRev(txCtx)
+		newRev, err := q.BumpDeskRev(ctx)
 		if err != nil {
 			return err
 		}
-		if _, err := q.BumpItemRev(txCtx, dbgen.BumpItemRevParams{
+		if _, err := q.BumpItemRev(ctx, dbgen.BumpItemRevParams{
 			TaskID:    run.TaskID,
 			GlobalRev: newRev,
 		}); err != nil {
@@ -275,12 +274,16 @@ func (a *App) pairFinish(ctx context.Context, req pairFinishRequest) (pairFinish
 	a.publishEvent(StreamEvent{Rev: resp.Rev, Kind: "pair_finish", Task: resp.TaskID, Request: resp.RequestID})
 
 	if resp.Status == "accepted" && req.AutoMerge {
-		merged, mergeErr := a.tryPairAutoMerge(ctx, repo, resp.TaskID, resp.RequestID, branch, finalSHA)
+		merged, mergeErr := a.tryPairAutoMerge(ctx, repo, resp, branch, finalSHA)
 		if merged {
 			resp.Merged = true
 			resp.MergeKind = "pair"
 		} else if mergeErr != nil {
+			resp.ReadyToMerge = false
 			resp.MergeError = mergeErr.Error()
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				resp.MergeError = "Время автоматического слияния истекло. Сверьте Git и выполните слияние через Почту."
+			}
 		}
 	}
 	return resp, nil

@@ -4,33 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
-	"time"
+	"slices"
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/gitcheck"
 )
 
-func (a *App) tryPairAutoMerge(ctx context.Context, repo gitcheck.Repository, taskID string, reqID int64, branch, sha string) (bool, error) {
-	mCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-
+func (a *App) tryPairAutoMerge(ctx context.Context, repo gitcheck.Repository, finish pairFinishResponse, branch, sha string) (bool, error) {
 	if resolved, ok := a.repoForBranch(repo.Key, repo.Branch); ok {
 		repo = resolved
 	}
-	unlock, err := lockRepoMerge(mCtx, repo.Path)
-	if err != nil {
-		return false, err
-	}
-	defer unlock()
-
 	var data json.RawMessage
-	if err := a.db.QueryRow(mCtx, stateQuery).Scan(&data); err != nil {
+	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
 		return false, err
 	}
 	var matched *gitcheck.Integration
-	for _, plan := range a.integrations(mCtx, data) {
-		if plan.SHA != sha || plan.Source != branch || !plan.CanMerge || len(plan.Warnings) != 0 || plan.MergeBlocked != "" {
+	for _, plan := range a.integrations(ctx, data) {
+		if plan.Repo != repo.Key || plan.SHA != sha || plan.Source != branch || !plan.CanMerge || len(plan.Warnings) != 0 || plan.MergeBlocked != "" {
 			continue
 		}
 		if repo.Branch != "" && plan.Target != "" && plan.Target != repo.Branch {
@@ -46,29 +36,63 @@ func (a *App) tryPairAutoMerge(ctx context.Context, repo gitcheck.Repository, ta
 	if matched.MergeMode == gitcheck.MergeModeThreeWay {
 		return false, errors.New("целевая ветка разошлась (требуется 3-way merge в Почте)")
 	}
-	targetBranch := strings.TrimSpace(matched.Target)
-	if targetBranch != "" {
-		repo.Branch = targetBranch
-	} else {
-		targetBranch = repo.Branch
-	}
-	if err := repo.Integrate(mCtx, *matched); err != nil {
+	repo.Branch = firstNonEmptyTrimmed(matched.Target, repo.Branch)
+	snap, err := parseMergeRevSnapshot(data)
+	if err != nil {
 		return false, err
 	}
-	appliedSHA, err := repo.Head(mCtx, targetBranch)
-	if err != nil || appliedSHA == "" {
-		appliedSHA = sha
+	reqs, err := validatePlanTaskRevs(snap, finish.Rev, *matched)
+	if err != nil {
+		return false, err
 	}
-	if err := dbgen.New(a.db).PairInsertMergeLog(mCtx, dbgen.PairInsertMergeLogParams{
+	if !slices.Contains(reqs, finish.RequestID) {
+		return false, stale
+	}
+	prep := preparedMergeWithPins{expectedReqs: reqs}
+	prep.plan = *matched
+	prep.suite, prep.ffProof, err = verifyFastForwardSuite(ctx, repo, *matched, data)
+	if err != nil {
+		return false, err
+	}
+
+	// Run slow checks outside the lock. Git refs and policy may change even
+	// when the Desk revision stays the same, so always rebuild the live plan.
+	unlock, err := lockRepoMerge(ctx, repo.Path)
+	if err != nil {
+		return false, err
+	}
+	defer unlock()
+	if err := a.db.QueryRow(ctx, stateQuery).Scan(&data); err != nil {
+		return false, err
+	}
+	snap, err = parseMergeRevSnapshot(data)
+	if err != nil {
+		return false, err
+	}
+	input := mergeRequest{
+		Rev: finish.Rev, Target: matched.Target, Source: branch, SHA: sha,
+		TargetHead: matched.TargetHead, SyncHead: matched.SyncHead, UpdateCheckout: matched.UpdateCheckout,
+	}
+	plan, suite, err := a.revalidatePreparedPlan(ctx, repo, data, snap, input, prep)
+	if err != nil {
+		return false, err
+	}
+	if _, _, err := a.pendingMergeRequests(ctx, repo, finish.Rev, plan.Commits, reqs); err != nil {
+		return false, err
+	}
+	if err := applyReviewedMerge(ctx, repo, plan, suite, prep.preparedMergeResult); err != nil {
+		return false, err
+	}
+	if err := dbgen.New(a.db).PairInsertMergeLog(ctx, dbgen.PairInsertMergeLogParams{
 		Repo:       repo.Key,
-		Branch:     targetBranch,
-		AppliedSha: appliedSHA,
+		Branch:     repo.Branch,
+		AppliedSha: firstNonEmptyTrimmed(plan.SyncHead, plan.SHA),
 		SourceSha:  sha,
-		TaskID:     taskID,
-		RequestID:  reqID,
+		TaskID:     finish.TaskID,
+		RequestID:  finish.RequestID,
 	}); err != nil {
 		return false, err
 	}
-	_ = a.observeGit(mCtx)
+	_ = a.observeGit(ctx)
 	return true, nil
 }
