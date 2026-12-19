@@ -1,13 +1,4 @@
-import type { GraphEdge, GraphNode, RealityGraph } from "./types";
-
-function isWorkToAdrEdge(kind: GraphEdge["kind"]): boolean {
-  return (
-    kind === "references_adr" ||
-    kind === "verifies_scenario" ||
-    kind === "supports" ||
-    kind === "contradicts"
-  );
-}
+import type { EdgeKind, GraphEdge, GraphNode, NodeKind, RealityGraph } from "./types";
 
 export interface AdrMediatedSpecBridge {
   specNode: GraphNode;
@@ -22,14 +13,7 @@ export function collectAdrMediatedSpecBridges(
   discoveredAdrIds: Iterable<string>,
   hasDirectSpec: (specId: string) => boolean,
 ): AdrMediatedSpecBridge[] {
-  if (
-    anchorNode.kind !== "task" &&
-    anchorNode.kind !== "plan" &&
-    anchorNode.kind !== "diff"
-  ) {
-    return [];
-  }
-  if (anchorNode.integrity !== "trusted") return [];
+  if (anchorNode.integrity !== "trusted" || !work.includes(anchorNode.kind)) return [];
   const results: AdrMediatedSpecBridge[] = [];
   for (const adrId of discoveredAdrIds) {
     const adrNode = graph.nodesById.get(adrId);
@@ -55,198 +39,81 @@ export function collectAdrMediatedSpecBridges(
   return results;
 }
 
-// Multi-hop paths require trusted links and a trusted intermediate node.
+// A rule is directional. The lookup key is the middle node, and the two
+// edge kinds are listed in traversal order. "*" accepts any trusted edge.
+type Rule = readonly [
+  from: readonly NodeKind[],
+  first: readonly EdgeKind[] | "*",
+  second: readonly EdgeKind[] | "*",
+  to: readonly NodeKind[],
+  when?: (mid: GraphNode, second: GraphEdge, target: GraphNode) => boolean,
+];
+
+const artifacts = ["plan", "diff"] as const;
+const work: readonly NodeKind[] = ["task", ...artifacts];
+const documents = ["adr", "openspec"] as const;
+const owns = ["has_plan", "has_diff"] as const;
+const traces = ["references_adr", "modifies_capability", "verifies_scenario"] as const;
+const claims = ["contradicts", "supports", "applies_to"] as const;
+const dependencies = ["concurrent_touch", "unblocks", "consumes_input", "belongs_to_group", "supersedes_task"] as const;
+const adrLinks = ["references_adr", "verifies_scenario", "supports", "contradicts"] as const;
+const activeTarget = (_mid: GraphNode, _edge: GraphEdge, target: GraphNode) =>
+  target.kind !== "task" || !target.isArchived;
+const activeMiddle = (mid: GraphNode) => !mid.isArchived;
+const conflict: Rule = [
+  ["c4_component"], ["touches_component"], "*", ["claim"],
+  (_, edge) => edge.tier === "conflict",
+];
+const viaArtifact: Rule[] = [
+  [["task"], owns, traces, documents],
+  [documents, traces, owns, ["task"], activeTarget],
+];
+
+const bridges: Partial<Record<NodeKind, Rule[]>> = {
+  c4_component: [
+    [work, ["touches_component"], ["governs_component"], ["adr"]],
+    [work, ["touches_component"], ["implements_capability"], ["openspec"]],
+    [documents, "*", ["touches_component"], ["task"], activeTarget],
+  ],
+  plan: viaArtifact,
+  diff: [...viaArtifact, conflict],
+  task: [
+    conflict,
+    [artifacts, owns, ["touches_component"], ["c4_component"]],
+    [artifacts, owns, owns, artifacts],
+    [artifacts, owns, claims, ["claim"]],
+    [artifacts, owns, dependencies, ["task"]],
+    [artifacts, owns, ["references_adr", "modifies_capability", "contradicts", "supports"], documents],
+    [["c4_component"], ["touches_component"], owns, artifacts, activeMiddle],
+    [["claim"], claims, owns, artifacts],
+    [["task"], dependencies, owns, artifacts, activeMiddle],
+  ],
+  openspec: [
+    [["adr"], ["governs_capability"], ["implements_capability"], ["c4_component"]],
+    [["c4_component"], ["implements_capability"], ["governs_capability"], ["adr"]],
+  ],
+  adr: [
+    [["openspec"], ["governs_capability"], ["governs_component"], ["c4_component"]],
+    [["c4_component"], ["governs_component"], ["governs_capability"], ["openspec"]],
+    [work, adrLinks, ["governs_capability"], ["openspec"]],
+    [["openspec"], ["governs_capability"], adrLinks, work, activeTarget],
+    [["claim"], claims, ["governs_capability"], ["openspec"]],
+    [["openspec"], ["governs_capability"], claims, ["claim"]],
+  ],
+};
+
 export function isBridgeAllowed(
-  u: GraphNode,
-  e1: GraphEdge,
-  m: GraphNode,
-  e2: GraphEdge,
-  v: GraphNode,
+  u: GraphNode, e1: GraphEdge, m: GraphNode, e2: GraphEdge, v: GraphNode,
 ): boolean {
-  if (e1.integrity !== "trusted" || e2.integrity !== "trusted") return false;
-  if (m.integrity !== "trusted") return false;
+  if (m.integrity !== "trusted" || e1.integrity !== "trusted" || e2.integrity !== "trusted") return false;
   if (e1.tier === "inferred" || e2.tier === "inferred") return false;
-
-  // Bridge A: task/diff -> c4_component <- adr
-  if (
-    (u.kind === "task" || u.kind === "diff" || u.kind === "plan") &&
-    m.kind === "c4_component" &&
-    v.kind === "adr"
-  ) {
-    return e1.kind === "touches_component" && e2.kind === "governs_component";
-  }
-  // Bridge B: task/diff -> c4_component -> openspec
-  if (
-    (u.kind === "task" || u.kind === "diff" || u.kind === "plan") &&
-    m.kind === "c4_component" &&
-    v.kind === "openspec"
-  ) {
-    return (
-      e1.kind === "touches_component" && e2.kind === "implements_capability"
-    );
-  }
-  // Bridge C: adr/openspec <-> c4_component <- active task
-  if (
-    (u.kind === "adr" || u.kind === "openspec") &&
-    m.kind === "c4_component" &&
-    v.kind === "task" &&
-    !v.isArchived
-  ) {
-    return e2.kind === "touches_component";
-  }
-  // Bridge D: c4_component <- diff/task <- contradicted claim
-  if (
-    u.kind === "c4_component" &&
-    (m.kind === "diff" || m.kind === "task") &&
-    v.kind === "claim" &&
-    e2.tier === "conflict"
-  ) {
-    return e1.kind === "touches_component";
-  }
-  // Bridge E: task <-> plan/diff <-> adr/openspec (deterministic plan/diff artifacts)
-  if (
-    u.kind === "task" &&
-    (m.kind === "plan" || m.kind === "diff") &&
-    (v.kind === "adr" || v.kind === "openspec")
-  ) {
-    return (
-      (e1.kind === "has_plan" || e1.kind === "has_diff") &&
-      (e2.kind === "references_adr" ||
-        e2.kind === "modifies_capability" ||
-        e2.kind === "verifies_scenario")
-    );
-  }
-  if (
-    (u.kind === "adr" || u.kind === "openspec") &&
-    (m.kind === "plan" || m.kind === "diff") &&
-    v.kind === "task" &&
-    !v.isArchived
-  ) {
-    return (
-      (e1.kind === "references_adr" ||
-        e1.kind === "modifies_capability" ||
-        e1.kind === "verifies_scenario") &&
-      (e2.kind === "has_plan" || e2.kind === "has_diff")
-    );
-  }
-  return isArtifactOrArchitectureBridge(u, e1, m, e2, v);
-}
-
-function isArtifactOrArchitectureBridge(
-  u: GraphNode,
-  e1: GraphEdge,
-  m: GraphNode,
-  e2: GraphEdge,
-  v: GraphNode,
-): boolean {
-  // Bridge F: plan/diff <-> task <-> c4_component / plan / diff / claim / unblocks / consumes_input / group
-  if (
-    (u.kind === "plan" || u.kind === "diff") &&
-    m.kind === "task" &&
-    (e1.kind === "has_plan" || e1.kind === "has_diff")
-  ) {
-    if (v.kind === "c4_component") return e2.kind === "touches_component";
-    if (v.kind === "plan" || v.kind === "diff") {
-      return e2.kind === "has_plan" || e2.kind === "has_diff";
-    }
-    if (v.kind === "claim") {
-      return (
-        e2.kind === "contradicts" ||
-        e2.kind === "supports" ||
-        e2.kind === "applies_to"
-      );
-    }
-    if (v.kind === "task") {
-      return (
-        e2.kind === "concurrent_touch" ||
-        e2.kind === "unblocks" ||
-        e2.kind === "consumes_input" ||
-        e2.kind === "belongs_to_group" ||
-        e2.kind === "supersedes_task"
-      );
-    }
-    if (v.kind === "adr" || v.kind === "openspec") {
-      return (
-        e2.kind === "references_adr" ||
-        e2.kind === "modifies_capability" ||
-        e2.kind === "contradicts" ||
-        e2.kind === "supports"
-      );
-    }
-  }
-  if (
-    m.kind === "task" &&
-    (v.kind === "plan" || v.kind === "diff") &&
-    (e2.kind === "has_plan" || e2.kind === "has_diff")
-  ) {
-    if (u.kind === "c4_component" && !m.isArchived) {
-      return e1.kind === "touches_component";
-    }
-    if (u.kind === "claim") {
-      return (
-        e1.kind === "contradicts" ||
-        e1.kind === "supports" ||
-        e1.kind === "applies_to"
-      );
-    }
-    if (u.kind === "task" && !m.isArchived) {
-      return (
-        e1.kind === "concurrent_touch" ||
-        e1.kind === "unblocks" ||
-        e1.kind === "consumes_input" ||
-        e1.kind === "belongs_to_group" ||
-        e1.kind === "supersedes_task"
-      );
-    }
-  }
-  // Bridge G: adr <-> openspec <-> c4_component (and c4_component <-> adr <-> openspec)
-  if (u.kind === "adr" && m.kind === "openspec" && v.kind === "c4_component") {
-    return (
-      e1.kind === "governs_capability" && e2.kind === "implements_capability"
-    );
-  }
-  if (u.kind === "c4_component" && m.kind === "openspec" && v.kind === "adr") {
-    return (
-      e1.kind === "implements_capability" && e2.kind === "governs_capability"
-    );
-  }
-  if (u.kind === "openspec" && m.kind === "adr" && v.kind === "c4_component") {
-    return e1.kind === "governs_capability" && e2.kind === "governs_component";
-  }
-  if (u.kind === "c4_component" && m.kind === "adr" && v.kind === "openspec") {
-    return e1.kind === "governs_component" && e2.kind === "governs_capability";
-  }
-  // Bridge H: task/plan/diff/claim <-> adr <-> openspec
-  if (
-    (u.kind === "task" || u.kind === "plan" || u.kind === "diff") &&
-    m.kind === "adr" &&
-    v.kind === "openspec"
-  ) {
-    return isWorkToAdrEdge(e1.kind) && e2.kind === "governs_capability";
-  }
-  if (
-    u.kind === "openspec" &&
-    m.kind === "adr" &&
-    (v.kind === "task" || v.kind === "plan" || v.kind === "diff") &&
-    (v.kind !== "task" || !v.isArchived)
-  ) {
-    return e1.kind === "governs_capability" && isWorkToAdrEdge(e2.kind);
-  }
-  if (u.kind === "claim" && m.kind === "adr" && v.kind === "openspec") {
-    return (
-      (e1.kind === "contradicts" ||
-        e1.kind === "supports" ||
-        e1.kind === "applies_to") &&
-      e2.kind === "governs_capability"
-    );
-  }
-  if (u.kind === "openspec" && m.kind === "adr" && v.kind === "claim") {
-    return (
-      e1.kind === "governs_capability" &&
-      (e2.kind === "contradicts" ||
-        e2.kind === "supports" ||
-        e2.kind === "applies_to")
-    );
+  const rules = bridges[m.kind];
+  if (!Array.isArray(rules)) return false;
+  for (const [from, first, second, to, when] of rules) {
+    if (!from.includes(u.kind) || !to.includes(v.kind)) continue;
+    if (first !== "*" && !first.includes(e1.kind)) continue;
+    if (second !== "*" && !second.includes(e2.kind)) continue;
+    if (!when || when(m, e2, v)) return true;
   }
   return false;
 }
