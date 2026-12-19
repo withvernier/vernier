@@ -26,6 +26,7 @@ struct MenuQueueItem {
 final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     let windowRegistry = ProjectWindowRegistry.shared
     lazy var spotlight = VernierSpotlight()
+    var meetingRecorder: VernierMeetingRecorder?
     let globalShortcut = VernierGlobalShortcut()
     var automationObservers: [NSObjectProtocol] = []
     var pendingDraftIDs: Set<String> = []
@@ -97,6 +98,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        meetingRecorder?.finishOnTermination()
         globalShortcut.stop()
         automationObservers.forEach { NotificationCenter.default.removeObserver($0) }
         automationObservers.removeAll()
@@ -489,5 +491,95 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
 
     func formatActiveRunsCount(_ count: Int, locale: String? = nil) -> String {
         VernierL10n.formatActiveRunsCount(count, locale: locale)
+    }
+}
+
+
+extension VernierAppDelegate {
+    @objc func menuRecordConversation() {
+        conversationRecorder().showFloatingRecorder()
+    }
+
+    @objc func menuImportMeetingAudio() {
+        conversationRecorder().showAudioImporter()
+    }
+
+    func addMeetingCommands(to menu: NSMenu, locale: String?) {
+        let recordConversation = menu.addCommand(VernierMeetingRecorder.title(locale: locale),
+                                                     symbol: "mic", action: #selector(menuRecordConversation))
+        recordConversation.target = self
+        let importAudio = VernierL10n.currentLocale(storedOverride: locale) == "ru" ? "Открыть аудио для расшифровки…" : "Open Audio for Transcription…"
+        menu.addCommand(importAudio, symbol: "waveform", action: #selector(menuImportMeetingAudio)).target = self
+    }
+
+    private func conversationRecorder() -> VernierMeetingRecorder {
+        if let meetingRecorder { return meetingRecorder }
+        let recorder = VernierMeetingRecorder()
+        recorder.signalDestination = { [weak self] in
+            guard let project = self?.activeController, project.isLocalRepo, !project.isDemo else { return nil }
+            return { [weak project] file, id in await project?.ingestMeetingTranscript(file, id: id) == true }
+        }
+        meetingRecorder = recorder
+        return recorder
+    }
+}
+
+extension VernierProjectWindowController {
+    func ingestMeetingTranscript(_ file: URL, id: String) async -> Bool {
+        guard isLocalRepo, let origin = automationOrigin,
+              let markdown = try? String(contentsOf: file, encoding: .utf8),
+              markdown.split(separator: "\n").count > 1 else { return false }
+        let title = VernierMeetingRecorder.title()
+        let script = """
+        if (location.origin !== expectedOrigin) return false;
+        const bytes = new TextEncoder();
+        const parts = [];
+        let chunk = '';
+        for (const line of body.split('\\n')) {
+            const next = chunk + line + '\\n';
+            if (bytes.encode(JSON.stringify(next)).length <= 112 * 1024) chunk = next;
+            else {
+                if (!chunk || bytes.encode(JSON.stringify(line)).length > 112 * 1024) return false;
+                parts.push(chunk);
+                chunk = line + '\\n';
+            }
+        }
+        if (chunk.trim()) parts.push(chunk);
+        for (let i = 0; i < parts.length; i++) {
+            const root = 'vernier-recorder:' + id;
+            const payload = {
+                channel: 'messenger', external_id: i ? `${root}:${i}` : root,
+                sender: 'Vernier Recorder · GigaAM-v4', sender_kind: 'external_ai', private: true,
+                title: parts.length > 1 ? `${title} (${i + 1}/${parts.length})` : title, body: parts[i]
+            };
+            if (i) payload.parent_external_id = root;
+            const response = await fetch('/api/ingest', {
+                method: 'POST', credentials: 'same-origin', redirect: 'error',
+                headers: { 'X-VRN-Desk': '1', 'Content-Type': 'application/json' },
+                body: JSON.stringify(payload)
+            });
+            if (!response.ok) return false;
+            const accepted = await response.json();
+            if (!accepted.letter_id || accepted.confidentiality !== 'private' || accepted.integrity !== 'untrusted') return false;
+        }
+        return parts.length > 0;
+        """
+        let result = try? await webView.callAsyncJavaScript(
+            script, arguments: ["expectedOrigin": origin, "id": id, "title": title, "body": markdown], contentWorld: .page
+        )
+        return result as? Bool == true
+    }
+}
+
+enum MeetingRecorderError: LocalizedError {
+    case recordingFailed, logFailed, lineFormat, emptyLine
+
+    var errorDescription: String? {
+        switch self {
+        case .recordingFailed: VernierMeetingRecorder.localized("Не удалось начать запись с микрофона.", "Could not start recording from the microphone.")
+        case .lineFormat: VernierMeetingRecorder.localized("Не удалось настроить аудиовыход.", "Could not configure system audio capture.")
+        case .emptyLine: VernierMeetingRecorder.localized("Аудиовыход не передал данные. Проверьте доступ Vernier к системному аудио.", "System audio delivered no data. Check Vernier’s system audio recording permission.")
+        case .logFailed: VernierMeetingRecorder.localized("Не удалось открыть журнал обработки.", "Could not open the transcription log.")
+        }
     }
 }

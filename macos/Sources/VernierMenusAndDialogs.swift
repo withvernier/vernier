@@ -510,6 +510,7 @@ extension VernierAppDelegate {
         rebuildRecentReposMenu(locale: locale)
         fileMenu.addItem(recentItem)
         fileMenu.addCommand(t("menu.file.openDemo"), symbol: "play.rectangle", action: #selector(menuOpenDemoMode))
+        addMeetingCommands(to: fileMenu, locale: locale)
         fileMenu.addItem(.separator())
         addProjectActions(to: fileMenu, locale: locale)
         let rebuildItem = fileMenu.addCommand(t("menu.file.rebuild"), symbol: "hammer", action: #selector(menuRebuildAndRelaunch), key: "B")

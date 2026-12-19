@@ -72,6 +72,7 @@ sign_with_extensions() {
   fi
   group="$team.dev.vernier.desk.shared"
   extension_entitlements "$host" "$group" 0
+  /usr/libexec/PlistBuddy -c 'Add :com.apple.security.device.audio-input bool true' "$host"
   extension_entitlements "$plugins" "$group" 1
   build_extension Widget "$group" "$plugins"
   build_extension Share "$group" "$plugins"
