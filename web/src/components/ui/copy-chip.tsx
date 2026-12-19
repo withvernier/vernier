@@ -1,5 +1,6 @@
 import * as React from "react";
 import { Check, Copy } from "lucide-react";
+import { useClipboard } from "@/components/ui/use-clipboard";
 import { cn } from "@/lib/cn";
 
 export type CopyChipKind = "task" | "sha" | "branch" | "path" | "cmd";
@@ -27,29 +28,12 @@ export function CopyChip({
   wrap?: boolean;
   className?: string;
 }) {
-  const [copied, setCopied] = React.useState(false);
-  const timerRef = React.useRef<number | null>(null);
-
-  React.useEffect(() => {
-    return () => {
-      if (timerRef.current !== null) {
-        window.clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
+  const { copied, copy } = useClipboard(value);
 
   const handleCopy = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     e.preventDefault();
-    navigator.clipboard?.writeText(value);
-    setCopied(true);
-    if (timerRef.current !== null) {
-      window.clearTimeout(timerRef.current);
-    }
-    timerRef.current = window.setTimeout(() => {
-      setCopied(false);
-      timerRef.current = null;
-    }, 1400);
+    void copy();
   };
 
   return (

@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
+import { useClipboard } from "@/components/ui/use-clipboard";
 import { cn } from "@/lib/cn";
 import { parseStreamJsonLogEntry, type ReadableStreamLogEntry } from "./coordinator-log-parser";
 import {
@@ -260,9 +261,9 @@ export function CoordinatorLogViewerView({
 }) {
   const [autoScroll, setAutoScroll] = React.useState(true);
   const [viewMode, setViewMode] = React.useState<LogViewMode>(initialViewMode);
-  const [copied, setCopied] = React.useState(false);
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const rawLines = logData?.lines ?? "";
+  const { copied, copy } = useClipboard(rawLines, 1600);
   const parsedLines = React.useMemo(() => parseCoordinatorLogLines(rawLines), [rawLines]);
 
   React.useEffect(() => {
@@ -270,13 +271,9 @@ export function CoordinatorLogViewerView({
     scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
   }, [parsedLines.length, autoScroll]);
 
-  const handleCopyLogs = React.useCallback(() => {
-    if (!rawLines) return;
-    navigator.clipboard?.writeText(rawLines);
-    setCopied(true);
-    toast.success("Логи запуска скопированы");
-    window.setTimeout(() => setCopied(false), 1600);
-  }, [rawLines]);
+  const handleCopyLogs = React.useCallback(async () => {
+    if (await copy()) toast.success("Логи запуска скопированы");
+  }, [copy]);
 
   if (!dispatch) {
     return (

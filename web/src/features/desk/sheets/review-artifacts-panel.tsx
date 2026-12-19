@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button";
 import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { VirtualList } from "@/components/ui/virtual-list";
+import { useClipboard } from "@/components/ui/use-clipboard";
 import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 
@@ -425,7 +426,6 @@ export function ArtifactLogItem({
   const [open, setOpen] = React.useState(defaultExpanded);
   const [retrySeq, setRetrySeq] = React.useState(0);
   const [textState, setTextState] = React.useState<ArtifactTextLoadState>(() => ({ content: preloadedText, loading: false, error: null }));
-  const [copied, setCopied] = React.useState(false);
   const loaderRef = React.useRef<ReturnType<typeof createArtifactTextLoader> | null>(null);
   const lastRetryRef = React.useRef(0);
   if (!loaderRef.current) loaderRef.current = createArtifactTextLoader();
@@ -447,10 +447,7 @@ export function ArtifactLogItem({
   const displayTitle = formatted.text || `${kindLabel} #${artifact.id}`;
   const rawTitle = artifact.caption.trim() || displayTitle;
   const isFail = formatted.verdict === "fail";
-  const handleCopy = React.useCallback(() => {
-    if (!content || typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
-    void navigator.clipboard.writeText(content).then(() => { setCopied(true); window.setTimeout(() => setCopied(false), 1600); });
-  }, [content]);
+  const { copied, copy: handleCopy } = useClipboard(content, 1600);
 
   return (
     <div data-artifact-card={artifact.id} data-artifact-kind={artifact.kind} className="bg-surface">
