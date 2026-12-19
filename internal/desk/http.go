@@ -288,8 +288,8 @@ func (a *App) acquireChangeLocks(ctx context.Context, q *dbgen.Queries, c Comman
 		if err != nil {
 			return nil, err
 		}
-		if c.Rev < 1 || itemRev.UpdatedRev > c.Rev || c.Rev > globalRev {
-			return nil, stale
+		if err := checkActionRevFloor(ctx, q, c, itemRev.UpdatedRev, globalRev); err != nil {
+			return nil, err
 		}
 		return []string{c.Task}, nil
 	}
@@ -305,8 +305,8 @@ func (a *App) acquireChangeLocks(ctx context.Context, q *dbgen.Queries, c Comman
 	if err != nil {
 		return nil, err
 	}
-	if rev != c.Rev {
-		return nil, stale
+	if err := checkGlobalActionRev(c, lockedTasks, rev); err != nil {
+		return nil, err
 	}
 	return lockedTasks, nil
 }
@@ -366,7 +366,7 @@ func (a *App) change(ctx context.Context, c Command) (actionResult, error) {
 	var preflight *actionPreflight
 	if perTask && (c.Action == "start" || c.Action == "submit") {
 		var err error
-		preflight, err = a.preflightAction(ctx, c)
+		preflight, err = a.preflightActionWithRevFloor(ctx, c)
 		if err != nil {
 			return actionResult{}, err
 		}

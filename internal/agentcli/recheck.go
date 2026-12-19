@@ -168,8 +168,8 @@ func (c client) checkCmd(ctx context.Context, s state, t task, args []string, in
 	if f.Parse(args) != nil || f.NArg() != 0 || *rev <= 0 || *checkID <= 0 || (*pass == *fail) {
 		return nil, errors.New(usage)
 	}
-	if *rev != s.Data.Rev {
-		return nil, stale
+	if err := checkTaskRev(s, t, *rev); err != nil {
+		return nil, err
 	}
 	text := *body
 	if text == "-" {
@@ -227,7 +227,7 @@ func (c client) checkCmd(ctx context.Context, s state, t task, args []string, in
 	}
 	return object{
 		"action": "check",
-		"rev":    *rev + 1,
+		"rev":    effectiveWriteRev(s, *rev) + 1,
 		"task":   t.key(),
 		"check":  res.Check,
 		"part":   ic.Part,

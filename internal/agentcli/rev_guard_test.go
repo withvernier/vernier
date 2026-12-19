@@ -74,21 +74,24 @@ type perTaskMockDesk struct {
 	nextRunID    int64
 	nextReqID    int64
 	nextLetterID int64
+	nextHandoff  int64
 	posted       []map[string]any
 }
 
 type mockTaskState struct {
-	id         string
-	number     int64
-	title      string
-	updatedRev int64
-	repo       string
-	branch     string
-	state      string
-	verdict    string
-	plan       int64
-	partState  string
-	runs       []binding
+	id          string
+	number      int64
+	title       string
+	updatedRev  int64
+	repo        string
+	branch      string
+	state       string
+	verdict     string
+	plan        int64
+	partState   string
+	runs        []binding
+	handoffs    []handoff
+	inputChecks []inputCheck
 }
 
 func (m *perTaskMockDesk) findTask(id string) *mockTaskState {
@@ -109,18 +112,20 @@ func (m *perTaskMockDesk) snapshotLocked() map[string]any {
 			runs = []binding{}
 		}
 		tasks = append(tasks, map[string]any{
-			"id":          tk.id,
-			"number":      tk.number,
-			"title":       tk.title,
-			"kind":        "work",
-			"repo":        tk.repo,
-			"branch":      tk.branch,
-			"state":       tk.state,
-			"verdict":     tk.verdict,
-			"plan":        tk.plan,
-			"updated_rev": tk.updatedRev,
-			"parts":       []any{partObj},
-			"runs":        runs,
+			"id":           tk.id,
+			"number":       tk.number,
+			"title":        tk.title,
+			"kind":         "work",
+			"repo":         tk.repo,
+			"branch":       tk.branch,
+			"state":        tk.state,
+			"verdict":      tk.verdict,
+			"plan":         tk.plan,
+			"updated_rev":  tk.updatedRev,
+			"parts":        []any{partObj},
+			"runs":         runs,
+			"handoffs":     tk.handoffs,
+			"input_checks": tk.inputChecks,
 		})
 	}
 	repos := map[string]any{}
@@ -162,7 +167,7 @@ func (m *perTaskMockDesk) handle(w http.ResponseWriter, r *http.Request) {
 	passedRev := int64(body["rev"].(float64))
 
 	if taskID == "" {
-		if passedRev != m.globalRev {
+		if passedRev < 1 || passedRev > m.globalRev {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
@@ -202,6 +207,26 @@ func (m *perTaskMockDesk) handle(w http.ResponseWriter, r *http.Request) {
 			tk.partState = "review"
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"request": m.nextReqID, "task": tk.id})
+	case "handoff_offer":
+		m.nextHandoff++
+		runID := int64(body["run"].(float64))
+		partStr, _ := body["part"].(string)
+		toStr, _ := body["recipient"].(string)
+		fromStr, _ := body["holder"].(string)
+		tk.handoffs = append(tk.handoffs, handoff{ID: m.nextHandoff, Run: runID, Plan: tk.plan, Part: partStr, From: fromStr, To: toStr, Status: "pending"})
+		_ = json.NewEncoder(w).Encode(map[string]any{"run": runID, "handoff": m.nextHandoff})
+	case "handoff_accept":
+		m.nextRunID++
+		hid := int64(body["handoff"].(float64))
+		tk.handoffs = nil
+		_ = json.NewEncoder(w).Encode(map[string]any{"run": m.nextRunID, "handoff": hid})
+	case "handoff_decline", "handoff_cancel":
+		hid := int64(body["handoff"].(float64))
+		tk.handoffs = nil
+		_ = json.NewEncoder(w).Encode(map[string]any{"run": 55, "handoff": hid})
+	case "record_input_check":
+		cid := int64(body["id"].(float64))
+		_ = json.NewEncoder(w).Encode(map[string]any{"check": cid})
 	default:
 		m.nextLetterID++
 		_ = json.NewEncoder(w).Encode(map[string]any{"letter": m.nextLetterID, "task": tk.id})
@@ -361,9 +386,16 @@ func TestPerTaskRevForStopAskPlanProgressCriticalAndGlobalProposal(t *testing.T)
 		t.Fatalf("stop VRN-201 with rev=30 (< global 31) failed: %v", err)
 	}
 
-	// Non-task proposal MUST still enforce global rev equality.
-	if _, err := runRevGuardAgentJSON(t, port, "proposal", "-rev", "30", "-title", "New idea", "-body", "Details"); !errors.Is(err, stale) {
-		t.Fatalf("proposal with outdated global rev = %v, want stale", err)
+	// Standalone proposal uses rev-floor (1 <= rev <= globalRev) and rejects future rev locally.
+	propOut, err := runRevGuardAgentJSON(t, port, "proposal", "-rev", "30", "-title", "New idea", "-body", "Details")
+	if err != nil {
+		t.Fatalf("proposal with older global rev=30 (<= 32) failed: %v", err)
+	}
+	if gotRev := int64(propOut["rev"].(float64)); gotRev != 33 {
+		t.Fatalf("proposal rev = %d, want 33", gotRev)
+	}
+	if _, err := runRevGuardAgentJSON(t, port, "proposal", "-rev", "99", "-title", "Future", "-body", "Must fail"); !errors.Is(err, stale) {
+		t.Fatalf("proposal with future rev = %v, want stale", err)
 	}
 
 	// Show and brief expose updated_rev on task objects.
@@ -405,5 +437,108 @@ func TestStaleServerRacePropagatesConflictWithoutRetry(t *testing.T) {
 	}
 	if posts != 1 {
 		t.Fatalf("expected exactly 1 POST attempt (no retry), got %d", posts)
+	}
+}
+
+func TestHandoffConsultAndRecheckRevFloor(t *testing.T) {
+	repoRoot, wtA, _, head := initRevGuardGitWorktrees(t)
+	digest := strings.Repeat("a", 64)
+	mock := &perTaskMockDesk{
+		globalRev: 40,
+		repoPath:  repoRoot,
+		tasks: []*mockTaskState{
+			{
+				id: "task-h", number: 401, title: "Handoff & Recheck", updatedRev: 30,
+				repo: "demo", branch: "main", state: "results_due", verdict: "approve", plan: 1, partState: "missing",
+				runs:        []binding{{ID: 71, Plan: 1, Part: "R1", Root: wtA, Branch: "feat/a", Base: head, Holder: "alice"}},
+				inputChecks: []inputCheck{{ID: 91, Plan: 1, Part: "R1", Digest: digest, Status: "pending", IsLatest: true}},
+			},
+			{id: "task-other", number: 402, title: "Other", updatedRev: 40, state: "needs_plan"},
+		},
+	}
+	srv := httptest.NewServer(http.HandlerFunc(mock.handle))
+	defer srv.Close()
+	port := strings.TrimPrefix(srv.URL, "http://127.0.0.1:")
+
+	// 1. consult succeeds with rev=35 (< global 40, >= updated_rev 30) and reports bumped global rev.
+	consultRes, err := runRevGuardAgentJSON(t, port, "consult", "VRN-401", "-rev", "35", "-body", "Question?")
+	if err != nil {
+		t.Fatalf("consult with rev=35 failed: %v", err)
+	}
+	if got := int64(consultRes["rev"].(float64)); got != 41 {
+		t.Fatalf("consult rev = %d, want 41", got)
+	}
+
+	// Bump global via task-other -> global=42 while VRN-401 updated_rev=41.
+	if _, err := runRevGuardAgentJSON(t, port, "progress", "VRN-402", "-rev", "41", "-body", "Other progress"); err != nil {
+		t.Fatalf("progress VRN-402 failed: %v", err)
+	}
+
+	// 2. handoff offer succeeds with rev=41 (< global 42) and rejects stale rev=39 (< updated_rev 41) locally.
+	t.Chdir(wtA)
+	postsBefore := len(mock.posted)
+	if _, err := runRevGuardAgentJSON(t, port, "handoff", "offer", "VRN-401", "-rev", "39", "-run", "71", "-part", "R1", "-to", "bob"); !errors.Is(err, stale) {
+		t.Fatalf("stale handoff offer = %v, want stale", err)
+	}
+	if len(mock.posted) != postsBefore {
+		t.Fatal("stale handoff offer must fail locally before POST")
+	}
+	offerRes, err := runRevGuardAgentJSON(t, port, "handoff", "offer", "VRN-401", "-rev", "41", "-run", "71", "-part", "R1", "-to", "bob")
+	if err != nil {
+		t.Fatalf("handoff offer with rev=41 (< global 42) failed: %v", err)
+	}
+	if got := int64(offerRes["rev"].(float64)); got != 43 {
+		t.Fatalf("handoff offer rev = %d, want 43", got)
+	}
+	hid := int64(offerRes["handoff"].(float64))
+
+	// Bump global via task-other -> global=44 while VRN-401 updated_rev=43.
+	if _, err := runRevGuardAgentJSON(t, port, "progress", "VRN-402", "-rev", "43", "-body", "Other progress 2"); err != nil {
+		t.Fatalf("progress VRN-402 failed: %v", err)
+	}
+
+	// 3. handoff decline + re-offer + handoff accept succeed with rev < globalRev.
+	decRes, err := runRevGuardAgentJSON(t, port, "handoff", "decline", "VRN-401", "-rev", "43", "-handoff", fmt.Sprint(hid), "-holder", "bob")
+	if err != nil {
+		t.Fatalf("handoff decline with rev=43 (< global 44) failed: %v", err)
+	}
+	if got := int64(decRes["rev"].(float64)); got != 45 {
+		t.Fatalf("handoff decline rev = %d, want 45", got)
+	}
+	offer2, err := runRevGuardAgentJSON(t, port, "handoff", "offer", "VRN-401", "-rev", "45", "-run", "71", "-part", "R1", "-to", "bob")
+	if err != nil {
+		t.Fatalf("second handoff offer failed: %v", err)
+	}
+	hid2 := int64(offer2["handoff"].(float64))
+	if _, err := runRevGuardAgentJSON(t, port, "progress", "VRN-402", "-rev", "46", "-body", "Other progress 3"); err != nil {
+		t.Fatalf("progress VRN-402 failed: %v", err)
+	}
+	accRes, err := runRevGuardAgentJSON(t, port, "handoff", "accept", "VRN-401", "-rev", "46", "-handoff", fmt.Sprint(hid2), "-holder", "bob", "-accept")
+	if err != nil {
+		t.Fatalf("handoff accept with rev=46 (< global 47) failed: %v", err)
+	}
+	if got := int64(accRes["rev"].(float64)); got != 48 {
+		t.Fatalf("handoff accept rev = %d, want 48", got)
+	}
+
+	// Bump global via task-other -> global=49 while VRN-401 updated_rev=48.
+	if _, err := runRevGuardAgentJSON(t, port, "progress", "VRN-402", "-rev", "48", "-body", "Other progress 4"); err != nil {
+		t.Fatalf("progress VRN-402 failed: %v", err)
+	}
+
+	// 4. check (recheck) succeeds with rev=48 (< global 49) and rejects stale rev=47 locally.
+	postsBefore = len(mock.posted)
+	if _, err := runRevGuardAgentJSON(t, port, "check", "VRN-401", "-rev", "47", "-check", "91", "-pass"); !errors.Is(err, stale) {
+		t.Fatalf("stale check = %v, want stale", err)
+	}
+	if len(mock.posted) != postsBefore {
+		t.Fatal("stale check must fail locally before POST")
+	}
+	chkRes, err := runRevGuardAgentJSON(t, port, "check", "VRN-401", "-rev", "48", "-check", "91", "-pass")
+	if err != nil {
+		t.Fatalf("check with rev=48 (< global 49) failed: %v", err)
+	}
+	if got := int64(chkRes["rev"].(float64)); got != 50 {
+		t.Fatalf("check rev = %d, want 50", got)
 	}
 }

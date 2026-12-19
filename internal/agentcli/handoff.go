@@ -74,8 +74,8 @@ func (c client) consultCmd(ctx context.Context, args []string, in io.Reader) (ob
 	if *rev <= 0 {
 		return nil, errors.New(usage)
 	}
-	if *rev != s.Data.Rev {
-		return nil, stale
+	if err := checkTaskRev(s, t, *rev); err != nil {
+		return nil, err
 	}
 	if *reply != 0 {
 		i := slices.IndexFunc(s.Data.Letters, func(l letter) bool {
@@ -109,16 +109,14 @@ func (c client) consultCmd(ctx context.Context, args []string, in io.Reader) (ob
 	if res.Letter < 1 {
 		return nil, errors.New("нет номера письма, проверьте почту до повтора")
 	}
+	outRev := effectiveWriteRev(s, *rev) + 1
 	if fresh, err := c.read(ctx); err == nil {
 		if ft, err := fresh.lookup(key); err == nil {
 			s, t = fresh, ft
 		}
 	}
 	out := c.buildConsultPacket(s, t, *partFilter, to)
-	out["action"] = "consult"
-	out["letter"] = res.Letter
-	out["url"] = c.link("msg", res.Letter)
-	out["rev"] = *rev + 1
+	out["action"], out["letter"], out["url"], out["rev"] = "consult", res.Letter, c.link("msg", res.Letter), outRev
 	return out, nil
 }
 
@@ -226,12 +224,12 @@ func (c client) handoffPrepare(ctx context.Context, sub, key string, args []stri
 	if err != nil {
 		return nil, err
 	}
-	if sub == "offer" && rev != s.Data.Rev {
-		return nil, stale
-	}
 	t, err := s.lookup(key)
 	if err != nil {
 		return nil, err
+	}
+	if sub == "offer" && checkTaskRev(s, t, rev) != nil {
+		return nil, stale
 	}
 	uIdx := slices.IndexFunc(t.Runs, func(u binding) bool {
 		return u.ID == *runID && u.Part == *partFlag && u.Plan == t.Plan
@@ -299,7 +297,7 @@ func (c client) handoffPrepare(ctx context.Context, sub, key string, args []stri
 	}
 	return object{
 		"action":  "handoff_offer",
-		"rev":     rev + 1,
+		"rev":     effectiveWriteRev(s, rev) + 1,
 		"task":    t.key(),
 		"handoff": res.Handoff,
 		"run":     res.Run,
@@ -403,11 +401,11 @@ func (c client) handoffAcceptCmd(ctx context.Context, key string, args []string,
 	if err != nil {
 		return nil, err
 	}
-	if *rev != s.Data.Rev {
-		return nil, stale
-	}
 	t, err := s.lookup(key)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkTaskRev(s, t, *rev); err != nil {
 		return nil, err
 	}
 	hIdx := slices.IndexFunc(t.Handoffs, func(h handoff) bool { return h.ID == *handoffID && h.Status == "pending" })
@@ -458,7 +456,7 @@ func (c client) handoffAcceptCmd(ctx context.Context, key string, args []string,
 	}
 	return object{
 		"action":  "handoff_accept",
-		"rev":     *rev + 1,
+		"rev":     effectiveWriteRev(s, *rev) + 1,
 		"task":    t.key(),
 		"handoff": res.Handoff,
 		"run":     res.Run,
@@ -494,11 +492,11 @@ func (c client) handoffResolveCmd(ctx context.Context, sub, key string, args []s
 	if err != nil {
 		return nil, err
 	}
-	if *rev != s.Data.Rev {
-		return nil, stale
-	}
 	t, err := s.lookup(key)
 	if err != nil {
+		return nil, err
+	}
+	if err := checkTaskRev(s, t, *rev); err != nil {
 		return nil, err
 	}
 	action := "handoff_" + sub
@@ -520,7 +518,7 @@ func (c client) handoffResolveCmd(ctx context.Context, sub, key string, args []s
 	}
 	return object{
 		"action":  action,
-		"rev":     *rev + 1,
+		"rev":     effectiveWriteRev(s, *rev) + 1,
 		"task":    t.key(),
 		"handoff": res.Handoff,
 		"run":     res.Run,

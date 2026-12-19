@@ -11,55 +11,111 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
-var attrLinkRe = regexp.MustCompile(`\b(?:href|src)="([^"]+)"`)
+var (
+	attrLinkRe = regexp.MustCompile(`\b(?:href|src)="([^"]+)"`)
+	adrFileRe  = regexp.MustCompile(`^(ADR-\d{4})`)
+)
+
+type repoADREntry struct{ id, status string }
+
+type repoPortalFixture struct {
+	components, specs                  []string
+	adrs                               []repoADREntry
+	traceCount, acceptedADRs, propADRs int
+}
+
+func loadRepoPortalFixture(t *testing.T, rootDir string) repoPortalFixture {
+	t.Helper()
+	var arch struct {
+		Components []struct {
+			ID string `yaml:"id"`
+		} `yaml:"components"`
+		Traces []any `yaml:"traces"`
+	}
+	if err := yaml.Unmarshal([]byte(mustReadFile(t, filepath.Join(rootDir, "openspec", "architecture.yaml"))), &arch); err != nil {
+		t.Fatalf("parse openspec/architecture.yaml: %v", err)
+	}
+	fix := repoPortalFixture{traceCount: len(arch.Traces)}
+	for _, c := range arch.Components {
+		fix.components = append(fix.components, c.ID)
+	}
+	specFiles, err := filepath.Glob(filepath.Join(rootDir, "openspec", "specs", "*", "spec.md"))
+	if err != nil {
+		t.Fatalf("glob openspec/specs: %v", err)
+	}
+	for _, p := range specFiles {
+		fix.specs = append(fix.specs, filepath.Base(filepath.Dir(p)))
+	}
+	adrFiles, err := filepath.Glob(filepath.Join(rootDir, "docs", "adr", "ADR-*.md"))
+	if err != nil {
+		t.Fatalf("glob docs/adr: %v", err)
+	}
+	for _, p := range adrFiles {
+		m := adrFileRe.FindStringSubmatch(filepath.Base(p))
+		if len(m) < 2 {
+			continue
+		}
+		raw, status := strings.ReplaceAll(mustReadFile(t, p), "\r\n", "\n"), "proposed"
+		if strings.HasPrefix(raw, "---\n") {
+			if end := strings.Index(raw[4:], "\n---\n"); end >= 0 {
+				var fm struct {
+					Status string `yaml:"status"`
+				}
+				_ = yaml.Unmarshal([]byte(raw[4:4+end]), &fm)
+				if s := strings.TrimSpace(fm.Status); s != "" {
+					status = s
+				}
+			}
+		}
+		switch strings.ToLower(status) {
+		case "accepted":
+			fix.acceptedADRs++
+		case "proposed":
+			fix.propADRs++
+		}
+		fix.adrs = append(fix.adrs, repoADREntry{id: m[1], status: status})
+	}
+	if len(fix.components) == 0 || len(fix.specs) == 0 || len(fix.adrs) == 0 || fix.traceCount == 0 {
+		t.Fatalf("unexpected empty repo fixture: %+v", fix)
+	}
+	return fix
+}
+
+func assertRepoStats(t *testing.T, stats generateStats, repo repoPortalFixture, checkADRStatuses bool) {
+	t.Helper()
+	if stats.ComponentCount != len(repo.components) || stats.SpecCount != len(repo.specs) ||
+		stats.ADRCount != len(repo.adrs) || stats.TraceCount != repo.traceCount {
+		t.Fatalf("stats mismatch: got comps=%d specs=%d adrs=%d traces=%d, want %d/%d/%d/%d",
+			stats.ComponentCount, stats.SpecCount, stats.ADRCount, stats.TraceCount,
+			len(repo.components), len(repo.specs), len(repo.adrs), repo.traceCount)
+	}
+	if checkADRStatuses && (stats.AcceptedADRCount != repo.acceptedADRs || stats.ProposedADRCount != repo.propADRs) {
+		t.Fatalf("ADR status counts mismatch: got accepted=%d proposed=%d, want %d/%d",
+			stats.AcceptedADRCount, stats.ProposedADRCount, repo.acceptedADRs, repo.propADRs)
+	}
+}
 
 func TestGeneratePagesPortalFromOpenSpecAndADRs(t *testing.T) {
 	t.Parallel()
 
+	repo := loadRepoPortalFixture(t, "..")
 	outDir := t.TempDir()
-	stats, err := generateSite(generateConfig{
-		RootDir:    "..",
-		OutDir:     outDir,
-		GitHubRepo: defaultGitHubRepo,
-	})
+	stats, err := generateSite(generateConfig{RootDir: "..", OutDir: outDir, GitHubRepo: defaultGitHubRepo})
 	if err != nil {
 		t.Fatalf("generateSite(repo root) failed: %v", err)
 	}
-
-	if stats.ComponentCount != 18 {
-		t.Fatalf("expected 18 C4 components, got %d", stats.ComponentCount)
-	}
-	if stats.SpecCount != 6 {
-		t.Fatalf("expected 6 OpenSpec specs, got %d", stats.SpecCount)
-	}
-	if stats.ADRCount < 15 {
-		t.Fatalf("expected at least 15 ADRs, got %d", stats.ADRCount)
-	}
-	if stats.AcceptedADRCount == 0 || stats.ProposedADRCount == 0 {
-		t.Fatalf("expected both accepted and proposed ADRs, got accepted=%d proposed=%d",
-			stats.AcceptedADRCount, stats.ProposedADRCount)
-	}
-	if stats.TraceCount < 20 {
-		t.Fatalf("expected at least 20 traces, got %d", stats.TraceCount)
-	}
+	assertRepoStats(t, stats, repo, true)
 
 	// Verify core static files exist.
-	requiredFiles := []string{
-		".nojekyll",
-		"assets/style.css",
-		"assets/theme.js",
-		"index.html",
-		"architecture/index.html",
-		"specs/index.html",
-		"adr/index.html",
-		"cli/index.html",
-		"downloads/index.html",
-	}
-	for _, rel := range requiredFiles {
-		full := filepath.Join(outDir, filepath.FromSlash(rel))
-		info, err := os.Stat(full)
+	for _, rel := range []string{
+		".nojekyll", "assets/style.css", "assets/theme.js", "index.html",
+		"architecture/index.html", "specs/index.html", "adr/index.html", "cli/index.html", "downloads/index.html",
+	} {
+		info, err := os.Stat(filepath.Join(outDir, filepath.FromSlash(rel)))
 		if err != nil {
 			t.Fatalf("missing generated file %s: %v", rel, err)
 		}
@@ -71,41 +127,26 @@ func TestGeneratePagesPortalFromOpenSpecAndADRs(t *testing.T) {
 	// Verify index.html content and theme toggle.
 	indexHTML := mustReadFile(t, filepath.Join(outDir, "index.html"))
 	for _, want := range []string{
-		"Vernier",
-		"install.sh",
-		"withvernier/vernier",
-		"theme-toggle",
-		"architecture/index.html",
-		"specs/index.html",
-		"adr/index.html",
-		"downloads/index.html",
+		"Vernier", "install.sh", "withvernier/vernier", "theme-toggle",
+		"architecture/index.html", "specs/index.html", "adr/index.html", "downloads/index.html",
 	} {
 		if !strings.Contains(indexHTML, want) {
 			t.Errorf("index.html missing expected content %q", want)
 		}
 	}
 
-	// Verify all 18 C4 components in architecture/index.html.
+	// Verify all C4 components from architecture.yaml appear in architecture/index.html.
 	archHTML := mustReadFile(t, filepath.Join(outDir, "architecture", "index.html"))
-	expectedComponents := []string{
-		"ui-kit", "ui-api", "ui-hq", "ui-desk", "macos-shell",
-		"skill-catalog", "coordinator", "rag", "research", "agent", "desk", "spec-catalog", "security",
-		"ctx-compare", "gitcheck", "eval", "jira", "model",
-	}
-	for _, comp := range expectedComponents {
+	for _, comp := range repo.components {
 		marker := `id="comp-` + comp + `"`
 		if !strings.Contains(archHTML, marker) {
 			t.Errorf("architecture/index.html missing component marker %s", marker)
 		}
 	}
 
-	// Verify all 6 OpenSpec specs exist and are linked.
+	// Verify all OpenSpec specs exist and are linked.
 	specsIndexHTML := mustReadFile(t, filepath.Join(outDir, "specs", "index.html"))
-	expectedSpecs := []string{
-		"agent-inbox", "context-sources", "mail",
-		"spec-governance", "work-review", "worktree-git",
-	}
-	for _, specName := range expectedSpecs {
+	for _, specName := range repo.specs {
 		if !strings.Contains(specsIndexHTML, specName+"/index.html") {
 			t.Errorf("specs/index.html missing link to %s", specName)
 		}
@@ -115,38 +156,16 @@ func TestGeneratePagesPortalFromOpenSpecAndADRs(t *testing.T) {
 		}
 	}
 
-	// Verify all 15 ADRs exist and display status badges.
-	assertPublishedADRPagesAndDownloads(t, outDir)
+	// Verify all ADRs exist and display status badges matching frontmatter.
+	assertPublishedADRPagesAndDownloads(t, outDir, repo.adrs)
 
 	// Walk every generated HTML file and assert ZERO broken internal links.
 	assertGeneratedHTMLLinksResolve(t, outDir)
 }
 
-func assertPublishedADRPagesAndDownloads(t *testing.T, outDir string) {
+func assertPublishedADRPagesAndDownloads(t *testing.T, outDir string, expectedADRs []repoADREntry) {
 	t.Helper()
 	adrIndexHTML := mustReadFile(t, filepath.Join(outDir, "adr", "index.html"))
-	expectedADRs := []struct {
-		id     string
-		status string
-	}{
-		{"ADR-0001", "accepted"},
-		{"ADR-0002", "accepted"},
-		{"ADR-0003", "accepted"},
-		{"ADR-0004", "accepted"},
-		{"ADR-0005", "accepted"},
-		{"ADR-0006", "accepted"},
-		{"ADR-0007", "accepted"},
-		{"ADR-0008", "accepted"},
-		{"ADR-0009", "accepted"},
-		{"ADR-0010", "accepted"},
-		{"ADR-0011", "accepted"},
-		{"ADR-0012", "accepted"},
-		{"ADR-0013", "accepted"},
-		{"ADR-0014", "accepted"},
-		{"ADR-0015", "accepted"},
-		{"ADR-0016", "accepted"},
-		{"ADR-0017", "accepted"},
-	}
 	for _, adr := range expectedADRs {
 		if !strings.Contains(adrIndexHTML, adr.id+"/index.html") {
 			t.Errorf("adr/index.html missing link to %s", adr.id)
@@ -155,7 +174,7 @@ func assertPublishedADRPagesAndDownloads(t *testing.T, outDir string) {
 		if !strings.Contains(detailHTML, adr.id) {
 			t.Errorf("adr/%s/index.html missing ID", adr.id)
 		}
-		badge := "badge-" + adr.status
+		badge := "badge-" + strings.ToLower(adr.status)
 		if !strings.Contains(detailHTML, badge) {
 			t.Errorf("adr/%s/index.html missing status badge class %s", adr.id, badge)
 		}
@@ -164,19 +183,9 @@ func assertPublishedADRPagesAndDownloads(t *testing.T, outDir string) {
 	// Verify downloads page references Vernier binaries only (no ctx-serve or pi-go).
 	downloadsHTML := mustReadFile(t, filepath.Join(outDir, "downloads", "index.html"))
 	for _, want := range []string{
-		"withvernier/vernier",
-		"vrn-darwin-arm64",
-		"vrn-desk-darwin-arm64",
-		"vrn-linux-amd64",
-		"vrn-desk-linux-amd64",
-		"vrn-windows-amd64.exe",
-		"vrn-desk-windows-amd64.exe",
-		"checksums.txt",
-		"install.sh",
-		"install.ps1",
-		"vrn setup",
-		"vrn init",
-		"vrn doctor",
+		"withvernier/vernier", "vrn-darwin-arm64", "vrn-desk-darwin-arm64",
+		"vrn-linux-amd64", "vrn-desk-linux-amd64", "vrn-windows-amd64.exe", "vrn-desk-windows-amd64.exe",
+		"checksums.txt", "install.sh", "install.ps1", "vrn setup", "vrn init", "vrn doctor",
 	} {
 		if !strings.Contains(downloadsHTML, want) {
 			t.Errorf("downloads/index.html missing %q", want)
@@ -252,6 +261,7 @@ func mustReadFile(t *testing.T, p string) string {
 func TestGenerateVitePressDocsFromOpenSpecAndADRs(t *testing.T) {
 	t.Parallel()
 
+	repo := loadRepoPortalFixture(t, "..")
 	outDir := t.TempDir()
 	sidebarPath := filepath.Join(t.TempDir(), "generated-sidebar.json")
 	stats, err := generateVitePressDocs(generateConfig{
@@ -264,33 +274,13 @@ func TestGenerateVitePressDocsFromOpenSpecAndADRs(t *testing.T) {
 		t.Fatalf("generateVitePressDocs(repo root) failed: %v", err)
 	}
 
-	if stats.ComponentCount != 18 {
-		t.Fatalf("expected 18 C4 components, got %d", stats.ComponentCount)
-	}
-	if stats.SpecCount != 6 {
-		t.Fatalf("expected 6 OpenSpec specs, got %d", stats.SpecCount)
-	}
-	if stats.ADRCount < 15 {
-		t.Fatalf("expected at least 15 ADRs, got %d", stats.ADRCount)
-	}
-	if stats.TraceCount < 20 {
-		t.Fatalf("expected at least 20 traces, got %d", stats.TraceCount)
-	}
+	assertRepoStats(t, stats, repo, false)
 
-	requiredFiles := []string{
-		"index.md",
-		"guide/getting-started.md",
-		"guide/cli.md",
-		"guide/downloads.md",
-		"architecture/index.md",
-		"specs/index.md",
-		"adr/index.md",
-		"public/logo.svg",
-		"public/.nojekyll",
-	}
-	for _, rel := range requiredFiles {
-		full := filepath.Join(outDir, filepath.FromSlash(rel))
-		info, statErr := os.Stat(full)
+	for _, rel := range []string{
+		"index.md", "guide/getting-started.md", "guide/cli.md", "guide/downloads.md",
+		"architecture/index.md", "specs/index.md", "adr/index.md", "public/logo.svg", "public/.nojekyll",
+	} {
+		info, statErr := os.Stat(filepath.Join(outDir, filepath.FromSlash(rel)))
 		if statErr != nil {
 			t.Fatalf("missing generated VitePress file %s: %v", rel, statErr)
 		}
@@ -338,16 +328,16 @@ func TestGenerateVitePressDocsFromOpenSpecAndADRs(t *testing.T) {
 		}
 	}
 
-	// Verify architecture page includes Mermaid C4 diagram and all 18 components.
-	assertVitePressCatalogContent(t, outDir, stats)
+	// Verify architecture page includes Mermaid C4 diagram and all components.
+	assertVitePressCatalogContent(t, outDir, repo)
 
 	if !strings.Contains(indexMD, "https://github.com/"+defaultGitHubRepo+"/releases") {
 		t.Error("home page must link to the current repository releases")
 	}
 	assertVitePressDownloads(t, outDir)
 
-	// Verify generated-sidebar.json lists all 6 specs and all ADRs.
-	assertVitePressSidebarAndInternalLinks(t, sidebarPath, stats, outDir)
+	// Verify generated-sidebar.json lists all specs and ADRs.
+	assertVitePressSidebarAndInternalLinks(t, sidebarPath, stats, repo, outDir)
 }
 
 func assertVitePressDownloads(t *testing.T, outDir string) {
@@ -391,7 +381,7 @@ func assertVitePressDownloads(t *testing.T, outDir string) {
 	}
 }
 
-func assertVitePressCatalogContent(t *testing.T, outDir string, stats generateStats) {
+func assertVitePressCatalogContent(t *testing.T, outDir string, repo repoPortalFixture) {
 	t.Helper()
 	archMD := mustReadFile(t, filepath.Join(outDir, "architecture", "index.md"))
 	for _, want := range []string{
@@ -406,24 +396,14 @@ func assertVitePressCatalogContent(t *testing.T, outDir string, stats generateSt
 			t.Errorf("architecture/index.md missing %q", want)
 		}
 	}
-	expectedComponents := []string{
-		"ui-kit", "ui-api", "ui-hq", "ui-desk", "macos-shell",
-		"skill-catalog", "coordinator", "rag", "research", "agent", "desk", "spec-catalog", "security",
-		"ctx-compare", "gitcheck", "eval", "jira", "model",
-	}
-	for _, comp := range expectedComponents {
+	for _, comp := range repo.components {
 		if !strings.Contains(archMD, "`"+comp+"`") {
 			t.Errorf("architecture/index.md missing component %q", comp)
 		}
 	}
 
-	// Verify all 6 OpenSpec specs exist and are linked.
 	specsIndexMD := mustReadFile(t, filepath.Join(outDir, "specs", "index.md"))
-	expectedSpecs := []string{
-		"agent-inbox", "context-sources", "mail",
-		"spec-governance", "work-review", "worktree-git",
-	}
-	for _, specName := range expectedSpecs {
+	for _, specName := range repo.specs {
 		if !strings.Contains(specsIndexMD, "/specs/"+specName) {
 			t.Errorf("specs/index.md missing link to %s", specName)
 		}
@@ -433,16 +413,14 @@ func assertVitePressCatalogContent(t *testing.T, outDir string, stats generateSt
 		}
 	}
 
-	// Verify all ADRs exist and have proper status badges.
 	adrIndexMD := mustReadFile(t, filepath.Join(outDir, "adr", "index.md"))
-	for i := 1; i <= stats.ADRCount; i++ {
-		id := fmt.Sprintf("ADR-%04d", i)
-		if !strings.Contains(adrIndexMD, "/adr/"+id) {
-			t.Errorf("adr/index.md missing link to %s", id)
+	for _, adr := range repo.adrs {
+		if !strings.Contains(adrIndexMD, "/adr/"+adr.id) {
+			t.Errorf("adr/index.md missing link to %s", adr.id)
 		}
-		detailMD := mustReadFile(t, filepath.Join(outDir, "adr", id+".md"))
-		if !strings.Contains(detailMD, id) {
-			t.Errorf("adr/%s.md missing ID", id)
+		detailMD := mustReadFile(t, filepath.Join(outDir, "adr", adr.id+".md"))
+		if !strings.Contains(detailMD, adr.id) {
+			t.Errorf("adr/%s.md missing ID", adr.id)
 		}
 	}
 
@@ -453,14 +431,14 @@ func assertVitePressCatalogContent(t *testing.T, outDir string, stats generateSt
 	}
 }
 
-func assertVitePressSidebarAndInternalLinks(t *testing.T, sidebarPath string, stats generateStats, outDir string) {
+func assertVitePressSidebarAndInternalLinks(t *testing.T, sidebarPath string, stats generateStats, repo repoPortalFixture, outDir string) {
 	t.Helper()
 	var sb vpGeneratedSidebar
 	if err := json.Unmarshal([]byte(mustReadFile(t, sidebarPath)), &sb); err != nil {
 		t.Fatalf("unmarshal generated-sidebar.json: %v", err)
 	}
-	if len(sb.Specs) != 6 {
-		t.Fatalf("expected 6 specs in sidebar, got %d", len(sb.Specs))
+	if len(sb.Specs) != len(repo.specs) {
+		t.Fatalf("expected %d specs in sidebar, got %d", len(repo.specs), len(sb.Specs))
 	}
 	if len(sb.ADRs) != stats.ADRCount {
 		t.Fatalf("expected %d ADRs in sidebar, got %d", stats.ADRCount, len(sb.ADRs))

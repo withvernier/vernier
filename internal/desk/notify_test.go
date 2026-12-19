@@ -206,8 +206,9 @@ func TestAppNotifyEventsAndPrivacy(t *testing.T) {
 	c.post(t, Command{Action: "approve", ID: planReqID}, 200)
 	c.post(t, Command{Action: "critical", Task: taskID, Plan: 1, Part: "R1", Change: "Смена схемы хранения", Body: "Требуется переиндексация"}, 200)
 
-	// 8. Stale revision must fail and NOT emit any notification.
-	c.post(t, Command{Action: "receive", Rev: 1, Sender: "Анна", Title: "Устаревший", Body: "Не должно отправиться"}, 409)
+	// 8. Out-of-range standalone receive rev and stale task rev must fail and NOT emit any notification.
+	c.post(t, Command{Action: "receive", Rev: c.Rev + 10, Sender: "Анна", Title: "Устаревший", Body: "Не должно отправиться"}, 409)
+	c.post(t, Command{Action: "ask", Task: taskID, Rev: 1, Title: "Устаревший вопрос", Body: "Не должно отправиться", Options: []string{"А", "Б"}}, 409)
 
 	events := rec.snapshot()
 	if len(events) != 4 {
