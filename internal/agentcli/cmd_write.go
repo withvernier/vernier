@@ -117,7 +117,7 @@ func (c *ProposalCmd) Run(r *cliContext) error {
 	if err != nil {
 		return err
 	}
-	if p.rev != s.Data.Rev {
+	if p.rev < 1 || p.rev > s.Data.Rev {
 		return stale
 	}
 	title, body, err := readTitleBody("proposal", p.title, p.body, r.in)
@@ -138,7 +138,7 @@ func (c *ProposalCmd) Run(r *cliContext) error {
 		"title":  title,
 		"body":   body,
 	}
-	return postWriteAction(r, "proposal", p.rev, task{}, "", "", msg)
+	return postWriteAction(r, "proposal", effectiveWriteRev(s, p.rev), task{}, "", "", msg)
 }
 
 type ProgressCmd struct {
