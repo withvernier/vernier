@@ -65,7 +65,7 @@ func probePGVersion(ctx context.Context, bin, tool string) (pgVersion, error) {
 	if !isExecutableFile(filepath.Join(bin, tool)) {
 		return pgVersion{}, fmt.Errorf("не найден %s в %s", tool, bin)
 	}
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	out, err := runPGTool(ctx, bin, tool, nil, "--version")
 	if err != nil {

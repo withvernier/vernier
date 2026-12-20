@@ -14,14 +14,14 @@
 
 - **WHEN** вкладка перезагружается после записи идентификатора команды действия или слияния в sessionStorage
 - **THEN** Почта восстанавливает идентификатор и вид операции для проверки статуса без новой отправки действия
-- Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
+- Test: `internal/desk/transaction/commands_test.go#TestIdempotentCommandsLifecycle`
 - Test: `web/test/thread.test.ts#persists reply drafts per project across simulated reload and clears empty drafts`
 
 #### Scenario: Неопределённый результат остаётся открытым
 
 - **WHEN** сервер возвращает reserved или uncertain при проверке статуса
 - **THEN** клиент не считает команду завершённой, а при succeeded или failed показывает подтверждённый исход
-- Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
+- Test: `internal/desk/transaction/commands_test.go#TestIdempotentCommandsLifecycle`
 - Test: `web/test/ergonomics-and-theme.test.ts#attaches X-VRN-Desk header, detects UI version drift, and throws typed DeskApiError`
 
 ### Requirement: Ревизия нового предложения
@@ -32,13 +32,13 @@
 
 - **WHEN** после чтения ревизии изменился план другой задачи и клиент передал прочитанную ревизию в `receive` для нового предложения
 - **THEN** Desk создаёт письмо и возвращает его идентификатор
-- Test: `internal/desk/rev_floor_test.go#TestProposalRevFloorAllowsOlderGlobalRevAndRejectsInvalid`
+- Test: `internal/desk/transaction/rev_floor_test.go#TestProposalRevFloorAllowsOlderGlobalRevAndRejectsInvalid`
 
 #### Scenario: Недопустимая ревизия или устаревший ответ
 
 - **WHEN** ревизия нового предложения меньше 1 или больше текущей либо клиент отвечает на это письмо с ревизией до его создания
 - **THEN** Desk возвращает HTTP 409
-- Test: `internal/desk/rev_floor_test.go#TestProposalRevFloorAllowsOlderGlobalRevAndRejectsInvalid`
+- Test: `internal/desk/transaction/rev_floor_test.go#TestProposalRevFloorAllowsOlderGlobalRevAndRejectsInvalid`
 
 ### Requirement: Привязка обращения и решение по предложению
 
@@ -92,13 +92,13 @@ Desk SHALL импортировать поддерживаемые файлы EM
 
 - **WHEN** при обходе каталога ответы встречаются раньше исходного письма с номером задачи
 - **THEN** после импорта вся цепочка сохраняет общий тред и родительскую связь каждого ответа, все письма остаются в карантине (`status=pending`, личные, без автопривязки к задаче), а для корневого письма в `message_provenance` сохраняется `suggested_task_id` с `integrity=untrusted` и `confidentiality=private`
-- Test: `internal/desk/import_test.go#TestImportMail`
+- Test: `internal/desk/orchestration/intake/import_test.go#TestImportMail`
 
 #### Scenario: Повторный импорт изменённого файла
 
 - **WHEN** повторно прочитан файл с уже импортированным Message-ID и новой темой
 - **THEN** существующая запись и ревизия проекта сохраняются, новое письмо не появляется
-- Test: `internal/desk/import_test.go#TestImportMail`
+- Test: `internal/desk/orchestration/intake/import_test.go#TestImportMail`
 
 ### Requirement: Граница видимости
 
@@ -114,8 +114,8 @@ Desk SHALL импортировать поддерживаемые файлы EM
 
 - **WHEN** запрос локального поиска совпадает с личным фрагментом
 - **THEN** предварительный просмотр скрывает этот фрагмент
-- Test: `internal/desk/search_test.go#TestSearchNeverLeaksMailOrMutatesApprovedPlan`
-- Test: `internal/desk/hybrid_search_test.go#TestHybridSearchEmbedderFailureFallsBackToLexicalAndExcludesPrivateData`
+- Test: `internal/desk/orchestration/search/search_test.go#TestSearchNeverLeaksMailOrMutatesApprovedPlan`
+- Test: `internal/desk/orchestration/search/hybrid_search_test.go#TestHybridSearchEmbedderFailureFallsBackToLexicalAndExcludesPrivateData`
 
 ### Requirement: Контракт Huma v2, OpenAPI 3.1 и живые события SSE
 
@@ -132,8 +132,8 @@ Desk SHALL импортировать поддерживаемые файлы EM
 
 - **WHEN** в PostgreSQL фиксируется изменение или фоновая сверка Git обнаруживает обновление ветки
 - **THEN** брокер SSE доставляет подписчикам событие с актуальной ревизией без разрыва длинного соединения
-- Test: `internal/desk/sse_test.go#TestEventsPostgresPostCommitAndGitWatch`
-- Test: `internal/desk/sse_test.go#TestEventBrokerPublishReplayHeartbeatShutdown`
+- Test: `internal/desk/orchestration/integration/sse_test.go#TestEventsPostgresPostCommitAndGitWatch`
+- Test: `internal/desk/orchestration/integration/sse_test.go#TestEventBrokerPublishReplayHeartbeatShutdown`
 
 #### Scenario: Клиентская обработка event: update и последовательное продвижение rev в пакетных решениях
 
@@ -228,19 +228,19 @@ Desk SHALL импортировать поддерживаемые файлы EM
 
 - **WHEN** второй запрос завершился и страница перезагружена
 - **THEN** первый запрос остаётся доступным в своём проекте
-- Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
+- Test: `internal/desk/transaction/commands_test.go#TestIdempotentCommandsLifecycle`
 
 #### Scenario: Скрытие уведомления
 
 - **WHEN** уведомление свернули и открыли снова
 - **THEN** можно проверить статус без повторной отправки, неподтверждённые команды сохраняются
-- Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
+- Test: `internal/desk/transaction/commands_test.go#TestIdempotentCommandsLifecycle`
 
 #### Scenario: Сбой чтения после записи
 
 - **WHEN** запись прошла, обновление завершилось ошибкой
 - **THEN** повторяется только чтение, подтверждение Git требует доказательства
-- Test: `internal/desk/merge_test.go#TestMergeRecoversProof`
+- Test: `internal/desk/orchestration/integration/merge_test.go#TestMergeRecoversProof`
 - Test: `web/test/ergonomics-and-theme.test.ts#attaches X-VRN-Desk header, detects UI version drift, and throws typed DeskApiError`
 
 ### Requirement: Обсуждение конкретной версии результата
@@ -297,8 +297,8 @@ Desk SHALL импортировать поддерживаемые файлы EM
 
 - **WHEN** OOB Git Watcher впервые инициализирует курсор на существующем репозитории, а затем в целевую ветку поступает прямой коммит вне `harness_merge_log` и вызывается `POST /api/oob/{id}/check-drift`
 - **THEN** первый запуск не создаёт исторического спама, последующий прямой коммит фиксируется как внеполосный сигнал `Git · main` с расчётом затронутых C4/OpenSpec/ADR и пересечений с активными задачами, а `/api/oob/{id}/check-drift` возвращает `reflexion_ok`, `divergences`, `stale_claims` и `active_task_overlaps` для оператора и агента
-- Test: `internal/desk/oob_git_test.go#TestOOBFirstRunCursorNoHistoricalSpam`
-- Test: `internal/desk/oob_git_test.go#TestOOBDirectCommitImpactDriftAndResolution`
+- Test: `internal/desk/orchestration/integration/oob_git_test.go#TestOOBFirstRunCursorNoHistoricalSpam`
+- Test: `internal/desk/orchestration/integration/oob_git_test.go#TestOOBDirectCommitImpactDriftAndResolution`
 
 #### Scenario: Проекция Git · main в Почте, блоке «Сегодня» и рёбра OOB / Collision Radar в RealityGraph
 
@@ -315,10 +315,10 @@ Desk SHALL принимать внешние обращения через `POST
 
 - **WHEN** поступает внешнее сообщение через `POST /api/ingest`, импортируется `.eml` с опасными символами или секретами, либо приходит внешний `untrusted`-ответ в уже привязанный тред задачи
 - **THEN** Desk сохраняет неизменяемое происхождение и очищенный blob без секретов, фиксирует `audit_findings`, сохраняет родителя и `suggested_task_id`, но оставляет внешнее письмо и внешний ответ в карантине без автоактивации задачи или критерия
-- Test: `internal/desk/provenance_claims_test.go#TestADR0013FailClosedAuthProjectionsBlobsAndSSE`
-- Test: `internal/desk/import_test.go#TestImportMail`
-- Test: `internal/desk/import_test.go#TestSanitizeImportedEMLQuarantinesDangerousMail`
-- Test: `internal/desk/criterion_test.go#TestLetterCriterionPrivacyEMLAndNoAutoApprove`
+- Test: `internal/desk/orchestration/intake/provenance_claims_test.go#TestADR0013FailClosedAuthProjectionsBlobsAndSSE`
+- Test: `internal/desk/orchestration/intake/import_test.go#TestImportMail`
+- Test: `internal/desk/orchestration/intake/import_test.go#TestSanitizeImportedEMLQuarantinesDangerousMail`
+- Test: `internal/desk/transaction/criterion_test.go#TestLetterCriterionPrivacyEMLAndNoAutoApprove`
 
 ### Requirement: Брендинг Vernier Sliding Desk, ключи задач VRN-N и разделение L4-слияния и карантина
 
@@ -343,8 +343,8 @@ Desk SHALL хранить раздельные постоянные иденти
 - **THEN** постоянные `project_id` и `repository_id` сохраняются, неверный checkout отклоняется, а переход проверяет совпадение `project_id` на целевом порту
 - Test: `internal/desk/project_identity_test.go#TestProjectIdentityUpgrade`
 - Test: `internal/desk/project_identity_test.go#TestProjectIdentityRestore`
-- Test: `internal/desk/project_directory_test.go#TestLocalProjectDirectory`
-- Test: `internal/desk/project_directory_test.go#TestProjectDestination`
+- Test: `internal/desk/orchestration/branches/project_directory_test.go#TestLocalProjectDirectory`
+- Test: `internal/desk/orchestration/branches/project_directory_test.go#TestProjectDestination`
 
 ### Requirement: Устойчивый расчёт разблокировки по вариантам ответа
 
@@ -354,10 +354,10 @@ Desk SHALL рассчитывать разблокируемые задачи и
 
 - **WHEN** вопрос L1 имеет несколько вариантов с разными списками зависимых задач и часть задач имеет дополнительные блокеры
 - **THEN** для каждого варианта сохраняются точные причины и порядок, сводный счётчик отражает максимальный вариант, а задачи с прочими блокерами не засчитываются как разблокированные
-- Test: `internal/desk/unblocks_options_test.go#TestUnblocksOptionReasons`
-- Test: `internal/desk/unblocks_options_test.go#TestUnblocksOptionUnion`
-- Test: `internal/desk/unblocks_test.go#TestUnblocksScenarioAndBlockers`
-- Test: `internal/desk/unblocks_test.go#TestUnblocksOptionDependentAndMultiPartResult`
+- Test: `internal/desk/orchestration/mail/unblocks_options_test.go#TestUnblocksOptionReasons`
+- Test: `internal/desk/orchestration/mail/unblocks_options_test.go#TestUnblocksOptionUnion`
+- Test: `internal/desk/orchestration/mail/unblocks_test.go#TestUnblocksScenarioAndBlockers`
+- Test: `internal/desk/orchestration/mail/unblocks_test.go#TestUnblocksOptionDependentAndMultiPartResult`
 
 ### Requirement: Явное утверждение плана при принятии предложения
 
@@ -369,5 +369,5 @@ Desk SHALL утверждать план в команде take только п�
 - **THEN** план поступает на отдельное ревью, и интерфейс не обещает автоматического утверждения
 - **AND** false пропускает встроенный черновик, прямые строки без явного согласия требуют ревью, а true позволяет совместное утверждение
 - **AND** группа, приватное письмо или недоверенный источник не дают утверждать встроенный черновик даже при true
-- Test: `internal/desk/proposal_plan_test.go#TestProposalPlanOneClickTake`
-- Test: `internal/desk/proposal_plan_test.go#TestProposalPlanUntrustedTakeDoesNotAutoApprove`
+- Test: `internal/desk/orchestration/intake/proposal_plan_test.go#TestProposalPlanOneClickTake`
+- Test: `internal/desk/orchestration/intake/proposal_plan_test.go#TestProposalPlanUntrustedTakeDoesNotAutoApprove`

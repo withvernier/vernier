@@ -127,7 +127,7 @@ func pgConfigBinDir(ctx context.Context, dir, pathEnv string) string {
 	if !isExecutableFile(pgConfig) {
 		return ""
 	}
-	probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(probeCtx, pgConfig, "--bindir")
 	cmd.Env = []string{"PATH=" + pathEnv, "HOME=" + os.Getenv("HOME"), "LC_ALL=C"}

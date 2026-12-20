@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 affects_c4: [desk, coord, merge, knowledge, desk-shared, agent, model, ui-api]
 capabilities: [work-review, worktree-git, spec-governance, agent-inbox, context-sources]
 ---
@@ -64,7 +64,7 @@ capabilities: [work-review, worktree-git, spec-governance, agent-inbox, context-
 
 В `make test` и CI один владелец готовит временный PostgreSQL 17 и шаблоны, передаёт каталог сокета через `VRN_TEST_PG_SOCKET` и отвечает за остановку. Клиенты проверяют принадлежность к тестовому запуску и создают отдельные базы. Одиночный запуск без сокета поднимает локальный кластер по необходимости. Проверки аварийного запуска и восстановления работают с отдельными временными каталогами данных. Рабочая БД проекта исключена.
 
-Интеграционные тесты, которым нужен `App`, остаются в корне. Для сценариев проекта используем `newProjectFixture`, для слияния — `newMergeFixture`. Проверки отдельных сервисов размещаем в их пакетах.
+Интеграционные тесты, которым нужен полный `App` и межоркестрационная сборка, остаются в корне (10–20 тестовых файлов). Сценарии отдельных сервисов и доменов размещены в их пакетах (`transaction`, `orchestration/*`, `merge`, `coord`, `pgops`, `events`) и запускаются параллельно против общего кластера PG17 через `desktest.Suite` без импорта корневого `internal/desk` и без межпакетных импортов между `orchestration/*`.
 
 ## Границы CLI
 

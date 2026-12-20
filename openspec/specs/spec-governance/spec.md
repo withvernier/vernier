@@ -66,13 +66,13 @@ Desk SHALL сравнивать материалы плана с файлами 
 
 - **WHEN** текст принятого ADR отличается в коммите, но в рабочем каталоге исправлен
 - **THEN** подача отклоняется, исходный снимок сохраняется и запуск остаётся открыт
-- Test: `internal/desk/openspec_test.go#TestOpenSpecSubmission`
+- Test: `internal/desk/transaction/openspec_test.go#TestOpenSpecSubmission`
 
 #### Scenario: Материалы совпали
 
 - **WHEN** коммит содержит согласованные документы и остальные проверки пройдены
 - **THEN** сервер разрешает предъявить результат, решение о приёмке принимает разработчик
-- Test: `internal/desk/openspec_test.go#TestOpenSpecSubmission`
+- Test: `internal/desk/transaction/openspec_test.go#TestOpenSpecSubmission`
 
 ### Requirement: Консолидация базовых спецификаций и режим doctor -garden
 
@@ -92,13 +92,13 @@ Desk SHALL присоединять очередное обновление к �
 
 - **WHEN** есть предложение или открытая задача об обновлении знаний
 - **THEN** создание дубликата исключено
-- Test: `internal/desk/refresh_test.go#TestRefreshDeduplicatesPendingProposalAndOpenTask`
+- Test: `internal/desk/orchestration/delivery/refresh_test.go#TestRefreshDeduplicatesPendingProposalAndOpenTask`
 
 #### Scenario: Закрытая задача
 
 - **WHEN** в проекте остались закрытые задачи обновления знаний
 - **THEN** новое письмо не присоединяется к закрытой задаче
-- Test: `internal/desk/refresh_test.go#TestRefreshSkipsClosedKnowledgeTasks`
+- Test: `internal/desk/orchestration/delivery/refresh_test.go#TestRefreshSkipsClosedKnowledgeTasks`
 
 ### Requirement: Сверка знаний по объединённым обсуждениям
 
@@ -178,7 +178,7 @@ Desk SHALL присоединять очередное обновление к �
 - **WHEN** `/api/knowledge` формирует отчёт `reflexion` для целевого коммита `sha`
 - **THEN** `CheckReflexionFS` читает файлы напрямую из закоммиченного дерева `gitcheck.SourceTreeFS` с исключением игнорируемых путей и сохраняет детерминированный снимок без чтения незакоммиченных правок с диска
 - Test: `internal/gitcheck/documents_test.go#TestSourceTreeFSReadsCommittedSnapshotAndExcludesIgnoredPaths`
-- Test: `internal/desk/knowledge_test.go#TestKnowledgeReflexion`
+- Test: `internal/desk/orchestration/search/knowledge_test.go#TestKnowledgeReflexion`
 
 ### Requirement: Типобезопасный SQL-слой sqlc и AST-страж запрета inline SQL в internal/desk
 
@@ -188,7 +188,7 @@ Desk SHALL присоединять очередное обновление к �
 
 - **WHEN** выполняется тест `TestNoInlineSQLInDeskGoFiles` поверх всех продакшен Go-файлов пакета `internal/desk`
 - **THEN** AST-парсер подтверждает отсутствие строковых литералов SQL/DDL в `internal/desk/*.go`, гарантируя единый типобезопасный слой запросов `sqlc` (`internal/desk/dbgen/`)
-- Test: `internal/desk/sql_hygiene_test.go#TestNoInlineSQLInDeskGoFiles`
+- Test: `internal/desk/orchestration/coordination/sql_hygiene_test.go#TestNoInlineSQLInDeskGoFiles`
 
 ### Requirement: Портал документации VitePress из OpenSpec и ADR
 

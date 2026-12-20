@@ -14,19 +14,19 @@ Desk SHALL резервировать переданный command_id до из�
 
 - **WHEN** клиент повторяет успешно выполненную команду с тем же идентификатором, автором, операцией и содержимым
 - **THEN** Desk возвращает сохранённый результат без повторного изменения проекта
-- Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
+- Test: `internal/desk/transaction/commands_test.go#TestIdempotentCommandsLifecycle`
 
 #### Scenario: Подмена параметров при том же command_id отклоняется
 
 - **WHEN** клиент повторно использует идентификатор с другими параметрами
 - **THEN** Desk возвращает HTTP 409 и сохраняет исходную запись
-- Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
+- Test: `internal/desk/transaction/commands_test.go#TestIdempotentCommandsLifecycle`
 
 #### Scenario: Проверка статуса незавершённой команды
 
 - **WHEN** исход команды неизвестен и клиент запрашивает GET /api/commands/{id}
 - **THEN** Desk возвращает состояние сохранённой команды. Повторное выполнение команды в состоянии uncertain отклоняется
-- Test: `internal/desk/commands_test.go#TestIdempotentCommandsLifecycle`
+- Test: `internal/desk/transaction/commands_test.go#TestIdempotentCommandsLifecycle`
 
 ### Requirement: Ревизия при параллельной работе
 
@@ -36,19 +36,19 @@ Desk SHALL резервировать переданный command_id до из�
 
 - **WHEN** исполнители запускают R1 и R2 с разными путями по одной ревизии, затем читают новую общую ревизию и по ней сдают оба результата
 - **THEN** Desk регистрирует оба запуска и принимает оба результата на проверку
-- Test: `internal/desk/rev_floor_test.go#TestSiblingPartStartAndSubmitCAS`
+- Test: `internal/desk/transaction/rev_floor_test.go#TestSiblingPartStartAndSubmitCAS`
 
 #### Scenario: Параллельные задачи
 
 - **WHEN** два исполнителя используют общую ревизию для запуска независимых задач и следующую общую ревизию для сдачи
 - **THEN** запуск и сдача по первой задаче не вызывают конфликта ревизий у второй
-- Test: `internal/desk/rev_floor_test.go#TestRevFloorUnrelatedTaskAndPlanMutationGuard`
+- Test: `internal/desk/transaction/rev_floor_test.go#TestRevFloorUnrelatedTaskAndPlanMutationGuard`
 
 #### Scenario: План заменили до запуска
 
 - **WHEN** исполнитель запускает часть по ревизии прежнего плана после подачи новой версии плана из одной части
 - **THEN** Desk возвращает HTTP 409 как во время рассмотрения нового плана, так и после его утверждения
-- Test: `internal/desk/rev_floor_test.go#TestRevFloorUnrelatedTaskAndPlanMutationGuard`
+- Test: `internal/desk/transaction/rev_floor_test.go#TestRevFloorUnrelatedTaskAndPlanMutationGuard`
 
 ### Requirement: Задачи и группы
 
@@ -74,13 +74,13 @@ Desk SHALL принимать один ответ из предложенных 
 
 - **WHEN** разработчик выбирает Excel в вопросе о формате до предъявления плана
 - **THEN** выбор сохранён, повторный ответ отклонён, задача по-прежнему ждёт плана
-- Test: `internal/desk/features_test.go#TestQuestionRevision`
+- Test: `internal/desk/orchestration/delivery/features_test.go#TestQuestionRevision`
 
 #### Scenario: Прежний вопрос после замены плана
 
 - **WHEN** у задачи появилась следующая версия плана, а пользователь отвечает на незакрытый вопрос прошлой версии
 - **THEN** Desk отклоняет ответ, сохраняет старый вопрос в истории и помечает его устаревшим
-- Test: `internal/desk/features_test.go#TestQuestionRevision`
+- Test: `internal/desk/orchestration/delivery/features_test.go#TestQuestionRevision`
 
 ### Requirement: Первый чекпоинт L2
 
@@ -118,7 +118,7 @@ Desk SHALL сохранять приёмку независимой части, 
 
 - **WHEN** в утверждённой версии поменялся текст спецификации без указания затронутых частей
 - **THEN** обе ранее принятые части получают состояние stale
-- Test: `internal/desk/impact_test.go#TestPlanMaterialImpact`
+- Test: `internal/desk/transaction/impact_test.go#TestPlanMaterialImpact`
 
 #### Scenario: Чтение независимого результата прошлой версии
 
@@ -130,13 +130,13 @@ Desk SHALL сохранять приёмку независимой части, 
 
 - **WHEN** разработчик принимает R1 и возвращает R2 с причиной
 - **THEN** Desk сохраняет оба решения отдельно в одной транзакции, причина относится к R2
-- Test: `internal/desk/decisions_test.go#TestDecideParts`
+- Test: `internal/desk/orchestration/integration/decisions_test.go#TestDecideParts`
 
 #### Scenario: Некорректный набор решений
 
 - **WHEN** в наборе есть устаревшая подача, повтор запроса, другая задача или возврат без причины
 - **THEN** весь набор отклоняется без частичного изменения результатов
-- Test: `internal/desk/decisions_test.go#TestDecideParts`
+- Test: `internal/desk/orchestration/integration/decisions_test.go#TestDecideParts`
 
 ### Requirement: Критическое изменение L3
 
@@ -146,19 +146,19 @@ Desk SHALL отдельно запрашивать решение по указ�
 
 - **WHEN** запрошено изменение R2 и агент предъявляет независимую R1
 - **THEN** R1 доступна для приёмки, подача R2 блокируется до решения по её запросу
-- Test: `internal/desk/critical_test.go#TestCriticalPartDecisions`
+- Test: `internal/desk/transaction/critical_test.go#TestCriticalPartDecisions`
 
 #### Scenario: Подтверждение устаревшей страницы
 
 - **WHEN** клиент присылает другое значение SHA-256 письма или не подтверждает последствия
 - **THEN** Desk отклоняет решение L3 и не снимает ограничение
-- Test: `internal/desk/critical_test.go#TestCriticalPartDecisions`
+- Test: `internal/desk/transaction/critical_test.go#TestCriticalPartDecisions`
 
 #### Scenario: Чужая роль
 
 - **WHEN** локальная роль не совпадает с владельцем или назначенным рецензентом
 - **THEN** Desk отклоняет попытку решения L3
-- Test: `internal/desk/critical_test.go#TestCriticalLocalAuthority`
+- Test: `internal/desk/transaction/critical_test.go#TestCriticalLocalAuthority`
 
 ### Requirement: Закрытие и замена задачи
 
@@ -168,7 +168,7 @@ Desk SHALL отдельно запрашивать решение по указ�
 
 - **WHEN** оператор указывает основную задачу
 - **THEN** закрытая задача ссылается на основную, агент не может принять это решение
-- Test: `internal/desk/close_task_test.go#TestCloseTaskSupersedeAndAgentForbidden`
+- Test: `internal/desk/transaction/close_task_test.go#TestCloseTaskSupersedeAndAgentForbidden`
 
 #### Scenario: Закрытая работа
 
@@ -183,12 +183,12 @@ Desk SHALL отдельно запрашивать решение по указ�
 #### Scenario: Границы риска
 - **WHEN** в одном файле документации меняются 200, 201, 500 или 501 строка
 - **THEN** для результата показаны соответственно низкий, средний, средний и высокий риск
-- Test: `internal/desk/result_risk_test.go#TestResultRiskLimits`
+- Test: `internal/desk/transaction/result_risk_test.go#TestResultRiskLimits`
 
 #### Scenario: Нет измерения
 - **WHEN** diff нельзя измерить полностью
 - **THEN** объём помечен как неизвестный, проверка как минимум стандартная, критичные пути требуют строгой проверки
-- Test: `internal/desk/result_risk_test.go#TestResultRiskLimits`
+- Test: `internal/desk/transaction/result_risk_test.go#TestResultRiskLimits`
 
 #### Scenario: История
 - **WHEN** для части подан новый результат
@@ -202,7 +202,7 @@ Desk SHALL отдельно запрашивать решение по указ�
 #### Scenario: Смешанные изменения
 - **WHEN** изменены исходник и встроенная сборка
 - **THEN** видны добавления и удаления по исходнику и отдельный статус сборки
-- Test: `internal/desk/result_risk_test.go#TestResultRiskMixedBuild`
+- Test: `internal/desk/transaction/result_risk_test.go#TestResultRiskMixedBuild`
 
 #### Scenario: Частичное измерение
 - **WHEN** есть неизвестный файл или отсутствует база
@@ -222,16 +222,16 @@ Desk SHALL отдельно запрашивать решение по указ�
 
 - **WHEN** подача результата имеет вычисленный сервером `result_risk` или ослабление тестов по `test-guard`
 - **THEN** клиент отображает измеренный риск и метки L2/Evidence по ключу `risks['task:id']`, а ослабление тестов требует явного решения L3 и конструктивного подтверждения
-- Test: `internal/desk/result_risk_test.go#TestStateMeasuredResultRisk`
-- Test: `internal/desk/testguard_test.go#TestSubmitTestWeakeningGuardAndL3Waiver`
+- Test: `internal/desk/transaction/result_risk_test.go#TestStateMeasuredResultRisk`
+- Test: `internal/desk/orchestration/integration/testguard_test.go#TestSubmitTestWeakeningGuardAndL3Waiver`
 - Test: `web/test/use-desk-data.test.ts#maps live provenance, quarantined, obsolete, superseded_by, result_risk, risks['task:id'], and ADR-0002 L2 labels`
 
 #### Scenario: Промоушен замечания в черновик критерия OpenSpec без ложной верификации
 
 - **WHEN** разработчик переводит замечание или утверждение в черновик критерия плана/OpenSpec (`draft_link`)
 - **THEN** создаётся трассируемая ссылка на черновик без изменения утверждённого плана и без перевода `unverified`-утверждения в статус `verified`, а повторный вызов с тем же `command_id` идемпотентен
-- Test: `internal/desk/claims_test.go#TestClaimsCriterionDraftDoesNotVerifyUnverifiedClaim`
-- Test: `internal/desk/provenance_claims_test.go#TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft`
+- Test: `internal/desk/orchestration/search/claims_test.go#TestClaimsCriterionDraftDoesNotVerifyUnverifiedClaim`
+- Test: `internal/desk/orchestration/intake/provenance_claims_test.go#TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft`
 
 ### Requirement: Предварительная сверка плана с рабочим коммитом
 
@@ -243,7 +243,7 @@ Desk SHALL отдельно запрашивать решение по указ�
 - **THEN** отчёт раздельно показывает покрытие разрешённых путей и побайтовые отличия закреплённых ADR/C4, а устаревший SHA или новая версия плана исключают ложное подтверждение
 - Test: `internal/gitcheck/plan_check_test.go#TestCheckPlanSeparatesScopeAndPinnedDocuments`
 - Test: `internal/agentcli/plan_check_test.go#TestReviewPlanCheckCLI`
-- Test: `internal/desk/plan_check_test.go#TestPreparedCommitPlan`
+- Test: `internal/desk/transaction/plan_check_test.go#TestPreparedCommitPlan`
 
 ### Requirement: Диагностика команд перед слиянием
 
@@ -295,7 +295,7 @@ Desk SHALL отдельно запрашивать решение по указ�
 - **THEN** приёмка проверяет целостность наблюдений и привязку к зарегистрированному исходу запуска, коммиту и дереву
 - **AND** наблюдения содержат только разрешённые признаки команды и имена переменных без значений и вывода
 - **AND** старые доказательства принимаются по прежним правилам без вывода об условиях запуска
-- Test: `internal/desk/evidence_test.go#TestTreeSHAEvidenceAndCheckOutcomeBinding`
+- Test: `internal/desk/transaction/evidence_test.go#TestTreeSHAEvidenceAndCheckOutcomeBinding`
 - Test: `internal/eval/observations_test.go#TestObservedEvidenceIntegrity`
 - Test: `internal/agentcli/eval_observations_test.go#TestEvalScenarioOmitsRawArguments`
 
@@ -321,9 +321,9 @@ Desk и Chief Coordinator SHALL разделять шкалу уровней к�
 
 - **WHEN** клиент настраивает `control_level`, передаёт `A3` в `gate_decision` либо делегирует решения A1/A2 при активном уровне `a1` или `a2`
 - **THEN** уровень `a3` и карточка `gate_decision` с `gate=A3` отклоняются, решения A1/A2 проверяют матрицу рисков и границу периметра, а операторский `override` пересматривает делегированное решение
-- Test: `internal/desk/autonomy_control_test.go#TestControlLevelNormalizersAndGateMatrix`
-- Test: `internal/desk/autonomy_control_test.go#TestChiefGateDecisionA1AutoExecuteAndOperatorOverride`
-- Test: `internal/desk/autonomy_control_test.go#TestChiefGateDecisionA2DelegationAndPerimeterBlock`
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestControlLevelNormalizersAndGateMatrix`
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA1AutoExecuteAndOperatorOverride`
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA2DelegationAndPerimeterBlock`
 - Test: `internal/coordinator/chief_gate_test.go#TestGateDecisionCardValidationAndSchema`
 
 ### Requirement: Живой SSE-стрим Chief Coordinator и отмена активного хода
@@ -334,7 +334,7 @@ Desk SHALL транслировать события активного хода
 
 - **WHEN** оператор подключается к `/api/coordinator/chief/stream` в начале или середине хода, вызывает `/api/coordinator/chief/turns/{id}/cancel`, либо агент обращается к этим маршрутам
 - **THEN** оператор получает живые и буферизованные события хода без дублей, отмена завершает выполняемый ход, а запросы с `X-VRN-Actor: agent` отклоняются с HTTP 403
-- Test: `internal/desk/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamLiveEndToEndSSE`
-- Test: `internal/desk/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamMidTurnReplayAndCoalescing`
-- Test: `internal/desk/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamAndCancelOperatorOnlyForbidden`
-- Test: `internal/desk/coordinator_chief_stream_test.go#TestCoordinatorChiefTurnCancelAbortsInFlightTurn`
+- Test: `internal/desk/orchestration/coordination/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamLiveEndToEndSSE`
+- Test: `internal/desk/orchestration/coordination/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamMidTurnReplayAndCoalescing`
+- Test: `internal/desk/orchestration/coordination/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamAndCancelOperatorOnlyForbidden`
+- Test: `internal/desk/orchestration/coordination/coordinator_chief_stream_test.go#TestCoordinatorChiefTurnCancelAbortsInFlightTurn`

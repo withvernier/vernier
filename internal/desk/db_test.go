@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -397,4 +398,50 @@ func matchesTestOwner(args, marker string) bool {
 		}
 	}
 	return true
+}
+
+func featureProject(t *testing.T, server string) *App {
+	t.Helper()
+	requireDeskPostgres(t)
+	if sharedPG == nil {
+		if _, err := exec.LookPath("pg_config"); err != nil {
+			t.Skip("pg_config unavailable")
+		}
+	}
+	root, err := os.MkdirTemp("/tmp", "ctx-features-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := os.RemoveAll(root); err != nil {
+			t.Error(err)
+		}
+	})
+	t.Setenv("HOME", root)
+	t.Setenv("VRN_OV_URL", "")
+	t.Setenv("VRN_JIRA_URL", server)
+	t.Setenv("VRN_JIRA_TOKEN", "")
+	if server != "" {
+		t.Setenv("VRN_JIRA_TOKEN", "test-only")
+	}
+	repo := filepath.Join(root, "empty")
+	initRepo := exec.Command("git", "init", "-b", "main", "--template=", repo)
+	initRepo.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1"}
+	if err := initRepo.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if sharedPG != nil {
+		return openSharedProjectApp(t, filepath.Join(root, "desk"), repo, "main")
+	}
+	app, err := OpenProject(t.Context(), filepath.Join(root, "desk"), repo, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		app.coordination().StopCoordinatorChief()
+		app.coordination().StopCoordinatorIntake()
+		app.coordination().StopCoordinator()
+		app.Close()
+	})
+	return app
 }

@@ -63,13 +63,13 @@ capabilities: [mail, context-sources, agent-inbox, work-review]
 ## Проверка
 
 Единая матрица приёмки Этапов 1–2 (синхронизирована с `openspec/changes/archive/external-provenance-and-claims/tasks.md`):
-1. Неидентифицированный клиент и внешний коннектор получают `403` на операторских операциях (`internal/desk/actor_test.go`).
-2. Внешнее письмо (включая новый ответ в уже привязанной ветке) сохраняет родителя и `suggested_task_id`, но остаётся `pending` и не попадает в контекст агента до явного решения оператора (`internal/desk/import_test.go`).
-3. Секреты из внешнего письма редактируются до сохранения в `desk_blobs` и отсутствуют в `/api/state`, поиске, SSE, экспорте и MCP (`internal/desk/import_test.go`, `internal/security/audit_test.go`).
-4. Клиент MCP не может повысить доверие своим флагом `endorsed: true` или `provenance: trusted_local` (`internal/desk/mcp_test.go`).
-5. Агент не получает `private`-письма, `private`-blobs (даже зная SHA-256) и не видит косвенного изменения `claim_state` от приватного опровержения (`internal/desk/zones_test.go`).
-6. Два противоречащих свидетельства сохраняются одновременно (`≠`), а смена значимого входа переводит прежнее наблюдение в `stale_input` (тогда как новый `HEAD` без смены значимых входов повторной проверки не требует) (`internal/desk/recheck_test.go`).
-7. Перенос утверждения создаёт черновик критерия с ссылкой на источник без изменения действующего плана, а приватная цитата не публикуется автоматически в публичный Git-документ (`internal/desk/openspec_test.go`).
+1. Неидентифицированный клиент и внешний коннектор получают `403` на операторских операциях (`internal/desk/orchestration/intake/actor_test.go`).
+2. Внешнее письмо (включая новый ответ в уже привязанной ветке) сохраняет родителя и `suggested_task_id`, но остаётся `pending` и не попадает в контекст агента до явного решения оператора (`internal/desk/orchestration/intake/import_test.go`).
+3. Секреты из внешнего письма редактируются до сохранения в `desk_blobs` и отсутствуют в `/api/state`, поиске, SSE, экспорте и MCP (`internal/desk/orchestration/intake/import_test.go`, `internal/security/audit_test.go`).
+4. Клиент MCP не может повысить доверие своим флагом `endorsed: true` или `provenance: trusted_local` (`internal/desk/orchestration/intake/mcp_test.go`).
+5. Агент не получает `private`-письма, `private`-blobs (даже зная SHA-256) и не видит косвенного изменения `claim_state` от приватного опровержения (`internal/desk/orchestration/intake/zones_test.go`).
+6. Два противоречащих свидетельства сохраняются одновременно (`≠`), а смена значимого входа переводит прежнее наблюдение в `stale_input` (тогда как новый `HEAD` без смены значимых входов повторной проверки не требует) (`internal/desk/transaction/recheck_test.go`).
+7. Перенос утверждения создаёт черновик критерия с ссылкой на источник без изменения действующего плана, а приватная цитата не публикуется автоматически в публичный Git-документ (`internal/desk/transaction/openspec_test.go`).
 
 ## Исследовательские основания
 

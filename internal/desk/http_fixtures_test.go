@@ -2,11 +2,19 @@ package desk
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
+	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/merge"
+	"vernier/internal/desk/transaction"
+	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 
 	"github.com/google/go-cmp/cmp"
@@ -240,3 +248,224 @@ func projectFixtureForApp(t *testing.T, a *App) *projectFixture {
 	f.read(t)
 	return f
 }
+
+func operatorCookieForHandler(h http.Handler, host string) *http.Cookie {
+	return desktest.OperatorCookie(h, host)
+}
+
+func attachOperatorSession(req *http.Request, h http.Handler, host string) {
+	desktest.AttachOperatorSession(req, h, host)
+}
+
+func postFeature(h http.Handler, cmd Command) *httptest.ResponseRecorder {
+	raw, err := json.Marshal(cmd)
+	if err != nil {
+		panic(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, origin+"/api/action", bytes.NewReader(raw))
+	req.Header.Set("X-VRN-Desk", "1")
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Origin", origin)
+	attachOperatorSession(req, h, testHost)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func acceptedAction(t *testing.T, rec *httptest.ResponseRecorder) transaction.Result {
+	t.Helper()
+	var result transaction.Result
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
+		t.Fatalf("action failed: HTTP %d: %s", rec.Code, rec.Body)
+	}
+	return result
+}
+
+type mergeFixture struct{ *projectFixture }
+
+func newMergeFixture(t *testing.T) *mergeFixture {
+	t.Helper()
+	return &mergeFixture{newProjectFixture(t)}
+}
+
+func (f *mergeFixture) accept(t *testing.T, title string) string {
+	t.Helper()
+	repo := f.app.repos[f.app.project]
+	id := f.post(t, Command{Action: "create", Repo: repo.Key, Title: title}, 200)
+	f.post(t, Command{Action: "plan", Task: id, Rows: []Criteria{{Text: title}}}, 200)
+	current := func() card { return f.Tasks[len(f.Tasks)-1] }
+	f.post(t, Command{Action: "approve", ID: current().Request}, 200)
+	start := Command{Rev: f.Rev, Action: "start", Task: id, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: f.git("rev-parse", "HEAD")}
+	run := acceptedAction(t, postFeature(f.handler, start)).Run
+	f.read(t)
+	if run == 0 {
+		t.Fatal("missing run")
+	}
+	f.git("commit", "--allow-empty", "-m", "test: "+title)
+	sha := f.git("rev-parse", "HEAD")
+	f.post(t, Command{Action: "submit", Task: id, Part: start.Part, Root: start.Root, Branch: start.Branch, Run: run, SHA: sha, Body: "tested"}, 200)
+	f.post(t, Command{Action: "approve", ID: current().Parts[0].Request}, 200)
+	if current().State != "merge_due" {
+		t.Fatalf("not waiting for merge: %+v", current())
+	}
+	return sha
+}
+
+func (f *mergeFixture) confirmation(sha string) map[string]any {
+	return map[string]any{"rev": f.Rev, "repo": f.app.project, "source": "feat/one", "target": "main",
+		"sha": sha, "targetHead": f.git("rev-parse", "main"), "confirm_l4": true}
+}
+
+func mergeMailRequest(t *testing.T, input map[string]any) *http.Request {
+	t.Helper()
+	body, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", origin+"/api/git/merge", bytes.NewReader(body))
+	req.Header.Set("X-VRN-Desk", "1")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	return req
+}
+
+func (f *mergeFixture) merge(t *testing.T, input map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	req := mergeMailRequest(t, input)
+	attachOperatorSession(req, f.handler, testHost)
+	f.handler.ServeHTTP(rec, req)
+	f.read(t)
+	return rec
+}
+
+func mergeBatchHTTPRequest(t *testing.T, input map[string]any) *http.Request {
+	t.Helper()
+	body, err := json.Marshal(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, origin+"/api/git/merge-batch", bytes.NewReader(body))
+	req.Host = testHost
+	req.Header.Set("X-VRN-Desk", "1")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	return req
+}
+
+func runTestGit(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	return desktest.RunGit(t, dir, args...)
+}
+
+func runGitAt(t *testing.T, dir string, args ...string) string {
+	t.Helper()
+	return desktest.RunGit(t, dir, args...)
+}
+
+func writeAndCommit(t *testing.T, repoDir string, files map[string]string, message string) {
+	t.Helper()
+	for rel, content := range files {
+		full := filepath.Join(repoDir, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	desktest.RunGit(t, repoDir, "add", ".")
+	desktest.RunGit(t, repoDir, "commit", "-m", message)
+}
+
+func (f *projectFixture) postCheckOutcome(t *testing.T, in transaction.CheckOutcomeRequest, want int) map[string]any {
+	t.Helper()
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", origin+"/api/check-outcome", bytes.NewReader(raw))
+	req.Header.Set("X-VRN-Desk", "1")
+	req.Header.Set("Origin", origin)
+	req.Header.Set("Content-Type", "application/json")
+	attachOperatorSession(req, f.handler, testHost)
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	if rec.Code != want {
+		t.Fatalf("POST /api/check-outcome HTTP %d want %d: %s", rec.Code, want, rec.Body)
+	}
+	if want != 200 {
+		return nil
+	}
+	var out map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+		t.Fatalf("decode reply: %v (%s)", err, rec.Body)
+	}
+	f.read(t)
+	return out
+}
+
+func (f *mergeFixture) applyMerge(t *testing.T, input map[string]any, verified bool) {
+	t.Helper()
+	rec := f.merge(t, input)
+	var result struct {
+		Merged   bool
+		Verified *bool
+	}
+	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil || !result.Merged || result.Verified == nil || *result.Verified != verified {
+		t.Fatalf("expected merged with verified=%v, HTTP %d: %s", verified, rec.Code, rec.Body)
+	}
+	if f.git("rev-parse", "main") != input["sha"] || f.git("rev-parse", "feat/one") != input["sha"] {
+		t.Fatal("wrong branch tips after merge")
+	}
+}
+
+func (f *mergeFixture) acceptOnWorktree(t *testing.T, title, branch, file, content, baseRef string) (string, string, string) {
+	t.Helper()
+	repo := f.app.repos[f.app.project]
+	wtPath := filepath.Join(filepath.Dir(repo.Path), "wt-"+strings.ReplaceAll(branch, "/", "-"))
+	f.git("worktree", "add", "-b", branch, wtPath, baseRef)
+	if resolved, err := filepath.EvalSymlinks(wtPath); err == nil {
+		wtPath = resolved
+	}
+	baseSHA := runGitAt(t, wtPath, "rev-parse", "HEAD")
+	id := f.post(t, Command{Action: "create", Repo: repo.Key, Title: title}, 200)
+	f.post(t, Command{Action: "plan", Task: id, Rows: []Criteria{{Text: title, Paths: []string{file}}}}, 200)
+	current := func() card { return f.Tasks[len(f.Tasks)-1] }
+	f.post(t, Command{Action: "approve", ID: current().Request}, 200)
+	start := Command{Rev: f.Rev, Action: "start", Task: id, Part: "R1", Root: wtPath, Branch: branch, SHA: baseSHA}
+	run := acceptedAction(t, postFeature(f.handler, start)).Run
+	f.read(t)
+	full := filepath.Join(wtPath, file)
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitAt(t, wtPath, "add", file)
+	runGitAt(t, wtPath, "commit", "-m", "feat: "+title)
+	sha := runGitAt(t, wtPath, "rev-parse", "HEAD")
+	f.post(t, Command{
+		Action: "submit", Task: id, Part: "R1", Root: wtPath, Branch: branch, Run: run, SHA: sha, Body: "verified " + title,
+	}, 200)
+	f.post(t, Command{Action: "approve", ID: current().Parts[0].Request}, 200)
+	if current().State != "merge_due" {
+		t.Fatalf("expected %s to be merge_due, got %s", title, current().State)
+	}
+	return id, sha, wtPath
+}
+
+func cleanupMergedWorktree(ctx context.Context, repo, source, target string) (string, string, string) {
+	sha, _ := (gitcheck.Repository{Path: repo}).Head(ctx, source)
+	pin := merge.CaptureCleanupPins(ctx, repo).ForSource(source, sha, "")
+	return merge.CleanupMergedWorktreesWithProtected(ctx, repo, source, target, nil, nil, pin)
+}
+
+func longRunningWriteDeadlineMiddleware(next http.Handler) http.Handler {
+	return writeDeadlineMiddleware(&App{}, next)
+}
+
+func boolPtr(v bool) *bool { return &v }

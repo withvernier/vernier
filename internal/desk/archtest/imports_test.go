@@ -58,7 +58,13 @@ func allowed(from, to string, test bool) bool {
 		return true
 	}
 	if strings.HasPrefix(from, "orchestration/") || from == "transaction" {
-		return applicationImports[from][to]
+		if applicationImports[from][to] {
+			return true
+		}
+		if test {
+			return testHarnessImports(from, to)
+		}
+		return false
 	}
 	if to == "core/action" {
 		return from == "core/revision" || from == "core/planning" || from == "core/review"
@@ -178,4 +184,28 @@ var applicationImports = map[string]map[string]bool{
 	"orchestration/runners":      {"core/action": true, "core/planning": true, "runtime": true},
 	"orchestration/search":       {"knowledge": true, "observability": true},
 	"transaction":                {"artifacts": true, "coord": true, "core/action": true, "core/planning": true, "core/review": true, "knowledge": true, "mail": true, "merge": true, "reviewpolicy": true, "runtime": true},
+}
+
+// Application-layer tests may wire the shared HTTP/transaction harness without
+// importing root desk or sibling orchestration packages.
+func testHarnessImports(from, to string) bool {
+	switch to {
+	case "auth", "commands", "core/revision", "events", "projection", "routes":
+		return true
+	case "coord":
+		return from == "orchestration/integration"
+	case "integrations":
+		return from == "orchestration/intake" || from == "orchestration/delivery" || from == "orchestration/coordination"
+	case "knowledge":
+		return from == "orchestration/delivery"
+	case "merge":
+		return from == "orchestration/delivery"
+	case "observability":
+		return from == "orchestration/integration" || from == "orchestration/intake"
+	case "core/planning", "workspace":
+		return from == "orchestration/coordination"
+	case "transaction":
+		return strings.HasPrefix(from, "orchestration/")
+	}
+	return false
 }

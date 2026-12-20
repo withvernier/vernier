@@ -14,26 +14,26 @@ Desk SHALL предоставлять настройку проекта толь
 
 - **WHEN** агент или клиент без аутентификации запрашивает состояние или вызывает команды `/api/onboarding/`
 - **THEN** Desk возвращает HTTP 403 без изменений домашнего каталога и репозитория
-- Test: `internal/desk/onboarding_test.go#TestOnboardingEndpointsRejectAgentAndUnauthenticated`
+- Test: `internal/desk/orchestration/coordination/onboarding_test.go#TestOnboardingEndpointsRejectAgentAndUnauthenticated`
 
 #### Scenario: Диагностика и предварительный просмотр
 
 - **WHEN** оператор читает `GET /api/onboarding/status` в неподготовленном проекте и запрашивает `init-repo` с `dry_run=true`
 - **THEN** Desk сообщает о необходимости настройки и перечисляет будущие файлы и исключения Git. Обе операции оставляют рабочую копию без изменений
-- Test: `internal/desk/onboarding_test.go#TestOnboardingStatusReadOnlyNeverMutatesDisk`
-- Test: `internal/desk/onboarding_test.go#TestOnboardingInitRepoDryRunLocalOnlyAndTracked`
+- Test: `internal/desk/orchestration/coordination/onboarding_test.go#TestOnboardingStatusReadOnlyNeverMutatesDisk`
+- Test: `internal/desk/orchestration/coordination/onboarding_test.go#TestOnboardingInitRepoDryRunLocalOnlyAndTracked`
 
 #### Scenario: Выбор режима инициализации
 
 - **WHEN** оператор применяет `init-repo` в чистой рабочей копии
 - **THEN** режим `local_only` сохраняет исходный `.gitignore` и чистый статус Git, а режим `tracked` создаёт файлы OpenSpec, `docs/adr/README.md` и `.gitignore` в новом проекте
-- Test: `internal/desk/onboarding_test.go#TestOnboardingInitRepoDryRunLocalOnlyAndTracked`
+- Test: `internal/desk/orchestration/coordination/onboarding_test.go#TestOnboardingInitRepoDryRunLocalOnlyAndTracked`
 
 #### Scenario: Повторная подготовка проекта
 
 - **WHEN** оператор дважды вызывает `POST /api/onboarding/prepare-project` в новом проекте
 - **THEN** первый вызов создаёт задачу из трёх частей, второй возвращает тот же идентификатор и ключ с `created=false`
-- Test: `internal/desk/onboarding_test.go#TestOnboardingPrepareProjectIdempotentAndDismiss`
+- Test: `internal/desk/orchestration/coordination/onboarding_test.go#TestOnboardingPrepareProjectIdempotentAndDismiss`
 
 ### Requirement: Запуск части в рабочей копии
 
@@ -43,13 +43,13 @@ Desk SHALL привязывать запуск к части утверждён�
 
 - **WHEN** две части используют каталоги reports/csv/ и reports/csv-old/ в разных рабочих копиях на отдельных ветках
 - **THEN** обе части получают действующие запуски
-- Test: `internal/desk/writecheck_test.go#TestWriteCheckTwoWorktrees`
+- Test: `internal/desk/transaction/writecheck_test.go#TestWriteCheckTwoWorktrees`
 
 #### Scenario: Одновременный запуск двух задач на общих путях
 
 - **WHEN** одна задача занимает reports/, другая запрашивает reports/x.csv в другой копии с той же ревизией
 - **THEN** зарегистрирован один запуск, проигравший запрос после обновления ревизии указывает на конфликт с занятой задачей
-- Test: `internal/desk/writecheck_test.go#TestWriteScopeConcurrentStarts`
+- Test: `internal/desk/transaction/writecheck_test.go#TestWriteScopeConcurrentStarts`
 
 ### Requirement: Разрешение перед записью
 
@@ -59,7 +59,7 @@ Desk SHALL привязывать запуск к части утверждён�
 
 - **WHEN** при действующих запусках для Excel и CSV открывается запрос L3 по Excel, а коллега отвечает на него текстом
 - **THEN** запись Excel отклоняется без изменения байтов, CSV сохраняется, для Excel после решения владельца нужна новая проверка
-- Test: `internal/desk/writecheck_test.go#TestWriteCheckTwoWorktrees`
+- Test: `internal/desk/transaction/writecheck_test.go#TestWriteCheckTwoWorktrees`
 
 #### Scenario: Нет подтверждения сервера
 
@@ -77,7 +77,7 @@ Desk SHALL привязывать запуск к части утверждён�
 
 - **WHEN** для части нет разрешённых путей и в предъявленном коммите есть изменения относительно начала запуска
 - **THEN** Desk отклоняет проверку записи и подачу изменённого дерева
-- Test: `internal/desk/writecheck_test.go#TestWriteScopeSubmissionAndReapproval`
+- Test: `internal/desk/transaction/writecheck_test.go#TestWriteScopeSubmissionAndReapproval`
 
 ### Requirement: Сверка результата с запуском
 
@@ -87,7 +87,7 @@ Desk SHALL сверять текущий HEAD рабочего дерева с �
 
 - **WHEN** в коммите обнаружен посторонний файл и исполнитель исключает его из результата
 - **THEN** первый отказ сохраняет запуск, старый SHA не проходит, исправленный HEAD можно предъявить в том же запуске
-- Test: `internal/desk/writecheck_test.go#TestWriteScopeSubmissionAndReapproval`
+- Test: `internal/desk/transaction/writecheck_test.go#TestWriteScopeSubmissionAndReapproval`
 
 #### Scenario: Переименование через границу
 
@@ -103,13 +103,13 @@ Desk SHALL сверять текущий HEAD рабочего дерева с �
 
 - **WHEN** первый результат меняет `web/openapi.json`, а второй включает этот путь в план, но меняет только отдельный исходный файл
 - **THEN** второй `submit` проходит и во время проверки первого результата, и после его приёмки
-- Test: `internal/desk/candidate_test.go#TestCandidateSubmitUsesActualCommitDiff`
+- Test: `internal/desk/transaction/candidate_test.go#TestCandidateSubmitUsesActualCommitDiff`
 
 #### Scenario: Оба коммита меняют общий файл
 
 - **WHEN** независимые ветки меняют один и тот же генерируемый файл, а первый результат ещё не включён в целевую ветку
 - **THEN** и во время проверки первого результата, и после его приёмки Desk отклоняет второй `submit` с HTTP 400, указывает общий путь и сохраняет ревизию проекта
-- Test: `internal/desk/candidate_test.go#TestCandidateSubmitUsesActualCommitDiff`
+- Test: `internal/desk/transaction/candidate_test.go#TestCandidateSubmitUsesActualCommitDiff`
 
 ### Requirement: Локальное слияние L4
 
@@ -119,25 +119,25 @@ Desk SHALL сверять текущий HEAD рабочего дерева с �
 
 - **WHEN** разработчик подтверждает слияние цепочки из двух принятых коммитов на свободную целевую ветку
 - **THEN** перемещается целевая ссылка, активная рабочая копия, индекс, незакоммиченные правки и исходная ветка сохраняются
-- Test: `internal/desk/merge_test.go#TestMergeAcceptedChain`
+- Test: `internal/desk/orchestration/integration/merge_test.go#TestMergeAcceptedChain`
 
 #### Scenario: Пропущен промежуточный коммит
 
 - **WHEN** между двумя принятыми коммитами оказался коммит без приёмки
 - **THEN** Desk отклоняет слияние без изменения Git и решений
-- Test: `internal/desk/merge_test.go#TestMergeRejectsUnreviewedChanges`
+- Test: `internal/desk/orchestration/integration/merge_test.go#TestMergeRejectsUnreviewedChanges`
 
 #### Scenario: Бесконтактное 3-way слияние разошедшихся веток
 
 - **WHEN** целевая ветка ушла вперёд без конфликтов с принятой веткой задачи и разработчик подтверждает слияние в Почте
 - **THEN** `gitcheck` строит двухродительский коммит через `git merge-tree`, обновляет ссылку и подтверждает L0 для обоих принятых SHA
-- Test: `internal/desk/merge_test.go#TestMergeThreeWayDivergedAndL0Proof`
+- Test: `internal/desk/orchestration/integration/merge_test.go#TestMergeThreeWayDivergedAndL0Proof`
 
 #### Scenario: Обновление открытой чистой целевой ветки и блокировка грязного дерева
 
 - **WHEN** целевая ветка открыта в зарегистрированном каталоге проекта: при чистом рабочем дереве слияние разрешается с `updateCheckout`, а при незакоммиченных отслеживаемых правках или в режиме простого fast-forward без `updateCheckout` слияние блокируется
 - **THEN** чистое открытое дерево обновляется без потери неотслеживаемых файлов, а грязное дерево или прямой fast-forward на занятую ветку отклоняются без изменения Git
-- Test: `internal/desk/checkout_merge_test.go#TestCheckoutMergeRequiresCurrentModeAndCleanTarget`
+- Test: `internal/desk/orchestration/integration/checkout_merge_test.go#TestCheckoutMergeRequiresCurrentModeAndCleanTarget`
 - Test: `internal/gitcheck/fastforward_test.go#TestFastForwardRejectsOccupiedTarget`
 
 #### Scenario: Синхронизация при конфликте через merge-sync
@@ -146,7 +146,7 @@ Desk SHALL сверять текущий HEAD рабочего дерева с �
 - **THEN** чистое расхождение вливается автоматически, а при конфликте сохраняются маркеры с поддержкой `--continue` и `--abort` до слияния в Почте
 - Test: `cmd/vrn-agent/merge_sync_test.go#TestMergeSyncCleanDiverged`
 - Test: `cmd/vrn-agent/merge_sync_test.go#TestMergeSyncConflictMarkersAndContinue`
-- Test: `internal/desk/checkout_merge_test.go#TestMergeOpenTargetAfterSync`
+- Test: `internal/desk/orchestration/integration/checkout_merge_test.go#TestMergeOpenTargetAfterSync`
 
 ### Requirement: Подтверждение факта слияния L0
 
@@ -156,13 +156,13 @@ Desk SHALL независимо проверить достижимость ка
 
 - **WHEN** целевая ветка теперь содержит часть принятых SHA
 - **THEN** при очередной сверке закрываются только подтверждённые задачи, остальные принятые версии ждут включения
-- Test: `internal/desk/gitwatch_test.go#TestWatchGit`
+- Test: `internal/desk/orchestration/integration/gitwatch_test.go#TestWatchGit`
 
 #### Scenario: Сбой после изменения ссылки
 
 - **WHEN** Git уже передвинул целевую ветку, а запись факта в PostgreSQL завершилась ошибкой
 - **THEN** повторная сверка восстанавливает подтверждение без повторного слияния
-- Test: `internal/desk/merge_test.go#TestMergeRecoversProof`
+- Test: `internal/desk/orchestration/integration/merge_test.go#TestMergeRecoversProof`
 
 ### Requirement: Проверка итогового дерева до слияния
 
@@ -171,7 +171,7 @@ CTX SHALL проверять совместимость итогового де�
 #### Scenario: Несовместимые изменения
 - **WHEN** две ветки меняют разные файлы и вместе ломают тест
 - **THEN** целевая ветка остаётся на месте и виден результат проверки
-- Test: `internal/desk/merge_checks_test.go#TestMergeRejectsIncompatibleGreenBranches`
+- Test: `internal/desk/orchestration/integration/merge_checks_test.go#TestMergeRejectsIncompatibleGreenBranches`
 
 #### Scenario: Новая вершина
 - **WHEN** источник или цель изменились за время проверки
@@ -181,7 +181,7 @@ CTX SHALL проверять совместимость итогового де�
 #### Scenario: Успех
 - **WHEN** подтверждены итоговое дерево и набор проверок, обе вершины актуальны
 - **THEN** слияние доступно по решению L4 без ручного переноса файлов
-- Test: `internal/desk/merge_test.go#TestMergeThreeWayDivergedAndL0Proof`
+- Test: `internal/desk/orchestration/integration/merge_test.go#TestMergeThreeWayDivergedAndL0Proof`
 
 ### Requirement: Выполнять долгую проверку слияния независимо от HTTP-соединения
 
@@ -190,17 +190,17 @@ CTX SHALL проверять совместимость итогового де�
 #### Scenario: Долгая проверка
 - **WHEN** соединение закрыто после регистрации команды
 - **THEN** повторный запрос состояния доступен по тому же идентификатору без повторного слияния
-- Test: `internal/desk/merge_background_test.go#TestBackgroundMergeDisconnect`
+- Test: `internal/desk/orchestration/integration/merge_background_scenarios_test.go#TestBackgroundMergeDisconnect`
 
 #### Scenario: Перезапуск
 - **WHEN** команда прервана до записи ответа
 - **THEN** Почта сообщает о необходимости сверки и не повторяет запись Git
-- Test: `internal/desk/merge_background_test.go#TestBackgroundMergeRestart`
+- Test: `internal/desk/orchestration/integration/merge_background_scenarios_test.go#TestBackgroundMergeRestart`
 
 #### Scenario: Публикация
 - **WHEN** при проверке изменились исходные данные
 - **THEN** изменение целевой ветки запрещено
-- Test: `internal/desk/merge_background_test.go#TestBackgroundMergeStale`
+- Test: `internal/desk/orchestration/integration/merge_background_scenarios_test.go#TestBackgroundMergeStale`
 
 ### Requirement: Блокировка побочных эффектов в worktree при IFC taint и защита периметра
 
@@ -210,8 +210,8 @@ CTX SHALL проверять совместимость итогового де�
 
 - **WHEN** запуск имеет активный IFC taint и агент запрашивает `check-write` или побочное действие в worktree
 - **THEN** сервер отклоняет запрос с `ErrTaintBlocked` (HTTP 403) и сохраняет блокировку при попытках `stop`/`start`/`handoff` до `endorse_run`
-- Test: `internal/desk/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects`
-- Test: `internal/desk/taint_test.go#TestTaintBlockedMapsTo403AndNotProblem`
+- Test: `internal/desk/transaction/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects`
+- Test: `internal/desk/transaction/taint_test.go#TestTaintBlockedMapsTo403AndNotProblem`
 
 #### Scenario: Fail-closed охрана worktree и защита операторских и коннекторных токенов
 
@@ -245,7 +245,7 @@ CTX SHALL проверять совместимость итогового де�
 - Test: `internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsNormalRange`
 - Test: `internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsThreeWayMerge`
 - Test: `internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsNonFastForward`
-- Test: `internal/desk/oob_git_test.go#TestOOBHarnessFFAndThreeWayMergeZeroFalsePositives`
+- Test: `internal/desk/orchestration/integration/oob_git_test.go#TestOOBHarnessFFAndThreeWayMergeZeroFalsePositives`
 
 ### Requirement: Двухверсионная регрессионная проверка именованного Go-теста
 
@@ -270,9 +270,9 @@ Desk SHALL допускать opt-in повторное использовани
 
 - **WHEN** проект включает повторное использование общей проверки слияния, часть имеет неподтверждённые сценарии, меняется команда политики либо обновляется версия входной зависимости
 - **THEN** подтверждённая общая проверка переиспользуется только при полном совпадении всех условий, а отсутствие подтверждений, изменение политики или расхождение версий входов требуют повторного прогона
-- Test: `internal/desk/merge_verified_test.go#TestVerifiedProjectMerge`
-- Test: `internal/desk/merge_verified_test.go#TestVerifiedMergePolicy`
-- Test: `internal/desk/merge_verified_test.go#TestVerifiedMergeInputs`
+- Test: `internal/desk/orchestration/integration/merge_verified_test.go#TestVerifiedProjectMerge`
+- Test: `internal/desk/orchestration/integration/merge_verified_test.go#TestVerifiedMergePolicy`
+- Test: `internal/desk/orchestration/integration/merge_verified_test.go#TestVerifiedMergeInputs`
 
 ### Requirement: Штатная остановка и классификация прерванной фоновой проверки слияния
 
@@ -282,8 +282,8 @@ Desk SHALL дожидаться завершения активной фонов
 
 - **WHEN** сервер получает сигнал штатной остановки во время фоновой проверки слияния либо команда проверки прерывается до завершения
 - **THEN** активная проверка корректно завершается перед закрытием, а прерывание классифицируется отдельно от падения тестов
-- Test: `internal/desk/merge_background_test.go#TestBackgroundMergeDrainsBeforeClose`
-- Test: `internal/desk/merge_checks_test.go#TestMergeInterruptedCheck`
+- Test: `internal/desk/orchestration/integration/merge_background_scenarios_test.go#TestBackgroundMergeDrainsBeforeClose`
+- Test: `internal/desk/orchestration/integration/merge_checks_test.go#TestMergeInterruptedCheck`
 
 ### Requirement: Безопасный bootstrap git worktree add в PreToolUse на ветке main
 
@@ -334,5 +334,5 @@ Desk SHALL проверять актуальность одиночного и �
 
 - **WHEN** между чтением снимка и командой одиночного или пакетного слияния другая задача увеличивает глобальный `desk_meta.rev`, либо изменяется сама целевая задача (`updated_rev > input.Rev`) или `TargetHead`
 - **THEN** слияние проходит при неизменных целевых задачах и Git-пинах, а при мутации участвующей задачи, превышении текущего глобального `rev` или сдвиге `TargetHead` отклоняется с HTTP 409
-- Test: `internal/desk/merge_checks_test.go#TestMergeAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations`
-- Test: `internal/desk/merge_batch_test.go#TestMergeBatchAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations`
+- Test: `internal/desk/orchestration/integration/merge_checks_test.go#TestMergeAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations`
+- Test: `internal/desk/orchestration/integration/merge_batch_test.go#TestMergeBatchAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations`

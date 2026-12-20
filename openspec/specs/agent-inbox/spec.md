@@ -170,16 +170,16 @@ CLI SHALL разделять операторские команды верхн�
 - Test: `internal/hook/lifecycle_test.go#TestLifecycleEvalPreToolFiresEvaluatePreToolPolicy`
 - Test: `internal/agentcli/hook_test.go#TestHookPreToolShellTaintPolicyAndFailClosedInWorktree`
 - Test: `internal/agentcli/hook_test.go#TestHookBindingPreferredOverState`
-- Test: `internal/desk/api_hook_test.go#TestHookBindingEndpoint`
+- Test: `internal/desk/orchestration/integration/api_hook_test.go#TestHookBindingEndpoint`
 - Test: `internal/hook/secrets_test.go#TestCheckSensitivePath`
 
 #### Scenario: Липкий IFC taint (ErrTaintBlocked, HTTP 403) через stop, start и handoff
 
 - **WHEN** запуск помечен IFC taint и агент пытается выполнить побочный эффект либо переоткрыть/передать запуск через `stop`, `start` или `handoff`
 - **THEN** Desk возвращает `ErrTaintBlocked` как HTTP 403 Forbidden (а не 400/problem), а метка taint сохраняется через `stop`/`start`/`handoff` до явного операторского `endorse_run`
-- Test: `internal/desk/taint_test.go#TestIFCTaintLifecycleAndFailClosed`
-- Test: `internal/desk/taint_test.go#TestTaintBlockedMapsTo403AndNotProblem`
-- Test: `internal/desk/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects`
+- Test: `internal/desk/transaction/taint_test.go#TestIFCTaintLifecycleAndFailClosed`
+- Test: `internal/desk/transaction/taint_test.go#TestTaintBlockedMapsTo403AndNotProblem`
+- Test: `internal/desk/transaction/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects`
 
 ### Requirement: Нативный protojson Antigravity (agy) и fail-closed защита несвязанной ветки main
 
@@ -210,15 +210,15 @@ CLI SHALL разделять операторские команды верхн�
 
 - **WHEN** агент обращается к `/api/pair/*`, либо оператор выполняет `vrn pair start|finish|abort` для низкорисковой правки и для правки с нарушением scope, taint, защищённых контрактов, высокого риска или проваленного `test-guard`
 - **THEN** агентские запросы отклоняются с HTTP `403`, чистая низкорисковая парная правка принимается и поддерживает `--auto-merge` fast-forward, а выход за scope, taint, правка `openspec/*`/`docs/adr/*`, высокий риск или провал проверок блокируют быстрое принятие или эскалируют результат в Почту
-- Test: `internal/desk/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge`
-- Test: `internal/desk/pair_test.go#TestPairFinishEscalationTaintScopeAndAbort`
+- Test: `internal/desk/transaction/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge`
+- Test: `internal/desk/transaction/pair_test.go#TestPairFinishEscalationTaintScopeAndAbort`
 
 #### Scenario: Монотонное сужение Progent в vrn agent wave и lineage-scoped IFC taint
 
 - **WHEN** родительский запуск порождает волну воркеров через `vrn agent wave spawn` и один из запусков линии получает метку IFC taint
 - **THEN** попытки расширить `allowed_paths` сверх родителя или создать пересекающиеся области/worktree отклоняются, валидные попарно непересекающиеся воркеры получают суженные области и видны в `wave status`, а taint блокирует линию волны/родителя без заморозки несвязанных задач в том же проекте
-- Test: `internal/desk/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus`
-- Test: `internal/desk/taint_test.go#TestLineageScopedIFCTaintDoesNotFreezeUnrelatedTasks`
+- Test: `internal/desk/transaction/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus`
+- Test: `internal/desk/transaction/taint_test.go#TestLineageScopedIFCTaintDoesNotFreezeUnrelatedTasks`
 
 ### Requirement: Единый CLI Vernier (vrn и vrn agent), операторский close и модульные навыки
 
@@ -229,7 +229,7 @@ CLI SHALL разделять операторские команды верхн�
 - **WHEN** выполняется операторский `vrn close`, агент пытается вызвать операторские команды, либо `vrn setup`/`vrn doctor` сверяют установленный навык `vernier`
 - **THEN** Desk требует `X-VRN-Desk: 1` и отклоняет агентский актор на операторских операциях (`403`), `vrn close` работает одиночно и пакетно с валидацией только у оператора, а `setup`/`doctor` синхронизируют `skills/vernier/references/*.md`, безопасно удаляют устаревшие справочники и подтверждают паритет с CLI
 - Test: `internal/desk/http_test.go#TestLocalAPIHeaders`
-- Test: `internal/desk/actor_test.go#TestAgentActorForbiddenOnHumanDecisionsAndMerge`
+- Test: `internal/desk/orchestration/intake/actor_test.go#TestAgentActorForbiddenOnHumanDecisionsAndMerge`
 - Test: `cmd/vrn/main_test.go#TestCtxCloseOperatorCommandAndSetupDiff`
 - Test: `internal/agentcli/operator_test.go#TestRunOperatorCloseSingleAndBatch`
 - Test: `internal/agentcli/operator_test.go#TestRunOperatorCloseValidationErrors`
@@ -303,10 +303,10 @@ Desk SHALL определять актора на стороне сервера 
 
 - **WHEN** клиент обращается с поддельным заголовком актора или от имени `agent` запрашивает операторские маршруты, `/api/state`, SSE или приватный `/api/blobs/{sha256}`
 - **THEN** сервер отклоняет привилегированные операции с `HTTP 403`, скрывает `private`-письма и редактирует `untrusted`-тела в агентском снимке, изолирует SSE-поток агента и не раскрывает наличие приватных blobs
-- Test: `internal/desk/provenance_claims_test.go#TestADR0013FailClosedAuthProjectionsBlobsAndSSE`
-- Test: `internal/desk/actor_test.go#TestAgentActorForbiddenOnHumanDecisionsAndMerge`
-- Test: `internal/desk/actor_test.go#TestAgentActorForbiddenOnZonesAndSyncSnapshot`
-- Test: `internal/desk/zones_test.go#TestAgentZonesBlobBypassClosedAndNoOracle`
+- Test: `internal/desk/orchestration/intake/provenance_claims_test.go#TestADR0013FailClosedAuthProjectionsBlobsAndSSE`
+- Test: `internal/desk/orchestration/intake/actor_test.go#TestAgentActorForbiddenOnHumanDecisionsAndMerge`
+- Test: `internal/desk/orchestration/intake/actor_test.go#TestAgentActorForbiddenOnZonesAndSyncSnapshot`
+- Test: `internal/desk/orchestration/intake/zones_test.go#TestAgentZonesBlobBypassClosedAndNoOracle`
 
 ### Requirement: Восстановление схемы PostgreSQL с индексом pg_trgm
 

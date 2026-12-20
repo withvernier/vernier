@@ -102,7 +102,7 @@ flowchart LR
 - **Этап 1 — Клиентский слой и реальные пер-файловые даты Git** *(реализовано, 0 изменений схемы БД)*:
   - Реализован `concurrent_touch` Collision Radar по пересечению точных файлов `parts[].paths[]` и `openspecFiles` активных задач (с игнорированием закрытых задач и общих каталогов).
   - Реализовано авто-охлаждение `stale_conflict` (живые `contradicted` и `concurrent_touch` ранжируются строго выше `stale_input` в Ghost Rail и Stratified Layer Map).
-  - В `/api/knowledge` и `gitcheck` вычисляются реальные пер-файловые `updated_at` / `updated_sha` из `git log` вместо общего `HEAD` (`internal/gitcheck/documents_test.go`, `internal/desk/knowledge_test.go`, `web/test/use-desk-data.test.ts`).
+  - В `/api/knowledge` и `gitcheck` вычисляются реальные пер-файловые `updated_at` / `updated_sha` из `git log` вместо общего `HEAD` (`internal/gitcheck/documents_test.go`, `internal/desk/orchestration/search/knowledge_test.go`, `web/test/use-desk-data.test.ts`).
   - Реализованы 7-дневный TTL для сохранённых троп `trailsByRoot` и индикатор дельты обновлений по `lastSeenRev` (`hasTrailUpdates`) (`web/test/reality-graph.test.ts`).
 - **Этап 2 — Расширение `openspec` (Go, обратно-совместимо):** добавить опциональные `aliases[]` / `replaced_from[]` в `architecture.yaml`, опциональные `supersedes[]` / `relates_to[]` и `last_verified_sha` в `openspec.ADR`, детектор `drift_suspect` в `ctx agent arch check` и отчёт мёртвых `REQ-*`.
 - **Этап 3 — Битемпоральный срез `@sha` и холодный карантин:** добавить серверный фильтр холодного карантина (`> 14 дней` без касаний) и сравнение `@decision_sha` vs `main` (`post-hoc drift`) для закрытых задач.

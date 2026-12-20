@@ -81,7 +81,7 @@ Intent -> Spec -> Plan -> Code -> Pre-selected Checks -> Accept
 - **Применимость результата.** Требование «Наблюдаемые условия проверки» в `openspec/specs/work-review/spec.md` отделяет вердикт от наблюдений. В `facts_v1` входят разрешённые имена инструментов и переменных среды. Значения переменных, аргументы команд и вывод в эти наблюдения не входят. Присутствие `DATABASE_URL` само по себе не доказывает обращение к PostgreSQL и не меняет вердикт. Для такого вывода нужен тест, который действительно проверяет работу с БД.
 - **Привязка доказательства.** Desk сверяет целостность наблюдений и их связь с зарегистрированным исходом, запуском, коммитом и деревом. Для старых отчётов без наблюдений сохраняются прежние правила. По ним нельзя восстановить условия запуска. Формат приведён в `docs/agent.md`, правила подготовки рабочих копий — в [ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md).
 
-Целостность наблюдений проверяет `TestObservedEvidenceIntegrity` в `internal/eval/observations_test.go`, исключение сырых аргументов — `TestEvalScenarioOmitsRawArguments` в `internal/agentcli/eval_observations_test.go`, привязку к результату — `TestTreeSHAEvidenceAndCheckOutcomeBinding` в `internal/desk/evidence_test.go`.
+Целостность наблюдений проверяет `TestObservedEvidenceIntegrity` в `internal/eval/observations_test.go`, исключение сырых аргументов — `TestEvalScenarioOmitsRawArguments` в `internal/agentcli/eval_observations_test.go`, привязку к результату — `TestTreeSHAEvidenceAndCheckOutcomeBinding` в `internal/desk/transaction/evidence_test.go`.
 
 ### 4. Разделение `Discovery` и `Delivery` (`desk`, `coordinator`, `agent`)
 

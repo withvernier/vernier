@@ -36,7 +36,7 @@ Desk SHALL сохранять связь критерия с выбранной 
 
 - **WHEN** локальный репозиторий для поиска не подключён и `/api/search` или `/api/find` возвращает ошибку `501 unconfigured`
 - **THEN** Desk сообщает о неинициализированном поиске, а локальные письма, закреплённый источник и утверждение плана остаются прежними
-- Test: `internal/desk/run_test.go#TestIndexFailureKeepsPinnedSources`
+- Test: `internal/desk/transaction/run_test.go#TestIndexFailureKeepsPinnedSources`
 
 ### Requirement: Отдельное решение о публикации в Jira
 
@@ -46,25 +46,25 @@ Desk SHALL сохранять связь критерия с выбранной 
 
 - **WHEN** разработчик принимает результат и подтверждает публикацию предложенного комментария
 - **THEN** отправляется только текст черновика для указанного ключа Jira, при успехе в истории сохранён идентификатор комментария
-- Test: `internal/desk/features_test.go#TestJiraPublication`
+- Test: `internal/desk/orchestration/delivery/features_test.go#TestJiraPublication`
 
 #### Scenario: Приёмка без публикации
 
 - **WHEN** разработчик принимает результат без выбора публикации
 - **THEN** черновик остаётся в проекте и обращения к Jira нет
-- Test: `internal/desk/features_test.go#TestJiraPublication`
+- Test: `internal/desk/orchestration/delivery/features_test.go#TestJiraPublication`
 
 #### Scenario: Неясный результат отправки
 
 - **WHEN** после отправки получен неполный ответ без читаемого идентификатора комментария
 - **THEN** приёмка сохраняется, статус публикации становится unknown, повторного запроса нет
-- Test: `internal/desk/features_test.go#TestJiraPublication`
+- Test: `internal/desk/orchestration/delivery/features_test.go#TestJiraPublication`
 
 #### Scenario: Публикация через пакетную приёмку
 
 - **WHEN** в общий набор решений включён результат с черновиком Jira
 - **THEN** Desk отклоняет набор без изменения решений и без обращения к Jira
-- Test: `internal/desk/decisions_test.go#TestDecideParts`
+- Test: `internal/desk/orchestration/integration/decisions_test.go#TestDecideParts`
 
 ### Requirement: Контекстные зоны, content-addressed blobs, телеметрия и снимок Team Hub
 
@@ -74,7 +74,7 @@ Desk SHALL классифицировать материалы по зонам �
 
 - **WHEN** в проекте присутствуют записи зон `confirmed`, `private` и `derived`, повторяющиеся вложения и телеметрия запуска, и клиент запрашивает `GET /api/sync/snapshot`
 - **THEN** одинаковые байты дедуплицируются по SHA-256 в `desk_blobs`, телеметрия отражается в `run_telemetry` и `GET /api/day`, а снимок синхронизации содержит исключительно детерминированные `confirmed`-артефакты
-- Test: `internal/desk/zones_test.go#TestZonesBlobsTelemetryDayAndSyncSnapshot`
+- Test: `internal/desk/orchestration/intake/zones_test.go#TestZonesBlobsTelemetryDayAndSyncSnapshot`
 
 #### Scenario: Обнаружение секретов и опасного Unicode
 
@@ -107,19 +107,19 @@ CTX SHALL выполнять следующие условия. Убрать н�
 
 - **WHEN** в двух репозиториях есть одинаковый путь с разными байтами
 - **THEN** совпадение имени не подтверждает чужую версию
-- Test: `internal/desk/search_origin_test.go#TestSearchOriginPinnedBytes`
+- Test: `internal/desk/orchestration/search/search_origin_test.go#TestSearchOriginPinnedBytes`
 
 #### Scenario: Смена вершины
 
 - **WHEN** ветка меняется после индексации
 - **THEN** проверяется исходный SHA и хеш, привязка плана сохраняется
-- Test: `internal/desk/search_origin_test.go#TestSearchOriginPinnedBytes`
+- Test: `internal/desk/orchestration/search/search_origin_test.go#TestSearchOriginPinnedBytes`
 
 #### Scenario: Резервный поиск
 
 - **WHEN** Hub недоступен или отсутствует
 - **THEN** локальный результат получает свой адрес, SHA и реальный способ поиска
-- Test: `internal/desk/search_test.go#TestSearchDiagnosticsMatrixAndGitRefs`
+- Test: `internal/desk/orchestration/search/search_test.go#TestSearchDiagnosticsMatrixAndGitRefs`
 
 ### Requirement: Воспроизводимая проверка поиска по проектным знаниям
 
@@ -173,31 +173,31 @@ Desk SHALL поддерживать встроенный автономный г
 
 - **WHEN** репозиторий содержит актуальную спецификацию в `openspec/specs/` с несколькими разделами и архивное изменение в `openspec/changes/archive/` с совпадающими терминами
 - **THEN** индексатор разбивает документы на чанки по заголовкам с SHA-256 содержимого, а актуальная спецификация ранжируется выше архивного изменения
-- Test: `internal/desk/hybrid_search_test.go#TestHybridSearchChunkingPriorityMorphologyAndTrgm`
+- Test: `internal/desk/orchestration/search/hybrid_search_test.go#TestHybridSearchChunkingPriorityMorphologyAndTrgm`
 
 #### Scenario: Морфологический поиск русских словоформ и опечаток в PostgreSQL
 
 - **WHEN** пользователь ищет русскую словоформу (например, «слияния» при наличии в тексте «слияние») или запрос с опечаткой
 - **THEN** локальный гибридный индекс PostgreSQL 17 находит релевантный чанк через `tsvector('russian', ...)` и `pg_trgm` с указанием пути, заголовка и commit SHA
-- Test: `internal/desk/hybrid_search_test.go#TestHybridSearchChunkingPriorityMorphologyAndTrgm`
+- Test: `internal/desk/orchestration/search/hybrid_search_test.go#TestHybridSearchChunkingPriorityMorphologyAndTrgm`
 
 #### Scenario: Инкрементальный кэш эмбеддингов и гибридное ранжирование RRF
 
 - **WHEN** настроен провайдер эмбеддингов (Ollama или OpenAI-compatible) и в новом коммите изменён только один документ репозитория
 - **THEN** эмбеддер вызывается только для новых или изменённых `content_sha256`, неизменённые векторы переиспользуются из PostgreSQL, а поиск объединяет лексический и векторный ранги через RRF с режимом `hybrid`
-- Test: `internal/desk/hybrid_search_test.go#TestHybridSearchIncrementalEmbeddingCacheAndRRF`
+- Test: `internal/desk/orchestration/search/hybrid_search_test.go#TestHybridSearchIncrementalEmbeddingCacheAndRRF`
 
 #### Scenario: Работа без эмбеддера и изоляция приватных данных
 
 - **WHEN** провайдер эмбеддингов не настроен или недоступен, а в базе существуют приватные письма и заметки зоны `private`
 - **THEN** поиск возвращает результаты в режиме `lexical` только из подтверждённых документов целевой ветки Git без утечки приватных материалов и без сбоя запроса
-- Test: `internal/desk/hybrid_search_test.go#TestHybridSearchEmbedderFailureFallsBackToLexicalAndExcludesPrivateData`
+- Test: `internal/desk/orchestration/search/hybrid_search_test.go#TestHybridSearchEmbedderFailureFallsBackToLexicalAndExcludesPrivateData`
 
 #### Scenario: Сквозной гибридный поиск в API, CLI и MCP
 
 - **WHEN** клиент обращается к `/api/search`, `context --search` или MCP `sdd_search_context` без внешнего `VRN_OV_URL`
 - **THEN** Desk выполняет встроенный локальный гибридный поиск с честным указанием режима (`hybrid` или `lexical`) и сохраняет приоритет прямого OpenViking при заданном `VRN_OV_URL`
-- Test: `internal/desk/search_test.go#TestSearchAPIEndToEndHybridAndLexical`
+- Test: `internal/desk/orchestration/search/search_test.go#TestSearchAPIEndToEndHybridAndLexical`
 
 ### Requirement: Вывод внешнего OpenViking SDK и CTX Hub из контура поиска (ADR-0026)
 
@@ -207,7 +207,7 @@ Desk и `agentcli` SHALL выполнять поиск и локальную н�
 
 - **WHEN** клиент вызывает `/api/search`, MCP `sdd_search_context` или `vrn agent spec browse`
 - **THEN** Desk и CLI работают строго по локальному репозиторию и PostgreSQL 17 без сетевых запросов во внешний OpenViking или CTX Hub, а удалённые URI и режим `relations` отклоняются с явной ошибкой
-- Test: `internal/desk/search_test.go#TestSearchAPIEndToEndHybridAndLexical`
+- Test: `internal/desk/orchestration/search/search_test.go#TestSearchAPIEndToEndHybridAndLexical`
 - Test: `internal/agentcli/catalog_compact_test.go#TestVikingCLIBrowseRejectsRemoteAndUnsafeURIs`
 - Test: `internal/agentcli/catalog_compact_test.go#TestLocalVikingFallbackModesAndSecurity`
 
@@ -230,15 +230,15 @@ Desk и `gitcheck` SHALL индексировать документы целе�
 - **WHEN** репозиторий содержит более 512 документов и архивные файлы в `openspec/changes/archive/`
 - **THEN** `gitcheck.Documents`, локальный BM25 и гибридный индекс PostgreSQL обрабатывают документы выше порога 512 в пределах лимита 4096 и исключают архивные пути из активного индекса
 - Test: `internal/gitcheck/documents_test.go#TestDocumentsExceeds512FilesAndRespectsCustomLimit`
-- Test: `internal/desk/search_test.go#TestSearchLocalBM25Over512FilesAndArchiveExclusion`
-- Test: `internal/desk/hybrid_search_test.go#TestHybridSearchOver512FilesBulkCopyAndArchiveExclusion`
+- Test: `internal/desk/orchestration/search/search_test.go#TestSearchLocalBM25Over512FilesAndArchiveExclusion`
+- Test: `internal/desk/orchestration/search/hybrid_search_test.go#TestHybridSearchOver512FilesBulkCopyAndArchiveExclusion`
 
 #### Scenario: Пер-файловые метаданные updated_at и updated_sha в /api/knowledge
 
 - **WHEN** клиент запрашивает `/api/knowledge` для репозитория с документами, изменёнными в разных коммитах
 - **THEN** каждый документ получает реальные `updated_at` и `updated_sha` своего последнего коммита Git, а UI предпочитает пер-файловые метаданные общему `HEAD`
 - Test: `internal/gitcheck/documents_test.go#TestFileLastModifiedReturnsPerFileCommitMetadata`
-- Test: `internal/desk/knowledge_test.go#TestKnowledgeCacheHitPerFileUpdatedAtAndReflexionError`
+- Test: `internal/desk/orchestration/search/knowledge_test.go#TestKnowledgeCacheHitPerFileUpdatedAtAndReflexionError`
 - Test: `web/test/use-desk-data.test.ts#prefers per-file updated_at / updated_sha over repo head sha in mapKnowledgeToDocs`
 
 ### Requirement: Эпистемические утверждения (claims), пакетное чтение Git и защита зон/blobs
@@ -249,18 +249,18 @@ Desk (`claims_state.go`, `claims_store.go`, `claims_http.go`, `zones.go`, `api_z
 
 - **WHEN** исходный файл наблюдения удалён в Git, прикреплена только ссылка на черновик `draft_link` либо поступило свидетельство с `integrity=untrusted`
 - **THEN** утверждение переходит в `stale_input` при удалении файла, остаётся неподтверждённым при `draft_link` и `untrusted`-свидетельстве, а чтение нескольких утверждений использует пакетный снимок Git
-- Test: `internal/desk/claims_test.go#TestClaimsDeletedGitFileMarksStaleInput`
-- Test: `internal/desk/claims_test.go#TestClaimsCriterionDraftDoesNotVerifyUnverifiedClaim`
-- Test: `internal/desk/claims_test.go#TestClaimsUntrustedEvidenceCannotVerifyClaim`
-- Test: `internal/desk/claims_test.go#TestClaimsBatchedGitSnapshotMultipleClaims`
+- Test: `internal/desk/orchestration/search/claims_test.go#TestClaimsDeletedGitFileMarksStaleInput`
+- Test: `internal/desk/orchestration/search/claims_test.go#TestClaimsCriterionDraftDoesNotVerifyUnverifiedClaim`
+- Test: `internal/desk/orchestration/search/claims_test.go#TestClaimsUntrustedEvidenceCannotVerifyClaim`
+- Test: `internal/desk/orchestration/search/claims_test.go#TestClaimsBatchedGitSnapshotMultipleClaims`
 
 #### Scenario: Закрытие обходов /api/zones, /api/blobs и подмены источника receiveID
 
 - **WHEN** агент запрашивает приватную зону, пытается прочитать приватный blob по SHA-256 или подменить системный источник через `receiveID`
 - **THEN** Desk применяет fail-closed фильтрацию зон без оракула существования приватного blob и отклоняет подмену системного происхождения
-- Test: `internal/desk/zones_test.go#TestZonesAgentFilteringAndFailClosedBoundary`
-- Test: `internal/desk/zones_test.go#TestAgentZonesBlobBypassClosedAndNoOracle`
-- Test: `internal/desk/zones_test.go#TestAgentReceiveCannotSpoofSystemDeskOrigin`
+- Test: `internal/desk/orchestration/intake/zones_test.go#TestZonesAgentFilteringAndFailClosedBoundary`
+- Test: `internal/desk/orchestration/intake/zones_test.go#TestAgentZonesBlobBypassClosedAndNoOracle`
+- Test: `internal/desk/orchestration/intake/zones_test.go#TestAgentReceiveCannotSpoofSystemDeskOrigin`
 
 ### Requirement: Границы доступа и автономность локального поиска
 
@@ -270,8 +270,8 @@ Desk SHALL немедленно прекращать поиск при отме�
 
 - **WHEN** контекст запроса отменён либо клиент ищет в автономном локальном репозитории и запрашивает MCP `sdd_get_context_pack` по несуществующему запросу
 - **THEN** отменённый запрос отклоняется без утечки совпадений и `git_ref`, локальный поиск работает строго по документам проекта, а нерелевантный запрос в `sdd_get_context_pack` не раскрывает посторонние спецификации и ADR
-- Test: `internal/desk/search_access_test.go#TestSearchCanceledContextFailsClosed`
-- Test: `internal/desk/search_access_test.go#TestSearchStandaloneAndEmptyContext`
+- Test: `internal/desk/orchestration/intake/search_access_test.go#TestSearchCanceledContextFailsClosed`
+- Test: `internal/desk/orchestration/intake/search_access_test.go#TestSearchStandaloneAndEmptyContext`
 
 ### Requirement: Неблокирующий фоновый прогрев и побатчевое сохранение эмбеддингов
 
@@ -281,8 +281,8 @@ Desk SHALL немедленно прекращать поиск при отме�
 
 - **WHEN** провайдер эмбеддингов падает на одном из последующих батчей либо работает медленнее синхронного бюджета запроса
 - **THEN** ранее завершённые батчи сохранены в PostgreSQL и переиспользуются, первый запрос быстро возвращает лексическую выдачу с `indexing_in_progress`, а фоновый прогрев доводит индекс до режима `hybrid`
-- Test: `internal/desk/hybrid_search_test.go#TestHybridSearchPersistsCompletedBatchesOnPartialFailure`
-- Test: `internal/desk/hybrid_search_test.go#TestHybridSearchBoundedBudgetTriggersBackgroundWarmup`
+- Test: `internal/desk/orchestration/search/hybrid_search_test.go#TestHybridSearchPersistsCompletedBatchesOnPartialFailure`
+- Test: `internal/desk/orchestration/search/hybrid_search_test.go#TestHybridSearchBoundedBudgetTriggersBackgroundWarmup`
 
 ### Requirement: Однозначность подтверждения ссылок Git
 
@@ -303,8 +303,8 @@ Desk SHALL хранить `claim` и `claim_evidence` как неизменяе�
 
 - **WHEN** в проект поступают противоречащие и сменяющиеся во времени свидетельства (`supports`/`contradicts`/`supersedes`), двигается `HEAD` без изменения входов либо MCP-клиент вызывает `sdd_propose_note` с флагами `endorsed`/`provenance`
 - **THEN** Desk сохраняет все противоречия и историю, скрывает приватные опровержения в агентском `claim_state`, сохраняет `verified` при неизменном `input_digest`, а `sdd_propose_note` принудительно записывает `channel=mcp`, `integrity=untrusted`, `status=pending` без автопривязки к задаче и без записи в `confirmed`
-- Test: `internal/desk/provenance_claims_test.go#TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft`
-- Test: `internal/desk/mcp_security_test.go#TestMCPProposeNoteLeastPrivilegeAndProvenance`
+- Test: `internal/desk/orchestration/intake/provenance_claims_test.go#TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft`
+- Test: `internal/desk/orchestration/intake/mcp_security_test.go#TestMCPProposeNoteLeastPrivilegeAndProvenance`
 
 ### Requirement: Хранение политики проверок слияния проекта вне Git
 
@@ -314,10 +314,10 @@ Desk SHALL хранить операторскую политику обязат
 
 - **WHEN** оператор настраивает проверки слияния проекта, либо файл политики подменён ссылкой/небезопасными правами, либо Почта запрашивает preflight слияния
 - **THEN** валидная политика сохраняется и переиспользуется между перезапусками с приоритетом `VRN_MERGE_CHECKS`, небезопасный файл отклоняется, а preflight отражает готовность слияния без выполнения команд проверки
-- Test: `internal/desk/merge_policy_test.go#TestProjectCheckPersistence`
-- Test: `internal/desk/merge_policy_test.go#TestRejectUnsafeProjectChecks`
-- Test: `internal/desk/merge_checks_test.go#TestMergeRejectsIncompatibleGreenBranches`
-- Test: `internal/desk/merge_checks_test.go#TestIntegrationCheckPolicy`
+- Test: `internal/desk/merge/merge_policy_test.go#TestProjectCheckPersistence`
+- Test: `internal/desk/merge/merge_policy_test.go#TestRejectUnsafeProjectChecks`
+- Test: `internal/desk/orchestration/integration/merge_checks_test.go#TestMergeRejectsIncompatibleGreenBranches`
+- Test: `internal/desk/orchestration/integration/merge_checks_test.go#TestIntegrationCheckPolicy`
 
 ### Requirement: Встроенный конвейер гибридного RAG (internal/rag, ADR-0026)
 

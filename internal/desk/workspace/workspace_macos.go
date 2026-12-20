@@ -53,7 +53,7 @@ func runMacWorkspaceTool(ctx context.Context, tools []workspaceEditor, id, root 
 		if tool.ID != id || len(tool.argv) == 0 {
 			continue
 		}
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		args := append([]string(nil), tool.argv[1:]...)
 		if id != "copy-path" {

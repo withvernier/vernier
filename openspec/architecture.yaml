@@ -193,32 +193,32 @@ relations:
   - {from: desk, to: maildir, label: Импортирует письма при включённом наблюдении}
   - {from: desk, to: jira, label: Передаёт одобренный комментарий}
   - {from: jira, to: tracker, label: Публикует один комментарий}
-  - {from: desk, to: rag, label: "Индексирует локальные каталоги, валидирует URI/запросы, использует BM25 fallback и гибридный RRF-поиск"}
-  - {from: desk, to: research, label: "Выполняет безопасный поиск и чтение arXiv/OpenAlex, кэширование и проверку цитат"}
-  - {from: rag, to: embeddings, via: http, label: При включении сервиса передаёт фрагменты текста и запросы для получения векторов}
-  - {from: research, to: arxiv, via: http, label: Запрашивает метаданные статей по поисковой строке или идентификатору arXiv}
-  - {from: research, to: openalex, via: http, label: "Ищет публикации и получает метаданные по идентификатору OpenAlex или DOI"}
+  - {from: desk, to: rag, label: Индексирует каталоги и выполняет гибридный поиск}
+  - {from: desk, to: research, label: Ищет статьи arXiv/OpenAlex и проверяет цитаты}
+  - {from: rag, to: embeddings, via: http, label: Передаёт фрагменты и запросы для получения векторов}
+  - {from: research, to: arxiv, via: http, label: Запрашивает метаданные статей arXiv}
+  - {from: research, to: openalex, via: http, label: Ищет публикации и метаданные OpenAlex}
   - {from: research, to: security, label: "Выполняет двухпроходный AuditText и очистку скрытого Unicode для метаданных статей"}
 traces:
   - {component: coord, file: internal/desk/coord/autonomy.go, symbol: EvaluateAutonomyGate, test: internal/desk/coord/autonomy_test.go#TestAutonomyGateRejectsUnsafeDecisions}
   - {component: merge, file: internal/desk/merge/batch.go, symbol: SelectBatchPlans, test: internal/desk/merge/batch_test.go#TestSelectBatchPlans}
   - {component: knowledge, file: internal/desk/knowledge/universal.go, symbol: NewOperatorSearch, test: internal/desk/knowledge/universal_test.go#TestUniversalSearchMergeRepositoryAndRAG}
   - {component: desk-shared, file: internal/desk/deskkit/run.go, symbol: ParseHolder, test: internal/desk/deskkit/run_test.go#TestParseHolder}
-  - {component: desk, file: internal/desk/transaction/work.go, symbol: presentResult, test: internal/desk/openspec_test.go#TestOpenSpecSubmission}
+  - {component: desk, file: internal/desk/transaction/work.go, symbol: presentResult, test: internal/desk/transaction/openspec_test.go#TestOpenSpecSubmission}
   - {component: agent, file: cmd/vrn-agent/catalog.go, symbol: trace, test: cmd/vrn-agent/catalog_test.go#TestCatalogCommands}
   - {component: gitcheck, file: internal/gitcheck/pinned.go, symbol: CheckPinnedFiles, test: internal/gitcheck/pinned_test.go#TestCheckPinnedFile}
   - {component: spec-catalog, file: internal/openspec/bundle.go, symbol: Validate, test: internal/openspec/bundle_test.go#TestBundle}
   - {component: spec-catalog, file: internal/langast/registry.go, symbol: DetectByPath, test: internal/langast/langast_test.go#TestDetectAndClassifyPaths}
   - {component: agent, file: cmd/vrn-agent/inbox.go, symbol: acknowledge, test: cmd/vrn-agent/inbox_test.go#TestInboxDelivery}
   - {component: agent, file: cmd/vrn-agent/check_write.go, symbol: checkWrite, test: cmd/vrn-agent/check_write_test.go#TestCheckWrite}
-  - {component: desk, file: internal/desk/transaction/decisions.go, symbol: decideParts, test: internal/desk/decisions_test.go#TestDecideParts}
-  - {component: desk, file: internal/desk/transaction/critical.go, symbol: decideCritical, test: internal/desk/critical_test.go#TestCriticalPartDecisions}
-  - {component: desk, file: internal/desk/transaction/writecheck.go, symbol: CheckWrite, test: internal/desk/writecheck_test.go#TestWriteCheckTwoWorktrees}
-  - {component: desk, file: internal/desk/orchestration/integration/merge.go, symbol: MergeFromMail, test: internal/desk/merge_test.go#TestMergeAcceptedChain}
-  - {component: desk, file: internal/desk/orchestration/integration/gitwatch.go, symbol: ObserveGit, test: internal/desk/merge_test.go#TestMergeRecoversProof}
+  - {component: desk, file: internal/desk/transaction/decisions.go, symbol: decideParts, test: internal/desk/orchestration/integration/decisions_test.go#TestDecideParts}
+  - {component: desk, file: internal/desk/transaction/critical.go, symbol: decideCritical, test: internal/desk/transaction/critical_test.go#TestCriticalPartDecisions}
+  - {component: desk, file: internal/desk/transaction/writecheck.go, symbol: CheckWrite, test: internal/desk/transaction/writecheck_test.go#TestWriteCheckTwoWorktrees}
+  - {component: desk, file: internal/desk/orchestration/integration/merge.go, symbol: MergeFromMail, test: internal/desk/orchestration/integration/merge_test.go#TestMergeAcceptedChain}
+  - {component: desk, file: internal/desk/orchestration/integration/gitwatch.go, symbol: ObserveGit, test: internal/desk/orchestration/integration/merge_test.go#TestMergeRecoversProof}
   - {component: gitcheck, file: internal/gitcheck/scope.go, symbol: CheckDiff, test: internal/gitcheck/scope_test.go#TestCheckDiffUsesExactTreesAndBothRenamePaths}
   - {component: gitcheck, file: internal/gitcheck/fastforward.go, symbol: FastForward, test: internal/gitcheck/fastforward_test.go#TestFastForwardRequiresBothExpectedTips}
-  - {component: knowledge, file: internal/desk/knowledge/universal_search.go, symbol: SearchUniversal, test: internal/desk/universal_search_test.go#TestUniversalSearchUnifiedSourcesAndDedupe}
+  - {component: knowledge, file: internal/desk/knowledge/universal_search.go, symbol: SearchUniversal, test: internal/desk/orchestration/intake/universal_search_test.go#TestUniversalSearchUnifiedSourcesAndDedupe}
   - {component: jira, file: internal/jira/client.go, symbol: PostComment, test: internal/jira/client_test.go#TestPostOneExactComment}
   - {component: rag, file: internal/rag/search_types.go, symbol: ValidateResourceURI, test: internal/rag/search_types_test.go#TestValidateResourceURIPathTraversal}
   - {component: rag, file: internal/rag/search.go, symbol: FuseRRF, test: internal/rag/rag_test.go#TestMemoryVectorIndexAndFuseRRF}
@@ -232,16 +232,16 @@ traces:
   - {component: ctx-compare, file: internal/acceptance/project.go, symbol: Project, test: internal/acceptance/project_test.go#TestIndependentResults}
   - {component: ctx-compare, file: internal/ctx/compare.go, symbol: Compare, test: internal/ctx/compare_test.go#TestOriginalWorkflow}
   - {component: eval, file: internal/eval/evaluator.go, symbol: Evaluate, test: internal/eval/evaluator_test.go#TestEvaluateReadOnlySuccessByTreeSHA}
-  - {component: knowledge, file: internal/desk/knowledge/claims_state.go, symbol: CanonicalSourceInputsDigest, test: internal/desk/claims_test.go#TestClaimsDeletedGitFileMarksStaleInput}
-  - {component: desk, file: internal/desk/transaction/taint.go, symbol: CheckRunAction, test: internal/desk/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects}
+  - {component: knowledge, file: internal/desk/knowledge/claims_state.go, symbol: CanonicalSourceInputsDigest, test: internal/desk/orchestration/search/claims_test.go#TestClaimsDeletedGitFileMarksStaleInput}
+  - {component: desk, file: internal/desk/transaction/taint.go, symbol: CheckRunAction, test: internal/desk/transaction/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects}
   - {component: agent, file: internal/hook/policy.go, symbol: EvaluatePreToolPolicy, test: internal/hook/policy_test.go#TestEvaluatePreToolPolicySpecAndReview}
   - {component: spec-catalog, file: internal/openspec/reflexion.go, symbol: CheckReflexionFS, test: internal/openspec/reflexion_test.go#TestCheckReflexionCurrentRepo}
-  - {component: desk, file: internal/desk/transaction/pair.go, symbol: PairStart, test: internal/desk/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge}
-  - {component: desk, file: internal/desk/transaction/wave.go, symbol: WaveSpawn, test: internal/desk/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus}
-  - {component: desk, file: internal/desk/orchestration/integration/oob_git.go, symbol: CheckOOBDrift, test: internal/desk/oob_git_test.go#TestOOBDirectCommitImpactDriftAndResolution}
+  - {component: desk, file: internal/desk/transaction/pair.go, symbol: PairStart, test: internal/desk/transaction/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge}
+  - {component: desk, file: internal/desk/transaction/wave.go, symbol: WaveSpawn, test: internal/desk/transaction/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus}
+  - {component: desk, file: internal/desk/orchestration/integration/oob_git.go, symbol: CheckOOBDrift, test: internal/desk/orchestration/integration/oob_git_test.go#TestOOBDirectCommitImpactDriftAndResolution}
   - {component: gitcheck, file: internal/gitcheck/commits.go, symbol: WalkFirstParentCommits, test: internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsNormalRange}
   - {component: coordinator, file: internal/coordinator/runner.go, symbol: StartProcess, test: internal/coordinator/runner_test.go#TestStartProcessPassesPromptViaStdinWithStrippedEnvAndStreamsEvents}
-  - {component: desk, file: internal/desk/orchestration/coordination/coordinator_supervisor.go, symbol: StartDispatch, test: internal/desk/coordinator_supervisor_test.go#TestCoordinatorSupervisorWorktreeStrippedEnvLogsAndProcessGroupStop}
+  - {component: desk, file: internal/desk/orchestration/coordination/coordinator_supervisor.go, symbol: StartDispatch, test: internal/desk/orchestration/coordination/coordinator_supervisor_test.go#TestCoordinatorSupervisorWorktreeStrippedEnvLogsAndProcessGroupStop}
   - {component: gitcheck, file: internal/schedule/schedule.go, symbol: Build, test: internal/schedule/schedule_test.go#TestMWISSelectsOptimalBatchAndRespectsPriority}
   - {component: skill-catalog, file: skills/embed.go, symbol: ListSkillFiles, test: skills/embed_test.go#TestListSkillFilesAndReadFile}
   - {component: skill-catalog, file: skills/embed.go, symbol: SkillSHA256, test: skills/embed_test.go#TestSkillSHA256Deterministic}
