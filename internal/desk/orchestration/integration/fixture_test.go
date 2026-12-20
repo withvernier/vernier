@@ -5,10 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
-	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -19,19 +16,17 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vernier/internal/desk/artifacts"
-	"vernier/internal/desk/auth"
 	"vernier/internal/desk/commands"
 	"vernier/internal/desk/completion"
-	"vernier/internal/desk/core/revision"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/events"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/mergediag"
 	"vernier/internal/desk/orchestration/integration"
-	"vernier/internal/desk/project"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
@@ -67,20 +62,26 @@ type mergeWorker struct{ integration.Worker }
 func (w *mergeWorker) close() { w.Close() }
 
 type App struct {
-	closeOnce    sync.Once
-	db           *pgxpool.Pool
-	project      string
-	repos        map[string]gitcheck.Repository
-	merges       mergeWorker
-	stream       events.Hub
-	auth         auth.Credentials
-	authRoot     string
-	stateQuery   string
-	baseBranch   string
-	activeBranch string
-	facts        *completion.Store
-	catalog      knowledge.Cache
-	jira         *jira.Client
+	closeOnce  sync.Once
+	db         *pgxpool.Pool
+	project    string
+	repos      map[string]gitcheck.Repository
+	merges     mergeWorker
+	stream     events.Hub
+	authRoot   string
+	stateQuery string
+	facts      *completion.Store
+	catalog    knowledge.Cache
+	jira       *jira.Client
+	h          *harness.Base
+}
+
+func (a *App) base() *harness.Base {
+	if a.h == nil {
+		a.h = &harness.Base{}
+	}
+	a.h.Sync(a.db, a.project, a.repos, a.authRoot, a.stateQuery, a.jira, &a.stream)
+	return a.h
 }
 
 func (a *App) Close() {
@@ -92,76 +93,17 @@ func (a *App) Close() {
 	})
 }
 
-func (a *App) OperatorToken() string {
-	a.auth.EnsureAuth(a.authRoot)
-	return a.auth.OperatorToken()
-}
+func (a *App) OperatorToken() string  { return a.base().OperatorToken() }
+func (a *App) ConnectorToken() string { return a.base().ConnectorToken() }
 
-func (a *App) ConnectorToken() string {
-	a.auth.EnsureAuth(a.authRoot)
-	return a.auth.ConnectorToken()
+func (a *App) activeBranchName() string                { return a.base().ActiveBranch() }
+func (a *App) baseBranchName() string                  { return a.base().BaseBranch() }
+func (a *App) primaryRepo() (gitcheck.Repository, bool) { return a.base().PrimaryRepo() }
+func (a *App) activeRepo() (gitcheck.Repository, bool)  { return a.base().ActiveRepo() }
+func (a *App) repoForBranch(k, b string) (gitcheck.Repository, bool) {
+	return a.base().RepoForBranch(k, b)
 }
-
-func (a *App) activeBranchName() string {
-	if strings.TrimSpace(a.activeBranch) != "" {
-		return a.activeBranch
-	}
-	if repo, ok := a.repos[a.project]; ok {
-		return repo.Branch
-	}
-	return ""
-}
-
-func (a *App) baseBranchName() string {
-	if strings.TrimSpace(a.baseBranch) != "" {
-		return a.baseBranch
-	}
-	if repo, ok := a.repos[a.project]; ok {
-		return repo.Branch
-	}
-	return ""
-}
-
-func (a *App) primaryRepo() (gitcheck.Repository, bool) {
-	if a == nil || a.project == "" {
-		return gitcheck.Repository{}, false
-	}
-	r, ok := a.repos[a.project]
-	return r, ok
-}
-
-func (a *App) activeRepo() (gitcheck.Repository, bool) {
-	r, ok := a.primaryRepo()
-	if !ok {
-		return gitcheck.Repository{}, false
-	}
-	if b := a.activeBranchName(); b != "" {
-		r.Branch = b
-	}
-	return r, true
-}
-
-func (a *App) repoForBranch(repoKey, branch string) (gitcheck.Repository, bool) {
-	if a == nil {
-		return gitcheck.Repository{}, false
-	}
-	r, ok := a.repos[repoKey]
-	if !ok {
-		return gitcheck.Repository{}, false
-	}
-	if b := strings.TrimSpace(branch); b != "" {
-		r.Branch = b
-	}
-	return r, true
-}
-
-func (a *App) loadActivePolicy() reviewpolicy.RiskPolicy {
-	repo, ok := a.activeRepo()
-	if !ok {
-		return reviewpolicy.DefaultRiskPolicy()
-	}
-	return reviewpolicy.LoadRepoPolicy(repo.Path)
-}
+func (a *App) loadActivePolicy() reviewpolicy.RiskPolicy { return a.base().LoadActivePolicy() }
 
 func (a *App) completionStore() *completion.Store {
 	if a.facts == nil {
@@ -177,7 +119,7 @@ func reviewArtifacts(a *App) *artifacts.Service {
 	return &artifacts.Service{DB: a.db}
 }
 
-func commandsFor(a *App) *commands.Store { return &commands.Store{DB: a.db} }
+func commandsFor(a *App) *commands.Store { return a.base().Commands() }
 
 type testIntegrationDeps struct{ app *App }
 
@@ -249,25 +191,16 @@ func (a *App) mergeService() *integration.Service {
 	}
 	deps := testIntegrationDeps{app: a}
 	return &integration.Service{
-		DB:         a.db,
-		StateQuery: a.stateQuery,
-		Worker:     &a.merges.Worker,
+		DB: a.db, StateQuery: a.stateQuery, Worker: &a.merges.Worker,
 		Repositories: integration.Repositories{
-			Project:        a.project,
-			Repos:          a.repos,
-			BranchResolver: deps,
-			StopBranch:     func(string) {},
+			Project: a.project, Repos: a.repos, BranchResolver: deps, StopBranch: func(string) {},
 		},
 		Observation: integration.Observation{
-			DeliveryObserver: deps,
-			SearchObserver:   deps,
-			Events:           &a.stream,
-			CheckNoSecrets:   transaction.CheckNoSecrets,
-			ListClaims:       a.listClaims,
+			DeliveryObserver: deps, SearchObserver: deps, Events: &a.stream,
+			CheckNoSecrets: transaction.CheckNoSecrets, ListClaims: a.listClaims,
 		},
 		Commands: integration.Commands{
-			ReservedStatus:    commands.CommandStatusReserved,
-			UncertainStatus:   commands.CommandStatusUncertain,
+			ReservedStatus: commands.CommandStatusReserved, UncertainStatus: commands.CommandStatusUncertain,
 			MergeCommandStore: deps,
 		},
 		ExtractProposalPlanDraft: transaction.ExtractProposalPlanDraft,
@@ -276,16 +209,7 @@ func (a *App) mergeService() *integration.Service {
 
 func (a *App) transactions() *transaction.Services {
 	deps := testIntegrationDeps{app: a}
-	return &transaction.Services{
-		DB:             a.db,
-		Project:        a.project,
-		Repos:          a.repos,
-		StateQuery:     a.stateQuery,
-		Jira:           a.jira,
-		BranchResolver: deps,
-		Events:         &a.stream,
-		Merges:         deps,
-	}
+	return a.base().Transactions(harness.TxOptions{BranchResolver: deps, Merges: deps})
 }
 
 func (a *App) WatchGit(ctx context.Context) { a.mergeService().WatchGit(ctx) }
@@ -294,214 +218,62 @@ func integrationSuite(ctx context.Context, repo gitcheck.Repository, plan gitche
 	return integration.IntegrationSuite(ctx, repo, plan, data)
 }
 
-func isolateMergeHome(t *testing.T) string {
-	t.Helper()
-	return desktest.IsolateMergeHome(t)
-}
-
-func validEvalScenarioReport(sha, tree string) string {
-	return desktest.ValidEvalScenarioReport(sha, tree)
-}
-
-func resolvePreLockTaskIDs(a *App, ctx context.Context, c Command) []string {
-	seen := make(map[string]struct{})
-	var ids []string
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if !deskkit.IsUUID(id) {
-			return
-		}
-		if _, dup := seen[id]; dup {
-			return
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	q := dbgen.New(a.db)
-	addRef := func(ref string) {
-		ref = strings.TrimSpace(ref)
-		if deskkit.IsUUID(ref) {
-			add(ref)
-			return
-		}
-		upper := strings.ToUpper(ref)
-		if numStr, ok := strings.CutPrefix(upper, "VRN-"); ok {
-			if num, err := strconv.Atoi(numStr); err == nil && num > 0 {
-				n32 := int32(num)
-				if id, err := q.SubmitGetTaskIDByNumber(ctx, &n32); err == nil {
-					add(id)
-				}
-			}
-		}
-	}
-	if task := strings.TrimSpace(c.Task); deskkit.IsUUID(task) {
-		add(task)
-	}
-	switch c.Action {
-	case "approve", "return":
-		if c.ID > 0 {
-			if id, err := q.SubmitGetInboxTaskID(ctx, c.ID); err == nil {
-				add(id)
-			}
-		}
-	case "return_merge":
-		addRef(c.Task)
-		if c.ID > 0 {
-			if rows, err := q.RecheckListApprovedReviewRequests(ctx, []int64{c.ID}); err == nil {
-				for _, row := range rows {
-					add(row.TaskID)
-				}
-			}
-		}
-		if len(ids) == 0 && strings.TrimSpace(c.SHA) != "" {
-			for _, taskID := range a.mergeService().ResolveReturnMergeSHATaskIDs(ctx, q, c.Repo, c.SHA) {
-				add(taskID)
-			}
-		}
-	}
-	slices.Sort(ids)
-	return ids
-}
+func isolateMergeHome(t *testing.T) string             { t.Helper(); return desktest.IsolateMergeHome(t) }
+func validEvalScenarioReport(sha, tree string) string  { return desktest.ValidEvalScenarioReport(sha, tree) }
 
 func (a *App) change(ctx context.Context, c Command) (transaction.Result, error) {
-	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-	defer cancel()
-	if c.Action == "return_merge" {
-		unlock, err := a.mergeService().GuardMergeReturn(ctx)
-		if err != nil {
-			return transaction.Result{}, err
-		}
-		defer unlock()
-	}
-	perTask := revision.PerTask(c)
-	var preflight *transaction.ActionPreflight
-	if perTask && (c.Action == "start" || c.Action == "submit") {
-		pf, err := a.transactions().PreflightAction(ctx, c)
-		if err != nil && errors.Is(err, stale) && c.Rev >= 1 {
-			q := dbgen.New(a.db)
-			if err = revision.CheckSnapshot(ctx, q, c); err == nil {
-				if c.Action == "start" {
-					pf, err = a.transactions().PreflightStart(ctx, q, c)
-				} else {
-					pf, err = a.transactions().PreflightSubmit(ctx, q, c)
-				}
+	return a.base().Change(ctx, a.transactions(), c, harness.ChangeOptions{
+		PublishEvent: true,
+		BeforeTx: func(ctx context.Context, c Command) (func(), error) {
+			if c.Action == "return_merge" {
+				return a.mergeService().GuardMergeReturn(ctx)
 			}
-		}
-		if err != nil {
-			return transaction.Result{}, err
-		}
-		preflight = pf
-		ctx = transaction.WithActionPreflight(ctx, preflight)
-	}
-	var preLockTasks []string
-	if !perTask {
-		preLockTasks = resolvePreLockTaskIDs(a, ctx, c)
-	}
-	var result transaction.Result
-	var nextRev int64
-	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
-		repo := a.project
-		if repo == "" && preflight != nil {
-			repo = preflight.Repository()
-		}
-		locked, err := revision.Acquire(ctx, tx, c, preLockTasks, repo)
-		if err != nil {
-			return err
-		}
-		var changedTasks []string
-		result.Task, err = a.transactions().NewWork(ctx, tx).Apply(c, &result, &changedTasks)
-		if err != nil {
-			return err
-		}
-		nextRev, err = locked.Advance(ctx, result.Task, changedTasks)
-		return err
+			return nil, nil
+		},
+		ReturnMergeExtra: func(ctx context.Context, q *dbgen.Queries, repo, sha string) []string {
+			return a.mergeService().ResolveReturnMergeSHATaskIDs(ctx, q, repo, sha)
+		},
 	})
-	if err == nil {
-		result.Rev = nextRev
-		kind := "revision"
-		switch c.Action {
-		case "receive", "ask", "critical", "note", "request_sync":
-			kind = "mail"
-		case "answer", "take", "link", "dismiss", "decide_critical", "decide", "approve", "return", "return_merge", "plan", "submit":
-			kind = "decision"
-		case "verify":
-			kind = "git"
-		}
-		a.stream.Publish(events.StreamEvent{Rev: nextRev, Kind: kind, Task: result.Task, Letter: result.Letter, Request: result.Request, Private: result.Private})
-	}
-	return result, err
 }
 
 func featureProject(t *testing.T, server string) *App {
 	t.Helper()
-	root := desktest.TempDeskDir(t, "ctx-int-")
-	t.Setenv("HOME", root)
-	t.Setenv("VRN_OV_URL", "")
-	t.Setenv("VRN_JIRA_URL", server)
-	t.Setenv("VRN_JIRA_TOKEN", "")
+	root, repoPath := harness.PrepareFeatureEnv(t, "ctx-int-", server)
 	var jiraClient *jira.Client
 	if server != "" {
-		t.Setenv("VRN_JIRA_TOKEN", "test-only")
 		var err error
 		jiraClient, err = jira.FromEnv()
 		if err != nil {
 			t.Fatal(err)
 		}
 	}
-	repoPath := filepath.Join(root, "empty")
-	cmd := exec.Command("git", "init", "-b", "main", "--template=", repoPath)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1"}
-	if err := cmd.Run(); err != nil {
+	if err := harness.InitBareMainRepo(root, repoPath); err != nil {
 		t.Fatal(err)
 	}
 	repo, err := gitcheck.Open(t.Context(), repoPath, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, pool := pgSuite.Database(t, desktest.Project)
+	authRoot := filepath.Join(root, "desk")
+	if err := os.MkdirAll(authRoot, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	b := harness.NewBase(t, &pgSuite, authRoot, repo, jiraClient)
+	binding, err := harness.BindProject(t.Context(), t, b.DB, repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetBranchMirror(binding.BaseBranch, binding.ActiveBranch)
 	a := &App{
-		db:         pool,
-		project:    repo.Key,
-		repos:      map[string]gitcheck.Repository{repo.Key: repo},
-		authRoot:   filepath.Join(root, "desk"),
-		stateQuery: desktest.ReadDeskSQL(t, "state.sql"),
-		facts:      completion.NewStore(),
-		jira:       jiraClient,
+		db: b.DB, project: b.Project, repos: b.Repos,
+		authRoot: b.AuthRoot, stateQuery: b.StateQuery,
+		facts: completion.NewStore(), jira: b.Jira, h: b,
 	}
-	if err := os.MkdirAll(a.authRoot, 0700); err != nil {
-		t.Fatal(err)
-	}
-	a.auth.EnsureAuth(a.authRoot)
-	ctx := t.Context()
-	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		for _, sqlName := range []string{
-			"sql/migrations/013_create_desk_project.sql",
-			"sql/migrations/014_alter_desk_project_ids.sql",
-			"sql/migrations/extra/032_project_branches.sql",
-		} {
-			if _, err := tx.Exec(ctx, desktest.ReadDeskSQL(t, sqlName)); err != nil {
-				return err
-			}
-		}
-		q := dbgen.New(tx)
-		if err := q.InsertDeskProject(ctx, a.project); err != nil {
-			return err
-		}
-		binding, err := project.LoadBinding(ctx, q, a.project, repo.Branch)
-		if err != nil {
-			return err
-		}
-		a.baseBranch = binding.BaseBranch
-		a.activeBranch = binding.ActiveBranch
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := a.mergeService().ReconcileMerges(ctx); err != nil {
+	if err := a.mergeService().ReconcileMerges(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	a.stream.Ensure()
-	t.Cleanup(func() { a.Close() })
+	t.Cleanup(a.Close)
 	return a
 }
 
@@ -573,10 +345,10 @@ func seedDerivedSQLPolicy(t *testing.T, root string, git func(...string) string)
 	}
 	for name, content := range files {
 		path := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(path, []byte(content), 0600); err != nil {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 			t.Fatal(err)
 		}
 		git("add", "--", name)

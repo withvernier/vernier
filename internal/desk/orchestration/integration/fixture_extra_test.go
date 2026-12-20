@@ -9,22 +9,19 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
 
-	"vernier/internal/desk/auth"
 	"vernier/internal/desk/commands"
 	"vernier/internal/desk/completion"
 	"vernier/internal/desk/dbgen"
-	"vernier/internal/desk/dbgen/crashdb"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/knowledge"
-	"vernier/internal/desk/routes"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
@@ -35,7 +32,7 @@ const (
 	commandStatusSucceeded    = commands.CommandStatusSucceeded
 	commandStatusFailed       = commands.CommandStatusFailed
 	commandStatusUncertain    = commands.CommandStatusUncertain
-	operatorSessionCookieName = auth.OperatorSessionCookieName
+	operatorSessionCookieName = desktest.OperatorCookieName
 	maxAPIBodyBytes           = deskkit.MaxAPIBodyBytes
 )
 
@@ -44,15 +41,12 @@ type (
 	PartDecision        = transaction.PartDecision
 )
 
-func credentials(a *App) *auth.Credentials {
-	a.auth.EnsureAuth(a.authRoot)
-	return &a.auth
-}
+var pools harness.PoolRegistry
+
+func credentials(a *App) *harness.Credentials { return a.base().Credentials() }
 
 func (a *App) readState(ctx context.Context) (json.RawMessage, error) {
-	var raw json.RawMessage
-	err := a.db.QueryRow(ctx, a.stateQuery).Scan(&raw)
-	return raw, err
+	return a.base().ReadRawState(ctx)
 }
 
 func (a *App) readKnowledge(ctx context.Context) (knowledge.KnowledgeResponse, error) {
@@ -206,56 +200,13 @@ func readStateDiffComments(t *testing.T, app *App, handler http.Handler) stateWi
 	return env.Data
 }
 
-var (
-	openPoolMu      sync.Mutex
-	openTB          testing.TB
-	openPoolsByRoot = map[string]*pgxpool.Pool{}
-	openStateQuery  string
-	tempPoolTB      sync.Map
-)
-
 func requireDeskPostgres(t testing.TB) {
 	t.Helper()
-	desktest.RequirePG(t)
-	q := desktest.ReadDeskSQL(t, "state.sql")
-	openPoolMu.Lock()
-	openStateQuery = q
-	openTB = t
-	openPoolMu.Unlock()
-	t.Cleanup(func() {
-		openPoolMu.Lock()
-		if openTB == t {
-			openTB = nil
-		}
-		openPoolMu.Unlock()
-	})
-}
-
-func acquireOpenPool(root, templateName string) (*pgxpool.Pool, testing.TB, string, bool, error) {
-	openPoolMu.Lock()
-	defer openPoolMu.Unlock()
-	tb := openTB
-	sq := openStateQuery
-	if pool, ok := openPoolsByRoot[root]; ok {
-		return pool, tb, sq, true, nil
-	}
-	if tb == nil {
-		return nil, nil, "", false, errors.New("no test database queued by requireDeskPostgres")
-	}
-	_, pool := pgSuite.Database(tb, templateName)
-	openPoolsByRoot[root] = pool
-	tb.Cleanup(func() {
-		openPoolMu.Lock()
-		if openPoolsByRoot[root] == pool {
-			delete(openPoolsByRoot, root)
-		}
-		openPoolMu.Unlock()
-	})
-	return pool, tb, sq, false, nil
+	pools.Require(t)
 }
 
 func Open(ctx context.Context, root, _, _ string) (*App, error) {
-	pool, _, sq, _, err := acquireOpenPool(root, desktest.Demo)
+	pool, _, _, err := pools.OpenOrReuseDir(&pgSuite, root, desktest.Demo)
 	if err != nil {
 		return nil, err
 	}
@@ -267,21 +218,14 @@ func Open(ctx context.Context, root, _, _ string) (*App, error) {
 		return nil, err
 	}
 	a := &App{
-		db:         pool,
-		repos:      map[string]gitcheck.Repository{demo.Key: demo},
-		authRoot:   root,
-		stateQuery: sq,
-		facts:      completion.NewStore(),
+		db: pool, repos: map[string]gitcheck.Repository{demo.Key: demo},
+		authRoot: root, stateQuery: pools.StateQuery(), facts: completion.NewStore(),
 	}
-	a.auth.EnsureAuth(a.authRoot)
+	a.base().Credentials()
 	if err := a.mergeService().ReconcileMerges(ctx); err != nil {
 		return nil, err
 	}
-	if _, err := crashdb.New(a.db).CrashReconcileAllReservedCommands(ctx, crashdb.CrashReconcileAllReservedCommandsParams{
-		NextStatus:     commandStatusUncertain,
-		ErrorText:      "Сервер перезапущен до завершения команды. Проверьте состояние перед повтором.",
-		ExpectedStatus: commandStatusReserved,
-	}); err != nil {
+	if err := a.base().ReconcileReservedCommands(ctx); err != nil {
 		return nil, err
 	}
 	return a, nil
@@ -289,7 +233,7 @@ func Open(ctx context.Context, root, _, _ string) (*App, error) {
 
 func operationResponseTimeout(a *App, path string) time.Duration {
 	const longRunningWriteTimeout = 6 * time.Minute
-	switch routes.StripProjectAPIPrefix(path) {
+	switch harness.StripProjectAPIPrefix(path) {
 	case "/api/git/merge", "/api/git/merge-batch":
 		return max(longRunningWriteTimeout, a.mergeService().MergeOperationBudget()+15*time.Second)
 	default:
@@ -299,10 +243,7 @@ func operationResponseTimeout(a *App, path string) time.Duration {
 
 func initTempPGPool(t *testing.T, _ string) (*pgxpool.Pool, string) {
 	t.Helper()
-	name, pool := pgSuite.Database(t, desktest.Project)
-	tempPoolTB.Store(pool, t)
-	t.Cleanup(func() { tempPoolTB.Delete(pool) })
-	return pool, name
+	return pools.TempPool(t, &pgSuite, desktest.Project)
 }
 
 type migrationRunner struct{ app *App }
@@ -310,11 +251,7 @@ type migrationRunner struct{ app *App }
 func migrationsFor(a *App) migrationRunner { return migrationRunner{app: a} }
 
 func (m migrationRunner) migrateWithTrace(ctx context.Context) ([]*goose.MigrationResult, []string, error) {
-	tb, ok := tempPoolTB.Load(m.app.db)
-	if !ok {
-		return nil, nil, errors.New("test pool not registered by initTempPGPool")
-	}
-	return desktest.MigrateWithTrace(tb.(testing.TB), ctx, m.app.db)
+	return pools.MigrateTempPool(ctx, m.app.db)
 }
 
 func mustExec(t testing.TB, ctx context.Context, db *pgxpool.Pool, query string, args ...any) {

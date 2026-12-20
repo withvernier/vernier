@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -20,6 +19,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/observability"
 	"vernier/internal/desk/orchestration/coordination"
@@ -241,50 +241,15 @@ func (f *mergeFixture) git(args ...string) string {
 }
 
 type client struct {
+	harness.Client
 	handler http.Handler
-	desktest.Snapshot
 }
 
-func (c *client) read(t *testing.T) {
-	t.Helper()
-	ck := operatorCookieForHandler(c.handler, testHost)
-	if ck == nil {
-		t.Fatal("GET / did not issue operator session cookie")
-	}
-	req := httptest.NewRequest(http.MethodGet, origin+"/api/state", nil)
-	req.Header.Set("X-VRN-Desk", "1")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.AddCookie(ck)
-	rec := httptest.NewRecorder()
-	c.handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET /api/state = %d: %s", rec.Code, rec.Body.String())
-	}
-	var view struct{ Data desktest.Snapshot }
-	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-		t.Fatal(err)
-	}
-	c.Snapshot = view.Data
-}
-
+func (c *client) read(t *testing.T) { t.Helper(); c.Handler = c.handler; c.Read(t) }
 func (c *client) post(t *testing.T, cmd Command, want int) string {
 	t.Helper()
-	if cmd.Rev == 0 {
-		cmd.Rev = c.Rev
-	}
-	rec := postFeature(c.handler, cmd)
-	if rec.Code != want {
-		t.Fatalf("%s HTTP %d, want %d: %s", cmd.Action, rec.Code, want, rec.Body.String())
-	}
-	c.read(t)
-	if want != http.StatusOK {
-		return ""
-	}
-	var res struct{ Task string }
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-		t.Fatal(err)
-	}
-	return res.Task
+	c.Handler = c.handler
+	return c.Post(t, cmd, want)
 }
 
 type projectFixture struct {
@@ -300,8 +265,9 @@ func newProjectFixture(t *testing.T) *projectFixture {
 	root := a.repos[a.project].Path
 	desktest.RunGit(t, root, "commit", "--allow-empty", "-m", "test: baseline")
 	desktest.RunGit(t, root, "switch", "-c", "feat/one")
+	h := a.Handler(testHost)
 	f := &projectFixture{
-		client: client{handler: a.Handler(testHost)},
+		client: client{Client: harness.Client{Handler: h}, handler: h},
 		app:    a,
 		git: func(args ...string) string {
 			t.Helper()
@@ -314,8 +280,6 @@ func newProjectFixture(t *testing.T) *projectFixture {
 
 func criticalAccept(t *testing.T, c *client, cmd Command) transaction.Result {
 	t.Helper()
-	cmd.Rev = c.Rev
-	res := acceptedAction(t, postFeature(c.handler, cmd))
-	c.read(t)
-	return res
+	c.Handler = c.handler
+	return c.CriticalAccept(t, cmd)
 }

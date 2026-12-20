@@ -1,25 +1,20 @@
 package intake_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 
-	"github.com/google/go-cmp/cmp"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vernier/internal/desk/auth"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
-	"vernier/internal/desk/events"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/integrations"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/transaction"
@@ -33,7 +28,7 @@ type (
 	InputRef                = transaction.InputRef
 	SyncRequest             = transaction.SyncRequest
 	SearchResponse          = knowledge.SearchResponse
-	StreamEvent             = events.StreamEvent
+	StreamEvent             = deskkit.StreamEvent
 	UniversalSearchHit      = knowledge.UniversalSearchHit
 	UniversalSearchResponse = knowledge.UniversalSearchResponse
 	telemetryListResponse   = knowledge.TelemetryListResponse
@@ -41,9 +36,7 @@ type (
 	card                    = desktest.Card
 )
 
-type snapshot struct {
-	desktest.Snapshot
-}
+type snapshot struct{ desktest.Snapshot }
 
 func (s snapshot) task(t *testing.T, number int64) card {
 	t.Helper()
@@ -53,7 +46,7 @@ func (s snapshot) task(t *testing.T, number int64) card {
 const (
 	testHost                  = desktest.TestHost
 	origin                    = desktest.Origin
-	operatorSessionCookieName = auth.OperatorSessionCookieName
+	operatorSessionCookieName = desktest.OperatorCookieName
 	maxBlobBytes              = knowledge.MaxBlobBytes
 	mcpProtocolVersion        = integrations.MCPProtocolVersion
 	RoleOperator              = deskkit.RoleOperator
@@ -68,9 +61,8 @@ const (
 )
 
 var (
-	stateQuery     string
-	activeTestMu   sync.Mutex
-	activeTestTB   testing.TB
+	stateQuery      string
+	pools           harness.PoolRegistry
 	initTestGitRepo = desktest.InitGitRepo
 	newTempDeskDir  = desktest.TempDeskDir
 )
@@ -89,26 +81,7 @@ func testSyntheticPEMKey() string {
 
 func requireDeskPostgres(t testing.TB) {
 	t.Helper()
-	desktest.RequirePG(t)
-	if stateQuery == "" {
-		stateQuery = desktest.ReadDeskSQL(t, "state.sql")
-	}
-	activeTestMu.Lock()
-	activeTestTB = t
-	activeTestMu.Unlock()
-	t.Cleanup(func() {
-		activeTestMu.Lock()
-		if activeTestTB == t {
-			activeTestTB = nil
-		}
-		activeTestMu.Unlock()
-	})
-}
-
-func currentTestTB() testing.TB {
-	activeTestMu.Lock()
-	defer activeTestMu.Unlock()
-	return activeTestTB
+	stateQuery = pools.Require(t)
 }
 
 func writeAndCommit(t *testing.T, dir string, files map[string]string, msg string) string {
@@ -128,27 +101,29 @@ func writeAndCommit(t *testing.T, dir string, files map[string]string, msg strin
 }
 
 type App struct {
-	db          *pgxpool.Pool
-	authRoot    string
-	project     string
-	repos       map[string]gitcheck.Repository
-	branchState branchMirror
-	auth        auth.Credentials
-	stream      events.Hub
-	cache       knowledge.Cache
-	indexMu     sync.Mutex
-	embedMu     sync.RWMutex
-	embedder    *rag.HTTPEmbedder
+	db       *pgxpool.Pool
+	authRoot string
+	project  string
+	repos    map[string]gitcheck.Repository
+	cache    knowledge.Cache
+	indexMu  sync.Mutex
+	embedMu  sync.RWMutex
+	embedder *rag.HTTPEmbedder
+	h        *harness.Base
 }
 
-func (a *App) Close() {}
-
-func (a *App) OperatorToken() string  { return a.credentials().OperatorToken() }
-func (a *App) ConnectorToken() string { return a.credentials().ConnectorToken() }
-
-func (a *App) ShutdownEvents(ctx context.Context) error {
-	return a.stream.Shutdown(ctx)
+func (a *App) base() *harness.Base {
+	if a.h == nil {
+		a.h = &harness.Base{}
+	}
+	a.h.Sync(a.db, a.project, a.repos, a.authRoot, stateQuery, nil, nil)
+	return a.h
 }
+
+func (a *App) Close()                              {}
+func (a *App) OperatorToken() string               { return a.base().OperatorToken() }
+func (a *App) ConnectorToken() string              { return a.base().ConnectorToken() }
+func (a *App) ShutdownEvents(ctx context.Context) error { return a.base().ShutdownEvents(ctx) }
 
 func (a *App) SetEmbedder(emb *rag.HTTPEmbedder) {
 	a.embedMu.Lock()
@@ -163,95 +138,57 @@ func (a *App) currentEmbedder() *rag.HTTPEmbedder {
 }
 
 func Open(ctx context.Context, root, _, _ string) (*App, error) {
-	t := currentTestTB()
+	t := pools.CurrentTB()
 	_, pool := pgSuite.Database(t, desktest.Demo)
 	return &App{db: pool, authRoot: root, repos: map[string]gitcheck.Repository{}}, nil
 }
 
 func OpenProject(ctx context.Context, root, repoDir, branch string) (*App, error) {
-	t := currentTestTB()
+	t := pools.CurrentTB()
 	_, pool := pgSuite.Database(t, desktest.Project)
 	repo, err := gitcheck.Open(ctx, repoDir, branch)
 	if err != nil {
 		return nil, err
 	}
 	_, _ = pool.Exec(ctx, `INSERT INTO ctx_next.desk_project(id, repo, branch) VALUES (1, $1, $2) ON CONFLICT (id) DO UPDATE SET repo=$1, branch=$2`, repo.Key, branch)
-	return &App{
-		db:       pool,
-		authRoot: root,
-		project:  repo.Key,
-		repos:    map[string]gitcheck.Repository{repo.Key: repo},
-	}, nil
+	return &App{db: pool, authRoot: root, project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}}, nil
 }
 
 func featureProject(t *testing.T, _ string) *App {
 	t.Helper()
-	if stateQuery == "" {
-		stateQuery = desktest.ReadDeskSQL(t, "state.sql")
-	}
-	_, pool := pgSuite.Database(t, desktest.Project)
-	root := desktest.TempDeskDir(t, "ctx-intake-")
-	repoDir := filepath.Join(root, "empty")
-	cmd := exec.Command("git", "init", "-b", "main", "--template=", repoDir)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + root, "GIT_CONFIG_NOSYSTEM=1"}
-	if err := cmd.Run(); err != nil {
+	root, repoDir := harness.PrepareFeatureEnv(t, "ctx-intake-", "")
+	if err := harness.InitBareMainRepo(root, repoDir); err != nil {
 		t.Fatal(err)
 	}
 	repo, err := gitcheck.Open(t.Context(), repoDir, "main")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = pool.Exec(t.Context(), `INSERT INTO ctx_next.desk_project(id, repo, branch) VALUES (1, $1, 'main') ON CONFLICT (id) DO UPDATE SET repo=$1, branch='main'`, repo.Key)
-	return &App{
-		db:       pool,
-		authRoot: filepath.Join(root, "desk"),
-		project:  repo.Key,
-		repos:    map[string]gitcheck.Repository{repo.Key: repo},
-	}
+	b := harness.NewBase(t, &pgSuite, filepath.Join(root, "desk"), repo, nil)
+	stateQuery = b.StateQuery
+	_, _ = b.DB.Exec(t.Context(), `INSERT INTO ctx_next.desk_project(id, repo, branch) VALUES (1, $1, 'main') ON CONFLICT (id) DO UPDATE SET repo=$1, branch='main'`, repo.Key)
+	return &App{db: b.DB, authRoot: b.AuthRoot, project: b.Project, repos: b.Repos, h: b}
 }
 
 func operatorCookieForHandler(h http.Handler, host string) *http.Cookie {
-	req := httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil)
-	req.Host = host
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	for _, ck := range rec.Result().Cookies() {
-		if ck.Name == operatorSessionCookieName {
-			return ck
-		}
-	}
-	return nil
+	return harness.OperatorCookie(h, host)
 }
 
 func attachOperatorSession(req *http.Request, h http.Handler, host string) {
-	if ck := operatorCookieForHandler(h, host); ck != nil {
-		req.AddCookie(ck)
-		req.Header.Set("Sec-Fetch-Site", "same-origin")
-	}
+	harness.AttachOperatorSession(req, h, host)
 }
 
 func postFeature(h http.Handler, cmd Command) *httptest.ResponseRecorder {
-	raw, err := json.Marshal(cmd)
-	if err != nil {
-		panic(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, origin+"/api/action", bytes.NewReader(raw))
-	req.Header.Set("X-VRN-Desk", "1")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", origin)
-	attachOperatorSession(req, h, testHost)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec
+	return harness.PostFeature(h, cmd)
 }
 
 func acceptedAction(t *testing.T, rec *httptest.ResponseRecorder) transaction.Result {
 	t.Helper()
-	var result transaction.Result
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
-		t.Fatalf("action failed: HTTP %d: %s", rec.Code, rec.Body)
+	res, err := harness.DecodeActionResult(rec)
+	if err != nil {
+		t.Fatal(err)
 	}
-	return result
+	return res
 }
 
 func postSearchAPI(t *testing.T, h http.Handler, path, rawBody string) (int, string) {
@@ -267,79 +204,29 @@ func postSearchAPI(t *testing.T, h http.Handler, path, rawBody string) (int, str
 }
 
 type client struct {
+	hc      harness.Client
 	handler http.Handler
-	cookie  *http.Cookie
 	snapshot
 }
 
-func (c *client) ensureSession(t *testing.T) {
-	t.Helper()
-	ck := operatorCookieForHandler(c.handler, testHost)
-	if ck == nil {
-		t.Fatalf("GET / did not issue %s cookie", operatorSessionCookieName)
-	}
-	c.cookie = ck
+func newClient(h http.Handler) client {
+	return client{hc: harness.Client{Handler: h, StrictDiff: true}, handler: h}
 }
 
 func (c *client) read(t *testing.T) {
 	t.Helper()
-	c.ensureSession(t)
-	req := httptest.NewRequest("GET", origin+"/api/state", nil)
-	req.Header.Set("X-VRN-Desk", "1")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.AddCookie(c.cookie)
-	rec := httptest.NewRecorder()
-	c.handler.ServeHTTP(rec, req)
-	var view struct {
-		Data  snapshot
-		Scope string
-	}
-	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("state HTTP %d: %s", rec.Code, rec.Body)
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-		t.Fatal(err)
-	}
-	c.snapshot = view.Data
+	c.hc.Handler = c.handler
+	c.hc.Read(t)
+	c.snapshot.Snapshot = c.hc.Snapshot
 }
 
 func (c *client) post(t *testing.T, cmd Command, want int) string {
 	t.Helper()
-	c.ensureSession(t)
-	before := c.snapshot
-	if cmd.Rev == 0 {
-		cmd.Rev = before.Rev
-	}
-	body, err := json.Marshal(cmd)
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequest("POST", origin+"/api/action", bytes.NewReader(body))
-	req.Header.Set("X-VRN-Desk", "1")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", origin)
-	req.AddCookie(c.cookie)
-	rec := httptest.NewRecorder()
-	c.handler.ServeHTTP(rec, req)
-	if rec.Code != want {
-		t.Fatalf("%s HTTP %d, want %d: %s", cmd.Action, rec.Code, want, rec.Body)
-	}
-	c.read(t)
-	if want != 200 {
-		if diff := cmp.Diff(before, c.snapshot); diff != "" {
-			t.Fatalf("desk state (-want +got):\n%s", diff)
-		}
-		return ""
-	}
-	if c.Rev != before.Rev+1 {
-		t.Fatalf("%s revision %d after %d", cmd.Action, c.Rev, before.Rev)
-	}
-	var result struct{ Task string }
-	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	return result.Task
+	c.hc.Handler = c.handler
+	c.hc.Snapshot = c.snapshot.Snapshot
+	task := c.hc.Post(t, cmd, want)
+	c.snapshot.Snapshot = c.hc.Snapshot
+	return task
 }
 
 type projectFixture struct {
@@ -348,16 +235,10 @@ type projectFixture struct {
 	git func(...string) string
 }
 
-type mergeFixture struct {
-	*projectFixture
-}
+type mergeFixture struct{ *projectFixture }
 
 func newMergeFixture(t *testing.T) *mergeFixture {
 	t.Helper()
-	if stateQuery == "" {
-		stateQuery = desktest.ReadDeskSQL(t, "state.sql")
-	}
-	_, pool := pgSuite.Database(t, desktest.Project)
 	repoDir := desktest.InitGitRepo(t)
 	desktest.RunGit(t, repoDir, "commit", "--allow-empty", "-m", "test: baseline")
 	desktest.RunGit(t, repoDir, "switch", "-c", "feat/one")
@@ -365,10 +246,12 @@ func newMergeFixture(t *testing.T) *mergeFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, _ = pool.Exec(t.Context(), `INSERT INTO ctx_next.desk_project(id, repo, branch) VALUES (1, $1, 'main') ON CONFLICT (id) DO UPDATE SET repo=$1, branch='main'`, repo.Key)
-	a := &App{db: pool, project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}}
+	b := harness.NewBase(t, &pgSuite, "", repo, nil)
+	stateQuery = b.StateQuery
+	_, _ = b.DB.Exec(t.Context(), `INSERT INTO ctx_next.desk_project(id, repo, branch) VALUES (1, $1, 'main') ON CONFLICT (id) DO UPDATE SET repo=$1, branch='main'`, repo.Key)
+	a := &App{db: b.DB, project: b.Project, repos: b.Repos, h: b}
 	f := &projectFixture{
-		client: client{handler: a.Handler(testHost)},
+		client: newClient(a.Handler(testHost)),
 		app:    a,
 		git: func(args ...string) string {
 			t.Helper()
@@ -381,23 +264,9 @@ func newMergeFixture(t *testing.T) *mergeFixture {
 
 func (f *mergeFixture) accept(t *testing.T, title string) string {
 	t.Helper()
-	repo := f.app.repos[f.app.project]
-	id := f.post(t, Command{Action: "create", Repo: repo.Key, Title: title}, 200)
-	f.post(t, Command{Action: "plan", Task: id, Rows: []Criteria{{Text: title}}}, 200)
-	current := func() card { return f.Tasks[len(f.Tasks)-1] }
-	f.post(t, Command{Action: "approve", ID: current().Request}, 200)
-	start := Command{Rev: f.Rev, Action: "start", Task: id, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: f.git("rev-parse", "HEAD")}
-	run := acceptedAction(t, postFeature(f.handler, start)).Run
-	f.read(t)
-	if run == 0 {
-		t.Fatal("missing run")
-	}
-	f.git("commit", "--allow-empty", "-m", "test: "+title)
-	sha := f.git("rev-parse", "HEAD")
-	f.post(t, Command{Action: "submit", Task: id, Part: start.Part, Root: start.Root, Branch: start.Branch, Run: run, SHA: sha, Body: "tested"}, 200)
-	f.post(t, Command{Action: "approve", ID: current().Parts[0].Request}, 200)
-	if current().State != "merge_due" {
-		t.Fatalf("not waiting for merge: %+v", current())
-	}
+	f.hc.Handler = f.handler
+	f.hc.Snapshot = f.snapshot.Snapshot
+	sha := harness.AcceptMergeReady(t, &f.hc, f.app.repos[f.app.project], f.git, title)
+	f.snapshot.Snapshot = f.hc.Snapshot
 	return sha
 }

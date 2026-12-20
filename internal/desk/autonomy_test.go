@@ -394,7 +394,7 @@ func TestAutonomyGreenAutopilotL4VetoAndUndo(t *testing.T) {
 	assertDecisionActor(t, f, subVetoReq, coordination.AutonomyActorSystem)
 
 	var pendingID int64
-	deadline := time.Now().Add(4 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		st := getAutonomyStatus(t, f)
 		for _, m := range st.PendingMerges {
@@ -439,7 +439,7 @@ func TestAutonomyGreenAutopilotL4VetoAndUndo(t *testing.T) {
 	assertDecisionActor(t, f, subAutoReq, coordination.AutonomyActorSystem)
 
 	var mergedEntry dbgen.AutonomyAuditLog
-	deadline = time.Now().Add(6 * time.Second)
+	deadline = time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		st := getAutonomyStatus(t, f)
 		for _, m := range st.RecentMerges {

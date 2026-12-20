@@ -1,22 +1,17 @@
 package branches_test
 
 import (
-	"encoding/json"
 	"net/http"
-	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vernier/internal/desk/auth"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/orchestration/branches"
-	"vernier/internal/desk/project"
 	"vernier/internal/gitcheck"
 )
 
@@ -25,22 +20,9 @@ const (
 	origin   = "http://" + testHost
 )
 
-func initTestGitRepo(t *testing.T) string          { return desktest.InitGitRepo(t) }
-func newTempDeskDir(t *testing.T, p string) string { return desktest.TempDeskDir(t, p) }
-
-func attachOperatorSession(r *http.Request, h http.Handler, host string) {
-	req := httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil)
-	req.Host = host
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	for _, ck := range rec.Result().Cookies() {
-		if ck.Name == auth.OperatorSessionCookieName {
-			r.AddCookie(ck)
-			r.Header.Set("Sec-Fetch-Site", "same-origin")
-			return
-		}
-	}
-}
+func initTestGitRepo(t *testing.T) string                              { return desktest.InitGitRepo(t) }
+func newTempDeskDir(t *testing.T, p string) string                     { return desktest.TempDeskDir(t, p) }
+func attachOperatorSession(r *http.Request, h http.Handler, host string) { harness.AttachOperatorSession(r, h, host) }
 
 type App struct {
 	db         *pgxpool.Pool
@@ -49,9 +31,14 @@ type App struct {
 	identity   branches.ProjectIdentity
 	branches   branches.Mirror
 	listenPort branches.RuntimePort
-	auth       auth.Credentials
 	authRoot   string
 	stateQuery string
+	h          harness.Base
+}
+
+func (a *App) base() *harness.Base {
+	a.h.Sync(a.db, a.project, a.repos, a.authRoot, a.stateQuery, nil, nil)
+	return &a.h
 }
 
 func (a *App) Close() {}
@@ -86,45 +73,28 @@ func identityProject(t *testing.T, dir, repoPath string) *App {
 		authRoot:   dir,
 		stateQuery: desktest.ReadDeskSQL(t, "state.sql"),
 	}
-	a.auth.EnsureAuth(dir)
-	sql013 := desktest.ReadDeskSQL(t, "sql/migrations/013_create_desk_project.sql")
-	sql014 := desktest.ReadDeskSQL(t, "sql/migrations/014_alter_desk_project_ids.sql")
-	sql032 := desktest.ReadDeskSQL(t, "sql/migrations/extra/032_project_branches.sql")
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		for _, stmt := range []string{sql013} {
-			if _, err := tx.Exec(ctx, stmt); err != nil {
-				return err
-			}
-		}
-		q := dbgen.New(tx)
-		if err := q.InsertDeskProject(ctx, a.project); err != nil {
-			return err
-		}
-		for _, stmt := range []string{sql014, sql032} {
-			if _, err := tx.Exec(ctx, stmt); err != nil {
-				return err
-			}
-		}
-		binding, err := project.LoadBinding(ctx, q, a.project, repo.Branch)
-		if err != nil {
-			return err
-		}
-		a.identity = binding.Identity
-		branchesFor(a).SetBranchMirror(binding.BaseBranch, binding.ActiveBranch)
-		return nil
-	})
+	a.base().Credentials()
+	binding, err := harness.BindProject(ctx, t, pool, repo)
 	if err != nil {
 		t.Fatal(err)
 	}
+	a.identity = binding.Identity
+	branchesFor(a).SetBranchMirror(binding.BaseBranch, binding.ActiveBranch)
 	return a
 }
 
 func (a *App) Handler(host string) http.Handler {
-	a.auth.EnsureAuth(a.authRoot)
+	creds := a.base().Credentials()
 	r := chi.NewRouter()
-	r.Use(a.securityMiddleware(host))
+	r.Use(harness.SecurityMiddleware(harness.SecurityOptions{
+		Host:  host,
+		Creds: creds,
+		CanAccess: func(p deskkit.Principal, _, _ string) bool {
+			return p.IsOperator() || p.IsAgent()
+		},
+	}))
 	r.Get("/", func(w http.ResponseWriter, req *http.Request) {
-		a.auth.IssueOperatorSessionCookie(w, req, host)
+		creds.IssueOperatorSessionCookie(w, req, host)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("<!doctype html><html><body>Vernier</body></html>"))
@@ -135,55 +105,20 @@ func (a *App) Handler(host string) http.Handler {
 			deskkit.WriteSecurityError(w, req, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(rev)
+		harness.WriteJSON(w, http.StatusOK, rev)
 	})
 	r.Get("/api/state", func(w http.ResponseWriter, req *http.Request) {
-		var raw json.RawMessage
-		if err := a.db.QueryRow(req.Context(), a.stateQuery).Scan(&raw); err != nil {
+		raw, err := a.base().ReadRawState(req.Context())
+		if err != nil {
 			deskkit.WriteSecurityError(w, req, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"data":          raw,
-			"project":       a.project,
-			"project_id":    a.identity.ProjectID,
-			"repository_id": a.identity.RepositoryID,
-			"base_branch":   branchesFor(a).BaseBranch(),
-			"active_branch": branchesFor(a).ActiveBranch(),
-			"repos":         a.repos,
+		harness.WriteJSON(w, http.StatusOK, map[string]any{
+			"data": raw, "project": a.project,
+			"project_id": a.identity.ProjectID, "repository_id": a.identity.RepositoryID,
+			"base_branch": branchesFor(a).BaseBranch(), "active_branch": branchesFor(a).ActiveBranch(),
+			"repos": a.repos,
 		})
 	})
 	return branchesFor(a).WithProjectIdentityHeader(branchesFor(a).ProjectRoutes(r))
-}
-
-func (a *App) securityMiddleware(host string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			if r.Host != host || (strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Sec-Fetch-Site") == "cross-site") {
-				deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Откройте приложение по локальному адресу")
-				return
-			}
-			hasBearer := strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer ")
-			if strings.HasPrefix(r.URL.Path, "/api/") {
-				if hasBearer {
-					if orig := r.Header.Get("Origin"); orig != "" && orig != "http://"+host {
-						deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-						return
-					}
-				} else if r.Header.Get("X-VRN-Desk") != "1" || (r.Method == http.MethodPost && r.Header.Get("Origin") != "http://"+host) {
-					deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-					return
-				}
-			}
-			p := a.auth.ResolvePrincipal(r, host)
-			if strings.HasPrefix(r.URL.Path, "/api/") && !p.IsOperator() && !p.IsAgent() {
-				deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недостаточно прав для выполнения операции.")
-				return
-			}
-			next.ServeHTTP(w, r.WithContext(deskkit.WithPrincipal(r.Context(), p)))
-		})
-	}
 }

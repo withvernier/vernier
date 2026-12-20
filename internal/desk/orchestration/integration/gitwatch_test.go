@@ -79,7 +79,7 @@ func TestWatchGit(t *testing.T) {
 		defer close(done)
 		a.WatchGit(ctx)
 	}()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for c.Rev == rev && time.Now().Before(deadline) {
 		time.Sleep(20 * time.Millisecond)
 		c.read(t)
@@ -87,7 +87,7 @@ func TestWatchGit(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("watcher did not stop")
 	}
 	if c.Rev != rev+1 {

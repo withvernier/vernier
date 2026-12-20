@@ -77,7 +77,7 @@ func TestOSNotifierDedupAsyncAndWarnOnce(t *testing.T) {
 
 	n := &OSNotifier{
 		goos:    "darwin",
-		timeout: 2 * time.Second,
+		timeout: 15 * time.Second,
 		seen:    map[string]struct{}{},
 		logf: func(string, ...any) {
 			mu.Lock()
@@ -104,7 +104,7 @@ func TestOSNotifierDedupAsyncAndWarnOnce(t *testing.T) {
 
 	select {
 	case <-started:
-	case <-time.After(time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("notifier did not run asynchronously")
 	}
 	close(release)

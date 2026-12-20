@@ -23,6 +23,9 @@ func owner(rel string) string {
 		domain, _, _ := strings.Cut(rest, "/")
 		return name + "/" + domain
 	}
+	if name == "desktest" && (rest == "harness" || strings.HasPrefix(rest, "harness/")) {
+		return "desktest/harness"
+	}
 	switch name {
 	case "mergepolicy", "mergediag":
 		return "merge"
@@ -39,14 +42,20 @@ func foundation(name string) bool {
 }
 
 func allowed(from, to string, test bool) bool {
+	if to == "desktest/harness" && from != to {
+		return test && (from == "" || from == "transaction" || strings.HasPrefix(from, "orchestration/"))
+	}
 	if to == "desktest" && from != to {
-		return test
+		return test || from == "desktest/harness"
 	}
 	if from == "" || from == to {
 		return true
 	}
 	if to == "" || to == "archtest" {
 		return false
+	}
+	if from == "desktest/harness" {
+		return foundation(to) || harnessImports[to]
 	}
 	// Generated SQL, path rules and shared contracts remain independent leaves.
 	if from == "dbgen" || from == "riskpath" || from == "deskkit" {
@@ -155,6 +164,17 @@ func TestImportRules(t *testing.T) {
 		{"desktest", "pgops", false, true},
 		{"", "desktest", false, false},
 		{"knowledge", "desktest", true, true},
+		{"", "desktest/harness", false, false},
+		{"", "desktest/harness", true, true},
+		{"transaction", "desktest/harness", false, false},
+		{"transaction", "desktest/harness", true, true},
+		{"orchestration/mail", "desktest/harness", false, false},
+		{"orchestration/mail", "desktest/harness", true, true},
+		{"knowledge", "desktest/harness", true, false},
+		{"desktest", "desktest/harness", true, false},
+		{"desktest/harness", "", false, false},
+		{"desktest/harness", "orchestration/mail", false, false},
+		{"desktest/harness", "transaction", false, true},
 		{"onboarding", "coord", true, false},
 		{"new-domain", "onboarding", false, false},
 		{"core/action", "dbgen", false, false},
@@ -186,26 +206,42 @@ var applicationImports = map[string]map[string]bool{
 	"transaction":                {"artifacts": true, "coord": true, "core/action": true, "core/planning": true, "core/review": true, "knowledge": true, "mail": true, "merge": true, "reviewpolicy": true, "runtime": true},
 }
 
-// Application-layer tests may wire the shared HTTP/transaction harness without
-// importing root desk or sibling orchestration packages.
+// Explicit domain/infrastructure dependencies allowed for the test-only harness.
+// Root desk and orchestration/* remain forbidden.
+var harnessImports = map[string]bool{
+	"auth":          true,
+	"commands":      true,
+	"coord":         true,
+	"core/planning": true,
+	"core/revision": true,
+	"events":        true,
+	"integrations":  true,
+	"knowledge":     true,
+	"project":       true,
+	"projection":    true,
+	"reviewpolicy":  true,
+	"routes":        true,
+	"transaction":   true,
+}
+
+// Application-layer tests may import only the narrow domain packages directly
+// asserted by their test cases; shared HTTP/transaction wiring lives in desktest/harness.
 func testHarnessImports(from, to string) bool {
 	switch to {
-	case "auth", "commands", "core/revision", "events", "projection", "routes":
-		return true
-	case "coord":
-		return from == "orchestration/integration"
+	case "auth", "core/planning", "routes", "workspace":
+		return from == "orchestration/coordination"
+	case "commands":
+		return from == "transaction" || from == "orchestration/integration"
+	case "events":
+		return from == "orchestration/coordination" || from == "orchestration/integration" || from == "orchestration/runners"
 	case "integrations":
-		return from == "orchestration/intake" || from == "orchestration/delivery" || from == "orchestration/coordination"
+		return from == "orchestration/intake" || from == "orchestration/delivery"
 	case "knowledge":
-		return from == "orchestration/delivery"
-	case "merge":
 		return from == "orchestration/delivery"
 	case "observability":
 		return from == "orchestration/integration" || from == "orchestration/intake"
-	case "core/planning", "workspace":
-		return from == "orchestration/coordination"
 	case "transaction":
-		return strings.HasPrefix(from, "orchestration/")
+		return from == "orchestration/integration" || from == "orchestration/runners" || from == "orchestration/search"
 	}
 	return false
 }
