@@ -187,6 +187,8 @@ func TestInitGitHooksInstallerIdempotentAndPreservesExisting(t *testing.T) {
 	}
 	if !strings.Contains(string(preCommitRaw), "echo user-pre-commit") ||
 		!strings.Contains(string(preCommitRaw), ops.GitHookBeginMarker) ||
+		!strings.Contains(string(preCommitRaw), "command -v vrn") ||
+		strings.Contains(string(preCommitRaw), "command -v ctx") ||
 		!strings.Contains(string(preCommitRaw), "vrn hook --harness git --event pre_commit") {
 		t.Fatalf("unexpected merged pre-commit: %s", preCommitRaw)
 	}
@@ -200,7 +202,9 @@ func TestInitGitHooksInstallerIdempotentAndPreservesExisting(t *testing.T) {
 		t.Fatalf("expected pre-push executable, mode=%v", prePushInfo.Mode())
 	}
 	prePushRaw, _ := os.ReadFile(prePushPath)
-	if !strings.Contains(string(prePushRaw), "vrn hook --harness git --event pre_push") {
+	if !strings.Contains(string(prePushRaw), "command -v vrn") ||
+		strings.Contains(string(prePushRaw), "command -v ctx") ||
+		!strings.Contains(string(prePushRaw), "vrn hook --harness git --event pre_push") {
 		t.Fatalf("unexpected pre-push content: %s", prePushRaw)
 	}
 

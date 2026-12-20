@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"vernier/internal/agentcli/hooks"
 	"vernier/internal/agentcli/workflow"
 )
 
@@ -444,5 +445,104 @@ func TestHookPreToolProtectedContractShellMutationsWithoutActiveRun(t *testing.T
 	out, err = runShell(outsideDir, "git status")
 	if err != nil || strings.TrimSpace(out) != `{"decision":"allow"}` {
 		t.Fatalf("expected read-only git status allowed outside worktree when desk unreachable, got out=%q err=%v", out, err)
+	}
+}
+
+func TestHookGitPrePushTagsAndOperatorFFMainPolicy(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("VRN_AGENT_STATE_DIR", t.TempDir())
+	t.Setenv("VRN_ALLOW_DIRECT_MAIN", "")
+	for _, k := range []string{
+		"VRN_AGENT_MODE", "VRN_TASK", "VRN_RUN", "VRN_PART",
+		"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_CI", "CODEX_THREAD_ID",
+		"CODEX_SANDBOX", "ANTIGRAVITY_AGENT", "ANTIGRAVITY_CONVERSATION_ID", "CURSOR_AGENT", "CI",
+	} {
+		t.Setenv(k, "")
+	}
+
+	origTTY := hooks.IsInteractiveOperatorTTY
+	t.Cleanup(func() { hooks.IsInteractiveOperatorTTY = origTTY })
+
+	mainRepo := initTestGitRepoBranch(t, "main")
+	gitRun := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = mainRepo
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"), "HOME=" + mainRepo, "LC_ALL=C",
+			"GIT_AUTHOR_NAME=Dev", "GIT_AUTHOR_EMAIL=dev@example.com",
+			"GIT_COMMITTER_NAME=Dev", "GIT_COMMITTER_EMAIL=dev@example.com",
+		}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v failed: %v (%s)", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	sha1 := gitRun("rev-parse", "HEAD")
+	if err := os.WriteFile(filepath.Join(mainRepo, "README.md"), []byte("hello v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitRun("add", "README.md")
+	gitRun("commit", "-q", "-m", "second")
+	sha2 := gitRun("rev-parse", "HEAD")
+	zeroSHA := strings.Repeat("0", 40)
+
+	cli := client{origin: "http://127.0.0.1:1", actor: "agent", http: &http.Client{}}
+	runGitHook := func(event, stdin string) error {
+		t.Helper()
+		var out bytes.Buffer
+		return cli.hookCmd(context.Background(), []string{
+			"-harness", "git", "-event", event, "-dir", mainRepo,
+		}, strings.NewReader(stdin), &out)
+	}
+
+	// 1. Tag push (e.g. git push origin v0.5.1) while HEAD==main is allowed without VRN_ALLOW_DIRECT_MAIN=1.
+	hooks.IsInteractiveOperatorTTY = func() bool { return false }
+	tagPush := "refs/tags/v0.5.1 " + sha2 + " refs/tags/v0.5.1 " + zeroSHA + "\n"
+	if err := runGitHook("pre_push", tagPush); err != nil {
+		t.Fatalf("expected tag push on main allowed without VRN_ALLOW_DIRECT_MAIN=1, got %v", err)
+	}
+
+	// 2. Interactive operator fast-forward push (and initial push) to refs/heads/main is allowed.
+	hooks.IsInteractiveOperatorTTY = func() bool { return true }
+	ffPush := "refs/heads/main " + sha2 + " refs/heads/main " + sha1 + "\n"
+	if err := runGitHook("pre_push", ffPush); err != nil {
+		t.Fatalf("expected interactive operator FF push to main allowed, got %v", err)
+	}
+	firstPush := "refs/heads/main " + sha2 + " refs/heads/main " + zeroSHA + "\n"
+	if err := runGitHook("pre_push", firstPush); err != nil {
+		t.Fatalf("expected interactive operator initial push to main allowed, got %v", err)
+	}
+
+	// 3. Agent environments and non-interactive runs pushing to refs/heads/main are always blocked.
+	for _, envKey := range []string{"VRN_TASK", "CLAUDECODE"} {
+		t.Run("agent_"+envKey, func(t *testing.T) {
+			t.Setenv(envKey, "1")
+			err := runGitHook("pre_push", ffPush)
+			if code, stderr, ok := IsHookExit(err); !ok || code != 1 || !strings.Contains(stderr, envKey) {
+				t.Fatalf("expected %s FF push to main blocked, got err=%v", envKey, err)
+			}
+		})
+	}
+	hooks.IsInteractiveOperatorTTY = func() bool { return false }
+	if code, _, ok := IsHookExit(runGitHook("pre_push", ffPush)); !ok || code != 1 {
+		t.Fatal("expected non-interactive FF push to main blocked")
+	}
+
+	// 4. Non-fast-forward (force-push) and branch deletion on refs/heads/main are blocked even for interactive operator.
+	hooks.IsInteractiveOperatorTTY = func() bool { return true }
+	nonFFPush := "refs/heads/main " + sha1 + " refs/heads/main " + sha2 + "\n"
+	if code, stderr, ok := IsHookExit(runGitHook("pre_push", nonFFPush)); !ok || code != 1 || !strings.Contains(stderr, "fast-forward") {
+		t.Fatalf("expected non-FF push to main blocked, got code=%d stderr=%q ok=%v", code, stderr, ok)
+	}
+	deletePush := "(delete) " + zeroSHA + " refs/heads/main " + sha2 + "\n"
+	if code, _, ok := IsHookExit(runGitHook("pre_push", deletePush)); !ok || code != 1 {
+		t.Fatal("expected delete push to main blocked")
+	}
+
+	// 5. pre_commit on main remains blocked without VRN_ALLOW_DIRECT_MAIN=1 even for interactive operator.
+	if code, stderr, ok := IsHookExit(runGitHook("pre_commit", "")); !ok || code != 1 || !strings.Contains(stderr, "VRN_ALLOW_DIRECT_MAIN=1") {
+		t.Fatalf("expected pre_commit on main blocked without VRN_ALLOW_DIRECT_MAIN=1, got code=%d stderr=%q ok=%v", code, stderr, ok)
 	}
 }
