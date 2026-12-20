@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -240,30 +241,94 @@ func pairStartCmd(c deskclient.Client, ctx context.Context, tok string, args []s
 	return res, nil
 }
 
-func resolveActivePairRunID(c deskclient.Client, ctx context.Context, tok, cwd string) (int64, error) {
-	q := url.Values{}
-	q.Set("worktree", cwd)
-	resp, err := doJSONRequest(c, ctx, http.MethodGet, "/api/hook/binding?"+q.Encode(), tok, nil)
+type pairBinding struct {
+	RunID        int64  `json:"run_id"`
+	SessionMode  string `json:"session_mode"`
+	WorktreePath string `json:"worktree_path"`
+}
+
+func fetchPairBindings(c deskclient.Client, ctx context.Context, tok string, q url.Values) ([]pairBinding, error) {
+	path := "/api/hook/binding"
+	if len(q) > 0 {
+		path += "?" + q.Encode()
+	}
+	resp, err := doJSONRequest(c, ctx, http.MethodGet, path, tok, nil)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	raw, err := json.Marshal(resp["bindings"])
-	if err != nil {
-		return 0, err
-	}
-	var bindings []struct {
-		RunID       int64  `json:"run_id"`
-		SessionMode string `json:"session_mode"`
-	}
-	if err := json.Unmarshal(raw, &bindings); err != nil {
-		return 0, err
-	}
-	for _, b := range bindings {
-		if b.SessionMode == "pair" && b.RunID > 0 {
-			return b.RunID, nil
+	var all []pairBinding
+	if raw, ok := resp["bindings"]; ok && raw != nil {
+		if b, err := json.Marshal(raw); err == nil {
+			_ = json.Unmarshal(b, &all)
 		}
 	}
-	return 0, errors.New("активный pair-запуск для текущего каталога не найден; передайте --run ID")
+	if len(all) == 0 {
+		if raw, ok := resp["binding"]; ok && raw != nil {
+			if b, err := json.Marshal(raw); err == nil {
+				var single pairBinding
+				if json.Unmarshal(b, &single) == nil && single.RunID > 0 {
+					all = append(all, single)
+				}
+			}
+		}
+	}
+	out := make([]pairBinding, 0, len(all))
+	for _, b := range all {
+		if b.SessionMode == "pair" && b.RunID > 0 {
+			out = append(out, b)
+		}
+	}
+	return out, nil
+}
+
+func resolveActivePairBinding(c deskclient.Client, ctx context.Context, tok, cwd string) (pairBinding, error) {
+	q := url.Values{}
+	q.Set("worktree", cwd)
+	matched, err := fetchPairBindings(c, ctx, tok, q)
+	if err != nil {
+		return pairBinding{}, err
+	}
+	if len(matched) > 0 {
+		return matched[0], nil
+	}
+	active, err := fetchPairBindings(c, ctx, tok, nil)
+	if err != nil {
+		return pairBinding{}, err
+	}
+	if len(active) == 1 {
+		return active[0], nil
+	}
+	if len(active) > 1 {
+		ids := make([]string, 0, len(active))
+		for _, b := range active {
+			ids = append(ids, strconv.FormatInt(b.RunID, 10))
+		}
+		return pairBinding{}, fmt.Errorf("найдено несколько активных pair-запусков (%s); укажите --run ID", strings.Join(ids, ", "))
+	}
+	return pairBinding{}, errors.New("активный pair-запуск для текущего каталога не найден; передайте --run ID")
+}
+
+func resolvePairWorktreeByRun(c deskclient.Client, ctx context.Context, tok string, runID int64) string {
+	q := url.Values{}
+	q.Set("run", strconv.FormatInt(runID, 10))
+	matched, err := fetchPairBindings(c, ctx, tok, q)
+	if err != nil {
+		return ""
+	}
+	for _, b := range matched {
+		if b.RunID == runID && strings.TrimSpace(b.WorktreePath) != "" {
+			return strings.TrimSpace(b.WorktreePath)
+		}
+	}
+	return ""
+}
+
+func isExistingDir(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	info, err := os.Stat(path)
+	return err == nil && info.IsDir()
 }
 
 func PairFinishCmd(c deskclient.Client, ctx context.Context, tok string, args []string) (object, error) {
@@ -285,17 +350,28 @@ func PairFinishCmd(c deskclient.Client, ctx context.Context, tok string, args []
 		return nil, err
 	}
 	id := *runID
+	worktreeDir := ""
+	headSHA := strings.TrimSpace(*sha)
 	if id <= 0 {
-		id, err = resolveActivePairRunID(c, ctx, tok, cwd)
+		binding, err := resolveActivePairBinding(c, ctx, tok, cwd)
 		if err != nil {
 			return nil, err
 		}
+		id = binding.RunID
+		worktreeDir = strings.TrimSpace(binding.WorktreePath)
+	} else if headSHA == "" || isExistingDir(filepath.Join(cwd, "openspec")) {
+		worktreeDir = resolvePairWorktreeByRun(c, ctx, tok, id)
 	}
-	headSHA := strings.TrimSpace(*sha)
+	targetDir := cwd
+	if isExistingDir(worktreeDir) {
+		targetDir = worktreeDir
+	}
 	if headSHA == "" {
-		headSHA, err = deskclient.RunLocalGit(ctx, cwd, "rev-parse", "HEAD")
-		if err != nil {
-			return nil, err
+		if isExistingDir(worktreeDir) || *runID <= 0 {
+			headSHA, err = deskclient.RunLocalGit(ctx, targetDir, "rev-parse", "HEAD")
+			if err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -307,8 +383,8 @@ func PairFinishCmd(c deskclient.Client, ctx context.Context, tok string, args []
 		"auto_merge":          *autoMerge,
 		"escalation_override": *escalate,
 	}
-	if _, statErr := os.Stat(filepath.Join(cwd, "openspec", "architecture.yaml")); statErr == nil {
-		if reflOut, reflErr := codecheck.RunArchCheck(codecheck.ArchCheckOptions{Reflexion: true, Dir: cwd}); reflErr == nil {
+	if _, statErr := os.Stat(filepath.Join(targetDir, "openspec", "architecture.yaml")); statErr == nil {
+		if reflOut, reflErr := codecheck.RunArchCheck(codecheck.ArchCheckOptions{Reflexion: true, Dir: targetDir}); reflErr == nil {
 			if okVal, ok := reflOut["ok"].(bool); ok {
 				payload["reflexion_ok"] = okVal
 			}
@@ -337,10 +413,11 @@ func pairAbortCmd(c deskclient.Client, ctx context.Context, tok string, args []s
 		if err != nil {
 			return nil, err
 		}
-		id, err = resolveActivePairRunID(c, ctx, tok, cwd)
+		binding, err := resolveActivePairBinding(c, ctx, tok, cwd)
 		if err != nil {
 			return nil, err
 		}
+		id = binding.RunID
 	}
 	return doJSONRequest(c, ctx, http.MethodPost, "/api/pair/abort", tok, object{"run_id": id})
 }
