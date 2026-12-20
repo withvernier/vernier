@@ -16,6 +16,7 @@ const (
 	ControlLevelA0             = "a0"
 	ControlLevelA1             = "a1"
 	ControlLevelA2             = "a2"
+	ControlLevelA3             = "a3"
 	ControlLevelA4             = "a4"
 	AutonomyModeStrict         = "strict"
 	AutonomyModeSemiAuto       = "semi_auto"
@@ -33,8 +34,7 @@ type AutonomyCalibrationStats struct {
 	SuggestionReason string  `json:"suggestion_reason,omitempty"`
 }
 
-// NormalizeControlLevel normalizes canonical A0/A1/A2/A4 and legacy autonomy_mode values.
-// Level a3 is explicitly rejected because A3 is always operator-only.
+// NormalizeControlLevel normalizes canonical A0/A1/A2/A3/A4 and legacy autonomy_mode values.
 func NormalizeControlLevel(raw string) (string, bool) {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
 	case ControlLevelA0, AutonomyModeStrict:
@@ -43,6 +43,8 @@ func NormalizeControlLevel(raw string) (string, bool) {
 		return ControlLevelA1, true
 	case ControlLevelA2, AutonomyModeSemiAuto:
 		return ControlLevelA2, true
+	case ControlLevelA3:
+		return ControlLevelA3, true
 	case ControlLevelA4, AutonomyModeGreenAutopilot:
 		return ControlLevelA4, true
 	default:
@@ -67,6 +69,8 @@ func ControlLevelToLegacyMode(level string) string {
 		return ControlLevelA1
 	case ControlLevelA2:
 		return AutonomyModeSemiAuto
+	case ControlLevelA3:
+		return ControlLevelA3
 	case ControlLevelA4:
 		return AutonomyModeGreenAutopilot
 	default:
@@ -82,6 +86,8 @@ func ControlLevelRank(level string) int {
 		return 1
 	case ControlLevelA2:
 		return 2
+	case ControlLevelA3:
+		return 3
 	case ControlLevelA4:
 		return 4
 	default:
@@ -107,6 +113,8 @@ func ComputeAutonomyCalibration(curLevel string, counts dbgen.AutonomyCalibratio
 	if stats.DelegatedCount >= 5 && stats.OverrideRate >= 0.25 {
 		switch norm {
 		case ControlLevelA4:
+			stats.SuggestedLevel = ControlLevelA3
+		case ControlLevelA3:
 			stats.SuggestedLevel = ControlLevelA2
 		case ControlLevelA2:
 			stats.SuggestedLevel = ControlLevelA1
@@ -125,6 +133,8 @@ func ComputeAutonomyCalibration(curLevel string, counts dbgen.AutonomyCalibratio
 		case ControlLevelA1:
 			stats.SuggestedLevel = ControlLevelA2
 		case ControlLevelA2:
+			stats.SuggestedLevel = ControlLevelA3
+		case ControlLevelA3:
 			stats.SuggestedLevel = ControlLevelA4
 		}
 		if stats.SuggestedLevel != norm {
@@ -253,7 +263,11 @@ func EvaluateAutonomyGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDe
 		snap.Blockers = blockers
 		return AutonomyDecision{AuditBucket: bucket, Reason: strings.Join(blockers, "; "), Blockers: blockers, GateSnapshot: snap}
 	}
-	if sampled, b, reason := ShouldAutonomyAuditSample(in.TaskID, in.PlanVersion, cfg.AuditSamplePct, in.DiffLOC); sampled {
+	sampleDiffLOC := in.DiffLOC
+	if ControlLevelRank(ctrlLevel) >= ControlLevelRank(ControlLevelA3) {
+		sampleDiffLOC = 0
+	}
+	if sampled, b, reason := ShouldAutonomyAuditSample(in.TaskID, in.PlanVersion, cfg.AuditSamplePct, sampleDiffLOC); sampled {
 		snap.AuditSampled, snap.Blockers = true, []string{reason}
 		return AutonomyDecision{AuditSampled: true, AuditBucket: b, Reason: reason, Blockers: snap.Blockers, GateSnapshot: snap}
 	}
@@ -267,17 +281,20 @@ func collectAutonomyBlockers(ctrlLevel string, in AutonomyGateInput, stageOK boo
 			b = append(b, msg)
 		}
 	}
+	allowA3 := ControlLevelRank(ctrlLevel) >= ControlLevelRank(ControlLevelA3)
 	add(!stageOK || in.Stage == "A0", "Неизвестная или недопустимая стадия: fail-closed эскалация")
-	add(in.Stage == "A3" || in.ItemKind == "critical", "Гейт A3 (критические изменения) всегда требует решения оператора")
-	add(in.Tainted, "Активен IFC taint")
-	add(in.SourceUntrusted, "Недоверенный источник (integrity=untrusted) требует решения оператора")
-	for _, p := range in.Paths {
-		if IsProtectedPerimeterPath(p) {
-			perim = append(perim, p)
+	if !allowA3 {
+		add(in.Stage == "A3" || in.ItemKind == "critical", "Гейт A3 (критические изменения) доступен с уровня контроля A3")
+		add(in.Tainted, "Активен IFC taint")
+		add(in.SourceUntrusted, "Недоверенный источник (integrity=untrusted) требует решения оператора")
+		for _, p := range in.Paths {
+			if IsProtectedPerimeterPath(p) {
+				perim = append(perim, p)
+			}
 		}
+		add(len(perim) > 0, "Затронут защищённый периметр: "+strings.Join(perim, ", "))
+		add(in.Risk != RiskLow && in.Risk != RiskMedium, "Риск high или не классифицирован")
 	}
-	add(len(perim) > 0, "Затронут защищённый периметр: "+strings.Join(perim, ", "))
-	add(in.Risk != RiskLow && in.Risk != RiskMedium, "Риск high или не классифицирован")
 
 	isA1Kind := in.ItemKind == "ask" || in.ItemKind == "proposal"
 	switch {
@@ -285,22 +302,28 @@ func collectAutonomyBlockers(ctrlLevel string, in AutonomyGateInput, stageOK boo
 		add(in.Stage != "A1", "Уточнения и предложения допускаются только через гейт A1")
 		add(ControlLevelRank(ctrlLevel) < ControlLevelRank(ControlLevelA1), "Делегирование A1 доступно с уровня контроля A1")
 		add(!in.CoordinatorActor, "Делегирование A1 разрешено только Агенту-Координатору (fail-closed)")
-		add(in.Risk != RiskLow, "Делегирование A1 допускается только при risk=low")
+		add(!allowA3 && in.Risk != RiskLow, "Делегирование A1 допускается только при risk=low")
 		if in.ItemKind == "ask" {
 			add(strings.TrimSpace(in.Answer) == "", "Для A1-ответа требуется непустой выбранный вариант")
 			add(in.AnswerValid != nil && !*in.AnswerValid, "Выбранный вариант ответа не совпадает с вариантами вопроса")
 		}
+	case in.Stage == "A3" || in.ItemKind == "critical":
+		add(!allowA3, "Делегирование A3 доступно с уровня контроля A3")
+		add(in.PreflightFailed, "Ошибки Plan Preflight")
+		if in.ItemKind == "submit" {
+			appendA0CheckBlockers(&b, in)
+		}
 	case in.Stage == "A2":
 		add(ControlLevelRank(ctrlLevel) < ControlLevelRank(ControlLevelA2), "Делегирование A2 доступно с уровня контроля A2")
 		add(in.HasOpenA1 || in.HasOpenL1, "Открыт A1/A3-блокер задачи")
-		add(in.PreflightFailed || in.PreflightWarnings > 0, "Предупреждения или ошибки Plan Preflight")
+		add(in.PreflightFailed || (!allowA3 && in.PreflightWarnings > 0), "Предупреждения или ошибки Plan Preflight")
 		if in.ItemKind == "submit" {
 			appendA0CheckBlockers(&b, in)
 		}
 	case in.Stage == "A4":
 		add(ctrlLevel != ControlLevelA4, "Авто-слияние A4 доступно только на уровне контроля A4")
 		add(in.HasOpenA1 || in.HasOpenL1, "Открыт A1/A3-блокер задачи")
-		add(in.PreflightFailed || in.PreflightWarnings > 0, "Предупреждения или ошибки Plan Preflight")
+		add(in.PreflightFailed || (!allowA3 && in.PreflightWarnings > 0), "Предупреждения или ошибки Plan Preflight")
 		appendA0CheckBlockers(&b, in)
 		add(in.MergeChecksPassed == nil || !*in.MergeChecksPassed, "Отсутствуют или не пройдены проверки слияния A4")
 		add(len(in.DirtyPaths) > 0, "Целевая ветка содержит dirtyPaths: "+strings.Join(in.DirtyPaths, ", "))

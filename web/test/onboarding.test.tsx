@@ -328,8 +328,10 @@ describe("OnboardingView preferences, ADR-0029 control level, and environment", 
     expect(html).toContain('data-onboarding-control-option="a0"');
     expect(html).toContain('data-onboarding-control-option="a1"');
     expect(html).toContain('data-onboarding-control-option="a2"');
-    expect(html).toContain('data-onboarding-a3-locked="true"');
-    expect(html).toContain("A3 stays human-only");
+    expect(html).toContain('data-onboarding-control-option="a3"');
+    expect(html).toContain('data-onboarding-control-option="a4"');
+    expect(html).toContain('data-onboarding-a0-mandatory="true"');
+    expect(html).toContain("A0 machine checks always stay enforced");
     expect(html).not.toMatch(/\bL[0-4]\b/);
   });
 

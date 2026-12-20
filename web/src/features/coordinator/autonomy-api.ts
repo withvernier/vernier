@@ -24,10 +24,10 @@ import { t } from "@/lib/i18n";
 import { subscribeSharedChiefSSE } from "./chief-sse";
 import type { CoordinatorActionCardView, DiceStatusVariant } from "./types";
 
-export type ControlLevel = "a0" | "a1" | "a2" | "a4";
+export type ControlLevel = "a0" | "a1" | "a2" | "a3" | "a4";
 export type AutonomyMode = "strict" | "semi_auto" | "green_autopilot";
 
-export const CONTROL_LEVEL_ORDER: readonly ControlLevel[] = ["a0", "a1", "a2", "a4"];
+export const CONTROL_LEVEL_ORDER: readonly ControlLevel[] = ["a0", "a1", "a2", "a3", "a4"];
 export const AUTONOMY_MODE_ORDER: AutonomyMode[] = ["strict", "semi_auto", "green_autopilot"];
 
 export type {
@@ -52,7 +52,7 @@ export type CoordinatorAutonomyStatus = Omit<
 
 export interface ControlLevelMeta {
   level: ControlLevel;
-  code: "A0" | "A1" | "A2" | "A4";
+  code: "A0" | "A1" | "A2" | "A3" | "A4";
   label: string;
   shortLabel: string;
   description: string;
@@ -97,6 +97,15 @@ export const CONTROL_LEVELS: Record<ControlLevel, ControlLevelMeta> = {
     variant: "info",
     dotClass: "bg-l2-bar",
   },
+  a3: {
+    level: "a3",
+    code: "A3",
+    get label() { return t("coordinator.controlLevelA3"); },
+    get shortLabel() { return t("coordinator.controlLevelA3Short"); },
+    get description() { return t("coordinator.controlLevelA3Desc"); },
+    variant: "warning",
+    dotClass: "bg-l3-bar",
+  },
   a4: {
     level: "a4",
     code: "A4",
@@ -136,13 +145,13 @@ export const AUTONOMY_MODES: Record<AutonomyMode, AutonomyModeMeta> = {
 };
 
 /**
- * Normalizes canonical A0/A1/A2/A4 and legacy autonomy_mode values.
- * A3 is intentionally rejected and falls back to A0 (operator-only invariant).
+ * Normalizes canonical A0/A1/A2/A3/A4 and legacy autonomy_mode values.
  */
 export function normalizeControlLevel(raw?: string | null): ControlLevel {
   const val = (raw || "").trim().toLowerCase();
   if (val === "a1") return "a1";
   if (val === "a2" || val === "semi_auto") return "a2";
+  if (val === "a3") return "a3";
   if (val === "a4" || val === "green_autopilot") return "a4";
   return "a0";
 }
@@ -150,19 +159,20 @@ export function normalizeControlLevel(raw?: string | null): ControlLevel {
 export function controlLevelRank(level: ControlLevel): number {
   if (level === "a1") return 1;
   if (level === "a2") return 2;
+  if (level === "a3") return 3;
   if (level === "a4") return 4;
   return 0;
 }
 
 export function controlLevelToLegacyMode(level: ControlLevel): AutonomyMode {
-  if (level === "a2") return "semi_auto";
+  if (level === "a2" || level === "a3") return "semi_auto";
   if (level === "a4") return "green_autopilot";
   return "strict";
 }
 
 export function normalizeAutonomyMode(raw?: string | null): AutonomyMode {
   const val = (raw || "").trim().toLowerCase();
-  if (val === "semi_auto" || val === "a2") return "semi_auto";
+  if (val === "semi_auto" || val === "a2" || val === "a3") return "semi_auto";
   if (val === "green_autopilot" || val === "a4") return "green_autopilot";
   return "strict";
 }

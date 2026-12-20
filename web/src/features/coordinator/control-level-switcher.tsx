@@ -1,4 +1,4 @@
-import { Bot, Check, ChevronDown, Lock, ShieldCheck } from "lucide-react";
+import { Bot, Check, ChevronDown, ShieldCheck } from "lucide-react";
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -36,7 +36,7 @@ export function ControlLevelSelector({
   compact = false,
   onSelectLevel,
 }: ControlLevelSelectorProps) {
-  const a3Note = t("coordinator.controlLevelA3LockedNote");
+  const a0Note = t("coordinator.controlLevelA0MandatoryNote");
 
   return (
     <SegmentedTrack
@@ -48,7 +48,7 @@ export function ControlLevelSelector({
       {CONTROL_LEVEL_ORDER.map((lvl) => {
         const meta = CONTROL_LEVELS[lvl];
         const active = currentLevel === lvl;
-        const tipText = `${meta.label} — ${meta.description} ${a3Note}`;
+        const tipText = `${meta.label} — ${meta.description} ${a0Note}`;
         return (
           <Tooltip
             key={lvl}
@@ -58,9 +58,9 @@ export function ControlLevelSelector({
                 <span className="text-[11px] font-normal text-foreground-secondary">
                   {meta.description}
                 </span>
-                <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-warning-fg">
-                  <Lock className="size-2.5 shrink-0" />
-                  {a3Note}
+                <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-success-fg">
+                  <ShieldCheck className="size-2.5 shrink-0" />
+                  {a0Note}
                 </span>
               </span>
             }
@@ -142,14 +142,14 @@ export function ControlLevelInfoMenuBody({
       })}
       <MenuSeparator />
       <div
-        data-control-level-a3-locked="true"
+        data-control-level-a0-mandatory="true"
         className="mx-1.5 my-1 flex items-start gap-1.5 rounded-lg bg-surface-subtle/60 px-2.5 py-2 text-[10.5px] text-muted-foreground"
       >
-        <Lock className="mt-0.5 size-3 shrink-0 text-warning-fg/80" />
+        <ShieldCheck className="mt-0.5 size-3 shrink-0 text-success-fg" />
         <div className="space-y-0.5 leading-snug">
-          <div className="font-medium text-foreground-secondary">{t("coordinator.controlLevelA3LockedTitle")}</div>
+          <div className="font-medium text-foreground-secondary">{t("coordinator.controlLevelA0MandatoryTitle")}</div>
           <div>
-            {t("coordinator.controlLevelA3LockedNote")}
+            {t("coordinator.controlLevelA0MandatoryNote")}
           </div>
         </div>
       </div>

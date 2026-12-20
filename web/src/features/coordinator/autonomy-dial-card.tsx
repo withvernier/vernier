@@ -1,4 +1,4 @@
-import { Lock, Minus, Plus, Save, ShieldCheck } from "lucide-react";
+import { Minus, Plus, Save, ShieldCheck } from "lucide-react";
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -372,11 +372,11 @@ export function CoordinatorAutonomyDial({
       </div>
 
       <div
-        data-control-level-a3-locked="true"
-        className="flex items-center gap-1.5 rounded-lg border border-warning-border/65 bg-warning-bg/25 px-2.5 py-1 text-[11px] text-warning-fg"
+        data-control-level-a0-mandatory="true"
+        className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle/60 px-2.5 py-1 text-[11px] text-foreground-secondary"
       >
-        <Lock className="size-3 shrink-0" />
-        <span>{tr("coordinator.controlLevelA3LockedNote")}</span>
+        <ShieldCheck className="size-3 shrink-0 text-success-fg" />
+        <span>{tr("coordinator.controlLevelA0MandatoryNote")}</span>
       </div>
 
       <AutonomyCalibrationBanner

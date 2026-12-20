@@ -1,4 +1,4 @@
-import { Lock, Settings } from "lucide-react";
+import { Settings, ShieldCheck } from "lucide-react";
 import * as React from "react";
 import {
   Dialog,
@@ -82,11 +82,11 @@ function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
           />
         </div>
         <div
-          data-control-level-a3-locked="true"
+          data-control-level-a0-mandatory="true"
           className="flex items-center gap-1.5 text-[11px] leading-snug text-muted-foreground"
         >
-          <Lock className="size-3 shrink-0 text-warning-fg/80" />
-          <span>{tr("coordinator.controlLevelA3LockedNote")}</span>
+          <ShieldCheck className="size-3 shrink-0 text-success-fg" />
+          <span>{tr("coordinator.controlLevelA0MandatoryNote")}</span>
         </div>
       </div>
     </div>

@@ -1,5 +1,5 @@
 import {
-  AlertTriangle, Lock, OctagonX, PlayCircle, RefreshCw, RotateCcw, Settings2, X,
+  AlertTriangle, OctagonX, PlayCircle, RefreshCw, RotateCcw, Settings2, ShieldCheck, X,
 } from "lucide-react";
 import * as React from "react";
 import { Status } from "@/components/dice/status";
@@ -155,9 +155,9 @@ function SettingsControlSection(props: ChatSettingsDrawerProps) {
           {t("coordinator.controlLevelLabel")}
         </div>
         <ControlLevelSelector currentLevel={currentLevel} disabled={!enabled || Boolean(busyAction)} compact onSelectLevel={handleControlLevel} />
-        <div data-control-level-a3-locked="true" className="flex items-start gap-1.5 text-[10.5px] leading-snug text-muted-foreground">
-          <Lock className="mt-0.5 size-3 shrink-0 text-warning-fg" />
-          <span>{t("coordinator.controlLevelA3LockedNote")}</span>
+        <div data-control-level-a0-mandatory="true" className="flex items-start gap-1.5 text-[10.5px] leading-snug text-muted-foreground">
+          <ShieldCheck className="mt-0.5 size-3 shrink-0 text-success-fg" />
+          <span>{t("coordinator.controlLevelA0MandatoryNote")}</span>
         </div>
       </div>
       <SettingsModeBlock {...props} />

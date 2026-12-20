@@ -33,9 +33,13 @@ func (w Work) Apply(c Command, out *Result, changedTasks *[]string) (string, err
 		}
 		return task, err
 	case "critical":
-		return w.requestCritical(c, out)
+		task, err := w.requestCritical(c, out)
+		if err == nil {
+			w.maybeAutoApproveCritical(task, c, out)
+		}
+		return task, err
 	case "decide_critical":
-		return c.Task, w.decideCritical(c)
+		return w.decideCritical(c)
 	case "ask":
 		return w.ask(c, out)
 	case "answer":

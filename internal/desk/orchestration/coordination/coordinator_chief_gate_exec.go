@@ -39,6 +39,8 @@ func (e *ChiefEngine) maybeAutoExecuteGateDecisionCard(
 		return e.autoExecuteGateA2Plan(ctx, q, cfg, card, p)
 	case coordinator.GateActionApproveSubmit:
 		return e.autoExecuteGateA2Submit(ctx, q, cfg, card, p)
+	case coordinator.GateActionApproveCritical:
+		return e.autoExecuteGateA3Critical(ctx, q, cfg, card, p)
 	case coordinator.GateActionMergeResult:
 		return e.autoExecuteGateA4Merge(ctx, q, cfg, card, p)
 	default:
@@ -234,6 +236,70 @@ func (e *ChiefEngine) autoExecuteGateA2Submit(
 			RequestID: sub.ID, CardID: card.ID, CommitSHA: sha, ActorID: AutonomyActorCoordinator, GateInput: in, Settings: cfg,
 		})
 	}
+	return updated
+}
+
+func (e *ChiefEngine) autoExecuteGateA3Critical(
+	ctx context.Context, q *dbgen.Queries, cfg AutonomySettings,
+	card dbgen.CoordinatorActionCard, p coordinator.GateDecisionPayload,
+) dbgen.CoordinatorActionCard {
+	detailRow, err := q.MailGetLetterDetailJSON(ctx, p.LetterID)
+	if err != nil {
+		return e.leaveGateCardPending(ctx, q, card, "Критическое изменение A3 не найдено")
+	}
+	var detail struct {
+		ID       int64  `json:"id"`
+		Task     string `json:"task"`
+		Private  bool   `json:"private"`
+		Imported bool   `json:"imported"`
+		Obsolete bool   `json:"obsolete"`
+		Critical *struct {
+			Part       string `json:"part"`
+			Plan       int    `json:"plan"`
+			Allowed    bool   `json:"allowed"`
+			Verdict    string `json:"verdict"`
+			PageSHA256 string `json:"page_sha256"`
+		} `json:"critical"`
+		Provenance *struct {
+			Integrity string `json:"integrity"`
+		} `json:"provenance"`
+	}
+	if err := json.Unmarshal(detailRow.Letter, &detail); err != nil || detail.Private || detail.Obsolete ||
+		detail.Critical == nil || !detail.Critical.Allowed || detail.Critical.Verdict != "" {
+		return e.leaveGateCardPending(ctx, q, card, "Критическое изменение A3 недоступно или уже обработано")
+	}
+	paths := loadTaskPlanPathsFlat(ctx, q, detail.Task)
+	risk := reviewpolicy.RiskHigh
+	if len(paths) > 0 {
+		risk = reviewpolicy.AssessRiskWithPolicy(paths, 0, e.app.LoadActivePolicy()).Tier
+	}
+	tainted, _ := q.AutonomyHasTaskTaint(ctx, dbgen.AutonomyHasTaskTaintParams{TaskID: detail.Task, RunID: 0})
+	untrusted := detail.Imported || (detail.Provenance != nil && !strings.EqualFold(detail.Provenance.Integrity, "trusted"))
+	taskKey := FirstNonEmptyTrimmed(p.TaskKey, card.TaskKey)
+	in := AutonomyGateInput{
+		Stage: "A3", ItemKind: "critical", TaskID: detail.Task, TaskKey: taskKey, PartKey: detail.Critical.Part,
+		PlanVersion: detail.Critical.Plan, LetterID: p.LetterID, Risk: risk, Paths: paths,
+		Tainted: tainted, SourceUntrusted: untrusted, CoordinatorActor: true,
+	}
+	dec := EvaluateAutonomyGate(cfg, in)
+	if !dec.Allowed {
+		action := "escalated"
+		if dec.AuditSampled {
+			action = "audit_sample"
+		}
+		e.recordChiefGateAudit(ctx, q, card.ID, detail.Task, taskKey, detail.Critical.Part, detail.Critical.Plan, 0, "A3", action, "", "", "", cfg.AutonomyMode, risk, dec, nil)
+		return e.leaveGateCardPending(ctx, q, card, dec.Reason)
+	}
+	body := FirstNonEmptyTrimmed(p.Reason, dec.Reason)
+	if _, err := e.applyDeskCmd(ctx, q, Command{
+		Action: "decide_critical", Task: detail.Task, Part: detail.Critical.Part, Plan: detail.Critical.Plan,
+		ID: p.LetterID, Verdict: "approve", ConfirmL3: true, PageSHA256: detail.Critical.PageSHA256,
+		Body: body, Sender: AutonomyActorCoordinator,
+	}); err != nil {
+		return e.leaveGateCardPending(ctx, q, card, "Не удалось утвердить критическое изменение A3: "+err.Error())
+	}
+	updated := e.markGateCardAutoExecuted(ctx, q, card, dec.Reason)
+	e.recordChiefGateAudit(ctx, q, card.ID, detail.Task, taskKey, detail.Critical.Part, detail.Critical.Plan, 0, "A3", "auto_accept", "", "", "", cfg.AutonomyMode, risk, dec, nil)
 	return updated
 }
 

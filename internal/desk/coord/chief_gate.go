@@ -16,6 +16,7 @@ func PendingDecisions(ctx context.Context, rawState json.RawMessage, ctrlLevel s
 	out, err := coordinator.PendingDecisionsFromState(rawState, coordinator.PendingDelegation{
 		A1: rank >= ControlLevelRank(ControlLevelA1),
 		A2: rank >= ControlLevelRank(ControlLevelA2),
+		A3: rank >= ControlLevelRank(ControlLevelA3),
 	})
 	if err != nil {
 		return nil
@@ -83,6 +84,14 @@ func (e GateActions) Execute(payload json.RawMessage) ([]coordinator.Dispatch, s
 			return nil, "", err
 		}
 		return nil, fmt.Sprintf("запрос A2 #%d утверждён оператором", req.RequestID), nil
+	case coordinator.GateActionApproveCritical:
+		if req.LetterID <= 0 {
+			return nil, "", deskkit.Problem("Для gate_decision=approve_critical укажите letter_id")
+		}
+		if _, err := e.Executor.ApplyGateCommand(GateCommand{Action: "decide_critical", ID: req.LetterID, Answer: "approve", Reason: strings.TrimSpace(req.Reason)}); err != nil {
+			return nil, "", err
+		}
+		return nil, fmt.Sprintf("критическое изменение A3 #%d утверждено оператором", req.LetterID), nil
 	case coordinator.GateActionMergeResult:
 		return e.Executor.MergeGateResult(coordinator.UnblockConflictPayload{
 			Action: "merge_result", TaskKey: req.TaskKey, PartKey: req.PartKey, RequestID: req.RequestID, SHA: req.SHA,

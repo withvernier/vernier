@@ -313,14 +313,14 @@ Evaluator SHALL сравнивать один тест из HEAD на BASE и HE
 - Test: `internal/eval/regression_junit_test.go#TestParseJUnitRegressionJava`
 - Test: `internal/eval/regression_junit_test.go#TestParseJUnitRegressionSuiteErrors`
 
-### Requirement: Уровень контроля A0–A4, инвариант A3 и делегирование gate_decision (ADR-0029)
+### Requirement: Уровень контроля A0–A4, кумулятивное делегирование A3 и gate_decision (ADR-0029)
 
-Desk и Chief Coordinator SHALL разделять шкалу уровней контроля A0–A4 (`a0`, `a1`, `a2`, `a4`; `A3` всегда остаётся строго операторским и отклоняется в `gate_decision`) и шкалу глубины контекста `L0`–`L2` (`--tier`). Делегированные решения `gate_decision` SHALL проходить серверную проверку матрицы рисков и периметра, сохранять видимый след и поддерживать операторские `override`, вето и Undo.
+Desk и Chief Coordinator SHALL разделять кумулятивную шкалу уровней контроля A0–A4 (`a0`, `a1`, `a2`, `a3`, `a4`; на `a0`–`a2` гейт `A3` остаётся операторским, на `a3` и `a4` оператор явно делегирует `A3`, а детерминированные проверки `A0` и операторская граница `403` для смены уровня всегда обязательны) и шкалу глубины контекста `L0`–`L2` (`--tier`). Делегированные решения `gate_decision` SHALL проходить серверную проверку матрицы рисков и периметра, сохранять видимый след и поддерживать операторские `override`, вето и Undo.
 
-#### Scenario: Инвариант A3 и валидация gate_decision по матрице Control Level
+#### Scenario: Кумулятивная матрица Control Level (a0–a4) и валидация gate_decision
 
-- **WHEN** клиент настраивает `control_level`, передаёт `A3` в `gate_decision` либо делегирует решения A1/A2 при активном уровне `a1` или `a2`
-- **THEN** уровень `a3` и карточка `gate_decision` с `gate=A3` отклоняются, решения A1/A2 проверяют матрицу рисков и границу периметра, а операторский `override` пересматривает делегированное решение
+- **WHEN** клиент настраивает `control_level` (`a0 | a1 | a2 | a3 | a4`), передаёт `gate_decision` при активном уровне `a1`, `a2`, `a3` или `a4`, либо агент пытается сменить уровень
+- **THEN** на `a0`–`a2` критические/периметр-ограничения `A3` блокируют делегирование, на `a3`/`a4` блокеры `A3` снимаются при сохранении обязательных машинных проверок `A0`, а операторский `override` пересматривает делегированное решение
 - Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestControlLevelNormalizersAndGateMatrix`
 - Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA1AutoExecuteAndOperatorOverride`
 - Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA2DelegationAndPerimeterBlock`
@@ -389,18 +389,18 @@ Components `desk`, `agent`, `coordinator`, and `model` SHALL classify approval a
 - Test: `internal/agentcli/context_materials_test.go#TestTaskContextTierFlag`
 - Test: `internal/agentcli/context_materials_test.go#TestContextTierL0IsStrictIndexAndMuchSmallerThanL1`
 
-### Requirement: Unified Control Level (a0, a1, a2, a4) and Non-Delegable A3 Invariant
+### Requirement: Unified Cumulative Control Level (a0, a1, a2, a3, a4) and Mandatory A0 Baseline
 
-Component `desk` SHALL enforce the operator-only `control_level` enum `{a0, a1, a2, a4}` (rejecting `a3` with `400 Bad Request` and rejecting all agent or connector mutations with `403 Forbidden`), and MUST keep gate `A3` (critical blockers, `risk == high`, protected security perimeter paths, active IFC taint, quarantined untrusted intake, and destructive actions) permanently Operator-only across every `control_level`.
+Component `desk` SHALL enforce the operator-only cumulative `control_level` enum `{a0, a1, a2, a3, a4}` (rejecting unknown values with `400 Bad Request` and rejecting all agent or connector mutations with `403 Forbidden`). At `a0`–`a2`, gate `A3` (critical blockers, `risk == high`, protected security perimeter paths, `diff_loc > 350`, active IFC taint, and quarantined untrusted intake) MUST stay Operator-only; at `a3` and `a4`, `A3` blockers are explicitly lifted while deterministic `A0` machine checks (`Evaluator`, `test-guard`, `reflexion`, `erosion`) remain strictly mandatory.
 
-#### Scenario: Agent attempt to change control_level or select a3 is rejected
-- **WHEN** an actor with an agent token calls `PUT /api/coordinator/autonomy` with `control_level = "a2"`, or an operator calls `PUT /api/coordinator/autonomy` with `control_level = "a3"`
-- **THEN** the agent request fails with `403 Forbidden` and the invalid `a3` request fails with `400 Bad Request` without modifying `coordinator_settings`
+#### Scenario: Agent attempt to change control_level or invalid level is rejected
+- **WHEN** an actor with an agent token calls `PUT /api/coordinator/autonomy` with `control_level = "a2"`, or an operator calls `PUT /api/coordinator/autonomy` with an unknown value (outside `a0..a4`)
+- **THEN** the agent request fails with `403 Forbidden` and the unknown level fails with `400 Bad Request` without modifying `coordinator_settings`, while operator selection of `a3` or `a4` persists cleanly
 - Test: `internal/desk/autonomy_test.go#TestAutonomyMigrationConstraintsAndRBAC`
 
-#### Scenario: A3 conditions fail closed to Operator even when control_level is a4
-- **WHEN** `control_level` is `a4` and a candidate decision involves `risk == high`, a protected security perimeter path, active IFC taint, a `critical` blocker, or quarantined `untrusted` intake
-- **THEN** `EvaluateControlGate` returns `allowed = false` with explicit `A3` blockers and holds the decision for Operator review
+#### Scenario: A3 conditions block at a0-a2 and lift at a3/a4 while A0 checks stay mandatory
+- **WHEN** a candidate decision involves `risk == high`, a protected security perimeter path, `diff_loc > 350`, active IFC taint, a `critical` blocker, or quarantined `untrusted` intake
+- **THEN** `EvaluateControlGate` returns `allowed = false` with explicit `A3` blockers when `control_level` is `a0`, `a1`, or `a2`, and allows execution when `control_level` is `a3` or `a4` provided deterministic `A0` checks pass
 - Test: `internal/desk/autonomy_test.go#TestAutonomyGateFilterAndSampling`
 - Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestControlLevelNormalizersAndGateMatrix`
 
@@ -415,7 +415,7 @@ Component `desk` SHALL persist every schema-valid `gate_decision` Action Card (`
 - Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA2DelegationAndPerimeterBlock`
 
 #### Scenario: Blocked gate_decision stays pending with explicit blockers despite low LLM risk_level
-- **WHEN** Chief Coordinator emits a `gate_decision` card claiming `risk_level = "low"`, while authoritative server state reports `diff_loc > 350`, a protected perimeter path, active taint, failed `A0` checks, or deterministic `audit_sample_pct` selection
+- **WHEN** Chief Coordinator emits a `gate_decision` card claiming `risk_level = "low"`, while authoritative server state reports failed `A0` checks, deterministic `audit_sample_pct` selection, or (when `control_level < a3`) `diff_loc > 350`, a protected perimeter path, or active taint
 - **THEN** Desk persists the card in status `pending` with explicit server-computed `blockers`, does not execute the action, and writes an `escalated` or `audit_sample` record to `autonomy_audit_log`
 - Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA2DelegationAndPerimeterBlock`
 - Test: `internal/desk/autonomy_test.go#TestAutonomyGateFilterAndSampling`

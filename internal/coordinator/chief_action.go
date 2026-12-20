@@ -141,7 +141,7 @@ func isGateDecisionExecutable(proposedAction json.RawMessage) bool {
 	switch strings.ToLower(strings.TrimSpace(p.Action)) {
 	case GateActionAnswerQ:
 		return p.LetterID > 0 && strings.TrimSpace(p.Answer) != ""
-	case GateActionAcceptProp:
+	case GateActionAcceptProp, GateActionApproveCritical:
 		return p.LetterID > 0
 	case GateActionApprovePlan, GateActionApproveSubmit:
 		return p.RequestID > 0

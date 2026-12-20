@@ -1,4 +1,4 @@
-import { Check, Globe, Lock, Monitor, Palette, ShieldCheck } from "lucide-react";
+import { Check, Globe, Monitor, Palette, ShieldCheck } from "lucide-react";
 import * as React from "react";
 import {
   DARK_THEME_PRESETS,
@@ -28,7 +28,7 @@ export interface OnboardingPreferencesSectionProps {
 
 const ONBOARDING_CONTROL_OPTIONS: readonly {
   level: OnboardingControlLevel;
-  code: "A0" | "A1" | "A2" | "A4";
+  code: "A0" | "A1" | "A2" | "A3" | "A4";
   titleKey: MessageKey;
   descKey: MessageKey;
   dotClass: string;
@@ -53,6 +53,13 @@ const ONBOARDING_CONTROL_OPTIONS: readonly {
     titleKey: "onboarding.controlLevelA2Title",
     descKey: "onboarding.controlLevelA2Desc",
     dotClass: "bg-l2-bar",
+  },
+  {
+    level: "a3",
+    code: "A3",
+    titleKey: "onboarding.controlLevelA3Title",
+    descKey: "onboarding.controlLevelA3Desc",
+    dotClass: "bg-l3-bar",
   },
   {
     level: "a4",
@@ -273,13 +280,13 @@ function ControlLevelBlock({
       </div>
 
       <div
-        data-onboarding-a3-locked="true"
+        data-onboarding-a0-mandatory="true"
         className="flex items-start gap-2 rounded-xl border border-border/60 bg-surface-subtle/25 px-3.5 py-2.5 text-[11.5px] text-muted-foreground"
       >
-        <Lock className="mt-0.5 size-3.5 shrink-0 text-warning-fg" />
+        <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-success-fg" />
         <div className="space-y-0.5 leading-snug">
-          <div className="font-medium text-foreground">{t("onboarding.controlLevelA3Title")}</div>
-          <div>{t("onboarding.controlLevelA3Desc")}</div>
+          <div className="font-medium text-foreground">{t("onboarding.controlLevelA0MandatoryTitle")}</div>
+          <div>{t("onboarding.controlLevelA0MandatoryDesc")}</div>
         </div>
       </div>
     </section>

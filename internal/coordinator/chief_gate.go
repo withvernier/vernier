@@ -18,11 +18,12 @@ const (
 	maxPacketPendingDecs    = 24
 	maxPendingTitleBytes    = 160
 	maxPendingReasonBytes   = 240
-	GateActionAnswerQ       = "answer_question"
-	GateActionAcceptProp    = "accept_proposal"
-	GateActionApprovePlan   = "approve_plan"
-	GateActionApproveSubmit = "approve_submit"
-	GateActionMergeResult   = "merge_result"
+	GateActionAnswerQ         = "answer_question"
+	GateActionAcceptProp      = "accept_proposal"
+	GateActionApprovePlan     = "approve_plan"
+	GateActionApproveSubmit   = "approve_submit"
+	GateActionApproveCritical = "approve_critical"
+	GateActionMergeResult     = "merge_result"
 )
 
 // ChiefPendingDecision is a bounded, IFC-safe summary of an open A1/A2/A3/A4 decision
@@ -71,6 +72,7 @@ var validGateDecisionActions = []string{
 	GateActionAcceptProp,
 	GateActionApprovePlan,
 	GateActionApproveSubmit,
+	GateActionApproveCritical,
 	GateActionMergeResult,
 }
 
@@ -90,15 +92,18 @@ func validateGateDecisionPayload(raw json.RawMessage) error {
 	case "L4":
 		gate = "A4"
 	}
-	if gate == "A3" {
-		return errors.New("гейт A3 запрещён в gate_decision; используйте escalation_a3")
-	}
-	if gate != "A1" && gate != "A2" && gate != "A4" {
-		return fmt.Errorf("недопустимый gate %q для gate_decision (разрешены A1, A2, A4)", p.Gate)
+	if gate != "A1" && gate != "A2" && gate != "A3" && gate != "A4" {
+		return fmt.Errorf("недопустимый gate %q для gate_decision (разрешены A1, A2, A3, A4)", p.Gate)
 	}
 	act := strings.ToLower(strings.TrimSpace(p.Action))
 	if !slices.Contains(validGateDecisionActions, act) {
 		return fmt.Errorf("недопустимый action %q для gate_decision", p.Action)
+	}
+	if gate == "A3" && act != GateActionApproveCritical {
+		return errors.New("для gate=A3 в gate_decision допускается только action=approve_critical")
+	}
+	if act == GateActionApproveCritical && gate != "A3" {
+		return errors.New("для action=approve_critical требуется gate=A3")
 	}
 	switch act {
 	case GateActionAnswerQ:
@@ -112,6 +117,10 @@ func validateGateDecisionPayload(raw json.RawMessage) error {
 	case GateActionApprovePlan, GateActionApproveSubmit:
 		if p.RequestID <= 0 {
 			return errors.New("для gate_decision=approve_plan/approve_submit требуется request_id")
+		}
+	case GateActionApproveCritical:
+		if p.LetterID <= 0 {
+			return errors.New("для gate_decision=approve_critical требуется letter_id")
 		}
 	case GateActionMergeResult:
 		if strings.TrimSpace(p.SHA) == "" && p.RequestID <= 0 && strings.TrimSpace(p.TaskKey) == "" {
@@ -128,7 +137,7 @@ func gateDecisionPayloadSchema() *jsonschema.Schema {
 		Properties: map[string]*jsonschema.Schema{
 			"gate": {
 				Type: "string",
-				Enum: []any{"A1", "A2", "A4"},
+				Enum: []any{"A1", "A2", "A3", "A4"},
 			},
 			"action": {
 				Type: "string",
@@ -137,6 +146,7 @@ func gateDecisionPayloadSchema() *jsonschema.Schema {
 					GateActionAcceptProp,
 					GateActionApprovePlan,
 					GateActionApproveSubmit,
+					GateActionApproveCritical,
 					GateActionMergeResult,
 				},
 			},
@@ -152,7 +162,7 @@ func gateDecisionPayloadSchema() *jsonschema.Schema {
 	}
 }
 
-func boundPendingDecisions(items []ChiefPendingDecision) []ChiefPendingDecision {
+func boundPendingDecisions(items []ChiefPendingDecision, allowA3 bool) []ChiefPendingDecision {
 	if len(items) == 0 {
 		return nil
 	}
@@ -166,7 +176,9 @@ func boundPendingDecisions(items []ChiefPendingDecision) []ChiefPendingDecision 
 		if strings.EqualFold(strings.TrimSpace(it.Integrity), IntakeIntegrityUntrusted) {
 			// IFC ADR-0021: never expose untrusted free-text prose in the main Chief session packet.
 			it.RecommendReason = ""
-			it.Delegable = false
+			if !allowA3 {
+				it.Delegable = false
+			}
 		} else {
 			it.RecommendReason = truncateUTF8Bytes(strings.TrimSpace(it.RecommendReason), maxPendingReasonBytes)
 		}

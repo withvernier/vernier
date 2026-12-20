@@ -46,6 +46,20 @@ func TestChiefPendingSelectionAndOrder(t *testing.T) {
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Fatalf("pending decisions (-want +got):\n%s", diff)
 	}
+
+	gotA3, err := PendingDecisionsFromState(raw, PendingDelegation{A1: true, A2: true, A3: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	SortPendingDecisions(gotA3)
+	for _, d := range gotA3 {
+		if !d.Delegable {
+			t.Fatalf("expected all A1/A2/A3 pending decisions delegable under A3, got %+v", d)
+		}
+		if d.Integrity == IntakeIntegrityUntrusted && d.RecommendReason != "" {
+			t.Fatalf("untrusted decision leaked RecommendReason under A3: %+v", d)
+		}
+	}
 }
 
 func TestChiefPendingRejectsMalformedSnapshot(t *testing.T) {

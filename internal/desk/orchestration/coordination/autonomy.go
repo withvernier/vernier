@@ -150,13 +150,13 @@ func (e *Autonomy) updateSettings(ctx context.Context, req CoordinatorAutonomyUp
 	if req.ControlLevel != nil {
 		next, valid := NormalizeControlLevel(*req.ControlLevel)
 		if !valid {
-			return CoordinatorAutonomyStatusResponse{}, deskkit.Problem("Недопустимый control_level (разрешены: a0, a1, a2, a4; a3 всегда требует оператора)")
+			return CoordinatorAutonomyStatusResponse{}, deskkit.Problem("Недопустимый control_level (разрешены: a0, a1, a2, a3, a4)")
 		}
 		ctrlLevel = next
 	} else if req.AutonomyMode != nil {
 		next, valid := NormalizeControlLevel(*req.AutonomyMode)
 		if !valid {
-			return CoordinatorAutonomyStatusResponse{}, deskkit.Problem("Недопустимый autonomy_mode (strict/a0, a1, semi_auto/a2, green_autopilot/a4)")
+			return CoordinatorAutonomyStatusResponse{}, deskkit.Problem("Недопустимый autonomy_mode (strict/a0, a1, semi_auto/a2, a3, green_autopilot/a4)")
 		}
 		ctrlLevel = next
 	}
@@ -383,6 +383,7 @@ const (
 	ControlLevelA0           = coord.ControlLevelA0
 	ControlLevelA1           = coord.ControlLevelA1
 	ControlLevelA2           = coord.ControlLevelA2
+	ControlLevelA3           = coord.ControlLevelA3
 	ControlLevelA4           = coord.ControlLevelA4
 	AutonomyActorCoordinator = "coordinator:chief"
 )

@@ -33,11 +33,25 @@ func TestGateDecisionCardValidationAndSchema(t *testing.T) {
 		t.Fatalf("ParseChiefTurnOutput rejected valid gate_decision: %v", err)
 	}
 
-	// A3 is strictly forbidden inside gate_decision; must use escalation_a3.
+	// A3 gate_decision allows approve_critical with letter_id, and rejects non-critical actions or missing letter_id.
+	validA3 := valid
+	validA3.ProposedAction = json.RawMessage(`{"gate":"A3","action":"approve_critical","letter_id":9,"reason":"Approved under A3"}`)
+	if _, err := ValidateActionCard(validA3, "digest-1"); err != nil {
+		t.Fatalf("expected valid A3 approve_critical gate_decision, got err: %v", err)
+	}
+	turnA3JSON := `{"turn_summary":"ok","action_cards":[{"kind":"gate_decision","priority":1,"risk_level":"high","dedupe_key":"gate:a3:9","title":"A3 critical","rationale":["VRN-561: approve critical"],"foil":"Wait for operator","proposed_action":{"gate":"A3","action":"approve_critical","letter_id":9}}]}`
+	if _, err := ParseChiefTurnOutput(turnA3JSON); err != nil {
+		t.Fatalf("ParseChiefTurnOutput rejected valid A3 gate_decision: %v", err)
+	}
 	badA3 := valid
 	badA3.ProposedAction = json.RawMessage(`{"gate":"A3","action":"approve_submit","request_id":9}`)
 	if _, err := ValidateActionCard(badA3, "digest-1"); err == nil {
-		t.Fatal("expected A3 gate_decision to be rejected")
+		t.Fatal("expected A3 gate_decision with non-critical action to be rejected")
+	}
+	badA3MissingID := valid
+	badA3MissingID.ProposedAction = json.RawMessage(`{"gate":"A3","action":"approve_critical"}`)
+	if _, err := ValidateActionCard(badA3MissingID, "digest-1"); err == nil {
+		t.Fatal("expected A3 approve_critical without letter_id to be rejected")
 	}
 
 	// Missing answer for answer_question must fail.
@@ -108,6 +122,18 @@ func TestChiefTurnPacketPendingDecisionsIFCAndBudget(t *testing.T) {
 	first := pkt.PendingDecisions[0]
 	if first.Delegable || first.RecommendReason != "" {
 		t.Fatalf("untrusted pending decision leaked prose or delegable=true: %+v", first)
+	}
+
+	// At control_level=a3, untrusted prose still stays redacted while delegable=true is preserved.
+	pktA3, _, err := BuildChiefTurnPacket(ChiefPacketInput{
+		Safety:           ChiefSafetyState{Mode: ModeSuggest, ControlLevel: "a3"},
+		PendingDecisions: items[:2],
+	})
+	if err != nil {
+		t.Fatalf("BuildChiefTurnPacket(a3) failed: %v", err)
+	}
+	if !pktA3.PendingDecisions[0].Delegable || pktA3.PendingDecisions[0].RecommendReason != "" {
+		t.Fatalf("a3 untrusted pending decision unexpected state: %+v", pktA3.PendingDecisions[0])
 	}
 
 	// Ephemeral intake packets must omit pending_decisions.

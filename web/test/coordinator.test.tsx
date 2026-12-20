@@ -506,10 +506,10 @@ describe("Autonomy Dial UI, probabilistic audit badge, and L4 veto/undo (VRN-403
       status: makeStatus(), autonomy, onSaveRunners: () => {}, onDryRun: async () => null, onUpdateAutonomy: () => {},
     })));
     for (const token of [
-      'data-autonomy-dial="full"', 'data-control-level="a0"', 'data-control-level="a1"', 'data-control-level="a2"', 'data-control-level="a4"',
-      'data-control-level-a3-locked="true"', "A0", "A1", "A2", "A4", 'data-autonomy-field="audit_sample_pct"', 'data-autonomy-field="merge_veto_seconds"',
+      'data-autonomy-dial="full"', 'data-control-level="a0"', 'data-control-level="a1"', 'data-control-level="a2"', 'data-control-level="a3"', 'data-control-level="a4"',
+      'data-control-level-a0-mandatory="true"', "A0", "A1", "A2", "A3", "A4", 'data-autonomy-field="audit_sample_pct"', 'data-autonomy-field="merge_veto_seconds"',
     ]) expect(runnersHtml).toContain(token);
-    expect(runnersHtml).not.toContain('data-control-level="a3"');
+    expect(runnersHtml).toContain('data-control-level="a3"');
     expect(validateAutonomyDraft("15", "20")).toEqual({ valid: true, auditSamplePct: 15, mergeVetoSeconds: 20, errors: {} });
     expect(validateAutonomyDraft("51", "61").valid).toBe(false);
     const paramReq = buildAutonomyParamsRequest(autonomy, "15", "20");

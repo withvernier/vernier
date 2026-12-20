@@ -134,10 +134,14 @@ function CoordinatorMenuItems({
         </Status>
         <span className="font-mono text-[10.5px] text-muted-foreground">{status && formatWaveMenuSummary(status)}</span>
       </div>
-      {enabled && autonomyMode !== "strict" && (
+      {enabled && (state.controlLevel === "a3" || autonomyMode !== "strict") && (
         <div className="mx-1.5 mb-1 flex items-center justify-between gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle/60 px-2 py-1 text-[10.5px] text-foreground-secondary">
           <span className="inline-flex items-center gap-1"><ShieldCheck className="size-3 text-success-fg" />{t("coordinator.autonomyLabel")}</span>
-          <Badge variant={AUTONOMY_MODES[autonomyMode].variant} className="h-4 px-1.5 py-0 text-[10px]">{AUTONOMY_MODES[autonomyMode].label}</Badge>
+          {state.controlLevel === "a3" ? (
+            <Badge variant={CONTROL_LEVELS.a3.variant} className="h-4 px-1.5 py-0 text-[10px]">{CONTROL_LEVELS.a3.label}</Badge>
+          ) : (
+            <Badge variant={AUTONOMY_MODES[autonomyMode].variant} className="h-4 px-1.5 py-0 text-[10px]">{AUTONOMY_MODES[autonomyMode].label}</Badge>
+          )}
         </div>
       )}
       {hasFetchError && (
@@ -275,7 +279,12 @@ export function CoordinatorHeaderPillView(props: CoordinatorHeaderPillViewProps)
           <Cpu className="size-3.5 shrink-0" />
           <span className="hidden md:inline whitespace-nowrap">{tr("coordinator.title")}</span>
           <span className="hidden lg:inline whitespace-nowrap text-muted-foreground">· {p.pillLabel}</span>
-          {enabled && p.autonomyMode !== "strict" && (
+          {enabled && p.controlLevel === "a3" && (
+            <Badge variant={CONTROL_LEVELS.a3.variant} mono data-coordinator-autonomy-badge="a3" className="hidden lg:inline-flex h-4 px-1.5 py-0 text-[10px] leading-none">
+              {CONTROL_LEVELS.a3.shortLabel}
+            </Badge>
+          )}
+          {enabled && p.controlLevel !== "a3" && p.autonomyMode !== "strict" && (
             <Badge variant={AUTONOMY_MODES[p.autonomyMode].variant} data-coordinator-autonomy-badge={p.autonomyMode} className="hidden lg:inline-flex h-4 px-1.5 py-0 text-[10px] leading-none">
               {AUTONOMY_MODES[p.autonomyMode].shortLabel}
             </Badge>

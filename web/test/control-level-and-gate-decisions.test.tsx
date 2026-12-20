@@ -155,8 +155,9 @@ function makeGateCard(overrides: Partial<CoordinatorActionCardView> = {}): Coord
 describe("Control Level Switcher (A0/A1/A2/A4) and A3 operator-only invariant", () => {
   it("renders A0/A1/A2/A4 options, omits A3 from selector, shows A3 human-only note, and mutates control_level", async () => {
     setLocale("en", { persist: false, notifyBridge: false });
-    expect(normalizeControlLevel("a3")).toBe("a0");
-    expect(normalizeControlLevel("A3")).toBe("a0");
+    expect(normalizeControlLevel("a3")).toBe("a3");
+    expect(normalizeControlLevel("A3")).toBe("a3");
+    expect(normalizeControlLevel("invalid")).toBe("a0");
     expect(normalizeControlLevel("a1")).toBe("a1");
     expect(normalizeControlLevel("semi_auto")).toBe("a2");
     expect(normalizeControlLevel("green_autopilot")).toBe("a4");
@@ -208,11 +209,11 @@ describe("Control Level Switcher (A0/A1/A2/A4) and A3 operator-only invariant", 
     expect(html).toContain('data-control-level-menu-option="a0"');
     expect(html).toContain('data-control-level-menu-option="a1"');
     expect(html).toContain('data-control-level-menu-option="a2"');
+    expect(html).toContain('data-control-level-menu-option="a3"');
     expect(html).toContain('data-control-level-menu-option="a4"');
-    expect(html).not.toContain('data-control-level-menu-option="a3"');
-    expect(html).not.toContain('data-control-level="a3"');
-    expect(html).toContain('data-control-level-a3-locked="true"');
-    expect(html).toContain("never delegated");
+    expect(html).toContain('data-control-level-a0-mandatory="true"');
+    expect(html).toContain("A0 machine checks");
+    expect(html).not.toContain("never delegated");
     expect(html).toContain('data-control-level-auto-badge="3"');
     expect(html).toContain("3 auto");
     expect(html).not.toMatch(CYRILLIC_RE);
@@ -247,16 +248,19 @@ describe("Control Level Switcher (A0/A1/A2/A4) and A3 operator-only invariant", 
     });
     const a1Btn = findElementProps(selectorTree, (p) => p["data-control-level"] === "a1");
     const a2Btn = findElementProps(selectorTree, (p) => p["data-control-level"] === "a2");
+    const a3Btn = findElementProps(selectorTree, (p) => p["data-control-level"] === "a3");
     const a4Btn = findElementProps(selectorTree, (p) => p["data-control-level"] === "a4");
-    expect(findElementProps(selectorTree, (p) => p["data-control-level"] === "a3")).toBeNull();
+    expect(a3Btn).not.toBeNull();
     (a1Btn!.onClick as () => void)();
     (a2Btn!.onClick as () => void)();
+    (a3Btn!.onClick as () => void)();
     (a4Btn!.onClick as () => void)();
     await Promise.resolve();
 
     expect(calls).toEqual([
       { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"control_level":"a1"}' },
       { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"control_level":"a2"}' },
+      { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"control_level":"a3"}' },
       { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"control_level":"a4"}' },
     ]);
   });
@@ -436,6 +440,21 @@ describe("Visible gate_decision cards and Override / Veto / Undo actions", () =>
 describe("Autonomy Calibration Hint Banner", () => {
   it("renders upgrade suggestion inside Coordinator chat, triggers control_level PUT on click, and rejects A3 suggestions", async () => {
     setLocale("en", { persist: false, notifyBridge: false });
+    const a3Suggestion = resolveCalibrationSuggestion(
+      makeAutonomy({
+        control_level: "a2",
+        calibration: {
+          delegated_count: 10,
+          override_count: 0,
+          override_rate: 0,
+          a1_followed_count: 5,
+          a1_total_count: 5,
+          suggested_level: "a3",
+        },
+      }),
+    );
+    expect(a3Suggestion?.suggestedLevel).toBe("a3");
+    expect(a3Suggestion?.isUpgrade).toBe(true);
     expect(
       resolveCalibrationSuggestion(
         makeAutonomy({
@@ -446,7 +465,7 @@ describe("Autonomy Calibration Hint Banner", () => {
             override_rate: 0,
             a1_followed_count: 5,
             a1_total_count: 5,
-            suggested_level: "a3",
+            suggested_level: "a5",
           },
         }),
       ),

@@ -23,7 +23,7 @@ export interface CalibrationSuggestion {
   reason: string;
 }
 
-const VALID_SUGGESTED_LEVELS = new Set<string>(["a0", "a1", "a2", "a4"]);
+const VALID_SUGGESTED_LEVELS = new Set<string>(["a0", "a1", "a2", "a3", "a4"]);
 
 export function resolveCalibrationSuggestion(
   autonomy?: CoordinatorAutonomyStatus | null,

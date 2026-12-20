@@ -11,7 +11,7 @@ import type {
 } from "./autonomy-api";
 import type { CoordinatorActionCardView } from "./types";
 
-export type DelegableGateCode = "A1" | "A2" | "A4";
+export type DelegableGateCode = "A1" | "A2" | "A3" | "A4";
 
 export interface GateDecisionPayloadView {
   gate: DelegableGateCode;
@@ -29,6 +29,7 @@ export interface GateDecisionPayloadView {
 const GATE_PILL_CLASS: Record<DelegableGateCode, string> = {
   A1: "border-l1-border bg-l1-bg text-l1-fg",
   A2: "border-l2-border bg-l2-bg text-l2-fg",
+  A3: "border-l3-border bg-l3-bg text-l3-fg",
   A4: "border-l4-border bg-l4-bg text-l4-fg",
 };
 
@@ -44,6 +45,7 @@ function normalizeDelegableGate(raw: unknown): DelegableGateCode | null {
   const s = typeof raw === "string" ? raw.trim().toUpperCase() : "";
   if (s === "A1" || s === "L1") return "A1";
   if (s === "A2" || s === "L2") return "A2";
+  if (s === "A3" || s === "L3") return "A3";
   if (s === "A4" || s === "L4") return "A4";
   return null;
 }

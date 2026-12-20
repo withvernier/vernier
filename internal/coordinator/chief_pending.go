@@ -11,7 +11,7 @@ import (
 // PendingDelegation describes the control level supplied by Desk for the
 // Chief packet. Delegable is a hint and never authorizes execution.
 type PendingDelegation struct {
-	A1, A2 bool
+	A1, A2, A3 bool
 }
 
 type statePendingSnapshot struct {
@@ -82,6 +82,7 @@ func PendingDecisionsFromState(rawState json.RawMessage, allowed PendingDelegati
 		case l.Critical != nil && l.Critical.Verdict == "":
 			d.Gate, d.Kind = "A3", "critical"
 			d.TaskKey, d.PartKey = taskKeyByID[l.Task], l.Critical.Part
+			d.Delegable = allowed.A3
 		case len(l.Options) > 0 && l.Answer == "":
 			d.Gate, d.Kind = "A1", "ask"
 			d.TaskKey, d.Options = taskKeyByID[l.Task], l.Options
@@ -89,12 +90,13 @@ func PendingDecisionsFromState(rawState json.RawMessage, allowed PendingDelegati
 			if !untrusted {
 				d.RecommendReason = l.RecommendReason
 			}
+			d.Delegable = allowed.A1 && (allowed.A3 || !untrusted)
 		case l.Status == "pending" && l.Critical == nil && len(l.Options) == 0:
 			d.Gate, d.Kind = "A1", "proposal"
+			d.Delegable = allowed.A1 && (allowed.A3 || !untrusted)
 		default:
 			continue
 		}
-		d.Delegable = d.Gate == "A1" && allowed.A1 && !untrusted
 		out = append(out, d)
 	}
 	for _, t := range snap.Tasks {
@@ -117,7 +119,7 @@ func PendingDecisionsFromState(rawState json.RawMessage, allowed PendingDelegati
 			out = append(out, ChiefPendingDecision{
 				Gate: "A2", Kind: kind, TaskKey: taskKey, PartKey: r.Key, RequestID: r.ID,
 				Title: t.Title, RiskTier: tier, SHA: sha, Integrity: "trusted",
-				Delegable: allowed.A2 && tier != RiskHigh,
+				Delegable: allowed.A2 && (allowed.A3 || tier != RiskHigh),
 			})
 		}
 	}
