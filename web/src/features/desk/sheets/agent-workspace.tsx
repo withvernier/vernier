@@ -1,19 +1,14 @@
-import {
-  CodeXml,
-  ExternalLink,
-  GitBranch,
-  RefreshCw,
-  RotateCw,
-  Square,
-} from "lucide-react";
+import { Check, ChevronDown, CodeXml, Copy, ExternalLink, RotateCw, Square } from "lucide-react";
 import * as React from "react";
 import { postWorkspace } from "@/api/generated/desk";
 import type {
   WorkspaceAction,
+  WorkspaceEditor,
   WorkspaceResponse,
   WorkspaceRow,
 } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
+import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useLocale } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
@@ -21,11 +16,21 @@ import { workspaceLabels } from "./workspace-labels";
 import { WorkspaceMacActions } from "./workspace-mac";
 
 const preference = "vernier.workspace.editor";
+const feedbackMs = 1500;
+
 function readPreference() {
   try {
     return localStorage.getItem(preference) ?? "";
   } catch {
     return "";
+  }
+}
+
+function writePreference(id: string) {
+  try {
+    localStorage.setItem(preference, id);
+  } catch {
+    /* private storage */
   }
 }
 
@@ -72,22 +77,39 @@ export function AgentWorkspace({ task }: { task: number }) {
 }
 
 type Action = Omit<WorkspaceAction, "task">;
-function useWorkspace(task: number) {
+
+export type WorkspaceOpened = {
+  run: number;
+  kind: "editor" | "mac";
+  id: string;
+};
+
+type WorkspaceViewProps = {
+  data?: WorkspaceResponse;
+  editor?: WorkspaceEditor;
+  editors: WorkspaceEditor[];
+  busy: boolean;
+  error: string;
+  opened?: WorkspaceOpened;
+  perform: (action: Action) => Promise<void>;
+  select: (id: string) => void;
+};
+
+function selectVisibleEditors(data: WorkspaceResponse | undefined) {
+  const allEditors = data?.editors ?? [];
+  return data?.macTools?.length && allEditors.length > 1
+    ? allEditors.filter((e) => e.id !== "folder")
+    : allEditors;
+}
+
+function useWorkspace(task: number): WorkspaceViewProps {
   const [data, setData] = React.useState<WorkspaceResponse>();
   const [preferred, prefer] = React.useState(readPreference);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState("");
-  const [opened, setOpened] = React.useState<{
-    run: number;
-    tool: string;
-    copied: boolean;
-  }>();
+  const [opened, setOpened] = React.useState<WorkspaceOpened>();
   const sequence = React.useRef(0);
-  const allEditors = data?.editors ?? [];
-  const editors =
-    data?.macTools?.length && allEditors.length > 1
-      ? allEditors.filter((e) => e.id !== "folder")
-      : allEditors;
+  const editors = selectVisibleEditors(data);
   const editor = editors.find((e) => e.id === preferred) ?? editors[0];
   const perform = React.useCallback(
     async (action: Action, quiet = false) => {
@@ -103,25 +125,11 @@ function useWorkspace(task: number) {
         setData(result);
         if (action.action === "mac" && action.editor) {
           const tool = result.macTools?.find((t) => t.id === action.editor);
-          if (tool)
-            setOpened({
-              run: action.run ?? 0,
-              tool: tool.name,
-              copied: tool.id === "copy-path",
-            });
+          if (tool) setOpened({ run: action.run ?? 0, kind: "mac", id: tool.id });
         }
         if (action.action === "editor" && action.editor) {
-          setOpened({
-            run: action.run ?? 0,
-            tool:
-              result.editors.find((e) => e.id === action.editor)?.name ?? "",
-            copied: false,
-          });
-          try {
-            localStorage.setItem(preference, action.editor);
-          } catch {
-            /* private storage */
-          }
+          setOpened({ run: action.run ?? 0, kind: "editor", id: action.editor });
+          writePreference(action.editor);
         }
       } catch (err) {
         if (seq === sequence.current)
@@ -139,11 +147,13 @@ function useWorkspace(task: number) {
     };
   }, [perform]);
   React.useEffect(() => {
+    if (!opened) return;
+    const id = setTimeout(() => setOpened(undefined), feedbackMs);
+    return () => clearTimeout(id);
+  }, [opened]);
+  React.useEffect(() => {
     if (!data || busy || error) return;
-    const states = (data.rows ?? []).flatMap((r) => [
-      r.state.status,
-      r.comparison.status,
-    ]);
+    const states = (data.rows ?? []).flatMap((r) => [r.state.status, r.comparison.status]);
     if (!states.some((s) => s === "starting" || s === "ready")) return;
     const id = setTimeout(
       () => void perform({ action: "list" }, true),
@@ -162,82 +172,141 @@ function useWorkspace(task: number) {
     perform,
     select: (id: string) => {
       prefer(id);
+      writePreference(id);
       setOpened(undefined);
     },
   };
 }
 
 export function WorkspacePanel({ task }: { task: number }) {
+  return <WorkspacePanelView {...useWorkspace(task)} />;
+}
+
+export function WorkspacePanelView({
+  data,
+  editor,
+  editors,
+  busy,
+  error,
+  opened,
+  perform,
+  select,
+}: WorkspaceViewProps) {
   const [locale] = useLocale();
   const t = workspaceLabels[locale];
-  const { data, editor, editors, busy, error, opened, perform, select } =
-    useWorkspace(task);
+  const rows = data?.rows ?? [];
+  const header = rows.length > 1 ? `${t.title} · ${rows.length}` : t.title;
   return (
-    <section
-      className="space-y-3 p-3.5 text-xs text-foreground"
-      aria-busy={busy}
-    >
-      <div className="flex items-center justify-between">
-        <strong className="text-sm">{t.title}</strong>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          disabled={busy}
-          onClick={() => void perform({ action: "list" })}
-          aria-label={t.refresh}
-        >
-          <RefreshCw className="size-3.5" />
-        </Button>
-      </div>
+    <section className="space-y-2.5 p-3.5 text-xs text-foreground" aria-busy={busy}>
+      <div className="text-[11px] font-medium text-muted-foreground">{header}</div>
       {error && (
         <p role="alert" className="break-words text-danger-fg">
           {error}
         </p>
       )}
-      {!data && !error && <p>{t.loading}</p>}
-      {data && !data.rows?.length && <p>{t.empty}</p>}
-      {!!data?.rows?.length && (
-        <>
-          {editor && (
-            <label className="flex items-center gap-3 text-muted-foreground">
-              {t.select}
-              <select
-                className="min-w-0 flex-1 rounded-lg border border-border bg-surface px-2 py-1.5 text-foreground"
-                value={editor.id}
-                disabled={busy}
-                onChange={(e) => {
-                  select(e.target.value);
-                }}
-              >
-                {editors.map((e) => (
-                  <option key={e.id} value={e.id}>
-                    {e.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
-          {data.rows.map((row) => (
-            <WorktreeItem
-              key={row.run}
-              row={row}
-              tools={data.macTools ?? []}
-              editor={editor}
-              opened={opened}
-              busy={busy}
-              perform={perform}
-              configured={data.preview}
-            />
-          ))}
-          {(!data.preview || data.configError) && (
-            <p className="break-words text-[11px] text-muted-foreground">
-              {data.configError ? t.invalid : t.setup}{" "}
-              <code>~/.vernier/workspace.yaml</code>
-            </p>
-          )}
-        </>
+      {!data && !error && <p className="text-muted-foreground">{t.loading}</p>}
+      {data && !rows.length && <p className="text-muted-foreground">{t.empty}</p>}
+      {rows.map((row, index) => (
+        <WorktreeItem
+          key={row.run}
+          row={row}
+          first={index === 0}
+          tools={data?.macTools ?? []}
+          editor={editor}
+          editors={editors}
+          opened={opened}
+          busy={busy}
+          perform={perform}
+          select={select}
+          configured={Boolean(data?.preview)}
+        />
+      ))}
+      {data?.configError && (
+        <p role="alert" className="break-words text-[11px] text-warning-fg">
+          {t.invalid} <code>~/.vernier/workspace.yaml</code>
+        </p>
       )}
     </section>
+  );
+}
+
+function EditorSplitButton({
+  editor,
+  editors,
+  busy,
+  isOpened,
+  onOpen,
+  onSelect,
+}: {
+  editor: WorkspaceEditor;
+  editors: WorkspaceEditor[];
+  busy: boolean;
+  isOpened: boolean;
+  onOpen: () => void;
+  onSelect: (id: string) => void;
+}) {
+  const [locale] = useLocale();
+  const t = workspaceLabels[locale];
+  const label = editor.id === "folder" ? editor.name : `${t.openIn} ${editor.name}`;
+  return (
+    <div
+      data-editor-split
+      className="inline-flex w-full items-stretch overflow-hidden rounded-lg bg-primary text-primary-foreground shadow-xs"
+    >
+      <button
+        type="button"
+        disabled={busy}
+        data-editor-launch={editor.id}
+        data-opened={isOpened ? "true" : undefined}
+        onClick={onOpen}
+        className="flex h-9 min-w-0 flex-1 cursor-pointer select-none items-center justify-center gap-2 px-3 text-[12.5px] font-medium transition-colors hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)] disabled:pointer-events-none disabled:opacity-45"
+      >
+        {isOpened ? (
+          <>
+            <Check className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{t.opened}</span>
+          </>
+        ) : (
+          <>
+            <CodeXml className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="truncate">{label}</span>
+          </>
+        )}
+      </button>
+      {editors.length > 1 && (
+        <Menu>
+          <MenuTrigger
+            render={
+              <button
+                type="button"
+                disabled={busy}
+                aria-label={t.select}
+                title={t.select}
+                data-editor-menu-trigger
+                className="flex h-9 w-8 shrink-0 cursor-pointer items-center justify-center border-l border-primary-foreground/20 transition-colors hover:bg-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)] disabled:pointer-events-none disabled:opacity-45"
+              >
+                <ChevronDown className="size-3.5" aria-hidden="true" />
+              </button>
+            }
+          />
+          <MenuContent align="end" sideOffset={6} className="min-w-[180px]">
+            {editors.map((item) => (
+              <MenuItem
+                key={item.id}
+                data-editor-option={item.id}
+                onClick={() => onSelect(item.id)}
+                className="justify-between"
+              >
+                <span className="truncate">{item.name}</span>
+                {item.id === editor.id && (
+                  <Check className="size-3.5 shrink-0 text-foreground" aria-hidden="true" />
+                )}
+              </MenuItem>
+            ))}
+          </MenuContent>
+        </Menu>
+      )}
+    </div>
   );
 }
 
@@ -267,8 +336,7 @@ function PreviewControls({
   );
   const stale = running && state.head !== head;
   const label = base ? t.compare + " " + row.target : t.preview;
-  const act = (action: Action["action"]) =>
-    void perform({ action, run: row.run, base, head });
+  const act = (action: Action["action"]) => void perform({ action, run: row.run, base, head });
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       {running ? (
@@ -288,9 +356,7 @@ function PreviewControls({
               {stale ? t.stale : t.loading}
             </span>
           )}
-          <span className="font-mono text-[11px] text-muted-foreground">
-            :{state.port}
-          </span>
+          <span className="font-mono text-[11px] text-muted-foreground">:{state.port}</span>
           <Button
             variant="ghost"
             size="icon-sm"
@@ -314,13 +380,7 @@ function PreviewControls({
         </>
       ) : (
         <>
-          <Button
-            variant="ghost"
-            size="xs"
-            className="max-w-full"
-            disabled={busy}
-            onClick={() => act("start")}
-          >
+          <Button variant="ghost" size="xs" className="max-w-full" disabled={busy} onClick={() => act("start")}>
             <span className="truncate">{label}</span>
           </Button>
           {state.status === "failed" && (
@@ -334,79 +394,118 @@ function PreviewControls({
   );
 }
 
-function WorktreeItem({
-  tools,
+function WorktreeHeader({
   row,
-  editor,
-  opened,
+  hasCopyPath,
+  isCopied,
   busy,
-  perform,
-  configured,
-}: Pick<
-  ReturnType<typeof useWorkspace>,
-  "editor" | "busy" | "opened" | "perform"
-> & {
-  tools: NonNullable<WorkspaceResponse["macTools"]>;
+  onCopyPath,
+}: {
   row: WorkspaceRow;
-  configured: boolean;
+  hasCopyPath: boolean;
+  isCopied: boolean;
+  busy: boolean;
+  onCopyPath: () => void;
 }) {
   const [locale] = useLocale();
   const t = workspaceLabels[locale];
   return (
-    <article className="space-y-2 border-t border-border-subtle pt-3">
-      <div className="flex items-center gap-1.5 font-mono text-[11px]">
-        <GitBranch className="size-3.5 shrink-0 text-muted-foreground" />
-        <b>{row.part}</b>
-        <span className="truncate" title={row.branch}>
-          {row.branch}
-        </span>
-        <span className="ml-auto text-muted-foreground">
+    <div className="flex min-w-0 items-center gap-1.5">
+      <span className="shrink-0 rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] font-semibold text-foreground">
+        {row.part}
+      </span>
+      <span className="min-w-0 truncate font-mono text-[11.5px] text-foreground" title={row.branch}>
+        {row.branch}
+      </span>
+      {row.head && (
+        <span className="ml-auto shrink-0 font-mono text-[11px] text-muted-foreground tabular-nums">
           {row.head.slice(0, 7)}
         </span>
-      </div>
+      )}
+      {hasCopyPath && !!row.head && !row.blocked && (
+        <button
+          type="button"
+          disabled={busy}
+          title={t.copyPath}
+          aria-label={t.copyPath}
+          data-copy-path={row.run}
+          data-copied={isCopied ? "true" : undefined}
+          onClick={onCopyPath}
+          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-surface-subtle hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:pointer-events-none disabled:opacity-45"
+        >
+          {isCopied ? (
+            <Check className="size-3.5 text-success-fg" aria-hidden="true" />
+          ) : (
+            <Copy className="size-3.5" aria-hidden="true" />
+          )}
+        </button>
+      )}
+    </div>
+  );
+}
+
+type WorktreeItemProps = {
+  tools: WorkspaceEditor[];
+  row: WorkspaceRow;
+  first: boolean;
+  editor?: WorkspaceEditor;
+  editors: WorkspaceEditor[];
+  opened?: WorkspaceOpened;
+  busy: boolean;
+  perform: (action: Action) => Promise<void>;
+  select: (id: string) => void;
+  configured: boolean;
+};
+
+function WorktreeItem({
+  tools,
+  row,
+  first,
+  editor,
+  editors,
+  opened,
+  busy,
+  perform,
+  select,
+  configured,
+}: WorktreeItemProps) {
+  const [locale] = useLocale();
+  const t = workspaceLabels[locale];
+  const hasCopyPath = tools.some((tool) => tool.id === "copy-path");
+  const isCopied = opened?.run === row.run && opened.kind === "mac" && opened.id === "copy-path";
+  const isEditorOpened = opened?.run === row.run && opened.kind === "editor";
+  const openedMacTool = opened?.run === row.run && opened.kind === "mac" ? opened.id : undefined;
+  return (
+    <article className={first ? "space-y-2" : "space-y-2 border-t border-border-subtle pt-3"}>
+      <WorktreeHeader
+        row={row}
+        hasCopyPath={hasCopyPath}
+        isCopied={isCopied}
+        busy={busy}
+        onCopyPath={() => void perform({ action: "mac", run: row.run, head: row.head, editor: "copy-path" })}
+      />
       {row.blocked || !row.head ? (
         <p className="text-warning-fg">{row.blocked ? t.blocked : t.missing}</p>
       ) : editor ? (
-        <Button
-          variant="outline"
-          size="sm"
-          className="w-full"
-          disabled={busy}
-          onClick={() =>
-            void perform({
-              action: "editor",
-              run: row.run,
-              head: row.head,
-              editor: editor.id,
-            })
-          }
-        >
-          <CodeXml className="size-3.5" />
-          {editor.id === "folder" ? editor.name : t.open}
-          <ExternalLink className="size-3" />
-        </Button>
+        <EditorSplitButton
+          editor={editor}
+          editors={editors}
+          busy={busy}
+          isOpened={isEditorOpened}
+          onOpen={() => void perform({ action: "editor", run: row.run, head: row.head, editor: editor.id })}
+          onSelect={select}
+        />
       ) : (
-        <p>{t.missing}</p>
+        <p className="text-muted-foreground">{t.missing}</p>
       )}
       {!!row.head && !row.blocked && (
         <WorkspaceMacActions
           run={row.run}
           tools={tools}
           busy={busy}
-          onChoose={(id) =>
-            void perform({
-              action: "mac",
-              run: row.run,
-              head: row.head,
-              editor: id,
-            })
-          }
+          openedToolId={openedMacTool}
+          onChoose={(id) => void perform({ action: "mac", run: row.run, head: row.head, editor: id })}
         />
-      )}
-      {opened?.run === row.run && (
-        <p role="status" className="text-success-fg">
-          {opened.copied ? t.copied : t.opened + " · " + opened.tool}
-        </p>
       )}
       {[false, true].map((base) => (
         <PreviewControls
