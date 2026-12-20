@@ -2,13 +2,29 @@
 package mail
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/project"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
+)
+
+const (
+	StateModeFull    = "full"
+	StateModeSummary = "summary"
+
+	defaultStateCacheMaxEntries = 16
+	stateCacheLoadTimeout       = 30 * time.Second
 )
 
 // StateSnapshot is the typed response returned by GET /api/state.
@@ -42,9 +58,25 @@ type StateOptions struct {
 // DefaultStateOptions returns the full backward-compatible snapshot options.
 func DefaultStateOptions() StateOptions {
 	return StateOptions{
-		Mode:           "full",
+		Mode:           StateModeFull,
 		ClosedLimit:    -1,
 		IncludeSources: true,
+	}
+}
+
+func normalizeStateOptions(opts StateOptions) StateOptions {
+	mode := strings.ToLower(strings.TrimSpace(opts.Mode))
+	if mode != StateModeSummary {
+		mode = StateModeFull
+	}
+	closedLimit := opts.ClosedLimit
+	if closedLimit < 0 {
+		closedLimit = -1
+	}
+	return StateOptions{
+		Mode:           mode,
+		ClosedLimit:    closedLimit,
+		IncludeSources: opts.IncludeSources,
 	}
 }
 
@@ -56,6 +88,18 @@ type StateSource interface {
 	RiskPolicy() reviewpolicy.RiskPolicy
 }
 
+// SummaryStateSource is an optional extension of StateSource backed by a
+// specialized SQL query that trims bulky fields and excess closed tasks in PostgreSQL.
+type SummaryStateSource interface {
+	ReadSummaryRawState(ctx context.Context, opts StateOptions) (json.RawMessage, error)
+}
+
+// RevisionedStateSource is an optional extension of StateSource that reports
+// the current desk revision cheaply before reading the full state payload.
+type RevisionedStateSource interface {
+	Revision(ctx context.Context) (int64, error)
+}
+
 // StateEnricher filters state for non-operator principals and annotates priorities and merge warnings.
 type StateEnricher interface {
 	FilterAgent(raw json.RawMessage) (json.RawMessage, error)
@@ -63,10 +107,144 @@ type StateEnricher interface {
 	AnnotateMergeWarnings(raw json.RawMessage, repos map[string]gitcheck.Repository) (json.RawMessage, error)
 }
 
+type stateCacheKey struct {
+	rev            int64
+	isOperator     bool
+	mode           string
+	closedLimit    int
+	includeSources bool
+}
+
+func (k stateCacheKey) flightKey() string {
+	role := "agent"
+	if k.isOperator {
+		role = "operator"
+	}
+	src := "nosrc"
+	if k.includeSources {
+		src = "src"
+	}
+	return fmt.Sprintf("%d:%s:%s:%d:%s", k.rev, role, k.mode, k.closedLimit, src)
+}
+
+type cachedStatePayload struct {
+	raw            json.RawMessage
+	fromSummarySQL bool
+	unblocks       map[string]DecisionUnblocks
+	lastUsed       uint64
+}
+
+// StateCache is a bounded rev-keyed singleflight cache for DB-derived state payloads.
+// Git metadata and integrations remain live so local branch switches never serve stale merges.
+type StateCache struct {
+	mu         sync.Mutex
+	maxEntries int
+	maxRev     int64
+	clock      uint64
+	entries    map[stateCacheKey]*cachedStatePayload
+	group      singleflight.Group
+}
+
+// NewStateCache constructs a bounded state cache with default capacity.
+func NewStateCache() *StateCache {
+	return NewStateCacheWithLimit(defaultStateCacheMaxEntries)
+}
+
+// NewStateCacheWithLimit constructs a bounded state cache holding at most maxEntries keys.
+func NewStateCacheWithLimit(maxEntries int) *StateCache {
+	if maxEntries <= 0 {
+		maxEntries = defaultStateCacheMaxEntries
+	}
+	return &StateCache{
+		maxEntries: maxEntries,
+		entries:    make(map[stateCacheKey]*cachedStatePayload, maxEntries),
+	}
+}
+
+func (c *StateCache) get(key stateCacheKey) (cachedStatePayload, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	entry, ok := c.entries[key]
+	if !ok {
+		return cachedStatePayload{}, false
+	}
+	c.clock++
+	entry.lastUsed = c.clock
+	return cloneCachedStatePayload(*entry), true
+}
+
+func (c *StateCache) put(key stateCacheKey, val cachedStatePayload) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if key.rev > c.maxRev {
+		c.maxRev = key.rev
+		for k := range c.entries {
+			if k.rev < c.maxRev {
+				delete(c.entries, k)
+			}
+		}
+	} else if key.rev < c.maxRev {
+		return
+	}
+	c.clock++
+	stored := cloneCachedStatePayload(val)
+	stored.lastUsed = c.clock
+	c.entries[key] = &stored
+	for len(c.entries) > c.maxEntries {
+		var oldestKey stateCacheKey
+		var oldestClock uint64
+		first := true
+		for k, v := range c.entries {
+			if first || v.lastUsed < oldestClock {
+				oldestKey = k
+				oldestClock = v.lastUsed
+				first = false
+			}
+		}
+		delete(c.entries, oldestKey)
+	}
+}
+
+func cloneCachedStatePayload(in cachedStatePayload) cachedStatePayload {
+	return cachedStatePayload{
+		raw:            json.RawMessage(bytes.Clone(in.raw)),
+		fromSummarySQL: in.fromSummarySQL,
+		unblocks:       cloneUnblocksMap(in.unblocks),
+		lastUsed:       in.lastUsed,
+	}
+}
+
+func cloneUnblocksMap(in map[string]DecisionUnblocks) map[string]DecisionUnblocks {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]DecisionUnblocks, len(in))
+	for k, v := range in {
+		cloned := DecisionUnblocks{
+			Count:           v.Count,
+			DependsOnOption: v.DependsOnOption,
+			Tasks:           slices.Clone(v.Tasks),
+		}
+		if len(v.ByOption) > 0 {
+			cloned.ByOption = make([]OptionUnblocks, len(v.ByOption))
+			for i, opt := range v.ByOption {
+				cloned.ByOption[i] = OptionUnblocks{
+					Option: opt.Option,
+					Count:  opt.Count,
+					Tasks:  slices.Clone(opt.Tasks),
+				}
+			}
+		}
+		out[k] = cloned
+	}
+	return out
+}
+
 // State reads current project metadata on every request, including after a branch switch.
 type State struct {
 	Source   StateSource
 	Enricher StateEnricher
+	Cache    *StateCache
 }
 
 func (s State) Snapshot(ctx context.Context) (StateSnapshot, error) {
@@ -74,16 +252,14 @@ func (s State) Snapshot(ctx context.Context) (StateSnapshot, error) {
 }
 
 func (s State) SnapshotWithOptions(ctx context.Context, opts StateOptions) (StateSnapshot, error) {
-	raw, err := s.Source.ReadRawState(ctx)
+	normOpts := normalizeStateOptions(opts)
+	isOperator := deskkit.PrincipalFromContext(ctx).IsOperator()
+
+	loaded, err := s.loadDBState(ctx, normOpts, isOperator)
 	if err != nil {
 		return StateSnapshot{}, err
 	}
-	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		raw, err = s.Enricher.FilterAgent(raw)
-		if err != nil {
-			return StateSnapshot{}, err
-		}
-	}
+	raw := loaded.raw
 	raw, err = s.Enricher.AnnotatePriorities(raw)
 	if err != nil {
 		return StateSnapshot{}, err
@@ -94,12 +270,100 @@ func (s State) SnapshotWithOptions(ctx context.Context, opts StateOptions) (Stat
 		return StateSnapshot{}, err
 	}
 	snapshot.Merges = s.Source.Integrations(ctx, raw)
-	snapshot.Unblocks = ComputeUnblocks(raw)
+	snapshot.Unblocks = loaded.unblocks
 	snapshot.Risks = reviewpolicy.ComputeRisksWithPolicy(raw, s.Source.RiskPolicy())
-	projected, err := projectStateData(raw, opts)
-	if err != nil {
-		return StateSnapshot{}, err
+	if loaded.fromSummarySQL {
+		snapshot.Data = raw
+	} else {
+		projected, err := projectStateData(raw, normOpts)
+		if err != nil {
+			return StateSnapshot{}, err
+		}
+		snapshot.Data = projected
 	}
-	snapshot.Data = projected
 	return snapshot, nil
+}
+
+func (s State) loadDBState(ctx context.Context, opts StateOptions, isOperator bool) (cachedStatePayload, error) {
+	if s.Cache == nil {
+		return s.readAndFilterState(ctx, opts, isOperator)
+	}
+	revSource, ok := s.Source.(RevisionedStateSource)
+	if !ok {
+		return s.readAndFilterState(ctx, opts, isOperator)
+	}
+	rev, err := revSource.Revision(ctx)
+	if err != nil {
+		return cachedStatePayload{}, err
+	}
+	if rev <= 0 {
+		return s.readAndFilterState(ctx, opts, isOperator)
+	}
+	key := stateCacheKey{
+		rev:            rev,
+		isOperator:     isOperator,
+		mode:           opts.Mode,
+		closedLimit:    opts.ClosedLimit,
+		includeSources: opts.IncludeSources,
+	}
+	if hit, found := s.Cache.get(key); found {
+		return hit, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return cachedStatePayload{}, err
+	}
+	ch := s.Cache.group.DoChan(key.flightKey(), func() (any, error) {
+		if hit, found := s.Cache.get(key); found {
+			return hit, nil
+		}
+		loadCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), stateCacheLoadTimeout)
+		defer cancel()
+		loaded, loadErr := s.readAndFilterState(loadCtx, opts, isOperator)
+		if loadErr != nil {
+			return nil, loadErr
+		}
+		s.Cache.put(key, loaded)
+		return loaded, nil
+	})
+	select {
+	case <-ctx.Done():
+		return cachedStatePayload{}, ctx.Err()
+	case res := <-ch:
+		if res.Err != nil {
+			return cachedStatePayload{}, res.Err
+		}
+		return cloneCachedStatePayload(res.Val.(cachedStatePayload)), nil
+	}
+}
+
+func (s State) readAndFilterState(ctx context.Context, opts StateOptions, isOperator bool) (cachedStatePayload, error) {
+	var (
+		raw            json.RawMessage
+		fromSummarySQL bool
+		err            error
+	)
+	if opts.Mode == StateModeSummary {
+		if summarySource, ok := s.Source.(SummaryStateSource); ok {
+			raw, err = summarySource.ReadSummaryRawState(ctx, opts)
+			fromSummarySQL = true
+		} else {
+			raw, err = s.Source.ReadRawState(ctx)
+		}
+	} else {
+		raw, err = s.Source.ReadRawState(ctx)
+	}
+	if err != nil {
+		return cachedStatePayload{}, err
+	}
+	if !isOperator {
+		raw, err = s.Enricher.FilterAgent(raw)
+		if err != nil {
+			return cachedStatePayload{}, err
+		}
+	}
+	return cachedStatePayload{
+		raw:            raw,
+		fromSummarySQL: fromSummarySQL,
+		unblocks:       ComputeUnblocks(raw),
+	}, nil
 }

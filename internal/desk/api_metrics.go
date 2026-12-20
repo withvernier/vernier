@@ -39,6 +39,14 @@ func readState(a *App) func(context.Context) (json.RawMessage, error) {
 	}
 }
 
+func readSummaryState(a *App) func(context.Context, int, bool) (json.RawMessage, error) {
+	return func(ctx context.Context, closedLimit int, includeSources bool) (json.RawMessage, error) {
+		var raw json.RawMessage
+		err := a.db.QueryRow(ctx, stateSummaryQuery, closedLimit, includeSources).Scan(&raw)
+		return raw, err
+	}
+}
+
 func reportL4Codes() observability.L4Codes {
 	return observability.L4Codes{
 		MissingCmd:  l4CodeMissingCmd,

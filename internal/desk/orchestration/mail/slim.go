@@ -7,7 +7,7 @@ import (
 )
 
 func projectStateData(raw json.RawMessage, opts StateOptions) (json.RawMessage, error) {
-	summary := strings.EqualFold(strings.TrimSpace(opts.Mode), "summary")
+	summary := strings.EqualFold(strings.TrimSpace(opts.Mode), StateModeSummary)
 	if len(raw) == 0 || (!summary && opts.ClosedLimit < 0 && opts.IncludeSources) {
 		return raw, nil
 	}

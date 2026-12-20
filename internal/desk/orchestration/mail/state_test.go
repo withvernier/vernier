@@ -4,7 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/reviewpolicy"
@@ -67,5 +71,231 @@ func TestSnapshotFiltersBeforeEnrichment(t *testing.T) {
 		if _, err := state.Snapshot(deskkit.WithPrincipal(t.Context(), test.p)); !errors.Is(err, stopped) {
 			t.Fatalf("snapshot: %v", err)
 		}
+	}
+}
+
+type cachedTestSource struct {
+	rev          atomic.Int64
+	rawCalls     atomic.Int32
+	summaryCalls atomic.Int32
+
+	mu             sync.Mutex
+	checkoutBranch string
+	merges         []gitcheck.Integration
+	started        chan struct{}
+	release        chan struct{}
+}
+
+func (s *cachedTestSource) Revision(context.Context) (int64, error) {
+	return s.rev.Load(), nil
+}
+
+func (s *cachedTestSource) ReadRawState(context.Context) (json.RawMessage, error) {
+	s.rawCalls.Add(1)
+	return json.RawMessage(fmt.Sprintf(`{"rev":%d,"tasks":[],"letters":[],"sources":[]}`, s.rev.Load())), nil
+}
+
+func (s *cachedTestSource) ReadSummaryRawState(_ context.Context, opts StateOptions) (json.RawMessage, error) {
+	s.summaryCalls.Add(1)
+	if s.started != nil {
+		select {
+		case s.started <- struct{}{}:
+		default:
+		}
+	}
+	if s.release != nil {
+		<-s.release
+	}
+	return json.RawMessage(fmt.Sprintf(
+		`{"rev":%d,"closed_limit":%d,"include_sources":%t,"tasks":[],"letters":[],"sources":[]}`,
+		s.rev.Load(), opts.ClosedLimit, opts.IncludeSources,
+	)), nil
+}
+
+func (s *cachedTestSource) Metadata(context.Context) StateSnapshot {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return StateSnapshot{CheckoutBranch: s.checkoutBranch}
+}
+
+func (s *cachedTestSource) Integrations(context.Context, json.RawMessage) []gitcheck.Integration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make([]gitcheck.Integration, len(s.merges))
+	copy(out, s.merges)
+	return out
+}
+
+func (s *cachedTestSource) RiskPolicy() reviewpolicy.RiskPolicy { return reviewpolicy.RiskPolicy{} }
+
+type passThroughEnricher struct {
+	filterCalls atomic.Int32
+}
+
+func (e *passThroughEnricher) FilterAgent(raw json.RawMessage) (json.RawMessage, error) {
+	e.filterCalls.Add(1)
+	return raw, nil
+}
+func (*passThroughEnricher) AnnotatePriorities(raw json.RawMessage) (json.RawMessage, error) {
+	return raw, nil
+}
+func (*passThroughEnricher) AnnotateMergeWarnings(raw json.RawMessage, _ map[string]gitcheck.Repository) (json.RawMessage, error) {
+	return raw, nil
+}
+
+func TestStateCacheSingleflightAndRevInvalidation(t *testing.T) {
+	src := &cachedTestSource{
+		checkoutBranch: "main",
+		merges:         []gitcheck.Integration{{Repo: "vernier", Target: "main"}},
+		started:        make(chan struct{}, 1),
+		release:        make(chan struct{}),
+	}
+	src.rev.Store(10)
+	enricher := &passThroughEnricher{}
+	state := State{Source: src, Enricher: enricher, Cache: NewStateCache()}
+	opCtx := deskkit.WithPrincipal(t.Context(), deskkit.Principal{Role: deskkit.RoleOperator})
+	opts := StateOptions{Mode: StateModeSummary, ClosedLimit: 0, IncludeSources: false}
+
+	const workers = 6
+	results := make([]StateSnapshot, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := range workers {
+		go func(idx int) {
+			defer wg.Done()
+			results[idx], errs[idx] = state.SnapshotWithOptions(opCtx, opts)
+		}(i)
+	}
+	<-src.started
+	time.Sleep(15 * time.Millisecond)
+	close(src.release)
+	wg.Wait()
+
+	for i := range workers {
+		if errs[i] != nil {
+			t.Fatalf("worker %d failed: %v", i, errs[i])
+		}
+		if string(results[i].Data) != string(results[0].Data) {
+			t.Fatalf("worker %d data mismatch: got %s want %s", i, results[i].Data, results[0].Data)
+		}
+	}
+	if got := src.summaryCalls.Load(); got != 1 {
+		t.Fatalf("expected 1 coalesced DB summary read, got %d", got)
+	}
+	if got := src.rawCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 full DB reads in summary mode, got %d", got)
+	}
+
+	// Mutating a returned snapshot must not corrupt cached bytes or unblocks map.
+	results[0].Data[0] = 'X'
+	results[0].Unblocks["corrupted"] = DecisionUnblocks{Count: 99}
+
+	// Local Git branch/merge changes without bumping rev must never be stale.
+	src.mu.Lock()
+	src.checkoutBranch = "feat/local"
+	src.merges = []gitcheck.Integration{{Repo: "vernier", Target: "feat/local"}}
+	src.mu.Unlock()
+
+	cachedSnap, err := state.SnapshotWithOptions(opCtx, opts)
+	if err != nil {
+		t.Fatalf("cached snapshot: %v", err)
+	}
+	if got := src.summaryCalls.Load(); got != 1 {
+		t.Fatalf("expected cache hit without DB read, got %d calls", got)
+	}
+	if cachedSnap.Data[0] != '{' {
+		t.Fatalf("cache was mutated by caller: %s", cachedSnap.Data)
+	}
+	if _, leaked := cachedSnap.Unblocks["corrupted"]; leaked {
+		t.Fatalf("cache unblocks map was mutated by caller")
+	}
+	if cachedSnap.CheckoutBranch != "feat/local" || len(cachedSnap.Merges) != 1 || cachedSnap.Merges[0].Target != "feat/local" {
+		t.Fatalf("git metadata/merges served stale: branch=%q merges=%+v", cachedSnap.CheckoutBranch, cachedSnap.Merges)
+	}
+
+	// Agent principal uses separate cache key and invokes FilterAgent once.
+	agentCtx := deskkit.WithPrincipal(t.Context(), deskkit.Principal{Role: deskkit.RoleAgent})
+	if _, err := state.SnapshotWithOptions(agentCtx, opts); err != nil {
+		t.Fatalf("agent snapshot: %v", err)
+	}
+	if _, err := state.SnapshotWithOptions(agentCtx, opts); err != nil {
+		t.Fatalf("agent cached snapshot: %v", err)
+	}
+	if got := src.summaryCalls.Load(); got != 2 || enricher.filterCalls.Load() != 1 {
+		t.Fatalf("expected 1 agent DB read + 1 filter call, got summary=%d filter=%d", src.summaryCalls.Load(), enricher.filterCalls.Load())
+	}
+
+	// Advancing rev must invalidate cached entries and reload from DB.
+	src.rev.Store(11)
+	nextSnap, err := state.SnapshotWithOptions(opCtx, opts)
+	if err != nil {
+		t.Fatalf("rev=11 snapshot: %v", err)
+	}
+	if got := src.summaryCalls.Load(); got != 3 {
+		t.Fatalf("expected cache miss on rev bump, got %d calls", got)
+	}
+	if string(nextSnap.Data) == string(cachedSnap.Data) {
+		t.Fatalf("expected fresh rev=11 payload, got stale %s", nextSnap.Data)
+	}
+}
+
+func TestStateCacheBoundedEvictionAndCancelIsolation(t *testing.T) {
+	src := &cachedTestSource{
+		started: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	src.rev.Store(20)
+	cache := NewStateCacheWithLimit(2)
+	state := State{Source: src, Enricher: &passThroughEnricher{}, Cache: cache}
+	opCtx := deskkit.WithPrincipal(t.Context(), deskkit.Principal{Role: deskkit.RoleOperator})
+
+	// Cancelation of one caller joining singleflight must not poison sibling caller.
+	cancelCtx, cancel := context.WithCancel(opCtx)
+	errA := make(chan error, 1)
+	errB := make(chan error, 1)
+	opts0 := StateOptions{Mode: StateModeSummary, ClosedLimit: 0, IncludeSources: false}
+	go func() {
+		_, err := state.SnapshotWithOptions(cancelCtx, opts0)
+		errA <- err
+	}()
+	<-src.started
+	go func() {
+		_, err := state.SnapshotWithOptions(opCtx, opts0)
+		errB <- err
+	}()
+	time.Sleep(15 * time.Millisecond)
+	cancel()
+	if err := <-errA; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled caller expected context.Canceled, got %v", err)
+	}
+	close(src.release)
+	if err := <-errB; err != nil {
+		t.Fatalf("sibling caller poisoned by canceled leader: %v", err)
+	}
+
+	// Bounded LRU capacity=2 must evict oldest key at same rev.
+	src.started = nil
+	src.release = nil
+	opts1 := StateOptions{Mode: StateModeSummary, ClosedLimit: 1, IncludeSources: false}
+	opts2 := StateOptions{Mode: StateModeSummary, ClosedLimit: 2, IncludeSources: false}
+	if _, err := state.SnapshotWithOptions(opCtx, opts1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := state.SnapshotWithOptions(opCtx, opts2); err != nil {
+		t.Fatal(err)
+	}
+	cache.mu.Lock()
+	size := len(cache.entries)
+	cache.mu.Unlock()
+	if size != 2 {
+		t.Fatalf("expected cache bounded to 2 entries, got %d", size)
+	}
+	beforeCalls := src.summaryCalls.Load()
+	if _, err := state.SnapshotWithOptions(opCtx, opts0); err != nil {
+		t.Fatal(err)
+	}
+	if src.summaryCalls.Load() != beforeCalls+1 {
+		t.Fatalf("expected evicted key opts0 to reload from DB")
 	}
 }
