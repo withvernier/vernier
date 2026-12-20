@@ -301,11 +301,14 @@ func collectAutonomyBlockers(ctrlLevel string, in AutonomyGateInput, stageOK boo
 	case in.Stage == "A1" || isA1Kind:
 		add(in.Stage != "A1", "Уточнения и предложения допускаются только через гейт A1")
 		add(ControlLevelRank(ctrlLevel) < ControlLevelRank(ControlLevelA1), "Делегирование A1 доступно с уровня контроля A1")
-		add(!in.CoordinatorActor, "Делегирование A1 разрешено только Агенту-Координатору (fail-closed)")
+		add(in.ItemKind != "proposal" && !in.CoordinatorActor, "Делегирование A1 разрешено только Агенту-Координатору (fail-closed)")
 		add(!allowA3 && in.Risk != RiskLow, "Делегирование A1 допускается только при risk=low")
 		if in.ItemKind == "ask" {
 			add(strings.TrimSpace(in.Answer) == "", "Для A1-ответа требуется непустой выбранный вариант")
 			add(in.AnswerValid != nil && !*in.AnswerValid, "Выбранный вариант ответа не совпадает с вариантами вопроса")
+		}
+		if in.ItemKind == "proposal" {
+			add(in.PreflightFailed || (!allowA3 && in.PreflightWarnings > 0), "Предупреждения или ошибки Plan Preflight")
 		}
 	case in.Stage == "A3" || in.ItemKind == "critical":
 		add(!allowA3, "Делегирование A3 доступно с уровня контроля A3")

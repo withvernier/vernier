@@ -58,7 +58,7 @@ func (w Work) BuildSubmitAutonomyInput(taskID string, c Command, sub dbgen.Auton
 	}
 	hasA1, _ := q.AutonomyHasOpenA1Blocker(w.Context, taskID)
 	tainted, _ := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: c.Run})
-	evalOK, treeOK := w.checkSubmitEvaluatorGate(sub, sha)
+	evalOK, treeOK := w.checkSubmitEvaluatorGate(c.Run, sub, sha)
 	reqID := sub.ID
 	tgRow, tgErr := q.AutonomyGetTestGuardOutcome(w.Context, &reqID)
 	tgOK := tgErr == nil && tgRow.Passed && tgRow.WaivedByLetter == nil
@@ -70,25 +70,54 @@ func (w Work) BuildSubmitAutonomyInput(taskID string, c Command, sub dbgen.Auton
 	}, sha
 }
 
-func (w Work) checkSubmitEvaluatorGate(sub dbgen.AutonomyGetSubmitContextRow, sha string) (bool, bool) {
-	rows, err := dbgen.New(w.Tx).AutonomyListScenarioEvidence(w.Context, sub.ID)
-	if err != nil || len(rows) == 0 {
+func (w Work) checkSubmitEvaluatorGate(runID int64, sub dbgen.AutonomyGetSubmitContextRow, sha string) (bool, bool) {
+	var commitTree string
+	if sha != "" {
+		repo, ok := w.Services.Repos[sub.Repo]
+		if !ok {
+			return false, false
+		}
+		var treeErr error
+		if commitTree, treeErr = repo.CommitTreeSHA(w.Context, sha); treeErr != nil || commitTree == "" {
+			return false, false
+		}
+	}
+	q := dbgen.New(w.Tx)
+	rows, err := q.AutonomyListScenarioEvidence(w.Context, sub.ID)
+	if err != nil {
 		return false, false
 	}
-	var commitTree string
-	if repo, ok := w.Services.Repos[sub.Repo]; ok && sha != "" {
-		if commitTree, err = repo.CommitTreeSHA(w.Context, sha); err != nil || commitTree == "" {
+	if len(rows) > 0 {
+		passed := make(map[string]bool, len(rows))
+		for _, ev := range rows {
+			if ev.Status != openspec.EvidencePassed || (sha != "" && ev.CodeSha != sha) || (commitTree != "" && ev.TreeSha != commitTree) {
+				return false, false
+			}
+			passed[ev.Scenario] = true
+		}
+		return !slices.ContainsFunc(sub.RequiredChecks, func(req string) bool { return !passed[req] }), true
+	}
+	if len(sub.RequiredChecks) > 0 || runID <= 0 {
+		return false, false
+	}
+	outcomes, oErr := q.AutonomyListRunCheckOutcomes(w.Context, runID)
+	if oErr != nil {
+		return false, false
+	}
+	evalCount := 0
+	for _, o := range outcomes {
+		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(o.CheckKey)), "eval-") {
+			continue
+		}
+		evalCount++
+		if !o.Passed || (sha != "" && o.CodeSha != sha) || o.TreeSha == "" || (commitTree != "" && o.TreeSha != commitTree) {
 			return false, false
 		}
 	}
-	passed := make(map[string]bool, len(rows))
-	for _, ev := range rows {
-		if ev.Status != openspec.EvidencePassed || (sha != "" && ev.CodeSha != sha) || (commitTree != "" && ev.TreeSha != commitTree) {
-			return false, false
-		}
-		passed[ev.Scenario] = true
+	if evalCount > 0 {
+		return true, true
 	}
-	return !slices.ContainsFunc(sub.RequiredChecks, func(req string) bool { return !passed[req] }), true
+	return false, false
 }
 
 func (w Work) checkSubmitArchGates(runID int64, repoKey, sha string) (refOK, eroOK bool) {

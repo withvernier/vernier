@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/orchestration/coordination"
 	"vernier/internal/desk/reviewpolicy"
 )
@@ -420,4 +422,129 @@ func assertQuestionAnswer(t *testing.T, rawState []byte, letterID int64, wantAns
 		}
 	}
 	t.Fatalf("question #%d not found", letterID)
+}
+
+func assertLetterStatus(t *testing.T, f *mergeFixture, letterID int64, want string) {
+	t.Helper()
+	var status string
+	if err := f.app.db.QueryRow(t.Context(), "SELECT status FROM ctx_next.letter WHERE id = $1", letterID).Scan(&status); err != nil || status != want {
+		t.Fatalf("letter #%d status=(%q, err=%v), want %q", letterID, status, err, want)
+	}
+}
+
+func postFeatureAsRole(t *testing.T, f *mergeFixture, asAgent bool, cmd Command) *httptest.ResponseRecorder {
+	t.Helper()
+	rdr, err := harness.MarshalJSONBody(cmd)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return harness.SendJSON(f.handler, testHost, http.MethodPost, "/api/action", rdr, true, func(req *http.Request) {
+		if asAgent {
+			req.Header.Set("X-VRN-Actor", "agent")
+		} else {
+			req.Header.Set("Authorization", "Bearer "+f.app.OperatorToken())
+		}
+	})
+}
+
+func TestProposalAutoAcceptA1AndA2Gates(t *testing.T) {
+	f := newMergeFixture(t)
+	ctx := t.Context()
+	q := dbgen.New(f.app.db)
+	if err := q.CoordinatorEnsureSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
+	lowRows := func(path string) []Criteria {
+		return []Criteria{{Text: "Update doc", Paths: []string{path}}}
+	}
+
+	// (a) chief_enabled=false, control_level=a1: trusted low-risk proposal auto-accepts, plan stays plan_review.
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		ControlLevel: strPtr(coordination.ControlLevelA1), AuditSamplePct: intPtr(0),
+	})
+	resA1 := postActionRes(t, f, Command{
+		Action: "receive", Title: "A1 trusted proposal", Body: "Safe docs update", Rows: lowRows("docs/a1.md"),
+	})
+	if resA1.Task == "" || resA1.Request <= 0 {
+		t.Fatalf("expected A1 proposal auto-accepted with draft plan, got %+v", resA1)
+	}
+	assertLetterStatus(t, f, resA1.Letter, "accepted")
+	assertDecisionActor(t, f, resA1.Request, "")
+
+	// (b) chief_enabled=false, control_level=a2: trusted proposal + draft plan auto-approved immediately.
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		ControlLevel: strPtr(coordination.ControlLevelA2), AuditSamplePct: intPtr(0),
+	})
+	resA2 := postActionRes(t, f, Command{
+		Action: "receive", Title: "A2 trusted proposal", Body: "Safe docs update", Rows: lowRows("docs/a2.md"),
+	})
+	if resA2.Task == "" || resA2.Request <= 0 {
+		t.Fatalf("expected A2 proposal auto-accepted with plan, got %+v", resA2)
+	}
+	assertLetterStatus(t, f, resA2.Letter, "accepted")
+	assertDecisionActor(t, f, resA2.Request, coordination.AutonomyActorSystem)
+
+	// Protected perimeter at a2 stays pending.
+	resPerim := postActionRes(t, f, Command{
+		Action: "receive", Title: "A2 perimeter proposal", Body: "Touch security",
+		Rows: []Criteria{{Text: "Security edit", Paths: []string{"internal/security/taint.go"}}},
+	})
+	if resPerim.Task != "" || resPerim.Request != 0 {
+		t.Fatalf("perimeter proposal must not auto-accept at a2: %+v", resPerim)
+	}
+	assertLetterStatus(t, f, resPerim.Letter, "pending")
+
+	// Untrusted agent proposal (spoofed system sender -> integrity=untrusted) stays pending at a2.
+	recUntrusted := postFeatureAsRole(t, f, true, Command{
+		Action: "receive", Rev: f.Rev, Sender: "Система", Title: "Spoofed proposal", Body: "Should stay pending",
+	})
+	resUntrusted := acceptedAction(t, recUntrusted)
+	f.read(t)
+	if resUntrusted.Task != "" {
+		t.Fatalf("untrusted proposal must not auto-accept at a2: %+v", resUntrusted)
+	}
+	assertLetterStatus(t, f, resUntrusted.Letter, "pending")
+
+	// Active tainted run blocks proposal auto-accept at a2 (fail-closed).
+	repo := f.app.repos[f.app.project]
+	f.git("checkout", "-B", "feat/taint-a2", "main")
+	baseSHA := f.git("rev-parse", "HEAD")
+	runRes := postActionRes(t, f, Command{Action: "start", Task: resA2.Task, Part: "R1", Root: repo.Path, Branch: "feat/taint-a2", SHA: baseSHA, Holder: "agent"})
+	postActionRes(t, f, Command{Action: "taint_run", Task: resA2.Task, Run: runRes.Run, Body: "external untrusted input"})
+	resTainted := postActionRes(t, f, Command{
+		Action: "receive", Title: "Proposal while tainted", Body: "Must escalate", Rows: lowRows("docs/tainted.md"),
+	})
+	if resTainted.Task != "" {
+		t.Fatalf("proposal must not auto-accept while active taint exists: %+v", resTainted)
+	}
+	assertLetterStatus(t, f, resTainted.Letter, "pending")
+	postActionRes(t, f, Command{Action: "endorse_run", Task: resA2.Task, Run: runRes.Run, Endorsed: true, EndorsedBy: "reviewer"})
+	postActionRes(t, f, Command{Action: "stop", Task: resA2.Task, Run: runRes.Run, Holder: "agent"})
+
+	// (c) control_level=a4 with chief_enabled=false auto-accepts proposal + plan.
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		ControlLevel: strPtr(coordination.ControlLevelA4), AuditSamplePct: intPtr(0),
+	})
+	resA4 := postActionRes(t, f, Command{
+		Action: "receive", Title: "A4 trusted proposal", Body: "Autopilot docs update", Rows: lowRows("docs/a4.md"),
+	})
+	if resA4.Task == "" || resA4.Request <= 0 {
+		t.Fatalf("expected A4 proposal auto-accepted with plan, got %+v", resA4)
+	}
+	assertDecisionActor(t, f, resA4.Request, coordination.AutonomyActorSystem)
+
+	// (d) chief_enabled=true defers proposal decision to Chief (stays pending in receive).
+	if _, err := q.CoordinatorChiefUpdateSettings(ctx, dbgen.CoordinatorChiefUpdateSettingsParams{
+		ChiefEnabled: true, ChiefProfile: "claude", IntakeProfile: "claude",
+		CoalesceWindowMs: 3000, MaxTurnsPerSession: 20, InterventionBudgetPct: 15,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	resChief := postActionRes(t, f, Command{
+		Action: "receive", Title: "Chief deferred proposal", Body: "Wait for Chief", Rows: lowRows("docs/chief.md"),
+	})
+	if resChief.Task != "" || resChief.Request != 0 {
+		t.Fatalf("with chief_enabled=true receive must defer proposal to Chief: %+v", resChief)
+	}
+	assertLetterStatus(t, f, resChief.Letter, "pending")
 }

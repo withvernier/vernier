@@ -3,14 +3,18 @@ package transaction
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/coord"
+	"vernier/internal/desk/core/planning"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/security"
 )
 
@@ -371,4 +375,95 @@ func (w Work) resolveIncomingLetterTask(c *Command, prov *ProvenanceInput) error
 		c.Task = ""
 	}
 	return nil
+}
+
+func (w Work) maybeAutoAcceptProposal(letterID int64, c Command, out *Result) string {
+	if w.Services == nil {
+		return ""
+	}
+	q := dbgen.New(w.Tx)
+	cfg, chiefEnabled, ok := LoadAutonomySettingsWithChief(w.Context, q)
+	if !ok || chiefEnabled || coord.ControlLevelRank(cfg.ControlLevel) < coord.ControlLevelRank(coord.ControlLevelA1) {
+		return ""
+	}
+	prop, err := q.AutonomyGetProposalContext(w.Context, letterID)
+	if err != nil || prop.Private || prop.Status != "pending" || prop.IsQuestion || prop.IsCritical {
+		return ""
+	}
+	rows := c.Rows
+	if len(rows) == 0 && strings.Contains(prop.Body, "vrn-plan") {
+		extracted, found, exErr := ExtractProposalPlanDraft(prop.Body)
+		if exErr != nil {
+			return ""
+		}
+		if found {
+			rows = extracted
+		}
+	}
+	var allPaths []string
+	for _, r := range rows {
+		allPaths = append(allPaths, r.Paths...)
+	}
+	risk := reviewpolicy.RiskLow
+	if len(allPaths) > 0 {
+		risk = reviewpolicy.AssessRiskWithPolicy(allPaths, 0, w.Services.LoadActivePolicy()).Tier
+	}
+	untrusted := prop.Imported || !strings.EqualFold(prop.Integrity, "trusted")
+	tainted := coord.HasActiveTaintFailClosed(w.Context, q)
+	var preflightWarnings int
+	if out != nil {
+		preflightWarnings = planning.CountBlockingWarnings(out.Warnings)
+	}
+	dec := coord.EvaluateAutonomyGate(cfg, coord.AutonomyGateInput{
+		Stage:             "A1",
+		ItemKind:          "proposal",
+		TaskID:            fmt.Sprintf("letter:%d", prop.ID),
+		PlanVersion:       1,
+		LetterID:          prop.ID,
+		Risk:              risk,
+		Paths:             allPaths,
+		Tainted:           tainted,
+		SourceUntrusted:   untrusted,
+		PreflightWarnings: preflightWarnings,
+	})
+	if !dec.Allowed {
+		RecordAutonomyDecisionLog(w.Context, q, "", "", "", 1, 0, "A1", "", "", "", cfg.AutonomyMode, risk, dec)
+		return ""
+	}
+	repoKey := strings.TrimSpace(c.Repo)
+	if repoKey == "" {
+		if w.Services.Project != "" {
+			if _, hasProj := w.Services.Repos[w.Services.Project]; hasProj {
+				repoKey = w.Services.Project
+			}
+		}
+	} else if !strings.EqualFold(repoKey, "none") {
+		if _, hasRepo := w.Services.Repos[repoKey]; !hasRepo {
+			return ""
+		}
+	}
+	subTx, err := w.Tx.Begin(w.Context)
+	if err != nil {
+		return ""
+	}
+	subWork := Work{Context: w.Context, Tx: subTx, Services: w.Services}
+	newTaskID, err := subWork.resolve(Command{Action: "take", ID: letterID, Repo: repoKey}, out)
+	if err != nil || newTaskID == "" {
+		_ = subTx.Rollback(w.Context)
+		if out != nil {
+			out.Request = 0
+		}
+		return ""
+	}
+	if err := subTx.Commit(w.Context); err != nil {
+		if out != nil {
+			out.Request = 0
+		}
+		return ""
+	}
+	RecordAutonomyDecisionLog(w.Context, q, newTaskID, "", "", 1, 0, "A1", "", "", "", cfg.AutonomyMode, risk, dec)
+	if out != nil && out.Request > 0 && coord.ControlLevelRank(cfg.ControlLevel) >= coord.ControlLevelRank(coord.ControlLevelA2) {
+		w.maybeAutoAcceptPlan(newTaskID, Command{Action: "plan", Task: newTaskID, Rows: rows}, out)
+	}
+	return newTaskID
 }

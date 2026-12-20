@@ -33,6 +33,7 @@ type Locked struct {
 	q                  *dbgen.Queries
 	action, task, part string
 	perTask            bool
+	standaloneProposal bool
 	tasks              []string
 }
 
@@ -43,7 +44,15 @@ func Acquire(ctx context.Context, tx pgx.Tx, c Command, preLockTasks []string, r
 	if err != nil {
 		return nil, err
 	}
-	return &Locked{q: q, action: c.Action, task: c.Task, part: c.Part, perTask: perTask, tasks: tasks}, nil
+	return &Locked{
+		q:                  q,
+		action:             c.Action,
+		task:               c.Task,
+		part:               c.Part,
+		perTask:            perTask,
+		standaloneProposal: isStandaloneProposalReceive(c, tasks),
+		tasks:              tasks,
+	}, nil
 }
 
 func acquireRows(ctx context.Context, q *dbgen.Queries, c Command, perTask bool, preLockTasks []string, repo string) ([]string, error) {
@@ -90,6 +99,10 @@ func acquireRows(ctx context.Context, q *dbgen.Queries, c Command, perTask bool,
 	return lockedTasks, nil
 }
 
+func (l *Locked) allowsNewTask() bool {
+	return l.action == "create" || l.action == "take" || l.standaloneProposal
+}
+
 func (l *Locked) bumpChangedItems(ctx context.Context, resultTask string, changedTasks []string, nextRev int64) error {
 	lockedSet := make(map[string]bool, len(l.tasks))
 	for _, taskID := range l.tasks {
@@ -104,7 +117,7 @@ func (l *Locked) bumpChangedItems(ctx context.Context, resultTask string, change
 		if !deskkit.IsUUID(taskID) || seen[taskID] {
 			return nil
 		}
-		if !lockedSet[taskID] && l.action != "create" && l.action != "take" {
+		if !lockedSet[taskID] && !l.allowsNewTask() {
 			return stale
 		}
 		seen[taskID] = true

@@ -30,6 +30,9 @@ func (w Work) Apply(c Command, out *Result, changedTasks *[]string) (string, err
 			if priv, qErr := dbgen.New(w.Tx).WorkGetLetterPrivate(w.Context, id); qErr == nil {
 				out.Private = priv
 			}
+			if task == "" && c.ID == 0 && !c.Private && !out.Private {
+				task = w.maybeAutoAcceptProposal(id, c, out)
+			}
 		}
 		return task, err
 	case "critical":
