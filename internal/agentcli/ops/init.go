@@ -234,7 +234,7 @@ func resolveGitHooksDir(ctx context.Context, root string) (string, error) {
 
 func managedGitHookBlock(event string) string {
 	return fmt.Sprintf(`%s
-if command -v ctx >/dev/null 2>&1; then
+if command -v vrn >/dev/null 2>&1; then
   vrn hook --harness git --event %s || exit $?
 elif [ -x ./bin/vrn ]; then
   ./bin/vrn hook --harness git --event %s || exit $?
