@@ -3,7 +3,6 @@ package codecheck
 import (
 	"fmt"
 	"io"
-	"strings"
 
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/openspec"
@@ -27,29 +26,7 @@ func loadCatalogOrRemediation(dir, key, okField string) (openspec.Catalog, objec
 	return openspec.Catalog{}, payload, wrapped
 }
 
-func parseSpecValidateArgs(args []string) (key string, asText bool, err error) {
-	for _, arg := range args {
-		switch arg {
-		case "-text", "--text":
-			asText = true
-		default:
-			if strings.HasPrefix(arg, "-") {
-				return "", false, fmt.Errorf("%s", deskclient.UsageText)
-			}
-			if key != "" || arg == "" {
-				return "", false, fmt.Errorf("%s", deskclient.UsageText)
-			}
-			key = arg
-		}
-	}
-	return key, asText, nil
-}
-
-func RunSpecValidateCLI(args []string, out io.Writer, pretty bool) error {
-	key, asText, err := parseSpecValidateArgs(args)
-	if err != nil {
-		return err
-	}
+func RunSpecValidate(key string, asText bool, out io.Writer, pretty bool) error {
 	report, payload, valErr := specValidateWithReport(".", key)
 	if valErr != nil {
 		if asText {
@@ -62,7 +39,7 @@ func RunSpecValidateCLI(args []string, out io.Writer, pretty bool) error {
 		return valErr
 	}
 	if asText {
-		_, err = io.WriteString(out, openspec.FormatValidationReportText(report))
+		_, err := io.WriteString(out, openspec.FormatValidationReportText(report))
 		return err
 	}
 	return deskclient.EncodeJSON(out, payload, pretty)

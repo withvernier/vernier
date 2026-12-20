@@ -113,33 +113,35 @@ type CLI struct {
 
 	// Delegated commands with dedicated modules (strictly agent-safe).
 	Metrics     MetricsCmd     `cmd:"" help:"Сдачи и возвраты проекта, подтверждённые ответы оператора и затраты по профилям."`
-	Inbox       InboxCmd       `cmd:"" passthrough:"" help:"Получить входящие события."`
-	Watch       WatchCmd       `cmd:"" passthrough:"" help:"Ожидать новые события во входящих."`
-	Ack         AckCmd         `cmd:"" passthrough:"" help:"Подтвердить курсор входящих событий."`
-	Doctor      DoctorCmd      `cmd:"" passthrough:"" help:"Read-only диагностика окружения и vrn-desk."`
-	Worktree    WorktreeCmd    `cmd:"" passthrough:"" help:"Read-only аудит Git worktree (без очистки)."`
-	Spec        SpecCmd        `cmd:"" passthrough:"" help:"Работа со спецификациями OpenSpec."`
-	ADR         ADRCmd         `cmd:"" name:"adr" passthrough:"" help:"Работа с архитектурными решениями ADR."`
-	Arch        ArchCmd        `cmd:"" passthrough:"" help:"Трассировка и проверка архитектуры."`
-	Code        CodeCmd        `cmd:"" passthrough:"" help:"Полиглотный AST-анализ кодовой базы (map, outline, refs, impact)."`
-	Context     ContextCmd     `cmd:"" passthrough:"" help:"Сформировать контекстный пакет задачи."`
-	Check       CheckCmd       `cmd:"" passthrough:"" help:"Отчитаться по входной проверке задачи."`
-	CheckWrite  CheckWriteCmd  `cmd:"" name:"check-write" passthrough:"" help:"Проверить право записи по путям части плана."`
-	TestGuard   TestGuardCmd   `cmd:"" name:"test-guard" passthrough:"" help:"Проверить защиту тестов от ослабления."`
-	Evaluate    EvaluateCmd    `cmd:"" name:"evaluate" passthrough:"" help:"Запустить read-only проверки в изолированном detached worktree по tree_sha."`
-	Artifact    ArtifactCmd    `cmd:"" passthrough:"" help:"Приложить доказательство приёмки (скриншот или лог) к запуску или запросу ревью."`
+	Inbox       InboxCmd       `cmd:"" help:"Получить входящие события."`
+	Watch       WatchCmd       `cmd:"" help:"Ожидать новые события во входящих."`
+	Ack         AckCmd         `cmd:"" help:"Подтвердить курсор входящих событий."`
+	Doctor      DoctorCmd      `cmd:"" help:"Read-only диагностика окружения и vrn-desk."`
+	Worktree    WorktreeCmd    `cmd:"" help:"Read-only аудит Git worktree (без очистки)."`
+	Spec        SpecCmd        `cmd:"" help:"Работа со спецификациями OpenSpec и локальная навигация viking://."`
+	ADR         ADRCmd         `cmd:"" name:"adr" help:"Работа с архитектурными решениями ADR."`
+	Arch        ArchCmd        `cmd:"" help:"Трассировка и проверка архитектуры."`
+	Code        CodeCmd        `cmd:"" help:"Полиглотный AST-анализ кодовой базы (map, outline, refs, http, impact)."`
+	Context     ContextCmd     `cmd:"" help:"Сформировать контекстный пакет задачи."`
+	Check       CheckCmd       `cmd:"" help:"Отчитаться по входной проверке задачи."`
+	CheckWrite  CheckWriteCmd  `cmd:"" name:"check-write" help:"Проверить право записи по путям части плана."`
+	TestGuard   TestGuardCmd   `cmd:"" name:"test-guard" help:"Проверить защиту тестов от ослабления."`
+	Evaluate    EvaluateCmd    `cmd:"" name:"evaluate" help:"Запустить read-only проверки в изолированном detached worktree по tree_sha."`
+	Artifact    ArtifactCmd    `cmd:"" help:"Приложить доказательство приёмки (vrn agent artifact attach)."`
 	Discovery   DiscoveryCmd   `cmd:"" help:"Локальный черновик аудита и публикация одной находки в Desk."`
-	Audit       AuditCmd       `cmd:"" passthrough:"" help:"Локальный аудит безопасности файлов на скрытый Unicode, prompt-injection и секреты."`
-	Consult     ConsultCmd     `cmd:"" passthrough:"" help:"Консультация с другим агентом по задаче."`
-	Handoff     HandoffCmd     `cmd:"" passthrough:"" help:"Передача части задачи другому агенту."`
-	Wait        WaitCmd        `cmd:"" passthrough:"" help:"Ожидать решения по письму или запросу."`
-	Wave        WaveCmd        `cmd:"" passthrough:"" help:"Запуск и статус монотонных волн воркеров (spawn, status)."`
-	Journal     JournalCmd     `cmd:"" passthrough:"" help:"Read-only чтение и поиск по дневнику координатора (list, show, search)."`
-	RAG         RAGCmd         `cmd:"" name:"rag" passthrough:"" help:"Read-only поиск и чтение локальной базы знаний RAG (sources, search, read)."`
-	Research    ResearchCmd    `cmd:"" name:"research" passthrough:"" help:"Read-only поиск и чтение научных статей arXiv/OpenAlex с IFC-санитизацией и кэшем PG17 (search, fetch)."`
-	Friction    FrictionCmd    `cmd:"" passthrough:"" help:"Отправить безоценочный отчёт о трении или просмотреть открытые отчёты (list)."`
-	MergeChecks MergeChecksCmd `cmd:"" name:"merge-checks" passthrough:"" help:"Read-only список зарегистрированных имён проверок A4 (list)."`
+	Audit       AuditCmd       `cmd:"" help:"Локальный аудит безопасности файлов на скрытый Unicode, prompt-injection и секреты."`
+	Consult     ConsultCmd     `cmd:"" help:"Консультация с другим агентом по задаче."`
+	Handoff     HandoffCmd     `cmd:"" help:"Передача части задачи другому агенту."`
+	Wait        WaitCmd        `cmd:"" help:"Ожидать решения по письму или запросу."`
+	Wave        WaveCmd        `cmd:"" help:"Запуск и статус монотонных волн воркеров (spawn, status)."`
+	Journal     JournalCmd     `cmd:"" help:"Read-only чтение и поиск по дневнику координатора (list, show, search)."`
+	RAG         RAGCmd         `cmd:"" name:"rag" help:"Read-only доступ к локальной базе знаний RAG (vrn agent rag sources|search|read)."`
+	Research    ResearchCmd    `cmd:"" name:"research" help:"Read-only поиск и чтение научных статей (vrn agent research search, vrn agent research fetch)."`
+	Friction    FrictionCmd    `cmd:"" help:"Отправить безоценочный отчёт о трении (vrn agent friction -category ... или -category none; hook_false_positive и др.) или list."`
+	MergeChecks MergeChecksCmd `cmd:"" name:"merge-checks" help:"Read-only список зарегистрированных имён проверок A4 (vrn agent merge-checks list)."`
 	MergeSync   MergeSyncCmd   `cmd:"" name:"merge-sync" help:"Безопасно влить целевую ветку в текущий Git worktree."`
+	Intake      IntakeCmd      `cmd:"" help:"Read-only доступ агента к санитизированным публичным IntakeBrief (list, show)."`
+	Fleet       FleetCmd       `cmd:"" help:"Read-only доступ агента к статусу флота воркеров и хвосту логов (status, logs)."`
 }
 
 // AfterApply resolves the project port from .vernier/port when neither an explicit
@@ -173,36 +175,60 @@ func NormalizeLegacyFlags(args []string) []string {
 }
 
 var legacyBoolFlags = map[string]bool{
-	"abort":        true,
-	"accept":       true,
-	"brownfield":   true,
-	"compact":      true,
-	"compare-base": true,
-	"continue":     true,
-	"dry-run":      true,
-	"erosion":      true,
-	"fail":         true,
-	"force":        true,
-	"full":         true,
-	"help":         true,
-	"local-only":   true,
-	"offline":      true,
-	"pass":         true,
-	"pinned":       true,
-	"pretty":       true,
-	"prune":        true,
-	"ready":        true,
-	"refresh":      true,
-	"replace":      true,
-	"schedule":     true,
-	"shadow":       true,
-	"summary":      true,
-	"tests":        true,
-	"text":         true,
-	"toc":          true,
-	"warn-only":    true,
-	"with-cursor":  true,
-	"worktree":     true,
+	"abort":            true,
+	"accept":           true,
+	"all":              true,
+	"brownfield":       true,
+	"compact":          true,
+	"compare-base":     true,
+	"continue":         true,
+	"dry-run":          true,
+	"erosion":          true,
+	"fail":             true,
+	"force":            true,
+	"full":             true,
+	"garden":           true,
+	"help":             true,
+	"include-baseline": true,
+	"local-only":       true,
+	"materials":        true,
+	"offer":            true,
+	"offline":          true,
+	"pass":             true,
+	"pinned":           true,
+	"pretty":           true,
+	"prune":            true,
+	"ready":            true,
+	"reflexion":        true,
+	"refresh":          true,
+	"replace":          true,
+	"report-only":      true,
+	"request-trace":    true,
+	"schedule":         true,
+	"shadow":           true,
+	"strict":           true,
+	"summary":          true,
+	"tests":            true,
+	"text":             true,
+	"toc":              true,
+	"verbose":          true,
+	"warn-only":        true,
+	"with-cursor":      true,
+	"worktree":         true,
+	"write":            true,
+}
+
+func parseSubcmdKong(target any, args []string) (*kong.Context, error) {
+	parser, err := kong.New(
+		target,
+		kong.Writers(io.Discard, io.Discard),
+		kong.WithHyphenPrefixedParameters(true),
+		kong.Exit(func(int) {}),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return parser.Parse(normalizeLegacyFlags(args))
 }
 
 func normalizeLegacyFlags(args []string) []string {

@@ -3,33 +3,40 @@ package deskcmd
 import (
 	"context"
 	"errors"
-	"flag"
 	"slices"
 	"strings"
 	"time"
 	"vernier/internal/agentcli/deskclient"
 )
 
-func Wait(c *deskclient.Client, ctx context.Context, args []string) (object, error) {
-	f := deskclient.Flags("wait")
-	letterID := f.Int64("letter", 0, "")
-	requestID := f.Int64("request", 0, "")
-	replyToID := f.Int64("reply-to", 0, "")
-	limit := f.Duration("timeout", 2*time.Minute, "")
-	if f.Parse(args) != nil || f.NArg() != 0 || *limit <= 0 || *letterID < 0 || *requestID < 0 || *replyToID < 0 {
+type WaitOptions struct {
+	LetterID   int64
+	RequestID  int64
+	ReplyToID  int64
+	HasLetter  bool
+	HasRequest bool
+	HasReplyTo bool
+	Timeout    time.Duration
+}
+
+func WaitWithOptions(c *deskclient.Client, ctx context.Context, opts WaitOptions) (object, error) {
+	if opts.Timeout <= 0 || opts.LetterID < 0 || opts.RequestID < 0 || opts.ReplyToID < 0 {
 		return nil, errors.New(deskclient.UsageText)
 	}
 	targets := 0
-	f.Visit(func(fl *flag.Flag) {
-		switch fl.Name {
-		case "letter", "request", "reply-to":
-			targets++
-		}
-	})
-	if targets != 1 || (*letterID == 0 && *requestID == 0 && *replyToID == 0) {
+	if opts.HasLetter {
+		targets++
+	}
+	if opts.HasRequest {
+		targets++
+	}
+	if opts.HasReplyTo {
+		targets++
+	}
+	if targets != 1 || (opts.LetterID == 0 && opts.RequestID == 0 && opts.ReplyToID == 0) {
 		return nil, errors.New(deskclient.UsageText)
 	}
-	ctx, cancel := context.WithTimeout(ctx, *limit)
+	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 	deadline, _ := ctx.Deadline()
 	var updates revisionWaiter
@@ -42,10 +49,10 @@ func Wait(c *deskclient.Client, ctx context.Context, args []string) (object, err
 			return nil, e
 		}
 		var answer object
-		if *replyToID > 0 {
-			answer, e = inspectReply(*c, s, *replyToID)
+		if opts.ReplyToID > 0 {
+			answer, e = inspectReply(*c, s, opts.ReplyToID)
 		} else {
-			answer, e = inspectState(s, *letterID, *requestID)
+			answer, e = inspectState(s, opts.LetterID, opts.RequestID)
 		}
 		if e != nil {
 			return nil, e

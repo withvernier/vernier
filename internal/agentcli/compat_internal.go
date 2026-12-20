@@ -48,7 +48,6 @@ var (
 
 func init() {
 	deskclient.UsageText = usage
-	deskclient.PassthroughHelp = func(cmd string) string { return passthroughCommandHelp[cmd] }
 	deskclient.WantsHelpFunc = WantsHelp
 	deskclient.DefaultLookupPort = func(cwd string) (int, bool) { return lookupLivePortFn(cwd) }
 	deskclient.PortRetryBackoffsFunc = func() []time.Duration { return portRetryBackoffs }
@@ -160,25 +159,19 @@ type contextMaterialsOptions struct {
 func inspectLocalGit(dir string) object    { return contextpack.InspectLocalGit(dir) }
 func shortRef(s string) string             { return contextpack.ShortRef(s) }
 func stripVRNPlanBlock(body string) string { return contextpack.StripVRNPlanBlock(body) }
-func catalogCommand(cmd string, args []string) (object, error) {
-	return codecheck.CatalogCommand(cmd, args)
+func archCheckCommand(args []string) (object, error) {
+	var cmd ArchCheckCmd
+	if _, err := parseSubcmdKong(&cmd, args); err != nil {
+		return nil, err
+	}
+	return codecheck.RunArchCheck(cmd.toOpts())
 }
-func archCheckCommand(args []string) (object, error) { return codecheck.ArchCheckCommand(args) }
-func includeInErosionTree(rel string) bool           { return codecheck.IncludeInErosionTree(rel) }
+func includeInErosionTree(rel string) bool { return codecheck.IncludeInErosionTree(rel) }
 func formatReflexionOutput(arch openspec.Architecture, report openspec.ReflexionReport, strict, full bool) object {
 	return codecheck.FormatReflexionOutput(arch, report, strict, full)
 }
 func specValidateCommand(root, key string) (object, error) {
 	return codecheck.SpecValidateCommand(root, key)
-}
-func runSpecValidateCLI(args []string, out io.Writer, pretty bool) error {
-	return codecheck.RunSpecValidateCLI(args, out, pretty)
-}
-func testGuardCommand(ctx context.Context, args []string, out io.Writer) error {
-	return codecheck.TestGuardCommand(ctx, args, out)
-}
-func auditCommand(ctx context.Context, args []string, out io.Writer) error {
-	return codecheck.AuditCommand(ctx, args, out)
 }
 func buildEvalScenarioEvidence(scenario string, report eval.Report) (*openspec.ScenarioEvidence, error) {
 	return codecheck.BuildEvalScenarioEvidence(scenario, report)

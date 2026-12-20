@@ -27,13 +27,7 @@ func SetupCmd(args []string) (object, error) {
 	return ops.RunSetup(home, *dryRun, *force, *installBin, *showDiff)
 }
 
-func DoctorCmd(ctx context.Context, c deskclient.Client, args []string) (object, error) {
-	f := deskclient.Flags("doctor")
-	brownfield := f.Bool("brownfield", false, "")
-	garden := f.Bool("garden", false, "")
-	if err := f.Parse(args); err != nil || f.NArg() != 0 {
-		return nil, errors.New(deskclient.UsageText)
-	}
+func RunDoctor(ctx context.Context, c deskclient.Client, opts ops.DoctorOptions) object {
 	checkDesk := func(ctx context.Context) (object, bool) {
 		s, err := c.Read(ctx)
 		if err != nil {
@@ -45,7 +39,17 @@ func DoctorCmd(ctx context.Context, c deskclient.Client, args []string) (object,
 			"rev":     s.Data.Rev,
 		}, true
 	}
-	return ops.Doctor(ctx, checkDesk, ops.DoctorOptions{
+	return ops.Doctor(ctx, checkDesk, opts)
+}
+
+func DoctorCmd(ctx context.Context, c deskclient.Client, args []string) (object, error) {
+	f := deskclient.Flags("doctor")
+	brownfield := f.Bool("brownfield", false, "")
+	garden := f.Bool("garden", false, "")
+	if err := f.Parse(args); err != nil || f.NArg() != 0 {
+		return nil, errors.New(deskclient.UsageText)
+	}
+	return RunDoctor(ctx, c, ops.DoctorOptions{
 		Brownfield: *brownfield,
 		Garden:     *garden,
 	}), nil

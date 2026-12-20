@@ -126,21 +126,23 @@ func (c Client) InputCheckHistory(t Task) []Object {
 	return out
 }
 
-func (c Client) CheckCmd(ctx context.Context, s State, t Task, args []string, in io.Reader) (Object, error) {
-	f := Flags("check")
-	rev := f.Int64("rev", 0, "")
-	checkID := f.Int64("check", 0, "")
-	pass := f.Bool("pass", false, "")
-	fail := f.Bool("fail", false, "")
-	body := f.String("body", "", "")
-	digest := f.String("digest", "", "")
-	if f.Parse(args) != nil || f.NArg() != 0 || *rev <= 0 || *checkID <= 0 || (*pass == *fail) {
+type CheckOptions struct {
+	Rev     int64
+	CheckID int64
+	Pass    bool
+	Fail    bool
+	Body    string
+	Digest  string
+}
+
+func (c Client) RunCheck(ctx context.Context, s State, t Task, opts CheckOptions, in io.Reader) (Object, error) {
+	if opts.Rev <= 0 || opts.CheckID <= 0 || (opts.Pass == opts.Fail) {
 		return nil, errors.New(UsageText)
 	}
-	if err := CheckTaskRev(s, t, *rev); err != nil {
+	if err := CheckTaskRev(s, t, opts.Rev); err != nil {
 		return nil, err
 	}
-	text := *body
+	text := opts.Body
 	if text == "-" {
 		data, err := io.ReadAll(io.LimitReader(in, 128<<10))
 		if err != nil || len(data) >= 128<<10 {
@@ -149,19 +151,19 @@ func (c Client) CheckCmd(ctx context.Context, s State, t Task, args []string, in
 		text = string(data)
 	}
 	text = strings.TrimSpace(text)
-	if *fail && text == "" {
+	if opts.Fail && text == "" {
 		return nil, errors.New("укажите причину непройденной проверки через -body")
 	}
-	if *pass && text == "" {
+	if opts.Pass && text == "" {
 		text = "Подтверждено"
 	}
 
-	idx := slices.IndexFunc(t.InputChecks, func(ic InputCheck) bool { return ic.ID == *checkID })
+	idx := slices.IndexFunc(t.InputChecks, func(ic InputCheck) bool { return ic.ID == opts.CheckID })
 	if idx < 0 {
 		return nil, errors.New("проверка набора входов не найдена в задаче")
 	}
 	ic := t.InputChecks[idx]
-	pinDigest := strings.TrimSpace(*digest)
+	pinDigest := strings.TrimSpace(opts.Digest)
 	if pinDigest == "" {
 		pinDigest = ic.Digest
 	} else if !digestPattern.MatchString(pinDigest) {
@@ -170,10 +172,10 @@ func (c Client) CheckCmd(ctx context.Context, s State, t Task, args []string, in
 
 	msg := Object{
 		"action": "record_input_check",
-		"rev":    *rev,
+		"rev":    opts.Rev,
 		"task":   t.ID,
-		"id":     *checkID,
-		"passed": *pass,
+		"id":     opts.CheckID,
+		"passed": opts.Pass,
 		"body":   text,
 		"digest": pinDigest,
 	}
@@ -197,11 +199,11 @@ func (c Client) CheckCmd(ctx context.Context, s State, t Task, args []string, in
 	}
 	return Object{
 		"action": "check",
-		"rev":    CommittedRev(res.Rev, EffectiveWriteRev(s, *rev)),
+		"rev":    CommittedRev(res.Rev, EffectiveWriteRev(s, opts.Rev)),
 		"task":   t.Key(),
 		"check":  res.Check,
 		"part":   ic.Part,
-		"passed": *pass,
+		"passed": opts.Pass,
 		"digest": pinDigest,
 		"inputs": inputs,
 	}, nil

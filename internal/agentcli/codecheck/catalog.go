@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"io/fs"
@@ -17,65 +16,69 @@ import (
 	"testing/fstest"
 	"time"
 
-	"vernier/internal/agentcli/contextpack"
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/langast"
 	"vernier/internal/openspec"
 )
 
-// Catalog commands read the current repository without requiring a running desk.
-func CatalogCommand(cmd string, args []string) (object, error) {
-	if len(args) >= 1 {
-		switch cmd + " " + args[0] {
-		case "arch check":
-			return ArchCheckCommand(args[1:])
-		case "arch bootstrap":
-			return ArchBootstrapCommand(args[1:])
-		case "arch trace":
-			return archTraceCompactCommand(args[1:])
-		case "spec archive":
-			return specArchiveCommand(args[1:])
-		case "spec list":
-			return SpecListCommand(args[1:])
-		}
-		if cmd == "spec" && (args[0] == "browse" || slices.Contains(contextpack.VikingBrowseModes, args[0])) {
-			return contextpack.VikingBrowseCommand(args)
-		}
+func RunSpecList(full bool) (object, error) {
+	catalog, err := openspec.Load(".")
+	if err != nil {
+		return nil, err
 	}
-	if len(args) < 1 || len(args) > 2 {
+	if full {
+		return object{"specs": catalog.Specs, "changes": catalog.Changes}, nil
+	}
+	return object{"compact": true, "specs": CompactSpecs(catalog.Specs, true), "changes": catalog.Changes}, nil
+}
+
+func RunSpecShow(key string) (object, error) {
+	if key == "" {
+		return nil, fmt.Errorf("укажите имя документа")
+	}
+	if strings.HasPrefix(key, "ADR-") {
 		return nil, fmt.Errorf("%s", deskclient.UsageText)
-	}
-	key := ""
-	if len(args) == 2 {
-		if args[1] == "" {
-			return nil, fmt.Errorf("укажите имя документа")
-		}
-		key = args[1]
-	}
-	if cmd == "spec" && args[0] == "validate" {
-		return SpecValidateCommand(".", key)
 	}
 	catalog, err := openspec.Load(".")
 	if err != nil {
 		return nil, err
 	}
-	if cmd == "adr" && args[0] == "list" && key == "" {
-		return object{"adrs": catalog.ADRs}, nil
-	}
-	if args[0] == "show" && (cmd == "spec" || cmd == "adr") && key != "" && (cmd == "adr") == strings.HasPrefix(key, "ADR-") {
-		doc, err := catalog.Document(".", key)
-		if err != nil {
-			return nil, err
-		}
-		return object{"path": doc.Path, "body": doc.Body}, nil
-	}
-	return nil, fmt.Errorf("%s", deskclient.UsageText)
-}
-
-func specArchiveCommand(args []string) (object, error) {
-	slug, dir, dryRun, err := parseSpecArchiveArgs(args)
+	doc, err := catalog.Document(".", key)
 	if err != nil {
 		return nil, err
+	}
+	return object{"path": doc.Path, "body": doc.Body}, nil
+}
+
+func RunADRList() (object, error) {
+	catalog, err := openspec.Load(".")
+	if err != nil {
+		return nil, err
+	}
+	return object{"adrs": catalog.ADRs}, nil
+}
+
+func RunADRShow(key string) (object, error) {
+	if key == "" {
+		return nil, fmt.Errorf("укажите имя документа")
+	}
+	if !strings.HasPrefix(key, "ADR-") {
+		return nil, fmt.Errorf("%s", deskclient.UsageText)
+	}
+	catalog, err := openspec.Load(".")
+	if err != nil {
+		return nil, err
+	}
+	doc, err := catalog.Document(".", key)
+	if err != nil {
+		return nil, err
+	}
+	return object{"path": doc.Path, "body": doc.Body}, nil
+}
+
+func RunSpecArchive(slug, dir string, dryRun bool) (object, error) {
+	if dir == "" {
+		dir = "."
 	}
 	if slug == "" {
 		baseErr := errors.New("укажите имя изменения (SLUG)")
@@ -104,45 +107,7 @@ func specArchiveCommand(args []string) (object, error) {
 	return out, err
 }
 
-func parseSpecArchiveArgs(args []string) (slug, dir string, dryRun bool, err error) {
-	dir, pos := ".", false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if !pos && arg == "--" {
-			pos = true
-		} else if !pos && strings.HasPrefix(arg, "-") {
-			name, val, hasEq := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "--"), "-"), "=")
-			if name == "dry-run" && !hasEq {
-				dryRun = true
-			} else if name == "dry-run" {
-				if dryRun, err = strconv.ParseBool(val); err != nil {
-					return "", "", false, fmt.Errorf("%s", deskclient.UsageText)
-				}
-			} else if name == "dir" {
-				if !hasEq {
-					if i++; i >= len(args) {
-						return "", "", false, fmt.Errorf("%s", deskclient.UsageText)
-					}
-					val = args[i]
-				}
-				dir = val
-			} else {
-				return "", "", false, fmt.Errorf("%s", deskclient.UsageText)
-			}
-		} else if slug != "" {
-			return "", "", false, fmt.Errorf("%s", deskclient.UsageText)
-		} else {
-			slug = arg
-		}
-	}
-	return slug, dir, dryRun, nil
-}
-
-func archTraceCompactCommand(args []string) (object, error) {
-	full, includeTrace, key, err := ParseArchTraceArgs(args)
-	if err != nil {
-		return nil, err
-	}
+func RunArchTrace(full, includeTrace bool, key string) (object, error) {
 	catalog, err := openspec.Load(".")
 	if err != nil {
 		return nil, err
@@ -223,86 +188,145 @@ func traceViewWithOptions(c openspec.Catalog, key string, full, includeTrace boo
 	return out, nil
 }
 
-func ArchCheckCommand(args []string) (object, error) {
-	if out, ok, err := maybeArchCheckRequestTrace(args); ok {
-		return out, err
+type ArchCheckOptions struct {
+	Erosion         bool
+	Reflexion       bool
+	Strict          bool
+	ReportOnly      bool
+	IncludeBaseline bool
+	Full            bool
+	Verbose         bool
+	BaseRef         string
+	Dir             string
+	MaxFuncLines    int
+	MaxFileLines    int
+	MaxCloneRatio   float64
+	HasMaxFunc      bool
+	HasMaxFile      bool
+	HasMaxClone     bool
+	RequestTrace    bool
+	Materials       bool
+	Paths           []string
+	Stack           string
+	CmdPaths        []string
+	ExposedSlugs    []string
+}
+
+func RunArchCheck(opts ArchCheckOptions) (object, error) {
+	if opts.Dir == "" {
+		opts.Dir = "."
 	}
-	f := deskclient.Flags("arch check")
-	erosion, reflexion, strict, reportOnly := f.Bool("erosion", false, ""), f.Bool("reflexion", false, ""), f.Bool("strict", false, ""), f.Bool("report-only", false, "")
-	includeBaseline, full, verbose := f.Bool("include-baseline", false, ""), f.Bool("full", false, ""), f.Bool("verbose", false, "")
-	baseRef, dir := f.String("base", "", ""), f.String("dir", ".", "")
-	maxFunc, maxFile, maxClone := f.Int("max-func-lines", openspec.DefaultMaxFuncLines, ""), f.Int("max-file-lines", openspec.DefaultMaxFileLines, ""), f.Float64("max-clone-ratio", openspec.DefaultMaxCloneRatio, "")
-	if err := f.Parse(args); err != nil || f.NArg() != 0 {
-		return nil, fmt.Errorf("%s", deskclient.UsageText)
+	if !opts.HasMaxFunc && opts.MaxFuncLines == 0 {
+		opts.MaxFuncLines = openspec.DefaultMaxFuncLines
 	}
-	if err := validateArchCheckFlags(*erosion, *reflexion, *baseRef); err != nil {
+	if !opts.HasMaxFile && opts.MaxFileLines == 0 {
+		opts.MaxFileLines = openspec.DefaultMaxFileLines
+	}
+	if !opts.HasMaxClone && opts.MaxCloneRatio == 0 {
+		opts.MaxCloneRatio = openspec.DefaultMaxCloneRatio
+	}
+	rt := archRequestTraceFlags{
+		enabled:      opts.RequestTrace,
+		materials:    opts.Materials,
+		paths:        opts.Paths,
+		stack:        opts.Stack,
+		cmdPaths:     opts.CmdPaths,
+		exposedSlugs: opts.ExposedSlugs,
+	}
+	if rt.active() {
+		return runArchCheckRequestTrace(opts, rt)
+	}
+	if err := validateArchCheckFlags(opts.Erosion, opts.Reflexion, opts.BaseRef); err != nil {
 		return nil, err
 	}
-	if *strict && *reportOnly {
+	if opts.Strict && opts.ReportOnly {
 		return nil, fmt.Errorf("флаги -strict и -report-only взаимоисключающие")
 	}
-	if *maxFunc <= 0 || *maxFile <= 0 || *maxClone <= 0 || *maxClone > 1 {
+	if opts.MaxFuncLines <= 0 || opts.MaxFileLines <= 0 || opts.MaxCloneRatio <= 0 || opts.MaxCloneRatio > 1 {
 		return nil, fmt.Errorf("проверьте лимиты erosion: -max-func-lines > 0, -max-file-lines > 0, 0 < -max-clone-ratio <= 1")
 	}
-	if *reflexion {
-		catalog, failPayload, err := loadCatalogOrRemediation(*dir, "", "ok")
-		if err != nil {
-			return failPayload, err
-		}
-		report, err := openspec.CheckReflexion(*dir, catalog.Architecture)
-		if err != nil {
-			return nil, err
-		}
-		ratchet, err := checkNewComponentADRRatchetGit(context.Background(), *dir, *baseRef, catalog)
-		if err != nil {
-			return nil, err
-		}
-		out := FormatReflexionOutput(catalog.Architecture, report, *strict, *full || *verbose)
-		if !ratchet.OK {
-			out["adr_mediation_ratchet"] = ratchet
-		}
-		if !*reportOnly && !report.OK {
-			return out, fmt.Errorf("обнаружены расхождения архитектуры (divergences): %d", len(report.Divergences))
-		}
-		if *strict && !*reportOnly && !ratchet.OK {
-			out["ok"] = false
-			if out["remediation"] == nil && ratchet.Remediation != nil {
-				out["remediation"] = ratchet.Remediation
-			}
-			return out, fmt.Errorf("нарушение ADR-медиации (brownfield ratchet): новые C4-компоненты без активного ADR: %s", strings.Join(ratchet.NewUnmediatedComponents, ", "))
-		}
-		return out, nil
+	if opts.Reflexion {
+		return runArchCheckReflexion(opts)
 	}
-	if !*erosion {
-		catalog, failPayload, err := loadCatalogOrRemediation(*dir, "", "ok")
+	if !opts.Erosion {
+		catalog, failPayload, err := loadCatalogOrRemediation(opts.Dir, "", "ok")
 		if err != nil {
 			return failPayload, err
 		}
 		return object{"ok": true, "components": len(catalog.Architecture.Components), "traces": len(catalog.Architecture.Traces)}, nil
 	}
-	ref := strings.TrimSpace(*baseRef)
-	budget, err := openspec.ProjectErosionBudget(*dir)
+	return runArchCheckErosion(opts)
+}
+
+func runArchCheckRequestTrace(opts ArchCheckOptions, rt archRequestTraceFlags) (object, error) {
+	if opts.Erosion {
+		return nil, fmt.Errorf("используйте -erosion и -request-trace раздельно")
+	}
+	if strings.TrimSpace(opts.BaseRef) != "" {
+		return nil, fmt.Errorf("флаг -base поддерживается только вместе с -erosion")
+	}
+	if opts.MaxFuncLines <= 0 || opts.MaxFileLines <= 0 || opts.MaxCloneRatio <= 0 || opts.MaxCloneRatio > 1 {
+		return nil, fmt.Errorf("проверьте лимиты erosion: -max-func-lines > 0, -max-file-lines > 0, 0 < -max-clone-ratio <= 1")
+	}
+	if opts.Reflexion {
+		return archCheckReflexionWithTrace(opts.Dir, opts.Strict, rt)
+	}
+	return archCheckRequestTrace(opts.Dir, opts.Strict, rt)
+}
+
+func runArchCheckReflexion(opts ArchCheckOptions) (object, error) {
+	catalog, failPayload, err := loadCatalogOrRemediation(opts.Dir, "", "ok")
+	if err != nil {
+		return failPayload, err
+	}
+	report, err := openspec.CheckReflexion(opts.Dir, catalog.Architecture)
 	if err != nil {
 		return nil, err
 	}
-	f.Visit(func(flag *flag.Flag) {
-		switch flag.Name {
-		case "max-func-lines":
-			budget.MaxFuncLines = *maxFunc
-		case "max-file-lines":
-			budget.MaxFileLines = *maxFile
-		case "max-clone-ratio":
-			budget.MaxCloneRatio = *maxClone
+	ratchet, err := checkNewComponentADRRatchetGit(context.Background(), opts.Dir, opts.BaseRef, catalog)
+	if err != nil {
+		return nil, err
+	}
+	out := FormatReflexionOutput(catalog.Architecture, report, opts.Strict, opts.Full || opts.Verbose)
+	if !ratchet.OK {
+		out["adr_mediation_ratchet"] = ratchet
+	}
+	if !opts.ReportOnly && !report.OK {
+		return out, fmt.Errorf("обнаружены расхождения архитектуры (divergences): %d", len(report.Divergences))
+	}
+	if opts.Strict && !opts.ReportOnly && !ratchet.OK {
+		out["ok"] = false
+		if out["remediation"] == nil && ratchet.Remediation != nil {
+			out["remediation"] = ratchet.Remediation
 		}
-	})
-	report, err := openspec.CheckErosion(*dir, budget)
+		return out, fmt.Errorf("нарушение ADR-медиации (brownfield ratchet): новые C4-компоненты без активного ADR: %s", strings.Join(ratchet.NewUnmediatedComponents, ", "))
+	}
+	return out, nil
+}
+
+func runArchCheckErosion(opts ArchCheckOptions) (object, error) {
+	ref := strings.TrimSpace(opts.BaseRef)
+	budget, err := openspec.ProjectErosionBudget(opts.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if opts.HasMaxFunc {
+		budget.MaxFuncLines = opts.MaxFuncLines
+	}
+	if opts.HasMaxFile {
+		budget.MaxFileLines = opts.MaxFileLines
+	}
+	if opts.HasMaxClone {
+		budget.MaxCloneRatio = opts.MaxCloneRatio
+	}
+	report, err := openspec.CheckErosion(opts.Dir, budget)
 	if ref != "" {
-		report, err = checkErosionAgainstBase(context.Background(), *dir, ref, budget)
+		report, err = checkErosionAgainstBase(context.Background(), opts.Dir, ref, budget)
 	}
 	if err != nil {
 		return nil, err
 	}
-	out := FormatErosionOutput(report, *includeBaseline, *full || *verbose)
+	out := FormatErosionOutput(report, opts.IncludeBaseline, opts.Full || opts.Verbose)
 	if !report.OK {
 		return out, formatErosionError(report, ref != "")
 	}

@@ -1,28 +1,32 @@
 package agentcli
 
 import (
-	"context"
 	"errors"
 
 	"vernier/internal/agentcli/deskcmd"
 )
 
 type CheckWriteCmd struct {
-	Args []string `arg:"" optional:""`
+	Task  string   `arg:"" optional:"" help:"Ключ задачи VRN-N."`
+	RunID int64    `name:"run" help:"Идентификатор активного запуска."`
+	Part  string   `name:"part" help:"Ключ части плана (например R1)."`
+	All   bool     `name:"all" help:"Проверить все разрешённые пути части плана."`
+	Paths []string `name:"path" sep:"none" help:"Проверяемый путь относительно корня репозитория (повторяемый)."`
 }
 
 func (c *CheckWriteCmd) Run(r *cliContext) error {
-	if len(c.Args) == 0 || !taskKey.MatchString(c.Args[0]) {
+	if !taskKey.MatchString(c.Task) {
 		return errors.New(usage)
 	}
-	s, t, err := r.readTask(c.Args[0])
+	s, t, err := r.readTask(c.Task)
 	if err != nil {
 		return err
 	}
-	res, err := r.client.checkWrite(r.ctx, s, t, c.Args[1:])
+	res, err := deskcmd.CheckWriteWithOptions(r.client.deskVal(), r.ctx, s, t, deskcmd.CheckWriteOptions{
+		RunID: c.RunID,
+		Part:  c.Part,
+		All:   c.All,
+		Paths: c.Paths,
+	})
 	return r.writeJSON(res, err)
-}
-
-func (c client) checkWrite(ctx context.Context, s state, t task, args []string) (object, error) {
-	return deskcmd.CheckWrite(c.deskVal(), ctx, s, t, args)
 }

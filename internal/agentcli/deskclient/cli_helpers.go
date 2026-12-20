@@ -32,9 +32,6 @@ var (
 // UsageText holds the top-level CLI usage banner initialized by root agentcli.
 var UsageText = "использование: vrn agent --help"
 
-// PassthroughHelp looks up subcommand help text registered by root agentcli.
-var PassthroughHelp func(cmd string) string
-
 // WantsHelpFunc reports whether raw args request help before "--".
 var WantsHelpFunc = func(args []string) bool {
 	for _, a := range args {
@@ -87,53 +84,6 @@ func NormalizeLegacySubFlags(args []string) []string {
 		}
 	}
 	return out
-}
-
-func ParseSinglePositiveID(name string, args []string, tailOut *int) (int64, error) {
-	f := Flags(name)
-	idFlag := f.Int64("id", 0, "")
-	var tailFlag *int
-	if tailOut != nil {
-		tailFlag = f.Int("tail", 0, "")
-	}
-	var pos []string
-	norm := NormalizeLegacySubFlags(args)
-	for i := 0; i < len(norm); i++ {
-		arg := norm[i]
-		if arg == "-id" || (tailOut != nil && arg == "-tail") {
-			if i+1 >= len(norm) {
-				return 0, errors.New("missing flag value")
-			}
-			if err := f.Parse(norm[i : i+2]); err != nil {
-				return 0, err
-			}
-			i++
-			continue
-		}
-		if strings.HasPrefix(arg, "-id=") || (tailOut != nil && strings.HasPrefix(arg, "-tail=")) {
-			if err := f.Parse([]string{arg}); err != nil {
-				return 0, err
-			}
-			continue
-		}
-		if strings.HasPrefix(arg, "-") {
-			return 0, fmt.Errorf("unknown flag %s", arg)
-		}
-		pos = append(pos, arg)
-	}
-	if tailOut != nil && tailFlag != nil {
-		*tailOut = *tailFlag
-	}
-	if *idFlag > 0 && len(pos) == 0 {
-		return *idFlag, nil
-	}
-	if *idFlag == 0 && len(pos) == 1 {
-		id, err := strconv.ParseInt(strings.TrimSpace(pos[0]), 10, 64)
-		if err == nil && id > 0 {
-			return id, nil
-		}
-	}
-	return 0, errors.New("invalid id")
 }
 
 func AppendUnique(dst []string, item string) []string {

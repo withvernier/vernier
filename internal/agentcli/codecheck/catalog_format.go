@@ -1,11 +1,6 @@
 package codecheck
 
 import (
-	"fmt"
-	"strconv"
-	"strings"
-
-	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/openspec"
 )
 
@@ -75,95 +70,6 @@ func CompactArchitectureView(arch openspec.Architecture) CompactArchitecture {
 		System: arch.System, People: arch.People, External: arch.External, Containers: arch.Containers,
 		Components: comps, RelationsCount: len(arch.Relations), TracesCount: len(arch.Traces),
 	}
-}
-
-func SpecListCommand(args []string) (object, error) {
-	full, key, err := ParseCatalogFullArgs(args, false)
-	if err != nil || key != "" {
-		return nil, fmt.Errorf("%s", deskclient.UsageText)
-	}
-	catalog, err := openspec.Load(".")
-	if err != nil {
-		return nil, err
-	}
-	if full {
-		return object{"specs": catalog.Specs, "changes": catalog.Changes}, nil
-	}
-	return object{"compact": true, "specs": CompactSpecs(catalog.Specs, true), "changes": catalog.Changes}, nil
-}
-
-func ParseCatalogFullArgs(args []string, allowKey bool) (full bool, key string, err error) {
-	positionalOnly := false
-	for _, arg := range args {
-		if !positionalOnly {
-			if arg == "--" {
-				positionalOnly = true
-				continue
-			}
-			if arg == "-full" || arg == "--full" {
-				full = true
-				continue
-			}
-			if strings.HasPrefix(arg, "-full=") || strings.HasPrefix(arg, "--full=") {
-				_, val, _ := strings.Cut(arg, "=")
-				parsed, perr := strconv.ParseBool(val)
-				if perr != nil {
-					return false, "", fmt.Errorf("%s", deskclient.UsageText)
-				}
-				full = parsed
-				continue
-			}
-			if strings.HasPrefix(arg, "-") {
-				return false, "", fmt.Errorf("%s", deskclient.UsageText)
-			}
-		}
-		if !allowKey || key != "" {
-			return false, "", fmt.Errorf("%s", deskclient.UsageText)
-		}
-		if arg == "" {
-			return false, "", fmt.Errorf("укажите имя документа")
-		}
-		key = arg
-	}
-	return full, key, nil
-}
-
-func ParseArchTraceArgs(args []string) (full, includeTrace bool, key string, err error) {
-	positionalOnly := false
-	for _, arg := range args {
-		if !positionalOnly {
-			if arg == "--" {
-				positionalOnly = true
-				continue
-			}
-			if strings.HasPrefix(arg, "-") {
-				name, val, hasEq := strings.Cut(strings.TrimLeft(arg, "-"), "=")
-				parsed := true
-				if hasEq {
-					if parsed, err = strconv.ParseBool(val); err != nil {
-						return false, false, "", fmt.Errorf("%s", deskclient.UsageText)
-					}
-				}
-				switch name {
-				case "full", "verbose":
-					full = parsed
-				case "request-trace":
-					includeTrace = parsed
-				default:
-					return false, false, "", fmt.Errorf("%s", deskclient.UsageText)
-				}
-				continue
-			}
-		}
-		if key != "" {
-			return false, false, "", fmt.Errorf("%s", deskclient.UsageText)
-		}
-		if arg == "" {
-			return false, false, "", fmt.Errorf("укажите имя документа")
-		}
-		key = arg
-	}
-	return full, includeTrace, key, nil
 }
 
 func CompactTraceADRs(adrs []openspec.ADR) []object {

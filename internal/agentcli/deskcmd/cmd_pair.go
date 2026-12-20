@@ -308,7 +308,7 @@ func PairFinishCmd(c deskclient.Client, ctx context.Context, tok string, args []
 		"escalation_override": *escalate,
 	}
 	if _, statErr := os.Stat(filepath.Join(cwd, "openspec", "architecture.yaml")); statErr == nil {
-		if reflOut, reflErr := codecheck.ArchCheckCommand([]string{"-reflexion", "-dir", cwd}); reflErr == nil {
+		if reflOut, reflErr := codecheck.RunArchCheck(codecheck.ArchCheckOptions{Reflexion: true, Dir: cwd}); reflErr == nil {
 			if okVal, ok := reflOut["ok"].(bool); ok {
 				payload["reflexion_ok"] = okVal
 			}
@@ -345,66 +345,46 @@ func pairAbortCmd(c deskclient.Client, ctx context.Context, tok string, args []s
 	return doJSONRequest(c, ctx, http.MethodPost, "/api/pair/abort", tok, object{"run_id": id})
 }
 
-func WaveCmd(c deskclient.Client, ctx context.Context, args []string, in io.Reader) (object, error) {
-	if len(args) == 0 {
-		return nil, errors.New("использование: vrn agent wave <spawn|status> [флаги]")
+func RunWaveSpawn(c deskclient.Client, ctx context.Context, parentRun int64, workersRaw, workersFile string, in io.Reader) (object, error) {
+	if parentRun <= 0 {
+		return nil, errors.New("укажите --parent-run ID")
 	}
-	sub := args[0]
-	rest := args[1:]
-	switch sub {
-	case "spawn":
-		f := deskclient.Flags("wave spawn")
-		parentRun := f.Int64("parent-run", 0, "")
-		workersRaw := f.String("workers", "", "")
-		workersFile := f.String("workers-file", "", "")
-		if err := f.Parse(rest); err != nil {
-			return nil, err
-		}
-		if *parentRun <= 0 {
-			return nil, errors.New("укажите --parent-run ID")
-		}
-		var data []byte
-		var err error
-		switch {
-		case strings.TrimSpace(*workersFile) != "":
-			if *workersFile == "-" {
-				data, err = io.ReadAll(io.LimitReader(in, 1<<20))
-			} else {
-				data, err = os.ReadFile(*workersFile)
-			}
-		case strings.TrimSpace(*workersRaw) == "-":
+	var data []byte
+	var err error
+	switch {
+	case strings.TrimSpace(workersFile) != "":
+		if workersFile == "-" {
 			data, err = io.ReadAll(io.LimitReader(in, 1<<20))
-		case strings.TrimSpace(*workersRaw) != "":
-			data = []byte(*workersRaw)
-		default:
-			return nil, errors.New("укажите --workers JSON или --workers-file PATH")
+		} else {
+			data, err = os.ReadFile(workersFile)
 		}
-		if err != nil {
-			return nil, err
-		}
-		var workers []any
-		if err := json.Unmarshal(data, &workers); err != nil {
-			return nil, fmt.Errorf("некорректный JSON воркеров: %w", err)
-		}
-		return doJSONRequest(c, ctx, http.MethodPost, "/api/waves/spawn", "", object{
-			"parent_run_id": *parentRun,
-			"workers":       workers,
-		})
-	case "status":
-		f := deskclient.Flags("wave status")
-		waveFlag := f.String("wave", "", "")
-		if err := f.Parse(rest); err != nil {
-			return nil, err
-		}
-		waveID := strings.TrimSpace(*waveFlag)
-		if waveID == "" && f.NArg() == 1 {
-			waveID = strings.TrimSpace(f.Arg(0))
-		}
-		if waveID == "" {
-			return nil, errors.New("укажите wave_id: vrn agent wave status <wave_id>")
-		}
-		return doJSONRequest(c, ctx, http.MethodGet, "/api/waves/"+url.PathEscape(waveID), "", nil)
+	case strings.TrimSpace(workersRaw) == "-":
+		data, err = io.ReadAll(io.LimitReader(in, 1<<20))
+	case strings.TrimSpace(workersRaw) != "":
+		data = []byte(workersRaw)
 	default:
-		return nil, fmt.Errorf("неизвестная подкоманда wave %q (доступны: spawn, status)", sub)
+		return nil, errors.New("укажите --workers JSON или --workers-file PATH")
 	}
+	if err != nil {
+		return nil, err
+	}
+	var workers []any
+	if err := json.Unmarshal(data, &workers); err != nil {
+		return nil, fmt.Errorf("некорректный JSON воркеров: %w", err)
+	}
+	return doJSONRequest(c, ctx, http.MethodPost, "/api/waves/spawn", "", object{
+		"parent_run_id": parentRun,
+		"workers":       workers,
+	})
+}
+
+func RunWaveStatus(c deskclient.Client, ctx context.Context, waveFlag, waveArg string) (object, error) {
+	waveID := strings.TrimSpace(waveFlag)
+	if waveID == "" {
+		waveID = strings.TrimSpace(waveArg)
+	}
+	if waveID == "" {
+		return nil, errors.New("укажите wave_id: vrn agent wave status <wave_id>")
+	}
+	return doJSONRequest(c, ctx, http.MethodGet, "/api/waves/"+url.PathEscape(waveID), "", nil)
 }

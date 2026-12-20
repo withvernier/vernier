@@ -8,7 +8,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 	"vernier/internal/agentcli/deskclient"
@@ -17,32 +16,12 @@ import (
 	"vernier/internal/openspec"
 )
 
-func CodeCommand(ctx context.Context, c deskclient.Client, args []string) (deskclient.Object, error) {
-	if len(args) == 0 {
-		return nil, errors.New(deskclient.PassthroughHelp("code"))
+func RunCodeMap(root, subDir string, budget int, includeTests bool) (deskclient.Object, error) {
+	if root == "" {
+		root = "."
 	}
-	sub := strings.ToLower(strings.TrimSpace(args[0]))
-	rest := args[1:]
-	switch sub {
-	case "map":
-		return codeMapCommand(rest)
-	case "outline":
-		return codeOutlineCommand(rest)
-	case "refs":
-		return codeRefsCommand(rest)
-	case "http":
-		return CodeHTTPCommand(ctx, rest)
-	case "impact":
-		return CodeImpactCommand(ctx, c, rest)
-	default:
-		return nil, fmt.Errorf("неизвестная подкоманда code %q; используйте map, outline, refs, http или impact", sub)
-	}
-}
-
-func codeMapCommand(args []string) (object, error) {
-	root, subDir, budget, includeTests, err := parseCodeMapArgs(args)
-	if err != nil {
-		return nil, err
+	if budget <= 0 {
+		return nil, fmt.Errorf("некорректное значение -budget %q", fmt.Sprint(budget))
 	}
 	var resolver func(string) string
 	if arch, aerr := openspec.LoadArchitecture(root); aerr == nil {
@@ -83,19 +62,17 @@ func codeMapCommand(args []string) (object, error) {
 	return out, nil
 }
 
-func codeOutlineCommand(args []string) (object, error) {
-	root, pos, err := parseCodeDirAndPos(args)
-	if err != nil {
-		return nil, err
+func RunCodeOutline(root, target string) (deskclient.Object, error) {
+	if root == "" {
+		root = "."
 	}
-	if len(pos) != 1 {
+	if strings.TrimSpace(target) == "" {
 		return nil, errors.New("укажите путь к файлу или каталогу: vrn agent code outline PATH [-dir ROOT]")
 	}
 	absRoot, err := filepath.Abs(root)
 	if err != nil {
 		return nil, err
 	}
-	target := pos[0]
 	full := target
 	if !filepath.IsAbs(full) {
 		full = filepath.Join(absRoot, filepath.FromSlash(target))
@@ -174,10 +151,15 @@ func codeOutlineCommand(args []string) (object, error) {
 	}, nil
 }
 
-func codeRefsCommand(args []string) (object, error) {
-	root, subDir, symbol, limit, err := parseCodeRefsArgs(args)
-	if err != nil {
-		return nil, err
+func RunCodeRefs(root, symbol, subDir string, limit int) (deskclient.Object, error) {
+	if root == "" {
+		root = "."
+	}
+	if strings.TrimSpace(symbol) == "" {
+		return nil, errors.New("использование: vrn agent code refs SYMBOL [DIR] [-dir ROOT] [-limit 200]")
+	}
+	if limit <= 0 {
+		return nil, fmt.Errorf("некорректное значение -limit %q", fmt.Sprint(limit))
 	}
 	rep, err := langast.FindRefs(root, symbol, subDir, limit)
 	if err != nil {
@@ -256,138 +238,4 @@ func pathsOverlap(a, b string) bool {
 		return false
 	}
 	return na == nb || strings.HasPrefix(na, nb+"/") || strings.HasPrefix(nb, na+"/")
-}
-
-func parseCodeMapArgs(args []string) (root, subDir string, budget int, includeTests bool, err error) {
-	root, budget = ".", langast.DefaultRepoMapBudget
-	posOnly := false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if !posOnly && arg == "--" {
-			posOnly = true
-			continue
-		}
-		if !posOnly && strings.HasPrefix(arg, "-") {
-			name, val, hasEq := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "--"), "-"), "=")
-			switch name {
-			case "dir":
-				if !hasEq {
-					if i+1 >= len(args) {
-						return "", "", 0, false, errors.New("укажите значение флага -dir")
-					}
-					i++
-					val = args[i]
-				}
-				root = val
-			case "budget":
-				if !hasEq {
-					if i+1 >= len(args) {
-						return "", "", 0, false, errors.New("укажите значение флага -budget")
-					}
-					i++
-					val = args[i]
-				}
-				n, perr := strconv.Atoi(val)
-				if perr != nil || n <= 0 {
-					return "", "", 0, false, fmt.Errorf("некорректное значение -budget %q", val)
-				}
-				budget = n
-			case "tests":
-				if !hasEq {
-					includeTests = true
-				} else if includeTests, err = strconv.ParseBool(val); err != nil {
-					return "", "", 0, false, fmt.Errorf("некорректное значение -tests %q", val)
-				}
-			default:
-				return "", "", 0, false, fmt.Errorf("неизвестный флаг %q", arg)
-			}
-			continue
-		}
-		if subDir != "" {
-			return "", "", 0, false, errors.New("укажите не более одного каталога для code map")
-		}
-		subDir = arg
-	}
-	return root, subDir, budget, includeTests, nil
-}
-
-func parseCodeRefsArgs(args []string) (root, subDir, symbol string, limit int, err error) {
-	root, limit = ".", 200
-	var pos []string
-	posOnly := false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if !posOnly && arg == "--" {
-			posOnly = true
-			continue
-		}
-		if !posOnly && strings.HasPrefix(arg, "-") {
-			name, val, hasEq := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "--"), "-"), "=")
-			switch name {
-			case "dir":
-				if !hasEq {
-					if i+1 >= len(args) {
-						return "", "", "", 0, errors.New("укажите значение флага -dir")
-					}
-					i++
-					val = args[i]
-				}
-				root = val
-			case "limit":
-				if !hasEq {
-					if i+1 >= len(args) {
-						return "", "", "", 0, errors.New("укажите значение флага -limit")
-					}
-					i++
-					val = args[i]
-				}
-				n, perr := strconv.Atoi(val)
-				if perr != nil || n <= 0 {
-					return "", "", "", 0, fmt.Errorf("некорректное значение -limit %q", val)
-				}
-				limit = n
-			default:
-				return "", "", "", 0, fmt.Errorf("неизвестный флаг %q", arg)
-			}
-			continue
-		}
-		pos = append(pos, arg)
-	}
-	if len(pos) < 1 || len(pos) > 2 {
-		return "", "", "", 0, errors.New("использование: vrn agent code refs SYMBOL [DIR] [-dir ROOT] [-limit 200]")
-	}
-	symbol = pos[0]
-	if len(pos) == 2 {
-		subDir = pos[1]
-	}
-	return root, subDir, symbol, limit, nil
-}
-
-func parseCodeDirAndPos(args []string) (root string, pos []string, err error) {
-	root = "."
-	posOnly := false
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
-		if !posOnly && arg == "--" {
-			posOnly = true
-			continue
-		}
-		if !posOnly && strings.HasPrefix(arg, "-") {
-			name, val, hasEq := strings.Cut(strings.TrimPrefix(strings.TrimPrefix(arg, "--"), "-"), "=")
-			if name != "dir" {
-				return "", nil, fmt.Errorf("неизвестный флаг %q", arg)
-			}
-			if !hasEq {
-				if i+1 >= len(args) {
-					return "", nil, errors.New("укажите значение флага -dir")
-				}
-				i++
-				val = args[i]
-			}
-			root = val
-			continue
-		}
-		pos = append(pos, arg)
-	}
-	return root, pos, nil
 }

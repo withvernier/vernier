@@ -12,50 +12,31 @@ import (
 	"vernier/internal/agentcli/workflow"
 )
 
-func HandoffCmd(c deskclient.Client, ctx context.Context, args []string, in io.Reader) (object, error) {
-	if len(args) < 2 || !taskKeyPattern.MatchString(args[1]) {
-		return nil, errors.New(deskclient.UsageText)
-	}
-	sub, key, rest := args[0], args[1], args[2:]
-	switch sub {
-	case "watch":
-		return watchHandoff(c, ctx, key, rest)
-	case "show", "offer":
-		return handoffPrepare(c, ctx, sub, key, rest, in)
-	case "accept":
-		return handoffAcceptCmd(c, ctx, key, rest, in, nil)
-	case "decline", "cancel":
-		return handoffResolveCmd(c, ctx, sub, key, rest, in)
-	default:
-		return nil, errors.New(deskclient.UsageText)
-	}
+type HandoffPrepareOptions struct {
+	Sub    string
+	Task   string
+	RunID  int64
+	Part   string
+	To     string
+	Holder string
+	Rev    int64
+	Body   string
 }
 
-func handoffPrepare(c deskclient.Client, ctx context.Context, sub, key string, args []string, in io.Reader) (object, error) {
-	f := deskclient.Flags("handoff " + sub)
-	runID := f.Int64("run", 0, "")
-	partFlag := f.String("part", "", "")
-	toFlag := f.String("to", "", "")
-	holderFlag := f.String("holder", "", "")
-	var rev int64
-	var bodyFlag string
-	if sub == "offer" {
-		f.Int64Var(&rev, "rev", 0, "")
-		f.StringVar(&bodyFlag, "body", "", "")
-	}
-	if f.Parse(args) != nil || f.NArg() != 0 || *runID < 1 || !deskclient.PartKey.MatchString(*partFlag) {
+func RunHandoffPrepare(c deskclient.Client, ctx context.Context, opts HandoffPrepareOptions, in io.Reader) (object, error) {
+	if !taskKeyPattern.MatchString(opts.Task) || opts.RunID < 1 || !deskclient.PartKey.MatchString(opts.Part) {
 		return nil, errors.New(deskclient.UsageText)
 	}
-	to := strings.TrimSpace(*toFlag)
+	to := strings.TrimSpace(opts.To)
 	if to == "" {
 		return nil, errors.New("укажите получателя передачи через -to")
 	}
-	holder := strings.TrimSpace(*holderFlag)
-	body, err := readBodyInput(bodyFlag, in)
+	holder := strings.TrimSpace(opts.Holder)
+	body, err := readBodyInput(opts.Body, in)
 	if err != nil {
 		return nil, err
 	}
-	if sub == "offer" && rev <= 0 {
+	if opts.Sub == "offer" && opts.Rev <= 0 {
 		return nil, errors.New(deskclient.UsageText)
 	}
 
@@ -63,23 +44,23 @@ func handoffPrepare(c deskclient.Client, ctx context.Context, sub, key string, a
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.Lookup(key)
+	t, err := s.Lookup(opts.Task)
 	if err != nil {
 		return nil, err
 	}
-	if sub == "offer" && deskclient.CheckTaskRev(s, t, rev) != nil {
+	if opts.Sub == "offer" && deskclient.CheckTaskRev(s, t, opts.Rev) != nil {
 		return nil, deskclient.ErrStale
 	}
 	uIdx := slices.IndexFunc(t.Runs, func(u binding) bool {
-		return u.ID == *runID && u.Part == *partFlag && u.Plan == t.Plan
+		return u.ID == opts.RunID && u.Part == opts.Part && u.Plan == t.Plan
 	})
 	if uIdx < 0 {
-		return nil, fmt.Errorf("активный запуск %d для части %s не найден в %s, проверьте next", *runID, *partFlag, t.Key())
+		return nil, fmt.Errorf("активный запуск %d для части %s не найден в %s, проверьте next", opts.RunID, opts.Part, t.Key())
 	}
 	u := t.Runs[uIdx]
-	pIdx := slices.IndexFunc(t.Parts, func(p part) bool { return p.Key == *partFlag })
+	pIdx := slices.IndexFunc(t.Parts, func(p part) bool { return p.Key == opts.Part })
 	if pIdx < 0 || t.Verdict != "approve" {
-		return nil, fmt.Errorf("проверьте утверждённый план и часть %s через next", *partFlag)
+		return nil, fmt.Errorf("проверьте утверждённый план и часть %s через next", opts.Part)
 	}
 	p := t.Parts[pIdx]
 	if holder == "" {
@@ -97,7 +78,7 @@ func handoffPrepare(c deskclient.Client, ctx context.Context, sub, key string, a
 		return nil, err
 	}
 	brief := BuildHandoffBrief(c, s, t, u, p, to, work, changedPaths, body)
-	if sub == "show" {
+	if opts.Sub == "show" {
 		return brief, nil
 	}
 
@@ -108,7 +89,7 @@ func handoffPrepare(c deskclient.Client, ctx context.Context, sub, key string, a
 		return nil, errors.New("проверьте номер запуска, часть, каталог и ветку через next")
 	}
 	msg := object{
-		"action": "handoff_offer", "rev": rev, "task": t.ID,
+		"action": "handoff_offer", "rev": opts.Rev, "task": t.ID,
 		"run": u.ID, "part": p.Key, "recipient": to,
 		"root": work["root"], "branch": work["branch"], "sha": work["head"],
 		"handoff_summary": object{
@@ -136,7 +117,7 @@ func handoffPrepare(c deskclient.Client, ctx context.Context, sub, key string, a
 	}
 	return object{
 		"action":  "handoff_offer",
-		"rev":     deskclient.CommittedRev(res.Rev, deskclient.EffectiveWriteRev(s, rev)),
+		"rev":     deskclient.CommittedRev(res.Rev, deskclient.EffectiveWriteRev(s, opts.Rev)),
 		"task":    t.Key(),
 		"handoff": res.Handoff,
 		"run":     res.Run,
@@ -205,24 +186,31 @@ func BuildHandoffBrief(c deskclient.Client, s state, t task, u binding, p part, 
 	return out
 }
 
-func handoffAcceptCmd(c deskclient.Client, ctx context.Context, key string, args []string, in io.Reader, watch *HandoffWatch) (object, error) {
-	f := deskclient.Flags("handoff accept")
-	rev := f.Int64("rev", 0, "")
-	handoffID := f.Int64("handoff", 0, "")
-	holderFlag := f.String("holder", "", "")
-	accept := f.Bool("accept", false, "")
-	bodyFlag := f.String("body", "", "")
-	if f.Parse(args) != nil || f.NArg() != 0 || *rev <= 0 || *handoffID <= 0 {
+type HandoffAcceptOptions struct {
+	Task      string
+	Rev       int64
+	HandoffID int64
+	Holder    string
+	Accept    bool
+	Body      string
+}
+
+func RunHandoffAccept(c deskclient.Client, ctx context.Context, opts HandoffAcceptOptions, in io.Reader) (object, error) {
+	return handoffAcceptWithWatch(c, ctx, opts, in, nil)
+}
+
+func handoffAcceptWithWatch(c deskclient.Client, ctx context.Context, opts HandoffAcceptOptions, in io.Reader, watch *HandoffWatch) (object, error) {
+	if !taskKeyPattern.MatchString(opts.Task) || opts.Rev <= 0 || opts.HandoffID <= 0 {
 		return nil, errors.New(deskclient.UsageText)
 	}
-	holder := strings.TrimSpace(*holderFlag)
+	holder := strings.TrimSpace(opts.Holder)
 	if holder == "" {
 		return nil, errors.New("укажите получателя через -holder")
 	}
-	if !*accept {
+	if !opts.Accept {
 		return nil, errors.New("для принятия передачи укажите явное подтверждение -accept")
 	}
-	body, err := readBodyInput(*bodyFlag, in)
+	body, err := readBodyInput(opts.Body, in)
 	if err != nil {
 		return nil, err
 	}
@@ -231,16 +219,16 @@ func handoffAcceptCmd(c deskclient.Client, ctx context.Context, key string, args
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.Lookup(key)
+	t, err := s.Lookup(opts.Task)
 	if err != nil {
 		return nil, err
 	}
-	if err := deskclient.CheckTaskRev(s, t, *rev); err != nil {
+	if err := deskclient.CheckTaskRev(s, t, opts.Rev); err != nil {
 		return nil, err
 	}
-	hIdx := slices.IndexFunc(t.Handoffs, func(h handoff) bool { return h.ID == *handoffID && h.Status == "pending" })
+	hIdx := slices.IndexFunc(t.Handoffs, func(h handoff) bool { return h.ID == opts.HandoffID && h.Status == "pending" })
 	if hIdx < 0 {
-		return nil, fmt.Errorf("открытое предложение передачи %d не найдено в %s, проверьте next", *handoffID, t.Key())
+		return nil, fmt.Errorf("открытое предложение передачи %d не найдено в %s, проверьте next", opts.HandoffID, t.Key())
 	}
 	h := t.Handoffs[hIdx]
 	if h.To != holder {
@@ -265,7 +253,7 @@ func handoffAcceptCmd(c deskclient.Client, ctx context.Context, key string, args
 		}
 	}
 	msg := object{
-		"action": "handoff_accept", "rev": *rev, "task": t.ID,
+		"action": "handoff_accept", "rev": opts.Rev, "task": t.ID,
 		"handoff": h.ID, "run": h.Run, "part": h.Part, "plan": h.Plan,
 		"holder": holder, "accept": true,
 		"root": work["root"], "branch": work["branch"], "sha": work["head"],
@@ -286,7 +274,7 @@ func handoffAcceptCmd(c deskclient.Client, ctx context.Context, key string, args
 	}
 	return object{
 		"action":  "handoff_accept",
-		"rev":     deskclient.CommittedRev(res.Rev, deskclient.EffectiveWriteRev(s, *rev)),
+		"rev":     deskclient.CommittedRev(res.Rev, deskclient.EffectiveWriteRev(s, opts.Rev)),
 		"task":    t.Key(),
 		"handoff": res.Handoff,
 		"run":     res.Run,
@@ -300,20 +288,24 @@ func handoffAcceptCmd(c deskclient.Client, ctx context.Context, key string, args
 	}, nil
 }
 
-func handoffResolveCmd(c deskclient.Client, ctx context.Context, sub, key string, args []string, in io.Reader) (object, error) {
-	f := deskclient.Flags("handoff " + sub)
-	rev := f.Int64("rev", 0, "")
-	handoffID := f.Int64("handoff", 0, "")
-	holderFlag := f.String("holder", "", "")
-	bodyFlag := f.String("body", "", "")
-	if f.Parse(args) != nil || f.NArg() != 0 || *rev <= 0 || *handoffID <= 0 {
+type HandoffResolveOptions struct {
+	Sub       string
+	Task      string
+	Rev       int64
+	HandoffID int64
+	Holder    string
+	Body      string
+}
+
+func RunHandoffResolve(c deskclient.Client, ctx context.Context, opts HandoffResolveOptions, in io.Reader) (object, error) {
+	if !taskKeyPattern.MatchString(opts.Task) || opts.Rev <= 0 || opts.HandoffID <= 0 {
 		return nil, errors.New(deskclient.UsageText)
 	}
-	holder := strings.TrimSpace(*holderFlag)
+	holder := strings.TrimSpace(opts.Holder)
 	if holder == "" {
 		return nil, errors.New("укажите исполнителя через -holder")
 	}
-	body, err := readBodyInput(*bodyFlag, in)
+	body, err := readBodyInput(opts.Body, in)
 	if err != nil {
 		return nil, err
 	}
@@ -322,15 +314,15 @@ func handoffResolveCmd(c deskclient.Client, ctx context.Context, sub, key string
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.Lookup(key)
+	t, err := s.Lookup(opts.Task)
 	if err != nil {
 		return nil, err
 	}
-	if err := deskclient.CheckTaskRev(s, t, *rev); err != nil {
+	if err := deskclient.CheckTaskRev(s, t, opts.Rev); err != nil {
 		return nil, err
 	}
-	action := "handoff_" + sub
-	msg := object{"action": action, "rev": *rev, "task": t.ID, "handoff": *handoffID, "holder": holder}
+	action := "handoff_" + opts.Sub
+	msg := object{"action": action, "rev": opts.Rev, "task": t.ID, "handoff": opts.HandoffID, "holder": holder}
 	if body != "" {
 		msg["body"] = body
 	}
@@ -343,12 +335,12 @@ func handoffResolveCmd(c deskclient.Client, ctx context.Context, sub, key string
 		return nil, fmt.Errorf("%w. Перед повтором сверьте снимок и историю", err)
 	}
 	status := "declined"
-	if sub == "cancel" {
+	if opts.Sub == "cancel" {
 		status = "cancelled"
 	}
 	return object{
 		"action":  action,
-		"rev":     deskclient.CommittedRev(res.Rev, deskclient.EffectiveWriteRev(s, *rev)),
+		"rev":     deskclient.CommittedRev(res.Rev, deskclient.EffectiveWriteRev(s, opts.Rev)),
 		"task":    t.Key(),
 		"handoff": res.Handoff,
 		"run":     res.Run,

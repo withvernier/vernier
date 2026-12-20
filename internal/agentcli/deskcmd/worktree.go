@@ -19,6 +19,17 @@ const (
 	unavailableDeskStaleAfterFloor = 72 * time.Hour
 )
 
+func WorktreePruneDeniedError() error {
+	return errors.New(i18n.T(deskclient.ResolveCLILocale(""), "cli.error.worktree_prune_operator_only"))
+}
+
+func WorktreeAudit(c deskclient.Client, ctx context.Context, staleAfter time.Duration, branch string, prune, allowPrune bool) (object, error) {
+	if prune && !allowPrune {
+		return nil, errors.New(i18n.T(deskclient.ResolveCLILocale(""), "cli.error.worktree_prune_flag_operator_only"))
+	}
+	return runWorktreeOp(c, ctx, staleAfter, strings.TrimSpace(branch), prune, false)
+}
+
 func WorktreeCommand(c deskclient.Client, ctx context.Context, args []string, allowPrune bool) (object, error) {
 	if len(args) == 0 {
 		return nil, errors.New(deskclient.UsageText)
@@ -27,7 +38,7 @@ func WorktreeCommand(c deskclient.Client, ctx context.Context, args []string, al
 	switch sub {
 	case "prune":
 		if !allowPrune {
-			return nil, errors.New(i18n.T(deskclient.ResolveCLILocale(""), "cli.error.worktree_prune_operator_only"))
+			return nil, WorktreePruneDeniedError()
 		}
 		f := deskclient.Flags("worktree prune")
 		staleAfter := f.Duration("stale-after", defaultWorktreeStaleAfter, "")
@@ -45,10 +56,7 @@ func WorktreeCommand(c deskclient.Client, ctx context.Context, args []string, al
 		if f.Parse(args[1:]) != nil || f.NArg() != 0 {
 			return nil, errors.New(deskclient.UsageText)
 		}
-		if *prune && !allowPrune {
-			return nil, errors.New(i18n.T(deskclient.ResolveCLILocale(""), "cli.error.worktree_prune_flag_operator_only"))
-		}
-		return runWorktreeOp(c, ctx, *staleAfter, strings.TrimSpace(*branch), *prune, false)
+		return WorktreeAudit(c, ctx, *staleAfter, *branch, *prune, allowPrune)
 	default:
 		return nil, errors.New(deskclient.UsageText)
 	}

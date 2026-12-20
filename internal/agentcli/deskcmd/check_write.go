@@ -36,56 +36,52 @@ func taskMatchesRun(t task, id int64, key string, work object) bool {
 	})
 }
 
-func CheckWrite(c deskclient.Client, ctx context.Context, s state, t task, args []string) (object, error) {
-	f := deskclient.Flags("check-write")
-	run := f.Int64("run", 0, "")
-	key := f.String("part", "", "")
-	all := f.Bool("all", false, "")
-	var paths []string
-	f.Func("path", "", func(path string) error {
+type CheckWriteOptions struct {
+	RunID int64
+	Part  string
+	All   bool
+	Paths []string
+}
+
+func CheckWriteWithOptions(c deskclient.Client, ctx context.Context, s state, t task, opts CheckWriteOptions) (object, error) {
+	paths := make([]string, 0, len(opts.Paths))
+	for _, path := range opts.Paths {
 		if !validPath(path) {
-			return errors.New("проверьте путь")
+			return nil, deskclient.SubcommandUsageError("check-write", "проверьте путь")
 		}
 		paths = append(paths, path)
-		return nil
-	})
-	if err := f.Parse(args); err != nil {
-		return nil, deskclient.SubcommandUsageError("check-write", err.Error())
 	}
-	if f.NArg() != 0 {
-		return nil, deskclient.SubcommandUsageError("check-write", "лишний аргумент: "+f.Arg(0))
-	}
-	if *run < 1 {
+	if opts.RunID < 1 {
 		return nil, deskclient.SubcommandUsageError("check-write", "укажите идентификатор запуска -run ID")
 	}
-	if !deskclient.PartKey.MatchString(*key) {
+	if !deskclient.PartKey.MatchString(opts.Part) {
 		return nil, deskclient.SubcommandUsageError("check-write", "укажите часть плана -part в виде R1")
 	}
-	if !*all && len(paths) == 0 {
+	if !opts.All && len(paths) == 0 {
 		return nil, deskclient.SubcommandUsageError("check-write", "укажите хотя бы один -path PATH или флаг -all")
 	}
-	i := slices.IndexFunc(t.Parts, func(p part) bool { return p.Key == *key })
+	i := slices.IndexFunc(t.Parts, func(p part) bool { return p.Key == opts.Part })
 	if t.ID == "" || t.Kind == "group" || t.Plan < 1 || t.Verdict != "approve" || t.State != "results_due" || i < 0 || !t.Parts[i].Unfinished() {
-		return nil, fmt.Errorf("проверьте в next, что %s входит в утверждённый план и ожидает результата", *key)
+		return nil, fmt.Errorf("проверьте в next, что %s входит в утверждённый план и ожидает результата", opts.Part)
 	}
 	if t.Parts[i].CriticalStep() != "" {
-		return nil, fmt.Errorf("для %s требуется решение A3, проверьте next", *key)
+		return nil, fmt.Errorf("для %s требуется решение A3, проверьте next", opts.Part)
 	}
 	if len(t.Parts[i].Paths) == 0 {
-		return nil, fmt.Errorf("для %s нет разрешённых путей, согласуйте новую версию плана", *key)
+		return nil, fmt.Errorf("для %s нет разрешённых путей, согласуйте новую версию плана", opts.Part)
 	}
-	if *all && len(paths) == 0 {
+	if opts.All && len(paths) == 0 {
 		paths = slices.Clone(t.Parts[i].Paths)
 	}
 	work, err := workingBranch(ctx, s, t)
 	if err != nil {
 		return nil, err
 	}
-	if !taskMatchesRun(t, *run, *key, work) {
-		return nil, fmt.Errorf("для %s сверьте запуск, версию плана, каталог и ветку через next", *key)
+	if !taskMatchesRun(t, opts.RunID, opts.Part, work) {
+		return nil, fmt.Errorf("для %s сверьте запуск, версию плана, каталог и ветку через next", opts.Part)
 	}
 	raw, err := json.Marshal(object{
-		"rev": s.Data.Rev, "task": t.ID, "plan": t.Plan, "part": *key, "run": *run,
+		"rev": s.Data.Rev, "task": t.ID, "plan": t.Plan, "part": opts.Part, "run": opts.RunID,
 		"repo": s.Project, "root": work["root"], "branch": work["branch"], "sha": work["head"], "paths": paths,
 	})
 	if err != nil || len(raw) > 128<<10 {
@@ -99,7 +95,7 @@ func CheckWrite(c deskclient.Client, ctx context.Context, s state, t task, args 
 		PathHints []openspec.PathHint `json:"path_hints,omitempty"`
 	}
 	workRoot, _ := work["root"].(string)
-	if err := c.RequestForPart(ctx, "POST", "/api/check-write", raw, &reply, *key); err != nil {
+	if err := c.RequestForPart(ctx, "POST", "/api/check-write", raw, &reply, opts.Part); err != nil {
 		if !strings.Contains(err.Error(), "path_hints:") {
 			if hints := openspec.ResolvePathHintsFromDir(workRoot, paths); len(hints) > 0 {
 				return nil, fmt.Errorf("%s %s", err.Error(), openspec.FormatPathHintsSummary(hints))
@@ -107,8 +103,8 @@ func CheckWrite(c deskclient.Client, ctx context.Context, s state, t task, args 
 		}
 		return nil, err
 	}
-	if !reply.Allowed || reply.Rev != s.Data.Rev || reply.Part != *key || reply.Run != *run {
-		return nil, fmt.Errorf("запись для %s не подтверждена, проверьте next", *key)
+	if !reply.Allowed || reply.Rev != s.Data.Rev || reply.Part != opts.Part || reply.Run != opts.RunID {
+		return nil, fmt.Errorf("запись для %s не подтверждена, проверьте next", opts.Part)
 	}
 	hints := reply.PathHints
 	if len(hints) == 0 {

@@ -13,26 +13,24 @@ import (
 	"vernier/internal/gitcheck"
 )
 
-func TestGuardCommand(ctx context.Context, args []string, out io.Writer) error {
-	f := deskclient.Flags("test-guard")
-	baseRef := f.String("base", "", "")
-	headRef := f.String("head", "", "")
-	worktree := f.Bool("worktree", false, "")
-	dir := f.String("dir", ".", "")
-	if err := f.Parse(args); err != nil || f.NArg() != 0 {
-		return errors.New(deskclient.UsageText)
-	}
+type TestGuardOptions struct {
+	Base     string
+	Head     string
+	Worktree bool
+	Dir      string
+}
 
-	base := strings.TrimSpace(*baseRef)
-	head := strings.TrimSpace(*headRef)
-	if *worktree && head != "" {
+func RunTestGuard(ctx context.Context, opts TestGuardOptions, out io.Writer) error {
+	base := strings.TrimSpace(opts.Base)
+	head := strings.TrimSpace(opts.Head)
+	if opts.Worktree && head != "" {
 		return errors.New("укажите либо -head, либо -worktree")
 	}
-	if !*worktree && base == "" && head != "" {
+	if !opts.Worktree && base == "" && head != "" {
 		return errors.New("укажите -base SHA для сравнения с -head")
 	}
 
-	targetDir := strings.TrimSpace(*dir)
+	targetDir := strings.TrimSpace(opts.Dir)
 	if targetDir == "" {
 		targetDir = "."
 	}
@@ -48,7 +46,7 @@ func TestGuardCommand(ctx context.Context, args []string, out io.Writer) error {
 	repo := gitcheck.Repository{Path: root}
 
 	var report gitcheck.TestWeakeningReport
-	useWorktree := *worktree || (base == "" && head == "")
+	useWorktree := opts.Worktree || (base == "" && head == "")
 	if useWorktree {
 		if base == "" {
 			base = "HEAD"

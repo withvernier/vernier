@@ -12,43 +12,38 @@ import (
 	"vernier/internal/agentcli/deskclient"
 )
 
-func ResearchCommand(ctx context.Context, c deskclient.Client, args []string) (deskclient.Object, error) {
-	if len(args) == 0 {
-		return nil, errors.New("укажите подкоманду research: search <QUERY> или fetch <ID>")
-	}
-	sub, tail := strings.ToLower(strings.TrimSpace(args[0])), args[1:]
-	switch sub {
-	case "search":
-		return researchSearchCommand(ctx, c, tail)
-	case "fetch":
-		return researchFetchCommand(ctx, c, tail)
-	default:
-		return nil, fmt.Errorf("неизвестная подкоманда research %q (доступны только read-only: search, fetch)", sub)
-	}
+type ResearchSearchOptions struct {
+	Sources string
+	Limit   int
+	Offline bool
+	Refresh bool
+	Query   []string
 }
 
-func researchSearchCommand(ctx context.Context, c deskclient.Client, args []string) (object, error) {
-	sourcesRaw, limit, offline, refresh, pos, err := parseResearchSearchArgs(args)
-	if err != nil {
-		return nil, errors.New("использование: vrn agent research search <QUERY> [-sources arxiv,openalex] [-limit 5] [-offline] [-refresh]")
-	}
-	query := strings.TrimSpace(strings.Join(pos, " "))
+type ResearchFetchOptions struct {
+	ID      string
+	Offline bool
+	Refresh bool
+}
+
+func RunResearchSearch(ctx context.Context, c deskclient.Client, opts ResearchSearchOptions) (deskclient.Object, error) {
+	query := strings.TrimSpace(strings.Join(opts.Query, " "))
 	if query == "" {
 		return nil, errors.New("укажите поисковый запрос: vrn agent research search <QUERY>")
 	}
-	if limit <= 0 || limit > 20 {
+	if opts.Limit <= 0 || opts.Limit > 20 {
 		return nil, errors.New("значение -limit должно быть в диапазоне 1..20")
 	}
-	sources, err := parseResearchSourcesFlag(sourcesRaw)
+	sources, err := parseResearchSourcesFlag(opts.Sources)
 	if err != nil {
 		return nil, err
 	}
 	payload, err := json.Marshal(map[string]any{
 		"query":   query,
 		"sources": sources,
-		"limit":   limit,
-		"offline": offline,
-		"refresh": refresh,
+		"limit":   opts.Limit,
+		"offline": opts.Offline,
+		"refresh": opts.Refresh,
 	})
 	if err != nil {
 		return nil, err
@@ -86,58 +81,17 @@ func parseResearchSourcesFlag(raw string) ([]string, error) {
 	return out, nil
 }
 
-func parseResearchSearchArgs(args []string) (sources string, limit int, offline, refresh bool, pos []string, err error) {
-	f := deskclient.Flags("research search")
-	sFlag := f.String("sources", "", "")
-	lFlag := f.Int("limit", 5, "")
-	oFlag := f.Bool("offline", false, "")
-	rFlag := f.Bool("refresh", false, "")
-	norm := deskclient.NormalizeLegacySubFlags(args)
-	for i := 0; i < len(norm); i++ {
-		arg := norm[i]
-		switch {
-		case arg == "-offline" || strings.HasPrefix(arg, "-offline=") || arg == "-refresh" || strings.HasPrefix(arg, "-refresh="):
-			if err = f.Parse([]string{arg}); err != nil {
-				return
-			}
-		case arg == "-sources" || arg == "-limit":
-			if i+1 >= len(norm) {
-				err = errors.New("missing flag value")
-				return
-			}
-			if err = f.Parse(norm[i : i+2]); err != nil {
-				return
-			}
-			i++
-		case strings.HasPrefix(arg, "-sources=") || strings.HasPrefix(arg, "-limit="):
-			if err = f.Parse([]string{arg}); err != nil {
-				return
-			}
-		case strings.HasPrefix(arg, "-"):
-			err = fmt.Errorf("unknown flag %s", arg)
-			return
-		default:
-			pos = append(pos, arg)
-		}
-	}
-	return *sFlag, *lFlag, *oFlag, *rFlag, pos, nil
-}
-
-func researchFetchCommand(ctx context.Context, c deskclient.Client, args []string) (object, error) {
-	offline, refresh, pos, err := parseResearchFetchArgs(args)
-	if err != nil {
-		return nil, errors.New("использование: vrn agent research fetch <ID> [-offline] [-refresh]")
-	}
-	if len(pos) != 1 || strings.TrimSpace(pos[0]) == "" {
+func RunResearchFetch(ctx context.Context, c deskclient.Client, opts ResearchFetchOptions) (deskclient.Object, error) {
+	paperID := strings.TrimSpace(opts.ID)
+	if paperID == "" {
 		return nil, errors.New("укажите идентификатор статьи: vrn agent research fetch <ID>")
 	}
-	paperID := strings.TrimSpace(pos[0])
 	path := "/api/agent/research/paper/" + url.PathEscape(paperID)
 	q := url.Values{}
-	if offline {
+	if opts.Offline {
 		q.Set("offline", "1")
 	}
-	if refresh {
+	if opts.Refresh {
 		q.Set("refresh", "1")
 	}
 	if enc := q.Encode(); enc != "" {
@@ -148,26 +102,4 @@ func researchFetchCommand(ctx context.Context, c deskclient.Client, args []strin
 		return nil, err
 	}
 	return out, nil
-}
-
-func parseResearchFetchArgs(args []string) (offline, refresh bool, pos []string, err error) {
-	f := deskclient.Flags("research fetch")
-	oFlag := f.Bool("offline", false, "")
-	rFlag := f.Bool("refresh", false, "")
-	norm := deskclient.NormalizeLegacySubFlags(args)
-	for i := 0; i < len(norm); i++ {
-		arg := norm[i]
-		switch {
-		case arg == "-offline" || strings.HasPrefix(arg, "-offline=") || arg == "-refresh" || strings.HasPrefix(arg, "-refresh="):
-			if err = f.Parse([]string{arg}); err != nil {
-				return
-			}
-		case strings.HasPrefix(arg, "-"):
-			err = fmt.Errorf("unknown flag %s", arg)
-			return
-		default:
-			pos = append(pos, arg)
-		}
-	}
-	return *oFlag, *rFlag, pos, nil
 }

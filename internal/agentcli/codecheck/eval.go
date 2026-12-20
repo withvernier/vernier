@@ -48,39 +48,64 @@ const evaluateUsage = `использование:
   vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-scenario NAME] -cmd "<cmd>" [-cmd ...]
   vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -test TEST [-runner go|bun|junit] [-scenario NAME]`
 
-func EvaluateCommand(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, args []string, out io.Writer) error {
-	if err := deskclient.CheckCommonFlagMistakes("evaluate", args); err != nil {
+type EvaluateOptions struct {
+	Ref         string
+	Dir         string
+	Timeout     time.Duration
+	Base        string
+	CompareBase bool
+	Runner      string
+	Pkg         string
+	Test        string
+	Scenario    string
+	Cmds        []string
+	HasRunTrap  bool
+	ExtraArgs   []string
+}
+
+func RunEvaluate(ctx context.Context, c deskclient.Client, hooks EvaluateHooks, opts EvaluateOptions, out io.Writer) error {
+	var mistakeArgs []string
+	mistakeArgs = append(mistakeArgs, opts.ExtraArgs...)
+	if opts.HasRunTrap {
+		mistakeArgs = append(mistakeArgs, "--run", "1")
+	}
+	if err := deskclient.CheckCommonFlagMistakes("evaluate", mistakeArgs); err != nil {
 		return err
 	}
-	f := deskclient.Flags("evaluate")
-	ref := f.String("ref", "HEAD", "")
-	dir := f.String("dir", ".", "")
-	timeout := f.Duration("timeout", eval.DefaultTimeout, "")
-	base := f.String("base", "", "")
-	compareBase := f.Bool("compare-base", false, "")
-	runner := f.String("runner", "", "")
-	pkg := f.String("pkg", "", "")
-	testName := f.String("test", "", "")
-	scenario := f.String("scenario", "", "")
-	var cmds EvalCmdList
-	f.Var(&cmds, "cmd", "")
-	if err := f.Parse(args); err != nil || f.NArg() != 0 {
+	if len(opts.ExtraArgs) > 0 {
 		return errors.New(evaluateUsage)
 	}
-	if *timeout <= 0 {
+	timeout := opts.Timeout
+	if timeout <= 0 {
 		return errors.New("параметр -timeout должен быть больше 0")
 	}
+	cmds := make([]string, 0, len(opts.Cmds))
+	for _, raw := range opts.Cmds {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			return errors.New(evaluateUsage)
+		}
+		cmds = append(cmds, trimmed)
+	}
 
-	baseTrim := strings.TrimSpace(*base)
-	pkgTrim := strings.TrimSpace(*pkg)
-	testTrim := strings.TrimSpace(*testName)
-	scenarioTrim := strings.TrimSpace(*scenario)
-	if *compareBase {
-		if *runner != "" || pkgTrim != "" || testTrim != "" {
+	ref := opts.Ref
+	if ref == "" {
+		ref = "HEAD"
+	}
+	dir := opts.Dir
+	if dir == "" {
+		dir = "."
+	}
+	baseTrim := strings.TrimSpace(opts.Base)
+	pkgTrim := strings.TrimSpace(opts.Pkg)
+	testTrim := strings.TrimSpace(opts.Test)
+	scenarioTrim := strings.TrimSpace(opts.Scenario)
+	if opts.CompareBase {
+		if opts.Runner != "" || pkgTrim != "" || testTrim != "" {
 			return errors.New("флаг -compare-base несовместим с регрессионным режимом (-pkg/-test/-runner)")
 		}
-	} else if *runner != "" || baseTrim != "" || pkgTrim != "" || testTrim != "" {
-		return runRegressionEvaluate(ctx, c, hooks, out, strings.TrimSpace(*dir), baseTrim, strings.TrimSpace(*ref), pkgTrim, testTrim, scenarioTrim, *runner, []string(cmds), *timeout)
+	} else if opts.Runner != "" || baseTrim != "" || pkgTrim != "" || testTrim != "" {
+		return runRegressionEvaluate(ctx, c, hooks, out, strings.TrimSpace(dir), baseTrim, strings.TrimSpace(ref), pkgTrim, testTrim, scenarioTrim, opts.Runner, cmds, timeout)
 	}
 
 	if len(cmds) == 0 {
@@ -93,12 +118,12 @@ func EvaluateCommand(ctx context.Context, c deskclient.Client, hooks EvaluateHoo
 	}
 
 	report, err := eval.Evaluate(ctx, eval.Request{
-		RepoDir:     strings.TrimSpace(*dir),
-		Ref:         strings.TrimSpace(*ref),
+		RepoDir:     strings.TrimSpace(dir),
+		Ref:         strings.TrimSpace(ref),
 		BaseRef:     baseTrim,
-		CompareBase: *compareBase,
-		Commands:    []string(cmds),
-		Timeout:     *timeout,
+		CompareBase: opts.CompareBase,
+		Commands:    cmds,
+		Timeout:     timeout,
 	})
 	if err != nil {
 		return err
@@ -117,10 +142,10 @@ func EvaluateCommand(ctx context.Context, c deskclient.Client, hooks EvaluateHoo
 	}
 	if !report.DirtyAfterEval {
 		if report.Passed {
-			payload.OutcomeRecorded = RecordEvalReportOutcome(c, ctx, strings.TrimSpace(*dir), report)
+			payload.OutcomeRecorded = RecordEvalReportOutcome(c, ctx, strings.TrimSpace(dir), report)
 		}
 		if hooks.RecordEvalArtifact != nil {
-			payload.ArtifactRecorded = hooks.RecordEvalArtifact(ctx, strings.TrimSpace(*dir), report)
+			payload.ArtifactRecorded = hooks.RecordEvalArtifact(ctx, strings.TrimSpace(dir), report)
 		}
 	}
 	if err := json.NewEncoder(out).Encode(payload); err != nil {

@@ -20,21 +20,25 @@ type ContextDeps struct {
 	Show        func(deskclient.State, deskclient.Task) deskclient.Object
 }
 
-func TaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, args []string) (deskclient.Object, error) {
-	var key string
-	if len(args) > 0 && strings.HasPrefix(args[0], "VRN-") {
-		key, args = args[0], args[1:]
-	}
-	f := deskclient.Flags("context")
-	since := f.String("since", "", "")
-	search := f.String("search", "", "")
-	partArg := f.String("part", "", "")
-	tierArg := f.String("tier", openspec.TierAuto, "")
-	withCursor := f.Bool("with-cursor", false, "")
-	if f.Parse(args) != nil || f.NArg() != 0 {
+type ContextOptions struct {
+	Task       string
+	Since      string
+	Search     string
+	Part       string
+	Tier       string
+	WithCursor bool
+}
+
+func RunTaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, opts ContextOptions) (deskclient.Object, error) {
+	key := opts.Task
+	if key != "" && !strings.HasPrefix(key, "VRN-") {
 		return nil, errors.New(deskclient.UsageText)
 	}
-	tier, err := openspec.ParseTier(*tierArg)
+	tierRaw := opts.Tier
+	if tierRaw == "" {
+		tierRaw = openspec.TierAuto
+	}
+	tier, err := openspec.ParseTier(tierRaw)
 	if err != nil {
 		return nil, err
 	}
@@ -47,8 +51,8 @@ func TaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, arg
 		return nil, err
 	}
 	if choices != nil {
-		if *search != "" {
-			return object{"project": s.Project, "rev": s.Data.Rev, "mode": "search", "search": contextSearchResult(c, ctx, *search)}, nil
+		if opts.Search != "" {
+			return object{"project": s.Project, "rev": s.Data.Rev, "mode": "search", "search": contextSearchResult(c, ctx, opts.Search)}, nil
 		}
 		return object{"project": s.Project, "rev": s.Data.Rev, "next": "select_task", "choices": choices}, nil
 	}
@@ -63,7 +67,7 @@ func TaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, arg
 			step["next"] = "inspect"
 		}
 	}
-	focus, otherParts, err := FocusPart(t, step, *partArg)
+	focus, otherParts, err := FocusPart(t, step, opts.Part)
 	if err != nil {
 		return nil, err
 	}
@@ -110,13 +114,13 @@ func TaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, arg
 		Tier: tier,
 	})
 	scope := delivery.Scope(c, s, "context-v1/"+t.Key()+"/"+t.ID)
-	ContextChanges(step, scope, *since, s.Data.Rev, work, letters, git, snap, materials)
-	if compactL0 && !*withCursor && *since == "" {
+	ContextChanges(step, scope, opts.Since, s.Data.Rev, work, letters, git, snap, materials)
+	if compactL0 && !opts.WithCursor && opts.Since == "" {
 		delete(step, "cursor")
 	}
 
-	if *search != "" {
-		step["search"] = contextSearchResult(c, ctx, *search)
+	if opts.Search != "" {
+		step["search"] = contextSearchResult(c, ctx, opts.Search)
 	}
 	return step, nil
 }

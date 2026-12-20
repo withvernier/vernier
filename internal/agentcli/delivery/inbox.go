@@ -174,38 +174,70 @@ func InboxEnvelope(c deskclient.Client, s deskclient.State, sub Subscription, ta
 	return out
 }
 
+type DeliverOptions struct {
+	Sub         Subscription
+	Cursor      string
+	Limit       time.Duration
+	HasProject  bool
+	HasTask     bool
+	HasRun      bool
+	HasPageSize bool
+	HasPage     bool
+}
+
+func ValidateDeliveryOptions(cmd string, opts DeliverOptions) error {
+	sub := opts.Sub
+	if opts.Limit < 0 || !ValidConsumer.MatchString(sub.Consumer) || (cmd == "ack" && opts.Cursor == "") {
+		return errors.New(deskclient.UsageText)
+	}
+	if (opts.HasProject && (strings.TrimSpace(sub.Project) == "" || strings.TrimSpace(sub.Project) != sub.Project || strings.ContainsAny(sub.Project, "\r\n\x00"))) ||
+		(opts.HasTask && !deskclient.TaskKey.MatchString(sub.Task)) ||
+		(opts.HasRun && (sub.Run < 1 || sub.Task == "")) ||
+		(opts.HasPageSize && (sub.PageSize < 1 || sub.PageSize > InboxPageLimit || opts.HasPage || sub.Summary)) ||
+		(opts.HasPage && (sub.PageToken == "" || sub.Summary)) {
+		return errors.New(deskclient.UsageText)
+	}
+	return nil
+}
+
 func ParseDeliveryFlags(cmd string, args []string) (Subscription, string, time.Duration, error) {
 	f := deskclient.Flags(cmd)
-	var sub Subscription
-	var cursor string
-	var limit time.Duration
-	f.StringVar(&sub.Consumer, "consumer", "default", "")
-	f.StringVar(&sub.Project, "project", "", "")
-	f.StringVar(&sub.Task, "task", "", "")
-	f.Int64Var(&sub.Run, "run", 0, "")
+	var opts DeliverOptions
+	f.StringVar(&opts.Sub.Consumer, "consumer", "default", "")
+	f.StringVar(&opts.Sub.Project, "project", "", "")
+	f.StringVar(&opts.Sub.Task, "task", "", "")
+	f.Int64Var(&opts.Sub.Run, "run", 0, "")
 	switch cmd {
 	case "watch":
-		f.DurationVar(&limit, "timeout", 0, "")
+		f.DurationVar(&opts.Limit, "timeout", 0, "")
 	case "inbox":
-		f.BoolVar(&sub.Summary, "summary", false, "")
-		f.IntVar(&sub.PageSize, "page-size", 0, "")
-		f.StringVar(&sub.PageToken, "page", "", "")
+		f.BoolVar(&opts.Sub.Summary, "summary", false, "")
+		f.IntVar(&opts.Sub.PageSize, "page-size", 0, "")
+		f.StringVar(&opts.Sub.PageToken, "page", "", "")
 	case "ack":
-		f.StringVar(&cursor, "cursor", "", "")
+		f.StringVar(&opts.Cursor, "cursor", "", "")
 	}
-	if f.Parse(args) != nil || f.NArg() != 0 || limit < 0 || !ValidConsumer.MatchString(sub.Consumer) || cmd == "ack" && cursor == "" {
+	if f.Parse(args) != nil || f.NArg() != 0 {
 		return Subscription{}, "", 0, errors.New(deskclient.UsageText)
 	}
-	seen := map[string]bool{}
-	f.Visit(func(fl *flag.Flag) { seen[fl.Name] = true })
-	if (seen["project"] && (strings.TrimSpace(sub.Project) == "" || strings.TrimSpace(sub.Project) != sub.Project || strings.ContainsAny(sub.Project, "\r\n\x00"))) ||
-		(seen["task"] && !deskclient.TaskKey.MatchString(sub.Task)) ||
-		(seen["run"] && (sub.Run < 1 || sub.Task == "")) ||
-		(seen["page-size"] && (sub.PageSize < 1 || sub.PageSize > InboxPageLimit || seen["page"] || sub.Summary)) ||
-		(seen["page"] && (sub.PageToken == "" || sub.Summary)) {
-		return Subscription{}, "", 0, errors.New(deskclient.UsageText)
+	f.Visit(func(fl *flag.Flag) {
+		switch fl.Name {
+		case "project":
+			opts.HasProject = true
+		case "task":
+			opts.HasTask = true
+		case "run":
+			opts.HasRun = true
+		case "page-size":
+			opts.HasPageSize = true
+		case "page":
+			opts.HasPage = true
+		}
+	})
+	if err := ValidateDeliveryOptions(cmd, opts); err != nil {
+		return Subscription{}, "", 0, err
 	}
-	return sub, cursor, limit, nil
+	return opts.Sub, opts.Cursor, opts.Limit, nil
 }
 
 func Deliver(ctx context.Context, c *deskclient.Client, cmd string, args []string, briefFn func(deskclient.State) deskclient.Object) (deskclient.Object, error) {
@@ -213,9 +245,16 @@ func Deliver(ctx context.Context, c *deskclient.Client, cmd string, args []strin
 	if err != nil {
 		return nil, err
 	}
-	if limit > 0 {
+	return DeliverWithOptions(ctx, c, cmd, DeliverOptions{Sub: sub, Cursor: cursor, Limit: limit}, briefFn)
+}
+
+func DeliverWithOptions(ctx context.Context, c *deskclient.Client, cmd string, opts DeliverOptions, briefFn func(deskclient.State) deskclient.Object) (deskclient.Object, error) {
+	if err := ValidateDeliveryOptions(cmd, opts); err != nil {
+		return nil, err
+	}
+	if opts.Limit > 0 {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, limit)
+		ctx, cancel = context.WithTimeout(ctx, opts.Limit)
 		defer cancel()
 	}
 	updates := deskclient.RevisionWaiter{Watch: cmd == "watch"}
@@ -226,9 +265,9 @@ func Deliver(ctx context.Context, c *deskclient.Client, cmd string, args []strin
 			return nil, err
 		}
 		if cmd == "ack" {
-			return AcknowledgeFor(*c, s, sub, cursor)
+			return AcknowledgeFor(*c, s, opts.Sub, opts.Cursor)
 		}
-		nextScope, target, err := ResolveSubscription(*c, s, sub)
+		nextScope, target, err := ResolveSubscription(*c, s, opts.Sub)
 		if err != nil {
 			return nil, err
 		}
@@ -236,7 +275,7 @@ func Deliver(ctx context.Context, c *deskclient.Client, cmd string, args []strin
 			return nil, errors.New("во время ожидания сменился проект CTX")
 		}
 		scope = nextScope
-		out, ready, err := InboxFor(*c, s, sub, scope, target, briefFn)
+		out, ready, err := InboxFor(*c, s, opts.Sub, scope, target, briefFn)
 		if !updates.Watch || ready || err != nil {
 			return out, err
 		}

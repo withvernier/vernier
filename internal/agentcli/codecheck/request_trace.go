@@ -1,14 +1,12 @@
 package codecheck
 
 import (
-	"flag"
 	"fmt"
 	"io/fs"
 	"path/filepath"
 	"slices"
 	"strings"
 
-	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/openspec"
 )
 
@@ -19,15 +17,6 @@ type archRequestTraceFlags struct {
 	stack        string
 	cmdPaths     multiFlag
 	exposedSlugs multiFlag
-}
-
-func (rt *archRequestTraceFlags) bind(f *flag.FlagSet) {
-	f.BoolVar(&rt.enabled, "request-trace", false, "")
-	f.BoolVar(&rt.materials, "materials", false, "")
-	f.Var(&rt.paths, "path", "")
-	f.StringVar(&rt.stack, "stack", "", "")
-	f.Var(&rt.cmdPaths, "cmd-path", "")
-	f.Var(&rt.exposedSlugs, "exposed-slug", "")
 }
 
 func (rt archRequestTraceFlags) active() bool {
@@ -214,64 +203,6 @@ func validateArchCheckFlags(erosion, reflexion bool, baseRef string) error {
 		return fmt.Errorf("флаг -base поддерживается только вместе с -erosion или -reflexion")
 	}
 	return nil
-}
-
-func hasRequestTraceFlag(args []string) bool {
-	for _, arg := range args {
-		if arg == "--" {
-			return false
-		}
-		if !strings.HasPrefix(arg, "-") {
-			continue
-		}
-		name := strings.TrimLeft(arg, "-")
-		if eq := strings.IndexByte(name, '='); eq >= 0 {
-			name = name[:eq]
-		}
-		switch name {
-		case "request-trace", "materials", "path", "stack", "cmd-path", "exposed-slug":
-			return true
-		}
-	}
-	return false
-}
-
-func maybeArchCheckRequestTrace(args []string) (object, bool, error) {
-	if !hasRequestTraceFlag(args) {
-		return nil, false, nil
-	}
-	f := deskclient.Flags("arch check")
-	erosion := f.Bool("erosion", false, "")
-	reflexion := f.Bool("reflexion", false, "")
-	strict := f.Bool("strict", false, "")
-	baseRef := f.String("base", "", "")
-	maxFunc := f.Int("max-func-lines", openspec.DefaultMaxFuncLines, "")
-	maxFile := f.Int("max-file-lines", openspec.DefaultMaxFileLines, "")
-	maxClone := f.Float64("max-clone-ratio", openspec.DefaultMaxCloneRatio, "")
-	dir := f.String("dir", ".", "")
-	var rt archRequestTraceFlags
-	rt.bind(f)
-	if err := f.Parse(args); err != nil || f.NArg() != 0 {
-		return nil, true, fmt.Errorf("%s", deskclient.UsageText)
-	}
-	if *erosion {
-		return nil, true, fmt.Errorf("используйте -erosion и -request-trace раздельно")
-	}
-	if strings.TrimSpace(*baseRef) != "" {
-		return nil, true, fmt.Errorf("флаг -base поддерживается только вместе с -erosion")
-	}
-	if *maxFunc <= 0 || *maxFile <= 0 || *maxClone <= 0 || *maxClone > 1 {
-		return nil, true, fmt.Errorf("проверьте лимиты erosion: -max-func-lines > 0, -max-file-lines > 0, 0 < -max-clone-ratio <= 1")
-	}
-	if !rt.active() {
-		return nil, false, nil
-	}
-	if *reflexion {
-		out, err := archCheckReflexionWithTrace(*dir, *strict, rt)
-		return out, true, err
-	}
-	out, err := archCheckRequestTrace(*dir, *strict, rt)
-	return out, true, err
 }
 
 func requestTraceSummaryObject(report openspec.RequestTraceReport) object {
