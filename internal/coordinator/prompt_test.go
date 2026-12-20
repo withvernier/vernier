@@ -322,3 +322,45 @@ func TestBuildDispatchPromptDetectsPolyglotToolchainAndBaseRef(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildDispatchAndResumePromptIncludeOperatorLanguagePolicy(t *testing.T) {
+	t.Setenv("VRN_LANG", "ja")
+	dispatchPrompt, err := BuildDispatchPrompt(PromptInput{
+		TaskKey: "VRN-744",
+		PartKey: "R1",
+		Locale:  "ru",
+	})
+	if err != nil {
+		t.Fatalf("BuildDispatchPrompt: %v", err)
+	}
+	if !strings.Contains(dispatchPrompt, "Preferred operator locale is Russian (ru)") ||
+		!strings.Contains(dispatchPrompt, "strictly in Russian") {
+		t.Fatalf("dispatch prompt missing explicit Russian language policy:\n%s", dispatchPrompt)
+	}
+
+	envPrompt, err := BuildDispatchPrompt(PromptInput{
+		TaskKey: "VRN-744",
+		PartKey: "R1",
+	})
+	if err != nil {
+		t.Fatalf("BuildDispatchPrompt env fallback: %v", err)
+	}
+	if !strings.Contains(envPrompt, "Preferred operator locale is Japanese (ja)") {
+		t.Fatalf("dispatch prompt did not fall back to VRN_LANG=ja:\n%s", envPrompt)
+	}
+
+	resumePrompt, err := BuildResumePrompt(ResumePromptInput{
+		PromptInput: PromptInput{
+			TaskKey: "VRN-744",
+			PartKey: "R1",
+			Locale:  "ru",
+		},
+		HasProviderSession: true,
+	})
+	if err != nil {
+		t.Fatalf("BuildResumePrompt: %v", err)
+	}
+	if !strings.Contains(resumePrompt, "Preferred operator locale is Russian (ru)") {
+		t.Fatalf("resume prompt missing operator language policy:\n%s", resumePrompt)
+	}
+}

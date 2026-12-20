@@ -64,6 +64,19 @@ type PromptInput struct {
 	TestCmd        string
 	RequiredChecks []string
 	ExtraContext   string
+	Locale         string
+}
+
+func buildWorkerLanguageRule(locale string) string {
+	effective := strings.TrimSpace(locale)
+	if effective == "" {
+		effective = ChiefLocaleFromEnv()
+	}
+	if loc, ok := matchChiefLocale(normalizeChiefLocaleTag(effective)); ok {
+		lang := chiefLanguageDisplayName(loc)
+		return fmt.Sprintf("- Language policy: Preferred operator locale is %s (%s). Write all human-readable prose (replies, proposals, task titles, plan rows, questions, progress messages, friction summaries, and submit descriptions) strictly in %s unless the operator writes in another language; keep code identifiers, file paths, CLI flags, and JSON keys unchanged.\n", lang, loc, lang)
+	}
+	return "- Language policy: Write all human-readable prose (replies, proposals, task titles, plan rows, questions, progress messages, friction summaries, and submit descriptions) in the operator's selected language (VRN_LANG or task/conversation language); keep code identifiers, file paths, CLI flags, and JSON keys unchanged.\n"
 }
 
 // BuildDispatchPrompt builds a sanitized agent instruction prompt for one dispatched part.
@@ -95,6 +108,7 @@ func BuildDispatchPromptWithRedactions(in PromptInput, secretLiterals ...string)
 	writePromptFrictionSection(&b, taskKey)
 
 	b.WriteString("\nSafety & efficiency rules:\n- Work only inside the assigned worktree and allowed paths.\n- Never access operator/connector tokens, hook configs, or run operator-only vrn commands.\n- Do not read SKILL.md or references/* unless a vrn command fails and you need troubleshooting.\n")
+	b.WriteString(buildWorkerLanguageRule(in.Locale))
 	if strings.HasPrefix(testCmd, "go test") {
 		b.WriteString("- Keep `go test -race` quiet (omit `-v` unless debugging a failure) and chain checks with `&&`.\n")
 	} else {
@@ -188,6 +202,7 @@ func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...str
 			testCmdStyleHint(testCmd), formatLocalVerifyChainCmd(testCmd, baseRef),
 			formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, testCmd),
 			formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev))
+		b.WriteString(buildWorkerLanguageRule(in.Locale))
 		return finalizePrompt(b.String(), secretLiterals), nil
 	}
 

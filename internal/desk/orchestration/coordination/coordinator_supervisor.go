@@ -16,6 +16,7 @@ import (
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/locale"
 	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/gitcheck"
 )
@@ -403,6 +404,7 @@ func (s *DeskCoordinatorSupervisor) BuildPrompt(
 	taskID string, workRunID int64, holder, wtPath, branch, baseRef string,
 ) (string, error) {
 	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef)
+	in.Locale = locale.FromContext(ctx)
 	return coordinator.BuildDispatchPromptWithRedactions(in, s.app.OperatorToken(), s.app.ConnectorToken())
 }
 
@@ -422,6 +424,7 @@ func (s *DeskCoordinatorSupervisor) BuildResumePrompt(
 	taskID string, workRunID int64, holder, wtPath, branch, baseRef, gitStatus, operatorNote string, hasProviderSession bool,
 ) (string, error) {
 	in := coord.BuildEnrichedPromptInput(ctx, s.promptState(ctx), q, d, taskID, workRunID, holder, wtPath, branch, baseRef)
+	in.Locale = locale.FromContext(ctx)
 	return coordinator.BuildResumePromptWithRedactions(coordinator.ResumePromptInput{
 		PromptInput:          in,
 		HasProviderSession:   hasProviderSession,
