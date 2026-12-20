@@ -1,6 +1,8 @@
 package openspec
 
 import (
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -224,7 +226,56 @@ func TestSelectMaterialsBudgetBalancing(t *testing.T) {
 }
 
 func TestBundleScopeAndLibrary(t *testing.T) {
-	b, err := Change("../..", "stage-aware-context-materials", "VRN-123")
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("cmd/vrn-agent/context.go", "package main\nfunc buildContext() {}\n")
+	write("cmd/vrn-agent/context_test.go", "package main\nimport \"testing\"\nfunc TestBuildContext(t *testing.T) {}\n")
+	write("internal/openspec/select.go", "package openspec\nfunc Select() {}\n")
+	write("internal/openspec/select_test.go", "package openspec\nimport \"testing\"\nfunc TestSelect(t *testing.T) {}\n")
+	write(manifest, `system: {id: demo, name: Demo}
+people: [{id: dev, name: Dev}]
+external: [{id: repo, name: Repo}]
+containers: [{id: cli, name: CLI}]
+components:
+  - id: agent
+    name: Agent CLI
+    container: cli
+    code: [cmd/vrn-agent]
+    capabilities: [agent-inbox, context-sources]
+  - id: spec-catalog
+    name: Spec Catalog
+    container: cli
+    code: [internal/openspec]
+    capabilities: [agent-inbox, context-sources]
+relations:
+  - {from: dev, to: cli, label: Runs CLI}
+  - {from: agent, to: spec-catalog, label: Reads catalog}
+  - {from: agent, to: repo, label: Reads repository}
+traces:
+  - {component: agent, file: cmd/vrn-agent/context.go, symbol: buildContext, test: cmd/vrn-agent/context_test.go#TestBuildContext}
+  - {component: spec-catalog, file: internal/openspec/select.go, symbol: Select, test: internal/openspec/select_test.go#TestSelect}
+`)
+	write("openspec/specs/agent-inbox/spec.md", "# agent-inbox\n## Requirements\n### Requirement: Контекст этапа\nКлиент SHALL подбирать материалы для этапа.\n#### Scenario: Планирование\n- **WHEN** агент запрашивает контекст\n- **THEN** возвращается набор материалов\n- Test: `cmd/vrn-agent/context_test.go#TestBuildContext`\n")
+	write("openspec/specs/context-sources/spec.md", "# context-sources\n## Requirements\n### Requirement: Подбор источников\nБиблиотека SHALL возвращать релевантные источники.\n#### Scenario: Выбор источников\n- **WHEN** вызывается Select\n- **THEN** возвращаются связанные документы\n- Test: `internal/openspec/select_test.go#TestSelect`\n")
+	write("docs/adr/ADR-0002-agent-inbox.md", "---\nstatus: accepted\naffects_c4: [agent]\ncapabilities: [agent-inbox]\n---\n# ADR-0002: Входящие агента\n")
+	write("docs/adr/ADR-0004-context-sources.md", "---\nstatus: accepted\naffects_c4: [spec-catalog]\ncapabilities: [context-sources]\n---\n# ADR-0004: Источники контекста\n")
+	write("docs/adr/ADR-0005-spec-governance.md", "---\nstatus: accepted\naffects_c4: [agent, spec-catalog]\ncapabilities: [agent-inbox, context-sources]\n---\n# ADR-0005: Версионированные контракты\n")
+	write("openspec/changes/stage-aware-context-materials/proposal.md", "---\ntask: VRN-123\nadrs:\n  - ADR-0002\n  - ADR-0004\n  - ADR-0005\n---\n# Подбирать материалы под текущий этап\n")
+	write("openspec/changes/stage-aware-context-materials/design.md", "# Design\nПодбор материалов строится по C4 и спецификациям.\n")
+	write("openspec/changes/stage-aware-context-materials/tasks.md", "# Tasks\n- [x] Реализовать подбор материалов.\n")
+	write("openspec/changes/stage-aware-context-materials/specs/agent-inbox/spec.md", "# agent-inbox\n## ADDED Requirements\n### Requirement: Этапные материалы\nКлиент SHALL фильтровать материалы по этапу.\n#### Scenario: Реализация\n- **WHEN** часть в работе\n- **THEN** возвращаются символы компонента\n")
+	write("openspec/changes/stage-aware-context-materials/specs/context-sources/spec.md", "# context-sources\n## ADDED Requirements\n### Requirement: Фильтр источников\nБиблиотека SHALL изолировать материалы части.\n#### Scenario: Изоляция\n- **WHEN** заданы пути части\n- **THEN** лишние компоненты исключаются\n")
+
+	b, err := Change(dir, "stage-aware-context-materials", "VRN-123")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -390,14 +441,14 @@ func TestSelectMaterialsEmbeddedDeskUIMapsToMailUINotDesk(t *testing.T) {
 		if !slices.Equal(sel.Components, []string{"desk"}) {
 			t.Fatalf("expected only [desk], got %v", sel.Components)
 		}
-		hasPresentResult := false
+		hasAuthorize := false
 		for _, item := range sel.Items {
-			if item.Kind == "symbol" && item.Symbol == "presentResult" {
-				hasPresentResult = true
+			if item.Kind == "symbol" && item.Symbol == "Authorize" {
+				hasAuthorize = true
 			}
 		}
-		if !hasPresentResult {
-			t.Fatalf("expected desk symbol presentResult, got %+v", sel.Items)
+		if !hasAuthorize {
+			t.Fatalf("expected desk symbol Authorize, got %+v", sel.Items)
 		}
 	})
 

@@ -1,7 +1,7 @@
 ---
 status: accepted
-affects_c4: [desk, coord, merge, knowledge, desk-shared, agent, model, ui-api]
-capabilities: [work-review, worktree-git, spec-governance, agent-inbox, context-sources]
+affects_c4: [desk, desk-orchestration, desk-transaction, coord, merge, knowledge, desk-shared, agent, model, ui-api]
+capabilities: [mail, work-review, worktree-git, spec-governance, agent-inbox, context-sources]
 ---
 
 # ADR-0031: Границы пакетов Desk и изоляция тестовых баз
@@ -52,13 +52,15 @@ capabilities: [work-review, worktree-git, spec-governance, agent-inbox, context-
 
 ## Границы C4 после проверки импортов
 
-В [манифесте](../../openspec/architecture.yaml) вложенный путь уточняет принадлежность к компоненту. Например, [проверки пакета слияний](../../internal/desk/merge/batch.go) относятся к компоненту `merge`, а [обработчик слияния](../../internal/desk/orchestration/integration/merge.go) и `transaction` входят в компонент `desk`.
+В [манифесте](../../openspec/architecture.yaml) вложенный путь уточняет принадлежность к компоненту. Архитектурные слои Desk выведены в отдельные C4-компоненты контейнера `server`:
 
+- `desk` сохраняет корень приложения (`cmd/vrn-desk`, `internal/desk`), реестр маршрутов (`routes`), идентификацию (`auth`) и вспомогательные пакеты.
+- `desk-orchestration` охватывает прикладные сценарии `internal/desk/orchestration/*`, включая HTTP-маршруты писем, координации, поиска, отчётов, приёма и веток.
+- `desk-transaction` охватывает транзакционный движок команд (`transaction`), чистое ядро правил (`core/*`), политику проверки (`reviewpolicy`) и проекцию состояния (`projection`).
 - `coord` проверяет политику автономии и собирает состояние. Отдельный `coordinator` управляет процессами.
 - `merge` включает `mergediag` и `mergepolicy`. Прикладной слой применяет результаты проверок.
 - `knowledge` связывает документы, индекс RAG и научные источники с поиском Desk.
-
-Общие пакеты `deskkit`, `riskpath` и `dbgen` образуют компонент `desk-shared`. Иначе импорт общих типов или сгенерированных запросов выглядел бы как обратная зависимость от корня. Проверка импортов по-прежнему запрещает связи между доменами и проверяет каждый пакет внутри общей группы.
+- `desk-shared` объединяет базовые пакеты `deskkit`, `riskpath`, `dbgen` и `pgops` (синхронно с `foundation()` в проверке импортов). Иначе импорт общих типов, сгенерированных запросов или управления PostgreSQL выглядел бы как обратная зависимость от корня. Проверка импортов по-прежнему запрещает связи между доменами и проверяет каждый пакет внутри общей группы.
 
 ## Изоляция тестовых баз
 

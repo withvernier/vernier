@@ -36,7 +36,7 @@
 
 #### Scenario: Подбор локальных usage-спеков зависимостей по C4-компоненту
 
-- **WHEN** `context` или `Library.SelectUsageSpecs` собирает материалы для выбранного C4-компонента (`desk`, `model`, `mail-ui` или пользовательского компонента с `openspec/usage/<slug>.md`)
+- **WHEN** `context` или `Library.SelectUsageSpecs` собирает материалы для выбранного C4-компонента (`desk`, `model`, `ui-desk` или пользовательского компонента с `openspec/usage/<slug>.md`)
 - **THEN** в `materials.usage_specs` попадают только релевантные этому компоненту usage-спеки (с приоритетом проектного `openspec/usage/<slug>.md` над встроенным шаблоном) без утечки зависимостей других компонентов
 - Test: `internal/openspec/usage_test.go#TestBuiltinUsageSpecsValidAndMappedToVernierComponents`
 - Test: `internal/openspec/usage_test.go#TestSelectUsageSpecsRepoOverrideAndCustomComponent`

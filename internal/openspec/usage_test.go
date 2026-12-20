@@ -41,6 +41,16 @@ func TestBuiltinUsageSpecsValidAndMappedToVernierComponents(t *testing.T) {
 		t.Fatalf("desk usage specs = %v, want [huma-v2 sqlc]", deskIDs)
 	}
 
+	orchSpecs := lib.SelectUsageSpecs([]string{"desk-orchestration"}, "git:abc123456789")
+	if got := usageSpecIDs(orchSpecs); !slices.Equal(got, []string{"huma-v2", "sqlc"}) {
+		t.Fatalf("desk-orchestration usage specs = %v, want [huma-v2 sqlc]", got)
+	}
+
+	txSpecs := lib.SelectUsageSpecs([]string{"desk-transaction"}, "git:abc123456789")
+	if got := usageSpecIDs(txSpecs); !slices.Equal(got, []string{"sqlc"}) {
+		t.Fatalf("desk-transaction usage specs = %v, want [sqlc]", got)
+	}
+
 	modelSpecs := lib.SelectUsageSpecs([]string{"model"}, "git:abc123456789")
 	if got := usageSpecIDs(modelSpecs); !slices.Equal(got, []string{"sqlc"}) {
 		t.Fatalf("model usage specs = %v, want [sqlc]", got)
@@ -298,13 +308,15 @@ func usageSpecIDs(specs []UsageSpecHint) []string {
 func TestSelectUsageSpecsDeskComponents(t *testing.T) {
 	legacy := Library{Architecture: Architecture{Components: []Component{{ID: "desk"}, {ID: "model"}}}}
 	split := Library{Architecture: Architecture{Components: []Component{
-		{ID: "desk"}, {ID: "model"}, {ID: "knowledge"}, {ID: "merge"}, {ID: "coord"}, {ID: "desk-shared"},
+		{ID: "desk"}, {ID: "desk-orchestration"}, {ID: "desk-transaction"}, {ID: "model"}, {ID: "knowledge"}, {ID: "merge"}, {ID: "coord"}, {ID: "desk-shared"},
 	}}}
 	const version = "git:abc123456789"
 	for _, tc := range []struct {
 		component string
 		want      []string
 	}{
+		{"desk-orchestration", []string{"huma-v2", "sqlc"}},
+		{"desk-transaction", []string{"sqlc"}},
 		{"knowledge", []string{"huma-v2", "sqlc"}},
 		{"merge", []string{"huma-v2", "sqlc"}},
 		{"coord", []string{"sqlc"}},
@@ -326,7 +338,7 @@ func TestSelectUsageSpecsDeskComponents(t *testing.T) {
 			}
 		})
 	}
-	mixed := legacy.SelectUsageSpecs([]string{"desk", "knowledge", "merge", "coord", "desk-shared"}, version)
+	mixed := legacy.SelectUsageSpecs([]string{"desk", "desk-orchestration", "desk-transaction", "knowledge", "merge", "coord", "desk-shared"}, version)
 	if got := usageSpecIDs(mixed); !slices.Equal(got, []string{"huma-v2", "sqlc"}) {
 		t.Fatalf("legacy desk specs = %v", got)
 	}

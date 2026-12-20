@@ -19,12 +19,12 @@ components:
   - id: ui-kit
     name: Дизайн-система, локализация и типы UI
     container: mailbox
-    code: [web/src/components, web/src/styles, web/src/types, web/src/lib/cn.ts, web/src/lib/ergonomics.ts, web/src/lib/hover-link-store.ts, web/src/lib/i18n, web/src/lib/keyboard.ts, web/src/lib/motion.ts, web/src/lib/nav-graph.ts, web/src/lib/plan-rows.ts, web/src/lib/proposal-plan-draft.ts, web/src/lib/thread-tree.ts, web/src/lib/use-scroll-fade.ts, web/src/lib/use-sheet-scroll.ts]
+    code: [web/src/components, web/src/styles, web/src/types, web/src/lib/cn.ts, web/src/lib/ergonomics.ts, web/src/lib/hover-link-store.ts, web/src/lib/i18n, web/src/lib/keyboard.ts, web/src/lib/motion.ts, web/src/lib/nav-graph.ts, web/src/lib/plan-rows.ts, web/src/lib/proposal-plan-draft.ts, web/src/lib/strip-markdown.ts, web/src/lib/thread-tree.ts, web/src/lib/use-desk-hotkeys.ts, web/src/lib/use-scroll-fade.ts, web/src/lib/use-sheet-scroll.ts]
     capabilities: [mail, work-review]
   - id: ui-api
     name: HTTP/SSE-клиент, проверка входящих событий, модели данных и клиентские графы
     container: mailbox
-    code: [web/src/api, web/src/data, web/src/lib/browser-notifications.ts, web/src/lib/color-coding.ts, web/src/lib/reality-graph, web/src/lib/reality-graph.ts, web/src/lib/runtime-schemas.ts, web/src/lib/stream-entities.ts, web/src/lib/stream-items.ts, web/src/lib/vernier-insights, web/src/lib/vernier-insights.ts]
+    code: [web/src/api, web/src/data, web/src/lib/browser-notifications.ts, web/src/lib/color-coding.ts, web/src/lib/reality-graph, web/src/lib/reality-graph.ts, web/src/lib/runtime-schemas.ts, web/src/lib/stream-entities.ts, web/src/lib/stream-entity-labels.ts, web/src/lib/stream-items.ts, web/src/lib/stream-task-builder.ts, web/src/lib/vernier-insights, web/src/lib/vernier-insights.ts]
     capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
   - id: ui-hq
     name: Чат с агентом, карточки решений, карантин входящих и управление Координатором
@@ -56,6 +56,16 @@ components:
     container: server
     code: [cmd/vrn-desk, internal/desk]
     capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
+  - id: desk-orchestration
+    name: Прикладные сценарии Desk (orchestration/*)
+    container: server
+    code: [internal/desk/orchestration]
+    capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
+  - id: desk-transaction
+    name: Транзакционный движок команд, ядро правил и проекция состояния
+    container: server
+    code: [internal/desk/transaction, internal/desk/core, internal/desk/reviewpolicy, internal/desk/projection]
+    capabilities: [mail, work-review, worktree-git, agent-inbox, context-sources, spec-governance]
   - id: coord
     name: Политика автономии и состояние Координатора
     container: server
@@ -74,7 +84,7 @@ components:
   - id: desk-shared
     name: Общие контракты Desk, правила путей и запросы sqlc
     container: server
-    code: [internal/desk/deskkit, internal/desk/riskpath, internal/desk/dbgen]
+    code: [internal/desk/deskkit, internal/desk/riskpath, internal/desk/dbgen, internal/desk/pgops]
     capabilities: [work-review, worktree-git, context-sources]
   - id: coordinator
     name: Координатор, карантин и CLI-воркеры
@@ -127,10 +137,39 @@ components:
     code: [experiments/data-model, internal/desk/tables.sql, internal/desk/extensions.sql, internal/desk/state.sql, internal/desk/sql]
     capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
 relations:
+  - {from: desk, to: desk-orchestration, label: Подключает прикладные сценарии и HTTP-маршруты}
+  - {from: desk, to: desk-orchestration, via: http, label: Задаёт ACL маршрутов прикладного слоя}
+  - {from: desk, to: desk-transaction, label: Открывает транзакции команд и строит проекцию состояния}
   - {from: desk, to: coord, label: Проверяет автономию}
   - {from: desk, to: merge, label: Готовит слияние}
   - {from: desk, to: knowledge, label: Индексирует и ищет}
   - {from: desk, to: desk-shared, label: Использует роли и sqlc}
+  - {from: desk-orchestration, to: desk, label: "Использует вспомогательные пакеты проекта, локализации и наблюдаемости"}
+  - {from: desk-orchestration, to: desk-transaction, label: Выполняет транзакции команд и правила приёмки}
+  - {from: desk-orchestration, to: desk-shared, label: "Использует общие контракты, пути, pgops и sqlc"}
+  - {from: desk-orchestration, to: coord, label: Проверяет политику автономии и состояние Координатора}
+  - {from: desk-orchestration, to: coordinator, label: "Запускает раннер Координатора, intake и воркеров"}
+  - {from: desk-orchestration, to: merge, label: Готовит и проверяет слияния}
+  - {from: desk-orchestration, to: knowledge, label: "Обновляет индексы, поиск и снимки знаний"}
+  - {from: desk-orchestration, to: gitcheck, label: "Сверяет ветки, расписание работ и состояние Git"}
+  - {from: desk-orchestration, to: jira, label: Передаёт одобренные комментарии на публикацию}
+  - {from: desk-orchestration, to: rag, label: Индексирует документы и выполняет гибридный поиск}
+  - {from: desk-orchestration, to: research, label: Подключает научные источники для Координатора}
+  - {from: desk-orchestration, to: security, label: "Проверяет секреты, карантин и настройки"}
+  - {from: desk-orchestration, to: skill-catalog, label: Вычисляет skill_sha для телеметрии}
+  - {from: desk-orchestration, to: spec-catalog, label: Проверяет спецификации и изменения OpenSpec}
+  - {from: desk-transaction, to: desk, label: "Использует вспомогательные пакеты артефактов, писем и рантайма"}
+  - {from: desk-transaction, to: desk, via: http, label: Ссылается на артефакт журнала в ошибке}
+  - {from: desk-transaction, to: desk-shared, label: "Использует общие контракты, правила путей и sqlc"}
+  - {from: desk-transaction, to: coord, label: Проверяет политику автономии в транзакции}
+  - {from: desk-transaction, to: merge, label: Строит кандидатов слияния и диагностику возвратов}
+  - {from: desk-transaction, to: knowledge, label: Регистрирует входящие источники знаний}
+  - {from: desk-transaction, to: eval, label: Проверяет доказательства read-only Evaluator}
+  - {from: desk-transaction, to: gitcheck, label: "Сверяет диффы, риски и расписание работ"}
+  - {from: desk-transaction, to: jira, label: Ставит одобренные комментарии в очередь публикации}
+  - {from: desk-transaction, to: security, label: "Проверяет секреты, taint и ограничения передачи"}
+  - {from: desk-transaction, to: spec-catalog, label: "Проверяет планы, сценарии и границы OpenSpec"}
+  - {from: desk-shared, to: security, label: Читает доверенные настройки PostgreSQL и резервных копий}
   - {from: coord, to: desk-shared, label: Проверяет пути и метрики}
   - {from: coord, to: coordinator, label: Читает события}
   - {from: coord, to: spec-catalog, label: Читает границы и лимиты}
@@ -172,6 +211,7 @@ relations:
   - {from: ui-api, to: knowledge, via: http, label: Читает снимок и сохраняет черновики claims}
   - {from: desk, to: knowledge, via: http, label: Задаёт ACL снимка}
   - {from: ui-api, to: desk, via: http, label: "Запрашивает состояние, SSE-поток и отправляет команды по HTTP"}
+  - {from: ui-api, to: desk-orchestration, via: http, label: "Отправляет действия писем, запросы Координатора, поиска и метрик по HTTP"}
   - {from: ui-api, to: ui-kit, label: Использует общие типы и локализацию для представления потока}
   - {from: ui-hq, to: ui-api, label: Вызывает API и SSE-события Агента-Координатора}
   - {from: ui-hq, to: ui-kit, label: Использует примитивы дизайн-системы и общие типы}
@@ -180,6 +220,7 @@ relations:
   - {from: ui-desk, to: ui-kit, label: Собирает листы и панели из примитивов дизайн-системы}
   - {from: macos-shell, to: ui-desk, via: bridge, label: Обменивается нативными командами и уведомлениями через WKWebView bridge}
   - {from: agent, to: desk, via: http, label: Сверяет запуск и все пути операции}
+  - {from: agent, to: desk-orchestration, via: http, label: "Читает журнал Координатора, метрики и отправляет действия по HTTP"}
   - {from: agent, to: repository, label: Читает ветку и SHA рабочей копии}
   - {from: desk, to: model, via: embed, label: Записывает решения и читает вычисленный статус}
   - {from: desk, to: eval, label: Проверяет итоговое дерево перед трёхсторонним слиянием}
@@ -201,18 +242,19 @@ traces:
   - {component: merge, file: internal/desk/merge/batch.go, symbol: SelectBatchPlans, test: internal/desk/merge/batch_test.go#TestSelectBatchPlans}
   - {component: knowledge, file: internal/desk/knowledge/universal.go, symbol: NewOperatorSearch, test: internal/desk/knowledge/universal_test.go#TestUniversalSearchMergeRepositoryAndRAG}
   - {component: desk-shared, file: internal/desk/deskkit/run.go, symbol: ParseHolder, test: internal/desk/deskkit/run_test.go#TestParseHolder}
-  - {component: desk, file: internal/desk/transaction/work.go, symbol: presentResult, test: internal/desk/transaction/openspec_test.go#TestOpenSpecSubmission}
+  - {component: desk, file: internal/desk/routes/registry.go, symbol: Authorize, test: internal/desk/routes/acl_test.go#TestRegistryRoleIsolation}
+  - {component: desk-transaction, file: internal/desk/transaction/work.go, symbol: presentResult, test: internal/desk/transaction/openspec_test.go#TestOpenSpecSubmission}
   - {component: agent, file: cmd/vrn-agent/catalog.go, symbol: trace, test: cmd/vrn-agent/catalog_test.go#TestCatalogCommands}
   - {component: gitcheck, file: internal/gitcheck/pinned.go, symbol: CheckPinnedFiles, test: internal/gitcheck/pinned_test.go#TestCheckPinnedFile}
   - {component: spec-catalog, file: internal/openspec/bundle.go, symbol: Validate, test: internal/openspec/bundle_test.go#TestBundle}
   - {component: spec-catalog, file: internal/langast/registry.go, symbol: DetectByPath, test: internal/langast/langast_test.go#TestDetectAndClassifyPaths}
   - {component: agent, file: cmd/vrn-agent/inbox.go, symbol: acknowledge, test: cmd/vrn-agent/inbox_test.go#TestInboxDelivery}
   - {component: agent, file: cmd/vrn-agent/check_write.go, symbol: checkWrite, test: cmd/vrn-agent/check_write_test.go#TestCheckWrite}
-  - {component: desk, file: internal/desk/transaction/decisions.go, symbol: decideParts, test: internal/desk/orchestration/integration/decisions_test.go#TestDecideParts}
-  - {component: desk, file: internal/desk/transaction/critical.go, symbol: decideCritical, test: internal/desk/transaction/critical_test.go#TestCriticalPartDecisions}
-  - {component: desk, file: internal/desk/transaction/writecheck.go, symbol: CheckWrite, test: internal/desk/transaction/writecheck_test.go#TestWriteCheckTwoWorktrees}
-  - {component: desk, file: internal/desk/orchestration/integration/merge.go, symbol: MergeFromMail, test: internal/desk/orchestration/integration/merge_test.go#TestMergeAcceptedChain}
-  - {component: desk, file: internal/desk/orchestration/integration/gitwatch.go, symbol: ObserveGit, test: internal/desk/orchestration/integration/merge_test.go#TestMergeRecoversProof}
+  - {component: desk-transaction, file: internal/desk/transaction/decisions.go, symbol: decideParts, test: internal/desk/orchestration/integration/decisions_test.go#TestDecideParts}
+  - {component: desk-transaction, file: internal/desk/transaction/critical.go, symbol: decideCritical, test: internal/desk/transaction/critical_test.go#TestCriticalPartDecisions}
+  - {component: desk-transaction, file: internal/desk/transaction/writecheck.go, symbol: CheckWrite, test: internal/desk/transaction/writecheck_test.go#TestWriteCheckTwoWorktrees}
+  - {component: desk-orchestration, file: internal/desk/orchestration/integration/merge.go, symbol: MergeFromMail, test: internal/desk/orchestration/integration/merge_test.go#TestMergeAcceptedChain}
+  - {component: desk-orchestration, file: internal/desk/orchestration/integration/gitwatch.go, symbol: ObserveGit, test: internal/desk/orchestration/integration/merge_test.go#TestMergeRecoversProof}
   - {component: gitcheck, file: internal/gitcheck/scope.go, symbol: CheckDiff, test: internal/gitcheck/scope_test.go#TestCheckDiffUsesExactTreesAndBothRenamePaths}
   - {component: gitcheck, file: internal/gitcheck/fastforward.go, symbol: FastForward, test: internal/gitcheck/fastforward_test.go#TestFastForwardRequiresBothExpectedTips}
   - {component: knowledge, file: internal/desk/knowledge/universal_search.go, symbol: SearchUniversal, test: internal/desk/orchestration/intake/universal_search_test.go#TestUniversalSearchUnifiedSourcesAndDedupe}
@@ -230,15 +272,15 @@ traces:
   - {component: ctx-compare, file: internal/ctx/compare.go, symbol: Compare, test: internal/ctx/compare_test.go#TestOriginalWorkflow}
   - {component: eval, file: internal/eval/evaluator.go, symbol: Evaluate, test: internal/eval/evaluator_test.go#TestEvaluateReadOnlySuccessByTreeSHA}
   - {component: knowledge, file: internal/desk/knowledge/claims_state.go, symbol: CanonicalSourceInputsDigest, test: internal/desk/orchestration/search/claims_test.go#TestClaimsDeletedGitFileMarksStaleInput}
-  - {component: desk, file: internal/desk/transaction/taint.go, symbol: CheckRunAction, test: internal/desk/transaction/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects}
+  - {component: desk-transaction, file: internal/desk/transaction/taint.go, symbol: CheckRunAction, test: internal/desk/transaction/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects}
   - {component: agent, file: internal/hook/policy.go, symbol: EvaluatePreToolPolicy, test: internal/hook/policy_test.go#TestEvaluatePreToolPolicySpecAndReview}
   - {component: spec-catalog, file: internal/openspec/reflexion.go, symbol: CheckReflexionFS, test: internal/openspec/reflexion_test.go#TestCheckReflexionCurrentRepo}
-  - {component: desk, file: internal/desk/transaction/pair.go, symbol: PairStart, test: internal/desk/transaction/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge}
-  - {component: desk, file: internal/desk/transaction/wave.go, symbol: WaveSpawn, test: internal/desk/transaction/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus}
-  - {component: desk, file: internal/desk/orchestration/integration/oob_git.go, symbol: CheckOOBDrift, test: internal/desk/orchestration/integration/oob_git_test.go#TestOOBDirectCommitImpactDriftAndResolution}
+  - {component: desk-transaction, file: internal/desk/transaction/pair.go, symbol: PairStart, test: internal/desk/transaction/pair_test.go#TestPairOperatorOnlyBoundaryAndAutoMerge}
+  - {component: desk-transaction, file: internal/desk/transaction/wave.go, symbol: WaveSpawn, test: internal/desk/transaction/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus}
+  - {component: desk-orchestration, file: internal/desk/orchestration/integration/oob_git.go, symbol: CheckOOBDrift, test: internal/desk/orchestration/integration/oob_git_test.go#TestOOBDirectCommitImpactDriftAndResolution}
   - {component: gitcheck, file: internal/gitcheck/commits.go, symbol: WalkFirstParentCommits, test: internal/gitcheck/commits_test.go#TestWalkFirstParentCommitsNormalRange}
   - {component: coordinator, file: internal/coordinator/runner.go, symbol: StartProcess, test: internal/coordinator/runner_test.go#TestStartProcessPassesPromptViaStdinWithStrippedEnvAndStreamsEvents}
-  - {component: desk, file: internal/desk/orchestration/coordination/coordinator_supervisor.go, symbol: StartDispatch, test: internal/desk/orchestration/coordination/coordinator_supervisor_test.go#TestCoordinatorSupervisorWorktreeStrippedEnvLogsAndProcessGroupStop}
+  - {component: desk-orchestration, file: internal/desk/orchestration/coordination/coordinator_supervisor.go, symbol: StartDispatch, test: internal/desk/orchestration/coordination/coordinator_supervisor_test.go#TestCoordinatorSupervisorWorktreeStrippedEnvLogsAndProcessGroupStop}
   - {component: gitcheck, file: internal/schedule/schedule.go, symbol: Build, test: internal/schedule/schedule_test.go#TestMWISSelectsOptimalBatchAndRespectsPriority}
   - {component: skill-catalog, file: skills/embed.go, symbol: ListSkillFiles, test: skills/embed_test.go#TestListSkillFilesAndReadFile}
   - {component: skill-catalog, file: skills/embed.go, symbol: SkillSHA256, test: skills/embed_test.go#TestSkillSHA256Deterministic}

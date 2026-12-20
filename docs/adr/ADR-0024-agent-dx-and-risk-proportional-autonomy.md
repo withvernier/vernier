@@ -20,7 +20,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 1. **Harness Tax и «шумный» ACI (Agent-Computer Interface):**
    - Команды `vrn agent arch trace`, `arch check -erosion`, `arch check -reflexion`, `brief` и `context --tier l0` возвращают десятки килобайт сырого JSON (14–100+ КБ на вызов), выжигая полезный контекст модели без повышения точности (эффект *Harness Tax* / *Squeez* / *TRIM*, 2025–2026; SWE-agent ACI, NeurIPS 2024).
    - `includeInErosionTree` в `internal/openspec/erosion.go` охватывает не все языки репозитория, а отсутствие `-base main` в промпте диспатча приводит к ложным сравнениям ветки.
-   - `vrn agent check-write` (`internal/desk/transaction/writecheck.go`) отклоняет допустимые префиксы каталогов с завершающим `/` (например, `openspec/changes/agent-dx-and-autonomy-dial/`), вынуждая агента делать лишние повторные вызовы.
+   - `vrn agent check-write` (`internal/desk/transaction/writecheck.go`) отклоняет допустимые префиксы каталогов с завершающим `/` (например, `openspec/changes/archive/agent-dx-and-autonomy-dial/`), вынуждая агента делать лишние повторные вызовы.
    - Воркер может завершиться с кодом выхода `0`, не вызвав `vrn agent submit` (тихая «пустая» остановка), либо уйти в избыточный цикл автоповторов без жёсткого `retry cap = 2`.
    - Работа с фронтендом в изолированных worktree страдает либо от отсутствия web/node_modules, либо от дорогого полного копирования зависимостей вместо мгновенного APFS CoW (`clonefile`) и корректного `.gitignore`.
 
@@ -61,7 +61,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
    - Если дочерний процесс воркера завершается с кодом `0`, но в БД отсутствует валидный `submit` для активного `run_id` / `part_key`, супервизор классифицирует запуск как `exited_without_submit` (а не как успешное завершение).
    - Автоматический повтор (retry / resume) ограничен жёстким потолком **`retry cap = 2`** на цикл `(task_id, part_key, plan_version)`; при исчерпании лимита задача переводится в явную эскалацию оператору без бесконечного сжигания токенов.
 4. **Поддержка префиксов `dir/` в `check-write` (`internal/desk/transaction/writecheck.go`, `internal/agentcli/check_write.go`):**
-   - `vrn agent check-write` корректно нормализует и валидирует пути каталогов с завершающим `/` (например, `openspec/changes/agent-dx-and-autonomy-dial/`), сопоставляя их с разрешёнными префиксами `AllowedPaths` без ложного отказа.
+   - `vrn agent check-write` корректно нормализует и валидирует пути каталогов с завершающим `/` (например, `openspec/changes/archive/agent-dx-and-autonomy-dial/`), сопоставляя их с разрешёнными префиксами `AllowedPaths` без ложного отказа.
 5. **Сжатие вывода CLI на 95–98% (`internal/agentcli/`, `internal/openspec/`):**
    - По умолчанию команды `vrn agent arch trace`, `arch check -erosion`, `arch check -reflexion`, `brief` и `context --tier l0` выдают минимальный структурированный JSON-итог (статус `ok`, счётчики и список нарушений/отклонений, если они есть), сокращая объём вывода на **95–98%** по сравнению с полными графами рёбер и сэмплов.
    - Полные детали (все `convergences`, полные списки файлов и сэмплов) доступны по явному флагу `--verbose` / `--full` для отладки.
@@ -110,7 +110,7 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 
 ### Поэтапное внедрение (волны W0–W4)
 
-- **W0 (VRN-406, текущий этап):** `ADR-0024`, регистрация в `docs/adr/README.md` (24 ADR) и пакет `openspec/changes/agent-dx-and-autonomy-dial/`. Изменяются только документы ADR и OpenSpec; `openspec/architecture.yaml` не требует новых C4-компонентов или рёбер.
+- **W0 (VRN-406, текущий этап):** `ADR-0024`, регистрация в `docs/adr/README.md` (24 ADR) и пакет `openspec/changes/archive/agent-dx-and-autonomy-dial/`. Изменяются только документы ADR и OpenSpec; `openspec/architecture.yaml` не требует новых C4-компонентов или рёбер.
 - **W1 (Опора A · Quick Wins P0):** полиглотный `includeInErosionTree`, `-base main` в промпте, защита от `exit-0-без-submit` + `retry cap = 2`, `check-write` для `dir/`, сжатие вывода CLI на 95–98%, `.gitignore` + APFS CoW web/node_modules.
 - **W2 (Опора C · Скорость PG17 + Turn-1 Prompt):** общий foreground PG17 `TestMain` + `TEMPLATE DB` в `internal/desk` и Pre-computed Turn-1 Dispatch Prompt (`600/120`).
 - **W3 (Опора B · ACI и хуки):** `vrn agent verify`, многосценарный `evaluate` (`5m`) + `submit --eval-cmd`, task-scoped OCC `-rev`, 1-строчные отказы хуков без `vrn pair`, исправленный `StopGate` и `agy TrajectoryTracker`.
