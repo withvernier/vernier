@@ -89,9 +89,6 @@ func RegisterPairAPI(api huma.API, service PairService) {
 		OperationID: "post-pair-start", Method: http.MethodPost, Path: "/api/pair/start",
 		Summary: "Start an operator-only pair fast-track session", MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *pairStartInput) (*pairStartOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Режим pair доступен только оператору.")
-		}
 		resp, err := service.PairStart(ctx, in.Body)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
@@ -102,9 +99,6 @@ func RegisterPairAPI(api huma.API, service PairService) {
 		OperationID: "post-pair-finish", Method: http.MethodPost, Path: "/api/pair/finish",
 		Summary: "Finish an operator-only pair fast-track session", MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *pairFinishInput) (*pairFinishOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Режим pair доступен только оператору.")
-		}
 		resp, err := service.PairFinish(ctx, in.Body)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
@@ -115,9 +109,6 @@ func RegisterPairAPI(api huma.API, service PairService) {
 		OperationID: "post-pair-abort", Method: http.MethodPost, Path: "/api/pair/abort",
 		Summary: "Abort an active operator-only pair session", MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *pairAbortInput) (*pairAbortOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Режим pair доступен только оператору.")
-		}
 		resp, err := service.PairAbort(ctx, in.Body)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)

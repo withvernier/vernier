@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 	"vernier/internal/security"
@@ -55,7 +55,7 @@ func (e *writeScopeProblemError) ContentType(string) string {
 func (a *Services) CheckWrite(ctx context.Context, in WriteRequest) (CheckWriteResponse, error) {
 	if in.Rev < 1 || in.Run < 1 ||
 		in.Task == "" || in.Part == "" || in.Plan < 1 || in.Repo != a.Project || len(in.Paths) == 0 {
-		return CheckWriteResponse{}, huma.Error400BadRequest("Проверьте проект, запуск, версию плана и все пути операции.")
+		return CheckWriteResponse{}, deskkit.BadRequest("Проверьте проект, запуск, версию плана и все пути операции.")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -85,10 +85,10 @@ func (a *Services) CheckWrite(ctx context.Context, in WriteRequest) (CheckWriteR
 		err = a.verifyRunWorktreeHead(ctx, scope, in.Part, in.SHA)
 	}
 	if errors.Is(err, ErrTaintBlocked) {
-		return CheckWriteResponse{}, huma.Error403Forbidden(err.Error())
+		return CheckWriteResponse{}, deskkit.Forbidden(err.Error(), err)
 	}
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, stale) {
-		return CheckWriteResponse{}, huma.Error409Conflict("Проверка " + in.Part + " устарела. Сверьте запуск и план через next.")
+		return CheckWriteResponse{}, deskkit.Conflict("Проверка "+in.Part+" устарела. Сверьте запуск и план через next.", err)
 	}
 	if err != nil {
 		return CheckWriteResponse{}, err

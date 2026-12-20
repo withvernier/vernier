@@ -32,9 +32,9 @@ type mergeSearchObserver struct{ app *App }
 func (o mergeSearchObserver) ActiveSearchRepo() (gitcheck.Repository, bool) {
 	return o.app.search().ActiveRepo()
 }
-func (o mergeSearchObserver) DefaultFallbackScope() string         { return o.app.search().FallbackScope() }
-func (o mergeSearchObserver) HybridIndex() *knowledge.HybridIndex  { return o.app.search().Hybrid }
-func (o mergeSearchObserver) TriggerHybridWarmup()                 { o.app.search().StartWarmup() }
+func (o mergeSearchObserver) DefaultFallbackScope() string        { return o.app.search().FallbackScope() }
+func (o mergeSearchObserver) HybridIndex() *knowledge.HybridIndex { return o.app.search().Hybrid }
+func (o mergeSearchObserver) TriggerHybridWarmup()                { o.app.search().StartWarmup() }
 func (o mergeSearchObserver) ReadKnowledge(ctx context.Context) (knowledge.KnowledgeResponse, error) {
 	return o.app.search().ReadKnowledge(ctx)
 }
@@ -143,9 +143,6 @@ func registerOOBAPI(a *App, api huma.API) {
 		},
 	}, func(ctx context.Context, in *oobDriftCheckInput) (*oobDriftCheckOutput, error) {
 		p := principalFromContext(ctx)
-		if !p.IsOperator() && !p.IsAgent() {
-			return nil, huma.Error403Forbidden("Недостаточно прав для проверки дрейфа.")
-		}
 		rawID := strings.TrimSpace(in.ID)
 		if rawID == "" {
 			return nil, huma.Error400BadRequest("Укажите идентификатор или SHA коммита.")

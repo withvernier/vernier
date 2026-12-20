@@ -9,8 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/rag"
@@ -58,13 +56,13 @@ func (a *SearchService) Find(ctx context.Context, query string) ([]rag.Hit, erro
 		if msg == "" {
 			msg = "Некорректный запрос поиска: укажите непустую фразу до 1000 байт."
 		}
-		return nil, huma.Error400BadRequest(msg)
+		return nil, deskkit.BadRequest(msg)
 	case rag.StatusAccessDenied, rag.StatusAccessUnknown:
-		return nil, huma.Error403Forbidden(resp.Reason)
+		return nil, deskkit.Forbidden(resp.Reason)
 	case rag.StatusUnconfigured:
-		return nil, huma.Error501NotImplemented("Поиск не настроен: не подключён локальный репозиторий проекта.")
+		return nil, deskkit.NotImplemented("Поиск не настроен: не подключён локальный репозиторий проекта.")
 	default:
-		return nil, huma.NewError(code, resp.Reason)
+		return nil, deskkit.StatusError(code, resp.Reason)
 	}
 }
 

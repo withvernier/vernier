@@ -98,10 +98,8 @@ func parseResearchBoolQuery(raw string) bool {
 }
 
 func writeResearchJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	w.Header().Set("X-VRN-IFC-Integrity", research.IFCIntegrityUntrusted)
 	w.Header().Set("X-VRN-IFC-Confidentiality", research.IFCConfidentialityPublic)
 	w.Header().Set("X-VRN-Trust-Level", research.TrustLevelUntrustedExternal)
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	deskkit.WriteJSON(w, status, payload)
 }

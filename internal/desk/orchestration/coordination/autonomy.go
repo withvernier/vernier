@@ -11,7 +11,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/coord"
@@ -93,10 +92,10 @@ func (a *Services) AutonomyEngine() *Autonomy {
 
 func mapAutonomyErr(err error) error {
 	if errors.Is(err, errAutonomyNotFound) {
-		return huma.Error404NotFound(err.Error())
+		return deskkit.MapAPIError(deskkit.NotFound(err.Error(), err))
 	}
 	if errors.Is(err, errAutonomyConflict) {
-		return huma.Error409Conflict(err.Error())
+		return deskkit.MapAPIError(deskkit.Conflict(err.Error(), err))
 	}
 	return deskkit.MapAPIError(err)
 }

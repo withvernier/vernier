@@ -7,7 +7,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
@@ -210,7 +209,7 @@ func (a *Claims) AddClaimEvidence(ctx context.Context, p deskkit.Principal, clai
 	q := a.Queries
 	claimConf, err := q.ClaimGetConfidentiality(ctx, claimID)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ClaimEvidenceRecord{}, huma.Error404NotFound("Утверждение не найдено")
+		return ClaimEvidenceRecord{}, deskkit.NotFound("Утверждение не найдено")
 	}
 	if err != nil {
 		return ClaimEvidenceRecord{}, err
@@ -228,7 +227,7 @@ func (a *Claims) AddClaimEvidence(ctx context.Context, p deskkit.Principal, clai
 			return ClaimEvidenceRecord{}, deskkit.Problem("Замещаемое основание относится к другому утверждению")
 		}
 		if target.Integrity == "trusted" && !p.IsOperator() {
-			return ClaimEvidenceRecord{}, huma.Error403Forbidden("Отмена доверенного основания доступна только уполномоченному оператору.")
+			return ClaimEvidenceRecord{}, deskkit.Forbidden("Отмена доверенного основания доступна только уполномоченному оператору.")
 		}
 	}
 
@@ -296,7 +295,7 @@ func (a *Claims) CreateClaimCriterionDraft(ctx context.Context, p deskkit.Princi
 
 	meta, err := a.Queries.ClaimGetOriginAndConfidentiality(ctx, strings.TrimSpace(claimID))
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ClaimEvidenceRecord{}, huma.Error404NotFound("Утверждение не найдено")
+		return ClaimEvidenceRecord{}, deskkit.NotFound("Утверждение не найдено")
 	}
 	if err != nil {
 		return ClaimEvidenceRecord{}, err

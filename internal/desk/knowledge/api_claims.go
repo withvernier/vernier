@@ -68,9 +68,6 @@ func (a ClaimHandlers) Register(api huma.API) {
 		},
 	}, func(ctx context.Context, in *claimsListInput) (*claimsListOutput, error) {
 		p := deskkit.PrincipalFromContext(ctx)
-		if !p.IsOperator() && !p.IsAgent() {
-			return nil, huma.Error403Forbidden("Доступ к утверждениям запрещён.")
-		}
 		var recordedAt, validAt *time.Time
 		if s := strings.TrimSpace(in.RecordedAt); s != "" {
 			t, err := time.Parse(time.RFC3339Nano, s)
@@ -107,9 +104,6 @@ func (a ClaimHandlers) Register(api huma.API) {
 		},
 	}, func(ctx context.Context, in *claimCreateInput) (*claimCreateOutput, error) {
 		p := deskkit.PrincipalFromContext(ctx)
-		if !p.IsOperator() {
-			return nil, huma.Error403Forbidden("Создание утверждений доступно только оператору.")
-		}
 		cmdID := in.Body.CommandID
 		hashPayload := in.Body
 		hashPayload.CommandID = ""
@@ -142,9 +136,6 @@ func (a ClaimHandlers) registerClaimEvidenceAPI(api huma.API) {
 		},
 	}, func(ctx context.Context, in *claimEvidenceCreateInput) (*claimEvidenceCreateOutput, error) {
 		p := deskkit.PrincipalFromContext(ctx)
-		if !p.IsOperator() {
-			return nil, huma.Error403Forbidden("Добавление оснований утверждения доступно только оператору.")
-		}
 		cmdID := in.Body.CommandID
 		hashPayload := struct {
 			ID   string
@@ -176,9 +167,6 @@ func (a ClaimHandlers) registerClaimEvidenceAPI(api huma.API) {
 		},
 	}, func(ctx context.Context, in *claimDraftInput) (*claimDraftOutput, error) {
 		p := deskkit.PrincipalFromContext(ctx)
-		if !p.IsOperator() {
-			return nil, huma.Error403Forbidden("Перенос утверждения в черновик критерия доступен только оператору.")
-		}
 		cmdID := in.Body.CommandID
 		hashPayload := struct {
 			ID   string

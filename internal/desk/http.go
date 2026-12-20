@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io/fs"
-	"mime"
 	"net/http"
 	"os"
 	"path"
@@ -315,8 +314,9 @@ func (a *App) change(ctx context.Context, c Command) (transaction.Result, error)
 
 func (a *App) Handler(host string) http.Handler {
 	credentials(a)
+	reg := newDeskRouteRegistry()
 	r := chi.NewRouter()
-	r.Use(securityMiddleware(a, host))
+	r.Use(securityMiddleware(a, host, reg))
 	r.Use(func(next http.Handler) http.Handler { return writeDeadlineMiddleware(a, next) })
 	featureMux := http.NewServeMux()
 	r.Use(routes.DispatchMiddleware(featureMux))
@@ -324,7 +324,7 @@ func (a *App) Handler(host string) http.Handler {
 	// Register all typed JSON endpoints and /api/openapi.json via Huma v2 on Chi.
 	api := registerAPI(a, r, host)
 	registerProjectRoutes(a, api, host)
-	applyRegisteredFeatureRoutes(api, featureMux, a)
+	reg.ApplyRoutes(api, featureMux, a)
 
 	// Non-JSON routes remain directly on Chi without Huma JSON wrapping.
 	r.Get("/metrics", reportsFor(a).Metrics.HandlePrometheus)
@@ -354,98 +354,32 @@ func (a *App) Handler(host string) http.Handler {
 	return branchesFor(a).WithProjectIdentityHeader(branchesFor(a).ProjectRoutes(r))
 }
 
-func securityMiddleware(a *App, host string) func(http.Handler) http.Handler {
-	cp := http.NewCrossOriginProtection()
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			w.Header().Set("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; connect-src 'self'")
-			w.Header().Set("X-Content-Type-Options", "nosniff")
-			w.Header().Set("Referrer-Policy", "no-referrer")
-
-			if r.Host != host || (strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Sec-Fetch-Site") == "cross-site") {
-				writeSecurityError(w, r, http.StatusForbidden, "Откройте приложение по локальному адресу")
-				return
-			}
-			if strings.HasPrefix(r.URL.Path, "/api/") {
-				w.Header().Set("X-VRN-UI-Version", uiVersion)
-			}
-			if r.URL.Path == "/mcp" {
-				if cp.Check(r) != nil || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-					http.Error(w, "Межсайтовые запросы к /mcp запрещены", http.StatusForbidden)
-					return
-				}
-				if orig := r.Header.Get("Origin"); orig != "" && orig != "http://"+host {
-					http.Error(w, "Недоступный источник для /mcp", http.StatusForbidden)
-					return
-				}
-				if r.ContentLength > mcpMaxBodyBytes {
-					http.Error(w, "Тело MCP-запроса превышает 128 КиБ", http.StatusRequestEntityTooLarge)
-					return
-				}
-				w.Header().Set("MCP-Protocol-Version", mcpProtocolVersion)
-				r.Body = http.MaxBytesReader(w, r.Body, mcpMaxBodyBytes)
-				p := a.ResolvePrincipal(r, host)
-				next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), p)))
-				return
-			}
-			if cp.Check(r) != nil {
-				writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-				return
-			}
-
-			hasBearer := strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer ")
-			if (r.URL.Path == "/api/events" || r.URL.Path == "/api/coordinator/chief/stream" || isReviewArtifactContentPath(r.URL.Path)) && r.Method == http.MethodGet {
-				site, orig := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin")
-				if site == "cross-site" || site == "same-site" || (orig != "" && orig != "http://"+host) || (!hasBearer && r.Header.Get("X-VRN-Desk") != "1" && site != "same-origin") {
-					writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-					return
-				}
-			} else if strings.HasPrefix(r.URL.Path, "/api/") {
-				if hasBearer {
-					if orig := r.Header.Get("Origin"); orig != "" && orig != "http://"+host {
-						writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-						return
-					}
-				} else if r.Header.Get("X-VRN-Desk") != "1" || (r.Method == http.MethodPost && r.Header.Get("Origin") != "http://"+host) {
-					writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-					return
-				}
-				if (r.URL.Path == "/api/git/merge" || r.URL.Path == "/api/git/merge-batch") && r.Method == http.MethodPost && a.project != "" {
-					media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-					if err != nil || media != "application/json" || r.Header.Get("Sec-Fetch-Site") != "same-origin" {
-						writeSecurityError(w, r, http.StatusForbidden, "Откройте письмо в рабочей почте проекта.")
-						return
-					}
-				}
-				r.Body = http.MaxBytesReader(w, r.Body, apiBodyLimitForRequest(r))
-			}
-
-			p := resolveReviewArtifactImgPrincipal(a, r, host, a.ResolvePrincipal(r, host))
-			if strings.HasPrefix(r.URL.Path, "/api/") {
-				if !p.canAccessAPI(r.Method, r.URL.Path) && !isAgentExtraRoute(p, r.Method, r.URL.Path) {
-					writeSecurityError(w, r, http.StatusForbidden, "Недостаточно прав для выполнения операции.")
-					return
-				}
-			} else if strings.HasPrefix(r.URL.Path, "/files/") {
-				if !p.IsOperator() && !p.IsAgent() {
-					writeSecurityError(w, r, http.StatusForbidden, "Откройте документ из письма")
-					return
-				}
-			}
-			next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), p)))
-		})
-	}
-}
-
-func isAgentExtraRoute(p Principal, method, path string) bool {
-	if !p.IsAgent() {
-		return false
-	}
-	return (method == http.MethodGet && path == "/api/hook/binding") ||
-		(method == http.MethodPost && path == "/api/waves/spawn") ||
-		(method == http.MethodGet && strings.HasPrefix(path, "/api/waves/")) ||
-		(method == http.MethodPost && strings.HasPrefix(path, "/api/oob/") && strings.HasSuffix(path, "/check-drift"))
+func securityMiddleware(a *App, host string, reg *RouteRegistry) func(http.Handler) http.Handler {
+	return routes.SecurityMiddleware(routes.SecurityOptions{
+		Host:      host,
+		UIVersion: uiVersion,
+		ResolvePrincipal: func(r *http.Request, h string) deskkit.Principal {
+			return deskkit.Principal(a.ResolvePrincipal(r, h))
+		},
+		AllowMCP:           true,
+		MCPMaxBodyBytes:    mcpMaxBodyBytes,
+		MCPProtocolVersion: mcpProtocolVersion,
+		StreamGetMatch: func(path string) bool {
+			return path == "/api/events" || path == "/api/coordinator/chief/stream" || isReviewArtifactContentPath(path)
+		},
+		RequireMergeSameOrigin: func(r *http.Request) bool {
+			return (r.URL.Path == "/api/git/merge" || r.URL.Path == "/api/git/merge-batch") &&
+				r.Method == http.MethodPost && a.project != ""
+		},
+		BodyLimit: apiBodyLimitForRequest,
+		OverridePrincipal: func(r *http.Request, h string, p deskkit.Principal) deskkit.Principal {
+			return deskkit.Principal(resolveReviewArtifactImgPrincipal(a, r, h, Principal(p)))
+		},
+		CanAccess: func(p deskkit.Principal, method, path string) bool {
+			return reg.CanAccess(p.Role, method, path)
+		},
+		CheckFilesACL: true,
+	})
 }
 
 func writeSecurityError(w http.ResponseWriter, r *http.Request, status int, detail string) {

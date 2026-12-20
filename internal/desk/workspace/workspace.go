@@ -4,10 +4,9 @@ import (
 	"context"
 	"path/filepath"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 )
 
@@ -27,7 +26,7 @@ func (a *Service) Execute(ctx context.Context, project ProjectContext, repo gitc
 	out := Response{Rows: []workspaceRow{}}
 	runs, err := project.Queries.WorkspaceRuns(ctx, &in.Task)
 	if err != nil {
-		return out, huma.Error503ServiceUnavailable("Не удалось получить запуски задачи")
+		return out, deskkit.ServiceUnavailable("Не удалось получить запуски задачи", err)
 	}
 	cfg, cfgErr := coordinator.LoadWorkspaceSettings(project.ConfigDir, project.Project)
 	out.ConfigError = cfgErr != nil
@@ -36,7 +35,7 @@ func (a *Service) Execute(ctx context.Context, project ProjectContext, repo gitc
 	out.Preview = len(cfg.Preview) > 0
 	entries, err := repo.ListWorktrees(ctx)
 	if err != nil {
-		return out, huma.Error409Conflict("Git не подтвердил рабочие копии")
+		return out, deskkit.Conflict("Git не подтвердил рабочие копии", err)
 	}
 	matched := in.Action == "list"
 	for _, run := range runs {
@@ -55,7 +54,7 @@ func (a *Service) Execute(ctx context.Context, project ProjectContext, repo gitc
 		out.Rows = append(out.Rows, row)
 	}
 	if !matched {
-		return out, huma.Error409Conflict("Запуск сменился. Обновите список рабочих копий.")
+		return out, deskkit.Conflict("Запуск сменился. Обновите список рабочих копий.")
 	}
 	return out, nil
 }
@@ -85,9 +84,9 @@ func (a *Service) performWorkspaceAction(ctx context.Context, in workspaceAction
 		return nil
 	}
 	if row.Blocked {
-		return huma.Error403Forbidden("Запуск требует проверки оператором")
+		return deskkit.Forbidden("Запуск требует проверки оператором")
 	}
-	staleErr := huma.Error409Conflict("Git не подтвердил ветку и каталог. Обновите список рабочих копий.")
+	staleErr := deskkit.Conflict("Git не подтвердил ветку и каталог. Обновите список рабочих копий.")
 	head, err := repo.WorktreeHead(ctx, run.Root, run.Branch)
 	if err != nil || row.Head == "" || head != row.Head {
 		return staleErr
@@ -107,21 +106,21 @@ func (a *Service) performWorkspaceAction(ctx context.Context, in workspaceAction
 	switch in.Action {
 	case "mac":
 		if err := runMacWorkspaceTool(ctx, options.MacTools, in.Editor, root); err != nil {
-			return huma.Error422UnprocessableEntity("Не удалось выполнить действие macOS. Обновите список приложений и проверьте доступ к папке.")
+			return deskkit.UnprocessableEntity("Не удалось выполнить действие macOS. Обновите список приложений и проверьте доступ к папке.", err)
 		}
 	case "editor":
 		if err := openWorkspaceEditor(options.Editors, in.Editor, root); err != nil {
-			return huma.Error422UnprocessableEntity("Не удалось открыть редактор. Проверьте установку или выберите другой.")
+			return deskkit.UnprocessableEntity("Не удалось открыть редактор. Проверьте установку или выберите другой.", err)
 		}
 	case "start", "restart":
 		if len(cfg.Preview) == 0 {
-			return huma.Error422UnprocessableEntity("Нет доверенной команды в workspace.yaml")
+			return deskkit.UnprocessableEntity("Нет доверенной команды в workspace.yaml")
 		}
 		if err := a.previews.start(key, run.Branch, root, head, cfg.Preview, in.Action == "restart"); err != nil {
-			return huma.Error409Conflict("Не удалось запустить предпросмотр. Проверьте команду и состояние процесса.")
+			return deskkit.Conflict("Не удалось запустить предпросмотр. Проверьте команду и состояние процесса.", err)
 		}
 	default:
-		return huma.Error422UnprocessableEntity("Неизвестное действие")
+		return deskkit.UnprocessableEntity("Неизвестное действие")
 	}
 	return nil
 }

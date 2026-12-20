@@ -35,11 +35,6 @@ func RegisterHookAPI(api huma.API, q *dbgen.Queries, project string, repoRoot fu
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *hookBindingInput) (*hookBindingOutput, error) {
-		p := deskkit.PrincipalFromContext(ctx)
-		if !p.IsOperator() && !p.IsAgent() {
-			return nil, huma.Error403Forbidden("Доступ к привязке запуска запрещён.")
-		}
-
 		filter := HookBindingFilter{
 			Task:     strings.TrimSpace(in.Task),
 			Part:     strings.TrimSpace(in.Part),

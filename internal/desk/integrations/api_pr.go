@@ -26,7 +26,7 @@ func registerPRPost[Req, Resp any](api huma.API, op huma.Operation, action func(
 	huma.Register(api, op, func(ctx context.Context, in *prPostInput[Req]) (*prOutput[Resp], error) {
 		res, err := action(ctx, in.RawBody)
 		if err != nil {
-			return nil, err
+			return nil, deskkit.MapAPIError(err)
 		}
 		return &prOutput[Resp]{Body: res}, nil
 	})
@@ -58,7 +58,7 @@ func RegisterPRAPI(api huma.API, svc *PRService, remote PullRequests, publish fu
 	}, func(ctx context.Context, in *PreviewInput) (*prOutput[PreviewResponse], error) {
 		resp, err := svc.Preview(ctx, in)
 		if err != nil {
-			return nil, err
+			return nil, deskkit.MapAPIError(err)
 		}
 		return &prOutput[PreviewResponse]{Body: resp}, nil
 	})
@@ -88,7 +88,7 @@ func RegisterPRAPI(api huma.API, svc *PRService, remote PullRequests, publish fu
 	}, func(ctx context.Context, in *PrRemoteStatusInput) (*prOutput[PrRemoteStatusResponse], error) {
 		resp, err := remote.Status(ctx, in)
 		if err != nil {
-			return nil, err
+			return nil, deskkit.MapAPIError(err)
 		}
 		return &prOutput[PrRemoteStatusResponse]{Body: resp}, nil
 	})

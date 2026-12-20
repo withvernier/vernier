@@ -6,33 +6,9 @@ import (
 	"log"
 	"regexp"
 	"strings"
-	"sync"
 )
 
-var (
-	nonFatalErrLogMu    sync.RWMutex
-	nonFatalErrLogf     = log.Printf
-	embeddedURICredMask = regexp.MustCompile(`(?i)(postgres(?:ql)?://[^/\s:@]+:)[^\s@]+(@)`)
-)
-
-// SetNonFatalErrLoggerForTest overrides the sink used by LogNonFatalErr and
-// returns a restore function. Tests use it to assert non-fatal error logging
-// without mutating the process-global standard logger.
-func SetNonFatalErrLoggerForTest(fn func(format string, args ...any)) func() {
-	nonFatalErrLogMu.Lock()
-	prev := nonFatalErrLogf
-	if fn == nil {
-		nonFatalErrLogf = log.Printf
-	} else {
-		nonFatalErrLogf = fn
-	}
-	nonFatalErrLogMu.Unlock()
-	return func() {
-		nonFatalErrLogMu.Lock()
-		nonFatalErrLogf = prev
-		nonFatalErrLogMu.Unlock()
-	}
-}
+var embeddedURICredMask = regexp.MustCompile(`(?i)(postgres(?:ql)?://[^/\s:@]+:)[^\s@]+(@)`)
 
 func sanitizeNonFatalErrMsg(err error) string {
 	msg := SanitizeDSN(err.Error())
@@ -56,10 +32,7 @@ func LogNonFatalErr(op string, err error, ignored ...error) {
 		op = "unknown"
 	}
 	msg := sanitizeNonFatalErrMsg(err)
-	nonFatalErrLogMu.RLock()
-	logf := nonFatalErrLogf
-	nonFatalErrLogMu.RUnlock()
-	logf("desk: %s: %s", op, msg)
+	log.Printf("desk: %s: %s", op, msg)
 }
 
 // LogNonFatalErrf formats the operation label only when err is non-nil and

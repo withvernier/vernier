@@ -63,10 +63,6 @@ func RegisterWaveAPI(api huma.API, service WaveService) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *waveSpawnInput) (*waveSpawnOutput, error) {
-		p := deskkit.PrincipalFromContext(ctx)
-		if !p.IsOperator() && !p.IsAgent() {
-			return nil, huma.Error403Forbidden("Доступ к запуску волн запрещён.")
-		}
 		resp, err := service.WaveSpawn(ctx, in.Body)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
@@ -86,10 +82,6 @@ func RegisterWaveAPI(api huma.API, service WaveService) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *waveStatusInput) (*waveStatusOutput, error) {
-		p := deskkit.PrincipalFromContext(ctx)
-		if !p.IsOperator() && !p.IsAgent() {
-			return nil, huma.Error403Forbidden("Доступ к статусу волны запрещён.")
-		}
 		resp, err := service.WaveStatus(ctx, strings.TrimSpace(in.WaveID))
 		if errors.Is(err, ErrWaveNotFound) {
 			return nil, huma.Error404NotFound(err.Error())

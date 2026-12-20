@@ -7,9 +7,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/merge"
 )
 
@@ -71,13 +70,13 @@ func (a *Service) QueueMerge(ctx context.Context, actor string, input MergeReque
 	var zero MergeResponse
 	id := strings.TrimSpace(input.CommandID)
 	if id == "" || !input.confirmed() {
-		return zero, huma.Error400BadRequest("Подтвердите обе ветки, версию и номер команды.")
+		return zero, deskkit.BadRequest("Подтвердите обе ветки, версию и номер команды.")
 	}
 	w := a.Worker
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.closed || w.id != "" && w.id != id {
-		return zero, huma.Error409Conflict("Слияние сейчас недоступно. Проверьте текущую команду.")
+		return zero, deskkit.Conflict("Слияние сейчас недоступно. Проверьте текущую команду.")
 	}
 	input.CommandID = ""
 	existing, err := a.ReserveMerge(ctx, actor, id, input, w.id == id)

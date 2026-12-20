@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -136,29 +135,29 @@ func (a *PRService) resolvePRRepo(repoKey string) (gitcheck.Repository, bool) {
 
 func (a *PRService) Preview(ctx context.Context, in *prPreviewInput) (prPreviewResponse, error) {
 	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		return prPreviewResponse{}, huma.Error403Forbidden("PR preview is restricted to operator.")
+		return prPreviewResponse{}, deskkit.Forbidden("PR preview is restricted to operator.")
 	}
 	if a == nil || a.DB == nil {
-		return prPreviewResponse{}, huma.Error503ServiceUnavailable("Database unavailable.")
+		return prPreviewResponse{}, deskkit.ServiceUnavailable("Database unavailable.")
 	}
 	repo, ok := a.resolvePRRepo(in.Repo)
 	if !ok {
-		return prPreviewResponse{}, huma.Error404NotFound("Project repository is not connected.")
+		return prPreviewResponse{}, deskkit.NotFound("Project repository is not connected.")
 	}
 	taskKey := strings.ToUpper(strings.TrimSpace(in.Task))
 	source, target := a.resolvePRBranches(repo, in.Source, in.Target)
 	if source == "" || target == "" {
-		return prPreviewResponse{}, huma.Error400BadRequest("Both source and target branches are required.")
+		return prPreviewResponse{}, deskkit.BadRequest("Both source and target branches are required.")
 	}
 
 	preview, tasks, err := a.buildPRPreviewForRequest(ctx, repo, taskKey, source, target, in.Mode)
 	if err != nil {
-		return prPreviewResponse{}, huma.Error400BadRequest(err.Error())
+		return prPreviewResponse{}, deskkit.BadRequest(err.Error(), err)
 	}
 
 	delivery, err := a.lookupPRDelivery(ctx, repo.Key, source, target)
 	if err != nil {
-		return prPreviewResponse{}, huma.Error500InternalServerError(deskkit.InternalAPIErrorMessage)
+		return prPreviewResponse{}, deskkit.Internal(deskkit.InternalAPIErrorMessage, err)
 	}
 
 	commits := preview.Commits
@@ -196,38 +195,38 @@ func (a *PRService) Preview(ctx context.Context, in *prPreviewInput) (prPreviewR
 
 func (a *PRService) Publish(ctx context.Context, rawBody []byte) (prPublishResponse, error) {
 	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		return prPublishResponse{}, huma.Error403Forbidden("PR publish is restricted to operator.")
+		return prPublishResponse{}, deskkit.Forbidden("PR publish is restricted to operator.")
 	}
 	if a == nil || a.DB == nil {
-		return prPublishResponse{}, huma.Error503ServiceUnavailable("Database unavailable.")
+		return prPublishResponse{}, deskkit.ServiceUnavailable("Database unavailable.")
 	}
 	var req prPublishRequest
 	if err := decodeStrictJSON(bytes.NewReader(rawBody), &req); err != nil {
-		return prPublishResponse{}, huma.Error400BadRequest("Invalid JSON request body.")
+		return prPublishResponse{}, deskkit.BadRequest("Invalid JSON request body.", err)
 	}
 	if !req.ConfirmL4 {
-		return prPublishResponse{}, huma.Error400BadRequest("Explicit A4 confirmation (confirm_l4: true) is required.")
+		return prPublishResponse{}, deskkit.BadRequest("Explicit A4 confirmation (confirm_l4: true) is required.")
 	}
 	repo, ok := a.resolvePRRepo(req.Repo)
 	if !ok {
-		return prPublishResponse{}, huma.Error404NotFound("Project repository is not connected.")
+		return prPublishResponse{}, deskkit.NotFound("Project repository is not connected.")
 	}
 	taskKey := strings.ToUpper(strings.TrimSpace(req.Task))
 	mode := normalizePRPublishMode(req.Mode, taskKey)
 	source, target := a.resolvePRBranches(repo, req.Source, req.Target)
 	if errMsg := validatePRPublishParams(repo, source, target, mode); errMsg != "" {
-		return prPublishResponse{}, huma.Error400BadRequest(errMsg)
+		return prPublishResponse{}, deskkit.BadRequest(errMsg)
 	}
 
 	title, description, remoteInfo, tasks, err := a.preparePRPublishPackage(ctx, repo, taskKey, source, target, mode, req.Title, req.Description)
 	if err != nil {
-		return prPublishResponse{}, huma.Error400BadRequest(err.Error())
+		return prPublishResponse{}, deskkit.BadRequest(err.Error(), err)
 	}
 	createURL := gitcheck.BuildCreatePRURL(remoteInfo, source, target, title, description)
 
 	headSHA, pushErr := a.executePRPush(ctx, repo, source, target, mode)
 	if pushErr != nil {
-		return prPublishResponse{}, huma.Error502BadGateway(pushErr.Error())
+		return prPublishResponse{}, deskkit.BadGateway(pushErr.Error(), pushErr)
 	}
 
 	provider := string(remoteInfo.Provider)
@@ -247,7 +246,7 @@ func (a *PRService) Publish(ctx context.Context, rawBody []byte) (prPublishRespo
 		HeadSha:      headSHA,
 	}, tasks)
 	if dbErr != nil {
-		return prPublishResponse{}, huma.Error500InternalServerError(deskkit.InternalAPIErrorMessage)
+		return prPublishResponse{}, deskkit.Internal(deskkit.InternalAPIErrorMessage, dbErr)
 	}
 	return prPublishResponse{
 		Published:   true,
@@ -260,22 +259,22 @@ func (a *PRService) Publish(ctx context.Context, rawBody []byte) (prPublishRespo
 
 func (a *PRService) Sync(ctx context.Context, rawBody []byte) (prSyncResponse, error) {
 	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		return prSyncResponse{}, huma.Error403Forbidden("PR sync is restricted to operator.")
+		return prSyncResponse{}, deskkit.Forbidden("PR sync is restricted to operator.")
 	}
 	if a == nil || a.DB == nil {
-		return prSyncResponse{}, huma.Error503ServiceUnavailable("Database unavailable.")
+		return prSyncResponse{}, deskkit.ServiceUnavailable("Database unavailable.")
 	}
 	var req prSyncRequest
 	if err := decodeStrictJSON(bytes.NewReader(rawBody), &req); err != nil {
-		return prSyncResponse{}, huma.Error400BadRequest("Invalid JSON request body.")
+		return prSyncResponse{}, deskkit.BadRequest("Invalid JSON request body.", err)
 	}
 	repo, ok := a.resolvePRRepo(req.Repo)
 	if !ok {
-		return prSyncResponse{}, huma.Error404NotFound("Project repository is not connected.")
+		return prSyncResponse{}, deskkit.NotFound("Project repository is not connected.")
 	}
 	source, target := a.resolvePRBranches(repo, req.Source, req.Target)
 	if source == "" || target == "" {
-		return prSyncResponse{}, huma.Error400BadRequest("Both source and target branches are required.")
+		return prSyncResponse{}, deskkit.BadRequest("Both source and target branches are required.")
 	}
 
 	q := dbgen.New(a.DB)
@@ -288,7 +287,7 @@ func (a *PRService) Sync(ctx context.Context, rawBody []byte) (prSyncResponse, e
 		return prSyncResponse{Status: "not_found", Merged: false, TaskKeys: []string{}, Delivery: nil}, nil
 	}
 	if err != nil {
-		return prSyncResponse{}, huma.Error500InternalServerError(deskkit.InternalAPIErrorMessage)
+		return prSyncResponse{}, deskkit.Internal(deskkit.InternalAPIErrorMessage, err)
 	}
 	if row.Status == "merged" {
 		dto := prDeliveryDTOFromFields(row.ID, row.Status, row.Provider, row.SourceBranch, row.TargetBranch, row.HeadSha, row.CreatePrUrl, row.PublishedAt, row.MergedAt)
@@ -298,7 +297,7 @@ func (a *PRService) Sync(ctx context.Context, rawBody []byte) (prSyncResponse, e
 
 	mergeStatus, syncErr := a.executePRSyncCheck(ctx, repo, source, target, row.HeadSha)
 	if syncErr != nil {
-		return prSyncResponse{}, huma.Error502BadGateway(syncErr.Error())
+		return prSyncResponse{}, deskkit.BadGateway(syncErr.Error(), syncErr)
 	}
 	merged := mergeStatus.Merged || req.ConfirmSquashMerged
 	method := mergeStatus.Method
@@ -312,7 +311,7 @@ func (a *PRService) Sync(ctx context.Context, rawBody []byte) (prSyncResponse, e
 			TargetBranch: target,
 		})
 		if mErr != nil {
-			return prSyncResponse{}, huma.Error500InternalServerError(deskkit.InternalAPIErrorMessage)
+			return prSyncResponse{}, deskkit.Internal(deskkit.InternalAPIErrorMessage, mErr)
 		}
 		dto := prDeliveryDTOFromFields(updated.ID, updated.Status, updated.Provider, updated.SourceBranch, updated.TargetBranch, updated.HeadSha, updated.CreatePrUrl, updated.PublishedAt, updated.MergedAt)
 		taskKeys := a.attachPRDeliveryTasks(ctx, q, &dto, updated.TaskKey)

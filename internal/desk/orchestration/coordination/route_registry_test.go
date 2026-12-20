@@ -30,7 +30,15 @@ type demoFeatureIDInput struct {
 
 func registerDemoFeatureForTest(t *testing.T) {
 	t.Helper()
-	t.Cleanup(defaultRouteRegistry.ResetForTest())
+	saved := defaultRouteRegistry
+	reg := NewRouteRegistry()
+	reg.MustRegisterACL(RouteACLRule{
+		Method:       http.MethodGet,
+		Path:         "/api/openapi.json",
+		AllowedRoles: []PrincipalRole{RoleOperator, RoleAgent},
+	})
+	defaultRouteRegistry = reg
+	t.Cleanup(func() { defaultRouteRegistry = saved })
 
 	RegisterFeatureAPI("demo-feature", func(api huma.API, _ *App) {
 		huma.Register(api, huma.Operation{
@@ -418,7 +426,9 @@ func TestRouteRegistryDeterministicOrderAndPanics(t *testing.T) {
 	})
 
 	t.Run("package_helpers_panic_fail_closed", func(t *testing.T) {
-		t.Cleanup(defaultRouteRegistry.ResetForTest())
+		saved := defaultRouteRegistry
+		defaultRouteRegistry = NewRouteRegistry()
+		t.Cleanup(func() { defaultRouteRegistry = saved })
 		assertPanics := func(label string, fn func()) {
 			t.Helper()
 			defer func() {

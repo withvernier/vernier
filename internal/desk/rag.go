@@ -17,23 +17,20 @@ import (
 	"vernier/internal/research"
 )
 
-func init() {
-	registerResearchRoutes()
-	opOnly, readRoles := []PrincipalRole{RoleOperator}, []PrincipalRole{RoleOperator, RoleAgent}
-	routes := []struct {
+func registerRetrievalFeatureRoutes(reg *RouteRegistry) {
+	ragRoutes := []struct {
 		method, path string
-		roles        []PrincipalRole
 		fn           func(*knowledge.RAGHandler, http.ResponseWriter, *http.Request)
 	}{
-		{http.MethodGet, "/api/rag/sources", readRoles, (*knowledge.RAGHandler).ListSources},
-		{http.MethodPost, "/api/rag/sources", opOnly, (*knowledge.RAGHandler).UpsertSource},
-		{http.MethodDelete, "/api/rag/sources/{key}", opOnly, (*knowledge.RAGHandler).DeleteSource},
-		{http.MethodPost, "/api/rag/reindex", opOnly, (*knowledge.RAGHandler).Reindex},
-		{http.MethodGet, "/api/rag/search", readRoles, (*knowledge.RAGHandler).Search},
-		{http.MethodGet, "/api/rag/read", readRoles, (*knowledge.RAGHandler).Read},
+		{http.MethodGet, "/api/rag/sources", (*knowledge.RAGHandler).ListSources},
+		{http.MethodPost, "/api/rag/sources", (*knowledge.RAGHandler).UpsertSource},
+		{http.MethodDelete, "/api/rag/sources/{key}", (*knowledge.RAGHandler).DeleteSource},
+		{http.MethodPost, "/api/rag/reindex", (*knowledge.RAGHandler).Reindex},
+		{http.MethodGet, "/api/rag/search", (*knowledge.RAGHandler).Search},
+		{http.MethodGet, "/api/rag/read", (*knowledge.RAGHandler).Read},
 	}
-	RegisterFeatureMux("rag", func(mux *http.ServeMux, a *App) {
-		for _, rt := range routes {
+	reg.MustRegisterMux("rag", func(mux *http.ServeMux, a *App) {
+		for _, rt := range ragRoutes {
 			fn := rt.fn
 			mux.HandleFunc(rt.method+" "+rt.path, func(w http.ResponseWriter, r *http.Request) {
 				if a == nil || a.db == nil {
@@ -44,9 +41,17 @@ func init() {
 			})
 		}
 	})
-	for _, rt := range routes {
-		RegisterRouteACL(RouteACLRule{Method: rt.method, Path: rt.path, AllowedRoles: rt.roles})
-	}
+	reg.MustRegisterMux("research", func(mux *http.ServeMux, a *App) {
+		handler := search.Research{ResearchService: researchService(a)}.Handler()
+		mux.HandleFunc("POST /api/agent/research/search", handler.Search)
+		mux.HandleFunc("GET /api/agent/research/paper/{id...}", handler.FetchPaper)
+	})
+	reg.MustRegisterMux("git-file-preview", func(mux *http.ServeMux, a *App) {
+		mux.HandleFunc("GET "+knowledge.GitFilePreviewPath, func(w http.ResponseWriter, r *http.Request) {
+			preview := knowledge.GitPreview{Repo: a.search().KnowledgeRepo, Project: a.project}
+			preview.ServeHTTP(w, r)
+		})
+	})
 }
 
 // SetRAGEmbedder overrides the RAG dense embedder for this App instance.
@@ -123,26 +128,7 @@ func (a *App) WaitHybridWarmup() {
 	a.warmupWG.Wait()
 }
 
-func registerResearchRoutes() {
-	agentRoles := []PrincipalRole{RoleOperator, RoleAgent}
-	RegisterFeatureMux("research", func(mux *http.ServeMux, a *App) {
-		handler := search.Research{ResearchService: researchService(a)}.Handler()
-		mux.HandleFunc("POST /api/agent/research/search", handler.Search)
-		mux.HandleFunc("GET /api/agent/research/paper/{id...}", handler.FetchPaper)
-	})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodPost, Path: "/api/agent/research/search", AllowedRoles: agentRoles})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, PathPrefix: "/api/agent/research/paper/", AllowedRoles: agentRoles})
-}
-
-// SetResearchClient overrides the scientific research HTTP client for an App instance (used in offline tests).
-func (a *App) SetResearchClient(c *research.Client) {
-	a.researchOverride.Store(c)
-}
-
-func researchClient(a *App) (*research.Client, error) {
-	if cli := a.researchOverride.Load(); cli != nil {
-		return cli, nil
-	}
+func researchClient() (*research.Client, error) {
 	return research.NewClient(research.Config{})
 }
 
@@ -152,23 +138,12 @@ func researchService(a *App) knowledge.ResearchService {
 	}
 	return knowledge.ResearchService{
 		Queries:       dbgen.New(a.db),
-		Client:        func() (*research.Client, error) { return researchClient(a) },
+		Client:        researchClient,
 		InternalError: internalAPIErrorMessage,
 	}
 }
 
 const maxGitFilePreviewBytes = knowledge.MaxGitFilePreviewBytes
-
-func init() {
-	RegisterFeatureMux("git-file-preview", func(mux *http.ServeMux, a *App) {
-		mux.HandleFunc("GET "+knowledge.GitFilePreviewPath, func(w http.ResponseWriter, r *http.Request) {
-			preview := knowledge.GitPreview{Repo: a.search().KnowledgeRepo, Project: a.project}
-			preview.ServeHTTP(w, r)
-		})
-	})
-	// Override the general agent GET allowlist for /api/git/.
-	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: knowledge.GitFilePreviewPath, AllowedRoles: []PrincipalRole{RoleOperator}})
-}
 
 const (
 	ZoneConfirmed = knowledge.ZoneConfirmed

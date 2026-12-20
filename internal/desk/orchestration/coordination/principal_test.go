@@ -19,15 +19,14 @@ import (
 
 func TestPrincipalCanAccessMergeBatchAndDecideBatch(t *testing.T) {
 	t.Parallel()
-	routes := []struct {
+	allowedRoutes := []struct {
 		method string
 		path   string
 	}{
 		{http.MethodPost, "/api/git/merge-batch"},
-		{http.MethodGet, "/api/git/merge-batch"},
 		{http.MethodPost, "/api/decisions/batch"},
 	}
-	for _, rt := range routes {
+	for _, rt := range allowedRoutes {
 		if !(Principal{Role: RoleOperator}).canAccessAPI(rt.method, rt.path) {
 			t.Errorf("operator must be allowed %s %s", rt.method, rt.path)
 		}
@@ -35,6 +34,11 @@ func TestPrincipalCanAccessMergeBatchAndDecideBatch(t *testing.T) {
 			if (Principal{Role: role}).canAccessAPI(rt.method, rt.path) {
 				t.Errorf("role=%s must be denied %s %s", role, rt.method, rt.path)
 			}
+		}
+	}
+	for _, role := range []PrincipalRole{RoleOperator, RoleAgent, RoleConnector, RoleUnknown} {
+		if (Principal{Role: role}).canAccessAPI(http.MethodGet, "/api/git/merge-batch") {
+			t.Errorf("role=%s must be denied unregistered GET /api/git/merge-batch", role)
 		}
 	}
 }

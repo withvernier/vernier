@@ -101,60 +101,14 @@ var defaultRouteRegistry = newTestRouteRegistry()
 
 func newTestRouteRegistry() *routes.RouteRegistry[*App] {
 	reg := routes.NewRouteRegistry[*App]()
-	opOnly := []PrincipalRole{RoleOperator}
-	agentRoles := []PrincipalRole{RoleOperator, RoleAgent}
-	for _, rule := range []routes.RouteACLRule{
-		{Method: http.MethodPost, Path: "/api/telemetry/event", AllowedRoles: agentRoles},
-		{Method: http.MethodGet, Path: "/api/metrics/optimization", AllowedRoles: agentRoles},
-		{Method: http.MethodGet, Path: "/api/metrics/otel", AllowedRoles: agentRoles},
-		{Method: http.MethodPost, Path: "/api/agent/friction", AllowedRoles: agentRoles},
-		{Method: http.MethodGet, Path: "/api/agent/friction", AllowedRoles: agentRoles},
-		{Method: http.MethodGet, Path: "/api/coordinator/friction", AllowedRoles: opOnly},
-		{Method: http.MethodPost, Path: "/api/agent/research/search", AllowedRoles: agentRoles},
-		{Method: http.MethodGet, PathPrefix: "/api/agent/research/paper/", AllowedRoles: agentRoles},
-		{Method: http.MethodPost, Path: "/api/workspace", AllowedRoles: opOnly},
-		{Method: http.MethodGet, PathPrefix: "/api/onboarding/", AllowedRoles: opOnly},
-		{Method: http.MethodPost, PathPrefix: "/api/onboarding/", AllowedRoles: opOnly},
-	} {
-		if err := reg.RegisterACL(rule); err != nil {
-			panic(err)
-		}
+	if err := routes.RegisterDefaultACL(reg); err != nil {
+		panic(err)
 	}
 	return reg
 }
 
 func (p Principal) canAccessAPI(method, path string) bool {
-	if strings.HasPrefix(path, "/api/coordinator") {
-		return p.Role == RoleOperator
-	}
-	if path == "/api/ingest" {
-		return p.Role == RoleOperator || p.Role == RoleConnector
-	}
-	if allowed, matched := defaultRouteRegistry.Authorize(p.Role, method, path); matched {
-		return allowed
-	}
-	if p.Role == RoleOperator {
-		return true
-	}
-	if p.Role != RoleAgent {
-		return false
-	}
-	switch {
-	case path == "/api/revision" && method == http.MethodGet:
-		return true
-	case path == "/api/state" && method == http.MethodGet:
-		return true
-	case path == "/api/action" && method == http.MethodPost:
-		return true
-	case method == http.MethodGet && (path == "/api/agent/coordinator/intake" || isSingleSubpath(path, "/api/agent/coordinator/intake/")):
-		return true
-	case method == http.MethodGet && (path == "/api/agent/coordinator/fleet/status" || isSingleSubpath(path, "/api/agent/coordinator/fleet/logs/")):
-		return true
-	case method == http.MethodGet && (path == "/api/agent/coordinator/journal" || isSingleSubpath(path, "/api/agent/coordinator/journal/")):
-		return true
-	default:
-		return false
-	}
+	return defaultRouteRegistry.CanAccess(p.Role, method, path)
 }
 
 func isSingleSubpath(path, prefix string) bool {

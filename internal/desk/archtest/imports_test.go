@@ -12,7 +12,46 @@ import (
 	"testing"
 )
 
-const desk = "vernier/internal/desk"
+const (
+	desk       = "vernier/internal/desk"
+	humaModule = "github.com/danielgtaylor/huma/v2"
+)
+
+// humaAllowedFile reports whether a non-test Go file under internal/desk/ is an
+// HTTP/API boundary file permitted to import github.com/danielgtaylor/huma/v2.
+// Domain, store, and service packages must return structured deskkit.Error values instead.
+func humaAllowedFile(relPath string) bool {
+	dir := path.Dir(relPath)
+	base := path.Base(relPath)
+	if dir == "." || dir == "routes" || dir == "desktest/harness" {
+		return true
+	}
+	if relPath == "deskkit/huma.go" {
+		return true
+	}
+	// Pure domain/infrastructure packages must never import huma/v2.
+	from := owner(dir)
+	switch from {
+	case "integrations", "knowledge", "merge", "onboarding", "runtime", "workspace",
+		"orchestration/branches", "orchestration/coordination", "orchestration/intake",
+		"orchestration/mail", "orchestration/reports", "orchestration/search":
+	default:
+		return false
+	}
+	if base == "api.go" || base == "routes.go" || strings.HasPrefix(base, "api_") || strings.HasSuffix(base, "_api.go") {
+		return true
+	}
+	switch relPath {
+	case "orchestration/branches/project_branch.go",
+		"orchestration/coordination/autonomy_override.go",
+		"orchestration/coordination/coordinator_intake.go",
+		"orchestration/intake/ingest.go",
+		"orchestration/mail/detail.go",
+		"orchestration/reports/metrics.go":
+		return true
+	}
+	return false
+}
 
 // Treat a subtree as one domain, including the two existing merge helpers.
 // New subtrees are independent by default, so a new package cannot silently
@@ -116,10 +155,17 @@ func TestDeskImportBoundaries(t *testing.T) {
 		if dir == "." {
 			from = ""
 		}
+		isTest := strings.HasSuffix(base, "_test.go")
 		for _, imp := range file.Imports {
 			target, err := strconv.Unquote(imp.Path.Value)
 			if err != nil {
 				return err
+			}
+			if !isTest && (target == humaModule || strings.HasPrefix(target, humaModule+"/")) {
+				if !humaAllowedFile(name) {
+					t.Errorf("%s imports %q in non-HTTP domain file (return deskkit.Error instead)", files.Position(imp.Pos()), target)
+				}
+				continue
 			}
 			sub, nested := strings.CutPrefix(target, desk+"/")
 			if !nested {
@@ -128,7 +174,7 @@ func TestDeskImportBoundaries(t *testing.T) {
 				}
 				sub = ""
 			}
-			if !allowed(from, owner(sub), strings.HasSuffix(base, "_test.go")) {
+			if !allowed(from, owner(sub), isTest) {
 				t.Errorf("%s imports %q across a Desk package boundary (ADR-0031)", files.Position(imp.Pos()), target)
 			}
 		}
@@ -188,6 +234,39 @@ func TestImportRules(t *testing.T) {
 	} {
 		if got := allowed(owner(tc.from), owner(tc.to), tc.test); got != tc.want {
 			t.Errorf("%q -> %q (test=%v): allowed=%v, want %v", tc.from, tc.to, tc.test, got, tc.want)
+		}
+	}
+}
+
+func TestHumaImportBoundaryRules(t *testing.T) {
+	for _, tc := range []struct {
+		file string
+		want bool
+	}{
+		{"api.go", true},
+		{"routes/registry.go", true},
+		{"deskkit/huma.go", true},
+		{"deskkit/errors.go", false},
+		{"commands/commands.go", false},
+		{"reviewpolicy/plan_diff.go", false},
+		{"transaction/writecheck.go", false},
+		{"transaction/hook_checks.go", false},
+		{"orchestration/integration/merge.go", false},
+		{"orchestration/search/service.go", false},
+		{"orchestration/search/routes.go", true},
+		{"integrations/api_pr.go", true},
+		{"integrations/pr_publish.go", false},
+		{"integrations/pr_review_sync.go", false},
+		{"knowledge/api_claims.go", true},
+		{"knowledge/document.go", false},
+		{"knowledge/catalog.go", false},
+		{"workspace/api.go", true},
+		{"workspace/workspace.go", false},
+		{"orchestration/coordination/autonomy.go", false},
+		{"orchestration/coordination/api_coordinator.go", true},
+	} {
+		if got := humaAllowedFile(tc.file); got != tc.want {
+			t.Errorf("humaAllowedFile(%q) = %v, want %v", tc.file, got, tc.want)
 		}
 	}
 }

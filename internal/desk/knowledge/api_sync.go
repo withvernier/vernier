@@ -28,9 +28,6 @@ func RegisterSyncAPI(api huma.API, snapshot func(context.Context) (SyncSnapshotR
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, _ *syncSnapshotInput) (*syncSnapshotOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Экспорт снимка Team Hub доступен только оператору.")
-		}
 		resp, err := snapshot(ctx)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)

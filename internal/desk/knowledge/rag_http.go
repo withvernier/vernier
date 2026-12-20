@@ -31,12 +31,6 @@ type RAGHandler struct {
 	Service *RAGService
 }
 
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
-}
-
 func (a *RAGHandler) ListSources(w http.ResponseWriter, r *http.Request) {
 	rows, err := dbgen.New(a.Service.db).RagListSources(r.Context())
 	if err != nil {
@@ -47,7 +41,7 @@ func (a *RAGHandler) ListSources(w http.ResponseWriter, r *http.Request) {
 	for _, row := range rows {
 		sources = append(sources, ragSourceToMap(row))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	deskkit.WriteJSON(w, http.StatusOK, map[string]any{
 		"sources":  sources,
 		"embedder": a.Service.EmbedderStatus(r.Context()),
 		"runtime":  a.Service.RuntimeStatus(),
@@ -99,7 +93,7 @@ func (a *RAGHandler) UpsertSource(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.Service.ResetVectorCache()
-	writeJSON(w, http.StatusOK, map[string]any{"source": ragSourceToMap(dbgen.RagListSourcesRow(row))})
+	deskkit.WriteJSON(w, http.StatusOK, map[string]any{"source": ragSourceToMap(dbgen.RagListSourcesRow(row))})
 }
 
 func (a *RAGHandler) DeleteSource(w http.ResponseWriter, r *http.Request) {
@@ -114,7 +108,7 @@ func (a *RAGHandler) DeleteSource(w http.ResponseWriter, r *http.Request) {
 		deskkit.WriteSecurityError(w, r, http.StatusNotFound, "Источник RAG не найден.")
 	} else {
 		a.Service.ResetVectorCache()
-		writeJSON(w, http.StatusOK, map[string]any{"deleted": true})
+		deskkit.WriteJSON(w, http.StatusOK, map[string]any{"deleted": true})
 	}
 }
 
@@ -162,7 +156,7 @@ func (a *RAGHandler) Reindex(w http.ResponseWriter, r *http.Request) {
 		resp.Mode = "hybrid"
 	}
 	a.Service.ResetVectorCache()
-	writeJSON(w, http.StatusOK, resp)
+	deskkit.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (a *RAGHandler) Search(w http.ResponseWriter, r *http.Request) {
@@ -206,7 +200,7 @@ func (a *RAGHandler) Search(w http.ResponseWriter, r *http.Request) {
 			"authority": h.Authority, "trust": m.Trust, "score": h.Score, "content_sha256": m.ContentSHA256, "snippet": snip,
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"mode": mode, "hits": hits})
+	deskkit.WriteJSON(w, http.StatusOK, map[string]any{"mode": mode, "hits": hits})
 }
 
 func (a *RAGHandler) Read(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +246,7 @@ func (a *RAGHandler) Read(w http.ResponseWriter, r *http.Request) {
 	}
 	redTitle, _, _ := security.Redact(r.Context(), doc.Title)
 	redContent, _, _ := security.Redact(r.Context(), content)
-	writeJSON(w, http.StatusOK, map[string]any{
+	deskkit.WriteJSON(w, http.StatusOK, map[string]any{
 		"uri": doc.Uri, "title": redTitle, "content_sha256": doc.ContentSha256,
 		"authority": int(doc.Authority), "trust": doc.Trust, "tainted": doc.Tainted,
 		"toc": DecodeJSONSlice[rag.TOCEntry](doc.TocJson), "content": redContent,
@@ -332,7 +326,7 @@ func (a *RAGHandler) PullModel(w http.ResponseWriter, r *http.Request) {
 	if role == rag.LlamaRoleRerank {
 		modelStatus = rt.RerankModel
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	deskkit.WriteJSON(w, http.StatusOK, map[string]any{
 		"role": role,
 		"model": map[string]any{
 			"id":        modelStatus.ID,

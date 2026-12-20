@@ -53,7 +53,6 @@ func init() {
 	RegisterFeatureMux("http-registry", func(mux *http.ServeMux, a *App) {
 		mux.HandleFunc("GET "+httpRegistryPath, func(w http.ResponseWriter, r *http.Request) { handleHTTPRegistry(a, w, r) })
 	})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: httpRegistryPath, AllowedRoles: []PrincipalRole{RoleOperator}})
 }
 
 func handleHTTPRegistry(a *App, w http.ResponseWriter, r *http.Request) {

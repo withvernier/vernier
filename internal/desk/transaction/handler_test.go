@@ -41,7 +41,7 @@ func (a *App) Handler(host string) http.Handler {
 	b := a.base()
 	creds := b.Credentials()
 	r, api := harness.NewHumaRouter("Vernier Desk Test API", "", harness.SecurityMiddleware(harness.SecurityOptions{
-		Host: host, Creds: creds, CanAccess: canAccessTestAPI,
+		Host: host, Creds: creds, CanAccess: harness.DefaultCanAccess,
 	}))
 	a.registerStateAPI(api)
 	harness.RegisterCoreAPI(api, harness.CoreAPIOptions{
@@ -51,43 +51,6 @@ func (a *App) Handler(host string) http.Handler {
 	a.registerExtraAPI(api)
 	harness.RegisterRootCookie(r, creds, host)
 	return r
-}
-
-func canAccessTestAPI(p deskkit.Principal, method, path string) bool {
-	if p.IsOperator() {
-		return true
-	}
-	if !p.IsAgent() {
-		return false
-	}
-	switch {
-	case path == "/api/state" && method == http.MethodGet:
-		return true
-	case path == "/api/action" && method == http.MethodPost:
-		return true
-	case strings.HasPrefix(path, "/api/commands/") && method == http.MethodGet:
-		return true
-	case (path == "/api/check-write" || path == "/api/check-outcome") && method == http.MethodPost:
-		return true
-	case (path == "/api/find" || path == "/api/search") && method == http.MethodPost:
-		return true
-	case strings.HasPrefix(path, "/api/plan-diff/") && method == http.MethodGet:
-		return true
-	case path == "/api/zones" && (method == http.MethodGet || method == http.MethodPost):
-		return true
-	case path == "/api/blobs" && method == http.MethodPost:
-		return true
-	case strings.HasPrefix(path, "/api/blobs/") && method == http.MethodGet:
-		return true
-	case path == "/api/hook/binding" && method == http.MethodGet:
-		return true
-	case path == "/api/waves/spawn" && method == http.MethodPost:
-		return true
-	case strings.HasPrefix(path, "/api/waves/") && method == http.MethodGet:
-		return true
-	default:
-		return false
-	}
 }
 
 func (a *App) registerStateAPI(api huma.API) {
@@ -114,15 +77,25 @@ func (a *App) registerWorkAPI(api huma.API) {
 	}
 	huma.Register(api, huma.Operation{
 		OperationID: "post-check-write", Method: http.MethodPost, Path: "/api/check-write",
-	}, func(ctx context.Context, in *struct{ Body transaction.WriteRequest }) (*struct{ Body transaction.CheckWriteResponse }, error) {
+	}, func(ctx context.Context, in *struct{ Body transaction.WriteRequest }) (*struct {
+		Body transaction.CheckWriteResponse
+	}, error) {
 		resp, err := a.transactions().CheckWrite(ctx, in.Body)
-		return &struct{ Body transaction.CheckWriteResponse }{Body: resp}, deskkit.MapAPIError(err)
+		return &struct {
+			Body transaction.CheckWriteResponse
+		}{Body: resp}, deskkit.MapAPIError(err)
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "post-check-outcome", Method: http.MethodPost, Path: "/api/check-outcome",
-	}, func(ctx context.Context, in *struct{ Body transaction.CheckOutcomeRequest }) (*struct{ Body transaction.CheckOutcomeResponse }, error) {
+	}, func(ctx context.Context, in *struct {
+		Body transaction.CheckOutcomeRequest
+	}) (*struct {
+		Body transaction.CheckOutcomeResponse
+	}, error) {
 		resp, err := a.transactions().ExecuteRecordCheckOutcome(ctx, in.Body)
-		return &struct{ Body transaction.CheckOutcomeResponse }{Body: resp}, deskkit.MapAPIError(err)
+		return &struct {
+			Body transaction.CheckOutcomeResponse
+		}{Body: resp}, deskkit.MapAPIError(err)
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "get-plan-diff", Method: http.MethodGet, Path: "/api/plan-diff/{id}",

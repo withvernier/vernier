@@ -7,8 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/danielgtaylor/huma/v2"
-
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
 )
@@ -114,8 +113,8 @@ func TestCacheReadUnavailableBranch(t *testing.T) {
 	var cache knowledge.Cache
 	repo := gitcheck.Repository{Key: "test", Path: t.TempDir(), Branch: "missing"}
 	_, err := cache.Read(t.Context(), repo, nil)
-	var status huma.StatusError
-	if !errors.As(err, &status) || status.GetStatus() != http.StatusServiceUnavailable || cache.BuildCount() != 0 {
+	var appErr *deskkit.Error
+	if !errors.As(err, &appErr) || appErr.HTTPStatus() != http.StatusServiceUnavailable || cache.BuildCount() != 0 {
 		t.Fatalf("unavailable branch: got %v after %d loads", err, cache.BuildCount())
 	}
 }

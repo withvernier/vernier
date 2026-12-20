@@ -69,10 +69,7 @@ func RegisterRunnerAPI(api huma.API, service RunnerService, host string) {
 		Path:        "/api/runners",
 		Summary:     "List CLI agent presets and active/recent Desk runner sessions (operator-only)",
 		Errors:      []int{http.StatusForbidden, http.StatusInternalServerError},
-	}, func(ctx context.Context, in *runnersListInput) (*runnersListOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Управление запусками CLI-агентов доступно только оператору.")
-		}
+	}, func(_ context.Context, in *runnersListInput) (*runnersListOutput, error) {
 		return &runnersListOutput{Body: service.List(in.Task, in.Part)}, nil
 	})
 
@@ -85,9 +82,6 @@ func RegisterRunnerAPI(api huma.API, service RunnerService, host string) {
 		SkipValidateBody: true,
 		Errors:           errs,
 	}, func(ctx context.Context, in *runnerLaunchInput) (*runnerSessionOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Запуск CLI-агентов из Desk доступен только оператору.")
-		}
 		sess, err := service.Launch(ctx, host, in.Body)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
@@ -102,9 +96,6 @@ func RegisterRunnerAPI(api huma.API, service RunnerService, host string) {
 		Summary:     "Stop a running CLI agent process group and release its work_run (operator-only)",
 		Errors:      errs,
 	}, func(ctx context.Context, in *runnerStopInput) (*runnerSessionOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Остановка CLI-агентов из Desk доступна только оператору.")
-		}
 		sess, err := service.Stop(ctx, in.ID)
 		if errors.Is(err, ErrRunnerNotFound) {
 			return nil, huma.Error404NotFound(err.Error())

@@ -3,7 +3,6 @@ package intake_test
 import (
 	"context"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -104,36 +103,6 @@ func (a *App) change(ctx context.Context, c Command) (transaction.Result, error)
 	return a.base().Change(ctx, a.transactions(), c, harness.ChangeOptions{PublishEvent: true})
 }
 
-func canAccessAPI(p deskkit.Principal, method, path string) bool {
-	if path == "/api/ingest" {
-		return p.IsOperator() || p.IsConnector()
-	}
-	if p.IsOperator() {
-		return true
-	}
-	if !p.IsAgent() {
-		return false
-	}
-	switch {
-	case (path == "/api/revision" || path == "/api/state" || path == "/api/day" || path == "/api/events") && method == http.MethodGet:
-		return true
-	case (path == "/api/action" || path == "/api/search") && method == http.MethodPost:
-		return true
-	case path == "/api/zones" && (method == http.MethodGet || method == http.MethodPost):
-		return true
-	case path == "/api/blobs" && method == http.MethodPost:
-		return true
-	case strings.HasPrefix(path, "/api/blobs/") && method == http.MethodGet:
-		return true
-	case path == "/api/telemetry" && (method == http.MethodGet || method == http.MethodPost):
-		return true
-	case strings.HasPrefix(path, "/api/claims") && method == http.MethodGet:
-		return true
-	default:
-		return false
-	}
-}
-
 func (a *App) registerKnowledgeAPI(api huma.API) {
 	huma.Register(api, huma.Operation{
 		OperationID: "post-search", Method: http.MethodPost, Path: "/api/search",
@@ -150,7 +119,9 @@ func (a *App) registerKnowledgeAPI(api huma.API) {
 
 	huma.Register(api, huma.Operation{
 		OperationID: "post-search-universal", Method: http.MethodPost, Path: "/api/search/universal",
-	}, func(ctx context.Context, in *struct{ Body knowledge.UniversalSearchRequest }) (*struct {
+	}, func(ctx context.Context, in *struct {
+		Body knowledge.UniversalSearchRequest
+	}) (*struct {
 		Status int
 		Body   UniversalSearchResponse
 	}, error) {
@@ -173,13 +144,17 @@ func (a *App) registerKnowledgeAPI(api huma.API) {
 
 	huma.Register(api, huma.Operation{
 		OperationID: "get-day-summary", Method: http.MethodGet, Path: "/api/day",
-	}, func(ctx context.Context, _ *struct{}) (*struct{ Body observability.DaySummaryResponse }, error) {
+	}, func(ctx context.Context, _ *struct{}) (*struct {
+		Body observability.DaySummaryResponse
+	}, error) {
 		m := &observability.Metrics{
 			DB: a.db, Project: a.project,
 			Reports: observability.NewReports(a.db, a.base().ReadRawState, observability.L4Codes{}),
 		}
 		resp, err := m.DaySummary(ctx)
-		return &struct{ Body observability.DaySummaryResponse }{Body: resp}, deskkit.MapAPIError(err)
+		return &struct {
+			Body observability.DaySummaryResponse
+		}{Body: resp}, deskkit.MapAPIError(err)
 	})
 
 	harness.RegisterClaimAPI(api, a.base(), func() *knowledge.Claims {
@@ -197,7 +172,7 @@ func (a *App) Handler(host string) http.Handler {
 		AllowMCP:        true,
 		StreamGetMatch:  func(p string) bool { return p == "/api/events" },
 		BodyLimit:       func(*http.Request) int64 { return deskkit.MaxAPIBodyBytes },
-		CanAccess:       canAccessAPI,
+		CanAccess:       harness.DefaultCanAccess,
 	}))
 	harness.RegisterCoreAPI(api, harness.CoreAPIOptions{
 		Base: b, Change: a.change, CheckAgentAction: true, Idempotent: true, RegisterRevision: true,

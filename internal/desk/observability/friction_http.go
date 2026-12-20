@@ -45,7 +45,7 @@ func (a *FrictionHandler) Submit(w http.ResponseWriter, r *http.Request) {
 		writeFrictionError(w, r, err)
 		return
 	}
-	writeFrictionJSON(w, http.StatusOK, resp)
+	deskkit.WriteJSON(w, http.StatusOK, resp)
 }
 
 func (a *FrictionHandler) List(w http.ResponseWriter, r *http.Request) {
@@ -108,7 +108,7 @@ func (a *FrictionHandler) List(w http.ResponseWriter, r *http.Request) {
 		for _, row := range rows {
 			items = append(items, mapOperatorFrictionView(row))
 		}
-		writeFrictionJSON(w, http.StatusOK, map[string]any{
+		deskkit.WriteJSON(w, http.StatusOK, map[string]any{
 			"reports": items,
 			"count":   len(items),
 		})
@@ -118,7 +118,7 @@ func (a *FrictionHandler) List(w http.ResponseWriter, r *http.Request) {
 	for _, row := range rows {
 		items = append(items, mapAgentFrictionView(row))
 	}
-	writeFrictionJSON(w, http.StatusOK, map[string]any{
+	deskkit.WriteJSON(w, http.StatusOK, map[string]any{
 		"reports": items,
 		"count":   len(items),
 	})
@@ -134,11 +134,10 @@ func writeFrictionError(w http.ResponseWriter, r *http.Request, err error) {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, p.Error())
 		return
 	}
+	var appErr *deskkit.Error
+	if errors.As(err, &appErr) {
+		deskkit.WriteSecurityError(w, r, appErr.HTTPStatus(), appErr.Error())
+		return
+	}
 	deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
-}
-
-func writeFrictionJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
 }

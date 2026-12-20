@@ -61,7 +61,7 @@ func (s *Service) Create(w http.ResponseWriter, r *http.Request) {
 		deskkit.WriteSecurityError(w, r, status, errMsg)
 		return
 	}
-	WriteJSON(w, http.StatusOK, dto)
+	deskkit.WriteJSON(w, http.StatusOK, dto)
 }
 
 func (s *Service) List(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +104,7 @@ func (s *Service) List(w http.ResponseWriter, r *http.Request) {
 			items = append(items, recordFromRow(dbgen.ReviewArtifactInsertRow(row)))
 		}
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{"artifacts": items})
+	deskkit.WriteJSON(w, http.StatusOK, map[string]any{"artifacts": items})
 }
 
 func (s *Service) Content(w http.ResponseWriter, r *http.Request) {
@@ -150,10 +150,4 @@ func parsePositiveQueryID(r *http.Request, key string) (int64, bool, error) {
 		return 0, false, errors.New("invalid id")
 	}
 	return val, true, nil
-}
-
-func WriteJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
 }

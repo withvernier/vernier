@@ -10,7 +10,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -73,7 +72,7 @@ func ExecuteIdempotent[T any](
 // A nil record grants ownership of a newly inserted command.
 func (a *Store) ReserveCommand(ctx context.Context, actor, operation, id string, payloadForHash any) (*CommandRecord, error) {
 	if !validCommandIDPattern.MatchString(id) {
-		return nil, huma.Error400BadRequest("Некорректный идентификатор команды command_id.")
+		return nil, deskkit.BadRequest("Некорректный идентификатор команды command_id.")
 	}
 	reqSHA, err := CanonicalRequestSHA(payloadForHash)
 	if err != nil {
@@ -97,7 +96,7 @@ func (a *Store) ReserveCommand(ctx context.Context, actor, operation, id string,
 			return nil, getErr
 		}
 		if existing.Actor != normActor || existing.Operation != operation || existing.RequestSHA256 != reqSHA {
-			return nil, huma.Error409Conflict("Команда с этим command_id уже использована с другими параметрами.")
+			return nil, deskkit.Conflict("Команда с этим command_id уже использована с другими параметрами.")
 		}
 		return &existing, nil
 	}
@@ -120,9 +119,9 @@ func ReplayCommand[T any](existing *CommandRecord) (T, error) {
 		if msg == "" {
 			msg = "Команда завершилась ошибкой. Обновите почту перед повтором."
 		}
-		return zero, huma.Error409Conflict(msg)
+		return zero, deskkit.Conflict(msg)
 	default:
-		return zero, huma.Error409Conflict("Исход команды не подтверждён. Проверьте статус и обновите почту.")
+		return zero, deskkit.Conflict("Исход команды не подтверждён. Проверьте статус и обновите почту.")
 	}
 
 }
@@ -167,11 +166,11 @@ func RunReserved[T any](ctx context.Context, a *Store, id string, fn func() (T, 
 func (a *Store) GetCommandRecord(ctx context.Context, commandID string) (CommandRecord, error) {
 	id := strings.TrimSpace(commandID)
 	if !validCommandIDPattern.MatchString(id) {
-		return CommandRecord{}, huma.Error400BadRequest("Некорректный идентификатор команды command_id.")
+		return CommandRecord{}, deskkit.BadRequest("Некорректный идентификатор команды command_id.")
 	}
 	row, err := dbgen.New(a.DB).CommandGetRecord(ctx, id)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return CommandRecord{}, huma.Error404NotFound("Команда не найдена.")
+		return CommandRecord{}, deskkit.NotFound("Команда не найдена.")
 	}
 	if err != nil {
 		return CommandRecord{}, err

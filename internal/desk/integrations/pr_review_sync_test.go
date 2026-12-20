@@ -6,15 +6,14 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/danielgtaylor/huma/v2"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 )
 
 func requirePRStatus(t *testing.T, err error, code int) {
 	t.Helper()
-	var status huma.StatusError
-	if !errors.As(err, &status) || status.GetStatus() != code {
+	var appErr *deskkit.Error
+	if !errors.As(err, &appErr) || appErr.HTTPStatus() != code {
 		t.Fatalf("want HTTP %d, got %v", code, err)
 	}
 }

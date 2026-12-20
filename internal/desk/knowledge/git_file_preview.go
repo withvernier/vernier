@@ -2,7 +2,6 @@ package knowledge
 
 import (
 	"context"
-	"encoding/json"
 	"io/fs"
 	"net/http"
 	"net/url"
@@ -99,6 +98,5 @@ func (a GitPreview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		deskkit.WriteSecurityError(w, r, http.StatusUnprocessableEntity, "Не удалось безопасно показать файл.")
 		return
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(GitFilePreview{Path: name, Head: head, Text: text})
+	deskkit.WriteJSON(w, http.StatusOK, GitFilePreview{Path: name, Head: head, Text: text})
 }

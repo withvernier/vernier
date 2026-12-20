@@ -60,26 +60,11 @@ type coordinatorJournalEntryOutput struct {
 func (a *Services) RegisterCoordinatorJournalAPI(api huma.API) {
 	eng := a.ChiefEngine()
 	errs := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError}
-	opOnly := func(ctx context.Context) error {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
-		return nil
-	}
-	allowAgent := func(ctx context.Context) error {
-		if p := deskkit.PrincipalFromContext(ctx); !p.IsAgent() && !p.IsOperator() {
-			return huma.Error403Forbidden(agentReadOnlyDenyMsg)
-		}
-		return nil
-	}
 
 	huma.Register(api, huma.Operation{
 		OperationID: "get-coordinator-journal", Method: http.MethodGet, Path: "/api/coordinator/journal",
 		Summary: "List and search Coordinator Journal entries (operator-only)", Errors: errs,
 	}, func(ctx context.Context, in *coordinatorJournalListInput) (*coordinatorJournalListOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.Journal().List(ctx, coord.JournalListFilter{
 			Kind: in.Kind, PinnedOnly: in.Pinned, EntryDate: in.Date,
 			DateFrom: in.From, DateTo: in.To, Query: in.Q, Limit: in.Limit,
@@ -91,9 +76,6 @@ func (a *Services) RegisterCoordinatorJournalAPI(api huma.API) {
 		OperationID: "get-coordinator-journal-by-id", Method: http.MethodGet, Path: "/api/coordinator/journal/{id}",
 		Summary: "Get a single Coordinator Journal entry by ID (operator-only)", Errors: errs,
 	}, func(ctx context.Context, in *coordinatorJournalIDInput) (*coordinatorJournalEntryOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.Journal().Get(ctx, in.ID)
 		return &coordinatorJournalEntryOutput{Body: res}, mapJournalErr(err)
 	})
@@ -103,9 +85,6 @@ func (a *Services) RegisterCoordinatorJournalAPI(api huma.API) {
 		Summary:      "Create an operator_note entry in Coordinator Journal with IFC and reference checks (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *coordinatorJournalNoteInput) (*coordinatorJournalEntryOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.Journal().CreateOperatorNote(ctx, in.Body)
 		return &coordinatorJournalEntryOutput{Body: res}, mapJournalErr(err)
 	})
@@ -115,9 +94,6 @@ func (a *Services) RegisterCoordinatorJournalAPI(api huma.API) {
 		Summary:      "Pin or unpin a Coordinator Journal entry as a lesson for future Chief sessions (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *coordinatorJournalPinInput) (*coordinatorJournalEntryOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.Journal().SetPinned(ctx, in.ID, in.Body.Pinned)
 		return &coordinatorJournalEntryOutput{Body: res}, mapJournalErr(err)
 	})
@@ -127,9 +103,6 @@ func (a *Services) RegisterCoordinatorJournalAPI(api huma.API) {
 		Summary:      "Generate a daily_digest or wave_summary entry from PG17 facts via fast profile (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *coordinatorJournalDigestInput) (*coordinatorJournalEntryOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.Journal().GenerateDigest(ctx, in.Body, eng.journalDigestRunner())
 		return &coordinatorJournalEntryOutput{Body: res}, mapJournalErr(err)
 	})
@@ -138,9 +111,6 @@ func (a *Services) RegisterCoordinatorJournalAPI(api huma.API) {
 		OperationID: "get-agent-coordinator-journal", Method: http.MethodGet, Path: "/api/agent/coordinator/journal",
 		Summary: "List and search public Coordinator Journal entries (agent read-only)", Errors: errs,
 	}, func(ctx context.Context, in *coordinatorJournalListInput) (*coordinatorJournalListOutput, error) {
-		if err := allowAgent(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.Journal().List(ctx, coord.JournalListFilter{
 			Kind: in.Kind, PinnedOnly: in.Pinned, EntryDate: in.Date,
 			DateFrom: in.From, DateTo: in.To, Query: in.Q, Limit: in.Limit,
@@ -152,9 +122,6 @@ func (a *Services) RegisterCoordinatorJournalAPI(api huma.API) {
 		OperationID: "get-agent-coordinator-journal-by-id", Method: http.MethodGet, Path: "/api/agent/coordinator/journal/{id}",
 		Summary: "Show a single public Coordinator Journal entry by ID (agent read-only)", Errors: errs,
 	}, func(ctx context.Context, in *coordinatorJournalIDInput) (*coordinatorJournalEntryOutput, error) {
-		if err := allowAgent(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.Journal().Get(ctx, in.ID)
 		return &coordinatorJournalEntryOutput{Body: res}, mapJournalErr(err)
 	})

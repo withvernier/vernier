@@ -7,9 +7,9 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/danielgtaylor/huma/v2"
 	"golang.org/x/sync/singleflight"
 
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 )
@@ -63,7 +63,7 @@ func (c *Cache) BuildCount() int64 {
 func (c *Cache) Read(ctx context.Context, repo gitcheck.Repository, checkNoSecrets SecretCheck) (KnowledgeResponse, error) {
 	sha, err := repo.Head(ctx, repo.Branch)
 	if err != nil {
-		return KnowledgeResponse{}, huma.Error503ServiceUnavailable("Целевая ветка Git недоступна.")
+		return KnowledgeResponse{}, deskkit.ServiceUnavailable("Целевая ветка Git недоступна.", err)
 	}
 	return c.GetOrLoad(ctx, repo, sha, func(loadCtx context.Context) (KnowledgeResponse, error) {
 		return BuildSnapshot(loadCtx, repo, sha, checkNoSecrets)
@@ -133,23 +133,23 @@ func isActiveChecklistDocument(name string) bool {
 func BuildSnapshot(ctx context.Context, repo gitcheck.Repository, sha string, checkNoSecrets SecretCheck) (KnowledgeResponse, error) {
 	files, err := repo.Documents(ctx, sha, openspec.IsDocument, "openspec/architecture.yaml", "openspec/specs", "docs/adr")
 	if err != nil {
-		return KnowledgeResponse{}, huma.Error422UnprocessableEntity("Проверьте размер и тип файлов каталога в Git.")
+		return KnowledgeResponse{}, deskkit.UnprocessableEntity("Проверьте размер и тип файлов каталога в Git.", err)
 	}
 	fromShadow := false
 	var fileMeta map[string]gitcheck.FileCommitInfo
 	if len(files) == 0 {
 		files, fileMeta, err = loadShadowKnowledgeDocuments(repo.Path)
 		if err != nil {
-			return KnowledgeResponse{}, huma.Error422UnprocessableEntity("Проверьте размер и тип локальных файлов OpenSpec.")
+			return KnowledgeResponse{}, deskkit.UnprocessableEntity("Проверьте размер и тип локальных файлов OpenSpec.", err)
 		}
 		if len(files) == 0 {
-			return KnowledgeResponse{}, huma.Error404NotFound("В целевой ветке пока нет спецификаций OpenSpec.")
+			return KnowledgeResponse{}, deskkit.NotFound("В целевой ветке пока нет спецификаций OpenSpec.")
 		}
 		fromShadow = true
 	}
 	library, err := openspec.ReadLibrary(files)
 	if err != nil {
-		return KnowledgeResponse{}, huma.Error422UnprocessableEntity("В каталоге есть ошибки. Проверьте спецификации, ADR и карту C4.")
+		return KnowledgeResponse{}, deskkit.UnprocessableEntity("В каталоге есть ошибки. Проверьте спецификации, ADR и карту C4.", err)
 	}
 
 	if !fromShadow {

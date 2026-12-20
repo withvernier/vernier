@@ -6,9 +6,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"vernier/internal/gitcheck"
-	"vernier/internal/research"
 )
 
 func TestAppConcurrentCloseStopsOnce(t *testing.T) {
@@ -28,18 +28,19 @@ func TestAppLocalOverridesAndAutonomy(t *testing.T) {
 	a, b := &App{}, &App{}
 	defer a.Close()
 	defer b.Close()
-	client := &research.Client{}
-	a.SetResearchClient(client)
-	if got, err := researchClient(a); err != nil || got != client {
-		t.Fatalf("override not returned: %v", err)
+
+	a.SetUIDir("/tmp/ui-a")
+	if a.uiDir != "/tmp/ui-a" || b.uiDir != "" {
+		t.Fatalf("uiDir override leaked across apps: a=%q b=%q", a.uiDir, b.uiDir)
 	}
-	if b.researchOverride.Load() != nil {
-		t.Fatal("research override shared with second project")
+	a.SetHybridEmbedBudget(250 * time.Millisecond)
+	if a.retrieval.EmbedBudget != 250*time.Millisecond || b.retrieval.EmbedBudget != 0 {
+		t.Fatalf("embed budget override leaked across apps: a=%v b=%v", a.retrieval.EmbedBudget, b.retrieval.EmbedBudget)
 	}
-	a.SetResearchClient(nil)
-	if a.researchOverride.Load() != nil {
-		t.Fatal("override still held")
+	if a.coordination().AutonomyEngine() == b.coordination().AutonomyEngine() {
+		t.Fatal("autonomy engine shared with second project")
 	}
+
 	var group sync.WaitGroup
 	for range 16 {
 		group.Go(func() {

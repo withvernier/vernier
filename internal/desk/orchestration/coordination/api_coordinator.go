@@ -11,8 +11,6 @@ import (
 	"vernier/internal/desk/deskkit"
 )
 
-const coordinatorOperatorOnlyMsg = "Управление встроенным координатором доступно только оператору."
-
 type CoordinatorModeRequest = coordinator.ModeRequest
 type CoordinatorApproveRequest = coordinator.ApproveRequest
 type CoordinatorSkipRequest = coordinator.SkipRequest
@@ -76,9 +74,6 @@ func registerCoordinatorStatusRoutes(api huma.API, coord *Engine, errs []int) {
 		Summary: "Read built-in coordinator state, dispatch queue, waiting tasks, and detected runners (operator-only)",
 		Errors:  []int{http.StatusForbidden, http.StatusInternalServerError},
 	}, func(ctx context.Context, _ *struct{}) (*coordinatorStatusOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		res, err := coord.Status(ctx)
 		return &coordinatorStatusOutput{Body: res}, deskkit.MapAPIError(err)
 	})
@@ -90,9 +85,6 @@ func registerCoordinatorStatusRoutes(api huma.API, coord *Engine, errs []int) {
 		SkipValidateBody: true,
 		Errors:           errs,
 	}, func(ctx context.Context, in *coordinatorModeInput) (*coordinatorStatusOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		res, err := coord.UpdateMode(ctx, in.Body)
 		return &coordinatorStatusOutput{Body: res}, deskkit.MapAPIError(err)
 	})
@@ -101,9 +93,6 @@ func registerCoordinatorStatusRoutes(api huma.API, coord *Engine, errs []int) {
 		OperationID: "post-coordinator-refresh", Method: http.MethodPost, Path: "/api/coordinator/refresh",
 		Summary: "Re-evaluate the MWIS scheduler and refresh coordinator dispatch suggestions (operator-only)", Errors: errs,
 	}, func(ctx context.Context, _ *struct{}) (*coordinatorStatusOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		res, err := coord.Refresh(ctx, "manual", 0)
 		return &coordinatorStatusOutput{Body: res}, deskkit.MapAPIError(err)
 	})
@@ -112,9 +101,6 @@ func registerCoordinatorStatusRoutes(api huma.API, coord *Engine, errs []int) {
 		OperationID: "post-coordinator-stop-all", Method: http.MethodPost, Path: "/api/coordinator/stop-all",
 		Summary: "Emergency stop: pause coordinator and stop all active dispatches (operator-only)", Errors: errs,
 	}, func(ctx context.Context, _ *struct{}) (*coordinatorStatusOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		res, err := coord.stopAll(ctx)
 		return &coordinatorStatusOutput{Body: res}, deskkit.MapAPIError(err)
 	})
@@ -126,9 +112,6 @@ func registerCoordinatorDispatchRoutes(api huma.API, coord *Engine, errs []int) 
 		Summary:      "Confirm one or more suggested dispatches with the selected CLI agent profile (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *coordinatorApproveInput) (*coordinatorDispatchesOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		dispatches, err := coord.ApproveDispatches(ctx, in.Body.IDs, in.Body.ProfileID)
 		return &coordinatorDispatchesOutput{Body: CoordinatorDispatchesResponse{Dispatches: dispatches}}, mapDispatchErr(err)
 	})
@@ -138,9 +121,6 @@ func registerCoordinatorDispatchRoutes(api huma.API, coord *Engine, errs []int) 
 		Summary:      "Skip one or more suggested dispatches for the current plan version (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *coordinatorSkipInput) (*coordinatorDispatchesOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		dispatches, err := coord.skipDispatches(ctx, in.Body.IDs)
 		return &coordinatorDispatchesOutput{Body: CoordinatorDispatchesResponse{Dispatches: dispatches}}, mapDispatchErr(err)
 	})
@@ -149,9 +129,6 @@ func registerCoordinatorDispatchRoutes(api huma.API, coord *Engine, errs []int) 
 		OperationID: "post-coordinator-dispatch-stop", Method: http.MethodPost, Path: "/api/coordinator/dispatches/{id}/stop",
 		Summary: "Stop an active coordinator dispatch process group (operator-only)", Errors: errs,
 	}, func(ctx context.Context, in *coordinatorDispatchIDInput) (*coordinatorDispatchOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		d, err := coord.stopDispatch(ctx, in.ID)
 		return &coordinatorDispatchOutput{Body: d}, mapDispatchErr(err)
 	})
@@ -161,9 +138,6 @@ func registerCoordinatorDispatchRoutes(api huma.API, coord *Engine, errs []int) 
 		Summary:      "Retry a failed, stopped, or stalled coordinator dispatch (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *coordinatorRetryInput) (*coordinatorDispatchOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		d, err := coord.retryDispatch(ctx, in.ID, in.Body.ProfileID)
 		return &coordinatorDispatchOutput{Body: d}, mapDispatchErr(err)
 	})
@@ -173,9 +147,6 @@ func registerCoordinatorDispatchRoutes(api huma.API, coord *Engine, errs []int) 
 		Summary:      "Resume a failed, stopped, or stalled coordinator dispatch in its preserved worktree (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *coordinatorResumeInput) (*coordinatorDispatchOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		d, err := coord.resumeDispatch(ctx, in.ID, in.Body)
 		return &coordinatorDispatchOutput{Body: d}, mapDispatchErr(err)
 	})
@@ -184,9 +155,6 @@ func registerCoordinatorDispatchRoutes(api huma.API, coord *Engine, errs []int) 
 		OperationID: "get-coordinator-dispatch-logs", Method: http.MethodGet, Path: "/api/coordinator/dispatches/{id}/logs",
 		Summary: "Read the trailing log output of a coordinator dispatch (operator-only)", Errors: errs,
 	}, func(ctx context.Context, in *coordinatorLogsInput) (*coordinatorLogsOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		res, err := coord.readDispatchLogs(ctx, in.ID, in.Tail)
 		return &coordinatorLogsOutput{Body: res}, mapDispatchErr(err)
 	})
@@ -198,9 +166,6 @@ func registerCoordinatorRunnerRoutes(api huma.API, coord *Engine, errs []int) {
 		Summary: "List detected CLI agent profiles, hook readiness, and default selection (operator-only)",
 		Errors:  []int{http.StatusForbidden, http.StatusInternalServerError},
 	}, func(ctx context.Context, _ *struct{}) (*coordinatorRunnersOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		res, err := coord.listRunners(ctx)
 		return &coordinatorRunnersOutput{Body: res}, deskkit.MapAPIError(err)
 	})
@@ -210,9 +175,6 @@ func registerCoordinatorRunnerRoutes(api huma.API, coord *Engine, errs []int) {
 		Summary:      "Validate and atomically save runners.yaml with 0600 permissions (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *coordinatorRunnersPutInput) (*coordinatorRunnersOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		res, err := coord.saveRunners(ctx, in.Body)
 		return &coordinatorRunnersOutput{Body: res}, deskkit.MapAPIError(err)
 	})
@@ -221,9 +183,6 @@ func registerCoordinatorRunnerRoutes(api huma.API, coord *Engine, errs []int) {
 		OperationID: "post-coordinator-runner-dry-run", Method: http.MethodPost, Path: "/api/coordinator/runners/{id}/dry-run",
 		Summary: "Verify binary availability and version for a CLI agent profile without mutating state (operator-only)", Errors: errs,
 	}, func(ctx context.Context, in *coordinatorDryRunInput) (*coordinatorDryRunOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		coord.mu.RLock()
 		cfg, look := coord.runnersCfg, coord.lookPath
 		coord.mu.RUnlock()
@@ -246,16 +205,10 @@ func (a *Services) registerCoordinatorAutonomyAPI(api huma.API, errs []int) {
 	eng := a.AutonomyEngine()
 	patchCoordinatorOpenAPI(api)
 	huma.Register(api, huma.Operation{OperationID: "get-coordinator-autonomy", Method: http.MethodGet, Path: "/api/coordinator/autonomy", Summary: "Read Control Level settings, calibration stats, pending A4 vetoes, recent auto-merges, and audit log (operator-only)", Errors: []int{http.StatusForbidden, http.StatusInternalServerError}}, func(ctx context.Context, _ *struct{}) (*coordinatorAutonomyStatusOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		res, err := eng.status(ctx)
 		return &coordinatorAutonomyStatusOutput{Body: res}, mapAutonomyErr(err)
 	})
 	huma.Register(api, huma.Operation{OperationID: "put-coordinator-autonomy", Method: http.MethodPut, Path: "/api/coordinator/autonomy", Summary: "Update Control Level (a0/a1/a2/a4), audit_sample_pct, and merge_veto_seconds (operator-only)", MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs}, func(ctx context.Context, in *coordinatorAutonomyUpdateInput) (*coordinatorAutonomyStatusOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		res, err := eng.updateSettings(ctx, in.Body)
 		return &coordinatorAutonomyStatusOutput{Body: res}, mapAutonomyErr(err)
 	})
@@ -264,9 +217,6 @@ func (a *Services) registerCoordinatorAutonomyAPI(api huma.API, errs []int) {
 		undo          bool
 	}{{"post-coordinator-autonomy-veto", "/api/coordinator/autonomy/veto", "Veto a pending A4 auto-merge before its veto window expires (operator-only)", false}, {"post-coordinator-autonomy-undo", "/api/coordinator/autonomy/undo", "Safely undo/revert a recently auto-merged local A4 commit (operator-only)", true}} {
 		huma.Register(api, huma.Operation{OperationID: op.id, Method: http.MethodPost, Path: op.path, Summary: op.sum, MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs}, func(ctx context.Context, in *coordinatorAutonomyActionInput) (*coordinatorAutonomyEntryOutput, error) {
-			if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-				return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-			}
 			res, err := eng.transitionA4(ctx, in.Body.ID, in.Body.Reason, op.undo)
 			return &coordinatorAutonomyEntryOutput{Body: res}, mapAutonomyErr(err)
 		})

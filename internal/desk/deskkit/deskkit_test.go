@@ -1,10 +1,12 @@
 package deskkit
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -51,6 +53,18 @@ func TestMapAPIError(t *testing.T) {
 		{MissingConfirmation, http.StatusUnprocessableEntity, MissingConfirmation.Error()},
 		{ErrTaintBlocked, http.StatusForbidden, "wrapped: " + ErrTaintBlocked.Error()},
 		{Problem("invalid task"), http.StatusBadRequest, "invalid task"},
+		{BadRequest("bad input"), http.StatusBadRequest, "bad input"},
+		{Unauthorized("need auth"), http.StatusUnauthorized, "need auth"},
+		{Forbidden("no permission"), http.StatusForbidden, "no permission"},
+		{NotFound("missing entity"), http.StatusNotFound, "missing entity"},
+		{Conflict("already exists"), http.StatusConflict, "already exists"},
+		{PreconditionFailed("stale etag"), http.StatusPreconditionFailed, "stale etag"},
+		{UnprocessableEntity("cannot process"), http.StatusUnprocessableEntity, "cannot process"},
+		{NotImplemented("not configured"), http.StatusNotImplemented, "not configured"},
+		{BadGateway("upstream down"), http.StatusBadGateway, "upstream down"},
+		{ServiceUnavailable("db offline"), http.StatusServiceUnavailable, "db offline"},
+		{StatusError(http.StatusTooManyRequests, "slow down"), http.StatusTooManyRequests, "slow down"},
+		{Internal("secret failure", errors.New("sql boom")), http.StatusInternalServerError, "secret failure"},
 		{errors.New("internal data"), http.StatusInternalServerError, InternalAPIErrorMessage},
 	} {
 		t.Run(http.StatusText(tc.status), func(t *testing.T) {
@@ -60,6 +74,53 @@ func TestMapAPIError(t *testing.T) {
 				t.Fatalf("mapping %T: got %v, want %d %q", tc.err, err, tc.status, tc.detail)
 			}
 		})
+	}
+}
+
+func TestMapAPIErrorLogsInternalCauseDetail(t *testing.T) {
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	origFlags := log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	defer func() {
+		log.SetOutput(origOut)
+		log.SetFlags(origFlags)
+	}()
+
+	_ = ToHumaError(errors.New("disk quota exceeded on /var/pg"))
+	_ = ToHumaError(Internal("", errors.New("wrapped root cause")))
+	logged := buf.String()
+	if !strings.Contains(logged, "disk quota exceeded on /var/pg") {
+		t.Fatalf("500 log missing raw error detail: %q", logged)
+	}
+	if !strings.Contains(logged, "wrapped root cause") {
+		t.Fatalf("500 log missing wrapped cause: %q", logged)
+	}
+}
+
+func TestStructuredErrorUnwrap(t *testing.T) {
+	cause := errors.New("root cause")
+	err := Conflict("conflict detail", cause)
+	if !errors.Is(err, cause) {
+		t.Fatal("expected Error.Unwrap to expose wrapped cause")
+	}
+	if err.HTTPStatus() != http.StatusConflict || err.Error() != "conflict detail" {
+		t.Fatalf("unexpected Error metadata: status=%d msg=%q", err.HTTPStatus(), err.Error())
+	}
+}
+
+func TestWriteJSON(t *testing.T) {
+	w := httptest.NewRecorder()
+	WriteJSON(w, http.StatusCreated, map[string]string{"ok": "yes"})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want 201", w.Code)
+	}
+	if ct := w.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want application/json; charset=utf-8", ct)
+	}
+	if strings.TrimSpace(w.Body.String()) != `{"ok":"yes"}` {
+		t.Fatalf("body = %q", w.Body.String())
 	}
 }
 

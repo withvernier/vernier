@@ -69,9 +69,6 @@ func (a *Service) RegisterIngestAPI(api huma.API) {
 		},
 	}, func(ctx context.Context, in *ingestInput) (*ingestOutput, error) {
 		p := deskkit.PrincipalFromContext(ctx)
-		if !p.IsOperator() && !p.IsConnector() {
-			return nil, huma.Error403Forbidden("Приём внешних сообщений доступен только коннектору или оператору.")
-		}
 		resp, err := a.ingestExternalMessage(ctx, p, in.Body)
 		if err != nil {
 			return nil, a.MapError(err)

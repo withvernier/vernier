@@ -3,7 +3,6 @@ package harness
 import (
 	"context"
 	"encoding/json"
-	"mime"
 	"net/http"
 	"strings"
 	"time"
@@ -26,14 +25,8 @@ import (
 	"vernier/internal/gitcheck"
 )
 
-// AgentAllowedActions is the default action allowlist for agent principals.
-var AgentAllowedActions = map[string]bool{
-	"receive": true, "ask": true, "critical": true, "plan": true,
-	"start": true, "stop": true, "submit": true, "taint_run": true,
-	"consult": true, "handoff_offer": true, "handoff_accept": true,
-	"handoff_decline": true, "handoff_cancel": true,
-	"record_input_check": true, "sync_input_checks": true,
-}
+// AgentAllowedActions re-exports the production action allowlist for agent principals.
+var AgentAllowedActions = routes.AgentAllowedActions
 
 // SecurityOptions configures SecurityMiddleware for test handlers.
 type SecurityOptions struct {
@@ -49,101 +42,33 @@ type SecurityOptions struct {
 	CanAccess              func(deskkit.Principal, string, string) bool
 }
 
-// SecurityMiddleware enforces Desk HTTP origin, CSRF, body-limit, and principal ACL rules.
+// SecurityMiddleware invokes the real production routes.SecurityMiddleware so test
+// routers enforce the exact same security headers, CrossOriginProtection, MCP guards,
+// /files/ ACL, and deny-by-default /api/* ACL logic as production Desk.
 func SecurityMiddleware(opts SecurityOptions) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			if opts.Permissive {
-				p := opts.Creds.ResolvePrincipal(r, opts.Host)
-				next.ServeHTTP(w, r.WithContext(deskkit.WithPrincipal(r.Context(), p)))
-				return
-			}
-			if opts.SecurityHeaders {
-				w.Header().Set("X-Content-Type-Options", "nosniff")
-				w.Header().Set("Referrer-Policy", "no-referrer")
-			}
-			if r.Host != opts.Host || (strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Sec-Fetch-Site") == "cross-site") {
-				deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Откройте приложение по локальному адресу")
-				return
-			}
-			if opts.AllowMCP && r.URL.Path == "/mcp" {
-				if !handleMCPGuard(w, r, opts.Host) {
-					return
-				}
-				p := opts.Creds.ResolvePrincipal(r, opts.Host)
-				next.ServeHTTP(w, r.WithContext(deskkit.WithPrincipal(r.Context(), p)))
-				return
-			}
-			if !checkAPIOrigin(w, r, opts) {
-				return
-			}
-			p := opts.Creds.ResolvePrincipal(r, opts.Host)
-			if opts.OverridePrincipal != nil {
-				p = opts.OverridePrincipal(r, opts.Host, p)
-			}
-			if strings.HasPrefix(r.URL.Path, "/api/") && opts.CanAccess != nil && !opts.CanAccess(p, r.Method, r.URL.Path) {
-				deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недостаточно прав для выполнения операции.")
-				return
-			}
-			next.ServeHTTP(w, r.WithContext(deskkit.WithPrincipal(r.Context(), p)))
-		})
+	var resolve func(*http.Request, string) deskkit.Principal
+	if opts.Creds != nil {
+		resolve = opts.Creds.ResolvePrincipal
 	}
+	return routes.SecurityMiddleware(routes.SecurityOptions{
+		Host:                   opts.Host,
+		ResolvePrincipal:       resolve,
+		Permissive:             opts.Permissive,
+		AllowMCP:               opts.AllowMCP,
+		MCPMaxBodyBytes:        integrations.MCPMaxBodyBytes,
+		MCPProtocolVersion:     integrations.MCPProtocolVersion,
+		StreamGetMatch:         opts.StreamGetMatch,
+		RequireMergeSameOrigin: opts.RequireMergeSameOrigin,
+		BodyLimit:              opts.BodyLimit,
+		OverridePrincipal:      opts.OverridePrincipal,
+		CanAccess:              opts.CanAccess,
+		CheckFilesACL:          true,
+	})
 }
 
-func handleMCPGuard(w http.ResponseWriter, r *http.Request, host string) bool {
-	if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
-		http.Error(w, "Межсайтовые запросы к /mcp запрещены", http.StatusForbidden)
-		return false
-	}
-	if orig := r.Header.Get("Origin"); orig != "" && orig != "http://"+host {
-		http.Error(w, "Недоступный источник для /mcp", http.StatusForbidden)
-		return false
-	}
-	if r.ContentLength > integrations.MCPMaxBodyBytes {
-		http.Error(w, "Тело MCP-запроса превышает 128 КиБ", http.StatusRequestEntityTooLarge)
-		return false
-	}
-	w.Header().Set("MCP-Protocol-Version", integrations.MCPProtocolVersion)
-	r.Body = http.MaxBytesReader(w, r.Body, integrations.MCPMaxBodyBytes)
-	return true
-}
-
-func checkAPIOrigin(w http.ResponseWriter, r *http.Request, opts SecurityOptions) bool {
-	hasBearer := strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer ")
-	if r.Method == http.MethodGet && opts.StreamGetMatch != nil && opts.StreamGetMatch(r.URL.Path) {
-		site := r.Header.Get("Sec-Fetch-Site")
-		if site == "cross-site" || site == "same-site" ||
-			(r.Header.Get("Origin") != "" && r.Header.Get("Origin") != "http://"+opts.Host) ||
-			(!hasBearer && r.Header.Get("X-VRN-Desk") != "1" && site != "same-origin") {
-			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-			return false
-		}
-		return true
-	}
-	if !strings.HasPrefix(r.URL.Path, "/api/") {
-		return true
-	}
-	if hasBearer {
-		if orig := r.Header.Get("Origin"); orig != "" && orig != "http://"+opts.Host {
-			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-			return false
-		}
-	} else if r.Header.Get("X-VRN-Desk") != "1" || (r.Method == http.MethodPost && r.Header.Get("Origin") != "http://"+opts.Host) {
-		deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-		return false
-	}
-	if opts.RequireMergeSameOrigin != nil && opts.RequireMergeSameOrigin(r) {
-		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
-		if err != nil || media != "application/json" || r.Header.Get("Sec-Fetch-Site") != "same-origin" {
-			deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Откройте письмо в рабочей почте проекта.")
-			return false
-		}
-	}
-	if opts.BodyLimit != nil {
-		r.Body = http.MaxBytesReader(w, r.Body, opts.BodyLimit(r))
-	}
-	return true
+// DefaultCanAccess enforces the production declarative RouteRegistry ACL rules.
+func DefaultCanAccess(p deskkit.Principal, method, path string) bool {
+	return routes.DefaultACLRegistry().CanAccess(p.Role, method, path)
 }
 
 // NewHumaRouter creates a Chi router with the provided middleware and a Huma API.
@@ -308,9 +233,7 @@ func HandleEvents(db *pgxpool.Pool, stream *events.Hub, internalErrMsg string) h
 
 // WriteJSON writes a JSON response with the given status code.
 func WriteJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
+	deskkit.WriteJSON(w, status, payload)
 }
 
 // RegisterPRAPI wires PR routes with optional lock, provider, and push overrides.

@@ -10,10 +10,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
 )
@@ -61,10 +61,10 @@ type MergeBatchResponse struct {
 func (input MergeBatchRequest) normalizedItems() ([]mergeBatchItem, error) {
 	if !input.Confirm || input.Rev <= 0 || strings.TrimSpace(input.Repo) == "" ||
 		strings.TrimSpace(input.Target) == "" || !isValidHexSHA40(strings.TrimSpace(input.TargetHead)) {
-		return nil, huma.Error400BadRequest("Подтвердите целевую ветку, версию и список веток для пакетного слияния.")
+		return nil, deskkit.BadRequest("Подтвердите целевую ветку, версию и список веток для пакетного слияния.")
 	}
 	if len(input.Items) > 0 && len(input.Sources) > 0 {
-		return nil, huma.Error400BadRequest("Укажите либо items, либо sources для пакетного слияния.")
+		return nil, deskkit.BadRequest("Укажите либо items, либо sources для пакетного слияния.")
 	}
 	raw := input.Items
 	if len(raw) == 0 {
@@ -74,7 +74,7 @@ func (input MergeBatchRequest) normalizedItems() ([]mergeBatchItem, error) {
 		}
 	}
 	if len(raw) == 0 || len(raw) > 24 {
-		return nil, huma.Error400BadRequest("Укажите от 1 до 24 веток для пакетного слияния.")
+		return nil, deskkit.BadRequest("Укажите от 1 до 24 веток для пакетного слияния.")
 	}
 	seen := make(map[string]struct{}, len(raw))
 	out := make([]mergeBatchItem, 0, len(raw))
@@ -83,16 +83,16 @@ func (input MergeBatchRequest) normalizedItems() ([]mergeBatchItem, error) {
 		it.SHA = strings.TrimSpace(it.SHA)
 		it.SyncHead = strings.TrimSpace(it.SyncHead)
 		if it.Source == "" {
-			return nil, huma.Error400BadRequest("Укажите имя каждой исходной ветки для пакетного слияния.")
+			return nil, deskkit.BadRequest("Укажите имя каждой исходной ветки для пакетного слияния.")
 		}
 		if it.SHA != "" && !isValidHexSHA40(it.SHA) {
-			return nil, huma.Error400BadRequest("Некорректный SHA ветки " + it.Source + ".")
+			return nil, deskkit.BadRequest("Некорректный SHA ветки " + it.Source + ".")
 		}
 		if it.SyncHead != "" && !isValidHexSHA40(it.SyncHead) {
-			return nil, huma.Error400BadRequest("Некорректный syncHead ветки " + it.Source + ".")
+			return nil, deskkit.BadRequest("Некорректный syncHead ветки " + it.Source + ".")
 		}
 		if _, dup := seen[it.Source]; dup {
-			return nil, huma.Error400BadRequest("Ветка " + it.Source + " указана в пачке более одного раза.")
+			return nil, deskkit.BadRequest("Ветка " + it.Source + " указана в пачке более одного раза.")
 		}
 		seen[it.Source] = struct{}{}
 		out = append(out, it)
