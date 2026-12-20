@@ -1,7 +1,6 @@
 package desk
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"net/http"
@@ -57,7 +56,6 @@ func mapAPIError(err error) error {
 
 func registerAPI(a *App, r chi.Router, host string) huma.API {
 	r.Use(locale.Middleware)
-	r.Use(stateBinaryStaleMiddleware(a))
 
 	cfg := huma.DefaultConfig("Vernier Desk API", "1.0.0")
 	cfg.OpenAPIPath = "/api/openapi"
@@ -68,7 +66,6 @@ func registerAPI(a *App, r chi.Router, host string) huma.API {
 	api := humachi.New(r, cfg)
 
 	registerMailAPI(a, api, host)
-	patchStateSnapshotOpenAPI(api)
 	registerGitDiffAPI(a, api)
 	if a.project != "" {
 		registerWorkAPI(a, api)
@@ -82,81 +79,6 @@ func registerAPI(a *App, r chi.Router, host string) huma.API {
 	a.coordination().RegisterCoordinatorIntakeAPI(api)
 
 	return api
-}
-
-type stateResponseBuffer struct {
-	header http.Header
-	body   bytes.Buffer
-	status int
-}
-
-func (b *stateResponseBuffer) Header() http.Header { return b.header }
-
-func (b *stateResponseBuffer) WriteHeader(code int) {
-	if b.status == 0 {
-		b.status = code
-	}
-}
-
-func (b *stateResponseBuffer) Write(p []byte) (int, error) {
-	if b.status == 0 {
-		b.status = http.StatusOK
-	}
-	return b.body.Write(p)
-}
-
-func stateBinaryStaleMiddleware(a *App) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			if req.Method != http.MethodGet || req.URL.Path != "/api/state" {
-				next.ServeHTTP(w, req)
-				return
-			}
-			buf := &stateResponseBuffer{header: make(http.Header)}
-			next.ServeHTTP(buf, req)
-
-			dst := w.Header()
-			for k, vals := range buf.header {
-				dst[k] = append([]string(nil), vals...)
-			}
-			status := buf.status
-			if status == 0 {
-				status = http.StatusOK
-			}
-			payload := buf.body.Bytes()
-			if status == http.StatusOK {
-				stale, reason := binaryFreshness(a, req.Context())
-				if enriched, err := projection.InjectBinaryStale(payload, stale, reason); err == nil {
-					dst.Del("Content-Length")
-					payload = enriched
-				}
-			}
-			w.WriteHeader(status)
-			_, _ = w.Write(payload)
-		})
-	}
-}
-
-func patchStateSnapshotOpenAPI(api huma.API) {
-	oa := api.OpenAPI()
-	if oa == nil || oa.Components == nil || oa.Components.Schemas == nil {
-		return
-	}
-	schema := oa.Components.Schemas.Map()["StateSnapshot"]
-	if schema == nil {
-		return
-	}
-	if schema.Properties == nil {
-		schema.Properties = make(map[string]*huma.Schema)
-	}
-	schema.Properties["binary_stale"] = &huma.Schema{
-		Type:        huma.TypeBoolean,
-		Description: "True when the running vrn-desk binary lags behind repository sources or target branch HEAD",
-	}
-	schema.Properties["binary_stale_reason"] = &huma.Schema{
-		Type:        huma.TypeString,
-		Description: "Optional diagnostic explaining why the vrn-desk binary is stale",
-	}
 }
 
 func registerPRAPI(a *App, api huma.API) {
@@ -325,4 +247,8 @@ func init() {
 		Path:         "/api/project/branch",
 		AllowedRoles: []PrincipalRole{RoleOperator},
 	})
+	stateDetailRoles := []PrincipalRole{RoleOperator, RoleAgent}
+	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/tasks/{id}", AllowedRoles: stateDetailRoles})
+	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/letters/{id}", AllowedRoles: stateDetailRoles})
+	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/reviews/{id}", AllowedRoles: stateDetailRoles})
 }

@@ -2,7 +2,6 @@ package transaction
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strconv"
@@ -133,8 +132,13 @@ func (w Work) decideBatch(c Command) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	var raw json.RawMessage
-	if err := w.QueryRow(w.Context, w.Services.StateQuery).Scan(&raw); err != nil {
+	q := dbgen.New(w.Tx)
+	reqIDs := make([]int64, 0, len(cleaned))
+	for _, d := range cleaned {
+		reqIDs = append(reqIDs, d.ID)
+	}
+	raw, err := q.DecisionsGetBatchSnapshot(w.Context, reqIDs)
+	if err != nil {
 		return nil, err
 	}
 	batch, err := review.ParseBatch(raw)
@@ -143,7 +147,6 @@ func (w Work) decideBatch(c Command) ([]string, error) {
 	}
 	risks := reviewpolicy.ComputeRisksWithPolicy(raw, w.Services.LoadActivePolicy())
 
-	q := dbgen.New(w.Tx)
 	byTask := make(map[string][]int64)
 	for _, d := range cleaned {
 		target, err := batch.Target(d)

@@ -84,3 +84,26 @@ VALUES ($1, $2);
 -- name: PlanInsertDeskPDF :exec
 INSERT INTO desk_pdf (request_id, name, digest, content)
 VALUES ($1, $2, $3, $4);
+
+-- name: ListActiveBranchRequiredChecks :many
+SELECT
+    t.id::text AS task_id,
+    i.number,
+    i.repo,
+    i.branch,
+    COALESCE(t.closed_status, w.state, '')::text AS state,
+    COALESCE(t.closed_status, '')::text AS closed_status,
+    pp.part,
+    pp.required_checks
+FROM task t
+JOIN item i ON i.task_id = t.id
+JOIN current_plan p ON p.task_id = t.id
+JOIN plan_part pp ON pp.task_id = t.id AND pp.plan_rev = p.plan_rev
+LEFT JOIN work_progress w ON w.task_id = t.id
+WHERE btrim(i.branch) = sqlc.arg(branch)::text
+  AND (sqlc.arg(repo)::text = '' OR btrim(i.repo) = sqlc.arg(repo)::text)
+  AND (sqlc.arg(exclude_task_id)::text = '' OR t.id::text <> sqlc.arg(exclude_task_id)::text)
+  AND t.closed_status IS NULL
+  AND COALESCE(w.state, '') NOT IN ('evidence_complete', 'cancelled', 'superseded', 'closed', 'done', 'merged')
+  AND cardinality(pp.required_checks) > 0
+ORDER BY i.number, substring(pp.part, 2)::int;

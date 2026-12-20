@@ -26,12 +26,41 @@ type CommandExecutor[Record any] interface {
 // API leaves command execution and idempotency in the host transaction layer.
 type API[Record any] struct {
 	State        State
+	Detail       StateDetailSource
 	AgentActions map[string]bool
 	Commands     CommandExecutor[Record]
 }
 
 type revisionOutput struct {
 	Body int64
+}
+
+type stateInput struct {
+	Mode              string `query:"mode" enum:"full,summary" default:"full" required:"false" doc:"Payload mode: full (default) or summary"`
+	ClosedLimit       int    `query:"closed_limit" default:"-1" required:"false" doc:"Limit closed tasks (-1 = all, 0 = omit closed, N > 0 = latest N closed)"`
+	IncludeSources    bool   `query:"include_sources" required:"false" doc:"Include sources array (default true in full mode, false in summary mode)"`
+	hasIncludeSources bool
+}
+
+func (in *stateInput) Resolve(ctx huma.Context) []error {
+	in.hasIncludeSources = strings.TrimSpace(ctx.Query("include_sources")) != ""
+	return nil
+}
+
+func (in *stateInput) options() StateOptions {
+	mode := strings.TrimSpace(in.Mode)
+	if mode == "" {
+		mode = "full"
+	}
+	includeSources := mode != "summary"
+	if in.hasIncludeSources {
+		includeSources = in.IncludeSources
+	}
+	return StateOptions{
+		Mode:           mode,
+		ClosedLimit:    in.ClosedLimit,
+		IncludeSources: includeSources,
+	}
 }
 
 type stateOutput struct {
@@ -76,13 +105,15 @@ func (a API[Record]) Register(api huma.API) {
 		Path:        "/api/state",
 		Summary:     "Read current desk state snapshot",
 		Errors:      []int{http.StatusForbidden, http.StatusInternalServerError},
-	}, func(ctx context.Context, _ *struct{}) (*stateOutput, error) {
-		snapshot, err := a.State.Snapshot(ctx)
+	}, func(ctx context.Context, in *stateInput) (*stateOutput, error) {
+		snapshot, err := a.State.SnapshotWithOptions(ctx, in.options())
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
 		}
 		return &stateOutput{Body: snapshot}, nil
 	})
+
+	a.registerDetailAPI(api)
 
 	huma.Register(api, huma.Operation{
 		OperationID:      "post-action",

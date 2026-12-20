@@ -2,7 +2,6 @@ package transaction
 
 import (
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -245,28 +244,18 @@ func (w Work) selectReturnMergeTarget(taskID string, reqID int64, partRef, shaRe
 }
 
 func (w Work) readMergeReturnHistory(taskID string) (map[int64]mergeReturnHistoryEntry, error) {
-	var raw json.RawMessage
-	if err := w.QueryRow(w.Context, w.Services.StateQuery).Scan(&raw); err != nil {
+	rows, err := dbgen.New(w.Tx).WorkListTaskReviewHistorySummary(w.Context, taskID)
+	if err != nil {
 		return nil, err
 	}
-	var snap struct {
-		Tasks []struct {
-			ID      string                    `json:"id"`
-			History []mergeReturnHistoryEntry `json:"history"`
-		} `json:"tasks"`
-	}
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return nil, err
-	}
-	out := make(map[int64]mergeReturnHistoryEntry)
-	for _, t := range snap.Tasks {
-		if t.ID != taskID {
-			continue
+	out := make(map[int64]mergeReturnHistoryEntry, len(rows))
+	for _, r := range rows {
+		out[r.ID] = mergeReturnHistoryEntry{
+			ID:   r.ID,
+			Key:  r.PartKey,
+			Ref:  r.ArtifactRef,
+			Body: r.Body,
 		}
-		for _, h := range t.History {
-			out[h.ID] = h
-		}
-		break
 	}
 	return out, nil
 }

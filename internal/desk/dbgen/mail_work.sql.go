@@ -34,6 +34,410 @@ func (q *Queries) DecisionsCountEligibleParts(ctx context.Context, arg Decisions
 	return eligible, err
 }
 
+const decisionsGetBatchSnapshot = `-- name: DecisionsGetBatchSnapshot :one
+WITH target_tasks AS (
+    SELECT DISTINCT r.task_id
+    FROM review_request r
+    WHERE r.id = ANY($1::bigint[])
+)
+SELECT jsonb_build_object(
+    'tasks', COALESCE((
+        SELECT jsonb_agg(to_jsonb(x) ORDER BY x.number) FROM (
+            SELECT
+                t.id,
+                i.number,
+                i.repo,
+                COALESCE(t.closed_status, w.state) AS state,
+                t.closed_status,
+                p.plan_rev AS plan,
+                p.request_id AS request,
+                (SELECT jsonb_agg(jsonb_build_object(
+                    'key', pc.part,
+                    'paths', scope.paths,
+                    'critical', CASE WHEN g.letter_id IS NOT NULL AND a.state <> 'accepted' AND p.verdict = 'approve'
+                        THEN jsonb_build_object('letter', g.letter_id, 'status', g.status) END,
+                    'state', a.state,
+                    'request', a.request_id
+                ) ORDER BY substring(pc.part, 2)::int)
+                 FROM part_criterion pc
+                 LEFT JOIN desk_scope scope ON (scope.task_id, scope.plan_rev, scope.part) = (pc.task_id, pc.plan_rev, pc.part)
+                 LEFT JOIN part_progress a ON a.task_id = pc.task_id AND a.part = pc.part
+                 LEFT JOIN critical_gate g ON g.task_id = pc.task_id AND g.part = pc.part
+                 WHERE pc.task_id = t.id AND pc.plan_rev = p.plan_rev) AS parts,
+                (SELECT jsonb_agg(jsonb_build_object(
+                    'id', r.id,
+                    'plan', r.plan_rev,
+                    'key', r.part,
+                    'publication', (SELECT jsonb_build_object('issue', j.issue, 'body', j.body, 'server', j.server, 'status', j.status, 'comment', j.comment_id) FROM jira_comment j WHERE j.request_id = r.id),
+                    'result_risk', (SELECT profile FROM desk_result_risk WHERE request_id = r.id),
+                    'body', CASE WHEN r.part IS NULL THEN s.body ELSE '' END,
+                    'commits', r.commits,
+                    'decision', dd.verdict
+                ) ORDER BY r.id DESC)
+                 FROM review_request r
+                 LEFT JOIN decision dd ON r.id = dd.request_id
+                 LEFT JOIN submission s ON s.request_id = r.id
+                 WHERE r.task_id = t.id) AS history
+            FROM task t
+            JOIN target_tasks tt ON tt.task_id = t.id
+            JOIN item i ON i.task_id = t.id
+            LEFT JOIN work_progress w ON w.task_id = t.id
+            LEFT JOIN current_plan p ON p.task_id = t.id
+        ) x
+    ), '[]'::jsonb),
+    'letters', COALESCE((
+        SELECT jsonb_agg(jsonb_build_object(
+            'id', h.letter_id,
+            'critical', jsonb_build_object('part', h.part, 'plan', h.plan_rev)
+        ) ORDER BY h.letter_id DESC)
+        FROM critical_history h
+        WHERE h.letter_id = ANY($1::bigint[])
+    ), '[]'::jsonb)
+)::jsonb AS snapshot
+`
+
+func (q *Queries) DecisionsGetBatchSnapshot(ctx context.Context, requestIds []int64) (json.RawMessage, error) {
+	row := q.db.QueryRow(ctx, decisionsGetBatchSnapshot, requestIds)
+	var snapshot json.RawMessage
+	err := row.Scan(&snapshot)
+	return snapshot, err
+}
+
+const getLetterDraftByID = `-- name: GetLetterDraftByID :one
+SELECT
+    l.id,
+    l.body,
+    l.private,
+    (m.account = 'maildir')::boolean AS imported,
+    (mp.message_id IS NOT NULL)::boolean AS has_provenance,
+    COALESCE(mp.channel, '')::text AS channel,
+    COALESCE(mp.sender_kind, '')::text AS sender_kind,
+    COALESCE(mp.integrity, '')::text AS integrity,
+    COALESCE(mp.confidentiality, '')::text AS confidentiality
+FROM letter l
+JOIN message m ON m.id = l.id
+LEFT JOIN message_provenance mp ON mp.message_id = l.id
+WHERE l.id = $1
+`
+
+type GetLetterDraftByIDRow struct {
+	ID              int64  `json:"id"`
+	Body            string `json:"body"`
+	Private         bool   `json:"private"`
+	Imported        bool   `json:"imported"`
+	HasProvenance   bool   `json:"has_provenance"`
+	Channel         string `json:"channel"`
+	SenderKind      string `json:"sender_kind"`
+	Integrity       string `json:"integrity"`
+	Confidentiality string `json:"confidentiality"`
+}
+
+func (q *Queries) GetLetterDraftByID(ctx context.Context, id int64) (GetLetterDraftByIDRow, error) {
+	row := q.db.QueryRow(ctx, getLetterDraftByID, id)
+	var i GetLetterDraftByIDRow
+	err := row.Scan(
+		&i.ID,
+		&i.Body,
+		&i.Private,
+		&i.Imported,
+		&i.HasProvenance,
+		&i.Channel,
+		&i.SenderKind,
+		&i.Integrity,
+		&i.Confidentiality,
+	)
+	return i, err
+}
+
+const mailGetLetterDetailJSON = `-- name: MailGetLetterDetailJSON :one
+WITH legacy_sync AS (
+    SELECT m.thread_key, mt.task_id,
+           first_value(m.thread_key) OVER (PARTITION BY mt.task_id, l.title, l.body ORDER BY m.id) AS canonical
+    FROM message m JOIN letter l ON l.id = m.id JOIN message_task mt ON mt.message_id = m.id
+    WHERE m.account = 'local' AND l.status = 'linked' AND NOT l.private AND l.sender = 'Вы'
+      AND NOT EXISTS (SELECT FROM reply r WHERE r.letter_id = l.id)
+      AND ((l.title LIKE 'Актуализировать ветку % для слияния в %'
+            AND l.body LIKE 'Требуется актуализировать ветку для слияния в %'
+            AND l.body LIKE '%- Задача: %' AND l.body LIKE '%- Ветка: %')
+        OR (l.title LIKE 'Синхронизация ветки % с %'
+            AND l.body LIKE 'Требуется синхронизировать ветку % с целевой веткой %'
+            AND l.body LIKE '%vrn-agent merge-sync --continue%'))
+      AND NOT EXISTS (SELECT FROM message peer JOIN letter pl ON pl.id = peer.id
+                      WHERE peer.thread_key = m.thread_key AND pl.private)
+)
+SELECT
+    (SELECT rev FROM desk_meta)::bigint AS rev,
+    to_jsonb(x)::jsonb AS letter
+FROM (
+    SELECT
+        l.id, l.sender, l.title, l.body, l.private, l.status, l.created_at,
+        (m.account = 'maildir') AS imported,
+        mt.task_id AS task,
+        COALESCE(ls.canonical, m.thread_key) AS thread,
+        m.external_id AS external,
+        r.parent_id AS parent,
+        q.options, q.answer, q.answered_at, q.recommended_option, q.recommend_reason, q.answered_by,
+        (SELECT jsonb_agg(jsonb_build_object(
+            'task', qi.task_id, 'option', qi.option_value, 'reason', qi.reason)
+            ORDER BY qi.task_id, qi.option_value)
+         FROM question_impact qi WHERE qi.letter_id = l.id) AS impacts,
+        CASE WHEN h.letter_id IS NOT NULL THEN jsonb_build_object(
+            'part', h.part, 'plan', h.plan_rev, 'before', h.baseline, 'change', h.change_text,
+            'allowed', h.allowed, 'verdict', h.verdict, 'reason', h.reason, 'page_sha256', h.page_sha256,
+            'actor', h.actor_id, 'decided_at', h.decided_at) END AS critical,
+        CASE WHEN lc.letter_id IS NOT NULL THEN jsonb_build_object(
+            'part', lc.part, 'plan', lc.plan_rev, 'plan_request', lc.plan_request_id,
+            'version', lc.criterion_rev, 'current_version', cur_pc.revision, 'current_plan', current.plan_rev,
+            'status', CASE WHEN cur_pc.revision = lc.criterion_rev THEN 'current' ELSE 'changed' END) END AS criterion,
+        CASE WHEN mp.message_id IS NOT NULL THEN jsonb_build_object(
+            'channel', mp.channel, 'sender_kind', mp.sender_kind,
+            'ingress_principal_id', mp.ingress_principal_id, 'author_principal_id', mp.author_principal_id,
+            'integrity', mp.integrity, 'confidentiality', mp.confidentiality,
+            'sanitized_blob_sha256', mp.sanitized_blob_sha256, 'original_sha256', mp.original_sha256,
+            'audit_findings', mp.audit_findings, 'suggested_task_id', mp.suggested_task_id,
+            'received_at', mp.received_at) END AS provenance,
+        COALESCE(h.obsolete, q.letter_id IS NOT NULL AND q.answer IS NULL AND q.plan_rev IS DISTINCT FROM COALESCE(current.plan_rev, 0)) AS obsolete
+    FROM letter l
+    JOIN message m ON m.id = l.id
+    LEFT JOIN message_task mt ON mt.message_id = l.id
+    LEFT JOIN message_provenance mp ON mp.message_id = l.id
+    LEFT JOIN legacy_sync ls ON ls.thread_key = m.thread_key AND ls.task_id = mt.task_id
+    LEFT JOIN reply r ON r.letter_id = l.id
+    LEFT JOIN question q ON q.letter_id = l.id
+    LEFT JOIN critical_history h ON h.letter_id = l.id
+    LEFT JOIN current_plan current ON current.task_id = mt.task_id
+    LEFT JOIN letter_criterion lc ON lc.letter_id = l.id
+    LEFT JOIN part_criterion cur_pc ON cur_pc.task_id = lc.task_id AND cur_pc.plan_rev = current.plan_rev AND cur_pc.part = lc.part AND cur_pc.code = lc.code
+    WHERE l.id = $1
+    LIMIT 1
+) x
+`
+
+type MailGetLetterDetailJSONRow struct {
+	Rev    int64           `json:"rev"`
+	Letter json.RawMessage `json:"letter"`
+}
+
+func (q *Queries) MailGetLetterDetailJSON(ctx context.Context, id int64) (MailGetLetterDetailJSONRow, error) {
+	row := q.db.QueryRow(ctx, mailGetLetterDetailJSON, id)
+	var i MailGetLetterDetailJSONRow
+	err := row.Scan(&i.Rev, &i.Letter)
+	return i, err
+}
+
+const mailGetReviewDetailJSON = `-- name: MailGetReviewDetailJSON :one
+SELECT
+    (SELECT rev FROM desk_meta)::bigint AS rev,
+    r.task_id::text AS task_id,
+    i.number AS task_number,
+    (jsonb_build_object(
+        'id', r.id, 'plan', r.plan_rev, 'key', r.part,
+        'spec', (SELECT body FROM desk_spec WHERE request_id = r.id),
+        'files', (SELECT jsonb_agg(jsonb_build_object('name', name, 'digest', digest) ORDER BY name) FROM desk_pdf WHERE request_id = r.id),
+        'publication', (SELECT jsonb_build_object('issue', j.issue, 'body', j.body, 'server', j.server, 'status', j.status, 'comment', j.comment_id) FROM jira_comment j WHERE j.request_id = r.id),
+        'result_risk', (SELECT profile FROM desk_result_risk WHERE request_id = r.id),
+        'ref', r.artifact_ref, 'body', s.body, 'commits', r.commits, 'at', r.requested_at,
+        'decision', dd.verdict, 'reason', dd.reason, 'when', dd.decided_at,
+        'checkout', (SELECT jsonb_build_object('branch', u.branch, 'base', u.base_sha, 'run', u.id, 'holder', u.holder) FROM work_run u WHERE u.request_id = r.id),
+        'proof', (SELECT observed_head FROM git_proof WHERE request_id = r.id LIMIT 1))
+        || COALESCE((SELECT jsonb_build_object('openspec', bundle) FROM desk_openspec WHERE request_id = r.id), '{}'::jsonb)
+        || COALESCE((SELECT jsonb_build_object('evidence', jsonb_agg(jsonb_build_object(
+             'capability', e.capability, 'requirement', e.requirement, 'scenario', e.scenario,
+             'required', e.required, 'requirement_version', e.requirement_version,
+             'c4_test', e.c4_test, 'test', e.executed_test, 'status', e.status,
+             'sha', e.code_sha, 'tree_sha', e.tree_sha, 'report', e.run_report
+           ) ORDER BY e.position, e.id))
+           FROM review_scenario_evidence e WHERE e.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
+        || COALESCE((SELECT jsonb_build_object('diff_comments', jsonb_agg(jsonb_build_object(
+             'id', dc.id, 'file_path', dc.file_path, 'line_number', dc.line_number,
+             'line_key', dc.line_key, 'commit_sha', dc.commit_sha, 'body', dc.body,
+             'author', dc.author, 'created_at', dc.created_at
+           ) ORDER BY dc.id))
+           FROM review_diff_comment dc WHERE dc.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
+    )::jsonb AS review
+FROM review_request r
+JOIN item i ON i.task_id = r.task_id
+LEFT JOIN decision dd ON r.id = dd.request_id
+LEFT JOIN submission s ON s.request_id = r.id
+WHERE r.id = $1
+LIMIT 1
+`
+
+type MailGetReviewDetailJSONRow struct {
+	Rev        int64           `json:"rev"`
+	TaskID     string          `json:"task_id"`
+	TaskNumber *int32          `json:"task_number"`
+	Review     json.RawMessage `json:"review"`
+}
+
+func (q *Queries) MailGetReviewDetailJSON(ctx context.Context, id int64) (MailGetReviewDetailJSONRow, error) {
+	row := q.db.QueryRow(ctx, mailGetReviewDetailJSON, id)
+	var i MailGetReviewDetailJSONRow
+	err := row.Scan(
+		&i.Rev,
+		&i.TaskID,
+		&i.TaskNumber,
+		&i.Review,
+	)
+	return i, err
+}
+
+const mailGetTaskDetailJSON = `-- name: MailGetTaskDetailJSON :one
+SELECT
+    (SELECT rev FROM desk_meta)::bigint AS rev,
+    to_jsonb(x)::jsonb AS task
+FROM (
+    SELECT
+        t.id, t.title, t.kind, t.parent_id AS parent, i.number, i.repo, i.branch, i.updated_rev,
+        (SELECT jsonb_agg(jsonb_build_object(
+            'id', u.id, 'part', u.part, 'plan', u.plan_rev, 'root', u.root, 'branch', u.branch, 'base', u.base_sha, 'holder', u.holder,
+            'session_mode', u.session_mode, 'wave_id', u.wave_id, 'parent_run_id', u.parent_run_id,
+            'tainted', u.tainted, 'taint_source', u.taint_source, 'tainted_at', u.tainted_at, 'taint_endorsed_at', u.taint_endorsed_at, 'taint_endorsed_by', u.taint_endorsed_by,
+            'test_guard', (SELECT jsonb_build_object(
+                'passed', tg.passed, 'code_sha', tg.code_sha, 'findings_digest', tg.findings_digest,
+                'findings', tg.findings, 'waived_by_letter', tg.waived_by_letter, 'observed_at', tg.observed_at)
+                FROM test_guard_outcome tg WHERE tg.run_id = u.id ORDER BY tg.id DESC LIMIT 1),
+            'check_outcomes', (SELECT jsonb_agg(jsonb_build_object(
+                'id', o.id, 'check_key', o.check_key, 'source', o.source, 'code_sha', o.code_sha,
+                'passed', o.passed, 'exit_code', o.exit_code, 'duration_ms', o.duration_ms,
+                'evidence_ref', o.evidence_ref, 'output_excerpt', o.output_excerpt, 'observed_at', o.observed_at)
+                ORDER BY o.check_key)
+                FROM (SELECT DISTINCT ON (check_key) id, run_id, task_id, plan_rev, part, check_key, source, code_sha, passed, exit_code, duration_ms, evidence_ref, output_excerpt, observed_at, tree_sha FROM run_check_outcome
+                      WHERE run_id = u.id ORDER BY check_key, id DESC) o)
+        ) ORDER BY u.id)
+         FROM work_run u WHERE u.task_id = t.id AND u.ended_at IS NULL) AS runs,
+        (SELECT jsonb_agg(jsonb_build_object(
+            'id', h.id, 'run', h.run_id, 'part', h.part, 'plan', h.plan_rev, 'from', h.from_holder, 'to', h.to_holder, 'status', h.status, 'summary', h.summary, 'created_at', h.created_at)
+            ORDER BY h.id)
+         FROM run_handoff h JOIN work_run u ON u.id = h.run_id WHERE h.task_id = t.id AND h.status = 'pending' AND u.ended_at IS NULL) AS handoffs,
+        COALESCE(t.closed_status, w.state) AS state,
+        t.closed_status,
+        t.closed_reason,
+        COALESCE((SELECT 'VRN-' || si.number FROM item si WHERE si.task_id::text = t.superseded_by_task), t.superseded_by_task) AS superseded_by,
+        t.closed_at,
+        p.plan_rev AS plan, p.request_id AS request, p.verdict,
+        (SELECT jsonb_agg(jsonb_build_object(
+            'key', pc.part, 'text', c.meaning, 'source', c.source_version_id,
+            'paths', scope.paths, 'previousPaths', prior_scope.paths,
+            'depends', (plan_sub.body::jsonb -> (substring(pc.part, 2)::int - 1)) -> 'Depends',
+            'required_checks', CASE WHEN cardinality(pp.required_checks) > 0 THEN to_jsonb(pp.required_checks) END,
+            'version', c.revision, 'previous', pr.meaning, 'previousSource', pr.source_version_id,
+            'critical', CASE WHEN g.letter_id IS NOT NULL AND a.state <> 'accepted' AND p.verdict = 'approve'
+                THEN jsonb_build_object('letter', g.letter_id, 'status', g.status) END,
+            'state', a.state, 'request', a.request_id, 'body', sub.body, 'commits', a.commits,
+            'reason', d.reason, 'due', a.repos_due,
+            'checks_due', CASE WHEN cardinality(a.checks_due) > 0 THEN to_jsonb(a.checks_due) END,
+            'diff_comments', (SELECT jsonb_agg(jsonb_build_object(
+                'id', dc.id, 'file_path', dc.file_path, 'line_number', dc.line_number,
+                'line_key', dc.line_key, 'commit_sha', dc.commit_sha, 'body', dc.body,
+                'author', dc.author, 'created_at', dc.created_at) ORDER BY dc.id)
+                FROM review_diff_comment dc WHERE dc.request_id = a.request_id),
+            'inputs', (SELECT jsonb_agg(jsonb_build_object(
+                'task_id', pi.input_task_id, 'task', 'VRN-' || ii.number, 'title', it.title, 'part', pi.input_part,
+                'request_id', aiv.request_id, 'version', aiv.version, 'criterion_rev', aiv.criterion_rev, 'artifact_ref', aiv.artifact_ref)
+                ORDER BY pi.input_task_id, pi.input_part)
+                FROM plan_input pi JOIN task it ON it.id = pi.input_task_id JOIN item ii ON ii.task_id = pi.input_task_id
+                LEFT JOIN accepted_input_version aiv ON aiv.task_id = pi.input_task_id AND aiv.part = pi.input_part
+                WHERE pi.task_id = pc.task_id AND pi.plan_rev = pc.plan_rev AND pi.part = pc.part),
+            'input_check', (SELECT jsonb_build_object(
+                'id', ic.id, 'plan', ic.plan_rev, 'part', ic.part, 'digest', ic.input_set_digest,
+                'status', ic.status, 'is_latest', ic.is_latest, 'opened_at', ic.opened_at,
+                'passed', ic.passed, 'evidence', ic.evidence_ref, 'actor', ic.actor_id,
+                'observed_at', ic.observed_at, 'inputs', ic.inputs)
+                FROM input_check_view ic
+                WHERE ic.task_id = pc.task_id AND ic.plan_rev = pc.plan_rev AND ic.part = pc.part AND ic.is_latest
+                ORDER BY ic.id DESC LIMIT 1),
+            'test_guard', (SELECT jsonb_build_object(
+                'id', tg.id, 'run', tg.run_id, 'request', tg.request_id,
+                'passed', tg.passed, 'code_sha', tg.code_sha,
+                'findings_digest', tg.findings_digest, 'findings', tg.findings,
+                'waived_by_letter', tg.waived_by_letter, 'evidence', tg.evidence_ref,
+                'observed_at', tg.observed_at)
+                FROM test_guard_outcome tg
+                WHERE tg.task_id = pc.task_id AND tg.plan_rev = pc.plan_rev AND tg.part = pc.part
+                ORDER BY tg.id DESC LIMIT 1),
+            'check_outcomes', (SELECT jsonb_agg(jsonb_build_object(
+                'id', o.id, 'run', o.run_id, 'check_key', o.check_key, 'source', o.source, 'code_sha', o.code_sha,
+                'passed', o.passed, 'exit_code', o.exit_code, 'duration_ms', o.duration_ms,
+                'evidence_ref', o.evidence_ref, 'output_excerpt', o.output_excerpt, 'observed_at', o.observed_at)
+                ORDER BY o.check_key)
+                FROM (SELECT DISTINCT ON (check_key) id, run_id, task_id, plan_rev, part, check_key, source, code_sha, passed, exit_code, duration_ms, evidence_ref, output_excerpt, observed_at, tree_sha FROM run_check_outcome
+                      WHERE task_id = pc.task_id AND plan_rev = pc.plan_rev AND part = pc.part
+                      ORDER BY check_key, id DESC) o)
+        ) ORDER BY substring(pc.part, 2)::int)
+         FROM part_criterion pc JOIN criterion c USING (task_id, code, revision)
+         JOIN plan_part pp ON (pp.task_id, pp.plan_rev, pp.part) = (pc.task_id, pc.plan_rev, pc.part)
+         LEFT JOIN submission plan_sub ON plan_sub.request_id = p.request_id
+         LEFT JOIN desk_scope scope ON (scope.task_id, scope.plan_rev, scope.part) = (pc.task_id, pc.plan_rev, pc.part)
+         LEFT JOIN desk_scope prior_scope ON (prior_scope.task_id, prior_scope.plan_rev, prior_scope.part) = (pc.task_id, pc.plan_rev - 1, pc.part)
+         LEFT JOIN part_criterion prior ON prior.task_id = pc.task_id AND prior.plan_rev = pc.plan_rev - 1
+               AND prior.part = pc.part AND prior.code = pc.code
+         LEFT JOIN criterion pr ON pr.task_id = prior.task_id AND pr.code = prior.code AND pr.revision = prior.revision
+         LEFT JOIN part_progress a ON a.task_id = pc.task_id AND a.part = pc.part
+         LEFT JOIN critical_gate g ON g.task_id = pc.task_id AND g.part = pc.part
+         LEFT JOIN submission sub ON sub.request_id = a.request_id
+         LEFT JOIN decision d ON d.request_id = a.request_id
+         WHERE pc.task_id = t.id AND pc.plan_rev = p.plan_rev) AS parts,
+        (SELECT jsonb_agg(jsonb_build_object(
+            'id', ic.id, 'plan', ic.plan_rev, 'part', ic.part, 'digest', ic.input_set_digest,
+            'status', ic.status, 'is_latest', ic.is_latest, 'opened_at', ic.opened_at,
+            'passed', ic.passed, 'evidence', ic.evidence_ref, 'actor', ic.actor_id,
+            'observed_at', ic.observed_at, 'inputs', ic.inputs) ORDER BY ic.id DESC)
+         FROM input_check_view ic WHERE ic.task_id = t.id) AS input_checks,
+        (SELECT jsonb_agg(jsonb_build_object(
+            'id', r.id, 'plan', r.plan_rev, 'key', r.part,
+            'spec', (SELECT body FROM desk_spec WHERE request_id = r.id),
+            'files', (SELECT jsonb_agg(jsonb_build_object('name', name, 'digest', digest) ORDER BY name) FROM desk_pdf WHERE request_id = r.id),
+            'publication', (SELECT jsonb_build_object('issue', j.issue, 'body', j.body, 'server', j.server, 'status', j.status, 'comment', j.comment_id) FROM jira_comment j WHERE j.request_id = r.id),
+            'result_risk', (SELECT profile FROM desk_result_risk WHERE request_id = r.id),
+            'ref', r.artifact_ref, 'body', s.body, 'commits', r.commits, 'at', r.requested_at,
+            'decision', dd.verdict, 'reason', dd.reason, 'when', dd.decided_at,
+            'checkout', (SELECT jsonb_build_object('branch', u.branch, 'base', u.base_sha, 'run', u.id, 'holder', u.holder) FROM work_run u WHERE u.request_id = r.id),
+            'proof', (SELECT observed_head FROM git_proof WHERE request_id = r.id LIMIT 1))
+            || COALESCE((SELECT jsonb_build_object('openspec', bundle) FROM desk_openspec WHERE request_id = r.id), '{}'::jsonb)
+            || COALESCE((SELECT jsonb_build_object('evidence', jsonb_agg(jsonb_build_object(
+                 'capability', e.capability, 'requirement', e.requirement, 'scenario', e.scenario,
+                 'required', e.required, 'requirement_version', e.requirement_version,
+                 'c4_test', e.c4_test, 'test', e.executed_test, 'status', e.status,
+                 'sha', e.code_sha, 'tree_sha', e.tree_sha, 'report', e.run_report
+               ) ORDER BY e.position, e.id))
+               FROM review_scenario_evidence e WHERE e.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
+            || COALESCE((SELECT jsonb_build_object('diff_comments', jsonb_agg(jsonb_build_object(
+                 'id', dc.id, 'file_path', dc.file_path, 'line_number', dc.line_number,
+                 'line_key', dc.line_key, 'commit_sha', dc.commit_sha, 'body', dc.body,
+                 'author', dc.author, 'created_at', dc.created_at
+               ) ORDER BY dc.id))
+               FROM review_diff_comment dc WHERE dc.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
+            ORDER BY r.id DESC)
+         FROM review_request r LEFT JOIN decision dd ON r.id = dd.request_id
+         LEFT JOIN submission s ON s.request_id = r.id WHERE r.task_id = t.id) AS history
+    FROM task t
+    JOIN item i ON i.task_id = t.id
+    LEFT JOIN work_progress w ON w.task_id = t.id
+    LEFT JOIN current_plan p ON p.task_id = t.id
+    WHERE ($1::text <> '' AND t.id::text = $1::text)
+       OR ($2::int > 0 AND i.number = $2::int)
+    LIMIT 1
+) x
+`
+
+type MailGetTaskDetailJSONParams struct {
+	TaskID     string `json:"task_id"`
+	TaskNumber int32  `json:"task_number"`
+}
+
+type MailGetTaskDetailJSONRow struct {
+	Rev  int64           `json:"rev"`
+	Task json.RawMessage `json:"task"`
+}
+
+func (q *Queries) MailGetTaskDetailJSON(ctx context.Context, arg MailGetTaskDetailJSONParams) (MailGetTaskDetailJSONRow, error) {
+	row := q.db.QueryRow(ctx, mailGetTaskDetailJSON, arg.TaskID, arg.TaskNumber)
+	var i MailGetTaskDetailJSONRow
+	err := row.Scan(&i.Rev, &i.Task)
+	return i, err
+}
+
 const workGetApprovedPartForSubmit = `-- name: WorkGetApprovedPartForSubmit :one
 SELECT p.plan_rev, i.repo, o.bundle, pp.required_checks
 FROM current_plan p
@@ -228,6 +632,50 @@ func (q *Queries) WorkListMergeDueItems(ctx context.Context, taskID string) ([]W
 	for rows.Next() {
 		var i WorkListMergeDueItemsRow
 		if err := rows.Scan(&i.RequestID, &i.Repo, &i.Sha); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const workListTaskReviewHistorySummary = `-- name: WorkListTaskReviewHistorySummary :many
+SELECT
+    r.id,
+    COALESCE(r.part, '')::text AS part_key,
+    r.artifact_ref,
+    COALESCE(s.body, '')::text AS body
+FROM review_request r
+LEFT JOIN submission s ON s.request_id = r.id
+WHERE r.task_id = $1
+ORDER BY r.id DESC
+`
+
+type WorkListTaskReviewHistorySummaryRow struct {
+	ID          int64  `json:"id"`
+	PartKey     string `json:"part_key"`
+	ArtifactRef string `json:"artifact_ref"`
+	Body        string `json:"body"`
+}
+
+func (q *Queries) WorkListTaskReviewHistorySummary(ctx context.Context, taskID string) ([]WorkListTaskReviewHistorySummaryRow, error) {
+	rows, err := q.db.Query(ctx, workListTaskReviewHistorySummary, taskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []WorkListTaskReviewHistorySummaryRow{}
+	for rows.Next() {
+		var i WorkListTaskReviewHistorySummaryRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.PartKey,
+			&i.ArtifactRef,
+			&i.Body,
+		); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

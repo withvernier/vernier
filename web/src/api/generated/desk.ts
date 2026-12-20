@@ -97,6 +97,7 @@ import type {
   GetPrPreviewParams,
   GetPrRemoteStatusParams,
   GetRunnersParams,
+  GetStateParams,
   GetTelemetryParams,
   GitDiffResponse,
   GitStatusResponse,
@@ -107,6 +108,7 @@ import type {
   IngestResponse,
   KnowledgeDocResponse,
   KnowledgeResponse,
+  LetterDetailResponse,
   LogsResponse,
   MergeBatchRequest,
   MergeBatchResponse,
@@ -148,6 +150,7 @@ import type {
   ProjectBranchSwitchResponse,
   ResumeRequest,
   RetryRequest,
+  ReviewDetailResponse,
   RunnerLaunchRequest,
   RunnerSession,
   RunnersConfig,
@@ -158,6 +161,7 @@ import type {
   SkipRequest,
   StateSnapshot,
   SyncSnapshotResponse,
+  TaskDetailResponse,
   TelemetryCreateRequest,
   TelemetryListResponse,
   TelemetryRecord,
@@ -5570,6 +5574,107 @@ export function useGetKnowledgeDoc<TData = Awaited<ReturnType<typeof getKnowledg
 
 
 /**
+ * @summary Read single letter detail with agent security filtering parity
+ */
+export const getGetLetterDetailUrl = (id: string,) => {
+
+
+  
+
+  return `/api/letters/${id}`
+}
+
+export const getLetterDetail = async (id: string, options?: RequestInit): Promise<LetterDetailResponse> => {
+  
+  return deskFetch<LetterDetailResponse>(getGetLetterDetailUrl(id),
+  {      
+    ...options,
+    method: 'GET'
+    
+    
+  }
+);}
+
+
+
+
+
+export const getGetLetterDetailQueryKey = (id?: string,) => {
+    return [
+    `/api/letters/${id}`
+    ] as const;
+    }
+
+    
+export const getGetLetterDetailQueryOptions = <TData = Awaited<ReturnType<typeof getLetterDetail>>, TError = ErrorModel>(id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLetterDetail>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetLetterDetailQueryKey(id);
+
+  
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getLetterDetail>>> = ({ signal }) => getLetterDetail(id, { signal, ...requestOptions });
+
+      
+
+      
+
+   return  { queryKey, queryFn, enabled: !!(id), ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getLetterDetail>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetLetterDetailQueryResult = NonNullable<Awaited<ReturnType<typeof getLetterDetail>>>
+export type GetLetterDetailQueryError = ErrorModel
+
+
+export function useGetLetterDetail<TData = Awaited<ReturnType<typeof getLetterDetail>>, TError = ErrorModel>(
+ id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLetterDetail>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLetterDetail>>,
+          TError,
+          Awaited<ReturnType<typeof getLetterDetail>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetLetterDetail<TData = Awaited<ReturnType<typeof getLetterDetail>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLetterDetail>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getLetterDetail>>,
+          TError,
+          Awaited<ReturnType<typeof getLetterDetail>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetLetterDetail<TData = Awaited<ReturnType<typeof getLetterDetail>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLetterDetail>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read single letter detail with agent security filtering parity
+ */
+
+export function useGetLetterDetail<TData = Awaited<ReturnType<typeof getLetterDetail>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getLetterDetail>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient 
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetLetterDetailQueryOptions(id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  query.queryKey = queryOptions.queryKey ;
+
+  return query;
+}
+
+
+
+
+
+/**
  * @summary Read harness & skill optimization metrics (FPY, cycle time, runner economics, friction, path contention, skill_sha)
  */
 export const getGetOptimizationMetricsUrl = (params?: GetOptimizationMetricsParams,) => {
@@ -7248,6 +7353,107 @@ export const usePostProjectBranch = <TError = ErrorModel,
     }
     
 /**
+ * @summary Read single review request detail with openspec, evidence reports, and diff comments
+ */
+export const getGetReviewDetailUrl = (id: string,) => {
+
+
+  
+
+  return `/api/reviews/${id}`
+}
+
+export const getReviewDetail = async (id: string, options?: RequestInit): Promise<ReviewDetailResponse> => {
+  
+  return deskFetch<ReviewDetailResponse>(getGetReviewDetailUrl(id),
+  {      
+    ...options,
+    method: 'GET'
+    
+    
+  }
+);}
+
+
+
+
+
+export const getGetReviewDetailQueryKey = (id?: string,) => {
+    return [
+    `/api/reviews/${id}`
+    ] as const;
+    }
+
+    
+export const getGetReviewDetailQueryOptions = <TData = Awaited<ReturnType<typeof getReviewDetail>>, TError = ErrorModel>(id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReviewDetail>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetReviewDetailQueryKey(id);
+
+  
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getReviewDetail>>> = ({ signal }) => getReviewDetail(id, { signal, ...requestOptions });
+
+      
+
+      
+
+   return  { queryKey, queryFn, enabled: !!(id), ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getReviewDetail>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetReviewDetailQueryResult = NonNullable<Awaited<ReturnType<typeof getReviewDetail>>>
+export type GetReviewDetailQueryError = ErrorModel
+
+
+export function useGetReviewDetail<TData = Awaited<ReturnType<typeof getReviewDetail>>, TError = ErrorModel>(
+ id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReviewDetail>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getReviewDetail>>,
+          TError,
+          Awaited<ReturnType<typeof getReviewDetail>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetReviewDetail<TData = Awaited<ReturnType<typeof getReviewDetail>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReviewDetail>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getReviewDetail>>,
+          TError,
+          Awaited<ReturnType<typeof getReviewDetail>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetReviewDetail<TData = Awaited<ReturnType<typeof getReviewDetail>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReviewDetail>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read single review request detail with openspec, evidence reports, and diff comments
+ */
+
+export function useGetReviewDetail<TData = Awaited<ReturnType<typeof getReviewDetail>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getReviewDetail>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient 
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetReviewDetailQueryOptions(id,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  query.queryKey = queryOptions.queryKey ;
+
+  return query;
+}
+
+
+
+
+
+/**
  * @summary Read current desk revision
  */
 export const getGetRevisionUrl = () => {
@@ -7746,17 +7952,24 @@ export const usePostSearchUniversal = <TError = ErrorModel,
 /**
  * @summary Read current desk state snapshot
  */
-export const getGetStateUrl = () => {
+export const getGetStateUrl = (params?: GetStateParams,) => {
+  const normalizedParams = new URLSearchParams();
 
+  Object.entries(params || {}).forEach(([key, value]) => {
+    
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : value.toString())
+    }
+  });
 
-  
+  const stringifiedParams = normalizedParams.toString();
 
-  return `/api/state`
+  return stringifiedParams.length > 0 ? `/api/state?${stringifiedParams}` : `/api/state`
 }
 
-export const getState = async ( options?: RequestInit): Promise<StateSnapshot> => {
+export const getState = async (params?: GetStateParams, options?: RequestInit): Promise<StateSnapshot> => {
   
-  return deskFetch<StateSnapshot>(getGetStateUrl(),
+  return deskFetch<StateSnapshot>(getGetStateUrl(params),
   {      
     ...options,
     method: 'GET'
@@ -7769,23 +7982,23 @@ export const getState = async ( options?: RequestInit): Promise<StateSnapshot> =
 
 
 
-export const getGetStateQueryKey = () => {
+export const getGetStateQueryKey = (params?: GetStateParams,) => {
     return [
-    `/api/state`
+    `/api/state`, ...(params ? [params]: [])
     ] as const;
     }
 
     
-export const getGetStateQueryOptions = <TData = Awaited<ReturnType<typeof getState>>, TError = ErrorModel>( options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getState>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+export const getGetStateQueryOptions = <TData = Awaited<ReturnType<typeof getState>>, TError = ErrorModel>(params?: GetStateParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getState>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
 ) => {
 
 const {query: queryOptions, request: requestOptions} = options ?? {};
 
-  const queryKey =  queryOptions?.queryKey ?? getGetStateQueryKey();
+  const queryKey =  queryOptions?.queryKey ?? getGetStateQueryKey(params);
 
   
 
-    const queryFn: QueryFunction<Awaited<ReturnType<typeof getState>>> = ({ signal }) => getState({ signal, ...requestOptions });
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getState>>> = ({ signal }) => getState(params, { signal, ...requestOptions });
 
       
 
@@ -7799,7 +8012,7 @@ export type GetStateQueryError = ErrorModel
 
 
 export function useGetState<TData = Awaited<ReturnType<typeof getState>>, TError = ErrorModel>(
-  options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getState>>, TError, TData>> & Pick<
+ params: undefined |  GetStateParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getState>>, TError, TData>> & Pick<
         DefinedInitialDataOptions<
           Awaited<ReturnType<typeof getState>>,
           TError,
@@ -7809,7 +8022,7 @@ export function useGetState<TData = Awaited<ReturnType<typeof getState>>, TError
  , queryClient?: QueryClient
   ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 export function useGetState<TData = Awaited<ReturnType<typeof getState>>, TError = ErrorModel>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getState>>, TError, TData>> & Pick<
+ params?: GetStateParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getState>>, TError, TData>> & Pick<
         UndefinedInitialDataOptions<
           Awaited<ReturnType<typeof getState>>,
           TError,
@@ -7819,7 +8032,7 @@ export function useGetState<TData = Awaited<ReturnType<typeof getState>>, TError
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 export function useGetState<TData = Awaited<ReturnType<typeof getState>>, TError = ErrorModel>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getState>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ params?: GetStateParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getState>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
  , queryClient?: QueryClient
   ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
 /**
@@ -7827,11 +8040,11 @@ export function useGetState<TData = Awaited<ReturnType<typeof getState>>, TError
  */
 
 export function useGetState<TData = Awaited<ReturnType<typeof getState>>, TError = ErrorModel>(
-  options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getState>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ params?: GetStateParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getState>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
  , queryClient?: QueryClient 
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
-  const queryOptions = getGetStateQueryOptions(options)
+  const queryOptions = getGetStateQueryOptions(params,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 
@@ -7933,6 +8146,107 @@ export function useGetSyncSnapshot<TData = Awaited<ReturnType<typeof getSyncSnap
  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
 
   const queryOptions = getGetSyncSnapshotQueryOptions(options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  query.queryKey = queryOptions.queryKey ;
+
+  return query;
+}
+
+
+
+
+
+/**
+ * @summary Read full single task detail with history, openspec, evidence reports, and risks
+ */
+export const getGetTaskDetailUrl = (id: string,) => {
+
+
+  
+
+  return `/api/tasks/${id}`
+}
+
+export const getTaskDetail = async (id: string, options?: RequestInit): Promise<TaskDetailResponse> => {
+  
+  return deskFetch<TaskDetailResponse>(getGetTaskDetailUrl(id),
+  {      
+    ...options,
+    method: 'GET'
+    
+    
+  }
+);}
+
+
+
+
+
+export const getGetTaskDetailQueryKey = (id?: string,) => {
+    return [
+    `/api/tasks/${id}`
+    ] as const;
+    }
+
+    
+export const getGetTaskDetailQueryOptions = <TData = Awaited<ReturnType<typeof getTaskDetail>>, TError = ErrorModel>(id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskDetail>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetTaskDetailQueryKey(id);
+
+  
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getTaskDetail>>> = ({ signal }) => getTaskDetail(id, { signal, ...requestOptions });
+
+      
+
+      
+
+   return  { queryKey, queryFn, enabled: !!(id), ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getTaskDetail>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetTaskDetailQueryResult = NonNullable<Awaited<ReturnType<typeof getTaskDetail>>>
+export type GetTaskDetailQueryError = ErrorModel
+
+
+export function useGetTaskDetail<TData = Awaited<ReturnType<typeof getTaskDetail>>, TError = ErrorModel>(
+ id: string, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskDetail>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getTaskDetail>>,
+          TError,
+          Awaited<ReturnType<typeof getTaskDetail>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetTaskDetail<TData = Awaited<ReturnType<typeof getTaskDetail>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskDetail>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getTaskDetail>>,
+          TError,
+          Awaited<ReturnType<typeof getTaskDetail>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetTaskDetail<TData = Awaited<ReturnType<typeof getTaskDetail>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskDetail>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read full single task detail with history, openspec, evidence reports, and risks
+ */
+
+export function useGetTaskDetail<TData = Awaited<ReturnType<typeof getTaskDetail>>, TError = ErrorModel>(
+ id: string, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getTaskDetail>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient 
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetTaskDetailQueryOptions(id,options)
 
   const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
 

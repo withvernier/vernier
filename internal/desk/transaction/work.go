@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -418,28 +419,23 @@ func IsTrustedPlanDraftProvenance(imported, private bool, prov *LetterDraftProve
 }
 
 func (w Work) letterDraftSourceByID(letterID int64) (string, bool, error) {
-	var raw json.RawMessage
-	if err := w.QueryRow(w.Context, w.Services.StateQuery).Scan(&raw); err != nil {
+	row, err := dbgen.New(w.Tx).GetLetterDraftByID(w.Context, letterID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
 		return "", false, err
 	}
-	var snap struct {
-		Letters []struct {
-			ID         int64                  `json:"id"`
-			Body       string                 `json:"body"`
-			Private    bool                   `json:"private"`
-			Imported   bool                   `json:"imported"`
-			Provenance *LetterDraftProvenance `json:"provenance"`
-		} `json:"letters"`
-	}
-	if err := json.Unmarshal(raw, &snap); err != nil {
-		return "", false, err
-	}
-	for _, letter := range snap.Letters {
-		if letter.ID == letterID {
-			return letter.Body, IsTrustedPlanDraftProvenance(letter.Imported, letter.Private, letter.Provenance), nil
+	var prov *LetterDraftProvenance
+	if row.HasProvenance {
+		prov = &LetterDraftProvenance{
+			Channel:         row.Channel,
+			SenderKind:      row.SenderKind,
+			Integrity:       row.Integrity,
+			Confidentiality: row.Confidentiality,
 		}
 	}
-	return "", false, nil
+	return row.Body, IsTrustedPlanDraftProvenance(row.Imported, row.Private, prov), nil
 }
 
 func (w Work) applyTakePlanDraft(taskID string, letterID int64, private, trusted bool, c Command, out *Result) error {
