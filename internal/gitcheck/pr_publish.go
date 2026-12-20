@@ -1,585 +1,159 @@
 package gitcheck
 
 import (
-	"bytes"
 	"context"
-	"fmt"
-	"net/url"
-	"os"
-	"os/exec"
-	"regexp"
-	"slices"
-	"strconv"
-	"strings"
-	"unicode/utf8"
 
+	"vernier/internal/gitcheck/prpublish"
 	"vernier/internal/runtimeconfig"
 )
 
-// PRProvider identifies the Git hosting provider detected from a remote URL.
-type PRProvider string
+// PRProvider identifies a supported Git hosting platform for PR workflows.
+type PRProvider = prpublish.PRProvider
 
 const (
-	PRProviderGitLab    PRProvider = "gitlab"
-	PRProviderBitbucket PRProvider = "bitbucket"
-	PRProviderGitHub    PRProvider = "github"
-	PRProviderUnknown   PRProvider = "unknown"
-
-	defaultPRRemoteName   = "origin"
-	prURLDescriptionLimit = 4000
-	prMaxPreviewCommits   = 100
+	PRProviderGitLab    = prpublish.PRProviderGitLab
+	PRProviderBitbucket = prpublish.PRProviderBitbucket
+	PRProviderGitHub    = prpublish.PRProviderGitHub
+	PRProviderUnknown   = prpublish.PRProviderUnknown
 )
 
-// PRRemoteInfo holds normalized metadata parsed from a Git remote URL.
-type PRRemoteInfo struct {
-	Provider   PRProvider `json:"provider"`
-	RemoteName string     `json:"remote_name"`
-	RemoteURL  string     `json:"remote_url"`
-	Scheme     string     `json:"scheme,omitempty"`
-	Host       string     `json:"host,omitempty"`
-	Project    string     `json:"project,omitempty"`
-	Repo       string     `json:"repo,omitempty"`
-	RepoPath   string     `json:"repo_path,omitempty"`
-}
+// ErrPRTokenNotConfigured indicates neither ~/.vernier/pr-tokens.json nor VRN_PR_TOKEN provides a token.
+var ErrPRTokenNotConfigured = prpublish.ErrPRTokenNotConfigured
 
-// PRPreviewCommit represents one commit included in a PR preview.
-type PRPreviewCommit struct {
-	SHA     string `json:"sha"`
-	Subject string `json:"subject"`
-}
+// PRRemoteInfo describes a parsed Git remote URL for PR publication workflows.
+type PRRemoteInfo = prpublish.PRRemoteInfo
 
-// PRPreviewCheck represents one verification check included in a PR preview.
-type PRPreviewCheck struct {
-	Name   string `json:"name"`
-	Passed bool   `json:"passed"`
-}
+// PRPreviewCommit represents one commit summarized in a PR preview.
+type PRPreviewCommit = prpublish.PRPreviewCommit
 
-// PRPreviewData contains the clean PR package prepared for operator review.
-type PRPreviewData struct {
-	Remote      PRRemoteInfo      `json:"remote"`
-	Source      string            `json:"source"`
-	Target      string            `json:"target"`
-	HeadSHA     string            `json:"head_sha"`
-	Title       string            `json:"title"`
-	Description string            `json:"description"`
-	CreatePRURL string            `json:"create_pr_url"`
-	Ahead       int               `json:"ahead"`
-	Behind      int               `json:"behind"`
-	Commits     []PRPreviewCommit `json:"commits"`
-	Files       []string          `json:"files"`
-	DiffStat    string            `json:"diff_stat"`
-	Checks      []PRPreviewCheck  `json:"checks"`
-}
+// PRPreviewCheck represents one verification check summarized in a PR preview.
+type PRPreviewCheck = prpublish.PRPreviewCheck
 
-// PushBranchOptions configures safety rules for PushBranch.
-type PushBranchOptions struct {
-	Mode         string
-	TargetBranch string
-}
+// PRPreviewData contains clean PR preview metadata computed from Git history.
+type PRPreviewData = prpublish.PRPreviewData
 
-// RemoteMergeStatus describes whether a pushed commit has been merged remotely.
-type RemoteMergeStatus struct {
-	Merged          bool   `json:"merged"`
-	Method          string `json:"method,omitempty"`
-	RemoteTargetSHA string `json:"remote_target_sha,omitempty"`
-}
+// PRPreviewTask describes one task included in a multi-task branch PR summary.
+type PRPreviewTask = prpublish.PRPreviewTask
 
-var (
-	prJiraKeyRe       = regexp.MustCompile(`(?i)\b([A-Z][A-Z0-9]{1,15}-[0-9]+)\b`)
-	prLeadingCTXRe    = regexp.MustCompile(`(?i)^\s*ctx\s*:\s*`)
-	prVRNPrefixRe     = regexp.MustCompile(`(?i)^\s*(?:\[?vrn-\d+\]?|\(vrn-\d+\))\s*[:\-]?\s*`)
-	prVRNInlineRe     = regexp.MustCompile(`(?i)\bvrn-\d+\b`)
-	prBranchLeadRe    = regexp.MustCompile(`(?i)^(?:feat|feature|fix|bugfix|hotfix|chore|refactor|docs|test|ci|build|perf|release|task)/`)
-	prBranchVRNSlugRe = regexp.MustCompile(`(?i)^vrn-\d+(?:-r\d+)?[-_]?`)
-	prNoiseLineRe     = regexp.MustCompile(`(?i)\b(?:vernier|vrn-desk|vrn-agent|vrn\s+agent)\b|generated\s+with|co-authored-by:.*(?:claude|codex|copilot|gemini|vernier|assistant|bot)`)
-	prRemoteNameRe    = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`)
-	prSCPRemoteRe     = regexp.MustCompile(`^(?:[^@/\s]+@)?([^:/\s]+):(.+)$`)
-)
+// PushBranchOptions configures guarded branch pushing.
+type PushBranchOptions = prpublish.PushBranchOptions
 
-// IsProtectedBranch reports whether branch is a protected target branch that must never be pushed.
-func IsProtectedBranch(branch string) bool {
-	norm := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(branch)), "refs/heads/")
-	return norm == "main" || norm == "master" || norm == "develop"
-}
+// RemoteMergeStatus reports whether a commit is already merged in a remote target branch.
+type RemoteMergeStatus = prpublish.RemoteMergeStatus
 
-func validateRemoteName(name string) (string, error) {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return defaultPRRemoteName, nil
-	}
-	if !prRemoteNameRe.MatchString(name) {
-		return "", fmt.Errorf("invalid git remote name %q", name)
-	}
-	return name, nil
-}
+// PRAPIRemoteInfo holds normalized provider API coordinates parsed from a Git remote URL.
+type PRAPIRemoteInfo = prpublish.PRAPIRemoteInfo
 
-// DetectPRRemote reads the configured URL for remoteName and classifies the PR hosting provider.
+// PRProviderClientConfig configures timeouts and HTTP behavior for a PR provider client.
+type PRProviderClientConfig = prpublish.PRProviderClientConfig
+
+// PRProviderClient calls GitHub, GitLab, or Bitbucket Server PR APIs.
+type PRProviderClient = prpublish.PRProviderClient
+
+// CreatePRRequest describes parameters for creating a pull or merge request.
+type CreatePRRequest = prpublish.CreatePRRequest
+
+// PRInfo describes a created or existing pull or merge request.
+type PRInfo = prpublish.PRInfo
+
+// PRRef identifies one pull or merge request by number or ID.
+type PRRef = prpublish.PRRef
+
+// PRStatus summarizes the state and CI status of a pull or merge request.
+type PRStatus = prpublish.PRStatus
+
+// PRReviewComment represents one review comment fetched from a PR provider.
+type PRReviewComment = prpublish.PRReviewComment
+
+// IsProtectedBranch reports whether branch is a protected default branch name.
+func IsProtectedBranch(branch string) bool { return prpublish.IsProtectedBranch(branch) }
+
+// DetectPRRemote reads remoteName from repo and resolves its PR provider metadata.
 func DetectPRRemote(ctx context.Context, repo Repository, remoteName string) (PRRemoteInfo, error) {
-	cfg, err := runtimeconfig.Load()
-	if err != nil {
-		return PRRemoteInfo{}, err
-	}
-	return detectPRRemoteWithProfile(ctx, repo, remoteName, cfg.Integrations)
+	return prpublish.DetectPRRemote(ctx, repo.cmd(), remoteName)
 }
 
-func detectPRRemoteWithProfile(ctx context.Context, repo Repository, remoteName string, cfg runtimeconfig.Integrations) (PRRemoteInfo, error) {
-	remote, err := validateRemoteName(remoteName)
-	if err != nil {
-		return PRRemoteInfo{}, err
-	}
-	rawURL, err := repo.git(ctx, "remote", "get-url", remote)
-	if err != nil {
-		return PRRemoteInfo{Provider: PRProviderUnknown, RemoteName: remote}, gitOperationError{"failed to read git remote URL", err}
-	}
-	return parsePRPublishRemote(remote, rawURL, cfg), nil
-}
-
-// ParsePRRemoteURL parses an SSH, SCP-like, or HTTP(S) Git remote URL and detects the provider.
+// ParsePRRemoteURL parses a Git remote URL into PR provider metadata.
 func ParsePRRemoteURL(remoteName, rawURL string) PRRemoteInfo {
-	return parsePRPublishRemote(remoteName, rawURL, runtimeconfig.Integrations{})
+	return prpublish.ParsePRRemoteURL(remoteName, rawURL)
 }
 
-func parsePRPublishRemote(remoteName, rawURL string, cfg runtimeconfig.Integrations) PRRemoteInfo {
-	if remoteName = strings.TrimSpace(remoteName); remoteName == "" {
-		remoteName = defaultPRRemoteName
-	}
-	trimmed := strings.TrimSpace(rawURL)
-	info := PRRemoteInfo{Provider: PRProviderUnknown, RemoteName: remoteName, RemoteURL: trimmed}
-	if trimmed == "" || strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "./") || strings.HasPrefix(trimmed, "../") || strings.HasPrefix(trimmed, "file://") {
-		return info
-	}
-	scheme, host, port, rawPath, cleanURL, ok := parseGitRemoteLocation(trimmed)
-	if !ok || host == "" || rawPath == "" {
-		return info
-	}
-	info.RemoteURL, info.Scheme = cleanURL, scheme
-	info.Host = prRemoteAuthority(scheme, host, port)
-	if scheme == "ssh" {
-		info.Scheme = "https"
-	}
-	provider, _ := resolveConfiguredPRHost(cfg, info.Host, host, port, rawPath, "")
-	if provider != PRProviderUnknown {
-		ns, repo, err := parseProviderRepoPath(provider, rawPath)
-		if err == nil {
-			info.Provider, info.Project, info.Repo, info.RepoPath = provider, ns, repo, ns+"/"+repo
-		}
-	}
-	return info
-}
-
-func parseGitRemoteLocation(raw string) (scheme, host, port, path, cleanURL string, ok bool) {
-	if strings.Contains(raw, "://") {
-		u, err := url.Parse(raw)
-		if err != nil || u.Host == "" {
-			return "", "", "", "", "", false
-		}
-		sch := strings.ToLower(u.Scheme)
-		if sch != "https" && sch != "http" && sch != "ssh" && sch != "git" {
-			return "", "", "", "", "", false
-		}
-		if sch == "git" {
-			sch = "ssh"
-		}
-		clean := *u
-		clean.User = nil
-		return sch, u.Hostname(), u.Port(), u.Path, clean.String(), true
-	}
-	if m := prSCPRemoteRe.FindStringSubmatch(raw); len(m) == 3 {
-		return "ssh", m[1], "", m[2], raw, true
-	}
-	return "", "", "", "", "", false
-}
-
-func splitNonEmptyPath(p string) []string {
-	var out []string
-	for seg := range strings.SplitSeq(p, "/") {
-		if seg != "" {
-			out = append(out, seg)
-		}
-	}
-	return out
-}
-
-// BuildCreatePRURL constructs a provider-specific browser URL to open a pre-filled PR/MR form.
+// BuildCreatePRURL constructs a web URL to open a new PR for source into target.
 func BuildCreatePRURL(remote PRRemoteInfo, source, target, title, description string) string {
-	source, target = strings.TrimSpace(source), strings.TrimSpace(target)
-	if source == "" || target == "" || strings.TrimSpace(remote.Host) == "" {
-		return ""
-	}
-	scheme := strings.ToLower(strings.TrimSpace(remote.Scheme))
-	if scheme != "http" && scheme != "https" {
-		scheme = "https"
-	}
-	title = strings.TrimSpace(title)
-	desc := truncateUTF8(strings.TrimSpace(description), prURLDescriptionLimit)
-
-	switch remote.Provider {
-	case PRProviderGitLab:
-		if repoPath := escapeSlashSegments(remote.RepoPath, url.PathEscape); repoPath != "" {
-			return fmt.Sprintf("%s://%s/%s/-/merge_requests/new?merge_request[source_branch]=%s&merge_request[target_branch]=%s&merge_request[title]=%s&merge_request[description]=%s",
-				scheme, remote.Host, repoPath, url.QueryEscape(source), url.QueryEscape(target), url.QueryEscape(title), url.QueryEscape(desc))
-		}
-	case PRProviderBitbucket:
-		if remote.Project != "" && remote.Repo != "" {
-			return fmt.Sprintf("%s://%s/projects/%s/repos/%s/pull-requests?create&sourceBranch=%s&targetBranch=%s",
-				scheme, remote.Host, url.PathEscape(remote.Project), url.PathEscape(remote.Repo),
-				escapeSlashSegments("refs/heads/"+source, url.QueryEscape), escapeSlashSegments("refs/heads/"+target, url.QueryEscape))
-		}
-	case PRProviderGitHub:
-		if remote.Project != "" && remote.Repo != "" {
-			return fmt.Sprintf("%s://%s/%s/%s/compare/%s...%s?expand=1&title=%s&body=%s",
-				scheme, remote.Host, url.PathEscape(remote.Project), url.PathEscape(remote.Repo),
-				escapeSlashSegments(target, url.PathEscape), escapeSlashSegments(source, url.PathEscape),
-				url.QueryEscape(title), url.QueryEscape(desc))
-		}
-	}
-	return ""
-}
-
-func escapeSlashSegments(raw string, esc func(string) string) string {
-	segs := splitNonEmptyPath(raw)
-	for i, seg := range segs {
-		segs[i] = esc(seg)
-	}
-	return strings.Join(segs, "/")
-}
-
-func truncateUTF8(s string, maxBytes int) string {
-	if len(s) <= maxBytes {
-		return s
-	}
-	out := s[:maxBytes]
-	for len(out) > 0 && !utf8.ValidString(out) {
-		out = out[:len(out)-1]
-	}
-	return out
-}
-
-func (r Repository) gitOperatorRemoteCommand(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.Path, "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}, args...)...)
-	env := []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0"}
-	for _, key := range []string{"USER", "SSH_AUTH_SOCK", "SSH_AGENT_PID", "GIT_SSH", "GIT_SSH_COMMAND", "KRB5CCNAME"} {
-		if val := os.Getenv(key); val != "" {
-			env = append(env, key+"="+val)
-		}
-	}
-	cmd.Env = env
-	return cmd
+	return prpublish.BuildCreatePRURL(remote, source, target, title, description)
 }
 
 // PushBranch pushes a non-protected local feature branch to remote without --force.
 func PushBranch(ctx context.Context, repo Repository, remoteName, source string, opts PushBranchOptions) (string, error) {
-	remote, err := validateRemoteName(remoteName)
-	if err != nil {
-		return "", err
-	}
-	source = strings.TrimSpace(source)
-	if err := repo.validateLocalBranch(ctx, source); err != nil {
-		return "", err
-	}
-	if IsProtectedBranch(source) {
-		return "", fmt.Errorf("refusing to push protected branch %q", source)
-	}
-	if targetBranch := strings.TrimSpace(opts.TargetBranch); targetBranch != "" && source == targetBranch {
-		return "", fmt.Errorf("refusing to push target branch %q", source)
-	}
-	if repo.Branch != "" && source == repo.Branch && strings.TrimSpace(opts.Mode) != "branch" {
-		return "", fmt.Errorf("refusing to push repository target branch %q without branch mode", source)
-	}
-	headSHA, err := repo.Head(ctx, source)
-	if err != nil {
-		return "", err
-	}
-	cfg, err := runtimeconfig.Load()
-	if err != nil {
-		return "", err
-	}
-	opCtx, cancel := context.WithTimeout(ctx, cfg.Integrations.GitRemoteTimeout)
-	defer cancel()
-	refspec := "refs/heads/" + source + ":refs/heads/" + source
-	if _, err := gitCommandOutput(opCtx, repo.gitOperatorRemoteCommand(opCtx, "push", "-u", remote, refspec)); err != nil {
-		return "", gitOperationError{"failed to push branch to remote", err}
-	}
-	return headSHA, nil
+	return prpublish.PushBranch(ctx, repo.cmd(), remoteName, source, opts)
 }
 
 // FetchOrigin updates remote-tracking refs from the configured remote.
 func FetchOrigin(ctx context.Context, repo Repository, remoteName string) error {
-	remote, err := validateRemoteName(remoteName)
-	if err != nil {
-		return err
-	}
-	cfg, err := runtimeconfig.Load()
-	if err != nil {
-		return err
-	}
-	opCtx, cancel := context.WithTimeout(ctx, cfg.Integrations.GitRemoteTimeout)
-	defer cancel()
-	if _, err := gitCommandOutput(opCtx, repo.gitOperatorRemoteCommand(opCtx, "fetch", "--prune", remote)); err != nil {
-		return gitOperationError{"failed to fetch remote refs", err}
-	}
-	return nil
+	return prpublish.FetchOrigin(ctx, repo.cmd(), remoteName)
 }
 
-// CheckRemoteMerged checks whether sha is included in refs/remotes/<remote>/<target>
-// via commit ancestry, git cherry, or patch-id matching (including squash merges).
+// CheckRemoteMerged checks whether sha is included in refs/remotes/<remote>/<target>.
 func CheckRemoteMerged(ctx context.Context, repo Repository, remoteName, target, sha string) (RemoteMergeStatus, error) {
-	remote, err := validateRemoteName(remoteName)
-	if err != nil {
-		return RemoteMergeStatus{}, err
-	}
-	target, sha = strings.TrimSpace(target), strings.TrimSpace(sha)
-	remoteTargetSHA, err := repo.resolveRemoteTargetSHA(ctx, remote, target)
-	if err != nil {
-		return RemoteMergeStatus{}, err
-	}
-	if err := repo.CheckCommit(ctx, sha); err != nil {
-		return RemoteMergeStatus{}, err
-	}
-	status := RemoteMergeStatus{RemoteTargetSHA: remoteTargetSHA}
-	if _, err := repo.git(ctx, "merge-base", "--is-ancestor", sha, remoteTargetSHA); err == nil {
-		return RemoteMergeStatus{Merged: true, Method: "ancestor", RemoteTargetSHA: remoteTargetSHA}, nil
-	}
-	if cherryOut, err := repo.git(ctx, "cherry", remoteTargetSHA, sha); err == nil && allCherryLinesMerged(cherryOut) {
-		return RemoteMergeStatus{Merged: true, Method: "cherry", RemoteTargetSHA: remoteTargetSHA}, nil
-	}
-	if repo.FindPatchMatch(ctx, sha, remoteTargetSHA, 100) != nil || repo.checkSquashPatchMatch(ctx, sha, remoteTargetSHA) || repo.checkBranchSquashMerged(ctx, sha, remoteTargetSHA) {
-		return RemoteMergeStatus{Merged: true, Method: "patch_id", RemoteTargetSHA: remoteTargetSHA}, nil
-	}
-	return status, nil
-}
-
-func allCherryLinesMerged(out string) bool {
-	count := 0
-	for line := range strings.SplitSeq(strings.TrimSpace(out), "\n") {
-		if line = strings.TrimSpace(line); line == "" {
-			continue
-		}
-		if !strings.HasPrefix(line, "- ") {
-			return false
-		}
-		count++
-	}
-	return count > 0
-}
-
-func (r Repository) checkSquashPatchMatch(ctx context.Context, sourceSHA, remoteTargetSHA string) bool {
-	base, err := r.mergeBase(ctx, remoteTargetSHA, sourceSHA)
-	if err != nil || base == "" || base == sourceSHA {
-		return false
-	}
-	patchID := []string{"patch-id", "--stable"}
-	squashOut, err := r.gitPipe(ctx, []string{"diff", "--binary", "--no-ext-diff", "--no-color", "--no-renames", base, sourceSHA, "--"}, patchID)
-	fields := strings.Fields(squashOut)
-	if err != nil || len(fields) == 0 || !shaPattern.MatchString(fields[0]) {
-		return false
-	}
-	logOut, err := r.gitPipe(ctx, []string{"log", "-p", "--binary", "--no-ext-diff", "--no-color", "--no-renames", "--max-count=50", base + ".." + remoteTargetSHA, "--"}, patchID)
-	if err != nil || logOut == "" {
-		return false
-	}
-	for line := range strings.SplitSeq(logOut, "\n") {
-		if parts := strings.Fields(line); len(parts) >= 2 && parts[0] == fields[0] {
-			return true
-		}
-	}
-	return false
+	return prpublish.CheckRemoteMerged(ctx, repo.cmd(), remoteName, target, sha)
 }
 
 // SanitizePRText strips internal tool prefixes, task markers, and assistant lines.
-func SanitizePRText(text string) string {
-	if strings.TrimSpace(text) == "" {
-		return ""
-	}
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
-	kept := make([]string, 0, len(lines))
-	for _, line := range lines {
-		if prNoiseLineRe.MatchString(line) {
-			continue
-		}
-		clean := prVRNInlineRe.ReplaceAllString(prVRNPrefixRe.ReplaceAllString(prLeadingCTXRe.ReplaceAllString(line, ""), ""), "")
-		for strings.Contains(clean, "  ") {
-			clean = strings.ReplaceAll(clean, "  ", " ")
-		}
-		kept = append(kept, strings.TrimRight(clean, " \t"))
-	}
-	return strings.TrimSpace(strings.Join(kept, "\n"))
-}
+func SanitizePRText(text string) string { return prpublish.SanitizePRText(text) }
 
-// ExtractJiraKey returns the first external Jira issue key (excluding VRN-* and CTX-*).
-func ExtractJiraKey(texts ...string) string {
-	for _, text := range texts {
-		for _, match := range prJiraKeyRe.FindAllStringSubmatch(text, -1) {
-			if len(match) >= 2 {
-				if key := strings.ToUpper(match[1]); !strings.HasPrefix(key, "VRN-") && !strings.HasPrefix(key, "CTX-") {
-					return key
-				}
-			}
-		}
-	}
-	return ""
-}
+// SanitizeBranchPRText strips internal tool markers while keeping branch PR prose clean.
+func SanitizeBranchPRText(text string) string { return prpublish.SanitizeBranchPRText(text) }
 
-// BuildPRPreviewData collects branch diff metadata and builds a clean PR title, description, and URL.
+// ExtractJiraKey extracts the first Jira-style issue key from texts.
+func ExtractJiraKey(texts ...string) string { return prpublish.ExtractJiraKey(texts...) }
+
+// BuildPRPreviewData builds clean PR preview data for source against target.
 func BuildPRPreviewData(ctx context.Context, repo Repository, remoteName, source, target string, checks []PRPreviewCheck) (PRPreviewData, error) {
-	remote, err := validateRemoteName(remoteName)
-	if err != nil {
-		return PRPreviewData{}, err
-	}
-	source, target = strings.TrimSpace(source), strings.TrimSpace(target)
-	if err := repo.validateLocalBranch(ctx, source); err != nil {
-		return PRPreviewData{}, err
-	}
-	if err := repo.validateLocalBranch(ctx, target); err != nil {
-		return PRPreviewData{}, err
-	}
-	headSHA, err := repo.Head(ctx, source)
-	if err != nil {
-		return PRPreviewData{}, err
-	}
-	targetRef, err := repo.resolvePRTargetRef(ctx, remote, target)
-	if err != nil {
-		return PRPreviewData{}, err
-	}
-	cfg, err := runtimeconfig.Load()
-	if err != nil {
-		return PRPreviewData{}, err
-	}
-	remoteInfo, _ := detectPRRemoteWithProfile(ctx, repo, remote, cfg.Integrations)
-	sourceRef := "refs/heads/" + source
-	var behind, ahead int
-	if out, err := repo.git(ctx, "rev-list", "--left-right", "--count", targetRef+"..."+sourceRef); err == nil {
-		if fields := strings.Fields(out); len(fields) == 2 {
-			behind, _ = strconv.Atoi(fields[0])
-			ahead, _ = strconv.Atoi(fields[1])
-		}
-	}
-	commits := repo.prPreviewCommits(ctx, targetRef, sourceRef)
-	files := repo.prPreviewFiles(ctx, targetRef, sourceRef)
-	diffStat, _ := repo.git(ctx, "diff", "--stat", targetRef+"..."+sourceRef, "--")
-	cleanChecks := make([]PRPreviewCheck, 0, len(checks))
-	for _, c := range checks {
-		if name := SanitizePRText(c.Name); name != "" {
-			cleanChecks = append(cleanChecks, PRPreviewCheck{Name: name, Passed: c.Passed})
-		}
-	}
-	title := buildCleanPRTitle(source, commits)
-	description := buildCleanPRDescription(commits, strings.TrimSpace(diffStat), files, cleanChecks)
-	return PRPreviewData{
-		Remote: remoteInfo, Source: source, Target: target, HeadSHA: headSHA,
-		Title: title, Description: description,
-		CreatePRURL: BuildCreatePRURL(remoteInfo, source, target, title, description),
-		Ahead:       ahead, Behind: behind, Commits: commits, Files: files,
-		DiffStat: strings.TrimSpace(diffStat), Checks: cleanChecks,
-	}, nil
+	return prpublish.BuildPRPreviewData(ctx, repo.cmd(), remoteName, source, target, checks)
 }
 
-func (r Repository) resolvePRTargetRef(ctx context.Context, remote, target string) (string, error) {
-	for _, ref := range []string{"refs/remotes/" + remote + "/" + target, "refs/heads/" + target} {
-		if _, err := r.git(ctx, "rev-parse", "--verify", ref+"^{commit}"); err == nil {
-			return ref, nil
-		}
-	}
-	return "", fmt.Errorf("target branch %q not found locally or on %s", target, remote)
+// BuildMultiTaskPRMetadata builds a clean title and description for a multi-task branch PR.
+func BuildMultiTaskPRMetadata(
+	source, target string,
+	tasks []PRPreviewTask,
+	commits []PRPreviewCommit,
+	checks []PRPreviewCheck,
+) (title, description string) {
+	return prpublish.BuildMultiTaskPRMetadata(source, target, tasks, commits, checks)
 }
 
-func (r Repository) prPreviewCommits(ctx context.Context, targetRef, sourceRef string) []PRPreviewCommit {
-	out, err := r.git(ctx, "log", fmt.Sprintf("--max-count=%d", prMaxPreviewCommits), "--format=%H%x1f%s", targetRef+".."+sourceRef, "--")
-	if err != nil || out == "" {
-		return []PRPreviewCommit{}
-	}
-	commits := make([]PRPreviewCommit, 0)
-	for line := range strings.SplitSeq(out, "\n") {
-		if sha, subj, ok := strings.Cut(line, "\x1f"); ok {
-			cleanSubj := SanitizePRText(subj)
-			if cleanSubj == "" {
-				cleanSubj = "Update changes"
-			}
-			commits = append(commits, PRPreviewCommit{SHA: strings.TrimSpace(sha), Subject: cleanSubj})
-		}
-	}
-	return commits
+// RemoteURL returns the configured Git remote URL for name.
+func (r Repository) RemoteURL(ctx context.Context, name string) (string, error) {
+	return prpublish.RemoteURL(ctx, r.cmd(), name)
 }
 
-func (r Repository) prPreviewFiles(ctx context.Context, targetRef, sourceRef string) []string {
-	out, err := r.git(ctx, "diff", "--name-only", targetRef+"..."+sourceRef, "--")
-	if err != nil || out == "" {
-		return []string{}
-	}
-	files := make([]string, 0)
-	for line := range strings.SplitSeq(out, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			files = append(files, line)
-		}
-	}
-	slices.Sort(files)
-	return slices.Compact(files)
+// ParsePRRemote parses remoteURL into normalized PR API coordinates.
+func ParsePRRemote(remoteURL string) (PRAPIRemoteInfo, error) {
+	return prpublish.ParsePRRemote(remoteURL)
 }
 
-func buildCleanPRTitle(source string, commits []PRPreviewCommit) string {
-	sources := make([]string, 0, 1+len(commits))
-	sources = append(sources, source)
-	for _, c := range commits {
-		sources = append(sources, c.Subject)
-	}
-	jiraKey := ExtractJiraKey(sources...)
-	subject := ""
-	if len(commits) == 1 {
-		subject = SanitizePRText(commits[0].Subject)
-	}
-	if subject == "" {
-		slug := prBranchVRNSlugRe.ReplaceAllString(prBranchLeadRe.ReplaceAllString(strings.TrimSpace(source), ""), "")
-		if jiraKey != "" {
-			slug = regexp.MustCompile(`(?i)^`+regexp.QuoteMeta(jiraKey)+`[-_\s:]*`).ReplaceAllString(slug, "")
-		}
-		subject = SanitizePRText(strings.NewReplacer("-", " ", "_", " ", "/", " ").Replace(slug))
-	}
-	if subject == "" && len(commits) > 0 {
-		subject = SanitizePRText(commits[0].Subject)
-	}
-	if subject == "" {
-		subject = "Update changes"
-	}
-	if jiraKey != "" && !strings.HasPrefix(strings.ToUpper(subject), jiraKey) {
-		return jiraKey + ": " + subject
-	}
-	return subject
+// ParsePRRemoteWithProvider parses remoteURL using an optional explicit provider override.
+func ParsePRRemoteWithProvider(remoteURL, providerOverride string) (PRAPIRemoteInfo, error) {
+	return prpublish.ParsePRRemoteWithProvider(remoteURL, providerOverride)
 }
 
-func buildCleanPRDescription(commits []PRPreviewCommit, diffStat string, files []string, checks []PRPreviewCheck) string {
-	var b bytes.Buffer
-	b.WriteString("## Summary\n")
-	if len(commits) == 0 {
-		b.WriteString("- No commits ahead of target branch.\n")
-	}
-	for _, c := range commits {
-		fmt.Fprintf(&b, "- `%s` %s\n", c.SHA[:min(len(c.SHA), 7)], c.Subject)
-	}
-	if diffStat != "" || len(files) > 0 {
-		b.WriteString("\n## Changes\n")
-		if diffStat != "" {
-			fmt.Fprintf(&b, "```text\n%s\n```\n", diffStat)
-		}
-		if len(files) > 0 {
-			b.WriteString("\nChanged files:\n")
-			limit := min(len(files), 30)
-			for _, f := range files[:limit] {
-				fmt.Fprintf(&b, "- `%s`\n", f)
-			}
-			if len(files) > limit {
-				fmt.Fprintf(&b, "- ... and %d more files\n", len(files)-limit)
-			}
-		}
-	}
-	if len(checks) > 0 {
-		b.WriteString("\n## Verification\n")
-		for _, chk := range checks {
-			mark := " "
-			if chk.Passed {
-				mark = "x"
-			}
-			fmt.Fprintf(&b, "- [%s] %s\n", mark, chk.Name)
-		}
-	}
-	return SanitizePRText(b.String())
+// ParsePRRemoteWithProfile parses remoteURL using configured host overrides.
+func ParsePRRemoteWithProfile(remoteURL, providerOverride string, cfg runtimeconfig.Integrations) (PRAPIRemoteInfo, error) {
+	return prpublish.ParsePRRemoteWithProfile(remoteURL, providerOverride, cfg)
 }
+
+// NewPRProviderClient constructs a PR provider HTTP client for remote.
+func NewPRProviderClient(remote PRAPIRemoteInfo, token string, cfg PRProviderClientConfig) (*PRProviderClient, error) {
+	return prpublish.NewPRProviderClient(remote, token, cfg)
+}
+
+// LoadOperatorPRToken loads the operator PR token configured for host.
+func LoadOperatorPRToken(host string) (string, error) { return prpublish.LoadOperatorPRToken(host) }
+
+// LoadOperatorPRTokenForRemote loads the operator PR token for host and origin.
+func LoadOperatorPRTokenForRemote(host, origin string) (string, error) {
+	return prpublish.LoadOperatorPRTokenForRemote(host, origin)
+}
+
+// HasOperatorPRToken reports whether an operator PR token is available for host.
+func HasOperatorPRToken(host string) bool { return prpublish.HasOperatorPRToken(host) }

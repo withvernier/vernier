@@ -1,4 +1,4 @@
-package gitcheck
+package prpublish
 
 import (
 	"bytes"
@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 // PRPreviewTask describes one Vernier task included in a branch-level PR.
@@ -170,57 +171,57 @@ func pluralizePRCount(n int, singular, plural string) string {
 	return fmt.Sprintf("%d %s", n, plural)
 }
 
-func (r Repository) resolveRemoteTargetSHA(ctx context.Context, remote, rawTarget string) (string, error) {
+func resolveRemoteTargetSHA(r gitcmd.Repo, ctx context.Context, remote, rawTarget string) (string, error) {
 	target := strings.TrimSpace(rawTarget)
 	target = strings.TrimPrefix(target, "refs/remotes/"+remote+"/")
 	target = strings.TrimPrefix(target, "refs/heads/")
-	if err := r.validateLocalBranch(ctx, target); err != nil {
+	if err := r.ValidateLocalBranch(ctx, target); err != nil {
 		return "", err
 	}
 	candidates := []string{"refs/remotes/" + remote + "/" + target}
 	if stripped, ok := strings.CutPrefix(target, remote+"/"); ok && stripped != "" {
-		if r.validateLocalBranch(ctx, stripped) == nil {
+		if r.ValidateLocalBranch(ctx, stripped) == nil {
 			candidates = append(candidates, "refs/remotes/"+remote+"/"+stripped)
 		}
 	}
 	var lastErr error
 	for _, ref := range candidates {
-		sha, err := r.git(ctx, "rev-parse", "--verify", ref+"^{commit}")
-		if err == nil && shaPattern.MatchString(sha) {
+		sha, err := r.Run(ctx, "rev-parse", "--verify", ref+"^{commit}")
+		if err == nil && gitcmd.SHAPattern.MatchString(sha) {
 			return sha, nil
 		}
 		lastErr = err
 	}
-	return "", gitOperationError{"remote target branch ref not found", lastErr}
+	return "", gitcmd.OpError{Operation: "remote target branch ref not found", Cause: lastErr}
 }
 
-func (r Repository) checkBranchSquashMerged(ctx context.Context, sourceSHA, remoteTargetSHA string) bool {
-	base, err := r.mergeBase(ctx, remoteTargetSHA, sourceSHA)
+func checkBranchSquashMerged(r gitcmd.Repo, ctx context.Context, sourceSHA, remoteTargetSHA string) bool {
+	base, err := r.MergeBase(ctx, remoteTargetSHA, sourceSHA)
 	if err != nil || base == "" || base == sourceSHA {
 		return false
 	}
-	baseTree, baseErr := r.git(ctx, "rev-parse", "--verify", base+"^{tree}")
-	srcTree, srcErr := r.git(ctx, "rev-parse", "--verify", sourceSHA+"^{tree}")
-	dstTree, dstErr := r.git(ctx, "rev-parse", "--verify", remoteTargetSHA+"^{tree}")
+	baseTree, baseErr := r.Run(ctx, "rev-parse", "--verify", base+"^{tree}")
+	srcTree, srcErr := r.Run(ctx, "rev-parse", "--verify", sourceSHA+"^{tree}")
+	dstTree, dstErr := r.Run(ctx, "rev-parse", "--verify", remoteTargetSHA+"^{tree}")
 	if baseErr == nil && srcErr == nil && dstErr == nil && srcTree != "" && srcTree != baseTree && srcTree == dstTree {
 		return true
 	}
 	patchIDCmd := []string{"patch-id", "--stable"}
-	squashOut, err := r.gitPipe(ctx, []string{"diff", "--binary", "--no-ext-diff", "--no-color", "--no-renames", base, sourceSHA, "--"}, patchIDCmd)
+	squashOut, err := r.Pipe(ctx, []string{"diff", "--binary", "--no-ext-diff", "--no-color", "--no-renames", base, sourceSHA, "--"}, patchIDCmd)
 	fields := strings.Fields(squashOut)
-	if err != nil || len(fields) == 0 || !shaPattern.MatchString(fields[0]) {
+	if err != nil || len(fields) == 0 || !gitcmd.SHAPattern.MatchString(fields[0]) {
 		return false
 	}
 	wantPatchID := fields[0]
 
-	if logOut, err := r.gitPipe(ctx, []string{"log", "-p", "--first-parent", "--binary", "--no-ext-diff", "--no-color", "--no-renames", "--max-count=100", base + ".." + remoteTargetSHA, "--"}, patchIDCmd); err == nil && logOut != "" {
+	if logOut, err := r.Pipe(ctx, []string{"log", "-p", "--first-parent", "--binary", "--no-ext-diff", "--no-color", "--no-renames", "--max-count=100", base + ".." + remoteTargetSHA, "--"}, patchIDCmd); err == nil && logOut != "" {
 		for line := range strings.SplitSeq(logOut, "\n") {
 			if parts := strings.Fields(line); len(parts) >= 2 && parts[0] == wantPatchID {
 				return true
 			}
 		}
 	}
-	if fullOut, err := r.gitPipe(ctx, []string{"diff", "--binary", "--no-ext-diff", "--no-color", "--no-renames", base, remoteTargetSHA, "--"}, patchIDCmd); err == nil {
+	if fullOut, err := r.Pipe(ctx, []string{"diff", "--binary", "--no-ext-diff", "--no-color", "--no-renames", base, remoteTargetSHA, "--"}, patchIDCmd); err == nil {
 		if parts := strings.Fields(fullOut); len(parts) > 0 && parts[0] == wantPatchID {
 			return true
 		}

@@ -1,4 +1,4 @@
-package gitcheck
+package merge
 
 import (
 	"context"
@@ -7,32 +7,33 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 // A synchronization commit can connect two exact heads without changing the reviewed tree.
-func (r Repository) sameReviewedTree(ctx context.Context, accepted, target, tip string) bool {
-	if !shaPattern.MatchString(accepted) || !shaPattern.MatchString(target) || !shaPattern.MatchString(tip) || accepted == target {
+func (r Engine) sameReviewedTree(ctx context.Context, accepted, target, tip string) bool {
+	if !gitcmd.SHAPattern.MatchString(accepted) || !gitcmd.SHAPattern.MatchString(target) || !gitcmd.SHAPattern.MatchString(tip) || accepted == target {
 		return false
 	}
-	parents, err := r.git(ctx, "rev-list", "--parents", "-1", tip, "--")
+	parents, err := r.Run(ctx, "rev-list", "--parents", "-1", tip, "--")
 	if err != nil || parents != tip+" "+accepted+" "+target {
 		return false
 	}
-	tree, err := r.git(ctx, "rev-parse", "--verify", accepted+"^{tree}")
-	if err != nil || !shaPattern.MatchString(tree) {
+	tree, err := r.Run(ctx, "rev-parse", "--verify", accepted+"^{tree}")
+	if err != nil || !gitcmd.SHAPattern.MatchString(tree) {
 		return false
 	}
-	actual, err := r.git(ctx, "rev-parse", "--verify", tip+"^{tree}")
+	actual, err := r.Run(ctx, "rev-parse", "--verify", tip+"^{tree}")
 	if err != nil || actual != tree {
 		return false
 	}
 	// A sync must not undo changes made only on the target branch.
-	base, err := r.git(ctx, "merge-base", "--all", accepted, target)
-	if err != nil || !shaPattern.MatchString(base) {
+	base, err := r.Run(ctx, "merge-base", "--all", accepted, target)
+	if err != nil || !gitcmd.SHAPattern.MatchString(base) {
 		return false
 	}
 	paths := func(head string) ([]string, error) {
-		data, err := r.gitCommand(ctx, "diff-tree", "--no-commit-id", "--no-renames", "--name-only", "--no-ext-diff", "--no-textconv", "-r", "-z", base, head, "--").Output()
+		data, err := r.Command(ctx, "diff-tree", "--no-commit-id", "--no-renames", "--name-only", "--no-ext-diff", "--no-textconv", "-r", "-z", base, head, "--").Output()
 		return strings.Split(strings.TrimSuffix(string(data), "\x00"), "\x00"), err
 	}
 	incoming, err := paths(accepted)
@@ -63,11 +64,11 @@ func (p Integration) sourceTip() string {
 }
 
 // CheckoutTarget permits a file update only in the registered root of this project.
-func (r Repository) CheckoutTarget(ctx context.Context) (bool, error) {
+func (r Engine) CheckoutTarget(ctx context.Context) (bool, error) {
 	if _, err := r.directTip(ctx, r.Branch); err != nil {
 		return false, err
 	}
-	listing, err := r.git(ctx, "worktree", "list", "--porcelain", "-z")
+	listing, err := r.Run(ctx, "worktree", "list", "--porcelain", "-z")
 	if err != nil || !strings.HasPrefix(listing, "worktree ") {
 		return false, errors.New("не удалось проверить рабочие деревья Git")
 	}
@@ -90,11 +91,11 @@ func (r Repository) CheckoutTarget(ctx context.Context) (bool, error) {
 	if !occupied {
 		return false, nil
 	}
-	ref, err := r.git(ctx, "symbolic-ref", "-q", "HEAD")
+	ref, err := r.Run(ctx, "symbolic-ref", "-q", "HEAD")
 	if err != nil || ref != "refs/heads/"+r.Branch {
 		return false, errors.New("целевая ветка изменилась")
 	}
-	dir, err := r.git(ctx, "rev-parse", "--absolute-git-dir")
+	dir, err := r.Run(ctx, "rev-parse", "--absolute-git-dir")
 	if err != nil || !filepath.IsAbs(dir) {
 		return false, errors.New("не удалось проверить каталог Git")
 	}
@@ -133,7 +134,7 @@ func formatDirtyCheckoutBlocked(paths []string, total int) string {
 	return fmt.Sprintf("в целевой ветке есть изменения файлов или индекса (%s). Сохраните их перед слиянием", list)
 }
 
-func (r Repository) updateCheckout(ctx context.Context, p Integration, newHead string) error {
+func (r Engine) updateCheckout(ctx context.Context, p Integration, newHead string) error {
 	if !r.Contains(ctx, p.TargetHead, newHead) {
 		return errors.New("целевая ветка изменилась")
 	}
@@ -141,7 +142,7 @@ func (r Repository) updateCheckout(ctx context.Context, p Integration, newHead s
 		return err
 	}
 	// Git protects untracked paths, including ignored files, and must never stash user changes.
-	cmd := r.gitCommand(ctx, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "--no-stat", newHead)
+	cmd := r.Command(ctx, "-c", "core.fsmonitor=false", "-c", "submodule.recurse=false", "merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", "--no-edit", "--no-stat", newHead)
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_ALLOW_PROTOCOL=")
 	if err := cmd.Run(); err != nil {
 		return errors.New("Git отклонил обновление рабочей копии. Проверьте незакоммиченные файлы и локальные хуки")
@@ -150,4 +151,9 @@ func (r Repository) updateCheckout(ctx context.Context, p Integration, newHead s
 		return errors.New("не удалось подтвердить вершину целевой ветки")
 	}
 	return nil
+}
+
+// SameReviewedTree checks whether tip has the exact same tree as accepted.
+func (r Engine) SameReviewedTree(ctx context.Context, accepted, target, tip string) bool {
+	return r.sameReviewedTree(ctx, accepted, target, tip)
 }

@@ -1,4 +1,4 @@
-package gitcheck
+package merge
 
 import (
 	"bytes"
@@ -11,11 +11,12 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 // Integrate rechecks both branch tips under the shared lock. Only an explicit
 // checkout plan may update files and the index in the project root.
-func (r Repository) Integrate(ctx context.Context, plan Integration) error {
+func (r Engine) Integrate(ctx context.Context, plan Integration) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := r.validateIntegrationPlan(plan); err != nil {
@@ -40,7 +41,7 @@ func (r Repository) Integrate(ctx context.Context, plan Integration) error {
 
 // MergeThreeWay performs a contactless 3-way merge of a reviewed diverged plan
 // under `<git-common-dir>/ctx-merge.lock`.
-func (r Repository) MergeThreeWay(ctx context.Context, plan Integration) error {
+func (r Engine) MergeThreeWay(ctx context.Context, plan Integration) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := r.validateIntegrationPlan(plan); err != nil {
@@ -63,7 +64,7 @@ func (r Repository) MergeThreeWay(ctx context.Context, plan Integration) error {
 	return r.applyThreeWayMerge(ctx, plan)
 }
 
-func (r Repository) validateIntegrationPlan(plan Integration) error {
+func (r Engine) validateIntegrationPlan(plan Integration) error {
 	if r.Key == "" || r.Key == "demo" || r.Path == "" || plan.Repo != r.Key || plan.Target != r.Branch || plan.Source == r.Branch {
 		return errors.New("проект или ветки не совпадают с письмом слияния")
 	}
@@ -73,22 +74,22 @@ func (r Repository) validateIntegrationPlan(plan Integration) error {
 	return nil
 }
 
-func (r Repository) verifyLockedPlan(ctx context.Context, plan Integration) error {
+func (r Engine) verifyLockedPlan(ctx context.Context, plan Integration) error {
 	if err := r.checkTips(ctx, plan); err != nil {
 		return err
 	}
-	if shallow, err := r.git(ctx, "rev-parse", "--is-shallow-repository"); err != nil || shallow != "false" {
+	if shallow, err := r.Run(ctx, "rev-parse", "--is-shallow-repository"); err != nil || shallow != "false" {
 		return errors.New("не удалось проверить полную историю локальной ветки")
 	}
-	incoming, err := r.git(ctx, "rev-list", "--topo-order", "--max-count=4097", plan.SHA, "^"+plan.TargetHead, "--")
+	incoming, err := r.Run(ctx, "rev-list", "--topo-order", "--max-count=4097", plan.SHA, "^"+plan.TargetHead, "--")
 	if err != nil || len(plan.Commits) > 4096 || !slices.Equal(strings.Fields(incoming), plan.Commits) {
 		return errors.New("список входящих коммитов не совпадает с письмом")
 	}
 	return nil
 }
 
-func (r Repository) applyThreeWayMerge(ctx context.Context, plan Integration) error {
-	if _, err := r.mergeBase(ctx, plan.TargetHead, plan.SHA); err != nil {
+func (r Engine) applyThreeWayMerge(ctx context.Context, plan Integration) error {
+	if _, err := r.MergeBase(ctx, plan.TargetHead, plan.SHA); err != nil {
 		return errors.New("у целевой и исходной веток нет общего предка для 3-way слияния")
 	}
 	treeOID, err := r.writeMergeTree(ctx, plan.TargetHead, plan.SHA)
@@ -102,13 +103,13 @@ func (r Repository) applyThreeWayMerge(ctx context.Context, plan Integration) er
 	return r.updateTargetTo(ctx, plan, mergeSHA, "CTX: 3-way merge "+plan.Source)
 }
 
-func (r Repository) writeMergeTree(ctx context.Context, targetSHA, sourceSHA string) (string, error) {
+func (r Engine) writeMergeTree(ctx context.Context, targetSHA, sourceSHA string) (string, error) {
 	args := []string{
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "core.fsmonitor=false",
 	}
 	// Disable any local executable merge drivers or content filters.
-	if keys, err := r.git(ctx, "config", "--name-only", "--null", "--list"); err == nil {
+	if keys, err := r.Run(ctx, "config", "--name-only", "--null", "--list"); err == nil {
 		for key := range strings.SplitSeq(keys, "\x00") {
 			if isExecutableGitConfig(key) {
 				args = append(args, "-c", key+"=")
@@ -117,7 +118,7 @@ func (r Repository) writeMergeTree(ctx context.Context, targetSHA, sourceSHA str
 	}
 	args = append(args, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", targetSHA, sourceSHA)
 
-	cmd := r.gitCommand(ctx, args...)
+	cmd := r.Command(ctx, args...)
 	cmd.Env = append(cmd.Env,
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
@@ -132,13 +133,13 @@ func (r Repository) writeMergeTree(ctx context.Context, targetSHA, sourceSHA str
 		return "", errors.New("не удалось вычислить дерево 3-way слияния")
 	}
 	treeOID, _, ok := bytes.Cut(out, []byte{0})
-	if !ok || !shaPattern.MatchString(string(treeOID)) {
+	if !ok || !gitcmd.SHAPattern.MatchString(string(treeOID)) {
 		return "", errors.New("Git вернул некорректный идентификатор дерева слияния")
 	}
 	return string(treeOID), nil
 }
 
-func (r Repository) createMergeCommit(ctx context.Context, treeOID string, plan Integration) (string, error) {
+func (r Engine) createMergeCommit(ctx context.Context, treeOID string, plan Integration) (string, error) {
 	authorName := strings.TrimSpace(os.Getenv("GIT_AUTHOR_NAME"))
 	if authorName == "" {
 		authorName = "Vernier Desk"
@@ -148,7 +149,7 @@ func (r Repository) createMergeCommit(ctx context.Context, treeOID string, plan 
 		authorEmail = "vrn-desk@local"
 	}
 	message := fmt.Sprintf("merge %s into %s", plan.Source, plan.Target)
-	cmd := r.gitCommand(ctx,
+	cmd := r.Command(ctx,
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "commit.gpgSign=false",
 		"-c", "core.fsmonitor=false",
@@ -169,7 +170,7 @@ func (r Repository) createMergeCommit(ctx context.Context, treeOID string, plan 
 		return "", errors.New("не удалось создать merge-коммит")
 	}
 	mergeSHA := strings.TrimSpace(string(out))
-	if !shaPattern.MatchString(mergeSHA) {
+	if !gitcmd.SHAPattern.MatchString(mergeSHA) {
 		return "", errors.New("Git вернул некорректный SHA merge-коммита")
 	}
 	return mergeSHA, nil
@@ -183,7 +184,7 @@ type TreeTransform func(ctx context.Context, targetHead, sourceSHA, mergeTreeOID
 // CheckIntegrationWithTransform computes a contactless 3-way merge tree, optionally
 // transforms it via transform, builds a two-parent merge commit over the resulting
 // treeOID, and evaluates run on that exact commit before issuing VerifiedIntegration.
-func (r Repository) CheckIntegrationWithTransform(
+func (r Engine) CheckIntegrationWithTransform(
 	ctx context.Context,
 	p Integration,
 	checks string,
@@ -200,7 +201,7 @@ func (r Repository) CheckIntegrationWithTransform(
 	if err := r.verifyLockedPlan(ctx, p); err != nil {
 		return zero, err
 	}
-	base, err := r.mergeBase(ctx, p.TargetHead, p.SHA)
+	base, err := r.MergeBase(ctx, p.TargetHead, p.SHA)
 	if err != nil || base == p.TargetHead || base == p.SHA {
 		return zero, errors.New("ожидались две разошедшиеся ветки")
 	}
@@ -248,36 +249,24 @@ func (r Repository) CheckIntegrationWithTransform(
 }
 
 // VerifyTreeOID confirms that treeOID is a valid full Git tree object in this repository.
-func (r Repository) VerifyTreeOID(ctx context.Context, treeOID string) error {
-	if !shaPattern.MatchString(treeOID) {
+func (r Engine) VerifyTreeOID(ctx context.Context, treeOID string) error {
+	if !gitcmd.SHAPattern.MatchString(treeOID) {
 		return errors.New("некорректный идентификатор дерева Git")
 	}
-	got, err := r.git(ctx, "rev-parse", "--verify", treeOID+"^{tree}")
+	got, err := r.Run(ctx, "rev-parse", "--verify", treeOID+"^{tree}")
 	if err != nil || got != treeOID {
 		return errors.New("итоговое дерево Git недоступно в репозитории")
 	}
 	return nil
 }
 
-// CommonDir resolves the absolute Git common directory for this repository.
-func (r Repository) CommonDir(ctx context.Context) (string, error) {
-	common, err := r.git(ctx, "rev-parse", "--git-common-dir")
-	if err != nil || common == "" {
-		return "", errors.New("не удалось определить общий каталог Git")
-	}
-	if !filepath.IsAbs(common) {
-		common = filepath.Join(r.Path, common)
-	}
-	return filepath.Clean(common), nil
-}
-
 // TreeDiffPaths returns sorted repository-relative paths changed between two tree-ishes
 // (such as a commit SHA and a contactless merge tree OID).
-func (r Repository) TreeDiffPaths(ctx context.Context, fromTreeish, toTreeish string) ([]string, error) {
-	if !shaPattern.MatchString(fromTreeish) || !shaPattern.MatchString(toTreeish) {
+func (r Engine) TreeDiffPaths(ctx context.Context, fromTreeish, toTreeish string) ([]string, error) {
+	if !gitcmd.SHAPattern.MatchString(fromTreeish) || !gitcmd.SHAPattern.MatchString(toTreeish) {
 		return nil, errors.New("некорректные идентификаторы деревьев для сравнения")
 	}
-	cmd := r.gitCommand(ctx,
+	cmd := r.Command(ctx,
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "core.fsmonitor=false",
 		"diff-tree", "-r", "--no-renames", "--name-only", "-z",
@@ -289,7 +278,7 @@ func (r Repository) TreeDiffPaths(ctx context.Context, fromTreeish, toTreeish st
 		"GIT_CONFIG_NOSYSTEM=1",
 		"GIT_ALLOW_PROTOCOL=",
 	)
-	out, err := gitCommandOutput(ctx, cmd)
+	out, err := gitcmd.CommandOutput(ctx, cmd)
 	if err != nil {
 		return nil, errors.New("не удалось получить список изменённых файлов между деревьями")
 	}
@@ -307,8 +296,8 @@ func (r Repository) TreeDiffPaths(ctx context.Context, fromTreeish, toTreeish st
 // PublishVerifiedTree writes only the verified changedPaths from workDir onto baseTreeOID
 // using an isolated temporary index file, and verifies the resulting treeOID matches expectedTreeOID.
 // Neither the target working tree, real index, nor HEAD is touched.
-func (r Repository) PublishVerifiedTree(ctx context.Context, baseTreeOID, expectedTreeOID, workDir string, changedPaths []string) error {
-	if !shaPattern.MatchString(baseTreeOID) || !shaPattern.MatchString(expectedTreeOID) {
+func (r Engine) PublishVerifiedTree(ctx context.Context, baseTreeOID, expectedTreeOID, workDir string, changedPaths []string) error {
+	if !gitcmd.SHAPattern.MatchString(baseTreeOID) || !gitcmd.SHAPattern.MatchString(expectedTreeOID) {
 		return errors.New("некорректный идентификатор дерева для публикации")
 	}
 	if !filepath.IsAbs(workDir) {
@@ -335,7 +324,7 @@ func (r Repository) PublishVerifiedTree(ctx context.Context, baseTreeOID, expect
 	indexFile := filepath.Join(idxDir, "index")
 
 	baseArgs := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}
-	if keys, cfgErr := r.git(ctx, "config", "--name-only", "--null", "--list"); cfgErr == nil {
+	if keys, cfgErr := r.Run(ctx, "config", "--name-only", "--null", "--list"); cfgErr == nil {
 		for key := range strings.SplitSeq(keys, "\x00") {
 			if isExecutableGitConfig(key) {
 				baseArgs = append(baseArgs, "-c", key+"=")
@@ -364,7 +353,7 @@ func (r Repository) PublishVerifiedTree(ctx context.Context, baseTreeOID, expect
 		if stdin != nil {
 			cmd.Stdin = bytes.NewReader(stdin)
 		}
-		out, err := gitCommandOutput(ctx, cmd)
+		out, err := gitcmd.CommandOutput(ctx, cmd)
 		return strings.TrimSpace(string(out)), err
 	}
 

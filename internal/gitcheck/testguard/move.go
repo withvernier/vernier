@@ -1,4 +1,4 @@
-package gitcheck
+package testguard
 
 import (
 	"go/ast"

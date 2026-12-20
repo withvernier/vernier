@@ -435,10 +435,10 @@ func TestPRRuntimeProfileAlignsPublishAndReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client.httpClient.Timeout != 7*time.Second {
-		t.Fatalf("unexpected configured PR timeout: %s", client.httpClient.Timeout)
+	if client.HTTPClient().Timeout != 7*time.Second {
+		t.Fatalf("unexpected configured PR timeout: %s", client.HTTPClient().Timeout)
 	}
-	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	client.HTTPClient().Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		const want = "https://code.example.invalid:8443/enterprise/api/v3/repos/team/repo/pulls"
 		if r.Method != http.MethodPost || r.URL.String() != want || r.Header.Get("Authorization") != "Bearer test-pat" {
 			t.Fatalf("unexpected API destination or authorization (method %s, path %s)", r.Method, r.URL)

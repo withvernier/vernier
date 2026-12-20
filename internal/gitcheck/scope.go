@@ -4,14 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"syscall"
 	"time"
-	"unicode"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
@@ -40,23 +38,6 @@ func exactScope(paths []string) (pathSet, error) {
 		set[name] = true
 	}
 	return set, nil
-}
-
-func validPath(name string) bool {
-	if !fs.ValidPath(name) || name == "." || strings.ContainsAny(name, "\\:*?[]{}") {
-		return false
-	}
-	for part := range strings.SplitSeq(name, "/") {
-		if strings.TrimSpace(part) == "" || strings.EqualFold(strings.TrimRight(part, " ."), ".git") {
-			return false
-		}
-		for _, r := range part {
-			if unicode.IsControl(r) || unicode.Is(unicode.Cf, r) {
-				return false
-			}
-		}
-	}
-	return true
 }
 
 // OverlapDetail describes one concrete overlapping entry between two scopes.

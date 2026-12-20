@@ -1,4 +1,4 @@
-package gitcheck
+package merge
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 const (
@@ -15,7 +16,9 @@ const (
 	MergeModeFastForward = "fast_forward"
 	// MergeModeThreeWay indicates target diverged cleanly and can be merged via merge-tree + 2-parent commit-tree.
 	MergeModeThreeWay = "three_way"
-	maxDirtyPaths     = 12
+	// MaxDirtyPaths caps dirty path entries reported in merge-blocked diagnostics.
+	MaxDirtyPaths = 12
+	maxDirtyPaths = MaxDirtyPaths
 )
 
 // Candidate is one accepted SHA awaiting inclusion in the local target.
@@ -49,18 +52,18 @@ type Integration struct {
 	BatchSize       int        `json:"batchSize,omitempty"`
 }
 
-func (r Repository) Integrations(ctx context.Context, pending map[string]*Candidate, blocked map[string]string) []Integration {
+func (r Engine) Integrations(ctx context.Context, pending map[string]*Candidate, blocked map[string]string) []Integration {
 	out := []Integration{}
 	if len(pending) == 0 {
 		return out
 	}
 	head, err := r.Head(ctx, r.Branch)
-	shallow, _ := r.git(ctx, "rev-parse", "--is-shallow-repository")
+	shallow, _ := r.Run(ctx, "rev-parse", "--is-shallow-repository")
 	changes, dirtyErr := r.gitStatusPorcelain(ctx, "normal")
 	dirtyPaths, _ := parseDirtyPaths(changes, maxDirtyPaths)
 	dirtyBranch := ""
 	if changes != "" {
-		dirtyBranch, _ = r.git(ctx, "branch", "--show-current")
+		dirtyBranch, _ = r.Run(ctx, "branch", "--show-current")
 	}
 	tips := map[string]string{}
 	for _, p := range pending {
@@ -109,7 +112,7 @@ func (r Repository) Integrations(ctx context.Context, pending map[string]*Candid
 			}
 			warn := func(msg string) { entry.Warnings = append(entry.Warnings, msg) }
 			switch {
-			case err != nil || !shaPattern.MatchString(sha) || shallow != "false":
+			case err != nil || !gitcmd.SHAPattern.MatchString(sha) || shallow != "false":
 				warn("Не удалось проверить полную историю локальной ветки.")
 			case dirtyErr != nil:
 				warn("Не удалось проверить рабочую копию.")
@@ -151,7 +154,7 @@ func (r Repository) Integrations(ctx context.Context, pending map[string]*Candid
 		}
 		slices.Sort(entry.Tasks)
 		needsPatchHint := len(entry.Warnings) > 0 || len(entry.Conflicts) > 0 || entry.MergeMode == ""
-		if needsPatchHint && err == nil && shallow == "false" && head != "" && shaPattern.MatchString(entry.SHA) {
+		if needsPatchHint && err == nil && shallow == "false" && head != "" && gitcmd.SHAPattern.MatchString(entry.SHA) {
 			patchCtx, patchCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
 			entry.PatchMatch = r.FindPatchMatch(patchCtx, entry.SHA, head, defaultPatchMatchScan)
 			patchCancel()
@@ -161,7 +164,7 @@ func (r Repository) Integrations(ctx context.Context, pending map[string]*Candid
 	return plans
 }
 
-func (r Repository) evaluateIntegrationCandidate(
+func (r Engine) evaluateIntegrationCandidate(
 	ctx context.Context,
 	head, sha string,
 	pending map[string]*Candidate,
@@ -170,7 +173,7 @@ func (r Repository) evaluateIntegrationCandidate(
 ) {
 	warn := func(msg string) { entry.Warnings = append(entry.Warnings, msg) }
 	// Bound the history scan even if a branch has no common base with the target.
-	list, e := r.git(ctx, "rev-list", "--topo-order", "--max-count=4097", sha, "^"+head, "--")
+	list, e := r.Run(ctx, "rev-list", "--topo-order", "--max-count=4097", sha, "^"+head, "--")
 	commits := strings.Fields(list)
 	switch {
 	case e != nil || len(commits) > 4096:
@@ -197,7 +200,7 @@ func (r Repository) evaluateIntegrationCandidate(
 		entry.MergeMode = MergeModeFastForward
 		return
 	}
-	if _, err := r.mergeBase(ctx, head, sha); err != nil {
+	if _, err := r.MergeBase(ctx, head, sha); err != nil {
 		warn("История целевой ветки разошлась с принятой версией. Требуется сверка.")
 		return
 	}
@@ -227,17 +230,17 @@ func formatConflictWarning(conflicts []string) string {
 	)
 }
 
-func (r Repository) gitStatusPorcelain(ctx context.Context, untrackedMode string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, gitCommandTimeout)
+func (r Engine) gitStatusPorcelain(ctx context.Context, untrackedMode string) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, r.EffectiveTimeout())
 	defer cancel()
-	cmd := r.gitCommand(ctx,
+	cmd := r.Command(ctx,
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "core.fsmonitor=false",
 		"-c", "core.quotePath=false",
 		"status", "--porcelain=v1", "--untracked-files="+untrackedMode, "--ignore-submodules=none",
 	)
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	out, err := gitCommandOutput(ctx, cmd)
+	out, err := gitcmd.CommandOutput(ctx, cmd)
 	return strings.TrimRight(string(out), "\r\n"), err
 }
 
@@ -278,4 +281,9 @@ func parseDirtyPaths(porcelain string, limit int) ([]string, int) {
 		}
 	}
 	return paths, total
+}
+
+// ParseDirtyPaths extracts repository-relative dirty paths from git status --porcelain output.
+func ParseDirtyPaths(porcelain string, limit int) ([]string, int) {
+	return parseDirtyPaths(porcelain, limit)
 }
