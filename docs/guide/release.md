@@ -14,8 +14,8 @@
 Локальная сборка кандидата из корня репозитория обновляет выбранную версию в каталоге `dist/`:
 
 ```sh
-make release VERSION=v0.5.0
-cd dist/v0.5.0
+make release VERSION=v0.5.1
+cd dist/v0.5.1
 shasum -a 256 -c checksums.txt
 ```
 
@@ -31,10 +31,10 @@ shasum -a 256 -c checksums.txt
 
 ```sh
 # 1. Полный автономный образ со встроенным PostgreSQL 17 (по умолчанию)
-make macos-dmg VERSION=v0.5.0
+make macos-dmg VERSION=v0.5.1
 
 # 2. Проверка SHA-256 контрольной суммы образа
-(cd dist && shasum -a 256 -c Vernier-v0.5.0-*.dmg.sha256)
+(cd dist && shasum -a 256 -c Vernier-v0.5.1-*.dmg.sha256)
 
 # 3. Облегчённая сборка приложения без встроенного PG17 (для системного PG17)
 BUNDLE_POSTGRES=0 make macos-app

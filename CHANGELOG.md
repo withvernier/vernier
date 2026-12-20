@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.5.1]
+
+Vernier v0.5.1 removes manual confirmation friction on `A1-A4`, accelerates `A2` approvals and `A4` merges, aligns the C4 architecture graph (`24/24`) and OpenSpec catalog with `ADR-0031`, synchronizes all user, localized (`i18n`), and engineering documentation, and prunes dead Go, Web UI, and macOS code.
+
+### Added
+
+- **Trusted `A1` Proposal Auto-Accept & `eval-*` `A0` Gate Proof:** Allowed the server autonomy gate to auto-accept trusted local `A1` proposals (and chain `A2+` draft plan approvals when Chief Coordinator is disabled) while keeping `ask` questions fail-closed to Coordinator/Operator. Added standalone proposal support in `core/revision/locks.go` and honored verified immutable `eval-*` `run_check_outcome` records matching exact `code_sha` and `tree_sha` in `checkSubmitEvaluatorGate` when `RequiredChecks` is empty.
+- **ADR-0031 Layered C4 Architecture & Full Web Coverage:** Exposed `desk-orchestration` and `desk-transaction` as dedicated C4 components (`24/24` mediated, `70/70` pairs, `85` verified Reflexion edges, `0/0` drift), added `internal/desk/pgops` to `desk-shared`, mapped all `799/799` production `web/src/` files, updated `usage_specs`, and archived the 4 remaining completed OpenSpec changes (`0` active).
+
+### Changed
+
+- **Faster `A2` Approvals & `A4` Merges:** Enabled fast-forward prewarming in `MergePrewarmer`, keyed `integrationProofCache` by `.vernier/policy.yaml` blob SHA, switched `CurrentPlanMergeWarnings`/`ApprovedPlanMergeWarnings` to targeted `MailGetTaskDetailJSON`, avoided redundant `StateQuery`/`Integrations` reads in `MergeReviewed` on unchanged `rev`, cached `LoadActivePolicy` by `headSHA`, and enabled `GOFLAGS=-trimpath` in isolated `eval`.
+- **Web UI Control-Level Clarity & SSE Efficiency:** Separated machine/coordinator vs operator responsibilities in the `Control Level` (`A0-A4`) menu across all 9 locales, added `minRev` deduplication to `createStateRefresh` (`sse.ts`) and targeted post-approve invalidation, and removed 161 unused i18n keys and 2 dead CSS tokens.
+- **Complete Documentation & Diagram Synchronization:** Updated `README.md`, `README.ru.md`, `docs/README.md` (adding 10 previously unindexed docs), RU/EN guides and concepts, all 21 `docs/i18n/*/guide/` files, engineering docs (`docs/dev/*`, `docs/specs/*`, `docs/architecture/c4.md`, `docs/data-model.md`, `docs/agent.md`, `docs/go.md`, `docs/libraries.md`, `docs/c4.md`, `docs/macos-extensions.md`), and rebuilt `docs/diagrams/atlas.html`.
+- **Go & macOS Codebase Hygiene:** Removed 59 unused Go symbols and dead aliases across 21 files, pruned unused macOS helper methods, renamed `status.action.openHQ` to `status.action.openCoordinator` across all 9 locales, and added a fail-fast bash guard in `macos/scripts/run-tests.sh`.
+
 ## [v0.5.0]
 
 Vernier v0.5.0 delivers a redesigned Sliding Desk interface, operator-selectable cumulative `A3` delegation, fast cached `Cmd+K` search, summary-mode state loading, expanded native macOS extensions, and a full package architecture decomposition (`ADR-0031`).
