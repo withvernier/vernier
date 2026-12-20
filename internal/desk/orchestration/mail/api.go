@@ -14,15 +14,20 @@ import (
 	"vernier/internal/openspec"
 )
 
+// CommandExecutor delegates revision reads, idempotent action execution and plan warning lookup to the host layer.
+type CommandExecutor[Record any] interface {
+	Revision(ctx context.Context) (int64, error)
+	Execute(ctx context.Context, actor, commandID string, payload, body action.Command) (transaction.Result, error)
+	Lookup(ctx context.Context, id string) (Record, string, error)
+	PlanWarnings() PlanWarnings
+	HasRequiredChecks(action.Criteria) bool
+}
+
 // API leaves command execution and idempotency in the host transaction layer.
 type API[Record any] struct {
-	State             State
-	Revision          func(context.Context) (int64, error)
-	AgentActions      map[string]bool
-	Execute           func(context.Context, string, string, action.Command, action.Command) (transaction.Result, error)
-	Warnings          func() PlanWarnings
-	HasRequiredChecks func(action.Criteria) bool
-	Lookup            func(context.Context, string) (Record, string, error)
+	State        State
+	AgentActions map[string]bool
+	Commands     CommandExecutor[Record]
 }
 
 type revisionOutput struct {
@@ -58,7 +63,7 @@ func (a API[Record]) Register(api huma.API) {
 		Summary:     "Read current desk revision",
 		Errors:      []int{http.StatusForbidden, http.StatusInternalServerError},
 	}, func(ctx context.Context, _ *struct{}) (*revisionOutput, error) {
-		rev, err := a.Revision(ctx)
+		rev, err := a.Commands.Revision(ctx)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
 		}
@@ -118,7 +123,7 @@ func (a API[Record]) Register(api huma.API) {
 		},
 	}, func(ctx context.Context, in *commandStatusInput) (*commandStatusOutput[Record], error) {
 		p := deskkit.PrincipalFromContext(ctx)
-		rec, actor, err := a.Lookup(ctx, in.ID)
+		rec, actor, err := a.Commands.Lookup(ctx, in.ID)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
 		}
@@ -139,19 +144,19 @@ func (a API[Record]) apply(ctx context.Context, p deskkit.Principal, body action
 	op := strings.TrimSpace(body.Action)
 	payload := body
 	payload.CommandID = ""
-	result, err := a.Execute(ctx, p.CommandActor(), body.CommandID, payload, body)
+	result, err := a.Commands.Execute(ctx, p.CommandActor(), body.CommandID, payload, body)
 	if err != nil {
 		return transaction.Result{}, err
 	}
 	switch {
-	case p.IsAgent() && op == "plan" && slices.ContainsFunc(body.Rows, a.HasRequiredChecks):
-		result.Warnings = append(result.Warnings, a.Warnings().CurrentPlanMergeWarnings(ctx, result.Task, result.Request)...)
+	case p.IsAgent() && op == "plan" && slices.ContainsFunc(body.Rows, a.Commands.HasRequiredChecks):
+		result.Warnings = append(result.Warnings, a.Commands.PlanWarnings().CurrentPlanMergeWarnings(ctx, result.Task, result.Request)...)
 	case op == "receive":
-		result.Warnings = append(result.Warnings, a.Warnings().ProposalPlanMergeWarnings(body)...)
+		result.Warnings = append(result.Warnings, a.Commands.PlanWarnings().ProposalPlanMergeWarnings(body)...)
 	case p.IsOperator() && op == "approve":
-		result.Warnings = append(result.Warnings, a.Warnings().ApprovedPlanMergeWarnings(ctx, result.Task, body.ID)...)
+		result.Warnings = append(result.Warnings, a.Commands.PlanWarnings().ApprovedPlanMergeWarnings(ctx, result.Task, body.ID)...)
 	case p.IsOperator() && op == "take" && result.Request > 0:
-		result.Warnings = append(result.Warnings, a.Warnings().CurrentPlanMergeWarnings(ctx, result.Task, result.Request)...)
+		result.Warnings = append(result.Warnings, a.Commands.PlanWarnings().CurrentPlanMergeWarnings(ctx, result.Task, result.Request)...)
 	}
 	return result, nil
 }

@@ -85,54 +85,81 @@ type DecisionUnblocks = mail.DecisionUnblocks
 type OptionUnblocks = mail.OptionUnblocks
 type UnblockedTask = mail.UnblockedTask
 
-func registerMailAPI(a *App, api huma.API, host string) {
-	handlers := mail.API[commands.CommandRecord]{
-		Revision:          func(ctx context.Context) (int64, error) { return dbgen.New(a.db).GetDeskRev(ctx) },
-		AgentActions:      agentAllowedActions,
-		HasRequiredChecks: hasRequiredPlanChecks,
-		Warnings:          func() mail.PlanWarnings { return a.mergeService() },
-		Execute: func(ctx context.Context, actor, id string, payload, body Command) (transaction.Result, error) {
-			return commands.ExecuteIdempotent(ctx, commandsFor(a), actor, "action", id, payload, func() (transaction.Result, bool, error) {
-				res, err := a.change(ctx, body)
-				return res, false, err
-			})
-		},
-		Lookup: func(ctx context.Context, id string) (commands.CommandRecord, string, error) {
-			rec, err := commandsFor(a).GetCommandRecord(ctx, id)
-			return rec, rec.Actor, err
-		},
-		State: mail.State{
-			Read:        readState(a),
-			FilterAgent: projection.FilterStateForAgent,
-			Priorities: func(raw json.RawMessage) (json.RawMessage, error) {
-				return a.coordination().CoordinatorEngine().AnnotateTaskPriorities(raw)
-			},
-			MergeWarnings: annotatePlanMergeWarnings,
-			Integrations: func(ctx context.Context, state json.RawMessage) []gitcheck.Integration {
-				return a.mergeService().Integrations(ctx, state)
-			},
-			Policy: func() reviewpolicy.RiskPolicy { return branchesFor(a).LoadActivePolicy() },
-			Metadata: func(ctx context.Context) StateSnapshot {
-				branches := branchesFor(a)
-				checkoutBranch, checkoutDirty := branches.CheckoutStatus(ctx)
-				snapshot := StateSnapshot{
-					Projects:       branches.ProjectDirectory(host),
-					ProjectID:      a.identity.ProjectID,
-					RepositoryID:   a.identity.RepositoryID,
-					BaseBranch:     branches.BaseBranch(),
-					ActiveBranch:   branches.ActiveBranch(),
-					CheckoutBranch: checkoutBranch,
-					CheckoutDirty:  checkoutDirty,
-					Project:        a.project,
-					Repos:          a.repos,
-				}
-				if a.project != "" {
-					snapshot.MergeOrigin = "http://" + host
-				}
+type mailAdapter struct {
+	app  *App
+	host string
+}
 
-				return snapshot
-			},
-		},
+func (m mailAdapter) Revision(ctx context.Context) (int64, error) {
+	return dbgen.New(m.app.db).GetDeskRev(ctx)
+}
+
+func (m mailAdapter) Execute(ctx context.Context, actor, id string, payload, body Command) (transaction.Result, error) {
+	return commands.ExecuteIdempotent(ctx, commandsFor(m.app), actor, "action", id, payload, func() (transaction.Result, bool, error) {
+		res, err := m.app.change(ctx, body)
+		return res, false, err
+	})
+}
+
+func (m mailAdapter) Lookup(ctx context.Context, id string) (commands.CommandRecord, string, error) {
+	rec, err := commandsFor(m.app).GetCommandRecord(ctx, id)
+	return rec, rec.Actor, err
+}
+
+func (m mailAdapter) PlanWarnings() mail.PlanWarnings { return m.app.mergeService() }
+
+func (mailAdapter) HasRequiredChecks(row Criteria) bool { return hasRequiredPlanChecks(row) }
+
+func (m mailAdapter) ReadRawState(ctx context.Context) (json.RawMessage, error) {
+	return readState(m.app)(ctx)
+}
+
+func (mailAdapter) FilterAgent(raw json.RawMessage) (json.RawMessage, error) {
+	return projection.FilterStateForAgent(raw)
+}
+
+func (m mailAdapter) AnnotatePriorities(raw json.RawMessage) (json.RawMessage, error) {
+	return m.app.coordination().CoordinatorEngine().AnnotateTaskPriorities(raw)
+}
+
+func (mailAdapter) AnnotateMergeWarnings(raw json.RawMessage, repos map[string]gitcheck.Repository) (json.RawMessage, error) {
+	return annotatePlanMergeWarnings(raw, repos)
+}
+
+func (m mailAdapter) Integrations(ctx context.Context, state json.RawMessage) []gitcheck.Integration {
+	return m.app.mergeService().Integrations(ctx, state)
+}
+
+func (m mailAdapter) RiskPolicy() reviewpolicy.RiskPolicy {
+	return branchesFor(m.app).LoadActivePolicy()
+}
+
+func (m mailAdapter) Metadata(ctx context.Context) StateSnapshot {
+	branches := branchesFor(m.app)
+	checkoutBranch, checkoutDirty := branches.CheckoutStatus(ctx)
+	snapshot := StateSnapshot{
+		Projects:       branches.ProjectDirectory(m.host),
+		ProjectID:      m.app.identity.ProjectID,
+		RepositoryID:   m.app.identity.RepositoryID,
+		BaseBranch:     branches.BaseBranch(),
+		ActiveBranch:   branches.ActiveBranch(),
+		CheckoutBranch: checkoutBranch,
+		CheckoutDirty:  checkoutDirty,
+		Project:        m.app.project,
+		Repos:          m.app.repos,
+	}
+	if m.app.project != "" {
+		snapshot.MergeOrigin = "http://" + m.host
+	}
+	return snapshot
+}
+
+func registerMailAPI(a *App, api huma.API, host string) {
+	adapter := mailAdapter{app: a, host: host}
+	handlers := mail.API[commands.CommandRecord]{
+		AgentActions: agentAllowedActions,
+		Commands:     adapter,
+		State:        mail.State{Source: adapter, Enricher: adapter},
 	}
 	handlers.Register(api)
 	search.RegisterAPI(api, a.search, func() *knowledge.UniversalSearch { return a.search().Universal(readState(a), runReadOnlyGit) })

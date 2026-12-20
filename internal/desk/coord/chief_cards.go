@@ -44,11 +44,16 @@ type CoordinatorCardDecideRequest struct {
 	OverridePayload     json.RawMessage `json:"override_payload,omitempty"`
 }
 
+// CardSnapshotSource supplies the active project's schedule, control level and pending decisions.
+type CardSnapshotSource interface {
+	ScheduleWithState(ctx context.Context) (schedule.Report, json.RawMessage, error)
+	ControlLevel(ctx context.Context, q *dbgen.Queries) string
+	PendingDecisions(ctx context.Context, rawState json.RawMessage, ctrlLevel string) []coordinator.ChiefPendingDecision
+}
+
 // ChiefCards reads the active project's schedule and control level for each snapshot.
 type ChiefCards struct {
-	Schedule func(context.Context) (schedule.Report, json.RawMessage, error)
-	Level    func(context.Context, *dbgen.Queries) string
-	Pending  func(context.Context, json.RawMessage, string) []coordinator.ChiefPendingDecision
+	Source CardSnapshotSource
 }
 
 func (e ChiefCards) List(ctx context.Context, q *dbgen.Queries, status, kind, taskKey string, limit int, executable func(string, json.RawMessage) bool) (CoordinatorCardsListResponse, error) {
@@ -105,12 +110,12 @@ func (e ChiefCards) Snapshot(ctx context.Context, q *dbgen.Queries) (ChiefStateS
 		return ChiefStateSnapshot{}, err
 	}
 	rev, _ := q.GetDeskRev(ctx)
-	report, rawState, err := e.Schedule(ctx)
+	report, rawState, err := e.Source.ScheduleWithState(ctx)
 	if err != nil {
 		return ChiefStateSnapshot{}, err
 	}
-	level := e.Level(ctx, q)
-	pendingDecisions := e.Pending(ctx, rawState, level)
+	level := e.Source.ControlLevel(ctx, q)
+	pendingDecisions := e.Source.PendingDecisions(ctx, rawState, level)
 	dispatches, err := q.CoordinatorListActiveDispatches(ctx)
 	if err != nil {
 		return ChiefStateSnapshot{}, err
@@ -172,14 +177,19 @@ func ValidateCardDecisionRequest(req CoordinatorCardDecideRequest) (string, stri
 	return decision, target, hasOverride, nil
 }
 
+// CardVerificationRuntime exposes circuit-breaker state and event publication for card freshness checks.
+type CardVerificationRuntime interface {
+	BreakerOpen() bool
+	PublishEvent(deskkit.StreamEvent)
+}
+
 type CardVerifier struct {
-	BreakerOpen func() bool
-	Publish     func(deskkit.StreamEvent)
+	Runtime CardVerificationRuntime
 }
 
 func (e CardVerifier) expireCardConflict(ctx context.Context, q *dbgen.Queries, card dbgen.CoordinatorActionCard, rev int64, msg string) error {
 	_, _ = q.CoordinatorCardMarkExpired(ctx, card.ID)
-	e.Publish(deskkit.StreamEvent{
+	e.Runtime.PublishEvent(deskkit.StreamEvent{
 		Rev: rev, Kind: "coordinator_card", Task: card.TaskKey, Request: card.ID,
 		Private: card.Confidentiality == coordinator.IntakeConfidentialityPrivate,
 	})
@@ -224,7 +234,7 @@ func (e CardVerifier) VerifyFreshness(ctx context.Context, q *dbgen.Queries, car
 	if len(snap.Safety.ActiveTaints) > 0 {
 		return e.expireCardConflict(ctx, q, card, snap.Rev, "состояние безопасности деградировало: активен taint")
 	}
-	breakerTripped := snap.Settings.PausedByBreaker || e.BreakerOpen()
+	breakerTripped := snap.Settings.PausedByBreaker || e.Runtime.BreakerOpen()
 	if isWorkerDispatchingCard(card) {
 		if breakerTripped {
 			return e.expireCardConflict(ctx, q, card, snap.Rev, "состояние безопасности деградировало: сработал FailFastBreaker")
@@ -313,10 +323,15 @@ func (e CardVerifier) verifyRecoveryActionFreshness(ctx context.Context, q *dbge
 	}
 }
 
+// RecoveryController executes operator-confirmed recovery actions (breaker reset, retry, resume).
+type RecoveryController interface {
+	ResetBreaker()
+	RetryDispatch(ctx context.Context, id int64, profileID string) (coordinator.Dispatch, error)
+	ResumeDispatch(ctx context.Context, id int64, req coordinator.ResumeRequest) (coordinator.Dispatch, error)
+}
+
 type RecoveryActions struct {
-	ResetBreaker func()
-	Retry        func(context.Context, int64, string) (coordinator.Dispatch, error)
-	Resume       func(context.Context, int64, coordinator.ResumeRequest) (coordinator.Dispatch, error)
+	Controller RecoveryController
 }
 
 func (e RecoveryActions) Execute(ctx context.Context, q *dbgen.Queries, payload json.RawMessage) ([]coordinator.Dispatch, string, error) {
@@ -328,7 +343,7 @@ func (e RecoveryActions) Execute(ctx context.Context, q *dbgen.Queries, payload 
 	_ = json.Unmarshal(payload, &req)
 	switch strings.ToLower(strings.TrimSpace(req.Action)) {
 	case "reset_breaker":
-		e.ResetBreaker()
+		e.Controller.ResetBreaker()
 		cur, err := q.CoordinatorGetSettings(ctx)
 		if err != nil {
 			return nil, "", err
@@ -346,13 +361,13 @@ func (e RecoveryActions) Execute(ctx context.Context, q *dbgen.Queries, payload 
 		if req.DispatchID <= 0 {
 			return nil, "", deskkit.Problem("Для recovery_action=retry требуется dispatch_id")
 		}
-		d, err := e.Retry(ctx, req.DispatchID, req.ProfileID)
+		d, err := e.Controller.RetryDispatch(ctx, req.DispatchID, req.ProfileID)
 		return []coordinator.Dispatch{d}, fmt.Sprintf("перезапущен dispatch #%d через Контур 3", d.ID), err
 	case "resume":
 		if req.DispatchID <= 0 {
 			return nil, "", deskkit.Problem("Для recovery_action=resume требуется dispatch_id")
 		}
-		d, err := e.Resume(ctx, req.DispatchID, coordinator.ResumeRequest{ProfileID: req.ProfileID, Prompt: req.Prompt})
+		d, err := e.Controller.ResumeDispatch(ctx, req.DispatchID, coordinator.ResumeRequest{ProfileID: req.ProfileID, Prompt: req.Prompt})
 		return []coordinator.Dispatch{d}, fmt.Sprintf("возобновлён dispatch #%d через Контур 3", d.ID), err
 	default:
 		return nil, "recovery_action зафиксирован оператором", nil

@@ -26,10 +26,11 @@ type RunnerLaunchRequest struct {
 	Rev    int64  `json:"rev,omitempty"`
 }
 
-type RunnerHandlers struct {
-	List   func(string, string) RunnersListResponse
-	Launch func(context.Context, string, RunnerLaunchRequest) (RunnerSession, error)
-	Stop   func(context.Context, string) (RunnerSession, error)
+// RunnerService exposes preset listing and runner session lifecycle to the HTTP layer.
+type RunnerService interface {
+	List(taskFilter, partFilter string) RunnersListResponse
+	Launch(ctx context.Context, host string, req RunnerLaunchRequest) (RunnerSession, error)
+	Stop(ctx context.Context, runnerID string) (RunnerSession, error)
 }
 
 type runnersListInput struct {
@@ -53,7 +54,7 @@ type runnerStopInput struct {
 	ID string `path:"id" doc:"Runner session identifier"`
 }
 
-func RegisterRunnerAPI(api huma.API, service RunnerHandlers, host string) {
+func RegisterRunnerAPI(api huma.API, service RunnerService, host string) {
 	errs := []int{
 		http.StatusBadRequest,
 		http.StatusForbidden,

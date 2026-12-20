@@ -13,7 +13,6 @@ import (
 	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/knowledge"
-	"vernier/internal/desk/observability"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 )
@@ -34,15 +33,13 @@ func (s *searchFacade) Zones() *knowledge.Zones {
 		Queries:      dbgen.New(s.app.db),
 		Project:      s.app.project,
 		CheckSecrets: transaction.CheckNoSecrets,
-		RoundUSD:     observability.RoundUSD,
 	}
 }
 
-func (s *searchFacade) Claims(validID func(string) bool) *knowledge.Claims {
+func (s *searchFacade) Claims() *knowledge.Claims {
 	claims := &knowledge.Claims{
 		Queries:      dbgen.New(s.app.db),
 		CheckSecrets: transaction.CheckNoSecrets,
-		ValidID:      validID,
 	}
 	if repo, ok := s.app.repos[s.app.project]; s.app.project != "" && ok {
 		claims.Repo = &repo

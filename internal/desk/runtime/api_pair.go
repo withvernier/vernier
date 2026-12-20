@@ -69,10 +69,11 @@ type PairAbortResponse struct {
 	Status  string `json:"status"`
 }
 
-type PairHandlers struct {
-	Start  func(context.Context, PairStartRequest) (PairStartResponse, error)
-	Finish func(context.Context, PairFinishRequest) (PairFinishResponse, error)
-	Abort  func(context.Context, PairAbortRequest) (PairAbortResponse, error)
+// PairService executes operator-only pair fast-track session transitions.
+type PairService interface {
+	PairStart(context.Context, PairStartRequest) (PairStartResponse, error)
+	PairFinish(context.Context, PairFinishRequest) (PairFinishResponse, error)
+	PairAbort(context.Context, PairAbortRequest) (PairAbortResponse, error)
 }
 
 type pairStartInput struct{ Body PairStartRequest }
@@ -82,7 +83,7 @@ type pairFinishOutput struct{ Body PairFinishResponse }
 type pairAbortInput struct{ Body PairAbortRequest }
 type pairAbortOutput struct{ Body PairAbortResponse }
 
-func RegisterPairAPI(api huma.API, service PairHandlers) {
+func RegisterPairAPI(api huma.API, service PairService) {
 	errs := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusConflict, http.StatusInternalServerError}
 	huma.Register(api, huma.Operation{
 		OperationID: "post-pair-start", Method: http.MethodPost, Path: "/api/pair/start",
@@ -91,7 +92,7 @@ func RegisterPairAPI(api huma.API, service PairHandlers) {
 		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
 			return nil, huma.Error403Forbidden("Режим pair доступен только оператору.")
 		}
-		resp, err := service.Start(ctx, in.Body)
+		resp, err := service.PairStart(ctx, in.Body)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
 		}
@@ -104,7 +105,7 @@ func RegisterPairAPI(api huma.API, service PairHandlers) {
 		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
 			return nil, huma.Error403Forbidden("Режим pair доступен только оператору.")
 		}
-		resp, err := service.Finish(ctx, in.Body)
+		resp, err := service.PairFinish(ctx, in.Body)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
 		}
@@ -117,7 +118,7 @@ func RegisterPairAPI(api huma.API, service PairHandlers) {
 		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
 			return nil, huma.Error403Forbidden("Режим pair доступен только оператору.")
 		}
-		resp, err := service.Abort(ctx, in.Body)
+		resp, err := service.PairAbort(ctx, in.Body)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
 		}

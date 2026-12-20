@@ -42,9 +42,14 @@ type GateCommand struct {
 	Answer, Reason string
 }
 
+// GateExecutor applies operator-confirmed gate commands and result merges.
+type GateExecutor interface {
+	ApplyGateCommand(GateCommand) (string, error)
+	MergeGateResult(coordinator.UnblockConflictPayload) ([]coordinator.Dispatch, string, error)
+}
+
 type GateActions struct {
-	Apply func(GateCommand) (string, error)
-	Merge func(coordinator.UnblockConflictPayload) ([]coordinator.Dispatch, string, error)
+	Executor GateExecutor
 }
 
 func (e GateActions) Execute(payload json.RawMessage) ([]coordinator.Dispatch, string, error) {
@@ -57,7 +62,7 @@ func (e GateActions) Execute(payload json.RawMessage) ([]coordinator.Dispatch, s
 		if req.LetterID <= 0 || strings.TrimSpace(req.Answer) == "" {
 			return nil, "", deskkit.Problem("Для gate_decision=answer_question укажите letter_id и answer")
 		}
-		if _, err := e.Apply(GateCommand{Action: "answer", ID: req.LetterID, Answer: strings.TrimSpace(req.Answer)}); err != nil {
+		if _, err := e.Executor.ApplyGateCommand(GateCommand{Action: "answer", ID: req.LetterID, Answer: strings.TrimSpace(req.Answer)}); err != nil {
 			return nil, "", err
 		}
 		return nil, fmt.Sprintf("ответ %q на A1-вопрос #%d применён оператором", strings.TrimSpace(req.Answer), req.LetterID), nil
@@ -65,7 +70,7 @@ func (e GateActions) Execute(payload json.RawMessage) ([]coordinator.Dispatch, s
 		if req.LetterID <= 0 {
 			return nil, "", deskkit.Problem("Для gate_decision=accept_proposal укажите letter_id")
 		}
-		res, err := e.Apply(GateCommand{Action: "take", ID: req.LetterID})
+		res, err := e.Executor.ApplyGateCommand(GateCommand{Action: "take", ID: req.LetterID})
 		if err != nil {
 			return nil, "", err
 		}
@@ -74,12 +79,12 @@ func (e GateActions) Execute(payload json.RawMessage) ([]coordinator.Dispatch, s
 		if req.RequestID <= 0 {
 			return nil, "", deskkit.Problem("Для gate_decision=approve_plan/approve_submit укажите request_id")
 		}
-		if _, err := e.Apply(GateCommand{Action: "approve", ID: req.RequestID, Reason: strings.TrimSpace(req.Reason)}); err != nil {
+		if _, err := e.Executor.ApplyGateCommand(GateCommand{Action: "approve", ID: req.RequestID, Reason: strings.TrimSpace(req.Reason)}); err != nil {
 			return nil, "", err
 		}
 		return nil, fmt.Sprintf("запрос A2 #%d утверждён оператором", req.RequestID), nil
 	case coordinator.GateActionMergeResult:
-		return e.Merge(coordinator.UnblockConflictPayload{
+		return e.Executor.MergeGateResult(coordinator.UnblockConflictPayload{
 			Action: "merge_result", TaskKey: req.TaskKey, PartKey: req.PartKey, RequestID: req.RequestID, SHA: req.SHA,
 		})
 	default:

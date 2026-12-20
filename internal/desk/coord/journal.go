@@ -24,12 +24,17 @@ const (
 
 var ErrJournalEntryNotFound = errors.New("запись дневника координатора не найдена")
 
+// EventPublisher emits coordinator events onto the project stream.
+type EventPublisher interface {
+	PublishEvent(deskkit.StreamEvent)
+}
+
 // Journal uses the caller's queries so chief notes share the active turn's database context.
 type Journal struct {
 	Queries          *dbgen.Queries
 	Project, WorkDir string
 	References       ReferenceVerifier
-	Publish          func(deskkit.StreamEvent)
+	Events           EventPublisher
 }
 
 type JournalListFilter struct {
@@ -149,7 +154,9 @@ func (e Journal) SetPinned(ctx context.Context, id int64, pinned bool) (Coordina
 		return CoordinatorJournalEntryView{}, mirrorErr
 	}
 	rev, _ := e.Queries.GetDeskRev(ctx)
-	e.Publish(deskkit.StreamEvent{Rev: rev, Kind: "coordinator_journal", Request: row.ID, Private: false})
+	if e.Events != nil {
+		e.Events.PublishEvent(deskkit.StreamEvent{Rev: rev, Kind: "coordinator_journal", Request: row.ID, Private: false})
+	}
 	return mapJournalRow(row.ID, row.EntryDate, row.Kind, row.Title, row.BodyMarkdown, row.FactsJson, row.RefsJson, row.SkillSha, row.TurnID, row.Confidentiality, row.Pinned, row.CreatedAt, row.UpdatedAt), nil
 }
 
@@ -226,7 +233,9 @@ func (e Journal) insertAndMirrorJournalEntry(
 		return CoordinatorJournalEntryView{}, err
 	}
 	rev, _ := e.Queries.GetDeskRev(ctx)
-	e.Publish(deskkit.StreamEvent{Rev: rev, Kind: "coordinator_journal", Request: inserted.ID, Private: false})
+	if e.Events != nil {
+		e.Events.PublishEvent(deskkit.StreamEvent{Rev: rev, Kind: "coordinator_journal", Request: inserted.ID, Private: false})
+	}
 	return mapJournalRow(inserted.ID, inserted.EntryDate, inserted.Kind, inserted.Title, inserted.BodyMarkdown, inserted.FactsJson, inserted.RefsJson, inserted.SkillSha, inserted.TurnID, inserted.Confidentiality, inserted.Pinned, inserted.CreatedAt, inserted.UpdatedAt), nil
 }
 

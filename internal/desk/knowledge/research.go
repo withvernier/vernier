@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"time"
 
@@ -21,7 +22,6 @@ const (
 type ResearchService struct {
 	Queries       *dbgen.Queries
 	Client        func() (*research.Client, error)
-	Log           func(string, error, ...error)
 	InternalError string
 }
 
@@ -171,14 +171,16 @@ func (s ResearchService) persistResearchSearch(ctx context.Context, q *dbgen.Que
 	if err != nil {
 		return
 	}
-	s.Log("research.upsert_query_cache", q.ResearchUpsertQueryCache(ctx, dbgen.ResearchUpsertQueryCacheParams{
+	if err := q.ResearchUpsertQueryCache(ctx, dbgen.ResearchUpsertQueryCacheParams{
 		QueryHash: res.QueryHash,
 		QueryText: res.Query,
 		Sources:   sourcesJSON,
 		PaperIds:  idsJSON,
 		Payload:   payloadJSON,
 		ExpiresAt: time.Now().UTC().Add(researchQueryCacheTTL),
-	}))
+	}); err != nil {
+		log.Printf("desk: research.upsert_query_cache: %v", err)
+	}
 }
 
 func (s ResearchService) persistResearchPaper(ctx context.Context, q *dbgen.Queries, p research.Paper) {
@@ -190,7 +192,7 @@ func (s ResearchService) persistResearchPaper(ctx context.Context, q *dbgen.Quer
 	if err != nil {
 		payloadJSON = json.RawMessage(`{}`)
 	}
-	s.Log("research.upsert_paper_cache", q.ResearchUpsertPaper(ctx, dbgen.ResearchUpsertPaperParams{
+	if err := q.ResearchUpsertPaper(ctx, dbgen.ResearchUpsertPaperParams{
 		PaperID:       p.PaperID,
 		Source:        p.Source,
 		Doi:           p.DOI,
@@ -204,7 +206,9 @@ func (s ResearchService) persistResearchPaper(ctx context.Context, q *dbgen.Quer
 		Payload:       payloadJSON,
 		Tainted:       p.IFC.Tainted,
 		ExpiresAt:     time.Now().UTC().Add(researchPaperCacheTTL),
-	}))
+	}); err != nil {
+		log.Printf("desk: research.upsert_paper_cache: %v", err)
+	}
 }
 
 func mapCachedPaperRow(

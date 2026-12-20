@@ -19,7 +19,6 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
-	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/pgops"
 	"vernier/internal/schedule"
 )
@@ -506,10 +505,9 @@ func (c *Engine) Dispatcher() coord.Dispatcher {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return coord.Dispatcher{
-		Runners: c.runnersCfg, LookPath: c.lookPath, Supervisor: c.supervisor,
-		RetryCap:  func() int { return c.ExecutionConfig().EffectivePartRetryCap() },
-		TryResume: c.tryAutoResumeCompatiblePart,
-		IsUUID:    deskkit.IsUUID, Report: pgops.LogNonFatalErr,
+		Runners:    c.runnersCfg,
+		Supervisor: c.supervisor,
+		Runtime:    engineDispatchRuntime{engine: c, lookPath: c.lookPath},
 	}
 }
 

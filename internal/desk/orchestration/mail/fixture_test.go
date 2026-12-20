@@ -73,38 +73,57 @@ func (a *App) change(ctx context.Context, c Command) (transaction.Result, error)
 	return a.base().Change(ctx, a.transactions(), c, harness.ChangeOptions{})
 }
 
+type testMailAdapter struct {
+	app *App
+	b   *harness.Base
+}
+
+func (m testMailAdapter) Revision(ctx context.Context) (int64, error) {
+	return dbgen.New(m.app.db).GetDeskRev(ctx)
+}
+func (m testMailAdapter) Execute(ctx context.Context, actor, id string, payload, body Command) (transaction.Result, error) {
+	return m.b.ExecuteIdempotentAction(ctx, actor, id, payload, func() (transaction.Result, bool, error) {
+		res, err := m.app.change(ctx, body)
+		return res, false, err
+	})
+}
+func (m testMailAdapter) Lookup(ctx context.Context, id string) (any, string, error) {
+	rec, err := m.b.Commands().GetCommandRecord(ctx, id)
+	return rec, rec.Actor, err
+}
+func (testMailAdapter) PlanWarnings() mail.PlanWarnings        { return noopPlanWarnings{} }
+func (testMailAdapter) HasRequiredChecks(action.Criteria) bool { return false }
+func (m testMailAdapter) ReadRawState(ctx context.Context) (json.RawMessage, error) {
+	return m.b.ReadRawState(ctx)
+}
+func (m testMailAdapter) Metadata(context.Context) StateSnapshot {
+	return StateSnapshot{Project: m.app.project, Repos: m.app.repos, BaseBranch: "main", ActiveBranch: "main"}
+}
+func (testMailAdapter) Integrations(context.Context, json.RawMessage) []gitcheck.Integration {
+	return nil
+}
+func (testMailAdapter) RiskPolicy() reviewpolicy.RiskPolicy { return reviewpolicy.DefaultRiskPolicy() }
+func (testMailAdapter) FilterAgent(raw json.RawMessage) (json.RawMessage, error) {
+	return harness.FilterStateForAgent(raw)
+}
+func (testMailAdapter) AnnotatePriorities(raw json.RawMessage) (json.RawMessage, error) {
+	return raw, nil
+}
+func (testMailAdapter) AnnotateMergeWarnings(raw json.RawMessage, _ map[string]gitcheck.Repository) (json.RawMessage, error) {
+	return raw, nil
+}
+
 func (a *App) Handler(host string) http.Handler {
 	b := a.base()
 	creds := b.Credentials()
 	r, api := harness.NewHumaRouter("Vernier Mail Test", "", harness.SecurityMiddleware(harness.SecurityOptions{
 		Host: host, Creds: creds, Permissive: true,
 	}))
+	adapter := testMailAdapter{app: a, b: b}
 	handlers := mail.API[any]{
-		Revision:          func(ctx context.Context) (int64, error) { return dbgen.New(a.db).GetDeskRev(ctx) },
-		AgentActions:      map[string]bool{"receive": true, "ask": true, "critical": true, "plan": true, "start": true, "submit": true},
-		HasRequiredChecks: func(action.Criteria) bool { return false },
-		Warnings:          func() mail.PlanWarnings { return noopPlanWarnings{} },
-		Execute: func(ctx context.Context, actor, id string, payload, body Command) (transaction.Result, error) {
-			return b.ExecuteIdempotentAction(ctx, actor, id, payload, func() (transaction.Result, bool, error) {
-				res, err := a.change(ctx, body)
-				return res, false, err
-			})
-		},
-		Lookup: func(ctx context.Context, id string) (any, string, error) {
-			rec, err := b.Commands().GetCommandRecord(ctx, id)
-			return rec, rec.Actor, err
-		},
-		State: mail.State{
-			Read:          b.ReadRawState,
-			FilterAgent:   harness.FilterStateForAgent,
-			Priorities:    func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
-			MergeWarnings: func(raw json.RawMessage, _ map[string]gitcheck.Repository) (json.RawMessage, error) { return raw, nil },
-			Integrations:  func(context.Context, json.RawMessage) []gitcheck.Integration { return nil },
-			Policy:        func() reviewpolicy.RiskPolicy { return reviewpolicy.DefaultRiskPolicy() },
-			Metadata: func(context.Context) StateSnapshot {
-				return StateSnapshot{Project: a.project, Repos: a.repos, BaseBranch: "main", ActiveBranch: "main"}
-			},
-		},
+		AgentActions: map[string]bool{"receive": true, "ask": true, "critical": true, "plan": true, "start": true, "submit": true},
+		Commands:     adapter,
+		State:        mail.State{Source: adapter, Enricher: adapter},
 	}
 	handlers.Register(api)
 	harness.RegisterRootCookie(r, creds, host)

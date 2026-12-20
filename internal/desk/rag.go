@@ -12,7 +12,6 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/orchestration/search"
-	"vernier/internal/desk/pgops"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/rag"
 	"vernier/internal/research"
@@ -58,7 +57,7 @@ func (a *App) SetRAGEmbedder(emb rag.Embedder) {
 func (a *App) SetRAGReranker(r rag.Reranker) { a.retrieval.RAG(a.db).SetRAGReranker(r) }
 
 func ragHandler(a *App) *knowledge.RAGHandler {
-	return &knowledge.RAGHandler{Service: a.retrieval.RAG(a.db), WriteJSON: writeArtifactJSON}
+	return &knowledge.RAGHandler{Service: a.retrieval.RAG(a.db)}
 }
 
 func handleRAGPullModel(a *App) http.HandlerFunc {
@@ -152,9 +151,9 @@ func researchService(a *App) knowledge.ResearchService {
 		return knowledge.ResearchService{}
 	}
 	return knowledge.ResearchService{
-		Queries: dbgen.New(a.db),
-		Client:  func() (*research.Client, error) { return researchClient(a) },
-		Log:     pgops.LogNonFatalErr, InternalError: internalAPIErrorMessage,
+		Queries:       dbgen.New(a.db),
+		Client:        func() (*research.Client, error) { return researchClient(a) },
+		InternalError: internalAPIErrorMessage,
 	}
 }
 
@@ -163,7 +162,7 @@ const maxGitFilePreviewBytes = knowledge.MaxGitFilePreviewBytes
 func init() {
 	RegisterFeatureMux("git-file-preview", func(mux *http.ServeMux, a *App) {
 		mux.HandleFunc("GET "+knowledge.GitFilePreviewPath, func(w http.ResponseWriter, r *http.Request) {
-			preview := knowledge.GitPreview{Repo: a.search().KnowledgeRepo, Project: a.project, ValidSHA: transaction.GitSHAPattern.MatchString}
+			preview := knowledge.GitPreview{Repo: a.search().KnowledgeRepo, Project: a.project}
 			preview.ServeHTTP(w, r)
 		})
 	})
@@ -211,7 +210,7 @@ func extractInputsFromSourceRef(raw json.RawMessage) []ClaimSourceInput {
 }
 
 func claimsFor(a *App) *knowledge.Claims {
-	return a.search().Claims(transaction.SyncUUIDPattern.MatchString)
+	return a.search().Claims()
 }
 
 // Claim writes share Desk's command reservation and replay semantics.

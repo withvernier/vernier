@@ -26,7 +26,6 @@ type Zones struct {
 	Queries      *dbgen.Queries
 	Project      string
 	CheckSecrets SecretCheck
-	RoundUSD     func(float64) float64
 }
 
 const MaxBlobBytes = 100 << 10
@@ -421,7 +420,7 @@ func (a *Zones) ListTelemetry(ctx context.Context, taskID string, runID int64) (
 		totals.DurationMS += rec.DurationMS
 		totals.CostUSD += rec.CostUSD
 	}
-	totals.CostUSD = a.RoundUSD(totals.CostUSD)
+	totals.CostUSD = math.Round(totals.CostUSD*1e6) / 1e6
 	return TelemetryListResponse{Totals: totals, Records: records}, nil
 }
 

@@ -20,7 +20,6 @@ type Claims struct {
 	Queries      *dbgen.Queries
 	Repo         *gitcheck.Repository
 	CheckSecrets SecretCheck
-	ValidID      func(string) bool
 }
 
 type ClaimCreateRequest struct {
@@ -172,7 +171,7 @@ func (a *Claims) CreateClaim(ctx context.Context, p deskkit.Principal, req Claim
 
 func (a *Claims) AddClaimEvidence(ctx context.Context, p deskkit.Principal, claimID string, req ClaimEvidenceCreateRequest) (ClaimEvidenceRecord, error) {
 	claimID = strings.TrimSpace(claimID)
-	if !a.ValidID(claimID) {
+	if !deskkit.IsUUID(claimID) {
 		return ClaimEvidenceRecord{}, deskkit.Problem("Некорректный идентификатор утверждения")
 	}
 	kind := strings.ToLower(strings.TrimSpace(req.Kind))
@@ -188,7 +187,7 @@ func (a *Claims) AddClaimEvidence(ctx context.Context, p deskkit.Principal, clai
 		return ClaimEvidenceRecord{}, deskkit.Problem("Укажите relation: supports, contradicts или supersedes")
 	}
 	supersedesID := strings.TrimSpace(req.SupersedesID)
-	if relation == "supersedes" && !a.ValidID(supersedesID) {
+	if relation == "supersedes" && !deskkit.IsUUID(supersedesID) {
 		return ClaimEvidenceRecord{}, deskkit.Problem("Для relation=supersedes укажите корректный supersedes_id")
 	}
 	if relation != "supersedes" && supersedesID != "" {

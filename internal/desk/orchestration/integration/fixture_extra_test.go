@@ -61,7 +61,6 @@ func (a *App) claims() *knowledge.Claims {
 	c := &knowledge.Claims{
 		Queries:      dbgen.New(a.db),
 		CheckSecrets: transaction.CheckNoSecrets,
-		ValidID:      deskkit.IsUUID,
 	}
 	if repo, ok := a.repos[a.project]; a.project != "" && ok {
 		c.Repo = &repo

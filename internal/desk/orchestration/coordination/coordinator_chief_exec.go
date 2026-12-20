@@ -51,12 +51,7 @@ func (e *ChiefEngine) ExecuteCardContour3(ctx context.Context, q *dbgen.Queries,
 		if err := coord.ValidateRecoveryActionPayload(payload); err != nil {
 			return nil, "", err
 		}
-		engine := e.app.CoordinatorEngine()
-		actions := coord.RecoveryActions{Retry: engine.retryDispatch, Resume: engine.resumeDispatch, ResetBreaker: func() {
-			if sup, ok := engine.ResolveSupervisor().(*DeskCoordinatorSupervisor); ok && sup != nil {
-				sup.ResetBreaker()
-			}
-		}}
+		actions := coord.RecoveryActions{Controller: engineRecoveryController{engine: e.app.CoordinatorEngine()}}
 		return actions.Execute(ctx, q, payload)
 	case coordinator.CardKindUnblockConflict:
 		return e.routeUnblockConflictContour3(ctx, q, card, payload)
@@ -65,19 +60,7 @@ func (e *ChiefEngine) ExecuteCardContour3(ctx context.Context, q *dbgen.Queries,
 	case coordinator.CardKindPlanProposal:
 		return e.routePlanProposalContour3(ctx, q, card, payload)
 	case coordinator.CardKindGateDecision:
-		actions := coord.GateActions{
-			Apply: func(in coord.GateCommand) (string, error) {
-				cmd := Command{Action: in.Action, ID: in.ID, Answer: in.Answer, Reason: in.Reason}
-				if in.Action == "take" {
-					cmd.Repo = e.app.Project
-				}
-				res, err := e.applyDeskCmd(ctx, q, cmd)
-				return res.Task, err
-			},
-			Merge: func(in coordinator.UnblockConflictPayload) ([]CoordinatorDispatch, string, error) {
-				return e.routeUnblockMergeResultContour3(ctx, card, in)
-			},
-		}
+		actions := coord.GateActions{Executor: chiefGateExecutor{e: e, ctx: ctx, q: q, card: card}}
 		return actions.Execute(payload)
 	default:
 		return nil, fmt.Sprintf("консультативная карточка %s зафиксирована оператором (автоматических действий не выполнялось; гейты A1–A4 сохранены)", card.Kind), nil

@@ -7,15 +7,42 @@ import (
 	"testing"
 
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
 )
 
+type testStateSource struct{}
+
+func (testStateSource) ReadRawState(context.Context) (json.RawMessage, error) {
+	return json.RawMessage(`"private"`), nil
+}
+func (testStateSource) Metadata(context.Context) StateSnapshot { return StateSnapshot{} }
+func (testStateSource) Integrations(context.Context, json.RawMessage) []gitcheck.Integration {
+	return nil
+}
+func (testStateSource) RiskPolicy() reviewpolicy.RiskPolicy { return reviewpolicy.RiskPolicy{} }
+
+type testStateEnricher struct {
+	priorities func(json.RawMessage) (json.RawMessage, error)
+	warnings   func(json.RawMessage, map[string]gitcheck.Repository) (json.RawMessage, error)
+}
+
+func (testStateEnricher) FilterAgent(json.RawMessage) (json.RawMessage, error) {
+	return json.RawMessage(`"shared"`), nil
+}
+func (e *testStateEnricher) AnnotatePriorities(raw json.RawMessage) (json.RawMessage, error) {
+	return e.priorities(raw)
+}
+func (e *testStateEnricher) AnnotateMergeWarnings(raw json.RawMessage, repos map[string]gitcheck.Repository) (json.RawMessage, error) {
+	return e.warnings(raw, repos)
+}
+
 func TestSnapshotFiltersBeforeEnrichment(t *testing.T) {
 	stopped := errors.New("stop after enrichment")
+	enricher := &testStateEnricher{}
 	state := State{
-		Read:        func(context.Context) (json.RawMessage, error) { return json.RawMessage(`"private"`), nil },
-		FilterAgent: func(json.RawMessage) (json.RawMessage, error) { return json.RawMessage(`"shared"`), nil },
-		Metadata:    func(context.Context) StateSnapshot { return StateSnapshot{} },
+		Source:   testStateSource{},
+		Enricher: enricher,
 	}
 	for _, test := range []struct {
 		p    deskkit.Principal
@@ -25,13 +52,13 @@ func TestSnapshotFiltersBeforeEnrichment(t *testing.T) {
 		{deskkit.Principal{}, `"shared"`},
 		{deskkit.Principal{Role: deskkit.RoleOperator}, `"private"`},
 	} {
-		state.Priorities = func(raw json.RawMessage) (json.RawMessage, error) {
+		enricher.priorities = func(raw json.RawMessage) (json.RawMessage, error) {
 			if string(raw) != test.want {
 				t.Fatalf("priorities with role %q received %s", test.p.Role, raw)
 			}
 			return raw, nil
 		}
-		state.MergeWarnings = func(raw json.RawMessage, _ map[string]gitcheck.Repository) (json.RawMessage, error) {
+		enricher.warnings = func(raw json.RawMessage, _ map[string]gitcheck.Repository) (json.RawMessage, error) {
 			if string(raw) != test.want {
 				t.Fatalf("warnings with role %q received %s", test.p.Role, raw)
 			}

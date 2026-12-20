@@ -11,6 +11,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/pgops"
 )
 
 type Research struct{ knowledge.ResearchService }
@@ -31,12 +32,12 @@ func (a Research) RecordTaint(ctx context.Context, runID int64, taskID, source s
 	})
 	if err != nil {
 		if !errors.Is(err, pgx.ErrNoRows) {
-			a.Log("research.taint_mark_run", err)
+			pgops.LogNonFatalErr("research.taint_mark_run", err)
 		}
 		return
 	}
 	if marked.ParentRunID != nil && *marked.ParentRunID > 0 {
-		a.Log("research.taint_propagate_ancestors", q.TaintPropagateToAncestors(ctx, dbgen.TaintPropagateToAncestorsParams{
+		pgops.LogNonFatalErr("research.taint_propagate_ancestors", q.TaintPropagateToAncestors(ctx, dbgen.TaintPropagateToAncestorsParams{
 			TaintSource: fmt.Sprintf("child_run:%d:%s", marked.ID, source),
 			ParentRunID: *marked.ParentRunID,
 		}))

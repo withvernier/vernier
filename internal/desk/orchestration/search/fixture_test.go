@@ -135,7 +135,7 @@ func (a *App) search() *search.Service {
 }
 
 func claimsFor(a *App) *knowledge.Claims {
-	return a.search().Claims(transaction.SyncUUIDPattern.MatchString)
+	return a.search().Claims()
 }
 
 func (a *App) transactions() *transaction.Services {

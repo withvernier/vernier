@@ -84,8 +84,16 @@ type DeskCoordinatorSupervisor struct {
 	pausedByBreaker                      atomic.Bool
 }
 
+type runnerWorktreeRuntime struct{}
+
+func (runnerWorktreeRuntime) GitEnv() []string    { return deskruntime.RunnerGitEnv() }
+func (runnerWorktreeRuntime) ShortSuffix() string { return deskruntime.RunnerShortSuffix() }
+func (runnerWorktreeRuntime) Cleanup(repoPath, wtPath, branch string) {
+	deskruntime.CleanupRunnerWorktree(repoPath, wtPath, branch)
+}
+
 func CoordinatorWorktrees() coord.Worktrees {
-	return coord.Worktrees{GitEnv: deskruntime.RunnerGitEnv, ShortSuffix: deskruntime.RunnerShortSuffix, Cleanup: deskruntime.CleanupRunnerWorktree}
+	return coord.Worktrees{Runtime: runnerWorktreeRuntime{}}
 }
 
 // NewDeskCoordinatorSupervisor creates a concrete CoordinatorSupervisor backed by project services and PostgreSQL.
