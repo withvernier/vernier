@@ -69,7 +69,7 @@ web-deps:
 web-build: web-deps
 	cd web && $(BUN) run build
 
-macos-app: web-build build
+macos-app: build
 	BUNDLE_POSTGRES=$(BUNDLE_POSTGRES) BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/build-app.sh
 
 macos-dmg: macos-app
@@ -134,4 +134,4 @@ release: web-build
 	bash scripts/release-artifacts.sh build "$(VERSION)" "$(GO)" "$(LDFLAGS)" "$(RELEASE_STRICT_WINDOWS)"
 
 clean:
-	rm -rf bin dist _site macos/build internal/desk/ui/dist docs-site/content docs-site/.vitepress/cache docs-site/.vitepress/dist docs-site/.vitepress/generated-sidebar.json
+	rm -rf bin dist macos/build internal/desk/ui/dist docs-site/content docs-site/.vitepress/cache docs-site/.vitepress/dist docs-site/.vitepress/generated-sidebar.json

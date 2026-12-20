@@ -1,6 +1,3 @@
--- name: GetDeskMeta :one
-SELECT schema_version, rev FROM desk_meta;
-
 -- name: GetDeskRev :one
 SELECT rev FROM desk_meta;
 
@@ -55,11 +52,6 @@ FROM desk_project p
 WHERE p.repo = $1
   AND p.project_id <> p.repository_id
   AND (SELECT count(*) FROM desk_project) = 1;
-
--- name: GetProjectBranches :one
-SELECT base_branch, active_branch
-FROM desk_project
-WHERE repo = $1;
 
 -- name: InitProjectBranches :one
 UPDATE desk_project

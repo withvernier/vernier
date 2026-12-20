@@ -76,7 +76,6 @@ func loadPortalData(cfg Config) (*portalData, error) {
 		specs:       specs,
 		adrs:        adrs,
 		adrReadmeMD: readOptionalFile(filepath.Join(cfg.RootDir, "docs", "adr", "README.md")),
-		readmeMD:    readOptionalFile(filepath.Join(cfg.RootDir, "README.md")),
 		agentMD:     readOptionalFile(filepath.Join(cfg.RootDir, "docs", "agent.md")),
 		c4MD:        readOptionalFile(filepath.Join(cfg.RootDir, "docs", "c4.md")),
 		changelogMD: readOptionalFile(filepath.Join(cfg.RootDir, "CHANGELOG.md")),
@@ -400,13 +399,34 @@ func countSpecItems(md string) (reqs, scns int) {
 	return reqs, scns
 }
 
-func buildNavItems(rootPrefix string) []navItem {
-	return []navItem{
-		{Key: "home", Label: "Обзор", Href: rootPrefix + "index.html"},
-		{Key: "architecture", Label: "Архитектура C4", Href: rootPrefix + "architecture/index.html"},
-		{Key: "specs", Label: "OpenSpec", Href: rootPrefix + "specs/index.html"},
-		{Key: "adr", Label: "ADR", Href: rootPrefix + "adr/index.html"},
-		{Key: "cli", Label: "CLI", Href: rootPrefix + "cli/index.html"},
-		{Key: "downloads", Label: "Загрузки", Href: rootPrefix + "downloads/index.html"},
+func truncateText(s string, maxRunes int) string {
+	r := []rune(strings.TrimSpace(s))
+	if len(r) <= maxRunes {
+		return string(r)
 	}
+	return strings.TrimSpace(string(r[:maxRunes-1])) + "…"
+}
+
+func extractMarkdownSection(md, heading string) string {
+	lines := strings.Split(md, "\n")
+	target := strings.ToLower(strings.TrimSpace(heading))
+	inSec := false
+	var out []string
+	for _, line := range lines {
+		trim := strings.TrimSpace(line)
+		if strings.HasPrefix(trim, "## ") {
+			h := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(trim, "## ")))
+			if inSec {
+				break
+			}
+			if h == target {
+				inSec = true
+				continue
+			}
+		}
+		if inSec {
+			out = append(out, line)
+		}
+	}
+	return strings.TrimSpace(strings.Join(out, "\n"))
 }

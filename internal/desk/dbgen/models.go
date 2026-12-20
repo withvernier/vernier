@@ -202,11 +202,6 @@ type CoordinatorTurn struct {
 	OperatorInstruction string          `json:"operator_instruction"`
 }
 
-type DeskMeta struct {
-	SchemaVersion int32 `json:"schema_version"`
-	Rev           int64 `json:"rev"`
-}
-
 type ResearchQueryCache struct {
 	QueryHash string          `json:"query_hash"`
 	QueryText string          `json:"query_text"`

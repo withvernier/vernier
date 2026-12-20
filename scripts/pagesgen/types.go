@@ -5,7 +5,6 @@ package pagesgen
 import (
 	"flag"
 	"fmt"
-	"html/template"
 	"os"
 	"regexp"
 	"strings"
@@ -104,22 +103,6 @@ type LinkContext struct {
 	SpecSet    map[string]bool   // spec dir name -> true
 }
 
-type navItem struct {
-	Key   string
-	Label string
-	Href  string
-}
-
-type layoutData struct {
-	PageTitle   string
-	Description string
-	ActiveNav   string
-	RootPrefix  string
-	GitHubRepo  string
-	NavItems    []navItem
-	Body        template.HTML
-}
-
 type VPSidebarItem struct {
 	Text string `json:"text"`
 	Link string `json:"link"`
@@ -142,11 +125,10 @@ type portalData struct {
 	arch              archManifest
 	specs             []specDoc
 	adrs              []adrDoc
-	adrReadmeMD       string
-	readmeMD          string
-	agentMD           string
-	c4MD              string
-	changelogMD       string
+	adrReadmeMD        string
+	agentMD            string
+	c4MD               string
+	changelogMD        string
 	lctx              LinkContext
 	stats             Stats
 	guideSidebar      []VPSidebarItem
@@ -162,7 +144,6 @@ var (
 	inlineLinkRe   = regexp.MustCompile(`\[([^\]]+)\]\(([^)\s]+)\)`)
 	inlineItalicRe = regexp.MustCompile(`\*([^*\n]+)\*`)
 	orderedListRe  = regexp.MustCompile(`^\d+\.\s+(.*)$`)
-	alertPrefixRe  = regexp.MustCompile(`^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*`)
 	vueTagRe       = regexp.MustCompile(`<(/?)([A-Za-zА-Яа-яЁё][A-Za-zА-Яа-яЁё0-9._:-]*)([^>\n]*)>`)
 	allowedVueTags = map[string]bool{
 		"Badge":   true,
@@ -181,9 +162,9 @@ var (
 
 func RunCLI() {
 	rootDir := flag.String("root", ".", "Repository root directory")
-	outDir := flag.String("out", "_site", "Output directory for generated static site")
+	outDir := flag.String("out", "docs-site/content", "Output directory for generated VitePress docs")
 	repo := flag.String("repo", DefaultGitHubRepo, "GitHub repository owner/name")
-	format := flag.String("format", "html", "Output format: html or vitepress")
+	format := flag.String("format", "vitepress", "Output format: vitepress")
 	sidebar := flag.String("sidebar", "", "Optional path for VitePress generated-sidebar.json")
 	flag.Parse()
 
@@ -199,12 +180,10 @@ func RunCLI() {
 		err   error
 	)
 	switch strings.ToLower(strings.TrimSpace(*format)) {
-	case "", "html":
-		stats, err = GenerateSite(cfg)
-	case "vitepress":
+	case "", "vitepress":
 		stats, err = GenerateVitePressDocs(cfg)
 	default:
-		err = fmt.Errorf("unsupported -format %q (expected html or vitepress)", *format)
+		err = fmt.Errorf("unsupported -format %q (expected vitepress)", *format)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "gen_pages: %v\n", err)

@@ -89,17 +89,6 @@ func (q *Queries) GetBoundProjectRepo(ctx context.Context) (string, error) {
 	return repo, err
 }
 
-const getDeskMeta = `-- name: GetDeskMeta :one
-SELECT schema_version, rev FROM desk_meta
-`
-
-func (q *Queries) GetDeskMeta(ctx context.Context) (DeskMeta, error) {
-	row := q.db.QueryRow(ctx, getDeskMeta)
-	var i DeskMeta
-	err := row.Scan(&i.SchemaVersion, &i.Rev)
-	return i, err
-}
-
 const getDeskRev = `-- name: GetDeskRev :one
 SELECT rev FROM desk_meta
 `
@@ -152,24 +141,6 @@ func (q *Queries) GetMessageTaskID(ctx context.Context, messageID int64) (string
 	var task_id string
 	err := row.Scan(&task_id)
 	return task_id, err
-}
-
-const getProjectBranches = `-- name: GetProjectBranches :one
-SELECT base_branch, active_branch
-FROM desk_project
-WHERE repo = $1
-`
-
-type GetProjectBranchesRow struct {
-	BaseBranch   string `json:"base_branch"`
-	ActiveBranch string `json:"active_branch"`
-}
-
-func (q *Queries) GetProjectBranches(ctx context.Context, repo string) (GetProjectBranchesRow, error) {
-	row := q.db.QueryRow(ctx, getProjectBranches, repo)
-	var i GetProjectBranchesRow
-	err := row.Scan(&i.BaseBranch, &i.ActiveBranch)
-	return i, err
 }
 
 const getProjectIdentity = `-- name: GetProjectIdentity :one

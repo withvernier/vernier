@@ -1,11 +1,3 @@
--- name: OOBListActiveTaskScopes :many
-SELECT u.task_id, COALESCE(i.number, 0)::integer AS number, COALESCE(u.allowed_paths, b.paths, '[]'::jsonb)::jsonb AS paths
-FROM work_run u
-JOIN item i USING (task_id)
-LEFT JOIN desk_scope b USING (task_id, plan_rev, part)
-WHERE u.ended_at IS NULL AND i.repo = $1
-ORDER BY i.number ASC, u.id ASC;
-
 -- name: OOBGetTaskIDByNumber :one
 SELECT task_id
 FROM item
