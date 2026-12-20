@@ -24,6 +24,15 @@ func TestRevFloorUnitChecks(t *testing.T) {
 		if isStandaloneProposalReceive(Command{Action: "create"}, nil) {
 			t.Fatal("non-receive action must not be standalone proposal")
 		}
+		if !(&Locked{action: "create"}).allowsNewTask() || !(&Locked{action: "take"}).allowsNewTask() {
+			t.Fatal("create and take must allow bumping newly created task")
+		}
+		if !(&Locked{action: "receive", standaloneProposal: true}).allowsNewTask() {
+			t.Fatal("standalone proposal receive must allow bumping auto-accepted task")
+		}
+		if (&Locked{action: "receive"}).allowsNewTask() || (&Locked{action: "plan"}).allowsNewTask() {
+			t.Fatal("non-standalone receive and plan must reject unlocked resultTask")
+		}
 	})
 
 	t.Run("global action rev floor", func(t *testing.T) {

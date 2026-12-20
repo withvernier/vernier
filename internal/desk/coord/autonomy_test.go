@@ -97,3 +97,75 @@ func TestAutonomyGateRejectsUnsafeDecisions(t *testing.T) {
 		})
 	}
 }
+
+func TestAutonomyGateA1ProposalServerAutoAcceptAndAskFailClosed(t *testing.T) {
+	yes := true
+	a0Cfg := AutonomySettings{ControlLevel: ControlLevelA0}
+	a1Cfg := AutonomySettings{ControlLevel: ControlLevelA1}
+	a2Cfg := AutonomySettings{ControlLevel: ControlLevelA2}
+	a3Cfg := AutonomySettings{ControlLevel: ControlLevelA3}
+	a4Cfg := AutonomySettings{ControlLevel: ControlLevelA4}
+
+	baseProposal := AutonomyGateInput{
+		Stage: "A1", ItemKind: "proposal", TaskID: "letter:42", PlanVersion: 1,
+		LetterID: 42, Risk: RiskLow, Paths: []string{"docs/guide.md"},
+	}
+	if d := EvaluateAutonomyGate(a0Cfg, baseProposal); d.Allowed {
+		t.Fatalf("a0 must block A1 proposal: %+v", d)
+	}
+	for _, cfg := range []AutonomySettings{a1Cfg, a2Cfg, a3Cfg, a4Cfg} {
+		if d := EvaluateAutonomyGate(cfg, baseProposal); !d.Allowed {
+			t.Fatalf("%s must allow trusted low-risk proposal without coordinator actor: %+v", cfg.ControlLevel, d)
+		}
+	}
+	if d := EvaluateAutonomyGate(AutonomySettings{ControlLevel: ControlLevelA1, AuditSamplePct: 100}, baseProposal); d.Allowed || !d.AuditSampled {
+		t.Fatalf("audit sample must escalate A1 proposal: %+v", d)
+	}
+
+	// Blockers for server-side proposal auto-accept on A1..A2; A3/A4 lifts risk/perimeter/taint/untrusted/warnings.
+	for _, tc := range []struct {
+		name      string
+		allowAtA3 bool
+		mut       func(*AutonomyGateInput)
+	}{
+		{"untrusted", true, func(i *AutonomyGateInput) { i.SourceUntrusted = true }},
+		{"tainted", true, func(i *AutonomyGateInput) { i.Tainted = true }},
+		{"medium-risk", true, func(i *AutonomyGateInput) { i.Risk = RiskMedium }},
+		{"perimeter", true, func(i *AutonomyGateInput) { i.Paths = []string{"internal/security/taint.go"} }},
+		{"preflight-warnings", true, func(i *AutonomyGateInput) { i.PreflightWarnings = 1 }},
+		{"preflight-failed", false, func(i *AutonomyGateInput) { i.PreflightFailed = true }},
+		{"wrong-stage", false, func(i *AutonomyGateInput) { i.Stage = "A2" }},
+	} {
+		t.Run("proposal/"+tc.name, func(t *testing.T) {
+			in := baseProposal
+			tc.mut(&in)
+			for _, cfg := range []AutonomySettings{a1Cfg, a2Cfg} {
+				if d := EvaluateAutonomyGate(cfg, in); d.Allowed {
+					t.Fatalf("%s must block proposal %s: %+v", cfg.ControlLevel, tc.name, d)
+				}
+			}
+			for _, cfg := range []AutonomySettings{a3Cfg, a4Cfg} {
+				if d := EvaluateAutonomyGate(cfg, in); d.Allowed != tc.allowAtA3 {
+					t.Fatalf("%s proposal %s got allowed=%v want %v: %+v", cfg.ControlLevel, tc.name, d.Allowed, tc.allowAtA3, d)
+				}
+			}
+		})
+	}
+
+	// A1 ask and unknown kinds MUST remain fail-closed without CoordinatorActor across A1..A4.
+	askNoActor := AutonomyGateInput{
+		Stage: "A1", ItemKind: "ask", TaskID: "t-ask", PlanVersion: 1,
+		Risk: RiskLow, Answer: "CSV", AnswerValid: &yes,
+	}
+	unknownNoActor := AutonomyGateInput{
+		Stage: "A1", ItemKind: "", TaskID: "t-unk", PlanVersion: 1, Risk: RiskLow,
+	}
+	for _, cfg := range []AutonomySettings{a1Cfg, a2Cfg, a3Cfg, a4Cfg} {
+		if d := EvaluateAutonomyGate(cfg, askNoActor); d.Allowed {
+			t.Fatalf("%s must block A1 ask without coordinator actor: %+v", cfg.ControlLevel, d)
+		}
+		if d := EvaluateAutonomyGate(cfg, unknownNoActor); d.Allowed {
+			t.Fatalf("%s must block unknown A1 kind without coordinator actor: %+v", cfg.ControlLevel, d)
+		}
+	}
+}

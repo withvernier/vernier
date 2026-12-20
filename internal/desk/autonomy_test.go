@@ -104,7 +104,7 @@ func autonomyGateMatrixCases() []autonomyGateCase {
 		{"A3 stage", true, func(in *coordination.AutonomyGateInput) { in.Stage = "A3" }},
 		{"legacy L3 stage", true, func(in *coordination.AutonomyGateInput) { in.Stage = "L3" }},
 		{"A1 without coordinator actor", false, func(in *coordination.AutonomyGateInput) { in.Stage, in.ItemKind = "A1", "ask" }},
-		{"proposal kind without coordinator actor", false, func(in *coordination.AutonomyGateInput) { in.Stage, in.ItemKind = "A1", "proposal" }},
+		{"A1 unknown kind without coordinator actor", false, func(in *coordination.AutonomyGateInput) { in.Stage, in.ItemKind = "A1", "" }},
 		{"ask kind without coordinator actor", false, func(in *coordination.AutonomyGateInput) { in.ItemKind = "ask" }},
 		{"critical kind", true, func(in *coordination.AutonomyGateInput) { in.ItemKind = "critical" }},
 		{"open A1 blocker", false, func(in *coordination.AutonomyGateInput) { in.HasOpenA1 = true }},
@@ -524,4 +524,57 @@ func TestAutonomyGreenAutopilotL4VetoAndUndo(t *testing.T) {
 	if head := f.git("rev-parse", "main"); head != preMergeSHA {
 		t.Fatalf("expected main rolled back to %s after undo, got %s", preMergeSHA, head)
 	}
+}
+
+func TestSubmitEvaluatorGateHonorsEvalRunOutcomes(t *testing.T) {
+	f := newMergeFixture(t)
+	repo := f.app.repos[f.app.project]
+	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+		ControlLevel: strPtr(coordination.ControlLevelA2), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
+	})
+	writeCommit := func(rel, content string, amend bool) (string, string) {
+		full := filepath.Join(repo.Path, rel)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		f.git("add", rel)
+		if amend {
+			f.git("commit", "--amend", "-m", "feat: "+rel)
+		} else {
+			f.git("commit", "-m", "feat: "+rel)
+		}
+		sha := f.git("rev-parse", "HEAD")
+		tree, err := repo.CommitTreeSHA(t.Context(), sha)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sha, tree
+	}
+	postOutcome := func(runID int64, tid, branch, sha, tree, key string, passed bool) {
+		f.postCheckOutcome(t, transaction.CheckOutcomeRequest{
+			Rev: f.Rev, Run: runID, Plan: 1, Task: tid, Part: "R1", Repo: repo.Key, Root: repo.Path, Branch: branch, SHA: sha, TreeSHA: tree, Holder: "agent",
+			Checks: []transaction.CheckOutcomeItem{{CheckKey: key, Passed: passed, ExitCode: 0, DurationMS: 5, EvidenceRef: "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}},
+		}, 200)
+	}
+	runCase := func(branch, rel, mode string) int64 {
+		tid := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Eval " + mode}, 200)
+		assertDecisionActor(t, f, postActionRes(t, f, Command{Action: "plan", Task: tid, Rows: []Criteria{{Text: "Doc " + mode, Paths: []string{rel}}}}).Request, coordination.AutonomyActorSystem)
+		f.git("checkout", "-B", branch, "main")
+		st := postActionRes(t, f, Command{Action: "start", Task: tid, Part: "R1", Root: repo.Path, Branch: branch, SHA: f.git("rev-parse", "HEAD"), Holder: "agent"})
+		sha, tree := writeCommit(rel, "# "+mode+"\n", false)
+		if mode == "stale_tree" {
+			postOutcome(st.Run, tid, branch, sha, tree, "eval-1", true)
+			sha, tree = writeCommit(rel, "# stale follow-up\n", true)
+			postOutcome(st.Run, tid, branch, sha, tree, "unit", true)
+		} else {
+			postOutcome(st.Run, tid, branch, sha, tree, "eval-1", mode == "pass")
+		}
+		return postActionRes(t, f, Command{Action: "submit", Task: tid, Part: "R1", Run: st.Run, Root: repo.Path, Branch: branch, SHA: sha, Holder: "agent", Body: "Eval " + mode}).Request
+	}
+	assertDecisionActor(t, f, runCase("feat/eval-pass", "docs/eval-pass.md", "pass"), coordination.AutonomyActorSystem)
+	assertDecisionActor(t, f, runCase("feat/eval-fail", "docs/eval-fail.md", "fail"), "")
+	assertDecisionActor(t, f, runCase("feat/eval-stale", "docs/eval-stale.md", "stale_tree"), "")
 }
