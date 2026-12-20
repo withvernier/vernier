@@ -37,10 +37,17 @@ struct SpotlightResults: Decodable {
     var more: Bool?
 
     static func parse(_ raw: Any?) -> Self? {
-        guard let raw, JSONSerialization.isValidJSONObject(raw),
-              let data = try? JSONSerialization.data(withJSONObject: raw), data.count <= 256 * 1024,
-              let value = try? JSONDecoder().decode(Self.self, from: data),
-              value.items.count <= 48, value.more != true || !value.items.isEmpty, Set(value.items.map(\.id)).count == value.items.count,
+        guard let raw, JSONSerialization.isValidJSONObject(raw) else { return nil }
+        let value: Self
+        do {
+            let data = try JSONSerialization.data(withJSONObject: raw)
+            guard data.count <= 256 * 1024 else { return nil }
+            value = try JSONDecoder().decode(Self.self, from: data)
+        } catch {
+            VernierLog.bridge.error("Spotlight result decode failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+        guard value.items.count <= 48, value.more != true || !value.items.isEmpty, Set(value.items.map(\.id)).count == value.items.count,
               value.items.allSatisfy({ !$0.id.isEmpty && !$0.title.isEmpty }) else { return nil }
         return value
     }
@@ -92,11 +99,17 @@ final class VernierSpotlightBridge: SpotlightSource {
     private func invoke(_ operation: String, _ value: String, token: String, offset: Int = 0) async -> Any? {
         guard !Task.isCancelled, let window = target, let origin = window.automationOrigin,
               !window.webView.isLoading else { return nil }
-        let result = try? await window.webView.callAsyncJavaScript(
-            Self.script, arguments: [
-                "expectedOrigin": origin, "operation": operation, "value": value, "token": token, "offset": offset,
-            ], contentWorld: .page
-        )
+        let result: Any?
+        do {
+            result = try await window.webView.callAsyncJavaScript(
+                Self.script, arguments: [
+                    "expectedOrigin": origin, "operation": operation, "value": value, "token": token, "offset": offset,
+                ], contentWorld: .page
+            )
+        } catch {
+            VernierLog.bridge.error("Spotlight JS invoke (\(operation, privacy: .public)) failed: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
         guard !Task.isCancelled, target === window, window.automationOrigin == origin else { return nil }
         return result
     }

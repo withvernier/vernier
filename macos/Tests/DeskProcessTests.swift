@@ -1,101 +1,6 @@
 import Darwin
 import Foundation
 
-private struct TestFailure: Error, CustomStringConvertible {
-    let message: String
-    var description: String { message }
-}
-
-private final class TestHarness {
-    private var passed = 0
-    private var failed = 0
-
-    func run(_ name: String, _ body: () throws -> Void) {
-        do {
-            try body()
-            passed += 1
-            print("PASS \(name)")
-        } catch {
-            failed += 1
-            fputs("FAIL \(name): \(error)\n", stderr)
-        }
-    }
-
-    func finish() -> Int32 {
-        print("Summary: \(passed) passed, \(failed) failed")
-        return failed == 0 ? 0 : 1
-    }
-}
-
-private func XCTAssertTrue(
-    _ condition: Bool,
-    _ message: String = "expected true",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if !condition {
-        throw TestFailure(message: "\(file):\(line): \(message)")
-    }
-}
-
-private func XCTAssertFalse(
-    _ condition: Bool,
-    _ message: String = "expected false",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if condition {
-        throw TestFailure(message: "\(file):\(line): \(message)")
-    }
-}
-
-private func XCTAssertEqual<T: Equatable>(
-    _ actual: T,
-    _ expected: T,
-    _ label: String = "",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if actual != expected {
-        let prefix = label.isEmpty ? "" : "\(label): "
-        throw TestFailure(message: "\(file):\(line): \(prefix)expected \(expected), got \(actual)")
-    }
-}
-
-private func XCTAssertNil<T>(
-    _ value: T?,
-    _ message: String = "expected nil",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if let value {
-        throw TestFailure(message: "\(file):\(line): \(message) (got \(value))")
-    }
-}
-
-private func XCTUnwrap<T>(
-    _ value: T?,
-    _ message: String = "expected non-nil value",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws -> T {
-    guard let value else {
-        throw TestFailure(message: "\(file):\(line): \(message)")
-    }
-    return value
-}
-
-private func withTempDir(_ body: (URL) throws -> Void) throws {
-    let fm = FileManager.default
-    let root = fm.temporaryDirectory.appendingPathComponent(
-        "vrn-swift-tests-\(UUID().uuidString)",
-        isDirectory: true
-    )
-    try fm.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? fm.removeItem(at: root) }
-    try body(root)
-}
-
 private func posixPermissions(of path: String) throws -> Int {
     let attrs = try FileManager.default.attributesOfItem(atPath: path)
     let perms = try XCTUnwrap(attrs[.posixPermissions] as? NSNumber, "missing posixPermissions for \(path)")
@@ -576,6 +481,9 @@ private func testPeerRepoIsolationDeterminism() throws {
         try XCTAssertEqual(planA.path, dataA)
         try XCTAssertEqual(planB.path, dataB)
         try XCTAssertTrue(planA.isIsolated && planB.isIsolated)
+        try XCTAssertEqual(LegacyDataMigrator.sha256HexPrefix("vernier", byteCount: 4).count, 8)
+        try XCTAssertEqual(LegacyDataMigrator.sha256HexPrefix("vernier", byteCount: 6).count, 12)
+        try XCTAssertEqual(LegacyDataMigrator.sha256HexPrefix("vernier", byteCount: 0), "")
     }
 }
 

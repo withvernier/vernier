@@ -22,11 +22,15 @@ enum LegacyDataMigrator {
         URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().standardizedFileURL.path
     }
 
-    static func isolatedDataPath(for canonicalRepo: String, home: String) -> String {
-        let hash12 = SHA256.hash(data: Data(canonicalRepo.utf8))
-            .prefix(6)
+    static func sha256HexPrefix(_ value: String, byteCount: Int) -> String {
+        SHA256.hash(data: Data(value.utf8))
+            .prefix(max(0, byteCount))
             .map { String(format: "%02x", $0) }
             .joined()
+    }
+
+    static func isolatedDataPath(for canonicalRepo: String, home: String) -> String {
+        let hash12 = sha256HexPrefix(canonicalRepo, byteCount: 6)
         let baseName = URL(fileURLWithPath: canonicalRepo).lastPathComponent
         let cleanSlug = String(baseName.map {
             ($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")) ? $0 : "-"

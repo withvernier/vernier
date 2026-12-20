@@ -109,18 +109,9 @@ extension VernierProjectWindowController {
     func pushCLIInstallStatusToWeb(_ status: MacosCLIInstallStatus) {
         guard activeDeskURL != nil, !isShowingBootScreen else { return }
         let payload = status.toJSONDict()
-        let encoded: String?
-        if let appEncoded = appDelegate?.encodeJSJSON(payload) {
-            encoded = appEncoded
-        } else if let data = try? JSONSerialization.data(withJSONObject: payload, options: []),
-                  let raw = String(data: data, encoding: .utf8) {
-            encoded = raw
-                .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
-                .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
-        } else {
-            encoded = nil
+        guard let encoded = appDelegate?.encodeJSJSON(payload) ?? VernierAppDelegate.encodeJSJSON(payload) else {
+            return
         }
-        guard let encoded else { return }
         let js = """
         window.__vernierNativeCLIStatus?.(\(encoded));
         window.dispatchEvent(new CustomEvent('vernierCLIStatus', { detail: \(encoded) }));

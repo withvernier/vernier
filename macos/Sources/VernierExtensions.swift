@@ -47,7 +47,15 @@ final class VernierExtensions: NSObject {
     }
 
     private func offerNext() {
-        guard offered == nil, let draft = try? group.next() else { return }
+        guard offered == nil else { return }
+        let draft: SharedDraft?
+        do {
+            draft = try group.next()
+        } catch {
+            Self.logger.error("Could not load next shared draft: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        guard let draft else { return }
         offered = draft.id
         center.post(name: .init("Vernier.SharedDraft"), object: nil, userInfo: [
             "id": draft.id, "title": draft.title, "body": draft.body, "files": draft.files,

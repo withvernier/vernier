@@ -2,16 +2,6 @@ import AppKit
 import WebKit
 @testable import VernierShell
 
-private struct SpotlightFailure: Error, CustomStringConvertible {
-    let description: String
-}
-
-private func XCTAssertTrue(_ condition: Bool, file: StaticString = #fileID, line: UInt = #line) throws {
-    guard condition else {
-        throw SpotlightFailure(description: "\(file):\(line) expected true")
-    }
-}
-
 @MainActor
 private final class Fixture: SpotlightSource {
     let projectName = "Sample"
@@ -121,7 +111,7 @@ struct SpotlightTests {
         defer { ui.dismiss() }
         guard let glass = ui.panel.contentView as? SearchBackdrop,
               let tint = glass.subviews.first(where: { ($0 as? NSBox)?.boxType == .custom }) as? NSBox else {
-            throw SpotlightFailure(description: "Missing search material")
+            throw TestFailure(message: "Missing search material")
         }
         try XCTAssertTrue(glass.blendingMode == .behindWindow && glass.material == .sidebar && glass.state == .active)
         try XCTAssertTrue(!ui.panel.isOpaque && ui.panel.alphaValue == 1 && glass.layer?.masksToBounds == true)
@@ -190,7 +180,7 @@ struct SpotlightTests {
         motion.close(panel, selecting: false) { cleanups += 1 }
         guard let exit = motion.outgoing,
               let fade = exit.contentView?.layer?.animation(forKey: "search.departure") as? CAAnimationGroup else {
-            throw SpotlightFailure(description: "Missing departure animation")
+            throw TestFailure(message: "Missing departure animation")
         }
         try XCTAssertTrue(!panel.isVisible && exit.isVisible && exit.ignoresMouseEvents && !exit.isKeyWindow)
         try XCTAssertTrue(exit.contentView === original && fade.duration > 0 && fade.duration < 0.2)
@@ -226,7 +216,7 @@ struct SpotlightTests {
             let root = ui.panel.contentView!
             root.layoutSubtreeIfNeeded()
             guard let list = ui.scroll.documentView as? NSTableView else {
-                throw SpotlightFailure(description: "Missing search list")
+                throw TestFailure(message: "Missing search list")
             }
             try XCTAssertTrue(list.rect(ofRow: 0).height == list.rect(ofRow: 1).height)
             try XCTAssertTrue(ui.scroll.frame.minY == ui.preview.frame.minY && ui.scroll.frame.maxY == ui.preview.frame.maxY)
@@ -281,13 +271,13 @@ struct SpotlightTests {
     @MainActor
     private static func brightness(_ view: NSView, at point: CGPoint) throws -> CGFloat {
         guard let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
-            throw SpotlightFailure(description: "Missing search bitmap")
+            throw TestFailure(message: "Missing search bitmap")
         }
         view.cacheDisplay(in: view.bounds, to: bitmap)
         let x = Int(point.x * CGFloat(bitmap.pixelsWide) / view.bounds.width)
         let y = Int((view.isFlipped ? point.y : view.bounds.height - point.y) * CGFloat(bitmap.pixelsHigh) / view.bounds.height)
         guard let sample = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else {
-            throw SpotlightFailure(description: "Missing pixel sample")
+            throw TestFailure(message: "Missing pixel sample")
         }
         return sample.brightnessComponent
     }
@@ -458,7 +448,7 @@ struct SpotlightTests {
             if predicate() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
-        throw SpotlightFailure(description: "Timed out waiting for Spotlight")
+        throw TestFailure(message: "Timed out waiting for Spotlight")
     }
 
     @MainActor

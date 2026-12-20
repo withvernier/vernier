@@ -4,10 +4,10 @@ import Carbon.HIToolbox
 enum SearchShortcut: String, CaseIterable {
     case optionSpace, controlOptionSpace, commandOptionK, off
 
-    static let preference = "vrn.desktop.globalSearchShortcut"
+    static let preference = VernierSettingsStore.Key.globalSearchShortcut
 
     static func saved(in defaults: UserDefaults = .standard) -> Self {
-        defaults.string(forKey: preference).flatMap(Self.init(rawValue:)) ?? .optionSpace
+        VernierSettingsStore(defaults: defaults).globalSearchShortcutRaw.flatMap(Self.init(rawValue:)) ?? .optionSpace
     }
 
     var keys: (code: UInt32, modifiers: UInt32)? {
@@ -110,7 +110,7 @@ extension VernierAppDelegate {
             automationWarning("This shortcut is unavailable. Try another one.", "Это сочетание недоступно. Выберите другое.")
             return
         }
-        UserDefaults.standard.set(raw, forKey: SearchShortcut.preference)
+        VernierSettingsStore.shared.globalSearchShortcutRaw = raw
         for item in sender.menu?.items ?? [] { item.state = item === sender ? .on : .off }
     }
 

@@ -86,9 +86,12 @@ vrn_bin=""
 cleanup_vrn_tmp() {
   if [ -n "$vrn_tmp" ]; then
     rm -rf "$vrn_tmp"
+    vrn_tmp=""
   fi
 }
 trap cleanup_vrn_tmp EXIT
+trap 'cleanup_vrn_tmp; trap - INT; kill -INT $$' INT
+trap 'cleanup_vrn_tmp; trap - TERM; kill -TERM $$' TERM
 
 ensure_vrn_bin() {
   if [ -n "$vrn_bin" ]; then

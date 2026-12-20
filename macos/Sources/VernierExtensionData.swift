@@ -1,5 +1,11 @@
 import Foundation
+import OSLog
 import Security
+
+nonisolated private let extensionDataLog = Logger(
+    subsystem: Bundle.main.bundleIdentifier ?? "dev.vernier.desk",
+    category: "extensions"
+)
 
 struct VernierSnapshot: Codable, Equatable {
     static let kind = "VernierDesk"
@@ -122,10 +128,15 @@ struct VernierGroup {
     private var widgetURL: URL { root.appendingPathComponent("widget.json") }
 
     func snapshot() -> VernierSnapshot? {
-        guard let data = try? readRegular(widgetURL, limit: 1024, privateCopy: true),
-              let value = try? JSONDecoder().decode(VernierSnapshot.self, from: data),
-              value.destination != nil else { return nil }
-        return value
+        guard manager.fileExists(atPath: widgetURL.path) else { return nil }
+        do {
+            let data = try readRegular(widgetURL, limit: 1024, privateCopy: true)
+            let value = try JSONDecoder().decode(VernierSnapshot.self, from: data)
+            return value.destination != nil ? value : nil
+        } catch {
+            extensionDataLog.error("Failed to read or decode widget snapshot: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
     }
 
     func update(_ value: VernierSnapshot) throws -> Bool {
@@ -206,12 +217,21 @@ struct VernierGroup {
         let urls = try manager.contentsOfDirectory(at: root, includingPropertiesForKeys: [.creationDateKey],
                                                    options: .skipsHiddenFiles)
         let ids = urls.compactMap { url -> (String, Date)? in
-            guard UUID(uuidString: url.lastPathComponent) != nil,
-                  let date = try? url.resourceValues(forKeys: [.creationDateKey]).creationDate else { return nil }
-            return (url.lastPathComponent, date)
+            guard UUID(uuidString: url.lastPathComponent) != nil else { return nil }
+            do {
+                guard let date = try url.resourceValues(forKeys: [.creationDateKey]).creationDate else { return nil }
+                return (url.lastPathComponent, date)
+            } catch {
+                extensionDataLog.error("Failed to read creation date for shared draft \(url.lastPathComponent, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                return nil
+            }
         }
         for (id, _) in ids.sorted(by: { $0.1 < $1.1 }) {
-            if let draft = try? draft(id) { return draft }
+            do {
+                return try draft(id)
+            } catch {
+                extensionDataLog.error("Skipping invalid shared draft \(id, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            }
         }
         return nil
     }

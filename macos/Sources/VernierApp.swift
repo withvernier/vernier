@@ -4,9 +4,6 @@ import ServiceManagement
 @preconcurrency import UserNotifications
 import WebKit
 
-let kNotificationsEnabledKey = "vrn.desktop.notificationsEnabled"
-let kLaunchAtLoginKey = "vrn.desktop.launchAtLogin"
-
 enum LaunchAtLoginResult {
     case enabled
     case requiresApproval
@@ -42,21 +39,16 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     private var sigintSource: DispatchSourceSignal?
     private let wakeObserver = DeskWakeObserver()
     private var recentLauncher: VernierRecentLauncherController?
+    private var terminationReplyReady = false
+    private var isAwaitingTerminationShutdown = false
 
     var activeController: VernierProjectWindowController? {
         windowRegistry.mostRecentController
     }
 
     var notificationsUserEnabled: Bool {
-        get {
-            if UserDefaults.standard.object(forKey: kNotificationsEnabledKey) == nil {
-                return true
-            }
-            return UserDefaults.standard.bool(forKey: kNotificationsEnabledKey)
-        }
-        set {
-            UserDefaults.standard.set(newValue, forKey: kNotificationsEnabledKey)
-        }
+        get { VernierSettingsStore.shared.notificationsEnabled }
+        set { VernierSettingsStore.shared.notificationsEnabled = newValue }
     }
 
     static func main() {
@@ -95,6 +87,24 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidBecomeActive(_ notification: Notification) {
         guard startupRoutes == nil, !(NSApp.keyWindow is SpotlightWindow) else { return }
         NotificationCenter.default.post(name: Notification.Name("Vernier.ExtensionsReady"), object: nil)
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if terminationReplyReady { return .terminateNow }
+        if isAwaitingTerminationShutdown { return .terminateLater }
+        _ = windowRegistry.stopAllForTermination()
+        guard DeskProcessShutdown.hasPendingTasks else {
+            terminationReplyReady = true
+            return .terminateNow
+        }
+        isAwaitingTerminationShutdown = true
+        Task { @MainActor [weak self] in
+            await DeskProcessShutdown.waitForPending()
+            self?.terminationReplyReady = true
+            self?.isAwaitingTerminationShutdown = false
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -197,21 +207,15 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func setupSignalHandlers() {
-        signal(SIGTERM, SIG_IGN)
-        let termSource = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
-        termSource.setEventHandler {
-            NSApp.terminate(nil)
+        func observe(_ sig: Int32) -> DispatchSourceSignal {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { NSApp.terminate(nil) }
+            source.resume()
+            return source
         }
-        termSource.resume()
-        self.sigtermSource = termSource
-
-        signal(SIGINT, SIG_IGN)
-        let intSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-        intSource.setEventHandler {
-            NSApp.terminate(nil)
-        }
-        intSource.resume()
-        self.sigintSource = intSource
+        sigtermSource = observe(SIGTERM)
+        sigintSource = observe(SIGINT)
     }
 
     private func setupWakeObserver() {
@@ -229,19 +233,12 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     func handleNotifyDismissMessage(_ body: Any, source: NotificationWindow) {
         let rawIds: [String]
         if let dict = body as? [String: Any] {
-            if let list = dict["ids"] as? [Any] {
-                rawIds = list.compactMap { $0 as? String }
-            } else if let single = dict["id"] as? String {
-                rawIds = [single]
-            } else {
-                rawIds = []
-            }
+            rawIds = (dict["ids"] as? [Any])?.compactMap { $0 as? String }
+                ?? (dict["id"] as? String).map { [$0] } ?? []
         } else if let list = body as? [Any] {
             rawIds = list.compactMap { $0 as? String }
-        } else if let single = body as? String {
-            rawIds = [single]
         } else {
-            rawIds = []
+            rawIds = (body as? String).map { [$0] } ?? []
         }
         dismissNotifications(ids: rawIds.compactMap(source.identifier))
     }
@@ -311,7 +308,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
 
     var isLaunchAtLoginEnabled: Bool {
         guard isRunningInsideAppBundle() else {
-            return UserDefaults.standard.bool(forKey: kLaunchAtLoginKey)
+            return VernierSettingsStore.shared.launchAtLogin
         }
         let status = SMAppService.mainApp.status
         if status == .enabled || status == .requiresApproval {
@@ -322,7 +319,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
 
     func launchAtLoginStatusDescription() -> String {
         guard isRunningInsideAppBundle() else {
-            return UserDefaults.standard.bool(forKey: kLaunchAtLoginKey)
+            return VernierSettingsStore.shared.launchAtLogin
                 ? VernierL10n.t("login.status.outsideAppSaved")
                 : VernierL10n.t("login.status.disabled")
         }
@@ -343,7 +340,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applyLaunchAtLogin(_ enabled: Bool) -> LaunchAtLoginResult {
-        UserDefaults.standard.set(enabled, forKey: kLaunchAtLoginKey)
+        VernierSettingsStore.shared.launchAtLogin = enabled
         guard isRunningInsideAppBundle() else {
             return .fallbackPreferenceOnly(
                 enabled: enabled,
@@ -526,9 +523,15 @@ extension VernierAppDelegate {
 
 extension VernierProjectWindowController {
     func ingestMeetingTranscript(_ file: URL, id: String) async -> Bool {
-        guard isLocalRepo, let origin = automationOrigin,
-              let markdown = try? String(contentsOf: file, encoding: .utf8),
-              markdown.split(separator: "\n").count > 1 else { return false }
+        guard isLocalRepo, let origin = automationOrigin else { return false }
+        let markdown: String
+        do {
+            markdown = try String(contentsOf: file, encoding: .utf8)
+        } catch {
+            VernierLog.app.error("Failed to read meeting transcript: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
+        guard markdown.split(separator: "\n").count > 1 else { return false }
         let title = VernierMeetingRecorder.title()
         let script = """
         if (location.origin !== expectedOrigin) return false;
@@ -564,10 +567,15 @@ extension VernierProjectWindowController {
         }
         return parts.length > 0;
         """
-        let result = try? await webView.callAsyncJavaScript(
-            script, arguments: ["expectedOrigin": origin, "id": id, "title": title, "body": markdown], contentWorld: .page
-        )
-        return result as? Bool == true
+        do {
+            let result = try await webView.callAsyncJavaScript(
+                script, arguments: ["expectedOrigin": origin, "id": id, "title": title, "body": markdown], contentWorld: .page
+            )
+            return result as? Bool == true
+        } catch {
+            VernierLog.bridge.error("Meeting transcript ingest JS call failed: \(error.localizedDescription, privacy: .public)")
+            return false
+        }
     }
 }
 

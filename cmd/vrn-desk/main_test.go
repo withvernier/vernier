@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -380,4 +382,92 @@ func TestOpenProjectAutoDetectsDevelopBranch(t *testing.T) {
 		t.Fatalf("desk.Open demo with empty branch failed: %v", err)
 	}
 	t.Cleanup(demoApp.Close)
+}
+
+func TestWriteServeErrorMachineReadableProjectConflict(t *testing.T) {
+	var conflictBuf bytes.Buffer
+	conflictErr := errors.New("каталог привязан к другому проекту или режиму. Проверьте -data, -project, -repo и -branch")
+	exitCode := writeServeError(&conflictBuf, conflictErr)
+	if exitCode != exitCodeProjectDirConflict {
+		t.Fatalf("expected exit code %d, got %d", exitCodeProjectDirConflict, exitCode)
+	}
+	lines := strings.Split(strings.TrimSpace(conflictBuf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("expected JSON marker line plus human message, got %d lines: %q", len(lines), conflictBuf.String())
+	}
+	var parsed structuredDeskError
+	if err := json.Unmarshal([]byte(lines[0]), &parsed); err != nil {
+		t.Fatalf("first line must be valid JSON: %v (line=%q)", err, lines[0])
+	}
+	if parsed.Error != errCodeProjectDirConflict {
+		t.Fatalf("expected vrn_error=%q, got %q", errCodeProjectDirConflict, parsed.Error)
+	}
+	if !strings.Contains(parsed.Message, "каталог привязан к другому проекту") {
+		t.Fatalf("expected human message in JSON payload, got %q", parsed.Message)
+	}
+	if lines[1] != conflictErr.Error() {
+		t.Fatalf("expected intact human-readable message on stderr, got %q", lines[1])
+	}
+
+	var genericBuf bytes.Buffer
+	genericExit := writeServeError(&genericBuf, errors.New("listen tcp4: address already in use"))
+	if genericExit != 1 {
+		t.Fatalf("expected generic exit code 1, got %d", genericExit)
+	}
+	if strings.Contains(genericBuf.String(), `"vrn_error"`) {
+		t.Fatalf("generic error should not emit vrn_error marker: %q", genericBuf.String())
+	}
+	if !strings.Contains(genericBuf.String(), "address already in use") {
+		t.Fatalf("expected generic human message, got %q", genericBuf.String())
+	}
+}
+
+func TestOpenProjectConflictEmitsStructuredMarker(t *testing.T) {
+	t.Setenv("VRN_OV_URL", "")
+	t.Setenv("VRN_OV_HUB_REPO", "")
+	t.Setenv("VRN_EMBED_URL", "")
+
+	initRepo := func(t *testing.T) string {
+		t.Helper()
+		dir := t.TempDir()
+		run := func(args ...string) {
+			cmd := exec.CommandContext(t.Context(), "git", append([]string{
+				"-C", dir, "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+				"-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+			}, args...)...)
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "LC_ALL=C", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v\n%s", args, err, out)
+			}
+		}
+		run("init", "--template=", "-b", "main")
+		run("commit", "--allow-empty", "-m", "init")
+		return dir
+	}
+
+	repoA := initRepo(t)
+	repoB := initRepo(t)
+	dataDir := newTestDeskDataDir(t, "vrn-desk-conflict-")
+
+	appA, err := desk.OpenProject(t.Context(), dataDir, repoA, "main")
+	if err != nil {
+		t.Fatalf("desk.OpenProject repoA failed: %v", err)
+	}
+	appA.Close()
+
+	_, err = desk.OpenProject(t.Context(), dataDir, repoB, "main")
+	if err == nil {
+		t.Fatal("expected project directory conflict when opening repoB on repoA dataDir")
+	}
+	code, exitCode := classifyServeError(err)
+	if code != errCodeProjectDirConflict || exitCode != exitCodeProjectDirConflict {
+		t.Fatalf("expected (%q, %d), got (%q, %d) for err=%v", errCodeProjectDirConflict, exitCodeProjectDirConflict, code, exitCode, err)
+	}
+	var out bytes.Buffer
+	if got := writeServeError(&out, err); got != exitCodeProjectDirConflict {
+		t.Fatalf("expected exit code %d, got %d", exitCodeProjectDirConflict, got)
+	}
+	if !strings.Contains(out.String(), `"vrn_error":"project_dir_conflict"`) {
+		t.Fatalf("expected structured conflict JSON marker, got %q", out.String())
+	}
 }

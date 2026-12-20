@@ -467,7 +467,13 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
     private func handleNotifyTestAction(source: NotificationWindow) {
         Task { @MainActor in
             let center = UNUserNotificationCenter.current()
-            let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+            let granted: Bool
+            do {
+                granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+            } catch {
+                VernierLog.notifications.error("Notification test authorization failed: \(error.localizedDescription, privacy: .public)")
+                granted = false
+            }
             self.notificationsAuthorized = granted
             if granted {
                 let pending = self.windowRegistry.controller(forNotificationWindow: source)?.menuPendingItems.first
@@ -506,7 +512,13 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
                 return
             }
             if settings.authorizationStatus == .notDetermined {
-                let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+                let granted: Bool
+                do {
+                    granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
+                } catch {
+                    VernierLog.notifications.error("Notification toggle authorization failed: \(error.localizedDescription, privacy: .public)")
+                    granted = false
+                }
                 self.notificationsAuthorized = granted
                 self.notificationsUserEnabled = granted
                 if granted {

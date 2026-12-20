@@ -11,11 +11,131 @@ enum DeskLifecyclePolicy {
     static let maxRapidRestarts: Int = 5
     /// Brief settle delay after macOS wake before probing loopback health.
     static let wakeHealthProbeDelayNanoseconds: UInt64 = 800_000_000
+    /// Dedicated exit code emitted by vrn-desk when -data is bound to another project or mode.
+    static let projectDirConflictExitCode: Int32 = 78
+    /// Machine-readable vrn_error code emitted as a JSON line on stderr by vrn-desk.
+    static let projectDirConflictErrorCode = "project_dir_conflict"
+
+    private struct StructuredDeskError: Decodable {
+        let vrnError: String?
+
+        enum CodingKeys: String, CodingKey {
+            case vrnError = "vrn_error"
+        }
+    }
+
+    static func isProjectDirectoryConflict(exitStatus: Int32, logs: String) -> Bool {
+        if exitStatus == projectDirConflictExitCode {
+            return true
+        }
+        for rawLine in logs.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("{"), line.hasSuffix("}"),
+                  let data = line.data(using: .utf8) else { continue }
+            do {
+                let parsed = try JSONDecoder().decode(StructuredDeskError.self, from: data)
+                if parsed.vrnError == projectDirConflictErrorCode {
+                    return true
+                }
+            } catch {
+                // Ignore unrelated JSON log lines from vrn-desk or subprocesses.
+            }
+        }
+        // Legacy fallback for older vrn-desk binaries that predate the structured vrn_error marker.
+        return logs.contains("каталог привязан к другому проекту")
+    }
 
     static func backoffDelay(forAttempt attempt: Int) -> TimeInterval {
         let clamped = max(1, attempt)
         let seconds = pow(2.0, Double(clamped - 1))
         return min(seconds, 15.0)
+    }
+}
+
+struct OwnedDeskShutdownHandle: @unchecked Sendable {
+    let process: Process
+    let readHandle: FileHandle?
+    let legacyImport: LegacyImportRecord?
+}
+
+enum DeskProcessShutdown {
+    @MainActor
+    private static var pendingTasks: [UUID: Task<Void, Never>] = [:]
+
+    @MainActor
+    static var hasPendingTasks: Bool { !pendingTasks.isEmpty }
+
+    @MainActor
+    @discardableResult
+    static func schedule(
+        _ handles: [OwnedDeskShutdownHandle],
+        graceSeconds: TimeInterval = DeskLifecyclePolicy.stopGraceSeconds,
+        pollNanoseconds: UInt64 = 50_000_000
+    ) -> Task<Void, Never>? {
+        guard !handles.isEmpty else { return nil }
+        for handle in handles where handle.process.isRunning {
+            handle.process.terminate()
+        }
+        let id = UUID()
+        let task = Task<Void, Never> {
+            await terminateInParallel(
+                handles,
+                graceSeconds: graceSeconds,
+                pollNanoseconds: pollNanoseconds,
+                alreadySentTerminate: true
+            )
+            await MainActor.run {
+                _ = pendingTasks.removeValue(forKey: id)
+            }
+        }
+        pendingTasks[id] = task
+        return task
+    }
+
+    @MainActor
+    static func waitForPending() async {
+        while !pendingTasks.isEmpty {
+            let snapshot = Array(pendingTasks.values)
+            for task in snapshot {
+                await task.value
+            }
+        }
+    }
+
+    nonisolated static func terminateInParallel(
+        _ handles: [OwnedDeskShutdownHandle],
+        graceSeconds: TimeInterval = DeskLifecyclePolicy.stopGraceSeconds,
+        pollNanoseconds: UInt64 = 50_000_000,
+        alreadySentTerminate: Bool = false
+    ) async {
+        guard !handles.isEmpty else { return }
+        await Task.detached(priority: .userInitiated) {
+            let running = handles.filter { $0.process.isRunning }
+            if !alreadySentTerminate {
+                for handle in running {
+                    handle.process.terminate()
+                }
+            }
+            if !running.isEmpty {
+                let deadline = ContinuousClock.now.advanced(by: .seconds(max(0, graceSeconds)))
+                while ContinuousClock.now < deadline, running.contains(where: { $0.process.isRunning }) {
+                    try? await Task.sleep(nanoseconds: pollNanoseconds)
+                }
+                for handle in running where handle.process.isRunning {
+                    kill(handle.process.processIdentifier, SIGKILL)
+                }
+                let killDeadline = ContinuousClock.now.advanced(by: .milliseconds(250))
+                while ContinuousClock.now < killDeadline, running.contains(where: { $0.process.isRunning }) {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                }
+            }
+            for handle in handles {
+                try? handle.readHandle?.close()
+                if let legacyImport = handle.legacyImport {
+                    LegacyDataMigrator.rollback(legacyImport)
+                }
+            }
+        }.value
     }
 }
 
@@ -122,7 +242,7 @@ extension DeskProcessManager {
         var readiness = DeskStartupReadiness(directory: startupDir)
         while lifecycleState.generation == generation {
             if Task.isCancelled {
-                stopIfOwned()
+                await stopIfOwnedAsync()
                 return .cancelled
             }
             if !proc.isRunning {
@@ -130,16 +250,19 @@ extension DeskProcessManager {
                 try? await Task.sleep(nanoseconds: 60_000_000)
                 guard lifecycleState.generation == generation else { return .cancelled }
                 if Task.isCancelled {
-                    stopIfOwned()
+                    await stopIfOwnedAsync()
                     return .cancelled
                 }
                 let failureLogs = logs.dump()
-                stopIfOwned()
-                let isProjectMismatch = failureLogs.contains("каталог привязан к другому проекту")
+                await stopIfOwnedAsync()
+                let isProjectMismatch = DeskLifecyclePolicy.isProjectDirectoryConflict(
+                    exitStatus: status,
+                    logs: failureLogs
+                )
                 if usingDefaultDir && !preferIsolated && isProjectMismatch {
                     let canonical = canonicalRepoPath(selectedRepo)
-                    if UserDefaults.standard.string(forKey: kDeskDefaultDataRepoKey) == canonical {
-                        UserDefaults.standard.removeObject(forKey: kDeskDefaultDataRepoKey)
+                    if settings.defaultDataRepo == canonical {
+                        settings.defaultDataRepo = nil
                     }
                     return await spawnBundledDesk(
                         helperURL: helperURL,
@@ -167,7 +290,7 @@ extension DeskProcessManager {
             if Task.isCancelled || !proc.isRunning { continue }
             if serverReady {
                 if usingDefaultDir {
-                    UserDefaults.standard.set(canonicalRepoPath(selectedRepo), forKey: kDeskDefaultDataRepoKey)
+                    settings.defaultDataRepo = canonicalRepoPath(selectedRepo)
                 } else if let legacyImport {
                     LegacyDataMigrator.markMigrated(legacyImport, repoPath: canonicalRepoPath(selectedRepo))
                 }
@@ -181,7 +304,7 @@ extension DeskProcessManager {
 
         guard lifecycleState.generation == generation else { return .cancelled }
         let timeoutLogs = logs.dump()
-        stopIfOwned()
+        await stopIfOwnedAsync()
         return .failed(
             title: VernierL10n.t("desk.error.timeoutTitle"),
             detail: VernierL10n.t("desk.error.timeoutDetail", args: ["url": targetURL.absoluteString]),
@@ -189,7 +312,7 @@ extension DeskProcessManager {
         )
     }
 
-    func stopIfOwned() {
+    func detachOwnedProcessForShutdown() -> OwnedDeskShutdownHandle? {
         lifecycleState.restartTask?.cancel()
         lifecycleState.restartTask = nil
         lifecycleState.isReadyForAutoRestart = false
@@ -197,9 +320,6 @@ extension DeskProcessManager {
 
         let legacyImport = lifecycleState.pendingLegacyImport
         lifecycleState.pendingLegacyImport = nil
-        defer {
-            if let legacyImport { LegacyDataMigrator.rollback(legacyImport) }
-        }
 
         let handle = childPipeReadHandle
         childPipeReadHandle = nil
@@ -207,23 +327,31 @@ extension DeskProcessManager {
 
         guard ownsServer, let proc = childProcess else {
             try? handle?.close()
-            return
+            if let legacyImport { LegacyDataMigrator.rollback(legacyImport) }
+            return nil
         }
         ownsServer = false
         childProcess = nil
         proc.terminationHandler = nil
+        return OwnedDeskShutdownHandle(process: proc, readHandle: handle, legacyImport: legacyImport)
+    }
 
-        if proc.isRunning {
-            proc.terminate()
-            let deadline = Date().addingTimeInterval(DeskLifecyclePolicy.stopGraceSeconds)
-            while proc.isRunning && Date() < deadline {
-                Thread.sleep(forTimeInterval: 0.05)
-            }
-            if proc.isRunning {
-                kill(proc.processIdentifier, SIGKILL)
-            }
+    @discardableResult
+    func stopIfOwned(graceSeconds: TimeInterval = DeskLifecyclePolicy.stopGraceSeconds) -> Task<Void, Never>? {
+        guard let handle = detachOwnedProcessForShutdown() else { return nil }
+        return DeskProcessShutdown.schedule([handle], graceSeconds: graceSeconds)
+    }
+
+    func stopIfOwnedAsync(graceSeconds: TimeInterval = DeskLifecyclePolicy.stopGraceSeconds) async {
+        guard let handle = detachOwnedProcessForShutdown() else { return }
+        if handle.process.isRunning {
+            handle.process.terminate()
         }
-        try? handle?.close()
+        await DeskProcessShutdown.terminateInParallel(
+            [handle],
+            graceSeconds: graceSeconds,
+            alreadySentTerminate: true
+        )
     }
 }
 

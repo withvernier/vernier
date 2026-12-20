@@ -162,10 +162,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
     }
 
     private static func shortKeyHash(_ key: String) -> String {
-        SHA256.hash(data: Data(key.utf8))
-            .prefix(4)
-            .map { String(format: "%02x", $0) }
-            .joined()
+        LegacyDataMigrator.sha256HexPrefix(key, byteCount: 4)
     }
 
     private static func makeWebViewConfiguration(forKey key: String) -> WKWebViewConfiguration {
@@ -221,16 +218,16 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         win.toolbar = toolbar
         win.toolbarStyle = .unified
 
-        let defaults = UserDefaults.standard
+        let settings = VernierSettingsStore.shared
         let isDarkSystem = NSApp.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let initialDark = (defaults.object(forKey: lastThemeDarkDefaultsKey) as? Bool) ?? isDarkSystem
-        applyTheme(to: win, dark: initialDark, backgroundHex: defaults.string(forKey: lastThemeBackgroundHexDefaultsKey))
+        let initialDark = settings.lastThemeDark ?? isDarkSystem
+        applyTheme(to: win, dark: initialDark, backgroundHex: settings.lastThemeBackgroundHex)
 
         let autosaveKey = "VernierProjectWindow-\(hash8)"
-        if UserDefaults.standard.string(forKey: "NSWindow Frame \(autosaveKey)") != nil {
+        if settings.hasSavedWindowFrame(named: autosaveKey) {
             win.setFrameUsingName(autosaveKey)
         } else if cascadeIndex == 0,
-                  UserDefaults.standard.string(forKey: "NSWindow Frame VernierMainWindowV2") != nil {
+                  settings.hasSavedWindowFrame(named: "VernierMainWindowV2") {
             win.setFrameUsingName("VernierMainWindowV2")
         } else {
             win.setFrame(initialRect, display: false)
@@ -239,8 +236,8 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         return win
     }
 
-    static let lastThemeDarkDefaultsKey = "vernier.lastThemeDark"
-    static let lastThemeBackgroundHexDefaultsKey = "vernier.lastThemeBackgroundHex"
+    static let lastThemeDarkDefaultsKey = VernierSettingsStore.Key.lastThemeDark
+    static let lastThemeBackgroundHexDefaultsKey = VernierSettingsStore.Key.lastThemeBackgroundHex
 
     static func colorFromHex(_ raw: String?) -> NSColor? {
         guard let s = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -275,12 +272,12 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
 
     func applyWindowTheme(dark: Bool, backgroundHex: String? = nil) {
         Self.applyTheme(to: window, dark: dark, backgroundHex: backgroundHex)
-        let defaults = UserDefaults.standard
-        defaults.set(dark, forKey: Self.lastThemeDarkDefaultsKey)
+        let settings = VernierSettingsStore.shared
+        settings.lastThemeDark = dark
         if let hex = backgroundHex?.trimmingCharacters(in: .whitespacesAndNewlines), Self.colorFromHex(hex) != nil {
-            defaults.set(hex, forKey: Self.lastThemeBackgroundHexDefaultsKey)
+            settings.lastThemeBackgroundHex = hex
         } else {
-            defaults.removeObject(forKey: Self.lastThemeBackgroundHexDefaultsKey)
+            settings.lastThemeBackgroundHex = nil
         }
     }
 
@@ -449,9 +446,13 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
                 req.cachePolicy = .reloadIgnoringLocalCacheData
                 webView.load(req)
             } else {
-                _ = try? await webView.evaluateJavaScript(
-                    "window.dispatchEvent(new Event('online')); window.dispatchEvent(new CustomEvent('vernier:wake'));"
-                )
+                do {
+                    _ = try await webView.evaluateJavaScript(
+                        "window.dispatchEvent(new Event('online')); window.dispatchEvent(new CustomEvent('vernier:wake'));"
+                    )
+                } catch {
+                    VernierLog.window.error("Wake JS dispatch failed: \(error.localizedDescription, privacy: .public)")
+                }
             }
             return
         }
@@ -459,12 +460,18 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         bootDesk(forceRestart: false)
     }
 
-    func stopDesk() {
+    func detachDeskForShutdown() -> OwnedDeskShutdownHandle? {
         for task in automationTasks.values { task.cancel() }
         automationTasks.removeAll()
         bootTask?.cancel()
         bootTask = nil
-        deskManager.stopIfOwned()
+        return deskManager.detachOwnedProcessForShutdown()
+    }
+
+    func stopDesk() {
+        if let handle = detachDeskForShutdown() {
+            DeskProcessShutdown.schedule([handle])
+        }
     }
 
     // MARK: - NSWindowDelegate

@@ -279,9 +279,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Verify macOS Swift shell and app destination
+      - name: Verify macOS Swift shell, extensions, sync, and app destination
         run: |
           bash macos/scripts/run-tests.sh
+          bash macos/scripts/test-extensions.sh
+          bash macos/scripts/test-sync-extensions.sh
           python3 scripts/test-release-config.py app
 
   docs-verify:

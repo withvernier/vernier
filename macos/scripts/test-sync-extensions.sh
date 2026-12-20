@@ -10,17 +10,21 @@ APP="$TMP/Target with spaces.app"
 REPO="$TMP/source"
 mkdir -p "$APP/Contents/"{MacOS,Helpers/postgres,Resources} "$REPO/"{bin,macos/{Sources,Resources,scripts}} "$TMP/tools"
 cp "$HERE/sync-app.sh" "$REPO/macos/"
-cp "$HERE/scripts/"{app-destination,build-extensions,extract-app-intents}.sh "$REPO/macos/scripts/"
+cp "$HERE/scripts/"{app-destination,build-extensions,extract-app-intents,swift-sources}.sh "$REPO/macos/scripts/"
 cp "$HERE/Info.plist" "$REPO/macos/"
 cp "$HERE/Info.plist" "$APP/Contents/"
 
 printf 'icon' > "$REPO/macos/Resources/Vernier.icns"
+mkdir -p "$REPO/macos/Sources/Nested"
+cat > "$REPO/macos/Sources/Nested/Label.swift" <<'SWIFT'
+let nestedLabel = "updated"
+SWIFT
 cat > "$REPO/macos/Sources/Fixture.swift" <<'SWIFT'
 #if !VERNIER_EXTENSIONS
 #error("Missing host extension support")
 #endif
 @main struct App {
-    static func main() { print("updated") }
+    static func main() { print(nestedLabel) }
 }
 SWIFT
 printf 'int main(void) { return 0; }\n' | cc -x c - -o "$APP/Contents/MacOS/Vernier"

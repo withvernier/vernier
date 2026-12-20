@@ -1,13 +1,4 @@
-import CryptoKit
 import Foundation
-
-private let kDeskModeKey = "vrn.desktop.serverMode"
-private let kDeskPortKey = "vrn.desktop.port"
-private let kDeskExternalURLKey = "vrn.desktop.externalURL"
-private let kDeskRepoPathKey = "vrn.desktop.repoPath"
-private let kDeskRecentReposKey = "vrn.desktop.recentRepos"
-private let kDeskDevLiveUIDirKey = "vrn.desktop.devLiveUIDir"
-let kDeskDefaultDataRepoKey = "vrn.desktop.defaultDataRepo"
 
 @MainActor
 final class DeskProcessManager {
@@ -16,6 +7,7 @@ final class DeskProcessManager {
     var ownsServer = false
     let logs = LogRingBuffer(limit: 50)
     let lifecycleState = DeskLifecycleState()
+    let settings: VernierSettingsStore
 
     private var boundServerMode: DeskLaunchMode?
     private var boundPort: Int?
@@ -28,108 +20,87 @@ final class DeskProcessManager {
         port: Int? = nil,
         serverMode: DeskLaunchMode? = nil,
         externalURL: URL? = nil,
-        preferIsolatedDataDir: Bool = false
+        preferIsolatedDataDir: Bool = false,
+        settings: VernierSettingsStore = .shared
     ) {
         self.boundRepoPath = repoPath?.trimmingCharacters(in: .whitespacesAndNewlines)
         self.boundPort = port
         self.boundServerMode = serverMode
         self.boundExternalURL = externalURL
         self.preferIsolatedDataDir = preferIsolatedDataDir
+        self.settings = settings
     }
 
     static var defaultServerMode: DeskLaunchMode {
-        DeskProcessHelpers.resolveServerMode(
-            envURL: ProcessInfo.processInfo.environment["VRN_DESK_URL"],
-            savedMode: UserDefaults.standard.string(forKey: kDeskModeKey)
-        )
+        VernierSettingsStore.shared.resolveServerMode()
     }
 
     static var defaultPort: Int {
-        DeskProcessHelpers.resolvePort(
-            envPort: ProcessInfo.processInfo.environment["VRN_DESK_PORT"],
-            sharedPort: ProcessInfo.processInfo.environment["VRN_PORT"],
-            savedPort: UserDefaults.standard.integer(forKey: kDeskPortKey)
-        )
+        VernierSettingsStore.shared.resolvePort()
     }
 
     static var defaultExternalURL: URL {
-        DeskProcessHelpers.resolveExternalURL(
-            envURL: ProcessInfo.processInfo.environment["VRN_DESK_URL"],
-            savedURL: UserDefaults.standard.string(forKey: kDeskExternalURLKey),
-            fallbackPort: defaultPort
-        )
+        VernierSettingsStore.shared.resolveExternalURL()
     }
 
     static var defaultRepoPath: String {
-        DeskProcessHelpers.resolveRepoPath(
-            envRepo: ProcessInfo.processInfo.environment["VRN_DESK_REPO"],
-            savedRepo: UserDefaults.standard.string(forKey: kDeskRepoPathKey)
-        )
+        VernierSettingsStore.shared.resolveRepoPath()
     }
 
     static var savedRecentRepos: [String] {
-        (UserDefaults.standard.stringArray(forKey: kDeskRecentReposKey) ?? []).filter {
-            FileManager.default.fileExists(atPath: $0)
-        }
+        VernierSettingsStore.shared.existingRecentRepos()
     }
 
     static func recordRecentRepo(_ path: String) {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        let list = DeskProcessHelpers.mergeRecentRepos(existing: savedRecentRepos, adding: trimmed)
-        UserDefaults.standard.set(list, forKey: kDeskRecentReposKey)
+        VernierSettingsStore.shared.recordRecentRepo(path)
     }
 
     static func saveLastRepoPath(_ path: String) {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        UserDefaults.standard.set(trimmed, forKey: kDeskRepoPathKey)
-        if !trimmed.isEmpty {
-            recordRecentRepo(trimmed)
-        }
+        VernierSettingsStore.shared.saveLastRepoPath(path)
     }
 
     var serverMode: DeskLaunchMode {
-        get { boundServerMode ?? Self.defaultServerMode }
+        get { boundServerMode ?? settings.resolveServerMode() }
         set {
             if boundServerMode != nil { boundServerMode = newValue }
-            UserDefaults.standard.set(newValue.rawValue, forKey: kDeskModeKey)
+            settings.savedServerModeRaw = newValue.rawValue
         }
     }
 
     var port: Int {
-        get { boundPort ?? Self.defaultPort }
+        get { boundPort ?? settings.resolvePort() }
         set {
             if boundPort != nil {
                 boundPort = newValue
             } else {
-                UserDefaults.standard.set(newValue, forKey: kDeskPortKey)
+                settings.savedPort = newValue
             }
         }
     }
 
     var externalURL: URL {
-        get { boundExternalURL ?? Self.defaultExternalURL }
+        get { boundExternalURL ?? settings.resolveExternalURL() }
         set {
             if boundExternalURL != nil { boundExternalURL = newValue }
-            UserDefaults.standard.set(newValue.absoluteString, forKey: kDeskExternalURLKey)
+            settings.savedExternalURLRaw = newValue.absoluteString
         }
     }
 
     var repoPath: String {
-        get { boundRepoPath ?? Self.defaultRepoPath }
+        get { boundRepoPath ?? settings.resolveRepoPath() }
         set {
             let trimmed = newValue.trimmingCharacters(in: .whitespacesAndNewlines)
             if boundRepoPath != nil { boundRepoPath = trimmed }
-            Self.saveLastRepoPath(trimmed)
+            settings.saveLastRepoPath(trimmed)
         }
     }
 
     var devLiveUIDir: Bool {
-        get { UserDefaults.standard.bool(forKey: kDeskDevLiveUIDirKey) }
-        set { UserDefaults.standard.set(newValue, forKey: kDeskDevLiveUIDirKey) }
+        get { settings.devLiveUIDir }
+        set { settings.devLiveUIDir = newValue }
     }
 
-    var recentRepos: [String] { Self.savedRecentRepos }
+    var recentRepos: [String] { settings.existingRecentRepos() }
 
     var isOwningChild: Bool {
         ownsServer && (childProcess?.isRunning ?? false)
@@ -155,10 +126,7 @@ final class DeskProcessManager {
     }
 
     nonisolated static func legacyProjectDataDir(forCanonicalRepo canonical: String, home: String) -> String {
-        let hash8 = SHA256.hash(data: Data(canonical.utf8))
-            .prefix(4)
-            .map { String(format: "%02x", $0) }
-            .joined()
+        let hash8 = LegacyDataMigrator.sha256HexPrefix(canonical, byteCount: 4)
         let rawName = URL(fileURLWithPath: canonical).lastPathComponent
         let clean = String(rawName.map {
             ($0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_")) ? $0 : "-"
@@ -241,7 +209,7 @@ final class DeskProcessManager {
         let isolatedPath = LegacyDataMigrator.isolatedDataPath(for: canonical, home: home)
         let resolvedProjectDir = Self.resolveProjectDataDir(forRepoPath: canonical, home: home, fm: fm)
         let usesLegacyProjectsDir = resolvedProjectDir != isolatedPath
-        let defaultRepo = UserDefaults.standard.string(forKey: kDeskDefaultDataRepoKey)
+        let defaultRepo = settings.defaultDataRepo
         let hasDefaultPostgres = fm.fileExists(atPath: "\(defaultDir)/postgres")
         let effectivePreferIsolated = preferIsolated
             || usesLegacyProjectsDir
@@ -269,7 +237,7 @@ final class DeskProcessManager {
 
     func ensureServerReady(forceRestart: Bool = false) async -> DeskStartupResult {
         if forceRestart {
-            stopIfOwned()
+            await stopIfOwnedAsync()
         }
 
         let targetURL = currentBaseURL
@@ -338,7 +306,7 @@ final class DeskProcessManager {
         preferIsolated: Bool = false,
         skipLegacyImport: Bool = false
     ) async -> DeskStartupResult {
-        stopIfOwned()
+        await stopIfOwnedAsync()
         logs.clear()
 
         let selectedRepo = repoPath

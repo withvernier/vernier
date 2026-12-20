@@ -3,91 +3,6 @@ import Darwin
 import Foundation
 @testable import VernierShell
 
-private struct TestFailure: Error, CustomStringConvertible {
-    let message: String
-    var description: String { message }
-}
-
-private final class TestHarness {
-    private var passed = 0
-    private var failed = 0
-
-    @MainActor
-    func run(_ name: String, _ body: () throws -> Void) {
-        do {
-            try body()
-            passed += 1
-            print("PASS \(name)")
-        } catch {
-            failed += 1
-            fputs("FAIL \(name): \(error)\n", stderr)
-        }
-    }
-
-    func finish() -> Int32 {
-        print("Summary: \(passed) passed, \(failed) failed")
-        return failed == 0 ? 0 : 1
-    }
-}
-
-private func XCTAssertTrue(
-    _ condition: Bool,
-    _ message: String = "expected true",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if !condition {
-        throw TestFailure(message: "\(file):\(line): \(message)")
-    }
-}
-
-private func XCTAssertFalse(
-    _ condition: Bool,
-    _ message: String = "expected false",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if condition {
-        throw TestFailure(message: "\(file):\(line): \(message)")
-    }
-}
-
-private func XCTAssertEqual<T: Equatable>(
-    _ actual: T,
-    _ expected: T,
-    _ label: String = "",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if actual != expected {
-        let prefix = label.isEmpty ? "" : "\(label): "
-        throw TestFailure(message: "\(file):\(line): \(prefix)expected \(expected), got \(actual)")
-    }
-}
-
-private func XCTUnwrap<T>(
-    _ value: T?,
-    _ message: String = "expected non-nil value",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws -> T {
-    guard let value else {
-        throw TestFailure(message: "\(file):\(line): \(message)")
-    }
-    return value
-}
-
-private func withTempDir(_ body: (URL) throws -> Void) throws {
-    let fm = FileManager.default
-    let root = fm.temporaryDirectory.appendingPathComponent(
-        "vrn-recents-tests-\(UUID().uuidString)",
-        isDirectory: true
-    )
-    try fm.createDirectory(at: root, withIntermediateDirectories: true)
-    defer { try? fm.removeItem(at: root) }
-    try body(root)
-}
-
 private func testNormalizeFolderURLs() throws {
     try withTempDir { root in
         let fm = FileManager.default
@@ -427,15 +342,15 @@ struct RecentDocumentsTests {
         }
 
         let harness = TestHarness()
-        harness.run("AutomationRoutes") { try testAutomationRoutes() }
-        harness.run("BlockedLinks") { try testBlockedLinks() }
-        harness.run("SharedAttachments") { try testSharedAttachments() }
-        harness.run("AutomationProjectAndWidget") { try testAutomationProjectAndWidget() }
-        harness.run("NormalizeFolderURLs") { try testNormalizeFolderURLs() }
-        harness.run("ClosedRecentRepos") { try testClosedRecentRepos() }
-        harness.run("BuildDockMenuEntries") { try testBuildDockMenuEntries() }
-        harness.run("MakeDockMenuAndEmptyPersistence") { try testMakeDockMenuAndEmptyPersistence() }
-        harness.run("InfoPlistDocumentTypes") { try testInfoPlistDocumentTypes(plistPath: plistPath) }
+        harness.runMain("AutomationRoutes") { try testAutomationRoutes() }
+        harness.runMain("BlockedLinks") { try testBlockedLinks() }
+        harness.runMain("SharedAttachments") { try testSharedAttachments() }
+        harness.runMain("AutomationProjectAndWidget") { try testAutomationProjectAndWidget() }
+        harness.runMain("NormalizeFolderURLs") { try testNormalizeFolderURLs() }
+        harness.runMain("ClosedRecentRepos") { try testClosedRecentRepos() }
+        harness.runMain("BuildDockMenuEntries") { try testBuildDockMenuEntries() }
+        harness.runMain("MakeDockMenuAndEmptyPersistence") { try testMakeDockMenuAndEmptyPersistence() }
+        harness.runMain("InfoPlistDocumentTypes") { try testInfoPlistDocumentTypes(plistPath: plistPath) }
         exit(harness.finish())
     }
 }

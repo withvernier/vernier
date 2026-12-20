@@ -31,6 +31,7 @@ done
 
 source "$MACOS_DIR/scripts/app-destination.sh"
 source "$MACOS_DIR/scripts/build-extensions.sh"
+source "$MACOS_DIR/scripts/swift-sources.sh"
 APP_DST="$(resolve_app_destination "$APP_DST")"
 PARENT="$(dirname "$APP_DST")"
 
@@ -159,7 +160,14 @@ if [[ -f "$MACOS_DIR/Resources/Localizable.xcstrings" ]]; then
 fi
 
 echo "Compiling the Swift shell and Shortcuts metadata..."
-SWIFT_SOURCES=("$MACOS_DIR"/Sources/*.swift)
+SWIFT_SOURCES=()
+while IFS= read -r src; do
+  [[ -n "$src" ]] && SWIFT_SOURCES+=("$src")
+done < <(list_swift_sources "$MACOS_DIR/Sources")
+if [[ ${#SWIFT_SOURCES[@]} -eq 0 ]]; then
+  echo "ERROR: no Swift source files found in $MACOS_DIR/Sources" >&2
+  exit 1
+fi
 swiftc -O -D VERNIER_EXTENSIONS -parse-as-library -target "$SWIFT_TARGET" \
   -framework AppKit -framework WebKit -framework UserNotifications \
   "${SWIFT_SOURCES[@]}" -o "$MACOS_BIN"

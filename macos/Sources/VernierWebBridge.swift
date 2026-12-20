@@ -3,16 +3,28 @@ import Foundation
 import WebKit
 
 extension VernierAppDelegate {
-    func encodeJSJSON(_ value: Any) -> String? {
+    nonisolated static func encodeJSJSON(_ value: Any) -> String? {
         let options: JSONSerialization.WritingOptions = [.fragmentsAllowed]
-        guard JSONSerialization.isValidJSONObject(value) || value is String || value is NSNumber || value is NSNull,
-              let data = try? JSONSerialization.data(withJSONObject: value, options: options),
-              let raw = String(data: data, encoding: .utf8) else {
+        guard JSONSerialization.isValidJSONObject(value) || value is String || value is NSNumber || value is NSNull else {
             return nil
         }
-        return raw
-            .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
-            .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        do {
+            let data = try JSONSerialization.data(withJSONObject: value, options: options)
+            guard let raw = String(data: data, encoding: .utf8) else {
+                VernierLog.bridge.error("Failed to decode UTF-8 from serialized JS JSON payload")
+                return nil
+            }
+            return raw
+                .replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+        } catch {
+            VernierLog.bridge.error("Failed to encode JS JSON payload: \(error.localizedDescription, privacy: .public)")
+            return nil
+        }
+    }
+
+    func encodeJSJSON(_ value: Any) -> String? {
+        Self.encodeJSJSON(value)
     }
 
     func sendNativeCommand(_ cmd: String) {

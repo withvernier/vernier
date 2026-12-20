@@ -10,7 +10,7 @@ final class ProjectWindowRegistry {
     nonisolated static let primaryPort = DeskProcessHelpers.defaultPort
     nonisolated static let reservedTutorialPort = 8792
     nonisolated static let portPoolRange: ClosedRange<Int> = 8793...8840
-    nonisolated static let openReposDefaultsKey = "vrn.desktop.openRepos"
+    nonisolated static let openReposDefaultsKey = VernierSettingsStore.Key.openRepos
     nonisolated static let demoKey = "__demo__"
 
     private(set) var controllersByRepo: [String: VernierProjectWindowController] = [:]
@@ -21,21 +21,47 @@ final class ProjectWindowRegistry {
 
     weak var appDelegate: VernierAppDelegate?
 
-    private let defaults: UserDefaults
+    private let settings: VernierSettingsStore
+    private let environment: [String: String]
     private let autoStartOnOpen: Bool
     private let directoryChecker: (String) -> Bool
     private let portAvailabilityChecker: (Int) -> Bool
+    private let noteOpenedDocument: @MainActor (String) -> Void
+    private let syncRecentDocuments: @MainActor ([String]) -> Void
 
     init(
-        defaults: UserDefaults = .standard,
+        settings: VernierSettingsStore = .shared,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        autoStartOnOpen: Bool = true,
+        directoryExists: @escaping (String) -> Bool = ProjectWindowRegistry.directoryExists,
+        isPortAvailable: @escaping (Int) -> Bool = ProjectWindowRegistry.isLocalTCPPortAvailable,
+        noteOpenedDocument: @escaping @MainActor (String) -> Void = { VernierRecentDocuments.noteOpenedRepository($0) },
+        syncRecentDocuments: @escaping @MainActor ([String]) -> Void = { VernierRecentDocuments.syncSavedRecentRepos($0) }
+    ) {
+        self.settings = settings
+        self.environment = environment
+        self.autoStartOnOpen = autoStartOnOpen
+        self.directoryChecker = directoryExists
+        self.portAvailabilityChecker = isPortAvailable
+        self.noteOpenedDocument = noteOpenedDocument
+        self.syncRecentDocuments = syncRecentDocuments
+    }
+
+    convenience init(
+        defaults: UserDefaults,
         autoStartOnOpen: Bool = true,
         directoryExists: @escaping (String) -> Bool = ProjectWindowRegistry.directoryExists,
         isPortAvailable: @escaping (Int) -> Bool = ProjectWindowRegistry.isLocalTCPPortAvailable
     ) {
-        self.defaults = defaults
-        self.autoStartOnOpen = autoStartOnOpen
-        self.directoryChecker = directoryExists
-        self.portAvailabilityChecker = isPortAvailable
+        self.init(
+            settings: VernierSettingsStore(defaults: defaults),
+            environment: [:],
+            autoStartOnOpen: autoStartOnOpen,
+            directoryExists: directoryExists,
+            isPortAvailable: isPortAvailable,
+            noteOpenedDocument: { _ in },
+            syncRecentDocuments: { _ in }
+        )
     }
 
     func attach(to delegate: VernierAppDelegate) {
@@ -133,9 +159,7 @@ final class ProjectWindowRegistry {
 
         let canonical = LegacyDataMigrator.canonicalPath(trimmed)
         if let existing = controllersByRepo[canonical] {
-            if defaults === UserDefaults.standard {
-                VernierRecentDocuments.noteOpenedRepository(canonical)
-            }
+            noteOpenedDocument(canonical)
             appDelegate?.dismissRecentLauncher()
             if autoStartOnOpen {
                 existing.focusWindow()
@@ -149,8 +173,8 @@ final class ProjectWindowRegistry {
             closeController(demo)
         }
 
-        let preferredPort = (controllersByRepo.isEmpty && defaults === UserDefaults.standard)
-            ? DeskProcessManager.defaultPort
+        let preferredPort = controllersByRepo.isEmpty
+            ? settings.resolvePort(env: environment)
             : Self.primaryPort
         let port = Self.pickFreePort(
             excluding: activePorts,
@@ -166,18 +190,17 @@ final class ProjectWindowRegistry {
             return nil
         }
 
-        let defaultRepo = defaults.string(forKey: kDeskDefaultDataRepoKey)
+        let defaultRepo = settings.defaultDataRepo
         let preferIsolated = (defaultRepo != canonical) && !controllersByRepo.isEmpty
         let deskManager = DeskProcessManager(
             repoPath: canonical,
             port: port,
             serverMode: .managed,
-            preferIsolatedDataDir: preferIsolated
+            preferIsolatedDataDir: preferIsolated,
+            settings: settings
         )
-        if defaults === UserDefaults.standard {
-            DeskProcessManager.saveLastRepoPath(canonical)
-            VernierRecentDocuments.noteOpenedRepository(canonical)
-        }
+        settings.saveLastRepoPath(canonical)
+        noteOpenedDocument(canonical)
 
         return registerAndPresent(
             registryKey: canonical,
@@ -197,8 +220,8 @@ final class ProjectWindowRegistry {
             return existing
         }
 
-        let preferredPort = (controllersByRepo.isEmpty && defaults === UserDefaults.standard)
-            ? DeskProcessManager.defaultPort
+        let preferredPort = controllersByRepo.isEmpty
+            ? settings.resolvePort(env: environment)
             : Self.primaryPort
         let port = Self.pickFreePort(
             excluding: activePorts,
@@ -218,7 +241,8 @@ final class ProjectWindowRegistry {
             repoPath: "",
             port: port,
             serverMode: .managed,
-            preferIsolatedDataDir: false
+            preferIsolatedDataDir: false,
+            settings: settings
         )
         return registerAndPresent(
             registryKey: Self.demoKey,
@@ -244,7 +268,8 @@ final class ProjectWindowRegistry {
             port: DeskProcessManager.effectivePort(for: url),
             serverMode: .external,
             externalURL: url,
-            preferIsolatedDataDir: false
+            preferIsolatedDataDir: false,
+            settings: settings
         )
         return registerAndPresent(
             registryKey: key,
@@ -254,24 +279,21 @@ final class ProjectWindowRegistry {
     }
 
     func restoreWindowsOnLaunch(envRepo: String? = ProcessInfo.processInfo.environment["VRN_DESK_REPO"]) {
-        if defaults === UserDefaults.standard {
-            VernierRecentDocuments.syncSavedRecentRepos(DeskProcessManager.savedRecentRepos)
-        }
-        if defaults === UserDefaults.standard, DeskProcessManager.defaultServerMode == .external {
-            _ = openOrFocusExternal(url: DeskProcessManager.defaultExternalURL)
+        syncRecentDocuments(settings.existingRecentRepos())
+        if settings.resolveServerMode(env: environment) == .external {
+            _ = openOrFocusExternal(url: settings.resolveExternalURL(env: environment))
             return
         }
 
         let persisted = Self.loadPersistedOpenRepos(
-            defaults: defaults,
+            defaults: settings.defaults,
             envRepo: envRepo,
             directoryExists: directoryChecker
         )
         if persisted.isEmpty {
-            if defaults === UserDefaults.standard,
-               let delegate = appDelegate,
+            if let delegate = appDelegate,
                !VernierRecentDocuments.closedRecentRepos(
-                   allRecents: DeskProcessManager.savedRecentRepos,
+                   allRecents: settings.existingRecentRepos(),
                    openRepos: openRepoPaths,
                    directoryExists: directoryChecker
                ).isEmpty {
@@ -301,8 +323,8 @@ final class ProjectWindowRegistry {
         activeController = controller
         recentActivationOrder.removeAll { $0 == controller.registryKey }
         recentActivationOrder.insert(controller.registryKey, at: 0)
-        if controller.isLocalRepo, defaults === UserDefaults.standard {
-            DeskProcessManager.saveLastRepoPath(controller.repoPath)
+        if controller.isLocalRepo {
+            settings.saveLastRepoPath(controller.repoPath)
         }
         appDelegate?.rebuildRecentReposMenu()
         appDelegate?.rebuildStatusBarMenu()
@@ -335,7 +357,8 @@ final class ProjectWindowRegistry {
         appDelegate?.publishWidgetSnapshot()
     }
 
-    func stopAllForTermination() {
+    @discardableResult
+    func stopAllForTermination(graceSeconds: TimeInterval = DeskLifecyclePolicy.stopGraceSeconds) -> Task<Void, Never>? {
         isTerminating = true
         persistCurrentOpenRepos()
         let all = orderedControllers
@@ -343,9 +366,8 @@ final class ProjectWindowRegistry {
         openOrder.removeAll()
         recentActivationOrder.removeAll()
         activeController = nil
-        for controller in all {
-            controller.stopDesk()
-        }
+        let handles = all.compactMap { $0.detachDeskForShutdown() }
+        return DeskProcessShutdown.schedule(handles, graceSeconds: graceSeconds)
     }
 
     // MARK: - Notification Routing Across Peer Windows
@@ -454,7 +476,7 @@ final class ProjectWindowRegistry {
             return resolved
         }
 
-        let fallback = (legacyRepoPath ?? defaults.string(forKey: "vrn.desktop.repoPath") ?? "")
+        let fallback = (legacyRepoPath ?? defaults.string(forKey: VernierSettingsStore.Key.repoPath) ?? "")
             .trimmingCharacters(in: .whitespacesAndNewlines)
         if !fallback.isEmpty, directoryExists(fallback) {
             return [canonicalizer(fallback)]
@@ -505,7 +527,7 @@ final class ProjectWindowRegistry {
     }
 
     private func persistCurrentOpenRepos() {
-        Self.persistOpenRepos(openRepoPaths, defaults: defaults)
+        Self.persistOpenRepos(openRepoPaths, defaults: settings.defaults)
     }
 
     private func presentWarning(title: String, detail: String, over window: NSWindow?) {

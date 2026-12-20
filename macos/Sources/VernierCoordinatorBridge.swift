@@ -153,12 +153,19 @@ extension VernierProjectWindowController {
             if (!res.ok) return { _unavailable: true };
             return await res.json();
             """
-            guard let raw = try? await self.webView.callAsyncJavaScript(
-                script,
-                arguments: [:],
-                in: nil,
-                contentWorld: .page
-            ) as? [String: Any] else {
+            let rawResult: Any?
+            do {
+                rawResult = try await self.webView.callAsyncJavaScript(
+                    script,
+                    arguments: [:],
+                    in: nil,
+                    contentWorld: .page
+                )
+            } catch {
+                VernierLog.bridge.error("Coordinator status JS call failed: \(error.localizedDescription, privacy: .public)")
+                return
+            }
+            guard let raw = rawResult as? [String: Any] else {
                 return
             }
             if raw["_unavailable"] != nil {
@@ -184,12 +191,19 @@ extension VernierProjectWindowController {
             if (!res.ok) return { _error: res.status };
             return await res.json();
             """
-            guard let raw = try? await self.webView.callAsyncJavaScript(
-                script,
-                arguments: ["mode": mode.rawValue],
-                in: nil,
-                contentWorld: .page
-            ) as? [String: Any], raw["_error"] == nil else {
+            let rawResult: Any?
+            do {
+                rawResult = try await self.webView.callAsyncJavaScript(
+                    script,
+                    arguments: ["mode": mode.rawValue],
+                    in: nil,
+                    contentWorld: .page
+                )
+            } catch {
+                VernierLog.bridge.error("Coordinator setMode JS call failed: \(error.localizedDescription, privacy: .public)")
+                rawResult = nil
+            }
+            guard let raw = rawResult as? [String: Any], raw["_error"] == nil else {
                 self.appDelegate?.pushNotifyStatusToWeb(
                     toastMessage: VernierL10n.t("coordinator.toast.modeFailed"),
                     toastKind: "error",
@@ -220,12 +234,19 @@ extension VernierProjectWindowController {
             if (!res.ok) return { _error: res.status };
             return await res.json();
             """
-            guard let raw = try? await self.webView.callAsyncJavaScript(
-                script,
-                arguments: [:],
-                in: nil,
-                contentWorld: .page
-            ) as? [String: Any], raw["_error"] == nil else {
+            let rawResult: Any?
+            do {
+                rawResult = try await self.webView.callAsyncJavaScript(
+                    script,
+                    arguments: [:],
+                    in: nil,
+                    contentWorld: .page
+                )
+            } catch {
+                VernierLog.bridge.error("Coordinator stopAll JS call failed: \(error.localizedDescription, privacy: .public)")
+                rawResult = nil
+            }
+            guard let raw = rawResult as? [String: Any], raw["_error"] == nil else {
                 self.appDelegate?.pushNotifyStatusToWeb(
                     toastMessage: VernierL10n.t("coordinator.toast.stopFailed"),
                     toastKind: "error",

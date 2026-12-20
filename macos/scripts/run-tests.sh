@@ -20,6 +20,7 @@ swiftc \
   -target "$SWIFT_TARGET" \
   "$MACOS_DIR/Sources/DeskProcessHelpers.swift" \
   "$MACOS_DIR/Sources/LegacyDataMigrator.swift" \
+  "$MACOS_DIR/Tests/TestSupport.swift" \
   "$MACOS_DIR/Tests/DeskProcessTests.swift" \
   -o "$DESK_BIN"
 
@@ -47,6 +48,7 @@ if [[ ${#SWIFT_SOURCES[@]} -eq 0 ]]; then
 fi
 
 swiftc \
+  -D VERNIER_EXTENSIONS \
   -parse-as-library \
   -warnings-as-errors \
   -enable-testing \
@@ -72,6 +74,7 @@ swiftc \
   -lVernierShell \
   -Xlinker -rpath -Xlinker "$TMP_DIR" \
   -framework AppKit \
+  "$MACOS_DIR/Tests/TestSupport.swift" \
   "$MACOS_DIR/Tests/RecentDocumentsTests.swift" \
   -o "$RECENTS_BIN"
 
@@ -88,10 +91,27 @@ swiftc \
   -Xlinker -rpath -Xlinker "$TMP_DIR" \
   -framework AppKit \
   -framework WebKit \
+  "$MACOS_DIR/Tests/TestSupport.swift" \
   "$MACOS_DIR/Tests/WindowNotificationsTests.swift" \
   -o "$NOTIFICATIONS_BIN"
 
 "$NOTIFICATIONS_BIN"
+
+RUNTIME_BIN="$TMP_DIR/runtime-lifecycle-tests"
+swiftc \
+  -parse-as-library \
+  -warnings-as-errors \
+  -target "$SWIFT_TARGET" \
+  -I "$TMP_DIR" \
+  -L "$TMP_DIR" \
+  -lVernierShell \
+  -Xlinker -rpath -Xlinker "$TMP_DIR" \
+  -framework AppKit \
+  "$MACOS_DIR/Tests/TestSupport.swift" \
+  "$MACOS_DIR/Tests/RuntimeLifecycleTests.swift" \
+  -o "$RUNTIME_BIN"
+
+"$RUNTIME_BIN"
 
 L10N_BIN="$TMP_DIR/localization-tests"
 swiftc \
@@ -104,6 +124,7 @@ swiftc \
   -Xlinker -rpath -Xlinker "$TMP_DIR" \
   -framework AppKit \
   -framework WebKit \
+  "$MACOS_DIR/Tests/TestSupport.swift" \
   "$MACOS_DIR/Tests/LocalizationTests.swift" \
   -o "$L10N_BIN"
 
@@ -114,5 +135,6 @@ swiftc \
   -parse-as-library -warnings-as-errors -target "$SWIFT_TARGET" \
   -I "$TMP_DIR" -L "$TMP_DIR" -lVernierShell \
   -Xlinker -rpath -Xlinker "$TMP_DIR" -framework AppKit -framework WebKit \
+  "$MACOS_DIR/Tests/TestSupport.swift" \
   "$MACOS_DIR/Tests/SpotlightTests.swift" -o "$SPOTLIGHT_BIN"
 "$SPOTLIGHT_BIN"

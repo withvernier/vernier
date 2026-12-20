@@ -29,7 +29,15 @@ extension VernierAppDelegate {
                 return
             }
             defer { controller.automationTasks[ticket] = nil }
-            let accepted = (try? await controller.deliver(request.action)) == true
+            let accepted: Bool
+            do {
+                accepted = try await controller.deliver(request.action)
+            } catch is CancellationError {
+                accepted = false
+            } catch {
+                VernierLog.bridge.error("Automation action delivery failed: \(error.localizedDescription, privacy: .public)")
+                accepted = false
+            }
             if accepted {
                 if let shareID { self.finishDraft(shareID) }
             } else if Task.isCancelled {
@@ -65,9 +73,15 @@ extension VernierAppDelegate {
             if (location.origin !== expectedOrigin) return null;
             return document.querySelector('[data-sheet-id][data-focused="true"]')?.dataset.sheetId ?? null;
             """
-            let sheet = try? await controller.webView.callAsyncJavaScript(
-                script, arguments: ["expectedOrigin": origin], contentWorld: .page
-            )
+            let sheet: Any?
+            do {
+                sheet = try await controller.webView.callAsyncJavaScript(
+                    script, arguments: ["expectedOrigin": origin], contentWorld: .page
+                )
+            } catch {
+                VernierLog.bridge.error("Copy task link JS call failed: \(error.localizedDescription, privacy: .public)")
+                sheet = nil
+            }
             guard let id = (sheet as? String).flatMap(VernierRoute.sheetTask),
                   let url = VernierRoute(.task(id), project: VernierRoute.projectKey(controller.registryKey)).url
             else {

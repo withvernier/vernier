@@ -68,6 +68,41 @@ func resolveDeskBuildInfo() desk.BuildInfo {
 	return info
 }
 
+const (
+	errCodeProjectDirConflict  = "project_dir_conflict"
+	exitCodeProjectDirConflict = 78
+)
+
+type structuredDeskError struct {
+	Error   string `json:"vrn_error"`
+	Message string `json:"message"`
+}
+
+func classifyServeError(err error) (string, int) {
+	if err == nil {
+		return "", 0
+	}
+	if strings.Contains(err.Error(), "каталог привязан к другому проекту") {
+		return errCodeProjectDirConflict, exitCodeProjectDirConflict
+	}
+	return "", 1
+}
+
+func writeServeError(w io.Writer, err error) int {
+	if err == nil {
+		return 0
+	}
+	msg := desk.SanitizeDSN(err.Error())
+	code, exitCode := classifyServeError(err)
+	if code != "" {
+		if payload, mErr := json.Marshal(structuredDeskError{Error: code, Message: msg}); mErr == nil {
+			_, _ = fmt.Fprintln(w, string(payload))
+		}
+	}
+	_, _ = fmt.Fprintln(w, msg)
+	return exitCode
+}
+
 const backupUsage = `vrn-desk backup COMMAND
   backup create  -data DIR [-out DIR] [-backup DIR] [-dsn DSN]
   backup verify  [-backup] DIR
@@ -152,7 +187,7 @@ func main() {
 		*dir = filepath.Join(home, ".vernier-demo")
 	}
 	if err := serve(ctx, *dir, *listen, *port, *publicHost, *repo, *branch, *project, *maildir, *notify, *uiDir); err != nil {
-		log.Fatal(err)
+		os.Exit(writeServeError(os.Stderr, err))
 	}
 }
 

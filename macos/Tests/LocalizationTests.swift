@@ -3,68 +3,6 @@ import Foundation
 import WebKit
 @testable import VernierShell
 
-private struct TestFailure: Error, CustomStringConvertible {
-    let message: String
-    var description: String { message }
-}
-
-private func XCTAssertTrue(
-    _ condition: Bool,
-    _ message: String = "expected true",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if !condition { throw TestFailure(message: "\(file):\(line): \(message)") }
-}
-
-private func XCTAssertFalse(
-    _ condition: Bool,
-    _ message: String = "expected false",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if condition { throw TestFailure(message: "\(file):\(line): \(message)") }
-}
-
-private func XCTAssertEqual<T: Equatable>(
-    _ actual: T,
-    _ expected: T,
-    _ label: String = "",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if actual != expected {
-        let prefix = label.isEmpty ? "" : "\(label): "
-        throw TestFailure(message: "\(file):\(line): \(prefix)expected \(expected), got \(actual)")
-    }
-}
-
-private func XCTAssertNil<T>(
-    _ value: T?,
-    _ message: String = "expected nil",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws {
-    if let value { throw TestFailure(message: "\(file):\(line): \(message) (got \(value))") }
-}
-
-private func XCTUnwrap<T>(
-    _ value: T?,
-    _ message: String = "expected non-nil value",
-    file: StaticString = #fileID,
-    line: UInt = #line
-) throws -> T {
-    guard let value else { throw TestFailure(message: "\(file):\(line): \(message)") }
-    return value
-}
-
-private func makeIsolatedDefaults() -> (UserDefaults, String) {
-    let suite = "com.vernier.tests.l10n.\(UUID().uuidString)"
-    let defaults = UserDefaults(suiteName: suite)!
-    defaults.removePersistentDomain(forName: suite)
-    return (defaults, suite)
-}
-
 private func testLocaleNormalizationAndResolution() throws {
     try XCTAssertEqual(VernierL10n.normalizeLocale("en"), "en")
     try XCTAssertEqual(VernierL10n.normalizeLocale("en-US"), "en")
