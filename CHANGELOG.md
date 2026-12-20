@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.5.0]
+
+Vernier v0.5.0 delivers a redesigned Sliding Desk interface, operator-selectable cumulative `A3` delegation, fast cached `Cmd+K` search, summary-mode state loading, expanded native macOS extensions, and a full package architecture decomposition (`ADR-0031`).
+
+### Upgrade from v0.4.1
+
+- **Existing databases.** Desk automatically creates a verified pre-migration backup before applying migration `037_control_level_a3.sql` and backfilling extra migrations `016` through `027`.
+- **Automation URIs.** Deep links and macOS routing now use the `vernier://` scheme while maintaining dual-accept compatibility for legacy `ctx://` URIs.
+- **Optional `A3` delegation.** Operators may now select `A3` in the cumulative control scale (`A0` through `A4`). Deterministic `A0` machine verification checks remain strictly fail-closed, and changing `control_level` stays operator-only (`403` for agents).
+
+### Added
+
+- **Redesigned Sliding Desk Workspace:** Rebuilt Task Sheet layout with the task brief first, five uniform collapsible neutral cards (Plan, Result, Checks, Changed Files, History), individual thread cards with hover action menus, and a single-row split Merge footer. Added pure Diff sheets, live SVG connectors between Stream rows and the active sheet, an upward-expanding bottom Agent Dock in Chat, a redesigned Sessions rail, global topbar Settings and control-level switcher, uniform `48px` Search rows, and a 4-tab Onboarding modal.
+- **Operator-Selectable Cumulative `A3` Delegation:** Added `A3` (`control_level` and `autonomy_mode`) across SQL migrations, the Go autonomy engine, Chief coordinator actions (`approve_critical`), Web UI, macOS app, and all 9 locales.
+- **Fast Cached Universal Search (`Cmd+K`):** Added `HEAD`/`rev`-keyed `singleflight` caching and parallel source collection in `POST /api/search/universal`, removing synchronous embedding latency from interactive Spotlight search and tightening UI debounce.
+- **Summary State & Lazy Sheet Details:** Added slim `GET /api/state?mode=summary` snapshots, on-demand task and review detail endpoints, and a shared SSE hub used by both the Web UI and `vrn agent` CLI.
+- **Expanded Native macOS Experience:** Added WidgetKit project snapshots, sandboxed Share Extension drafts, nonactivating floating Spotlight search with live previews, Quick Look (`Space`) previews for attachments and diffs, native worktree actions (editor, Finder, Terminal), adaptive SF Symbols, staged signed app sync with extension checks, and `Localizable.xcstrings` + `OSLog` integration.
+- **Coordinator & Review Workflow Improvements:** Added opt-in Docker isolation for coordinator worktree dispatches, meeting intake in live agent chat, live merge-queue inspection, private task attachments with bounded Git file previews, and mandatory operator-language and background reply-subscription rules in worker prompts and embedded skills.
+
+### Changed
+
+- **Package Architecture Decomposition (`ADR-0031`):** Split monolithic `desk`, `agentcli`, `gitcheck`, `openspec`, and macOS bridge code into acyclic domain subpackages with narrow interfaces, per-project lifecycle ownership, tightened `archtest` boundaries, and 126 domain-colocated scenario tests.
+- **Standardized Libraries & Security Boundaries:** Migrated `vrn` CLI commands to declarative Kong structs, unified `RouteRegistry` ACL, prod/test HTTP middleware, and structured `deskkit.Error`, adopted `http.CrossOriginProtection`, `renameio`, `flock`, `os.OpenRoot`, `dompurify`, `lowlight`, `remend`, `goldmark`, `go-cmp`, and `react-hotkeys-hook`, enforced the Web API boundary and Base UI primitives, and archived 20 completed OpenSpec changes.
+- **CI & Release Hardening:** Optimized GitHub Actions workflows, eliminated PostgreSQL test leaks, and made macOS release signing fail-closed on partial Apple credentials while supporting explicit ad-hoc builds when credentials are unset.
+
+### Fixed
+
+- **macOS App Shutdown Deadlock:** Fixed a `@MainActor` deadlock in `applicationShouldTerminate` that could leave `Vernier.app` stuck on a blank window during quit or rebuild.
+- **Pair CLI from Repository Root:** Fixed `vrn pair finish` and `vrn pair abort` to resolve the active pair worktree path from the run binding before checking `HEAD` and running architecture checks.
+- **Approval & SSE Stability:** Serialized approval clicks with safe single-retry handling on revision conflicts, bounded SSE refresh coalescing, bound review check logs to the submitted part and commit, and hardened flaky test deadlines.
+
 ## [v0.4.1]
 
 Vernier v0.4.1 protects existing Desk databases during upgrades, reduces conflicts between parallel agents, and gives operators more control over timeouts and backups.
