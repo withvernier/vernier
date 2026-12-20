@@ -32,7 +32,7 @@ flowchart TB
     end
 
     subgraph L3["Layer 3: Deterministic Executor"]
-        OP["Human Operator (A0/A1/A2/A4; A3 always manual)"] --> GATE["Server gate & risk verification"]
+        OP["Human Operator (A0..A4; mandatory A0 floor)"] --> GATE["Server gate & risk verification"]
         GATE --> SCHED["Non-overlapping scheduler + auto-pause breaker"]
         SCHED --> WORK["Isolated CLI workers in dedicated worktrees"]
     end
@@ -90,8 +90,8 @@ Whenever the Coordinator recommends action, it creates one of **seven structured
 | **Intake Triage** | Review a validated summary from quarantine (including `!=` conflicts) | Offers operator actions: Verify, Use in Plan, or Dispute ([details](trust-and-claims.md)). |
 | **Unblock Conflict** | Resolve a waiting dependency, path overlap, or unexpected branch drift | Navigates to the task, drift check, or narrower file scope suggestion. |
 | **Recovery** | Retry a stalled/failed worker, hand off work, or reset a safety pause | Executed by Layer 3 after re-verifying constraints. |
-| **Gate Decision** | Apply a delegated decision on an open `A1`, `A2`, or `A4` gate | The server independently verifies risk and evidence; if your Control Level allows it, applies the outcome with 1-click Override/Undo. |
-| **A3 Escalation** | Critical blocker, high-risk diff, or active security hold | Always waits for you, with a clear statement of the alternative and rollback cost. |
+| **Gate Decision** | Apply a delegated decision on an open `A1`, `A2`, `A3` (when opted in at `A3`/`A4`), or `A4` gate | The server independently verifies risk and `A0` evidence; if your Control Level allows it, applies the outcome with 1-click Override/Undo. |
+| **A3 Escalation** | Critical blocker, high-risk diff, protected perimeter, `diff > 350 LOC`, IFC taint, or quarantined intake | Held for the operator by default at `A0-A2` with alternative and rollback cost; delegable only on explicit opt-in at `A3`/`A4` with green `A0`. |
 
 **Hard card guarantees:**
 
@@ -104,13 +104,13 @@ Whenever the Coordinator recommends action, it creates one of **seven structured
 
 ## Control Levels A0-A4 in Everyday Practice
 
-Your Control Level (`A0 | A1 | A2 | A4`) sets the exact boundary between what the Coordinator only suggests and what it may apply under server checks ([ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)):
+Your cumulative Control Level (**`A0 | A1 | A2 | A3 | A4`**, see the canonical matrix in [How Vernier Works](overview.md)) sets the exact boundary between Coordinator advice and server-verified delegation ([ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)):
 
-- **`A0` (Suggest Only):** The Coordinator summarizes events and prepares cards while you manually answer questions, approve plans, accept parts, and merge branches. Ideal when getting familiar with a repo or doing delicate refactoring.
-- **`A1` (Routine Clarifications):** An agent asks a minor formatting question or files a small local cleanup proposal. The Coordinator can answer it on your behalf as a visible decision card that you can override in one click.
-- **`A2` (Low-Risk Plans and Part Acceptance):** A small fix in a standard module (under 350 lines, outside security, spec, and migration paths) passes every automated `A0` check. The Coordinator can approve the plan or accept the finished part while leaving the merge to `main` in your hands.
-- **`A3` (Always Human-Only -- Never Delegated):** A change touches authentication, database migrations, OpenSpec contracts, risk policy, or relies on a quarantined email. **No setting can delegate `A3`.** The server computes risk directly from database and Git facts (never trusting the model's own risk estimate) and holds the card for your explicit approval.
-- **`A4` (Local Merge for Verified Routine Work):** For small, green, low-risk tasks, the Coordinator can merge locally into your target branch after a brief veto window -- with atomic 1-click Undo. Pushing to a remote repository (`git push`) always remains manual.
+- **`A0` (Default -- Suggest Only):** The Coordinator summarizes events and prepares cards while you manually answer questions, approve plans, accept parts, and merge branches. Only deterministic `A0` machine checks run automatically.
+- **`A1` (Routine Clarifications):** The Coordinator answers routine `A1` clarifications on your behalf as visible decision cards that you can override in one click.
+- **`A2` (Low-Risk Plans and Part Acceptance):** With 100% green `A0` checks, the Coordinator approves low/medium-risk plans and submissions (`<= 350 LOC`, outside protected perimeter, no IFC taint or quarantine), leaving `A3` and `A4` merges operator-only.
+- **`A3` (Explicit Operator Opt-In -- `A1 + A2 + A3`):** Lifts the operator hold on `A3` gates (critical blockers, high-risk diffs, protected perimeter, `diff > 350 LOC`, IFC taint, quarantined intake) while keeping `A4` local merges operator-only. The server still computes risk from DB and Git truth (never trusting LLM self-reports) and enforces 100% passing `A0` checks.
+- **`A4` (Cumulative `A1 + A2 + A3 + A4`):** Adds local Git merging for verified branches into a clean target branch after a brief veto window -- with atomic 1-click Undo. Changing `control_level` (`PUT /api/coordinator/autonomy`), `override`, `veto`, `undo`, and `git push` remain strictly operator-only at every level.
 
 ---
 
@@ -120,7 +120,7 @@ The third layer is plain deterministic server code with no language model involv
 
 - **Non-overlapping parallel waves.** The scheduler mathematically selects the largest set of waiting parts whose allowed file paths do not overlap (a classic maximum-independent-set problem solved deterministically) so parallel agents never collide on the same files.
 - **Automatic brakes on repeated failures.** The server enforces concurrency caps, per-wave budgets, and stall watchdogs. If consecutive worker runs fail, a circuit breaker automatically pauses new dispatches until you inspect what went wrong.
-- **Zero bypasses.** No Action Card can skip file-boundary isolation, active security holds, failed checks, or the human-only **`A3`** rule.
+- **Non-negotiable `A0` fail-closed floor.** No Action Card or Control Level can bypass file-boundary isolation, deterministic `A0` machine checks (`Evaluator`, `test-guard`, `spec validate`, `reflexion -strict`, `erosion`, `merge_checks`), clean target branch enforcement, operator-only level mutation (`403 Forbidden` for agents), or the operator-only `A3` gate below level `A3`.
 
 ---
 
