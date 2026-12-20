@@ -16,9 +16,28 @@ import (
 
 type preparedMergeWithPins struct {
 	preparedMergeResult
+	rev                  int64
+	stateData            json.RawMessage
 	expectedReqs         []int64
 	upgradedFFToThreeWay bool
 	derivedConflicts     []string
+}
+
+func (prep preparedMergeWithPins) hasFastPathData() bool {
+	return prep.rev > 0 && len(prep.stateData) > 0 && prep.HasPlan && prep.Suite.ID != ""
+}
+
+func (prep preparedMergeWithPins) canFastPathRevalidate(currentRev int64, input MergeRequest) bool {
+	if currentRev != prep.rev || prep.rev <= 0 || !prep.HasPlan || prep.Suite.ID == "" {
+		return false
+	}
+	if !input.matches(prep.Plan) || prep.Plan.UpdateCheckout != input.UpdateCheckout {
+		return false
+	}
+	if !prep.Plan.CanMerge || len(prep.Plan.Warnings) > 0 || prep.Plan.MergeBlocked != "" {
+		return false
+	}
+	return true
 }
 
 // The shared command revision guard also accepts unrelated global advances.
@@ -49,9 +68,53 @@ func pinMergePlan(snap merge.Snapshot, rev int64, p gitcheck.Integration) (prepa
 	if err != nil {
 		return preparedMergeWithPins{}, err
 	}
-	prep := preparedMergeWithPins{expectedReqs: reqs}
+	prep := preparedMergeWithPins{
+		rev:          snap.Rev,
+		expectedReqs: reqs,
+	}
 	prep.Plan, prep.HasPlan = p, true
 	return prep, nil
+}
+
+func (a *Service) fastPathRevalidatePreparedPlan(
+	ctx context.Context,
+	repo gitcheck.Repository,
+	data json.RawMessage,
+	input MergeRequest,
+	prep preparedMergeWithPins,
+) (gitcheck.Integration, mergeSuite, error) {
+	if targetHead, err := repo.Head(ctx, prep.Plan.Target); err != nil || targetHead != prep.Plan.TargetHead {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return gitcheck.Integration{}, mergeSuite{}, problem("Проверка заняла слишком много времени. Обновите письмо и сверьте Git.")
+		}
+		return gitcheck.Integration{}, mergeSuite{}, problem("Состав слияния или ветки изменились. Обновите письмо и сверьте Git.")
+	}
+	wantSource := prep.Plan.SHA
+	if prep.Plan.SyncHead != "" {
+		wantSource = prep.Plan.SyncHead
+	}
+	if sourceHead, err := repo.Head(ctx, prep.Plan.Source); err != nil || sourceHead != wantSource {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return gitcheck.Integration{}, mergeSuite{}, problem("Проверка заняла слишком много времени. Обновите письмо и сверьте Git.")
+		}
+		return gitcheck.Integration{}, mergeSuite{}, problem("Состав слияния или ветки изменились. Обновите письмо и сверьте Git.")
+	}
+	checkout, err := repo.CheckoutTarget(ctx)
+	if err != nil {
+		return gitcheck.Integration{}, mergeSuite{}, problem(err.Error())
+	}
+	if checkout != input.UpdateCheckout || checkout != prep.Plan.UpdateCheckout ||
+		(prep.derivedResolved != nil && checkout != prep.derivedResolved.checkout) {
+		return gitcheck.Integration{}, mergeSuite{}, problem("Изменился режим обновления рабочей копии. Перезагрузите страницу и заново подтвердите слияние.")
+	}
+	liveSuite, err := IntegrationSuite(ctx, repo, prep.Plan, data)
+	if err != nil {
+		return gitcheck.Integration{}, mergeSuite{}, err
+	}
+	if liveSuite.ID != prep.Suite.ID {
+		return gitcheck.Integration{}, mergeSuite{}, stale
+	}
+	return prep.Plan, prep.Suite, nil
 }
 
 func (input MergeRequest) matches(p gitcheck.Integration) bool {
@@ -67,6 +130,9 @@ func (a *Service) revalidatePreparedPlan(
 	input MergeRequest,
 	prep preparedMergeWithPins,
 ) (gitcheck.Integration, mergeSuite, error) {
+	if prep.canFastPathRevalidate(snap.Rev, input) {
+		return a.fastPathRevalidatePreparedPlan(ctx, repo, data, input, prep)
+	}
 	var livePlan *gitcheck.Integration
 	for _, plan := range a.Integrations(ctx, data) {
 		if input.matches(plan) {

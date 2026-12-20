@@ -3,12 +3,15 @@ package integration
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/core/action"
 	"vernier/internal/desk/dbgen"
@@ -308,24 +311,26 @@ func (a *Service) ApprovedPlanMergeWarnings(ctx context.Context, taskID string, 
 }
 
 func (a *Service) CurrentPlanMergeWarnings(ctx context.Context, taskID string, request int64) []openspec.PlanPreflightWarning {
-	var raw json.RawMessage
-	if err := a.DB.QueryRow(ctx, a.StateQuery).Scan(&raw); err != nil {
-		slog.WarnContext(ctx, "cannot read state for L4 plan diagnostics", "request", request, "error", err)
+	if a == nil || a.DB == nil || strings.TrimSpace(taskID) == "" || request <= 0 {
 		return nil
 	}
-	var state struct {
-		Tasks []planMergeTask `json:"tasks"`
-	}
-	if err := json.Unmarshal(raw, &state); err != nil {
-		slog.WarnContext(ctx, "cannot decode state for L4 plan diagnostics", "request", request, "error", err)
+	row, err := dbgen.New(a.DB).MailGetTaskDetailJSON(ctx, dbgen.MailGetTaskDetailJSONParams{
+		TaskID: taskID,
+	})
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			slog.WarnContext(ctx, "cannot read task detail for L4 plan diagnostics", "task", taskID, "request", request, "error", err)
+		}
 		return nil
 	}
-	for _, task := range state.Tasks {
-		if task.ID == taskID && task.Request == request {
-			if repo, ok := a.Repos[task.Repo]; ok {
-				return PlanMergeWarnings(repo, task.Parts)
-			}
-			break
+	var task planMergeTask
+	if err := json.Unmarshal(row.Task, &task); err != nil {
+		slog.WarnContext(ctx, "cannot decode task detail for L4 plan diagnostics", "task", taskID, "request", request, "error", err)
+		return nil
+	}
+	if task.ID == taskID && task.Request == request {
+		if repo, ok := a.Repos[task.Repo]; ok {
+			return PlanMergeWarnings(repo, task.Parts)
 		}
 	}
 	return nil

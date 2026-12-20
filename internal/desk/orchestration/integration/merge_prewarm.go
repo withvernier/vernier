@@ -194,36 +194,56 @@ func (a *Service) RunMergePrewarmPass(ctx context.Context, req Trigger) {
 		if !ok {
 			continue
 		}
-		transform := merge.DerivedTreeTransform(targetRepo, rules, a.Worker.commandTimeout())
-		if plan.MergeMode == gitcheck.MergeModeThreeWay {
-			suite, suiteErr := IntegrationSuite(ctx, targetRepo, plan, data)
-			if suiteErr != nil {
-				pgops.LogNonFatalErr("merge_prewarm.integration_suite", suiteErr, context.Canceled)
-				continue
-			}
-			_, checkErr := targetRepo.CheckIntegrationWithTransform(ctx, plan, suite.ID, transform, suite.RunCancelable(targetRepo))
-			pgops.LogNonFatalErr("merge_prewarm.check_integration", checkErr, context.Canceled)
-			continue
+		a.prewarmReadyPlan(ctx, targetRepo, plan, data, rules)
+	}
+	a.prewarmReadyBatches(ctx, repo, ready, data, rules)
+}
+
+func (a *Service) prewarmReadyPlan(
+	ctx context.Context,
+	targetRepo gitcheck.Repository,
+	plan gitcheck.Integration,
+	data json.RawMessage,
+	rules []merge.DerivedArtifactRule,
+) {
+	transform := merge.DerivedTreeTransform(targetRepo, rules, a.Worker.commandTimeout())
+	if plan.MergeMode == gitcheck.MergeModeThreeWay {
+		suite, suiteErr := IntegrationSuite(ctx, targetRepo, plan, data)
+		if suiteErr != nil {
+			pgops.LogNonFatalErr("merge_prewarm.integration_suite", suiteErr, context.Canceled)
+			return
 		}
-		if len(rules) > 0 && plan.SyncHead == "" {
-			triggered, _, trigErr := merge.PlanTriggersDerivedRules(ctx, targetRepo, plan, rules)
-			if trigErr != nil {
-				pgops.LogNonFatalErr("merge_prewarm.check_derived_trigger", trigErr, context.Canceled)
-				continue
-			}
-			if !triggered {
-				continue
-			}
+		_, checkErr := targetRepo.CheckIntegrationWithTransform(ctx, plan, suite.ID, transform, suite.RunCancelable(targetRepo))
+		pgops.LogNonFatalErr("merge_prewarm.check_integration", checkErr, context.Canceled)
+		return
+	}
+	if len(rules) > 0 && plan.SyncHead == "" {
+		triggered, _, trigErr := merge.PlanTriggersDerivedRules(ctx, targetRepo, plan, rules)
+		if trigErr != nil {
+			pgops.LogNonFatalErr("merge_prewarm.check_derived_trigger", trigErr, context.Canceled)
+			return
+		}
+		if triggered {
 			suite, suiteErr := IntegrationSuite(ctx, targetRepo, plan, data)
 			if suiteErr != nil {
 				pgops.LogNonFatalErr("merge_prewarm.ff_integration_suite", suiteErr, context.Canceled)
-				continue
+				return
 			}
 			_, checkErr := targetRepo.CheckFastForwardWithTransform(ctx, plan, suite.ID, transform, suite.RunCancelable(targetRepo))
 			pgops.LogNonFatalErr("merge_prewarm.check_fast_forward", checkErr, context.Canceled)
+			return
 		}
 	}
-	a.prewarmReadyBatches(ctx, repo, ready, data, rules)
+	suite, suiteErr := IntegrationSuite(ctx, targetRepo, plan, data)
+	if suiteErr != nil {
+		pgops.LogNonFatalErr("merge_prewarm.ff_suite", suiteErr, context.Canceled)
+		return
+	}
+	if len(suite.Commands) <= 1 {
+		return
+	}
+	_, checkErr := suite.FastForwardProofCancelable(ctx, targetRepo, plan)
+	pgops.LogNonFatalErr("merge_prewarm.ff_proof", checkErr, context.Canceled)
 }
 
 func (a *Service) prewarmReadyBatches(ctx context.Context, repo gitcheck.Repository, ready []gitcheck.Integration, data json.RawMessage, rules []merge.DerivedArtifactRule) {

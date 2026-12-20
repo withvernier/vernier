@@ -43,13 +43,14 @@ func (s Suite) Deadline() time.Duration {
 const (
 	integrationProofCacheTTL = 5 * time.Minute
 	integrationProofCacheCap = 16
+	repoPolicyRelPath        = ".vernier/policy.yaml"
 )
 
 type integrationProofKey struct {
-	policyCommit string
-	repo         gitcheck.Repository
-	tree         string
-	checks       string
+	policyBlob string
+	repo       gitcheck.Repository
+	tree       string
+	checks     string
 }
 
 type cachedIntegrationProof struct {
@@ -111,6 +112,26 @@ func (s Suite) RunCancelable(repo gitcheck.Repository) gitcheck.IntegrationCheck
 	return s.runMode(repo, true)
 }
 
+func resolvePolicyBlob(ctx context.Context, repo gitcheck.Repository, policyCommit string) (string, error) {
+	if strings.TrimSpace(repo.Path) == "" || strings.TrimSpace(policyCommit) == "" {
+		return "", nil
+	}
+	raw, err := RunReadOnlyGit(ctx, repo.Path, "ls-tree", policyCommit, "--", repoPolicyRelPath)
+	if err != nil {
+		return "", err
+	}
+	entry := strings.TrimSpace(raw)
+	if entry == "" {
+		return "", nil
+	}
+	meta, _, _ := strings.Cut(entry, "\t")
+	fields := strings.Fields(meta)
+	if len(fields) == 3 && (fields[0] == "100644" || fields[0] == "100755") && fields[1] == "blob" {
+		return fields[2], nil
+	}
+	return meta, nil
+}
+
 func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.IntegrationCheck {
 	return func(ctx context.Context, commit string) (gitcheck.IntegrationProof, error) {
 		var empty gitcheck.IntegrationProof
@@ -122,11 +143,15 @@ func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.Integ
 		if err != nil {
 			return empty, err
 		}
-		key := integrationProofKey{policyCommit: policyCommit, repo: repo, tree: tree, checks: s.ID}
+		policyBlob, err := resolvePolicyBlob(ctx, repo, policyCommit)
+		if err != nil {
+			return empty, err
+		}
+		key := integrationProofKey{policyBlob: policyBlob, repo: repo, tree: tree, checks: s.ID}
 		if cached, ok := lookupIntegrationProof(key); ok {
 			return cached, nil
 		}
-		flightKey := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s", repo.Key, repo.Path, repo.Branch, tree, s.ID+"@"+policyCommit)
+		flightKey := fmt.Sprintf("%s\x00%s\x00%s\x00%s\x00%s", repo.Key, repo.Path, repo.Branch, tree, s.ID+"@"+policyBlob)
 		resCh := integrationProofCache.flight.DoChan(flightKey, func() (any, error) {
 			if cached, ok := lookupIntegrationProof(key); ok {
 				return cached, nil
@@ -137,7 +162,7 @@ func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.Integ
 			}
 			evalCtx, cancel := context.WithTimeout(baseCtx, s.Deadline())
 			defer cancel()
-			return s.evaluateTree(evalCtx, repo, commit, tree, key)
+			return s.evaluateTree(evalCtx, repo, commit, tree, policyCommit, key)
 		})
 		select {
 		case <-ctx.Done():
@@ -151,9 +176,9 @@ func (s Suite) runMode(repo gitcheck.Repository, cancelable bool) gitcheck.Integ
 	}
 }
 
-func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commit, tree string, key integrationProofKey) (gitcheck.IntegrationProof, error) {
+func (s Suite) evaluateTree(ctx context.Context, repo gitcheck.Repository, commit, tree, policyCommit string, key integrationProofKey) (gitcheck.IntegrationProof, error) {
 	var empty gitcheck.IntegrationProof
-	report, err := eval.Evaluate(ctx, eval.Request{PolicyCommit: key.policyCommit, RepoDir: repo.Path, Ref: commit, Commands: s.Commands, Timeout: s.Deadline()})
+	report, err := eval.Evaluate(ctx, eval.Request{PolicyCommit: policyCommit, RepoDir: repo.Path, Ref: commit, Commands: s.Commands, Timeout: s.Deadline()})
 	suite := mergediag.Suite{Commands: s.Commands, Scenarios: s.Scenarios}
 	if diag := suite.Diagnose(commit, tree, report, err, ctx.Err()); diag != nil {
 		return empty, &CheckError{Diagnostic: *diag}
@@ -169,6 +194,15 @@ func (s Suite) Confirms(proof gitcheck.IntegrationProof, tree string) bool {
 
 // Always resolve the actual tip, even when reusing an earlier proof.
 func (s Suite) FastForwardProof(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration, proof gitcheck.IntegrationProof) (gitcheck.IntegrationProof, error) {
+	return s.fastForwardProof(ctx, repo, p, proof, false)
+}
+
+// FastForwardProofCancelable verifies a fast-forward tip while respecting caller cancellation.
+func (s Suite) FastForwardProofCancelable(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration) (gitcheck.IntegrationProof, error) {
+	return s.fastForwardProof(ctx, repo, p, gitcheck.IntegrationProof{}, true)
+}
+
+func (s Suite) fastForwardProof(ctx context.Context, repo gitcheck.Repository, p gitcheck.Integration, proof gitcheck.IntegrationProof, cancelable bool) (gitcheck.IntegrationProof, error) {
 	tip := strings.TrimSpace(p.SyncHead)
 	if tip == "" {
 		tip = strings.TrimSpace(p.SHA)
@@ -178,7 +212,7 @@ func (s Suite) FastForwardProof(ctx context.Context, repo gitcheck.Repository, p
 		return gitcheck.IntegrationProof{}, deskkit.Problem("Не удалось определить tree_sha итогового коммита.")
 	}
 	if !s.Confirms(proof, tree) {
-		proof, err = s.Run(repo)(ctx, tip)
+		proof, err = s.runMode(repo, cancelable)(ctx, tip)
 		if err != nil {
 			return gitcheck.IntegrationProof{}, err
 		}

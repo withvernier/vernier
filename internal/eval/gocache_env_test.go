@@ -102,4 +102,61 @@ func TestCleanCommandEnvStripsGitAndPreservesHostGoCache(t *testing.T) {
 	if !gmFound || gmVal == "" {
 		t.Fatalf("expected non-empty GOMODCACHE in cleaned env, got %v", got)
 	}
+	_, gfVal, gfFound := lastEnvEntry(got, "GOFLAGS")
+	if !gfFound || !hasTrimpathFlag(gfVal) {
+		t.Fatalf("expected GOFLAGS with -trimpath in cleaned env, got %v", got)
+	}
+}
+
+func TestEnsureEvalGoFlagsTrimpath(t *testing.T) {
+	t.Run("adds GOFLAGS when missing", func(t *testing.T) {
+		in := []string{"PATH=/usr/bin"}
+		orig := slices.Clone(in)
+		got := ensureEvalGoFlagsTrimpath(in)
+		want := []string{"PATH=/usr/bin", "GOFLAGS=-trimpath"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		if !slices.Equal(in, orig) {
+			t.Fatalf("input slice mutated: got %v, want %v", in, orig)
+		}
+	})
+
+	t.Run("populates empty GOFLAGS", func(t *testing.T) {
+		in := []string{"PATH=/usr/bin", "GOFLAGS=   "}
+		orig := slices.Clone(in)
+		got := ensureEvalGoFlagsTrimpath(in)
+		want := []string{"PATH=/usr/bin", "GOFLAGS=-trimpath"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+		if !slices.Equal(in, orig) {
+			t.Fatalf("input slice mutated: got %v, want %v", in, orig)
+		}
+	})
+
+	t.Run("appends -trimpath while preserving existing flags", func(t *testing.T) {
+		in := []string{"PATH=/usr/bin", "GOFLAGS=-mod=readonly -count=1"}
+		got := ensureEvalGoFlagsTrimpath(in)
+		want := []string{"PATH=/usr/bin", "GOFLAGS=-mod=readonly -count=1 -trimpath"}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	})
+
+	t.Run("preserves existing -trimpath variants without duplication", func(t *testing.T) {
+		for _, val := range []string{
+			"-trimpath",
+			"-mod=readonly -trimpath -v",
+			"--trimpath",
+			"-trimpath=true",
+			"-trimpath=false",
+		} {
+			in := []string{"PATH=/usr/bin", "GOFLAGS=" + val}
+			got := ensureEvalGoFlagsTrimpath(in)
+			if !slices.Equal(got, in) {
+				t.Fatalf("GOFLAGS=%q changed to %v", val, got)
+			}
+		}
+	})
 }

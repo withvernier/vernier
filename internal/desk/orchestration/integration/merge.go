@@ -183,13 +183,38 @@ type mergeReceipt struct {
 // Both mailbox and pair callers hold the repository lock until logging.
 // Git refs and local policy can change without advancing the Desk revision.
 func (a *Service) applyPendingMerge(ctx context.Context, repo gitcheck.Repository, input MergeRequest, prep preparedMergeWithPins) (mergeReceipt, error) {
-	data, snap, err := a.mergeSnapshot(ctx, input.Rev)
-	if err != nil {
-		return mergeReceipt{}, mapMergeTimeoutErr(ctx, err)
+	var (
+		data  json.RawMessage
+		plan  gitcheck.Integration
+		suite mergeSuite
+		err   error
+	)
+	if prep.hasFastPathData() {
+		currentRev, revErr := dbgen.New(a.DB).GetDeskRev(ctx)
+		if revErr != nil {
+			return mergeReceipt{}, mapMergeTimeoutErr(ctx, revErr)
+		}
+		if err := ValidateMergeRevFloor(input.Rev, currentRev); err != nil {
+			return mergeReceipt{}, err
+		}
+		if prep.canFastPathRevalidate(currentRev, input) {
+			data = prep.stateData
+			plan, suite, err = a.fastPathRevalidatePreparedPlan(ctx, repo, data, input, prep)
+			if err != nil {
+				return mergeReceipt{}, err
+			}
+		}
 	}
-	plan, suite, err := a.revalidatePreparedPlan(ctx, repo, data, snap, input, prep)
-	if err != nil {
-		return mergeReceipt{}, err
+	if data == nil {
+		var snap merge.Snapshot
+		data, snap, err = a.mergeSnapshot(ctx, input.Rev)
+		if err != nil {
+			return mergeReceipt{}, mapMergeTimeoutErr(ctx, err)
+		}
+		plan, suite, err = a.revalidatePreparedPlan(ctx, repo, data, snap, input, prep)
+		if err != nil {
+			return mergeReceipt{}, err
+		}
 	}
 	if suite.ID == "" {
 		if suite, err = IntegrationSuite(ctx, repo, plan, data); err != nil {
@@ -249,6 +274,7 @@ func (a *Service) PrepareMerge(ctx context.Context, input MergeRequest, repo git
 		if err != nil {
 			return empty, err
 		}
+		prep.stateData = data
 		hasDerivedPolicy := len(derivedRules) > 0 || len(rules) > 0 || derivedErr != nil
 		if hasDerivedPolicy && len(p.Conflicts) > 0 && p.SyncHead == "" && p.MergeBlocked == "" &&
 			len(p.Warnings) == 1 && len(p.Commits) > 0 && p.Commits[0] == p.SHA {
