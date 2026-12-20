@@ -35,9 +35,15 @@ swiftc \
 
 "$STARTUP_BIN"
 
-shopt -s nullglob
-SWIFT_SOURCES=("$MACOS_DIR"/Sources/*.swift)
-shopt -u nullglob
+source "$MACOS_DIR/scripts/swift-sources.sh"
+SWIFT_SOURCES=()
+while IFS= read -r src; do
+  [[ -n "$src" ]] && SWIFT_SOURCES+=("$src")
+done < <(list_swift_sources "$MACOS_DIR/Sources" --exclude main.swift)
+if [[ ${#SWIFT_SOURCES[@]} -eq 0 ]]; then
+  echo "ERROR: no Swift source files found in $MACOS_DIR/Sources" >&2
+  exit 1
+fi
 
 swiftc \
   -parse-as-library \
