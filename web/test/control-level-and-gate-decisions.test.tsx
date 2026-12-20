@@ -213,6 +213,10 @@ describe("Control Level Switcher (A0/A1/A2/A4) and A3 operator-only invariant", 
     expect(html).toContain('data-control-level-menu-option="a4"');
     expect(html).toContain('data-control-level-a0-mandatory="true"');
     expect(html).toContain("A0 machine checks");
+    expect(html).toContain("Machine: A0 checks only.");
+    expect(html).toContain("You: all A1-A4 decisions.");
+    expect(html).toContain("Server: A1-A3 and local Git merge");
+    expect(html).toContain("You: veto, Undo rollback, and remote push.");
     expect(html).not.toContain("never delegated");
     expect(html).toContain('data-control-level-auto-badge="3"');
     expect(html).toContain("3 auto");

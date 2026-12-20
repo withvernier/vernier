@@ -31,7 +31,6 @@ html[data-theme="sage-light"] {
   --danger-bg: oklch(0.954 0.028 24);
   --danger-border: oklch(0.860 0.066 24);
   --danger-fg: oklch(0.445 0.148 24);
-  --danger-solid: var(--danger-fg);
 
   --info-bg: oklch(0.952 0.022 232);
   --info-border: oklch(0.854 0.052 232);
@@ -99,7 +98,6 @@ html[data-theme="rose-light"] {
   --danger-bg: oklch(0.956 0.030 12);
   --danger-border: oklch(0.864 0.070 12);
   --danger-fg: oklch(0.445 0.145 12);
-  --danger-solid: var(--danger-fg);
 
   --info-bg: oklch(0.956 0.022 226);
   --info-border: oklch(0.860 0.052 226);
@@ -168,7 +166,6 @@ html[data-theme="espresso"] {
   --danger-bg: oklch(0.66 0.175 28 / 16%);
   --danger-border: oklch(0.73 0.16 28 / 35%);
   --danger-fg: oklch(0.84 0.145 28);
-  --danger-solid: oklch(0.60 0.175 28);
 
   --info-bg: oklch(0.70 0.10 192 / 15%);
   --info-border: oklch(0.77 0.095 192 / 34%);
@@ -237,7 +234,6 @@ html[data-theme="velvet"] {
   --danger-bg: oklch(0.68 0.160 12 / 16%);
   --danger-border: oklch(0.75 0.148 12 / 35%);
   --danger-fg: oklch(0.845 0.132 12);
-  --danger-solid: oklch(0.62 0.165 12);
 
   --info-bg: oklch(0.70 0.125 238 / 15%);
   --info-border: oklch(0.77 0.118 238 / 34%);
@@ -306,7 +302,6 @@ html[data-theme="nord"] {
   --danger-bg: oklch(0.68 0.145 18 / 17%);
   --danger-border: oklch(0.75 0.135 18 / 36%);
   --danger-fg: oklch(0.86 0.120 18);
-  --danger-solid: oklch(0.62 0.148 18);
 
   --info-bg: oklch(0.73 0.105 224 / 17%);
   --info-border: oklch(0.79 0.098 224 / 38%);
@@ -375,7 +370,6 @@ html[data-theme="obsidian"] {
   --danger-bg: oklch(0.67 0.190 24 / 17%);
   --danger-border: oklch(0.75 0.175 24 / 38%);
   --danger-fg: oklch(0.855 0.160 24);
-  --danger-solid: oklch(0.62 0.190 24);
 
   --info-bg: oklch(0.70 0.165 248 / 17%);
   --info-border: oklch(0.77 0.152 248 / 38%);

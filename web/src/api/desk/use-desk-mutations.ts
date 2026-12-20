@@ -1,14 +1,12 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { submitTaskDraft, type DraftSubmission } from "./task-files";
 import * as React from "react";
 import { toast } from "sonner";
 import type { Command, DiffCommentInput, MergeRequest, StateSnapshot } from "@/api/generated/model";
 import { usePostAction, usePostGitMerge } from "@/api/generated/desk";
-import {
-  isConflictError,
-  makeCommand,
-  type DeskMergeRequest,
-} from "./commands";
+import { isConflictError, makeCommand, type DeskMergeRequest } from "./commands";
 import { executeDeskDecision } from "./decision-refresh";
+import { invalidateDeskState } from "./sse";
 import type { DataMode, DeskInboxItem, DeskTaskItem } from "./types";
 import { appendDemoThreadReply, buildDemoCreatedTask } from "./desk-mutation-actions";
 
@@ -18,9 +16,14 @@ interface DeskMutationOptions {
   rev: number;
   snapshot?: StateSnapshot;
   defaultRepo: string;
-  invalidateAll: () => void;
+  invalidateAll: (minRev?: number) => Promise<void> | void;
   demoItems: DeskInboxItem[];
   setDemoItems: React.Dispatch<React.SetStateAction<DeskInboxItem[]>>;
+}
+
+function responseRev(res: unknown): number | undefined {
+  const rev = res && typeof res === "object" && "rev" in res ? (res as { rev?: unknown }).rev : undefined;
+  return typeof rev === "number" && Number.isSafeInteger(rev) && rev > 0 ? rev : undefined;
 }
 
 function reportActionError(
@@ -54,7 +57,8 @@ export interface RunDecideItemsDeps {
   rev: number;
   snapshot?: StateSnapshot;
   defaultRepo: string;
-  invalidateAll: () => void;
+  invalidateAll: (minRev?: number) => Promise<void> | void;
+  invalidateState?: (minRev?: number) => Promise<void> | void;
   setDemoItems: React.Dispatch<React.SetStateAction<DeskInboxItem[]>>;
   setMergeErrorsByCode: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   postAction: (data: Command) => Promise<unknown>;
@@ -126,7 +130,7 @@ export async function runDecideItems(
   }
 
   try {
-    await executeDeskDecision({
+    const nextRev = await executeDeskDecision({
       targets,
       verdict,
       reason,
@@ -138,7 +142,8 @@ export async function runDecideItems(
       postMerge: deps.postMerge,
     }, deps.snapshot);
     clearMergeErrorsForCodes(deps.setMergeErrorsByCode, targetCodes);
-    await deps.invalidateAll();
+    const hasMerge = targets.some((t) => Boolean(t.liveRef?.merge));
+    await (hasMerge || !deps.invalidateState ? deps.invalidateAll : deps.invalidateState)(nextRev);
     notify.success(
       verdict === "approved" ? `Подтверждено в vrn-desk (${targets.length})` : returnSuccess(targets.length),
     );
@@ -199,12 +204,12 @@ export async function runCloseTask(
     return;
   }
   try {
-    await deps.postAction(
+    const res = await deps.postAction(
       isProposalLetter
         ? makeCommand({ Action: "dismiss", ID: item.liveRef!.letterId!, Body: reason, Rev: deps.rev })
         : makeCommand({ Action: "close_task", Task: item.liveRef?.taskId ?? item.task, reason, status: "cancelled", Rev: deps.rev }),
     );
-    deps.invalidateAll();
+    deps.invalidateAll(responseRev(res));
     notify.success(doneLabel);
   } catch (err) {
     reportActionError(
@@ -219,11 +224,12 @@ export async function runCloseTask(
 }
 
 type ActionContext = DeskMutationOptions & {
+  invalidateState: (minRev?: number) => Promise<void> | void;
   postActionMutation: ReturnType<typeof usePostAction>;
 };
 
 function useQuestionAnswer({
-  liveReady, rev, postActionMutation, invalidateAll, setDemoItems,
+  liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems,
 }: ActionContext) {
   const answerQuestion = React.useCallback(
     async (item: DeskInboxItem, answer: string) => {
@@ -255,15 +261,10 @@ function useQuestionAnswer({
       }
 
       try {
-        await postActionMutation.mutateAsync({
-          data: makeCommand({
-            Action: "answer",
-            ID: item.liveRef.letterId,
-            Answer: answer,
-            Rev: rev,
-          }),
+        const res = await postActionMutation.mutateAsync({
+          data: makeCommand({ Action: "answer", ID: item.liveRef.letterId, Answer: answer, Rev: rev }),
         });
-        invalidateAll();
+        invalidateState(responseRev(res));
         toast.success(`Ответ A1 записан: ${answer}`);
       } catch (err) {
         reportActionError(
@@ -275,13 +276,13 @@ function useQuestionAnswer({
         );
       }
     },
-    [liveReady, rev, postActionMutation, invalidateAll, setDemoItems],
+    [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems],
   );
   return answerQuestion;
 }
 
 function useThreadReplies({
-  liveReady, rev, postActionMutation, invalidateAll, setDemoItems,
+  liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems,
 }: ActionContext) {
   const sendReply = React.useCallback(
     async (item: DeskInboxItem, text: string, targetLetterId?: number) => {
@@ -294,7 +295,7 @@ function useThreadReplies({
       }
 
       try {
-        await postActionMutation.mutateAsync({
+        const res = await postActionMutation.mutateAsync({
           data: makeCommand({
             Action: "receive",
             ID: targetLetterId ?? item.liveRef?.letterId ?? 0,
@@ -305,7 +306,7 @@ function useThreadReplies({
             Rev: rev,
           }),
         });
-        invalidateAll();
+        invalidateState(responseRev(res));
         toast.success(`Ответ сохранён в треде ${item.task}`);
       } catch (err) {
         reportActionError(
@@ -317,7 +318,7 @@ function useThreadReplies({
         );
       }
     },
-    [liveReady, rev, postActionMutation, invalidateAll, setDemoItems],
+    [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems],
   );
 
   const sendTaskReply = React.useCallback(
@@ -331,7 +332,7 @@ function useThreadReplies({
       }
 
       try {
-        await postActionMutation.mutateAsync({
+        const res = await postActionMutation.mutateAsync({
           data: makeCommand({
             Action: "receive",
             ID: targetLetterId ?? task.letters[task.letters.length - 1]?.id ?? 0,
@@ -342,7 +343,7 @@ function useThreadReplies({
             Rev: rev,
           }),
         });
-        invalidateAll();
+        invalidateState(responseRev(res));
         toast.success(`Ответ сохранён в задаче ${task.code}`);
       } catch (err) {
         reportActionError(
@@ -354,7 +355,7 @@ function useThreadReplies({
         );
       }
     },
-    [liveReady, rev, postActionMutation, invalidateAll, setDemoItems],
+    [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems],
   );
   return { sendReply, sendTaskReply };
 }
@@ -393,7 +394,7 @@ function useTaskLifecycle({
             Rev: rev,
           }),
         });
-        invalidateAll();
+        invalidateAll(responseRev(res));
         if (!res?.task?.trim()) throw new Error("Desk не вернул идентификатор задачи");
         toast.success(`Задача создана в vrn-desk (${res.task.slice(0, 8)})`);
         return true;
@@ -467,15 +468,10 @@ function useCreateNote({
         return;
       }
       try {
-        await postActionMutation.mutateAsync({
-          data: makeCommand({
-            Action: "note",
-            Title: title,
-            Body: body,
-            Rev: rev,
-          }),
+        const res = await postActionMutation.mutateAsync({
+          data: makeCommand({ Action: "note", Title: title, Body: body, Rev: rev }),
         });
-        invalidateAll();
+        invalidateAll(responseRev(res));
         toast.success(`Заметка «${title}» сохранена в vrn-desk`);
       } catch (err) {
         toast.error("Не удалось сохранить заметку", {
@@ -490,6 +486,11 @@ function useCreateNote({
 
 export function useDeskMutations(options: DeskMutationOptions) {
   const { mode, liveReady, rev, snapshot, defaultRepo, invalidateAll, setDemoItems } = options;
+  const queryClient = useQueryClient();
+  const invalidateState = React.useCallback(
+    (minRev?: number) => invalidateDeskState(queryClient, minRev),
+    [queryClient],
+  );
   // A second keydown/click can arrive before React commits isPending.
   const deciding = React.useRef(false);
   const [isDeciding, setIsDeciding] = React.useState(false);
@@ -524,6 +525,7 @@ export function useDeskMutations(options: DeskMutationOptions) {
             snapshot,
             defaultRepo,
             invalidateAll,
+            invalidateState,
             setDemoItems,
             setMergeErrorsByCode,
             postAction: (data) => postActionMutation.mutateAsync({ data }),
@@ -539,10 +541,10 @@ export function useDeskMutations(options: DeskMutationOptions) {
         setIsDeciding(false);
       }
     },
-    [mode, liveReady, rev, snapshot, defaultRepo, postActionMutation, postMergeMutation, invalidateAll, setDemoItems],
+    [mode, liveReady, rev, snapshot, defaultRepo, postActionMutation, postMergeMutation, invalidateAll, invalidateState, setDemoItems],
   );
 
-  const context = { ...options, postActionMutation };
+  const context = { ...options, invalidateState, postActionMutation };
   const answerQuestion = useQuestionAnswer(context);
   const { sendReply, sendTaskReply } = useThreadReplies(context);
   const { createTask, closeTask } = useTaskLifecycle(context);

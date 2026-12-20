@@ -6,6 +6,7 @@ import {
   type ThemePreference,
   type ThemePreset,
 } from "@/app/theme";
+import { CONTROL_LEVELS } from "@/features/coordinator/autonomy-api";
 import { cn } from "@/lib/cn";
 import {
   BUNDLED_LOCALES,
@@ -30,42 +31,36 @@ const ONBOARDING_CONTROL_OPTIONS: readonly {
   level: OnboardingControlLevel;
   code: "A0" | "A1" | "A2" | "A3" | "A4";
   titleKey: MessageKey;
-  descKey: MessageKey;
   dotClass: string;
 }[] = [
   {
     level: "a0",
     code: "A0",
     titleKey: "onboarding.controlLevelA0Title",
-    descKey: "onboarding.controlLevelA0Desc",
     dotClass: "bg-muted-foreground",
   },
   {
     level: "a1",
     code: "A1",
     titleKey: "onboarding.controlLevelA1Title",
-    descKey: "onboarding.controlLevelA1Desc",
     dotClass: "bg-l1-bar",
   },
   {
     level: "a2",
     code: "A2",
     titleKey: "onboarding.controlLevelA2Title",
-    descKey: "onboarding.controlLevelA2Desc",
     dotClass: "bg-l2-bar",
   },
   {
     level: "a3",
     code: "A3",
     titleKey: "onboarding.controlLevelA3Title",
-    descKey: "onboarding.controlLevelA3Desc",
     dotClass: "bg-l3-bar",
   },
   {
     level: "a4",
     code: "A4",
     titleKey: "onboarding.controlLevelA4Title",
-    descKey: "onboarding.controlLevelA4Desc",
     dotClass: "bg-l4-bar",
   },
 ];
@@ -244,6 +239,7 @@ function ControlLevelBlock({
       >
         {ONBOARDING_CONTROL_OPTIONS.map((opt) => {
           const active = controlLevel === opt.level;
+          const meta = CONTROL_LEVELS[opt.level];
           return (
             <button
               key={opt.level}
@@ -267,8 +263,11 @@ function ControlLevelBlock({
                 <span className="block text-[12px] font-medium leading-tight text-foreground">
                   {t(opt.titleKey)}
                 </span>
-                <span className="block text-[11.5px] leading-snug text-muted-foreground">
-                  {t(opt.descKey)}
+                <span className="block text-[11.5px] leading-snug text-foreground-secondary">
+                  {meta.autoLine}
+                </span>
+                <span className="block text-[11px] leading-snug text-muted-foreground">
+                  {meta.humanLine}
                 </span>
               </span>
               <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
