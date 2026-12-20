@@ -186,7 +186,7 @@ func checkActiveTaskCollisions(ctx context.Context, c deskclient.Client, recPath
 	}
 	shortCtx, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
 	defer cancel()
-	s, err := c.Read(shortCtx)
+	s, err := c.ReadSummary(shortCtx)
 	if err != nil {
 		return nil, recPaths
 	}

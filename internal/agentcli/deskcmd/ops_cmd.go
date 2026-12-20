@@ -29,7 +29,7 @@ func SetupCmd(args []string) (object, error) {
 
 func RunDoctor(ctx context.Context, c deskclient.Client, opts ops.DoctorOptions) object {
 	checkDesk := func(ctx context.Context) (object, bool) {
-		s, err := c.Read(ctx)
+		s, err := c.ReadSummary(ctx)
 		if err != nil {
 			return object{"ok": false, "error": "vrn-desk недоступен"}, false
 		}

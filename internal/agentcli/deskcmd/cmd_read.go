@@ -26,7 +26,7 @@ func (c *BriefCmd) Run(r *Context) error {
 	if len(c.ExtraArgs) > 0 {
 		return deskclient.SubcommandUsageError("brief", "лишний аргумент: "+c.ExtraArgs[0])
 	}
-	s, err := r.Client.Read(r.Ctx)
+	s, err := r.Client.ReadSummary(r.Ctx)
 	if err != nil {
 		return err
 	}
@@ -229,12 +229,24 @@ func countPendingMerges(s state) int {
 }
 
 type ShowCmd struct {
-	Task    string `arg:"" help:"Ключ задачи VRN-N."`
+	Task    string `arg:"" help:"Ключ сущности: VRN-N, MAIL-N или review-N."`
 	Compact bool   `help:"Компактный вывод без сырых тел планов в history и длинных списков путей."`
 }
 
 func (c *ShowCmd) Run(r *Context) error {
-	s, t, err := r.ReadTask(c.Task)
+	target := strings.TrimSpace(c.Task)
+	if id, ok := parseMailKey(target); ok {
+		res, err := showLetterDetail(r.Ctx, r.Client, id)
+		return r.WriteJSON(res, err)
+	}
+	if id, ok := parseReviewKey(target); ok {
+		res, err := showReviewDetail(r.Ctx, r.Client, id)
+		return r.WriteJSON(res, err)
+	}
+	if !deskclient.TaskKey.MatchString(target) {
+		return errors.New(deskclient.UsageText)
+	}
+	s, t, err := r.Client.HydrateTask(r.Ctx, target, true)
 	if err != nil {
 		return err
 	}
@@ -251,7 +263,10 @@ type NextCmd struct {
 }
 
 func (c *NextCmd) Run(r *Context) error {
-	s, t, err := r.ReadTask(c.Task)
+	if !deskclient.TaskKey.MatchString(c.Task) {
+		return errors.New(deskclient.UsageText)
+	}
+	s, t, err := r.Client.HydrateTask(r.Ctx, c.Task, true)
 	if err != nil {
 		return err
 	}
@@ -267,7 +282,7 @@ func (c *ThreadCmd) Run(r *Context) error {
 	if c.Letter < 1 {
 		return errors.New(deskclient.UsageText)
 	}
-	s, err := r.Client.Read(r.Ctx)
+	s, err := r.Client.ReadSummary(r.Ctx)
 	if err != nil {
 		return err
 	}
@@ -286,7 +301,7 @@ func (c *ReviewCmd) Run(r *Context) error {
 	if c.Request < 1 {
 		return errors.New(deskclient.UsageText)
 	}
-	s, err := r.Client.Read(r.Ctx)
+	s, err := readReviewState(r.Ctx, r.Client, c.Request)
 	if err != nil {
 		return err
 	}

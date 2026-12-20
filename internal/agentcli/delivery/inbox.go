@@ -265,7 +265,21 @@ func DeliverWithOptions(ctx context.Context, c *deskclient.Client, cmd string, o
 			return nil, err
 		}
 		if cmd == "ack" {
+			if opts.Sub.Task != "" {
+				if _, lerr := s.Lookup(opts.Sub.Task); lerr != nil {
+					if hydrated, _, herr := c.HydrateTaskFromSummary(ctx, s, opts.Sub.Task, false); herr == nil {
+						s = hydrated
+					}
+				}
+			}
 			return AcknowledgeFor(*c, s, opts.Sub, opts.Cursor)
+		}
+		if opts.Sub.Task != "" {
+			if _, lerr := s.Lookup(opts.Sub.Task); lerr != nil {
+				if hydrated, _, herr := c.HydrateTaskFromSummary(ctx, s, opts.Sub.Task, false); herr == nil {
+					s = hydrated
+				}
+			}
 		}
 		nextScope, target, err := ResolveSubscription(*c, s, opts.Sub)
 		if err != nil {
@@ -275,9 +289,56 @@ func DeliverWithOptions(ctx context.Context, c *deskclient.Client, cmd string, o
 			return nil, errors.New("во время ожидания сменился проект CTX")
 		}
 		scope = nextScope
+		var hydratedClosed []string
+		if target == nil && s.DetailSupported {
+			hydratedClosed = hydrateClosedTrackedTasks(ctx, c, &s, scope)
+		}
 		out, ready, err := InboxFor(*c, s, opts.Sub, scope, target, briefFn)
+		if err == nil && len(hydratedClosed) > 0 {
+			markPendingClosedTasks(scope, hydratedClosed)
+		}
 		if !updates.Watch || ready || err != nil {
 			return out, err
 		}
 	}
+}
+
+func hydrateClosedTrackedTasks(ctx context.Context, c *deskclient.Client, s *deskclient.State, scope string) []string {
+	pos := readPositionSnapshot(scope)
+	present := make(map[string]bool, len(s.Data.Tasks))
+	for _, t := range s.Data.Tasks {
+		present[t.Key()] = true
+	}
+	candidates := make(map[string]bool)
+	for k := range pos.Acked.Items {
+		if deskclient.TaskKey.MatchString(k) && !present[k] && !pos.ClosedTasks[k] {
+			candidates[k] = true
+		}
+	}
+	for k := range pos.Pending.Items {
+		if deskclient.TaskKey.MatchString(k) && !present[k] && !pos.ClosedTasks[k] {
+			candidates[k] = true
+		}
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	var closed []string
+	for key := range candidates {
+		detail, err := c.FetchTaskDetail(ctx, key)
+		if err != nil {
+			continue
+		}
+		if detail.Rev > s.Data.Rev {
+			s.Data.Rev = detail.Rev
+		}
+		deskclient.ReplaceOrAppendTask(s, detail.Task)
+		if detail.Task.Closed() || detail.Task.State == "evidence_complete" {
+			closed = append(closed, key)
+		}
+	}
+	if len(closed) > 0 {
+		s.FilterCriticalLinks()
+	}
+	return closed
 }

@@ -140,7 +140,7 @@ func readHookBinding(ctx context.Context, c deskclient.Client, query hookRunQuer
 
 func readHookStateWithTaint(ctx context.Context, c deskclient.Client) (deskclient.State, map[int64]security.TaintState, error) {
 	var raw json.RawMessage
-	if err := c.Exchange(ctx, nil, &raw); err != nil {
+	if err := c.Request(ctx, http.MethodGet, deskclient.SummaryStateOptions(0, false).QueryPath(), nil, &raw); err != nil {
 		return deskclient.State{}, nil, err
 	}
 	var s deskclient.State

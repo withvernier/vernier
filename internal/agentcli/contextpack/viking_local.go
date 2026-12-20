@@ -27,7 +27,7 @@ func resolveLocalVikingURI(ctx context.Context, uri string) (scope, repoRoot, re
 	if err != nil {
 		return "", "", "", false, err
 	}
-	rest, ok := strings.CutPrefix(decoded, vikingResourcePrefix+"git/")
+	rest, ok := strings.CutPrefix(decoded, vernierResourcePrefix+"git/")
 	if !ok {
 		return "", "", "", false, nil
 	}
@@ -37,12 +37,12 @@ func resolveLocalVikingURI(ctx context.Context, uri string) (scope, repoRoot, re
 	}
 	topLevel, err := deskclient.GitResolveTopLevel(ctx, ".")
 	if err != nil {
-		return "", "", "", true, errors.New("локальное чтение viking:// доступно только внутри Git-репозитория проекта")
+		return "", "", "", true, errors.New("локальное чтение vernier:// доступно только внутри Git-репозитория проекта")
 	}
 	if !matchesLocalRepoProjectID(ctx, topLevel, projectID) {
-		return "", "", "", true, errors.New("доступ к ресурсу viking:// запрещён: project_id не соответствует текущему репозиторию")
+		return "", "", "", true, errors.New("доступ к ресурсу vernier:// запрещён: project_id не соответствует текущему репозиторию")
 	}
-	return vikingResourcePrefix + "git/" + projectID + "/", topLevel, strings.TrimSuffix(tail, "/"), true, nil
+	return vernierResourcePrefix + "git/" + projectID + "/", topLevel, strings.TrimSuffix(tail, "/"), true, nil
 }
 
 func matchesLocalRepoProjectID(ctx context.Context, topLevel, projectID string) bool {
@@ -94,6 +94,7 @@ func localVikingResource(ctx context.Context, mode, uri string) (object, bool, e
 	if !isLocal || err != nil {
 		return nil, isLocal, err
 	}
+	canonicalURI := NormalizeResourceURI(uri)
 	absRoot, absPath, cleanRel, info, err := resolveSafeLocalVikingPath(repoRoot, relPath)
 	if err != nil {
 		return nil, true, err
@@ -107,16 +108,16 @@ func localVikingResource(ctx context.Context, mode, uri string) (object, bool, e
 		if err != nil {
 			return nil, true, err
 		}
-		return object{"uri": uri, "scope": scope, "mode": mode, "source": "local", "entries": entries}, true, nil
+		return object{"uri": canonicalURI, "scope": scope, "mode": mode, "source": "local", "entries": entries}, true, nil
 	case "read":
 		if info.IsDir() {
-			return nil, true, errors.New("некорректный URI ресурса viking://resources/: для чтения L2 требуется URI файла")
+			return nil, true, errors.New("некорректный URI ресурса vernier://resources/: для чтения L2 требуется URI файла")
 		}
 		content, err := readLocalVikingFile(ctx, absPath, info)
 		if err != nil {
 			return nil, true, err
 		}
-		return object{"uri": uri, "scope": scope, "level": "L2", "mode": mode, "source": "local", "content": content}, true, nil
+		return object{"uri": canonicalURI, "scope": scope, "level": "L2", "mode": mode, "source": "local", "content": content}, true, nil
 	default:
 		level := "L1"
 		if mode == "abstract" {
@@ -127,7 +128,7 @@ func localVikingResource(ctx context.Context, mode, uri string) (object, bool, e
 			if err != nil {
 				return nil, true, err
 			}
-			return object{"uri": uri, "scope": scope, "level": level, "mode": mode, "source": "local", "content": formatLocalDirTier(cleanRel, entries, mode == "abstract")}, true, nil
+			return object{"uri": canonicalURI, "scope": scope, "level": level, "mode": mode, "source": "local", "content": formatLocalDirTier(cleanRel, entries, mode == "abstract")}, true, nil
 		}
 		body, err := readLocalVikingFile(ctx, absPath, info)
 		if err != nil {
@@ -138,13 +139,13 @@ func localVikingResource(ctx context.Context, mode, uri string) (object, bool, e
 		if mode == "abstract" {
 			content = absText
 		}
-		return object{"uri": uri, "scope": scope, "level": level, "mode": mode, "source": "local", "content": content}, true, nil
+		return object{"uri": canonicalURI, "scope": scope, "level": level, "mode": mode, "source": "local", "content": content}, true, nil
 	}
 }
 
 func checkLocalVikingRelPath(rel string) error {
 	if !fs.ValidPath(rel) {
-		return errors.New("некорректный путь ресурса viking://")
+		return errors.New("некорректный путь ресурса vernier://")
 	}
 	for seg := range strings.SplitSeq(rel, "/") {
 		if seg == "" || seg == "." || seg == ".." || seg == ".git" || seg == ".worktrees" {
@@ -219,7 +220,7 @@ func readLocalVikingFile(ctx context.Context, absPath string, info os.FileInfo) 
 		}
 	}
 	if bytes.IndexByte(raw, 0) >= 0 || !utf8.Valid(raw) {
-		return "", errors.New("бинарные файлы не поддерживаются для текстового чтения viking://")
+		return "", errors.New("бинарные файлы не поддерживаются для текстового чтения vernier://")
 	}
 	text := string(raw)
 	if truncated {

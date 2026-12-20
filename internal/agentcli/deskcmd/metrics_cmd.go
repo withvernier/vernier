@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/security"
 )
 
@@ -94,7 +95,7 @@ func (c *MetricsCmd) Run(r *Context) error {
 		return errors.New("Desk не подтвердил границы окна статистики")
 	}
 	var snap metricsSnapshot
-	if err := r.Client.Exchange(r.Ctx, nil, &snap); err != nil {
+	if err := r.Client.Request(r.Ctx, http.MethodGet, deskclient.SummaryStateOptions(-1, false).QueryPath(), nil, &snap); err != nil {
 		return err
 	}
 	if snap.Data.Rev < 1 || snap.Project == "" || snap.Data.Tasks == nil {

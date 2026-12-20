@@ -66,7 +66,7 @@ func (c *MergeSyncCmd) ResolveTargetBranch(r *Context, topDir, branch string) st
 	if r != nil && r.Client.HTTP != nil {
 		shortCtx, cancel := context.WithTimeout(r.Ctx, 750*time.Millisecond)
 		defer cancel()
-		if s, err := r.Client.Read(shortCtx); err == nil {
+		if s, err := r.Client.ReadSummary(shortCtx); err == nil {
 			for _, t := range s.Data.Tasks {
 				for _, u := range t.Runs {
 					if (u.Root == topDir || u.Branch == branch) && strings.TrimSpace(t.Branch) != "" {

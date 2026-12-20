@@ -53,6 +53,12 @@ func WaitWithOptions(c *deskclient.Client, ctx context.Context, opts WaitOptions
 			answer, e = inspectReply(*c, s, opts.ReplyToID)
 		} else {
 			answer, e = inspectState(s, opts.LetterID, opts.RequestID)
+			if e != nil && opts.RequestID > 0 && !stateContainsReview(s, opts.RequestID) {
+				if hydrated, herr := readReviewState(ctx, c, opts.RequestID); herr == nil {
+					s = hydrated
+					answer, e = inspectState(s, 0, opts.RequestID)
+				}
+			}
 		}
 		if e != nil {
 			return nil, e

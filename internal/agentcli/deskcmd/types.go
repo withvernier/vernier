@@ -84,15 +84,7 @@ func (r *Context) ReadTask(key string) (state, task, error) {
 	if !deskclient.TaskKey.MatchString(key) {
 		return state{}, task{}, errors.New(deskclient.UsageText)
 	}
-	s, err := r.Client.Read(r.Ctx)
-	if err != nil {
-		return state{}, task{}, err
-	}
-	t, err := s.Lookup(key)
-	if err != nil {
-		return state{}, task{}, err
-	}
-	return s, t, nil
+	return r.Client.ReadTaskSummary(r.Ctx, key)
 }
 
 func isKongFlagExplicit(kctx *kong.Context, name string) bool {

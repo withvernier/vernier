@@ -149,7 +149,7 @@ func (c *PlanCmd) Run(r *Context) error {
 	if err := deskclient.CheckTaskRev(s, t, p.rev); err != nil {
 		return err
 	}
-	rows, err := resolvePlanRows(s, t, p.rows)
+	rows, err := resolvePlanRows(r, s, t, p.rows)
 	if err != nil {
 		return err
 	}
@@ -392,7 +392,7 @@ func countDirRegularFiles(root string, limit int) (int, bool) {
 	return count, true
 }
 
-func resolvePlanRows(s state, t task, parsed []parsedPlanRow) ([]row, error) {
+func resolvePlanRows(r *Context, s state, t task, parsed []parsedPlanRow) ([]row, error) {
 	rows := make([]row, len(parsed))
 	for i, item := range parsed {
 		cur := item.row
@@ -401,6 +401,14 @@ func resolvePlanRows(s state, t task, parsed []parsedPlanRow) ([]row, error) {
 		}
 		for _, v := range item.rawInputs {
 			ref, err := deskclient.ParseInputRef(s, v)
+			if err != nil {
+				if taskKey, _, ok := strings.Cut(strings.ToUpper(strings.TrimSpace(v)), ":"); ok && deskclient.TaskKey.MatchString(taskKey) {
+					if hs, _, herr := r.Client.HydrateTaskFromSummary(r.Ctx, s, taskKey, false); herr == nil {
+						s = hs
+						ref, err = deskclient.ParseInputRef(s, v)
+					}
+				}
+			}
 			if err != nil {
 				return nil, err
 			}

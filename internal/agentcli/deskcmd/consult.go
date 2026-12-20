@@ -53,11 +53,7 @@ func RunConsult(c deskclient.Client, ctx context.Context, opts ConsultOptions, i
 	to := strings.TrimSpace(opts.To)
 	actor := strings.TrimSpace(opts.Holder)
 
-	s, err := c.Read(ctx)
-	if err != nil {
-		return nil, err
-	}
-	t, err := s.Lookup(opts.Task)
+	s, t, err := c.HydrateTask(ctx, opts.Task, true)
 	if err != nil {
 		return nil, err
 	}
@@ -111,10 +107,8 @@ func RunConsult(c deskclient.Client, ctx context.Context, opts ConsultOptions, i
 		return nil, errors.New("нет номера письма, проверьте почту до повтора")
 	}
 	outRev := deskclient.CommittedRev(res.Rev, deskclient.EffectiveWriteRev(s, opts.Rev))
-	if fresh, err := c.Read(ctx); err == nil {
-		if ft, err := fresh.Lookup(opts.Task); err == nil {
-			s, t = fresh, ft
-		}
+	if fresh, ft, err := c.HydrateTask(ctx, opts.Task, true); err == nil {
+		s, t = fresh, ft
 	}
 	out := buildConsultPacket(c, s, t, opts.Part, to)
 	out["action"], out["letter"], out["url"], out["rev"] = "consult", res.Letter, c.Link("msg", res.Letter), outRev

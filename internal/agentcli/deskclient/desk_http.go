@@ -51,7 +51,7 @@ func Do(ctx context.Context, origin string, hc *http.Client, applyHeaders func(*
 		contentType = "application/json"
 	}
 	switch {
-	case method == http.MethodGet && u.Path == "/api/state":
+	case method == http.MethodGet && u.Path == "/api/state" && u.RawQuery == "":
 		return api.GetState(ctx, edit)
 	case method == http.MethodGet && u.Path == "/api/revision":
 		return api.GetRevision(ctx, edit)
