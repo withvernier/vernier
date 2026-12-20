@@ -1,6 +1,6 @@
 import { expect } from "@playwright/test";
 import { createHash } from "node:crypto";
-import { cloneFixtureState, test } from "./fixture";
+import { cloneFixtureState, routeFixtureState, test } from "./fixture";
 
 const origin = "https://desk.test";
 
@@ -21,8 +21,9 @@ test("task links open a pinned file and a private attachment in the deck", async
   }));
   const links = `[Строка исходника](reports/excel.txt#L2)\n\n[Вложение](#vrn-file-${attachmentId})`;
   task.history.find(entry => entry.id === 12)!.body = links;
+  task.parts.find(part => part.request === 12)!.body = links;
   state.data.letters[0].body = links;
-  await page.route(origin + "/api/state", route => route.fulfill({ json: state }));
+  await routeFixtureState(page, state);
   const fetched: string[] = [];
   await page.route(origin + "/api/git/file?**", route => {
     const params = new URL(route.request().url()).searchParams;
@@ -83,8 +84,9 @@ test("file sheet renders Markdown, highlights code and follows links in the same
   }));
   const links = `[Руководство](reports/guide.md)\n\n[Вложение MD](#vrn-file-${manifest.sha256})`;
   task.history.find(entry => entry.id === 12)!.body = links;
+  task.parts.find(part => part.request === 12)!.body = links;
   state.data.letters[0].body = links;
-  await page.route(origin + "/api/state", route => route.fulfill({ json: state }));
+  await routeFixtureState(page, state);
   const head = "c".repeat(40);
   await page.route(origin + "/api/git/file?**", route => {
     const query = new URL(route.request().url()).searchParams;

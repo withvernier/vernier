@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { cloneFixtureState, taskTitle, test as fixture } from "./fixture";
+import { cloneFixtureState, routeFixtureState, taskTitle, test as fixture } from "./fixture";
 
 const origin = "https://desk.test";
 const actionURL = origin + "/api/action";
@@ -54,9 +54,8 @@ for (const changed of [false, true]) {
     const posts: Approval[] = [];
     const reads: number[] = [];
     const nextTitle = "Экспорт отчётов с новыми требованиями";
-    await page.route(origin + "/api/state", (route) => {
-      reads.push(state.data.rev);
-      return route.fulfill({ json: state });
+    await routeFixtureState(page, state, (rev) => {
+      reads.push(rev);
     });
     await page.route(actionURL, (route) => {
       const request = route.request();
