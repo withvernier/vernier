@@ -2,9 +2,9 @@
 
 Для трёхстороннего слияния с изменением кода задайте разрешённые команды проверки итогового дерева. Решение A4 остаётся у оператора (или проходит через окно вето при `control_level = a4`, [ADR-0029](../adr/ADR-0029-control-level-and-a0-a4-gates.md)). Fast-forward сохраняет отдельные проверки Git.
 
-## Валидация ревизии и живых Git-пинов (`internal/desk/merge_rev_check.go`)
+## Валидация ревизии и живых Git-пинов (`internal/desk/orchestration/integration/merge_rev_check.go`)
 
-При слиянии в 1 клик (`POST /api/git/merge`) и пакетном слиянии (`POST /api/git/merge-batch`) сервер больше не требует хрупкого равенства глобальной ревизии `desk_meta.rev == input.Rev`, из-за которого фоновые обновления других задач вызывали ложные `409 Conflict`. Вместо этого [`internal/desk/merge_rev_check.go`](../../internal/desk/merge_rev_check.go) проверяет три инварианта:
+При слиянии в 1 клик (`POST /api/git/merge`) и пакетном слиянии (`POST /api/git/merge-batch`) сервер больше не требует хрупкого равенства глобальной ревизии `desk_meta.rev == input.Rev`, из-за которого фоновые обновления других задач вызывали ложные `409 Conflict`. Вместо этого [`internal/desk/orchestration/integration/merge_rev_check.go`](../../internal/desk/orchestration/integration/merge_rev_check.go) совместно с доменными пакетами проверок [`internal/desk/merge/`](../../internal/desk/merge/) (политика, кандидаты, доказательства и read-only эндпоинт `GET /api/agent/merge-checks`) и [`internal/desk/mergepolicy/`](../../internal/desk/mergepolicy/) (разбор и валидация JSON-файла политики слияния) проверяет три инварианта:
 
 1. **Нижняя граница и задачная ревизия (`validateMergeRevFloor`, `validatePlanTaskRevs`):** `0 < input.Rev <= desk_meta.rev`, а для каждой задачи, входящей в план слияния, выполняется `task.updated_rev <= input.Rev`.
 2. **Точные живые Git-пины (`integrationPinsMatch`, `revalidatePreparedPlan`):** перепроверяются `Repo`, `Target`, `TargetHead`, `Source`, `SHA`, `SyncHead`, `UpdateCheckout`, список `Commits`, `Tasks`, ожидаемые принятые заявки `expectedReqs` и идентификатор набора проверок `suite.id`.

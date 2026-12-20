@@ -24,7 +24,7 @@ DEVELOPER_ID='Developer ID Application: Example Company (ABCDEFGHIJ)' bash macos
 
 ## Контракт хоста
 
-Хост регистрирует схему `vernier`, вызывает `VernierExtensions.start()` и подписывается на доставку до первого сигнала готовности. Сборка определяет `VERNIER_EXTENSIONS`. Если присутствует `scripts/extract-app-intents.sh`, он получает путь к исполняемому файлу, каталог ресурсов, целевую платформу и список исходников хоста до подписания.
+Хост регистрирует схему `vernier`, вызывает `VernierExtensions.start()` и подписывается на доставку до первого сигнала готовности. Сборка определяет `VERNIER_EXTENSIONS`. Если присутствует `macos/scripts/extract-app-intents.sh`, он получает путь к исполняемому файлу, каталог ресурсов, целевую платформу и список исходников хоста до подписания.
 
 Все события идут через `NotificationCenter.default` на главном потоке с `object: nil`.
 

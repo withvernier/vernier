@@ -6,11 +6,11 @@
 
 ## 1. Контур безопасности и хуков
 
-Внешний harness (`agy` или `codex`) вызывает `vrn-agent hook` на пяти точках жизненного цикла (`session_start`, `before_turn`, `pre_tool`, `post_tool`, `stop`). Защита объединяет проверку границ запуска, разбор shell-команд, поиск секретов, IFC-метки и AST-контроль ослабления тестов.
+Внешний harness (`agy` или `codex`) вызывает `vrn hook` на пяти точках жизненного цикла (`session_start`, `before_turn`, `pre_tool`, `post_tool`, `stop`). Защита объединяет проверку границ запуска, разбор shell-команд, поиск секретов, IFC-метки и AST-контроль ослабления тестов.
 
 ```mermaid
 flowchart TD
-    A["Операция агента (shell / запись файла)"] --> P["PreToolUse: vrn-agent hook"]
+    A["Операция агента (shell / запись файла)"] --> P["PreToolUse: vrn hook"]
     P --> S["Shell-токенизатор и read-only классификатор"]
     S --> W["check-write: запуск, часть, пути, A3"]
     W --> G["gitleaks/v8 и IFC taint tracking"]
@@ -27,7 +27,7 @@ flowchart TD
 
 ## 2. Конвейер слияния и merge-sync
 
-После приёмки результатов (A2) разработчик выполняет слияние (A4). `gitcheck` под блокировкой `gofrs/flock` различает чистый fast-forward, бесконтактный 3-way `git merge-tree`, обновление открытой целевой ветки (`updateCheckout`) и ветку после `vrn-agent merge-sync` с проверкой тождественности дерева (`sameReviewedTree`).
+После приёмки результатов (A2) разработчик выполняет слияние (A4). `gitcheck` под блокировкой `gofrs/flock` различает чистый fast-forward, бесконтактный 3-way `git merge-tree`, обновление открытой целевой ветки (`updateCheckout`) и ветку после `vrn agent merge-sync` с проверкой тождественности дерева (`sameReviewedTree`).
 
 ```mermaid
 flowchart TD
@@ -36,7 +36,7 @@ flowchart TD
     M -->|Линейная история| FF["Fast-forward (обновление ссылки или main)"]
     M -->|Разошлась без конфликтов| TW["Бесконтактный 3-way (git merge-tree)"]
     M -->|Есть конфликты| RS["Почта: request_sync агенту"]
-    RS --> MS["vrn-agent merge-sync в worktree"]
+    RS --> MS["vrn agent merge-sync в worktree"]
     MS --> ST{"sameReviewedTree подтверждён?"}
     ST -->|Да| FF
     ST -->|Нет / изменился код| CP2["Повторная приёмка (новый CP2)"]
@@ -49,7 +49,7 @@ flowchart TD
 
 ## 3. Живые события, API и встроенный RAG
 
-`vrn-desk` обслуживает Chat-First Sliding Desk (`web/`: `ChatLiveAgentsDock`, `ChatSettingsDrawer`, единый `Cmd+K` Spotlight `POST /api/search/universal`), CLI (`vrn` / `vrn agent`) и MCP-клиенты из одного процесса: JSON API построен на Huma v2 + Chi (OpenAPI 3.1, Orval и RFC 9457 `problem+json`), миграции PostgreSQL 17 ведёт `goose/v3` (включая встроенный гибридный RAG `tsvector` + `pg_trgm` + RRF и таблицы `Claims`), а уведомления идут мгновенно через SSE `/api/events`.
+`vrn-desk` обслуживает Chat-First Sliding Desk (`web/`: `ChatLiveAgentsDock`, `GlobalSettingsDialog`, единый `Cmd+K` Spotlight `POST /api/search/universal`, облегчённый снимок `GET /api/state?mode=summary` и ленивую гидратацию через `GET /api/tasks/{id}`, `GET /api/letters/{id}`, `GET /api/reviews/{id}`), CLI (`vrn` / `vrn agent`) и MCP-клиенты из одного процесса: JSON API построен на Huma v2 + Chi (OpenAPI 3.1, Orval и RFC 9457 `problem+json`), миграции PostgreSQL 17 ведёт `goose/v3` (включая встроенный гибридный RAG `tsvector` + `pg_trgm` + RRF и таблицы `Claims`), а уведомления идут мгновенно через SSE `/api/events`.
 
 ```mermaid
 flowchart LR
