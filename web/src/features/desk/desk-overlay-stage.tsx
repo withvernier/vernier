@@ -1,7 +1,6 @@
 import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Activity, ArrowLeft, ArrowRight, BookOpen, FileCode2, Layers, LayoutGrid, X } from "lucide-react";
-import type { DaySummaryResponse } from "@/api/generated/model";
+import { ArrowLeft, ArrowRight, BookOpen, FileCode2, Layers, LayoutGrid, X } from "lucide-react";
 import { CommandPalettePanel, type CommandAction } from "@/components/ui/command-palette";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
@@ -77,7 +76,6 @@ function describeOverlaySheet(
   sheet: DeskSheet,
   entities: StreamEntity[],
   docs: KnowledgeDoc[],
-  daySummary: DaySummaryResponse | undefined,
   realityGraph: RealityGraph,
 ) {
   if (sheet.kind === "stream") {
@@ -122,24 +120,13 @@ function describeOverlaySheet(
       footerMeta: doc?.category === "adr" ? doc.status || "ADR" : "OpenSpec", dotClass: "bg-l2-bar",
     };
   }
-  if (sheet.kind === "knowledge") {
-    return {
-      kindLabel: t("nav.knowledge"), title: t("overlay.knowledgeTitle"),
-      summary: t("overlay.knowledgeSummary", { count: docs.length }), footerMeta: t("nav.knowledgeBase"), dotClass: "bg-l1-bar",
-    };
-  }
   return {
-    kindLabel: t("nav.today"), title: t("overlay.todayTitle"),
-    summary: t("overlay.todaySummary", {
-      runs: daySummary?.active_runs?.length ?? 0,
-      merges: daySummary?.merges?.completed_count ?? 0,
-    }),
-    footerMeta: t("overlay.todayFooter"), dotClass: "bg-success-fg",
+    kindLabel: t("nav.knowledge"), title: t("overlay.knowledgeTitle"),
+    summary: t("overlay.knowledgeSummary", { count: docs.length }), footerMeta: t("nav.knowledgeBase"), dotClass: "bg-l1-bar",
   };
 }
 
 function ExposeSheetIcon({ kind }: { kind: DeskSheet["kind"] }) {
-  if (kind === "today") return <Activity className="size-3 shrink-0" />;
   if (kind === "diff") return <FileCode2 className="size-3 shrink-0 text-l1-fg" />;
   if (kind === "doc" || kind === "knowledge") return <BookOpen className="size-3 shrink-0 text-l2-fg" />;
   return <Layers className="size-3 shrink-0" />;
@@ -228,12 +215,12 @@ function ExposeSheetCard(props: {
 
 function ExposeOverlayPanel(props: {
   sheets: DeskSheet[]; focusedSheetId: string; entities: StreamEntity[]; docs: KnowledgeDoc[];
-  daySummary?: DaySummaryResponse; realityGraph: RealityGraph;
+  realityGraph: RealityGraph;
   onFocusSheet: (sheetId: string) => void; onCloseSheet: (sheetId: string) => void;
   onReorderSheet: (fromIdx: number, toIdx: number) => void; onClose: () => void;
 }) {
   const tr = useT();
-  const { sheets, focusedSheetId, entities, docs, daySummary, realityGraph, onFocusSheet, onCloseSheet, onReorderSheet, onClose } = props;
+  const { sheets, focusedSheetId, entities, docs, realityGraph, onFocusSheet, onCloseSheet, onReorderSheet, onClose } = props;
   return (
     <motion.div
       key="overlay-expose" role="dialog" aria-modal="true" aria-label={tr("overlay.exposeTitle")}
@@ -255,7 +242,7 @@ function ExposeOverlayPanel(props: {
               <ExposeSheetCard
                 key={sheet.id} sheet={sheet} idx={idx} total={sheets.length}
                 isFocused={sheet.id === focusedSheetId}
-                meta={describeOverlaySheet(sheet, entities, docs, daySummary, realityGraph)}
+                meta={describeOverlaySheet(sheet, entities, docs, realityGraph)}
                 onSelect={() => { onFocusSheet(sheet.id); onClose(); }}
                 onCloseSheet={onCloseSheet} onReorderSheet={onReorderSheet}
               />
@@ -330,7 +317,7 @@ function useOverlayFocusTrap(stageRef: React.RefObject<HTMLDivElement | null>, m
 export interface DeskOverlayStageProps {
   mode: DeskOverlayMode; onClose: () => void; onSwitchMode: (next: DeskOverlayMode) => void;
   sheets: DeskSheet[]; focusedSheetId: string; entities: StreamEntity[]; docs: KnowledgeDoc[];
-  daySummary?: DaySummaryResponse; isLive: boolean; isInboxZero: boolean; realityGraph: RealityGraph;
+  isLive: boolean; isInboxZero: boolean; realityGraph: RealityGraph;
   graphLens?: GraphLens; onGraphLensChange?: (next: GraphLens) => void; paletteActions: CommandAction[];
   onFocusSheet: (sheetId: string) => void; onCloseSheet: (sheetId: string) => void;
   onReorderSheet: (fromIdx: number, toIdx: number) => void;
@@ -343,7 +330,7 @@ export interface DeskOverlayStageProps {
 export function DeskOverlayStage(props: DeskOverlayStageProps) {
   const tr = useT();
   const {
-    mode, onClose, sheets, focusedSheetId, entities, docs, daySummary,
+    mode, onClose, sheets, focusedSheetId, entities, docs,
     isLive, realityGraph, graphLens, onGraphLensChange, paletteActions,
     onFocusSheet, onCloseSheet, onReorderSheet, onSelectGraphNode,
     onOpenEntityFromOverlay, onOpenDocFromOverlay,
@@ -374,7 +361,7 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
             {mode.kind === "expose" && (
               <ExposeOverlayPanel
                 key="overlay-expose" sheets={sheets} focusedSheetId={focusedSheetId}
-                entities={entities} docs={docs} daySummary={daySummary} realityGraph={realityGraph}
+                entities={entities} docs={docs} realityGraph={realityGraph}
                 onFocusSheet={onFocusSheet} onCloseSheet={onCloseSheet} onReorderSheet={onReorderSheet} onClose={onClose}
               />
             )}

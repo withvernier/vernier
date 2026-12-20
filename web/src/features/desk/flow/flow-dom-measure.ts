@@ -5,7 +5,6 @@ export function sheetKindToTone(kind: DeskSheet["kind"]): FlowTone {
   if (kind === "c4") return "c4";
   if (kind === "diff") return "l1";
   if (kind === "spec" || kind === "doc") return "l2";
-  if (kind === "today") return "l4";
   return "neutral";
 }
 

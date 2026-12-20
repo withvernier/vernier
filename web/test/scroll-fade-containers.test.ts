@@ -254,8 +254,8 @@ describe("vertical scroll-fade container wiring", () => {
       hookPattern: /useScrollFadeCallback<HTMLDivElement>\(\s*"y",\s*options.fadeSize \? \{ fadeSize: options.fadeSize \} : undefined,\s*scrollContainerRef/,
     },
     {
-      path: "features/coordinator/chat-settings-drawer.tsx",
-      marker: 'data-chat-settings-scroll="true"',
+      path: "features/coordinator/global-settings-dialog.tsx",
+      marker: 'data-global-settings-scroll="true"',
       hookPattern: /useScrollFadeCallback<HTMLDivElement>\(\s*"y",\s*\{\s*fadeSize:\s*24\s*\}\s*\)/,
     },
     {
@@ -263,14 +263,9 @@ describe("vertical scroll-fade container wiring", () => {
       marker: 'data-diff-scroll="true"',
       hookPattern: /<ScrollFade[\s\S]*?axis="y"[\s\S]*?data-diff-scroll="true"/,
     },
-    {
-      path: "features/stream/stream-today.tsx",
-      marker: "overflow-y-auto",
-      hookPattern: /<ScrollFade[\s\S]*?axis="y"[\s\S]*?overflow-y-auto/,
-    },
   ] as const;
 
-  it("imports and binds vertical scroll-fade on all 5 target scroll containers without disabled masks", () => {
+  it("imports and binds vertical scroll-fade on all 4 target scroll containers without disabled masks", () => {
     for (const target of TARGETS) {
       const src = readFileSync(resolve(SRC_DIR, target.path), "utf8");
       expect(src).toContain('@/lib/use-scroll-fade"');

@@ -203,10 +203,7 @@ export function parseInitialOverlayDeepLink(): DeskOverlayMode {
   if (target?.kind === "coordinator") {
     return { kind: "coordinator", tab: target.tab };
   }
-  if (target?.kind === "day") {
-    return { kind: "today" };
-  }
-  if (target?.kind === "chat") {
+  if (target?.kind === "day" || target?.kind === "chat") {
     return { kind: "chat" };
   }
   return null;

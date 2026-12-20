@@ -47,7 +47,7 @@ test.afterEach(async ({ page, colorScheme }, info) => {
   }
 });
 
-test("#day opens the daily summary", async ({ page, openDesk, viewport }) => {
+test("#day opens Agent Chat", async ({ page, openDesk, viewport }) => {
   await openDesk("#day");
   await expect(agentChat(page)).toBeVisible();
   await expect(agentChat(page).getByRole("heading", { name: "Чат с агентом-координатором" })).toBeVisible();
@@ -59,7 +59,7 @@ test("#day opens the daily summary", async ({ page, openDesk, viewport }) => {
   }
 });
 
-test("#task-280 stays selected after returning from Today and checks responsive boundaries", async ({ page, openDesk, viewport }) => {
+test("#task-280 stays selected after returning from Agent Chat and checks responsive boundaries", async ({ page, openDesk, viewport }) => {
   await openDesk("#task-280");
   const task = taskSheet(page);
   await expect(task).toHaveAttribute("data-focused", "true");

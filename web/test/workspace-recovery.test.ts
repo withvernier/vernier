@@ -300,11 +300,11 @@ describe("VRN-390 R2: workspace recovery persistence & reload hydration", () => 
       kind: "coordinator",
       tab: "runners",
     });
-    expect(overlayToPersistedSpace({ kind: "today" })).toEqual({ kind: "today" });
+    expect(overlayToPersistedSpace({ kind: "today" })).toEqual({ kind: "chat" });
     expect(overlayToPersistedSpace(null)).toEqual({ kind: "desk" });
 
     expect(persistedSpaceToOverlay({ kind: "desk" })).toBeNull();
-    expect(persistedSpaceToOverlay({ kind: "today" })).toEqual({ kind: "today" });
+    expect(persistedSpaceToOverlay({ kind: "today" })).toEqual({ kind: "chat" });
     expect(persistedSpaceToOverlay({ kind: "coordinator", tab: "runners" })).toEqual({
       kind: "coordinator",
       tab: "runners",

@@ -8,7 +8,13 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { AgentChatOverlayView } from "@/features/coordinator/agent-chat-overlay";
 import type { CoordinatorAutonomyStatus } from "@/features/coordinator/autonomy-api";
 import { ChatLiveAgentsDock } from "@/features/coordinator/chat-live-agents-dock";
-import { ChatSettingsDrawer } from "@/features/coordinator/chat-settings-drawer";
+import {
+  SettingsJournalSection,
+  SettingsModeBlock,
+  SettingsRunnersSection,
+} from "@/features/coordinator/chat-settings-drawer";
+import { ControlLevelSelector } from "@/features/coordinator/control-level-switcher";
+import { CoordinatorLimitsEditor } from "@/features/coordinator/coordinator-runners-panel";
 import {
   type CoordinatorManualRun,
   type CoordinatorStatusResponse,
@@ -315,7 +321,7 @@ describe("VRN-574 R2: ChatLiveAgentsDock, manual_runs, and inline logs", () => {
   });
 });
 
-describe("VRN-574 R2: ChatSettingsDrawer (control, runners, journal)", () => {
+describe("VRN-574 R2: Global settings sections (control, runners, journal)", () => {
   it("renders Control Level A0/A1/A2/A4 (A3 locked), mode switcher, wave limits, runners, and journal", () => {
     setLocale("ru", { persist: false, notifyBridge: false });
     const status = makeStatus({
@@ -349,17 +355,27 @@ describe("VRN-574 R2: ChatSettingsDrawer (control, runners, journal)", () => {
       React.createElement(
         TooltipProvider,
         null,
-        React.createElement(ChatSettingsDrawer, { ...baseProps, section: "settings" }),
+        React.createElement(ControlLevelSelector, {
+          currentLevel: "a2",
+          disabled: false,
+          compact: true,
+          onSelectLevel: () => {},
+        }),
+        React.createElement(SettingsModeBlock, { ...baseProps, section: "settings" }),
+        React.createElement(CoordinatorLimitsEditor, {
+          status,
+          enabled: true,
+          busyAction: null,
+          variant: "inline",
+          onSaveLimits: () => {},
+        }),
       ),
     );
-    expect(controlHtml).toContain('data-chat-settings-drawer="true"');
-    expect(controlHtml).toContain('data-chat-settings-panel="settings"');
     expect(controlHtml).toContain('data-control-level="a0"');
     expect(controlHtml).toContain('data-control-level="a1"');
     expect(controlHtml).toContain('data-control-level="a2"');
     expect(controlHtml).toContain('data-control-level="a3"');
     expect(controlHtml).toContain('data-control-level="a4"');
-    expect(controlHtml).toContain('data-control-level-a0-mandatory="true"');
     expect(controlHtml).toContain('data-chat-settings-mode-option="paused"');
     expect(controlHtml).toContain('data-chat-settings-mode-option="suggest"');
     expect(controlHtml).toContain('data-chat-settings-mode-option="armed"');
@@ -369,7 +385,7 @@ describe("VRN-574 R2: ChatSettingsDrawer (control, runners, journal)", () => {
       React.createElement(
         TooltipProvider,
         null,
-        React.createElement(ChatSettingsDrawer, { ...baseProps, section: "runners" }),
+        React.createElement(SettingsRunnersSection, { ...baseProps, section: "runners" }),
       ),
     );
     expect(runnersHtml).toContain('data-chat-settings-panel="runners"');
@@ -383,7 +399,7 @@ describe("VRN-574 R2: ChatSettingsDrawer (control, runners, journal)", () => {
       React.createElement(
         TooltipProvider,
         null,
-        React.createElement(ChatSettingsDrawer, {
+        React.createElement(SettingsJournalSection, {
           ...baseProps,
           section: "journal",
           journalEntries: [],

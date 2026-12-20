@@ -2,6 +2,7 @@ import type { StateSnapshot } from "@/api/generated/model";
 import type { DeskDiffComment, RawDeskData } from "@/api/desk/types";
 import type { InlineComment } from "@/components/ui/code-diff";
 import type { MockDiffFile } from "@/data/mock-desk-types";
+import { t } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 
 export interface UnifiedRemark {
@@ -224,7 +225,7 @@ export function buildDiffCommentsByFile(
       readOnly: true,
       author: dc.author || "Вы",
       text: dc.body,
-      time: "возврат L3",
+      time: t("diff.commentReturnA3"),
     });
     map[dc.filePath] = list;
   }

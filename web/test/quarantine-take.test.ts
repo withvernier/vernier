@@ -5,7 +5,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { getGetStateQueryKey } from "@/api/generated/desk";
 import { mapSnapshotToLiveItems } from "@/api/use-desk-data";
 import { MarkdownProse } from "@/components/ui/markdown";
-import { EntitySheet } from "@/features/desk/sheet-views";
+import { EntitySheet } from "@/features/desk/sheets/entity-sheet";
 import {
   buildQuarantineActionPayload,
   useDeskQuarantine,

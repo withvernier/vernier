@@ -117,8 +117,7 @@ export function overlayToPersistedSpace(
 ): PersistedSpace | null {
   if (overlay === null) return { kind: "desk" };
   if (overlay.kind === "search" || overlay.kind === "expose") return null;
-  if (overlay.kind === "today") return { kind: "today" };
-  if (overlay.kind === "chat") return { kind: "chat" };
+  if (overlay.kind === "today" || overlay.kind === "chat") return { kind: "chat" };
   if (overlay.kind === "graph") return { kind: "graph" };
   if (overlay.kind === "knowledge") {
     return { kind: "knowledge", tab: overlay.tab };
@@ -132,7 +131,6 @@ export function persistedSpaceToOverlay(space: PersistedSpace): DeskOverlayMode 
     case "desk":
       return null;
     case "today":
-      return { kind: "today" };
     case "chat":
       return { kind: "chat" };
     case "graph":
@@ -162,7 +160,7 @@ const storedSheet = z.discriminatedUnion("kind", [
     ]),
   }),
   sheetBase.extend({ kind: z.literal("c4"), nodeId: z.string().min(1) }),
-  sheetBase.extend({ kind: z.enum(["stream", "today"]) }),
+  sheetBase.extend({ kind: z.literal("stream") }),
   sheetBase.extend({
     kind: z.literal("knowledge"),
     mode: z.enum(["catalog", "search", "zones"]).optional().catch(undefined),
@@ -476,7 +474,6 @@ export function filterValidTrailSheets(
     if (
       !storedSheet.safeParse(s).success ||
       s.kind === "stream" ||
-      s.kind === "today" ||
       s.kind === "knowledge"
     ) {
       return false;

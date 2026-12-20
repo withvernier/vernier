@@ -3,12 +3,9 @@ import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import {
-  AUTONOMY_MODE_ORDER,
-  AUTONOMY_MODES,
   CONTROL_LEVELS,
   type AutonomyMode,
   type ControlLevel,
@@ -49,10 +46,10 @@ export function validateAutonomyDraft(
   const errors: AutonomyParamsValidation["errors"] = {};
   const { auditSamplePct: ap, mergeVetoSeconds: vs } = AUTONOMY_BOUNDS;
   if (auditSamplePct === null || auditSamplePct < ap.min || auditSamplePct > ap.max) {
-    errors.auditSamplePct = `Введите целое от ${ap.min} до ${ap.max}`;
+    errors.auditSamplePct = t("coordinator.intRangeError", { min: ap.min, max: ap.max });
   }
   if (mergeVetoSeconds === null || mergeVetoSeconds < vs.min || mergeVetoSeconds > vs.max) {
-    errors.mergeVetoSeconds = `Введите целое от ${vs.min} до ${vs.max}`;
+    errors.mergeVetoSeconds = t("coordinator.intRangeError", { min: vs.min, max: vs.max });
   }
   return {
     valid: !errors.auditSamplePct && !errors.mergeVetoSeconds,
@@ -167,39 +164,6 @@ function AutonomyStepField({
         </p>
       )}
     </div>
-  );
-}
-
-export function AutonomyModeSelector({
-  currentMode,
-  disabled,
-  onSelectMode,
-}: {
-  currentMode: AutonomyMode;
-  disabled: boolean;
-  onSelectMode: (mode: AutonomyMode) => void;
-}) {
-  return (
-    <SegmentedTrack role="radiogroup" aria-label={t("coordinator.autonomyLabel")}>
-      {AUTONOMY_MODE_ORDER.map((mode) => {
-        const meta = AUTONOMY_MODES[mode];
-        const active = currentMode === mode;
-        return (
-          <SegmentedItem
-            key={mode}
-            active={active}
-            role="radio"
-            aria-checked={active}
-            data-autonomy-mode={mode}
-            disabled={disabled}
-            onClick={() => onSelectMode(mode)}
-          >
-            <span className={cn("size-1.5 rounded-full", meta.dotClass)} />
-            {meta.label}
-          </SegmentedItem>
-        );
-      })}
-    </SegmentedTrack>
   );
 }
 

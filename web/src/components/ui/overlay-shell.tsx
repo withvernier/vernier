@@ -20,7 +20,7 @@ export interface OverlayHeaderProps {
 
 /**
  * Unified single-row Quiet Precision overlay header modeled on Knowledge Catalog.
- * Keeps frameless blurred overlays visually consistent across Штаб, Чат, Знания, Граф, and Обзор.
+ * Keeps frameless blurred overlays visually consistent across Чат, Знания, Граф, and Обзор.
  */
 export function OverlayHeader({
   icon,
@@ -73,39 +73,5 @@ export function OverlayHeader({
         )}
       </div>
     </header>
-  );
-}
-
-export interface QuietMetricStripProps extends React.HTMLAttributes<HTMLDivElement> {
-  trailing?: React.ReactNode;
-}
-
-/**
- * Single calm hairline-divided inline metric bar replacing heavy KPI stat boxes.
- */
-export function QuietMetricStrip({
-  children,
-  trailing,
-  className,
-  ...props
-}: QuietMetricStripProps) {
-  return (
-    <div
-      data-slot="quiet-metric-strip"
-      className={cn(
-        "shrink-0 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-surface/95 coss-panel",
-        className,
-      )}
-      {...props}
-    >
-      <div className="flex flex-wrap items-center divide-x divide-border-subtle">
-        {children}
-      </div>
-      {trailing ? (
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1 shrink-0">
-          {trailing}
-        </div>
-      ) : null}
-    </div>
   );
 }

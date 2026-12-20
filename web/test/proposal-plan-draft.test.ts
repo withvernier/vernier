@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { mapSnapshotToLiveItems } from "@/api/use-desk-data";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { PlanRowsView } from "@/components/ui/plan-rows-view";
-import { EntitySheet } from "@/features/desk/sheet-views";
+import { EntitySheet } from "@/features/desk/sheets/entity-sheet";
 import { ThreadStream } from "@/features/inbox/thread-stream";
 import { ProposalBody, TaskTimeline } from "@/features/task-timeline/task-timeline";
 import {

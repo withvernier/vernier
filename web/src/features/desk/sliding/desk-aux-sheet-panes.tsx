@@ -1,6 +1,4 @@
 import * as React from "react";
-import { Activity, PanelLeftClose, RefreshCw, X } from "lucide-react";
-import { Button } from "@/components/ui/button";
 import { useT } from "@/lib/i18n";
 import { normalizeSpecSlug } from "@/lib/nav-graph";
 import { normalizeKnowledgeDocQuery, type DeskSheet } from "./desk-sheets";
@@ -17,12 +15,6 @@ const LazyC4NodeSheet = React.lazy(() =>
 const LazyDocSheet = React.lazy(() =>
   import("@/features/desk/sheets/doc-sheet").then((m) => ({
     default: m.DocSheet,
-  })),
-);
-
-const LazyStreamToday = React.lazy(() =>
-  import("@/features/stream/stream-today").then((m) => ({
-    default: m.StreamToday,
   })),
 );
 
@@ -205,125 +197,4 @@ export const C4SheetPane = React.memo(
     prev.sheet.id === next.sheet.id &&
     prev.sheet.nodeId === next.sheet.nodeId &&
     prev.props.realityGraph === next.props.realityGraph,
-);
-
-type TodaySheetPaneProps = {
-  sheetId: string;
-  canClose: boolean;
-  daySummary: SlidingDeskProps["daySummary"];
-  entities: SlidingDeskProps["entities"];
-  isInboxZero: boolean;
-  isLive: boolean;
-  onRefresh: () => void;
-  onStackEntitySheet: (code: string, afterSheetId: string) => void;
-  onSwitchToActive: () => void;
-  onOpenZones: (afterSheetId: string) => void;
-  onFold: () => void;
-  onClose: () => void;
-};
-
-export const TodaySheetPane = React.memo(
-  function TodaySheetPane(paneProps: TodaySheetPaneProps) {
-    const {
-      sheetId,
-      canClose,
-      daySummary,
-      entities,
-      isInboxZero,
-      isLive,
-    } = paneProps;
-    const latestRef = React.useRef(paneProps);
-    latestRef.current = paneProps;
-
-    const handlers = React.useMemo(
-      () => ({
-        onRefresh: () => latestRef.current.onRefresh(),
-        onSelectEntity: (code: string) =>
-          latestRef.current.onStackEntitySheet(code, sheetId),
-        onSwitchToThreads: () => latestRef.current.onSwitchToActive(),
-        onOpenZones: () => latestRef.current.onOpenZones(sheetId),
-        onFold: () => latestRef.current.onFold(),
-        onClose: () => latestRef.current.onClose(),
-      }),
-      [sheetId],
-    );
-
-    return (
-      <div className="flex h-full min-h-0 flex-col overflow-hidden">
-        <header className="shrink-0 flex h-[48px] items-center justify-between gap-2 border-b border-border-subtle px-4">
-          <div className="flex items-center gap-2 min-w-0">
-            <Activity className="size-4 text-success-fg shrink-0" />
-            <span className="text-[14px] font-semibold text-foreground">Сегодня</span>
-          </div>
-          <div className="flex items-center gap-1 shrink-0">
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              title="Обновить сводку"
-              aria-label="Обновить сводку"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                handlers.onRefresh();
-              }}
-            >
-              <RefreshCw className="size-3.5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              data-fold-trigger="true"
-              title="Свернуть в корешок"
-              aria-label="Свернуть «Сегодня» в корешок"
-              onMouseDown={(e) => e.stopPropagation()}
-              onClick={(e) => {
-                e.stopPropagation();
-                handlers.onFold();
-              }}
-            >
-              <PanelLeftClose className="size-3.5" />
-            </Button>
-            {canClose && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                data-sheet-close="true"
-                title="Закрыть лист (W)"
-                aria-label="Закрыть лист"
-                onMouseDown={(e) => e.stopPropagation()}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handlers.onClose();
-                }}
-              >
-                <X className="size-3.5" />
-              </Button>
-            )}
-          </div>
-        </header>
-        <div className="min-h-0 flex-1 overflow-hidden">
-          <React.Suspense fallback={<AuxSheetFallback />}>
-            <LazyStreamToday
-              summary={daySummary}
-              entities={entities}
-              isInboxZero={isInboxZero}
-              isLive={isLive}
-              frameless
-              onRefresh={handlers.onRefresh}
-              onSelectEntity={handlers.onSelectEntity}
-              onSwitchToThreads={handlers.onSwitchToThreads}
-              onOpenZones={handlers.onOpenZones}
-            />
-          </React.Suspense>
-        </div>
-      </div>
-    );
-  },
-  (prev, next) =>
-    prev.sheetId === next.sheetId &&
-    prev.canClose === next.canClose &&
-    prev.daySummary === next.daySummary &&
-    prev.entities === next.entities &&
-    prev.isInboxZero === next.isInboxZero &&
-    prev.isLive === next.isLive,
 );

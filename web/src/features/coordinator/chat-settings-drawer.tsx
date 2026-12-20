@@ -1,21 +1,16 @@
 import {
-  AlertTriangle, OctagonX, PlayCircle, RefreshCw, RotateCcw, Settings2, ShieldCheck, X,
+  AlertTriangle, OctagonX, PlayCircle, RefreshCw, RotateCcw,
 } from "lucide-react";
-import * as React from "react";
 import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
-import { t, useT } from "@/lib/i18n";
-import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
-import {
-  type ControlLevel, type CoordinatorAutonomyStatus, type CoordinatorAutonomyUpdateRequest,
-  resolveEffectiveControlLevel,
+import { t } from "@/lib/i18n";
+import type {
+  ControlLevel, CoordinatorAutonomyStatus, CoordinatorAutonomyUpdateRequest,
 } from "./autonomy-api";
-import { ControlLevelSelector } from "./control-level-switcher";
 import { type CoordinatorJournalEntry, CoordinatorJournalPanel } from "./coordinator-journal-panel";
-import { CoordinatorLimitsEditor, CoordinatorRunnersPanel } from "./coordinator-runners-panel";
+import { CoordinatorRunnersPanel } from "./coordinator-runners-panel";
 import {
   COORDINATOR_MODES, canResumeDispatch, type CoordinatorMode, type CoordinatorStatusResponse,
   type DetectedRunner, type Dispatch, type DryRunResult, getDispatchStatusMeta, groupDispatches,
@@ -142,34 +137,6 @@ export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
   );
 }
 
-function SettingsControlSection(props: ChatSettingsDrawerProps) {
-  const { status, autonomy = null, enabled, busyAction, onSetControlLevel, onUpdateAutonomy, onSetMode } = props;
-  const currentLevel = enabled ? resolveEffectiveControlLevel(autonomy) : "a0";
-  const handleControlLevel = (lvl: ControlLevel) =>
-    onSetControlLevel ? onSetControlLevel(lvl) : onUpdateAutonomy?.({ control_level: lvl });
-
-  return (
-    <div data-chat-settings-panel="settings" className="divide-y divide-border-subtle">
-      <div className="space-y-2 p-3.5">
-        <div className="text-[11.5px] font-semibold text-foreground">
-          {t("coordinator.controlLevelLabel")}
-        </div>
-        <ControlLevelSelector currentLevel={currentLevel} disabled={!enabled || Boolean(busyAction)} compact onSelectLevel={handleControlLevel} />
-        <div data-control-level-a0-mandatory="true" className="flex items-start gap-1.5 text-[10.5px] leading-snug text-muted-foreground">
-          <ShieldCheck className="mt-0.5 size-3 shrink-0 text-success-fg" />
-          <span>{t("coordinator.controlLevelA0MandatoryNote")}</span>
-        </div>
-      </div>
-      <SettingsModeBlock {...props} />
-      {onSetMode && (
-        <div className="p-3.5">
-          <CoordinatorLimitsEditor status={status} enabled={enabled} busyAction={busyAction} variant="inline" onSaveLimits={onSetMode} />
-        </div>
-      )}
-    </div>
-  );
-}
-
 export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
   const {
     status, runners, defaultProfile = "", chiefProfile = "", intakeProfile = "",
@@ -290,47 +257,5 @@ export function SettingsJournalSection(props: ChatSettingsDrawerProps) {
         <CoordinatorJournalPanel entries={props.journalEntries} enabled={props.enabled} busyAction={props.busyAction} onOpenTask={props.onOpenTask} />
       </div>
     </div>
-  );
-}
-
-export function ChatSettingsDrawer(props: ChatSettingsDrawerProps) {
-  useT();
-  const scrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 24 });
-  const tabs: Array<{ id: ChatSettingsSection; label: string }> = [
-    { id: "settings", label: t("coordinator.chatSettingsTabControl") },
-    { id: "runners", label: t("coordinator.chatSettingsTabRunners") },
-    { id: "journal", label: t("coordinator.chatSettingsTabJournal") },
-  ];
-  return (
-    <aside
-      aria-label={t("coordinator.chatSettingsTitle")}
-      data-chat-settings-drawer="true"
-      data-chat-settings-section={props.section}
-      className="flex min-h-0 w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-border bg-surface/95 lg:w-[440px]"
-    >
-      <div className="shrink-0 space-y-2 border-b border-border-subtle px-3.5 py-2.5">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5 text-[12.5px] font-semibold text-foreground">
-            <Settings2 className="size-3.5 text-muted-foreground" />
-            <span>{t("coordinator.chatSettingsTitle")}</span>
-          </div>
-          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("coordinator.chatSettingsCloseAria")} data-chat-settings-close="true" onClick={props.onClose} className="size-6">
-            <X className="size-3.5" />
-          </Button>
-        </div>
-        <SegmentedTrack role="tablist" aria-label={t("coordinator.chatSettingsTitle")} className="w-full">
-          {tabs.map((item) => (
-            <SegmentedItem key={item.id} active={props.section === item.id} role="tab" aria-selected={props.section === item.id} data-chat-settings-tab={item.id} onClick={() => props.onSectionChange(item.id)} className="flex-1 justify-center">
-              {item.label}
-            </SegmentedItem>
-          ))}
-        </SegmentedTrack>
-      </div>
-      <div ref={scrollRef} data-chat-settings-scroll="true" className="min-h-0 flex-1 overflow-y-auto no-scrollbar">
-        {props.section === "settings" && <SettingsControlSection {...props} />}
-        {props.section === "runners" && <SettingsRunnersSection {...props} />}
-        {props.section === "journal" && <SettingsJournalSection {...props} />}
-      </div>
-    </aside>
   );
 }

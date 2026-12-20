@@ -9,20 +9,15 @@ import {
   type DeskEventSourceLike,
 } from "@/api/use-desk-data";
 import { deriveLiveConnectionState, LiveConnectionBanner } from "@/app";
-import { TooltipProvider } from "@/components/ui/tooltip";
-import { CoordinatorHeaderPillView } from "@/features/coordinator/coordinator-header-pill";
 import { ChatLiveAgentsDock } from "@/features/coordinator/chat-live-agents-dock";
-import { ChatSettingsDrawer } from "@/features/coordinator/chat-settings-drawer";
+import { SettingsModeBlock } from "@/features/coordinator/chat-settings-drawer";
 import type { CoordinatorStatusResponse } from "@/features/coordinator/types";
 import { BatchMergeResultList } from "@/features/desk/batch-merge-dialog";
 import { EntityGitImpact } from "@/features/desk/sheets/entity-git-impact";
 import { VernierCaliperBar } from "@/features/desk/sheets/vernier-caliper-bar";
 import { notifyOobDriftOutcome } from "@/features/desk/sliding/desk-task-footer";
 import type { StreamEntity } from "@/lib/stream-items";
-import {
-  computeEntityCalibration,
-  computeGreenBatch,
-} from "@/lib/vernier-insights/calibration";
+import { computeEntityCalibration } from "@/lib/vernier-insights/calibration";
 
 class FakeSSE implements DeskEventSourceLike {
   onopen: ((ev: Event) => unknown) | null = null;
@@ -183,29 +178,7 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
     });
   });
 
-  describe("2. Coordinator header pill & overlay error / breaker / config_error", () => {
-    const renderPill = (opts: {
-      status: CoordinatorStatusResponse | null;
-      enabled?: boolean;
-      isError?: boolean;
-    }) =>
-      renderToStaticMarkup(
-        React.createElement(
-          TooltipProvider,
-          null,
-          React.createElement(CoordinatorHeaderPillView, {
-            status: opts.status,
-            enabled: opts.enabled ?? true,
-            isError: opts.isError,
-            busyAction: null,
-            onSelectMode: () => {},
-            onRefreshPlan: () => {},
-            onStopAll: () => {},
-            onOpenCoordinator: () => {},
-          }),
-        ),
-      );
-
+  describe("2. Coordinator dock & settings error / breaker / config_error", () => {
     const renderOverlay = (opts: { status: CoordinatorStatusResponse | null; enabled?: boolean; isError?: boolean }) => {
       const noop = () => {};
       const enabled = opts.enabled ?? true;
@@ -213,27 +186,30 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
         React.createElement(
           React.Fragment, null,
           React.createElement(ChatLiveAgentsDock, { status: opts.status, runners: [], defaultProfile: "codex", enabled, isError: opts.isError, busyAction: null }),
-          React.createElement(ChatSettingsDrawer, { section: "settings", onSectionChange: noop, status: opts.status, runners: [], defaultProfile: "codex", enabled, busyAction: null, onClose: noop, onSetMode: noop, onRefreshPlan: noop, onStopAll: noop, onRetryDispatch: noop, onSaveRunners: noop, onDryRun: async () => null }),
+          React.createElement(SettingsModeBlock, { section: "settings", onSectionChange: noop, status: opts.status, runners: [], defaultProfile: "codex", enabled, busyAction: null, onClose: noop, onSetMode: noop, onRefreshPlan: noop, onStopAll: noop, onRetryDispatch: noop, onSaveRunners: noop, onDryRun: async () => null }),
         ),
       );
     };
 
-    it("shows explicit danger status on pill and overlay when isError=true (never calm 'Выкл' or green)", () => {
-      const pillHtml = renderPill({ status: null, isError: true });
-      expect(pillHtml).toContain('data-coordinator-health="error"');
-      expect(pillHtml).toContain('data-coordinator-badge="error"');
-      expect(pillHtml).toContain("bg-danger-fg");
-      expect(pillHtml).toContain("Ошибка");
-      expect(pillHtml).not.toContain("Выкл");
-      expect(pillHtml).not.toContain("bg-success-fg");
-
-      const overlayHtml = renderOverlay({ status: null, isError: true });
-      expect(overlayHtml).toContain('data-chat-dock-status="error"');
-      expect(overlayHtml).toContain('data-chat-live-dock="true"');
-      expect(overlayHtml).toContain("Ошибка связи");
+    it("shows explicit danger status when isError=true (never calm 'Выкл' or green)", () => {
+      const dockHtml = renderToStaticMarkup(
+        React.createElement(ChatLiveAgentsDock, {
+          status: null,
+          runners: [],
+          defaultProfile: "codex",
+          enabled: true,
+          isError: true,
+          busyAction: null,
+        }),
+      );
+      expect(dockHtml).toContain('data-chat-dock-status="error"');
+      expect(dockHtml).toContain('data-chat-live-dock="true"');
+      expect(dockHtml).toContain("Ошибка связи");
+      expect(dockHtml).not.toContain("Выкл");
+      expect(dockHtml).not.toContain("bg-success-fg");
     });
 
-    it("shows visible warning breaker status on pill and overlay when paused_by_breaker=true", () => {
+    it("shows visible warning breaker status when paused_by_breaker=true", () => {
       const breakerStatus = makeCoordinatorStatus({
         mode: "paused",
         paused_by_breaker: true,
@@ -241,32 +217,17 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
         active_count: 1,
       });
 
-      const pillHtml = renderPill({ status: breakerStatus });
-      expect(pillHtml).toContain('data-coordinator-health="breaker"');
-      expect(pillHtml).toContain('data-coordinator-badge="breaker"');
-      expect(pillHtml).toContain("bg-warning-fg");
-      expect(pillHtml).toContain("border-warning-border/80 text-warning-fg");
-      expect(pillHtml).toContain("Пауза · breaker");
-      expect(pillHtml).not.toContain('data-coordinator-badge="active"');
-
       const overlayHtml = renderOverlay({ status: breakerStatus });
       expect(overlayHtml).toContain('data-chat-dock-status="breaker"');
       expect(overlayHtml).toContain('data-chat-settings-breaker="true"');
       expect(overlayHtml).toContain("3 сбоя подряд");
     });
 
-    it("shows explicit danger config-error status on pill and overlay when config_error is set", () => {
+    it("shows explicit danger config-error status when config_error is set", () => {
       const cfgErrStatus = makeCoordinatorStatus({
         mode: "armed",
         config_error: "invalid runner profile",
       });
-
-      const pillHtml = renderPill({ status: cfgErrStatus });
-      expect(pillHtml).toContain('data-coordinator-health="config-error"');
-      expect(pillHtml).toContain('data-coordinator-badge="error"');
-      expect(pillHtml).toContain("bg-danger-fg");
-      expect(pillHtml).toContain("border-danger-border/80 text-danger-fg");
-      expect(pillHtml).not.toContain('data-coordinator-badge="active"');
 
       const overlayHtml = renderOverlay({ status: cfgErrStatus });
       expect(overlayHtml).toContain('data-chat-dock-status="config-error"');
@@ -275,7 +236,7 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
     });
   });
 
-  describe("3. Calibration, VernierCaliperBar, and computeGreenBatch", () => {
+  describe("3. Calibration and VernierCaliperBar", () => {
     it("never marks planCheck=null as calibrated or green 0.00", () => {
       const entity = makeEntity({
         code: "VRN-408",
@@ -384,53 +345,6 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
       expect(cal.status).toBe("pending");
       const reflexionAxis = cal.axes.find((a) => a.id === "reflexion");
       expect(reflexionAxis?.status).toBe("pending");
-    });
-
-    it("excludes pending (unverified) entities from computeGreenBatch and only accepts calibrated", () => {
-      const unverifiedPending = makeEntity({
-        code: "VRN-501",
-        paths: ["web/src/app.tsx"], // planCheck is null -> pending
-      });
-      const emptyNoChecks = makeEntity({
-        code: "VRN-502",
-        paths: [],
-        parts: [],
-      });
-      const genuinelyCalibrated = makeEntity({
-        code: "VRN-503",
-        paths: [],
-        parts: [
-          {
-            key: "R1",
-            text: "Verified part",
-            body: "",
-            state: "submitted",
-            paths: [],
-            requiredChecks: ["bun test"],
-            testGuardPassed: true,
-          },
-        ],
-        liveRef: {
-          evidence: [
-            {
-              scenario: "bun test",
-              status: "passed",
-              required: true,
-            },
-          ],
-        },
-      });
-
-      const batch = computeGreenBatch([
-        unverifiedPending,
-        emptyNoChecks,
-        genuinelyCalibrated,
-      ]);
-
-      expect(batch.compatible.map((e) => e.code)).toEqual(["VRN-503"]);
-      expect(batch.heldBack.map((h) => h.entity.code)).toEqual(["VRN-501", "VRN-502"]);
-      expect(batch.heldBack[0]?.reason).toContain("Не проверено");
-      expect(batch.heldBack[1]?.reason).toContain("Не проверено");
     });
   });
 

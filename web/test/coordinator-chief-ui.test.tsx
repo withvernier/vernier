@@ -9,12 +9,16 @@ import {
   postCoordinatorDispatchResume,
   postCoordinatorIntakeEnqueue,
 } from "@/api/generated/desk";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { DeskCommands } from "@/app/desk-commands";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AgentChatOverlayView } from "@/features/coordinator/agent-chat-overlay";
 import { ChatActionCardList } from "@/features/coordinator/chat-action-card-message";
 import { ChatLiveAgentsDock } from "@/features/coordinator/chat-live-agents-dock";
-import { ChatSettingsDrawer } from "@/features/coordinator/chat-settings-drawer";
-import { CoordinatorHeaderPillView } from "@/features/coordinator/coordinator-header-pill";
+import {
+  SettingsJournalSection,
+  SettingsRunnersSection,
+} from "@/features/coordinator/chat-settings-drawer";
 import { CoordinatorIntakePanel } from "@/features/coordinator/coordinator-intake-panel";
 import {
   CoordinatorLogViewerView,
@@ -198,24 +202,33 @@ describe("Chief Coordinator Chat, Action Cards, and SSE", () => {
 
     incrementChiefUnread(2);
     expect(getChiefUnreadCount()).toBe(2);
-    const pillHtml = renderToStaticMarkup(
+    const qc = new QueryClient();
+    const commandsHtml = renderToStaticMarkup(
       React.createElement(
-        TooltipProvider,
-        null,
-        React.createElement(CoordinatorHeaderPillView, {
-          status: makeCoordStatus(),
-          enabled: true,
-          unreadChiefCount: getChiefUnreadCount(),
-          busyAction: null,
-          onSelectMode: () => {},
-          onRefreshPlan: () => {},
-          onStopAll: () => {},
-          onOpenCoordinator: () => {},
-        }),
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(
+          TooltipProvider,
+          null,
+          React.createElement(DeskCommands, {
+            activeOverlay: null,
+            toggleOverlay: () => {},
+            openOverlay: () => {},
+            activeRunsCount: 0,
+            dark: false,
+            setDark: () => {},
+            notifyEnabled: false,
+            toggleNotifications: async () => {},
+            setNewTaskOpen: () => {},
+            setShortcutsOpen: () => {},
+          }),
+        ),
       ),
     );
-    expect(pillHtml).toContain('data-coordinator-badge="unread-chief"');
-    expect(pillHtml).toContain('data-coordinator-unread="2"');
+    expect(commandsHtml).toContain('data-desk-chat-trigger="true"');
+    expect(commandsHtml).toContain("2");
+    markChiefRead();
+    expect(getChiefUnreadCount()).toBe(0);
   });
 
   it("calls wake, reset, decide, intake enqueue, and dispatch resume API endpoints", async () => {
@@ -308,7 +321,7 @@ describe("Quarantined Intake, Resume Dispatch, Readable stream-json, and 3 Runne
     expect(dockHtml).toContain("Продолжить");
 
     const drawerHtml = renderToStaticMarkup(
-      React.createElement(ChatSettingsDrawer, {
+      React.createElement(SettingsJournalSection, {
         section: "journal",
         onSectionChange: () => {},
         status: makeCoordStatus([resumable, nonResumable]),
@@ -524,8 +537,8 @@ describe("Quarantined Intake, Resume Dispatch, Readable stream-json, and 3 Runne
     expect(overlayHtml).toContain('data-chat-dock-open-settings="true"');
     expect(overlayHtml).not.toContain('data-chat-settings-drawer="true"');
 
-    const drawerHtml = renderToStaticMarkup(
-      React.createElement(ChatSettingsDrawer, {
+    const runnersSectionHtml = renderToStaticMarkup(
+      React.createElement(SettingsRunnersSection, {
         section: "runners",
         onSectionChange: () => {},
         status: makeCoordStatus(),
@@ -542,8 +555,7 @@ describe("Quarantined Intake, Resume Dispatch, Readable stream-json, and 3 Runne
         onClose: () => {},
       }),
     );
-    expect(drawerHtml).toContain('data-chat-settings-tab="settings"');
-    expect(drawerHtml).toContain('data-chat-settings-tab="runners"');
-    expect(drawerHtml).toContain('data-chat-settings-tab="journal"');
+    expect(runnersSectionHtml).toContain('data-chat-settings-panel="runners"');
+    expect(runnersSectionHtml).toContain('data-chat-settings-wave-preview="true"');
   });
 });

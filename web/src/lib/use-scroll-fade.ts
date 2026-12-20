@@ -149,26 +149,6 @@ export function useScrollFadeCallback<T extends HTMLElement = HTMLDivElement>(
 }
 
 /**
- * Hook for an existing RefObject (for permanently mounted scroll containers).
- */
-export function useScrollFade<T extends HTMLElement = HTMLDivElement>(
-  ref: React.RefObject<T | null>,
-  axis: ScrollFadeAxis = "y",
-  options?: ScrollFadeOptions,
-): void {
-  const [el, setEl] = React.useState<T | null>(null);
-  const fadeSize = options?.fadeSize ?? (axis === "x" ? 24 : 26);
-  const disabled = options?.disabled ?? false;
-
-  React.useEffect(() => {
-    const next = ref.current;
-    setEl((prev) => (prev === next ? prev : next));
-  }, [ref]);
-
-  useBindScrollFade(el, axis, fadeSize, disabled);
-}
-
-/**
  * Drop-in scrollable `<div>` with automatic dynamic fade masks on mount/unmount.
  */
 export function ScrollFade({

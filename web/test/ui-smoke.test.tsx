@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MOCK_KNOWLEDGE_DOCS, type KnowledgeDoc } from "@/data/mock-desk";
 import { C4NodeSheet, InteractiveC4Map } from "@/features/desk/c4-node-sheet";
 import { DeskOverlayStage, type DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
-import { DocSheet } from "@/features/desk/sheet-views";
+import { DocSheet } from "@/features/desk/sheets/doc-sheet";
 import { buildRealityGraph } from "@/lib/reality-graph";
 
 describe("Desk UI sheet rendering smoke tests", () => {

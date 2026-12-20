@@ -216,7 +216,7 @@ describe("CI i18n parity gate across all 9 locales", () => {
       "sheet.returnForRevision",
       "stream.sectionWaiting",
       "coordinator.tabSettings",
-      "today.chronologyTitle",
+      "today.contextZones",
       "onboarding.title",
       "onboarding.repoModeLocalTitle",
       "onboarding.controlLevelA3Title",

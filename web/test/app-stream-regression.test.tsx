@@ -16,7 +16,6 @@ import {
   StickyReplyComposer,
   ThreadStream,
 } from "@/features/inbox/thread-stream";
-import { StreamToday } from "@/features/stream/stream-today";
 import { buildRealityGraph } from "@/lib/reality-graph";
 import { buildStreamEntities } from "@/lib/stream-items";
 import type { DeskThreadLetter } from "@/lib/thread-tree";
@@ -103,10 +102,11 @@ test("matches the original task and standalone inbox projection", () => {
   expect(result[0].letters[2].channelLabel).toBe("Локальный канал");
   expect(result[1].quarantined).toBe(true);
   expect(result[1].hasDiff).toBe(false);
-  // Entire ordered projection, captured on the original implementation.
+  expect(result[1].systemArea).toBe("ui-desk");
+  // Entire ordered projection (updated after mapping web/ systemArea from mail-ui to ui-desk).
   expect(
     createHash("sha256").update(JSON.stringify(result)).digest("hex"),
-  ).toBe("00bce75b8e43aa78ae507c04902fa17d21f3a8cd0785173a1a0bff86bd16e1b8");
+  ).toBe("8da94b455d96544b9a64eac6d1af25c7d3c5096d728dc593f9f695745956e71f");
 });
 
 test("retains task routing, discussion ordering and the addressed draft", () => {
@@ -163,60 +163,6 @@ test("retains task routing, discussion ordering and the addressed draft", () => 
   expect(draft).toContain('rows="2"');
   expect(draft).toContain('aria-label="Отправить ответ"');
   expect(draft).toContain("Черновик\nответа");
-});
-
-test("orders out-of-band chronology by event time", () => {
-  const event = (id: number, subject: string, detected_at: string) => ({
-    id,
-    subject,
-    detected_at,
-    commit_sha: `012345${id}`,
-    branch: "main",
-    author: "Тест",
-    repo: "synthetic",
-    status: "new",
-  });
-  const today = renderToStaticMarkup(
-    <StreamToday
-      isLive={false}
-      entities={[]}
-      summary={{
-        active_runs: [],
-        date: "2026-12-17",
-        merges: { completed_count: 0, recent: [] },
-        priorities: [],
-        rev: 1,
-        telemetry: {
-          cost_usd: 0,
-          duration_ms: 0,
-          records: 0,
-          tokens_in: 0,
-          tokens_out: 0,
-        },
-        zones: { confirmed: 0, derived: 0, private: 0, total_blobs: 0 },
-        return_codes: { l4_check_failed: 0, l4_dirty_eval: 0, l4_missing_cmd: 0, review_return: 0, total: 0 },
-        stage_latencies: {
-          approved_to_submitted: { p50_ms: 0, p90_ms: 0, samples: 0 },
-          created_to_approved: { p50_ms: 0, p90_ms: 0, samples: 0 },
-          decided_to_merged: { p50_ms: 0, p90_ms: 0, samples: 0 },
-          submitted_to_decided: { p50_ms: 0, p90_ms: 0, samples: 0 },
-        },
-        out_of_band: [
-          event(1, "Раннее событие", "2026-12-17T09:00:00Z"),
-          event(2, "Позднее событие", "2026-12-17T11:00:00Z"),
-        ],
-      }}
-      onRefresh={noAction}
-      onSelectEntity={noAction}
-      onSwitchToThreads={noAction}
-      onOpenZones={noAction}
-    />,
-  );
-  expect(today).toContain("Раннее событие");
-  expect(today).toContain("Позднее событие");
-  expect(today.indexOf("Позднее событие")).toBeLessThan(
-    today.indexOf("Раннее событие"),
-  );
 });
 
 test("renders honest empty, error, filtered, and quiet-day stream states with real targetBranch", () => {
@@ -312,7 +258,6 @@ test("renders honest empty, error, filtered, and quiet-day stream states with re
     { id: "stream:root", kind: "stream" },
     [],
     [],
-    undefined,
     graph,
     "dev",
   );
@@ -322,7 +267,6 @@ test("renders honest empty, error, filtered, and quiet-day stream states with re
     { id: "diff:VRN-514", kind: "diff", code: "VRN-514" },
     [],
     [],
-    undefined,
     graph,
     "dev",
   );

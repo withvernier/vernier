@@ -108,7 +108,7 @@ function captureHook<T>(run: () => T): T {
 }
 
 function dragHarness() {
-  const sheets: DeskSheet[] = [{ id: "a", kind: "stream" }, { id: "b", kind: "today" }];
+  const sheets: DeskSheet[] = [{ id: "a", kind: "stream" }, { id: "b", kind: "knowledge" }];
   const capture = {
     hasPointerCapture: record(() => true),
     setPointerCapture: record((_id: number) => {}),

@@ -81,7 +81,6 @@ function getSpineDotClass(kind: DeskSheet["kind"]): string {
   if (kind === "diff") return "bg-l1-bar";
   if (kind === "spec" || kind === "doc") return "bg-l2-bar";
   if (kind === "c4") return "bg-c4-bar";
-  if (kind === "today") return "bg-success-fg";
   return "bg-foreground/75";
 }
 
