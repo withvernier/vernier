@@ -1,6 +1,6 @@
 # Erste Schritte mit Vernier
 
-Dieser Leitfaden zeigt dir, wie du Vernier installierst, Release-Binaries per SHA-256-Prüfsumme verifizierst, die Zero-Config-Demo mit `vrn demo --open` startest und anschließend ein echtes Git-Repository verbindest.
+Dieser Leitfaden zeigt dir, wie du Vernier installierst, Release-Binaries per SHA-256-Prüfsumme verifizierst, den ruhigen schreibgeschützten Erststart durchläufst, die Zero-Config-Demo mit `vrn demo --open` startest und anschließend ein echtes Git-Repository verbindest.
 
 ## Voraussetzungen
 
@@ -29,7 +29,7 @@ Führe den folgenden Block in einem leeren Verzeichnis aus (Beispiel für Apple 
 (
   set -eu
   platform=darwin-arm64
-  gh release download v0.3.0 -R withvernier/vernier \
+  gh release download v0.5.0 -R withvernier/vernier \
     -p "vrn-$platform" -p "vrn-desk-$platform" -p checksums.txt
   for name in vrn vrn-desk; do
     awk -v file="$name-$platform" '$2 == file { print }' checksums.txt > "$name.sha256"
@@ -50,6 +50,21 @@ Führe den folgenden Block in einem leeren Verzeichnis aus (Beispiel für Apple 
 
 Hinweise zum Quellcode-Build (Go 1.26.10+, Bun, Make) sowie zur nativen macOS-App `Vernier.app` findest du unter [Downloads (EN)](/guide/downloads) und [macOS-App (EN)](/guide/macos-app).
 
+## Ruhiger schreibgeschützter Erststart und Onboarding
+
+Das Öffnen eines Repositories in Vernier ist **strikt schreibgeschützt**: Weder `Vernier.app` noch `vrn-desk` legen versteckte Dateien an, ändern `.gitignore` oder installieren Hooks ohne deine ausdrückliche Bestätigung ([ADR-0025](/adr/ADR-0025)).
+
+Der geführte Onboarding-Dialog gliedert die Einrichtung in vier übersichtliche Tabs:
+
+1. **Erscheinungsbild (Appearance):** Sprache (9 UI-Sprachen) und helles oder dunkles Design wählen.
+2. **Umgebung (Environment):** Prüft `vrn`, `vrn-agent`, `vrn-desk`, installierte CLI-Runner (`codex`, `claude`, `agy`), Git, PostgreSQL 17 und den `vernier`-Skill (`vrn setup` / `vrn doctor`).
+3. **Repository:** Zeigt vor jeder Änderung eine genaue Vorschau und unterscheidet zwischen dem lokalen Modus (schreibt Ausschlussregeln nur in `.git/info/exclude`, ohne die gemeinsame `.gitignore` anzutasten) und dem Team-Modus mit OpenSpec und Git-Hooks:
+   ```sh
+   vrn init --local-only --dry-run
+   vrn init --local-only
+   ```
+4. **Schnellstart (Quickstart):** Direkter Einstieg in die Demo-Sandbox oder das erste Projekt.
+
 ## Zero-Config-Demo mit `vrn demo --open`
 
 Ohne ein produktives Repository anzufassen, startest du eine isolierte Demo-Instanz auf Port `8792` (Datenverzeichnis `~/.vernier-demo`) inklusive Beispiel-Aufgaben, Diffs und Quarantäne-Nachrichten:
@@ -66,14 +81,21 @@ Nützliche Flags:
 
 ## Echtes Git-Workspace verbinden
 
-Führe nach dem Sandbox-Durchlauf im Wurzelverzeichnis deines Arbeits-Repositories die folgenden Operator-Befehle aus, um OpenSpec sowie Git- und Agenten-Hooks einzurichten und den Haupt-Desk auf Port `8791` zu starten:
+Führe nach dem Sandbox-Durchlauf im Wurzelverzeichnis deines Arbeits-Repositories zuerst eine Vorschau ohne Schreibzugriff aus und wähle dann den lokalen Modus oder den Team-Modus, bevor du den Haupt-Desk auf Port `8791` startest:
 
 ```sh
-vrn init --git-hooks
+# 1. Vorschau ohne Änderungen am Repository
+vrn init --local-only --dry-run
+
+# 2a. Lokaler Modus (nur .git/info/exclude) oder 2b. Team-Modus (OpenSpec + Git-Hooks)
+vrn init --local-only
+# vrn init --git-hooks
+
+# 3. Haupt-Desk starten
 vrn desk start -project -repo "$PWD" -branch main -port 8791
 ```
 
-Prüfe in einem zweiten Terminal die Umgebung und öffne das Cockpit:
+Prüfe in einem zweiten Terminal die Umgebung und öffne das Cockpit (oder starte Worker direkt über den Koordinator-Chat mit `M`):
 
 ```sh
 vrn doctor
@@ -85,7 +107,7 @@ Ab diesem Zeitpunkt arbeiten KI-Agenten strikt in isolierten `.worktrees/`, prü
 ## Nächste Schritte
 
 - [Sliding Desk und die vier Bereiche](/de/guide/sliding-desk)
-- [Integrierter Koordinator und HQ](/de/guide/coordinator)
+- [Koordinator-Chat und Agentensteuerung](/de/guide/coordinator)
 - [Downloads und Releases (EN)](/guide/downloads)
 - [CLI-Referenz (EN)](/guide/cli)
 - [C4-Architektur](/architecture/) · [OpenSpec-Spezifikationen](/specs/) · [ADR-Entscheidungen](/adr/) · [GitHub](https://github.com/withvernier/vernier)
