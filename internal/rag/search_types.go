@@ -32,7 +32,6 @@ const (
 
 var (
 	ErrAccessDenied       = errors.New("доступ к источнику запрещён")
-	ErrAccessUnknown      = errors.New("не удалось подтвердить доступ к источнику")
 	ErrBadQuery           = errors.New("некорректный запрос поиска")
 	ErrUnavailable        = errors.New("индекс поиска недоступен")
 	ErrInvalidResourceURI = errors.New("некорректный URI ресурса (ожидается vernier://resources/ или viking://resources/)")

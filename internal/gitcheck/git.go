@@ -22,14 +22,11 @@ var gitCommandTimeout = gitcmd.DefaultTimeout
 var shaPattern = gitcmd.SHAPattern
 
 var (
-	gitCommandOutput = gitcmd.CommandOutput
-	gitDirRaw        = gitcmd.DirRaw
-	validPath        = gitcmd.ValidPath
-	isGitEntry       = gitcmd.IsGitEntry
-	hasNestedGit     = gitcmd.HasNestedGit
+	gitDirRaw    = gitcmd.DirRaw
+	validPath    = gitcmd.ValidPath
+	isGitEntry   = gitcmd.IsGitEntry
+	hasNestedGit = gitcmd.HasNestedGit
 )
-
-type gitOperationError = gitcmd.OpError
 
 func (r Repository) cmd() gitcmd.Repo {
 	return gitcmd.Repo{

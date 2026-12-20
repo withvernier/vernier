@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
-	"slices"
 	"strings"
 	"sync"
 
@@ -94,16 +93,6 @@ func DisplayName(lang Language) string {
 		return spec.DisplayName
 	}
 	return "source"
-}
-
-// SupportedExtensions returns a sorted list of all registered source file extensions.
-func SupportedExtensions() []string {
-	var out []string
-	for ext := range extIndex {
-		out = append(out, ext)
-	}
-	slices.Sort(out)
-	return out
 }
 
 // IsSourcePath reports whether filePath has a supported source code extension.

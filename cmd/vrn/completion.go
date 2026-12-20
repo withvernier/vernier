@@ -50,10 +50,6 @@ func (c *CompletionCmd) Run(env *ctxRunEnv) error {
 	return err
 }
 
-func completionScript(shell string) (string, error) {
-	return completionScriptLocalized(agentcli.ResolveCLILocale(""), shell)
-}
-
 func completionScriptLocalized(loc i18n.Locale, shell string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(shell)) {
 	case "bash":

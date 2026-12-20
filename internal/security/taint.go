@@ -32,15 +32,9 @@ const (
 	ActionSearch     = "search"
 	ActionResearch   = "research"
 	ActionSpec       = "spec"
-	ActionBrief      = "brief"
-	ActionInbox      = "inbox"
-	ActionThread     = "thread"
-	ActionReview     = "review"
-	ActionState      = "state"
 	ActionCheckWrite = "check-write"
 	ActionSubmit     = "submit"
 	ActionPublish    = "publish"
-	ActionMerge      = "merge"
 	ActionWrite      = "write"
 )
 
@@ -50,40 +44,40 @@ var ErrMissingEndorser = errors.New("требуется указать подт�
 // readOnlyActions is the explicit allow-list of operations permitted while tainted.
 // Everything not in this set is classified as ToolClassSideEffect (fail-closed).
 var readOnlyActions = map[string]struct{}{
-	"next":          {},
-	"show":          {},
-	"context":       {},
-	"search":         {},
-	"research":       {},
+	"next":            {},
+	"show":            {},
+	"context":         {},
+	"search":          {},
+	"research":        {},
 	"research search": {},
-	"research fetch": {},
-	"find":           {},
-	"spec":          {},
-	"spec list":     {},
-	"spec show":     {},
-	"spec validate": {},
-	"adr":           {},
-	"adr list":      {},
-	"adr show":      {},
-	"arch":          {},
-	"arch trace":    {},
-	"arch check":    {},
-	"brief":         {},
-	"inbox":         {},
-	"thread":        {},
-	"review":        {},
-	"doctor":        {},
-	"state":         {},
-	"revision":      {},
-	"knowledge":     {},
-	"journal":       {},
-	"journal list":  {},
-	"journal show":  {},
-	"journal search": {},
-	"plan-diff":     {},
-	"git-status":    {},
-	"read":          {},
-	"list":          {},
+	"research fetch":  {},
+	"find":            {},
+	"spec":            {},
+	"spec list":       {},
+	"spec show":       {},
+	"spec validate":   {},
+	"adr":             {},
+	"adr list":        {},
+	"adr show":        {},
+	"arch":            {},
+	"arch trace":      {},
+	"arch check":      {},
+	"brief":           {},
+	"inbox":           {},
+	"thread":          {},
+	"review":          {},
+	"doctor":          {},
+	"state":           {},
+	"revision":        {},
+	"knowledge":       {},
+	"journal":         {},
+	"journal list":    {},
+	"journal show":    {},
+	"journal search":  {},
+	"plan-diff":       {},
+	"git-status":      {},
+	"read":            {},
+	"list":            {},
 }
 
 // ParseTrustLevel validates a trust level string.

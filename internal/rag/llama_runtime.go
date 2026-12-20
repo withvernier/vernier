@@ -50,10 +50,7 @@ type LlamaModelSpec struct {
 	SizeMB      int    `json:"size_mb"`
 }
 
-// LlamaModelCatalog, DefaultLlamaModelSpec, and DefaultLlamaIdleTTLFromEnv expose catalog and env defaults.
-func LlamaModelCatalog() []LlamaModelSpec {
-	return append([]LlamaModelSpec(nil), llamaDefaultCatalog...)
-}
+// DefaultLlamaModelSpec and DefaultLlamaIdleTTLFromEnv expose catalog and env defaults.
 func DefaultLlamaModelSpec(role string) (LlamaModelSpec, bool) {
 	for _, s := range llamaDefaultCatalog {
 		if s.Role == strings.ToLower(strings.TrimSpace(role)) {
