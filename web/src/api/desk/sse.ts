@@ -6,6 +6,7 @@ import {
   getGetKnowledgeQueryKey,
   getGetStateQueryKey,
 } from "@/api/generated/desk";
+import type { StateSnapshot } from "@/api/generated/model";
 import { parseDeskSSEEvent } from "@/lib/runtime-schemas";
 import type { DataMode } from "./types";
 
@@ -25,7 +26,7 @@ export interface DeskEventSourceLike {
 }
 
 export interface DeskSSEInvalidationCallbacks {
-  invalidateState: () => void;
+  invalidateState: (minRev?: number) => void;
   invalidateKnowledge: () => void;
   invalidateClaims?: () => void;
   onConnectionChange?: (connected: boolean) => void;
@@ -363,6 +364,8 @@ export function attachDeskSSE(
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pendingState = false;
+  let pendingStateMinRev: number | undefined;
+  let pendingStateForce = false;
   let pendingKnowledge = false;
   let pendingClaims = false;
   let hasOpened = false;
@@ -371,12 +374,15 @@ export function attachDeskSSE(
   const flush = () => {
     timer = null;
     const doState = pendingState;
+    const minRev = pendingStateForce ? undefined : pendingStateMinRev;
     const doKnowledge = pendingKnowledge;
     const doClaims = pendingClaims;
     pendingState = false;
+    pendingStateMinRev = undefined;
+    pendingStateForce = false;
     pendingKnowledge = false;
     pendingClaims = false;
-    if (doState) callbacks.invalidateState();
+    if (doState) callbacks.invalidateState(minRev);
     if (doKnowledge) callbacks.invalidateKnowledge();
     if (doClaims) callbacks.invalidateClaims?.();
   };
@@ -394,7 +400,16 @@ export function attachDeskSSE(
     const hitClaims = shouldInvalidateClaimsForSSEKind(kind);
     if (!hitState && !hitKnowledge && !hitClaims) return;
 
-    if (hitState) pendingState = true;
+    if (hitState) {
+      pendingState = true;
+      const evRev = normalizeMinRev(parsed.data.rev);
+      if (evRev !== undefined) {
+        pendingStateMinRev =
+          pendingStateMinRev === undefined ? evRev : Math.max(pendingStateMinRev, evRev);
+      } else {
+        pendingStateForce = true;
+      }
+    }
     if (hitKnowledge) pendingKnowledge = true;
     if (hitClaims) pendingClaims = true;
 
@@ -411,6 +426,7 @@ export function attachDeskSSE(
       // The reconnect refresh covers events queued before disconnection.
       if (timer !== null) clearTimeout(timer);
       pendingState = pendingKnowledge = pendingClaims = true;
+      pendingStateForce = true;
       flush();
     }
   };
@@ -435,37 +451,100 @@ export function attachDeskSSE(
   };
 }
 
+function normalizeMinRev(minRev: unknown): number | undefined {
+  return typeof minRev === "number" && Number.isSafeInteger(minRev) && minRev > 0
+    ? minRev
+    : undefined;
+}
+
+function readLoadedStateRev(client: QueryClient): number | null {
+  const snap = client.getQueryData<StateSnapshot>(getGetStateQueryKey());
+  const raw = snap?.data as { rev?: unknown } | undefined;
+  return normalizeMinRev(raw?.rev) ?? null;
+}
+
 // An update during a GET may be newer than that GET's snapshot. Join the
-// in-flight request without cancelling it, then fetch once for all callers
-// that arrived during it. A later wave must not delay those callers forever.
-function createStateRefresh(client: QueryClient) {
+// in-flight request without cancelling it, then fetch once only if the loaded
+// snapshot is still older than targetRev (or an unconditional refresh arrived).
+export function createStateRefresh(client: QueryClient) {
   const filter = { queryKey: getGetStateQueryKey(), exact: true };
   const refresh = () => client.invalidateQueries(filter, { cancelRefetch: false });
   let queued: Promise<void> | undefined;
-  return () => {
-    if (queued) return queued;
+  let queuedForce = false;
+  let queuedTargetRev: number | undefined;
+
+  return (minRev?: number): Promise<void> => {
+    const targetRev = normalizeMinRev(minRev);
+    if (targetRev !== undefined) {
+      const loadedRev = readLoadedStateRev(client);
+      if (loadedRev !== null && loadedRev >= targetRev) return Promise.resolve();
+    }
+    if (queued) {
+      if (targetRev === undefined) queuedForce = true;
+      else queuedTargetRev = queuedTargetRev === undefined ? targetRev : Math.max(queuedTargetRev, targetRev);
+      return queued;
+    }
     if (!client.isFetching(filter)) return refresh();
-    queued = refresh().then(() => {
-      queued = undefined;
-      return refresh();
-    });
+
+    queuedForce = targetRev === undefined;
+    queuedTargetRev = targetRev;
+    queued = refresh().then(
+      () => {
+        const needForce = queuedForce;
+        const needRev = queuedTargetRev;
+        queued = undefined;
+        queuedForce = false;
+        queuedTargetRev = undefined;
+        if (!needForce && needRev !== undefined) {
+          const loadedRev = readLoadedStateRev(client);
+          if (loadedRev !== null && loadedRev >= needRev) return;
+        }
+        return refresh();
+      },
+      (err) => {
+        queued = undefined;
+        queuedForce = false;
+        queuedTargetRev = undefined;
+        throw err;
+      },
+    );
     return queued;
   };
+}
+
+const stateRefreshByClient = new WeakMap<QueryClient, (minRev?: number) => Promise<void>>();
+
+function getSharedStateRefresh(client: QueryClient): (minRev?: number) => Promise<void> {
+  let fn = stateRefreshByClient.get(client);
+  if (!fn) {
+    fn = createStateRefresh(client);
+    stateRefreshByClient.set(client, fn);
+  }
+  return fn;
+}
+
+export function invalidateDeskState(client: QueryClient, minRev?: number): Promise<void> {
+  const targetRev = normalizeMinRev(minRev);
+  if (targetRev !== undefined) {
+    const loadedRev = readLoadedStateRev(client);
+    if (loadedRev !== null && loadedRev >= targetRev) return Promise.resolve();
+  }
+  void client.invalidateQueries({ queryKey: getGetDaySummaryQueryKey() });
+  void client.invalidateQueries({
+    predicate: (query) => isDeskDetailQueryKey(query.queryKey),
+    refetchType: "active",
+  });
+  return getSharedStateRefresh(client)(targetRev);
 }
 
 export function useDeskSync(mode: DataMode) {
   const queryClient = useQueryClient();
   const [sseConnected, setSseConnected] = React.useState(false);
 
-  const refreshState = React.useMemo(() => createStateRefresh(queryClient), [queryClient]);
-  const invalidateState = React.useCallback(() => {
-    void queryClient.invalidateQueries({ queryKey: getGetDaySummaryQueryKey() });
-    void queryClient.invalidateQueries({
-      predicate: (query) => isDeskDetailQueryKey(query.queryKey),
-      refetchType: "active",
-    });
-    return refreshState();
-  }, [queryClient, refreshState]);
+  const invalidateState = React.useCallback(
+    (minRev?: number) => invalidateDeskState(queryClient, minRev),
+    [queryClient],
+  );
 
   const invalidateKnowledge = React.useCallback(() => {
     queryClient.invalidateQueries({ queryKey: getGetKnowledgeQueryKey() });
@@ -475,12 +554,15 @@ export function useDeskSync(mode: DataMode) {
     queryClient.invalidateQueries({ queryKey: getGetClaimsQueryKey() });
   }, [queryClient]);
 
-  const invalidateAll = React.useCallback(() => {
-    const refreshed = invalidateState();
-    invalidateKnowledge();
-    invalidateClaims();
-    return refreshed;
-  }, [invalidateState, invalidateKnowledge, invalidateClaims]);
+  const invalidateAll = React.useCallback(
+    (minRev?: number) => {
+      const refreshed = invalidateState(normalizeMinRev(minRev));
+      invalidateKnowledge();
+      invalidateClaims();
+      return refreshed;
+    },
+    [invalidateState, invalidateKnowledge, invalidateClaims],
+  );
 
   React.useEffect(() => {
     if (mode === "live") {

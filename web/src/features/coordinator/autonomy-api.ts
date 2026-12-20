@@ -55,6 +55,8 @@ export interface ControlLevelMeta {
   code: "A0" | "A1" | "A2" | "A3" | "A4";
   label: string;
   shortLabel: string;
+  autoLine: string;
+  humanLine: string;
   description: string;
   variant: DiceStatusVariant;
   dotClass: string;
@@ -75,7 +77,9 @@ export const CONTROL_LEVELS: Record<ControlLevel, ControlLevelMeta> = {
     code: "A0",
     get label() { return t("coordinator.controlLevelA0"); },
     get shortLabel() { return t("coordinator.controlLevelA0Short"); },
-    get description() { return t("coordinator.controlLevelA0Desc"); },
+    get autoLine() { return t("coordinator.controlLevelA0Auto"); },
+    get humanLine() { return t("coordinator.controlLevelA0Human"); },
+    get description() { return `${this.autoLine} ${this.humanLine}`; },
     variant: "neutral",
     dotClass: "bg-muted-foreground",
   },
@@ -84,7 +88,9 @@ export const CONTROL_LEVELS: Record<ControlLevel, ControlLevelMeta> = {
     code: "A1",
     get label() { return t("coordinator.controlLevelA1"); },
     get shortLabel() { return t("coordinator.controlLevelA1Short"); },
-    get description() { return t("coordinator.controlLevelA1Desc"); },
+    get autoLine() { return t("coordinator.controlLevelA1Auto"); },
+    get humanLine() { return t("coordinator.controlLevelA1Human"); },
+    get description() { return `${this.autoLine} ${this.humanLine}`; },
     variant: "info",
     dotClass: "bg-l1-bar",
   },
@@ -93,7 +99,9 @@ export const CONTROL_LEVELS: Record<ControlLevel, ControlLevelMeta> = {
     code: "A2",
     get label() { return t("coordinator.controlLevelA2"); },
     get shortLabel() { return t("coordinator.controlLevelA2Short"); },
-    get description() { return t("coordinator.controlLevelA2Desc"); },
+    get autoLine() { return t("coordinator.controlLevelA2Auto"); },
+    get humanLine() { return t("coordinator.controlLevelA2Human"); },
+    get description() { return `${this.autoLine} ${this.humanLine}`; },
     variant: "info",
     dotClass: "bg-l2-bar",
   },
@@ -102,7 +110,9 @@ export const CONTROL_LEVELS: Record<ControlLevel, ControlLevelMeta> = {
     code: "A3",
     get label() { return t("coordinator.controlLevelA3"); },
     get shortLabel() { return t("coordinator.controlLevelA3Short"); },
-    get description() { return t("coordinator.controlLevelA3Desc"); },
+    get autoLine() { return t("coordinator.controlLevelA3Auto"); },
+    get humanLine() { return t("coordinator.controlLevelA3Human"); },
+    get description() { return `${this.autoLine} ${this.humanLine}`; },
     variant: "warning",
     dotClass: "bg-l3-bar",
   },
@@ -111,7 +121,9 @@ export const CONTROL_LEVELS: Record<ControlLevel, ControlLevelMeta> = {
     code: "A4",
     get label() { return t("coordinator.controlLevelA4"); },
     get shortLabel() { return t("coordinator.controlLevelA4Short"); },
-    get description() { return t("coordinator.controlLevelA4Desc"); },
+    get autoLine() { return t("coordinator.controlLevelA4Auto"); },
+    get humanLine() { return t("coordinator.controlLevelA4Human"); },
+    get description() { return `${this.autoLine} ${this.humanLine}`; },
     variant: "success",
     dotClass: "bg-l4-bar",
   },

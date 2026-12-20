@@ -53,12 +53,15 @@ export function ControlLevelSelector({
           <Tooltip
             key={lvl}
             content={
-              <span className="flex flex-col gap-1 text-left">
+              <span className="flex flex-col gap-0.5 text-left">
                 <span className="font-semibold text-foreground">{meta.label}</span>
                 <span className="text-[11px] font-normal text-foreground-secondary">
-                  {meta.description}
+                  {meta.autoLine}
                 </span>
-                <span className="inline-flex items-center gap-1 text-[10.5px] font-medium text-success-fg">
+                <span className="text-[10.5px] font-normal text-muted-foreground">
+                  {meta.humanLine}
+                </span>
+                <span className="mt-0.5 inline-flex items-center gap-1 text-[10.5px] font-medium text-success-fg">
                   <ShieldCheck className="size-2.5 shrink-0" />
                   {a0Note}
                 </span>
@@ -132,8 +135,11 @@ export function ControlLevelInfoMenuBody({
             <span className={cn("mt-1.5 size-1.5 rounded-full shrink-0", meta.dotClass)} />
             <span className="flex min-w-0 flex-1 flex-col gap-0.5">
               <span className="text-[11.5px] font-medium text-foreground">{meta.label}</span>
+              <span className="text-[10.5px] leading-snug text-foreground-secondary whitespace-normal">
+                {meta.autoLine}
+              </span>
               <span className="text-[10.5px] leading-snug text-muted-foreground whitespace-normal">
-                {meta.description}
+                {meta.humanLine}
               </span>
             </span>
             {active && <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" />}
@@ -143,15 +149,10 @@ export function ControlLevelInfoMenuBody({
       <MenuSeparator />
       <div
         data-control-level-a0-mandatory="true"
-        className="mx-1.5 my-1 flex items-start gap-1.5 rounded-lg bg-surface-subtle/60 px-2.5 py-2 text-[10.5px] text-muted-foreground"
+        className="mx-1.5 my-1 flex items-start gap-1.5 rounded-lg bg-surface-subtle/60 px-2.5 py-2 text-[10.5px] leading-snug text-muted-foreground"
       >
         <ShieldCheck className="mt-0.5 size-3 shrink-0 text-success-fg" />
-        <div className="space-y-0.5 leading-snug">
-          <div className="font-medium text-foreground-secondary">{t("coordinator.controlLevelA0MandatoryTitle")}</div>
-          <div>
-            {t("coordinator.controlLevelA0MandatoryNote")}
-          </div>
-        </div>
+        <span>{t("coordinator.controlLevelA0MandatoryNote")}</span>
       </div>
     </>
   );

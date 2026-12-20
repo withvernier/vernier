@@ -31,7 +31,6 @@ html[data-theme="alabaster"] {
   --danger-bg: oklch(0.962 0.026 22);
   --danger-border: oklch(0.872 0.066 22);
   --danger-fg: oklch(0.455 0.15 22);
-  --danger-solid: var(--danger-fg);
 
   --info-bg: oklch(0.960 0.022 252);
   --info-border: oklch(0.866 0.052 252);
@@ -69,7 +68,6 @@ html[data-theme="paper"] {
   --danger-bg: oklch(0.954 0.028 24);
   --danger-border: oklch(0.862 0.068 24);
   --danger-fg: oklch(0.45 0.145 24);
-  --danger-solid: var(--danger-fg);
 
   --info-bg: oklch(0.954 0.020 245);
   --info-border: oklch(0.860 0.048 245);
@@ -137,7 +135,6 @@ html[data-theme="nordic-light"] {
   --danger-bg: oklch(0.960 0.024 20);
   --danger-border: oklch(0.870 0.064 20);
   --danger-fg: oklch(0.455 0.15 20);
-  --danger-solid: var(--danger-fg);
 
   --info-bg: oklch(0.956 0.026 244);
   --info-border: oklch(0.860 0.062 244);
@@ -205,7 +202,6 @@ html[data-theme="graphite"] {
   --danger-bg: oklch(0.65 0.175 24 / 15%);
   --danger-border: oklch(0.72 0.165 24 / 34%);
   --danger-fg: oklch(0.825 0.15 24);
-  --danger-solid: oklch(0.60 0.175 24);
 
   --info-bg: oklch(0.67 0.15 248 / 15%);
   --info-border: oklch(0.74 0.14 248 / 34%);
@@ -244,7 +240,6 @@ html[data-theme="midnight"] {
   --danger-bg: oklch(0.66 0.175 20 / 15%);
   --danger-border: oklch(0.73 0.16 20 / 34%);
   --danger-fg: oklch(0.835 0.145 20);
-  --danger-solid: oklch(0.61 0.175 20);
 
   --info-bg: oklch(0.70 0.145 232 / 16%);
   --info-border: oklch(0.77 0.135 232 / 36%);
@@ -313,7 +308,6 @@ html[data-theme="forest"] {
   --danger-bg: oklch(0.66 0.165 26 / 15%);
   --danger-border: oklch(0.73 0.155 26 / 34%);
   --danger-fg: oklch(0.835 0.14 26);
-  --danger-solid: oklch(0.60 0.165 26);
 
   --info-bg: oklch(0.68 0.125 224 / 15%);
   --info-border: oklch(0.75 0.115 224 / 34%);

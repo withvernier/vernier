@@ -361,7 +361,10 @@ export function CoordinatorAutonomyDial({
               {levelMeta.label}
             </Badge>
           </div>
-          <p className="text-[11px] text-muted-foreground">{levelMeta.description}</p>
+          <div className="space-y-0.5">
+            <p className="text-[11px] text-foreground-secondary">{levelMeta.autoLine}</p>
+            <p className="text-[10.5px] text-muted-foreground">{levelMeta.humanLine}</p>
+          </div>
         </div>
         <ControlLevelSelector
           currentLevel={currentLevel}

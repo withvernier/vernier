@@ -37,7 +37,6 @@
   --danger-bg: oklch(0.962 0.026 22);
   --danger-border: oklch(0.872 0.066 22);
   --danger-fg: oklch(0.455 0.15 22);
-  --danger-solid: var(--danger-fg);
 
   --info-bg: oklch(0.960 0.022 252);
   --info-border: oklch(0.866 0.052 252);
@@ -78,7 +77,6 @@
 
   /* Quiet Luxury Motion Curves */
   --ease-silk: cubic-bezier(0.22, 1, 0.36, 1);
-  --ease-exit: cubic-bezier(0.32, 0, 0.67, 0);
 }
 
 .dark {
@@ -114,7 +112,6 @@
   --danger-bg: oklch(0.65 0.175 24 / 15%);
   --danger-border: oklch(0.72 0.165 24 / 34%);
   --danger-fg: oklch(0.825 0.15 24);
-  --danger-solid: oklch(0.60 0.175 24);
 
   --info-bg: oklch(0.67 0.15 248 / 15%);
   --info-border: oklch(0.74 0.14 248 / 34%);
@@ -188,7 +185,6 @@
   --color-danger-bg: var(--danger-bg);
   --color-danger-border: var(--danger-border);
   --color-danger-fg: var(--danger-fg);
-  --color-danger-solid: var(--danger-solid);
 
   --color-info-bg: var(--info-bg);
   --color-info-border: var(--info-border);
