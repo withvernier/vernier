@@ -110,6 +110,11 @@ exec %q "$@"
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	// Warm the newly created shim once so macOS first-exec scanning under parallel test load
+	// does not eat into Git command timeouts during assertions; --version is not logged.
+	if out, err := exec.CommandContext(t.Context(), "git", "--version").CombinedOutput(); err != nil {
+		t.Fatalf("warm git shim: %v\n%s", err, out)
+	}
 	return logPath
 }
 

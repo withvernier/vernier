@@ -480,6 +480,7 @@ func TestMacosSyncScriptNoShellInjectionAndSwiftSecurity(t *testing.T) {
 		{"macos/sync-app.sh", "macos/sync-app.sh"},
 		{"macos/scripts/app-destination.sh", "macos/scripts/app-destination.sh"},
 		{"macos/scripts/build-extensions.sh", "macos/scripts/build-extensions.sh"},
+		{"macos/scripts/swift-sources.sh", "macos/scripts/swift-sources.sh"},
 		{"macos/Info.plist", "macos/Info.plist"},
 		{"macos/Resources/Vernier.icns", "macos/Resources/Vernier.icns"},
 	} {
