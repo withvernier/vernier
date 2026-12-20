@@ -31,46 +31,32 @@ var (
 	cliScrubKVSecretRe   = regexp.MustCompile(`(?i)\b([A-Za-z0-9_]*(?:password|passwd|secret|api_?key|access_token|refresh_token|client_secret|auth_token|private_key|token)\s*=\s*)([^\s&"'` + "`" + `;,}\]]+)`)
 )
 
-func ArtifactCommand(c deskclient.Client, ctx context.Context, args []string) (object, error) {
-	if len(args) == 0 {
-		return nil, errors.New("укажите подкоманду artifact: attach")
-	}
-	sub, tail := strings.ToLower(strings.TrimSpace(args[0])), args[1:]
-	switch sub {
-	case "attach":
-		return artifactAttachCommand(c, ctx, tail)
-	default:
-		return nil, fmt.Errorf("неизвестная подкоманда artifact %q (доступно: attach)", sub)
-	}
+type ArtifactAttachOptions struct {
+	RunID     int64
+	RequestID int64
+	Task      string
+	Part      string
+	Kind      string
+	File      string
+	Caption   string
+	Group     string
+	Variant   string
+	Dir       string
 }
 
-func artifactAttachCommand(c deskclient.Client, ctx context.Context, args []string) (object, error) {
-	f := deskclient.Flags("artifact attach")
-	runID := f.Int64("run", 0, "")
-	requestID := f.Int64("request", 0, "")
-	taskFlag := f.String("task", "", "")
-	partFlag := f.String("part", "", "")
-	kindFlag := f.String("kind", "", "")
-	filePath := f.String("file", "", "")
-	caption := f.String("caption", "", "")
-	groupKey := f.String("group", "", "")
-	variantFlag := f.String("variant", "", "")
-	dirFlag := f.String("dir", ".", "")
-	if err := f.Parse(deskclient.NormalizeLegacySubFlags(args)); err != nil || f.NArg() != 0 {
-		return nil, errors.New("использование: vrn agent artifact attach -kind KIND -file PATH [-run ID] [-request ID] [-task VRN-N] [-part R1] [-caption TEXT] [-group KEY] [-variant before|after|desktop|mobile] [-dir DIR]")
-	}
-	if *runID < 0 || *requestID < 0 {
+func RunArtifactAttach(c deskclient.Client, ctx context.Context, opts ArtifactAttachOptions) (object, error) {
+	if opts.RunID < 0 || opts.RequestID < 0 {
 		return nil, errors.New("значения -run и -request должны быть >= 0")
 	}
-	kind := strings.ToLower(strings.TrimSpace(*kindFlag))
+	kind := strings.ToLower(strings.TrimSpace(opts.Kind))
 	if !isAllowedCLIArtifactKind(kind) {
-		return nil, fmt.Errorf("недопустимый -kind %q (ожидается screenshot, command_log, http_trace или terminal_capture)", *kindFlag)
+		return nil, fmt.Errorf("недопустимый -kind %q (ожидается screenshot, command_log, http_trace или terminal_capture)", opts.Kind)
 	}
-	variant := strings.ToLower(strings.TrimSpace(*variantFlag))
+	variant := strings.ToLower(strings.TrimSpace(opts.Variant))
 	if !isAllowedCLIArtifactVariant(variant) {
-		return nil, fmt.Errorf("недопустимый -variant %q (ожидается before, after, desktop или mobile)", *variantFlag)
+		return nil, fmt.Errorf("недопустимый -variant %q (ожидается before, after, desktop или mobile)", opts.Variant)
 	}
-	trimmedFile := strings.TrimSpace(*filePath)
+	trimmedFile := strings.TrimSpace(opts.File)
 	if trimmedFile == "" {
 		return nil, errors.New("укажите путь к файлу через -file")
 	}
@@ -79,16 +65,20 @@ func artifactAttachCommand(c deskclient.Client, ctx context.Context, args []stri
 	if err != nil {
 		return nil, err
 	}
-	absDir := codecheck.ResolveEvalWorkDir(*dirFlag)
+	dir := opts.Dir
+	if strings.TrimSpace(dir) == "" {
+		dir = "."
+	}
+	absDir := codecheck.ResolveEvalWorkDir(dir)
 	treeSHA, err := detectGitTreeSHA(ctx, absDir)
 	if err != nil {
 		return nil, err
 	}
 
-	taskKey := strings.ToUpper(strings.TrimSpace(*taskFlag))
-	partKey := strings.ToUpper(strings.TrimSpace(*partFlag))
-	resolvedRun := *runID
-	resolvedReq := *requestID
+	taskKey := strings.ToUpper(strings.TrimSpace(opts.Task))
+	partKey := strings.ToUpper(strings.TrimSpace(opts.Part))
+	resolvedRun := opts.RunID
+	resolvedReq := opts.RequestID
 	if resolvedRun == 0 && resolvedReq == 0 && (taskKey == "" || partKey == "") {
 		bound, _, _, stateErr, runErr := hooks.ResolveRunWithTaint(ctx, c, absDir, taskKey, partKey, "", 0)
 		if stateErr == nil && runErr == nil && bound != nil {
@@ -113,8 +103,8 @@ func artifactAttachCommand(c deskclient.Client, ctx context.Context, args []stri
 		"tree_sha":       treeSHA,
 		"kind":           kind,
 		"provenance":     "agent_uploaded",
-		"caption":        strings.TrimSpace(*caption),
-		"group_key":      strings.TrimSpace(*groupKey),
+		"caption":        strings.TrimSpace(opts.Caption),
+		"group_key":      strings.TrimSpace(opts.Group),
 		"variant":        variant,
 		"media_type":     mediaType,
 		"content_base64": base64.StdEncoding.EncodeToString(data),

@@ -25,6 +25,7 @@ var buildFiles = []string{
 	"web/package.json", "web/bun.lock", "web/bun.lockb",
 	"web/index.html", "web/tsconfig.json", "web/vite.config.ts",
 	"internal/desk/tables.sql", "internal/desk/state.sql", "internal/desk/extensions.sql",
+	"internal/desk/sql/schema/schema.sql", "internal/desk/sql/schema/tables.sql", "internal/desk/sql/schema/extensions.sql",
 	"internal/desk/ui/placeholder.txt", "skills/embed.go",
 }
 

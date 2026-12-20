@@ -98,10 +98,6 @@ func (c *client) read(ctx context.Context) (state, error) {
 
 func (c client) link(kind string, id int64) string { return c.deskVal().Link(kind, id) }
 
-func (c client) checkCmd(ctx context.Context, s state, t task, args []string, in io.Reader) (object, error) {
-	return c.deskVal().CheckCmd(ctx, s, t, args, in)
-}
-
 func (c client) review(s state, id int64) (object, error) { return c.deskVal().Review(s, id) }
 func (c client) thread(s state, id int64) (object, error) { return c.deskVal().Thread(s, id) }
 
@@ -126,10 +122,14 @@ func (c client) resolveHookRunWithTaint(ctx context.Context, workDir, taskFlag, 
 }
 
 func (c client) taskContext(ctx context.Context, args []string) (object, error) {
-	return contextpack.TaskContext(ctx, c.deskVal(), contextpack.ContextDeps{
+	var cmd ContextCmd
+	if _, err := parseSubcmdKong(&cmd, args); err != nil {
+		return nil, err
+	}
+	return contextpack.RunTaskContext(ctx, c.deskVal(), contextpack.ContextDeps{
 		ProjectNext: c.projectNext,
 		Show:        c.show,
-	}, args)
+	}, cmd.toOpts())
 }
 
 func (c client) contextTask(ctx context.Context, s state, key string) (task, object, []object, error) {
@@ -160,23 +160,15 @@ func (c client) contextMaterialsWithOptions(ctx context.Context, s state, t task
 	})
 }
 
-func (c client) ragCommand(ctx context.Context, args []string) (object, error) {
-	return contextpack.RAGCommand(ctx, c.deskVal(), args)
-}
-
-func (c client) researchCommand(ctx context.Context, args []string) (object, error) {
-	return contextpack.ResearchCommand(ctx, c.deskVal(), args)
-}
-
-func (c client) journalCommand(ctx context.Context, args []string) (object, error) {
-	return contextpack.JournalCommand(ctx, c.deskVal(), args)
-}
-
 func (c client) evaluateCommand(ctx context.Context, args []string, out io.Writer) error {
-	return codecheck.EvaluateCommand(ctx, c.deskVal(), codecheck.EvaluateHooks{
+	var cmd EvaluateCmd
+	if _, err := parseSubcmdKong(&cmd, args); err != nil {
+		return err
+	}
+	return codecheck.RunEvaluate(ctx, c.deskVal(), codecheck.EvaluateHooks{
 		RecordEvalArtifact:       c.recordEvalReportArtifact,
 		RecordRegressionArtifact: c.recordRegressionReportArtifact,
-	}, args, out)
+	}, cmd.toOpts(), out)
 }
 
 func (c client) recordEvalReportOutcome(ctx context.Context, dir string, report eval.Report) bool {
@@ -213,22 +205,58 @@ func (c client) projectNextCtx(ctx context.Context, s state, t task, checkout ob
 	return deskcmd.ProjectNextCtx(c.deskVal(), ctx, s, t, checkout)
 }
 func (c client) wait(ctx context.Context, args []string) (object, error) {
-	return deskcmd.Wait(c.desk(), ctx, args)
+	var cmd WaitCmd
+	if _, err := parseSubcmdKong(&cmd, args); err != nil {
+		return nil, err
+	}
+	return deskcmd.WaitWithOptions(c.desk(), ctx, cmd.toOpts())
 }
 func (c client) worktreeCommand(ctx context.Context, args []string, allowPrune bool) (object, error) {
 	return deskcmd.WorktreeCommand(c.deskVal(), ctx, args, allowPrune)
 }
-func (c client) consultCmd(ctx context.Context, args []string, in io.Reader) (object, error) {
-	return deskcmd.ConsultCmd(c.deskVal(), ctx, args, in)
-}
 func (c client) handoffCmd(ctx context.Context, args []string, in io.Reader) (object, error) {
-	return deskcmd.HandoffCmd(c.deskVal(), ctx, args, in)
+	var cmd HandoffCmd
+	kctx, err := parseSubcmdKong(&cmd, args)
+	if err != nil {
+		return nil, err
+	}
+	switch kctx.Command() {
+	case "watch", "watch <task>":
+		return deskcmd.RunHandoffWatch(c.deskVal(), ctx, deskcmd.HandoffWatchOptions{
+			Task: cmd.Watch.Task, RunID: cmd.Watch.RunID, Part: cmd.Watch.Part, Idle: cmd.Watch.Idle,
+			Offer: cmd.Watch.Offer, Accept: cmd.Watch.Accept, Holder: cmd.Watch.Holder,
+			From: cmd.Watch.From, To: cmd.Watch.To, Timeout: cmd.Watch.Timeout,
+		})
+	case "show", "show <task>":
+		return deskcmd.RunHandoffPrepare(c.deskVal(), ctx, deskcmd.HandoffPrepareOptions{
+			Sub: "show", Task: cmd.Show.Task, RunID: cmd.Show.RunID, Part: cmd.Show.Part, To: cmd.Show.To, Holder: cmd.Show.Holder,
+		}, in)
+	case "offer", "offer <task>":
+		return deskcmd.RunHandoffPrepare(c.deskVal(), ctx, deskcmd.HandoffPrepareOptions{
+			Sub: "offer", Task: cmd.Offer.Task, Rev: cmd.Offer.Rev, RunID: cmd.Offer.RunID, Part: cmd.Offer.Part,
+			To: cmd.Offer.To, Holder: cmd.Offer.Holder, Body: cmd.Offer.Body,
+		}, in)
+	case "accept", "accept <task>":
+		return deskcmd.RunHandoffAccept(c.deskVal(), ctx, deskcmd.HandoffAcceptOptions{
+			Task: cmd.Accept.Task, Rev: cmd.Accept.Rev, HandoffID: cmd.Accept.HandoffID,
+			Holder: cmd.Accept.Holder, Accept: cmd.Accept.Accept, Body: cmd.Accept.Body,
+		}, in)
+	case "decline", "decline <task>":
+		return deskcmd.RunHandoffResolve(c.deskVal(), ctx, deskcmd.HandoffResolveOptions{
+			Sub: "decline", Task: cmd.Decline.Task, Rev: cmd.Decline.Rev, HandoffID: cmd.Decline.HandoffID,
+			Holder: cmd.Decline.Holder, Body: cmd.Decline.Body,
+		}, in)
+	case "cancel", "cancel <task>":
+		return deskcmd.RunHandoffResolve(c.deskVal(), ctx, deskcmd.HandoffResolveOptions{
+			Sub: "cancel", Task: cmd.Cancel.Task, Rev: cmd.Cancel.Rev, HandoffID: cmd.Cancel.HandoffID,
+			Holder: cmd.Cancel.Holder, Body: cmd.Cancel.Body,
+		}, in)
+	default:
+		return nil, fmt.Errorf("%s", usage)
+	}
 }
 func (c client) buildHandoffBrief(s state, t task, u binding, p part, recipient string, work object, changedPaths []string, note string) object {
 	return deskcmd.BuildHandoffBrief(c.deskVal(), s, t, u, p, recipient, work, changedPaths, note)
-}
-func (c client) artifactCommand(ctx context.Context, args []string) (object, error) {
-	return deskcmd.ArtifactCommand(c.deskVal(), ctx, args)
 }
 func (c client) recordEvalReportArtifact(ctx context.Context, dir string, report eval.Report) bool {
 	return deskcmd.RecordEvalReportArtifact(c.deskVal(), ctx, dir, report)
@@ -236,15 +264,6 @@ func (c client) recordEvalReportArtifact(ctx context.Context, dir string, report
 func (c client) recordRegressionReportArtifact(ctx context.Context, dir string, report eval.RegressionReport) bool {
 	return deskcmd.RecordRegressionReportArtifact(c.deskVal(), ctx, dir, report)
 }
-func (c client) mergeChecksCommand(ctx context.Context, args []string) (object, error) {
-	return deskcmd.MergeChecksCommand(c.deskVal(), ctx, args)
-}
 func (c client) pairFinishCmd(ctx context.Context, tok string, args []string) (object, error) {
 	return deskcmd.PairFinishCmd(c.deskVal(), ctx, tok, args)
-}
-func (c client) waveCmd(ctx context.Context, args []string, in io.Reader) (object, error) {
-	return deskcmd.WaveCmd(c.deskVal(), ctx, args, in)
-}
-func (c client) doctorCmd(ctx context.Context, args []string) (object, error) {
-	return deskcmd.DoctorCmd(ctx, c.deskVal(), args)
 }

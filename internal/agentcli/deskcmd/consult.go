@@ -27,69 +27,68 @@ func readBodyInput(body string, in io.Reader) (string, error) {
 	return strings.TrimSpace(string(data)), nil
 }
 
-// consultCmd opens the public task discussion for a colleague without granting write rights
+type ConsultOptions struct {
+	Task   string
+	Part   string
+	To     string
+	Rev    int64
+	Body   string
+	Reply  int64
+	Holder string
+}
+
+// RunConsult opens the public task discussion for a colleague without granting write rights
 // or altering the active work_run owner.
-func ConsultCmd(c deskclient.Client, ctx context.Context, args []string, in io.Reader) (object, error) {
-	if len(args) == 0 || !taskKeyPattern.MatchString(args[0]) {
+func RunConsult(c deskclient.Client, ctx context.Context, opts ConsultOptions, in io.Reader) (object, error) {
+	if !taskKeyPattern.MatchString(opts.Task) {
 		return nil, errors.New(deskclient.UsageText)
 	}
-	key, rest := args[0], args[1:]
-	f := deskclient.Flags("consult")
-	partFilter := f.String("part", "", "")
-	recipient := f.String("to", "", "")
-	rev := f.Int64("rev", 0, "")
-	bodyFlag := f.String("body", "", "")
-	reply := f.Int64("reply", 0, "")
-	holder := f.String("holder", "", "")
-	if f.Parse(rest) != nil || f.NArg() != 0 {
-		return nil, errors.New(deskclient.UsageText)
-	}
-	if *partFilter != "" && !deskclient.PartKey.MatchString(*partFilter) {
+	if opts.Part != "" && !deskclient.PartKey.MatchString(opts.Part) {
 		return nil, errors.New("укажите часть в виде R1")
 	}
-	body, err := readBodyInput(*bodyFlag, in)
+	body, err := readBodyInput(opts.Body, in)
 	if err != nil {
 		return nil, err
 	}
-	to := strings.TrimSpace(*recipient)
-	actor := strings.TrimSpace(*holder)
+	to := strings.TrimSpace(opts.To)
+	actor := strings.TrimSpace(opts.Holder)
 
 	s, err := c.Read(ctx)
 	if err != nil {
 		return nil, err
 	}
-	t, err := s.Lookup(key)
+	t, err := s.Lookup(opts.Task)
 	if err != nil {
 		return nil, err
 	}
-	if *partFilter != "" && !slices.ContainsFunc(t.Parts, func(p part) bool { return p.Key == *partFilter }) {
-		return nil, fmt.Errorf("часть %s не найдена в действующем плане задачи %s", *partFilter, t.Key())
+	if opts.Part != "" && !slices.ContainsFunc(t.Parts, func(p part) bool { return p.Key == opts.Part }) {
+		return nil, fmt.Errorf("часть %s не найдена в действующем плане задачи %s", opts.Part, t.Key())
 	}
 
 	if body == "" {
-		if *rev != 0 || *reply != 0 {
+		if opts.Rev != 0 || opts.Reply != 0 {
 			return nil, errors.New(deskclient.UsageText)
 		}
-		return buildConsultPacket(c, s, t, *partFilter, to), nil
+		return buildConsultPacket(c, s, t, opts.Part, to), nil
 	}
 
-	if *rev <= 0 {
+	if opts.Rev <= 0 {
 		return nil, errors.New(deskclient.UsageText)
 	}
-	if err := deskclient.CheckTaskRev(s, t, *rev); err != nil {
+	if err := deskclient.CheckTaskRev(s, t, opts.Rev); err != nil {
 		return nil, err
 	}
-	if *reply != 0 {
+	if opts.Reply != 0 {
 		i := slices.IndexFunc(s.Data.Letters, func(l letter) bool {
-			return l.ID == *reply && l.Task == t.ID && l.Private != nil && !*l.Private
+			return l.ID == opts.Reply && l.Task == t.ID && l.Private != nil && !*l.Private
 		})
 		if i < 0 {
 			return nil, errors.New("для консультации выберите публичное письмо этой задачи")
 		}
 	}
-	msg := object{"action": "consult", "rev": *rev, "task": t.ID, "body": body}
-	if *partFilter != "" {
-		msg["part"] = *partFilter
+	msg := object{"action": "consult", "rev": opts.Rev, "task": t.ID, "body": body}
+	if opts.Part != "" {
+		msg["part"] = opts.Part
 	}
 	if to != "" {
 		msg["recipient"] = to
@@ -97,8 +96,8 @@ func ConsultCmd(c deskclient.Client, ctx context.Context, args []string, in io.R
 	if actor != "" {
 		msg["holder"] = actor
 	}
-	if *reply != 0 {
-		msg["id"] = *reply
+	if opts.Reply != 0 {
+		msg["id"] = opts.Reply
 	}
 	raw, err := json.Marshal(msg)
 	if err != nil || len(raw) > 128<<10 {
@@ -111,13 +110,13 @@ func ConsultCmd(c deskclient.Client, ctx context.Context, args []string, in io.R
 	if res.Letter < 1 {
 		return nil, errors.New("нет номера письма, проверьте почту до повтора")
 	}
-	outRev := deskclient.CommittedRev(res.Rev, deskclient.EffectiveWriteRev(s, *rev))
+	outRev := deskclient.CommittedRev(res.Rev, deskclient.EffectiveWriteRev(s, opts.Rev))
 	if fresh, err := c.Read(ctx); err == nil {
-		if ft, err := fresh.Lookup(key); err == nil {
+		if ft, err := fresh.Lookup(opts.Task); err == nil {
 			s, t = fresh, ft
 		}
 	}
-	out := buildConsultPacket(c, s, t, *partFilter, to)
+	out := buildConsultPacket(c, s, t, opts.Part, to)
 	out["action"], out["letter"], out["url"], out["rev"] = "consult", res.Letter, c.Link("msg", res.Letter), outRev
 	return out, nil
 }

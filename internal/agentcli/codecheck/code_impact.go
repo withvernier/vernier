@@ -23,10 +23,9 @@ type impactContract struct {
 	RelatedPath string `json:"related_path"`
 }
 
-func CodeImpactCommand(ctx context.Context, c deskclient.Client, args []string) (deskclient.Object, error) {
-	root, targets, err := parseCodeDirAndPos(args)
-	if err != nil {
-		return nil, err
+func RunCodeImpact(ctx context.Context, c deskclient.Client, root string, targets []string) (deskclient.Object, error) {
+	if root == "" {
+		root = "."
 	}
 	if len(targets) == 0 {
 		return nil, errors.New("укажите пути или символы: vrn agent code impact PATH_OR_SYMBOL... [-dir ROOT]")

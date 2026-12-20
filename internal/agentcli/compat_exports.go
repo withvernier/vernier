@@ -7,6 +7,7 @@ import (
 	"os"
 	"time"
 
+	"vernier/internal/agentcli/codecheck"
 	"vernier/internal/agentcli/contextdelta"
 	"vernier/internal/agentcli/contextpack"
 	"vernier/internal/agentcli/delivery"
@@ -119,7 +120,11 @@ func UpdatePosition(scope string, fn func(*Position) (bool, error)) error {
 }
 
 func TraceCatalog(args []string) (Object, error) {
-	return catalogCommand("arch", append([]string{"trace"}, args...))
+	var cmd ArchTraceCmd
+	if _, err := parseSubcmdKong(&cmd, args); err != nil {
+		return nil, err
+	}
+	return codecheck.RunArchTrace(cmd.Full || cmd.Verbose, cmd.RequestTrace, cmd.Query)
 }
 
 func ShortRef(s string) string { return shortRef(s) }

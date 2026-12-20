@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -8,11 +9,12 @@ import (
 	"io"
 	"path/filepath"
 	"regexp"
+	"strings"
 
 	"github.com/alecthomas/kong"
 
 	"vernier/internal/agentcli/contextpack"
-	"vernier/internal/agentcli/deskcmd"
+	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/i18n"
 )
 
@@ -24,6 +26,25 @@ func flags(name string) *flag.FlagSet {
 	f := flag.NewFlagSet(name, flag.ContinueOnError)
 	f.SetOutput(io.Discard)
 	return f
+}
+
+func localizedKongHelp(loc i18n.Locale) kong.HelpPrinter {
+	return func(options kong.HelpOptions, ctx *kong.Context) error {
+		var buf bytes.Buffer
+		origOut := ctx.Stdout
+		ctx.Stdout = &buf
+		err := kong.DefaultHelpPrinter(options, ctx)
+		ctx.Stdout = origOut
+		if err != nil {
+			return err
+		}
+		text := buf.String()
+		if label := i18n.T(loc, "cli.usage.label"); label != "" && label != "Usage" && strings.HasPrefix(text, "Usage:") {
+			text = label + ":" + strings.TrimPrefix(text, "Usage:")
+		}
+		_, err = io.WriteString(origOut, text)
+		return err
+	}
 }
 
 // RunAgent executes strictly the unprivileged `vrn agent` / `vrn-agent` command tree.
@@ -62,9 +83,6 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 			rc := &cliContext{out: out, pretty: pretty}
 			return rc.writeJSON(res, err)
 		}
-		if cmd == "intake" || cmd == "fleet" {
-			return deskcmd.RunCoordinatorAgentCLI(ctx, cmd, args, rest, pretty, out)
-		}
 	}
 
 	cliName := "vrn agent"
@@ -80,6 +98,7 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 		kong.Description(i18n.T(loc, "cli.agent.description")),
 		kong.Writers(out, io.Discard),
 		kong.WithHyphenPrefixedParameters(true),
+		kong.Help(localizedKongHelp(loc)),
 		kong.Exit(func(code int) {
 			exited = true
 			exitCode = code
@@ -99,6 +118,9 @@ func runWithProgram(ctx context.Context, prog string, args []string, in io.Reade
 	}
 	if err != nil {
 		if cmd := firstCommandToken(args); cmd != "" {
+			if _, ok := deskclient.SubcommandUsage[cmd]; ok {
+				return deskclient.SubcommandUsageError(cmd, err.Error())
+			}
 			if suggestion := SuggestCommand(cmd, publicAgentCommands); suggestion != "" {
 				return fmt.Errorf("%w; %s", err, i18n.T(loc, "cli.error.did_you_mean", "suggestion", suggestion))
 			}

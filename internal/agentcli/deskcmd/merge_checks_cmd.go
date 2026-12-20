@@ -2,8 +2,6 @@ package deskcmd
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -18,18 +16,8 @@ type mergeChecksListResponse struct {
 	ConfigError             string   `json:"config_error,omitempty"`
 }
 
-func MergeChecksCommand(c deskclient.Client, ctx context.Context, args []string) (object, error) {
-	if len(args) == 0 {
-		return nil, errors.New("укажите подкоманду: vrn agent merge-checks list [-repo KEY]")
-	}
-	sub := strings.ToLower(strings.TrimSpace(args[0]))
-	if sub != "list" {
-		return nil, fmt.Errorf("неизвестная подкоманда %q (доступна только read-only подкоманда list)", args[0])
-	}
-	repoKey, err := parseMergeChecksListArgs(args[1:])
-	if err != nil {
-		return nil, err
-	}
+func RunMergeChecksList(c deskclient.Client, ctx context.Context, repoKey string) (object, error) {
+	repoKey = strings.TrimSpace(repoKey)
 	path := "/api/agent/merge-checks"
 	if repoKey != "" {
 		q := url.Values{}
@@ -58,18 +46,4 @@ func MergeChecksCommand(c deskclient.Client, ctx context.Context, args []string)
 		out["config_error"] = resp.ConfigError
 	}
 	return out, nil
-}
-
-func parseMergeChecksListArgs(args []string) (string, error) {
-	f := deskclient.Flags("merge-checks list")
-	repoFlag := f.String("repo", "", "")
-	valueFlags := map[string]bool{"-repo": true}
-	pos, err := parseInterspersedValueFlags(f, deskclient.NormalizeLegacySubFlags(args), valueFlags)
-	if err != nil {
-		return "", err
-	}
-	if len(pos) > 0 {
-		return "", errors.New("использование: vrn agent merge-checks list [-repo KEY]")
-	}
-	return strings.TrimSpace(*repoFlag), nil
 }

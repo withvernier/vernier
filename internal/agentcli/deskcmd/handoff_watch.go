@@ -3,43 +3,55 @@ package deskcmd
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"time"
 	"vernier/internal/agentcli/deskclient"
 )
 
-func watchHandoff(c deskclient.Client, ctx context.Context, key string, args []string) (object, error) {
-	f := deskclient.Flags("handoff watch")
-	w := HandoffWatch{task: key}
-	f.Int64Var(&w.run, "run", 0, "")
-	f.StringVar(&w.part, "part", "", "")
-	f.DurationVar(&w.idle, "idle", 30*time.Minute, "")
-	f.BoolVar(&w.offer, "offer", false, "")
-	f.BoolVar(&w.accept, "accept", false, "")
-	holder := f.String("holder", "", "")
-	from := f.String("from", "", "")
-	to := f.String("to", "", "")
-	timeout := f.Duration("timeout", 8*time.Hour, "")
-	if f.Parse(args) != nil || f.NArg() != 0 || w.run < 1 || !deskclient.PartKey.MatchString(w.part) || w.idle < time.Second || *timeout <= w.idle {
+type HandoffWatchOptions struct {
+	Task    string
+	RunID   int64
+	Part    string
+	Idle    time.Duration
+	Offer   bool
+	Accept  bool
+	Holder  string
+	From    string
+	To      string
+	Timeout time.Duration
+}
+
+func RunHandoffWatch(c deskclient.Client, ctx context.Context, opts HandoffWatchOptions) (object, error) {
+	if !taskKeyPattern.MatchString(opts.Task) {
+		return nil, errors.New(deskclient.UsageText)
+	}
+	w := HandoffWatch{
+		task:   opts.Task,
+		run:    opts.RunID,
+		part:   opts.Part,
+		idle:   opts.Idle,
+		offer:  opts.Offer,
+		accept: opts.Accept,
+	}
+	if w.run < 1 || !deskclient.PartKey.MatchString(w.part) || w.idle < time.Second || opts.Timeout <= w.idle {
 		return nil, errors.New("проверьте -run, -part и интервалы 1s ≤ idle < timeout")
 	}
 	if w.offer || w.accept {
-		if w.offer == w.accept || w.idle < time.Minute || strings.TrimSpace(*holder) == "" || w.offer && *from != "" || w.accept && *to != "" {
+		if w.offer == w.accept || w.idle < time.Minute || strings.TrimSpace(opts.Holder) == "" || w.offer && opts.From != "" || w.accept && opts.To != "" {
 			return nil, errors.New("выберите одну роль, укажите -holder и простой от 1m")
 		}
-		w.from, w.to = *holder, *to
+		w.from, w.to = opts.Holder, opts.To
 		if w.accept {
-			w.from, w.to = *from, *holder
+			w.from, w.to = opts.From, opts.Holder
 		}
 		w.from, w.to = strings.TrimSpace(w.from), strings.TrimSpace(w.to)
 		if w.from == "" || w.to == "" || w.from == w.to {
 			return nil, errors.New("укажите разных владельца и получателя через -holder и -to или -from")
 		}
-	} else if *holder != "" || *to != "" || *from != "" {
+	} else if opts.Holder != "" || opts.To != "" || opts.From != "" {
 		return nil, errors.New("для передачи явно укажите -offer или -accept")
 	}
-	ctx, cancel := context.WithTimeout(ctx, *timeout)
+	ctx, cancel := context.WithTimeout(ctx, opts.Timeout)
 	defer cancel()
 	for {
 		out, err := w.Poll(ctx, c, time.Now())
@@ -100,9 +112,23 @@ func (w *HandoffWatch) Poll(ctx context.Context, c deskclient.Client, now time.T
 			}
 		}
 	}
-	rev := fmt.Sprint(s.Data.Rev)
 	if w.offer {
-		return handoffPrepare(c, ctx, "offer", w.task, []string{"-rev", rev, "-run", fmt.Sprint(w.run), "-part", w.part, "-holder", w.from, "-to", w.to, "-body", note}, nil)
+		return RunHandoffPrepare(c, ctx, HandoffPrepareOptions{
+			Sub:    "offer",
+			Task:   w.task,
+			Rev:    s.Data.Rev,
+			RunID:  w.run,
+			Part:   w.part,
+			Holder: w.from,
+			To:     w.to,
+			Body:   note,
+		}, nil)
 	}
-	return handoffAcceptCmd(c, ctx, w.task, []string{"-rev", rev, "-handoff", fmt.Sprint(id), "-holder", w.to, "-accept"}, nil, w)
+	return handoffAcceptWithWatch(c, ctx, HandoffAcceptOptions{
+		Task:      w.task,
+		Rev:       s.Data.Rev,
+		HandoffID: id,
+		Holder:    w.to,
+		Accept:    true,
+	}, nil, w)
 }

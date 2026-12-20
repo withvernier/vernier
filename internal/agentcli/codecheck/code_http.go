@@ -3,9 +3,7 @@ package codecheck
 import (
 	"context"
 	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path"
@@ -20,31 +18,26 @@ import (
 	"vernier/internal/openspec"
 )
 
-func CodeHTTPCommand(ctx context.Context, args []string) (deskclient.Object, error) {
-	f := flag.NewFlagSet("code http", flag.ContinueOnError)
-	f.SetOutput(io.Discard)
-	dir := f.String("dir", ".", "")
-	snapshot := f.String("snapshot", "", "")
-	base := f.String("base", "", "")
-	if err := f.Parse(args); err != nil {
-		return nil, err
+func RunCodeHTTP(ctx context.Context, dir, snapshot, base string) (deskclient.Object, error) {
+	if dir == "" {
+		dir = "."
 	}
-	if f.NArg() != 0 || strings.HasPrefix(*base, "-") {
+	if strings.HasPrefix(base, "-") {
 		return nil, errors.New("code http [-dir ROOT] [-snapshot FILE] [-base REF]")
 	}
-	reg, err := openspec.BuildHTTPRegistry(ctx, *dir, *snapshot)
+	reg, err := openspec.BuildHTTPRegistry(ctx, dir, snapshot)
 	if err != nil {
 		return nil, err
 	}
 	out := object{"coverage": reg.Coverage, "routes": reg.Routes, "dynamic": reg.Dynamic, "snapshot": reg.Snapshot, "warnings": reg.Warnings}
-	if *base == "" {
+	if base == "" {
 		return out, nil
 	}
-	sha, err := deskclient.GitResolveCommit(ctx, *dir, *base)
+	sha, err := deskclient.GitResolveCommit(ctx, dir, base)
 	if err != nil {
 		return nil, err
 	}
-	old, err := baseHTTPRegistry(ctx, *dir, sha, *snapshot)
+	old, err := baseHTTPRegistry(ctx, dir, sha, snapshot)
 	if err != nil {
 		return nil, fmt.Errorf("базовый HTTP-реестр: %w", err)
 	}

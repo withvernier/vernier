@@ -9,116 +9,80 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"vernier/internal/agentcli/deskclient"
 )
 
-func JournalCommand(ctx context.Context, c deskclient.Client, args []string) (deskclient.Object, error) {
-	if len(args) == 0 {
-		return nil, errors.New("укажите подкоманду journal: list, show <ID> или search <QUERY>")
-	}
-	sub, tail := strings.ToLower(strings.TrimSpace(args[0])), args[1:]
-	switch sub {
-	case "list":
-		return journalListCommand(ctx, c, tail)
-	case "show":
-		id, err := deskclient.ParseSinglePositiveID("journal show", tail, nil)
-		if err != nil {
-			return nil, errors.New("использование: vrn agent journal show <ID>")
-		}
-		var out object
-		if err := c.Request(ctx, http.MethodGet, fmt.Sprintf("/api/agent/coordinator/journal/%d", id), nil, &out); err != nil {
-			return nil, err
-		}
-		return out, nil
-	case "search":
-		return journalSearchCommand(ctx, c, tail)
-	default:
-		return nil, fmt.Errorf("неизвестная подкоманда journal %q (доступны только read-only: list, show, search)", sub)
-	}
+type JournalListOptions struct {
+	Pinned bool
+	Kind   string
+	Date   string
+	From   string
+	To     string
+	Limit  int
 }
 
-func journalListCommand(ctx context.Context, c deskclient.Client, args []string) (object, error) {
-	f := deskclient.Flags("journal list")
-	pinned := f.Bool("pinned", false, "")
-	kind := f.String("kind", "", "")
-	date := f.String("date", "", "")
-	from := f.String("from", "", "")
-	to := f.String("to", "", "")
-	limit := f.Int("limit", 0, "")
-	if err := f.Parse(deskclient.NormalizeLegacySubFlags(args)); err != nil || f.NArg() != 0 {
-		return nil, errors.New("использование: vrn agent journal list [-pinned] [-kind KIND] [-date YYYY-MM-DD] [-from YYYY-MM-DD] [-to YYYY-MM-DD] [-limit N]")
-	}
-	if *limit < 0 {
+type JournalSearchOptions struct {
+	Pinned    bool
+	Kind      string
+	QueryFlag string
+	Limit     int
+	QueryArgs []string
+}
+
+func RunJournalList(ctx context.Context, c deskclient.Client, opts JournalListOptions) (deskclient.Object, error) {
+	if opts.Limit < 0 {
 		return nil, errors.New("значение -limit должно быть >= 0")
 	}
 	var out object
 	err := c.FetchJournal(ctx, "/api/agent/coordinator/journal", deskclient.JournalQueryParams{
-		Pinned: *pinned, Kind: *kind, Date: *date, From: *from, To: *to, Limit: *limit,
+		Pinned: opts.Pinned, Kind: opts.Kind, Date: opts.Date, From: opts.From, To: opts.To, Limit: opts.Limit,
 	}, &out)
 	return out, err
 }
 
-func journalSearchCommand(ctx context.Context, c deskclient.Client, args []string) (object, error) {
-	pinned, kind, queryFlag, limit, pos, err := parseJournalSearchArgs(args)
-	if err != nil {
-		return nil, errors.New("использование: vrn agent journal search <QUERY> [-pinned] [-kind KIND] [-limit N]")
+func RunJournalShow(ctx context.Context, c deskclient.Client, idFlag int64, idArg string) (deskclient.Object, error) {
+	idArg = strings.TrimSpace(idArg)
+	var id int64
+	switch {
+	case idFlag > 0 && idArg == "":
+		id = idFlag
+	case idFlag == 0 && idArg != "":
+		parsed, err := strconv.ParseInt(idArg, 10, 64)
+		if err != nil || parsed <= 0 {
+			return nil, errors.New("использование: vrn agent journal show <ID>")
+		}
+		id = parsed
+	default:
+		return nil, errors.New("использование: vrn agent journal show <ID>")
 	}
-	if limit < 0 {
+	var out object
+	if err := c.Request(ctx, http.MethodGet, fmt.Sprintf("/api/agent/coordinator/journal/%d", id), nil, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func RunJournalSearch(ctx context.Context, c deskclient.Client, opts JournalSearchOptions) (deskclient.Object, error) {
+	if opts.Limit < 0 {
 		return nil, errors.New("значение -limit должно быть >= 0")
 	}
-	q := strings.TrimSpace(queryFlag)
+	q := strings.TrimSpace(opts.QueryFlag)
 	if q == "" {
-		q = strings.TrimSpace(strings.Join(pos, " "))
-	} else if len(pos) > 0 {
-		q = strings.TrimSpace(q + " " + strings.Join(pos, " "))
+		q = strings.TrimSpace(strings.Join(opts.QueryArgs, " "))
+	} else if len(opts.QueryArgs) > 0 {
+		q = strings.TrimSpace(q + " " + strings.Join(opts.QueryArgs, " "))
 	}
 	if q == "" {
 		return nil, errors.New("укажите поисковый запрос: vrn agent journal search <QUERY>")
 	}
 	var out object
-	err = c.FetchJournal(ctx, "/api/agent/coordinator/journal", deskclient.JournalQueryParams{
-		Pinned: pinned, Kind: kind, Query: q, Limit: limit,
+	err := c.FetchJournal(ctx, "/api/agent/coordinator/journal", deskclient.JournalQueryParams{
+		Pinned: opts.Pinned, Kind: opts.Kind, Query: q, Limit: opts.Limit,
 	}, &out)
 	return out, err
-}
-
-func parseJournalSearchArgs(args []string) (pinned bool, kind, q string, limit int, pos []string, err error) {
-	f := deskclient.Flags("journal search")
-	pFlag := f.Bool("pinned", false, "")
-	kFlag := f.String("kind", "", "")
-	qFlag := f.String("q", "", "")
-	lFlag := f.Int("limit", 0, "")
-	norm := deskclient.NormalizeLegacySubFlags(args)
-	for i := 0; i < len(norm); i++ {
-		arg := norm[i]
-		switch {
-		case arg == "-pinned" || strings.HasPrefix(arg, "-pinned="):
-			if err = f.Parse([]string{arg}); err != nil {
-				return
-			}
-		case arg == "-kind" || arg == "-q" || arg == "-limit":
-			if i+1 >= len(norm) {
-				err = errors.New("missing flag value")
-				return
-			}
-			if err = f.Parse(norm[i : i+2]); err != nil {
-				return
-			}
-			i++
-		case strings.HasPrefix(arg, "-kind=") || strings.HasPrefix(arg, "-q=") || strings.HasPrefix(arg, "-limit="):
-			if err = f.Parse([]string{arg}); err != nil {
-				return
-			}
-		case strings.HasPrefix(arg, "-"):
-			err = fmt.Errorf("unknown flag %s", arg)
-			return
-		default:
-			pos = append(pos, arg)
-		}
-	}
-	return *pFlag, *kFlag, *qFlag, *lFlag, pos, nil
 }
 
 type journalExportEntry struct {

@@ -7,20 +7,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/openspec"
 )
 
-func ArchBootstrapCommand(args []string) (object, error) {
-	f := deskclient.Flags("arch bootstrap")
-	dir := f.String("dir", ".", "")
-	write := f.Bool("write", false, "")
-	force := f.Bool("force", false, "")
-	if err := f.Parse(args); err != nil || f.NArg() != 0 {
-		return nil, fmt.Errorf("%s", deskclient.UsageText)
-	}
-
-	targetDir := strings.TrimSpace(*dir)
+func RunArchBootstrap(dir string, write, force bool) (object, error) {
+	targetDir := strings.TrimSpace(dir)
 	if targetDir == "" {
 		targetDir = "."
 	}
@@ -39,7 +30,7 @@ func ArchBootstrapCommand(args []string) (object, error) {
 		"architecture_yaml": res.ArchitectureYAML,
 		"policy_yaml":       res.PolicyYAML,
 	}
-	if !*write {
+	if !write {
 		return out, nil
 	}
 
@@ -50,7 +41,7 @@ func ArchBootstrapCommand(args []string) (object, error) {
 		{rel: "openspec/architecture.yaml", body: res.ArchitectureYAML},
 		{rel: ".vernier/policy.yaml", body: res.PolicyYAML},
 	}
-	if !*force {
+	if !force {
 		var existing []string
 		for _, t := range targets {
 			full := filepath.Join(targetDir, filepath.FromSlash(t.rel))
