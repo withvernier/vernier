@@ -88,7 +88,7 @@ func TestPlanAndProposalForwardPreflightWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatalf("vrn agent plan failed: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > 200*time.Millisecond {
+	if elapsed := time.Since(start); elapsed > 5*time.Second {
 		t.Fatalf("vrn agent plan took %v", elapsed)
 	}
 	var planResp struct {

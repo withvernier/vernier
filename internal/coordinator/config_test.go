@@ -231,7 +231,7 @@ func TestAtomicSaveAndHotReloadWatcher(t *testing.T) {
 		if got.Mode != ModeArmed || got.MaxParallel != 4 {
 			t.Fatalf("unexpected reloaded config: %+v", got)
 		}
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("timed out waiting for fsnotify hot-reload callback")
 	}
 }

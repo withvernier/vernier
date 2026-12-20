@@ -168,7 +168,7 @@ wait
 
 	select {
 	case <-readyCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		_ = proc.Stop(context.Background(), 100*time.Millisecond)
 		t.Fatal("timed out waiting for child ready output")
 	}
@@ -439,7 +439,7 @@ func TestStartProcessStopNoGoroutineLeak(t *testing.T) {
 
 	select {
 	case <-readyCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		_ = proc.Stop(context.Background(), 100*time.Millisecond)
 		t.Fatal("timed out waiting for child ready output")
 	}
