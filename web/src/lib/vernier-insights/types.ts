@@ -72,16 +72,6 @@ export interface CausalWaveLayout {
   laneX: { drivers: number; blocked: number; independent: number };
 }
 
-export interface ShiftEvent {
-  id: string;
-  at: string;
-  kind: "merge" | "decision" | "oob";
-  code: string;
-  title: string;
-  detail: string;
-  tone: "good" | "danger" | "focus";
-}
-
 export type EntityGate =
   | "proposal"
   | "plan"
@@ -96,13 +86,4 @@ export interface PreFlightBlocker {
   peerGate: EntityGate;
   sharedPaths: string[];
   reason: string;
-}
-
-export interface GreenBatchSummary {
-  /** Mutually non-overlapping, calibrated (Δ = 0) pending tasks safe for fast-track review/merge */
-  compatible: StreamEntity[];
-  /** Pending tasks held back due to active collisions, L3 critical, or uncalibrated drift */
-  heldBack: Array<{ entity: StreamEntity; reason: string }>;
-  /** Highest-leverage pending task to open next */
-  nextInQueue: StreamEntity | null;
 }

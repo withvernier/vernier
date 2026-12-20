@@ -330,7 +330,6 @@ describe("wider default sheet widths and inner reading column", () => {
     expect(defaultSheetWidth("entity")).toBe(716);
     expect(defaultSheetWidth("spec")).toBe(716);
     expect(defaultSheetWidth("doc")).toBe(716);
-    expect(defaultSheetWidth("today")).toBe(716);
     expect(defaultSheetWidth("c4")).toBe(680);
     expect(defaultSheetWidth("diff")).toBe(820);
     expect(defaultSheetWidth("stream")).toBe(352);

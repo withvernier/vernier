@@ -45,13 +45,3 @@ export function StreamLivePartBadge({
     </span>
   );
 }
-
-export function StreamLiveRowBar() {
-  return (
-    <span
-      data-live-worker-bar="true"
-      aria-hidden="true"
-      className="pointer-events-none absolute inset-y-1.5 left-0 w-[2.5px] rounded-r-full bg-info-fg/75"
-    />
-  );
-}

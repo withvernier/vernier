@@ -2,7 +2,7 @@ import { canApprove } from "@/features/task-timeline/decision";
 import * as React from "react";
 import { toast } from "sonner";
 import { getGetClaimsQueryKey } from "@/api/generated/desk";
-import { type EntityResultRisk } from "@/features/desk/sheet-views";
+import { type EntityResultRisk } from "@/features/desk/sheets/sheet-labels";
 import type { UnifiedRemark } from "@/features/stream/stream-diff-pane";
 import { saveReplyDrafts } from "@/lib/ergonomics";
 import { type StreamEntity } from "@/lib/stream-items";

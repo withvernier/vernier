@@ -156,7 +156,6 @@
   --font-heading: "Instrument Sans", "Inter", -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --color-background: var(--canvas);
   --color-canvas: var(--canvas);
   --color-surface: var(--surface);
   --color-surface-subtle: var(--surface-subtle);
@@ -298,7 +297,6 @@
 }
 
 /* Subtle architectural dot-grid canvas for Sliding Desk & C4 diagrams */
-.coss-dot-grid,
 .bg-dot-grid {
   background-color: var(--canvas);
   background-image:
@@ -310,7 +308,6 @@
   background-size: 20px 20px;
 }
 
-.dark .coss-dot-grid,
 .dark .bg-dot-grid {
   background-color: var(--canvas);
   background-image: radial-gradient(

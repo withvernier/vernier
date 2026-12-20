@@ -8,7 +8,7 @@ import { useT } from "@/lib/i18n";
 import type { DeskNavigator } from "@/lib/nav-graph";
 import type { RealityGraph } from "@/lib/reality-graph";
 import type { StreamEntity } from "@/lib/stream-items";
-import { C4SheetPane, DocSheetPane, TodaySheetPane } from "./desk-aux-sheet-panes";
+import { C4SheetPane, DocSheetPane } from "./desk-aux-sheet-panes";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 import type { DeskPaneProps } from "./pane-props";
@@ -491,23 +491,6 @@ function renderPaneContent(input: PaneBodyProps) {
       return <C4SheetPane sheet={sheet} props={props} state={state} />;
     case "knowledge":
       return <KnowledgePane props={props} state={state} sheet={sheet} />;
-    case "today":
-      return (
-        <TodaySheetPane
-          sheetId={sheet.id}
-          canClose={props.sheets.length > 1}
-          daySummary={props.daySummary}
-          entities={props.entities}
-          isInboxZero={props.isInboxZero}
-          isLive={props.isLive}
-          onRefresh={props.onRefresh}
-          onStackEntitySheet={props.onStackEntitySheet}
-          onSwitchToActive={props.onSwitchToActive}
-          onOpenZones={props.onOpenZones}
-          onFold={() => state.toggleCollapseSheet(sheet.id)}
-          onClose={() => props.onCloseSheet(sheet.id)}
-        />
-      );
   }
 }
 

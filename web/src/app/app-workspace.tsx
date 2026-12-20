@@ -205,8 +205,8 @@ function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
         activeTrailRoot={activeTrailRoot}
         savedTrailCounts={savedTrailCounts}
         overlayMode={
-          activeOverlay?.kind === "coordinator"
-            ? "today"
+          activeOverlay?.kind === "coordinator" || activeOverlay?.kind === "today"
+            ? "chat"
             : (activeOverlay?.kind ?? null)
         }
         linkedSheetId={null}
@@ -214,7 +214,6 @@ function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
         query={query}
         levels={levels}
         risks={risks}
-        daySummary={desk.daySummary}
         isLive={desk.liveReady}
         isInboxZero={scope === "pending" && pendingCount === 0}
         isMutating={desk.isMutating}
@@ -295,7 +294,6 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
       focusedSheetId={focusedSheetId}
       entities={entities}
       docs={desk.knowledgeDocs}
-      daySummary={desk.daySummary}
       isLive={desk.liveReady}
       isInboxZero={scope === "pending" && pendingCount === 0}
       realityGraph={realityGraph}

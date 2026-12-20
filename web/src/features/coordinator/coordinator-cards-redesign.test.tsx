@@ -3,7 +3,7 @@ import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ChatActionCardList } from "./chat-action-card-message";
 import { ChatLiveAgentsDock } from "./chat-live-agents-dock";
-import { ChatSettingsDrawer } from "./chat-settings-drawer";
+import { SettingsJournalSection } from "./chat-settings-drawer";
 import type {
   CoordinatorActionCardView,
   CoordinatorStatusResponse,
@@ -148,7 +148,7 @@ function renderDispatchLive(dispatch: Dispatch, logOpen = false): string {
         onStopDispatch: noop,
         onRetryDispatch: noop,
       }),
-      React.createElement(ChatSettingsDrawer, {
+      React.createElement(SettingsJournalSection, {
         section: "journal",
         onSectionChange: noop,
         status,
@@ -170,7 +170,6 @@ describe("Compact DispatchCardRow redesign", () => {
     const html = renderDispatchLive(makeDispatch());
 
     expect(html).toContain('data-chat-live-dock="true"');
-    expect(html).toContain('data-chat-settings-drawer="true"');
     expect(html).toContain('data-chat-settings-recent-dispatch="422"');
     expect(html).toContain("VRN-422");
     expect(html).toContain("R1");
@@ -180,11 +179,6 @@ describe("Compact DispatchCardRow redesign", () => {
     expect(html).toContain("Остановлен");
     expect(html).toContain('data-chat-settings-panel="journal"');
     expect(html).toContain('data-chat-settings-recent-dispatches="true"');
-    expect(html).toContain('data-chat-settings-tab="settings"');
-    expect(html).toContain('data-chat-settings-tab="runners"');
-    expect(html).toContain('data-chat-settings-tab="journal"');
-    expect(html).toContain('data-chat-settings-section="journal"');
-    expect(html).toContain('data-chat-settings-close="true"');
     expect(html).toContain("justify-between");
     expect(html).not.toContain('data-dock-dispatch="422"');
     expect(html).not.toContain('data-dock-dispatch-stop="422"');

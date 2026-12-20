@@ -464,7 +464,7 @@ export function InteractiveC4Map({
 
         <div
           ref={gridRef}
-          className="@container relative rounded-xl border border-border-subtle coss-dot-grid p-3.5 space-y-4 overflow-hidden"
+          className="@container relative rounded-xl border border-border-subtle bg-dot-grid p-3.5 space-y-4 overflow-hidden"
         >
           <C4MapSvgLayer
             w={svgState.w}

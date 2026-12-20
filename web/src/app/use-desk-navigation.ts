@@ -398,7 +398,7 @@ function useSpaceOverlayActions(params: {
 
   const openTodaySheet = React.useCallback(() => {
     setKitOpen(false);
-    const next = { kind: "today" } as const;
+    const next = { kind: "chat" } as const;
     setActiveOverlay(next);
     persistOverlaySpace(next);
   }, [setKitOpen, setActiveOverlay, persistOverlaySpace]);

@@ -390,7 +390,7 @@ export function classifyUnobservedC4Relation(
     return "runtime";
   }
 
-  // 3. Cross-language TS/Web <-> Go boundary (e.g. mail-ui -> desk)
+  // 3. Cross-language TS/Web <-> Go boundary (e.g. ui-desk -> desk)
   const fromLang = detectC4RuntimeLanguage(from);
   const toLang = detectC4RuntimeLanguage(to);
   if (
@@ -429,7 +429,6 @@ export function sheetToGraphNodeId(
     | { id: string; kind: "doc"; docQuery: string }
     | { id: string; kind: "c4"; nodeId: string }
     | { id: string; kind: "knowledge"; mode?: string }
-    | { id: string; kind: "today" }
     | undefined,
   graph: RealityGraph,
 ): string | null {

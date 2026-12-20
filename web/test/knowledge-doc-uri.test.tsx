@@ -4,7 +4,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { getGetKnowledgeDocQueryKey } from "@/api/generated/desk";
 import { MOCK_KNOWLEDGE_DOCS, type KnowledgeDoc } from "@/data/mock-desk";
-import { DocSheet } from "@/features/desk/sheet-views";
+import { DocSheet } from "@/features/desk/sheets/doc-sheet";
 import { mapIndexedDocResponse } from "@/features/desk/sheets/use-indexed-doc";
 import {
   findKnowledgeDoc,

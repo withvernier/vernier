@@ -11,7 +11,6 @@ export type DeskSheet = (
   | { id: string; kind: "doc"; docQuery: string }
   | { id: string; kind: "c4"; nodeId: string }
   | { id: string; kind: "knowledge"; mode?: "catalog" | "search" | "zones" }
-  | { id: string; kind: "today" }
 ) & {
   /** Sheet ID from which this sheet was opened (keeps spatial wires alive even from Connection Rail). */
   fromSheetId?: string;
@@ -100,8 +99,7 @@ export function sheetShortLabel(sheet: DeskSheet): string {
       .replace(/^openspec\/specs\//, "")
       .replace(/\/spec\.md$/, "");
   }
-  if (sheet.kind === "knowledge") return t("nav.knowledge");
-  return t("nav.today");
+  return t("nav.knowledge");
 }
 
 export function sheetAccentClass(sheet: DeskSheet): string {

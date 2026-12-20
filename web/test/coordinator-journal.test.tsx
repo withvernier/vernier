@@ -13,7 +13,7 @@ import {
   triggerCoordinatorJournalDigest,
   type CoordinatorJournalEntry,
 } from "@/features/coordinator/coordinator-journal-panel";
-import { ChatSettingsDrawer } from "@/features/coordinator/chat-settings-drawer";
+import { SettingsJournalSection } from "@/features/coordinator/chat-settings-drawer";
 import type { CoordinatorStatusResponse, DetectedRunner } from "@/features/coordinator/types";
 
 const originalFetch = globalThis.fetch;
@@ -186,9 +186,9 @@ describe("Coordinator Journal helpers and panel UI", () => {
     expect(emptyPinnedHtml).toContain("Закреплённых уроков пока нет");
   });
 
-  it("integrates the Дневник tab into CoordinatorOverlayView", () => {
+  it("integrates the Дневник tab into GlobalSettings journal section", () => {
     const html = renderToStaticMarkup(
-      React.createElement(ChatSettingsDrawer, {
+      React.createElement(SettingsJournalSection, {
         section: "journal",
         onSectionChange: () => {},
         status: makeMinimalStatus(),
@@ -207,8 +207,7 @@ describe("Coordinator Journal helpers and panel UI", () => {
       }),
     );
 
-    expect(html).toContain('data-chat-settings-tab="journal"');
-    expect(html).toContain("Журнал");
+    expect(html).toContain('data-chat-settings-panel="journal"');
     expect(html).toContain('data-coordinator-journal="true"');
     expect(html).toContain("Правило для миграций PG17");
   });

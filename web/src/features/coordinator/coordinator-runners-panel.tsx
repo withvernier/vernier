@@ -9,33 +9,15 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
-import {
-  AUTONOMY_BOUNDS,
-  AutonomyModeSelector,
-  CoordinatorAutonomyDial,
-  buildAutonomyParamsRequest,
-  validateAutonomyDraft,
-  type AutonomyParamsValidation,
-  type CoordinatorAutonomyDialProps,
-} from "./autonomy-dial-card";
+import { CoordinatorAutonomyDial } from "./autonomy-dial-card";
 import type {
   CoordinatorAutonomyStatus,
   CoordinatorAutonomyUpdateRequest,
-} from "./coordinator-header-pill";
+} from "./autonomy-api";
 import {
   getHookStatusMeta, type CoordinatorStatusResponse, type DetectedRunner,
   type DryRunResult, type ModeRequest, type RunnerProfile, type RunnersConfig,
 } from "./types";
-
-export {
-  AUTONOMY_BOUNDS,
-  AutonomyModeSelector,
-  CoordinatorAutonomyDial,
-  buildAutonomyParamsRequest,
-  validateAutonomyDraft,
-  type AutonomyParamsValidation,
-  type CoordinatorAutonomyDialProps,
-};
 
 export const WAVE_LIMITS_BOUNDS = {
   maxParallel: { min: 1, max: 32 },

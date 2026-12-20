@@ -1,5 +1,5 @@
 import * as React from "react";
-import type { DaySummaryResponse, DiffCommentInput } from "@/api/generated/model";
+import type { DiffCommentInput } from "@/api/generated/model";
 import { type DeskInboxItem, type DeskTaskItem } from "@/api/use-desk-data";
 import type { KnowledgeDoc, RiskLevel } from "@/data/mock-desk-types";
 import { type StreamScope } from "@/features/desk/stream-sheet";
@@ -22,13 +22,12 @@ export interface SlidingDeskProps {
   focusSeq: number;
   activeTrailRoot?: string | null;
   savedTrailCounts?: Record<string, number>;
-  overlayMode?: "expose" | "today" | "chat" | "knowledge" | "graph" | "search" | null;
+  overlayMode?: "expose" | "chat" | "knowledge" | "graph" | "search" | null;
   linkedSheetId: string | null;
   scope: StreamScope;
   query: string;
   levels: DecisionLevel[];
   risks: RiskLevel[];
-  daySummary?: DaySummaryResponse;
   isLive: boolean;
   isInboxZero: boolean;
   isMutating?: boolean;

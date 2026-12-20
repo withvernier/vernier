@@ -385,7 +385,7 @@ export function dispatchNativeCommand(
       opts.openStreamSheet();
       return true;
     case "today":
-      opts.toggleOverlay({ kind: "today" });
+      opts.toggleOverlay({ kind: "chat" });
       return true;
     case "knowledge":
       opts.toggleOverlay({ kind: "knowledge", tab: "catalog" });

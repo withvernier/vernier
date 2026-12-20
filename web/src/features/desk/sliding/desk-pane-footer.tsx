@@ -13,45 +13,26 @@ import {
 } from "lucide-react";
 import { copyWithFeedback } from "@/components/ui/use-clipboard";
 import { Button } from "@/components/ui/button";
-import { cn } from "@/lib/cn";
 import { plural, useT } from "@/lib/i18n";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 import type { DeskPaneProps, DeskPaneActionProps } from "./pane-props";
 import { DeskTaskFooter } from "./desk-task-footer";
 
-function AuxSheetFooter({
-  kind,
+function KnowledgeSheetFooter({
   docsCount,
-  isLive,
   onRefresh,
 }: {
-  kind: "knowledge" | "today";
   docsCount: number;
-  isLive: boolean;
   onRefresh: () => void;
 }) {
   const t = useT();
-  if (kind === "knowledge") {
-    return (
-      <>
-        <span className="truncate font-mono text-[11px] text-muted-foreground">
-          {t("sheet.docsCount", { count: docsCount })}
-        </span>
-        <Button variant="ghost" size="xs" onClick={onRefresh}>
-          <RefreshCw className="size-3" />
-          {t("common.refresh")}
-        </Button>
-      </>
-    );
-  }
   return (
     <>
-      <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-        <span className={cn("size-1.5 rounded-full", isLive ? "bg-success-fg" : "bg-warning-fg")} />
-        {isLive ? t("sheet.liveStatus") : t("sheet.demoData")}
+      <span className="truncate font-mono text-[11px] text-muted-foreground">
+        {t("sheet.docsCount", { count: docsCount })}
       </span>
-      <Button variant="outline" size="xs" onClick={onRefresh}>
+      <Button variant="ghost" size="xs" onClick={onRefresh}>
         <RefreshCw className="size-3" />
         {t("common.refresh")}
       </Button>
@@ -291,8 +272,8 @@ export function DeskPaneFooter({ props, state, pane, actions }: PaneFooterProps)
       )}
       {sheet.kind === "c4" && <C4PaneFooter props={props} sheet={sheet} />}
       {sheet.kind === "doc" && <DocumentPaneFooter props={props} pane={pane} />}
-      {(sheet.kind === "knowledge" || sheet.kind === "today") && (
-        <AuxSheetFooter kind={sheet.kind} docsCount={props.docs.length} isLive={props.isLive} onRefresh={props.onRefresh} />
+      {sheet.kind === "knowledge" && (
+        <KnowledgeSheetFooter docsCount={props.docs.length} onRefresh={props.onRefresh} />
       )}
     </footer>
   );

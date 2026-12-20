@@ -10,10 +10,14 @@ import { extractLocaleFromBridgeEvent } from "@/app/use-macos-bridge";
 import { Menu } from "@/components/ui/menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatActionCardMessage } from "@/features/coordinator/chat-action-card-message";
-import { CoordinatorHeaderPillView } from "@/features/coordinator/coordinator-header-pill";
 import { CoordinatorIntakePanel } from "@/features/coordinator/coordinator-intake-panel";
 import { ChatLiveAgentsDock } from "@/features/coordinator/chat-live-agents-dock";
-import { ChatSettingsDrawer } from "@/features/coordinator/chat-settings-drawer";
+import {
+  SettingsJournalSection,
+  SettingsModeBlock,
+  SettingsRunnersSection,
+} from "@/features/coordinator/chat-settings-drawer";
+import { ControlLevelSelector } from "@/features/coordinator/control-level-switcher";
 import { PlanMergeWarnings } from "@/features/desk/components/plan-merge-warnings";
 import { GraphOverlayHeader, GraphOverlayLegendFooter } from "@/features/desk/graph-overlay-controls";
 import { KnowledgeCatalogTab, KnowledgeZonesTab } from "@/features/desk/knowledge-sheet-sections";
@@ -460,7 +464,7 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
     expect(sheetRu).toContain("Слить (блок)");
   });
 
-  it("renders Coordinator pill, overlay tabs, action cards, and intake panel in English and Russian", () => {
+  it("renders Coordinator dock, settings sections, action cards, and intake panel in English and Russian", () => {
     setLocale("en", { persist: false, notifyBridge: false });
     const card = {
       id: 42, session_id: 7, turn_id: 1, title: "Run targeted lint check", kind: "dispatch_action",
@@ -469,40 +473,36 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
       confidentiality: "public", dedupe_key: "lint-42", priority: 1, proposed_action: "lint",
       state_digest: "abc", summary: "", target_task: "VRN-560",
     };
+    const settingsProps = {
+      section: "settings" as const, onSectionChange: noop,
+      status: null, runners: [], defaultProfile: "codex", enabled: false, busyAction: null,
+      onSetMode: noop, onRefreshPlan: noop, onStopAll: noop,
+      onSaveRunners: noop, onDryRun: async () => null, onClose: noop,
+    };
     const coordEn = renderToStaticMarkup(
       React.createElement(
         TooltipProvider, null,
-        React.createElement(CoordinatorHeaderPillView, {
-          status: {
-            mode: "suggest", active_count: 1, ready_count: 2, stalled_count: 0, max_parallel: 2,
-            wave_used: 1, wave_budget: 4, default_profile: "codex", dispatches: [], waiting: [],
-            runners: [], paused_by_breaker: false, rev: 1,
-          },
-          enabled: true, busyAction: null, onToggleOverlay: noop, onOpenCoordinator: noop,
-          onSelectMode: noop, onRefreshPlan: noop, onStopAll: noop,
+        React.createElement(ControlLevelSelector, {
+          currentLevel: "a0", disabled: false, compact: true, onSelectLevel: noop,
         }),
         React.createElement(ChatActionCardMessage, { card, enabled: true, busyAction: null, onDecide: noop }),
         React.createElement(ChatLiveAgentsDock, {
           status: null, runners: [], defaultProfile: "codex", enabled: false, busyAction: null,
         }),
-        React.createElement(ChatSettingsDrawer, {
-          section: "settings", onSectionChange: noop,
-          status: null, runners: [], defaultProfile: "codex", enabled: false, busyAction: null,
-          onSetMode: noop, onRefreshPlan: noop, onStopAll: noop,
-          onSaveRunners: noop, onDryRun: async () => null, onClose: noop,
-        }),
+        React.createElement(SettingsModeBlock, settingsProps),
+        React.createElement(SettingsRunnersSection, { ...settingsProps, section: "runners" }),
+        React.createElement(SettingsJournalSection, { ...settingsProps, section: "journal" }),
         React.createElement(CoordinatorIntakePanel, { jobs: [], enabled: false, busyAction: null, onEnqueue: asyncNoop }),
       ),
     );
-    expect(coordEn).toContain("HQ");
     expect(coordEn).toContain("Advisor");
     expect(coordEn).toContain("Accept");
     expect(coordEn).toContain("Dismiss");
     expect(coordEn).toContain("Rationale");
     expect(coordEn).toContain("What to check");
-    expect(coordEn).toContain("Control");
-    expect(coordEn).toContain("Runners");
-    expect(coordEn).toContain("Journal");
+    expect(coordEn).toContain("Coordinator mode");
+    expect(coordEn).toContain("Wave preview (MWIS)");
+    expect(coordEn).toContain("Recent dispatches");
     expect(coordEn).toContain("Quarantined Intake");
     expect(coordEn).not.toMatch(CYRILLIC_RE);
 

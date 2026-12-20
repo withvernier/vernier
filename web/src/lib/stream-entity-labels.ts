@@ -104,7 +104,17 @@ export function inferSystemArea(
   for (const p of paths) {
     const m = p.match(/(?:internal|openspec\/specs)\/([^/]+)/);
     if (m?.[1]) return m[1];
-    if (p.startsWith("web/")) return "mail-ui";
+    if (p.startsWith("web/src/features/coordinator/")) return "ui-hq";
+    if (p.startsWith("web/src/api/") || p.startsWith("web/src/data/")) return "ui-api";
+    if (
+      p.startsWith("web/src/components/") ||
+      p.startsWith("web/src/styles/") ||
+      p.startsWith("web/src/types/") ||
+      p.startsWith("web/src/lib/i18n/")
+    ) {
+      return "ui-kit";
+    }
+    if (p.startsWith("web/")) return "ui-desk";
   }
   return undefined;
 }

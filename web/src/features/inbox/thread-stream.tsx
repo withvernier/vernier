@@ -23,7 +23,7 @@ import {
 } from "@/lib/thread-tree";
 import { ThreadMessageCard } from "./thread-message-card";
 
-export function ThreadAvatarStack({
+function ThreadAvatarStack({
   senders,
   max = 3,
 }: {

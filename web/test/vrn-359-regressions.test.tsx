@@ -3,7 +3,7 @@ import { describe, expect, it } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import type { DaySummaryResponse, StateSnapshot } from "@/api/generated/model";
+import type { StateSnapshot } from "@/api/generated/model";
 import { MacosRebuildButton } from "@/app/binary-stale-banner";
 import { CausalWavesCanvas } from "@/features/desk/causal-waves-canvas";
 import { GraphOverlayLegendFooter } from "@/features/desk/graph-overlay-controls";
@@ -16,7 +16,6 @@ import { StreamEntityRow } from "@/features/desk/stream-entity-row";
 import { StreamSheet } from "@/features/desk/stream-sheet";
 import { resolvePendingPlanCheckParams } from "@/features/stream/stream-diff-pane";
 import type { StreamEntity } from "@/lib/stream-items";
-import { computeGreenBatch, computeShiftInsights } from "@/lib/vernier-insights";
 
 function makeEntity(overrides: Partial<StreamEntity> = {}): StreamEntity {
   return {
@@ -447,30 +446,5 @@ describe("VRN-359: MacosRebuildButton, GraphOverlay, a11y, and calibration", () 
     expect(dockHtml).toContain('data-passport-link="c4:mail-ui"');
     expect(dockHtml).toContain('data-flow-launcher="diff:VRN-280"');
     expect(dockHtml).toContain("Результат");
-
-    const insights = computeShiftInsights([entity], {
-      rev: 12,
-      date: "2026-03-15",
-      active_runs: [],
-      priorities: [],
-      merges: {
-        completed_count: 1,
-        recent: [
-          {
-            task: "VRN-280",
-            branch: "feat/archive",
-            sha: "a".repeat(40),
-            recorded_at: "2026-03-15T09:00:00Z",
-          },
-        ],
-      },
-    } as unknown as DaySummaryResponse);
-    expect(insights.events[0]?.detail).toContain("feat/archive");
-
-    const greenBatch = computeGreenBatch([
-      makeEntity({ code: "VRN-1", risk: "high" }),
-      makeEntity({ code: "VRN-2", level: "L4", kind: "merge" }),
-    ]);
-    expect(greenBatch.compatible).toHaveLength(0);
   });
 });

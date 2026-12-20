@@ -25,7 +25,6 @@ export function describeDeskSheet(
   sheet: DeskSheet,
   entities: SlidingDeskProps["entities"],
   docs: SlidingDeskProps["docs"],
-  daySummary: SlidingDeskProps["daySummary"],
   realityGraph: SlidingDeskProps["realityGraph"],
   targetBranch?: string,
 ) {
@@ -100,19 +99,11 @@ export function describeDeskSheet(
       dotClass: "bg-l2-bar",
     };
   }
-  if (sheet.kind === "knowledge") {
-    return {
-      kindLabel: "Знания",
-      title: "Каталог OpenSpec, ADR и C4",
-      summary: `${docs.length} документов · поиск и зоны контекста`,
-      dotClass: "bg-l1-bar",
-    };
-  }
   return {
-    kindLabel: "Сегодня",
-    title: "Сводка дня и активность",
-    summary: `${daySummary?.active_runs?.length ?? 0} активных запусков · ${daySummary?.merges?.completed_count ?? 0} слияний`,
-    dotClass: "bg-success-fg",
+    kindLabel: "Знания",
+    title: "Каталог OpenSpec, ADR и C4",
+    summary: `${docs.length} документов · поиск и зоны контекста`,
+    dotClass: "bg-l1-bar",
   };
 }
 
@@ -125,7 +116,7 @@ function toGraphNodeId(
 
 type DeskConnectionOptions = Pick<
   SlidingDeskProps,
-     | "entities" | "docs" | "realityGraph" | "graphLens" | "sheets" | "daySummary"
+     | "entities" | "docs" | "realityGraph" | "graphLens" | "sheets"
      | "onFocusSheet" | "onStackEntitySheet" | "onStackDiffSheet" | "onStackSpecSheet"
      | "onStackDocSheet" | "onStackC4Sheet"
 > & Pick<DeskPointerState, "collapsedIds" | "peekSpine" | "unfoldSheet"> & Pick<DeskThreadState, "focusedSheet">;
@@ -351,7 +342,6 @@ export function useDeskConnections({
   realityGraph,
   graphLens,
   sheets,
-  daySummary,
   onFocusSheet,
   onStackEntitySheet,
   onStackDiffSheet,
@@ -376,11 +366,10 @@ export function useDeskConnections({
         sheet,
         entities,
         docs,
-        daySummary,
         realityGraph,
         targetBranch,
       ),
-    [entities, docs, daySummary, realityGraph, targetBranch],
+    [entities, docs, realityGraph, targetBranch],
   );
 
   const peekSheet = peekSpine ? sheets.find((s) => s.id === peekSpine.sheetId) : undefined;

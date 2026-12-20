@@ -75,7 +75,7 @@ describe("StreamDiffPane inline diff comments", () => {
       commitSha: "abcdef1234567890",
       readOnly: true,
       author: "Вы",
-      time: "возврат L3",
+      time: "возврат A3",
       text: "Сохранить в review_diff_comment",
     });
     expect(list[1]).toEqual({
@@ -101,7 +101,7 @@ describe("StreamDiffPane inline diff comments", () => {
     );
     expect(html).toContain("Сохранить в review_diff_comment");
     expect(html).toContain("abcdef1");
-    expect(html).toContain("возврат L3");
+    expect(html).toContain("возврат A3");
     // Exactly one delete button (for the draft comment; persisted readOnly comment has none).
     expect(html.match(/aria-label="Удалить замечание"/g)?.length).toBe(1);
   });

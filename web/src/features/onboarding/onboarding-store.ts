@@ -59,10 +59,6 @@ export function closeOnboardingModal(repoKey?: string): void {
   useOnboardingUIStore.getState().closeModal(repoKey);
 }
 
-export function toggleOnboardingModal(): void {
-  useOnboardingUIStore.getState().toggleModal();
-}
-
 export function onboardingRepoKey(status?: OnboardingStatusResponse | null): string {
   if (!status) return "";
   return status.repo.repo_path || status.repo.repo_name || (status.repo.is_demo ? "demo" : "default");
