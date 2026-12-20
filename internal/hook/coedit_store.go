@@ -9,7 +9,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"syscall"
+
+	"github.com/gofrs/flock"
+	"github.com/google/renameio/v2"
 )
 
 func (t *CoEditTracker) withLock(createDir bool, fn func(*coEditSnapshot) (bool, error)) error {
@@ -26,15 +28,11 @@ func (t *CoEditTracker) withLock(createDir bool, fn func(*coEditSnapshot) (bool,
 		}
 	}
 
-	lockFile, err := os.OpenFile(t.StateFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return fmt.Errorf("не удалось открыть блокировку co-edit: %w", err)
-	}
-	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
+	fl := flock.New(t.StateFile+".lock", flock.SetPermissions(0o600))
+	if err := fl.Lock(); err != nil {
 		return fmt.Errorf("не удалось захватить блокировку co-edit: %w", err)
 	}
-	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	defer func() { _ = fl.Unlock() }()
 
 	var snap coEditSnapshot
 	data, err := os.ReadFile(t.StateFile)
@@ -59,27 +57,7 @@ func writeFileAtomic(path string, snap coEditSnapshot) error {
 	if err != nil {
 		return err
 	}
-	raw = append(raw, '\n')
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".coedit-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	for _, fn := range []func() error{
-		func() error { return tmp.Chmod(0o600) },
-		func() error { _, err := tmp.Write(raw); return err },
-		tmp.Sync,
-	} {
-		if err := fn(); err != nil {
-			tmp.Close()
-			return err
-		}
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, path)
+	return renameio.WriteFile(path, append(raw, '\n'), 0o600)
 }
 
 func hashFileSHA256(path string) (string, int64, error) {

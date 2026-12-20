@@ -3,75 +3,24 @@ package pgops
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 )
 
 var GitActiveProcessCheckFn = defaultIsGitProcessActiveOnPath
 
-// writeFileAtomicDurable writes data to a temporary file in the target directory,
-// fsyncs the file, atomically renames it into place, and fsyncs the parent directory.
-// This prevents zero-length or truncated config files after sudden power loss.
+// WriteFileAtomicDurable atomically writes data to path and fsyncs both file and parent directory.
 func WriteFileAtomicDurable(path string, data []byte, perm os.FileMode) error {
-	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(path)+"-*")
-	if err != nil {
-		return err
-	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			LogNonFatalErr("crash_locks.remove_tmp", os.Remove(tmpPath), os.ErrNotExist)
-		}
-	}()
-
-	if err := tmp.Chmod(perm); err != nil {
-		LogNonFatalErr("crash_locks.close_tmp", tmp.Close())
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		LogNonFatalErr("crash_locks.close_tmp", tmp.Close())
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		LogNonFatalErr("crash_locks.close_tmp", tmp.Close())
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	if err := SyncDirBestEffort(dir); err != nil {
-		return err
-	}
-	return nil
+	return WriteFileDurable(path, data, perm)
 }
 
+// SyncDirBestEffort fsyncs dir while ignoring unsupported directory sync errno values.
 func SyncDirBestEffort(dir string) error {
-	d, err := os.Open(dir)
-	if err != nil {
-		return fmt.Errorf("open dir %s for sync: %w", dir, err)
-	}
-	syncErr := d.Sync()
-	closeErr := d.Close()
-	if syncErr != nil {
-		LogNonFatalErr("crash_locks.close_dir", closeErr)
-		if errors.Is(syncErr, syscall.EINVAL) || errors.Is(syncErr, syscall.ENOTSUP) || errors.Is(syncErr, syscall.EBADF) {
-			return nil
-		}
-		return fmt.Errorf("sync dir %s: %w", dir, syncErr)
-	}
-	return closeErr
+	return SyncDirDurable(dir)
 }
 
 // cleanOrphanedWorktreeIndexLocks checks .git/worktrees/*/index.lock for each

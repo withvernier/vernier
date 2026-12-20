@@ -22,6 +22,7 @@ var auditSkippedDirs = map[string]bool{
 type pathAuditor struct {
 	ctx     context.Context
 	absRoot string
+	root    *os.Root
 	report  AuditReport
 	scanned map[string]bool
 }
@@ -50,10 +51,16 @@ func AuditPath(ctx context.Context, rootDir string, targets ...string) (AuditRep
 	if !rootInfo.IsDir() {
 		return AuditReport{}, fmt.Errorf("audit root %q is not a directory", rootDir)
 	}
+	root, err := os.OpenRoot(absRoot)
+	if err != nil {
+		return AuditReport{}, fmt.Errorf("open audit root %q: %w", rootDir, err)
+	}
+	defer root.Close()
 
 	auditor := &pathAuditor{
 		ctx:     ctx,
 		absRoot: absRoot,
+		root:    root,
 		report: AuditReport{
 			OK:       true,
 			Findings: []AuditFinding{},
@@ -96,36 +103,36 @@ func (a *pathAuditor) addIssue(path, code, msg string) {
 }
 
 func (a *pathAuditor) walkDefaults() error {
-	return filepath.WalkDir(a.absRoot, func(p string, d fs.DirEntry, walkErr error) error {
+	return fs.WalkDir(a.root.FS(), ".", func(p string, d fs.DirEntry, walkErr error) error {
 		if err := a.ctx.Err(); err != nil {
 			return err
 		}
 		if walkErr != nil {
-			a.addIssue(a.displayPath(p), "walk_error", walkErr.Error())
+			a.addIssue(p, "walk_error", walkErr.Error())
 			return nil
 		}
-		if p == a.absRoot {
+		if p == "." {
 			return nil
 		}
 		if d.IsDir() && auditSkippedDirs[d.Name()] {
-			return filepath.SkipDir
+			return fs.SkipDir
 		}
-		rel := a.displayPath(p)
 		if d.Type()&os.ModeSymlink != 0 {
-			if isDefaultAuditTarget(rel, true) {
-				a.addIssue(rel, "skipped_symlink", "символическая ссылка пропущена при аудите")
+			if isDefaultAuditTarget(p, true) {
+				a.addIssue(p, "skipped_symlink", "символическая ссылка пропущена при аудите")
 			}
 			return nil
 		}
-		if d.IsDir() || !isDefaultAuditTarget(rel, false) {
+		if d.IsDir() || !isDefaultAuditTarget(p, false) {
 			return nil
 		}
-		info, err := os.Lstat(p)
+		info, err := a.root.Lstat(p)
 		if err != nil {
-			a.addIssue(rel, "stat_error", err.Error())
+			a.addIssue(p, "stat_error", err.Error())
 			return nil
 		}
-		return a.auditFile(p, info)
+		fullPath := filepath.Join(a.absRoot, filepath.FromSlash(p))
+		return a.auditRootFile(a.root, p, fullPath, info)
 	})
 }
 
@@ -143,59 +150,127 @@ func (a *pathAuditor) auditTarget(rawTarget string) error {
 	}
 	full = filepath.Clean(full)
 
-	if hasSym, err := a.hasSymlinkSegment(full); err != nil {
-		return fmt.Errorf("цель аудита %q: %w", rawTarget, err)
-	} else if hasSym {
-		a.addIssue(a.displayPath(full), "skipped_symlink", "символическая ссылка пропущена при аудите")
-		return nil
+	rel, relErr := filepath.Rel(a.absRoot, full)
+	if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return a.auditInRootTarget(rawTarget, full, filepath.ToSlash(rel))
+	}
+	return a.auditOutOfRootTarget(rawTarget, full)
+}
+
+func formatTargetErr(rawTarget string, err error) error {
+	if errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("цель аудита %q не найдена", rawTarget)
+	}
+	return fmt.Errorf("цель аудита %q: %w", rawTarget, err)
+}
+
+func (a *pathAuditor) auditInRootTarget(rawTarget, full, relSlash string) error {
+	if relSlash == "." {
+		return a.walkRootDir(a.root, a.absRoot)
+	}
+	parts := strings.Split(relSlash, "/")
+	cur := a.root
+	var opened []*os.Root
+	defer func() {
+		for i := len(opened) - 1; i >= 0; i-- {
+			_ = opened[i].Close()
+		}
+	}()
+
+	for _, seg := range parts[:len(parts)-1] {
+		fi, err := cur.Lstat(seg)
+		if err != nil {
+			return formatTargetErr(rawTarget, err)
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			a.addIssue(a.displayPath(full), "skipped_symlink", "символическая ссылка пропущена при аудите")
+			return nil
+		}
+		next, err := cur.OpenRoot(seg)
+		if err != nil {
+			return fmt.Errorf("цель аудита %q: %w", rawTarget, err)
+		}
+		opened = append(opened, next)
+		cur = next
 	}
 
-	info, err := os.Lstat(full)
+	base := parts[len(parts)-1]
+	info, err := cur.Lstat(base)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("цель аудита %q не найдена", rawTarget)
-		}
-		return fmt.Errorf("цель аудита %q: %w", rawTarget, err)
+		return formatTargetErr(rawTarget, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		a.addIssue(a.displayPath(full), "skipped_symlink", "символическая ссылка пропущена при аудите")
 		return nil
 	}
 	if !info.IsDir() {
-		return a.auditFile(full, info)
+		return a.auditRootFile(cur, base, full, info)
 	}
-	return a.walkTargetDir(full)
+	subRoot, err := cur.OpenRoot(base)
+	if err != nil {
+		return fmt.Errorf("цель аудита %q: %w", rawTarget, err)
+	}
+	defer subRoot.Close()
+	return a.walkRootDir(subRoot, full)
 }
 
-func (a *pathAuditor) walkTargetDir(full string) error {
-	return filepath.WalkDir(full, func(p string, d fs.DirEntry, wErr error) error {
+func (a *pathAuditor) auditOutOfRootTarget(rawTarget, full string) error {
+	info, err := os.Lstat(full)
+	if err != nil {
+		return formatTargetErr(rawTarget, err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		a.addIssue(a.displayPath(full), "skipped_symlink", "символическая ссылка пропущена при аудите")
+		return nil
+	}
+	dirPath := full
+	if !info.IsDir() {
+		dirPath = filepath.Dir(full)
+	}
+	targetRoot, err := os.OpenRoot(dirPath)
+	if err != nil {
+		return fmt.Errorf("цель аудита %q: %w", rawTarget, err)
+	}
+	defer targetRoot.Close()
+	if !info.IsDir() {
+		return a.auditRootFile(targetRoot, filepath.Base(full), full, info)
+	}
+	return a.walkRootDir(targetRoot, full)
+}
+
+func (a *pathAuditor) walkRootDir(root *os.Root, baseFull string) error {
+	return fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, wErr error) error {
 		if err := a.ctx.Err(); err != nil {
 			return err
 		}
+		fullPath := baseFull
+		if p != "." {
+			fullPath = filepath.Join(baseFull, filepath.FromSlash(p))
+		}
 		if wErr != nil {
-			a.addIssue(a.displayPath(p), "walk_error", wErr.Error())
+			a.addIssue(a.displayPath(fullPath), "walk_error", wErr.Error())
 			return nil
 		}
-		if p != full && d.IsDir() && auditSkippedDirs[d.Name()] {
-			return filepath.SkipDir
+		if p != "." && d.IsDir() && auditSkippedDirs[d.Name()] {
+			return fs.SkipDir
 		}
 		if d.Type()&os.ModeSymlink != 0 {
-			a.addIssue(a.displayPath(p), "skipped_symlink", "символическая ссылка пропущена при аудите")
+			a.addIssue(a.displayPath(fullPath), "skipped_symlink", "символическая ссылка пропущена при аудите")
 			return nil
 		}
 		if d.IsDir() {
 			return nil
 		}
-		fi, err := os.Lstat(p)
+		fi, err := root.Lstat(p)
 		if err != nil {
-			a.addIssue(a.displayPath(p), "stat_error", err.Error())
+			a.addIssue(a.displayPath(fullPath), "stat_error", err.Error())
 			return nil
 		}
-		return a.auditFile(p, fi)
+		return a.auditRootFile(root, p, fullPath, fi)
 	})
 }
 
-func (a *pathAuditor) auditFile(fullPath string, info fs.FileInfo) error {
+func (a *pathAuditor) auditRootFile(root *os.Root, relInRoot, fullPath string, info fs.FileInfo) error {
 	if err := a.ctx.Err(); err != nil {
 		return err
 	}
@@ -218,7 +293,7 @@ func (a *pathAuditor) auditFile(fullPath string, info fs.FileInfo) error {
 		return nil
 	}
 
-	f, err := os.Open(cleanFull)
+	f, err := root.Open(relInRoot)
 	if err != nil {
 		a.addIssue(rel, "read_error", fmt.Sprintf("не удалось открыть файл: %v", err))
 		return nil
@@ -257,31 +332,6 @@ func (a *pathAuditor) auditFile(fullPath string, info fs.FileInfo) error {
 	a.report.Findings = append(a.report.Findings, fileReport.Findings...)
 	a.report.Issues = append(a.report.Issues, fileReport.Issues...)
 	return nil
-}
-
-func (a *pathAuditor) hasSymlinkSegment(full string) (bool, error) {
-	rel, err := filepath.Rel(a.absRoot, full)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return false, nil
-	}
-	cur := a.absRoot
-	for _, seg := range strings.Split(filepath.ToSlash(rel), "/") {
-		if seg == "" || seg == "." {
-			continue
-		}
-		cur = filepath.Join(cur, seg)
-		fi, lstatErr := os.Lstat(cur)
-		if lstatErr != nil {
-			if errors.Is(lstatErr, os.ErrNotExist) {
-				return false, nil
-			}
-			return false, lstatErr
-		}
-		if fi.Mode()&os.ModeSymlink != 0 {
-			return true, nil
-		}
-	}
-	return false, nil
 }
 
 func isDefaultAuditTarget(relSlash string, isSymlink bool) bool {

@@ -9,8 +9,10 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
+
+	"github.com/gofrs/flock"
+	"github.com/google/renameio/v2"
 )
 
 const (
@@ -103,15 +105,11 @@ func (t *TrajectoryTracker) Record(ev TrajectoryEvent) []TrajectoryDiagnostic {
 		return nil
 	}
 
-	lockFile, err := os.OpenFile(t.StateFile+".lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
+	fl := flock.New(t.StateFile+".lock", flock.SetPermissions(0o600))
+	if err := fl.Lock(); err != nil {
 		return nil
 	}
-	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
-		return nil
-	}
-	defer syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN)
+	defer func() { _ = fl.Unlock() }()
 
 	var snap trajectorySnapshot
 	if data, err := os.ReadFile(t.StateFile); err == nil {
@@ -232,29 +230,5 @@ func writeTrajectoryAtomic(filePath string, snap trajectorySnapshot) error {
 	if err != nil {
 		return err
 	}
-	raw = append(raw, '\n')
-
-	tmp, err := os.CreateTemp(filepath.Dir(filePath), ".trajectory-*")
-	if err != nil {
-		return err
-	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-
-	if err := tmp.Chmod(0o600); err != nil {
-		tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(raw); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	return os.Rename(tmpName, filePath)
+	return renameio.WriteFile(filePath, append(raw, '\n'), 0o600)
 }

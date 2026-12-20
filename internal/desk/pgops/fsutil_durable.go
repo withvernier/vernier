@@ -4,66 +4,37 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"syscall"
-)
 
-const darwinFFullFsync = 51 // F_FULLFSYNC on macOS/darwin (<sys/fcntl.h>)
+	"github.com/google/renameio/v2"
+)
 
 // syncFileDurableHook can be swapped in unit tests to observe durable sync calls.
 var syncFileDurableHook = defaultSyncFileDurable
 
 // WriteFileDurable atomically writes data to path with crash-safe durability:
-// CreateTemp -> Chmod -> Write -> F_FULLFSYNC (darwin) / Sync -> Close -> Rename -> fsync(parentDir).
+// temp file in parent dir -> Sync (F_FULLFSYNC on darwin) -> Close -> Rename -> Sync(parentDir).
 func WriteFileDurable(path string, data []byte, perm os.FileMode) error {
 	dir := filepath.Dir(path)
-	tmp, err := os.CreateTemp(dir, ".tmp-"+filepath.Base(path)+"-*")
+	t, err := renameio.NewPendingFile(path, renameio.WithTempDir(dir), renameio.WithStaticPermissions(perm))
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpPath)
-		}
-	}()
+	defer func() { _ = t.Cleanup() }()
 
-	if err := tmp.Chmod(perm); err != nil {
-		_ = tmp.Close()
+	if _, err := t.Write(data); err != nil {
 		return err
 	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
+	if err := syncFileDurableHook(t.File); err != nil {
 		return err
 	}
-	if err := syncFileDurableHook(tmp); err != nil {
-		_ = tmp.Close()
+	if err := t.CloseAtomicallyReplace(); err != nil {
 		return err
 	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpPath, path); err != nil {
-		return err
-	}
-	cleanup = false
-	if err := SyncDirDurable(dir); err != nil {
-		return err
-	}
-	return nil
+	return SyncDirDurable(dir)
 }
 
 func defaultSyncFileDurable(f *os.File) error {
-	if runtime.GOOS == "darwin" {
-		_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, f.Fd(), darwinFFullFsync, 0)
-		if errno == 0 {
-			return nil
-		}
-		if !errors.Is(errno, syscall.ENOTSUP) && !errors.Is(errno, syscall.EINVAL) && !errors.Is(errno, syscall.ENOTTY) {
-			return errno
-		}
-	}
 	return f.Sync()
 }
 
