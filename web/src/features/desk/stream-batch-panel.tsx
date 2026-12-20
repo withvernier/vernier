@@ -56,7 +56,7 @@ export function useStreamBatchState(
   entities: StreamEntity[],
   snapshotOverride?: StateSnapshot,
 ): StreamBatchState {
-  const stateQuery = useGetState({ query: { enabled: false } });
+  const stateQuery = useGetState(undefined, { query: { enabled: false } });
   const snapshot = snapshotOverride ?? (isLive ? stateQuery.data : undefined);
 
   const compatibleMergeBatch = React.useMemo(

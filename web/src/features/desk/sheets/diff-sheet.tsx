@@ -1,5 +1,6 @@
 import * as React from "react";
 import { FileCode2, Layers } from "lucide-react";
+import { useHydratedSheetEntity } from "@/api/desk/detail";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
@@ -10,7 +11,7 @@ import { RiskEvidenceChip } from "./sheet-labels";
 import { SheetActions } from "./sheet-actions";
 
 export const DiffSheet = React.memo(function DiffSheet({
-  entity,
+  entity: rawEntity,
   docs,
   isLive,
   remarks,
@@ -34,6 +35,7 @@ export const DiffSheet = React.memo(function DiffSheet({
   onFoldSheet?: () => void;
   onCloseSheet: () => void;
 }) {
+  const entity = useHydratedSheetEntity(rawEntity, { enabled: isLive });
   const t = useT();
   const persistedCount = entity.history.reduce((sum, h) => sum + (h.diffComments?.length ?? 0), 0);
   const codeRemarksCount = remarks.filter((r) => r.source === "code").length + persistedCount;

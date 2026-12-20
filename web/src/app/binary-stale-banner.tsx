@@ -300,7 +300,7 @@ type ExtendedBinaryStaleSnapshot = {
  * from the TanStack Query cache populated by useDeskData without extra fetches.
  */
 export function LiveBinaryStaleIndicator({ enabled }: { enabled: boolean }) {
-  const stateQuery = useGetState({
+  const stateQuery = useGetState(undefined, {
     query: {
       enabled: false,
     },

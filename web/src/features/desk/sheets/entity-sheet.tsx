@@ -1,5 +1,6 @@
 import { FileCode2, GitBranch, MessageSquareQuote } from "lucide-react";
 import * as React from "react";
+import { useHydratedSheetEntity } from "@/api/desk/detail";
 import { SelectionToolbar } from "@/components/dice/selection-toolbar";
 import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { PlanMergeWarnings } from "@/features/desk/components/plan-merge-warnings";
@@ -149,9 +150,14 @@ function EntityPreviousRemarks({
 }
 
 export const EntitySheet = React.memo(function EntitySheet(
-  props: EntitySheetProps,
+  rawProps: EntitySheetProps,
 ) {
-  const { entity, allEntities, docs, graph } = props;
+  const entity = useHydratedSheetEntity(rawProps.entity);
+  const props = React.useMemo(
+    () => (entity === rawProps.entity ? rawProps : { ...rawProps, entity }),
+    [rawProps, entity],
+  );
+  const { allEntities, docs, graph } = props;
   const calibration = React.useMemo(
     () => computeEntityCalibration({ entity, allEntities, graph }),
     [entity, allEntities, graph],

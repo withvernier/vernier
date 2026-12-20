@@ -2,6 +2,7 @@ import * as React from "react";
 import { useLocale } from "@/lib/i18n";
 import { keepPreviousData } from "@tanstack/react-query";
 import {
+  getGetStateQueryKey,
   useGetClaims,
   useGetDaySummary,
   useGetKnowledge,
@@ -11,6 +12,7 @@ import type { StateSnapshot, DaySummaryResponse } from "@/api/generated/model";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { resolveDefaultRepo } from "./desk/commands";
 import { buildInitialDemoItems } from "./desk/demo";
+import { DEFAULT_DESK_STATE_PARAMS } from "./desk/detail";
 import { mapKnowledgeToDocs } from "./desk/knowledge";
 import { mapSnapshotToLiveItems } from "./desk/snapshot";
 import { getLiveFallbackPollMs, useDeskSync } from "./desk/sse";
@@ -53,12 +55,28 @@ export {
 export { mapKnowledgeToDocs } from "./desk/knowledge";
 export { mapSnapshotToLiveItems } from "./desk/snapshot";
 export {
+  DEFAULT_DESK_STATE_PARAMS,
+  mergeLetterDetailIntoEntity,
+  mergeReviewDetailIntoEntity,
+  mergeTaskDetailIntoEntity,
+  useHydratedSheetEntity,
+  useLetterDetail,
+  useReviewDetail,
+  useTaskDetail,
+} from "./desk/detail";
+export {
+  acquireSharedDeskEventSource,
   attachDeskSSE,
   getLiveFallbackPollMs,
+  isDeskDetailQueryKey,
   shouldInvalidateClaimsForSSEKind,
   shouldInvalidateKnowledgeForSSEKind,
+  shouldInvalidateStateForSSEKind,
   SSE_FALLBACK_POLL_MS,
+  subscribeDeskEvent,
+  subscribeDeskEvents,
   type DeskEventSourceLike,
+  type DeskEventSubscriptionHandlers,
   type DeskSSEInvalidationCallbacks,
 } from "./desk/sse";
 
@@ -310,8 +328,9 @@ function mapDemoTasks(demoItems: DeskInboxItem[]): DeskTaskItem[] {
 }
 
 function useLiveQueries(mode: DataMode, fallbackPollInterval: number | false) {
-  const stateQuery = useGetState({
+  const stateQuery = useGetState(DEFAULT_DESK_STATE_PARAMS, {
     query: {
+      queryKey: getGetStateQueryKey(),
       enabled: mode === "live",
       retry: false,
       staleTime: 10_000,

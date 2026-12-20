@@ -53,7 +53,7 @@ export async function executeDeskDecision(input: Decision, snapshot?: StateSnaps
 
     // An in-flight query may predate the rejected POST. Read a fresh snapshot
     // without changing the revision on the stale cache entry.
-    const fresh = await getState({ cache: "no-store" }).catch(() => undefined);
+    const fresh = await getState(undefined, { cache: "no-store" }).catch(() => undefined);
     const rev = (fresh?.data as RawDeskData | undefined)?.rev;
     if (!fresh || !rev || !Number.isSafeInteger(rev) || rev <= input.initialRev ||
         decisionContext(fresh, item) !== original) throw error;

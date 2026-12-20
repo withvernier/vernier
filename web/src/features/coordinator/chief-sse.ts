@@ -1,4 +1,8 @@
-import type { DeskEventSourceLike } from "@/api/desk/sse";
+import {
+  acquireSharedDeskEventSource,
+  createSharedSSEFanout,
+  type DeskEventSourceLike,
+} from "@/api/desk/sse";
 import { coordinatorUIStore } from "./ui-store";
 
 const CHIEF_SSE_KINDS = new Set([
@@ -110,30 +114,12 @@ export function subscribeChiefUnread(listener: () => void): () => void {
   );
 }
 
-let chiefSSECount = 0;
-let chiefSSECleanup: (() => void) | null = null;
-const chiefSSEListeners = new Set<(ev: ChiefSSEEvent) => void>();
-
-export function subscribeSharedChiefSSE(listener: (ev: ChiefSSEEvent) => void): () => void {
-  chiefSSEListeners.add(listener);
-  chiefSSECount += 1;
-
-  if (chiefSSECount === 1 && typeof EventSource !== "undefined") {
-    const source = new EventSource("/api/events");
-    chiefSSECleanup = attachChiefCoordinatorSSE(source, (ev) => {
+export const subscribeSharedChiefSSE = createSharedSSEFanout<(ev: ChiefSSEEvent) => void>(
+  (forEachListener) =>
+    attachChiefCoordinatorSSE(acquireSharedDeskEventSource(), (ev) => {
       if (ev.kind === "coordinator_card" || ev.kind === "coordinator_turn") {
         incrementChiefUnread(1);
       }
-      chiefSSEListeners.forEach((fn) => fn(ev));
-    });
-  }
-
-  return () => {
-    chiefSSEListeners.delete(listener);
-    chiefSSECount = Math.max(0, chiefSSECount - 1);
-    if (chiefSSECount === 0 && chiefSSECleanup) {
-      chiefSSECleanup();
-      chiefSSECleanup = null;
-    }
-  };
-}
+      forEachListener((fn) => fn(ev));
+    }),
+);
