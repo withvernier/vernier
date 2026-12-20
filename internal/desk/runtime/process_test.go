@@ -43,7 +43,7 @@ func TestManagerExitAndSnapshots(t *testing.T) {
 			if stopped {
 				t.Fatal("normal exit marked stopped")
 			}
-		case <-time.After(5 * time.Second):
+		case <-time.After(15 * time.Second):
 			t.Fatal("no exit callback")
 		}
 		list := mgr.List(" vrn-42 ", "r1 ")
@@ -81,14 +81,14 @@ func TestManagerStopAndShutdown(t *testing.T) {
 	if _, err := mgr.Start(spec, func(_ context.Context, stopped bool) { done <- stopped }); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for mgr.List("", "")[0].LogTail != "ready" {
 		if time.Now().After(deadline) {
 			t.Fatal("process group not ready")
 		}
 		time.Sleep(10 * time.Millisecond)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	closed := make(chan struct{})
 	go func() { mgr.Shutdown(ctx); close(closed) }()

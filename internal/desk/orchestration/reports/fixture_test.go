@@ -42,10 +42,8 @@ type App struct {
 
 type noopMigrations struct{}
 
-func migrationsFor(*App) noopMigrations { return noopMigrations{} }
-func (noopMigrations) migrate(context.Context) (bool, error) {
-	return true, nil
-}
+func migrationsFor(*App) noopMigrations               { return noopMigrations{} }
+func (noopMigrations) migrate(context.Context) (bool, error) { return true, nil }
 
 func initTempPGPool(t *testing.T, _ string) (*pgxpool.Pool, string) {
 	t.Helper()
@@ -66,9 +64,7 @@ func readState(a *App) func(context.Context) (json.RawMessage, error) {
 
 func reportL4Codes() observability.L4Codes {
 	return observability.L4Codes{
-		MissingCmd:  "l4_missing_command",
-		CheckFailed: "l4_check_failed",
-		DirtyEval:   "l4_dirty_eval",
+		MissingCmd: "l4_missing_command", CheckFailed: "l4_check_failed", DirtyEval: "l4_dirty_eval",
 	}
 }
 

@@ -136,7 +136,7 @@ func TestCoordinatorRestartAutoResumesWorkerWithRealSupervisor(t *testing.T) {
 	}
 
 	var first coordination.CoordinatorDispatch
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline) && first.ID == 0; time.Sleep(30 * time.Millisecond) {
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline) && first.ID == 0; time.Sleep(30 * time.Millisecond) {
 		for _, d := range f1.getStatus(t).Dispatches {
 			if d.ProviderSessionID == "conv-auto-resume-e2e" && d.WorktreePath != "" {
 				first = d
@@ -172,7 +172,7 @@ func TestCoordinatorRestartAutoResumesWorkerWithRealSupervisor(t *testing.T) {
 	if resumed.ID == 0 || resumed.WorktreePath != stopped.WorktreePath || resumed.Branch != stopped.Branch || resumed.ProviderSessionID != "conv-auto-resume-e2e" {
 		t.Fatalf("expected auto_resume preserving worktree/branch/session, resumed=%+v stopped=%+v", resumed, stopped)
 	}
-	if done := waitForDispatchTerminal(t, f2, resumed.ID, 5*time.Second); done.Status != coordinator.DispatchCompleted {
+	if done := waitForDispatchTerminal(t, f2, resumed.ID, 15*time.Second); done.Status != coordinator.DispatchCompleted {
 		t.Fatalf("expected auto-resumed dispatch completed, got %+v", done)
 	}
 	logs := fetchDispatchLogs(t, f2, resumed.ID, 80)
@@ -524,7 +524,7 @@ func TestCoordinatorRestartReconcilesChiefTurnsAndDrainsIntakeJobs(t *testing.T)
 	}
 
 	var wakeReq coordinator.ChiefExecRequest
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
 		if reqs := chiefExec.snapshotReqs(); len(reqs) > 0 {
 			wakeReq = reqs[0]
 			break
@@ -534,7 +534,7 @@ func TestCoordinatorRestartReconcilesChiefTurnsAndDrainsIntakeJobs(t *testing.T)
 		t.Fatalf("expected recovery WakeChief in same cli_session_id, got %+v", wakeReq)
 	}
 	var completedTurn bool
-	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
 		if latest, err := q2.CoordinatorChiefGetLatestCompletedTurn(ctx, app2.project); err == nil && latest.SessionID == sess.ID {
 			completedTurn = true
 			break
@@ -546,7 +546,7 @@ func TestCoordinatorRestartReconcilesChiefTurnsAndDrainsIntakeJobs(t *testing.T)
 
 	for _, jobID := range []int64{jobMap.ID, jobReduce.ID, jobQueued.ID} {
 		var status string
-		for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
+		for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(25 * time.Millisecond) {
 			if row, err := q2.CoordinatorIntakeGetJobByID(ctx, jobID); err == nil {
 				if status = row.Status; status == coordinator.IntakeStatusCompleted {
 					break

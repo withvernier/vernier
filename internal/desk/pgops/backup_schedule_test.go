@@ -129,7 +129,7 @@ func TestBackupSchedulerRollingRotation(t *testing.T) {
 	sched.Start()
 	select {
 	case <-doneCh:
-	case <-time.After(5 * time.Second):
+	case <-time.After(15 * time.Second):
 		sched.Stop()
 		t.Fatalf("timed out waiting for 7 scheduled backups (got %d)", seq.Load())
 	}

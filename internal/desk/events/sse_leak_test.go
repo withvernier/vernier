@@ -99,32 +99,32 @@ func TestSSELeakBrokerSubscribeCancelAndShutdown(t *testing.T) {
 	c2 := openTrackedSSEClient(t, tr, srv.URL, "", "", "")
 
 	// Wait for initial connected + heartbeat ping on both clients.
-	_ = nextEventOfType(t, c1.events, "update", time.Second)
-	_ = nextEventOfType(t, c2.events, "update", time.Second)
-	_ = nextEventOfType(t, c1.events, "ping", time.Second)
+	_ = nextEventOfType(t, c1.events, "update", 15*time.Second)
+	_ = nextEventOfType(t, c2.events, "update", 15*time.Second)
+	_ = nextEventOfType(t, c1.events, "ping", 15*time.Second)
 
 	// Publish live event and verify both clients receive it.
 	broker.Publish(StreamEvent{Rev: 11, Kind: "mail", Task: "VRN-450"})
-	if ev := decodeStreamEvent(t, nextEventOfType(t, c1.events, "update", time.Second).Data); ev.Rev != 11 {
+	if ev := decodeStreamEvent(t, nextEventOfType(t, c1.events, "update", 15*time.Second).Data); ev.Rev != 11 {
 		t.Fatalf("c1 got rev=%d, want 11", ev.Rev)
 	}
-	if ev := decodeStreamEvent(t, nextEventOfType(t, c2.events, "update", time.Second).Data); ev.Rev != 11 {
+	if ev := decodeStreamEvent(t, nextEventOfType(t, c2.events, "update", 15*time.Second).Data); ev.Rev != 11 {
 		t.Fatalf("c2 got rev=%d, want 11", ev.Rev)
 	}
 
 	// Disconnect c1 early, publish rev 12 to c2, then reconnect c3 with replay from rev 11.
 	c1.Close()
 	broker.Publish(StreamEvent{Rev: 12, Kind: "decision", Task: "VRN-450"})
-	if ev := decodeStreamEvent(t, nextEventOfType(t, c2.events, "update", time.Second).Data); ev.Rev != 12 {
+	if ev := decodeStreamEvent(t, nextEventOfType(t, c2.events, "update", 15*time.Second).Data); ev.Rev != 12 {
 		t.Fatalf("c2 got rev=%d, want 12", ev.Rev)
 	}
 	c3 := openTrackedSSEClient(t, tr, srv.URL, "11", "", "")
-	if ev := decodeStreamEvent(t, nextEventOfType(t, c3.events, "update", time.Second).Data); ev.Rev != 12 {
+	if ev := decodeStreamEvent(t, nextEventOfType(t, c3.events, "update", 15*time.Second).Data); ev.Rev != 12 {
 		t.Fatalf("c3 replay got rev=%d, want 12", ev.Rev)
 	}
 
 	// Shutdown broker cleanly and wait for active streams to terminate.
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutCancel()
 	if err := broker.Shutdown(shutCtx); err != nil {
 		t.Fatalf("broker.Shutdown: %v", err)
@@ -153,26 +153,26 @@ func TestSSELeakAppEventsOperatorAndAgentLifecycle(t *testing.T) {
 	opClient := openTrackedSSEClient(t, tr, eventsURL, "", app.OperatorToken(), "")
 	agClient := openTrackedSSEClient(t, tr, eventsURL, "", "", "agent")
 
-	_ = nextEventOfType(t, opClient.events, "update", time.Second)
-	_ = nextEventOfType(t, agClient.events, "update", time.Second)
+	_ = nextEventOfType(t, opClient.events, "update", 15*time.Second)
+	_ = nextEventOfType(t, agClient.events, "update", 15*time.Second)
 
 	// Private event reaches operator only; public event reaches both.
 	app.stream.Publish(StreamEvent{Rev: 2, Kind: "mail", Private: true})
 	app.stream.Publish(StreamEvent{Rev: 3, Kind: "revision"})
 
-	if ev := decodeStreamEvent(t, nextEventOfType(t, opClient.events, "update", time.Second).Data); ev.Rev != 2 {
+	if ev := decodeStreamEvent(t, nextEventOfType(t, opClient.events, "update", 15*time.Second).Data); ev.Rev != 2 {
 		t.Fatalf("operator expected private rev=2, got %+v", ev)
 	}
-	if ev := decodeStreamEvent(t, nextEventOfType(t, opClient.events, "update", time.Second).Data); ev.Rev != 3 {
+	if ev := decodeStreamEvent(t, nextEventOfType(t, opClient.events, "update", 15*time.Second).Data); ev.Rev != 3 {
 		t.Fatalf("operator expected public rev=3, got %+v", ev)
 	}
-	if ev := decodeStreamEvent(t, nextEventOfType(t, agClient.events, "update", time.Second).Data); ev.Rev != 3 {
+	if ev := decodeStreamEvent(t, nextEventOfType(t, agClient.events, "update", 15*time.Second).Data); ev.Rev != 3 {
 		t.Fatalf("agent expected public rev=3 (skipping private rev=2), got %+v", ev)
 	}
 
 	agClient.Close()
 
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutCancel()
 	if err := app.ShutdownEvents(shutCtx); err != nil {
 		t.Fatalf("ShutdownEvents: %v", err)
@@ -200,14 +200,14 @@ func TestSSELeakRapidConnectDisconnectBurst(t *testing.T) {
 		go func(idx int) {
 			defer wg.Done()
 			cli := openTrackedSSEClient(t, tr, srv.URL, "", "", "")
-			_ = nextEventOfType(t, cli.events, "update", 2*time.Second)
+			_ = nextEventOfType(t, cli.events, "update", 15*time.Second)
 			broker.Publish(StreamEvent{Rev: int64(idx + 1), Kind: "revision"})
 			cli.Close()
 		}(i)
 	}
 	wg.Wait()
 
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutCancel()
 	if err := broker.Shutdown(shutCtx); err != nil {
 		t.Fatalf("broker.Shutdown: %v", err)

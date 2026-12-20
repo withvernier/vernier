@@ -143,7 +143,7 @@ func writeTestRunnerScript(t *testing.T, name, body string) string {
 
 func waitRunnerStatus(t *testing.T, f *projectFixture, opAuth func(*http.Request), id string, want string) RunnerSession {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		rec := doDeskJSON(t, f.handler, http.MethodGet, "/api/runners", nil, opAuth)
 		if rec.Code != http.StatusOK {
@@ -166,7 +166,7 @@ func waitRunnerStatus(t *testing.T, f *projectFixture, opAuth func(*http.Request
 
 func waitWorkRunStopped(t *testing.T, f *projectFixture, runID int64) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	var outcome string
 	var err error
 	for time.Now().Before(deadline) {

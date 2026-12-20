@@ -8,7 +8,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 
 	"vernier/internal/desk/deskkit"
-	"vernier/internal/desk/integrations"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/onboarding"
 	"vernier/internal/desk/routes"
 )
@@ -73,10 +73,5 @@ func onboardingService(a *App) *onboarding.Service {
 }
 
 func registerPRAPI(a *App, api huma.API) {
-	svc := &integrations.PRService{
-		DB: a.db, Project: a.project, Repos: a.repos,
-		ActiveBranch: a.activeBranchName, BaseBranch: branchesFor(a).BaseBranch,
-	}
-	remote := integrations.PullRequests{Connect: svc.Connect}
-	integrations.RegisterPRAPI(api, svc, remote, svc.Publish)
+	harness.RegisterPRAPI(api, a.base(), nil, nil, nil)
 }

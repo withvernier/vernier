@@ -12,7 +12,7 @@ import (
 	"vernier/internal/desk/commands"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
-	"vernier/internal/desk/knowledge"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/observability"
 	"vernier/internal/desk/orchestration/integration"
 	"vernier/internal/desk/runtime"
@@ -28,16 +28,10 @@ func apiBodyLimitForRequest(r *http.Request) int64 {
 
 func resolveReviewArtifactImgPrincipal(a *App, r *http.Request, host string, p deskkit.Principal) deskkit.Principal {
 	if p.Role == deskkit.RoleUnknown && r.Method == http.MethodGet && artifacts.IsContentPath(r.URL.Path) &&
-		r.Header.Get("Sec-Fetch-Site") == "same-origin" && credentials(a).HasValidOperatorSessionCookie(r, host) {
+		r.Header.Get("Sec-Fetch-Site") == "same-origin" && a.base().Credentials().HasValidOperatorSessionCookie(r, host) {
 		return deskkit.Principal{Role: deskkit.RoleOperator, ID: "operator:session"}
 	}
 	return p
-}
-
-func claimCommand[T any](a *App) knowledge.ClaimCommand[T] {
-	return func(ctx context.Context, operation, id string, payload any, apply func() (T, bool, error)) (T, error) {
-		return commands.ExecuteIdempotent(ctx, commandsFor(a), "developer", operation, id, payload, apply)
-	}
 }
 
 func (a *App) registerExtraAPI(featureMux *http.ServeMux, api huma.API) {
@@ -56,24 +50,14 @@ func (a *App) registerExtraAPI(featureMux *http.ServeMux, api huma.API) {
 
 	a.registerDecideBatchAPI(api)
 	a.registerOOBAndDayAPI(api)
-	knowledge.ClaimHandlers{
-		Claims:   a.claims,
-		Create:   claimCommand[knowledge.ClaimView](a),
-		Evidence: claimCommand[knowledge.ClaimEvidenceRecord](a),
-	}.Register(api)
+	harness.RegisterClaimAPI(api, a.base(), a.claims)
 }
 
 func (a *App) registerDecideBatchAPI(api huma.API) {
-	type decideBatchInput struct {
-		Body transaction.DecideBatchRequest
-	}
-	type decideBatchOutput struct {
-		Body transaction.DecideBatchResponse
-	}
+	type decideBatchInput struct{ Body transaction.DecideBatchRequest }
+	type decideBatchOutput struct{ Body transaction.DecideBatchResponse }
 	huma.Register(api, huma.Operation{
-		OperationID:  "post-decisions-batch",
-		Method:       http.MethodPost,
-		Path:         "/api/decisions/batch",
+		OperationID: "post-decisions-batch", Method: http.MethodPost, Path: "/api/decisions/batch",
 		MaxBodyBytes: maxAPIBodyBytes,
 	}, func(ctx context.Context, in *decideBatchInput) (*decideBatchOutput, error) {
 		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
@@ -85,10 +69,7 @@ func (a *App) registerDecideBatchAPI(api huma.API) {
 			res, err := a.transactions().ExecuteDecideBatch(ctx, in.Body)
 			return res, false, err
 		})
-		if err != nil {
-			return nil, deskkit.MapAPIError(err)
-		}
-		return &decideBatchOutput{Body: resp}, nil
+		return &decideBatchOutput{Body: resp}, deskkit.MapAPIError(err)
 	})
 }
 
@@ -96,13 +77,9 @@ func (a *App) registerOOBAndDayAPI(api huma.API) {
 	type oobDriftInput struct {
 		ID string `path:"id"`
 	}
-	type oobDriftOutput struct {
-		Body integration.OobDriftCheckResponse
-	}
+	type oobDriftOutput struct{ Body integration.OobDriftCheckResponse }
 	huma.Register(api, huma.Operation{
-		OperationID: "post-oob-check-drift",
-		Method:      http.MethodPost,
-		Path:        "/api/oob/{id}/check-drift",
+		OperationID: "post-oob-check-drift", Method: http.MethodPost, Path: "/api/oob/{id}/check-drift",
 	}, func(ctx context.Context, in *oobDriftInput) (*oobDriftOutput, error) {
 		p := deskkit.PrincipalFromContext(ctx)
 		if !p.IsOperator() && !p.IsAgent() {
@@ -116,33 +93,20 @@ func (a *App) registerOOBAndDayAPI(api huma.API) {
 		if errors.Is(err, integration.ErrOOBNotFound) {
 			return nil, huma.Error404NotFound(err.Error())
 		}
-		if err != nil {
-			return nil, deskkit.MapAPIError(err)
-		}
-		return &oobDriftOutput{Body: resp}, nil
+		return &oobDriftOutput{Body: resp}, deskkit.MapAPIError(err)
 	})
 
-	type daySummaryOutput struct {
-		Body observability.DaySummaryResponse
-	}
+	type daySummaryOutput struct{ Body observability.DaySummaryResponse }
 	huma.Register(api, huma.Operation{
-		OperationID: "get-day-summary",
-		Method:      http.MethodGet,
-		Path:        "/api/day",
+		OperationID: "get-day-summary", Method: http.MethodGet, Path: "/api/day",
 	}, func(ctx context.Context, _ *struct{}) (*daySummaryOutput, error) {
 		metrics := &observability.Metrics{
-			DB:      a.db,
-			Project: a.project,
+			DB: a.db, Project: a.project,
 			Reports: observability.NewReports(a.db, a.readState, observability.L4Codes{
-				MissingCmd:  l4CodeMissingCmd,
-				CheckFailed: l4CodeCheckFailed,
-				DirtyEval:   l4CodeDirtyEval,
+				MissingCmd: l4CodeMissingCmd, CheckFailed: l4CodeCheckFailed, DirtyEval: l4CodeDirtyEval,
 			}),
 		}
 		resp, err := metrics.DaySummary(ctx)
-		if err != nil {
-			return nil, deskkit.MapAPIError(err)
-		}
-		return &daySummaryOutput{Body: resp}, nil
+		return &daySummaryOutput{Body: resp}, deskkit.MapAPIError(err)
 	})
 }

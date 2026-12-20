@@ -4,27 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"os/exec"
 	"strings"
-	"time"
 
 	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/adapters/humachi"
-	"github.com/go-chi/chi/v5"
-	"github.com/jackc/pgx/v5"
 
-	"vernier/internal/desk/commands"
-	"vernier/internal/desk/core/revision"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/orchestration/search"
-	"vernier/internal/desk/projection"
-	"vernier/internal/desk/routes"
 	"vernier/internal/desk/transaction"
 )
 
-var defaultRouteRegistry = routes.NewRouteRegistry[*App]()
+var defaultRouteRegistry = harness.NewRouteRegistry[*App]()
 
 func init() {
 	must := func(err error) {
@@ -38,7 +30,7 @@ func init() {
 			preview.ServeHTTP(w, r)
 		})
 	}))
-	must(defaultRouteRegistry.RegisterACL(routes.RouteACLRule{
+	must(defaultRouteRegistry.RegisterACL(harness.RouteACLRule{
 		Method: http.MethodGet, Path: knowledge.GitFilePreviewPath, AllowedRoles: []PrincipalRole{RoleOperator},
 	}))
 
@@ -68,51 +60,34 @@ func init() {
 		}
 	}))
 	for _, rt := range ragRoutes {
-		must(defaultRouteRegistry.RegisterACL(routes.RouteACLRule{Method: rt.method, Path: rt.path, AllowedRoles: rt.roles}))
+		must(defaultRouteRegistry.RegisterACL(harness.RouteACLRule{Method: rt.method, Path: rt.path, AllowedRoles: rt.roles}))
 	}
 }
 
-func writeJSON(w http.ResponseWriter, status int, payload any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(payload)
-}
-
 func ragHandler(a *App) *knowledge.RAGHandler {
-	return &knowledge.RAGHandler{Service: a.retrieval.RAG(a.db), WriteJSON: writeJSON}
+	return &knowledge.RAGHandler{Service: a.retrieval.RAG(a.db), WriteJSON: harness.WriteJSON}
 }
 
 func (a *App) Handler(host string) http.Handler {
-	a.auth.EnsureAuth(a.authRoot)
-	r := chi.NewRouter()
-	r.Use(a.securityMiddleware(host))
+	b := a.base()
+	creds := b.Credentials()
 	featureMux := http.NewServeMux()
-	r.Use(routes.DispatchMiddleware(featureMux))
-
-	cfg := huma.DefaultConfig("Vernier Search Test API", "1.0.0")
-	cfg.OpenAPIPath = ""
-	cfg.DocsPath = ""
-	cfg.SchemasPath = ""
-	cfg.CreateHooks = nil
-	api := humachi.New(r, cfg)
-
+	r, api := harness.NewHumaRouter("Vernier Search Test API", "",
+		harness.SecurityMiddleware(harness.SecurityOptions{Host: host, Creds: creds, CanAccess: canAccessAPI}),
+		harness.DispatchMiddleware(featureMux),
+	)
 	search.RegisterAPI(api, a.search, func() *knowledge.UniversalSearch {
-		return a.search().Universal(a.readState, runReadOnlyGit)
+		return a.search().Universal(b.ReadRawState, harness.RunReadOnlyGit)
 	})
 	registerSearchTestKnowledgeAPI(a, api)
 	registerSearchTestGitAPI(a, api)
-	registerSearchTestClaimsAPI(a, api)
+	harness.RegisterClaimAPI(api, b, func() *knowledge.Claims { return claimsFor(a) })
 	defaultRouteRegistry.ApplyRoutes(api, featureMux, a)
 
-	r.Post("/api/rag/models/pull", func(w http.ResponseWriter, req *http.Request) {
-		ragHandler(a).PullModel(w, req)
-	})
+	r.Post("/api/rag/models/pull", func(w http.ResponseWriter, req *http.Request) { ragHandler(a).PullModel(w, req) })
 	r.Get("/api/state", a.handleState)
 	r.Post("/api/action", a.handleAction)
-	r.Get("/", func(w http.ResponseWriter, req *http.Request) {
-		a.auth.IssueOperatorSessionCookie(w, req, host)
-		w.WriteHeader(http.StatusOK)
-	})
+	harness.RegisterRootCookie(r, creds, host)
 	return r
 }
 
@@ -127,19 +102,13 @@ func registerSearchTestKnowledgeAPI(a *App, api huma.API) {
 		OperationID: "get-knowledge", Method: http.MethodGet, Path: "/api/knowledge",
 	}, func(ctx context.Context, _ *struct{}) (*knowledgeOutput, error) {
 		resp, err := a.search().ReadKnowledge(ctx)
-		if err != nil {
-			return nil, deskkit.MapAPIError(err)
-		}
-		return &knowledgeOutput{Body: resp}, nil
+		return &knowledgeOutput{Body: resp}, deskkit.MapAPIError(err)
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "get-knowledge-doc", Method: http.MethodGet, Path: "/api/knowledge/doc",
 	}, func(ctx context.Context, in *knowledgeDocInput) (*knowledgeDocOutput, error) {
 		resp, err := a.search().ReadKnowledgeDoc(ctx, in.Path, in.URI)
-		if err != nil {
-			return nil, deskkit.MapAPIError(err)
-		}
-		return &knowledgeDocOutput{Body: resp}, nil
+		return &knowledgeDocOutput{Body: resp}, deskkit.MapAPIError(err)
 	})
 }
 
@@ -156,10 +125,7 @@ func registerSearchTestGitAPI(a *App, api huma.API) {
 		OperationID: "get-git-diff", Method: http.MethodGet, Path: "/api/git/diff",
 	}, func(ctx context.Context, in *knowledge.GitDiffInput) (*knowledge.GitDiffOutput, error) {
 		resp, err := knowledge.ReadGitDiff(ctx, a.repos, a.project, in.Repo, in.Base, in.Head)
-		if err != nil {
-			return nil, deskkit.MapAPIError(err)
-		}
-		return &knowledge.GitDiffOutput{Body: resp}, nil
+		return &knowledge.GitDiffOutput{Body: resp}, deskkit.MapAPIError(err)
 	})
 	huma.Register(api, huma.Operation{
 		OperationID: "get-git-status", Method: http.MethodGet, Path: "/api/git/{sha}",
@@ -180,41 +146,19 @@ func registerSearchTestGitAPI(a *App, api huma.API) {
 	})
 }
 
-func claimCommand[T any](a *App) knowledge.ClaimCommand[T] {
-	return func(ctx context.Context, operation, id string, payload any, apply func() (T, bool, error)) (T, error) {
-		return commands.ExecuteIdempotent(ctx, commandsFor(a), "developer", operation, id, payload, apply)
-	}
-}
-
-func registerSearchTestClaimsAPI(a *App, api huma.API) {
-	handlers := knowledge.ClaimHandlers{
-		Claims:   func() *knowledge.Claims { return claimsFor(a) },
-		Create:   claimCommand[knowledge.ClaimView](a),
-		Evidence: claimCommand[knowledge.ClaimEvidenceRecord](a),
-	}
-	handlers.Register(api)
-}
-
-func (a *App) readState(ctx context.Context) (json.RawMessage, error) {
-	var raw json.RawMessage
-	err := a.db.QueryRow(ctx, a.stateQuery).Scan(&raw)
-	return raw, err
-}
-
 func (a *App) handleState(w http.ResponseWriter, r *http.Request) {
-	raw, err := a.readState(r.Context())
+	raw, err := a.base().ReadRawState(r.Context())
 	if err != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 		return
 	}
 	if deskkit.PrincipalFromContext(r.Context()).IsAgent() {
-		raw, err = projection.FilterStateForAgent(raw)
-		if err != nil {
+		if raw, err = harness.FilterStateForAgent(raw); err != nil {
 			deskkit.WriteSecurityError(w, r, http.StatusInternalServerError, deskkit.InternalAPIErrorMessage)
 			return
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": raw, "scope": ""})
+	harness.WriteJSON(w, http.StatusOK, map[string]any{"data": raw, "scope": ""})
 }
 
 func (a *App) handleAction(w http.ResponseWriter, r *http.Request) {
@@ -223,66 +167,12 @@ func (a *App) handleAction(w http.ResponseWriter, r *http.Request) {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "invalid json")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
-	defer cancel()
-	var preLock []string
-	if task := strings.TrimSpace(c.Task); deskkit.IsUUID(task) {
-		preLock = append(preLock, task)
-	}
-	if (c.Action == "approve" || c.Action == "return") && c.ID > 0 {
-		if id, err := dbgen.New(a.db).SubmitGetInboxTaskID(ctx, c.ID); err == nil && deskkit.IsUUID(id) {
-			preLock = append(preLock, id)
-		}
-	}
-	var result transaction.Result
-	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
-		locked, err := revision.Acquire(ctx, tx, c, preLock, a.project)
-		if err != nil {
-			return err
-		}
-		var changed []string
-		result.Task, err = a.transactions().NewWork(ctx, tx).Apply(c, &result, &changed)
-		if err != nil {
-			return err
-		}
-		result.Rev, err = locked.Advance(ctx, result.Task, changed)
-		return err
-	})
+	result, err := a.base().Change(r.Context(), a.transactions(), c, harness.ChangeOptions{})
 	if err != nil {
 		deskkit.WriteSecurityError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
-}
-
-func (a *App) securityMiddleware(host string) func(http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			if r.Host != host || (strings.HasPrefix(r.URL.Path, "/api/") && r.Header.Get("Sec-Fetch-Site") == "cross-site") {
-				deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Откройте приложение по локальному адресу")
-				return
-			}
-			hasBearer := strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer ")
-			if strings.HasPrefix(r.URL.Path, "/api/") {
-				if hasBearer {
-					if orig := r.Header.Get("Origin"); orig != "" && orig != "http://"+host {
-						deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-						return
-					}
-				} else if r.Header.Get("X-VRN-Desk") != "1" || (r.Method == http.MethodPost && r.Header.Get("Origin") != "http://"+host) {
-					deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-					return
-				}
-			}
-			p := a.auth.ResolvePrincipal(r, host)
-			if strings.HasPrefix(r.URL.Path, "/api/") && !canAccessAPI(p, r.Method, r.URL.Path) {
-				deskkit.WriteSecurityError(w, r, http.StatusForbidden, "Недостаточно прав для выполнения операции.")
-				return
-			}
-			next.ServeHTTP(w, r.WithContext(deskkit.WithPrincipal(r.Context(), p)))
-		})
-	}
+	harness.WriteJSON(w, http.StatusOK, result)
 }
 
 func canAccessAPI(p deskkit.Principal, method, path string) bool {
@@ -314,10 +204,4 @@ func canAccessAPI(p deskkit.Principal, method, path string) bool {
 	default:
 		return false
 	}
-}
-
-func runReadOnlyGit(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", dir}, args...)...)
-	out, err := cmd.Output()
-	return string(out), err
 }

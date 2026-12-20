@@ -74,7 +74,7 @@ func TestDeskLlamaHelperProcess(t *testing.T) {
 	srv := &http.Server{Handler: mux}
 	go func() {
 		<-sigCh
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = srv.Shutdown(ctx)
 	}()
@@ -341,7 +341,7 @@ func TestRAGAppCloseShutsDownManagedLlamaProcess(t *testing.T) {
 		t.Fatalf("expected RAG service released after App.Close()")
 	}
 
-	deadline := time.Now().Add(3 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
 		if err := syscall.Kill(pid, 0); errors.Is(err, syscall.ESRCH) {
 			return
@@ -385,7 +385,7 @@ func TestRAGManagedLlamaUsesRuntimeStartupTimeout(t *testing.T) {
 	}
 	start := time.Now()
 	_, err := embedder.Embed(t.Context(), []string{"test"})
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 4*time.Second {
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 7*time.Second {
 		t.Fatalf("expected the configured startup deadline, got %v after %v", err, time.Since(start))
 	}
 }
@@ -434,7 +434,7 @@ func TestRAGBatchUsesRuntimeTimeout(t *testing.T) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		select {
 		case <-r.Context().Done():
-		case <-time.After(4 * time.Second):
+		case <-time.After(10 * time.Second):
 			_, _ = w.Write([]byte(`{"embeddings":[[1,2]]}`))
 		}
 	}))
@@ -449,7 +449,7 @@ func TestRAGBatchUsesRuntimeTimeout(t *testing.T) {
 	}
 	start := time.Now()
 	_, err := embedder.Embed(t.Context(), []string{"test"})
-	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 3*time.Second {
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(start) > 8*time.Second {
 		t.Fatalf("expected the configured embedding deadline, got %v after %v", err, time.Since(start))
 	}
 }

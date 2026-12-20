@@ -1,32 +1,20 @@
 package mail_test
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
-	"github.com/danielgtaylor/huma/v2"
-	"github.com/danielgtaylor/huma/v2/adapters/humachi"
-	"github.com/go-chi/chi/v5"
-	"github.com/google/go-cmp/cmp"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"vernier/internal/desk/auth"
-	"vernier/internal/desk/commands"
 	"vernier/internal/desk/core/action"
-	"vernier/internal/desk/core/revision"
 	"vernier/internal/desk/dbgen"
-	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/orchestration/mail"
-	"vernier/internal/desk/projection"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
@@ -44,9 +32,8 @@ type (
 )
 
 const (
-	testHost                  = desktest.TestHost
-	origin                    = desktest.Origin
-	operatorSessionCookieName = auth.OperatorSessionCookieName
+	testHost = desktest.TestHost
+	origin   = desktest.Origin
 )
 
 var stateQuery string
@@ -67,173 +54,49 @@ type App struct {
 	db      *pgxpool.Pool
 	project string
 	repos   map[string]gitcheck.Repository
-	auth    auth.Credentials
+	h       *harness.Base
 }
 
-func (a *App) credentials() *auth.Credentials {
-	a.auth.EnsureAuth("")
-	return &a.auth
-}
-
-type testMailBranches struct{ app *App }
-
-func (b testMailBranches) ActiveRepo() (gitcheck.Repository, bool) {
-	r, ok := b.app.repos[b.app.project]
-	return r, ok
-}
-func (b testMailBranches) ActiveBranch() string { return "main" }
-func (b testMailBranches) RepoForBranch(key, branch string) (gitcheck.Repository, bool) {
-	r, ok := b.app.repos[key]
-	if ok && branch != "" {
-		r.Branch = branch
+func (a *App) base() *harness.Base {
+	if a.h == nil {
+		a.h = &harness.Base{}
 	}
-	return r, ok
-}
-func (b testMailBranches) LoadActivePolicy() reviewpolicy.RiskPolicy {
-	return reviewpolicy.DefaultRiskPolicy()
+	a.h.Sync(a.db, a.project, a.repos, "", stateQuery, nil, nil)
+	return a.h
 }
 
 func (a *App) transactions() *transaction.Services {
-	return &transaction.Services{
-		DB: a.db, Project: a.project, Repos: a.repos, StateQuery: stateQuery,
-		BranchResolver: testMailBranches{app: a},
-	}
-}
-
-func (a *App) resolvePreLockTaskIDs(ctx context.Context, c Command) []string {
-	var ids []string
-	seen := map[string]bool{}
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if deskkit.IsUUID(id) && !seen[id] {
-			seen[id] = true
-			ids = append(ids, id)
-		}
-	}
-	q := dbgen.New(a.db)
-	addRef := func(ref string) {
-		ref = strings.TrimSpace(ref)
-		if deskkit.IsUUID(ref) {
-			add(ref)
-			return
-		}
-		upper := strings.ToUpper(ref)
-		if strings.HasPrefix(upper, "VRN-") {
-			if num, err := strconv.Atoi(strings.TrimPrefix(upper, "VRN-")); err == nil && num > 0 {
-				n32 := int32(num)
-				if id, err := q.SubmitGetTaskIDByNumber(ctx, &n32); err == nil {
-					add(id)
-				}
-			}
-		}
-	}
-	add(c.Task)
-	switch c.Action {
-	case "approve", "return":
-		if c.ID > 0 {
-			if id, err := q.SubmitGetInboxTaskID(ctx, c.ID); err == nil {
-				add(id)
-			}
-		}
-	case "answer":
-		if c.ID > 0 {
-			if id, err := q.GetMessageTaskID(ctx, c.ID); err == nil {
-				add(id)
-			}
-		}
-	case "request_sync":
-		addRef(c.Task)
-		for _, ref := range c.Tasks {
-			addRef(ref)
-		}
-		for _, item := range c.SyncItems {
-			for _, ref := range item.Tasks {
-				addRef(ref)
-			}
-		}
-	case "receive":
-		if c.ID > 0 {
-			if parent, err := q.SubmitGetReplyParent(ctx, c.ID); err == nil {
-				add(parent.TaskID)
-			}
-		}
-	}
-	slices.Sort(ids)
-	return ids
+	return a.base().Transactions(harness.TxOptions{DefaultPolicy: true})
 }
 
 func (a *App) change(ctx context.Context, c Command) (transaction.Result, error) {
-	perTask := revision.PerTask(c)
-	if perTask && (c.Action == "start" || c.Action == "submit") {
-		pf, err := a.transactions().PreflightAction(ctx, c)
-		if err != nil {
-			return transaction.Result{}, err
-		}
-		ctx = transaction.WithActionPreflight(ctx, pf)
-	}
-	var preLockTasks []string
-	if !perTask {
-		preLockTasks = a.resolvePreLockTaskIDs(ctx, c)
-	}
-	var (
-		result  transaction.Result
-		nextRev int64
-	)
-	err := pgx.BeginFunc(ctx, a.db, func(tx pgx.Tx) error {
-		locked, err := revision.Acquire(ctx, tx, c, preLockTasks, a.project)
-		if err != nil {
-			return err
-		}
-		var changedTasks []string
-		result.Task, err = a.transactions().NewWork(ctx, tx).Apply(c, &result, &changedTasks)
-		if err != nil {
-			return err
-		}
-		nextRev, err = locked.Advance(ctx, result.Task, changedTasks)
-		return err
-	})
-	if err == nil {
-		result.Rev = nextRev
-	}
-	return result, err
+	return a.base().Change(ctx, a.transactions(), c, harness.ChangeOptions{})
 }
 
 func (a *App) Handler(host string) http.Handler {
-	a.credentials()
-	r := chi.NewRouter()
-	r.Use(func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-			w.Header().Set("Cache-Control", "no-store")
-			p := a.credentials().ResolvePrincipal(req, host)
-			next.ServeHTTP(w, req.WithContext(deskkit.WithPrincipal(req.Context(), p)))
-		})
-	})
-	cfg := huma.DefaultConfig("Vernier Mail Test", "1.0.0")
-	cfg.OpenAPIPath, cfg.DocsPath, cfg.SchemasPath, cfg.CreateHooks = "", "", "", nil
-	api := humachi.New(r, cfg)
-
-	handlers := mail.API[commands.CommandRecord]{
+	b := a.base()
+	creds := b.Credentials()
+	r, api := harness.NewHumaRouter("Vernier Mail Test", "", harness.SecurityMiddleware(harness.SecurityOptions{
+		Host: host, Creds: creds, Permissive: true,
+	}))
+	handlers := mail.API[any]{
 		Revision:          func(ctx context.Context) (int64, error) { return dbgen.New(a.db).GetDeskRev(ctx) },
 		AgentActions:      map[string]bool{"receive": true, "ask": true, "critical": true, "plan": true, "start": true, "submit": true},
 		HasRequiredChecks: func(action.Criteria) bool { return false },
 		Warnings:          func() mail.PlanWarnings { return noopPlanWarnings{} },
 		Execute: func(ctx context.Context, actor, id string, payload, body Command) (transaction.Result, error) {
-			return commands.ExecuteIdempotent(ctx, &commands.Store{DB: a.db}, actor, "action", id, payload, func() (transaction.Result, bool, error) {
+			return b.ExecuteIdempotentAction(ctx, actor, id, payload, func() (transaction.Result, bool, error) {
 				res, err := a.change(ctx, body)
 				return res, false, err
 			})
 		},
-		Lookup: func(ctx context.Context, id string) (commands.CommandRecord, string, error) {
-			rec, err := (&commands.Store{DB: a.db}).GetCommandRecord(ctx, id)
+		Lookup: func(ctx context.Context, id string) (any, string, error) {
+			rec, err := b.Commands().GetCommandRecord(ctx, id)
 			return rec, rec.Actor, err
 		},
 		State: mail.State{
-			Read: func(ctx context.Context) (json.RawMessage, error) {
-				var raw json.RawMessage
-				err := a.db.QueryRow(ctx, stateQuery).Scan(&raw)
-				return raw, err
-			},
-			FilterAgent:   projection.FilterStateForAgent,
+			Read:          b.ReadRawState,
+			FilterAgent:   harness.FilterStateForAgent,
 			Priorities:    func(raw json.RawMessage) (json.RawMessage, error) { return raw, nil },
 			MergeWarnings: func(raw json.RawMessage, _ map[string]gitcheck.Repository) (json.RawMessage, error) { return raw, nil },
 			Integrations:  func(context.Context, json.RawMessage) []gitcheck.Integration { return nil },
@@ -244,131 +107,37 @@ func (a *App) Handler(host string) http.Handler {
 		},
 	}
 	handlers.Register(api)
-	r.Get("/", func(w http.ResponseWriter, req *http.Request) {
-		a.credentials().IssueOperatorSessionCookie(w, req, host)
-		w.WriteHeader(http.StatusOK)
-	})
+	harness.RegisterRootCookie(r, creds, host)
 	return r
 }
 
-func operatorCookieForHandler(h http.Handler, host string) *http.Cookie {
-	req := httptest.NewRequest(http.MethodGet, "http://"+host+"/", nil)
-	req.Host = host
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	for _, ck := range rec.Result().Cookies() {
-		if ck.Name == operatorSessionCookieName {
-			return ck
-		}
-	}
-	return nil
-}
-
 func attachOperatorSession(req *http.Request, h http.Handler, host string) {
-	if ck := operatorCookieForHandler(h, host); ck != nil {
-		req.AddCookie(ck)
-		req.Header.Set("Sec-Fetch-Site", "same-origin")
-	}
+	harness.AttachOperatorSession(req, h, host)
 }
 
 func postFeature(h http.Handler, cmd Command) *httptest.ResponseRecorder {
-	raw, err := json.Marshal(cmd)
-	if err != nil {
-		panic(err)
-	}
-	req := httptest.NewRequest(http.MethodPost, origin+"/api/action", bytes.NewReader(raw))
-	req.Header.Set("X-VRN-Desk", "1")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", origin)
-	attachOperatorSession(req, h, testHost)
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-	return rec
+	return harness.PostFeature(h, cmd)
 }
 
 func acceptedAction(t *testing.T, rec *httptest.ResponseRecorder) transaction.Result {
 	t.Helper()
-	var result transaction.Result
-	if rec.Code != 200 || json.Unmarshal(rec.Body.Bytes(), &result) != nil {
-		t.Fatalf("action failed: HTTP %d: %s", rec.Code, rec.Body)
-	}
-	return result
-}
-
-type client struct {
-	handler http.Handler
-	cookie  *http.Cookie
-	desktest.Snapshot
-}
-
-func (c *client) ensureSession(t *testing.T) {
-	t.Helper()
-	ck := operatorCookieForHandler(c.handler, testHost)
-	if ck == nil {
-		t.Fatalf("GET / did not issue %s cookie", operatorSessionCookieName)
-	}
-	c.cookie = ck
-}
-
-func (c *client) read(t *testing.T) {
-	t.Helper()
-	c.ensureSession(t)
-	req := httptest.NewRequest("GET", origin+"/api/state", nil)
-	req.Header.Set("X-VRN-Desk", "1")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.AddCookie(c.cookie)
-	rec := httptest.NewRecorder()
-	c.handler.ServeHTTP(rec, req)
-	var view struct {
-		Data  desktest.Snapshot
-		Scope string
-	}
-	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" {
-		t.Fatalf("state HTTP %d: %s", rec.Code, rec.Body)
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
-		t.Fatal(err)
-	}
-	c.Snapshot = view.Data
-}
-
-func (c *client) post(t *testing.T, cmd Command, want int) string {
-	t.Helper()
-	c.ensureSession(t)
-	before := c.Snapshot
-	if cmd.Rev == 0 {
-		cmd.Rev = before.Rev
-	}
-	body, err := json.Marshal(cmd)
+	res, err := harness.DecodeActionResult(rec)
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest("POST", origin+"/api/action", bytes.NewReader(body))
-	req.Header.Set("X-VRN-Desk", "1")
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Origin", origin)
-	req.AddCookie(c.cookie)
-	rec := httptest.NewRecorder()
-	c.handler.ServeHTTP(rec, req)
-	if rec.Code != want {
-		t.Fatalf("%s HTTP %d, want %d: %s", cmd.Action, rec.Code, want, rec.Body)
-	}
-	c.read(t)
-	if want != 200 {
-		if diff := cmp.Diff(before, c.Snapshot); diff != "" {
-			t.Fatalf("desk state (-want +got):\n%s", diff)
-		}
-		return ""
-	}
-	if c.Rev != before.Rev+1 {
-		t.Fatalf("%s revision %d after %d", cmd.Action, c.Rev, before.Rev)
-	}
-	var result struct{ Task string }
-	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
-		t.Fatal(err)
-	}
-	return result.Task
+	return res
+}
+
+type client struct {
+	harness.Client
+	handler http.Handler
+}
+
+func (c *client) read(t *testing.T) { t.Helper(); c.Handler = c.handler; c.Read(t) }
+func (c *client) post(t *testing.T, cmd Command, want int) string {
+	t.Helper()
+	c.Handler = c.handler
+	return c.Post(t, cmd, want)
 }
 
 type projectFixture struct {
@@ -379,10 +148,6 @@ type projectFixture struct {
 
 func newProjectFixture(t *testing.T) *projectFixture {
 	t.Helper()
-	if stateQuery == "" {
-		stateQuery = desktest.ReadDeskSQL(t, "state.sql")
-	}
-	_, pool := pgSuite.Database(t, desktest.Project)
 	repoDir := desktest.InitGitRepo(t)
 	desktest.RunGit(t, repoDir, "commit", "--allow-empty", "-m", "test: baseline")
 	desktest.RunGit(t, repoDir, "switch", "-c", "feat/one")
@@ -390,14 +155,17 @@ func newProjectFixture(t *testing.T) *projectFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(t.Context(), `INSERT INTO ctx_next.desk_project(id, repo, branch) VALUES (1, $1, 'main') ON CONFLICT (id) DO UPDATE SET repo=$1, branch='main'`, repo.Key); err != nil {
+	b := harness.NewBase(t, &pgSuite, "", repo, nil)
+	stateQuery = b.StateQuery
+	if _, err := b.DB.Exec(t.Context(), `INSERT INTO ctx_next.desk_project(id, repo, branch) VALUES (1, $1, 'main') ON CONFLICT (id) DO UPDATE SET repo=$1, branch='main'`, repo.Key); err != nil {
 		if !strings.Contains(err.Error(), "desk_project") {
 			t.Fatal(err)
 		}
 	}
-	a := &App{db: pool, project: repo.Key, repos: map[string]gitcheck.Repository{repo.Key: repo}}
+	a := &App{db: b.DB, project: b.Project, repos: b.Repos, h: b}
+	h := a.Handler(testHost)
 	f := &projectFixture{
-		client: client{handler: a.Handler(testHost)},
+		client: client{Client: harness.Client{Handler: h, StrictDiff: true}, handler: h},
 		app:    a,
 		git: func(args ...string) string {
 			t.Helper()

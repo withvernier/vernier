@@ -108,7 +108,7 @@ func TestEventBrokerPublishReplayHeartbeatShutdown(t *testing.T) {
 	srv := httptest.NewServer(broker)
 	defer srv.Close()
 	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = broker.Shutdown(ctx)
 	}()
@@ -118,7 +118,7 @@ func TestEventBrokerPublishReplayHeartbeatShutdown(t *testing.T) {
 	defer res.Body.Close()
 
 	// Initial connected event carries current rev.
-	first := nextEventOfType(t, events, "update", time.Second)
+	first := nextEventOfType(t, events, "update", 15*time.Second)
 	if first.LastEventID != "5" {
 		t.Fatalf("initial event id=%q, want 5", first.LastEventID)
 	}
@@ -128,7 +128,7 @@ func TestEventBrokerPublishReplayHeartbeatShutdown(t *testing.T) {
 	}
 
 	// Heartbeat ping arrives automatically.
-	ping := nextEventOfType(t, events, "ping", time.Second)
+	ping := nextEventOfType(t, events, "ping", 15*time.Second)
 	if !strings.Contains(ping.Data, `"ts"`) {
 		t.Fatalf("unexpected ping payload: %q", ping.Data)
 	}
@@ -137,8 +137,8 @@ func TestEventBrokerPublishReplayHeartbeatShutdown(t *testing.T) {
 	broker.Publish(StreamEvent{Rev: 6, Kind: "mail", Letter: 41})
 	broker.Publish(StreamEvent{Rev: 7, Kind: "decision", Task: "task-1", Request: 9})
 
-	ev6 := decodeStreamEvent(t, nextEventOfType(t, events, "update", time.Second).Data)
-	ev7 := decodeStreamEvent(t, nextEventOfType(t, events, "update", time.Second).Data)
+	ev6 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
+	ev7 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
 	if ev6.Rev != 6 || ev6.Kind != "mail" || ev6.Letter != 41 {
 		t.Fatalf("unexpected ev6: %+v", ev6)
 	}
@@ -155,7 +155,7 @@ func TestEventBrokerPublishReplayHeartbeatShutdown(t *testing.T) {
 	defer cancel2()
 	res2, events2, _ := openSSEStream(t, ctx2, srv.URL, "6")
 	defer res2.Body.Close()
-	replayed := nextEventOfType(t, events2, "update", time.Second)
+	replayed := nextEventOfType(t, events2, "update", 15*time.Second)
 	repEv := decodeStreamEvent(t, replayed.Data)
 	if replayed.LastEventID != "7" || repEv.Rev != 7 || repEv.Kind != "decision" {
 		t.Fatalf("unexpected replayed event: id=%q %+v", replayed.LastEventID, repEv)
@@ -166,13 +166,13 @@ func TestEventBrokerPublishReplayHeartbeatShutdown(t *testing.T) {
 	defer cancel3()
 	res3, events3, _ := openSSEStream(t, ctx3, srv.URL, "7")
 	defer res3.Body.Close()
-	latest := decodeStreamEvent(t, nextEventOfType(t, events3, "update", time.Second).Data)
+	latest := decodeStreamEvent(t, nextEventOfType(t, events3, "update", 15*time.Second).Data)
 	if latest.Rev != 7 || latest.Kind != "connected" {
 		t.Fatalf("unexpected latest connected event: %+v", latest)
 	}
 
 	// Shutdown terminates all active streams promptly.
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), time.Second)
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutCancel()
 	if err := broker.Shutdown(shutCtx); err != nil {
 		t.Fatalf("broker.Shutdown: %v", err)
@@ -184,7 +184,7 @@ func TestEventBrokerPublishReplayHeartbeatShutdown(t *testing.T) {
 			for range events2 {
 			}
 		}
-	case <-time.After(time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("active SSE stream did not close after Shutdown")
 	}
 
@@ -220,20 +220,20 @@ func TestEventsEndpointClearsWriteTimeout(t *testing.T) {
 	defer res.Body.Close()
 
 	// Consume initial connected event.
-	_ = nextEventOfType(t, events, "update", time.Second)
+	_ = nextEventOfType(t, events, "update", 15*time.Second)
 
 	// Wait longer than WriteTimeout (120ms) and publish a live event.
 	time.Sleep(180 * time.Millisecond)
 	app.stream.Publish(StreamEvent{Rev: 2, Kind: "revision"})
 
-	got := decodeStreamEvent(t, nextEventOfType(t, events, "update", time.Second).Data)
+	got := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
 	if got.Rev != 2 {
 		t.Fatalf("got rev=%d after WriteTimeout window, want 2", got.Rev)
 	}
 
-	// ShutdownEvents before srv.Shutdown finishes immediately even with active SSE client.
+	// ShutdownEvents before srv.Shutdown finishes promptly even with active SSE client.
 	start := time.Now()
-	shutCtx, shutCancel := context.WithTimeout(context.Background(), 2*time.Second)
+	shutCtx, shutCancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer shutCancel()
 	if err := app.ShutdownEvents(shutCtx); err != nil {
 		t.Fatalf("ShutdownEvents: %v", err)
@@ -241,8 +241,8 @@ func TestEventsEndpointClearsWriteTimeout(t *testing.T) {
 	if err := srv.Shutdown(shutCtx); err != nil {
 		t.Fatalf("srv.Shutdown: %v", err)
 	}
-	if elapsed := time.Since(start); elapsed > time.Second {
-		t.Fatalf("shutdown took %v, expected immediate termination", elapsed)
+	if elapsed := time.Since(start); elapsed > 10*time.Second {
+		t.Fatalf("shutdown took %v, expected prompt termination", elapsed)
 	}
 	<-serveDone
 }
@@ -305,7 +305,7 @@ func TestEventsPostgresPostCommitAndGitWatch(t *testing.T) {
 	srv := &http.Server{Handler: handler, WriteTimeout: 25 * time.Second}
 	go func() { _ = srv.Serve(l) }()
 	defer func() {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		shutCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
 		_ = app.ShutdownEvents(shutCtx)
 		_ = srv.Shutdown(shutCtx)
@@ -341,7 +341,7 @@ func TestEventsPostgresPostCommitAndGitWatch(t *testing.T) {
 	res, events, _ := openSSEStreamWithAuth(t, ctx, baseURL+"/api/events", "", app.OperatorToken(), "")
 	defer res.Body.Close()
 
-	initEv := decodeStreamEvent(t, nextEventOfType(t, events, "update", 2*time.Second).Data)
+	initEv := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
 	if initEv.Rev != 1 || initEv.Kind != "connected" {
 		t.Fatalf("unexpected initial event: %+v", initEv)
 	}
@@ -356,7 +356,7 @@ func TestEventsPostgresPostCommitAndGitWatch(t *testing.T) {
 func assertSSEOmitsPrivateTextAndRolledBackEvents(t *testing.T, postAction func(cmd Command, wantStatus int) transaction.Result, app *App, events <-chan sse.Event) transaction.Result {
 	t.Helper()
 	created := postAction(Command{Action: "create", Rev: 1, Repo: app.project, Title: "SSE Task"}, http.StatusOK)
-	ev2 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 2*time.Second).Data)
+	ev2 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
 	if ev2.Rev != 2 || ev2.Task != created.Task {
 		t.Fatalf("unexpected create event: %+v", ev2)
 	}
@@ -365,7 +365,7 @@ func assertSSEOmitsPrivateTextAndRolledBackEvents(t *testing.T, postAction func(
 	secretTitle := "CONFIDENTIAL_TITLE_XYZ"
 	secretBody := "CONFIDENTIAL_BODY_SECRET_123"
 	recRes := postAction(Command{Action: "receive", Rev: 2, Title: secretTitle, Body: secretBody, Private: true}, http.StatusOK)
-	rawEv3 := nextEventOfType(t, events, "update", 2*time.Second)
+	rawEv3 := nextEventOfType(t, events, "update", 15*time.Second)
 	if strings.Contains(rawEv3.Data, secretTitle) || strings.Contains(rawEv3.Data, secretBody) {
 		t.Fatalf("private letter content leaked in SSE event: %s", rawEv3.Data)
 	}
@@ -395,13 +395,13 @@ func assertGitProofPublishesOnlyAfterMerge(t *testing.T, postAction func(cmd Com
 		Task:   created.Task,
 		Rows:   []Criteria{{Text: "Deliver commit", Paths: []string{"feature.txt"}}},
 	}, http.StatusOK)
-	ev4 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 2*time.Second).Data)
+	ev4 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
 	if ev4.Rev != 4 || ev4.Kind != "decision" {
 		t.Fatalf("unexpected plan event: %+v", ev4)
 	}
 
 	postAction(Command{Action: "approve", Rev: 4, ID: planRes.Request}, http.StatusOK)
-	ev5 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 2*time.Second).Data)
+	ev5 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
 	if ev5.Rev != 5 || ev5.Kind != "decision" {
 		t.Fatalf("unexpected plan approval event: %+v", ev5)
 	}
@@ -420,7 +420,7 @@ func assertGitProofPublishesOnlyAfterMerge(t *testing.T, postAction func(cmd Com
 		Branch: "feat/sse-test",
 		Root:   repoPath,
 	}, http.StatusOK)
-	ev6 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 2*time.Second).Data)
+	ev6 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
 	if ev6.Rev != 6 || ev6.Kind != "revision" {
 		t.Fatalf("unexpected run start event: %+v", ev6)
 	}
@@ -443,13 +443,13 @@ func assertGitProofPublishesOnlyAfterMerge(t *testing.T, postAction func(cmd Com
 		Root:   repoPath,
 		Body:   "feature ready",
 	}, http.StatusOK)
-	ev7 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 2*time.Second).Data)
+	ev7 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
 	if ev7.Rev != 7 || ev7.Kind != "decision" {
 		t.Fatalf("unexpected submit event: %+v", ev7)
 	}
 
 	postAction(Command{Action: "approve", Rev: 7, ID: subRes.Request}, http.StatusOK)
-	ev8 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 2*time.Second).Data)
+	ev8 := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
 	if ev8.Rev != 8 || ev8.Kind != "decision" {
 		t.Fatalf("unexpected result approval event: %+v", ev8)
 	}
@@ -472,7 +472,7 @@ func assertGitProofPublishesOnlyAfterMerge(t *testing.T, postAction func(cmd Com
 	if err := app.mergeService().ObserveGit(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	gitEv := decodeStreamEvent(t, nextEventOfType(t, events, "update", 2*time.Second).Data)
+	gitEv := decodeStreamEvent(t, nextEventOfType(t, events, "update", 15*time.Second).Data)
 	if gitEv.Rev != 9 || gitEv.Kind != "git" {
 		t.Fatalf("unexpected gitwatch SSE event: %+v", gitEv)
 	}

@@ -1,9 +1,7 @@
 package delivery_test
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +16,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/desktest"
+	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/orchestration/delivery"
 	"vernier/internal/desk/transaction"
@@ -175,7 +174,7 @@ func (m *deliveryMergeHarness) ObserveGit(ctx context.Context) error {
 			store.RecordCodeFact("", completion.BuildCodeCompletionFact(sha, repo.Branch, heads[i], true, &now))
 		}
 		if nextRev > 0 {
-			m.app.stream.Publish(deskkit.StreamEvent{Rev: nextRev, Kind: "git"})
+			m.app.base().Hub().Publish(deskkit.StreamEvent{Rev: nextRev, Kind: "git"})
 		}
 	}
 	return err
@@ -255,8 +254,9 @@ func newProjectFixture(t *testing.T) *projectFixture {
 	root := a.repos[a.project].Path
 	desktest.RunGit(t, root, "commit", "--allow-empty", "-m", "test: baseline")
 	desktest.RunGit(t, root, "switch", "-c", "feat/one")
+	h := a.Handler(testHost)
 	f := &projectFixture{
-		client: client{handler: a.Handler(testHost)},
+		client: client{Client: harness.Client{Handler: h, StrictDiff: true}, handler: h},
 		app:    a,
 		git: func(args ...string) string {
 			t.Helper()
@@ -269,10 +269,8 @@ func newProjectFixture(t *testing.T) *projectFixture {
 
 func criticalAccept(t *testing.T, c *client, cmd Command) transaction.Result {
 	t.Helper()
-	cmd.Rev = c.Rev
-	result := acceptedAction(t, postFeature(c.handler, cmd))
-	c.read(t)
-	return result
+	c.Handler = c.handler
+	return c.CriticalAccept(t, cmd)
 }
 
 func assertTablesExist(t *testing.T, ctx context.Context, db *pgxpool.Pool, tables ...string) {
@@ -297,39 +295,24 @@ func assertRepeatMigrateNoop(t *testing.T, ctx context.Context, app *App) {
 	if len(results) != 0 {
 		t.Fatalf("expected 0 goose migrations on repeat run, got %d", len(results))
 	}
-	seen := make(map[string]int, len(trace))
-	allowed := map[string]bool{"000_create_schema.sql": true, "011_trgm_extension.sql": true, "012_search_trgm_index.sql": true}
-	for _, name := range trace {
-		if seen[name]++; seen[name] > 1 {
-			t.Fatalf("migration %s executed %d times in a single migrate run: %v", name, seen[name], trace)
-		}
-		if !allowed[name] {
-			t.Fatalf("unexpected schema migration %s re-applied on already-migrated DB: %v", name, trace)
-		}
+	if name, count, unexpected := harness.UnexpectedSchemaMigration(trace); count > 1 {
+		t.Fatalf("migration %s executed %d times in a single migrate run: %v", name, count, trace)
+	} else if unexpected {
+		t.Fatalf("unexpected schema migration %s re-applied on already-migrated DB: %v", name, trace)
 	}
 }
 
 func doCloseTaskReq(t *testing.T, handler http.Handler, host, method, path, actor string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	var buf bytes.Buffer
-	if body != nil {
-		if err := json.NewEncoder(&buf).Encode(body); err != nil {
-			t.Fatalf("marshal: %v", err)
+	rdr, err := harness.MarshalJSONBody(body)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return harness.SendJSON(handler, host, method, path, rdr, body != nil, func(req *http.Request) {
+		if actor == "" || actor == "operator" {
+			attachOperatorSession(req, handler, host)
+		} else {
+			req.Header.Set("X-VRN-Actor", actor)
 		}
-	}
-	req := httptest.NewRequest(method, "http://"+host+path, &buf)
-	req.Host = host
-	req.Header.Set("X-VRN-Desk", "1")
-	req.Header.Set("Origin", "http://"+host)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
-	}
-	if actor == "" || actor == "operator" {
-		attachOperatorSession(req, handler, host)
-	} else {
-		req.Header.Set("X-VRN-Actor", actor)
-	}
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	return rec
+	})
 }
