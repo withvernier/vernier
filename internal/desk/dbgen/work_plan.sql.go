@@ -10,6 +10,76 @@ import (
 	"encoding/json"
 )
 
+const listActiveBranchRequiredChecks = `-- name: ListActiveBranchRequiredChecks :many
+SELECT
+    t.id::text AS task_id,
+    i.number,
+    i.repo,
+    i.branch,
+    COALESCE(t.closed_status, w.state, '')::text AS state,
+    COALESCE(t.closed_status, '')::text AS closed_status,
+    pp.part,
+    pp.required_checks
+FROM task t
+JOIN item i ON i.task_id = t.id
+JOIN current_plan p ON p.task_id = t.id
+JOIN plan_part pp ON pp.task_id = t.id AND pp.plan_rev = p.plan_rev
+LEFT JOIN work_progress w ON w.task_id = t.id
+WHERE btrim(i.branch) = $1::text
+  AND ($2::text = '' OR btrim(i.repo) = $2::text)
+  AND ($3::text = '' OR t.id::text <> $3::text)
+  AND t.closed_status IS NULL
+  AND COALESCE(w.state, '') NOT IN ('evidence_complete', 'cancelled', 'superseded', 'closed', 'done', 'merged')
+  AND cardinality(pp.required_checks) > 0
+ORDER BY i.number, substring(pp.part, 2)::int
+`
+
+type ListActiveBranchRequiredChecksParams struct {
+	Branch        string `json:"branch"`
+	Repo          string `json:"repo"`
+	ExcludeTaskID string `json:"exclude_task_id"`
+}
+
+type ListActiveBranchRequiredChecksRow struct {
+	TaskID         string   `json:"task_id"`
+	Number         *int32   `json:"number"`
+	Repo           string   `json:"repo"`
+	Branch         string   `json:"branch"`
+	State          string   `json:"state"`
+	ClosedStatus   string   `json:"closed_status"`
+	Part           string   `json:"part"`
+	RequiredChecks []string `json:"required_checks"`
+}
+
+func (q *Queries) ListActiveBranchRequiredChecks(ctx context.Context, arg ListActiveBranchRequiredChecksParams) ([]ListActiveBranchRequiredChecksRow, error) {
+	rows, err := q.db.Query(ctx, listActiveBranchRequiredChecks, arg.Branch, arg.Repo, arg.ExcludeTaskID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListActiveBranchRequiredChecksRow{}
+	for rows.Next() {
+		var i ListActiveBranchRequiredChecksRow
+		if err := rows.Scan(
+			&i.TaskID,
+			&i.Number,
+			&i.Repo,
+			&i.Branch,
+			&i.State,
+			&i.ClosedStatus,
+			&i.Part,
+			&i.RequiredChecks,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const planFindCriterionRevision = `-- name: PlanFindCriterionRevision :one
 SELECT
     COALESCE((

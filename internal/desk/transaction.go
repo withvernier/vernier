@@ -4,6 +4,8 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -19,9 +21,6 @@ import (
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
 )
-
-//go:embed tables.sql
-var tables string
 
 //go:embed state.sql
 var stateQuery string
@@ -65,9 +64,6 @@ type InputRef = transaction.InputRef
 type PartDecision = transaction.PartDecision
 type QuestionImpact = transaction.QuestionImpact
 type SyncRequest = transaction.SyncRequest
-
-//go:embed extensions.sql
-var extensions string
 
 const inputCheckKey = transaction.InputCheckKey
 const missingConfirmation = transaction.MissingConfirmation
@@ -137,21 +133,64 @@ func (m mailAdapter) RiskPolicy() reviewpolicy.RiskPolicy {
 func (m mailAdapter) Metadata(ctx context.Context) StateSnapshot {
 	branches := branchesFor(m.app)
 	checkoutBranch, checkoutDirty := branches.CheckoutStatus(ctx)
+	stale, staleReason := binaryFreshness(m.app, ctx)
 	snapshot := StateSnapshot{
-		Projects:       branches.ProjectDirectory(m.host),
-		ProjectID:      m.app.identity.ProjectID,
-		RepositoryID:   m.app.identity.RepositoryID,
-		BaseBranch:     branches.BaseBranch(),
-		ActiveBranch:   branches.ActiveBranch(),
-		CheckoutBranch: checkoutBranch,
-		CheckoutDirty:  checkoutDirty,
-		Project:        m.app.project,
-		Repos:          m.app.repos,
+		Projects:          branches.ProjectDirectory(m.host),
+		ProjectID:         m.app.identity.ProjectID,
+		RepositoryID:      m.app.identity.RepositoryID,
+		BaseBranch:        branches.BaseBranch(),
+		ActiveBranch:      branches.ActiveBranch(),
+		CheckoutBranch:    checkoutBranch,
+		CheckoutDirty:     checkoutDirty,
+		BinaryStale:       stale,
+		BinaryStaleReason: strings.TrimSpace(staleReason),
+		Project:           m.app.project,
+		Repos:             m.app.repos,
 	}
 	if m.app.project != "" {
 		snapshot.MergeOrigin = "http://" + m.host
 	}
 	return snapshot
+}
+
+func (m mailAdapter) ReadTaskDetail(ctx context.Context, taskID string, taskNumber int32) (int64, json.RawMessage, error) {
+	if m.app == nil || m.app.db == nil {
+		return 0, nil, errors.New("database unavailable")
+	}
+	row, err := dbgen.New(m.app.db).MailGetTaskDetailJSON(ctx, dbgen.MailGetTaskDetailJSONParams{
+		TaskID:     taskID,
+		TaskNumber: taskNumber,
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	return row.Rev, row.Task, nil
+}
+
+func (m mailAdapter) ReadLetterDetail(ctx context.Context, letterID int64) (int64, json.RawMessage, error) {
+	if m.app == nil || m.app.db == nil {
+		return 0, nil, errors.New("database unavailable")
+	}
+	row, err := dbgen.New(m.app.db).MailGetLetterDetailJSON(ctx, letterID)
+	if err != nil {
+		return 0, nil, err
+	}
+	return row.Rev, row.Letter, nil
+}
+
+func (m mailAdapter) ReadReviewDetail(ctx context.Context, reviewID int64) (int64, string, int32, json.RawMessage, error) {
+	if m.app == nil || m.app.db == nil {
+		return 0, "", 0, nil, errors.New("database unavailable")
+	}
+	row, err := dbgen.New(m.app.db).MailGetReviewDetailJSON(ctx, reviewID)
+	if err != nil {
+		return 0, "", 0, nil, err
+	}
+	var num int32
+	if row.TaskNumber != nil {
+		num = *row.TaskNumber
+	}
+	return row.Rev, row.TaskID, num, row.Review, nil
 }
 
 func registerMailAPI(a *App, api huma.API, host string) {
@@ -160,6 +199,7 @@ func registerMailAPI(a *App, api huma.API, host string) {
 		AgentActions: agentAllowedActions,
 		Commands:     adapter,
 		State:        mail.State{Source: adapter, Enricher: adapter},
+		Detail:       adapter,
 	}
 	handlers.Register(api)
 	search.RegisterAPI(api, a.search, func() *knowledge.UniversalSearch { return a.search().Universal(readState(a), runReadOnlyGit) })

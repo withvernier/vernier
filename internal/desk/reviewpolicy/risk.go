@@ -197,11 +197,13 @@ type riskSnapshot struct {
 }
 
 type riskTask struct {
-	ID      string       `json:"id"`
-	Plan    int          `json:"plan"`
-	Request int64        `json:"request"`
-	Parts   []riskPart   `json:"parts"`
-	History []riskReview `json:"history"`
+	ID           string       `json:"id"`
+	State        string       `json:"state"`
+	ClosedStatus string       `json:"closed_status"`
+	Plan         int          `json:"plan"`
+	Request      int64        `json:"request"`
+	Parts        []riskPart   `json:"parts"`
+	History      []riskReview `json:"history"`
 }
 
 type riskPart struct {
@@ -231,7 +233,7 @@ func ComputeRisks(data json.RawMessage) map[string]RiskProfile {
 	return ComputeRisksWithPolicy(data, DefaultRiskPolicy())
 }
 
-// ComputeRisksWithPolicy computes task and review RiskProfile entries using the given RiskPolicy.
+// ComputeRisksWithPolicy computes task and review RiskProfile entries for active tasks using the given RiskPolicy.
 func ComputeRisksWithPolicy(data json.RawMessage, policy RiskPolicy) map[string]RiskProfile {
 	out := map[string]RiskProfile{}
 	var snap riskSnapshot
@@ -241,10 +243,37 @@ func ComputeRisksWithPolicy(data json.RawMessage, policy RiskPolicy) map[string]
 	eff := policy.Effective()
 
 	for _, t := range snap.Tasks {
+		if isClosedRiskTask(t.State, t.ClosedStatus) {
+			continue
+		}
 		computeTaskRisks(out, t, eff)
 	}
 
 	return out
+}
+
+// ComputeSingleTaskRisksWithPolicy computes task and review RiskProfile entries for a single task JSON object,
+// including closed tasks when requested via a dedicated detail endpoint.
+func ComputeSingleTaskRisksWithPolicy(taskData json.RawMessage, policy RiskPolicy) map[string]RiskProfile {
+	out := map[string]RiskProfile{}
+	var task riskTask
+	if len(taskData) == 0 || json.Unmarshal(taskData, &task) != nil {
+		return out
+	}
+	computeTaskRisks(out, task, policy.Effective())
+	return out
+}
+
+func isClosedRiskTask(state, closedStatus string) bool {
+	if strings.TrimSpace(closedStatus) != "" {
+		return true
+	}
+	switch strings.TrimSpace(state) {
+	case "evidence_complete", "cancelled", "superseded", "closed", "done", "merged":
+		return true
+	default:
+		return false
+	}
 }
 
 func computeTaskRisks(out map[string]RiskProfile, t riskTask, eff RiskPolicy) {

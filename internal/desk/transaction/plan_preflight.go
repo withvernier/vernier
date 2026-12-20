@@ -2,12 +2,12 @@ package transaction
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
 
 	"vernier/internal/desk/core/planning"
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/openspec"
 )
@@ -112,68 +112,45 @@ func (w Work) loadActiveBranchCheckScenarios(repoKey, branch, excludeTaskID stri
 	if branch == "" {
 		return nil
 	}
-	var raw json.RawMessage
-	var err error
+	var q *dbgen.Queries
 	switch {
 	case w.Tx != nil:
-		err = w.Tx.QueryRow(w.Context, w.Services.StateQuery).Scan(&raw)
+		q = dbgen.New(w.Tx)
 	case w.Services != nil && w.Services.DB != nil:
-		err = w.Services.DB.QueryRow(w.Context, w.Services.StateQuery).Scan(&raw)
+		q = dbgen.New(w.Services.DB)
 	default:
 		return nil
 	}
-	if err != nil || len(raw) == 0 {
+	rows, err := q.ListActiveBranchRequiredChecks(w.Context, dbgen.ListActiveBranchRequiredChecksParams{
+		Branch:        branch,
+		Repo:          strings.TrimSpace(repoKey),
+		ExcludeTaskID: strings.TrimSpace(excludeTaskID),
+	})
+	if err != nil || len(rows) == 0 {
 		return nil
 	}
-	var snap struct {
-		Tasks []struct {
-			ID           string `json:"id"`
-			Number       int    `json:"number"`
-			Repo         string `json:"repo"`
-			Branch       string `json:"branch"`
-			State        string `json:"state"`
-			ClosedStatus string `json:"closed_status"`
-			Parts        []struct {
-				Key            string   `json:"key"`
-				RequiredChecks []string `json:"required_checks"`
-			} `json:"parts"`
-		} `json:"tasks"`
-	}
-	if json.Unmarshal(raw, &snap) != nil {
-		return nil
-	}
-	out := make([]planning.CheckEntry, 0)
-	for _, task := range snap.Tasks {
-		if task.ID == excludeTaskID || !planning.IsActiveTask(task.State, task.ClosedStatus) {
+	out := make([]planning.CheckEntry, 0, len(rows))
+	for _, row := range rows {
+		if !planning.IsActiveTask(row.State, row.ClosedStatus) || len(row.RequiredChecks) == 0 {
 			continue
 		}
-		if repoKey != "" && strings.TrimSpace(task.Repo) != repoKey {
-			continue
+		taskLabel := row.TaskID
+		if row.Number != nil && *row.Number > 0 {
+			taskLabel = fmt.Sprintf("VRN-%d", *row.Number)
 		}
-		if strings.TrimSpace(task.Branch) != branch {
-			continue
+		part := strings.TrimSpace(row.Part)
+		label := taskLabel
+		if part != "" {
+			label = taskLabel + ":" + part
 		}
-		taskLabel := task.ID
-		if task.Number > 0 {
-			taskLabel = fmt.Sprintf("VRN-%d", task.Number)
-		}
-		for _, part := range task.Parts {
-			if len(part.RequiredChecks) == 0 {
-				continue
-			}
-			label := taskLabel
-			if strings.TrimSpace(part.Key) != "" {
-				label = taskLabel + ":" + strings.TrimSpace(part.Key)
-			}
-			out = append(out, planning.CheckEntry{
-				TaskID: task.ID,
-				Label:  label,
-				Repo:   strings.TrimSpace(task.Repo),
-				Branch: strings.TrimSpace(task.Branch),
-				Part:   strings.TrimSpace(part.Key),
-				Checks: part.RequiredChecks,
-			})
-		}
+		out = append(out, planning.CheckEntry{
+			TaskID: row.TaskID,
+			Label:  label,
+			Repo:   strings.TrimSpace(row.Repo),
+			Branch: strings.TrimSpace(row.Branch),
+			Part:   part,
+			Checks: row.RequiredChecks,
+		})
 	}
 	return out
 }
