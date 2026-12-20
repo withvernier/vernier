@@ -6,7 +6,7 @@ import {
   buildRealityGraph,
   selectForwardHorizon,
 } from "@/lib/reality-graph";
-import { BASE_DOCS, makeEntity } from "./reality-graph/graph-test-fixtures";
+import { BASE_DOCS, makeEntity } from "../../test/helpers/graph-test-fixtures";
 
 describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
   it("builds deterministic C4, ADR, OpenSpec, Reflexion, and longest-prefix path edges", () => {

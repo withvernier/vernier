@@ -9,19 +9,22 @@ import { filterValidTrailSheets, pruneStaleTrails } from "@/app/trail-storage";
 import { postCoordinatorDispatchesSkip, postCoordinatorMode, postCoordinatorRefresh, postCoordinatorRunnerDryRun, postCoordinatorStopAll, putCoordinatorRunners } from "@/api/generated/desk";
 import type { DeskEventSourceLike } from "@/api/desk/sse";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { AgentChatOverlayView } from "@/features/coordinator/agent-chat-overlay";
+import { ChatActionCardList } from "@/features/coordinator/chat-action-card-message";
+import { ChatLiveAgentsDock } from "@/features/coordinator/chat-live-agents-dock";
+import { ChatSettingsDrawer } from "@/features/coordinator/chat-settings-drawer";
 import {
   CoordinatorHeaderPillView, fetchCoordinatorAutonomy, undoCoordinatorAutoMerge, updateCoordinatorAutonomy, vetoCoordinatorAutoMerge,
   type AutonomyAuditEntry, type CoordinatorAutonomyStatus,
 } from "@/features/coordinator/coordinator-header-pill";
 import { CoordinatorLogViewerView } from "@/features/coordinator/coordinator-log-viewer";
 import { createCoordinatorNotificationTracker, extractCoordinatorNotificationEvents } from "@/features/coordinator/coordinator-notifications";
-import { CoordinatorAutonomyBarView, CoordinatorOverlayView } from "@/features/coordinator/coordinator-overlay";
 import {
   AutonomyModeSelector, buildAutonomyParamsRequest, buildLimitsModeRequest, buildRunnersConfigForSave,
   CoordinatorLimitsEditor, CoordinatorRunnersPanel, validateAutonomyDraft, validateLimitsDraft,
 } from "@/features/coordinator/coordinator-runners-panel";
-import { CoordinatorSuggestBarView } from "@/features/coordinator/coordinator-suggest-bar";
-import { formatIdleDuration, parseCoordinatorLogLines, type CoordinatorStatusResponse, type DetectedRunner, type Dispatch, type DryRunResult } from "@/features/coordinator/types";
+import { GateDecisionActionBar } from "@/features/coordinator/gate-decision-card";
+import { formatIdleDuration, parseCoordinatorLogLines, type CoordinatorActionCardView, type CoordinatorStatusResponse, type DetectedRunner, type Dispatch, type DryRunResult } from "@/features/coordinator/types";
 import { appendLiveLogChunk, approveDispatchesByProfile, attachCoordinatorSSE, buildCoordinatorLimitsRequest, validateCoordinatorLimits, type CoordinatorLogStreamEvent } from "@/features/coordinator/use-coordinator";
 import { DeskOverlayStage, type DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
@@ -181,20 +184,15 @@ describe("Coordinator deep links and header pill", () => {
 
 describe("Launch confirmation panel and /api/coordinator/* contracts", () => {
   it("renders suggested dispatches with per-task profile select, approve/skip, and breaker banner", () => {
-    const html = renderToStaticMarkup(React.createElement(CoordinatorSuggestBarView, {
-      status: makeStatus({ paused_by_breaker: true, pause_reason: "2 сбоя подряд за 2m" }),
-      runners: makeRunners(), defaultProfile: "codex", busyAction: null, onApprove: () => {}, onSkip: () => {}, onResumeSuggest: () => {},
-    }));
-    expect(html).toContain('data-coordinator-suggest-bar="true"');
-    expect(html).toContain('data-coordinator-breaker-banner="true"');
-    expect(html).toContain("2 сбоя подряд за 2m");
-    expect(html).toContain('data-suggest-dispatch-id="101"');
-    expect(html).toContain('data-suggest-profile="101"');
-    expect(html).toContain("appearance-none");
-    expect(html).toContain("pr-6");
-    expect(html).toContain("synthetic-runner (не найден)");
-    expect(html).toContain('data-suggest-approve="true"');
-    expect(html).toContain('data-suggest-skip="true"');
+    const noop = () => {};
+    const status = makeStatus({ paused_by_breaker: true, pause_reason: "2 сбоя подряд за 2m" });
+    const html = renderToStaticMarkup(React.createElement(React.Fragment, null,
+      React.createElement(ChatLiveAgentsDock, { status, runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null, initialExpanded: true, onApprove: noop, onSkip: noop, onSetMode: noop }),
+      React.createElement(ChatSettingsDrawer, { section: "settings", onSectionChange: noop, status, runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null, onSetMode: noop, onClose: noop }),
+    ));
+    expect(html).toContain('data-chat-live-dock="true"'); expect(html).toContain('data-chat-settings-breaker="true"'); expect(html).toContain("2 сбоя подряд за 2m");
+    expect(html).toContain('data-dock-pending-dispatch="101"'); expect(html).toContain('data-chat-dock-start-wave="true"'); expect(html).toContain("VRN-346");
+    expect(html).toContain("codex"); expect(html).toContain("Запустить"); expect(html).toContain("Пропустить"); expect(html).toContain('data-chat-dock-status="breaker"');
   });
 
   it("groups approveDispatchesByProfile by runner profile and calls /api/coordinator/* with X-VRN-Desk", async () => {
@@ -233,40 +231,30 @@ describe("#coordinator sheet: stalled state, live logs, and runner settings", ()
       branch: "feat/vrn-350-r1", worktree_path: "/tmp/wt/vrn-350", last_activity_at: "2026-12-16T12:00:00Z",
     });
     const status = makeStatus({ active_count: 1, stalled_count: 1, ready_count: 1, dispatches: [makeDispatch({ id: 101, status: "pending_confirm" }), stalledDispatch] });
-    const html = renderToStaticMarkup(React.createElement(CoordinatorOverlayView, {
-      status, runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null,
-      initialTab: "dispatches", initialSelectedDispatchId: 205, nowMs,
-      initialLogs: { dispatch_id: 205, status: "stalled", log_path: "/tmp/coord-205.log", lines: "$ vrn agent test-guard\nwarning: no output for 5m\n[stderr] error: exit status 1" },
-      onClose: noop, onOpenTask: noop, onSetMode: noop, onRefreshPlan: noop, onStopAll: noop,
-      onApprove: noop, onSkip: noop, onStopDispatch: noop, onRetryDispatch: noop, onSaveRunners: noop, onDryRun: async () => null,
-    }));
-    expect(html).toContain('data-coordinator-overlay="true"');
-    expect(html).toContain('role="dialog"');
-    expect(html).toContain("max-w-[1040px]");
-    expect(html).toContain('data-slot="overlay-header"');
-    expect(html).toContain('data-coordinator-metric-strip="true"');
-    expect(html).toContain("Вернуться");
-    expect(html).toContain("Esc");
-    expect(html).toContain('data-coordinator-two-col="true"');
-    expect(html).toContain('data-coordinator-left-col="true"');
-    expect(html).toContain('data-coordinator-right-col="true"');
-    expect(html).toContain('data-coordinator-suggest-bar="true"');
-    expect(html).toContain('data-dispatch-status="stalled"');
-    expect(html).toContain('data-dispatch-idle="205"');
-    expect(html).toContain("простой 10м");
-    expect(html).toContain('data-dispatch-stop="205"');
-    expect(html).toContain('data-dispatch-retry="205"');
-    expect(html).toContain('data-coordinator-log-viewer="205"');
-    expect(html).toContain('data-log-open-task="VRN-350"');
-    expect(html).toContain("feat/vrn-350-r1");
-    expect(html).toContain("Worktree");
-    expect(html).toContain('data-log-copy="true"');
-    expect(html).toContain('data-log-stop="205"');
-    expect(html).toContain('data-log-retry="205"');
-    expect(html).toContain('data-log-tone="info"');
-    expect(html).toContain('data-log-tone="warn"');
-    expect(html).toContain('data-log-tone="error"');
-    expect(html).toContain("Автопрокрутка");
+    const html = renderToStaticMarkup(React.createElement(React.Fragment, null,
+      React.createElement(AgentChatOverlayView, {
+        chiefStatus: null, sessions: [], selectedSessionId: null, onSelectSession: noop, coordStatus: status,
+        runners: makeRunners(), defaultProfile: "codex", chiefProfile: "codex", onChangeChiefProfile: noop, enabled: true, busyAction: null,
+        chatEntries: [], cards: [], onWake: noop, onResetSession: noop, onDecideCard: noop, onClose: noop, onOpenTask: noop,
+        onSetMode: noop, onRefreshPlan: noop, onStopAll: noop, onApproveDispatches: noop, onSkipDispatches: noop,
+        onStopDispatch: noop, onRetryDispatch: noop, onSaveRunners: noop, onDryRun: async () => null,
+      }),
+      React.createElement(ChatLiveAgentsDock, {
+        status, runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null,
+        initialExpanded: true, initialLogDispatchId: 205, nowMs,
+        initialLogs: { dispatch_id: 205, status: "stalled", log_path: "/tmp/coord-205.log", lines: "$ vrn agent test-guard\nwarning: no output for 5m\n[stderr] error: exit status 1" },
+        onOpenTask: noop, onApprove: noop, onSkip: noop, onStopDispatch: noop, onRetryDispatch: noop,
+      }),
+    ));
+    expect(html).toContain('data-agent-chat-overlay="true"'); expect(html).toContain('role="dialog"'); expect(html).toContain("max-w-[1040px]");
+    expect(html).toContain('data-slot="overlay-header"'); expect(html).toContain('data-chat-live-dock="true"'); expect(html).toContain("Вернуться");
+    expect(html).toContain("Esc"); expect(html).toContain('data-chat-dock-start-wave="true"'); expect(html).toContain('data-dock-pending-dispatch="101"');
+    expect(html).toContain('data-dock-dispatch-row="205"'); expect(html).toContain("Завис"); expect(html).toContain('data-dock-dispatch-log-toggle="205"');
+    expect(html).toContain("10м"); expect(html).toContain('data-dock-dispatch-stop="205"'); expect(html).toContain('data-dock-dispatch-retry="205"');
+    expect(html).toContain('data-coordinator-log-viewer="205"'); expect(html).toContain('data-log-open-task="VRN-350"'); expect(html).toContain("feat/vrn-350-r1");
+    expect(html).toContain("Worktree"); expect(html).toContain('data-log-copy="true"'); expect(html).toContain('data-log-stop="205"');
+    expect(html).toContain('data-log-retry="205"'); expect(html).toContain('data-log-tone="info"'); expect(html).toContain('data-log-tone="warn"');
+    expect(html).toContain('data-log-tone="error"'); expect(html).toContain("Автопрокрутка"); expect(html).toContain("VRN-350");
   });
 
   it("renders runner settings panel with hook statuses and dry-run diagnostics", () => {
@@ -383,13 +371,14 @@ describe("Coordinator limits editing and validation", () => {
     expect(updated.wave_budget).toBe(20);
     expect(calls[0]).toEqual({ url: "/api/coordinator/mode", method: "POST", header: "1", body: '{"max_parallel":5,"wave_budget":20}' });
     const noop = () => {};
-    const overlayHtml = renderToStaticMarkup(React.createElement(CoordinatorOverlayView, {
+    const overlayHtml = renderToStaticMarkup(React.createElement(ChatSettingsDrawer, {
+      section: "settings", onSectionChange: noop,
       status: makeStatus({ max_parallel: 3, wave_budget: 15, wave_used: 2 }), runners: makeRunners(), defaultProfile: "codex",
-      enabled: true, busyAction: null, initialTab: "dispatches", initialLimitsOpen: true,
-      onClose: noop, onSetMode: noop, onRefreshPlan: noop, onStopAll: noop, onApprove: noop, onSkip: noop,
-      onStopDispatch: noop, onRetryDispatch: noop, onSaveRunners: noop, onDryRun: async () => null,
+      enabled: true, busyAction: null,
+      onClose: noop, onSetMode: noop, onRefreshPlan: noop, onStopAll: noop,
+      onRetryDispatch: noop, onSaveRunners: noop, onDryRun: async () => null,
     }));
-    expect(overlayHtml).toContain('data-coordinator-limits-toggle="true"');
+    expect(overlayHtml).toContain('data-chat-settings-drawer="true"');
     expect(overlayHtml).toContain('data-coordinator-limits-editor="inline"');
     expect(overlayHtml).toContain('data-coordinator-limit="max_parallel"');
     expect(overlayHtml).toContain('data-coordinator-limit="wave_budget"');
@@ -428,24 +417,18 @@ describe("Coordinator limits editing and validation", () => {
     await postCoordinatorMode({ reset_wave: true });
     expect(calls[0].body).toBe('{"reset_wave":true}');
     const noop = () => {};
-    const baseProps = {
-      runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null, initialTab: "dispatches" as const,
-      onClose: noop, onSetMode: noop, onRefreshPlan: noop, onStopAll: noop, onApprove: noop, onSkip: noop,
-      onStopDispatch: noop, onRetryDispatch: noop, onSaveRunners: noop, onDryRun: async () => null,
-    };
-    const exhaustedHtml = renderToStaticMarkup(React.createElement(CoordinatorOverlayView, { ...baseProps, status: makeStatus({ mode: "armed", wave_budget: 6, wave_used: 6, paused_by_breaker: false }) }));
-    expect(exhaustedHtml).toContain('data-coordinator-overlay-status="wave-limit"');
-    expect(exhaustedHtml).toContain("Авто · лимит 6/6");
-    expect(exhaustedHtml).toContain('data-wave-state="exhausted"');
-    expect(exhaustedHtml).toContain('data-coordinator-reset-wave="true"');
+    const renderStatusViews = (status: CoordinatorStatusResponse) => renderToStaticMarkup(React.createElement(React.Fragment, null,
+      React.createElement(ChatLiveAgentsDock, { status, runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null, onSetMode: noop }),
+      React.createElement(ChatSettingsDrawer, { section: "settings", onSectionChange: noop, status, runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null, onClose: noop, onSetMode: noop, onRefreshPlan: noop, onStopAll: noop, onRetryDispatch: noop, onSaveRunners: noop, onDryRun: async () => null }),
+    ));
+    const exhaustedHtml = renderStatusViews(makeStatus({ mode: "armed", wave_budget: 6, wave_used: 6, paused_by_breaker: false }));
+    expect(exhaustedHtml).toContain('data-chat-dock-status="wave-limit"'); expect(exhaustedHtml).toContain("Авто · лимит 6/6");
+    expect(exhaustedHtml).toContain('data-chat-settings-drawer="true"'); expect(exhaustedHtml).toContain('data-coordinator-limits-editor="inline"');
     expect(exhaustedHtml).toContain("Сбросить волну");
-    const unlimitedHtml = renderToStaticMarkup(React.createElement(CoordinatorOverlayView, { ...baseProps, initialLimitsOpen: true, status: makeStatus({ mode: "armed", wave_budget: 0, wave_used: 4 }) }));
-    expect(unlimitedHtml).toContain('data-coordinator-overlay-status="armed"');
-    expect(unlimitedHtml).toContain('data-wave-state="unlimited"');
-    expect(unlimitedHtml).toContain("Без лимита");
-    expect(unlimitedHtml).toContain("использовано 4");
-    expect(unlimitedHtml).not.toContain('data-coordinator-reset-wave="true"');
-    expect(unlimitedHtml).toContain('data-coordinator-wave-unlimited="true"');
+    const unlimitedHtml = renderStatusViews(makeStatus({ mode: "armed", wave_budget: 0, wave_used: 4 }));
+    expect(unlimitedHtml).toContain('data-chat-dock-status="active"'); expect(unlimitedHtml).toContain('data-chat-settings-drawer="true"');
+    expect(unlimitedHtml).toContain("Без лимита"); expect(unlimitedHtml).toContain('data-coordinator-limits-editor="inline"');
+    expect(unlimitedHtml).not.toContain("Сбросить волну"); expect(unlimitedHtml).toContain('data-coordinator-wave-unlimited="true"');
     expect(unlimitedHtml).toContain('checked=""');
   });
 });
@@ -551,24 +534,33 @@ describe("Autonomy Dial UI, probabilistic audit badge, and L4 veto/undo (VRN-403
     const nowMs = Date.parse("2026-12-17T10:00:03Z");
     const autonomy = makeAutonomyStatus({
       autonomy_mode: "green_autopilot",
-      pending_merges: [makeAutonomyEntry({ id: 301, task_key: "VRN-403", part_key: "R2", status: "veto_pending", veto_until: "2026-12-17T10:00:15Z" })],
-      recent_merges: [makeAutonomyEntry({ id: 302, task_key: "VRN-402", part_key: "R1", status: "merged", merged_sha: "95c7af27f5d4", veto_until: null })],
+      pending_merges: [makeAutonomyEntry({ id: 301, card_id: 701, task_key: "VRN-403", part_key: "R2", status: "veto_pending", veto_until: "2026-12-17T10:00:15Z" })],
+      recent_merges: [makeAutonomyEntry({ id: 302, card_id: 702, task_key: "VRN-402", part_key: "R1", status: "merged", merged_sha: "95c7af27f5d4", veto_until: null })],
       audit_log: [makeAutonomyEntry({ id: 303, task_key: "VRN-401", part_key: "R1", stage: "L3", audit_sampled: true, status: "escalated", reason: "Выборочный аудит (анти-дрейф)" })],
     });
+    const makeGate = (id: number, task: string, part: string, status: CoordinatorActionCardView["status"]): CoordinatorActionCardView => ({
+      id, turn_id: 1, kind: "gate_decision", priority: 0, risk_level: "low", confidentiality: "public",
+      dedupe_key: `gate:${task}:${part}`, state_digest: `d${id}`, task_key: task, part_key: part,
+      title: `A4 ${task} ${part}`, summary: "A4", rationale: ["OK"],
+      proposed_action: { gate: "A4", action: "merge", task_key: task, part_key: part, reason: "A4" },
+      status, created_at: "2026-12-17T10:00:00Z", updated_at: "2026-12-17T10:00:00Z",
+    });
+    const vetoCard = makeGate(701, "VRN-403", "R2", "veto_pending");
+    const mergedCard = makeGate(702, "VRN-402", "R1", "auto_executed");
     const noop = () => {};
-    const html = renderToStaticMarkup(React.createElement(CoordinatorOverlayView, {
-      status: makeStatus(), runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null, nowMs,
-      autonomy, onUpdateAutonomy: noop, onVetoMerge: noop, onUndoMerge: noop,
-      onClose: noop, onOpenTask: noop, onSetMode: noop, onRefreshPlan: noop, onStopAll: noop,
-      onApprove: noop, onSkip: noop, onStopDispatch: noop, onRetryDispatch: noop, onSaveRunners: noop, onDryRun: async () => null,
-    }));
+    const html = renderToStaticMarkup(React.createElement(TooltipProvider, null,
+      React.createElement(ChatActionCardList, { cards: [vetoCard, mergedCard], enabled: true, busyAction: null, autonomy, onDecide: noop, onVetoMerge: noop, onUndoMerge: noop }),
+      React.createElement(CoordinatorHeaderPillView, { status: makeStatus(), enabled: true, autonomy, busyAction: null, onSelectMode: noop, onRefreshPlan: noop, onStopAll: noop, onOpenCoordinator: noop }),
+    ));
     for (const token of [
-      'data-coordinator-autonomy-pill="green_autopilot"', 'data-autonomy-bar="true"', 'data-autonomy-veto-entry="301"', "Вето 12с", "Отменить авто-слияние",
-      'data-autonomy-recent-merge="302"', "95c7af2", "Откатить A4", 'data-autonomy-audit-sampled="303"', "Выборочный аудит", "VRN-401", "Выборочный аудит (анти-дрейф)",
+      'data-coordinator-autonomy="green_autopilot"', 'data-action-card="701"', 'data-gate-decision-veto="701"',
+      'data-action-card="702"', 'data-gate-decision-undo="702"', "VRN-403", "VRN-402",
+      'data-gate-decision-gate="A4"', 'data-action-card-status="veto_pending"', 'data-action-card-status="auto_executed"',
     ]) expect(html).toContain(token);
-    const barTree = CoordinatorAutonomyBarView({ autonomy, enabled: true, busyAction: null, nowMs, onVetoMerge: (id) => vetoCoordinatorAutoMerge(id), onUndoMerge: (id) => undoCoordinatorAutoMerge(id) });
-    (findElementProps(barTree, (p) => p["data-autonomy-veto-btn"] === 301)!.onClick as () => void)();
-    (findElementProps(barTree, (p) => p["data-autonomy-undo-btn"] === 302)!.onClick as () => void)();
+    const vetoBarTree = GateDecisionActionBar({ card: vetoCard, enabled: true, busyAction: null, autonomy, onVetoMerge: (id) => vetoCoordinatorAutoMerge(id) });
+    const undoBarTree = GateDecisionActionBar({ card: mergedCard, enabled: true, busyAction: null, autonomy, onUndoMerge: (id) => undoCoordinatorAutoMerge(id) });
+    (findElementProps(vetoBarTree, (p) => p["data-gate-decision-veto"] === 701)!.onClick as () => void)();
+    (findElementProps(undoBarTree, (p) => p["data-gate-decision-undo"] === 702)!.onClick as () => void)();
     await Promise.resolve();
     expect(calls).toEqual([
       { url: "/api/coordinator/autonomy/veto", method: "POST", header: "1", body: '{"id":301}' },

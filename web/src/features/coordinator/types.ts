@@ -519,8 +519,6 @@ export function requestOpenCoordinatorOverlay(tab?: CoordinatorOpenTab): void {
   }
 }
 
-export const requestOpenCoordinatorSheet = requestOpenCoordinatorOverlay;
-
 export function requestOpenAgentChat(): void {
   if (typeof window === "undefined") return;
   try {

@@ -11,7 +11,8 @@ import {
 import { deriveLiveConnectionState, LiveConnectionBanner } from "@/app";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { CoordinatorHeaderPillView } from "@/features/coordinator/coordinator-header-pill";
-import { CoordinatorOverlayView } from "@/features/coordinator/coordinator-overlay";
+import { ChatLiveAgentsDock } from "@/features/coordinator/chat-live-agents-dock";
+import { ChatSettingsDrawer } from "@/features/coordinator/chat-settings-drawer";
 import type { CoordinatorStatusResponse } from "@/features/coordinator/types";
 import { BatchMergeResultList } from "@/features/desk/batch-merge-dialog";
 import { EntityGitImpact } from "@/features/desk/sheets/entity-git-impact";
@@ -205,31 +206,17 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
         ),
       );
 
-    const renderOverlay = (opts: {
-      status: CoordinatorStatusResponse | null;
-      enabled?: boolean;
-      isError?: boolean;
-    }) =>
-      renderToStaticMarkup(
-        React.createElement(CoordinatorOverlayView, {
-          status: opts.status,
-          runners: [],
-          defaultProfile: "codex",
-          enabled: opts.enabled ?? true,
-          isError: opts.isError,
-          busyAction: null,
-          onClose: () => {},
-          onSetMode: () => {},
-          onRefreshPlan: () => {},
-          onStopAll: () => {},
-          onApprove: () => {},
-          onSkip: () => {},
-          onStopDispatch: () => {},
-          onRetryDispatch: () => {},
-          onSaveRunners: () => {},
-          onDryRun: async () => null,
-        }),
+    const renderOverlay = (opts: { status: CoordinatorStatusResponse | null; enabled?: boolean; isError?: boolean }) => {
+      const noop = () => {};
+      const enabled = opts.enabled ?? true;
+      return renderToStaticMarkup(
+        React.createElement(
+          React.Fragment, null,
+          React.createElement(ChatLiveAgentsDock, { status: opts.status, runners: [], defaultProfile: "codex", enabled, isError: opts.isError, busyAction: null }),
+          React.createElement(ChatSettingsDrawer, { section: "settings", onSectionChange: noop, status: opts.status, runners: [], defaultProfile: "codex", enabled, busyAction: null, onClose: noop, onSetMode: noop, onRefreshPlan: noop, onStopAll: noop, onRetryDispatch: noop, onSaveRunners: noop, onDryRun: async () => null }),
+        ),
       );
+    };
 
     it("shows explicit danger status on pill and overlay when isError=true (never calm 'Выкл' or green)", () => {
       const pillHtml = renderPill({ status: null, isError: true });
@@ -241,8 +228,8 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
       expect(pillHtml).not.toContain("bg-success-fg");
 
       const overlayHtml = renderOverlay({ status: null, isError: true });
-      expect(overlayHtml).toContain('data-coordinator-overlay-status="error"');
-      expect(overlayHtml).toContain('data-coordinator-fetch-error="true"');
+      expect(overlayHtml).toContain('data-chat-dock-status="error"');
+      expect(overlayHtml).toContain('data-chat-live-dock="true"');
       expect(overlayHtml).toContain("Ошибка связи");
     });
 
@@ -263,8 +250,8 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
       expect(pillHtml).not.toContain('data-coordinator-badge="active"');
 
       const overlayHtml = renderOverlay({ status: breakerStatus });
-      expect(overlayHtml).toContain('data-coordinator-overlay-status="breaker"');
-      expect(overlayHtml).toContain('data-coordinator-overlay-breaker="true"');
+      expect(overlayHtml).toContain('data-chat-dock-status="breaker"');
+      expect(overlayHtml).toContain('data-chat-settings-breaker="true"');
       expect(overlayHtml).toContain("3 сбоя подряд");
     });
 
@@ -282,9 +269,9 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
       expect(pillHtml).not.toContain('data-coordinator-badge="active"');
 
       const overlayHtml = renderOverlay({ status: cfgErrStatus });
-      expect(overlayHtml).toContain('data-coordinator-overlay-status="config-error"');
-      expect(overlayHtml).toContain('data-coordinator-config-error="true"');
-      expect(overlayHtml).toContain("invalid runner profile");
+      expect(overlayHtml).toContain('data-chat-dock-status="config-error"');
+      expect(overlayHtml).toContain("Ошибка конфигурации");
+      expect(overlayHtml).toContain('data-chat-live-dock="true"');
     });
   });
 

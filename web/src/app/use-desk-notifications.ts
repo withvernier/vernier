@@ -7,7 +7,7 @@ import {
   createCoordinatorNotificationTracker,
   type CoordinatorNotificationTracker,
 } from "@/features/coordinator/coordinator-notifications";
-import { requestOpenCoordinatorSheet } from "@/features/coordinator/types";
+import { requestOpenAgentChat } from "@/features/coordinator/types";
 import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import {
   createBrowserNotificationTracker,
@@ -84,7 +84,7 @@ function useCoordinatorNotificationsSync(params: {
       onSelect: () => {
         setKitOpen(false);
         setActiveOverlay(null);
-        requestOpenCoordinatorSheet("dispatches");
+        requestOpenAgentChat();
       },
     });
   }, [

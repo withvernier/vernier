@@ -1,0 +1,371 @@
+import type {
+  DeskInboxItem,
+  DeskReviewItem,
+  DeskTaskItem,
+} from "@/api/use-desk-data";
+import type { DecisionLevel } from "@/lib/color-coding";
+import type { DeskThreadLetter, LetterDiscrepancy } from "@/lib/thread-tree";
+import {
+  dedupeUnblocks,
+  humanStateLabel,
+  inferSystemArea,
+  isKnowledgeMaintenanceTitle,
+} from "./stream-entity-labels";
+import type { StreamEntity } from "./stream-items";
+
+function mergeTaskLetters(task: DeskTaskItem, matchedInbox: DeskInboxItem[]) {
+  const letterMap = new Map<number, DeskThreadLetter>();
+  for (const l of task.letters) letterMap.set(l.id, l);
+  for (const it of matchedInbox) {
+    for (const l of it.threadLetters ?? []) {
+      const existing = letterMap.get(l.id);
+      if (!existing) {
+        letterMap.set(l.id, l);
+      } else {
+        letterMap.set(l.id, {
+          ...existing,
+          ...l,
+          obsolete: Boolean(existing.obsolete || l.obsolete),
+          senderKind: l.senderKind ?? existing.senderKind,
+          channelLabel: l.channelLabel ?? existing.channelLabel,
+          suggestedTaskId: l.suggestedTaskId ?? existing.suggestedTaskId,
+          auditFindings: l.auditFindings ?? existing.auditFindings,
+          quarantined:
+            Boolean(existing.quarantined || l.quarantined) || undefined,
+        });
+      }
+    }
+  }
+  return Array.from(letterMap.values()).sort((a, b) => a.id - b.id);
+}
+
+function resolveTaskProvenance(
+  task: DeskTaskItem,
+  primaryInbox: DeskInboxItem | undefined,
+  matchedInbox: DeskInboxItem[],
+  matchedReview: DeskReviewItem | undefined,
+  letters: DeskThreadLetter[],
+) {
+  const isPendingInternalDecision = Boolean(
+    primaryInbox &&
+      primaryInbox.status === "pending" &&
+      (!primaryInbox.origin || primaryInbox.origin === "internal") &&
+      (primaryInbox.kind === "merge" ||
+        primaryInbox.kind === "review" ||
+        primaryInbox.kind === "decision" ||
+        primaryInbox.kind === "question"),
+  );
+
+  const externalInbox = isPendingInternalDecision
+    ? undefined
+    : ((primaryInbox?.origin && primaryInbox.origin !== "internal"
+        ? primaryInbox
+        : undefined) ??
+      matchedInbox.find((i) => i.origin === "external_ai") ??
+      matchedInbox.find((i) => i.origin === "external_human"));
+  const entityOrigin: "internal" | "external_human" | "external_ai" =
+    isPendingInternalDecision
+      ? "internal"
+      : (externalInbox?.origin ??
+        primaryInbox?.origin ??
+        (letters.some((l) => l.senderKind === "external_ai")
+          ? "external_ai"
+          : letters.some((l) => l.quarantined)
+            ? "external_human"
+            : "internal"));
+  const entityChannelLabel =
+    externalInbox?.channelLabel ??
+    primaryInbox?.channelLabel ??
+    matchedInbox.find((i) => i.channelLabel)?.channelLabel ??
+    letters.find((l) => l.channelLabel)?.channelLabel;
+  const entitySenderKind =
+    externalInbox?.senderKind ??
+    primaryInbox?.senderKind ??
+    matchedInbox.find((i) => i.senderKind)?.senderKind ??
+    letters[letters.length - 1]?.senderKind;
+  const entitySuggestedTaskId =
+    externalInbox?.suggestedTaskId ??
+    primaryInbox?.suggestedTaskId ??
+    matchedInbox.find((i) => i.suggestedTaskId)?.suggestedTaskId ??
+    letters.find((l) => l.suggestedTaskId)?.suggestedTaskId;
+  const entityAuditFindings = Array.from(
+    new Set([
+      ...(primaryInbox?.auditFindings ?? []),
+      ...matchedInbox.flatMap((i) => i.auditFindings ?? []),
+      ...letters.flatMap((l) => l.auditFindings ?? []),
+    ]),
+  );
+  // Existing tasks (VRN-N) must never display the unlinked incoming-message quarantine banner.
+  const entityQuarantined = false;
+  const entityResultRisk =
+    primaryInbox?.resultRisk ?? matchedReview?.resultRisk ?? task.resultRisk;
+  const entityOobCommit =
+    primaryInbox?.oobCommit ??
+    matchedInbox.find((i) => i.oobCommit)?.oobCommit ??
+    task.oobCommit;
+  const entitySessionMode =
+    task.sessionMode ??
+    primaryInbox?.sessionMode ??
+    matchedInbox.find((i) => i.sessionMode)?.sessionMode;
+  return {
+    entityOrigin,
+    entityChannelLabel,
+    entitySenderKind,
+    entitySuggestedTaskId,
+    entityAuditFindings,
+    entityQuarantined,
+    entityResultRisk,
+    entityOobCommit,
+    entitySessionMode,
+  };
+}
+
+function resolveTaskContent(
+  task: DeskTaskItem,
+  primaryInbox: DeskInboxItem | undefined,
+  matchedInbox: DeskInboxItem[],
+  matchedReview: DeskReviewItem | undefined,
+  letters: DeskThreadLetter[],
+  entityOobCommit: StreamEntity["oobCommit"],
+) {
+  const isPending = primaryInbox?.status === "pending";
+  const level: DecisionLevel =
+    primaryInbox?.level ??
+    (task.state === "needs_plan" ? "L1" : task.parts.length > 0 ? "L2" : "L1");
+
+  const latestLetter = letters[letters.length - 1];
+  const summary =
+    primaryInbox?.summary ||
+    latestLetter?.body.replace(/\s+/g, " ").trim().slice(0, 180) ||
+    task.parts[0]?.text ||
+    (task.kind === "group" ? "Группа задач проекта" : "");
+
+  const allPaths = Array.from(
+    new Set([
+      ...(primaryInbox?.paths ?? []),
+      ...(entityOobCommit?.files ?? []),
+      ...task.parts.flatMap((p) => p.paths),
+      ...(matchedReview?.paths ?? []),
+    ]),
+  );
+
+  const openspecFiles =
+    task.openspecFiles && task.openspecFiles.length > 0
+      ? task.openspecFiles
+      : (matchedReview?.openspec?.files ??
+        primaryInbox?.liveRef?.openspec?.files ??
+        []);
+
+  const hasDiff = Boolean(
+    matchedReview ||
+      openspecFiles.length > 0 ||
+      task.history.length > 0 ||
+      entityOobCommit?.commitSha ||
+      primaryInbox?.kind === "review" ||
+      primaryInbox?.kind === "merge",
+  );
+
+  const failedInputCheck = task.inputChecks.find((c) => c.status === "failed");
+  const liveDiscrepancy: LetterDiscrepancy | undefined =
+    primaryInbox?.discrepancy ??
+    matchedInbox.find((i) => i.discrepancy)?.discrepancy ??
+    (failedInputCheck
+      ? {
+          summary: `Обновился вход ${failedInputCheck.part} — требуется повторная сверка`,
+          targetKind: "spec",
+          targetId: task.code,
+          targetLabel: "Открыть план →",
+        }
+      : undefined);
+  return {
+    isPending,
+    level,
+    latestLetter,
+    summary,
+    allPaths,
+    openspecFiles,
+    hasDiff,
+    liveDiscrepancy,
+  };
+}
+
+function buildTaskDetails(
+  task: DeskTaskItem,
+  primaryInbox: DeskInboxItem | undefined,
+  matchedReview: DeskReviewItem | undefined,
+  letters: DeskThreadLetter[],
+  {
+    latestLetter,
+    summary,
+    allPaths,
+    openspecFiles,
+  }: ReturnType<typeof resolveTaskContent>,
+): Pick<
+  StreamEntity,
+  | "time"
+  | "author"
+  | "summary"
+  | "branch"
+  | "sha"
+  | "part"
+  | "parentTaskId"
+  | "supersededBy"
+  | "lastActivityAt"
+  | "paths"
+  | "unblocks"
+  | "openspecChange"
+  | "openspecFiles"
+  | "parts"
+  | "runs"
+  | "inputChecks"
+  | "history"
+  | "letters"
+  | "timeline"
+  | "markdownBody"
+> {
+  return {
+    time:
+      primaryInbox?.time ||
+      latestLetter?.timeLabel ||
+      task.history[0]?.at ||
+      "",
+    author: primaryInbox?.author || latestLetter?.sender || "Vernier",
+    summary,
+    branch: primaryInbox?.branch || task.branch || "main",
+    sha: primaryInbox?.commitSha || matchedReview?.sha || task.history[0]?.ref,
+    part: primaryInbox?.part || task.parts[0]?.key,
+    parentTaskId: task.parent,
+    supersededBy: task.supersededBy ?? primaryInbox?.supersededBy ?? null,
+    lastActivityAt: task.lastActivityAt,
+    paths: allPaths,
+    unblocks: dedupeUnblocks([
+      ...(primaryInbox?.unblocks ?? []),
+      ...(task.unblocks ?? []),
+    ]),
+    openspecChange:
+      task.openspecChange ?? matchedReview?.openspec?.change ?? null,
+    openspecFiles,
+    parts: task.parts,
+    runs: task.runs,
+    inputChecks: task.inputChecks,
+    history: task.history,
+    letters,
+    timeline: primaryInbox?.timeline ?? [
+      {
+        label: task.kind === "group" ? "Группа" : "Задача создана",
+        time: latestLetter?.timeLabel || "",
+        state: "done",
+      },
+      {
+        label: humanStateLabel(task.closedStatus || task.state, "В работе"),
+        time: task.history[0]?.at || "",
+        state:
+          task.state === "evidence_complete" ||
+          task.state === "done" ||
+          Boolean(task.closedStatus)
+            ? "done"
+            : "current",
+      },
+    ],
+    markdownBody:
+      primaryInbox?.liveRef?.markdownBody ||
+      primaryInbox?.body.join("\n\n") ||
+      task.parts[0]?.body ||
+      "",
+  };
+}
+
+export function buildTaskEntity(
+  task: DeskTaskItem,
+  matchedInbox: DeskInboxItem[],
+  matchedReview?: DeskReviewItem,
+): StreamEntity {
+  const primaryInbox =
+    matchedInbox.find((i) => i.status === "pending") ?? matchedInbox[0];
+
+  const letters = mergeTaskLetters(task, matchedInbox);
+  const {
+    entityOrigin,
+    entityChannelLabel,
+    entitySenderKind,
+    entitySuggestedTaskId,
+    entityAuditFindings,
+    entityQuarantined,
+    entityResultRisk,
+    entityOobCommit,
+    entitySessionMode,
+  } = resolveTaskProvenance(
+    task,
+    primaryInbox,
+    matchedInbox,
+    matchedReview,
+    letters,
+  );
+  const content = resolveTaskContent(
+    task,
+    primaryInbox,
+    matchedInbox,
+    matchedReview,
+    letters,
+    entityOobCommit,
+  );
+  const { isPending, level, allPaths, hasDiff, liveDiscrepancy } = content;
+  return {
+    id: task.code,
+    code: task.code,
+    number: task.number,
+    title: primaryInbox?.title || task.title,
+    kind:
+      task.kind === "group"
+        ? "group"
+        : primaryInbox?.kind === "merge"
+          ? "merge"
+          : primaryInbox?.kind === "question"
+            ? "question"
+            : hasDiff
+              ? "review"
+              : "work",
+    level,
+    risk: primaryInbox?.risk ?? task.risk,
+    riskReason:
+      primaryInbox?.riskReason ||
+      (letters.length > 0
+        ? `Тред из ${letters.length} сообщ.`
+        : `Состояние: ${task.state}`),
+    origin: entityOrigin,
+    channelLabel: entityChannelLabel,
+    senderKind: entitySenderKind,
+    suggestedTaskId: entitySuggestedTaskId,
+    auditFindings:
+      entityAuditFindings.length > 0 ? entityAuditFindings : undefined,
+    quarantined: entityQuarantined || undefined,
+    resultRisk: entityResultRisk,
+    systemArea:
+      primaryInbox?.systemArea ??
+      inferSystemArea(
+        allPaths,
+        task.openspecChange ?? matchedReview?.openspec?.change,
+      ),
+    isKnowledgeMaintenance: isKnowledgeMaintenanceTitle(
+      primaryInbox?.title || task.title,
+    ),
+    authorityTag: primaryInbox?.authorityTag,
+    discrepancy: liveDiscrepancy,
+    typedEvidenceCards: primaryInbox?.typedEvidenceCards,
+    oobCommit: entityOobCommit,
+    sessionMode: entitySessionMode,
+    isPending,
+    state: task.state,
+    closedStatus: task.closedStatus,
+    closedReason: task.closedReason,
+    verdict: task.verdict,
+    unread: Boolean(primaryInbox?.unread),
+    ...buildTaskDetails(task, primaryInbox, matchedReview, letters, content),
+    liveRef: primaryInbox?.liveRef,
+    inboxItem: primaryInbox,
+    taskItem: task,
+    reviewItem: matchedReview,
+    hasConversation: letters.length > 0 || Boolean(primaryInbox),
+    hasDiff,
+  };
+}

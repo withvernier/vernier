@@ -1,10 +1,12 @@
 import { describe, expect, it } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CoordinatorActionCards } from "./coordinator-action-cards";
-import { DispatchCardRow } from "./coordinator-dispatch-list";
+import { ChatActionCardList } from "./chat-action-card-message";
+import { ChatLiveAgentsDock } from "./chat-live-agents-dock";
+import { ChatSettingsDrawer } from "./chat-settings-drawer";
 import type {
   CoordinatorActionCardView,
+  CoordinatorStatusResponse,
   DetectedRunner,
   Dispatch,
 } from "./types";
@@ -79,6 +81,24 @@ function makeDispatch(overrides: Partial<Dispatch> = {}): Dispatch {
   };
 }
 
+function makeStatus(dispatches: Dispatch[]): CoordinatorStatusResponse {
+  return {
+    mode: "suggest",
+    active_count: dispatches.filter((d) => d.status === "running" || d.status === "stalled").length,
+    ready_count: dispatches.filter((d) => d.status === "pending_confirm").length,
+    stalled_count: dispatches.filter((d) => d.status === "stalled").length,
+    max_parallel: 2,
+    wave_used: 1,
+    wave_budget: 6,
+    default_profile: "agy",
+    dispatches,
+    waiting: [],
+    runners: makeRunners(),
+    paused_by_breaker: false,
+    rev: 1,
+  };
+}
+
 function makeActionCard(
   overrides: Partial<CoordinatorActionCardView> = {},
 ): CoordinatorActionCardView {
@@ -105,67 +125,74 @@ function makeActionCard(
   };
 }
 
-function renderDispatch(
-  dispatch: Dispatch,
-  extra: Partial<React.ComponentProps<typeof DispatchCardRow>> = {},
-): string {
+function renderDispatchLive(dispatch: Dispatch, logOpen = false): string {
   const noop = () => {};
+  const status = makeStatus([dispatch]);
   return renderToStaticMarkup(
-    React.createElement(DispatchCardRow, {
-      dispatch,
-      selected: false,
-      runners: makeRunners(),
-      fallbackProfile: "agy",
-      busyAction: null,
-      enabled: true,
-      nowMs: Date.parse("2026-12-16T18:15:00Z"),
-      onSelect: noop,
-      onOpenTask: noop,
-      onApproveOne: noop,
-      onSkipOne: noop,
-      onResumeOne: noop,
-      onStopOne: noop,
-      onRetryOne: noop,
-      ...extra,
-    }),
+    React.createElement(
+      React.Fragment,
+      null,
+      React.createElement(ChatLiveAgentsDock, {
+        status,
+        runners: makeRunners(),
+        defaultProfile: "agy",
+        busyAction: null,
+        enabled: true,
+        initialExpanded: true,
+        initialLogDispatchId: logOpen ? dispatch.id : null,
+        nowMs: Date.parse("2026-12-16T18:15:00Z"),
+        onOpenTask: noop,
+        onApprove: noop,
+        onSkip: noop,
+        onResumeDispatch: noop,
+        onStopDispatch: noop,
+        onRetryDispatch: noop,
+      }),
+      React.createElement(ChatSettingsDrawer, {
+        section: "journal",
+        onSectionChange: noop,
+        status,
+        runners: makeRunners(),
+        defaultProfile: "agy",
+        busyAction: null,
+        enabled: true,
+        onOpenTask: noop,
+        onResumeDispatch: noop,
+        onRetryDispatch: noop,
+        onClose: noop,
+      }),
+    ),
   );
 }
 
 describe("Compact DispatchCardRow redesign", () => {
   it("renders header actions inline, P0 title chip, collapsed paths chip, tooltip session, and 1-line error", () => {
-    const html = renderDispatch(makeDispatch());
+    const html = renderDispatchLive(makeDispatch());
 
-    expect(html).toContain('data-coordinator-dispatch="422"');
-    expect(html).toContain('data-dispatch-status="stopped"');
-    expect(html).toContain("flex items-center justify-between gap-2");
-    expect(html).toContain('data-dispatch-resume="422"');
-    expect(html).toContain("Продолжить");
-    expect(html).toContain('data-dispatch-retry="422"');
-    expect(html).toContain("agy · #532");
-    expect(html).toContain("сессия conv-agy-session-987654321");
-    expect(html).not.toContain(">сессия conv-agy-ses<");
-
-    expect(html).toContain('data-dispatch-priority="P0"');
-    expect(html).toContain(
-      "Стабилизировать state_digest и Git-проверку Pending",
-    );
-    expect(html).not.toContain(">P0: Стабилизировать");
-
-    expect(html).toContain('data-dispatch-paths-toggle="422"');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain("4 файла · coordinator_chief_cards.go +3");
-    expect(html).not.toContain('data-dispatch-paths-list="422"');
-    expect(html).toContain("coord/vrn-422-r1-agy");
-
-    expect(html).toContain('data-dispatch-error="422"');
-    expect(html).toContain("truncate");
-    expect(html).toContain(
-      'title="Аварийная остановка оператором · PID 39338 · подробная диагностика сбоя"',
-    );
+    expect(html).toContain('data-chat-live-dock="true"');
+    expect(html).toContain('data-chat-settings-drawer="true"');
+    expect(html).toContain('data-chat-settings-recent-dispatch="422"');
+    expect(html).toContain("VRN-422");
+    expect(html).toContain("R1");
+    expect(html).toContain("agy");
+    expect(html).toContain('aria-label="Продолжить"');
+    expect(html).toContain('aria-label="Повторить"');
+    expect(html).toContain("Остановлен");
+    expect(html).toContain('data-chat-settings-panel="journal"');
+    expect(html).toContain('data-chat-settings-recent-dispatches="true"');
+    expect(html).toContain('data-chat-settings-tab="settings"');
+    expect(html).toContain('data-chat-settings-tab="runners"');
+    expect(html).toContain('data-chat-settings-tab="journal"');
+    expect(html).toContain('data-chat-settings-section="journal"');
+    expect(html).toContain('data-chat-settings-close="true"');
+    expect(html).toContain("justify-between");
+    expect(html).not.toContain('data-dock-dispatch="422"');
+    expect(html).not.toContain('data-dock-dispatch-stop="422"');
+    expect(html).not.toContain("border-l-[3px]");
   });
 
   it("expands full paths list cleanly when paths chip is open and renders Log/Stop for running dispatches", () => {
-    const runningHtml = renderDispatch(
+    const runningHtml = renderDispatchLive(
       makeDispatch({
         id: 538,
         task_key: "VRN-538",
@@ -175,43 +202,44 @@ describe("Compact DispatchCardRow redesign", () => {
         provider_session_id: "",
         error_message: "",
       }),
-      { initialPathsOpen: true },
+      true,
     );
 
-    expect(runningHtml).toContain('data-dispatch-log="538"');
-    expect(runningHtml).toContain("Лог");
-    expect(runningHtml).toContain('data-dispatch-stop="538"');
-    expect(runningHtml).toContain('data-dispatch-priority="P0"');
+    expect(runningHtml).toContain('data-dock-dispatch-row="538"');
+    expect(runningHtml).toContain("Выполняется");
+    expect(runningHtml).toContain('data-dock-dispatch-log-toggle="538"');
     expect(runningHtml).toContain('aria-expanded="true"');
-    expect(runningHtml).toContain('data-dispatch-paths-list="538"');
-    expect(runningHtml).toContain("internal/desk/coordinator_chief_cards.go");
-    expect(runningHtml).toContain("internal/gitcheck/pending_test.go");
-    expect(runningHtml).not.toContain('data-dispatch-error="538"');
+    expect(runningHtml).toContain('data-dock-dispatch-stop="538"');
+    expect(runningHtml).toContain('data-coordinator-log-viewer="538"');
+    expect(runningHtml).toContain("VRN-538");
+    expect(runningHtml).toContain("coord/vrn-422-r1-agy");
+    expect(runningHtml).not.toContain('data-dock-dispatch-resume="538"');
   });
 
   it("renders stalled idle badge, pending_confirm approve/skip controls, and singular file count", () => {
-    const pendingHtml = renderDispatch(
+    const pendingHtml = renderDispatchLive(
       makeDispatch({
         id: 601,
         status: "pending_confirm",
         priority: 1,
         task_title: "Обычная задача без P0",
-        paths: ["web/src/features/coordinator/coordinator-dispatch-list.tsx"],
+        paths: ["web/src/features/coordinator/chat-live-agents-dock.tsx"],
         error_message: "",
       }),
     );
 
-    expect(pendingHtml).toContain('data-dispatch-approve="601"');
-    expect(pendingHtml).toContain('data-dispatch-skip="601"');
-    expect(pendingHtml).not.toContain('data-dispatch-priority="P0"');
-    expect(pendingHtml).toContain("1 файл · coordinator-dispatch-list.tsx");
+    expect(pendingHtml).toContain('data-dock-pending-dispatch="601"');
+    expect(pendingHtml).toContain('data-chat-dock-start-wave="true"');
+    expect(pendingHtml).toContain("Запустить");
+    expect(pendingHtml).toContain("Пропустить");
+    expect(pendingHtml).toContain("Обычная задача без P0");
   });
 });
 
 describe("CoordinatorActionCards redesign", () => {
   it("uses uniform 1px semantic borders per risk level without border-l-[3px]", () => {
     const highHtml = renderToStaticMarkup(
-      React.createElement(CoordinatorActionCards, {
+      React.createElement(ChatActionCardList, {
         cards: [makeActionCard({ id: 71, risk_level: "high" })],
         enabled: true,
         busyAction: null,
@@ -224,7 +252,7 @@ describe("CoordinatorActionCards redesign", () => {
     expect(highHtml).not.toContain("border-l-[3px]");
 
     const medHtml = renderToStaticMarkup(
-      React.createElement(CoordinatorActionCards, {
+      React.createElement(ChatActionCardList, {
         cards: [makeActionCard({ id: 72, risk_level: "medium", foil: "" })],
         enabled: true,
         busyAction: null,
@@ -237,7 +265,7 @@ describe("CoordinatorActionCards redesign", () => {
     expect(medHtml).not.toContain('data-action-card-foil="72"');
 
     const lowHtml = renderToStaticMarkup(
-      React.createElement(CoordinatorActionCards, {
+      React.createElement(ChatActionCardList, {
         cards: [makeActionCard({ id: 73, risk_level: "low", foil: "" })],
         enabled: true,
         busyAction: null,
@@ -252,7 +280,7 @@ describe("CoordinatorActionCards redesign", () => {
 
   it("renders crisp private Lock chip for confidentiality=private and runtime private=true", () => {
     const byConfHtml = renderToStaticMarkup(
-      React.createElement(CoordinatorActionCards, {
+      React.createElement(ChatActionCardList, {
         cards: [
           makeActionCard({
             id: 81,
@@ -277,7 +305,7 @@ describe("CoordinatorActionCards redesign", () => {
       private: true,
     } as CoordinatorActionCardView;
     const byBoolHtml = renderToStaticMarkup(
-      React.createElement(CoordinatorActionCards, {
+      React.createElement(ChatActionCardList, {
         cards: [runtimePrivateCard],
         enabled: true,
         busyAction: null,
@@ -288,7 +316,7 @@ describe("CoordinatorActionCards redesign", () => {
     expect(byBoolHtml).toContain("private");
 
     const publicHtml = renderToStaticMarkup(
-      React.createElement(CoordinatorActionCards, {
+      React.createElement(ChatActionCardList, {
         cards: [makeActionCard({ id: 83, confidentiality: "public" })],
         enabled: true,
         busyAction: null,
@@ -300,7 +328,7 @@ describe("CoordinatorActionCards redesign", () => {
 
   it("replaces Контраргумент (Foil) with На что обратить внимание and compacts empty high-risk notice", () => {
     const withFoilHtml = renderToStaticMarkup(
-      React.createElement(CoordinatorActionCards, {
+      React.createElement(ChatActionCardList, {
         cards: [makeActionCard({ id: 91, risk_level: "high" })],
         enabled: true,
         busyAction: null,
@@ -316,7 +344,7 @@ describe("CoordinatorActionCards redesign", () => {
     expect(withFoilHtml).not.toContain("FOIL");
 
     const emptyHighFoilHtml = renderToStaticMarkup(
-      React.createElement(CoordinatorActionCards, {
+      React.createElement(ChatActionCardList, {
         cards: [makeActionCard({ id: 92, risk_level: "high", foil: "   " })],
         enabled: true,
         busyAction: null,

@@ -5,202 +5,23 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import { SPRING } from "@/lib/motion";
-import { parsePriorityPrefix } from "@/lib/stream-items";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { clearSavedSheetScroll, usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
-import { type ConnectionCardItem, DeskConnectionCard, stripInlineMarkdownTicks } from "./desk-connection-card";
+import {
+  buildConnectionRows,
+  type GhostContext,
+  type RailViewport,
+  resolveRailAnchorKey,
+  type VirtualRow,
+  visibleConnectionRows,
+} from "./connections-rail-model";
+import { DeskAdrStack } from "./desk-adr-stack";
+import { DeskConnectionCard } from "./desk-connection-card";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 
-const GROUP_LABELS: Record<
-  "conflict" | "artifact" | "architecture" | "work",
-  string
-> = {
-  get conflict() { return t("rail.groupConflict"); },
-  get artifact() { return t("rail.groupArtifact"); },
-  get architecture() { return t("rail.groupArchitecture"); },
-  get work() { return t("rail.groupWork"); },
-};
-
-const ADR_COLLAPSED_LIMIT = 4;
-const ESTIMATED_HEADER_HEIGHT = 28;
-const ESTIMATED_CARD_HEIGHT = 92;
-const ESTIMATED_ADR_ROW_HEIGHT = 32;
-const ESTIMATED_ADR_TOGGLE_HEIGHT = 32;
-const ESTIMATED_ARCHIVE_TOGGLE_HEIGHT = 44;
-const VIRTUAL_OVERSCAN = 5;
-
-type VirtualRow =
-  | { kind: "header"; id: string; label: string; estHeight: number }
-  | {
-      kind: "card";
-      id: string;
-      card: ConnectionCardItem;
-      archived: boolean;
-      estHeight: number;
-    }
-  | {
-      kind: "adr-stack";
-      id: string;
-      cards: ConnectionCardItem[];
-      estHeight: number;
-    }
-  | { kind: "archive-toggle"; id: string; count: number; estHeight: number };
-
-type GhostContext = SlidingDeskState["ghostContext"];
-type RailViewport = { scrollTop: number; height: number };
-
-export function isAdrCard(card: ConnectionCardItem): boolean {
-  return card.nodeKind === "adr" || card.badge.toUpperCase().startsWith("ADR-");
-}
-
-function formatAdrTitle(card: ConnectionCardItem): string {
-  const { cleanTitle } = parsePriorityPrefix(card.title);
-  const title = stripInlineMarkdownTicks(cleanTitle);
-  if (
-    title.toLowerCase() === card.badge.trim().toLowerCase() &&
-    card.subtitle
-  ) {
-    return stripInlineMarkdownTicks(card.subtitle);
-  }
-  return title;
-}
-
-function buildConnectionRows(
-  allItems: GhostContext["allItems"],
-  archived: GhostContext["archived"],
-  showArchivedConnections: boolean,
-  showAllAdrs: boolean,
-): VirtualRow[] {
-  const conflicts = allItems.filter((c) => c.group === "conflict");
-  const archMain = allItems.filter(
-    (c) => c.group === "architecture" && !isAdrCard(c),
-  );
-  const archAdrs = allItems.filter(
-    (c) => c.group === "architecture" && isAdrCard(c),
-  );
-  const artifacts = allItems.filter((c) => c.group === "artifact");
-  const work = allItems.filter((c) => c.group === "work");
-  const sectionCount = [conflicts, archMain, archAdrs, artifacts, work].filter(
-    (l) => l.length > 0,
-  ).length;
-
-  const out: VirtualRow[] = [];
-  const pushSection = (
-    group: keyof typeof GROUP_LABELS,
-    cards: ConnectionCardItem[],
-  ) => {
-    if (cards.length === 0) return;
-    if (sectionCount >= 2) {
-      out.push({
-        kind: "header",
-        id: `hdr:${group}`,
-        label: GROUP_LABELS[group],
-        estHeight: ESTIMATED_HEADER_HEIGHT,
-      });
-    }
-    for (const card of cards) {
-      out.push({
-        kind: "card",
-        id: card.id,
-        card,
-        archived: false,
-        estHeight: ESTIMATED_CARD_HEIGHT,
-      });
-    }
-  };
-
-  pushSection("conflict", conflicts);
-  pushSection("architecture", archMain);
-  if (archAdrs.length > 0) {
-    out.push({
-      kind: "header",
-      id: "hdr:adr",
-      label: t("rail.adrDecisions", { count: archAdrs.length }),
-      estHeight: ESTIMATED_HEADER_HEIGHT,
-    });
-    const visibleCount = showAllAdrs
-      ? archAdrs.length
-      : Math.min(archAdrs.length, ADR_COLLAPSED_LIMIT);
-    const extraH =
-      archAdrs.length > ADR_COLLAPSED_LIMIT ? ESTIMATED_ADR_TOGGLE_HEIGHT : 0;
-    out.push({
-      kind: "adr-stack",
-      id: "adr-stack",
-      cards: archAdrs,
-      estHeight: visibleCount * ESTIMATED_ADR_ROW_HEIGHT + extraH,
-    });
-  }
-  pushSection("artifact", artifacts);
-  pushSection("work", work);
-
-  if (archived.count > 0) {
-    out.push({
-      kind: "archive-toggle",
-      id: "archive-toggle",
-      count: archived.count,
-      estHeight: ESTIMATED_ARCHIVE_TOGGLE_HEIGHT,
-    });
-    if (showArchivedConnections) {
-      for (const card of archived.items) {
-        out.push({
-          kind: "card",
-          id: `arch:${card.id}`,
-          card,
-          archived: true,
-          estHeight: ESTIMATED_CARD_HEIGHT,
-        });
-      }
-    }
-  }
-  return out;
-}
-
-function visibleConnectionRows(
-  rows: VirtualRow[],
-  heights: Map<string, number>,
-  { scrollTop, height }: RailViewport,
-) {
-  const total = rows.length;
-  if (total === 0) {
-    return { startIdx: 0, endIdx: -1, topSpacer: 0, bottomSpacer: 0 };
-  }
-  const offsets = new Array<number>(total + 1);
-  offsets[0] = 0;
-  for (let i = 0; i < total; i++) {
-    const h = heights.get(rows[i].id) ?? rows[i].estHeight;
-    offsets[i + 1] = offsets[i] + h;
-  }
-
-  const viewTop = scrollTop;
-  const viewBottom = viewTop + Math.max(height, 400);
-
-  // Binary search first row overlapping viewTop
-  let lo = 0;
-  let hi = total - 1;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (offsets[mid + 1] < viewTop) lo = mid + 1;
-    else hi = mid;
-  }
-  const firstVisible = lo;
-
-  let lastVisible = firstVisible;
-  while (lastVisible < total - 1 && offsets[lastVisible + 1] < viewBottom) {
-    lastVisible++;
-  }
-
-  const s = Math.max(0, firstVisible - VIRTUAL_OVERSCAN);
-  const e = Math.min(total - 1, lastVisible + VIRTUAL_OVERSCAN);
-  const totalHeight = offsets[total];
-
-  return {
-    startIdx: s,
-    endIdx: e,
-    topSpacer: offsets[s],
-    bottomSpacer: Math.max(0, totalHeight - offsets[e + 1]),
-  };
-}
+export { isAdrCard, resolveRailAnchorKey } from "./connections-rail-model";
+export { DeskAdrStack } from "./desk-adr-stack";
 
 function ConnectionsRailHeader({
   heading,
@@ -260,67 +81,6 @@ function NoConnections({
         <BookOpen className="size-3" />
         {t("rail.openKnowledge")}
       </Button>
-    </div>
-  );
-}
-
-export function DeskAdrStack({
-  cards,
-  expanded,
-  onToggleExpanded,
-  onHoverLinkSheet,
-}: {
-  cards: ConnectionCardItem[];
-  expanded: boolean;
-  onToggleExpanded: () => void;
-  onHoverLinkSheet: SlidingDeskProps["onHoverLinkSheet"];
-}) {
-  const hiddenCount = Math.max(0, cards.length - ADR_COLLAPSED_LIMIT);
-  const visibleCards = expanded ? cards : cards.slice(0, ADR_COLLAPSED_LIMIT);
-
-  return (
-    <div
-      data-adr-stack="true"
-      className="overflow-hidden rounded-xl border border-border/80 bg-surface/94 divide-y divide-border-subtle"
-    >
-      {visibleCards.map((card) => (
-        <button
-          key={card.id}
-          type="button"
-          data-adr-row={card.badge}
-          data-flow-ghost-id={card.id}
-          data-flow-ghost-tone={card.tone}
-          data-flow-ghost-target={card.targetId ?? card.id}
-          onMouseEnter={() => onHoverLinkSheet(card.targetId ?? card.id)}
-          onMouseLeave={() => onHoverLinkSheet(null)}
-          onClick={card.onOpen}
-          className="group flex w-full items-baseline gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-surface-subtle/80 cursor-pointer"
-        >
-          <span className="shrink-0 font-mono text-[10.5px] font-semibold tracking-tight text-l2-fg">
-            {card.badge}
-          </span>
-          <span className="min-w-0 flex-1 truncate text-[11.5px] text-foreground-secondary group-hover:text-foreground">
-            {formatAdrTitle(card)}
-          </span>
-          {card.inTrailIndex !== undefined && (
-            <span className="shrink-0 rounded border border-border-subtle bg-surface-subtle px-1 py-0 font-mono text-[9.5px] text-muted-foreground">
-              #{card.inTrailIndex + 1}
-            </span>
-          )}
-        </button>
-      ))}
-      {hiddenCount > 0 && (
-        <button
-          type="button"
-          data-adr-toggle="true"
-          onClick={onToggleExpanded}
-          className="flex w-full items-center justify-between bg-surface-subtle/60 px-2.5 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle hover:text-foreground cursor-pointer"
-        >
-          <span>
-            {expanded ? t("sheet.gitImpactCollapseAdr") : t("rail.showMoreAdr", { count: hiddenCount })}
-          </span>
-        </button>
-      )}
     </div>
   );
 }
@@ -476,12 +236,6 @@ function useRailViewportHeight(
   }, [scrollRef, setViewport, active]);
 }
 
-export function resolveRailAnchorKey(
-  ghostContext: Pick<GhostContext, "anchorSheetId" | "anchorNode">,
-): string {
-  return ghostContext.anchorSheetId ?? ghostContext.anchorNode?.id ?? "desk-entry";
-}
-
 export function DeskConnectionsRail({ props, state }: { props: SlidingDeskProps; state: SlidingDeskState }) {
   const tr = useT();
   const { ghostContext, showArchivedConnections, flowSyncRef } = state;
@@ -500,7 +254,6 @@ export function DeskConnectionsRail({ props, state }: { props: SlidingDeskProps;
     onRestore: handleRestoreScroll,
   });
 
-  // Reset virtual scroll position only when switching anchor sheets, not on lens or live updates.
   React.useEffect(() => {
     if (prevAnchorRef.current === anchorKey) return;
     prevAnchorRef.current = anchorKey;
@@ -542,7 +295,6 @@ export function DeskConnectionsRail({ props, state }: { props: SlidingDeskProps;
   );
   const { startIdx, endIdx } = visible;
 
-  // Keep SVG flow wires synchronized whenever virtualized window shifts.
   React.useLayoutEffect(() => {
     flowSyncRef.current?.(60);
   }, [startIdx, endIdx, rows.length, showAllAdrs, flowSyncRef]);

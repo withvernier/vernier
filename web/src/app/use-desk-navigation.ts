@@ -537,7 +537,6 @@ export function useDeskNavigation(options: DeskTrailOptions) {
     evictedMidSheets, hasUpdates, markActiveTrailSeen, navigator, focusAndUnfold,
     focusSheetSilent: stack.focusSheetSilent, openStreamSheet, openPrimaryEntity,
     openKnowledgeSheet: spaces.openKnowledgeSheet, openTodaySheet: spaces.openTodaySheet,
-    openCoordinatorOverlay: spaces.openCoordinatorOverlay,
     stackEntitySheet: stack.stackEntitySheet, stackDiffSheet: stack.stackDiffSheet,
     stackSpecSheet: stack.stackSpecSheet, stackDocSheet: stack.stackDocSheet,
     stackC4Sheet: stack.stackC4Sheet, closeSheet: stack.closeSheet,

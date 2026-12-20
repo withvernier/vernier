@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { DeskOobCommit } from "@/data/mock-desk-types";
 import { buildRealityGraph, selectEgoGraph } from "@/lib/reality-graph";
-import { BASE_DOCS, makeEntity } from "./graph-test-fixtures";
+import { BASE_DOCS, makeEntity } from "../../../test/helpers/graph-test-fixtures";
 
 function makeOobCommit(overrides: Partial<DeskOobCommit> = {}): DeskOobCommit {
   return {

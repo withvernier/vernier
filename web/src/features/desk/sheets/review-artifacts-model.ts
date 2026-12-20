@@ -1,0 +1,244 @@
+import { DeskApiError, deskFetch } from "@/api/mutator";
+import { t } from "@/lib/i18n";
+
+export type ReviewArtifactKind = "screenshot" | "command_log" | "http_trace" | "terminal_capture";
+export type ReviewArtifactProvenance = "harness_captured" | "agent_uploaded";
+export type ReviewArtifactVariant = "" | "before" | "after" | "desktop" | "mobile";
+export type LightboxViewMode = "single" | "before" | "after" | "compare";
+export type LogLineTone = "pass" | "error" | "normal";
+export type ArtifactCaptionVerdict = "pass" | "fail" | "neutral";
+export interface FormattedArtifactCaption { text: string; verdict: ArtifactCaptionVerdict; }
+export interface ArtifactTextLoadState { content?: string; loading: boolean; error: string | null; }
+
+export interface ReviewArtifact {
+  id: number; request_id?: number | null; run_id?: number | null;
+  task_key: string; part_key: string; tree_sha: string;
+  kind: ReviewArtifactKind; provenance: ReviewArtifactProvenance;
+  caption: string; group_key: string; variant: ReviewArtifactVariant;
+  media_type: string; size_bytes: number; blob_sha256: string;
+  content_url: string; created_at: string;
+}
+
+export interface ReviewArtifactsResponse { artifacts: ReviewArtifact[]; }
+export interface BeforeAfterPair { groupKey: string; before: ReviewArtifact; after: ReviewArtifact; }
+export interface PartitionedLogArtifacts { primary: ReviewArtifact[]; superseded: ReviewArtifact[]; }
+
+export const variantLabelOf = (v: Exclude<ReviewArtifactVariant, "">) =>
+  v === "before" ? t("sheet.artifactsVariantBefore") : v === "after" ? t("sheet.artifactsVariantAfter") : v === "desktop" ? "Desktop" : "Mobile";
+
+export const logKindLabelOf = (k: Exclude<ReviewArtifactKind, "screenshot">) =>
+  k === "command_log" ? t("sheet.artifactsLogCommand") : k === "http_trace" ? t("sheet.artifactsLogHttp") : t("sheet.artifactsLogTerminal");
+
+const EVALUATE_PREFIX_RE = /^\s*evaluate\s+(pass(?:ed)?|fail(?:ed)?)\s*[:-]\s*/i;
+
+export function isSafeArtifactUrl(url: string): boolean {
+  const trimmed = url.trim();
+  return trimmed.startsWith("/api/review-artifacts/") && !trimmed.includes("..") && !trimmed.includes("\\");
+}
+
+export function formatArtifactBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 Б";
+  if (bytes < 1024) return `${Math.round(bytes)} Б`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
+}
+
+export function formatArtifactCaption(caption: string): FormattedArtifactCaption {
+  const trimmed = (caption ?? "").trim();
+  if (!trimmed) return { text: "", verdict: "neutral" };
+  const match = EVALUATE_PREFIX_RE.exec(trimmed);
+  if (!match) return { text: trimmed, verdict: "neutral" };
+  const verdict: ArtifactCaptionVerdict = match[1].toLowerCase().startsWith("fail") ? "fail" : "pass";
+  return { text: trimmed.slice(match[0].length).trim() || trimmed, verdict };
+}
+
+export function isArtifactStale(artifact: Pick<ReviewArtifact, "tree_sha">, expectedTreeSha?: string | null): boolean {
+  const expected = (expectedTreeSha ?? "").trim().toLowerCase();
+  const actual = (artifact.tree_sha ?? "").trim().toLowerCase();
+  return Boolean(expected && actual && actual !== expected);
+}
+
+export function resolveExpectedTreeSha(
+  artifact: Pick<ReviewArtifact, "request_id" | "part_key">,
+  expectedTreeSha?: string | null,
+  expectedTreeShaByRequest?: Readonly<Record<number, string>>,
+  expectedTreeShaByPart?: Readonly<Record<string, string>>,
+): string | undefined {
+  if (typeof artifact.request_id === "number" && expectedTreeShaByRequest?.[artifact.request_id]) {
+    return expectedTreeShaByRequest[artifact.request_id];
+  }
+  const partKey = (artifact.part_key ?? "").trim().toUpperCase();
+  if (partKey && expectedTreeShaByPart?.[partKey]) return expectedTreeShaByPart[partKey];
+  const partKeys = expectedTreeShaByPart ? Object.keys(expectedTreeShaByPart) : [];
+  if (partKeys.length > 1 || (partKeys.length === 1 && partKey && partKeys[0] !== partKey)) {
+    return undefined;
+  }
+  return (expectedTreeSha ?? "").trim() || undefined;
+}
+
+export function normalizeRequestIds(requestId?: number | null, requestIds?: readonly number[]): number[] {
+  const seen = new Set<number>();
+  const out: number[] = [];
+  for (const raw of [...(requestIds ?? []), requestId]) {
+    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0 && !seen.has(raw)) { seen.add(raw); out.push(raw); }
+  }
+  return out;
+}
+
+function compareAttemptOrder(a: ReviewArtifact, b: ReviewArtifact): number {
+  const [ta, tb] = [Date.parse(a.created_at), Date.parse(b.created_at)];
+  return Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb ? ta - tb : a.id - b.id;
+}
+
+function evalGroupKey(a: ReviewArtifact): string | null {
+  const base = `${a.task_key.trim().toLowerCase()}\0${a.part_key.trim().toLowerCase()}`;
+  const tree = a.tree_sha.trim().toLowerCase();
+  if (tree) return `${base}\0${tree}`;
+  return a.run_id != null && a.run_id > 0 ? `${base}\0run:${a.run_id}` : null;
+}
+
+const logPriorityRank = (verdict: ArtifactCaptionVerdict, stale: boolean): number =>
+  (verdict === "fail" ? 0 : verdict === "pass" ? 1 : 2) + (stale ? 3 : 0);
+
+export function partitionAndOrderLogArtifacts(
+  logs: readonly ReviewArtifact[], expectedTreeSha?: string | null,
+  expectedTreeShaByRequest?: Readonly<Record<number, string>>, expectedTreeShaByPart?: Readonly<Record<string, string>>,
+): PartitionedLogArtifacts {
+  const verdicts = new Map<number, ArtifactCaptionVerdict>();
+  const latestAnyPass = new Map<string, ReviewArtifact>();
+  const latestHarnessPass = new Map<string, ReviewArtifact>();
+  const bumpLatest = (map: Map<string, ReviewArtifact>, key: string, item: ReviewArtifact) => {
+    const prev = map.get(key);
+    if (!prev || compareAttemptOrder(prev, item) < 0) map.set(key, item);
+  };
+  for (const item of logs) {
+    const { verdict } = formatArtifactCaption(item.caption);
+    verdicts.set(item.id, verdict);
+    if (verdict !== "pass") continue;
+    const key = evalGroupKey(item);
+    if (!key) continue;
+    bumpLatest(latestAnyPass, key, item);
+    if (item.provenance === "harness_captured") bumpLatest(latestHarnessPass, key, item);
+  }
+  const primary: ReviewArtifact[] = [];
+  const superseded: ReviewArtifact[] = [];
+  for (const item of logs) {
+    const key = verdicts.get(item.id) === "fail" ? evalGroupKey(item) : null;
+    const newerPass = key ? (item.provenance === "harness_captured" ? latestHarnessPass.get(key) : latestAnyPass.get(key)) : undefined;
+    if (newerPass && compareAttemptOrder(item, newerPass) < 0) superseded.push(item);
+    else primary.push(item);
+  }
+  const staleById = new Map<number, boolean>();
+  const isStale = (item: ReviewArtifact) => {
+    let val = staleById.get(item.id);
+    if (val === undefined) {
+      val = isArtifactStale(item, resolveExpectedTreeSha(item, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart));
+      staleById.set(item.id, val);
+    }
+    return val;
+  };
+  primary.sort((a, b) => {
+    const va = verdicts.get(a.id) ?? "neutral";
+    const vb = verdicts.get(b.id) ?? "neutral";
+    const diff = logPriorityRank(va, isStale(a)) - logPriorityRank(vb, isStale(b));
+    return diff !== 0 ? diff : va === "neutral" ? a.id - b.id : compareAttemptOrder(b, a);
+  });
+  superseded.sort(compareAttemptOrder);
+  return { primary, superseded };
+}
+
+export function findBeforeAfterPair(
+  target: ReviewArtifact, screenshots: readonly ReviewArtifact[],
+): BeforeAfterPair | null {
+  const groupKey = target.group_key.trim();
+  if (!groupKey) return null;
+  let before: ReviewArtifact | undefined;
+  let after: ReviewArtifact | undefined;
+  for (const item of screenshots) {
+    if (item.kind !== "screenshot" || item.group_key.trim() !== groupKey) continue;
+    if (item.variant === "before" && !before) before = item;
+    if (item.variant === "after" && !after) after = item;
+  }
+  return before && after ? { groupKey, before, after } : null;
+}
+
+export function classifyLogLine(line: string): LogLineTone {
+  if (/(^|\s)(--- FAIL:|FAIL\b|FAILED\b|ERROR\b|FATAL\b|PANIC\b)/i.test(line)) return "error";
+  if (/(^|\s)(--- PASS:|PASS\b|PASSED\b)|^ok\s+\S+/i.test(line)) return "pass";
+  return "normal";
+}
+
+export async function fetchReviewArtifacts(requestId: number): Promise<ReviewArtifact[]> {
+  if (!Number.isFinite(requestId) || requestId <= 0) return [];
+  try {
+    const data = await deskFetch<ReviewArtifactsResponse>(`/api/review-artifacts?request_id=${encodeURIComponent(String(requestId))}`);
+    return Array.isArray(data?.artifacts) ? data.artifacts : [];
+  } catch { return []; }
+}
+
+export async function fetchReviewArtifactsBatch(requestIds: readonly number[]): Promise<ReviewArtifact[]> {
+  const uniqueIds = normalizeRequestIds(undefined, requestIds);
+  if (uniqueIds.length === 0) return [];
+  const lists = await Promise.all(uniqueIds.map((id) => fetchReviewArtifacts(id)));
+  const byId = new Map<number, ReviewArtifact>();
+  for (const list of lists) for (const item of list) if (!byId.has(item.id)) byId.set(item.id, item);
+  return [...byId.values()].sort((a, b) => a.id - b.id);
+}
+
+export async function fetchReviewArtifactText(contentUrl: string): Promise<string> {
+  if (!isSafeArtifactUrl(contentUrl)) throw new DeskApiError(400, t("sheet.artifactsInvalidPath"));
+  const headers = new Headers({ "X-VRN-Desk": "1" });
+  let response = await fetch(contentUrl, { method: "GET", headers, credentials: "same-origin" });
+  if (response.status === 403) {
+    await fetch("/", { method: "GET", credentials: "same-origin", cache: "no-store" }).catch(() => undefined);
+    response = await fetch(contentUrl, { method: "GET", headers, credentials: "same-origin" });
+  }
+  if (!response.ok) throw new DeskApiError(response.status, response.statusText || `HTTP ${response.status}`);
+  const raw = await response.text();
+  if ((response.headers.get("content-type") ?? "").includes("application/json") && raw.trim()) {
+    try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; }
+  }
+  return raw;
+}
+
+export function createArtifactTextLoader(fetcher: (url: string) => Promise<string> = fetchReviewArtifactText) {
+  let loadedUrl: string | null = null;
+  let cancelActive: (() => void) | null = null;
+  return {
+    reset() { cancelActive?.(); cancelActive = null; loadedUrl = null; },
+    load(url: string, onState: (state: ArtifactTextLoadState) => void, force = false): () => void {
+      if (!force && loadedUrl === url) return () => {};
+      cancelActive?.();
+      let cancelled = false;
+      const cancel = () => { cancelled = true; };
+      cancelActive = cancel;
+      onState({ loading: true, error: null });
+      void fetcher(url)
+        .then((text) => { if (!cancelled) { loadedUrl = url; onState({ content: text, loading: false, error: null }); } })
+        .catch(() => { if (!cancelled) onState({ loading: false, error: t("sheet.artifactsLoadError") }); });
+      return cancel;
+    },
+  };
+}
+
+export function buildPanelSummary(
+  artifacts: readonly ReviewArtifact[], expectedTreeSha?: string | null,
+  expectedTreeShaByRequest?: Readonly<Record<number, string>>, expectedTreeShaByPart?: Readonly<Record<string, string>>,
+): { headerMeta: string; staleCount: number } {
+  let harnessCount = 0;
+  let staleCount = 0;
+  const trees: string[] = [];
+  for (const a of artifacts) {
+    if (a.provenance === "harness_captured") harnessCount += 1;
+    if (isArtifactStale(a, resolveExpectedTreeSha(a, expectedTreeSha, expectedTreeShaByRequest, expectedTreeShaByPart))) staleCount += 1;
+    const shortTree = a.tree_sha.trim().slice(0, 8);
+    if (shortTree && !trees.includes(shortTree)) trees.push(shortTree);
+  }
+  const agentCount = artifacts.length - harnessCount;
+  const expectedShort = (expectedTreeSha ?? "").trim().slice(0, 8);
+  const treePart = staleCount > 0 ? (expectedShort ? `tree:${expectedShort}` : "")
+    : trees.length === 1 || trees.length === 2 ? `tree:${trees.join(", ")}`
+      : trees.length > 2 ? `${trees.length} tree` : expectedShort ? `tree:${expectedShort}` : "";
+  const headerMeta = [harnessCount > 0 ? t("sheet.artifactsHarnessCount", { count: harnessCount }) : "", agentCount > 0 ? t("sheet.artifactsAgentCount", { count: agentCount }) : "", treePart].filter(Boolean).join(" · ");
+  return { headerMeta, staleCount };
+}
