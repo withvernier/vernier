@@ -3,8 +3,6 @@ package hook
 import (
 	"context"
 	"fmt"
-	"os"
-	"path"
 	"path/filepath"
 	"strings"
 )
@@ -243,91 +241,6 @@ func evalPreTool(ctx context.Context, cfg LifecycleConfig, ev HookEvent, workDir
 	return res
 }
 
-func evalPreToolCommand(ctx context.Context, cfg LifecycleConfig, command, workDir string) (LifecycleResult, bool) {
-	if strings.TrimSpace(command) == "" {
-		return LifecycleResult{}, false
-	}
-	if m, matched, err := CheckContentSecrets(ctx, command); err != nil {
-		return LifecycleResult{
-			Allowed: false,
-			Reason:  "проверка команды на секреты завершилась ошибкой; выполнение отклонено",
-		}, true
-	} else if matched {
-		return LifecycleResult{Allowed: false, Reason: m.Reason}, true
-	}
-	if cfg.DeferShellPolicy && cfg.PreToolFunc != nil {
-		dec := checkUnconditionalShellPolicy(command)
-		if !dec.Allowed {
-			return LifecycleResult{Allowed: false, Reason: dec.Reason}, true
-		}
-		return LifecycleResult{}, false
-	}
-	phase := cfg.Phase
-	if phase == "" {
-		phase = PhaseImplement
-	}
-	dec := EvaluatePreToolPolicy(PolicyInput{
-		Phase:        phase,
-		Command:      command,
-		WorkDir:      workDir,
-		AllowedPaths: cfg.AllowedPaths,
-	})
-	if !dec.Allowed {
-		return LifecycleResult{Allowed: false, Reason: dec.Reason}, true
-	}
-	return LifecycleResult{}, false
-}
-
-func checkUnconditionalShellPolicy(command string) PolicyDecision {
-	if strings.TrimSpace(command) == "" {
-		return deny(RuleInvalidCommand, "empty shell command")
-	}
-	parsed, err := TokenizeShell(command)
-	if err != nil {
-		return deny(RuleInvalidCommand, err.Error())
-	}
-	if len(parsed) == 0 {
-		return deny(RuleInvalidCommand, "no command parsed")
-	}
-	unwrapped := make([]ShellCommand, 0, len(parsed))
-	for _, cmd := range parsed {
-		expanded, err := UnwrapCommand(cmd)
-		if err != nil {
-			return deny(RuleInvalidCommand, err.Error())
-		}
-		unwrapped = append(unwrapped, expanded...)
-	}
-	if len(unwrapped) == 0 {
-		return deny(RuleInvalidCommand, "no command after unwrapping")
-	}
-	for _, cmd := range unwrapped {
-		if len(cmd.Args) == 0 {
-			continue
-		}
-		prog := cmd.Args[0]
-		if strings.ContainsAny(prog, "$`") {
-			return deny(RuleDynamicCommand, fmt.Sprintf("dynamic command name %q is not allowed", prog))
-		}
-		if shellBypassBuiltins[prog] {
-			return deny(RuleDynamicCommand, fmt.Sprintf("shell bypass builtin %q is not allowed", prog))
-		}
-	}
-	for _, cmd := range unwrapped {
-		if m, blocked := checkCommandSecrets(cmd); blocked {
-			return deny(RuleSecretReadDenied, m.Reason)
-		}
-	}
-	if reason, blocked := checkHarnessBypassEnv(command, unwrapped); blocked {
-		return deny(RuleHarnessPerimeterDenied, reason)
-	}
-	for _, cmd := range unwrapped {
-		if reason, blocked := checkCommandHarnessPerimeter(cmd); blocked {
-			return deny(RuleHarnessPerimeterDenied, reason)
-		}
-	}
-	return allow("unconditional shell invariants passed")
-}
-
 func handlePostTool(cfg LifecycleConfig, ev HookEvent, workDir string) (LifecycleResult, error) {
 	res := LifecycleResult{Allowed: true}
 	if ev.ToolSucceeded && cfg.CoEdit != nil && workDir != "" {
@@ -451,40 +364,6 @@ func isExplicitReadTool(toolName string) bool {
 	return name == "read" || name == "read_file" || name == "view_file"
 }
 
-func shellCommandMutationTargets(command, workDir string) ([]string, bool) {
-	parsed, err := TokenizeShell(command)
-	if err != nil || len(parsed) == 0 {
-		return nil, false
-	}
-	var targets []string
-	opaque, effectiveDir := false, workDir
-	for _, cmd := range parsed {
-		expanded, err := UnwrapCommand(cmd)
-		if err != nil {
-			return nil, false
-		}
-		for _, sub := range expanded {
-			if len(sub.Args) >= 2 && sub.Args[0] == "cd" && !strings.HasPrefix(sub.Args[1], "-") {
-				nextDir := sub.Args[1]
-				if !filepath.IsAbs(nextDir) && effectiveDir != "" {
-					nextDir = filepath.Join(effectiveDir, nextDir)
-				}
-				effectiveDir = filepath.Clean(nextDir)
-				continue
-			}
-			cmdTargets, cmdOpaque := extractWriteTargets(sub)
-			for _, t := range cmdTargets {
-				if effectiveDir != "" && effectiveDir != workDir && !filepath.IsAbs(t) && t != "." && t != "./" && !strings.HasPrefix(t, "~/") {
-					t = filepath.Join(effectiveDir, t)
-				}
-				targets = append(targets, t)
-			}
-			opaque = opaque || cmdOpaque
-		}
-	}
-	return targets, opaque
-}
-
 func isWriteTool(toolName string) bool {
 	name := strings.ToLower(strings.TrimSpace(toolName))
 	if name == "" {
@@ -500,97 +379,4 @@ func isWriteTool(toolName string) bool {
 		// is classified as a write/mutating tool.
 		return true
 	}
-}
-
-func extractFormatterWriteTargets(base string, args []string) ([]string, bool) {
-	switch base {
-	case "prettier":
-		if !hasFlagBeforeDash(args, "-w", "--write") {
-			return nil, false
-		}
-		pos := extractPositionalArgs(args, map[string]bool{"--config": true, "--ignore-path": true, "--parser": true, "--tab-width": true, "--print-width": true, "--plugin": true, "--cache-location": true, "--loglevel": true, "--stdin-filepath": true})
-		return pos, len(pos) == 0
-	case "biome":
-		if !hasFlagBeforeDash(args, "--write", "--apply", "--apply-unsafe") {
-			return nil, false
-		}
-		pos := extractPositionalArgs(args, map[string]bool{"--config-path": true, "--stdin-file-path": true, "--diagnostic-level": true, "--max-diagnostics": true, "--reporter": true, "--since": true})
-		if len(pos) > 0 {
-			if pos[0] != "format" && pos[0] != "check" && pos[0] != "lint" && pos[0] != "migrate" {
-				return nil, false
-			}
-			pos = pos[1:]
-		}
-		return pos, len(pos) == 0
-	case "eslint":
-		targets := extractOutputFlagTargets(args, "-o", "--output-file")
-		if !hasFlagBeforeDash(args, "--fix") {
-			return targets, false
-		}
-		pos := extractPositionalArgs(args, map[string]bool{"-c": true, "--config": true, "--ext": true, "-f": true, "--format": true, "-o": true, "--output-file": true, "--fix-type": true, "--ignore-path": true, "--cache-location": true, "--parser": true, "--rule": true, "--plugin": true, "--max-warnings": true})
-		return append(targets, pos...), len(pos) == 0
-	case "sqlc":
-		pos := extractPositionalArgs(args, map[string]bool{"-f": true, "--file": true})
-		return nil, len(pos) > 0 && pos[0] == "generate"
-	case "orval":
-		if hasFlagBeforeDash(args, "-h", "--help", "-V", "--version") {
-			return nil, false
-		}
-		return extractOutputFlagTargets(args, "-o", "--output"), true
-	}
-	return nil, false
-}
-
-func collectShellSyncTargets(root string, tracked map[string]TrackedFile, explicitTargets, allowedPaths []string, syncAllowedTracked bool, pre map[string]bool) map[string]string {
-	canSync := func(rel string) bool {
-		return !pre[rel] && (len(allowedPaths) == 0 || pathAllowedByScope(rel, allowedPaths))
-	}
-	refresh := make(map[string]string)
-	addTracked := func(match func(string) bool) {
-		for rel := range tracked {
-			if match(rel) && canSync(rel) {
-				if _, exists := refresh[rel]; !exists {
-					refresh[rel] = ""
-				}
-			}
-		}
-	}
-	for _, raw := range explicitTargets {
-		switch trimmed := strings.TrimSpace(raw); {
-		case trimmed == "":
-		case trimmed == "." || trimmed == "./" || trimmed == "./...":
-			addTracked(func(string) bool { return true })
-		case strings.HasSuffix(trimmed, "/..."):
-			pref := strings.TrimPrefix(strings.TrimSuffix(trimmed, "/..."), "./")
-			addTracked(func(rel string) bool { return rel == pref || strings.HasPrefix(rel, pref+"/") })
-		case strings.ContainsAny(trimmed, "*?["):
-			pat := strings.TrimPrefix(filepath.ToSlash(trimmed), "./")
-			addTracked(func(rel string) bool {
-				if ok, _ := path.Match(pat, rel); ok {
-					return true
-				}
-				before, _, hasDouble := strings.Cut(pat, "**")
-				pref := strings.TrimSuffix(before, "/")
-				return hasDouble && (pref == "" || rel == pref || strings.HasPrefix(rel, pref+"/"))
-			})
-		default:
-			rel, abs, err := resolveSafeWorkPath(root, trimmed)
-			if err != nil || !canSync(rel) {
-				continue
-			}
-			if info, statErr := os.Lstat(abs); statErr == nil && info.IsDir() {
-				addTracked(func(tRel string) bool { return tRel == rel || strings.HasPrefix(tRel, rel+"/") })
-			} else {
-				refresh[rel] = abs
-			}
-		}
-	}
-	if syncAllowedTracked {
-		if len(allowedPaths) > 0 {
-			addTracked(func(rel string) bool { return pathAllowedByScope(rel, allowedPaths) })
-		} else {
-			addTracked(func(string) bool { return true })
-		}
-	}
-	return refresh
 }

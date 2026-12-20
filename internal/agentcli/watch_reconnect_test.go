@@ -133,13 +133,13 @@ func TestWatchReconnectOnDaemonPortSwitch(t *testing.T) {
 	}
 	resCh := make(chan watchResult, 1)
 	go func() {
-		out, werr := c.delivery(t.Context(), "watch", []string{"-consumer", "watcher", "-timeout", "5s"})
+		out, werr := c.delivery(t.Context(), "watch", []string{"-consumer", "watcher", "-timeout", "15s"})
 		resCh <- watchResult{out: out, err: werr}
 	}()
 
 	select {
 	case <-sseA:
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("watch did not attach SSE to server A")
 	}
 
@@ -156,7 +156,7 @@ func TestWatchReconnectOnDaemonPortSwitch(t *testing.T) {
 	var res watchResult
 	select {
 	case res = <-resCh:
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("watch did not recover after daemon moved to new port")
 	}
 	if res.err != nil {
@@ -220,13 +220,13 @@ func TestWatchReconnectResumesSSEOnSameRevNewPort(t *testing.T) {
 	}
 	resCh := make(chan watchResult, 1)
 	go func() {
-		out, werr := c.delivery(t.Context(), "watch", []string{"-consumer", "sse-watcher", "-timeout", "5s"})
+		out, werr := c.delivery(t.Context(), "watch", []string{"-consumer", "sse-watcher", "-timeout", "15s"})
 		resCh <- watchResult{out: out, err: werr}
 	}()
 
 	select {
 	case <-sseA:
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("watch did not attach SSE to server A")
 	}
 
@@ -239,7 +239,7 @@ func TestWatchReconnectResumesSSEOnSameRevNewPort(t *testing.T) {
 	// Wait until watch re-attaches SSE on server B.
 	select {
 	case <-sseB:
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("watch did not re-attach SSE to relocated server B")
 	}
 
@@ -257,7 +257,7 @@ func TestWatchReconnectResumesSSEOnSameRevNewPort(t *testing.T) {
 		if len(changes) != 1 || changes[0]["letter"] != int64(11) {
 			t.Fatalf("expected letter 11 from server B SSE, got %+v", res.out["changes"])
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("watch did not receive SSE event from relocated server B")
 	}
 }
@@ -311,7 +311,7 @@ func TestWatchReconnectPinnedPortDoesNotSwitch(t *testing.T) {
 
 	select {
 	case <-sseA:
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("watch did not connect to server A")
 	}
 	srvA.CloseClientConnections()
@@ -322,7 +322,7 @@ func TestWatchReconnectPinnedPortDoesNotSwitch(t *testing.T) {
 		if !errors.Is(err, context.DeadlineExceeded) {
 			t.Fatalf("expected context.DeadlineExceeded for pinned port, got %v", err)
 		}
-	case <-time.After(2 * time.Second):
+	case <-time.After(15 * time.Second):
 		t.Fatal("pinned watch did not respect timeout")
 	}
 

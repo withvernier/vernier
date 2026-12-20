@@ -1,4 +1,4 @@
-package agentcli
+package ops_test
 
 import (
 	"bytes"

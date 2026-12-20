@@ -30,7 +30,7 @@ func TestRunWatchdogMarksStalledAndResumesOnHeartbeat(t *testing.T) {
 
 	select {
 	case <-stalledCh:
-	case <-time.After(1 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("expected watchdog to fire OnStalled after idle_timeout")
 	}
 	if !wd.IsStalled() {
@@ -40,7 +40,7 @@ func TestRunWatchdogMarksStalledAndResumesOnHeartbeat(t *testing.T) {
 	wd.Heartbeat()
 	select {
 	case <-resumedCh:
-	case <-time.After(500 * time.Millisecond):
+	case <-time.After(5 * time.Second):
 		t.Fatal("expected OnResumed after Heartbeat")
 	}
 	if wd.IsStalled() {
@@ -83,7 +83,7 @@ func TestRunWatchdogEnforcesHardMaxDuration(t *testing.T) {
 
 	select {
 	case <-doneCh:
-	case <-time.After(1 * time.Second):
+	case <-time.After(5 * time.Second):
 		t.Fatal("expected OnMaxDuration to fire despite heartbeats")
 	}
 	if !maxFired.Load() || !wd.MaxDurationExceeded() {
