@@ -32,14 +32,14 @@ func guidePageSpecs() []devPageSpec {
 			SidebarText:   "Рабочий стол и 4 пространства",
 			Link:          "/guide/sliding-desk",
 			FallbackTitle: "Рабочий стол со скользящими листами",
-			Description:   "4 пространства Vernier (Стол, Штаб, Знания, Граф), невытесняемый Якорь, правый рельс «Связи», C4 и двухлинзовый Граф (G).",
+			Description:   "4 пространства Vernier (Стол, Чат с Координатором, Знания, Граф), невытесняемый Якорь, правый рельс «Связи», C4 и двухлинзовый Граф (G).",
 		},
 		{
 			SrcRel:        "docs/guide/coordinator.md",
 			OutRel:        "guide/coordinator.md",
-			SidebarText:   "Координатор и «Штаб»",
+			SidebarText:   "Чат с Координатором",
 			Link:          "/guide/coordinator",
-			FallbackTitle: "Встроенный Координатор и пространство «Штаб»",
+			FallbackTitle: "Встроенный Координатор и Чат с Координатором",
 			Description:   "MWIS-планировщик, режимы suggest / armed / paused, логи и профили CLI-агентов (codex, claude, agy) и FailFastBreaker.",
 		},
 		{
@@ -61,7 +61,7 @@ func conceptPageSpecs() []devPageSpec {
 			SidebarText:   "Обзор концепций",
 			Link:          "/concepts/overview",
 			FallbackTitle: "Обзор концепций Vernier",
-			Description:   "Сквозная ментальная модель Vernier: гейты участия L0–L4, карантин внешних сигналов, RealityGraph и Sliding Desk.",
+			Description:   "Сквозная ментальная модель Vernier: Control Level A0–A4 (с обязательным A0), карантин внешних сигналов, RealityGraph и Sliding Desk.",
 		},
 		{
 			SrcRel:        "docs/concepts/trust-and-claims.md",
@@ -138,7 +138,7 @@ func researchPageSpecs() []devPageSpec {
 			SidebarText:   "Верификация Human-AI и Criteria Drift",
 			Link:          "/research/human-ai-verification-and-criteria-drift",
 			FallbackTitle: "Человеко-машинная верификация, калибровка доверия и criteria drift",
-			Description:   "Основания риск-пропорциональных гейтов L0–L4 и борьбы с автоматизационной предвзятостью (ADR-0012, ADR-0013).",
+			Description:   "Основания риск-пропорциональных гейтов Control Level A0–A4 и борьбы с автоматизационной предвзятостью (ADR-0012, ADR-0013).",
 		},
 		{
 			SrcRel:        "docs/research/harness-eval-memory-and-ifc-foundations.md",

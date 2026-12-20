@@ -41,15 +41,15 @@ func buildVitePressHomeMD(arch archManifest, stats Stats, lctx LinkContext) stri
 	writeVitePressHomeFrontmatter(&b, arch, stats, dossierCount, releasesURL)
 
 	b.WriteString("## Четыре пространства Vernier\n\n")
-	b.WriteString("На Столе вы принимаете решения, в Штабе управляете агентами, в Знаниях изучаете проект, а в Графе проверяете связи между задачами и кодом.\n\n")
+	b.WriteString("На Столе вы принимаете решения, в Чате с Координатором управляете агентами, в Знаниях изучаете проект, а в Графе проверяете связи между задачами и кодом.\n\n")
 	b.WriteString("<div class=\"ctx-concept-grid ctx-spaces-grid\">\n")
 	b.WriteString("  <div class=\"ctx-concept-card tone-stream\">\n")
 	b.WriteString("    <span class=\"ctx-concept-eyebrow\">01 · Стол (Sliding Desk)</span>\n")
 	b.WriteString("    <div class=\"ctx-concept-title\">Поток решений, Якорь и сигнал <span class=\"ctx-pill ctx-pill-danger\">≠</span></div>\n")
-	b.WriteString("    <p class=\"ctx-concept-body\"><strong>Ждут решения</strong> (L1–L4), <strong>Внешние сигналы</strong> в карантине (<code>ADR-0013</code>) и <strong>Недавно в main</strong>. Скользящие листы с невытесняемым Якорем (<code>ADR-0015</code>) и действиями <strong>Проверить / В план / Оспорить</strong>.</p>\n")
+	b.WriteString("    <p class=\"ctx-concept-body\"><strong>Ждут решения</strong> (A1–A4), <strong>Внешние сигналы</strong> в карантине (<code>ADR-0013</code>) и <strong>Недавно в main</strong>. Скользящие листы с невытесняемым Якорем (<code>ADR-0015</code>) и действиями <strong>Проверить / В план / Оспорить</strong>.</p>\n")
 	b.WriteString("  </div>\n")
 	b.WriteString("  <div class=\"ctx-concept-card tone-hq\">\n")
-	b.WriteString("    <span class=\"ctx-concept-eyebrow\">02 · Штаб (Координатор)</span>\n")
+	b.WriteString("    <span class=\"ctx-concept-eyebrow\">02 · Чат с Координатором</span>\n")
 	b.WriteString("    <div class=\"ctx-concept-title\">MWIS-волны и 3-контурный Chief of Staff</div>\n")
 	b.WriteString("    <p class=\"ctx-concept-body\">Режимы <code>suggest / armed / paused</code>, изолированные CLI-воркеры (<code>codex</code>, <code>claude</code>, <code>agy</code>), <strong>Quarantined Intake Spoke</strong> (<code>0 тулов</code>) и редактируемые <strong>Action Cards</strong> (<code>ADR-0021</code>).</p>\n")
 	b.WriteString("  </div>\n")
@@ -73,15 +73,15 @@ func buildVitePressHomeMD(arch archManifest, stats Stats, lctx LinkContext) stri
 	b.WriteString("```sh\nvrn demo --open\n```\n\n")
 	b.WriteString("В [пошаговом руководстве](/ru/guide/getting-started) вы пройдёте путь от первой задачи до проверки результата.\n\n")
 
-	b.WriteString("## Гейты участия L0–L4\n\n")
-	b.WriteString("Рутинные проверки автоматизированы, а критические и необратимые решения выносятся в локальный Стол `vrn-desk` ([ADR-0012](/adr/ADR-0012)).\n\n")
+	b.WriteString("## Control Level и гейты участия A0–A4\n\n")
+	b.WriteString("Обязательные проверки A0 всегда выполняются автоматически, а шкала Control Level A0–A4 определяет, какие решения выносятся в локальный Стол `vrn-desk` ([ADR-0012](/adr/ADR-0012)).\n\n")
 	b.WriteString("| Уровень | Действие | Граница ответственности |\n")
 	b.WriteString("| :--- | :--- | :--- |\n")
-	b.WriteString("| **L0** | Автопроверки Git и кода | Детерминированные проверки `tree_sha`, области записи, секретов, OpenSpec, `Reflexion` и AST-guard без участия человека. |\n")
-	b.WriteString("| **L1** | Уточнение контекста | Короткий вопрос с вариантами в треде или подтверждение неоднозначной привязки внешнего сигнала. |\n")
-	b.WriteString("| **L2** | План и приёмка результата | Утверждение OpenSpec-плана, границ записи и независимая приёмка отдельных частей результата с доказательствами. |\n")
-	b.WriteString("| **L3** | Критическое изменение | Отдельное письмо на изменение контракта, критерия или временный waiver с обязательной альтернативой (`foil`). |\n")
-	b.WriteString("| **L4** | Локальное слияние в ветку | Личное подтверждение разработчиком fast-forward или бесконтактного 3-way `git merge-tree` в целевую ветку. |\n\n")
+	b.WriteString("| **A0** | Обязательные автопроверки Git и кода | Детерминированные проверки `tree_sha`, области записи, секретов, OpenSpec, `Reflexion` и AST-guard без участия человека. |\n")
+	b.WriteString("| **A1** | Уточнение контекста | Короткий вопрос с вариантами в треде или подтверждение неоднозначной привязки внешнего сигнала. |\n")
+	b.WriteString("| **A2** | План и приёмка результата | Утверждение OpenSpec-плана, границ записи и независимая приёмка отдельных частей результата с доказательствами. |\n")
+	b.WriteString("| **A3** | Критическое изменение | Отдельное письмо на изменение контракта, критерия или временный waiver с обязательной альтернативой (`foil`). |\n")
+	b.WriteString("| **A4** | Локальное слияние в ветку | Личное подтверждение разработчиком fast-forward или бесконтактного 3-way `git merge-tree` в целевую ветку. |\n\n")
 
 	adrHighlight := fmt.Sprintf("`ADR-0001..ADR-%04d`", stats.ADRCount)
 	if hasADRInContext(lctx, "ADR-0020") && hasADRInContext(lctx, "ADR-0021") {
@@ -92,7 +92,7 @@ func buildVitePressHomeMD(arch archManifest, stats Stats, lctx LinkContext) stri
 	b.WriteString("Страницы портала синхронизируются напрямую из `openspec/` и `docs/` при каждой сборке.\n\n")
 	b.WriteString("| Раздел | Актуальный срез | Переход |\n")
 	b.WriteString("| :--- | :--- | :--- |\n")
-	b.WriteString("| **Руководство** | Быстрый старт, `Vernier.app` (.dmg), 4 пространства Sliding Desk, Штаб Координатора, внешние сигналы, CLI и Releases | [Открыть руководство](/ru/guide/getting-started) |\n")
+	b.WriteString("| **Руководство** | Быстрый старт, `Vernier.app` (.dmg), 4 пространства Sliding Desk, Чат с Координатором, внешние сигналы, CLI и Releases | [Открыть руководство](/ru/guide/getting-started) |\n")
 	b.WriteString("| **Концепции** | Ментальная модель, доверие/утверждения, RealityGraph, пространственная навигация и 3-контурный Chief of Staff | [Открыть концепции](/ru/concepts/overview) |\n")
 	b.WriteString(fmt.Sprintf("| **Исследования** | %s (CaMeL, FIDES, Progent, Magentic-UI, Proactive Agent, Reflexion, IFC, HCI) | [Открыть исследования](/research/) |\n",
 		ruPlural(dossierCount, "научное досье", "научных досье", "научных досье")))
@@ -109,7 +109,7 @@ func buildVitePressHomeMD(arch archManifest, stats Stats, lctx LinkContext) stri
 		ruPlural(stats.ADRCount, "решение", "решения", "решений"),
 		stats.AcceptedADRCount, stats.ProposedADRCount, adrHighlight))
 	b.WriteString("| **Справка CLI** | Операторский `vrn`, непривилегированный `vrn agent` и нативные хуки `vrn hook` | [Справка CLI](/ru/guide/cli) |\n")
-	b.WriteString("| **Для разработчиков** | Карта кода, HTTP/SSE/Coordinator/MCP API, хуки, проверки L4, Web UI, модель данных (`sqlc`) | [Раздел «Разработка»](/dev/) |\n")
+	b.WriteString("| **Для разработчиков** | Карта кода, HTTP/SSE/Coordinator/MCP API, хуки, проверки A4, Web UI, модель данных (`sqlc`) | [Раздел «Разработка»](/dev/) |\n")
 
 	return b.String()
 }
@@ -118,7 +118,7 @@ func writeVitePressHomeFrontmatter(b *strings.Builder, arch archManifest, stats 
 	b.WriteString("---\n")
 	b.WriteString("layout: home\n")
 	b.WriteString("title: Vernier\n")
-	b.WriteString("titleTemplate: 4 пространства · Штаб · Vernier.app · SDD Harness\n")
+	b.WriteString("titleTemplate: 4 пространства · Чат с Координатором · Vernier.app · SDD Harness\n")
 	b.WriteString("hero:\n")
 	b.WriteString("  name: Vernier\n")
 	b.WriteString("  text: Рабочий стол для разработки с ИИ-агентами\n")
@@ -137,7 +137,7 @@ func writeVitePressHomeFrontmatter(b *strings.Builder, arch archManifest, stats 
 	features := []struct{ Title, Details, Link string }{
 		{"Стол и задачи", "Сравните план с диффом и откройте результаты проверок прямо из карточки задачи.", "/ru/guide/sliding-desk"},
 		{"Приложение macOS", "Соберите Vernier.app со встроенным сервером и PostgreSQL 17. Открывайте проекты из меню приложения.", "/ru/guide/macos-app"},
-		{"Штаб и координатор", "Выберите профиль агента, проверьте предложенные действия и следите за параллельными запусками.", "/ru/guide/coordinator"},
+		{"Чат с Координатором", "Выберите профиль агента, проверьте предложенные действия и следите за параллельными запусками.", "/ru/guide/coordinator"},
 		{"Граф связей", "Проследите путь от задачи до кода и узнайте, где пересекаются изменения разных агентов.", "/ru/concepts/reality-graph"},
 		{"Исследования", fmt.Sprintf("Изучите основания проектных решений в подборке из %d исследовательских досье.", dossierCount), "/research/"},
 		{fmt.Sprintf("Архитектура и %d ADR", stats.ADRCount), fmt.Sprintf("Узнайте, как устроена система %s и почему её компоненты разделены именно так.", arch.System.Name), "/adr/"},
@@ -186,7 +186,7 @@ func buildVitePressGettingStartedMD(stats Stats, lctx LinkContext) string {
 	b.WriteString("```\n\n")
 	b.WriteString("Локальный сервер `vrn-desk` по умолчанию слушает `http://127.0.0.1:8791/` и выдаёт браузеру оператора защищённую локальную сессию `ctx_operator_session` ([ADR-0013](/adr/ADR-0013)).\n\n")
 	b.WriteString("Интерфейс построен как **рабочий стол со скользящими листами** без боковой панели:\n")
-	b.WriteString("- **Поток** (первый лист) разделяет задачи на контуры **Ждут решения** (L1–L4), **Внешние сигналы** (письма/чаты в карантине) и **Недавно в main**.\n")
+	b.WriteString("- **Поток** (первый лист) разделяет задачи на контуры **Ждут решения** (A1–A4), **Внешние сигналы** (письма/чаты в карантине) и **Недавно в main**.\n")
 	b.WriteString("- Клик по задаче открывает её лист справа, а колонка **Связи** с живыми кривыми позволяет раскрывать рядом **Дифф**, **План**, **ADR** и **OpenSpec**.\n")
 	b.WriteString("- Выделение любого фрагмента письма открывает панель действий **Проверить / В план / Оспорить**, а верхняя плавающая капсула быстро переключает **Обзор**, **Сегодня**, **Знания** и **Граф C4**.\n\n")
 
@@ -194,11 +194,11 @@ func buildVitePressGettingStartedMD(stats Stats, lctx LinkContext) string {
 	b.WriteString("| Этап | Исполнитель | Команда / действие |\n")
 	b.WriteString("| :--- | :--- | :--- |\n")
 	b.WriteString("| **1. Контекст и сводка** | Агент | `vrn agent brief`, `vrn agent next VRN-N`, `vrn agent context VRN-N` |\n")
-	b.WriteString("| **2. Согласование плана (L2)** | Агент → Оператор | `vrn agent plan VRN-N -rev R -change <slug> -row ... -path ...` → утверждение в Почте |\n")
+	b.WriteString("| **2. Согласование плана (A2)** | Агент → Оператор | `vrn agent plan VRN-N -rev R -change <slug> -row ... -path ...` → утверждение в Почте |\n")
 	b.WriteString("| **3. Запуск и границы записи** | Агент | `vrn agent start`, перед каждой правкой `vrn agent check-write` |\n")
-	b.WriteString("| **4. Независимая проверка (L0)** | Агент | `vrn agent spec validate`, `vrn agent arch check`, `vrn agent test-guard`, `vrn agent evaluate` |\n")
-	b.WriteString("| **5. Предъявление и приёмка (L2)** | Агент → Оператор | `vrn agent submit ... -sha <HEAD>` → приёмка частей в Почте |\n")
-	b.WriteString("| **6. Локальное слияние (L4)** | Оператор | Fast-forward или бесконтактный 3-way `git merge-tree` из Почты |\n\n")
+	b.WriteString("| **4. Независимая проверка (A0)** | Агент | `vrn agent spec validate`, `vrn agent arch check`, `vrn agent test-guard`, `vrn agent evaluate` |\n")
+	b.WriteString("| **5. Предъявление и приёмка (A2)** | Агент → Оператор | `vrn agent submit ... -sha <HEAD>` → приёмка частей в Почте |\n")
+	b.WriteString("| **6. Локальное слияние (A4)** | Оператор | Fast-forward или бесконтактный 3-way `git merge-tree` из Почты |\n\n")
 
 	b.WriteString("## Что изучить дальше\n\n")
 	b.WriteString(fmt.Sprintf("- [Архитектура C4](/architecture/) — %s, %s и %s.\n",
@@ -231,7 +231,7 @@ func buildVitePressCLIMD(agentMD string, lctx LinkContext) string {
 		{"vrn setup", "Настроить навыки agy/codex, правила vrn.rules и локальные бинарники"},
 		{"vrn init", "Инициализировать OpenSpec и 5-событийные хуки безопасности в текущем репозитории"},
 		{"vrn doctor", "Проверить PostgreSQL 17, Git, хуки, правила и состояние vrn-desk (`-brownfield` / `-garden`)"},
-		{"vrn status", "Показать краткую сводку Почты, ожидающих решений L1–L4 и слияний"},
+		{"vrn status", "Показать краткую сводку Почты, ожидающих решений A1–A4 и слияний"},
 		{"vrn open [section]", "Открыть раздел Почты Vernier (`inbox`, `day`, `tasks`, `proposals`, `knowledge`, `threads`)"},
 		{"vrn desk start|status", "Управление локальным сервером `vrn-desk`"},
 		{"vrn close VRN-N ...", "Операторское закрытие задач (`-status cancelled|superseded`, `-by`, `-reason`)"},

@@ -62,10 +62,10 @@ func devPageSpecs() []devPageSpec {
 		{
 			SrcRel:        "docs/dev/merge-checks.md",
 			OutRel:        "dev/merge-checks.md",
-			SidebarText:   "Проверки слияния (L4)",
+			SidebarText:   "Проверки слияния (A4)",
 			Link:          "/dev/merge-checks",
 			FallbackTitle: "Проверки слияния в локальном проекте",
-			Description:   "Настройка ~/.vernier/merge-checks/<project>.json для 3-way слияния L4, строгий режим и accept_verified_scenarios.",
+			Description:   "Настройка ~/.vernier/merge-checks/<project>.json для 3-way слияния A4, строгий режим и accept_verified_scenarios.",
 		},
 		{
 			SrcRel:        "docs/dev/web-ui.md",

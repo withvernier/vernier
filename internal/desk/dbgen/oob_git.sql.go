@@ -180,41 +180,6 @@ func (q *Queries) OOBInsertCommit(ctx context.Context, arg OOBInsertCommitParams
 	return result.RowsAffected(), nil
 }
 
-const oOBListActiveTaskScopes = `-- name: OOBListActiveTaskScopes :many
-SELECT u.task_id, COALESCE(i.number, 0)::integer AS number, COALESCE(u.allowed_paths, b.paths, '[]'::jsonb)::jsonb AS paths
-FROM work_run u
-JOIN item i USING (task_id)
-LEFT JOIN desk_scope b USING (task_id, plan_rev, part)
-WHERE u.ended_at IS NULL AND i.repo = $1
-ORDER BY i.number ASC, u.id ASC
-`
-
-type OOBListActiveTaskScopesRow struct {
-	TaskID string          `json:"task_id"`
-	Number int32           `json:"number"`
-	Paths  json.RawMessage `json:"paths"`
-}
-
-func (q *Queries) OOBListActiveTaskScopes(ctx context.Context, repo string) ([]OOBListActiveTaskScopesRow, error) {
-	rows, err := q.db.Query(ctx, oOBListActiveTaskScopes, repo)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []OOBListActiveTaskScopesRow{}
-	for rows.Next() {
-		var i OOBListActiveTaskScopesRow
-		if err := rows.Scan(&i.TaskID, &i.Number, &i.Paths); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const oOBUpdateCommitDrift = `-- name: OOBUpdateCommitDrift :exec
 UPDATE git_oob_commit
 SET reflexion_ok = $1,

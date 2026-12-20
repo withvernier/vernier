@@ -292,7 +292,7 @@ func SearchBM25(index *BM25Index, scope, backend, q, degradedReason string) (Sea
 	}
 	hits, truncated := index.SearchWithStats(q, maxHits)
 	res.Hits, res.Truncated = hits, truncated
-	res.Limitation = joinLimitations("Режим деградации (degraded): векторный поиск OpenViking не использовался; ранжирование выполнено локально по Okapi BM25 поверх OpenSpec/ADR.", 0, truncated)
+	res.Limitation = joinLimitations("Режим деградации (degraded): векторный поиск не использовался; ранжирование выполнено локально по Okapi BM25 поверх OpenSpec/ADR.", 0, truncated)
 	if len(hits) == 0 {
 		res.Status, res.Reason = StatusNoMatches, "Выполнен локальный резервный поиск Okapi BM25; совпадений не найдено."
 		if degradedReason != "" {
@@ -578,11 +578,11 @@ func extractBM25Tiers(title, body string) (abstract, overview string) {
 func normalizeFallbackScope(scope string) string {
 	scope = strings.TrimSpace(scope)
 	if scope == "" {
-		return "viking://resources/local/"
+		return "vernier://resources/local/"
 	}
 	return strings.TrimRight(scope, "/") + "/"
 }
 
 func defaultDocumentURI(path string) string {
-	return "viking://resources/local/" + strings.TrimPrefix(path, "/")
+	return "vernier://resources/local/" + strings.TrimPrefix(path, "/")
 }

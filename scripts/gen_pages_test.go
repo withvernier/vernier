@@ -15,10 +15,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-var (
-	attrLinkRe = regexp.MustCompile(`\b(?:href|src)="([^"]+)"`)
-	adrFileRe  = regexp.MustCompile(`^(ADR-\d{4})`)
-)
+var adrFileRe = regexp.MustCompile(`^(ADR-\d{4})`)
 
 type repoADREntry struct{ id, status string }
 
@@ -104,148 +101,41 @@ func TestGeneratePagesPortalFromOpenSpecAndADRs(t *testing.T) {
 
 	repo := loadRepoPortalFixture(t, "..")
 	outDir := t.TempDir()
-	stats, err := generateSite(generateConfig{RootDir: "..", OutDir: outDir, GitHubRepo: defaultGitHubRepo})
+	sidebarPath := filepath.Join(t.TempDir(), "generated-sidebar.json")
+	stats, err := generateVitePressDocs(generateConfig{
+		RootDir:     "..",
+		OutDir:      outDir,
+		GitHubRepo:  defaultGitHubRepo,
+		SidebarPath: sidebarPath,
+	})
 	if err != nil {
-		t.Fatalf("generateSite(repo root) failed: %v", err)
+		t.Fatalf("generateVitePressDocs(repo root) failed: %v", err)
 	}
 	assertRepoStats(t, stats, repo, true)
 
-	// Verify core static files exist.
-	for _, rel := range []string{
-		".nojekyll", "assets/style.css", "assets/theme.js", "index.html",
-		"architecture/index.html", "specs/index.html", "adr/index.html", "cli/index.html", "downloads/index.html",
-	} {
-		info, err := os.Stat(filepath.Join(outDir, filepath.FromSlash(rel)))
-		if err != nil {
-			t.Fatalf("missing generated file %s: %v", rel, err)
+	for _, adr := range repo.adrs {
+		detailMD := mustReadFile(t, filepath.Join(outDir, "adr", adr.id+".md"))
+		badgeType := "warning"
+		if strings.EqualFold(adr.status, "accepted") {
+			badgeType = "tip"
 		}
-		if rel != ".nojekyll" && info.Size() == 0 {
-			t.Fatalf("generated file %s is empty", rel)
+		wantBadge := fmt.Sprintf(`<Badge type="%s" text="%s" />`, badgeType, adr.status)
+		if !strings.Contains(detailMD, wantBadge) {
+			t.Errorf("adr/%s.md missing status badge %s", adr.id, wantBadge)
 		}
 	}
 
-	// Verify index.html content and theme toggle.
-	indexHTML := mustReadFile(t, filepath.Join(outDir, "index.html"))
-	for _, want := range []string{
-		"Vernier", "install.sh", "withvernier/vernier", "theme-toggle",
-		"architecture/index.html", "specs/index.html", "adr/index.html", "downloads/index.html",
-	} {
-		if !strings.Contains(indexHTML, want) {
-			t.Errorf("index.html missing expected content %q", want)
+	homeEN := mustReadFile(t, filepath.Join(outDir, "index.md"))
+	for _, want := range []string{"Coordinator Chat", "Control Level", "| **A0** |", "| **A4** |"} {
+		if !strings.Contains(homeEN, want) {
+			t.Errorf("index.md missing %q", want)
 		}
 	}
-
-	// Verify all C4 components from architecture.yaml appear in architecture/index.html.
-	archHTML := mustReadFile(t, filepath.Join(outDir, "architecture", "index.html"))
-	for _, comp := range repo.components {
-		marker := `id="comp-` + comp + `"`
-		if !strings.Contains(archHTML, marker) {
-			t.Errorf("architecture/index.html missing component marker %s", marker)
+	homeRU := mustReadFile(t, filepath.Join(outDir, "ru", "index.md"))
+	for _, want := range []string{"Чат с Координатором", "Control Level", "| **A0** |", "| **A4** |"} {
+		if !strings.Contains(homeRU, want) {
+			t.Errorf("ru/index.md missing %q", want)
 		}
-	}
-
-	// Verify all OpenSpec specs exist and are linked.
-	specsIndexHTML := mustReadFile(t, filepath.Join(outDir, "specs", "index.html"))
-	for _, specName := range repo.specs {
-		if !strings.Contains(specsIndexHTML, specName+"/index.html") {
-			t.Errorf("specs/index.html missing link to %s", specName)
-		}
-		detailHTML := mustReadFile(t, filepath.Join(outDir, "specs", specName, "index.html"))
-		if !strings.Contains(detailHTML, specName) {
-			t.Errorf("specs/%s/index.html does not contain spec name", specName)
-		}
-	}
-
-	// Verify all ADRs exist and display status badges matching frontmatter.
-	assertPublishedADRPagesAndDownloads(t, outDir, repo.adrs)
-
-	// Walk every generated HTML file and assert ZERO broken internal links.
-	assertGeneratedHTMLLinksResolve(t, outDir)
-}
-
-func assertPublishedADRPagesAndDownloads(t *testing.T, outDir string, expectedADRs []repoADREntry) {
-	t.Helper()
-	adrIndexHTML := mustReadFile(t, filepath.Join(outDir, "adr", "index.html"))
-	for _, adr := range expectedADRs {
-		if !strings.Contains(adrIndexHTML, adr.id+"/index.html") {
-			t.Errorf("adr/index.html missing link to %s", adr.id)
-		}
-		detailHTML := mustReadFile(t, filepath.Join(outDir, "adr", adr.id, "index.html"))
-		if !strings.Contains(detailHTML, adr.id) {
-			t.Errorf("adr/%s/index.html missing ID", adr.id)
-		}
-		badge := "badge-" + strings.ToLower(adr.status)
-		if !strings.Contains(detailHTML, badge) {
-			t.Errorf("adr/%s/index.html missing status badge class %s", adr.id, badge)
-		}
-	}
-
-	// Verify downloads page references Vernier binaries only (no ctx-serve or pi-go).
-	downloadsHTML := mustReadFile(t, filepath.Join(outDir, "downloads", "index.html"))
-	for _, want := range []string{
-		"withvernier/vernier", "vrn-darwin-arm64", "vrn-desk-darwin-arm64",
-		"vrn-linux-amd64", "vrn-desk-linux-amd64", "vrn-windows-amd64.exe", "vrn-desk-windows-amd64.exe",
-		"checksums.txt", "install.sh", "install.ps1", "vrn setup", "vrn init", "vrn doctor",
-	} {
-		if !strings.Contains(downloadsHTML, want) {
-			t.Errorf("downloads/index.html missing %q", want)
-		}
-	}
-	for _, forbidden := range []string{"ctx-serve", "pi-go"} {
-		if strings.Contains(downloadsHTML, forbidden) {
-			t.Errorf("downloads/index.html must not contain legacy reference %q", forbidden)
-		}
-	}
-}
-
-func assertGeneratedHTMLLinksResolve(t *testing.T, outDir string) {
-	t.Helper()
-	checkedLinks := 0
-	absOut, err := filepath.Abs(outDir)
-	if err != nil {
-		t.Fatalf("abs outDir: %v", err)
-	}
-	err = filepath.WalkDir(absOut, func(fullPath string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if d.IsDir() || !strings.HasSuffix(d.Name(), ".html") {
-			return nil
-		}
-		raw := mustReadFile(t, fullPath)
-		matches := attrLinkRe.FindAllStringSubmatch(raw, -1)
-		for _, m := range matches {
-			target := m[1]
-			if target == "" ||
-				strings.HasPrefix(target, "#") ||
-				strings.HasPrefix(target, "http://") ||
-				strings.HasPrefix(target, "https://") ||
-				strings.HasPrefix(target, "mailto:") {
-				continue
-			}
-			checkedLinks++
-			pathOnly := target
-			if hash := strings.IndexByte(pathOnly, '#'); hash >= 0 {
-				pathOnly = pathOnly[:hash]
-			}
-			resolved := filepath.Clean(filepath.Join(filepath.Dir(fullPath), filepath.FromSlash(pathOnly)))
-			relToOut, relErr := filepath.Rel(absOut, resolved)
-			if relErr != nil || strings.HasPrefix(relToOut, "..") {
-				t.Errorf("broken internal link escaping site root in %s: %q -> %s", fullPath, target, resolved)
-				continue
-			}
-			if _, statErr := os.Stat(resolved); statErr != nil {
-				relSrc, _ := filepath.Rel(absOut, fullPath)
-				t.Errorf("broken internal link in %s: %q (resolved to %s): %v", relSrc, target, relToOut, statErr)
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		t.Fatalf("walk generated site: %v", err)
-	}
-	if checkedLinks < 100 {
-		t.Fatalf("expected at least 100 internal links checked, got %d", checkedLinks)
 	}
 }
 
@@ -314,8 +204,8 @@ func TestGenerateVitePressDocsFromOpenSpecAndADRs(t *testing.T) {
 		fmt.Sprintf("%d ADRs", stats.ADRCount),
 		"/guide/downloads",
 		"vrn demo --open",
-		"| **L0** |",
-		"| **L4** |",
+		"| **A0** |",
+		"| **A4** |",
 	} {
 		if !strings.Contains(indexMD, want) {
 			t.Errorf("index.md missing expected content %q", want)

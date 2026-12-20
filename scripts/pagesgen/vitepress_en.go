@@ -38,14 +38,14 @@ func enGuidePageSpecs() []devPageSpec {
 			SidebarText:   "Sliding Desk & Four Spaces",
 			Link:          "/guide/sliding-desk",
 			FallbackTitle: "Sliding Desk and Four Spaces",
-			Description:   "The four spaces of Vernier (Desk, HQ, Knowledge, Graph), pinned Anchor, Links rail, interactive C4, and dual-lens RealityGraph.",
+			Description:   "The four spaces of Vernier (Desk, Coordinator Chat, Knowledge, Graph), pinned Anchor, Links rail, interactive C4, and dual-lens RealityGraph.",
 		},
 		{
 			SrcRel:        "docs/en/guide/coordinator.md",
 			OutRel:        "guide/coordinator.md",
-			SidebarText:   "Coordinator & HQ",
+			SidebarText:   "Coordinator Chat",
 			Link:          "/guide/coordinator",
-			FallbackTitle: "Built-in Coordinator and HQ",
+			FallbackTitle: "Built-in Coordinator and Coordinator Chat",
 			Description:   "MWIS wave scheduler, suggest / armed / paused modes, isolated CLI workers (codex, claude, agy), Quarantined Intake Spoke, and Action Cards.",
 		},
 		{
@@ -67,7 +67,7 @@ func enConceptPageSpecs() []devPageSpec {
 			SidebarText:   "Concepts Overview",
 			Link:          "/concepts/overview",
 			FallbackTitle: "Vernier Concepts Overview",
-			Description:   "End-to-end mental model: L0-L4 checkpoints, independent part acceptance, RealityGraph, and 2D IFC.",
+			Description:   "End-to-end mental model: Control Level A0-A4 checkpoints (with mandatory A0), independent part acceptance, RealityGraph, and 2D IFC.",
 		},
 		{
 			SrcRel:        "docs/en/concepts/trust-and-claims.md",
@@ -113,15 +113,15 @@ func buildVitePressHomeENMD(arch archManifest, stats Stats, lctx LinkContext) st
 	writeVitePressHomeENFrontmatter(&b, arch, stats, dossierCount, releasesURL)
 
 	b.WriteString("## The Four Spaces of Vernier\n\n")
-	b.WriteString("Decide on the **Desk**, orchestrate parallel agents in **HQ**, explore living contracts in **Knowledge**, and trace cross-layer dependencies in **Graph**.\n\n")
+	b.WriteString("Decide on the **Desk**, orchestrate parallel agents in **Coordinator Chat**, explore living contracts in **Knowledge**, and trace cross-layer dependencies in **Graph**.\n\n")
 	b.WriteString("<div class=\"ctx-concept-grid ctx-spaces-grid\">\n")
 	b.WriteString("  <div class=\"ctx-concept-card tone-stream\">\n")
 	b.WriteString("    <span class=\"ctx-concept-eyebrow\">01 · Desk (Sliding Desk)</span>\n")
 	b.WriteString("    <div class=\"ctx-concept-title\">Decision Stream, Anchor &amp; <span class=\"ctx-pill ctx-pill-danger\">≠</span> Signal</div>\n")
-	b.WriteString("    <p class=\"ctx-concept-body\"><strong>Awaiting Decision</strong> (L1–L4), quarantined <strong>External Signals</strong> (<code>ADR-0013</code>), and <strong>Recently in main</strong>. Sliding sheets with a pinned Anchor (<code>ADR-0015</code>) and <strong>Verify / To Plan / Dispute</strong> actions.</p>\n")
+	b.WriteString("    <p class=\"ctx-concept-body\"><strong>Awaiting Decision</strong> (A1–A4), quarantined <strong>External Signals</strong> (<code>ADR-0013</code>), and <strong>Recently in main</strong>. Sliding sheets with a pinned Anchor (<code>ADR-0015</code>) and <strong>Verify / To Plan / Dispute</strong> actions.</p>\n")
 	b.WriteString("  </div>\n")
 	b.WriteString("  <div class=\"ctx-concept-card tone-hq\">\n")
-	b.WriteString("    <span class=\"ctx-concept-eyebrow\">02 · HQ (Coordinator)</span>\n")
+	b.WriteString("    <span class=\"ctx-concept-eyebrow\">02 · Coordinator Chat</span>\n")
 	b.WriteString("    <div class=\"ctx-concept-title\">MWIS Waves &amp; 3-Loop Chief of Staff</div>\n")
 	b.WriteString("    <p class=\"ctx-concept-body\"><code>suggest / armed / paused</code> modes, isolated CLI workers (<code>codex</code>, <code>claude</code>, <code>agy</code>), <strong>Quarantined Intake Spoke</strong> (<code>0 tools</code>), and editable <strong>Action Cards</strong> (<code>ADR-0021</code>).</p>\n")
 	b.WriteString("  </div>\n")
@@ -141,7 +141,7 @@ func buildVitePressHomeENMD(arch archManifest, stats Stats, lctx LinkContext) st
 	b.WriteString("</div>\n\n")
 
 	b.WriteString("## First Run\n\n")
-	b.WriteString("Install the [CLI and local Desk server](/guide/downloads) or build [`Vernier.app` for macOS](/guide/macos-app). To try tasks, diffs, and L0–L4 acceptance in an isolated sandbox repository, run:\n\n")
+	b.WriteString("Install the [CLI and local Desk server](/guide/downloads) or build [`Vernier.app` for macOS](/guide/macos-app). To try tasks, diffs, and Control Level A0–A4 acceptance in an isolated sandbox repository, run:\n\n")
 	b.WriteString("```sh\nvrn demo --open\n```\n\n")
 	b.WriteString("Follow the [Getting Started guide](/guide/getting-started) to walk from your first proposal to verified acceptance.\n\n")
 
@@ -150,15 +150,15 @@ func buildVitePressHomeENMD(arch archManifest, stats Stats, lctx LinkContext) st
 }
 
 func writeVitePressHomeENTables(b *strings.Builder, stats Stats, dossierCount int, lctx LinkContext) {
-	b.WriteString("## Participation Checkpoints L0–L4\n\n")
-	b.WriteString("Routine checks run automatically, while critical and irreversible decisions surface in the local `vrn-desk` cockpit ([ADR-0012](/adr/ADR-0012)).\n\n")
+	b.WriteString("## Control Level & Participation Checkpoints A0–A4\n\n")
+	b.WriteString("Mandatory A0 checks always run automatically, while Control Level A0–A4 governs which decisions surface in the local `vrn-desk` cockpit ([ADR-0012](/adr/ADR-0012)).\n\n")
 	b.WriteString("| Level | Action | Responsibility Boundary |\n")
 	b.WriteString("| :--- | :--- | :--- |\n")
-	b.WriteString("| **L0** | Automated Git & Code Checks | Deterministic `tree_sha`, write-scope, secret scanning, OpenSpec, `Reflexion`, and AST `test-guard` checks with zero human friction. |\n")
-	b.WriteString("| **L1** | Context Clarification | Short multiple-choice prompt in a thread or confirmation of an ambiguous external signal link. |\n")
-	b.WriteString("| **L2** | Plan & Independent Part Acceptance | Approving an OpenSpec plan and write scopes, plus accepting individual work parts backed by scenario evidence. |\n")
-	b.WriteString("| **L3** | Critical Change | Dedicated escalation for contract/criterion changes or temporary waivers with a required contrastive alternative (`foil`). |\n")
-	b.WriteString("| **L4** | Local Branch Merge | Explicit developer confirmation for fast-forward or contactless 3-way `git merge-tree` into the target branch. |\n\n")
+	b.WriteString("| **A0** | Mandatory Automated Git & Code Checks | Deterministic `tree_sha`, write-scope, secret scanning, OpenSpec, `Reflexion`, and AST `test-guard` checks with zero human friction. |\n")
+	b.WriteString("| **A1** | Context Clarification | Short multiple-choice prompt in a thread or confirmation of an ambiguous external signal link. |\n")
+	b.WriteString("| **A2** | Plan & Independent Part Acceptance | Approving an OpenSpec plan and write scopes, plus accepting individual work parts backed by scenario evidence. |\n")
+	b.WriteString("| **A3** | Critical Change | Dedicated escalation for contract/criterion changes or temporary waivers with a required contrastive alternative (`foil`). |\n")
+	b.WriteString("| **A4** | Local Branch Merge | Explicit developer confirmation for fast-forward or contactless 3-way `git merge-tree` into the target branch. |\n\n")
 
 	adrHighlight := fmt.Sprintf("`ADR-0001..ADR-%04d`", stats.ADRCount)
 	if hasADRInContext(lctx, "ADR-0020") && hasADRInContext(lctx, "ADR-0021") {
@@ -169,7 +169,7 @@ func writeVitePressHomeENTables(b *strings.Builder, stats Stats, dossierCount in
 	b.WriteString("Portal pages are generated directly from `openspec/` and `docs/` on every build.\n\n")
 	b.WriteString("| Section | Current Snapshot | Open |\n")
 	b.WriteString("| :--- | :--- | :--- |\n")
-	b.WriteString("| **Guide** | Getting started, `Vernier.app` (.dmg), Sliding Desk four spaces, Coordinator HQ, External Signals, CLI, and Releases | [Open Guide](/guide/getting-started) |\n")
+	b.WriteString("| **Guide** | Getting started, `Vernier.app` (.dmg), Sliding Desk four spaces, Coordinator Chat, External Signals, CLI, and Releases | [Open Guide](/guide/getting-started) |\n")
 	b.WriteString("| **Concepts** | Mental model, 2D IFC trust/claims, RealityGraph, spatial navigation, and 3-loop Chief of Staff | [Open Concepts](/concepts/overview) |\n")
 	b.WriteString(fmt.Sprintf("| **Research** | %s (CaMeL, FIDES, Progent, Magentic-UI, Proactive Agent, Reflexion, IFC, HCI) | [Open Research](/research/) |\n",
 		enPlural(dossierCount, "research dossier", "research dossiers")))
@@ -186,14 +186,14 @@ func writeVitePressHomeENTables(b *strings.Builder, stats Stats, dossierCount in
 		enPlural(stats.ADRCount, "decision", "decisions"),
 		stats.AcceptedADRCount, stats.ProposedADRCount, adrHighlight))
 	b.WriteString("| **CLI Reference** | Operator `vrn`, unprivileged `vrn agent`, and native `vrn hook` commands | [CLI Reference](/guide/cli) |\n")
-	b.WriteString("| **For Developers** | Code map, HTTP/SSE/Coordinator/MCP API, hooks, L4 merge checks, Web UI, data model (`sqlc`) | [Developer Guide](/dev/) |\n")
+	b.WriteString("| **For Developers** | Code map, HTTP/SSE/Coordinator/MCP API, hooks, A4 merge checks, Web UI, data model (`sqlc`) | [Developer Guide](/dev/) |\n")
 }
 
 func writeVitePressHomeENFrontmatter(b *strings.Builder, arch archManifest, stats Stats, dossierCount int, releasesURL string) {
 	b.WriteString("---\n")
 	b.WriteString("layout: home\n")
 	b.WriteString("title: Vernier\n")
-	b.WriteString("titleTemplate: Four Spaces · HQ · Vernier.app · SDD Harness\n")
+	b.WriteString("titleTemplate: Four Spaces · Coordinator Chat · Vernier.app · SDD Harness\n")
 	b.WriteString("hero:\n")
 	b.WriteString("  name: Vernier\n")
 	b.WriteString("  text: Local Decision Cockpit for AI Coding Agents\n")
@@ -212,7 +212,7 @@ func writeVitePressHomeENFrontmatter(b *strings.Builder, arch archManifest, stat
 	features := []struct{ Title, Details, Link string }{
 		{"Sliding Desk & Tasks", "Compare plans with diffs and inspect isolated verification evidence directly from each task sheet.", "/guide/sliding-desk"},
 		{"Native macOS App", "Run Vernier.app with embedded vrn-desk and PostgreSQL 17, multi-window isolation, and Menu Bar status.", "/guide/macos-app"},
-		{"HQ & Coordinator", "Orchestrate non-conflicting MWIS agent waves, inspect live worker logs, and review Action Cards.", "/guide/coordinator"},
+		{"Coordinator Chat", "Orchestrate non-conflicting MWIS agent waves, inspect live worker logs, and review Action Cards.", "/guide/coordinator"},
 		{"RealityGraph", "Trace every task to C4 components, ADRs, and OpenSpec while catching file collisions early.", "/concepts/reality-graph"},
 		{"Research Foundations", fmt.Sprintf("Explore the engineering foundations across %d curated research dossiers.", dossierCount), "/research/"},
 		{fmt.Sprintf("Architecture & %d ADRs", stats.ADRCount), fmt.Sprintf("Inspect how %s is structured and why every trust boundary is split the way it is.", arch.System.Name), "/adr/"},
@@ -272,7 +272,7 @@ func buildVitePressCLIENMD(agentMD string, lctx LinkContext) string {
 		{"vrn setup", "Install agent skills, vrn.rules, and local binaries into ~/.local/bin"},
 		{"vrn init", "Initialize OpenSpec and 5-event security hooks in the current repository"},
 		{"vrn doctor", "Verify PostgreSQL 17, Git, hooks, rules, and vrn-desk health (`-brownfield` / `-garden`)"},
-		{"vrn status", "Show compact summary of inbox items, pending L1–L4 decisions, and merges"},
+		{"vrn status", "Show compact summary of inbox items, pending A1–A4 decisions, and merges"},
 		{"vrn open [section]", "Open Sliding Desk in browser (`inbox`, `day`, `tasks`, `proposals`, `knowledge`, `threads`)"},
 		{"vrn desk start|status", "Manage the local `vrn-desk` server"},
 		{"vrn close VRN-N ...", "Operator-only task closure (`-status cancelled|superseded`, `-by`, `-reason`)"},

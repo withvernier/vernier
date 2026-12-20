@@ -20,9 +20,6 @@ func TestDownloadsMacOS(t *testing.T) {
 	}{
 		{"EN", buildVitePressDownloadsENMD, "](", ")"},
 		{"RU", buildVitePressDownloadsMD, "](", ")"},
-		{"HTML", func(repo, md string, ctx LinkContext) string {
-			return string(buildDownloadsPage(repo, md, ctx))
-		}, `href="`, `"`},
 	} {
 		t.Run(page.name, func(t *testing.T) {
 			got := page.build(repo, changelog, LinkContext{})

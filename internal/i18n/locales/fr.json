@@ -28,13 +28,13 @@
   "desk.error.operator_only": "Cette action est réservée à l'opérateur dans Desk.",
   "desk.error.stale_snapshot": "L'instantané est obsolète ; actualisez l'état et réessayez.",
   "desk.error.taint_blocked": "Action bloquée par la politique de contamination des flux d'information.",
-  "desk.notify.ask": "{task} · L1 Clarification",
+  "desk.notify.ask": "{task} · A1 Clarification",
   "desk.notify.critical": "{task} · A3 Changement critique",
-  "desk.notify.critical_part": "{task} · L3 Changement critique {part}",
-  "desk.notify.plan": "{task} · L2 Nouveau plan",
-  "desk.notify.proposal": "Vernier · L2 Nouvelle proposition",
+  "desk.notify.critical_part": "{task} · A3 Changement critique {part}",
+  "desk.notify.plan": "{task} · A2 Nouveau plan",
+  "desk.notify.proposal": "Vernier · A2 Nouvelle proposition",
   "desk.notify.submit": "{task} · A2 Résultat",
-  "desk.notify.submit_part": "{task} · L2 Résultat {part}",
+  "desk.notify.submit_part": "{task} · A2 Résultat {part}",
   "desk.status.merge_required": "Mise à jour de la branche requise avant la fusion dans {branch}.",
   "desk.status.ready": "Vernier Desk est prêt."
 }

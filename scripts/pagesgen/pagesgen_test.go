@@ -304,7 +304,7 @@ traces: []
 	write("openspec/specs/mail/spec.md", "# Mail Spec\n\n## Purpose\n\nLocal mail cockpit.\n\n### Requirement: REQ-1\n\n#### Scenario: S1\n")
 	write("docs/adr/ADR-0001-git-and-decisions.md", "---\nstatus: accepted\naffects_c4: [desk]\ncapabilities: [mail]\n---\n\n# ADR-0001: Git\n\n## Контекст\n\nGit proof.\n")
 	write("docs/adr/ADR-0006-hooks-and-cli-split.md", "---\nstatus: accepted\naffects_c4: [desk]\ncapabilities: [mail]\n---\n\n# ADR-0006: CLI Split\n\n## Контекст\n\nCLI split.\n")
-	write("docs/adr/ADR-0012-risk-proportional-decision-cockpit.md", "---\nstatus: proposed\naffects_c4: [desk]\ncapabilities: [mail]\n---\n\n# ADR-0012: Decision Cockpit\n\n## Контекст\n\nL0-L4.\n")
+	write("docs/adr/ADR-0012-risk-proportional-decision-cockpit.md", "---\nstatus: proposed\naffects_c4: [desk]\ncapabilities: [mail]\n---\n\n# ADR-0012: Decision Cockpit\n\n## Контекст\n\nA0-A4.\n")
 	write("docs/adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md", "---\nstatus: proposed\naffects_c4: [desk]\ncapabilities: [mail]\n---\n\n# ADR-0014: RealityGraph\n\n## В трёх правилах (объяснение за 60 секунд)\n\nВводная:\n\n1. **Единый граф.** Описание.\n\n## Контекст\n\nПодробности и [концепция](../concepts/reality-graph.md).\n")
 	write("docs/adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md", "---\nstatus: accepted\naffects_c4: [desk]\ncapabilities: [mail]\n---\n\n# ADR-0015: Sliding Desk\n\n## В трёх правилах (объяснение за 60 секунд)\n\n1. **Невытесняемый Якорь.** См. [гайд](../guide/sliding-desk.md).\n")
 	write("docs/adr/ADR-0020-macos-desktop-app-and-dmg.md", "---\nstatus: accepted\naffects_c4: [desk]\ncapabilities: [mail]\n---\n\n# ADR-0020: Vernier.app\n\n## В трёх правилах (объяснение за 60 секунд)\n\n1. **Самодостаточный бандл.** См. [macOS](../guide/macos-app.md).\n")
@@ -325,7 +325,7 @@ traces: []
 	write("docs/guide/getting-started.md", "---\ntitle: Быстрый старт из файла\ndescription: Кастомное описание.\n---\n\n# Быстрый старт из файла\n\nУникальный текст из docs/guide/getting-started.md. См. [Vernier.app](macos-app.md), [Sliding Desk](sliding-desk.md), [Координатор](coordinator.md), [Внешние сигналы](external-signals.md), [Концепции](../concepts/overview.md), [Исследования](../research/README.md) и [Проверки слияния](../dev/merge-checks.md).\n")
 	write("docs/guide/macos-app.md", "# Приложение macOS\n\nСм. [ADR-0020](../adr/ADR-0020-macos-desktop-app-and-dmg.md).\n")
 	write("docs/guide/sliding-desk.md", "# Рабочий стол\n\nСм. [ADR-0015](../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md).\n")
-	write("docs/guide/coordinator.md", "# Координатор и Штаб\n\nСм. [Агент-Координатор](../concepts/coordinator-agent.md) и [ADR-0021](../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md).\n")
+	write("docs/guide/coordinator.md", "# Чат с Координатором\n\nСм. [Агент-Координатор](../concepts/coordinator-agent.md) и [ADR-0021](../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md).\n")
 	write("docs/guide/external-signals.md", "# Внешние сигналы\n\nСм. [Доверие](../concepts/trust-and-claims.md).\n")
 
 	for _, spec := range conceptPageSpecs() {
@@ -394,7 +394,7 @@ func assertDiataxisHomes(t *testing.T, outDir string) {
 		t.Fatalf("read index.md: %v", err)
 	}
 	home := string(homeRaw)
-	for _, needle := range []string{"Desk", "HQ", "Knowledge", "Graph", "Vernier.app", "ADR-0021"} {
+	for _, needle := range []string{"Desk", "Coordinator Chat", "Knowledge", "Graph", "Vernier.app", "ADR-0021"} {
 		if !strings.Contains(home, needle) {
 			t.Errorf("generated home index.md missing %q", needle)
 		}
@@ -404,7 +404,7 @@ func assertDiataxisHomes(t *testing.T, outDir string) {
 		t.Fatalf("read ru/index.md: %v", err)
 	}
 	ruHome := string(ruHomeRaw)
-	for _, needle := range []string{"Стол", "Штаб", "Знания", "Граф", "Vernier.app", "ADR-0021"} {
+	for _, needle := range []string{"Стол", "Чат с Координатором", "Знания", "Граф", "Vernier.app", "ADR-0021"} {
 		if !strings.Contains(ruHome, needle) {
 			t.Errorf("generated ru/index.md missing %q", needle)
 		}
@@ -469,5 +469,23 @@ func assertDiataxisLinksAndGettingStartedFallback(t *testing.T, outDir, repo str
 	}
 	if !strings.Contains(string(fbRaw), "vrn setup") {
 		t.Errorf("fallback guide/getting-started.md missing expected fallback content")
+	}
+}
+
+func TestEscapeVueTagsOutsideCode(t *testing.T) {
+	t.Parallel()
+
+	md := "Вне кода <thought> и <dir>, но в коде `<thought>` и бейдж <Badge type=\"tip\" text=\"ok\" />.\n```sh\necho <cmd>\n```\n"
+	escaped := EscapeVueTagsOutsideCode(md)
+	for _, want := range []string{
+		"&lt;thought&gt;",
+		"&lt;dir&gt;",
+		"`<thought>`",
+		`<Badge type="tip" text="ok" />`,
+		"echo <cmd>",
+	} {
+		if !strings.Contains(escaped, want) {
+			t.Errorf("EscapeVueTagsOutsideCode output missing %q:\n%s", want, escaped)
+		}
 	}
 }

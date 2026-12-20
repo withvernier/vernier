@@ -28,13 +28,13 @@
   "desk.error.operator_only": "이 작업은 Desk의 운영자만 수행할 수 있습니다.",
   "desk.error.stale_snapshot": "스냅샷이 만료되었습니다. 상태를 새로 고친 후 다시 시도하세요.",
   "desk.error.taint_blocked": "정보 흐름 taint 정책에 의해 작업이 차단되었습니다.",
-  "desk.notify.ask": "{task} · L1 확인 요청",
+  "desk.notify.ask": "{task} · A1 확인 요청",
   "desk.notify.critical": "{task} · A3 중요 변경",
-  "desk.notify.critical_part": "{task} · L3 중요 변경 {part}",
-  "desk.notify.plan": "{task} · L2 새 계획",
-  "desk.notify.proposal": "Vernier · L2 새 제안",
+  "desk.notify.critical_part": "{task} · A3 중요 변경 {part}",
+  "desk.notify.plan": "{task} · A2 새 계획",
+  "desk.notify.proposal": "Vernier · A2 새 제안",
   "desk.notify.submit": "{task} · A2 결과",
-  "desk.notify.submit_part": "{task} · L2 결과 {part}",
+  "desk.notify.submit_part": "{task} · A2 결과 {part}",
   "desk.status.merge_required": "{branch} 브랜치로 병합하기 전에 브랜치 업데이트가 필요합니다.",
   "desk.status.ready": "Vernier Desk가 준비되었습니다."
 }
