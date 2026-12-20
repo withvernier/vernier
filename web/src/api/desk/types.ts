@@ -248,7 +248,7 @@ export interface RawProvenance {
   author_principal_id?: string | null;
 }
 
-interface RawReview {
+export interface RawReview {
   id: number;
   plan: number;
   key: string | null;
@@ -267,7 +267,7 @@ interface RawReview {
   diff_comments?: RawDiffComment[] | null;
 }
 
-interface RawPart {
+export interface RawPart {
   key: string;
   text: string;
   state?: string | null;

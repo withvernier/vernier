@@ -32,7 +32,7 @@ export function codeHistoryKey(snapshot: HistoryScope): string {
 
 export function useCodeHistoryKey(enabled: boolean): string {
   // Observe the existing snapshot only. Display names can coincide across local repositories.
-  const { data } = useGetState({ query: { enabled: false, select: codeHistoryKey } });
+  const { data } = useGetState(undefined, { query: { enabled: false, select: codeHistoryKey } });
   return enabled && data ? data : "";
 }
 

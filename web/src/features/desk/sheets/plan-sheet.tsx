@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useHydratedSheetEntity } from "@/api/desk/detail";
 import { SelectionToolbar } from "@/components/dice/selection-toolbar";
 import { PlanMergeWarnings } from "@/features/desk/components/plan-merge-warnings";
 import type { DiffFocusTarget } from "@/features/stream/stream-diff-pane";
@@ -32,7 +33,7 @@ export type SpecSheetProps = {
 };
 
 export const SpecSheet = React.memo(function SpecSheet({
-  entity,
+  entity: rawEntity,
   allEntities,
   graph,
   onAddTextRemark,
@@ -43,6 +44,7 @@ export const SpecSheet = React.memo(function SpecSheet({
   onFoldSheet,
   onCloseSheet,
 }: SpecSheetProps) {
+  const entity = useHydratedSheetEntity(rawEntity);
   const containerRef = React.useRef<HTMLDivElement>(null);
   const specScrollElRef = React.useRef<HTMLDivElement | null>(null);
   const specScrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 26 }, specScrollElRef);

@@ -135,7 +135,7 @@ function useDiffQueries(
       placeholderData: queryPlaceholder,
     },
   });
-  const stateQuery = useGetState({ query: { enabled: false } });
+  const stateQuery = useGetState(undefined, { query: { enabled: false } });
   const pendingPlanCheck = React.useMemo(
     () => resolvePendingPlanCheckParams(entity, stateQuery.data),
     [entity, stateQuery.data],

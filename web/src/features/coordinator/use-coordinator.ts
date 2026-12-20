@@ -17,7 +17,11 @@ import {
   useGetCoordinatorRunners,
   useGetCoordinatorStatus,
 } from "@/api/generated/desk";
-import type { DeskEventSourceLike } from "@/api/desk/sse";
+import {
+  acquireSharedDeskEventSource,
+  createSharedSSEFanout,
+  type DeskEventSourceLike,
+} from "@/api/desk/sse";
 import {
   normalizeDispatches,
   normalizeRunners,
@@ -211,41 +215,24 @@ export function attachCoordinatorSSE(
   };
 }
 
-// Module-level ref-counted SSE hub so multiple coordinator UI surfaces share one EventSource.
-let sharedSSECount = 0;
-let sharedSSECleanup: (() => void) | null = null;
-const refreshListeners = new Set<CoordinatorRefreshListener>();
-const logListeners = new Set<CoordinatorLogListener>();
+type CoordinatorSSESubscriber = {
+  onRefresh: CoordinatorRefreshListener;
+  onLog?: CoordinatorLogListener;
+};
 
-function subscribeSharedCoordinatorSSE(
+const subscribeCoordinatorFanout = createSharedSSEFanout<CoordinatorSSESubscriber>(
+  (forEachListener) =>
+    attachCoordinatorSSE(acquireSharedDeskEventSource(), {
+      onStatusInvalidate: () => forEachListener((sub) => sub.onRefresh()),
+      onLogChunk: (ev) => forEachListener((sub) => sub.onLog?.(ev)),
+    }),
+);
+
+export function subscribeSharedCoordinatorSSE(
   onRefresh: CoordinatorRefreshListener,
   onLog?: CoordinatorLogListener,
 ): () => void {
-  refreshListeners.add(onRefresh);
-  if (onLog) logListeners.add(onLog);
-  sharedSSECount += 1;
-
-  if (sharedSSECount === 1 && typeof EventSource !== "undefined") {
-    const source = new EventSource("/api/events");
-    sharedSSECleanup = attachCoordinatorSSE(source, {
-      onStatusInvalidate: () => {
-        refreshListeners.forEach((fn) => fn());
-      },
-      onLogChunk: (ev) => {
-        logListeners.forEach((fn) => fn(ev));
-      },
-    });
-  }
-
-  return () => {
-    refreshListeners.delete(onRefresh);
-    if (onLog) logListeners.delete(onLog);
-    sharedSSECount = Math.max(0, sharedSSECount - 1);
-    if (sharedSSECount === 0 && sharedSSECleanup) {
-      sharedSSECleanup();
-      sharedSSECleanup = null;
-    }
-  };
+  return subscribeCoordinatorFanout({ onRefresh, onLog });
 }
 
 export interface DispatchApprovalSelection {

@@ -23,7 +23,7 @@ function resolveWorkBranch(
   return "";
 }
 
-function mapDiffComments(raw?: RawDiffComment[] | null): DeskDiffComment[] | undefined {
+export function mapDiffComments(raw?: RawDiffComment[] | null): DeskDiffComment[] | undefined {
   if (!raw?.length) return undefined;
   return raw.map((c) => ({
     id: c.id,
@@ -37,11 +37,11 @@ function mapDiffComments(raw?: RawDiffComment[] | null): DeskDiffComment[] | und
   }));
 }
 
-function mapTaskHistoryEntry(h: RawHistoryEntry, task: RawTask) {
+export function mapTaskHistoryEntry(h: RawHistoryEntry, task?: Pick<RawTask, "repo" | "parts">) {
   const commitEntries = Object.entries(h.commits ?? {}).filter(
     ([, sha]) => typeof sha === "string" && sha.trim().length >= 7,
   );
-  const commitRepo = commitEntries[0]?.[0] ?? task.repo ?? undefined;
+  const commitRepo = commitEntries[0]?.[0] ?? task?.repo ?? undefined;
   const commitSha =
     commitEntries[0]?.[1]?.trim() ??
     (typeof h.proof === "string" && /^[0-9a-f]{7,40}$/i.test(h.proof.trim())
@@ -50,7 +50,7 @@ function mapTaskHistoryEntry(h: RawHistoryEntry, task: RawTask) {
   const baseSha = h.checkout?.base?.trim() || undefined;
   // Part outcomes only contain the latest attempt per check. Never transfer an
   // outcome to a different request for the same part or even the same commit.
-  const part = task.parts?.find((p) => p.key === h.key);
+  const part = task?.parts?.find((p) => p.key === h.key);
   const guard = part?.test_guard;
   const guardPassed = commitSha && guard?.request === h.id && guard.code_sha === commitSha
     ? guard.passed : undefined;
@@ -158,6 +158,23 @@ function mapMergeInboxItem(
   };
 }
 
+export function mapTaskParts(rawParts?: RawTask["parts"]): DeskTaskItem["parts"] {
+  return (rawParts ?? []).map((p) => ({
+    key: p.key,
+    text: p.text,
+    body: p.body ?? null,
+    state: p.state || "open",
+    paths: p.paths ?? [],
+    requiredChecks: p.required_checks ?? [],
+    requestId: p.request,
+    testGuardPassed: p.test_guard ? Boolean(p.test_guard.passed) : null,
+    inputs: (p.inputs ?? [])
+      .filter((inp): inp is { task: string; part: string } => Boolean(inp?.task && inp?.part))
+      .map((inp) => ({ task: inp.task, part: inp.part })),
+    diffComments: mapDiffComments(p.diff_comments),
+  }));
+}
+
 function mapTask(t: RawTask, context: SnapshotContext): DeskTaskItem {
   const { lettersByTaskId, oobByTaskId, oobByLetterId, sessionModeForTask, risks, unblocksMap } = context;
   const sortedHistory = [...(t.history ?? [])].sort((a, b) => b.id - a.id);
@@ -237,18 +254,7 @@ function mapTask(t: RawTask, context: SnapshotContext): DeskTaskItem {
     sessionMode: taskSessionMode,
     unblocks: taskUnblocks,
     mergeCheckWarnings: t.merge_check_warnings,
-    parts: (t.parts ?? []).map((p) => ({
-      key: p.key,
-      text: p.text,
-      body: p.body ?? null,
-      state: p.state || "open",
-      paths: p.paths ?? [],
-      requiredChecks: p.required_checks ?? [],
-      requestId: p.request,
-      testGuardPassed: p.test_guard ? Boolean(p.test_guard.passed) : null,
-      inputs: (p.inputs ?? []).filter((inp): inp is { task: string; part: string } => Boolean(inp?.task && inp?.part)).map((inp) => ({ task: inp.task, part: inp.part })),
-      diffComments: mapDiffComments(p.diff_comments),
-    })),
+    parts: mapTaskParts(t.parts),
     runs: t.runs ?? [],
     inputChecks: t.input_checks ?? [],
     openspecChange: specReview?.openspec?.change ?? null,
