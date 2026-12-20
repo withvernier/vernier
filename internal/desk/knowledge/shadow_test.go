@@ -83,16 +83,32 @@ func TestShadowRejectsLinkedRootsAndOversizedFiles(t *testing.T) {
 }
 
 func TestDocumentPathBindsURIToSelectedRepo(t *testing.T) {
-	path, err := resolveKnowledgeDocRequestPath("docs/guide.md", "viking://resources/git/current/docs/guide.md", "current")
-	if err != nil || path != "docs/guide.md" {
-		t.Fatalf("resolved %q, %v", path, err)
+	for _, uri := range []string{
+		"viking://resources/git/current/docs/guide.md",
+		"vernier://resources/git/current/docs/guide.md",
+		"viking://resources/local/docs/guide.md",
+		"vernier://resources/local/docs/guide.md",
+	} {
+		path, err := resolveKnowledgeDocRequestPath("docs/guide.md", uri, "current")
+		if err != nil || path != "docs/guide.md" {
+			t.Fatalf("uri %q resolved %q, %v", uri, path, err)
+		}
+	}
+	if got := knowledgeDocCanonicalURI("current", "docs/guide.md"); got != "vernier://resources/git/current/docs/guide.md" {
+		t.Fatalf("canonical git URI = %q", got)
+	}
+	if got := knowledgeDocCanonicalURI("", "docs/guide.md"); got != "vernier://resources/local/docs/guide.md" {
+		t.Fatalf("canonical local URI = %q", got)
 	}
 	for _, tc := range []struct {
 		path, uri string
 		status    int
 	}{
 		{"docs/guide.md", "viking://resources/git/other/docs/guide.md", http.StatusForbidden},
+		{"docs/guide.md", "vernier://resources/git/other/docs/guide.md", http.StatusForbidden},
+		{"docs/guide.md", "vernier://resources/private/docs/guide.md", http.StatusForbidden},
 		{"docs/guide.md", "viking://resources/local/docs/other.md", http.StatusBadRequest},
+		{"docs/guide.md", "vernier://resources/local/docs/other.md", http.StatusBadRequest},
 		{"docs/../README.md", "", http.StatusBadRequest},
 		{"openspec/changes/archive/hidden/tasks.md", "", http.StatusBadRequest},
 		{"docs/.private/guide.md", "", http.StatusBadRequest},

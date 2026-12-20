@@ -31,8 +31,8 @@ type knowledgeOutput struct {
 }
 
 type knowledgeDocInput struct {
-	Path string `query:"path" required:"false" doc:"Relative document path or viking:// resource URI"`
-	URI  string `query:"uri" required:"false" doc:"Full viking:// resource URI or relative document path"`
+	Path string `query:"path" required:"false" doc:"Relative document path or vernier:// (or legacy viking://) resource URI"`
+	URI  string `query:"uri" required:"false" doc:"Full vernier:// (or legacy viking://) resource URI or relative document path"`
 }
 
 type knowledgeDocOutput struct {

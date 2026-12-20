@@ -89,7 +89,7 @@ func devPageSpecs() []devPageSpec {
 			SidebarText:   "Библиотеки и стек",
 			Link:          "/dev/libraries",
 			FallbackTitle: "Библиотеки и зависимости Vernier",
-			Description:   "Зависимости Go, Decision Cockpit UI, VitePress + Mermaid и настройки OpenViking / BM25.",
+			Description:   "Зависимости Go, Decision Cockpit UI, VitePress + Mermaid и встроенный гибридный RAG / BM25.",
 		},
 		{
 			SrcRel:        "CONTRIBUTING.md",
