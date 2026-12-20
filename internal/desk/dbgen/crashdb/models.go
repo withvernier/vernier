@@ -43,5 +43,6 @@ type CoordinatorDispatch struct {
 	UpdatedAt            time.Time       `json:"updated_at"`
 	ProviderSessionID    string          `json:"provider_session_id"`
 	InterruptedByRestart bool            `json:"interrupted_by_restart"`
+	SkillSha             string          `json:"skill_sha"`
 	ResumedByDispatchID  *int64          `json:"resumed_by_dispatch_id"`
 }

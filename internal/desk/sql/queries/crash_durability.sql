@@ -3,7 +3,7 @@ SELECT d.id, d.task_id, d.task_key, d.task_title, d.part_key, d.plan_version, d.
 	d.profile_id, d.holder, d.status, d.base_ref, d.stack_base_part, d.stack_base_branch, d.stack_base_sha,
 	d.work_run_id, d.branch, d.worktree_path, d.pid, d.pgid, d.exit_code, d.log_path, d.error_message,
 	d.trigger_event, d.trigger_rev, d.paths, d.created_at, d.started_at, d.last_activity_at, d.ended_at, d.updated_at,
-	d.provider_session_id, d.interrupted_by_restart, d.resumed_by_dispatch_id
+	d.provider_session_id, d.interrupted_by_restart, d.skill_sha, d.resumed_by_dispatch_id
 FROM coordinator_dispatch d
 WHERE d.status = 'stopped'
 	AND d.interrupted_by_restart = true

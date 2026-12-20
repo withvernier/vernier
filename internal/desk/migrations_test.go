@@ -17,10 +17,10 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"gopkg.in/yaml.v3"
 
-	model "vernier/experiments/data-model"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/pgops"
 	"vernier/internal/desk/reviewpolicy"
+	deskschema "vernier/internal/desk/sql/schema"
 )
 
 // Test-only SQL helpers for refresh_test.go (kept out of production work.go).
@@ -228,7 +228,7 @@ func TestMigrationsUpgradeLegacyDBWithoutGooseTable(t *testing.T) {
 	}
 	legacyTaskID := "11111111-1111-1111-1111-111111111111"
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		if _, e := tx.Exec(ctx, model.Schema+"\n"+tables); e != nil {
+		if _, e := tx.Exec(ctx, deskschema.SchemaSQL+"\n"+deskschema.TablesSQL); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, "INSERT INTO ctx_next.task(id, kind, title, owner_id) VALUES ($1, 'work', 'Legacy preserved task CTX-101', 'tester')", legacyTaskID); e != nil {

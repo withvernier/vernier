@@ -22,7 +22,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 `
 
 type CoordinatorApproveDispatchParams struct {
@@ -68,6 +68,8 @@ func (q *Queries) CoordinatorApproveDispatch(ctx context.Context, arg Coordinato
 		&i.UpdatedAt,
 		&i.ProviderSessionID,
 		&i.InterruptedByRestart,
+		&i.SkillSha,
+		&i.ResumedByDispatchID,
 	)
 	return i, err
 }
@@ -164,7 +166,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 `
 
 type CoordinatorFinishDispatchParams struct {
@@ -216,6 +218,8 @@ func (q *Queries) CoordinatorFinishDispatch(ctx context.Context, arg Coordinator
 		&i.UpdatedAt,
 		&i.ProviderSessionID,
 		&i.InterruptedByRestart,
+		&i.SkillSha,
+		&i.ResumedByDispatchID,
 	)
 	return i, err
 }
@@ -225,7 +229,7 @@ SELECT id, task_id, task_key, task_title, part_key, plan_version, repo, priority
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 FROM coordinator_dispatch
 WHERE id = $1
 `
@@ -267,6 +271,8 @@ func (q *Queries) CoordinatorGetDispatchByID(ctx context.Context, id int64) (Coo
 		&i.UpdatedAt,
 		&i.ProviderSessionID,
 		&i.InterruptedByRestart,
+		&i.SkillSha,
+		&i.ResumedByDispatchID,
 	)
 	return i, err
 }
@@ -381,7 +387,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 `
 
 type CoordinatorInsertQueuedResumeParams struct {
@@ -463,6 +469,8 @@ func (q *Queries) CoordinatorInsertQueuedResume(ctx context.Context, arg Coordin
 		&i.UpdatedAt,
 		&i.ProviderSessionID,
 		&i.InterruptedByRestart,
+		&i.SkillSha,
+		&i.ResumedByDispatchID,
 	)
 	return i, err
 }
@@ -482,7 +490,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 `
 
 type CoordinatorInsertQueuedRetryParams struct {
@@ -558,6 +566,8 @@ func (q *Queries) CoordinatorInsertQueuedRetry(ctx context.Context, arg Coordina
 		&i.UpdatedAt,
 		&i.ProviderSessionID,
 		&i.InterruptedByRestart,
+		&i.SkillSha,
+		&i.ResumedByDispatchID,
 	)
 	return i, err
 }
@@ -567,7 +577,7 @@ SELECT id, task_id, task_key, task_title, part_key, plan_version, repo, priority
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 FROM coordinator_dispatch
 WHERE status IN ('pending_confirm', 'queued', 'running', 'stalled')
 ORDER BY priority ASC, id ASC
@@ -616,6 +626,8 @@ func (q *Queries) CoordinatorListActiveDispatches(ctx context.Context) ([]Coordi
 			&i.UpdatedAt,
 			&i.ProviderSessionID,
 			&i.InterruptedByRestart,
+			&i.SkillSha,
+			&i.ResumedByDispatchID,
 		); err != nil {
 			return nil, err
 		}
@@ -632,7 +644,7 @@ SELECT id, task_id, task_key, task_title, part_key, plan_version, repo, priority
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 FROM coordinator_dispatch
 ORDER BY
 	CASE status
@@ -690,6 +702,8 @@ func (q *Queries) CoordinatorListDispatches(ctx context.Context, limit int32) ([
 			&i.UpdatedAt,
 			&i.ProviderSessionID,
 			&i.InterruptedByRestart,
+			&i.SkillSha,
+			&i.ResumedByDispatchID,
 		); err != nil {
 			return nil, err
 		}
@@ -714,7 +728,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 `
 
 type CoordinatorMarkDispatchInterruptedByRestartParams struct {
@@ -760,6 +774,8 @@ func (q *Queries) CoordinatorMarkDispatchInterruptedByRestart(ctx context.Contex
 		&i.UpdatedAt,
 		&i.ProviderSessionID,
 		&i.InterruptedByRestart,
+		&i.SkillSha,
+		&i.ResumedByDispatchID,
 	)
 	return i, err
 }
@@ -781,7 +797,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 `
 
 type CoordinatorMarkDispatchRunningParams struct {
@@ -839,6 +855,8 @@ func (q *Queries) CoordinatorMarkDispatchRunning(ctx context.Context, arg Coordi
 		&i.UpdatedAt,
 		&i.ProviderSessionID,
 		&i.InterruptedByRestart,
+		&i.SkillSha,
+		&i.ResumedByDispatchID,
 	)
 	return i, err
 }
@@ -852,7 +870,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 `
 
 func (q *Queries) CoordinatorMarkDispatchStalled(ctx context.Context, id int64) (CoordinatorDispatch, error) {
@@ -892,6 +910,8 @@ func (q *Queries) CoordinatorMarkDispatchStalled(ctx context.Context, id int64) 
 		&i.UpdatedAt,
 		&i.ProviderSessionID,
 		&i.InterruptedByRestart,
+		&i.SkillSha,
+		&i.ResumedByDispatchID,
 	)
 	return i, err
 }
@@ -962,7 +982,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 `
 
 func (q *Queries) CoordinatorSkipDispatch(ctx context.Context, id int64) (CoordinatorDispatch, error) {
@@ -1002,6 +1022,8 @@ func (q *Queries) CoordinatorSkipDispatch(ctx context.Context, id int64) (Coordi
 		&i.UpdatedAt,
 		&i.ProviderSessionID,
 		&i.InterruptedByRestart,
+		&i.SkillSha,
+		&i.ResumedByDispatchID,
 	)
 	return i, err
 }
@@ -1109,7 +1131,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 `
 
 type CoordinatorUpsertPendingDispatchParams struct {
@@ -1183,6 +1205,8 @@ func (q *Queries) CoordinatorUpsertPendingDispatch(ctx context.Context, arg Coor
 		&i.UpdatedAt,
 		&i.ProviderSessionID,
 		&i.InterruptedByRestart,
+		&i.SkillSha,
+		&i.ResumedByDispatchID,
 	)
 	return i, err
 }

@@ -64,14 +64,14 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart;
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id;
 
 -- name: CoordinatorGetDispatchByID :one
 SELECT id, task_id, task_key, task_title, part_key, plan_version, repo, priority,
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 FROM coordinator_dispatch
 WHERE id = $1;
 
@@ -80,7 +80,7 @@ SELECT id, task_id, task_key, task_title, part_key, plan_version, repo, priority
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 FROM coordinator_dispatch
 ORDER BY
 	CASE status
@@ -99,7 +99,7 @@ SELECT id, task_id, task_key, task_title, part_key, plan_version, repo, priority
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id
 FROM coordinator_dispatch
 WHERE status IN ('pending_confirm', 'queued', 'running', 'stalled')
 ORDER BY priority ASC, id ASC;
@@ -132,7 +132,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart;
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id;
 
 -- name: CoordinatorSkipDispatch :one
 UPDATE coordinator_dispatch
@@ -144,7 +144,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart;
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id;
 
 -- name: CoordinatorDeleteStalePending :exec
 DELETE FROM coordinator_dispatch cd
@@ -185,7 +185,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart;
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id;
 
 -- name: CoordinatorSetDispatchSessionID :exec
 UPDATE coordinator_dispatch
@@ -209,7 +209,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart;
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id;
 
 -- name: CoordinatorFinishDispatch :one
 UPDATE coordinator_dispatch
@@ -223,7 +223,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart;
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id;
 
 -- name: CoordinatorMarkDispatchInterruptedByRestart :one
 UPDATE coordinator_dispatch
@@ -238,7 +238,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart;
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id;
 
 -- name: CoordinatorInsertQueuedRetry :one
 INSERT INTO coordinator_dispatch (
@@ -255,7 +255,7 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart;
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id;
 
 -- name: CoordinatorInsertQueuedResume :one
 INSERT INTO coordinator_dispatch (
@@ -274,4 +274,4 @@ RETURNING id, task_id, task_key, task_title, part_key, plan_version, repo, prior
 	profile_id, holder, status, base_ref, stack_base_part, stack_base_branch, stack_base_sha,
 	work_run_id, branch, worktree_path, pid, pgid, exit_code, log_path, error_message,
 	trigger_event, trigger_rev, paths, created_at, started_at, last_activity_at, ended_at, updated_at,
-	provider_session_id, interrupted_by_restart;
+	provider_session_id, interrupted_by_restart, skill_sha, resumed_by_dispatch_id;

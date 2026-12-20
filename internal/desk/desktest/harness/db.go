@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/pressly/goose/v3"
 
-	model "vernier/experiments/data-model"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/desktest"
 	"vernier/internal/desk/project"
@@ -113,14 +112,14 @@ func ApplyBaseTestSchema(t testing.TB, ctx context.Context, db *pgxpool.Pool) er
 	if _, err := db.Exec(ctx, desktest.LoadMigrationSQL(t, "000_create_schema.sql")); err != nil {
 		return err
 	}
-	baseSchema := strings.Replace(model.Schema, "CREATE SCHEMA ctx_next;", "CREATE SCHEMA IF NOT EXISTS ctx_next;", 1)
-	if _, err := db.Exec(ctx, baseSchema+"\n"+desktest.ReadDeskSQL(t, "tables.sql")); err != nil {
+	baseSchema := strings.Replace(desktest.ReadDeskSQL(t, "sql/schema/schema.sql"), "CREATE SCHEMA ctx_next;", "CREATE SCHEMA IF NOT EXISTS ctx_next;", 1)
+	if _, err := db.Exec(ctx, baseSchema+"\n"+desktest.ReadDeskSQL(t, "sql/schema/tables.sql")); err != nil {
 		return fmt.Errorf("apply base schema: %w", err)
 	}
 	if _, err := db.Exec(ctx, desktest.LoadMigrationSQL(t, "001_reply.sql")); err != nil {
 		return err
 	}
-	if _, err := db.Exec(ctx, desktest.ReadDeskSQL(t, "extensions.sql")); err != nil {
+	if _, err := db.Exec(ctx, desktest.ReadDeskSQL(t, "sql/schema/extensions.sql")); err != nil {
 		return fmt.Errorf("apply extensions: %w", err)
 	}
 	for _, name := range []string{
