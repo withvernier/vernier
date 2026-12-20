@@ -37,7 +37,7 @@ brief -> context [--tier l0|--since] -> code/arch -> plan -> start -> check-writ
 ## Friction Reporting (blameless)
 
 - `vrn agent friction VRN-N -category CAT -severity low|med|high -summary TEXT [-suggestion TEXT] [-cmd CMD]`.
-- Categories: `skill_unclear`, `cli_ergonomics`, `hook_false_positive`, `path_conflict`, `missing_context`, `slow_tests`, `env_tooling`, `spec_ambiguity` (or `none`).
+- Categories: `skill_unclear`, `cli_ergonomics`, `hook_false_positive`, `path_conflict`, `missing_context`, `slow_tests`, `env_tooling`, `spec_ambiguity` (or `-category none`).
 
 ## Pre-`submit` Checklist
 

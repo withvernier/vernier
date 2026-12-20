@@ -26,7 +26,7 @@ func TestSearchOriginPinnedBytes(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(repo.Path, path), []byte("revision two"), 0644); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := exec.Command("git", "-C", repo.Path, "commit", "-am", "change").CombinedOutput(); err != nil {
+	if p, err := exec.Command("git", "-C", repo.Path, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-am", "change").CombinedOutput(); err != nil {
 		t.Fatal(err, string(p))
 	}
 	out := a.search().Finalize(t.Context(), res)

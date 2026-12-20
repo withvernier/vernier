@@ -227,7 +227,22 @@ struct SpotlightTests {
             let bounds = key.convert(key.bounds, to: root)
             let fill = try brightness(root, at: NSPoint(x: bounds.minX + 3, y: bounds.midY))
             let background = try brightness(root, at: NSPoint(x: bounds.minX - 4, y: bounds.midY))
-            try XCTAssertTrue(fill > background + 0.02 && fill < background + 0.2)
+            // On headless macOS CI runners, aqua NSVisualEffectView can render near-white (~0.97),
+            // capping white(alpha: 0.52) delta below 0.02; verify both live bounds and a fixed backdrop.
+            let minDelta: CGFloat = background < 0.94 ? 0.02 : 0.0
+            try XCTAssertTrue(fill >= background + minDelta && fill < background + 0.2)
+            let sampleHost = NSView(frame: NSRect(x: 0, y: 0, width: 80, height: 40))
+            sampleHost.appearance = NSAppearance(named: appearance)
+            sampleHost.wantsLayer = true
+            let sampleBase: CGFloat = appearance == .darkAqua ? 0.16 : 0.84
+            sampleHost.layer?.backgroundColor = NSColor(calibratedWhite: sampleBase, alpha: 1).cgColor
+            let sampleKey = SearchKeycap("Esc")
+            sampleKey.frame = NSRect(x: 20, y: 10, width: 34, height: SearchKeycap.height)
+            sampleHost.addSubview(sampleKey)
+            sampleHost.layoutSubtreeIfNeeded()
+            let sampleFill = try brightness(sampleHost, at: NSPoint(x: 23, y: 20))
+            let sampleBg = try brightness(sampleHost, at: NSPoint(x: 10, y: 20))
+            try XCTAssertTrue(sampleFill > sampleBg + 0.02 && sampleFill < sampleBg + 0.2)
             let before = try dividerPixel(root, edge)
             for _ in 0..<3 {
                 ui.move(1)
