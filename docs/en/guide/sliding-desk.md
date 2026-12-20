@@ -13,10 +13,10 @@ Daily work in Vernier revolves around **four spaces** and **one universal search
 | Space | Purpose | How to Open |
 | :--- | :--- | :--- |
 | **Desk** *(Sliding Desk)* | Horizontal chain of sliding sheets (Stream, Task, Diff, Plan, ADR, C4) with a pinned Anchor and the **Links** rail | Default view (`H` focuses Stream, `O` opens Exposé) |
-| **Coordinator Chat** | Live conversation with the Chief Coordinator, live agents bar above the composer (automatic and manual runs, inline logs, 1-click wave launch), and Chat Settings ([guide](coordinator.md)) | `M` or `S` |
-| **Knowledge** *(OpenSpec, ADR, C4)* | 6 baseline OpenSpec specifications, `ADR-0001..ADR-0029` registry, interactive C4 map (19 components), and context zones | `B` |
+| **Coordinator Chat** | Live conversation with the Chief Coordinator, day-grouped session rail with auto-titles and search, and a bottom collapsible live agents dock above the composer (automatic and manual runs, inline logs, 1-click wave launch) ([guide](coordinator.md)) | `M` or `S` |
+| **Knowledge** *(OpenSpec, ADR, C4)* | 6 baseline OpenSpec specifications, `ADR-0001..ADR-0031` registry, interactive C4 map (22 components, 60 code-to-test traces), and context zones | `B` |
 | **Graph** *(RealityGraph)* | Live dual-lens project graph (**Desk Horizon** and **Layer Map** via `V`), ADR coverage indicator, and route registry | `G` |
-| **Universal Search** *(Spotlight)* | Instant search across tasks, docs, code, and commands with quick prefixes `# / @ / / / >` and live preview | `Cmd+K` / `Ctrl+K` |
+| **Universal Search** *(Spotlight)* | Fast parallel search with `HEAD`/rev caching across tasks, docs, code, and commands with quick prefixes `# / @ / / / >` and live preview | `Cmd+K` / `Ctrl+K` |
 
 > [!TIP]
 > On macOS, all four spaces are also available in the native **[`Vernier.app`](macos-app.md)** with a unified titlebar, live Menu Bar queue counter, system notifications, and bundled PostgreSQL 17 ([ADR-0020](../../adr/ADR-0020-macos-desktop-app-and-dmg.md)).
@@ -27,7 +27,7 @@ Daily work in Vernier revolves around **four spaces** and **one universal search
 
 Every search tool in Vernier lives behind a single **`Cmd+K` / `Ctrl+K`** shortcut -- there is no separate Knowledge search tab or standalone command palette:
 
-- **Instant and deep search:** Open tasks, documents, and desk commands filter instantaneously, seamlessly combined with built-in local search (PostgreSQL 17, [ADR-0026](../../adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md)) across your codebase and documentation.
+- **Fast parallel search with `HEAD`/rev caching:** Open tasks, documents, code, and desk commands run in parallel and cache results by current `HEAD` and desk `rev`, powered by built-in local search in PostgreSQL 17 ([ADR-0026](../../adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md)).
 - **Authority-aware ranking without noise:** Exact IDs, active accepted ADRs, OpenSpec specs, active tasks, and live source code rank ahead of closed history and deprecated records. Generated files, lockfiles, locale bundles, and `.worktrees` are excluded automatically.
 - **Filters and quick prefixes:** Switch **`All / Tasks / Docs / Code / Commands`** tabs or start typing with a prefix:
   - `#` -- **Tasks** only;
@@ -54,7 +54,7 @@ Press `/` anywhere on the desk to open Stream and focus the filter box. Press `S
 ### Review and One-Click Merge Workflow (A0 -> A2 -> A4)
 
 1. Open a `#review-N` link from `vrn agent submit` or select an item in **Awaiting Decision**.
-2. Compare the approved criterion in **Plan** (`P`) with the submitted **Diff** (`D`). **Diff -> Files** shows the exact commit diff, and **Diff -> Scenarios** displays automated **A0** evidence (`evaluate`, `test-guard`, and architecture checks).
+2. Inside the task sheet, inspect the boundaries/collisions bar and expand the collapsible **Plan**, **Result**, **Checks and artifacts** (automated **A0** evidence from `evaluate`, `test-guard`, and architecture checks), and **Changed files** cards, or jump straight into the clean **Diff** sheet (`D`).
 3. Click **Approve** (`A`) to accept the part (**A2**) or **Return** (`R`) with a comment to request rework.
 4. When ready, click **Merge to main** (**A4**) in the task footer. Vernier runs a per-task freshness check and live Git validation (eliminating spurious conflicts from background updates to other tasks) and shows a clear progress indicator while merging cleanly.
 
@@ -72,27 +72,29 @@ For direct commits (**`Git · main`**), click **Check Drift** to run an architec
 
 ---
 
-## Calm Card Craft, Trails, and Sheet Spines
+## Calm Card Craft, Clean Diff, Live Connectors, and Sheet Spines
 
 Sheet layout follows Vernier's calm craft guidelines ([ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)):
 
+- **Structured task sheet:** starts with the header and **Task description**, followed by the boundaries/collisions bar (`VernierCaliperBar`), up to 5 neutral collapsible cards -- **Plan**, **Result**, **Checks and artifacts**, **Changed files** (with a direct jump to Diff), and **History** -- and the conversation thread at the bottom.
+- **Clean Diff sheet:** a concise header displays the task key, file count, `+add/-del`, risk tier, and code notes, while file details load lazily without duplicate requests.
 - **Comfortable default widths:** Reading sheets (tasks, plans, ADRs, OpenSpec) open at **760 px**, C4 component cards open at **700 px**, and diff sheets open at **860 px**.
 - **Steady scroll position:** Scroll positions across all open sheets and the Links rail stay anchored during live updates and fold/unfold transitions (including in the native macOS app), never jumping back to the top.
-- **Clean groups without nested clutter:** Sections inside cards use clean single-border collapsible groups with soft edge fades on scrollable lists.
+- **Live flow connectors:** Lines connect the active Stream row to the open sheet header strictly through open gaps -- with no arcs crossing folded spines and zero drift while scrolling.
 - **Saved trails and a pinned Anchor:** Open sheet chains are remembered per starting point (a task, C4 component, ADR, or signal). Sheet `#1` (**Anchor**) is never evicted when a trail grows past 6 sheets -- the oldest middle sheet folds into a compact `... +N` chip.
 - **Spines and drag-and-reorder:** Click any vertical spine or press `1`-`6` to focus or fold a sheet; drag a spine handle or its top-bar pill to reorder sheets while the flow connectors adjust smoothly.
 
 ---
 
-## Overlays and the Control Level Switcher
+## Overlays, Control Level, and Global Settings
 
-The top glass bar holds the operator-only **`A0 | A1 | A2 | A4`** Control Level switcher (`A3` always stays human-only, [ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)), the 9-language menu, **+ Task**, and frameless overlays that dismiss with `Esc` without losing your trail:
+The top glass bar holds the operator-only **`A0 | A1 | A2 | A3 | A4`** cumulative Control Level switcher (clearly separating machine/Coordinator duties from operator authority per level; `A3` stays operator-only by default at `A0-A2`, and `A0` machine checks remain mandatory at every level per [ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)), the global **Settings** button (dialog with **Coordinator / Runners / Journal** tabs instead of a chat-only drawer), the 9-language menu, **+ Task**, and frameless overlays that dismiss with `Esc` without losing your trail:
 
 1. **Exposé (`O`)** -- thumbnail overview of all open sheets with drag-to-reorder and quick close.
-2. **Coordinator Chat (`M` or `S`)** -- live streaming conversation, live agents bar, and Chat Settings ([details](coordinator.md)).
-3. **Knowledge (`B`)** -- 6 OpenSpec specifications, `ADR-0001..ADR-0029` registry, interactive C4 map, and context zones.
+2. **Coordinator Chat (`M` or `S`)** -- live streaming conversation, day-grouped session rail with auto-titles and search, and a bottom collapsible live agents dock above the composer ([details](coordinator.md)).
+3. **Knowledge (`B`)** -- 6 OpenSpec specifications, `ADR-0001..ADR-0031` registry, interactive C4 map (22 components), and context zones.
 4. **RealityGraph (`G`)** -- live project graph with **Desk Horizon** and **Layer Map** views, ADR coverage indicator, and route registry.
-5. **One Universal Search (`Cmd+K` / `Ctrl+K`)** -- instant search across tasks, docs, code, and commands with Live Preview.
+5. **One Universal Search (`Cmd+K` / `Ctrl+K`)** -- fast parallel search with `HEAD`/rev caching across tasks, docs, code, and commands with Live Preview.
 
 ---
 
@@ -110,7 +112,7 @@ To the right of your open chain sits the **Links** rail -- the live edge of `Rea
 ## Decision Passport, Interactive C4, and Dual-Lens Graph (`G`)
 
 - **Decision Passport and inline claims:** Every ADR and OpenSpec sheet displays a structured passport header (status, last updated, active tasks, linked C4 components, and specs), while task sheets show an inline claims strip (`!=`, `ok`, outdated, `?`) with **Verify** and **Dispute** actions.
-- **Interactive C4 map:** `openspec/architecture.yaml` models 4 containers, 19 components, 44 code-to-test traces, and every component-to-capability contract backed by accepted ADRs. Clicking a component opens its C4 component card with directional contracts (`<->`, `<-`, `->`) and architecture check badges.
+- **Interactive C4 map:** `openspec/architecture.yaml` models 4 containers, 22 components (`22/22` ADR-mediated), 60 code-to-test traces, and every component-to-capability contract backed by accepted ADRs. Clicking a component opens its C4 component card with directional contracts (`<->`, `<-`, `->`) and architecture check badges.
 - **Dual-lens RealityGraph (`G`):**
   - Switch between **Desk Horizon** and **Layer Map** with **`V`** (`Tab` stays reserved for standard keyboard focus);
   - Click the **ADR coverage indicator** in the Graph header to spotlight components or tasks missing an architecture decision;
@@ -127,7 +129,7 @@ All shortcuts follow physical key positions, so they work identically across key
 | Shortcut | Action |
 | :---: | :--- |
 | `Cmd+K` / `Ctrl+K` | Open **One Universal Search** (Tasks / Docs / Code / Commands + Live Preview) |
-| `M` / `S` | Open **Coordinator Chat** (conversation, live agents bar, Chat Settings) |
+| `M` / `S` | Open **Coordinator Chat** (conversation, session rail, live agents dock) |
 | `O` | Open **Exposé** |
 | `B` | Open **Knowledge** (OpenSpec, ADR, C4, Zones) |
 | `G` | Open **RealityGraph** (Desk Horizon / Layer Map / routes / ADR coverage) |

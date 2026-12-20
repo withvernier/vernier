@@ -46,7 +46,7 @@ Notes submitted by external IDE agents through the `sdd_propose_note` MCP tool a
 `vrn-desk` enforces strict isolation before saving or displaying any incoming message:
 
 1. **Sanitized before storage:** Invisible Unicode characters are stripped and detected secrets are redacted before anything is stored or indexed in search. Raw secrets never reach the UI, local search, live streams, or coding agents.
-2. **Never auto-bound to a task:** Even if a subject line mentions `VRN-102`, the message stays in the **External Signals** lane of Stream with a suggested task until you review it under the human-only **A3** gate ([ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)).
+2. **Never auto-bound to a task:** Even if a subject line mentions `VRN-102`, the message stays in the **External Signals** lane of Stream with a suggested task. By default (at Control Levels **`A0-A2`**), quarantined signals stay under the operator-only **`A3`** gate and are delegable only when the operator explicitly selects **`A3`** or **`A4`**, with mandatory **`A0`** machine checks enforced at every level ([ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)).
 3. **Separate trust and privacy controls:**
    - **Trust:** Every external channel starts untrusted. Linking a message to a task never promotes it to trusted or removes privacy.
    - **Privacy:** Private messages are completely hidden from coding agents in state views, search, and live events; public untrusted signals have their raw text masked for agents.

@@ -86,19 +86,20 @@ On Windows, verify that both `.exe` binaries for your architecture are included 
 
 ## Guided First-Run and Repository Onboarding
 
-Opening any repository in Vernier is **strictly read-only**: neither `Vernier.app` nor `vrn-desk` creates hidden files, modifies `.gitignore`, or installs hooks without your explicit confirmation ([ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)).
+Opening any repository in Vernier is **strictly read-only**: neither `Vernier.app` nor `vrn-desk` creates hidden files, modifies `.gitignore`, or installs hooks without your explicit confirmation ([ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md), [ADR-0030](../../adr/ADR-0030-guided-onboarding-and-project-bootstrap.md)).
 
-Onboarding a workspace takes three transparent steps:
+The UI walks you through a **4-tab onboarding wizard** (always reopenable from the top bar or `Cmd+K`):
 
-1. **Check your environment:** `vrn setup` and `vrn doctor` verify the `vrn`, `vrn-agent`, and `vrn-desk` binaries, installed CLI agent runners (`codex`, `claude`, `agy`), the `vernier` agent skill, Git, PostgreSQL 17, and architecture coverage. Inside the UI, you can also test any runner at any time with **Dry-run** in Chat Settings.
-2. **Preview changes before writing:** Inspect the exact list of files before modifying your repository:
+1. **Appearance:** choose the interface language, light/dark theme, and starting cumulative Control Level **`A0 | A1 | A2 | A3 | A4`** (`A0` by default; deterministic `A0` machine checks stay enforced at every level).
+2. **Environment:** inspect `vrn` / `vrn-agent` CLI status, sync agent skills in one click, and view detected CLI runners (`codex`, `claude`, `agy`). You can test any runner at any time with **Dry-run** in top-bar **Settings -> Runners** (or from your terminal with `vrn setup` and `vrn doctor`).
+3. **Repository:** preview exact file changes with `--dry-run` before writing anything, then choose your initialization mode:
    ```sh
    vrn init --dry-run
    vrn init --local-only --dry-run
    ```
-3. **Choose local-only or team mode:**
    - **Local-only mode (`vrn init --local-only` or `--shadow`):** Adds ignore rules only to `.git/info/exclude` without touching your team's tracked `.gitignore`. Ideal for trying Vernier locally on a shared repository without opening a tooling PR.
    - **Team mode (`vrn init --git-hooks`):** Creates tracked `openspec/`, `.gitignore` entries, and managed Git hooks for full team adoption.
+4. **Quick Start:** launch the zero-risk demo sandbox or create an idempotent 3-part analysis task to prepare your C4 map, starter ADRs, and OpenSpec contracts.
 
 ---
 
@@ -183,7 +184,7 @@ vrn agent -port 8792 submit "$TASK" -rev "$REV" -run "$RUN" -part R1 \
 JSON
 ```
 
-The **operator** opens the review link. **Diff -> Files** shows the added `UTF-8` line, and **Diff -> Scenarios** displays the recorded **A0** check result. Confirm it matches the plan and click **Approve** (**A2**). Merging into `main` (**A4**) is a separate action in the task footer, protected by a per-task freshness check and live Git validation.
+The **operator** opens the review link. The task sheet surfaces the collapsible **Checks** card (recorded **A0** evidence) and **Changed files** list, and clicking through (or pressing `D`) opens the clean **Diff** sheet showing the added `UTF-8` line. Confirm it matches the plan and click **Approve** (**A2**). Merging into `main` (**A4**) is a separate action in the task footer, protected by a per-task freshness check and live Git validation.
 
 ### 3. Inspecting the Decision After Restart
 
