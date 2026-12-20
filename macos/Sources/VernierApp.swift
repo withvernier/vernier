@@ -98,11 +98,12 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
             return .terminateNow
         }
         isAwaitingTerminationShutdown = true
-        Task { @MainActor [weak self] in
-            await DeskProcessShutdown.waitForPending()
-            self?.terminationReplyReady = true
-            self?.isAwaitingTerminationShutdown = false
-            NSApp.reply(toApplicationShouldTerminate: true)
+        DeskProcessShutdown.notifyOnMainRunLoopWhenIdle { [weak self] in
+            MainActor.assumeIsolated {
+                self?.terminationReplyReady = true
+                self?.isAwaitingTerminationShutdown = false
+                NSApp.reply(toApplicationShouldTerminate: true)
+            }
         }
         return .terminateLater
     }
@@ -209,8 +210,14 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
     private func setupSignalHandlers() {
         func observe(_ sig: Int32) -> DispatchSourceSignal {
             signal(sig, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            source.setEventHandler { NSApp.terminate(nil) }
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .global(qos: .userInitiated))
+            source.setEventHandler {
+                let mainRunLoop = CFRunLoopGetMain()
+                CFRunLoopPerformBlock(mainRunLoop, CFRunLoopMode.commonModes.rawValue) {
+                    MainActor.assumeIsolated { NSApp.terminate(nil) }
+                }
+                CFRunLoopWakeUp(mainRunLoop)
+            }
             source.resume()
             return source
         }
