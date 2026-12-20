@@ -43,7 +43,7 @@ func (w Worktrees) CleanupFastFailure(res coordinator.RunResult, status string, 
 	if !w.Empty(ctx, repoPath, worktreePath, branch, baseSHA) {
 		return false
 	}
-	w.Cleanup(repoPath, worktreePath, branch)
+	w.Runtime.Cleanup(repoPath, worktreePath, branch)
 	return true
 }
 

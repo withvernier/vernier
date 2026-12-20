@@ -41,12 +41,9 @@ func (b branchMirrorHandle) ActiveBranch() string {
 }
 
 func (a *App) registerBranchAndPairAPI(api huma.API) {
-	deskruntime.RegisterPairAPI(api, deskruntime.PairHandlers{
-		Start: a.transactions().PairStart, Finish: a.transactions().PairFinish, Abort: a.transactions().PairAbort,
-	})
-	deskruntime.RegisterWaveAPI(api, deskruntime.WaveHandlers{
-		Spawn: a.transactions().WaveSpawn, Status: a.transactions().WaveStatus,
-	})
+	tx := a.transactions()
+	deskruntime.RegisterPairAPI(api, tx)
+	deskruntime.RegisterWaveAPI(api, tx)
 	huma.Register(api, huma.Operation{
 		OperationID: "post-project-branch", Method: http.MethodPost, Path: "/api/project/branch",
 	}, func(ctx context.Context, in *struct{ Body ProjectBranchSwitchRequest }) (*struct{ Body ProjectBranchSwitchResponse }, error) {

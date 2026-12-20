@@ -225,13 +225,11 @@ func registerProjectRoutes(a *App, api huma.API, host string) {
 		}
 		return a.repos[a.project].Path
 	})
-	runtime.RegisterPairAPI(api, runtime.PairHandlers{Start: a.transactions().PairStart, Finish: a.transactions().PairFinish, Abort: a.transactions().PairAbort})
-	runtime.RegisterWaveAPI(api, runtime.WaveHandlers{Spawn: a.transactions().WaveSpawn, Status: a.transactions().WaveStatus})
+	tx := a.transactions()
+	runtime.RegisterPairAPI(api, tx)
+	runtime.RegisterWaveAPI(api, tx)
 	registerOOBAPI(a, api)
-	runtime.RegisterRunnerAPI(api, runtime.RunnerHandlers{
-		List:   func(task, part string) RunnersListResponse { return runners(a).List(task, part) },
-		Launch: runners(a).Launch, Stop: runners(a).Stop,
-	}, host)
+	runtime.RegisterRunnerAPI(api, runners(a), host)
 	a.coordination().RegisterCoordinatorJournalAPI(api)
 	branchesFor(a).RegisterProjectBranchAPI(api)
 	registerPRAPI(a, api)

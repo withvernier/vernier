@@ -23,7 +23,7 @@ func (c Dispatcher) Reserve(ctx context.Context, q *dbgen.Queries, ids []int64, 
 	if err != nil {
 		return nil, profile, err
 	}
-	cfg, lookPath := c.Runners, c.LookPath
+	cfg, lookPath := c.Runners, c.lookPathFn()
 	if settings.DefaultProfile != "" {
 		cfg.DefaultProfile = settings.DefaultProfile
 	}
@@ -69,9 +69,9 @@ func (c Dispatcher) Outcome(ctx context.Context, q *dbgen.Queries, reserved dbge
 	defer cancel()
 	row, err := q.CoordinatorGetDispatchByID(ctx, reserved.ID)
 	if err == nil && (accepted || row.Status != coordinator.DispatchQueued) {
-		return MapDispatchRow(row, c.Report)
+		return MapDispatchRow(row, c.reportErr)
 	}
-	c.Report("coordinator.dispatch_outcome", err)
+	c.reportErr("coordinator.dispatch_outcome", err)
 	if !accepted {
 		reserved.Status = coordinator.DispatchFailed
 		reserved.ErrorMessage = "Запуск не состоялся"
@@ -79,10 +79,10 @@ func (c Dispatcher) Outcome(ctx context.Context, q *dbgen.Queries, reserved dbge
 			_, err = q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
 				ID: reserved.ID, Status: reserved.Status, ErrorMessage: reserved.ErrorMessage,
 			})
-			c.Report("coordinator.finish_cancelled_dispatch", err)
+			c.reportErr("coordinator.finish_cancelled_dispatch", err)
 		}
 	}
-	return MapDispatchRow(reserved, c.Report)
+	return MapDispatchRow(reserved, c.reportErr)
 }
 
 func DispatchBatchNote(rows []coordinator.Dispatch) string {

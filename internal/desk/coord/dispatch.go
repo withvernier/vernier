@@ -8,6 +8,7 @@ import (
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/schedule"
 )
 
@@ -18,15 +19,32 @@ type Supervisor interface {
 	ReadLogTail(dispatchID int64, maxLines int) (string, error)
 }
 
+// DispatchRuntime supplies runner lookup, retry cap, auto-resume policy and error reporting to Dispatcher.
+type DispatchRuntime interface {
+	LookPath(binary string) (string, error)
+	RetryCap() int
+	TryResume(context.Context, *dbgen.Queries, schedule.Part, dbgen.CoordinatorSetting, coordinator.RunnersConfig, func(string) (string, error), Supervisor, int64, *int32) (bool, int32, error)
+	ReportErr(op string, err error, ignored ...error)
+}
+
 // Dispatcher schedules compatible parts using one runner configuration snapshot.
 type Dispatcher struct {
 	Runners    coordinator.RunnersConfig
-	LookPath   func(string) (string, error)
 	Supervisor Supervisor
-	RetryCap   func() int
-	TryResume  func(context.Context, *dbgen.Queries, schedule.Part, dbgen.CoordinatorSetting, coordinator.RunnersConfig, func(string) (string, error), Supervisor, int64, *int32) (bool, int32, error)
-	IsUUID     func(string) bool
-	Report     func(string, error, ...error)
+	Runtime    DispatchRuntime
+}
+
+func (c Dispatcher) lookPathFn() func(string) (string, error) {
+	if c.Runtime == nil {
+		return nil
+	}
+	return c.Runtime.LookPath
+}
+
+func (c Dispatcher) reportErr(op string, err error, ignored ...error) {
+	if c.Runtime != nil {
+		c.Runtime.ReportErr(op, err, ignored...)
+	}
 }
 
 func (c Dispatcher) SyncCompatible(
@@ -36,7 +54,7 @@ func (c Dispatcher) SyncCompatible(
 	if settings.Mode == coordinator.ModePaused {
 		return false, nil
 	}
-	runnersCfg, lookPath, sup := c.Runners, c.LookPath, c.Supervisor
+	runnersCfg, lookPath, sup := c.Runners, c.lookPathFn(), c.Supervisor
 
 	profileID, profile, hasProfile := coordinator.ResolveProfile(runnersCfg, settings.DefaultProfile, lookPath)
 	runningCount, err := q.CoordinatorCountRunningDispatches(ctx)
@@ -55,7 +73,7 @@ func (c Dispatcher) SyncCompatible(
 		}
 		if settings.Mode == coordinator.ModeArmed && runningCount < settings.MaxParallel && !waveBudgetExhausted(waveUsed, settings.WaveBudget) {
 			settings.WaveUsed = waveUsed
-			resumed, newWave, resumeErr := c.TryResume(ctx, q, part, settings, runnersCfg, lookPath, sup, rev, &runningCount)
+			resumed, newWave, resumeErr := c.Runtime.TryResume(ctx, q, part, settings, runnersCfg, lookPath, sup, rev, &runningCount)
 			if resumeErr != nil {
 				return changed, resumeErr
 			}
@@ -96,7 +114,7 @@ func (c Dispatcher) SyncCompatible(
 
 func (c Dispatcher) buildPendingDispatchParams(t schedule.Task, part schedule.Part, profileID, triggerKind string, rev int64) dbgen.CoordinatorUpsertPendingDispatchParams {
 	var taskID *string
-	if c.IsUUID(t.ID) {
+	if deskkit.IsUUID(t.ID) {
 		idCopy := t.ID
 		taskID = &idCopy
 	}
@@ -110,7 +128,7 @@ func (c Dispatcher) buildPendingDispatchParams(t schedule.Task, part schedule.Pa
 		}
 	}
 	pathsJSON, err := json.Marshal(part.Paths)
-	c.Report("coordinator.marshal_dispatch_paths", err)
+	c.reportErr("coordinator.marshal_dispatch_paths", err)
 	if len(pathsJSON) == 0 {
 		pathsJSON = []byte("[]")
 	}
@@ -130,13 +148,13 @@ func (c Dispatcher) StartViaSupervisor(ctx context.Context, q *dbgen.Queries, su
 	case !hasProfile:
 		errMsg = "не найден доступный профиль CLI-агента"
 	default:
-		if err := sup.StartDispatch(ctx, MapDispatchRow(row, c.Report), profile); err != nil {
+		if err := sup.StartDispatch(ctx, MapDispatchRow(row, c.reportErr), profile); err != nil {
 			errMsg = err.Error()
 		}
 	}
 	if errMsg != "" {
 		_, finishErr := q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{ID: row.ID, Status: coordinator.DispatchFailed, ErrorMessage: errMsg})
-		c.Report(fmt.Sprintf("coordinator.finish_dispatch(id=%d)", row.ID), finishErr)
+		c.reportErr(fmt.Sprintf("coordinator.finish_dispatch(id=%d)", row.ID), finishErr)
 		return false
 	}
 	return true
@@ -198,7 +216,7 @@ func (c Dispatcher) PartRetryCapReached(ctx context.Context, q *dbgen.Queries, t
 	failed, err := q.CoordinatorCountFailedForPlan(ctx, dbgen.CoordinatorCountFailedForPlanParams{
 		TaskKey: taskKey, PartKey: partKey, PlanVersion: planVersion,
 	})
-	return int(failed) >= c.RetryCap(), err
+	return int(failed) >= c.Runtime.RetryCap(), err
 }
 
 func UnsubmittedPartState(state string) bool {

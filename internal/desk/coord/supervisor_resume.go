@@ -49,7 +49,7 @@ func Resume(ctx context.Context, dispatcher func() Dispatcher, q *dbgen.Queries,
 
 	// StopDispatch may block while the operator reloads the runner configuration.
 	c := dispatcher()
-	runnersCfg, lookPath, sup := c.Runners, c.LookPath, c.Supervisor
+	runnersCfg, lookPath, sup := c.Runners, c.lookPathFn(), c.Supervisor
 	profileID := strings.TrimSpace(req.ProfileID)
 	if profileID == "" {
 		profileID = prev.ProfileID
@@ -87,7 +87,7 @@ func Resume(ctx context.Context, dispatcher func() Dispatcher, q *dbgen.Queries,
 	}
 	rev, _ := q.GetDeskRev(ctx)
 	publish(deskkit.StreamEvent{Rev: rev, Kind: "coordinator", Private: true})
-	return MapDispatchRow(created, c.Report), nil
+	return MapDispatchRow(created, c.reportErr), nil
 }
 
 func (c Dispatcher) ResumeViaSupervisor(
@@ -100,10 +100,10 @@ func (c Dispatcher) ResumeViaSupervisor(
 		errMsg = "супервизор координатора не подключён"
 	default:
 		if resumer, ok := sup.(coordinatorResumeSupervisor); ok {
-			if err := resumer.ResumeDispatch(ctx, MapDispatchRow(row, c.Report), MapDispatchRow(prev, c.Report), profile, operatorNote); err != nil {
+			if err := resumer.ResumeDispatch(ctx, MapDispatchRow(row, c.reportErr), MapDispatchRow(prev, c.reportErr), profile, operatorNote); err != nil {
 				errMsg = err.Error()
 			}
-		} else if err := sup.StartDispatch(ctx, MapDispatchRow(row, c.Report), profile); err != nil {
+		} else if err := sup.StartDispatch(ctx, MapDispatchRow(row, c.reportErr), profile); err != nil {
 			errMsg = err.Error()
 		}
 	}

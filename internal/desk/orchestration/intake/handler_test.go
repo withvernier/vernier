@@ -183,7 +183,7 @@ func (a *App) registerKnowledgeAPI(api huma.API) {
 	})
 
 	harness.RegisterClaimAPI(api, a.base(), func() *knowledge.Claims {
-		return a.search().Claims(transaction.SyncUUIDPattern.MatchString)
+		return a.search().Claims()
 	})
 }
 

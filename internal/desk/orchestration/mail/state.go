@@ -30,40 +30,50 @@ type StateSnapshot struct {
 	MergeOrigin    string                              `json:"mergeOrigin,omitempty"`
 }
 
+// StateSource reads raw desk state, project metadata, active integrations and review policy.
+type StateSource interface {
+	ReadRawState(ctx context.Context) (json.RawMessage, error)
+	Metadata(ctx context.Context) StateSnapshot
+	Integrations(ctx context.Context, raw json.RawMessage) []gitcheck.Integration
+	RiskPolicy() reviewpolicy.RiskPolicy
+}
+
+// StateEnricher filters state for non-operator principals and annotates priorities and merge warnings.
+type StateEnricher interface {
+	FilterAgent(raw json.RawMessage) (json.RawMessage, error)
+	AnnotatePriorities(raw json.RawMessage) (json.RawMessage, error)
+	AnnotateMergeWarnings(raw json.RawMessage, repos map[string]gitcheck.Repository) (json.RawMessage, error)
+}
+
 // State reads current project metadata on every request, including after a branch switch.
 type State struct {
-	Read          func(context.Context) (json.RawMessage, error)
-	FilterAgent   func(json.RawMessage) (json.RawMessage, error)
-	Priorities    func(json.RawMessage) (json.RawMessage, error)
-	MergeWarnings func(json.RawMessage, map[string]gitcheck.Repository) (json.RawMessage, error)
-	Metadata      func(context.Context) StateSnapshot
-	Integrations  func(context.Context, json.RawMessage) []gitcheck.Integration
-	Policy        func() reviewpolicy.RiskPolicy
+	Source   StateSource
+	Enricher StateEnricher
 }
 
 func (s State) Snapshot(ctx context.Context) (StateSnapshot, error) {
-	raw, err := s.Read(ctx)
+	raw, err := s.Source.ReadRawState(ctx)
 	if err != nil {
 		return StateSnapshot{}, err
 	}
 	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		raw, err = s.FilterAgent(raw)
+		raw, err = s.Enricher.FilterAgent(raw)
 		if err != nil {
 			return StateSnapshot{}, err
 		}
 	}
-	raw, err = s.Priorities(raw)
+	raw, err = s.Enricher.AnnotatePriorities(raw)
 	if err != nil {
 		return StateSnapshot{}, err
 	}
-	snapshot := s.Metadata(ctx)
-	raw, err = s.MergeWarnings(raw, snapshot.Repos)
+	snapshot := s.Source.Metadata(ctx)
+	raw, err = s.Enricher.AnnotateMergeWarnings(raw, snapshot.Repos)
 	if err != nil {
 		return StateSnapshot{}, err
 	}
 	snapshot.Data = raw
-	snapshot.Merges = s.Integrations(ctx, raw)
+	snapshot.Merges = s.Source.Integrations(ctx, raw)
 	snapshot.Unblocks = ComputeUnblocks(raw)
-	snapshot.Risks = reviewpolicy.ComputeRisksWithPolicy(raw, s.Policy())
+	snapshot.Risks = reviewpolicy.ComputeRisksWithPolicy(raw, s.Source.RiskPolicy())
 	return snapshot, nil
 }

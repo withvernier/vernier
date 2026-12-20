@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 	"unicode"
@@ -27,10 +28,11 @@ type GitFilePreview struct {
 	Text string `json:"text"`
 }
 
+var gitSHAPattern = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
+
 type GitPreview struct {
-	Repo     deskkit.RepoProvider[gitcheck.Repository]
-	Project  string
-	ValidSHA func(string) bool
+	Repo    deskkit.RepoProvider[gitcheck.Repository]
+	Project string
 }
 
 func validGitPreviewPath(name string) bool {
@@ -67,7 +69,7 @@ func (a GitPreview) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		head = strings.ToLower(head)
-		if !a.ValidSHA(head) {
+		if !gitSHAPattern.MatchString(head) {
 			deskkit.WriteSecurityError(w, r, http.StatusBadRequest, "Укажите полный SHA коммита.")
 			return
 		}

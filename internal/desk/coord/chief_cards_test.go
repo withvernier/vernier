@@ -8,8 +8,21 @@ import (
 	"vernier/internal/desk/deskkit"
 )
 
+type panicCardVerificationRuntime struct {
+	t *testing.T
+}
+
+func (r panicCardVerificationRuntime) BreakerOpen() bool {
+	r.t.Fatal("checked breaker for stale digest")
+	return true
+}
+
+func (r panicCardVerificationRuntime) PublishEvent(deskkit.StreamEvent) {
+	r.t.Fatal("published expired event")
+}
+
 func TestCardVerifierRejectsUnexpectedDigestBeforeExpiry(t *testing.T) {
-	verifier := CardVerifier{BreakerOpen: func() bool { t.Fatal("checked breaker for stale digest"); return true }, Publish: func(deskkit.StreamEvent) { t.Fatal("published expired event") }}
+	verifier := CardVerifier{Runtime: panicCardVerificationRuntime{t: t}}
 	card := dbgen.CoordinatorActionCard{StateDigest: "current"}
 	for _, decision := range []string{"accept", "edit", "reject"} {
 		if err := verifier.VerifyFreshness(t.Context(), nil, card, ChiefStateSnapshot{}, decision, "old"); !errors.Is(err, ErrChiefCardConflict) {

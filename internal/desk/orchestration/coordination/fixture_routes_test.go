@@ -23,7 +23,6 @@ import (
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/observability"
 	"vernier/internal/desk/orchestration/coordination"
-	"vernier/internal/desk/pgops"
 	deskruntime "vernier/internal/desk/runtime"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/desk/workspace"
@@ -185,7 +184,6 @@ func registerTestResearchAPI(a *App, r chi.Router) {
 	mux := http.NewServeMux()
 	svc := knowledge.ResearchService{
 		Client:        func() (*research.Client, error) { return researchClient(a) },
-		Log:           pgops.LogNonFatalErr,
 		InternalError: "Внутренняя ошибка сервера.",
 	}
 	if a.db != nil {
@@ -221,18 +219,22 @@ func registerTestWorkspaceAPI(a *App, api huma.API) {
 	})
 }
 
+type noopRunnerService struct{}
+
+func (noopRunnerService) List(string, string) deskruntime.RunnersListResponse {
+	return deskruntime.RunnersListResponse{Presets: []deskruntime.RunnerPresetInfo{}, Runners: []deskruntime.RunnerSession{}}
+}
+
+func (noopRunnerService) Launch(context.Context, string, deskruntime.RunnerLaunchRequest) (deskruntime.RunnerSession, error) {
+	return deskruntime.RunnerSession{}, deskkit.Problem("not configured")
+}
+
+func (noopRunnerService) Stop(context.Context, string) (deskruntime.RunnerSession, error) {
+	return deskruntime.RunnerSession{}, deskruntime.ErrRunnerNotFound
+}
+
 func registerTestRunnersAPI(api huma.API, host string) {
-	deskruntime.RegisterRunnerAPI(api, deskruntime.RunnerHandlers{
-		List: func(string, string) deskruntime.RunnersListResponse {
-			return deskruntime.RunnersListResponse{Presets: []deskruntime.RunnerPresetInfo{}, Runners: []deskruntime.RunnerSession{}}
-		},
-		Launch: func(context.Context, string, deskruntime.RunnerLaunchRequest) (deskruntime.RunnerSession, error) {
-			return deskruntime.RunnerSession{}, deskkit.Problem("not configured")
-		},
-		Stop: func(context.Context, string) (deskruntime.RunnerSession, error) {
-			return deskruntime.RunnerSession{}, deskruntime.ErrRunnerNotFound
-		},
-	}, host)
+	deskruntime.RegisterRunnerAPI(api, noopRunnerService{}, host)
 }
 
 func (f *mergeFixture) git(args ...string) string {

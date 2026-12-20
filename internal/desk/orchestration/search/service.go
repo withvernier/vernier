@@ -9,7 +9,6 @@ import (
 
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/knowledge"
-	"vernier/internal/desk/observability"
 	"vernier/internal/gitcheck"
 )
 
@@ -41,11 +40,11 @@ func (s *Service) Universal(readState func(context.Context) (json.RawMessage, er
 }
 
 func (s *Service) Zones() *knowledge.Zones {
-	return &knowledge.Zones{Queries: dbgen.New(s.DB), Project: s.Project, CheckSecrets: s.CheckSecrets, RoundUSD: observability.RoundUSD}
+	return &knowledge.Zones{Queries: dbgen.New(s.DB), Project: s.Project, CheckSecrets: s.CheckSecrets}
 }
 
-func (s *Service) Claims(validID func(string) bool) *knowledge.Claims {
-	claims := &knowledge.Claims{Queries: dbgen.New(s.DB), CheckSecrets: s.CheckSecrets, ValidID: validID}
+func (s *Service) Claims() *knowledge.Claims {
+	claims := &knowledge.Claims{Queries: dbgen.New(s.DB), CheckSecrets: s.CheckSecrets}
 	if repo, ok := s.Repos[s.Project]; s.Project != "" && ok {
 		claims.Repo = &repo
 	}

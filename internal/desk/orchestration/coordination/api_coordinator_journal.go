@@ -2,6 +2,7 @@ package coordination
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/schedule"
 )
 
 type CoordinatorJournalEntryView = coord.CoordinatorJournalEntryView
@@ -173,21 +175,86 @@ func (e *ChiefEngine) Journal() coord.Journal {
 }
 
 func (e *ChiefEngine) journalWithQueries(q *dbgen.Queries) coord.Journal {
-	return coord.Journal{Queries: q, Project: e.ProjectKey(), WorkDir: e.ProjectWorkDir(), References: e.referenceVerifier(), Publish: e.app.PublishEvent}
+	return coord.Journal{Queries: q, Project: e.ProjectKey(), WorkDir: e.ProjectWorkDir(), References: e.referenceVerifier(), Events: e.app}
 }
 
-func (e *ChiefEngine) journalDigestRunner() coord.JournalDigestRunner {
-	return coord.JournalDigestRunner{
-		Runners: func() (coordinator.RunnersConfig, func(string) (string, error)) {
-			engine := e.app.CoordinatorEngine()
-			engine.mu.RLock()
-			defer engine.mu.RUnlock()
-			return engine.runnersCfg, engine.lookPath
-		},
-		ChiefProfile: e.resolveChiefProfile,
-		Executor:     e.resolveExecutor,
-		Timeout:      func() time.Duration { return e.app.CoordinatorEngine().ExecutionConfig().ChiefExecutionTimeout() },
+func (e *ChiefEngine) journalDigestRunner() coord.DigestRuntime {
+	return chiefDigestRuntime{e: e}
+}
+
+type chiefDigestRuntime struct{ e *ChiefEngine }
+
+func (r chiefDigestRuntime) Runners() (coordinator.RunnersConfig, func(string) (string, error)) {
+	engine := r.e.app.CoordinatorEngine()
+	engine.mu.RLock()
+	defer engine.mu.RUnlock()
+	return engine.runnersCfg, engine.lookPath
+}
+
+func (r chiefDigestRuntime) ChiefProfile(cs dbgen.CoordinatorChiefGetSettingsRow, requested string) (string, coordinator.RunnerProfile) {
+	return r.e.resolveChiefProfile(cs, requested)
+}
+
+func (r chiefDigestRuntime) Executor() coordinator.ChiefExecutor { return r.e.resolveExecutor() }
+
+func (r chiefDigestRuntime) Timeout() time.Duration {
+	return r.e.app.CoordinatorEngine().ExecutionConfig().ChiefExecutionTimeout()
+}
+
+type chiefCardSnapshotSource struct{ e *ChiefEngine }
+
+func (s chiefCardSnapshotSource) ScheduleWithState(ctx context.Context) (schedule.Report, json.RawMessage, error) {
+	return s.e.computeScheduleReportWithState(ctx)
+}
+
+func (s chiefCardSnapshotSource) ControlLevel(ctx context.Context, q *dbgen.Queries) string {
+	cfg, _ := loadAutonomySettings(ctx, q)
+	return cfg.ControlLevel
+}
+
+func (s chiefCardSnapshotSource) PendingDecisions(ctx context.Context, rawState json.RawMessage, ctrlLevel string) []coordinator.ChiefPendingDecision {
+	return coord.PendingDecisions(ctx, rawState, ctrlLevel, s.e.app.Integrations)
+}
+
+type chiefCardVerificationRuntime struct{ e *ChiefEngine }
+
+func (r chiefCardVerificationRuntime) BreakerOpen() bool                   { return r.e.isSupervisorBreakerOpen() }
+func (r chiefCardVerificationRuntime) PublishEvent(ev deskkit.StreamEvent) { r.e.app.PublishEvent(ev) }
+
+type engineRecoveryController struct{ engine *Engine }
+
+func (c engineRecoveryController) ResetBreaker() {
+	if sup, ok := c.engine.ResolveSupervisor().(*DeskCoordinatorSupervisor); ok && sup != nil {
+		sup.ResetBreaker()
 	}
+}
+
+func (c engineRecoveryController) RetryDispatch(ctx context.Context, id int64, profileID string) (coordinator.Dispatch, error) {
+	return c.engine.retryDispatch(ctx, id, profileID)
+}
+
+func (c engineRecoveryController) ResumeDispatch(ctx context.Context, id int64, req coordinator.ResumeRequest) (coordinator.Dispatch, error) {
+	return c.engine.resumeDispatch(ctx, id, req)
+}
+
+type chiefGateExecutor struct {
+	e    *ChiefEngine
+	ctx  context.Context
+	q    *dbgen.Queries
+	card dbgen.CoordinatorActionCard
+}
+
+func (g chiefGateExecutor) ApplyGateCommand(in coord.GateCommand) (string, error) {
+	cmd := Command{Action: in.Action, ID: in.ID, Answer: in.Answer, Reason: in.Reason}
+	if in.Action == "take" {
+		cmd.Repo = g.e.app.Project
+	}
+	res, err := g.e.applyDeskCmd(g.ctx, g.q, cmd)
+	return res.Task, err
+}
+
+func (g chiefGateExecutor) MergeGateResult(in coordinator.UnblockConflictPayload) ([]CoordinatorDispatch, string, error) {
+	return g.e.routeUnblockMergeResultContour3(g.ctx, g.card, in)
 }
 
 func (e *ChiefEngine) recordChiefTurnJournalNote(ctx context.Context, q *dbgen.Queries, turnID int64, note *coordinator.ChiefJournalNote) error {

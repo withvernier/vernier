@@ -346,7 +346,7 @@ func (e *ChiefEngine) decideCard(ctx context.Context, cardID int64, req Coordina
 		e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_card", Task: card.TaskKey, Request: card.ID, Private: card.Confidentiality == coordinator.IntakeConfidentialityPrivate})
 		return CoordinatorCardDecideResponse{}, coord.ChiefConflictError{Message: "срок актуальности карточки истёк (expired)"}
 	}
-	verifier := coord.CardVerifier{BreakerOpen: e.isSupervisorBreakerOpen, Publish: e.app.PublishEvent}
+	verifier := coord.CardVerifier{Runtime: chiefCardVerificationRuntime{e: e}}
 	if err := verifier.VerifyFreshness(ctx, q, card, snap, decision, strings.TrimSpace(req.ExpectedStateDigest)); err != nil {
 		return CoordinatorCardDecideResponse{}, err
 	}
@@ -442,16 +442,7 @@ func (e *ChiefEngine) isSupervisorBreakerOpen() bool {
 type ChiefStateSnapshot = coord.ChiefStateSnapshot
 
 func (e *ChiefEngine) cards() coord.ChiefCards {
-	return coord.ChiefCards{
-		Schedule: e.computeScheduleReportWithState,
-		Level: func(ctx context.Context, q *dbgen.Queries) string {
-			cfg, _ := loadAutonomySettings(ctx, q)
-			return cfg.ControlLevel
-		},
-		Pending: func(ctx context.Context, state json.RawMessage, level string) []coordinator.ChiefPendingDecision {
-			return coord.PendingDecisions(ctx, state, level, e.app.Integrations)
-		},
-	}
+	return coord.ChiefCards{Source: chiefCardSnapshotSource{e: e}}
 }
 func (e *ChiefEngine) BuildStateSnapshot(ctx context.Context, q *dbgen.Queries) (ChiefStateSnapshot, error) {
 	return e.cards().Snapshot(ctx, q)

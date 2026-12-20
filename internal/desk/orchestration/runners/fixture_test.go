@@ -115,11 +115,7 @@ func (a *App) Handler(host string) http.Handler {
 	harness.RegisterCoreAPI(api, harness.CoreAPIOptions{
 		Base: b, Change: a.change, Idempotent: true,
 	})
-	deskruntime.RegisterRunnerAPI(api, deskruntime.RunnerHandlers{
-		List:   func(task, part string) RunnersListResponse { return runners(a).List(task, part) },
-		Launch: runners(a).Launch,
-		Stop:   runners(a).Stop,
-	}, host)
+	deskruntime.RegisterRunnerAPI(api, runners(a), host)
 	a.registerBranchAndPairAPI(api)
 	r.Get("/api/events", harness.HandleEvents(nil, &a.stream, ""))
 	harness.RegisterRootCookie(r, creds, host)

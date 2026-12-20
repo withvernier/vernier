@@ -13,7 +13,6 @@ import (
 	"vernier/internal/desk/desktest/harness"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/desk/orchestration/search"
-	"vernier/internal/desk/transaction"
 )
 
 var defaultRouteRegistry = harness.NewRouteRegistry[*App]()
@@ -26,7 +25,7 @@ func init() {
 	}
 	must(defaultRouteRegistry.RegisterMux("git-file-preview", func(mux *http.ServeMux, a *App) {
 		mux.HandleFunc("GET "+knowledge.GitFilePreviewPath, func(w http.ResponseWriter, r *http.Request) {
-			preview := knowledge.GitPreview{Repo: a.search().KnowledgeRepo, Project: a.project, ValidSHA: transaction.GitSHAPattern.MatchString}
+			preview := knowledge.GitPreview{Repo: a.search().KnowledgeRepo, Project: a.project}
 			preview.ServeHTTP(w, r)
 		})
 	}))
@@ -65,7 +64,7 @@ func init() {
 }
 
 func ragHandler(a *App) *knowledge.RAGHandler {
-	return &knowledge.RAGHandler{Service: a.retrieval.RAG(a.db), WriteJSON: harness.WriteJSON}
+	return &knowledge.RAGHandler{Service: a.retrieval.RAG(a.db)}
 }
 
 func (a *App) Handler(host string) http.Handler {

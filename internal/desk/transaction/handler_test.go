@@ -151,12 +151,9 @@ func (a *App) registerExtraAPI(api huma.API) {
 		}
 		return a.repos[a.project].Path
 	})
-	runtime.RegisterPairAPI(api, runtime.PairHandlers{
-		Start: a.transactions().PairStart, Finish: a.transactions().PairFinish, Abort: a.transactions().PairAbort,
-	})
-	runtime.RegisterWaveAPI(api, runtime.WaveHandlers{
-		Spawn: a.transactions().WaveSpawn, Status: a.transactions().WaveStatus,
-	})
+	tx := a.transactions()
+	runtime.RegisterPairAPI(api, tx)
+	runtime.RegisterWaveAPI(api, tx)
 	huma.Register(api, huma.Operation{
 		OperationID: "post-find", Method: http.MethodPost, Path: "/api/find",
 	}, func(_ context.Context, _ *struct{}) (*struct{}, error) {

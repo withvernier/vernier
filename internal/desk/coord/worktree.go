@@ -13,11 +13,16 @@ import (
 	"vernier/internal/gitcheck"
 )
 
+// WorktreeRuntime provides the host runner's isolated Git environment, suffix generator and cleanup policy.
+type WorktreeRuntime interface {
+	GitEnv() []string
+	ShortSuffix() string
+	Cleanup(repoPath, wtPath, branch string)
+}
+
 // Worktrees uses the host runner's isolated Git environment and cleanup policy.
 type Worktrees struct {
-	GitEnv      func() []string
-	ShortSuffix func() string
-	Cleanup     func(repoPath, wtPath, branch string)
+	Runtime WorktreeRuntime
 }
 
 func isCoordinatorWorktreePath(repoPath, wtPath, branch string) bool {
@@ -84,7 +89,7 @@ func (w Worktrees) Empty(ctx context.Context, repoPath, wtPath, branch, baseSHA 
 func (w Worktrees) GitOutput(ctx context.Context, dir string, args ...string) (string, error) {
 	cmdArgs := append([]string{"-C", dir}, args...)
 	cmd := exec.CommandContext(ctx, "git", cmdArgs...)
-	cmd.Env = w.GitEnv()
+	cmd.Env = w.Runtime.GitEnv()
 	out, err := cmd.Output()
 	if err != nil {
 		return "", err
@@ -106,7 +111,7 @@ func (w Worktrees) Create(ctx context.Context, repo gitcheck.Repository, taskKey
 	if profSlug == "" {
 		profSlug = "agent"
 	}
-	slug := fmt.Sprintf("%s-%s-%s-%s", strings.ToLower(taskKey), strings.ToLower(part), profSlug, w.ShortSuffix())
+	slug := fmt.Sprintf("%s-%s-%s-%s", strings.ToLower(taskKey), strings.ToLower(part), profSlug, w.Runtime.ShortSuffix())
 	branch = "coord/" + slug
 	worktreesDir := filepath.Join(repo.Path, ".worktrees")
 	if err = os.MkdirAll(worktreesDir, 0o755); err != nil {
@@ -114,7 +119,7 @@ func (w Worktrees) Create(ctx context.Context, repo gitcheck.Repository, taskKey
 	}
 	wtPath = filepath.Join(worktreesDir, "coord-"+slug)
 	addCmd := exec.CommandContext(ctx, "git", "-C", repo.Path, "worktree", "add", "-b", branch, wtPath, baseRef)
-	addCmd.Env = w.GitEnv()
+	addCmd.Env = w.Runtime.GitEnv()
 	if out, runErr := addCmd.CombinedOutput(); runErr != nil {
 		return "", "", "", fmt.Errorf("не удалось создать worktree координатора: %s", strings.TrimSpace(string(out)))
 	}
@@ -123,7 +128,7 @@ func (w Worktrees) Create(ctx context.Context, repo gitcheck.Repository, taskKey
 	}
 	baseSHA, err = repo.WorktreeHead(ctx, wtPath, branch)
 	if err != nil {
-		w.Cleanup(repo.Path, wtPath, branch)
+		w.Runtime.Cleanup(repo.Path, wtPath, branch)
 		return "", "", "", err
 	}
 	return wtPath, branch, baseSHA, nil

@@ -26,9 +26,10 @@ type WaveSpawnResponse struct {
 	Workers     []WaveWorkerInfo `json:"workers"`
 }
 
-type WaveHandlers struct {
-	Spawn  func(context.Context, WaveSpawnRequest) (WaveSpawnResponse, error)
-	Status func(context.Context, string) (WaveStatusResponse, error)
+// WaveService spawns isolated worker waves and reads wave statuses.
+type WaveService interface {
+	WaveSpawn(context.Context, WaveSpawnRequest) (WaveSpawnResponse, error)
+	WaveStatus(context.Context, string) (WaveStatusResponse, error)
 }
 
 type waveSpawnInput struct {
@@ -47,7 +48,7 @@ type waveStatusOutput struct {
 	Body WaveStatusResponse
 }
 
-func RegisterWaveAPI(api huma.API, service WaveHandlers) {
+func RegisterWaveAPI(api huma.API, service WaveService) {
 	huma.Register(api, huma.Operation{
 		OperationID:      "post-wave-spawn",
 		Method:           http.MethodPost,
@@ -66,7 +67,7 @@ func RegisterWaveAPI(api huma.API, service WaveHandlers) {
 		if !p.IsOperator() && !p.IsAgent() {
 			return nil, huma.Error403Forbidden("Доступ к запуску волн запрещён.")
 		}
-		resp, err := service.Spawn(ctx, in.Body)
+		resp, err := service.WaveSpawn(ctx, in.Body)
 		if err != nil {
 			return nil, deskkit.MapAPIError(err)
 		}
@@ -89,7 +90,7 @@ func RegisterWaveAPI(api huma.API, service WaveHandlers) {
 		if !p.IsOperator() && !p.IsAgent() {
 			return nil, huma.Error403Forbidden("Доступ к статусу волны запрещён.")
 		}
-		resp, err := service.Status(ctx, strings.TrimSpace(in.WaveID))
+		resp, err := service.WaveStatus(ctx, strings.TrimSpace(in.WaveID))
 		if errors.Is(err, ErrWaveNotFound) {
 			return nil, huma.Error404NotFound(err.Error())
 		}

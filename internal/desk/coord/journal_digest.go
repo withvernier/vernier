@@ -14,15 +14,15 @@ import (
 	"vernier/internal/desk/deskkit"
 )
 
-// JournalDigestRunner resolves the current fast profile at digest generation time.
-type JournalDigestRunner struct {
-	Runners      func() (coordinator.RunnersConfig, func(string) (string, error))
-	ChiefProfile func(dbgen.CoordinatorChiefGetSettingsRow, string) (string, coordinator.RunnerProfile)
-	Executor     func() coordinator.ChiefExecutor
-	Timeout      func() time.Duration
+// DigestRuntime resolves runner config, chief profile, executor and timeout at digest generation time.
+type DigestRuntime interface {
+	Runners() (coordinator.RunnersConfig, func(string) (string, error))
+	ChiefProfile(cs dbgen.CoordinatorChiefGetSettingsRow, requested string) (string, coordinator.RunnerProfile)
+	Executor() coordinator.ChiefExecutor
+	Timeout() time.Duration
 }
 
-func (e Journal) GenerateDigest(ctx context.Context, req CoordinatorJournalDigestRequest, runner JournalDigestRunner) (CoordinatorJournalEntryView, error) {
+func (e Journal) GenerateDigest(ctx context.Context, req CoordinatorJournalDigestRequest, runtime DigestRuntime) (CoordinatorJournalEntryView, error) {
 	if e.Queries == nil {
 		return CoordinatorJournalEntryView{}, errors.New("база данных не инициализирована")
 	}
@@ -44,12 +44,12 @@ func (e Journal) GenerateDigest(ctx context.Context, req CoordinatorJournalDiges
 	}
 	factsBytes, _ := json.Marshal(facts)
 	cs, _ := e.Queries.CoordinatorChiefGetSettings(ctx)
-	profileID, profile := runner.resolveProfile(cs, req.ProfileID)
+	profileID, profile := resolveDigestProfile(runtime, cs, req.ProfileID)
 	prompt := coordinator.BuildJournalDigestPrompt(entryDate, kind, factsBytes)
 
-	execRes, execErr := runner.Executor().ExecuteTurn(ctx, coordinator.ChiefExecRequest{
+	execRes, execErr := runtime.Executor().ExecuteTurn(ctx, coordinator.ChiefExecRequest{
 		ProfileID: profileID, Profile: profile, WorkDir: e.WorkDir,
-		Prompt: prompt, ResumeSessionID: "", Ephemeral: true, Timeout: runner.Timeout(),
+		Prompt: prompt, ResumeSessionID: "", Ephemeral: true, Timeout: runtime.Timeout(),
 	})
 	var digestTitle, digestBody string
 	var digestRefs []string
@@ -146,7 +146,7 @@ func (e Journal) collectDailyJournalFacts(ctx context.Context, entryDate string)
 	return facts, mergeJournalRefs(refs, nil), skillSHA, nil
 }
 
-func (r JournalDigestRunner) resolveProfile(cs dbgen.CoordinatorChiefGetSettingsRow, requested string) (string, coordinator.RunnerProfile) {
+func resolveDigestProfile(r DigestRuntime, cs dbgen.CoordinatorChiefGetSettingsRow, requested string) (string, coordinator.RunnerProfile) {
 	cfg, look := r.Runners()
 	if id := strings.TrimSpace(requested); id != "" {
 		if pid, prof, ok := coordinator.ResolveProfile(cfg, id, look); ok {
