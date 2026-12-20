@@ -355,6 +355,7 @@ func (a *App) Handler(host string) http.Handler {
 }
 
 func securityMiddleware(a *App, host string) func(http.Handler) http.Handler {
+	cp := http.NewCrossOriginProtection()
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Cache-Control", "no-store")
@@ -370,7 +371,7 @@ func securityMiddleware(a *App, host string) func(http.Handler) http.Handler {
 				w.Header().Set("X-VRN-UI-Version", uiVersion)
 			}
 			if r.URL.Path == "/mcp" {
-				if r.Header.Get("Sec-Fetch-Site") == "cross-site" {
+				if cp.Check(r) != nil || r.Header.Get("Sec-Fetch-Site") == "cross-site" {
 					http.Error(w, "Межсайтовые запросы к /mcp запрещены", http.StatusForbidden)
 					return
 				}
@@ -388,19 +389,15 @@ func securityMiddleware(a *App, host string) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r.WithContext(withPrincipal(r.Context(), p)))
 				return
 			}
+			if cp.Check(r) != nil {
+				writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
+				return
+			}
 
 			hasBearer := strings.HasPrefix(strings.ToLower(strings.TrimSpace(r.Header.Get("Authorization"))), "bearer ")
 			if (r.URL.Path == "/api/events" || r.URL.Path == "/api/coordinator/chief/stream" || isReviewArtifactContentPath(r.URL.Path)) && r.Method == http.MethodGet {
-				site := r.Header.Get("Sec-Fetch-Site")
-				if site == "cross-site" || site == "same-site" {
-					writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-					return
-				}
-				if orig := r.Header.Get("Origin"); orig != "" && orig != "http://"+host {
-					writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-					return
-				}
-				if !hasBearer && r.Header.Get("X-VRN-Desk") != "1" && site != "same-origin" {
+				site, orig := r.Header.Get("Sec-Fetch-Site"), r.Header.Get("Origin")
+				if site == "cross-site" || site == "same-site" || (orig != "" && orig != "http://"+host) || (!hasBearer && r.Header.Get("X-VRN-Desk") != "1" && site != "same-origin") {
 					writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
 					return
 				}
@@ -410,11 +407,9 @@ func securityMiddleware(a *App, host string) func(http.Handler) http.Handler {
 						writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
 						return
 					}
-				} else {
-					if r.Header.Get("X-VRN-Desk") != "1" || (r.Method == http.MethodPost && r.Header.Get("Origin") != "http://"+host) {
-						writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
-						return
-					}
+				} else if r.Header.Get("X-VRN-Desk") != "1" || (r.Method == http.MethodPost && r.Header.Get("Origin") != "http://"+host) {
+					writeSecurityError(w, r, http.StatusForbidden, "Недоступный источник")
+					return
 				}
 				if (r.URL.Path == "/api/git/merge" || r.URL.Path == "/api/git/merge-batch") && r.Method == http.MethodPost && a.project != "" {
 					media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))

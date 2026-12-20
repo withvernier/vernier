@@ -14667,22 +14667,22 @@
         "operationId": "get-knowledge-doc",
         "parameters": [
           {
-            "description": "Relative document path or viking:// resource URI",
+            "description": "Relative document path or vernier:// (or legacy viking://) resource URI",
             "explode": false,
             "in": "query",
             "name": "path",
             "schema": {
-              "description": "Relative document path or viking:// resource URI",
+              "description": "Relative document path or vernier:// (or legacy viking://) resource URI",
               "type": "string"
             }
           },
           {
-            "description": "Full viking:// resource URI or relative document path",
+            "description": "Full vernier:// (or legacy viking://) resource URI or relative document path",
             "explode": false,
             "in": "query",
             "name": "uri",
             "schema": {
-              "description": "Full viking:// resource URI or relative document path",
+              "description": "Full vernier:// (or legacy viking://) resource URI or relative document path",
               "type": "string"
             }
           }

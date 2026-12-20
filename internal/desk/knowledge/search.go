@@ -348,12 +348,12 @@ func uniqueAuditRuleIDs(findings []security.AuditFinding, highOnly bool) []strin
 
 func (a *SearchService) FallbackScope() string {
 	if repo, ok := a.Repo(); ok && repo.Key != "" {
-		candidate := "viking://resources/git/" + repo.Key + "/"
+		candidate := "vernier://resources/git/" + repo.Key + "/"
 		if rag.ValidateResourceURI(candidate, "") == nil {
 			return candidate
 		}
 	}
-	return "viking://resources/local/"
+	return "vernier://resources/local/"
 }
 
 func (a *SearchService) BM25Index(ctx context.Context, scope string) (*rag.BM25Index, []SearchIssue, bool) {

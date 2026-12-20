@@ -17,12 +17,12 @@ export type DeskSheet = (
   fromSheetId?: string;
 };
 
-const VIKING_RESOURCE_PREFIX_RE = /^viking:\/\/resources\/(?:git\/[^/\s]+|local)\/(.+)$/i;
+const KNOWLEDGE_RESOURCE_PREFIX_RE = /^(?:vernier|viking):\/\/resources\/(?:git\/[^/\s]+|local)\/(.+)$/i;
 
 export function normalizeKnowledgeDocQuery(raw: string): string {
   const trimmed = raw.trim();
   if (!trimmed) return "";
-  const match = VIKING_RESOURCE_PREFIX_RE.exec(trimmed);
+  const match = KNOWLEDGE_RESOURCE_PREFIX_RE.exec(trimmed);
   if (match && match[1]) {
     return match[1].replace(/^\/+/, "");
   }

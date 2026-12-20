@@ -203,27 +203,23 @@ func extractCandidatePath(uri, scope string) (rel string, explicit bool, reason 
 	case scope != "" && strings.HasPrefix(uri, scope):
 		raw = strings.TrimPrefix(uri, scope)
 		explicit = true
-	case strings.HasPrefix(uri, "viking://resources/git/"):
-		rest := strings.TrimPrefix(uri, "viking://resources/git/")
-		_, after, ok := strings.Cut(rest, "/")
-		if !ok {
-			return "", true, "URI не указывает файл внутри репозитория"
-		}
-		raw = after
-		explicit = true
-	case strings.HasPrefix(uri, "viking://resources/"):
-		rest := strings.TrimPrefix(uri, "viking://resources/")
-		_, after, ok := strings.Cut(rest, "/")
-		if !ok {
-			return "", true, "URI не указывает файл внутри области"
-		}
-		raw = after
-		explicit = true
-	case strings.Contains(uri, "://"):
-		return "", true, "URI вне области ресурсов репозитория"
 	default:
-		raw = strings.TrimPrefix(uri, "./")
-		explicit = true
+		if rest, isGit, ok := cutResourcePrefix(uri); ok {
+			_, after, cutOK := strings.Cut(rest, "/")
+			if !cutOK {
+				if isGit {
+					return "", true, "URI не указывает файл внутри репозитория"
+				}
+				return "", true, "URI не указывает файл внутри области"
+			}
+			raw = after
+			explicit = true
+		} else if strings.Contains(uri, "://") {
+			return "", true, "URI вне области ресурсов репозитория"
+		} else {
+			raw = strings.TrimPrefix(uri, "./")
+			explicit = true
+		}
 	}
 	raw = strings.TrimPrefix(raw, "/")
 	if raw == "" {
@@ -233,6 +229,18 @@ func extractCandidatePath(uri, scope string) (rel string, explicit bool, reason 
 		return "", true, "недопустимый путь файла в ссылке"
 	}
 	return raw, explicit, ""
+}
+
+func cutResourcePrefix(uri string) (rest string, isGit, ok bool) {
+	for _, prefix := range []string{"vernier://resources/", "viking://resources/"} {
+		if after, matched := strings.CutPrefix(uri, prefix); matched {
+			if gitRest, gitOK := strings.CutPrefix(after, "git/"); gitOK {
+				return gitRest, true, true
+			}
+			return after, false, true
+		}
+	}
+	return "", false, false
 }
 
 // ADRFromRepoPath identifies a decision by its canonical repository path.

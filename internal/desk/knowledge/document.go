@@ -152,23 +152,24 @@ func normalizeKnowledgeDocPath(raw, repoKey string) (string, error) {
 	rel := raw
 	if strings.Contains(raw, "://") {
 		if rag.ValidateResourceURI(raw, "") != nil {
-			return "", huma.Error400BadRequest("Некорректный viking:// URI документа.")
+			return "", huma.Error400BadRequest("Некорректный vernier:// URI документа.")
 		}
+		resPath, _ := stripKnowledgeResourcePrefix(raw)
 		switch {
-		case strings.HasPrefix(raw, "viking://resources/git/"):
-			rest := strings.TrimPrefix(raw, "viking://resources/git/")
+		case strings.HasPrefix(resPath, "git/"):
+			rest := strings.TrimPrefix(resPath, "git/")
 			uriRepoKey, docRel, ok := strings.Cut(rest, "/")
 			if !ok || uriRepoKey == "" || docRel == "" {
-				return "", huma.Error400BadRequest("Некорректный viking:// URI репозитория.")
+				return "", huma.Error400BadRequest("Некорректный vernier:// URI репозитория.")
 			}
 			if repoKey == "" || uriRepoKey != repoKey {
 				return "", huma.Error403Forbidden("Доступ к документам другого репозитория запрещён.")
 			}
 			rel = docRel
-		case strings.HasPrefix(raw, "viking://resources/local/"):
-			rel = strings.TrimPrefix(raw, "viking://resources/local/")
+		case strings.HasPrefix(resPath, "local/"):
+			rel = strings.TrimPrefix(resPath, "local/")
 			if rel == "" {
-				return "", huma.Error400BadRequest("Некорректный локальный viking:// URI.")
+				return "", huma.Error400BadRequest("Некорректный локальный vernier:// URI.")
 			}
 		default:
 			return "", huma.Error403Forbidden("Доступ к указанному пространству URI запрещён.")
@@ -242,12 +243,19 @@ func extractKnowledgeDocTitle(rel, body string) string {
 	return rel
 }
 
+func stripKnowledgeResourcePrefix(raw string) (string, bool) {
+	if rest, ok := strings.CutPrefix(raw, "vernier://resources/"); ok {
+		return rest, true
+	}
+	return strings.CutPrefix(raw, "viking://resources/")
+}
+
 func knowledgeDocCanonicalURI(repoKey, rel string) string {
 	if repoKey != "" {
-		candidate := "viking://resources/git/" + repoKey + "/"
+		candidate := "vernier://resources/git/" + repoKey + "/"
 		if rag.ValidateResourceURI(candidate, "") == nil {
 			return candidate + rel
 		}
 	}
-	return "viking://resources/local/" + rel
+	return "vernier://resources/local/" + rel
 }

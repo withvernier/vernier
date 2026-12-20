@@ -82,7 +82,7 @@ capabilities: [agent-inbox, mail, work-review, worktree-git, context-sources, sp
 
 ### Схема БД (PostgreSQL 17, `sqlc`) и HTTP/SSE API (Huma v2)
 
-Все изменения схемы и запросов ведутся строго декларативно через `internal/desk/sql/migrations/019_coordinator_chief_and_intake.sql`, `internal/desk/sql/queries/coordinator_chief.sql` и `make sqlc` (`internal/desk/dbgen/`), без inline SQL в `internal/desk/*.go` (`TestNoInlineSQLInDeskGoFiles`).
+Все изменения схемы и запросов ведутся строго декларативно через `internal/desk/sql/migrations/extra/019_coordinator_chief_and_intake.sql`, `internal/desk/sql/queries/coordinator_chief.sql` и `make sqlc` (`internal/desk/dbgen/`), без inline SQL в `internal/desk/*.go` (`TestNoInlineSQLInDeskGoFiles`).
 
 1. **Новые таблицы и расширение `coordinator_settings` (поверх `018_coordinator_tables.sql`):**
    - `coordinator_settings` — добавляются настройки `chief_enabled` (по умолчанию `false`), `chief_profile`, `intake_profile`, `coalesce_window_ms` (`3000`, `500..60000`), `max_turns_per_session` (`20`, `1..100`), `intervention_budget_pct` (`15`, `5..50`).

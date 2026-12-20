@@ -126,3 +126,45 @@ func TestResolveRefsUnavailableBranch(t *testing.T) {
 		t.Fatalf("expected unavailable snapshot for unborn branch: %+v", snap)
 	}
 }
+
+func TestResolveRefsDualAcceptVernierAndVikingSchemes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-b", "main", "--template=")
+	full := filepath.Join(dir, "docs", "adr", "ADR-0004-inbox-recovery.md")
+	if err := os.MkdirAll(filepath.Dir(full), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte("# ADR-0004\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runGit(t, dir, "add", "--", "docs/adr/ADR-0004-inbox-recovery.md")
+	runGit(t, dir, "commit", "-m", "init: seed adr")
+	head := runGit(t, dir, "rev-parse", "HEAD")
+
+	repo, err := gitcheck.Open(t.Context(), dir, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vernierScope := "vernier://resources/git/demo-repo/"
+	snap := repo.ResolveRefs(t.Context(), vernierScope, []gitcheck.RefCandidate{
+		{URI: "vernier://resources/git/demo-repo/docs/adr/ADR-0004-inbox-recovery.md", Title: "ADR-0004"},
+		{URI: "vernier://resources/local/docs/adr/ADR-0004-inbox-recovery.md", Title: "ADR-0004 local"},
+		{URI: "viking://resources/git/demo-repo/docs/adr/ADR-0004-inbox-recovery.md", Title: "ADR-0004 legacy git"},
+		{URI: "viking://resources/local/docs/adr/ADR-0004-inbox-recovery.md", Title: "ADR-0004 legacy local"},
+		{URI: "vernier://user/private/mail", Title: "Private vernier"},
+	})
+	if snap.Status != gitcheck.RefStatusVerified || snap.SHA != head || len(snap.Refs) != 5 {
+		t.Fatalf("unexpected snapshot: %+v", snap)
+	}
+	for i := range 4 {
+		r := snap.Refs[i]
+		if !r.Verified || r.Status != gitcheck.RefStatusVerified || r.Path != "docs/adr/ADR-0004-inbox-recovery.md" || r.ADR != "ADR-0004" {
+			t.Fatalf("ref %d should be verified: %+v", i, r)
+		}
+	}
+	if r := snap.Refs[4]; r.Verified || r.Status != gitcheck.RefStatusUnverified || r.Reason == "" {
+		t.Fatalf("private vernier ref should be unverified: %+v", r)
+	}
+}

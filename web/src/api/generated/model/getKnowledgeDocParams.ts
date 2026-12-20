@@ -7,11 +7,11 @@
 
 export type GetKnowledgeDocParams = {
 /**
- * Relative document path or viking:// resource URI
+ * Relative document path or vernier:// (or legacy viking://) resource URI
  */
 path?: string;
 /**
- * Full viking:// resource URI or relative document path
+ * Full vernier:// (or legacy viking://) resource URI or relative document path
  */
 uri?: string;
 };
