@@ -1,4 +1,5 @@
 import * as React from "react";
+import DOMPurify, { type DOMPurify as DOMPurifyInstance, type WindowLike } from "dompurify";
 import { AlertTriangle, Check, Code2, Copy, Eye, Loader2, Workflow } from "lucide-react";
 import type { Mermaid, MermaidConfig } from "mermaid";
 import { Badge } from "@/components/ui/badge";
@@ -55,19 +56,10 @@ function buildThemeVariables(theme: MermaidTheme): Record<string, string | boole
   };
 }
 
-const FORBIDDEN_SVG_TAGS = new Set([
-  "script", "foreignobject", "iframe", "object", "embed", "applet", "link",
-  "meta", "base", "form", "input", "textarea", "select", "button",
-  "noscript", "template", "audio", "video", "canvas",
-]);
-const FORBIDDEN_TAG_LIST = Array.from(FORBIDDEN_SVG_TAGS).join("|");
-const FORBIDDEN_PAIRED_RE = new RegExp(`<(${FORBIDDEN_TAG_LIST})\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>`, "gi");
-const FORBIDDEN_SELF_CLOSING_RE = new RegExp(`<(${FORBIDDEN_TAG_LIST})\\b[^>]*\\/?>`, "gi");
-const EVENT_ATTR_RE = /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
-const URL_ATTR_RE = /\s+(?:xlink:href|href|src|srcdoc|action|formaction|ping)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
-const STYLE_TAG_RE = /<style\b([^>]*)>([\s\S]*?)<\/style\s*>/gi;
-const INLINE_STYLE_ATTR_RE = /\s+style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
 const SAFE_FRAGMENT_RE = /^#[A-Za-z0-9_.:-]+$/;
+const SVG_FORBID_TAGS = ["foreignobject", "script", "iframe", "object", "embed"];
+const SVG_FORBID_ATTRS = ["src", "srcdoc", "action", "formaction", "ping"];
+const svgPurifiers = new WeakMap<object, DOMPurifyInstance>();
 
 const MAX_CACHE_ENTRIES = 64;
 const renderedSvgCache = new Map<string, string>();
@@ -102,95 +94,66 @@ export function sanitizeCssText(css: string): string {
     });
 }
 
-function sanitizeSvgString(rawSvg: string): string {
+function getSvgPurifier(): { purify: DOMPurifyInstance; serializer: typeof XMLSerializer } {
+  if (typeof window === "undefined") {
+    throw new Error("Не удалось безопасно разобрать SVG-диаграмму");
+  }
+  const win = window as unknown as WindowLike & { XMLSerializer?: typeof XMLSerializer };
+  let purify = svgPurifiers.get(win);
+  if (!purify) {
+    purify = DOMPurify(win);
+    if (!purify.isSupported) {
+      throw new Error("Не удалось безопасно разобрать SVG-диаграмму");
+    }
+    purify.addHook("uponSanitizeElement", (node, data) => {
+      if (data.tagName === "style" && node.textContent) {
+        node.textContent = sanitizeCssText(node.textContent);
+      }
+    });
+    purify.addHook("uponSanitizeAttribute", (_node, data) => {
+      const name = data.attrName.toLowerCase();
+      if (name === "style") {
+        const safe = sanitizeCssText(data.attrValue);
+        if (safe.trim()) data.attrValue = safe;
+        else data.keepAttr = false;
+      } else if (name === "href" || name === "xlink:href") {
+        if (!SAFE_FRAGMENT_RE.test(data.attrValue.trim())) data.keepAttr = false;
+      }
+    });
+    svgPurifiers.set(win, purify);
+  }
+  const serializer = win.XMLSerializer ?? XMLSerializer;
+  return { purify, serializer };
+}
+
+export function sanitizeMermaidSvg(rawSvg: string): string {
   const start = rawSvg.search(/<svg\b/i);
   const end = rawSvg.toLowerCase().lastIndexOf("</svg>");
   if (start < 0 || end < start) {
     throw new Error("Mermaid вернул некорректный SVG-документ");
   }
 
-  let cleaned = rawSvg
-    .slice(start, end + 6)
-    .replace(FORBIDDEN_PAIRED_RE, "")
-    .replace(FORBIDDEN_SELF_CLOSING_RE, "")
-    .replace(EVENT_ATTR_RE, "")
-    .replace(URL_ATTR_RE, (full, dq?: string, sq?: string, bare?: string) => {
-      const value = (dq ?? sq ?? bare ?? "").trim();
-      const attrMatch = /^\s+([a-z:]+)/i.exec(full);
-      const attrName = attrMatch?.[1]?.toLowerCase() ?? "";
-      if ((attrName === "href" || attrName === "xlink:href") && SAFE_FRAGMENT_RE.test(value)) {
-        return ` ${attrMatch?.[1] ?? "href"}="${value}"`;
-      }
-      return "";
-    })
-    .replace(STYLE_TAG_RE, (_full, attrs: string, body: string) => `<style${attrs}>${sanitizeCssText(body)}</style>`)
-    .replace(INLINE_STYLE_ATTR_RE, (_full, dq?: string, sq?: string) => {
-      const safe = sanitizeCssText(dq ?? sq ?? "").replace(/"/g, "'");
-      return safe.trim() ? ` style="${safe}"` : "";
-    })
-    .replace(/&nbsp;/gi, "&#160;");
-
-  cleaned = cleaned.replace(/<svg\b([^>]*)>/i, (_match, attrs: string) => {
-    let nextAttrs = attrs;
-    if (!/\bxmlns\s*=/i.test(nextAttrs)) nextAttrs += ' xmlns="http://www.w3.org/2000/svg"';
-    if (/\bxlink:/i.test(cleaned) && !/\bxmlns:xlink\s*=/i.test(nextAttrs)) {
-      nextAttrs += ' xmlns:xlink="http://www.w3.org/1999/xlink"';
-    }
-    return `<svg${nextAttrs}>`;
+  const { purify, serializer } = getSvgPurifier();
+  const body = purify.sanitize(rawSvg.slice(start, end + 6), {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ADD_TAGS: ["style", "use"],
+    ADD_ATTR: ["xmlns", "xmlns:xlink", "xlink:href"],
+    FORBID_TAGS: SVG_FORBID_TAGS,
+    FORBID_CONTENTS: SVG_FORBID_TAGS,
+    FORBID_ATTR: SVG_FORBID_ATTRS,
+    RETURN_DOM: true,
   });
-  return cleaned;
-}
-
-function sanitizeElementTree(el: Element) {
-  const tag = el.localName.toLowerCase();
-  if (FORBIDDEN_SVG_TAGS.has(tag)) {
-    el.remove();
-    return;
-  }
-
-  for (const attr of Array.from(el.attributes)) {
-    const name = attr.name.toLowerCase();
-    if (name.startsWith("on") || name === "src" || name === "srcdoc" || name === "action" || name === "formaction" || name === "ping") {
-      el.removeAttribute(attr.name);
-    } else if (name === "href" || name === "xlink:href") {
-      if (!SAFE_FRAGMENT_RE.test(attr.value.trim())) el.removeAttribute(attr.name);
-    } else if (name === "style") {
-      const safe = sanitizeCssText(attr.value);
-      if (safe.trim()) el.setAttribute(attr.name, safe);
-      else el.removeAttribute(attr.name);
-    }
-  }
-
-  if (tag === "style") {
-    el.textContent = sanitizeCssText(el.textContent ?? "");
-  }
-  for (const child of Array.from(el.children)) {
-    sanitizeElementTree(child);
-  }
-}
-
-function sanitizeSvgDom(svgMarkup: string): string {
-  if (typeof DOMParser === "undefined" || typeof XMLSerializer === "undefined") {
-    return svgMarkup;
-  }
-
-  const parser = new DOMParser();
-  let doc = parser.parseFromString(svgMarkup, "image/svg+xml");
-  let svgRoot: Element | null = doc.querySelector("parsererror") ? null : doc.documentElement;
-  if (!svgRoot || svgRoot.localName.toLowerCase() !== "svg") {
-    doc = parser.parseFromString(svgMarkup, "text/html");
-    svgRoot = doc.querySelector("svg");
-  }
+  const svgRoot = body?.querySelector("svg");
   if (!svgRoot || svgRoot.localName.toLowerCase() !== "svg") {
     throw new Error("Не удалось безопасно разобрать SVG-диаграмму");
   }
-
-  sanitizeElementTree(svgRoot);
-  return new XMLSerializer().serializeToString(svgRoot);
-}
-
-export function sanitizeMermaidSvg(rawSvg: string): string {
-  return sanitizeSvgDom(sanitizeSvgString(rawSvg));
+  if (svgRoot.outerHTML.includes("xlink:") && !svgRoot.getAttribute("xmlns:xlink")) {
+    svgRoot.setAttributeNS("http://www.w3.org/2000/xmlns/", "xmlns:xlink", "http://www.w3.org/1999/xlink");
+  }
+  const serialized = new serializer().serializeToString(svgRoot).replace(/\u00A0|&nbsp;/gi, "&#160;");
+  return /\bxmlns\s*=/i.test(serialized.slice(0, serialized.indexOf(">") + 1))
+    ? serialized
+    : serialized.replace(/<svg\b/i, '<svg xmlns="http://www.w3.org/2000/svg"');
 }
 
 export function defaultMermaidLoader(): Promise<MermaidRuntime> {
@@ -249,13 +212,8 @@ export async function renderMermaidToSafeSvg(
 }
 
 function formatMermaidError(err: unknown): string {
-  if (err instanceof Error && err.message.trim()) {
-    return err.message.trim().split("\n")[0] ?? "Синтаксическая ошибка Mermaid";
-  }
-  if (typeof err === "string" && err.trim()) {
-    return err.trim().split("\n")[0] ?? "Синтаксическая ошибка Mermaid";
-  }
-  return "Синтаксическая ошибка Mermaid";
+  const msg = err instanceof Error ? err.message : typeof err === "string" ? err : "";
+  return msg.trim().split("\n")[0] || "Синтаксическая ошибка Mermaid";
 }
 
 function useDocumentTheme(forcedTheme?: MermaidTheme): MermaidTheme {
@@ -311,18 +269,9 @@ function MermaidSvgCanvas({ svg, onMountError }: { svg: string; onMountError: (m
   );
 }
 
-function MermaidBlockHeader({
-  status,
-  view,
-  onChangeView,
-  copied,
-  onCopy,
-}: {
-  status: MermaidRenderStatus;
-  view: MermaidViewMode;
-  onChangeView: (view: MermaidViewMode) => void;
-  copied: boolean;
-  onCopy: (e: React.MouseEvent<HTMLButtonElement>) => void;
+function MermaidBlockHeader({ status, view, onChangeView, copied, onCopy }: {
+  status: MermaidRenderStatus; view: MermaidViewMode; onChangeView: (view: MermaidViewMode) => void;
+  copied: boolean; onCopy: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle bg-surface-subtle/55 px-3 py-1.5">
@@ -382,20 +331,9 @@ function MermaidBlockHeader({
   );
 }
 
-function MermaidBlockBody({
-  view,
-  status,
-  svg,
-  error,
-  normalizedCode,
-  onMountError,
-}: {
-  view: MermaidViewMode;
-  status: MermaidRenderStatus;
-  svg: string | null;
-  error: string | null;
-  normalizedCode: string;
-  onMountError: (message: string) => void;
+function MermaidBlockBody({ view, status, svg, error, normalizedCode, onMountError }: {
+  view: MermaidViewMode; status: MermaidRenderStatus; svg: string | null;
+  error: string | null; normalizedCode: string; onMountError: (message: string) => void;
 }) {
   if (view === "code") {
     return (

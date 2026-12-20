@@ -1,125 +1,207 @@
 import * as React from "react";
+import type { RootContent } from "hast";
+import type { LanguageFn } from "highlight.js";
+import { createLowlight } from "lowlight";
 import { ChevronDown } from "lucide-react";
 import type { DiffLine } from "./code-diff";
 
-const KEYWORDS = new Set([
-  "package",
-  "import",
-  "from",
-  "export",
-  "default",
-  "func",
-  "function",
-  "const",
-  "let",
-  "var",
-  "return",
-  "if",
-  "else",
-  "for",
-  "range",
-  "switch",
-  "case",
-  "break",
-  "continue",
-  "defer",
-  "go",
-  "select",
-  "type",
-  "interface",
-  "struct",
-  "class",
-  "extends",
-  "implements",
-  "async",
-  "await",
-  "try",
-  "catch",
-  "throw",
-  "new",
-  "nil",
-  "null",
-  "undefined",
-  "true",
-  "false",
-  "error",
-  "string",
-  "bool",
-  "int",
-]);
+const FILE_LANGUAGES: Record<string, string> = {
+  go: "go", ts: "typescript", tsx: "typescript", js: "javascript", jsx: "javascript",
+  mjs: "javascript", cjs: "javascript",
+  py: "python", sh: "bash", bash: "bash", zsh: "bash", rust: "rust", rs: "rust",
+  md: "markdown", markdown: "markdown", mdx: "markdown",
+  yml: "yaml", yaml: "yaml", json: "json", jsonc: "json",
+  html: "xml", svg: "xml", xml: "xml", vue: "xml", css: "css", scss: "scss",
+  swift: "swift", kt: "kotlin", java: "java", sql: "sql", c: "c", h: "c", cpp: "cpp",
+  rb: "ruby", php: "php", lua: "lua", toml: "ini", ini: "ini", diff: "diff", patch: "diff",
+};
+const FILE_LOCATIONS: Record<string, string> = { makefile: "makefile", gnumakefile: "makefile", "go.mod": "go" };
+const LANGUAGE_ALIASES: Record<string, string> = {
+  js: "javascript", ts: "typescript", py: "python", sh: "bash", html: "xml", md: "markdown", yml: "yaml",
+};
+const TOKEN_COLOR: Record<string, string> = {
+  keyword: "text-violet-700 dark:text-violet-300", built_in: "text-violet-700 dark:text-violet-300",
+  string: "text-emerald-700 dark:text-emerald-300", regexp: "text-emerald-700 dark:text-emerald-300",
+  number: "text-amber-700 dark:text-amber-300", literal: "text-amber-700 dark:text-amber-300",
+  title: "text-blue-700 dark:text-blue-300", type: "text-blue-700 dark:text-blue-300",
+  attr: "text-sky-700 dark:text-sky-300", attribute: "text-sky-700 dark:text-sky-300",
+  name: "text-sky-700 dark:text-sky-300", section: "text-sky-700 dark:text-sky-300",
+  comment: "italic text-muted-foreground", quote: "text-muted-foreground",
+  addition: "text-emerald-700 dark:text-emerald-300", deletion: "text-red-700 dark:text-red-300",
+};
 
-export function renderHighlightedCode(text: string): React.ReactNode {
-  if (!text) return "\u00A0";
+const GRAMMAR_LOADERS: Record<string, () => Promise<{ default: LanguageFn }>> = {
+  go: () => import("highlight.js/lib/languages/go"),
+  typescript: () => import("highlight.js/lib/languages/typescript"),
+  javascript: () => import("highlight.js/lib/languages/javascript"),
+  python: () => import("highlight.js/lib/languages/python"),
+  bash: () => import("highlight.js/lib/languages/bash"),
+  rust: () => import("highlight.js/lib/languages/rust"),
+  markdown: () => import("highlight.js/lib/languages/markdown"),
+  yaml: () => import("highlight.js/lib/languages/yaml"),
+  json: () => import("highlight.js/lib/languages/json"),
+  xml: () => import("highlight.js/lib/languages/xml"),
+  css: () => import("highlight.js/lib/languages/css"),
+  scss: () => import("highlight.js/lib/languages/scss"),
+  swift: () => import("highlight.js/lib/languages/swift"),
+  kotlin: () => import("highlight.js/lib/languages/kotlin"),
+  java: () => import("highlight.js/lib/languages/java"),
+  sql: () => import("highlight.js/lib/languages/sql"),
+  c: () => import("highlight.js/lib/languages/c"),
+  cpp: () => import("highlight.js/lib/languages/cpp"),
+  ruby: () => import("highlight.js/lib/languages/ruby"),
+  php: () => import("highlight.js/lib/languages/php"),
+  lua: () => import("highlight.js/lib/languages/lua"),
+  ini: () => import("highlight.js/lib/languages/ini"),
+  diff: () => import("highlight.js/lib/languages/diff"),
+  makefile: () => import("highlight.js/lib/languages/makefile"),
+};
 
-  const trimmed = text.trimStart();
-  if (!trimmed) return text;
-  if (
-    trimmed.startsWith("//") ||
-    trimmed.startsWith("/*") ||
-    trimmed.startsWith("*") ||
-    trimmed.startsWith("# ")
-  ) {
-    return <span className="italic text-muted-foreground">{text}</span>;
+export type CodeToken = { value: string; token?: string };
+
+const MAX_HIGHLIGHT_LINE_CACHE = 4096;
+const highlightLibrary = createLowlight();
+const pendingGrammars = new Map<string, Promise<void>>();
+const grammarListeners = new Map<string, Set<() => void>>();
+const highlightedLineCache = new Map<string, React.ReactNode>();
+
+export function fileLanguage(name: string): string | undefined {
+  const base = (name.split("/").at(-1) ?? "").toLowerCase();
+  const ext = base.includes(".") ? base.split(".").at(-1)! : "";
+  return Object.hasOwn(FILE_LOCATIONS, base)
+    ? FILE_LOCATIONS[base]
+    : Object.hasOwn(FILE_LANGUAGES, ext)
+      ? FILE_LANGUAGES[ext]
+      : undefined;
+}
+
+function normalizeLanguage(language?: string): string | undefined {
+  if (!language) return undefined;
+  const requested = language.toLowerCase();
+  return Object.hasOwn(LANGUAGE_ALIASES, requested) ? LANGUAGE_ALIASES[requested] : requested;
+}
+
+function collectCodeTokens(nodes: RootContent[], result: CodeToken[], parent?: string) {
+  for (const node of nodes) {
+    if (node.type === "text") {
+      result.push({ value: node.value, token: parent });
+    } else if (node.type === "element") {
+      const classes = node.properties.className;
+      const name = Array.isArray(classes)
+        ? classes.find((value) => typeof value === "string" && value.startsWith("hljs-"))
+        : undefined;
+      const token = typeof name === "string" ? name.slice(5) : undefined;
+      collectCodeTokens(node.children, result, token ?? parent);
+    }
   }
+}
 
-  // Avoid creating dozens of <span> nodes on minified or ultra-long lines
-  if (text.length > 220) return text;
+async function registerGrammar(language: string): Promise<boolean> {
+  if (highlightLibrary.registered(language)) return true;
+  if (!Object.hasOwn(GRAMMAR_LOADERS, language)) return false;
+  let load = pendingGrammars.get(language);
+  if (!load) {
+    load = GRAMMAR_LOADERS[language]().then(({ default: grammar }) => {
+      if (!highlightLibrary.registered(language)) highlightLibrary.register(language, grammar);
+      for (const listener of grammarListeners.get(language) ?? []) listener();
+    });
+    pendingGrammars.set(language, load);
+  }
+  try {
+    await load;
+  } finally {
+    if (pendingGrammars.get(language) === load) pendingGrammars.delete(language);
+  }
+  return highlightLibrary.registered(language);
+}
 
-  const tokens = text.split(
-    /(\/\/.*$|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b[A-Za-z_][A-Za-z0-9_]*\b|\b\d+(?:\.\d+)?\b)/g,
+export async function ensureHighlightLanguage(filePath?: string): Promise<boolean> {
+  const grammar = filePath ? fileLanguage(filePath) : undefined;
+  return grammar ? registerGrammar(grammar) : false;
+}
+
+export function useHighlightLanguage(filePath?: string): boolean {
+  const grammar = filePath ? fileLanguage(filePath) : undefined;
+  const subscribe = React.useCallback(
+    (onStoreChange: () => void) => {
+      if (!grammar || highlightLibrary.registered(grammar)) return () => {};
+      let set = grammarListeners.get(grammar);
+      if (!set) {
+        set = new Set();
+        grammarListeners.set(grammar, set);
+      }
+      set.add(onStoreChange);
+      return () => {
+        set?.delete(onStoreChange);
+        if (set?.size === 0) grammarListeners.delete(grammar);
+      };
+    },
+    [grammar],
   );
+  const getSnapshot = React.useCallback(
+    () => (grammar ? highlightLibrary.registered(grammar) : false),
+    [grammar],
+  );
+  const ready = React.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+  React.useEffect(() => {
+    if (grammar && !highlightLibrary.registered(grammar)) void registerGrammar(grammar);
+  }, [grammar]);
+  return ready;
+}
 
-  // Coalesce consecutive plain strings to minimize DOM Text/Fragment nodes
-  const out: React.ReactNode[] = [];
-  let plainBuf = "";
-  const flushPlain = () => {
-    if (plainBuf) {
-      out.push(plainBuf);
-      plainBuf = "";
-    }
-  };
-
-  for (let i = 0; i < tokens.length; i++) {
-    const tok = tokens[i];
-    if (!tok) continue;
-    if (tok.startsWith("//")) {
-      flushPlain();
-      out.push(
-        <span key={i} className="italic text-muted-foreground">
-          {tok}
-        </span>,
-      );
-    } else if (
-      (tok.startsWith('"') && tok.endsWith('"')) ||
-      (tok.startsWith("'") && tok.endsWith("'")) ||
-      (tok.startsWith("`") && tok.endsWith("`"))
-    ) {
-      flushPlain();
-      out.push(
-        <span key={i} className="text-info-fg">
-          {tok}
-        </span>,
-      );
-    } else if (KEYWORDS.has(tok)) {
-      flushPlain();
-      out.push(
-        <span key={i} className="font-medium text-l2-fg">
-          {tok}
-        </span>,
-      );
-    } else if (/^\d+(?:\.\d+)?$/.test(tok)) {
-      flushPlain();
-      out.push(
-        <span key={i} className="text-warning-fg">
-          {tok}
-        </span>,
-      );
-    } else {
-      plainBuf += tok;
-    }
+export async function highlightFileCode(text: string, language?: string): Promise<CodeToken[]> {
+  const plain = [{ value: text }];
+  const grammar = normalizeLanguage(language);
+  if (!grammar || text.length > 128 * 1024) return plain;
+  try {
+    if (!(await registerGrammar(grammar))) return plain;
+    const tokens: CodeToken[] = [];
+    collectCodeTokens(highlightLibrary.highlight(grammar, text).children, tokens);
+    return tokens;
+  } catch {
+    return plain;
   }
-  flushPlain();
-  return out.length === 1 ? out[0] : out;
+}
+
+export function renderCodeTokens(tokens: CodeToken[]): React.ReactNode {
+  return tokens.map(({ value, token }, index) =>
+    token ? (
+      <span
+        key={index}
+        data-code-token={token}
+        className={Object.hasOwn(TOKEN_COLOR, token) ? TOKEN_COLOR[token] : undefined}
+      >
+        {value}
+      </span>
+    ) : (
+      value
+    ),
+  );
+}
+
+export function renderHighlightedCode(text: string, filePath?: string): React.ReactNode {
+  if (!text) return "\u00A0";
+  if (!text.trimStart() || text.length > 512) return text;
+  const grammar = filePath ? fileLanguage(filePath) : undefined;
+  if (!grammar || !highlightLibrary.registered(grammar)) return text;
+
+  const cacheKey = `${grammar}\0${text}`;
+  const cached = highlightedLineCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+
+  try {
+    const tokens: CodeToken[] = [];
+    collectCodeTokens(highlightLibrary.highlight(grammar, text).children, tokens);
+    const rendered = renderCodeTokens(tokens);
+    if (highlightedLineCache.size >= MAX_HIGHLIGHT_LINE_CACHE) {
+      const oldest = highlightedLineCache.keys().next().value;
+      if (oldest !== undefined) highlightedLineCache.delete(oldest);
+    }
+    highlightedLineCache.set(cacheKey, rendered);
+    return rendered;
+  } catch {
+    return text;
+  }
 }
 
 export interface SplitRow {

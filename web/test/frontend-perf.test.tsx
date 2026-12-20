@@ -412,7 +412,8 @@ describe("vite manualChunks vendor and locale routing", () => {
     expect(resolveManualChunk("/repo/web/node_modules/@tanstack/react-query/build/index.js")).toBe("vendor-tanstack");
     expect(resolveManualChunk("/repo/web/node_modules/@tanstack/react-virtual/dist/index.js")).toBe("vendor-tanstack");
     expect(resolveManualChunk("/repo/web/node_modules/@base-ui/react/dialog/index.js")).toBe("vendor-base-ui");
-    expect(resolveManualChunk("/repo/web/node_modules/cmdk/dist/index.mjs")).toBe("vendor-base-ui");
+    expect(resolveManualChunk("/repo/web/node_modules/@floating-ui/react/dist/index.mjs")).toBe("vendor-base-ui");
+    expect(resolveManualChunk("/repo/web/node_modules/cmdk/dist/index.mjs")).toBeUndefined();
     expect(resolveManualChunk("/repo/web/node_modules/sonner/dist/index.mjs")).toBe("vendor-base-ui");
     expect(resolveManualChunk("/repo/web/node_modules/zustand/esm/index.mjs")).toBe("vendor-base-ui");
     expect(resolveManualChunk("/repo/web/node_modules/motion/dist/es/index.mjs")).toBe("vendor-motion");
