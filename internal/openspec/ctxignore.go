@@ -22,10 +22,6 @@ func ParseCtxIgnore(content string) *CtxIgnore {
 	return core.ParseCtxIgnore(content)
 }
 
-func normalizeIgnorePath(p string) string {
-	return core.NormalizeIgnorePath(p)
-}
-
 func matchGlob(pattern, name string) bool {
 	return core.MatchGlob(pattern, name)
 }

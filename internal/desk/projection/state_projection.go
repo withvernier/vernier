@@ -287,31 +287,6 @@ func shortCommitSHA(sha string) string {
 	return sha
 }
 
-func InjectBinaryStale(raw []byte, stale bool, reason string) ([]byte, error) {
-	if len(raw) == 0 {
-		return raw, nil
-	}
-	var doc map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, err
-	}
-	if stale {
-		doc["binary_stale"] = json.RawMessage("true")
-	} else {
-		doc["binary_stale"] = json.RawMessage("false")
-	}
-	if strings.TrimSpace(reason) != "" {
-		encodedReason, err := json.Marshal(reason)
-		if err != nil {
-			return nil, err
-		}
-		doc["binary_stale_reason"] = encodedReason
-	} else {
-		delete(doc, "binary_stale_reason")
-	}
-	return json.Marshal(doc)
-}
-
 // filterStateForAgent projects the Desk state snapshot strictly for non-operator (agent) callers:
 // 1. All private letters (private=true or provenance.confidentiality=private) are removed server-side.
 // 2. Public untrusted letters (provenance.integrity=untrusted or imported=true) have their raw body masked.

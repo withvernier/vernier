@@ -19,7 +19,3 @@ func ResolvePathHintsFromDir(dir string, paths []string) []PathHint {
 func FormatPathHintsSummary(hints []PathHint) string {
 	return core.FormatPathHintsSummary(hints)
 }
-
-func matchComponentsForPath(components []Component, traceFiles map[string]map[string]struct{}, clean string) []string {
-	return core.MatchComponentsForPath(components, traceFiles, clean)
-}

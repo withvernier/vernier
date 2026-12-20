@@ -25,10 +25,10 @@ const (
 	CardKindTriageIntake, CardKindUnblockConflict                                      = "triage_intake", "unblock_conflict"
 	CardKindRecoveryAction, CardKindEscalationL3                                       = "recovery_action", "escalation_l3"
 	CardStatusPending, CardStatusAccepted, CardStatusRejected                          = "pending", "accepted", "rejected"
-	CardStatusEdited, CardStatusExpired, CardStatusSuperseded                          = "edited", "expired", "superseded"
+	CardStatusEdited, CardStatusExpired                                                = "edited", "expired"
 	SessionStatusActive, SessionStatusCompacted                                        = "active", "compacted"
-	SessionStatusClosed, SessionStatusFailed                                           = "closed", "failed"
-	TurnStatusRunning, TurnStatusCompleted, TurnStatusFailed                           = "running", "completed", "failed"
+	SessionStatusFailed                                                                = "failed"
+	TurnStatusCompleted, TurnStatusFailed                                              = "completed", "failed"
 	TurnStatusTimedOut, TurnStatusCancelled                                            = "timed_out", "cancelled"
 )
 

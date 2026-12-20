@@ -71,10 +71,6 @@ func isFenceEnd(trim string, fenceChar byte, fenceLen int) bool {
 	return true
 }
 
-func rewriteLineLinksVitePress(line, srcRepoRel string, lctx LinkContext) string {
-	return rewriteLineLinksVitePressLocale(line, srcRepoRel, "", lctx)
-}
-
 func rewriteLineLinksVitePressLocale(line, srcRepoRel, localePrefix string, lctx LinkContext) string {
 	var b strings.Builder
 	i := 0

@@ -108,14 +108,6 @@ type SearchHit struct {
 	VectorRank   int     `json:"vector_rank,omitempty"`
 }
 
-// VectorIndex abstracts in-memory or external dense vector lookup.
-type VectorIndex interface {
-	Upsert(records ...VectorRecord)
-	DeleteByDoc(docURI string)
-	Search(queryVec []float32, filter SearchFilter, topK int) []SearchHit
-	Len() int
-}
-
 // MemoryVectorIndex is a thread-safe brute-force cosine index over normalized float32 vectors.
 type MemoryVectorIndex struct {
 	mu      sync.RWMutex

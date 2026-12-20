@@ -15,8 +15,6 @@ type (
 	Trace        = core.Trace
 )
 
-var c4ID = core.C4IDRegex
-
 // CheckTest resolves a scenario's exact test in a supported language without executing code.
 func CheckTest(root *os.Root, ref string) error {
 	return core.CheckTest(root, ref)

@@ -81,7 +81,6 @@ func (c client) deskVal() deskclient.Client {
 	}
 }
 
-var errTemporary = deskclient.ErrTemporary
 var stale = deskclient.ErrStale
 
 func (c *client) requestForPart(ctx context.Context, method, path string, data []byte, result any, part string) error {

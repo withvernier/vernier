@@ -23,7 +23,6 @@ const (
 	DefaultCoalesceWindow = 3000 * time.Millisecond
 	DefaultP1Window       = 1000 * time.Millisecond
 	DefaultMaxWait        = 15000 * time.Millisecond
-	DefaultDedupeCooldown = 30 * time.Second
 )
 
 // String returns the canonical P0..P3 label.

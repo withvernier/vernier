@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
 	"io"
 	"path/filepath"
@@ -18,15 +17,7 @@ import (
 	"vernier/internal/i18n"
 )
 
-var partKey = regexp.MustCompile("^R[1-9][0-9]?$")
 var taskKey = regexp.MustCompile("^VRN-[1-9][0-9]*$")
-var taskPartKey = regexp.MustCompile("^VRN-[1-9][0-9]*:R[1-9][0-9]?$")
-
-func flags(name string) *flag.FlagSet {
-	f := flag.NewFlagSet(name, flag.ContinueOnError)
-	f.SetOutput(io.Discard)
-	return f
-}
 
 func localizedKongHelp(loc i18n.Locale) kong.HelpPrinter {
 	return func(options kong.HelpOptions, ctx *kong.Context) error {

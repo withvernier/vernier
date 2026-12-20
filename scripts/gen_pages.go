@@ -10,7 +10,6 @@ type (
 	generateConfig     = pagesgen.Config
 	generateStats      = pagesgen.Stats
 	linkContext        = pagesgen.LinkContext
-	vpSidebarItem      = pagesgen.VPSidebarItem
 	vpGeneratedSidebar = pagesgen.VPGeneratedSidebar
 )
 
