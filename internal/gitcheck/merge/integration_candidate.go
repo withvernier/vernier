@@ -1,4 +1,4 @@
-package gitcheck
+package merge
 
 import (
 	"context"
@@ -14,19 +14,19 @@ type IntegrationProof struct {
 
 // VerifiedIntegration is issued only after evaluating a two-parent candidate.
 type VerifiedIntegration struct {
-	repo                                          Repository
+	repo                                          Engine
 	source, targetHead, sha, commit, tree, checks string
 	checkout                                      bool
 }
 
 type IntegrationCheck func(ctx context.Context, commit string) (IntegrationProof, error)
 
-func (r Repository) CheckIntegration(ctx context.Context, p Integration, checks string, run IntegrationCheck) (VerifiedIntegration, error) {
+func (r Engine) CheckIntegration(ctx context.Context, p Integration, checks string, run IntegrationCheck) (VerifiedIntegration, error) {
 	return r.CheckIntegrationWithTransform(ctx, p, checks, nil, run)
 }
 
 // ApplyVerified rechecks live refs under the merge lock and publishes only the tested commit.
-func (r Repository) ApplyVerified(ctx context.Context, p Integration, checks string, v VerifiedIntegration) error {
+func (r Engine) ApplyVerified(ctx context.Context, p Integration, checks string, v VerifiedIntegration) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	if err := r.validateIntegrationPlan(p); err != nil {

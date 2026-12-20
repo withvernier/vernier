@@ -1,4 +1,4 @@
-package gitcheck
+package testguard
 
 import (
 	"fmt"
@@ -389,4 +389,29 @@ func evalConstString(expr ast.Expr) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// TestFuncSummary exports testFuncSummary for cross-package test compatibility shims.
+type TestFuncSummary = testFuncSummary
+
+// AnalyzedTestFile describes parsed before/after tests for one file.
+type AnalyzedTestFile struct {
+	Path        string
+	Lang        FileLang
+	BeforeTests map[string]TestFuncSummary
+	AfterTests  map[string]TestFuncSummary
+}
+
+// CompareAnalyzedTestFiles compares before/after test inventories across files.
+func CompareAnalyzedTestFiles(files []AnalyzedTestFile) []TestWeakeningFinding {
+	internal := make([]analyzedTestFile, len(files))
+	for i, f := range files {
+		internal[i] = analyzedTestFile{
+			path:        f.Path,
+			lang:        f.Lang,
+			beforeTests: f.BeforeTests,
+			afterTests:  f.AfterTests,
+		}
+	}
+	return compareAnalyzedTestFiles(internal)
 }

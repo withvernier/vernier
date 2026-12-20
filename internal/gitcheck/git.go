@@ -9,78 +9,55 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
-	"time"
+
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 // Repository identifies one checkout and target branch.
 type Repository struct{ Key, Path, Branch string }
 
-var gitCommandTimeout = 4 * time.Second
+var gitCommandTimeout = gitcmd.DefaultTimeout
+
+var shaPattern = gitcmd.SHAPattern
+
+var (
+	gitCommandOutput = gitcmd.CommandOutput
+	gitDirRaw        = gitcmd.DirRaw
+	validPath        = gitcmd.ValidPath
+	isGitEntry       = gitcmd.IsGitEntry
+	hasNestedGit     = gitcmd.HasNestedGit
+)
+
+type gitOperationError = gitcmd.OpError
+
+func (r Repository) cmd() gitcmd.Repo {
+	return gitcmd.Repo{
+		Key:     r.Key,
+		Path:    r.Path,
+		Branch:  r.Branch,
+		Timeout: gitCommandTimeout,
+	}
+}
 
 func (r Repository) git(ctx context.Context, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, gitCommandTimeout)
-	defer cancel()
-	cmd := r.gitCommand(ctx, append([]string{
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "commit.gpgSign=false",
-		"-c", "core.fsmonitor=false",
-		"-c", "user.name=CTX Demo",
-		"-c", "user.email=demo@example.invalid",
-	}, args...)...)
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	out, err := gitCommandOutput(ctx, cmd)
-	return strings.TrimSpace(string(out)), err
+	return r.cmd().Run(ctx, args...)
 }
 
-func gitCommandOutput(ctx context.Context, cmd *exec.Cmd) ([]byte, error) {
-	cmd.WaitDelay = 250 * time.Millisecond
-	out, err := cmd.Output()
-	if err != nil && ctx.Err() != nil {
-		return out, ctx.Err()
-	}
-	return out, err
-}
-
-// gitOperationError keeps the process error available to callers and uses
-// stable, user-facing diagnostics without including stderr.
-type gitOperationError struct {
-	operation string
-	cause     error
-}
-
-func (e gitOperationError) Unwrap() error { return e.cause }
-
-func (e gitOperationError) Error() string {
-	var exitErr *exec.ExitError
-	var startErr *os.PathError
-	switch {
-	case errors.Is(e.cause, context.DeadlineExceeded):
-		return e.operation + ": таймаут Git"
-	case errors.Is(e.cause, context.Canceled):
-		return e.operation + ": запуск Git отменён"
-	case errors.Is(e.cause, exec.ErrNotFound):
-		return e.operation + ": исполняемый файл Git недоступен"
-	case errors.Is(e.cause, errInvalidLocalBranch):
-		return e.operation + ": " + errInvalidLocalBranch.Error()
-	case errors.Is(e.cause, errMissingLocalBranch):
-		return e.operation + ": " + errMissingLocalBranch.Error()
-	case errors.As(e.cause, &exitErr), errors.As(e.cause, &startErr), errors.Is(e.cause, exec.ErrWaitDelay):
-		return e.operation + ": сбой процесса Git"
-	default:
-		return e.operation
-	}
+func (r Repository) gitRaw(ctx context.Context, args ...string) ([]byte, error) {
+	return r.cmd().Raw(ctx, args...)
 }
 
 func (r Repository) gitCommand(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", r.Path}, args...)...)
-	cmd.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "LC_ALL=C",
-		"HOME=" + os.Getenv("HOME"), "GIT_TERMINAL_PROMPT=0",
-		"GIT_NO_LAZY_FETCH=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_OPTIONAL_LOCKS=0",
-	}
-	return cmd
+	return r.cmd().Command(ctx, args...)
+}
+
+func (r Repository) validateLocalBranch(ctx context.Context, branch string) error {
+	return r.cmd().ValidateLocalBranch(ctx, branch)
+}
+
+func (r Repository) isAncestor(ctx context.Context, ancestorSHA, descendantSHA string) (bool, error) {
+	return r.cmd().IsAncestor(ctx, ancestorSHA, descendantSHA)
 }
 
 // Open binds a local checkout to one target branch.
@@ -172,25 +149,12 @@ func Demo(ctx context.Context, path string) (Repository, error) {
 
 // Head resolves the tip of a local branch.
 func (r Repository) Head(ctx context.Context, branch string) (string, error) {
-	h, e := r.git(ctx, "rev-parse", "--verify", "refs/heads/"+branch+"^{commit}")
-	if e != nil {
-		return "", gitOperationError{"локальная целевая ветка недоступна", e}
-	}
-	return h, nil
+	return r.cmd().Head(ctx, branch)
 }
-
-var shaPattern = regexp.MustCompile("^[0-9a-f]{40}([0-9a-f]{24})?$")
 
 // CheckCommit accepts only full object IDs for commits in this repository.
 func (r Repository) CheckCommit(ctx context.Context, sha string) error {
-	if !shaPattern.MatchString(sha) {
-		return errors.New("нужен полный SHA коммита")
-	}
-	h, e := r.git(ctx, "rev-parse", "--verify", sha+"^{commit}")
-	if e != nil || h != sha {
-		return gitOperationError{"не удалось подтвердить коммит в подключённом репозитории", e}
-	}
-	return nil
+	return r.cmd().CheckCommit(ctx, sha)
 }
 
 // Verify returns the observed target head if it includes the reviewed commit.

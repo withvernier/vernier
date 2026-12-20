@@ -1,4 +1,4 @@
-package gitcheck
+package merge
 
 import (
 	"bytes"
@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 const (
@@ -44,7 +45,7 @@ type Divergence struct {
 // CheckDivergence compares a resolved target head against a working branch head without
 // modifying Git refs, index, working tree, or permanent repository objects.
 // If targetSHA is empty, r.Branch is resolved. If branchSHA is empty, branch is resolved.
-func (r Repository) CheckDivergence(ctx context.Context, targetSHA, branch, branchSHA string) Divergence {
+func (r Engine) CheckDivergence(ctx context.Context, targetSHA, branch, branchSHA string) Divergence {
 	res := Divergence{
 		Target: r.Branch,
 		Branch: branch,
@@ -62,12 +63,12 @@ func (r Repository) CheckDivergence(ctx context.Context, targetSHA, branch, bran
 	if targetSHA == "" {
 		h, err := r.branchHead(ctx, r.Branch)
 		if err != nil {
-			res.Reason = (gitOperationError{"локальная целевая ветка недоступна", err}).Error()
+			res.Reason = (gitcmd.OpError{Operation: "локальная целевая ветка недоступна", Cause: err}).Error()
 			return res
 		}
 		targetSHA = h
 	} else if err := r.CheckCommit(ctx, targetSHA); err != nil {
-		res.Reason = (gitOperationError{"не удалось подтвердить коммит целевой ветки", err}).Error()
+		res.Reason = (gitcmd.OpError{Operation: "не удалось подтвердить коммит целевой ветки", Cause: err}).Error()
 		return res
 	}
 	res.TargetSHA = targetSHA
@@ -75,19 +76,19 @@ func (r Repository) CheckDivergence(ctx context.Context, targetSHA, branch, bran
 	if branchSHA == "" {
 		h, err := r.branchHead(ctx, branch)
 		if err != nil {
-			res.Reason = (gitOperationError{fmt.Sprintf("локальная рабочая ветка %q недоступна", branch), err}).Error()
+			res.Reason = (gitcmd.OpError{Operation: fmt.Sprintf("локальная рабочая ветка %q недоступна", branch), Cause: err}).Error()
 			return res
 		}
 		branchSHA = h
 	} else if err := r.CheckCommit(ctx, branchSHA); err != nil {
-		res.Reason = (gitOperationError{fmt.Sprintf("не удалось подтвердить коммит рабочей ветки %q", branch), err}).Error()
+		res.Reason = (gitcmd.OpError{Operation: fmt.Sprintf("не удалось подтвердить коммит рабочей ветки %q", branch), Cause: err}).Error()
 		return res
 	}
 	res.BranchSHA = branchSHA
 
-	shallow, err := r.git(ctx, "rev-parse", "--is-shallow-repository")
+	shallow, err := r.Run(ctx, "rev-parse", "--is-shallow-repository")
 	if err != nil {
-		res.Reason = (gitOperationError{"не удалось проверить полноту истории Git", err}).Error()
+		res.Reason = (gitcmd.OpError{Operation: "не удалось проверить полноту истории Git", Cause: err}).Error()
 		return res
 	}
 	if shallow != "false" {
@@ -97,14 +98,14 @@ func (r Repository) CheckDivergence(ctx context.Context, targetSHA, branch, bran
 
 	behind, ahead, err := r.behindAhead(ctx, targetSHA, branchSHA)
 	if err != nil {
-		res.Reason = (gitOperationError{"не удалось сравнить историю целевой и рабочей веток", err}).Error()
+		res.Reason = (gitcmd.OpError{Operation: "не удалось сравнить историю целевой и рабочей веток", Cause: err}).Error()
 		return res
 	}
 	res.Behind, res.Ahead = behind, ahead
 
-	ancestor, err := r.isAncestor(ctx, targetSHA, branchSHA)
+	ancestor, err := r.IsAncestor(ctx, targetSHA, branchSHA)
 	if err != nil {
-		res.Reason = (gitOperationError{"не удалось проверить общую историю веток", err}).Error()
+		res.Reason = (gitcmd.OpError{Operation: "не удалось проверить общую историю веток", Cause: err}).Error()
 		return res
 	}
 	if ancestor {
@@ -115,20 +116,20 @@ func (r Repository) CheckDivergence(ctx context.Context, targetSHA, branch, bran
 		return res
 	}
 
-	base, err := r.mergeBase(ctx, targetSHA, branchSHA)
+	base, err := r.MergeBase(ctx, targetSHA, branchSHA)
 	if err != nil {
-		if errors.Is(err, errNoMergeBase) {
+		if errors.Is(err, gitcmd.ErrNoMergeBase) {
 			res.Reason = "у целевой и рабочей веток нет общего предка"
 			return res
 		}
-		res.Reason = (gitOperationError{"не удалось определить общий предок веток", err}).Error()
+		res.Reason = (gitcmd.OpError{Operation: "не удалось определить общий предок веток", Cause: err}).Error()
 		return res
 	}
 	res.MergeBase = base
 
 	status, conflicts, err := r.mergeTreeReadOnly(ctx, targetSHA, branchSHA)
 	if err != nil {
-		res.Reason = (gitOperationError{"не удалось выполнить read-only проверку слияния веток", err}).Error()
+		res.Reason = (gitcmd.OpError{Operation: "не удалось выполнить read-only проверку слияния веток", Cause: err}).Error()
 		return res
 	}
 	res.Status = status
@@ -137,17 +138,15 @@ func (r Repository) CheckDivergence(ctx context.Context, targetSHA, branch, bran
 	return res
 }
 
-var errNoMergeBase = errors.New("no merge base")
-
-func (r Repository) branchHead(ctx context.Context, branch string) (string, error) {
-	if err := r.validateLocalBranch(ctx, branch); err != nil {
+func (r Engine) branchHead(ctx context.Context, branch string) (string, error) {
+	if err := r.ValidateLocalBranch(ctx, branch); err != nil {
 		return "", err
 	}
 	return r.Head(ctx, branch)
 }
 
-func (r Repository) behindAhead(ctx context.Context, targetSHA, branchSHA string) (int, int, error) {
-	out, err := r.git(ctx, "rev-list", "--left-right", "--count", targetSHA+"..."+branchSHA)
+func (r Engine) behindAhead(ctx context.Context, targetSHA, branchSHA string) (int, int, error) {
+	out, err := r.Run(ctx, "rev-list", "--left-right", "--count", targetSHA+"..."+branchSHA)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -163,40 +162,13 @@ func (r Repository) behindAhead(ctx context.Context, targetSHA, branchSHA string
 	return behind, ahead, nil
 }
 
-func (r Repository) isAncestor(ctx context.Context, ancestorSHA, descendantSHA string) (bool, error) {
-	_, err := r.git(ctx, "merge-base", "--is-ancestor", ancestorSHA, descendantSHA)
-	if err == nil {
-		return true, nil
-	}
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-		return false, nil
-	}
-	return false, err
-}
-
-func (r Repository) mergeBase(ctx context.Context, targetSHA, branchSHA string) (string, error) {
-	mb, err := r.git(ctx, "merge-base", targetSHA, branchSHA)
-	if err != nil {
-		var exitErr *exec.ExitError
-		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			return "", errNoMergeBase
-		}
-		return "", err
-	}
-	if !shaPattern.MatchString(mb) {
-		return "", errors.New("invalid merge-base sha")
-	}
-	return mb, nil
-}
-
 // mergeTreeReadOnly runs git merge-tree --write-tree against a disposable temporary
 // GIT_OBJECT_DIRECTORY backed by the real object store via alternates, ensuring
 // zero mutations to repository objects, refs, index, or working tree.
-func (r Repository) mergeTreeReadOnly(ctx context.Context, targetSHA, branchSHA string) (string, []string, error) {
-	objDir, err := r.git(ctx, "rev-parse", "--path-format=absolute", "--git-path", "objects")
+func (r Engine) mergeTreeReadOnly(ctx context.Context, targetSHA, branchSHA string) (string, []string, error) {
+	objDir, err := r.Run(ctx, "rev-parse", "--path-format=absolute", "--git-path", "objects")
 	if err != nil || objDir == "" || strings.ContainsAny(objDir, "\r\n") {
-		return "", nil, gitOperationError{"не удалось определить каталог объектов Git", err}
+		return "", nil, gitcmd.OpError{Operation: "не удалось определить каталог объектов Git", Cause: err}
 	}
 
 	tmpObjDir, err := os.MkdirTemp("", "ctx-gitcheck-objects-*")
@@ -218,9 +190,9 @@ func (r Repository) mergeTreeReadOnly(ctx context.Context, targetSHA, branchSHA 
 		"-c", "core.fsmonitor=false",
 	}
 	// Disable any local executable merge drivers or content filters.
-	keys, err := r.git(ctx, "config", "--name-only", "--null", "--list")
+	keys, err := r.Run(ctx, "config", "--name-only", "--null", "--list")
 	if err != nil {
-		return "", nil, gitOperationError{"не удалось прочитать конфигурацию Git", err}
+		return "", nil, gitcmd.OpError{Operation: "не удалось прочитать конфигурацию Git", Cause: err}
 	}
 	for key := range strings.SplitSeq(keys, "\x00") {
 		if isExecutableGitConfig(key) {
@@ -231,7 +203,7 @@ func (r Repository) mergeTreeReadOnly(ctx context.Context, targetSHA, branchSHA 
 
 	runCtx, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
-	cmd := r.gitCommand(runCtx, args...)
+	cmd := r.Command(runCtx, args...)
 	cmd.Env = append(cmd.Env,
 		"GIT_CONFIG_GLOBAL=/dev/null",
 		"GIT_CONFIG_NOSYSTEM=1",
@@ -239,10 +211,10 @@ func (r Repository) mergeTreeReadOnly(ctx context.Context, targetSHA, branchSHA 
 		"GIT_OBJECT_DIRECTORY="+tmpObjDir,
 	)
 
-	out, err := gitCommandOutput(runCtx, cmd)
+	out, err := gitcmd.CommandOutput(runCtx, cmd)
 	if err == nil {
 		treeOID, _, ok := bytes.Cut(out, []byte{0})
-		if !ok || !shaPattern.MatchString(string(treeOID)) {
+		if !ok || !gitcmd.SHAPattern.MatchString(string(treeOID)) {
 			return "", nil, errors.New("unexpected merge-tree output")
 		}
 		return DivergenceNonFastForward, nil, nil
@@ -254,7 +226,7 @@ func (r Repository) mergeTreeReadOnly(ctx context.Context, targetSHA, branchSHA 
 	}
 
 	parts := bytes.Split(out, []byte{0})
-	if len(parts) == 0 || !shaPattern.MatchString(string(parts[0])) {
+	if len(parts) == 0 || !gitcmd.SHAPattern.MatchString(string(parts[0])) {
 		return "", nil, errors.New("unexpected merge-tree conflict output")
 	}
 
@@ -283,4 +255,9 @@ func isExecutableGitConfig(key string) bool {
 		return true
 	}
 	return false
+}
+
+// BranchHead resolves a local branch tip with validated branch-name diagnostics.
+func (r Engine) BranchHead(ctx context.Context, branch string) (string, error) {
+	return r.branchHead(ctx, branch)
 }

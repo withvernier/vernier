@@ -1,14 +1,15 @@
-package gitcheck
+package merge
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 // CheckCandidate verifies every incoming parent, even those before the run base.
-func (r Repository) CheckCandidate(ctx context.Context, branch, tip string, accepted map[string]bool, submitting bool) (Divergence, error) {
+func (r Engine) CheckCandidate(ctx context.Context, branch, tip string, accepted map[string]bool, submitting bool) (Divergence, error) {
 	d := r.CheckDivergence(ctx, "", branch, tip)
 	if d.Status == DivergenceUnverified {
 		return d, fmt.Errorf("не удалось проверить ветку: %s", d.Reason)
@@ -16,13 +17,13 @@ func (r Repository) CheckCandidate(ctx context.Context, branch, tip string, acce
 	if !submitting && d.Ahead == 0 && d.Behind > 0 {
 		return d, fmt.Errorf("база устарела. Начните работу от текущей вершины %s (%.7s)", r.Branch, d.TargetSHA)
 	}
-	list, err := r.git(ctx, "rev-list", "--topo-order", "--max-count=4097", tip, "^"+d.TargetSHA, "--")
+	list, err := r.Run(ctx, "rev-list", "--topo-order", "--max-count=4097", tip, "^"+d.TargetSHA, "--")
 	commits := strings.Fields(list)
 	if err != nil || len(commits) > 4096 || len(commits) != d.Ahead {
 		return d, errors.New("не удалось проверить все входящие коммиты")
 	}
 	for _, id := range commits {
-		if !shaPattern.MatchString(id) {
+		if !gitcmd.SHAPattern.MatchString(id) {
 			return d, errors.New("не удалось проверить SHA")
 		}
 		if accepted[id] || submitting && id == tip {
@@ -43,7 +44,7 @@ func (r Repository) CheckCandidate(ctx context.Context, branch, tip string, acce
 }
 
 // StillCurrent rechecks both references after a read-only comparison.
-func (r Repository) StillCurrent(ctx context.Context, d Divergence) bool {
+func (r Engine) StillCurrent(ctx context.Context, d Divergence) bool {
 	head, e := r.Head(ctx, d.Branch)
 	if e != nil || head != d.BranchSHA || d.Target != r.Branch {
 		return false

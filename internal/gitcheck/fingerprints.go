@@ -88,10 +88,6 @@ func DiffFingerprints(prev, curr map[string]string) []string {
 	return changed
 }
 
-func isGitEntry(name string) bool {
-	return strings.EqualFold(strings.TrimRight(name, " ."), ".git")
-}
-
 func isIgnoredFingerprintDir(name string) bool {
 	switch name {
 	case "node_modules", "dist", ".vitepress":
@@ -131,27 +127,6 @@ func checkFingerprintAncestors(rootFS *os.Root, dirs []string, orig string, warn
 		}
 	}
 	return true, true
-}
-
-func hasNestedGit(rootFS *os.Root, dir string) bool {
-	if _, err := rootFS.Lstat(dir + "/.git"); !errors.Is(err, os.ErrNotExist) {
-		return true
-	}
-	d, err := rootFS.OpenFile(dir, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
-	if err != nil {
-		return false
-	}
-	defer d.Close()
-	names, err := d.Readdirnames(-1)
-	if err != nil {
-		return false
-	}
-	for _, name := range names {
-		if isGitEntry(name) {
-			return true
-		}
-	}
-	return false
 }
 
 func fingerprintExactFile(rootFS *os.Root, rel string, files map[string]string, warn func(string, ...any)) {

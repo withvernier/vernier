@@ -1,4 +1,4 @@
-package gitcheck
+package prpublish
 
 import (
 	"encoding/json"

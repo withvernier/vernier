@@ -1,14 +1,11 @@
-package gitcheck
+package merge
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"os/exec"
 	"strings"
-	"time"
+	"vernier/internal/gitcheck/gitcmd"
 )
 
 const (
@@ -27,65 +24,13 @@ type PatchHint struct {
 	Note    string `json:"note"`
 }
 
-func (r Repository) gitIsolatedCommand(ctx context.Context, args ...string) *exec.Cmd {
-	cmd := r.gitCommand(ctx, append([]string{
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "commit.gpgSign=false",
-		"-c", "core.fsmonitor=false",
-	}, args...)...)
-	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
-	return cmd
-}
-
-func (r Repository) gitPipe(ctx context.Context, leftArgs, rightArgs []string) (string, error) {
-	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
-	defer cancel()
-
-	pr, pw, err := os.Pipe()
-	if err != nil {
-		return "", err
-	}
-
-	left := r.gitIsolatedCommand(ctx, leftArgs...)
-	right := r.gitIsolatedCommand(ctx, rightArgs...)
-
-	var out bytes.Buffer
-	left.Stdout = pw
-	right.Stdin = pr
-	right.Stdout = &out
-
-	if err := left.Start(); err != nil {
-		_ = pw.Close()
-		_ = pr.Close()
-		return "", err
-	}
-	_ = pw.Close()
-
-	if err := right.Start(); err != nil {
-		_ = pr.Close()
-		_ = left.Wait()
-		return "", err
-	}
-	_ = pr.Close()
-
-	leftErr := left.Wait()
-	rightErr := right.Wait()
-	if leftErr != nil {
-		return "", leftErr
-	}
-	if rightErr != nil {
-		return "", rightErr
-	}
-	return strings.TrimSpace(out.String()), nil
-}
-
 // CommitPatchID computes the stable git patch-id for one commit.
 // Empty diffs and merge commits return ("", nil).
-func (r Repository) CommitPatchID(ctx context.Context, sha string) (string, error) {
-	if !shaPattern.MatchString(sha) {
+func (r Engine) CommitPatchID(ctx context.Context, sha string) (string, error) {
+	if !gitcmd.SHAPattern.MatchString(sha) {
 		return "", errors.New("нужен полный SHA коммита")
 	}
-	out, err := r.gitPipe(
+	out, err := r.Pipe(
 		ctx,
 		[]string{"diff-tree", "-p", "--binary", "--no-ext-diff", "--no-color", "--no-renames", "--root", sha, "--"},
 		[]string{"patch-id", "--stable"},
@@ -94,7 +39,7 @@ func (r Repository) CommitPatchID(ctx context.Context, sha string) (string, erro
 		return "", err
 	}
 	fields := strings.Fields(out)
-	if len(fields) == 0 || !shaPattern.MatchString(fields[0]) {
+	if len(fields) == 0 || !gitcmd.SHAPattern.MatchString(fields[0]) {
 		return "", nil
 	}
 	return fields[0], nil
@@ -103,8 +48,8 @@ func (r Repository) CommitPatchID(ctx context.Context, sha string) (string, erro
 // FindPatchMatch scans up to maxScan recent commits on targetHead (default 50)
 // for a distinct commit with the same stable git patch-id as acceptedSHA.
 // Returns nil if acceptedSHA is already an ancestor of targetHead or no match is found.
-func (r Repository) FindPatchMatch(ctx context.Context, acceptedSHA, targetHead string, maxScan int) *PatchHint {
-	if !shaPattern.MatchString(acceptedSHA) || !shaPattern.MatchString(targetHead) {
+func (r Engine) FindPatchMatch(ctx context.Context, acceptedSHA, targetHead string, maxScan int) *PatchHint {
+	if !gitcmd.SHAPattern.MatchString(acceptedSHA) || !gitcmd.SHAPattern.MatchString(targetHead) {
 		return nil
 	}
 	if acceptedSHA == targetHead || r.Contains(ctx, acceptedSHA, targetHead) {
@@ -117,7 +62,7 @@ func (r Repository) FindPatchMatch(ctx context.Context, acceptedSHA, targetHead 
 	if err != nil || targetPatchID == "" {
 		return nil
 	}
-	out, err := r.gitPipe(
+	out, err := r.Pipe(
 		ctx,
 		[]string{
 			"log", "-p", "--binary", "--no-ext-diff", "--no-color", "--no-renames", "--root",
@@ -135,10 +80,10 @@ func (r Repository) FindPatchMatch(ctx context.Context, acceptedSHA, targetHead 
 			continue
 		}
 		candPatchID, candSHA := fields[0], fields[1]
-		if candPatchID != targetPatchID || candSHA == acceptedSHA || !shaPattern.MatchString(candSHA) {
+		if candPatchID != targetPatchID || candSHA == acceptedSHA || !gitcmd.SHAPattern.MatchString(candSHA) {
 			continue
 		}
-		subject, _ := r.git(ctx, "show", "-s", "--format=%s", candSHA, "--")
+		subject, _ := r.Run(ctx, "show", "-s", "--format=%s", candSHA, "--")
 		return &PatchHint{
 			Commit:  candSHA,
 			Subject: subject,

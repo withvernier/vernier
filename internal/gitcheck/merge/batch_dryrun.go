@@ -1,4 +1,4 @@
-package gitcheck
+package merge
 
 import (
 	"context"
@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"vernier/internal/gitcheck/gitcmd"
 
 	"golang.org/x/sync/singleflight"
 )
@@ -28,7 +29,7 @@ var batchDryRunCache struct {
 	flight  singleflight.Group
 }
 
-func batchDryRunKey(r Repository, targetHead string, plans []Integration) string {
+func batchDryRunKey(r Engine, targetHead string, plans []Integration) string {
 	parts := make([]string, 0, len(plans))
 	for _, p := range plans {
 		parts = append(parts, p.Source+":"+p.SHA+":"+p.SyncHead)
@@ -126,13 +127,13 @@ func clearBatchDryRunCache() {
 // CheckBatchCompatibilityDryRun returns a TTL-cached contactless git merge-tree compatibility result
 // for a set of mergeable plans. The cache key binds repository identity, targetHead, and sorted branch tips
 // so any commit or target ref change immediately invalidates previous results.
-func (r Repository) CheckBatchCompatibilityDryRun(ctx context.Context, targetHead string, plans []Integration) BatchCompatibility {
-	if !shaPattern.MatchString(targetHead) || len(plans) == 0 {
+func (r Engine) CheckBatchCompatibilityDryRun(ctx context.Context, targetHead string, plans []Integration) BatchCompatibility {
+	if !gitcmd.SHAPattern.MatchString(targetHead) || len(plans) == 0 {
 		return BatchCompatibility{TargetHead: targetHead, Compatible: []Integration{}}
 	}
 	ready := make([]Integration, 0, len(plans))
 	for _, p := range plans {
-		if !p.CanMerge || len(p.Warnings) > 0 || p.MergeBlocked != "" || len(p.Conflicts) > 0 || !shaPattern.MatchString(p.SHA) || strings.TrimSpace(p.Source) == "" {
+		if !p.CanMerge || len(p.Warnings) > 0 || p.MergeBlocked != "" || len(p.Conflicts) > 0 || !gitcmd.SHAPattern.MatchString(p.SHA) || strings.TrimSpace(p.Source) == "" {
 			continue
 		}
 		if p.TargetHead != "" && p.TargetHead != targetHead {
@@ -179,7 +180,7 @@ type batchPlanKey struct {
 // AnnotateBatchCompatibility runs contactless dry-run merge-tree checks across ready plans
 // grouped by TargetHead and populates BatchCompatible, BatchSize, BatchConflicts, and BatchReason.
 // It never mutates refs, index, or the working tree, and never runs external eval commands.
-func (r Repository) AnnotateBatchCompatibility(ctx context.Context, plans []Integration) {
+func (r Engine) AnnotateBatchCompatibility(ctx context.Context, plans []Integration) {
 	if len(plans) < 2 {
 		return
 	}
@@ -193,7 +194,7 @@ func (r Repository) AnnotateBatchCompatibility(ctx context.Context, plans []Inte
 		if !p.CanMerge || len(p.Warnings) > 0 || p.MergeBlocked != "" || len(p.Conflicts) > 0 {
 			continue
 		}
-		if !shaPattern.MatchString(p.TargetHead) || !shaPattern.MatchString(p.SHA) || strings.TrimSpace(p.Source) == "" {
+		if !gitcmd.SHAPattern.MatchString(p.TargetHead) || !gitcmd.SHAPattern.MatchString(p.SHA) || strings.TrimSpace(p.Source) == "" {
 			continue
 		}
 		byHead[p.TargetHead] = append(byHead[p.TargetHead], i)
@@ -242,4 +243,19 @@ func (r Repository) AnnotateBatchCompatibility(ctx context.Context, plans []Inte
 			}
 		}
 	}
+}
+
+// ClearBatchDryRunCache empties the process-local dry-run compatibility cache.
+func ClearBatchDryRunCache() {
+	clearBatchDryRunCache()
+}
+
+// BatchDryRunKey computes the deterministic cache key for a batch dry-run check.
+func BatchDryRunKey(r Engine, targetHead string, plans []Integration) string {
+	return batchDryRunKey(r, targetHead, plans)
+}
+
+// LookupBatchDryRun reads one cached dry-run compatibility result by key.
+func LookupBatchDryRun(key string) (BatchCompatibility, bool) {
+	return lookupBatchDryRun(key)
 }
