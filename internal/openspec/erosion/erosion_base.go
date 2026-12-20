@@ -1,4 +1,4 @@
-package openspec
+package erosion
 
 import (
 	"bytes"
@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strings"
 	"unicode"
-
-	gotreesitter "github.com/odvcencio/gotreesitter"
 
 	"vernier/internal/langast"
 )
@@ -80,7 +78,8 @@ func erosionLanguage(rel string) (string, bool) {
 	return string(lang), true
 }
 
-func classifyErosionScope(rel string) string {
+// ClassifyScope classifies a source file path as "test" or "main".
+func ClassifyScope(rel string) string {
 	trimmed := strings.TrimSpace(rel)
 	if trimmed == "" {
 		return "main"
@@ -98,12 +97,10 @@ func classifyErosionScope(rel string) string {
 	return "main"
 }
 
-// isGeneratedSource detects machine-generated source files across supported languages
-// by standard header comments, Java/Kotlin @Generated annotations, or minified JS bundles.
 func isGeneratedSource(lang, rel string, data []byte) bool {
 	if lang == "js" || lang == "jsx" {
 		lowerRel := strings.ToLower(rel)
-		if strings.HasSuffix(lowerRel, ".min.js") || strings.HasSuffix(lowerRel, ".min.mjs") || strings.HasSuffix(lowerRel, ".min.cjs") || isMinifiedJS(data) {
+		if strings.HasSuffix(lowerRel, ".min.js") || strings.HasSuffix(lowerRel, ".min.mjs") || strings.HasSuffix(lowerRel, ".min.cjs") || langast.IsMinifiedJS(data) {
 			return true
 		}
 	}
@@ -212,25 +209,6 @@ func hasGeneratedTag(lower string) bool {
 	}
 	r := rune(rest[0])
 	return !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_'
-}
-
-func isMinifiedJS(data []byte) bool {
-	if len(data) < 4096 {
-		return false
-	}
-	lines := bytes.Split(data, []byte("\n"))
-	if len(lines) == 0 {
-		return false
-	}
-	if len(data)/len(lines) > 300 {
-		return true
-	}
-	for _, line := range lines {
-		if len(line) > 4096 {
-			return true
-		}
-	}
-	return false
 }
 
 func sortErosionViolations(list []ErosionViolation) {
@@ -369,204 +347,4 @@ func formatErosionDelta(verb, metric string, baseVal, actual float64) string {
 		return fmt.Sprintf("%s from %.4f to %.4f", verb, baseVal, actual)
 	}
 	return fmt.Sprintf("%s from %.0f to %.0f", verb, baseVal, actual)
-}
-
-func collectJavaFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
-	if node == nil {
-		return
-	}
-	switch node.Type(lang) {
-	case "class_declaration", "interface_declaration", "record_declaration", "enum_declaration", "annotation_type_declaration":
-		nextPrefix := qualifyErosionSymbol(prefix, astFieldText(node, "name", lang, src))
-		for i := range node.NamedChildCount() {
-			collectJavaFunctions(node.NamedChild(i), lang, src, nextPrefix, emit)
-		}
-		return
-	case "method_declaration":
-		if node.ChildByFieldName("body", lang) != nil {
-			emit(qualifyErosionSymbol(prefix, astFieldText(node, "name", lang, src)), astNodeLines(node))
-		}
-		return
-	case "constructor_declaration", "compact_constructor_declaration":
-		name := astFieldText(node, "name", lang, src)
-		if name == "" {
-			name = firstASTChildText(node, lang, src, "identifier")
-		}
-		emit(qualifyErosionSymbol(prefix, name), astNodeLines(node))
-		return
-	}
-	for i := range node.NamedChildCount() {
-		collectJavaFunctions(node.NamedChild(i), lang, src, prefix, emit)
-	}
-}
-
-func collectSwiftFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
-	if node == nil {
-		return
-	}
-	switch node.Type(lang) {
-	case "class_declaration", "protocol_declaration":
-		name := astFieldText(node, "name", lang, src)
-		if name == "" {
-			name = firstASTChildText(node, lang, src, "type_identifier", "user_type", "simple_identifier")
-		}
-		nextPrefix := qualifyErosionSymbol(prefix, name)
-		for i := range node.NamedChildCount() {
-			collectSwiftFunctions(node.NamedChild(i), lang, src, nextPrefix, emit)
-		}
-		return
-	case "function_declaration":
-		if hasNamedChildType(node, lang, "function_body") {
-			name := astFieldText(node, "name", lang, src)
-			if name == "" {
-				name = firstASTChildText(node, lang, src, "simple_identifier")
-			}
-			emit(qualifyErosionSymbol(prefix, name), astNodeLines(node))
-		}
-		return
-	case "init_declaration":
-		if hasNamedChildType(node, lang, "function_body") {
-			emit(qualifyErosionSymbol(prefix, "init"), astNodeLines(node))
-		}
-		return
-	case "deinit_declaration":
-		emit(qualifyErosionSymbol(prefix, "deinit"), astNodeLines(node))
-		return
-	}
-	for i := range node.NamedChildCount() {
-		collectSwiftFunctions(node.NamedChild(i), lang, src, prefix, emit)
-	}
-}
-
-func collectKotlinFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
-	if node == nil {
-		return
-	}
-	switch node.Type(lang) {
-	case "class_declaration", "object_declaration", "companion_object":
-		name := firstASTChildText(node, lang, src, "type_identifier", "simple_identifier", "identifier")
-		if name == "" && node.Type(lang) == "companion_object" {
-			name = "Companion"
-		}
-		nextPrefix := qualifyErosionSymbol(prefix, name)
-		for i := range node.NamedChildCount() {
-			collectKotlinFunctions(node.NamedChild(i), lang, src, nextPrefix, emit)
-		}
-		return
-	case "function_declaration":
-		if hasNamedChildType(node, lang, "function_body") {
-			name := firstASTChildText(node, lang, src, "simple_identifier", "identifier")
-			emit(qualifyErosionSymbol(prefix, name), astNodeLines(node))
-		}
-		return
-	case "secondary_constructor":
-		emit(qualifyErosionSymbol(prefix, "constructor"), astNodeLines(node))
-		return
-	case "anonymous_initializer":
-		emit(qualifyErosionSymbol(prefix, "init"), astNodeLines(node))
-		return
-	}
-	for i := range node.NamedChildCount() {
-		collectKotlinFunctions(node.NamedChild(i), lang, src, prefix, emit)
-	}
-}
-
-func collectPythonFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
-	if node == nil {
-		return
-	}
-	switch node.Type(lang) {
-	case "class_definition":
-		nextPrefix := qualifyErosionSymbol(prefix, astFieldText(node, "name", lang, src))
-		for i := range node.NamedChildCount() {
-			collectPythonFunctions(node.NamedChild(i), lang, src, nextPrefix, emit)
-		}
-		return
-	case "function_definition":
-		emit(qualifyErosionSymbol(prefix, astFieldText(node, "name", lang, src)), astNodeLines(node))
-		return
-	}
-	for i := range node.NamedChildCount() {
-		collectPythonFunctions(node.NamedChild(i), lang, src, prefix, emit)
-	}
-}
-
-func collectRustFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
-	if node == nil {
-		return
-	}
-	switch node.Type(lang) {
-	case "impl_item":
-		typeName := astFieldText(node, "type", lang, src)
-		if idx := strings.IndexByte(typeName, '<'); idx > 0 {
-			typeName = typeName[:idx]
-		}
-		nextPrefix := qualifyErosionSymbol(prefix, strings.TrimSpace(typeName))
-		for i := range node.NamedChildCount() {
-			collectRustFunctions(node.NamedChild(i), lang, src, nextPrefix, emit)
-		}
-		return
-	case "trait_item", "mod_item":
-		nextPrefix := qualifyErosionSymbol(prefix, astFieldText(node, "name", lang, src))
-		for i := range node.NamedChildCount() {
-			collectRustFunctions(node.NamedChild(i), lang, src, nextPrefix, emit)
-		}
-		return
-	case "function_item":
-		emit(qualifyErosionSymbol(prefix, astFieldText(node, "name", lang, src)), astNodeLines(node))
-		return
-	}
-	for i := range node.NamedChildCount() {
-		collectRustFunctions(node.NamedChild(i), lang, src, prefix, emit)
-	}
-}
-
-func firstASTChildText(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, types ...string) string {
-	if node == nil {
-		return ""
-	}
-	for i := range node.NamedChildCount() {
-		child := node.NamedChild(i)
-		if child == nil {
-			continue
-		}
-		ct := child.Type(lang)
-		for _, want := range types {
-			if ct == want {
-				return strings.TrimSpace(child.Text(src))
-			}
-		}
-	}
-	return ""
-}
-
-func hasNamedChildType(node *gotreesitter.Node, lang *gotreesitter.Language, want string) bool {
-	if node == nil {
-		return false
-	}
-	for i := range node.NamedChildCount() {
-		if child := node.NamedChild(i); child != nil && child.Type(lang) == want {
-			return true
-		}
-	}
-	return false
-}
-
-func formatASTParseError(root *gotreesitter.Node, lang *gotreesitter.Language, langID string) string {
-	var find func(*gotreesitter.Node) *gotreesitter.Node
-	find = func(n *gotreesitter.Node) *gotreesitter.Node {
-		if n == nil || n.IsError() || n.IsMissing() {
-			return n
-		}
-		for i := range n.ChildCount() {
-			if found := find(n.Child(i)); found != nil {
-				return found
-			}
-		}
-		return nil
-	}
-	if errNode := find(root); errNode != nil {
-		return fmt.Sprintf("syntax error near line %d (%s)", int(errNode.StartPoint().Row)+1, errNode.Type(lang))
-	}
-	return langast.DisplayName(langast.Language(langID)) + " syntax error"
 }

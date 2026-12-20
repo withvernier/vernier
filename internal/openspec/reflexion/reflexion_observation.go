@@ -1,4 +1,4 @@
-package openspec
+package reflexion
 
 import (
 	"io/fs"

@@ -1,4 +1,4 @@
-package openspec
+package preflight
 
 import (
 	"fmt"

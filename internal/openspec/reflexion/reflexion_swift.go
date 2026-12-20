@@ -1,4 +1,4 @@
-package openspec
+package reflexion
 
 import (
 	"path"
@@ -328,18 +328,6 @@ func stringInSlice(v string, list []string) bool {
 		}
 	}
 	return false
-}
-
-func firstNamedChildTextByTypes(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, types ...string) string {
-	if node == nil {
-		return ""
-	}
-	for i := range node.NamedChildCount() {
-		if ch := node.NamedChild(i); ch != nil && stringInSlice(ch.Type(lang), types) {
-			return strings.TrimSpace(ch.Text(src))
-		}
-	}
-	return ""
 }
 
 func normalizeMessagingTopic(raw string) string {
