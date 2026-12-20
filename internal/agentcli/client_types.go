@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 
-	"vernier/internal/agentcli/clitypes"
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/openspec"
 )
@@ -169,7 +168,7 @@ type review struct {
 	Proof    string `json:"proof,omitempty"`
 }
 
-type object = clitypes.Object
+type object = deskclient.Object
 
 // Levels describe individual actions. They grant no authority over a task.
 type participation map[string]string

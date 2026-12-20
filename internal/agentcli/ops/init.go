@@ -15,7 +15,7 @@ import (
 
 	"github.com/google/renameio/v2"
 
-	"vernier/internal/agentcli/clitypes"
+	"vernier/internal/agentcli/deskclient"
 )
 
 const defaultOpenSpecConfig = `schema: spec-driven
@@ -523,4 +523,4 @@ func SHA256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-type object = clitypes.Object
+type object = deskclient.Object

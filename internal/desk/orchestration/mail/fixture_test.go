@@ -75,22 +75,28 @@ func (a *App) credentials() *auth.Credentials {
 	return &a.auth
 }
 
+type testMailBranches struct{ app *App }
+
+func (b testMailBranches) ActiveRepo() (gitcheck.Repository, bool) {
+	r, ok := b.app.repos[b.app.project]
+	return r, ok
+}
+func (b testMailBranches) ActiveBranch() string { return "main" }
+func (b testMailBranches) RepoForBranch(key, branch string) (gitcheck.Repository, bool) {
+	r, ok := b.app.repos[key]
+	if ok && branch != "" {
+		r.Branch = branch
+	}
+	return r, ok
+}
+func (b testMailBranches) LoadActivePolicy() reviewpolicy.RiskPolicy {
+	return reviewpolicy.DefaultRiskPolicy()
+}
+
 func (a *App) transactions() *transaction.Services {
 	return &transaction.Services{
 		DB: a.db, Project: a.project, Repos: a.repos, StateQuery: stateQuery,
-		ActiveRepo: func() (gitcheck.Repository, bool) {
-			r, ok := a.repos[a.project]
-			return r, ok
-		},
-		ActiveBranch: func() string { return "main" },
-		RepoForBranch: func(key, branch string) (gitcheck.Repository, bool) {
-			r, ok := a.repos[key]
-			if ok && branch != "" {
-				r.Branch = branch
-			}
-			return r, ok
-		},
-		LoadActivePolicy: func() reviewpolicy.RiskPolicy { return reviewpolicy.DefaultRiskPolicy() },
+		BranchResolver: testMailBranches{app: a},
 	}
 }
 

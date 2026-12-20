@@ -116,26 +116,37 @@ func (a *App) repoForBranch(key, branch string) (gitcheck.Repository, bool) {
 	return repo, true
 }
 
+type testTxDeps struct{ app *App }
+
+func (d testTxDeps) ActiveRepo() (gitcheck.Repository, bool) { return d.app.activeRepo() }
+func (d testTxDeps) ActiveBranch() string                    { return d.app.activeBranch() }
+func (d testTxDeps) RepoForBranch(key, branch string) (gitcheck.Repository, bool) {
+	return d.app.repoForBranch(key, branch)
+}
+func (d testTxDeps) LoadActivePolicy() reviewpolicy.RiskPolicy {
+	if repo, ok := d.app.activeRepo(); ok {
+		return reviewpolicy.LoadRepoPolicy(repo.Path)
+	}
+	return reviewpolicy.DefaultRiskPolicy()
+}
+func (d testTxDeps) TriggerMergePrewarm(string, string) {}
+func (d testTxDeps) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository, finish runtime.PairFinishResponse, _ string, sha string) (bool, error) {
+	if err := dbgen.New(d.app.db).PairInsertMergeLog(ctx, dbgen.PairInsertMergeLogParams{
+		Repo: repo.Key, Branch: repo.Branch, AppliedSha: sha, SourceSha: sha,
+		TaskID: finish.TaskID, RequestID: finish.RequestID,
+	}); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 func (a *App) transactions() *transaction.Services {
+	deps := testTxDeps{app: a}
 	return &transaction.Services{
 		DB: a.db, Project: a.project, Repos: a.repos, Jira: a.jira, StateQuery: stateQuery,
-		ActiveRepo: a.activeRepo, ActiveBranch: a.activeBranch, RepoForBranch: a.repoForBranch,
-		LoadActivePolicy: func() reviewpolicy.RiskPolicy {
-			if repo, ok := a.activeRepo(); ok {
-				return reviewpolicy.LoadRepoPolicy(repo.Path)
-			}
-			return reviewpolicy.DefaultRiskPolicy()
-		},
-		PublishEvent: a.stream.Publish,
-		TryPairAutoMerge: func(ctx context.Context, repo gitcheck.Repository, finish runtime.PairFinishResponse, _ string, sha string) (bool, error) {
-			if err := dbgen.New(a.db).PairInsertMergeLog(ctx, dbgen.PairInsertMergeLogParams{
-				Repo: repo.Key, Branch: repo.Branch, AppliedSha: sha, SourceSha: sha,
-				TaskID: finish.TaskID, RequestID: finish.RequestID,
-			}); err != nil {
-				return false, err
-			}
-			return true, nil
-		},
+		BranchResolver: deps,
+		Events:         &a.stream,
+		Merges:         deps,
 	}
 }
 

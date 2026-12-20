@@ -9,11 +9,12 @@ import (
 	"net/http"
 	"strings"
 	"unicode"
-
-	"vernier/internal/agentcli/clitypes"
 )
 
-type object = clitypes.Object
+// Object is a JSON object returned by a command.
+type Object map[string]any
+
+type object = Object
 
 // Request executes a Desk request using the caller's current connection and retry policy.
 type Request func(context.Context, string, string, []byte, string) (*http.Response, error)
@@ -48,7 +49,7 @@ func (send Request) RequestForPart(ctx context.Context, method, path string, dat
 	if res.StatusCode != 200 {
 		return fmt.Errorf("%s %s: HTTP %d", method, path, res.StatusCode)
 	}
-	const limit = 16 << 20
+	const limit = 64 << 20
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrTemporary, err)
@@ -111,7 +112,7 @@ func (send Request) RequestSearch(ctx context.Context, payload []byte) (SearchRe
 	if res.StatusCode == http.StatusNotFound {
 		return send.requestLegacyFind(ctx, payload)
 	}
-	const limit = 16 << 20
+	const limit = 64 << 20
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
 		return SearchResponse{}, fmt.Errorf("%w: %w", ErrTemporary, err)
@@ -158,7 +159,7 @@ func (send Request) requestLegacyFind(ctx context.Context, payload []byte) (Sear
 		}
 		return SearchResponse{}, fmt.Errorf("POST /api/find: HTTP %d", res.StatusCode)
 	}
-	const limit = 16 << 20
+	const limit = 64 << 20
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
 		return SearchResponse{}, fmt.Errorf("%w: %w", ErrTemporary, err)
@@ -233,7 +234,7 @@ func (send Request) RequestWithProblem(ctx context.Context, method, path string,
 	if res.StatusCode != http.StatusOK && res.StatusCode != http.StatusCreated {
 		return fmt.Errorf("%s %s: HTTP %d", method, path, res.StatusCode)
 	}
-	const limit = 16 << 20
+	const limit = 64 << 20
 	raw, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrTemporary, err)

@@ -109,28 +109,40 @@ func runners(a *App) *runner.Service {
 	}
 }
 
+type testRunnerTxDeps struct{ app *App }
+
+func (d testRunnerTxDeps) ActiveRepo() (gitcheck.Repository, bool) {
+	r, ok := d.app.repos[d.app.project]
+	if ok {
+		if active := d.app.activeBranchName(); active != "" {
+			r.Branch = active
+		}
+	}
+	return r, ok
+}
+func (d testRunnerTxDeps) ActiveBranch() string { return d.app.activeBranchName() }
+func (d testRunnerTxDeps) RepoForBranch(key, branch string) (gitcheck.Repository, bool) {
+	r, ok := d.app.repos[key]
+	if ok && branch != "" {
+		r.Branch = branch
+	}
+	return r, ok
+}
+func (d testRunnerTxDeps) LoadActivePolicy() transaction.RiskPolicy {
+	return transaction.DefaultRiskPolicy()
+}
+func (d testRunnerTxDeps) TriggerMergePrewarm(string, string) {}
+func (d testRunnerTxDeps) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository, finish transaction.PairFinishResponse, branch, sha string) (bool, error) {
+	return d.app.tryPairAutoMerge(ctx, repo, finish, branch, sha)
+}
+
 func (a *App) transactions() *transaction.Services {
+	deps := testRunnerTxDeps{app: a}
 	return &transaction.Services{
 		DB: a.db, Project: a.project, Repos: a.repos, StateQuery: stateQuery,
-		ActiveRepo: func() (gitcheck.Repository, bool) {
-			r, ok := a.repos[a.project]
-			if ok {
-				if active := a.activeBranchName(); active != "" {
-					r.Branch = active
-				}
-			}
-			return r, ok
-		},
-		ActiveBranch: a.activeBranchName,
-		RepoForBranch: func(key, branch string) (gitcheck.Repository, bool) {
-			r, ok := a.repos[key]
-			if ok && branch != "" {
-				r.Branch = branch
-			}
-			return r, ok
-		},
-		PublishEvent:     a.stream.Publish,
-		TryPairAutoMerge: a.tryPairAutoMerge,
+		BranchResolver: deps,
+		Events:         &a.stream,
+		Merges:         deps,
 	}
 }
 

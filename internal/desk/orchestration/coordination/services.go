@@ -34,52 +34,90 @@ type MergeResult struct {
 	Verified bool
 }
 
+// BranchResolver supplies active branch state, per-branch repository lookup and review policy.
+type BranchResolver interface {
+	ActiveBranch() string
+	ActiveRepo() (gitcheck.Repository, bool)
+	RepoForBranch(repoKey, branch string) (gitcheck.Repository, bool)
+	LoadActivePolicy() reviewpolicy.RiskPolicy
+}
+
+// ActionExecutor runs workflow commands, opens transaction work and reconciles reserved commands.
+type ActionExecutor interface {
+	Change(ctx context.Context, cmd Command) (ActionResult, error)
+	NewWork(ctx context.Context, tx pgx.Tx) transaction.Work
+	ReconcileReservedCommands(ctx context.Context) error
+}
+
+// RunnerControl resolves runner tasks and stops tracked work runs best-effort.
+type RunnerControl interface {
+	ResolveRunnerTask(ctx context.Context, taskRef string) (string, string, error)
+	StopRunnerWorkRunBestEffort(taskID string, runID int64, holder string)
+}
+
+// MergeService bridges coordinator and autonomy workflows to Git integration operations.
+type MergeService interface {
+	MergeFromMail(ctx context.Context, req MergeRequest) (MergeResult, error)
+	RevertAutoMerge(ctx context.Context, target, preMerge, merged string) (string, error)
+	IntegrationSuite(ctx context.Context, repo gitcheck.Repository, plan gitcheck.Integration, state json.RawMessage) error
+	Integrations(ctx context.Context, state json.RawMessage) []gitcheck.Integration
+}
+
+// EventStream publishes updates and subscribes background workers to the project SSE broker.
+type EventStream interface {
+	Publish(StreamEvent)
+	Subscribe(ctx context.Context, sub sse.Subscription) error
+}
+
+// RuntimeHost exposes the live listen port and redaction tokens for dispatch prompts.
+type RuntimeHost interface {
+	ListenPort() string
+	OperatorToken() string
+	ConnectorToken() string
+}
+
 type Workspace struct {
 	DB                *pgxpool.Pool
 	StateQuery        string
 	Project, AuthRoot string
 	Repos             map[string]gitcheck.Repository
-	ActiveBranch      func() string
-	ActiveRepo        func() (gitcheck.Repository, bool)
-	RepoForBranch     func(string, string) (gitcheck.Repository, bool)
-	LoadActivePolicy  func() reviewpolicy.RiskPolicy
+	BranchResolver
 }
 
 type Actions struct {
-	Change                      func(context.Context, Command) (ActionResult, error)
-	NewWork                     func(context.Context, pgx.Tx) transaction.Work
-	ReconcileReservedCommands   func(context.Context) error
-	ResolveRunnerTask           func(context.Context, string) (string, string, error)
-	StopRunnerWorkRunBestEffort func(string, int64, string)
-}
-
-type Merges struct {
-	MergeFromMail    func(context.Context, MergeRequest) (MergeResult, error)
-	RevertAutoMerge  func(context.Context, string, string, string) (string, error)
-	IntegrationSuite func(context.Context, gitcheck.Repository, gitcheck.Integration, json.RawMessage) error
-	Integrations     func(context.Context, json.RawMessage) []gitcheck.Integration
+	ActionExecutor
+	RunnerControl
 }
 
 type Host struct {
-	WarmupCtx                     context.Context
-	RunBackground                 func(func(context.Context))
-	PublishEvent                  func(StreamEvent)
-	Subscribe                     func(context.Context, sse.Subscription) error
-	Port                          func() string
-	OperatorToken, ConnectorToken func() string
-	OperatorTopic                 string
+	WarmupCtx     context.Context
+	RunBackground func(func(context.Context))
+	EventStream
+	RuntimeHost
+	OperatorTopic string
+}
+
+func (h Host) PublishEvent(ev StreamEvent) {
+	if h.EventStream != nil {
+		h.EventStream.Publish(ev)
+	}
 }
 
 type Services struct {
 	Workspace
 	Actions
-	Merges
+	MergeService
 	Host
 	coordinatorServices coordinatorServices
 	autonomy            atomic.Pointer[Autonomy]
 }
 
-func (a *Services) ListenPort() string { return a.Port() }
+func (a *Services) ListenPort() string {
+	if a == nil || a.RuntimeHost == nil {
+		return ""
+	}
+	return a.RuntimeHost.ListenPort()
+}
 
 // BeginClose prevents lazy workers from restarting during shutdown.
 func (a *Services) BeginClose() {

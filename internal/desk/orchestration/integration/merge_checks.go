@@ -113,7 +113,7 @@ func (a *Service) attachMergeFailureArtifact(
 	persistCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l4ArtifactPersistTimeout)
 	defer cancel()
 
-	dto, status, errMsg := a.ReviewArtifacts().Persist(persistCtx, artifacts.Input{
+	dto, status, errMsg := (&artifacts.Service{DB: a.DB}).Persist(persistCtx, artifacts.Input{
 		RequestID:        reqID,
 		TaskKey:          taskKey,
 		PartKey:          partKey,

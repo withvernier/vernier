@@ -11,6 +11,7 @@ import (
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/merge"
+	"vernier/internal/desk/pgops"
 	"vernier/internal/gitcheck"
 )
 
@@ -161,7 +162,7 @@ func (a *Service) RunMergePrewarmPass(ctx context.Context, req Trigger) {
 	err := a.DB.QueryRow(readCtx, a.StateQuery).Scan(&data)
 	cancel()
 	if err != nil || ctx.Err() != nil {
-		a.LogNonFatalErr("merge_prewarm.read_state", err, context.Canceled)
+		pgops.LogNonFatalErr("merge_prewarm.read_state", err, context.Canceled)
 		return
 	}
 	if req.TaskID != "" && !snapshotTaskInMergeDue(data, req.TaskID) {
@@ -182,7 +183,7 @@ func (a *Service) RunMergePrewarmPass(ctx context.Context, req Trigger) {
 	}
 	rules, ruleErr := merge.ApprovedDerivedArtifactRules(repo)
 	if ruleErr != nil {
-		a.LogNonFatalErr("merge_prewarm.derived_rules", ruleErr, context.Canceled)
+		pgops.LogNonFatalErr("merge_prewarm.derived_rules", ruleErr, context.Canceled)
 		return
 	}
 	for _, plan := range ready {
@@ -197,17 +198,17 @@ func (a *Service) RunMergePrewarmPass(ctx context.Context, req Trigger) {
 		if plan.MergeMode == gitcheck.MergeModeThreeWay {
 			suite, suiteErr := IntegrationSuite(ctx, targetRepo, plan, data)
 			if suiteErr != nil {
-				a.LogNonFatalErr("merge_prewarm.integration_suite", suiteErr, context.Canceled)
+				pgops.LogNonFatalErr("merge_prewarm.integration_suite", suiteErr, context.Canceled)
 				continue
 			}
 			_, checkErr := targetRepo.CheckIntegrationWithTransform(ctx, plan, suite.ID, transform, suite.RunCancelable(targetRepo))
-			a.LogNonFatalErr("merge_prewarm.check_integration", checkErr, context.Canceled)
+			pgops.LogNonFatalErr("merge_prewarm.check_integration", checkErr, context.Canceled)
 			continue
 		}
 		if len(rules) > 0 && plan.SyncHead == "" {
 			triggered, _, trigErr := merge.PlanTriggersDerivedRules(ctx, targetRepo, plan, rules)
 			if trigErr != nil {
-				a.LogNonFatalErr("merge_prewarm.check_derived_trigger", trigErr, context.Canceled)
+				pgops.LogNonFatalErr("merge_prewarm.check_derived_trigger", trigErr, context.Canceled)
 				continue
 			}
 			if !triggered {
@@ -215,11 +216,11 @@ func (a *Service) RunMergePrewarmPass(ctx context.Context, req Trigger) {
 			}
 			suite, suiteErr := IntegrationSuite(ctx, targetRepo, plan, data)
 			if suiteErr != nil {
-				a.LogNonFatalErr("merge_prewarm.ff_integration_suite", suiteErr, context.Canceled)
+				pgops.LogNonFatalErr("merge_prewarm.ff_integration_suite", suiteErr, context.Canceled)
 				continue
 			}
 			_, checkErr := targetRepo.CheckFastForwardWithTransform(ctx, plan, suite.ID, transform, suite.RunCancelable(targetRepo))
-			a.LogNonFatalErr("merge_prewarm.check_fast_forward", checkErr, context.Canceled)
+			pgops.LogNonFatalErr("merge_prewarm.check_fast_forward", checkErr, context.Canceled)
 		}
 	}
 	a.prewarmReadyBatches(ctx, repo, ready, data, rules)
@@ -261,12 +262,12 @@ func (a *Service) prewarmReadyBatches(ctx context.Context, repo gitcheck.Reposit
 		}
 		batchSuite, suiteErr := BatchIntegrationSuite(ctx, targetRepo, targetHead, compat.Compatible, data)
 		if suiteErr != nil {
-			a.LogNonFatalErr("merge_prewarm.batch_integration_suite", suiteErr, context.Canceled)
+			pgops.LogNonFatalErr("merge_prewarm.batch_integration_suite", suiteErr, context.Canceled)
 			continue
 		}
 		transform := merge.DerivedTreeTransform(targetRepo, rules, a.Worker.commandTimeout())
 		_, _, batchErr := targetRepo.CheckBatchIntegrationWithTransform(ctx, targetHead, compat.Compatible, batchSuite.ID, transform, batchSuite.RunCancelable(targetRepo))
-		a.LogNonFatalErr("merge_prewarm.check_batch_integration", batchErr, context.Canceled)
+		pgops.LogNonFatalErr("merge_prewarm.check_batch_integration", batchErr, context.Canceled)
 	}
 }
 
@@ -361,7 +362,7 @@ func (a *Service) EnsureMergePrewarmListener() {
 	writer := &prewarmEventWriter{app: a, ready: ready}
 	go func() {
 		defer close(listenDone)
-		a.LogNonFatalErr("merge_prewarm.sse_subscribe", subscribe(ctx, writer), context.Canceled, sse.ErrProviderClosed)
+		pgops.LogNonFatalErr("merge_prewarm.sse_subscribe", subscribe(ctx, writer), context.Canceled, sse.ErrProviderClosed)
 	}()
 	select {
 	case <-ready:

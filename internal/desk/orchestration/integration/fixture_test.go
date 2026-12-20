@@ -17,7 +17,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/tmaxmax/go-sse"
 
 	"vernier/internal/desk/artifacts"
 	"vernier/internal/desk/auth"
@@ -32,7 +31,6 @@ import (
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/mergediag"
 	"vernier/internal/desk/orchestration/integration"
-	"vernier/internal/desk/pgops"
 	"vernier/internal/desk/project"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/desk/transaction"
@@ -181,107 +179,112 @@ func reviewArtifacts(a *App) *artifacts.Service {
 
 func commandsFor(a *App) *commands.Store { return &commands.Store{DB: a.db} }
 
+type testIntegrationDeps struct{ app *App }
+
+func (d testIntegrationDeps) ActiveBranch() string                    { return d.app.activeBranchName() }
+func (d testIntegrationDeps) BaseBranch() string                      { return d.app.baseBranchName() }
+func (d testIntegrationDeps) ActiveRepo() (gitcheck.Repository, bool) { return d.app.activeRepo() }
+func (d testIntegrationDeps) PrimaryRepo() (gitcheck.Repository, bool) {
+	return d.app.primaryRepo()
+}
+func (d testIntegrationDeps) RepoForBranch(k, b string) (gitcheck.Repository, bool) {
+	return d.app.repoForBranch(k, b)
+}
+func (d testIntegrationDeps) LoadActivePolicy() reviewpolicy.RiskPolicy { return d.app.loadActivePolicy() }
+func (d testIntegrationDeps) CompletionStore() *completion.Store        { return d.app.completionStore() }
+func (d testIntegrationDeps) RefreshKnowledge(context.Context) error    { return nil }
+func (d testIntegrationDeps) ActiveSearchRepo() (gitcheck.Repository, bool) {
+	return gitcheck.Repository{}, false
+}
+func (d testIntegrationDeps) DefaultFallbackScope() string         { return "" }
+func (d testIntegrationDeps) HybridIndex() *knowledge.HybridIndex  { return nil }
+func (d testIntegrationDeps) TriggerHybridWarmup()                 {}
+func (d testIntegrationDeps) ReadKnowledge(ctx context.Context) (knowledge.KnowledgeResponse, error) {
+	return d.app.readKnowledge(ctx)
+}
+func (d testIntegrationDeps) SyncHybridIndex(context.Context, gitcheck.Repository, string, string) (bool, []knowledge.SearchIssue, error) {
+	return false, nil, nil
+}
+func (d testIntegrationDeps) ReserveMerge(ctx context.Context, actor, id string, input integration.MergeRequest, running bool) (*integration.MergeResponse, error) {
+	existing, err := commandsFor(d.app).ReserveCommand(ctx, actor, "git_merge", id, input)
+	if err != nil || existing == nil {
+		return nil, err
+	}
+	if existing.Status == commands.CommandStatusReserved && running {
+		return &integration.MergeResponse{Pending: true}, nil
+	}
+	replay, err := commands.ReplayCommand[integration.MergeResponse](existing)
+	return &replay, err
+}
+func (d testIntegrationDeps) RunReservedMerge(ctx context.Context, id string, run func() (integration.MergeResponse, bool, error)) {
+	_, _ = commands.RunReserved(ctx, commandsFor(d.app), id, func() (integration.MergeResponse, bool, error) {
+		result, applied, err := run()
+		return result, applied, deskkit.MapAPIError(err)
+	})
+}
+func (d testIntegrationDeps) ReceiveOOB(ctx context.Context, tx pgx.Tx, msg Command, external string, findings []security.AuditFinding) (int64, error) {
+	prov := transaction.ProvenanceInput{
+		Channel: "git", SenderKind: "human",
+		IngressPrincipalID: oobMailAccount, AuthorPrincipalID: msg.Sender,
+		Integrity: "untrusted", Confidentiality: "public",
+		AuditFindings: findings, SuggestedTaskID: msg.Task,
+	}
+	_, id, _, err := d.app.transactions().NewWork(ctx, tx).ReceiveWithProvenance(msg, oobMailAccount, external, prov, true)
+	return id, err
+}
+func (d testIntegrationDeps) ReceiveConflict(ctx context.Context, tx pgx.Tx, msg Command, account, key string) error {
+	_, _, err := d.app.transactions().NewWork(ctx, tx).ReceiveID(msg, account, key)
+	return err
+}
+func (d testIntegrationDeps) TriggerMergePrewarm(reason, task string) {
+	d.app.mergeService().TriggerMergePrewarm(reason, task)
+}
+func (d testIntegrationDeps) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository, finish transaction.PairFinishResponse, branch, sha string) (bool, error) {
+	return d.app.mergeService().TryPairAutoMerge(ctx, repo, finish, branch, sha)
+}
+
 func (a *App) mergeService() *integration.Service {
 	if a == nil {
 		return nil
 	}
+	deps := testIntegrationDeps{app: a}
 	return &integration.Service{
 		DB:         a.db,
 		StateQuery: a.stateQuery,
 		Worker:     &a.merges.Worker,
 		Repositories: integration.Repositories{
-			Project:       a.project,
-			Repos:         a.repos,
-			ActiveBranch:  a.activeBranchName,
-			BaseBranch:    a.baseBranchName,
-			ActiveRepo:    a.activeRepo,
-			PrimaryRepo:   a.primaryRepo,
-			RepoForBranch: a.repoForBranch,
-			StopBranch:    func(string) {},
+			Project:        a.project,
+			Repos:          a.repos,
+			BranchResolver: deps,
+			StopBranch:     func(string) {},
 		},
 		Observation: integration.Observation{
-			CompletionStore:      a.completionStore,
-			RefreshKnowledge:     func(context.Context) error { return nil },
-			CheckNoSecrets:       transaction.CheckNoSecrets,
-			ActiveSearchRepo:     func() (gitcheck.Repository, bool) { return gitcheck.Repository{}, false },
-			DefaultFallbackScope: func() string { return "" },
-			HybridIndex:         func() *knowledge.HybridIndex { return nil },
-			ReadKnowledge:       a.readKnowledge,
-			TriggerHybridWarmup: func() {},
-			SyncHybridIndex: func(context.Context, gitcheck.Repository, string, string) (bool, []knowledge.SearchIssue, error) {
-				return false, nil, nil
-			},
-			ListClaims:   a.listClaims,
-			PublishEvent: a.stream.Publish,
-			OperatorSubscriber: func() func(context.Context, sse.MessageWriter) error {
-				b := a.stream.Current()
-				if b == nil {
-					return nil
-				}
-				return func(ctx context.Context, w sse.MessageWriter) error {
-					return b.Subscribe(ctx, sse.Subscription{Client: w, Topics: []string{events.SseTopicOperator}})
-				}
-			},
+			DeliveryObserver: deps,
+			SearchObserver:   deps,
+			Events:           &a.stream,
+			CheckNoSecrets:   transaction.CheckNoSecrets,
+			ListClaims:       a.listClaims,
 		},
 		Commands: integration.Commands{
-			ReservedStatus:  commands.CommandStatusReserved,
-			UncertainStatus: commands.CommandStatusUncertain,
-			ReserveMerge: func(ctx context.Context, actor, id string, input integration.MergeRequest, running bool) (*integration.MergeResponse, error) {
-				existing, err := commandsFor(a).ReserveCommand(ctx, actor, "git_merge", id, input)
-				if err != nil || existing == nil {
-					return nil, err
-				}
-				if existing.Status == commands.CommandStatusReserved && running {
-					return &integration.MergeResponse{Pending: true}, nil
-				}
-				replay, err := commands.ReplayCommand[integration.MergeResponse](existing)
-				return &replay, err
-			},
-			RunReservedMerge: func(ctx context.Context, id string, run func() (integration.MergeResponse, bool, error)) {
-				_, _ = commands.RunReserved(ctx, commandsFor(a), id, func() (integration.MergeResponse, bool, error) {
-					result, applied, err := run()
-					return result, applied, deskkit.MapAPIError(err)
-				})
-			},
-			ReceiveOOB: func(ctx context.Context, tx pgx.Tx, msg Command, external string, findings []security.AuditFinding) (int64, error) {
-				prov := transaction.ProvenanceInput{
-					Channel: "git", SenderKind: "human",
-					IngressPrincipalID: oobMailAccount, AuthorPrincipalID: msg.Sender,
-					Integrity: "untrusted", Confidentiality: "public",
-					AuditFindings: findings, SuggestedTaskID: msg.Task,
-				}
-				_, id, _, err := a.transactions().NewWork(ctx, tx).ReceiveWithProvenance(msg, oobMailAccount, external, prov, true)
-				return id, err
-			},
-			ReceiveConflict: func(ctx context.Context, tx pgx.Tx, msg Command, account, key string) error {
-				_, _, err := a.transactions().NewWork(ctx, tx).ReceiveID(msg, account, key)
-				return err
-			},
+			ReservedStatus:    commands.CommandStatusReserved,
+			UncertainStatus:   commands.CommandStatusUncertain,
+			MergeCommandStore: deps,
 		},
-		ReviewArtifacts:          func() *artifacts.Service { return reviewArtifacts(a) },
 		ExtractProposalPlanDraft: transaction.ExtractProposalPlanDraft,
-		LogNonFatalErr:           pgops.LogNonFatalErr,
 	}
 }
 
 func (a *App) transactions() *transaction.Services {
+	deps := testIntegrationDeps{app: a}
 	return &transaction.Services{
-		DB:               a.db,
-		Project:          a.project,
-		Repos:            a.repos,
-		StateQuery:       a.stateQuery,
-		Jira:             a.jira,
-		ActiveRepo:       a.activeRepo,
-		ActiveBranch:     a.activeBranchName,
-		RepoForBranch:    a.repoForBranch,
-		LoadActivePolicy: a.loadActivePolicy,
-		PublishEvent:     a.stream.Publish,
-		TriggerMergePrewarm: func(reason, task string) {
-			a.mergeService().TriggerMergePrewarm(reason, task)
-		},
-		TryPairAutoMerge: func(ctx context.Context, repo gitcheck.Repository, finish transaction.PairFinishResponse, branch, sha string) (bool, error) {
-			return a.mergeService().TryPairAutoMerge(ctx, repo, finish, branch, sha)
-		},
+		DB:             a.db,
+		Project:        a.project,
+		Repos:          a.repos,
+		StateQuery:     a.stateQuery,
+		Jira:           a.jira,
+		BranchResolver: deps,
+		Events:         &a.stream,
+		Merges:         deps,
 	}
 }
 

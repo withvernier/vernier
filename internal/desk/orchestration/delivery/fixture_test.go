@@ -146,27 +146,34 @@ func (a *App) activeBranchName() string {
 	return a.baseBranchName()
 }
 
+type testDeliveryBranches struct{ app *App }
+
+func (b testDeliveryBranches) ActiveRepo() (gitcheck.Repository, bool) {
+	r, ok := b.app.repos[b.app.project]
+	return r, ok
+}
+func (b testDeliveryBranches) ActiveBranch() string {
+	if r, ok := b.app.repos[b.app.project]; ok && r.Branch != "" {
+		return r.Branch
+	}
+	return "main"
+}
+func (b testDeliveryBranches) RepoForBranch(key, branch string) (gitcheck.Repository, bool) {
+	r, ok := b.app.repos[key]
+	if ok && branch != "" {
+		r.Branch = branch
+	}
+	return r, ok
+}
+func (b testDeliveryBranches) LoadActivePolicy() transaction.RiskPolicy {
+	return transaction.DefaultRiskPolicy()
+}
+
 func (a *App) transactions() *transaction.Services {
 	return &transaction.Services{
 		DB: a.db, Project: a.project, Repos: a.repos, Jira: a.jira, StateQuery: stateQuery,
-		ActiveRepo: func() (gitcheck.Repository, bool) {
-			r, ok := a.repos[a.project]
-			return r, ok
-		},
-		ActiveBranch: func() string {
-			if r, ok := a.repos[a.project]; ok && r.Branch != "" {
-				return r.Branch
-			}
-			return "main"
-		},
-		RepoForBranch: func(key, branch string) (gitcheck.Repository, bool) {
-			r, ok := a.repos[key]
-			if ok && branch != "" {
-				r.Branch = branch
-			}
-			return r, ok
-		},
-		PublishEvent: a.stream.Publish,
+		BranchResolver: testDeliveryBranches{app: a},
+		Events:         &a.stream,
 	}
 }
 

@@ -14,7 +14,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/tmaxmax/go-sse"
 
 	"vernier/internal/desk/auth"
 	"vernier/internal/desk/core/action"
@@ -368,13 +367,48 @@ func (a *App) resolveRunnerTask(ctx context.Context, rawTask string) (string, st
 	return row.ID, fmt.Sprintf("VRN-%d", num), nil
 }
 
+type testCoordDeps struct{ app *App }
+
+func (d testCoordDeps) ActiveBranch() string                    { return d.app.activeBranchName() }
+func (d testCoordDeps) ActiveRepo() (gitcheck.Repository, bool) { return d.app.activeRepo() }
+func (d testCoordDeps) RepoForBranch(k, b string) (gitcheck.Repository, bool) {
+	return d.app.repoForBranch(k, b)
+}
+func (d testCoordDeps) LoadActivePolicy() reviewpolicy.RiskPolicy { return d.app.loadActivePolicy() }
+func (d testCoordDeps) Change(ctx context.Context, cmd Command) (transaction.Result, error) {
+	return d.app.change(ctx, cmd)
+}
+func (d testCoordDeps) NewWork(ctx context.Context, tx pgx.Tx) transaction.Work {
+	return d.app.transactions().NewWork(ctx, tx)
+}
+func (d testCoordDeps) ReconcileReservedCommands(ctx context.Context) error {
+	return reconcileReservedCommands(d.app, ctx)
+}
+func (d testCoordDeps) ResolveRunnerTask(ctx context.Context, ref string) (string, string, error) {
+	return d.app.resolveRunnerTask(ctx, ref)
+}
+func (d testCoordDeps) StopRunnerWorkRunBestEffort(taskID string, runID int64, holder string) {
+	d.app.stopRunnerWorkRunBestEffort(taskID, runID, holder)
+}
+func (d testCoordDeps) Integrations(ctx context.Context, state json.RawMessage) []gitcheck.Integration {
+	return d.app.integrationsFromState(ctx, state)
+}
+func (d testCoordDeps) MergeFromMail(ctx context.Context, req coordination.MergeRequest) (coordination.MergeResult, error) {
+	return d.app.mergeFromMail(ctx, req)
+}
+func (d testCoordDeps) RevertAutoMerge(ctx context.Context, target, preMerge, merged string) (string, error) {
+	return d.app.revertAutoMerge(ctx, target, preMerge, merged)
+}
+func (d testCoordDeps) IntegrationSuite(context.Context, gitcheck.Repository, gitcheck.Integration, json.RawMessage) error {
+	return nil
+}
+
 func (a *App) transactions() *transaction.Services {
 	return &transaction.Services{
 		DB: a.db, Project: a.project, Repos: a.repos, StateQuery: stateQuery,
-		ActiveRepo: a.activeRepo, ActiveBranch: a.activeBranchName,
-		RepoForBranch: a.repoForBranch, LoadActivePolicy: a.loadActivePolicy,
+		BranchResolver:       testCoordDeps{app: a},
+		Events:               &a.stream,
 		SchedulePostCommitA4: func(c transaction.AutoCandidate) { a.coordination().AutonomyEngine().SchedulePostCommitA4(c) },
-		PublishEvent:         a.stream.Publish,
 	}
 }
 
@@ -389,35 +423,22 @@ func (a *App) coordination() *coordination.Services {
 		}
 		wCtx := a.warmupCtx
 		a.warmupMu.Unlock()
+		deps := testCoordDeps{app: a}
 		a.coordService = &coordination.Services{
 			Workspace: coordination.Workspace{
 				DB: a.db, StateQuery: stateQuery, Project: a.project, AuthRoot: a.authRoot, Repos: a.repos,
-				ActiveBranch:     a.activeBranchName,
-				ActiveRepo:       a.activeRepo,
-				RepoForBranch:    a.repoForBranch,
-				LoadActivePolicy: a.loadActivePolicy,
+				BranchResolver: deps,
 			},
 			Actions: coordination.Actions{
-				Change:                      a.change,
-				NewWork:                     a.transactions().NewWork,
-				ReconcileReservedCommands:   func(ctx context.Context) error { return reconcileReservedCommands(a, ctx) },
-				ResolveRunnerTask:           a.resolveRunnerTask,
-				StopRunnerWorkRunBestEffort: a.stopRunnerWorkRunBestEffort,
+				ActionExecutor: deps,
+				RunnerControl:  deps,
 			},
-			Merges: coordination.Merges{
-				Integrations:     a.integrationsFromState,
-				MergeFromMail:    a.mergeFromMail,
-				RevertAutoMerge:  a.revertAutoMerge,
-				IntegrationSuite: func(context.Context, gitcheck.Repository, gitcheck.Integration, json.RawMessage) error { return nil },
-			},
+			MergeService: deps,
 			Host: coordination.Host{
-				WarmupCtx:      wCtx,
-				PublishEvent:   a.stream.Publish,
-				Port:           a.ListenPort,
-				OperatorToken:  a.OperatorToken,
-				ConnectorToken: a.ConnectorToken,
-				OperatorTopic:  sseTopicOperator,
-				Subscribe:      func(ctx context.Context, sub sse.Subscription) error { return a.stream.Ensure().Subscribe(ctx, sub) },
+				WarmupCtx:     wCtx,
+				EventStream:   &a.stream,
+				RuntimeHost:   a,
+				OperatorTopic: sseTopicOperator,
 				RunBackground: func(run func(context.Context)) {
 					a.warmupMu.Lock()
 					if a.warmupCtx.Err() != nil {

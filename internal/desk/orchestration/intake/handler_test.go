@@ -46,13 +46,10 @@ func (a *App) credentials() *auth.Credentials {
 }
 
 func (a *App) transactions() *transaction.Services {
-	br := branchesFor(a)
 	return &transaction.Services{
 		DB: a.db, Project: a.project, Repos: a.repos, StateQuery: stateQuery,
-		ActiveRepo:    br.ActiveRepo,
-		ActiveBranch:  br.ActiveBranch,
-		RepoForBranch: br.RepoForBranch,
-		PublishEvent:  a.stream.Publish,
+		BranchResolver: branchesFor(a),
+		Events:         &a.stream,
 	}
 }
 

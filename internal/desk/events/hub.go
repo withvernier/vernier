@@ -4,6 +4,8 @@ import (
 	"context"
 	"sync"
 	"time"
+
+	"github.com/tmaxmax/go-sse"
 )
 
 // Hub owns one project stream. Publishers do not create a broker if no
@@ -35,6 +37,21 @@ func (a *Hub) Current() *EventBroker {
 func (a *Hub) Publish(ev StreamEvent) {
 	if publisher := a.Current(); publisher != nil {
 		publisher.Publish(ev)
+	}
+}
+
+func (a *Hub) Subscribe(ctx context.Context, sub sse.Subscription) error {
+	return a.Ensure().Subscribe(ctx, sub)
+}
+
+// OperatorSubscriber returns a subscribe function only when a broker is already active.
+func (a *Hub) OperatorSubscriber() func(context.Context, sse.MessageWriter) error {
+	b := a.Current()
+	if b == nil {
+		return nil
+	}
+	return func(ctx context.Context, w sse.MessageWriter) error {
+		return b.Subscribe(ctx, sse.Subscription{Client: w, Topics: []string{SseTopicOperator}})
 	}
 }
 

@@ -4,21 +4,44 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"vernier/internal/desk/core/action"
+	"vernier/internal/security"
 )
+
+type stubMergeCommands struct {
+	reserve func(ctx context.Context, actor, id string, payload MergeRequest, running bool) (*MergeResponse, error)
+}
+
+func (s stubMergeCommands) ReserveMerge(ctx context.Context, actor, id string, payload MergeRequest, running bool) (*MergeResponse, error) {
+	return s.reserve(ctx, actor, id, payload, running)
+}
+func (s stubMergeCommands) RunReservedMerge(context.Context, string, func() (MergeResponse, bool, error)) {
+}
+func (s stubMergeCommands) ReceiveOOB(context.Context, pgx.Tx, action.Command, string, []security.AuditFinding) (int64, error) {
+	return 0, nil
+}
+func (s stubMergeCommands) ReceiveConflict(context.Context, pgx.Tx, action.Command, string, string) error {
+	return nil
+}
 
 func TestQueueMergeReplaysCommandWithoutStartingWorker(t *testing.T) {
 	w := &Worker{}
 	input := MergeRequest{CommandID: " review-1 ", Rev: 1, Repo: "project", Target: "main", TargetHead: "base", Source: "topic", SHA: "tip", Confirm: true}
 	calls := 0
 	service := &Service{Worker: w, Commands: Commands{
-		ReserveMerge: func(ctx context.Context, actor, id string, payload MergeRequest, running bool) (*MergeResponse, error) {
-			calls++
-			expected := input
-			expected.CommandID = ""
-			if actor != "operator" || id != "review-1" || payload != expected || running {
-				t.Fatalf("unexpected reservation: %q %q %+v running=%v", actor, id, payload, running)
-			}
-			return &MergeResponse{Merged: true, Verified: true}, nil
+		MergeCommandStore: stubMergeCommands{
+			reserve: func(ctx context.Context, actor, id string, payload MergeRequest, running bool) (*MergeResponse, error) {
+				calls++
+				expected := input
+				expected.CommandID = ""
+				if actor != "operator" || id != "review-1" || payload != expected || running {
+					t.Fatalf("unexpected reservation: %q %q %+v running=%v", actor, id, payload, running)
+				}
+				return &MergeResponse{Merged: true, Verified: true}, nil
+			},
 		},
 	}}
 	got, err := service.QueueMerge(t.Context(), "operator", input)

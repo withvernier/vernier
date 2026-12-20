@@ -30,18 +30,23 @@ type problem = deskkit.Problem
 
 const stale = deskkit.Stale
 
+type transactionMergeHooks struct{ app *App }
+
+func (h transactionMergeHooks) TriggerMergePrewarm(reason, task string) {
+	h.app.mergeService().TriggerMergePrewarm(reason, task)
+}
+
+func (h transactionMergeHooks) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository, finish transaction.PairFinishResponse, branch, sha string) (bool, error) {
+	return h.app.mergeService().TryPairAutoMerge(ctx, repo, finish, branch, sha)
+}
+
 func (a *App) transactions() *transaction.Services {
-	branches := branchesFor(a)
 	return &transaction.Services{
 		DB: a.db, Project: a.project, Repos: a.repos, Jira: a.jira, StateQuery: stateQuery,
-		ActiveRepo: branches.ActiveRepo, ActiveBranch: branches.ActiveBranch,
-		RepoForBranch: branches.RepoForBranch, LoadActivePolicy: branches.LoadActivePolicy,
+		BranchResolver:       branchesFor(a),
+		Events:               &a.stream,
+		Merges:               transactionMergeHooks{app: a},
 		SchedulePostCommitA4: func(c transaction.AutoCandidate) { a.coordination().AutonomyEngine().SchedulePostCommitA4(c) },
-		PublishEvent:         a.stream.Publish,
-		TriggerMergePrewarm:  func(reason, task string) { a.mergeService().TriggerMergePrewarm(reason, task) },
-		TryPairAutoMerge: func(ctx context.Context, repo gitcheck.Repository, finish transaction.PairFinishResponse, branch, sha string) (bool, error) {
-			return a.mergeService().TryPairAutoMerge(ctx, repo, finish, branch, sha)
-		},
 	}
 }
 

@@ -11,10 +11,10 @@ import (
 
 	"github.com/google/renameio/v2"
 
-	"vernier/internal/agentcli/clitypes"
+	"vernier/internal/agentcli/deskclient"
 )
 
-type object = clitypes.Object
+type object = deskclient.Object
 type PageRequest struct {
 	Token string
 	Size  int

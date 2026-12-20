@@ -18,11 +18,11 @@ func allowed(from, to string) bool {
 	switch from {
 	case "ops", "delivery", "workflow":
 		switch to {
-		case "deskclient", "clitypes", "contextdelta", "freshness":
+		case "deskclient", "contextdelta", "freshness":
 			return true
 		}
 	case "deskclient":
-		return to == "deskapi" || to == "clitypes"
+		return to == "deskapi"
 	}
 	return false
 }

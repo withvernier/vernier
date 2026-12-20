@@ -29,6 +29,10 @@ type branchMirror struct {
 	active string
 }
 
+func (b *branchMirror) LoadActivePolicy() transaction.RiskPolicy {
+	return transaction.DefaultRiskPolicy()
+}
+
 func branchesFor(a *App) *branchMirror {
 	a.branchState.app = a
 	return &a.branchState

@@ -7,12 +7,18 @@ import (
 	"vernier/internal/gitcheck"
 )
 
+type stubRuntimeHost struct{ port *string }
+
+func (h stubRuntimeHost) ListenPort() string     { return *h.port }
+func (h stubRuntimeHost) OperatorToken() string  { return "" }
+func (h stubRuntimeHost) ConnectorToken() string { return "" }
+
 func TestOnboardingAndChiefShareProjectWithoutStartingWorkers(t *testing.T) {
 	t.Setenv("VRN_COORDINATOR_CONFIG_DIR", "/config")
 	port := " 8765 "
 	s := &Services{
 		Workspace: Workspace{Project: "example", AuthRoot: "/config", Repos: map[string]gitcheck.Repository{"example": {Path: "/repo"}}},
-		Host:      Host{Port: func() string { return port }},
+		Host:      Host{RuntimeHost: stubRuntimeHost{port: &port}},
 	}
 	ui := s.OnboardingService(onboarding.Probes{})
 	if ui.Project != "example" || ui.Demo || ui.RepoPath != "/repo" || ui.Tasks != nil || ui.ControlLevel(t.Context()) != "A0" {

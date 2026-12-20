@@ -11,7 +11,7 @@ import (
 	"strings"
 	"time"
 
-	"vernier/internal/agentcli/clitypes"
+	"vernier/internal/agentcli/deskclient"
 )
 
 func InspectCheckout(ctx context.Context, expectedRoot, cwd string) (object, error) {
@@ -125,4 +125,4 @@ func InspectCheckoutChanges(ctx context.Context, expectedRoot, cwd string) (obje
 	return object{"root": root, "branch": branch, "head": head, "dirty": dirty, "staged": staged}, changed, nil
 }
 
-type object = clitypes.Object
+type object = deskclient.Object

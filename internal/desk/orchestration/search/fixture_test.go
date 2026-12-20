@@ -107,6 +107,10 @@ type branchMirror struct {
 	active string
 }
 
+func (b *branchMirror) LoadActivePolicy() transaction.RiskPolicy {
+	return transaction.DefaultRiskPolicy()
+}
+
 func (b *branchMirror) SetBranchMirror(base, active string) {
 	b.mu.Lock()
 	b.base = strings.TrimSpace(base)
@@ -256,11 +260,9 @@ func claimsFor(a *App) *knowledge.Claims {
 func commandsFor(a *App) *commands.Store { return &commands.Store{DB: a.db} }
 
 func (a *App) transactions() *transaction.Services {
-	br := branchesFor(a)
 	return &transaction.Services{
 		DB: a.db, Project: a.project, Repos: a.repos, StateQuery: a.stateQuery,
-		ActiveRepo: br.ActiveRepo, ActiveBranch: br.ActiveBranch, RepoForBranch: br.RepoForBranch,
-		PublishEvent: func(deskkit.StreamEvent) {},
+		BranchResolver: branchesFor(a),
 	}
 }
 
