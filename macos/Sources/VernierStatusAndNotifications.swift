@@ -413,7 +413,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         let req = UNNotificationRequest(identifier: identifier, content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req) { error in
             if let error {
-                NSLog("Vernier notification error: \(error.localizedDescription)")
+                VernierLog.notifications.error("Notification delivery failed: \(error.localizedDescription, privacy: .public)")
             }
         }
     }

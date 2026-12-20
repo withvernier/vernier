@@ -15,6 +15,79 @@ enum VernierL10n {
         "en", "ru", "zh-CN", "ja", "de", "es", "fr", "ko", "pt-BR",
     ]
 
+    private struct XCStringsCatalog: Decodable {
+        struct Entry: Decodable {
+            struct Localization: Decodable {
+                struct StringUnit: Decodable {
+                    let state: String?
+                    let value: String?
+                }
+                let stringUnit: StringUnit?
+            }
+            let localizations: [String: Localization]?
+        }
+        let strings: [String: Entry]
+    }
+
+    nonisolated static func resolveCatalogURL(
+        bundle: Bundle = .main,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        currentDirectory: String = FileManager.default.currentDirectoryPath
+    ) -> URL? {
+        if let bundled = bundle.url(forResource: "Localizable", withExtension: "xcstrings") {
+            return bundled
+        }
+        let fm = FileManager.default
+        if let envPath = environment["VERNIER_L10N_XCSTRINGS_PATH"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines),
+           !envPath.isEmpty,
+           fm.fileExists(atPath: envPath) {
+            return URL(fileURLWithPath: envPath)
+        }
+        let cwd = URL(fileURLWithPath: currentDirectory, isDirectory: true)
+        for relative in ["macos/Resources/Localizable.xcstrings", "Resources/Localizable.xcstrings"] {
+            let candidate = cwd.appendingPathComponent(relative)
+            if fm.fileExists(atPath: candidate.path) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    nonisolated static func loadTables(from url: URL) throws -> [String: [String: String]] {
+        let data = try Data(contentsOf: url)
+        let decoded = try JSONDecoder().decode(XCStringsCatalog.self, from: data)
+        var loaded: [String: [String: String]] = [:]
+        for (key, entry) in decoded.strings {
+            guard let localizations = entry.localizations else { continue }
+            for (locale, localization) in localizations {
+                if let value = localization.stringUnit?.value {
+                    loaded[locale, default: [:]][key] = value
+                }
+            }
+        }
+        return loaded
+    }
+
+    nonisolated private static let catalogTables: [String: [String: String]] = {
+        guard let url = resolveCatalogURL() else {
+            VernierLog.app.error("Localizable.xcstrings not found in bundle or fallback paths")
+            return [:]
+        }
+        do {
+            return try loadTables(from: url)
+        } catch {
+            VernierLog.app.error(
+                "Failed to decode Localizable.xcstrings: \(error.localizedDescription, privacy: .public)"
+            )
+            return [:]
+        }
+    }()
+
+    nonisolated static var tables: [String: [String: String]] {
+        catalogTables
+    }
+
     nonisolated static func normalizeLocale(_ raw: String?) -> String? {
         guard let raw else { return nil }
         let trimmed = raw
@@ -107,9 +180,9 @@ enum VernierL10n {
             resolvedLocale = currentLocale()
         }
         let template: String
-        if let localized = VernierL10nCatalog.tables[resolvedLocale]?[key], !localized.isEmpty {
+        if let localized = catalogTables[resolvedLocale]?[key], !localized.isEmpty {
             template = localized
-        } else if let fallback = VernierL10nCatalog.en[key], !fallback.isEmpty {
+        } else if let fallback = catalogTables[defaultLocale]?[key], !fallback.isEmpty {
             template = fallback
         } else {
             return key

@@ -105,7 +105,7 @@ extension VernierProjectWindowController {
 
         if message.name == "vernierRebuildApp" {
             guard isTrustedLoopbackDeskMessage(message.frameInfo) else {
-                NSLog("Vernier security: blocked vernierRebuildApp from untrusted origin")
+                VernierLog.bridge.warning("Security: blocked vernierRebuildApp from untrusted origin")
                 return
             }
             appDelegate?.requestRebuildAndRelaunch(from: self)
@@ -117,7 +117,7 @@ extension VernierProjectWindowController {
         }
 
         guard isTrustedMainFrameOrigin(message.frameInfo) else {
-            NSLog("Vernier security: blocked script message %@ from untrusted frame/origin", message.name)
+            VernierLog.bridge.warning("Security: blocked script message \(message.name, privacy: .public) from untrusted frame/origin")
             return
         }
 

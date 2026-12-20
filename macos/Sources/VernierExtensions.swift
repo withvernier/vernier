@@ -1,8 +1,13 @@
 import Foundation
+import OSLog
 import WidgetKit
 
 @MainActor
 final class VernierExtensions: NSObject {
+    nonisolated private static let logger = Logger(
+        subsystem: Bundle.main.bundleIdentifier ?? "dev.vernier.desk",
+        category: "extensions"
+    )
     private static var instance: VernierExtensions?
     private let group: VernierGroup
     private let center: NotificationCenter
@@ -33,7 +38,7 @@ final class VernierExtensions: NSObject {
                 WidgetCenter.shared.reloadTimelines(ofKind: VernierSnapshot.kind)
             }
         } catch {
-            NSLog("Vernier: could not update widget snapshot")
+            Self.logger.error("Could not update widget snapshot: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -63,7 +68,7 @@ final class VernierExtensions: NSObject {
             // Avoid re-entering the host's confirmation UI from its acknowledgement.
             Task { @MainActor in self.offerNext() }
         } catch {
-            NSLog("Vernier: could not remove handled draft")
+            Self.logger.error("Could not remove handled draft: \(error.localizedDescription, privacy: .public)")
         }
     }
 }

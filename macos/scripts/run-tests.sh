@@ -3,6 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/../.." && pwd)"
 MACOS_DIR="$ROOT_DIR/macos"
+export VERNIER_L10N_XCSTRINGS_PATH="$MACOS_DIR/Resources/Localizable.xcstrings"
 ARCH="$(uname -m)"
 SWIFT_TARGET="${ARCH}-apple-macosx14.0"
 

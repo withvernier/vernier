@@ -55,7 +55,7 @@ extension VernierAppDelegate {
             do {
                 try await center.add(AgentNotification.reminder(request))
             } catch {
-                NSLog("Vernier reminder error: \(error.localizedDescription)")
+                VernierLog.notifications.error("Notification reminder failed: \(error.localizedDescription, privacy: .public)")
                 pushNotifyStatusToWeb(toastMessage: error.localizedDescription, toastKind: "error", source: destination)
             }
         case .open(let code):

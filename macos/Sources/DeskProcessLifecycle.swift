@@ -84,12 +84,8 @@ extension DeskProcessManager {
         let attempt = lifecycleState.consecutiveCrashes
 
         let reasonText = reason == .uncaughtSignal ? "signal" : "exit"
-        NSLog(
-            "Vernier desk child exited unexpectedly (%@, code=%d, attempt=%d/%d)",
-            reasonText,
-            status,
-            attempt,
-            DeskLifecyclePolicy.maxRapidRestarts
+        VernierLog.process.warning(
+            "Desk child exited unexpectedly (\(reasonText, privacy: .public), code=\(status, privacy: .public), attempt=\(attempt, privacy: .public)/\(DeskLifecyclePolicy.maxRapidRestarts, privacy: .public))"
         )
 
         if attempt > DeskLifecyclePolicy.maxRapidRestarts {

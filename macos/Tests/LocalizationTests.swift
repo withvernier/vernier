@@ -141,16 +141,17 @@ private func testLocaleNormalizationAndResolution() throws {
 }
 
 private func testCatalogParityAndPlaceholders() throws {
-    let en = VernierL10nCatalog.en
+    let tables = VernierL10n.tables
+    let en = try XCTUnwrap(tables["en"], "en catalog table loaded from Localizable.xcstrings")
     let enKeys = Set(en.keys)
     let expectedLocales = ["en", "ru", "zh-CN", "ja", "de", "es", "fr", "ko", "pt-BR"]
 
     try XCTAssertEqual(VernierL10n.supportedLocales, expectedLocales, "all 9 locales registered")
-    try XCTAssertEqual(Set(VernierL10nCatalog.tables.keys), Set(expectedLocales), "all 9 catalog tables wired")
+    try XCTAssertEqual(Set(tables.keys), Set(expectedLocales), "all 9 catalog tables loaded")
     try XCTAssertTrue(enKeys.count >= 100, "catalog has full macOS coverage")
 
     for locale in expectedLocales {
-        let table = try XCTUnwrap(VernierL10nCatalog.tables[locale], "catalog table for \(locale)")
+        let table = try XCTUnwrap(tables[locale], "catalog table for \(locale)")
         let localeKeys = Set(table.keys)
         try XCTAssertEqual(enKeys.subtracting(localeKeys), [], "no keys missing from \(locale) catalog")
         try XCTAssertEqual(localeKeys.subtracting(enKeys), [], "no extra keys in \(locale) catalog")
@@ -215,8 +216,20 @@ private func testXCStringsAndInfoPlist(xcstringsPath: String, plistPath: String)
     try XCTAssertEqual(root["sourceLanguage"] as? String, "en", "xcstrings sourceLanguage")
     try XCTAssertEqual(root["version"] as? String, "1.0", "xcstrings version")
 
+    let resolvedEnvURL = try XCTUnwrap(
+        VernierL10n.resolveCatalogURL(
+            environment: ["VERNIER_L10N_XCSTRINGS_PATH": xcstringsPath],
+            currentDirectory: "/nonexistent"
+        ),
+        "VERNIER_L10N_XCSTRINGS_PATH fallback resolves"
+    )
+    try XCTAssertEqual(resolvedEnvURL.path, xcstringsPath, "env fallback points to xcstrings")
+    let decodedTables = try VernierL10n.loadTables(from: resolvedEnvURL)
+
     let strings = try XCTUnwrap(root["strings"] as? [String: [String: Any]], "xcstrings strings map")
-    try XCTAssertEqual(Set(strings.keys), Set(VernierL10nCatalog.en.keys), "xcstrings key parity with Swift catalog")
+    let loadedEn = try XCTUnwrap(VernierL10n.tables["en"], "loaded en catalog table")
+    try XCTAssertEqual(Set(strings.keys), Set(loadedEn.keys), "xcstrings key parity with loaded catalog")
+    try XCTAssertEqual(decodedTables, VernierL10n.tables, "cached catalog matches decoded xcstrings")
 
     for (key, entry) in strings {
         let localizations = try XCTUnwrap(entry["localizations"] as? [String: [String: Any]], "localizations for \(key)")
@@ -228,11 +241,9 @@ private func testXCStringsAndInfoPlist(xcstringsPath: String, plistPath: String)
         for locale in VernierL10n.supportedLocales {
             let unit = try XCTUnwrap(localizations[locale]?["stringUnit"] as? [String: Any], "\(locale) stringUnit for \(key)")
             try XCTAssertEqual(unit["state"] as? String, "translated", "xcstrings \(locale) state for \(key)")
-            try XCTAssertEqual(
-                unit["value"] as? String,
-                VernierL10nCatalog.tables[locale]?[key],
-                "xcstrings \(locale) match for \(key)"
-            )
+            let expectedValue = try XCTUnwrap(unit["value"] as? String, "xcstrings \(locale) value for \(key)")
+            try XCTAssertEqual(VernierL10n.tables[locale]?[key], expectedValue, "xcstrings \(locale) table match for \(key)")
+            try XCTAssertEqual(VernierL10n.t(key, locale: locale), expectedValue, "xcstrings \(locale) lookup match for \(key)")
         }
     }
 

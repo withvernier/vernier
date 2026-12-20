@@ -42,7 +42,7 @@ extension VernierProjectWindowController: WKNavigationDelegate, WKUIDelegate {
             if !isMainFrame || isAllowedDeskMainFramePath(url.path) {
                 decisionHandler(.allow)
             } else {
-                NSLog("Vernier navigation guard: blocked main-frame navigation to %@", url.path)
+                VernierLog.bridge.warning("Navigation guard: blocked main-frame navigation to \(url.path, privacy: .private)")
                 decisionHandler(.cancel)
             }
             return

@@ -297,7 +297,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
             try data.write(to: plistURL, options: .atomic)
             return true
         } catch {
-            NSLog("Vernier login item: fallback LaunchAgent write failed (%@)", error.localizedDescription)
+            VernierLog.app.error("Login item fallback LaunchAgent write failed: \(error.localizedDescription, privacy: .public)")
             return false
         }
     }
@@ -358,7 +358,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
                 removeFallbackLaunchAgent()
                 return service.status == .requiresApproval ? .requiresApproval : .enabled
             } catch {
-                NSLog("Vernier login item: SMAppService.register fallback (%@)", error.localizedDescription)
+                VernierLog.app.warning("Login item SMAppService.register fallback: \(error.localizedDescription, privacy: .public)")
                 if installFallbackLaunchAgent() {
                     return .fallbackLaunchAgent(enabled: true)
                 }
@@ -373,7 +373,7 @@ final class VernierAppDelegate: NSObject, NSApplicationDelegate {
                 try service.unregister()
             } catch {
                 smError = error
-                NSLog("Vernier login item: SMAppService.unregister fallback (%@)", error.localizedDescription)
+                VernierLog.app.warning("Login item SMAppService.unregister fallback: \(error.localizedDescription, privacy: .public)")
             }
         }
         let hadFallback = hasFallbackLaunchAgent()

@@ -80,7 +80,7 @@ extension VernierProjectWindowController {
 
     func handleInstallCLIMessage(_ message: WKScriptMessage) {
         guard isTrustedLoopbackDeskMessage(message.frameInfo) else {
-            NSLog("Vernier security: blocked vernierInstallCLI from untrusted origin")
+            VernierLog.bridge.warning("Security: blocked vernierInstallCLI from untrusted origin")
             return
         }
         guard let action = Self.parseInstallCLIAction(message.body) else {

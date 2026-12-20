@@ -455,7 +455,7 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
             }
             return
         }
-        NSLog("Vernier wake check: vrn-desk unavailable on %@, restarting", targetURL.absoluteString)
+        VernierLog.window.notice("Wake check: vrn-desk unavailable on \(targetURL.absoluteString, privacy: .private), restarting")
         bootDesk(forceRestart: false)
     }
 
