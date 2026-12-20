@@ -37,19 +37,33 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      - name: Ensure PostgreSQL 17 server and client tools
+        run: bash scripts/setup-ci-postgres.sh
+
       - name: Setup Bun
         uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: .bun-version
 
-      - name: Test Web UI
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('.bun-version', 'web/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
+      - name: Typecheck and test Web UI
         working-directory: web
         run: |
           bun install --frozen-lockfile
+          ./node_modules/.bin/tsc --noEmit
           bun test
 
-      - name: Vet Go packages
-        run: go vet ./...
+      - name: Vet and test Go packages
+        run: |
+          go vet ./...
+          bash scripts/test-go.sh ./...
 
       - name: Build cross-platform release binaries and checksums
         run: |
@@ -89,6 +103,14 @@ jobs:
         with:
           bun-version-file: .bun-version
 
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('.bun-version', 'web/bun.lock') }}
+          restore-keys: |
+            bun-${{ runner.os }}-
+
       - name: Test macOS Swift shell and app destination
         run: |
           bash macos/scripts/run-tests.sh
@@ -104,12 +126,13 @@ jobs:
           APPLE_ID: ${{ secrets.MACOS_APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.MACOS_APPLE_TEAM_ID }}
           NOTARY_PASSWORD: ${{ secrets.MACOS_NOTARY_PASSWORD }}
+          MACOS_ALLOW_ADHOC_RELEASE: ${{ vars.MACOS_ALLOW_ADHOC_RELEASE }}
         run: |
           set -euo pipefail
           profile=$(bash scripts/release-artifacts.sh signing-profile)
           echo "profile=$profile" >>"$GITHUB_OUTPUT"
           if [[ "$profile" == local ]]; then
-            echo "::notice::Ad hoc app signature. No Apple notarization."
+            echo "::notice::Ad hoc app signature (MACOS_ALLOW_ADHOC_RELEASE=true). No Apple notarization."
             exit 0
           fi
           [[ "$profile" == public ]]

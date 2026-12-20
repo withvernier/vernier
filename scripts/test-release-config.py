@@ -313,18 +313,64 @@ printf 'fixture binary' > "$output"
             "APPLE_TEAM_ID": "TEST",
             "NOTARY_PASSWORD": "fixture",
         }
+        base_env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in ("MACOS_ALLOW_ADHOC_RELEASE", "VERNIER_RELEASE_PROFILE", "CI", "GITHUB_ACTIONS")
+        }
+        all_mask = (1 << len(values)) - 1
         for mask in range(1 << len(values)):
             env = {k: v if mask & (1 << i) else "" for i, (k, v) in enumerate(values.items())}
             with self.subTest(mask=mask):
-                result = run(cmd, env=os.environ | env, check=False)
-                if mask in (0, (1 << len(values)) - 1):
+                result = run(cmd, env=base_env | env, check=False)
+                if mask == all_mask:
                     self.assertEqual(result.returncode, 0)
-                    self.assertEqual(result.stdout.strip(), "local" if mask == 0 else "public")
+                    self.assertEqual(result.stdout.strip(), "public")
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(result.stdout, "")
+                    if mask == 0:
+                        self.assertIn("MACOS_ALLOW_ADHOC_RELEASE=true", result.stderr)
+
+        empty_creds = {k: "" for k in values}
+        # Explicit opt-in allows ad hoc signing when all signing secrets are empty, including in CI.
+        for ci_env in ({}, {"CI": "true", "GITHUB_ACTIONS": "true"}):
+            with self.subTest(adhoc_opt_in=ci_env):
+                result = run(cmd, env=base_env | empty_creds | ci_env | {"MACOS_ALLOW_ADHOC_RELEASE": "true"}, check=False)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), "local")
+
+        # Non-"true" opt-in values must still fail closed.
+        for bad_opt_in in ("", "false", "1", "TRUE"):
+            with self.subTest(bad_opt_in=bad_opt_in):
+                result = run(cmd, env=base_env | empty_creds | {"MACOS_ALLOW_ADHOC_RELEASE": bad_opt_in}, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+        # Opt-in must never downgrade partial or complete credentials.
+        partial_result = run(
+            cmd,
+            env=base_env | empty_creds | {"DEVELOPER_ID": values["DEVELOPER_ID"], "MACOS_ALLOW_ADHOC_RELEASE": "true"},
+            check=False,
+        )
+        self.assertNotEqual(partial_result.returncode, 0)
+        self.assertEqual(partial_result.stdout, "")
+        full_result = run(cmd, env=base_env | values | {"MACOS_ALLOW_ADHOC_RELEASE": "true"}, check=False)
+        self.assertEqual(full_result.returncode, 0, full_result.stderr)
+        self.assertEqual(full_result.stdout.strip(), "public")
+
+        # Local developer explicit profile works outside CI, but cannot bypass fail-closed in CI.
+        local_dev = run(cmd, env=base_env | empty_creds | {"VERNIER_RELEASE_PROFILE": "local"}, check=False)
+        self.assertEqual(local_dev.returncode, 0, local_dev.stderr)
+        self.assertEqual(local_dev.stdout.strip(), "local")
+        for ci_flag in ({"CI": "true"}, {"GITHUB_ACTIONS": "true"}):
+            with self.subTest(ci_local_rejected=ci_flag):
+                ci_local = run(cmd, env=base_env | empty_creds | ci_flag | {"VERNIER_RELEASE_PROFILE": "local"}, check=False)
+                self.assertNotEqual(ci_local.returncode, 0)
+                self.assertEqual(ci_local.stdout, "")
+
         for bad in ("-", "Developer ID Application: ", "unrecognized"):
-            env = os.environ | values | {"DEVELOPER_ID": bad}
+            env = base_env | values | {"DEVELOPER_ID": bad}
             self.assertNotEqual(run(cmd, env=env, check=False).returncode, 0)
 
     def test_release_warning_matches_signing_profile(self):
@@ -351,6 +397,7 @@ printf 'fixture binary' > "$output"
         self.assertIn("Public macOS release requires", outcome.stderr)
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
         self.assertIn("'macos-release'", workflow)
+        self.assertIn("MACOS_ALLOW_ADHOC_RELEASE", workflow)
         self.assertIn("verify-dmg", workflow)
         self.assertLess(workflow.index("Build and verify macOS disk image"), workflow.index("Upload verified macOS DMG"))
 
@@ -450,6 +497,7 @@ class AppDestination(unittest.TestCase):
 
 if __name__ == "__main__":
     groups = {"unix": UnixInstaller, "powershell": PowerShellInstaller, "config": ReleaseConfiguration, "app": AppDestination}
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(groups[sys.argv[1]])
+    selected = sys.argv[1] if len(sys.argv) > 1 else "config"
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(groups[selected])
     result = unittest.TextTestRunner().run(suite)
     sys.exit(not result.wasSuccessful())

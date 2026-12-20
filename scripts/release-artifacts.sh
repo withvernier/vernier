@@ -104,11 +104,20 @@ verify_dmg() {
   [[ "$checked" -gt 0 && "$checked" -eq "$count" ]]
 }
 
-# Empty settings opt in to ad hoc signing. Never downgrade a configured release.
+# Fail closed when signing credentials are missing or incomplete.
+# Ad hoc release signing requires explicit MACOS_ALLOW_ADHOC_RELEASE=true (or local VERNIER_RELEASE_PROFILE=local outside CI).
 signing_profile() {
   if [[ -z "${DEVELOPER_ID:-}${CERTIFICATE:-}${CERTIFICATE_PASSWORD:-}${APPLE_ID:-}${APPLE_TEAM_ID:-}${NOTARY_PASSWORD:-}" ]]; then
-    echo local
-    return
+    if [[ "${MACOS_ALLOW_ADHOC_RELEASE:-}" == "true" ]]; then
+      echo local
+      return
+    fi
+    if [[ "${VERNIER_RELEASE_PROFILE:-}" == "local" && "${CI:-}" != "true" && "${GITHUB_ACTIONS:-}" != "true" ]]; then
+      echo local
+      return
+    fi
+    echo "Missing macos-release credentials. Refusing silent ad hoc fallback (set MACOS_ALLOW_ADHOC_RELEASE=true to opt in)." >&2
+    return 1
   fi
   if [[ "${DEVELOPER_ID:-}" != "Developer ID Application: "?* ||
         -z "${CERTIFICATE:-}" || -z "${CERTIFICATE_PASSWORD:-}" ||

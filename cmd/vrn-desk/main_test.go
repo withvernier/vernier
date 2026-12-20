@@ -14,6 +14,32 @@ import (
 	"vernier/internal/desk"
 )
 
+func TestMain(m *testing.M) {
+	_ = os.Setenv("VRN_AUTO_BACKUP", "0")
+	if socketDir := strings.TrimSpace(os.Getenv("VRN_TEST_PG_SOCKET")); socketDir != "" {
+		shimBin := filepath.Join(socketDir, "shim", "bin")
+		if fi, err := os.Stat(filepath.Join(shimBin, "pg_ctl")); err == nil && !fi.IsDir() {
+			_ = os.Setenv("VRN_PG_BIN", shimBin)
+		}
+	}
+	os.Exit(m.Run())
+}
+
+func newTestDeskDataDir(t *testing.T, prefix string) string {
+	t.Helper()
+	dataDir, err := os.MkdirTemp("/tmp", prefix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dataDir, 0700); err != nil {
+		_ = os.RemoveAll(dataDir)
+		t.Fatal(err)
+	}
+	// Registered before app.Close so LIFO cleanup stops PostgreSQL before removing dataDir.
+	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
+	return dataDir
+}
+
 func TestResolveServeAddressesAndLoopbackEnforcement(t *testing.T) {
 	bind, host, err := resolveServeAddresses("", 8791, "")
 	if err != nil || bind != "127.0.0.1:8791" || host != "" {
@@ -79,20 +105,12 @@ func TestDockerLoopbackHostHeaderAndPackagingFiles(t *testing.T) {
 	t.Setenv("VRN_OV_HUB_REPO", "")
 	t.Setenv("VRN_EMBED_URL", "")
 
-	dataDir, err := os.MkdirTemp("/tmp", "ctx-docker-host-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
-	if err := os.Chmod(dataDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-
+	dataDir := newTestDeskDataDir(t, "ctx-docker-host-")
 	app, err := desk.Open(t.Context(), dataDir, "", "main")
 	if err != nil {
 		t.Fatalf("desk.Open failed: %v", err)
 	}
-	defer app.Close()
+	t.Cleanup(app.Close)
 
 	_, expectedHost, err := resolveServeAddresses("0.0.0.0", 8791, "127.0.0.1:8791")
 	if err != nil {
@@ -234,20 +252,12 @@ func TestDeskBuildInfoAndAPIStateBinaryStale(t *testing.T) {
 	}
 
 	repoDir, deskMain, webApp, headSHA, fakeBin, older, newer := setupStaleBinaryRepo(t)
-	dataDir, err := os.MkdirTemp("/tmp", "vrn-desk-stale-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
-	if err := os.Chmod(dataDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-
+	dataDir := newTestDeskDataDir(t, "vrn-desk-stale-")
 	app, err := desk.OpenProject(t.Context(), dataDir, repoDir, "main")
 	if err != nil {
 		t.Fatalf("desk.OpenProject failed: %v", err)
 	}
-	defer app.Close()
+	t.Cleanup(app.Close)
 	handler := app.Handler("127.0.0.1:8791")
 
 	fetchState := func(asAgent bool) (bool, string, bool) {
@@ -340,20 +350,12 @@ func TestOpenProjectAutoDetectsDevelopBranch(t *testing.T) {
 	runGit("init", "--template=", "-b", "develop")
 	runGit("commit", "--allow-empty", "-m", "init: develop only repo")
 
-	dataDir, err := os.MkdirTemp("/tmp", "vrn-desk-auto-branch-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(dataDir) })
-	if err := os.Chmod(dataDir, 0700); err != nil {
-		t.Fatal(err)
-	}
-
+	dataDir := newTestDeskDataDir(t, "vrn-desk-auto-branch-")
 	app, err := desk.OpenProject(t.Context(), dataDir, repoDir, "")
 	if err != nil {
 		t.Fatalf("desk.OpenProject with empty branch on develop-only repo failed: %v", err)
 	}
-	defer app.Close()
+	t.Cleanup(app.Close)
 
 	req := httptest.NewRequest(http.MethodGet, "http://127.0.0.1:8791/api/state", nil)
 	req.Host = "127.0.0.1:8791"
@@ -372,17 +374,10 @@ func TestOpenProjectAutoDetectsDevelopBranch(t *testing.T) {
 		t.Fatalf("expected /api/state to reference auto-detected branch develop, got: %s", rec.Body.String())
 	}
 
-	demoDir, err := os.MkdirTemp("/tmp", "vrn-desk-demo-auto-")
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.RemoveAll(demoDir) })
-	if err := os.Chmod(demoDir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	demoDir := newTestDeskDataDir(t, "vrn-desk-demo-auto-")
 	demoApp, err := desk.Open(t.Context(), demoDir, "", "")
 	if err != nil {
 		t.Fatalf("desk.Open demo with empty branch failed: %v", err)
 	}
-	defer demoApp.Close()
+	t.Cleanup(demoApp.Close)
 }

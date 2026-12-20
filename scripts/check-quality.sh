@@ -81,19 +81,43 @@ validate_base_ref() {
   fi
 }
 
+vrn_tmp=""
+vrn_bin=""
+cleanup_vrn_tmp() {
+  if [ -n "$vrn_tmp" ]; then
+    rm -rf "$vrn_tmp"
+  fi
+}
+trap cleanup_vrn_tmp EXIT
+
+ensure_vrn_bin() {
+  if [ -n "$vrn_bin" ]; then
+    return
+  fi
+  if [ -n "${VRN_BIN:-}" ] && [ -x "$VRN_BIN" ]; then
+    vrn_bin="$VRN_BIN"
+    return
+  fi
+  vrn_tmp="$(mktemp -d "${TMPDIR:-/tmp}/vrn-quality.XXXXXX")"
+  go build -o "$vrn_tmp/vrn" ./cmd/vrn
+  vrn_bin="$vrn_tmp/vrn"
+}
+
 if [ "$skip_arch" -eq 0 ]; then
+  ensure_vrn_bin
   echo "==> [1/3] Строгая проверка C4-архитектуры (arch check -reflexion -strict)"
-  go run ./cmd/vrn agent arch check -reflexion -strict
+  "$vrn_bin" agent arch check -reflexion -strict
 fi
 
 if [ "$skip_erosion" -eq 0 ]; then
   validate_base_ref "$base_ref"
   resolved_base="$(git rev-parse --verify "${base_ref}^{commit}")"
+  ensure_vrn_bin
   echo "==> [2/3] Проверка эрозии относительно базы $base_ref ($resolved_base)"
-  go run ./cmd/vrn agent arch check -erosion -base "$resolved_base"
+  "$vrn_bin" agent arch check -erosion -base "$resolved_base"
   if [ "$full_erosion" -eq 1 ]; then
     echo "==> [info] Полный отчёт по остаточному техническому долгу (arch check -erosion)"
-    go run ./cmd/vrn agent arch check -erosion || true
+    "$vrn_bin" agent arch check -erosion || true
   fi
 fi
 
