@@ -6,6 +6,8 @@ capabilities: [mail, work-review, spec-governance]
 
 # ADR-0012: Risk-Proportional Decision Cockpit — калибровка доверия на L0–L4 и захват Criteria Drift
 
+> **Уточнение (дополнено ADR-0029 / ADR-0025):** шкала гейтов согласования `L0–L4` заменена на единый `Control Level A0–A4` в [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) (`L0–L2` зарезервированы за `--tier` раскрытия контекста); принципы интерфейса без театра безопасности закреплены в [ADR-0025](ADR-0025-craft-philosophy-no-illusions-and-honest-form.md).
+
 ## Контекст
 
 Исследования HCI и AI-ревью 2024–2026 гг. (Kim et al. CHI 2025, Buçinca et al. CHI 2025, ARCTIC Meta 2026, Live Programming CHI 2024, EvalGen UIST 2024, Magentic-UI 2025, Cocoa CHI 2025) фиксируют три фундаментальных эффекта: (1) гладкие текстовые объяснения и некалиброванные проценты уверенности LLM усиливают слепое согласие (rubber-stamping) даже на ошибочных патчах; (2) избыточные рутинные подтверждения (>25% шагов) разрушают бдительность, тогда как редкие семантические чекпоинты (10–18% эскалаций) дают +71% к качеству; (3) критерии приёмки уточняются *в процессе ревью* реальных выводов (criteria drift). Одновременно плоская модель папок с архивными счётчиками перегружает внимание разработчика.
@@ -26,7 +28,7 @@ capabilities: [mail, work-review, spec-governance]
 
 ## Проверка
 
-[Поток и риск](../../web/test/stream-contracts.test.ts), [проекция Desk](../../web/test/use-desk-data.test.ts), [эргономика/тема](../../web/test/ergonomics-and-theme.test.ts), [ветки](../../web/test/thread.test.ts), [result_risk](../../internal/desk/result_risk_test.go) и [test-guard](../../internal/desk/testguard_test.go) проверяют статусы, риск L1–L4 и черновики.
+[Поток и риск](../../web/test/stream-contracts.test.ts), [проекция Desk](../../web/test/use-desk-data.test.ts), [эргономика/тема](../../web/test/ergonomics-and-theme.test.ts), [ветки](../../web/test/thread.test.ts), [result_risk](../../internal/desk/transaction/result_risk_test.go) и [test-guard](../../internal/desk/orchestration/integration/testguard_test.go) проверяют статусы, риск L1–L4 и черновики.
 
 **Прогресс:** внедрены `result_risk` + чип `Risk & Evidence` в шапке решения, конструктивное трение подтверждения при `high`-риске и провале `test-guard`, а также промоушен замечания в черновик критерия OpenSpec (`draft_link`). Далее: Spotlight-сортировка ханков и Intervention Budget.
 

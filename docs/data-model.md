@@ -6,8 +6,8 @@
 
 Локальный сервер `vrn-desk` работает поверх единой схемы `ctx_next` в PostgreSQL 17. Схема собирается и управляется **38 версионированными миграциями `goose/v3`** (`internal/desk/sql/migrations/000_create_schema.sql` .. `015_rebrand_vrn_task_keys.sql` + `internal/desk/sql/migrations/extra/016_item_task_rev.sql` .. `037_control_level_a3.sql`, включая `034_control_level_and_a_gates.sql`, `035_input_verification.sql`, `036_part_revisions.sql` и `037_control_level_a3.sql`; мигратор и управление PG17 находятся в [`internal/desk/pgops/`](../internal/desk/pgops/) и [`internal/desk/migrations.go`](../internal/desk/migrations.go), журнал — в `ctx_next.goose_db_version`):
 
-1. **Миграция #1 — Ядро и таблицы Почты:** [базовая модель (`experiments/data-model/schema.sql`)](../experiments/data-model/schema.sql) (16 неизменяемых таблиц и 8 вычисляемых представлений) + [таблицы Почты (`internal/desk/tables.sql`)](../internal/desk/tables.sql): `desk_meta` (`schema_version`, монотонная ревизия `rev`), `item` (номер `VRN-101+`), `letter`, `note`, `submission`.
-2. **Миграция #2 — Расширения рабочего процесса, идемпотентность, зоны и телеметрия:** `reply`, [расширения (`internal/desk/extensions.sql`)](../internal/desk/extensions.sql) (`question`, `question_impact`, `jira_comment`, `desk_spec`, `desk_openspec`, `desk_pdf`, `work_run`, `run_handoff`, `critical_request`, `critical_decision`, `letter_criterion`, `knowledge_reviewed`, `plan_input`, `input_check`, `input_check_outcome`, `review_scenario_evidence`, `test_guard_outcome`, `run_check_outcome` и 5 представлений: `critical_history`, `critical_gate`, `desk_scope`, `accepted_input_version`, `input_check_view`), а также операционные таблицы и колонки:
+1. **Миграция #1 — Ядро и таблицы Почты:** [базовая модель (`internal/desk/sql/schema/schema.sql`)](../internal/desk/sql/schema/schema.sql) (16 неизменяемых таблиц и 8 вычисляемых представлений) + [таблицы Почты (`internal/desk/sql/schema/tables.sql`)](../internal/desk/sql/schema/tables.sql): `desk_meta` (`schema_version`, монотонная ревизия `rev`), `item` (номер `VRN-101+`), `letter`, `note`, `submission`.
+2. **Миграция #2 — Расширения рабочего процесса, идемпотентность, зоны и телеметрия:** `reply`, [расширения (`internal/desk/sql/schema/extensions.sql`)](../internal/desk/sql/schema/extensions.sql) (`question`, `question_impact`, `jira_comment`, `desk_spec`, `desk_openspec`, `desk_pdf`, `work_run`, `run_handoff`, `critical_request`, `critical_decision`, `letter_criterion`, `knowledge_reviewed`, `plan_input`, `input_check`, `input_check_outcome`, `review_scenario_evidence`, `test_guard_outcome`, `run_check_outcome` и 5 представлений: `critical_history`, `critical_gate`, `desk_scope`, `accepted_input_version`, `input_check_view`), а также операционные таблицы и колонки:
    - **`desk_commands`** — журнал идемпотентности `command_id` (`actor`, `operation`, `request_sha256`, `status` в `reserved`/`succeeded`/`failed`/`uncertain`, `result_json`, `error_text`);
    - **`desk_blobs`** — content-addressed хранилище дедуплицированных бинарных/текстовых объектов по ключу `sha256` (`media_type`, `size_bytes`, `data`);
    - **`context_zones`** — записи зон контекста `confirmed` / `private` / `derived` (`entity_type`, `entity_key`, `blob_sha256 -> desk_blobs`, `metadata`) с уникальностью `(zone, entity_type, entity_key)` и серверной изоляцией по [ADR-0011](adr/ADR-0011-2d-ifc-monotonic-pretool-and-spokes.md);
@@ -241,7 +241,7 @@ flowchart LR
 
 ### Отдельное решение по критическому изменению
 
-В рабочем клиенте [critical_request](../internal/desk/extensions.sql) связывает письмо с задачей, версией плана и частью. Критерий берётся из этой версии. SHA-256 связывает номер письма, задачу, номер и отпечаток плана, часть, исходный критерий, изменение и последствия. Решение `critical_decision` хранит автора, вердикт, причину и время. Один запрос допускает одно решение.
+В рабочем клиенте [critical_request](../internal/desk/sql/schema/extensions.sql) связывает письмо с задачей, версией плана и частью. Критерий берётся из этой версии. SHA-256 связывает номер письма, задачу, номер и отпечаток плана, часть, исходный критерий, изменение и последствия. Решение `critical_decision` хранит автора, вердикт, причину и время. Один запрос допускает одно решение.
 
 Представление `critical_history` проверяет актуальность и назначение рецензента. `critical_gate` выбирает последнее письмо по задаче и части за все планы. При изменении плана обязательство сохраняется, предыдущее решение теряет силу. Для ранее принятой независимой части продолжает действовать проверка версий критериев в `current_part`.
 
@@ -386,13 +386,13 @@ flowchart TD
 
 ### Как повторить
 
-Из корня vernier в среде с PostgreSQL 17 и доступным pg_config выполните команду от обычного пользователя.
+Каноническая схема базового ядра перенесена из раннего прототипа в [internal/desk/sql/schema/schema.sql](../internal/desk/sql/schema/schema.sql) и проверяется тестами PostgreSQL 17 в `internal/desk/transaction/...` и `internal/desk/orchestration/...`:
 
 ```sh
-bash experiments/data-model/verify.sh
+go test -count=1 ./internal/desk/transaction/...
 ```
 
-[Схема](../experiments/data-model/schema.sql), [сценарии](../experiments/data-model/cases.sql) и [запуск](../experiments/data-model/verify.sh) находятся в experiments/data-model. Прототип содержит 16 таблиц и 8 представлений. При переносе в Hub часть этих данных уже есть в существующих таблицах.
+[Схема](../internal/desk/sql/schema/schema.sql) содержит 16 базовых таблиц и 8 представлений, дополняемых [таблицами Почты](../internal/desk/sql/schema/tables.sql), [расширениями](../internal/desk/sql/schema/extensions.sql) и миграциями `internal/desk/sql/migrations/`.
 
 ### Что нельзя заключить из прогона
 
@@ -470,7 +470,7 @@ bash experiments/data-model/verify.sh
 
 ## Привязка запуска к проверяемому коду
 
-В локальном приложении [work_run](../internal/desk/extensions.sql) указывает на конкретную часть версии плана. Строка хранит физический путь рабочего каталога, ветку и исходный SHA. Частичные уникальные индексы исключают второй незавершенный запуск на ту же часть, ветку или каталог в пределах проекта.
+В локальном приложении [work_run](../internal/desk/sql/schema/extensions.sql) указывает на конкретную часть версии плана. Строка хранит физический путь рабочего каталога, ветку и исходный SHA. Частичные уникальные индексы исключают второй незавершенный запуск на ту же часть, ветку или каталог в пределах проекта.
 
 [Сервер](../internal/desk/transaction/run.go) сверяет факты Git при старте и подаче результата. Успешная подача заполняет request_id и закрывает запуск с исходом submitted. Остановка присваивает stopped, а замена плана присваивает superseded. Проверка приёмки остается в decision. Включение кода в целевую ветку подтверждается через git_proof. Запуск сам по себе ничего не сообщает о результате тестов или приемке.
 

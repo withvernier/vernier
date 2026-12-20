@@ -87,7 +87,7 @@ capabilities: [spec-governance, worktree-git, work-review]
 
 - Контейнер `mailbox` раскладывается в ацикличный DAG:
   - `ui-kit` (`web/src/components`, `web/src/styles`, `web/src/types` и базовые UI-утилиты `web/src/lib/{cn,ergonomics,hover-link-store,keyboard,motion,nav-graph,plan-rows,proposal-plan-draft,thread-tree,use-scroll-fade}.ts`) — без исходящих рёбер;
-  - `ui-api` (`web/src/api`, `web/src/data` и доменные клиенты/графы `web/src/lib/{browser-notifications,color-coding,reality-graph*,stream-items,vernier-insights*}`) -> `desk` (`via: http`), `ui-kit`;
+  - `ui-api` (`web/src/api`, `web/src/data` и доменные клиенты/графы `web/src/lib/{browser-notifications,color-coding,reality-graph,runtime-schemas,stream-entities,stream-entity-labels,stream-items,stream-task-builder,vernier-insights}.ts`, `web/src/lib/{reality-graph,vernier-insights}`) -> `desk` (`via: http`), `ui-kit`;
   - `ui-hq` (`web/src/features/coordinator`) -> `desk` (`via: http`), `ui-api`, `ui-kit`;
   - `ui-desk` (`web/src/app`, `web/src/app.tsx`, `web/src/main.tsx`, `web/src/features/{desk,stream,inbox,task-timeline,design-system}`) -> `desk` (`via: http`), `ui-hq`, `ui-api`, `ui-kit`;
   - `macos-shell` (`macos`) -> `ui-desk` (`via: bridge`).

@@ -6,6 +6,8 @@ capabilities: [agent-inbox, work-review, worktree-git, spec-governance, context-
 
 # ADR-0024: Agent DX без иллюзий, устранение Harness Tax и регулятор автономии (LOA 5–7)
 
+> **Уточнение (дополнено ADR-0029 / ADR-0025):** Опора D (`Autonomy Dial LOA 5–7`: `strict` / `semi_auto` / `green_autopilot`) заменена на единый `Control Level A0–A4` в [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md); принципы честности формы и нулевого театра безопасности закреплены в [ADR-0025](ADR-0025-craft-philosophy-no-illusions-and-honest-form.md). Опоры A–C (Harness Tax, ACI/хуки и скорость PG17) сохраняют силу.
+
 ## В четырёх опорах (объяснение за 60 секунд)
 
 1. **Опора A (W1 · Quick Wins P0 — снятие Harness Tax):** полиглотный `includeInErosionTree`, передача `-base main` в промпт, защита от `exit-0-без-submit` с `retry cap = 2`, поддержка префиксов `dir/` в `check-write`, сжатие вывода `arch trace`/`erosion`/`reflexion`/`brief`/`context --tier l0` на 95–98% и APFS CoW-клонирование web/node_modules под `.gitignore`.

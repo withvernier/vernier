@@ -31,5 +31,5 @@ capabilities: [worktree-git, work-review]
 
 [Клиент](../../internal/agentcli/check_write.go) передаёт пути [Desk](../../internal/desk/transaction/writecheck.go). [Запуск](../../internal/desk/transaction/run.go) связывает решение с [рабочей копией](../../internal/gitcheck/worktree.go). [Проверки путей и деревьев](../../internal/gitcheck/scope.go) учитывают границы каталогов, ссылки и вложенные репозитории.
 
-- [TestWriteScopeConcurrentStarts и TestWriteCheckTwoWorktrees](../../internal/desk/writecheck_test.go) проверяют конкуренцию запусков и остановку Excel до записи.
+- [TestWriteScopeConcurrentStarts и TestWriteCheckTwoWorktrees](../../internal/desk/transaction/writecheck_test.go) проверяют конкуренцию запусков и остановку Excel до записи.
 - [TestCheckDiffUsesExactTreesAndBothRenamePaths](../../internal/gitcheck/scope_test.go) проверяет обе стороны переименования.

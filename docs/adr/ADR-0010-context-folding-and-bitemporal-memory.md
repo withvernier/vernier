@@ -6,6 +6,8 @@ capabilities: [context-sources, agent-inbox, worktree-git]
 
 # ADR-0010: Effective Context Budget, Context-Folding, Provenance-память и централизованная оркестрация
 
+> **Уточнение:** упоминаемый в тексте внешний OpenViking заменён на встроенный гибридный RAG в PostgreSQL 17 в [ADR-0026](ADR-0026-embedded-pg17-rag-replaces-openviking.md).
+
 ## Контекст
 
 Исследования 2024–2026 гг. показывают, что номинальный размер окна LLM обманчив: реальная эффективная длина при семантическом выводе составляет 2K–16K токенов (NoLiMa ICML 2025, Chroma Context Rot 2025), multi-turn история увеличивает ненадёжность на +112% за счёт ранних ложных гипотез (Laban et al. ICLR 2026), векторный поиск легко отравляется неверифицированным опытом (MemoryGraft 2025: 48% топ-выдачи), а 47% совместно редактируемых пар файлов не связаны импортами (Stratum 2026). Одновременно независимая мультиагентность усиливает ошибки в 17.2× против 4.4× при централизованной проверке (Kim et al. 2025), выбор харнесса даёт до 40× разброс токенов (Vats & Golev 2026), а локализация ошибки по текстовым логам удаётся моделям лишь в 14.2% случаев (Who&When ICML 2025).
@@ -24,7 +26,7 @@ capabilities: [context-sources, agent-inbox, worktree-git]
 
 ## Проверка
 
-[Тесты зон и снэпшота](../../internal/desk/zones_test.go) проверяют content-addressed дедупликацию `desk_blobs` и изоляцию `private` при экспорте. [Планировщик](../../internal/agentcli/schedule.go) и [диагностика траекторий](../../internal/agentcli/hook_test.go) проверяют дизъюнктность запусков и обнаружение зацикливаний.
+[Тесты зон и снэпшота](../../internal/desk/orchestration/intake/zones_test.go) проверяют content-addressed дедупликацию `desk_blobs` и изоляцию `private` при экспорте. [Планировщик](../../internal/agentcli/workflow/schedule.go) и [диагностика траекторий](../../internal/agentcli/hook_test.go) проверяют дизъюнктность запусков и обнаружение зацикливаний.
 
 ## Исследовательские основания
 
