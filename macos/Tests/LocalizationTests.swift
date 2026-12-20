@@ -453,7 +453,13 @@ private func testNativeProjectMenu() throws {
             try XCTAssertTrue(item.target === delegate)
             try XCTAssertFalse(delegate.validateMenuItem(item), "no active project")
         }
+        let importAudio = try XCTUnwrap(file.item(withTitle: VernierL10n.t("menu.audio.openForTranscription", locale: locale)))
+        try XCTAssertEqual(importAudio.action, #selector(VernierAppDelegate.menuImportMeetingAudio))
+        try XCTAssertTrue(importAudio.target === delegate)
         let desk = try XCTUnwrap(menus.item(at: 3)?.submenu)
+        let chat = try XCTUnwrap(desk.item(withTitle: VernierL10n.t("menu.desk.chat", locale: locale)))
+        try XCTAssertEqual(chat.action, #selector(VernierAppDelegate.menuOpenChat))
+        try XCTAssertEqual(chat.keyEquivalent, "2")
         let branches = try XCTUnwrap(desk.item(withTitle: VernierL10n.t("menu.desk.agentWorkspace", locale: locale)))
         try XCTAssertEqual(branches.action, #selector(VernierAppDelegate.menuOpenAgentWorkspace))
         try XCTAssertEqual(branches.keyEquivalent.lowercased(), "e")

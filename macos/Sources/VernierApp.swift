@@ -512,7 +512,7 @@ extension VernierAppDelegate {
         let recordConversation = menu.addCommand(VernierMeetingRecorder.title(locale: locale),
                                                      symbol: "mic", action: #selector(menuRecordConversation))
         recordConversation.target = self
-        let importAudio = VernierL10n.currentLocale(storedOverride: locale) == "ru" ? "Открыть аудио для расшифровки…" : "Open Audio for Transcription…"
+        let importAudio = VernierL10n.t("menu.audio.openForTranscription", locale: locale)
         menu.addCommand(importAudio, symbol: "waveform", action: #selector(menuImportMeetingAudio)).target = self
     }
 

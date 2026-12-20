@@ -105,7 +105,7 @@ def page(n, topic, title, lead, sources, accent=P.INK):
     doc.setFillColor(HexColor(P.OBSIDIAN))
     doc.roundRect(30, H - 18 - 9, 9, 9, 2, fill=1, stroke=0)
     text(44, 17, "Vernier", 12, P.INK, "bold")
-    text(108, 18, f"v0.2 · {HEAD_SHA}", 10.0, P.MUTED, "normal")
+    text(108, 18, f"v0.5.1 · {HEAD_SHA}", 10.0, P.MUTED, "normal")
     text(812, 17, topic, 10.5, P.MUTED, "bold", align="right")
     line(30, 39, 812, 39, P.RULE_STRONG, 1.1)
     text(30, 49, title, 24.5, P.INK, "bold")

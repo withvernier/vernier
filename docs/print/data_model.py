@@ -99,7 +99,7 @@ def page_start(section, title, lead):
     pdf.setFillColor(HexColor(P.OBSIDIAN))
     pdf.roundRect(m, height - 34 - 9, 9, 9, 2, stroke=0, fill=1)
     text(m + 14, 33, "Vernier", 11.5, "B", ink)
-    text(m + 72, 34, f"v0.2 · {HEAD_SHA}", 9.5, "R", soft)
+    text(m + 72, 34, f"v0.5.1 · {HEAD_SHA}", 9.5, "R", soft)
     text(m + w, 34, section.upper(), 10, "B", soft, "right")
     line(m, 54, m + w, 54, P.RULE_STRONG, 1.0)
     y = paragraph(74, title, size=26, leading=31, face="B", hue=ink)
@@ -341,8 +341,8 @@ end(y)
 y = page_start("Приложение  /  Проверка", "Как воспроизвести проверки",
                "Из корня vernier выполните команду от обычного пользователя. Нужен PostgreSQL 17 с доступной командой pg_config.")
 box(m, y, w, 51, cloud)
-text(m+17, y+17, "bash experiments/data-model/verify.sh", 14.5, "B", teal)
-y = paragraph(y+68, "Скрипт создает временную базу и удаляет ее после прогона. Скрипт не обращается к базам клиента и рабочего Hub.")
+text(m+17, y+17, "go test ./internal/desk/...", 14.5, "B", teal)
+y = paragraph(y+68, "Схема: internal/desk/sql/schema/schema.sql. Тесты поднимают временную БД и удаляют ее без доступа к рабочему Hub.")
 y = h(y+22, "26 проверок прошли на PostgreSQL 17.11")
 for key, detail in [
     ("3", "Повтор предложения, выбор родителя и одинаковое содержимое из разных источников."),

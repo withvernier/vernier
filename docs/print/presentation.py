@@ -44,7 +44,7 @@ def slide_shell(num: int, eyebrow: str, title: str, subtitle: str, body: str, *,
     <div class="brand">
       <span class="brand-dot"></span>
       <span class="brand-name">Vernier</span>
-      <span class="brand-meta">v0.2 · {escape(HEAD_SHA)}</span>
+      <span class="brand-meta">v0.5.1 · {escape(HEAD_SHA)}</span>
     </div>
     <div class="eyebrow">{escape(eyebrow)}</div>
   </header>
@@ -78,7 +78,7 @@ def build_html() -> str:
     <div class="brand">
       <span class="brand-dot"></span>
       <span class="brand-name">Vernier</span>
-      <span class="brand-meta">v0.2.0 · {escape(HEAD_SHA)} · {escape(HEAD_DATE)}</span>
+      <span class="brand-meta">v0.5.1 · {escape(HEAD_SHA)} · {escape(HEAD_DATE)}</span>
     </div>
     <div class="eyebrow">ПРОДУКТОВАЯ И АРХИТЕКТУРНАЯ ПРЕЗЕНТАЦИЯ</div>
   </header>
@@ -478,7 +478,7 @@ make web-build && make build
     <div class="card-tag tag-l2">КОМПЛЕКТ ДОКУМЕНТАЦИИ И PDF</div>
     <table class="mini-table">
       <tr><td><strong>Портал VitePress</strong></td><td>52 страницы · Diátaxis · Mermaid 11 (<code>make pages</code>)</td></tr>
-      <tr><td><strong>vernier-presentation.pdf</strong></td><td>Эта 16:9 презентация v0.2 (12 слайдов)</td></tr>
+      <tr><td><strong>vernier-presentation.pdf</strong></td><td>Эта 16:9 презентация v0.5.1 (12 слайдов)</td></tr>
       <tr><td><strong>vernier-work-context.pdf</strong></td><td>6 ландшафтных схем: C4, A0–A4, Claims, RealityGraph</td></tr>
       <tr><td><strong>vernier-atlas.pdf</strong></td><td>31 страница подробного практического руководства</td></tr>
       <tr><td><strong>vernier-data-model.pdf</strong></td><td>17 страниц: PostgreSQL 17, 16 таблиц, 8 views, граф</td></tr>
@@ -493,7 +493,7 @@ make web-build && make build
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<title>Vernier v0.2 — Презентация</title>
+<title>Vernier v0.5.1 — Презентация</title>
 <style>
   @page {{
     size: 13.333333in 7.5in;

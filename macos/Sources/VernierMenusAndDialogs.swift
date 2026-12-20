@@ -230,7 +230,7 @@ extension VernierAppDelegate {
     @objc func menuZoomReset() { activeController?.zoomReset() }
     @objc func menuToggleTheme() { sendNativeCommand("toggle-theme") }
     @objc func menuOpenStream() { sendNativeCommand("stream") }
-    @objc func menuOpenToday() { sendNativeCommand("today") }
+    @objc func menuOpenChat() { sendNativeCommand("chat") }
     @objc func menuOpenKnowledge() { sendNativeCommand("knowledge") }
     @objc func menuOpenGraph() { sendNativeCommand("graph") }
     @objc func menuOpenExpose() { sendNativeCommand("expose") }
@@ -540,7 +540,7 @@ extension VernierAppDelegate {
         let deskItem = NSMenuItem()
         let deskMenu = NSMenu(title: t("menu.desk"))
         deskMenu.addCommand(t("menu.desk.stream"), symbol: "list.bullet", action: #selector(menuOpenStream), key: "1")
-        deskMenu.addCommand(t("menu.desk.today"), symbol: "calendar", action: #selector(menuOpenToday), key: "2")
+        deskMenu.addCommand(t("menu.desk.chat"), symbol: "bubble.left.and.bubble.right", action: #selector(menuOpenChat), key: "2")
         deskMenu.addCommand(t("menu.desk.knowledge"), symbol: "book", action: #selector(menuOpenKnowledge), key: "3")
         deskMenu.addCommand(t("menu.desk.graph"), symbol: "point.3.filled.connected.trianglepath.dotted", action: #selector(menuOpenGraph), key: "4")
         deskMenu.addCommand(t("menu.desk.expose"), symbol: "rectangle.grid.2x2", action: #selector(menuOpenExpose), key: "5")
