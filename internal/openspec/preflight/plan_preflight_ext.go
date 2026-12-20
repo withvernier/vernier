@@ -1,17 +1,14 @@
-package openspec
+package preflight
 
 import (
 	"bytes"
 	"fmt"
-	"go/parser"
-	"go/token"
 	"path"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
-	"vernier/internal/langast"
+	"vernier/internal/openspec/core"
 )
 
 const (
@@ -152,7 +149,7 @@ func matchesWebModuleImport(testFile, spec, targetNoExt, subPathNoExt, dirTarget
 }
 
 func isArchOrADRPlanPath(clean string, isDir bool) bool {
-	if clean == manifest {
+	if clean == core.ManifestPath {
 		return true
 	}
 	if (isDir && clean == "docs/adr") || (strings.HasPrefix(clean, "docs/adr/ADR-") && strings.HasSuffix(clean, ".md")) {
@@ -169,10 +166,10 @@ func analyzeArchAndADRDeps(ctx *depAnalysisCtx, clean string, planned []normaliz
 			reason: fmt.Sprintf("портальный тест проверяет C4/ADR/specs после изменений в %s", clean),
 		})
 	}
-	if clean != manifest {
+	if clean != core.ManifestPath {
 		return deps
 	}
-	arch, err := LoadArchitecture(ctx.repoDir)
+	arch, err := core.LoadArchitecture(ctx.repoDir)
 	if err != nil || len(arch.Components) == 0 {
 		return deps
 	}
@@ -187,9 +184,9 @@ func analyzeArchAndADRDeps(ctx *depAnalysisCtx, clean string, planned []normaliz
 	return deps
 }
 
-func detectTargetedC4Components(ctx *depAnalysisCtx, arch Architecture, planned []normalizedPlannedPath) []Component {
-	var dirMatches []Component
-	var fallbackMatches []Component
+func detectTargetedC4Components(ctx *depAnalysisCtx, arch core.Architecture, planned []normalizedPlannedPath) []core.Component {
+	var dirMatches []core.Component
+	var fallbackMatches []core.Component
 	seenDir := make(map[string]bool)
 	seenFallback := make(map[string]bool)
 
@@ -212,7 +209,7 @@ func detectTargetedC4Components(ctx *depAnalysisCtx, arch Architecture, planned 
 	return fallbackMatches
 }
 
-func componentCoveredByPlannedDir(comp Component, planned []normalizedPlannedPath) bool {
+func componentCoveredByPlannedDir(comp core.Component, planned []normalizedPlannedPath) bool {
 	for _, code := range comp.Code {
 		normCode, _ := normalizePreflightPath(code)
 		if normCode == "" {
@@ -227,9 +224,9 @@ func componentCoveredByPlannedDir(comp Component, planned []normalizedPlannedPat
 	return false
 }
 
-func componentTouchedByPlannedPaths(ctx *depAnalysisCtx, comp Component, planned []normalizedPlannedPath) bool {
+func componentTouchedByPlannedPaths(ctx *depAnalysisCtx, comp core.Component, planned []normalizedPlannedPath) bool {
 	for _, p := range planned {
-		if p.clean == manifest {
+		if p.clean == core.ManifestPath {
 			continue
 		}
 		for _, code := range comp.Code {
@@ -261,7 +258,7 @@ func adrPathTargetsComponent(ctx *depAnalysisCtx, adrPath, compID string) bool {
 	return strings.Contains(stem, "-"+compID+"-") || strings.HasSuffix(stem, "-"+compID)
 }
 
-func findADRCrossRefsForComponent(ctx *depAnalysisCtx, comp Component) []depReason {
+func findADRCrossRefsForComponent(ctx *depAnalysisCtx, comp core.Component) []depReason {
 	var matches []string
 	for _, f := range ctx.idx.allFiles {
 		if !strings.HasPrefix(f, "docs/adr/ADR-") || !strings.HasSuffix(f, ".md") {
@@ -282,7 +279,7 @@ func findADRCrossRefsForComponent(ctx *depAnalysisCtx, comp Component) []depReas
 	return deps
 }
 
-func findSpecCrossRefsForComponent(ctx *depAnalysisCtx, comp Component) []depReason {
+func findSpecCrossRefsForComponent(ctx *depAnalysisCtx, comp core.Component) []depReason {
 	var matches []string
 	for _, f := range ctx.idx.allFiles {
 		if !strings.HasPrefix(f, "openspec/specs/") || path.Base(f) != "spec.md" {
@@ -304,7 +301,7 @@ func findSpecCrossRefsForComponent(ctx *depAnalysisCtx, comp Component) []depRea
 	return deps
 }
 
-func specMentionsComponent(raw []byte, comp Component) bool {
+func specMentionsComponent(raw []byte, comp core.Component) bool {
 	if len(raw) == 0 {
 		return false
 	}
@@ -362,139 +359,4 @@ func extractADRAffectsC4(raw []byte) []string {
 		return out
 	}
 	return nil
-}
-
-func isGoPackageDirPath(ctx *depAnalysisCtx, clean string) bool {
-	if !ctx.hasDir(clean) {
-		return false
-	}
-	for _, f := range ctx.idx.dirFiles[clean] {
-		if strings.HasSuffix(f, ".go") {
-			return true
-		}
-	}
-	if !strings.Contains(clean, "/") {
-		return false
-	}
-	prefix := clean + "/"
-	for _, f := range ctx.idx.allFiles {
-		if strings.HasPrefix(f, prefix) && strings.HasSuffix(f, ".go") {
-			return true
-		}
-	}
-	return false
-}
-
-func analyzeGoPackageDirDeps(ctx *depAnalysisCtx, clean string) []depReason {
-	modPath := readGoModulePath(ctx)
-	importPath := ""
-	if modPath != "" {
-		importPath = modPath + "/" + clean
-	}
-	relPkgRef := "./" + clean
-	dirPrefix := clean + "/"
-
-	var deps []depReason
-	var expImporters []string
-	var otherImporters []string
-	scannedGo := 0
-
-	for _, f := range ctx.idx.allFiles {
-		if isMakefilePath(f) {
-			raw := ctx.readFileCapped(f, maxDepFileReadBytes)
-			if containsPathToken(raw, relPkgRef) || (importPath != "" && containsPathToken(raw, importPath)) {
-				deps = append(deps, depReason{
-					target: f,
-					reason: fmt.Sprintf("Makefile ссылается на Go-пакет %s", relPkgRef),
-				})
-			}
-			continue
-		}
-		if importPath == "" || !strings.HasSuffix(f, ".go") || isGeneratedGoPath(f) || strings.HasPrefix(f, dirPrefix) {
-			continue
-		}
-		if scannedGo >= maxGoPkgScanFiles {
-			continue
-		}
-		scannedGo++
-		raw := ctx.readFileCapped(f, maxDepFileReadBytes)
-		if len(raw) == 0 || !bytes.Contains(raw, []byte(importPath)) {
-			continue
-		}
-		if !goFileImportsPackage(f, raw, importPath) {
-			continue
-		}
-		if strings.HasPrefix(f, "experiments/") {
-			expImporters = append(expImporters, f)
-		} else {
-			otherImporters = append(otherImporters, f)
-		}
-	}
-
-	for _, f := range expImporters {
-		deps = append(deps, depReason{
-			target: f,
-			reason: fmt.Sprintf("эксперимент импортирует Go-пакет %s", importPath),
-		})
-	}
-	if len(otherImporters) <= maxGoPkgImporterFanout {
-		for _, f := range otherImporters {
-			deps = append(deps, depReason{
-				target: f,
-				reason: fmt.Sprintf("импортирует Go-пакет %s", importPath),
-			})
-		}
-	}
-	return deps
-}
-
-func readGoModulePath(ctx *depAnalysisCtx) string {
-	return langast.GoModulePath(ctx.readFileCapped("go.mod", maxDepFileReadBytes))
-}
-
-func isMakefilePath(rel string) bool {
-	return rel == "Makefile" || (strings.HasPrefix(rel, "mk/") && strings.HasSuffix(rel, ".mk"))
-}
-
-func goFileImportsPackage(relPath string, raw []byte, importPath string) bool {
-	file, err := parser.ParseFile(token.NewFileSet(), relPath, raw, parser.ImportsOnly)
-	if err != nil {
-		return bytes.Contains(raw, []byte(`"`+importPath+`"`)) || bytes.Contains(raw, []byte(`"`+importPath+`/`))
-	}
-	prefix := importPath + "/"
-	for _, imp := range file.Imports {
-		val, unqErr := strconv.Unquote(imp.Path.Value)
-		if unqErr != nil {
-			continue
-		}
-		if val == importPath || strings.HasPrefix(val, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsPathToken(data []byte, tokenStr string) bool {
-	if len(data) == 0 || tokenStr == "" {
-		return false
-	}
-	needle := []byte(tokenStr)
-	for off := 0; off < len(data); {
-		idx := bytes.Index(data[off:], needle)
-		if idx < 0 {
-			return false
-		}
-		start, end := off+idx, off+idx+len(needle)
-		leftOK := start == 0 || !isPathTokenChar(data[start-1])
-		rightOK := end == len(data) || (!isIdentByte(data[end]) && data[end] != '-')
-		if leftOK && rightOK {
-			return true
-		}
-		off = end
-	}
-	return false
-}
-
-func isPathTokenChar(b byte) bool {
-	return isIdentByte(b) || b == '-' || b == '.' || b == '/'
 }

@@ -1,7 +1,6 @@
-package openspec
+package reflexion
 
 import (
-	"net/url"
 	"strings"
 
 	gotreesitter "github.com/odvcencio/gotreesitter"
@@ -53,7 +52,7 @@ func (c *reflexionCollector) indexJavaFile(rel, fromComp string) {
 		}
 		switch ch.Type(grammar) {
 		case "package_declaration":
-			rec.pkg = firstNamedChildTextByTypes(ch, grammar, data, "scoped_identifier", "identifier")
+			rec.pkg = langast.FirstChildTextByTypes(ch, grammar, data, "scoped_identifier", "identifier")
 			c.jvmIdx.addPackage(rec.pkg, fromComp)
 		case "import_declaration":
 			if imp, ok := parseJavaImportNode(ch, grammar, data); ok {
@@ -73,7 +72,7 @@ func (c *reflexionCollector) indexJavaFile(rel, fromComp string) {
 }
 
 func (c *reflexionCollector) indexJavaTypeDecl(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, outerPrefix string, rec *javaFileRecord) {
-	name := astFieldText(node, "name", lang, src)
+	name := langast.FieldText(node, "name", lang, src)
 	if name == "" {
 		return
 	}
@@ -141,7 +140,7 @@ func (c *reflexionCollector) indexJavaMethodAnnotations(method *gotreesitter.Nod
 }
 
 func (c *reflexionCollector) indexJavaStringConstants(field *gotreesitter.Node, lang *gotreesitter.Language, src []byte, pkg, ownerType string) {
-	typText := astFieldText(field, "type", lang, src)
+	typText := langast.FieldText(field, "type", lang, src)
 	if typText != "String" && typText != "java.lang.String" {
 		return
 	}
@@ -150,7 +149,7 @@ func (c *reflexionCollector) indexJavaStringConstants(field *gotreesitter.Node, 
 		if ch == nil || ch.Type(lang) != "variable_declarator" {
 			continue
 		}
-		name := astFieldText(ch, "name", lang, src)
+		name := langast.FieldText(ch, "name", lang, src)
 		valNode := ch.ChildByFieldName("value", lang)
 		if name == "" || valNode == nil {
 			continue
@@ -199,7 +198,7 @@ func collectJavaBodySignals(node *gotreesitter.Node, lang *gotreesitter.Language
 		}
 		inspectJavaMethodCall(node, lang, src, rec, hasHTTPClient, hasKafka, onHTTPRoute)
 	case "object_creation_expression":
-		if strings.Contains(astFieldText(node, "type", lang, src), "ProducerRecord") {
+		if strings.Contains(langast.FieldText(node, "type", lang, src), "ProducerRecord") {
 			if args := node.ChildByFieldName("arguments", lang); args != nil && args.NamedChildCount() > 0 {
 				if raw := strings.TrimSpace(args.NamedChild(0).Text(src)); raw != "" {
 					rec.kafkaSendRaw = append(rec.kafkaSendRaw, raw)
@@ -213,12 +212,12 @@ func collectJavaBodySignals(node *gotreesitter.Node, lang *gotreesitter.Language
 }
 
 func inspectJavaMethodCall(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, rec *javaFileRecord, hasHTTPClient, hasKafka bool, onHTTPRoute func(string)) {
-	name := astFieldText(node, "name", lang, src)
+	name := langast.FieldText(node, "name", lang, src)
 	args := node.ChildByFieldName("arguments", lang)
 	if name == "" || args == nil || args.NamedChildCount() == 0 {
 		return
 	}
-	objText := strings.ToLower(astFieldText(node, "object", lang, src))
+	objText := strings.ToLower(langast.FieldText(node, "object", lang, src))
 	isHTTPCall := false
 	switch name {
 	case "uri":
@@ -246,7 +245,7 @@ func inspectJavaMethodCall(node *gotreesitter.Node, lang *gotreesitter.Language,
 
 func extractChainedBaseURL(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte) string {
 	for cur := node; cur != nil && cur.Type(lang) == "method_invocation"; cur = cur.ChildByFieldName("object", lang) {
-		if astFieldText(cur, "name", lang, src) == "baseUrl" {
+		if langast.FieldText(cur, "name", lang, src) == "baseUrl" {
 			if args := cur.ChildByFieldName("arguments", lang); args != nil && args.NamedChildCount() > 0 {
 				return javaExtractStringExpr(args.NamedChild(0), lang, src)
 			}
@@ -356,208 +355,4 @@ func (c *reflexionCollector) resolveJVMSamePackage(fromComp, rel, pkg, signal st
 			c.record(fromComp, toComp, signal, rel+" [same-pkg] -> "+pkg+"."+ident)
 		}
 	}
-}
-
-type javaAnnotationInfo struct {
-	name string
-	node *gotreesitter.Node
-}
-
-func extractJavaAnnotations(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte) []javaAnnotationInfo {
-	var out []javaAnnotationInfo
-	for i := range node.NamedChildCount() {
-		ch := node.NamedChild(i)
-		if ch == nil || ch.Type(lang) != "modifiers" {
-			continue
-		}
-		for j := range ch.NamedChildCount() {
-			ann := ch.NamedChild(j)
-			if ann == nil {
-				continue
-			}
-			if t := ann.Type(lang); t != "marker_annotation" && t != "annotation" {
-				continue
-			}
-			name := astFieldText(ann, "name", lang, src)
-			if idx := strings.LastIndexByte(name, '.'); idx >= 0 {
-				name = name[idx+1:]
-			}
-			if name != "" {
-				out = append(out, javaAnnotationInfo{name: name, node: ann})
-			}
-		}
-	}
-	return out
-}
-
-func hasJavaAnnotation(anns []javaAnnotationInfo, names ...string) bool {
-	for _, a := range anns {
-		if stringInSlice(a.name, names) {
-			return true
-		}
-	}
-	return false
-}
-
-func extractJavaAnnotationStrings(anns []javaAnnotationInfo, targetAnns, attrKeys []string, lang *gotreesitter.Language, src []byte) []string {
-	var out []string
-	for _, a := range anns {
-		if !stringInSlice(a.name, targetAnns) {
-			continue
-		}
-		args := a.node.ChildByFieldName("arguments", lang)
-		if args == nil {
-			continue
-		}
-		for i := range args.NamedChildCount() {
-			ch := args.NamedChild(i)
-			if ch == nil {
-				continue
-			}
-			if ch.Type(lang) == "element_value_pair" {
-				if stringInSlice(astFieldText(ch, "key", lang, src), attrKeys) {
-					out = append(out, collectJavaAnnValueItems(ch.ChildByFieldName("value", lang), lang, src)...)
-				}
-			} else if stringInSlice("value", attrKeys) {
-				out = append(out, collectJavaAnnValueItems(ch, lang, src)...)
-			}
-		}
-	}
-	return out
-}
-
-func collectJavaAnnValueItems(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte) []string {
-	if node == nil {
-		return nil
-	}
-	if node.Type(lang) == "element_value_array_initializer" {
-		var out []string
-		for i := range node.NamedChildCount() {
-			out = append(out, collectJavaAnnValueItems(node.NamedChild(i), lang, src)...)
-		}
-		return out
-	}
-	if s := javaExtractStringExpr(node, lang, src); s != "" {
-		return []string{s}
-	}
-	if raw := strings.TrimSpace(node.Text(src)); raw != "" {
-		return []string{raw}
-	}
-	return nil
-}
-
-func parseJavaImportNode(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte) (javaImportDecl, bool) {
-	var imp javaImportDecl
-	for i := range node.ChildCount() {
-		ch := node.Child(i)
-		if ch == nil {
-			continue
-		}
-		switch ch.Type(lang) {
-		case "static":
-			imp.isStatic = true
-		case "asterisk":
-			imp.isWildcard = true
-		case "scoped_identifier", "identifier":
-			imp.path = strings.TrimSpace(ch.Text(src))
-		}
-	}
-	return imp, imp.path != ""
-}
-
-func javaImportsMatch(imports []javaImportDecl, needles ...string) bool {
-	for _, imp := range imports {
-		for _, n := range needles {
-			if strings.Contains(imp.path, n) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-func javaExtractStringExpr(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte) string {
-	if node == nil {
-		return ""
-	}
-	switch node.Type(lang) {
-	case "string_literal":
-		if s, ok := unquoteASTString(node.Text(src)); ok {
-			return s
-		}
-	case "parenthesized_expression":
-		if node.NamedChildCount() > 0 {
-			return javaExtractStringExpr(node.NamedChild(0), lang, src)
-		}
-	case "binary_expression":
-		if op := node.ChildByFieldName("operator", lang); op == nil || strings.TrimSpace(op.Text(src)) != "+" {
-			return ""
-		}
-		left := javaExtractStringExpr(node.ChildByFieldName("left", lang), lang, src)
-		right := javaExtractStringExpr(node.ChildByFieldName("right", lang), lang, src)
-		if left == "" && right == "" {
-			return ""
-		}
-		if left == "" {
-			if strings.HasPrefix(right, "/") {
-				return right
-			}
-			return "*" + right
-		}
-		if right == "" {
-			return left + "*"
-		}
-		return left + right
-	}
-	return ""
-}
-
-func joinJavaPaths(base, sub string) string {
-	base, sub = strings.TrimSpace(base), strings.TrimSpace(sub)
-	if base == "" {
-		return sub
-	}
-	if sub == "" {
-		return base
-	}
-	if strings.HasPrefix(sub, "http://") || strings.HasPrefix(sub, "https://") {
-		return sub
-	}
-	return strings.TrimRight(base, "/") + "/" + strings.TrimLeft(sub, "/")
-}
-
-func normalizeJavaHTTPRoute(raw string) string {
-	if r := normalizeRouteTemplate(raw); r != "" {
-		return r
-	}
-	s := strings.TrimSpace(raw)
-	if s == "" || strings.ContainsAny(s, " \t\r\n\"'`;()") {
-		return ""
-	}
-	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
-		u, err := url.Parse(s)
-		if err != nil {
-			return ""
-		}
-		s = u.Path
-	}
-	if idx := strings.IndexAny(s, "?#"); idx >= 0 {
-		s = s[:idx]
-	}
-	s = routeDollarBraceRe.ReplaceAllString(s, "*")
-	s = routeBraceRe.ReplaceAllString(s, "*")
-	s = routeColonParamRe.ReplaceAllString(s, "/*")
-	s = routeSprintfParamRe.ReplaceAllString(s, "/*")
-	s = strings.TrimRight(s, "/")
-	if strings.HasPrefix(s, "/") && len(s) > 1 {
-		return s
-	}
-	return ""
-}
-
-func defaultNonEmpty(items []string) []string {
-	if len(items) == 0 {
-		return []string{""}
-	}
-	return items
 }

@@ -1,4 +1,4 @@
-package openspec
+package erosion
 
 import (
 	"bytes"
@@ -11,6 +11,17 @@ import (
 
 	"gopkg.in/yaml.v3"
 )
+
+const (
+	DefaultPreflightErosionWarnLines  = 520
+	DefaultPreflightErosionLimitLines = DefaultMaxFileLines
+)
+
+// PlanPreflightOptions configures deterministic preflight thresholds.
+type PlanPreflightOptions struct {
+	ErosionWarnLines  int
+	ErosionLimitLines int
+}
 
 // ErosionPolicy can tighten the built-in budget, never relax it.
 type ErosionPolicy struct {
@@ -44,7 +55,7 @@ func (p ErosionPolicy) Resolve() (ErosionBudget, PlanPreflightOptions, error) {
 	return b, options, nil
 }
 
-// Read only the architecture section. Desk validates the complete policy at admission.
+// ProjectErosionBudget reads only the erosion section of .vernier/policy.yaml.
 func ProjectErosionBudget(dir string) (ErosionBudget, error) {
 	root, err := filepath.Abs(dir)
 	if err != nil {

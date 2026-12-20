@@ -1,4 +1,4 @@
-package openspec
+package bootstrap
 
 import (
 	"bytes"
@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"vernier/internal/langast"
+	"vernier/internal/openspec/core"
 )
 
 const bootstrapGitTimeout = 5 * time.Second
@@ -45,7 +46,7 @@ func scanBootstrapRepo(dir string, maxFileLines int) (*bootstrapScan, error) {
 	scan := &bootstrapScan{langCounts: map[string]int{}, oversizedFiles: []BootstrapOversizedFile{}}
 	matches, _ := filepath.Glob(filepath.Join(dir, "openspec", "specs", "*", "spec.md"))
 	for _, m := range matches {
-		if n := filepath.Base(filepath.Dir(m)); slug.MatchString(n) {
+		if n := filepath.Base(filepath.Dir(m)); core.SlugRegex.MatchString(n) {
 			scan.existingCaps = append(scan.existingCaps, n)
 		}
 	}
@@ -104,7 +105,7 @@ func detectBootstrapStack(scan *bootstrapScan) BootstrapStack {
 }
 
 func collectBootstrapFiles(dir string) ([]string, error) {
-	ignore, err := LoadCtxIgnore(dir)
+	ignore, err := core.LoadCtxIgnore(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -114,7 +115,7 @@ func collectBootstrapFiles(dir string) ([]string, error) {
 	return walkBootstrapFiles(dir, ignore)
 }
 
-func listBootstrapGitFiles(dir string, ignore *CtxIgnore) ([]string, bool) {
+func listBootstrapGitFiles(dir string, ignore *core.CtxIgnore) ([]string, bool) {
 	inside, err := runBootstrapGit(dir, "rev-parse", "--is-inside-work-tree")
 	if err != nil || strings.TrimSpace(string(inside)) != "true" {
 		return nil, false
@@ -128,7 +129,7 @@ func listBootstrapGitFiles(dir string, ignore *CtxIgnore) ([]string, bool) {
 		if len(entry) == 0 {
 			continue
 		}
-		norm := normalizeIgnorePath(string(entry))
+		norm := core.NormalizeIgnorePath(string(entry))
 		if norm == "" || isBootstrapExcludedPath(norm, ignore) {
 			continue
 		}
@@ -158,7 +159,7 @@ func runBootstrapGit(dir string, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
-func walkBootstrapFiles(dir string, ignore *CtxIgnore) ([]string, error) {
+func walkBootstrapFiles(dir string, ignore *core.CtxIgnore) ([]string, error) {
 	var files []string
 	err := filepath.WalkDir(dir, func(full string, d fs.DirEntry, werr error) error {
 		if werr != nil || full == dir {
@@ -198,8 +199,8 @@ func isBootstrapSkippedDir(segment string) bool {
 	return langast.IsExcludedDir(segment) || bootstrapSkipDirs[segment]
 }
 
-func isBootstrapExcludedPath(relSlash string, ignore *CtxIgnore) bool {
-	norm := normalizeIgnorePath(relSlash)
+func isBootstrapExcludedPath(relSlash string, ignore *core.CtxIgnore) bool {
+	norm := core.NormalizeIgnorePath(relSlash)
 	if norm == "" {
 		return true
 	}

@@ -1,4 +1,4 @@
-package openspec
+package reflexion
 
 import (
 	"bytes"
@@ -72,7 +72,7 @@ func (c *reflexionCollector) analyzeGoFile(rel, fromComp string) {
 		}
 		if modPrefix != "" && strings.HasPrefix(impPath, modPrefix) {
 			targetRel := strings.TrimPrefix(impPath, modPrefix)
-			if toComp := matchComponentPrefix(c.prefixes, targetRel); toComp != "" && toComp != fromComp {
+			if toComp := MatchComponentPrefix(c.prefixes, targetRel); toComp != "" && toComp != fromComp {
 				c.record(fromComp, toComp, "go_import", rel+" -> "+targetRel)
 			}
 		}
@@ -151,7 +151,7 @@ func (c *reflexionCollector) recordEmbedMatch(match, rel, fromComp string) {
 		if embRel == "" {
 			return
 		}
-		if toComp := matchComponentPrefix(c.prefixes, embRel); toComp != "" && toComp != fromComp {
+		if toComp := MatchComponentPrefix(c.prefixes, embRel); toComp != "" && toComp != fromComp {
 			c.record(fromComp, toComp, "go_embed", rel+" [embed] -> "+embRel)
 		}
 	}

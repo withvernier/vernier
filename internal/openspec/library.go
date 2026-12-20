@@ -73,7 +73,7 @@ func ReadLibrary(files map[string]string) (Library, error) {
 			l.UsageSpecs = append(l.UsageSpecs, u)
 		}
 	}
-	if err := l.Architecture.validateGraph(nil, caps); err != nil {
+	if err := l.Architecture.ValidateGraph(nil, caps); err != nil {
 		return l, err
 	}
 	for _, a := range l.ADRs {

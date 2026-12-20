@@ -115,33 +115,11 @@ func recordSymbol(symbols map[string]struct{}, prefix, name string) {
 }
 
 func fieldText(node *gotreesitter.Node, field string, lang *gotreesitter.Language, src []byte) string {
-	if node == nil {
-		return ""
-	}
-	child := node.ChildByFieldName(field, lang)
-	if child == nil {
-		return ""
-	}
-	return strings.TrimSpace(child.Text(src))
+	return FieldText(node, field, lang, src)
 }
 
 func firstChildTextByTypes(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, types ...string) string {
-	if node == nil {
-		return ""
-	}
-	for i := 0; i < node.NamedChildCount(); i++ {
-		child := node.NamedChild(i)
-		if child == nil {
-			continue
-		}
-		ct := child.Type(lang)
-		for _, want := range types {
-			if ct == want {
-				return strings.TrimSpace(child.Text(src))
-			}
-		}
-	}
-	return ""
+	return FirstChildTextByTypes(node, lang, src, types...)
 }
 
 func collectJavaSymbols(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, out map[string]struct{}) {

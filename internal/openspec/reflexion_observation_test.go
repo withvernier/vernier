@@ -26,7 +26,7 @@ func TestReflexionObservation(t *testing.T) {
 				}
 				return
 			}
-			if len(r.Absences) != 0 || len(r.Uninstrumented) != 1 || r.Uninstrumented[0].State != "unknown" || len(r.Diagnostics) != 1 || r.Diagnostics[0] != (ReflexionDiagnostic{"a", tc.reason, tc.file}) {
+			if len(r.Absences) != 0 || len(r.Uninstrumented) != 1 || r.Uninstrumented[0].State != "unknown" || len(r.Diagnostics) != 1 || r.Diagnostics[0] != (ReflexionDiagnostic{Component: "a", Reason: tc.reason, Path: tc.file}) {
 				t.Fatal(r)
 			}
 		})
