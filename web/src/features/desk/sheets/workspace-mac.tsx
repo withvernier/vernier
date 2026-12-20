@@ -1,8 +1,6 @@
-import { Copy, FolderOpen, GitFork, Terminal } from "lucide-react";
+import { Check, FolderOpen, GitFork, Terminal } from "lucide-react";
 import type { WorkspaceEditor } from "@/api/generated/model";
-import { Button } from "@/components/ui/button";
-import { useLocale } from "@/lib/i18n";
-import { workspaceLabels } from "./workspace-labels";
+import { cn } from "@/lib/cn";
 
 // The native command only toggles the visible chooser. It cannot launch
 // applications or pick a worktree on the user's behalf.
@@ -35,44 +33,57 @@ export function WorkspaceMacActions({
   tools,
   busy,
   run,
+  openedToolId,
   onChoose,
 }: {
   tools: WorkspaceEditor[];
   busy: boolean;
   run: number;
+  openedToolId?: string;
   onChoose: (tool: string) => void;
 }) {
-  const [locale] = useLocale();
-  const t = workspaceLabels[locale];
-  if (!tools.length) return null;
+  const visibleTools = tools.filter((tool) => tool.id !== "copy-path");
+  if (!visibleTools.length) return null;
   return (
-    <div data-mac-actions={run} className="flex flex-wrap items-center gap-1">
-      {tools.map((tool) => {
+    <div
+      data-mac-actions={run}
+      className={cn(
+        "grid gap-1.5",
+        visibleTools.length === 1 ? "grid-cols-1" : "grid-cols-2",
+      )}
+    >
+      {visibleTools.map((tool) => {
+        const isOpened = openedToolId === tool.id;
         const Icon =
           tool.id === "finder"
             ? FolderOpen
-            : tool.id === "copy-path"
-              ? Copy
-              : tool.id === "sublime-merge"
-                ? GitFork
-                : Terminal;
-        const label = tool.id === "copy-path" ? t.copyPath : tool.name;
+            : tool.id === "sublime-merge"
+              ? GitFork
+              : Terminal;
         return (
-          <Button
+          <button
             key={tool.id}
-            variant="ghost"
-            size="xs"
-            title={label}
-            aria-label={label}
+            type="button"
+            title={tool.name}
+            aria-label={tool.name}
             disabled={busy}
+            data-opened={isOpened ? "true" : undefined}
             onClick={() => onChoose(tool.id)}
+            className="inline-flex h-8 w-full min-w-0 cursor-pointer select-none items-center justify-start gap-2 rounded-lg border border-border-subtle/80 bg-surface-subtle/40 px-2.5 text-[11.5px] font-medium text-foreground transition-colors hover:border-border hover:bg-surface-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:pointer-events-none disabled:opacity-45"
           >
-            <Icon
-              className="size-3.5 text-muted-foreground"
-              aria-hidden="true"
-            />
-            {label}
-          </Button>
+            {isOpened ? (
+              <Check
+                className="size-3.5 shrink-0 text-success-fg"
+                aria-hidden="true"
+              />
+            ) : (
+              <Icon
+                className="size-3.5 shrink-0 text-muted-foreground"
+                aria-hidden="true"
+              />
+            )}
+            <span className="truncate">{tool.name}</span>
+          </button>
         );
       })}
     </div>
