@@ -326,3 +326,96 @@ func TestMergePrewarmAppliesDerivedArtifactsAndSkipsBrokenPolicy(t *testing.T) {
 		t.Fatalf("main:dist/out.txt = %q, want p1\\np2", got)
 	}
 }
+
+func TestMergePrewarmFastForwardWithoutDerivedArtifactsHitsCache(t *testing.T) {
+	f := newMergeFixture(t)
+	git := f.git
+	repo := f.app.repos[f.app.project]
+	baseMain := git("rev-parse", "main")
+
+	wtPath := filepath.Join(filepath.Dir(repo.Path), "wt-prewarm-ff")
+	git("worktree", "add", "-b", "feat/prewarm-ff", wtPath, baseMain)
+	if resolved, err := filepath.EvalSymlinks(wtPath); err == nil {
+		wtPath = resolved
+	}
+	id := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "prewarm ff task"}, 200)
+	f.post(t, Command{Action: "plan", Task: id, Rows: []Criteria{{Text: "prewarm ff", Paths: []string{"ff_pw.go"}}}}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+	run := acceptedAction(t, postFeature(f.handler, Command{
+		Rev: f.Rev, Action: "start", Task: id, Part: "R1", Root: wtPath, Branch: "feat/prewarm-ff", SHA: baseMain,
+	})).Run
+	f.read(t)
+
+	if err := os.WriteFile(filepath.Join(wtPath, "ff_pw.go"), []byte("package ffpw\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitAt(t, wtPath, "add", "ff_pw.go")
+	runGitAt(t, wtPath, "commit", "-m", "feat: ff prewarm")
+	sha := runGitAt(t, wtPath, "rev-parse", "HEAD")
+
+	f.post(t, Command{
+		Action: "submit",
+		Task:   id,
+		Part:   "R1",
+		Root:   wtPath,
+		Branch: "feat/prewarm-ff",
+		Run:    run,
+		SHA:    sha,
+		Body:   "ready for L3 ff",
+	}, 200)
+
+	evalLog := filepath.Join(t.TempDir(), "prewarm-ff-eval.log")
+	t.Setenv("VRN_TEST_FF_PREWARM_LOG", evalLog)
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"test -f ff_pw.go && echo warm-ff >> \"$VRN_TEST_FF_PREWARM_LOG\""}`)
+
+	// Read endpoints must not trigger FF pre-warm.
+	f.read(t)
+	if _, err := os.Stat(evalLog); !os.IsNotExist(err) {
+		t.Fatalf("GET /api/state unexpectedly triggered FF pre-warm: %v", err)
+	}
+
+	// L3 approve on a clean fast-forward branch (no derived_artifacts) MUST pre-warm eval.
+	beforeCount := f.app.mergeService().MergePrewarmCompletedCount()
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Parts[0].Request}, 200)
+
+	waitCtx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	for f.app.mergeService().MergePrewarmCompletedCount() <= beforeCount {
+		if err := f.app.mergeService().WaitMergePrewarmIdle(waitCtx); err != nil {
+			t.Fatalf("timed out waiting for FF prewarm: %v", err)
+		}
+		if f.app.mergeService().MergePrewarmCompletedCount() > beforeCount {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if err := f.app.mergeService().WaitMergePrewarmIdle(waitCtx); err != nil {
+		t.Fatalf("waitMergePrewarmIdle: %v", err)
+	}
+
+	raw, err := os.ReadFile(evalLog)
+	if err != nil {
+		t.Fatalf("expected FF prewarm to populate integrationProofCache, err=%v", err)
+	}
+	if got := strings.TrimSpace(string(raw)); got != "warm-ff" {
+		t.Fatalf("expected exactly 1 FF prewarm eval run, got %q", got)
+	}
+
+	// Clicking merge now MUST hit integrationProofCache with ZERO extra eval runs!
+	f.read(t)
+	rec := f.merge(t, map[string]any{
+		"rev":        f.Rev,
+		"repo":       f.app.project,
+		"source":     "feat/prewarm-ff",
+		"target":     "main",
+		"sha":        sha,
+		"targetHead": baseMain,
+		"confirm_l4": true,
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"merged":true`) {
+		t.Fatalf("FF merge after prewarm failed: HTTP %d %s", rec.Code, rec.Body.String())
+	}
+	if rawAfterMerge, _ := os.ReadFile(evalLog); strings.TrimSpace(string(rawAfterMerge)) != "warm-ff" {
+		t.Fatalf("FF merge missed prewarmed cache and re-ran eval: %q", string(rawAfterMerge))
+	}
+}

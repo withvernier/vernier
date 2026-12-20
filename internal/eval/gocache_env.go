@@ -19,10 +19,40 @@ var (
 )
 
 // ensureEvalGoCacheEnv populates unset or empty GOCACHE and GOMODCACHE entries
-// from the host Go environment so detached worktree evaluations reuse compiled
-// build and module caches instead of cold-recompiling.
+// from the host Go environment and ensures GOFLAGS includes -trimpath so
+// detached worktree evaluations reuse compiled build and module caches instead
+// of cold-recompiling.
 func ensureEvalGoCacheEnv(env []string) []string {
-	return ensureEvalGoCacheEnvWith(env, hostEvalGoCacheEnv)
+	return ensureEvalGoFlagsTrimpath(ensureEvalGoCacheEnvWith(env, hostEvalGoCacheEnv))
+}
+
+func ensureEvalGoFlagsTrimpath(env []string) []string {
+	idx, val, found := lastEnvEntry(env, "GOFLAGS")
+	if found && hasTrimpathFlag(val) {
+		return env
+	}
+	out := slices.Clone(env)
+	nextVal := "-trimpath"
+	if val != "" {
+		nextVal = val + " -trimpath"
+	}
+	if found {
+		out[idx] = "GOFLAGS=" + nextVal
+	} else {
+		out = append(out, "GOFLAGS="+nextVal)
+	}
+	return out
+}
+
+func hasTrimpathFlag(goflags string) bool {
+	for field := range strings.FieldsSeq(goflags) {
+		trimmed := strings.Trim(field, `"'`)
+		if trimmed == "-trimpath" || trimmed == "--trimpath" ||
+			strings.HasPrefix(trimmed, "-trimpath=") || strings.HasPrefix(trimmed, "--trimpath=") {
+			return true
+		}
+	}
+	return false
 }
 
 func ensureEvalGoCacheEnvWith(env []string, resolve func() (goCache, goModCache string)) []string {
