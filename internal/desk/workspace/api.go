@@ -52,12 +52,9 @@ func RegisterAPI(api huma.API, exec func(context.Context, Action) (Response, err
 		Summary: "Inspect task worktrees, launch an editor or manage local previews (operator only)",
 		Errors:  []int{403, 409, 422, 503},
 	}, func(ctx context.Context, in *workspaceInput) (*workspaceOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Только для оператора")
-		}
 		out, err := exec(ctx, in.Body)
 		if err != nil {
-			return nil, err
+			return nil, deskkit.MapAPIError(err)
 		}
 		return &workspaceOutput{Body: out}, nil
 	})

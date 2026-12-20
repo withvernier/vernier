@@ -267,9 +267,6 @@ func (a *Service) loadBranchTaskMetadata(ctx context.Context, repoKey, active st
 }
 
 func (a *Service) PostProjectBranch(ctx context.Context, rawBody []byte) (ProjectBranchSwitchResponse, error) {
-	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		return ProjectBranchSwitchResponse{}, huma.Error403Forbidden("Переключение активной ветки доступно только оператору.")
-	}
 	if a == nil || a.DB == nil {
 		return ProjectBranchSwitchResponse{}, huma.Error503ServiceUnavailable("База данных недоступна.")
 	}

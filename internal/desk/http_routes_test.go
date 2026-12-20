@@ -296,8 +296,9 @@ func TestServeUISPAFallbackAndMissingAssets(t *testing.T) {
 }
 
 func TestHTTPRegistryEndpoint(t *testing.T) {
+	routeReg := newDeskRouteRegistry()
 	for _, role := range []PrincipalRole{RoleAgent, RoleOperator} {
-		allowed, matched := defaultRouteRegistry.Authorize(role, http.MethodGet, httpRegistryPath)
+		allowed, matched := routeReg.Authorize(role, http.MethodGet, httpRegistryPath)
 		if !matched || allowed != (role == RoleOperator) {
 			t.Fatalf("role %v: matched %t allowed %t", role, matched, allowed)
 		}

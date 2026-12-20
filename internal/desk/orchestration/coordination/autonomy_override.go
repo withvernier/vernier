@@ -42,9 +42,6 @@ func registerCoordinatorAutonomyOverrideRoute(api huma.API, eng *Autonomy, errs 
 		SkipValidateBody: true,
 		Errors:           errs,
 	}, func(ctx context.Context, in *coordinatorAutonomyOverrideInput) (*coordinatorAutonomyEntryOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
 		res, err := eng.overrideDecision(ctx, in.Body)
 		return &coordinatorAutonomyEntryOutput{Body: res}, mapAutonomyErr(err)
 	})

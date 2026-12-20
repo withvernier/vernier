@@ -23,11 +23,7 @@ import (
 	"vernier/internal/security"
 )
 
-const (
-	maxIntakeListLimit = coord.MaxIntakeListLimit
-
-	agentReadOnlyDenyMsg = "Доступ к read-only проекциям координатора разрешён только агенту или оператору."
-)
+const maxIntakeListLimit = coord.MaxIntakeListLimit
 
 var errIntakeJobNotFound = coord.ErrIntakeJobNotFound
 
@@ -250,64 +246,31 @@ func (a *Services) RegisterCoordinatorIntakeAPI(api huma.API) {
 	eng, engine := a.IntakeEngine(), a.CoordinatorEngine()
 	eng.Start()
 	errs := []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusInternalServerError}
-	opOnly := func(ctx context.Context) error {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
-		return nil
-	}
-	allowAgent := func(ctx context.Context) error {
-		if p := deskkit.PrincipalFromContext(ctx); !p.IsAgent() && !p.IsOperator() {
-			return huma.Error403Forbidden(agentReadOnlyDenyMsg)
-		}
-		return nil
-	}
 	huma.Register(api, huma.Operation{OperationID: "get-coordinator-intake", Method: http.MethodGet, Path: "/api/coordinator/intake", Summary: "List coordinator intake jobs including private entries (operator-only)", Errors: errs}, func(ctx context.Context, in *intakeListInput) (*intakeListOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		jobs, err := eng.ListJobs(ctx, in.Status, in.Limit, true)
 		return &intakeListOutput{Body: CoordinatorIntakeListResponse{Jobs: jobs}}, mapIntakeErr(err)
 	})
 	huma.Register(api, huma.Operation{OperationID: "get-coordinator-intake-by-id", Method: http.MethodGet, Path: "/api/coordinator/intake/{id}", Summary: "Get a coordinator intake job by ID including private entries (operator-only)", Errors: errs}, func(ctx context.Context, in *intakeIDInput) (*intakeJobOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		job, err := eng.getJob(ctx, in.ID, true)
 		return &intakeJobOutput{Body: job}, mapIntakeErr(err)
 	})
 	huma.Register(api, huma.Operation{OperationID: "post-coordinator-intake-enqueue", Method: http.MethodPost, Path: "/api/coordinator/intake/enqueue", DefaultStatus: http.StatusAccepted, MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Summary: "Enqueue sanitized blob or text into Contour 1 Quarantined Intake Spoke (operator-only)", Errors: errs}, func(ctx context.Context, in *intakeEnqueueInput) (*intakeJobOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		job, err := eng.enqueue(ctx, in.Body)
 		return &intakeJobOutput{Body: job}, mapIntakeErr(err)
 	})
 	huma.Register(api, huma.Operation{OperationID: "get-agent-coordinator-intake", Method: http.MethodGet, Path: "/api/agent/coordinator/intake", Summary: "List public sanitized IntakeBrief jobs (agent read-only)", Errors: errs}, func(ctx context.Context, in *intakeListInput) (*intakeListOutput, error) {
-		if err := allowAgent(ctx); err != nil {
-			return nil, err
-		}
 		jobs, err := eng.ListJobs(ctx, in.Status, in.Limit, false)
 		return &intakeListOutput{Body: CoordinatorIntakeListResponse{Jobs: jobs}}, mapIntakeErr(err)
 	})
 	huma.Register(api, huma.Operation{OperationID: "get-agent-coordinator-intake-by-id", Method: http.MethodGet, Path: "/api/agent/coordinator/intake/{id}", Summary: "Show a single public sanitized IntakeBrief job (agent read-only)", Errors: errs}, func(ctx context.Context, in *intakeIDInput) (*intakeJobOutput, error) {
-		if err := allowAgent(ctx); err != nil {
-			return nil, err
-		}
 		job, err := eng.getJob(ctx, in.ID, false)
 		return &intakeJobOutput{Body: job}, mapIntakeErr(err)
 	})
 	huma.Register(api, huma.Operation{OperationID: "get-agent-coordinator-fleet-status", Method: http.MethodGet, Path: "/api/agent/coordinator/fleet/status", Summary: "Read-only fleet status of coordinator workers and schedule (agent read-only)", Errors: errs}, func(ctx context.Context, _ *struct{}) (*agentFleetStatusOutput, error) {
-		if err := allowAgent(ctx); err != nil {
-			return nil, err
-		}
 		status, err := engine.Status(ctx)
 		return &agentFleetStatusOutput{Body: coord.ProjectAgentFleetStatus(status)}, deskkit.MapAPIError(err)
 	})
 	huma.Register(api, huma.Operation{OperationID: "get-agent-coordinator-fleet-logs", Method: http.MethodGet, Path: "/api/agent/coordinator/fleet/logs/{id}", Summary: "Read sanitized trailing log lines of a coordinator worker dispatch (agent read-only)", Errors: errs}, func(ctx context.Context, in *agentFleetLogsInput) (*agentFleetLogsOutput, error) {
-		if err := allowAgent(ctx); err != nil {
-			return nil, err
-		}
 		res, err := coord.ReadAgentFleetLogs(ctx, eng.intakeQueries(), engine.readDispatchLogs, in.ID, in.Tail)
 		return &agentFleetLogsOutput{Body: res}, mapDispatchErr(err)
 	})

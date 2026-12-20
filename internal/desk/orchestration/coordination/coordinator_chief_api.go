@@ -94,20 +94,11 @@ type chiefTurnCancelOutput struct {
 func (a *Services) registerCoordinatorChiefAPI(api huma.API, _ *Engine, errs []int) {
 	eng := a.ChiefEngine()
 	eng.Start()
-	opOnly := func(ctx context.Context) error {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return huma.Error403Forbidden(coordinatorOperatorOnlyMsg)
-		}
-		return nil
-	}
 	huma.Register(api, huma.Operation{
 		OperationID: "get-coordinator-chief-status", Method: http.MethodGet, Path: "/api/coordinator/chief/status",
 		Summary: "Read Chief Coordinator session, coalescer stats, Intervention Budget, and Action Card counts (operator-only)",
 		Errors:  []int{http.StatusForbidden, http.StatusInternalServerError},
 	}, func(ctx context.Context, _ *struct{}) (*chiefStatusOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.status(ctx)
 		return &chiefStatusOutput{Body: res}, mapChiefErr(err)
 	})
@@ -116,9 +107,6 @@ func (a *Services) registerCoordinatorChiefAPI(api huma.API, _ *Engine, errs []i
 		Summary:      "Trigger an immediate P0 Chief Coordinator turn with optional operator instruction (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *chiefWakeInput) (*chiefWakeOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.Wake(ctx, in.Body)
 		return &chiefWakeOutput{Body: res}, mapChiefErr(err)
 	})
@@ -127,9 +115,6 @@ func (a *Services) registerCoordinatorChiefAPI(api huma.API, _ *Engine, errs []i
 		Summary:      "Force compaction and reset of the active Chief Coordinator CLI session (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *chiefResetInput) (*chiefStatusOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.resetSession(ctx, in.Body.Reason)
 		return &chiefStatusOutput{Body: res}, mapChiefErr(err)
 	})
@@ -137,9 +122,6 @@ func (a *Services) registerCoordinatorChiefAPI(api huma.API, _ *Engine, errs []i
 		OperationID: "get-coordinator-cards", Method: http.MethodGet, Path: "/api/coordinator/cards",
 		Summary: "List Chief Coordinator Action Cards filtered by status, kind, or task_key (operator-only)", Errors: errs,
 	}, func(ctx context.Context, in *chiefCardsListInput) (*chiefCardsListOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.ListCards(ctx, in.Status, in.Kind, in.TaskKey, in.Limit)
 		return &chiefCardsListOutput{Body: res}, mapChiefErr(err)
 	})
@@ -148,9 +130,6 @@ func (a *Services) registerCoordinatorChiefAPI(api huma.API, _ *Engine, errs []i
 		Summary:      "Apply operator decision (accept/reject/edit) to an Action Card with expected_state_digest verification and Contour 3 routing (operator-only)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes, SkipValidateBody: true, Errors: errs,
 	}, func(ctx context.Context, in *chiefCardDecideInput) (*chiefCardDecideOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.decideCard(ctx, in.ID, in.Body)
 		return &chiefCardDecideOutput{Body: res}, mapChiefErr(err)
 	})
@@ -158,14 +137,11 @@ func (a *Services) registerCoordinatorChiefAPI(api huma.API, _ *Engine, errs []i
 		OperationID: "post-coordinator-chief-turn-cancel", Method: http.MethodPost, Path: "/api/coordinator/chief/turns/{id}/cancel",
 		Summary: "Cancel an in-flight Chief Coordinator turn (operator-only)",
 		Errors:  errs,
-	}, func(ctx context.Context, in *chiefTurnCancelInput) (*chiefTurnCancelOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
+	}, func(_ context.Context, in *chiefTurnCancelInput) (*chiefTurnCancelOutput, error) {
 		cancelled, activeID := eng.streamHub().CancelTurn(in.ID)
 		return &chiefTurnCancelOutput{Body: CoordinatorChiefCancelTurnResponse{Cancelled: cancelled, TurnID: activeID}}, nil
 	})
-	a.registerCoordinatorChiefHistoryAPI(api, eng, opOnly, errs)
+	a.registerCoordinatorChiefHistoryAPI(api, eng, errs)
 }
 
 func mapChiefErr(err error) error {
@@ -277,7 +253,7 @@ func (r *CoordinatorChiefWakeRequest) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-func (a *Services) registerCoordinatorChiefHistoryAPI(api huma.API, eng *ChiefEngine, opOnly func(context.Context) error, errs []int) {
+func (a *Services) registerCoordinatorChiefHistoryAPI(api huma.API, eng *ChiefEngine, errs []int) {
 	huma.Register(api, huma.Operation{
 		OperationID: "get-coordinator-chief-turns",
 		Method:      http.MethodGet,
@@ -285,9 +261,6 @@ func (a *Services) registerCoordinatorChiefHistoryAPI(api huma.API, eng *ChiefEn
 		Summary:     "List Chief Coordinator turn history and linked Action Cards for a session in chronological order (operator-only)",
 		Errors:      errs,
 	}, func(ctx context.Context, in *chiefTurnsInput) (*chiefTurnsOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.listTurns(ctx, in.SessionID, in.Limit)
 		return &chiefTurnsOutput{Body: res}, mapChiefErr(err)
 	})
@@ -298,9 +271,6 @@ func (a *Services) registerCoordinatorChiefHistoryAPI(api huma.API, eng *ChiefEn
 		Summary:     "List Chief Coordinator sessions for the current project along with active_session_id (operator-only)",
 		Errors:      errs,
 	}, func(ctx context.Context, in *chiefSessionsInput) (*chiefSessionsOutput, error) {
-		if err := opOnly(ctx); err != nil {
-			return nil, err
-		}
 		res, err := eng.listSessions(ctx, in.Limit)
 		return &chiefSessionsOutput{Body: res}, mapChiefErr(err)
 	})
@@ -340,10 +310,6 @@ func writeChiefSSEEvent(w http.ResponseWriter, flusher http.Flusher, ev ChiefStr
 }
 
 func (a *Services) HandleCoordinatorChiefStream(w http.ResponseWriter, r *http.Request) {
-	if !deskkit.PrincipalFromContext(r.Context()).IsOperator() {
-		deskkit.WriteSecurityError(w, r, http.StatusForbidden, coordinatorOperatorOnlyMsg)
-		return
-	}
 	var requestedTurnID int64
 	if raw := strings.TrimSpace(r.URL.Query().Get("turn_id")); raw != "" {
 		id, err := strconv.ParseInt(raw, 10, 64)

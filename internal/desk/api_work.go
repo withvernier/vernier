@@ -216,10 +216,6 @@ func registerWorkMutationAPI(a *App, api huma.API) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *mergeInput) (*mergeOutput, error) {
-		p := principalFromContext(ctx)
-		if !p.IsOperator() {
-			return nil, huma.Error403Forbidden("Слияние в целевую ветку доступно только разработчику в Почте.")
-		}
 		const cmdActor = "developer"
 		if in.Body.Background {
 			resp, err := a.mergeService().QueueMerge(ctx, cmdActor, in.Body)
@@ -299,10 +295,6 @@ func registerBatchWorkAPI(a *App, api huma.API) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *mergeBatchInput) (*mergeBatchOutput, error) {
-		p := principalFromContext(ctx)
-		if !p.IsOperator() {
-			return nil, huma.Error403Forbidden("Пакетное слияние в целевую ветку доступно только разработчику в Почте.")
-		}
 		const cmdActor = "developer"
 		cmdID := in.Body.CommandID
 		hashPayload := in.Body
@@ -331,10 +323,6 @@ func registerBatchWorkAPI(a *App, api huma.API) {
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *decideBatchInput) (*decideBatchOutput, error) {
-		p := principalFromContext(ctx)
-		if !p.IsOperator() {
-			return nil, huma.Error403Forbidden("Пакетные решения доступны только разработчику в Почте.")
-		}
 		const cmdActor = "developer"
 		cmdID := in.Body.CommandID
 		hashPayload := in.Body

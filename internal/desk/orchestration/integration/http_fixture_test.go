@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -38,7 +37,7 @@ func (a *App) Handler(host string) http.Handler {
 			OverridePrincipal: func(r *http.Request, h string, p deskkit.Principal) deskkit.Principal {
 				return resolveReviewArtifactImgPrincipal(a, r, h, p)
 			},
-			CanAccess: canAccessTestAPI,
+			CanAccess: harness.DefaultCanAccess,
 		}),
 		harness.DispatchMiddleware(featureMux),
 	)
@@ -59,38 +58,6 @@ func (a *App) Handler(host string) http.Handler {
 		http.NotFound(w, req)
 	})
 	return r
-}
-
-func canAccessTestAPI(p deskkit.Principal, method, path string) bool {
-	if p.Role == deskkit.RoleOperator {
-		return true
-	}
-	if p.Role != deskkit.RoleAgent {
-		return false
-	}
-	switch {
-	case path == "/api/state" && method == http.MethodGet:
-		return true
-	case path == "/api/events" && method == http.MethodGet:
-		return true
-	case path == "/api/action" && method == http.MethodPost:
-		return true
-	case path == "/api/agent/merge-checks" && method == http.MethodGet:
-		return true
-	case path == "/api/hook/binding" && method == http.MethodGet:
-		return true
-	case method == http.MethodPost && strings.HasPrefix(path, "/api/oob/") && strings.HasSuffix(path, "/check-drift"):
-		return true
-	case (path == "/api/review-artifacts" && (method == http.MethodPost || method == http.MethodGet)) ||
-		(method == http.MethodGet && artifacts.IsContentPath(path)):
-		return true
-	case strings.HasPrefix(path, "/api/claims") && (method == http.MethodGet || method == http.MethodPost):
-		return true
-	case (path == "/api/check-write" || path == "/api/check-outcome") && method == http.MethodPost:
-		return true
-	default:
-		return false
-	}
 }
 
 func (a *App) registerTestStateAndActionAPI(api huma.API) {
@@ -150,7 +117,9 @@ func (a *App) registerTestWorkAPI(api huma.API) {
 	})
 
 	type batchInput struct{ Body integration.MergeBatchRequest }
-	type batchOutput struct{ Body integration.MergeBatchResponse }
+	type batchOutput struct {
+		Body integration.MergeBatchResponse
+	}
 	huma.Register(api, huma.Operation{
 		OperationID: "post-git-merge-batch", Method: http.MethodPost, Path: "/api/git/merge-batch",
 	}, func(ctx context.Context, in *batchInput) (*batchOutput, error) {
@@ -166,8 +135,12 @@ func (a *App) registerTestWorkAPI(api huma.API) {
 		return &batchOutput{Body: resp}, deskkit.MapAPIError(err)
 	})
 
-	type outcomeInput struct{ Body transaction.CheckOutcomeRequest }
-	type outcomeOutput struct{ Body transaction.CheckOutcomeResponse }
+	type outcomeInput struct {
+		Body transaction.CheckOutcomeRequest
+	}
+	type outcomeOutput struct {
+		Body transaction.CheckOutcomeResponse
+	}
 	huma.Register(api, huma.Operation{
 		OperationID: "post-check-outcome", Method: http.MethodPost, Path: "/api/check-outcome",
 	}, func(ctx context.Context, in *outcomeInput) (*outcomeOutput, error) {

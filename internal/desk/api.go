@@ -18,6 +18,7 @@ import (
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/onboarding"
 	"vernier/internal/desk/projection"
+	"vernier/internal/desk/routes"
 	"vernier/internal/desk/runtime"
 	"vernier/internal/desk/workspace"
 	"vernier/internal/gitcheck"
@@ -28,27 +29,7 @@ const (
 	internalAPIErrorMessage = deskkit.InternalAPIErrorMessage
 )
 
-// agentAllowedActions is the strict fail-closed allowlist of /api/action commands
-// permitted when a request identifies itself with X-VRN-Actor: agent.
-// Human decision commands (approve, return, decide, decide_critical, answer, take,
-// link, dismiss, endorse_run, verify, request_sync, close_task, create, note) are forbidden.
-var agentAllowedActions = map[string]bool{
-	"receive":            true,
-	"ask":                true,
-	"critical":           true,
-	"plan":               true,
-	"start":              true,
-	"stop":               true,
-	"submit":             true,
-	"taint_run":          true,
-	"consult":            true,
-	"handoff_offer":      true,
-	"handoff_accept":     true,
-	"handoff_decline":    true,
-	"handoff_cancel":     true,
-	"record_input_check": true,
-	"sync_input_checks":  true,
-}
+var agentAllowedActions = routes.AgentAllowedActions
 
 func mapAPIError(err error) error {
 	return deskkit.MapAPIError(err)
@@ -101,40 +82,21 @@ func registerPRAPI(a *App, api huma.API) {
 	})
 }
 
-func init() {
-	RegisterFeatureAPI("onboarding", func(api huma.API, a *App) {
+func registerCoreFeatureRoutes(reg *RouteRegistry) {
+	reg.MustRegisterAPI("onboarding", func(api huma.API, a *App) {
 		onboarding.RegisterAPI(api, onboardingService(a))
 	})
-	RegisterRouteACL(RouteACLRule{
-		Method:       http.MethodGet,
-		PathPrefix:   "/api/onboarding/",
-		AllowedRoles: []PrincipalRole{RoleOperator},
-	})
-	RegisterRouteACL(RouteACLRule{
-		Method:       http.MethodPost,
-		PathPrefix:   "/api/onboarding/",
-		AllowedRoles: []PrincipalRole{RoleOperator},
-	})
-
-	operatorOnly := []PrincipalRole{RoleOperator}
-	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/pr/preview", AllowedRoles: operatorOnly})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodPost, Path: "/api/pr/publish", AllowedRoles: operatorOnly})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodPost, Path: "/api/pr/sync", AllowedRoles: operatorOnly})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodPost, Path: "/api/pr/remote/create", AllowedRoles: operatorOnly})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/pr/remote/status", AllowedRoles: operatorOnly})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodPost, Path: "/api/pr/remote/import-comments", AllowedRoles: operatorOnly})
-
-	RegisterFeatureAPI("workspace", func(api huma.API, a *App) {
+	reg.MustRegisterAPI("workspace", func(api huma.API, a *App) {
 		workspace.RegisterAPI(api, func(ctx context.Context, in workspace.Action) (workspace.Response, error) {
 			repo, ok := branchesFor(a).ActiveRepo()
 			if !ok || a.db == nil {
-				return workspace.Response{}, huma.Error409Conflict("Нет активного проекта")
+				return workspace.Response{}, deskkit.Conflict("Нет активного проекта")
 			}
 			project := workspace.ProjectContext{Queries: dbgen.New(a.db), Project: a.project, ConfigDir: a.coordination().CoordinatorEngine().ResolvedConfigDir()}
 			return a.workspace.Execute(ctx, project, repo, in)
 		})
 	})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodPost, Path: "/api/workspace", AllowedRoles: []PrincipalRole{RoleOperator}})
+	reg.MustRegisterMux("review-artifacts", registerReviewArtifactsMux)
 }
 
 type hookBindingResponse = runtime.HookBindingResponse
@@ -184,14 +146,6 @@ func reviewArtifacts(a *App) *artifacts.Service {
 	return &artifacts.Service{DB: a.db}
 }
 
-func init() {
-	RegisterFeatureMux("review-artifacts", registerReviewArtifactsMux)
-	roles := []PrincipalRole{RoleOperator, RoleAgent}
-	RegisterRouteACL(RouteACLRule{Method: http.MethodPost, Path: "/api/review-artifacts", AllowedRoles: roles})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/review-artifacts", AllowedRoles: roles})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/review-artifacts/{id}/content", AllowedRoles: roles})
-}
-
 func registerReviewArtifactsMux(mux *http.ServeMux, a *App) {
 	service := reviewArtifacts(a)
 	mux.HandleFunc("POST /api/review-artifacts", service.Create)
@@ -217,7 +171,7 @@ func resolveReviewArtifactImgPrincipal(a *App, r *http.Request, host string, p P
 }
 
 func writeArtifactJSON(w http.ResponseWriter, status int, payload any) {
-	artifacts.WriteJSON(w, status, payload)
+	deskkit.WriteJSON(w, status, payload)
 }
 
 func binaryFreshness(a *App, ctx context.Context) (bool, string) {
@@ -235,20 +189,3 @@ type BuildInfo = projection.BuildInfo
 
 func GetBuildInfo() BuildInfo     { return projection.GetBuildInfo() }
 func SetBuildInfo(info BuildInfo) { projection.SetBuildInfo(info) }
-
-func init() {
-	RegisterRouteACL(RouteACLRule{
-		Method:       http.MethodGet,
-		Path:         "/api/project/branch",
-		AllowedRoles: []PrincipalRole{RoleOperator, RoleAgent},
-	})
-	RegisterRouteACL(RouteACLRule{
-		Method:       http.MethodPost,
-		Path:         "/api/project/branch",
-		AllowedRoles: []PrincipalRole{RoleOperator},
-	})
-	stateDetailRoles := []PrincipalRole{RoleOperator, RoleAgent}
-	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/tasks/{id}", AllowedRoles: stateDetailRoles})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/letters/{id}", AllowedRoles: stateDetailRoles})
-	RegisterRouteACL(RouteACLRule{Method: http.MethodGet, Path: "/api/reviews/{id}", AllowedRoles: stateDetailRoles})
-}

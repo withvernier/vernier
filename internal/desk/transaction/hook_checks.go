@@ -11,10 +11,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 )
 
 var (
@@ -276,10 +276,10 @@ func (a *Services) ExecuteRecordCheckOutcome(ctx context.Context, in CheckOutcom
 		})
 	}
 	if errors.Is(err, ErrTaintBlocked) {
-		return CheckOutcomeResponse{}, huma.Error403Forbidden(err.Error())
+		return CheckOutcomeResponse{}, deskkit.Forbidden(err.Error(), err)
 	}
 	if errors.Is(err, pgx.ErrNoRows) || errors.Is(err, stale) {
-		return CheckOutcomeResponse{}, huma.Error409Conflict("Запись проверки " + in.Part + " устарела. Сверьте запуск и план через next.")
+		return CheckOutcomeResponse{}, deskkit.Conflict("Запись проверки "+in.Part+" устарела. Сверьте запуск и план через next.", err)
 	}
 	if err != nil {
 		return CheckOutcomeResponse{}, err

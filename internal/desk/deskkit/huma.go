@@ -1,0 +1,60 @@
+package deskkit
+
+import (
+	"errors"
+	"log"
+	"net/http"
+
+	"github.com/danielgtaylor/huma/v2"
+	"github.com/jackc/pgx/v5"
+)
+
+// ToHumaError converts domain errors into Huma status errors at the HTTP boundary.
+func ToHumaError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var statusErr huma.StatusError
+	if errors.As(err, &statusErr) {
+		return statusErr
+	}
+	var appErr *Error
+	if errors.As(err, &appErr) {
+		status := appErr.HTTPStatus()
+		if status >= http.StatusInternalServerError {
+			if appErr.Err != nil {
+				log.Printf("ошибка операции (%d): %s: %v", status, appErr.Detail, appErr.Err)
+			} else {
+				log.Printf("ошибка операции (%d): %s", status, appErr.Error())
+			}
+		}
+		detail := appErr.Detail
+		if detail == "" {
+			if status == http.StatusInternalServerError {
+				detail = InternalAPIErrorMessage
+			} else {
+				detail = appErr.Error()
+			}
+		}
+		return huma.NewError(status, detail)
+	}
+	var p Problem
+	switch {
+	case errors.Is(err, Stale) || errors.Is(err, pgx.ErrNoRows):
+		return huma.Error409Conflict(Stale.Error())
+	case errors.Is(err, MissingConfirmation):
+		return huma.Error422UnprocessableEntity(MissingConfirmation.Error())
+	case errors.Is(err, ErrTaintBlocked):
+		return huma.Error403Forbidden(err.Error())
+	case errors.As(err, &p):
+		return huma.Error400BadRequest(p.Error())
+	default:
+		log.Printf("ошибка операции: %T: %v", err, err)
+		return huma.Error500InternalServerError(InternalAPIErrorMessage)
+	}
+}
+
+// MapAPIError converts a domain or infrastructure error into a Huma HTTP error.
+func MapAPIError(err error) error {
+	return ToHumaError(err)
+}

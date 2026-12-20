@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,10 +24,29 @@ type capturedLogSink struct {
 	entries []string
 }
 
-func (s *capturedLogSink) printf(format string, args ...any) {
+func (s *capturedLogSink) Write(p []byte) (int, error) {
 	s.mu.Lock()
-	s.entries = append(s.entries, fmt.Sprintf(format, args...))
+	for line := range strings.SplitSeq(strings.TrimSuffix(string(p), "\n"), "\n") {
+		if line != "" {
+			s.entries = append(s.entries, line)
+		}
+	}
 	s.mu.Unlock()
+	return len(p), nil
+}
+
+func captureStdLog(t *testing.T) *capturedLogSink {
+	t.Helper()
+	sink := &capturedLogSink{}
+	origOut := log.Writer()
+	origFlags := log.Flags()
+	log.SetOutput(sink)
+	log.SetFlags(0)
+	t.Cleanup(func() {
+		log.SetOutput(origOut)
+		log.SetFlags(origFlags)
+	})
+	return sink
 }
 
 func (s *capturedLogSink) snapshot() []string {
@@ -38,9 +58,7 @@ func (s *capturedLogSink) snapshot() []string {
 }
 
 func TestErrorLoggingNilAndIgnored(t *testing.T) {
-	sink := &capturedLogSink{}
-	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
-	defer restore()
+	sink := captureStdLog(t)
 
 	pgops.LogNonFatalErr("commands.mark_succeeded", nil)
 	pgops.LogNonFatalErr("sse.subscribe", context.Canceled, context.Canceled)
@@ -58,16 +76,10 @@ func TestErrorLoggingNilAndIgnored(t *testing.T) {
 	if got[1] != "desk: unknown: unexpected failure" {
 		t.Fatalf("unexpected second log entry: %q", got[1])
 	}
-
-	// Passing nil resets safely to the default logger without panicking.
-	resetRestore := pgops.SetNonFatalErrLoggerForTest(nil)
-	resetRestore()
 }
 
 func TestErrorLoggingSanitizesSecrets(t *testing.T) {
-	sink := &capturedLogSink{}
-	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
-	defer restore()
+	sink := captureStdLog(t)
 
 	pgops.LogNonFatalErr("db.connect", errors.New("postgres://admin:supersecret@127.0.0.1:5432/vrn?password=topsecret"))
 	pgops.LogNonFatalErr("db.query", errors.New("dial failed: postgresql://svc:my-pass@localhost:5432/db token=tok123"))
@@ -89,9 +101,7 @@ func TestErrorLoggingSanitizesSecrets(t *testing.T) {
 }
 
 func TestErrorLoggingFormattedOp(t *testing.T) {
-	sink := &capturedLogSink{}
-	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
-	defer restore()
+	sink := captureStdLog(t)
 
 	pgops.LogNonFatalErrf(nil, "commands.mark_succeeded(id=%s)", "cmd-nil")
 	pgops.LogNonFatalErrf(errors.New("timeout"), "commands.mark_succeeded(id=%s)", "cmd-42")
@@ -106,9 +116,7 @@ func TestErrorLoggingFormattedOp(t *testing.T) {
 }
 
 func TestErrorLoggingConcurrentSafe(t *testing.T) {
-	sink := &capturedLogSink{}
-	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
-	defer restore()
+	sink := captureStdLog(t)
 
 	const workers = 16
 	var wg sync.WaitGroup
@@ -147,9 +155,7 @@ func TestErrorLoggingCrashLocksSyncDirAndDurableWrite(t *testing.T) {
 }
 
 func TestErrorLoggingCoordinatorSSEUnmarshalLogsError(t *testing.T) {
-	sink := &capturedLogSink{}
-	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
-	defer restore()
+	sink := captureStdLog(t)
 
 	ch := make(chan StreamEvent, 1)
 	adapter := &coordination.CoordinatorSSEAdapter{Events: ch}
@@ -187,9 +193,7 @@ func (w *nonFlushingResponseWriter) WriteHeader(statusCode int) {
 }
 
 func TestErrorLoggingSSEUpgradeAndDeadlineBehavior(t *testing.T) {
-	sink := &capturedLogSink{}
-	restore := pgops.SetNonFatalErrLoggerForTest(sink.printf)
-	defer restore()
+	sink := captureStdLog(t)
 
 	broker := events.NewEventBroker(0)
 	defer func() { _ = broker.Shutdown(t.Context()) }()

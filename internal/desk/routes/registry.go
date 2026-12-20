@@ -28,6 +28,7 @@ type RouteACLRule struct {
 	Method       string
 	Path         string
 	PathPrefix   string
+	ExcludePaths []string
 	AllowedRoles []deskkit.PrincipalRole
 }
 
@@ -43,6 +44,8 @@ type compiledACLRule struct {
 	canonicalKey string
 	segments     []routeSegment
 	prefixParts  []string
+	excludePaths []string
+	excludeSet   map[string]bool
 	allowedRoles []deskkit.PrincipalRole
 	roleSet      map[deskkit.PrincipalRole]bool
 }
@@ -153,6 +156,27 @@ func (r *RouteRegistry[Host]) RegisterACL(rule RouteACLRule) error {
 	return nil
 }
 
+// MustRegisterAPI registers a named Huma v2 mount hook or panics on invalid config.
+func (r *RouteRegistry[Host]) MustRegisterAPI(name string, mount FeatureAPIMount[Host]) {
+	if err := r.RegisterAPI(name, mount); err != nil {
+		panic(fmt.Sprintf("desk route registry: %v", err))
+	}
+}
+
+// MustRegisterMux registers a named raw http.ServeMux mount hook or panics on invalid config.
+func (r *RouteRegistry[Host]) MustRegisterMux(name string, mount FeatureMuxMount[Host]) {
+	if err := r.RegisterMux(name, mount); err != nil {
+		panic(fmt.Sprintf("desk route registry: %v", err))
+	}
+}
+
+// MustRegisterACL registers an ACL rule or panics on invalid or conflicting config.
+func (r *RouteRegistry[Host]) MustRegisterACL(rule RouteACLRule) {
+	if err := r.RegisterACL(rule); err != nil {
+		panic(fmt.Sprintf("desk route registry: %v", err))
+	}
+}
+
 // Authorize checks registered ACL rules for the given role, method, and request path.
 // It returns matched=false when no rule matches so callers preserve deny-by-default.
 func (r *RouteRegistry[Host]) Authorize(role deskkit.PrincipalRole, method, reqPath string) (allowed bool, matched bool) {
@@ -171,6 +195,15 @@ func (r *RouteRegistry[Host]) Authorize(role deskkit.PrincipalRole, method, reqP
 		return rule.roleSet[role], true
 	}
 	return false, false
+}
+
+// CanAccess enforces strict deny-by-default authorization for every role, including RoleOperator.
+func (r *RouteRegistry[Host]) CanAccess(role deskkit.PrincipalRole, method, reqPath string) bool {
+	if r == nil {
+		return false
+	}
+	allowed, matched := r.Authorize(role, method, reqPath)
+	return matched && allowed
 }
 
 // ApplyRoutes invokes all registered API and mux mount hooks in deterministic sorted name order.
@@ -243,6 +276,7 @@ func (r *RouteRegistry[Host]) Rules() []RouteACLRule {
 			Method:       rule.method,
 			Path:         rule.path,
 			PathPrefix:   rule.prefix,
+			ExcludePaths: slices.Clone(rule.excludePaths),
 			AllowedRoles: slices.Clone(rule.allowedRoles),
 		}
 	}
@@ -256,30 +290,4 @@ func (r *RouteRegistry[Host]) Reset() {
 	r.apiHooks = make(map[string]FeatureAPIMount[Host])
 	r.muxHooks = make(map[string]FeatureMuxMount[Host])
 	r.aclRules = nil
-}
-
-// ResetForTest snapshots and clears this registry, returning a restore function.
-func (r *RouteRegistry[Host]) ResetForTest() func() {
-	r.mu.Lock()
-	savedAPI := make(map[string]FeatureAPIMount[Host], len(r.apiHooks))
-	for k, v := range r.apiHooks {
-		savedAPI[k] = v
-	}
-	savedMux := make(map[string]FeatureMuxMount[Host], len(r.muxHooks))
-	for k, v := range r.muxHooks {
-		savedMux[k] = v
-	}
-	savedACL := slices.Clone(r.aclRules)
-	r.apiHooks = make(map[string]FeatureAPIMount[Host])
-	r.muxHooks = make(map[string]FeatureMuxMount[Host])
-	r.aclRules = nil
-	r.mu.Unlock()
-
-	return func() {
-		r.mu.Lock()
-		r.apiHooks = savedAPI
-		r.muxHooks = savedMux
-		r.aclRules = savedACL
-		r.mu.Unlock()
-	}
 }

@@ -4,8 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/danielgtaylor/huma/v2"
-
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
 )
@@ -30,7 +29,7 @@ type GitDiffOutput struct {
 
 func ReadGitDiff(ctx context.Context, repos map[string]gitcheck.Repository, project, repoKey, base, head string) (GitDiffResponse, error) {
 	if len(repos) == 0 {
-		return GitDiffResponse{}, huma.Error404NotFound("Git-репозиторий не подключён.")
+		return GitDiffResponse{}, deskkit.NotFound("Git-репозиторий не подключён.")
 	}
 	key := strings.TrimSpace(repoKey)
 	if key == "" {
@@ -45,13 +44,13 @@ func ReadGitDiff(ctx context.Context, repos map[string]gitcheck.Repository, proj
 			}
 		}
 		if !ok {
-			return GitDiffResponse{}, huma.Error404NotFound("Репозиторий не найден.")
+			return GitDiffResponse{}, deskkit.NotFound("Репозиторий не найден.")
 		}
 	}
 
 	diff, err := repo.DiffPatch(ctx, base, head, 0, 0)
 	if err != nil {
-		return GitDiffResponse{}, huma.Error404NotFound(err.Error())
+		return GitDiffResponse{}, deskkit.NotFound(err.Error(), err)
 	}
 	files := make([]gitcheck.PatchFile, len(diff.Files))
 	for i, f := range diff.Files {

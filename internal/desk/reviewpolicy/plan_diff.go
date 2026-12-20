@@ -6,10 +6,10 @@ import (
 	"errors"
 	"strconv"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/openspec"
 )
 
@@ -25,7 +25,7 @@ type planDiffResponse struct {
 func ReadPlanDiff(ctx context.Context, q *dbgen.Queries, project, rawID string) (planDiffResponse, error) {
 	id, err := strconv.ParseInt(rawID, 10, 64)
 	if err != nil || id < 1 {
-		return planDiffResponse{}, huma.Error404NotFound("Сравнение плана не найдено.")
+		return planDiffResponse{}, deskkit.NotFound("Сравнение плана не найдено.")
 	}
 	var old, next openspec.Bundle
 	var from, to int
@@ -34,7 +34,7 @@ func ReadPlanDiff(ctx context.Context, q *dbgen.Queries, project, rawID string) 
 		Repo: project,
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return planDiffResponse{}, huma.Error404NotFound("Сравнение плана не найдено.")
+		return planDiffResponse{}, deskkit.NotFound("Сравнение плана не найдено.")
 	}
 	if err != nil {
 		return planDiffResponse{}, err

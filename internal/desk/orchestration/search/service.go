@@ -4,10 +4,10 @@ import (
 	"context"
 	"encoding/json"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/knowledge"
 	"vernier/internal/gitcheck"
 )
@@ -68,7 +68,7 @@ func (a *Service) KnowledgeRepo() (gitcheck.Repository, bool) {
 func (a *Service) ReadKnowledge(ctx context.Context) (knowledge.KnowledgeResponse, error) {
 	repo, ok := a.KnowledgeRepo()
 	if !ok || a.Project == "" {
-		return knowledge.KnowledgeResponse{}, huma.Error404NotFound("Откройте Почту рабочего проекта.")
+		return knowledge.KnowledgeResponse{}, deskkit.NotFound("Откройте Почту рабочего проекта.")
 	}
 	return a.Cache.Read(ctx, repo, a.CheckSecrets)
 }
@@ -76,7 +76,7 @@ func (a *Service) ReadKnowledge(ctx context.Context) (knowledge.KnowledgeRespons
 func (a *Service) ReadKnowledgeDoc(ctx context.Context, rawPath, rawURI string) (knowledge.KnowledgeDocResponse, error) {
 	repo, ok := a.KnowledgeRepo()
 	if !ok || a.Project == "" {
-		return knowledge.KnowledgeDocResponse{}, huma.Error404NotFound("Откройте Почту рабочего проекта.")
+		return knowledge.KnowledgeDocResponse{}, deskkit.NotFound("Откройте Почту рабочего проекта.")
 	}
 	return knowledge.ReadDocument(ctx, repo, rawPath, rawURI, a.CheckSecrets)
 }

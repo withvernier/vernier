@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 
@@ -72,7 +71,7 @@ func (a *App) Handler(host string) http.Handler {
 	creds := b.Credentials()
 	featureMux := http.NewServeMux()
 	r, api := harness.NewHumaRouter("Vernier Search Test API", "",
-		harness.SecurityMiddleware(harness.SecurityOptions{Host: host, Creds: creds, CanAccess: canAccessAPI}),
+		harness.SecurityMiddleware(harness.SecurityOptions{Host: host, Creds: creds, CanAccess: harness.DefaultCanAccess}),
 		harness.DispatchMiddleware(featureMux),
 	)
 	search.RegisterAPI(api, a.search, func() *knowledge.UniversalSearch {
@@ -96,7 +95,9 @@ func registerSearchTestKnowledgeAPI(a *App, api huma.API) {
 		Path string `query:"path" required:"false"`
 		URI  string `query:"uri" required:"false"`
 	}
-	type knowledgeDocOutput struct{ Body knowledge.KnowledgeDocResponse }
+	type knowledgeDocOutput struct {
+		Body knowledge.KnowledgeDocResponse
+	}
 	huma.Register(api, huma.Operation{
 		OperationID: "get-knowledge", Method: http.MethodGet, Path: "/api/knowledge",
 	}, func(ctx context.Context, _ *struct{}) (*knowledgeOutput, error) {
@@ -172,35 +173,4 @@ func (a *App) handleAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	harness.WriteJSON(w, http.StatusOK, result)
-}
-
-func canAccessAPI(p deskkit.Principal, method, path string) bool {
-	if path == "/api/rag/models/pull" {
-		return p.Role == RoleOperator
-	}
-	if allowed, matched := defaultRouteRegistry.Authorize(p.Role, method, path); matched {
-		return allowed
-	}
-	if p.Role == RoleOperator {
-		return true
-	}
-	if p.Role != RoleAgent {
-		return false
-	}
-	switch {
-	case path == "/api/state" && method == http.MethodGet:
-		return true
-	case path == "/api/action" && method == http.MethodPost:
-		return true
-	case (path == "/api/search" || path == "/api/find") && method == http.MethodPost:
-		return true
-	case (path == "/api/knowledge" || path == "/api/knowledge/doc") && method == http.MethodGet:
-		return true
-	case strings.HasPrefix(path, "/api/git/") && method == http.MethodGet:
-		return true
-	case strings.HasPrefix(path, "/api/claims") && method == http.MethodGet:
-		return true
-	default:
-		return false
-	}
 }

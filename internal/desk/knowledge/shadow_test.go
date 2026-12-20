@@ -9,8 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
-
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 )
 
@@ -114,8 +113,8 @@ func TestDocumentPathBindsURIToSelectedRepo(t *testing.T) {
 		{"docs/.private/guide.md", "", http.StatusBadRequest},
 	} {
 		path, err := resolveKnowledgeDocRequestPath(tc.path, tc.uri, "current")
-		var status huma.StatusError
-		if path != "" || !errors.As(err, &status) || status.GetStatus() != tc.status {
+		var appErr *deskkit.Error
+		if path != "" || !errors.As(err, &appErr) || appErr.HTTPStatus() != tc.status {
 			t.Fatalf("path %q and URI %q resolved to %q with %v", tc.path, tc.uri, path, err)
 		}
 	}

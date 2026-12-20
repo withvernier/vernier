@@ -6,8 +6,7 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/danielgtaylor/huma/v2"
-
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/runtimeconfig"
 )
@@ -38,15 +37,15 @@ func (a *PRService) Connect(ctx context.Context, reqRemoteURL, reqProvider strin
 		remoteURL = originURL
 	}
 	if remoteURL == "" {
-		return nil, gitcheck.PRAPIRemoteInfo{}, huma.NewError(http.StatusBadRequest, "Remote URL is required or repository origin remote must be configured.")
+		return nil, gitcheck.PRAPIRemoteInfo{}, deskkit.BadRequest("Remote URL is required or repository origin remote must be configured.")
 	}
 	profile, err := runtimeconfig.Load()
 	if err != nil {
-		return nil, gitcheck.PRAPIRemoteInfo{}, huma.NewError(http.StatusInternalServerError, err.Error())
+		return nil, gitcheck.PRAPIRemoteInfo{}, deskkit.Internal(err.Error(), err)
 	}
 	remote, err := gitcheck.ParsePRRemoteWithProfile(remoteURL, provider, profile.Integrations)
 	if err != nil {
-		return nil, gitcheck.PRAPIRemoteInfo{}, huma.NewError(http.StatusBadRequest, err.Error())
+		return nil, gitcheck.PRAPIRemoteInfo{}, deskkit.BadRequest(err.Error(), err)
 	}
 
 	var token string
@@ -59,7 +58,7 @@ func (a *PRService) Connect(ctx context.Context, reqRemoteURL, reqProvider strin
 			return nil, remote, nil
 		}
 		if tokErr != nil {
-			return nil, remote, huma.NewError(http.StatusForbidden, tokErr.Error())
+			return nil, remote, deskkit.Forbidden(tokErr.Error(), tokErr)
 		}
 		token = tok
 	}
@@ -72,7 +71,7 @@ func (a *PRService) Connect(ctx context.Context, reqRemoteURL, reqProvider strin
 	}
 	client, err := gitcheck.NewPRProviderClient(remote, token, cfg)
 	if err != nil {
-		return nil, remote, huma.NewError(http.StatusBadRequest, err.Error())
+		return nil, remote, deskkit.BadRequest(err.Error(), err)
 	}
 	return client, remote, nil
 }

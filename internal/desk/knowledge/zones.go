@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/jackc/pgx/v5"
 
 	"vernier/internal/desk/dbgen"
@@ -291,7 +290,7 @@ func (a *Zones) UpsertContextZoneForPrincipal(ctx context.Context, req ContextZo
 				return ContextZoneRecord{}, err
 			}
 			if !readable {
-				return ContextZoneRecord{}, huma.Error403Forbidden(uniformDenied)
+				return ContextZoneRecord{}, deskkit.Forbidden(uniformDenied)
 			}
 		}
 		exists, err := q.ZoneBlobExists(ctx, blobSHA)
@@ -300,7 +299,7 @@ func (a *Zones) UpsertContextZoneForPrincipal(ctx context.Context, req ContextZo
 		}
 		if !exists {
 			if !p.IsOperator() {
-				return ContextZoneRecord{}, huma.Error403Forbidden("Указанный blob_sha256 недоступен для привязки агентом")
+				return ContextZoneRecord{}, deskkit.Forbidden("Указанный blob_sha256 недоступен для привязки агентом")
 			}
 			return ContextZoneRecord{}, deskkit.Problem("Указанный blob_sha256 не найден в desk_blobs")
 		}

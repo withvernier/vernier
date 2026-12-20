@@ -30,7 +30,6 @@ import (
 	"vernier/internal/gitcheck"
 	"vernier/internal/jira"
 	"vernier/internal/rag"
-	"vernier/internal/research"
 	"vernier/internal/runtimeconfig"
 )
 
@@ -40,7 +39,6 @@ type App struct {
 	coordOnce        sync.Once
 	coordService     *coordination.Services
 	facts            atomic.Pointer[delivery.CompletionFactsStore]
-	researchOverride atomic.Pointer[research.Client]
 	listenPort       branches.RuntimePort
 	prProvider       atomic.Pointer[integrations.ProviderConfig]
 	prPush           atomic.Pointer[integrations.PushFunc]

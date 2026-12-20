@@ -12,10 +12,10 @@ import (
 	"sync"
 	"time"
 
-	"github.com/danielgtaylor/huma/v2"
 	"github.com/gofrs/flock"
 
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
@@ -92,7 +92,7 @@ func LockRepoMerge(ctx context.Context, repoPath string) (func(), error) {
 // Only the project mailbox exposes this operation. The agent action endpoint has no merge command.
 func (a *Service) MergeFromMail(ctx context.Context, input MergeRequest) (MergeResponse, error) {
 	if !input.confirmed() {
-		return MergeResponse{}, huma.Error400BadRequest("Подтвердите обе ветки и версию в письме слияния.")
+		return MergeResponse{}, deskkit.BadRequest("Подтвердите обе ветки и версию в письме слияния.")
 	}
 	ctx, cancel := a.MergeContext(ctx)
 	defer cancel()

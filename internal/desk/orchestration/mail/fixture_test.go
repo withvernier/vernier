@@ -121,7 +121,7 @@ func (a *App) Handler(host string) http.Handler {
 	}))
 	adapter := testMailAdapter{app: a, b: b}
 	handlers := mail.API[any]{
-		AgentActions: map[string]bool{"receive": true, "ask": true, "critical": true, "plan": true, "start": true, "submit": true},
+		AgentActions: harness.AgentAllowedActions,
 		Commands:     adapter,
 		State:        mail.State{Source: adapter, Enricher: adapter},
 	}

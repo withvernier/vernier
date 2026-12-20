@@ -14,8 +14,6 @@ import (
 	"vernier/internal/gitcheck"
 )
 
-const mergeChecksReadOnlyDenyMsg = "Доступ к списку имён проверок A4 разрешён только агенту или оператору."
-
 // AgentMergeChecksResponse exposes only registered A4 scenario names and wildcard
 // metadata. Shell commands are intentionally omitted from the response model.
 type AgentMergeChecksResponse struct {
@@ -45,11 +43,7 @@ func RegisterChecksAPI(api huma.API, primary func() (gitcheck.Repository, bool),
 			http.StatusNotFound,
 			http.StatusInternalServerError,
 		},
-	}, func(ctx context.Context, in *agentMergeChecksInput) (*agentMergeChecksOutput, error) {
-		p := deskkit.PrincipalFromContext(ctx)
-		if !p.IsAgent() && !p.IsOperator() {
-			return nil, huma.Error403Forbidden(mergeChecksReadOnlyDenyMsg)
-		}
+	}, func(_ context.Context, in *agentMergeChecksInput) (*agentMergeChecksOutput, error) {
 		resp, err := listMergeCheckNames(in.Repo, primary, repos)
 		if err != nil {
 			return nil, err

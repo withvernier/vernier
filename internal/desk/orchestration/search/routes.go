@@ -96,9 +96,6 @@ func RegisterAPI(api huma.API, service func() *Service, universal func() *knowle
 			http.StatusInternalServerError,
 		},
 	}, func(ctx context.Context, in *universalSearchInput) (*universalSearchOutput, error) {
-		if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-			return nil, huma.Error403Forbidden("Универсальный поиск доступен только оператору.")
-		}
 		resp, code := universal().SearchUniversal(ctx, in.Body)
 		return &universalSearchOutput{Status: code, Body: resp}, nil
 	})

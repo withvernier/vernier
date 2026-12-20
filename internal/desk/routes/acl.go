@@ -44,10 +44,43 @@ func compileACLRule(rule RouteACLRule) (compiledACLRule, error) {
 		compiled.prefixParts = parts
 		compiled.canonicalKey = "prefix:" + rule.PathPrefix
 	}
+	if err := compileExcludePaths(&compiled, rule.ExcludePaths); err != nil {
+		return compiledACLRule{}, err
+	}
 	if err := checkReservedBoundary(compiled); err != nil {
 		return compiledACLRule{}, err
 	}
 	return compiled, nil
+}
+
+func compileExcludePaths(compiled *compiledACLRule, raw []string) error {
+	if len(raw) == 0 {
+		return nil
+	}
+	set := make(map[string]bool, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		segs, _, err := parseACLPath(p)
+		if err != nil {
+			return fmt.Errorf("invalid ExcludePaths entry %q: %w", p, err)
+		}
+		for _, s := range segs {
+			if s.isParam {
+				return fmt.Errorf("ExcludePaths entry %q must be a literal path without placeholders", p)
+			}
+		}
+		if !compiled.matches(p) {
+			return fmt.Errorf("ExcludePaths entry %q is not matched by rule %s %s", p, compiled.method, compiled.patternDisplay())
+		}
+		if !set[p] {
+			set[p] = true
+			out = append(out, p)
+		}
+	}
+	slices.Sort(out)
+	compiled.excludePaths = out
+	compiled.excludeSet = set
+	return nil
 }
 
 func isValidACLMethod(method string) bool {
@@ -188,8 +221,26 @@ func ruleIntersectsPrefix(rule compiledACLRule, pfx string) bool {
 	return aclRulesOverlap(rule, probe)
 }
 
+func isExactLiteralRule(r compiledACLRule) bool {
+	if r.prefix != "" || r.path == "" {
+		return false
+	}
+	for _, s := range r.segments {
+		if s.isParam {
+			return false
+		}
+	}
+	return true
+}
+
 func aclRulesOverlap(a, b compiledACLRule) bool {
 	if a.method != b.method {
+		return false
+	}
+	if isExactLiteralRule(a) && b.excludeSet[a.path] {
+		return false
+	}
+	if isExactLiteralRule(b) && a.excludeSet[b.path] {
 		return false
 	}
 	if a.prefix != "" && b.prefix != "" {
@@ -229,6 +280,9 @@ func (r compiledACLRule) patternDisplay() string {
 }
 
 func (r compiledACLRule) matches(reqPath string) bool {
+	if r.excludeSet[reqPath] {
+		return false
+	}
 	if r.prefix != "" {
 		return strings.HasPrefix(reqPath, r.prefix)
 	}

@@ -2,10 +2,10 @@ package routes
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"time"
 
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/openspec"
 )
 
@@ -22,6 +22,5 @@ func ServeCatalog(w http.ResponseWriter, r *http.Request, repoPath string) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(registry)
+	deskkit.WriteJSON(w, http.StatusOK, registry)
 }

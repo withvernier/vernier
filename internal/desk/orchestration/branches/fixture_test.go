@@ -20,9 +20,11 @@ const (
 	origin   = "http://" + testHost
 )
 
-func initTestGitRepo(t *testing.T) string                              { return desktest.InitGitRepo(t) }
-func newTempDeskDir(t *testing.T, p string) string                     { return desktest.TempDeskDir(t, p) }
-func attachOperatorSession(r *http.Request, h http.Handler, host string) { harness.AttachOperatorSession(r, h, host) }
+func initTestGitRepo(t *testing.T) string          { return desktest.InitGitRepo(t) }
+func newTempDeskDir(t *testing.T, p string) string { return desktest.TempDeskDir(t, p) }
+func attachOperatorSession(r *http.Request, h http.Handler, host string) {
+	harness.AttachOperatorSession(r, h, host)
+}
 
 type App struct {
 	db         *pgxpool.Pool
@@ -87,11 +89,9 @@ func (a *App) Handler(host string) http.Handler {
 	creds := a.base().Credentials()
 	r := chi.NewRouter()
 	r.Use(harness.SecurityMiddleware(harness.SecurityOptions{
-		Host:  host,
-		Creds: creds,
-		CanAccess: func(p deskkit.Principal, _, _ string) bool {
-			return p.IsOperator() || p.IsAgent()
-		},
+		Host:      host,
+		Creds:     creds,
+		CanAccess: harness.DefaultCanAccess,
 	}))
 	r.Get("/", func(w http.ResponseWriter, req *http.Request) {
 		creds.IssueOperatorSessionCookie(w, req, host)

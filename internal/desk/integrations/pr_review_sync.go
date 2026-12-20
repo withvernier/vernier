@@ -11,8 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/danielgtaylor/huma/v2"
-
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/security"
@@ -107,21 +105,21 @@ type PrRemoteImportCommentsResponse struct {
 
 func (p PullRequests) Create(ctx context.Context, rawBody []byte) (gitcheck.PRInfo, error) {
 	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		return gitcheck.PRInfo{}, huma.Error403Forbidden("Only operator may create remote pull requests.")
+		return gitcheck.PRInfo{}, deskkit.Forbidden("Only operator may create remote pull requests.")
 	}
 	var req PrRemoteCreateRequest
 	if err := decodeStrictJSONBody(bytes.NewReader(rawBody), &req); err != nil {
-		return gitcheck.PRInfo{}, huma.Error400BadRequest("Invalid JSON request body.")
+		return gitcheck.PRInfo{}, deskkit.BadRequest("Invalid JSON request body.", err)
 	}
 	if !req.ConfirmL4 {
-		return gitcheck.PRInfo{}, huma.Error400BadRequest("Explicit A4 confirmation (confirm_l4: true) is required.")
+		return gitcheck.PRInfo{}, deskkit.BadRequest("Explicit A4 confirmation (confirm_l4: true) is required.")
 	}
 	client, _, err := p.Connect(ctx, req.RemoteURL, req.Provider)
 	if err != nil {
 		return gitcheck.PRInfo{}, err
 	}
 	if client == nil {
-		return gitcheck.PRInfo{}, huma.Error412PreconditionFailed("Operator PR token is not configured.")
+		return gitcheck.PRInfo{}, deskkit.PreconditionFailed("Operator PR token is not configured.")
 	}
 	info, err := client.CreatePR(ctx, gitcheck.CreatePRRequest{
 		SourceBranch: req.SourceBranch,
@@ -132,18 +130,18 @@ func (p PullRequests) Create(ctx context.Context, rawBody []byte) (gitcheck.PRIn
 		Reviewers:    req.Reviewers,
 	})
 	if err != nil {
-		return gitcheck.PRInfo{}, huma.Error502BadGateway(err.Error())
+		return gitcheck.PRInfo{}, deskkit.BadGateway(err.Error(), err)
 	}
 	return info, nil
 }
 
 func (p PullRequests) Status(ctx context.Context, in *PrRemoteStatusInput) (PrRemoteStatusResponse, error) {
 	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		return PrRemoteStatusResponse{}, huma.Error403Forbidden("Only operator may inspect remote pull request status.")
+		return PrRemoteStatusResponse{}, deskkit.Forbidden("Only operator may inspect remote pull request status.")
 	}
 	prNum, err := parsePRNumberQuery(in.PRNumber, in.Number)
 	if err != nil {
-		return PrRemoteStatusResponse{}, huma.Error400BadRequest(err.Error())
+		return PrRemoteStatusResponse{}, deskkit.BadRequest(err.Error(), err)
 	}
 	client, remote, err := p.Connect(ctx, in.RemoteURL, in.Provider)
 	if err != nil {
@@ -159,11 +157,11 @@ func (p PullRequests) Status(ctx context.Context, in *PrRemoteStatusInput) (PrRe
 		}, nil
 	}
 	if prNum <= 0 {
-		return PrRemoteStatusResponse{}, huma.Error400BadRequest("Query parameter pr_number must be a positive integer.")
+		return PrRemoteStatusResponse{}, deskkit.BadRequest("Query parameter pr_number must be a positive integer.")
 	}
 	prStatus, err := client.GetPRStatus(ctx, gitcheck.PRRef{Number: prNum})
 	if err != nil {
-		return PrRemoteStatusResponse{}, huma.Error502BadGateway(err.Error())
+		return PrRemoteStatusResponse{}, deskkit.BadGateway(err.Error(), err)
 	}
 	return PrRemoteStatusResponse{
 		Provider:        prStatus.Provider,
@@ -179,29 +177,29 @@ func (p PullRequests) Status(ctx context.Context, in *PrRemoteStatusInput) (PrRe
 
 func (p PullRequests) ImportComments(ctx context.Context, rawBody []byte) (PrRemoteImportCommentsResponse, error) {
 	if !deskkit.PrincipalFromContext(ctx).IsOperator() {
-		return PrRemoteImportCommentsResponse{}, huma.Error403Forbidden("Only operator may import remote pull request comments.")
+		return PrRemoteImportCommentsResponse{}, deskkit.Forbidden("Only operator may import remote pull request comments.")
 	}
 	var req PrRemoteImportCommentsRequest
 	if err := decodeStrictJSONBody(bytes.NewReader(rawBody), &req); err != nil {
-		return PrRemoteImportCommentsResponse{}, huma.Error400BadRequest("Invalid JSON request body.")
+		return PrRemoteImportCommentsResponse{}, deskkit.BadRequest("Invalid JSON request body.", err)
 	}
 	prNum := req.PRNumber
 	if prNum == 0 {
 		prNum = req.Number
 	}
 	if prNum <= 0 {
-		return PrRemoteImportCommentsResponse{}, huma.Error400BadRequest("Field pr_number must be a positive integer.")
+		return PrRemoteImportCommentsResponse{}, deskkit.BadRequest("Field pr_number must be a positive integer.")
 	}
 	client, remote, err := p.Connect(ctx, req.RemoteURL, req.Provider)
 	if err != nil {
 		return PrRemoteImportCommentsResponse{}, err
 	}
 	if client == nil {
-		return PrRemoteImportCommentsResponse{}, huma.Error412PreconditionFailed("Operator PR token is not configured.")
+		return PrRemoteImportCommentsResponse{}, deskkit.PreconditionFailed("Operator PR token is not configured.")
 	}
 	rawComments, err := client.ListPRComments(ctx, gitcheck.PRRef{Number: prNum})
 	if err != nil {
-		return PrRemoteImportCommentsResponse{}, huma.Error502BadGateway(err.Error())
+		return PrRemoteImportCommentsResponse{}, deskkit.BadGateway(err.Error(), err)
 	}
 
 	sanitized := make([]SanitizedPRComment, 0, len(rawComments))
@@ -209,7 +207,7 @@ func (p PullRequests) ImportComments(ctx context.Context, rawBody []byte) (PrRem
 	for _, comment := range rawComments {
 		item, err := sanitizePRReviewComment(ctx, string(remote.Provider), prNum, comment)
 		if err != nil {
-			return PrRemoteImportCommentsResponse{}, huma.Error500InternalServerError("Failed to audit imported PR comments.")
+			return PrRemoteImportCommentsResponse{}, deskkit.Internal("Failed to audit imported PR comments.", err)
 		}
 		if item.Tainted {
 			taintedCount++

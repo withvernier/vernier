@@ -6,8 +6,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/danielgtaylor/huma/v2"
-
+	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 	"vernier/internal/openspec"
 	"vernier/internal/rag"
@@ -59,23 +58,23 @@ func ReadDocument(ctx context.Context, repo gitcheck.Repository, rawPath, rawURI
 	}
 	sha, err := repo.Head(ctx, repo.Branch)
 	if err != nil {
-		return KnowledgeDocResponse{}, huma.Error503ServiceUnavailable("Целевая ветка Git недоступна.")
+		return KnowledgeDocResponse{}, deskkit.ServiceUnavailable("Целевая ветка Git недоступна.", err)
 	}
 	files, err := repo.DocumentsWithLimit(ctx, sha, 1, MaxLocalSearchDocBytes, func(name string) bool {
 		return name == relPath && IsLocalSearchDocument(name)
 	}, relPath)
 	if err != nil {
-		return KnowledgeDocResponse{}, huma.Error422UnprocessableEntity("Документ недоступен для чтения: проверьте тип, symlink и размер файла в Git.")
+		return KnowledgeDocResponse{}, deskkit.UnprocessableEntity("Документ недоступен для чтения: проверьте тип, symlink и размер файла в Git.", err)
 	}
 	body, ok := files[relPath]
 	if !ok {
-		return KnowledgeDocResponse{}, huma.Error404NotFound("Документ не найден в целевой ветке Git.")
+		return KnowledgeDocResponse{}, deskkit.NotFound("Документ не найден в целевой ветке Git.")
 	}
 	if len(body) > MaxLocalSearchDocBytes || !utf8.ValidString(body) || strings.IndexByte(body, 0) >= 0 {
-		return KnowledgeDocResponse{}, huma.Error422UnprocessableEntity("Документ содержит некорректный UTF-8, NUL-байты или превышает допустимый размер.")
+		return KnowledgeDocResponse{}, deskkit.UnprocessableEntity("Документ содержит некорректный UTF-8, NUL-байты или превышает допустимый размер.")
 	}
 	if checkNoSecrets == nil || checkNoSecrets(ctx, body) != nil {
-		return KnowledgeDocResponse{}, huma.Error422UnprocessableEntity("Документ скрыт политикой безопасности: обнаружены возможные секреты или проверка недоступна.")
+		return KnowledgeDocResponse{}, deskkit.UnprocessableEntity("Документ скрыт политикой безопасности: обнаружены возможные секреты или проверка недоступна.")
 	}
 
 	var updatedAt, updatedSHA string
@@ -111,12 +110,12 @@ func hasControlByte(s string) bool {
 
 func resolveKnowledgeDocRequestPath(rawPath, rawURI, repoKey string) (string, error) {
 	if hasControlByte(rawPath) || hasControlByte(rawURI) {
-		return "", huma.Error400BadRequest("Некорректный путь документа: обнаружены управляющие символы.")
+		return "", deskkit.BadRequest("Некорректный путь документа: обнаружены управляющие символы.")
 	}
 	p := strings.Trim(rawPath, " ")
 	u := strings.Trim(rawURI, " ")
 	if p == "" && u == "" {
-		return "", huma.Error400BadRequest("Укажите параметр path или uri.")
+		return "", deskkit.BadRequest("Укажите параметр path или uri.")
 	}
 	var normP, normU string
 	var err error
@@ -133,7 +132,7 @@ func resolveKnowledgeDocRequestPath(rawPath, rawURI, repoKey string) (string, er
 		}
 	}
 	if normP != "" && normU != "" && normP != normU {
-		return "", huma.Error400BadRequest("Параметры path и uri указывают на разные документы.")
+		return "", deskkit.BadRequest("Параметры path и uri указывают на разные документы.")
 	}
 	if normP != "" {
 		return normP, nil
@@ -143,16 +142,16 @@ func resolveKnowledgeDocRequestPath(rawPath, rawURI, repoKey string) (string, er
 
 func normalizeKnowledgeDocPath(raw, repoKey string) (string, error) {
 	if raw == "" || len(raw) > maxKnowledgeDocPathBytes || hasControlByte(raw) || !utf8.ValidString(raw) {
-		return "", huma.Error400BadRequest("Некорректный путь документа.")
+		return "", deskkit.BadRequest("Некорректный путь документа.")
 	}
 	if strings.ContainsAny(raw, "\\?#") {
-		return "", huma.Error400BadRequest("Некорректный путь документа.")
+		return "", deskkit.BadRequest("Некорректный путь документа.")
 	}
 
 	rel := raw
 	if strings.Contains(raw, "://") {
 		if rag.ValidateResourceURI(raw, "") != nil {
-			return "", huma.Error400BadRequest("Некорректный vernier:// URI документа.")
+			return "", deskkit.BadRequest("Некорректный vernier:// URI документа.")
 		}
 		resPath, _ := stripKnowledgeResourcePrefix(raw)
 		switch {
@@ -160,37 +159,37 @@ func normalizeKnowledgeDocPath(raw, repoKey string) (string, error) {
 			rest := strings.TrimPrefix(resPath, "git/")
 			uriRepoKey, docRel, ok := strings.Cut(rest, "/")
 			if !ok || uriRepoKey == "" || docRel == "" {
-				return "", huma.Error400BadRequest("Некорректный vernier:// URI репозитория.")
+				return "", deskkit.BadRequest("Некорректный vernier:// URI репозитория.")
 			}
 			if repoKey == "" || uriRepoKey != repoKey {
-				return "", huma.Error403Forbidden("Доступ к документам другого репозитория запрещён.")
+				return "", deskkit.Forbidden("Доступ к документам другого репозитория запрещён.")
 			}
 			rel = docRel
 		case strings.HasPrefix(resPath, "local/"):
 			rel = strings.TrimPrefix(resPath, "local/")
 			if rel == "" {
-				return "", huma.Error400BadRequest("Некорректный локальный vernier:// URI.")
+				return "", deskkit.BadRequest("Некорректный локальный vernier:// URI.")
 			}
 		default:
-			return "", huma.Error403Forbidden("Доступ к указанному пространству URI запрещён.")
+			return "", deskkit.Forbidden("Доступ к указанному пространству URI запрещён.")
 		}
 	} else if strings.HasPrefix(raw, "/") || strings.HasPrefix(raw, "~") || strings.Contains(raw, ":") {
-		return "", huma.Error400BadRequest("Допускаются только относительные пути внутри разрешённых корней документации.")
+		return "", deskkit.BadRequest("Допускаются только относительные пути внутри разрешённых корней документации.")
 	}
 
 	if rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") {
-		return "", huma.Error400BadRequest("Некорректный относительный путь документа.")
+		return "", deskkit.BadRequest("Некорректный относительный путь документа.")
 	}
 	for seg := range strings.SplitSeq(rel, "/") {
 		if seg == "" || seg == "." || seg == ".." || strings.HasPrefix(seg, ".") {
-			return "", huma.Error400BadRequest("Недопустимый сегмент пути документа.")
+			return "", deskkit.BadRequest("Недопустимый сегмент пути документа.")
 		}
 	}
 	if path.Clean(rel) != rel {
-		return "", huma.Error400BadRequest("Неканонический путь документа.")
+		return "", deskkit.BadRequest("Неканонический путь документа.")
 	}
 	if !isAllowedKnowledgeDocRoot(rel) || !IsLocalSearchDocument(rel) {
-		return "", huma.Error400BadRequest("Путь находится вне разрешённых корней базы знаний.")
+		return "", deskkit.BadRequest("Путь находится вне разрешённых корней базы знаний.")
 	}
 	return rel, nil
 }
