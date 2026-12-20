@@ -33,6 +33,7 @@ const (
 
 // Base holds the shared state for test App adapters.
 type Base struct {
+	mu         sync.RWMutex
 	DB         *pgxpool.Pool
 	Project    string
 	Repos      map[string]gitcheck.Repository
@@ -48,8 +49,37 @@ type Base struct {
 	activeBranch string
 }
 
+type baseSnapshot struct {
+	db         *pgxpool.Pool
+	project    string
+	repos      map[string]gitcheck.Repository
+	authRoot   string
+	stateQuery string
+	jira       *jira.Client
+	stream     *events.Hub
+}
+
+func (b *Base) snapshot() baseSnapshot {
+	if b == nil {
+		return baseSnapshot{}
+	}
+	b.mu.RLock()
+	defer b.mu.RUnlock()
+	return baseSnapshot{
+		db:         b.DB,
+		project:    b.Project,
+		repos:      b.Repos,
+		authRoot:   b.AuthRoot,
+		stateQuery: b.StateQuery,
+		jira:       b.Jira,
+		stream:     b.Stream,
+	}
+}
+
 // Sync copies adapter fields into Base so tests constructing &App{...} literals work.
 func (b *Base) Sync(db *pgxpool.Pool, proj string, repos map[string]gitcheck.Repository, authRoot, stateQuery string, jiraClient *jira.Client, stream *events.Hub) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	b.DB = db
 	b.Project = proj
 	b.Repos = repos
@@ -66,14 +96,14 @@ func (b *Base) Sync(db *pgxpool.Pool, proj string, repos map[string]gitcheck.Rep
 }
 
 func (b *Base) Hub() *events.Hub {
-	if b.Stream != nil {
-		return b.Stream
+	if s := b.snapshot().stream; s != nil {
+		return s
 	}
 	return &b.ownStream
 }
 
 func (b *Base) Credentials() *auth.Credentials {
-	b.Auth.EnsureAuth(b.AuthRoot)
+	b.Auth.EnsureAuth(b.snapshot().authRoot)
 	return &b.Auth
 }
 
@@ -96,16 +126,14 @@ func (b *Base) SetBranchMirror(base, active string) {
 }
 
 func (b *Base) PrimaryRepo() (gitcheck.Repository, bool) {
-	if b == nil {
-		return gitcheck.Repository{}, false
-	}
-	if b.Project != "" {
-		if repo, ok := b.Repos[b.Project]; ok {
+	snap := b.snapshot()
+	if snap.project != "" {
+		if repo, ok := snap.repos[snap.project]; ok {
 			return repo, true
 		}
 	}
-	if len(b.Repos) == 1 {
-		for _, repo := range b.Repos {
+	if len(snap.repos) == 1 {
+		for _, repo := range snap.repos {
 			return repo, true
 		}
 	}
@@ -147,10 +175,8 @@ func (b *Base) ActiveRepo() (gitcheck.Repository, bool) {
 }
 
 func (b *Base) RepoForBranch(key, branch string) (gitcheck.Repository, bool) {
-	if b == nil {
-		return gitcheck.Repository{}, false
-	}
-	repo, ok := b.Repos[key]
+	snap := b.snapshot()
+	repo, ok := snap.repos[key]
 	if !ok {
 		return gitcheck.Repository{}, false
 	}
@@ -168,12 +194,13 @@ func (b *Base) LoadActivePolicy() reviewpolicy.RiskPolicy {
 }
 
 func (b *Base) ReadRawState(ctx context.Context) (json.RawMessage, error) {
+	snap := b.snapshot()
 	var raw json.RawMessage
-	err := b.DB.QueryRow(ctx, b.StateQuery).Scan(&raw)
+	err := snap.db.QueryRow(ctx, snap.stateQuery).Scan(&raw)
 	return raw, err
 }
 
-func (b *Base) Commands() *commands.Store { return &commands.Store{DB: b.DB} }
+func (b *Base) Commands() *commands.Store { return &commands.Store{DB: b.snapshot().db} }
 
 // ExecuteIdempotentAction runs a Desk action command with idempotency tracking.
 func (b *Base) ExecuteIdempotentAction(ctx context.Context, actor, id string, payload any, apply func() (transaction.Result, bool, error)) (transaction.Result, error) {
@@ -181,10 +208,11 @@ func (b *Base) ExecuteIdempotentAction(ctx context.Context, actor, id string, pa
 }
 
 func (b *Base) ReconcileReservedCommands(ctx context.Context) error {
-	if b == nil || b.DB == nil {
+	db := b.snapshot().db
+	if db == nil {
 		return nil
 	}
-	_, err := crashdb.New(b.DB).CrashReconcileAllReservedCommands(ctx, crashdb.CrashReconcileAllReservedCommandsParams{
+	_, err := crashdb.New(db).CrashReconcileAllReservedCommands(ctx, crashdb.CrashReconcileAllReservedCommandsParams{
 		NextStatus:     commands.CommandStatusUncertain,
 		ErrorText:      "Сервер перезапущен до завершения команды. Проверьте состояние перед повтором.",
 		ExpectedStatus: commands.CommandStatusReserved,
@@ -207,6 +235,7 @@ type TxOptions struct {
 }
 
 func (b *Base) Transactions(opts TxOptions) *transaction.Services {
+	snap := b.snapshot()
 	resolver := opts.BranchResolver
 	if resolver == nil {
 		if opts.DefaultPolicy {
@@ -216,11 +245,11 @@ func (b *Base) Transactions(opts TxOptions) *transaction.Services {
 		}
 	}
 	return &transaction.Services{
-		DB:                   b.DB,
-		Project:              b.Project,
-		Repos:                b.Repos,
-		Jira:                 b.Jira,
-		StateQuery:           b.StateQuery,
+		DB:                   snap.db,
+		Project:              snap.project,
+		Repos:                snap.repos,
+		Jira:                 snap.jira,
+		StateQuery:           snap.stateQuery,
 		BranchResolver:       resolver,
 		Events:               b.Hub(),
 		Merges:               opts.Merges,
@@ -234,8 +263,9 @@ func (b *Base) BuildScheduleSnapshot(ctx context.Context) (schedule.Snapshot, sc
 	if err != nil {
 		return schedule.Snapshot{}, schedule.Report{}, fmt.Errorf("read desk state: %w", err)
 	}
-	repos := make(map[string]schedule.Repo, len(b.Repos))
-	for k, r := range b.Repos {
+	snapRepos := b.snapshot().repos
+	repos := make(map[string]schedule.Repo, len(snapRepos))
+	for k, r := range snapRepos {
 		repos[k] = schedule.Repo{Path: r.Path, Branch: r.Branch}
 	}
 	snap, err := schedule.DecodeSnapshot(rawState, repos)

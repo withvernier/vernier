@@ -61,11 +61,12 @@ func (b *Base) Change(ctx context.Context, txSvc *transaction.Services, c transa
 		}
 	}
 
+	snap := b.snapshot()
 	perTask := revision.PerTask(c)
 	var preflight *transaction.ActionPreflight
 	if perTask && (c.Action == "start" || c.Action == "submit") {
 		var err error
-		preflight, err = preflightActionWithRevFloor(ctx, b.DB, txSvc, c)
+		preflight, err = preflightActionWithRevFloor(ctx, snap.db, txSvc, c)
 		if err != nil {
 			return transaction.Result{}, err
 		}
@@ -74,15 +75,15 @@ func (b *Base) Change(ctx context.Context, txSvc *transaction.Services, c transa
 
 	var preLockTasks []string
 	if !perTask {
-		preLockTasks = ResolvePreLockTaskIDs(ctx, b.DB, txSvc, c, opts.ReturnMergeExtra)
+		preLockTasks = ResolvePreLockTaskIDs(ctx, snap.db, txSvc, c, opts.ReturnMergeExtra)
 	}
 
 	var (
 		result  transaction.Result
 		nextRev int64
 	)
-	err := pgx.BeginFunc(ctx, b.DB, func(tx pgx.Tx) error {
-		repo := b.Project
+	err := pgx.BeginFunc(ctx, snap.db, func(tx pgx.Tx) error {
+		repo := snap.project
 		if repo == "" && preflight != nil {
 			repo = preflight.Repository()
 		}

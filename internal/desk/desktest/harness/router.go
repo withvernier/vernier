@@ -244,8 +244,9 @@ func RegisterPRAPI(
 	provider func() *integrations.ProviderConfig,
 	push func() *integrations.PushFunc,
 ) {
+	snap := b.snapshot()
 	svc := &integrations.PRService{
-		DB: b.DB, Project: b.Project, Repos: b.Repos,
+		DB: snap.db, Project: snap.project, Repos: snap.repos,
 		ActiveBranch: b.ActiveBranch, BaseBranch: b.BaseBranch, Lock: lock,
 	}
 	remote := integrations.PullRequests{Connect: func(ctx context.Context, url, prov string) (*gitcheck.PRProviderClient, gitcheck.PRAPIRemoteInfo, error) {
