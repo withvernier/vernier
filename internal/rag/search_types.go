@@ -8,15 +8,15 @@ import (
 )
 
 const (
-	maxHits         = 8
-	maxQueryBytes   = 1000
-	resourcePrefix  = "viking://resources/"
-	maxDecodePasses = 2
+	maxHits              = 8
+	maxQueryBytes        = 1000
+	resourcePrefix       = "vernier://resources/"
+	legacyResourcePrefix = "viking://resources/"
+	maxDecodePasses      = 2
 )
 
 // Backends, modes, and statuses identify the search provider and outcome.
 const (
-	BackendOpenViking      = "openviking"
 	BackendLocalBM25       = "local_bm25"
 	ModeTextFallback       = "text_fallback"
 	ModeBM25Fallback       = "bm25_fallback"
@@ -35,7 +35,7 @@ var (
 	ErrAccessUnknown      = errors.New("не удалось подтвердить доступ к источнику")
 	ErrBadQuery           = errors.New("некорректный запрос поиска")
 	ErrUnavailable        = errors.New("индекс поиска недоступен")
-	ErrInvalidResourceURI = errors.New("некорректный URI ресурса viking://resources/")
+	ErrInvalidResourceURI = errors.New("некорректный URI ресурса (ожидается vernier://resources/ или viking://resources/)")
 )
 
 // Hit projects only the metadata needed to render a search result.
@@ -68,9 +68,9 @@ func ValidateQuery(q string) error {
 	return nil
 }
 
-// ValidateResourceURI strictly validates a viking://resources/ URI against path traversal,
-// percent-encoded traversal/separators (%2e, %2f, %5c, double-encoding), control characters,
-// query/fragment injection, and escaping outside the configured scope.
+// ValidateResourceURI strictly validates a vernier://resources/ or viking://resources/ URI
+// against path traversal, percent-encoded traversal/separators (%2e, %2f, %5c, double-encoding),
+// control characters, query/fragment injection, and escaping outside the configured scope.
 func ValidateResourceURI(uri, scope string) error {
 	if err := checkRawResourceURI(uri); err != nil {
 		return err
@@ -121,9 +121,20 @@ func decodeResourceURI(uri, normScope string) (string, error) {
 	return cur, nil
 }
 
+func stripResourcePrefix(uri string) (string, bool) {
+	if rest, ok := strings.CutPrefix(uri, resourcePrefix); ok {
+		return rest, true
+	}
+	if rest, ok := strings.CutPrefix(uri, legacyResourcePrefix); ok {
+		return rest, true
+	}
+	return "", false
+}
+
 func checkRawResourceURI(uri string) error {
-	if !strings.HasPrefix(uri, resourcePrefix) {
-		return fmt.Errorf("%w: требуется префикс %s", ErrInvalidResourceURI, resourcePrefix)
+	rest, ok := stripResourcePrefix(uri)
+	if !ok {
+		return fmt.Errorf("%w: требуется префикс %s или %s", ErrInvalidResourceURI, resourcePrefix, legacyResourcePrefix)
 	}
 	for i := 0; i < len(uri); i++ {
 		b := uri[i]
@@ -140,7 +151,6 @@ func checkRawResourceURI(uri string) error {
 			return fmt.Errorf("%w: запрещённая percent-последовательность", ErrInvalidResourceURI)
 		}
 	}
-	rest := strings.TrimPrefix(uri, resourcePrefix)
 	if rest == "" || strings.HasPrefix(rest, "/") || strings.Contains(rest, "//") {
 		return fmt.Errorf("%w: пустой путь или двойной слэш", ErrInvalidResourceURI)
 	}

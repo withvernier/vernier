@@ -10,44 +10,17 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/google/renameio/v2"
 	"vernier/internal/desk/dbgen"
 )
 
 func writeFileAtomic0600(targetPath string, data []byte) error {
-	dir := filepath.Dir(targetPath)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o700); err != nil {
 		return fmt.Errorf("создание каталога дневника: %w", err)
 	}
-	tmp, err := os.CreateTemp(dir, ".journal-*.tmp")
-	if err != nil {
-		return fmt.Errorf("создание временного файла дневника: %w", err)
-	}
-	tmpName := tmp.Name()
-	cleanup := true
-	defer func() {
-		if cleanup {
-			_ = os.Remove(tmpName)
-		}
-	}()
-	if err := tmp.Chmod(0o600); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if _, err := tmp.Write(data); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Sync(); err != nil {
-		_ = tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Rename(tmpName, targetPath); err != nil {
+	if err := renameio.WriteFile(targetPath, data, 0o600); err != nil {
 		return fmt.Errorf("атомарная запись зеркала дневника: %w", err)
 	}
-	cleanup = false
 	return nil
 }
 

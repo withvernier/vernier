@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/google/renameio/v2"
 )
 
 const (
@@ -241,23 +243,7 @@ func writeBaselineDiskEntry(diskDir string, key baselineCacheKey, entry baseline
 	if err != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(repoDir, ".baseline-*.tmp")
-	if err != nil {
-		return
-	}
-	tmpName := tmp.Name()
-	if _, err := tmp.Write(raw); err != nil {
-		_ = tmp.Close()
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := tmp.Close(); err != nil {
-		_ = os.Remove(tmpName)
-		return
-	}
-	if err := os.Rename(tmpName, filePath); err != nil {
-		_ = os.Remove(tmpName)
-	}
+	_ = renameio.WriteFile(filePath, raw, 0o600, renameio.WithTempDir(repoDir))
 }
 
 func resolveDefaultBaselineCacheRoot() (string, error) {

@@ -77,7 +77,7 @@ func TestSearchBM25DiagnosticsAndTruncation(t *testing.T) {
 	}
 	idx := rag.NewBM25IndexFromFiles(files, "viking://resources/git/demo/", "sha1")
 
-	res, err := rag.SearchBM25(idx, "viking://resources/git/demo/", rag.BackendOpenViking, "governance", "OpenViking недоступен.")
+	res, err := rag.SearchBM25(idx, "viking://resources/git/demo/", rag.BackendLocalBM25, "governance", "OpenViking недоступен.")
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

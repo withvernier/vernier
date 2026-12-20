@@ -1,12 +1,9 @@
 package rag
 
 import (
-	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -134,54 +131,23 @@ func (e *HTTPEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, 
 	if e == nil {
 		return nil, ErrUnavailable
 	}
-	if len(texts) == 0 {
-		return nil, nil
-	}
-	out := make([][]float32, 0, len(texts))
-	for start := 0; start < len(texts); start += maxEmbedBatch {
-		end := min(start+maxEmbedBatch, len(texts))
-		batch, err := e.embedBatch(ctx, texts[start:end])
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, batch...)
-	}
-	return out, nil
+	return embedInBatches(ctx, texts, maxEmbedBatch, e.embedBatch)
 }
 
 func (e *HTTPEmbedder) embedBatch(ctx context.Context, batch []string) ([][]float32, error) {
-	payload := map[string]any{
-		"model": e.model,
-		"input": batch,
-	}
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, e.endpoint, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if e.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+e.apiKey)
-	}
-
-	resp, err := e.client.Do(req)
+	status, raw, oversized, err := postEmbedJSON(
+		ctx, e.client, e.endpoint, e.apiKey,
+		embedRequest{Model: e.model, Input: batch},
+		maxEmbedResponseBytes,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	defer resp.Body.Close()
-
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxEmbedResponseBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
-	}
-	if len(raw) > maxEmbedResponseBytes {
+	if oversized {
 		return nil, fmt.Errorf("%w: ответ эмбеддера превышает лимит размера", ErrUnavailable)
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("%w: статус эмбеддера %d", ErrUnavailable, resp.StatusCode)
+	if status < 200 || status >= 300 {
+		return nil, fmt.Errorf("%w: статус эмбеддера %d", ErrUnavailable, status)
 	}
 
 	var vecs [][]float32
@@ -237,48 +203,6 @@ func resolveEmbedEndpoint(u *url.URL, rawProvider string) (string, string, error
 	default:
 		return "", "", fmt.Errorf("неизвестный провайдер эмбеддера %q (ожидается auto, ollama или openai)", rawProvider)
 	}
-}
-
-func decodeOllamaEmbeddings(raw []byte, expected int) ([][]float32, error) {
-	var resp struct {
-		Embeddings [][]float32 `json:"embeddings"`
-		Embedding  []float32   `json:"embedding"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
-	}
-	if len(resp.Embeddings) > 0 {
-		return resp.Embeddings, nil
-	}
-	if expected == 1 && len(resp.Embedding) > 0 {
-		return [][]float32{resp.Embedding}, nil
-	}
-	return nil, errors.New("пустой массив embeddings в ответе Ollama")
-}
-
-func decodeOpenAIEmbeddings(raw []byte, expected int) ([][]float32, error) {
-	var resp struct {
-		Data []struct {
-			Index     int       `json:"index"`
-			Embedding []float32 `json:"embedding"`
-		} `json:"data"`
-	}
-	if err := json.Unmarshal(raw, &resp); err != nil {
-		return nil, err
-	}
-	if len(resp.Data) != expected {
-		return nil, fmt.Errorf("ожидалось %d векторов, получено %d", expected, len(resp.Data))
-	}
-	out := make([][]float32, expected)
-	seen := make([]bool, expected)
-	for _, item := range resp.Data {
-		if item.Index < 0 || item.Index >= expected || seen[item.Index] {
-			return nil, errors.New("некорректный индекс вектора в ответе OpenAI")
-		}
-		seen[item.Index] = true
-		out[item.Index] = item.Embedding
-	}
-	return out, nil
 }
 
 func validateEmbeddingVectors(vecs [][]float32, expected int) error {

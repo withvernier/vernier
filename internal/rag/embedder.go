@@ -103,28 +103,102 @@ func (c *httpEmbedClient) probe(ctx context.Context, path string) bool {
 	return resp.StatusCode >= 200 && resp.StatusCode < 300
 }
 
+const maxEmbedClientResponseBytes = 64 << 20
+
+type embedRequest struct {
+	Model string   `json:"model"`
+	Input []string `json:"input"`
+}
+
+// ollamaEmbedRequest aliases embedRequest for Ollama protocol callers and tests.
+type ollamaEmbedRequest = embedRequest
+
+type ollamaEmbedResponse struct {
+	Embeddings [][]float32 `json:"embeddings"`
+	Embedding  []float32   `json:"embedding"`
+}
+
+type openAIEmbedResponse struct {
+	Data []struct {
+		Index     int       `json:"index"`
+		Embedding []float32 `json:"embedding"`
+	} `json:"data"`
+}
+
+func postEmbedJSON(ctx context.Context, client *http.Client, endpoint, apiKey string, payload any, maxRespBytes int64) (int, []byte, bool, error) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(raw))
+	if err != nil {
+		return 0, nil, false, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+apiKey)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, false, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxRespBytes+1))
+	if err != nil {
+		return resp.StatusCode, nil, false, err
+	}
+	if int64(len(body)) > maxRespBytes {
+		return resp.StatusCode, nil, true, nil
+	}
+	return resp.StatusCode, body, false, nil
+}
+
+func decodeOllamaEmbeddings(raw []byte, expected int) ([][]float32, error) {
+	var parsed ollamaEmbedResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	vecs := parsed.Embeddings
+	if len(vecs) == 0 && expected == 1 && len(parsed.Embedding) > 0 {
+		vecs = [][]float32{parsed.Embedding}
+	}
+	if len(vecs) != expected {
+		return nil, fmt.Errorf("%w: got %d, want %d", ErrEmbeddingCountMismatch, len(vecs), expected)
+	}
+	return vecs, nil
+}
+
+func decodeOpenAIEmbeddings(raw []byte, expected int) ([][]float32, error) {
+	var parsed openAIEmbedResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return nil, err
+	}
+	if len(parsed.Data) != expected {
+		return nil, fmt.Errorf("%w: got %d, want %d", ErrEmbeddingCountMismatch, len(parsed.Data), expected)
+	}
+	out := make([][]float32, expected)
+	seen := make([]bool, expected)
+	for _, item := range parsed.Data {
+		if item.Index < 0 || item.Index >= expected || seen[item.Index] {
+			return nil, fmt.Errorf("%w: invalid embedding index %d", ErrEmbeddingCountMismatch, item.Index)
+		}
+		seen[item.Index] = true
+		out[item.Index] = item.Embedding
+	}
+	return out, nil
+}
+
 func (c *httpEmbedClient) postJSON(ctx context.Context, path string, payload any) (int, []byte, error) {
 	reqCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
-	raw, err := json.Marshal(payload)
+	status, body, oversized, err := postEmbedJSON(reqCtx, c.client, c.baseURL+path, c.apiKey, payload, maxEmbedClientResponseBytes)
 	if err != nil {
-		return 0, nil, err
+		return status, nil, err
 	}
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, c.baseURL+path, bytes.NewReader(raw))
-	if err != nil {
-		return 0, nil, err
+	if oversized {
+		return status, nil, errors.New("rag: embedding response exceeds size limit")
 	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+c.apiKey)
-	}
-	resp, err := c.client.Do(req)
-	if err != nil {
-		return 0, nil, err
-	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 64*1024*1024))
-	return resp.StatusCode, body, err
+	return status, body, nil
 }
 
 func embedInBatches(ctx context.Context, texts []string, batchSize int, fn func(context.Context, []string) ([][]float32, error)) ([][]float32, error) {
@@ -177,39 +251,22 @@ func (e *OllamaEmbedder) Model() string { return e.model }
 // Available probes Ollama with a short timeout so offline environments degrade fast.
 func (e *OllamaEmbedder) Available(ctx context.Context) bool { return e.probe(ctx, "/api/tags") }
 
-type ollamaEmbedRequest struct {
-	Model string   `json:"model"`
-	Input []string `json:"input"`
-}
-
-type ollamaEmbedResponse struct {
-	Embeddings [][]float32 `json:"embeddings"`
-	Embedding  []float32   `json:"embedding"`
-}
-
 // Embed batches inputs against POST /api/embed and returns L2-normalized vectors.
 func (e *OllamaEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	return embedInBatches(ctx, texts, e.batchSize, e.embedBatch)
 }
 
 func (e *OllamaEmbedder) embedBatch(ctx context.Context, batch []string) ([][]float32, error) {
-	status, body, err := e.postJSON(ctx, "/api/embed", ollamaEmbedRequest{Model: e.model, Input: batch})
+	status, body, err := e.postJSON(ctx, "/api/embed", embedRequest{Model: e.model, Input: batch})
 	if err != nil {
 		return nil, fmt.Errorf("rag: ollama embed request failed: %w", err)
 	}
 	if status < 200 || status >= 300 {
 		return nil, fmt.Errorf("rag: ollama embed status %d: %s", status, snippet(body, 200))
 	}
-	var parsed ollamaEmbedResponse
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	vecs, err := decodeOllamaEmbeddings(body, len(batch))
+	if err != nil {
 		return nil, fmt.Errorf("rag: decode ollama embed response: %w", err)
-	}
-	vecs := parsed.Embeddings
-	if len(vecs) == 0 && len(parsed.Embedding) > 0 && len(batch) == 1 {
-		vecs = [][]float32{parsed.Embedding}
-	}
-	if len(vecs) != len(batch) {
-		return nil, fmt.Errorf("%w: got %d, want %d", ErrEmbeddingCountMismatch, len(vecs), len(batch))
 	}
 	for i := range vecs {
 		Normalize(vecs[i])
@@ -252,25 +309,13 @@ func (e *OpenAIEmbedder) Model() string { return e.model }
 // Available checks endpoint reachability via GET /v1/models with a short timeout.
 func (e *OpenAIEmbedder) Available(ctx context.Context) bool { return e.probe(ctx, "/v1/models") }
 
-type openAIEmbedRequest struct {
-	Model string   `json:"model"`
-	Input []string `json:"input"`
-}
-
-type openAIEmbedResponse struct {
-	Data []struct {
-		Index     int       `json:"index"`
-		Embedding []float32 `json:"embedding"`
-	} `json:"data"`
-}
-
 // Embed batches inputs against POST /v1/embeddings and returns L2-normalized vectors.
 func (e *OpenAIEmbedder) Embed(ctx context.Context, texts []string) ([][]float32, error) {
 	return embedInBatches(ctx, texts, e.batchSize, e.embedBatch)
 }
 
 func (e *OpenAIEmbedder) embedBatch(ctx context.Context, batch []string) ([][]float32, error) {
-	status, body, err := e.postJSON(ctx, "/v1/embeddings", openAIEmbedRequest{Model: e.model, Input: batch})
+	status, body, err := e.postJSON(ctx, "/v1/embeddings", embedRequest{Model: e.model, Input: batch})
 	if err != nil {
 		return nil, fmt.Errorf("rag: openai embed request failed: %w", err)
 	}
@@ -278,22 +323,12 @@ func (e *OpenAIEmbedder) embedBatch(ctx context.Context, batch []string) ([][]fl
 		// Never include API key or raw response body that could echo credentials.
 		return nil, fmt.Errorf("rag: openai embed status %d", status)
 	}
-	var parsed openAIEmbedResponse
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	vecs, err := decodeOpenAIEmbeddings(body, len(batch))
+	if err != nil {
 		return nil, fmt.Errorf("rag: decode openai embed response: %w", err)
 	}
-	if len(parsed.Data) != len(batch) {
-		return nil, fmt.Errorf("%w: got %d, want %d", ErrEmbeddingCountMismatch, len(parsed.Data), len(batch))
-	}
-	vecs := make([][]float32, len(batch))
-	seen := make([]bool, len(batch))
-	for _, item := range parsed.Data {
-		if item.Index < 0 || item.Index >= len(batch) || seen[item.Index] {
-			return nil, fmt.Errorf("%w: invalid embedding index %d", ErrEmbeddingCountMismatch, item.Index)
-		}
-		seen[item.Index] = true
-		Normalize(item.Embedding)
-		vecs[item.Index] = item.Embedding
+	for i := range vecs {
+		Normalize(vecs[i])
 	}
 	return vecs, nil
 }

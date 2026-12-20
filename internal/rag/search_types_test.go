@@ -38,6 +38,9 @@ func TestValidateResourceURIPathTraversal(t *testing.T) {
 	for _, tc := range []struct{ uri, scope string }{
 		{"viking://resources/project/doc.md", scope}, {"viking://resources/project/docs/adr/ADR-0004-inbox-recovery.md", scope},
 		{"viking://resources/project/спека.md", scope}, {"viking://resources/project/", ""},
+		{"vernier://resources/project/doc.md", "vernier://resources/project/"},
+		{"vernier://resources/project/docs/adr/ADR-0004-inbox-recovery.md", "vernier://resources/project/"},
+		{"vernier://resources/project/", ""},
 	} {
 		if err := rag.ValidateResourceURI(tc.uri, tc.scope); err != nil {
 			t.Errorf("ValidateResourceURI(%q, %q) unexpected error: %v", tc.uri, tc.scope, err)
@@ -46,6 +49,10 @@ func TestValidateResourceURIPathTraversal(t *testing.T) {
 	for _, tc := range []struct{ name, uri, scope string }{
 		{"empty", "", scope}, {"wrong scheme", "https://resources/project/doc", scope},
 		{"non-resources namespace", "viking://user/private/doc", scope}, {"root only", "viking://resources/", ""},
+		{"vernier non-resources namespace", "vernier://user/private/doc", "vernier://resources/project/"},
+		{"vernier root only", "vernier://resources/", ""},
+		{"vernier dotdot segment", "vernier://resources/project/../secret", "vernier://resources/project/"},
+		{"cross-scheme scope mismatch", "vernier://resources/project/doc.md", scope},
 		{"dotdot segment", "viking://resources/project/../secret", scope}, {"dot segment", "viking://resources/project/./doc", scope},
 		{"percent encoded dotdot", "viking://resources/project/%2e%2e/secret", scope}, {"uppercase percent encoded dotdot", "viking://resources/project/%2E%2E/secret", scope},
 		{"percent encoded slash", "viking://resources/project/dir%2fsecret", scope}, {"double percent encoded dotdot", "viking://resources/project/%252e%252e/secret", scope},
