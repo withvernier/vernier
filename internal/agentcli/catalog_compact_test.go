@@ -218,7 +218,7 @@ func seedLocalVikingRepo(t *testing.T) (repoDir, scope string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return repoDir, "viking://resources/git/" + repo.Key + "/"
+	return repoDir, "vernier://resources/git/" + repo.Key + "/"
 }
 
 func TestLocalVikingFallbackModesAndSecurity(t *testing.T) {

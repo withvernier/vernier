@@ -8,7 +8,8 @@ import (
 )
 
 type State struct {
-	BaseBranch     string `json:"base_branch,omitempty"`
+	DetailSupported bool   `json:"-"`
+	BaseBranch      string `json:"base_branch,omitempty"`
 	ActiveBranch   string `json:"active_branch,omitempty"`
 	CheckoutBranch string `json:"checkout_branch,omitempty"`
 	CheckoutDirty  bool   `json:"checkout_dirty,omitempty"`

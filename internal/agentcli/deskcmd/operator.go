@@ -65,7 +65,7 @@ func RunOperatorHook(ctx context.Context, port int, args []string, in io.Reader,
 func RunOperatorStatus(ctx context.Context, port int, asJSON bool, out io.Writer) error {
 	c := deskclient.LocalWithActor(port, "operator")
 	defer c.HTTP.CloseIdleConnections()
-	s, err := c.Read(ctx)
+	s, err := c.ReadSummary(ctx)
 	if err != nil {
 		return err
 	}
@@ -345,17 +345,15 @@ func closeCmd(c deskclient.Client, ctx context.Context, args []string) (object, 
 	}
 	closed := make([]string, 0, len(tasks))
 	for _, key := range tasks {
-		s, err := c.Read(ctx)
-		if err != nil {
-			return nil, err
-		}
-		target, err := s.Lookup(key)
+		s, target, err := c.ReadTaskSummary(ctx, key)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", key, err)
 		}
 		if by != "" {
 			if _, err := s.Lookup(by); err != nil {
-				return nil, fmt.Errorf("основная задача %s не найдена", by)
+				if _, _, herr := c.HydrateTaskFromSummary(ctx, s, by, false); herr != nil {
+					return nil, fmt.Errorf("основная задача %s не найдена", by)
+				}
 			}
 		}
 		payload := object{

@@ -20,9 +20,37 @@ type Checkpoint struct {
 }
 
 type Position struct {
-	Acked   Checkpoint
-	Pending Checkpoint
-	Page    *inboxPage `json:",omitempty"`
+	Acked         Checkpoint
+	Pending       Checkpoint
+	Page          *inboxPage      `json:",omitempty"`
+	ClosedTasks   map[string]bool `json:"closed_tasks,omitempty"`
+	PendingClosed []string        `json:"pending_closed,omitempty"`
+}
+
+func readPositionSnapshot(scope string) Position {
+	path, err := PositionPath(scope)
+	if err != nil {
+		return Position{}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return Position{}
+	}
+	var p Position
+	if json.Unmarshal(data, &p) != nil {
+		return Position{}
+	}
+	return p
+}
+
+func markPendingClosedTasks(scope string, keys []string) {
+	if len(keys) == 0 {
+		return
+	}
+	_ = UpdatePosition(scope, func(p *Position) (bool, error) {
+		p.PendingClosed = keys
+		return true, nil
+	})
 }
 
 func (p Position) latestRevision() int64 {

@@ -86,7 +86,7 @@ func (w *HandoffWatch) activity(ctx context.Context, s state, t task) (string, o
 func (w *HandoffWatch) Snapshot(ctx context.Context, c deskclient.Client) (state, error) {
 	var raw json.RawMessage
 	var s state
-	if err := c.Exchange(ctx, nil, &raw); err != nil {
+	if err := c.Request(ctx, "GET", deskclient.SummaryStateOptions(0, false).QueryPath(), nil, &raw); err != nil {
 		return s, err
 	}
 	var meta struct {

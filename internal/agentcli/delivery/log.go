@@ -40,6 +40,15 @@ func Acknowledge(scope, cursor string, out object) (object, error) {
 		}
 		// Commit exactly the snapshot delivered, never the state at ack time.
 		p.Acked, p.Pending, p.Page = p.Pending, Checkpoint{}, nil
+		if len(p.PendingClosed) > 0 {
+			if p.ClosedTasks == nil {
+				p.ClosedTasks = make(map[string]bool, len(p.PendingClosed))
+			}
+			for _, k := range p.PendingClosed {
+				p.ClosedTasks[k] = true
+			}
+			p.PendingClosed = nil
+		}
 		out["rev"], acked = p.Acked.Rev, true
 		return true, nil
 	})

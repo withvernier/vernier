@@ -42,9 +42,18 @@ func RunTaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, 
 	if err != nil {
 		return nil, err
 	}
-	s, err := c.Read(ctx)
+	s, err := c.ReadSummary(ctx)
 	if err != nil {
 		return nil, err
+	}
+	hydrated := false
+	if key != "" {
+		if _, lerr := s.Lookup(key); lerr != nil {
+			if hs, _, herr := c.HydrateTaskFromSummary(ctx, s, key, true); herr == nil {
+				s = hs
+				hydrated = true
+			}
+		}
 	}
 	t, checkout, choices, err := ContextTask(c, ctx, s, key)
 	if err != nil {
@@ -55,6 +64,13 @@ func RunTaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, 
 			return object{"project": s.Project, "rev": s.Data.Rev, "mode": "search", "search": contextSearchResult(c, ctx, opts.Search)}, nil
 		}
 		return object{"project": s.Project, "rev": s.Data.Rev, "next": "select_task", "choices": choices}, nil
+	}
+	if !hydrated {
+		hs, ht, herr := c.HydrateTaskFromSummary(ctx, s, t.Key(), true)
+		if herr != nil {
+			return nil, herr
+		}
+		s, t = hs, ht
 	}
 
 	step, err := deps.ProjectNext(s, t, checkout)

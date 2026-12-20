@@ -9,7 +9,7 @@ vrn-agent [-port 8791] COMMAND
   brief [-holder AGENT] [-ready] [-compact]
   doctor [-brownfield]
   worktree audit [-stale-after 72h]
-  spec list [-full] | spec show NAME | spec validate [CHANGE] | spec archive SLUG [--dry-run] [--dir DIR] | spec (abstract|overview|read|ls|tree) VIKING_URI
+  spec list [-full] | spec show NAME | spec validate [CHANGE] | spec archive SLUG [--dry-run] [--dir DIR] | spec (abstract|overview|read|ls|tree) VERNIER_URI
   adr list | adr show ADR-NNNN
   arch trace [-full] [CAPABILITY|COMPONENT|ADR-NNNN|FILE]
   arch check [-erosion] [-max-func-lines N] [-max-file-lines N] [-max-clone-ratio F] [-dir DIR]
@@ -19,7 +19,7 @@ vrn-agent [-port 8791] COMMAND
   next [-compact] VRN-N
   show [-compact] VRN-N
   thread LETTER
-  search QUERY | search (-overview | -read) VIKING_URI
+  search QUERY | search (-overview | -read) VERNIER_URI
   proposal -rev N -title TEXT -body TEXT [-row TEXT [-path PATH ...] [-check SCENARIO ...] ...]
   ask VRN-N -rev N [-part R1] -title TEXT -body TEXT -option A -option B [-affects VRN-M[=OPTION][:REASON] ...]
   critical VRN-N -rev N -part R2 -change TEXT -body CONSEQUENCES

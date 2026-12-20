@@ -100,7 +100,7 @@ func (c *ProposalCmd) Run(r *Context) error {
 	if err != nil {
 		return err
 	}
-	s, err := r.Client.Read(r.Ctx)
+	s, err := r.Client.ReadSummary(r.Ctx)
 	if err != nil {
 		return err
 	}

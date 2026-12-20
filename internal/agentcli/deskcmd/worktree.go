@@ -226,7 +226,7 @@ func reportWorktreeAudit(path string, res gitcheck.WorktreeAuditResult, runLooku
 func worktreeRunLookup(c deskclient.Client, ctx context.Context, mainRoot string) (map[[2]string][]auditWorktreeRun, map[string]bool, string) {
 	readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	s, err := c.Read(readCtx)
+	s, err := c.ReadSummary(readCtx)
 	if err != nil {
 		return nil, nil, "unavailable"
 	}

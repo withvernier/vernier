@@ -17,13 +17,13 @@ type SpecCmd struct {
 	Show      SpecShowCmd      `cmd:"" help:"Показать спецификацию по имени."`
 	Validate  SpecValidateCmd  `cmd:"" help:"Проверить спецификации и структуру изменения OpenSpec."`
 	Archive   SpecArchiveCmd   `cmd:"" help:"Архивировать завершённое изменение OpenSpec."`
-	Abstract  SpecAbstractCmd  `cmd:"" help:"Краткая сводка L0 по локальному ресурсу viking://."`
-	Overview  SpecOverviewCmd  `cmd:"" help:"Обзорная структура L1 по локальному ресурсу viking://."`
-	Read      SpecReadCmd      `cmd:"" help:"Полное содержимое L2 локального файла viking://."`
-	Ls        SpecLsCmd        `cmd:"" help:"Список элементов локального каталога viking://."`
-	Tree      SpecTreeCmd      `cmd:"" help:"Рекурсивное дерево локального каталога viking://."`
+	Abstract  SpecAbstractCmd  `cmd:"" help:"Краткая сводка L0 по локальному ресурсу vernier:// (или viking://)."`
+	Overview  SpecOverviewCmd  `cmd:"" help:"Обзорная структура L1 по локальному ресурсу vernier:// (или viking://)."`
+	Read      SpecReadCmd      `cmd:"" help:"Полное содержимое L2 локального файла vernier:// (или viking://)."`
+	Ls        SpecLsCmd        `cmd:"" help:"Список элементов локального каталога vernier:// (или viking://)."`
+	Tree      SpecTreeCmd      `cmd:"" help:"Рекурсивное дерево локального каталога vernier:// (или viking://)."`
 	Relations SpecRelationsCmd `cmd:"" hidden:""`
-	Browse    SpecBrowseCmd    `cmd:"" help:"Навигация по локальным ресурсам viking:// с явным режимом."`
+	Browse    SpecBrowseCmd    `cmd:"" help:"Навигация по локальным ресурсам vernier:// (поддерживается псевдоним viking://) с явным режимом."`
 }
 
 type SpecListCmd struct {
@@ -65,7 +65,7 @@ func (c *SpecArchiveCmd) Run(r *cliContext) error {
 }
 
 type SpecAbstractCmd struct {
-	URI string `arg:"" optional:"" help:"URI ресурса viking://."`
+	URI string `arg:"" optional:"" help:"URI ресурса vernier://resources/... (или legacy viking://resources/...)."`
 }
 
 func (c *SpecAbstractCmd) Run(r *cliContext) error {
@@ -74,7 +74,7 @@ func (c *SpecAbstractCmd) Run(r *cliContext) error {
 }
 
 type SpecOverviewCmd struct {
-	URI string `arg:"" optional:"" help:"URI ресурса viking://."`
+	URI string `arg:"" optional:"" help:"URI ресурса vernier://resources/... (или legacy viking://resources/...)."`
 }
 
 func (c *SpecOverviewCmd) Run(r *cliContext) error {
@@ -83,7 +83,7 @@ func (c *SpecOverviewCmd) Run(r *cliContext) error {
 }
 
 type SpecReadCmd struct {
-	URI string `arg:"" optional:"" help:"URI файла viking://."`
+	URI string `arg:"" optional:"" help:"URI файла vernier://resources/... (или legacy viking://resources/...)."`
 }
 
 func (c *SpecReadCmd) Run(r *cliContext) error {
@@ -92,7 +92,7 @@ func (c *SpecReadCmd) Run(r *cliContext) error {
 }
 
 type SpecLsCmd struct {
-	URI string `arg:"" optional:"" help:"URI каталога viking://."`
+	URI string `arg:"" optional:"" help:"URI каталога vernier://resources/... (или legacy viking://resources/...)."`
 }
 
 func (c *SpecLsCmd) Run(r *cliContext) error {
@@ -101,7 +101,7 @@ func (c *SpecLsCmd) Run(r *cliContext) error {
 }
 
 type SpecTreeCmd struct {
-	URI string `arg:"" optional:"" help:"URI каталога viking://."`
+	URI string `arg:"" optional:"" help:"URI каталога vernier://resources/... (или legacy viking://resources/...)."`
 }
 
 func (c *SpecTreeCmd) Run(r *cliContext) error {
@@ -125,7 +125,7 @@ type SpecBrowseCmd struct {
 	Ls        string   `name:"ls" help:"Список элементов каталога по URI."`
 	Tree      string   `name:"tree" help:"Рекурсивное дерево каталога по URI."`
 	Relations string   `name:"relations" hidden:""`
-	Args      []string `arg:"" optional:"" help:"Режим и URI ресурса viking://."`
+	Args      []string `arg:"" optional:"" help:"Режим и URI ресурса vernier://resources/... (или legacy viking://resources/...)."`
 }
 
 func (c *SpecBrowseCmd) Run(r *cliContext) error {
@@ -145,7 +145,7 @@ func (c *SpecBrowseCmd) Run(r *cliContext) error {
 	var args []string
 	switch {
 	case len(modes) > 1 || (len(modes) == 1 && len(c.Args) > 0):
-		return errors.New("укажите ровно один режим навигации и URI ресурса viking://resources/...")
+		return errors.New("укажите ровно один режим навигации и URI ресурса vernier://resources/...")
 	case len(modes) == 1:
 		args = []string{"-" + modes[0][0], modes[0][1]}
 	default:

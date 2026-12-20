@@ -40,7 +40,7 @@ func RunHandoffPrepare(c deskclient.Client, ctx context.Context, opts HandoffPre
 		return nil, errors.New(deskclient.UsageText)
 	}
 
-	s, err := c.Read(ctx)
+	s, err := c.ReadSummary(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -215,7 +215,7 @@ func handoffAcceptWithWatch(c deskclient.Client, ctx context.Context, opts Hando
 		return nil, err
 	}
 
-	s, err := c.Read(ctx)
+	s, err := c.ReadSummary(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -310,7 +310,7 @@ func RunHandoffResolve(c deskclient.Client, ctx context.Context, opts HandoffRes
 		return nil, err
 	}
 
-	s, err := c.Read(ctx)
+	s, err := c.ReadSummary(ctx)
 	if err != nil {
 		return nil, err
 	}

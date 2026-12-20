@@ -98,7 +98,7 @@ func (w *RevisionWaiter) Next(ctx context.Context, c *Client) (State, error) {
 		changed, err := w.changed(ctx, c, refresh, delay != 0)
 		var s State
 		if changed && err == nil {
-			s, err = c.Read(ctx)
+			s, err = c.ReadSummary(ctx)
 		}
 		if err == nil {
 			if c.Origin != origin || delay != 0 {

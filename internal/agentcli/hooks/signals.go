@@ -21,7 +21,7 @@ import (
 // To avoid repeating historical reviews on every turn, unbound turns emit nothing and
 // bound sessions seed a hook-only per-session cursor on first observation.
 func InboxSignals(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag string, runFlag int64, consumer, sessionKey string, sessionStart bool) ([]string, error) {
-	s, err := c.Read(ctx)
+	s, err := c.ReadSummary(ctx)
 	if err != nil {
 		return nil, err
 	}

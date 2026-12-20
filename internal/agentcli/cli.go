@@ -73,15 +73,7 @@ func (r *cliContext) readTask(key string) (state, task, error) {
 	if !taskKey.MatchString(key) {
 		return state{}, task{}, errors.New(usage)
 	}
-	s, err := r.client.read(r.ctx)
-	if err != nil {
-		return state{}, task{}, err
-	}
-	t, err := s.Lookup(key)
-	if err != nil {
-		return state{}, task{}, err
-	}
-	return s, t, nil
+	return r.client.desk().ReadTaskSummary(r.ctx, key)
 }
 
 // CLI defines the declarative Kong command tree for unprivileged `vrn agent` / `vrn-agent`.
@@ -118,7 +110,7 @@ type CLI struct {
 	Ack         AckCmd         `cmd:"" help:"Подтвердить курсор входящих событий."`
 	Doctor      DoctorCmd      `cmd:"" help:"Read-only диагностика окружения и vrn-desk."`
 	Worktree    WorktreeCmd    `cmd:"" help:"Read-only аудит Git worktree (без очистки)."`
-	Spec        SpecCmd        `cmd:"" help:"Работа со спецификациями OpenSpec и локальная навигация viking://."`
+	Spec        SpecCmd        `cmd:"" help:"Работа со спецификациями OpenSpec и локальная навигация vernier:// (поддерживается псевдоним viking://)."`
 	ADR         ADRCmd         `cmd:"" name:"adr" help:"Работа с архитектурными решениями ADR."`
 	Arch        ArchCmd        `cmd:"" help:"Трассировка и проверка архитектуры."`
 	Code        CodeCmd        `cmd:"" help:"Полиглотный AST-анализ кодовой базы (map, outline, refs, http, impact)."`

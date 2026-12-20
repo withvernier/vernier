@@ -11,7 +11,25 @@ import (
 	"vernier/internal/agentcli/deskclient"
 )
 
-const vikingResourcePrefix = "viking://resources/"
+const (
+	vernierResourcePrefix = "vernier://resources/"
+	vikingResourcePrefix  = "viking://resources/"
+)
+
+// NormalizeResourceURI canonicalizes legacy viking://resources/ URIs to vernier://resources/.
+func NormalizeResourceURI(uri string) string {
+	if rest, ok := strings.CutPrefix(uri, vikingResourcePrefix); ok {
+		return vernierResourcePrefix + rest
+	}
+	return uri
+}
+
+func cutResourcePrefix(uri string) (string, bool) {
+	if rest, ok := strings.CutPrefix(uri, vernierResourcePrefix); ok {
+		return rest, true
+	}
+	return strings.CutPrefix(uri, vikingResourcePrefix)
+}
 
 func IsVikingSearchArgs(args []string) bool {
 	for _, arg := range args {
@@ -28,7 +46,7 @@ func IsVikingSearchArgs(args []string) bool {
 }
 
 func parseVikingSearchArgs(args []string) (mode, uri string, err error) {
-	const needURI = "укажите URI ресурса viking://resources/..."
+	const needURI = "укажите URI ресурса vernier://resources/... (или legacy viking://resources/...)"
 	set := func(nextMode, val string) error {
 		if mode != "" {
 			return errors.New("укажите ровно один режим чтения: -overview или -read")
@@ -68,18 +86,19 @@ func validateVikingResourceURI(uri, scope string) error {
 	if err := checkVikingRawURI(uri); err != nil {
 		return err
 	}
+	normURI := NormalizeResourceURI(uri)
 	var normScope string
 	if scope != "" {
 		decodedScope, err := decodeVikingURI(scope, "")
 		if err != nil {
 			return err
 		}
-		normScope = strings.TrimRight(decodedScope, "/") + "/"
-		if !strings.HasPrefix(uri, normScope) {
-			return errors.New("некорректный URI ресурса viking://resources/: выход за пределы области scope")
+		normScope = strings.TrimRight(NormalizeResourceURI(decodedScope), "/") + "/"
+		if !strings.HasPrefix(normURI, normScope) {
+			return errors.New("некорректный URI ресурса vernier://resources/: выход за пределы области scope")
 		}
 	}
-	_, err := decodeVikingURI(uri, normScope)
+	_, err := decodeVikingURI(normURI, normScope)
 	return err
 }
 
@@ -87,11 +106,11 @@ func decodeVikingURI(uri, normScope string) (string, error) {
 	if err := checkVikingRawURI(uri); err != nil {
 		return "", err
 	}
-	cur := uri
+	cur := NormalizeResourceURI(uri)
 	for range 2 {
 		next, err := url.PathUnescape(cur)
 		if err != nil {
-			return "", errors.New("некорректный URI ресурса viking://resources/: некорректное percent-кодирование")
+			return "", errors.New("некорректный URI ресурса vernier://resources/: некорректное percent-кодирование")
 		}
 		if next == cur {
 			break
@@ -99,48 +118,49 @@ func decodeVikingURI(uri, normScope string) (string, error) {
 		if err := checkVikingRawURI(next); err != nil {
 			return "", err
 		}
+		next = NormalizeResourceURI(next)
 		if normScope != "" && !strings.HasPrefix(next, normScope) {
-			return "", errors.New("некорректный URI ресурса viking://resources/: выход за пределы области scope")
+			return "", errors.New("некорректный URI ресурса vernier://resources/: выход за пределы области scope")
 		}
 		cur = next
 	}
 	if strings.Contains(cur, "%") {
 		if extra, err := url.PathUnescape(cur); err != nil || extra != cur {
-			return "", errors.New("некорректный URI ресурса viking://resources/: избыточное percent-кодирование")
+			return "", errors.New("некорректный URI ресурса vernier://resources/: избыточное percent-кодирование")
 		}
 	}
 	return cur, nil
 }
 
 func checkVikingRawURI(uri string) error {
-	if !strings.HasPrefix(uri, vikingResourcePrefix) {
-		return errors.New("некорректный URI ресурса viking://resources/: требуется префикс viking://resources/")
+	rest, ok := cutResourcePrefix(uri)
+	if !ok {
+		return errors.New("некорректный URI ресурса vernier://resources/: требуется префикс vernier://resources/ или viking://resources/")
 	}
 	for i := 0; i < len(uri); i++ {
 		if uri[i] < 0x20 || uri[i] == 0x7f {
-			return errors.New("некорректный URI ресурса viking://resources/: запрещённые управляющие символы")
+			return errors.New("некорректный URI ресурса vernier://resources/: запрещённые управляющие символы")
 		}
 	}
 	if strings.ContainsAny(uri, "?#\\") {
-		return errors.New("некорректный URI ресурса viking://resources/: запрещённые символы в URI")
+		return errors.New("некорректный URI ресурса vernier://resources/: запрещённые символы в URI")
 	}
 	lower := strings.ToLower(uri)
 	for _, forbidden := range []string{"%2e", "%2f", "%5c", "%00", "%0a", "%0d"} {
 		if strings.Contains(lower, forbidden) {
-			return errors.New("некорректный URI ресурса viking://resources/: запрещённая percent-последовательность")
+			return errors.New("некорректный URI ресурса vernier://resources/: запрещённая percent-последовательность")
 		}
 	}
-	rest := strings.TrimPrefix(uri, vikingResourcePrefix)
 	if rest == "" || strings.HasPrefix(rest, "/") || strings.Contains(rest, "//") {
-		return errors.New("некорректный URI ресурса viking://resources/: пустой путь или двойной слэш")
+		return errors.New("некорректный URI ресурса vernier://resources/: пустой путь или двойной слэш")
 	}
 	trimmed := strings.TrimSuffix(rest, "/")
 	if trimmed == "" {
-		return errors.New("некорректный URI ресурса viking://resources/: отсутствует сегмент ресурса")
+		return errors.New("некорректный URI ресурса vernier://resources/: отсутствует сегмент ресурса")
 	}
 	for _, part := range strings.Split(trimmed, "/") {
 		if part == "" || part == "." || part == ".." {
-			return errors.New("некорректный URI ресурса viking://resources/: обнаружен path traversal сегмент")
+			return errors.New("некорректный URI ресурса vernier://resources/: обнаружен path traversal сегмент")
 		}
 	}
 	return nil
@@ -155,7 +175,7 @@ type VikingBrowseEntry struct {
 }
 
 func parseVikingBrowseArgs(args []string) (string, string, error) {
-	const needURI = "укажите режим навигации и URI ресурса viking://resources/..."
+	const needURI = "укажите режим навигации и URI ресурса vernier://resources/... (или legacy viking://resources/...)"
 	if len(args) > 0 && args[0] == "browse" {
 		args = args[1:]
 	}
@@ -194,7 +214,7 @@ func VikingBrowseCommand(args []string) (object, error) {
 	if res, handled, lerr := localVikingResource(ctx, mode, uri); handled {
 		return res, lerr
 	}
-	return nil, errors.New("поддерживается только локальная навигация по ресурсам текущего репозитория viking://resources/git/local-.../")
+	return nil, errors.New("поддерживается только локальная навигация по ресурсам текущего репозитория vernier://resources/git/local-.../")
 }
 
 func VikingResourceCommand(ctx context.Context, args []string) (object, error) {
@@ -206,10 +226,10 @@ func VikingResourceCommand(ctx context.Context, args []string) (object, error) {
 		return nil, err
 	}
 	if mode == "read" && strings.HasSuffix(uri, "/") {
-		return nil, errors.New("некорректный URI ресурса viking://resources/: для чтения L2 требуется URI файла")
+		return nil, errors.New("некорректный URI ресурса vernier://resources/: для чтения L2 требуется URI файла")
 	}
 	if res, handled, lerr := localVikingResource(ctx, mode, uri); handled {
 		return res, lerr
 	}
-	return nil, errors.New("поддерживается только локальное чтение ресурсов текущего репозитория viking://resources/git/local-.../")
+	return nil, errors.New("поддерживается только локальное чтение ресурсов текущего репозитория vernier://resources/git/local-.../")
 }
