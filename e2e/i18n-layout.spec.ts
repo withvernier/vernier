@@ -1,5 +1,5 @@
 import { expect, type Page } from "@playwright/test";
-import { cloneFixtureState, test } from "./fixture";
+import { cloneFixtureState, routeFixtureState, test } from "./fixture";
 
 interface LocaleLayoutCase {
   locale: string;
@@ -145,7 +145,7 @@ async function applyLocalizedState(page: Page, sample: LocaleLayoutCase) {
     });
   }, sample.locale);
 
-  await page.route("https://desk.test/api/state", (route) => route.fulfill({ json: localized }));
+  await routeFixtureState(page, localized);
 }
 
 for (const sample of localeLayoutCases) {

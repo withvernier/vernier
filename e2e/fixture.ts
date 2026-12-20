@@ -1,4 +1,4 @@
-import { test as base, expect } from "@playwright/test";
+import { test as base, expect, type Page } from "@playwright/test";
 import { join } from "node:path";
 
 const origin = "https://desk.test";
@@ -55,6 +55,7 @@ const state = {
         parts: parts.map(({ key, text, path, sha, request }) => ({
           key,
           text,
+          body: `Проверка результата. ${text}.`,
           request,
           version: 1,
           state: key === "R1" ? "accepted" : "review",
@@ -115,6 +116,71 @@ const state = {
 
 export function cloneFixtureState() {
   return structuredClone(state);
+}
+
+export type FixtureState = ReturnType<typeof cloneFixtureState>;
+
+export function resolveStateDetail(fixtureState: FixtureState, path: string): unknown {
+  const taskMatch = path.match(/^\/api\/tasks\/([^/]+)$/);
+  if (taskMatch) {
+    const id = decodeURIComponent(taskMatch[1]).trim();
+    const upper = id.toUpperCase();
+    const task = fixtureState.data.tasks.find(
+      (item) =>
+        item.id === id ||
+        String(item.number) === id ||
+        `VRN-${item.number}` === upper,
+    );
+    return task ? { rev: fixtureState.data.rev, task } : undefined;
+  }
+  const reviewMatch = path.match(/^\/api\/reviews\/(\d+)$/);
+  if (reviewMatch) {
+    const reviewId = Number(reviewMatch[1]);
+    for (const task of fixtureState.data.tasks) {
+      const reviewEntry = task.history.find((entry) => entry.id === reviewId);
+      if (reviewEntry) {
+        return {
+          rev: fixtureState.data.rev,
+          task_id: task.id,
+          task: `VRN-${task.number}`,
+          review: reviewEntry,
+        };
+      }
+    }
+    return undefined;
+  }
+  const letterMatch = path.match(/^\/api\/letters\/(\d+)$/);
+  if (letterMatch) {
+    const letterId = Number(letterMatch[1]);
+    const letter = fixtureState.data.letters.find((item) => item.id === letterId);
+    return letter ? { rev: fixtureState.data.rev, letter } : undefined;
+  }
+  return undefined;
+}
+
+export async function routeFixtureState(
+  page: Page,
+  fixtureState: FixtureState,
+  onStateRead?: (rev: number) => void,
+) {
+  await page.route(
+    (url) =>
+      url.origin === origin &&
+      (url.pathname === "/api/state" ||
+        /^\/api\/(?:tasks|reviews|letters)\/[^/]+$/.test(url.pathname)),
+    (route) => {
+      const request = route.request();
+      if (request.method() !== "GET") return route.fallback();
+      const path = new URL(request.url()).pathname;
+      if (path === "/api/state") {
+        onStateRead?.(fixtureState.data.rev);
+        return route.fulfill({ json: fixtureState });
+      }
+      const detail = resolveStateDetail(fixtureState, path);
+      if (detail !== undefined) return route.fulfill({ json: detail });
+      return route.fallback();
+    },
+  );
 }
 
 const knowledge = {
@@ -301,7 +367,7 @@ export const test = base.extend<{ openDesk: (entry: string) => Promise<void> }>(
           ? gitDiff(url)
           : path === "/api/knowledge/doc"
             ? knowledgeDoc(url)
-            : jsonFixtures[path];
+            : resolveStateDetail(state, path) ?? jsonFixtures[path];
         if (json !== undefined) return route.fulfill({ json });
       }
       unexpected.push(`${request.method()} ${url.href}`);
