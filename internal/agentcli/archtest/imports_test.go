@@ -16,13 +16,33 @@ func allowed(from, to string) bool {
 		return true
 	}
 	switch from {
+	case "deskclient":
+		return to == "deskapi"
 	case "ops", "delivery", "workflow":
 		switch to {
 		case "deskclient", "contextdelta", "freshness":
 			return true
 		}
-	case "deskclient":
-		return to == "deskapi"
+	case "contextpack":
+		switch to {
+		case "deskclient", "contextdelta", "freshness", "delivery", "workflow":
+			return true
+		}
+	case "hooks":
+		switch to {
+		case "deskclient", "delivery", "workflow", "ops":
+			return true
+		}
+	case "codecheck":
+		switch to {
+		case "deskclient", "contextpack", "hooks":
+			return true
+		}
+	case "deskcmd":
+		switch to {
+		case "deskclient", "delivery", "workflow", "ops", "contextpack", "codecheck", "hooks":
+			return true
+		}
 	}
 	return false
 }
