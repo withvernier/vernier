@@ -262,3 +262,66 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - Test: `internal/openspec/adr_mediation_test.go#TestCurrentRepoADRMediation100Percent`
 - Test: `web/test/reality-graph-regression.test.ts#mediates work and OOB spec edits via touchedC4Ids and docs/adr paths`
 - Test: `web/test/reality-graph-regression.test.ts#keeps live work_unmediated conflict for active tasks and unmediated OOB commits`
+
+### Requirement: Детерминированный экспорт OpenSpec, ADR и C4 в портал VitePress
+Генератор документации SHALL экспортировать актуальные файлы `openspec/architecture.yaml`, `openspec/specs/*/spec.md` и `docs/adr/*.md` в формат Markdown и структуру навигации VitePress без искажения inline-кода и с автоматической C4-диаграммой Mermaid.
+
+#### Scenario: Экспорт репозитория в VitePress содержит все C4-компоненты, спецификации и ADR
+- **WHEN** выполняется `go run -tags pagesgen ./scripts/gen_pages.go -format vitepress -out <dir>`
+- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 11 компонентов C4, 6 спецификаций OpenSpec, 12 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
+- **Test**: `scripts/gen_pages_test.go#TestGenerateVitePressDocsFromOpenSpecAndADRs`
+- Test: `scripts/pagesgen/pagesgen_test.go#TestGenerateVitePressDiataxisSectionsAndGettingStartedFallback`
+- Test: `scripts/pagesgen/vitepress_i18n_test.go#TestGenerateVitePressMultilingualLocalesFromRepo`
+
+### Requirement: Полиглотный слой internal/langast для C4 traces, CheckTest, Reflexion и Erosion
+
+Компонент `spec-catalog` SHALL предоставлять единый pure-Go слой `internal/langast` на базе `gotreesitter` (без CGO) для языков Go, TypeScript, TSX, JavaScript, JSX, Java 21, Kotlin, Swift, Python и Rust, используемый в `validateTraces`, `CheckTest`, `CheckReflexionFS` и `CheckErosionFS`.
+
+#### Scenario: Полиглотная валидация C4 traces и CheckTest для Java 21, TypeScript и Swift
+
+- **WHEN** `openspec/architecture.yaml` и спецификации ссылаются на символы и тесты `.java` (JUnit 5 `@Test`/`@ParameterizedTest`/`@ArchTest` с учётом `@Nested` и отклонением `@Disabled`/`@Ignore`), `.ts`/`.tsx` (в любом каталоге репозитория) и `.swift`
+- **THEN** `vrn agent spec validate` проверяет существование объявлений и тестов через AST-слой `internal/langast` без вызова внешних компиляторов и отклоняет отсутствующие или отключённые тесты
+- Test: `internal/langast/langast_test.go#TestHasSymbolPolyglot`
+- Test: `internal/langast/langast_test.go#TestHasTestJava`
+- Test: `internal/langast/langast_test.go#TestHasTestTSSwiftPythonRust`
+
+#### Scenario: Двухпроходный Java Reflexion и полиглотный Erosion без ложных срабатываний на импортах
+
+- **WHEN** `CheckReflexionFS` и `CheckErosionFS` анализируют multi-module Java 21 / Spring / Gradle репозиторий
+- **THEN** `CheckReflexionFS` разрешает явные `import`, `import static`, wildcard `.*`, same-package кросс-модульные ссылки и Spring HTTP/Kafka сигналы, не создавая рёбер на внешние библиотеки, а `CheckErosionFS` исключает `package`/`import` из clone-окон и игнорирует `build/`, `target/`, `.gradle/` и `@Generated`
+- Test: `internal/openspec/reflexion_java_test.go#TestCheckReflexionJavaTwoPassImportsAndMultiModule`
+- Test: `internal/openspec/reflexion_java_test.go#TestCheckReflexionJavaSpringHTTPAndKafka`
+- Test: `internal/openspec/erosion_test.go#TestCheckErosionJava21SwiftAndPolyglot`
+- Test: `internal/openspec/erosion_test.go#TestCheckErosionPolyglotClonesExcludeImportsAndReportLanguage`
+
+### Requirement: Полиглотный глубокий анализ кода vrn agent code map|outline|refs|impact в spec-catalog без новых C4-рёбер
+
+Компоненты `spec-catalog` (`internal/langast`) и `agent` (`cmd/vrn-agent/code.go`) SHALL предоставлять read-only подкоманды `vrn agent code map`, `vrn agent code outline <file>`, `vrn agent code refs <symbol>` и `vrn agent code impact [paths|ref]` для всех поддерживаемых языков `internal/langast` (Go, TS/TSX/JS/JSX, Java 21, Kotlin, Swift, Python, Rust) поверх существующего C4-ребра `agent -> spec-catalog` без добавления новых рёбер в `openspec/architecture.yaml`.
+
+#### Scenario: Полиглотный outline и refs по AST без ложных совпадений в комментариях
+
+- **WHEN** выполняется `vrn agent code outline` для `.go`, `.ts` или `.java` файла и `vrn agent code refs <symbol>` по репозиторию
+- **THEN** команда возвращает точные объявления с диапазонами строк и AST-ссылки, исключая упоминания внутри комментариев и строковых литералов, не нарушая `arch check -reflexion -strict`
+- Test: `internal/langast/codemap_test.go#TestOutlinePolyglotGoJavaSpringAndTSX`
+- Test: `internal/langast/codemap_test.go#TestFindRefsAndImpactPolyglot`
+- Test: `internal/agentcli/code_cmd_test.go#TestCodeCLIMapOutlineRefsAndImpactPolyglot`
+
+#### Scenario: Расчёт графа влияния vrn agent code impact для изменённых файлов
+
+- **WHEN** выполняется `vrn agent code impact` для набора изменённых файлов или Git-ревизии
+- **THEN** команда возвращает список затронутых экспортируемых символов, C4-компонентов и связанных тестовых файлов в пределах заданного бюджета вывода
+- Test: `internal/langast/impact_test.go#TestImpactGoPackageBindings`
+- Test: `internal/agentcli/code_impact_test.go#TestCodeImpactRiskpathAndForwardHorizon`
+- Test: `internal/agentcli/code_cmd_test.go#TestCodeCLIMapOutlineRefsAndImpactPolyglot`
+
+### Requirement: Декларативные миграции 021–024 через sqlc и анти-эрозийное разбиение sibling-файлов
+
+Все изменения схемы БД (миграции `021`–`024`) MUST размещаться в `internal/desk/sql/migrations/` с декларативными запросами в `internal/desk/sql/queries/` и кодогенерацией `make sqlc` в `internal/desk/dbgen/` без inline SQL в `internal/desk/*.go` (`TestNoInlineSQLInDeskGoFiles`). Все новые модули реализации MUST распределяться по sibling-файлам в пределах бюджета `arch check -erosion` (`<= 600` строк на продакшен-файл и `<= 120` строк на функцию).
+
+#### Scenario: Проверка sqlc-гигиены и бюджета эрозии при добавлении миграций 021–024 и sibling-файлов
+
+- **WHEN** выполняются `vrn agent spec validate crash-only-self-improving-harness`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`
+- **THEN** каталог OpenSpec валиден без ошибок, C4-граф не содержит несогласованных рёбер, а каждый продакшен-файл укладывается в лимиты эрозии
+- Test: `internal/desk/orchestration/coordination/sql_hygiene_test.go#TestNoInlineSQLInDeskGoFiles`
+- Test: `internal/desk/orchestration/coordination/metrics_optimization_test.go#TestMigration021OptimizationMetricsUpgradeAndIdempotency`
+- Test: `internal/desk/orchestration/coordination/friction_test.go#TestFrictionMigration023IdempotentAndConstraints`

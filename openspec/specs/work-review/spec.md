@@ -338,3 +338,114 @@ Desk SHALL транслировать события активного хода
 - Test: `internal/desk/orchestration/coordination/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamMidTurnReplayAndCoalescing`
 - Test: `internal/desk/orchestration/coordination/coordinator_chief_stream_test.go#TestCoordinatorChiefStreamAndCancelOperatorOnlyForbidden`
 - Test: `internal/desk/orchestration/coordination/coordinator_chief_stream_test.go#TestCoordinatorChiefTurnCancelAbortsInFlightTurn`
+
+### Requirement: Структурированные Action Cards с Risk-Proportional Disclosure и дедупликацией
+
+Ход Chief Coordinator SHALL сохранять рекомендации в `coordinator_action_card` строго в пределах закрытого набора типов (`dispatch_batch`, `plan_proposal`, `triage_intake`, `unblock_conflict`, `recovery_action`, `escalation_l3`) с полями `priority`, `risk_level`, `dedupe_key`, `state_digest`, `rationale` и `proposed_action`. Сервер MUST отклонять карточки с сырыми процентами уверенности LLM, требовать непустой `foil` и проверяемые ссылки `rationale` для `risk_level = 'high'` и `escalation_l3`, а также поддерживать единственную `pending`-карточку на `dedupe_key`.
+
+#### Scenario: Валидация high-risk карточки и дедупликация по dedupe_key
+
+- **WHEN** Chief Coordinator возвращает карточку `escalation_l3` с `risk_level = 'high'` без поля `foil`, а затем исправленную карточку с тем же `dedupe_key` и обновлённым `state_digest`
+- **THEN** карточка без `foil` отклоняется сервером, а при появлении валидного обновления по тому же `dedupe_key` предыдущая `pending`-карточка переводится в `superseded` с сохранением ровно одной активной записи
+- Test: `internal/coordinator/chief_schema_test.go#TestChiefTurnOutputSchemaInvalidActionCards`
+- Test: `internal/desk/orchestration/coordination/coordinator_chief_test.go#TestCoordinatorChiefCardDecideDigest409Contour3AndSSE`
+
+#### Scenario: Соблюдение Intervention Budget при потоке низкорисковых предложений
+
+- **WHEN** скользящая доля эскалаций превышает порог `coordinator_settings.intervention_budget_pct` и поступает низкорисковая карточка приоритета `P2`
+- **THEN** сервер сворачивает или откладывает публикацию низкорисковой карточки до смены `P0`/`P1`-события, не прерывая при этом немедленную доставку `P0`-карточек (`taint`, `breaker`, `operator_message`)
+- Test: `internal/coordinator/coalescer_test.go#TestInterventionBudgetRatioDeferralCooldownAndWindowPruning`
+
+### Requirement: Операторское решение по Action Card с проверкой свежести state_digest и исполнением через Контур 3
+
+Маршрут `POST /api/coordinator/cards/{id}/decide` SHALL принимать решения `accept`, `reject` и `edit` строго от актора `operator` (`403 Forbidden` для `agent` и `connector`) и сверять `expected_state_digest` с актуальным состоянием проекта (`409 Conflict` при расхождении). Принятые карточки исполнения (`dispatch_batch`, `recovery_action`) MUST маршрутизироваться в Контур 3 (`internal/schedule` MWIS + `DeskCoordinatorSupervisor`) без обхода `max_parallel`, `wave_budget`, `taint` и `FailFastBreaker`.
+
+#### Scenario: Отказ на устаревшем state_digest и запрет для актора agent
+
+- **WHEN** актор `agent` обращается к `POST /api/coordinator/cards/{id}/decide` либо оператор подтверждает карточку с устаревшим `expected_state_digest` после изменения плана/веток
+- **THEN** запрос актора `agent` отклоняется с `403 Forbidden`, а устаревший `expected_state_digest` возвращает `409 Conflict` и переводит карточку в статус `expired` без запуска воркеров
+- Test: `internal/desk/orchestration/coordination/coordinator_chief_test.go#TestCoordinatorChiefOperatorOnlyForbidden`
+- Test: `internal/desk/orchestration/coordination/coordinator_chief_test.go#TestCoordinatorChiefCardDecideDigest409Contour3AndSSE`
+
+#### Scenario: Перепроверка принятой dispatch_batch в Контуре 3 (MWIS и FailFastBreaker)
+
+- **WHEN** оператор принимает карточку `dispatch_batch`, но между генерацией карточки и кликом один из путей занят другим запуском либо сработал `FailFastBreaker`
+- **THEN** Контур 3 повторно прогоняет `schedule.Build` и проверку `FailFastBreaker`, блокируя конфликтующий запуск вместо слепого исполнения payload из LLM
+- Test: `internal/desk/orchestration/coordination/coordinator_guards_test.go#TestCoordinatorApproveBatchRejectsBeforeLaunch`
+- Test: `internal/desk/orchestration/coordination/coordinator_chief_test.go#TestCoordinatorChiefCardDecideDigest409Contour3AndSSE`
+
+### Requirement: Two-Scale Disambiguation Between Context Tiers (L0-L2) and Approval Gates (A0-A4)
+
+Components `desk`, `agent`, `coordinator`, and `model` SHALL classify approval authority exclusively with gates `A0`, `A1`, `A2`, `A3`, and `A4`, normalizing legacy `L0..L4` gate inputs to `A0..A4` at API and CLI boundaries while reserving `L0..L2` exclusively for `--tier l0|l1|l2` context disclosure.
+
+#### Scenario: Legacy stage inputs normalize to A0-A4 while canonical responses emit A0-A4
+- **WHEN** a legacy caller submits stage `L2` or `L4` to gate evaluation or `autonomy_mode` values `strict`, `semi_auto`, or `green_autopilot` to `PUT /api/coordinator/autonomy`
+- **THEN** the server normalizes stages `L0..L4` to `A0..A4` and modes `strict`, `semi_auto`, `green_autopilot` to `control_level` values `a0`, `a2`, `a4` respectively, and stores and returns canonical `A*` and `a*` values
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestControlLevelNormalizersAndGateMatrix`
+
+#### Scenario: Context disclosure tier flags remain unchanged
+- **WHEN** an agent invokes `vrn agent context VRN-561 --tier l0`, `--tier l1`, or `--tier l2`
+- **THEN** the CLI and server process `l0`, `l1`, and `l2` strictly as context disclosure tiers without rewriting them into `A0..A2` approval gate identifiers
+- Test: `internal/agentcli/context_materials_test.go#TestTaskContextTierFlag`
+- Test: `internal/agentcli/context_materials_test.go#TestContextTierL0IsStrictIndexAndMuchSmallerThanL1`
+
+### Requirement: Unified Control Level (a0, a1, a2, a4) and Non-Delegable A3 Invariant
+
+Component `desk` SHALL enforce the operator-only `control_level` enum `{a0, a1, a2, a4}` (rejecting `a3` with `400 Bad Request` and rejecting all agent or connector mutations with `403 Forbidden`), and MUST keep gate `A3` (critical blockers, `risk == high`, protected security perimeter paths, active IFC taint, quarantined untrusted intake, and destructive actions) permanently Operator-only across every `control_level`.
+
+#### Scenario: Agent attempt to change control_level or select a3 is rejected
+- **WHEN** an actor with an agent token calls `PUT /api/coordinator/autonomy` with `control_level = "a2"`, or an operator calls `PUT /api/coordinator/autonomy` with `control_level = "a3"`
+- **THEN** the agent request fails with `403 Forbidden` and the invalid `a3` request fails with `400 Bad Request` without modifying `coordinator_settings`
+- Test: `internal/desk/autonomy_test.go#TestAutonomyMigrationConstraintsAndRBAC`
+
+#### Scenario: A3 conditions fail closed to Operator even when control_level is a4
+- **WHEN** `control_level` is `a4` and a candidate decision involves `risk == high`, a protected security perimeter path, active IFC taint, a `critical` blocker, or quarantined `untrusted` intake
+- **THEN** `EvaluateControlGate` returns `allowed = false` with explicit `A3` blockers and holds the decision for Operator review
+- Test: `internal/desk/autonomy_test.go#TestAutonomyGateFilterAndSampling`
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestControlLevelNormalizersAndGateMatrix`
+
+### Requirement: Always-Persist Server-Verified gate_decision Execution by Chief Coordinator
+
+Component `desk` SHALL persist every schema-valid `gate_decision` Action Card (`answer_question`, `accept_proposal`, `approve_plan`, `approve_submit`, `merge_result`) into `coordinator_action_card` before running server-verified `EvaluateControlGate`, and MUST verify all gate conditions from authoritative database, Git, and Evaluator state rather than LLM self-reported `risk_level`.
+
+#### Scenario: Allowed A1 or A2 gate_decision executes as coordinator:chief with linked audit log
+- **WHEN** `control_level` is `a1` or higher and Chief Coordinator emits a valid `gate_decision` card (`answer_question` or `approve_submit`) whose server-verified `EvaluateControlGate` check returns `allowed = true`
+- **THEN** Desk persists the card, executes the decision with `actor = "coordinator:chief"`, transitions the card to `auto_executed`, and writes an `autonomy_audit_log` entry linked to `card_id` and `followed_recommendation`
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA1AutoExecuteAndOperatorOverride`
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA2DelegationAndPerimeterBlock`
+
+#### Scenario: Blocked gate_decision stays pending with explicit blockers despite low LLM risk_level
+- **WHEN** Chief Coordinator emits a `gate_decision` card claiming `risk_level = "low"`, while authoritative server state reports `diff_loc > 350`, a protected perimeter path, active taint, failed `A0` checks, or deterministic `audit_sample_pct` selection
+- **THEN** Desk persists the card in status `pending` with explicit server-computed `blockers`, does not execute the action, and writes an `escalated` or `audit_sample` record to `autonomy_audit_log`
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA2DelegationAndPerimeterBlock`
+- Test: `internal/desk/autonomy_test.go#TestAutonomyGateFilterAndSampling`
+
+### Requirement: Fail-Closed Fallback When Chief Coordinator Is Disabled
+
+WHEN `chief_enabled == false`, component `desk` SHALL keep all `A1` clarifications and proposals (`answer_question`, `accept_proposal`) strictly Operator-only, while permitting 100% green `A2` and `A4` items to follow deterministic `EvaluateControlGate` policy under `actor = "system:green_autopilot"` with full `autonomy_audit_log` visibility.
+
+#### Scenario: A1 ask stays Operator-only when Chief Coordinator is disabled
+- **WHEN** `control_level` is `a2` or `a4`, `chief_enabled` is `false`, and a worker submits `vrn agent ask` with `-recommend`
+- **THEN** Desk does not auto-answer the question and leaves it pending for the human Operator
+- Test: `internal/desk/autonomy_test.go#TestAutonomyGateFilterAndSampling`
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestControlLevelNormalizersAndGateMatrix`
+
+#### Scenario: Green A2 submit executes deterministic fallback when Chief is disabled
+- **WHEN** `control_level` is `a2`, `chief_enabled` is `false`, and a `submit` passes all `A0` checks with `risk in {low, medium}`, `diff_loc <= 350`, zero taint, zero protected perimeter paths, and `audit_sampled == false`
+- **THEN** Desk executes `A2` acceptance with `actor = "system:green_autopilot"` and records the full `gate_snapshot` in `autonomy_audit_log`
+- Test: `internal/desk/autonomy_test.go#TestAutonomyStrictAndSemiAutoEndToEnd`
+
+### Requirement: Operator-Only Override of Delegated A1/A2 Decisions and Trust Calibration
+
+Component `desk` SHALL expose Operator-only `POST /api/coordinator/autonomy/override` (`403 Forbidden` for agents and connectors) to reverse delegated `A1` and `A2` decisions and record `overridden` status, and SHALL compute deterministic trust-calibration metrics (`agreement_rate`, `override_rate`, `delegated_count`, advisory `suggested_level`) in `GET /api/coordinator/autonomy` without automatic `control_level` escalation.
+
+#### Scenario: Operator overrides a Coordinator A1 or A2 decision
+- **WHEN** an operator posts a valid override request to `POST /api/coordinator/autonomy/override` for an `auto_executed` `A1` or `A2` decision
+- **THEN** Desk updates the underlying decision transactionally, marks the audit entry and linked `gate_decision` card `overridden`, records `override_reason`, and publishes an immediate SSE update
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA1AutoExecuteAndOperatorOverride`
+
+#### Scenario: Trust calibration surfaces suggested_level without auto-escalating control_level
+- **WHEN** `GET /api/coordinator/autonomy` returns calibration metrics showing a high `agreement_rate` and low `override_rate` across `delegated_count` decisions
+- **THEN** the response includes `agreement_rate`, `override_rate`, `delegated_count`, and an advisory `suggested_level` hint while `coordinator_settings.control_level` remains unchanged until an explicit Operator `PUT /api/coordinator/autonomy` call
+- Test: `web/test/control-level-and-gate-decisions.test.tsx#renders upgrade suggestion inside Coordinator chat, triggers control_level PUT on click, and rejects A3 suggestions`
+- Test: `internal/desk/autonomy_test.go#TestAutonomyMigrationConstraintsAndRBAC`

@@ -4,9 +4,76 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func loadChangeOrArchived(dir, name string) (Bundle, error) {
+	if b, err := Change(dir, name, ""); err == nil {
+		return b, nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return Bundle{}, err
+	}
+	defer root.Close()
+	archPrefix := archiveRootRel + "/" + name + "/"
+	livePrefix := "openspec/changes/" + name + "/"
+	pfile, err := read(root, archPrefix+"proposal.md")
+	if err != nil {
+		return Bundle{}, err
+	}
+	var p proposal
+	if _, err = front(pfile.Body, &p); err != nil {
+		return Bundle{}, err
+	}
+	pfile.Path = livePrefix + "proposal.md"
+	for _, file := range []string{"design.md", "tasks.md"} {
+		if _, err := read(root, archPrefix+file); err != nil {
+			return Bundle{}, err
+		}
+	}
+	m, err := read(root, manifest)
+	if err != nil {
+		return Bundle{}, err
+	}
+	b := Bundle{Change: name, Files: []File{pfile, m}}
+	dirs, err := entries(root, archPrefix+"specs")
+	if err != nil {
+		return Bundle{}, err
+	}
+	for _, d := range dirs {
+		if strings.HasPrefix(d.Name(), ".") || !d.IsDir() || !slug.MatchString(d.Name()) {
+			continue
+		}
+		f, err := read(root, archPrefix+"specs/"+d.Name()+"/spec.md")
+		if err != nil {
+			return Bundle{}, err
+		}
+		f.Path = livePrefix + "specs/" + d.Name() + "/spec.md"
+		b.Files = append(b.Files, f)
+	}
+	adrFiles, err := entries(root, "docs/adr")
+	if err != nil {
+		return Bundle{}, err
+	}
+	for _, d := range adrFiles {
+		if strings.HasPrefix(d.Name(), ".") {
+			continue
+		}
+		filename := "docs/adr/" + d.Name()
+		if match := decisionPath.FindStringSubmatch(filename); match != nil && slices.Contains(p.ADRs, match[1]) {
+			f, err := read(root, filename)
+			if err != nil {
+				return Bundle{}, err
+			}
+			b.Files = append(b.Files, f)
+		}
+	}
+	slices.SortFunc(b.Files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
+	return b, b.Validate(p.Task)
+}
 
 func TestKnowledgeGaps(t *testing.T) {
 	const req = "### Requirement: Export\nSystem SHALL export CSV.\n#### Scenario: Example\n- **WHEN** asked\n- **THEN** export\n"
@@ -81,7 +148,7 @@ func TestPromotedKnowledgeGaps(t *testing.T) {
 		files[p] = string(data)
 	}
 	for _, slug := range []string{"reconcile-merged-knowledge", "verify-promoted-knowledge"} {
-		b, err := Change(root, slug, "")
+		b, err := loadChangeOrArchived(root, slug)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -172,7 +239,7 @@ func TestIntegratedMailKnowledge(t *testing.T) {
 	}
 	for _, slug := range []string{"return-from-criterion-thread", "measure-result-diff", "check-integration-tree", "trace-integrated-mail-checks"} {
 		t.Run(slug, func(t *testing.T) {
-			b, err := Change(root, slug, "")
+			b, err := loadChangeOrArchived(root, slug)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -228,7 +295,7 @@ func TestBrowserAndBackgroundKnowledge(t *testing.T) {
 	}
 	for _, slug := range slugs {
 		t.Run(slug, func(t *testing.T) {
-			b, err := Change(root, slug, "")
+			b, err := loadChangeOrArchived(root, slug)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -284,7 +351,7 @@ func TestBrowserAndBackgroundKnowledge(t *testing.T) {
 		"### Requirement: Другой заголовок",
 		1,
 	)
-	b, err := Change(root, "async-merge-checks", "")
+	b, err := loadChangeOrArchived(root, "async-merge-checks")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +384,7 @@ func TestSearchAndHybridKnowledge(t *testing.T) {
 	}
 	for _, slug := range slugs {
 		t.Run(slug, func(t *testing.T) {
-			b, err := Change(root, slug, "")
+			b, err := loadChangeOrArchived(root, slug)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -357,7 +424,7 @@ func TestSearchAndHybridKnowledge(t *testing.T) {
 		"### Requirement: Другой заголовок",
 		1,
 	)
-	b, err := Change(root, "local-hybrid-search", "")
+	b, err := loadChangeOrArchived(root, "local-hybrid-search")
 	if err != nil {
 		t.Fatal(err)
 	}

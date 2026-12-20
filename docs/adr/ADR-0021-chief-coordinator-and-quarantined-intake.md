@@ -113,10 +113,10 @@ capabilities: [agent-inbox, mail, work-review, worktree-git, context-sources, sp
 
 ## Проверка
 
-1. `vrn agent spec validate` и `vrn agent spec validate coordinator-agent` — подтверждают валидность `ADR-0021`, `openspec/architecture.yaml` и пакета `openspec/changes/coordinator-agent/` без ошибок EARS.
+1. `vrn agent spec validate` и `vrn agent spec validate coordinator-agent` — подтверждают валидность `ADR-0021`, `openspec/architecture.yaml` и архивного пакета `openspec/changes/archive/coordinator-agent/` без ошибок EARS.
 2. `vrn agent arch check -reflexion -strict` — подтверждает выделение компонента `coordinator` в `openspec/architecture.yaml`, его связи (`desk -> coordinator`, `coordinator -> executor`) и отсутствие расхождений с реальными импортами Go.
 3. `go test ./skills/... ./internal/agentcli/... -run 'TestListSkillFiles|TestSkill'` — подтверждает встраивание `skills/vernier/references/coordinator-chief.md` в `skills.FS` и индексацию в `skills/vernier/SKILL.md`.
-4. На этапах реализации (см. `openspec/changes/coordinator-agent/tasks.md`): `make sqlc`, `TestNoInlineSQLInDeskGoFiles`, unit-тесты Event Coalescer и Quarantined Intake (0 тулов, Map-Reduce, блокировка инъекций), тесты `403` для `agent`/`connector` на `/api/coordinator/chief/*` и `/api/coordinator/cards/*`, а также E2E-проверка `accept -> Contour 3 MWIS`.
+4. На этапах реализации (см. `openspec/changes/archive/coordinator-agent/tasks.md`): `make sqlc`, `TestNoInlineSQLInDeskGoFiles`, unit-тесты Event Coalescer и Quarantined Intake (0 тулов, Map-Reduce, блокировка инъекций), тесты `403` для `agent`/`connector` на `/api/coordinator/chief/*` и `/api/coordinator/cards/*`, а также E2E-проверка `accept -> Contour 3 MWIS`.
 
 ## Исследовательские основания
 

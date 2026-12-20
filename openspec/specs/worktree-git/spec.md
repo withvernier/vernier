@@ -336,3 +336,83 @@ Desk SHALL проверять актуальность одиночного и �
 - **THEN** слияние проходит при неизменных целевых задачах и Git-пинах, а при мутации участвующей задачи, превышении текущего глобального `rev` или сдвиге `TargetHead` отклоняется с HTTP 409
 - Test: `internal/desk/orchestration/integration/merge_checks_test.go#TestMergeAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations`
 - Test: `internal/desk/orchestration/integration/merge_batch_test.go#TestMergeBatchAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations`
+
+### Requirement: Полиглотная загрузка SourceTreeFS и AST Test-Guard для Java и Swift
+
+Компонент `gitcheck` SHALL загружать в `SourceTreeFS` содержимое исходных файлов всех языков из `internal/langast` и build-маркеров (`pom.xml`, `build.gradle`, `build.gradle.kts`, `settings.gradle*`, `pyproject.toml`, `Cargo.toml`, `Package.swift`), исключая артефактные каталоги (`build`, `target`, `.gradle`, `out`, `generated-sources`, `.venv`, `__pycache__`), а `test-guard` MUST проверять Java (`*Test.java`, `*Tests.java`, `*IT.java`, `*ArchTest.java`) и Swift (`*Tests.swift`) на удаление тестов, `@Disabled`/`@Ignore`/`XCTSkip` и ослабление ассертов JUnit 5, AssertJ, Mockito, MockMvc и ArchUnit.
+
+#### Scenario: Защита Java JUnit 5 и ArchUnit тестов от ослабления в AST test-guard
+
+- **WHEN** коммит в ветке агента удаляет метод `@Test`/`@ArchTest`, добавляет `@Disabled`/`@Ignore` или сокращает количество проверок `assertThat`/`assertEquals`/`verify`/`.check` в Java-тесте
+- **THEN** `vrn agent test-guard` фиксирует нарушение (`test_deleted`, `test_skipped` или `assertions_reduced`) и требует явного L3-обоснования
+- Test: `internal/gitcheck/testguard_java_test.go#TestAnalyzeTestPair_JavaJUnit5AndNested`
+- Test: `internal/gitcheck/testguard_java_test.go#TestAnalyzeTestPair_JavaArchUnit`
+- Test: `internal/gitcheck/testguard_java_test.go#TestRepositoryCheckTestWeakening_JavaAndSwift`
+
+### Requirement: A4 Local Git Integration Delegation With Veto Window and Atomic 1-Click Undo
+
+Components `desk`, `gitcheck`, and `model` SHALL allow `A4` local Git integration (`merge_result`) delegation only when `control_level == "a4"`, all `A0` checks and `merge_checks` pass, `dirty_paths` is empty, and no `A3` or audit-sampling blocker applies, always entering `veto_pending` for the configured veto window and preserving `pre_merge_sha` for atomic 1-click Undo.
+
+#### Scenario: Allowed A4 merge_result enters veto_pending and can be vetoed or undone
+- **WHEN** `control_level` is `a4` and a green `merge_result` `gate_decision` passes `EvaluateControlGate` with clean target branch
+- **THEN** Desk marks the card and `autonomy_audit_log` entry `veto_pending` for `merge_veto_seconds`, cancels without modifying target branch if Operator invokes `POST /api/coordinator/autonomy/veto`, or executes the merge after expiry while retaining `pre_merge_sha` for `POST /api/coordinator/autonomy/undo`
+- Test: `internal/desk/autonomy_test.go#TestAutonomyGreenAutopilotL4VetoAndUndo`
+
+#### Scenario: A4 merge_result is blocked when control_level is below a4 or target branch is dirty
+- **WHEN** `control_level` is `a2` or target branch has non-empty `dirty_paths` or failed `merge_checks`
+- **THEN** `EvaluateControlGate` blocks `A4` execution, leaves the `gate_decision` card `pending` with explicit blockers, and performs no Git branch update
+- Test: `internal/desk/autonomy_test.go#TestAutonomyGateFilterAndSampling`
+
+### Requirement: Защита postmaster.pid от PID-recycling и долговечная запись файлов на APFS и POSIX
+
+Компонент `desk` SHALL проверять три независимых признака перед удалением stale `postmaster.pid` (`proc_pidpath`/`/proc/<pid>/exe`, совпадение `start epoch` с допуском `±2s` и отсутствие отвечающего Unix-сокета `.s.PGSQL.<port>`), выставлять `wal_sync_method = fsync_writethrough` в `postgresql.conf` на `darwin` и записывать критичные файлы (`postgresql.conf`, `desk.v1`, `operator.token`, `connector.token`, конфиги координатора, манифесты бэкапов и состояние мигратора) через `WriteFileDurable` (`F_FULLFSYNC`/`fsync` временного файла, `os.Rename` и `fsync` родительского каталога).
+
+#### Scenario: Безопасное удаление stale postmaster.pid при переиспользованном PID не-postgres процесса
+
+- **WHEN** `desk.Open()` обнаруживает `postmaster.pid` с PID, который занят посторонним процессом ОС (путь исполняемого файла не `postgres` и `start epoch` не совпадает), а Unix-сокет `.s.PGSQL.<port>` не отвечает
+- **THEN** `pg_pidguard` удаляет stale `postmaster.pid` и успешно запускает локальный PostgreSQL 17 с `wal_sync_method = fsync_writethrough` на `darwin`
+- Test: `internal/desk/pgops/db_crash_recovery_test.go#TestCleanupStalePostgresLocksCases`
+- Test: `internal/desk/pgops/fsutil_durable_test.go#TestWriteFileDurableWritesAtomicallyWithPermAndSync`
+- Test: `internal/desk/orchestration/coordination/fsutil_durable_test.go#TestSyncPostgresRuntimeConfEnsuresDarwinWalSyncMethod`
+
+#### Scenario: Fail-closed отказ при обнаружении живого процесса postgres того же поколения
+
+- **WHEN** `postmaster.pid` указывает на живой процесс `postgres` с совпадающим `start epoch` либо отвечающий Unix-сокет `.s.PGSQL.<port>`
+- **THEN** `desk.Open()` MUST не удалять `postmaster.pid` и завершать запуск с явной ошибкой занятого каталога данных
+- Test: `internal/desk/pgops/db_crash_recovery_test.go#TestCleanupStalePostgresLocksCases`
+- Test: `internal/desk/pg_cleanup_test.go#TestPGCleanupRejectsUnprovenOwnership`
+
+### Requirement: Единый startup reconcile в desk.Open() до старта HTTP/SSE и строгий порядок App.Close()
+
+Компонент `desk` SHALL выполнять единый синхронный startup reconcile внутри `desk.Open()` до приёма HTTP/SSE соединений: сначала завершать живые PGID прошлого поколения (`SIGTERM` → `3s` → `SIGKILL` с проверкой `process_started_at`) до освобождения `work_run`, затем очищать stale `.git/*.lock` и `.git/worktrees/*/index.lock` при отсутствии живого процесса `git`, затем переводить зависшие записи `coordinator_dispatch`, `coordinator_turn`, `coordinator_intake_job` и `desk_commands` в терминальный статус. При остановке `serve()` и `App.Close()` MUST завершать HTTP-сервер, фоновые наблюдатели, координатор, раннеры и SSE-брокер строго до вызова `a.db.Close()` и `pg_ctl stop`.
+
+#### Scenario: Завершение сиротского PGID и очистка stale index.lock до освобождения work_run
+
+- **WHEN** после `SIGKILL` процесса `vrn-desk` в БД остаются активные `coordinator_dispatch` с живым дочерним PGID, незакрытый `work_run`, `coordinator_turn` в статусе `running` и stale `.git/worktrees/coord-vrn-1/index.lock`
+- **THEN** `desk.Open()` сначала завершает дочерний PGID прошлого поколения, затем удаляет stale `index.lock`, освобождает `work_run`, переводит `coordinator_dispatch` и `coordinator_turn` в статус с `interrupted_by_restart = true` и только после этого открывает HTTP/SSE
+- Test: `internal/desk/orchestration/coordination/fsutil_durable_test.go#TestTerminateOrphanPGIDAndBreakerSyncFromDB`
+- Test: `internal/desk/pgops/db_crash_recovery_scenarios_test.go#TestCleanOrphanedWorktreeIndexLocks`
+- Test: `internal/desk/orchestration/coordination/fsutil_durable_test.go#TestChiefRetryMarksTurn1FailedPersistsIntakeWatermarkAndReconcilesCommands`
+
+#### Scenario: Завершение фоновых горутин до закрытия пула БД при SIGTERM
+
+- **WHEN** `vrn-desk` получает `SIGTERM` при активных SSE-подписчиках, `WatchGit` и работающем воркере координатора
+- **THEN** сервер завершает HTTP-запросы, `WatchGit`, координатор, раннеры и SSE-брокер до закрытия `a.db` и остановки PostgreSQL, не допуская ошибок записи в закрытый пул
+- Test: `internal/desk/orchestration/coordination/fsutil_durable_test.go#TestAppCloseStopsCoordinatorBeforeDBCloseAndFallbackBeforeBreaker`
+
+### Requirement: Бесшовность операторских cookie, изоляция localStorage по projectKey и восстановление macOS-оболочки
+
+Компонент `desk` SHALL вычислять `sessionSecret` детерминированно как `HMAC-SHA256(operatorToken, "vernier-session-secret-v1")`, компонент `mail-ui` SHALL изолировать рабочие ключи `localStorage` в пространстве `vrn-workspace-v2:<projectKey>:*`, а нативная оболочка macOS (`DeskLifecycleMonitor.swift`) SHALL отслеживать падение управляемого `vrn-desk` через `terminationHandler` с ограниченным exponential backoff, реагировать на `NSWorkspace.didWakeNotification` и поддерживать опциональный автозапуск через `SMAppService`.
+
+#### Scenario: Сохранение валидности cookie оператора после рестарта vrn-desk и сброс при ротации токена
+
+- **WHEN** `vrn-desk` перезапускается с тем же файлом `operator.token` и браузер отправляет ранее выданную операторскую cookie
+- **THEN** сервер принимает cookie без `403 Forbidden`, а при изменении `operator.token` на диске старая cookie немедленно отклоняется со статусом `403`
+- Test: `internal/desk/orchestration/coordination/principal_test.go#TestOperatorSessionSecretSurvivesRestartWithout403`
+
+#### Scenario: Изоляция состояния UI между двумя проектами и восстановление после сна macOS
+
+- **WHEN** пользователь переключается между двумя разными `projectKey` либо выводит macOS из сна при открытом `Vernier.app`
+- **THEN** `vrn-workspace-v2:<projectKey>:*` не смешивает черновики и скрытые утверждения разных проектов, а `DeskLifecycleMonitor` проверяет здоровье `vrn-desk` и переподключает WebView/SSE
+- Test: `web/test/workspace-storage.test.ts#preserves drafts and filters through quota errors and retries without crossing workspaces`
+- Test: `macos/Tests/DeskProcessTests.swift#testPostmasterAndSafetyHelpers`

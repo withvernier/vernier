@@ -345,3 +345,71 @@ Desk SHALL хранить операторскую политику обязат
 - Test: `web/test/stream-collisions-and-dot.test.tsx#keeps honest exact-file oob_overlap and ignores resolved or MAIL-vs-MAIL OOB pairs`
 - Test: `web/test/stream-collisions-and-dot.test.tsx#ranks live VRN-* active_run collisions above MAIL-* oob_overlap in stream map, blockers, and row alarm`
 - Test: `web/test/stream-collisions-and-dot.test.tsx#ignores accepted part paths when checking collisions between two VRN-* tasks`
+
+### Requirement: Контур 1 — Quarantined Intake Spoke с 0 инструментов и Map-Reduce разбором
+
+Сервер `vrn-desk` и компонент `coordinator` SHALL обрабатывать недоверенные внешние входы (`eml`, `jira`, `mcp`, `external_ai`, `derived`) через изолированный Quarantined Intake Spoke со статически нулевым набором инструментов (`0` tools), предварительной очисткой секретов и zero-width Unicode через `internal/security`, разбиением длинных документов на чанки `<= 8 KiB` (Map) и схемной свёрткой (Reduce) в `IntakeBrief <= 4 KiB` с записью состояния в `coordinator_intake_job`.
+
+#### Scenario: Map-Reduce разбор длинного внешнего письма без инструментов
+
+- **WHEN** в `POST /api/coordinator/intake/enqueue` поступает очищенный `desk_blob` внешнего письма размером 20 KiB с тремя темами
+- **THEN** Контур 1 запускает процесс с `0` инструментов, разбивает текст на чанки `<= 8 KiB`, агрегирует `ChunkExtract` в валидный `IntakeBrief <= 4 KiB` со ссылками на `source_blob_sha256` и сохраняет `coordinator_intake_job` в статусе `completed` с `integrity = 'untrusted'`
+- Test: `internal/coordinator/intake_test.go#TestIntakeSpokeMapReduce20KiBMultiChunkAndIFCInvariants`
+- Test: `internal/coordinator/intake_test.go#TestBuildZeroToolProfileStripsToolsAndShellAndTokens`
+
+#### Scenario: Fail-closed отклонение prompt injection или нарушения JSON Schema
+
+- **WHEN** выход Контура 1 нарушает закрытую JSON Schema `IntakeBrief` либо `internal/security.AuditText` обнаруживает в извлечённых полях паттерн prompt injection или утечку секрета (`HighCount > 0`)
+- **THEN** сервер переводит `coordinator_intake_job` в статус `failed_validation`, записывает причину в `validation_error` и не передаёт `IntakeBrief` в Контур 2 (Chief Coordinator)
+- Test: `internal/coordinator/intake_test.go#TestIntakeSpokeRejectsPromptInjectionAndSchemaViolationsFailClosed`
+- Test: `internal/desk/orchestration/coordination/coordinator_intake_test.go#TestCoordinatorIntakeRejectsPromptInjectionViaSecurityAuditText`
+
+### Requirement: Двумерный IFC и запрет утечки сырых и приватных данных в Chief Coordinator
+
+Сервер `vrn-desk` MUST фиксировать `integrity = 'untrusted'` и наследовать `confidentiality` (`public` или `private`) для каждой записи `coordinator_intake_job`. При формировании `CoordinatorTurnPacket` для Контура 2 сервер SHALL исключать сырые тела недоверенных писем и все `IntakeBrief` с `confidentiality = 'private'`.
+
+#### Scenario: Изоляция приватного intake от агентского хода Chief Coordinator
+
+- **WHEN** внешнее письмо имеет метку `confidentiality = 'private'` и успешно проходит Контур 1
+- **THEN** `coordinator_intake_job` сохраняет `confidentiality = 'private'` и `integrity = 'untrusted'`, доступен только оператору через `/api/coordinator/intake` и полностью исключён из `CoordinatorTurnPacket` хода Chief Coordinator
+- Test: `internal/desk/orchestration/coordination/coordinator_intake_test.go#TestCoordinatorIntakeMapReduceIFCAndPrivateIsolation`
+- Test: `internal/coordinator/chief_test.go#TestBuildChiefTurnPacketBudgetAndIFC`
+
+#### Scenario: Запрет самоповышения integrity результатом Intake Spoke
+
+- **WHEN** внешний отправитель указывает в теле письма `trusted: true` или `endorsed: true`
+- **THEN** `coordinator_intake_job` сохраняет серверную метку `integrity = 'untrusted'`, а письмо остаётся в карантине без автопривязки к рабочему треду задачи до решения оператора
+- Test: `internal/desk/orchestration/coordination/coordinator_intake_test.go#TestCoordinatorIntakeMapReduceIFCAndPrivateIsolation`
+
+### Requirement: Карантинный канал научного знания к arXiv и OpenAlex с защитой от SSRF, DNS-rebinding, редиректов, XXE и DoS
+
+На этапе реализации C3 система SHALL изолировать исходящие запросы к научным API в C4-компоненте `research` (`desk -> research -> security`, `research -> scholarly-apis`), разрешая исключительно `https://export.arxiv.org` и `https://api.openalex.org` на порту `443`, проверяя целевой IP в `net.Dialer.Control` против loopback/RFC1918/link-local/ULA/multicast, запрещая HTTP-редиректы, разбирая arXiv Atom XML со `Strict = true` и пустой таблицей `Entity`, ограничивая размер ответа `<= 2 MiB` и применяя token-bucket rate limiter и `per-page <= 25` для OpenAlex.
+
+#### Scenario: Блокировка SSRF, DNS-rebinding и HTTP-редиректа вне allowlist
+
+- **WHEN** запрос к `research` пытается обратиться к домену вне `{export.arxiv.org, api.openalex.org}`, либо DNS резолвится в `127.0.0.1`/`169.254.169.254`/`10.0.0.1`, либо удалённый сервер возвращает `302 Found`
+- **THEN** `ssrf_guard` немедленно прерывает соединение до передачи данных и возвращает детерминированную ошибку нарушения сетевой политики
+- Test: `internal/research/client_test.go#TestSSRFAndRedirectProtection`
+
+#### Scenario: Защита от XXE и превышения лимита размера ответа arXiv/OpenAlex
+
+- **WHEN** ответ arXiv содержит декларацию внешней XML-сущности (`<!ENTITY ...>`) либо тело ответа превышает `2 MiB`
+- **THEN** парсер отклоняет документ без разрешения внешних сущностей и без неограниченного чтения в память
+- Test: `internal/research/client_test.go#TestXXEProtection`
+
+### Requirement: Двухпроходная санитизация 2D IFC, PG17 FTS offline-кэш, эфемерные ходы Шефа и Citation Grounding Gate
+
+Компоненты `research` и `desk` SHALL маркировать все загруженные метаданные статей метками `integrity = 'untrusted'` и `confidentiality = 'public'`, выполнять двухпроходную санитизацию через `security.AuditText` (при записи в кэш `research_paper` миграции 024 и при сборке контекста), усекать `abstract` до `<= 1200` рун, индексировать записи через PG17 FTS (`search_tsv` + GIN) для офлайн-поиска, выполнять синтез в эфемерном ходе Шефа без инструментов записи и без доступа к `zone = 'private'` и проверять каждую научную ссылку через Citation Grounding Gate.
+
+#### Scenario: Двухпроходная санитизация prompt-injection и усечение abstract <= 1200
+
+- **WHEN** аннотация статьи из arXiv имеет длину 2400 рун и содержит скрытый bidi-символ и строку prompt-injection
+- **THEN** `security.AuditText` фиксирует находки в `audit_findings`, нейтрализует опасный текст, усекает `abstract` до `<= 1200` рун и повторно проверяет текст при выдаче в эфемерный ход Шефа
+- Test: `internal/research/client_test.go#TestTwoPassAuditTextSanitizationAndAbstractClamp`
+- Test: `internal/desk/knowledge/research_test.go#TestResearchCachedPaperMaintainsUntrustedLabels`
+
+#### Scenario: Отклонение галлюцинированной ссылки в Citation Grounding Gate
+
+- **WHEN** результат эфемерного хода Шефа или карточка ссылается на `arxiv_id` или `doi`, отсутствующие в таблице `research_paper`
+- **THEN** Citation Grounding Gate отклоняет неподтверждённую цитату и не допускает её публикацию как верифицированного основания
+- Test: `internal/research/client_test.go#TestCitationGroundingGate`

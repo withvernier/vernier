@@ -141,7 +141,7 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
 
 ### Поэтапное внедрение
 
-1. **Stage 0 (VRN-395):** фиксация `ADR-0023`, регистрация в `docs/adr/README.md` (23 ADR) и пакет `openspec/changes/crash-only-self-improving-harness/`.
+1. **Stage 0 (VRN-395):** фиксация `ADR-0023`, регистрация в `docs/adr/README.md` (23 ADR) и архивный пакет `openspec/changes/archive/crash-only-self-improving-harness/`.
 2. **Этап C1 (Crash-Only):** миграция 021, `pg_pidguard`, `wal_sync_method = fsync_writethrough`, `WriteFileDurable`, единый `startup_reconcile` в `desk.Open()`, атомарный resume + fallback, монотонный watchdog, порядок `App.Close()`, детерминированный `sessionSecret`, `vrn-workspace-v2` и `DeskLifecycleMonitor.swift`.
 3. **Этап C2 (Телеметрия и анти-Goodhart):** миграции 022–023, `UsageAccumulator`, `skills.SkillSHA256()` + C4-компонент `skill-catalog`, `harness_event`, `vrn agent friction` со скрытой сверкой, защита `Intervention Budget`, карточка `harness_improvement`, `GET /metrics`, PG17 когорты и OTel GenAI JSONL.
 4. **Этап C3 (Карантинный research):** миграция 024, новый C4-компонент `research` + внешняя система `scholarly-apis`, SSRF/DNS-rebinding/redirect/XXE/DoS защита, двухпроходная санитизация `security.AuditText`, PG17 FTS кэш, эфемерные ходы Шефа и Citation Grounding Gate.

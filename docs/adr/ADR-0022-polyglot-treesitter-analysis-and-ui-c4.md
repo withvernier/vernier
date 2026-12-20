@@ -96,7 +96,7 @@ capabilities: [spec-governance, worktree-git, work-review]
 
 ### Поэтапное внедрение
 
-1. **Stage 0:** фиксация ADR-0022 и пакета `openspec/changes/polyglot-treesitter-and-ui-c4/`.
+1. **Stage 0:** фиксация ADR-0022 и архивного пакета `openspec/changes/archive/polyglot-treesitter-and-ui-c4/`.
 2. **Этап J1:** пакет `internal/langast`, расширение `SourceTreeFS` и полиглот `validateTraces` / `CheckTest` / `via: messaging,bridge`.
 3. **Этап J2:** полиглот `reflexion` (двухпроходный Java 21/Spring/Kafka, TS AST, Swift/Python/Kotlin/Rust, `Uninstrumented`).
 4. **Этап J3:** полиглот `erosion` (с clone-detector без `package`/`import`) и Java/Swift `test-guard`.

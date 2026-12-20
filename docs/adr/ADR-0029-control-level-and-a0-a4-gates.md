@@ -177,7 +177,7 @@ To eliminate scale confusion cleanly without leaving dual terminology in user-fa
 
 ## Verification
 
-1. **R1 (this ADR and OpenSpec change `openspec/changes/control-level-and-a-gates/`):**
+1. **R1 (this ADR and archived OpenSpec change `openspec/changes/archive/control-level-and-a-gates/`):**
    - `vrn agent spec validate` and `vrn agent spec validate control-level-and-a-gates` pass with `valid: true` and zero errors or new warnings.
    - `vrn agent adr show ADR-0029` resolves C4 components and OpenSpec capabilities against `openspec/architecture.yaml`.
    - `vrn agent arch check -reflexion -strict`, `vrn agent arch check -erosion -base main`, and `vrn agent test-guard -base main -head HEAD` pass cleanly.
