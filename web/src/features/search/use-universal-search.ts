@@ -6,7 +6,7 @@ import type {
 } from "@/api/generated/model";
 import type { CodeSearch, SearchFilter, UniversalSearchBridge } from "./types";
 
-const DEFAULT_DEBOUNCE_MS = 160;
+const DEFAULT_DEBOUNCE_MS = 60;
 const DEFAULT_LIMIT = 24;
 
 export interface UseUniversalSearchOptions {

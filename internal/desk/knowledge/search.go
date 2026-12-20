@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
@@ -17,11 +18,26 @@ import (
 
 // SearchService selects the configured index and verifies hits against repository content.
 type SearchService struct {
-	Repo       deskkit.RepoProvider[gitcheck.Repository]
-	Active     deskkit.RepoProvider[gitcheck.Repository]
-	BaseBranch func() string
-	Cache      *Cache
-	Hybrid     *HybridIndex
+	Repo          deskkit.RepoProvider[gitcheck.Repository]
+	Active        deskkit.RepoProvider[gitcheck.Repository]
+	BaseBranch    func() string
+	Cache         *Cache
+	Hybrid        *HybridIndex
+	universalOnce sync.Once
+	universal     *universalCache
+}
+
+func (a *SearchService) universalStore() *universalCache {
+	if a == nil {
+		return nil
+	}
+	if a.Cache != nil {
+		return universalCacheFor(a.Cache)
+	}
+	a.universalOnce.Do(func() {
+		a.universal = newUniversalCache()
+	})
+	return a.universal
 }
 
 type SearchQueryRequest struct {
@@ -356,7 +372,7 @@ func (a *SearchService) FallbackScope() string {
 
 func (a *SearchService) BM25Index(ctx context.Context, scope string) (*rag.BM25Index, []SearchIssue, bool) {
 	repo, ok := a.Repo()
-	if !ok {
+	if !ok || a.Cache == nil {
 		return nil, nil, false
 	}
 	return a.Cache.BM25(ctx, repo, scope)

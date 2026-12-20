@@ -39,6 +39,7 @@ type OperatorSearch struct {
 
 type universalHitOpts struct {
 	extraMatch, preferredSnippet         string
+	bodyLower                            string
 	updatedAt                            time.Time
 	isTemporal, isTestCode, activeChange bool
 	extScore, minBodyScore               float64
@@ -77,7 +78,7 @@ func (uq *OperatorSearch) addHit(hit UniversalSearchHit, body string, opts unive
 	exactCode := (hit.Code != "" && strings.EqualFold(hit.Code, uq.lower)) ||
 		(hit.Path != "" && (strings.EqualFold(base, uq.lower) || strings.EqualFold(hit.Path, uq.lower)))
 	titleScore := uq.titleScore(hit.Title, hit.Code)
-	bodyScore := max(uq.bodyScore(body), opts.extScore)
+	bodyScore := max(uq.scoreBody(body, opts.bodyLower), opts.extScore)
 	if opts.minBodyScore > 0 && bodyScore < opts.minBodyScore {
 		bodyScore = opts.minBodyScore
 	}
@@ -118,15 +119,25 @@ func (uq *OperatorSearch) titleScore(title, code string) float64 {
 	return 0
 }
 
+func (uq *OperatorSearch) scoreBody(body, bodyLower string) float64 {
+	if bodyLower != "" {
+		return uq.bodyScoreLower(bodyLower)
+	}
+	return uq.bodyScore(body)
+}
+
 func (uq *OperatorSearch) bodyScore(body string) float64 {
-	bl := strings.ToLower(strings.TrimSpace(body))
+	return uq.bodyScoreLower(strings.ToLower(strings.TrimSpace(body)))
+}
+
+func (uq *OperatorSearch) bodyScoreLower(bl string) float64 {
 	if bl == "" {
 		return 0
 	}
 	if strings.Contains(bl, uq.lower) {
 		return 12.0
 	}
-	if m := uq.matchedTokens(bl); len(uq.tokens) > 0 && m == len(uq.tokens) {
+	if m := uq.matchedTokensLower(bl); len(uq.tokens) > 0 && m == len(uq.tokens) {
 		return 9.0
 	} else if m > 0 {
 		return 6.0 * float64(m) / float64(len(uq.tokens))
@@ -138,7 +149,14 @@ func (uq *OperatorSearch) matchedTokens(text string) int {
 	if len(uq.tokens) == 0 || text == "" {
 		return 0
 	}
-	low, n := strings.ToLower(text), 0
+	return uq.matchedTokensLower(strings.ToLower(text))
+}
+
+func (uq *OperatorSearch) matchedTokensLower(low string) int {
+	if len(uq.tokens) == 0 || low == "" {
+		return 0
+	}
+	n := 0
 	for _, tok := range uq.tokens {
 		if strings.Contains(low, tok) {
 			n++
