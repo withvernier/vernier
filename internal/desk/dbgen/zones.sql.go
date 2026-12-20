@@ -150,7 +150,7 @@ func (q *Queries) ZoneInsertBlob(ctx context.Context, arg ZoneInsertBlobParams) 
 const zoneInsertTelemetry = `-- name: ZoneInsertTelemetry :one
 INSERT INTO run_telemetry (run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at
+RETURNING id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at, cached_tokens, cache_creation_tokens, dispatch_id, runner_profile, skill_sha, status
 `
 
 type ZoneInsertTelemetryParams struct {
@@ -187,6 +187,12 @@ func (q *Queries) ZoneInsertTelemetry(ctx context.Context, arg ZoneInsertTelemet
 		&i.DurationMs,
 		&i.CostUsd,
 		&i.CreatedAt,
+		&i.CachedTokens,
+		&i.CacheCreationTokens,
+		&i.DispatchID,
+		&i.RunnerProfile,
+		&i.SkillSha,
+		&i.Status,
 	)
 	return i, err
 }
@@ -381,7 +387,7 @@ func (q *Queries) ZoneListForSyncSnapshot(ctx context.Context, zone string) ([]Z
 }
 
 const zoneListTelemetry = `-- name: ZoneListTelemetry :many
-SELECT id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at
+SELECT id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at, cached_tokens, cache_creation_tokens, dispatch_id, runner_profile, skill_sha, status
 FROM run_telemetry
 WHERE ($1::text = '' OR task_id = $1::text)
   AND ($2::bigint = 0 OR run_id = $2::bigint)
@@ -413,6 +419,12 @@ func (q *Queries) ZoneListTelemetry(ctx context.Context, arg ZoneListTelemetryPa
 			&i.DurationMs,
 			&i.CostUsd,
 			&i.CreatedAt,
+			&i.CachedTokens,
+			&i.CacheCreationTokens,
+			&i.DispatchID,
+			&i.RunnerProfile,
+			&i.SkillSha,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}

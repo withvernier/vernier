@@ -36,8 +36,8 @@ sqlc:
 	@set -eu; \
 	hash_cmd() { command -v sha256sum >/dev/null 2>&1 && sha256sum "$$@" || shasum -a 256 "$$@"; }; \
 	current_hash="$$( { printf 'sqlc=%s\n' "$(SQLC_VERSION)"; \
-		LC_ALL=C hash_cmd sqlc.yaml experiments/data-model/schema.sql internal/desk/tables.sql internal/desk/extensions.sql \
-			internal/desk/sql/migrations/*.sql internal/desk/sql/queries/*.sql; \
+		LC_ALL=C hash_cmd sqlc.yaml internal/desk/sql/schema/*.sql \
+			internal/desk/sql/migrations/*.sql internal/desk/sql/migrations/extra/*.sql internal/desk/sql/queries/*.sql; \
 	} | hash_cmd | awk '{print $$1}' )"; \
 	if [ "$(SQLC_FORCE)" != "1" ] && [ -f "$(SQLC_STAMP)" ] && [ -f internal/desk/dbgen/db.go ] && [ "$$(cat "$(SQLC_STAMP)")" = "$$current_hash" ]; then \
 		echo "sqlc: inputs unchanged (skipping; set SQLC_FORCE=1 to regenerate)"; \

@@ -11,7 +11,7 @@ import (
 func TestFixtureInputsForNestedPackage(t *testing.T) {
 	root := t.TempDir()
 	for _, name := range []string{
-		"go.mod", "experiments/data-model/schema.sql", "internal/gitcheck/git.go",
+		"go.mod", "internal/desk/sql/schema/schema.sql", "internal/gitcheck/git.go",
 		"internal/desk/seed.go", "internal/desk/dbgen/ops.sql.go",
 		"internal/desk/sql/migrations/extra/031_test.sql",
 		"internal/desk/domain/nested/leaf_test.go",

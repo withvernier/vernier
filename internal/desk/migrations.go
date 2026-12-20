@@ -18,10 +18,10 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/pressly/goose/v3"
 
-	model "vernier/experiments/data-model"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/pgops"
 	"vernier/internal/desk/project"
+	deskschema "vernier/internal/desk/sql/schema"
 )
 
 const extraMigrationsDir = "sql/migrations/extra"
@@ -133,48 +133,12 @@ func (a *startupMigrations) migrate(ctx context.Context) ([]*goose.MigrationResu
 	return results, err
 }
 
-var probedMigrations = []struct{ probe, file, label string }{
-	{"probe_item_task_rev.sql", "016_item_task_rev.sql", "item task_rev"},
-	{"probe_review_diff_comments.sql", "017_review_diff_comments.sql", "review_diff_comment"},
-	{"probe_coordinator_tables.sql", "018_coordinator_tables.sql", "coordinator tables"},
-	{"probe_coordinator_chief_and_intake.sql", "019_coordinator_chief_and_intake.sql", "coordinator chief tables"},
-	{"probe_coordinator_dispatch_resume.sql", "020_coordinator_dispatch_resume.sql", "coordinator dispatch resume"},
-	{"probe_optimization_metrics.sql", "021_optimization_metrics.sql", "optimization metrics"},
-	{"probe_research_cache.sql", "022_research_cache.sql", "research cache"},
-	{"probe_agent_friction_reports.sql", "023_agent_friction_reports.sql", "agent friction reports"},
-	{"probe_crash_only_durability.sql", "024_crash_only_durability.sql", "crash-only durability"},
-	{"probe_coordinator_journal.sql", "025_coordinator_journal.sql", "coordinator journal"},
-	{"probe_unlimited_wave_budget.sql", "026_unlimited_wave_budget.sql", "unlimited wave_budget"},
-	{"probe_autonomy_dial.sql", "027_autonomy_dial.sql", "autonomy dial"},
-}
-
 func (a *startupMigrations) ensureTrgm(ctx context.Context, session *migrationSession) {
 	if err := session.execOnce(ctx, a, "011_trgm_extension.sql"); err == nil {
 		if idxErr := session.execOnce(ctx, a, "012_search_trgm_index.sql"); idxErr == nil {
 			*a.hasTrgm = true
 		}
 	}
-}
-
-func (a *startupMigrations) migrationApplied(ctx context.Context, probeFile, label string) (bool, error) {
-	var applied bool
-	if err := a.db.QueryRow(ctx, mustLoadMigrationSQL(probeFile)).Scan(&applied); err != nil {
-		return false, fmt.Errorf("inspect %s state: %w", label, err)
-	}
-	return applied, nil
-}
-
-func (a *startupMigrations) applyProbedMigration(ctx context.Context, session *migrationSession, probeFile, migrationFile, label string) error {
-	applied, err := a.migrationApplied(ctx, probeFile, label)
-	if err != nil {
-		return err
-	}
-	if !applied {
-		if err := session.execOnce(ctx, a, migrationFile); err != nil {
-			return fmt.Errorf("apply %s migration: %w", label, err)
-		}
-	}
-	return nil
 }
 
 func (a *startupMigrations) migrateWithTrace(ctx context.Context) ([]*goose.MigrationResult, []string, error) {
@@ -185,6 +149,10 @@ func (a *startupMigrations) migrateWithExtraFS(ctx context.Context, extraFS fs.F
 	session := newMigrationSession()
 	if err := session.execOnce(ctx, a, "000_create_schema.sql"); err != nil {
 		return nil, nil, fmt.Errorf("create ctx_next schema: %w", err)
+	}
+	var hadDeskMeta bool
+	if err := a.db.QueryRow(ctx, mustLoadMigrationSQL("probe_desk_meta.sql")).Scan(&hadDeskMeta); err != nil {
+		return nil, nil, fmt.Errorf("inspect base schema state: %w", err)
 	}
 	// If an older test or manual restore dropped ctx_next.reply while keeping goose_db_version,
 	// allow migration 00002 to re-run cleanly and restore the extension schema.
@@ -208,12 +176,12 @@ func (a *startupMigrations) migrateWithExtraFS(ctx context.Context, extraFS fs.F
 	if err != nil {
 		return nil, nil, fmt.Errorf("apply migrations: %w", err)
 	}
-	for _, m := range probedMigrations {
-		if err := a.applyProbedMigration(ctx, session, m.probe, m.file, m.label); err != nil {
+	a.ensureTrgm(ctx, session)
+	if hadDeskMeta {
+		if err := a.reconcileLegacyExtraMigrations(ctx, extraFS, extraDir); err != nil {
 			return nil, nil, err
 		}
 	}
-	a.ensureTrgm(ctx, session)
 	extraExecuted, err := pgops.ApplyExtraMigrationsFromFS(ctx, a.db, extraFS, extraDir)
 	if err != nil {
 		return nil, nil, err
@@ -235,8 +203,8 @@ func upBaseSchema(ctx context.Context, tx *sql.Tx) error {
 	if exists {
 		return nil
 	}
-	baseSchema := strings.Replace(model.Schema, "CREATE SCHEMA ctx_next;", "CREATE SCHEMA IF NOT EXISTS ctx_next;", 1)
-	if _, err := tx.ExecContext(ctx, baseSchema+"\n"+tables); err != nil {
+	baseSchema := strings.Replace(deskschema.SchemaSQL, "CREATE SCHEMA ctx_next;", "CREATE SCHEMA IF NOT EXISTS ctx_next;", 1)
+	if _, err := tx.ExecContext(ctx, baseSchema+"\n"+deskschema.TablesSQL); err != nil {
 		return err
 	}
 	return nil
@@ -249,7 +217,7 @@ func (s *migrationSession) upExtensions(ctx context.Context, tx *sql.Tx) error {
 	if err := s.execTxOnce(ctx, tx, "001_reply.sql"); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, extensions); err != nil {
+	if _, err := tx.ExecContext(ctx, deskschema.ExtensionsSQL); err != nil {
 		return err
 	}
 	for _, name := range []string{
@@ -294,18 +262,6 @@ func (s *migrationSession) upRebrandVRNTaskKeys(ctx context.Context, tx *sql.Tx)
 		"009_work_run_modes_and_waves.sql",
 		"010_track3_git_tables.sql",
 		"015_rebrand_vrn_task_keys.sql",
-		"016_item_task_rev.sql",
-		"017_review_diff_comments.sql",
-		"018_coordinator_tables.sql",
-		"019_coordinator_chief_and_intake.sql",
-		"020_coordinator_dispatch_resume.sql",
-		"021_optimization_metrics.sql",
-		"022_research_cache.sql",
-		"023_agent_friction_reports.sql",
-		"024_crash_only_durability.sql",
-		"025_coordinator_journal.sql",
-		"026_unlimited_wave_budget.sql",
-		"027_autonomy_dial.sql",
 	} {
 		if err := s.execTxOnce(ctx, tx, name); err != nil {
 			return err
@@ -400,10 +356,8 @@ func (a *startupMigrations) migrationsPending(ctx context.Context) (bool, error)
 	if pending, err := provider.HasPending(ctx); err != nil || pending {
 		return pending, err
 	}
-	for _, m := range probedMigrations {
-		if applied, err := a.migrationApplied(ctx, m.probe, m.label); err != nil || !applied {
-			return !applied, err
-		}
+	if pending, err := a.legacyProbesPending(ctx); err != nil || pending {
+		return pending, err
 	}
 	discovered, err := pgops.DiscoverExtraMigrations(extraMigrationFS, extraMigrationsDir)
 	if err != nil || len(discovered) == 0 {

@@ -13,19 +13,23 @@ import (
 	"vernier/internal/desk/pgops"
 )
 
-var probedMigrations = []struct{ probe, file, label string }{
-	{"probe_item_task_rev.sql", "016_item_task_rev.sql", "item task_rev"},
-	{"probe_review_diff_comments.sql", "017_review_diff_comments.sql", "review_diff_comment"},
-	{"probe_coordinator_tables.sql", "018_coordinator_tables.sql", "coordinator tables"},
-	{"probe_coordinator_chief_and_intake.sql", "019_coordinator_chief_and_intake.sql", "coordinator chief tables"},
-	{"probe_coordinator_dispatch_resume.sql", "020_coordinator_dispatch_resume.sql", "coordinator dispatch resume"},
-	{"probe_optimization_metrics.sql", "021_optimization_metrics.sql", "optimization metrics"},
-	{"probe_research_cache.sql", "022_research_cache.sql", "research cache"},
-	{"probe_agent_friction_reports.sql", "023_agent_friction_reports.sql", "agent friction reports"},
-	{"probe_crash_only_durability.sql", "024_crash_only_durability.sql", "crash-only durability"},
-	{"probe_coordinator_journal.sql", "025_coordinator_journal.sql", "coordinator journal"},
-	{"probe_unlimited_wave_budget.sql", "026_unlimited_wave_budget.sql", "unlimited wave_budget"},
-	{"probe_autonomy_dial.sql", "027_autonomy_dial.sql", "autonomy dial"},
+var legacyExtraMigrations = []struct {
+	version int64
+	probe   string
+	label   string
+}{
+	{16, "probe_item_task_rev.sql", "item task_rev"},
+	{17, "probe_review_diff_comments.sql", "review_diff_comment"},
+	{18, "probe_coordinator_tables.sql", "coordinator tables"},
+	{19, "probe_coordinator_chief_and_intake.sql", "coordinator chief tables"},
+	{20, "probe_coordinator_dispatch_resume.sql", "coordinator dispatch resume"},
+	{21, "probe_optimization_metrics.sql", "optimization metrics"},
+	{22, "probe_research_cache.sql", "research cache"},
+	{23, "probe_agent_friction_reports.sql", "agent friction reports"},
+	{24, "probe_crash_only_durability.sql", "crash-only durability"},
+	{25, "probe_coordinator_journal.sql", "coordinator journal"},
+	{26, "probe_unlimited_wave_budget.sql", "unlimited wave_budget"},
+	{27, "probe_autonomy_dial.sql", "autonomy dial"},
 }
 
 // LoadMigrationSQL reads a migration SQL file from internal/desk/sql/migrations/.
@@ -39,37 +43,57 @@ func LoadMigrationSQL(t testing.TB, name string) string {
 	return string(raw)
 }
 
-// MigrateWithTrace re-applies probed and extra Desk SQL migrations on a pre-migrated
-// test database and returns the trace of executed SQL filenames.
-func MigrateWithTrace(t testing.TB, ctx context.Context, db *pgxpool.Pool) ([]*goose.MigrationResult, []string, error) {
+func reconcileLegacyExtraMigrations(t testing.TB, ctx context.Context, db *pgxpool.Pool) error {
 	t.Helper()
-	var executed []string
-	seen := map[string]bool{}
-	record := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			executed = append(executed, name)
-		}
+	var hasExtraTable bool
+	if err := db.QueryRow(ctx, LoadMigrationSQL(t, "probe_goose_state.sql")).Scan(nil, nil, &hasExtraTable); err != nil {
+		return fmt.Errorf("inspect desk_extra_migrations presence: %w", err)
 	}
-	for _, m := range probedMigrations {
+	for _, m := range legacyExtraMigrations {
 		var applied bool
 		if err := db.QueryRow(ctx, LoadMigrationSQL(t, m.probe)).Scan(&applied); err != nil {
-			return nil, nil, fmt.Errorf("inspect %s state: %w", m.label, err)
+			return fmt.Errorf("inspect %s state: %w", m.label, err)
 		}
-		if !applied {
-			if _, err := db.Exec(ctx, LoadMigrationSQL(t, m.file)); err != nil {
-				return nil, nil, fmt.Errorf("apply %s migration: %w", m.label, err)
+		if applied {
+			if !hasExtraTable {
+				if _, err := db.Exec(ctx, LoadMigrationSQL(t, "ensure_extra_migrations_table.sql")); err != nil {
+					return err
+				}
+				hasExtraTable = true
 			}
-			record(m.file)
+			if _, err := db.Exec(ctx, LoadMigrationSQL(t, "backfill_extra_migration.sql"), m.version); err != nil {
+				return fmt.Errorf("backfill extra migration %d (%s): %w", m.version, m.label, err)
+			}
+			continue
 		}
+		if hasExtraTable {
+			if _, err := db.Exec(ctx, LoadMigrationSQL(t, "delete_extra_migration.sql"), m.version); err != nil {
+				return fmt.Errorf("clear missing extra migration %d (%s): %w", m.version, m.label, err)
+			}
+		}
+	}
+	return nil
+}
+
+// MigrateWithTrace reconciles legacy extra migrations and runs Desk extra SQL
+// migrations on a pre-migrated test database, returning executed SQL filenames.
+func MigrateWithTrace(t testing.TB, ctx context.Context, db *pgxpool.Pool) ([]*goose.MigrationResult, []string, error) {
+	t.Helper()
+	if err := reconcileLegacyExtraMigrations(t, ctx, db); err != nil {
+		return nil, nil, err
 	}
 	deskRoot := filepath.Join(ModuleRoot(t), "internal", "desk")
 	extraExecuted, err := pgops.ApplyExtraMigrationsFromFS(ctx, db, os.DirFS(deskRoot), "sql/migrations/extra")
 	if err != nil {
 		return nil, nil, err
 	}
+	var executed []string
+	seen := map[string]bool{}
 	for _, name := range extraExecuted {
-		record(name)
+		if !seen[name] {
+			seen[name] = true
+			executed = append(executed, name)
+		}
 	}
 	return nil, executed, nil
 }

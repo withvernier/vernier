@@ -32,7 +32,7 @@ func trackFixtureInputs(start string) error {
 		"internal/desk/dbgen",
 		"internal/desk/sql/migrations",
 		"internal/desk/sql/migrations/extra",
-		"experiments/data-model",
+		"internal/desk/sql/schema",
 		"internal/gitcheck",
 	} {
 		if _, err := os.ReadDir(filepath.Join(root, dir)); err != nil {

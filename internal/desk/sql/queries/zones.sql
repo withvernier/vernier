@@ -92,10 +92,10 @@ ORDER BY entity_type ASC, entity_key ASC, id ASC;
 -- name: ZoneInsertTelemetry :one
 INSERT INTO run_telemetry (run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd)
 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at;
+RETURNING id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at, cached_tokens, cache_creation_tokens, dispatch_id, runner_profile, skill_sha, status;
 
 -- name: ZoneListTelemetry :many
-SELECT id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at
+SELECT id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at, cached_tokens, cache_creation_tokens, dispatch_id, runner_profile, skill_sha, status
 FROM run_telemetry
 WHERE (sqlc.arg(task_id)::text = '' OR task_id = sqlc.arg(task_id)::text)
   AND (sqlc.arg(run_id)::bigint = 0 OR run_id = sqlc.arg(run_id)::bigint)

@@ -150,6 +150,8 @@ type CoordinatorDispatch struct {
 	UpdatedAt            time.Time       `json:"updated_at"`
 	ProviderSessionID    string          `json:"provider_session_id"`
 	InterruptedByRestart bool            `json:"interrupted_by_restart"`
+	SkillSha             string          `json:"skill_sha"`
+	ResumedByDispatchID  *int64          `json:"resumed_by_dispatch_id"`
 }
 
 type CoordinatorIntakeJob struct {
@@ -216,14 +218,20 @@ type ResearchQueryCache struct {
 }
 
 type RunTelemetry struct {
-	ID         int64     `json:"id"`
-	RunID      int64     `json:"run_id"`
-	TaskID     string    `json:"task_id"`
-	Part       string    `json:"part"`
-	Model      string    `json:"model"`
-	TokensIn   int64     `json:"tokens_in"`
-	TokensOut  int64     `json:"tokens_out"`
-	DurationMs int64     `json:"duration_ms"`
-	CostUsd    float64   `json:"cost_usd"`
-	CreatedAt  time.Time `json:"created_at"`
+	ID                  int64     `json:"id"`
+	RunID               int64     `json:"run_id"`
+	TaskID              string    `json:"task_id"`
+	Part                string    `json:"part"`
+	Model               string    `json:"model"`
+	TokensIn            int64     `json:"tokens_in"`
+	TokensOut           int64     `json:"tokens_out"`
+	DurationMs          int64     `json:"duration_ms"`
+	CostUsd             float64   `json:"cost_usd"`
+	CreatedAt           time.Time `json:"created_at"`
+	CachedTokens        int64     `json:"cached_tokens"`
+	CacheCreationTokens int64     `json:"cache_creation_tokens"`
+	DispatchID          int64     `json:"dispatch_id"`
+	RunnerProfile       string    `json:"runner_profile"`
+	SkillSha            string    `json:"skill_sha"`
+	Status              string    `json:"status"`
 }
