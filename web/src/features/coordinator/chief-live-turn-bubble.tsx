@@ -10,6 +10,7 @@ import {
   Wrench,
 } from "lucide-react";
 import * as React from "react";
+import remend, { isWithinCodeBlock, type RemendHandler } from "remend";
 import { Button } from "@/components/ui/button";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
@@ -375,6 +376,20 @@ function LiveBubbleHeader({
   );
 }
 
+const closeCodeFenceHandler: RemendHandler = {
+  name: "code-fence",
+  priority: 90,
+  handle: (text) =>
+    text.length > 0 && isWithinCodeBlock(text, text.length)
+      ? `${text}${text.endsWith("\n") ? "" : "\n"}\`\`\``
+      : text,
+};
+
+export function healStreamingMarkdown(text: string): string {
+  if (!text) return text;
+  return remend(text, { handlers: [closeCodeFenceHandler] });
+}
+
 function LiveBubbleBody({
   streamedText,
   phase,
@@ -387,6 +402,11 @@ function LiveBubbleBody({
   compact: boolean;
 }) {
   const tr = useT();
+  const isStreaming = phase !== "done";
+  const markdownContent = React.useMemo(
+    () => (isStreaming ? healStreamingMarkdown(streamedText) : streamedText),
+    [isStreaming, streamedText],
+  );
   const fallbackStatus = isCancelling
     ? tr("coordinator.chatLiveCancellingStatus")
     : phase === "cards_generating"
@@ -398,7 +418,7 @@ function LiveBubbleBody({
       {streamedText.trim().length > 0 ? (
         <>
           <MarkdownProse
-            content={streamedText}
+            content={markdownContent}
             className={
               compact
                 ? "text-[12.5px] leading-[1.6]"

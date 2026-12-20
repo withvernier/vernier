@@ -1,4 +1,5 @@
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { JSDOM } from "jsdom";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { MermaidConfig } from "mermaid";
@@ -12,8 +13,24 @@ import {
   sanitizeMermaidSvg,
   type MermaidRuntime,
 } from "@/components/ui/mermaid-block";
+import { overrideGlobals } from "./with-window";
+
+const jsdom = new JSDOM("<!doctype html><html><body></body></html>");
+let restoreDom: (() => void) | null = null;
+
+beforeEach(() => {
+  const { window } = jsdom;
+  restoreDom = overrideGlobals({
+    window,
+    document: window.document,
+    DOMParser: window.DOMParser,
+    XMLSerializer: window.XMLSerializer,
+  });
+});
 
 afterEach(() => {
+  restoreDom?.();
+  restoreDom = null;
   clearMermaidCache();
 });
 
@@ -92,6 +109,24 @@ describe("Mermaid configuration & strict CSP security", () => {
 
   it("rejects non-SVG output from renderer", () => {
     expect(() => sanitizeMermaidSvg("<div>not svg</div>")).toThrow();
+  });
+
+  it("strips external <use> hrefs and emits XML-valid SVG parseable without parsererror", () => {
+    const svg = [
+      '<svg viewBox="0 0 120 40">',
+      '<style>.edge > path { stroke: #333; background: url(https://evil.example/bg.png); }</style>',
+      '<use href="https://evil.example/sprite.svg#icon" xlink:href="javascript:alert(1)"/>',
+      '<use href="#local-marker"/>',
+      '<text>A &amp; B</text>',
+      "</svg>",
+    ].join("");
+    const safe = sanitizeMermaidSvg(svg);
+    expect(safe).not.toContain("https://evil.example");
+    expect(safe).not.toContain("javascript:");
+    expect(safe).toContain('href="#local-marker"');
+    const parsed = new DOMParser().parseFromString(safe, "image/svg+xml");
+    expect(parsed.querySelector("parsererror")).toBeNull();
+    expect(parsed.documentElement?.localName.toLowerCase()).toBe("svg");
   });
 });
 

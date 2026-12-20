@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
 import type { DiffLine, InlineComment } from "./code-diff";
-import { renderHighlightedCode, type SplitRow } from "./code-diff-helpers";
+import { renderHighlightedCode, useHighlightLanguage, type SplitRow } from "./code-diff-helpers";
 
 /** Isolated comment input so typing never re-renders the diff table. */
 function InlineCommentForm({
@@ -205,6 +205,7 @@ export interface UnifiedDiffRowContentProps {
 export function UnifiedDiffRowContent({
   filePath, line, index, codeCellWrap, handlers, activeLineNumber,
 }: UnifiedDiffRowContentProps) {
+  useHighlightLanguage(filePath);
   const lineKey = `${filePath}:${index}`;
   const lineNum = line.newLine ?? line.oldLine ?? index;
 
@@ -267,7 +268,7 @@ export function UnifiedDiffRowContent({
             {isAdd ? "+" : isDel ? "−" : " "}
           </span>
           <span className={cn(isAdd ? "text-foreground" : "text-foreground-secondary")}>
-            {renderHighlightedCode(line.text)}
+            {renderHighlightedCode(line.text, filePath)}
           </span>
         </td>
       </tr>
@@ -337,13 +338,9 @@ function collectSplitCommentKeys(
 }
 
 function SplitDiffPairRow({
-  filePath,
-  row,
-  rowIdx,
-  codeCellWrap,
-  handlers,
-  activeLineNumber,
+  filePath, row, rowIdx, codeCellWrap, handlers, activeLineNumber,
 }: SplitDiffPairRowProps) {
+  useHighlightLanguage(filePath);
   const { left, right } = row;
   const isLeftDel = left?.line.type === "del";
   const isRightAdd = right?.line.type === "add";
@@ -395,7 +392,7 @@ function SplitDiffPairRow({
                   −
                 </span>
               )}
-              {renderHighlightedCode(left.line.text)}
+              {renderHighlightedCode(left.line.text, filePath)}
             </>
           ) : (
             "\u00A0"
@@ -438,7 +435,7 @@ function SplitDiffPairRow({
                   +
                 </span>
               )}
-              {renderHighlightedCode(right.line.text)}
+              {renderHighlightedCode(right.line.text, filePath)}
             </>
           ) : (
             "\u00A0"

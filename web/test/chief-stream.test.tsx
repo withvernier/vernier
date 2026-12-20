@@ -6,7 +6,10 @@ import {
   AgentChatOverlayView,
   isScrollNearBottom,
 } from "@/features/coordinator/agent-chat-overlay";
-import { ChiefLiveTurnBubble } from "@/features/coordinator/chief-live-turn-bubble";
+import {
+  ChiefLiveTurnBubble,
+  healStreamingMarkdown,
+} from "@/features/coordinator/chief-live-turn-bubble";
 import { buildChatEntriesFromTurns } from "@/features/coordinator/use-chief-chat-history";
 import {
   attachChiefStreamSSE,
@@ -487,5 +490,61 @@ describe("Unified Live Turn Bubble, Cancelled Rendering, and Smart Scroll", () =
     expect(
       isScrollNearBottom({ scrollHeight: 1000, scrollTop: 100, clientHeight: 400 }),
     ).toBe(false);
+  });
+
+  it("auto-closes unterminated code fences, bold spans, and links during streaming while leaving completed turns untouched", () => {
+    expect(healStreamingMarkdown("```ts\nconst x = 1;")).toBe("```ts\nconst x = 1;\n```");
+    expect(healStreamingMarkdown("Status: **in progress")).toBe("Status: **in progress**");
+    expect(healStreamingMarkdown("See [docs](https://example.test/guide")).toBe(
+      "See [docs](streamdown:incomplete-link)",
+    );
+    expect(healStreamingMarkdown("```ts\nconst x = 1;\n```")).toBe("```ts\nconst x = 1;\n```");
+
+    const streamingBoldHtml = renderToStaticMarkup(
+      React.createElement(ChiefLiveTurnBubble, {
+        liveTurn: makeLiveTurn({
+          phase: "streaming",
+          streamedText: "Checking **VRN-730",
+        }),
+      }),
+    );
+    expect(streamingBoldHtml).toContain("<strong>VRN-730</strong>");
+    expect(streamingBoldHtml).not.toContain("**VRN-730");
+
+    const streamingLinkHtml = renderToStaticMarkup(
+      React.createElement(ChiefLiveTurnBubble, {
+        liveTurn: makeLiveTurn({
+          phase: "streaming",
+          streamedText: "Open [spec](https://example.test/spec",
+        }),
+      }),
+    );
+    expect(streamingLinkHtml).toContain(">spec</a>");
+    expect(streamingLinkHtml).not.toContain("[spec](https://");
+
+    const streamingFenceHtml = renderToStaticMarkup(
+      React.createElement(ChiefLiveTurnBubble, {
+        liveTurn: makeLiveTurn({
+          phase: "streaming",
+          streamedText: "Example:\n```go\nfunc main() {}",
+        }),
+      }),
+    );
+    expect(streamingFenceHtml).toContain('data-slot="markdown-code-block"');
+    expect(streamingFenceHtml).toContain('class="language-go"');
+    expect(streamingFenceHtml).toContain("func main() {}");
+
+    // Completed turns (phase === "done") must NOT apply remend healing.
+    const completedHtml = renderToStaticMarkup(
+      React.createElement(ChiefLiveTurnBubble, {
+        liveTurn: makeLiveTurn({
+          phase: "done",
+          status: "completed",
+          streamedText: "Literal **unclosed marker",
+        }),
+      }),
+    );
+    expect(completedHtml).toContain("Literal **unclosed marker");
+    expect(completedHtml).not.toContain("<strong>unclosed marker</strong>");
   });
 });

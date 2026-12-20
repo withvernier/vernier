@@ -55,7 +55,6 @@ const BASE_UI_PACKAGES = new Set([
   "@floating-ui/dom",
   "@floating-ui/core",
   "@floating-ui/utils",
-  "cmdk",
   "sonner",
   "zustand",
   "use-sync-external-store",
