@@ -67,6 +67,8 @@ type PromptInput struct {
 	Locale         string
 }
 
+const workerSubscriptionRule = "- Operator-reply subscription: after every `proposal`, `plan`, `ask`, `critical`, `submit`, and on `merge_due`, always subscribe in the background via `vrn agent wait -request <ID>` / `vrn agent wait -letter <ID>` or `vrn agent watch -consumer <NAME> -timeout 10m` (ack cursor, no polling) so you continue immediately when the operator responds.\n"
+
 func buildWorkerLanguageRule(locale string) string {
 	effective := strings.TrimSpace(locale)
 	if effective == "" {
@@ -109,6 +111,7 @@ func BuildDispatchPromptWithRedactions(in PromptInput, secretLiterals ...string)
 
 	b.WriteString("\nSafety & efficiency rules:\n- Work only inside the assigned worktree and allowed paths.\n- Never access operator/connector tokens, hook configs, or run operator-only vrn commands.\n- Do not read SKILL.md or references/* unless a vrn command fails and you need troubleshooting.\n")
 	b.WriteString(buildWorkerLanguageRule(in.Locale))
+	b.WriteString(workerSubscriptionRule)
 	if strings.HasPrefix(testCmd, "go test") {
 		b.WriteString("- Keep `go test -race` quiet (omit `-v` unless debugging a failure) and chain checks with `&&`.\n")
 	} else {
@@ -203,6 +206,7 @@ func BuildResumePromptWithRedactions(in ResumePromptInput, secretLiterals ...str
 			formatEvaluateScenarioCmd(taskKey, partKey, in.RequiredChecks, testCmd),
 			formatSubmitWithEvidenceCmd(taskKey, partKey, in.WorkRunID, in.DeskRev))
 		b.WriteString(buildWorkerLanguageRule(in.Locale))
+		b.WriteString(workerSubscriptionRule)
 		return finalizePrompt(b.String(), secretLiterals), nil
 	}
 

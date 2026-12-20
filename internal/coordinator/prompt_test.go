@@ -363,4 +363,17 @@ func TestBuildDispatchAndResumePromptIncludeOperatorLanguagePolicy(t *testing.T)
 	if !strings.Contains(resumePrompt, "Preferred operator locale is Russian (ru)") {
 		t.Fatalf("resume prompt missing operator language policy:\n%s", resumePrompt)
 	}
+	for _, tc := range []struct {
+		name   string
+		prompt string
+	}{
+		{name: "dispatch", prompt: dispatchPrompt},
+		{name: "resume", prompt: resumePrompt},
+	} {
+		if !strings.Contains(tc.prompt, "Operator-reply subscription:") ||
+			!strings.Contains(tc.prompt, "vrn agent wait -request") ||
+			!strings.Contains(tc.prompt, "vrn agent watch -consumer") {
+			t.Fatalf("%s prompt missing mandatory operator-reply subscription rule:\n%s", tc.name, tc.prompt)
+		}
+	}
 }
