@@ -294,7 +294,7 @@ extension VernierAppDelegate: UNUserNotificationCenterDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         menu.addItem(makeActionMenuItem(t("status.action.showDesk"), symbol: "macwindow", action: #selector(statusMenuShowDesk)))
         menu.addItem(makeActionMenuItem(LiveAgentLabels.localized(locale).panel, symbol: "rectangle.inset.filled", action: #selector(showAgentPanel)))
-        menu.addItem(makeActionMenuItem(t("status.action.openHQ"), symbol: "rectangle.3.group", action: #selector(statusMenuOpenCoordinator)))
+        menu.addItem(makeActionMenuItem(t("status.action.openCoordinator"), symbol: "rectangle.3.group", action: #selector(statusMenuOpenCoordinator)))
         menu.addItem(makeActionMenuItem(t("status.action.search"), symbol: "magnifyingglass", action: #selector(menuOpenSearch), key: "k"))
 
         menu.addItem(.separator())

@@ -3,6 +3,48 @@ import Foundation
 import WebKit
 @testable import VernierShell
 
+private func isPlaceholderIdentifier(_ token: String) -> Bool {
+    guard let first = token.first, first.isASCII, (first.isLetter || first == "_") else {
+        return false
+    }
+    return token.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }
+}
+
+private func placeholders(in template: String) -> Set<String> {
+    var found: Set<String> = []
+    var idx = template.startIndex
+    while idx < template.endIndex {
+        if template[idx] == "{",
+           let close = template[template.index(after: idx)...].firstIndex(of: "}") {
+            let token = String(template[template.index(after: idx)..<close])
+            if isPlaceholderIdentifier(token) {
+                found.insert(token)
+                idx = template.index(after: close)
+                continue
+            }
+        }
+        idx = template.index(after: idx)
+    }
+    return found
+}
+
+private func formatSpecifiers(in template: String) -> [String] {
+    let stripped = template.replacingOccurrences(of: "%%", with: "")
+    guard let regex = try? NSRegularExpression(
+        pattern: "%(?:[1-9][0-9]*\\$)?[-+#0 ]*(?:[0-9]+|\\*)?(?:\\.(?:[0-9]+|\\*))?(?:hh|h|ll|l|q|L|z|t|j)?[@dDuUxXoOfeEgGcCsSp]"
+    ) else {
+        return []
+    }
+    let range = NSRange(stripped.startIndex..<stripped.endIndex, in: stripped)
+    var specs: [String] = []
+    for match in regex.matches(in: stripped, range: range) {
+        if let swiftRange = Range(match.range, in: stripped) {
+            specs.append(String(stripped[swiftRange]))
+        }
+    }
+    return specs.sorted()
+}
+
 private func testLocaleNormalizationAndResolution() throws {
     try XCTAssertEqual(VernierL10n.normalizeLocale("en"), "en")
     try XCTAssertEqual(VernierL10n.normalizeLocale("en-US"), "en")
@@ -99,20 +141,20 @@ private func testCatalogParityAndPlaceholders() throws {
             let locVal = try XCTUnwrap(table[key], "\(locale) value for \(key)")
             try XCTAssertFalse(locVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, "non-empty \(locale): \(key)")
             try XCTAssertEqual(
-                VernierL10n.placeholders(in: enVal),
-                VernierL10n.placeholders(in: locVal),
+                placeholders(in: enVal),
+                placeholders(in: locVal),
                 "placeholder parity for \(locale)::\(key)"
             )
             try XCTAssertEqual(
-                VernierL10n.formatSpecifiers(in: enVal),
-                VernierL10n.formatSpecifiers(in: locVal),
+                formatSpecifiers(in: enVal),
+                formatSpecifiers(in: locVal),
                 "format specifier parity for \(locale)::\(key)"
             )
         }
     }
 
     try XCTAssertEqual(
-        VernierL10n.formatSpecifiers(in: "User %@ ran %d of %lld tasks (100%%)"),
+        formatSpecifiers(in: "User %@ ran %d of %lld tasks (100%%)"),
         ["%@", "%d", "%lld"],
         "formatSpecifier detector handles %@, %d, %lld and ignores %%"
     )

@@ -210,41 +210,6 @@ enum VernierL10n {
         return result
     }
 
-    nonisolated static func placeholders(in template: String) -> Set<String> {
-        var found: Set<String> = []
-        var idx = template.startIndex
-        while idx < template.endIndex {
-            if template[idx] == "{",
-               let close = template[template.index(after: idx)...].firstIndex(of: "}") {
-                let token = String(template[template.index(after: idx)..<close])
-                if isPlaceholderIdentifier(token) {
-                    found.insert(token)
-                    idx = template.index(after: close)
-                    continue
-                }
-            }
-            idx = template.index(after: idx)
-        }
-        return found
-    }
-
-    nonisolated static func formatSpecifiers(in template: String) -> [String] {
-        let stripped = template.replacingOccurrences(of: "%%", with: "")
-        guard let regex = try? NSRegularExpression(
-            pattern: "%(?:[1-9][0-9]*\\$)?[-+#0 ]*(?:[0-9]+|\\*)?(?:\\.(?:[0-9]+|\\*))?(?:hh|h|ll|l|q|L|z|t|j)?[@dDuUxXoOfeEgGcCsSp]"
-        ) else {
-            return []
-        }
-        let range = NSRange(stripped.startIndex..<stripped.endIndex, in: stripped)
-        var specs: [String] = []
-        for match in regex.matches(in: stripped, range: range) {
-            if let swiftRange = Range(match.range, in: stripped) {
-                specs.append(String(stripped[swiftRange]))
-            }
-        }
-        return specs.sorted()
-    }
-
     nonisolated private static func isPlaceholderIdentifier(_ token: String) -> Bool {
         guard let first = token.first, first.isASCII, (first.isLetter || first == "_") else {
             return false

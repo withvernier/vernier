@@ -9618,61 +9618,61 @@
         }
       }
     },
-    "status.action.openHQ" : {
+    "status.action.openCoordinator" : {
       "extractionState" : "manual",
       "localizations" : {
         "de" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "HQ öffnen"
+            "value" : "Koordinator öffnen"
           }
         },
         "en" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Open HQ"
+            "value" : "Open Coordinator"
           }
         },
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abrir Central"
+            "value" : "Abrir Coordinador"
           }
         },
         "fr" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Ouvrir le QG"
+            "value" : "Ouvrir le Coordinateur"
           }
         },
         "ja" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "HQ を開く"
+            "value" : "コーディネーターを開く"
           }
         },
         "ko" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "HQ 열기"
+            "value" : "코디네이터 열기"
           }
         },
         "pt-BR" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Abrir QG"
+            "value" : "Abrir Coordenador"
           }
         },
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Открыть Штаб"
+            "value" : "Открыть Координатор"
           }
         },
         "zh-CN" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "打开中控台"
+            "value" : "打开协调器"
           }
         }
       }

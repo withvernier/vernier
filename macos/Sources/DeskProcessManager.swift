@@ -185,16 +185,6 @@ final class DeskProcessManager {
         LegacyDataMigrator.canonicalPath(repo)
     }
 
-    func isolatedDataDirForRepo(_ canonical: String) throws -> String {
-        let fm = FileManager.default
-        let home = fm.homeDirectoryForCurrentUser.path
-        let targetPath = Self.resolveProjectDataDir(forRepoPath: canonical, home: home, fm: fm)
-        try LegacyDataMigrator.ensurePrivateDirectory("\(home)/.vernier", fm: fm)
-        try LegacyDataMigrator.ensurePrivateDirectory((targetPath as NSString).deletingLastPathComponent, fm: fm)
-        try LegacyDataMigrator.ensurePrivateDirectory(targetPath, fm: fm)
-        return targetPath
-    }
-
     func dataDirForRepo(_ repo: String, preferIsolated: Bool = false) throws -> String {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path

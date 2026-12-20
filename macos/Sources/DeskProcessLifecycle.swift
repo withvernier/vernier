@@ -374,12 +374,6 @@ extension DeskProcessManager {
         return OwnedDeskShutdownHandle(process: proc, readHandle: handle, legacyImport: legacyImport)
     }
 
-    @discardableResult
-    func stopIfOwned(graceSeconds: TimeInterval = DeskLifecyclePolicy.stopGraceSeconds) -> Task<Void, Never>? {
-        guard let handle = detachOwnedProcessForShutdown() else { return nil }
-        return DeskProcessShutdown.schedule([handle], graceSeconds: graceSeconds)
-    }
-
     func stopIfOwnedAsync(graceSeconds: TimeInterval = DeskLifecyclePolicy.stopGraceSeconds) async {
         guard let handle = detachOwnedProcessForShutdown() else { return }
         if handle.process.isRunning {

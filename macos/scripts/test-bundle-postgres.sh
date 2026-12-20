@@ -30,28 +30,28 @@ for tool in postgres initdb pg_ctl pg_dump psql; do
   lipo "$BIN/$tool" -verify_arch arm64 x86_64
   pg "$tool" --version
 done
-pg initdb -D "$DATA" --no-locale -E UTF8 -A trust -U ctx_local >"$WORK_DIR/initdb.log"
+pg initdb -D "$DATA" --no-locale -E UTF8 -A trust -U vrn_local >"$WORK_DIR/initdb.log"
 if ! pg pg_ctl -D "$DATA" -l "$WORK_DIR/server.log" -w -o "-c listen_addresses='' -k '$WORK_DIR'" start; then
   cat "$WORK_DIR/server.log" >&2
   exit 1
 fi
 
-db_args=(-h "$WORK_DIR" -U ctx_local -d postgres)
+db_args=(-h "$WORK_DIR" -U vrn_local -d postgres)
 pg psql "${db_args[@]}" -X -v ON_ERROR_STOP=1 -c "
-  CREATE SCHEMA ctx_next;
-  CREATE EXTENSION pg_trgm WITH SCHEMA ctx_next;
-  CREATE TABLE ctx_next.sample (value text);
-  INSERT INTO ctx_next.sample VALUES ('relocatable');
-  CREATE INDEX ON ctx_next.sample USING gin (value ctx_next.gin_trgm_ops);
+  CREATE SCHEMA vrn_smoke;
+  CREATE EXTENSION pg_trgm WITH SCHEMA vrn_smoke;
+  CREATE TABLE vrn_smoke.sample (value text);
+  INSERT INTO vrn_smoke.sample VALUES ('relocatable');
+  CREATE INDEX ON vrn_smoke.sample USING gin (value vrn_smoke.gin_trgm_ops);
 "
-pg pg_dump "${db_args[@]}" --schema ctx_next --no-owner --file "$WORK_DIR/snapshot.sql"
+pg pg_dump "${db_args[@]}" --schema vrn_smoke --no-owner --file "$WORK_DIR/snapshot.sql"
 # A schema-filtered dump does not include extension creation. Insert it before
 # the first dependent object, as Vernier's restore does for the trigram index.
 {
-  printf 'DROP SCHEMA ctx_next CASCADE;\n'
-  sed '/^CREATE SCHEMA ctx_next;$/a\
-CREATE EXTENSION pg_trgm WITH SCHEMA ctx_next;
+  printf 'DROP SCHEMA vrn_smoke CASCADE;\n'
+  sed '/^CREATE SCHEMA vrn_smoke;$/a\
+CREATE EXTENSION pg_trgm WITH SCHEMA vrn_smoke;
 ' "$WORK_DIR/snapshot.sql"
 } > "$WORK_DIR/restore.sql"
 pg psql "${db_args[@]}" -X --single-transaction -v ON_ERROR_STOP=1 -f "$WORK_DIR/restore.sql" >"$WORK_DIR/restore.log"
-test "$(pg psql "${db_args[@]}" -XAt -c 'SELECT value FROM ctx_next.sample')" = relocatable
+test "$(pg psql "${db_args[@]}" -XAt -c 'SELECT value FROM vrn_smoke.sample')" = relocatable
