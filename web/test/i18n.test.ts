@@ -12,7 +12,8 @@ import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatActionCardMessage } from "@/features/coordinator/chat-action-card-message";
 import { CoordinatorHeaderPillView } from "@/features/coordinator/coordinator-header-pill";
 import { CoordinatorIntakePanel } from "@/features/coordinator/coordinator-intake-panel";
-import { CoordinatorOverlayView } from "@/features/coordinator/coordinator-overlay";
+import { ChatLiveAgentsDock } from "@/features/coordinator/chat-live-agents-dock";
+import { ChatSettingsDrawer } from "@/features/coordinator/chat-settings-drawer";
 import { PlanMergeWarnings } from "@/features/desk/components/plan-merge-warnings";
 import { GraphOverlayHeader, GraphOverlayLegendFooter } from "@/features/desk/graph-overlay-controls";
 import { KnowledgeCatalogTab, KnowledgeZonesTab } from "@/features/desk/knowledge-sheet-sections";
@@ -481,10 +482,14 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
           onSelectMode: noop, onRefreshPlan: noop, onStopAll: noop,
         }),
         React.createElement(ChatActionCardMessage, { card, enabled: true, busyAction: null, onDecide: noop }),
-        React.createElement(CoordinatorOverlayView, {
+        React.createElement(ChatLiveAgentsDock, {
           status: null, runners: [], defaultProfile: "codex", enabled: false, busyAction: null,
-          onSetMode: noop, onRefreshPlan: noop, onApprove: noop, onSkip: noop, onStopDispatch: noop,
-          onRetryDispatch: noop, onStopAll: noop, onSaveRunners: noop, onDryRun: async () => null, onClose: noop,
+        }),
+        React.createElement(ChatSettingsDrawer, {
+          section: "settings", onSectionChange: noop,
+          status: null, runners: [], defaultProfile: "codex", enabled: false, busyAction: null,
+          onSetMode: noop, onRefreshPlan: noop, onStopAll: noop,
+          onSaveRunners: noop, onDryRun: async () => null, onClose: noop,
         }),
         React.createElement(CoordinatorIntakePanel, { jobs: [], enabled: false, busyAction: null, onEnqueue: asyncNoop }),
       ),
@@ -495,8 +500,8 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
     expect(coordEn).toContain("Dismiss");
     expect(coordEn).toContain("Rationale");
     expect(coordEn).toContain("What to check");
-    expect(coordEn).toContain("Dispatches");
-    expect(coordEn).toContain("Cards");
+    expect(coordEn).toContain("Control");
+    expect(coordEn).toContain("Runners");
     expect(coordEn).toContain("Journal");
     expect(coordEn).toContain("Quarantined Intake");
     expect(coordEn).not.toMatch(CYRILLIC_RE);

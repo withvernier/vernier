@@ -43,20 +43,25 @@ export function attachChiefCoordinatorSSE(
   debounceMs = 150,
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
-  let lastEvent: ChiefSSEEvent | null = null;
+  let closed = false;
+  const pendingByKind = new Map<ChiefSSEEvent["kind"], ChiefSSEEvent>();
 
   const flush = () => {
     timer = null;
-    if (!lastEvent) return;
-    const ev = lastEvent;
-    lastEvent = null;
-    onEvent(ev);
+    if (closed || pendingByKind.size === 0) return;
+    const batch = Array.from(pendingByKind.values());
+    pendingByKind.clear();
+    for (const ev of batch) {
+      if (closed) break;
+      onEvent(ev);
+    }
   };
 
   const handleMessage = (ev: Event) => {
+    if (closed) return;
     const parsed = parseChiefSSEPayload((ev as MessageEvent).data);
     if (!parsed) return;
-    lastEvent = parsed;
+    pendingByKind.set(parsed.kind, parsed);
     if (timer !== null) clearTimeout(timer);
     if (debounceMs <= 0) flush();
     else timer = setTimeout(flush, debounceMs);
@@ -70,7 +75,12 @@ export function attachChiefCoordinatorSSE(
   source.onmessage = handleMessage;
 
   return () => {
-    if (timer !== null) clearTimeout(timer);
+    closed = true;
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    pendingByKind.clear();
     source.removeEventListener("update", handleMessage);
     source.removeEventListener("coordinator_turn", handleMessage);
     source.removeEventListener("coordinator_card", handleMessage);

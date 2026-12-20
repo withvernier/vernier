@@ -13,7 +13,7 @@ import {
   triggerCoordinatorJournalDigest,
   type CoordinatorJournalEntry,
 } from "@/features/coordinator/coordinator-journal-panel";
-import { CoordinatorOverlayView } from "@/features/coordinator/coordinator-overlay";
+import { ChatSettingsDrawer } from "@/features/coordinator/chat-settings-drawer";
 import type { CoordinatorStatusResponse, DetectedRunner } from "@/features/coordinator/types";
 
 const originalFetch = globalThis.fetch;
@@ -185,32 +185,27 @@ describe("Coordinator Journal helpers and panel UI", () => {
 
   it("integrates the Дневник tab into CoordinatorOverlayView", () => {
     const html = renderToStaticMarkup(
-      React.createElement(CoordinatorOverlayView, {
+      React.createElement(ChatSettingsDrawer, {
+        section: "journal",
+        onSectionChange: () => {},
         status: makeMinimalStatus(),
         runners: makeRunners(),
         defaultProfile: "codex",
         enabled: true,
         busyAction: null,
-        initialTab: "journal",
         journalEntries: makeEntries(),
-        onCreateJournalNote: () => {},
-        onToggleJournalPin: () => {},
-        onTriggerJournalDigest: () => {},
         onClose: () => {},
         onSetMode: () => {},
         onRefreshPlan: () => {},
         onStopAll: () => {},
-        onApprove: () => {},
-        onSkip: () => {},
-        onStopDispatch: () => {},
         onRetryDispatch: () => {},
         onSaveRunners: () => {},
         onDryRun: async () => null,
       }),
     );
 
-    expect(html).toContain('data-coordinator-tab="journal"');
-    expect(html).toContain("Дневник");
+    expect(html).toContain('data-chat-settings-tab="journal"');
+    expect(html).toContain("Журнал");
     expect(html).toContain('data-coordinator-journal="true"');
     expect(html).toContain("Правило для миграций PG17");
   });

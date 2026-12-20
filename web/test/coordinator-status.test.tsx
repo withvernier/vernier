@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ChatLiveAgentsDock } from "@/features/coordinator/chat-live-agents-dock";
 import { CoordinatorHeaderPillView } from "@/features/coordinator/coordinator-header-pill";
-import { CoordinatorOverlayView } from "@/features/coordinator/coordinator-overlay";
 import type { CoordinatorStatusResponse } from "@/features/coordinator/types";
 import { t } from "@/lib/i18n";
 import { makeCoordStatus } from "./coordinator-ui-fixtures";
@@ -14,15 +13,13 @@ function views(status: CoordinatorStatusResponse | null, isError = false, enable
     onRefreshPlan: noop, onStopAll: noop, onSetMode: noop };
   return renderToStaticMarkup(<TooltipProvider>
     <CoordinatorHeaderPillView {...props} onSelectMode={noop} onOpenCoordinator={noop} />
-    <CoordinatorOverlayView {...props} onClose={noop} onApprove={noop} onSkip={noop}
-      onRetryDispatch={noop} onStopDispatch={noop} onSaveRunners={noop} onDryRun={async () => null} />
     <ChatLiveAgentsDock {...props} />
   </TooltipProvider>);
 }
 
 it("keeps unavailable, loading, fetch failure and confirmed idle distinct", () => {
   for (const [html, code] of [[views(null), "loading"], [views(null, true), "error"], [views(null, false, false), "off"]] as const) {
-    for (const attr of ["coordinator-health", "coordinator-overlay-status", "chat-dock-status"]) {
+    for (const attr of ["coordinator-health", "chat-dock-status"]) {
       expect(html).toContain(`data-${attr}="${code}"`);
     }
     expect(html).not.toContain(t("coordinator.dockIdle"));

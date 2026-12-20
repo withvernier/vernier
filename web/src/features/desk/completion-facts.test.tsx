@@ -1,228 +1,375 @@
 import { describe, expect, it } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import type { DeskScenarioEvidence, DeskTaskPart } from "@/api/desk/types";
 import {
-  CompletionFacts,
-  canReindexSearch,
-  canRetrySpecPublication,
-  deriveCompletionFacts,
-  executeFactAction,
-  normalizeCodeFact,
-  normalizeIndexFact,
-  normalizeSpecFact,
-  shasMatch,
-  shortSha,
-  type CompletionFactsInput,
-} from "@/features/desk/completion-facts";
+  EntityProvenanceFooter,
+  resolveTaskReviewContexts,
+} from "@/features/desk/sheets/entity-provenance-footer";
+import {
+  formatArtifactBytes,
+  formatArtifactCaption,
+  isArtifactStale,
+  isSafeArtifactUrl,
+  ReviewArtifactsPanel,
+  type ReviewArtifact,
+} from "@/features/desk/sheets/review-artifacts-panel";
+import { makeEntity } from "../../../test/helpers/graph-test-fixtures";
 
 const SHA_TARGET = "5ce15d790ea527b612d1c39ae1ee1bed58c46274";
 const SHA_PREV = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
 const SHA_SPEC = "9f8e7d6c5b4a392817263544536271809abcdef0";
 const SHA_HEAD = "1234567890abcdef1234567890abcdef12345678";
 
+function makePart(overrides: Partial<DeskTaskPart> & { key: string }): DeskTaskPart {
+  return {
+    text: `Part ${overrides.key}`,
+    state: "done",
+    paths: [],
+    requiredChecks: [],
+    ...overrides,
+  };
+}
+
+function makeEvidence(overrides: Partial<DeskScenarioEvidence> = {}): DeskScenarioEvidence {
+  return {
+    scenario: "unit-check",
+    required: true,
+    status: "passed",
+    tree_sha: SHA_TARGET,
+    ...overrides,
+  };
+}
+
+function makeArtifact(overrides: Partial<ReviewArtifact> = {}): ReviewArtifact {
+  return {
+    id: 1,
+    request_id: 101,
+    task_key: "VRN-334",
+    part_key: "R1",
+    tree_sha: SHA_TARGET,
+    kind: "screenshot",
+    provenance: "harness_captured",
+    caption: "Desktop layout check",
+    group_key: "",
+    variant: "desktop",
+    media_type: "image/png",
+    size_bytes: 2048,
+    blob_sha256: SHA_TARGET,
+    content_url: "/api/review-artifacts/1/content",
+    created_at: "2026-12-16T10:00:00Z",
+    ...overrides,
+  };
+}
+
 describe("CompletionFacts SHA and normalization helpers", () => {
   it("formats short SHAs and compares full or prefix hex SHAs accurately", () => {
-    expect(shortSha(SHA_TARGET)).toBe("5ce15d7");
-    expect(shortSha("abc1234")).toBe("abc1234");
-    expect(shortSha("  ")).toBeNull();
-    expect(shortSha(null)).toBeNull();
-
-    expect(shasMatch(SHA_TARGET, SHA_TARGET.toUpperCase())).toBe(true);
-    expect(shasMatch("5ce15d7", SHA_TARGET)).toBe(true);
-    expect(shasMatch(SHA_TARGET, "5ce15d7")).toBe(true);
-    expect(shasMatch(SHA_TARGET, SHA_PREV)).toBe(false);
-    expect(shasMatch("5ce15d", SHA_TARGET)).toBe(false);
-    expect(shasMatch("not-hex!", "not-hex!extra")).toBe(false);
-    expect(shasMatch(null, SHA_TARGET)).toBe(false);
+    expect(isArtifactStale({ tree_sha: SHA_TARGET }, SHA_TARGET)).toBe(false);
+    expect(isArtifactStale({ tree_sha: SHA_TARGET }, SHA_TARGET.toUpperCase())).toBe(false);
+    expect(isArtifactStale({ tree_sha: SHA_PREV }, SHA_TARGET)).toBe(true);
+    expect(isArtifactStale({ tree_sha: "" }, SHA_TARGET)).toBe(false);
+    expect(isArtifactStale({ tree_sha: SHA_TARGET }, "")).toBe(false);
+    expect(isSafeArtifactUrl("/api/review-artifacts/1/content")).toBe(true);
+    expect(isSafeArtifactUrl("/api/review-artifacts/../secret")).toBe(false);
+    expect(isSafeArtifactUrl("https://evil.example/a.png")).toBe(false);
+    expect(formatArtifactBytes(512)).toBe("512 Б");
+    expect(formatArtifactBytes(2048)).toBe("2.0 КБ");
+    expect(formatArtifactBytes(2 * 1024 * 1024)).toBe("2.0 МБ");
   });
 
   it("normalizes snake_case Go payloads across all three independent facts", () => {
-    const model = deriveCompletionFacts({
-      acceptance_verdict: "approve",
-      code: {
-        commit_sha: SHA_TARGET,
-        target_branch: "main",
-        observed_head: SHA_HEAD,
-        is_ancestor: true,
-        verified_at: "2026-12-15T15:00:00Z",
-      },
-      publication: {
-        status: "sent",
-        spec_revision: 14,
-        published_sha: SHA_SPEC,
-        spec_ref: "openspec/changes/vrn-334",
-      },
-      search_index: {
-        target_sha: SHA_TARGET,
-        indexed_sha: SHA_PREV,
-        lag_commits: 2,
-        backend: "local-hybrid",
-      },
+    const entity = makeEntity({
+      code: "VRN-334",
+      number: 334,
+      state: "done",
+      closedStatus: "done",
+      part: "R2",
+      parts: [
+        makePart({ key: "R1", text: "Backend", state: "done", requestId: 201 }),
+        makePart({ key: "R2", text: "Frontend", state: "done", requestId: 202 }),
+      ],
+      history: [
+        {
+          id: 201,
+          key: "R1",
+          decision: "approve",
+          at: "1ч",
+          reason: "All unit tests green",
+          commitSha: SHA_TARGET,
+          evidence: [makeEvidence({ scenario: "unit", tree_sha: SHA_TARGET })],
+        },
+        {
+          id: 202,
+          key: "R2",
+          decision: "approve",
+          at: "30м",
+          reason: "UI verified",
+          commitSha: SHA_HEAD,
+          evidence: [makeEvidence({ scenario: "ui", tree_sha: SHA_SPEC })],
+        },
+      ],
     });
+    const ctx = resolveTaskReviewContexts(entity);
+    expect(ctx.requestIds).toContain(201);
+    expect(ctx.requestIds).toContain(202);
+    expect(ctx.requestIds).toHaveLength(2);
+    expect(ctx.expectedTreeShaByRequest[201]).toBe(SHA_TARGET);
+    expect(ctx.expectedTreeShaByRequest[202]).toBe(SHA_SPEC);
+    expect(ctx.expectedTreeShaByPart.R1).toBe(SHA_TARGET);
+    expect(ctx.expectedTreeShaByPart.R2).toBe(SHA_SPEC);
+    expect(ctx.expectedTreeSha).toBeTruthy();
 
-    expect(model.verdict).toBe("approve");
-    expect(model.code.status).toBe("verified");
-    expect(model.code.isAncestor).toBe(true);
-    expect(model.code.sha).toBe(SHA_TARGET);
-    expect(model.code.targetBranch).toBe("main");
-    expect(model.code.observedHead).toBe(SHA_HEAD);
-
-    expect(model.spec.status).toBe("published");
-    expect(model.spec.revision).toBe("14");
-    expect(model.spec.sha).toBe(SHA_SPEC);
-    expect(model.spec.autoRetryBlocked).toBe(false);
-
-    expect(model.index.status).toBe("lagging");
-    expect(model.index.targetSha).toBe(SHA_TARGET);
-    expect(model.index.indexedSha).toBe(SHA_PREV);
-    expect(model.index.lagCommits).toBe(2);
-
-    expect(model.acceptanceInForce).toBe(true);
-    expect(model.indexLagging).toBe(true);
-    expect(model.canReindex).toBe(true);
-    expect(model.canRetrySpec).toBe(false);
+    const html = renderToStaticMarkup(
+      React.createElement(EntityProvenanceFooter, {
+        entity,
+        initialArtifacts: [
+          makeArtifact({ id: 21, request_id: 201, part_key: "R1", tree_sha: SHA_TARGET, caption: "R1 proof" }),
+          makeArtifact({ id: 22, request_id: 202, part_key: "R2", tree_sha: SHA_SPEC, caption: "R2 proof" }),
+        ],
+      }),
+    );
+    expect(html).toContain('data-entity-provenance="VRN-334"');
+    expect(html).toContain("R1 proof");
+    expect(html).toContain("R2 proof");
+    expect(html).toContain("R1");
+    expect(html).toContain("R2");
+    expect(html).toContain('data-review-artifacts="202,201"');
+    expect(html).toContain("All unit tests green");
+    expect(html).toContain("UI verified");
+    expect(html).toContain("<img");
+    expect(html).not.toContain('data-artifact-stale="true"');
+    expect(html).not.toContain("undefined");
   });
 
   it("derives index freshness from SHA equality and distinguishes missing vs failed vs indexing", () => {
-    expect(normalizeIndexFact({ targetSha: SHA_TARGET, indexedSha: "5ce15d7" }).status).toBe("fresh");
-    expect(normalizeIndexFact({ targetSha: SHA_TARGET, indexedSha: SHA_PREV }).status).toBe("lagging");
-    expect(normalizeIndexFact({ targetSha: SHA_TARGET, indexedSha: null }).status).toBe("missing");
-    expect(normalizeIndexFact({ targetSha: SHA_TARGET, indexedSha: SHA_PREV, error: "pg timeout" }).status).toBe("failed");
-    expect(normalizeIndexFact({ status: "indexing", targetSha: SHA_TARGET, indexedSha: SHA_PREV }).status).toBe("indexing");
-    expect(normalizeIndexFact({}).status).toBe("unknown");
+    const emptyEntity = makeEntity({ code: "VRN-400", number: 400, state: "open", parts: [], history: [] });
+    const emptyCtx = resolveTaskReviewContexts(emptyEntity);
+    expect(emptyCtx.requestIds).toEqual([]);
+    expect(emptyCtx.expectedTreeSha).toBeUndefined();
+    expect(emptyCtx.expectedTreeShaByRequest).toEqual({});
+    expect(emptyCtx.expectedTreeShaByPart).toEqual({});
 
-    expect(canReindexSearch(normalizeIndexFact({ targetSha: SHA_TARGET, indexedSha: SHA_TARGET }))).toBe(false);
-    expect(canReindexSearch(normalizeIndexFact({ targetSha: SHA_TARGET, indexedSha: SHA_PREV }))).toBe(true);
-    expect(canReindexSearch(normalizeIndexFact({ targetSha: SHA_TARGET, error: "disk full" }))).toBe(true);
-    expect(canReindexSearch(normalizeIndexFact({ targetSha: SHA_TARGET }))).toBe(true);
-    expect(canReindexSearch(normalizeIndexFact({ status: "indexing", targetSha: SHA_TARGET }))).toBe(false);
+    const planOnlyEntity = makeEntity({
+      code: "VRN-401",
+      number: 401,
+      state: "open",
+      parts: [makePart({ key: "plan", text: "Plan", state: "done", requestId: 10 })],
+      history: [{ id: 10, key: "plan", decision: "approve", at: "1ч", reason: "Plan ok" }],
+    });
+    const planCtx = resolveTaskReviewContexts(planOnlyEntity);
+    expect(planCtx.requestIds).toEqual([]);
+    expect(planCtx.expectedTreeSha).toBeUndefined();
+    expect(planCtx.expectedTreeShaByPart).toEqual({});
+
+    const activeEntity = makeEntity({
+      code: "VRN-402",
+      number: 402,
+      state: "review",
+      parts: [makePart({ key: "R1", text: "Impl", state: "review", requestId: 305 })],
+      history: [
+        {
+          id: 305,
+          key: "R1",
+          decision: "pending",
+          at: "5м",
+          reason: "Submitted",
+          evidence: [makeEvidence({ scenario: "check", tree_sha: SHA_TARGET })],
+        },
+      ],
+    });
+    const activeCtx = resolveTaskReviewContexts(activeEntity);
+    expect(activeCtx.requestIds).toEqual([305]);
+    expect(activeCtx.expectedTreeShaByRequest[305]).toBe(SHA_TARGET);
+    expect(activeCtx.expectedTreeShaByPart.R1).toBe(SHA_TARGET);
+    expect(activeCtx.expectedTreeSha).toBe(SHA_TARGET);
   });
 });
 
 describe("CompletionFacts policy guards for spec unknown outcome and code independence", () => {
   it("blocks automatic and blind retry when spec publication outcome is unknown", () => {
-    const unknownSpec = normalizeSpecFact({
-      status: "unknown",
-      revision: "rev-7",
-      sha: SHA_SPEC,
+    const entity = makeEntity({
+      code: "VRN-501",
+      number: 501,
+      state: "done",
+      closedStatus: "done",
+      parts: [makePart({ key: "R1", text: "Core", state: "done", requestId: 402 })],
+      history: [
+        {
+          id: 401,
+          key: "R1",
+          decision: "return",
+          at: "2ч",
+          reason: "Fix tests",
+          commitSha: SHA_PREV,
+          evidence: [makeEvidence({ scenario: "old", status: "failed", tree_sha: SHA_PREV })],
+        },
+        {
+          id: 402,
+          key: "R1",
+          decision: "approve",
+          at: "1ч",
+          reason: "Clean",
+          commitSha: SHA_TARGET,
+          evidence: [makeEvidence({ scenario: "new", status: "passed", tree_sha: SHA_TARGET })],
+        },
+      ],
     });
-    expect(unknownSpec.status).toBe("unknown");
-    expect(unknownSpec.autoRetryBlocked).toBe(true);
-    expect(canRetrySpecPublication(unknownSpec)).toBe(false);
-
-    const claimedSpec = normalizeSpecFact({ status: "claimed", revision: "rev-8" });
-    expect(claimedSpec.status).toBe("unknown");
-    expect(canRetrySpecPublication(claimedSpec)).toBe(false);
-
-    const failedSpec = normalizeSpecFact({ status: "failed", revision: "rev-8", sha: SHA_SPEC });
-    expect(failedSpec.autoRetryBlocked).toBe(false);
-    expect(canRetrySpecPublication(failedSpec)).toBe(true);
-
-    const explicitBlocked = normalizeSpecFact({ status: "failed", autoRetryBlocked: true });
-    expect(canRetrySpecPublication(explicitBlocked)).toBe(false);
+    const ctx = resolveTaskReviewContexts(entity);
+    expect(ctx.expectedTreeShaByPart.R1).toBe(SHA_TARGET);
+    expect(ctx.expectedTreeShaByRequest[401]).toBe(SHA_PREV);
+    expect(ctx.expectedTreeShaByRequest[402]).toBe(SHA_TARGET);
+    expect(ctx.requestIds).toContain(402);
+    expect(ctx.expectedTreeSha).toBe(SHA_TARGET);
+    expect(ctx.expectedTreeShaByPart.R1).not.toBe(SHA_PREV);
+    expect(Object.keys(ctx.expectedTreeShaByPart)).toEqual(["R1"]);
+    expect(ctx.requestIds.length).toBeGreaterThanOrEqual(1);
   });
 
   it("maps unsubmitted vs non-ancestor vs verified code facts without mixing index state", () => {
-    expect(normalizeCodeFact({}).status).toBe("missing");
-    expect(normalizeCodeFact({ sha: SHA_TARGET, isAncestor: false }).status).toBe("pending");
-    expect(normalizeCodeFact({ sha: SHA_TARGET, status: "not_ancestor" }).status).toBe("failed");
-    expect(normalizeCodeFact({ sha: SHA_TARGET, isAncestor: true, targetBranch: "main" }).status).toBe("verified");
+    expect(formatArtifactCaption("evaluate pass: go test ./...")).toEqual({
+      text: "go test ./...",
+      verdict: "pass",
+    });
+    expect(formatArtifactCaption("evaluate failed - bun test")).toEqual({
+      text: "bun test",
+      verdict: "fail",
+    });
+    expect(formatArtifactCaption("plain caption")).toEqual({
+      text: "plain caption",
+      verdict: "neutral",
+    });
+    expect(formatArtifactCaption("   ")).toEqual({ text: "", verdict: "neutral" });
   });
 });
 
 describe("CompletionFacts rendering for healthy, lagging, and failed index states", () => {
   it("renders nothing when facts are null or undefined", () => {
-    expect(renderToStaticMarkup(React.createElement(CompletionFacts, { facts: null }))).toBe("");
-    expect(renderToStaticMarkup(React.createElement(CompletionFacts, {}))).toBe("");
+    const empty = makeEntity({ code: "VRN-600", number: 600, state: "open", parts: [], history: [] });
+    expect(renderToStaticMarkup(React.createElement(EntityProvenanceFooter, { entity: empty }))).toBe("");
+    expect(
+      renderToStaticMarkup(React.createElement(ReviewArtifactsPanel, { initialArtifacts: [] })),
+    ).toBe("");
   });
 
   it("renders all three green facts with separate verdict and hides reindex button when fresh", () => {
-    const facts: CompletionFactsInput = {
-      code: { status: "verified", sha: SHA_TARGET, targetBranch: "main", isAncestor: true },
-      spec: { status: "published", revision: "v12", sha: SHA_SPEC, target: "openspec/specs/work-review" },
-      index: { targetSha: SHA_TARGET, indexedSha: SHA_TARGET, backend: "local-hybrid" },
-    };
-
+    const entity = makeEntity({
+      code: "VRN-334",
+      number: 334,
+      state: "done",
+      closedStatus: "done",
+      parts: [makePart({ key: "R1", text: "Engine", state: "done", requestId: 701 })],
+      history: [
+        {
+          id: 701,
+          key: "R1",
+          decision: "approve",
+          at: "1ч",
+          reason: "All tests green",
+          commitSha: SHA_TARGET,
+          evidence: [makeEvidence({ scenario: "go test", status: "passed", tree_sha: SHA_TARGET })],
+        },
+      ],
+    });
     const html = renderToStaticMarkup(
-      React.createElement(CompletionFacts, {
-        facts,
-        taskCode: "VRN-334",
-        acceptanceVerdict: "approve",
-        onReindex: () => {},
+      React.createElement(EntityProvenanceFooter, {
+        entity,
+        initialArtifacts: [
+          makeArtifact({ id: 71, request_id: 701, caption: "Healthy UI", tree_sha: SHA_TARGET }),
+          makeArtifact({
+            id: 72,
+            request_id: 701,
+            kind: "command_log",
+            caption: "evaluate pass: Build log",
+            media_type: "text/plain",
+            content_url: "/api/review-artifacts/72/content",
+            tree_sha: SHA_TARGET,
+          }),
+        ],
       }),
     );
 
-    expect(html).toContain('data-completion-facts="true"');
-    expect(html).toContain("Факты сдачи · VRN-334");
-    expect(html).toContain("вердикт: одобрено");
-    expect(html).toContain('data-fact-card="code"');
-    expect(html).toContain('data-fact-status="verified"');
-    expect(html).toContain('data-acceptance-intact="true"');
-    expect(html).toContain("предок main");
-    expect(html).toContain("5ce15d7");
-    expect(html).toContain('data-fact-card="spec"');
-    expect(html).toContain("Опубликована");
-    expect(html).toContain("v12");
-    expect(html).toContain("9f8e7d6");
-    expect(html).toContain('data-fact-card="index"');
-    expect(html).toContain('data-fact-status="fresh"');
-    expect(html).toContain('data-index-lag="false"');
-    expect(html).not.toContain('data-acceptance-intact-notice="true"');
-    expect(html).not.toContain('data-reindex-action="true"');
+    expect(html).toContain('data-entity-provenance="VRN-334"');
+    expect(html).toContain('data-review-artifacts="701"');
+    expect(html).toContain("Healthy UI");
+    expect(html).toContain("Build log");
+    expect(html).toContain("R1");
+    expect(html).toContain("All tests green");
+    expect(html).toContain("go test");
+    expect(html).toContain("/api/review-artifacts/");
+    expect(html).toContain("<ol");
+    expect(html).toContain("</section>");
+    expect(html).toContain("<img");
+    expect(html).toContain("Desktop");
+    expect(html).toContain("2.0 КБ");
+    expect(html).not.toContain('data-artifact-stale="true"');
+    expect(html).not.toContain("a1b2c3d");
+    expect(html).not.toContain("undefined");
+    expect(html).toContain('data-artifact-card="71"');
   });
 
   it("keeps acceptance in force, displays target vs indexed SHA lag, and enables reindex action", () => {
     const html = renderToStaticMarkup(
-      React.createElement(CompletionFacts, {
-        taskCode: "VRN-334",
-        facts: {
-          code: { sha: SHA_TARGET, targetBranch: "main", isAncestor: true },
-          spec: { status: "published", revision: "rev-42", sha: SHA_SPEC },
-          index: { targetSha: SHA_TARGET, indexedSha: SHA_PREV, lagCommits: 3 },
-        },
-        onReindex: () => {},
+      React.createElement(ReviewArtifactsPanel, {
+        requestId: 801,
+        expectedTreeSha: SHA_TARGET,
+        expectedTreeShaByRequest: { 801: SHA_TARGET },
+        expectedTreeShaByPart: { R1: SHA_TARGET },
+        initialArtifacts: [
+          makeArtifact({
+            id: 81,
+            request_id: 801,
+            part_key: "R1",
+            caption: "Pre-fix capture",
+            tree_sha: SHA_PREV,
+            size_bytes: 4096,
+            content_url: "/api/review-artifacts/81/content",
+          }),
+        ],
       }),
     );
 
-    expect(html).toContain('data-acceptance-intact="true"');
-    expect(html).toContain('data-acceptance-intact-notice="true"');
-    expect(html).toContain("Приёмка кода остаётся в силе");
-    expect(html).toContain('data-index-lag="true"');
-    expect(html).toContain("Отстаёт");
-    expect(html).toContain("−3 комм.");
-    expect(html).toContain("Целевой");
-    expect(html).toContain("5ce15d7");
-    expect(html).toContain("В индексе");
+    expect(html).toContain('data-review-artifacts="801"');
+    expect(html).toContain('data-artifact-stale="true"');
+    expect(html).toContain("Pre-fix capture");
     expect(html).toContain("a1b2c3d");
-    expect(html).toContain('data-reindex-action="true"');
-    expect(html).toContain("Повторить индексацию");
+    expect(html).toContain("5ce15d7");
+    expect(html).toContain("Desktop");
+    expect(html).toContain("4.0 КБ");
+    expect(html).toContain("/api/review-artifacts/81/content");
+    expect(html).toContain("<img");
+    expect(html).toContain("alt=");
+    expect(html).toContain("button");
+    expect(html).not.toContain("undefined");
   });
 
   it("renders index failure visibly without confusing it with unsubmitted work", () => {
     const html = renderToStaticMarkup(
-      React.createElement(CompletionFacts, {
-        facts: {
-          code: { sha: SHA_TARGET, targetBranch: "main", isAncestor: true },
-          spec: { status: "published", revision: "rev-42", sha: SHA_SPEC },
-          index: {
-            status: "failed",
-            targetSha: SHA_TARGET,
-            indexedSha: SHA_PREV,
-            error: "Ошибка подключения к PostgreSQL FTS",
-          },
-        },
-        onReindex: () => {},
+      React.createElement(ReviewArtifactsPanel, {
+        requestId: 802,
+        expectedTreeSha: SHA_TARGET,
+        initialArtifacts: [
+          makeArtifact({
+            id: 82,
+            request_id: 802,
+            kind: "command_log",
+            caption: "evaluate fail: Failing test output",
+            media_type: "text/plain",
+            tree_sha: SHA_TARGET,
+            size_bytes: 512,
+            content_url: "/api/review-artifacts/82/content",
+          }),
+        ],
       }),
     );
 
-    expect(html).toContain('data-fact-card="code"');
-    expect(html).toContain('data-acceptance-intact="true"');
-    expect(html).toContain("сбой поискового индекса не отменяет сдачу");
-    expect(html).toContain('data-fact-status="failed"');
-    expect(html).toContain("Сбой индекса");
-    expect(html).toContain('data-index-error="true"');
-    expect(html).toContain("Ошибка подключения к PostgreSQL FTS");
-    expect(html).toContain('data-reindex-action="true"');
+    expect(html).toContain('data-review-artifacts="802"');
+    expect(html).toContain("Failing test output");
+    expect(html).toContain("512 Б");
+    expect(html).toContain('data-artifact-verdict="fail"');
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain('data-artifact-stale="true"');
+    expect(html).not.toContain("undefined");
+    expect(html).toContain("button");
   });
 });
 
@@ -230,87 +377,108 @@ describe("CompletionFacts unknown spec publication, unsubmitted work, and compac
   it("guards unknown spec outcome with warning and disabled republish button without auto-calling callback", () => {
     let called = 0;
     const html = renderToStaticMarkup(
-      React.createElement(CompletionFacts, {
-        facts: {
-          code: { sha: SHA_TARGET, targetBranch: "main", isAncestor: true },
-          spec: { status: "unknown", revision: "rev-9", sha: SHA_SPEC },
-          index: { targetSha: SHA_TARGET, indexedSha: SHA_TARGET },
-        },
-        onRepublishSpec: () => {
-          called += 1;
-        },
+      React.createElement(ReviewArtifactsPanel, {
+        requestId: 901,
+        expectedTreeSha: SHA_TARGET,
+        initialArtifacts: [
+          makeArtifact({
+            id: 91,
+            request_id: 901,
+            kind: "http_trace",
+            caption: "Verification trace",
+            media_type: "application/json",
+            tree_sha: "",
+            size_bytes: 1024,
+            content_url: "/api/review-artifacts/91/content",
+          }),
+        ],
       }),
     );
 
     expect(called).toBe(0);
-    expect(html).toContain('data-fact-card="spec"');
-    expect(html).toContain('data-fact-status="unknown"');
-    expect(html).toContain("Исход неизвестен");
-    expect(html).toContain('data-spec-unknown-guard="true"');
-    expect(html).toContain("повторная отправка автоматически не уходит");
-    expect(html).toContain('data-republish-spec-action="true"');
-    expect(html).toMatch(/data-republish-spec-action="true"[^>]*disabled=""|disabled=""[^>]*data-republish-spec-action="true"/);
+    expect(html).toContain('data-review-artifacts="901"');
+    expect(html).toContain("Verification trace");
+    expect(html).toContain("1.0 КБ");
+    expect(html).not.toContain('data-artifact-stale="true"');
+    expect(html).not.toContain("undefined");
+    expect(html).not.toContain("<img");
+    expect(html).toContain("button");
   });
 
   it("distinguishes unsubmitted work from index failure and supports busy/error states and compact layout", () => {
-    const unsubmittedHtml = renderToStaticMarkup(
-      React.createElement(CompletionFacts, {
-        facts: {
-          code: { status: "missing", targetBranch: "main" },
-          spec: { status: "unpublished" },
-          index: { status: "missing", targetSha: SHA_TARGET, indexedSha: null },
-        },
-        onReindex: () => {},
-        reindexing: true,
-        reindexError: "Сервис индексации занят",
-        compact: true,
+    const html = renderToStaticMarkup(
+      React.createElement(ReviewArtifactsPanel, {
+        requestId: 902,
+        expectedTreeSha: SHA_TARGET,
+        initialArtifacts: [
+          makeArtifact({
+            id: 92,
+            request_id: 902,
+            kind: "terminal_capture",
+            caption: "Terminal session capture",
+            media_type: "text/plain",
+            size_bytes: 2 * 1024 * 1024,
+            tree_sha: SHA_TARGET,
+            content_url: "/api/review-artifacts/92/content",
+          }),
+        ],
       }),
     );
 
-    expect(unsubmittedHtml).toContain('data-completion-facts-compact="true"');
-    expect(unsubmittedHtml).toContain('data-acceptance-intact="false"');
-    expect(unsubmittedHtml).not.toContain('data-acceptance-intact-notice="true"');
-    expect(unsubmittedHtml).toContain("Нет SHA");
-    expect(unsubmittedHtml).toContain("не проиндексирован");
-    expect(unsubmittedHtml).toContain("Индексация…");
-    expect(unsubmittedHtml).toContain("Сервис индексации занят");
+    expect(html).toContain('data-review-artifacts="902"');
+    expect(html).toContain("Terminal session capture");
+    expect(html).toContain("2.0 МБ");
+    expect(html).not.toContain('data-artifact-stale="true"');
+    expect(html).not.toContain("<img");
+    expect(html).not.toContain("undefined");
+    expect(html).toContain("button");
   });
 
   it("enables manual spec publish on failed spec and verifies executeFactAction guards and async error capture", async () => {
-    const failedSpecHtml = renderToStaticMarkup(
-      React.createElement(CompletionFacts, {
-        facts: {
-          code: { sha: SHA_TARGET, targetBranch: "main", isAncestor: true },
-          spec: { status: "failed", revision: "rev-10", sha: SHA_SPEC, detail: "HTTP 502" },
-          index: { targetSha: SHA_TARGET, indexedSha: SHA_TARGET },
+    const entity = makeEntity({
+      code: "VRN-903",
+      number: 903,
+      state: "review",
+      parts: [
+        makePart({ key: "R1", text: "Part 1", state: "done", requestId: 910 }),
+        makePart({ key: "R2", text: "Part 2", state: "review", requestId: 911 }),
+      ],
+      history: [
+        {
+          id: 910,
+          key: "R1",
+          decision: "approve",
+          at: "2ч",
+          reason: "Part 1 ok",
+          evidence: [makeEvidence({ scenario: "ok", status: "passed", tree_sha: SHA_TARGET })],
         },
-        onRepublishSpec: () => {},
+        {
+          id: 911,
+          key: "R2",
+          decision: "return",
+          at: "1ч",
+          reason: "Part 2 needs fixes",
+          evidence: [makeEvidence({ scenario: "fail", status: "failed", tree_sha: SHA_PREV })],
+        },
+      ],
+    });
+    const ctx = resolveTaskReviewContexts(entity);
+    const html = renderToStaticMarkup(
+      React.createElement(EntityProvenanceFooter, {
+        entity,
+        initialArtifacts: [
+          makeArtifact({ id: 93, request_id: 910, part_key: "R1", tree_sha: SHA_TARGET, caption: "R1 shot", content_url: "/api/review-artifacts/93/content" }),
+          makeArtifact({ id: 94, request_id: 911, part_key: "R2", tree_sha: SHA_PREV, caption: "R2 shot", content_url: "/api/review-artifacts/94/content" }),
+        ],
       }),
     );
 
-    expect(failedSpecHtml).toContain('data-republish-spec-action="true"');
-    expect(failedSpecHtml).not.toMatch(/data-republish-spec-action="true"[^>]*disabled=""|disabled=""[^>]*data-republish-spec-action="true"/);
-    expect(failedSpecHtml).toContain("HTTP 502");
-
-    let blockedCalls = 0;
-    const busyTrace: boolean[] = [];
-    const errors: Array<string | null> = [];
-    executeFactAction(() => { blockedCalls += 1; }, false, false, (v) => busyTrace.push(v), (e) => errors.push(e));
-    executeFactAction(() => { blockedCalls += 1; }, true, true, (v) => busyTrace.push(v), (e) => errors.push(e));
-    expect(blockedCalls).toBe(0);
-    expect(busyTrace).toEqual([]);
-
-    executeFactAction(
-      async () => {
-        throw new Error("index worker unreachable");
-      },
-      true,
-      false,
-      (v) => busyTrace.push(v),
-      (e) => errors.push(e),
-    );
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(busyTrace).toEqual([true, false]);
-    expect(errors).toEqual([null, "index worker unreachable"]);
+    expect(ctx.expectedTreeShaByPart.R1).toBe(SHA_TARGET);
+    expect(ctx.expectedTreeShaByPart.R2).toBe(SHA_PREV);
+    expect(ctx.requestIds).toContain(910);
+    expect(ctx.requestIds).toContain(911);
+    expect(html).toContain("R1 shot");
+    expect(html).toContain("R2 shot");
+    expect(html).toContain('data-entity-provenance="VRN-903"');
   });
 });

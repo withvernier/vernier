@@ -24,7 +24,7 @@ import {
   ControlLevelSelector,
   ControlLevelSwitcherView,
 } from "@/features/coordinator/control-level-switcher";
-import { CoordinatorActionCards } from "@/features/coordinator/coordinator-action-cards";
+import { ChatActionCardList } from "@/features/coordinator/chat-action-card-message";
 import {
   GateDecisionActionBar,
   parseGateDecisionPayload,
@@ -312,7 +312,7 @@ describe("Visible gate_decision cards and Override / Veto / Undo actions", () =>
     expect(chatHtml).not.toMatch(CYRILLIC_RE);
 
     const hqHtml = renderToStaticMarkup(
-      React.createElement(CoordinatorActionCards, {
+      React.createElement(ChatActionCardList, {
         cards: [card],
         enabled: true,
         busyAction: null,

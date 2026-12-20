@@ -8,7 +8,7 @@ import {
   selectForwardHorizon,
   selectStratifiedGraph,
 } from "@/lib/reality-graph";
-import { BASE_DOCS, makeEntity } from "./graph-test-fixtures";
+import { BASE_DOCS, makeEntity } from "../../../test/helpers/graph-test-fixtures";
 
 describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
   it("keeps Ego Graph 1-hop synced 1-to-1 with selectForwardHorizon and renders Stratified Map cleanly", () => {

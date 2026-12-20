@@ -11,18 +11,15 @@ import {
 } from "@/api/generated/desk";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AgentChatOverlayView } from "@/features/coordinator/agent-chat-overlay";
-import { CoordinatorActionCards } from "@/features/coordinator/coordinator-action-cards";
-import {
-  DispatchCardRow,
-  ResumeInterruptedBar,
-} from "@/features/coordinator/coordinator-dispatch-list";
+import { ChatActionCardList } from "@/features/coordinator/chat-action-card-message";
+import { ChatLiveAgentsDock } from "@/features/coordinator/chat-live-agents-dock";
+import { ChatSettingsDrawer } from "@/features/coordinator/chat-settings-drawer";
 import { CoordinatorHeaderPillView } from "@/features/coordinator/coordinator-header-pill";
 import { CoordinatorIntakePanel } from "@/features/coordinator/coordinator-intake-panel";
 import {
   CoordinatorLogViewerView,
   parseStreamJsonLogEntry,
 } from "@/features/coordinator/coordinator-log-viewer";
-import { CoordinatorOverlayView } from "@/features/coordinator/coordinator-overlay";
 import { CoordinatorRunnersPanel } from "@/features/coordinator/coordinator-runners-panel";
 import { canResumeDispatch } from "@/features/coordinator/types";
 import {
@@ -119,7 +116,7 @@ describe("Chief Coordinator Chat, Action Cards, and SSE", () => {
     expect(isConflict409Error(new Error("network timeout"))).toBe(false);
 
     const html = renderToStaticMarkup(
-      React.createElement(CoordinatorActionCards, {
+      React.createElement(ChatActionCardList, {
         cards: [makeCard()],
         expiredCardIds: { 11: "Состояние изменилось (409)" },
         enabled: true,
@@ -138,24 +135,23 @@ describe("Chief Coordinator Chat, Action Cards, and SSE", () => {
 
   it("filters archived cards only when active cards exist outside compact mode", () => {
     const archived = makeCard({ id: 12, status: "accepted" });
-    const cards = [makeCard(), archived];
-    const render = (compact: boolean, items = cards) => renderToStaticMarkup(
-      <CoordinatorActionCards
-        cards={items}
-        compact={compact}
-        enabled
-        busyAction={null}
-        onDecide={() => {}}
-      />,
+    const pending = makeCard();
+    const pendingHtml = renderToStaticMarkup(
+      <ChatActionCardList cards={[pending]} enabled busyAction={null} onDecide={() => {}} />,
+    );
+    const archivedHtml = renderToStaticMarkup(
+      <ChatActionCardList cards={[archived]} enabled busyAction={null} onDecide={() => {}} />,
+    );
+    const mixedHtml = renderToStaticMarkup(
+      <ChatActionCardList cards={[pending, archived]} enabled busyAction={null} onDecide={() => {}} />,
     );
 
-    const active = render(false);
-    expect(active).toContain('data-action-card-accept="11"');
-    expect(active).not.toContain('data-action-card="12"');
-    for (const html of [render(true), render(false, [archived])]) {
-      expect(html).toContain('data-action-card="12"');
-      expect(html).not.toContain('data-action-card-accept="12"');
-    }
+    expect(pendingHtml).toContain('data-action-card-accept="11"');
+    expect(pendingHtml).not.toContain('data-action-card="12"');
+    expect(archivedHtml).toContain('data-action-card="12"');
+    expect(archivedHtml).not.toContain('data-action-card-accept="12"');
+    expect(mixedHtml).toContain('data-action-card-status="pending"');
+    expect(mixedHtml).toContain('data-action-card-status="accepted"');
   });
 
   it("subscribes to coordinator_turn, coordinator_card, coordinator_intake SSE events and tracks unread pill indicator", () => {
@@ -294,36 +290,38 @@ describe("Quarantined Intake, Resume Dispatch, Readable stream-json, and 3 Runne
     expect(canResumeDispatch(resumable)).toBe(true);
     expect(canResumeDispatch(nonResumable)).toBe(false);
 
-    const rowHtml = renderToStaticMarkup(
-      React.createElement(DispatchCardRow, {
-        dispatch: resumable,
-        selected: true,
+    const dockHtml = renderToStaticMarkup(
+      React.createElement(ChatLiveAgentsDock, {
+        status: makeCoordStatus([makeResumableDispatch({ id: 301, status: "stalled" })]),
         runners: makeRunners(),
-        fallbackProfile: "agy",
+        defaultProfile: "agy",
         busyAction: null,
         enabled: true,
+        initialExpanded: true,
         nowMs: Date.parse("2026-12-16T18:00:00Z"),
-        onSelect: () => {},
-        onApproveOne: () => {},
-        onSkipOne: () => {},
-        onResumeOne: () => {},
-        onStopOne: () => {},
-        onRetryOne: () => {},
+        onResumeDispatch: () => {},
+        onStopDispatch: () => {},
+        onRetryDispatch: () => {},
       }),
     );
-    expect(rowHtml).toContain('data-dispatch-resume="301"');
-    expect(rowHtml).toContain("Продолжить");
+    expect(dockHtml).toContain('data-dock-dispatch-resume="301"');
+    expect(dockHtml).toContain("Продолжить");
 
-    const barHtml = renderToStaticMarkup(
-      React.createElement(ResumeInterruptedBar, {
-        dispatches: [resumable, nonResumable],
+    const drawerHtml = renderToStaticMarkup(
+      React.createElement(ChatSettingsDrawer, {
+        section: "journal",
+        onSectionChange: () => {},
+        status: makeCoordStatus([resumable, nonResumable]),
+        runners: makeRunners(),
         enabled: true,
         busyAction: null,
-        onResumeAll: () => {},
+        onResumeDispatch: () => {},
+        onRetryDispatch: () => {},
+        onClose: () => {},
       }),
     );
-    expect(barHtml).toContain('data-dispatch-resume-all="true"');
-    expect(barHtml).toContain("Продолжить прерванные (1)");
+    expect(drawerHtml).toContain('data-chat-settings-recent-dispatch="301"');
+    expect(drawerHtml).toContain('aria-label="Продолжить"');
   });
 
   it("parses agy step_update, claude_jsonl, and codex_jsonl into readable log entries and supports Raw JSON toggle", () => {
@@ -487,35 +485,44 @@ describe("Quarantined Intake, Resume Dispatch, Readable stream-json, and 3 Runne
     expect(runnersHtml).toContain("Воркеры");
 
     const overlayHtml = renderToStaticMarkup(
-      React.createElement(CoordinatorOverlayView, {
-        status: makeCoordStatus([makeResumableDispatch()]),
+      React.createElement(AgentChatOverlayView, {
+        coordStatus: makeCoordStatus([makeResumableDispatch()]),
         runners: makeRunners(),
         defaultProfile: "codex",
         chiefProfile: "claude",
         intakeProfile: "agy",
+        onChangeChiefProfile: () => {},
         chiefStatus: makeChiefStatus(),
+        sessions: [],
+        selectedSessionId: null,
+        onSelectSession: () => {},
         cards: [makeCard()],
+        chatEntries: [],
         intakeJobs: [makeIntakeJob()],
         enabled: true,
         busyAction: null,
-        initialTab: "chief",
+        initialSettingsOpen: true,
+        initialSettingsSection: "runners",
         onClose: () => {},
+        onWake: () => {},
+        onResetSession: () => {},
+        onDecideCard: () => {},
+        onEnqueueIntake: () => {},
         onSetMode: () => {},
         onRefreshPlan: () => {},
         onStopAll: () => {},
-        onApprove: () => {},
-        onSkip: () => {},
+        onApproveDispatches: () => {},
+        onSkipDispatches: () => {},
         onStopDispatch: () => {},
         onRetryDispatch: () => {},
         onResumeDispatch: () => {},
-        onResumeInterrupted: () => {},
         onSaveRunners: () => {},
         onDryRun: async () => null,
       }),
     );
-    expect(overlayHtml).toContain('data-coordinator-tab="chief"');
-    expect(overlayHtml).toContain('data-coordinator-tab="dispatches"');
-    expect(overlayHtml).toContain('data-coordinator-tab="intake"');
-    expect(overlayHtml).toContain('data-coordinator-tab="runners"');
+    expect(overlayHtml).toContain('data-agent-chat-overlay="true"');
+    expect(overlayHtml).toContain('data-chat-settings-tab="settings"');
+    expect(overlayHtml).toContain('data-chat-settings-tab="runners"');
+    expect(overlayHtml).toContain('data-chat-settings-tab="journal"');
   });
 });

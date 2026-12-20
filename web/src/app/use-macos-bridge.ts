@@ -2,7 +2,7 @@ import { openAgentChanges, openLiveWorkspace } from "./macos-live-actions";
 import * as React from "react";
 import { toast } from "sonner";
 import { z } from "zod";
-import { requestOpenCoordinatorSheet } from "@/features/coordinator/types";
+import { requestOpenAgentChat } from "@/features/coordinator/types";
 import { workspaceLabels } from "@/features/desk/sheets/workspace-labels";
 import { toggleVisibleWorkspace } from "@/features/desk/sheets/workspace-mac";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
@@ -363,7 +363,7 @@ export function dispatchNativeCommand(
     if (code.toLowerCase() === "coordinator") {
       opts.setKitOpen(false);
       opts.setActiveOverlay(null);
-      requestOpenCoordinatorSheet("dispatches");
+      requestOpenAgentChat();
       return true;
     }
     if (code) {
@@ -378,7 +378,7 @@ export function dispatchNativeCommand(
     case "coordinator":
       opts.setKitOpen(false);
       opts.setActiveOverlay(null);
-      requestOpenCoordinatorSheet("dispatches");
+      requestOpenAgentChat();
       return true;
     case "stream":
       opts.setActiveOverlay(null);

@@ -254,9 +254,9 @@ describe("vertical scroll-fade container wiring", () => {
       hookPattern: /useScrollFadeCallback<HTMLDivElement>\(\s*"y",\s*options.fadeSize \? \{ fadeSize: options.fadeSize \} : undefined,\s*scrollContainerRef/,
     },
     {
-      path: "features/coordinator/coordinator-shift-summary.tsx",
-      marker: 'data-hq-shift-summary="true"',
-      hookPattern: /useScrollFadeCallback<HTMLElement>\(\s*"y",\s*\{\s*fadeSize:\s*26\s*\}/,
+      path: "features/coordinator/chat-settings-drawer.tsx",
+      marker: 'data-chat-settings-scroll="true"',
+      hookPattern: /useScrollFadeCallback<HTMLDivElement>\(\s*"y",\s*\{\s*fadeSize:\s*24\s*\}\s*\)/,
     },
     {
       path: "features/stream/stream-diff-file-list.tsx",
