@@ -21,7 +21,7 @@ test-desk-short:
 
 # T2: all Go suites, including Git worktrees and the Desk PostgreSQL harness.
 test-t2:
-	$(GO) test -timeout 25m ./...
+	GO="$(GO)" bash scripts/test-go.sh -timeout 25m ./...
 
 # T3: the full root test suite, including vet, race, Pages and web checks.
 test-t3:
