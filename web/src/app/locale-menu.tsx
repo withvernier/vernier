@@ -1,7 +1,13 @@
-import { Menu as BaseMenu } from "@base-ui/react/menu";
 import { Check, Globe } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@/components/ui/menu";
+import {
+  Menu,
+  MenuContent,
+  MenuGroup,
+  MenuGroupLabel,
+  MenuItem,
+  MenuTrigger,
+} from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import {
@@ -26,10 +32,8 @@ export function LocaleMenuBody({
 }) {
   const t = useT();
   return (
-    <BaseMenu.Group>
-      <BaseMenu.GroupLabel className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground select-none">
-        {t("locale.activeGroup")}
-      </BaseMenu.GroupLabel>
+    <MenuGroup>
+      <MenuGroupLabel>{t("locale.activeGroup")}</MenuGroupLabel>
       {BUNDLED_LOCALES.map((item) => {
         const selected = activeLocale === item.code;
         return (
@@ -63,7 +67,7 @@ export function LocaleMenuBody({
           </MenuItem>
         );
       })}
-    </BaseMenu.Group>
+    </MenuGroup>
   );
 }
 

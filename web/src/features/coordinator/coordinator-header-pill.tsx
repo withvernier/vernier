@@ -36,8 +36,14 @@ import {
   type CoordinatorAutonomyUpdateRequest,
 } from "./autonomy-api";
 import {
-  COORDINATOR_MODES, SWITCHABLE_MODES, coordinatorState, getCoordinatorLiveMode,
-  requestOpenAgentChat, requestOpenCoordinatorOverlay, setPendingCoordinatorWorkspaceTab, subscribeCoordinatorLiveMode,
+  getCoordinatorLiveMode,
+  requestOpenAgentChat,
+  requestOpenCoordinatorOverlay,
+  setPendingCoordinatorWorkspaceTab,
+  subscribeCoordinatorLiveMode,
+} from "./coordinator-events";
+import {
+  COORDINATOR_MODES, SWITCHABLE_MODES, coordinatorState,
   type CoordinatorOpenTab, type CoordinatorStatusResponse, type ModeRequest,
 } from "./types";
 import { useCoordinator } from "./use-coordinator";

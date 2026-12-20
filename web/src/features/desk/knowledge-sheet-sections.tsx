@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Status } from "@/components/dice/status";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { cn } from "@/lib/cn";
@@ -360,10 +361,10 @@ export function KnowledgeZonesTab({
           <KnowledgeZoneRecordCard key={rec.id ?? idx} rec={rec} />
         ))}
         {zoneRecords.length === 0 && (
-          <div className="rounded-2xl border border-dashed border-border p-8 text-center space-y-2 text-[12.5px] text-muted-foreground">
-            <Database className="mx-auto size-5 opacity-60" />
-            <p>{tr("knowledge.zoneEmpty", { label: ZONE_META[zoneKind].label })}</p>
-          </div>
+          <EmptyState
+            icon={<Database className="size-5 opacity-60" />}
+            description={tr("knowledge.zoneEmpty", { label: ZONE_META[zoneKind].label })}
+          />
         )}
       </ScrollFade>
     </div>

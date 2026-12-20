@@ -1,5 +1,4 @@
 import type * as React from "react";
-import { createPortal } from "react-dom";
 import {
   Check,
   Copy,
@@ -11,6 +10,7 @@ import {
   ShieldAlert,
   X,
 } from "lucide-react";
+import { Popover, PopoverPortal } from "@/components/ui/popover";
 import { cn } from "@/lib/cn";
 
 import type {
@@ -48,7 +48,7 @@ export function SelectionActions({
           type="button"
           data-slot="selection-toolbar-action"
           onClick={onVerify}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors hover:bg-white/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors hover:bg-canvas/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer"
         >
           <SearchCheck className="size-3.5 shrink-0" />
           <span>Проверить</span>
@@ -60,7 +60,7 @@ export function SelectionActions({
           type="button"
           data-slot="selection-toolbar-action"
           onClick={onUse}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors hover:bg-white/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors hover:bg-canvas/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer"
         >
           <FilePlus2 className="size-3.5 shrink-0" />
           <span>В план…</span>
@@ -72,7 +72,7 @@ export function SelectionActions({
           type="button"
           data-slot="selection-toolbar-action"
           onClick={onDispute}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors hover:bg-white/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors hover:bg-canvas/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer"
         >
           <ShieldAlert className="size-3.5 shrink-0" />
           <span>Оспорить</span>
@@ -82,7 +82,7 @@ export function SelectionActions({
           type="button"
           data-slot="selection-toolbar-action"
           onClick={onAnnotate}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors hover:bg-white/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors hover:bg-canvas/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer"
         >
           <MessageSquarePlus className="size-3.5 shrink-0" />
           <span>Замечание</span>
@@ -94,7 +94,7 @@ export function SelectionActions({
           type="button"
           data-slot="selection-toolbar-action"
           onClick={onQuote}
-          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors hover:bg-white/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer"
+          className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 text-[12px] font-medium transition-colors hover:bg-canvas/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer"
         >
           <Quote className="size-3.5 shrink-0" />
           <span>Ответить</span>
@@ -105,7 +105,7 @@ export function SelectionActions({
         <span
           aria-hidden="true"
           data-slot="selection-toolbar-separator"
-          className="mx-0.5 h-4 w-px shrink-0 bg-white/16 dark:bg-border-strong"
+          className="mx-0.5 h-4 w-px shrink-0 bg-canvas/16 dark:bg-border-strong"
         />
       )}
 
@@ -116,7 +116,7 @@ export function SelectionActions({
         title="Скопировать фрагмент"
         aria-label="Копировать"
         className={cn(
-          "inline-flex h-7 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium transition-colors hover:bg-white/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer",
+          "inline-flex h-7 shrink-0 items-center justify-center rounded-lg px-2 text-[12px] font-medium transition-colors hover:bg-canvas/12 active:scale-[0.98] dark:hover:bg-surface-hover cursor-pointer",
           copied && "text-success-fg",
         )}
       >
@@ -165,7 +165,7 @@ export function SelectionPlanActions({
           key={dest.id}
           type="button"
           onClick={() => onSelect(dest.id)}
-          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12px] font-medium hover:bg-white/12 dark:hover:bg-surface-hover cursor-pointer"
+          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-[12px] font-medium hover:bg-canvas/12 dark:hover:bg-surface-hover cursor-pointer"
         >
           <span>{dest.label}</span>
         </button>
@@ -174,7 +174,7 @@ export function SelectionPlanActions({
         <button
           type="button"
           onClick={onAnnotate}
-          className="flex w-full items-center justify-between border-t border-white/12 dark:border-border pt-1.5 mt-1 px-2.5 py-1.5 text-left text-[12px] opacity-85 hover:opacity-100 hover:bg-white/10 rounded-lg cursor-pointer"
+          className="flex w-full items-center justify-between border-t border-canvas/12 dark:border-border pt-1.5 mt-1 px-2.5 py-1.5 text-left text-[12px] opacity-85 hover:opacity-100 hover:bg-canvas/10 rounded-lg cursor-pointer"
         >
           <span>Замечание с комментарием…</span>
         </button>
@@ -222,7 +222,7 @@ export function SelectionComposer({
           type="button"
           onClick={onDismiss}
           aria-label="Закрыть"
-          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md opacity-65 transition-opacity hover:bg-white/10 hover:opacity-100 dark:hover:bg-surface-hover cursor-pointer"
+          className="inline-flex size-6 shrink-0 items-center justify-center rounded-md opacity-65 transition-opacity hover:bg-canvas/10 hover:opacity-100 dark:hover:bg-surface-hover cursor-pointer"
         >
           <X className="size-3.5" />
         </button>
@@ -248,8 +248,8 @@ export function SelectionComposer({
           }
           aria-label="Текст заметки"
           className={cn(
-            "h-8 min-w-0 flex-1 rounded-lg border border-white/18 bg-white/10 px-2.5 text-[12.5px] text-inherit placeholder:text-current/50 outline-none transition-colors",
-            "focus:border-white/45 focus:bg-white/14",
+            "h-8 min-w-0 flex-1 rounded-lg border border-canvas/18 bg-canvas/10 px-2.5 text-[12.5px] text-inherit placeholder:text-current/50 outline-none transition-colors",
+            "focus:border-canvas/45 focus:bg-canvas/14",
             "dark:border-border dark:bg-canvas dark:focus:border-border-strong dark:focus:bg-canvas",
           )}
         />
@@ -283,30 +283,33 @@ export function SelectionToolbarSurface({
   children: React.ReactNode;
 }) {
   const { placement, top, left } = position;
-  return createPortal(
-    <div
-      ref={toolbarRef}
-      role="toolbar"
-      aria-label="Действия с выделенным текстом"
-      data-slot="selection-toolbar"
-      data-placement={placement}
-      data-state={composing ? "composing" : "open"}
-      style={{ top, left }}
-      onMouseDown={(e) => {
-        if (!composing) e.preventDefault();
-      }}
-      className={cn(
-        "fixed z-50 -translate-x-1/2",
-        placement === "top" ? "-translate-y-full" : "translate-y-0",
-        "rounded-xl border border-white/12 bg-foreground/95 text-canvas backdrop-blur-xl",
-        "shadow-[0_16px_40px_-10px_oklch(0_0_0/38%),0_4px_12px_-2px_oklch(0_0_0/22%),inset_0_1px_0_oklch(1_0_0/14%)]",
-        "dark:border-border-strong dark:bg-surface-subtle/96 dark:text-foreground",
-        "dark:shadow-[0_18px_44px_-10px_oklch(0_0_0/75%),0_4px_12px_-2px_oklch(0_0_0/45%),inset_0_1px_0_oklch(1_0_0/10%)]",
-        "transition-[opacity,transform] duration-150 ease-out starting:opacity-0 starting:scale-95",
-      )}
-    >
-      {children}
-    </div>,
-    document.body,
+  return (
+    <Popover open modal={false}>
+      <PopoverPortal>
+        <div
+          ref={toolbarRef}
+          role="toolbar"
+          aria-label="Действия с выделенным текстом"
+          data-slot="selection-toolbar"
+          data-placement={placement}
+          data-state={composing ? "composing" : "open"}
+          style={{ top, left }}
+          onMouseDown={(e) => {
+            if (!composing) e.preventDefault();
+          }}
+          className={cn(
+            "fixed z-50 -translate-x-1/2",
+            placement === "top" ? "-translate-y-full" : "translate-y-0",
+            "rounded-xl border border-canvas/12 bg-foreground/95 text-canvas backdrop-blur-xl",
+            "shadow-[0_16px_40px_-10px_oklch(0_0_0/38%),0_4px_12px_-2px_oklch(0_0_0/22%),inset_0_1px_0_oklch(1_0_0/14%)]",
+            "dark:border-border-strong dark:bg-surface-subtle/96 dark:text-foreground",
+            "dark:shadow-[0_18px_44px_-10px_oklch(0_0_0/75%),0_4px_12px_-2px_oklch(0_0_0/45%),inset_0_1px_0_oklch(1_0_0/10%)]",
+            "transition-[opacity,transform] duration-150 ease-out starting:opacity-0 starting:scale-95",
+          )}
+        >
+          {children}
+        </div>
+      </PopoverPortal>
+    </Popover>
   );
 }

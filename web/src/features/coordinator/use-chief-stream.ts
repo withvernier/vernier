@@ -1,6 +1,7 @@
 import * as React from "react";
 import type { DeskEventSourceLike } from "@/api/desk/sse";
-import deskFetch from "@/api/mutator";
+import { postCoordinatorChiefTurnCancel } from "@/api/generated/desk";
+import type { CoordinatorChiefCancelTurnResponse } from "@/api/generated/model";
 import {
   buildChiefStreamUrl,
   CHIEF_STREAM_EVENT_TYPES,
@@ -37,10 +38,7 @@ export {
   type ChiefStreamStepKind,
 };
 
-export interface CoordinatorChiefCancelTurnResponse {
-  cancelled: boolean;
-  turn_id: number;
-}
+export type { CoordinatorChiefCancelTurnResponse };
 
 export interface ChiefStreamSSEHandlers {
   onEvent: (ev: ChiefStreamEvent) => void;
@@ -88,10 +86,7 @@ export async function cancelChiefTurn(
   turnId: number,
 ): Promise<CoordinatorChiefCancelTurnResponse> {
   const safeId = Number.isFinite(turnId) && turnId > 0 ? Math.floor(turnId) : 0;
-  return deskFetch<CoordinatorChiefCancelTurnResponse>(
-    `/api/coordinator/chief/turns/${safeId}/cancel`,
-    { method: "POST" },
-  );
+  return postCoordinatorChiefTurnCancel(safeId);
 }
 
 export interface UseChiefStreamOptions {

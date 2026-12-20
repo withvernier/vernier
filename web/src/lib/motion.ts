@@ -60,9 +60,3 @@ export const OVERLAY_PANEL_VARIANTS: Variants = {
   visible: { opacity: 1, scale: 1, y: 0, transition: SPRING.overlay },
   exit: { opacity: 0, scale: 0.975, y: 6, transition: TRANSITION.exitFast },
 };
-
-export const DRAWER_VARIANTS: Variants = {
-  hidden: { height: 0, opacity: 0 },
-  visible: { height: "auto", opacity: 1, transition: { duration: 0.2, ease: EASE.silk } },
-  exit: { height: 0, opacity: 0, transition: TRANSITION.exitFast },
-};

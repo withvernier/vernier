@@ -242,6 +242,7 @@ export interface KnowledgeNavigatorSheetProps {
   onOpenDoc: (docQuery: string) => void;
   onFoldSheet?: () => void;
   onCloseSheet: () => void;
+  onOpenSearch?: () => void;
   layout?: "sheet" | "overlay";
 }
 
@@ -257,6 +258,7 @@ export function KnowledgeNavigatorSheet({
   onOpenDoc,
   onFoldSheet,
   onCloseSheet,
+  onOpenSearch,
   layout = "sheet",
 }: KnowledgeNavigatorSheetProps) {
   const [tab, setTab] = React.useState<KnowledgeTab>(() =>
@@ -269,12 +271,10 @@ export function KnowledgeNavigatorSheet({
   React.useEffect(() => {
     setTab(normalizePrimaryTab(initialMode));
     setIndexOpen(initialMode === "rag");
-    if (initialMode === "search" && layout === "overlay" && typeof window !== "undefined") {
-      window.dispatchEvent(
-        new KeyboardEvent("keydown", { key: "k", metaKey: true, bubbles: true }),
-      );
+    if (initialMode === "search" && layout === "overlay") {
+      onOpenSearch?.();
     }
-  }, [initialMode, layout]);
+  }, [initialMode, layout, onOpenSearch]);
 
   const handleSelectTab = React.useCallback((next: KnowledgeTab) => {
     setTab(next);

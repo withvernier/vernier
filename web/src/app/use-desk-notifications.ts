@@ -7,7 +7,7 @@ import {
   createCoordinatorNotificationTracker,
   type CoordinatorNotificationTracker,
 } from "@/features/coordinator/coordinator-notifications";
-import { requestOpenAgentChat } from "@/features/coordinator/types";
+import { requestOpenAgentChat } from "@/features/coordinator/coordinator-events";
 import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import {
   createBrowserNotificationTracker,

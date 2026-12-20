@@ -7,7 +7,7 @@ import {
   setCoordinatorLiveMode,
   setPendingCoordinatorWorkspaceTab,
   subscribeCoordinatorLiveMode,
-} from "../src/features/coordinator/types";
+} from "../src/features/coordinator/coordinator-events";
 import {
   coordinatorUIStore,
   useCoordinatorUIStore,

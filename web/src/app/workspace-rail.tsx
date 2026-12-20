@@ -10,7 +10,7 @@ import {
   MenuTrigger,
 } from "@/components/ui/menu";
 import { Tooltip } from "@/components/ui/tooltip";
-import { setCoordinatorLiveMode } from "@/features/coordinator/types";
+import { setCoordinatorLiveMode } from "@/features/coordinator/coordinator-events";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { OnboardingSkillsDriftChip } from "@/features/onboarding/onboarding-dialog";
 import { cn } from "@/lib/cn";

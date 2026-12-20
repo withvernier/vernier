@@ -69,7 +69,7 @@ describe("Quick Look", () => {
     for (const bad of [href + "x", href.slice(0, -1), href + "/../", "https://example.org/" + href]) {
       expect(resolveMarkdownLink(bad).kind).not.toBe("file");
     }
-    const html = renderToStaticMarkup(<MarkdownProse content={`[📎 1](${href})`} />);
+    const html = renderToStaticMarkup(<MarkdownProse content={`[file 1](${href})`} />);
     expect(html).toContain('aria-keyshortcuts="Space"');
     expect(html).not.toContain(id);
     expect(html).not.toContain("data-file-preview");

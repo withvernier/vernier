@@ -1,5 +1,6 @@
 import * as React from "react";
 import { SelectionToolbar } from "@/components/dice/selection-toolbar";
+import { EmptyState } from "@/components/ui/empty-state";
 import { C4DriftReportForm } from "@/features/desk/c4-drift-report-form";
 import {
   C4ContractsSection,
@@ -131,14 +132,14 @@ export const C4NodeSheet = React.memo(function C4NodeSheet({
         className="@container min-h-0 flex-1 overflow-y-auto px-6 py-5"
       >
         {!c4 ? (
-          <div className="rounded-2xl border border-dashed border-border p-6 text-center space-y-2">
-            <div className="text-[13.5px] font-semibold text-foreground">
-              Компонент C4 «{nodeId}» не найден в манифесте
-            </div>
-            <p className="text-[12px] text-muted-foreground">
-              Проверьте <span className="font-mono">openspec/architecture.yaml</span> или откройте общую карту C4.
-            </p>
-          </div>
+          <EmptyState
+            title={`Компонент C4 «${nodeId}» не найден в манифесте`}
+            description={
+              <>
+                Проверьте <span className="font-mono">openspec/architecture.yaml</span> или откройте общую карту C4.
+              </>
+            }
+          />
         ) : (
           <div ref={contentRef} className="space-y-4">
             {drift.driftOpen && onReportDrift && (

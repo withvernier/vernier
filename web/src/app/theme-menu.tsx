@@ -1,9 +1,10 @@
-import { Menu as BaseMenu } from "@base-ui/react/menu";
 import { Check, Monitor, Palette } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
   Menu,
   MenuContent,
+  MenuGroup,
+  MenuGroupLabel,
   MenuItem,
   MenuSeparator,
   MenuTrigger,
@@ -64,10 +65,8 @@ function ThemePresetGroup({
 }) {
   const t = useT();
   return (
-    <BaseMenu.Group>
-      <BaseMenu.GroupLabel className="px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground select-none">
-        {label}
-      </BaseMenu.GroupLabel>
+    <MenuGroup>
+      <MenuGroupLabel>{label}</MenuGroupLabel>
       {presets.map((preset) => {
         const selected = preference === preset.id;
         const presetLabel = t(`theme.preset.${preset.id}.label` as MessageKey);
@@ -98,7 +97,7 @@ function ThemePresetGroup({
           </MenuItem>
         );
       })}
-    </BaseMenu.Group>
+    </MenuGroup>
   );
 }
 

@@ -15,6 +15,7 @@ import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
@@ -276,10 +277,12 @@ function IntakeJobsList({
 }) {
   if (jobs.length === 0) {
     return (
-      <div className="rounded-xl border border-dashed border-border bg-surface/65 px-4 py-8 text-center text-[12px] text-muted-foreground">
-        <Inbox className="mx-auto mb-2 size-5 text-muted-foreground/70" />
-        {t("coordinator.intakeEmpty")}
-      </div>
+      <EmptyState
+        size="sm"
+        icon={<Inbox className="size-5" />}
+        description={t("coordinator.intakeEmpty")}
+        className="py-8"
+      />
     );
   }
   return (
@@ -430,9 +433,9 @@ function IntakeSelectedJobCard({
 }) {
   if (!selectedJob) {
     return (
-      <div className="rounded-xl border border-dashed border-border bg-surface/65 px-4 py-10 text-center text-[12px] text-muted-foreground">
+      <EmptyState size="sm" className="py-10">
         {t("coordinator.intakeSelectPrompt")}
-      </div>
+      </EmptyState>
     );
   }
   const summary = selectedJob.status === "completed" && selectedJob.confidentiality === "private"
@@ -456,9 +459,9 @@ function IntakeSelectedJobCard({
       {selectedJob.intake_brief ? (
         <IntakeBriefDetails brief={selectedJob.intake_brief} onOpenTask={onOpenTask} />
       ) : (
-        <div className="rounded-xl border border-dashed border-border bg-surface-subtle/30 px-4 py-6 text-center text-[12px] text-muted-foreground">
+        <EmptyState size="sm" className="bg-surface-subtle/30 py-6">
           {t("coordinator.intakePendingBrief", { status: selectedJob.status })}
-        </div>
+        </EmptyState>
       )}
       {summary && <IntakeHandoff key={selectedJob.id} summary={summary} busy={busy} onEnqueue={onEnqueue} />}
     </Card>
@@ -485,9 +488,9 @@ export function CoordinatorIntakePanel({
 
   if (!enabled) {
     return (
-      <div className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-10 text-center text-[12.5px] text-muted-foreground">
+      <EmptyState size="lg">
         {tr("coordinator.intakeLiveOnly")}
-      </div>
+      </EmptyState>
     );
   }
 

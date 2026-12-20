@@ -12,6 +12,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   applyPublishResult, applyRemoteCreateResult, applySyncResult, buildPRPreviewQuery,
   buildPRPublishPayload, copyPRDescription, createPRRemote, describePRSyncOutcome,
@@ -382,9 +383,9 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
           </button>
         </div>
         {ctrl.showMarkdown ? (
-          <div data-pr-description-preview="true" className="max-h-48 overflow-auto rounded-md border border-border-subtle bg-surface px-2.5 py-2 text-[12px] leading-relaxed text-foreground">
+          <ScrollFade fadeSize={16} data-pr-description-preview="true" className="max-h-48 overflow-auto rounded-md border border-border-subtle bg-surface px-2.5 py-2 text-[12px] leading-relaxed text-foreground">
             <ReactMarkdown remarkPlugins={[remarkGfm]}>{ctrl.description}</ReactMarkdown>
-          </div>
+          </ScrollFade>
         ) : (
           <textarea rows={4} data-pr-description-input="true" aria-label="Описание PR" value={ctrl.description} disabled={busy} onChange={(e) => ctrl.setDescription(e.target.value)} className="w-full rounded-md border border-border bg-surface px-2.5 py-1.5 font-mono text-[11.5px] text-foreground outline-none focus:border-foreground/40" />
         )}

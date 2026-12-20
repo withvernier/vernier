@@ -169,15 +169,12 @@ relations:
   - {from: ui-kit, to: ui-desk, via: import, label: "Палитра команд подключает единый поиск, список результатов и предпросмотр"}
   - {from: agent, to: merge, via: http, label: Читает проверки слияния}
   - {from: ui-api, to: merge, via: http, label: Читает проверки слияния}
-  - {from: ui-desk, to: knowledge, via: http, label: Сохраняет черновики claims}
-  - {from: ui-api, to: knowledge, via: http, label: Читает снимок}
+  - {from: ui-api, to: knowledge, via: http, label: Читает снимок и сохраняет черновики claims}
   - {from: desk, to: knowledge, via: http, label: Задаёт ACL снимка}
   - {from: ui-api, to: desk, via: http, label: "Запрашивает состояние, SSE-поток и отправляет команды по HTTP"}
   - {from: ui-api, to: ui-kit, label: Использует общие типы и локализацию для представления потока}
-  - {from: ui-hq, to: desk, via: http, label: Подписывается на SSE-события Агента-Координатора}
   - {from: ui-hq, to: ui-api, label: Вызывает API и SSE-события Агента-Координатора}
   - {from: ui-hq, to: ui-kit, label: Использует примитивы дизайн-системы и общие типы}
-  - {from: ui-desk, to: desk, via: http, label: Отправляет решения карантина и черновики claims по HTTP}
   - {from: ui-desk, to: ui-hq, label: Открывает чат с агентом и показывает индикаторы Координатора}
   - {from: ui-desk, to: ui-api, label: "Читает состояние и граф реальности, запрашивает результаты поиска и отправляет решения"}
   - {from: ui-desk, to: ui-kit, label: Собирает листы и панели из примитивов дизайн-системы}

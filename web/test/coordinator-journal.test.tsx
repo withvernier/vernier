@@ -36,6 +36,7 @@ function makeEntries(): CoordinatorJournalEntry[] {
       confidentiality: "public",
       pinned: false,
       created_at: "2026-12-16T21:00:00Z",
+      updated_at: "2026-12-16T21:00:00Z",
     },
     {
       id: 102,
@@ -47,6 +48,7 @@ function makeEntries(): CoordinatorJournalEntry[] {
       confidentiality: "public",
       pinned: true,
       created_at: "2026-12-17T01:10:00Z",
+      updated_at: "2026-12-17T01:10:00Z",
     },
     {
       id: 103,
@@ -57,6 +59,7 @@ function makeEntries(): CoordinatorJournalEntry[] {
       confidentiality: "public",
       pinned: false,
       created_at: "2026-12-17T01:25:00Z",
+      updated_at: "2026-12-17T01:25:00Z",
     },
   ];
 }

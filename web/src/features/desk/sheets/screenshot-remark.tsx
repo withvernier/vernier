@@ -125,7 +125,7 @@ export function ScreenshotRemark({ artifact, heading, onClose, stale }: {
         <img src={artifact.content_url} alt={heading} draggable={false} onLoad={() => setLoaded(true)}
           onError={() => setLoaded(false)} className="pointer-events-none block max-h-[52vh] max-w-full" />
         {area && (
-          <span aria-hidden="true" className="pointer-events-none absolute border-2 border-white bg-blue-500/15 ring-2 ring-blue-600"
+          <span aria-hidden="true" className="pointer-events-none absolute border-2 border-surface bg-info-bg/40 ring-2 ring-info-fg"
             style={{ left: area.x + "%", top: area.y + "%", width: area.width + "%", height: area.height + "%" }} />
         )}
       </button>

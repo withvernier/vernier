@@ -90,7 +90,7 @@ export async function submitTaskDraft(
   if (!validTaskFiles(draft.files)) throw new Error("Invalid attachments");
   // Reserve space for the task ID and digest links before uploading any bytes.
   const textWithLinks = (ids: string[]) => [
-    body, ...ids.map((id, i) => `[📎 ${i + 1}](#vrn-file-${id})`),
+    body, ...ids.map((id, i) => `[file ${i + 1}](#vrn-file-${id})`),
   ].filter(Boolean).join("\n\n");
   const letter = makeCommand({
     Action: "receive", Rev: rev, Title: title, Private: true,

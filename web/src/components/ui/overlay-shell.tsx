@@ -76,57 +76,6 @@ export function OverlayHeader({
   );
 }
 
-export interface QuietMetricItemProps extends React.HTMLAttributes<HTMLDivElement> {
-  label: string;
-  value: React.ReactNode;
-  secondary?: React.ReactNode;
-  tone?: "default" | "success" | "warning" | "danger" | "info";
-  action?: React.ReactNode;
-}
-
-const METRIC_VALUE_TONE: Record<NonNullable<QuietMetricItemProps["tone"]>, string> = {
-  default: "text-foreground",
-  success: "text-success-fg",
-  warning: "text-warning-fg",
-  danger: "text-danger-fg",
-  info: "text-info-fg",
-};
-
-/**
- * Compact hairline-separated metric cell inside QuietMetricStrip.
- */
-export function QuietMetricItem({
-  label,
-  value,
-  secondary,
-  tone = "default",
-  action,
-  className,
-  ...props
-}: QuietMetricItemProps) {
-  return (
-    <div
-      data-slot="quiet-metric-item"
-      className={cn(
-        "flex items-center gap-2 px-3 py-1.5 min-w-0",
-        className,
-      )}
-      {...props}
-    >
-      <span className="text-[11px] text-muted-foreground whitespace-nowrap">{label}</span>
-      <span className={cn("font-mono text-[12.5px] font-semibold tabular-nums whitespace-nowrap", METRIC_VALUE_TONE[tone])}>
-        {value}
-      </span>
-      {secondary ? (
-        <span className="font-mono text-[10.5px] text-muted-foreground whitespace-nowrap">
-          {secondary}
-        </span>
-      ) : null}
-      {action ? <span className="inline-flex items-center gap-1 shrink-0">{action}</span> : null}
-    </div>
-  );
-}
-
 export interface QuietMetricStripProps extends React.HTMLAttributes<HTMLDivElement> {
   trailing?: React.ReactNode;
 }

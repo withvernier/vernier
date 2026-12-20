@@ -4,8 +4,10 @@ import type {
   CoordinatorCardDecideResponse,
   CoordinatorCardsListResponse,
   CoordinatorChiefResetRequest,
+  CoordinatorChiefSessionsResponse,
   CoordinatorChiefSettingsView,
   CoordinatorChiefStatusResponse,
+  CoordinatorChiefTurnsResponse,
   CoordinatorChiefWakeRequest,
   CoordinatorChiefWakeResponse,
   CoordinatorIntakeEnqueueRequest,
@@ -28,7 +30,8 @@ import type {
   Waiting,
 } from "@/api/generated/model";
 import { t } from "@/lib/i18n";
-import { type CoordinatorWorkspaceTab, coordinatorUIStore } from "./ui-store";
+import type { CoordinatorOpenTab } from "./coordinator-events";
+import type { CoordinatorWorkspaceTab } from "./ui-store";
 
 export type {
   CoordinatorActionCardView,
@@ -426,12 +429,7 @@ export function parseCoordinatorLogLines(raw: string): ParsedLogLine[] {
   }));
 }
 
-export const OPEN_COORDINATOR_EVENT = "vrn:open-coordinator";
-export const OPEN_COORDINATOR_TAB_EVENT = "vrn:coordinator-tab";
-export const OPEN_AGENT_CHAT_EVENT = "vrn:open-agent-chat";
-
-export type CoordinatorOpenTab = "dispatches" | "runners";
-export type { CoordinatorWorkspaceTab };
+export type { CoordinatorOpenTab, CoordinatorWorkspaceTab };
 
 export function isCoordinatorWorkspaceTab(val: unknown): val is CoordinatorWorkspaceTab {
   return val === "chief" || val === "dispatches" || val === "intake" || val === "runners";
@@ -450,100 +448,35 @@ export function getResumableDispatches(dispatches: Dispatch[]): Dispatch[] {
   return dispatches.filter(canResumeDispatch);
 }
 
-export interface CoordinatorTurnWithInstruction extends CoordinatorTurnView {
-  operator_instruction?: string;
-}
+export type CoordinatorTurnWithInstruction = CoordinatorTurnView;
 
-export interface ChiefTurnsHistoryResponse {
+export type ChiefTurnsHistoryResponse = Omit<
+  CoordinatorChiefTurnsResponse,
+  "session" | "turns" | "cards" | "state_digest" | "rev"
+> & {
   session?: CoordinatorSessionView | null;
-  turns: CoordinatorTurnWithInstruction[];
+  turns: CoordinatorTurnView[];
   cards: CoordinatorActionCardView[];
   state_digest?: string;
   rev?: number;
-}
+};
 
-export interface ChiefSessionsListResponse {
+export type ChiefSessionsListResponse = Omit<
+  CoordinatorChiefSessionsResponse,
+  "sessions" | "active_session_id"
+> & {
   sessions: CoordinatorSessionView[];
   active_session_id?: number;
-}
+};
 
 export interface ChiefChatEntry {
   id: string;
   role: "operator" | "chief" | "system";
   text: string;
   timestamp: string;
-  turn?: CoordinatorTurnWithInstruction;
+  turn?: CoordinatorTurnView;
   silent?: boolean;
   deferredCount?: number;
   rejectedCards?: string[];
   cardsCount?: number;
-}
-
-export function consumePendingCoordinatorTab(): CoordinatorWorkspaceTab | null {
-  return coordinatorUIStore.getState().consumePendingTab();
-}
-
-export function setPendingCoordinatorWorkspaceTab(tab: CoordinatorWorkspaceTab): void {
-  coordinatorUIStore.getState().setPendingTab(tab);
-  if (typeof window !== "undefined") {
-    window.dispatchEvent(
-      new CustomEvent<CoordinatorWorkspaceTab>(OPEN_COORDINATOR_TAB_EVENT, { detail: tab }),
-    );
-  }
-}
-
-export function requestOpenCoordinatorOverlay(tab?: CoordinatorOpenTab): void {
-  if (tab) {
-    coordinatorUIStore.getState().setPendingTab(tab);
-  }
-  if (typeof window === "undefined") return;
-  const targetHash = tab === "runners" ? "#coordinator/runners" : "#coordinator";
-  try {
-    if (window.location.hash !== targetHash) {
-      window.history.replaceState(
-        window.history.state,
-        "",
-        `${window.location.pathname}${window.location.search}${targetHash}`,
-      );
-    }
-  } catch {}
-  window.dispatchEvent(
-    new CustomEvent<CoordinatorOpenTab | undefined>(OPEN_COORDINATOR_EVENT, {
-      detail: tab,
-    }),
-  );
-  if (tab) {
-    window.dispatchEvent(
-      new CustomEvent<CoordinatorOpenTab>(OPEN_COORDINATOR_TAB_EVENT, { detail: tab }),
-    );
-  }
-}
-
-export function requestOpenAgentChat(): void {
-  if (typeof window === "undefined") return;
-  try {
-    if (window.location.hash !== "#chat") {
-      window.history.replaceState(
-        window.history.state,
-        "",
-        `${window.location.pathname}${window.location.search}#chat`,
-      );
-    }
-  } catch {}
-  window.dispatchEvent(new CustomEvent(OPEN_AGENT_CHAT_EVENT));
-}
-
-export function setCoordinatorLiveMode(live: boolean): void {
-  coordinatorUIStore.getState().setLiveMode(live);
-}
-
-export function getCoordinatorLiveMode(): boolean {
-  return coordinatorUIStore.getState().liveMode;
-}
-
-export function subscribeCoordinatorLiveMode(listener: () => void): () => void {
-  return coordinatorUIStore.subscribe(
-    (state) => state.liveMode,
-    () => listener(),
-  );
 }

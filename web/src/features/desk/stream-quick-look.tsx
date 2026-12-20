@@ -1,5 +1,3 @@
-import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "motion/react";
 import {
   Columns2,
   Eye,
@@ -11,8 +9,8 @@ import {
 } from "lucide-react";
 import { Status } from "@/components/dice/status";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Kbd } from "@/components/ui/kbd";
-import { OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import { entityStateMeta, type StreamEntity } from "@/lib/stream-items";
 
 function QuickLookCard({
@@ -27,19 +25,7 @@ function QuickLookCard({
   onStackEntity: (code: string) => void;
 }) {
   return (
-    <motion.div
-      role="dialog"
-      aria-modal="true"
-      aria-label={`Предпросмотр ${entity.code}`}
-      data-slot="dialog-content"
-      data-quick-look="true"
-      variants={OVERLAY_PANEL_VARIANTS}
-      initial="hidden"
-      animate="visible"
-      exit="exit"
-      onClick={(e) => e.stopPropagation()}
-      className="desk-glass-island w-full max-w-[520px] rounded-2xl p-5 space-y-4"
-    >
+    <div className="space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 font-mono text-[11px] font-semibold text-foreground">
@@ -132,7 +118,7 @@ function QuickLookCard({
           </Button>
         </div>
       </div>
-    </motion.div>
+    </div>
   );
 }
 
@@ -147,19 +133,20 @@ export function StreamQuickLookModal({
   onOpenEntity: (code: string) => void;
   onStackEntity: (code: string) => void;
 }) {
-  if (typeof document === "undefined") return null;
-
-  return createPortal(
-    <AnimatePresence>
+  return (
+    <Dialog
+      open={Boolean(entity)}
+      onOpenChange={(open) => {
+        if (!open) onClose();
+      }}
+    >
       {entity && (
-        <motion.div
-          key="stream-quick-look"
-          variants={OVERLAY_BACKDROP_VARIANTS}
-          initial="hidden"
-          animate="visible"
-          exit="exit"
-          onClick={onClose}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-canvas/55 p-6 backdrop-blur-[4px]"
+        <DialogContent
+          hideClose
+          aria-label={`Предпросмотр ${entity.code}`}
+          data-quick-look="true"
+          backdropClassName="bg-canvas/55 backdrop-blur-[4px]"
+          className="desk-glass-island w-full max-w-[520px] rounded-2xl p-5"
         >
           <QuickLookCard
             entity={entity}
@@ -167,9 +154,8 @@ export function StreamQuickLookModal({
             onOpenEntity={onOpenEntity}
             onStackEntity={onStackEntity}
           />
-        </motion.div>
+        </DialogContent>
       )}
-    </AnimatePresence>,
-    document.body,
+    </Dialog>
   );
 }

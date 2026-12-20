@@ -1,8 +1,8 @@
 import * as React from "react";
 import { toast } from "sonner";
-import { getGetStateQueryKey } from "@/api/generated/desk";
+import { makeCommand } from "@/api/desk/commands";
+import { getGetStateQueryKey, postAction } from "@/api/generated/desk";
 import type { StateSnapshot } from "@/api/generated/model";
-import { deskFetch } from "@/api/mutator";
 import { isConflictError, resolveDefaultRepo } from "@/api/use-desk-data";
 import { type StreamEntity } from "@/lib/stream-items";
 import type { SlidingDeskProps } from "./desk-props";
@@ -59,16 +59,15 @@ function useQuarantineLink({
       const curRev = ((snap?.data as { rev?: number } | undefined)?.rev) ?? 0;
       const cmdId = `ui-link-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       try {
-        await deskFetch("/api/action", {
-          method: "POST",
-          body: JSON.stringify({
+        await postAction(
+          makeCommand({
             Action: "link",
             ID: letterId,
             Task: target.id,
             Rev: curRev,
             command_id: cmdId,
           }),
-        });
+        );
         onRefresh();
         toast.success(`Сообщение привязано к ${target.label}`);
       } catch (err) {
@@ -146,9 +145,8 @@ export function useDeskQuarantine({
       const defaultRepo = resolveDefaultRepo(snap);
       const cmdId = `ui-quarantine-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       try {
-        await deskFetch("/api/action", {
-          method: "POST",
-          body: JSON.stringify(
+        await postAction(
+          makeCommand(
             buildQuarantineActionPayload({
               action,
               letterId,
@@ -158,7 +156,7 @@ export function useDeskQuarantine({
               commandId: cmdId,
             }),
           ),
-        });
+        );
         onRefresh();
         toast.success(
           action === "take"

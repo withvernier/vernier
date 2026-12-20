@@ -61,10 +61,10 @@ function canReplayBody(body: BodyInit | null | undefined): boolean {
   return !(typeof ReadableStream !== "undefined" && body instanceof ReadableStream);
 }
 
-export async function deskFetch<T>(
+async function deskFetchResponse(
   url: string,
   options?: RequestInit,
-): Promise<T> {
+): Promise<Response> {
   const headers = new Headers(options?.headers);
   headers.set("X-VRN-Desk", "1");
   if (options?.body && !headers.has("Content-Type")) {
@@ -109,6 +109,24 @@ export async function deskFetch<T>(
     }
     throw new DeskApiError(response.status, message, title, detail);
   }
+
+  return response;
+}
+
+export async function deskFetchText(
+  url: string,
+  options?: RequestInit,
+): Promise<{ text: string; contentType: string }> {
+  const response = await deskFetchResponse(url, options);
+  const text = await response.text();
+  return { text, contentType: response.headers.get("content-type") ?? "" };
+}
+
+export async function deskFetch<T>(
+  url: string,
+  options?: RequestInit,
+): Promise<T> {
+  const response = await deskFetchResponse(url, options);
 
   if (response.status === 204) {
     return undefined as T;

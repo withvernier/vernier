@@ -1,7 +1,7 @@
 import { CheckCircle2, CircleAlert } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { DeskCheckOutcome, DeskScenarioEvidence } from "@/api/desk/types";
-import { deskFetch } from "@/api/mutator";
+import { getReviewArtifacts } from "@/api/desk/review-artifacts";
 import {
   ArtifactLogItem,
   type ReviewArtifact,
@@ -136,7 +136,7 @@ function RunLogs({ requestId, partKey, tree }: LogContext) {
     if (!open) return;
     let active = true;
     setItems(undefined);
-    deskFetch<ReviewArtifactsResponse>(`/api/review-artifacts?request_id=${requestId}`)
+    getReviewArtifacts(requestId)
       .then(({ artifacts }) => {
         if (active) setItems(matchingLogs(artifacts ?? [], { requestId, partKey, tree }));
       })

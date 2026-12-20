@@ -4,6 +4,23 @@ import { cn } from "@/lib/cn";
 
 export const Menu = BaseMenu.Root;
 export const MenuTrigger = BaseMenu.Trigger;
+export const MenuGroup = BaseMenu.Group;
+
+export function MenuGroupLabel({
+  className,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof BaseMenu.GroupLabel>) {
+  return (
+    <BaseMenu.GroupLabel
+      data-slot="menu-group-label"
+      className={cn(
+        "px-2.5 pt-1 pb-0.5 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground select-none",
+        className,
+      )}
+      {...props}
+    />
+  );
+}
 
 export function MenuContent({
   className,

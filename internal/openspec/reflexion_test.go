@@ -394,8 +394,8 @@ func TestCheckReflexionCurrentRepo(t *testing.T) {
 	for _, want := range []string{
 		"agent->desk", "agent->gitcheck", "agent->spec-catalog",
 		"desk->gitcheck", "desk->model", "desk->spec-catalog",
-		"ui-api->desk", "ui-api->ui-kit", "ui-hq->desk", "ui-hq->ui-api", "ui-hq->ui-kit",
-		"ui-desk->desk", "ui-desk->ui-hq", "ui-desk->ui-api", "ui-desk->ui-kit", "macos-shell->ui-desk",
+		"ui-api->desk", "ui-api->knowledge", "ui-api->ui-kit", "ui-hq->ui-api", "ui-hq->ui-kit",
+		"ui-desk->ui-hq", "ui-desk->ui-api", "ui-desk->ui-kit", "macos-shell->ui-desk",
 	} {
 		if !slices.Contains(conv, want) {
 			t.Fatalf("expected convergence %q in %v", want, conv)

@@ -1,4 +1,3 @@
-import { Popover } from "@base-ui/react/popover";
 import {
   CodeXml,
   ExternalLink,
@@ -15,7 +14,9 @@ import type {
   WorkspaceRow,
 } from "@/api/generated/model";
 import { Button } from "@/components/ui/button";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { useLocale } from "@/lib/i18n";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import { workspaceLabels } from "./workspace-labels";
 import { WorkspaceMacActions } from "./workspace-mac";
 
@@ -39,8 +40,8 @@ export function AgentWorkspace({ task }: { task: number }) {
   const [locale] = useLocale();
   const t = workspaceLabels[locale];
   return (
-    <Popover.Root>
-      <Popover.Trigger
+    <Popover>
+      <PopoverTrigger
         render={
           <Button
             variant="ghost"
@@ -53,19 +54,20 @@ export function AgentWorkspace({ task }: { task: number }) {
           </Button>
         }
       />
-      <Popover.Portal>
-        <Popover.Positioner
-          side="bottom"
-          align="end"
-          sideOffset={6}
-          className="z-50"
+      <PopoverContent
+        side="bottom"
+        align="end"
+        sideOffset={6}
+        className="w-[min(360px,calc(100vw-24px))] overflow-hidden rounded-2xl p-0 shadow-2xl"
+      >
+        <ScrollFade
+          fadeSize={18}
+          className="max-h-[min(75vh,var(--available-height))] overflow-y-auto overscroll-contain"
         >
-          <Popover.Popup className="w-[min(360px,calc(100vw-24px))] max-h-[min(75vh,var(--available-height))] overflow-auto rounded-2xl border border-border bg-surface shadow-2xl outline-none">
-            <WorkspacePanel key={task} task={task} />
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+          <WorkspacePanel key={task} task={task} />
+        </ScrollFade>
+      </PopoverContent>
+    </Popover>
   );
 }
 

@@ -6,7 +6,7 @@ import {
   OPEN_COORDINATOR_EVENT,
   OPEN_COORDINATOR_TAB_EVENT,
   type CoordinatorOpenTab,
-} from "@/features/coordinator/types";
+} from "@/features/coordinator/coordinator-events";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import {
   findKnowledgeDoc,

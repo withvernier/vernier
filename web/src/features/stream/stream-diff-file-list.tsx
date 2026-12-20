@@ -1,6 +1,7 @@
 import * as React from "react";
 import { GitBranch, Layers, Loader2 } from "lucide-react";
 import { CodeDiffCard, type InlineComment } from "@/components/ui/code-diff";
+import { EmptyState } from "@/components/ui/empty-state";
 import type { MockDiffFile } from "@/data/mock-desk-types";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
@@ -318,10 +319,10 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
         />
 
         {isGitDiffLoading && annotatedFiles.length === 0 ? (
-          <div className="flex items-center justify-center gap-2 rounded-2xl border border-dashed border-border p-10 text-[12.5px] text-muted-foreground">
+          <EmptyState size="lg" className="flex items-center justify-center gap-2 space-y-0">
             <Loader2 className="size-4 animate-spin" />
             Загрузка диффа из Git…
-          </div>
+          </EmptyState>
         ) : annotatedFiles.length > 0 ? (
           annotatedFiles.map((item) => (
             <div
@@ -354,19 +355,21 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
             </div>
           ))
         ) : (
-          <div className="mx-auto max-w-[540px] rounded-2xl border border-dashed border-border bg-surface/60 p-8 text-center space-y-2">
-            <GitBranch className="mx-auto size-5 text-muted-foreground" />
-            <div className="text-[14px] font-medium text-foreground">
-              {isPlanDiffFetching
+          <EmptyState
+            size="lg"
+            icon={<GitBranch className="size-5" />}
+            title={
+              isPlanDiffFetching
                 ? "Загружаем дифф из vrn-desk…"
-                : "Для этой задачи пока нет патча"}
-            </div>
-            <p className="text-[12.5px] text-muted-foreground">
-              {entityPaths.length > 0
+                : "Для этой задачи пока нет патча"
+            }
+            description={
+              entityPaths.length > 0
                 ? `Область записи: ${entityPaths.slice(0, 4).join(", ")}${entityPaths.length > 4 ? ` (+${entityPaths.length - 4})` : ""}`
-                : "Дифф появится здесь автоматически после подачи плана OpenSpec или сдачи части."}
-            </p>
-          </div>
+                : "Дифф появится здесь автоматически после подачи плана OpenSpec или сдачи части."
+            }
+            className="mx-auto max-w-[540px]"
+          />
         )}
       </div>
     </ScrollFade>

@@ -1,23 +1,17 @@
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { ChevronRight, RefreshCw, Search } from "lucide-react";
-import { deskFetch } from "@/api/mutator";
+import {
+  getHTTPGraphReport,
+  type HTTPGraphCall,
+  type HTTPGraphReport,
+  type HTTPGraphRoute,
+  type HTTPGraphSource,
+} from "@/api/desk/http-graph";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 
-type Source = {
-  file: string;
-  line?: number;
-  symbol?: string;
-  response?: string;
-  components?: string[];
-};
-type Call = {
-  source: Source;
-  handler?: Source;
-  method: string;
-  path: string;
-  server: boolean;
-};
+type Source = HTTPGraphSource;
+type Call = HTTPGraphCall;
 const labels = {
   code: "В коде",
   matched: "Совпадает со снимком",
@@ -25,33 +19,8 @@ const labels = {
   snapshot_only: "Только в снимке",
   client_only: "Без регистрации",
 };
-type Route = {
-  method: string;
-  path: string;
-  status: keyof typeof labels;
-  registrations: Call[];
-  clients: Source[];
-  tests: Source[];
-  scenarios: Source[];
-  snapshot: {
-    index: number;
-    method: string;
-    path: string;
-    autoHead?: boolean;
-  }[];
-};
-export type HTTPReport = {
-  routes: Route[];
-  dynamic: Call[];
-  snapshot?: string;
-  warnings?: string[];
-  coverage: {
-    indexed_files: number;
-    partial_parses: number;
-    walk_incomplete: boolean;
-    skipped_files: Record<string, number>;
-  };
-};
+type Route = HTTPGraphRoute;
+export type HTTPReport = HTTPGraphReport;
 
 function Evidence({ label, item }: { label: string; item: Source }) {
   return (
@@ -194,8 +163,7 @@ export function HTTPRegistryPanel() {
     isFetching,
   } = useQuery({
     queryKey: ["http-registry"],
-    queryFn: ({ signal }) =>
-      deskFetch<HTTPReport>("/api/graph/http", { signal, cache: "no-store" }),
+    queryFn: ({ signal }) => getHTTPGraphReport(signal),
     retry: false,
     refetchOnWindowFocus: false,
     gcTime: 0,

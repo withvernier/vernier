@@ -330,9 +330,9 @@ describe("ReviewArtifactsPanel screenshot gallery and Before/After lightbox", ()
 
     const src = readFileSync(new URL("../src/features/desk/sheets/screenshot-lightbox.tsx", import.meta.url), "utf8");
     const lbSrc = src.slice(src.indexOf("export function ScreenshotLightbox("));
-    expect(src).toContain('import { createPortal } from "react-dom"');
-    expect(lbSrc).toContain("React.useSyncExternalStore");
-    expect(lbSrc).toContain("createPortal(modal, document.body)");
+    expect(src).toContain('import { Dialog, DialogContent } from "@/components/ui/dialog"');
+    expect(lbSrc).toContain("<Dialog open");
+    expect(lbSrc).toContain("<DialogContent");
     expect(lbSrc).toContain("event.preventDefault()");
     expect(lbSrc).toContain("event.stopPropagation()");
   });

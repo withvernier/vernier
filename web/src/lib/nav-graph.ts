@@ -31,7 +31,7 @@ export function deskFileKey(source: DeskFileTarget): string {
 }
 
 export function deskFileLabel(source: DeskFileTarget): string {
-  return source.kind === "repository" ? source.path : source.label || "📎";
+  return source.kind === "repository" ? source.path : source.label || "file";
 }
 
 export interface DeskNavTarget {

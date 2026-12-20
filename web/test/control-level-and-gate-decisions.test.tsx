@@ -89,6 +89,12 @@ function makeAuditEntry(overrides: Partial<AutonomyAuditEntry> = {}): AutonomyAu
     created_at: "2026-12-19T01:00:00Z",
     updated_at: "2026-12-19T01:00:00Z",
     card_id: 501,
+    task_id: null,
+    followed_recommendation: null,
+    gate_snapshot: null,
+    overridden_at: null,
+    override_actor: "",
+    override_reason: "",
     ...overrides,
   };
 }

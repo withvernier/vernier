@@ -19,6 +19,7 @@ import {
   type PRRemoteStatusResponse,
 } from "@/features/desk/sheets/pr-publish-panel";
 import { cn } from "@/lib/cn";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   formatCheckoutSkipNotice,
   switchProjectBranch,
@@ -73,7 +74,7 @@ export function BranchPRDialogBody({
   switchingToBaseBranch,
 }: BranchPRDialogBodyProps) {
   return (
-    <div data-branch-pr-dialog-body="true" className="max-h-[82vh] overflow-y-auto">
+    <ScrollFade fadeSize={20} data-branch-pr-dialog-body="true" className="max-h-[82vh] overflow-y-auto">
       <div className="px-5 pt-5 pb-3 pr-11">
         <div
           data-branch-pr-dialog-title="true"
@@ -101,7 +102,7 @@ export function BranchPRDialogBody({
         onSwitchToBaseBranch={onSwitchToBaseBranch}
         switchingToBaseBranch={switchingToBaseBranch}
       />
-    </div>
+    </ScrollFade>
   );
 }
 

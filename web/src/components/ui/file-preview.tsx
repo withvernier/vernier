@@ -1,6 +1,7 @@
 import * as React from "react";
 import { Download, FileText, Paperclip } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./dialog";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { useLocale, useT } from "@/lib/i18n";
 
 export function isPreviewSpace(event: KeyboardEvent) {
@@ -49,6 +50,7 @@ export function QuickLookDialog({ title, children, onClose }: {
   title: string; children: React.ReactNode; onClose: () => void;
 }) {
   const popup = React.useRef<HTMLDivElement>(null);
+  const popupScrollRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 20 }, popup);
   return (
     <Dialog open onOpenChange={open => { if (!open) onClose(); }}>
       <DialogContent initialFocus={popup} data-file-preview=""
@@ -63,7 +65,7 @@ export function QuickLookDialog({ title, children, onClose }: {
         <DialogHeader className="min-w-0 shrink-0 border-b border-border-subtle">
           <DialogTitle className="truncate" title={title}>{title}</DialogTitle>
         </DialogHeader>
-        <div ref={popup} tabIndex={-1} className="min-h-0 outline-none overflow-auto overscroll-contain bg-surface-subtle/40 p-3 sm:p-5">
+        <div ref={popupScrollRef} tabIndex={-1} className="min-h-0 outline-none overflow-auto overscroll-contain bg-surface-subtle/40 p-3 sm:p-5">
           {children}
         </div>
       </DialogContent>

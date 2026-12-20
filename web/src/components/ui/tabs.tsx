@@ -75,16 +75,3 @@ export function TabsTab({
     />
   );
 }
-
-export function TabsPanel({
-  className,
-  ...props
-}: React.ComponentPropsWithoutRef<typeof BaseTabs.Panel>) {
-  return (
-    <BaseTabs.Panel
-      data-slot="tabs-panel"
-      className={cn("outline-none", className)}
-      {...props}
-    />
-  );
-}

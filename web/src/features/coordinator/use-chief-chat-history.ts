@@ -1,6 +1,10 @@
 import * as React from "react";
-import { getBlob } from "@/api/generated/desk";
-import deskFetch, { DeskApiError } from "@/api/mutator";
+import {
+  getBlob,
+  getCoordinatorChiefSessions,
+  getCoordinatorChiefTurns,
+} from "@/api/generated/desk";
+import { DeskApiError } from "@/api/mutator";
 import type {
   ChiefChatEntry,
   ChiefSessionsListResponse,
@@ -21,15 +25,14 @@ export async function fetchChiefTurnsHistory(params?: {
   sessionId?: number | null;
   limit?: number;
 }): Promise<ChiefTurnsHistoryResponse | null> {
-  const sp = new URLSearchParams();
-  if (params?.sessionId && params.sessionId > 0) {
-    sp.set("session_id", String(params.sessionId));
-  }
-  sp.set("limit", String(params?.limit ?? 100));
+  const queryParams = {
+    ...(params?.sessionId && params.sessionId > 0
+      ? { session_id: params.sessionId }
+      : {}),
+    limit: params?.limit ?? 100,
+  };
   try {
-    const res = await deskFetch<ChiefTurnsHistoryResponse>(
-      `/api/coordinator/chief/turns?${sp.toString()}`,
-    );
+    const res = await getCoordinatorChiefTurns(queryParams);
     return {
       session: res?.session ?? null,
       turns: Array.isArray(res?.turns) ? res.turns : [],
@@ -45,9 +48,7 @@ export async function fetchChiefTurnsHistory(params?: {
 
 export async function fetchChiefSessions(limit = 20): Promise<ChiefSessionsListResponse | null> {
   try {
-    const res = await deskFetch<ChiefSessionsListResponse>(
-      `/api/coordinator/chief/sessions?limit=${limit}`,
-    );
+    const res = await getCoordinatorChiefSessions({ limit });
     return {
       sessions: Array.isArray(res?.sessions) ? res.sessions : [],
       active_session_id: res?.active_session_id,

@@ -67,7 +67,12 @@ function useBindScrollFade<T extends HTMLElement>(
       }
     };
 
+    const hasRaf = typeof window !== "undefined" && typeof window.requestAnimationFrame === "function";
     const schedule = () => {
+      if (!hasRaf) {
+        update();
+        return;
+      }
       if (!rafId) {
         rafId = window.requestAnimationFrame(update);
       }
@@ -77,11 +82,12 @@ function useBindScrollFade<T extends HTMLElement>(
     schedule();
     el.addEventListener("scroll", schedule, { passive: true });
 
-    const ro = new ResizeObserver(schedule);
-    ro.observe(el);
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(schedule) : null;
+    ro?.observe(el);
 
     const observedChildren = new Set<Element>();
     const syncDirectChildren = () => {
+      if (!ro) return;
       const current = new Set<Element>(Array.from(el.children));
       for (const child of observedChildren) {
         if (!current.has(child)) {
@@ -99,17 +105,21 @@ function useBindScrollFade<T extends HTMLElement>(
     syncDirectChildren();
 
     // Direct childList only (NO subtree: true!) — avoids layout thrash on tooltips/selection/typing
-    const mo = new MutationObserver(() => {
-      syncDirectChildren();
-      schedule();
-    });
-    mo.observe(el, { childList: true });
+    const mo = typeof MutationObserver !== "undefined"
+      ? new MutationObserver(() => {
+          syncDirectChildren();
+          schedule();
+        })
+      : null;
+    mo?.observe(el, { childList: true });
 
     return () => {
-      if (rafId) window.cancelAnimationFrame(rafId);
+      if (rafId && typeof window !== "undefined" && typeof window.cancelAnimationFrame === "function") {
+        window.cancelAnimationFrame(rafId);
+      }
       el.removeEventListener("scroll", schedule);
-      ro.disconnect();
-      mo.disconnect();
+      ro?.disconnect();
+      mo?.disconnect();
     };
   }, [el, axis, fadeSize, disabled]);
 }
@@ -156,16 +166,6 @@ export function useScrollFade<T extends HTMLElement = HTMLDivElement>(
   }, [ref]);
 
   useBindScrollFade(el, axis, fadeSize, disabled);
-}
-
-/**
- * Convenience callback-ref hook for scroll containers without a pre-existing RefObject.
- */
-export function useScrollFadeRef<T extends HTMLElement = HTMLDivElement>(
-  axis: ScrollFadeAxis = "y",
-  options?: ScrollFadeOptions,
-): (node: T | null) => void {
-  return useScrollFadeCallback<T>(axis, options);
 }
 
 /**

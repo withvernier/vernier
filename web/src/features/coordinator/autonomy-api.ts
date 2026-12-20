@@ -1,13 +1,25 @@
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import * as React from "react";
 import { toast } from "sonner";
 import {
+  getCoordinatorAutonomy,
   getGetCoordinatorAutonomyQueryKey,
   getGetCoordinatorCardsQueryKey,
   getGetCoordinatorChiefStatusQueryKey,
   getGetCoordinatorStatusQueryKey,
+  postCoordinatorAutonomyOverride,
+  postCoordinatorAutonomyUndo,
+  postCoordinatorAutonomyVeto,
+  putCoordinatorAutonomy,
 } from "@/api/generated/desk";
-import deskFetch, { DeskApiError } from "@/api/mutator";
+import type {
+  AutonomyAuditLog,
+  AutonomyCalibrationStats,
+  CoordinatorAutonomyOverrideRequest,
+  CoordinatorAutonomyStatusResponse,
+  CoordinatorAutonomyUpdateRequest,
+} from "@/api/generated/model";
+import { DeskApiError } from "@/api/mutator";
 import { t } from "@/lib/i18n";
 import { subscribeSharedChiefSSE } from "./chief-sse";
 import type { CoordinatorActionCardView, DiceStatusVariant } from "./types";
@@ -18,73 +30,25 @@ export type AutonomyMode = "strict" | "semi_auto" | "green_autopilot";
 export const CONTROL_LEVEL_ORDER: readonly ControlLevel[] = ["a0", "a1", "a2", "a4"];
 export const AUTONOMY_MODE_ORDER: AutonomyMode[] = ["strict", "semi_auto", "green_autopilot"];
 
-export interface AutonomyCalibrationStats {
-  delegated_count: number;
-  override_count: number;
-  override_rate: number;
-  a1_followed_count: number;
-  a1_total_count: number;
-  suggested_level?: string;
-  suggestion_reason?: string;
-}
+export type {
+  AutonomyCalibrationStats,
+  CoordinatorAutonomyOverrideRequest,
+  CoordinatorAutonomyUpdateRequest,
+};
 
-export interface AutonomyAuditEntry {
-  id: number;
-  task_id?: string | null;
-  task_key: string;
-  part_key: string;
-  plan_version: number;
-  request_id: number;
-  stage: string;
-  action: string;
-  actor_id: string;
-  autonomy_mode: AutonomyMode | string;
-  risk_tier: string;
-  audit_sampled: boolean;
-  commit_sha: string;
-  source_branch: string;
-  target_branch: string;
-  pre_merge_sha: string;
-  merged_sha: string;
-  reverted_sha: string;
-  status: string;
-  veto_until?: string | null;
-  reason: string;
-  created_at: string;
-  updated_at: string;
-  card_id?: number;
-  followed_recommendation?: boolean | null;
-  override_reason?: string;
-  override_actor?: string;
-  overridden_at?: string | null;
-}
+export type AutonomyAuditEntry = AutonomyAuditLog;
 
-export interface CoordinatorAutonomyStatus {
+export type CoordinatorAutonomyStatus = Omit<
+  CoordinatorAutonomyStatusResponse,
+  "control_level" | "autonomy_mode" | "calibration" | "pending_merges" | "recent_merges" | "audit_log"
+> & {
   control_level?: ControlLevel | string;
   autonomy_mode: AutonomyMode;
-  audit_sample_pct: number;
-  merge_veto_seconds: number;
-  updated_at?: string;
   calibration?: AutonomyCalibrationStats;
   pending_merges: AutonomyAuditEntry[];
   recent_merges: AutonomyAuditEntry[];
   audit_log: AutonomyAuditEntry[];
-  rev: number;
-}
-
-export interface CoordinatorAutonomyUpdateRequest {
-  control_level?: ControlLevel;
-  autonomy_mode?: AutonomyMode;
-  audit_sample_pct?: number;
-  merge_veto_seconds?: number;
-}
-
-export interface CoordinatorAutonomyOverrideRequest {
-  id?: number;
-  card_id?: number;
-  answer?: string;
-  reason?: string;
-}
+};
 
 export interface ControlLevelMeta {
   level: ControlLevel;
@@ -248,10 +212,10 @@ function normalizeCalibration(raw: unknown): AutonomyCalibrationStats | undefine
 }
 
 function normalizeAutonomyStatus(
-  raw: CoordinatorAutonomyStatus | null | undefined,
+  raw: CoordinatorAutonomyStatusResponse | Partial<CoordinatorAutonomyStatus> | null | undefined,
 ): CoordinatorAutonomyStatus | null {
   if (!raw || typeof raw !== "object") return null;
-  const controlLevel = resolveEffectiveControlLevel(raw);
+  const controlLevel = resolveEffectiveControlLevel(raw as Partial<CoordinatorAutonomyStatus>);
   return {
     control_level: controlLevel,
     autonomy_mode: normalizeAutonomyMode(raw.autonomy_mode || controlLevelToLegacyMode(controlLevel)),
@@ -268,7 +232,7 @@ function normalizeAutonomyStatus(
 
 export async function fetchCoordinatorAutonomy(): Promise<CoordinatorAutonomyStatus | null> {
   try {
-    const raw = await deskFetch<CoordinatorAutonomyStatus>("/api/coordinator/autonomy");
+    const raw = await getCoordinatorAutonomy();
     return normalizeAutonomyStatus(raw);
   } catch (err) {
     if (
@@ -284,10 +248,7 @@ export async function fetchCoordinatorAutonomy(): Promise<CoordinatorAutonomySta
 export async function updateCoordinatorAutonomy(
   req: CoordinatorAutonomyUpdateRequest,
 ): Promise<CoordinatorAutonomyStatus> {
-  const raw = await deskFetch<CoordinatorAutonomyStatus>("/api/coordinator/autonomy", {
-    method: "PUT",
-    body: JSON.stringify(req),
-  });
+  const raw = await putCoordinatorAutonomy(req);
   return normalizeAutonomyStatus(raw)!;
 }
 
@@ -295,37 +256,20 @@ export async function vetoCoordinatorAutoMerge(
   id: number,
   reason?: string,
 ): Promise<AutonomyAuditEntry> {
-  return deskFetch<AutonomyAuditEntry>("/api/coordinator/autonomy/veto", {
-    method: "POST",
-    body: JSON.stringify(reason ? { id, reason } : { id }),
-  });
+  return postCoordinatorAutonomyVeto(reason ? { id, reason } : { id });
 }
 
 export async function undoCoordinatorAutoMerge(
   id: number,
   reason?: string,
 ): Promise<AutonomyAuditEntry> {
-  return deskFetch<AutonomyAuditEntry>("/api/coordinator/autonomy/undo", {
-    method: "POST",
-    body: JSON.stringify(reason ? { id, reason } : { id }),
-  });
+  return postCoordinatorAutonomyUndo(reason ? { id, reason } : { id });
 }
 
 export async function overrideCoordinatorAutonomy(
   req: CoordinatorAutonomyOverrideRequest,
 ): Promise<AutonomyAuditEntry> {
-  return deskFetch<AutonomyAuditEntry>("/api/coordinator/autonomy/override", {
-    method: "POST",
-    body: JSON.stringify(req),
-  });
-}
-
-let cachedAutonomy: CoordinatorAutonomyStatus | null = null;
-const autonomySubscribers = new Set<() => void>();
-
-export function publishAutonomy(next: CoordinatorAutonomyStatus | null): void {
-  cachedAutonomy = next;
-  autonomySubscribers.forEach((fn) => fn());
+  return postCoordinatorAutonomyOverride(req);
 }
 
 function invalidateAutonomyRelatedQueries(queryClient: QueryClient | null) {
@@ -336,17 +280,9 @@ function invalidateAutonomyRelatedQueries(queryClient: QueryClient | null) {
   void queryClient.invalidateQueries({ queryKey: getGetCoordinatorStatusQueryKey() });
 }
 
-function useOptionalQueryClient(): QueryClient | null {
-  try {
-    return useQueryClient();
-  } catch {
-    return null;
-  }
-}
-
 function useAutonomyMutations(
   enabled: boolean,
-  queryClient: QueryClient | null,
+  queryClient: QueryClient,
   refreshAutonomy: () => Promise<CoordinatorAutonomyStatus | null>,
   setBusyAction: (v: string | null) => void,
 ) {
@@ -356,12 +292,13 @@ function useAutonomyMutations(
       setBusyAction("autonomy");
       try {
         const next = await updateCoordinatorAutonomy(req);
-        publishAutonomy(next);
+        queryClient.setQueryData(getGetCoordinatorAutonomyQueryKey(), next);
         invalidateAutonomyRelatedQueries(queryClient);
         if (req.control_level) {
+          const level = normalizeControlLevel(req.control_level);
           toast.success(
             t("coordinator.controlLevelUpdated", {
-              level: CONTROL_LEVELS[req.control_level].code,
+              level: CONTROL_LEVELS[level].code,
             }),
           );
         }
@@ -445,49 +382,36 @@ function useAutonomyMutations(
 }
 
 export function useCoordinatorAutonomy(enabled: boolean) {
-  const queryClient = useOptionalQueryClient();
-  const autonomy = React.useSyncExternalStore(
-    (cb) => {
-      autonomySubscribers.add(cb);
-      return () => {
-        autonomySubscribers.delete(cb);
-      };
-    },
-    () => (enabled ? cachedAutonomy : null),
-    () => null,
-  );
+  const queryClient = useQueryClient();
   const [busyAction, setBusyAction] = React.useState<string | null>(null);
+  const query = useQuery<CoordinatorAutonomyStatus | null>({
+    queryKey: getGetCoordinatorAutonomyQueryKey(),
+    queryFn: fetchCoordinatorAutonomy,
+    enabled,
+    refetchInterval: (q) =>
+      (q.state.data?.pending_merges.length ?? 0) > 0 ? 3000 : 12000,
+    refetchOnWindowFocus: false,
+  });
+
+  const autonomy = enabled ? (query.data ?? null) : null;
 
   const refreshAutonomy = React.useCallback(async () => {
     if (!enabled) return null;
     const next = await fetchCoordinatorAutonomy();
-    publishAutonomy(next);
+    queryClient.setQueryData(getGetCoordinatorAutonomyQueryKey(), next);
     return next;
-  }, [enabled]);
+  }, [enabled, queryClient]);
 
   React.useEffect(() => {
     if (!enabled) return;
-    let cancelled = false;
-    const load = async () => {
-      const next = await fetchCoordinatorAutonomy();
-      if (!cancelled) publishAutonomy(next);
-    };
-    void load();
-    const unsubSSE = subscribeSharedChiefSSE((ev) => {
+    return subscribeSharedChiefSSE((ev) => {
       if (ev.kind === "autonomy" || ev.kind === "coordinator_card") {
-        void load();
+        void queryClient.invalidateQueries({
+          queryKey: getGetCoordinatorAutonomyQueryKey(),
+        });
       }
     });
-    const pollMs = (cachedAutonomy?.pending_merges.length ?? 0) > 0 ? 3000 : 12000;
-    const timer = setInterval(() => {
-      void load();
-    }, pollMs);
-    return () => {
-      cancelled = true;
-      unsubSSE();
-      clearInterval(timer);
-    };
-  }, [enabled, autonomy?.pending_merges.length]);
+  }, [enabled, queryClient]);
 
   const actions = useAutonomyMutations(enabled, queryClient, refreshAutonomy, setBusyAction);
   return { autonomy, busyAction, refreshAutonomy, ...actions };

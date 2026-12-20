@@ -8,6 +8,7 @@ import { deskFileKey, deskFileLabel, type DeskFileTarget } from "@/lib/nav-graph
 import { Button } from "@/components/ui/button";
 import { FileContents } from "@/components/ui/file-preview";
 import { useT } from "@/lib/i18n";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import { FileDocument } from "./file-markdown";
 
 async function loadFile(source: DeskFileTarget, signal: AbortSignal) {
@@ -51,7 +52,7 @@ export function DeskFileSheet({ project, source, onFold, onClose }: {
         <Button type="button" variant="ghost" size="icon-sm" aria-label={tr("common.close")}
           data-sheet-close="true" onClick={onClose}><X className="size-3.5" /></Button>
       </header>
-      <div data-file-scroll className="min-h-0 flex-1 overflow-auto overscroll-contain">
+      <ScrollFade fadeSize={24} data-file-scroll="" className="min-h-0 flex-1 overflow-auto overscroll-contain">
         {result.isError
           ? <p role="alert" className="p-4 text-sm">{result.error.message || tr("state.error")}</p>
           : content && "file" in content
@@ -59,7 +60,7 @@ export function DeskFileSheet({ project, source, onFold, onClose }: {
             : content && source.kind === "repository"
               ? <FileDocument name={source.path} text={content.text} source={{ ...source, head: content.head }} />
               : <p role="status" className="p-4 text-sm">{tr("common.loading")}</p>}
-      </div>
+      </ScrollFade>
     </section>
   );
 }

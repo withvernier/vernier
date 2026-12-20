@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
-import { deskFetch } from "@/api/mutator";
+import { postOobCheckDrift } from "@/api/generated/desk";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
@@ -77,10 +77,7 @@ export function OobEntityFooter(ctx: TaskActionProps) {
     if (busy) return;
     setDriftChecking(true);
     try {
-      const res = await deskFetch<{ reflexion_ok?: boolean | null }>(
-        `/api/oob/${oob.id}/check-drift`,
-        { method: "POST" },
-      );
+      const res = await postOobCheckDrift(String(oob.id));
       props.onRefresh();
       notifyOobDriftOutcome(res?.reflexion_ok);
     } catch (err) {

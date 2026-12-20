@@ -1,6 +1,5 @@
 import * as React from "react";
 import { Loader2, Search, X } from "lucide-react";
-import { Dialog } from "@base-ui/react/dialog";
 import {
   SEARCH_FILTERS,
   type SearchFilter,
@@ -269,34 +268,5 @@ export function CommandPalettePanel(props: CommandPalettePanelProps) {
       </div>
       <SearchPaletteFooter />
     </div>
-  );
-}
-
-export function CommandPalette({
-  open, onOpenChange, actions, universalSearch,
-}: {
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  actions: CommandAction[];
-  universalSearch?: UniversalSearchBridge;
-}) {
-  const tr = useT();
-  return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
-      <Dialog.Portal>
-        <Dialog.Popup
-          aria-label={tr("nav.searchTitle")}
-          data-slot="dialog-content"
-          className="fixed left-1/2 top-[9dvh] z-50 w-[min(92vw,900px)] -translate-x-1/2 outline-none"
-        >
-          <CommandPalettePanel
-            frameless
-            actions={actions}
-            universalSearch={universalSearch}
-            onClose={() => onOpenChange(false)}
-          />
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
   );
 }

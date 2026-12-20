@@ -1,42 +1,28 @@
-import deskFetch from "@/api/mutator";
+import {
+  getCoordinatorJournal,
+  postCoordinatorJournal,
+  postCoordinatorJournalDigest,
+  postCoordinatorJournalPin,
+} from "@/api/generated/desk";
+import type {
+  CoordinatorJournalDigestRequest,
+  CoordinatorJournalEntryView,
+  CoordinatorJournalListResponse,
+  CoordinatorJournalNoteRequest,
+} from "@/api/generated/model";
 import { t } from "@/lib/i18n";
 import type { DiceStatusVariant } from "./types";
 
 export type CoordinatorJournalKind = "note" | "wave_summary" | "daily_digest" | "operator_note";
 
-export interface CoordinatorJournalEntry {
-  id: number;
-  entry_date: string;
-  kind: CoordinatorJournalKind | string;
-  title: string;
-  body_markdown: string;
-  facts_json?: Record<string, unknown> | null;
-  refs_json?: string[] | Record<string, unknown> | null;
-  skill_sha?: string | null;
-  turn_id?: number | null;
-  confidentiality?: string;
-  pinned: boolean;
-  created_at: string;
-  updated_at?: string;
-}
-
-export interface CoordinatorJournalListResponse {
-  entries: CoordinatorJournalEntry[];
-  total?: number;
-}
-
-export interface CoordinatorJournalNoteRequest {
-  title?: string;
-  body_markdown: string;
-  pinned?: boolean;
-  entry_date?: string;
-  kind?: "operator_note";
-}
-
-export interface CoordinatorJournalDigestRequest {
-  entry_date?: string;
-  kind?: "daily_digest" | "wave_summary";
-}
+export type CoordinatorJournalEntry = Omit<CoordinatorJournalEntryView, "refs_json"> & {
+  refs_json?: CoordinatorJournalEntryView["refs_json"] | Record<string, unknown>;
+};
+export type {
+  CoordinatorJournalDigestRequest,
+  CoordinatorJournalListResponse,
+  CoordinatorJournalNoteRequest,
+};
 
 export interface JournalDayGroup {
   date: string;
@@ -136,15 +122,12 @@ export function groupJournalEntriesByDate(entries: CoordinatorJournalEntry[]): J
 export async function fetchCoordinatorJournal(params?: {
   pinned?: boolean; kind?: string; q?: string; limit?: number;
 }): Promise<CoordinatorJournalEntry[]> {
-  const sp = new URLSearchParams();
-  if (params?.pinned) sp.set("pinned", "true");
-  if (params?.kind) sp.set("kind", params.kind);
-  if (params?.q?.trim()) sp.set("q", params.q.trim());
-  if (params?.limit) sp.set("limit", String(params.limit));
-  const qs = sp.toString();
-  const payload = await deskFetch<CoordinatorJournalListResponse | CoordinatorJournalEntry[]>(
-    `/api/coordinator/journal${qs ? `?${qs}` : ""}`,
-  );
+  const payload = await getCoordinatorJournal({
+    ...(params?.pinned ? { pinned: true } : {}),
+    ...(params?.kind ? { kind: params.kind } : {}),
+    ...(params?.q?.trim() ? { q: params.q.trim() } : {}),
+    ...(params?.limit ? { limit: params.limit } : {}),
+  });
   if (Array.isArray(payload)) return payload;
   return Array.isArray(payload?.entries) ? payload.entries : [];
 }
@@ -152,32 +135,23 @@ export async function fetchCoordinatorJournal(params?: {
 export async function createCoordinatorJournalNote(
   req: CoordinatorJournalNoteRequest,
 ): Promise<CoordinatorJournalEntry> {
-  return deskFetch<CoordinatorJournalEntry>("/api/coordinator/journal", {
-    method: "POST",
-    body: JSON.stringify({
-      kind: "operator_note",
-      title: req.title?.trim() || undefined,
-      body_markdown: req.body_markdown.trim(),
-      pinned: Boolean(req.pinned),
-      entry_date: req.entry_date,
-    }),
+  return postCoordinatorJournal({
+    kind: "operator_note",
+    title: req.title?.trim() || undefined,
+    body_markdown: req.body_markdown.trim(),
+    pinned: Boolean(req.pinned),
+    entry_date: req.entry_date,
   });
 }
 
 export async function toggleCoordinatorJournalPin(
   id: number, pinned: boolean,
 ): Promise<CoordinatorJournalEntry> {
-  return deskFetch<CoordinatorJournalEntry>(`/api/coordinator/journal/${id}/pin`, {
-    method: "POST",
-    body: JSON.stringify({ pinned }),
-  });
+  return postCoordinatorJournalPin(id, { pinned });
 }
 
 export async function triggerCoordinatorJournalDigest(
   req?: CoordinatorJournalDigestRequest,
 ): Promise<CoordinatorJournalEntry> {
-  return deskFetch<CoordinatorJournalEntry>("/api/coordinator/journal/digest", {
-    method: "POST",
-    body: JSON.stringify(req ?? {}),
-  });
+  return postCoordinatorJournalDigest(req ?? {});
 }

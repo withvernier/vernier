@@ -420,6 +420,7 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
                   <LazyKnowledgeNavigatorSheet
                     layout="overlay" docs={docs} isLive={isLive} initialMode={mode.tab} openDocIds={openDocIds}
                     onOpenDoc={(docQuery) => { onClose(); onOpenDocFromOverlay(docQuery); }} onCloseSheet={onClose}
+                    onOpenSearch={() => props.onSwitchMode?.({ kind: "search" })}
                   />
                 </React.Suspense>
               </motion.div>

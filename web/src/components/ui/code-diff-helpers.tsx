@@ -20,14 +20,14 @@ const LANGUAGE_ALIASES: Record<string, string> = {
   js: "javascript", ts: "typescript", py: "python", sh: "bash", html: "xml", md: "markdown", yml: "yaml",
 };
 const TOKEN_COLOR: Record<string, string> = {
-  keyword: "text-violet-700 dark:text-violet-300", built_in: "text-violet-700 dark:text-violet-300",
-  string: "text-emerald-700 dark:text-emerald-300", regexp: "text-emerald-700 dark:text-emerald-300",
-  number: "text-amber-700 dark:text-amber-300", literal: "text-amber-700 dark:text-amber-300",
-  title: "text-blue-700 dark:text-blue-300", type: "text-blue-700 dark:text-blue-300",
-  attr: "text-sky-700 dark:text-sky-300", attribute: "text-sky-700 dark:text-sky-300",
-  name: "text-sky-700 dark:text-sky-300", section: "text-sky-700 dark:text-sky-300",
+  keyword: "text-l2-fg", built_in: "text-l2-fg",
+  string: "text-success-fg", regexp: "text-success-fg",
+  number: "text-warning-fg", literal: "text-warning-fg",
+  title: "text-info-fg", type: "text-info-fg",
+  attr: "text-c4-fg", attribute: "text-c4-fg",
+  name: "text-c4-fg", section: "text-c4-fg",
   comment: "italic text-muted-foreground", quote: "text-muted-foreground",
-  addition: "text-emerald-700 dark:text-emerald-300", deletion: "text-red-700 dark:text-red-300",
+  addition: "text-success-fg", deletion: "text-danger-fg",
 };
 
 const GRAMMAR_LOADERS: Record<string, () => Promise<{ default: LanguageFn }>> = {

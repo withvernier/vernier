@@ -64,7 +64,7 @@ it("round trips binary chunks and empty files via opaque manifests and one priva
   expect(sent[1].Rev).toBe(45);
   expect(sent[1].Private).toBe(true);
   expect(sent[1].Publish).toBe(false);
-  expect(sent[1].Body).toMatch(/^Context\n\n\[📎 1\]/);
+  expect(sent[1].Body).toMatch(/^Context\n\n\[file 1\]/);
   expect(sent[1].Body).not.toContain(files[0].name);
   const ids = [...sent[1].Body.matchAll(/#vrn-file-([a-f0-9]{64})/g)].map(m => m[1]);
   expect(ids).toHaveLength(2);

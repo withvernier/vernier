@@ -360,28 +360,38 @@ function GraphModeControls({
       </SegmentedTrack>
 
       {viewMode === "horizon" && onLensChange && (
-        <SegmentedTrack
-          role="tablist"
+        <div
+          role="group"
           aria-label={t("graph.lensAria")}
-          className="hidden md:inline-flex"
+          className="hidden md:inline-flex items-center gap-1"
         >
-          <SegmentedItem
-            active={effectiveLens === "work"}
-            role="tab"
-            aria-selected={effectiveLens === "work"}
+          <button
+            type="button"
+            aria-pressed={effectiveLens === "work"}
             onClick={() => onLensChange("work")}
+            className={cn(
+              "inline-flex h-6 items-center rounded-full border px-2.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+              effectiveLens === "work"
+                ? "border-border-strong bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/5%)]"
+                : "border-transparent bg-surface-subtle/60 text-muted-foreground hover:border-border-subtle hover:text-foreground",
+            )}
           >
             {t("graph.lensWork")}
-          </SegmentedItem>
-          <SegmentedItem
-            active={effectiveLens === "architecture"}
-            role="tab"
-            aria-selected={effectiveLens === "architecture"}
+          </button>
+          <button
+            type="button"
+            aria-pressed={effectiveLens === "architecture"}
             onClick={() => onLensChange("architecture")}
+            className={cn(
+              "inline-flex h-6 items-center rounded-full border px-2.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+              effectiveLens === "architecture"
+                ? "border-border-strong bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/5%)]"
+                : "border-transparent bg-surface-subtle/60 text-muted-foreground hover:border-border-subtle hover:text-foreground",
+            )}
           >
             {t("graph.lensArchitecture")}
-          </SegmentedItem>
-        </SegmentedTrack>
+          </button>
+        </div>
       )}
     </>
   );

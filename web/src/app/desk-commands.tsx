@@ -8,9 +8,9 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { ControlLevelSwitcher } from "@/features/coordinator/control-level-switcher";
 import {
   getCoordinatorLiveMode,
-  getTotalActiveRuns,
   subscribeCoordinatorLiveMode,
-} from "@/features/coordinator/types";
+} from "@/features/coordinator/coordinator-events";
+import { getTotalActiveRuns } from "@/features/coordinator/types";
 import { useCoordinatorUIStore } from "@/features/coordinator/ui-store";
 import { useChiefCoordinator } from "@/features/coordinator/use-chief-coordinator";
 import { useCoordinator } from "@/features/coordinator/use-coordinator";

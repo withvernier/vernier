@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Popover } from "@base-ui/react/popover";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import {
   Layers,
   PanelLeftClose,
@@ -156,8 +156,8 @@ function StreamFilterPopover({
 }) {
   const t = useT();
   return (
-    <Popover.Root open={filterOpen} onOpenChange={onFilterOpenChange}>
-      <Popover.Trigger
+    <Popover open={filterOpen} onOpenChange={onFilterOpenChange}>
+      <PopoverTrigger
         type="button"
         data-stream-filter-trigger="true"
         aria-label={t("stream.filtersAriaLabel")}
@@ -176,20 +176,14 @@ function StreamFilterPopover({
             {activeFilterCount}
           </span>
         )}
-      </Popover.Trigger>
+      </PopoverTrigger>
 
-      <Popover.Portal>
-        <Popover.Positioner sideOffset={6} align="end" className="z-50 outline-none">
-          <Popover.Popup
-            data-stream-filter-popover="true"
-            className={cn(
-              "w-[276px] origin-[var(--transform-origin)] rounded-xl border border-border bg-surface p-3 text-foreground shadow-xl outline-none space-y-3",
-              "dark:shadow-[0_16px_40px_-8px_oklch(0_0_0/65%),inset_0_1px_0_oklch(1_0_0/6%)]",
-              "transition-[opacity,scale,transform] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)]",
-              "data-[starting-style]:opacity-0 data-[starting-style]:scale-[0.96]",
-              "data-[ending-style]:opacity-0 data-[ending-style]:scale-[0.97]",
-            )}
-          >
+      <PopoverContent
+        sideOffset={6}
+        align="end"
+        data-stream-filter-popover="true"
+        className="w-[276px] space-y-3"
+      >
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <span className="text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -235,10 +229,8 @@ function StreamFilterPopover({
               onToggleRisk={onToggleRisk}
               onToggleDiscrepancyOnly={onToggleDiscrepancyOnly}
             />
-          </Popover.Popup>
-        </Popover.Positioner>
-      </Popover.Portal>
-    </Popover.Root>
+      </PopoverContent>
+    </Popover>
   );
 }
 

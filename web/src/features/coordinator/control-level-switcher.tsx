@@ -20,7 +20,7 @@ import {
   getCoordinatorLiveMode,
   requestOpenAgentChat,
   subscribeCoordinatorLiveMode,
-} from "./types";
+} from "./coordinator-events";
 import { useChiefCoordinator } from "./use-chief-coordinator";
 
 export interface ControlLevelSelectorProps {

@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { DISCLOSURE_ROW_CLASS, DisclosureSection } from "@/components/ui/disclosure-section";
 import { cn } from "@/lib/cn";
 import { type MessageKey, useT } from "@/lib/i18n";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 
 export type OnboardingInitMode = "local_only" | "tracked";
 
@@ -116,7 +117,7 @@ function DryRunPreviewList({ preview }: { preview: OnboardingInitRepoResponse })
       )}
 
       {actions.length > 0 && (
-        <div className="max-h-44 divide-y divide-border-subtle/60 overflow-y-auto rounded-md bg-surface">
+        <ScrollFade fadeSize={16} className="max-h-44 divide-y divide-border-subtle/60 overflow-y-auto rounded-md bg-surface">
           {actions.map((item) => (
             <div
               key={`${item.path}-${item.action}`}
@@ -136,7 +137,7 @@ function DryRunPreviewList({ preview }: { preview: OnboardingInitRepoResponse })
               </span>
             </div>
           ))}
-        </div>
+        </ScrollFade>
       )}
     </div>
   );

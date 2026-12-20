@@ -1,11 +1,12 @@
 import { isPreviewSpace } from "@/components/ui/file-preview";
 import * as React from "react";
-import { createPortal } from "react-dom";
 import { AlertTriangle, X } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { cn } from "@/lib/cn";
 import { t } from "@/lib/i18n";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   type BeforeAfterPair,
   formatArtifactBytes,
@@ -21,7 +22,6 @@ const lightboxTabs = () => [
   { id: "after", label: t("sheet.artifactsVariantAfter") },
   { id: "compare", label: t("sheet.artifactsCompare") },
 ] as const;
-const noopSubscribe = () => () => {};
 
 export function ArtifactMetaRow({ artifact, expectedTreeSha, kindLabel, showTreeAlways = false }: {
   artifact: ReviewArtifact; expectedTreeSha?: string | null; kindLabel?: string; showTreeAlways?: boolean;
@@ -78,12 +78,6 @@ export function ScreenshotLightbox({
   initialMode?: LightboxViewMode; onClose: () => void;
 }) {
   const popup = React.useRef<HTMLDivElement>(null);
-  React.useEffect(() => {
-    const last = document.activeElement;
-    popup.current?.focus();
-    return () => { if (last instanceof HTMLElement) last.focus({ preventScroll: true }); };
-  }, []);
-  const isClient = React.useSyncExternalStore(noopSubscribe, () => true, () => false);
   const [mode, setMode] = React.useState<LightboxViewMode>(initialMode ?? (pair ? "compare" : "single"));
   const defaultMode = initialMode ?? (pair ? "compare" : "single");
   React.useEffect(() => { setMode(defaultMode); }, [artifact.id, defaultMode, pair?.before.id, pair?.after.id]);
@@ -100,11 +94,20 @@ export function ScreenshotLightbox({
 
   const activeSingle = pair && mode === "before" ? pair.before : pair && mode === "after" ? pair.after : artifact;
   const heading = activeSingle.caption.trim() || t("sheet.artifactsScreenshotNum", { id: activeSingle.id });
-  const modal = (
-    <div ref={popup} tabIndex={-1} role="dialog" aria-modal="true" aria-label={heading} data-artifact-lightbox={artifact.id} data-lightbox-mode={mode} data-lightbox-portal="body"
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/72 p-4 sm:p-6 backdrop-blur-[3px]"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div data-slot="dialog-content" className="flex max-h-[90vh] w-full max-w-[min(92vw,72rem)] flex-col overflow-hidden rounded-2xl border border-border bg-surface text-foreground shadow-2xl">
+  return (
+    <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
+      <DialogContent
+        ref={popup}
+        initialFocus={popup}
+        hideClose
+        ssrFallback
+        aria-label={heading}
+        data-artifact-lightbox={artifact.id}
+        data-lightbox-mode={mode}
+        data-lightbox-portal="body"
+        backdropClassName="z-[70] bg-black/72 backdrop-blur-[3px]"
+        className="z-[70] flex max-h-[90vh] w-full max-w-[min(92vw,72rem)] flex-col overflow-hidden p-0"
+      >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-2">
@@ -128,7 +131,7 @@ export function ScreenshotLightbox({
             <Button variant="ghost" size="icon-sm" aria-label={t("common.close")} onClick={onClose}><X className="size-4" /></Button>
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-auto bg-surface-subtle/35 p-4">
+        <ScrollFade fadeSize={20} className="min-h-0 flex-1 overflow-auto bg-surface-subtle/35 p-4">
           {pair && mode === "compare" ? <LightboxCompareGrid pair={pair} expectedTreeSha={expectedTreeSha} /> : (
             <div className="flex flex-col items-center gap-2">
               {isSafeArtifactUrl(activeSingle.content_url) && <ScreenshotRemark
@@ -137,9 +140,8 @@ export function ScreenshotLightbox({
               {activeSingle.caption && <p className="text-center text-[12px] text-muted-foreground">{activeSingle.caption}</p>}
             </div>
           )}
-        </div>
-      </div>
-    </div>
+        </ScrollFade>
+      </DialogContent>
+    </Dialog>
   );
-  return isClient && typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
 }

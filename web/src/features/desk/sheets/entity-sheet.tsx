@@ -7,6 +7,7 @@ import { PlanMergeWarnings } from "@/features/desk/components/plan-merge-warning
 import { isProposal } from "@/features/task-timeline/timeline";
 import { useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
+import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   computeEntityBlastRadius,
   computeEntityCalibration,
@@ -255,14 +256,15 @@ export const EntitySheet = React.memo(function EntitySheet(
         />
       </div>
       {showPlanMergeWarnings && (
-        <div
+        <ScrollFade
+          fadeSize={16}
           data-entity-plan-merge-warnings="true"
           className="shrink-0 max-h-48 overflow-y-auto border-t border-border-subtle px-3.5 py-2.5 sm:px-5"
         >
           <div className="mx-auto max-w-[760px]">
             <PlanMergeWarnings warnings={mergeCheckWarnings} />
           </div>
-        </div>
+        </ScrollFade>
       )}
     </div>
   );

@@ -114,7 +114,7 @@ interface OobDriftEdgeItem {
   from?: string;
   to?: string;
   reason?: string;
-  samples?: string[];
+  samples?: string[] | null;
 }
 
 interface OobDriftStaleClaim {
@@ -126,7 +126,7 @@ interface OobDriftStaleClaim {
 interface OobDriftOverlapItem {
   task_key?: string;
   task_id?: string;
-  overlapping_paths?: string[];
+  overlapping_paths?: string[] | null;
 }
 
 export interface OobDriftCheckResult {

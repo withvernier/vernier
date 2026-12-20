@@ -1,7 +1,10 @@
 import * as React from "react";
 import { toast } from "sonner";
-import type { ClaimView } from "@/api/generated/model";
-import { deskFetch } from "@/api/mutator";
+import {
+  postClaim,
+  postClaimDraft,
+  postClaimEvidence,
+} from "@/api/generated/desk";
 import { buildClaimAttestPayloads, isConflictError } from "@/api/use-desk-data";
 import type { UnifiedRemark } from "@/features/stream/stream-diff-pane";
 import { type StreamEntity } from "@/lib/stream-items";
@@ -43,15 +46,12 @@ function useQuoteVerificationAndDraft({
       const originId = originMessageId ?? entity.letters[0]?.id;
       const cmdBase = `ui-verify-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       try {
-        await deskFetch<ClaimView>("/api/claims", {
-          method: "POST",
-          body: JSON.stringify({
-            command_id: `${cmdBase}-c`,
-            statement: quote,
-            origin_message_id: originId && originId > 0 ? originId : undefined,
-            topic_key: entity.code.toLowerCase(),
-            scope: { task_ids: [entity.code] },
-          }),
+        await postClaim({
+          command_id: `${cmdBase}-c`,
+          statement: quote,
+          origin_message_id: originId && originId > 0 ? originId : undefined,
+          topic_key: entity.code.toLowerCase(),
+          scope: { task_ids: [entity.code] },
         });
         await invalidateClaimsCache();
       } catch (err) {
@@ -81,25 +81,19 @@ function useQuoteVerificationAndDraft({
       const originId = originMessageId ?? entity.letters[0]?.id;
       const cmdBase = `ui-draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       try {
-        const claim = await deskFetch<ClaimView>("/api/claims", {
-          method: "POST",
-          body: JSON.stringify({
-            command_id: `${cmdBase}-c`,
-            statement: quote,
-            origin_message_id: originId && originId > 0 ? originId : undefined,
-            topic_key: entity.code.toLowerCase(),
-            scope: { task_ids: [entity.code] },
-          }),
+        const claim = await postClaim({
+          command_id: `${cmdBase}-c`,
+          statement: quote,
+          origin_message_id: originId && originId > 0 ? originId : undefined,
+          topic_key: entity.code.toLowerCase(),
+          scope: { task_ids: [entity.code] },
         });
         if (claim?.id) {
-          await deskFetch(`/api/claims/${claim.id}/draft`, {
-            method: "POST",
-            body: JSON.stringify({
-              command_id: `${cmdBase}-d`,
-              target: dest,
-              task_id: entity.taskItem?.id || undefined,
-              note: `Из ${entity.code}`,
-            }),
+          await postClaimDraft(claim.id, {
+            command_id: `${cmdBase}-d`,
+            target: dest,
+            task_id: entity.taskItem?.id || undefined,
+            note: `Из ${entity.code}`,
           });
         }
         await invalidateClaimsCache();
@@ -134,25 +128,19 @@ function useClaimDisputeAndAttestation({
       const originId = originMessageId ?? entity.letters[0]?.id;
       const cmdBase = `ui-dispute-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       try {
-        const claim = await deskFetch<ClaimView>("/api/claims", {
-          method: "POST",
-          body: JSON.stringify({
-            command_id: `${cmdBase}-c`,
-            statement: quote,
-            origin_message_id: originId && originId > 0 ? originId : undefined,
-            topic_key: entity.code.toLowerCase(),
-            scope: { task_ids: [entity.code] },
-          }),
+        const claim = await postClaim({
+          command_id: `${cmdBase}-c`,
+          statement: quote,
+          origin_message_id: originId && originId > 0 ? originId : undefined,
+          topic_key: entity.code.toLowerCase(),
+          scope: { task_ids: [entity.code] },
         });
         if (claim?.id) {
-          await deskFetch(`/api/claims/${claim.id}/evidence`, {
-            method: "POST",
-            body: JSON.stringify({
-              command_id: `${cmdBase}-e`,
-              kind: "attestation",
-              relation: "contradicts",
-              source_ref: { note: reason, task: entity.code },
-            }),
+          await postClaimEvidence(claim.id, {
+            command_id: `${cmdBase}-e`,
+            kind: "attestation",
+            relation: "contradicts",
+            source_ref: { note: reason, task: entity.code },
           });
         }
         await invalidateClaimsCache();
@@ -186,10 +174,7 @@ function useClaimDisputeAndAttestation({
       }
       try {
         for (const payload of payloads) {
-          await deskFetch(`/api/claims/${claimId}/evidence`, {
-            method: "POST",
-            body: JSON.stringify(payload),
-          });
+          await postClaimEvidence(claimId, payload);
         }
         await invalidateClaimsCache();
         toast.success(
@@ -239,25 +224,19 @@ function useRemarkPromotion({
       const originId = entity.letters[0]?.id;
       const cmdBase = `ui-spec-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       try {
-        const claim = await deskFetch<ClaimView>("/api/claims", {
-          method: "POST",
-          body: JSON.stringify({
-            command_id: `${cmdBase}-c`,
-            statement,
-            origin_message_id: originId && originId > 0 ? originId : undefined,
-            topic_key: entity.code.toLowerCase(),
-            scope: { task_ids: [entity.code] },
-          }),
+        const claim = await postClaim({
+          command_id: `${cmdBase}-c`,
+          statement,
+          origin_message_id: originId && originId > 0 ? originId : undefined,
+          topic_key: entity.code.toLowerCase(),
+          scope: { task_ids: [entity.code] },
         });
         if (claim?.id) {
-          await deskFetch(`/api/claims/${claim.id}/draft`, {
-            method: "POST",
-            body: JSON.stringify({
-              command_id: `${cmdBase}-d`,
-              target: "openspec",
-              task_id: entity.taskItem?.id || undefined,
-              note: remark.note,
-            }),
+          await postClaimDraft(claim.id, {
+            command_id: `${cmdBase}-d`,
+            target: "openspec",
+            task_id: entity.taskItem?.id || undefined,
+            note: remark.note,
           });
         }
         await invalidateClaimsCache();
@@ -302,24 +281,18 @@ function useScopedClaimActions({
       }
       const cmdBase = `ui-drift-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       try {
-        const claim = await deskFetch<ClaimView>("/api/claims", {
-          method: "POST",
-          body: JSON.stringify({
-            command_id: `${cmdBase}-c`,
-            statement,
-            topic_key: topicKey,
-            scope,
-          }),
+        const claim = await postClaim({
+          command_id: `${cmdBase}-c`,
+          statement,
+          topic_key: topicKey,
+          scope,
         });
         if (claim?.id) {
-          await deskFetch(`/api/claims/${claim.id}/evidence`, {
-            method: "POST",
-            body: JSON.stringify({
-              command_id: `${cmdBase}-e`,
-              kind: "attestation",
-              relation: "contradicts",
-              source_ref: { note: reason, target: label },
-            }),
+          await postClaimEvidence(claim.id, {
+            command_id: `${cmdBase}-e`,
+            kind: "attestation",
+            relation: "contradicts",
+            source_ref: { note: reason, target: label },
           });
         }
         await invalidateClaimsCache();
@@ -355,23 +328,17 @@ function useScopedClaimActions({
       }
       const cmdBase = `ui-scoped-draft-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       try {
-        const claim = await deskFetch<ClaimView>("/api/claims", {
-          method: "POST",
-          body: JSON.stringify({
-            command_id: `${cmdBase}-c`,
-            statement: quote,
-            topic_key: topicKey,
-            scope,
-          }),
+        const claim = await postClaim({
+          command_id: `${cmdBase}-c`,
+          statement: quote,
+          topic_key: topicKey,
+          scope,
         });
         if (claim?.id) {
-          await deskFetch(`/api/claims/${claim.id}/draft`, {
-            method: "POST",
-            body: JSON.stringify({
-              command_id: `${cmdBase}-d`,
-              target: dest,
-              note: `Из ${label}`,
-            }),
+          await postClaimDraft(claim.id, {
+            command_id: `${cmdBase}-d`,
+            target: dest,
+            note: `Из ${label}`,
           });
         }
         await invalidateClaimsCache();

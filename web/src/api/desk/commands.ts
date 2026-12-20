@@ -45,6 +45,9 @@ export function makeCommand(partial: Partial<Command> & { Action: string; Rev: n
     confirm_l3: partial.confirm_l3,
     page_sha256: partial.page_sha256,
     diff_comments: partial.diff_comments,
+    ...(partial.approve_plan !== undefined
+      ? { approve_plan: partial.approve_plan }
+      : {}),
   };
 }
 

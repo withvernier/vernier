@@ -1,6 +1,7 @@
 import * as React from "react";
 import { AlertTriangle, Archive, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { VirtualList } from "@/components/ui/virtual-list";
 import { cn } from "@/lib/cn";
@@ -122,35 +123,35 @@ function StreamEmptyOrErrorState({
   if (totalEntities === 0 && !hasSearch && !hasActiveFilters) {
     const branch = targetBranch?.trim();
     return (
-      <div
+      <EmptyState
         data-stream-empty-state="empty-project"
-        className="rounded-2xl border border-dashed border-border py-10 px-4 text-center space-y-1.5"
-      >
-        <p className="text-[12px] text-muted-foreground">
-          {branch
+        size="lg"
+        description={
+          branch
             ? t("stream.emptyBranch", { branch })
-            : t("stream.emptyProject")}
-        </p>
-      </div>
+            : t("stream.emptyProject")
+        }
+      />
     );
   }
 
   const allPendingResolved =
     pendingOnly && !hasSearch && activeFilterCount === 0 && totalEntities > 0;
   return (
-    <div
+    <EmptyState
       data-stream-empty-state="filtered-empty"
-      className="rounded-2xl border border-dashed border-border py-10 px-4 text-center space-y-2.5"
-    >
-      <p className="text-[12px] text-muted-foreground">
-        {allPendingResolved
+      size="lg"
+      description={
+        allPendingResolved
           ? t("stream.allDecided")
-          : t("stream.noMatches")}
-      </p>
-      <Button variant="outline" size="xs" onClick={onResetFiltersAndQuery}>
-        {t("stream.resetFilters")}
-      </Button>
-    </div>
+          : t("stream.noMatches")
+      }
+      action={
+        <Button variant="outline" size="xs" onClick={onResetFiltersAndQuery}>
+          {t("stream.resetFilters")}
+        </Button>
+      }
+    />
   );
 }
 

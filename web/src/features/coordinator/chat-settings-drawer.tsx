@@ -96,23 +96,32 @@ function SettingsModeBlock(props: ChatSettingsDrawerProps) {
         </div>
       </div>
 
-      <SegmentedTrack role="radiogroup" aria-label={t("coordinator.chatSettingsModeLabel")} data-chat-settings-mode="true" className="w-full">
+      <div role="radiogroup" aria-label={t("coordinator.chatSettingsModeLabel")} data-chat-settings-mode="true" className="grid grid-cols-3 gap-1">
         {SWITCHABLE_MODES.map((mode) => {
           const meta = COORDINATOR_MODES[mode];
           const active = currentMode === mode;
           return (
-            <SegmentedItem
-              key={mode} active={active} role="radio" aria-checked={active}
-              data-chat-settings-mode-option={mode} disabled={!enabled || isBusy || !onSetMode}
+            <button
+              key={mode}
+              type="button"
+              role="radio"
+              aria-checked={active}
+              data-chat-settings-mode-option={mode}
+              disabled={!enabled || isBusy || !onSetMode}
               onClick={() => { if (!active) void onSetMode?.({ mode }); }}
-              className="flex-1 justify-center"
+              className={cn(
+                "inline-flex h-7 items-center justify-center gap-1 rounded-full border px-2.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap disabled:pointer-events-none disabled:opacity-45",
+                active
+                  ? "border-border-strong bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/5%)]"
+                  : "border-transparent bg-surface-subtle/60 text-muted-foreground hover:border-border-subtle hover:text-foreground",
+              )}
             >
               <span className={cn("size-1.5 rounded-full shrink-0", meta.dotClass)} />
               <span>{meta.shortLabel}</span>
-            </SegmentedItem>
+            </button>
           );
         })}
-      </SegmentedTrack>
+      </div>
 
       {enabled && status?.paused_by_breaker && (
         <div role="alert" data-chat-settings-breaker="true" className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg/50 px-2.5 py-1.5 text-[11px] text-warning-fg">

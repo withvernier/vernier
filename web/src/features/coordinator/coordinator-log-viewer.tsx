@@ -16,9 +16,11 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { CopyChip } from "@/components/ui/copy-chip";
+import { EmptyState } from "@/components/ui/empty-state";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { useClipboard } from "@/components/ui/use-clipboard";
 import { cn } from "@/lib/cn";
+import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { parseStreamJsonLogEntry, type ReadableStreamLogEntry } from "./coordinator-log-parser";
 import {
   canResumeDispatch,
@@ -187,9 +189,10 @@ function LogLinesViewport({
   viewMode: LogViewMode;
   loading: boolean;
 }) {
+  const scrollFadeRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 20 }, scrollRef);
   return (
     <div
-      ref={scrollRef}
+      ref={scrollFadeRef}
       data-coordinator-log-lines="true"
       data-log-active-mode={viewMode}
       className="min-h-[260px] flex-1 overflow-auto bg-canvas/70 px-3 py-2.5 font-mono text-[11.5px] leading-[1.6]"
@@ -277,16 +280,13 @@ export function CoordinatorLogViewerView({
 
   if (!dispatch) {
     return (
-      <div
+      <EmptyState
         data-coordinator-log-empty="true"
-        className={cn(
-          "flex min-h-[340px] flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border bg-surface/65 px-6 py-10 text-center text-[12.5px] text-muted-foreground",
-          className,
-        )}
-      >
-        <Terminal className="mb-2.5 size-5 text-muted-foreground/70" />
-        Выберите запуск в списке слева, чтобы просмотреть живые логи SSE.
-      </div>
+        size="lg"
+        icon={<Terminal className="size-5" />}
+        description="Выберите запуск в списке слева, чтобы просмотреть живые логи SSE."
+        className={cn("flex min-h-[340px] flex-1 flex-col items-center justify-center rounded-xl", className)}
+      />
     );
   }
 

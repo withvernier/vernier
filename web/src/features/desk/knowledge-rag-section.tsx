@@ -1,46 +1,52 @@
 import * as React from "react";
 import { Check, Copy, Database, Download, FileText, FolderPlus, RefreshCw, Search, Trash2 } from "lucide-react";
 import { toast } from "sonner";
-import { DeskApiError, deskFetch } from "@/api/mutator";
+import {
+  deleteRAGSourceByKey,
+  getRAGRead,
+  getRAGSearch,
+  getRAGSources,
+  postRAGModelPull,
+  postRAGReindex,
+  postRAGSource,
+  type RAGAuthority,
+  type RAGCreateSourcePayload,
+  type RAGEmbedderStatus,
+  type RAGLlamaModelStatus,
+  type RAGPullModelResponse,
+  type RAGReadResponse,
+  type RAGReindexResponse,
+  type RAGRuntimeStatus,
+  type RAGSearchHit,
+  type RAGSearchResponse,
+  type RAGSource,
+  type RAGSourcesResponse,
+  type RAGTrust,
+} from "@/api/desk/rag";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 
-export type RAGAuthority = 1 | 2 | 3 | 4;
-export type RAGTrust = "trusted" | "untrusted";
-
-export interface RAGSource {
-  source_key: string; title: string; root_path: string; authority: RAGAuthority; trust: RAGTrust;
-  include_globs?: string[]; doc_count: number; chunk_count: number; embedded_count: number; last_indexed_at?: string;
-}
-export interface RAGEmbedderStatus { provider: string; model: string; available: boolean; mode: "hybrid" | "lexical_only"; }
-export interface RAGLlamaModelStatus { id: string; file: string; installed: boolean; running: boolean; size_mb: number; }
-export interface RAGRuntimeStatus {
-  llama_binary_found: boolean; llama_binary_source?: string; models_dir?: string; idle_ttl_seconds: number;
-  embed_model: RAGLlamaModelStatus; rerank_model: RAGLlamaModelStatus;
-}
-export interface RAGPullModelResponse {
-  role: "embed" | "rerank"; model: RAGLlamaModelStatus & { path?: string }; embedder?: RAGEmbedderStatus; runtime?: RAGRuntimeStatus;
-}
-export interface RAGSourcesResponse { sources: RAGSource[]; embedder?: RAGEmbedderStatus; runtime?: RAGRuntimeStatus; }
-export interface RAGCreateSourcePayload {
-  source_key: string; title: string; root_path: string; authority: RAGAuthority; trust: RAGTrust; include_globs?: string[];
-}
-export interface RAGReindexResponse {
-  indexed_docs: number; indexed_chunks: number; embedded_chunks: number; skipped_unchanged: number; mode: string;
-}
-export interface RAGSearchHit {
-  uri: string; source_key: string; title: string; section_path: string; authority: RAGAuthority;
-  trust: RAGTrust; score: number; content_sha256: string; snippet: string;
-}
-export interface RAGSearchResponse { mode: "hybrid" | "lexical_only"; hits: RAGSearchHit[]; }
-export interface RAGReadResponse {
-  uri: string; title: string; content_sha256: string; authority: RAGAuthority; trust: RAGTrust; tainted?: boolean; content?: string;
-}
+export type {
+  RAGAuthority,
+  RAGCreateSourcePayload,
+  RAGEmbedderStatus,
+  RAGLlamaModelStatus,
+  RAGPullModelResponse,
+  RAGReadResponse,
+  RAGReindexResponse,
+  RAGRuntimeStatus,
+  RAGSearchHit,
+  RAGSearchResponse,
+  RAGSource,
+  RAGSourcesResponse,
+  RAGTrust,
+};
 export interface KnowledgeRAGInitialState {
   available?: boolean; sources?: RAGSource[]; embedder?: RAGEmbedderStatus; runtime?: RAGRuntimeStatus; addFormOpen?: boolean;
   searchQuery?: string; searchResult?: RAGSearchResponse | null; activePreview?: RAGReadResponse | null;
@@ -101,73 +107,13 @@ export function formatRAGScore(score: number): string {
 
 const errMsg = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
-export async function fetchRAGSources() {
-  try {
-    const data = await deskFetch<RAGSourcesResponse>("/api/rag/sources");
-    return {
-      available: true,
-      sources: Array.isArray(data?.sources) ? data.sources : [],
-      embedder: data?.embedder,
-      runtime: data?.runtime,
-    };
-  } catch (err) {
-    if (err instanceof DeskApiError && err.status === 404) {
-      return {
-        available: false,
-        sources: [] as RAGSource[],
-        embedder: undefined as RAGEmbedderStatus | undefined,
-        runtime: undefined as RAGRuntimeStatus | undefined,
-      };
-    }
-    throw err;
-  }
-}
-
-export async function pullRAGModel(role: "embed" | "rerank" = "embed"): Promise<RAGPullModelResponse> {
-  return deskFetch<RAGPullModelResponse>("/api/rag/models/pull", {
-    method: "POST",
-    body: JSON.stringify({ role }),
-  });
-}
-
-export async function createRAGSource(payload: RAGCreateSourcePayload): Promise<RAGSource> {
-  const body: RAGCreateSourcePayload = {
-    source_key: payload.source_key.trim(),
-    title: payload.title.trim(),
-    root_path: payload.root_path.trim(),
-    authority: payload.authority,
-    trust: payload.trust,
-    ...(payload.include_globs?.length ? { include_globs: payload.include_globs } : {}),
-  };
-  const data = await deskFetch<{ source: RAGSource }>("/api/rag/sources", { method: "POST", body: JSON.stringify(body) });
-  return data.source;
-}
-
-export async function deleteRAGSource(sourceKey: string): Promise<boolean> {
-  const data = await deskFetch<{ deleted: boolean }>(`/api/rag/sources/${encodeURIComponent(sourceKey)}`, { method: "DELETE" });
-  return Boolean(data?.deleted);
-}
-
-export async function reindexRAGSources(sourceKey?: string): Promise<RAGReindexResponse> {
-  return deskFetch<RAGReindexResponse>("/api/rag/reindex", {
-    method: "POST",
-    body: JSON.stringify(sourceKey ? { source_key: sourceKey } : {}),
-  });
-}
-
-export async function searchRAGKnowledge(params: {
-  q: string; source?: string; authority?: RAGAuthority; limit?: number;
-}): Promise<RAGSearchResponse> {
-  const qs = new URLSearchParams({ q: params.q.trim(), limit: String(params.limit ?? 8) });
-  if (params.source?.trim()) qs.set("source", params.source.trim());
-  if (params.authority) qs.set("authority", String(params.authority));
-  const data = await deskFetch<RAGSearchResponse>(`/api/rag/search?${qs.toString()}`);
-  return { mode: data?.mode === "hybrid" ? "hybrid" : "lexical_only", hits: Array.isArray(data?.hits) ? data.hits : [] };
-}
-
-export async function readRAGDocument(uri: string, maxBytes = 12000): Promise<RAGReadResponse> {
-  return deskFetch<RAGReadResponse>(`/api/rag/read?${new URLSearchParams({ uri, max_bytes: String(maxBytes) })}`);
-}
+export const fetchRAGSources = getRAGSources;
+export const pullRAGModel = postRAGModelPull;
+export const createRAGSource = postRAGSource;
+export const deleteRAGSource = deleteRAGSourceByKey;
+export const reindexRAGSources = postRAGReindex;
+export const searchRAGKnowledge = getRAGSearch;
+export const readRAGDocument = getRAGRead;
 
 export async function copyRAGUri(uri: string): Promise<boolean> {
   if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return false;
@@ -307,9 +253,9 @@ function RAGSearchHitCard({ hit, copiedUri, preview, loadingUri, onCopyUri, onTo
             <span>sha:{preview.content_sha256.slice(0, 12)}</span>
             {preview.tainted && <Badge variant="warning">tainted</Badge>}
           </div>
-          <div className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-foreground-secondary [overflow-wrap:anywhere]">
+          <ScrollFade fadeSize={16} className="max-h-60 overflow-y-auto whitespace-pre-wrap break-words text-[12.5px] leading-relaxed text-foreground-secondary [overflow-wrap:anywhere]">
             {preview.content || t("rag.emptyContent")}
-          </div>
+          </ScrollFade>
         </div>
       )}
     </div>
@@ -502,7 +448,7 @@ function RAGSearchSection({ sources, search }: { sources: RAGSource[]; search: R
             <span className="font-mono">{search.result.mode === "hybrid" ? t("knowledge.searchModeHybrid") : t("rag.lexicalOnly")}</span>
           </div>
           {search.result.hits.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-border p-4 text-center text-[12px] text-muted-foreground">{t("rag.noSearchHits")}</div>
+            <EmptyState size="sm">{t("rag.noSearchHits")}</EmptyState>
           ) : (
             search.result.hits.map((hit) => (
               <RAGSearchHitCard
@@ -550,14 +496,15 @@ export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialS
       </div>
       <ScrollFade className={cn("min-h-0 flex-1 space-y-4 overflow-y-auto", isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5")}>
         {!isLive ? (
-          <div data-rag-offline="true" className="rounded-2xl border border-dashed border-border p-6 text-center text-[12.5px] text-muted-foreground">
+          <EmptyState data-rag-offline="true">
             {tr("rag.offlineNotice")}
-          </div>
+          </EmptyState>
         ) : !src.available ? (
-          <div data-rag-unavailable="true" className="space-y-1 rounded-2xl border border-dashed border-border p-6 text-center text-[12.5px] text-muted-foreground">
-            <p className="font-medium text-foreground-secondary">{tr("rag.unavailableTitle")}</p>
-            <p className="text-[11.5px]">{tr("rag.unavailableDesc")}</p>
-          </div>
+          <EmptyState
+            data-rag-unavailable="true"
+            title={tr("rag.unavailableTitle")}
+            description={tr("rag.unavailableDesc")}
+          />
         ) : (
           <>
             <RAGRuntimeBar embedder={src.embedder} runtime={src.runtime} pulling={src.pulling} onPullModel={(role) => void src.pullModel(role)} />
@@ -568,11 +515,9 @@ export function KnowledgeRAGSection({ isLive = true, isOverlay = false, initialS
                 <span className="font-mono">{src.sources.length}</span>
               </div>
               {src.loading ? (
-                <div className="rounded-xl border border-dashed border-border p-4 text-center text-[12px] text-muted-foreground">{tr("rag.loadingSources")}</div>
+                <EmptyState size="sm">{tr("rag.loadingSources")}</EmptyState>
               ) : src.sources.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-border p-5 text-center text-[12px] text-muted-foreground">
-                  {tr("rag.noSourcesHint")}
-                </div>
+                <EmptyState size="sm">{tr("rag.noSourcesHint")}</EmptyState>
               ) : (
                 <div className="space-y-1.5">
                   {src.sources.map((item) => (

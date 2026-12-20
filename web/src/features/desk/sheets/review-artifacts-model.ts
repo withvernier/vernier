@@ -1,25 +1,27 @@
-import { DeskApiError, deskFetch } from "@/api/mutator";
+import {
+  getReviewArtifactContent,
+  getReviewArtifacts,
+  type ReviewArtifact,
+  type ReviewArtifactKind,
+  type ReviewArtifactProvenance,
+  type ReviewArtifactsResponse,
+  type ReviewArtifactVariant,
+} from "@/api/desk/review-artifacts";
+import { DeskApiError } from "@/api/mutator";
 import { t } from "@/lib/i18n";
 
-export type ReviewArtifactKind = "screenshot" | "command_log" | "http_trace" | "terminal_capture";
-export type ReviewArtifactProvenance = "harness_captured" | "agent_uploaded";
-export type ReviewArtifactVariant = "" | "before" | "after" | "desktop" | "mobile";
+export type {
+  ReviewArtifact,
+  ReviewArtifactKind,
+  ReviewArtifactProvenance,
+  ReviewArtifactsResponse,
+  ReviewArtifactVariant,
+};
 export type LightboxViewMode = "single" | "before" | "after" | "compare";
 export type LogLineTone = "pass" | "error" | "normal";
 export type ArtifactCaptionVerdict = "pass" | "fail" | "neutral";
 export interface FormattedArtifactCaption { text: string; verdict: ArtifactCaptionVerdict; }
 export interface ArtifactTextLoadState { content?: string; loading: boolean; error: string | null; }
-
-export interface ReviewArtifact {
-  id: number; request_id?: number | null; run_id?: number | null;
-  task_key: string; part_key: string; tree_sha: string;
-  kind: ReviewArtifactKind; provenance: ReviewArtifactProvenance;
-  caption: string; group_key: string; variant: ReviewArtifactVariant;
-  media_type: string; size_bytes: number; blob_sha256: string;
-  content_url: string; created_at: string;
-}
-
-export interface ReviewArtifactsResponse { artifacts: ReviewArtifact[]; }
 export interface BeforeAfterPair { groupKey: string; before: ReviewArtifact; after: ReviewArtifact; }
 export interface PartitionedLogArtifacts { primary: ReviewArtifact[]; superseded: ReviewArtifact[]; }
 
@@ -171,7 +173,7 @@ export function classifyLogLine(line: string): LogLineTone {
 export async function fetchReviewArtifacts(requestId: number): Promise<ReviewArtifact[]> {
   if (!Number.isFinite(requestId) || requestId <= 0) return [];
   try {
-    const data = await deskFetch<ReviewArtifactsResponse>(`/api/review-artifacts?request_id=${encodeURIComponent(String(requestId))}`);
+    const data = await getReviewArtifacts(requestId);
     return Array.isArray(data?.artifacts) ? data.artifacts : [];
   } catch { return []; }
 }
@@ -187,15 +189,8 @@ export async function fetchReviewArtifactsBatch(requestIds: readonly number[]): 
 
 export async function fetchReviewArtifactText(contentUrl: string): Promise<string> {
   if (!isSafeArtifactUrl(contentUrl)) throw new DeskApiError(400, t("sheet.artifactsInvalidPath"));
-  const headers = new Headers({ "X-VRN-Desk": "1" });
-  let response = await fetch(contentUrl, { method: "GET", headers, credentials: "same-origin" });
-  if (response.status === 403) {
-    await fetch("/", { method: "GET", credentials: "same-origin", cache: "no-store" }).catch(() => undefined);
-    response = await fetch(contentUrl, { method: "GET", headers, credentials: "same-origin" });
-  }
-  if (!response.ok) throw new DeskApiError(response.status, response.statusText || `HTTP ${response.status}`);
-  const raw = await response.text();
-  if ((response.headers.get("content-type") ?? "").includes("application/json") && raw.trim()) {
+  const { text: raw, contentType } = await getReviewArtifactContent(contentUrl);
+  if (contentType.includes("application/json") && raw.trim()) {
     try { return JSON.stringify(JSON.parse(raw), null, 2); } catch { return raw; }
   }
   return raw;

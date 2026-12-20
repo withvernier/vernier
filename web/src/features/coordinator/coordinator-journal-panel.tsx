@@ -5,6 +5,7 @@ import {
 import { toast } from "sonner";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { EmptyState } from "@/components/ui/empty-state";
 import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { MarkdownProse } from "@/components/ui/markdown";
@@ -338,19 +339,15 @@ export function CoordinatorJournalPanelView({
         </SmoothCollapse>
       )}
       {!enabled && entries.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-8 text-center text-[12.5px] text-muted-foreground">
-          {tr("coordinator.journalLiveOnly")}
-        </div>
+        <EmptyState>{tr("coordinator.journalLiveOnly")}</EmptyState>
       ) : loading && entries.length === 0 ? (
-        <div className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-8 text-center text-[12.5px] text-muted-foreground">
-          {tr("coordinator.journalLoading")}
-        </div>
+        <EmptyState>{tr("coordinator.journalLoading")}</EmptyState>
       ) : groups.length === 0 ? (
-        <div data-journal-empty="true" className="rounded-2xl border border-dashed border-border bg-surface/75 px-5 py-8 text-center text-[12.5px] text-muted-foreground">
+        <EmptyState data-journal-empty="true">
           {pinnedOnly
             ? tr("coordinator.journalEmptyPinned")
             : tr("coordinator.journalEmptyAll")}
-        </div>
+        </EmptyState>
       ) : (
         <div className="space-y-4">
           {groups.map((group) => (

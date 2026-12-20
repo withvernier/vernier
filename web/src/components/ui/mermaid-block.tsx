@@ -23,23 +23,92 @@ const MERMAID_SECURE_KEYS = [
   "secure", "securityLevel", "startOnLoad", "maxTextSize", "htmlLabels", "suppressErrorRendering",
 ];
 
-// Hex equivalents of Warm Alabaster (light) & Smoked Graphite (dark) tokens:
-// Mermaid's khroma engine requires hex/rgb/hsl rather than oklch()/var().
-const PALETTES = {
+type MermaidPaletteKey =
+  | "bg" | "nodeBg" | "nodeBorder" | "text" | "textMuted"
+  | "secBg" | "secBorder" | "clusterBg" | "clusterBorder"
+  | "line" | "actorLine" | "noteBg" | "noteBorder";
+
+const TOKEN_VAR_MAP: Record<MermaidPaletteKey, string> = {
+  bg: "--surface",
+  nodeBg: "--surface-subtle",
+  nodeBorder: "--border-strong",
+  text: "--foreground",
+  textMuted: "--foreground-secondary",
+  secBg: "--c4-bg",
+  secBorder: "--c4-border",
+  clusterBg: "--canvas",
+  clusterBorder: "--border",
+  line: "--muted-foreground",
+  actorLine: "--border-strong",
+  noteBg: "--warning-bg",
+  noteBorder: "--warning-border",
+};
+
+// Canonical OKLCH fallbacks matching globals.css when computed CSS tokens are unavailable (SSR/jsdom).
+const FALLBACK_OKLCH: Record<MermaidTheme, Record<MermaidPaletteKey, string>> = {
   light: {
-    bg: "#ffffff", nodeBg: "#f4f3ef", nodeBorder: "#c9c6be", text: "#1d2028", textMuted: "#3e424d",
-    secBg: "#eef4f6", secBorder: "#b9cdd4", clusterBg: "#faf9f6", clusterBorder: "#dedcd5",
-    line: "#6a6f7c", actorLine: "#8e93a0", noteBg: "#f9f5e8", noteBorder: "#dfd1a7",
+    bg: "oklch(1 0 0)", nodeBg: "oklch(0.948 0.004 85)", nodeBorder: "oklch(0.805 0.008 85)",
+    text: "oklch(0.165 0.008 260)", textMuted: "oklch(0.34 0.009 260)",
+    secBg: "oklch(0.958 0.016 215)", secBorder: "oklch(0.858 0.036 215)",
+    clusterBg: "oklch(0.968 0.003 85)", clusterBorder: "oklch(0.888 0.005 85)",
+    line: "oklch(0.47 0.01 260)", actorLine: "oklch(0.62 0.01 260)",
+    noteBg: "oklch(0.966 0.034 82)", noteBorder: "oklch(0.868 0.074 78)",
   },
   dark: {
-    bg: "#1c1d21", nodeBg: "#26282e", nodeBorder: "#4a4e59", text: "#e7e6e1", textMuted: "#b9bcc6",
-    secBg: "#212c30", secBorder: "#3f5d66", clusterBg: "#18191d", clusterBorder: "#353841",
-    line: "#8b909d", actorLine: "#6c717e", noteBg: "#2d2a22", noteBorder: "#5b5036",
+    bg: "oklch(0.192 0.007 260)", nodeBg: "oklch(0.232 0.008 260)", nodeBorder: "oklch(0.40 0.01 260)",
+    text: "oklch(0.945 0.005 85)", textMuted: "oklch(0.815 0.008 255)",
+    secBg: "oklch(0.26 0.02 210)", secBorder: "oklch(0.44 0.045 210)",
+    clusterBg: "oklch(0.145 0.006 260)", clusterBorder: "oklch(0.30 0.009 260)",
+    line: "oklch(0.675 0.010 255)", actorLine: "oklch(0.54 0.01 255)",
+    noteBg: "oklch(0.28 0.025 78)", noteBorder: "oklch(0.46 0.05 76)",
   },
-} as const;
+};
+
+function linearToSrgbByte(c: number): number {
+  const clamped = Math.max(0, Math.min(1, c));
+  const srgb = clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * clamped ** (1 / 2.4) - 0.055;
+  return Math.round(Math.max(0, Math.min(1, srgb)) * 255);
+}
+
+function cssColorToMermaidRgb(raw: string, fallbackOklch: string): string {
+  const trimmed = raw.trim();
+  if (/^rgba?\(/i.test(trimmed) || /^hsla?\(/i.test(trimmed)) return trimmed;
+  const source = trimmed.startsWith("oklch(") ? trimmed : fallbackOklch;
+  const match = /oklch\(\s*([\d.]+%?)\s+([\d.]+)\s+([\d.]+)/i.exec(source);
+  if (!match) return "rgb(128, 128, 128)";
+  const l = match[1].endsWith("%") ? Number.parseFloat(match[1]) / 100 : Number.parseFloat(match[1]);
+  const c = Number.parseFloat(match[2]);
+  const hRad = (Number.parseFloat(match[3]) * Math.PI) / 180;
+  const a = c * Math.cos(hRad);
+  const b = c * Math.sin(hRad);
+  const l_ = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
+  const m_ = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
+  const s_ = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
+  const r = linearToSrgbByte(+4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_);
+  const g = linearToSrgbByte(-1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_);
+  const bl = linearToSrgbByte(-0.0041960863 * l_ - 0.7034186147 * m_ + 1.707614701 * s_);
+  return `rgb(${r}, ${g}, ${bl})`;
+}
+
+function resolveMermaidPalette(theme: MermaidTheme): Record<MermaidPaletteKey, string> {
+  const fallbacks = FALLBACK_OKLCH[theme];
+  const computed =
+    typeof document !== "undefined" && typeof window !== "undefined" && typeof window.getComputedStyle === "function"
+      ? window.getComputedStyle(document.documentElement)
+      : null;
+  const isDomMatchingTheme =
+    computed !== null && document.documentElement.classList.contains("dark") === (theme === "dark");
+  const out = {} as Record<MermaidPaletteKey, string>;
+  for (const key of Object.keys(TOKEN_VAR_MAP) as MermaidPaletteKey[]) {
+    const raw = isDomMatchingTheme ? computed.getPropertyValue(TOKEN_VAR_MAP[key]) : "";
+    const usable = raw.includes("/") ? "" : raw;
+    out[key] = cssColorToMermaidRgb(usable, fallbacks[key]);
+  }
+  return out;
+}
 
 function buildThemeVariables(theme: MermaidTheme): Record<string, string | boolean> {
-  const p = PALETTES[theme];
+  const p = resolveMermaidPalette(theme);
   return {
     darkMode: theme === "dark",
     fontFamily: MERMAID_FONT_STACK,

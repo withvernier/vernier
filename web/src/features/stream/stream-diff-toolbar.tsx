@@ -97,32 +97,42 @@ function DiffViewControls({
           )}
         </Button>
       </Tooltip>
-      <SegmentedTrack>
+      <div role="group" aria-label="Режим отображения диффа" className="inline-flex items-center gap-1">
         <Tooltip content="Единый вид (Unified)">
-          <SegmentedItem
-            active={viewMode === "unified"}
+          <button
+            type="button"
             aria-label="Unified"
             aria-pressed={viewMode === "unified"}
             onClick={() => onViewModeChange("unified")}
-            className="px-1.5"
+            className={cn(
+              "inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+              viewMode === "unified"
+                ? "border-border-strong bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/5%)]"
+                : "border-transparent bg-surface-subtle/60 text-muted-foreground hover:border-border-subtle hover:text-foreground",
+            )}
           >
             <Rows2 className="size-3" />
             <span className="hidden @[640px]/difftoolbar:inline">Unified</span>
-          </SegmentedItem>
+          </button>
         </Tooltip>
         <Tooltip content="Сравнение рядом (Split)">
-          <SegmentedItem
-            active={viewMode === "split"}
+          <button
+            type="button"
             aria-label="Split"
             aria-pressed={viewMode === "split"}
             onClick={() => onViewModeChange("split")}
-            className="px-1.5"
+            className={cn(
+              "inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
+              viewMode === "split"
+                ? "border-border-strong bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/5%)]"
+                : "border-transparent bg-surface-subtle/60 text-muted-foreground hover:border-border-subtle hover:text-foreground",
+            )}
           >
             <Columns2 className="size-3" />
             <span className="hidden @[640px]/difftoolbar:inline">Split</span>
-          </SegmentedItem>
+          </button>
         </Tooltip>
-      </SegmentedTrack>
+      </div>
       <Tooltip content={wrapLines ? "Без переноса" : "Перенос строк"}>
         <Button
           variant={wrapLines ? "secondary" : "ghost"}

@@ -1,7 +1,7 @@
 import * as React from "react";
 import type { ClaimView } from "@/api/generated/model";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
-import { deskFetch } from "@/api/mutator";
+import { postOobCheckDrift } from "@/api/generated/desk";
 import type { DeskInboxItem } from "@/api/use-desk-data";
 import { needsQuarantine } from "@/features/task-timeline/timeline";
 import {
@@ -249,13 +249,19 @@ function useEntityIntake({
     setDriftChecking(true);
     setDriftError(null);
     try {
-      const res = await deskFetch<OobDriftCheckResult>(
-        `/api/oob/${oob.id}/check-drift`,
-        {
-          method: "POST",
-        },
-      );
-      setDriftResult(res);
+      const res = await postOobCheckDrift(String(oob.id));
+      setDriftResult({
+        id: res.id,
+        commit_sha: res.commit_sha,
+        reflexion_ok: res.reflexion_ok,
+        divergences: res.divergences ?? undefined,
+        absences: res.absences ?? undefined,
+        affected_c4: res.affected_c4 ?? undefined,
+        affected_specs: res.affected_specs ?? undefined,
+        affected_adrs: res.affected_adrs ?? undefined,
+        stale_claims: res.stale_claims ?? undefined,
+        active_task_overlaps: res.active_task_overlaps ?? undefined,
+      });
       onRefresh?.();
     } catch (err) {
       setDriftError(
