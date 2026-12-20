@@ -72,11 +72,35 @@ func (uq *OperatorSearch) AddDocuments(repoDocs map[string]string, scope string,
 	}
 }
 
-func (uq *OperatorSearch) collectC4Candidates(archYAML string) {
-	var arch openspec.Architecture
-	if yaml.Unmarshal([]byte(archYAML), &arch) != nil {
+func (uq *OperatorSearch) addCachedDocuments(entry *universalDocsEntry, scope string, hits []rag.Hit, isRRF bool) {
+	if entry == nil {
 		return
 	}
+	for _, h := range hits {
+		if rel, matched := strings.CutPrefix(h.URI, scope); matched && rel != "" && !IsUniversalNoisePath(rel) {
+			uq.addRepoDocCandidate(rel, entry.docs[rel], h.Abstract, normalizeExternalScore(h.Score, isRRF))
+		}
+	}
+	for _, comp := range entry.c4 {
+		uq.addHit(comp.hit, comp.meta, universalHitOpts{preferredSnippet: comp.snippet, bodyLower: comp.metaLower})
+	}
+	for _, doc := range entry.items {
+		uq.addHit(doc.hit, doc.body, universalHitOpts{activeChange: doc.activeChange, bodyLower: doc.bodyLower})
+	}
+}
+
+func (uq *OperatorSearch) collectC4Candidates(archYAML string) {
+	for _, comp := range parseUniversalC4(archYAML) {
+		uq.addHit(comp.hit, comp.meta, universalHitOpts{preferredSnippet: comp.snippet, bodyLower: comp.metaLower})
+	}
+}
+
+func parseUniversalC4(archYAML string) []universalCachedC4 {
+	var arch openspec.Architecture
+	if yaml.Unmarshal([]byte(archYAML), &arch) != nil {
+		return nil
+	}
+	out := make([]universalCachedC4, 0, len(arch.Components))
 	for _, comp := range arch.Components {
 		if strings.TrimSpace(comp.ID) == "" {
 			continue
@@ -86,19 +110,29 @@ func (uq *OperatorSearch) collectC4Candidates(archYAML string) {
 		if len(comp.Capabilities) > 0 {
 			snip = fmt.Sprintf("capabilities: %s | code: %s", strings.Join(comp.Capabilities, ", "), strings.Join(comp.Code, ", "))
 		}
-		uq.addHit(UniversalSearchHit{
-			Kind: "c4", ID: "c4:" + comp.ID, Code: comp.ID, Title: comp.Name,
-			Path: "openspec/architecture.yaml", Status: "active", TargetKind: "c4", TargetID: comp.ID,
-		}, meta, universalHitOpts{preferredSnippet: snip})
+		out = append(out, universalCachedC4{
+			hit: UniversalSearchHit{
+				Kind: "c4", ID: "c4:" + comp.ID, Code: comp.ID, Title: comp.Name,
+				Path: "openspec/architecture.yaml", Status: "active", TargetKind: "c4", TargetID: comp.ID,
+			},
+			meta:      meta,
+			metaLower: strings.ToLower(strings.TrimSpace(meta)),
+			snippet:   snip,
+		})
 	}
+	return out
 }
 
 func (uq *OperatorSearch) AddState(raw json.RawMessage) {
 	var snap universalStateSnapshot
 	if json.Unmarshal(raw, &snap) == nil {
-		taskByUUID := uq.appendUniversalTasks(snap)
-		uq.appendUniversalLettersAndSources(snap, taskByUUID)
+		uq.addStateSnapshot(snap)
 	}
+}
+
+func (uq *OperatorSearch) addStateSnapshot(snap universalStateSnapshot) {
+	taskByUUID := uq.appendUniversalTasks(snap)
+	uq.appendUniversalLettersAndSources(snap, taskByUUID)
 }
 
 func (uq *OperatorSearch) AddZones(rows []dbgen.ZoneListAllRow) {
@@ -200,7 +234,7 @@ func (uq *OperatorSearch) AddRAG(rows []dbgen.RagSearchLexicalRow) {
 	}
 }
 
-func (uq *OperatorSearch) addRepoDocCandidate(relPath, body, preferredSnippet string, extScore float64) {
+func buildUniversalCachedDoc(relPath, body string) universalCachedDoc {
 	kind, code, title, status, stale, activeChange := "doc", strings.TrimSuffix(path.Base(relPath), path.Ext(relPath)), extractMarkdownTitle(body, relPath), "active", false, false
 	if m := universalADRPathRe.FindStringSubmatch(relPath); m != nil {
 		kind, code, title = "adr", m[1], extractMarkdownTitle(body, m[1])
@@ -216,10 +250,25 @@ func (uq *OperatorSearch) addRepoDocCandidate(relPath, body, preferredSnippet st
 	if (kind == "adr" || kind == "spec") && code != "" {
 		entityID = kind + ":" + code
 	}
-	uq.addHit(UniversalSearchHit{
-		Kind: kind, ID: entityID, Code: code, Title: title,
-		Path: relPath, Status: status, Stale: stale, TargetKind: "doc", TargetID: relPath,
-	}, body, universalHitOpts{preferredSnippet: preferredSnippet, extScore: extScore, activeChange: activeChange})
+	return universalCachedDoc{
+		hit: UniversalSearchHit{
+			Kind: kind, ID: entityID, Code: code, Title: title,
+			Path: relPath, Status: status, Stale: stale, TargetKind: "doc", TargetID: relPath,
+		},
+		body:         body,
+		bodyLower:    strings.ToLower(strings.TrimSpace(body)),
+		activeChange: activeChange,
+	}
+}
+
+func (uq *OperatorSearch) addRepoDocCandidate(relPath, body, preferredSnippet string, extScore float64) {
+	doc := buildUniversalCachedDoc(relPath, body)
+	uq.addHit(doc.hit, body, universalHitOpts{
+		preferredSnippet: preferredSnippet,
+		bodyLower:        doc.bodyLower,
+		extScore:         extScore,
+		activeChange:     doc.activeChange,
+	})
 }
 
 func extractADRFrontmatterStatus(body string) (string, bool) {
