@@ -7,10 +7,11 @@ import (
 )
 
 type (
-	ReflexionEdge       = reflexion.ReflexionEdge
-	ReflexionReport     = reflexion.ReflexionReport
-	ReflexionDiagnostic = reflexion.ReflexionDiagnostic
-	componentPrefix     = reflexion.ComponentPrefix
+	ReflexionEdge        = reflexion.ReflexionEdge
+	ReflexionReport      = reflexion.ReflexionReport
+	ReflexionDiagnostic  = reflexion.ReflexionDiagnostic
+	StructuralDiagnostic = reflexion.StructuralDiagnostic
+	componentPrefix      = reflexion.ComponentPrefix
 )
 
 // CheckReflexion verifies declared C4 component relations against repository code.

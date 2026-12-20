@@ -74,6 +74,15 @@ func (c *reflexionCollector) recordTSImportSpec(rel, from string, imp tsImport) 
 		}
 	}
 	c.record(from, to, "ts_import", rel+" -> "+sample)
+	if to != "" && to != from {
+		targetPath := res.File
+		if targetPath == "" {
+			targetPath = res.Candidate
+		}
+		if targetPath != "" {
+			c.checkTSInternalLeak(rel, from, targetPath, to)
+		}
+	}
 }
 
 func walkTSReflexionNode(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, isOrvalAPI bool, out *tsASTSignals) {

@@ -26,14 +26,15 @@ type ReflexionEdge struct {
 // ReflexionReport summarizes the comparison between declared C4 component relations
 // and multi-signal static evidence (imports, go:embed, HTTP/SSE, messaging, bridge) in source code.
 type ReflexionReport struct {
-	Diagnostics         []ReflexionDiagnostic `json:"diagnostics,omitempty"`
-	OK                  bool                  `json:"ok"`
-	ObservedEdges       int                   `json:"observed_edges"`
-	SkippedNonComponent int                   `json:"skipped_non_component,omitempty"`
-	Convergences        []ReflexionEdge       `json:"convergences"`
-	Divergences         []ReflexionEdge       `json:"divergences"`
-	Absences            []ReflexionEdge       `json:"absences"`
-	Uninstrumented      []ReflexionEdge       `json:"uninstrumented"`
+	Diagnostics           []ReflexionDiagnostic  `json:"diagnostics,omitempty"`
+	StructuralDiagnostics []StructuralDiagnostic `json:"structural_diagnostics,omitempty"`
+	OK                    bool                   `json:"ok"`
+	ObservedEdges         int                    `json:"observed_edges"`
+	SkippedNonComponent   int                    `json:"skipped_non_component,omitempty"`
+	Convergences          []ReflexionEdge        `json:"convergences"`
+	Divergences           []ReflexionEdge        `json:"divergences"`
+	Absences              []ReflexionEdge        `json:"absences"`
+	Uninstrumented        []ReflexionEdge        `json:"uninstrumented"`
 }
 
 func parseReflexionAST(lang langast.Language, src []byte) (*gotreesitter.Tree, *gotreesitter.Language) {

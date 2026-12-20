@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"vernier/internal/openspec/core"
+
+	gotreesitter "github.com/odvcencio/gotreesitter"
 )
 
 const (
@@ -28,6 +30,7 @@ type ErosionBudget struct {
 	MaxFileLines  int     `json:"max_file_lines"`
 	MaxCloneRatio float64 `json:"max_clone_ratio"`
 	CloneWindow   int     `json:"clone_window,omitempty"`
+	MaxNesting    int     `json:"max_nesting,omitempty"`
 }
 
 // DefaultErosionBudget returns the standard erosion limits.
@@ -48,12 +51,16 @@ func normalizeBudget(b ErosionBudget) ErosionBudget {
 	if b.CloneWindow <= 0 {
 		b.CloneWindow = DefaultCloneWindow
 	}
+	if b.MaxNesting < 0 {
+		b.MaxNesting = 0
+	}
 	return b
 }
 
 // ErosionViolation describes a single budget violation or parse diagnostic.
 type ErosionViolation struct {
 	File        string            `json:"file"`
+	Line        int               `json:"line,omitempty"`
 	Symbol      string            `json:"symbol,omitempty"`
 	Language    string            `json:"language,omitempty"`
 	Scope       string            `json:"scope,omitempty"`
@@ -78,6 +85,7 @@ type ErosionMetrics struct {
 	Functions       int            `json:"functions"`
 	MaxFuncLines    int            `json:"max_func_lines"`
 	MaxFileLines    int            `json:"max_file_lines"`
+	MaxNesting      int            `json:"max_nesting,omitempty"`
 	TotalCodeLines  int            `json:"total_code_lines"`
 	ClonedCodeLines int            `json:"cloned_code_lines"`
 	CloneRatio      float64        `json:"clone_ratio"`
@@ -214,7 +222,9 @@ func checkErosionGoFile(rel, lang, scope string, data []byte, budget ErosionBudg
 	}
 	for _, decl := range parsed.Decls {
 		if fn, ok := decl.(*ast.FuncDecl); ok {
-			recordFuncMetric(rel, lang, scope, formatFuncSymbol(fn), fset.Position(fn.End()).Line-fset.Position(fn.Pos()).Line+1, budget, report, sm)
+			startLine := fset.Position(fn.Pos()).Line
+			length := fset.Position(fn.End()).Line - startLine + 1
+			recordFuncMetric(rel, lang, scope, formatFuncSymbol(fn), startLine, length, goFuncNesting(fn), budget, report, sm)
 		}
 	}
 	if normLines := extractGoNormalizedCodeLines(rel, data, parsed, fset); len(normLines) > 0 {
@@ -222,16 +232,24 @@ func checkErosionGoFile(rel, lang, scope string, data []byte, budget ErosionBudg
 	}
 }
 
-func recordFuncMetric(rel, lang, scope, symbol string, length int, budget ErosionBudget, report *ErosionReport, sm *ErosionScopeMetrics) {
+func recordFuncMetric(rel, lang, scope, symbol string, startLine, length, nesting int, budget ErosionBudget, report *ErosionReport, sm *ErosionScopeMetrics) {
 	length = max(length, 1)
 	report.Metrics.Functions++
 	sm.Functions++
 	report.Metrics.MaxFuncLines = max(report.Metrics.MaxFuncLines, length)
 	sm.MaxFuncLines = max(sm.MaxFuncLines, length)
+	report.Metrics.MaxNesting = max(report.Metrics.MaxNesting, nesting)
+	sm.MaxNesting = max(sm.MaxNesting, nesting)
 	if length > budget.MaxFuncLines {
 		report.Violations = append(report.Violations, ErosionViolation{
-			File: rel, Symbol: symbol, Language: lang, Scope: scope, Metric: "func_lines",
+			File: rel, Line: startLine, Symbol: symbol, Language: lang, Scope: scope, Metric: "func_lines",
 			Actual: float64(length), Limit: float64(budget.MaxFuncLines),
+		})
+	}
+	if budget.MaxNesting > 0 && nesting > budget.MaxNesting {
+		report.Violations = append(report.Violations, ErosionViolation{
+			File: rel, Line: startLine, Symbol: symbol, Language: lang, Scope: scope, Metric: "func_nesting",
+			Actual: float64(nesting), Limit: float64(budget.MaxNesting),
 		})
 	}
 }
@@ -247,7 +265,7 @@ func checkErosionTreeSitterFile(rel, lang, scope string, data []byte, budget Ero
 	defer tree.Release()
 
 	seen := make(map[string]int)
-	emit := func(symbol string, lines int) {
+	emit := func(symbol string, fnNode *gotreesitter.Node) {
 		if symbol == "" {
 			symbol = "<anonymous>"
 		}
@@ -255,7 +273,9 @@ func checkErosionTreeSitterFile(rel, lang, scope string, data []byte, budget Ero
 		if seen[symbol] > 1 {
 			symbol = fmt.Sprintf("%s#%d", symbol, seen[symbol])
 		}
-		recordFuncMetric(rel, lang, scope, symbol, lines, budget, report, sm)
+		startLine := int(fnNode.StartPoint().Row) + 1
+		nesting := treeSitterFuncNesting(fnNode, grammar, lang)
+		recordFuncMetric(rel, lang, scope, symbol, startLine, astNodeLines(fnNode), nesting, budget, report, sm)
 	}
 
 	root := tree.RootNode()

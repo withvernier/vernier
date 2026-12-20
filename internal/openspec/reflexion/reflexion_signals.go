@@ -74,6 +74,7 @@ func (c *reflexionCollector) analyzeGoFile(rel, fromComp string) {
 			targetRel := strings.TrimPrefix(impPath, modPrefix)
 			if toComp := MatchComponentPrefix(c.prefixes, targetRel); toComp != "" && toComp != fromComp {
 				c.record(fromComp, toComp, "go_import", rel+" -> "+targetRel)
+				c.checkGoInternalLeak(rel, fromComp, targetRel, toComp)
 			}
 		}
 	}

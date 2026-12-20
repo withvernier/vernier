@@ -24,6 +24,7 @@ type ErosionScopeMetrics struct {
 	Functions          int            `json:"functions"`
 	MaxFuncLines       int            `json:"max_func_lines"`
 	MaxFileLines       int            `json:"max_file_lines"`
+	MaxNesting         int            `json:"max_nesting,omitempty"`
 	Violations         int            `json:"violations"`
 	NewViolations      int            `json:"new_violations,omitempty"`
 	GrownViolations    int            `json:"grown_violations,omitempty"`
@@ -222,7 +223,10 @@ func sortErosionViolations(list []ErosionViolation) {
 		if c := cmp.Compare(a.Metric, b.Metric); c != 0 {
 			return c
 		}
-		return cmp.Compare(a.Symbol, b.Symbol)
+		if c := cmp.Compare(a.Symbol, b.Symbol); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Line, b.Line)
 	})
 }
 
