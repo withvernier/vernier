@@ -59,15 +59,41 @@ struct OwnedDeskShutdownHandle: @unchecked Sendable {
 }
 
 enum DeskProcessShutdown {
-    @MainActor
-    private static var pendingTasks: [UUID: Task<Void, Never>] = [:]
+    private final class PendingState: @unchecked Sendable {
+        private let lock = NSLock()
+        private var tasks: [UUID: Task<Void, Never>] = [:]
 
-    @MainActor
-    static var hasPendingTasks: Bool { !pendingTasks.isEmpty }
+        var hasPending: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return !tasks.isEmpty
+        }
 
-    @MainActor
+        func insert(_ id: UUID, task: Task<Void, Never>) {
+            lock.lock()
+            tasks[id] = task
+            lock.unlock()
+        }
+
+        func remove(_ id: UUID) {
+            lock.lock()
+            tasks.removeValue(forKey: id)
+            lock.unlock()
+        }
+
+        func snapshot() -> [Task<Void, Never>] {
+            lock.lock()
+            defer { lock.unlock() }
+            return Array(tasks.values)
+        }
+    }
+
+    private static let state = PendingState()
+
+    nonisolated static var hasPendingTasks: Bool { state.hasPending }
+
     @discardableResult
-    static func schedule(
+    nonisolated static func schedule(
         _ handles: [OwnedDeskShutdownHandle],
         graceSeconds: TimeInterval = DeskLifecyclePolicy.stopGraceSeconds,
         pollNanoseconds: UInt64 = 50_000_000
@@ -77,28 +103,40 @@ enum DeskProcessShutdown {
             handle.process.terminate()
         }
         let id = UUID()
-        let task = Task<Void, Never> {
+        let task = Task.detached(priority: .userInitiated) {
             await terminateInParallel(
                 handles,
                 graceSeconds: graceSeconds,
                 pollNanoseconds: pollNanoseconds,
                 alreadySentTerminate: true
             )
-            await MainActor.run {
-                _ = pendingTasks.removeValue(forKey: id)
-            }
+            state.remove(id)
         }
-        pendingTasks[id] = task
+        state.insert(id, task: task)
         return task
     }
 
-    @MainActor
-    static func waitForPending() async {
-        while !pendingTasks.isEmpty {
-            let snapshot = Array(pendingTasks.values)
+    nonisolated static func waitForPending() async {
+        while true {
+            let snapshot = state.snapshot()
+            if snapshot.isEmpty { return }
             for task in snapshot {
                 await task.value
             }
+        }
+    }
+
+    /// Awaits pending shutdown off the main executor and delivers `body` via the main
+    /// CFRunLoop in `.commonModes` so AppKit's nested `_shouldTerminate` loop receives it
+    /// even when `NSApp.terminate` was invoked from a `@MainActor` task or `DispatchQueue.main`.
+    nonisolated static func notifyOnMainRunLoopWhenIdle(_ body: @escaping @Sendable () -> Void) {
+        Task.detached(priority: .userInitiated) {
+            await waitForPending()
+            let mainRunLoop = CFRunLoopGetMain()
+            CFRunLoopPerformBlock(mainRunLoop, CFRunLoopMode.commonModes.rawValue) {
+                body()
+            }
+            CFRunLoopWakeUp(mainRunLoop)
         }
     }
 

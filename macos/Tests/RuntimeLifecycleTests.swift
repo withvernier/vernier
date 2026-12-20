@@ -125,6 +125,39 @@ private func testParallelNonBlockingProcessShutdown() async throws {
     print("PASS parallel non-blocking desk shutdown and SIGKILL escalation")
 }
 
+@MainActor
+private func testTerminationReplyCompletesWhileMainQueueBlockedInNestedRunLoop() throws {
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/bin/sleep")
+    proc.arguments = ["30"]
+    try proc.run()
+
+    let handle = OwnedDeskShutdownHandle(process: proc, readHandle: nil, legacyImport: nil)
+    let task = DeskProcessShutdown.schedule([handle], graceSeconds: 0.5)
+    try XCTAssertTrue(task != nil, "scheduled shutdown handle")
+
+    final class ReplyBox: @unchecked Sendable {
+        var repliedOnMainThread = false
+    }
+    let reply = ReplyBox()
+    DeskProcessShutdown.notifyOnMainRunLoopWhenIdle {
+        reply.repliedOnMainThread = Thread.isMainThread
+        CFRunLoopStop(CFRunLoopGetMain())
+    }
+
+    // Pump CFRunLoop directly while holding the @MainActor call stack (just like AppKit's
+    // nested -[NSApplication _shouldTerminate] modal run loop when NSApp.terminate runs on MainActor).
+    let deadline = Date().addingTimeInterval(2.0)
+    while !reply.repliedOnMainThread, Date() < deadline {
+        CFRunLoopRunInMode(.defaultMode, 0.05, true)
+    }
+
+    try XCTAssertTrue(reply.repliedOnMainThread, "termination reply must fire via main CFRunLoop without deadlocking MainActor")
+    try XCTAssertFalse(proc.isRunning, "child process exited before termination reply fired")
+    try XCTAssertFalse(DeskProcessShutdown.hasPendingTasks, "pending shutdown tasks drained before reply")
+    print("PASS termination reply delivers via CFRunLoop without MainActor deadlock")
+}
+
 @main
 struct RuntimeLifecycleTests {
     @MainActor
@@ -133,5 +166,6 @@ struct RuntimeLifecycleTests {
         try testProjectDirectoryConflictSignal()
         try testSettingsStoreAndIsolatedRegistry()
         try await testParallelNonBlockingProcessShutdown()
+        try testTerminationReplyCompletesWhileMainQueueBlockedInNestedRunLoop()
     }
 }
