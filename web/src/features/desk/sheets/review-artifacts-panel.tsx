@@ -2,7 +2,7 @@ import { useQuickLookTrigger } from "@/components/ui/file-preview";
 import * as React from "react";
 import {
   AlertTriangle, Check, ChevronDown, ChevronRight, Columns2, Copy,
-  Image as ImageIcon, ShieldCheck, X, ZoomIn,
+  Image as ImageIcon, ShieldCheck, Terminal, X, ZoomIn,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -11,7 +11,7 @@ import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { VirtualList } from "@/components/ui/virtual-list";
 import { useClipboard } from "@/components/ui/use-clipboard";
 import { cn } from "@/lib/cn";
-import { t, useT } from "@/lib/i18n";
+import { plural, t, useT } from "@/lib/i18n";
 import {
   type ArtifactTextLoadState,
   buildPanelSummary,
@@ -26,6 +26,7 @@ import {
   type LightboxViewMode,
   logKindLabelOf,
   normalizeRequestIds,
+  normalizeTerminalLogLines,
   partitionAndOrderLogArtifacts,
   resolveExpectedTreeSha,
   type ReviewArtifact,
@@ -95,11 +96,18 @@ function ScreenshotThumbnailCard({ artifact, expectedTreeSha, hasPair, onOpen }:
 function LogOutputViewer({ artifactId, mediaType, content, copied, onCopy }: {
   artifactId: number; mediaType: string; content: string; copied: boolean; onCopy: () => void;
 }) {
-  const lines = React.useMemo(() => content.split(/\r?\n/), [content]);
+  const tr = useT();
+  const lines = React.useMemo(() => normalizeTerminalLogLines(content), [content]);
+  const linesLabel = plural(lines.length, {
+    one: tr("sheet.artifactsLinesCountOne"),
+    few: tr("sheet.artifactsLinesCountFew"),
+    many: tr("sheet.artifactsLinesCountMany"),
+    other: tr("sheet.artifactsLinesCountMany"),
+  });
   const renderLine = React.useCallback((line: string) => {
     const tone = classifyLogLine(line);
     return (
-      <span data-log-line-tone={tone} className={cn("block whitespace-pre-wrap break-words rounded-xs px-1",
+      <span data-log-line-tone={tone} className={cn("block min-w-max whitespace-pre rounded-xs px-1",
         tone === "error" && "bg-danger-bg/45 text-danger-fg", tone === "pass" && "bg-success-bg/40 text-success-fg", tone === "normal" && "text-foreground-secondary",
       )}>{line || " "}</span>
     );
@@ -107,14 +115,14 @@ function LogOutputViewer({ artifactId, mediaType, content, copied, onCopy }: {
   return (
     <>
       <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-        <span className="font-mono">{mediaType || "text/plain"} · {t("sheet.artifactsLinesCount", { count: lines.length })}</span>
+        <span className="font-mono">{mediaType || "text/plain"} · {linesLabel}</span>
         <Button variant="ghost" size="xs" onClick={onCopy}>
-          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}{copied ? t("common.copied") : t("common.copy")}
+          {copied ? <Check className="size-3" /> : <Copy className="size-3" />}{copied ? tr("common.copied") : tr("common.copy")}
         </Button>
       </div>
       <VirtualList as="pre" items={lines} estimateSize={20} threshold={150} overscan={20} measureDynamic
         maxHeightClassName="max-h-80" data-artifact-log-output={artifactId} renderItem={renderLine}
-        className="overflow-auto rounded-lg bg-surface-subtle/55 p-2.5 font-mono text-[11.5px] leading-relaxed" />
+        className="overflow-x-auto overflow-y-auto whitespace-pre rounded-lg bg-surface-subtle/55 p-2.5 font-mono text-[11.5px] leading-relaxed" />
     </>
   );
 }
@@ -148,6 +156,7 @@ export function ArtifactLogItem({
   const displayTitle = formatted.text || `${kindLabel} #${artifact.id}`;
   const rawTitle = artifact.caption.trim() || displayTitle;
   const isFail = formatted.verdict === "fail";
+  const isPass = formatted.verdict === "pass";
   const { copied, copy: handleCopy } = useClipboard(content, 1600);
 
   return (
@@ -155,8 +164,12 @@ export function ArtifactLogItem({
       <button type="button" onClick={() => setOpen((prev) => !prev)} aria-expanded={open}
         className="flex w-full items-start gap-2.5 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer">
         <span aria-hidden="true" data-artifact-verdict={formatted.verdict} className={cn("mt-0.5 grid size-4 shrink-0 place-items-center rounded-full",
-          isFail ? "bg-danger-bg/70 text-danger-fg" : "bg-success-bg/70 text-success-fg",
-        )}>{isFail ? <X className="size-2.5" /> : <Check className="size-2.5" />}</span>
+          isFail
+            ? "bg-danger-bg/70 text-danger-fg"
+            : isPass
+              ? "bg-success-bg/70 text-success-fg"
+              : "bg-surface-subtle text-muted-foreground",
+        )}>{isFail ? <X className="size-2.5" /> : isPass ? <Check className="size-2.5" /> : <Terminal className="size-2.5" />}</span>
         <div className="min-w-0 flex-1 space-y-0.5">
           <p data-artifact-caption={artifact.id} title={rawTitle} className="text-[12.5px] font-medium leading-snug text-foreground line-clamp-2 break-words">{displayTitle}</p>
           <ArtifactMetaRow artifact={artifact} expectedTreeSha={expectedTreeSha} kindLabel={kindLabel} />

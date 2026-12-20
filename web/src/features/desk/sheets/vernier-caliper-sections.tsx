@@ -8,7 +8,6 @@ import {
   Clock,
   FileCode2,
   GitMerge,
-  Layers,
 } from "lucide-react";
 import type { DiffFocusTarget } from "@/features/stream/stream-diff-pane";
 import { cn } from "@/lib/cn";
@@ -19,6 +18,7 @@ import type {
   EntityCalibration,
   StreamCollision,
 } from "@/lib/vernier-insights";
+import { hasWorkResultContent } from "./entity-result-card";
 
 function shortFileName(path: string): string {
   const clean = path.replace(/\/+$/, "");
@@ -395,94 +395,62 @@ interface CaliperArtifactDockProps {
 export function CaliperArtifactDock({
   entity,
   blastRadius,
-  progress,
-  hasSpecOrPlan,
   diffOpen,
-  specOpen,
   onOpenDiffSheet,
-  onOpenSpecSheet,
   onOpenC4Node,
   onHoverLinkSheet,
 }: CaliperArtifactDockProps) {
   const tr = useT();
+  const showResultLauncher = entity.hasDiff && !hasWorkResultContent(entity);
+  if (!showResultLauncher && blastRadius.c4Nodes.length === 0) return null;
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 bg-transparent px-3.5 py-2">
-      <div className="flex items-center gap-1">
-        {hasSpecOrPlan && (
-          <button
-            type="button"
-            data-flow-launcher={`spec:${entity.code}`}
-            aria-label={
-              progress
-                ? tr("sheet.caliperPlanAndCriteriaProgress", {
-                    done: progress.done,
-                    total: progress.total,
-                  })
-                : tr("sheet.caliperPlanAndCriteria")
-            }
-            onClick={onOpenSpecSheet}
-            onMouseEnter={() => onHoverLinkSheet?.(`spec:${entity.code}`)}
-            onMouseLeave={() => onHoverLinkSheet?.(null)}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer",
-              specOpen
-                ? "border-border bg-surface-subtle text-foreground"
-                : "border-transparent bg-transparent text-muted-foreground hover:border-border-subtle hover:bg-surface-subtle/70 hover:text-foreground",
-            )}
-          >
-            <Layers className="size-3 shrink-0" />
-            <span>{tr("nav.plan")}</span>
-            {progress && (
-              <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">
-                {progress.done}/{progress.total}
-              </span>
-            )}
-          </button>
-        )}
-        {entity.hasDiff && (
-          <button
-            type="button"
-            data-flow-launcher={`diff:${entity.code}`}
-            onClick={() => onOpenDiffSheet()}
-            onMouseEnter={() => onHoverLinkSheet?.(`diff:${entity.code}`)}
-            onMouseLeave={() => onHoverLinkSheet?.(null)}
-            className={cn(
-              "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer",
-              diffOpen
-                ? "border-border bg-surface-subtle text-foreground"
-                : "border-transparent bg-transparent text-muted-foreground hover:border-border-subtle hover:bg-surface-subtle/70 hover:text-foreground",
-            )}
-          >
-            <FileCode2 className="size-3 shrink-0" />
-            <span>{tr("nav.diff")}</span>
-            <span className="font-mono text-[10px] text-muted-foreground">
-              D
+      <div className="flex flex-wrap items-center gap-1.5">
+        {blastRadius.c4Nodes.length > 0 && (
+          <>
+            <span className="text-[11px] font-medium text-muted-foreground">
+              {tr("sheet.boundariesLabel")}:
             </span>
-          </button>
+            {blastRadius.c4Nodes.slice(0, 4).map((node) => (
+              <button
+                key={node.id}
+                type="button"
+                data-passport-link={`c4:${node.id}`}
+                onClick={() => onOpenC4Node?.(node.id)}
+                onMouseEnter={() => onHoverLinkSheet?.(`c4:${node.id}`)}
+                onMouseLeave={() => onHoverLinkSheet?.(null)}
+                title={tr("sheet.caliperOpenC4Sheet", {
+                  id: node.id,
+                  label: node.label,
+                })}
+                className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/50 px-2 py-0.5 font-mono text-[10.5px] font-medium text-foreground-secondary transition-colors hover:border-border hover:bg-surface-subtle hover:text-foreground cursor-pointer"
+              >
+                <Box className="size-2.5 shrink-0 text-muted-foreground" />
+                {node.id}
+              </button>
+            ))}
+          </>
         )}
       </div>
 
-      {blastRadius.c4Nodes.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1">
-          {blastRadius.c4Nodes.slice(0, 3).map((node) => (
-            <button
-              key={node.id}
-              type="button"
-              data-passport-link={`c4:${node.id}`}
-              onClick={() => onOpenC4Node?.(node.id)}
-              onMouseEnter={() => onHoverLinkSheet?.(`c4:${node.id}`)}
-              onMouseLeave={() => onHoverLinkSheet?.(null)}
-              title={tr("sheet.caliperOpenC4Sheet", {
-                id: node.id,
-                label: node.label,
-              })}
-              className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/50 px-2 py-0.5 font-mono text-[10.5px] font-medium text-foreground-secondary transition-colors hover:border-border hover:bg-surface-subtle hover:text-foreground cursor-pointer"
-            >
-              <Box className="size-2.5 shrink-0 text-muted-foreground" />
-              {node.id}
-            </button>
-          ))}
-        </div>
+      {showResultLauncher && (
+        <button
+          type="button"
+          data-flow-launcher={`diff:${entity.code}`}
+          onClick={() => onOpenDiffSheet({ section: "diff" })}
+          onMouseEnter={() => onHoverLinkSheet?.(`diff:${entity.code}`)}
+          onMouseLeave={() => onHoverLinkSheet?.(null)}
+          className={cn(
+            "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11.5px] font-medium transition-colors cursor-pointer",
+            diffOpen
+              ? "border-border bg-surface-subtle text-foreground"
+              : "border-transparent bg-transparent text-muted-foreground hover:border-border-subtle hover:bg-surface-subtle/70 hover:text-foreground",
+          )}
+        >
+          <FileCode2 className="size-3 shrink-0" />
+          <span>{tr("nav.result")}</span>
+          <span className="font-mono text-[10px] text-muted-foreground">D</span>
+        </button>
       )}
     </div>
   );

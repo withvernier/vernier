@@ -101,7 +101,7 @@ function ProjectBadgeControl({
               )}
             />
           </span>
-          <span className="hidden md:inline max-w-[140px] truncate text-[12px] font-semibold text-foreground">
+          <span className="hidden xl:inline max-w-[126px] truncate text-[12px] font-semibold text-foreground">
             {displayProject}
           </span>
         </div>
@@ -126,7 +126,7 @@ function ProjectBadgeControl({
                 )}
               />
             </span>
-            <span className="hidden md:inline max-w-[126px] truncate text-[12px] font-semibold text-foreground">
+            <span className="hidden xl:inline max-w-[118px] truncate text-[12px] font-semibold text-foreground">
               {displayProject}
             </span>
             <ChevronDown className="size-3 text-muted-foreground shrink-0" />
@@ -230,7 +230,7 @@ function useTabRailScroll(
     (behavior: ScrollBehavior) => {
       const activeEl = tabItemRefs.current.get(focusedSheetId);
       if (!activeEl) return;
-      activeEl.scrollIntoView({ inline: "end", block: "nearest", behavior });
+      activeEl.scrollIntoView({ inline: "nearest", block: "nearest", behavior });
     },
     [focusedSheetId, tabItemRefs],
   );
@@ -284,7 +284,6 @@ export function WorkspaceRail({
     focusedSheetId,
     focusAndUnfold,
     reorderSheet,
-    keepOnlyFocused,
   } = navigation;
   const tabItemRefs = React.useRef<Map<string, HTMLDivElement>>(new Map());
   const tabButtonRefs = React.useRef<Map<string, HTMLButtonElement>>(new Map());
@@ -307,7 +306,7 @@ export function WorkspaceRail({
 
   return (
     <>
-      <div className="desk-glass-island pointer-events-auto flex h-[38px] min-w-0 max-w-[860px] items-center gap-1.5 rounded-2xl px-1.5">
+      <div className="desk-glass-island pointer-events-auto flex h-[38px] min-w-0 max-w-[920px] items-center gap-1.5 rounded-2xl px-1.5">
         <ProjectBadgeControl
           availableProjects={availableProjects}
           project={project}
@@ -349,15 +348,6 @@ export function WorkspaceRail({
             hasStreamOpen={hasStreamOpen}
             pendingCount={pendingCount}
           />
-        )}
-        {!kitOpen && sheets.length >= 3 && (
-          <button
-            type="button"
-            onClick={keepOnlyFocused}
-            className="hidden xl:inline-flex shrink-0 rounded-lg px-2 py-1 text-[10.5px] whitespace-nowrap text-muted-foreground hover:bg-surface-hover/70 hover:text-foreground active:scale-[0.97] transition-all cursor-pointer"
-          >
-            {t("nav.keepOnlyFocused")}
-          </button>
         )}
       </div>
       <LiveBinaryStaleIndicator enabled={dataMode === "live"} />

@@ -1,3 +1,4 @@
+import * as React from "react";
 import { Check, Globe } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -73,24 +74,41 @@ export function LocaleMenuBody({
 
 export function LocaleMenu({ className, onSelect }: LocaleMenuProps) {
   const [locale, setLocale] = useLocale();
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [suppressTooltip, setSuppressTooltip] = React.useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const t = useT();
   const meta = getLocaleMetadata(locale);
   const handleSelect = (next: Locale) => {
     setLocale(next);
     onSelect?.(next);
   };
+  const handleOpenChange = (next: boolean) => {
+    setMenuOpen(next);
+    if (!next) {
+      setSuppressTooltip(true);
+      requestAnimationFrame(() => {
+        triggerRef.current?.blur();
+      });
+    }
+  };
 
   return (
-    <Menu>
-      <Tooltip content={t("locale.tooltip", { name: meta.nativeName })}>
+    <Menu open={menuOpen} onOpenChange={handleOpenChange}>
+      <Tooltip
+        content={t("locale.tooltip", { name: meta.nativeName })}
+        disabled={menuOpen || suppressTooltip}
+      >
         <MenuTrigger
           render={
             <Button
+              ref={triggerRef}
               variant="ghost"
               size="xs"
               aria-label={t("locale.menuAriaLabel")}
               data-locale-menu-trigger="true"
               data-active-locale={locale}
+              onPointerEnter={() => setSuppressTooltip(false)}
               className={cn(
                 "hidden sm:inline-flex gap-1 px-1.5 active:scale-[0.95]",
                 className,

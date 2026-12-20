@@ -71,11 +71,11 @@ function LogViewerActionButtons(props: {
   } = props;
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1">
-      <SegmentedTrack role="radiogroup" aria-label="Формат логов" className="h-6">
-        <SegmentedItem active={viewMode === "readable"} role="radio" aria-checked={viewMode === "readable"} data-log-view-mode="readable" onClick={() => onChangeViewMode("readable")} className="h-5 px-1.5 text-[10px]">
+      <SegmentedTrack role="radiogroup" aria-label="Формат логов">
+        <SegmentedItem active={viewMode === "readable"} role="radio" aria-checked={viewMode === "readable"} data-log-view-mode="readable" onClick={() => onChangeViewMode("readable")} className="px-2">
           Читаемый
         </SegmentedItem>
-        <SegmentedItem active={viewMode === "raw"} role="radio" aria-checked={viewMode === "raw"} data-log-view-mode="raw" onClick={() => onChangeViewMode("raw")} className="h-5 px-1.5 text-[10px]">
+        <SegmentedItem active={viewMode === "raw"} role="radio" aria-checked={viewMode === "raw"} data-log-view-mode="raw" onClick={() => onChangeViewMode("raw")} className="px-2">
           Raw JSON
         </SegmentedItem>
       </SegmentedTrack>

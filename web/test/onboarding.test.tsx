@@ -346,7 +346,7 @@ describe("OnboardingView preferences, ADR-0029 control level, and environment", 
       status: makeReadyStatus(),
     };
 
-    const htmlNoBridge = renderOnboarding({ hasMacosCLIBridge: false });
+    const htmlNoBridge = renderOnboarding({ initialStep: "environment", hasMacosCLIBridge: false });
     expect(htmlNoBridge).not.toContain('data-onboarding-install-cli="true"');
     expect(htmlNoBridge).toContain("vrn setup --install-bin");
     expect(htmlNoBridge).toContain('data-onboarding-runner="codex"');
@@ -354,6 +354,7 @@ describe("OnboardingView preferences, ADR-0029 control level, and environment", 
     expect(htmlNoBridge).toContain('data-onboarding-runner="agy"');
 
     const htmlWithBridge = renderOnboarding({
+      initialStep: "environment",
       hasMacosCLIBridge: true,
       cliBridgeStatus: {
         ok: true,
@@ -373,7 +374,7 @@ describe("OnboardingView preferences, ADR-0029 control level, and environment", 
 describe("OnboardingView repository dry-run gate, quick start, and craft grammar", () => {
   it("disables Apply until a matching dry-run preview exists, then displays planned local_only actions", () => {
     setLocale("en", { persist: false, notifyBridge: false });
-    const htmlBefore = renderOnboarding();
+    const htmlBefore = renderOnboarding({ initialStep: "repo" });
     expect(htmlBefore).toContain('data-onboarding-dry-run="true"');
     expect(htmlBefore).toMatch(/disabled=""[^>]*data-onboarding-apply-init="true"|data-onboarding-apply-init="true"[^>]*disabled=""/);
     expect(htmlBefore).not.toContain('data-onboarding-dry-run-preview="true"');
@@ -397,6 +398,7 @@ describe("OnboardingView repository dry-run gate, quick start, and craft grammar
     };
     const sig = buildInitSignature("local_only", true, false);
     const htmlAfter = renderOnboarding({
+      initialStep: "repo",
       dryRunPreview: preview,
       dryRunSignature: sig,
     });
@@ -408,7 +410,7 @@ describe("OnboardingView repository dry-run gate, quick start, and craft grammar
 
   it("renders demo sandbox and prepare-project 3-part task creation + deep-link", () => {
     setLocale("en", { persist: false, notifyBridge: false });
-    const htmlNoTask = renderOnboarding();
+    const htmlNoTask = renderOnboarding({ initialStep: "quickstart" });
     expect(htmlNoTask).toContain("vrn demo --open");
     expect(htmlNoTask).toContain('data-onboarding-open-demo="true"');
     expect(htmlNoTask).toContain('data-onboarding-prepare-project="true"');
@@ -427,6 +429,7 @@ describe("OnboardingView repository dry-run gate, quick start, and craft grammar
       status_snapshot: makeReadyStatus(),
     };
     const htmlWithTask = renderOnboarding({
+      initialStep: "quickstart",
       status: makeBareStatus({
         prepare_task: {
           exists: true,
@@ -446,10 +449,17 @@ describe("OnboardingView repository dry-run gate, quick start, and craft grammar
 
   it("keeps 4 flat DisclosureSection blocks without nested DisclosureSections", () => {
     setLocale("en", { persist: false, notifyBridge: false });
-    const html = renderOnboarding();
-    const sectionMatches = html.match(/data-disclosure-section="true"/g) ?? [];
-    expect(sectionMatches.length).toBe(4);
-    expect(html).not.toMatch(/[\u{1F300}-\u{1FAFF}]/u);
+    const steps = ["appearance", "environment", "repo", "quickstart"] as const;
+    for (const step of steps) {
+      const html = renderOnboarding({ initialStep: step });
+      const tabMatches = html.match(/data-onboarding-tab="/g) ?? [];
+      expect(tabMatches.length).toBe(4);
+      expect(html).toContain('role="tablist"');
+      expect(html).toContain(`data-onboarding-step="${step}"`);
+      expect(html).toContain(`data-onboarding-tab="${step}"`);
+      expect(html).not.toContain('data-disclosure-section="true"');
+      expect(html).not.toMatch(/[\u{1F300}-\u{1FAFF}]/u);
+    }
   });
 });
 

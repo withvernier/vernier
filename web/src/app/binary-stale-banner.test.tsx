@@ -364,6 +364,16 @@ describe("BinaryStaleIndicator persistent toast", () => {
     });
 
     expect(toastContainer.textContent).toContain("Обновите бинарник");
+
+    const toggleBtn = findNode(
+      toastContainer,
+      (n) => n.getAttribute("data-binary-stale-toggle") === "true",
+    );
+    expect(toggleBtn).not.toBeNull();
+    await React.act(async () => {
+      toggleBtn?.dispatchEvent({ type: "click", bubbles: true });
+    });
+
     expect(toastContainer.textContent).toContain("Бинарник отстаёт от main");
     expect(toastContainer.textContent).toContain(DOGFOOD_COMMAND);
     expect(toastContainer.textContent).toContain("Обновить");

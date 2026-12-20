@@ -38,6 +38,7 @@ function sheet(
   return {
     dataset: { sheetId: id, exiting: String(exiting) },
     style: {},
+    querySelector: () => null,
     getBoundingClientRect: () => rect(left, top, width, 460),
   };
 }

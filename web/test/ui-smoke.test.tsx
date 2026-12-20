@@ -297,9 +297,9 @@ describe("Desk UI sheet rendering smoke tests", () => {
     expect(search).toContain('data-desk-overlay="search"');
     expect(search).toContain('role="combobox"');
     expect(search).toContain("max-w-[900px]");
-    expect(search).not.toContain("backdrop-blur");
-    expect(search).not.toContain("bg-canvas/");
-    expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain("backdrop-blur");
+    expect(search).toContain("backdrop-blur-[4px]");
+    expect(search).toContain("bg-canvas/55");
+    expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain("backdrop-blur-[6px]");
     expect(search).toContain("Живой граф реальности");
     expect(search).toContain('role="listbox"');
   });

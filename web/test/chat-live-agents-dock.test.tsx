@@ -189,9 +189,10 @@ describe("VRN-574 R2: ChatLiveAgentsDock, manual_runs, and inline logs", () => {
     );
 
     expect(html).toContain('data-chat-live-dock="true"');
+    expect(html).toContain('data-chat-dock-placement="bottom"');
     expect(html).toContain('data-chat-dock-idle="false"');
     expect(html).toContain('data-chat-dock-active-count="3"');
-    expect(html).toContain("Активно: 3");
+    expect(html).toContain("В работе · 3");
     // Coordinator dispatches (running + stalled)
     expect(html).toContain('data-dock-dispatch-row="101"');
     expect(html).toContain('data-dock-dispatch-row="102"');
@@ -208,14 +209,42 @@ describe("VRN-574 R2: ChatLiveAgentsDock, manual_runs, and inline logs", () => {
     expect(html).toContain("vrn-574-r2");
     expect(html).toContain("feat/vrn-574-r2");
     expect(html).toContain("вручную");
-    // Ready wave + waiting queue + Start wave action
+    // Ready wave + waiting queue (single pending omits duplicate bulk start-wave button)
     expect(html).toContain('data-dock-ready-wave="true"');
-    expect(html).toContain('data-chat-dock-start-wave="true"');
+    expect(html).not.toContain('data-chat-dock-start-wave="true"');
     expect(html).toContain("VRN-579");
     expect(html).toContain('data-dock-waiting-summary="true"');
     expect(html).toContain("VRN-580");
     // ScrollFade container
     expect(html).toContain('data-chat-dock-scroll="true"');
+
+    // Bulk start-all button appears when 2+ pending dispatches are ready
+    const multiPendingHtml = renderToStaticMarkup(
+      React.createElement(ChatLiveAgentsDock, {
+        status: {
+          ...status,
+          ready_count: 2,
+          dispatches: [
+            ...(status.dispatches ?? []),
+            makeDispatch({
+              id: 104,
+              task_key: "VRN-581",
+              part_key: "R1",
+              task_title: "Вторая задача волны",
+              status: "pending_confirm",
+              profile_id: "codex",
+            }),
+          ],
+        },
+        runners: makeRunners(),
+        defaultProfile: "codex",
+        enabled: true,
+        busyAction: null,
+        onApprove: () => {},
+      }),
+    );
+    expect(multiPendingHtml).toContain('data-chat-dock-start-wave="true"');
+    expect(multiPendingHtml).toContain("Запустить все (2)");
   });
 
   it("renders calm collapsed idle state when 0 active runs and honest wave-limit warning", () => {
@@ -427,8 +456,7 @@ describe("VRN-574 R2: Topbar HQ removal, Chat live indicator, and overlay redire
           onChangeChiefProfile: () => {},
           enabled: true,
           busyAction: null,
-          initialSettingsOpen: true,
-          initialSettingsSection: "settings",
+          initialDockExpanded: true,
           onWake: () => {},
           onResetSession: () => {},
           onDecideCard: () => {},
@@ -437,10 +465,12 @@ describe("VRN-574 R2: Topbar HQ removal, Chat live indicator, and overlay redire
       ),
     );
     expect(viewHtml).toContain('data-agent-chat-overlay="true"');
-    expect(viewHtml).toContain('data-agent-chat-toggle-settings="true"');
+    expect(viewHtml).not.toContain('data-agent-chat-toggle-settings="true"');
     expect(viewHtml).toContain('data-chat-live-dock="true"');
+    expect(viewHtml).toContain('data-chat-dock-placement="bottom"');
+    expect(viewHtml).toContain('data-chat-dock-open-settings="true"');
     expect(viewHtml).toContain('data-dock-manual-run="772"');
-    expect(viewHtml).toContain('data-chat-settings-drawer="true"');
+    expect(viewHtml).not.toContain('data-chat-settings-drawer="true"');
 
     const qc = new QueryClient();
     const graph = buildRealityGraph({ entities: [], docs: [] });
@@ -477,7 +507,7 @@ describe("VRN-574 R2: Topbar HQ removal, Chat live indicator, and overlay redire
     expect(renderStage({ kind: "today" })).toContain('data-agent-chat-overlay="true"');
     const runnersRedirect = renderStage({ kind: "coordinator", tab: "runners" });
     expect(runnersRedirect).toContain('data-agent-chat-overlay="true"');
-    expect(runnersRedirect).toContain('data-chat-settings-drawer="true"');
-    expect(runnersRedirect).toContain('data-chat-settings-section="runners"');
+    expect(runnersRedirect).toContain('data-chat-dock-open-settings="true"');
+    expect(runnersRedirect).not.toContain('data-chat-settings-drawer="true"');
   });
 });

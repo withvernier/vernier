@@ -1,4 +1,4 @@
-import { Bot, Check, Info, Lock, ShieldCheck } from "lucide-react";
+import { Bot, Check, ChevronDown, Lock, ShieldCheck } from "lucide-react";
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -44,7 +44,6 @@ export function ControlLevelSelector({
       aria-label={t("coordinator.controlLevelAria")}
       data-control-level-selector="true"
       data-control-level-active={currentLevel}
-      className={cn(compact && "h-[26px] px-0.5 py-0.5")}
     >
       {CONTROL_LEVEL_ORDER.map((lvl) => {
         const meta = CONTROL_LEVELS[lvl];
@@ -79,7 +78,7 @@ export function ControlLevelSelector({
                 }
               }}
               className={cn(
-                compact && "h-5 px-1.5 font-mono text-[10.5px] font-semibold",
+                compact && "px-2 font-mono text-[11px] font-semibold",
               )}
             >
               <span className={cn("size-1.5 rounded-full shrink-0", meta.dotClass)} />
@@ -144,12 +143,12 @@ export function ControlLevelInfoMenuBody({
       <MenuSeparator />
       <div
         data-control-level-a3-locked="true"
-        className="mx-1.5 my-1 flex items-start gap-1.5 rounded-lg border border-warning-border/75 bg-warning-bg/35 px-2.5 py-1.5 text-[10.5px] text-warning-fg"
+        className="mx-1.5 my-1 flex items-start gap-1.5 rounded-lg bg-surface-subtle/60 px-2.5 py-2 text-[10.5px] text-muted-foreground"
       >
-        <Lock className="mt-0.5 size-3 shrink-0" />
+        <Lock className="mt-0.5 size-3 shrink-0 text-warning-fg/80" />
         <div className="space-y-0.5 leading-snug">
-          <div className="font-semibold">{t("coordinator.controlLevelA3LockedTitle")}</div>
-          <div className="text-foreground-secondary">
+          <div className="font-medium text-foreground-secondary">{t("coordinator.controlLevelA3LockedTitle")}</div>
+          <div>
             {t("coordinator.controlLevelA3LockedNote")}
           </div>
         </div>
@@ -169,6 +168,17 @@ export function ControlLevelSwitcherView({
 }: ControlLevelSwitcherViewProps) {
   const currentLevel = enabled ? resolveEffectiveControlLevel(autonomy) : "a0";
   const disabled = !enabled || Boolean(busyAction);
+  const currentMeta = CONTROL_LEVELS[currentLevel];
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
+  const effectiveOpen = infoMenuOpen ?? uncontrolledOpen;
+
+  const handleOpenChange = React.useCallback((next: boolean) => {
+    setUncontrolledOpen(next);
+    if (!next) {
+      requestAnimationFrame(() => triggerRef.current?.blur());
+    }
+  }, []);
 
   return (
     <span
@@ -176,24 +186,25 @@ export function ControlLevelSwitcherView({
       data-control-level-current={currentLevel}
       className="hidden md:inline-flex shrink-0 items-center gap-1"
     >
-      <ControlLevelSelector
-        currentLevel={currentLevel}
-        disabled={disabled}
-        compact
-        onSelectLevel={onSelectLevel}
-      />
-      <Menu open={infoMenuOpen}>
-        <Tooltip content={t("coordinator.controlLevelA3LockedNote")}>
+      <Menu open={effectiveOpen} onOpenChange={handleOpenChange}>
+        <Tooltip
+          content={`${currentMeta.label} — ${currentMeta.description}`}
+          disabled={effectiveOpen}
+        >
           <MenuTrigger
             render={
               <Button
+                ref={triggerRef}
                 variant="ghost"
-                size="icon-sm"
-                aria-label={t("coordinator.controlLevelInfoAria")}
-                data-control-level-info="true"
-                className="h-6 w-6 text-muted-foreground hover:text-foreground"
+                size="xs"
+                aria-label={`${t("coordinator.controlLevelAria")}: ${currentMeta.label}`}
+                data-control-level-trigger="true"
+                data-control-level={currentLevel}
+                className="h-7 gap-1.5 rounded-lg px-2 font-mono text-[11px] font-semibold text-foreground-secondary hover:text-foreground"
               >
-                <Info className="size-3" />
+                <span className={cn("size-1.5 rounded-full shrink-0", currentMeta.dotClass)} />
+                <span>{currentMeta.shortLabel}</span>
+                <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
               </Button>
             }
           />

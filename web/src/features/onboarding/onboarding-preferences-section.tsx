@@ -6,8 +6,6 @@ import {
   type ThemePreference,
   type ThemePreset,
 } from "@/app/theme";
-import { Badge } from "@/components/ui/badge";
-import { DISCLOSURE_ROW_CLASS, DisclosureSection } from "@/components/ui/disclosure-section";
 import { cn } from "@/lib/cn";
 import {
   BUNDLED_LOCALES,
@@ -30,7 +28,7 @@ export interface OnboardingPreferencesSectionProps {
 
 const ONBOARDING_CONTROL_OPTIONS: readonly {
   level: OnboardingControlLevel;
-  code: "A0" | "A1" | "A2";
+  code: "A0" | "A1" | "A2" | "A4";
   titleKey: MessageKey;
   descKey: MessageKey;
   dotClass: string;
@@ -56,13 +54,20 @@ const ONBOARDING_CONTROL_OPTIONS: readonly {
     descKey: "onboarding.controlLevelA2Desc",
     dotClass: "bg-l2-bar",
   },
+  {
+    level: "a4",
+    code: "A4",
+    titleKey: "onboarding.controlLevelA4Title",
+    descKey: "onboarding.controlLevelA4Desc",
+    dotClass: "bg-l4-bar",
+  },
 ];
 
-function LanguageRow() {
+function LanguageBlock() {
   const t = useT();
   const [locale, setLocale] = useLocale();
   return (
-    <div className={cn(DISCLOSURE_ROW_CLASS, "space-y-2")}>
+    <section className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-foreground">
           <Globe className="size-3.5 text-muted-foreground" />
@@ -76,7 +81,7 @@ function LanguageRow() {
         role="radiogroup"
         aria-label={t("onboarding.languageLabel")}
         data-onboarding-locale-picker="true"
-        className="flex flex-wrap gap-1.5"
+        className="grid grid-cols-3 gap-1.5"
       >
         {BUNDLED_LOCALES.map((item) => {
           const selected = locale === item.code;
@@ -89,25 +94,26 @@ function LanguageRow() {
               data-onboarding-locale={item.code}
               onClick={() => setLocale(item.code as Locale)}
               className={cn(
-                "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] transition-colors cursor-pointer",
+                "flex h-8 min-w-0 items-center justify-between gap-1.5 rounded-lg border px-2.5 text-[12px] transition-colors cursor-pointer outline-none",
+                "focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
                 selected
-                  ? "border-foreground/45 bg-surface-subtle font-semibold text-foreground"
-                  : "border-border-subtle bg-surface text-foreground-secondary hover:bg-surface-subtle/70 hover:text-foreground",
+                  ? "border-foreground/40 bg-surface-subtle font-medium text-foreground shadow-2xs"
+                  : "border-border/60 bg-surface/80 text-foreground-secondary hover:bg-surface-subtle/60 hover:text-foreground",
               )}
             >
-              <span className="font-mono text-[9.5px] text-muted-foreground">
+              <span className="truncate">{item.nativeName}</span>
+              <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
                 {item.shortLabel}
               </span>
-              <span>{item.nativeName}</span>
             </button>
           );
         })}
       </div>
-    </div>
+    </section>
   );
 }
 
-function ThemeRow({
+function ThemeBlock({
   themePreference,
   setThemePreference,
 }: {
@@ -115,6 +121,7 @@ function ThemeRow({
   setThemePreference: (next: ThemePreference) => void;
 }) {
   const t = useT();
+
   const renderPresetButton = (preset: ThemePreset) => {
     const selected = themePreference === preset.id;
     const label = t(`theme.preset.${preset.id}.label` as MessageKey);
@@ -127,27 +134,29 @@ function ThemeRow({
         data-onboarding-theme={preset.id}
         onClick={() => setThemePreference(preset.id)}
         className={cn(
-          "inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] transition-colors cursor-pointer",
+          "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2 text-[11px] transition-colors cursor-pointer outline-none",
+          "focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
           selected
-            ? "border-foreground/45 bg-surface-subtle font-semibold text-foreground"
-            : "border-border-subtle bg-surface text-foreground-secondary hover:bg-surface-subtle/70 hover:text-foreground",
+            ? "border-foreground/45 bg-surface font-medium text-foreground shadow-2xs"
+            : "border-border/60 bg-surface/65 text-foreground-secondary hover:bg-surface hover:text-foreground",
         )}
       >
-        <span
-          aria-hidden="true"
-          className="grid h-3 w-4 shrink-0 grid-cols-3 overflow-hidden rounded-[3px] border border-border-strong/60"
-        >
-          <span style={{ backgroundColor: preset.swatches[0] }} />
-          <span style={{ backgroundColor: preset.swatches[1] }} />
-          <span style={{ backgroundColor: preset.swatches[2] }} />
+        <span aria-hidden="true" className="inline-flex shrink-0 items-center gap-0.5">
+          {preset.swatches.slice(0, 3).map((color, idx) => (
+            <span
+              key={idx}
+              style={{ backgroundColor: color }}
+              className="size-2 rounded-full ring-1 ring-black/15 dark:ring-white/15"
+            />
+          ))}
         </span>
-        <span>{label}</span>
+        <span className="whitespace-nowrap">{label}</span>
       </button>
     );
   };
 
   return (
-    <div className={cn(DISCLOSURE_ROW_CLASS, "space-y-2")}>
+    <section className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-foreground">
           <Palette className="size-3.5 text-muted-foreground" />
@@ -160,10 +169,11 @@ function ThemeRow({
           data-onboarding-theme="system"
           onClick={() => setThemePreference("system")}
           className={cn(
-            "inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[11px] transition-colors cursor-pointer",
+            "inline-flex h-7 items-center gap-1.5 rounded-lg border px-2.5 text-[11.5px] transition-colors cursor-pointer outline-none",
+            "focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
             themePreference === "system"
-              ? "border-foreground/45 bg-surface-subtle font-semibold text-foreground"
-              : "border-border-subtle bg-surface text-foreground-secondary hover:bg-surface-subtle/70",
+              ? "border-foreground/45 bg-surface-subtle font-medium text-foreground shadow-2xs"
+              : "border-border/60 bg-surface text-foreground-secondary hover:bg-surface-subtle/60 hover:text-foreground",
           )}
         >
           <Monitor className="size-3" />
@@ -174,26 +184,30 @@ function ThemeRow({
         role="radiogroup"
         aria-label={t("onboarding.themeLabel")}
         data-onboarding-theme-picker="true"
-        className="space-y-1.5"
+        className="space-y-2 rounded-xl border border-border/60 bg-surface-subtle/35 p-2.5"
       >
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="w-11 shrink-0 text-[10.5px] font-medium text-muted-foreground">
+        <div className="flex items-start gap-2">
+          <span className="w-14 shrink-0 pt-1 text-[11px] font-medium text-muted-foreground">
             {t("onboarding.themeLightGroup")}
           </span>
-          {LIGHT_THEME_PRESETS.map(renderPresetButton)}
+          <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+            {LIGHT_THEME_PRESETS.map(renderPresetButton)}
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="w-11 shrink-0 text-[10.5px] font-medium text-muted-foreground">
+        <div className="flex items-start gap-2 border-t border-border/45 pt-2">
+          <span className="w-14 shrink-0 pt-1 text-[11px] font-medium text-muted-foreground">
             {t("onboarding.themeDarkGroup")}
           </span>
-          {DARK_THEME_PRESETS.map(renderPresetButton)}
+          <div className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+            {DARK_THEME_PRESETS.map(renderPresetButton)}
+          </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
-function ControlLevelRow({
+function ControlLevelBlock({
   controlLevel,
   disabled,
   onSelectControlLevel,
@@ -204,21 +218,22 @@ function ControlLevelRow({
 }) {
   const t = useT();
   return (
-    <div className={cn(DISCLOSURE_ROW_CLASS, "space-y-2.5")}>
+    <section className="space-y-2">
       <div className="space-y-0.5">
         <div className="flex items-center gap-1.5 text-[12px] font-medium text-foreground">
-          <ShieldCheck className="size-3.5 text-success-fg" />
+          <ShieldCheck className="size-3.5 text-muted-foreground" />
           <span>{t("onboarding.controlLevelLabel")}</span>
         </div>
-        <p className="text-[11.5px] text-muted-foreground">
+        <p className="text-[11.5px] leading-snug text-muted-foreground">
           {t("onboarding.controlLevelHint")}
         </p>
       </div>
+
       <div
         role="radiogroup"
         aria-label={t("onboarding.controlLevelLabel")}
         data-onboarding-control-level={controlLevel}
-        className="divide-y divide-border-subtle/70 rounded-lg bg-surface-subtle/25"
+        className="divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60 bg-surface-subtle/35"
       >
         {ONBOARDING_CONTROL_OPTIONS.map((opt) => {
           const active = controlLevel === opt.level;
@@ -232,18 +247,20 @@ function ControlLevelRow({
               data-onboarding-control-option={opt.level}
               onClick={() => onSelectControlLevel(opt.level)}
               className={cn(
-                "flex w-full items-start gap-2.5 px-3 py-2 text-left transition-colors cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed",
+                "flex w-full items-start gap-3 px-3.5 py-2.5 text-left transition-colors cursor-pointer outline-none",
+                "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]",
+                "disabled:opacity-60 disabled:cursor-not-allowed",
                 active
-                  ? "bg-surface-subtle/80 text-foreground"
-                  : "bg-surface text-foreground-secondary hover:bg-surface-subtle/40",
+                  ? "bg-surface text-foreground"
+                  : "bg-transparent text-foreground-secondary hover:bg-surface/65",
               )}
             >
               <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", opt.dotClass)} />
               <span className="min-w-0 flex-1 space-y-0.5">
-                <span className="block text-[12px] font-medium text-foreground">
+                <span className="block text-[12px] font-medium leading-tight text-foreground">
                   {t(opt.titleKey)}
                 </span>
-                <span className="block text-[11px] leading-snug text-muted-foreground">
+                <span className="block text-[11.5px] leading-snug text-muted-foreground">
                   {t(opt.descKey)}
                 </span>
               </span>
@@ -254,54 +271,40 @@ function ControlLevelRow({
           );
         })}
       </div>
+
       <div
         data-onboarding-a3-locked="true"
-        className="flex items-start gap-2 rounded-lg bg-warning-bg/35 px-2.5 py-2 text-[11px] text-warning-fg"
+        className="flex items-start gap-2 rounded-xl border border-border/60 bg-surface-subtle/25 px-3.5 py-2.5 text-[11.5px] text-muted-foreground"
       >
-        <Lock className="mt-0.5 size-3.5 shrink-0" />
+        <Lock className="mt-0.5 size-3.5 shrink-0 text-warning-fg" />
         <div className="space-y-0.5 leading-snug">
-          <div className="font-semibold">{t("onboarding.controlLevelA3Title")}</div>
-          <div className="text-foreground-secondary">{t("onboarding.controlLevelA3Desc")}</div>
+          <div className="font-medium text-foreground">{t("onboarding.controlLevelA3Title")}</div>
+          <div>{t("onboarding.controlLevelA3Desc")}</div>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
 export function OnboardingPreferencesSection({
   themePreference,
-  activeThemePreset,
   setThemePreference,
   controlLevel,
   controlLevelDisabled,
   onSelectControlLevel,
-  defaultOpen = true,
 }: OnboardingPreferencesSectionProps) {
-  const t = useT();
-  const activeThemeLabel = t(`theme.preset.${activeThemePreset.id}.label` as MessageKey);
   return (
-    <DisclosureSection
-      title={t("onboarding.stepPreferencesTitle")}
-      icon={<ShieldCheck className="size-3.5" />}
-      badge={
-        <Badge variant="neutral" mono>
-          {controlLevel.toUpperCase()}
-        </Badge>
-      }
-      collapsedSummary={`${activeThemeLabel} · ${controlLevel.toUpperCase()}`}
-      defaultOpen={defaultOpen}
-      testId="onboarding-preferences-section"
-    >
-      <LanguageRow />
-      <ThemeRow
+    <div data-testid="onboarding-preferences-section" className="space-y-4">
+      <LanguageBlock />
+      <ThemeBlock
         themePreference={themePreference}
         setThemePreference={setThemePreference}
       />
-      <ControlLevelRow
+      <ControlLevelBlock
         controlLevel={controlLevel}
         disabled={controlLevelDisabled}
         onSelectControlLevel={onSelectControlLevel}
       />
-    </DisclosureSection>
+    </div>
   );
 }

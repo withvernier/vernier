@@ -300,6 +300,12 @@ const LONG_DESCRIPTION = [
   "5. Keep the expand and collapse control visually grounded and readable in all 12 themes.",
   "6. Preserve zero background mismatch on active and idle desk sheets.",
   "7. Verify clean expand and re-clamp transitions without layout glitches.",
+  "8. Maintain higher clamp thresholds so concise task specifications stay completely readable.",
+  "9. Apply compact clamp limits when description sits alongside plan review and result cards.",
+  "10. Preserve accessible aria-expanded state on the expand and collapse toggle button.",
+  "11. Keep inline code spans and wrapped lists aligned within narrow sliding desk sheets.",
+  "12. Avoid solid opaque gradients that clash against subtle card surfaces.",
+  "13. Keep toggle placement clean and predictable below the clamped prose block.",
 ].join("\n");
 
 function makeGeneratedDiffLines(count: number): DiffLine[] {
@@ -329,14 +335,13 @@ describe("TaskDescriptionBlock clamping and mask-image fade", () => {
 
     expect(html).toContain('data-slot="task-description-content"');
     expect(html).toContain('data-clamped="true"');
-    expect(html).toContain("max-h-[160px]");
+    expect(html).toContain("max-h-[300px]");
     expect(html).toContain("overflow-hidden");
-    expect(html).toContain("pb-6");
     expect(html).toContain(
-      "[mask-image:linear-gradient(to_bottom,black_60%,transparent_100%)]",
+      "[mask-image:linear-gradient(to_bottom,black_78%,transparent_100%)]",
     );
     expect(html).toContain(
-      "[-webkit-mask-image:linear-gradient(to_bottom,black_60%,transparent_100%)]",
+      "[-webkit-mask-image:linear-gradient(to_bottom,black_78%,transparent_100%)]",
     );
     expect(html).toContain(
       "[&amp;_ol]:min-w-0 [&amp;_ul]:min-w-0 [&amp;_li]:min-w-0 [&amp;_li]:break-words",
@@ -344,12 +349,25 @@ describe("TaskDescriptionBlock clamping and mask-image fade", () => {
     expect(html).not.toContain("bg-gradient-to-t");
     expect(html).not.toContain("from-surface");
     expect(html).toContain('data-slot="task-description-toggle-row"');
-    expect(html).toContain("absolute inset-x-0 bottom-0");
-    expect(html).toContain("flex justify-center");
+    expect(html).toContain('data-slot="task-description-toggle"');
+    expect(html).toContain("mt-1 flex justify-start");
     expect(html).toContain("Показать полностью");
     expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain("rounded-full");
-    expect(html).toContain("border-border-subtle");
+
+    const compactHtml = renderToStaticMarkup(
+      <TaskDescriptionBlock
+        entity={makeEntity()}
+        incoming={false}
+        sourceBody={LONG_DESCRIPTION}
+        cleanTitle="Improve collapsed task description visual fade"
+        compactClamp
+      />,
+    );
+    expect(compactHtml).toContain('data-clamped="true"');
+    expect(compactHtml).toContain("max-h-[240px]");
+    expect(compactHtml).toContain(
+      "[mask-image:linear-gradient(to_bottom,black_75%,transparent_100%)]",
+    );
   });
 
   it("expands on toggle click (moving pill below prose) and re-clamps on second click", async () => {
@@ -386,11 +404,11 @@ describe("TaskDescriptionBlock clamping and mask-image fade", () => {
       expect(toggle).not.toBeNull();
 
       expect(content?.getAttribute("data-clamped")).toBe("true");
-      expect(content?.className).toContain("max-h-[160px]");
-      expect(content?.className).toContain("pb-6");
+      expect(content?.className).toContain("max-h-[300px]");
+      expect(content?.className).toContain("overflow-hidden");
       expect(content?.className).toContain("mask-image");
-      expect(toggleRow?.className).toContain("absolute inset-x-0 bottom-0");
-      expect(toggleRow?.className).toContain("flex justify-center");
+      expect(toggleRow?.className).toContain("mt-1 flex justify-start");
+      expect(toggle?.getAttribute("type")).toBe("button");
       expect(toggle?.textContent).toContain("Показать полностью");
       expect(toggle?.getAttribute("aria-expanded")).toBe("false");
 
@@ -399,11 +417,10 @@ describe("TaskDescriptionBlock clamping and mask-image fade", () => {
       });
 
       expect(content?.getAttribute("data-clamped")).toBe("false");
-      expect(content?.className).not.toContain("max-h-[160px]");
+      expect(content?.className).not.toContain("max-h-[300px]");
+      expect(content?.className).not.toContain("overflow-hidden");
       expect(content?.className).not.toContain("mask-image");
-      expect(toggleRow?.className).not.toContain("absolute");
-      expect(toggleRow?.className).toContain("mt-1.5");
-      expect(toggleRow?.className).toContain("flex justify-center");
+      expect(toggleRow?.className).toContain("mt-1 flex justify-start");
       expect(toggle?.textContent).toContain("Свернуть описание");
       expect(toggle?.getAttribute("aria-expanded")).toBe("true");
 
@@ -412,9 +429,10 @@ describe("TaskDescriptionBlock clamping and mask-image fade", () => {
       });
 
       expect(content?.getAttribute("data-clamped")).toBe("true");
-      expect(content?.className).toContain("max-h-[160px]");
+      expect(content?.className).toContain("max-h-[300px]");
+      expect(content?.className).toContain("overflow-hidden");
       expect(content?.className).toContain("mask-image");
-      expect(toggleRow?.className).toContain("absolute inset-x-0 bottom-0");
+      expect(toggleRow?.className).toContain("mt-1 flex justify-start");
       expect(toggle?.textContent).toContain("Показать полностью");
       expect(toggle?.getAttribute("aria-expanded")).toBe("false");
     } finally {

@@ -99,18 +99,15 @@ function renderHeader(e: StreamEntity): string {
   );
 }
 
-function renderCaliper(e: StreamEntity, c4Nodes: C4Node[] = []): string {
+function renderCaliper(e: StreamEntity, c4Nodes: C4Node[] = [], calibrated = false): string {
+  const baseCal = computeEntityCalibration({ entity: e, allEntities: [e] });
   return renderToStaticMarkup(
     React.createElement(VernierCaliperBar, {
       entity: e,
-      calibration: computeEntityCalibration({ entity: e, allEntities: [e] }),
+      calibration: calibrated ? { ...baseCal, status: "calibrated" } : baseCal,
       blastRadius: { c4Nodes, boundaries: [] },
-      hasSpecOrPlan: false,
-      diffOpen: false,
-      specOpen: false,
-      onOpenDiffSheet: () => {},
-      onOpenSpecSheet: () => {},
-      onOpenRelatedTask: () => {},
+      hasSpecOrPlan: false, diffOpen: false, specOpen: false,
+      onOpenDiffSheet: () => {}, onOpenSpecSheet: () => {}, onOpenRelatedTask: () => {},
     }),
   );
 }
@@ -479,57 +476,31 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     expect(renderCaliper(proposalEntity)).toBe("");
     expect(renderCaliper(needsPlanEntity)).toBe("");
 
-    const completedEntity = makeEntity({
-      isPending: false,
-      state: "evidence_complete",
-      paths: ["web/src/app.tsx"],
-      parts: [
-        {
-          key: "R1",
-          text: "Done",
-          state: "accepted",
-          paths: [],
-          requiredChecks: [],
-        },
-      ],
+    const completedWithResult = makeEntity({
+      isPending: false, state: "evidence_complete", paths: ["web/src/app.tsx"],
+      parts: [{ key: "R1", text: "Done", state: "accepted", paths: [], requiredChecks: [] }],
     });
-    const completedHtml = renderCaliper(completedEntity);
+    expect(renderCaliper(completedWithResult)).toBe("");
+
+    const completedLegacy = makeEntity({ isPending: false, state: "evidence_complete", paths: ["web/src/app.tsx"], parts: [] });
+    const completedHtml = renderCaliper(completedLegacy, [], true);
     expect(completedHtml).toContain("Проверки пройдены");
-    expect(completedHtml).toContain("C4 OK");
     expect(completedHtml).toContain('data-calibration-status="calibrated"');
     expect(completedHtml).not.toContain("Не проверено");
   });
 
   it("applies high-contrast primary CTA, teal C4 pills, subtle code-chip, and hides caliper on cancelled tasks", () => {
-    const review = makeEntity({
-      liveRef: { taskId: "t", requestId: 9, partKey: "R1" },
-    });
-    const html = renderToStaticMarkup(
-      React.createElement(DeskTaskFooter, makeFooterArgs(review)),
-    );
-    expect(html).toContain("bg-primary text-primary-foreground");
-    expect(html).toContain(
-      "border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground",
-    );
-    const quarantined = makeEntity({
-      quarantined: true,
-      liveRef: { letterId: 90 },
-    });
-    expect(
-      renderToStaticMarkup(
-        React.createElement(DeskTaskFooter, makeFooterArgs(quarantined)),
-      ),
-    ).not.toContain("bg-primary text-primary-foreground");
+    const review = makeEntity({ liveRef: { taskId: "t", requestId: 9, partKey: "R1" } });
+    const html = renderToStaticMarkup(React.createElement(DeskTaskFooter, makeFooterArgs(review)));
+    expect(html).toContain("bg-primary");
+    expect(html).toContain("text-primary-foreground");
+    expect(html).toContain("border-primary-foreground/25 bg-primary-foreground/15 text-primary-foreground");
+    const quarantined = makeEntity({ quarantined: true, liveRef: { letterId: 90 } });
+    expect(renderToStaticMarkup(React.createElement(DeskTaskFooter, makeFooterArgs(quarantined)))).not.toContain("bg-primary");
     expect(renderHeader(review)).toContain("bg-surface-subtle");
-    const cancelled = makeEntity({
-      isPending: false,
-      state: "cancelled",
-      closedStatus: "cancelled",
-    });
+    const cancelled = makeEntity({ isPending: false, state: "cancelled", closedStatus: "cancelled" });
     expect(renderCaliper(cancelled)).toBe("");
-    const caliperHtml = renderCaliper(review, [
-      { id: "desk", label: "Desk", tech: "Go", layer: "core" },
-    ]);
+    const caliperHtml = renderCaliper(makeEntity({ state: "in_progress", parts: [] }), [{ id: "desk", label: "Desk", tech: "Go", layer: "core" }], true);
     expect(caliperHtml).toContain('data-passport-link="c4:desk"');
     expect(caliperHtml).toContain("rounded-md border border-border-subtle bg-surface-subtle/50");
   });

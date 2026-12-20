@@ -37,6 +37,7 @@ export interface DiffFocusTarget {
   requestId?: number;
   filePath?: string;
   lineNum?: number;
+  section?: "summary" | "diff";
   seq?: number;
 }
 
@@ -62,7 +63,15 @@ export function collectEntityDiffTargets(entity: StreamEntity): EntityDiffTarget
   const merge = entity.liveRef?.merge;
   if (merge?.sha && GIT_SHA_RE.test(merge.sha.trim())) {
     const head = merge.sha.trim();
-    const rawBase = merge.targetHead?.trim();
+    const isThreeWayDiverged =
+      (merge.mergeMode ?? "").trim().toLowerCase() === "three_way" &&
+      (merge.commits?.length ?? 0) <= 1;
+    const matchedHistBase = entity.history
+      .find((h) => h.commitSha?.trim().toLowerCase() === head.toLowerCase())
+      ?.baseSha?.trim();
+    const rawBase = isThreeWayDiverged
+      ? matchedHistBase
+      : merge.targetHead?.trim();
     const base = rawBase && GIT_SHA_RE.test(rawBase) ? rawBase : undefined;
     pushTarget({
       id: `merge:${head}`,

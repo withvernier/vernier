@@ -14,8 +14,8 @@ export function SegmentedTrack({
     <div
       data-slot="segmented-track"
       className={cn(
-        "inline-flex items-center gap-0.5 rounded-lg border border-border-subtle bg-surface-subtle/75 p-0.5 select-none",
-        "shadow-[inset_0_1px_1.5px_oklch(0_0_0/3%)] dark:bg-black/24 dark:border-white/[0.07] dark:shadow-[inset_0_1px_2px_oklch(0_0_0/35%)]",
+        "inline-flex h-7 items-center gap-0.5 rounded-lg border border-border/70 bg-surface-subtle p-0.5 select-none",
+        "dark:bg-black/24 dark:border-white/[0.08]",
         className,
       )}
       {...props}
@@ -39,11 +39,12 @@ export function SegmentedItem({
       data-slot="segmented-item"
       data-active={active ? "true" : "false"}
       className={cn(
-        "inline-flex h-6 items-center justify-center gap-1 rounded-[6px] px-2 text-[11px] font-medium whitespace-nowrap",
+        "inline-flex h-6 items-center justify-center gap-1.5 rounded-[6px] px-2.5 text-xs font-medium whitespace-nowrap",
         "transition-[background-color,color,box-shadow] duration-150 ease-[cubic-bezier(0.22,1,0.36,1)] cursor-pointer outline-none",
         "focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
+        "disabled:pointer-events-none disabled:opacity-45",
         active
-          ? "bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/8%),0_0_0_1px_var(--border-subtle)] dark:bg-white/[0.095] dark:shadow-[0_1px_3px_oklch(0_0_0/36%),inset_0_1px_0_oklch(1_0_0/11%)]"
+          ? "bg-surface text-foreground shadow-xs ring-1 ring-border-subtle/70 dark:bg-white/[0.11] dark:ring-white/[0.08] dark:shadow-[0_1px_2px_oklch(0_0_0/35%)]"
           : "text-muted-foreground hover:text-foreground",
         className,
       )}

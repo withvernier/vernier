@@ -85,8 +85,9 @@ describe("TaskTimeline", () => {
     expect(entity.code).toBe("MAIL-406");
     expect(needsQuarantine(entity)).toBe(false);
     const html = renderToStaticMarkup(<TaskTimeline entity={entity} />);
+    expect(buildTimeline(entity).step).toBe("Новое предложение");
     for (const fragment of [
-      "Новое предложение",
+      "№406",
       text,
       row.text,
       row.required_checks[0],
@@ -115,9 +116,9 @@ describe("TaskTimeline", () => {
   it("keeps the task title, orders decisions and opens the original without approval prompts", () => {
     const entity = project(afterReview, [mergedCandidate]);
     const html = renderToStaticMarkup(<TaskTimeline entity={entity} />);
+    expect(buildTimeline(entity).step).toBe("Готово к слиянию");
     expect(html).toContain(proposal.title);
     expect(html).toContain("Исходное предложение");
-    expect(html).toContain("Готово к слиянию");
     expect(html).toContain("Принята часть R1");
     expect(html.indexOf("План утверждён")).toBeLessThan(
       html.indexOf("Принята часть R1"),
@@ -368,8 +369,13 @@ describe("TaskTimeline", () => {
     expect(html).toContain(">R2<");
     expect(html).not.toContain("R1: Read-only");
     expect(html).toMatch(/<code[^>]*>GET \/api\/agent\/merge-checks<\/code>/);
-    expect(html).toContain("4 файла · check: go test ./internal/desk");
-    expect(html).toContain("1 файл · check: bun --cwd web test");
+    expect(html).toContain("a.go");
+    expect(html).toContain("b.go");
+    expect(html).toContain("c.go");
+    expect(html).toContain("ещё +1");
+    expect(html).toContain("go test ./internal/desk");
+    expect(html).toContain("web/a.tsx");
+    expect(html).toContain("bun --cwd web test");
   });
 
   it("skips duplicate closedReason when present in system letter and hides epistemic actions on system messages", () => {
@@ -425,6 +431,7 @@ describe("TaskTimeline", () => {
         onDisputeMessage={noop}
       />,
     );
+    expect(sysCardHtml).not.toContain('aria-label="Действия с сообщением"');
     expect(sysCardHtml).not.toContain("Проверить");
     expect(sysCardHtml).not.toContain("В план");
     expect(sysCardHtml).not.toContain("Оспорить");
@@ -455,8 +462,7 @@ describe("TaskTimeline", () => {
         onDisputeMessage={noop}
       />,
     );
-    expect(userCardHtml).toContain("Проверить");
-    expect(userCardHtml).toContain("В план");
-    expect(userCardHtml).toContain("Оспорить");
+    expect(userCardHtml).toContain('aria-label="Действия с сообщением"');
+    expect(userCardHtml).toContain('aria-haspopup="menu"');
   });
 });

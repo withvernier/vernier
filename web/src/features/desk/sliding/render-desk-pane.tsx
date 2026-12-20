@@ -4,7 +4,7 @@ import { GripVertical } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { SPRING, TRANSITION } from "@/lib/motion";
 import { DeskNavContext, type DeskNavigator } from "@/lib/nav-graph";
-import { findKnowledgeDoc, sheetShortLabel, sheetAccentClass, defaultSheetWidth, SPINE_WIDTH } from "./desk-sheets";
+import { findKnowledgeDoc, sheetShortLabel, sheetAccentClass, defaultSheetWidth, SPINE_WIDTH, TRACK_PAD } from "./desk-sheets";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 import type { DeskPaneProps } from "./pane-props";
@@ -233,7 +233,7 @@ function DeskPaneFrame({ props, state, details, geometry, children }: Positioned
           ? `${SPINE_WIDTH}px`
           : trackWidth < 768
             ? `calc(100vw - 24px)`
-            : `min(${targetW}px, calc(100vw - ${sheet.kind === "stream" ? 32 : 72}px))`,
+            : `${Math.min(targetW, Math.max(320, trackWidth - stickyLeft - TRACK_PAD * 2))}px`,
       }}
       className={cn(
         "group/sheet top-0 flex h-full min-h-0 shrink-0 flex-row overflow-hidden rounded-2xl border",

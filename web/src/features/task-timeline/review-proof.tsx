@@ -1,11 +1,11 @@
-import { CheckCircle2, CircleAlert } from "lucide-react";
+import { CheckCircle2, ChevronRight, CircleAlert, ShieldCheck, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { DeskCheckOutcome, DeskScenarioEvidence } from "@/api/desk/types";
 import { getReviewArtifacts } from "@/api/desk/review-artifacts";
+import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import {
   ArtifactLogItem,
   type ReviewArtifact,
-  type ReviewArtifactsResponse,
 } from "@/features/desk/sheets/review-artifacts-panel";
 import { cn } from "@/lib/cn";
 import { useLocale, useT } from "@/lib/i18n";
@@ -127,6 +127,12 @@ export function matchingLogs(items: ReviewArtifact[], { requestId, partKey, tree
   );
 }
 
+function formatProofDuration(ms?: number | null): string {
+  if (!ms || ms <= 0) return "";
+  if (ms < 1000) return `${Math.round(ms)} мс`;
+  return `${(ms / 1000).toFixed(1)} с`;
+}
+
 function RunLogs({ requestId, partKey, tree }: LogContext) {
   const [locale] = useLocale();
   const tr = useT();
@@ -144,40 +150,159 @@ function RunLogs({ requestId, partKey, tree }: LogContext) {
     return () => { active = false; };
   }, [open, requestId, partKey, tree]);
   return (
-    <details className="p-2 text-[12px]" onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary className="cursor-pointer text-foreground-secondary">{tr("sheet.artifactsLogCommand")} · {partKey} · tree {tree.slice(0, 9)}</summary>
-      {open && <div role="status" className="mt-2 text-muted-foreground">
-        {!items ? tr("sheet.artifactsLoadingOutput") : items === "error" ? tr("sheet.artifactsLoadError")
-          : !items.length ? proofLabels[locale].noLogs
-          : items.map((item) => <ArtifactLogItem key={item.id} artifact={item} expectedTreeSha={tree} />)}
-      </div>}
-    </details>
+    <div className="py-1.5 text-[12px]">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1 text-left text-foreground-secondary transition-colors hover:bg-surface-hover/40 hover:text-foreground cursor-pointer"
+      >
+        <span className="truncate font-mono text-[11.5px]">
+          {tr("sheet.artifactsLogCommand")} · {partKey} · tree {tree.slice(0, 8)}
+        </span>
+        <ChevronRight
+          className={cn(
+            "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
+            open && "rotate-90",
+          )}
+        />
+      </button>
+      <SmoothCollapse open={open}>
+        {open && (
+          <div role="status" className="mt-1.5 px-2 text-muted-foreground">
+            {!items ? tr("sheet.artifactsLoadingOutput") : items === "error" ? tr("sheet.artifactsLoadError")
+              : !items.length ? proofLabels[locale].noLogs
+              : items.map((item) => <ArtifactLogItem key={item.id} artifact={item} expectedTreeSha={tree} />)}
+          </div>
+        )}
+      </SmoothCollapse>
+    </div>
   );
 }
 
 function OutcomeSummary({ outcomes, guardPassed }: Pick<ProofProps, "outcomes" | "guardPassed">) {
   const [locale] = useLocale();
   const labels = proofLabels[locale];
-  const tr = useT();
   return (
     <>
-      {guardPassed != null && <p className={cn("px-3 py-2", guardPassed ? "text-muted-foreground" : "text-danger-fg")}>
-        {tr(guardPassed ? "sheet.guardPassed" : "sheet.guardFailed")}
-      </p>}
+      {guardPassed != null && (
+        <div className="flex items-center justify-between gap-2 px-2 py-2">
+          <div className="flex min-w-0 items-center gap-2">
+            <ShieldCheck className={cn("size-3.5 shrink-0", guardPassed ? "text-success-fg" : "text-danger-fg")} />
+            <span className="font-mono text-[12px] font-medium text-foreground">test-guard</span>
+          </div>
+          <span
+            className={cn(
+              "inline-flex h-5 items-center rounded-md border px-1.5 text-[11px] font-medium leading-none",
+              guardPassed
+                ? "border-success-border/65 bg-success-bg/50 text-success-fg"
+                : "border-danger-border/75 bg-danger-bg/50 text-danger-fg",
+            )}
+          >
+            {guardPassed ? labels.passed : labels.failed}
+          </span>
+        </div>
+      )}
       {outcomes?.map((check) => {
         const manual = check.source === "pair_finish";
         const ok = check.passed === true && check.exit_code === 0;
-        const source = manual ? "vrn pair finish" : check.source === "evaluate" ? "vrn agent evaluate" : check.source;
+        const sourceTag = manual ? "pair" : check.source === "evaluate" ? "evaluate" : check.source;
+        const dur = formatProofDuration(check.duration_ms);
         return (
-          <p key={check.check_key} className={cn("px-3 py-2", ok ? "text-muted-foreground" : "text-danger-fg")}>
-            <code>{source}{manual ? ` --checks-passed=${check.passed}` : ""}</code>
-            {!manual && <> · {ok ? labels.passed : labels.failed}</>}
-            {manual ? <span className="block">{labels.pair}</span>
-              : <span className="block font-mono text-[11px]">{check.check_key} · exit {check.exit_code} · {check.duration_ms} ms</span>}
-          </p>
+          <div key={check.check_key} className="flex items-center justify-between gap-2 px-2 py-2">
+            <div className="flex min-w-0 items-center gap-2">
+              {manual ? (
+                <CircleAlert className="size-3.5 shrink-0 text-warning-fg" />
+              ) : ok ? (
+                <CheckCircle2 className="size-3.5 shrink-0 text-success-fg" />
+              ) : (
+                <XCircle className="size-3.5 shrink-0 text-danger-fg" />
+              )}
+              <span className="truncate font-mono text-[12px] text-foreground">
+                {manual ? labels.pair : check.check_key}
+              </span>
+              <span className="inline-flex h-5 shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle/70 px-1.5 text-[10.5px] font-medium leading-none text-muted-foreground">
+                {sourceTag}
+              </span>
+            </div>
+            <span className={cn("shrink-0 font-mono text-[11px] tabular-nums", ok ? "text-muted-foreground" : "text-danger-fg")}>
+              {manual ? (ok ? labels.passed : labels.failed) : [dur, `exit ${check.exit_code}`].filter(Boolean).join(" · ")}
+            </span>
+          </div>
         );
       })}
     </>
+  );
+}
+
+function ProofScenarioRow({
+  row,
+  state,
+  required,
+  expectedSha,
+}: {
+  row: Row;
+  state: string;
+  required?: boolean;
+  expectedSha?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [locale] = useLocale();
+  const labels = proofLabels[locale];
+  const ok = state === "passed";
+  const danger = state === "failed" || state === "dirty";
+  const Icon = ok ? CheckCircle2 : danger ? XCircle : CircleAlert;
+  return (
+    <div data-proof-state={state} className="py-1">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        className="flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-surface-hover/40 cursor-pointer"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <Icon
+            className={cn(
+              "size-3.5 shrink-0",
+              ok ? "text-success-fg" : danger ? "text-danger-fg" : "text-warning-fg",
+            )}
+          />
+          <span className="min-w-0 truncate font-mono text-[12px] font-medium text-foreground">
+            {row.scenario}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <span
+            className={cn(
+              "inline-flex h-5 items-center rounded-md border px-1.5 text-[11px] font-medium leading-none",
+              ok
+                ? "border-success-border/65 bg-success-bg/50 text-success-fg"
+                : danger
+                  ? "border-danger-border/75 bg-danger-bg/50 text-danger-fg"
+                  : "border-warning-border/75 bg-warning-bg/50 text-warning-fg",
+            )}
+          >
+            {labels[state as keyof typeof labels] ?? labels.uncertain}
+          </span>
+          <ChevronRight
+            className={cn(
+              "size-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
+              open && "rotate-90",
+            )}
+          />
+        </div>
+      </button>
+      <SmoothCollapse open={open}>
+        <div className="mt-1 space-y-0.5 pl-7 pr-2 pb-1.5 text-[11px] text-muted-foreground">
+          {required && <p>{labels.required}</p>}
+          {row.sha && gitId.test(row.sha) && <code className="block">commit {row.sha.slice(0, 12)}</code>}
+          {row.tree_sha && gitId.test(row.tree_sha) && <code className="block">tree {row.tree_sha.slice(0, 12)}</code>}
+          {row.report?.startsWith("regression=") && row.test && /^[a-zA-Z0-9_/.+-]+$/.test(row.test) && <code className="block">{row.test}</code>}
+          {row.status === "passed" && !ok && !expectedSha && <p>{labels.passed} · {labels.uncertain}</p>}
+          <RunConditions check={row} />
+        </div>
+      </SmoothCollapse>
+    </div>
   );
 }
 
@@ -188,39 +313,30 @@ export function EvidenceList(props: ProofProps) {
   const { partKey, requestId, expectedSha } = props;
   if (!rows.length && !partKey) return null;
   return (
-    <section className="min-w-0 divide-y divide-border-subtle/70 rounded-xl border border-border-subtle bg-surface-subtle/30 text-[12px] [overflow-wrap:anywhere]">
-      <div className="flex flex-wrap items-baseline gap-2 px-3 py-2">
-        <strong>{labels.checks} · {rows.length ? `${passed}/${rows.length}` : labels.missing}</strong>
+    <section className="min-w-0 divide-y divide-border/50 border-t border-border/60 pt-2.5 text-[12px] [overflow-wrap:anywhere]">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2">
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+            {labels.checks}
+          </span>
+          <span className="inline-flex h-5 items-center rounded-md border border-border-subtle bg-surface-subtle px-1.5 font-mono text-[11px] font-medium leading-none tabular-nums text-foreground-secondary">
+            {rows.length ? `${passed}/${rows.length}` : labels.missing}
+          </span>
+        </div>
         <span className="font-mono text-[11px] text-muted-foreground">
-          {[partKey, requestId && `#${requestId}`, expectedSha && gitId.test(expectedSha) && expectedSha.slice(0, 9)].filter(Boolean).join(" · ")}
+          {[partKey, requestId && `#${requestId}`, expectedSha && gitId.test(expectedSha) && expectedSha.slice(0, 8)].filter(Boolean).join(" · ")}
         </span>
       </div>
+      {rows.map(({ row, state, required }, i) => (
+        <ProofScenarioRow
+          key={i}
+          row={row}
+          state={state}
+          required={required}
+          expectedSha={expectedSha}
+        />
+      ))}
       <OutcomeSummary outcomes={props.outcomes} guardPassed={props.guardPassed} />
-      {rows.map(({ row, state, required }, i) => {
-        const ok = state === "passed";
-        const danger = state === "failed" || state === "dirty";
-        const Icon = ok ? CheckCircle2 : CircleAlert;
-        return (
-          <details key={i} data-proof-state={state} className="px-3 py-2">
-            <summary className="cursor-pointer text-foreground-secondary">
-              <span className={cn("mr-2 inline-flex items-center gap-1 align-middle font-medium",
-                ok ? "text-success-fg" : danger ? "text-danger-fg" : "text-warning-fg")}>
-                <Icon className="size-3.5 shrink-0" />
-                {labels[state] ?? labels.uncertain}
-              </span>
-              {row.scenario}
-            </summary>
-            <div className="mt-1 pl-4 text-[11px] text-muted-foreground">
-              {required && <p>{labels.required}</p>}
-              {row.sha && gitId.test(row.sha) && <code className="block">commit {row.sha}</code>}
-              {row.tree_sha && gitId.test(row.tree_sha) && <code className="block">tree {row.tree_sha}</code>}
-              {row.report?.startsWith("regression=") && row.test && /^[a-zA-Z0-9_/.+-]+$/.test(row.test) && <code className="block">{row.test}</code>}
-              {row.status === "passed" && !ok && !expectedSha && <p>{labels.passed} · {labels.uncertain}</p>}
-              <RunConditions check={row} />
-            </div>
-          </details>
-        );
-      })}
       {tree && requestId && partKey && <RunLogs key={`${requestId}/${partKey}/${tree}`} requestId={requestId} partKey={partKey} tree={tree} />}
     </section>
   );

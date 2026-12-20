@@ -5,7 +5,6 @@ import {
   MessageSquareQuote,
   Sparkles,
 } from "lucide-react";
-import { motion } from "motion/react";
 import * as React from "react";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
 import { isProposal } from "@/features/task-timeline/timeline";
@@ -13,7 +12,6 @@ import { cn } from "@/lib/cn";
 import { type DecisionLevel, LEVEL_COLOR } from "@/lib/color-coding";
 import { highlightMatch } from "@/lib/ergonomics";
 import { t, useT } from "@/lib/i18n";
-import { SPRING } from "@/lib/motion";
 import {
   computeEntityProgress,
   entityStateMeta,
@@ -25,7 +23,6 @@ import type { useStreamBatchState } from "./stream-batch-panel";
 import {
   StreamLiveDot,
   StreamLivePartBadge,
-  StreamLiveRowBar,
 } from "./stream-live-indicator";
 
 export type StreamRowVariant =
@@ -96,6 +93,9 @@ function resolveRowStatusText(
   if (variant === "maintenance") return t("stream.statusKnowledgeCheck");
   if (variant === "work") {
     if (item.kind === "group") return t("state.group");
+    if (item.state === "results_due" && item.runs.length === 0) {
+      return t("stream.statusIdle");
+    }
     return metaLabel === t("state.inProgress") ? null : metaLabel;
   }
   return null;
@@ -329,7 +329,9 @@ function StreamRowTopMeta({ item, variant, m }: StreamRowSubProps) {
                         ? "text-danger-fg"
                         : LEVEL_TEXT[item.level],
                     )
-                  : "text-muted-foreground/85",
+                  : variant === "work" && item.state === "results_due" && item.runs.length === 0
+                    ? "inline-flex shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 text-[10px] font-medium text-muted-foreground"
+                    : "text-muted-foreground/85",
               )}
             >
               {m.statusText}
@@ -499,7 +501,6 @@ export function StreamEntityRow(props: StreamEntityRowProps) {
       }}
       className={cn(
         "group relative flex w-full items-stretch transition-colors duration-150 select-none",
-        isExternalAI && "border-l-2 border-dashed border-l-border-strong/75",
         m.isFocused
           ? "bg-info-bg/40 dark:bg-info-bg/25"
           : m.isLiveWorker
@@ -509,17 +510,6 @@ export function StreamEntityRow(props: StreamEntityRowProps) {
               : "hover:bg-surface-subtle/55",
       )}
     >
-      {m.isFocused ? (
-        <motion.span
-          layoutId="stream-active-indicator"
-          aria-hidden="true"
-          transition={SPRING.indicator}
-          className="pointer-events-none absolute inset-y-1.5 left-0 w-[2.5px] rounded-r-full bg-info-fg"
-        />
-      ) : (
-        m.isLiveWorker && <StreamLiveRowBar />
-      )}
-
       {hasBatchCheckbox && (
         <StreamRowBatchCheckbox
           taskCode={item.code}

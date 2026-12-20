@@ -366,7 +366,7 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
           className={cn(
             "inset-0 flex flex-col items-center p-4 sm:p-8 outline-none",
             mode.kind === "search"
-              ? "fixed z-50 justify-start pt-[9dvh] sm:pt-[9dvh]"
+              ? "fixed z-50 justify-start pt-[9dvh] sm:pt-[9dvh] bg-canvas/55 dark:bg-canvas/70 backdrop-blur-[4px]"
               : "absolute z-40 justify-center bg-canvas/20 dark:bg-canvas/55 backdrop-blur-[6px]",
           )}
         >

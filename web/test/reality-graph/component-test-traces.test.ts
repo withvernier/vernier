@@ -83,11 +83,10 @@ test("links task and plan to each traced component without double weighting a te
   const testEdges = [...graph.edgesById.values()].filter(
     (edge) => edge.kind === "tests_component",
   );
+  expect(graph.nodesById.has("plan:VRN-801")).toBe(false);
   expect(testEdges.map((edge) => [edge.from, edge.to, edge.weight])).toEqual([
     ["task:VRN-801", "c4:geo-routes", 0.5],
     ["task:VRN-801", "c4:viewport", 0.5],
-    ["plan:VRN-801", "c4:geo-routes", 0.5],
-    ["plan:VRN-801", "c4:viewport", 0.5],
   ]);
   for (const edge of testEdges) {
     expect(edge.tier).toBe("declared");

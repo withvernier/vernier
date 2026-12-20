@@ -88,14 +88,14 @@ describe("VRN-585: StreamEntityRow active agent work indicators", () => {
 
     const html = renderRow(liveWork, "work");
 
-    // Live worker row markers, surface tint, and crisp left accent bar
+    // Live worker row markers and surface tint (left accent bar removed in redesign)
     expect(html).toContain('data-live-worker="true"');
     expect(html).toContain("bg-info-bg/20");
     expect(html).toContain("hover:bg-info-bg/30");
     expect(html).toContain("dark:bg-info-bg/15");
-    expect(html).toContain('data-live-worker-bar="true"');
-    expect(html).toContain("w-[2.5px]");
-    expect(html).toContain("bg-info-fg/75");
+    expect(html).not.toContain('data-live-worker-bar="true"');
+    expect(html).not.toContain("border-l-2");
+    expect(html).toContain("VRN-585");
 
     // Prominent StreamLiveDot with size-3 overflow-visible wrapper, ping halo, and size-2 core dot
     expect(html).toContain("size-3");
@@ -159,7 +159,7 @@ describe("VRN-585: StreamEntityRow active agent work indicators", () => {
 
     const html = renderRow(liveWaiting, "waiting");
     expect(html).toContain('data-live-worker="true"');
-    expect(html).toContain('data-live-worker-bar="true"');
+    expect(html).not.toContain('data-live-worker-bar="true"');
     expect(html).toContain('data-live-part-badge="true"');
     expect(html).toContain("animate-spin");
     expect(html).toContain("<span>R2</span>");

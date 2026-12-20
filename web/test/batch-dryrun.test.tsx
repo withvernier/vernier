@@ -218,7 +218,7 @@ describe("dry-run merge-tree batch compatibility in Desk", () => {
         React.createElement(StreamBatchControls, { batchState }),
       ),
     );
-    expect(controlsHtml).toContain("Слить (2)");
+    expect(controlsHtml).toContain("Слить готовые (2)");
     expect(controlsHtml).toContain('data-batch-merge-trigger="true"');
     expect(controlsHtml).toContain('data-batch-dryrun-verified="true"');
     expect(controlsHtml).toContain("Проверено merge-tree (dry-run)");
@@ -337,14 +337,11 @@ describe("auto-adaptive batch controls inside StreamWaitingSection", () => {
     expect(mergeOnlyHtml).toContain('data-stream-batch-inline="true"');
     expect(mergeOnlyHtml).toContain("Слить (2)");
     expect(mergeOnlyHtml).toContain('data-batch-dryrun-verified="true"');
-    expect(mergeOnlyHtml).toContain('data-stream-triage-btn="true"');
+    expect(mergeOnlyHtml).not.toContain('data-stream-triage-btn="true"');
     expect(mergeOnlyHtml).not.toContain('data-stream-batch-bar="true"');
     expect(mergeOnlyHtml).not.toContain('data-batch-dryrun-badge="true"');
     expect(mergeOnlyHtml.indexOf('data-stream-batch-inline="true"')).toBeGreaterThan(
       mergeOnlyHtml.indexOf('aria-label="Ждут решения"'),
-    );
-    expect(mergeOnlyHtml.indexOf('data-stream-batch-inline="true"')).toBeLessThan(
-      mergeOnlyHtml.indexOf('data-stream-triage-btn="true"'),
     );
 
     const greenOnlySnap: StateSnapshot = {
@@ -379,8 +376,9 @@ describe("auto-adaptive batch controls inside StreamWaitingSection", () => {
     expect(greenOnlyHtml).toContain('data-stream-batch-inline="true"');
     expect(greenOnlyHtml).toContain("Зелёные (1)");
     expect(greenOnlyHtml).not.toContain('data-stream-batch-bar="true"');
-    expect(greenOnlyHtml.indexOf('data-stream-batch-inline="true"')).toBeLessThan(
-      greenOnlyHtml.indexOf('data-stream-triage-btn="true"'),
+    expect(greenOnlyHtml).not.toContain('data-stream-triage-btn="true"');
+    expect(greenOnlyHtml.indexOf('data-stream-batch-inline="true"')).toBeGreaterThan(
+      greenOnlyHtml.indexOf('aria-label="Ждут решения"'),
     );
   });
 
@@ -433,15 +431,14 @@ describe("auto-adaptive batch controls inside StreamWaitingSection", () => {
     const html = renderStreamSheet(bothSnap, [waitingEntity]);
     const sectionIdx = html.indexOf('aria-label="Ждут решения"');
     const barIdx = html.indexOf('data-stream-batch-bar="true"');
-    const triageIdx = html.indexOf('data-stream-triage-btn="true"');
 
     expect(sectionIdx).toBeGreaterThan(-1);
     expect(barIdx).toBeGreaterThan(sectionIdx);
-    expect(barIdx).toBeGreaterThan(triageIdx);
+    expect(html).not.toContain('data-stream-triage-btn="true"');
     expect(html.slice(0, sectionIdx)).not.toContain("data-stream-batch-bar");
     expect(html).not.toContain('data-stream-batch-inline="true"');
     expect(html).not.toContain('data-batch-dryrun-badge="true"');
-    expect(html).toContain("Слить (2)");
+    expect(html).toContain("Слить готовые (2)");
     expect(html).toContain("Зелёные (1)");
     expect(html).toContain('data-batch-dryrun-verified="true"');
   });

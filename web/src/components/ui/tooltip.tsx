@@ -22,6 +22,7 @@ export function Tooltip({
   side = "bottom",
   sideOffset = 14,
   trackCursorAxis = "both",
+  disabled = false,
   className,
 }: {
   content: React.ReactNode;
@@ -29,10 +30,22 @@ export function Tooltip({
   side?: "top" | "bottom" | "left" | "right";
   sideOffset?: number;
   trackCursorAxis?: "none" | "x" | "y" | "both";
+  disabled?: boolean;
   className?: string;
 }) {
+  const [open, setOpen] = React.useState(false);
+
+  React.useEffect(() => {
+    if (disabled) setOpen(false);
+  }, [disabled]);
+
   return (
-    <BaseTooltip.Root trackCursorAxis={trackCursorAxis}>
+    <BaseTooltip.Root
+      trackCursorAxis={trackCursorAxis}
+      disabled={disabled}
+      open={disabled ? false : open}
+      onOpenChange={(next) => setOpen(disabled ? false : next)}
+    >
       <BaseTooltip.Trigger render={children} />
       <BaseTooltip.Portal>
         <BaseTooltip.Positioner

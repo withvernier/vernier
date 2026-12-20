@@ -261,7 +261,7 @@ describe("ChatActionCardMessage native chat rendering", () => {
     expect(expanded.match(/role="alert"/g)).toHaveLength(1);
     expect(expanded.split(serverReason).length - 1).toBe(1);
 
-    const serverExpiredFallback = renderToStaticMarkup(
+    const historicalExpired = renderToStaticMarkup(
       React.createElement(ChatActionCardMessage, {
         card: makeCard({ id: 56, status: "expired" }),
         enabled: true,
@@ -270,13 +270,43 @@ describe("ChatActionCardMessage native chat rendering", () => {
         onRebuildExpired: noop,
       }),
     );
+    expect(historicalExpired).toContain('data-chat-card-collapsed="true"');
+    expect(historicalExpired).toContain("Устарело");
+    expect(historicalExpired).not.toContain('role="alert"');
+    expect(historicalExpired).not.toContain('data-action-card-expired="56"');
+    expect(historicalExpired).not.toContain('data-action-card-rebuild="56"');
+
+    const historicalExpiredExpanded = renderToStaticMarkup(
+      React.createElement(ChatActionCardMessage, {
+        card: makeCard({ id: 56, status: "expired" }),
+        initialExpanded: true,
+        enabled: true,
+        busyAction: null,
+        onDecide: noop,
+        onRebuildExpired: noop,
+      }),
+    );
+    expect(historicalExpiredExpanded).toContain('data-chat-card-details="56"');
+    expect(historicalExpiredExpanded).toContain('role="alert"');
+    expect(historicalExpiredExpanded).toContain('data-action-card-rebuild="56"');
+
+    const serverExpiredFallback = renderToStaticMarkup(
+      React.createElement(ChatActionCardMessage, {
+        card: makeCard({ id: 57, status: "expired" }),
+        isLatestTurn: true,
+        enabled: true,
+        busyAction: null,
+        onDecide: noop,
+        onRebuildExpired: noop,
+      }),
+    );
     expect(serverExpiredFallback).toContain('data-chat-card-collapsed="true"');
     expect(serverExpiredFallback).toContain('role="alert"');
-    expect(serverExpiredFallback).toContain('data-action-card-expired="56"');
+    expect(serverExpiredFallback).toContain('data-action-card-expired="57"');
     expect(serverExpiredFallback).toContain(
       "Состояние проекта изменилось (409)",
     );
-    expect(serverExpiredFallback).not.toContain('data-chat-card-details="56"');
+    expect(serverExpiredFallback).not.toContain('data-chat-card-details="57"');
   });
 });
 

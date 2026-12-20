@@ -15,6 +15,7 @@ import { Input, Textarea } from "@/components/ui/input";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
+import { isTextRedundantWithBody } from "@/features/task-timeline/task-timeline-prose";
 import { type RealityGraph } from "@/lib/reality-graph";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
@@ -37,7 +38,7 @@ export function DocSheetHeader({
   onCloseSheet: () => void;
 }) {
   return (
-    <header className="shrink-0 flex h-[48px] items-center justify-between gap-2 border-b border-border-subtle px-4 overflow-hidden">
+    <header className="shrink-0 flex h-11 items-center justify-between gap-2 border-b border-border-subtle px-5 overflow-hidden">
       <div className="flex flex-1 items-center gap-2 min-w-0 overflow-hidden">
         <BookOpen className="size-3.5 text-l2-fg shrink-0" />
         <Badge
@@ -54,7 +55,7 @@ export function DocSheetHeader({
               {passport.statusMeta.label}
             </Badge>
           ) : (
-            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border-subtle bg-surface-subtle/80 px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+            <span className="inline-flex h-5 shrink-0 items-center gap-1.5 rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 text-[11px] font-medium leading-none text-muted-foreground">
               <span
                 className={cn(
                   "size-1.5 rounded-full",
@@ -171,6 +172,18 @@ export function DocTitle({
   graph?: RealityGraph;
   isIndexedFallback: boolean;
 }) {
+  const sectionsText = (activeDoc.sections ?? []).map((s) => s.body).join(" ");
+  const firstSummarySentence = (activeDoc.summary ?? "")
+    .split(/(?<=[.!?])\s+/)[0]
+    ?.trim();
+  const showSummary =
+    Boolean(activeDoc.summary?.trim()) &&
+    !isTextRedundantWithBody(activeDoc.summary, sectionsText) &&
+    !(
+      firstSummarySentence &&
+      firstSummarySentence.length >= 24 &&
+      isTextRedundantWithBody(firstSummarySentence, sectionsText)
+    );
   return (
     <header data-doc-passport="true" className="space-y-2">
       <h2 className="break-words text-[20px] font-semibold leading-tight tracking-[-0.02em] text-foreground">
@@ -189,7 +202,7 @@ export function DocTitle({
           )}
         </div>
       )}
-      {activeDoc.summary && (
+      {showSummary && (
         <p className="text-[13.5px] leading-relaxed text-foreground-secondary">
           {activeDoc.summary}
         </p>

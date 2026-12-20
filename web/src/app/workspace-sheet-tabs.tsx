@@ -181,7 +181,7 @@ function renderWorkspaceTab(
         )}
         <div
           className={cn(
-            "relative z-10 inline-flex h-[24px] items-center gap-1 rounded-[9px] px-2 font-mono text-[11px] transition-colors",
+            "relative z-10 inline-flex h-[24px] items-center gap-1 rounded-[9px] px-1.5 xl:px-2 font-mono text-[11px] transition-colors",
             isDragging &&
               "bg-surface text-foreground shadow-[0_6px_16px_-4px_oklch(0_0_0/20%)] ring-1 ring-border-strong",
             isFocused
@@ -297,7 +297,7 @@ function WorkspaceTabTrigger({
       <span
         title={compactLabel}
         className={cn(
-          "max-w-[180px] truncate",
+          "max-w-[118px] xl:max-w-[165px] truncate",
           isFocused ? "text-foreground" : sheetAccentClass(s),
         )}
       >

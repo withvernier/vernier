@@ -146,6 +146,7 @@ export interface AgentChatMessageItemProps {
   partialStreamedText?: string;
   cardsStateDigest?: string;
   expiredCardIds?: Record<number, string>;
+  isLatestTurn?: boolean;
   enabled: boolean;
   busyAction: string | null;
   autonomy?: CoordinatorAutonomyStatus | null;
@@ -187,7 +188,7 @@ function ChiefTurnMessageCard({
     : entry.text;
 
   return (
-    <div className="rounded-2xl border border-border-subtle bg-surface/92 px-4 py-3.5 coss-panel space-y-2">
+    <div className="rounded-xl border border-border-subtle bg-surface/92 px-4 py-3.5 coss-panel space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
         <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
           <Bot className="size-3.5 text-foreground-secondary" />
@@ -261,7 +262,7 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
   if (entry.role === "operator") {
     return (
       <div data-agent-chat-entry="operator" className="flex justify-end">
-        <div className="max-w-[85%] sm:max-w-[78%] rounded-2xl border border-border bg-surface px-4 py-2.5 coss-panel space-y-1">
+        <div className="max-w-[85%] sm:max-w-[78%] rounded-xl border border-border bg-surface px-4 py-2.5 coss-panel space-y-1">
           <div className="flex items-center justify-between gap-3 text-[10.5px] text-muted-foreground">
             <span className="inline-flex items-center gap-1 font-medium text-foreground-secondary">
               <User className="size-3" />
@@ -295,6 +296,7 @@ export function AgentChatMessageItem(p: AgentChatMessageItemProps) {
             cards={turnCards}
             stateDigest={cardsStateDigest}
             expiredCardIds={expiredCardIds}
+            isLatestTurn={p.isLatestTurn}
             enabled={p.enabled}
             busyAction={p.busyAction}
             autonomy={p.autonomy}

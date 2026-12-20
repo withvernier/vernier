@@ -46,7 +46,7 @@ export function useDeskTrackMetrics({
   // (works identically with 2 sheets or 6 sheets — no sudden threshold only on the 3rd sheet!)
   const expandedCount = sheets.reduce((n, s) => n + (collapsedIds.has(s.id) ? 0 : 1), 0);
   const trackOverflows =
-    expandedCount >= 2 || usedDeskWidth + (showGhostColumn ? 286 + GHOST_CHANNEL : 0) > trackWidth;
+    expandedCount >= 2 || usedDeskWidth + (showGhostColumn ? 276 + GHOST_CHANNEL : 0) > trackWidth;
   const { rightRunwayW } = React.useMemo(() => {
     if (sheets.length === 0) return { rightRunwayW: 0 };
     const lastIdx = sheets.length - 1;
@@ -56,9 +56,9 @@ export function useDeskTrackMetrics({
       ? SPINE_WIDTH
       : Math.min(
           customWidths[lastSheet.id] ?? defaultSheetWidth(lastSheet.kind),
-          Math.max(320, trackWidth - (lastSheet.kind === "stream" ? 32 : 72)),
+          Math.max(320, trackWidth - lastLeft - TRACK_PAD * 2),
         );
-    const ghostW = showGhostColumn ? 286 + GHOST_CHANNEL : 0;
+    const ghostW = showGhostColumn ? 276 + GHOST_CHANNEL : 0;
     const runway = trackOverflows
       ? Math.max(0, trackWidth - (TRACK_PAD + lastLeft + lastW + ghostW + TRACK_PAD))
       : 0;

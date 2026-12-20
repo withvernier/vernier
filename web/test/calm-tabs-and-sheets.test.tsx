@@ -416,7 +416,7 @@ describe("KnowledgeSheet calm human tabs, zero nested SegmentedTrack, and quiet 
       </QueryClientProvider>,
     );
 
-    expect((sheetHtml.match(/data-slot="segmented-track"/g) ?? []).length).toBe(1);
+    expect((sheetHtml.match(/data-slot="segmented-track"/g) ?? []).length).toBe(2);
     expect((sheetHtml.match(/role="tab"/g) ?? []).length).toBe(2);
     expect(sheetHtml).toContain(">Documents<");
     expect(sheetHtml).toContain(">Memory<");
@@ -434,7 +434,7 @@ describe("KnowledgeSheet calm human tabs, zero nested SegmentedTrack, and quiet 
         onOpenAddDialog={noop}
       />,
     );
-    expect(zonesOnlyHtml).not.toContain('data-slot="segmented-track"');
+    expect(zonesOnlyHtml).toContain('data-slot="segmented-track"');
     expect(zonesOnlyHtml).toContain('role="group"');
     expect(zonesOnlyHtml).toContain('data-zone-pill="confirmed" aria-pressed="true"');
   });

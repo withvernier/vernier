@@ -127,6 +127,21 @@ describe("Wave 2-A Reality Graph Entry-Point Invariant & Topology", () => {
         },
       ],
     });
+    const partOnlyTask = makeEntity({
+      code: "VRN-282",
+      number: 282,
+      isPending: true,
+      paths: [],
+      parts: [
+        {
+          key: "p1",
+          text: "Только part.paths",
+          state: "open",
+          paths: ["web/src/features/desk/graph-overlay.tsx"],
+          requiredChecks: [],
+        },
+      ],
+    });
     const claim = makeClaim({
       id: "cl-280",
       statement: "Противоречие по VRN-280",
@@ -135,29 +150,32 @@ describe("Wave 2-A Reality Graph Entry-Point Invariant & Topology", () => {
     });
 
     const graph = buildRealityGraph({
-      entities: [planTask, blockedTask],
+      entities: [planTask, blockedTask, partOnlyTask],
       docs: BASE_DOCS,
       claims: [claim],
     });
 
-    // plan:VRN-280 directly emits touches_component from both part.paths (mail-ui) and ent.paths (desk)
-    const planEdges = graph.adjByNodeId.get("plan:VRN-280") ?? [];
-    expect(planEdges.some((e) => e.kind === "touches_component" && e.to === "c4:mail-ui")).toBe(true);
-    expect(planEdges.some((e) => e.kind === "touches_component" && e.to === "c4:desk")).toBe(true);
+    // Ghost plan:VRN-280 node is removed; task:VRN-280 and part-only task emit touches_component directly
+    expect(graph.nodesById.has("plan:VRN-280")).toBe(false);
+    const taskEdges = graph.adjByNodeId.get("task:VRN-280") ?? [];
+    expect(taskEdges.some((e) => e.kind === "touches_component" && e.to === "c4:mail-ui")).toBe(true);
+    expect(taskEdges.some((e) => e.kind === "touches_component" && e.to === "c4:desk")).toBe(true);
+    const partOnlyEdges = graph.adjByNodeId.get("task:VRN-282") ?? [];
+    expect(partOnlyEdges.some((e) => e.kind === "touches_component" && e.to === "c4:mail-ui")).toBe(true);
 
-    // Entering via plan:VRN-280 surfaces C4 components, unblocked task, and contradicted claim via trusted bridges
-    const planHorizon = selectForwardHorizon(graph, {
-      anchorNodeId: "plan:VRN-280",
-      openTrailNodeIds: ["plan:VRN-280"],
+    // Entering via task:VRN-280 surfaces C4 components, unblocked task, and contradicted claim via trusted bridges
+    const taskHorizon = selectForwardHorizon(graph, {
+      anchorNodeId: "task:VRN-280",
+      openTrailNodeIds: ["task:VRN-280"],
       lens: "work",
       cap: 10,
     });
-    const planHorizonIds = planHorizon.allItems.map((i) => i.node.id);
-    expect(planHorizonIds).toContain("c4:mail-ui");
-    expect(planHorizonIds).toContain("c4:desk");
-    expect(planHorizonIds).toContain("task:VRN-281");
-    expect(planHorizonIds).toContain("claim:cl-280");
-    expect(planHorizonIds).toContain("adr:ADR-0004");
+    const taskHorizonIds = taskHorizon.allItems.map((i) => i.node.id);
+    expect(taskHorizonIds).toContain("c4:mail-ui");
+    expect(taskHorizonIds).toContain("c4:desk");
+    expect(taskHorizonIds).toContain("task:VRN-281");
+    expect(taskHorizonIds).toContain("claim:cl-280");
+    expect(taskHorizonIds).toContain("adr:ADR-0004");
 
     // Entering via ADR-0013 (which has NO affectsC4, only capabilities: ["work-review"]) bridges through spec:work-review to C4 components!
     const adrHorizon = selectForwardHorizon(graph, {

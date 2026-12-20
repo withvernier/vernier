@@ -129,7 +129,7 @@ function useDiffQueries(
   );
   const planDiffQuery = useGetPlanDiff(String(requestId), {
     query: {
-      enabled: isLive && requestId > 0,
+      enabled: isLive && requestId > 0 && !activeTarget?.head,
       retry: false,
       staleTime: 60_000,
       placeholderData: queryPlaceholder,

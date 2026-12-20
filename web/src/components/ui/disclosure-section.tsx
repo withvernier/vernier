@@ -4,6 +4,7 @@ import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
 
 export type DisclosureSectionTone = "default" | "info" | "warning";
+export type DisclosureSectionVariant = "card" | "hairline";
 
 const TONE_STYLES: Record<
   DisclosureSectionTone,
@@ -36,6 +37,7 @@ export interface DisclosureSectionProps
   icon?: React.ReactNode;
   count?: number | string;
   badge?: React.ReactNode;
+  subtitle?: React.ReactNode;
   meta?: React.ReactNode;
   collapsedSummary?: React.ReactNode;
   headerActions?: React.ReactNode;
@@ -45,6 +47,8 @@ export interface DisclosureSectionProps
   collapsible?: boolean;
   unmountOnCollapse?: boolean;
   tone?: DisclosureSectionTone;
+  /** "card" wraps in a rounded border (for canvas lists); "hairline" uses a quiet top border (ADR-0025 inside sheets). */
+  variant?: DisclosureSectionVariant;
   /** Separate direct child rows with crisp hairlines (default: true). */
   divided?: boolean;
   bodyClassName?: string;
@@ -57,11 +61,13 @@ interface DisclosureHeaderProps {
   icon?: React.ReactNode;
   count?: number | string;
   badge?: React.ReactNode;
+  subtitle?: React.ReactNode;
   meta?: React.ReactNode;
   collapsedSummary?: React.ReactNode;
   headerActions?: React.ReactNode;
   collapsible: boolean;
   isOpen: boolean;
+  variant: DisclosureSectionVariant;
   headerClassName: string;
   onToggle: () => void;
 }
@@ -71,14 +77,17 @@ function DisclosureHeader({
   icon,
   count,
   badge,
+  subtitle,
   meta,
   collapsedSummary,
   headerActions,
   collapsible,
   isOpen,
+  variant,
   headerClassName,
   onToggle,
 }: DisclosureHeaderProps) {
+  const isHairline = variant === "hairline";
   const chevron = isOpen ? (
     <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
   ) : (
@@ -87,22 +96,36 @@ function DisclosureHeader({
 
   const labelContent = (
     <span className="flex min-w-0 items-center gap-1.5">
-      {icon && <span className="shrink-0 opacity-80">{icon}</span>}
-      <span className="truncate text-[12px] font-medium text-foreground-secondary">
+      {icon && <span className="shrink-0 opacity-75">{icon}</span>}
+      <span
+        className={cn(
+          Boolean(subtitle) || (!isOpen && Boolean(collapsedSummary))
+            ? "shrink-0"
+            : "truncate",
+          isHairline
+            ? "text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground"
+            : "text-[12px] font-medium text-foreground-secondary",
+        )}
+      >
         {title}
       </span>
       {count !== undefined && (
         <span
           data-disclosure-count={String(count)}
-          className="shrink-0 rounded-md bg-surface-subtle/80 px-1.5 py-0.5 font-mono text-[10.5px] leading-none text-muted-foreground tabular-nums"
+          className="inline-flex h-5 shrink-0 items-center rounded-md bg-surface-subtle px-1.5 font-mono text-[11px] font-medium leading-none text-muted-foreground tabular-nums"
         >
           {count}
         </span>
       )}
       {badge && <span className="shrink-0">{badge}</span>}
+      {subtitle && (
+        <span className="flex min-w-0 items-center gap-1.5 truncate text-[11.5px] font-normal text-muted-foreground">
+          {subtitle}
+        </span>
+      )}
       {!isOpen && collapsedSummary && (
-        <span className="min-w-0 truncate text-[11px] text-muted-foreground">
-          ({collapsedSummary})
+        <span className="min-w-0 truncate text-[11.5px] font-normal text-muted-foreground">
+          {isHairline ? `· ${collapsedSummary}` : `(${collapsedSummary})`}
         </span>
       )}
     </span>
@@ -117,7 +140,10 @@ function DisclosureHeader({
   return (
     <div
       className={cn(
-        "flex min-h-[34px] items-center gap-2 px-3 py-1.5 transition-colors",
+        "flex items-center gap-2 transition-colors",
+        isHairline
+          ? "min-h-[38px] px-3.5 py-2.5 hover:bg-surface-hover/45"
+          : "min-h-[34px] px-3 py-1.5",
         headerClassName,
       )}
     >
@@ -159,14 +185,15 @@ function DisclosureHeader({
 }
 
 /**
- * Calm single-border disclosure group primitive modeled on History.
- * Enforces a single outer border with flat hairline-divided rows inside (no card-in-card).
+ * Calm single-border or hairline disclosure section primitive.
+ * Use variant="hairline" inside sheets (ADR-0025: zero card-in-card borders).
  */
 export function DisclosureSection({
   title,
   icon,
   count,
   badge,
+  subtitle,
   meta,
   collapsedSummary,
   headerActions,
@@ -176,6 +203,7 @@ export function DisclosureSection({
   collapsible = true,
   unmountOnCollapse = false,
   tone = "default",
+  variant = "card",
   divided = true,
   bodyClassName,
   className,
@@ -187,6 +215,7 @@ export function DisclosureSection({
   const isControlled = controlledOpen !== undefined;
   const isOpen = collapsible ? (isControlled ? controlledOpen : uncontrolledOpen) : true;
   const styles = TONE_STYLES[tone];
+  const isHairline = variant === "hairline";
 
   const handleToggle = React.useCallback(() => {
     if (!collapsible) return;
@@ -198,9 +227,15 @@ export function DisclosureSection({
   return (
     <section
       data-disclosure-section="true"
+      data-disclosure-variant={variant}
       data-disclosure-open={isOpen ? "true" : "false"}
       data-testid={testId}
-      className={cn("overflow-hidden rounded-xl border", styles.container, className)}
+      className={cn(
+        isHairline
+          ? "overflow-hidden rounded-xl border border-border/60 bg-surface-subtle/35"
+          : cn("overflow-hidden rounded-xl border", styles.container),
+        className,
+      )}
       {...rest}
     >
       <DisclosureHeader
@@ -208,12 +243,14 @@ export function DisclosureSection({
         icon={icon}
         count={count}
         badge={badge}
+        subtitle={subtitle}
         meta={meta}
         collapsedSummary={collapsedSummary}
         headerActions={headerActions}
         collapsible={collapsible}
         isOpen={isOpen}
-        headerClassName={styles.header}
+        variant={variant}
+        headerClassName={isHairline ? "" : styles.header}
         onToggle={handleToggle}
       />
 
@@ -221,8 +258,10 @@ export function DisclosureSection({
         <div
           data-disclosure-body="true"
           className={cn(
-            styles.bodyBorder,
-            divided && "divide-y divide-border-subtle",
+            isHairline
+              ? "border-t border-border/50 px-3.5 py-2.5"
+              : styles.bodyBorder,
+            divided && "divide-y divide-border-subtle/60",
             bodyClassName,
           )}
         >

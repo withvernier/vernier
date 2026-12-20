@@ -66,6 +66,7 @@ export interface ChatActionCardMessageProps {
   card: CoordinatorActionCardView;
   stateDigest?: string;
   expiredReason?: string;
+  isLatestTurn?: boolean;
   enabled: boolean;
   busyAction: string | null;
   initialExpanded?: boolean;
@@ -101,10 +102,18 @@ function renderLinks(text: string, onOpen?: (k: string) => void) {
   );
 }
 
-function resolveCard(c: CoordinatorActionCardView, expiredReason?: string) {
+function resolveCard(
+  c: CoordinatorActionCardView,
+  expiredReason?: string,
+  isLatestTurn = false,
+) {
   const risk = (c.risk_level || "low").toLowerCase();
   const statusLower = (c.status || "").toLowerCase();
-  const isExp = Boolean(expiredReason) || statusLower === "expired";
+  const isExp =
+    Boolean(expiredReason) ||
+    statusLower === "expired" ||
+    statusLower === "stale";
+  const isProminentExp = isExp && (Boolean(expiredReason) || isLatestTurn);
   const isPend = statusLower === "pending" && !isExp;
   const isGateDecision = isGateDecisionCard(c);
   const isActiveGate =
@@ -116,11 +125,12 @@ function resolveCard(c: CoordinatorActionCardView, expiredReason?: string) {
     ? `${risk === "high" ? "border-danger-border/75 bg-danger-bg/15" : `${risk === "medium" ? "border-warning-border/65" : "border-border"} bg-surface/95`} px-4 py-3 space-y-2.5`
     : isActiveGate
       ? `${statusLower === "veto_pending" ? "border-warning-border/75 bg-warning-bg/15" : "border-border bg-surface/95"} px-4 py-3 space-y-2.5`
-      : `${isExp ? "border-warning-border/75 bg-warning-bg/15" : "border-border-subtle bg-surface/80"} px-3.5 py-2.5`;
+      : `${isProminentExp ? "border-warning-border/75 bg-warning-bg/15" : "border-border-subtle bg-surface/80"} px-3.5 py-2.5`;
   const ts = Date.parse(c.created_at || c.updated_at || "");
   return {
     risk,
     isExp,
+    isProminentExp,
     isPend,
     isGateDecision,
     isActiveGate,
@@ -128,18 +138,23 @@ function resolveCard(c: CoordinatorActionCardView, expiredReason?: string) {
       (c.confidentiality || "").trim().toLowerCase() === "private" ||
       Boolean((c as { private?: boolean }).private),
     time: Number.isFinite(ts) ? formatTime(ts) : "",
-    stLabel: isExp ? t("coordinator.cardStatusExpired409") : rawL,
-    stVar: (isExp ? "warning" : rawV) as DiceStatusVariant,
-    tone: `rounded-2xl border coss-panel transition-colors ${bg}`,
+    stLabel: isProminentExp
+      ? t("coordinator.cardStatusExpired409")
+      : isExp
+        ? t("coordinator.cardStatusExpired")
+        : rawL,
+    stVar: (isProminentExp ? "warning" : isExp ? "neutral" : rawV) as DiceStatusVariant,
+    tone: `rounded-xl border coss-panel transition-colors ${bg}`,
     kind: KIND_KEYS[c.kind] ? t(KIND_KEYS[c.kind]) : c.kind,
   };
 }
 type Meta = ReturnType<typeof resolveCard>;
 
 function CardBody({ p, m }: { p: Props; m: Meta }) {
-  const { card, onOpenTask } = p;
+  const { card, enabled, busyAction, onRebuildExpired, onOpenTask } = p;
   const rat = Array.isArray(card.rationale) ? card.rationale : [];
   const foil = (card.foil || "").trim();
+  const spin = busyAction === "chief-wake" ? "size-3 animate-spin" : "size-3";
   const box = m.isPend || m.isActiveGate
     ? "space-y-2"
     : "mt-2.5 space-y-2 border-t border-border-subtle/70 pt-2.5";
@@ -148,6 +163,32 @@ function CardBody({ p, m }: { p: Props; m: Meta }) {
       data-chat-card-details={m.isPend || m.isActiveGate ? undefined : card.id}
       className={box}
     >
+      {m.isExp && !m.isProminentExp && (
+        <div
+          role="alert"
+          data-action-card-expired={card.id}
+          className={`flex flex-wrap items-center justify-between gap-2 ${WARN}`}
+        >
+          <span className="flex min-w-0 flex-1 items-start gap-1.5">
+            <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+            <span className="[overflow-wrap:anywhere]">
+              {p.expiredReason?.trim() || t("coordinator.cardFallback409")}
+            </span>
+          </span>
+          {onRebuildExpired && (
+            <Button
+              variant="outline"
+              size="xs"
+              data-action-card-rebuild={card.id}
+              disabled={!enabled || Boolean(busyAction)}
+              onClick={() => void onRebuildExpired(card)}
+            >
+              <RefreshCw className={spin} />
+              {t("coordinator.cardRebuild")}
+            </Button>
+          )}
+        </div>
+      )}
       {card.summary && (
         <p className="text-[12.5px] leading-relaxed text-foreground-secondary">
           {card.summary}
@@ -263,7 +304,7 @@ function CardHeader(a: {
         {m.time && (
           <span className="shrink-0 font-mono text-[10.5px]">{m.time}</span>
         )}
-        {!m.isPend && m.isExp && onRebuildExpired && (
+        {!m.isPend && m.isProminentExp && onRebuildExpired && (
           <Button
             variant="outline"
             size="xs"
@@ -295,7 +336,7 @@ function CardHeader(a: {
 export function ChatActionCardMessage(p: Props) {
   const tr = useT();
   const [exp, setExp] = React.useState(Boolean(p.initialExpanded));
-  const m = resolveCard(p.card, p.expiredReason);
+  const m = resolveCard(p.card, p.expiredReason, Boolean(p.isLatestTurn));
   const dis = !p.enabled || Boolean(p.busyAction);
   const digest = p.card.state_digest || p.stateDigest || undefined;
   const act = [
@@ -313,7 +354,7 @@ export function ChatActionCardMessage(p: Props) {
       className={m.tone}
     >
       <CardHeader p={p} m={m} exp={exp} toggle={() => setExp((v) => !v)} />
-      {m.isExp && (
+      {m.isProminentExp && (
         <div
           role="alert"
           data-action-card-expired={p.card.id}

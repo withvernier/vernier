@@ -3,6 +3,7 @@ import {
   AlertTriangle,
   Check,
   CheckCheck,
+  ChevronDown,
   GitMerge,
   Loader2,
   ShieldCheck,
@@ -26,6 +27,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { BatchMergeDialog } from "./batch-merge-dialog";
 import {
@@ -155,23 +157,26 @@ export function countStreamBatchActions(batchState: StreamBatchState): number {
 }
 
 const INLINE_BATCH_BTN_CLASS =
-  "h-[22px] gap-1 rounded-md px-1.5 py-0 text-[10px] font-medium whitespace-nowrap";
-const SUBBAR_BATCH_BTN_CLASS =
   "h-6 gap-1 rounded-md px-2 py-0 text-[11px] font-medium whitespace-nowrap";
+const SUBBAR_BATCH_BTN_CLASS =
+  "h-7 gap-1.5 rounded-lg px-2.5 py-0 text-xs font-medium whitespace-nowrap";
 
 function BatchMergeActionButton({
   mergeCount,
   dryRunVerified,
   tooltip,
   placement,
+  fullWidth,
   onClick,
 }: {
   mergeCount: number;
   dryRunVerified: boolean;
   tooltip: string;
   placement: StreamBatchPlacement;
+  fullWidth?: boolean;
   onClick: () => void;
 }) {
+  const tr = useT();
   return (
     <Tooltip content={tooltip}>
       <Button
@@ -184,12 +189,20 @@ function BatchMergeActionButton({
         onClick={onClick}
         className={cn(
           placement === "inline" ? INLINE_BATCH_BTN_CLASS : SUBBAR_BATCH_BTN_CLASS,
+          fullWidth && "w-full justify-between",
           "border-l4-border/75 bg-l4-bg/45 text-l4-fg hover:bg-l4-bg/80",
         )}
       >
-        <GitMerge className="size-3 shrink-0" />
-        <span>Слить ({mergeCount})</span>
-        {dryRunVerified && <Check className="size-2.5 shrink-0 opacity-85" aria-hidden="true" />}
+        <span className="inline-flex items-center gap-1.5">
+          <GitMerge className="size-3 shrink-0" />
+          <span>
+            {placement === "inline"
+              ? `${tr("footer.merge")} (${mergeCount})`
+              : tr("stream.mergeReadyBtn", { count: mergeCount })}
+          </span>
+          {dryRunVerified && <Check className="size-2.5 shrink-0 opacity-85" aria-hidden="true" />}
+        </span>
+        <ChevronDown className="size-3 shrink-0 opacity-75" aria-hidden="true" />
       </Button>
     </Tooltip>
   );
@@ -264,6 +277,7 @@ export function StreamBatchControls({
       ? `Выбрать только безопасные задачи (${greenCount}). Высокий риск, critical A3, Jira-публикация и внешние сигналы (${batchState.excludedCount}) исключены.`
       : "Выбрать только безопасные задачи (низкий/средний риск, без critical A3, Jira-публикации и внешних источников).";
 
+  const onlyMerge = mergeCount >= 2 && greenCount === 0;
   const mergeButton =
     mergeCount >= 2 ? (
       <BatchMergeActionButton
@@ -271,6 +285,7 @@ export function StreamBatchControls({
         dryRunVerified={Boolean(mergeBatch?.dryRunVerified)}
         tooltip={mergeTooltip}
         placement={placement}
+        fullWidth={placement === "subbar" && onlyMerge}
         onClick={onOpenMergeDialog ?? (() => setLocalOpen(true))}
       />
     ) : null;

@@ -15,16 +15,15 @@ const buttonVariants = cva(
     variants: {
       variant: {
         primary: [
-          "border border-foreground/24 bg-surface-subtle/90 font-semibold text-foreground coss-keycap-primary",
-          "hover:border-foreground/38 hover:bg-surface-hover",
-          "dark:border-white/16 dark:bg-white/[0.09] dark:text-foreground dark:hover:border-white/26 dark:hover:bg-white/[0.14]",
+          "border border-primary bg-primary font-medium text-primary-foreground shadow-xs",
+          "hover:bg-primary-hover hover:border-primary-hover",
         ],
         secondary: [
-          "border border-border-subtle/80 bg-surface-subtle text-foreground",
-          "hover:bg-surface-hover hover:border-border",
+          "border border-border bg-surface-subtle text-foreground",
+          "hover:bg-surface-hover hover:border-border-strong",
         ],
         outline: [
-          "border border-border bg-surface text-foreground coss-keycap-outline",
+          "border border-border bg-surface text-foreground shadow-[0_1px_1px_oklch(0_0_0/4%)]",
           "hover:bg-surface-subtle hover:border-border-strong",
           "dark:bg-white/[0.03] dark:hover:bg-white/[0.07]",
         ],
@@ -33,12 +32,12 @@ const buttonVariants = cva(
           "hover:bg-surface-subtle hover:text-foreground",
         ],
         destructive: [
-          "border border-danger-border bg-danger-bg font-semibold text-danger-fg coss-keycap-primary",
+          "border border-danger-border bg-danger-bg font-medium text-danger-fg shadow-xs",
           "hover:brightness-[0.97] dark:hover:brightness-110",
         ],
         "destructive-outline": [
-          "border border-danger-border bg-danger-bg text-danger-fg",
-          "hover:brightness-[0.97] dark:hover:brightness-110",
+          "border border-danger-border bg-danger-bg/85 text-danger-fg",
+          "hover:bg-danger-bg dark:hover:brightness-110",
         ],
         success: [
           "border border-success-border bg-success-bg text-success-fg",
@@ -46,12 +45,12 @@ const buttonVariants = cva(
         ],
       },
       size: {
-        xs: "h-7 rounded-md px-2 text-[12px] gap-1 [&_svg:not([class*='size-'])]:size-3",
-        sm: "h-8 px-2.5 text-[12.5px]",
-        md: "h-9 px-3.5 text-[13px]",
-        lg: "h-10 px-4 text-[13.5px] rounded-[10px]",
-        icon: "size-8 p-0",
-        "icon-sm": "size-7 rounded-md p-0",
+        xs: "h-7 rounded-lg px-2.5 text-xs gap-1.5 [&_svg:not([class*='size-'])]:size-3",
+        sm: "h-8 rounded-lg px-3 text-xs gap-1.5",
+        md: "h-9 rounded-lg px-3.5 text-[13px]",
+        lg: "h-10 rounded-[10px] px-4 text-[13.5px]",
+        icon: "size-8 rounded-lg p-0",
+        "icon-sm": "size-7 rounded-lg p-0",
       },
     },
     defaultVariants: {

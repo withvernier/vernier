@@ -54,7 +54,7 @@ export interface ChatSettingsDrawerProps {
   onClose: () => void;
 }
 
-function SettingsModeBlock(props: ChatSettingsDrawerProps) {
+export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
   const { status, enabled, busyAction, onSetMode, onRefreshPlan, onStopAll } = props;
   const currentMode = enabled && status ? normalizeCoordinatorMode(status.mode) : "off";
   const isBusy = Boolean(busyAction);
@@ -170,7 +170,7 @@ function SettingsControlSection(props: ChatSettingsDrawerProps) {
   );
 }
 
-function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
+export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
   const {
     status, runners, defaultProfile = "", chiefProfile = "", intakeProfile = "",
     autonomy = null, enabled, busyAction, initialDryRuns, onSaveRunners,
@@ -267,7 +267,7 @@ function RecentDispatchRow({
   );
 }
 
-function SettingsJournalSection(props: ChatSettingsDrawerProps) {
+export function SettingsJournalSection(props: ChatSettingsDrawerProps) {
   const recentDispatches = groupDispatches(normalizeDispatches(props.status)).recent;
   return (
     <div data-chat-settings-panel="journal" className="divide-y divide-border-subtle">

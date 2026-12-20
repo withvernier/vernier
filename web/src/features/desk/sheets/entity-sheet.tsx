@@ -1,4 +1,4 @@
-import { FileCode2, GitBranch, MessageSquareQuote } from "lucide-react";
+import { Box, GitBranch, MessageSquareQuote } from "lucide-react";
 import * as React from "react";
 import { useHydratedSheetEntity } from "@/api/desk/detail";
 import { SelectionToolbar } from "@/components/dice/selection-toolbar";
@@ -13,10 +13,11 @@ import {
   computeEntityCalibration,
 } from "@/lib/vernier-insights";
 import { EntityClaims } from "./entity-claims";
-import { EntityConversation } from "./entity-conversation";
+import { ConversationThread, EntityConversation } from "./entity-conversation";
 import { EntityGitImpact } from "./entity-git-impact";
 import { EntityOverview } from "./entity-overview";
 import { EntityProvenanceFooter } from "./entity-provenance-footer";
+import { hasWorkResultContent, WorkResultSummaryCard } from "./entity-result-card";
 import { ScreenshotReview } from "./screenshot-remark";
 import { EntityQuarantine } from "./entity-quarantine";
 import { EntitySheetHeader } from "./entity-sheet-header";
@@ -47,10 +48,14 @@ function isAwaitingPlanApproval(entity: StreamEntity): boolean {
 
 function EntityActiveRunBanner({
   entity,
-  onOpenDiffSheet,
+  c4Nodes,
+  onOpenC4Node,
+  onHoverLinkSheet,
 }: {
   entity: StreamEntity;
-  onOpenDiffSheet: EntitySheetProps["onOpenDiffSheet"];
+  c4Nodes: ReturnType<typeof computeEntityBlastRadius>["c4Nodes"];
+  onOpenC4Node?: (nodeId: string) => void;
+  onHoverLinkSheet?: (sheetId: string | null) => void;
 }) {
   const t = useT();
   const run = entity.runs[0];
@@ -58,7 +63,7 @@ function EntityActiveRunBanner({
   return (
     <div
       data-entity-live-worker="true"
-      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-info-border/75 bg-info-bg/35 px-3 py-1.5 text-[11.5px]"
+      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-info-border/75 bg-info-bg/35 px-3.5 py-2 text-xs"
     >
       <div className="flex min-w-0 items-center gap-2">
         <span
@@ -72,7 +77,7 @@ function EntityActiveRunBanner({
           {t("sheet.agentWorking")}
         </span>
         {run.part && (
-          <span className="shrink-0 rounded-md border border-info-border/70 bg-surface/80 px-1.5 py-0 font-mono text-[10.5px] font-medium text-info-fg">
+          <span className="inline-flex h-5 shrink-0 items-center rounded-md border border-info-border/70 bg-surface/85 px-1.5 font-mono text-[11px] font-medium leading-none text-info-fg">
             {run.part}
           </span>
         )}
@@ -83,20 +88,28 @@ function EntityActiveRunBanner({
           </span>
         )}
         {entity.runs.length > 1 && (
-          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+          <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">
             +{entity.runs.length - 1}
           </span>
         )}
       </div>
-      {entity.hasDiff && (
-        <button
-          type="button"
-          onClick={() => onOpenDiffSheet()}
-          className="inline-flex shrink-0 items-center gap-1 rounded-md border border-info-border/70 bg-surface/85 px-2 py-0.5 text-[11px] font-medium text-info-fg transition-colors hover:bg-surface cursor-pointer"
-        >
-          <FileCode2 className="size-3" />
-          {t("nav.diff")}
-        </button>
+      {c4Nodes.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center gap-1">
+          {c4Nodes.slice(0, 2).map((node) => (
+            <button
+              key={node.id}
+              type="button"
+              data-passport-link={`c4:${node.id}`}
+              onClick={() => onOpenC4Node?.(node.id)}
+              onMouseEnter={() => onHoverLinkSheet?.(`c4:${node.id}`)}
+              onMouseLeave={() => onHoverLinkSheet?.(null)}
+              className="inline-flex h-5 items-center gap-1 rounded-md border border-border-subtle bg-surface/85 px-1.5 font-mono text-[11px] font-medium leading-none text-foreground-secondary transition-colors hover:border-border hover:text-foreground cursor-pointer"
+            >
+              <Box className="size-2.5 shrink-0 text-muted-foreground" />
+              <span>C4 · {node.id}</span>
+            </button>
+          ))}
+        </div>
       )}
     </div>
   );
@@ -104,16 +117,22 @@ function EntityActiveRunBanner({
 
 function EntityBlockerNotice({
   entity,
-  onOpenDiffSheet,
+  c4Nodes,
+  onOpenC4Node,
+  onHoverLinkSheet,
 }: {
   entity: StreamEntity;
-  onOpenDiffSheet: EntitySheetProps["onOpenDiffSheet"];
+  c4Nodes: ReturnType<typeof computeEntityBlastRadius>["c4Nodes"];
+  onOpenC4Node?: (nodeId: string) => void;
+  onHoverLinkSheet?: (sheetId: string | null) => void;
 }) {
   if (entity.runs.length > 0 && !entity.closedStatus) {
     return (
       <EntityActiveRunBanner
         entity={entity}
-        onOpenDiffSheet={onOpenDiffSheet}
+        c4Nodes={c4Nodes}
+        onOpenC4Node={onOpenC4Node}
+        onHoverLinkSheet={onHoverLinkSheet}
       />
     );
   }
@@ -130,23 +149,102 @@ function EntityPreviousRemarks({
   return (
     <DisclosureSection
       data-previous-remarks="true"
+      variant="hairline"
       defaultOpen={false}
       icon={<MessageSquareQuote className="size-3.5" />}
       title={t("sheet.previousRemarksSummary", { count: previousRemarks.length })}
     >
-      <p className="bg-surface-subtle/20 px-3.5 py-2 text-[11.5px] text-muted-foreground">
+      <p className="py-1.5 text-[11.5px] text-muted-foreground">
         {t("sheet.previousRemarksHint")}
       </p>
       {previousRemarks.map((note) => (
         <div
           key={note.id}
-          className="px-3.5 py-2 space-y-0.5 text-[12px] [overflow-wrap:anywhere] transition-colors hover:bg-surface-subtle/35"
+          className="py-2 space-y-0.5 text-[12px] [overflow-wrap:anywhere]"
         >
           <code className="text-[11px] text-muted-foreground">{note.anchor}</code>
           <p className="whitespace-pre-wrap text-foreground-secondary">{note.note}</p>
         </div>
       ))}
     </DisclosureSection>
+  );
+}
+
+function EntityConversationAndEvidence({
+  props,
+  sheet,
+}: {
+  props: EntitySheetProps;
+  sheet: ReturnType<typeof useEntitySheet>;
+}) {
+  const { entity } = props;
+  const isExternalOrigin =
+    entity.origin === "external_human" || entity.origin === "external_ai";
+  return (
+    <>
+      <EntityConversation
+        hideThread={!isExternalOrigin}
+        entity={entity}
+        isMutating={props.isMutating}
+        remarks={props.remarks}
+        replyTargetId={props.replyTargetId}
+        onOpenRelatedTask={props.onOpenRelatedTask}
+        onSelectReplyTarget={props.onSelectReplyTarget}
+        onQuoteToReply={props.onQuoteToReply}
+        onUpdateRemark={props.onUpdateRemark}
+        onDeleteRemark={props.onDeleteRemark}
+        onPromoteRemarkToSpec={props.onPromoteRemarkToSpec}
+        onOpenDiscrepancy={props.onOpenDiscrepancy}
+        onVerifyQuote={props.onVerifyQuote}
+        onUseInPlan={props.onUseInPlan}
+        onDisputeQuote={props.onDisputeQuote}
+        onAnswerQuestion={props.onAnswerQuestion}
+        onDecideCritical={props.onDecideCritical}
+        onOpenReturnDialog={props.onOpenReturnDialog}
+        cleanupWorktree={props.cleanupWorktree}
+        onCleanupWorktreeChange={props.onCleanupWorktreeChange}
+        progress={sheet.progress}
+        handleVerifyMessage={sheet.handleVerifyMessage}
+        handleUseMessageInPlan={sheet.handleUseMessageInPlan}
+        handleDisputeMessage={sheet.handleDisputeMessage}
+        parentEntity={sheet.parentEntity}
+        childEntities={entity.kind === "group" ? [] : sheet.childEntities}
+      />
+      <EntityClaims
+        onAttestClaim={props.onAttestClaim}
+        attestingClaimId={sheet.attestingClaimId}
+        taskClaims={sheet.taskClaims}
+        handleClaimAttest={sheet.handleClaimAttest}
+        restoreHiddenClaims={sheet.restoreHiddenClaims}
+        visibleClaims={sheet.visibleClaims}
+        hiddenClaimsCount={sheet.hiddenClaimsCount}
+      />
+      {entity.kind !== "group" && (
+        <ScreenshotReview.Provider value={props}>
+          <EntityProvenanceFooter
+            entity={entity}
+            hideTopLevelArtifacts={hasWorkResultContent(entity)}
+          />
+        </ScreenshotReview.Provider>
+      )}
+      {!isExternalOrigin && (
+        <div className="pt-2">
+          <ConversationThread
+            entity={entity}
+            replyTargetId={props.replyTargetId}
+            onSelectReplyTarget={props.onSelectReplyTarget}
+            onQuoteToReply={props.onQuoteToReply}
+            onOpenDiscrepancy={props.onOpenDiscrepancy}
+            onVerifyQuote={props.onVerifyQuote}
+            onUseInPlan={props.onUseInPlan}
+            onDisputeQuote={props.onDisputeQuote}
+            handleVerifyMessage={sheet.handleVerifyMessage}
+            handleUseMessageInPlan={sheet.handleUseMessageInPlan}
+            handleDisputeMessage={sheet.handleDisputeMessage}
+          />
+        </div>
+      )}
+    </>
   );
 }
 
@@ -191,9 +289,9 @@ export const EntitySheet = React.memo(function EntitySheet(
       />
       <div
         ref={sheet.bodyScrollRef}
-        className="@container min-h-0 flex-1 overflow-y-auto px-3.5 py-4 pb-6 sm:px-5"
+        className="@container min-h-0 flex-1 overflow-y-auto px-4 py-4 pb-6 sm:px-5"
       >
-        <div ref={sheet.readerRef} className="mx-auto max-w-[760px] space-y-4">
+        <div ref={sheet.readerRef} className="mx-auto max-w-[760px] space-y-3">
           <EntityOverviewWithPassport
             props={props}
             sheet={sheet}
@@ -202,47 +300,7 @@ export const EntitySheet = React.memo(function EntitySheet(
           />
           <EntityIntakePanels props={props} sheet={sheet} />
           <EntityPreviousRemarks previousRemarks={props.previousRemarks} />
-          <EntityClaims
-            onAttestClaim={props.onAttestClaim}
-            attestingClaimId={sheet.attestingClaimId}
-            taskClaims={sheet.taskClaims}
-            handleClaimAttest={sheet.handleClaimAttest}
-            restoreHiddenClaims={sheet.restoreHiddenClaims}
-            visibleClaims={sheet.visibleClaims}
-            hiddenClaimsCount={sheet.hiddenClaimsCount}
-          />
-          <EntityConversation
-            entity={entity}
-            isMutating={props.isMutating}
-            remarks={props.remarks}
-            replyTargetId={props.replyTargetId}
-            onOpenRelatedTask={props.onOpenRelatedTask}
-            onSelectReplyTarget={props.onSelectReplyTarget}
-            onQuoteToReply={props.onQuoteToReply}
-            onUpdateRemark={props.onUpdateRemark}
-            onDeleteRemark={props.onDeleteRemark}
-            onPromoteRemarkToSpec={props.onPromoteRemarkToSpec}
-            onOpenDiscrepancy={props.onOpenDiscrepancy}
-            onVerifyQuote={props.onVerifyQuote}
-            onUseInPlan={props.onUseInPlan}
-            onDisputeQuote={props.onDisputeQuote}
-            onAnswerQuestion={props.onAnswerQuestion}
-            onDecideCritical={props.onDecideCritical}
-            onOpenReturnDialog={props.onOpenReturnDialog}
-            cleanupWorktree={props.cleanupWorktree}
-            onCleanupWorktreeChange={props.onCleanupWorktreeChange}
-            progress={sheet.progress}
-            handleVerifyMessage={sheet.handleVerifyMessage}
-            handleUseMessageInPlan={sheet.handleUseMessageInPlan}
-            handleDisputeMessage={sheet.handleDisputeMessage}
-            parentEntity={sheet.parentEntity}
-            childEntities={entity.kind === "group" ? [] : sheet.childEntities}
-          />
-          {entity.kind !== "group" && (
-            <ScreenshotReview.Provider value={props}>
-              <EntityProvenanceFooter entity={entity} />
-            </ScreenshotReview.Provider>
-          )}
+          <EntityConversationAndEvidence props={props} sheet={sheet} />
         </div>
 
         <SelectionToolbar
@@ -290,11 +348,27 @@ function EntityOverviewWithPassport({
       blockerNotice={
         <EntityBlockerNotice
           entity={entity}
-          onOpenDiffSheet={props.onOpenDiffSheet}
+          c4Nodes={blastRadius.c4Nodes}
+          onOpenC4Node={props.onOpenC4Node}
+          onHoverLinkSheet={props.onHoverLinkSheet}
         />
       }
       hideProvenance
-      passportSlot={
+      heroSlot={
+        entity.kind !== "group" ? (
+          <WorkResultSummaryCard
+            entity={entity}
+            diffOpen={props.diffOpen}
+            activeCollisionsCount={calibration.activeCollisions.length}
+            isMutating={props.isMutating}
+            cleanupWorktree={props.cleanupWorktree}
+            onCleanupWorktreeChange={props.onCleanupWorktreeChange}
+            onOpenDiffSheet={props.onOpenDiffSheet}
+            onHoverLinkSheet={props.onHoverLinkSheet}
+          />
+        ) : undefined
+      }
+      caliperSlot={
         entity.kind !== "group" ? (
           <VernierCaliperBar
             entity={entity}

@@ -5,6 +5,7 @@ import {
   ListChecks,
   ListPlus,
   Lock,
+  MoreHorizontal,
   Quote,
   Reply,
   ShieldAlert,
@@ -12,6 +13,12 @@ import {
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { MarkdownProse } from "@/components/ui/markdown";
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuTrigger,
+} from "@/components/ui/menu";
 import { PlanRowsView } from "@/components/ui/plan-rows-view";
 import { ProposalBody } from "@/features/task-timeline/task-timeline";
 import { cn } from "@/lib/cn";
@@ -89,124 +96,225 @@ interface ThreadMessageHeaderProps {
   onToggleObsolete: (id: number) => void;
   onReply: (letter: DeskThreadLetter) => void;
   onQuote: (letter: DeskThreadLetter) => void;
+  onVerifyMessage?: (msg: DeskThreadLetter) => void;
+  onUseMessageInPlan?: (msg: DeskThreadLetter) => void;
+  onDisputeMessage?: (msg: DeskThreadLetter) => void;
 }
 
-function ThreadMessageHeader({
+function ThreadMessageHeaderMeta({
   letter,
   depth,
+  isObsolete,
+  parentLetter,
+  onToggleObsolete,
+}: Pick<
+  ThreadMessageHeaderProps,
+  "letter" | "depth" | "isObsolete" | "parentLetter" | "onToggleObsolete"
+>) {
+  return (
+    <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
+      <span
+        className={cn(
+          "inline-flex size-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold",
+          avatarToneClass(letter.sender),
+        )}
+      >
+        {avatarInitial(letter.sender)}
+      </span>
+      <span className="shrink-0 text-[12.5px] font-semibold text-foreground">
+        {letter.sender}
+      </span>
+      <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground/80 tabular-nums">
+        {letter.timeLabel} · #{letter.id}
+      </span>
+      {letter.channelLabel && (
+        <span
+          className="hidden @[380px]/thread:inline-flex truncate items-center rounded-md border border-border/60 bg-surface-subtle/60 px-1.5 py-0 text-[10px] font-medium text-muted-foreground"
+        >
+          {letter.channelLabel}
+        </span>
+      )}
+      {parentLetter && depth > 0 && (
+        <span className="hidden @[440px]/thread:inline-flex shrink-0 items-center gap-0.5 text-[10.5px] text-muted-foreground">
+          <Reply className="size-2.5" />
+          <span>{parentLetter.sender}</span>
+        </span>
+      )}
+      {letter.private && (
+        <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[10px]">
+          <Lock className="size-2.5" />
+          Личное
+        </Badge>
+      )}
+      {isObsolete && (
+        <button
+          type="button"
+          onClick={() => onToggleObsolete(letter.id)}
+          title="Свернуть устаревшее сообщение"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded border border-dashed border-border-subtle px-1.5 py-0 text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
+        >
+          устарел
+          <ChevronDown className="size-2.5" />
+        </button>
+      )}
+      {letter.criterion && (
+        <Badge
+          variant={
+            letter.criterion.status === "changed" ? "warning" : "outline"
+          }
+          mono
+          className="shrink-0 px-1.5 py-0 text-[10px]"
+        >
+          {letter.criterion.status === "changed" && (
+            <ShieldAlert className="size-2.5" />
+          )}
+          {letter.criterion.part} · v{letter.criterion.version}
+        </Badge>
+      )}
+    </div>
+  );
+}
+
+function ThreadMessageHeaderActions({
+  letter,
   replies,
   flatOrder,
   isFolded,
   isExternalAI,
-  isObsolete,
-  parentLetter,
+  hasMoreActions,
   onToggleFold,
-  onToggleObsolete,
   onReply,
   onQuote,
-}: ThreadMessageHeaderProps) {
+  onVerifyMessage,
+  onUseMessageInPlan,
+  onDisputeMessage,
+}: Pick<
+  ThreadMessageHeaderProps,
+  | "letter"
+  | "replies"
+  | "flatOrder"
+  | "isFolded"
+  | "isExternalAI"
+  | "onToggleFold"
+  | "onReply"
+  | "onQuote"
+  | "onVerifyMessage"
+  | "onUseMessageInPlan"
+  | "onDisputeMessage"
+> & { hasMoreActions: boolean }) {
   return (
-    <div className="mb-1.5 flex items-center justify-between gap-2 min-w-0">
-      <div className="flex items-center gap-1.5 min-w-0 overflow-hidden">
-        <span
-          className={cn(
-            "inline-flex size-5 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold",
-            avatarToneClass(letter.sender),
+    <div
+      className={cn(
+        "flex items-center gap-0.5 shrink-0 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100",
+        isExternalAI ? "opacity-60" : "opacity-0",
+      )}
+    >
+      {!flatOrder && replies > 0 && (
+        <button
+          type="button"
+          onClick={() => onToggleFold(letter.id)}
+          className="inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
+          title={isFolded ? "Развернуть ответы" : "Свернуть ветку"}
+        >
+          {isFolded ? (
+            <ChevronRight className="size-3" />
+          ) : (
+            <ChevronDown className="size-3" />
           )}
-        >
-          {avatarInitial(letter.sender)}
-        </span>
-        <span className="shrink-0 text-[12.5px] font-semibold text-foreground">
-          {letter.sender}
-        </span>
-        <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground tabular-nums">
-          #{letter.id} · {letter.timeLabel}
-        </span>
-        {letter.channelLabel && (
-          <span
-            className={cn(
-              "hidden @[380px]/thread:inline-flex truncate items-center rounded-md border px-1.5 py-0 text-[10px] font-medium",
-              isExternalAI
-                ? "border-dashed border-border-strong/80 bg-surface-subtle/60 text-muted-foreground"
-                : "border-border-subtle bg-surface-subtle/50 text-muted-foreground",
-            )}
-          >
-            {letter.channelLabel}
-          </span>
-        )}
-        {parentLetter && depth > 0 && (
-          <span className="hidden @[440px]/thread:inline-flex shrink-0 items-center gap-0.5 text-[10.5px] text-muted-foreground">
-            <Reply className="size-2.5" />
-            <span>{parentLetter.sender}</span>
-          </span>
-        )}
-        {letter.private && (
-          <Badge variant="warning" className="shrink-0 px-1.5 py-0 text-[10px]">
-            <Lock className="size-2.5" />
-            Личное
-          </Badge>
-        )}
-        {isObsolete && (
-          <button
-            type="button"
-            onClick={() => onToggleObsolete(letter.id)}
-            title="Свернуть устаревшее сообщение"
-            className="inline-flex shrink-0 items-center gap-0.5 rounded border border-dashed border-border-subtle px-1.5 py-0 text-[10px] text-muted-foreground hover:text-foreground cursor-pointer"
-          >
-            устарел
-            <ChevronDown className="size-2.5" />
-          </button>
-        )}
-        {letter.criterion && (
-          <Badge
-            variant={
-              letter.criterion.status === "changed" ? "warning" : "outline"
+          <span className="font-mono">{replies}</span>
+        </button>
+      )}
+      <button
+        type="button"
+        onClick={() => onReply(letter)}
+        className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
+        title="Ответить на это сообщение"
+      >
+        <Reply className="size-3.5" />
+      </button>
+      <button
+        type="button"
+        onClick={() => onQuote(letter)}
+        className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
+        title="Цитировать в ответ"
+      >
+        <Quote className="size-3.5" />
+      </button>
+      {hasMoreActions && (
+        <Menu>
+          <MenuTrigger
+            render={
+              <button
+                type="button"
+                aria-label="Действия с сообщением"
+                className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
+              >
+                <MoreHorizontal className="size-3.5" />
+              </button>
             }
-            mono
-            className="shrink-0 px-1.5 py-0 text-[10px]"
-          >
-            {letter.criterion.status === "changed" && (
-              <ShieldAlert className="size-2.5" />
+          />
+          <MenuContent align="end" className="w-[200px]">
+            {onVerifyMessage && (
+              <MenuItem onClick={() => onVerifyMessage(letter)}>
+                <ShieldCheck className="size-3.5 text-muted-foreground" />
+                <span>Проверить</span>
+              </MenuItem>
             )}
-            {letter.criterion.part} · v{letter.criterion.version}
-          </Badge>
-        )}
-      </div>
+            {onUseMessageInPlan && (
+              <MenuItem onClick={() => onUseMessageInPlan(letter)}>
+                <ListPlus className="size-3.5 text-muted-foreground" />
+                <span>Взять в план</span>
+              </MenuItem>
+            )}
+            {onDisputeMessage && (
+              <MenuItem
+                onClick={() => onDisputeMessage(letter)}
+                className="text-danger-fg focus:text-danger-fg"
+              >
+                <Flag className="size-3.5" />
+                <span>Оспорить</span>
+              </MenuItem>
+            )}
+          </MenuContent>
+        </Menu>
+      )}
+    </div>
+  );
+}
 
-      {/* Compact Icon-Only Header Controls (never steals width from sender!) */}
-      <div className="flex items-center gap-0.5 shrink-0 opacity-65 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100">
-        {!flatOrder && replies > 0 && (
-          <button
-            type="button"
-            onClick={() => onToggleFold(letter.id)}
-            className="inline-flex items-center gap-0.5 rounded-md px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
-            title={isFolded ? "Развернуть ответы" : "Свернуть ветку"}
-          >
-            {isFolded ? (
-              <ChevronRight className="size-3" />
-            ) : (
-              <ChevronDown className="size-3" />
-            )}
-            <span className="font-mono">{replies}</span>
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => onReply(letter)}
-          className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
-          title="Ответить на это сообщение"
-        >
-          <Reply className="size-3.5" />
-        </button>
-        <button
-          type="button"
-          onClick={() => onQuote(letter)}
-          className="inline-flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
-          title="Цитировать в ответ"
-        >
-          <Quote className="size-3.5" />
-        </button>
-      </div>
+function ThreadMessageHeader(props: ThreadMessageHeaderProps) {
+  const isSystemMessage = isSystemThreadMessage(props.letter);
+  const hasMoreActions =
+    !isSystemMessage &&
+    !props.isObsolete &&
+    Boolean(
+      props.onVerifyMessage ||
+        props.onUseMessageInPlan ||
+        props.onDisputeMessage,
+    );
+  return (
+    <div className="mb-1 flex items-center justify-between gap-2 min-w-0">
+      <ThreadMessageHeaderMeta
+        letter={props.letter}
+        depth={props.depth}
+        isObsolete={props.isObsolete}
+        parentLetter={props.parentLetter}
+        onToggleObsolete={props.onToggleObsolete}
+      />
+      <ThreadMessageHeaderActions
+        letter={props.letter}
+        replies={props.replies}
+        flatOrder={props.flatOrder}
+        isFolded={props.isFolded}
+        isExternalAI={props.isExternalAI}
+        hasMoreActions={hasMoreActions}
+        onToggleFold={props.onToggleFold}
+        onReply={props.onReply}
+        onQuote={props.onQuote}
+        onVerifyMessage={props.onVerifyMessage}
+        onUseMessageInPlan={props.onUseMessageInPlan}
+        onDisputeMessage={props.onDisputeMessage}
+      />
     </div>
   );
 }
@@ -224,28 +332,18 @@ function ThreadMessageBody({
   timelineLetterId,
   isObsolete,
   onOpenDiscrepancy,
-  onVerifyMessage,
-  onUseMessageInPlan,
-  onDisputeMessage,
 }: {
   letter: DeskThreadLetter;
   timelineLetterId?: number;
   isObsolete: boolean;
   onOpenDiscrepancy?: (discrepancy: LetterDiscrepancy) => void;
-  onVerifyMessage?: (msg: DeskThreadLetter) => void;
-  onUseMessageInPlan?: (msg: DeskThreadLetter) => void;
-  onDisputeMessage?: (msg: DeskThreadLetter) => void;
 }) {
-  const isSystemMessage = isSystemThreadMessage(letter);
-  const hasEpistemicActions =
-    !isSystemMessage &&
-    Boolean(onVerifyMessage || onUseMessageInPlan || onDisputeMessage);
   const planRows = parsePlanRows(letter.body);
 
   return (
     <div
       className={cn(
-        "pl-0 @[440px]/thread:pl-6.5 space-y-2",
+        "pl-6.5 space-y-2",
         isObsolete &&
           "text-muted-foreground [&_p]:line-through [&_p]:decoration-muted-foreground/45",
       )}
@@ -279,44 +377,6 @@ function ThreadMessageBody({
       {letter.fluffNote && (
         <div className="text-[11px] text-muted-foreground/80 border-t border-dashed border-border-subtle pt-1.5">
           {letter.fluffNote}
-        </div>
-      )}
-
-      {hasEpistemicActions && !isObsolete && (
-        <div className="flex flex-wrap items-center gap-1 pt-1 opacity-60 transition-opacity group-hover/msg:opacity-100 focus-within:opacity-100">
-          {onVerifyMessage && (
-            <button
-              type="button"
-              onClick={() => onVerifyMessage(letter)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
-              title="Проверить утверждение против реальности"
-            >
-              <ShieldCheck className="size-3" />
-              <span>Проверить</span>
-            </button>
-          )}
-          {onUseMessageInPlan && (
-            <button
-              type="button"
-              onClick={() => onUseMessageInPlan(letter)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:bg-surface-subtle hover:text-foreground transition-colors cursor-pointer"
-              title="Взять в план"
-            >
-              <ListPlus className="size-3" />
-              <span>В план</span>
-            </button>
-          )}
-          {onDisputeMessage && (
-            <button
-              type="button"
-              onClick={() => onDisputeMessage(letter)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:bg-danger-bg/60 hover:text-danger-fg transition-colors cursor-pointer"
-              title="Оспорить утверждение"
-            >
-              <Flag className="size-3" />
-              <span>Оспорить</span>
-            </button>
-          )}
         </div>
       )}
 
@@ -412,14 +472,12 @@ export function ThreadMessageCard({
           depth > 0 ? { marginLeft: `${Math.min(depth, 3) * 12}px` } : undefined
         }
         className={cn(
-          "group/msg relative rounded-xl border px-3.5 py-2.5 transition-all",
+          "group/msg relative rounded-xl border border-border/60 px-4 py-3 transition-colors",
           isObsolete
-            ? "border-border-subtle/80 bg-surface-subtle/30 opacity-85"
-            : isExternalAI
-              ? "border-dashed border-border-strong/75 bg-surface/90"
-              : letter.sender === "Вы"
-                ? "border-border bg-surface-subtle/45 shadow-[0_1px_2px_oklch(0_0_0/3%)]"
-                : "border-border bg-surface shadow-[0_1px_2px_oklch(0_0_0/3%)]",
+            ? "bg-surface-subtle/25 opacity-80"
+            : letter.sender === "Вы"
+              ? "bg-surface-subtle/35"
+              : "bg-surface",
           isTarget && "border-l1-border ring-2 ring-l1-border/50",
         )}
       >
@@ -443,6 +501,9 @@ export function ThreadMessageCard({
           onToggleObsolete={onToggleObsolete}
           onReply={onReply}
           onQuote={onQuote}
+          onVerifyMessage={onVerifyMessage}
+          onUseMessageInPlan={onUseMessageInPlan}
+          onDisputeMessage={onDisputeMessage}
         />
 
         <ThreadMessageBody
@@ -450,9 +511,6 @@ export function ThreadMessageCard({
           timelineLetterId={timelineLetterId}
           isObsolete={isObsolete}
           onOpenDiscrepancy={onOpenDiscrepancy}
-          onVerifyMessage={onVerifyMessage}
-          onUseMessageInPlan={onUseMessageInPlan}
-          onDisputeMessage={onDisputeMessage}
         />
       </div>
 

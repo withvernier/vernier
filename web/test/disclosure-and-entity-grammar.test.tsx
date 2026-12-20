@@ -342,7 +342,7 @@ describe("EntitySheet unified sections enforce no card-in-card", () => {
     const provenanceHtml = renderToStaticMarkup(<EntityProvenanceFooter entity={entity} />);
     expect(provenanceHtml).toContain('data-entity-provenance="VRN-576"');
     expect(provenanceHtml).toContain('data-disclosure-section="true"');
-    expect(provenanceHtml).toContain("История ·");
+    expect(provenanceHtml).toContain(">История<");
 
     const claim: ClaimView = {
       id: "c1", statement: "Single outer border only", claim_state: "verified",
@@ -362,7 +362,7 @@ describe("EntitySheet unified sections enforce no card-in-card", () => {
     );
     expect(claimsHtml).toContain('data-epistemic-strip="true"');
     expect(claimsHtml).toContain('data-disclosure-section="true"');
-    expect(claimsHtml).toMatch(/data-claim-id="c1"[^>]*class="flex flex-wrap items-center justify-between gap-2 px-3\.5 py-2\.5/);
+    expect(claimsHtml).toMatch(/data-claim-id="c1"[^>]*class="flex flex-wrap items-center justify-between gap-2 py-2\.5/);
 
     const kid = makeEntity({ id: "VRN-577", code: "VRN-577", title: "Child task" });
     const convHtml = renderToStaticMarkup(
@@ -390,7 +390,7 @@ describe("EntitySheet unified sections enforce no card-in-card", () => {
     expect(convHtml).toContain('data-remarks-draft="true"');
     expect(convHtml).toContain('data-subtasks-section="true"');
     expect(convHtml).toMatch(/data-remark-row="rm-1" class="px-3\.5 py-2\.5/);
-    expect(convHtml).toMatch(/data-subtask-row="VRN-577"[^>]*class="flex w-full items-center justify-between gap-2\.5 px-3\.5 py-2/);
+    expect(convHtml).toMatch(/data-subtask-row="VRN-577"[^>]*class="flex w-full items-center justify-between gap-2\.5 py-2/);
 
     const gitHtml = renderToStaticMarkup(
       <EntityGitImpact

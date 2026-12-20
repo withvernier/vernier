@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { Compass, RefreshCw, Sparkles, X } from "lucide-react";
+import { ArrowRight, RefreshCw, Sparkles, X } from "lucide-react";
 import * as React from "react";
 import { toast } from "sonner";
 import {
@@ -26,13 +26,16 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
-import { OnboardingEnvironmentSection } from "./onboarding-environment-section";
-import { OnboardingPreferencesSection } from "./onboarding-preferences-section";
-import { OnboardingQuickstartSection } from "./onboarding-quickstart-section";
-import { OnboardingRepoSection } from "./onboarding-repo-section";
+import {
+  ONBOARDING_STEPS,
+  OnboardingStepPanelContent,
+  resolveStepIndicator,
+  StepStatusGlyph,
+} from "./onboarding-step-panels";
 import {
   closeOnboardingModal,
   hasMacosCLIInstallBridge,
@@ -44,6 +47,8 @@ import {
   useOnboardingUIStore,
 } from "./onboarding-store";
 import { type OnboardingControlLevel, useOnboarding } from "./use-onboarding";
+
+export type OnboardingStepId = "appearance" | "environment" | "repo" | "quickstart";
 
 export interface OnboardingViewProps {
   status: OnboardingStatusResponse | null;
@@ -84,12 +89,15 @@ export interface OnboardingViewProps {
   onOpenDemo: () => void;
   onOpenTask: (taskKey: string) => void;
   onClose: () => void;
+  initialStep?: OnboardingStepId;
 }
 
 function OnboardingFooter({
   status,
   isFetching,
   dismissPending,
+  activeStepIndex,
+  onNextStep,
   onToggleDismissRepo,
   onRefresh,
   onClose,
@@ -101,59 +109,101 @@ function OnboardingFooter({
   | "onToggleDismissRepo"
   | "onRefresh"
   | "onClose"
->) {
+> & {
+  activeStepIndex: number;
+  onNextStep: () => void;
+}) {
   const t = useT();
+  const isLastStep = activeStepIndex >= ONBOARDING_STEPS.length - 1;
+  const showNext = !isLastStep && !status?.ready;
+
   return (
-    <>
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle px-5 py-3">
-        <div className="flex flex-wrap items-center gap-2">
+    <div className="shrink-0">
+      <div className="flex h-13 items-center justify-between gap-2 border-t border-border/70 px-6">
+        <div className="flex min-w-0 items-center gap-1.5">
           {status && !status.repo.is_demo && (
             <Button
               variant="ghost"
-              size="xs"
+              size="sm"
               disabled={dismissPending}
+              title={
+                status.repo.dismissed
+                  ? t("onboarding.restoreForRepo")
+                  : t("onboarding.skipForRepo")
+              }
               data-onboarding-dismiss-repo="true"
               onClick={() => void onToggleDismissRepo(!status.repo.dismissed)}
             >
               {status.repo.dismissed
                 ? t("onboarding.restoreForRepo")
-                : t("onboarding.skipForRepo")}
+                : t("onboarding.skipShort")}
             </Button>
           )}
           <Button
             variant="ghost"
-            size="xs"
+            size="sm"
             disabled={isFetching}
             data-onboarding-refresh="true"
             onClick={onRefresh}
           >
-            <RefreshCw className={cn("size-3", isFetching && "animate-spin")} />
-            {t("onboarding.refresh")}
+            <RefreshCw className={cn("size-3.5", isFetching && "animate-spin")} />
+            <span>{t("onboarding.refresh")}</span>
           </Button>
         </div>
 
-        <Button
-          variant="primary"
-          size="xs"
-          data-onboarding-continue="true"
-          onClick={onClose}
-        >
-          {t("onboarding.continue")}
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          {showNext ? (
+            <Button
+              variant="primary"
+              size="sm"
+              data-onboarding-next="true"
+              onClick={onNextStep}
+            >
+              <span>{t("onboarding.nextStep")}</span>
+              <ArrowRight className="size-3.5" />
+            </Button>
+          ) : (
+            <Button
+              variant="primary"
+              size="sm"
+              data-onboarding-continue="true"
+              onClick={onClose}
+            >
+              <span>{t("onboarding.continue")}</span>
+            </Button>
+          )}
+        </div>
       </div>
 
       {status?.repo.dismissed && (
-        <div className="border-t border-border-subtle/70 bg-surface-subtle/40 px-5 py-2 text-[11px] text-muted-foreground">
+        <div className="border-t border-border/50 bg-surface-subtle/40 px-6 py-2 text-[11px] text-muted-foreground">
           {t("onboarding.dismissedNote")}
         </div>
       )}
-    </>
+    </div>
   );
 }
 
 export function OnboardingView(props: OnboardingViewProps) {
   const t = useT();
-  const { status, isFetching, isError } = props;
+  const { status, isFetching, initialStep = "appearance" } = props;
+  const [activeStep, setActiveStep] = React.useState<OnboardingStepId>(initialStep);
+  const bodyRef = React.useRef<HTMLDivElement | null>(null);
+
+  const activeStepIndex = ONBOARDING_STEPS.findIndex((step) => step.id === activeStep);
+
+  const selectStep = React.useCallback((next: OnboardingStepId) => {
+    setActiveStep(next);
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  }, []);
+
+  const handleNextStep = React.useCallback(() => {
+    const next = ONBOARDING_STEPS[Math.min(activeStepIndex + 1, ONBOARDING_STEPS.length - 1)];
+    if (next) selectStep(next.id);
+  }, [activeStepIndex, selectStep]);
+
   const statusBadge = !status
     ? null
     : status.repo.is_demo
@@ -163,83 +213,68 @@ export function OnboardingView(props: OnboardingViewProps) {
         : { variant: "warning" as const, label: t("onboarding.statusNeedsSetup") };
 
   return (
-    <div data-onboarding-view="true" className="flex max-h-[85vh] flex-col">
-      <DialogHeader className="border-b border-border-subtle pb-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <Compass className="size-4 text-foreground" />
+    <div
+      data-onboarding-view="true"
+      data-onboarding-step={activeStep}
+      className="flex max-h-[86vh] flex-col"
+    >
+      <DialogHeader className="shrink-0 border-b border-border/70 px-6 py-4 pr-12">
+        <div className="flex flex-wrap items-center gap-2.5">
           <DialogTitle>{t("onboarding.title")}</DialogTitle>
-          <Badge variant="neutral">{t("onboarding.readOnlyBadge")}</Badge>
           {statusBadge && (
             <Badge variant={statusBadge.variant} dot>
               {statusBadge.label}
             </Badge>
           )}
         </div>
-        <DialogDescription>{t("onboarding.subtitle")}</DialogDescription>
+        <DialogDescription className="mt-1 text-[12px] leading-snug text-muted-foreground">
+          {t("onboarding.subtitle")}
+        </DialogDescription>
       </DialogHeader>
 
-      <ScrollFade fadeSize={18} className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
-        <div className="space-y-3">
-          <OnboardingPreferencesSection
-            themePreference={props.themePreference}
-            activeThemePreset={props.activeThemePreset}
-            setThemePreference={props.setThemePreference}
-            controlLevel={props.controlLevel}
-            controlLevelDisabled={props.controlLevelDisabled}
-            onSelectControlLevel={props.onSelectControlLevel}
-            defaultOpen
-          />
+      <div className="shrink-0 px-6 pt-3">
+        <SegmentedTrack
+          role="tablist"
+          aria-label={t("onboarding.title")}
+          className="grid h-8 w-full grid-cols-4"
+        >
+          {ONBOARDING_STEPS.map((step) => {
+            const active = activeStep === step.id;
+            const indicator = resolveStepIndicator(step.id, status, props.cliBridgeStatus);
+            return (
+              <SegmentedItem
+                key={step.id}
+                role="tab"
+                aria-selected={active}
+                active={active}
+                data-onboarding-tab={step.id}
+                onClick={() => selectStep(step.id)}
+                className="h-7 min-w-0 px-2 text-[11.5px]"
+              >
+                <StepStatusGlyph state={indicator} />
+                <span className="truncate">{t(step.labelKey)}</span>
+              </SegmentedItem>
+            );
+          })}
+        </SegmentedTrack>
+      </div>
 
-          {isError && !status && (
-            <div className="rounded-xl border border-danger-border bg-danger-bg px-3.5 py-2.5 text-[12px] text-danger-fg">
-              {t("onboarding.loadError")}
-            </div>
-          )}
-
-          {status && (
-            <>
-              <OnboardingEnvironmentSection
-                status={status}
-                hasMacosCLIBridge={props.hasMacosCLIBridge}
-                cliInstalling={props.cliInstalling}
-                cliBridgeStatus={props.cliBridgeStatus}
-                onInstallMacosCLI={props.onInstallMacosCLI}
-                onSetupSkills={props.onSetupSkills}
-                setupSkillsPending={props.setupSkillsPending}
-                lastSkillsResult={props.lastSkillsResult}
-                defaultOpen={!status.skills.skills_installed || status.skills.skills_drifted || !status.cli.cli_in_path}
-              />
-
-              <OnboardingRepoSection
-                status={status}
-                dryRunPreview={props.dryRunPreview}
-                dryRunSignature={props.dryRunSignature}
-                lastInitApplied={props.lastInitApplied}
-                initRepoPending={props.initRepoPending}
-                onPreviewInit={props.onPreviewInit}
-                onApplyInit={props.onApplyInit}
-                onInvalidateDryRun={props.onInvalidateDryRun}
-                defaultOpen={!status.repo.repo_initialized && !status.repo.is_demo}
-              />
-
-              <OnboardingQuickstartSection
-                status={status}
-                preparePending={props.preparePending}
-                lastPrepareResult={props.lastPrepareResult}
-                onPrepareProject={props.onPrepareProject}
-                onOpenDemo={props.onOpenDemo}
-                onOpenTask={props.onOpenTask}
-                defaultOpen={status.repo.repo_initialized || status.repo.is_demo}
-              />
-            </>
-          )}
-        </div>
+      <ScrollFade
+        ref={bodyRef}
+        fadeSize={20}
+        role="tabpanel"
+        data-onboarding-panel={activeStep}
+        className="min-h-[340px] max-h-[58vh] flex-1 overflow-y-auto px-6 py-4"
+      >
+        <OnboardingStepPanelContent activeStep={activeStep} props={props} />
       </ScrollFade>
 
       <OnboardingFooter
         status={status}
         isFetching={isFetching}
         dismissPending={props.dismissPending}
+        activeStepIndex={activeStepIndex}
+        onNextStep={handleNextStep}
         onToggleDismissRepo={props.onToggleDismissRepo}
         onRefresh={props.onRefresh}
         onClose={props.onClose}
@@ -318,7 +353,7 @@ export function OnboardingController({
         if (!nextOpen) handleClose();
       }}
     >
-      <DialogContent className="w-[min(94vw,760px)] p-0 overflow-hidden">
+      <DialogContent className="w-[min(94vw,680px)] p-0 overflow-hidden">
         <OnboardingView
           status={onboarding.status}
           isLoading={onboarding.isLoading}

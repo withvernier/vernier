@@ -431,8 +431,11 @@ describe("VRN-359: MacosRebuildButton, GraphOverlay, a11y, and calibration", () 
 
     const dockHtml = renderToStaticMarkup(
       React.createElement(CaliperArtifactDock, {
-        entity,
-        blastRadius: { c4Nodes: [], boundaries: [] },
+        entity: { ...entity, hasDiff: true, parts: [] },
+        blastRadius: {
+          c4Nodes: [{ id: "mail-ui", label: "Mail UI", tech: "React", layer: "client" }],
+          boundaries: [],
+        },
         progress: { done: 1, total: 2, percent: 50 },
         hasSpecOrPlan: true,
         diffOpen: false,
@@ -441,7 +444,9 @@ describe("VRN-359: MacosRebuildButton, GraphOverlay, a11y, and calibration", () 
         onOpenSpecSheet: () => {},
       }),
     );
-    expect(dockHtml).toContain('aria-label="План и критерии (1/2)"');
+    expect(dockHtml).toContain('data-passport-link="c4:mail-ui"');
+    expect(dockHtml).toContain('data-flow-launcher="diff:VRN-280"');
+    expect(dockHtml).toContain("Результат");
 
     const insights = computeShiftInsights([entity], {
       rev: 12,

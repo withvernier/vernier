@@ -1,4 +1,5 @@
 import type * as React from "react";
+import { useCoordinatorUIStore } from "@/features/coordinator/ui-store";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { useDeskHotkeys } from "@/lib/use-desk-hotkeys";
 
@@ -19,7 +20,8 @@ export function useDeskShortcuts({
   activeOverlay, closeOverlay, toggleOverlay, openStreamSheet, searchInputRef,
   newTaskOpen, setNewTaskOpen, shortcutsOpen, setShortcutsOpen, toggleTheme,
 }: DeskShortcutOptions) {
-  const available = !newTaskOpen && !shortcutsOpen;
+  const settingsOpen = useCoordinatorUIStore((s) => s.settingsOpen);
+  const available = !newTaskOpen && !shortcutsOpen && !settingsOpen;
   const onDesk = available && activeOverlay === null;
 
   // Cmd/Ctrl+K and Escape remain available in the overlay's input.

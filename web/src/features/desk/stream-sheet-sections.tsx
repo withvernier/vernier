@@ -161,14 +161,13 @@ export function StreamWaitingSection({
   subbarBatchControls,
   scrollRef,
   renderRow,
-  onOpenEntity,
 }: {
   items: StreamEntity[];
   headerBatchAction?: React.ReactNode;
   subbarBatchControls?: React.ReactNode;
   scrollRef?: React.RefObject<HTMLElement | null>;
   renderRow: RenderStreamRow;
-  onOpenEntity: (code: string) => void;
+  onOpenEntity?: (code: string) => void;
 }) {
   const t = useT();
   if (items.length === 0) return null;
@@ -176,29 +175,29 @@ export function StreamWaitingSection({
   return (
     <section
       aria-label={waitingLabel}
-      className="overflow-hidden rounded-2xl border border-warning-border/75 bg-surface shadow-[0_2px_10px_-6px_oklch(0_0_0/10%)]"
+      className="overflow-hidden rounded-2xl border border-warning-border/45 bg-surface shadow-[0_1px_3px_oklch(0_0_0/4%)]"
     >
-      <div className="flex items-center justify-between gap-2 border-b border-warning-border/45 bg-warning-bg/35 px-3.5 py-2">
-        <div className="flex min-w-0 items-center gap-1.5">
+      <div className="flex items-center justify-between gap-2 border-b border-warning-border/30 bg-warning-bg/20 px-3.5 py-2">
+        <div className="flex min-w-0 items-center gap-1.5 whitespace-nowrap">
           <span className="size-1.5 shrink-0 rounded-full bg-warning-fg" />
-          <span className="truncate text-[11px] font-semibold tracking-tight text-warning-fg">
+          <span className="text-[11px] font-semibold tracking-tight text-warning-fg">
             {waitingLabel}
           </span>
-          <span className="font-mono text-[10.5px] font-medium text-warning-fg/80 tabular-nums">
+          {headerBatchAction && (
+            <span className="font-mono text-[10.5px] font-medium text-warning-fg/75 tabular-nums">
+              · {items.length}
+            </span>
+          )}
+        </div>
+        {headerBatchAction ? (
+          <div className="flex shrink-0 items-center gap-1.5">
+            {headerBatchAction}
+          </div>
+        ) : (
+          <span className="font-mono text-[10.5px] text-warning-fg/80 tabular-nums">
             {items.length}
           </span>
-        </div>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {headerBatchAction}
-          <button
-            type="button"
-            data-stream-triage-btn="true"
-            onClick={() => onOpenEntity(items[0].code)}
-            className="h-[22px] rounded-md border border-warning-border/75 bg-surface/85 px-1.5 py-0 text-[10px] font-medium text-warning-fg transition-colors hover:bg-surface cursor-pointer whitespace-nowrap"
-          >
-            {t("stream.triageBtn")}
-          </button>
-        </div>
+        )}
       </div>
       {subbarBatchControls}
       <StreamSectionRows

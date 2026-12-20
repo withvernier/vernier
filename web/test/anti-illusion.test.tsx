@@ -291,19 +291,15 @@ describe("Anti-illusion UI Tri-State guards (VRN-408 R1)", () => {
       expect(scopeAxis?.status).toBe("pending");
       expect(scopeAxis?.reality).not.toContain("✓");
 
-      const barHtml = renderToStaticMarkup(
-        React.createElement(VernierCaliperBar, {
-          entity,
-          calibration: cal,
-          blastRadius: { c4Nodes: [], boundaries: [] },
-          hasSpecOrPlan: true,
-          diffOpen: false,
-          specOpen: false,
-          onOpenDiffSheet: () => {},
-          onOpenSpecSheet: () => {},
-          onOpenRelatedTask: () => {},
-        }),
-      );
+      const noop = () => {};
+      const barBase = { entity, blastRadius: { c4Nodes: [], boundaries: [] }, hasSpecOrPlan: true, diffOpen: false, specOpen: false, onOpenDiffSheet: noop, onOpenSpecSheet: noop, onOpenRelatedTask: noop };
+      expect(renderToStaticMarkup(React.createElement(VernierCaliperBar, { ...barBase, calibration: cal }))).toBe("");
+
+      const pendingWithOverlap = {
+        ...cal,
+        plannedOverlaps: [{ id: "ov-1", kind: "planned_overlap" as const, aCode: "VRN-408", bCode: "VRN-409", sharedPaths: ["web/src/app.tsx"] }],
+      };
+      const barHtml = renderToStaticMarkup(React.createElement(VernierCaliperBar, { ...barBase, calibration: pendingWithOverlap }));
       expect(barHtml).toContain('data-calibration-status="pending"');
       expect(barHtml).toContain("lucide-clock");
       expect(barHtml).not.toContain("lucide-circle-check");

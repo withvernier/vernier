@@ -105,6 +105,7 @@ function useDeskContent(
     setCloseTargetCode: deskDrafts.setCloseTargetCode,
     closeReason: deskDrafts.closeReason,
     setCloseReason: deskDrafts.setCloseReason,
+    setDiffFocusByCode: deskDrafts.setDiffFocusByCode,
     unfoldSheet: deskPointer.unfoldSheet,
     focusedSheet: deskThread.focusedSheet,
     focusedEntity: deskThread.focusedEntity,

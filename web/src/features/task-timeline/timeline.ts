@@ -52,22 +52,32 @@ export function proposalPlanApproval(entity: StreamEntity): PlanDraftApprovalDec
   });
 }
 
-export function reviewLabel(review: Review) {
-  const subject = review.key || t("nav.plan");
+export function reviewLabel(review: Review, planVersion?: number) {
+  const isPlan = !review.key || review.key.trim().toLowerCase() === "plan";
+  const subject = !isPlan ? review.key! : t("nav.plan");
   switch (review.decision) {
     case "approve":
     case "approved":
-      return review.key
-        ? t("timeline.reviewPartApproved", { subject })
+      if (!isPlan) return t("timeline.reviewPartApproved", { subject });
+      return planVersion
+        ? t("timeline.reviewPlanVersionApproved", { version: planVersion })
         : t("timeline.reviewPlanApproved");
     case "return":
     case "returned":
+      if (isPlan && planVersion) {
+        return t("timeline.reviewPlanVersionReturned", { version: planVersion });
+      }
       return t("timeline.reviewReturned", { subject });
     case "reject":
     case "rejected":
+      if (isPlan && planVersion) {
+        return t("timeline.reviewPlanVersionRejected", { version: planVersion });
+      }
       return t("timeline.reviewRejected", { subject });
     default:
-      return `${subject} · ${review.decision}`;
+      return isPlan && planVersion
+        ? `${subject} v${planVersion} · ${review.decision}`
+        : `${subject} · ${review.decision}`;
   }
 }
 

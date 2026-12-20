@@ -4,7 +4,7 @@ import {
   Check,
   Copy,
   FileCode2,
-  Layers,
+  GitBranch,
   MessageSquare,
   MessageSquareQuote,
   Plus,
@@ -14,7 +14,7 @@ import {
 import { copyWithFeedback } from "@/components/ui/use-clipboard";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { useT } from "@/lib/i18n";
+import { plural, useT } from "@/lib/i18n";
 import type { SlidingDeskProps } from "./desk-props";
 import type { SlidingDeskState } from "./use-sliding-desk";
 import type { DeskPaneProps, DeskPaneActionProps } from "./pane-props";
@@ -109,7 +109,7 @@ function ReviewPaneFooter({ props, state, pane, actions, sheetEntity, kind }:
   const t = useT();
   const { sheet } = pane;
   const isDiff = kind === "diff";
-  const { sheetRemarks, hasSpecContent, specAlreadyOpen, diffAlreadyOpen } = actions;
+  const { sheetRemarks, diffAlreadyOpen } = actions;
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -146,16 +146,14 @@ function ReviewPaneFooter({ props, state, pane, actions, sheetEntity, kind }:
             {t("sheet.reply")}
           </Button>
         )}
-        {(isDiff ? hasSpecContent && !specAlreadyOpen : sheetEntity.hasDiff && !diffAlreadyOpen) && (
+        {!isDiff && sheetEntity.hasDiff && !diffAlreadyOpen && (
           <Button
             variant="ghost"
             size="xs"
-            onClick={() =>
-              (isDiff ? props.onStackSpecSheet : props.onStackDiffSheet)(sheetEntity.code, sheet.id)
-            }
+            onClick={() => props.onStackDiffSheet(sheetEntity.code, sheet.id)}
           >
-            {isDiff ? <Layers className="size-3 text-l2-fg" /> : <FileCode2 className="size-3 text-l1-fg" />}
-            {isDiff ? t("nav.plan") : t("nav.diff")}
+            <FileCode2 className="size-3 text-l1-fg" />
+            {t("nav.diff")}
           </Button>
         )}
       </div>
@@ -179,11 +177,21 @@ function ReviewPaneFooter({ props, state, pane, actions, sheetEntity, kind }:
             {t("sheet.remarksShort", { count: sheetRemarks.length })}
           </Button>
         )}
-        <span className="font-mono text-[11px] text-muted-foreground">
-          {isDiff
-            ? sheetEntity.branch || "main"
-            : t("sheet.criteriaCount", { count: sheetEntity.parts.length })}
-        </span>
+        {isDiff ? (
+          <span className="inline-flex max-w-[200px] items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/60 px-2 py-0.5 font-mono text-[10.5px] text-foreground-secondary">
+            <GitBranch className="size-3 shrink-0 text-muted-foreground" />
+            <span className="truncate">{sheetEntity.branch || "main"}</span>
+          </span>
+        ) : (
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {plural(sheetEntity.parts.length, {
+              one: t("sheet.criteriaCountOne"),
+              few: t("sheet.criteriaCountFew"),
+              many: t("sheet.criteriaCountMany"),
+              other: t("sheet.criteriaCountMany"),
+            })}
+          </span>
+        )}
       </div>
     </>
   );
@@ -274,7 +282,7 @@ export function DeskPaneFooter({ props, state, pane, actions }: PaneFooterProps)
   return (
     <footer
       data-sheet-footer={sheet.kind}
-      className="shrink-0 flex min-h-[48px] h-auto flex-wrap items-center justify-between gap-2 gap-y-1.5 border-t border-border-subtle bg-transparent px-3.5 py-1.5"
+      className="shrink-0 flex min-h-12 h-auto flex-wrap items-center justify-between gap-2 gap-y-1.5 border-t border-border-subtle bg-transparent px-5 py-2"
     >
       {sheet.kind === "stream" && <StreamPaneFooter props={props} state={state} />}
       <DeskTaskFooter props={props} state={state} pane={pane} actions={actions} />

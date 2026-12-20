@@ -32,6 +32,34 @@ export const logKindLabelOf = (k: Exclude<ReviewArtifactKind, "screenshot">) =>
   k === "command_log" ? t("sheet.artifactsLogCommand") : k === "http_trace" ? t("sheet.artifactsLogHttp") : t("sheet.artifactsLogTerminal");
 
 const EVALUATE_PREFIX_RE = /^\s*evaluate\s+(pass(?:ed)?|fail(?:ed)?)\s*[:-]\s*/i;
+const FAILURE_CAPTION_RE =
+  /\b(?:l4_check_failed|check_failed|failed|error)\b|\bexit_code=[1-9]\d*\b/i;
+const A4_DIAGNOSTIC_RE = /^\s*A4\b|\bl4_check_failed\b/i;
+
+export function isA4DiagnosticArtifact(
+  artifact: Pick<ReviewArtifact, "caption">,
+): boolean {
+  return A4_DIAGNOSTIC_RE.test(artifact.caption ?? "");
+}
+
+export function formatA4DiagnosticCaption(
+  caption: string,
+  treeSha?: string,
+): { title: string; exitCode?: string; tree?: string } {
+  const trimmed = (caption ?? "").trim();
+  const exitMatch = /\bexit_code=(\d+)\b/i.exec(trimmed);
+  const treeMatch = /\btree_sha=([0-9a-f]{7,40})\b/i.exec(trimmed);
+  const shortTree = (treeMatch?.[1] || treeSha || "").trim().slice(0, 8);
+  const isCheckFailed = /\bl4_check_failed\b/i.test(trimmed);
+  const title = isCheckFailed
+    ? t("sheet.resultA4PreMergeTitle")
+    : trimmed.replace(/\s+first_failure=[\s\S]*$/i, "").trim() || t("sheet.resultA4CheckFailed");
+  return {
+    title,
+    exitCode: exitMatch?.[1] ? `exit ${exitMatch[1]}` : undefined,
+    tree: shortTree ? `tree ${shortTree}` : undefined,
+  };
+}
 
 export function isSafeArtifactUrl(url: string): boolean {
   const trimmed = url.trim();
@@ -49,9 +77,14 @@ export function formatArtifactCaption(caption: string): FormattedArtifactCaption
   const trimmed = (caption ?? "").trim();
   if (!trimmed) return { text: "", verdict: "neutral" };
   const match = EVALUATE_PREFIX_RE.exec(trimmed);
-  if (!match) return { text: trimmed, verdict: "neutral" };
-  const verdict: ArtifactCaptionVerdict = match[1].toLowerCase().startsWith("fail") ? "fail" : "pass";
-  return { text: trimmed.slice(match[0].length).trim() || trimmed, verdict };
+  if (match) {
+    const verdict: ArtifactCaptionVerdict = match[1].toLowerCase().startsWith("fail") ? "fail" : "pass";
+    return { text: trimmed.slice(match[0].length).trim() || trimmed, verdict };
+  }
+  if (FAILURE_CAPTION_RE.test(trimmed)) {
+    return { text: trimmed, verdict: "fail" };
+  }
+  return { text: trimmed, verdict: "neutral" };
 }
 
 export function isArtifactStale(artifact: Pick<ReviewArtifact, "tree_sha">, expectedTreeSha?: string | null): boolean {
@@ -162,6 +195,29 @@ export function findBeforeAfterPair(
     if (item.variant === "after" && !after) after = item;
   }
   return before && after ? { groupKey, before, after } : null;
+}
+
+const ANSI_ESCAPE_RE =
+  /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~]|[@-Z\\-_])/g;
+
+/**
+ * Normalize raw terminal/harness output lines:
+ * - Strip ANSI escape sequences.
+ * - Split on `\n` and keep the final non-empty `\r`-overwritten segment of each line
+ *   (so Vite/Bun progress spinners and carriage-return overwrites render cleanly).
+ */
+export function normalizeTerminalLogLines(raw: string): string[] {
+  if (!raw) return [];
+  const cleaned = raw.replace(ANSI_ESCAPE_RE, "");
+  return cleaned.split("\n").map((line) => {
+    if (!line.includes("\r")) return line;
+    const segments = line.split("\r");
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      const seg = segments[i];
+      if (seg && seg.trim().length > 0) return seg;
+    }
+    return "";
+  });
 }
 
 export function classifyLogLine(line: string): LogLineTone {

@@ -4,7 +4,8 @@ import type { DiffCommentInput } from "@/api/generated/model";
 import { resolveEntityGitDiffTarget, type UnifiedRemark } from "@/features/stream/stream-diff-pane";
 import { isProposal } from "@/features/task-timeline/timeline";
 import { useDeskHotkeys } from "@/lib/use-desk-hotkeys";
-import { computeEntityProgress, type StreamEntity } from "@/lib/stream-items";
+import type { StreamEntity } from "@/lib/stream-items";
+import { partitionAndSortStreamEntities } from "../stream-sheet-filters";
 import type { SlidingDeskProps } from "./desk-props";
 import { canUseStandardDecisionFooter } from "./desk-task-footer";
 import type { DeskDraftsState } from "./use-desk-drafts";
@@ -101,7 +102,7 @@ type DeskControlOptions = Pick<
   DeskDraftsState,
      | "setComposerSheetId" | "remarksByCode" | "setRemarksByCode" | "returnTargetCode"
      | "setReturnTargetCode" | "returnReason" | "setReturnReason" | "closeTargetCode"
-     | "setCloseTargetCode" | "closeReason" | "setCloseReason"
+     | "setCloseTargetCode" | "closeReason" | "setCloseReason" | "setDiffFocusByCode"
 > & Pick<DeskPointerState, "unfoldSheet"> & Pick<
   DeskThreadState,
      | "focusedSheet" | "focusedEntity" | "openComposerFor" | "requestApprove"
@@ -113,7 +114,10 @@ type DeskShortcutOptions = Pick<
   | "onFocusSheet" | "onExposeChange" | "onOpenEntitySheet" | "onCloseSheet"
   | "onStackDiffSheet" | "onStackSpecSheet" | "unfoldSheet" | "openComposerFor"
   | "requestApprove" | "setReturnTargetCode"
-> & { overlayOpen: boolean };
+> & {
+  setDiffFocusByCode?: DeskControlOptions["setDiffFocusByCode"];
+  overlayOpen: boolean;
+};
 
 // Dialogs and overlays take precedence over desk keyboard shortcuts.
 export function useDeskKeyboardShortcuts({
@@ -132,6 +136,7 @@ export function useDeskKeyboardShortcuts({
   openComposerFor,
   requestApprove,
   setReturnTargetCode,
+  setDiffFocusByCode,
   overlayOpen,
 }: DeskShortcutOptions) {
   useDeskHotkeys("1,2,3,4,5,6,7,8,9", (event, key) => {
@@ -167,6 +172,13 @@ export function useDeskKeyboardShortcuts({
       onCloseSheet(focusedSheet.id);
     } else if (key === "d" && focusedEntity?.hasDiff) {
       e.preventDefault();
+      setDiffFocusByCode?.((prev) => ({
+        ...prev,
+        [focusedEntity.code]: {
+          section: "diff",
+          seq: (prev[focusedEntity.code]?.seq ?? 0) + 1,
+        },
+      }));
       onStackDiffSheet(focusedEntity.code);
     } else if (
       key === "p" &&
@@ -209,32 +221,13 @@ export function useDeskControls(options: DeskControlOptions) {
   );
 
   const streamStats = React.useMemo(() => {
-    let waiting = 0;
-    let external = 0;
-    let active = 0;
-    let archived = 0;
-    for (const e of entities) {
-      const isExt = e.origin === "external_human" || e.origin === "external_ai";
-      const isClosedOrDone =
-        Boolean(e.closedStatus) ||
-        e.state === "evidence_complete" ||
-        e.state === "done" ||
-        e.state === "approved";
-      if (isExt && !isClosedOrDone) {
-        external += 1;
-      } else if (e.isPending) {
-        waiting += 1;
-      } else if (isClosedOrDone) {
-        archived += 1;
-      } else if (e.kind === "group") {
-        const prog = computeEntityProgress(e, entities);
-        if (prog && prog.total > 0 && prog.done >= prog.total) archived += 1;
-        else active += 1;
-      } else {
-        active += 1;
-      }
-    }
-    return { waiting, external, active, archived };
+    const groups = partitionAndSortStreamEntities(entities, entities, true);
+    return {
+      waiting: groups.waiting.length,
+      external: groups.external.length,
+      active: groups.inWork.length + groups.maintenance.length,
+      archived: groups.restArchive.length,
+    };
   }, [entities]);
 
   const returningRef = React.useRef(false);

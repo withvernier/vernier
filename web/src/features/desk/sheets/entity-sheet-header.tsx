@@ -318,7 +318,7 @@ export function EntitySheetHeader({
   const showQueueStepper = pendingQueue.length >= 2 && queueIndex >= 0;
 
   return (
-    <header className="@container/head shrink-0 flex h-[48px] flex-nowrap items-center justify-between gap-2 border-b border-border-subtle px-3.5">
+    <header className="@container/head shrink-0 flex h-11 flex-nowrap items-center justify-between gap-2 border-b border-border-subtle px-4 sm:px-5">
       <EntityHeaderIdentity entity={entity} lc={lc} meta={meta} />
 
       <div className="ml-auto flex items-center gap-0.5 shrink-0">
@@ -400,13 +400,13 @@ function EntityHeaderIdentity({
         className="shrink-0 rounded-lg bg-surface-subtle font-semibold text-foreground hover:bg-surface-hover"
       />
       {entity.authorityTag ? (
-        <span className="inline-flex min-w-0 truncate items-center gap-1.5 rounded-full border border-border bg-surface-subtle/75 px-2 py-0.5 text-[11px] font-medium text-foreground-secondary">
+        <span className="inline-flex h-5 min-w-0 truncate items-center gap-1.5 rounded-md border border-border bg-surface-subtle/75 px-1.5 py-0 text-[11px] font-medium leading-none text-foreground-secondary">
           {entity.authorityTag}
         </span>
       ) : entity.channelLabel ? (
         <span
           className={cn(
-            "inline-flex min-w-0 truncate items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium text-muted-foreground",
+            "inline-flex h-5 min-w-0 truncate items-center gap-1.5 rounded-md border px-1.5 py-0 text-[11px] font-medium leading-none text-muted-foreground",
             entity.origin === "external_ai"
               ? "border-dashed border-border-strong bg-surface-subtle/50"
               : "border-border-subtle bg-surface-subtle/60",
@@ -417,7 +417,7 @@ function EntityHeaderIdentity({
       ) : entity.isPending ? (
         <span
           className={cn(
-            "inline-flex min-w-0 shrink items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap truncate",
+            "inline-flex h-5 min-w-0 shrink items-center gap-1.5 rounded-md border px-1.5 py-0 text-[11px] font-medium leading-none whitespace-nowrap truncate",
             levelBadge.pillClass,
           )}
         >
@@ -449,7 +449,7 @@ function EntityHeaderIdentity({
         >
           <span
             data-session-mode={entity.sessionMode}
-            className="hidden @[460px]/head:inline-flex shrink-0 items-center rounded-full border border-border-subtle bg-surface-subtle/80 px-2 py-0.5 text-[10.5px] font-medium leading-4 text-foreground-secondary"
+            className="hidden @[460px]/head:inline-flex h-5 shrink-0 items-center rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 py-0 text-[11px] font-medium leading-none text-foreground-secondary"
           >
             {entity.sessionMode === "pair" ? "Pair" : t("sheet.sessionWaveBadge")}
           </span>

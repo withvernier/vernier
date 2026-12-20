@@ -112,23 +112,23 @@ export function sheetAccentClass(sheet: DeskSheet): string {
 }
 
 export function defaultSheetWidth(kind: DeskSheet["kind"]): number {
-  if (kind === "stream") return 380;
-  if (kind === "knowledge") return 460;
-  if (kind === "c4") return 700;
-  if (kind === "diff") return 860;
-  return 760;
+  if (kind === "stream") return 352;
+  if (kind === "knowledge") return 440;
+  if (kind === "c4") return 680;
+  if (kind === "diff") return 820;
+  return 716;
 }
 
 export function wideSheetWidth(kind: DeskSheet["kind"]): number {
-  if (kind === "stream") return 460;
-  if (kind === "knowledge") return 560;
-  if (kind === "c4") return 960;
-  if (kind === "diff") return 1120;
-  return 960;
+  if (kind === "stream") return 440;
+  if (kind === "knowledge") return 540;
+  if (kind === "c4") return 920;
+  if (kind === "diff") return 1080;
+  return 920;
 }
 
 export const SPINE_WIDTH = 44;
-export const SHEET_GAP = 28;
-export const GHOST_CHANNEL = 56;
+export const SHEET_GAP = 24;
+export const GHOST_CHANNEL = 44;
 export const TRACK_PAD = 16;
 export const EXPANDED_SPINE_STEP = 38;

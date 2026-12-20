@@ -14,7 +14,6 @@ import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { KnowledgeAddZoneDialog } from "@/features/desk/knowledge-add-zone-dialog";
 import { KnowledgeRAGSection } from "@/features/desk/knowledge-rag-section";
-import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import {
   KnowledgeCatalogTab,
@@ -42,22 +41,18 @@ function KnowledgeIndexStatusButton({
   const tr = useT();
   return (
     <Tooltip content={tr("knowledge.indexStatusTooltip")}>
-      <button
+      <Button
         type="button"
+        variant={indexOpen ? "secondary" : "outline"}
+        size="xs"
         data-knowledge-index-toggle="true"
         aria-pressed={indexOpen}
         aria-label={tr("knowledge.indexStatusAria")}
         onClick={onToggleIndex}
-        className={cn(
-          "inline-flex h-6 items-center gap-1.5 rounded-full border px-2 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
-          indexOpen
-            ? "border-border-strong bg-surface text-foreground"
-            : "border-border-subtle bg-surface-subtle/60 text-muted-foreground hover:border-border hover:text-foreground",
-        )}
       >
-        <Database className="size-3 opacity-75" />
+        <Database className="size-3 opacity-80" />
         <span>{tr("knowledge.indexStatus")}</span>
-      </button>
+      </Button>
     </Tooltip>
   );
 }
@@ -125,7 +120,7 @@ function KnowledgeSheetHeader({
   }
 
   return (
-    <header className="shrink-0 flex flex-wrap items-center justify-between gap-2 gap-y-1.5 min-h-[48px] border-b border-border-subtle px-4 py-1.5">
+    <header className="shrink-0 flex flex-wrap items-center justify-between gap-2 gap-y-1.5 min-h-11 border-b border-border-subtle px-5 py-1.5">
       <div className="flex items-center gap-2 min-w-0">
         <BookOpen className="size-4 text-l1-fg shrink-0" />
         <span className="text-[14px] font-semibold text-foreground">{tr("knowledge.title")}</span>

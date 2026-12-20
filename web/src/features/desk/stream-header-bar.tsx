@@ -8,6 +8,7 @@ import {
   X,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { RiskLevel } from "@/data/mock-desk-types";
 import { cn } from "@/lib/cn";
@@ -199,26 +200,21 @@ function StreamFilterPopover({
                   </button>
                 )}
               </div>
-              <div className="grid grid-cols-3 gap-1 rounded-lg border border-border-subtle bg-surface-subtle/60 p-0.5">
+              <SegmentedTrack className="w-full">
                 {ORIGIN_OPTIONS.map((opt) => {
                   const active = originFilter === opt.id;
                   return (
-                    <button
+                    <SegmentedItem
                       key={opt.id}
-                      type="button"
+                      active={active}
                       onClick={() => onOriginFilterChange(opt.id)}
-                      className={cn(
-                        "rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer",
-                        active
-                          ? "bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/8%)]"
-                          : "text-muted-foreground hover:text-foreground",
-                      )}
+                      className="flex-1 justify-center px-1.5"
                     >
                       {t(opt.labelKey)}
-                    </button>
+                    </SegmentedItem>
                   );
                 })}
-              </div>
+              </SegmentedTrack>
             </div>
 
             <FilterLevelRiskFields
@@ -264,7 +260,7 @@ export function StreamHeaderBar({
 }: StreamHeaderBarProps) {
   const t = useT();
   return (
-    <header className="shrink-0 flex h-[48px] items-center justify-between gap-2 border-b border-border-subtle px-4">
+    <header className="shrink-0 flex h-11 items-center justify-between gap-2 border-b border-border-subtle px-5">
       <div className="flex items-center gap-2 min-w-0">
         <Layers className="size-4 text-muted-foreground shrink-0" />
         <span className="text-[14px] font-semibold text-foreground">{t("nav.stream")}</span>

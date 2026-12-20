@@ -203,10 +203,13 @@ describe("Control Level Switcher (A0/A1/A2/A4) and A3 operator-only invariant", 
 
     expect(html).toContain('data-control-level-switcher="true"');
     expect(html).toContain('data-control-level-current="a1"');
-    expect(html).toContain('data-control-level="a0"');
+    expect(html).toContain('data-control-level-trigger="true"');
     expect(html).toContain('data-control-level="a1"');
-    expect(html).toContain('data-control-level="a2"');
-    expect(html).toContain('data-control-level="a4"');
+    expect(html).toContain('data-control-level-menu-option="a0"');
+    expect(html).toContain('data-control-level-menu-option="a1"');
+    expect(html).toContain('data-control-level-menu-option="a2"');
+    expect(html).toContain('data-control-level-menu-option="a4"');
+    expect(html).not.toContain('data-control-level-menu-option="a3"');
     expect(html).not.toContain('data-control-level="a3"');
     expect(html).toContain('data-control-level-a3-locked="true"');
     expect(html).toContain("never delegated");
@@ -214,16 +217,23 @@ describe("Control Level Switcher (A0/A1/A2/A4) and A3 operator-only invariant", 
     expect(html).toContain("3 auto");
     expect(html).not.toMatch(CYRILLIC_RE);
 
-    const switcherTree = ControlLevelSwitcherView({
-      autonomy: makeAutonomy({ control_level: "a1" }),
-      enabled: true,
-      busyAction: null,
-      autoDecisionsCount: 2,
-      onSelectLevel: () => {},
-      onOpenChat: () => {
-        chatOpened += 1;
-      },
-    });
+    let switcherTree: React.ReactNode = null;
+    function CaptureSwitcher() {
+      switcherTree = ControlLevelSwitcherView({
+        autonomy: makeAutonomy({ control_level: "a1" }),
+        enabled: true,
+        busyAction: null,
+        autoDecisionsCount: 2,
+        onSelectLevel: () => {},
+        onOpenChat: () => {
+          chatOpened += 1;
+        },
+      });
+      return switcherTree;
+    }
+    renderToStaticMarkup(
+      React.createElement(TooltipProvider, null, React.createElement(CaptureSwitcher)),
+    );
     const autoBadge = findElementProps(switcherTree, (p) => p["data-control-level-auto-badge"] === 2);
     expect(autoBadge).not.toBeNull();
     (autoBadge!.onClick as () => void)();

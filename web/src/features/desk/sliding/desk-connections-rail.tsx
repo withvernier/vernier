@@ -3,7 +3,7 @@ import { motion } from "motion/react";
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { t, useT } from "@/lib/i18n";
+import { plural, t, useT } from "@/lib/i18n";
 import { SPRING } from "@/lib/motion";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { clearSavedSheetScroll, usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
@@ -123,7 +123,14 @@ function ConnectionRailRow({
         onClick={() => state.setShowArchivedConnections((v) => !v)}
         className="flex w-full items-center justify-between rounded-xl border border-border/65 bg-surface-subtle/60 px-3 py-1.5 text-[11px] font-medium text-muted-foreground hover:border-border-strong hover:bg-surface hover:text-foreground transition-colors cursor-pointer"
       >
-        <span className="truncate">{t("rail.archiveClosedCount", { count: row.count })}</span>
+        <span className="truncate">
+          {plural(row.count, {
+            one: t("rail.archiveClosedCountOne"),
+            few: t("rail.archiveClosedCountFew"),
+            many: t("rail.archiveClosedCountMany"),
+            other: t("rail.archiveClosedCountMany"),
+          })}
+        </span>
         {state.showArchivedConnections ? (
           <ChevronDown className="size-3.5 shrink-0" />
         ) : (
@@ -324,7 +331,7 @@ export function DeskConnectionsRail({ props, state }: { props: SlidingDeskProps;
         "relative flex h-full min-h-0 shrink-0 flex-col gap-1.5 pt-2 overflow-hidden",
         state.trackWidth < 860
           ? "ml-0 w-[min(340px,calc(100vw-24px))] pr-0 snap-start scroll-ml-3"
-          : "ml-7 w-[286px] pr-3",
+          : "ml-5 w-[276px] pr-2",
       )}
     >
       <ConnectionsRailHeader

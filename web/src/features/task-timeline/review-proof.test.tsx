@@ -45,7 +45,19 @@ describe("Review proof", () => {
     expect(summarizeProof(proof).complete).toBe(true);
     expect(JSON.stringify(proof)).not.toContain("sensitive-output");
     const html = renderToStaticMarkup(<EvidenceList {...proof} />);
-    for (const value of ["1/1", "test-guard", "vrn agent evaluate", "23 ms", "PGHOST", "bun", sha, tree, "Лог проверки"]) {
+    for (const value of [
+      "1/1",
+      "test-guard",
+      "eval-1",
+      "evaluate",
+      "23 мс",
+      "exit 0",
+      "PGHOST",
+      "bun",
+      sha.slice(0, 12),
+      tree.slice(0, 12),
+      "Лог проверки",
+    ]) {
       expect(html).toContain(value);
     }
     expect(html).not.toContain(digest);
@@ -63,10 +75,11 @@ describe("Review proof", () => {
   it("keeps manual attestation distinct and ignores runs on another request or commit", () => {
     const manual = { ...outcome, source: "pair_finish", check_key: "pair_checks" };
     const proof = currentProof(fixture(manual, []));
+    expect(summarizeProof(proof).complete).toBe(false);
     const html = renderToStaticMarkup(<EvidenceList {...proof} />);
-    expect(html).toContain("vrn pair finish --checks-passed=true");
     expect(html).toContain("ручная отметка");
-    expect(html).not.toContain("text-success-fg");
+    expect(html).toContain(">pair<");
+    expect(html).toContain('data-proof-state="missing"');
     expect(currentProof(fixture({ ...manual, run: 54 })).outcomes).toEqual([]);
     expect(currentProof(fixture({ ...manual, code_sha: tree })).outcomes).toEqual([]);
     const task = fixture();

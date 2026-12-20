@@ -4,8 +4,8 @@ import { cn } from "@/lib/cn";
 
 const badgeVariants = cva(
   [
-    "inline-flex shrink-0 items-center gap-1.5 border py-0.5",
-    "text-[11px] font-medium leading-4 tracking-[-0.005em] whitespace-nowrap",
+    "inline-flex h-5 shrink-0 items-center gap-1 rounded-md border px-1.5 py-0",
+    "text-[11px] font-medium leading-none tracking-[-0.005em] whitespace-nowrap",
     "transition-colors duration-150 select-none",
     "[&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-3",
   ],
@@ -21,8 +21,8 @@ const badgeVariants = cva(
         info: "border-info-border bg-info-bg text-info-fg",
       },
       mono: {
-        true: "rounded-md px-1.5 font-mono text-[11px] tracking-tight tabular-nums",
-        false: "rounded-full px-2",
+        true: "font-mono text-[11px] tracking-tight tabular-nums",
+        false: "",
       },
     },
     defaultVariants: {

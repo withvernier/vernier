@@ -180,7 +180,7 @@ function ThreadStreamHeader({ model }: { model: ThreadStreamModel }) {
   } = model;
   const t = useT();
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 pb-1 border-b border-border-subtle">
+    <div className="flex flex-wrap items-center justify-between gap-2 px-0.5">
       <div className="flex items-center gap-2 min-w-0">
         <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
           <MessagesSquare className="size-3.5" />

@@ -37,7 +37,7 @@ function MissingDocSheetView({
   const headerLabel = displayQuery || "Документ";
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden">
-      <header className="shrink-0 flex h-[48px] items-center justify-between gap-2 border-b border-border-subtle px-4 overflow-hidden">
+      <header className="shrink-0 flex h-11 items-center justify-between gap-2 border-b border-border-subtle px-5 overflow-hidden">
         <div className="flex flex-1 items-center gap-2 min-w-0 overflow-hidden">
           <BookOpen className="size-3.5 text-muted-foreground shrink-0" />
           <Badge
@@ -321,7 +321,7 @@ export const DocSheet = React.memo(function DocSheet({
 
       <div
         ref={docScrollRef}
-        className="@container min-h-0 flex-1 overflow-y-auto px-6 py-5 pb-6"
+        className="@container min-h-0 flex-1 overflow-y-auto px-5 py-5 pb-6"
       >
         <div ref={containerRef} className="mx-auto max-w-[760px] space-y-5">
           {drift.driftOpen && onReportDrift && (

@@ -1,8 +1,13 @@
-import { type CoordinatorWorkspaceTab, coordinatorUIStore } from "./ui-store";
+import {
+  type CoordinatorSettingsSection,
+  type CoordinatorWorkspaceTab,
+  coordinatorUIStore,
+} from "./ui-store";
 
 export const OPEN_COORDINATOR_EVENT = "vrn:open-coordinator";
 export const OPEN_COORDINATOR_TAB_EVENT = "vrn:coordinator-tab";
 export const OPEN_AGENT_CHAT_EVENT = "vrn:open-agent-chat";
+export const OPEN_COORDINATOR_SETTINGS_EVENT = "vrn:open-coordinator-settings";
 
 export type CoordinatorOpenTab = "dispatches" | "runners";
 
@@ -64,6 +69,19 @@ export function requestOpenAgentChat(): void {
     }
   } catch {}
   window.dispatchEvent(new CustomEvent(OPEN_AGENT_CHAT_EVENT));
+}
+
+export function requestOpenCoordinatorSettings(
+  section: CoordinatorSettingsSection = "settings",
+): void {
+  coordinatorUIStore.getState().openSettings(section);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent<CoordinatorSettingsSection>(OPEN_COORDINATOR_SETTINGS_EVENT, {
+        detail: section,
+      }),
+    );
+  }
 }
 
 export function setCoordinatorLiveMode(live: boolean): void {

@@ -1,3 +1,4 @@
+import * as React from "react";
 import { Check, Monitor, Palette } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -176,18 +177,35 @@ export function ThemeMenu({
   className,
 }: ThemeMenuProps) {
   const t = useT();
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  const [suppressTooltip, setSuppressTooltip] = React.useState(false);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const activeLabel = t(`theme.preset.${activePreset.id}.label` as MessageKey);
+  const handleOpenChange = (next: boolean) => {
+    setMenuOpen(next);
+    if (!next) {
+      setSuppressTooltip(true);
+      requestAnimationFrame(() => {
+        triggerRef.current?.blur();
+      });
+    }
+  };
   return (
-    <Menu>
-      <Tooltip content={t("theme.tooltip", { label: activeLabel })}>
+    <Menu open={menuOpen} onOpenChange={handleOpenChange}>
+      <Tooltip
+        content={t("theme.tooltip", { label: activeLabel })}
+        disabled={menuOpen || suppressTooltip}
+      >
         <MenuTrigger
           render={
             <Button
+              ref={triggerRef}
               variant="ghost"
               size="icon-sm"
               aria-label={t("theme.menuAriaLabel")}
               data-theme-menu-trigger="true"
               data-active-theme={activePreset.id}
+              onPointerEnter={() => setSuppressTooltip(false)}
               className={cn(
                 "relative hidden sm:inline-flex active:scale-[0.95]",
                 className,

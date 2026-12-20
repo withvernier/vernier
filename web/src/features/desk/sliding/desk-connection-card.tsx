@@ -10,17 +10,14 @@ import {
 } from "lucide-react";
 import { cn } from "@/lib/cn";
 import { parsePriorityPrefix } from "@/lib/stream-items";
+import { stripMarkdownInline } from "@/lib/strip-markdown";
 import type { SlidingDeskState } from "./use-sliding-desk";
 
 export type ConnectionCardItem =
   SlidingDeskState["ghostContext"]["allItems"][number];
 
 export function stripInlineMarkdownTicks(raw: string): string {
-  return raw
-    .replace(/`+([^`]*)`+/g, "$1")
-    .replace(/`/g, "")
-    .replace(/\s{2,}/g, " ")
-    .trim();
+  return stripMarkdownInline(raw);
 }
 
 function shortConflictPath(raw: string): string {

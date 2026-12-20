@@ -1,6 +1,8 @@
 import type { ClaimView } from "@/api/generated/model";
 import type { C4Node, KnowledgeDoc } from "@/data/mock-desk-types";
+import { t } from "@/lib/i18n";
 import { normalizeSpecSlug } from "@/lib/nav-graph";
+import { stripMarkdownInline } from "@/lib/strip-markdown";
 import {
   entityStateMeta,
   parsePriorityPrefix,
@@ -175,42 +177,19 @@ function registerEntities(
       meta: { entity: ent },
     });
 
-    const hasPlan = ent.parts.length > 0 || ent.openspecFiles.length > 0;
-    if (hasPlan && !isExternal) {
-      addNode({
-        id: `plan:${code}`,
-        kind: "plan",
-        layer: "work",
-        badge: `План · ${code}`,
-        title: `План и критерии ${code}`,
-        subtitle: ent.openspecChange || `${ent.parts.length} критериев`,
-        tone: "l2",
-        sheetId: `spec:${code}`,
-        sheetTarget: { kind: "spec", code },
-        status: ent.state,
-        isPending: ent.isPending,
-        isArchived: archived,
-        isMaintenanceHub: Boolean(ent.isKnowledgeMaintenance),
-        level: ent.level,
-        risk: ent.risk,
-        lastActivityAt: ent.lastActivityAt,
-        integrity: "trusted",
-        confidentiality: "public",
-        meta: { entity: ent },
-      });
-    }
-
     if (ent.hasDiff && !isExternal) {
+      const hasDirScope = ent.paths.some((p) => p.trim().endsWith("/"));
+      const scopeSubtitle =
+        ent.paths.length > 0
+          ? `${ent.paths.length} ${hasDirScope ? "путей" : "файлов"} · ${ent.branch || "main"}`
+          : ent.branch || "main";
       addNode({
         id: `diff:${code}`,
         kind: "diff",
         layer: "proof",
-        badge: `Дифф · ${code}`,
-        title: `Изменения и проверки ${code}`,
-        subtitle:
-          ent.paths.length > 0
-            ? `${ent.paths.length} файлов · ${ent.branch || "main"}`
-            : ent.branch || "main",
+        badge: t("nav.diffShort", { code }),
+        title: `Изменения кода ${code}`,
+        subtitle: scopeSubtitle,
         tone: "l1",
         sheetId: `diff:${code}`,
         sheetTarget: { kind: "diff", code },
@@ -357,7 +336,7 @@ function registerClaims(
           : isStale
             ? "◌ Устарело"
             : "? Утверждение",
-      title: cl.statement.slice(0, 120),
+      title: stripMarkdownInline(cl.statement).slice(0, 120),
       subtitle: cl.topic_key || cl.claim_state,
       tone: isContradicted ? "danger" : isVerified ? "success" : "neutral",
       sheetId,

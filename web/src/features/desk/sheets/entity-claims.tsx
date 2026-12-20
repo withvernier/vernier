@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button";
 import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
+import { stripMarkdownInline } from "@/lib/strip-markdown";
 import { claimStateMeta } from "./sheet-labels";
 import type { EntitySheetProps, EntitySheetState } from "./use-entity-sheet";
 
@@ -31,6 +32,7 @@ export function EntityClaims({
         (visibleClaims.length > 0 ? (
           <DisclosureSection
             data-epistemic-strip="true"
+            variant="hairline"
             icon={<ShieldCheck className="size-3.5 text-l2-fg" />}
             title={tr("sheet.claimsTitle", { count: visibleClaims.length })}
             defaultOpen
@@ -96,27 +98,28 @@ function ClaimRow({
       Boolean(ev.id) &&
       (ev.relation === "supports" || ev.relation === "contradicts"),
   );
+  const cleanStatement = stripMarkdownInline(cl.statement);
   return (
     <div
       key={cl.id}
       data-claim-id={cl.id}
       data-claim-state={cl.claim_state}
-      className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 transition-colors hover:bg-surface-subtle/40"
+      className="flex flex-wrap items-center justify-between gap-2 py-2.5 transition-colors hover:bg-surface-subtle/35"
     >
       <div className="flex items-start gap-2 min-w-0 flex-1">
         <span
           className={cn(
-            "mt-0.5 inline-flex shrink-0 items-center rounded-full border px-2 py-0.5 font-mono text-[10px] font-medium leading-none",
+            "mt-0.5 inline-flex h-5 shrink-0 items-center rounded-md border px-1.5 py-0 font-mono text-[11px] font-medium leading-none",
             st.pillClass,
           )}
         >
           {st.label}
         </span>
         <p
-          title={cl.statement}
+          title={cleanStatement}
           className="text-[12.5px] leading-snug text-foreground line-clamp-2"
         >
-          {cl.statement}
+          {cleanStatement}
         </p>
       </div>
       {onAttestClaim && (

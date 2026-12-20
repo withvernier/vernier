@@ -5,6 +5,7 @@ import type { UniversalSearchHit } from "@/api/generated/model";
 import type { DataMode } from "@/api/use-desk-data";
 import type { CommandAction } from "@/components/ui/command-palette";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
+import { requestOpenCoordinatorSettings } from "@/features/coordinator/coordinator-events";
 import {
   getCoordinatorModeMeta,
   type CoordinatorMode,
@@ -205,7 +206,6 @@ type CoordinatorPaletteState = Pick<
 
 function buildCoordinatorPaletteActions(
   coord: CoordinatorPaletteState,
-  setActiveOverlay: (overlay: DeskOverlayMode) => void,
 ): CommandAction[] {
   const modeMeta = getCoordinatorModeMeta(coord.enabled && coord.status ? coord.status.mode : "off");
   const actions: CommandAction[] = [
@@ -217,8 +217,7 @@ function buildCoordinatorPaletteActions(
       icon: <Settings2 />,
       category: "commands",
       kind: "command",
-      onSelect: () =>
-        setActiveOverlay({ kind: "chat", settingsOpen: true, settingsSection: "runners" }),
+      onSelect: () => requestOpenCoordinatorSettings("runners"),
     },
   ];
   if (!coord.enabled) return actions;
@@ -320,6 +319,7 @@ function buildPanelPaletteActions(
       id: "a-stream",
       group: "Панели и стол",
       label: "Вернуть лист «Поток» (список задач и тредов)",
+      hint: "Открывает и фокусирует основной поток задач, ожидающих решений и архива",
       shortcut: "H",
       icon: <Layers />,
       category: "commands",
@@ -333,6 +333,7 @@ function buildPanelPaletteActions(
       id: "a-expose",
       group: "Панели и стол",
       label: "Обзор всех открытых листов (Exposé)",
+      hint: "Показывает сетку всех открытых карточек для быстрого переключения и сортировки",
       shortcut: "O",
       icon: <LayoutGrid />,
       category: "commands",
@@ -354,6 +355,7 @@ function buildPanelPaletteActions(
       id: "a-knowledge",
       group: "Панели и стол",
       label: t("search.paletteKnowledgeLabel"),
+      hint: "Открывает каталог ADR, спецификаций OpenSpec, C4-карты и индекса знаний",
       shortcut: "B",
       icon: <BookOpen />,
       category: "commands",
@@ -364,6 +366,7 @@ function buildPanelPaletteActions(
       id: "a-graph",
       group: "Панели и стол",
       label: "Живой граф реальности (Горизонт / Карта слоёв)",
+      hint: "Показывает связи между задачами, компонентами C4, ADR, спецификациями и утверждениями",
       shortcut: "G",
       icon: <Network />,
       category: "commands",
@@ -408,7 +411,6 @@ export function useDeskPalette({
       ...buildPanelPaletteActions(setActiveOverlay, openStreamSheet),
       ...buildCoordinatorPaletteActions(
         { enabled: coordEnabled, status: coordStatus, setMode: coordSetMode, refreshPlan: coordRefreshPlan, stopAll: coordStopAll },
-        setActiveOverlay,
       ),
       {
         id: "a-new-task",

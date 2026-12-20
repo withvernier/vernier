@@ -229,7 +229,7 @@ describe("Compact DispatchCardRow redesign", () => {
     );
 
     expect(pendingHtml).toContain('data-dock-pending-dispatch="601"');
-    expect(pendingHtml).toContain('data-chat-dock-start-wave="true"');
+    expect(pendingHtml).not.toContain('data-chat-dock-start-wave="true"');
     expect(pendingHtml).toContain("Запустить");
     expect(pendingHtml).toContain("Пропустить");
     expect(pendingHtml).toContain("Обычная задача без P0");

@@ -2,6 +2,8 @@ import {
   ArchiveX,
   ArrowDown,
   Check,
+  ChevronDown,
+  GitBranch,
   GitMerge,
   Loader2,
   MessageSquare,
@@ -9,13 +11,18 @@ import {
   RotateCcw,
   X,
 } from "lucide-react";
-import { Status } from "@/components/dice/status";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
+import {
+  Menu,
+  MenuContent,
+  MenuItem,
+  MenuSeparator,
+  MenuTrigger,
+} from "@/components/ui/menu";
 import { canApprove } from "@/features/task-timeline/decision";
 import { isProposal } from "@/features/task-timeline/timeline";
 import { t } from "@/lib/i18n";
-import { entityStateMeta } from "@/lib/stream-items";
 import {
   ExternalEntityFooter,
   OobEntityFooter,
@@ -72,6 +79,152 @@ function TaskReturnButton({
   );
 }
 
+function CriticalDecisionButtons({
+  isMutating,
+  onApprove,
+  onReject,
+}: {
+  isMutating?: boolean;
+  onApprove: () => void;
+  onReject: () => void;
+}) {
+  return (
+    <>
+      <Button
+        {...primaryBtnProps(isMutating)}
+        size="xs"
+        data-critical-approve="true"
+        disabled={isMutating}
+        onClick={onApprove}
+      >
+        <Check className="size-3" />
+        {t("footer.allowL3")}
+      </Button>
+      <Button
+        variant="destructive-outline"
+        size="xs"
+        className="border-danger-border bg-danger-bg/60 text-danger-fg hover:bg-danger-bg"
+        data-critical-reject="true"
+        disabled={isMutating}
+        onClick={onReject}
+      >
+        <X className="size-3" />
+        {t("footer.forbid")}
+      </Button>
+    </>
+  );
+}
+
+function MergeCleanupSplitMenu({
+  approveDisabled,
+  cleanupChecked,
+  mergeMode,
+  targetBranch,
+  onToggleCleanup,
+}: {
+  approveDisabled: boolean;
+  cleanupChecked: boolean;
+  mergeMode?: string;
+  targetBranch: string;
+  onToggleCleanup: () => void;
+}) {
+  const primary = primaryBtnProps(approveDisabled);
+  return (
+    <Menu>
+      <MenuTrigger
+        render={
+          <Button
+            {...primary}
+            size="xs"
+            disabled={approveDisabled}
+            aria-label={t("sheet.caliperCleanupWorktree")}
+            data-merge-options-trigger="true"
+            className={[primary.className, "rounded-l-none border-l border-primary-foreground/20 px-1.5"].filter(Boolean).join(" ")}
+          >
+            <ChevronDown className="size-3" />
+          </Button>
+        }
+      />
+      <MenuContent align="start" className="w-[270px]">
+        <MenuItem
+          data-merge-cleanup-worktree="true"
+          aria-checked={cleanupChecked}
+          closeOnClick={false}
+          onClick={onToggleCleanup}
+          className="items-center justify-between gap-2 py-2"
+        >
+          <span className="text-[12px] leading-snug text-foreground">
+            {t("sheet.caliperCleanupWorktree")}
+          </span>
+          <span
+            className={
+              cleanupChecked
+                ? "inline-flex size-4 shrink-0 items-center justify-center rounded border border-primary bg-primary text-primary-foreground"
+                : "inline-flex size-4 shrink-0 items-center justify-center rounded border border-border bg-surface"
+            }
+          >
+            {cleanupChecked && <Check className="size-3" />}
+          </span>
+        </MenuItem>
+        <MenuSeparator />
+        <div className="px-2.5 py-1.5 font-mono text-[10.5px] text-muted-foreground">
+          {mergeMode === "fast_forward" ? "fast-forward" : "3-way"} → {targetBranch}
+        </div>
+      </MenuContent>
+    </Menu>
+  );
+}
+
+function MergeActionButton({
+  approveDisabled,
+  isMerging,
+  isMerge,
+  isFocused,
+  showCleanupSplit,
+  title,
+  label,
+  onClick,
+}: {
+  approveDisabled: boolean;
+  isMerging: boolean;
+  isMerge: boolean;
+  isFocused: boolean;
+  showCleanupSplit: boolean;
+  title?: string;
+  label: string;
+  onClick: () => void;
+}) {
+  const approveIcon = isMerging
+    ? <Loader2 className="size-3 animate-spin" />
+    : isMerge
+      ? <GitMerge className="size-3" />
+      : <Check className="size-3" />;
+  const primary = primaryBtnProps(approveDisabled);
+  return (
+    <Button
+      {...primary}
+      size="xs"
+      disabled={approveDisabled}
+      aria-busy={isMerging || undefined}
+      data-merge-pending={isMerging ? "true" : undefined}
+      title={title}
+      onClick={onClick}
+      className={[primary.className, showCleanupSplit ? "rounded-r-none" : ""].filter(Boolean).join(" ") || undefined}
+    >
+      {approveIcon}
+      {label}
+      {isFocused && !isMerging && (
+        <Kbd
+          variant={approveDisabled ? "default" : "inverted"}
+          className={approveDisabled ? "ml-0.5" : PRIMARY_KBD_CLASS}
+        >
+          A
+        </Kbd>
+      )}
+    </Button>
+  );
+}
+
 function TaskPrimaryButtons(ctx: TaskActionProps) {
   const { props, state, pane, sheetEntity } = ctx;
   const proposal = isProposal(sheetEntity);
@@ -86,29 +239,11 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
   if (criticalPending && props.onDecideCritical && sheetEntity.inboxItem) {
     const item = sheetEntity.inboxItem;
     return (
-      <>
-        <Button
-          {...primaryBtnProps(props.isMutating)}
-          size="xs"
-          data-critical-approve="true"
-          disabled={props.isMutating}
-          onClick={() => props.onDecideCritical(item, "approve")}
-        >
-          <Check className="size-3" />
-          {t("footer.allowL3")}
-        </Button>
-        <Button
-          variant="destructive-outline"
-          size="xs"
-          className="border-danger-border bg-danger-bg/60 text-danger-fg hover:bg-danger-bg"
-          data-critical-reject="true"
-          disabled={props.isMutating}
-          onClick={() => state.setReturnTargetCode(sheetEntity.code)}
-        >
-          <X className="size-3" />
-          {t("footer.forbid")}
-        </Button>
-      </>
+      <CriticalDecisionButtons
+        isMutating={props.isMutating}
+        onApprove={() => props.onDecideCritical(item, "approve")}
+        onReject={() => state.setReturnTargetCode(sheetEntity.code)}
+      />
     );
   }
   const canApproveEntity = canApprove(sheetEntity);
@@ -127,11 +262,28 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
     );
   }
   const approveDisabled = props.isMutating || !canApproveEntity;
-  const approveIcon = isMerging
-    ? <Loader2 className="size-3 animate-spin" />
-    : isMerge
-      ? <GitMerge className="size-3" />
-      : <Check className="size-3" />;
+  const showCleanupSplit =
+    isMerge &&
+    !blockedMerge &&
+    Boolean(sheetEntity.liveRef?.merge) &&
+    sheetEntity.liveRef?.merge?.canMerge !== false &&
+    typeof state.isCleanupWorktree === "function" &&
+    typeof state.setCleanupWorktreeByCode === "function";
+  const cleanupChecked = showCleanupSplit
+    ? state.isCleanupWorktree(sheetEntity.code)
+    : false;
+  const mergeActionBtn = (
+    <MergeActionButton
+      approveDisabled={approveDisabled}
+      isMerging={isMerging}
+      isMerge={isMerge}
+      isFocused={pane.isFocused}
+      showCleanupSplit={showCleanupSplit}
+      title={title}
+      label={label}
+      onClick={() => state.requestApprove(sheetEntity)}
+    />
+  );
   const primaryBtn =
     optionCount > 0 ? (
       <Button
@@ -152,27 +304,21 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
       >
         <ArrowDown className="size-3" />{t("footer.jumpToL3")}
       </Button>
+    ) : showCleanupSplit ? (
+      <div className="inline-flex items-stretch">
+        {mergeActionBtn}
+        <MergeCleanupSplitMenu
+          approveDisabled={approveDisabled}
+          cleanupChecked={cleanupChecked}
+          mergeMode={sheetEntity.liveRef?.merge?.mergeMode}
+          targetBranch={sheetEntity.liveRef?.merge?.target || "main"}
+          onToggleCleanup={() =>
+            state.setCleanupWorktreeByCode(sheetEntity.code, !cleanupChecked)
+          }
+        />
+      </div>
     ) : (
-      <Button
-        {...primaryBtnProps(approveDisabled)}
-        size="xs"
-        disabled={approveDisabled}
-        aria-busy={isMerging || undefined}
-        data-merge-pending={isMerging ? "true" : undefined}
-        title={title}
-        onClick={() => state.requestApprove(sheetEntity)}
-      >
-        {approveIcon}
-        {label}
-        {pane.isFocused && !isMerging && (
-          <Kbd
-            variant={approveDisabled ? "default" : "inverted"}
-            className={approveDisabled ? "ml-0.5" : PRIMARY_KBD_CLASS}
-          >
-            A
-          </Kbd>
-        )}
-      </Button>
+      mergeActionBtn
     );
   return (
     <>
@@ -184,8 +330,8 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
 
 function TaskDecisionActions(ctx: TaskActionProps) {
   return (
-    <>
-      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+    <div className="flex w-full items-center justify-between gap-2">
+      <div className="flex items-center gap-1.5 min-w-0">
         <TaskPrimaryButtons {...ctx} />
       </div>
       <div className="flex items-center gap-1 shrink-0">
@@ -199,17 +345,17 @@ function TaskDecisionActions(ctx: TaskActionProps) {
         </Button>
         <RemarksToggleButton ctx={ctx} />
       </div>
-    </>
+    </div>
   );
 }
 
 function TaskReplyActions(ctx: TaskActionProps) {
   const { props, state, pane, sheetEntity } = ctx;
-  const meta = entityStateMeta(sheetEntity);
   const canCloseNeedsPlan =
     sheetEntity.state === "needs_plan" &&
     !sheetEntity.closedStatus &&
     Boolean(sheetEntity.taskItem || sheetEntity.liveRef?.taskId);
+  const quietBranch = sheetEntity.runs[0]?.branch || sheetEntity.branch;
   return (
     <>
       <div className="flex flex-wrap items-center gap-1.5 min-w-0">
@@ -239,15 +385,17 @@ function TaskReplyActions(ctx: TaskActionProps) {
           </Button>
         )}
       </div>
-      <div className="flex items-center gap-1.5 shrink-0">
+      <div className="flex items-center gap-2 shrink-0 min-w-0">
         <RemarksToggleButton ctx={ctx} suffix={t("footer.remarksSuffix")} />
-        <Status
-          variant={meta.variant}
-          ping={sheetEntity.runs.length > 0}
-          className="text-[10.5px]"
-        >
-          {meta.label}
-        </Status>
+        {quietBranch && (
+          <span
+            title={quietBranch}
+            className="inline-flex max-w-[180px] items-center gap-1 font-mono text-[11px] text-muted-foreground"
+          >
+            <GitBranch className="size-3 shrink-0 opacity-70" />
+            <span className="truncate">{quietBranch}</span>
+          </span>
+        )}
       </div>
     </>
   );

@@ -4,6 +4,7 @@ import type { InlineComment } from "@/components/ui/code-diff";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import type { classifyAndSortDiffFiles } from "@/lib/vernier-insights";
 
@@ -31,6 +32,7 @@ export function StreamDiffFileRibbon({
   onToggleShowAll: () => void;
   onScrollToFile: (path: string) => void;
 }) {
+  const tr = useT();
   if (annotatedFiles.length <= 1) return null;
   return (
     <div className="rounded-xl border border-border-subtle bg-surface/95 px-2.5 py-2 space-y-2">
@@ -44,7 +46,10 @@ export function StreamDiffFileRibbon({
             />
           </div>
           <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-            {viewedCount}/{annotatedFiles.length}
+            {tr("sheet.diffViewedCount", {
+              viewed: viewedCount,
+              total: annotatedFiles.length,
+            })}
           </span>
           <Tooltip content="Клавиши n / p внутри диффа — переход к следующему или предыдущему файлу">
             <span className="hidden sm:inline-flex items-center gap-0.5 font-mono text-[9.5px] text-muted-foreground/65">
@@ -63,7 +68,10 @@ export function StreamDiffFileRibbon({
         )}
       </div>
 
-      <div
+      <ScrollFade
+        axis="x"
+        fadeSize={24}
+        disabled={showAllFileChips}
         className={cn(
           "flex gap-1.5",
           showAllFileChips
@@ -110,7 +118,7 @@ export function StreamDiffFileRibbon({
             </button>
           );
         })}
-      </div>
+      </ScrollFade>
     </div>
   );
 }

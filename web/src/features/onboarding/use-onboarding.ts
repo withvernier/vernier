@@ -31,12 +31,13 @@ import {
   useOnboardingUIStore,
 } from "./onboarding-store";
 
-export type OnboardingControlLevel = "a0" | "a1" | "a2";
+export type OnboardingControlLevel = "a0" | "a1" | "a2" | "a4";
 
 function normalizeOnboardingControlLevel(raw?: string | null): OnboardingControlLevel {
   const val = (raw ?? "").trim().toLowerCase();
   if (val === "a1") return "a1";
-  if (val === "a2" || val === "a4") return "a2";
+  if (val === "a2") return "a2";
+  if (val === "a4") return "a4";
   return "a0";
 }
 

@@ -1,13 +1,28 @@
+import { QueryClient, QueryClientContext } from "@tanstack/react-query";
 import { Check, ChevronRight, Terminal } from "lucide-react";
 import * as React from "react";
+import { isDeskLiveMode } from "@/api/desk/sse";
+import type { RawTask } from "@/api/desk/types";
+import { useGetState } from "@/api/generated/desk";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { MarkdownProse } from "@/components/ui/markdown";
 import { TaskTimeline } from "@/features/task-timeline/task-timeline";
+import { isTextRedundantWithBody } from "@/features/task-timeline/task-timeline-prose";
 import { hasTimeline } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
 import type { EntitySheetProps } from "./use-entity-sheet";
+
+const INERT_GROUP_QUERY_CLIENT = new QueryClient({
+  defaultOptions: {
+    queries: {
+      enabled: false,
+      retry: false,
+      staleTime: Infinity,
+    },
+  },
+});
 
 const MAX_VISIBLE_GROUP_CHILDREN = 8;
 
@@ -187,16 +202,110 @@ function GroupChildrenList({
   );
 }
 
+function mapRawGroupChild(raw: RawTask): StreamEntity {
+  const code = `VRN-${raw.number}`;
+  const state = raw.state || "open";
+  return {
+    id: raw.id,
+    code,
+    number: raw.number,
+    title: raw.title || code,
+    kind: raw.kind === "group" ? "group" : "work",
+    level: "L2",
+    risk: "low",
+    riskReason: "",
+    origin: "internal",
+    isPending: false,
+    state,
+    closedStatus: raw.closed_status ?? null,
+    closedReason: raw.closed_reason ?? null,
+    verdict: raw.verdict ?? null,
+    unread: false,
+    time: "",
+    author: "",
+    summary: "",
+    branch: raw.branch || "",
+    parentTaskId: raw.parent ?? null,
+    paths: [],
+    unblocks: [],
+    openspecFiles: [],
+    parts: [],
+    runs: [],
+    inputChecks: [],
+    history: [],
+    letters: [],
+    timeline: [],
+    markdownBody: "",
+    hasConversation: false,
+    hasDiff: false,
+  };
+}
+
+function useGroupChildren(
+  entity: StreamEntity,
+  allEntities: StreamEntity[],
+): StreamEntity[] {
+  const contextClient = React.useContext(QueryClientContext);
+  const directChildren = React.useMemo(
+    () => findGroupChildren(entity, allEntities),
+    [entity, allEntities],
+  );
+  const shouldHydrate =
+    entity.kind === "group" &&
+    Boolean(contextClient) &&
+    isDeskLiveMode();
+
+  const fullSummaryQuery = useGetState(
+    { mode: "summary", closed_limit: 1000, include_sources: false },
+    {
+      query: {
+        enabled: shouldHydrate,
+        retry: false,
+        staleTime: 60_000,
+      },
+    },
+    contextClient ?? INERT_GROUP_QUERY_CLIENT,
+  );
+
+  return React.useMemo(() => {
+    const byCode = new Map<string, StreamEntity>();
+    for (const child of directChildren) {
+      byCode.set(child.code.toUpperCase(), child);
+    }
+
+    const rawData = fullSummaryQuery.data?.data as { tasks?: RawTask[] } | undefined;
+    const rawTasks = Array.isArray(rawData?.tasks) ? rawData.tasks : [];
+    if (rawTasks.length > 0) {
+      const keys = new Set<string>();
+      const addKey = (val?: string | null) => {
+        const trimmed = val?.trim();
+        if (trimmed) keys.add(trimmed.toUpperCase());
+      };
+      addKey(entity.id);
+      addKey(entity.code);
+      addKey(entity.taskItem?.id);
+
+      for (const task of rawTasks) {
+        const parentRef = (task.parent ?? "").trim().toUpperCase();
+        if (!parentRef || !keys.has(parentRef)) continue;
+        const code = `VRN-${task.number}`;
+        if (!byCode.has(code)) {
+          byCode.set(code, mapRawGroupChild(task));
+        }
+      }
+    }
+
+    return Array.from(byCode.values()).sort((a, b) => a.number - b.number);
+  }, [directChildren, fullSummaryQuery.data, entity.id, entity.code, entity.taskItem?.id]);
+}
+
 function GroupSummaryCard({
   entity,
   allEntities,
   onOpenRelatedTask,
 }: Pick<EntitySheetProps, "entity" | "allEntities" | "onOpenRelatedTask">) {
   const t = useT();
-  const children = React.useMemo(
-    () => findGroupChildren(entity, allEntities),
-    [entity, allEntities],
-  );
+  const children = useGroupChildren(entity, allEntities);
 
   const total = children.length;
   const doneCount = children.filter(isChildDone).length;
@@ -260,18 +369,27 @@ export function EntityOverview({
   allEntities,
   onOpenRelatedTask,
   blockerNotice,
+  heroSlot,
+  caliperSlot,
   passportSlot,
   hideProvenance,
 }: Pick<EntitySheetProps, "entity" | "allEntities" | "onOpenRelatedTask"> & {
   blockerNotice?: React.ReactNode;
+  heroSlot?: React.ReactNode;
+  caliperSlot?: React.ReactNode;
   passportSlot?: React.ReactNode;
   hideProvenance?: boolean;
 }) {
   const t = useT();
   const { priority, cleanTitle } = parsePriorityPrefix(entity.title);
+  const summaryRedundantWithFirstLetter = Boolean(
+    entity.summary &&
+      entity.letters.length > 0 &&
+      isTextRedundantWithBody(entity.summary, entity.letters[0]?.body),
+  );
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       {hasTimeline(entity) ? (
         <TaskTimeline
           key={entity.code}
@@ -279,6 +397,8 @@ export function EntityOverview({
           allEntities={allEntities}
           onOpenRelatedTask={onOpenRelatedTask}
           blockerNotice={blockerNotice}
+          heroSlot={heroSlot}
+          caliperSlot={caliperSlot}
           passportSlot={passportSlot}
           hideProvenance={hideProvenance}
         />
@@ -303,6 +423,7 @@ export function EntityOverview({
           </h2>
           {blockerNotice}
           {entity.summary &&
+            !summaryRedundantWithFirstLetter &&
             entity.summary.trim().toLowerCase() !== cleanTitle.toLowerCase() &&
             (entity.summary.includes("`") ? (
               <MarkdownProse
@@ -322,7 +443,10 @@ export function EntityOverview({
               onOpenRelatedTask={onOpenRelatedTask}
             />
           ) : (
-            passportSlot
+            <>
+              {heroSlot}
+              {caliperSlot ?? passportSlot}
+            </>
           )}
         </>
       )}
@@ -332,7 +456,7 @@ export function EntityOverview({
         !entity.closedStatus &&
         entity.state === "needs_plan" &&
         entity.parts.length === 0 && (
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg/35 px-3.5 py-2 text-[12px]">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-warning-border bg-warning-bg/35 px-4 py-2.5 text-[12px]">
             <span className="inline-flex items-center gap-1.5 font-medium text-warning-fg">
               <Terminal className="size-3.5 shrink-0" />
               {t("sheet.needsPlanBanner")}

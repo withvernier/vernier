@@ -1,0 +1,257 @@
+import {
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  FileCode2,
+  GitBranch,
+  GitCommitHorizontal,
+  GitMerge,
+} from "lucide-react";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
+import { MarkdownProse } from "@/components/ui/markdown";
+import type { DiffFocusTarget } from "@/features/stream/stream-diff-pane";
+import { formatReadableProse } from "@/features/task-timeline/task-timeline-prose";
+import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
+import type { StreamEntity } from "@/lib/stream-items";
+import {
+  formatMergeModeLabel,
+  type LatestResultMeta,
+} from "./result-summary-helpers";
+
+function ResultSummarySubtitle({
+  partKey,
+  commitSha,
+  branch,
+}: {
+  partKey?: string;
+  commitSha: string;
+  branch: string;
+}) {
+  return (
+    <>
+      {partKey && (
+        <>
+          <span aria-hidden="true" className="opacity-45">
+            ·
+          </span>
+          <span className="font-mono font-medium text-foreground-secondary">
+            {partKey}
+          </span>
+        </>
+      )}
+      {commitSha && (
+        <>
+          <span aria-hidden="true" className="opacity-45">
+            ·
+          </span>
+          <span className="inline-flex items-center gap-1 font-mono text-foreground-secondary">
+            <GitCommitHorizontal className="size-3 shrink-0 opacity-70" />
+            <span>{commitSha.slice(0, 7)}</span>
+          </span>
+        </>
+      )}
+      {branch && (
+        <>
+          <span aria-hidden="true" className="opacity-45">
+            ·
+          </span>
+          <span className="inline-flex min-w-0 max-w-[165px] items-center gap-1 font-mono">
+            <GitBranch className="size-3 shrink-0 opacity-70" />
+            <span className="truncate">{branch}</span>
+          </span>
+        </>
+      )}
+    </>
+  );
+}
+
+function MergeBlockedNotice({
+  reason,
+  dirtyPaths,
+}: {
+  reason: string;
+  dirtyPaths: string[];
+}) {
+  return (
+    <div
+      data-merge-blocked="true"
+      className="space-y-1.5 pt-1 text-[11.5px] text-danger-fg"
+    >
+      <div className="flex items-start gap-1.5 font-medium">
+        <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+        <span>{reason}</span>
+      </div>
+      {dirtyPaths.length > 0 && (
+        <div
+          data-dirty-paths={dirtyPaths.length}
+          className="flex flex-wrap gap-1 pl-5"
+        >
+          {dirtyPaths.map((path) => (
+            <span
+              key={path}
+              title={path}
+              className="inline-flex h-5 max-w-full items-center truncate rounded-md border border-danger-border/50 bg-surface px-1.5 font-mono text-[10.5px] text-foreground-secondary"
+            >
+              {path}
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ResultOverviewIcon({
+  hasMerge,
+  hasDanger,
+  isAccepted,
+}: {
+  hasMerge: boolean;
+  hasDanger: boolean;
+  isAccepted: boolean;
+}) {
+  if (hasMerge) {
+    return (
+      <GitMerge
+        className={cn("size-3.5", hasDanger ? "text-danger-fg" : "text-l4-fg")}
+      />
+    );
+  }
+  if (isAccepted) {
+    return <CheckCircle2 className="size-3.5 text-success-fg" />;
+  }
+  return <FileCode2 className="size-3.5 text-l1-fg" />;
+}
+
+function ResultOverviewDiffButton({
+  entityCode,
+  diffFilesCount,
+  label,
+  onOpenDiffSheet,
+  onHoverLinkSheet,
+}: {
+  entityCode: string;
+  diffFilesCount: number;
+  label: string;
+  onOpenDiffSheet: (focusTarget?: DiffFocusTarget) => void;
+  onHoverLinkSheet?: (sheetId: string | null) => void;
+}) {
+  return (
+    <button
+      type="button"
+      data-flow-launcher={`diff:${entityCode}`}
+      data-open-work-result={entityCode}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpenDiffSheet({ section: "diff" });
+      }}
+      onMouseEnter={() => onHoverLinkSheet?.(`diff:${entityCode}`)}
+      onMouseLeave={() => onHoverLinkSheet?.(null)}
+      className="inline-flex h-6 items-center gap-1 rounded-md border border-border/70 bg-surface/80 px-2 font-mono text-[11px] font-medium text-foreground-secondary transition-colors hover:border-border hover:bg-surface-hover hover:text-foreground cursor-pointer"
+    >
+      <span>{diffFilesCount > 0 ? `${label} (${diffFilesCount})` : label}</span>
+      <ArrowRight className="size-3 shrink-0" />
+    </button>
+  );
+}
+
+export function ResultOverviewCard({
+  entity,
+  meta,
+  diffFilesCount,
+  hasA4Failure,
+  activeCollisionsCount,
+  onOpenDiffSheet,
+  onHoverLinkSheet,
+}: {
+  entity: StreamEntity;
+  meta: LatestResultMeta;
+  diffFilesCount: number;
+  hasA4Failure: boolean;
+  activeCollisionsCount: number;
+  onOpenDiffSheet: (focusTarget?: DiffFocusTarget) => void;
+  onHoverLinkSheet?: (sheetId: string | null) => void;
+}) {
+  const tr = useT();
+  const merge = meta.isMergeDue ? entity.liveRef?.merge : undefined;
+  if (!meta.rawSummary && !merge && !meta.commitSha && !meta.branch) {
+    return null;
+  }
+
+  const mergeBlocked = Boolean(merge?.mergeBlocked || merge?.canMerge === false);
+  const dirtyPaths = (merge?.dirtyPaths ?? []).filter((p): p is string =>
+    Boolean(p?.trim()),
+  );
+  const mergeMetaSegment =
+    merge && !mergeBlocked
+      ? activeCollisionsCount === 0
+        ? tr("sheet.resultMergeCompactLine", {
+            mode: formatMergeModeLabel(merge.mergeMode),
+            target: merge.target || "main",
+          })
+        : `${formatMergeModeLabel(merge.mergeMode)} -> ${merge.target || "main"}`
+      : null;
+
+  return (
+    <DisclosureSection
+      data-result-summary-card={entity.code}
+      variant="hairline"
+      defaultOpen
+      divided={false}
+      icon={
+        <ResultOverviewIcon
+          hasMerge={Boolean(merge)}
+          hasDanger={mergeBlocked || hasA4Failure}
+          isAccepted={meta.isAccepted}
+        />
+      }
+      title={tr("nav.result")}
+      subtitle={
+        <ResultSummarySubtitle
+          partKey={meta.latestPart?.key}
+          commitSha={meta.commitSha}
+          branch={meta.branch}
+        />
+      }
+      headerActions={
+        <ResultOverviewDiffButton
+          entityCode={entity.code}
+          diffFilesCount={diffFilesCount}
+          label={tr("nav.diff")}
+          onOpenDiffSheet={onOpenDiffSheet}
+          onHoverLinkSheet={onHoverLinkSheet}
+        />
+      }
+    >
+      <div className="space-y-2.5">
+        {meta.rawSummary ? (
+          <MarkdownProse
+            content={formatReadableProse(meta.rawSummary)}
+            className="text-[13px] leading-[1.6] text-foreground/90"
+          />
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {tr("sheet.resultNoSummary")}
+          </p>
+        )}
+
+        {mergeMetaSegment && (
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <span className="inline-flex items-center gap-1.5">
+              <GitMerge className="size-3.5 shrink-0 text-l4-fg" />
+              <span>{mergeMetaSegment}</span>
+            </span>
+          </div>
+        )}
+
+        {merge && mergeBlocked && (
+          <MergeBlockedNotice
+            reason={merge.mergeBlocked || tr("stream.statusMergeBlocked")}
+            dirtyPaths={dirtyPaths}
+          />
+        )}
+      </div>
+    </DisclosureSection>
+  );
+}

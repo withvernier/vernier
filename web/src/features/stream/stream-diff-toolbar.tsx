@@ -13,6 +13,7 @@ import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
+import { useT } from "@/lib/i18n";
 import type { EntityDiffTarget } from "./stream-diff-pane";
 
 export type DiffSubTab = "files" | "scenarios" | "openspec";
@@ -81,6 +82,9 @@ function DiffViewControls({
   onViewModeChange: (mode: "unified" | "split") => void;
   onToggleWrap: () => void;
 }) {
+  const tr = useT();
+  const unifiedLabel = tr("sheet.diffUnified");
+  const splitLabel = tr("sheet.diffSplit");
   return (
     <div className="ml-auto flex items-center gap-0.5 shrink-0">
       <Tooltip content={allCollapsed ? "Развернуть все файлы" : "Свернуть все файлы"}>
@@ -98,10 +102,10 @@ function DiffViewControls({
         </Button>
       </Tooltip>
       <div role="group" aria-label="Режим отображения диффа" className="inline-flex items-center gap-1">
-        <Tooltip content="Единый вид (Unified)">
+        <Tooltip content={unifiedLabel}>
           <button
             type="button"
-            aria-label="Unified"
+            aria-label={unifiedLabel}
             aria-pressed={viewMode === "unified"}
             onClick={() => onViewModeChange("unified")}
             className={cn(
@@ -112,13 +116,13 @@ function DiffViewControls({
             )}
           >
             <Rows2 className="size-3" />
-            <span className="hidden @[640px]/difftoolbar:inline">Unified</span>
+            <span className="hidden @[640px]/difftoolbar:inline">{unifiedLabel}</span>
           </button>
         </Tooltip>
-        <Tooltip content="Сравнение рядом (Split)">
+        <Tooltip content={splitLabel}>
           <button
             type="button"
-            aria-label="Split"
+            aria-label={splitLabel}
             aria-pressed={viewMode === "split"}
             onClick={() => onViewModeChange("split")}
             className={cn(
@@ -129,7 +133,7 @@ function DiffViewControls({
             )}
           >
             <Columns2 className="size-3" />
-            <span className="hidden @[640px]/difftoolbar:inline">Split</span>
+            <span className="hidden @[640px]/difftoolbar:inline">{splitLabel}</span>
           </button>
         </Tooltip>
       </div>

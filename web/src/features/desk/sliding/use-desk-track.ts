@@ -107,12 +107,18 @@ function useFocusedSheetUnfolding({
   sheets,
   focusedSheetId,
   focusSeq,
+  trackWidth,
+  customWidthsRef,
   setCollapsedIds,
-}: Pick<DeskTrackOptions, "sheets" | "focusedSheetId" | "focusSeq" | "setCollapsedIds">) {
-  // Respect user's manual fold 100% — NEVER force-fold or force-unfold against user's will!
-  // Only unfold a sheet when the user explicitly clicks its tab/spine or opens it via focusSeq.
+}: Pick<
+  DeskTrackOptions,
+  "sheets" | "focusedSheetId" | "focusSeq" | "trackWidth" | "customWidthsRef" | "setCollapsedIds"
+>) {
+  // Respect user's manual fold on wide screens; on narrow viewports (< 1180px),
+  // auto-collapse earlier sheets into spines so the focused sheet stays 100% unclipped.
   const lastFocusSeqRef = React.useRef<number>(-1);
   const lastSheetCountRef = React.useRef<number>(sheets.length);
+  const lastNarrowRef = React.useRef<boolean>(trackWidth < 1180);
 
   React.useEffect(() => {
     if (sheets.length === 0) return;
@@ -121,8 +127,11 @@ function useFocusedSheetUnfolding({
     const activeId = sheets[activeIdx].id;
     const explicitFocus = focusSeq !== lastFocusSeqRef.current;
     const addedSheet = sheets.length > lastSheetCountRef.current;
+    const isNarrowDesktop = trackWidth >= 768 && trackWidth < 1180;
+    const enteredNarrow = isNarrowDesktop && !lastNarrowRef.current;
     lastFocusSeqRef.current = focusSeq;
     lastSheetCountRef.current = sheets.length;
+    lastNarrowRef.current = isNarrowDesktop;
 
     setCollapsedIds((prev) => {
       const next = new Set<string>();
@@ -131,15 +140,31 @@ function useFocusedSheetUnfolding({
           next.add(id);
         }
       }
-      if (explicitFocus || addedSheet) {
+      if (explicitFocus || addedSheet || enteredNarrow) {
         next.delete(activeId);
+      }
+      if (isNarrowDesktop && sheets.length >= 2 && (explicitFocus || addedSheet || enteredNarrow)) {
+        const curCustom = customWidthsRef.current;
+        const activeW = curCustom[activeId] ?? defaultSheetWidth(sheets[activeIdx].kind);
+        let used = TRACK_PAD * 2 + activeW;
+        for (let i = sheets.length - 1; i >= 0; i--) {
+          const s = sheets[i];
+          if (s.id === activeId) continue;
+          const w = next.has(s.id) ? SPINE_WIDTH : (curCustom[s.id] ?? defaultSheetWidth(s.kind));
+          if (used + SHEET_GAP + w > trackWidth) {
+            next.add(s.id);
+            used += SHEET_GAP + SPINE_WIDTH;
+          } else {
+            used += SHEET_GAP + w;
+          }
+        }
       }
       if (next.size === prev.size && [...next].every((id) => prev.has(id))) {
         return prev;
       }
       return next;
     });
-  }, [sheets, focusedSheetId, focusSeq, setCollapsedIds]);
+  }, [sheets, focusedSheetId, focusSeq, trackWidth, customWidthsRef, setCollapsedIds]);
 
 }
 
@@ -167,24 +192,25 @@ function useFocusedSheetScroll({
   sheets,
   focusedSheetId,
   focusSeq,
+  trackWidth,
   collapsedIdsRef,
   customWidthsRef,
   stickyLeftsRef,
-}: Pick<DeskTrackOptions, "trackRef" | "sheets" | "focusedSheetId" | "focusSeq" | "collapsedIdsRef" | "customWidthsRef"> & { stickyLeftsRef: React.RefObject<number[]> }) {
-  // Flush-aligned programmatic horizontal scroll on explicit focus/open:
-  // Reads fresh widths/collapsed state from refs inside rAF & stamps scrollFocusSeqRef INSIDE rAF
-  // so clicking a folded sheet tab NEVER cancels its own auto-scroll!
-  const scrollFocusSeqRef = React.useRef<number>(-1);
+}: Pick<DeskTrackOptions, "trackRef" | "sheets" | "focusedSheetId" | "focusSeq" | "trackWidth" | "collapsedIdsRef" | "customWidthsRef"> & { stickyLeftsRef: React.RefObject<number[]> }) {
+  // Flush-aligned programmatic horizontal scroll on explicit focus/open or viewport shrink:
+  const scrollKeyRef = React.useRef<string>("");
   React.useEffect(() => {
     const track = trackRef.current;
     if (!track || sheets.length === 0) return;
-    if (focusSeq === scrollFocusSeqRef.current) return;
+    const widthBucket = trackWidth < 768 ? "sm" : trackWidth < 1180 ? "md" : "lg";
+    const key = `${focusSeq}:${widthBucket}`;
+    if (key === scrollKeyRef.current) return;
 
     const targetIdx = sheets.findIndex((s) => s.id === focusedSheetId);
     if (targetIdx < 0) return;
 
     const frame = requestAnimationFrame(() => {
-      scrollFocusSeqRef.current = focusSeq;
+      scrollKeyRef.current = key;
       if (targetIdx === 0) {
         track.scrollTo({ left: 0, behavior: "smooth" });
         return;
@@ -202,7 +228,7 @@ function useFocusedSheetScroll({
         if (track.clientWidth < 768) return Math.max(296, track.clientWidth - 24);
         return Math.min(
           curCustom[s.id] ?? defaultSheetWidth(s.kind),
-          Math.max(320, track.clientWidth - (s.kind === "stream" ? 32 : 72)),
+          Math.max(320, track.clientWidth - (curSticky[i] ?? 0) - TRACK_PAD * 2),
         );
       };
       const naturalLefts: number[] = [];
@@ -245,7 +271,7 @@ function useFocusedSheetScroll({
       track.scrollTo({ left: flushLeft, behavior: "smooth" });
     });
     return () => cancelAnimationFrame(frame);
-  }, [focusedSheetId, focusSeq, sheets, trackRef, collapsedIdsRef, customWidthsRef, stickyLeftsRef]);
+  }, [focusedSheetId, focusSeq, trackWidth, sheets, trackRef, collapsedIdsRef, customWidthsRef, stickyLeftsRef]);
 
 }
 

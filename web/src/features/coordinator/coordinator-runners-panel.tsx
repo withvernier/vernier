@@ -106,23 +106,46 @@ function StepNumberField({
   const canInc = !disabled && (!Number.isFinite(num) || num < max);
   const fieldKey = fieldAttr["data-coordinator-limit"] || fieldAttr["data-autonomy-field"] || "";
   return (
-    <div className="min-w-0 space-y-1">
-      <div className="flex items-center justify-between gap-2">
+    <div className="min-w-0 space-y-1.5">
+      <div className="flex items-baseline gap-1.5">
         <label htmlFor={id} className="text-[11px] font-medium text-foreground-secondary">{label}</label>
-        <span className="font-mono text-[10px] text-muted-foreground">{rangeHint}</span>
+        <span className="font-mono text-[10px] text-muted-foreground/80">{rangeHint}</span>
       </div>
-      <div className="inline-flex items-center gap-1">
-        <Button type="button" variant="outline" size="icon-sm" disabled={!canDec} aria-label={`Уменьшить ${label.toLowerCase()}`} data-coordinator-limit-dec={fieldKey} onClick={() => onStep(-1)}>
+      <div className="inline-flex h-7 items-center overflow-hidden rounded-lg border border-border bg-surface divide-x divide-border/70 shadow-[0_1px_1px_oklch(0_0_0/4%)] focus-within:border-border-strong focus-within:ring-2 focus-within:ring-[var(--ring)]">
+        <button
+          type="button"
+          disabled={!canDec}
+          aria-label={`Уменьшить ${label.toLowerCase()}`}
+          data-coordinator-limit-dec={fieldKey}
+          onClick={() => onStep(-1)}
+          className="inline-flex h-full w-7 shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-surface-subtle hover:text-foreground disabled:pointer-events-none disabled:opacity-40 cursor-pointer"
+        >
           <Minus className="size-3" />
-        </Button>
-        <Input
-          id={id} type="number" inputMode="numeric" min={min} max={max} step={1} value={value} disabled={disabled}
-          aria-invalid={error ? "true" : undefined} {...fieldAttr} onChange={(e) => onChange(e.target.value)}
-          className="h-7 w-16 px-2 text-center font-mono text-[12px] tabular-nums [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+        </button>
+        <input
+          id={id}
+          type="number"
+          inputMode="numeric"
+          min={min}
+          max={max}
+          step={1}
+          value={value}
+          disabled={disabled}
+          aria-invalid={error ? "true" : undefined}
+          {...fieldAttr}
+          onChange={(e) => onChange(e.target.value)}
+          className="h-full w-12 bg-transparent px-1.5 text-center font-mono text-[12px] font-medium text-foreground tabular-nums outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none disabled:opacity-55"
         />
-        <Button type="button" variant="outline" size="icon-sm" disabled={!canInc} aria-label={`Увеличить ${label.toLowerCase()}`} data-coordinator-limit-inc={fieldKey} onClick={() => onStep(1)}>
+        <button
+          type="button"
+          disabled={!canInc}
+          aria-label={`Увеличить ${label.toLowerCase()}`}
+          data-coordinator-limit-inc={fieldKey}
+          onClick={() => onStep(1)}
+          className="inline-flex h-full w-7 shrink-0 items-center justify-center text-muted-foreground transition-colors hover:bg-surface-subtle hover:text-foreground disabled:pointer-events-none disabled:opacity-40 cursor-pointer"
+        >
           <Plus className="size-3" />
-        </Button>
+        </button>
       </div>
       {error && <p role="alert" data-coordinator-limit-error={fieldKey} className="text-[10.5px] text-danger-fg">{error}</p>}
     </div>
@@ -176,35 +199,46 @@ export function CoordinatorLimitsEditor({
       onSubmit={(e) => void handleSubmit(e)}
       onKeyDown={(e) => { if (e.key === "Escape" && onCancel) { e.stopPropagation(); setDraft(null); onCancel(); } }}
       data-coordinator-limits-editor={variant}
-      className={cn("rounded-xl border border-border-subtle bg-surface-subtle/40 px-3.5 py-2.5", variant === "inline" && "bg-surface/95 shadow-sm")}
+      className={cn(
+        "space-y-3",
+        variant === "card" && "rounded-xl border border-border-subtle bg-surface-subtle/40 px-3.5 py-3",
+      )}
     >
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="flex flex-wrap items-start gap-x-4 gap-y-2.5">
-          <div className="w-full sm:w-auto sm:min-w-[140px] space-y-0.5 self-center">
-            <div className="flex items-center gap-1.5 text-[12px] font-medium text-foreground">
-              <Gauge className="size-3.5 text-muted-foreground" /><span>Лимиты координатора</span>
-            </div>
-            <div className="font-mono text-[10.5px] text-muted-foreground">{waveSummary} · парал. {status.max_parallel}</div>
-          </div>
-          <StepNumberField
-            id={`${idPrefix}-mp`} label="Макс. агентов" rangeHint={`${mp.min}–${mp.max}`}
-            fieldAttr={{ "data-coordinator-limit": "max_parallel" }} value={maxParallelText} min={mp.min} max={mp.max}
-            disabled={!enabled || isBusy} error={validation.errors.maxParallel}
-            onChange={(v) => updateField("maxParallel", v)} onStep={(d) => stepField("maxParallel", d, mp.min, mp.max)}
-          />
-          <div className="min-w-0 space-y-1.5">
-            <StepNumberField
-              id={`${idPrefix}-wb`} label="Бюджет волны" rangeHint={`${wb.min}–${wb.max}`}
-              fieldAttr={{ "data-coordinator-limit": "wave_budget" }} value={waveBudgetText} min={wb.min} max={wb.max}
-              disabled={!enabled || isBusy} error={validation.errors.waveBudget}
-              onChange={(v) => updateField("waveBudget", v)} onStep={(d) => stepField("waveBudget", d, wb.min, wb.max)}
-            />
-            <label className="inline-flex items-center gap-1.5 text-[11px] text-foreground-secondary cursor-pointer select-none">
-              <input type="checkbox" checked={isUnlimited} disabled={!enabled || isBusy} data-coordinator-wave-unlimited="true" onChange={(e) => handleToggleUnlimited(e.target.checked)} className="rounded border-border" />
-              Без лимита волны (0)
-            </label>
-          </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-foreground">
+          {variant === "card" && <Gauge className="size-3.5 text-muted-foreground" />}
+          <span>Лимиты координатора</span>
         </div>
+        <div className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+          {waveSummary} · парал. {status.max_parallel}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <StepNumberField
+          id={`${idPrefix}-mp`} label="Макс. агентов" rangeHint={`${mp.min}-${mp.max}`}
+          fieldAttr={{ "data-coordinator-limit": "max_parallel" }} value={maxParallelText} min={mp.min} max={mp.max}
+          disabled={!enabled || isBusy} error={validation.errors.maxParallel}
+          onChange={(v) => updateField("maxParallel", v)} onStep={(d) => stepField("maxParallel", d, mp.min, mp.max)}
+        />
+        <StepNumberField
+          id={`${idPrefix}-wb`} label="Бюджет волны" rangeHint={`${wb.min}-${wb.max}`}
+          fieldAttr={{ "data-coordinator-limit": "wave_budget" }} value={waveBudgetText} min={wb.min} max={wb.max}
+          disabled={!enabled || isBusy} error={validation.errors.waveBudget}
+          onChange={(v) => updateField("waveBudget", v)} onStep={(d) => stepField("waveBudget", d, wb.min, wb.max)}
+        />
+      </div>
+
+      <div
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-2",
+          variant === "card" ? "border-t border-border-subtle/70 pt-2.5" : "pt-0.5",
+        )}
+      >
+        <label className="inline-flex items-center gap-1.5 text-[11px] text-foreground-secondary cursor-pointer select-none">
+          <input type="checkbox" checked={isUnlimited} disabled={!enabled || isBusy} data-coordinator-wave-unlimited="true" onChange={(e) => handleToggleUnlimited(e.target.checked)} className="rounded border-border" />
+          Без лимита волны (0)
+        </label>
         <div className="flex items-center gap-1.5">
           {onCancel ? (
             <Button type="button" variant="ghost" size="xs" disabled={isBusy} onClick={() => { setDraft(null); onCancel(); }}><X className="size-3" />Отмена</Button>

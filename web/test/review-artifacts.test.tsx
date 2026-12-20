@@ -580,7 +580,7 @@ describe("EntityProvenanceFooter integration with ReviewArtifactsPanel", () => {
     }));
 
     expect(html).toContain('data-review-artifacts="902,904"');
-    expect(html.indexOf('data-review-artifacts="902,904"')).toBeLessThan(html.indexOf("История ·"));
+    expect(html.indexOf('data-review-artifacts="902,904"')).toBeLessThan(html.indexOf(">История<"));
     expect(html).not.toContain("data-artifact-stale");
     expect(html).toContain("2 харнес · tree:aaaa1111, bbbb2222");
     expect(html).toContain('data-provenance-review="902" data-artifacts-shown-top-level="true"');

@@ -133,12 +133,14 @@
   box-shadow: 0 0 0 2px var(--ring) !important;
 }
 
-/* Prevent double-framing or height clipping on custom persistent binary-stale card */
+/* Prevent double-framing or height clipping on custom persistent binary-stale chip */
 [data-sonner-toast]:has([data-binary-stale-toast]) {
   padding: 0 !important;
   background: transparent !important;
   border: 0 !important;
   box-shadow: none !important;
   height: auto !important;
+  width: auto !important;
+  margin-left: auto !important;
   overflow: visible !important;
 }

@@ -193,7 +193,7 @@ describe("Launch confirmation panel and /api/coordinator/* contracts", () => {
       React.createElement(ChatSettingsDrawer, { section: "settings", onSectionChange: noop, status, runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null, onSetMode: noop, onClose: noop }),
     ));
     expect(html).toContain('data-chat-live-dock="true"'); expect(html).toContain('data-chat-settings-breaker="true"'); expect(html).toContain("2 сбоя подряд за 2m");
-    expect(html).toContain('data-dock-pending-dispatch="101"'); expect(html).toContain('data-chat-dock-start-wave="true"'); expect(html).toContain("VRN-346");
+    expect(html).toContain('data-dock-pending-dispatch="101"'); expect(html).not.toContain('data-chat-dock-start-wave="true"'); expect(html).toContain("VRN-346");
     expect(html).toContain("codex"); expect(html).toContain("Запустить"); expect(html).toContain("Пропустить"); expect(html).toContain('data-chat-dock-status="breaker"');
   });
 
@@ -250,7 +250,7 @@ describe("#coordinator sheet: stalled state, live logs, and runner settings", ()
     ));
     expect(html).toContain('data-agent-chat-overlay="true"'); expect(html).toContain('role="dialog"'); expect(html).toContain("max-w-[1040px]");
     expect(html).toContain('data-slot="overlay-header"'); expect(html).toContain('data-chat-live-dock="true"'); expect(html).toContain("Вернуться");
-    expect(html).toContain("Esc"); expect(html).toContain('data-chat-dock-start-wave="true"'); expect(html).toContain('data-dock-pending-dispatch="101"');
+    expect(html).toContain("Esc"); expect(html).not.toContain('data-chat-dock-start-wave="true"'); expect(html).toContain('data-dock-pending-dispatch="101"');
     expect(html).toContain('data-dock-dispatch-row="205"'); expect(html).toContain("Завис"); expect(html).toContain('data-dock-dispatch-log-toggle="205"');
     expect(html).toContain("10м"); expect(html).toContain('data-dock-dispatch-stop="205"'); expect(html).toContain('data-dock-dispatch-retry="205"');
     expect(html).toContain('data-coordinator-log-viewer="205"'); expect(html).toContain('data-log-open-task="VRN-350"'); expect(html).toContain("feat/vrn-350-r1");
@@ -476,14 +476,15 @@ describe("Unified App Shell (4 spaces) and HQ overlay (#day + #coordinator)", ()
       const html = renderStage(mode);
       expect(html).toContain('data-agent-chat-overlay="true"'); expect(html).toContain('aria-label="Чат с агентом"');
       expect(html).toContain("max-w-[1040px]"); expect(html).toContain('data-slot="overlay-header"');
-      expect(html).toContain('data-chat-live-dock="true"'); expect(html).toContain('data-agent-chat-toggle-settings="true"');
+      expect(html).toContain('data-chat-live-dock="true"'); expect(html).toContain('data-chat-dock-open-settings="true"');
+      expect(html).not.toContain('data-agent-chat-toggle-settings="true"');
       expect(html).toContain('data-agent-chat-toggle-sessions="true"'); expect(html).toContain('data-agent-chat-cards-filter="true"');
       expect(html).toContain('data-slot="agent-chat-composer"'); expect(html).not.toContain('data-coordinator-overlay="true"');
     }
     const runnersHtml = renderStage({ kind: "coordinator", tab: "runners" });
     expect(runnersHtml).toContain('data-agent-chat-overlay="true"');
-    expect(runnersHtml).toContain('data-chat-settings-drawer="true"');
-    expect(runnersHtml).toContain('data-chat-settings-section="runners"');
+    expect(runnersHtml).toContain('data-chat-dock-open-settings="true"');
+    expect(runnersHtml).not.toContain('data-chat-settings-drawer="true"');
     expect(parseHashDeepLink("#chat")).toEqual({ kind: "chat" });
     const chatHtml = renderStage({ kind: "chat" });
     expect(chatHtml).toContain('data-desk-overlay="chat"');

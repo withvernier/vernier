@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Bell, BellOff, BookOpen, Compass, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Search, Sun } from "lucide-react";
+import { Bell, BellOff, BookOpen, Compass, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Search, Settings, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -8,6 +8,7 @@ import { Tooltip } from "@/components/ui/tooltip";
 import { ControlLevelSwitcher } from "@/features/coordinator/control-level-switcher";
 import {
   getCoordinatorLiveMode,
+  requestOpenCoordinatorSettings,
   subscribeCoordinatorLiveMode,
 } from "@/features/coordinator/coordinator-events";
 import { getTotalActiveRuns } from "@/features/coordinator/types";
@@ -125,6 +126,10 @@ function DeskCommandsOverflowMenu({
           </span>
           <Kbd>T</Kbd>
         </MenuItem>
+        <MenuItem onClick={() => requestOpenCoordinatorSettings()}>
+          <Settings />
+          <span className="flex-1">{t("coordinator.chatSettingsOpen")}</span>
+        </MenuItem>
         <MenuItem onClick={toggleNotifications}>
           {notifyEnabled ? <Bell /> : <BellOff />}
           <span className="flex-1">
@@ -191,7 +196,7 @@ function ChatOverlayButton({
         className="hidden md:inline-flex active:scale-[0.97]"
       >
         <MessageSquare className="size-3.5" />
-        <span className="hidden lg:inline">{t("nav.chat")}</span>
+        <span className="hidden xl:inline">{t("nav.chat")}</span>
         {activeRunsCount > 0 && (
           <Badge
             variant={liveVariant}
@@ -241,7 +246,7 @@ function DeskCommandsNavButtons({
           className="hidden md:inline-flex active:scale-[0.97]"
         >
           <BookOpen className="size-3.5 text-l1-fg" />
-          <span className="hidden lg:inline">{t("nav.knowledge")}</span>
+          <span className="hidden xl:inline">{t("nav.knowledge")}</span>
           <Kbd className="hidden xl:inline-flex ml-0.5">B</Kbd>
         </Button>
       </Tooltip>
@@ -255,8 +260,8 @@ function DeskCommandsNavButtons({
           className="hidden sm:inline-flex active:scale-[0.97]"
         >
           <Network className="size-3.5 text-l2-fg" />
-          <span className="hidden sm:inline">{t("nav.graph")}</span>
-          <Kbd className="hidden md:inline-flex ml-0.5">G</Kbd>
+          <span className="hidden xl:inline">{t("nav.graph")}</span>
+          <Kbd className="hidden xl:inline-flex ml-0.5">G</Kbd>
         </Button>
       </Tooltip>
 
@@ -269,8 +274,8 @@ function DeskCommandsNavButtons({
           className="active:scale-[0.97]"
         >
           <Search className="size-3.5" />
-          <span className="hidden sm:inline">{t("nav.search")}</span>
-          <Kbd className="hidden md:inline-flex ml-0.5">⌘K</Kbd>
+          <span className="hidden xl:inline">{t("nav.search")}</span>
+          <Kbd className="hidden xl:inline-flex ml-0.5">⌘K</Kbd>
         </Button>
       </Tooltip>
     </>
@@ -278,16 +283,33 @@ function DeskCommandsNavButtons({
 }
 
 function DeskUtilityButtons({
+  settingsOpen,
   notifyEnabled,
   toggleNotifications,
   setShortcutsOpen,
 }: Pick<
   DeskCommandsProps,
   "notifyEnabled" | "toggleNotifications" | "setShortcutsOpen"
->) {
+> & {
+  settingsOpen: boolean;
+}) {
   const t = useT();
   return (
     <>
+      <Tooltip content={t("coordinator.chatSettingsOpenAria")}>
+        <Button
+          variant={settingsOpen ? "secondary" : "ghost"}
+          size="icon-sm"
+          aria-label={t("coordinator.chatSettingsOpenAria")}
+          aria-pressed={settingsOpen}
+          data-desk-global-settings-trigger="true"
+          onClick={() => requestOpenCoordinatorSettings()}
+          className="hidden md:inline-flex active:scale-[0.95]"
+        >
+          <Settings className="size-3.5" />
+        </Button>
+      </Tooltip>
+
       <Tooltip content={notifyEnabled ? t("header.disableNotifications") : t("header.notifications")}>
         <Button
           variant={notifyEnabled ? "secondary" : "ghost"}
@@ -340,6 +362,7 @@ export function DeskCommands({
     activeOverlay?.kind === "coordinator" ||
     activeOverlay?.kind === "today";
   const chiefUnreadCount = useCoordinatorUIStore((s) => s.chiefUnreadCount);
+  const globalSettingsOpen = useCoordinatorUIStore((s) => s.settingsOpen);
   const liveFromStore = React.useSyncExternalStore(
     subscribeCoordinatorLiveMode,
     getCoordinatorLiveMode,
@@ -386,13 +409,14 @@ export function DeskCommands({
         onClick={handleToggleChat}
       />
 
-      <ControlLevelSwitcher onOpenChat={() => openOverlay({ kind: "chat" })} />
-
       <DeskCommandsNavButtons activeOverlay={activeOverlay} toggleOverlay={toggleOverlay} />
 
       <span className="mx-0.5 h-3.5 w-px bg-border-subtle hidden md:inline-block" />
 
+      <ControlLevelSwitcher onOpenChat={() => openOverlay({ kind: "chat" })} />
+
       <DeskUtilityButtons
+        settingsOpen={globalSettingsOpen}
         notifyEnabled={notifyEnabled}
         toggleNotifications={toggleNotifications}
         setShortcutsOpen={setShortcutsOpen}

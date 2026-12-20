@@ -75,8 +75,8 @@ function ProjectDesk(props: SlidingDeskProps) {
           "relative flex min-h-0 flex-1 overflow-x-auto overflow-y-hidden transition-[transform,opacity,filter] duration-[260ms] ease-[var(--ease-silk)]",
           state.trackWidth < 768
             ? "px-3 pt-2.5 pb-3 gap-3 snap-x snap-mandatory"
-            : "px-4 pt-4 pb-4 gap-7",
-          overlayOpen && props.overlayMode !== "search" && "pointer-events-none scale-[0.96] opacity-25 blur-[2px]",
+            : "px-4 pt-4 pb-4 gap-6",
+          overlayOpen && props.overlayMode !== "search" && "pointer-events-none scale-[0.97] opacity-15 blur-[3px]",
         )}
       >
         <AnimatePresence initial={false} mode="popLayout">

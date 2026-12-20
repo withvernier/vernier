@@ -4,6 +4,7 @@ import { hasUIUpdate, subscribeToUIVersion } from "@/api/mutator";
 import { useDeskData, type DataMode } from "@/api/use-desk-data";
 import { Button } from "@/components/ui/button";
 import type { RiskLevel } from "@/data/mock-desk-types";
+import { GlobalSettingsDialog } from "@/features/coordinator/global-settings-dialog";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import type { StreamScope } from "@/features/desk/stream-sheet";
 import type { DecisionLevel } from "@/lib/color-coding";
@@ -558,6 +559,13 @@ export function App() {
           createTask={desk.createTask}
         />
         <ShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} />
+        <GlobalSettingsDialog
+          isLive={workspace.dataMode === "live" && desk.liveReady}
+          onOpenTask={(code) => {
+            workspace.closeOverlay();
+            navigation.openPrimaryEntity(code);
+          }}
+        />
       </div>
     </DeskNavContext.Provider>
   );

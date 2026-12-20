@@ -55,13 +55,16 @@ type ConversationProps = Pick<
     | "childEntities"
   >;
 
-export function EntityConversation(props: ConversationProps) {
+export function EntityConversation({
+  hideThread = false,
+  ...props
+}: ConversationProps & { hideThread?: boolean }) {
   return (
     <>
       <ConversationRemarks {...props} />
       <ConversationRelations {...props} />
       <ConversationDecision {...props} />
-      <ConversationThread {...props} />
+      {!hideThread && <ConversationThread {...props} />}
       <ConversationUnblocks {...props} />
     </>
   );
@@ -198,6 +201,7 @@ function ConversationRelations({
       {childEntities.length > 0 && (
         <DisclosureSection
           data-subtasks-section="true"
+          variant="hairline"
           defaultOpen
           icon={<ListTree className="size-3.5" />}
           title={t("sheet.subtasks", { count: childEntities.length })}
@@ -215,7 +219,7 @@ function ConversationRelations({
                 type="button"
                 data-subtask-row={kid.code}
                 onClick={() => onOpenRelatedTask(kid.code)}
-                className="flex w-full items-center justify-between gap-2.5 px-3.5 py-2 text-left text-[12.5px] transition-colors hover:bg-surface-subtle/50 cursor-pointer"
+                className="flex w-full items-center justify-between gap-2.5 py-2 text-left text-[12.5px] transition-colors hover:bg-surface-subtle/40 cursor-pointer"
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="font-mono text-[11.5px] font-semibold text-foreground shrink-0">
@@ -455,7 +459,7 @@ function ConversationOptions({
   );
 }
 
-function ConversationThread({
+export function ConversationThread({
   entity,
   replyTargetId,
   onSelectReplyTarget,

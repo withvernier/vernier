@@ -4,9 +4,8 @@ import { cn } from "@/lib/cn";
 
 export const statusVariants = cva(
   [
-    "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5",
-    "text-[11px] font-medium leading-4 tracking-[-0.005em] whitespace-nowrap select-none",
-    "shadow-[inset_0_1px_0_oklch(1_0_0/40%)] dark:shadow-[inset_0_1px_0_oklch(1_0_0/6%)]",
+    "inline-flex h-5 items-center gap-1.5 rounded-md border px-1.5 py-0",
+    "text-[11px] font-medium leading-none tracking-[-0.005em] whitespace-nowrap select-none",
     "transition-colors duration-150",
   ],
   {

@@ -153,12 +153,18 @@ export type ExtendedStreamEntity = StreamEntity & {
 
 export function humanPartStateLabel(state?: string | null): string {
   const s = (state || "").trim().toLowerCase();
-  if (!s) return tr("sheet.partOpen");
+  if (!s) return tr("sheet.partWaiting");
   switch (s) {
     case "accepted":
     case "approved":
     case "approve":
       return tr("sheet.partAccepted");
+    case "missing":
+    case "pending_start":
+    case "queued":
+    case "todo":
+    case "waiting":
+      return tr("sheet.partWaiting");
     case "open":
       return tr("sheet.partOpen");
     case "in_progress":
@@ -178,7 +184,7 @@ export function humanPartStateLabel(state?: string | null): string {
     case "changes_requested":
       return tr("sheet.partReturned");
     default:
-      return state || tr("sheet.partOpen");
+      return tr("sheet.partWaiting");
   }
 }
 

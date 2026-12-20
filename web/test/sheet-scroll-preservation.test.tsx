@@ -327,17 +327,19 @@ describe("usePreserveSheetScroll", () => {
 
 describe("wider default sheet widths and inner reading column", () => {
   it("returns widened default and wide widths per sheet kind", () => {
-    expect(defaultSheetWidth("entity")).toBe(760);
-    expect(defaultSheetWidth("spec")).toBe(760);
-    expect(defaultSheetWidth("doc")).toBe(760);
-    expect(defaultSheetWidth("today")).toBe(760);
-    expect(defaultSheetWidth("c4")).toBe(700);
-    expect(defaultSheetWidth("diff")).toBe(860);
-    expect(defaultSheetWidth("stream")).toBe(380);
-    expect(defaultSheetWidth("knowledge")).toBe(460);
-    expect(wideSheetWidth("entity")).toBe(960);
-    expect(wideSheetWidth("c4")).toBe(960);
-    expect(wideSheetWidth("diff")).toBe(1120);
+    expect(defaultSheetWidth("entity")).toBe(716);
+    expect(defaultSheetWidth("spec")).toBe(716);
+    expect(defaultSheetWidth("doc")).toBe(716);
+    expect(defaultSheetWidth("today")).toBe(716);
+    expect(defaultSheetWidth("c4")).toBe(680);
+    expect(defaultSheetWidth("diff")).toBe(820);
+    expect(defaultSheetWidth("stream")).toBe(352);
+    expect(defaultSheetWidth("knowledge")).toBe(440);
+    expect(wideSheetWidth("entity")).toBe(920);
+    expect(wideSheetWidth("c4")).toBe(920);
+    expect(wideSheetWidth("diff")).toBe(1080);
+    expect(wideSheetWidth("stream")).toBe(440);
+    expect(wideSheetWidth("knowledge")).toBe(540);
   });
 
   it("widens reading container to max-w-[760px] and wires scroll preservation across sheets", () => {

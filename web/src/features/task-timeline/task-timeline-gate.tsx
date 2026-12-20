@@ -1,36 +1,31 @@
 import {
   ArrowUpRight,
-  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   GitBranch,
 } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
+import { useLocale } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import type { EntityGate, PreFlightBlocker } from "@/lib/vernier-insights";
-import { useLocale } from "@/lib/i18n";
 import { EvidenceList, type ProofProps, summarizeProof } from "./review-proof";
 import { proofLabels } from "./review-proof-labels";
+import {
+  ActiveWorkProgress,
+  CollapsibleTaskPlan,
+  stripPartKeyPrefix,
+  TaskPartsList,
+} from "./task-timeline-parts";
 
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-/** Remove a leading duplicated part key prefix (e.g. "R1: ..." when key "R1" is already shown). */
-export function stripPartKeyPrefix(key: string, text: string): string {
-  const trimmedKey = key.trim();
-  const trimmedText = text.trim();
-  if (!trimmedKey || !trimmedText) return text;
-  const prefixRe = new RegExp(
-    `^${escapeRegExp(trimmedKey)}\\s*[:·\\-–—]\\s*`,
-    "i",
-  );
-  const cleaned = trimmedText.replace(prefixRe, "").trim();
-  return cleaned || trimmedText;
-}
+export {
+  ActiveWorkProgress,
+  CollapsibleTaskPlan,
+  stripPartKeyPrefix,
+  TaskPartsList,
+};
 
 interface TaskTimelineTitleProps {
   priority?: string | null;
@@ -71,56 +66,30 @@ interface TaskTimelineStepBarProps {
 }
 
 export function TaskTimelineStepBar({
-  step,
   version,
   source,
   merge,
   active,
 }: TaskTimelineStepBarProps) {
-  const isBlockedMerge = Boolean(
-    merge && active && (merge.mergeBlocked || merge.canMerge === false),
-  );
-  const isReadyMerge = Boolean(
-    merge && active && merge.canMerge && !merge.mergeBlocked,
-  );
+  const metaParts: string[] = [];
+  if (source) {
+    metaParts.push(`№${source.id}`);
+    if (source.sender) metaParts.push(source.sender);
+    if (source.timeLabel) metaParts.push(source.timeLabel);
+  }
+  const hasMergeBranch = Boolean(merge && active);
+  if (metaParts.length === 0 && !version && !hasMergeBranch) return null;
+
   return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-      <span
-        className={cn(
-          "inline-flex items-center gap-1.5 text-[12.5px] font-semibold",
-          isBlockedMerge
-            ? "text-danger-fg"
-            : isReadyMerge
-              ? "text-success-fg"
-              : "text-foreground",
-        )}
-      >
-        <span
-          className={cn(
-            "size-1.5 rounded-full",
-            isBlockedMerge
-              ? "bg-danger-fg"
-              : isReadyMerge
-                ? "bg-success-fg"
-                : "bg-foreground",
-          )}
-          aria-hidden="true"
-        />
-        {step}
-      </span>
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+      {metaParts.length > 0 && <span>{metaParts.join(" · ")}</span>}
       {version && (
-        <span className="font-mono text-[11px] text-muted-foreground">
+        <span className="inline-flex h-5 items-center rounded-md border border-border-subtle bg-surface-subtle px-1.5 font-mono text-[11px] font-medium leading-none text-foreground-secondary">
           v{version}
         </span>
       )}
-      {source && (
-        <span className="text-[11.5px] text-muted-foreground">
-          · №{source.id} · {source.sender}
-          {source.timeLabel ? ` · ${source.timeLabel}` : ""}
-        </span>
-      )}
-      {merge && active && (
-        <span className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/60 px-2 py-0.5 font-mono text-[11px] text-foreground-secondary">
+      {hasMergeBranch && merge && (
+        <span className="inline-flex h-5 items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle px-1.5 font-mono text-[11px] font-medium leading-none text-foreground-secondary">
           <GitBranch className="size-3 shrink-0 text-l4-fg" />
           <span className="truncate max-w-[260px]">
             {merge.source || merge.sha.slice(0, 8)} → {merge.target}
@@ -188,101 +157,6 @@ export function PreflightBlockersCard({
           )}
         </div>
       ))}
-    </div>
-  );
-}
-
-function formatFileCount(count: number): string {
-  const mod100 = count % 100;
-  const mod10 = count % 10;
-  if (mod100 >= 11 && mod100 <= 14) return `${count} файлов`;
-  if (mod10 === 1) return `${count} файл`;
-  if (mod10 >= 2 && mod10 <= 4) return `${count} файла`;
-  return `${count} файлов`;
-}
-
-function renderInlineCodeText(text: string): ReactNode {
-  if (!text.includes("`")) return text;
-  const segments = text.split(/(`[^`]+`)/g);
-  return segments.map((seg, idx) => {
-    if (seg.length >= 2 && seg.startsWith("`") && seg.endsWith("`")) {
-      return (
-        <code
-          key={`${idx}-${seg}`}
-          className="rounded border border-border-subtle bg-surface-subtle/90 px-1 py-0 font-mono text-[11px] text-foreground"
-        >
-          {seg.slice(1, -1)}
-        </code>
-      );
-    }
-    return seg;
-  });
-}
-
-interface TaskPartsListProps {
-  parts: StreamEntity["parts"];
-  containerClassName: string;
-  itemTextClassName: string;
-  pendingIconClassName: string;
-}
-
-export function TaskPartsList({
-  parts,
-  containerClassName,
-  itemTextClassName,
-  pendingIconClassName,
-}: TaskPartsListProps) {
-  if (parts.length === 0) return null;
-  return (
-    <div data-slot="task-parts-list" className={containerClassName}>
-      {parts.map((part) => {
-        const accepted = ["accepted", "approve", "approved"].includes(
-          part.state.toLowerCase(),
-        );
-        const fileMeta =
-          part.paths.length > 0 ? formatFileCount(part.paths.length) : null;
-        const firstCheck = part.requiredChecks.find((c) => c.trim())?.trim();
-        const checkMeta = firstCheck ? `check: ${firstCheck}` : null;
-        const subline = [fileMeta, checkMeta].filter(Boolean).join(" · ");
-        return (
-          <div
-            key={part.key}
-            className={cn(
-              "flex items-start gap-2 px-3 py-2 leading-snug",
-              itemTextClassName,
-            )}
-          >
-            <span
-              aria-hidden="true"
-              className={cn(
-                "mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full border text-[9.5px]",
-                accepted
-                  ? "border-success-border bg-success-bg text-success-fg"
-                  : cn("border-border bg-surface-subtle", pendingIconClassName),
-              )}
-            >
-              {accepted ? (
-                <Check className="size-2.5" />
-              ) : (
-                <span className="size-1.5 rounded-full border border-current opacity-70" />
-              )}
-            </span>
-            <span className="mt-0.5 shrink-0 rounded border border-border-subtle bg-surface-subtle px-1.5 py-0.5 font-mono text-[10.5px] font-semibold leading-none text-foreground-secondary">
-              {part.key}
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="text-foreground-secondary">
-                {renderInlineCodeText(stripPartKeyPrefix(part.key, part.text))}
-              </div>
-              {subline && (
-                <div className="mt-1 truncate font-mono text-[10.5px] text-muted-foreground">
-                  {subline}
-                </div>
-              )}
-            </div>
-          </div>
-        );
-      })}
     </div>
   );
 }
@@ -399,20 +273,6 @@ export function MergeAirlockProof({
           <EvidenceList {...proof} />
         </>
       )}
-    </div>
-  );
-}
-
-export function ActiveWorkProgress({ entity }: { entity: StreamEntity }) {
-  if (entity.parts.length === 0) return null;
-  return (
-    <div className="space-y-2">
-      <TaskPartsList
-        parts={entity.parts}
-        containerClassName="rounded-xl border border-border-subtle bg-surface-subtle/25 divide-y divide-border-subtle/70"
-        itemTextClassName="text-[12px]"
-        pendingIconClassName="text-muted-foreground/50"
-      />
     </div>
   );
 }

@@ -91,7 +91,55 @@ interface TaskDescriptionBlockProps {
   incoming: boolean;
   sourceBody?: string;
   renderedBody?: string;
+  excludeText?: string;
   cleanTitle: string;
+  compactClamp?: boolean;
+  heading?: string;
+}
+
+function resolveTaskDescription({
+  entity,
+  incoming,
+  sourceBody,
+  renderedBody,
+  excludeText,
+  cleanTitle,
+}: Pick<
+  TaskDescriptionBlockProps,
+  "entity" | "incoming" | "sourceBody" | "renderedBody" | "excludeText" | "cleanTitle"
+>): string {
+  if (incoming) return "";
+  let candidate = "";
+  if (sourceBody) {
+    const prose = splitProposal(sourceBody).text.trim();
+    if (prose) candidate = prose;
+  }
+  if (!candidate) {
+    const proposalDoc = entity.openspecFiles.find((f) =>
+      f.path.endsWith("proposal.md"),
+    );
+    if (proposalDoc?.body?.trim()) {
+      candidate = proposalDoc.body.trim();
+    }
+  }
+  if (!candidate) {
+    const sum = entity.summary?.trim() ?? "";
+    if (
+      sum &&
+      sum.toLowerCase() !== cleanTitle.toLowerCase() &&
+      sum.toLowerCase() !== (entity.parts[0]?.text ?? "").trim().toLowerCase()
+    ) {
+      candidate = sum;
+    }
+  }
+  if (!candidate) return "";
+  if (renderedBody && isTextRedundantWithBody(candidate, renderedBody)) {
+    return "";
+  }
+  if (excludeText && isTextRedundantWithBody(candidate, excludeText)) {
+    return "";
+  }
+  return candidate;
 }
 
 export function TaskDescriptionBlock({
@@ -99,70 +147,71 @@ export function TaskDescriptionBlock({
   incoming,
   sourceBody,
   renderedBody,
+  excludeText,
   cleanTitle,
+  compactClamp = false,
+  heading,
 }: TaskDescriptionBlockProps) {
   const [descExpanded, setDescExpanded] = useState(false);
 
-  const taskDescription = useMemo(() => {
-    if (incoming) return "";
-    let candidate = "";
-    if (sourceBody) {
-      const prose = splitProposal(sourceBody).text.trim();
-      if (prose) candidate = prose;
-    }
-    if (!candidate) {
-      const proposalDoc = entity.openspecFiles.find((f) =>
-        f.path.endsWith("proposal.md"),
-      );
-      if (proposalDoc?.body?.trim()) {
-        candidate = proposalDoc.body.trim();
-      }
-    }
-    if (!candidate) {
-      const sum = entity.summary?.trim() ?? "";
-      if (
-        sum &&
-        sum.toLowerCase() !== cleanTitle.toLowerCase() &&
-        sum.toLowerCase() !== (entity.parts[0]?.text ?? "").trim().toLowerCase()
-      ) {
-        candidate = sum;
-      }
-    }
-    if (!candidate) return "";
-    if (renderedBody && isTextRedundantWithBody(candidate, renderedBody)) {
-      return "";
-    }
-    return candidate;
-  }, [
-    incoming,
-    sourceBody,
-    renderedBody,
-    entity.openspecFiles,
-    entity.summary,
-    entity.parts,
-    cleanTitle,
-  ]);
+  const taskDescription = useMemo(
+    () =>
+      resolveTaskDescription({
+        entity,
+        incoming,
+        sourceBody,
+        renderedBody,
+        excludeText,
+        cleanTitle,
+      }),
+    [
+      entity,
+      incoming,
+      sourceBody,
+      renderedBody,
+      excludeText,
+      cleanTitle,
+    ],
+  );
 
   const descNeedsClamp = useMemo(() => {
     if (!taskDescription) return false;
+    if (compactClamp) {
+      return (
+        taskDescription.length > 720 || taskDescription.split("\n").length > 10
+      );
+    }
     return (
-      taskDescription.length > 380 || taskDescription.split("\n").length > 7
+      taskDescription.length > 900 || taskDescription.split("\n").length > 14
     );
-  }, [taskDescription]);
+  }, [taskDescription, compactClamp]);
 
   if (!taskDescription) return null;
 
   const isClamped = descNeedsClamp && !descExpanded;
 
   return (
-    <div data-task-description={entity.code} className="relative min-w-0">
+    <div
+      data-task-description={entity.code}
+      className={cn(
+        "relative min-w-0",
+        heading && "border-t border-border/60 pt-3.5 space-y-2",
+      )}
+    >
+      {heading && (
+        <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-muted-foreground">
+          {heading}
+        </div>
+      )}
       <div
         data-slot="task-description-content"
         data-clamped={isClamped ? "true" : "false"}
         className={cn(
           "min-w-0",
           isClamped &&
-            "max-h-[160px] overflow-hidden pb-6 [mask-image:linear-gradient(to_bottom,black_60%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_60%,transparent_100%)]",
+            (compactClamp
+              ? "max-h-[240px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_75%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_75%,transparent_100%)]"
+              : "max-h-[300px] overflow-hidden [mask-image:linear-gradient(to_bottom,black_78%,transparent_100%)] [-webkit-mask-image:linear-gradient(to_bottom,black_78%,transparent_100%)]"),
         )}
       >
         <MarkdownProse
@@ -173,19 +222,14 @@ export function TaskDescriptionBlock({
       {descNeedsClamp && (
         <div
           data-slot="task-description-toggle-row"
-          className={cn(
-            "flex justify-center",
-            isClamped
-              ? "pointer-events-none absolute inset-x-0 bottom-0"
-              : "mt-1.5",
-          )}
+          className="mt-1 flex justify-start"
         >
           <button
             type="button"
             data-slot="task-description-toggle"
             aria-expanded={descExpanded}
             onClick={() => setDescExpanded((v) => !v)}
-            className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-border-subtle bg-surface/90 px-3 py-1 text-[11.5px] font-medium text-foreground-secondary shadow-xs backdrop-blur-xs hover:border-border hover:bg-surface-hover hover:text-foreground transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1 rounded-md py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground transition-colors cursor-pointer"
           >
             {descExpanded ? "Свернуть описание" : "Показать полностью"}
             <ChevronDown

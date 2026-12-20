@@ -19,11 +19,25 @@ function pluralSteps(n: number): string {
   });
 }
 
-function summarizePastSteps(hasSource: boolean, reviews: Review[]): string {
+function computePlanVersions(reviews: readonly Review[]): Map<number, number> {
+  const map = new Map<number, number>();
+  const planReviews = reviews.filter((r) => !r.key || isPlanKey(r.key));
+  if (planReviews.length <= 1) return map;
+  planReviews.forEach((r, idx) => {
+    map.set(r.id, idx + 1);
+  });
+  return map;
+}
+
+function summarizePastSteps(
+  hasSource: boolean,
+  reviews: Review[],
+  planVersions: ReadonlyMap<number, number>,
+): string {
   const parts: string[] = [];
   if (hasSource) parts.push(t("stream.statusProposal"));
   for (const r of reviews) {
-    const label = reviewLabel(r);
+    const label = reviewLabel(r, planVersions.get(r.id));
     const last = parts[parts.length - 1];
     if (last === label) {
       parts[parts.length - 1] = `${label} ×2`;
@@ -279,14 +293,17 @@ export function resolveActiveReviewContext(entity: StreamEntity): {
 
 function ProvenanceReviewItem({
   review,
+  planVersion,
   shownRequestIds,
 }: {
   review: Review;
+  planVersion?: number;
   shownRequestIds?: ReadonlySet<number>;
 }) {
   const [detailsOpen, setDetailsOpen] = React.useState(false);
   const accepted = ["approve", "approved"].includes(review.decision);
   const Icon = accepted ? Check : RotateCcw;
+  const label = reviewLabel(review, planVersion);
   const hasDetails = Boolean(
     review.reason || review.commitSha || review.ref || review.evidence?.length || review.checkOutcomes?.length,
   );
@@ -312,7 +329,7 @@ function ProvenanceReviewItem({
             <span className={iconBadgeClass}>
               <Icon className="size-3" />
             </span>
-            <span className="font-medium text-foreground/90">{reviewLabel(review)}</span>
+            <span className="font-medium text-foreground/90">{label}</span>
             <span className="font-mono text-[11px] text-muted-foreground">
               {[review.commitSha?.slice(0, 8), review.at].filter(Boolean).join(" · ")}
             </span>
@@ -352,7 +369,7 @@ function ProvenanceReviewItem({
           <span className={iconBadgeClass}>
             <Icon className="size-3" />
           </span>
-          <span className="font-medium text-foreground/90">{reviewLabel(review)}</span>
+          <span className="font-medium text-foreground/90">{label}</span>
           {review.at && (
             <span className="font-mono text-[11px] text-muted-foreground">
               {review.at}
@@ -372,31 +389,34 @@ function ProvenanceReviewItem({
 export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter({
   entity,
   initialArtifacts,
+  hideTopLevelArtifacts = false,
 }: {
   entity: StreamEntity;
   initialArtifacts?: ReviewArtifact[];
+  hideTopLevelArtifacts?: boolean;
 }) {
   const tr = useT();
-  const [open, setOpen] = React.useState(true);
+  const [open, setOpen] = React.useState(false);
 
   React.useEffect(() => {
-    setOpen(true);
+    setOpen(false);
   }, [entity.code]);
 
   const model = React.useMemo(() => buildTimeline(entity), [entity]);
   const reviewCtx = React.useMemo(() => resolveTaskReviewContexts(entity), [entity]);
   const shownRequestIds = React.useMemo(
-    () => new Set(reviewCtx.requestIds),
-    [reviewCtx.requestIds],
+    () => (hideTopLevelArtifacts ? new Set<number>() : new Set(reviewCtx.requestIds)),
+    [reviewCtx.requestIds, hideTopLevelArtifacts],
   );
   const { source, incoming, reviews } = model;
+  const planVersions = React.useMemo(() => computePlanVersions(reviews), [reviews]);
   const hasSource = Boolean(source && !incoming);
   const pastStepCount = (hasSource ? 1 : 0) + reviews.length;
-  const hasReviewRequests = reviewCtx.requestIds.length > 0;
+  const hasReviewRequests = !hideTopLevelArtifacts && reviewCtx.requestIds.length > 0;
 
   const summary = React.useMemo(
-    () => summarizePastSteps(hasSource, reviews),
-    [hasSource, reviews, tr],
+    () => summarizePastSteps(hasSource, reviews, planVersions),
+    [hasSource, reviews, planVersions, tr],
   );
 
   const reviewPanelProps = {
@@ -408,22 +428,23 @@ export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter
     initialArtifacts,
   };
 
-  if (reviews.length === 0 && !hasReviewRequests) return null;
-  if (reviews.length === 0 && hasReviewRequests) {
+  if (pastStepCount === 0 && !hasReviewRequests) return null;
+  if (pastStepCount === 0 && hasReviewRequests) {
     return <ReviewArtifactsPanel {...reviewPanelProps} />;
   }
 
   return (
-    <section data-entity-provenance={entity.code} className="pt-1 space-y-3">
+    <section data-entity-provenance={entity.code} className="space-y-3">
       {hasReviewRequests && <ReviewArtifactsPanel {...reviewPanelProps} />}
       <DisclosureSection
+        variant="hairline"
         open={open}
         onOpenChange={setOpen}
         icon={<History className="size-3.5 opacity-75" />}
-        title={tr("sheet.historyLabel", { steps: pluralSteps(pastStepCount) })}
-        collapsedSummary={summary}
+        title={tr("sheet.historyTitle")}
+        collapsedSummary={[pluralSteps(pastStepCount), summary].filter(Boolean).join(" · ")}
         divided={false}
-        bodyClassName="px-3.5 py-2.5 text-[12.5px]"
+        bodyClassName="text-[12.5px]"
       >
         <ol
           aria-label={tr("sheet.historyStepsAria")}
@@ -452,6 +473,7 @@ export const EntityProvenanceFooter = React.memo(function EntityProvenanceFooter
             <ProvenanceReviewItem
               key={review.id}
               review={review}
+              planVersion={planVersions.get(review.id)}
               shownRequestIds={shownRequestIds}
             />
           ))}

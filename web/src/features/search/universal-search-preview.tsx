@@ -99,6 +99,104 @@ function PreviewPrefixLegend() {
   );
 }
 
+function PreviewHeaderBadges({ item }: { item: UniversalSearchItem }) {
+  const tr = useT();
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <Badge variant="outline" className="gap-1">
+        <SearchKindIcon kind={item.kind} className="size-3" />
+        <span>{tr(KIND_LABEL_KEY[item.kind])}</span>
+      </Badge>
+      {item.code && item.kind !== "code" && (
+        <Badge variant="outline" mono>
+          {item.code}
+        </Badge>
+      )}
+      {item.status && !item.stale && (
+        <Badge variant="neutral">{item.status}</Badge>
+      )}
+      {item.stale && (
+        <Badge variant="warning" data-search-stale-badge="true" className="gap-1">
+          <AlertTriangle className="size-3" />
+          <span>
+            {tr("search.staleBadge")}
+            {item.status ? ` · ${item.status}` : ""}
+          </span>
+        </Badge>
+      )}
+      {item.isPrivate && (
+        <Badge variant="outline" className="gap-1">
+          <Lock className="size-2.5" />
+          <span>{tr("search.privateBadge")}</span>
+        </Badge>
+      )}
+    </div>
+  );
+}
+
+function PreviewBodyContent({ item }: { item: UniversalSearchItem }) {
+  const tr = useT();
+  if (item.kind === "command") {
+    return (
+      <div className="space-y-3 pt-1">
+        {(item.snippet || item.hint) && (
+          <p className="text-[12.5px] leading-relaxed text-foreground-secondary break-words">
+            {item.snippet || item.hint}
+          </p>
+        )}
+        <div className="overflow-hidden rounded-xl border border-border-subtle bg-surface/85 divide-y divide-border-subtle/70 text-[12px]">
+          {item.group && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <span className="text-muted-foreground">
+                {tr("search.previewCommandCategory")}
+              </span>
+              <span className="font-medium text-foreground">{item.group}</span>
+            </div>
+          )}
+          {item.shortcut && (
+            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <span className="text-muted-foreground">
+                {tr("search.previewCommandShortcut")}
+              </span>
+              <Kbd>{item.shortcut}</Kbd>
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-2 px-3 py-2">
+            <span className="text-muted-foreground">
+              {tr("search.previewCommandAction")}
+            </span>
+            <span className="font-medium text-foreground-secondary">
+              {tr(ACTION_LABEL_KEY.command)}
+            </span>
+          </div>
+        </div>
+        <p className="text-[11.5px] leading-relaxed text-muted-foreground">
+          {tr("search.previewCommandHint")}
+        </p>
+      </div>
+    );
+  }
+  if (item.snippet) {
+    return item.kind === "code" ? (
+      <pre className="overflow-x-auto rounded-lg border border-border-subtle bg-surface/80 p-2.5 font-mono text-[11.5px] leading-relaxed text-foreground-secondary whitespace-pre-wrap break-words">
+        {item.snippet}
+      </pre>
+    ) : (
+      <p className="text-[12.5px] leading-relaxed text-foreground-secondary whitespace-pre-wrap break-words">
+        {item.snippet}
+      </p>
+    );
+  }
+  if (item.hint) {
+    return (
+      <p className="text-[12px] leading-relaxed text-muted-foreground break-words">
+        {item.hint}
+      </p>
+    );
+  }
+  return null;
+}
+
 export function UniversalSearchPreview({
   item,
   className,
@@ -137,35 +235,7 @@ export function UniversalSearchPreview({
       )}
     >
       <ScrollFade fadeSize={20} className="min-h-0 flex-1 overflow-y-auto no-scrollbar p-4 space-y-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Badge variant="outline" className="gap-1">
-            <SearchKindIcon kind={item.kind} className="size-3" />
-            <span>{tr(KIND_LABEL_KEY[item.kind])}</span>
-          </Badge>
-          {item.code && item.kind !== "code" && (
-            <Badge variant="outline" mono>
-              {item.code}
-            </Badge>
-          )}
-          {item.status && !item.stale && (
-            <Badge variant="neutral">{item.status}</Badge>
-          )}
-          {item.stale && (
-            <Badge variant="warning" data-search-stale-badge="true" className="gap-1">
-              <AlertTriangle className="size-3" />
-              <span>
-                {tr("search.staleBadge")}
-                {item.status ? ` · ${item.status}` : ""}
-              </span>
-            </Badge>
-          )}
-          {item.isPrivate && (
-            <Badge variant="outline" className="gap-1">
-              <Lock className="size-2.5" />
-              <span>{tr("search.privateBadge")}</span>
-            </Badge>
-          )}
-        </div>
+        <PreviewHeaderBadges item={item} />
 
         <div className="space-y-1">
           <h3 className="text-[14.5px] font-semibold leading-snug text-foreground break-words">
@@ -189,21 +259,7 @@ export function UniversalSearchPreview({
           </p>
         )}
 
-        {item.snippet ? (
-          item.kind === "code" ? (
-            <pre className="overflow-x-auto rounded-lg border border-border-subtle bg-surface/80 p-2.5 font-mono text-[11.5px] leading-relaxed text-foreground-secondary whitespace-pre-wrap break-words">
-              {item.snippet}
-            </pre>
-          ) : (
-            <p className="text-[12.5px] leading-relaxed text-foreground-secondary whitespace-pre-wrap break-words">
-              {item.snippet}
-            </p>
-          )
-        ) : item.hint ? (
-          <p className="text-[12px] leading-relaxed text-muted-foreground break-words">
-            {item.hint}
-          </p>
-        ) : null}
+        <PreviewBodyContent item={item} />
       </ScrollFade>
 
       <div className="shrink-0 flex items-center justify-between gap-2 border-t border-border-subtle/80 px-4 py-2 text-[11px] text-muted-foreground">

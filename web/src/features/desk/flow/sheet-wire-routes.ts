@@ -50,51 +50,84 @@ function routeStreamConnections({
   pushWireIfValid,
 }: SheetRouteArgs) {
   const streamMeasure = measuredSheets.find((m) => m.sheet.kind === "stream");
-  if (streamMeasure) {
-    for (const target of measuredSheets) {
-      if (target.sheet.kind !== "entity" || target.idx === streamMeasure.idx)
-        continue;
+  if (!streamMeasure) return;
 
-      const endpoints = resolveGutterEndpoints(streamMeasure.rect, target.rect);
-      const y1Viewport = clamp(
-        streamMeasure.rect.top + 24,
-        streamMeasure.rect.top + 18,
-        streamMeasure.rect.bottom - 18,
+  const streamScrollEl = !streamMeasure.collapsed
+    ? streamMeasure.el.querySelector<HTMLElement>("[data-stream-scroll]")
+    : null;
+  const streamViewportRect = streamScrollEl
+    ? streamScrollEl.getBoundingClientRect()
+    : streamMeasure.rect;
+
+  for (const target of measuredSheets) {
+    if (target.sheet.kind !== "entity" || target.idx === streamMeasure.idx)
+      continue;
+
+    const endpoints = resolveGutterEndpoints(streamMeasure.rect, target.rect);
+    const headerFallbackY = clamp(
+      streamMeasure.rect.top + 24,
+      streamMeasure.rect.top + 18,
+      streamMeasure.rect.bottom - 18,
+    );
+
+    let y1Viewport = headerFallbackY;
+    let srcPortId = `port:hdr-out:${streamMeasure.sheet.id}`;
+
+    if (!streamMeasure.collapsed && target.sheet.code) {
+      const escapedCode =
+        typeof CSS !== "undefined" && typeof CSS.escape === "function"
+          ? CSS.escape(target.sheet.code)
+          : target.sheet.code.replace(/"/g, '\\"');
+      const rowEl = streamMeasure.el.querySelector<HTMLElement>(
+        `[data-flow-stream-card="${escapedCode}"]`,
       );
-      const y2Viewport = clamp(
-        target.rect.top + 24,
-        target.rect.top + 18,
-        target.rect.bottom - 18,
-      );
-
-      const isIlluminated = matchesHoverSet(activeHoverIds, [
-        target.sheet.id,
-        target.sheet.code,
-      ]);
-      const isFocused = focusedSheetId === target.sheet.id;
-
-      pushWireIfValid({
-        id: `wire:stream->${target.sheet.id}`,
-        kind: "stream-entity",
-        tone: "neutral",
-        dashed: false,
-        sourceSheet: streamMeasure,
-        targetSheet: target,
-        targetSheetIdx: target.idx,
-        x1Viewport: endpoints.x1Viewport,
-        y1Viewport,
-        x2Viewport: endpoints.x2Viewport,
-        y2Viewport,
-        gap: endpoints.gap,
-        isIlluminated,
-        isFocused,
-        allowOverlapArch: false,
-        srcPortId: `port:hdr-out:${streamMeasure.sheet.id}`,
-        tgtPortId: endpoints.reversed
-          ? `port:hdr-out:${target.sheet.id}`
-          : `port:hdr-in:${target.sheet.id}`,
-      });
+      if (rowEl) {
+        const rowRect = rowEl.getBoundingClientRect();
+        if (rowRect.height > 4) {
+          const rowMidY = rowRect.top + rowRect.height / 2;
+          const visibleTop = Math.max(streamMeasure.rect.top + 18, streamViewportRect.top + 6);
+          const visibleBottom = Math.min(streamMeasure.rect.bottom - 18, streamViewportRect.bottom - 6);
+          if (rowMidY >= visibleTop && rowMidY <= visibleBottom) {
+            y1Viewport = rowMidY;
+            srcPortId = `port:stream-row:${target.sheet.code}`;
+          }
+        }
+      }
     }
+
+    const y2Viewport = clamp(
+      target.rect.top + 24,
+      target.rect.top + 18,
+      target.rect.bottom - 18,
+    );
+
+    const isIlluminated = matchesHoverSet(activeHoverIds, [
+      target.sheet.id,
+      target.sheet.code,
+    ]);
+    const isFocused = focusedSheetId === target.sheet.id;
+
+    pushWireIfValid({
+      id: `wire:stream->${target.sheet.id}`,
+      kind: "stream-entity",
+      tone: isFocused || isIlluminated ? "l1" : "neutral",
+      dashed: false,
+      sourceSheet: streamMeasure,
+      targetSheet: target,
+      targetSheetIdx: target.idx,
+      x1Viewport: endpoints.x1Viewport,
+      y1Viewport,
+      x2Viewport: endpoints.x2Viewport,
+      y2Viewport,
+      gap: endpoints.gap,
+      isIlluminated,
+      isFocused,
+      allowOverlapArch: false,
+      srcPortId,
+      tgtPortId: endpoints.reversed
+        ? `port:hdr-out:${target.sheet.id}`
+        : `port:hdr-in:${target.sheet.id}`,
+    });
   }
 }
 

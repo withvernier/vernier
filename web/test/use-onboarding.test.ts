@@ -64,12 +64,13 @@ function renderUseOnboarding(
 
 describe("useOnboarding state transitions and error handling", () => {
   it("normalizes control level from cached onboarding status across a0/a1/a2/a4 and fallback", () => {
-    const cases: Array<[string | undefined, "a0" | "a1" | "a2"]> = [
+    const cases: Array<[string | undefined, "a0" | "a1" | "a2" | "a4"]> = [
       [undefined, "a0"],
       ["a0", "a0"],
       ["A1", "a1"],
       ["a2", "a2"],
-      ["a4", "a2"],
+      ["a4", "a4"],
+      ["a3", "a0"],
       ["invalid", "a0"],
     ];
     for (const [raw, expected] of cases) {

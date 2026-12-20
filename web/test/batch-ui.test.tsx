@@ -513,7 +513,7 @@ describe("StreamBatchControls, StreamBatchApproveBar, and BinaryStaleIndicator r
       ),
     );
 
-    expect(html).toContain("Слить (2)");
+    expect(html).toContain("Слить готовые (2)");
     expect(html).toContain("Зелёные (1)");
     expect(html).not.toContain('data-batch-dryrun-badge="true"');
     expect(html).toContain("Выбрано: 1");
@@ -537,13 +537,29 @@ describe("StreamBatchControls, StreamBatchApproveBar, and BinaryStaleIndicator r
       ),
     ).toBe("");
 
-    const toastHtml = renderToStaticMarkup(
+    const collapsedChipHtml = renderToStaticMarkup(
       React.createElement(BinaryStaleToastCard, {
         reason: "Бинарник собран из более старого коммита",
         onDismiss: () => {},
       }),
     );
+    expect(collapsedChipHtml).toContain('data-binary-stale-toast="true"');
+    expect(collapsedChipHtml).toContain('data-binary-stale-expanded="false"');
+    expect(collapsedChipHtml).toContain('data-binary-stale-toggle="true"');
+    expect(collapsedChipHtml).toContain("Обновите бинарник");
+    expect(collapsedChipHtml).toContain('aria-label="Закрыть уведомление"');
+    expect(collapsedChipHtml).not.toContain('data-binary-stale-popover="true"');
+
+    const toastHtml = renderToStaticMarkup(
+      React.createElement(BinaryStaleToastCard, {
+        reason: "Бинарник собран из более старого коммита",
+        defaultExpanded: true,
+        onDismiss: () => {},
+      }),
+    );
     expect(toastHtml).toContain('data-binary-stale-toast="true"');
+    expect(toastHtml).toContain('data-binary-stale-expanded="true"');
+    expect(toastHtml).toContain('data-binary-stale-popover="true"');
     expect(toastHtml).toContain("Обновите бинарник");
     expect(toastHtml).toContain(DOGFOOD_COMMAND);
     expect(toastHtml).toContain('data-slot="copy-chip"');

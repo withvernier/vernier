@@ -24,7 +24,9 @@ function isRelevantFlowScroll(e: Event, trackEl: HTMLDivElement): boolean {
   if (
     target instanceof Element &&
     (target.hasAttribute("data-ghost-scroll") ||
-      Boolean(target.closest("[data-ghost-column]")))
+      target.hasAttribute("data-stream-scroll") ||
+      Boolean(target.closest("[data-ghost-column]")) ||
+      Boolean(target.closest('[data-sheet-id="stream"]')))
   ) {
     return true;
   }

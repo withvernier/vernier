@@ -13,6 +13,7 @@ import {
 } from "@/lib/vernier-insights";
 import {
   ActiveWorkProgress,
+  CollapsibleTaskPlan,
   MergeAirlockProof,
   PreflightBlockersCard,
   TaskPartsList,
@@ -28,6 +29,11 @@ import {
 } from "./task-timeline-prose";
 import { currentProof } from "./review-proof";
 import { buildTimeline, proposalPlanApproval, splitProposal } from "./timeline";
+import { useT } from "@/lib/i18n";
+import {
+  hasWorkResultContent,
+  resolveLatestResultMeta,
+} from "@/features/desk/sheets/entity-result-card";
 
 interface ProposalBodyProps {
   body: string;
@@ -151,6 +157,8 @@ interface TaskTimelineProps {
   allEntities?: StreamEntity[];
   onOpenRelatedTask?: (code: string) => void;
   blockerNotice?: ReactNode;
+  heroSlot?: ReactNode;
+  caliperSlot?: ReactNode;
   passportSlot?: ReactNode;
   hideProvenance?: boolean;
   children?: ReactNode;
@@ -199,6 +207,9 @@ function useTaskTimelineView(
     [entity, allEntities, gate],
   );
   const mergeProof = useMemo(() => currentProof(entity), [entity]);
+  const isPlanReview = Boolean(
+    active && !model.incoming && !merge && isPlanApprovalView(entity, gate),
+  );
   const renderedBody = useMemo(() => {
     if (!active || model.incoming || merge) return undefined;
     const body = resolveCurrentBody(entity);
@@ -206,14 +217,18 @@ function useTaskTimelineView(
     return splitProposal(body).text.trim() || body;
   }, [active, model.incoming, merge, entity]);
   const showPlanParts = useMemo(() => {
-    if (!active || model.incoming || merge || entity.parts.length === 0) {
+    if (!isPlanReview || entity.parts.length === 0) {
       return false;
     }
-    if (!isPlanApprovalView(entity, gate)) return false;
     const body = resolveCurrentBody(entity);
     if (!body) return true;
     return !parsePlanRows(body) && !splitProposal(body).rows?.length;
-  }, [active, model.incoming, merge, entity, gate]);
+  }, [isPlanReview, entity]);
+  const hasWorkResult = useMemo(() => hasWorkResultContent(entity), [entity]);
+  const resultSummaryText = useMemo(
+    () => (hasWorkResult ? resolveLatestResultMeta(entity).rawSummary : ""),
+    [entity, hasWorkResult],
+  );
 
   return {
     model,
@@ -221,6 +236,9 @@ function useTaskTimelineView(
     gate,
     merge,
     active,
+    isPlanReview,
+    hasWorkResult,
+    resultSummaryText,
     priority,
     cleanTitle,
     blockers,
@@ -230,127 +248,242 @@ function useTaskTimelineView(
   };
 }
 
+type TaskTimelineViewModel = ReturnType<typeof useTaskTimelineView>;
+
+function TaskTimelineReturnedBanner({
+  returned,
+}: {
+  returned: TaskTimelineViewModel["model"]["returned"];
+}) {
+  if (!returned?.reason && !returned?.diffComments?.length) return null;
+  return (
+    <div className="space-y-1 rounded-xl border border-warning-border bg-warning-bg/30 p-3 text-[13px]">
+      <p className="font-medium text-warning-fg">
+        После возврата · №{returned!.id}
+      </p>
+      {returned?.reason && (
+        <MarkdownProse content={formatReadableProse(returned.reason)} />
+      )}
+      <DiffCommentsList comments={returned?.diffComments} />
+    </div>
+  );
+}
+
+function TaskTimelinePlanReviewBody({
+  entity,
+  view,
+  blockerNotice,
+  returnedBanner,
+  caliperOrPassport,
+  closedReasonBlock,
+  onOpenRelatedTask,
+}: {
+  entity: StreamEntity;
+  view: TaskTimelineViewModel;
+  blockerNotice?: ReactNode;
+  returnedBanner: ReactNode;
+  caliperOrPassport: ReactNode;
+  closedReasonBlock: ReactNode;
+  onOpenRelatedTask?: (code: string) => void;
+}) {
+  const tr = useT();
+  return (
+    <>
+      {blockerNotice}
+      {returnedBanner}
+      <PreflightBlockersCard
+        blockers={view.blockers}
+        gate={view.gate}
+        onOpenRelatedTask={onOpenRelatedTask}
+      />
+      <CurrentContent entity={entity} />
+      {view.showPlanParts && (
+        <section className="overflow-hidden rounded-xl border border-border/60 bg-surface-subtle/35 px-3.5 py-3">
+          <TaskPartsList
+            parts={entity.parts}
+            runs={entity.runs}
+            showHeader
+            flat
+            clampPartText={false}
+            containerClassName="divide-y divide-border-subtle/60"
+            itemTextClassName="text-[12.5px]"
+            pendingIconClassName="text-muted-foreground"
+          />
+        </section>
+      )}
+      {caliperOrPassport}
+      <TaskDescriptionBlock
+        entity={entity}
+        incoming={view.model.incoming}
+        sourceBody={view.model.source?.body}
+        renderedBody={view.renderedBody}
+        cleanTitle={view.cleanTitle}
+        compactClamp
+        heading={tr("sheet.taskDescriptionHeading")}
+      />
+      {closedReasonBlock}
+    </>
+  );
+}
+
+function TaskTimelineDefaultBody({
+  entity,
+  view,
+  blockerNotice,
+  returnedBanner,
+  caliperOrPassport,
+  closedReasonBlock,
+  onOpenRelatedTask,
+}: {
+  entity: StreamEntity;
+  view: TaskTimelineViewModel;
+  blockerNotice?: ReactNode;
+  returnedBanner: ReactNode;
+  caliperOrPassport: ReactNode;
+  closedReasonBlock: ReactNode;
+  onOpenRelatedTask?: (code: string) => void;
+}) {
+  const { source, incoming } = view.model;
+  return (
+    <>
+      {blockerNotice}
+      <TaskDescriptionBlock
+        entity={entity}
+        incoming={incoming}
+        sourceBody={source?.body}
+        renderedBody={view.renderedBody}
+        cleanTitle={view.cleanTitle}
+      />
+      {returnedBanner}
+      <PreflightBlockersCard
+        blockers={view.blockers}
+        gate={view.gate}
+        onOpenRelatedTask={onOpenRelatedTask}
+      />
+      {incoming && (
+        <ProposalBody
+          body={source?.body || entity.markdownBody}
+          allowOneClickPlanDraft={view.approval.willAutoApprove}
+          approvalReason={view.approval.reason}
+        />
+      )}
+      {view.active && !incoming && !view.merge && (
+        <CurrentContent entity={entity} />
+      )}
+      {view.merge && view.active && (
+        <MergeAirlockProof
+          merge={view.merge}
+          parts={entity.parts}
+          mergeEvidence={view.mergeProof.evidence}
+          context={view.mergeProof}
+        />
+      )}
+      {!view.active && <ActiveWorkProgress entity={entity} />}
+      {closedReasonBlock}
+      {caliperOrPassport}
+    </>
+  );
+}
+
 /**
- * Gate-Adaptive Task Header & Primary Step Content.
- * Renders ONLY what is needed for the current decision gate (Proposal / Plan / Part Review /
- * Merge Airlock / Active Work); historical steps & source letter live in EntityProvenanceFooter.
+ * State-Driven Task Header & Primary Content Hierarchy (ADR-0025).
+ * Adapts vertical hierarchy by task state (needs_plan / plan_review / results_due / result & merge).
  */
 export const TaskTimeline = memo(function TaskTimeline({
   entity,
   allEntities,
   onOpenRelatedTask,
   blockerNotice,
+  heroSlot,
+  caliperSlot,
   passportSlot,
   hideProvenance = false,
   children,
 }: TaskTimelineProps) {
-  const {
-    model: { source, incoming, returned, version, step },
-    approval,
-    gate,
-    merge,
-    active,
-    priority,
-    cleanTitle,
-    blockers,
-    mergeProof,
-    renderedBody,
-    showPlanParts,
-  } = useTaskTimelineView(entity, allEntities);
+  const view = useTaskTimelineView(entity, allEntities);
+  const { source, incoming, returned, version, step } = view.model;
+  const isResultFocused = Boolean(
+    heroSlot &&
+      view.hasWorkResult &&
+      !view.isPlanReview &&
+      !incoming &&
+      entity.state !== "needs_plan",
+  );
+  const returnedBanner = <TaskTimelineReturnedBanner returned={returned} />;
+  const closedReasonBlock = entity.closedReason &&
+    !isClosedReasonInLetters(entity.closedReason, entity.letters) && (
+      <MarkdownProse content={formatReadableProse(entity.closedReason)} />
+    );
+  const caliperOrPassport = caliperSlot ?? passportSlot;
 
   return (
     <section
       data-slot="task-timeline"
-      data-entity-gate={gate}
-      className="min-w-0 space-y-3 [overflow-wrap:anywhere]"
+      data-entity-gate={view.gate}
+      className="min-w-0 space-y-3.5 [overflow-wrap:anywhere]"
     >
-      <TaskTimelineTitle priority={priority} cleanTitle={cleanTitle} />
-
-      <div
-        data-timeline-letter={incoming || undefined}
-        aria-current="step"
-        className="min-w-0 space-y-2.5"
-      >
+      <div className="space-y-1">
+        <TaskTimelineTitle
+          priority={view.priority}
+          cleanTitle={view.cleanTitle}
+        />
         <TaskTimelineStepBar
           step={step}
           version={version}
           source={source}
-          merge={merge}
-          active={active}
+          merge={isResultFocused ? undefined : view.merge}
+          active={view.active}
         />
-        {blockerNotice}
+      </div>
 
-        <TaskDescriptionBlock
-          entity={entity}
-          incoming={incoming}
-          sourceBody={source?.body}
-          renderedBody={renderedBody}
-          cleanTitle={cleanTitle}
-        />
-
-        {(returned?.reason || Boolean(returned?.diffComments?.length)) && (
-          <div className="space-y-1 rounded-xl border border-warning-border bg-warning-bg/30 p-3 text-[13px]">
-            <p className="font-medium text-warning-fg">
-              После возврата · №{returned!.id}
-            </p>
-            {returned?.reason && (
-              <MarkdownProse content={formatReadableProse(returned.reason)} />
-            )}
-            <DiffCommentsList comments={returned?.diffComments} />
-          </div>
-        )}
-
-        <div className="min-w-0 space-y-2.5">
-          <PreflightBlockersCard
-            blockers={blockers}
-            gate={gate}
+      <div
+        data-timeline-letter={incoming || undefined}
+        aria-current="step"
+        className="min-w-0 space-y-3"
+      >
+        {isResultFocused ? (
+          <>
+            {blockerNotice}
+            <TaskDescriptionBlock
+              entity={entity}
+              incoming={incoming}
+              sourceBody={source?.body}
+              excludeText={view.resultSummaryText}
+              cleanTitle={view.cleanTitle}
+              compactClamp
+            />
+            {returnedBanner}
+            {caliperSlot}
+            <CollapsibleTaskPlan entity={entity} />
+            {heroSlot}
+            {closedReasonBlock}
+          </>
+        ) : view.isPlanReview ? (
+          <TaskTimelinePlanReviewBody
+            entity={entity}
+            view={view}
+            blockerNotice={blockerNotice}
+            returnedBanner={returnedBanner}
+            caliperOrPassport={caliperOrPassport}
+            closedReasonBlock={closedReasonBlock}
             onOpenRelatedTask={onOpenRelatedTask}
           />
+        ) : (
+          <TaskTimelineDefaultBody
+            entity={entity}
+            view={view}
+            blockerNotice={blockerNotice}
+            returnedBanner={returnedBanner}
+            caliperOrPassport={caliperOrPassport}
+            closedReasonBlock={closedReasonBlock}
+            onOpenRelatedTask={onOpenRelatedTask}
+          />
+        )}
 
-          {incoming && (
-            <ProposalBody
-              body={source?.body || entity.markdownBody}
-              allowOneClickPlanDraft={approval.willAutoApprove}
-              approvalReason={approval.reason}
-            />
-          )}
-
-          {active && !incoming && !merge && <CurrentContent entity={entity} />}
-
-          {showPlanParts && (
-            <TaskPartsList
-              parts={entity.parts}
-              containerClassName="overflow-hidden rounded-xl border border-border-subtle bg-surface divide-y divide-border-subtle"
-              itemTextClassName="text-[12px]"
-              pendingIconClassName="text-muted-foreground"
-            />
-          )}
-
-          {merge && active && (
-            <MergeAirlockProof
-              merge={merge}
-              parts={entity.parts}
-              mergeEvidence={mergeProof.evidence}
-              context={mergeProof}
-            />
-          )}
-
-          {!active && !entity.closedStatus && (
-            <ActiveWorkProgress entity={entity} />
-          )}
-
-          {entity.closedReason &&
-            !isClosedReasonInLetters(entity.closedReason, entity.letters) && (
-              <MarkdownProse
-                content={formatReadableProse(entity.closedReason)}
-              />
-            )}
-          {passportSlot}
-          {!hideProvenance && entity.kind !== "group" && (
-            <EntityProvenanceFooter entity={entity} />
-          )}
-          {children}
-        </div>
+        {!hideProvenance && entity.kind !== "group" && (
+          <EntityProvenanceFooter entity={entity} />
+        )}
+        {children}
       </div>
     </section>
   );

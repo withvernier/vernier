@@ -95,7 +95,7 @@ describe("Chief Coordinator Chat, Action Cards, and SSE", () => {
     expect(html).toContain('data-agent-chat-new-session="true"');
     expect(html).toContain("Новая сессия");
     expect(html).toContain("Сессия активна");
-    expect(html).toContain("3/12 ход.");
+    expect(html).toContain("3/12");
     expect(html).toContain("Проверены 2 активные ветки, конфликтов нет.");
     expect(html).toContain("Проверь очередь задач");
     expect(html).toContain('data-agent-chat-inline-cards="3"');
@@ -521,8 +521,29 @@ describe("Quarantined Intake, Resume Dispatch, Readable stream-json, and 3 Runne
       }),
     );
     expect(overlayHtml).toContain('data-agent-chat-overlay="true"');
-    expect(overlayHtml).toContain('data-chat-settings-tab="settings"');
-    expect(overlayHtml).toContain('data-chat-settings-tab="runners"');
-    expect(overlayHtml).toContain('data-chat-settings-tab="journal"');
+    expect(overlayHtml).toContain('data-chat-dock-open-settings="true"');
+    expect(overlayHtml).not.toContain('data-chat-settings-drawer="true"');
+
+    const drawerHtml = renderToStaticMarkup(
+      React.createElement(ChatSettingsDrawer, {
+        section: "runners",
+        onSectionChange: () => {},
+        status: makeCoordStatus(),
+        runners: makeRunners(),
+        defaultProfile: "codex",
+        chiefProfile: "claude",
+        intakeProfile: "agy",
+        enabled: true,
+        busyAction: null,
+        onSaveRunners: () => {},
+        onChangeChiefProfile: () => {},
+        onChangeIntakeProfile: () => {},
+        onDryRun: async () => null,
+        onClose: () => {},
+      }),
+    );
+    expect(drawerHtml).toContain('data-chat-settings-tab="settings"');
+    expect(drawerHtml).toContain('data-chat-settings-tab="runners"');
+    expect(drawerHtml).toContain('data-chat-settings-tab="journal"');
   });
 });

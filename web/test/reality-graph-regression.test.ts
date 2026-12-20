@@ -249,7 +249,8 @@ test("keeps graph topology and both selectors stable at fixed time", () => {
   ).toBe(false);
 
   // The baseline digest covers the complete ordered edge list, geometry, and horizon results
-  // with ADR-mediated OpenSpec links and [OpenSpec, ADR, C4, Tasks, Diff] column ordering.
+  // with ADR-mediated OpenSpec links, direct task:VRN-N routing (no ghost plan:VRN-N node),
+  // and [OpenSpec, ADR, C4, Tasks, Diff] column ordering.
   expect(result.scene.columns.slice(0, 3).map((c) => c.label)).toEqual([
     "OpenSpec",
     "ADR",
@@ -257,7 +258,7 @@ test("keeps graph topology and both selectors stable at fixed time", () => {
   ]);
   expect(
     createHash("sha256").update(JSON.stringify(result)).digest("hex"),
-  ).toBe("1639ce71d51971a5d24044f06c960c3eeba36123f715f0e226203ef505a4f075");
+  ).toBe("c4344cfdf517218d5bf7060356aa885a11088007de75bc6de1da67abc745f0e9");
 });
 
 test("extractProposalADRs parses YAML block lists, flow lists, and scalar values", () => {
@@ -298,14 +299,15 @@ test("extractProposalADRs parses YAML block lists, flow lists, and scalar values
     ],
   });
   const graph = buildRealityGraph({ entities: [blockTask], docs: BASE_DOCS });
+  expect(graph.nodesById.has("plan:VRN-901")).toBe(false);
   expect(
-    graph.edgesById.has("plan:VRN-901--references_adr-->adr:ADR-0004"),
+    graph.edgesById.has("task:VRN-901--references_adr-->adr:ADR-0004"),
   ).toBe(true);
   expect(
     graph.adrMediation.findings.filter((f) => f.kind === "work_unmediated"),
   ).toEqual([]);
   expect(
-    graph.edgesById.has("plan:VRN-901--modifies_capability-->spec:mail"),
+    graph.edgesById.has("task:VRN-901--modifies_capability-->spec:mail"),
   ).toBe(false);
 });
 
@@ -439,11 +441,11 @@ test("keeps live work_unmediated conflict for active tasks and unmediated OOB co
     docs: BASE_DOCS,
   });
 
-  const planBypass = graph.edgesById.get(
-    "plan:VRN-905--modifies_capability-->spec:work-review",
+  const taskBypass = graph.edgesById.get(
+    "task:VRN-905--modifies_capability-->spec:work-review",
   );
-  expect(planBypass?.tier).toBe("conflict");
-  expect(planBypass?.unmediatedAdrBypass).toBe(true);
+  expect(taskBypass?.tier).toBe("conflict");
+  expect(taskBypass?.unmediatedAdrBypass).toBe(true);
 
   const diffBypass = graph.edgesById.get(
     "diff:VRN-905--verifies_scenario-->spec:work-review",
@@ -461,7 +463,7 @@ test("keeps live work_unmediated conflict for active tasks and unmediated OOB co
     (f) => f.kind === "work_unmediated",
   );
   expect(workFindings).toEqual([
-    { from: "plan:VRN-905", to: "spec:work-review", kind: "work_unmediated" },
+    { from: "task:VRN-905", to: "spec:work-review", kind: "work_unmediated" },
     { from: "diff:VRN-905", to: "spec:work-review", kind: "work_unmediated" },
     { from: "task:MAIL-906", to: "spec:work-review", kind: "work_unmediated" },
   ]);
@@ -528,11 +530,11 @@ test("routes completed historical tasks through governing ADRs as inferred while
     docs: docsWithOrphan,
   });
 
-  const histPlanEdge = graph.edgesById.get(
-    "plan:VRN-907--references_adr-->adr:ADR-0013",
+  const histTaskEdge = graph.edgesById.get(
+    "task:VRN-907--references_adr-->adr:ADR-0013",
   );
-  expect(histPlanEdge?.tier).toBe("inferred");
-  expect(histPlanEdge?.unmediatedAdrBypass).toBeUndefined();
+  expect(histTaskEdge?.tier).toBe("inferred");
+  expect(histTaskEdge?.unmediatedAdrBypass).toBeUndefined();
 
   const histDiffEdge = graph.edgesById.get(
     "diff:VRN-907--verifies_scenario-->adr:ADR-0013",
@@ -541,14 +543,14 @@ test("routes completed historical tasks through governing ADRs as inferred while
   expect(histDiffEdge?.unmediatedAdrBypass).toBeUndefined();
 
   expect(
-    graph.edgesById.has("plan:VRN-907--modifies_capability-->spec:work-review"),
+    graph.edgesById.has("task:VRN-907--modifies_capability-->spec:work-review"),
   ).toBe(false);
   expect(
     graph.edgesById.has("diff:VRN-907--verifies_scenario-->spec:work-review"),
   ).toBe(false);
 
   const orphanEdge = graph.edgesById.get(
-    "plan:VRN-908--modifies_capability-->spec:orphan-cap",
+    "task:VRN-908--modifies_capability-->spec:orphan-cap",
   );
   expect(orphanEdge?.tier).toBe("conflict");
   expect(orphanEdge?.unmediatedAdrBypass).toBe(true);
@@ -557,6 +559,6 @@ test("routes completed historical tasks through governing ADRs as inferred while
     (f) => f.kind === "work_unmediated",
   );
   expect(workFindings).toEqual([
-    { from: "plan:VRN-908", to: "spec:orphan-cap", kind: "work_unmediated" },
+    { from: "task:VRN-908", to: "spec:orphan-cap", kind: "work_unmediated" },
   ]);
 });

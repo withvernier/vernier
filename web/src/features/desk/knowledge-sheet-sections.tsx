@@ -15,6 +15,7 @@ import { Status } from "@/components/dice/status";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
+import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { cn } from "@/lib/cn";
 import { formatDateTime, t, useT } from "@/lib/i18n";
@@ -116,7 +117,9 @@ function KnowledgeCatalogCard({
     cat === "spec"
       ? doc.code.replace(/^openspec\/specs\//, "").replace(/\/spec\.md$/, "")
       : doc.code;
-  const showCodeSeparate = displayCode.toLowerCase() !== doc.title.trim().toLowerCase();
+  const sameAsTitle = displayCode.toLowerCase() === doc.title.trim().toLowerCase();
+  const eyebrowLabel = cat === "spec" && sameAsTitle ? "OpenSpec" : displayCode;
+  const cardTitle = sameAsTitle ? displayCode : doc.title;
 
   return (
     <button
@@ -131,27 +134,18 @@ function KnowledgeCatalogCard({
     >
       <div className="flex items-center justify-between gap-2">
         <span className="truncate font-mono text-[11px] font-medium text-muted-foreground">
-          {showCodeSeparate ? displayCode : `OpenSpec · ${displayCode}`}
+          {eyebrowLabel}
         </span>
         <span className="inline-flex items-center gap-1 text-[10.5px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
           {t("knowledge.openBeside")}
           <ArrowRight className="size-3" />
         </span>
       </div>
-      {showCodeSeparate && (
-        <div className="text-[13px] font-medium leading-snug text-foreground">
-          {doc.title}
-        </div>
-      )}
+      <div className="text-[13px] font-semibold leading-snug text-foreground">
+        {cardTitle}
+      </div>
       {doc.summary && (
-        <p
-          className={cn(
-            "leading-snug line-clamp-2",
-            showCodeSeparate
-              ? "text-[12px] text-muted-foreground"
-              : "text-[12.5px] text-foreground-secondary",
-          )}
-        >
+        <p className="text-[12px] leading-snug text-muted-foreground line-clamp-2">
           {doc.summary}
         </p>
       )}
@@ -187,7 +181,7 @@ export function KnowledgeCatalogTab({
           <Search
             className={cn(
               "pointer-events-none absolute top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground",
-              isOverlay ? "left-3.5" : "left-2.5",
+              isOverlay ? "left-3" : "left-2.5",
             )}
           />
           <Input
@@ -196,8 +190,8 @@ export function KnowledgeCatalogTab({
             placeholder={tr("knowledge.filterCatalogPlaceholder")}
             className={cn(
               isOverlay
-                ? "h-10 rounded-2xl border-border-strong/80 bg-surface/95 pl-9.5 text-[13px] shadow-[0_8px_24px_-12px_oklch(0_0_0/14%)]"
-                : "h-8 pl-8 text-[12px] bg-surface-subtle/50 border-border-subtle",
+                ? "h-9 rounded-lg border-border bg-surface pl-9 text-[13px] shadow-xs"
+                : "h-8 rounded-lg pl-8 text-[12px] bg-surface-subtle/50 border-border-subtle",
             )}
           />
         </div>
@@ -312,33 +306,26 @@ export function KnowledgeZonesTab({
         )}
       >
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div
+          <SegmentedTrack
             role="group"
             data-zone-filter-pills="true"
             aria-label={tr("today.contextZones")}
-            className="flex flex-wrap items-center gap-1"
           >
             {ZONE_ORDER.map((z) => {
               const active = zoneKind === z;
               return (
-                <button
+                <SegmentedItem
                   key={z}
-                  type="button"
+                  active={active}
                   data-zone-pill={z}
                   aria-pressed={active}
                   onClick={() => onZoneKindChange(z)}
-                  className={cn(
-                    "inline-flex h-6 items-center rounded-full border px-2.5 text-[11px] font-medium transition-colors cursor-pointer whitespace-nowrap",
-                    active
-                      ? "border-border-strong bg-surface text-foreground shadow-[0_1px_2px_oklch(0_0_0/5%)]"
-                      : "border-transparent bg-surface-subtle/60 text-muted-foreground hover:border-border-subtle hover:text-foreground",
-                  )}
                 >
                   {ZONE_META[z].label}
-                </button>
+                </SegmentedItem>
               );
             })}
-          </div>
+          </SegmentedTrack>
           <Button variant="primary" size="xs" onClick={onOpenAddDialog}>
             <Plus className="size-3" />
             {tr("knowledge.addRecord")}

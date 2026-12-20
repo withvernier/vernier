@@ -270,7 +270,9 @@ export function* evidenceCardEdges(
       ev.targetKind === "diff"
         ? `diff:${ev.targetId.toUpperCase()}`
         : ev.targetKind === "spec"
-          ? `plan:${ev.targetId.toUpperCase()}`
+          ? nodesById.has(`plan:${ev.targetId.toUpperCase()}`)
+            ? `plan:${ev.targetId.toUpperCase()}`
+            : `task:${ev.targetId.toUpperCase()}`
           : ev.targetKind === "doc"
             ? /^ADR-\d{3,4}$/i.test(ev.targetId)
               ? `adr:${ev.targetId.toUpperCase()}`

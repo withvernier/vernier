@@ -111,10 +111,30 @@ const SAMPLE_COLLISION: StreamCollision = {
 describe("VernierCaliperBar calm Quiet Luxury / ADR-0025 grammar", () => {
   it("renders pending state with calm DisclosureSection border, no warning frame, no SVG ruler, and no delta readout", () => {
     setLocale("en", { persist: false, notifyBridge: false });
-    const html = renderToStaticMarkup(
+    const hiddenHtml = renderToStaticMarkup(
       React.createElement(VernierCaliperBar, {
         entity: makeEntity(),
         calibration: makeCalibration({ status: "pending" }),
+        blastRadius: SAMPLE_BLAST_RADIUS,
+        hasSpecOrPlan: true,
+        diffOpen: false,
+        specOpen: false,
+        onOpenDiffSheet: noop,
+        onOpenSpecSheet: noop,
+        onOpenRelatedTask: noop,
+      }),
+    );
+    expect(hiddenHtml).toBe("");
+
+    const html = renderToStaticMarkup(
+      React.createElement(VernierCaliperBar, {
+        entity: makeEntity(),
+        calibration: makeCalibration({
+          status: "pending",
+          plannedOverlaps: [
+            { ...SAMPLE_COLLISION, id: "plan-ov", kind: "planned_overlap" },
+          ],
+        }),
         blastRadius: SAMPLE_BLAST_RADIUS,
         hasSpecOrPlan: true,
         diffOpen: false,
@@ -202,7 +222,7 @@ describe("VernierCaliperBar calm Quiet Luxury / ADR-0025 grammar", () => {
     setLocale("en", { persist: false, notifyBridge: false });
     const html = renderToStaticMarkup(
       React.createElement(CaliperArtifactDock, {
-        entity: makeEntity(),
+        entity: makeEntity({ parts: [] }),
         blastRadius: SAMPLE_BLAST_RADIUS,
         progress: { done: 2, total: 3, percent: 67 },
         hasSpecOrPlan: true,
@@ -216,7 +236,7 @@ describe("VernierCaliperBar calm Quiet Luxury / ADR-0025 grammar", () => {
 
     expect(html).toContain("bg-transparent px-3.5 py-2");
     expect(html).not.toContain("bg-surface-subtle/20");
-    expect(html).toContain('data-flow-launcher="spec:VRN-594"');
+    expect(html).not.toContain('data-flow-launcher="spec:VRN-594"');
     expect(html).toContain('data-flow-launcher="diff:VRN-594"');
     expect(html).not.toContain("text-l1-fg");
     expect(html).not.toContain("text-l2-fg");
@@ -271,7 +291,7 @@ describe("VernierCaliperBar calm Quiet Luxury / ADR-0025 grammar", () => {
             cleanupWorktree: true,
           }),
           React.createElement(CaliperArtifactDock, {
-            entity: makeEntity(),
+            entity: makeEntity({ parts: [] }),
             blastRadius: SAMPLE_BLAST_RADIUS,
             progress: { done: 1, total: 2, percent: 50 },
             hasSpecOrPlan: true,
@@ -297,12 +317,12 @@ describe("VernierCaliperBar calm Quiet Luxury / ADR-0025 grammar", () => {
     expect(enHtml).toContain("File");
     expect(enHtml).toContain("Open");
     expect(enHtml).toContain("Delete worktree and branch after merge");
-    expect(enHtml).toContain('aria-label="Plan and criteria (1/2)"');
-    expect(enHtml).toContain("Plan");
-    expect(enHtml).toContain("Diff");
+    expect(enHtml).toContain("Boundaries");
+    expect(enHtml).toContain("Result");
     expect(enHtml).toContain("Merge failed");
     expect(enHtml).toContain("Return with this error");
     expect(enHtml).toContain("Retry merge");
+    expect(enHtml).toContain("VRN-600");
     expect(enHtml).not.toMatch(/[А-Яа-яЁё]/);
 
     setLocale("ru", { persist: false, notifyBridge: false });
@@ -313,11 +333,11 @@ describe("VernierCaliperBar calm Quiet Luxury / ADR-0025 grammar", () => {
     expect(ruHtml).toContain("Файл");
     expect(ruHtml).toContain("Открыть");
     expect(ruHtml).toContain("Удалить worktree и ветку после слияния");
-    expect(ruHtml).toContain('aria-label="План и критерии (1/2)"');
-    expect(ruHtml).toContain("План");
-    expect(ruHtml).toContain("Дифф");
+    expect(ruHtml).toContain("Границы");
+    expect(ruHtml).toContain("Результат");
     expect(ruHtml).toContain("Слияние не прошло");
     expect(ruHtml).toContain("Вернуть с этой ошибкой");
     expect(ruHtml).toContain("Повторить слияние");
+    expect(ruHtml).toContain("VRN-600");
   });
 });

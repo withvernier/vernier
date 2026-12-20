@@ -31,7 +31,7 @@ import type {
 } from "@/api/generated/model";
 import { t } from "@/lib/i18n";
 import type { CoordinatorOpenTab } from "./coordinator-events";
-import type { CoordinatorWorkspaceTab } from "./ui-store";
+import type { CoordinatorSettingsSection, CoordinatorWorkspaceTab } from "./ui-store";
 
 export type {
   CoordinatorActionCardView,
@@ -429,7 +429,7 @@ export function parseCoordinatorLogLines(raw: string): ParsedLogLine[] {
   }));
 }
 
-export type { CoordinatorOpenTab, CoordinatorWorkspaceTab };
+export type { CoordinatorOpenTab, CoordinatorSettingsSection, CoordinatorWorkspaceTab };
 
 export function isCoordinatorWorkspaceTab(val: unknown): val is CoordinatorWorkspaceTab {
   return val === "chief" || val === "dispatches" || val === "intake" || val === "runners";

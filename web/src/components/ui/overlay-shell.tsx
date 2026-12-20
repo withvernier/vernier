@@ -44,19 +44,19 @@ export function OverlayHeader({
       className={cn(
         "shrink-0 flex flex-wrap items-center justify-between gap-2 gap-y-1.5",
         framed
-          ? "min-h-[48px] border-b border-border-subtle px-4 py-1.5"
+          ? "min-h-11 border-b border-border-subtle px-5 py-1.5"
           : "px-1 pb-3 pt-1",
         className,
       )}
     >
       <div className="flex items-center gap-2 min-w-0">
         {icon ? <span className="shrink-0 inline-flex items-center">{icon}</span> : null}
-        <h2 className="text-[14px] font-semibold tracking-tight text-foreground truncate">
+        <h2 className="text-[15px] font-semibold tracking-tight text-foreground truncate">
           {title}
         </h2>
         {meta ? <span className="shrink-0 inline-flex items-center gap-1.5">{meta}</span> : null}
         {hint ? (
-          <span className="hidden lg:inline truncate text-[12px] text-muted-foreground">
+          <span className="hidden 2xl:inline truncate text-[12px] text-muted-foreground">
             · {hint}
           </span>
         ) : null}

@@ -7,7 +7,6 @@ import {
   ShieldCheck,
   X,
 } from "lucide-react";
-import { Kbd } from "@/components/ui/kbd";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
@@ -115,7 +114,7 @@ export function GraphAdrCoverageBadge({
       title={tooltip}
       onClick={onToggleSpotlight}
       className={cn(
-        "inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium whitespace-nowrap transition-colors cursor-pointer",
+        "inline-flex h-5 shrink-0 items-center gap-1 rounded-md border px-1.5 py-0 font-mono text-[11px] font-medium leading-none whitespace-nowrap transition-colors cursor-pointer",
         hasGaps
           ? "border-warning-border bg-warning-bg/75 text-warning-fg hover:bg-warning-bg"
           : coverage.c4ProposedOnly > 0
@@ -260,7 +259,7 @@ export function GraphZoomControls({
     <div
       role="group"
       aria-label={t("graph.zoomGroupAria")}
-      className="inline-flex items-center rounded-xl border border-border-subtle bg-surface-subtle/70 p-0.5 text-[11px]"
+      className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-border/70 bg-surface-subtle p-0.5 text-xs"
     >
       <button
         type="button"
@@ -268,7 +267,7 @@ export function GraphZoomControls({
         title={t("graph.zoomOut")}
         disabled={zoom <= zoomMin}
         onClick={onZoomOut}
-        className="inline-flex size-6 items-center justify-center rounded-[8px] text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:opacity-40 cursor-pointer disabled:cursor-default"
+        className="inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:opacity-40 cursor-pointer disabled:cursor-default"
       >
         <Minus className="size-3" />
       </button>
@@ -276,7 +275,7 @@ export function GraphZoomControls({
         type="button"
         title={zoom === 1 ? t("graph.fitToWindow") : t("graph.resetZoom")}
         onClick={onResetOrFit}
-        className="min-w-[44px] rounded-[8px] px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-foreground transition-colors hover:bg-surface cursor-pointer"
+        className="min-w-[42px] h-6 rounded-[6px] px-1.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-surface cursor-pointer"
       >
         {Math.round(zoom * 100)}%
       </button>
@@ -286,16 +285,17 @@ export function GraphZoomControls({
         title={t("graph.zoomIn")}
         disabled={zoom >= zoomMax}
         onClick={onZoomIn}
-        className="inline-flex size-6 items-center justify-center rounded-[8px] text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:opacity-40 cursor-pointer disabled:cursor-default"
+        className="inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:opacity-40 cursor-pointer disabled:cursor-default"
       >
         <Plus className="size-3" />
       </button>
+      <span className="mx-0.5 h-3.5 w-px bg-border-subtle" aria-hidden="true" />
       <button
         type="button"
         aria-label={t("graph.fitToWindow")}
         title={t("graph.fitToWindow")}
         onClick={onFit}
-        className="inline-flex items-center gap-1 rounded-[8px] px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground transition-colors hover:bg-surface hover:text-foreground cursor-pointer"
+        className="inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface hover:text-foreground cursor-pointer"
       >
         <Maximize2 className="size-2.5" />
         <span className="hidden sm:inline">{t("graph.fitShort")}</span>
@@ -320,7 +320,11 @@ function GraphModeControls({
   const t = useT();
   return (
     <>
-      <SegmentedTrack role="tablist" aria-label={t("graph.modeAria")}>
+      <SegmentedTrack
+        role="tablist"
+        aria-label={t("graph.modeAria")}
+        title={`${t("graph.modeAria")} (V)`}
+      >
         <SegmentedItem
           active={viewMode === "horizon"}
           role="tab"
@@ -356,7 +360,6 @@ function GraphModeControls({
         >
           HTTP
         </SegmentedItem>
-        <Kbd className="mx-1 hidden sm:inline-flex">V</Kbd>
       </SegmentedTrack>
 
       {viewMode === "horizon" && onLensChange && (

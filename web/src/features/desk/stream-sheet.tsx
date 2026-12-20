@@ -141,7 +141,7 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
   const [mergeDialogOpen, setMergeDialogOpen] = React.useState(false);
   const handleOpenMergeDialog = React.useCallback(() => setMergeDialogOpen(true), []);
   const streamScrollElRef = React.useRef<HTMLDivElement | null>(null);
-  const streamListRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 26 }, streamScrollElRef);
+  const streamListRef = useScrollFadeCallback<HTMLDivElement>("y", { fadeSize: 32 }, streamScrollElRef);
   usePreserveSheetScroll("stream:root", streamScrollElRef);
   const batchState = useStreamBatchState(isLive, entities, props.snapshotOverride);
   const { hoveredCodeRef, quickLookEntity, closeQuickLook } = useStreamQuickLook(entities, overlayOpen, props.onOpenEntity);
@@ -199,7 +199,7 @@ export const StreamSheet = React.memo(function StreamSheet(props: StreamSheetPro
         onCloseSheet={props.onCloseSheet}
       />
 
-      <div ref={streamListRef} className="min-h-0 flex-1 overflow-y-auto px-3 py-3 pb-5 space-y-3">
+      <div ref={streamListRef} data-stream-scroll="true" className="min-h-0 flex-1 overflow-y-auto px-3 py-3 pb-8 space-y-3">
         <StreamSectionsBody
           isQuietDay={filters.isQuietDay}
           loadError={loadError}

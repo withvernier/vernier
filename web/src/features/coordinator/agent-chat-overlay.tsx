@@ -1,5 +1,5 @@
 import {
-  ChevronDown, History, Inbox, ListChecks, MessageSquare, Plus, SlidersHorizontal,
+  ChevronDown, History, Inbox, ListChecks, MessageSquare, Plus,
 } from "lucide-react";
 import { motion } from "motion/react";
 import * as React from "react";
@@ -8,12 +8,13 @@ import { AgentChatComposer } from "@/components/ui/agent-chat-composer";
 import { Button } from "@/components/ui/button";
 import { CopyChip } from "@/components/ui/copy-chip";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
+import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { type MessageKey, t, useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { AgentChatMessageItem, buildChatTimeline } from "./agent-chat-message";
-import { ChatSessionsRail } from "./agent-chat-sessions-rail";
+import { ChatSessionsRail, formatSessionTurns } from "./agent-chat-sessions-rail";
 import {
   type ControlLevel, type CoordinatorAutonomyOverrideRequest,
   type CoordinatorAutonomyStatus, type CoordinatorAutonomyUpdateRequest,
@@ -22,7 +23,8 @@ import {
 import { AutonomyCalibrationBanner } from "./autonomy-calibration-banner";
 import { ChatActionCardMessage } from "./chat-action-card-message";
 import { ChatLiveAgentsDock } from "./chat-live-agents-dock";
-import { ChatSettingsDrawer, type ChatSettingsSection } from "./chat-settings-drawer";
+import type { ChatSettingsSection } from "./chat-settings-drawer";
+import { requestOpenCoordinatorSettings } from "./coordinator-events";
 import { CoordinatorIntakePanel, type CoordinatorIntakePanelProps } from "./coordinator-intake-panel";
 import {
   ChiefLiveTurnBubble, isScrollNearBottom, resolveLiveChatTurn, useSmartChatAutoScroll,
@@ -104,6 +106,7 @@ export interface AgentChatOverlayViewProps {
   onResetSession: (reason?: string) => Promise<unknown> | void;
   onDecideCard: (id: number, req: CoordinatorCardDecideRequest) => Promise<unknown> | void;
   onRebuildExpiredCard?: (card: CoordinatorActionCardView) => Promise<unknown> | void;
+  onOpenSettings?: () => void;
   onOpenTask?: (taskKey: string) => void;
   onClose: () => void;
 }
@@ -120,20 +123,35 @@ function useAgentChatController(p: ViewProps) {
   const [intakeOpen, setIntakeOpen] = React.useState(false);
   const showIntake = intakeOpen && p.enabled && Boolean(p.onEnqueueIntake);
   const [sessionsOpen, setSessionsOpen] = React.useState(false);
-  const [settingsOpen, setSettingsOpen] = React.useState(Boolean(p.initialSettingsOpen));
-  const [settingsSection, setSettingsSection] = React.useState<ChatSettingsSection>(
-    p.initialSettingsSection ?? "settings",
-  );
   const [onlyCards, setOnlyCards] = React.useState(Boolean(p.initialOnlyCards));
   const textareaRef = React.useRef<HTMLTextAreaElement | null>(null);
-  React.useEffect(() => { if (p.initialSettingsOpen) setSettingsOpen(true); }, [p.initialSettingsOpen]);
-  React.useEffect(() => { if (p.initialSettingsSection) setSettingsSection(p.initialSettingsSection); }, [p.initialSettingsSection]);
+  const sessionPromptCacheRef = React.useRef<Map<number, string>>(new Map());
+  React.useEffect(() => {
+    if (p.initialSettingsOpen) {
+      requestOpenCoordinatorSettings(p.initialSettingsSection ?? "settings");
+    }
+  }, [p.initialSettingsOpen, p.initialSettingsSection]);
 
   const runnerList = normalizeRunners(p.runners);
   const activeSession = p.chiefStatus?.session ?? null;
   const isViewingHistory = p.selectedSessionId !== null && p.selectedSessionId !== activeSession?.id;
   const viewedSession = isViewingHistory ? p.historySession : activeSession;
   const pendingCardsCount = p.cards.filter((c) => c.status === "pending" || Boolean(p.expiredCardIds?.[c.id])).length;
+  const sessionTitles = React.useMemo(() => {
+    const cache = new Map(sessionPromptCacheRef.current);
+    const fallbackSessionId = viewedSession?.id ?? p.selectedSessionId ?? activeSession?.id ?? null;
+    for (const entry of p.chatEntries) {
+      if (entry.role !== "operator") continue;
+      const text = entry.text?.trim();
+      if (!text) continue;
+      const sid = entry.turn?.session_id ?? fallbackSessionId;
+      if (sid && !cache.has(sid)) {
+        cache.set(sid, text);
+      }
+    }
+    sessionPromptCacheRef.current = cache;
+    return cache;
+  }, [p.chatEntries, viewedSession?.id, p.selectedSessionId, activeSession?.id]);
   const live = React.useMemo(
     () => resolveLiveChatTurn({ chatEntries: p.chatEntries, liveTurn: p.liveTurn, busyAction: p.busyAction, runningSinceMs: p.runningSinceMs, isViewingHistory }),
     [p.chatEntries, p.liveTurn, p.busyAction, p.runningSinceMs, isViewingHistory],
@@ -141,6 +159,16 @@ function useAgentChatController(p: ViewProps) {
   const isBusy = Boolean(p.busyAction) || live.isRunning;
   const timeline = React.useMemo(() => buildChatTimeline(live.visibleEntries, p.cards), [live.visibleEntries, p.cards]);
   const visibleTimeline = onlyCards ? timeline.filter((it) => it.kind === "card" || it.turnCards.length > 0) : timeline;
+  const latestTurnId = React.useMemo(() => {
+    if (isViewingHistory) return null;
+    for (let i = timeline.length - 1; i >= 0; i -= 1) {
+      const item = timeline[i];
+      if (item.kind === "entry" && item.entry.role === "chief" && item.entry.turn?.id) {
+        return item.entry.turn.id;
+      }
+    }
+    return null;
+  }, [timeline, isViewingHistory]);
   const { scrollEndRef, scrollFadeRef, handleScroll, pinToBottom } = useSmartChatAutoScroll({
     fadeSize: 26,
     isStreamingText: Boolean(live.activeLiveTurn?.streamedText),
@@ -154,18 +182,21 @@ function useAgentChatController(p: ViewProps) {
     setDraft("");
     void p.onWake({ instruction: trimmed, include_intake: includeIntake, profile_id: p.chiefProfile || undefined });
   };
+  const startNewSession = () => {
+    p.onSelectSession(null);
+    void p.onResetSession(t("coordinator.chatNewSessionReason"));
+  };
   const handleCancel = p.onCancelTurn
     ? (turnId?: number) => p.onCancelTurn?.(turnId ?? live.runningTurnId)
     : p.onAbortWake ? () => p.onAbortWake?.() : undefined;
   const openTask = p.onOpenTask ? (code: string) => { p.onClose(); p.onOpenTask?.(code); } : undefined;
   return {
     draft, setDraft, includeIntake, setIncludeIntake, showIntake, setIntakeOpen, sessionsOpen, setSessionsOpen,
-    settingsOpen, setSettingsOpen, settingsSection, setSettingsSection, onlyCards,
-    setOnlyCards, scrollEndRef, scrollFadeRef, handleScroll, textareaRef, runnerList,
-    activeSession, viewedSession, pendingCardsCount, isRunning: live.isRunning, isBusy,
-    isViewingHistory, activeLiveTurn: live.activeLiveTurn, runningTurnId: live.runningTurnId,
-    runningStartedAtMs: live.runningStartedAtMs, handleCancel, timeline, visibleTimeline,
-    sendInstruction, openTask,
+    onlyCards, setOnlyCards, scrollEndRef, scrollFadeRef, handleScroll, textareaRef, runnerList,
+    activeSession, viewedSession, pendingCardsCount, sessionTitles, latestTurnId,
+    isRunning: live.isRunning, isBusy, isViewingHistory, activeLiveTurn: live.activeLiveTurn,
+    runningTurnId: live.runningTurnId, runningStartedAtMs: live.runningStartedAtMs,
+    handleCancel, timeline, visibleTimeline, sendInstruction, startNewSession, openTask,
   };
 }
 type Ctl = ReturnType<typeof useAgentChatController>;
@@ -225,19 +256,20 @@ function ChatComposerToolbar({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
 function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const sess = ctl.viewedSession;
   const maxTurns = p.chiefStatus?.settings?.max_turns_per_session ?? 0;
+  const turnsLabel = sess
+    ? maxTurns > 0
+      ? `${sess.turn_count}/${maxTurns}`
+      : formatSessionTurns(sess.turn_count)
+    : "";
   const meta = sess
     ? [
-        t("coordinator.chatTurnsShort", { count: `${sess.turn_count}${maxTurns > 0 ? `/${maxTurns}` : ""}` }),
+        turnsLabel,
         sess.tokens_in > 0 || sess.tokens_out > 0 ? fmtTok(sess.tokens_in, sess.tokens_out) : "",
       ].filter(Boolean).join(" · ")
     : "";
   const stTxt = ctl.isViewingHistory ? t("coordinator.chatStatusArchive", { id: p.selectedSessionId! })
     : ctl.isRunning ? t("coordinator.chatStatusThinking")
     : sess?.status === "active" ? t("coordinator.chiefSessionActive") : null;
-  const reset = () => {
-    p.onSelectSession(null);
-    void p.onResetSession(t("coordinator.chatNewSessionReason"));
-  };
   return (
     <OverlayHeader
       icon={<MessageSquare className="size-4 text-foreground" />}
@@ -262,6 +294,13 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
             <span className="hidden sm:inline">{t("coordinator.chatSessionsTitle")}</span>
             {p.sessions.length > 0 && <span className="font-mono text-[10px] text-muted-foreground">{p.sessions.length}</span>}
           </Button>
+          {!ctl.sessionsOpen && (
+            <Tooltip content={t("coordinator.chatNewSession")}>
+              <Button variant="ghost" size="icon-sm" disabled={!p.enabled || ctl.isBusy} aria-label={t("coordinator.chatNewSession")} data-agent-chat-new-session="true" onClick={ctl.startNewSession} className="size-7 rounded-lg">
+                <Plus className="size-3.5" />
+              </Button>
+            </Tooltip>
+          )}
           <Button variant={ctl.onlyCards ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.onlyCards} aria-label={ctl.onlyCards ? t("coordinator.chatOnlyDecisions") : t("coordinator.chatDecisions")} data-agent-chat-cards-filter="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setOnlyCards((v) => !v); }}>
             <ListChecks className="size-3" />
             <span className="hidden sm:inline">{ctl.onlyCards ? t("coordinator.chatOnlyDecisions") : t("coordinator.chatDecisions")}</span>
@@ -280,14 +319,6 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
               <span className="hidden sm:inline">{t("coordinator.tabIntake")}</span>
             </Button>
           )}
-          <Button variant={ctl.settingsOpen ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.settingsOpen} aria-label={t("coordinator.chatSettingsOpenAria")} data-agent-chat-toggle-settings="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setSettingsOpen((v) => !v); }}>
-            <SlidersHorizontal className="size-3" />
-            <span className="hidden sm:inline">{t("coordinator.chatSettingsOpen")}</span>
-          </Button>
-          <Button variant="outline" size="xs" disabled={!p.enabled || ctl.isBusy} aria-label={t("coordinator.chatNewSession")} data-agent-chat-new-session="true" onClick={reset}>
-            <Plus className="size-3" />
-            <span className="hidden sm:inline">{t("coordinator.chatNewSession")}</span>
-          </Button>
         </>
       }
       onClose={p.onClose}
@@ -313,6 +344,11 @@ function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
             key={item.key} entry={item.entry} turnCards={item.turnCards}
             partialStreamedText={item.entry.turn?.id ? p.liveTurns?.[item.entry.turn.id]?.streamedText : undefined}
             cardsStateDigest={p.cardsStateDigest} expiredCardIds={p.expiredCardIds}
+            isLatestTurn={
+              !ctl.isViewingHistory &&
+              ctl.latestTurnId !== null &&
+              item.entry.turn?.id === ctl.latestTurnId
+            }
             enabled={p.enabled} busyAction={p.busyAction} autonomy={p.autonomy}
             onDecideCard={p.onDecideCard} onOverrideGateDecision={p.onOverrideGateDecision}
             onVetoMerge={p.onVetoMerge} onUndoMerge={p.onUndoMerge}
@@ -322,6 +358,7 @@ function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
           <div key={item.key} data-agent-chat-standalone-card={item.card.id}>
             <ChatActionCardMessage
               card={item.card} stateDigest={p.cardsStateDigest} expiredReason={p.expiredCardIds?.[item.card.id]}
+              isLatestTurn={false}
               enabled={p.enabled} busyAction={p.busyAction} autonomy={p.autonomy}
               onDecide={p.onDecideCard} onOverrideGateDecision={p.onOverrideGateDecision}
               onVetoMerge={p.onVetoMerge} onUndoMerge={p.onUndoMerge}
@@ -337,22 +374,18 @@ function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
 function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
   const tr = useT();
   const ph = p.enabled ? tr("coordinator.chatPlaceholderLive") : tr("coordinator.chatPlaceholderDemo");
+  const openGlobalSettings = p.onOpenSettings ?? (() => requestOpenCoordinatorSettings());
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-      <div className="mx-auto mb-2 w-full max-w-[820px] shrink-0 space-y-2">
-        <ChatLiveAgentsDock
-          status={p.coordStatus ?? null} runners={ctl.runnerList} defaultProfile={p.defaultProfile}
-          autonomy={p.autonomy} enabled={p.enabled} isError={p.coordIsError} busyAction={p.busyAction}
-          initialExpanded={p.initialDockExpanded} initialLogDispatchId={p.initialLogDispatchId}
-          initialLogs={p.initialLogs} onOpenSettings={() => ctl.setSettingsOpen(true)}
-          onOpenTask={ctl.openTask} onApprove={p.onApproveDispatches} onSkip={p.onSkipDispatches}
-          onStopDispatch={p.onStopDispatch} onRetryDispatch={p.onRetryDispatch}
-          onResumeDispatch={p.onResumeDispatch} onRefreshPlan={p.onRefreshPlan} onSetMode={p.onSetMode}
+      {p.onSetControlLevel && (
+        <AutonomyCalibrationBanner
+          autonomy={p.autonomy}
+          enabled={p.enabled}
+          busyAction={p.busyAction}
+          onApplyLevel={p.onSetControlLevel}
+          className="mx-auto mb-2 w-full max-w-[820px] shrink-0"
         />
-        {p.onSetControlLevel && (
-          <AutonomyCalibrationBanner autonomy={p.autonomy} enabled={p.enabled} busyAction={p.busyAction} onApplyLevel={p.onSetControlLevel} />
-        )}
-      </div>
+      )}
       {ctl.isViewingHistory && (
         <div className="mx-auto mb-2 flex w-full max-w-[820px] shrink-0 items-center justify-between gap-2 rounded-xl border border-border bg-surface/90 px-3.5 py-1.5 text-[11.5px] text-muted-foreground">
           <span>{tr("coordinator.chatViewingArchive", { id: p.selectedSessionId ?? 0 })}</span>
@@ -375,7 +408,16 @@ function AgentChatMainColumn({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
         </div>
       </div>
       <div className="shrink-0 pt-2 pb-1">
-        <div className="mx-auto w-full max-w-[820px]">
+        <div className="mx-auto w-full max-w-[820px] space-y-2">
+          <ChatLiveAgentsDock
+            status={p.coordStatus ?? null} runners={ctl.runnerList} defaultProfile={p.defaultProfile}
+            autonomy={p.autonomy} enabled={p.enabled} isError={p.coordIsError} busyAction={p.busyAction}
+            initialExpanded={p.initialDockExpanded} initialLogDispatchId={p.initialLogDispatchId}
+            initialLogs={p.initialLogs} onOpenSettings={openGlobalSettings}
+            onOpenTask={ctl.openTask} onApprove={p.onApproveDispatches} onSkip={p.onSkipDispatches}
+            onStopDispatch={p.onStopDispatch} onRetryDispatch={p.onRetryDispatch}
+            onResumeDispatch={p.onResumeDispatch} onRefreshPlan={p.onRefreshPlan} onSetMode={p.onSetMode}
+          />
           <AgentChatComposer
             value={ctl.draft} onChange={ctl.setDraft} onSubmit={() => ctl.sendInstruction(ctl.draft)}
             onAbort={ctl.handleCancel ? () => void ctl.handleCancel?.(ctl.runningTurnId) : undefined}
@@ -396,7 +438,7 @@ export function AgentChatOverlayView(p: ViewProps) {
       key="overlay-agent-chat" role="dialog" aria-modal="true" aria-label={tr("nav.chatAgent")}
       data-agent-chat-overlay="true" variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
       onClick={(e) => e.stopPropagation()}
-      className={cn("flex h-full w-full flex-col overflow-hidden", ctl.sessionsOpen || ctl.settingsOpen ? "max-w-[1220px]" : "max-w-[1040px]")}
+      className={cn("flex h-full w-full flex-col overflow-hidden", ctl.sessionsOpen ? "max-w-[1220px]" : "max-w-[1040px]")}
     >
       <AgentChatHeader p={p} ctl={ctl} />
       {ctl.showIntake && p.onEnqueueIntake && (
@@ -415,22 +457,17 @@ export function AgentChatOverlayView(p: ViewProps) {
         !ctl.showIntake && "flex",
       )}>
         {ctl.sessionsOpen && (
-          <ChatSessionsRail sessions={p.sessions} activeSessionId={ctl.activeSession?.id ?? null} selectedSessionId={p.selectedSessionId} onSelectSession={p.onSelectSession} />
-        )}
-        <AgentChatMainColumn p={p} ctl={ctl} />
-        {ctl.settingsOpen && (
-          <ChatSettingsDrawer
-            section={ctl.settingsSection} onSectionChange={ctl.setSettingsSection}
-            status={p.coordStatus ?? null} runners={ctl.runnerList} defaultProfile={p.defaultProfile}
-            chiefProfile={p.chiefProfile} intakeProfile={p.intakeProfile} autonomy={p.autonomy}
-            enabled={p.enabled} busyAction={p.busyAction} onSetControlLevel={p.onSetControlLevel}
-            onUpdateAutonomy={p.onUpdateAutonomy} onSetMode={p.onSetMode} onRefreshPlan={p.onRefreshPlan}
-            onStopAll={p.onStopAll} onSaveRunners={p.onSaveRunners} onChangeChiefProfile={p.onChangeChiefProfile}
-            onChangeIntakeProfile={p.onChangeIntakeProfile} onDryRun={p.onDryRun}
-            onRetryDispatch={p.onRetryDispatch} onResumeDispatch={p.onResumeDispatch}
-            onOpenTask={ctl.openTask} onClose={() => ctl.setSettingsOpen(false)}
+          <ChatSessionsRail
+            sessions={p.sessions}
+            activeSessionId={ctl.activeSession?.id ?? null}
+            selectedSessionId={p.selectedSessionId}
+            sessionTitles={ctl.sessionTitles}
+            onSelectSession={p.onSelectSession}
+            onNewSession={ctl.startNewSession}
+            newSessionDisabled={!p.enabled || ctl.isBusy}
           />
         )}
+        <AgentChatMainColumn p={p} ctl={ctl} />
       </div>
     </motion.div>
   );

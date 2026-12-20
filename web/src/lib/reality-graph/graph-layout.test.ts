@@ -344,12 +344,13 @@ describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
     expect(c4Bypass?.unmediatedAdrBypass).toBe(true);
     expect(c4Bypass?.forwardLabel).toContain("Обход ADR");
 
-    const planBypass = gapGraph.edgesById.get(
-      "plan:VRN-565--modifies_capability-->spec:spec-governance",
+    expect(gapGraph.nodesById.has("plan:VRN-565")).toBe(false);
+    const taskBypass = gapGraph.edgesById.get(
+      "task:VRN-565--modifies_capability-->spec:spec-governance",
     );
-    expect(planBypass).toBeDefined();
-    expect(planBypass?.tier).toBe("conflict");
-    expect(planBypass?.unmediatedAdrBypass).toBe(true);
+    expect(taskBypass).toBeDefined();
+    expect(taskBypass?.tier).toBe("conflict");
+    expect(taskBypass?.unmediatedAdrBypass).toBe(true);
 
     expect(gapGraph.adrMediation.unmediatedEdges).toBe(2);
     expect(gapGraph.adrMediation.specsTotal).toBe(3);
@@ -361,7 +362,7 @@ describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
         kind: "c4_unmediated",
       },
       {
-        from: "plan:VRN-565",
+        from: "task:VRN-565",
         to: "spec:spec-governance",
         kind: "work_unmediated",
       },

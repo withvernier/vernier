@@ -1,8 +1,8 @@
-import { CheckCircle2, FileCode2, Layers } from "lucide-react";
+import { Box, CheckCircle2, FileCode2 } from "lucide-react";
 import * as React from "react";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import type { DiffFocusTarget } from "@/features/stream/stream-diff-pane";
-import { isProposal } from "@/features/task-timeline/timeline";
+import { isProposal, needsQuarantine } from "@/features/task-timeline/timeline";
 import { cn } from "@/lib/cn";
 import { t, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
@@ -10,6 +10,7 @@ import type {
   EntityBlastRadius,
   EntityCalibration,
 } from "@/lib/vernier-insights";
+import { hasWorkResultContent } from "./entity-result-card";
 import { CaliperMergeErrorBanner } from "./vernier-caliper-error";
 import {
   CaliperArtifactDock,
@@ -45,23 +46,52 @@ interface VernierCaliperBarProps {
 
 function CaliperCompletedRow({
   entity,
-  hasSpecOrPlan,
+  blastRadius,
   diffOpen,
-  specOpen,
   onOpenDiffSheet,
-  onOpenSpecSheet,
+  onOpenC4Node,
   onHoverLinkSheet,
 }: Pick<
   VernierCaliperBarProps,
   | "entity"
-  | "hasSpecOrPlan"
+  | "blastRadius"
   | "diffOpen"
-  | "specOpen"
   | "onOpenDiffSheet"
-  | "onOpenSpecSheet"
+  | "onOpenC4Node"
   | "onHoverLinkSheet"
 >) {
   const tr = useT();
+  const hasResultCard = hasWorkResultContent(entity);
+  if (hasResultCard) {
+    if (blastRadius.c4Nodes.length === 0) return null;
+    return (
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-[11.5px]">
+        <span className="text-[11px] font-medium text-muted-foreground">
+          {tr("sheet.boundariesLabel")}
+        </span>
+        <div className="flex flex-wrap items-center gap-1">
+          {blastRadius.c4Nodes.slice(0, 4).map((node) => (
+            <button
+              key={node.id}
+              type="button"
+              data-passport-link={`c4:${node.id}`}
+              onClick={() => onOpenC4Node?.(node.id)}
+              onMouseEnter={() => onHoverLinkSheet?.(`c4:${node.id}`)}
+              onMouseLeave={() => onHoverLinkSheet?.(null)}
+              title={tr("sheet.caliperOpenC4Sheet", {
+                id: node.id,
+                label: node.label,
+              })}
+              className="inline-flex items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/50 px-2 py-0.5 font-mono text-[10.5px] font-medium text-foreground-secondary transition-colors hover:border-border hover:bg-surface-subtle hover:text-foreground cursor-pointer"
+            >
+              <Box className="size-2.5 shrink-0 text-muted-foreground" />
+              {node.id}
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
   const evidence = entity.reviewItem?.evidence?.length
     ? entity.reviewItem.evidence
     : entity.liveRef?.evidence?.length
@@ -83,29 +113,11 @@ function CaliperCompletedRow({
         </span>
       </span>
       <div className="flex shrink-0 items-center gap-1">
-        {hasSpecOrPlan && (
-          <button
-            type="button"
-            data-flow-launcher={`spec:${entity.code}`}
-            onClick={onOpenSpecSheet}
-            onMouseEnter={() => onHoverLinkSheet?.(`spec:${entity.code}`)}
-            onMouseLeave={() => onHoverLinkSheet?.(null)}
-            className={cn(
-              "inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium transition-colors cursor-pointer",
-              specOpen
-                ? "border-border bg-surface-subtle text-foreground"
-                : "border-transparent text-muted-foreground hover:border-border-subtle hover:bg-surface-subtle/70 hover:text-foreground",
-            )}
-          >
-            <Layers className="size-3 shrink-0" />
-            {tr("nav.plan")}
-          </button>
-        )}
         {entity.hasDiff && (
           <button
             type="button"
             data-flow-launcher={`diff:${entity.code}`}
-            onClick={() => onOpenDiffSheet()}
+            onClick={() => onOpenDiffSheet({ section: "summary" })}
             onMouseEnter={() => onHoverLinkSheet?.(`diff:${entity.code}`)}
             onMouseLeave={() => onHoverLinkSheet?.(null)}
             className={cn(
@@ -116,7 +128,7 @@ function CaliperCompletedRow({
             )}
           >
             <FileCode2 className="size-3 shrink-0" />
-            {tr("nav.diff")}
+            {tr("nav.result")}
           </button>
         )}
       </div>
@@ -148,6 +160,21 @@ function resolveCaliperMode(
   mergeError: string | undefined,
   showMergeControls: boolean,
 ): "hidden" | "completed" | "full" {
+  const hasCollisionsOrDiscrepancy =
+    calibration.activeCollisions.length > 0 ||
+    calibration.plannedOverlaps.length > 0 ||
+    calibration.driftCount > 0 ||
+    Boolean(entity.discrepancy) ||
+    Boolean(entity.quarantined);
+  const hasResultHero = hasWorkResultContent(entity);
+
+  if (
+    needsQuarantine(entity) &&
+    calibration.activeCollisions.length === 0 &&
+    !mergeError
+  ) {
+    return "hidden";
+  }
   const isClosedNonDone =
     Boolean(entity.closedStatus) &&
     entity.closedStatus !== "done" &&
@@ -159,11 +186,6 @@ function resolveCaliperMode(
   ) {
     return "hidden";
   }
-  const hasCollisionsOrDiscrepancy =
-    calibration.activeCollisions.length > 0 ||
-    calibration.plannedOverlaps.length > 0 ||
-    Boolean(entity.discrepancy) ||
-    Boolean(entity.quarantined);
   const isPreCodeStage =
     isProposal(entity) ||
     (entity.state === "needs_plan" && entity.parts.length === 0);
@@ -172,6 +194,21 @@ function resolveCaliperMode(
     !hasCollisionsOrDiscrepancy &&
     !mergeError &&
     !showMergeControls
+  ) {
+    return "hidden";
+  }
+  // When WorkResultSummaryCard hero is rendered (including merge_due / completed),
+  // hide CaliperBar completely unless there is an actual collision, drift, or mergeError.
+  if (hasResultHero && !hasCollisionsOrDiscrepancy && !mergeError) {
+    return "hidden";
+  }
+  // Never render an empty "Не проверено" box when there are no collisions, no drift,
+  // no mergeError, and no verified boundary calibration yet (e.g. results_due with 0 commits).
+  if (
+    !hasCollisionsOrDiscrepancy &&
+    !mergeError &&
+    !showMergeControls &&
+    calibration.status !== "calibrated"
   ) {
     return "hidden";
   }
@@ -298,21 +335,26 @@ export function VernierCaliperBar(props: VernierCaliperBarProps) {
   );
   if (mode === "hidden") return null;
   if (mode === "completed") {
+    const completedRow = (
+      <CaliperCompletedRow
+        entity={entity}
+        blastRadius={blastRadius}
+        diffOpen={props.diffOpen}
+        onOpenDiffSheet={props.onOpenDiffSheet}
+        onOpenC4Node={props.onOpenC4Node}
+        onHoverLinkSheet={props.onHoverLinkSheet}
+      />
+    );
+    if (hasWorkResultContent(entity) && blastRadius.c4Nodes.length === 0) {
+      return null;
+    }
     return (
       <section
         data-task-passport={entity.code}
         data-calibration-status="calibrated"
         className="overflow-hidden rounded-xl border border-border-subtle bg-surface"
       >
-        <CaliperCompletedRow
-          entity={entity}
-          hasSpecOrPlan={hasSpecOrPlan}
-          diffOpen={props.diffOpen}
-          specOpen={props.specOpen}
-          onOpenDiffSheet={props.onOpenDiffSheet}
-          onOpenSpecSheet={props.onOpenSpecSheet}
-          onHoverLinkSheet={props.onHoverLinkSheet}
-        />
+        {completedRow}
       </section>
     );
   }
@@ -324,7 +366,8 @@ export function VernierCaliperBar(props: VernierCaliperBarProps) {
       : primaryCollision.aCode
     : null;
   const showArtifactRow =
-    hasSpecOrPlan || entity.hasDiff || blastRadius.c4Nodes.length > 0;
+    blastRadius.c4Nodes.length > 0 ||
+    (entity.hasDiff && !hasWorkResultContent(entity));
   const hasAlert =
     calibration.status === "drift" ||
     calibration.activeCollisions.length > 0 ||

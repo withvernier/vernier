@@ -260,7 +260,10 @@ function* componentEdges(
 ): Generator<WorkEdge> {
   // Paths -> C4 Components (longest-prefix match with pathShare!)
   const partPaths = ent.parts.flatMap((p) => p.paths ?? []);
-  const basePaths = ent.paths.length > 0 ? ent.paths : partPaths;
+  const basePaths =
+    partPaths.length > 0
+      ? Array.from(new Set([...ent.paths, ...partPaths]))
+      : ent.paths;
   const taskPaths =
     ent.oobCommit?.files && ent.oobCommit.files.length > 0
       ? Array.from(new Set([...basePaths, ...ent.oobCommit.files]))

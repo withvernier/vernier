@@ -71,7 +71,7 @@ const SearchResultRow = React.memo(function SearchResultRow({
       onMouseMove={selected ? undefined : () => onHover(index)}
       onClick={() => onActivate(item)}
       className={cn(
-        "group/cmd flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition-colors duration-100 cursor-pointer select-none outline-none",
+        "group/cmd flex h-12 w-full shrink-0 items-center justify-between gap-2.5 rounded-xl px-2.5 text-left text-[13px] transition-colors duration-100 cursor-pointer select-none outline-none",
         selected
           ? "bg-surface-subtle text-foreground"
           : "text-foreground-secondary hover:bg-surface-subtle/60",
@@ -87,9 +87,9 @@ const SearchResultRow = React.memo(function SearchResultRow({
         >
           {item.icon ?? <SearchKindIcon kind={item.kind} />}
         </span>
-        <span className="min-w-0 flex-1">
-          <span className="flex items-center gap-1.5 min-w-0">
-            <span className="truncate font-medium">{item.label}</span>
+        <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="truncate leading-tight font-medium">{item.label}</span>
             {item.stale && (
               <span
                 data-search-stale-row="true"
@@ -100,7 +100,7 @@ const SearchResultRow = React.memo(function SearchResultRow({
             )}
           </span>
           {item.hint && (
-            <span className="block truncate font-mono text-[11px] text-muted-foreground">
+            <span className="block truncate font-mono text-[11px] leading-tight text-muted-foreground">
               {item.hint}
             </span>
           )}
@@ -109,7 +109,7 @@ const SearchResultRow = React.memo(function SearchResultRow({
       <span className="flex shrink-0 items-center gap-1.5">
         {item.isPrivate && <Lock className="size-3 shrink-0" aria-label={tr("search.privateBadge")} />}
         {item.source === "server" && (
-          <span className="hidden sm:inline rounded-md border border-border-subtle px-1.5 py-0.5 text-[10px] text-muted-foreground">
+          <span className="hidden sm:inline rounded-md border border-border-subtle px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">
             {tr(searchKindLabelKey(item.kind))}
           </span>
         )}
@@ -147,19 +147,19 @@ function AskCoordinatorRow({
         onMouseMove={selected ? undefined : onHover}
         onClick={onActivate}
         className={cn(
-          "flex w-full items-center justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] transition-colors cursor-pointer select-none outline-none",
+          "flex h-12 w-full shrink-0 items-center justify-between gap-2.5 rounded-xl px-2.5 text-left text-[13px] transition-colors cursor-pointer select-none outline-none",
           selected
             ? "bg-surface-subtle text-foreground"
             : "text-foreground-secondary hover:bg-surface-subtle/60",
         )}
       >
-        <span className="flex min-w-0 items-center gap-2.5">
+        <span className="flex min-w-0 flex-1 items-center gap-2.5">
           <MessageSquare className="size-3.5 shrink-0 text-l2-fg" />
-          <span className="min-w-0">
-            <span className="block truncate font-medium">
+          <span className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+            <span className="block truncate leading-tight font-medium">
               {tr("search.askCoordinator", { query })}
             </span>
-            <span className="block truncate text-[11px] text-muted-foreground">
+            <span className="block truncate text-[11px] leading-tight text-muted-foreground">
               {tr("search.askCoordinatorHint")}
             </span>
           </span>
