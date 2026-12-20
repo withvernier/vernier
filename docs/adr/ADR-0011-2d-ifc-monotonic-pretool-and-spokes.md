@@ -23,7 +23,7 @@ capabilities: [worktree-git, context-sources, work-review]
 
 ## Проверка
 
-[Тесты актора](../../internal/desk/actor_test.go), [taint](../../internal/desk/taint_test.go), [зон/receiveID](../../internal/desk/zones_test.go), [hook binding](../../internal/desk/api_hook_test.go) и [PreToolUse](../../internal/agentcli/hook_test.go) проверяют fail-closed `403`, изоляцию `private` и запрет опасных операций.
+[Тесты актора](../../internal/desk/orchestration/intake/actor_test.go), [taint](../../internal/desk/transaction/taint_test.go), [зон/receiveID](../../internal/desk/orchestration/intake/zones_test.go), [hook binding](../../internal/desk/orchestration/integration/api_hook_test.go) и [PreToolUse](../../internal/agentcli/hook_test.go) проверяют fail-closed `403`, изоляцию `private` и запрет опасных операций.
 
 **Прогресс:** подключены `EvaluatePreToolPolicy` и `GET /api/hook/binding` (fail-closed в worktree), `ErrTaintBlocked` → HTTP `403`, липкий taint через `stop`/`start`/`handoff`, защита `/api/zones`, `receiveID`, `operator.token` и `connector.token`. Далее: узкий `endorse_run` по `content_hash` и карантинные spokes.
 

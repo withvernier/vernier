@@ -48,7 +48,7 @@ erosion:
       "timeout_sec": 480
     },
     {
-      "triggers": ["sqlc.yaml", "experiments/data-model/schema.sql", "internal/desk/tables.sql", "internal/desk/extensions.sql", "internal/desk/sql/", "internal/desk/dbgen/"],
+      "triggers": ["sqlc.yaml", "internal/desk/sql/schema/schema.sql", "internal/desk/sql/", "internal/desk/dbgen/"],
       "outputs": ["internal/desk/dbgen/"],
       "command": "verify-vernier-sql",
       "verify_only": true,

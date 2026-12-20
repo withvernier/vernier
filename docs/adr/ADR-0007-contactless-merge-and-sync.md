@@ -29,5 +29,5 @@ capabilities: [worktree-git, mail, work-review]
 
 ## Реализация и проверка
 
-- [3-way merge-tree](../../internal/gitcheck/merge_threeway.go), [updateCheckout и sameReviewedTree](../../internal/gitcheck/checkout_merge.go), [обработчик слияния](../../internal/desk/orchestration/integration/merge.go), [запросы синхронизации](../../internal/desk/transaction/sync.go).
+- [3-way merge-tree](../../internal/gitcheck/merge/threeway.go), [updateCheckout и sameReviewedTree](../../internal/gitcheck/merge/checkout_merge.go), [обработчик слияния](../../internal/desk/orchestration/integration/merge.go), [запросы синхронизации](../../internal/desk/transaction/sync.go).
 - Проверка: `go test ./internal/gitcheck/... ./internal/desk/...`.

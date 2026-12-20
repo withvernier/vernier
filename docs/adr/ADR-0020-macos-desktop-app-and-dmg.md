@@ -66,6 +66,6 @@ capabilities: [mail, work-review, worktree-git]
 
 ## Проверка
 
-1. `vrn agent arch check -reflexion -strict` и `vrn agent spec validate` — проверяют целостность `openspec/architecture.yaml` (`mail-ui` включает `[web/src, macos]`) и каталога ADR.
+1. `vrn agent arch check -reflexion -strict` и `vrn agent spec validate` — проверяют целостность `openspec/architecture.yaml` (`ui-desk` и `macos-shell`, выделенные в [ADR-0022](ADR-0022-polyglot-treesitter-analysis-and-ui-c4.md)) и каталога ADR.
 2. `make test-web` и `scripts/check-quality.sh --base <sha>` — проверяют сборку `web/` (включая `boot-init.js` и `binary-stale-banner.tsx`), erosion-бюджет и свежесть `internal/desk/ui/`.
 3. `make macos-dmg` и изолированный холодный запуск `Contents/Helpers/vrn-desk` с пустым `PATH=/usr/bin:/bin` и `VRN_PG_BIN=<App>/Contents/Helpers/postgres/bin` — подтверждают автономный старт, `200 OK` на `/` и `/boot-init.js`, выдачу `Set-Cookie`, доступ к `/api/state` с `Sec-Fetch-Site: same-origin` и `codesign --verify --deep --strict` на смонтированном `.dmg`.

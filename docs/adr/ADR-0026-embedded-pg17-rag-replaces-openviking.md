@@ -37,8 +37,8 @@ capabilities: [context-sources]
 
 1. Удалена зависимость `github.com/volcengine/OpenViking/sdk/go` из `go.mod` и `go.sum` (при этом `github.com/sony/gobreaker/v2` сохранена для fail-fast circuit breaker в `internal/coordinator/watchdog.go`, а `github.com/cenkalti/backoff/v5` сохранена для `internal/jira/client.go`).
 2. Удалены внешние сетевые и CLI-клиенты из прежнего пакета viking (`hub.go`, `circuit_breaker.go`, `browse.go` и их тесты), а также очищены все сетевые вызовы OpenViking SDK, оставив только локальные типы, константы, `ValidateQuery` и `ValidateResourceURI`.
-3. Удалены `App.ov` и внешний путь `searchExternal` / `searchGrant` из `internal/desk/{db,search,search_access,search_origin}.go`, а `/api/search`, `/api/find` и MCP `sdd_search_context` переведены на строго локальный PG17 гибридный RAG (`searchHybridLocal`) с резервным локальным Okapi BM25 (`localBM25Index`).
-4. Удалены сетевые вызовы OpenViking SDK из `internal/agentcli/{catalog,main}.go`, оставлено локальное чтение и навигация `viking://resources/git/local-.../` по файлам текущего Git-репозитория (`localVikingResource`), и убран импорт `OpenViking/sdk/go` из `experiments/project-retrieval/viking.go`.
+3. Удалены `App.ov` и внешний путь `searchExternal` / `searchGrant` из `internal/desk/db.go`, `internal/desk/knowledge/{search,search_access,search_origin,hybrid}.go` и `internal/desk/orchestration/search/`, а `/api/search`, `/api/find` и MCP `sdd_search_context` переведены на строго локальный PG17 гибридный RAG (`searchHybridLocal`) с резервным локальным Okapi BM25 (`localBM25Index`).
+4. Удалены сетевые вызовы OpenViking SDK из `internal/agentcli/contextpack/` и `internal/agentcli/main.go`, оставлено локальное чтение и навигация `viking://resources/git/local-.../` по файлам текущего Git-репозитория (`internal/agentcli/contextpack/viking_local.go`, `localVikingResource`), и убран импорт `OpenViking/sdk/go` из `experiments/project-retrieval/viking.go`.
 5. Обновлены `openspec/architecture.yaml` (удалён внешний узел `index` и внешние связи) и `openspec/specs/context-sources/spec.md`.
 
 ### Этап 2 (выполнено)
@@ -52,7 +52,7 @@ capabilities: [context-sources]
   - Из `go.mod` исчезает внешняя зависимость `github.com/volcengine/OpenViking/sdk/go`.
   - Поиск в Desk, CLI и MCP больше никогда не совершает скрытых сетевых вызовов во внешний OpenViking или подпроцесс `ctx search` и не требует переменных `VRN_OV_URL` / `VRN_OV_HUB_REPO` / `VRN_OV_FALLBACK_MANIFEST`.
   - Все результаты поиска привязаны к локальным файлам и коммитам Git с проверкой SHA-256.
-  - Код `internal/desk/search*.go`, `internal/agentcli/{catalog,main}.go` и `internal/rag` становится заметно проще и легче для сопровождения без дублирующего пакета.
+  - Код `internal/desk/knowledge/`, `internal/desk/orchestration/search/`, `internal/agentcli/contextpack/` и `internal/rag` становится заметно проще и легче для сопровождения без дублирующего пакета.
 - **Ограничения и миграция:**
   - Команда `vrn agent spec relations` и чтение удалённых URI `viking://resources/...`, не относящихся к текущему локальному репозиторию, больше не поддерживаются и возвращают явную ошибку.
   - Историческая команда `vrn-compare` (`ctx-compare -> hub` в `openspec/architecture.yaml`) не затрагивается этим решением и выводится отдельно.
@@ -60,5 +60,5 @@ capabilities: [context-sources]
 ## Проверка
 
 - `go build ./...` и `go test -run=^$ ./...` подтверждают отсутствие импортов `github.com/volcengine/OpenViking/sdk/go` во всём репозитории.
-- `go test -race ./internal/rag/... ./internal/agentcli/... ./experiments/project-retrieval/...` и `go test -race ./internal/desk -run 'TestSearch|TestHybrid|TestRAG|TestMCP'` проверяют локальный гибридный поиск PG17, локальный BM25 fallback, MCP-инструменты и локальную навигацию `viking://`.
+- `go test -race ./internal/rag/... ./internal/agentcli/... ./internal/desk/knowledge/... ./internal/desk/orchestration/search/... ./experiments/project-retrieval/...` проверяют локальный гибридный поиск PG17, локальный BM25 fallback, MCP-инструменты и локальную навигацию `viking://`.
 - `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion -base main` подтверждают согласованность C4-манифеста и соблюдение потолков размера файлов и функций.

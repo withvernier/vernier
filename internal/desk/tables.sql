@@ -1,2 +1,0 @@
--- Canonical source moved to internal/desk/sql/schema/tables.sql.
--- Retained as a comment stub only for legacy //go:embed in transaction.go.

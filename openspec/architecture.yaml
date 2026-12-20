@@ -134,7 +134,7 @@ components:
   - id: model
     name: Данные задач и представления состояния
     container: postgres
-    code: [experiments/data-model, internal/desk/tables.sql, internal/desk/extensions.sql, internal/desk/state.sql, internal/desk/sql]
+    code: [internal/desk/state.sql, internal/desk/sql]
     capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
 relations:
   - {from: desk, to: desk-orchestration, label: Подключает прикладные сценарии и HTTP-маршруты}

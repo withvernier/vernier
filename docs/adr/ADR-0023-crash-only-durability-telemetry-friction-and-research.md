@@ -6,13 +6,11 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
 
 # ADR-0023: Crash-Only устойчивость, телеметрия `skill_sha`, честный friction и карантинный канал научного знания
 
-> **Примечание этапа Stage 0:** в YAML frontmatter указаны только существующие C4-компоненты из `openspec/architecture.yaml`. Новые C4-компоненты `skill-catalog` (`code: [skills]`) и `research` (`code: [internal/research]`), а также внешняя система `scholarly-apis` вводятся в `openspec/architecture.yaml` на соответствующих этапах реализации (C2 и C3), сохраняя строгую валидность каталога на каждом шаге.
-
 ## В трёх правилах (объяснение за 60 секунд)
 
 1. **Crash-Only устойчивость без ручного ремонта.** Любой внезапный обрыв (`SIGKILL`, перезагрузка macOS, сон/пробуждение, сбой PostgreSQL) переводит систему в консистентное состояние единым путём `desk.Open()` до старта HTTP/SSE: верифицированный `postmaster.pid`, `wal_sync_method = fsync_writethrough` и `WriteFileDurable` (`F_FULLFSYNC` + `fsync(parentDir)`), завершение живых PGID до освобождения `work_run`, очистка stale git lock-файлов, атомарный `resumed_by_dispatch_id`, монотонный watchdog, детерминированный `sessionSecret` и `projectKey`-изоляция `localStorage`.
 2. **Самооптимизация харнеса без Goodhart-гейминга.** Телеметрия устраняет двойной подсчёт `assistant + result` через `UsageAccumulator`, привязывает каждый запуск к детерминированному `skills.SkillSHA256()` и разделяет доказательную базу на объективный журнал `harness_event` и добровольный blameless-канал `vrn agent friction`. Статус перекрёстной сверки (`corroborated`/`uncorroborated`/`contradicted`) скрыт от агента, знаменатель `Intervention Budget` защищён от инфляции, а предложения улучшений выходят только через карточку `harness_improvement` → L1-предложение оператора.
-3. **Карантинное научное знание и полиглотный AST-анализ кода.** Доступ к arXiv и OpenAlex изолирован в будущем C4-компоненте `research` (`desk -> research -> security`, `research -> scholarly-apis`) с защитой от SSRF/DNS-rebinding/редиректов/XXE/DoS, двухпроходной санитизацией `security.AuditText`, `abstract <= 1200`, офлайн-кэшем PG17 FTS, эфемерными ходами Шефа и Citation Grounding Gate. Глубокий анализ кода `vrn agent code map|outline|refs|impact` строится на `internal/langast` внутри `spec-catalog` без новых C4-рёбер.
+3. **Карантинное научное знание и полиглотный AST-анализ кода.** Доступ к arXiv и OpenAlex изолирован в C4-компоненте `research` (`desk -> research -> security`, `research -> arxiv`, `research -> openalex`) с защитой от SSRF/DNS-rebinding/редиректов/XXE/DoS, двухпроходной санитизацией `security.AuditText`, `abstract <= 1200`, офлайн-кэшем PG17 FTS, эфемерными ходами Шефа и Citation Grounding Gate. Глубокий анализ кода `vrn agent code map|outline|refs|impact` строится на `internal/langast` внутри `spec-catalog` без новых C4-рёбер.
 
 ## Контекст
 
@@ -49,10 +47,10 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
 
 ### Опора 1: Crash-Only устойчивость и 100% восстановление
 
-1. **Защита `postmaster.pid` от PID-recycling (`internal/desk/pg_pidguard*.go`):**
+1. **Защита `postmaster.pid` от PID-recycling (`internal/desk/pgops/pg_runtime.go`, `internal/desk/pgops/crash_locks.go`):**
    - Перед удалением stale `postmaster.pid` проверяются три независимых условия: (а) процесс с этим PID отсутствует либо его исполняемый путь (`proc_pidpath` на macOS / `/proc/<pid>/exe` на Linux) не соответствует бинарнику `postgres`; (б) время старта процесса ОС не совпадает с `start epoch` (строка 3 файла `postmaster.pid`, допуск `±2s`); (в) в `unix_socket_directories` нет отвечающего Unix-сокета `.s.PGSQL.<port>`.
    - Если хотя бы одно условие указывает на живой `postgres` нашего поколения, удаление запрещено (`fail-closed`). Только при доказанно мёртвом/переиспользованном PID stale `postmaster.pid` удаляется атомарно перед `pg_ctl start`.
-2. **Долговечность хранения на APFS и POSIX (`internal/desk/durable_fs*.go`, `db.go`, `backup.go`, `principal.go`):**
+2. **Долговечность хранения на APFS и POSIX (`internal/desk/pgops/fsutil_durable.go`, `internal/desk/db.go`, `internal/desk/pgops/backup.go`, `internal/desk/auth/principal.go`):**
    - При генерации/синхронизации `postgresql.conf` на `runtime.GOOS == "darwin"` обязательно выставляется `wal_sync_method = fsync_writethrough` (вызывает `F_FULLFSYNC` на APFS).
    - Все критичные файлы (`postgresql.conf`, `desk.v1`, `operator.token`, `connector.token`, конфиги координатора, манифесты бэкапов и состояние `LegacyDataMigrator`) записываются через единый `WriteFileDurable(path, data, perm)`: создание временного файла в том же каталоге (`0600`) → запись → `fcntl(F_FULLFSYNC)` на darwin / `fsync` на Unix → `Close` → `os.Rename` → `fsync` дескриптора родительского каталога (`parentDir`).
 3. **Единый startup reconcile в `desk.Open()` до старта HTTP/SSE (`internal/desk/orchestration/coordination/coordinator_recovery.go`, `internal/desk/pgops/worktree_locks.go`):**
@@ -68,7 +66,7 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
 5. **Бесшовный операторский опыт (`principal.go`, `web/src/`, `macos/Sources/`):**
    - `sessionSecret` вычисляется детерминированно как `HMAC-SHA256(operatorToken, "vernier-session-secret-v1")` — cookie оператора переживают рестарт `vrn-desk` без `403`, но мгновенно инвалидируются при ротации `operator.token`.
    - Все рабочие ключи `localStorage` в Sliding Desk UI мигрируются в `projectKey`-изолированное пространство `vrn-workspace-v2:<projectKey>:*` (с однократной безопасной миграцией legacy-ключей без смешения проектов и демо).
-   - В `macos/Sources/DeskLifecycleMonitor.swift` (sibling-файл к `DeskProcessManager.swift`) реализуются: `terminationHandler` с ограниченным exponential backoff авто-перезапуском `vrn-desk`, наблюдатель `NSWorkspace.didWakeNotification` (health-check и мягкий реконнект WebView/SSE после сна macOS) и опциональная регистрация автозапуска через `SMAppService`.
+   - В `macos/Sources/DeskProcessLifecycle.swift` (sibling-файл к `DeskProcessManager.swift`) реализуются: `terminationHandler` с ограниченным exponential backoff авто-перезапуском `vrn-desk`, наблюдатель `NSWorkspace.didWakeNotification` (health-check и мягкий реконнект WebView/SSE после сна macOS) и опциональная регистрация автозапуска через `SMAppService`.
 
 ### Опора 2: Самооптимизирующийся харнес без Goodhart-гейминга
 
@@ -76,7 +74,7 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
    - Единый stateful-аккумулятор для парсеров `claude_jsonl`, `agy` и `codex_jsonl` разделяет инкрементальные события (`assistant` / `turn.completed`) и финальный кумулятивный итог (`result`).
    - Инвариант отсутствия двойного счёта: если поток завершился событием `result` с валидным `usage`, итоговые метрики берутся из authoritative `result` (а не складываются с суммой `assistant`); при аварийном обрыве до `result` используется сумма уникальных `message_id`/шагов. Дополнительно извлекаются `cache_read_tokens` и `cache_creation_tokens`.
 2. **Детерминированный `skills.SkillSHA256()` и выделение `skill-catalog`:**
-   - В `skills/checksum.go` добавляется `SkillSHA256() string` — SHA-256 по отсортированному списку `(relPath + "\x00" + content)` всех файлов `skills.FS` (вычисляется через `sync.Once`).
+   - В `skills/embed.go` добавляется `SkillSHA256() string` — SHA-256 по отсортированному списку `(relPath + "\x00" + content)` всех файлов `skills.FS` (вычисляется через `sync.Once`).
    - На этапе реализации C2 пакет `skills` выделяется из `agent` в отдельный листовой C4-компонент `skill-catalog` (`code: [skills]`), на который без циклов ссылаются `agent`, `desk` и `coordinator`.
 3. **Двойная доказательная база и анти-Goodhart инварианты (`harness_event` + `vrn agent friction`):**
    - **Объективный канал (`harness_event`, миграция 022):** append-only таблица событий харнеса (`pretool_deny`, `write_check_reject`, `test_guard_fail`, `reflexion_fail`, `erosion_fail`, `eval_fail`, `taint_triggered`, `session_resume_fallback`, `dispatch_stalled`, `merge_conflict`, `card_decision`), заполняемая исключительно сервером/хуками с привязкой к `(run_id, task_key, profile_id, skill_sha)`. Агент не имеет прав записи или редактирования в `harness_event`.
@@ -135,14 +133,14 @@ capabilities: [worktree-git, work-review, agent-inbox, context-sources, spec-gov
 
 Чтобы не нарушать бюджет эрозии `vrn agent arch check -erosion` (в частности, `macos/Sources/DeskProcessManager.swift` уже насчитывает 597 строк, `internal/coordinator/parsers.go` — 530 строк, `internal/desk/coord/supervisor_cleanup.go` — 465 строк), новая логика выносится в изолированные sibling-файлы:
 
-- **Опора 1 (C1):** `internal/desk/pgops/fsutil_durable.go`, `internal/desk/pgops/pg_runtime.go`, `internal/desk/orchestration/coordination/coordinator_recovery.go`, `internal/desk/pgops/worktree_locks.go`, `internal/desk/coord/supervisor_resume.go`, `macos/Sources/DeskLifecycleMonitor.swift`.
-- **Опора 2 (C2):** `internal/coordinator/usage.go`, `skills/checksum.go`, `internal/desk/orchestration/coordination/coordinator_telemetry.go`, `internal/desk/observability/friction_reports.go`, `internal/desk/observability/metrics_prometheus.go`, `internal/agentcli/friction_cmd.go`.
-- **Опора 3 (C3–C4):** `internal/research/{client,security,arxiv,openalex,citations}.go`, `internal/desk/knowledge/research_http.go`, `internal/langast/{code_map,code_refs,code_impact}.go`, `internal/agentcli/code_cmd.go`.
+- **Опора 1 (C1):** `internal/desk/pgops/fsutil_durable.go`, `internal/desk/pgops/pg_runtime.go`, `internal/desk/orchestration/coordination/coordinator_recovery.go`, `internal/desk/pgops/worktree_locks.go`, `internal/desk/coord/supervisor_resume.go`, `macos/Sources/DeskProcessLifecycle.swift`.
+- **Опора 2 (C2):** `internal/coordinator/usage.go`, `skills/embed.go`, `internal/desk/orchestration/coordination/coordinator_telemetry.go`, `internal/desk/observability/friction_reports.go`, `internal/desk/observability/metrics_prometheus.go`, `internal/agentcli/friction_cmd.go`.
+- **Опора 3 (C3–C4):** `internal/research/{client,security,arxiv,openalex,citations}.go`, `internal/desk/knowledge/research_http.go`, `internal/langast/{codemap,outline,symbols,impact}.go`, `internal/agentcli/code_cmd.go`.
 
 ### Поэтапное внедрение
 
 1. **Stage 0 (VRN-395):** фиксация `ADR-0023`, регистрация в `docs/adr/README.md` (23 ADR) и архивный пакет `openspec/changes/archive/crash-only-self-improving-harness/`.
-2. **Этап C1 (Crash-Only):** миграция 021, `pg_pidguard`, `wal_sync_method = fsync_writethrough`, `WriteFileDurable`, единый `startup_reconcile` в `desk.Open()`, атомарный resume + fallback, монотонный watchdog, порядок `App.Close()`, детерминированный `sessionSecret`, `vrn-workspace-v2` и `DeskLifecycleMonitor.swift`.
+2. **Этап C1 (Crash-Only):** миграция 021, `internal/desk/pgops/` (проверка `postmaster.pid`, `wal_sync_method = fsync_writethrough`, `WriteFileDurable`), единый `startup_reconcile` в `desk.Open()`, атомарный resume + fallback, монотонный watchdog, порядок `App.Close()`, детерминированный `sessionSecret`, `vrn-workspace-v2` и `DeskProcessLifecycle.swift`.
 3. **Этап C2 (Телеметрия и анти-Goodhart):** миграции 022–023, `UsageAccumulator`, `skills.SkillSHA256()` + C4-компонент `skill-catalog`, `harness_event`, `vrn agent friction` со скрытой сверкой, защита `Intervention Budget`, карточка `harness_improvement`, `GET /metrics`, PG17 когорты и OTel GenAI JSONL.
 4. **Этап C3 (Карантинный research):** миграция 024, новый C4-компонент `research` + внешняя система `scholarly-apis`, SSRF/DNS-rebinding/redirect/XXE/DoS защита, двухпроходная санитизация `security.AuditText`, PG17 FTS кэш, эфемерные ходы Шефа и Citation Grounding Gate.
 5. **Этап C4 (Полиглотный `vrn agent code`):** `code map|outline|refs|impact` поверх `internal/langast` в `spec-catalog` и замер эффекта на `tokens_in` в когортах `skill_sha`.

@@ -5,6 +5,8 @@ capabilities: [mail, work-review, agent-inbox]
 ---
 # ADR-0002: Решение относится к конкретной версии и части задачи
 
+> **Уточнение:** шкала гейтов согласования `L0–L4` из исходного текста заменена на `A0–A4` в [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) (`L0–L2` зарезервированы за `--tier` раскрытия контекста).
+
 ## Контекст
 
 CSV уже принят, для Excel меняется правило округления. Разработчику нужно увидеть, на что повлияла правка, и принять новый результат Excel, сохранив решение по CSV.
@@ -38,6 +40,6 @@ CSV уже принят, для Excel меняется правило округ
 
 [Панель групповой приёмки](../../web/src/features/desk/stream-batch-panel.tsx) передаёт идентификаторы выбранных запросов. [Desk](../../internal/desk/transaction/decisions.go) проверяет актуальность набора. При пересмотре плана учитывается [влияние изменений материалов](../../internal/desk/transaction/impact.go). Для [критических вопросов](../../internal/desk/transaction/critical.go) действует отдельная проверка полномочий.
 
-- [TestDecideParts](../../internal/desk/decisions_test.go) проверяет согласованность выбранного набора.
-- [TestPlanMaterialImpact](../../internal/desk/impact_test.go) проверяет пересмотр при смене материалов.
-- [TestCriticalPartDecisions и TestCriticalLocalAuthority](../../internal/desk/critical_test.go) проверяют область решения и полномочия.
+- [TestDecideParts](../../internal/desk/orchestration/integration/decisions_test.go) проверяет согласованность выбранного набора.
+- [TestPlanMaterialImpact](../../internal/desk/transaction/impact_test.go) проверяет пересмотр при смене материалов.
+- [TestCriticalPartDecisions и TestCriticalLocalAuthority](../../internal/desk/transaction/critical_test.go) проверяют область решения и полномочия.
