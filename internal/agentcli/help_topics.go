@@ -307,4 +307,86 @@ Read-only список зарегистрированных имён сцена�
 
 Флаги:
   -repo KEY          Необязательный ключ репозитория (по умолчанию активный проект)`,
+
+	"rag": `Использование:
+  vrn agent rag sources
+  vrn agent rag search <QUERY> [-source KEY] [-authority 1..4] [-limit 8]
+  vrn agent rag read <URI> [-toc] [-section TITLE] [-max-bytes 12000]
+
+Read-only доступ агента к локальной базе знаний RAG (источники, гибридный поиск, чтение секций).
+
+Подкоманды:
+  sources            Список подключённых источников RAG и статус эмбеддера
+  search <QUERY>     Гибридный (PG17 FTS/trgm + vector RRF) поиск по базе знаний
+  read <URI>         Чтение оглавления (-toc) или секции документа по rag:// URI`,
+
+	"research": `Использование:
+  vrn agent research search <QUERY> [-sources arxiv,openalex] [-limit 5] [-offline] [-refresh]
+  vrn agent research fetch <ID> [-offline] [-refresh]
+
+Безопасный read-only канал научного знания (arXiv + OpenAlex) с SSRF-защитой,
+двухпроходной IFC-санитизацией (integrity=untrusted, confidentiality=public) и кэшем PG17.
+
+Подкоманды:
+  search <QUERY>     Поиск статей в arXiv/OpenAlex или офлайн по PG17 FTS (-offline)
+  fetch <ID>         Чтение метаданных статьи по arXiv ID, OpenAlex ID (W...) или DOI`,
+
+	"journal": `Использование:
+  vrn agent journal list [-pinned] [-kind KIND] [-date YYYY-MM-DD] [-from YYYY-MM-DD] [-to YYYY-MM-DD] [-limit N]
+  vrn agent journal show <ID>
+  vrn agent journal search <QUERY> [-pinned] [-kind KIND] [-limit N]
+
+Read-only доступ агента к публичным записям Дневника Координатора.
+
+Подкоманды:
+  list               Список записей дневника (опционально -pinned, -kind, -date, -from, -to, -limit)
+  show <ID>          Показать одну запись дневника по идентификатору
+  search <QUERY>     Полнотекстовый поиск по записям и ссылкам дневника`,
+
+	"artifact": `Использование:
+  vrn agent artifact attach -kind KIND -file PATH [-run ID] [-request ID] [-task VRN-N] [-part R1] [-caption TEXT] [-group KEY] [-variant before|after|desktop|mobile] [-dir DIR]
+
+Прикрепить доказательство приёмки (скриншот или лог) к активному запуску или запросу ревью.
+
+Подкоманды:
+  attach             Загрузить файл доказательства (PNG/WebP/JPEG <= 2 МиБ, text/plain или application/json <= 256 КиБ)
+
+Виды (-kind):
+  screenshot         Скриншот интерфейса (image/png, image/webp, image/jpeg)
+  command_log        Лог выполнения команды (text/plain, application/json)
+  http_trace         HTTP-трассировка (text/plain, application/json)
+  terminal_capture   Вывод терминала/CLI (text/plain, application/json)`,
+
+	"intake": `Использование:
+  vrn agent intake list [-status STATUS] [-limit N]
+  vrn agent intake show <ID>
+
+Read-only доступ агента к санитизированным публичным IntakeBrief (Контур 1).
+Приватные задания (confidentiality=private) сервером не возвращаются.
+
+Подкоманды:
+  list               Список публичных заданий intake (опционально -status, -limit)
+  show <ID>          Показать одно публичное задание intake и его IntakeBrief`,
+
+	"fleet": `Использование:
+  vrn agent fleet status
+  vrn agent fleet logs <DISPATCH_ID> [-tail N]
+
+Read-only доступ агента к статусу воркеров координатора и хвосту санитизированных логов.
+
+Подкоманды:
+  status             Показать статус флота воркеров, очередь диспатчей и waiting
+  logs <ID>          Показать хвост логов диспатча ID (опционально -tail N)`,
+
+	"friction": `Использование:
+  vrn agent friction -category CAT -summary TEXT [-severity low|med|high] [-task VRN-N] [-part R1] [-run ID] [-command CMD] [-detail TEXT] [-suggestion TEXT] [-agent NAME]
+  vrn agent friction list [-status open|triaged|resolved|wontfix] [-category CAT] [-severity low|med|high] [-task VRN-N] [-limit 20]
+
+Отправить безоценочный отчёт о трении в работе harness/CLI/скилла или просмотреть открытые отчёты.
+
+Категории (-category):
+  skill_unclear, cli_ergonomics, hook_false_positive, path_conflict,
+  missing_context, slow_tests, env_tooling, spec_ambiguity, none
+
+Правило честности: не выдумывайте проблемы. Если всё прошло гладко, используйте -category none.`,
 }

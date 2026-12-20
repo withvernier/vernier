@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"vernier/internal/agentcli/contextdelta"
+	"vernier/internal/agentcli/contextpack"
 	"vernier/internal/agentcli/delivery"
 	"vernier/internal/agentcli/ops"
 	"vernier/internal/agentcli/workflow"
@@ -105,7 +106,7 @@ func (c Client) ProjectNext(s State, t Task, checkout Object) (Object, error) {
 
 func (c Client) Thread(s State, id int64) (Object, error) { return c.thread(s, id) }
 
-func FilterCriticalLinks(s *State) { s.filterCriticalLinks() }
+func FilterCriticalLinks(s *State) { s.FilterCriticalLinks() }
 
 func InspectCheckout(ctx context.Context, root, dir string) (Object, error) {
 	return workflow.InspectCheckout(ctx, root, dir)
@@ -158,10 +159,8 @@ func WriteJSONWithErr(out io.Writer, res Object, err error) error {
 	return rc.writeJSON(res, err)
 }
 
-func (t Task) Key() string { return t.key() }
-
 func NewFileSnapshot(scope string, files map[string]string) FileSnapshot {
-	return fileSnapshot{scope: scope, files: files}
+	return contextpack.NewFileSnapshot(scope, files)
 }
 
 func SetWaitInterval(d time.Duration) (restore func()) {

@@ -1,0 +1,204 @@
+package workflow
+
+import (
+	"context"
+	"errors"
+	"os"
+	"strings"
+
+	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/gitcheck"
+	"vernier/internal/schedule"
+)
+
+type ScheduleReport = schedule.Report
+type SchedulePart = schedule.Part
+type ScheduleActive = schedule.Active
+type ScheduleHolder = schedule.Holder
+type ScheduleReason = schedule.Reason
+type ScheduleWaiting = schedule.Waiting
+type ScheduleStackBase = schedule.StackBase
+type TargetHeadCache = schedule.TargetHeadCache
+
+func WorkingCopy(ctx context.Context, s deskclient.State, t deskclient.Task) (deskclient.Object, error) {
+	info, _, err := WorkingCopyChanges(ctx, s, t)
+	return info, err
+}
+
+func WorkingCopyChanges(ctx context.Context, s deskclient.State, t deskclient.Task) (deskclient.Object, []string, error) {
+	repo := s.Repos[t.Repo]
+	if s.Project == "" || repo.Path == "" || s.Project != t.Repo || t.Branch == "" {
+		return nil, nil, errors.New("проверьте проект и целевую ветку задачи")
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return nil, nil, err
+	}
+	return InspectCheckoutChanges(ctx, repo.Path, cwd)
+}
+
+// BuildSchedule delegates to the shared MWIS scheduler in internal/schedule.
+func BuildSchedule(s deskclient.State, requestedHolder string) ScheduleReport {
+	return BuildScheduleContext(context.Background(), s, requestedHolder)
+}
+
+func BuildScheduleContext(ctx context.Context, s deskclient.State, requestedHolder string) ScheduleReport {
+	snap := ToScheduleSnapshot(s)
+	snap.LoadRepoDerivedPaths(ctx)
+	opts := schedule.Options{
+		WorkingCopy: func(ctx context.Context, _ schedule.Snapshot, t schedule.Task) (string, string, error) {
+			orig, err := s.Lookup(t.Key())
+			if err != nil {
+				return "", "", err
+			}
+			checkout, err := WorkingCopy(ctx, s, orig)
+			if err != nil {
+				return "", "", err
+			}
+			branch, _ := checkout["branch"].(string)
+			head, _ := checkout["head"].(string)
+			if branch == "" || head == "" {
+				return "", "", errors.New("требуется локальная ветка с коммитом")
+			}
+			return branch, head, nil
+		},
+	}
+	return schedule.Build(ctx, snap, requestedHolder, opts)
+}
+
+func PartOrder(key string) int {
+	return schedule.PartOrder(key)
+}
+
+func SchedulePriority(raw string) int {
+	return schedule.Priority(raw)
+}
+
+func CollectScheduleActiveRuns(tasks []deskclient.Task) ([]ScheduleActive, []ScheduleHolder, map[[2]string]ScheduleActive, map[string]ScheduleActive) {
+	converted := make([]schedule.Task, 0, len(tasks))
+	for _, t := range tasks {
+		converted = append(converted, ToScheduleTask(t))
+	}
+	return schedule.CollectActiveRuns(converted)
+}
+
+func StackBaseForPart(ctx context.Context, s deskclient.State, t deskclient.Task, p deskclient.Part) *ScheduleStackBase {
+	return schedule.StackBaseForPart(ctx, ToScheduleSnapshot(s), ToScheduleTask(t), ToSchedulePartSpec(p))
+}
+
+func CheckPartPathDrift(ctx context.Context, s deskclient.State, t deskclient.Task, p deskclient.Part, stackBase *ScheduleStackBase, headCache TargetHeadCache) *ScheduleReason {
+	return schedule.CheckPartPathDrift(ctx, ToScheduleSnapshot(s), ToScheduleTask(t), ToSchedulePartSpec(p), stackBase, headCache)
+}
+
+func FormatPathDriftList(drifts []gitcheck.PathDrift) string {
+	return schedule.FormatPathDriftList(drifts)
+}
+
+func FormatPathDriftMessage(t deskclient.Task, p deskclient.Part, rev int64, drifts []gitcheck.PathDrift) string {
+	return schedule.FormatPathDriftMessage(ToScheduleTask(t), ToSchedulePartSpec(p), rev, drifts)
+}
+
+func LookupPart(t deskclient.Task, key string) deskclient.Part {
+	for _, p := range t.Parts {
+		if p.Key == key {
+			return p
+		}
+	}
+	return deskclient.Part{Key: key}
+}
+
+func ToScheduleSnapshot(s deskclient.State) schedule.Snapshot {
+	repos := make(map[string]schedule.Repo, len(s.Repos))
+	for k, v := range s.Repos {
+		repos[k] = schedule.Repo{Path: v.Path, Branch: v.Branch}
+	}
+	tasks := make([]schedule.Task, 0, len(s.Data.Tasks))
+	for _, t := range s.Data.Tasks {
+		tasks = append(tasks, ToScheduleTask(t))
+	}
+	return schedule.Snapshot{
+		Rev:          s.Data.Rev,
+		ActiveBranch: strings.TrimSpace(s.ActiveBranch),
+		Repos:        repos,
+		Tasks:        tasks,
+	}
+}
+
+func ToScheduleTask(t deskclient.Task) schedule.Task {
+	runs := make([]schedule.Run, 0, len(t.Runs))
+	for _, u := range t.Runs {
+		runs = append(runs, schedule.Run{
+			ID:     u.ID,
+			Plan:   u.Plan,
+			Part:   u.Part,
+			Root:   u.Root,
+			Branch: u.Branch,
+			Base:   u.Base,
+			Holder: u.Holder,
+		})
+	}
+	parts := make([]schedule.PartSpec, 0, len(t.Parts))
+	for _, p := range t.Parts {
+		parts = append(parts, ToSchedulePartSpec(p))
+	}
+	history := make([]schedule.Review, 0, len(t.History))
+	for _, r := range t.History {
+		var co *schedule.Checkout
+		if r.Checkout != nil {
+			co = &schedule.Checkout{
+				Run:    r.Checkout.Run,
+				Branch: r.Checkout.Branch,
+				Base:   r.Checkout.Base,
+				Holder: r.Checkout.Holder,
+			}
+		}
+		history = append(history, schedule.Review{
+			OpenSpec: r.OpenSpec,
+			Commits:  r.Commits,
+			Checkout: co,
+			ID:       r.ID,
+			Plan:     r.Plan,
+			Key:      r.Key,
+			Decision: r.Decision,
+		})
+	}
+	return schedule.Task{
+		ID:       t.ID,
+		Title:    t.Title,
+		Priority: t.Priority,
+		Kind:     t.Kind,
+		Repo:     t.Repo,
+		Branch:   t.Branch,
+		Parent:   t.Parent,
+		State:    t.State,
+		Verdict:  t.Verdict,
+		Number:   t.Number,
+		Plan:     t.Plan,
+		Request:  t.Request,
+		Runs:     runs,
+		Parts:    parts,
+		History:  history,
+	}
+}
+
+func ToSchedulePartSpec(p deskclient.Part) schedule.PartSpec {
+	var crit *schedule.CriticalRef
+	if p.Critical != nil {
+		crit = &schedule.CriticalRef{
+			Letter: p.Critical.Letter,
+			Status: p.Critical.Status,
+		}
+	}
+	return schedule.PartSpec{
+		Critical: crit,
+		Key:      p.Key,
+		Paths:    p.Paths,
+		Depends:  p.Depends,
+		Version:  p.Version,
+		Text:     p.Text,
+		State:    p.State,
+		Request:  p.Request,
+		Commits:  p.Commits,
+		Due:      p.Due,
+	}
+}

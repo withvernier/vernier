@@ -1,0 +1,338 @@
+package contextpack
+
+import (
+	"context"
+	"crypto/sha256"
+	"errors"
+	"fmt"
+	"os"
+	"strings"
+
+	"vernier/internal/agentcli/contextdelta"
+	"vernier/internal/agentcli/delivery"
+	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/agentcli/workflow"
+	"vernier/internal/openspec"
+)
+
+type ContextDeps struct {
+	ProjectNext func(deskclient.State, deskclient.Task, deskclient.Object) (deskclient.Object, error)
+	Show        func(deskclient.State, deskclient.Task) deskclient.Object
+}
+
+func TaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, args []string) (deskclient.Object, error) {
+	var key string
+	if len(args) > 0 && strings.HasPrefix(args[0], "VRN-") {
+		key, args = args[0], args[1:]
+	}
+	f := deskclient.Flags("context")
+	since := f.String("since", "", "")
+	search := f.String("search", "", "")
+	partArg := f.String("part", "", "")
+	tierArg := f.String("tier", openspec.TierAuto, "")
+	withCursor := f.Bool("with-cursor", false, "")
+	if f.Parse(args) != nil || f.NArg() != 0 {
+		return nil, errors.New(deskclient.UsageText)
+	}
+	tier, err := openspec.ParseTier(*tierArg)
+	if err != nil {
+		return nil, err
+	}
+	s, err := c.Read(ctx)
+	if err != nil {
+		return nil, err
+	}
+	t, checkout, choices, err := ContextTask(c, ctx, s, key)
+	if err != nil {
+		return nil, err
+	}
+	if choices != nil {
+		if *search != "" {
+			return object{"project": s.Project, "rev": s.Data.Rev, "mode": "search", "search": contextSearchResult(c, ctx, *search)}, nil
+		}
+		return object{"project": s.Project, "rev": s.Data.Rev, "next": "select_task", "choices": choices}, nil
+	}
+
+	step, err := deps.ProjectNext(s, t, checkout)
+	if err != nil {
+		return nil, err
+	}
+	if checkout == nil && t.Repo != "" && s.Project != "" {
+		step["checkout_warning"] = "Рабочая копия не подтверждена. Перед записью проверьте next и check-write."
+		if step["next"] == "prepare_result" {
+			step["next"] = "inspect"
+		}
+	}
+	focus, otherParts, err := FocusPart(t, step, *partArg)
+	if err != nil {
+		return nil, err
+	}
+	// Keep the action and its restrictions visible even for an empty delta.
+	delete(step, "parts")
+	delete(step, "checkout")
+	pins := step["sources"]
+	delete(step, "sources")
+	show := deps.Show(s, t)
+	compactL0 := tier == openspec.TierL0
+	work := object{"children": show["children"], "parts": contextParts(t, focus, compactL0)}
+	if diffComments := contextDiffComments(t, focus); len(diffComments) > 0 {
+		work["diff_comments"] = diffComments
+	}
+	if parent := show["parent"]; parent != nil {
+		work["parent"] = parent
+	}
+	if pins != nil {
+		work["sources"] = pins
+	}
+	plan, files := ContextPlan(c, t)
+	work["plan"] = plan
+	if len(t.Handoffs) > 0 {
+		work["handoffs"] = t.Handoffs
+	}
+	if drift, driftWarning := ContextDrift(c, s, t, checkout); drift != nil {
+		work["drift"] = drift
+		if driftWarning != "" {
+			step["drift_warning"] = driftWarning
+		}
+	}
+	letters := ContextLetters(c, s, t)
+	if compactL0 {
+		letters = compactL0Letters(s, t, letters)
+	} else {
+		expandPrimaryTaskLetter(s, t, letters, false)
+	}
+	git, snap, gitLib, gitVersion, catalogWarning := contextGit(ctx, s, t, checkout, files)
+	attachContextBranchMismatch(step, git, s, t)
+	if warning := divergenceWarning(git); warning != "" {
+		step["divergence_warning"] = warning
+	}
+	materials := ContextMaterialsWithOptions(c, ctx, s, t, step, git, gitLib, gitVersion, catalogWarning, focus, otherParts, MaterialsOptions{
+		Tier: tier,
+	})
+	scope := delivery.Scope(c, s, "context-v1/"+t.Key()+"/"+t.ID)
+	ContextChanges(step, scope, *since, s.Data.Rev, work, letters, git, snap, materials)
+	if compactL0 && !*withCursor && *since == "" {
+		delete(step, "cursor")
+	}
+
+	if *search != "" {
+		step["search"] = contextSearchResult(c, ctx, *search)
+	}
+	return step, nil
+}
+
+// ContextChanges augments the CLI action with the sections updated since the supplied cursor.
+func ContextChanges(out deskclient.Object, scope, since string, rev int64, work deskclient.Object, letters []deskclient.Object, git deskclient.Object, snap FileSnapshot, materials deskclient.Object) {
+	snapshot := contextdelta.Snapshot[deskclient.Object]{
+		Rev: rev, Work: work, Letters: letters, Git: git, Materials: materials,
+		FileScope: snap.Scope, Files: snap.Files,
+	}
+	snapshot.Apply(out, scope, since)
+}
+
+func contextSearchResult(c deskclient.Client, ctx context.Context, query string) object {
+	resp, err := c.SearchDiagnostics(ctx, query)
+	if err != nil {
+		return object{
+			"available": false,
+			"status":    "index_unavailable",
+			"reason":    "Не удалось выполнить поиск: сервис поиска недоступен.",
+			"hits":      []object{},
+		}
+	}
+	return deskclient.FormatSearchObject(resp, 5, true)
+}
+
+const (
+	primaryTaskLetterMaxRunes   = 4000
+	primaryTaskLetterL0MaxRunes = 600
+)
+
+// Match both the physical worktree and its active branch. A title is never a binding.
+func ContextTask(c deskclient.Client, ctx context.Context, s state, key string) (task, object, []object, error) {
+	var checkout object
+	if repo := s.Repos[s.Project]; s.Project != "" && repo.Path != "" {
+		if cwd, err := os.Getwd(); err == nil {
+			checkout, _ = workflow.InspectCheckout(ctx, repo.Path, cwd)
+		}
+	}
+	activeBranch := effectiveActiveBranch(s)
+	inProject := func(t task) bool {
+		return t.Repo == "" || s.Project == "" || t.Repo == s.Project
+	}
+	if key != "" {
+		t, err := s.Lookup(key)
+		if err != nil || !inProject(t) {
+			return task{}, nil, nil, errors.New("задача не найдена в этом проекте")
+		}
+		return t, checkout, nil, nil
+	}
+	choices := []object{}
+	var matches []task
+	for _, t := range s.Data.Tasks {
+		if !inProject(t) || t.State == "evidence_complete" {
+			continue
+		}
+		if t.Repo == "" || activeBranch == "" || t.Branch == activeBranch {
+			choices = append(choices, object{"task": t.Key(), "title": t.Title, "url": c.Link("task", t.Number)})
+		}
+		if checkout == nil || t.Repo == "" || t.State != "results_due" || t.Verdict != "approve" {
+			continue
+		}
+		for _, run := range t.Runs {
+			if run.Plan == t.Plan && run.Root == checkout["root"] && run.Branch != "" && run.Branch == checkout["branch"] {
+				matches = append(matches, t)
+				break
+			}
+		}
+	}
+	if len(matches) == 1 {
+		return matches[0], checkout, nil, nil
+	}
+	return task{}, nil, choices, nil
+}
+
+func textDigest(s string) string { return fmt.Sprintf("%x", sha256.Sum256([]byte(s))) }
+
+func contextParts(t task, focus *part, focusOnly bool) []object {
+	parts := make([]object, 0, len(t.Parts))
+	for _, p := range t.Parts {
+		if focusOnly && focus != nil && p.Key != focus.Key {
+			continue
+		}
+		item := object{"key": p.Key, "state": p.State, "version": p.Version, "criterion": excerpt(p.Text, 360), "paths": p.Paths}
+		if len(p.RequiredChecks) > 0 {
+			item["required_checks"] = p.RequiredChecks
+		}
+		if p.Request > 0 {
+			item["request"] = p.Request
+		}
+		if p.Reason != "" {
+			item["reason"] = excerpt(p.Reason, 240)
+		}
+		if p.Critical != nil {
+			item["critical"] = p.Critical
+		}
+		diffComments := p.DiffComments
+		for _, r := range t.History {
+			if r.Key == p.Key && r.ID == p.Request && t.Current(r) {
+				item["result_plan"] = r.Plan
+				if r.Reason != "" {
+					item["reason"] = excerpt(r.Reason, 240)
+				}
+				if len(diffComments) == 0 && len(r.DiffComments) > 0 {
+					diffComments = r.DiffComments
+				}
+				break
+			}
+		}
+		if len(diffComments) > 0 {
+			item["diff_comments"] = formatContextDiffComments(diffComments)
+		}
+		parts = append(parts, item)
+	}
+	return parts
+}
+
+func formatContextDiffComments(comments []diffComment) []object {
+	out := make([]object, 0, len(comments))
+	for _, dc := range comments {
+		entry := object{
+			"id":          dc.ID,
+			"file_path":   dc.FilePath,
+			"line_number": dc.LineNumber,
+			"body":        excerpt(dc.Body, 500),
+		}
+		if dc.LineKey != "" {
+			entry["line_key"] = dc.LineKey
+		}
+		if dc.CommitSHA != "" {
+			entry["commit_sha"] = dc.CommitSHA
+		}
+		if dc.Author != "" {
+			entry["author"] = dc.Author
+		}
+		if dc.CreatedAt != "" {
+			entry["created_at"] = dc.CreatedAt
+		}
+		out = append(out, entry)
+	}
+	return out
+}
+
+func contextDiffComments(t task, focus *part) []object {
+	var out []object
+	for _, p := range t.Parts {
+		if focus != nil && p.Key != focus.Key {
+			continue
+		}
+		comments := p.DiffComments
+		if len(comments) == 0 && p.Request > 0 {
+			for _, r := range t.History {
+				if r.Key == p.Key && r.ID == p.Request && t.Current(r) {
+					comments = r.DiffComments
+					break
+				}
+			}
+		}
+		for _, dc := range formatContextDiffComments(comments) {
+			dc["part"] = p.Key
+			if p.Request > 0 {
+				dc["request"] = p.Request
+			}
+			out = append(out, dc)
+		}
+	}
+	return out
+}
+
+func ContextPlan(c deskclient.Client, t task) (object, map[string]string) {
+	files := map[string]string{}
+	if t.Request == 0 {
+		return nil, files
+	}
+	for _, r := range t.History {
+		if r.Key != "" || !t.Current(r) {
+			continue
+		}
+		plan := c.ReviewSummary(t, r)
+		plan["ref"] = r.Ref
+		if r.Reason != "" {
+			plan["reason"] = excerpt(r.Reason, 300)
+		}
+		if r.OpenSpec == nil {
+			plan["summary"] = excerpt(r.Spec, 480)
+			return plan, files
+		}
+		plan["change"] = r.OpenSpec.Change
+		docs := []object{}
+		for _, f := range r.OpenSpec.Files {
+			files[f.Path] = f.Body
+			doc := object{"path": f.Path, "sha256": textDigest(f.Body)}
+			switch {
+			case strings.HasSuffix(f.Path, "/proposal.md"):
+				body := f.Body
+				if _, text, ok := strings.Cut(body, "\n---\n"); ok && strings.HasPrefix(body, "---\n") {
+					body = text
+				}
+				plan["summary"] = excerpt(body, 480)
+			case strings.HasPrefix(f.Path, "docs/adr/"):
+				name := strings.TrimPrefix(f.Path, "docs/adr/")
+				if strings.HasPrefix(name, "ADR-") && len(name) >= 8 {
+					doc["current"] = "adr show " + name[:8]
+				}
+			case f.Path == "openspec/architecture.yaml":
+				doc["current"] = "arch trace"
+			default:
+				if _, rest, ok := strings.Cut(f.Path, "/specs/"); ok {
+					capability, _, _ := strings.Cut(rest, "/")
+					doc["current"] = "spec show " + capability
+				}
+			}
+			docs = append(docs, doc)
+		}
+		plan["snapshot"] = docs
+		return plan, files
+	}
+	return object{"available": false, "request": t.Request}, files
+}
