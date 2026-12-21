@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Агент-Координатор (Chief Coordinator) и оркестрация параллельных волн: Event Coalescer, Per-Turn CLI Resume, листовой stdlib-клиент ACP ([ADR-0032](../../../docs/adr/ADR-0032-acp-transport-and-coordinator-client.md)), структурированные Action Cards, кумулятивный уровень контроля A0–A4 и делегирование решений с операторским `override` и калибровкой доверия ([ADR-0029](../../../docs/adr/ADR-0029-control-level-and-a0-a4-gates.md)), атомарный `resumeDispatch`, монотонный watchdog, а также монотонные волны Progent, детерминированный `Shared Convention Block`, диагностика перекрытий и DAG-слои ([ADR-0035](../../../docs/adr/ADR-0035-wave-conventions-and-dag-scheduling.md)).
+Агент-Координатор (Chief Coordinator) и оркестрация параллельных волн: Event Coalescer, Per-Turn CLI Resume, листовой stdlib-клиент ACP ([ADR-0032](../../../docs/adr/ADR-0032-acp-transport-and-coordinator-client.md)) и ACP Wave 2 Client Gatekeeper ([ADR-0042](../../../docs/adr/ADR-0042-acp-wave2-client-gatekeeper.md)), структурированные Action Cards, кумулятивный уровень контроля A0–A4, делегирование решений с операторским `override`, калибровка доверия ([ADR-0029](../../../docs/adr/ADR-0029-control-level-and-a0-a4-gates.md)) и динамическая калибровка Hedwig с Anti-Rubber-Stamp Guard ([ADR-0043](../../../docs/adr/ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md)), атомарный `resumeDispatch`, монотонный watchdog, а также монотонные волны Progent, детерминированный `Shared Convention Block`, диагностика перекрытий и DAG-слои ([ADR-0035](../../../docs/adr/ADR-0035-wave-conventions-and-dag-scheduling.md)).
 
 ## Requirements
 
@@ -307,3 +307,24 @@ Desk SHALL транслировать события активного хода
 - Test: `internal/desk/runtime/wave_convention_test.go#TestDiagnoseWaveParallelismDAGLayersDeterministic`
 - Test: `internal/desk/transaction/wave_test.go#TestWaveConventionBlockIntegration`
 - Test: `internal/desk/transaction/wave_test.go#TestWaveDiagnoseAndActiveConflictLayers`
+
+### Requirement: ACP Wave 2 Client Gatekeeper: write-time контроль paths, LoopDetector и read-only MCP (ADR-0042)
+
+Компонент `coordinator` (`internal/coordinator/acp/gatekeeper.go`, `internal/coordinator/acp/protocol.go`, `internal/coordinator/acp/client.go`) SHALL проверять входящие запросы `session/request_permission` через `Gatekeeper.EvaluatePermission` (подключаемый через `WithGatekeeper`) с контролем `WorktreeRoot` и `AllowedPaths`, защитой `.git` и `openspec/specs`, белым списком read-only shell-команд при `DenyShellWrites`, отказом на неизвестных инструментах и возвратом `CancelledPermission` при отсутствии опции отказа, вести ограниченный журнал `AuditLog`, останавливать повторяющиеся вызовы и ошибки в скользящем окне `LoopDetector` (`DefaultMaxIdenticalCalls = 3`, `DefaultLoopWindow = 12`) и вызывать `ValidateReadOnlyMCPServers` в `Client.NewSession` для отклонения не-read-only, мутирующих или не-loopback MCP-серверов без добавления внешних зависимостей согласно [ADR-0042](../../../docs/adr/ADR-0042-acp-wave2-client-gatekeeper.md).
+
+#### Scenario: Write-time проверка AllowedPaths, защищённых зон, read-only shell и fail-closed отказа
+
+- **WHEN** `Gatekeeper.EvaluatePermission` и `WithGatekeeper` получают запросы на запись в пределах и за пределами `AllowedPaths`, правку `.git` или `openspec/specs`, read-only и мутирующие команды shell, неизвестный инструмент либо запрос без подходящего `OptionID`
+- **THEN** разрешаются только операции в пределах `WorktreeRoot`/`AllowedPaths` и allowlist read-only команд, записи вне области, в `.git`/`openspec/specs`, мутирующий shell и неизвестные инструменты отклоняются с записью в `AuditLog`, а при отсутствии опции отказа возвращается `CancelledPermission`
+- Test: `internal/coordinator/acp/gatekeeper_test.go#TestGatekeeperWritePathPolicyAndProtectedPaths`
+- Test: `internal/coordinator/acp/gatekeeper_test.go#TestGatekeeperReadOnlyAndUnknownTools`
+- Test: `internal/coordinator/acp/gatekeeper_test.go#TestGatekeeperShellCommandPolicy`
+- Test: `internal/coordinator/acp/gatekeeper_test.go#TestWithGatekeeperOptionFailClosedWithoutRejectOption`
+
+#### Scenario: Обнаружение циклов в LoopDetector и валидация loopback/read-only MCP в Client.NewSession
+
+- **WHEN** `LoopDetector` получает `>= 3` подряд одинаковых вызова или одинаковых ошибок в скользящем окне (включая конкурентный доступ), а `ValidateReadOnlyMCPServers` и `Client.NewSession` проверяют конфигурации `stdio` и `http`/`sse` MCP-серверов
+- **THEN** `LoopDetector` выставляет `LoopDetected == true` и переводит решение `Gatekeeper` в `loop_detected`, а `Client.NewSession` пропускает только `readOnly: true` серверы на loopback URL или secret-free `stdio` и отклоняет write-скоупы, внешние хосты и неразрешённые секреты до отправки JSON-RPC
+- Test: `internal/coordinator/acp/gatekeeper_test.go#TestLoopDetectorConsecutiveWindowErrorsAndConcurrency`
+- Test: `internal/coordinator/acp/gatekeeper_test.go#TestValidateReadOnlyMCPServers`
+- Test: `internal/coordinator/acp/gatekeeper_test.go#TestClientIntegrationWithGatekeeperAndMCPValidation`

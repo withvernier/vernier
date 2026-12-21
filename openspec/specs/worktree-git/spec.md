@@ -534,3 +534,23 @@ Desk SHALL проверять актуальность одиночного и �
 - **THEN** полное разрешение формирует валидный `treeOID` во временном индексе без изменения веток и checkout, частичное разрешение, маркеры и delete/modify откатываются к ошибке конфликта `git merge-tree`, а чистое слияние не запускает `mergiraf`
 - Test: `internal/gitcheck/merge/structural_test.go#TestWriteMergeTreeWithStructuralResolvesConflictContactlessly`
 - Test: `internal/gitcheck/merge/structural_test.go#TestWriteMergeTreeWithStructuralFallsBackFailClosed`
+
+### Requirement: Frozen holdout и canary проверки с fail-closed защитой ProtectedPaths (ADR-0044)
+
+Компонент `merge` (`internal/desk/mergepolicy/parse.go`, `internal/desk/mergepolicy/holdout.go`) SHALL поддерживать опциональные поля `holdout`, `canary` и `protected_paths` в `mergepolicy.Check` (JSON и YAML со строгой валидацией шаблонов путей), безусловно включать все holdout и canary проверки в `Check.MatchesPaths` и `SelectChecksWithHoldouts` независимо от фильтра `paths` и возвращать нарушения `HoldoutViolation` через `ValidateHoldoutIntegrity`/`ValidateNamedHoldoutIntegrity` при любом пересечении диффа с `ProtectedPaths` для fail-closed блокировки подмены тестов на A4 согласно [ADR-0044](../../../docs/adr/ADR-0044-openspec-invariants-and-holdout-checks.md).
+
+#### Scenario: Разбор holdout/canary правил и безусловный отбор в SelectChecksWithHoldouts
+
+- **WHEN** `mergepolicy.Parse` разбирает валидные и невалидные конфигурации `holdout`/`canary`/`protected_paths`, а `SelectChecksWithHoldouts` отбирает проверки для узкого диффа
+- **THEN** валидные правила проходят JSON/YAML round-trip, небезопасные `protected_paths` отклоняются, а все `holdout`/`canary` проверки включаются безусловно без дублей и с сохранением порядка независимо от `paths`
+- Test: `internal/desk/mergepolicy/holdout_test.go#TestParseHoldoutAndCanaryChecks`
+- Test: `internal/desk/mergepolicy/holdout_test.go#TestCheckYAMLRoundTripWithHoldoutFields`
+- Test: `internal/desk/mergepolicy/holdout_test.go#TestParseRejectsInvalidHoldoutConfig`
+- Test: `internal/desk/mergepolicy/holdout_test.go#TestIsAlwaysRunCheckAndMatchesPaths`
+- Test: `internal/desk/mergepolicy/holdout_test.go#TestSelectChecksWithHoldouts`
+
+#### Scenario: Fail-closed обнаружение модификации ProtectedPaths в ValidateHoldoutIntegrity
+
+- **WHEN** `ValidateHoldoutIntegrity` и `ValidateNamedHoldoutIntegrity` проверяют дифф, затрагивающий файл или glob из `ProtectedPaths` holdout или canary проверки
+- **THEN** валидатор возвращает структурированные записи `HoldoutViolation` с типом (`holdout`/`canary`), именем проверки, нарушенным путём и шаблоном, а непересекающиеся диффы возвращают пустой список нарушений
+- Test: `internal/desk/mergepolicy/holdout_test.go#TestValidateHoldoutIntegrity`

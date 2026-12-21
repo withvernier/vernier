@@ -324,3 +324,14 @@ traces:
   - {component: spec-catalog, file: internal/langast/blob_cache.go, symbol: GitBlobOID, test: internal/langast/blob_cache_test.go#TestGitBlobOIDMatchesGitFormat}
   - {component: gitcheck, file: internal/gitcheck/merge/structural.go, symbol: TryResolveFile, test: internal/gitcheck/merge/structural_test.go#TestStructuralMergerMockSuccessPreservesExtensionAndArgs}
   - {component: gitcheck, file: internal/gitcheck/merge/structural.go, symbol: DetectMergiraf, test: internal/gitcheck/merge/structural_test.go#TestDetectMergiraf}
+  - {component: coordinator, file: internal/coordinator/acp/gatekeeper.go, symbol: EvaluatePermission, test: internal/coordinator/acp/gatekeeper_test.go#TestGatekeeperWritePathPolicyAndProtectedPaths}
+  - {component: coordinator, file: internal/coordinator/acp/protocol.go, symbol: ValidateReadOnlyMCPServers, test: internal/coordinator/acp/gatekeeper_test.go#TestValidateReadOnlyMCPServers}
+  - {component: coord, file: internal/desk/coord/hedwig.go, symbol: EvaluateHedwigCalibration, test: internal/desk/coord/hedwig_test.go#TestEvaluateHedwigCalibrationPromoteAndCeiling}
+  - {component: coord, file: internal/desk/coord/hedwig.go, symbol: EvaluateAntiRubberStamp, test: internal/desk/coord/hedwig_test.go#TestEvaluateAntiRubberStamp}
+  - {component: coord, file: internal/desk/coord/autonomy.go, symbol: EvaluateAutonomyGateWithHedwig, test: internal/desk/coord/autonomy_test.go#TestEvaluateAutonomyGateWithHedwig}
+  - {component: spec-catalog, file: internal/openspec/invariants.go, symbol: ParseSpecInvariants, test: internal/openspec/invariants_test.go#TestParseSpecInvariantsValidAndFenced}
+  - {component: spec-catalog, file: internal/openspec/invariants.go, symbol: ValidateInvariants, test: internal/openspec/invariants_test.go#TestValidateInvariantsDuplicateIDAndMissingVerification}
+  - {component: merge, file: internal/desk/mergepolicy/holdout.go, symbol: ValidateHoldoutIntegrity, test: internal/desk/mergepolicy/holdout_test.go#TestValidateHoldoutIntegrity}
+  - {component: merge, file: internal/desk/mergepolicy/holdout.go, symbol: SelectChecksWithHoldouts, test: internal/desk/mergepolicy/holdout_test.go#TestSelectChecksWithHoldouts}
+  - {component: ui-api, file: web/src/lib/reality-graph/working-set.ts, symbol: computeWorkingSetProjection, test: "web/src/lib/reality-graph/working-set.test.ts#focuses on selected task, its 1-hop neighbors, and 2nd-step ADR/OpenSpec of touched C4 components"}
+  - {component: ui-api, file: web/src/lib/reality-graph/working-set.ts, symbol: filterGraphToWorkingSet, test: "web/src/lib/reality-graph/working-set.test.ts#preserves only internal working-set edges and does not mutate the original graph"}

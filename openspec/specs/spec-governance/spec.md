@@ -268,7 +268,7 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 
 #### Scenario: Экспорт репозитория в VitePress содержит все C4-компоненты, спецификации и ADR
 - **WHEN** выполняется генерация портала VitePress через `scripts/gen_pages.go` (`make pages` / `make test-pages`)
-- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 24 компонента C4, 8 спецификаций OpenSpec, 41 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
+- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 24 компонента C4, 8 спецификаций OpenSpec, 45 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
 - **Test**: `scripts/gen_pages_test.go#TestGenerateVitePressDocsFromOpenSpecAndADRs`
 - Test: `scripts/pagesgen/pagesgen_test.go#TestGenerateVitePressDiataxisSectionsAndGettingStartedFallback`
 - Test: `scripts/pagesgen/vitepress_i18n_test.go#TestGenerateVitePressMultilingualLocalesFromRepo`
@@ -403,3 +403,21 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - Test: `internal/langast/blob_cache_test.go#TestBlobCacheMutationIsolation`
 - Test: `internal/langast/blob_cache_test.go#TestBlobCacheLRUEvictionAndReset`
 - Test: `internal/langast/blob_cache_test.go#TestBlobCacheConcurrentRaceSafety`
+
+### Requirement: Декларативные инварианты INV-* в OpenSpec и проверка в Bundle.Validate (ADR-0044)
+
+Компонент `spec-catalog` (`internal/openspec/invariants.go`, `internal/openspec/bundle.go`) SHALL разбирать декларативные блоки `### Invariant: INV-NNN <title>` функцией `ParseSpecInvariants` с игнорированием fenced code blocks, проверять в `ValidateInvariants` и `Bundle.Validate` глобальную уникальность идентификаторов `INV-NNN` (`duplicate_invariant_id`) и наличие не менее одной привязки `- Test:` или `- Property:` (`missing_invariant_verification`) для каждого объявленного инварианта, сохраняя обратную совместимость для спецификаций без инвариантов согласно [ADR-0044](../../../docs/adr/ADR-0044-openspec-invariants-and-holdout-checks.md).
+
+#### Scenario: Разбор INV-* с пропуском fenced-блоков и обратная совместимость каталога без инвариантов
+
+- **WHEN** `ParseSpecInvariants` и `ValidateInvariants` обрабатывают спецификацию с валидными блоками `INV-*`, заголовками внутри fenced code blocks либо документ без единого инварианта
+- **THEN** парсер извлекает только реальные блоки инвариантов с их `- Test:` и `- Property:` привязками, игнорируя примеры в fenced-блоках, а спецификации без инвариантов проходят валидацию без ошибок
+- Test: `internal/openspec/invariants_test.go#TestParseSpecInvariantsValidAndFenced`
+- Test: `internal/openspec/invariants_test.go#TestValidateInvariantsBackwardCompatibility`
+
+#### Scenario: Отклонение дубликатов INV-* и инвариантов без верификации в ValidateInvariants и Bundle.Validate
+
+- **WHEN** в одной или нескольких спецификациях повторяется идентификатор `INV-NNN` либо объявлен инвариант без единой директивы `- Test:` или `- Property:`
+- **THEN** `ValidateInvariants` возвращает структурированные ошибки `duplicate_invariant_id` и `missing_invariant_verification`, а `Bundle.Validate` отклоняет пакет изменения с указанием файла, строки и кода нарушения
+- Test: `internal/openspec/invariants_test.go#TestValidateInvariantsDuplicateIDAndMissingVerification`
+- Test: `internal/openspec/invariants_test.go#TestBundleValidateChecksInvariants`

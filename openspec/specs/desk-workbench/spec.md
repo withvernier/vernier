@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Рабочее пространство Sliding Desk (веб-приложение и нативная оболочка `Vernier.app`): HTTP API Huma v2 / OpenAPI 3.1 / SSE и компактная проекция `state_summary.sql`, 5 бесрамочных оверлеев `DeskOverlayStage`, 12 OKLCH-тем, 9 локалей, глубокие ссылки, канонические листы и нити `DeskFlowLines`, Control Bar и 1-клик обратимость, `TodayShiftOverlay` и телеметрия Review Fatigue ([ADR-0034](../../../docs/adr/ADR-0034-human-oversight-and-diff-flow.md)), 4 режима `GraphOverlay` + Archify, `Architectural Flow Order` и баннер `Intent vs. Diff Drift` ([ADR-0034](../../../docs/adr/ADR-0034-human-oversight-and-diff-flow.md)), честная фильтрация коллизий Stream, упаковка Docker и устойчивость `Vernier.app`.
+Рабочее пространство Sliding Desk (веб-приложение и нативная оболочка `Vernier.app`): HTTP API Huma v2 / OpenAPI 3.1 / SSE и компактная проекция `state_summary.sql`, 5 бесрамочных оверлеев `DeskOverlayStage`, 12 OKLCH-тем, 9 локалей, глубокие ссылки, канонические листы и нити `DeskFlowLines`, Control Bar и 1-клик обратимость, `TodayShiftOverlay` и телеметрия Review Fatigue ([ADR-0034](../../../docs/adr/ADR-0034-human-oversight-and-diff-flow.md)), 4 режима `GraphOverlay`, Archify и виртуальный Working-Set View ([ADR-0045](../../../docs/adr/ADR-0045-working-set-dual-projection-graph.md)), `Architectural Flow Order` и баннер `Intent vs. Diff Drift` ([ADR-0034](../../../docs/adr/ADR-0034-human-oversight-and-diff-flow.md)), честная фильтрация коллизий Stream, упаковка Docker и устойчивость `Vernier.app` с тёмной подложкой Spotlight.
 
 ## Requirements
 
@@ -247,3 +247,33 @@ Sliding Desk SHALL поддерживать прямые URL-ссылки `?open
 - **WHEN** `vrn-desk` запускается с `-listen 0.0.0.0 -public-host 127.0.0.1:8791` внутри контейнера с публикацией порта `127.0.0.1:8791:8791`
 - **THEN** сервер принимает запросы с `Host: 127.0.0.1:8791`, отклоняет посторонние заголовки `Host`, а конфигурация Compose описывает том данных и опциональный профиль `semantic` с сервисом `ollama`
 - Test: `cmd/vrn-desk/main_test.go#TestDockerLoopbackHostHeaderAndPackagingFiles`
+
+### Requirement: Виртуальный Working-Set View (Dual Projection) поверх RealityGraph (ADR-0045)
+
+Компоненты `ui-api` (`web/src/lib/reality-graph/working-set.ts`) и `ui-desk` (`web/src/features/desk/graph-overlay.tsx`, `web/src/features/desk/graph-overlay-controls.tsx`) SHALL строить детерминированную BFS-проекцию `computeWorkingSetProjection` от выбранного узла или активных незакрытых задач с автоматическим 2-м шагом включения смежных `adr` и `openspec` для затронутых `c4_component`, фильтровать граф через `filterGraphToWorkingSet` без мутации исходного `RealityGraph`, отображать в `GraphArchifyToolbar` переключатель Working Set и кликабельный бейдж скрытых фоновых узлов и обеспечивать полную локализацию на 9 языках согласно [ADR-0045](../../../docs/adr/ADR-0045-working-set-dual-projection-graph.md).
+
+#### Scenario: BFS-фокусировка с 2-м шагом ADR/OpenSpec, автовыбор активных задач и немутируемость графа
+
+- **WHEN** `computeWorkingSetProjection` и `filterGraphToWorkingSet` вызываются для выбранной задачи, пустого списка seeds при наличии активных задач, циклического графа либо `hops = 0`
+- **THEN** проекция детерминированно включает seeds, 1-hop соседей и смежные `adr`/`openspec` затронутых C4-компонентов (или автовыбирает активные незакрытые задачи), а отфильтрованный граф сохраняет только внутренние рёбра рабочего набора без изменения исходного `RealityGraph`
+- Test: `web/src/lib/reality-graph/working-set.test.ts#focuses on selected task, its 1-hop neighbors, and 2nd-step ADR/OpenSpec of touched C4 components`
+- Test: `web/src/lib/reality-graph/working-set.test.ts#auto-selects active non-archived non-closed tasks/work when seedNodeIds is empty`
+- Test: `web/src/lib/reality-graph/working-set.test.ts#handles hops=0, cycles, duplicate seeds, and unknown seed IDs deterministically`
+- Test: `web/src/lib/reality-graph/working-set.test.ts#preserves only internal working-set edges and does not mutate the original graph`
+
+#### Scenario: Локализация 9 языков и переключатель Working Set со счётчиком скрытых узлов в GraphOverlay
+
+- **WHEN** `WORKING_SET_DICTIONARY` проверяется по всем 9 локалям, а пользователь включает и отключает Working Set в `GraphArchifyToolbar` и `GraphOverlay`
+- **THEN** все 9 локалей содержат непустые строки с плейсхолдером `{count}`, переключатель сворачивает фоновые узлы с показом кликабельного бейджа скрытых узлов и возвращает полный граф по повторному нажатию
+- Test: `web/src/lib/reality-graph/working-set.test.ts#provides complete localized strings across all 9 locales without missing placeholders`
+- Test: `web/src/lib/reality-graph/working-set.test.ts#renders working-set toggle and hidden background badge in GraphArchifyToolbar and GraphOverlay`
+
+### Requirement: Тёмная подложка .hudWindow и адаптивный тинт нативного macOS Spotlight
+
+Компонент `macos-shell` (`macos/Sources/VernierSearchPreview.swift`) SHALL использовать материал `.hudWindow` с `blendingMode = .behindWindow` и 9-slice `maskImage` в `SearchBackdrop`, применять адаптивный полупрозрачный тинт `windowBackgroundColor` и границу `separatorColor` с учётом `effectiveAppearance` (`darkAqua` и `aqua`) и увеличивать плотность заливки в режимах `highContrast` и `opaque`.
+
+#### Scenario: Проверка материала .hudWindow, адаптивного тинта и режимов контраста в SearchBackdrop
+
+- **WHEN** `VernierSpotlight` подготавливает окно поиска и `SearchBackdrop.setContrast` переключает обычный, высококонтрастный и непрозрачный режимы в светлой и тёмной темах macOS
+- **THEN** `SearchBackdrop` использует `.hudWindow` с `blendingMode = .behindWindow` и `state = .active`, в обычном режиме применяет ненулевой полупрозрачный тинт (`0 < alpha < 1`), усиливает его при `highContrast`, выставляет `alpha == 1` при `opaque` и сохраняет видимую границу в `.aqua` и `.darkAqua`
+- Test: `macos/Tests/SpotlightTests.swift#testBackdrop`
