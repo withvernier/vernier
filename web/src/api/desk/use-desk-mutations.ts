@@ -1,21 +1,27 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { submitTaskDraft, type DraftSubmission } from "./task-files";
 import * as React from "react";
 import { toast } from "sonner";
-import type { Command, CommandRecord, DiffCommentInput, MergeRequest, StateSnapshot } from "@/api/generated/model";
 import { postGitMerge, usePostAction } from "@/api/generated/desk";
+import type { Command, DiffCommentInput, MergeRequest, StateSnapshot } from "@/api/generated/model";
+import { isConflictError, makeCommand, resolveMergeTaskKeys } from "./commands";
 import {
-  isAbortError,
-  isConflictError,
-  makeCommand,
-  resolveMergeTaskKeys,
-  type DeskMergeRequest,
-} from "./commands";
-export { resolveMergeTaskKeys } from "./commands";
-import { executeDeskDecision } from "./decision-refresh";
-import { invalidateDeskState } from "./sse";
-import type { DataMode, DeskInboxItem, DeskTaskItem } from "./types";
+  clearMergeErrorsForCodes,
+  responseRev,
+  runDecideItems,
+  type DeskToastNotifier,
+  type RunDecideItemsDeps,
+} from "./decide-runner";
 import { appendDemoThreadReply, buildDemoCreatedTask } from "./desk-mutation-actions";
+import { invalidateDeskState } from "./sse";
+import { submitTaskDraft, type DraftSubmission } from "./task-files";
+import type { DataMode, DeskInboxItem, DeskTaskItem } from "./types";
+
+export { resolveMergeTaskKeys } from "./commands";
+export {
+  runDecideItems,
+  type DeskToastNotifier,
+  type RunDecideItemsDeps,
+} from "./decide-runner";
 
 interface DeskMutationOptions {
   mode: DataMode;
@@ -26,11 +32,6 @@ interface DeskMutationOptions {
   invalidateAll: (minRev?: number) => Promise<void> | void;
   demoItems: DeskInboxItem[];
   setDemoItems: React.Dispatch<React.SetStateAction<DeskInboxItem[]>>;
-}
-
-function responseRev(res: unknown): number | undefined {
-  const rev = res && typeof res === "object" && "rev" in res ? (res as { rev?: unknown }).rev : undefined;
-  return typeof rev === "number" && Number.isSafeInteger(rev) && rev > 0 ? rev : undefined;
 }
 
 function reportActionError(
@@ -48,175 +49,6 @@ function reportActionError(
     notify.error(errorTitle, {
       description: err instanceof Error ? err.message : String(err),
     });
-  }
-}
-
-const DEFAULT_ACTION_ERROR = "Ошибка отправки команды";
-
-export interface DeskToastNotifier {
-  success: (message: string, opts?: { description?: string }) => void;
-  warning: (message: string, opts?: { description?: string }) => void;
-  error: (message: string, opts?: { description?: string }) => void;
-}
-
-export interface RunDecideItemsDeps {
-  liveReady: boolean;
-  rev: number;
-  snapshot?: StateSnapshot;
-  defaultRepo: string;
-  invalidateAll: (minRev?: number) => Promise<void> | void;
-  invalidateState?: (minRev?: number) => Promise<void> | void;
-  setDemoItems: React.Dispatch<React.SetStateAction<DeskInboxItem[]>>;
-  setMergeErrorsByCode: React.Dispatch<React.SetStateAction<Record<string, string>>>;
-  postAction: (data: Command) => Promise<unknown>;
-  postMerge: (data: DeskMergeRequest) => Promise<unknown>;
-  getCommandStatus?: (commandId: string, signal?: AbortSignal) => Promise<CommandRecord>;
-  pollIntervalMs?: number;
-  pollTimeoutMs?: number;
-  signal?: AbortSignal;
-  backgroundMerge?: boolean;
-  notify?: DeskToastNotifier;
-}
-
-function clearMergeErrorsForCodes(
-  setMergeErrorsByCode: React.Dispatch<React.SetStateAction<Record<string, string>>>,
-  codes: string[],
-) {
-  if (codes.length === 0) return;
-  setMergeErrorsByCode((prev) => {
-    let changed = false;
-    const next = { ...prev };
-    for (const code of codes) {
-      if (code in next) {
-        delete next[code];
-        changed = true;
-      }
-    }
-    return changed ? next : prev;
-  });
-}
-
-function formatMutationError(err: unknown): string {
-  if (err instanceof Error && err.message.trim()) return err.message.trim();
-  if (typeof err === "string" && err.trim()) return err.trim();
-  return DEFAULT_ACTION_ERROR;
-}
-
-function isPendingProposalTarget(item: DeskInboxItem): boolean {
-  const ref = item.liveRef;
-  return Boolean(ref?.letterId) && !ref?.taskId && !ref?.requestId && !ref?.merge && !ref?.critical;
-}
-
-export async function runDecideItems(
-  deps: RunDecideItemsDeps,
-  targets: DeskInboxItem[],
-  verdict: "approved" | "returned",
-  reason?: string,
-  options?: { cleanupWorktree?: boolean; diffComments?: DiffCommentInput[] },
-): Promise<boolean> {
-  const notify: DeskToastNotifier = deps.notify ?? toast;
-  const allProposals = targets.length > 0 && targets.every(isPendingProposalTarget);
-  const dismissToast = targets.length > 1 ? `Отклонено предложений: ${targets.length}` : "Предложение отклонено";
-  const returnSuccess = (n: number) => (allProposals ? dismissToast : `Возвращено на доработку (${n})`);
-
-  if (!deps.liveReady) {
-    const ids = targets.map((t) => t.id);
-    deps.setDemoItems((prev) =>
-      prev.map((item) =>
-        ids.includes(item.id) ? { ...item, status: verdict, unread: false } : item,
-      ),
-    );
-    notify.success(
-      verdict === "approved"
-        ? ids.length > 1
-          ? `Утверждено писем: ${ids.length}`
-          : `Решение по ${targets[0]?.task} утверждено`
-        : returnSuccess(ids.length),
-    );
-    return true;
-  }
-
-  const targetCodes = targets.map((t) => t.task).filter(Boolean);
-  if (verdict === "approved") {
-    clearMergeErrorsForCodes(deps.setMergeErrorsByCode, targetCodes);
-  }
-
-  try {
-    let sawExplicitMergeRev = false;
-    const trackRev = <T,>(res: T): T => {
-      if (responseRev(res) !== undefined) sawExplicitMergeRev = true;
-      else if (res && typeof res === "object" && "result" in res && responseRev((res as { result?: unknown }).result) !== undefined) {
-        sawExplicitMergeRev = true;
-      }
-      return res;
-    };
-    const nextRev = await executeDeskDecision({
-      targets,
-      verdict,
-      reason,
-      initialRev: deps.rev,
-      defaultRepo: deps.defaultRepo,
-      cleanupWorktree: options?.cleanupWorktree,
-      diffComments: options?.diffComments,
-      backgroundMerge: deps.backgroundMerge,
-      postAction: deps.postAction,
-      postMerge: async (data) => trackRev(await deps.postMerge(data)),
-      getCommandStatus: deps.getCommandStatus
-        ? async (id, sig) => trackRev(await deps.getCommandStatus!(id, sig))
-        : undefined,
-      pollIntervalMs: deps.pollIntervalMs,
-      pollTimeoutMs: deps.pollTimeoutMs,
-      signal: deps.signal,
-    }, deps.snapshot);
-    clearMergeErrorsForCodes(deps.setMergeErrorsByCode, targetCodes);
-    const hasMerge = targets.some((t) => Boolean(t.liveRef?.merge));
-    if (hasMerge) {
-      await deps.invalidateAll(sawExplicitMergeRev ? nextRev : undefined);
-    } else {
-      await (deps.invalidateState ?? deps.invalidateAll)(nextRev);
-    }
-    notify.success(
-      verdict === "approved" ? `Подтверждено в vrn-desk (${targets.length})` : returnSuccess(targets.length),
-    );
-    return true;
-  } catch (err) {
-    if (isAbortError(err) || deps.signal?.aborted) return false;
-    const msg = formatMutationError(err);
-    await deps.invalidateAll();
-    if (isConflictError(err)) {
-      const detail = msg.replace(/\.+$/, "").trim();
-      const generic = msg === DEFAULT_ACTION_ERROR || detail.startsWith("Карточка изменилась");
-      const title = targets.length > 1
-        ? "Обработка остановлена"
-        : allProposals
-          ? "Предложение изменилось"
-          : "Карточка изменилась";
-      const guidance = targets.length > 1
-        ? "Часть решений могла сохраниться. Проверьте оставшиеся карточки."
-        : "Проверьте актуальную версию карточки и при необходимости повторите действие.";
-      notify.warning(title, { description: generic ? guidance : `${detail}. ${guidance}` });
-    } else {
-      if (verdict === "approved") {
-        const mergeCodes = targets
-          .filter((t) => Boolean(t.liveRef?.merge))
-          .map((t) => t.task)
-          .filter(Boolean);
-        if (mergeCodes.length > 0) {
-          deps.setMergeErrorsByCode((prev) => {
-            const next = { ...prev };
-            for (const code of mergeCodes) next[code] = msg;
-            return next;
-          });
-        }
-      }
-      notify.error(
-        verdict === "returned"
-          ? allProposals ? "Не удалось отклонить предложение" : "Не удалось вернуть на доработку"
-          : "Не удалось выполнить действие",
-        { description: msg },
-      );
-    }
-    return false;
   }
 }
 
