@@ -113,7 +113,7 @@ func RegisterCoreAPI(api huma.API, opts CoreAPIOptions) {
 		huma.Register(api, huma.Operation{
 			OperationID: "get-revision", Method: http.MethodGet, Path: "/api/revision",
 		}, func(ctx context.Context, _ *struct{}) (*struct{ Body int64 }, error) {
-			rev, err := dbgen.New(opts.Base.DB).GetDeskRev(ctx)
+			rev, err := dbgen.New(opts.Base.db()).GetDeskRev(ctx)
 			return &struct{ Body int64 }{Body: rev}, deskkit.MapAPIError(err)
 		})
 	}
