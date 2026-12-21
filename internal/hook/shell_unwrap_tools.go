@@ -325,9 +325,7 @@ func unwrapXargs(cmd ShellCommand) (ShellCommand, error) {
 				redirs = append(redirs, Redirection{Op: "<", Raw: target, Target: target, Writes: false})
 				j = len(flags)
 			case 'I', 'L', 'n', 'P', 's', 'd', 'E', 'e', 'J':
-				if j+1 < len(flags) {
-					j = len(flags)
-				} else {
+				if j+1 >= len(flags) {
 					if i+1 >= len(args) {
 						return ShellCommand{}, fmt.Errorf("xargs flag -%c missing argument", f)
 					}

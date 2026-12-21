@@ -359,9 +359,7 @@ func unwrapSudo(cmd ShellCommand) (ShellCommand, bool, error) {
 			case 'e', 'l':
 				return ShellCommand{}, false, nil
 			case 'u', 'g', 'C', 'h', 'p', 'r', 't', 'T', 'U', 'D', 'R':
-				if j+1 < len(flags) {
-					j = len(flags)
-				} else {
+				if j+1 >= len(flags) {
 					if i+1 >= len(args) {
 						return ShellCommand{}, false, fmt.Errorf("sudo flag -%c missing argument", f)
 					}

@@ -170,8 +170,9 @@ func (uq *OperatorSearch) snippet(text string) string {
 	if clean == "" {
 		return ""
 	}
-	low, idx := strings.ToLower(clean), -1
-	if idx = strings.Index(low, uq.lower); idx < 0 {
+	low := strings.ToLower(clean)
+	idx := strings.Index(low, uq.lower)
+	if idx < 0 {
 		for _, tok := range uq.tokens {
 			if idx = strings.Index(low, tok); idx >= 0 {
 				break

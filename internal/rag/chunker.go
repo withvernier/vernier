@@ -294,7 +294,6 @@ func flushTableBlock(out *[]string, cur *strings.Builder, blk contentBlock, targ
 			*out = append(*out, strings.TrimSpace(buf.String()))
 			buf.Reset()
 			buf.WriteString(headerBlock)
-			hasRows = false
 		}
 		buf.WriteString("\n" + row)
 		hasRows = true

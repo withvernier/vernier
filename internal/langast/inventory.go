@@ -60,7 +60,7 @@ func (c *Coverage) classify(found bool) {
 const maxSourceBytes = 2 * 1024 * 1024
 
 func scanRepoFiles(absRoot, subDir string, includeTests bool, maxFiles int) ([]parsedRepoFile, Coverage, error) {
-	start := absRoot
+	var start string
 	if scoped := filepath.FromSlash(strings.TrimSpace(subDir)); filepath.IsAbs(scoped) {
 		start = filepath.Clean(scoped)
 	} else {

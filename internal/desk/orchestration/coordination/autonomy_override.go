@@ -164,7 +164,7 @@ func (e *Autonomy) applyOperatorQuestionOverride(ctx context.Context, letterID i
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	q := dbgen.New(tx)
 	qCtx, err := q.AutonomyGetQuestionContext(ctx, letterID)
 	if errors.Is(err, pgx.ErrNoRows) {

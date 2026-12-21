@@ -77,5 +77,5 @@ func (a *Service) PDF(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", "inline; filename=\""+name+"\"")
 	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
-	w.Write(b)
+	_, _ = w.Write(b)
 }
