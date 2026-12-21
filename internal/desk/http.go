@@ -118,112 +118,146 @@ var uiVersion = func() string {
 	return hex.EncodeToString(h.Sum(nil)[:12])
 }()
 
-func resolvePreLockTaskIDs(a *App, ctx context.Context, c Command) []string {
-	seen := make(map[string]struct{})
-	var ids []string
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if !deskkit.IsUUID(id) {
-			return
-		}
-		if _, dup := seen[id]; dup {
-			return
-		}
-		seen[id] = struct{}{}
-		ids = append(ids, id)
-	}
-	q := dbgen.New(a.db)
-	addRef := func(ref string) {
-		ref = strings.TrimSpace(ref)
-		if deskkit.IsUUID(ref) {
-			add(ref)
-			return
-		}
-		upper := strings.ToUpper(ref)
-		if planning.IsTask(upper) {
-			if num, err := strconv.Atoi(strings.TrimPrefix(upper, "VRN-")); err == nil && num > 0 {
-				n32 := int32(num)
-				if id, err := q.SubmitGetTaskIDByNumber(ctx, &n32); err == nil {
-					add(id)
-				}
-			}
-		}
-	}
+type preLockTaskCollector struct {
+	ctx  context.Context
+	q    *dbgen.Queries
+	seen map[string]struct{}
+	ids  []string
+}
 
+func (tc *preLockTaskCollector) add(id string) {
+	id = strings.TrimSpace(id)
+	if !deskkit.IsUUID(id) {
+		return
+	}
+	if _, dup := tc.seen[id]; dup {
+		return
+	}
+	tc.seen[id] = struct{}{}
+	tc.ids = append(tc.ids, id)
+}
+
+func (tc *preLockTaskCollector) addByNumber(num int) {
+	if num <= 0 {
+		return
+	}
+	n32 := int32(num)
+	if id, err := tc.q.SubmitGetTaskIDByNumber(tc.ctx, &n32); err == nil {
+		tc.add(id)
+	}
+}
+
+func (tc *preLockTaskCollector) addRef(ref string) {
+	ref = strings.TrimSpace(ref)
+	if deskkit.IsUUID(ref) {
+		tc.add(ref)
+		return
+	}
+	upper := strings.ToUpper(ref)
+	if !planning.IsTask(upper) {
+		return
+	}
+	if num, err := strconv.Atoi(strings.TrimPrefix(upper, "VRN-")); err == nil {
+		tc.addByNumber(num)
+	}
+}
+
+func resolvePreLockTaskIDs(a *App, ctx context.Context, c Command) []string {
+	tc := &preLockTaskCollector{
+		ctx:  ctx,
+		q:    dbgen.New(a.db),
+		seen: make(map[string]struct{}),
+	}
 	if task := strings.TrimSpace(c.Task); deskkit.IsUUID(task) {
-		add(task)
+		tc.add(task)
 	}
 	switch c.Action {
 	case "approve", "return":
 		if c.ID > 0 {
-			if id, err := q.SubmitGetInboxTaskID(ctx, c.ID); err == nil {
-				add(id)
+			if id, err := tc.q.SubmitGetInboxTaskID(ctx, c.ID); err == nil {
+				tc.add(id)
 			}
 		}
 	case "return_merge":
-		addRef(c.Task)
-		if c.ID > 0 {
-			if rows, err := q.RecheckListApprovedReviewRequests(ctx, []int64{c.ID}); err == nil {
-				for _, row := range rows {
-					add(row.TaskID)
-				}
-			}
-		}
-		if len(ids) == 0 && strings.TrimSpace(c.SHA) != "" {
-			for _, taskID := range a.mergeService().ResolveReturnMergeSHATaskIDs(ctx, q, c.Repo, c.SHA) {
-				add(taskID)
-			}
-		}
+		resolveReturnMergePreLockTasks(a, tc, c)
 	case "answer":
 		if c.ID > 0 {
-			if id, err := q.GetMessageTaskID(ctx, c.ID); err == nil {
-				add(id)
+			if id, err := tc.q.GetMessageTaskID(ctx, c.ID); err == nil {
+				tc.add(id)
 			}
 		}
 	case "close_task":
-		addRef(c.Task)
+		tc.addRef(c.Task)
 	case "decide":
 		for _, id := range a.transactions().ResolveBatchDecisionTaskIDs(ctx, c.Decisions) {
-			add(id)
+			tc.add(id)
 		}
 	case "request_sync":
-		addRef(c.Task)
-		for _, ref := range c.Tasks {
-			addRef(ref)
-		}
-		for _, item := range c.SyncItems {
-			for _, ref := range item.Tasks {
-				addRef(ref)
-			}
-		}
+		resolveRequestSyncPreLockTasks(tc, c)
 	case "receive":
-		if c.ID > 0 {
-			if parent, err := q.SubmitGetReplyParent(ctx, c.ID); err == nil {
-				add(parent.TaskID)
-			}
-		} else if len(ids) == 0 && !transaction.DiscoveredFromLine.MatchString(c.Body) {
-			text := c.Body
-			if start := transaction.QuoteStart.FindStringIndex(text); start != nil {
-				text = text[:start[0]]
-			}
-			if found := transaction.Ticket.FindAllStringSubmatch(c.Title+" "+text, -1); len(found) > 0 {
-				num, _ := strconv.Atoi(found[0][1])
-				for _, f := range found {
-					if f[1] != found[0][1] {
-						num = 0
-					}
-				}
-				if num > 0 {
-					n32 := int32(num)
-					if id, err := q.SubmitGetTaskIDByNumber(ctx, &n32); err == nil {
-						add(id)
-					}
-				}
+		resolveReceivePreLockTasks(tc, c)
+	}
+	slices.Sort(tc.ids)
+	return tc.ids
+}
+
+func resolveReturnMergePreLockTasks(a *App, tc *preLockTaskCollector, c Command) {
+	tc.addRef(c.Task)
+	if c.ID > 0 {
+		if rows, err := tc.q.RecheckListApprovedReviewRequests(tc.ctx, []int64{c.ID}); err == nil {
+			for _, row := range rows {
+				tc.add(row.TaskID)
 			}
 		}
 	}
-	slices.Sort(ids)
-	return ids
+	if len(tc.ids) == 0 && strings.TrimSpace(c.SHA) != "" {
+		for _, taskID := range a.mergeService().ResolveReturnMergeSHATaskIDs(tc.ctx, tc.q, c.Repo, c.SHA) {
+			tc.add(taskID)
+		}
+	}
+}
+
+func resolveRequestSyncPreLockTasks(tc *preLockTaskCollector, c Command) {
+	tc.addRef(c.Task)
+	for _, ref := range c.Tasks {
+		tc.addRef(ref)
+	}
+	for _, item := range c.SyncItems {
+		for _, ref := range item.Tasks {
+			tc.addRef(ref)
+		}
+	}
+}
+
+func resolveReceivePreLockTasks(tc *preLockTaskCollector, c Command) {
+	if c.ID > 0 {
+		if parent, err := tc.q.SubmitGetReplyParent(tc.ctx, c.ID); err == nil {
+			tc.add(parent.TaskID)
+		}
+		return
+	}
+	if len(tc.ids) > 0 || transaction.DiscoveredFromLine.MatchString(c.Body) {
+		return
+	}
+	tc.addByNumber(singleTicketNumberFromMessage(c.Title, c.Body))
+}
+
+func singleTicketNumberFromMessage(title, body string) int {
+	text := body
+	if start := transaction.QuoteStart.FindStringIndex(text); start != nil {
+		text = text[:start[0]]
+	}
+	found := transaction.Ticket.FindAllStringSubmatch(title+" "+text, -1)
+	if len(found) == 0 {
+		return 0
+	}
+	num, _ := strconv.Atoi(found[0][1])
+	for _, f := range found {
+		if f[1] != found[0][1] {
+			return 0
+		}
+	}
+	return num
 }
 
 func preflightActionWithRevFloor(a *App, ctx context.Context, c Command) (*transaction.ActionPreflight, error) {
@@ -295,21 +329,26 @@ func (a *App) change(ctx context.Context, c Command) (transaction.Result, error)
 		}
 		return nil
 	})
-	if err == nil {
-		result.Rev = nextRev
-		kind := eventKindForAction(c.Action)
-		if c.Action == "return_merge" {
-			kind = "decision"
-		}
-		a.stream.Publish(StreamEvent{Rev: nextRev, Kind: kind, Task: result.Task, Letter: result.Letter, Request: result.Request, Private: result.Private})
+	if err != nil {
+		return result, err
 	}
-	if err == nil && result.Delivery == "pending" {
+	a.publishChangeResult(ctx, c, &result, nextRev, event)
+	return result, nil
+}
+
+func (a *App) publishChangeResult(ctx context.Context, c Command, result *transaction.Result, nextRev int64, event *NotifyEvent) {
+	result.Rev = nextRev
+	kind := eventKindForAction(c.Action)
+	if c.Action == "return_merge" {
+		kind = "decision"
+	}
+	a.stream.Publish(StreamEvent{Rev: nextRev, Kind: kind, Task: result.Task, Letter: result.Letter, Request: result.Request, Private: result.Private})
+	if result.Delivery == "pending" {
 		result.Delivery = deliveryFor(a).PublishComment(ctx, result.Request)
 	}
-	if err == nil && event != nil && a.notifier != nil {
+	if event != nil && a.notifier != nil {
 		a.notifier.Notify(*event)
 	}
-	return result, err
 }
 
 func (a *App) Handler(host string) http.Handler {

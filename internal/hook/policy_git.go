@@ -161,6 +161,29 @@ func isReadOnlyGitSimple(sub string, subArgs []string) (bool, string) {
 }
 
 func isReadOnlyGitBranch(subArgs []string) (bool, string) {
+	return isReadOnlyGitListSubcommand(
+		subArgs,
+		classifyGitBranchLongFlag,
+		classifyGitBranchShortFlags,
+		"git branch with positional arguments creates a branch",
+	)
+}
+
+func isReadOnlyGitTag(subArgs []string) (bool, string) {
+	return isReadOnlyGitListSubcommand(
+		subArgs,
+		classifyGitTagLongFlag,
+		classifyGitTagShortFlags,
+		"git tag with positional arguments creates a tag",
+	)
+}
+
+func isReadOnlyGitListSubcommand(
+	subArgs []string,
+	classifyLong func(string) (listMode, takesOptArg, ok bool, reason string),
+	classifyShort func(string) (listMode, ok bool, reason string),
+	positionalErr string,
+) (bool, string) {
 	hasListMode := false
 	positional := 0
 	for j := 0; j < len(subArgs); j++ {
@@ -170,113 +193,110 @@ func isReadOnlyGitBranch(subArgs []string) (bool, string) {
 			break
 		}
 		if strings.HasPrefix(a, "--") {
-			switch {
-			case a == "--delete" || a == "--move" || a == "--copy" || a == "--force" ||
-				a == "--edit-description" || a == "--set-upstream-to" ||
-				strings.HasPrefix(a, "--set-upstream-to=") || a == "--unset-upstream" ||
-				a == "--create-reflog" || a == "--track" || strings.HasPrefix(a, "--track="):
-				return false, fmt.Sprintf("mutating git branch flag %q is not read-only", a)
-			case a == "--list":
-				hasListMode = true
-			case a == "--contains" || a == "--no-contains" || a == "--merged" ||
-				a == "--no-merged" || a == "--points-at":
-				hasListMode = true
-				if j+1 < len(subArgs) && !strings.HasPrefix(subArgs[j+1], "-") {
-					j++
-				}
-			case strings.HasPrefix(a, "--contains=") || strings.HasPrefix(a, "--no-contains=") ||
-				strings.HasPrefix(a, "--merged=") || strings.HasPrefix(a, "--no-merged=") ||
-				strings.HasPrefix(a, "--points-at="):
-				hasListMode = true
-			case a == "--all" || a == "--remotes" || a == "--verbose" || a == "--show-current" ||
-				a == "--color" || a == "--no-color" || a == "--column" || a == "--no-column" ||
-				a == "--abbrev" || a == "--no-abbrev" || a == "--ignore-case" ||
-				strings.HasPrefix(a, "--sort=") || strings.HasPrefix(a, "--format=") ||
-				strings.HasPrefix(a, "--color=") || strings.HasPrefix(a, "--abbrev="):
-				continue
-			default:
-				return false, fmt.Sprintf("unsupported git branch flag %q", a)
+			list, optArg, ok, reason := classifyLong(a)
+			if !ok {
+				return false, reason
+			}
+			hasListMode = hasListMode || list
+			if optArg && j+1 < len(subArgs) && !strings.HasPrefix(subArgs[j+1], "-") {
+				j++
 			}
 			continue
 		}
 		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			for k := 1; k < len(a); k++ {
-				switch a[k] {
-				case 'd', 'D', 'm', 'M', 'c', 'C', 'f', 'u', 't':
-					return false, fmt.Sprintf("mutating git branch flag -%c is not read-only", a[k])
-				case 'l':
-					hasListMode = true
-				case 'a', 'r', 'v', 'i':
-					continue
-				default:
-					return false, fmt.Sprintf("unsupported git branch flag -%c", a[k])
-				}
+			list, ok, reason := classifyShort(a)
+			if !ok {
+				return false, reason
 			}
+			hasListMode = hasListMode || list
 			continue
 		}
 		positional++
 	}
 	if positional > 0 && !hasListMode {
-		return false, "git branch with positional arguments creates a branch"
+		return false, positionalErr
 	}
 	return true, ""
 }
 
-func isReadOnlyGitTag(subArgs []string) (bool, string) {
-	hasListOrVerify := false
-	positional := 0
-	for j := 0; j < len(subArgs); j++ {
-		a := subArgs[j]
-		if a == "--" {
-			positional += len(subArgs) - j - 1
-			break
-		}
-		if strings.HasPrefix(a, "--") {
-			switch {
-			case a == "--list" || a == "--verify":
-				hasListOrVerify = true
-			case a == "--contains" || a == "--no-contains" || a == "--merged" ||
-				a == "--no-merged" || a == "--points-at":
-				hasListOrVerify = true
-				if j+1 < len(subArgs) && !strings.HasPrefix(subArgs[j+1], "-") {
-					j++
-				}
-			case strings.HasPrefix(a, "--contains=") || strings.HasPrefix(a, "--no-contains=") ||
-				strings.HasPrefix(a, "--merged=") || strings.HasPrefix(a, "--no-merged=") ||
-				strings.HasPrefix(a, "--points-at=") || strings.HasPrefix(a, "--sort=") ||
-				strings.HasPrefix(a, "--format="):
-				hasListOrVerify = true
-			case a == "--delete" || a == "--annotate" || a == "--sign" || a == "--force" ||
-				a == "--message" || strings.HasPrefix(a, "--message=") || a == "--file" ||
-				strings.HasPrefix(a, "--file="):
-				return false, fmt.Sprintf("mutating git tag flag %q is not read-only", a)
-			default:
-				return false, fmt.Sprintf("unsupported git tag flag %q", a)
-			}
-			continue
-		}
-		if strings.HasPrefix(a, "-") && len(a) > 1 {
-			for k := 1; k < len(a); k++ {
-				switch a[k] {
-				case 'l', 'v':
-					hasListOrVerify = true
-				case 'n':
-					hasListOrVerify = true
-					k = len(a)
-				case 'd', 'a', 's', 'u', 'f', 'm', 'F':
-					return false, fmt.Sprintf("mutating git tag flag -%c is not read-only", a[k])
-				default:
-					return false, fmt.Sprintf("unsupported git tag flag -%c", a[k])
-				}
-			}
-			continue
-		}
-		positional++
+func classifyGitBranchLongFlag(a string) (listMode, takesOptArg, ok bool, reason string) {
+	switch {
+	case a == "--delete" || a == "--move" || a == "--copy" || a == "--force" ||
+		a == "--edit-description" || a == "--set-upstream-to" ||
+		strings.HasPrefix(a, "--set-upstream-to=") || a == "--unset-upstream" ||
+		a == "--create-reflog" || a == "--track" || strings.HasPrefix(a, "--track="):
+		return false, false, false, fmt.Sprintf("mutating git branch flag %q is not read-only", a)
+	case a == "--list":
+		return true, false, true, ""
+	case a == "--contains" || a == "--no-contains" || a == "--merged" ||
+		a == "--no-merged" || a == "--points-at":
+		return true, true, true, ""
+	case strings.HasPrefix(a, "--contains=") || strings.HasPrefix(a, "--no-contains=") ||
+		strings.HasPrefix(a, "--merged=") || strings.HasPrefix(a, "--no-merged=") ||
+		strings.HasPrefix(a, "--points-at="):
+		return true, false, true, ""
+	case a == "--all" || a == "--remotes" || a == "--verbose" || a == "--show-current" ||
+		a == "--color" || a == "--no-color" || a == "--column" || a == "--no-column" ||
+		a == "--abbrev" || a == "--no-abbrev" || a == "--ignore-case" ||
+		strings.HasPrefix(a, "--sort=") || strings.HasPrefix(a, "--format=") ||
+		strings.HasPrefix(a, "--color=") || strings.HasPrefix(a, "--abbrev="):
+		return false, false, true, ""
+	default:
+		return false, false, false, fmt.Sprintf("unsupported git branch flag %q", a)
 	}
-	if positional > 0 && !hasListOrVerify {
-		return false, "git tag with positional arguments creates a tag"
+}
+
+func classifyGitBranchShortFlags(a string) (listMode, ok bool, reason string) {
+	for k := 1; k < len(a); k++ {
+		switch a[k] {
+		case 'd', 'D', 'm', 'M', 'c', 'C', 'f', 'u', 't':
+			return false, false, fmt.Sprintf("mutating git branch flag -%c is not read-only", a[k])
+		case 'l':
+			listMode = true
+		case 'a', 'r', 'v', 'i':
+			continue
+		default:
+			return false, false, fmt.Sprintf("unsupported git branch flag -%c", a[k])
+		}
 	}
-	return true, ""
+	return listMode, true, ""
+}
+
+func classifyGitTagLongFlag(a string) (listMode, takesOptArg, ok bool, reason string) {
+	switch {
+	case a == "--list" || a == "--verify":
+		return true, false, true, ""
+	case a == "--contains" || a == "--no-contains" || a == "--merged" ||
+		a == "--no-merged" || a == "--points-at":
+		return true, true, true, ""
+	case strings.HasPrefix(a, "--contains=") || strings.HasPrefix(a, "--no-contains=") ||
+		strings.HasPrefix(a, "--merged=") || strings.HasPrefix(a, "--no-merged=") ||
+		strings.HasPrefix(a, "--points-at=") || strings.HasPrefix(a, "--sort=") ||
+		strings.HasPrefix(a, "--format="):
+		return true, false, true, ""
+	case a == "--delete" || a == "--annotate" || a == "--sign" || a == "--force" ||
+		a == "--message" || strings.HasPrefix(a, "--message=") || a == "--file" ||
+		strings.HasPrefix(a, "--file="):
+		return false, false, false, fmt.Sprintf("mutating git tag flag %q is not read-only", a)
+	default:
+		return false, false, false, fmt.Sprintf("unsupported git tag flag %q", a)
+	}
+}
+
+func classifyGitTagShortFlags(a string) (listMode, ok bool, reason string) {
+	for k := 1; k < len(a); k++ {
+		switch a[k] {
+		case 'l', 'v':
+			listMode = true
+		case 'n':
+			return true, true, ""
+		case 'd', 'a', 's', 'u', 'f', 'm', 'F':
+			return false, false, fmt.Sprintf("mutating git tag flag -%c is not read-only", a[k])
+		default:
+			return false, false, fmt.Sprintf("unsupported git tag flag -%c", a[k])
+		}
+	}
+	return listMode, true, ""
 }
 
 func isDangerousGitConfig(kv string) bool {
@@ -305,104 +325,114 @@ func isDangerousGitConfig(kv string) bool {
 }
 
 func checkGitHarnessPerimeter(args []string) (string, bool) {
-	i := 0
-	for i < len(args) {
-		a := args[i]
-		if !strings.HasPrefix(a, "-") || a == "-" {
-			break
-		}
-		switch {
-		case a == "-c":
-			if i+1 < len(args) {
-				if reason, blocked := checkGitConfigOverridePerimeter(args[i+1]); blocked {
-					return reason, true
-				}
-				i += 2
-				continue
-			}
-			i++
-		case strings.HasPrefix(a, "-c") && len(a) > 2:
-			if reason, blocked := checkGitConfigOverridePerimeter(a[2:]); blocked {
-				return reason, true
-			}
-			i++
-		case a == "--config-env":
-			if i+1 < len(args) {
-				if reason, blocked := checkGitConfigOverridePerimeter(args[i+1]); blocked {
-					return reason, true
-				}
-				i += 2
-				continue
-			}
-			i++
-		case strings.HasPrefix(a, "--config-env="):
-			if reason, blocked := checkGitConfigOverridePerimeter(strings.TrimPrefix(a, "--config-env=")); blocked {
-				return reason, true
-			}
-			i++
-		case a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
-			if i+1 < len(args) {
-				if reason, blocked := CheckHarnessPerimeterPath(args[i+1]); blocked {
-					return reason, true
-				}
-				i += 2
-				continue
-			}
-			i++
-		default:
-			for _, cand := range extractPerimeterCandidates(a) {
-				if reason, blocked := CheckHarnessPerimeterPath(cand); blocked {
-					return reason, true
-				}
-			}
-			i++
-		}
+	i, reason, blocked := checkGitGlobalFlagsPerimeter(args)
+	if blocked || i >= len(args) {
+		return reason, blocked
 	}
-	if i >= len(args) {
-		return "", false
-	}
-
 	sub := args[i]
 	subArgs := args[i+1:]
-
 	if reason, blocked := checkGitNoVerify(sub, subArgs); blocked {
 		return reason, true
 	}
 	if reason, blocked := checkGitOutputFlagPerimeter(subArgs); blocked {
 		return reason, true
 	}
+	return checkGitSubcommandPerimeter(sub, subArgs)
+}
 
+func checkGitGlobalFlagsPerimeter(args []string) (int, string, bool) {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if !strings.HasPrefix(a, "-") || a == "-" {
+			break
+		}
+		step, reason, blocked := checkGitGlobalFlagPerimeter(args, i)
+		if blocked {
+			return 0, reason, true
+		}
+		i += step
+	}
+	return i, "", false
+}
+
+func checkGitGlobalFlagPerimeter(args []string, i int) (int, string, bool) {
+	a := args[i]
+	switch {
+	case a == "-c" || a == "--config-env":
+		if i+1 >= len(args) {
+			return 1, "", false
+		}
+		reason, blocked := checkGitConfigOverridePerimeter(args[i+1])
+		return 2, reason, blocked
+	case strings.HasPrefix(a, "-c") && len(a) > 2:
+		reason, blocked := checkGitConfigOverridePerimeter(a[2:])
+		return 1, reason, blocked
+	case strings.HasPrefix(a, "--config-env="):
+		reason, blocked := checkGitConfigOverridePerimeter(strings.TrimPrefix(a, "--config-env="))
+		return 1, reason, blocked
+	case a == "-C" || a == "--git-dir" || a == "--work-tree" || a == "--namespace":
+		if i+1 >= len(args) {
+			return 1, "", false
+		}
+		reason, blocked := CheckHarnessPerimeterPath(args[i+1])
+		return 2, reason, blocked
+	default:
+		reason, blocked := checkArgPerimeterCandidates(a)
+		return 1, reason, blocked
+	}
+}
+
+func checkArgPerimeterCandidates(arg string) (string, bool) {
+	for _, cand := range extractPerimeterCandidates(arg) {
+		if reason, blocked := CheckHarnessPerimeterPath(cand); blocked {
+			return reason, true
+		}
+	}
+	return "", false
+}
+
+func checkGitSubcommandPerimeter(sub string, subArgs []string) (string, bool) {
 	switch sub {
 	case "config":
-		for _, a := range subArgs {
-			key, _, _ := strings.Cut(a, "=")
-			if strings.EqualFold(strings.TrimSpace(key), "core.hookspath") {
-				return "изменение git core.hooksPath запрещено для агента (периметр harness)", true
-			}
-			for _, cand := range extractPerimeterCandidates(a) {
-				if reason, blocked := CheckHarnessPerimeterPath(cand); blocked {
-					return reason, true
-				}
-			}
-		}
+		return checkGitConfigSubcommandPerimeter(subArgs)
 	case "rm", "mv", "restore", "checkout", "add", "reset", "clean", "apply", "am", "stash":
-		for _, a := range subArgs {
-			for _, cand := range extractPerimeterCandidates(a) {
-				if reason, blocked := CheckHarnessPerimeterPath(cand); blocked {
-					return reason, true
-				}
-			}
+		return checkGitMutatingSubcommandPerimeter(sub, subArgs)
+	default:
+		return "", false
+	}
+}
+
+func checkGitConfigSubcommandPerimeter(subArgs []string) (string, bool) {
+	for _, a := range subArgs {
+		key, _, _ := strings.Cut(a, "=")
+		if strings.EqualFold(strings.TrimSpace(key), "core.hookspath") {
+			return "изменение git core.hooksPath запрещено для агента (периметр harness)", true
 		}
-		if sub == "mv" {
-			pos := extractPositionalArgs(subArgs, nil)
-			if len(pos) >= 2 {
-				dst := pos[len(pos)-1]
-				for _, src := range pos[:len(pos)-1] {
-					if reason, blocked := checkJoinedDestinationPerimeter(src, dst); blocked {
-						return reason, true
-					}
-				}
-			}
+		if reason, blocked := checkArgPerimeterCandidates(a); blocked {
+			return reason, true
+		}
+	}
+	return "", false
+}
+
+func checkGitMutatingSubcommandPerimeter(sub string, subArgs []string) (string, bool) {
+	for _, a := range subArgs {
+		if reason, blocked := checkArgPerimeterCandidates(a); blocked {
+			return reason, true
+		}
+	}
+	if sub != "mv" {
+		return "", false
+	}
+	pos := extractPositionalArgs(subArgs, nil)
+	if len(pos) < 2 {
+		return "", false
+	}
+	dst := pos[len(pos)-1]
+	for _, src := range pos[:len(pos)-1] {
+		if reason, blocked := checkJoinedDestinationPerimeter(src, dst); blocked {
+			return reason, true
 		}
 	}
 	return "", false
@@ -421,50 +451,73 @@ func checkGitConfigOverridePerimeter(kv string) (string, bool) {
 	return "", false
 }
 
+var gitCommitValueFlags = map[string]bool{
+	"-m": true, "-F": true, "-C": true, "-c": true, "-S": true, "-t": true, "-u": true,
+	"--message": true, "--file": true, "--reuse-message": true, "--reedit-message": true,
+	"--author": true, "--date": true, "--template": true, "--cleanup": true,
+	"--trailer": true, "--fixup": true, "--squash": true, "--pathspec-from-file": true,
+}
+
 func checkGitNoVerify(sub string, subArgs []string) (string, bool) {
 	const msg = "обход git-хуков через --no-verify/-n запрещён для агента (периметр harness)"
 	switch sub {
 	case "commit":
-		valueFlags := map[string]bool{
-			"-m": true, "-F": true, "-C": true, "-c": true, "-S": true, "-t": true, "-u": true,
-			"--message": true, "--file": true, "--reuse-message": true, "--reedit-message": true,
-			"--author": true, "--date": true, "--template": true, "--cleanup": true,
-			"--trailer": true, "--fixup": true, "--squash": true, "--pathspec-from-file": true,
-		}
-		for j := 0; j < len(subArgs); j++ {
-			a := subArgs[j]
-			if a == "--" {
-				break
-			}
-			if a == "--no-verify" {
-				return msg, true
-			}
-			if valueFlags[a] {
-				j++
-				continue
-			}
-			if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1 {
-				for k := 1; k < len(a); k++ {
-					switch a[k] {
-					case 'n':
-						return msg, true
-					case 'm', 'F', 'C', 'c', 'S', 't', 'u':
-						k = len(a)
-					}
-				}
-			}
+		if hasGitCommitNoVerify(subArgs) {
+			return msg, true
 		}
 	case "push":
-		for _, a := range subArgs {
-			if a == "--" {
-				break
-			}
-			if a == "--no-verify" {
-				return msg, true
-			}
+		if hasGitPushNoVerify(subArgs) {
+			return msg, true
 		}
 	}
 	return "", false
+}
+
+func hasGitCommitNoVerify(subArgs []string) bool {
+	for j := 0; j < len(subArgs); j++ {
+		a := subArgs[j]
+		if a == "--" {
+			return false
+		}
+		if a == "--no-verify" {
+			return true
+		}
+		if gitCommitValueFlags[a] {
+			j++
+			continue
+		}
+		if hasShortNoVerifyFlag(a) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasShortNoVerifyFlag(arg string) bool {
+	if !strings.HasPrefix(arg, "-") || strings.HasPrefix(arg, "--") || len(arg) <= 1 {
+		return false
+	}
+	for k := 1; k < len(arg); k++ {
+		switch arg[k] {
+		case 'n':
+			return true
+		case 'm', 'F', 'C', 'c', 'S', 't', 'u':
+			return false
+		}
+	}
+	return false
+}
+
+func hasGitPushNoVerify(subArgs []string) bool {
+	for _, a := range subArgs {
+		if a == "--" {
+			return false
+		}
+		if a == "--no-verify" {
+			return true
+		}
+	}
+	return false
 }
 
 func checkGitOutputFlagPerimeter(subArgs []string) (string, bool) {

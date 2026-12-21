@@ -8,122 +8,201 @@ import (
 	"strings"
 )
 
+type junitSuiteTotals struct {
+	tests, failures, errors, skipped       string
+	before, failed, errored, skippedBefore int
+}
+
+func (t junitSuiteTotals) matches(c junitCounts) bool {
+	return junitCountMatches(t.tests, c.tests-t.before) &&
+		junitCountMatches(t.failures, c.failures-t.failed) &&
+		junitCountMatches(t.errors, c.errors-t.errored) &&
+		junitCountMatches(t.skipped, c.skipped-t.skippedBefore)
+}
+
+func junitCountMatches(expected string, actual int) bool {
+	return expected == "" || expected == strconv.Itoa(actual)
+}
+
+type junitCounts struct {
+	tests, failures, errors, skipped int
+}
+
+func (c *junitCounts) snapshot(attrs map[string]string) junitSuiteTotals {
+	return junitSuiteTotals{
+		tests: attrs["tests"], failures: attrs["failures"], errors: attrs["errors"], skipped: attrs["skipped"],
+		before: c.tests, failed: c.failures, errored: c.errors, skippedBefore: c.skipped,
+	}
+}
+
+func (c *junitCounts) recordStatus(status string) {
+	switch status {
+	case "failure":
+		c.failures++
+	case "error":
+		c.errors++
+	case "skipped":
+		c.skipped++
+	}
+}
+
+func parseXMLAttrs(raw []xml.Attr) (map[string]string, bool) {
+	attrs := make(map[string]string, len(raw))
+	for _, a := range raw {
+		if _, dup := attrs[a.Name.Local]; dup {
+			return nil, false
+		}
+		attrs[a.Name.Local] = a.Value
+	}
+	return attrs, true
+}
+
+type junitRegressionParser struct {
+	dec    *xml.Decoder
+	runner string
+	file   string
+	name   string
+	exit   int
+	suites []string
+	totals []junitSuiteTotals
+	counts junitCounts
+	offset int
+	root   bool
+	found  bool
+	result RegressionRunResult
+}
+
 // Bun nests describe blocks under a file suite. Its classname lists them in reverse.
 func parseJUnitRegression(raw []byte, runner, file, name string, exit int) RegressionRunResult {
 	invalid := RegressionRunResult{ExitCode: exit, Outcome: OutcomeSetupFailed}
 	if runner != "bun" && runner != "junit" || name == "" || file == "" || exit < 0 || exit > 1 {
 		return invalid
 	}
-	dec := xml.NewDecoder(bytes.NewReader(raw))
-	var suites []string
-	var root, found bool
-	type summary struct {
-		tests, failures, errors, skipped       string
-		before, failed, errored, skippedBefore int
+	p := junitRegressionParser{
+		dec:    xml.NewDecoder(bytes.NewReader(raw)),
+		runner: runner,
+		file:   file,
+		name:   name,
+		exit:   exit,
+		offset: 1,
+		result: RegressionRunResult{ExitCode: exit, Outcome: OutcomeTestNotFound},
 	}
-	var totals []summary
-	tests, failures, errors, skipped := 0, 0, 0, 0
-	offset := 1
-	result := RegressionRunResult{ExitCode: exit, Outcome: OutcomeTestNotFound}
 	for {
-		tok, err := dec.Token()
-		if err == io.EOF && root && len(suites) == 0 {
-			if tests == 0 && exit == 0 {
-				return invalid
-			}
-			if result.Outcome == OutcomePassed && tests-skipped <= 0 {
-				return invalid
-			}
-			return result
+		tok, err := p.dec.Token()
+		if err == io.EOF {
+			return p.finalize(invalid)
 		}
-		if err != nil {
-			return invalid
-		}
-		switch tag := tok.(type) {
-		case xml.StartElement:
-			if tag.Name.Space != "" || root && len(suites) == 0 {
-				return invalid
-			}
-			attrs := map[string]string{}
-			for _, a := range tag.Attr {
-				if _, ok := attrs[a.Name.Local]; ok {
-					return invalid
-				}
-				attrs[a.Name.Local] = a.Value
-			}
-			switch tag.Name.Local {
-			case "testsuites", "testsuite":
-				if tag.Name.Local == "testsuites" && root {
-					return invalid
-				}
-				root = true
-				totals = append(totals, summary{
-					attrs["tests"], attrs["failures"], attrs["errors"], attrs["skipped"],
-					tests, failures, errors, skipped,
-				})
-				if tag.Name.Local == "testsuites" {
-					offset = 2
-				}
-				suites = append(suites, attrs["name"])
-			case "properties", "system-out", "system-err":
-				if !root || dec.Skip() != nil {
-					return invalid
-				}
-			case "testcase":
-				tests++
-				if len(suites) < offset || attrs["name"] == "" {
-					return invalid
-				}
-				status, kind, ok := junitStatus(dec)
-				if !ok {
-					return invalid
-				}
-				switch status {
-				case "failure":
-					failures++
-				case "error":
-					errors++
-				case "skipped":
-					skipped++
-				}
-				match := attrs["classname"] != "" && attrs["classname"]+"#"+attrs["name"] == name && (attrs["file"] == "" || attrs["file"] == file)
-				if runner == "bun" {
-					match = attrs["file"] == file && strings.Join(append(suites[offset:], attrs["name"]), " ") == name
-				}
-				if !match {
-					if status != "skipped" {
-						return invalid
-					}
-					continue
-				}
-				if found {
-					return invalid
-				}
-				found = true
-				count, countErr := strconv.Atoi(attrs["assertions"])
-				result = classifyJUnitCase(status, kind, exit, runner != "bun" || countErr == nil && count > 0)
-			default:
-				return invalid
-			}
-		case xml.EndElement:
-			i := len(suites) - 1
-			t := totals[i]
-			if t.tests != "" && t.tests != strconv.Itoa(tests-t.before) ||
-				t.failures != "" && t.failures != strconv.Itoa(failures-t.failed) ||
-				t.errors != "" && t.errors != strconv.Itoa(errors-t.errored) ||
-				t.skipped != "" && t.skipped != strconv.Itoa(skipped-t.skippedBefore) {
-				return invalid
-			}
-			totals = totals[:i]
-			suites = suites[:i]
-		case xml.CharData:
-			if len(bytes.TrimSpace(tag)) != 0 {
-				return invalid
-			}
-		case xml.Directive:
+		if err != nil || !p.consumeToken(tok) {
 			return invalid
 		}
 	}
+}
+
+func (p *junitRegressionParser) finalize(invalid RegressionRunResult) RegressionRunResult {
+	if !p.root || len(p.suites) != 0 {
+		return invalid
+	}
+	if p.counts.tests == 0 && p.exit == 0 {
+		return invalid
+	}
+	if p.result.Outcome == OutcomePassed && p.counts.tests-p.counts.skipped <= 0 {
+		return invalid
+	}
+	return p.result
+}
+
+func (p *junitRegressionParser) consumeToken(tok xml.Token) bool {
+	switch tag := tok.(type) {
+	case xml.StartElement:
+		return p.consumeStart(tag)
+	case xml.EndElement:
+		return p.consumeEnd()
+	case xml.CharData:
+		return len(bytes.TrimSpace(tag)) == 0
+	case xml.Directive:
+		return false
+	default:
+		return true
+	}
+}
+
+func (p *junitRegressionParser) consumeStart(tag xml.StartElement) bool {
+	if tag.Name.Space != "" || (p.root && len(p.suites) == 0) {
+		return false
+	}
+	attrs, ok := parseXMLAttrs(tag.Attr)
+	if !ok {
+		return false
+	}
+	switch tag.Name.Local {
+	case "testsuites", "testsuite":
+		return p.consumeSuiteStart(tag.Name.Local, attrs)
+	case "properties", "system-out", "system-err":
+		return p.root && p.dec.Skip() == nil
+	case "testcase":
+		return p.consumeTestcase(attrs)
+	default:
+		return false
+	}
+}
+
+func (p *junitRegressionParser) consumeSuiteStart(local string, attrs map[string]string) bool {
+	if local == "testsuites" && p.root {
+		return false
+	}
+	p.root = true
+	p.totals = append(p.totals, p.counts.snapshot(attrs))
+	if local == "testsuites" {
+		p.offset = 2
+	}
+	p.suites = append(p.suites, attrs["name"])
+	return true
+}
+
+func (p *junitRegressionParser) consumeTestcase(attrs map[string]string) bool {
+	p.counts.tests++
+	if len(p.suites) < p.offset || attrs["name"] == "" {
+		return false
+	}
+	status, kind, ok := junitStatus(p.dec)
+	if !ok {
+		return false
+	}
+	p.counts.recordStatus(status)
+	if !p.matchesTestcase(attrs) {
+		return status == "skipped"
+	}
+	if p.found {
+		return false
+	}
+	p.found = true
+	count, countErr := strconv.Atoi(attrs["assertions"])
+	hasAssertion := p.runner != "bun" || (countErr == nil && count > 0)
+	p.result = classifyJUnitCase(status, kind, p.exit, hasAssertion)
+	return true
+}
+
+func (p *junitRegressionParser) matchesTestcase(attrs map[string]string) bool {
+	if p.runner == "bun" {
+		parts := append(p.suites[p.offset:len(p.suites):len(p.suites)], attrs["name"])
+		return attrs["file"] == p.file && strings.Join(parts, " ") == p.name
+	}
+	return attrs["classname"] != "" &&
+		attrs["classname"]+"#"+attrs["name"] == p.name &&
+		(attrs["file"] == "" || attrs["file"] == p.file)
+}
+
+func (p *junitRegressionParser) consumeEnd() bool {
+	if len(p.suites) == 0 {
+		return false
+	}
+	i := len(p.suites) - 1
+	if !p.totals[i].matches(p.counts) {
+		return false
+	}
+	p.totals = p.totals[:i]
+	p.suites = p.suites[:i]
+	return true
 }
 
 func looksLikeJUnitXML(output string) bool {
@@ -137,99 +216,47 @@ func looksLikeJUnitXML(output string) bool {
 // parseJUnitFacts parses a JUnit XML report into TestRunFacts, rejecting truncated or malformed XML.
 func parseJUnitFacts(raw []byte) (TestRunFacts, bool) {
 	dec := xml.NewDecoder(bytes.NewReader(raw))
-	var totals []junitFactsTotals
+	var totals []junitSuiteTotals
 	var root bool
-	tests, failures, errors, skipped := 0, 0, 0, 0
+	var counts junitCounts
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF && root && len(totals) == 0 {
-			passed := tests - skipped - failures - errors
-			failed := failures + errors
+			passed := counts.tests - counts.skipped - counts.failures - counts.errors
+			failed := counts.failures + counts.errors
 			return TestRunFacts{
 				TestsRun:        passed + failed,
 				TestsPassed:     passed,
 				TestsFailed:     failed,
-				TestsSkipped:    skipped,
+				TestsSkipped:    counts.skipped,
 				RunnerCompleted: true,
 			}, true
 		}
 		if err != nil {
-			return TestRunFacts{TestsSkipped: skipped}, false
+			return TestRunFacts{TestsSkipped: counts.skipped}, false
 		}
-		if !consumeJUnitFactsToken(dec, tok, &root, &totals, &tests, &failures, &errors, &skipped) {
-			return TestRunFacts{TestsSkipped: skipped}, false
+		if !consumeJUnitFactsToken(dec, tok, &root, &totals, &counts) {
+			return TestRunFacts{TestsSkipped: counts.skipped}, false
 		}
 	}
-}
-
-type junitFactsTotals struct {
-	tests, failures, errors, skipped       string
-	before, failed, errored, skippedBefore int
 }
 
 func consumeJUnitFactsToken(
 	dec *xml.Decoder,
 	tok xml.Token,
 	root *bool,
-	totals *[]junitFactsTotals,
-	tests, failures, errors, skipped *int,
+	totals *[]junitSuiteTotals,
+	counts *junitCounts,
 ) bool {
 	switch tag := tok.(type) {
 	case xml.StartElement:
-		if tag.Name.Space != "" || (*root && len(*totals) == 0) {
-			return false
-		}
-		attrs := map[string]string{}
-		for _, a := range tag.Attr {
-			if _, dup := attrs[a.Name.Local]; dup {
-				return false
-			}
-			attrs[a.Name.Local] = a.Value
-		}
-		switch tag.Name.Local {
-		case "testsuites", "testsuite":
-			if tag.Name.Local == "testsuites" && *root {
-				return false
-			}
-			*root = true
-			*totals = append(*totals, junitFactsTotals{
-				attrs["tests"], attrs["failures"], attrs["errors"], attrs["skipped"],
-				*tests, *failures, *errors, *skipped,
-			})
-			return true
-		case "properties", "system-out", "system-err":
-			return *root && dec.Skip() == nil
-		case "testcase":
-			if len(*totals) == 0 || attrs["name"] == "" {
-				return false
-			}
-			*tests++
-			status, _, ok := junitStatus(dec)
-			if !ok {
-				return false
-			}
-			switch status {
-			case "failure":
-				*failures++
-			case "error":
-				*errors++
-			case "skipped":
-				*skipped++
-			}
-			return true
-		default:
-			return false
-		}
+		return consumeJUnitFactsStart(dec, tag, root, totals, counts)
 	case xml.EndElement:
 		if len(*totals) == 0 {
 			return false
 		}
 		i := len(*totals) - 1
-		t := (*totals)[i]
-		if t.tests != "" && t.tests != strconv.Itoa(*tests-t.before) ||
-			t.failures != "" && t.failures != strconv.Itoa(*failures-t.failed) ||
-			t.errors != "" && t.errors != strconv.Itoa(*errors-t.errored) ||
-			t.skipped != "" && t.skipped != strconv.Itoa(*skipped-t.skippedBefore) {
+		if !(*totals)[i].matches(*counts) {
 			return false
 		}
 		*totals = (*totals)[:i]
@@ -240,6 +267,46 @@ func consumeJUnitFactsToken(
 		return false
 	default:
 		return true
+	}
+}
+
+func consumeJUnitFactsStart(
+	dec *xml.Decoder,
+	tag xml.StartElement,
+	root *bool,
+	totals *[]junitSuiteTotals,
+	counts *junitCounts,
+) bool {
+	if tag.Name.Space != "" || (*root && len(*totals) == 0) {
+		return false
+	}
+	attrs, ok := parseXMLAttrs(tag.Attr)
+	if !ok {
+		return false
+	}
+	switch tag.Name.Local {
+	case "testsuites", "testsuite":
+		if tag.Name.Local == "testsuites" && *root {
+			return false
+		}
+		*root = true
+		*totals = append(*totals, counts.snapshot(attrs))
+		return true
+	case "properties", "system-out", "system-err":
+		return *root && dec.Skip() == nil
+	case "testcase":
+		if len(*totals) == 0 || attrs["name"] == "" {
+			return false
+		}
+		counts.tests++
+		status, _, ok := junitStatus(dec)
+		if !ok {
+			return false
+		}
+		counts.recordStatus(status)
+		return true
+	default:
+		return false
 	}
 }
 
@@ -269,25 +336,7 @@ func junitStatus(dec *xml.Decoder) (status, kind string, ok bool) {
 		case xml.EndElement:
 			return status, kind, true
 		case xml.StartElement:
-			switch child.Name.Local {
-			case "properties", "system-out", "system-err":
-			case "skipped", "failure", "error":
-				if status != "" || child.Name.Space != "" {
-					return "", "", false
-				}
-				status = child.Name.Local
-				for _, a := range child.Attr {
-					if a.Name.Local == "type" {
-						if kind != "" {
-							return "", "", false
-						}
-						kind = a.Value
-					}
-				}
-			default:
-				return "", "", false
-			}
-			if dec.Skip() != nil {
+			if !consumeJUnitStatusChild(dec, child, &status, &kind) {
 				return "", "", false
 			}
 		case xml.CharData:
@@ -296,6 +345,39 @@ func junitStatus(dec *xml.Decoder) (status, kind string, ok bool) {
 			}
 		}
 	}
+}
+
+func consumeJUnitStatusChild(dec *xml.Decoder, child xml.StartElement, status, kind *string) bool {
+	switch child.Name.Local {
+	case "properties", "system-out", "system-err":
+	case "skipped", "failure", "error":
+		if *status != "" || child.Name.Space != "" {
+			return false
+		}
+		*status = child.Name.Local
+		var ok bool
+		*kind, ok = extractJUnitStatusKind(child.Attr)
+		if !ok {
+			return false
+		}
+	default:
+		return false
+	}
+	return dec.Skip() == nil
+}
+
+func extractJUnitStatusKind(attrs []xml.Attr) (string, bool) {
+	kind := ""
+	for _, a := range attrs {
+		if a.Name.Local != "type" {
+			continue
+		}
+		if kind != "" {
+			return "", false
+		}
+		kind = a.Value
+	}
+	return kind, true
 }
 
 func classifyJUnitCase(status, kind string, exit int, hasAssertion bool) RegressionRunResult {
