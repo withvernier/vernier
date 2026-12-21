@@ -1,5 +1,5 @@
 import {
-  Maximize2, Minus, Network, Plus, Route, ShieldAlert, ShieldCheck, X,
+  Focus, Maximize2, Minus, Network, Plus, Route, ShieldAlert, ShieldCheck, X,
 } from "lucide-react";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
@@ -8,6 +8,7 @@ import { useLocale, useT } from "@/lib/i18n";
 import type {
   GraphLens, KindLensPresetId, NodeKind, ReachDirection, RouteProbeResult,
 } from "@/lib/reality-graph";
+import { getWorkingSetCopy } from "@/lib/reality-graph/working-set";
 
 export type GraphViewMode = "horizon" | "waves" | "layers" | "http";
 export type GraphReachMode = "all" | ReachDirection;
@@ -339,60 +340,62 @@ export interface GraphArchifyToolbarProps {
   routePathLabels: string[];
   onToggleRouteProbe: () => void;
   onClearRouteProbe: () => void;
+  workingSetOnly?: boolean;
+  onToggleWorkingSet?: () => void;
+  workingSetHiddenCount?: number;
 }
 
 export function GraphArchifyToolbar(p: GraphArchifyToolbarProps) {
   const [locale] = useLocale();
   const ru = locale === "ru";
+  const wsCopy = getWorkingSetCopy(locale);
   const reachOptions: Array<{ id: GraphReachMode; label: string }> = [
-    { id: "all", label: ru ? "Все" : "All" },
-    { id: "upstream", label: ru ? "↑ Выше" : "↑ Up" },
-    { id: "downstream", label: ru ? "↓ Ниже" : "↓ Down" },
-    { id: "both", label: ru ? "⇄ Связ." : "⇄ Both" },
+    { id: "all", label: ru ? "Все" : "All" }, { id: "upstream", label: ru ? "↑ Выше" : "↑ Up" },
+    { id: "downstream", label: ru ? "↓ Ниже" : "↓ Down" }, { id: "both", label: ru ? "⇄ Связ." : "⇄ Both" },
   ];
-
   return (
     <div
-      role="toolbar"
-      aria-label={ru ? "Инструменты анализа графа" : "Graph analysis tools"}
-      data-graph-archify-toolbar="true"
-      onClick={(e) => e.stopPropagation()}
+      role="toolbar" aria-label={ru ? "Инструменты анализа графа" : "Graph analysis tools"}
+      data-graph-archify-toolbar="true" onClick={(e) => e.stopPropagation()}
       className={cn(
         "shrink-0 flex flex-wrap items-center gap-x-2.5 gap-y-1.5 text-[11px]",
-        p.embedded
-          ? "desk-glass-island mx-1 mb-1 rounded-2xl px-3 py-1.5"
-          : "border-b border-border-subtle/80 bg-surface-subtle/35 px-4 py-1.5",
+        p.embedded ? "desk-glass-island mx-1 mb-1 rounded-2xl px-3 py-1.5" : "border-b border-border-subtle/80 bg-surface-subtle/35 px-4 py-1.5",
       )}
     >
-      <GraphKindLensGroup
-        ru={ru}
-        availableKinds={p.availableKinds}
-        kindPreset={p.kindPreset}
-        allowedKinds={p.allowedKinds}
-        onSelectKindPreset={p.onSelectKindPreset}
-        onToggleKind={p.onToggleKind}
-      />
+      <GraphKindLensGroup ru={ru} availableKinds={p.availableKinds} kindPreset={p.kindPreset} allowedKinds={p.allowedKinds} onSelectKindPreset={p.onSelectKindPreset} onToggleKind={p.onToggleKind} />
+      {p.onToggleWorkingSet && (
+        <>
+          <span className="hidden sm:inline-block h-3.5 w-px bg-border-subtle" aria-hidden="true" />
+          <div className="inline-flex flex-wrap items-center gap-1" data-working-set-control="true">
+            <button
+              type="button" data-working-set-toggle="true" aria-pressed={Boolean(p.workingSetOnly)} title={wsCopy.tooltip} onClick={p.onToggleWorkingSet}
+              className={cn("inline-flex h-5 items-center gap-1 rounded-md border px-2 font-mono text-[10.5px] font-medium transition-colors cursor-pointer", p.workingSetOnly ? "border-info-border bg-info-bg/75 text-info-fg" : "border-border/75 bg-surface/80 text-muted-foreground hover:border-border-strong hover:text-foreground")}
+            >
+              <Focus className="size-3 shrink-0" />
+              <span>{wsCopy.buttonLabel}</span>
+            </button>
+            {p.workingSetOnly && typeof p.workingSetHiddenCount === "number" && (
+              <button
+                type="button" data-working-set-hidden-badge="true" title={wsCopy.showAllLabel} aria-label={wsCopy.showAllLabel} onClick={p.onToggleWorkingSet}
+                className="inline-flex h-5 items-center gap-1 rounded-md border border-border-subtle bg-surface-subtle/80 px-1.5 font-mono text-[10px] text-muted-foreground transition-colors hover:border-border-strong hover:text-foreground cursor-pointer"
+              >
+                <span>{p.workingSetHiddenCount > 0 ? wsCopy.formatHiddenBadge(p.workingSetHiddenCount) : wsCopy.noHiddenLabel}</span>
+                <X className="size-2.5 shrink-0" />
+              </button>
+            )}
+          </div>
+        </>
+      )}
       {p.reachRootLabel && (
         <>
           <span className="hidden sm:inline-block h-3.5 w-px bg-border-subtle" aria-hidden="true" />
           <div className="inline-flex flex-wrap items-center gap-1" data-bfs-reach="true">
-            <span className="font-mono text-[10px] text-muted-foreground">
-              {p.reachRootLabel} · ↑{p.upstreamCount} / ↓{p.downstreamCount}
-            </span>
+            <span className="font-mono text-[10px] text-muted-foreground">{p.reachRootLabel} · ↑{p.upstreamCount} / ↓{p.downstreamCount}</span>
             <div className="inline-flex items-center rounded-md border border-border/70 bg-surface-subtle/70 p-0.5">
               {reachOptions.map((opt) => (
                 <button
-                  key={opt.id}
-                  type="button"
-                  data-reach-mode={opt.id}
-                  aria-pressed={p.reachMode === opt.id}
-                  onClick={() => p.onReachModeChange(opt.id)}
-                  className={cn(
-                    "inline-flex h-4.5 items-center rounded px-1.5 font-mono text-[10px] transition-colors cursor-pointer",
-                    p.reachMode === opt.id
-                      ? "bg-surface text-foreground font-semibold shadow-2xs"
-                      : "text-muted-foreground hover:text-foreground",
-                  )}
+                  key={opt.id} type="button" data-reach-mode={opt.id} aria-pressed={p.reachMode === opt.id} onClick={() => p.onReachModeChange(opt.id)}
+                  className={cn("inline-flex h-4.5 items-center rounded px-1.5 font-mono text-[10px] transition-colors cursor-pointer", p.reachMode === opt.id ? "bg-surface text-foreground font-semibold shadow-2xs" : "text-muted-foreground hover:text-foreground")}
                 >
                   {opt.label}
                 </button>
@@ -402,16 +405,7 @@ export function GraphArchifyToolbar(p: GraphArchifyToolbarProps) {
         </>
       )}
       <span className="hidden sm:inline-block h-3.5 w-px bg-border-subtle" aria-hidden="true" />
-      <GraphRouteProbeGroup
-        ru={ru}
-        routeActive={p.routeActive}
-        routeSourceLabel={p.routeSourceLabel}
-        routeTargetLabel={p.routeTargetLabel}
-        routeResult={p.routeResult}
-        routePathLabels={p.routePathLabels}
-        onToggleRouteProbe={p.onToggleRouteProbe}
-        onClearRouteProbe={p.onClearRouteProbe}
-      />
+      <GraphRouteProbeGroup ru={ru} routeActive={p.routeActive} routeSourceLabel={p.routeSourceLabel} routeTargetLabel={p.routeTargetLabel} routeResult={p.routeResult} routePathLabels={p.routePathLabels} onToggleRouteProbe={p.onToggleRouteProbe} onClearRouteProbe={p.onClearRouteProbe} />
     </div>
   );
 }
