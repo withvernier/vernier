@@ -99,7 +99,10 @@ ORDER BY due.request_id;
 INSERT INTO harness_merge_log (
     repo, branch, applied_sha, source_sha, merge_kind, task_id, request_id
 ) VALUES ($1, $2, $3, $4, $5, $6, $7)
-ON CONFLICT DO NOTHING;
+ON CONFLICT (repo, branch, applied_sha) DO UPDATE
+SET source_sha = COALESCE(NULLIF(harness_merge_log.source_sha, ''), EXCLUDED.source_sha),
+    task_id    = COALESCE(harness_merge_log.task_id, EXCLUDED.task_id),
+    request_id = COALESCE(harness_merge_log.request_id, EXCLUDED.request_id);
 
 -- name: BranchNoticeListWatched :many
 SELECT DISTINCT u.task_id AS task, u.branch

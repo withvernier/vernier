@@ -469,6 +469,9 @@ func updateDerivedTargetRef(ctx context.Context, repo gitcheck.Repository, p git
 }
 
 func (a *Service) recordReviewedMerge(ctx context.Context, repo gitcheck.Repository, matched gitcheck.Integration, mode, primaryTaskID string, requests []int64) {
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
 	mergeKind := "ff"
 	if mode == gitcheck.MergeModeThreeWay {
 		mergeKind = "three_way"
@@ -477,7 +480,7 @@ func (a *Service) recordReviewedMerge(ctx context.Context, repo gitcheck.Reposit
 	if matched.SyncHead != "" {
 		sourceSHA = matched.SyncHead
 	}
-	appliedSHA, headErr := repo.Head(ctx, repo.Branch)
+	appliedSHA, headErr := repo.Head(logCtx, repo.Branch)
 	if headErr != nil || appliedSHA == "" {
 		appliedSHA = sourceSHA
 	}
@@ -490,7 +493,7 @@ func (a *Service) recordReviewedMerge(ctx context.Context, repo gitcheck.Reposit
 		id := requests[0]
 		reqArg = &id
 	}
-	if logErr := dbgen.New(a.DB).MergeInsertHarnessLog(ctx, dbgen.MergeInsertHarnessLogParams{
+	if logErr := dbgen.New(a.DB).MergeInsertHarnessLog(logCtx, dbgen.MergeInsertHarnessLogParams{
 		Repo:       repo.Key,
 		Branch:     repo.Branch,
 		AppliedSha: appliedSHA,
