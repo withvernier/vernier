@@ -166,7 +166,27 @@ func ValidateReportEvidence(r Report) error {
 			if !c.Passed || c.ExitCode != 0 {
 				return fmt.Errorf("eval: отчёт со статусом passed содержит неуспешную проверку %q", c.Command)
 			}
+			if err := validatePassedTestFacts(c.FactsV1, c.Command); err != nil {
+				return err
+			}
 		}
+		if err := validatePassedTestFacts(r.FactsV1, "report"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validatePassedTestFacts(facts *TestRunFacts, label string) error {
+	if facts == nil {
+		return nil
+	}
+	if !facts.RunnerCompleted {
+		return fmt.Errorf("eval: отчёт со статусом passed содержит незавершённый прогон тестов (%s: runner_completed=false)", label)
+	}
+	if facts.TestsRun <= 0 || facts.TestsPassed <= 0 || facts.TestsFailed > 0 {
+		return fmt.Errorf("eval: отчёт со статусом passed требует выполненных и пройденных тестов (%s: run=%d passed=%d failed=%d)",
+			label, facts.TestsRun, facts.TestsPassed, facts.TestsFailed)
 	}
 	return nil
 }
@@ -199,6 +219,12 @@ func ValidateRegressionEvidence(r RegressionReport) error {
 	if r.Passed {
 		if ok, _, _ := classifyRegressionVerdict(r.BaseRun, r.HeadRun); !ok || r.Verdict != VerdictConfirmed {
 			return fmt.Errorf("eval: несогласованный статус passed в регрессионном отчёте (verdict=%s)", r.Verdict)
+		}
+		if !r.HeadRun.TestExecuted || !r.HeadRun.TestPassed || r.HeadRun.TestSkipped {
+			return errors.New("eval: регрессионный отчёт со статусом passed требует реального прохождения теста на head")
+		}
+		if !r.BaseRun.TestExecuted || !r.BaseRun.TestFailed || r.BaseRun.TestSkipped {
+			return errors.New("eval: регрессионный отчёт со статусом passed требует реального провала теста на base")
 		}
 		if _, err := ValidateIsolatedScenarioReport(r.ScenarioReport, r.Head.CommitSHA, r.Head.TreeSHA); err != nil {
 			return err

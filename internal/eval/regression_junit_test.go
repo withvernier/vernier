@@ -109,3 +109,144 @@ func TestParseJUnitRegressionSuiteErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestParseJUnitRegressionEmptyAndSkippedAttr(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		xml  string
+		exit int
+		want RegressionOutcome
+	}{
+		{
+			name: "empty testsuites with exit 0",
+			xml:  `<testsuites/>`,
+			exit: 0,
+			want: OutcomeSetupFailed,
+		},
+		{
+			name: "empty testsuite with exit 0",
+			xml:  `<testsuite tests="0" failures="0" errors="0"/>`,
+			exit: 0,
+			want: OutcomeSetupFailed,
+		},
+		{
+			name: "mismatched skipped attribute",
+			xml:  `<testsuite tests="1" skipped="1"><testcase classname="a.Foo" name="verify"/></testsuite>`,
+			exit: 0,
+			want: OutcomeSetupFailed,
+		},
+		{
+			name: "truncated xml stream",
+			xml:  `<testsuites><testsuite name="a.Foo"><testcase classname="a.Foo" name="verify"/>`,
+			exit: 0,
+			want: OutcomeSetupFailed,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := parseJUnitRegression([]byte(tc.xml), "junit", "Foo.java", "a.Foo#verify", tc.exit)
+			if r.Outcome != tc.want || r.Passed {
+				t.Fatalf("got %+v, want %s (Passed=false)", r, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseJUnitFactsAndValidation(t *testing.T) {
+	t.Run("normal passing suite with one skipped test", func(t *testing.T) {
+		raw := `<testsuites tests="3" failures="0" errors="0" skipped="1"><testsuite name="s" tests="3" failures="0" errors="0" skipped="1"><testcase name="a"/><testcase name="b"/><testcase name="c"><skipped/></testcase></testsuite></testsuites>`
+		facts, ok := parseJUnitFacts([]byte(raw))
+		if !ok || !facts.RunnerCompleted || facts.TestsRun != 2 || facts.TestsPassed != 2 || facts.TestsFailed != 0 || facts.TestsSkipped != 1 {
+			t.Fatalf("unexpected facts: ok=%v facts=%+v", ok, facts)
+		}
+		if reason := validateJUnitFacts(facts, ok); reason != "" {
+			t.Fatalf("expected valid JUnit facts, got: %s", reason)
+		}
+	})
+
+	t.Run("rejects empty all-skipped failed and truncated reports", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			xml           string
+			wantCompleted bool
+			wantRun       int
+			wantSkipped   int
+		}{
+			{"empty testsuites", `<testsuites/>`, true, 0, 0},
+			{"empty testsuite", `<testsuite tests="0"/>`, true, 0, 0},
+			{"all skipped", `<testsuite tests="2" skipped="2"><testcase name="a"><skipped/></testcase><testcase name="b"><skipped/></testcase></testsuite>`, true, 0, 2},
+			{"failed test on exit 0", `<testsuite tests="1" failures="1"><testcase name="a"><failure type="AssertionError"/></testcase></testsuite>`, true, 1, 0},
+			{"truncated xml", `<testsuites><testsuite><testcase name="a"/>`, false, 0, 0},
+			{"mismatched skipped attr", `<testsuite tests="1" skipped="1"><testcase name="a"/></testsuite>`, false, 0, 0},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				facts, ok := parseJUnitFacts([]byte(tc.xml))
+				if facts.RunnerCompleted != tc.wantCompleted || facts.TestsRun != tc.wantRun || facts.TestsSkipped != tc.wantSkipped {
+					t.Fatalf("facts=%+v ok=%v, want completed=%v run=%d skipped=%d", facts, ok, tc.wantCompleted, tc.wantRun, tc.wantSkipped)
+				}
+				if reason := validateJUnitFacts(facts, ok); reason == "" {
+					t.Fatalf("expected validation failure for %s", tc.name)
+				}
+			})
+		}
+	})
+}
+
+func TestEvaluateJUnitStdoutCommands(t *testing.T) {
+	repo := newGoFixtureRepo(t)
+	ref, _ := repo.commitAll("junit stdout fixture")
+
+	for _, tc := range []struct {
+		name      string
+		cmd       string
+		wantPass  bool
+		wantRun   int
+		wantCompl bool
+	}{
+		{
+			name:      "valid junit report passes with facts_v1",
+			cmd:       `printf '<testsuites><testsuite name="s" tests="2" skipped="1"><testcase name="ok"/><testcase name="sk"><skipped/></testcase></testsuite></testsuites>\n'`,
+			wantPass:  true,
+			wantRun:   1,
+			wantCompl: true,
+		},
+		{
+			name:      "empty testsuites fails even on exit 0",
+			cmd:       `printf '<testsuites/>\n'`,
+			wantPass:  false,
+			wantRun:   0,
+			wantCompl: true,
+		},
+		{
+			name:      "all skipped fails even on exit 0",
+			cmd:       `printf '<testsuite tests="1" skipped="1"><testcase name="sk"><skipped/></testcase></testsuite>\n'`,
+			wantPass:  false,
+			wantRun:   0,
+			wantCompl: true,
+		},
+		{
+			name:      "truncated junit fails even on exit 0",
+			cmd:       `printf '<testsuites><testsuite><testcase name="ok"/>'`,
+			wantPass:  false,
+			wantRun:   0,
+			wantCompl: false,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rep, err := Evaluate(t.Context(), Request{RepoDir: repo.dir, Ref: ref, Commands: []string{tc.cmd}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rep.Passed != tc.wantPass || rep.Checks[0].ExitCode != 0 || rep.FactsV1 == nil {
+				t.Fatalf("passed=%v exit=%d facts=%+v out=%q", rep.Passed, rep.Checks[0].ExitCode, rep.FactsV1, rep.Checks[0].Output)
+			}
+			if rep.FactsV1.TestsRun != tc.wantRun || rep.FactsV1.RunnerCompleted != tc.wantCompl {
+				t.Fatalf("unexpected facts_v1: %+v", rep.FactsV1)
+			}
+			if tc.wantPass {
+				if err := ValidateReportEvidence(rep); err != nil {
+					t.Fatalf("ValidateReportEvidence failed: %v", err)
+				}
+			}
+		})
+	}
+}
