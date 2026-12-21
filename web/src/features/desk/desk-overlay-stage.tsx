@@ -47,6 +47,11 @@ const LazyAgentChatOverlay = lazyOverlay(
   "AgentChatOverlay",
   "../coordinator/agent-chat-overlay",
 );
+const LazyTodayShiftOverlay = lazyOverlay(
+  () => import("@/features/desk/today-shift-overlay"),
+  "TodayShiftOverlay",
+  "./today-shift-overlay",
+);
 export type DeskOverlayMode =
   | null
   | { kind: "expose" }
@@ -327,15 +332,96 @@ export interface DeskOverlayStageProps {
   chiefChatDraft?: string; onChiefChatDraftChange?: (next: string) => void;
 }
 
-export function DeskOverlayStage(props: DeskOverlayStageProps) {
+function DeskOverlayPanel(props: DeskOverlayStageProps & { mode: Exclude<DeskOverlayMode, null>; openDocIds: string[] }) {
   const tr = useT();
   const {
-    mode, onClose, sheets, focusedSheetId, entities, docs,
+    mode, onClose, onSwitchMode, sheets, focusedSheetId, entities, docs, openDocIds,
     isLive, realityGraph, graphLens, onGraphLensChange, paletteActions,
     onFocusSheet, onCloseSheet, onReorderSheet, onSelectGraphNode,
-    onOpenEntityFromOverlay, onOpenDocFromOverlay,
-    chiefChatDraft, onChiefChatDraftChange,
+    onOpenEntityFromOverlay, onOpenDocFromOverlay, chiefChatDraft, onChiefChatDraftChange,
   } = props;
+
+  if (mode.kind === "expose") {
+    return (
+      <ExposeOverlayPanel
+        key="overlay-expose" sheets={sheets} focusedSheetId={focusedSheetId}
+        entities={entities} docs={docs} realityGraph={realityGraph}
+        onFocusSheet={onFocusSheet} onCloseSheet={onCloseSheet} onReorderSheet={onReorderSheet} onClose={onClose}
+      />
+    );
+  }
+  if (mode.kind === "today") {
+    return (
+      <React.Suspense
+        key="overlay-today"
+        fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">{tr("today.shift.loading")}</div>}
+      >
+        <LazyTodayShiftOverlay isLive={isLive} onClose={onClose} onOpenEntity={onOpenEntityFromOverlay} />
+      </React.Suspense>
+    );
+  }
+  if (mode.kind === "coordinator" || mode.kind === "chat") {
+    return (
+      <React.Suspense
+        key="overlay-chat"
+        fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">{tr("common.loading")}</div>}
+      >
+        <LazyAgentChatOverlay
+          isLive={isLive} draft={chiefChatDraft} onDraftChange={onChiefChatDraftChange}
+          initialSettingsOpen={mode.kind === "coordinator" ? mode.tab === "runners" : Boolean(mode.settingsOpen)}
+          initialSettingsSection={mode.kind === "coordinator" && mode.tab === "runners" ? "runners" : mode.kind === "chat" ? mode.settingsSection : undefined}
+          onClose={onClose} onOpenEntity={onOpenEntityFromOverlay}
+        />
+      </React.Suspense>
+    );
+  }
+  if (mode.kind === "knowledge") {
+    return (
+      <motion.div
+        key="overlay-knowledge" role="dialog" aria-modal="true" aria-label={tr("nav.knowledge")}
+        variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
+        onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-[1040px] flex-col overflow-hidden"
+      >
+        <React.Suspense fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">{tr("overlay.loadingKnowledge")}</div>}>
+          <LazyKnowledgeNavigatorSheet
+            layout="overlay" docs={docs} isLive={isLive} initialMode={mode.tab} openDocIds={openDocIds}
+            onOpenDoc={(docQuery) => { onClose(); onOpenDocFromOverlay(docQuery); }} onCloseSheet={onClose}
+            onOpenSearch={() => onSwitchMode?.({ kind: "search" })}
+          />
+        </React.Suspense>
+      </motion.div>
+    );
+  }
+  if (mode.kind === "graph") {
+    return (
+      <motion.div
+        key="overlay-graph" variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
+        className="flex h-full w-full items-center justify-center overflow-hidden"
+      >
+        <React.Suspense fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">{tr("overlay.loadingGraph")}</div>}>
+          <LazyGraphOverlay
+            embedded open graph={realityGraph} sheets={sheets} focusedSheetId={focusedSheetId}
+            entities={entities} docs={docs} lens={graphLens} onLensChange={onGraphLensChange}
+            onClose={onClose} onSelectNode={onSelectGraphNode}
+            onOpenEntity={(code) => { onClose(); onOpenEntityFromOverlay(code); }}
+          />
+        </React.Suspense>
+      </motion.div>
+    );
+  }
+  return (
+    <motion.div
+      key="overlay-search" role="dialog" aria-modal="true" aria-label={tr("nav.searchTitle")}
+      variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
+      onClick={(e) => e.stopPropagation()} className="w-full max-w-[900px]"
+    >
+      <CommandPalettePanel frameless actions={paletteActions} onClose={onClose} />
+    </motion.div>
+  );
+}
+
+export function DeskOverlayStage(props: DeskOverlayStageProps) {
+  const { mode, onClose, sheets } = props;
   const openDocIds = React.useMemo(
     () => sheets.filter((s): s is Extract<DeskSheet, { kind: "doc" }> => s.kind === "doc").map((s) => s.docQuery),
     [sheets],
@@ -358,84 +444,7 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
           )}
         >
           <AnimatePresence mode="wait">
-            {mode.kind === "expose" && (
-              <ExposeOverlayPanel
-                key="overlay-expose" sheets={sheets} focusedSheetId={focusedSheetId}
-                entities={entities} docs={docs} realityGraph={realityGraph}
-                onFocusSheet={onFocusSheet} onCloseSheet={onCloseSheet} onReorderSheet={onReorderSheet} onClose={onClose}
-              />
-            )}
-            {(mode.kind === "today" || mode.kind === "coordinator" || mode.kind === "chat") && (
-              <React.Suspense
-                key="overlay-chat"
-                fallback={
-                  <div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">
-                    {tr("common.loading")}
-                  </div>
-                }
-              >
-                <LazyAgentChatOverlay
-                  isLive={isLive}
-                  draft={chiefChatDraft}
-                  onDraftChange={onChiefChatDraftChange}
-                  initialSettingsOpen={
-                    mode.kind === "coordinator"
-                      ? mode.tab === "runners"
-                      : mode.kind === "chat"
-                        ? Boolean(mode.settingsOpen)
-                        : false
-                  }
-                  initialSettingsSection={
-                    mode.kind === "coordinator" && mode.tab === "runners"
-                      ? "runners"
-                      : mode.kind === "chat"
-                        ? mode.settingsSection
-                        : undefined
-                  }
-                  onClose={onClose}
-                  onOpenEntity={onOpenEntityFromOverlay}
-                />
-              </React.Suspense>
-            )}
-            {mode.kind === "knowledge" && (
-              <motion.div
-                key="overlay-knowledge" role="dialog" aria-modal="true" aria-label={tr("nav.knowledge")}
-                variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
-                onClick={(e) => e.stopPropagation()} className="flex h-full w-full max-w-[1040px] flex-col overflow-hidden"
-              >
-                <React.Suspense fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">{tr("overlay.loadingKnowledge")}</div>}>
-                  <LazyKnowledgeNavigatorSheet
-                    layout="overlay" docs={docs} isLive={isLive} initialMode={mode.tab} openDocIds={openDocIds}
-                    onOpenDoc={(docQuery) => { onClose(); onOpenDocFromOverlay(docQuery); }} onCloseSheet={onClose}
-                    onOpenSearch={() => props.onSwitchMode?.({ kind: "search" })}
-                  />
-                </React.Suspense>
-              </motion.div>
-            )}
-            {mode.kind === "graph" && (
-              <motion.div
-                key="overlay-graph" variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
-                className="flex h-full w-full items-center justify-center overflow-hidden"
-              >
-                <React.Suspense fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">{tr("overlay.loadingGraph")}</div>}>
-                  <LazyGraphOverlay
-                    embedded open graph={realityGraph} sheets={sheets} focusedSheetId={focusedSheetId}
-                    entities={entities} docs={docs} lens={graphLens} onLensChange={onGraphLensChange}
-                    onClose={onClose} onSelectNode={onSelectGraphNode}
-                    onOpenEntity={(code) => { onClose(); onOpenEntityFromOverlay(code); }}
-                  />
-                </React.Suspense>
-              </motion.div>
-            )}
-            {mode.kind === "search" && (
-              <motion.div
-                key="overlay-search" role="dialog" aria-modal="true" aria-label={tr("nav.searchTitle")}
-                variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
-                onClick={(e) => e.stopPropagation()} className="w-full max-w-[900px]"
-              >
-                <CommandPalettePanel frameless actions={paletteActions} onClose={onClose} />
-              </motion.div>
-            )}
+            <DeskOverlayPanel {...props} mode={mode} openDocIds={openDocIds} />
           </AnimatePresence>
         </motion.div>
       )}

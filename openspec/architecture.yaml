@@ -24,7 +24,7 @@ components:
   - id: ui-api
     name: HTTP/SSE-клиент, проверка входящих событий, модели данных и клиентские графы
     container: mailbox
-    code: [web/src/api, web/src/data, web/src/lib/browser-notifications.ts, web/src/lib/color-coding.ts, web/src/lib/reality-graph, web/src/lib/reality-graph.ts, web/src/lib/runtime-schemas.ts, web/src/lib/stream-entities.ts, web/src/lib/stream-entity-labels.ts, web/src/lib/stream-items.ts, web/src/lib/stream-task-builder.ts, web/src/lib/vernier-insights, web/src/lib/vernier-insights.ts]
+    code: [web/src/api, web/src/data, web/src/lib/activity-timeline.ts, web/src/lib/browser-notifications.ts, web/src/lib/color-coding.ts, web/src/lib/reality-graph, web/src/lib/reality-graph.ts, web/src/lib/runtime-schemas.ts, web/src/lib/stream-entities.ts, web/src/lib/stream-entity-labels.ts, web/src/lib/stream-items.ts, web/src/lib/stream-task-builder.ts, web/src/lib/vernier-insights, web/src/lib/vernier-insights.ts]
     capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
   - id: ui-hq
     name: Чат с агентом, карточки решений, карантин входящих и управление Координатором

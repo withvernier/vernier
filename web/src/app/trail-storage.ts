@@ -117,7 +117,8 @@ export function overlayToPersistedSpace(
 ): PersistedSpace | null {
   if (overlay === null) return { kind: "desk" };
   if (overlay.kind === "search" || overlay.kind === "expose") return null;
-  if (overlay.kind === "today" || overlay.kind === "chat") return { kind: "chat" };
+  if (overlay.kind === "today") return { kind: "today" };
+  if (overlay.kind === "chat") return { kind: "chat" };
   if (overlay.kind === "graph") return { kind: "graph" };
   if (overlay.kind === "knowledge") {
     return { kind: "knowledge", tab: overlay.tab };
@@ -131,6 +132,7 @@ export function persistedSpaceToOverlay(space: PersistedSpace): DeskOverlayMode 
     case "desk":
       return null;
     case "today":
+      return { kind: "today" };
     case "chat":
       return { kind: "chat" };
     case "graph":
