@@ -151,64 +151,80 @@ function matchAffectedPaths(
   }
 }
 
-function collectGoverningContext(
+function collectAdrGoverningSpecs(
   graph: RealityGraph,
-  { c4Map, specMap, addSpec, addAdr }: AffectedContext,
-  directAdrCodes: ReadonlySet<string>,
+  adrNodeId: string,
+  addSpec: AffectedContext["addSpec"],
 ): void {
-  for (const compId of Array.from(c4Map.keys())) {
-    const c4NodeId = `c4:${compId}`;
-    const c4Node =
-      graph.nodesById.get(c4NodeId)?.meta?.c4Node ??
-      graph.c4Nodes.find((c) => c.id === compId);
-    const declaredCaps = c4Node?.capabilities ?? [];
-    for (const cap of declaredCaps) {
-      addSpec(cap);
+  for (const edge of graph.adjByNodeId.get(adrNodeId) ?? []) {
+    if (edge.kind !== "governs_capability") continue;
+    const specId = edge.from === adrNodeId ? edge.to : edge.from;
+    if (graph.nodesById.get(specId)?.kind === "openspec") {
+      addSpec(specId);
     }
-    for (const edge of graph.adjByNodeId.get(c4NodeId) ?? []) {
-      const otherId = edge.from === c4NodeId ? edge.to : edge.from;
-      const other = graph.nodesById.get(otherId);
-      if (!other) continue;
-      if (other.kind === "openspec" && edge.kind === "implements_capability") {
-        addSpec(other.id);
-      } else if (other.kind === "adr" && edge.kind === "governs_component") {
-        addAdr(other.id);
-        if (declaredCaps.length === 0) {
-          for (const adrEdge of graph.adjByNodeId.get(other.id) ?? []) {
-            if (adrEdge.kind !== "governs_capability") continue;
-            const specId =
-              adrEdge.from === other.id ? adrEdge.to : adrEdge.from;
-            if (graph.nodesById.get(specId)?.kind === "openspec") {
-              addSpec(specId);
-            }
-          }
-        }
+  }
+}
+
+function collectComponentGoverningContext(
+  graph: RealityGraph,
+  compId: string,
+  { addSpec, addAdr }: Pick<AffectedContext, "addSpec" | "addAdr">,
+): void {
+  const c4NodeId = `c4:${compId}`;
+  const c4Node =
+    graph.nodesById.get(c4NodeId)?.meta?.c4Node ??
+    graph.c4Nodes.find((c) => c.id === compId);
+  const declaredCaps = c4Node?.capabilities ?? [];
+  for (const cap of declaredCaps) {
+    addSpec(cap);
+  }
+  for (const edge of graph.adjByNodeId.get(c4NodeId) ?? []) {
+    const otherId = edge.from === c4NodeId ? edge.to : edge.from;
+    const other = graph.nodesById.get(otherId);
+    if (!other) continue;
+    if (other.kind === "openspec" && edge.kind === "implements_capability") {
+      addSpec(other.id);
+    } else if (other.kind === "adr" && edge.kind === "governs_component") {
+      addAdr(other.id);
+      if (declaredCaps.length === 0) {
+        collectAdrGoverningSpecs(graph, other.id, addSpec);
       }
     }
+  }
+}
+
+function collectSpecGoverningAdrs(
+  graph: RealityGraph,
+  slug: string,
+  addAdr: AffectedContext["addAdr"],
+): void {
+  const specNodeId = `spec:${slug}`;
+  for (const edge of graph.adjByNodeId.get(specNodeId) ?? []) {
+    const otherId = edge.from === specNodeId ? edge.to : edge.from;
+    const other = graph.nodesById.get(otherId);
+    if (other?.kind === "adr" && edge.kind === "governs_capability") {
+      addAdr(other.id);
+    }
+  }
+}
+
+function collectGoverningContext(
+  graph: RealityGraph,
+  context: AffectedContext,
+  directAdrCodes: ReadonlySet<string>,
+): void {
+  for (const compId of Array.from(context.c4Map.keys())) {
+    collectComponentGoverningContext(graph, compId, context);
   }
 
   // Derive governing OpenSpec capabilities from ADRs directly referenced by task/plan/diff
   for (const adrCode of directAdrCodes) {
-    const adrNodeId = `adr:${adrCode}`;
-    for (const edge of graph.adjByNodeId.get(adrNodeId) ?? []) {
-      if (edge.kind !== "governs_capability") continue;
-      const otherId = edge.from === adrNodeId ? edge.to : edge.from;
-      if (graph.nodesById.get(otherId)?.kind === "openspec") {
-        addSpec(otherId);
-      }
-    }
+    collectAdrGoverningSpecs(graph, `adr:${adrCode}`, context.addSpec);
   }
 
   // Derive governing ADRs from every affected OpenSpec capability
-  for (const slug of Array.from(specMap.keys())) {
-    const specNodeId = `spec:${slug}`;
-    for (const edge of graph.adjByNodeId.get(specNodeId) ?? []) {
-      const otherId = edge.from === specNodeId ? edge.to : edge.from;
-      const other = graph.nodesById.get(otherId);
-      if (other?.kind === "adr" && edge.kind === "governs_capability") {
-        addAdr(other.id);
-      }
-    }
+  for (const slug of Array.from(context.specMap.keys())) {
+    collectSpecGoverningAdrs(graph, slug, context.addAdr);
   }
 }
 
