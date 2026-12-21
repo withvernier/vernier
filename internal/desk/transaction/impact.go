@@ -68,7 +68,7 @@ func (w Work) freeze(c Command, rows []byte) (string, []attachment, error) {
 		limit = 96
 	}
 	if len(c.Spec) > limit<<10 || strings.ContainsRune(c.Spec, 0) || len(c.PDF) > 3 {
-		return "", nil, problem(fmt.Sprintf("Спецификация до %d КиБ и не более трех PDF", limit))
+		return "", nil, problem(fmt.Sprintf("Спецификация до %d КиБ и не более трёх PDF", limit))
 	}
 	var files []attachment
 	if len(c.PDF) > 0 {

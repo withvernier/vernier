@@ -211,7 +211,7 @@ func collectResponseIssues(resp SearchResponse, extraIssues []SearchIssue, issue
 		issues.add("mode_undisclosed", cmp.Or(resp.Limitation, "Поисковый провайдер не раскрыл способ поиска."))
 	}
 	if resp.Truncated > 0 {
-		issues.add("results_truncated", fmt.Sprintf("Часть результатов поиска усечена: скрыто %d совпадений.", resp.Truncated))
+		issues.add("results_truncated", fmt.Sprintf("Часть результатов поиска усечена: скрыто %d %s.", resp.Truncated, pluralRu(resp.Truncated, "совпадение", "совпадения", "совпадений")))
 	}
 	if resp.FilteredOut > 0 {
 		issues.add("results_filtered", fmt.Sprintf("Часть результатов отфильтрована: %d.", resp.FilteredOut))

@@ -90,7 +90,7 @@ final class VernierFloatingRecorder: NSObject {
         let microphone = mode == .microphone
         source.title = microphone
             ? VernierMeetingRecorder.localized("Микрофон", "Microphone")
-            : VernierMeetingRecorder.localized("Линия", "Line")
+            : VernierMeetingRecorder.localized("Звук Mac", "Line")
         source.image = NSImage(systemSymbolName: microphone ? "mic" : "speaker.wave.2", accessibilityDescription: nil)
         source.toolTip = microphone
             ? VernierMeetingRecorder.localized("Переключить на звук Mac", "Switch to Mac audio")
@@ -100,7 +100,7 @@ final class VernierFloatingRecorder: NSObject {
         } else {
             source.isEnabled = false
             source.toolTip = VernierMeetingRecorder.localized(
-                "Для линии нужна macOS 14.2 или новее",
+                "Для записи звука Mac нужна macOS 14.2 или новее",
                 "Line recording requires macOS 14.2 or later"
             )
         }

@@ -934,7 +934,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Обновить Vernier.app? В работе {runs}"
+            "value" : "Обновить Vernier.app? Сейчас выполняется: {runs}"
           }
         },
         "zh-CN" : {
@@ -1406,7 +1406,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Не удалось передать черновик в проект."
+            "value" : "Не удалось передать черновик в проект"
           }
         },
         "zh-CN" : {
@@ -2350,7 +2350,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Процесс завершился с кодом {status}. Авто-восстановление (попытка {attempt}/{max}) через {seconds} с…"
+            "value" : "Процесс завершился с кодом {status}. Автовосстановление (попытка {attempt}/{max}) через {seconds} с…"
           }
         },
         "zh-CN" : {
@@ -2586,7 +2586,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Обновляю WebUI, Go-бинарники и Swift-оболочку (~5 сек, база PostgreSQL сохраняется)."
+            "value" : "Обновление WebUI, Go-бинарников и Swift-оболочки (~5 сек, база PostgreSQL сохраняется)."
           }
         },
         "zh-CN" : {
@@ -9784,7 +9784,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Уведомления запрещены в macOS — открываю Системные настройки"
+            "value" : "Уведомления запрещены в macOS — открытие Системных настроек"
           }
         },
         "zh-CN" : {
@@ -11023,7 +11023,7 @@
         "ru" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Внешний URL (например http://127.0.0.1:8791)"
+            "value" : "Внешний URL (например, http://127.0.0.1:8791)"
           }
         },
         "zh-CN" : {

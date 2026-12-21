@@ -322,7 +322,7 @@ func (e *ChiefEngine) autoExecuteGateA4Merge(
 		}
 	}
 	if sha == "" {
-		return e.leaveGateCardPending(ctx, q, card, "Для A4 авто-слияния требуется sha или request_id")
+		return e.leaveGateCardPending(ctx, q, card, "Для A4 автослияния требуется sha или request_id")
 	}
 	gateIn.CoordinatorActor = true
 	cand := transaction.AutoCandidate{

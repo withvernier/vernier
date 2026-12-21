@@ -95,7 +95,7 @@ func AssessRiskWithPolicy(paths []string, changedLines int, policy RiskPolicy) R
 			profile.Route = RouteStrict
 			profile.PolicyLevel = "A3"
 			profile.Reasons = []string{
-				fmt.Sprintf("Объём изменений превышает порог строгого ревью (%d > %d строк).", changedLines, eff.Thresholds.HighMinLines),
+				fmt.Sprintf("Объём изменений превышает порог строгого ревью (%d > %d %s).", changedLines, eff.Thresholds.HighMinLines, pluralRu(eff.Thresholds.HighMinLines, "строки", "строк", "строк")),
 			}
 			return profile
 		}
@@ -141,10 +141,10 @@ func assessNormalizedPathsWithPolicy(profile RiskProfile, norm []string, eff Ris
 	}
 
 	if profile.FileCount > eff.Thresholds.HighMinFiles {
-		highReasons = append(highReasons, fmt.Sprintf("Затронуто более %d файлов (%d).", eff.Thresholds.HighMinFiles, profile.FileCount))
+		highReasons = append(highReasons, fmt.Sprintf("Затронуто более %d %s (%d).", eff.Thresholds.HighMinFiles, pluralRu(eff.Thresholds.HighMinFiles, "файла", "файлов", "файлов"), profile.FileCount))
 	}
 	if profile.ChangedLines > eff.Thresholds.HighMinLines {
-		highReasons = append(highReasons, fmt.Sprintf("Объём изменений превышает %d строк (%d).", eff.Thresholds.HighMinLines, profile.ChangedLines))
+		highReasons = append(highReasons, fmt.Sprintf("Объём изменений превышает %d %s (%d).", eff.Thresholds.HighMinLines, pluralRu(eff.Thresholds.HighMinLines, "строку", "строки", "строк"), profile.ChangedLines))
 	}
 
 	profile.MatchedRules = matchedRuleNames
@@ -170,7 +170,7 @@ func assessNormalizedPathsWithPolicy(profile RiskProfile, norm []string, eff Ris
 		profile.LightweightEligible = true
 		profile.PolicyLevel = level
 		profile.Reasons = []string{
-			fmt.Sprintf("Затронуты только документация, тесты или текстовые артефакты OpenSpec в пределах порога (%d/%d файлов, %d/%d строк); допустим облегчённый маршрут ревью.", profile.FileCount, eff.Thresholds.LowMaxFiles, profile.ChangedLines, eff.Thresholds.LowMaxLines),
+			fmt.Sprintf("Затронуты только документация, тесты или текстовые артефакты OpenSpec в пределах порога (файлов: %d/%d, строк: %d/%d); допустим облегчённый маршрут ревью.", profile.FileCount, eff.Thresholds.LowMaxFiles, profile.ChangedLines, eff.Thresholds.LowMaxLines),
 		}
 		return profile
 	}
@@ -182,11 +182,11 @@ func assessNormalizedPathsWithPolicy(profile RiskProfile, norm []string, eff Ris
 		profile.Reasons = mediumReasons
 	} else if allLow {
 		profile.Reasons = []string{
-			fmt.Sprintf("Документация/тесты/OpenSpec выходят за порог облегчённого маршрута (%d файлов, %d строк при лимите %d/%d); выбран стандартный маршрут ревью.", profile.FileCount, profile.ChangedLines, eff.Thresholds.LowMaxFiles, eff.Thresholds.LowMaxLines),
+			fmt.Sprintf("Документация/тесты/OpenSpec выходят за порог облегчённого маршрута (%d %s, %d %s при лимите %d/%d); выбран стандартный маршрут ревью.", profile.FileCount, pluralRu(profile.FileCount, "файл", "файла", "файлов"), profile.ChangedLines, pluralRu(profile.ChangedLines, "строка", "строки", "строк"), eff.Thresholds.LowMaxFiles, eff.Thresholds.LowMaxLines),
 		}
 	} else {
 		profile.Reasons = []string{
-			fmt.Sprintf("Затронут рабочий код вне критичных контуров (%d файлов, %d строк); выбран стандартный маршрут ревью.", profile.FileCount, profile.ChangedLines),
+			fmt.Sprintf("Затронут рабочий код вне критичных контуров (%d %s, %d %s); выбран стандартный маршрут ревью.", profile.FileCount, pluralRu(profile.FileCount, "файл", "файла", "файлов"), profile.ChangedLines, pluralRu(profile.ChangedLines, "строка", "строки", "строк")),
 		}
 	}
 	return profile
@@ -456,13 +456,13 @@ func ReconcileCachedResultRisk(cached RiskProfile, paths []string, eff RiskPolic
 			reassessed.Route = RouteStrict
 			reassessed.LightweightEligible = false
 			reassessed.PolicyLevel = MaxPolicyLevel(reassessed.PolicyLevel, "A3")
-			reassessed.Reasons = append(reassessed.Reasons, fmt.Sprintf("Затронуто более %d файлов (%d).", eff.Thresholds.HighMinFiles, actualFiles))
+			reassessed.Reasons = append(reassessed.Reasons, fmt.Sprintf("Затронуто более %d %s (%d).", eff.Thresholds.HighMinFiles, pluralRu(eff.Thresholds.HighMinFiles, "файла", "файлов", "файлов"), actualFiles))
 		} else if actualFiles > eff.Thresholds.LowMaxFiles && reassessed.Tier == RiskLow {
 			reassessed.Tier = RiskMedium
 			reassessed.Route = RouteStandard
 			reassessed.LightweightEligible = false
 			reassessed.Reasons = []string{
-				fmt.Sprintf("Документация/тесты/OpenSpec выходят за порог облегчённого маршрута (%d файлов, %d строк при лимите %d/%d); выбран стандартный маршрут ревью.", actualFiles, cached.ChangedLines, eff.Thresholds.LowMaxFiles, eff.Thresholds.LowMaxLines),
+				fmt.Sprintf("Документация/тесты/OpenSpec выходят за порог облегчённого маршрута (%d %s, %d %s при лимите %d/%d); выбран стандартный маршрут ревью.", actualFiles, pluralRu(actualFiles, "файл", "файла", "файлов"), cached.ChangedLines, pluralRu(cached.ChangedLines, "строка", "строки", "строк"), eff.Thresholds.LowMaxFiles, eff.Thresholds.LowMaxLines),
 			}
 		}
 	}
@@ -494,4 +494,21 @@ func ReconcileCachedResultRisk(cached RiskProfile, paths []string, eff RiskPolic
 		out.PolicyProfile = reassessed.PolicyProfile
 	}
 	return out
+}
+
+func pluralRu(n int, one, few, many string) string {
+	if n < 0 {
+		n = -n
+	}
+	if mod100 := n % 100; mod100 >= 11 && mod100 <= 14 {
+		return many
+	}
+	switch n % 10 {
+	case 1:
+		return one
+	case 2, 3, 4:
+		return few
+	default:
+		return many
+	}
 }

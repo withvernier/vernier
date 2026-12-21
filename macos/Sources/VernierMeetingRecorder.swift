@@ -248,7 +248,7 @@ final class VernierMeetingRecorder: NSWindowController, NSWindowDelegate, WKNavi
     func importAudio(_ source: URL) {
         guard idle else { return }
         importing = true
-        status.stringValue = Self.localized("Копирую аудио…", "Copying audio…")
+        status.stringValue = Self.localized("Копирование аудио…", "Copying audio…")
         updateControls()
         Task { @MainActor in
             do {
