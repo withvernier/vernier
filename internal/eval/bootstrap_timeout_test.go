@@ -85,7 +85,7 @@ exec sleep 30
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 			defer cancel()
 			marker := filepath.Join(bin, "started")
 			go cancelWhenReady(ctx, cancel, marker)

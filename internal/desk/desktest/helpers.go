@@ -281,17 +281,13 @@ func (c *Client) Read(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c.Handler.ServeHTTP(rec, req)
 	var view struct {
-		Data  Snapshot
-		Scope string
+		Data Snapshot
 	}
 	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("state HTTP %d: %s", rec.Code, rec.Body)
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &view); err != nil {
 		t.Fatal(err)
-	}
-	if view.Scope != "" {
-		t.Fatal("OpenViking unexpectedly enabled")
 	}
 	c.Snapshot = view.Data
 }

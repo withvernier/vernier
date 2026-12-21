@@ -22,7 +22,7 @@ import (
 	"vernier/internal/jira"
 )
 
-// PrepareFeatureEnv sets isolated HOME/OV/Jira env vars and returns the temp root and empty repo path.
+// PrepareFeatureEnv sets isolated HOME/Jira env vars and returns the temp root and empty repo path.
 func PrepareFeatureEnv(t *testing.T, prefix, jiraServer string) (root, repoDir string) {
 	t.Helper()
 	if prefix == "" {
@@ -30,7 +30,6 @@ func PrepareFeatureEnv(t *testing.T, prefix, jiraServer string) (root, repoDir s
 	}
 	root = desktest.TempDeskDir(t, prefix)
 	t.Setenv("HOME", root)
-	t.Setenv("VRN_OV_URL", "")
 	t.Setenv("VRN_JIRA_URL", jiraServer)
 	t.Setenv("VRN_JIRA_TOKEN", "")
 	if jiraServer != "" {

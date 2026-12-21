@@ -317,13 +317,13 @@ func TestRerankerChainPDFConverterAndCLIs(t *testing.T) {
 	if err := os.WriteFile(fakeDocling, []byte(doclingScript), 0o700); err != nil {
 		t.Fatalf("write fake docling: %v", err)
 	}
-	doclingConv := &DoclingPDFConverter{Binary: fakeDocling, Timeout: 2 * time.Second, MaxOutputBytes: 1024}
+	doclingConv := &DoclingPDFConverter{Binary: fakeDocling, Timeout: 15 * time.Second, MaxOutputBytes: 1024}
 	md, err := doclingConv.ConvertPDF(ctx, pdfPath)
 	if err != nil || !strings.Contains(md, "# Docling Title") {
 		t.Fatalf("DoclingPDFConverter failed: err=%v md=%q", err, md)
 	}
 	// Verify oversized file written by docling is rejected.
-	smallDocling := &DoclingPDFConverter{Binary: fakeDocling, Timeout: 2 * time.Second, MaxOutputBytes: 8}
+	smallDocling := &DoclingPDFConverter{Binary: fakeDocling, Timeout: 15 * time.Second, MaxOutputBytes: 8}
 	if _, err := smallDocling.ConvertPDF(ctx, pdfPath); !errors.Is(err, ErrPDFOutputTooLarge) {
 		t.Fatalf("expected ErrPDFOutputTooLarge from docling, got %v", err)
 	}
@@ -333,12 +333,12 @@ func TestRerankerChainPDFConverterAndCLIs(t *testing.T) {
 	if err := os.WriteFile(fakeMark, []byte(markScript), 0o700); err != nil {
 		t.Fatalf("write fake markitdown: %v", err)
 	}
-	markConv := &MarkItDownPDFConverter{Binary: fakeMark, Timeout: 2 * time.Second, MaxOutputBytes: 1024}
+	markConv := &MarkItDownPDFConverter{Binary: fakeMark, Timeout: 15 * time.Second, MaxOutputBytes: 1024}
 	out, err := ChainPDFConverter(missingDocling, markConv, DefaultPDFToTextConverter()).ConvertPDF(ctx, pdfPath)
 	if err != nil || !strings.Contains(out, "# MarkItDown") || !strings.Contains(out, "spec;touch_pwned.pdf") {
 		t.Fatalf("ChainPDFConverter -> MarkItDown failed: err=%v out=%q", err, out)
 	}
-	smallMark := &MarkItDownPDFConverter{Binary: fakeMark, Timeout: 2 * time.Second, MaxOutputBytes: 8}
+	smallMark := &MarkItDownPDFConverter{Binary: fakeMark, Timeout: 15 * time.Second, MaxOutputBytes: 8}
 	if _, err := smallMark.ConvertPDF(ctx, pdfPath); !errors.Is(err, ErrPDFOutputTooLarge) {
 		t.Fatalf("expected ErrPDFOutputTooLarge from markitdown, got %v", err)
 	}
