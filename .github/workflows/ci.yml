@@ -58,13 +58,6 @@ jobs:
           "$RUNNER_TEMP/vrn" agent arch check
           "$RUNNER_TEMP/vrn" agent arch check -reflexion -strict
 
-  installer-powershell:
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Verify PowerShell installer with a local mirror
-        run: python scripts/test-release-config.py powershell
-
   quality-verify:
     runs-on: ubuntu-latest
     steps:

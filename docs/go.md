@@ -1,6 +1,6 @@
 # Go в Vernier
 
-В корневом модуле (`go.mod`, Go 1.26) четыре команды в `cmd/` и модульные пакеты в `internal/`, плюс встроенный каталог скилла в `skills/` и генератор статического портала документации в `scripts/pagesgen/` (build tag `pagesgen`).
+В корневом модуле (`go.mod`, Go 1.26) три команды в `cmd/` и модульные пакеты в `internal/`, плюс встроенный каталог скилла в `skills/` и генератор статического портала документации в `scripts/pagesgen/` (build tag `pagesgen`).
 
 Для работы с проектом запустите из его корня `go run ./cmd/vrn-desk -project -repo .` или `vrn desk start`. По умолчанию клиент проверяет ветку `main` (для другой ветки укажите `-branch`). В отдельном терминале можно поднять учебный экземпляр через `go run ./cmd/vrn-desk -port 8792`.
 
@@ -20,7 +20,6 @@
 | [`cmd/vrn`](../cmd/vrn) | Единый CLI (Kong): операторские команды верхнего уровня (`setup`, `init`, `doctor`, `status`, `open`, `desk`, `backup`, `worktree`, `close`), `vrn agent` и скрытый `vrn hook`. |
 | [`cmd/vrn-agent`](../cmd/vrn-agent) | Переходный алиас непривилегированного JSON-клиента агента и интеграционные тесты рабочего цикла. |
 | [`cmd/vrn-desk`](../cmd/vrn-desk) | Локальный HTTP/SSE/MCP сервер на `127.0.0.1`, управление PostgreSQL 17 и `vrn-desk backup`. |
-| [`cmd/vrn-compare`](../cmd/vrn-compare) | Read-only сравнение снимков классического CTX (`go run ./cmd/vrn-compare examples/changed.json`). |
 | [`internal/desk`](../internal/desk) | Модульный сервер Почты ([ADR-0031](adr/ADR-0031-desk-package-boundaries.md)): встроенный UI (`internal/desk/ui`), `RouteRegistry` и deny-by-default ACL (`routes/`), субъекты (`auth/`), структурированные ошибки (`deskkit/`), транзакции (`transaction/`), оркестрация (`orchestration/{mail,search,intake,integration,coordination,branches,delivery,reports,runners}`), `coord/`, `merge/`, `knowledge/`, `integrations/` (MCP/PR), `events/` (SSE), `pgops/` и 38 миграций `goose/v3`. |
 | [`internal/agentcli`](../internal/agentcli) | Дерево команд `vrn agent` и модульные подпакеты (`deskapi/`, `deskclient/`, `deskcmd/`, `contextpack/`, `contextdelta/`, `codecheck/`, `delivery/`, `hooks/`, `ops/`, `workflow/`, `freshness/`). |
 | [`internal/hook`](../internal/hook) | 5-событийные хуки (`agy`/`codex`), парсер shell (`shell_*.go`), политики безопасности (`policy_*.go`), `CoEditTracker`, `TrajectoryTracker`, `StopGate`, сканирование секретов и 2D IFC `taint`. |
@@ -34,7 +33,6 @@
 | [`internal/schedule`](../internal/schedule) и [`internal/langast`](../internal/langast) | Планировщик совместимых частей (MWIS) и многоязычный AST-анализатор (`gotreesitter`). |
 | [`internal/i18n`](../internal/i18n) | Каталоги локализации на 9 языков для CLI и UI ([ADR-0028](adr/ADR-0028-i18n-and-multilingual-docs.md)). |
 | [`internal/jira`](../internal/jira) | Опциональная публикация одного согласованного комментария в Jira при приёмке результата. |
-| [`internal/ctx`](../internal/ctx) и [`internal/acceptance`](../internal/acceptance) | Чтение снимков классического CTX и чистая модель вычисления независимой приёмки без БД и сети. |
 | [`scripts/pagesgen`](../scripts/pagesgen) | Генератор документации VitePress с перезаписью ссылок и экранированием Vue-тегов. |
 
 ## Что происходит при нажатии «Утвердить»

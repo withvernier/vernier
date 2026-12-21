@@ -6,7 +6,6 @@ external:
   - {id: repository, name: Локальный Git и рабочие копии}
   - {id: maildir, name: Каталог входящих файлов .eml}
   - {id: tracker, name: Jira}
-  - {id: hub, name: Снимок задач CTX Hub для сверки}
   - {id: arxiv, name: Каталог научных статей arXiv}
   - {id: openalex, name: Каталог научных публикаций OpenAlex}
   - {id: embeddings, name: Эмбеддинги Ollama или OpenAI API}
@@ -101,11 +100,6 @@ components:
     container: cli
     code: [internal/security, internal/runtimeconfig]
     capabilities: [worktree-git, context-sources]
-  - id: ctx-compare
-    name: Проекция приёмки и сверка снимков CTX
-    container: cli
-    code: [cmd/vrn-compare, internal/ctx, internal/acceptance]
-    capabilities: [work-review]
   - id: gitcheck
     name: Проверки Git и локальное слияние
     container: server
@@ -199,7 +193,6 @@ relations:
   - {from: gitcheck, to: security, label: Читает доверенные лимиты Git и профили PR}
   - {from: jira, to: security, label: Читает доверенные бюджеты запроса и повторов}
   - {from: rag, to: security, label: Читает доверенный таймаут HTTP-эмбеддера}
-  - {from: ctx-compare, to: hub, label: Читает снимок задачи CTX Hub без записи}
   - {from: developer, to: mailbox, label: Читает письма и подтверждает решения}
   - {from: executor, to: cli, label: Вызывает команды от имени исполнителя}
   - {from: mailbox, to: server, label: Запрашивает состояние и отправляет решения по HTTP}
@@ -267,8 +260,6 @@ traces:
   - {component: research, file: internal/research/security.go, symbol: SanitizePaper, test: internal/research/client_test.go#TestTwoPassAuditTextSanitizationAndAbstractClamp}
   - {component: security, file: internal/security/detector.go, symbol: ScanString, test: internal/security/detector_test.go#TestScanStringDetectsStructuredSecretsWithoutLeakingRawValue}
   - {component: security, file: internal/security/audit.go, symbol: AuditText, test: internal/security/audit_test.go#TestAuditTextDetectsUnicodeAndPromptInjectionAndSecrets}
-  - {component: ctx-compare, file: internal/acceptance/project.go, symbol: Project, test: internal/acceptance/project_test.go#TestIndependentResults}
-  - {component: ctx-compare, file: internal/ctx/compare.go, symbol: Compare, test: internal/ctx/compare_test.go#TestOriginalWorkflow}
   - {component: eval, file: internal/eval/evaluator.go, symbol: Evaluate, test: internal/eval/evaluator_test.go#TestEvaluateReadOnlySuccessByTreeSHA}
   - {component: knowledge, file: internal/desk/knowledge/claims_state.go, symbol: CanonicalSourceInputsDigest, test: internal/desk/orchestration/search/claims_test.go#TestClaimsDeletedGitFileMarksStaleInput}
   - {component: desk-transaction, file: internal/desk/transaction/taint.go, symbol: CheckRunAction, test: internal/desk/transaction/taint_test.go#TestTaintPropagationStopStartHandoffAndSideEffects}

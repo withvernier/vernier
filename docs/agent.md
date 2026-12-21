@@ -4,7 +4,7 @@
 
 Ссылки относятся к экземпляру, из которого получены номера. В рабочем интерфейсе Sliding Desk на `http://127.0.0.1:8791/` поддерживаются хэш-якоря `#msg-N` (сообщение в треде), `#task-N` (карточка по номеру задачи), `#review-N` (конкретная версия плана или результата) и `#day` (сводка «Сегодня»), а также прямые deep-link адреса `?open=<node>` модели универсального входа Sliding Desk ([ADR-0015](adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md)) — например, `?open=c4:desk`, `?open=adr:ADR-0014`, `?open=spec:mail`, `?open=entity:VRN-259`, `?open=diff:VRN-280`, открывающие нужную вершину графа первым листом-якорем. Карточка появляется сразу после принятия предложения. Для решения A2 или A3 давайте точный адрес запроса из `next`. Переход между тредом, задачей и слиянием не меняет решений.
 
-Используйте единый бинарник `vrn` (устанавливается в `~/.local/bin/vrn` через `./bin/vrn setup --install-bin`) или локальный `./bin/vrn` из корня Vernier. Сценарий `./start.command` собирает оба бинарника Vernier: корневой `go build -o bin/vrn ./cmd/vrn` (операторские команды `vrn` + скрытый `vrn hook` + поддерево `vrn agent`) и переходный алиас `go build -o bin/vrn-agent ./cmd/vrn-agent` (только непривилегированное поддерево `agent`).
+Используйте единый бинарник `vrn` (устанавливается в `~/.local/bin/vrn` через `./bin/vrn setup --install-bin`) или локальный `./bin/vrn` из корня Vernier. Команда `make build` собирает оба бинарника Vernier: корневой `go build -o bin/vrn ./cmd/vrn` (операторские команды `vrn` + скрытый `vrn hook` + поддерево `vrn agent`) и переходный алиас `go build -o bin/vrn-agent ./cmd/vrn-agent` (только непривилегированное поддерево `agent`).
 
 ```sh
 ./bin/vrn agent brief

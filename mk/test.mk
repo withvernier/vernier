@@ -3,7 +3,7 @@ GO ?= go
 
 .PHONY: test-t0 test-t1 test-desk-short test-t2 test-t3 health
 
-T0_PACKAGES := ./internal/acceptance ./internal/ctx ./internal/desk/riskpath ./internal/security
+T0_PACKAGES := ./internal/desk/riskpath ./internal/security
 T1_PACKAGES := $(T0_PACKAGES) ./internal/coordinator ./internal/jira ./internal/langast \
 	./internal/rag ./internal/research
 

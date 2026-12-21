@@ -260,7 +260,7 @@ func writeScopeCases() []policyCaseGroup {
 			wantRule:    RuleWriteScopeDenied,
 			cases: []policyCommandCase{
 				{name: "redirect outside AllowedPaths denied", command: `echo "x" > cmd/vrn-agent/main.go`, allowedPaths: []string{"internal/hook/"}},
-				{name: "sed -i outside AllowedPaths denied", command: `sed -i 's/a/b/' internal/ctx/app.go`, allowedPaths: []string{"internal/hook/"}},
+				{name: "sed -i outside AllowedPaths denied", command: `sed -i 's/a/b/' internal/other/app.go`, allowedPaths: []string{"internal/hook/"}},
 				{name: "dotdot escape outside workspace denied", command: `echo "x" > ../outside.txt`, workDir: "/work/repo", allowedPaths: []string{"internal/hook/"}},
 				{name: "absolute path outside WorkDir denied", command: `echo "x" > /tmp/escape.txt`, workDir: "/work/repo", allowedPaths: []string{"internal/hook/"}},
 			},

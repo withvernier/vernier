@@ -1,12 +1,14 @@
 ---
 status: accepted
-affects_c4: [agent, desk, gitcheck, ui-kit, ui-api, ui-hq, ui-desk, macos-shell, model, security, spec-catalog, ctx-compare, eval, jira]
+affects_c4: [agent, desk, gitcheck, ui-kit, ui-api, ui-hq, ui-desk, macos-shell, model, security, spec-catalog, eval, jira]
 capabilities: [agent-inbox, context-sources, mail, spec-governance, work-review, worktree-git]
 ---
 
 # ADR-0018: Полный жёсткий ребрендинг системы в Vernier (`vrn`) без legacy-алиасов
 
 > **Уточнение (ADR-0029):** упомянутая в описании Decision Cockpit шкала гейтов согласования `L0–L4` заменена на `A0–A4` в [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) (`L0–L2` зарезервированы за `--tier` раскрытия контекста).
+>
+> **Уточнение (ADR-0047):** исторический компонент `ctx-compare` выведен из репозитория в рамках Wave 0 по [ADR-0047](ADR-0047-product-boundaries-and-non-goals.md).
 
 ## В трёх правилах (объяснение за 60 секунд)
 
@@ -40,7 +42,7 @@ capabilities: [agent-inbox, context-sources, mail, spec-governance, work-review,
 | Продуктовый бренд | `CTX Next` | **Vernier** |
 | Go-модуль (`go.mod`) | `sdd-harness-next` | `vernier` |
 | Репозиторий и Pages | `sdd-harness-next` | `withvernier/vernier` |
-| CLI-бинарники (`cmd/`) | cmd/ctx, cmd/ctx-desk, cmd/ctx-agent, cmd/ctx-next | `cmd/vrn`, `cmd/vrn-desk`, `cmd/vrn-agent`, `cmd/vrn-compare` |
+| CLI-бинарники (`cmd/`) | cmd/ctx, cmd/ctx-desk, cmd/ctx-agent, cmd/ctx-next | `cmd/vrn`, `cmd/vrn-desk`, `cmd/vrn-agent`, cmd/vrn-compare |
 | Префикс задач | `CTX-N` | `VRN-N` (включая SQL-миграцию `015_rebrand_vrn_task_keys.sql`) |
 | Каталоги данных | `~/.ctx-next`, `~/.ctx-next-demo` | `~/.vernier`, `~/.vernier-demo` |
 | HTTP-заголовки | `X-CTX-Desk`, `X-CTX-Actor` | `X-VRN-Desk`, `X-VRN-Actor` |
@@ -49,7 +51,7 @@ capabilities: [agent-inbox, context-sources, mail, spec-governance, work-review,
 | Встроенный навык | `skills/ctx-next/` | `skills/vernier/` |
 | Печатные PDF (`output/pdf/`) | `ctx-*.pdf` | `vernier-*.pdf` |
 
-*(Внешняя система `CTX Hub` в `internal/ctx` и `cmd/vrn-compare` сохраняет своё историческое имя как сторонний источник данных.)*
+*(Внешняя система `CTX Hub` в internal/ctx и cmd/vrn-compare сохраняет своё историческое имя как сторонний источник данных.)*
 
 ### 2. Архитектура бренда
 
