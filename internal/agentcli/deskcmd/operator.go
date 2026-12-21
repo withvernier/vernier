@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/agentcli/hooks"
@@ -41,10 +43,22 @@ func RunOperatorDoctor(ctx context.Context, port int, args []string, out io.Writ
 	return writeJSONOut(out, res, err)
 }
 
+func resolveOperatorDefaultPort() int {
+	raw := strings.TrimSpace(os.Getenv("VRN_PORT"))
+	if raw == "" {
+		return deskclient.DefaultPort
+	}
+	p, err := strconv.Atoi(raw)
+	if err != nil || p < 1 || p > 65535 {
+		return deskclient.DefaultPort
+	}
+	return p
+}
+
 // RunOperatorWorktree executes operator `vrn worktree audit|prune`.
 func RunOperatorWorktree(ctx context.Context, args []string, out io.Writer, ports ...int) error {
-	port := 8791
-	if len(ports) > 0 {
+	port := resolveOperatorDefaultPort()
+	if len(ports) > 0 && ports[0] > 0 {
 		port = ports[0]
 	}
 	// Audit only needs the same project run data available to agents.

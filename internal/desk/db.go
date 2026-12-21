@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -235,6 +236,39 @@ func reconcileReservedCommands(a *App, ctx context.Context) error {
 	return err
 }
 
+const (
+	defaultDBStatementTimeoutMS = 6000
+	minDBStatementTimeoutMS     = 1000
+	maxDBStatementTimeoutMS     = 1<<31 - 1
+	defaultDBMaxConns           = 5
+	minDBMaxConns               = 1
+	maxDBMaxConns               = 64
+)
+
+func resolveDBStatementTimeoutMS() int {
+	raw := strings.TrimSpace(os.Getenv("VRN_DB_STATEMENT_TIMEOUT_MS"))
+	if raw == "" {
+		return defaultDBStatementTimeoutMS
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < minDBStatementTimeoutMS || v > maxDBStatementTimeoutMS {
+		return defaultDBStatementTimeoutMS
+	}
+	return v
+}
+
+func resolveDBMaxConns() int32 {
+	raw := strings.TrimSpace(os.Getenv("VRN_DB_MAX_CONNS"))
+	if raw == "" {
+		return defaultDBMaxConns
+	}
+	v, err := strconv.Atoi(raw)
+	if err != nil || v < minDBMaxConns || v > maxDBMaxConns {
+		return defaultDBMaxConns
+	}
+	return int32(v)
+}
+
 func connectAndInitializeDB(a *App, ctx context.Context, root string, project bool) error {
 	cfg, err := pgxpool.ParseConfig(pgops.LocalDSN)
 	if err != nil {
@@ -242,8 +276,12 @@ func connectAndInitializeDB(a *App, ctx context.Context, root string, project bo
 	}
 	cfg.ConnConfig.Host = root
 	cfg.ConnConfig.Fallbacks = nil
-	cfg.ConnConfig.RuntimeParams = map[string]string{"search_path": "ctx_next,pg_catalog", "statement_timeout": "6000", "jit": "off"}
-	cfg.MaxConns = 5
+	cfg.ConnConfig.RuntimeParams = map[string]string{
+		"search_path":       "ctx_next,pg_catalog",
+		"statement_timeout": strconv.Itoa(resolveDBStatementTimeoutMS()),
+		"jit":               "off",
+	}
+	cfg.MaxConns = resolveDBMaxConns()
 	a.db, err = pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return err

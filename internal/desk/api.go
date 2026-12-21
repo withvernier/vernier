@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"strconv"
+	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
@@ -119,11 +122,23 @@ func registerProjectRoutes(a *App, api huma.API, host string) {
 	merge.RegisterChecksAPI(api, branchesFor(a).PrimaryRepo, a.repos)
 }
 
+func resolveDefaultDeskPort() int {
+	raw := strings.TrimSpace(os.Getenv("VRN_PORT"))
+	if raw == "" {
+		return 8791
+	}
+	p, err := strconv.Atoi(raw)
+	if err != nil || p < 1 || p > 65535 {
+		return 8791
+	}
+	return p
+}
+
 // OpenAPISpecJSON renders the complete OpenAPI 3.1 specification (including
 // project-scoped work and plan-check routes) directly from the Huma v2 router
 // without requiring a database connection.
 func OpenAPISpecJSON() ([]byte, error) {
-	const host = "127.0.0.1:8791"
+	host := fmt.Sprintf("127.0.0.1:%d", resolveDefaultDeskPort())
 	app := &App{project: "project"}
 	h := app.Handler(host)
 	req := httptest.NewRequest(http.MethodGet, "http://"+host+"/api/openapi.json", nil)
