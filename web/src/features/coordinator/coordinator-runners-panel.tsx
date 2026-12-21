@@ -241,11 +241,43 @@ interface RunnerDraft {
   promptMode: string; idleTimeout: string; maxRuntime: string; enabled: boolean;
 }
 
+function isACPRunnerProfile(profile?: RunnerProfile | null): boolean {
+  const parser = (profile?.parser || "").trim().toLowerCase();
+  const promptMode = (profile?.prompt_mode || "").trim().toLowerCase();
+  return parser === "acp" || promptMode === "acp";
+}
+
+function applyRunnerParserChange(draft: RunnerDraft, nextParser: string): RunnerDraft {
+  if (nextParser === "acp") {
+    return { ...draft, parser: "acp", promptMode: "acp" };
+  }
+  return {
+    ...draft,
+    parser: nextParser,
+    promptMode: draft.promptMode === "acp" ? "stdin" : draft.promptMode,
+  };
+}
+
+function applyRunnerPromptModeChange(draft: RunnerDraft, nextPromptMode: string): RunnerDraft {
+  if (nextPromptMode === "acp") {
+    return { ...draft, parser: "acp", promptMode: "acp" };
+  }
+  return {
+    ...draft,
+    parser: draft.parser === "acp" ? "text" : draft.parser,
+    promptMode: nextPromptMode,
+  };
+}
+
 function runnerToDraft(runner: DetectedRunner): RunnerDraft {
   const args = Array.isArray(runner.profile.args) ? runner.profile.args : [];
+  const rawParser = runner.profile.parser || "";
+  const rawPromptMode = runner.profile.prompt_mode || "";
   return {
     id: runner.id, label: runner.profile.label || runner.label || runner.id, binary: runner.profile.binary || runner.binary,
-    argsText: args.join(" "), parser: runner.profile.parser || "text", promptMode: runner.profile.prompt_mode || "stdin",
+    argsText: args.join(" "),
+    parser: rawParser || (rawPromptMode === "acp" ? "acp" : "text"),
+    promptMode: rawPromptMode || (rawParser === "acp" ? "acp" : "stdin"),
     idleTimeout: runner.profile.idle_timeout || "", maxRuntime: runner.profile.max_runtime || "", enabled: runner.profile.enabled !== false,
   };
 }
@@ -272,8 +304,8 @@ function RunnerEditorOptionsGrid({ draft, onChange }: { draft: RunnerDraft; onCh
       <label className="space-y-1">
         <span className="text-[10.5px] font-medium text-muted-foreground">Парсер</span>
         <span className="relative flex items-center">
-          <select aria-label="Парсер вывода" value={draft.parser} onChange={(e) => onChange({ ...draft, parser: e.target.value })} className={selectCls}>
-            <option value="codex_jsonl">codex_jsonl</option><option value="claude_jsonl">claude_jsonl</option><option value="text">text</option>
+          <select aria-label="Парсер вывода" value={draft.parser} onChange={(e) => onChange(applyRunnerParserChange(draft, e.target.value))} className={selectCls}>
+            <option value="codex_jsonl">codex_jsonl</option><option value="claude_jsonl">claude_jsonl</option><option value="text">text</option><option value="acp">acp</option>
           </select>
           <ChevronDown className="pointer-events-none absolute right-1.5 size-3 text-muted-foreground" />
         </span>
@@ -281,8 +313,8 @@ function RunnerEditorOptionsGrid({ draft, onChange }: { draft: RunnerDraft; onCh
       <label className="space-y-1">
         <span className="text-[10.5px] font-medium text-muted-foreground">Промпт</span>
         <span className="relative flex items-center">
-          <select aria-label="Способ передачи промпта" value={draft.promptMode} onChange={(e) => onChange({ ...draft, promptMode: e.target.value })} className={selectCls}>
-            <option value="stdin">stdin</option><option value="arg">arg</option>
+          <select aria-label="Способ передачи промпта" value={draft.promptMode} onChange={(e) => onChange(applyRunnerPromptModeChange(draft, e.target.value))} className={selectCls}>
+            <option value="stdin">stdin</option><option value="arg">arg</option><option value="acp">acp</option>
           </select>
           <ChevronDown className="pointer-events-none absolute right-1.5 size-3 text-muted-foreground" />
         </span>
@@ -366,6 +398,7 @@ function RunnerProfileCard({
 }) {
   const hookMeta = getHookStatusMeta(runner.hook_status);
   const argsList = Array.isArray(runner.profile.args) ? runner.profile.args : [];
+  const isACP = isACPRunnerProfile(runner.profile);
   return (
     <Card data-runner-profile-card={runner.id} className="p-3 text-[12px]">
       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -375,6 +408,7 @@ function RunnerProfileCard({
             <span className="font-mono text-[12px] font-semibold text-foreground">{runner.id}</span>
             <span className="text-[11.5px] text-foreground-secondary">{runner.label}</span>
             {runner.default && <Badge variant="info"><Star className="size-2.5" />По умолчанию</Badge>}
+            {isACP && <Badge variant="info" data-runner-acp-badge="true">ACP · Gatekeeper</Badge>}
             <Status variant={hookMeta.variant} data-runner-hook-status={runner.hook_status}>{hookMeta.label}</Status>
           </div>
           <div className="font-mono text-[10.5px] text-muted-foreground [overflow-wrap:anywhere]">
