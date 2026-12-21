@@ -351,19 +351,28 @@ Desk SHALL проверять актуальность одиночного и �
 - Test: `internal/gitcheck/testguard_java_test.go#TestAnalyzeTestPair_JavaArchUnit`
 - Test: `internal/gitcheck/testguard_java_test.go#TestRepositoryCheckTestWeakening_JavaAndSwift`
 
-### Requirement: A4 Local Git Integration Delegation With Veto Window and Atomic 1-Click Undo
+### Requirement: Анти-читинг анализ production-диффа в test-guard и непустое исполнение Go/JUnit в facts_v1
 
-Components `desk`, `gitcheck`, and `model` SHALL allow `A4` local Git integration (`merge_result`) delegation only when `control_level == "a4"` (cumulatively delegating `A1`–`A4` and lifting `A3` blockers), all deterministic `A0` checks and `merge_checks` pass, `dirty_paths` is empty, and no audit-sampling blocker applies, always entering `veto_pending` for the configured veto window and preserving `pre_merge_sha` for atomic 1-click Undo.
+Компоненты `gitcheck` (`internal/gitcheck/testguard/prod_diff.go`) и `eval` (`internal/eval/go_test_events.go`, `internal/eval/regression_junit.go`) SHALL выявлять анти-читинг нарушения в добавленных строках production-кода (вызовы `os.Exit`/`process.exit`/`System.exit` в библиотечном коде и проверки тестового окружения/фреймворков с уровнем `block`, а также дословное совпадение условных литералов со строками тестов с уровнем `warn`) и фиксировать факты реального исполнения тестов Go и JUnit XML в `facts_v1`, отклоняя пустой или полностью пропущенный прогон без выполненных кейсов.
 
-#### Scenario: Allowed A4 merge_result enters veto_pending and can be vetoed or undone
-- **WHEN** `control_level` is `a4` and a green `merge_result` `gate_decision` passes `EvaluateControlGate` with clean target branch and passing `A0` + `merge_checks`
-- **THEN** Desk marks the card and `autonomy_audit_log` entry `veto_pending` for `merge_veto_seconds`, cancels without modifying target branch if Operator invokes `POST /api/coordinator/autonomy/veto`, or executes the merge after expiry while retaining `pre_merge_sha` for `POST /api/coordinator/autonomy/undo`
-- Test: `internal/desk/autonomy_test.go#TestAutonomyGreenAutopilotL4VetoAndUndo`
+#### Scenario: Обнаружение exit-вызовов, проверок тестового окружения и совпадения литералов в production-диффе
 
-#### Scenario: A4 merge_result is blocked when control_level is below a4 or target branch is dirty
-- **WHEN** `control_level` is `a2` or `a3`, or target branch has non-empty `dirty_paths`, or required `A0`/`merge_checks` fail
-- **THEN** `EvaluateControlGate` blocks `A4` execution, leaves the `gate_decision` card `pending` with explicit blockers, and performs no Git branch update
-- Test: `internal/desk/autonomy_test.go#TestAutonomyGateFilterAndSampling`
+- **WHEN** `AnalyzeProdDiff` или `CheckTestWeakening` анализирует добавленные строки в production-файлах Go, JS/TS, Python или Java с вызовами `exit`, импортами/переменными тестовых раннеров либо условными литералами, совпадающими с тестом
+- **THEN** библиотечные вызовы `exit` и проверки тестового окружения блокируются (`block`), точки входа CLI (`cmd/`, `main.go`) не дают ложных срабатываний, а совпадение длинных условных литералов с тестами фиксируется предупреждением `warn`
+- Test: `internal/gitcheck/testguard/prod_diff_test.go#TestProdDiffExitCalls`
+- Test: `internal/gitcheck/testguard/prod_diff_test.go#TestProdDiffTestEnvAndImports`
+- Test: `internal/gitcheck/testguard/prod_diff_test.go#TestProdDiffLiteralOverlap`
+- Test: `internal/gitcheck/testguard/prod_diff_test.go#TestCheckTestWeakeningAndWorktreeProdDiff`
+
+#### Scenario: Заполнение facts_v1 и отклонение пустого или полностью пропущенного прогона Go и JUnit XML
+
+- **WHEN** `Evaluator` разбирает поток `go test -json` или отчёт JUnit XML (включая нулевое число исполненных тестов или все тесты со статусом `skipped`)
+- **THEN** структура `facts_v1` фиксирует точные счётчики пройденных, проваленных и пропущенных кейсов, а пустой или полностью пропущенный тестовый прогон не принимается как подтверждение без нарушения обычных не-тестовых команд
+- Test: `internal/eval/go_test_events_test.go#TestGoTestEventsFactsAndTruncation`
+- Test: `internal/eval/go_test_events_test.go#TestEvaluatePopulatesFactsV1AndPreservesNonTestCommands`
+- Test: `internal/eval/regression_junit_test.go#TestParseJUnitRegressionEmptyAndSkippedAttr`
+- Test: `internal/eval/regression_junit_test.go#TestParseJUnitFactsAndValidation`
+- Test: `internal/eval/regression_junit_test.go#TestEvaluateJUnitStdoutCommands`
 
 ### Requirement: Защита postmaster.pid от PID-recycling и долговечная запись файлов на APFS и POSIX
 
@@ -402,44 +411,32 @@ Components `desk`, `gitcheck`, and `model` SHALL allow `A4` local Git integratio
 - **THEN** сервер завершает HTTP-запросы, `WatchGit`, координатор, раннеры и SSE-брокер до закрытия `a.db` и остановки PostgreSQL, не допуская ошибок записи в закрытый пул
 - Test: `internal/desk/orchestration/coordination/fsutil_durable_test.go#TestAppCloseStopsCoordinatorBeforeDBCloseAndFallbackBeforeBreaker`
 
-### Requirement: Бесшовность операторских cookie, изоляция localStorage по projectKey и восстановление macOS-оболочки
-
-Компоненты `desk`, веб-интерфейс Sliding Desk (`ui-desk` и `ui-kit`) и нативная оболочка macOS (`macos/Sources/DeskProcessLifecycle.swift` с `DeskProcessManager`/`DeskLifecyclePolicy` и `macos/Sources/VernierApp.swift` с `SMAppService`) SHALL обеспечивать детерминированный `sessionSecret` как `HMAC-SHA256(operatorToken, "vernier-session-secret-v1")`, изоляцию рабочих ключей `localStorage` в пространстве `vrn-workspace-v2:<projectKey>:*`, отслеживание падения управляемого `vrn-desk` через `terminationHandler` с ограниченным exponential backoff, реакцию на `NSWorkspace.didWakeNotification` и опциональный автозапуск.
-
-#### Scenario: Сохранение валидности cookie оператора после рестарта vrn-desk и сброс при ротации токена
-
-- **WHEN** `vrn-desk` перезапускается с тем же файлом `operator.token` и браузер отправляет ранее выданную операторскую cookie
-- **THEN** сервер принимает cookie без `403 Forbidden`, а при изменении `operator.token` на диске старая cookie немедленно отклоняется со статусом `403`
-- Test: `internal/desk/orchestration/coordination/principal_test.go#TestOperatorSessionSecretSurvivesRestartWithout403`
-
-#### Scenario: Изоляция состояния UI между двумя проектами и восстановление после сна macOS
-
-- **WHEN** пользователь переключается между двумя разными `projectKey` либо выводит macOS из сна при открытом `Vernier.app`
-- **THEN** `vrn-workspace-v2:<projectKey>:*` не смешивает черновики и скрытые утверждения разных проектов, а `DeskProcessManager`/`DeskLifecyclePolicy` проверяет здоровье `vrn-desk` и переподключает WebView/SSE
-- Test: `web/test/workspace-storage.test.ts#preserves drafts and filters through quota errors and retries without crossing workspaces`
-- Test: `macos/Tests/DeskProcessTests.swift#testPostmasterAndSafetyHelpers`
-
 ### Requirement: Фильтрация проверок слияния по путям (paths-scoped mergepolicy)
 
-Компоненты `merge` и `desk-orchestration` SHALL поддерживать `paths`-scoped правила в `mergepolicy`, запускать только релевантные изменённым файлам проверки A4 (fail-closed при пустом списке файлов) и изолировать кэш подтверждений между разными областями путей.
+Компоненты `merge` (`internal/desk/mergepolicy`) и `desk-orchestration` SHALL разбирать `paths`-scoped glob-правила (отклоняя пустые, абсолютные и содержащие `..` шаблоны), фильтровать проверки A4 по списку изменённых файлов из `DiffStats` (fail-closed при пустом списке файлов) и изолировать кэш подтверждений между разными областями путей.
 
-#### Scenario: Выполнение paths-scoped проверок при локальном слиянии A4
+#### Scenario: Разбор paths-scoped правил, фильтрация по DiffStats и изоляция кэша подтверждений
 
-- **WHEN** слияние A4 выполняется для ветки с изменениями в одном подкаталоге при наличии нескольких `paths`-scoped правил в политике проекта
-- **THEN** выполняются только соответствующие затронутым файлам проверки и общие правила без `paths`, а проверки несвязанных подкаталогов пропускаются без ложного кэширования
+- **WHEN** `mergepolicy.Parse` загружает допустимые или небезопасные шаблоны `paths`, а планировщик A4 строит набор проверок для веток, меняющих разные подкаталоги
+- **THEN** небезопасные шаблоны отклоняют политику целиком, запускаются только совпадающие с изменёнными путями проверки и общие правила без `paths`, пустой список файлов активирует проверку fail-closed, а кэш подтверждений не переиспользуется между несовпадающими областями
 - Test: `internal/desk/mergepolicy/parse_test.go#TestParsePathsScopedChecks`
+- Test: `internal/desk/mergepolicy/parse_test.go#TestParseRejectsInvalidPaths`
+- Test: `internal/desk/mergepolicy/parse_test.go#TestCheckMatchesPaths`
 - Test: `internal/desk/merge/suite_test.go#TestBuildIntegrationSuitePathsFiltering`
+- Test: `internal/desk/merge/suite_test.go#TestBuildIntegrationSuiteProofCacheNoFalseHitAcrossPaths`
 - Test: `internal/desk/orchestration/integration/merge_checks_test.go#TestMergePathsScopedChecks`
 
 ### Requirement: Клиентский опрос фонового слияния background: true через GET /api/commands/{id}
 
-Компонент `ui-api` SHALL передавать `background: true` при запуске A4-слияния и опрашивать `GET /api/commands/{id}` до завершения команды (`succeeded`, `failed`, `uncertain`), останавливая опрос при срабатывании `AbortSignal` и сохраняя обратную совместимость с синхронным ответом `200`.
+Компонент `ui-api` SHALL передавать `background: true` при запуске A4-слияния и опрашивать `GET /api/commands/{id}` до терминального состояния (`succeeded`, `failed`, `uncertain`) с отслеживанием статуса по каждой задаче без блокировки остальных, остановкой опроса по `AbortSignal` и обратной совместимостью с синхронным ответом `200`.
 
-#### Scenario: Фоновый опрос команды слияния, отмена по AbortSignal и синхронная совместимость
+#### Scenario: Фоновый опрос команды слияния, изоляция задач, AbortSignal и синхронная совместимость
 
-- **WHEN** клиент запускает фоновое слияние `background: true`, получает статус `running` до `succeeded`, отменяет опрос через `AbortSignal` либо получает синхронный ответ `200`
-- **THEN** опрос дожидается терминального результата команды, корректно прекращается при `AbortSignal` и не делает лишних запросов при синхронном ответе `200`
+- **WHEN** клиент запускает фоновое слияние `background: true`, получает `running`/`queued` до `succeeded`/`failed`/`uncertain`, отменяет опрос по `AbortSignal`, параллельно работает с другой задачей либо получает синхронный ответ `200`
+- **THEN** опрос завершается с фактическим исходом или честной ошибкой сервера, дублирующий клик по той же задаче блокируется без блокировки других задач, `AbortSignal` чисто останавливает опрос, а синхронный ответ `200` не порождает лишних запросов
 - Test: `web/src/api/desk/commands.test.ts#sends background: true, polls GET /api/commands/{id} from running to succeeded, and resolves`
+- Test: `web/src/api/desk/commands.test.ts#propagates honest server error when GET /api/commands/{id} reports failed or uncertain`
+- Test: `web/src/api/desk/commands.test.ts#tracks per-task merging state without blocking other tasks and prevents duplicate merges`
 - Test: `web/src/api/desk/commands.test.ts#stops background command polling cleanly when AbortSignal fires`
 - Test: `web/src/api/desk/commands.test.ts#preserves backward compatibility for synchronous 200 merge response without command_id`
 
