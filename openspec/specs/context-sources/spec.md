@@ -415,3 +415,15 @@ Desk SHALL предоставлять HTTP-маршруты управления
 - Test: `internal/desk/orchestration/search/rag_test.go#TestRAGRoleACLBoundaries`
 - Test: `internal/desk/orchestration/search/rag_test.go#TestRAGEndToEndIndexSearchHybridBackfillReadAndTaint`
 - Test: `internal/desk/knowledge/rag_http_test.go#TestRAGRejectsInvalidRequestsBeforeRuntimeAccess`
+
+## Invariants
+
+### Invariant: INV-003 Изоляция чтения документов и политик по active_branch из закоммиченного Git
+- Property: Чтение знаний, политик и дерева исходников всегда выполняется из закоммиченного снимка `active_branch` в Git и никогда не подмешивает незакоммиченные правки рабочей копии и чужие ветки.
+- Test: `internal/desk/branch_isolation_test.go#TestBranchIsolationPolicyReadsFromActiveBranch`
+- Test: `internal/gitcheck/documents_test.go#TestSourceTreeFSReadsCommittedSnapshotAndExcludesIgnoredPaths`
+
+### Invariant: INV-004 Контентно-адресуемый BlobOutlineCache без гонок данных и мутационных утечек
+- Property: `BlobOutlineCache` адресует записи по SHA-256 Git blob OID, возвращает глубокие копии без мутационных утечек, ограничивает память через LRU-вытеснение и безопасен при конкурентном доступе под `-race`.
+- Test: `internal/langast/blob_cache_test.go#TestBlobCacheMutationIsolation`
+- Test: `internal/langast/blob_cache_test.go#TestBlobCacheConcurrentRaceSafety`

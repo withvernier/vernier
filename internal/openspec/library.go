@@ -23,7 +23,8 @@ type Library struct {
 }
 type SpecDocument struct {
 	Spec
-	Body string `json:"body"`
+	Body       string          `json:"body"`
+	Invariants []SpecInvariant `json:"invariants,omitempty"`
 }
 type DecisionDocument struct {
 	ADR
@@ -54,7 +55,11 @@ func ReadLibrary(files map[string]string) (Library, error) {
 				return l, err
 			}
 			caps[m[1]] = true
-			l.Specs = append(l.Specs, SpecDocument{Spec{m[1], name, reqs}, body})
+			l.Specs = append(l.Specs, SpecDocument{
+				Spec:       Spec{m[1], name, reqs},
+				Body:       body,
+				Invariants: ParseSpecInvariants(m[1], body),
+			})
 		} else if decisionPath.MatchString(name) {
 			a, err := parseADR(file)
 			if err != nil {

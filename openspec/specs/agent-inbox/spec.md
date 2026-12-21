@@ -396,3 +396,15 @@ CLI SHALL создавать и проверять локальный JSON-че�
 - Test: `internal/agentcli/contextpack/prefix_cache_test.go#TestComputePromptPrefixMetaChangesWhenStableADRorSpecChanges`
 - Test: `internal/agentcli/contextpack/prefix_cache_test.go#TestComputePromptPrefixMetaCountsBytesAndRatioEdgeCases`
 - Test: `internal/agentcli/contextpack/prefix_cache_test.go#TestContextPacketPromptCacheOmitEmptyAndRunTaskContextIntegration`
+
+## Invariants
+
+### Invariant: INV-001 Идемпотентность и монотонный порядок курсора watch/ack
+- Property: Подтверждение курсора `ack` привязано к конкретному проекту и потребителю, отклоняет чужой курсор, не теряет события при обрыве связи и не дублирует уже подтверждённые пакеты после перезапуска.
+- Test: `cmd/vrn-agent/inbox_test.go#TestInboxDelivery`
+- Test: `cmd/vrn-agent/inbox_test.go#TestWatchAfterDisconnect`
+
+### Invariant: INV-002 Fail-closed проверка check-write и стабильный префикс-кэш contextpack
+- Property: `check-write` никогда не разрешает операцию без явного подтверждения сервера для текущего запуска, части и ревизии, а `contextpack` детерминированно размещает стабильные артефакты строго перед динамическим хвостом с `stable_prefix_sha`, инвариантным к волатильным полям.
+- Test: `cmd/vrn-agent/check_write_test.go#TestCheckWrite`
+- Test: `internal/agentcli/contextpack/prefix_cache_test.go#TestComputePromptPrefixMetaInvariantToDynamicTailAndVolatileFields`

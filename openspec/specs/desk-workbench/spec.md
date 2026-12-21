@@ -277,3 +277,14 @@ Sliding Desk SHALL поддерживать прямые URL-ссылки `?open
 - **WHEN** `VernierSpotlight` подготавливает окно поиска и `SearchBackdrop.setContrast` переключает обычный, высококонтрастный и непрозрачный режимы в светлой и тёмной темах macOS
 - **THEN** `SearchBackdrop` использует `.hudWindow` с `blendingMode = .behindWindow` и `state = .active`, в обычном режиме применяет ненулевой полупрозрачный тинт (`0 < alpha < 1`), усиливает его при `highContrast`, выставляет `alpha == 1` при `opaque` и сохраняет видимую границу в `.aqua` и `.darkAqua`
 - Test: `macos/Tests/SpotlightTests.swift#testBackdrop`
+
+## Invariants
+
+### Invariant: INV-007 Девятилокальный паритет i18n и WCAG AA+ контрастность 12 OKLCH-тем
+- Property: Продакшен-код UI не содержит ветвлений `locale === "ru"` и сохраняет 100% паритет ключей и плейсхолдеров локалей, а все 12 светлых и тёмных OKLCH-тем обеспечивают контрастность WCAG AA+ (`>= 4.5:1`) для всех семантических пар.
+- Test: `web/test/i18n.test.ts`
+- Test: `web/test/theme-semantic-harmony.test.ts`
+
+### Invariant: INV-008 Защита истории Chief Coordinator и архивных карточек от гонок
+- Property: Устаревший ответ предыдущей сессии Chief Coordinator никогда не перетирает состояние активной сессии, архивная сессия с нулём карточек никогда не подставляет живые карточки, а сбой отмены хода восстанавливает возможность повтора.
+- Test: `web/test/chief-history-and-cancel.test.tsx`
