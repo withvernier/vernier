@@ -1,5 +1,5 @@
 import * as React from "react";
-import { BookOpen, Compass, Cpu, Layers, LayoutGrid, MessageSquare, Monitor, Moon, Network, OctagonX, Palette, Pause, Play, Plus, Radio, RefreshCw, Settings2, Sparkles, Sun } from "lucide-react";
+import { BookOpen, CalendarClock, Compass, Cpu, Layers, LayoutGrid, MessageSquare, Monitor, Moon, Network, OctagonX, Palette, Pause, Play, Plus, Radio, RefreshCw, Settings2, Sparkles, Sun } from "lucide-react";
 import { copyWithFeedback } from "@/components/ui/use-clipboard";
 import type { UniversalSearchHit } from "@/api/generated/model";
 import type { DataMode } from "@/api/use-desk-data";
@@ -17,7 +17,7 @@ import { useSpotlightBridge } from "@/features/search/spotlight-bridge";
 import { useCodeSuggestions } from "@/features/search/code-suggestions";
 import type { DeskNavigator } from "@/lib/nav-graph";
 import { registerUniversalSearchBridge } from "@/features/search/universal-search-bridge";
-import { t } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import type { RealityGraph } from "@/lib/reality-graph";
 import { entityStateMeta, parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
 import { THEME_PRESETS, type ThemePreference, type ThemePreset } from "./theme";
@@ -91,12 +91,15 @@ function seedCoordinatorChatInput(query: string): void {
   window.requestAnimationFrame(trySeed);
 }
 
+type TranslateFn = ReturnType<typeof useT>;
+
 function openUniversalSearchHit(
   hit: UniversalSearchHit,
   handlers: Pick<
     DeskPaletteOptions,
     "openPrimaryEntity" | "stackC4Sheet" | "stackDocSheet" | "setActiveOverlay"
   >,
+  tr: TranslateFn,
 ): void {
   const targetKind = (hit.target_kind || hit.kind || "").toLowerCase();
   if (targetKind === "task") {
@@ -119,7 +122,7 @@ function openUniversalSearchHit(
     hit.path && hit.line && hit.line > 0
       ? `${hit.path}:${hit.line}`
       : hit.path || hit.target_id || hit.title;
-  void copyWithFeedback(location, t("search.copiedPathToast", { path: location }));
+  void copyWithFeedback(location, tr("search.copiedPathToast", { path: location }));
 }
 
 function buildEntityPaletteActions(
@@ -206,13 +209,14 @@ type CoordinatorPaletteState = Pick<
 
 function buildCoordinatorPaletteActions(
   coord: CoordinatorPaletteState,
+  tr: TranslateFn,
 ): CommandAction[] {
   const modeMeta = getCoordinatorModeMeta(coord.enabled && coord.status ? coord.status.mode : "off");
   const actions: CommandAction[] = [
     {
       id: "coord-settings",
-      group: t("nav.chat"),
-      label: t("coordinator.paletteChatSettings"),
+      group: tr("nav.chat"),
+      label: tr("coordinator.paletteChatSettings"),
       hint: `${modeMeta.label} · codex · claude · agy`,
       icon: <Settings2 />,
       category: "commands",
@@ -313,6 +317,7 @@ function buildThemePaletteActions(
 function buildPanelPaletteActions(
   setActiveOverlay: (overlay: DeskOverlayMode) => void,
   openStreamSheet: () => void,
+  tr: TranslateFn,
 ): CommandAction[] {
   return [
     {
@@ -341,11 +346,22 @@ function buildPanelPaletteActions(
       onSelect: () => setActiveOverlay({ kind: "expose" }),
     },
     {
+      id: "a-today",
+      group: "Панели и стол",
+      label: tr("today.shift.title"),
+      hint: tr("today.shift.hint"),
+      shortcut: "S",
+      icon: <CalendarClock />,
+      category: "commands",
+      kind: "command",
+      onSelect: () => setActiveOverlay({ kind: "today" }),
+    },
+    {
       id: "a-chat",
       group: "Панели и стол",
-      label: t("nav.chatAgent"),
+      label: tr("nav.chatAgent"),
       shortcut: "M",
-      hint: t("coordinator.paletteChatHint"),
+      hint: tr("coordinator.paletteChatHint"),
       icon: <MessageSquare />,
       category: "commands",
       kind: "command",
@@ -354,7 +370,7 @@ function buildPanelPaletteActions(
     {
       id: "a-knowledge",
       group: "Панели и стол",
-      label: t("search.paletteKnowledgeLabel"),
+      label: tr("search.paletteKnowledgeLabel"),
       hint: "Открывает каталог ADR, спецификаций OpenSpec, C4-карты и индекса знаний",
       shortcut: "B",
       icon: <BookOpen />,
@@ -402,15 +418,17 @@ export function useDeskPalette({
   setActiveOverlay, setNewTaskOpen, setDataMode, setThemePreference, toggleTheme,
   setKitOpen, openStreamSheet, openPrimaryEntity, stackC4Sheet, stackDocSheet,
 }: DeskPaletteOptions) {
+  const tr = useT();
   const { key, suggestions } = useCodeSuggestions(dataMode === "live", entities);
   const workspace = key || dataMode;
   const { enabled: coordEnabled, status: coordStatus, setMode: coordSetMode, refreshPlan: coordRefreshPlan, stopAll: coordStopAll } =
     useCoordinator(dataMode === "live");
   const palette = React.useMemo<CommandAction[]>(() => {
     const actions: CommandAction[] = [
-      ...buildPanelPaletteActions(setActiveOverlay, openStreamSheet),
+      ...buildPanelPaletteActions(setActiveOverlay, openStreamSheet, tr),
       ...buildCoordinatorPaletteActions(
         { enabled: coordEnabled, status: coordStatus, setMode: coordSetMode, refreshPlan: coordRefreshPlan, stopAll: coordStopAll },
+        tr,
       ),
       {
         id: "a-new-task",
@@ -435,8 +453,8 @@ export function useDeskPalette({
       {
         id: "a-onboarding",
         group: "Настройки",
-        label: t("onboarding.paletteLabel"),
-        hint: t("onboarding.paletteHint"),
+        label: tr("onboarding.paletteLabel"),
+        hint: tr("onboarding.paletteHint"),
         icon: <Compass />,
         category: "commands",
         kind: "command",
@@ -475,14 +493,14 @@ export function useDeskPalette({
           stackC4Sheet,
           stackDocSheet,
           setActiveOverlay,
-        }),
+        }, tr),
       onAskCoordinator: (query) => {
         setActiveOverlay({ kind: "chat" });
         seedCoordinatorChatInput(query);
       },
     });
   }, [
-    workspace, suggestions, openFile,
+    tr, workspace, suggestions, openFile,
     entities, c4Nodes, docs, dataMode, dark, themePreference, activeThemePreset,
     setActiveOverlay, setNewTaskOpen, setDataMode, setThemePreference, toggleTheme, setKitOpen,
     openStreamSheet, openPrimaryEntity, stackC4Sheet, stackDocSheet,

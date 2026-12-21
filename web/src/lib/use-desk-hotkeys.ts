@@ -14,7 +14,7 @@ export function useDeskHotkeys(
   run: (event: KeyboardEvent, key: string) => void,
   { enabled, mode = "command", useKey = false }: DeskHotkeyOptions,
 ) {
-  // KnowledgeNavigatorSheet dispatches a code-less Cmd+K on window.
+  // When mode is "search" with useKey, listen on window for code-less search events.
   // The library calls only add/removeEventListener on its document option.
   const windowSearch = mode === "search" && useKey;
   useHotkeys(keys, (event) => run(event, normalizeShortcutKey(event)), {

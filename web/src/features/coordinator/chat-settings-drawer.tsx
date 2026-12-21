@@ -5,7 +5,7 @@ import { Status } from "@/components/dice/status";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { t } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import type {
   ControlLevel, CoordinatorAutonomyStatus, CoordinatorAutonomyUpdateRequest,
 } from "./autonomy-api";
@@ -50,6 +50,7 @@ export interface ChatSettingsDrawerProps {
 }
 
 export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
+  const tr = useT();
   const { status, enabled, busyAction, onSetMode, onRefreshPlan, onStopAll } = props;
   const currentMode = enabled && status ? normalizeCoordinatorMode(status.mode) : "off";
   const isBusy = Boolean(busyAction);
@@ -65,7 +66,7 @@ export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
     <div className="space-y-2.5 p-3.5">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11.5px] font-semibold text-foreground">
-          {t("coordinator.chatSettingsModeLabel")}
+          {tr("coordinator.chatSettingsModeLabel")}
         </span>
         <div className="flex items-center gap-1">
           {onRefreshPlan && (
@@ -75,7 +76,7 @@ export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
               className="h-6 px-1.5 text-[10.5px]"
             >
               <RefreshCw className={cn("size-3", busyAction === "refresh" && "animate-spin")} />
-              <span>{t("coordinator.refreshPlan")}</span>
+              <span>{tr("coordinator.refreshPlan")}</span>
             </Button>
           )}
           {activeCount > 0 && onStopAll && (
@@ -85,13 +86,13 @@ export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
               className="h-6 px-1.5 text-[10.5px]"
             >
               <OctagonX className="size-3" />
-              <span>{t("coordinator.stopAllCount", { count: activeCount })}</span>
+              <span>{tr("coordinator.stopAllCount", { count: activeCount })}</span>
             </Button>
           )}
         </div>
       </div>
 
-      <div role="radiogroup" aria-label={t("coordinator.chatSettingsModeLabel")} data-chat-settings-mode="true" className="grid grid-cols-3 gap-1">
+      <div role="radiogroup" aria-label={tr("coordinator.chatSettingsModeLabel")} data-chat-settings-mode="true" className="grid grid-cols-3 gap-1">
         {SWITCHABLE_MODES.map((mode) => {
           const meta = COORDINATOR_MODES[mode];
           const active = currentMode === mode;
@@ -121,15 +122,15 @@ export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
       {enabled && status?.paused_by_breaker && (
         <div role="alert" data-chat-settings-breaker="true" className="flex items-start gap-1.5 rounded-lg border border-warning-border bg-warning-bg/50 px-2.5 py-1.5 text-[11px] text-warning-fg">
           <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-          <span>{status.pause_reason || t("coordinator.breakerDefaultReason")}</span>
+          <span>{status.pause_reason || tr("coordinator.breakerDefaultReason")}</span>
         </div>
       )}
 
       {waveLimitReached && status && onSetMode && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-warning-border bg-warning-bg/40 px-2.5 py-1.5 text-[11px] text-warning-fg">
-          <span>{t("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget })}</span>
+          <span>{tr("coordinator.statusWaveLimit", { used: status.wave_used, budget: status.wave_budget })}</span>
           <Button type="button" variant="outline" size="xs" disabled={!enabled || isBusy} onClick={() => void onSetMode({ reset_wave: true })} className="h-6 px-2 text-[10.5px]">
-            {t("coordinator.resetWave")}
+            {tr("coordinator.resetWave")}
           </Button>
         </div>
       )}
@@ -138,6 +139,7 @@ export function SettingsModeBlock(props: ChatSettingsDrawerProps) {
 }
 
 export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
+  const tr = useT();
   const {
     status, runners, defaultProfile = "", chiefProfile = "", intakeProfile = "",
     autonomy = null, enabled, busyAction, initialDryRuns, onSaveRunners,
@@ -151,16 +153,16 @@ export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
     <div data-chat-settings-panel="runners" className="divide-y divide-border-subtle">
       <div data-chat-settings-wave-preview="true" className="space-y-2 p-3.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11.5px] font-semibold text-foreground">{t("coordinator.chatSettingsWavePreviewTitle")}</span>
+          <span className="text-[11.5px] font-semibold text-foreground">{tr("coordinator.chatSettingsWavePreviewTitle")}</span>
           {onRefreshPlan && (
             <Button type="button" variant="outline" size="xs" disabled={!enabled || Boolean(busyAction)} onClick={() => void onRefreshPlan()} className="h-6 px-2 text-[10.5px]">
               <RefreshCw className={cn("size-3", busyAction === "refresh" && "animate-spin")} />
-              <span>{t("coordinator.dockRefreshWave")}</span>
+              <span>{tr("coordinator.dockRefreshWave")}</span>
             </Button>
           )}
         </div>
         {grouped.pending.length === 0 && waiting.length === 0 ? (
-          <p className="text-[11.5px] text-muted-foreground">{t("coordinator.chatSettingsWavePreviewEmpty")}</p>
+          <p className="text-[11.5px] text-muted-foreground">{tr("coordinator.chatSettingsWavePreviewEmpty")}</p>
         ) : (
           <div className="space-y-1.5 text-[11px]">
             {grouped.pending.map((d) => (
@@ -184,7 +186,7 @@ export function SettingsRunnersSection(props: ChatSettingsDrawerProps) {
       </div>
       <div className="p-3.5">
         {!enabled ? (
-          <p className="text-[12px] text-muted-foreground">{t("coordinator.runnersLiveOnly")}</p>
+          <p className="text-[12px] text-muted-foreground">{tr("coordinator.runnersLiveOnly")}</p>
         ) : (
           <CoordinatorRunnersPanel
             runners={normalizeRunners(runners)} defaultProfile={defaultProfile} chiefProfile={chiefProfile}
@@ -206,6 +208,7 @@ function RecentDispatchRow({
   onRetryDispatch?: (id: number, profileId?: string) => Promise<unknown> | void;
   onResumeDispatch?: (id: number, req?: ResumeRequest) => Promise<unknown> | void;
 }) {
+  const tr = useT();
   const meta = getDispatchStatusMeta(dispatch.status);
   const dis = !enabled || Boolean(busyAction);
   return (
@@ -220,12 +223,12 @@ function RecentDispatchRow({
       <div className="flex shrink-0 items-center gap-1">
         {dispatch.profile_id && <Badge variant="outline" mono className="h-4 px-1 py-0 text-[9.5px]">{dispatch.profile_id}</Badge>}
         {canResumeDispatch(dispatch) && onResumeDispatch && (
-          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("coordinator.dispatchResume")} disabled={dis} onClick={() => void onResumeDispatch(dispatch.id, { profile_id: dispatch.profile_id })} className="size-6">
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={tr("coordinator.dispatchResume")} disabled={dis} onClick={() => void onResumeDispatch(dispatch.id, { profile_id: dispatch.profile_id })} className="size-6">
             <PlayCircle className="size-3" />
           </Button>
         )}
         {meta.canRetry && onRetryDispatch && (
-          <Button type="button" variant="ghost" size="icon-sm" aria-label={t("common.retry")} disabled={dis} onClick={() => void onRetryDispatch(dispatch.id, dispatch.profile_id)} className="size-6">
+          <Button type="button" variant="ghost" size="icon-sm" aria-label={tr("common.retry")} disabled={dis} onClick={() => void onRetryDispatch(dispatch.id, dispatch.profile_id)} className="size-6">
             <RotateCcw className="size-3" />
           </Button>
         )}
@@ -235,13 +238,14 @@ function RecentDispatchRow({
 }
 
 export function SettingsJournalSection(props: ChatSettingsDrawerProps) {
+  const tr = useT();
   const recentDispatches = groupDispatches(normalizeDispatches(props.status)).recent;
   return (
     <div data-chat-settings-panel="journal" className="divide-y divide-border-subtle">
       <div data-chat-settings-recent-dispatches="true" className="space-y-1.5 p-3.5">
-        <div className="text-[11.5px] font-semibold text-foreground">{t("coordinator.chatSettingsRecentDispatches")}</div>
+        <div className="text-[11.5px] font-semibold text-foreground">{tr("coordinator.chatSettingsRecentDispatches")}</div>
         {recentDispatches.length === 0 ? (
-          <p className="text-[11.5px] text-muted-foreground">{t("coordinator.chatSettingsNoRecentDispatches")}</p>
+          <p className="text-[11.5px] text-muted-foreground">{tr("coordinator.chatSettingsNoRecentDispatches")}</p>
         ) : (
           <div className="divide-y divide-border-subtle">
             {recentDispatches.slice(0, 8).map((d) => (

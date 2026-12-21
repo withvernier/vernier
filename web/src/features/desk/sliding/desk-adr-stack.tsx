@@ -1,7 +1,25 @@
-import { t } from "@/lib/i18n";
+import * as React from "react";
+import { useT } from "@/lib/i18n";
 import { ADR_COLLAPSED_LIMIT, formatAdrTitle } from "./connections-rail-model";
 import type { ConnectionCardItem } from "./desk-connection-card";
 import type { SlidingDeskProps } from "./desk-props";
+
+const DeskAdrToggleLabel = React.memo(function DeskAdrToggleLabel({
+  expanded,
+  hiddenCount,
+}: {
+  expanded: boolean;
+  hiddenCount: number;
+}) {
+  const tr = useT();
+  return (
+    <span>
+      {expanded
+        ? tr("sheet.gitImpactCollapseAdr")
+        : tr("rail.showMoreAdr", { count: hiddenCount })}
+    </span>
+  );
+});
 
 export function DeskAdrStack({
   cards,
@@ -55,9 +73,7 @@ export function DeskAdrStack({
           onClick={onToggleExpanded}
           className="flex w-full items-center justify-between bg-surface-subtle/60 px-2.5 py-1.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-surface-subtle hover:text-foreground cursor-pointer"
         >
-          <span>
-            {expanded ? t("sheet.gitImpactCollapseAdr") : t("rail.showMoreAdr", { count: hiddenCount })}
-          </span>
+          <DeskAdrToggleLabel expanded={expanded} hiddenCount={hiddenCount} />
         </button>
       )}
     </div>

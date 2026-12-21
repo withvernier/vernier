@@ -7,7 +7,7 @@ import type { ChatSettingsSection } from "@/features/coordinator/chat-settings-d
 import { findKnowledgeDoc, normalizeKnowledgeDocQuery, sheetShortLabel, type DeskSheet } from "@/features/desk/sliding-desk";
 import { cn } from "@/lib/cn";
 import { LEVEL_COLOR } from "@/lib/color-coding";
-import { t, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { EASE, OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS, SPRING, TRANSITION, staggerDelay } from "@/lib/motion";
 import type { GraphLens, GraphNode, RealityGraph } from "@/lib/reality-graph";
 import { entityStateMeta, parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
@@ -80,30 +80,31 @@ function describeOverlaySheet(
   entities: StreamEntity[],
   docs: KnowledgeDoc[],
   realityGraph: RealityGraph,
+  tr: ReturnType<typeof useT>,
 ) {
   if (sheet.kind === "stream") {
     const pending = entities.filter((e) => e.isPending).length;
     return {
-      kindLabel: t("nav.stream"), title: t("overlay.streamTitle"),
-      summary: t("overlay.streamSummary", { total: entities.length, pending }),
-      footerMeta: t("overlay.streamFooter"), dotClass: "bg-info-fg",
+      kindLabel: tr("nav.stream"), title: tr("overlay.streamTitle"),
+      summary: tr("overlay.streamSummary", { total: entities.length, pending }),
+      footerMeta: tr("overlay.streamFooter"), dotClass: "bg-info-fg",
     };
   }
   if (sheet.kind === "entity" || sheet.kind === "diff" || sheet.kind === "spec") {
     const ent = entities.find((e) => e.code === sheet.code);
     const parsedTitle = ent ? parsePriorityPrefix(ent.taskItem?.title || ent.title).cleanTitle : sheet.code;
-    const kindLabel = sheet.kind === "diff" ? t("nav.diffShort", { code: sheet.code }) : sheet.kind === "spec" ? t("nav.planShort", { code: sheet.code }) : sheet.code;
+    const kindLabel = sheet.kind === "diff" ? tr("nav.diffShort", { code: sheet.code }) : sheet.kind === "spec" ? tr("nav.planShort", { code: sheet.code }) : sheet.code;
     const fileCount = ent ? ent.paths.length || ent.openspecFiles.length : 0;
     const summary = sheet.kind === "diff"
-      ? `${fileCount > 0 ? t("overlay.diffPathsPrefix", { count: fileCount }) : ""}${ent?.branch || "main"}`
+      ? `${fileCount > 0 ? tr("overlay.diffPathsPrefix", { count: fileCount }) : ""}${ent?.branch || "main"}`
       : sheet.kind === "spec"
-        ? t("overlay.specSummary", { count: ent?.parts.length ?? 0, change: ent?.openspecChange || "OpenSpec" })
-        : `${ent ? entityStateMeta(ent).label : ""}${ent?.letters.length ? t("overlay.entityMessagesSuffix", { count: ent.letters.length }) : ""}`;
+        ? tr("overlay.specSummary", { count: ent?.parts.length ?? 0, change: ent?.openspecChange || "OpenSpec" })
+        : `${ent ? entityStateMeta(ent).label : ""}${ent?.letters.length ? tr("overlay.entityMessagesSuffix", { count: ent.letters.length }) : ""}`;
     const footerMeta = sheet.kind === "diff"
-      ? ent?.branch || t("overlay.codeChanges")
+      ? ent?.branch || tr("overlay.codeChanges")
       : sheet.kind === "spec"
-        ? ent?.openspecChange || t("overlay.specFallback")
-        : ent?.isPending ? `${LEVEL_COLOR[ent.level].gateCode} · ${LEVEL_COLOR[ent.level].short}` : ent?.branch || t("overlay.taskFallback");
+        ? ent?.openspecChange || tr("overlay.specFallback")
+        : ent?.isPending ? `${LEVEL_COLOR[ent.level].gateCode} · ${LEVEL_COLOR[ent.level].short}` : ent?.branch || tr("overlay.taskFallback");
     const dotClass = sheet.kind === "diff" ? "bg-l1-bar" : sheet.kind === "spec" ? "bg-l2-bar" : ent?.isPending ? LEVEL_COLOR[ent.level].dot : "bg-muted-foreground/75";
     return { kindLabel, title: parsedTitle, summary, footerMeta, dotClass };
   }
@@ -111,7 +112,7 @@ function describeOverlaySheet(
     const c4 = realityGraph.nodesById.get(`c4:${sheet.nodeId}`)?.meta?.c4Node;
     return {
       kindLabel: `C4 · ${sheet.nodeId}`, title: c4?.label ?? sheet.nodeId,
-      summary: c4?.tech || t("overlay.c4SummaryFallback"), footerMeta: c4?.layer || t("overlay.c4FooterFallback"), dotClass: "bg-c4-bar",
+      summary: c4?.tech || tr("overlay.c4SummaryFallback"), footerMeta: c4?.layer || tr("overlay.c4FooterFallback"), dotClass: "bg-c4-bar",
     };
   }
   if (sheet.kind === "doc") {
@@ -119,13 +120,13 @@ function describeOverlaySheet(
     const normalized = normalizeKnowledgeDocQuery(sheet.docQuery) || sheet.docQuery;
     return {
       kindLabel: doc?.code ?? sheetShortLabel(sheet), title: doc?.title ?? normalized,
-      summary: doc?.summary || t("overlay.docSummaryFallback"),
+      summary: doc?.summary || tr("overlay.docSummaryFallback"),
       footerMeta: doc?.category === "adr" ? doc.status || "ADR" : "OpenSpec", dotClass: "bg-l2-bar",
     };
   }
   return {
-    kindLabel: t("nav.knowledge"), title: t("overlay.knowledgeTitle"),
-    summary: t("overlay.knowledgeSummary", { count: docs.length }), footerMeta: t("nav.knowledgeBase"), dotClass: "bg-l1-bar",
+    kindLabel: tr("nav.knowledge"), title: tr("overlay.knowledgeTitle"),
+    summary: tr("overlay.knowledgeSummary", { count: docs.length }), footerMeta: tr("nav.knowledgeBase"), dotClass: "bg-l1-bar",
   };
 }
 
@@ -141,6 +142,7 @@ function ExposeSheetCard(props: {
   onSelect: () => void; onCloseSheet: (sheetId: string) => void;
   onReorderSheet: (fromIdx: number, toIdx: number) => void;
 }) {
+  const tr = useT();
   const { sheet, idx, total, isFocused, meta, onSelect, onCloseSheet, onReorderSheet } = props;
   return (
     <motion.div
@@ -183,7 +185,7 @@ function ExposeSheetCard(props: {
             <button
               type="button"
               onClick={(e) => { e.stopPropagation(); onCloseSheet(sheet.id); }}
-              aria-label={t("nav.closeSheet")}
+              aria-label={tr("nav.closeSheet")}
               className="rounded-md p-1 text-muted-foreground opacity-50 hover:bg-surface-hover hover:text-foreground hover:opacity-100 cursor-pointer"
             >
               <X className="size-3.5" />
@@ -198,15 +200,15 @@ function ExposeSheetCard(props: {
           <ExposeSheetIcon kind={sheet.kind} />
           <span className="truncate font-mono text-[10.5px]">{meta.footerMeta}</span>
           {isFocused && (
-            <span className="shrink-0 rounded-md border border-info-border bg-info-bg px-1.5 py-0 font-mono text-[9.5px] font-medium text-info-fg">{t("overlay.focusBadge")}</span>
+            <span className="shrink-0 rounded-md border border-info-border bg-info-bg px-1.5 py-0 font-mono text-[9.5px] font-medium text-info-fg">{tr("overlay.focusBadge")}</span>
           )}
         </span>
         {total > 1 && (
           <div className="inline-flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
-            <button type="button" disabled={idx === 0} onClick={() => onReorderSheet(idx, idx - 1)} title={t("overlay.moveLeft")} className="rounded-md p-1 text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-25 cursor-pointer disabled:cursor-default">
+            <button type="button" disabled={idx === 0} onClick={() => onReorderSheet(idx, idx - 1)} title={tr("overlay.moveLeft")} className="rounded-md p-1 text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-25 cursor-pointer disabled:cursor-default">
               <ArrowLeft className="size-3" />
             </button>
-            <button type="button" disabled={idx === total - 1} onClick={() => onReorderSheet(idx, idx + 1)} title={t("overlay.moveRight")} className="rounded-md p-1 text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-25 cursor-pointer disabled:cursor-default">
+            <button type="button" disabled={idx === total - 1} onClick={() => onReorderSheet(idx, idx + 1)} title={tr("overlay.moveRight")} className="rounded-md p-1 text-muted-foreground hover:bg-surface-hover hover:text-foreground disabled:opacity-25 cursor-pointer disabled:cursor-default">
               <ArrowRight className="size-3" />
             </button>
           </div>
@@ -245,7 +247,7 @@ function ExposeOverlayPanel(props: {
               <ExposeSheetCard
                 key={sheet.id} sheet={sheet} idx={idx} total={sheets.length}
                 isFocused={sheet.id === focusedSheetId}
-                meta={describeOverlaySheet(sheet, entities, docs, realityGraph)}
+                meta={describeOverlaySheet(sheet, entities, docs, realityGraph, tr)}
                 onSelect={() => { onFocusSheet(sheet.id); onClose(); }}
                 onCloseSheet={onCloseSheet} onReorderSheet={onReorderSheet}
               />

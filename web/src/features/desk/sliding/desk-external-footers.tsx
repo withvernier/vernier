@@ -12,7 +12,7 @@ import { toast } from "sonner";
 import { postOobCheckDrift } from "@/api/generated/desk";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";
-import { t } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import {
   notifyOobDriftOutcome,
   primaryBtnProps,
@@ -43,6 +43,7 @@ export function RemarksToggleButton({
 }
 
 function ExternalFooterRight(ctx: TaskActionProps) {
+  const tr = useT();
   const { state, pane, actions, sheetEntity } = ctx;
   return (
     <div className="flex items-center gap-1.5 shrink-0">
@@ -56,7 +57,7 @@ function ExternalFooterRight(ctx: TaskActionProps) {
           }
         >
           <FileCode2 className="size-3 text-danger-fg" />
-          {t("footer.code")}
+          {tr("footer.code")}
         </Button>
       )}
     </div>
@@ -64,6 +65,7 @@ function ExternalFooterRight(ctx: TaskActionProps) {
 }
 
 export function OobEntityFooter(ctx: TaskActionProps) {
+  const tr = useT();
   const { props, state, sheetEntity } = ctx;
   const [driftChecking, setDriftChecking] = React.useState(false);
   const [pendingAction, setPendingAction] = React.useState<
@@ -81,7 +83,7 @@ export function OobEntityFooter(ctx: TaskActionProps) {
       props.onRefresh();
       notifyOobDriftOutcome(res?.reflexion_ok);
     } catch (err) {
-      toast.error(t("footer.oobDriftError"), {
+      toast.error(tr("footer.oobDriftError"), {
         description: err instanceof Error ? err.message : String(err),
       });
     } finally {
@@ -112,7 +114,7 @@ export function OobEntityFooter(ctx: TaskActionProps) {
           <RefreshCw
             className={cn("size-3", driftChecking && "animate-spin")}
           />
-          {driftChecking ? t("footer.checkingDrift") : t("footer.checkDrift")}
+          {driftChecking ? tr("footer.checkingDrift") : tr("footer.checkDrift")}
         </Button>
         {sheetEntity.quarantined && (
           <>
@@ -124,7 +126,7 @@ export function OobEntityFooter(ctx: TaskActionProps) {
               onClick={() => void runQuarantine("take")}
             >
               <Plus className="size-3" />
-              {t("footer.createTask")}
+              {tr("footer.createTask")}
             </Button>
             <Button
               variant="ghost"
@@ -135,7 +137,7 @@ export function OobEntityFooter(ctx: TaskActionProps) {
               className="text-muted-foreground hover:text-foreground"
             >
               <Check className="size-3" />
-              {t("footer.dismissDiscrepancy")}
+              {tr("footer.dismissDiscrepancy")}
             </Button>
           </>
         )}
@@ -146,6 +148,7 @@ export function OobEntityFooter(ctx: TaskActionProps) {
 }
 
 export function ExternalEntityFooter(ctx: TaskActionProps) {
+  const tr = useT();
   const { state, pane, sheetEntity } = ctx;
   const sheetId = pane.sheet.id;
   const disc = sheetEntity.discrepancy;
@@ -163,7 +166,7 @@ export function ExternalEntityFooter(ctx: TaskActionProps) {
               size="xs"
               onClick={() => applyToPlan(disc.summary, "plan")}
             >
-              <Plus className="size-3" />{t("footer.toTaskFixHere")}
+              <Plus className="size-3" />{tr("footer.toTaskFixHere")}
             </Button>
             <Button
               variant="outline"
@@ -171,12 +174,12 @@ export function ExternalEntityFooter(ctx: TaskActionProps) {
               onClick={() => {
                 state.setReplyTextFor(
                   sheetEntity.code,
-                  t("footer.disputeReplyTemplate", { ref: disc.codeRef ?? disc.summary }),
+                  tr("footer.disputeReplyTemplate", { ref: disc.codeRef ?? disc.summary }),
                 );
                 state.openComposerFor(sheetId);
               }}
             >
-              {t("footer.disputeWithCode")}
+              {tr("footer.disputeWithCode")}
             </Button>
           </>
         ) : (
@@ -191,7 +194,7 @@ export function ExternalEntityFooter(ctx: TaskActionProps) {
                 )
               }
             >
-              <Layers className="size-3" />{t("footer.toPlanOpenSpec")}
+              <Layers className="size-3" />{tr("footer.toPlanOpenSpec")}
             </Button>
             <Button
               variant="outline"
@@ -199,7 +202,7 @@ export function ExternalEntityFooter(ctx: TaskActionProps) {
               onClick={() => state.openComposerFor(sheetId)}
             >
               <MessageSquare className="size-3" />
-              {t("sheet.reply")}
+              {tr("sheet.reply")}
             </Button>
           </>
         )}

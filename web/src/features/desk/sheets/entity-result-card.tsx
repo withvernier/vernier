@@ -1,9 +1,7 @@
 import { QueryClient, QueryClientContext } from "@tanstack/react-query";
-import { Check, Copy } from "lucide-react";
 import * as React from "react";
 import { isDeskLiveMode } from "@/api/desk/sse";
 import { useGetGitDiff } from "@/api/generated/desk";
-import { useClipboard } from "@/components/ui/use-clipboard";
 import type { MockDiffFile } from "@/data/mock-desk-types";
 import { buildRawDiffFiles } from "@/features/stream/stream-diff-data";
 import {
@@ -11,7 +9,6 @@ import {
   type DiffFocusTarget,
 } from "@/features/stream/stream-diff-pane";
 import { currentProof, summarizeProof } from "@/features/task-timeline/review-proof";
-import { cn } from "@/lib/cn";
 import type { StreamEntity } from "@/lib/stream-items";
 import { resolveTaskReviewContexts } from "./entity-provenance-footer";
 import { ResultChecksCard } from "./result-checks-section";
@@ -41,54 +38,6 @@ const INERT_RESULT_QUERY_CLIENT = new QueryClient({
     },
   },
 });
-
-export function InlineCopyMeta({
-  value,
-  display,
-  icon,
-  className,
-}: {
-  value: string;
-  display?: string;
-  icon?: React.ReactNode;
-  className?: string;
-}) {
-  const { copied, copy } = useClipboard(value, 1600);
-  return (
-    <button
-      type="button"
-      onClick={(e) => {
-        e.stopPropagation();
-        e.preventDefault();
-        void copy();
-      }}
-      title={copied ? "Скопировано" : `Скопировать: ${value}`}
-      aria-label={copied ? "Скопировано" : `Скопировать ${value}`}
-      data-slot="inline-copy-meta"
-      data-copied={copied ? "true" : undefined}
-      className={cn(
-        "group/icopy inline-flex items-center gap-1 rounded px-1 -mx-1 py-0.5 font-mono text-[11.5px] leading-none tabular-nums transition-colors cursor-pointer outline-none",
-        "focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
-        copied
-          ? "bg-success-bg/60 text-success-fg"
-          : "text-foreground-secondary hover:bg-surface-hover/80 hover:text-foreground",
-        className,
-      )}
-    >
-      {icon && (
-        <span className="shrink-0 opacity-70 group-hover/icopy:opacity-100 [&_svg]:size-3">
-          {icon}
-        </span>
-      )}
-      <span>{display ?? value}</span>
-      {copied ? (
-        <Check className="size-2.5 shrink-0 text-success-fg" />
-      ) : (
-        <Copy className="size-2.5 shrink-0 opacity-0 transition-opacity group-hover/icopy:opacity-75" />
-      )}
-    </button>
-  );
-}
 
 function useHonestGitDiffData(
   entity: StreamEntity,
