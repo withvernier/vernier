@@ -56,11 +56,15 @@ func HTTPEmbedderFromEnv() (*HTTPEmbedder, error) {
 	}
 	allowHTTP := strings.EqualFold(strings.TrimSpace(os.Getenv("VRN_EMBED_ALLOW_INSECURE_HTTP")), "true") ||
 		strings.TrimSpace(os.Getenv("VRN_EMBED_ALLOW_INSECURE_HTTP")) == "1"
+	provider := strings.TrimSpace(os.Getenv("VRN_RAG_EMBED_PROVIDER"))
+	if provider == "" {
+		provider = strings.TrimSpace(os.Getenv("VRN_EMBED_PROVIDER"))
+	}
 	return NewHTTPEmbedder(HTTPEmbedderConfig{
 		BaseURL:           baseURL,
 		Model:             strings.TrimSpace(os.Getenv("VRN_EMBED_MODEL")),
 		APIKey:            strings.TrimSpace(os.Getenv("VRN_EMBED_KEY")),
-		Provider:          strings.TrimSpace(os.Getenv("VRN_EMBED_PROVIDER")),
+		Provider:          provider,
 		AllowInsecureHTTP: allowHTTP,
 		Timeout:           cfg.Integrations.EmbedHTTPTimeout,
 	})
@@ -166,17 +170,26 @@ func (e *HTTPEmbedder) embedBatch(ctx context.Context, batch []string) ([][]floa
 	return vecs, nil
 }
 
+func isOllamaEmbedPath(cleanPath string) bool {
+	lower := strings.ToLower(cleanPath)
+	return strings.HasSuffix(lower, "/api/embed") || strings.HasSuffix(lower, "/api/embeddings")
+}
+
 func resolveEmbedEndpoint(u *url.URL, rawProvider string) (string, string, error) {
 	provider := strings.ToLower(strings.TrimSpace(rawProvider))
+	if provider == "" {
+		provider = strings.ToLower(strings.TrimSpace(os.Getenv("VRN_RAG_EMBED_PROVIDER")))
+	}
 	if provider == "" {
 		provider = EmbedProviderAuto
 	}
 	cleanPath := strings.TrimRight(u.Path, "/")
+	lowerPath := strings.ToLower(cleanPath)
 	if provider == EmbedProviderAuto {
 		switch {
-		case strings.HasSuffix(cleanPath, "/api/embed"):
+		case isOllamaEmbedPath(cleanPath):
 			provider = EmbedProviderOllama
-		case strings.HasSuffix(cleanPath, "/embeddings") || strings.Contains(cleanPath, "/v1"):
+		case strings.HasSuffix(lowerPath, "/embeddings") || strings.Contains(lowerPath, "/v1"):
 			provider = EmbedProviderOpenAI
 		case u.Port() == "11434" || cleanPath == "":
 			provider = EmbedProviderOllama
@@ -188,20 +201,20 @@ func resolveEmbedEndpoint(u *url.URL, rawProvider string) (string, string, error
 	base := strings.TrimRight(u.String(), "/")
 	switch provider {
 	case EmbedProviderOllama:
-		if strings.HasSuffix(cleanPath, "/api/embed") {
+		if isOllamaEmbedPath(cleanPath) {
 			return EmbedProviderOllama, base, nil
 		}
 		return EmbedProviderOllama, base + "/api/embed", nil
 	case EmbedProviderOpenAI:
-		if strings.HasSuffix(cleanPath, "/embeddings") {
+		if strings.HasSuffix(lowerPath, "/embeddings") {
 			return EmbedProviderOpenAI, base, nil
 		}
-		if strings.HasSuffix(cleanPath, "/v1") {
+		if strings.HasSuffix(lowerPath, "/v1") {
 			return EmbedProviderOpenAI, base + "/embeddings", nil
 		}
 		return EmbedProviderOpenAI, base + "/v1/embeddings", nil
 	default:
-		return "", "", fmt.Errorf("неизвестный провайдер эмбеддера %q (ожидается auto, ollama или openai)", rawProvider)
+		return "", "", fmt.Errorf("неизвестный провайдер эмбеддера %q (ожидается auto, ollama или openai)", provider)
 	}
 }
 

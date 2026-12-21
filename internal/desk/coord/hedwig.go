@@ -69,9 +69,14 @@ var (
 		"docs/adr",
 		"internal/eval",
 		"internal/security",
+		".github/workflows",
 	}
 	hedwigCriticalSegments = []string{
 		"sql/migrations",
+		"db/migrations",
+		"migrations",
+		"auth",
+		"security",
 		"testguard",
 	}
 )

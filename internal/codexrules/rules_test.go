@@ -2,6 +2,7 @@ package codexrules
 
 import (
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -18,7 +19,24 @@ prefix_rule(pattern=["/usr/local/bin/vrn-agent"], decision="allow")
 # END vrn-agent managed rules
 `
 
+func stubBinaryDiscovery(t *testing.T, lookPath func(string) (string, error), executable func() (string, error)) {
+	t.Helper()
+	origLookPath := lookPathFn
+	origExecutable := executableFn
+	lookPathFn = lookPath
+	executableFn = executable
+	t.Cleanup(func() {
+		lookPathFn = origLookPath
+		executableFn = origExecutable
+	})
+}
+
 func TestManagedBlock(t *testing.T) {
+	stubBinaryDiscovery(
+		t,
+		func(string) (string, error) { return "", errors.New("not found") },
+		func() (string, error) { return "/tmp/codexrules.test", nil },
+	)
 	for _, home := range []string{"", " \t"} {
 		if got := string(ManagedBlock(home)); got != defaultRules {
 			t.Fatalf("unexpected default rules for %q: %q", home, got)
@@ -32,6 +50,55 @@ prefix_rule(pattern=["vrn-agent"]`, 1)
 	if got := string(ManagedBlock(`/home/Dev "A"`)); got != want {
 		t.Fatalf("unexpected home-specific rules: %q", got)
 	}
+}
+
+func TestManagedBlockDiscoveredBinaries(t *testing.T) {
+	t.Run("includes lookpath and executable vrn without duplicates", func(t *testing.T) {
+		stubBinaryDiscovery(
+			t,
+			func(name string) (string, error) {
+				if name == "vrn" {
+					return "/opt/homebrew/bin/vrn", nil
+				}
+				return "/opt/homebrew/bin/vrn-agent", nil
+			},
+			func() (string, error) { return "/custom/bin/vrn", nil },
+		)
+		got := string(ManagedBlock("/Users/dev"))
+		for _, wantLine := range []string{
+			`prefix_rule(pattern=["/usr/local/bin/vrn", "agent"], decision="allow")`,
+			`prefix_rule(pattern=["/Users/dev/.local/bin/vrn", "agent"], decision="allow")`,
+			`prefix_rule(pattern=["/opt/homebrew/bin/vrn", "agent"], decision="allow")`,
+			`prefix_rule(pattern=["/custom/bin/vrn", "agent"], decision="allow")`,
+			`prefix_rule(pattern=["/opt/homebrew/bin/vrn-agent"], decision="allow")`,
+		} {
+			if !strings.Contains(got, wantLine+"\n") {
+				t.Fatalf("missing expected rule %s in:\n%s", wantLine, got)
+			}
+		}
+	})
+
+	t.Run("deduplicates existing static and home binary paths", func(t *testing.T) {
+		stubBinaryDiscovery(
+			t,
+			func(name string) (string, error) {
+				if name == "vrn" {
+					return "/Users/dev/.local/bin/vrn", nil
+				}
+				return "/usr/local/bin/vrn-agent", nil
+			},
+			func() (string, error) { return "/Users/dev/.local/bin/vrn", nil },
+		)
+		got := string(ManagedBlock("/Users/dev"))
+		vrnLine := `prefix_rule(pattern=["/Users/dev/.local/bin/vrn", "agent"], decision="allow")`
+		if count := strings.Count(got, vrnLine); count != 1 {
+			t.Fatalf("expected 1 occurrence of %s, got %d in:\n%s", vrnLine, count, got)
+		}
+		agentLine := `prefix_rule(pattern=["/usr/local/bin/vrn-agent"], decision="allow")`
+		if count := strings.Count(got, agentLine); count != 1 {
+			t.Fatalf("expected 1 occurrence of %s, got %d in:\n%s", agentLine, count, got)
+		}
+	})
 }
 
 func TestEvaluate(t *testing.T) {

@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 )
@@ -14,27 +16,82 @@ const (
 	endMarker   = "# END vrn-agent managed rules"
 )
 
-// ManagedBlock returns the expected rules, including local binaries when home is set.
+var (
+	lookPathFn   = exec.LookPath
+	executableFn = os.Executable
+)
+
+// ManagedBlock returns the expected rules, including local and discovered binaries.
 func ManagedBlock(home string) []byte {
 	var b strings.Builder
 	b.WriteString(beginMarker + "\n")
 	b.WriteString("# Managed by ctx: allow non-interactive vrn agent commands without confirmation\n")
-	b.WriteString(`prefix_rule(pattern=["vrn", "agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["./bin/vrn", "agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["/usr/local/bin/vrn", "agent"], decision="allow")` + "\n")
+
+	vrnPaths := []string{"vrn", "./bin/vrn", "/usr/local/bin/vrn"}
 	if strings.TrimSpace(home) != "" {
-		localVrn := filepath.ToSlash(filepath.Join(home, ".local/bin/vrn"))
-		fmt.Fprintf(&b, "prefix_rule(pattern=[%q, \"agent\"], decision=\"allow\")\n", localVrn)
+		vrnPaths = append(vrnPaths, filepath.ToSlash(filepath.Join(home, ".local/bin/vrn")))
 	}
-	b.WriteString(`prefix_rule(pattern=["vrn-agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["./bin/vrn-agent"], decision="allow")` + "\n")
-	b.WriteString(`prefix_rule(pattern=["/usr/local/bin/vrn-agent"], decision="allow")` + "\n")
+	vrnPaths = appendUniquePaths(vrnPaths, discoverBinaryPaths("vrn"))
+	for _, p := range vrnPaths {
+		fmt.Fprintf(&b, "prefix_rule(pattern=[%q, \"agent\"], decision=\"allow\")\n", p)
+	}
+
+	agentPaths := []string{"vrn-agent", "./bin/vrn-agent", "/usr/local/bin/vrn-agent"}
 	if strings.TrimSpace(home) != "" {
-		localAgent := filepath.ToSlash(filepath.Join(home, ".local/bin/vrn-agent"))
-		fmt.Fprintf(&b, "prefix_rule(pattern=[%q], decision=\"allow\")\n", localAgent)
+		agentPaths = append(agentPaths, filepath.ToSlash(filepath.Join(home, ".local/bin/vrn-agent")))
 	}
+	agentPaths = appendUniquePaths(agentPaths, discoverBinaryPaths("vrn-agent"))
+	for _, p := range agentPaths {
+		fmt.Fprintf(&b, "prefix_rule(pattern=[%q], decision=\"allow\")\n", p)
+	}
+
 	b.WriteString(endMarker + "\n")
 	return []byte(b.String())
+}
+
+func discoverBinaryPaths(name string) []string {
+	var found []string
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			return
+		}
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		p = filepath.ToSlash(p)
+		for _, existing := range found {
+			if existing == p {
+				return
+			}
+		}
+		found = append(found, p)
+	}
+	if p, err := lookPathFn(name); err == nil {
+		add(p)
+	}
+	if exe, err := executableFn(); err == nil {
+		base := strings.TrimSuffix(filepath.Base(exe), ".exe")
+		if base == name {
+			add(exe)
+		}
+	}
+	return found
+}
+
+func appendUniquePaths(base, extra []string) []string {
+	seen := make(map[string]struct{}, len(base)+len(extra))
+	for _, p := range base {
+		seen[p] = struct{}{}
+	}
+	for _, p := range extra {
+		if _, ok := seen[p]; ok {
+			continue
+		}
+		seen[p] = struct{}{}
+		base = append(base, p)
+	}
+	return base
 }
 
 // Evaluate reports the status, SHA-256 of the current block (or whole file
