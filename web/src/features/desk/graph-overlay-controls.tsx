@@ -1,5 +1,5 @@
 import {
-  Check, Focus, Maximize2, Minus, Network, Plus, Route,
+  Check, Focus, Network, Route,
   Search, ShieldAlert, ShieldCheck, SlidersHorizontal, X,
 } from "lucide-react";
 import * as React from "react";
@@ -10,7 +10,7 @@ import type { AdrCoverageGapItem, AdrCoverageSummary, GraphViewMode } from "@/fe
 import type { GraphReachMode } from "@/features/desk/use-graph-archify";
 import { cn } from "@/lib/cn";
 import { useLocale, useT } from "@/lib/i18n";
-import type { GraphLens, KindLensPresetId, NodeKind, RouteProbeResult } from "@/lib/reality-graph";
+import type { KindLensPresetId, NodeKind, RouteProbeResult } from "@/lib/reality-graph";
 import { getWorkingSetCopy } from "@/lib/reality-graph/working-set";
 
 export type { AdrCoverageGapItem, AdrCoverageSummary, GraphReachMode, GraphViewMode };
@@ -442,32 +442,6 @@ export function GraphArchifyToolbar(p: GraphArchifyToolbarProps) {
   );
 }
 
-export function GraphZoomControls({
-  zoom, zoomMin, zoomMax, onZoomOut, onZoomIn, onResetOrFit, onFit,
-}: {
-  zoom: number; zoomMin: number; zoomMax: number;
-  onZoomOut: () => void; onZoomIn: () => void; onResetOrFit: () => void; onFit: () => void;
-}) {
-  const t = useT();
-  return (
-    <div role="group" aria-label={t("graph.zoomGroupAria")} className="inline-flex h-7 items-center gap-0.5 rounded-lg border border-border/70 bg-surface-subtle p-0.5 text-xs">
-      <button type="button" aria-label={t("graph.zoomOut")} title={t("graph.zoomOut")} disabled={zoom <= zoomMin} onClick={onZoomOut} className="inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:opacity-40 cursor-pointer disabled:cursor-default">
-        <Minus className="size-3" />
-      </button>
-      <button type="button" title={zoom === 1 ? t("graph.fitToWindow") : t("graph.resetZoom")} onClick={onResetOrFit} className="min-w-[42px] h-6 rounded-[6px] px-1.5 font-mono text-[11px] font-medium text-foreground transition-colors hover:bg-surface cursor-pointer">
-        {Math.round(zoom * 100)}%
-      </button>
-      <button type="button" aria-label={t("graph.zoomIn")} title={t("graph.zoomIn")} disabled={zoom >= zoomMax} onClick={onZoomIn} className="inline-flex size-6 items-center justify-center rounded-[6px] text-muted-foreground transition-colors hover:bg-surface hover:text-foreground disabled:opacity-40 cursor-pointer disabled:cursor-default">
-        <Plus className="size-3" />
-      </button>
-      <span className="mx-0.5 h-3.5 w-px bg-border-subtle" aria-hidden="true" />
-      <button type="button" aria-label={t("graph.fitToWindow")} title={t("graph.fitToWindow")} onClick={onFit} className="inline-flex h-6 items-center gap-1 rounded-[6px] px-2 text-xs font-medium text-muted-foreground transition-colors hover:bg-surface hover:text-foreground cursor-pointer">
-        <Maximize2 className="size-2.5" /><span className="hidden sm:inline">{t("graph.fitShort")}</span>
-      </button>
-    </div>
-  );
-}
-
 function GraphModeControls({
   viewMode, hasWavesData, onViewModeChange,
 }: {
@@ -487,11 +461,10 @@ function GraphModeControls({
 
 export function GraphOverlayHeader(p: {
   embedded: boolean; nodeCount: number; edgeCount: number; hiddenArchiveCount: number;
-  viewMode: GraphViewMode; hasWavesData: boolean; effectiveLens?: GraphLens;
-  zoom?: number; zoomMin?: number; zoomMax?: number;
+  viewMode: GraphViewMode; hasWavesData: boolean;
   adrCoverage?: AdrCoverageSummary; adrSpotlightOpen?: boolean; onToggleAdrSpotlight?: () => void;
-  onViewModeChange: (next: GraphViewMode) => void; onLensChange?: (next: GraphLens) => void;
-  onZoomOut?: () => void; onZoomIn?: () => void; onResetOrFit?: () => void; onFit?: () => void; onClose: () => void;
+  onViewModeChange: (next: GraphViewMode) => void;
+  onClose: () => void;
 }) {
   const t = useT();
   return (

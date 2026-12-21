@@ -128,7 +128,7 @@ function toGraphNodeId(
 
 type DeskConnectionOptions = Pick<
   SlidingDeskProps,
-     | "entities" | "docs" | "realityGraph" | "graphLens" | "sheets"
+     | "entities" | "docs" | "realityGraph" | "sheets"
      | "onFocusSheet" | "onStackEntitySheet" | "onStackDiffSheet" | "onStackSpecSheet"
      | "onStackDocSheet" | "onStackC4Sheet"
 > & Pick<DeskPointerState, "collapsedIds" | "peekSpine" | "unfoldSheet"> & Pick<DeskThreadState, "focusedSheet">;
@@ -352,7 +352,6 @@ export function useDeskConnections({
   entities,
   docs,
   realityGraph,
-  graphLens,
   sheets,
   onFocusSheet,
   onStackEntitySheet,
@@ -420,7 +419,7 @@ export function useDeskConnections({
       focusedSheet, sheets, collapsedIds, realityGraph,
     });
     const anchorNode = anchorNodeId ? realityGraph.nodesById.get(anchorNodeId) ?? null : null;
-    const effectiveLens: GraphLens = graphLens ?? defaultLensForNode(anchorNode);
+    const effectiveLens: GraphLens = defaultLensForNode(anchorNode);
     const openTrailNodeIds = sheets
       .map((s) => toGraphNodeId(s, realityGraph))
       .filter((id): id is string => id !== null);
@@ -435,7 +434,6 @@ export function useDeskConnections({
     );
   }, [
     realityGraph,
-    graphLens,
     focusedSheet,
     sheets,
     collapsedIds,

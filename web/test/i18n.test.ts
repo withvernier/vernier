@@ -523,9 +523,8 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
   it("renders Knowledge tabs, Reality Graph controls, and ADR rail stack in English and Russian", () => {
     const graphHeaderProps = {
       embedded: false, nodeCount: 12, edgeCount: 18, hiddenArchiveCount: 2,
-      viewMode: "horizon" as const, hasWavesData: true, effectiveLens: "architecture" as const,
-      zoom: 1, zoomMin: 0.4, zoomMax: 2, onViewModeChange: noop, onLensChange: noop,
-      onZoomOut: noop, onZoomIn: noop, onResetOrFit: noop, onFit: noop, onClose: noop,
+      viewMode: "horizon" as const, hasWavesData: true,
+      onViewModeChange: noop, onClose: noop,
     };
     setLocale("en", { persist: false, notifyBridge: false });
     const kgEn = renderToStaticMarkup(

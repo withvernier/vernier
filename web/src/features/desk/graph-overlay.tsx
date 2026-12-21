@@ -141,7 +141,6 @@ export interface GraphOverlayProps {
   entities?: StreamEntity[];
   docs?: KnowledgeDoc[];
   lens?: GraphLens;
-  onLensChange?: (next: GraphLens) => void;
   onClose: () => void;
   onSelectNode: (node: GraphNode, opts: { shiftKey: boolean }) => void;
   onOpenEntity?: (code: string) => void;

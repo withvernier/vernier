@@ -171,7 +171,7 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
 function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
   const {
     navigation, desk, activeOverlay, setActiveOverlay, setNewTaskOpen, entities,
-    realityGraph, graphLens, setGraphLens, scope, query, levels, risks,
+    realityGraph, scope, query, levels, risks,
     setQuery, setLevels, setRisks, pendingCount, searchInputRef,
   } = workspace;
   const { displayProject, activeBranch, baseBranch, handleScopeChange } = controls;
@@ -195,8 +195,6 @@ function AppDeskCanvas({ workspace, controls }: WorkspaceViewProps) {
         entities={entities}
         docs={desk.knowledgeDocs}
         realityGraph={realityGraph}
-        graphLens={graphLens}
-        onGraphLensChange={setGraphLens}
         onOpenGraph={() => setActiveOverlay({ kind: "graph" })}
         sheets={sheets}
         focusedSheetId={focusedSheetId}
@@ -269,8 +267,6 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
     pendingCount,
     entities,
     realityGraph,
-    graphLens,
-    setGraphLens,
     navigation,
   } = workspace;
   const { handleScopeChange } = controls;
@@ -297,8 +293,6 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
       isLive={desk.liveReady}
       isInboxZero={scope === "pending" && pendingCount === 0}
       realityGraph={realityGraph}
-      graphLens={graphLens}
-      onGraphLensChange={setGraphLens}
       onFocusSheet={focusAndUnfold}
       onCloseSheet={closeSheet}
       onReorderSheet={reorderSheet}
