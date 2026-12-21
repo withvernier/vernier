@@ -107,6 +107,9 @@ func (a *Service) fastPathRevalidatePreparedPlan(
 		(prep.derivedResolved != nil && checkout != prep.derivedResolved.checkout) {
 		return gitcheck.Integration{}, mergeSuite{}, problem("Изменился режим обновления рабочей копии. Перезагрузите страницу и заново подтвердите слияние.")
 	}
+	if err := verifyPlanPairRange(ctx, repo, data, prep.Plan); err != nil {
+		return gitcheck.Integration{}, mergeSuite{}, problem(err.Error())
+	}
 	liveSuite, err := IntegrationSuite(ctx, repo, prep.Plan, data)
 	if err != nil {
 		return gitcheck.Integration{}, mergeSuite{}, err
@@ -120,6 +123,33 @@ func (a *Service) fastPathRevalidatePreparedPlan(
 func (input MergeRequest) matches(p gitcheck.Integration) bool {
 	return p.Target == input.Target && p.SHA == input.SHA && p.TargetHead == input.TargetHead &&
 		p.Source == input.Source && p.SyncHead == input.SyncHead
+}
+
+func verifyPlanPairRange(ctx context.Context, repo gitcheck.Repository, data json.RawMessage, plan gitcheck.Integration) error {
+	var view integrationStateView
+	if err := json.Unmarshal(data, &view); err != nil {
+		return nil
+	}
+	for _, t := range view.Tasks {
+		if t.Repo != plan.Repo || t.Branch != plan.Target || t.State != "merge_due" {
+			continue
+		}
+		for _, p := range t.Parts {
+			if p.State != "accepted" || p.PairRange == nil || !slices.Contains(p.Due, t.Repo) {
+				continue
+			}
+			if p.Commits[t.Repo] != plan.SHA {
+				continue
+			}
+			if p.PairRange.TipSHA != plan.SHA {
+				return errors.New("вершина принятого диапазона pair не совпадает с коммитом слияния")
+			}
+			if err := repo.VerifyPairRangeMatch(ctx, p.PairRange.toCommitRange()); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (a *Service) revalidatePreparedPlan(
