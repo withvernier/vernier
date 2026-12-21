@@ -1,6 +1,7 @@
 package coord
 
 import (
+	"strings"
 	"testing"
 
 	"vernier/internal/desk/dbgen"
@@ -168,4 +169,88 @@ func TestAutonomyGateA1ProposalServerAutoAcceptAndAskFailClosed(t *testing.T) {
 			t.Fatalf("%s must block unknown A1 kind without coordinator actor: %+v", cfg.ControlLevel, d)
 		}
 	}
+}
+
+func TestEvaluateAutonomyGateWithHedwig(t *testing.T) {
+	yes := true
+	a2Cfg := AutonomySettings{ControlLevel: ControlLevelA2}
+	a3Cfg := AutonomySettings{ControlLevel: ControlLevelA3}
+	a4Cfg := AutonomySettings{ControlLevel: ControlLevelA4}
+
+	lowSig := HedwigSignals{CurrentLevel: ControlLevelA3, RubberStampRisk: HedwigRubberStampLow}
+	highSig := HedwigSignals{CurrentLevel: ControlLevelA3, RubberStampRisk: HedwigRubberStampHigh}
+	cooldownSig := HedwigSignals{CurrentLevel: ControlLevelA4, RubberStampRisk: HedwigRubberStampLow, CooldownRecommended: true}
+
+	greenA3Submit := AutonomyGateInput{
+		Stage: "A3", ItemKind: "submit", TaskID: "vrn-819-a3", PlanVersion: 1,
+		Risk: deskkit.RiskHigh, EvaluatorPassed: &yes, TreeSHAMatched: &yes,
+		TestGuardPassed: &yes, ReflexionPassed: &yes, ErosionPassed: &yes,
+	}
+	greenA2Submit := AutonomyGateInput{
+		Stage: "A2", ItemKind: "submit", TaskID: "vrn-819-a2", PlanVersion: 1,
+		Risk: RiskLow, EvaluatorPassed: &yes, TreeSHAMatched: &yes,
+		TestGuardPassed: &yes, ReflexionPassed: &yes, ErosionPassed: &yes,
+	}
+
+	t.Run("low_rubber_stamp_allows_normal_delegation", func(t *testing.T) {
+		dec, chk := EvaluateAutonomyGateWithHedwig(a3Cfg, greenA3Submit, lowSig, []string{"internal/security/taint.go"})
+		if !dec.Allowed {
+			t.Fatalf("expected allowed under low rubber-stamp risk: %+v", dec)
+		}
+		if chk.BlockAutoDelegation || chk.RequireDeliberateConfirm {
+			t.Fatalf("unexpected anti-rubber-stamp trigger: %+v", chk)
+		}
+	})
+
+	t.Run("high_rubber_stamp_allows_low_risk_non_critical_a2", func(t *testing.T) {
+		dec, chk := EvaluateAutonomyGateWithHedwig(a2Cfg, greenA2Submit, highSig, []string{"docs/guide.md"})
+		if !dec.Allowed {
+			t.Fatalf("low-risk non-critical A2 should stay allowed: %+v", dec)
+		}
+		if chk.BlockAutoDelegation || chk.RequireDeliberateConfirm {
+			t.Fatalf("low-risk non-critical A2 should not trigger check: %+v", chk)
+		}
+	})
+
+	t.Run("high_rubber_stamp_blocks_critical_path_fail_closed", func(t *testing.T) {
+		dec, chk := EvaluateAutonomyGateWithHedwig(a2Cfg, greenA2Submit, highSig, []string{"openspec/specs/work-review/spec.md"})
+		if dec.Allowed {
+			t.Fatalf("critical path under high rubber-stamp must be fail-closed blocked: %+v", dec)
+		}
+		if !chk.BlockAutoDelegation || !chk.RequireDeliberateConfirm {
+			t.Fatalf("expected anti-rubber-stamp block check: %+v", chk)
+		}
+		if !strings.Contains(dec.Reason, AntiRubberStampGuardReasonCode) {
+			t.Fatalf("reason %q must contain %q", dec.Reason, AntiRubberStampGuardReasonCode)
+		}
+		if len(dec.Blockers) == 0 || len(dec.GateSnapshot.Blockers) == 0 {
+			t.Fatalf("expected anti_rubber_stamp_guard blocker recorded in decision and snapshot: %+v", dec)
+		}
+	})
+
+	t.Run("cooldown_blocks_a4_merge_touching_migration_via_input_paths", func(t *testing.T) {
+		mergeIn := AutonomyGateInput{
+			Stage: "A4", ItemKind: "merge", TaskID: "vrn-819-merge", PlanVersion: 1,
+			Risk: RiskLow, Paths: []string{"internal/desk/sql/migrations/0042_hedwig.sql"},
+			EvaluatorPassed: &yes, TreeSHAMatched: &yes, TestGuardPassed: &yes,
+			ReflexionPassed: &yes, ErosionPassed: &yes, MergeChecksPassed: &yes,
+		}
+		dec, chk := EvaluateAutonomyGateWithHedwig(a4Cfg, mergeIn, cooldownSig, nil)
+		if dec.Allowed {
+			t.Fatalf("A4 merge touching sql/migrations during cooldown must be blocked: %+v", dec)
+		}
+		if !chk.BlockAutoDelegation || !strings.Contains(dec.Reason, AntiRubberStampGuardReasonCode) {
+			t.Fatalf("expected anti_rubber_stamp_guard reason: dec=%+v chk=%+v", dec, chk)
+		}
+	})
+
+	t.Run("already_blocked_decision_stays_blocked_with_check_populated", func(t *testing.T) {
+		dec, chk := EvaluateAutonomyGateWithHedwig(a2Cfg, greenA3Submit, highSig, []string{"internal/eval/runner.go"})
+		if dec.Allowed {
+			t.Fatalf("expected a2 to keep blocking A3 submit: %+v", dec)
+		}
+		if !chk.RequireDeliberateConfirm || !chk.BlockAutoDelegation {
+			t.Fatalf("expected check to report deliberate confirm needed: %+v", chk)
+		}
+	})
 }

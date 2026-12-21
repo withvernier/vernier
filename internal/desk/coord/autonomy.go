@@ -274,6 +274,31 @@ func EvaluateAutonomyGate(cfg AutonomySettings, in AutonomyGateInput) AutonomyDe
 	return AutonomyDecision{Allowed: true, AuditBucket: bucket, Reason: "Авто-принято (100% зелёные гейты)", GateSnapshot: snap}
 }
 
+// EvaluateAutonomyGateWithHedwig evaluates the autonomy gate and enforces fail-closed Anti-Rubber-Stamp protection.
+func EvaluateAutonomyGateWithHedwig(cfg AutonomySettings, in AutonomyGateInput, sig HedwigSignals, touchedPaths []string) (AutonomyDecision, AntiRubberStampCheck) {
+	dec := EvaluateAutonomyGate(cfg, in)
+	paths := make([]string, 0, len(in.Paths)+len(touchedPaths))
+	paths = append(paths, in.Paths...)
+	paths = append(paths, touchedPaths...)
+
+	gate := dec.GateSnapshot.Stage
+	if strings.EqualFold(strings.TrimSpace(in.ItemKind), "critical") {
+		gate = "A3"
+	}
+	check := EvaluateAntiRubberStamp(sig, string(in.Risk), gate, paths)
+	if dec.Allowed && check.BlockAutoDelegation {
+		blocker := AntiRubberStampGuardReasonCode
+		if check.PromptReason != "" {
+			blocker = fmt.Sprintf("%s: %s", AntiRubberStampGuardReasonCode, check.PromptReason)
+		}
+		dec.Allowed = false
+		dec.Reason = blocker
+		dec.Blockers = append(dec.Blockers, blocker)
+		dec.GateSnapshot.Blockers = append(dec.GateSnapshot.Blockers, blocker)
+	}
+	return dec, check
+}
+
 func collectAutonomyBlockers(ctrlLevel string, in AutonomyGateInput, stageOK bool) []string {
 	var b, perim []string
 	add := func(cond bool, msg string) {
