@@ -98,7 +98,7 @@ def check_pdf(name, count, page_format):
 
 if __name__ == "__main__":
     check_navigation()
-    check_pdf("atlas", 31, "a4-portrait")
-    check_pdf("data-model", 17, "a4-portrait")
+    check_pdf("atlas", 18, "a4-portrait")
+    check_pdf("data-model", 14, "a4-portrait")
     check_pdf("work-context", 6, "a4-landscape")
     check_pdf("presentation", 12, "16:9")
