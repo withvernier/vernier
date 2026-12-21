@@ -13,6 +13,7 @@ import {
   type ChiefStreamEventType,
   type ChiefStreamReducerState,
   type ChiefStreamStepKind,
+  clearTurnCancelling,
   createInitialChiefStreamState,
   markTurnCancelling,
   parseChiefStreamEvent,
@@ -23,6 +24,7 @@ import {
 export {
   buildChiefStreamUrl,
   CHIEF_STREAM_EVENT_TYPES,
+  clearTurnCancelling,
   createInitialChiefStreamState,
   markTurnCancelling,
   parseChiefStreamEvent,
@@ -191,6 +193,7 @@ export function useChiefStream(
         }
         return res;
       } catch {
+        setState((prev) => clearTurnCancelling(prev, targetId));
         return null;
       }
     },

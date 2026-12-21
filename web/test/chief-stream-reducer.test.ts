@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import {
   buildChiefStreamUrl,
+  clearTurnCancelling,
   createInitialChiefStreamState,
   markTurnCancelling,
   parseChiefStreamEvent,
@@ -256,5 +257,63 @@ describe("reduceChiefStreamState", () => {
   it("ignores events without a valid turn_id when no active turn exists", () => {
     const initial = createInitialChiefStreamState();
     expect(reduceChiefStreamState(initial, { type: "text_delta", delta: "orphan" })).toBe(initial);
+  });
+
+  it("clearTurnCancelling restores the active phase across all branches and is a no-op when not cancelling", () => {
+    // 1. thinking fallback (no running cards_generating/tool, no streamedText)
+    let thinkingState = createInitialChiefStreamState();
+    thinkingState = reduceChiefStreamState(
+      thinkingState,
+      { type: "turn_start", turn_id: 40, seq: 1 },
+      5000,
+    );
+    // No-op when not cancelling
+    expect(clearTurnCancelling(thinkingState, 40)).toBe(thinkingState);
+    expect(clearTurnCancelling(thinkingState, 999)).toBe(thinkingState);
+    expect(clearTurnCancelling(createInitialChiefStreamState(), 0)).toEqual(
+      createInitialChiefStreamState(),
+    );
+
+    const cancellingThinking = markTurnCancelling(thinkingState, 40);
+    expect(cancellingThinking.turns[40].phase).toBe("cancelling");
+    // Supports activeTurnId fallback via turnId = 0
+    const restoredThinking = clearTurnCancelling(cancellingThinking, 0);
+    expect(restoredThinking.turns[40].phase).toBe("thinking");
+
+    // 2. streaming fallback (streamedText present, no running tools/cards_generating)
+    let streamingState = reduceChiefStreamState(
+      thinkingState,
+      { type: "text_delta", turn_id: 40, seq: 2, delta: "Partial answer" },
+      5001,
+    );
+    streamingState = markTurnCancelling(streamingState, 40);
+    expect(streamingState.turns[40].phase).toBe("cancelling");
+    expect(clearTurnCancelling(streamingState, 40).turns[40].phase).toBe("streaming");
+
+    // 3. tools phase takes priority over streamedText when a tool step is running
+    let toolsState = reduceChiefStreamState(
+      streamingState,
+      { type: "step", kind: "tool_start", turn_id: 40, seq: 3, tool_name: "vrn_check", summary: "run" },
+      5002,
+    );
+    expect(toolsState.turns[40].phase).toBe("cancelling");
+    expect(clearTurnCancelling(toolsState, 40).turns[40].phase).toBe("tools");
+
+    // 4. cards_generating takes priority over running tool and streamedText
+    const cardsState = reduceChiefStreamState(
+      toolsState,
+      { type: "step", kind: "cards_generating", turn_id: 40, seq: 4, summary: "Drafting cards" },
+      5003,
+    );
+    expect(cardsState.turns[40].phase).toBe("cancelling");
+    expect(clearTurnCancelling(cardsState, 40).turns[40].phase).toBe("cards_generating");
+
+    // 5. done turn is a no-op
+    const doneState = reduceChiefStreamState(
+      cardsState,
+      { type: "turn_end", turn_id: 40, seq: 5, status: "completed" },
+      5004,
+    );
+    expect(clearTurnCancelling(doneState, 40)).toBe(doneState);
   });
 });

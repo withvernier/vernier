@@ -24,6 +24,7 @@ function isGracefulHistoryStatus(err: unknown): boolean {
 export async function fetchChiefTurnsHistory(params?: {
   sessionId?: number | null;
   limit?: number;
+  signal?: AbortSignal;
 }): Promise<ChiefTurnsHistoryResponse | null> {
   const queryParams = {
     ...(params?.sessionId && params.sessionId > 0
@@ -32,7 +33,10 @@ export async function fetchChiefTurnsHistory(params?: {
     limit: params?.limit ?? 100,
   };
   try {
-    const res = await getCoordinatorChiefTurns(queryParams);
+    const res = await getCoordinatorChiefTurns(
+      queryParams,
+      params?.signal ? { signal: params.signal } : undefined,
+    );
     return {
       session: res?.session ?? null,
       turns: Array.isArray(res?.turns) ? res.turns : [],
@@ -46,9 +50,15 @@ export async function fetchChiefTurnsHistory(params?: {
   }
 }
 
-export async function fetchChiefSessions(limit = 20): Promise<ChiefSessionsListResponse | null> {
+export async function fetchChiefSessions(
+  limit = 20,
+  signal?: AbortSignal,
+): Promise<ChiefSessionsListResponse | null> {
   try {
-    const res = await getCoordinatorChiefSessions({ limit });
+    const res = await getCoordinatorChiefSessions(
+      { limit },
+      signal ? { signal } : undefined,
+    );
     return {
       sessions: Array.isArray(res?.sessions) ? res.sessions : [],
       active_session_id: res?.active_session_id,
@@ -135,22 +145,48 @@ export function useChiefChatHistory(
 ): UseChiefChatHistoryResult {
   const [sessions, setSessions] = React.useState<CoordinatorSessionView[]>([]);
   const [activeSessionId, setActiveSessionId] = React.useState<number | null>(liveSessionId ?? null);
-  const [selectedSessionId, setSelectedSessionId] = React.useState<number | null>(null);
+  const [selectedSessionId, setSelectedSessionIdState] = React.useState<number | null>(null);
   const [historySession, setHistorySession] = React.useState<CoordinatorSessionView | null>(null);
   const [historyTurns, setHistoryTurns] = React.useState<CoordinatorTurnWithInstruction[]>([]);
   const [historyCards, setHistoryCards] = React.useState<CoordinatorActionCardView[]>([]);
   const [historyLoading, setHistoryLoading] = React.useState(false);
 
+  const requestSeqRef = React.useRef(0);
+  const abortRef = React.useRef<AbortController | null>(null);
+  const selectedSessionIdRef = React.useRef<number | null>(selectedSessionId);
+  selectedSessionIdRef.current = selectedSessionId;
+
+  const setSelectedSessionId = React.useCallback((id: number | null) => {
+    if (selectedSessionIdRef.current === id) return;
+    selectedSessionIdRef.current = id;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    requestSeqRef.current += 1;
+    setSelectedSessionIdState(id);
+    setHistorySession(null);
+    setHistoryTurns([]);
+    setHistoryCards([]);
+  }, []);
+
   const effectiveSessionId = selectedSessionId ?? liveSessionId ?? activeSessionId;
 
   const refetchHistory = React.useCallback(async () => {
     if (!enabled) return;
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++requestSeqRef.current;
     setHistoryLoading(true);
     try {
       const [sessRes, turnsRes] = await Promise.all([
-        fetchChiefSessions(20),
-        fetchChiefTurnsHistory({ sessionId: selectedSessionId, limit: 100 }),
+        fetchChiefSessions(20, controller.signal),
+        fetchChiefTurnsHistory({
+          sessionId: selectedSessionId,
+          limit: 100,
+          signal: controller.signal,
+        }),
       ]);
+      if (seq !== requestSeqRef.current || controller.signal.aborted) return;
       if (sessRes) {
         setSessions(sessRes.sessions);
         if (sessRes.active_session_id) {
@@ -163,19 +199,33 @@ export function useChiefChatHistory(
         setHistoryCards(turnsRes.cards);
       }
     } finally {
-      setHistoryLoading(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
+      if (seq === requestSeqRef.current && !controller.signal.aborted) {
+        setHistoryLoading(false);
+      }
     }
   }, [enabled, selectedSessionId]);
 
   React.useEffect(() => {
     if (!enabled) {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      requestSeqRef.current += 1;
       setSessions([]);
       setHistoryTurns([]);
       setHistoryCards([]);
       setHistorySession(null);
+      setHistoryLoading(false);
       return;
     }
     void refetchHistory();
+    return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
+      requestSeqRef.current += 1;
+    };
   }, [enabled, effectiveSessionId, refreshToken, refetchHistory]);
 
   const historyEntries = React.useMemo(
