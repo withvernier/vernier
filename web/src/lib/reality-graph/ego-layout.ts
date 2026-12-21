@@ -12,6 +12,8 @@ import { selectForwardHorizon } from "./forward-horizon";
 
 type EgoColKey = "trail" | "focus" | "hop1" | "hop2";
 
+export const EGO_MIN_ROW_STEP = 76;
+
 function distributeY(count: number, height: number): number[] {
   if (count <= 0) return [];
   if (count === 1) return [height / 2];
@@ -387,36 +389,20 @@ export function selectEgoGraph(
     W,
   );
 
+  const maxColItems = Math.max(1, trailNodes.length, hop1Items.length, hop2Candidates.length);
+  const dynamicH = Math.max(H, 158 + Math.max(0, maxColItems - 1) * EGO_MIN_ROW_STEP);
   const { colDefs, xByKey } = columns;
   const layoutNodes = placeEgoNodes(
-    columns,
-    H,
-    focusNode,
-    trailNodes,
-    trailIndexMap,
-    hop1Items,
-    hop2Candidates,
+    columns, dynamicH, focusNode, trailNodes, trailIndexMap, hop1Items, hop2Candidates,
   );
-  const visibleTrailOrder = opts.openTrailNodeIds.filter((id) =>
-    usedIds.has(id),
-  );
+  const visibleTrailOrder = opts.openTrailNodeIds.filter((id) => usedIds.has(id));
   const layoutEdges = buildEgoEdges(
-    graph,
-    focusNode,
-    trailNodes,
-    visibleTrailOrder,
-    hop1Items,
-    hop2Candidates,
+    graph, focusNode, trailNodes, visibleTrailOrder, hop1Items, hop2Candidates,
   );
-
   return {
     width: W,
-    height: H,
-    columns: colDefs.map((def) => ({
-      label: def.label,
-      x: xByKey[def.key],
-      count: def.count,
-    })),
+    height: dynamicH,
+    columns: colDefs.map((def) => ({ label: def.label, x: xByKey[def.key], count: def.count })),
     nodes: layoutNodes,
     edges: layoutEdges,
     hiddenArchiveCount: horizon.archivedTasks.count,
