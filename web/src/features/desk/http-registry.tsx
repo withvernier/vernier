@@ -3,7 +3,6 @@ import { useState } from "react";
 import { ChevronRight, RefreshCw, Search } from "lucide-react";
 import {
   getHTTPGraphReport,
-  type HTTPGraphCall,
   type HTTPGraphReport,
   type HTTPGraphRoute,
   type HTTPGraphSource,
@@ -11,7 +10,6 @@ import {
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 
 type Source = HTTPGraphSource;
-type Call = HTTPGraphCall;
 const labels = {
   code: "В коде",
   matched: "Совпадает со снимком",

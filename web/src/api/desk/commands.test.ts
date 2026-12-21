@@ -479,6 +479,20 @@ function createBackgroundMergeFetchMock(commandAReady: Promise<void>) {
   return { counters, mockFetch };
 }
 
+function BackgroundMergeHarness({
+  invalidateAll,
+  onLatest,
+}: {
+  invalidateAll: (minRev?: number) => void;
+  onLatest: (value: ReturnType<typeof useDeskMutations>) => void;
+}) {
+  onLatest(useDeskMutations({
+    mode: "live", liveReady: true, rev: 10, defaultRepo: "vernier",
+    invalidateAll, demoItems: [], setDemoItems: () => {},
+  }));
+  return null;
+}
+
 describe("useDeskMutations per-task background merge tracking", () => {
   it("tracks per-task merging state without blocking other tasks and prevents duplicate merges", async () => {
     const dom = new JSDOM("<!doctype html><html><body><div id='root'></div></body></html>");
@@ -497,18 +511,18 @@ describe("useDeskMutations per-task background merge tracking", () => {
     const invalidateAllCalls: Array<number | undefined> = [];
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     let latest!: ReturnType<typeof useDeskMutations>;
-    function Harness() {
-      latest = useDeskMutations({
-        mode: "live", liveReady: true, rev: 10, defaultRepo: "vernier",
-        invalidateAll: (minRev) => { invalidateAllCalls.push(minRev); }, demoItems: [], setDemoItems: () => {},
-      });
-      return null;
-    }
 
     const root = createRoot(dom.window.document.getElementById("root")!);
     try {
       await React.act(async () => {
-        root.render(React.createElement(QueryClientProvider, { client: queryClient }, React.createElement(Harness)));
+        root.render(React.createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          React.createElement(BackgroundMergeHarness, {
+            invalidateAll: (minRev) => { invalidateAllCalls.push(minRev); },
+            onLatest: (value) => { latest = value; },
+          }),
+        ));
       });
       const mergeA = makeMergeInboxItem("VRN-771", "task-771", "oksha");
       const mergeC = makeMergeInboxItem("VRN-773", "task-773", "failsha");

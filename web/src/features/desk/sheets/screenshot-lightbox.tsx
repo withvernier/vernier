@@ -5,7 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { cn } from "@/lib/cn";
-import { t } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import {
   type BeforeAfterPair,
@@ -17,7 +17,7 @@ import {
 } from "./review-artifacts-model";
 import { ScreenshotRemark } from "./screenshot-remark";
 
-const lightboxTabs = () => [
+const lightboxTabs = (t: ReturnType<typeof useT>) => [
   { id: "before", label: t("sheet.artifactsVariantBefore") },
   { id: "after", label: t("sheet.artifactsVariantAfter") },
   { id: "compare", label: t("sheet.artifactsCompare") },
@@ -26,6 +26,7 @@ const lightboxTabs = () => [
 export function ArtifactMetaRow({ artifact, expectedTreeSha, kindLabel, showTreeAlways = false }: {
   artifact: ReviewArtifact; expectedTreeSha?: string | null; kindLabel?: string; showTreeAlways?: boolean;
 }) {
+  const t = useT();
   const isHarness = artifact.provenance === "harness_captured";
   const stale = isArtifactStale(artifact, expectedTreeSha);
   const shortTree = artifact.tree_sha.trim().slice(0, 8);
@@ -48,6 +49,7 @@ export function ArtifactMetaRow({ artifact, expectedTreeSha, kindLabel, showTree
 }
 
 function LightboxCompareGrid({ pair, expectedTreeSha }: { pair: BeforeAfterPair; expectedTreeSha?: string | null }) {
+  const t = useT();
   const columns = [
     { label: t("sheet.artifactsVariantBefore"), variant: "neutral" as const, item: pair.before },
     { label: t("sheet.artifactsVariantAfter"), variant: "info" as const, item: pair.after },
@@ -77,6 +79,7 @@ export function ScreenshotLightbox({
   artifact: ReviewArtifact; pair: BeforeAfterPair | null; expectedTreeSha?: string | null;
   initialMode?: LightboxViewMode; onClose: () => void;
 }) {
+  const t = useT();
   const popup = React.useRef<HTMLDivElement>(null);
   const [mode, setMode] = React.useState<LightboxViewMode>(initialMode ?? (pair ? "compare" : "single"));
   const defaultMode = initialMode ?? (pair ? "compare" : "single");
@@ -119,7 +122,7 @@ export function ScreenshotLightbox({
           <div className="flex items-center gap-2">
             {pair && (
               <div role="group" aria-label={t("sheet.artifactsCompareAria")} data-before-after-toggle={pair.groupKey} className="inline-flex items-center rounded-lg border border-border-subtle bg-surface-subtle/70 p-0.5">
-                {lightboxTabs().map((tab) => (
+                {lightboxTabs(t).map((tab) => (
                   <button key={tab.id} type="button" aria-pressed={mode === tab.id} onClick={() => setMode(tab.id)}
                     className={cn("rounded-md px-2.5 py-1 text-[11.5px] font-medium transition-colors cursor-pointer",
                       mode === tab.id ? "bg-surface text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground")}>

@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input, Textarea } from "@/components/ui/input";
 import { Kbd } from "@/components/ui/kbd";
 import { DraftFiles, useTaskDraft } from "./draft-files";
-import { useLocale, useT } from "@/lib/i18n";
+import { type Locale, useLocale, useT } from "@/lib/i18n";
 
 interface NewTaskDialogProps {
   open: boolean;
@@ -103,10 +103,51 @@ export function NewTaskDialog({
   );
 }
 
+const P_SHORTCUT_CONTEXT: Record<Locale, { card: string; diff: string }> = {
+  ru: {
+    card: "в карточке: P — план/спецификация",
+    diff: "в диффе: P — предыдущий файл",
+  },
+  en: {
+    card: "in card: P — plan/spec",
+    diff: "in diff: P — previous file",
+  },
+  de: {
+    card: "in Karte: P — Plan/Spezifikation",
+    diff: "im Diff: P — vorherige Datei",
+  },
+  es: {
+    card: "en tarjeta: P — plan/especificación",
+    diff: "en diff: P — archivo anterior",
+  },
+  fr: {
+    card: "dans la fiche : P — plan/spécification",
+    diff: "dans le diff : P — fichier précédent",
+  },
+  ja: {
+    card: "カード内: P — 計画/仕様",
+    diff: "Diff内: P — 前のファイル",
+  },
+  ko: {
+    card: "카드에서: P — 계획/명세",
+    diff: "Diff에서: P — 이전 파일",
+  },
+  "pt-BR": {
+    card: "no cartão: P — plano/especificação",
+    diff: "no diff: P — arquivo anterior",
+  },
+  "zh-CN": {
+    card: "卡片中：P — 计划/规范",
+    diff: "差异中：P — 上一个文件",
+  },
+};
+
 export function ShortcutsDialog({
   open, onOpenChange,
 }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const t = useT();
+  const [locale] = useLocale();
+  const pContext = P_SHORTCUT_CONTEXT[locale] ?? P_SHORTCUT_CONTEXT.en;
   const isMacApp =
     typeof document !== "undefined" &&
     document.documentElement.classList.contains("vrn-macos");
@@ -130,8 +171,8 @@ export function ShortcutsDialog({
         { keys: ["1–6"], label: t("dialog.shortcut.jumpSheet") },
         { keys: ["[", "]"], label: t("dialog.shortcut.moveSheet") },
         { keys: ["J", "K"], label: t("dialog.shortcut.moveTask") },
-        { keys: ["D", "P"], label: t("dialog.shortcut.openDiffPlan") },
-        { keys: ["N", "P"], label: t("dialog.shortcut.diffFile") },
+        { keys: ["D", "P"], label: `${t("dialog.shortcut.openDiffPlan")} (${pContext.card})` },
+        { keys: ["N", "P"], label: `${t("dialog.shortcut.diffFile")} (${pContext.diff})` },
         { keys: ["A", "R"], label: t("dialog.shortcut.decide") },
         { keys: ["E"], label: t("dialog.shortcut.reply") },
       ],

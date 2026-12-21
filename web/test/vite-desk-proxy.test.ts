@@ -31,7 +31,11 @@ it("keeps both Vite proxy routes on the selected loopback port and preserves exp
       });
       try {
         await vite.listen();
-        const vitePort = (vite.httpServer?.address() as AddressInfo).port;
+        const viteAddress = vite.httpServer?.address();
+        if (!viteAddress || typeof viteAddress === "string") {
+          throw new Error("Expected Vite HTTP server to listen on a TCP port");
+        }
+        const vitePort = viteAddress.port;
         for (const [path, authorization] of [
           ["/api/state", undefined],
           ["/files/123/report.pdf", "Bearer caller-token"],

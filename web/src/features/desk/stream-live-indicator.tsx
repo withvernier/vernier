@@ -1,11 +1,12 @@
 import { Loader2 } from "lucide-react";
-import { t } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 
 export interface StreamLiveDotProps {
   title?: string;
 }
 
 export function StreamLiveDot({ title }: StreamLiveDotProps) {
+  const t = useT();
   return (
     <span
       title={title}
@@ -29,6 +30,7 @@ export function StreamLivePartBadge({
   runCount,
   title,
 }: StreamLivePartBadgeProps) {
+  const t = useT();
   const label = part?.trim() || t("stream.agentFallback");
   return (
     <span

@@ -1,5 +1,4 @@
 import { describe, expect, it } from "bun:test";
-import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ScreenshotLightbox, type ReviewArtifact } from "@/features/desk/sheets/review-artifacts-panel";
 import {

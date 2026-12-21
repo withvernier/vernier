@@ -1,5 +1,4 @@
 import { Check, Globe, Monitor, Palette, ShieldCheck } from "lucide-react";
-import * as React from "react";
 import {
   DARK_THEME_PRESETS,
   LIGHT_THEME_PRESETS,

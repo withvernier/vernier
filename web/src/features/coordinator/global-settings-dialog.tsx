@@ -1,5 +1,4 @@
 import { Settings, ShieldCheck } from "lucide-react";
-import * as React from "react";
 import {
   Dialog,
   DialogContent,
