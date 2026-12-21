@@ -108,10 +108,11 @@ function selectColumns(
     })
     .slice(0, 7);
 
+  const c4Cap = Math.max(36, allNodes.length);
   const rawCols = [
     { label: "OpenSpec", items: pickArchitecture("openspec", 10) },
-    { label: "ADR", items: pickArchitecture("adr", 24) },
-    { label: "C4 Компоненты", items: pickArchitecture("c4_component", 12) },
+    { label: "ADR", items: pickArchitecture("adr", Math.max(32, allNodes.length)) },
+    { label: "C4 Компоненты", items: pickArchitecture("c4_component", c4Cap) },
     { label: "Активные задачи", items: taskCol },
     { label: "Дифф и ≠", items: evidenceCol },
   ].filter((c) => c.items.length > 0);
@@ -209,6 +210,36 @@ function orderColumns(
   return { colItems, colIndexById, yById };
 }
 
+const MAX_ROWS_PER_SUBCOL = 12;
+const SUBCOL_OFFSET_X = 102;
+
+function computeColumnGeometry(
+  rawCols: GraphColumn[],
+  width: number | undefined,
+  H: number,
+) {
+  const colCount = Math.max(1, rawCols.length);
+  const W = width ?? (colCount >= 5 ? 1320 : 1160);
+  const maxSubCols = colCount === 1 ? 4 : colCount === 2 ? 2 : 1;
+  const subColCounts = rawCols.map((c) =>
+    maxSubCols > 1 && c.items.length > MAX_ROWS_PER_SUBCOL
+      ? Math.min(maxSubCols, Math.ceil(c.items.length / MAX_ROWS_PER_SUBCOL))
+      : 1,
+  );
+  const maxRowsInCol = rawCols.reduce(
+    (m, c, idx) => Math.max(m, Math.ceil(c.items.length / subColCounts[idx])),
+    1,
+  );
+  const dynamicH = Math.max(H, 130 + maxRowsInCol * 64);
+
+  const padX = colCount === 2 && subColCounts.some((sc) => sc > 1) ? 260 : 128;
+  const colStep = colCount > 1 ? (W - padX * 2) / (colCount - 1) : 0;
+  const colXs = rawCols.map((_, i) =>
+    colCount === 1 ? Math.round(W / 2) : Math.round(padX + i * colStep),
+  );
+  return { W, dynamicH, colXs, subColCounts };
+}
+
 function placeNodes(
   graph: RealityGraph,
   rawCols: GraphColumn[],
@@ -217,17 +248,7 @@ function placeNodes(
   width: number | undefined,
   H: number,
 ) {
-  const W = width ?? (rawCols.length >= 5 ? 1320 : 1160);
-  const maxItemsInCol = rawCols.reduce(
-    (m, c) => Math.max(m, c.items.length),
-    1,
-  );
-  const dynamicH = Math.max(H, 130 + maxItemsInCol * 64);
-
-  const colCount = Math.max(1, rawCols.length);
-  const padX = 128;
-  const colStep = colCount > 1 ? (W - padX * 2) / (colCount - 1) : 0;
-  const colXs = rawCols.map((_, i) => Math.round(padX + i * colStep));
+  const { W, dynamicH, colXs, subColCounts } = computeColumnGeometry(rawCols, width, H);
 
   const visibleIdSet = new Set<string>(
     rawCols.flatMap((c) => c.items.map((n) => n.id)),
@@ -261,13 +282,37 @@ function placeNodes(
     projectVisibleId,
     dynamicH,
   );
+  const padTop = 78;
+  const padBottom = 52;
+  const span = Math.max(100, dynamicH - padTop - padBottom);
   const layoutNodes: LayoutNode[] = [];
   colItems.forEach((items, colIdx) => {
-    items.forEach((n) => {
+    const sc = subColCounts[colIdx];
+    if (sc === 1) {
+      items.forEach((n) => {
+        layoutNodes.push({
+          node: n,
+          x: colXs[colIdx],
+          y: yById.get(n.id) ?? dynamicH / 2,
+          column: colIdx,
+          trailNumber: projectedTrailIndexMap.get(n.id),
+          isFocused: n.id === projectedAnchorId,
+          zone: "layer",
+        });
+      });
+      return;
+    }
+    const rowsPerSub = Math.ceil(items.length / sc);
+    const step = rowsPerSub > 1 ? span / (rowsPerSub - 1) : 0;
+    const subStart = colXs[colIdx] - ((sc - 1) * SUBCOL_OFFSET_X * 2) / 2;
+    items.forEach((n, idx) => {
+      const subIdx = Math.floor(idx / rowsPerSub);
+      const rowIdx = idx % rowsPerSub;
+      const y = rowsPerSub === 1 ? dynamicH / 2 : Math.round(padTop + rowIdx * step);
       layoutNodes.push({
         node: n,
-        x: colXs[colIdx],
-        y: yById.get(n.id) ?? dynamicH / 2,
+        x: Math.round(subStart + subIdx * SUBCOL_OFFSET_X * 2),
+        y,
         column: colIdx,
         trailNumber: projectedTrailIndexMap.get(n.id),
         isFocused: n.id === projectedAnchorId,
