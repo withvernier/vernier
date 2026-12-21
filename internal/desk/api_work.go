@@ -73,6 +73,15 @@ type mergeBatchOutput struct {
 	Body integration.MergeBatchResponse
 }
 
+type mergeBatchPlanInput struct {
+	Actor string `header:"X-VRN-Actor"`
+	Body  integration.MergeBatchRequest
+}
+
+type mergeBatchPlanOutput struct {
+	Body integration.BatchRiskPlan
+}
+
 type decideBatchInput struct {
 	Actor string `header:"X-VRN-Actor"`
 	Body  transaction.DecideBatchRequest
@@ -307,6 +316,29 @@ func registerBatchWorkAPI(a *App, api huma.API) {
 			return nil, mapAPIError(err)
 		}
 		return &mergeBatchOutput{Body: resp}, nil
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID:  "post-git-merge-batch-plan",
+		Method:       http.MethodPost,
+		Path:         "/api/git/merge-batch/plan",
+		Summary:      "Compute read-only BLRD risk profile and safe sub-batch split for merge candidates",
+		MaxBodyBytes: maxAPIBodyBytes,
+		Errors: []int{
+			http.StatusBadRequest,
+			http.StatusForbidden,
+			http.StatusConflict,
+			http.StatusUnprocessableEntity,
+			http.StatusInternalServerError,
+		},
+	}, func(ctx context.Context, in *mergeBatchPlanInput) (*mergeBatchPlanOutput, error) {
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		resp, err := a.mergeService().PlanSafeBatches(ctx, in.Body)
+		if err != nil {
+			return nil, mapAPIError(err)
+		}
+		return &mergeBatchPlanOutput{Body: resp}, nil
 	})
 
 	huma.Register(api, huma.Operation{

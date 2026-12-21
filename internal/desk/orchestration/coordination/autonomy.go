@@ -48,6 +48,7 @@ type AutonomyAuditEntry = dbgen.AutonomyAuditLog
 type CoordinatorAutonomyStatusResponse struct {
 	AutonomySettings
 	Calibration   AutonomyCalibrationStats `json:"calibration"`
+	Hedwig        *HedwigLiveSummary       `json:"hedwig,omitempty"`
 	PendingMerges []AutonomyAuditEntry     `json:"pending_merges"`
 	RecentMerges  []AutonomyAuditEntry     `json:"recent_merges"`
 	AuditLog      []AutonomyAuditEntry     `json:"audit_log"`
@@ -119,6 +120,8 @@ func (e *Autonomy) status(ctx context.Context) (CoordinatorAutonomyStatusRespons
 		ctrlLevel = ControlLevelA0
 	}
 	rev, _ := q.GetDeskRev(ctx)
+	cal := computeAutonomyCalibration(ctrlLevel, calCounts)
+	hedwig := loadHedwigLiveSummary(ctx, q, ctrlLevel, cal, time.Now().UTC())
 	return CoordinatorAutonomyStatusResponse{
 		AutonomySettings: AutonomySettings{
 			ControlLevel:     ctrlLevel,
@@ -127,7 +130,8 @@ func (e *Autonomy) status(ctx context.Context) (CoordinatorAutonomyStatusRespons
 			MergeVetoSeconds: int(s.MergeVetoSeconds),
 			UpdatedAt:        s.UpdatedAt,
 		},
-		Calibration:   computeAutonomyCalibration(ctrlLevel, calCounts),
+		Calibration:   cal,
+		Hedwig:        &hedwig,
 		PendingMerges: pending, RecentMerges: recent, AuditLog: logs, Rev: rev,
 	}, nil
 }

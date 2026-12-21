@@ -1,34 +1,16 @@
 import * as React from "react";
-import {
-  AlertTriangle,
-  CheckCircle2,
-  GitBranch,
-  GitMerge,
-  Loader2,
-  RefreshCw,
-  ShieldCheck,
-} from "lucide-react";
+import { AlertTriangle, CheckCircle2, GitBranch, GitMerge, Layers, Loader2, RefreshCw, ShieldCheck } from "lucide-react";
 import { toast } from "sonner";
-import { usePostGitMergeBatch } from "@/api/generated/desk";
-import type { MergeBatchRequest, MergeBatchResponse } from "@/api/generated/model";
+import { postGitMergeBatchPlan, usePostGitMergeBatch } from "@/api/generated/desk";
+import type { BatchRiskPlan, MergeBatchRequest, MergeBatchResponse, SafeSubBatch } from "@/api/generated/model";
 import { isConflictError } from "@/api/use-desk-data";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { QueueChanges, QueueDependencies, queueKey } from "./batch-queue";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { t, useT } from "@/lib/i18n";
 import { ScrollFade } from "@/lib/use-scroll-fade";
-import {
-  buildMergeBatchPayload,
-  type CompatibleMergeBatch,
-  type ExcludedBatchBranch,
-} from "./batch-selection";
+import { QueueChanges, QueueDependencies, queueKey } from "./batch-queue";
+import { buildMergeBatchPayload, type CompatibleMergeBatch, type ExcludedBatchBranch } from "./batch-selection";
 
 export interface BatchMergeDialogProps {
   open: boolean;
@@ -37,6 +19,181 @@ export interface BatchMergeDialogProps {
   rev: number;
   onRefresh?: () => void;
   submitMergeBatch?: (payload: MergeBatchRequest) => Promise<MergeBatchResponse>;
+  planMergeBatch?: (payload: MergeBatchRequest, signal?: AbortSignal) => Promise<BatchRiskPlan>;
+  blrdPlan?: BatchRiskPlan | null;
+}
+
+function blrdRiskVariant(level: string): "success" | "warning" | "danger" {
+  const norm = level.trim().toLowerCase();
+  return norm === "high" ? "danger" : norm === "elevated" ? "warning" : "success";
+}
+
+function blrdRiskLabel(level: string): string {
+  const norm = level.trim().toLowerCase();
+  if (norm === "high") return t("batch.blrdRiskHigh");
+  return norm === "elevated" ? t("batch.blrdRiskElevated") : t("batch.blrdRiskLow");
+}
+
+function formatBlrdSubBatchTargets(sub: SafeSubBatch): string[] {
+  return (sub.plans ?? []).flatMap((item) => {
+    const tasks = item.plan?.tasks?.filter(Boolean) ?? [];
+    if (tasks.length > 0) return tasks;
+    return item.plan?.source ? [item.plan.source] : [];
+  });
+}
+
+export function BatchBlrdPreview({ plan }: { plan: BatchRiskPlan }) {
+  useT();
+  const { assessment } = plan;
+  const groups = Array.isArray(plan.safeBatches) ? plan.safeBatches : [];
+  const hasOverlap = assessment.overlapFiles > 0;
+  const needsSplit = groups.length > 1 || groups.some((g) => Boolean(g.exceedsLimit));
+  const highRiskPaths = Array.isArray(assessment.highRiskPaths) ? assessment.highRiskPaths : [];
+
+  return (
+    <div
+      data-batch-blrd-preview="true"
+      data-batch-blrd-risk={assessment.riskLevel}
+      data-batch-blrd-overlaps={assessment.overlapFiles}
+      className="space-y-2 rounded-xl border border-border-subtle bg-surface-subtle/35 px-3 py-2 text-[11.5px]"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+          <Layers className="size-3.5 shrink-0 text-muted-foreground" />
+          <span>{t("batch.blrdTitle")}</span>
+        </span>
+        <Badge variant={blrdRiskVariant(assessment.riskLevel)} mono className="px-1.5 py-0 text-[10px]">
+          {blrdRiskLabel(assessment.riskLevel)} · {assessment.riskScore.toFixed(2)}
+        </Badge>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[10.5px] text-muted-foreground tabular-nums">
+        <span>{t("batch.blrdFiles", { count: assessment.totalFiles })}</span>
+        <span>{t("batch.blrdPackages", { count: assessment.distinctPackages })}</span>
+        <span className={hasOverlap ? "font-medium text-warning-fg" : undefined}>
+          {t("batch.blrdOverlaps", { count: assessment.overlapFiles })}
+        </span>
+        {assessment.highRiskFiles > 0 && (
+          <span className="font-medium text-danger-fg">{t("batch.blrdHighRiskFiles", { count: assessment.highRiskFiles })}</span>
+        )}
+      </div>
+      {(hasOverlap || needsSplit) && (
+        <div
+          data-batch-blrd-warning="true"
+          className="flex items-start gap-1.5 rounded-lg border border-warning-border/80 bg-warning-bg/45 px-2.5 py-1.5 text-[11px] text-warning-fg"
+        >
+          <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
+          <span>
+            {hasOverlap
+              ? t("batch.blrdOverlapWarning", { count: assessment.overlapFiles, groups: Math.max(1, groups.length) })
+              : t("batch.blrdSplitRecommended", { groups: Math.max(1, groups.length) })}
+          </span>
+        </div>
+      )}
+      {groups.length > 0 && (
+        <div data-batch-blrd-groups="true" className="space-y-1">
+          <p className="text-[10.5px] font-medium text-muted-foreground">
+            {t("batch.blrdSafeGroups", { count: groups.length })}
+          </p>
+          {groups.map((sub) => (
+            <div
+              key={sub.index}
+              data-batch-blrd-group={sub.index}
+              className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-border-subtle bg-surface px-2 py-1 text-[10.5px]"
+            >
+              <div className="flex flex-wrap items-center gap-1 min-w-0">
+                <span className="font-mono font-semibold text-foreground-secondary">
+                  {t("batch.blrdGroupLabel", { index: sub.index + 1 })}
+                </span>
+                {formatBlrdSubBatchTargets(sub).map((label) => (
+                  <Badge key={label} variant="outline" mono className="px-1.5 py-0 text-[9.5px]">{label}</Badge>
+                ))}
+              </div>
+              <div className="flex items-center gap-1 shrink-0">
+                {sub.exceedsLimit && (
+                  <Badge variant="warning" className="px-1.5 py-0 text-[9.5px]">{t("batch.blrdExceedsLimit")}</Badge>
+                )}
+                <Badge variant={blrdRiskVariant(sub.risk.riskLevel)} mono className="px-1.5 py-0 text-[9.5px]">
+                  {sub.risk.riskScore.toFixed(2)}
+                </Badge>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {highRiskPaths.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1">
+          {highRiskPaths.slice(0, 5).map((file) => (
+            <Badge key={file} variant="danger" mono className="px-1.5 py-0 text-[9.5px]">{file}</Badge>
+          ))}
+          {highRiskPaths.length > 5 && (
+            <span className="font-mono text-[10px] text-muted-foreground">+{highRiskPaths.length - 5}</span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function useBatchBlrdPlan(
+  open: boolean,
+  batch: CompatibleMergeBatch | null,
+  rev: number,
+  disabled: boolean,
+  planMergeBatch?: (payload: MergeBatchRequest, signal?: AbortSignal) => Promise<BatchRiskPlan>,
+  overridePlan?: BatchRiskPlan | null,
+) {
+  const [state, setState] = React.useState<{ plan: BatchRiskPlan | null; loading: boolean; unavailable: boolean }>({
+    plan: overridePlan ?? null,
+    loading: false,
+    unavailable: false,
+  });
+  const seqRef = React.useRef(0);
+  const batchKey = batch ? `${queueKey(batch)}::${rev}` : "";
+
+  React.useEffect(() => {
+    if (overridePlan !== undefined) {
+      setState({ plan: overridePlan, loading: false, unavailable: false });
+      return;
+    }
+    if (!open || !batch || batch.items.length === 0 || disabled) {
+      seqRef.current += 1;
+      setState({ plan: null, loading: false, unavailable: false });
+      return;
+    }
+    const controller = new AbortController();
+    const seq = ++seqRef.current;
+    setState((prev) => ({ plan: prev.plan, loading: true, unavailable: false }));
+    const payload: MergeBatchRequest = {
+      rev,
+      repo: batch.repo,
+      target: batch.target,
+      targetHead: batch.targetHead,
+      updateCheckout: batch.updateCheckout,
+      items: batch.items.map((m) => ({
+        source: (m.source ?? "").trim(),
+        sha: m.sha.trim(),
+        ...(m.syncHead?.trim() ? { syncHead: m.syncHead.trim() } : {}),
+      })),
+    };
+    const req = planMergeBatch
+      ? planMergeBatch(payload, controller.signal)
+      : postGitMergeBatchPlan(payload, { signal: controller.signal });
+    void req.then(
+      (res) => {
+        if (!controller.signal.aborted && seqRef.current === seq) {
+          setState({ plan: res, loading: false, unavailable: false });
+        }
+      },
+      () => {
+        if (!controller.signal.aborted && seqRef.current === seq) {
+          setState({ plan: null, loading: false, unavailable: true });
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [open, batchKey, disabled, planMergeBatch, overridePlan, batch, rev]);
+
+  return state;
 }
 
 export function BatchMergeCandidateList({ batch }: { batch: CompatibleMergeBatch }) {
@@ -127,14 +284,7 @@ function BatchMergeExcludedList({ excluded }: { excluded: ExcludedBatchBranch[] 
             {conflicts.length > 0 && (
               <div className="flex flex-wrap items-center gap-1">
                 {conflicts.map((file) => (
-                  <Badge
-                    key={file}
-                    variant="warning"
-                    mono
-                    className="px-1.5 py-0 text-[10px]"
-                  >
-                    {file}
-                  </Badge>
+                  <Badge key={file} variant="warning" mono className="px-1.5 py-0 text-[10px]">{file}</Badge>
                 ))}
               </div>
             )}
@@ -228,31 +378,17 @@ export function BatchMergeResultList({ result }: { result: MergeBatchResponse })
 }
 
 function BatchMergeDialogFooter({
-  result,
-  submitting,
-  canConfirm,
-  count,
-  onClose,
-  onConfirm,
+  result, submitting, canConfirm, count, onClose, onConfirm,
 }: {
-  result: MergeBatchResponse | null;
-  submitting: boolean;
-  canConfirm: boolean;
-  count: number;
-  onClose: () => void;
-  onConfirm: () => void;
+  result: MergeBatchResponse | null; submitting: boolean; canConfirm: boolean; count: number; onClose: () => void; onConfirm: () => void;
 }) {
   return (
     <DialogFooter className="flex-wrap">
       {result ? (
-        <Button variant="secondary" size="sm" onClick={onClose}>
-          Готово
-        </Button>
+        <Button variant="secondary" size="sm" onClick={onClose}>Готово</Button>
       ) : (
         <>
-          <Button variant="outline" size="sm" onClick={onClose} disabled={submitting}>
-            Отмена
-          </Button>
+          <Button variant="outline" size="sm" onClick={onClose} disabled={submitting}>Отмена</Button>
           <Button
             variant="outline"
             size="sm"
@@ -261,11 +397,7 @@ function BatchMergeDialogFooter({
             disabled={submitting || !canConfirm}
             className="border-l4-border bg-l4-bg/65 font-medium text-l4-fg hover:bg-l4-bg"
           >
-            {submitting ? (
-              <Loader2 className="size-3.5 animate-spin" />
-            ) : (
-              <GitMerge className="size-3.5" />
-            )}
+            {submitting ? <Loader2 className="size-3.5 animate-spin" /> : <GitMerge className="size-3.5" />}
             <span>{submitting ? "Слияние…" : `Слить все совместимые (${count})`}</span>
           </Button>
         </>
@@ -304,16 +436,36 @@ function useBatchMergeSession(open: boolean, batch: CompatibleMergeBatch | null)
     errorMsg, setErrorMsg, submitting, setSubmitting };
 }
 
+function BatchBlrdSection({ blrd }: { blrd: ReturnType<typeof useBatchBlrdPlan> }) {
+  if (blrd.loading) {
+    return (
+      <div
+        data-batch-blrd-loading="true"
+        className="flex items-center gap-1.5 rounded-xl border border-border-subtle bg-surface-subtle/35 px-3 py-2 text-[11px] text-muted-foreground"
+      >
+        <Loader2 className="size-3.5 animate-spin shrink-0" />
+        <span>{t("batch.blrdLoading")}</span>
+      </div>
+    );
+  }
+  if (blrd.plan) return <BatchBlrdPreview plan={blrd.plan} />;
+  if (blrd.unavailable) {
+    return (
+      <p data-batch-blrd-fallback="true" className="text-[11px] text-muted-foreground">
+        {t("batch.blrdUnavailable")}
+      </p>
+    );
+  }
+  return null;
+}
+
 export function BatchMergeDialog({
-  open,
-  onOpenChange,
-  batch,
-  rev,
-  onRefresh,
-  submitMergeBatch,
+  open, onOpenChange, batch, rev, onRefresh, submitMergeBatch, planMergeBatch, blrdPlan,
 }: BatchMergeDialogProps) {
+  useT();
   const { changed, reviewed, reviewCurrent, cleanupWorktree, setCleanupWorktree, result, setResult,
     errorMsg, setErrorMsg, submitting, setSubmitting } = useBatchMergeSession(open, batch);
+  const blrd = useBatchBlrdPlan(open, batch, rev, Boolean(result), planMergeBatch, blrdPlan);
   const mergeBatchMutation = usePostGitMergeBatch();
   const count = batch?.items.length ?? 0;
   const targetBranch = result?.target ?? batch?.target ?? reviewed?.target;
@@ -371,6 +523,7 @@ export function BatchMergeDialog({
           ) : batch ? (
             <>
               <BatchMergeCandidateList batch={batch} />
+              <BatchBlrdSection blrd={blrd} />
               <label className="flex items-center gap-2 text-[12px] text-foreground-secondary cursor-pointer select-none">
                 <input
                   type="checkbox"

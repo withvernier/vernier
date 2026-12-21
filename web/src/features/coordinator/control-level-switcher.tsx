@@ -1,5 +1,11 @@
-import { Bot, Check, ChevronDown, ShieldCheck } from "lucide-react";
+import { useQuery } from "@tanstack/react-query";
+import { Activity, AlertTriangle, Bot, Check, ChevronDown, ShieldCheck } from "lucide-react";
 import * as React from "react";
+import {
+  getCoordinatorAutonomy,
+  getGetCoordinatorAutonomyQueryKey,
+} from "@/api/generated/desk";
+import type { HedwigLiveSummary } from "@/api/generated/model";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
@@ -158,6 +164,117 @@ export function ControlLevelInfoMenuBody({
   );
 }
 
+export type HedwigIndicatorStatus = "ok" | "elevated" | "degraded" | "insufficient";
+
+export function resolveHedwigStatus(hedwig: HedwigLiveSummary): HedwigIndicatorStatus {
+  if (hedwig.degraded) return "degraded";
+  if (hedwig.decision_count <= 0) return "insufficient";
+  if (hedwig.rubber_stamp_risk.trim().toLowerCase() === "elevated") return "elevated";
+  return "ok";
+}
+
+function translateHedwigReason(code: string): string {
+  switch (code) {
+    case "rubber_stamp_high":
+      return t("coordinator.hedwigReasonRubberStampHigh");
+    case "cooldown_recommended":
+      return t("coordinator.hedwigReasonCooldownRecommended");
+    case "high_return_rate":
+      return t("coordinator.hedwigReasonHighReturnRate");
+    case "high_override_rate":
+      return t("coordinator.hedwigReasonHighOverrideRate");
+    default:
+      return code;
+  }
+}
+
+export function HedwigCalibrationIndicator({ hedwig }: { hedwig: HedwigLiveSummary }) {
+  useT();
+  const status = resolveHedwigStatus(hedwig);
+  const variant =
+    status === "degraded"
+      ? "danger"
+      : status === "elevated"
+        ? "warning"
+        : status === "ok"
+          ? "success"
+          : "neutral";
+  const label =
+    status === "degraded"
+      ? t("coordinator.hedwigStatusDegraded")
+      : status === "elevated"
+        ? t("coordinator.hedwigStatusElevated")
+        : status === "ok"
+          ? t("coordinator.hedwigStatusOk")
+          : t("coordinator.hedwigStatusInsufficient");
+  const agreementPct = Math.round(hedwig.agreement_rate * 100);
+  const rubberStampPct = Math.round(hedwig.rubber_stamp_rate * 100);
+  const falsePositivePct = Math.round(hedwig.false_positive_rate * 100);
+  const reasons = Array.isArray(hedwig.reasons) ? hedwig.reasons.filter(Boolean) : [];
+  const tooltipSummary =
+    hedwig.decision_count > 0
+      ? `${t("coordinator.hedwigTooltipTitle")} — ${t("coordinator.hedwigDecisions", { count: hedwig.decision_count })}, ${t("coordinator.hedwigAgreementRate", { pct: agreementPct })}, ${t("coordinator.hedwigRubberStampRate", { pct: rubberStampPct })}`
+      : `${t("coordinator.hedwigTooltipTitle")} — ${t("coordinator.hedwigNoDecisionsHint")}`;
+
+  return (
+    <Tooltip
+      content={
+        <span className="flex flex-col gap-0.5 text-left">
+          <span className="font-semibold text-foreground">
+            {t("coordinator.hedwigTooltipTitle")}
+          </span>
+          <span className="font-mono text-[10.5px] text-foreground-secondary tabular-nums">
+            {t("coordinator.hedwigDecisions", { count: hedwig.decision_count })}
+          </span>
+          {hedwig.decision_count > 0 ? (
+            <>
+              <span className="font-mono text-[10.5px] text-foreground-secondary tabular-nums">
+                {t("coordinator.hedwigAgreementRate", { pct: agreementPct })}
+              </span>
+              <span className="font-mono text-[10.5px] text-foreground-secondary tabular-nums">
+                {t("coordinator.hedwigRubberStampRate", { pct: rubberStampPct })}
+              </span>
+              {falsePositivePct > 0 && (
+                <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
+                  {t("coordinator.hedwigFalsePositiveRate", { pct: falsePositivePct })}
+                </span>
+              )}
+            </>
+          ) : (
+            <span className="text-[10.5px] text-muted-foreground">
+              {t("coordinator.hedwigNoDecisionsHint")}
+            </span>
+          )}
+          {reasons.length > 0 && (
+            <span className="mt-0.5 flex flex-col gap-0.5 text-[10.5px] text-danger-fg">
+              {reasons.map((code) => (
+                <span key={code}>{translateHedwigReason(code)}</span>
+              ))}
+            </span>
+          )}
+        </span>
+      }
+    >
+      <span
+        data-hedwig-indicator="true"
+        data-hedwig-status={status}
+        data-hedwig-decisions={hedwig.decision_count}
+        title={tooltipSummary}
+        className="inline-flex items-center"
+      >
+        <Badge variant={variant} mono className="h-5 gap-1 px-1.5 py-0 text-[10px] leading-none">
+          {status === "degraded" || status === "elevated" ? (
+            <AlertTriangle className="size-2.5 shrink-0" />
+          ) : (
+            <Activity className="size-2.5 shrink-0" />
+          )}
+          <span>{label}</span>
+        </Badge>
+      </span>
+    </Tooltip>
+  );
+}
+
 export function ControlLevelSwitcherView({
   autonomy,
   enabled,
@@ -218,6 +335,9 @@ export function ControlLevelSwitcherView({
           />
         </MenuContent>
       </Menu>
+      {enabled && autonomy?.hedwig && (
+        <HedwigCalibrationIndicator hedwig={autonomy.hedwig} />
+      )}
       {enabled && autoDecisionsCount > 0 && (
         <Tooltip
           content={t("coordinator.controlLevelAutoDecisionsTooltip", {
@@ -261,15 +381,38 @@ export function ControlLevelSwitcher({
   );
   const enabled = enabledProp ?? liveFromStore;
   const autonomyCtl = useCoordinatorAutonomy(enabled);
+  const hedwigQuery = useQuery<HedwigLiveSummary | null>({
+    queryKey: [
+      ...getGetCoordinatorAutonomyQueryKey(),
+      "hedwig",
+      autonomyCtl.autonomy?.rev ?? 0,
+    ],
+    queryFn: async ({ signal }) => {
+      try {
+        const raw = await getCoordinatorAutonomy({ signal });
+        return raw?.hedwig ?? null;
+      } catch {
+        return null;
+      }
+    },
+    enabled: enabled && autonomyCtl.autonomy !== null && !autonomyCtl.autonomy.hedwig,
+    staleTime: 10_000,
+    refetchOnWindowFocus: false,
+  });
+  const effectiveAutonomy = React.useMemo(() => {
+    if (!autonomyCtl.autonomy) return null;
+    if (autonomyCtl.autonomy.hedwig || !hedwigQuery.data) return autonomyCtl.autonomy;
+    return { ...autonomyCtl.autonomy, hedwig: hedwigQuery.data };
+  }, [autonomyCtl.autonomy, hedwigQuery.data]);
   const chief = useChiefCoordinator(enabled);
   const autoCount = React.useMemo(
-    () => countRecentAutoGateDecisions(chief.cards, autonomyCtl.autonomy),
-    [chief.cards, autonomyCtl.autonomy],
+    () => countRecentAutoGateDecisions(chief.cards, effectiveAutonomy),
+    [chief.cards, effectiveAutonomy],
   );
 
   return (
     <ControlLevelSwitcherView
-      autonomy={autonomyCtl.autonomy}
+      autonomy={effectiveAutonomy}
       enabled={enabled}
       busyAction={autonomyCtl.busyAction}
       autoDecisionsCount={autoCount}

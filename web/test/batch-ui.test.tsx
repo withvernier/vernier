@@ -6,14 +6,22 @@ import {
   getGetStateQueryKey,
   postDecisionsBatch,
   postGitMergeBatch,
+  postGitMergeBatchPlan,
 } from "@/api/generated/desk";
-import type { Integration, StateSnapshot } from "@/api/generated/model";
+import type { BatchRiskPlan, HedwigLiveSummary, Integration, StateSnapshot } from "@/api/generated/model";
 import {
   BinaryStaleIndicator,
   BinaryStaleToastCard,
   DOGFOOD_COMMAND,
   LiveBinaryStaleIndicator,
 } from "@/app/binary-stale-banner";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import {
+  ControlLevelSwitcherView,
+  HedwigCalibrationIndicator,
+  resolveHedwigStatus,
+} from "@/features/coordinator/control-level-switcher";
+import { BatchBlrdPreview } from "@/features/desk/batch-merge-dialog";
 import {
   buildDecideBatchPayload,
   buildMergeBatchPayload,
@@ -25,6 +33,7 @@ import {
   StreamBatchControls,
   type StreamBatchState,
 } from "@/features/desk/stream-batch-panel";
+import { getLocale, setLocale } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 
 const SHA_HEAD = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -110,6 +119,27 @@ function makeEntity(overrides: Partial<StreamEntity> = {}): StreamEntity {
   };
 }
 
+function makeReviewTask(
+  id: string,
+  number: number,
+  title: string,
+  request: number,
+  extra?: {
+    parts?: Array<Record<string, unknown>>;
+    historyExtra?: Record<string, unknown>;
+    partExtra?: Record<string, unknown>;
+  },
+) {
+  return {
+    id,
+    number,
+    title,
+    repo: "proj-1",
+    parts: extra?.parts ?? [{ key: "R1", state: "review", request, ...extra?.partExtra }],
+    history: [{ id: request, key: "R1", decision: "", ...extra?.historyExtra }],
+  };
+}
+
 describe("selectGreenBatchCandidates (fail-closed)", () => {
   it("selects only safe low/medium reviews and strictly excludes high-risk, critical L3, Publish, external, and unknown source", () => {
     const snapshot = makeSnapshot({
@@ -130,112 +160,26 @@ describe("selectGreenBatchCandidates (fail-closed)", () => {
         rev: 99,
         letters: [
           { id: 108, task: "t-crit-letter", critical: { part: "R1", change: "breaking" } },
-          {
-            id: 500,
-            task: "t-ext-prov",
-            provenance: { sender_kind: "external_ai", status: "quarantined" },
-          },
+          { id: 500, task: "t-ext-prov", provenance: { sender_kind: "external_ai", status: "quarantined" } },
         ],
         tasks: [
-          {
-            id: "t-green-low",
-            number: 1,
-            title: "Green low",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 101 }],
-            history: [{ id: 101, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-green-med",
-            number: 2,
-            title: "Green medium",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 102 }],
-            history: [{ id: 102, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-high",
-            number: 3,
-            title: "High risk",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 103 }],
-            history: [{ id: 103, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-riskhigh",
-            number: 4,
-            title: "RiskHigh tier",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 104 }],
-            history: [{ id: 104, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-unknown",
-            number: 5,
-            title: "Unknown source",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 105 }],
-            history: [{ id: 105, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-jira-pub",
-            number: 6,
-            title: "Has Jira publication draft",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 106 }],
-            history: [{ id: 106, key: "R1", decision: "", publication: { issue: "VRN-6" } }],
-          },
-          {
-            id: "t-crit-open",
-            number: 7,
-            title: "Task with open critical L3 on R2",
-            repo: "proj-1",
+          makeReviewTask("t-green-low", 1, "Green low", 101),
+          makeReviewTask("t-green-med", 2, "Green medium", 102),
+          makeReviewTask("t-high", 3, "High risk", 103),
+          makeReviewTask("t-riskhigh", 4, "RiskHigh tier", 104),
+          makeReviewTask("t-unknown", 5, "Unknown source", 105),
+          makeReviewTask("t-jira-pub", 6, "Has Jira publication draft", 106, { historyExtra: { publication: { issue: "VRN-6" } } }),
+          makeReviewTask("t-crit-open", 7, "Task with open critical L3 on R2", 107, {
             parts: [
               { key: "R1", state: "review", request: 107 },
               { key: "R2", state: "blocked", critical: { letter: 999, status: "pending" } },
             ],
-            history: [{ id: 107, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-crit-letter",
-            number: 8,
-            title: "Critical letter id",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 108 }],
-            history: [{ id: 108, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-ext-entity",
-            number: 9,
-            title: "External human entity",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 109 }],
-            history: [{ id: 109, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-ext-prov",
-            number: 10,
-            title: "External provenance letter",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 110 }],
-            history: [{ id: 110, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-crit-flag",
-            number: 11,
-            title: "Part critical_l3 flag",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 111, critical_l3: true }],
-            history: [{ id: 111, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-missing-risk",
-            number: 12,
-            title: "Repo task missing risk profile",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 112 }],
-            history: [{ id: 112, key: "R1", decision: "" }],
-          },
+          }),
+          makeReviewTask("t-crit-letter", 8, "Critical letter id", 108),
+          makeReviewTask("t-ext-entity", 9, "External human entity", 109),
+          makeReviewTask("t-ext-prov", 10, "External provenance letter", 110),
+          makeReviewTask("t-crit-flag", 11, "Part critical_l3 flag", 111, { partExtra: { critical_l3: true } }),
+          makeReviewTask("t-missing-risk", 12, "Repo task missing risk profile", 112),
         ],
       },
     });
@@ -263,30 +207,9 @@ describe("selectGreenBatchCandidates (fail-closed)", () => {
       data: {
         rev: 15,
         tasks: [
-          {
-            id: "t-l3",
-            number: 21,
-            title: "L3",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 201 }],
-            history: [{ id: 201, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-ext-ai",
-            number: 22,
-            title: "Ext AI",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 202 }],
-            history: [{ id: 202, key: "R1", decision: "" }],
-          },
-          {
-            id: "t-disc",
-            number: 23,
-            title: "Discrepancy",
-            repo: "proj-1",
-            parts: [{ key: "R1", state: "review", request: 203 }],
-            history: [{ id: 203, key: "R1", decision: "" }],
-          },
+          makeReviewTask("t-l3", 21, "L3", 201),
+          makeReviewTask("t-ext-ai", 22, "Ext AI", 202),
+          makeReviewTask("t-disc", 23, "Discrepancy", 203),
         ],
       },
     });
@@ -424,24 +347,8 @@ describe("selectCompatibleMergeBatch & batch API contracts", () => {
 
     const payload = buildDecideBatchPayload(
       [
-        {
-          requestId: 101,
-          taskId: "t-1",
-          taskCode: "VRN-1",
-          partKey: "R1",
-          title: "One",
-          riskTier: "low",
-          riskSource: "diff",
-        },
-        {
-          requestId: 102,
-          taskId: "t-2",
-          taskCode: "VRN-2",
-          partKey: "R1",
-          title: "Two",
-          riskTier: "medium",
-          riskSource: "plan",
-        },
+        { requestId: 101, taskId: "t-1", taskCode: "VRN-1", partKey: "R1", title: "One", riskTier: "low", riskSource: "diff" },
+        { requestId: 102, taskId: "t-2", taskCode: "VRN-2", partKey: "R1", title: "Two", riskTier: "medium", riskSource: "plan" },
       ],
       77,
       "decide-batch-test-1",
@@ -522,26 +429,12 @@ describe("StreamBatchControls, StreamBatchApproveBar, and BinaryStaleIndicator r
   });
 
   it("shows make dogfood CopyChip only when binary_stale is true and hides cleanly when false/undefined", () => {
-    expect(
-      renderToStaticMarkup(React.createElement(BinaryStaleIndicator, { stale: false })),
-    ).toBe("");
-    expect(
-      renderToStaticMarkup(React.createElement(BinaryStaleIndicator, {})),
-    ).toBe("");
-    expect(
-      renderToStaticMarkup(
-        React.createElement(BinaryStaleIndicator, {
-          stale: true,
-          reason: "Бинарник собран из более старого коммита",
-        }),
-      ),
-    ).toBe("");
+    expect(renderToStaticMarkup(React.createElement(BinaryStaleIndicator, { stale: false }))).toBe("");
+    expect(renderToStaticMarkup(React.createElement(BinaryStaleIndicator, {}))).toBe("");
+    expect(renderToStaticMarkup(React.createElement(BinaryStaleIndicator, { stale: true, reason: "Бинарник собран из более старого коммита" }))).toBe("");
 
     const collapsedChipHtml = renderToStaticMarkup(
-      React.createElement(BinaryStaleToastCard, {
-        reason: "Бинарник собран из более старого коммита",
-        onDismiss: () => {},
-      }),
+      React.createElement(BinaryStaleToastCard, { reason: "Бинарник собран из более старого коммита", onDismiss: () => {} }),
     );
     expect(collapsedChipHtml).toContain('data-binary-stale-toast="true"');
     expect(collapsedChipHtml).toContain('data-binary-stale-expanded="false"');
@@ -551,11 +444,7 @@ describe("StreamBatchControls, StreamBatchApproveBar, and BinaryStaleIndicator r
     expect(collapsedChipHtml).not.toContain('data-binary-stale-popover="true"');
 
     const toastHtml = renderToStaticMarkup(
-      React.createElement(BinaryStaleToastCard, {
-        reason: "Бинарник собран из более старого коммита",
-        defaultExpanded: true,
-        onDismiss: () => {},
-      }),
+      React.createElement(BinaryStaleToastCard, { reason: "Бинарник собран из более старого коммита", defaultExpanded: true, onDismiss: () => {} }),
     );
     expect(toastHtml).toContain('data-binary-stale-toast="true"');
     expect(toastHtml).toContain('data-binary-stale-expanded="true"');
@@ -568,32 +457,107 @@ describe("StreamBatchControls, StreamBatchApproveBar, and BinaryStaleIndicator r
     expect(toastHtml).toContain("Бинарник собран из более старого коммита");
 
     const qc = new QueryClient();
-    qc.setQueryData(
-      getGetStateQueryKey(),
-      makeSnapshot({
-        binary_stale: true,
-        binary_stale_reason: "main ушёл вперёд на 2 коммита",
-      }),
+    qc.setQueryData(getGetStateQueryKey(), makeSnapshot({ binary_stale: true, binary_stale_reason: "main ушёл вперёд на 2 коммита" }));
+    expect(renderToStaticMarkup(React.createElement(QueryClientProvider, { client: qc }, React.createElement(LiveBinaryStaleIndicator, { enabled: true })))).toBe("");
+    expect(renderToStaticMarkup(React.createElement(QueryClientProvider, { client: qc }, React.createElement(LiveBinaryStaleIndicator, { enabled: false })))).toBe("");
+  });
+});
+
+describe("BLRD merge-batch plan preview & Hedwig live calibration indicator", () => {
+  const originalFetch = globalThis.fetch;
+  const initialLocale = getLocale();
+  const CYRILLIC_RE = /[А-Яа-яЁё]/;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    setLocale(initialLocale, { persist: false, notifyBridge: false });
+  });
+
+  it("calls read-only POST /api/git/merge-batch/plan and renders safe sub-batches with overlap warning", async () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const planPayload: BatchRiskPlan = {
+      assessment: {
+        batchSize: 3, totalFiles: 5, distinctPackages: 2, highRiskFiles: 1, overlapFiles: 1,
+        highRiskPaths: ["internal/security/rule.go"], riskScore: 0.64, riskLevel: "elevated",
+      },
+      safeBatches: [
+        {
+          index: 0,
+          plans: [{ plan: makeMerge({ source: "feat/ov1", sha: SHA_A, tasks: ["VRN-10"] }), files: ["shared.go"] }],
+          risk: { batchSize: 1, totalFiles: 1, distinctPackages: 1, highRiskFiles: 0, overlapFiles: 0, riskScore: 0.15, riskLevel: "low" },
+        },
+        {
+          index: 1,
+          plans: [{ plan: makeMerge({ source: "feat/ov2", sha: SHA_B, tasks: ["VRN-11"] }), files: ["shared.go", "internal/security/rule.go"] }],
+          risk: { batchSize: 1, totalFiles: 2, distinctPackages: 2, highRiskFiles: 1, overlapFiles: 0, riskScore: 0.52, riskLevel: "elevated" },
+          exceedsLimit: true,
+        },
+      ],
+    };
+    const calls: Array<{ url: string; method?: string }> = [];
+    globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), method: init?.method });
+      return new Response(JSON.stringify(planPayload), { status: 200, headers: { "content-type": "application/json" } });
+    }) as typeof fetch;
+
+    const res = await postGitMergeBatchPlan({
+      rev: 42, repo: "proj-1", target: "main", targetHead: SHA_HEAD,
+      items: [{ source: "feat/ov1", sha: SHA_A }, { source: "feat/ov2", sha: SHA_B }],
+    });
+    expect(calls).toEqual([{ url: "/api/git/merge-batch/plan", method: "POST" }]);
+    expect(res.assessment.overlapFiles).toBe(1);
+    expect(res.safeBatches).toHaveLength(2);
+
+    const html = renderToStaticMarkup(React.createElement(BatchBlrdPreview, { plan: res }));
+    expect(html).toContain('data-batch-blrd-preview="true"');
+    expect(html).toContain('data-batch-blrd-risk="elevated"');
+    expect(html).toContain('data-batch-blrd-warning="true"');
+    expect(html).toContain('data-batch-blrd-group="0"');
+    expect(html).toContain('data-batch-blrd-group="1"');
+    expect(html).toContain("VRN-10");
+    expect(html).toContain("VRN-11");
+    expect(html).toContain("internal/security/rule.go");
+    expect(html).toContain("exceeds limit");
+    expect(html).not.toMatch(CYRILLIC_RE);
+  });
+
+  it("renders Hedwig calibration status (insufficient, ok, degraded) in ControlLevelSwitcherView without Cyrillic in en", () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const baseHedwig: HedwigLiveSummary = {
+      decision_count: 0, return_count: 0, agreement_rate: 0, false_positive_rate: 0,
+      rubber_stamp_rate: 0, rubber_stamp_risk: "low", median_review_sec: 0,
+      cooldown_recommended: false, degraded: false,
+    };
+    const okHedwig: HedwigLiveSummary = { ...baseHedwig, decision_count: 6, agreement_rate: 1, median_review_sec: 42 };
+    const degradedHedwig: HedwigLiveSummary = {
+      ...baseHedwig, decision_count: 5, agreement_rate: 0.4, rubber_stamp_rate: 0.8,
+      rubber_stamp_risk: "high", cooldown_recommended: true, degraded: true,
+      reasons: ["rubber_stamp_high", "cooldown_recommended"],
+    };
+    expect(resolveHedwigStatus(baseHedwig)).toBe("insufficient");
+    expect(resolveHedwigStatus(okHedwig)).toBe("ok");
+    expect(resolveHedwigStatus(degradedHedwig)).toBe("degraded");
+
+    const html = renderToStaticMarkup(
+      React.createElement(
+        TooltipProvider, null,
+        React.createElement(HedwigCalibrationIndicator, { hedwig: baseHedwig }),
+        React.createElement(HedwigCalibrationIndicator, { hedwig: okHedwig }),
+        React.createElement(ControlLevelSwitcherView, {
+          autonomy: {
+            control_level: "a2", autonomy_mode: "semi_auto", audit_sample_pct: 10, merge_veto_seconds: 15,
+            pending_merges: [], recent_merges: [], audit_log: [], rev: 5, hedwig: degradedHedwig,
+          },
+          enabled: true, busyAction: null, onSelectLevel: () => {},
+        }),
+      ),
     );
-
-    expect(
-      renderToStaticMarkup(
-        React.createElement(
-          QueryClientProvider,
-          { client: qc },
-          React.createElement(LiveBinaryStaleIndicator, { enabled: true }),
-        ),
-      ),
-    ).toBe("");
-
-    expect(
-      renderToStaticMarkup(
-        React.createElement(
-          QueryClientProvider,
-          { client: qc },
-          React.createElement(LiveBinaryStaleIndicator, { enabled: false }),
-        ),
-      ),
-    ).toBe("");
+    expect(html).toContain('data-hedwig-status="insufficient"');
+    expect(html).toContain('data-hedwig-status="ok"');
+    expect(html).toContain('data-hedwig-status="degraded"');
+    expect(html).toContain("Hedwig no data");
+    expect(html).toContain("Hedwig OK");
+    expect(html).toContain("Hedwig degraded");
+    expect(html).not.toMatch(CYRILLIC_RE);
   });
 });
