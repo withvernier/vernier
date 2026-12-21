@@ -49,6 +49,18 @@ func WithOnPermission(fn PermissionHandler) ClientOption {
 	}
 }
 
+// WithGatekeeper wires a Gatekeeper policy evaluator as the client permission handler.
+// Passing nil leaves permission handling fail-closed.
+func WithGatekeeper(gk *Gatekeeper) ClientOption {
+	return func(o *clientOptions) {
+		if gk == nil {
+			o.onPermission = nil
+			return
+		}
+		o.onPermission = gk.PermissionHandler()
+	}
+}
+
 // WithOnReadError registers a diagnostic hook for framing and protocol errors.
 func WithOnReadError(fn func(error)) ClientOption {
 	return func(o *clientOptions) {
@@ -151,6 +163,12 @@ func (c *Client) OnPermission(fn PermissionHandler) {
 	c.cbMu.Unlock()
 }
 
+// SetPermissionHandler replaces the handler for inbound session/request_permission calls.
+// Passing nil restores fail-closed denial.
+func (c *Client) SetPermissionHandler(fn PermissionHandler) {
+	c.OnPermission(fn)
+}
+
 // Initialize performs the ACP initialize handshake.
 func (c *Client) Initialize(ctx context.Context, params InitializeParams) (InitializeResult, error) {
 	if params.ProtocolVersion == 0 {
@@ -164,7 +182,13 @@ func (c *Client) Initialize(ctx context.Context, params InitializeParams) (Initi
 }
 
 // NewSession opens a new ACP session in the target working directory.
+// Any configured MCPServers are validated against read-only and loopback rules before sending.
 func (c *Client) NewSession(ctx context.Context, params NewSessionParams) (NewSessionResult, error) {
+	if len(params.MCPServers) > 0 {
+		if err := ValidateReadOnlyMCPServers(params.MCPServers); err != nil {
+			return NewSessionResult{}, err
+		}
+	}
 	if params.MCPServers == nil {
 		params.MCPServers = []MCPServer{}
 	}

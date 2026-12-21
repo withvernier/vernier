@@ -5,6 +5,9 @@ package acp
 import (
 	"encoding/json"
 	"fmt"
+	"net"
+	"net/url"
+	"strings"
 )
 
 const (
@@ -33,6 +36,12 @@ const (
 	// Permission outcome kinds defined by ACP.
 	PermissionOutcomeSelected  = "selected"
 	PermissionOutcomeCancelled = "cancelled"
+
+	// Permission option kinds defined by ACP.
+	PermissionKindAllowOnce    = "allow_once"
+	PermissionKindAllowAlways  = "allow_always"
+	PermissionKindRejectOnce   = "reject_once"
+	PermissionKindRejectAlways = "reject_always"
 )
 
 // Request represents an outbound JSON-RPC 2.0 request frame.
@@ -138,17 +147,29 @@ type EnvVar struct {
 
 // MCPServer describes an MCP server configuration passed to session/new.
 type MCPServer struct {
-	Name    string   `json:"name"`
-	Command string   `json:"command"`
-	Args    []string `json:"args,omitempty"`
-	Env     []EnvVar `json:"env,omitempty"`
+	Name     string   `json:"name"`
+	Type     string   `json:"type,omitempty"`
+	Command  string   `json:"command,omitempty"`
+	Args     []string `json:"args,omitempty"`
+	Env      []EnvVar `json:"env,omitempty"`
+	URL      string   `json:"url,omitempty"`
+	Headers  []EnvVar `json:"headers,omitempty"`
+	ReadOnly bool     `json:"readOnly,omitempty"`
+	Scopes   []string `json:"scopes,omitempty"`
+	AllowEnv []string `json:"-"`
 }
+
+// MCPServerConfig is an alias for MCPServer used by session and gatekeeper validation.
+type MCPServerConfig = MCPServer
 
 // NewSessionParams carries parameters for session/new.
 type NewSessionParams struct {
 	Cwd        string      `json:"cwd"`
 	MCPServers []MCPServer `json:"mcpServers"`
 }
+
+// SessionNewParams is an alias for NewSessionParams.
+type SessionNewParams = NewSessionParams
 
 // NewSessionResult is returned by the agent in response to session/new.
 type NewSessionResult struct {
@@ -222,13 +243,20 @@ type PermissionOption struct {
 	Kind     string `json:"kind"`
 }
 
+// ToolCallLocation identifies a file path referenced by a tool call.
+type ToolCallLocation struct {
+	Path string `json:"path"`
+	Line int    `json:"line,omitempty"`
+}
+
 // PermissionToolCall summarizes the tool call requesting permission.
 type PermissionToolCall struct {
-	ToolCallID string          `json:"toolCallId"`
-	Title      string          `json:"title,omitempty"`
-	Kind       string          `json:"kind,omitempty"`
-	Status     string          `json:"status,omitempty"`
-	RawInput   json.RawMessage `json:"rawInput,omitempty"`
+	ToolCallID string             `json:"toolCallId"`
+	Title      string             `json:"title,omitempty"`
+	Kind       string             `json:"kind,omitempty"`
+	Status     string             `json:"status,omitempty"`
+	Locations  []ToolCallLocation `json:"locations,omitempty"`
+	RawInput   json.RawMessage    `json:"rawInput,omitempty"`
 }
 
 // PermissionRequest represents a server-initiated session/request_permission call.
@@ -266,4 +294,183 @@ func CancelledPermission() PermissionResponse {
 			Outcome: PermissionOutcomeCancelled,
 		},
 	}
+}
+
+// ValidateReadOnlyMCPServers verifies that every configured MCP server is marked
+// ReadOnly without write scopes, and uses either a secret-free local stdio process
+// or a strictly loopback HTTP/SSE endpoint.
+func ValidateReadOnlyMCPServers(servers []MCPServerConfig) error {
+	for i, srv := range servers {
+		name := strings.TrimSpace(srv.Name)
+		if name == "" {
+			return fmt.Errorf("acp mcp server[%d]: name is required", i)
+		}
+		if !srv.ReadOnly {
+			return fmt.Errorf("acp mcp server %q: readOnly must be true", name)
+		}
+		if bad := findDisallowedMCPScope(srv.Scopes); bad != "" {
+			return fmt.Errorf("acp mcp server %q: disallowed write scope %q", name, bad)
+		}
+		srvType := strings.ToLower(strings.TrimSpace(srv.Type))
+		cmd := strings.TrimSpace(srv.Command)
+		rawURL := strings.TrimSpace(srv.URL)
+		if cmd != "" && rawURL != "" {
+			return fmt.Errorf("acp mcp server %q: cannot specify both command and url", name)
+		}
+		switch {
+		case srvType == "http" || srvType == "sse" || (srvType == "" && rawURL != ""):
+			if err := validateLoopbackMCPURL(name, rawURL, srv.Headers); err != nil {
+				return err
+			}
+		case srvType == "" || srvType == "stdio":
+			if cmd == "" {
+				return fmt.Errorf("acp mcp server %q: stdio server requires command", name)
+			}
+			if err := validateStdioMCPEnv(name, srv.Env, srv.AllowEnv); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("acp mcp server %q: unsupported transport type %q", name, srv.Type)
+		}
+	}
+	return nil
+}
+
+func validateLoopbackMCPURL(name, rawURL string, headers []EnvVar) error {
+	u, err := url.Parse(rawURL)
+	if rawURL == "" || err != nil {
+		return fmt.Errorf("acp mcp server %q: invalid url: %v", name, err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if (scheme != "http" && scheme != "https") || u.User != nil {
+		return fmt.Errorf("acp mcp server %q: unsupported url scheme or userinfo", name)
+	}
+	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
+	if host != "localhost" {
+		if ip := net.ParseIP(host); ip == nil || !ip.IsLoopback() {
+			return fmt.Errorf("acp mcp server %q: host %q is not loopback", name, host)
+		}
+	}
+	for _, h := range headers {
+		if IsForbiddenEnvKey(h.Name) {
+			return fmt.Errorf("acp mcp server %q: forbidden header %q", name, h.Name)
+		}
+	}
+	return nil
+}
+
+func validateStdioMCPEnv(name string, env []EnvVar, allowList []string) error {
+	allowed := make(map[string]bool, len(allowList))
+	for _, k := range allowList {
+		if norm := strings.ToUpper(strings.TrimSpace(k)); norm != "" {
+			allowed[norm] = true
+		}
+	}
+	for _, ev := range env {
+		key := strings.TrimSpace(ev.Name)
+		if IsForbiddenEnvKey(key) {
+			return fmt.Errorf("acp mcp server %q: forbidden env key %q", name, key)
+		}
+		if IsSecretEnvKey(key) && !allowed[strings.ToUpper(key)] {
+			return fmt.Errorf("acp mcp server %q: secret env key %q is not allowlisted", name, key)
+		}
+	}
+	return nil
+}
+
+func findDisallowedMCPScope(scopes []string) string {
+	disallowed := []string{"write", "edit", "delete", "mutate", "exec", "shell", "admin", "push", "commit"}
+	for _, raw := range scopes {
+		s := strings.ToLower(strings.TrimSpace(raw))
+		if s == "*" || s == "all" {
+			return raw
+		}
+		for _, bad := range disallowed {
+			if strings.Contains(s, bad) {
+				return raw
+			}
+		}
+	}
+	return ""
+}
+
+func (tc *PermissionToolCall) extractPaths(ignoreHTTPURLs bool) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p != "" && !seen[p] && (!ignoreHTTPURLs || (!strings.HasPrefix(p, "http://") && !strings.HasPrefix(p, "https://"))) {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	for _, loc := range tc.Locations {
+		add(loc.Path)
+	}
+	var obj map[string]any
+	if len(tc.RawInput) == 0 || json.Unmarshal(tc.RawInput, &obj) != nil {
+		return out
+	}
+	keys := []string{
+		"path", "file_path", "filePath", "file", "target", "target_path", "targetPath",
+		"source", "src", "dest", "destination", "from", "to", "old_path", "new_path",
+		"oldPath", "newPath", "dir", "directory", "paths", "files", "targets",
+	}
+	for _, k := range keys {
+		switch v := obj[k].(type) {
+		case string:
+			add(v)
+		case []any:
+			for _, elem := range v {
+				if s, ok := elem.(string); ok {
+					add(s)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func (tc *PermissionToolCall) extractCommand() (string, string) {
+	var obj map[string]any
+	if len(tc.RawInput) == 0 || json.Unmarshal(tc.RawInput, &obj) != nil {
+		return strings.TrimSpace(tc.Title), ""
+	}
+	var cmd, cwd string
+	for _, k := range []string{"cwd", "workdir", "dir"} {
+		if s, ok := obj[k].(string); ok && strings.TrimSpace(s) != "" {
+			cwd = strings.TrimSpace(s)
+			break
+		}
+	}
+	for _, k := range []string{"command", "cmd", "script"} {
+		if s, ok := obj[k].(string); ok && strings.TrimSpace(s) != "" {
+			cmd = strings.TrimSpace(s)
+			break
+		}
+		if list, ok := obj[k].([]any); ok {
+			if cmd = joinAnyStrings(list); cmd != "" {
+				break
+			}
+		}
+	}
+	if args, ok := obj["args"].([]any); ok && cmd != "" {
+		if extra := joinAnyStrings(args); extra != "" {
+			cmd += " " + extra
+		}
+	}
+	if cmd == "" {
+		cmd = strings.TrimSpace(tc.Title)
+	}
+	return cmd, cwd
+}
+
+func joinAnyStrings(list []any) string {
+	var parts []string
+	for _, elem := range list {
+		if s, ok := elem.(string); ok && s != "" {
+			parts = append(parts, s)
+		}
+	}
+	return strings.Join(parts, " ")
 }
