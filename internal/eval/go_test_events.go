@@ -65,10 +65,37 @@ func goTestCommand(command string) (string, *goTestEvents) {
 		}
 		command = command[:c.start] + cmd + command[c.end:]
 	}
-	return command, &goTestEvents{running: make(map[testIdentity]bool), leaf: make(map[string]bool), remaining: len(calls)}
+	return command, newGoTestEvents(len(calls))
 }
 
 const goTestBoundary = "== vernier go test =="
+
+// TestRunFacts records test execution counters and runner completion state for facts_v1.
+type TestRunFacts struct {
+	TestsRun        int  `json:"tests_run"`
+	TestsPassed     int  `json:"tests_passed"`
+	TestsFailed     int  `json:"tests_failed"`
+	TestsSkipped    int  `json:"tests_skipped"`
+	RunnerCompleted bool `json:"runner_completed"`
+}
+
+func aggregateTestRunFacts(checks []CheckResult) *TestRunFacts {
+	var total *TestRunFacts
+	for _, c := range checks {
+		if c.FactsV1 == nil {
+			continue
+		}
+		if total == nil {
+			total = &TestRunFacts{RunnerCompleted: true}
+		}
+		total.TestsRun += c.FactsV1.TestsRun
+		total.TestsPassed += c.FactsV1.TestsPassed
+		total.TestsFailed += c.FactsV1.TestsFailed
+		total.TestsSkipped += c.FactsV1.TestsSkipped
+		total.RunnerCompleted = total.RunnerCompleted && c.FactsV1.RunnerCompleted
+	}
+	return total
+}
 
 type testIdentity struct{ pkg, name string }
 
@@ -80,7 +107,32 @@ type goTestEvents struct {
 	discard         bool
 	running         map[testIdentity]bool // true when the test has children
 	leaf            map[string]bool       // wait for package completion before accepting a test
+	activePkgs      map[string]bool
+	noTestsPkg      map[string]bool
+	pkgPassed       map[string]int
+	pkgFailed       map[string]int
+	pkgSkipped      map[string]int
+	testsPassed     int
+	testsFailed     int
+	testsSkipped    int
+	completedPkgs   int
+	curCompleted    bool
+	truncated       bool
+	sawAnyEvent     bool
 	passed, skipped bool
+}
+
+func newGoTestEvents(remaining int) *goTestEvents {
+	return &goTestEvents{
+		remaining:  remaining,
+		running:    make(map[testIdentity]bool),
+		leaf:       make(map[string]bool),
+		activePkgs: make(map[string]bool),
+		noTestsPkg: make(map[string]bool),
+		pkgPassed:  make(map[string]int),
+		pkgFailed:  make(map[string]int),
+		pkgSkipped: make(map[string]int),
+	}
 }
 
 func (s *goTestEvents) Write(p []byte) (int, error) {
@@ -105,35 +157,149 @@ func (s *goTestEvents) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// Finish flushes any trailing partial line and marks truncated JSON output.
+func (s *goTestEvents) Finish() {
+	if s.discard {
+		s.truncated = true
+		s.pending = s.pending[:0]
+		s.discard = false
+		return
+	}
+	trimmed := bytes.TrimSpace(s.pending)
+	s.pending = s.pending[:0]
+	if len(trimmed) == 0 {
+		return
+	}
+	if trimmed[0] == '{' {
+		var ev goTestEvent
+		if json.Unmarshal(trimmed, &ev) != nil || ev.Package == "" {
+			s.truncated = true
+			return
+		}
+		s.observe(trimmed)
+	}
+}
+
+// Facts returns observed test counters and whether every started package finished cleanly.
+func (s *goTestEvents) Facts() TestRunFacts {
+	completed := s.completedPkgs > 0 && s.curCompleted && !s.truncated && len(s.activePkgs) == 0 && len(s.running) == 0
+	return TestRunFacts{
+		TestsRun:        s.testsPassed + s.testsFailed,
+		TestsPassed:     s.testsPassed,
+		TestsFailed:     s.testsFailed,
+		TestsSkipped:    s.testsSkipped,
+		RunnerCompleted: completed,
+	}
+}
+
+func validateGoTestEvents(events *goTestEvents) string {
+	facts := events.Facts()
+	if !facts.RunnerCompleted {
+		if events.remaining > 1 && events.passed {
+			return "eval: не каждый вызов go test подтвердил выполнение тестов. Передайте независимые проверки отдельными командами."
+		}
+		return "eval: поток событий go test завершился некорректно или был оборван (runner_completed=false)"
+	}
+	if events.remaining != 1 {
+		return "eval: не каждый вызов go test подтвердил выполнение тестов. Передайте независимые проверки отдельными командами."
+	}
+	if facts.TestsRun == 0 || !events.passed {
+		if facts.TestsSkipped > 0 || events.skipped {
+			return "eval: go test завершился с кодом 0, но все тесты были пропущены (0 пройденных)"
+		}
+		return "eval: go test завершился с кодом 0, но не выполнил ни одного теста (0 тестов)"
+	}
+	if facts.TestsFailed > 0 {
+		return "eval: go test завершился с кодом 0, но зафиксированы проваленные тесты"
+	}
+	return ""
+}
+
 func (s *goTestEvents) observe(line []byte) {
 	if string(line) == goTestBoundary {
-		if s.passed {
-			s.remaining--
-		}
-		s.passed = false
-		clear(s.running)
-		clear(s.leaf)
+		s.handleBoundary()
 		return
 	}
 	var ev goTestEvent
 	if json.Unmarshal(line, &ev) != nil || ev.Package == "" {
 		return
 	}
+	s.sawAnyEvent = true
 	if ev.Test == "" {
-		switch ev.Action {
-		case "start", "fail", "skip":
-			delete(s.leaf, ev.Package)
-		case "output":
-			// Go can report PASS for the parent of a nonexistent -run subtest.
-			if strings.Contains(ev.Output, "[no tests to run]") || strings.HasPrefix(ev.Output, "testing: warning: no tests to run") {
-				delete(s.leaf, ev.Package)
-			}
-		case "pass":
-			s.passed = s.passed || s.leaf[ev.Package]
-			delete(s.leaf, ev.Package)
-		}
+		s.observePackageEvent(ev)
 		return
 	}
+	s.observeTestEvent(ev)
+}
+
+func (s *goTestEvents) handleBoundary() {
+	if s.sawAnyEvent {
+		if len(s.activePkgs) > 0 || len(s.running) > 0 || !s.curCompleted {
+			s.truncated = true
+		} else if s.passed {
+			s.remaining--
+		}
+	}
+	s.passed = false
+	s.curCompleted = false
+	s.sawAnyEvent = false
+	clear(s.running)
+	clear(s.leaf)
+	clear(s.activePkgs)
+	clear(s.noTestsPkg)
+	clear(s.pkgPassed)
+	clear(s.pkgFailed)
+	clear(s.pkgSkipped)
+}
+
+func (s *goTestEvents) observePackageEvent(ev goTestEvent) {
+	switch ev.Action {
+	case "start":
+		s.activePkgs[ev.Package] = true
+		delete(s.leaf, ev.Package)
+		delete(s.noTestsPkg, ev.Package)
+		delete(s.pkgPassed, ev.Package)
+		delete(s.pkgFailed, ev.Package)
+		delete(s.pkgSkipped, ev.Package)
+	case "output":
+		// Go can report PASS for the parent of a nonexistent -run subtest.
+		if strings.Contains(ev.Output, "[no tests to run]") ||
+			strings.Contains(ev.Output, "[no test files]") ||
+			strings.HasPrefix(ev.Output, "testing: warning: no tests to run") {
+			s.noTestsPkg[ev.Package] = true
+			delete(s.leaf, ev.Package)
+			delete(s.pkgPassed, ev.Package)
+		}
+	case "pass":
+		s.finishPackage(ev.Package, true)
+	case "fail":
+		s.finishPackage(ev.Package, false)
+	case "skip":
+		s.finishPackage(ev.Package, false)
+	}
+}
+
+func (s *goTestEvents) finishPackage(pkg string, pkgPassed bool) {
+	delete(s.activePkgs, pkg)
+	s.completedPkgs++
+	s.curCompleted = true
+	if !s.noTestsPkg[pkg] {
+		if pkgPassed {
+			s.passed = s.passed || s.leaf[pkg]
+		}
+		s.testsPassed += s.pkgPassed[pkg]
+	}
+	s.testsFailed += s.pkgFailed[pkg]
+	s.testsSkipped += s.pkgSkipped[pkg]
+	delete(s.leaf, pkg)
+	delete(s.noTestsPkg, pkg)
+	delete(s.pkgPassed, pkg)
+	delete(s.pkgFailed, pkg)
+	delete(s.pkgSkipped, pkg)
+}
+
+func (s *goTestEvents) observeTestEvent(ev goTestEvent) {
+	s.activePkgs[ev.Package] = true
 	id := testIdentity{ev.Package, ev.Test}
 	switch ev.Action {
 	case "run":
@@ -152,11 +318,21 @@ func (s *goTestEvents) observe(line []byte) {
 	case "pass", "fail", "skip":
 		children, ran := s.running[id]
 		delete(s.running, id)
-		if ran && !children && ev.Action == "pass" {
-			s.leaf[ev.Package] = true
-		}
-		if ev.Action == "skip" {
+		switch ev.Action {
+		case "pass":
+			if ran && !children {
+				s.leaf[ev.Package] = true
+				s.pkgPassed[ev.Package]++
+			}
+		case "fail":
+			if !children {
+				s.pkgFailed[ev.Package]++
+			}
+		case "skip":
 			s.skipped = true
+			if !children {
+				s.pkgSkipped[ev.Package]++
+			}
 		}
 	}
 }

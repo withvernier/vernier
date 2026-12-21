@@ -56,6 +56,7 @@ type CheckResult struct {
 	Passed          bool                   `json:"passed"`
 	DurationMS      int64                  `json:"duration_ms"`
 	Output          string                 `json:"output,omitempty"`
+	FactsV1         *TestRunFacts          `json:"facts_v1,omitempty"`
 	BaselineCompare *BaselineCompareResult `json:"baseline_compare,omitempty"`
 }
 
@@ -63,6 +64,7 @@ type CheckResult struct {
 type Report struct {
 	Bootstrap              string                 `json:"bootstrap,omitempty"`
 	Facts                  *RunFacts              `json:"facts,omitempty"`
+	FactsV1                *TestRunFacts          `json:"facts_v1,omitempty"`
 	Ref                    string                 `json:"ref"`
 	CommitSHA              string                 `json:"commit_sha"`
 	TreeSHA                string                 `json:"tree_sha"`
@@ -208,6 +210,7 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 	report := Report{
 		Bootstrap:      boot.profile,
 		Facts:          observeRun(cmdEnv, commands...),
+		FactsV1:        aggregateTestRunFacts(checks),
 		Ref:            ref,
 		CommitSHA:      commitSHA,
 		TreeSHA:        treeSHA,
@@ -222,11 +225,12 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 }
 
 type canonicalCheck struct {
-	Command     string      `json:"command"`
-	ExitCode    int         `json:"exit_code"`
-	FailureKind FailureKind `json:"failure_kind,omitempty"`
-	Passed      bool        `json:"passed"`
-	Output      string      `json:"output,omitempty"`
+	Command     string        `json:"command"`
+	ExitCode    int           `json:"exit_code"`
+	FailureKind FailureKind   `json:"failure_kind,omitempty"`
+	Passed      bool          `json:"passed"`
+	Output      string        `json:"output,omitempty"`
+	FactsV1     *TestRunFacts `json:"facts_v1,omitempty"`
 }
 
 type canonicalEvidence struct {
@@ -235,6 +239,7 @@ type canonicalEvidence struct {
 	TreeSHA        string           `json:"tree_sha"`
 	Passed         bool             `json:"passed"`
 	DirtyAfterEval bool             `json:"dirty_after_eval"`
+	FactsV1        *TestRunFacts    `json:"facts_v1,omitempty"`
 	Checks         []canonicalCheck `json:"checks"`
 }
 
@@ -253,6 +258,7 @@ func (r Report) payloadDigest() string {
 			FailureKind: c.FailureKind,
 			Passed:      c.Passed,
 			Output:      c.Output,
+			FactsV1:     c.FactsV1,
 		})
 	}
 	payload := canonicalEvidence{
@@ -261,6 +267,7 @@ func (r Report) payloadDigest() string {
 		TreeSHA:        r.TreeSHA,
 		Passed:         r.Passed,
 		DirtyAfterEval: r.DirtyAfterEval,
+		FactsV1:        r.FactsV1,
 		Checks:         checks,
 	}
 	raw, _ := json.Marshal(payload)
@@ -305,6 +312,16 @@ func runSingleCommand(ctx context.Context, dir string, env []string, command str
 		DurationMS: durationMS,
 		Output:     buf.String(),
 	}
+	junitParsed := false
+	if events != nil {
+		events.Finish()
+		facts := events.Facts()
+		res.FactsV1 = &facts
+	} else if looksLikeJUnitXML(res.Output) {
+		facts, ok := parseJUnitFacts([]byte(res.Output))
+		res.FactsV1 = &facts
+		junitParsed = ok
+	}
 	if err != nil {
 		res.Passed = false
 		res.FailureKind = FailureInfra
@@ -324,7 +341,7 @@ func runSingleCommand(ctx context.Context, dir string, env []string, command str
 		if deadlineKilledProcess || errors.Is(err, context.DeadlineExceeded) {
 			res.FailureKind = FailureTimeout
 		}
-	} else if zeroReason := checkZeroTestsExecuted(command, res.Output, events); zeroReason != "" {
+	} else if zeroReason := checkZeroTestsExecuted(command, res.Output, events, res.FactsV1, junitParsed); zeroReason != "" {
 		res.Passed = false
 		res.FailureKind = FailureAssertion
 		if res.Output != "" {
@@ -346,15 +363,12 @@ var (
 
 // checkZeroTestsExecuted rejects test-runner commands that exit 0 without executing
 // any real tests (e.g. go test -run NoMatch, [no test files], all skipped, or suppressed output).
-func checkZeroTestsExecuted(command, output string, events *goTestEvents) string {
-	if events != nil && (!events.passed || events.remaining != 1) {
-		if events.remaining > 1 {
-			return "eval: не каждый вызов go test подтвердил выполнение тестов. Передайте независимые проверки отдельными командами."
-		}
-		if events.skipped {
-			return "eval: go test завершился с кодом 0, но все тесты были пропущены (0 пройденных)"
-		}
-		return "eval: go test завершился с кодом 0, но не выполнил ни одного теста (0 тестов)"
+func checkZeroTestsExecuted(command, output string, events *goTestEvents, facts *TestRunFacts, junitParsed bool) string {
+	if events != nil {
+		return validateGoTestEvents(events)
+	}
+	if facts != nil {
+		return validateJUnitFacts(*facts, junitParsed)
 	}
 	if pytestCmdRe.MatchString(command) {
 		if strings.Contains(output, "no tests ran") || strings.Contains(output, "collected 0 items") {

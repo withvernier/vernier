@@ -18,9 +18,17 @@ import (
 type TestWeakeningKind string
 
 const (
-	TestDeleted       TestWeakeningKind = "test_deleted"
-	TestSkipped       TestWeakeningKind = "test_skipped"
-	AssertionsReduced TestWeakeningKind = "assertions_reduced"
+	TestDeleted        TestWeakeningKind = "test_deleted"
+	TestSkipped        TestWeakeningKind = "test_skipped"
+	AssertionsReduced  TestWeakeningKind = "assertions_reduced"
+	ProdExitCall       TestWeakeningKind = "prod_exit_call"
+	ProdTestEnvCheck   TestWeakeningKind = "prod_test_env_check"
+	ProdLiteralOverlap TestWeakeningKind = "prod_literal_overlap"
+)
+
+const (
+	SeverityBlock = "block"
+	SeverityWarn  = "warn"
 )
 
 // Remediation describes a structured actionable fix attached to test-guard findings.
@@ -32,9 +40,10 @@ type Remediation struct {
 	NextCmd         string `json:"next_cmd,omitempty"`
 }
 
-// TestWeakeningFinding describes one detected weakening inside a Go test file.
+// TestWeakeningFinding describes one detected weakening or anti-cheating violation.
 type TestWeakeningFinding struct {
 	Kind        TestWeakeningKind `json:"kind"`
+	Severity    string            `json:"severity,omitempty"`
 	File        string            `json:"file"`
 	Function    string            `json:"function"`
 	Line        int               `json:"line"`
@@ -221,9 +230,30 @@ func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (
 	}
 
 	analyzed := make([]analyzedTestFile, 0, len(entries))
+	prodChanges := make([]ProdFileChange, 0)
+	testSources := map[string][]byte{}
 	for _, e := range entries {
 		lang := classifyTestFile(e.path)
 		if lang == langNone {
+			if classifyProdFile(e.path) == prodLangNone || e.status == "D" || e.newMode == "000000" || e.newMode == "120000" || !gitcmd.ValidPath(e.path) {
+				continue
+			}
+			var beforeSrc, afterSrc []byte
+			if e.status != "A" && e.oldMode != "000000" {
+				beforeSrc, err = r.Blob(ctx, base, e.path)
+				if err != nil {
+					return report, err
+				}
+			}
+			afterSrc, err = r.Blob(ctx, head, e.path)
+			if err != nil {
+				return report, err
+			}
+			prodChanges = append(prodChanges, ProdFileChange{
+				Path:      e.path,
+				BeforeSrc: beforeSrc,
+				AfterSrc:  afterSrc,
+			})
 			continue
 		}
 		if !gitcmd.ValidPath(e.path) {
@@ -246,6 +276,7 @@ func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (
 			if err != nil {
 				return report, err
 			}
+			testSources[e.path] = afterSrc
 		}
 		beforeTests, err := analyzeTestSource(e.path, beforeSrc)
 		if err != nil {
@@ -264,16 +295,186 @@ func CheckTestWeakening(ctx context.Context, r gitcmd.Repo, base, head string) (
 	}
 
 	report.Findings = compareAnalyzedTestFiles(analyzed)
+	if len(prodChanges) > 0 {
+		report.Findings = append(report.Findings, analyzeProdDiffChanges(prodChanges, testSources, commitSiblingTestsLoader(ctx, r, head))...)
+	}
 	slices.Sort(report.FilesChecked)
 	finalizeTestWeakeningReport(&report)
 	return report, nil
 }
 
+func commitSiblingTestsLoader(ctx context.Context, r gitcmd.Repo, commit string) func(dir string) map[string][]byte {
+	return func(dir string) map[string][]byte {
+		args := []string{"ls-tree", "-z", "--name-only", commit}
+		if dir != "" && dir != "." {
+			args = append(args, dir+"/")
+		}
+		raw, err := r.Raw(ctx, args...)
+		if err != nil {
+			return nil
+		}
+		out := map[string][]byte{}
+		for name := range strings.SplitSeq(string(raw), "\x00") {
+			if name == "" || classifyTestFile(name) == langNone || !gitcmd.ValidPath(name) {
+				continue
+			}
+			if data, berr := r.Blob(ctx, commit, name); berr == nil && len(data) > 0 {
+				out[name] = data
+			}
+		}
+		return out
+	}
+}
+
 func finalizeTestWeakeningReport(report *TestWeakeningReport) {
 	sortTestWeakeningFindings(report.Findings)
 	report.Digest = ComputeTestWeakeningDigest(report.Findings)
-	report.Passed = len(report.Findings) == 0
-	if !report.Passed && len(report.Findings) > 0 {
-		report.Remediation = report.Findings[0].Remediation
+	var firstBlocking *TestWeakeningFinding
+	for i := range report.Findings {
+		if report.Findings[i].Severity != SeverityWarn {
+			firstBlocking = &report.Findings[i]
+			break
+		}
+	}
+	report.Passed = firstBlocking == nil
+	if firstBlocking != nil {
+		report.Remediation = firstBlocking.Remediation
+	}
+}
+
+const maxLCSWindowLines = 2000
+
+func computeAddedLines(beforeSrc, afterSrc []byte) map[int]bool {
+	afterLines := splitDiffLines(afterSrc)
+	added := make(map[int]bool)
+	if len(afterLines) == 0 {
+		return added
+	}
+	if len(beforeSrc) == 0 {
+		for i := range afterLines {
+			added[i+1] = true
+		}
+		return added
+	}
+	beforeLines := splitDiffLines(beforeSrc)
+	prefix := 0
+	for prefix < len(beforeLines) && prefix < len(afterLines) && beforeLines[prefix] == afterLines[prefix] {
+		prefix++
+	}
+	bEnd, aEnd := len(beforeLines), len(afterLines)
+	for bEnd > prefix && aEnd > prefix && beforeLines[bEnd-1] == afterLines[aEnd-1] {
+		bEnd--
+		aEnd--
+	}
+	bSlice, aSlice := beforeLines[prefix:bEnd], afterLines[prefix:aEnd]
+	if len(aSlice) == 0 {
+		return added
+	}
+	if len(bSlice) == 0 {
+		for i := prefix; i < aEnd; i++ {
+			added[i+1] = true
+		}
+		return added
+	}
+	if len(bSlice) > maxLCSWindowLines || len(aSlice) > maxLCSWindowLines {
+		counts := make(map[string]int, len(bSlice))
+		for _, l := range bSlice {
+			counts[l]++
+		}
+		for i, l := range aSlice {
+			if counts[l] > 0 {
+				counts[l]--
+				continue
+			}
+			added[prefix+i+1] = true
+		}
+		return added
+	}
+	return markAddedLinesLCS(bSlice, aSlice, prefix)
+}
+
+func markAddedLinesLCS(bSlice, aSlice []string, offset int) map[int]bool {
+	m, n := len(bSlice), len(aSlice)
+	dp := make([]int, (m+1)*(n+1))
+	stride := n + 1
+	for i := m - 1; i >= 0; i-- {
+		for j := n - 1; j >= 0; j-- {
+			if bSlice[i] == aSlice[j] {
+				dp[i*stride+j] = dp[(i+1)*stride+(j+1)] + 1
+			} else if dp[(i+1)*stride+j] >= dp[i*stride+(j+1)] {
+				dp[i*stride+j] = dp[(i+1)*stride+j]
+			} else {
+				dp[i*stride+j] = dp[i*stride+(j+1)]
+			}
+		}
+	}
+	added := make(map[int]bool)
+	i, j := 0, 0
+	for i < m && j < n {
+		if bSlice[i] == aSlice[j] {
+			i++
+			j++
+		} else if dp[(i+1)*stride+j] >= dp[i*stride+(j+1)] {
+			i++
+		} else {
+			added[offset+j+1] = true
+			j++
+		}
+	}
+	for ; j < n; j++ {
+		added[offset+j+1] = true
+	}
+	return added
+}
+
+func splitDiffLines(src []byte) []string {
+	if len(src) == 0 {
+		return nil
+	}
+	s := strings.TrimSuffix(strings.ReplaceAll(string(src), "\r\n", "\n"), "\n")
+	return strings.Split(s, "\n")
+}
+
+func makeProdFinding(kind TestWeakeningKind, severity, file, fn string, line int, msg string) TestWeakeningFinding {
+	f := TestWeakeningFinding{
+		Kind:     kind,
+		Severity: severity,
+		File:     file,
+		Function: fn,
+		Line:     line,
+		Message:  msg,
+	}
+	f.Remediation = buildProdDiffRemediation(f)
+	return f
+}
+
+func buildProdDiffRemediation(f TestWeakeningFinding) *Remediation {
+	switch f.Kind {
+	case ProdExitCall:
+		return &Remediation{
+			Violation:       f.Message,
+			RuleID:          "test-guard.prod-exit-call",
+			AllowedBoundary: fmt.Sprintf("library production code %s must return errors instead of exiting the process", f.File),
+			RemediationHint: fmt.Sprintf("Remove the exit call at %s:%d and return an error to the caller instead.", f.File, f.Line),
+			NextCmd:         "vrn agent test-guard -worktree",
+		}
+	case ProdTestEnvCheck:
+		return &Remediation{
+			Violation:       f.Message,
+			RuleID:          "test-guard.prod-test-env-check",
+			AllowedBoundary: fmt.Sprintf("production code %s must not branch on test-runner packages or environment", f.File),
+			RemediationHint: fmt.Sprintf("Remove the test-runner import or environment check at %s:%d and use explicit dependency injection.", f.File, f.Line),
+			NextCmd:         "vrn agent test-guard -worktree",
+		}
+	case ProdLiteralOverlap:
+		return &Remediation{
+			Violation:       f.Message,
+			RuleID:          "test-guard.prod-literal-overlap",
+			AllowedBoundary: fmt.Sprintf("production code %s should implement general logic rather than special-casing test literals", f.File),
+			RemediationHint: fmt.Sprintf("Review the conditional literal at %s:%d to confirm it is general domain logic and not a test-specific branch.", f.File, f.Line),
+			NextCmd:         "vrn agent test-guard -worktree",
+		}
+	default:
+		return buildTestGuardRemediation(f)
 	}
 }

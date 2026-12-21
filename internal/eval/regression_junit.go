@@ -18,16 +18,22 @@ func parseJUnitRegression(raw []byte, runner, file, name string, exit int) Regre
 	var suites []string
 	var root, found bool
 	type summary struct {
-		tests, failures, errors string
-		before, failed, errored int
+		tests, failures, errors, skipped       string
+		before, failed, errored, skippedBefore int
 	}
 	var totals []summary
-	tests, failures, errors := 0, 0, 0
+	tests, failures, errors, skipped := 0, 0, 0, 0
 	offset := 1
 	result := RegressionRunResult{ExitCode: exit, Outcome: OutcomeTestNotFound}
 	for {
 		tok, err := dec.Token()
 		if err == io.EOF && root && len(suites) == 0 {
+			if tests == 0 && exit == 0 {
+				return invalid
+			}
+			if result.Outcome == OutcomePassed && tests-skipped <= 0 {
+				return invalid
+			}
 			return result
 		}
 		if err != nil {
@@ -51,7 +57,10 @@ func parseJUnitRegression(raw []byte, runner, file, name string, exit int) Regre
 					return invalid
 				}
 				root = true
-				totals = append(totals, summary{attrs["tests"], attrs["failures"], attrs["errors"], tests, failures, errors})
+				totals = append(totals, summary{
+					attrs["tests"], attrs["failures"], attrs["errors"], attrs["skipped"],
+					tests, failures, errors, skipped,
+				})
 				if tag.Name.Local == "testsuites" {
 					offset = 2
 				}
@@ -69,10 +78,13 @@ func parseJUnitRegression(raw []byte, runner, file, name string, exit int) Regre
 				if !ok {
 					return invalid
 				}
-				if status == "failure" {
+				switch status {
+				case "failure":
 					failures++
-				} else if status == "error" {
+				case "error":
 					errors++
+				case "skipped":
+					skipped++
 				}
 				match := attrs["classname"] != "" && attrs["classname"]+"#"+attrs["name"] == name && (attrs["file"] == "" || attrs["file"] == file)
 				if runner == "bun" {
@@ -98,7 +110,8 @@ func parseJUnitRegression(raw []byte, runner, file, name string, exit int) Regre
 			t := totals[i]
 			if t.tests != "" && t.tests != strconv.Itoa(tests-t.before) ||
 				t.failures != "" && t.failures != strconv.Itoa(failures-t.failed) ||
-				t.errors != "" && t.errors != strconv.Itoa(errors-t.errored) {
+				t.errors != "" && t.errors != strconv.Itoa(errors-t.errored) ||
+				t.skipped != "" && t.skipped != strconv.Itoa(skipped-t.skippedBefore) {
 				return invalid
 			}
 			totals = totals[:i]
@@ -111,6 +124,139 @@ func parseJUnitRegression(raw []byte, runner, file, name string, exit int) Regre
 			return invalid
 		}
 	}
+}
+
+func looksLikeJUnitXML(output string) bool {
+	trimmed := strings.TrimSpace(output)
+	if strings.HasPrefix(trimmed, "<testsuites") || strings.HasPrefix(trimmed, "<testsuite") {
+		return true
+	}
+	return strings.HasPrefix(trimmed, "<?xml") && strings.Contains(trimmed, "<testsuite")
+}
+
+// parseJUnitFacts parses a JUnit XML report into TestRunFacts, rejecting truncated or malformed XML.
+func parseJUnitFacts(raw []byte) (TestRunFacts, bool) {
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	var totals []junitFactsTotals
+	var root bool
+	tests, failures, errors, skipped := 0, 0, 0, 0
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF && root && len(totals) == 0 {
+			passed := tests - skipped - failures - errors
+			failed := failures + errors
+			return TestRunFacts{
+				TestsRun:        passed + failed,
+				TestsPassed:     passed,
+				TestsFailed:     failed,
+				TestsSkipped:    skipped,
+				RunnerCompleted: true,
+			}, true
+		}
+		if err != nil {
+			return TestRunFacts{TestsSkipped: skipped}, false
+		}
+		if !consumeJUnitFactsToken(dec, tok, &root, &totals, &tests, &failures, &errors, &skipped) {
+			return TestRunFacts{TestsSkipped: skipped}, false
+		}
+	}
+}
+
+type junitFactsTotals struct {
+	tests, failures, errors, skipped       string
+	before, failed, errored, skippedBefore int
+}
+
+func consumeJUnitFactsToken(
+	dec *xml.Decoder,
+	tok xml.Token,
+	root *bool,
+	totals *[]junitFactsTotals,
+	tests, failures, errors, skipped *int,
+) bool {
+	switch tag := tok.(type) {
+	case xml.StartElement:
+		if tag.Name.Space != "" || (*root && len(*totals) == 0) {
+			return false
+		}
+		attrs := map[string]string{}
+		for _, a := range tag.Attr {
+			if _, dup := attrs[a.Name.Local]; dup {
+				return false
+			}
+			attrs[a.Name.Local] = a.Value
+		}
+		switch tag.Name.Local {
+		case "testsuites", "testsuite":
+			if tag.Name.Local == "testsuites" && *root {
+				return false
+			}
+			*root = true
+			*totals = append(*totals, junitFactsTotals{
+				attrs["tests"], attrs["failures"], attrs["errors"], attrs["skipped"],
+				*tests, *failures, *errors, *skipped,
+			})
+			return true
+		case "properties", "system-out", "system-err":
+			return *root && dec.Skip() == nil
+		case "testcase":
+			if len(*totals) == 0 || attrs["name"] == "" {
+				return false
+			}
+			*tests++
+			status, _, ok := junitStatus(dec)
+			if !ok {
+				return false
+			}
+			switch status {
+			case "failure":
+				*failures++
+			case "error":
+				*errors++
+			case "skipped":
+				*skipped++
+			}
+			return true
+		default:
+			return false
+		}
+	case xml.EndElement:
+		if len(*totals) == 0 {
+			return false
+		}
+		i := len(*totals) - 1
+		t := (*totals)[i]
+		if t.tests != "" && t.tests != strconv.Itoa(*tests-t.before) ||
+			t.failures != "" && t.failures != strconv.Itoa(*failures-t.failed) ||
+			t.errors != "" && t.errors != strconv.Itoa(*errors-t.errored) ||
+			t.skipped != "" && t.skipped != strconv.Itoa(*skipped-t.skippedBefore) {
+			return false
+		}
+		*totals = (*totals)[:i]
+		return true
+	case xml.CharData:
+		return len(bytes.TrimSpace(tag)) == 0
+	case xml.Directive:
+		return false
+	default:
+		return true
+	}
+}
+
+func validateJUnitFacts(facts TestRunFacts, parsed bool) string {
+	if !parsed || !facts.RunnerCompleted {
+		return "eval: JUnit XML отчёт оборван или некорректен (runner_completed=false)"
+	}
+	if facts.TestsRun <= 0 {
+		if facts.TestsSkipped > 0 {
+			return "eval: JUnit отчёт завершился с кодом 0, но все тесты были пропущены (0 выполненных)"
+		}
+		return "eval: JUnit отчёт завершился с кодом 0, но не содержит выполненных тестов (0 тестов)"
+	}
+	if facts.TestsFailed > 0 {
+		return "eval: JUnit отчёт содержит проваленные тесты при коде возврата 0"
+	}
+	return ""
 }
 
 func junitStatus(dec *xml.Decoder) (status, kind string, ok bool) {
