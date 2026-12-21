@@ -328,3 +328,16 @@ Desk SHALL транслировать события активного хода
 - Test: `internal/coordinator/acp/gatekeeper_test.go#TestLoopDetectorConsecutiveWindowErrorsAndConcurrency`
 - Test: `internal/coordinator/acp/gatekeeper_test.go#TestValidateReadOnlyMCPServers`
 - Test: `internal/coordinator/acp/gatekeeper_test.go#TestClientIntegrationWithGatekeeperAndMCPValidation`
+
+## Invariants
+
+### Invariant: INV-005 Write-time Gatekeeper, LoopDetector и read-only MCP в ACP-раннере
+- Property: ACP Client Gatekeeper отклоняет fail-closed запись вне `AllowedPaths`, правку защищённых каталогов и мутирующий shell, останавливает зацикливание в скользящем окне `LoopDetector` и допускает в `NewSession` только read-only loopback или secret-free MCP-серверы.
+- Test: `internal/coordinator/acp/gatekeeper_test.go#TestGatekeeperWritePathPolicyAndProtectedPaths`
+- Test: `internal/coordinator/acp/gatekeeper_test.go#TestClientIntegrationWithGatekeeperAndMCPValidation`
+
+### Invariant: INV-006 Уникальность областей воркеров, целочисленные DAG-слои и детерминированный Shared Convention Block
+- Property: Волны воркеров строго сужают `allowed_paths` без пересечений, раскладывают конфликтующих исполнителей на детерминированные целочисленные слои DAG и формируют побайтово-идентичный `Shared Convention Block` независимо от порядка входа.
+- Test: `internal/desk/runtime/wave_convention_test.go#TestBuildSharedConventionBlockDeterministicAndOrderIndependent`
+- Test: `internal/desk/runtime/wave_convention_test.go#TestDiagnoseWaveParallelismDAGLayersDeterministic`
+- Test: `internal/desk/transaction/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus`

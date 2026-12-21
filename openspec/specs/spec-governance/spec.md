@@ -421,3 +421,16 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - **THEN** `ValidateInvariants` возвращает структурированные ошибки `duplicate_invariant_id` и `missing_invariant_verification`, а `Bundle.Validate` отклоняет пакет изменения с указанием файла, строки и кода нарушения
 - Test: `internal/openspec/invariants_test.go#TestValidateInvariantsDuplicateIDAndMissingVerification`
 - Test: `internal/openspec/invariants_test.go#TestBundleValidateChecksInvariants`
+
+## Invariants
+
+### Invariant: INV-011 Глобальная уникальность и FS-валидация декларативных инвариантов INV-*
+- Property: Каждый объявленный инвариант `INV-NNN` глобально уникален в каталоге OpenSpec, содержит обязательную привязку верификации и ссылается исключительно на существующие относительные пути внутри репозитория без обхода каталогов.
+- Test: `internal/openspec/invariants_test.go#TestValidateInvariantsDuplicateIDAndMissingVerification`
+- Test: `internal/openspec/invariants_test.go#TestValidateInvariantsInFSExistingAndMissingPaths`
+
+### Invariant: INV-012 Строгий Software Reflexion и эрозионный бюджет сложности и вложенности
+- Property: Архитектурные зависимости кода строго соответствуют объявленному C4-графу в `CheckReflexionFS`, а продакшен-код соблюдает эрозионные пороги когнитивной сложности `max_cognitive_complexity` и глубины вложенности `max_nesting`.
+- Test: `internal/openspec/erosion/complexity_test.go#TestErosionPolicyMaxCognitiveComplexity`
+- Test: `internal/openspec/erosion/nesting_test.go#TestErosionPolicyMaxNesting`
+- Test: `internal/openspec/reflexion_test.go#TestCheckReflexionCurrentRepo`

@@ -297,3 +297,15 @@ Desk SHALL утверждать план в команде `take` только �
 - **THEN** команда завершается ошибкой валидации и не создаёт письмо вопроса в Desk
 - Test: `internal/agentcli/cmd_ask_test.go#TestAskRecommendFlagsValidationAndPayload`
 - Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestAskRecommendPersistenceAndValidation`
+
+## Invariants
+
+### Invariant: INV-009 Карантин входящих писем и детекция prompt-injection, опасного Unicode и секретов
+- Property: Входящие внешние письма проходят аудит на prompt-injection, скрытые символы Unicode (Zero-Width/BiDi) и секреты, удерживаются в карантине со статусом `untrusted` и не раскрывают сырые секреты в журнале находок.
+- Test: `internal/security/audit_test.go#TestAuditTextDetectsUnicodeAndPromptInjectionAndSecrets`
+- Test: `internal/desk/orchestration/intake/import_test.go#TestSanitizeImportedEMLQuarantinesDangerousMail`
+
+### Invariant: INV-010 Защита происхождения сообщений и эпистемическая целостность утверждений claims
+- Property: Актор `agent` не может подменить происхождение сообщения или самодекларировать доверие, приватные письма и опровержения скрываются в агентских проекциях, а `claims` хранятся append-only с проверкой `input_digest` и запретом верификации из `untrusted`-источников.
+- Test: `internal/desk/orchestration/intake/provenance_claims_test.go#TestADR0013FailClosedAuthProjectionsBlobsAndSSE`
+- Test: `internal/desk/orchestration/intake/provenance_claims_test.go#TestADR0013ClaimsPerSubjectStateInputDigestSupersedesAndIdempotentDraft`

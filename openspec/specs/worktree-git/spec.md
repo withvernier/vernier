@@ -554,3 +554,15 @@ Desk SHALL проверять актуальность одиночного и �
 - **WHEN** `ValidateHoldoutIntegrity` и `ValidateNamedHoldoutIntegrity` проверяют дифф, затрагивающий файл или glob из `ProtectedPaths` holdout или canary проверки
 - **THEN** валидатор возвращает структурированные записи `HoldoutViolation` с типом (`holdout`/`canary`), именем проверки, нарушенным путём и шаблоном, а непересекающиеся диффы возвращают пустой список нарушений
 - Test: `internal/desk/mergepolicy/holdout_test.go#TestValidateHoldoutIntegrity`
+
+## Invariants
+
+### Invariant: INV-015 Инвариант probe(Passed) == true при бинарной бисекции батча BisectBatch
+- Property: После завершения `BisectBatch` объединённый набор продвинутых кандидатов `Passed` гарантированно удовлетворяет `probe(Passed) == true`, а конфликтующие пары переводятся в `Sequential` без потери кандидатов.
+- Test: `internal/desk/merge/bisect_test.go#TestBisectBatchCombinedPassedVerification`
+- Test: `internal/desk/merge/bisect_test.go#TestBisectBatchInteractionConflict`
+
+### Invariant: INV-016 Безусловный запуск holdout/canary проверок и fail-closed защита ProtectedPaths при слиянии
+- Property: Все проверки с признаком `holdout` или `canary` безусловно включаются в набор слияния независимо от фильтра `paths`, а любое изменение пути из `ProtectedPaths` в диффе кандидата fail-closed порождает `HoldoutViolation` и блокирует слияние.
+- Test: `internal/desk/mergepolicy/holdout_test.go#TestSelectChecksWithHoldouts`
+- Test: `internal/desk/mergepolicy/holdout_test.go#TestValidateHoldoutIntegrity`

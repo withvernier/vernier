@@ -343,3 +343,15 @@ Evaluator SHALL сравнивать один тест из HEAD на BASE и HE
 - **THEN** для high-risk, `A3` и критичных путей выставляются `RequireDeliberateConfirm == true` и `BlockAutoDelegation == true`, `EvaluateAutonomyGateWithHedwig` переводит `Allowed` в `false` с блокером `anti_rubber_stamp_guard`, тогда как низкорисковые некритичные решения и спокойная смена сохраняют штатное прохождение гейта
 - Test: `internal/desk/coord/hedwig_test.go#TestEvaluateAntiRubberStamp`
 - Test: `internal/desk/coord/autonomy_test.go#TestEvaluateAutonomyGateWithHedwig`
+
+## Invariants
+
+### Invariant: INV-013 Запрет автоделегирования A3 и high-risk в Hedwig и Anti-Rubber-Stamp Guard
+- Property: Калибровка Hedwig никогда не меняет `control_level` автоматически и шагает не более чем на `+/-1` уровень, а Anti-Rubber-Stamp Guard fail-closed блокирует автоделегирование решений `A3`, high-risk и критичных путей при признаках усталости ревью.
+- Test: `internal/desk/coord/autonomy_test.go#TestEvaluateAutonomyGateWithHedwig`
+- Test: `internal/desk/coord/hedwig_test.go#TestEvaluateAntiRubberStamp`
+
+### Invariant: INV-014 Fail-closed diff-scoped мутационный гейт и целостность EvidenceSHA256
+- Property: Мутационный гейт проверяет только изменённые строки продакшен-диффа, fail-closed переводит прогон в отказ при падении `mutation_score` ниже порога или отмене/ошибке всех мутантов, фиксирует криптографическую целостность `EvidenceSHA256` и оставляет слот чистым.
+- Test: `internal/eval/mutation_test.go#TestEvaluateMutateFailClosedAuditScenario`
+- Test: `internal/eval/mutation_test.go#TestEvaluateMutateEvidenceIntegrityAndValidation`

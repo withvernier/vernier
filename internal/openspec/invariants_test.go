@@ -1,6 +1,10 @@
 package openspec
 
 import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -316,4 +320,165 @@ func TestValidateInvariantsInFSExistingAndMissingPaths(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestReadLibraryPopulatesSpecDocumentInvariants(t *testing.T) {
+	files := map[string]string{
+		manifest: strings.Join([]string{
+			"system: {id: demo, name: Demo}",
+			"people: [{id: user, name: User}]",
+			"external: [{id: db, name: DB}]",
+			"containers: [{id: app, name: App}]",
+			"components:",
+			"  - id: desk",
+			"    name: Desk",
+			"    container: app",
+			"    code: [internal/desk]",
+			"    capabilities: [mail, plain]",
+			"relations:",
+			"  - {from: user, to: app, label: Uses}",
+			"  - {from: desk, to: db, label: Persists}",
+			"traces:",
+			"  - {component: desk, file: internal/desk/http.go, symbol: New, test: internal/desk/http_test.go#TestDeskPostgres}",
+		}, "\n") + "\n",
+		"openspec/specs/mail/spec.md": strings.Join([]string{
+			"# mail Specification",
+			"",
+			"## Requirements",
+			"",
+			"### Requirement: Delivery",
+			"Desk SHALL deliver messages.",
+			"",
+			"#### Scenario: Basic",
+			"- **WHEN** message arrives",
+			"- **THEN** message is stored",
+			"- Test: `internal/desk/http_test.go#TestDeskPostgres`",
+			"",
+			"## Invariants",
+			"",
+			"### Invariant: INV-001 Monotonic message IDs",
+			"- Property: Message IDs are strictly increasing.",
+			"- Test: `internal/desk/http_test.go#TestDeskPostgres`",
+		}, "\n"),
+		"openspec/specs/plain/spec.md": strings.Join([]string{
+			"# plain Specification",
+			"",
+			"## Requirements",
+			"",
+			"### Requirement: Plain",
+			"Desk SHALL keep plain specs backward compatible.",
+			"",
+			"#### Scenario: Basic",
+			"- **WHEN** plain spec is read",
+			"- **THEN** invariants stay empty",
+			"- Test: `internal/desk/http_test.go#TestDeskPostgres`",
+		}, "\n"),
+	}
+
+	lib, err := ReadLibrary(files)
+	if err != nil {
+		t.Fatalf("ReadLibrary failed: %v", err)
+	}
+	if len(lib.Specs) != 2 {
+		t.Fatalf("got %d specs, want 2", len(lib.Specs))
+	}
+
+	mailDoc := lib.Specs[0]
+	if mailDoc.Name != "mail" || len(mailDoc.Invariants) != 1 {
+		t.Fatalf("unexpected mail spec invariants: %+v", mailDoc)
+	}
+	inv := mailDoc.Invariants[0]
+	if inv.ID != "INV-001" || inv.Spec != "mail" || !inv.HasProperty || !slices.Equal(inv.Tests, []string{"internal/desk/http_test.go#TestDeskPostgres"}) {
+		t.Fatalf("unexpected parsed invariant: %+v", inv)
+	}
+
+	plainDoc := lib.Specs[1]
+	if plainDoc.Name != "plain" || len(plainDoc.Invariants) != 0 {
+		t.Fatalf("expected 0 invariants for plain spec, got %+v", plainDoc.Invariants)
+	}
+
+	rawPlain, err := json.Marshal(plainDoc)
+	if err != nil {
+		t.Fatalf("json.Marshal(plainDoc) failed: %v", err)
+	}
+	if strings.Contains(string(rawPlain), `"invariants"`) {
+		t.Fatalf("empty SpecDocument.Invariants must be omitted in JSON, got %s", rawPlain)
+	}
+}
+
+func TestRepositorySpecsInvariantsValidatedInFS(t *testing.T) {
+	root, err := os.OpenRoot("../..")
+	if err != nil {
+		t.Fatalf("os.OpenRoot repo failed: %v", err)
+	}
+	defer root.Close()
+	repoFS := root.FS()
+
+	docs := make(map[string]string)
+	specBodies := make(map[string]string)
+	for _, dir := range []string{"openspec", "docs/adr"} {
+		err = fs.WalkDir(repoFS, dir, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if d.IsDir() || !IsDocument(p) {
+				return nil
+			}
+			raw, readErr := fs.ReadFile(repoFS, p)
+			if readErr != nil {
+				return readErr
+			}
+			body := string(raw)
+			docs[p] = body
+			if specPath.MatchString(p) {
+				specBodies[p] = body
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s failed: %v", dir, err)
+		}
+	}
+
+	invs, issues := ValidateInvariantsInFS(specBodies, repoFS)
+	if len(issues) != 0 {
+		t.Fatalf("ValidateInvariantsInFS reported issues: %+v", issues)
+	}
+	if len(invs) != 16 {
+		t.Fatalf("ValidateInvariantsInFS got %d invariants, want 16", len(invs))
+	}
+
+	wantIDs := make([]string, 16)
+	for i := range wantIDs {
+		wantIDs[i] = fmt.Sprintf("INV-%03d", i+1)
+	}
+	gotIDs := make([]string, 0, len(invs))
+	for _, inv := range invs {
+		if !inv.HasProperty || len(inv.Tests) == 0 {
+			t.Fatalf("invariant %s must declare both - Property: and - Test:, got %+v", inv.ID, inv)
+		}
+		gotIDs = append(gotIDs, inv.ID)
+	}
+	slices.Sort(gotIDs)
+	if !slices.Equal(gotIDs, wantIDs) {
+		t.Fatalf("invariant IDs = %v, want %v", gotIDs, wantIDs)
+	}
+
+	lib, err := ReadLibrary(docs)
+	if err != nil {
+		t.Fatalf("ReadLibrary(repo) failed: %v", err)
+	}
+	if len(lib.Specs) != 8 {
+		t.Fatalf("ReadLibrary(repo) got %d specs, want 8", len(lib.Specs))
+	}
+	totalFromLibrary := 0
+	for _, doc := range lib.Specs {
+		if len(doc.Invariants) != 2 {
+			t.Fatalf("spec %s has %d invariants in ReadLibrary, want 2", doc.Name, len(doc.Invariants))
+		}
+		totalFromLibrary += len(doc.Invariants)
+	}
+	if totalFromLibrary != 16 {
+		t.Fatalf("ReadLibrary(repo) total invariants = %d, want 16", totalFromLibrary)
+	}
 }
