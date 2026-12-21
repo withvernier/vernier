@@ -35,12 +35,13 @@ type AntiFragmentationPolicy struct {
 
 // ErosionPolicy can tighten the built-in budget, never relax it.
 type ErosionPolicy struct {
-	MaxFuncLines      *int                     `yaml:"max_func_lines"`
-	MaxFileLines      *int                     `yaml:"max_file_lines"`
-	MaxCloneRatio     *float64                 `yaml:"max_clone_ratio"`
-	WarnFileLines     *int                     `yaml:"warn_file_lines"`
-	MaxNesting        *int                     `yaml:"max_nesting"`
-	AntiFragmentation *AntiFragmentationPolicy `yaml:"anti_fragmentation"`
+	MaxFuncLines           *int                     `yaml:"max_func_lines"`
+	MaxFileLines           *int                     `yaml:"max_file_lines"`
+	MaxCloneRatio          *float64                 `yaml:"max_clone_ratio"`
+	WarnFileLines          *int                     `yaml:"warn_file_lines"`
+	MaxNesting             *int                     `yaml:"max_nesting"`
+	MaxCognitiveComplexity *int                     `yaml:"max_cognitive_complexity"`
+	AntiFragmentation      *AntiFragmentationPolicy `yaml:"anti_fragmentation"`
 }
 
 func (p ErosionPolicy) Resolve() (ErosionBudget, PlanPreflightOptions, error) {
@@ -59,6 +60,12 @@ func (p ErosionPolicy) Resolve() (ErosionBudget, PlanPreflightOptions, error) {
 			return ErosionBudget{}, PlanPreflightOptions{}, fmt.Errorf("erosion: max_nesting должен быть положительным (>= 1)")
 		}
 		b.MaxNesting = *p.MaxNesting
+	}
+	if p.MaxCognitiveComplexity != nil {
+		if *p.MaxCognitiveComplexity < 1 {
+			return ErosionBudget{}, PlanPreflightOptions{}, fmt.Errorf("erosion: max_cognitive_complexity должен быть положительным (>= 1)")
+		}
+		b.MaxCognitiveComplexity = *p.MaxCognitiveComplexity
 	}
 	warn := min(DefaultPreflightErosionWarnLines, b.MaxFileLines)
 	if p.WarnFileLines != nil {

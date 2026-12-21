@@ -42,6 +42,18 @@ func RemediationForErosion(v ErosionViolation, budget ErosionBudget) *core.Remed
 			RemediationHint: fmt.Sprintf("Flatten nested branches in %s using early returns or helper functions so nesting stays within %d.", target, budget.MaxNesting),
 			NextCmd:         "vrn agent arch check -erosion -base main",
 		}
+	case metricFuncCognitiveComplexity:
+		target := v.File
+		if v.Symbol != "" {
+			target = v.Symbol + " in " + v.File
+		}
+		return &core.Remediation{
+			Violation:       fmt.Sprintf("когнитивная сложность функции %s равна %.0f (лимит %d)%s", target, v.Actual, budget.MaxCognitiveComplexity, growthSuffix),
+			RuleID:          "arch.func-too-complex",
+			AllowedBoundary: fmt.Sprintf("max_cognitive_complexity <= %d", budget.MaxCognitiveComplexity),
+			RemediationHint: fmt.Sprintf("Упростите ветвления в %s с помощью ранних возвратов, выделения вспомогательных функций или упрощения логических выражений, чтобы когнитивная сложность не превышала %d.", target, budget.MaxCognitiveComplexity),
+			NextCmd:         "vrn agent arch check -erosion -base main",
+		}
 	case "file_lines":
 		return &core.Remediation{
 			Violation:       fmt.Sprintf("file %s has %.0f lines (limit %d)%s", v.File, v.Actual, budget.MaxFileLines, growthSuffix),

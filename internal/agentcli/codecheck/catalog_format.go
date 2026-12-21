@@ -135,18 +135,22 @@ func FormatErosionOutput(report openspec.ErosionReport, includeBaseline, full bo
 		return out
 	}
 	if report.OK {
+		metrics := object{
+			"files_checked":   report.Metrics.FilesChecked,
+			"files_ignored":   report.Metrics.FilesIgnored,
+			"files_generated": report.Metrics.FilesGenerated,
+			"functions":       report.Metrics.Functions,
+			"max_func_lines":  report.Metrics.MaxFuncLines,
+			"max_file_lines":  report.Metrics.MaxFileLines,
+			"max_nesting":     report.Metrics.MaxNesting,
+			"clone_ratio":     report.Metrics.CloneRatio,
+		}
+		if report.Metrics.MaxCognitiveComplexity > 0 {
+			metrics["max_cognitive_complexity"] = report.Metrics.MaxCognitiveComplexity
+		}
 		out := object{
-			"ok": true,
-			"metrics": object{
-				"files_checked":   report.Metrics.FilesChecked,
-				"files_ignored":   report.Metrics.FilesIgnored,
-				"files_generated": report.Metrics.FilesGenerated,
-				"functions":       report.Metrics.Functions,
-				"max_func_lines":  report.Metrics.MaxFuncLines,
-				"max_file_lines":  report.Metrics.MaxFileLines,
-				"max_nesting":     report.Metrics.MaxNesting,
-				"clone_ratio":     report.Metrics.CloneRatio,
-			},
+			"ok":      true,
+			"metrics": metrics,
 		}
 		if report.Base != nil {
 			out["base"] = report.Base
@@ -170,13 +174,32 @@ func FormatErosionOutput(report openspec.ErosionReport, includeBaseline, full bo
 	return out
 }
 
+// ErosionExtraLimits carries optional CLI erosion overrides beyond ArchCheckOptions.
+type ErosionExtraLimits struct {
+	MaxNesting                int
+	HasMaxNesting             bool
+	MaxCognitiveComplexity    int
+	HasMaxCognitiveComplexity bool
+}
+
 // RunArchCheckWithMaxNesting runs arch check while applying an explicit -max-nesting erosion limit.
 func RunArchCheckWithMaxNesting(opts ArchCheckOptions, maxNesting int, hasMaxNesting bool) (object, error) {
-	if !hasMaxNesting {
+	return RunArchCheckWithErosionLimits(opts, ErosionExtraLimits{
+		MaxNesting:    maxNesting,
+		HasMaxNesting: hasMaxNesting,
+	})
+}
+
+// RunArchCheckWithErosionLimits runs arch check while applying explicit erosion limit overrides.
+func RunArchCheckWithErosionLimits(opts ArchCheckOptions, extra ErosionExtraLimits) (object, error) {
+	if !extra.HasMaxNesting && !extra.HasMaxCognitiveComplexity {
 		return RunArchCheck(opts)
 	}
-	if maxNesting < 0 {
+	if extra.HasMaxNesting && extra.MaxNesting < 0 {
 		return nil, fmt.Errorf("проверьте лимиты erosion: -max-nesting >= 0")
+	}
+	if extra.HasMaxCognitiveComplexity && extra.MaxCognitiveComplexity < 0 {
+		return nil, fmt.Errorf("проверьте лимиты erosion: -max-cognitive-complexity >= 0")
 	}
 	rt := archRequestTraceFlags{
 		enabled: opts.RequestTrace, materials: opts.Materials, paths: opts.Paths,
@@ -216,7 +239,12 @@ func RunArchCheckWithMaxNesting(opts ArchCheckOptions, maxNesting int, hasMaxNes
 	if opts.HasMaxClone {
 		budget.MaxCloneRatio = opts.MaxCloneRatio
 	}
-	budget.MaxNesting = maxNesting
+	if extra.HasMaxNesting {
+		budget.MaxNesting = extra.MaxNesting
+	}
+	if extra.HasMaxCognitiveComplexity {
+		budget.MaxCognitiveComplexity = extra.MaxCognitiveComplexity
+	}
 	ref := strings.TrimSpace(opts.BaseRef)
 	var report openspec.ErosionReport
 	if ref != "" {

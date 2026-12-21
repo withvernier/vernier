@@ -26,12 +26,13 @@ const (
 
 // ErosionBudget configures limits for erosion_fitness checks.
 type ErosionBudget struct {
-	MaxFuncLines      int                     `json:"max_func_lines"`
-	MaxFileLines      int                     `json:"max_file_lines"`
-	MaxCloneRatio     float64                 `json:"max_clone_ratio"`
-	CloneWindow       int                     `json:"clone_window,omitempty"`
-	MaxNesting        int                     `json:"max_nesting,omitempty"`
-	AntiFragmentation AntiFragmentationBudget `json:"anti_fragmentation,omitzero"`
+	MaxFuncLines           int                     `json:"max_func_lines"`
+	MaxFileLines           int                     `json:"max_file_lines"`
+	MaxCloneRatio          float64                 `json:"max_clone_ratio"`
+	CloneWindow            int                     `json:"clone_window,omitempty"`
+	MaxNesting             int                     `json:"max_nesting,omitempty"`
+	MaxCognitiveComplexity int                     `json:"max_cognitive_complexity,omitempty"`
+	AntiFragmentation      AntiFragmentationBudget `json:"anti_fragmentation,omitzero"`
 }
 
 // DefaultErosionBudget returns the standard erosion limits.
@@ -54,6 +55,9 @@ func normalizeBudget(b ErosionBudget) ErosionBudget {
 	}
 	if b.MaxNesting < 0 {
 		b.MaxNesting = 0
+	}
+	if b.MaxCognitiveComplexity < 0 {
+		b.MaxCognitiveComplexity = 0
 	}
 	return b
 }
@@ -84,10 +88,11 @@ type ErosionMetrics struct {
 	TSFiles         int            `json:"ts_files,omitempty"`
 	FilesByLanguage map[string]int `json:"files_by_language,omitempty"`
 	Functions       int            `json:"functions"`
-	MaxFuncLines    int            `json:"max_func_lines"`
-	MaxFileLines    int            `json:"max_file_lines"`
-	MaxNesting      int            `json:"max_nesting,omitempty"`
-	TotalCodeLines  int            `json:"total_code_lines"`
+	MaxFuncLines           int            `json:"max_func_lines"`
+	MaxFileLines           int            `json:"max_file_lines"`
+	MaxNesting             int            `json:"max_nesting,omitempty"`
+	MaxCognitiveComplexity int            `json:"max_cognitive_complexity,omitempty"`
+	TotalCodeLines         int            `json:"total_code_lines"`
 	ClonedCodeLines int            `json:"cloned_code_lines"`
 	CloneRatio      float64        `json:"clone_ratio"`
 }
@@ -232,9 +237,10 @@ func checkErosionGoFile(rel, lang, scope string, data []byte, budget ErosionBudg
 			startLine := fset.Position(fn.Pos()).Line
 			length := fset.Position(fn.End()).Line - startLine + 1
 			nesting := goFuncNesting(fn)
+			complexity := goFuncCognitiveComplexity(fn)
 			obs.funcCount++
 			obs.maxNesting = max(obs.maxNesting, nesting)
-			recordFuncMetric(rel, lang, scope, formatFuncSymbol(fn), startLine, length, nesting, budget, report, sm)
+			recordFuncMetric(rel, lang, scope, formatFuncSymbol(fn), startLine, length, nesting, complexity, budget, report, sm)
 		}
 	}
 	if normLines := extractGoNormalizedCodeLines(rel, data, parsed, fset); len(normLines) > 0 {
@@ -242,7 +248,7 @@ func checkErosionGoFile(rel, lang, scope string, data []byte, budget ErosionBudg
 	}
 }
 
-func recordFuncMetric(rel, lang, scope, symbol string, startLine, length, nesting int, budget ErosionBudget, report *ErosionReport, sm *ErosionScopeMetrics) {
+func recordFuncMetric(rel, lang, scope, symbol string, startLine, length, nesting, complexity int, budget ErosionBudget, report *ErosionReport, sm *ErosionScopeMetrics) {
 	length = max(length, 1)
 	report.Metrics.Functions++
 	sm.Functions++
@@ -250,6 +256,8 @@ func recordFuncMetric(rel, lang, scope, symbol string, startLine, length, nestin
 	sm.MaxFuncLines = max(sm.MaxFuncLines, length)
 	report.Metrics.MaxNesting = max(report.Metrics.MaxNesting, nesting)
 	sm.MaxNesting = max(sm.MaxNesting, nesting)
+	report.Metrics.MaxCognitiveComplexity = max(report.Metrics.MaxCognitiveComplexity, complexity)
+	sm.MaxCognitiveComplexity = max(sm.MaxCognitiveComplexity, complexity)
 	if length > budget.MaxFuncLines {
 		report.Violations = append(report.Violations, ErosionViolation{
 			File: rel, Line: startLine, Symbol: symbol, Language: lang, Scope: scope, Metric: "func_lines",
@@ -260,6 +268,12 @@ func recordFuncMetric(rel, lang, scope, symbol string, startLine, length, nestin
 		report.Violations = append(report.Violations, ErosionViolation{
 			File: rel, Line: startLine, Symbol: symbol, Language: lang, Scope: scope, Metric: "func_nesting",
 			Actual: float64(nesting), Limit: float64(budget.MaxNesting),
+		})
+	}
+	if budget.MaxCognitiveComplexity > 0 && complexity > budget.MaxCognitiveComplexity {
+		report.Violations = append(report.Violations, ErosionViolation{
+			File: rel, Line: startLine, Symbol: symbol, Language: lang, Scope: scope, Metric: metricFuncCognitiveComplexity,
+			Actual: float64(complexity), Limit: float64(budget.MaxCognitiveComplexity),
 		})
 	}
 }
@@ -285,9 +299,10 @@ func checkErosionTreeSitterFile(rel, lang, scope string, data []byte, budget Ero
 		}
 		startLine := int(fnNode.StartPoint().Row) + 1
 		nesting := treeSitterFuncNesting(fnNode, grammar, lang)
+		complexity := treeSitterFuncCognitiveComplexity(fnNode, grammar, data, lang)
 		obs.funcCount++
 		obs.maxNesting = max(obs.maxNesting, nesting)
-		recordFuncMetric(rel, lang, scope, symbol, startLine, astNodeLines(fnNode), nesting, budget, report, sm)
+		recordFuncMetric(rel, lang, scope, symbol, startLine, astNodeLines(fnNode), nesting, complexity, budget, report, sm)
 	}
 
 	root := tree.RootNode()

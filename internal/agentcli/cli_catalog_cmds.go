@@ -207,17 +207,19 @@ type ArchCheckCmd struct {
 	MaxFuncLines    int      `name:"max-func-lines" default:"120" help:"Лимит строк на функцию."`
 	MaxFileLines    int      `name:"max-file-lines" default:"600" help:"Лимит строк на файл."`
 	MaxCloneRatio   float64  `name:"max-clone-ratio" default:"0.15" help:"Допустимая доля дублирования кода."`
-	MaxNesting      int      `name:"max-nesting" default:"0" help:"Лимит глубины вложенности управляющих конструкций (0 — отключено)."`
-	RequestTrace    bool     `name:"request-trace" help:"Включить проверку request-trace."`
-	Materials       bool     `name:"materials" help:"Включить материалы трассировки."`
-	Paths           []string `name:"path" sep:"none" help:"Путь для request-trace (повторяемый)."`
-	Stack           string   `name:"stack" help:"Стек для request-trace."`
-	CmdPaths        []string `name:"cmd-path" sep:"none" help:"Путь cmd-точки входа для request-trace (повторяемый)."`
-	ExposedSlugs    []string `name:"exposed-slug" sep:"none" help:"Опубликованный slug для request-trace (повторяемый)."`
-	hasMaxFunc      bool
-	hasMaxFile      bool
-	hasMaxClone     bool
-	hasMaxNesting   bool
+	MaxNesting                int      `name:"max-nesting" default:"0" help:"Лимит глубины вложенности управляющих конструкций (0 — отключено)."`
+	MaxCognitiveComplexity    int      `name:"max-cognitive-complexity" default:"0" help:"Лимит когнитивной сложности функции (0 — отключено)."`
+	RequestTrace              bool     `name:"request-trace" help:"Включить проверку request-trace."`
+	Materials                 bool     `name:"materials" help:"Включить материалы трассировки."`
+	Paths                     []string `name:"path" sep:"none" help:"Путь для request-trace (повторяемый)."`
+	Stack                     string   `name:"stack" help:"Стек для request-trace."`
+	CmdPaths                  []string `name:"cmd-path" sep:"none" help:"Путь cmd-точки входа для request-trace (повторяемый)."`
+	ExposedSlugs              []string `name:"exposed-slug" sep:"none" help:"Опубликованный slug для request-trace (повторяемый)."`
+	hasMaxFunc                bool
+	hasMaxFile                bool
+	hasMaxClone               bool
+	hasMaxNesting             bool
+	hasMaxCognitiveComplexity bool
 }
 
 func (c *ArchCheckCmd) AfterApply(kctx *kong.Context) error {
@@ -225,6 +227,7 @@ func (c *ArchCheckCmd) AfterApply(kctx *kong.Context) error {
 	c.hasMaxFile = isKongFlagExplicit(kctx, "max-file-lines")
 	c.hasMaxClone = isKongFlagExplicit(kctx, "max-clone-ratio")
 	c.hasMaxNesting = isKongFlagExplicit(kctx, "max-nesting")
+	c.hasMaxCognitiveComplexity = isKongFlagExplicit(kctx, "max-cognitive-complexity")
 	return nil
 }
 
@@ -255,7 +258,12 @@ func (c *ArchCheckCmd) toOpts() codecheck.ArchCheckOptions {
 }
 
 func (c *ArchCheckCmd) Run(r *cliContext) error {
-	res, err := codecheck.RunArchCheckWithMaxNesting(c.toOpts(), c.MaxNesting, c.hasMaxNesting)
+	res, err := codecheck.RunArchCheckWithErosionLimits(c.toOpts(), codecheck.ErosionExtraLimits{
+		MaxNesting:                c.MaxNesting,
+		HasMaxNesting:             c.hasMaxNesting,
+		MaxCognitiveComplexity:    c.MaxCognitiveComplexity,
+		HasMaxCognitiveComplexity: c.hasMaxCognitiveComplexity,
+	})
 	return r.writeJSON(res, err)
 }
 

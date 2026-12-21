@@ -22,10 +22,11 @@ type ErosionScopeMetrics struct {
 	TSFiles            int            `json:"ts_files"`
 	FilesByLanguage    map[string]int `json:"files_by_language,omitempty"`
 	Functions          int            `json:"functions"`
-	MaxFuncLines       int            `json:"max_func_lines"`
-	MaxFileLines       int            `json:"max_file_lines"`
-	MaxNesting         int            `json:"max_nesting,omitempty"`
-	Violations         int            `json:"violations"`
+	MaxFuncLines           int            `json:"max_func_lines"`
+	MaxFileLines           int            `json:"max_file_lines"`
+	MaxNesting             int            `json:"max_nesting,omitempty"`
+	MaxCognitiveComplexity int            `json:"max_cognitive_complexity,omitempty"`
+	Violations             int            `json:"violations"`
 	NewViolations      int            `json:"new_violations,omitempty"`
 	GrownViolations    int            `json:"grown_violations,omitempty"`
 	ExistingViolations int            `json:"existing_violations,omitempty"`
