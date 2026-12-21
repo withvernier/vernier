@@ -6,15 +6,31 @@
  */
 
 export interface RunnerEconomicsRow {
+  active: number;
+  auto_compactions: number;
   avg_duration_ms: number;
+  blind_edits: number;
   cache_hit_ratio_pct: number;
   cached_tokens: number;
   completed: number;
   cost_per_completed_usd: number;
   cost_usd: number;
+  denied_actions: number;
+  dispatches_started: number;
+  dispatches_total: number;
+  edit_fail_loops: number;
   failed: number;
+  interrupted: number;
+  rot_aborts: number;
   runner_profile: string;
   runs: number;
+  stopped: number;
+  telemetry_coverage_pct: number;
+  telemetry_runs: number;
+  telemetry_with_tokens: number;
+  test_runs: number;
+  thinking_tokens: number;
   tokens_in: number;
   tokens_out: number;
+  untested_runs: number;
 }

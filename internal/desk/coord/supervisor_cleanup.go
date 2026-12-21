@@ -2,6 +2,7 @@ package coord
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"time"
 
@@ -62,13 +63,33 @@ func IsFastFailedDispatch(res coordinator.RunResult, status string, maxTimedOut 
 	return true
 }
 
+type orphanTelemetryRecorder interface {
+	RecordOrphanInterrupted(ctx context.Context, d coordinator.Dispatch, errMsg string)
+}
+
 // ReconcileOrphans interrupts abandoned dispatches before releasing their work runs.
 func ReconcileOrphans(rCtx context.Context, q *dbgen.Queries, supervisor func() Supervisor, terminate func(context.Context, dbgen.CoordinatorDispatch), stopRun func(context.Context, dbgen.CoordinatorDispatch)) {
+	ReconcileOrphansWithTelemetry(rCtx, q, supervisor, terminate, stopRun, nil)
+}
+
+// ReconcileOrphansWithTelemetry interrupts abandoned dispatches and records interrupted telemetry.
+func ReconcileOrphansWithTelemetry(
+	rCtx context.Context, q *dbgen.Queries, supervisor func() Supervisor,
+	terminate func(context.Context, dbgen.CoordinatorDispatch),
+	stopRun func(context.Context, dbgen.CoordinatorDispatch),
+	onInterrupted func(context.Context, dbgen.CoordinatorDispatch, string),
+) {
 	active, err := q.CoordinatorListActiveDispatches(rCtx)
 	if err != nil {
 		return
 	}
-	checker, _ := supervisor().(interface{ HasActiveDispatch(int64) bool })
+	var sup Supervisor
+	if supervisor != nil {
+		sup = supervisor()
+	}
+	checker, _ := sup.(interface{ HasActiveDispatch(int64) bool })
+	recorder, _ := sup.(orphanTelemetryRecorder)
+	const interruptMsg = "остановлен при перезапуске vrn-desk (нет активного процесса)"
 	for _, row := range active {
 		if row.Status == coordinator.DispatchPendingConfirm || (checker != nil && checker.HasActiveDispatch(row.ID)) {
 			continue
@@ -76,10 +97,46 @@ func ReconcileOrphans(rCtx context.Context, q *dbgen.Queries, supervisor func() 
 		terminate(rCtx, row)
 		_, _ = q.CoordinatorMarkDispatchInterruptedByRestart(rCtx, dbgen.CoordinatorMarkDispatchInterruptedByRestartParams{
 			ID: row.ID, ExitCode: row.ExitCode,
-			ErrorMessage: "остановлен при перезапуске vrn-desk (нет активного процесса)",
+			ErrorMessage: interruptMsg,
 		})
+		recordOrphanInterruptedTelemetry(rCtx, q, recorder, onInterrupted, row, interruptMsg)
 		if row.WorkRunID > 0 {
 			stopRun(rCtx, row)
 		}
 	}
+}
+
+func recordOrphanInterruptedTelemetry(
+	ctx context.Context, q *dbgen.Queries, recorder orphanTelemetryRecorder,
+	onInterrupted func(context.Context, dbgen.CoordinatorDispatch, string),
+	row dbgen.CoordinatorDispatch, errMsg string,
+) {
+	if onInterrupted != nil {
+		onInterrupted(ctx, row, errMsg)
+		return
+	}
+	if recorder != nil {
+		recorder.RecordOrphanInterrupted(ctx, MapDispatchRow(row, func(string, error, ...error) {}), errMsg)
+		return
+	}
+	if q == nil || row.ID <= 0 {
+		return
+	}
+	var durMS int64
+	if row.StartedAt != nil && !row.StartedAt.IsZero() {
+		durMS = max(time.Since(*row.StartedAt).Milliseconds(), 0)
+	}
+	_, _ = q.ZoneInsertTelemetry(ctx, dbgen.ZoneInsertTelemetryParams{
+		RunID:           max(row.WorkRunID, 0),
+		TaskID:          strings.TrimSpace(row.TaskKey),
+		Part:            strings.TrimSpace(row.PartKey),
+		Model:           strings.TrimSpace(row.ProfileID),
+		DurationMs:      durMS,
+		DispatchID:      row.ID,
+		RunnerProfile:   strings.TrimSpace(row.ProfileID),
+		Status:          coordinator.DispatchStopped,
+		ActorKind:       "worker",
+		TelemetryStatus: "interrupted",
+		Ledger:          json.RawMessage(`{}`),
+	})
 }

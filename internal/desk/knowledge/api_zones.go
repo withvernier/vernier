@@ -175,7 +175,7 @@ func RegisterTelemetryAPI(api huma.API, zones func() *Zones) {
 		OperationID:  "post-telemetry",
 		Method:       http.MethodPost,
 		Path:         "/api/telemetry",
-		Summary:      "Record run resource telemetry (tokens, duration_ms, cost_usd)",
+		Summary:      "Record run resource telemetry (tokens, thinking_tokens, duration_ms, cost_usd, actor_kind, telemetry_status, ledger)",
 		MaxBodyBytes: deskkit.MaxAPIBodyBytes,
 		Errors: []int{
 			http.StatusBadRequest,

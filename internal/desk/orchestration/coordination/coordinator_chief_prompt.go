@@ -11,6 +11,7 @@ import (
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
+	"vernier/internal/desk/dbgen/metricsdb"
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/locale"
 	"vernier/internal/desk/observability"
@@ -50,6 +51,7 @@ func (e *ChiefEngine) executeMainTurn(
 		cancelTurn()
 		hub.FinishTurn(activeTurnID, coordinator.TurnStatusFailed, "", "turn interrupted")
 	}()
+	turnStartedAt := time.Now()
 	execRes, execErr := exec.ExecuteTurn(turnCtx, coordinator.ChiefExecRequest{
 		ProfileID: profileID, Profile: profile, WorkDir: workDir, Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, false, locale.FromContext(ctx)),
 		ResumeSessionID: sess.CliSessionID, Port: e.ChiefListenPort(), Ephemeral: false, Timeout: turnTimeout,
@@ -57,6 +59,8 @@ func (e *ChiefEngine) executeMainTurn(
 	})
 	cancelled := IsChiefTurnCancelled(turnCtx, execErr)
 	if execErr != nil && !cancelled && execRes.ResumeFailed && strings.TrimSpace(sess.CliSessionID) != "" {
+		e.recordChiefTurnTelemetry(ctx, "chief", profileID, coordinator.TurnStatusFailed, execRes, execErr, time.Since(turnStartedAt))
+		turnStartedAt = time.Now()
 		sess, turn, execRes, execErr, cancelled = e.retryAfterResumeFailure(ctx, q, snap, sess, turn.ID, execRes, execErr, batch, kindsJSON, instruction, profileID, profile, workDir, turnTimeout)
 		activeTurnID = turn.ID
 	}
@@ -74,11 +78,15 @@ func (e *ChiefEngine) executeMainTurn(
 		} else if execRes.TimedOut {
 			st = coordinator.TurnStatusTimedOut
 		}
+		e.recordChiefTurnTelemetry(ctx, "chief", profileID, st, execRes, execErr, time.Since(turnStartedAt))
 		return e.failChiefTurn(ctx, q, sess, turn.ID, st, rawBlobSHA, errMsg, snap.Rev)
 	}
 	parsed, parseErr := coordinator.ParseChiefTurnOutput(execRes.Output)
 	if parseErr != nil {
-		return e.failChiefTurn(ctx, q, sess, turn.ID, coordinator.TurnStatusFailed, rawBlobSHA, parseErr.Error(), snap.Rev)
+		e.recordChiefTurnTelemetry(ctx, "chief", profileID, coordinator.TurnStatusFailed, execRes, parseErr, time.Since(turnStartedAt))
+		sess, fin, cards, deferred, rejected, failErr := e.failChiefTurn(ctx, q, sess, turn.ID, coordinator.TurnStatusFailed, rawBlobSHA, parseErr.Error(), snap.Rev)
+		e.maybeCompactChiefSessionAfterParseError(ctx, q, snap, sess, profileID, execRes)
+		return sess, fin, cards, deferred, rejected, failErr
 	}
 	if updated, rErr := q.CoordinatorChiefRecordSessionTurn(ctx, dbgen.CoordinatorChiefRecordSessionTurnParams{
 		CliSessionID: execRes.SessionID, TokensInDelta: execRes.Usage.InputTokens, TokensOutDelta: execRes.Usage.OutputTokens, ID: sess.ID,
@@ -88,6 +96,7 @@ func (e *ChiefEngine) executeMainTurn(
 		pgops.LogNonFatalErrf(rErr, "chief.record_session_turn(session=%d)", sess.ID)
 	}
 	cards, deferred, rejected, dedupeKeys := e.PersistActionCards(ctx, q, turn.ID, snap, parsed.ActionCards, coordinator.IntakeConfidentialityPublic)
+	rejectedCards := len(rejected)
 	finished, err := q.CoordinatorChiefFinishTurn(ctx, dbgen.CoordinatorChiefFinishTurnParams{
 		ID: turn.ID, Status: coordinator.TurnStatusCompleted, TurnSummary: parsed.TurnSummary, RawOutputBlobSha256: rawBlobSHA,
 	})
@@ -101,14 +110,8 @@ func (e *ChiefEngine) executeMainTurn(
 		}
 	}
 	e.coalescer.RecordTurnCompleted(snap.StateDigest, dedupeKeys)
-	if ok, _ := coordinator.ShouldCompactSession(int(sess.TurnCount), int(snap.ChiefSettings.MaxTurnsPerSession), sess.TokensIn, sess.TokensOut, coordinator.DefaultChiefMaxTokens); ok {
-		summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, parsed.TurnSummary)
-		if compacted, cErr := q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary}); cErr == nil {
-			sess = compacted
-		} else {
-			pgops.LogNonFatalErrf(cErr, "chief.compact_session(id=%d)", sess.ID)
-		}
-	}
+	e.recordChiefTurnTelemetry(ctx, "chief", profileID, coordinator.TurnStatusCompleted, execRes, nil, time.Since(turnStartedAt))
+	sess = e.maybeCompactChiefSessionAfterTurn(ctx, q, snap, sess, profileID, execRes, parsed, rejectedCards)
 	hub.FinishTurn(finished.ID, coordinator.TurnStatusCompleted, parsed.TurnSummary, "")
 	e.app.PublishEvent(StreamEvent{Rev: snap.Rev, Kind: "coordinator_turn", Request: finished.ID, Private: true})
 	return sess, finished, cards, deferred, rejected, nil
@@ -216,22 +219,26 @@ func (e *ChiefEngine) runEphemeralIntakeTurn(
 		return dbgen.CoordinatorTurn{}, nil, 0, nil, false
 	}
 	profileID, profile := e.resolveChiefProfile(snap.ChiefSettings, requestedProfile)
+	intakeStart := time.Now()
 	execRes, execErr := e.resolveExecutor().ExecuteTurn(ctx, coordinator.ChiefExecRequest{
 		ProfileID: profileID, Profile: profile, WorkDir: e.ProjectWorkDir(),
 		Prompt: coordinator.BuildChiefPromptForLocale(pktRaw, true, locale.FromContext(ctx)), ResumeSessionID: "", Port: e.ChiefListenPort(), Ephemeral: true, Timeout: e.app.CoordinatorEngine().ExecutionConfig().ChiefExecutionTimeout(),
 	})
 	rawBlobSHA := e.storeRawOutputBestEffort(ctx, q, execRes.RawOutput)
 	if execErr != nil {
+		e.recordChiefTurnTelemetry(ctx, "intake", profileID, coordinator.TurnStatusFailed, execRes, execErr, time.Since(intakeStart))
 		fin, fErr := q.CoordinatorChiefFinishTurn(ctx, dbgen.CoordinatorChiefFinishTurnParams{ID: turn.ID, Status: coordinator.TurnStatusFailed, RawOutputBlobSha256: rawBlobSHA, ErrorMessage: execErr.Error()})
 		pgops.LogNonFatalErrf(fErr, "chief.ephemeral_finish_failed_turn(id=%d)", turn.ID)
 		return fin, nil, 0, nil, true
 	}
 	parsed, parseErr := coordinator.ParseIntakeTurnOutput(execRes.Output)
 	if parseErr != nil {
+		e.recordChiefTurnTelemetry(ctx, "intake", profileID, coordinator.TurnStatusFailed, execRes, parseErr, time.Since(intakeStart))
 		fin, fErr := q.CoordinatorChiefFinishTurn(ctx, dbgen.CoordinatorChiefFinishTurnParams{ID: turn.ID, Status: coordinator.TurnStatusFailed, RawOutputBlobSha256: rawBlobSHA, ErrorMessage: parseErr.Error()})
 		pgops.LogNonFatalErrf(fErr, "chief.ephemeral_finish_parse_err_turn(id=%d)", turn.ID)
 		return fin, nil, 0, nil, true
 	}
+	e.recordChiefTurnTelemetry(ctx, "intake", profileID, coordinator.TurnStatusCompleted, execRes, nil, time.Since(intakeStart))
 	cards, deferred, rejected, _ := e.PersistActionCards(ctx, q, turn.ID, snap, parsed.ActionCards, coordinator.IntakeConfidentialityPublic)
 	fin, fErr := q.CoordinatorChiefFinishTurn(ctx, dbgen.CoordinatorChiefFinishTurnParams{
 		ID: turn.ID, Status: coordinator.TurnStatusCompleted, TurnSummary: parsed.TurnSummary, RawOutputBlobSha256: rawBlobSHA,
@@ -330,4 +337,129 @@ func (e *ChiefEngine) maybeRunEphemeralIntake(
 		return dbgen.CoordinatorTurn{}, nil, 0, nil, false
 	}
 	return e.runEphemeralIntakeTurn(ctx, q, snap, sessionID, req.ProfileID)
+}
+
+func (e *ChiefEngine) recordChiefTurnTelemetry(
+	ctx context.Context, actorKind, profileID, status string,
+	res coordinator.ChiefExecResult, turnErr error, dur time.Duration,
+) {
+	if e == nil || e.app == nil || e.app.DB == nil {
+		return
+	}
+	dbCtx, cancel := boundedTelemetryContext(ctx)
+	defer cancel()
+	u := res.Usage
+	hasUsage := u.InputTokens > 0 || u.OutputTokens > 0 || u.CachedTokens > 0 || u.ThinkingTokens > 0 || u.CostUSD > 0
+	telStatus := "unreported"
+	switch {
+	case hasUsage && turnErr == nil:
+		telStatus = "complete"
+	case hasUsage:
+		telStatus = "partial"
+	case status == coordinator.TurnStatusCancelled:
+		telStatus = "interrupted"
+	}
+	_, _ = metricsdb.New(e.app.DB).MetricsInsertRunTelemetry(dbCtx, metricsdb.MetricsInsertRunTelemetryParams{
+		RunID:               0,
+		TaskID:              "",
+		Part:                "",
+		Model:               firstNonEmptyString(u.Model, profileID),
+		TokensIn:            max(u.InputTokens, 0),
+		TokensOut:           max(u.OutputTokens, 0),
+		CachedTokens:        max(u.CachedTokens, 0),
+		CacheCreationTokens: max(u.CacheCreationTokens, 0),
+		DurationMs:          max(dur.Milliseconds(), 0),
+		CostUsd:             max(u.CostUSD, 0),
+		DispatchID:          0,
+		RunnerProfile:       strings.TrimSpace(profileID),
+		SkillSha:            CurrentSkillSHA(),
+		Status:              strings.TrimSpace(status),
+		ActorKind:           actorKind,
+		ThinkingTokens:      max(u.ThinkingTokens, 0),
+		TelemetryStatus:     telStatus,
+		Ledger:              marshalRunLedgerJSON(res.Ledger, 0, false),
+	})
+}
+
+func (e *ChiefEngine) maybeCompactChiefSessionAfterTurn(
+	ctx context.Context, q *dbgen.Queries, snap ChiefStateSnapshot, sess dbgen.CoordinatorSession,
+	profileID string, execRes coordinator.ChiefExecResult, parsed coordinator.ChiefTurnOutput, rejectedCards int,
+) dbgen.CoordinatorSession {
+	rotState := coordinator.ChiefRotState{
+		RejectedCards:       rejectedCards,
+		TotalCards:          len(parsed.ActionCards),
+		DeniedActions:       execRes.Ledger.DeniedActions,
+		IdenticalToolLoops:  execRes.Ledger.Rot.IdenticalLoops,
+		StepInputTokens:     max(execRes.Ledger.Rot.StepInputTokens, execRes.Usage.StepInputTokens),
+		ContextWindowTokens: defaultContextWindowTokens(profileID, execRes.Usage.Model),
+	}
+	ok, reason := coordinator.ShouldCompactSessionWithRot(
+		int(sess.TurnCount),
+		int(snap.ChiefSettings.MaxTurnsPerSession),
+		int(sess.TokensIn+sess.TokensOut),
+		int(coordinator.DefaultChiefMaxTokens),
+		rotState,
+	)
+	if !ok {
+		return sess
+	}
+	note := parsed.TurnSummary
+	if r := strings.TrimSpace(reason); r != "" {
+		if strings.TrimSpace(note) != "" {
+			note += " (" + r + ")"
+		} else {
+			note = r
+		}
+	}
+	summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, note)
+	compacted, cErr := q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{
+		ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary,
+	})
+	if cErr != nil {
+		pgops.LogNonFatalErrf(cErr, "chief.compact_session(id=%d)", sess.ID)
+		return sess
+	}
+	return compacted
+}
+
+func (e *ChiefEngine) maybeCompactChiefSessionAfterParseError(
+	ctx context.Context, q *dbgen.Queries, snap ChiefStateSnapshot, sess dbgen.CoordinatorSession,
+	profileID string, res coordinator.ChiefExecResult,
+) {
+	if q == nil || sess.ID <= 0 {
+		return
+	}
+	turns, err := q.CoordinatorChiefListTurnsBySession(ctx, dbgen.CoordinatorChiefListTurnsBySessionParams{
+		SessionID: sess.ID, Limit: 6,
+	})
+	if err != nil {
+		return
+	}
+	var consecutive int
+	for _, t := range turns {
+		if t.Status != coordinator.TurnStatusFailed {
+			break
+		}
+		consecutive++
+	}
+	rotState := coordinator.ChiefRotState{
+		ConsecutiveParseErrors: consecutive,
+		DeniedActions:          res.Ledger.DeniedActions,
+		IdenticalToolLoops:     res.Ledger.Rot.IdenticalLoops,
+		StepInputTokens:        max(res.Ledger.Rot.StepInputTokens, res.Usage.StepInputTokens),
+		ContextWindowTokens:    defaultContextWindowTokens(profileID, res.Usage.Model),
+	}
+	if ok, reason := coordinator.ShouldCompactSessionWithRot(
+		int(sess.TurnCount),
+		int(snap.ChiefSettings.MaxTurnsPerSession),
+		int(sess.TokensIn+sess.TokensOut),
+		int(coordinator.DefaultChiefMaxTokens),
+		rotState,
+	); ok {
+		summary := coordinator.BuildCompactionSummary(snap.OpenCards, snap.Schedule, reason)
+		_, cErr := q.CoordinatorChiefCloseSession(ctx, dbgen.CoordinatorChiefCloseSessionParams{
+			ID: sess.ID, Status: coordinator.SessionStatusCompacted, CompactionSummary: summary,
+		})
+		pgops.LogNonFatalErrf(cErr, "chief.compact_session_parse_err(id=%d)", sess.ID)
+	}
 }

@@ -111,6 +111,7 @@ func (c Dispatcher) ResumeViaSupervisor(
 		_, _ = q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{
 			ID: row.ID, Status: coordinator.DispatchFailed, ErrorMessage: errMsg,
 		})
+		c.recordPreLaunchFailure(ctx, q, sup, row, profile, errMsg)
 		return false
 	}
 	return true

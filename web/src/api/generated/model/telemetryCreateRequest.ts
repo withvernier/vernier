@@ -6,12 +6,22 @@
  */
 
 export interface TelemetryCreateRequest {
+  actor_kind?: string;
+  cache_creation_tokens?: number;
+  cached_tokens?: number;
   cost_usd?: number;
+  dispatch_id?: number;
   duration_ms?: number;
+  ledger?: unknown;
   model?: string;
   part?: string;
   run_id?: number;
+  runner_profile?: string;
+  skill_sha?: string;
+  status?: string;
   task_id?: string;
+  telemetry_status?: string;
+  thinking_tokens?: number;
   tokens_in?: number;
   tokens_out?: number;
 }

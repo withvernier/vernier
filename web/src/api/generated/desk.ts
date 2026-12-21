@@ -8647,7 +8647,7 @@ export const getPostTelemetryUrl = () => {
 }
 
 /**
- * @summary Record run resource telemetry (tokens, duration_ms, cost_usd)
+ * @summary Record run resource telemetry (tokens, thinking_tokens, duration_ms, cost_usd, actor_kind, telemetry_status, ledger)
  */
 export const postTelemetry = async (telemetryCreateRequest: TelemetryCreateRequest, options?: Parameters<typeof deskFetch>[1]): Promise<TelemetryRecord> => {
 
@@ -8698,7 +8698,7 @@ const {mutation: mutationOptions, request: requestOptions} = options ?
     export type PostTelemetryMutationError = ErrorModel
     export type PostTelemetryMutationVariables = {data: TelemetryCreateRequest}
 
-    /** @summary Record run resource telemetry (tokens, duration_ms, cost_usd) */
+    /** @summary Record run resource telemetry (tokens, thinking_tokens, duration_ms, cost_usd, actor_kind, telemetry_status, ledger) */
 export const usePostTelemetry = <TError = ErrorModel,
     TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postTelemetry>>, TError,PostTelemetryMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
  , queryClient?: QueryClient): UseMutationResult<

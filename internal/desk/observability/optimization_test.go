@@ -18,6 +18,7 @@ func TestReportsEmptyAndStateErrors(t *testing.T) {
 	var empty Reports
 	opt, err := empty.Optimization(ctx, "7d", now.AddDate(0, 0, -7), now, "current")
 	if err != nil || opt.RunnerEconomics == nil || opt.TopFriction == nil || opt.TopPathContention == nil || opt.SkillVersions == nil ||
+		opt.TelemetryCoverage != "no_runs" || opt.TelemetryCoveragePct != 0 ||
 		opt.CurrentSkillSHA != "current" || opt.Window != "7d" || opt.From != "2025-12-25T12:00:00Z" || opt.To != opt.GeneratedAt || opt.To != "2026-01-01T12:00:00Z" {
 		t.Fatalf("empty optimization: %+v, %v", opt, err)
 	}
@@ -50,21 +51,66 @@ func TestReportsEmptyAndStateErrors(t *testing.T) {
 
 func TestRunnerEconomicsMergesPartialProfiles(t *testing.T) {
 	tel := []metricsdb.MetricsTelemetryByProfileWindowRow{
-		{RunnerProfile: "full", Runs: 1, TokensIn: 10, CachedTokens: 21, CostUsd: 1.12345671},
-		{RunnerProfile: "a", Runs: 2, TokensIn: 4, CachedTokens: 1},
+		{
+			RunnerProfile: "full", TelemetryRuns: 2, TelemetryWithTokens: 2,
+			TokensIn: 10, CachedTokens: 21, ThinkingTokens: 7, CostUsd: 1.12345671,
+			BlindEdits: 3, DeniedActions: 4, TestRuns: 5, EditFailLoops: 2,
+			UntestedRuns: 1, AutoCompactions: 1, RotAborts: 1,
+		},
+		{RunnerProfile: "a", TelemetryRuns: 2, TelemetryWithTokens: 1, TokensIn: 4, CachedTokens: 1},
 	}
 	dispatches := []metricsdb.MetricsDispatchesByProfileWindowRow{
-		{RunnerProfile: "b", Total: 2, Failed: 2},
-		{RunnerProfile: "full", Total: 8, Completed: 3, Failed: 1},
+		{RunnerProfile: "b", Total: 2, Started: 2, Failed: 2},
+		{RunnerProfile: "full", Total: 8, Started: 6, Completed: 3, Failed: 1, Stopped: 2, Active: 2, InterruptedByRestart: 1},
 	}
 	got := runnerEconomics(tel, dispatches)
 	want := []RunnerEconomicsRow{
-		{RunnerProfile: "full", Runs: 1, TokensIn: 10, CachedTokens: 21, CostUSD: 1.123457, Completed: 3, Failed: 1, CacheHitRatioPct: 100, CostPerCompletedUSD: 0.374486},
-		{RunnerProfile: "a", Runs: 2, TokensIn: 4, CachedTokens: 1, CacheHitRatioPct: 25},
-		{RunnerProfile: "b", Runs: 2, Failed: 2},
+		{
+			RunnerProfile: "full", Runs: 8, DispatchesTotal: 8, DispatchesStarted: 6,
+			Completed: 3, Failed: 1, Stopped: 2, Interrupted: 1, Active: 2,
+			TelemetryRuns: 2, TelemetryWithTokens: 2, TelemetryCoveragePct: 33.33,
+			TokensIn: 10, CachedTokens: 21, ThinkingTokens: 7, CacheHitRatioPct: 100,
+			CostUSD: 1.123457, CostPerCompletedUSD: 0.374486,
+			BlindEdits: 3, DeniedActions: 4, TestRuns: 5, EditFailLoops: 2,
+			UntestedRuns: 1, AutoCompactions: 1, RotAborts: 1,
+		},
+		{
+			RunnerProfile: "a", Runs: 0, TelemetryRuns: 2, TelemetryWithTokens: 1,
+			TelemetryCoveragePct: 50, TokensIn: 4, CachedTokens: 1, CacheHitRatioPct: 25,
+		},
+		{
+			RunnerProfile: "b", Runs: 2, DispatchesTotal: 2, DispatchesStarted: 2, Failed: 2,
+		},
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("profile join: %+v, want %+v", got, want)
+		t.Fatalf("profile join:\ngot  %+v\nwant %+v", got, want)
+	}
+	cov, pct := computeTelemetryCoverage(got)
+	if cov != "partial" || pct != 30 {
+		t.Fatalf("coverage = (%q, %v), want (partial, 30)", cov, pct)
+	}
+}
+
+func TestComputeTelemetryCoverageStates(t *testing.T) {
+	cases := []struct {
+		name    string
+		rows    []RunnerEconomicsRow
+		wantCov string
+		wantPct float64
+	}{
+		{"no_runs", nil, "no_runs", 0},
+		{"none_dispatches_only", []RunnerEconomicsRow{{DispatchesTotal: 3, DispatchesStarted: 2}}, "none", 0},
+		{"partial", []RunnerEconomicsRow{{DispatchesTotal: 4, DispatchesStarted: 4, TelemetryRuns: 4, TelemetryWithTokens: 2}}, "partial", 50},
+		{"complete", []RunnerEconomicsRow{{DispatchesTotal: 2, DispatchesStarted: 2, TelemetryRuns: 2, TelemetryWithTokens: 2}}, "complete", 100},
+		{"complete_telemetry_only", []RunnerEconomicsRow{{TelemetryRuns: 3, TelemetryWithTokens: 3}}, "complete", 100},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cov, pct := computeTelemetryCoverage(tc.rows)
+			if cov != tc.wantCov || pct != tc.wantPct {
+				t.Fatalf("got (%q, %v), want (%q, %v)", cov, pct, tc.wantCov, tc.wantPct)
+			}
+		})
 	}
 }
 

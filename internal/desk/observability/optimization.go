@@ -35,6 +35,7 @@ func (reports Reports) Optimization(ctx context.Context, windowLabel string, sin
 		To:                now.Format(time.RFC3339),
 		CurrentSkillSHA:   curSHA,
 		GeneratedAt:       now.Format(time.RFC3339),
+		TelemetryCoverage: "no_runs",
 		RunnerEconomics:   []RunnerEconomicsRow{},
 		TopFriction:       []FrictionRow{},
 		TopPathContention: []PathContentionRow{},
@@ -53,6 +54,7 @@ func (reports Reports) Optimization(ctx context.Context, windowLabel string, sin
 	if resp.RunnerEconomics, err = loadRunnerEconomics(ctx, mq, since); err != nil {
 		return OptimizationMetricsResponse{}, err
 	}
+	resp.TelemetryCoverage, resp.TelemetryCoveragePct = computeTelemetryCoverage(resp.RunnerEconomics)
 	if resp.FrictionSummary, resp.TopFriction, err = loadFrictionStats(ctx, mq, since); err != nil {
 		return OptimizationMetricsResponse{}, err
 	}
@@ -142,23 +144,37 @@ func runnerEconomics(telRows []metricsdb.MetricsTelemetryByProfileWindowRow, dis
 	}
 	for _, t := range telRows {
 		r := ensure(t.RunnerProfile)
-		r.Runs = t.Runs
+		r.TelemetryRuns = t.TelemetryRuns
+		r.TelemetryWithTokens = t.TelemetryWithTokens
 		r.TokensIn = t.TokensIn
 		r.TokensOut = t.TokensOut
 		r.CachedTokens = t.CachedTokens
+		r.ThinkingTokens = t.ThinkingTokens
 		r.CostUSD = RoundUSD(t.CostUsd)
 		r.AvgDurationMS = t.AvgDurationMs
+		r.BlindEdits = t.BlindEdits
+		r.DeniedActions = t.DeniedActions
+		r.TestRuns = t.TestRuns
+		r.EditFailLoops = t.EditFailLoops
+		r.UntestedRuns = t.UntestedRuns
+		r.AutoCompactions = t.AutoCompactions
+		r.RotAborts = t.RotAborts
 	}
 	for _, d := range dispRows {
 		r := ensure(d.RunnerProfile)
-		if r.Runs == 0 {
-			r.Runs = d.Total
-		}
+		r.DispatchesTotal = d.Total
+		r.DispatchesStarted = d.Started
 		r.Completed = d.Completed
 		r.Failed = d.Failed
+		r.Stopped = d.Stopped
+		r.Interrupted = d.InterruptedByRestart
+		r.Active = d.Active
 	}
 	out := make([]RunnerEconomicsRow, 0, len(byProfile))
 	for _, r := range byProfile {
+		r.Runs = r.DispatchesTotal
+		covDenom := telemetryCoverageDenominator(*r)
+		r.TelemetryCoveragePct = pctRatio(r.TelemetryWithTokens, covDenom)
 		denom := max(r.TokensIn, r.CachedTokens)
 		r.CacheHitRatioPct = pctRatio(r.CachedTokens, denom)
 		if r.Completed > 0 && r.CostUSD > 0 {
@@ -173,8 +189,9 @@ func runnerEconomics(telRows []metricsdb.MetricsTelemetryByProfileWindowRow, dis
 			}
 			return 1
 		}
-		if a.Runs != b.Runs {
-			if a.Runs > b.Runs {
+		aVol, bVol := max(a.Runs, a.TelemetryRuns), max(b.Runs, b.TelemetryRuns)
+		if aVol != bVol {
+			if aVol > bVol {
 				return -1
 			}
 			return 1
@@ -182,6 +199,32 @@ func runnerEconomics(telRows []metricsdb.MetricsTelemetryByProfileWindowRow, dis
 		return strings.Compare(a.RunnerProfile, b.RunnerProfile)
 	})
 	return out
+}
+
+func telemetryCoverageDenominator(r RunnerEconomicsRow) int64 {
+	if d := max(r.DispatchesStarted, r.TelemetryRuns); d > 0 {
+		return d
+	}
+	return r.DispatchesTotal
+}
+
+func computeTelemetryCoverage(rows []RunnerEconomicsRow) (string, float64) {
+	var totalDenom, totalWithTokens int64
+	for _, r := range rows {
+		totalDenom += telemetryCoverageDenominator(r)
+		totalWithTokens += r.TelemetryWithTokens
+	}
+	if totalDenom == 0 {
+		return "no_runs", 0
+	}
+	if totalWithTokens == 0 {
+		return "none", 0
+	}
+	pct := pctRatio(totalWithTokens, totalDenom)
+	if totalWithTokens >= totalDenom {
+		return "complete", 100
+	}
+	return "partial", pct
 }
 
 func loadFrictionStats(ctx context.Context, mq *metricsdb.Queries, since time.Time) (FrictionSummary, []FrictionRow, error) {

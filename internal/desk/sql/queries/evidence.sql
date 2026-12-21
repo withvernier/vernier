@@ -75,3 +75,16 @@ SELECT EXISTS (
     WHERE run_id = $1 AND code_sha = $2 AND tree_sha = $3 AND evidence_ref = $4
       AND source = 'evaluate' AND passed AND exit_code = 0
 );
+
+-- name: CommitFactSheetInsert :exec
+INSERT INTO desk_commit_fact_sheet (request_id, sheet)
+VALUES ($1, sqlc.arg(sheet)::jsonb);
+
+-- name: EvalListRunOutcomesByTree :many
+SELECT
+    id, check_key, source, code_sha, tree_sha, passed, exit_code,
+    duration_ms, evidence_ref, command, facts_json, observed_at
+FROM run_check_outcome
+WHERE run_id = $1
+  AND (sqlc.arg(tree_sha)::text = '' OR tree_sha = sqlc.arg(tree_sha)::text)
+ORDER BY id ASC;

@@ -58,10 +58,12 @@ type MetricsProfile struct {
 }
 
 type optimizationSummary struct {
-	Window    string    `json:"window"`
-	From      time.Time `json:"from"`
-	To        time.Time `json:"to"`
-	FirstPass *struct {
+	Window               string    `json:"window"`
+	From                 time.Time `json:"from"`
+	To                   time.Time `json:"to"`
+	TelemetryCoverage    string    `json:"telemetry_coverage"`
+	TelemetryCoveragePct float64   `json:"telemetry_coverage_pct"`
+	FirstPass            *struct {
 		Decided  int64   `json:"total_parts_decided"`
 		Approved int64   `json:"first_pass_approved"`
 		Returned int64   `json:"returned_first_pass"`
@@ -124,6 +126,12 @@ func (c *MetricsCmd) Run(r *Context) error {
 
 func (opt optimizationSummary) summary(snap metricsSnapshot) object {
 	history, answers := opt.countHistory(snap)
+	coverage := strings.ToLower(strings.TrimSpace(opt.TelemetryCoverage))
+	switch coverage {
+	case "complete", "partial", "none", "no_runs":
+	default:
+		coverage = "unknown"
+	}
 	// Desk's "human" phase is elapsed request-to-decision time, including
 	// automation. Its SQL query does not identify who made the decision.
 	return object{
@@ -133,9 +141,12 @@ func (opt optimizationSummary) summary(snap metricsSnapshot) object {
 		"human_interventions": answers,
 		"optimization": object{
 			"scope": "desk", "first_pass_yield": opt.FirstPass,
-			"cycle_time":       object{"queue": opt.Cycle.Queue, "agent": opt.Cycle.Agent, "eval": opt.Cycle.Eval, "review_wait": opt.Cycle.Human},
-			"runner_economics": opt.Profiles, "cost_scope": "reported_by_profile_only",
-			"telemetry_coverage": "unknown", "task_cost_usd": nil,
+			"cycle_time":             object{"queue": opt.Cycle.Queue, "agent": opt.Cycle.Agent, "eval": opt.Cycle.Eval, "review_wait": opt.Cycle.Human},
+			"runner_economics":       opt.Profiles,
+			"cost_scope":             "reported_by_profile_only",
+			"telemetry_coverage":     coverage,
+			"telemetry_coverage_pct": opt.TelemetryCoveragePct,
+			"task_cost_usd":          nil,
 		},
 	}
 }

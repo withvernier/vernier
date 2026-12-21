@@ -90,12 +90,52 @@ WHERE zone = $1
 ORDER BY entity_type ASC, entity_key ASC, id ASC;
 
 -- name: ZoneInsertTelemetry :one
-INSERT INTO run_telemetry (run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-RETURNING id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at, cached_tokens, cache_creation_tokens, dispatch_id, runner_profile, skill_sha, status;
+INSERT INTO run_telemetry (
+    run_id, task_id, part, model,
+    tokens_in, tokens_out, duration_ms, cost_usd,
+    cached_tokens, cache_creation_tokens, dispatch_id, runner_profile, skill_sha, status,
+    actor_kind, thinking_tokens, telemetry_status, ledger
+)
+VALUES (
+    $1, $2, $3, $4,
+    $5, $6, $7, $8,
+    GREATEST(sqlc.arg(cached_tokens)::bigint, 0),
+    GREATEST(sqlc.arg(cache_creation_tokens)::bigint, 0),
+    GREATEST(sqlc.arg(dispatch_id)::bigint, 0),
+    sqlc.arg(runner_profile)::text,
+    sqlc.arg(skill_sha)::text,
+    sqlc.arg(status)::text,
+    COALESCE(NULLIF(btrim(sqlc.arg(actor_kind)::text), ''), 'manual'),
+    GREATEST(sqlc.arg(thinking_tokens)::bigint, 0),
+    COALESCE(NULLIF(btrim(sqlc.arg(telemetry_status)::text), ''), 'unknown'),
+    COALESCE(NULLIF(sqlc.arg(ledger)::jsonb, 'null'::jsonb), '{}'::jsonb)
+)
+ON CONFLICT (dispatch_id) WHERE dispatch_id > 0 DO UPDATE SET
+    run_id = CASE WHEN EXCLUDED.run_id > 0 THEN EXCLUDED.run_id ELSE run_telemetry.run_id END,
+    task_id = CASE WHEN EXCLUDED.task_id <> '' THEN EXCLUDED.task_id ELSE run_telemetry.task_id END,
+    part = CASE WHEN EXCLUDED.part <> '' THEN EXCLUDED.part ELSE run_telemetry.part END,
+    model = CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE run_telemetry.model END,
+    tokens_in = GREATEST(run_telemetry.tokens_in, EXCLUDED.tokens_in),
+    tokens_out = GREATEST(run_telemetry.tokens_out, EXCLUDED.tokens_out),
+    cached_tokens = GREATEST(run_telemetry.cached_tokens, EXCLUDED.cached_tokens),
+    cache_creation_tokens = GREATEST(run_telemetry.cache_creation_tokens, EXCLUDED.cache_creation_tokens),
+    thinking_tokens = GREATEST(run_telemetry.thinking_tokens, EXCLUDED.thinking_tokens),
+    duration_ms = GREATEST(run_telemetry.duration_ms, EXCLUDED.duration_ms),
+    cost_usd = GREATEST(run_telemetry.cost_usd, EXCLUDED.cost_usd),
+    runner_profile = CASE WHEN EXCLUDED.runner_profile <> '' THEN EXCLUDED.runner_profile ELSE run_telemetry.runner_profile END,
+    skill_sha = CASE WHEN EXCLUDED.skill_sha <> '' THEN EXCLUDED.skill_sha ELSE run_telemetry.skill_sha END,
+    status = CASE WHEN EXCLUDED.status <> '' THEN EXCLUDED.status ELSE run_telemetry.status END,
+    actor_kind = CASE WHEN EXCLUDED.actor_kind <> '' THEN EXCLUDED.actor_kind ELSE run_telemetry.actor_kind END,
+    telemetry_status = CASE
+        WHEN run_telemetry.telemetry_status IN ('complete', 'partial') AND EXCLUDED.telemetry_status IN ('interrupted', 'pre_launch_failed', 'unknown') THEN run_telemetry.telemetry_status
+        WHEN EXCLUDED.telemetry_status <> 'unknown' THEN EXCLUDED.telemetry_status
+        ELSE run_telemetry.telemetry_status
+    END,
+    ledger = CASE WHEN EXCLUDED.ledger <> '{}'::jsonb THEN EXCLUDED.ledger ELSE run_telemetry.ledger END
+RETURNING id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at, cached_tokens, cache_creation_tokens, dispatch_id, runner_profile, skill_sha, status, actor_kind, thinking_tokens, telemetry_status, ledger;
 
 -- name: ZoneListTelemetry :many
-SELECT id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at, cached_tokens, cache_creation_tokens, dispatch_id, runner_profile, skill_sha, status
+SELECT id, run_id, task_id, part, model, tokens_in, tokens_out, duration_ms, cost_usd, created_at, cached_tokens, cache_creation_tokens, dispatch_id, runner_profile, skill_sha, status, actor_kind, thinking_tokens, telemetry_status, ledger
 FROM run_telemetry
 WHERE (sqlc.arg(task_id)::text = '' OR task_id = sqlc.arg(task_id)::text)
   AND (sqlc.arg(run_id)::bigint = 0 OR run_id = sqlc.arg(run_id)::bigint)

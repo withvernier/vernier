@@ -96,8 +96,13 @@ LIMIT 1;
 -- name: HookInsertRunCheckOutcome :one
 INSERT INTO run_check_outcome (
     run_id, task_id, plan_rev, part, check_key, source, code_sha, tree_sha,
-    passed, exit_code, duration_ms, evidence_ref, output_excerpt
-) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+    passed, exit_code, duration_ms, evidence_ref, output_excerpt, command, facts_json
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7, $8,
+    $9, $10, $11, $12, $13,
+    sqlc.arg(command)::text,
+    sqlc.narg(facts_json)::jsonb
+)
 RETURNING id;
 
 -- name: HookInsertCheckAttempt :one
