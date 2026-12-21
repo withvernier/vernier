@@ -58,11 +58,11 @@ Teams can declaratively tighten risk routing and fast-track `vrn pair` escalatio
 
 ## Four Workspaces in One Local App
 
-Your daily workflow lives inside one local application (`Vernier.app` on macOS per [ADR-0020](../../adr/ADR-0020-macos-desktop-app-and-dmg.md) or browser `vrn-desk`, localized in 9 UI languages per [ADR-0028](../../adr/ADR-0028-i18n-and-multilingual-docs.md)) with one **Universal Search (`Cmd+K`)**:
+Your daily workflow lives inside one local application (`Vernier.app` on macOS per [ADR-0020](../../adr/ADR-0020-macos-desktop-app-and-dmg.md) or browser `vrn-desk`, localized in 9 UI languages per [ADR-0028](../../adr/ADR-0028-i18n-and-multilingual-docs.md)) with native macOS Spotlight (`⌃⌥Space` / `⌥⌘K`) and the Stream filter (`/`):
 
 1. **Sliding Desk** -- a horizontal chain of sheets (task stream, task details, diff, plan, ADR, system component) that open left to right while keeping your scroll position and showing verified links beside your active sheet.
 2. **Coordinator Chat (`M` / `S`)** -- live streaming conversation with the Coordinator, a day-grouped session rail with auto-titles and search, real mid-turn cancellation, a bottom collapsible live agents dock (including runs started manually in your terminal), and parallel wave launches; global **Settings** (Coordinator / Runners / Journal) open straight from the top bar.
-3. **Knowledge (`B`)** -- OpenSpec specifications, the ADR registry, the interactive system component map, and context zones (`confirmed`, `derived`, `private`). Fast search via `Cmd+K` spans tasks, docs, and code using built-in PostgreSQL 17 search.
+3. **Knowledge (`B`)** -- OpenSpec specifications, the ADR registry, the interactive system component map, and context zones (`confirmed`, `derived`, `private`). Fast search via native macOS Spotlight (`⌃⌥Space` / `⌥⌘K`), Stream filter (`/`), and `vrn agent search` spans tasks, docs, and code using built-in PostgreSQL 17 search.
 4. **Graph (`G`)** -- a zoomed-out map of how everything connects, with two clean lenses, an architecture decision coverage indicator, and an honest collision radar across active tasks ([ADR-0016](../../adr/ADR-0016-temporal-reality-drift-and-collision-radar.md)).
 
 ### Launching CLI Agents Safely

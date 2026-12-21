@@ -42,7 +42,7 @@ section{padding:24px 26px;background:#e4eeec;border-radius:14px}select{max-width
 <option>Появилась новая редакция ADR 040</option><option>Найдена копия действующего входа</option><option>Изменен согласованный контракт</option><option>Обновлены только внутренние детали</option><option>Проверка не запустилась</option></select></div>
 <p id="impact" aria-live="polite"></p>
 </section>
-<div class="links"><a href="architecture/c4.md">Слияние в Next</a><a href="c4.md">Источники</a><a href="../research/ctx-decisions.md">20 решений CTX</a><a href="diagrams/atlas.html">Все процессы</a></div>
+<div class="links"><a href="architecture/c4.md">Слияние в Vernier</a><a href="c4.md">Источники</a><a href="diagrams/atlas.html">Все процессы</a></div>
 </main><script>
 const models=[
 {title:'Что изменилось с прошлого запуска?',ref:'Vernier v0.5.2 · 4 контейнера / 24 компонента C4',levels:[
@@ -66,13 +66,13 @@ const models=[
 'Показан фрагмент для одного профиля. При составном ответе у ExportXml другой путь через document.','Проверить единый корень, согласование text/xml и отказ до отправки. Тесты найдены в исходниках. Запуск Gradle заблокирован отсутствующим плагином.']
 ]},
 {title:'Найти спецификацию через встроенный PG17 RAG',ref:'Vernier / ADR-0026 · встроенный поиск',levels:[
-[['Участник','Разработчик / Агент','Вводит запрос (Cmd+K / CLI)'],'Поиск контекста',['Система','Vernier','Локальный PG17 RAG и BM25'],'Проверка версий',['Внешняя система','Git','Подтверждённые файлы ветки'],
+[['Участник','Разработчик / Агент','Вводит запрос (Spotlight / CLI)'],'Поиск контекста',['Система','Vernier','Локальный PG17 RAG и BM25'],'Проверка версий',['Внешняя система','Git','Подтверждённые файлы ветки'],
 'Все индексы строятся локально как производная проекция подтверждённых файлов целевой ветки Git без внешних демонов (ADR-0026).','Подсказка поиска не заменяет закреплённую версию OpenSpec или ADR в утверждённом плане.'],
-[['Клиент','Sliding Desk / CLI','Universal Spotlight Cmd+K'],'POST /api/search/universal',['Приложение','vrn-desk','Оркестрирует RAG и ACL'],'tsvector + pg_trgm + RRF',['Хранилище','PostgreSQL 17','Индекс чанков и эмбеддингов'],
+[['Клиент','macOS Spotlight / CLI','Нативный Spotlight ⌃⌥Пробел / ⌥⌘K'],'POST /api/search/universal',['Приложение','vrn-desk','Оркестрирует RAG и ACL'],'tsvector + pg_trgm + RRF',['Хранилище','PostgreSQL 17','Индекс чанков и эмбеддингов'],
 'Внешние сервисы удалены: поиск выполняется внутри vrn-desk и локального PostgreSQL 17 с Okapi BM25 fallback без утечки private-писем.','При недоступности БД сохраняются закреплённые версии и локальный BM25 fallback.'],
-[['Компонент UI','ui-desk','Spotlight Cmd+K и рельс'],'HTTP /api/search/universal',['Компонент','desk','Fail-closed проекция и RRF'],'Вызывает движок',['Компонент','rag','internal/rag · чанкинг и FuseRRF'],
+[['Компонент UI','macos-shell / ui-desk','Нативный Spotlight и фильтр Потока'],'HTTP /api/search/universal',['Компонент','desk','Fail-closed проекция и RRF'],'Вызывает движок',['Компонент','rag','internal/rag · чанкинг и FuseRRF'],
 'Связь desk -> rag зафиксирована в openspec/architecture.yaml и проверена AST Reflexion без обхода fail-closed границ субъекта.','Запросы агента не видят писем зоны private и не подменяют обязательные входы задачи.'],
-[['Функция','handleUniversalSearch','internal/desk'],'Вызывает',['Функция','FuseRRF','internal/rag/search.go'],'Сверяет SHA-256',['Тест','TestMemoryVectorIndexAndFuseRRF','internal/rag/rag_test.go'],
+[['Функция','SearchUniversal','internal/desk/knowledge/universal_search.go'],'Вызывает',['Функция','FuseRRF','internal/rag/search.go'],'Сверяет SHA-256',['Тест','TestMemoryVectorIndexAndFuseRRF','internal/rag/rag_test.go'],
 'Гибридное ранжирование объединяет полнотекстовый tsvector (RU/EN), pg_trgm и опциональные эмбеддинги с инкрементальным кэшем по content_sha256.','Каждое совпадение проверяется по commit SHA и SHA-256 байтов файла в целевой ветке.']
 ]}]
 const impacts=[

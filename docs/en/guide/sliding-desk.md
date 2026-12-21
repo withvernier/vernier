@@ -6,36 +6,31 @@ For the design philosophy behind spatial navigation, the bidirectional RealityGr
 
 ---
 
-## Four Spaces and One Universal Search (`Cmd+K`)
+## Four Spaces and Native Search
 
-Daily work in Vernier revolves around **four spaces** and **one universal search**, all preserving your open trail of sheets:
+Daily work in Vernier revolves around **four spaces**, native macOS Spotlight, and the instant Stream filter, all preserving your open trail of sheets:
 
 | Space | Purpose | How to Open |
 | :--- | :--- | :--- |
 | **Desk** *(Sliding Desk)* | Horizontal chain of sliding sheets (Stream, Task, Diff, Plan, ADR, C4) with a pinned Anchor and the **Links** rail | Default view (`H` focuses Stream, `O` opens Exposé) |
 | **Coordinator Chat** | Live conversation with the Chief Coordinator, day-grouped session rail with auto-titles and search, and a bottom collapsible live agents dock above the composer (automatic and manual runs, inline logs, 1-click wave launch) ([guide](coordinator.md)) | `M` or `S` |
-| **Knowledge** *(OpenSpec, ADR, C4)* | 6 baseline OpenSpec specifications, `ADR-0001..ADR-0031` registry, interactive C4 map (22 components, 60 code-to-test traces), and context zones | `B` |
+| **Knowledge** *(OpenSpec, ADR, C4)* | 6 baseline OpenSpec specifications, `ADR-0001..ADR-0032` registry, interactive C4 map (24 components, 68 code-to-test traces), and context zones | `B` |
 | **Graph** *(RealityGraph)* | Live dual-lens project graph (**Desk Horizon** and **Layer Map** via `V`), ADR coverage indicator, and route registry | `G` |
-| **Universal Search** *(Spotlight)* | Fast parallel search with `HEAD`/rev caching across tasks, docs, code, and commands with quick prefixes `# / @ / / / >` and live preview | `Cmd+K` / `Ctrl+K` |
+| **Search** *(macOS Spotlight, Stream & CLI)* | Native macOS Spotlight floating over any window across tasks, docs, code, and commands + in-desk Stream filter and `vrn agent search` | `⌃⌥Space` / `⌥⌘K` (macOS), `/` (Stream filter) |
 
 > [!TIP]
-> On macOS, all four spaces are also available in the native **[`Vernier.app`](macos-app.md)** with a unified titlebar, live Menu Bar queue counter, system notifications, and bundled PostgreSQL 17 ([ADR-0020](../../adr/ADR-0020-macos-desktop-app-and-dmg.md)).
+> On macOS, all four spaces and native Spotlight (`⌃⌥Space` / `⌥⌘K`) ship inside **[`Vernier.app`](macos-app.md)** with a unified titlebar, live Menu Bar queue counter, system notifications, and bundled PostgreSQL 17 ([ADR-0020](../../adr/ADR-0020-macos-desktop-app-and-dmg.md)).
 
 ---
 
-## One Universal Search (`Cmd+K`)
+## Search: Native macOS Spotlight, Stream Filter, and CLI
 
-Every search tool in Vernier lives behind a single **`Cmd+K` / `Ctrl+K`** shortcut -- there is no separate Knowledge search tab or standalone command palette:
+The duplicate browser `Cmd+K` overlay has been removed -- search lives in three clean entry points backed by built-in PostgreSQL 17 local search ([ADR-0026](../../adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md)):
 
-- **Fast parallel search with `HEAD`/rev caching:** Open tasks, documents, code, and desk commands run in parallel and cache results by current `HEAD` and desk `rev`, powered by built-in local search in PostgreSQL 17 ([ADR-0026](../../adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md)).
-- **Authority-aware ranking without noise:** Exact IDs, active accepted ADRs, OpenSpec specs, active tasks, and live source code rank ahead of closed history and deprecated records. Generated files, lockfiles, locale bundles, and `.worktrees` are excluded automatically.
-- **Filters and quick prefixes:** Switch **`All / Tasks / Docs / Code / Commands`** tabs or start typing with a prefix:
-  - `#` -- **Tasks** only;
-  - `@` -- **Docs** only (ADRs, OpenSpec, C4, guides);
-  - `/` -- **Code** only;
-  - `>` -- **Commands** only.
-- **Live Preview:** On wide screens, a right-hand preview pane displays the highlighted match before you open a sheet.
-- **Ask Chief Coordinator:** When no static match answers your question, pick **"Ask Chief Coordinator"** at the bottom of the list to send the query straight to Coordinator Chat.
+- **Native macOS Spotlight (`⌃⌥Space` / `⌥⌘K`):** dark non-activating floating panel in `Vernier.app` with fast parallel `HEAD`/rev-cached search, filter tabs (**`All / Tasks / Docs / Code / Commands`**), quick prefixes (`#` tasks, `@` docs, `/` code, `>` commands), and a right-hand live preview pane.
+- **Authority-aware ranking without noise:** exact IDs, active accepted ADRs, OpenSpec specs, active tasks, and live source code rank ahead of closed history and deprecated records. Generated files, lockfiles, locale bundles, and `.worktrees` are excluded automatically.
+- **Stream filter (`/`) and Knowledge search (`B`):** in the browser, pressing `/` focuses the Stream filter immediately, and hybrid document/zone search is built into the **Knowledge (`B`)** overlay.
+- **CLI (`vrn agent search`):** the same PostgreSQL 17 hybrid index + Okapi BM25 fallback is available to agents and terminal workflows.
 
 ---
 
@@ -92,9 +87,9 @@ The top glass bar holds the operator-only **`A0 | A1 | A2 | A3 | A4`** cumulativ
 
 1. **Exposé (`O`)** -- thumbnail overview of all open sheets with drag-to-reorder and quick close.
 2. **Coordinator Chat (`M` or `S`)** -- live streaming conversation, day-grouped session rail with auto-titles and search, and a bottom collapsible live agents dock above the composer ([details](coordinator.md)).
-3. **Knowledge (`B`)** -- 6 OpenSpec specifications, `ADR-0001..ADR-0031` registry, interactive C4 map (22 components), and context zones.
+3. **Knowledge (`B`)** -- 6 OpenSpec specifications, `ADR-0001..ADR-0032` registry, interactive C4 map (24 components), and context zones.
 4. **RealityGraph (`G`)** -- live project graph with **Desk Horizon** and **Layer Map** views, ADR coverage indicator, and route registry.
-5. **One Universal Search (`Cmd+K` / `Ctrl+K`)** -- fast parallel search with `HEAD`/rev caching across tasks, docs, code, and commands with Live Preview.
+5. **Native macOS Spotlight (`⌃⌥Space` / `⌥⌘K`)** -- floating global search panel in `Vernier.app` with filter tabs and live preview (paired with the in-desk Stream filter `/` and `vrn agent search`).
 
 ---
 
@@ -112,7 +107,7 @@ To the right of your open chain sits the **Links** rail -- the live edge of `Rea
 ## Decision Passport, Interactive C4, and Dual-Lens Graph (`G`)
 
 - **Decision Passport and inline claims:** Every ADR and OpenSpec sheet displays a structured passport header (status, last updated, active tasks, linked C4 components, and specs), while task sheets show an inline claims strip (`!=`, `ok`, outdated, `?`) with **Verify** and **Dispute** actions.
-- **Interactive C4 map:** `openspec/architecture.yaml` models 4 containers, 22 components (`22/22` ADR-mediated), 60 code-to-test traces, and every component-to-capability contract backed by accepted ADRs. Clicking a component opens its C4 component card with directional contracts (`<->`, `<-`, `->`) and architecture check badges.
+- **Interactive C4 map:** `openspec/architecture.yaml` models 4 containers, 24 components (`24/24` ADR-mediated), 68 code-to-test traces, and every component-to-capability contract backed by accepted ADRs. Clicking a component opens its C4 component card with directional contracts (`<->`, `<-`, `->`) and architecture check badges.
 - **Dual-lens RealityGraph (`G`):**
   - Switch between **Desk Horizon** and **Layer Map** with **`V`** (`Tab` stays reserved for standard keyboard focus);
   - Click the **ADR coverage indicator** in the Graph header to spotlight components or tasks missing an architecture decision;
@@ -128,7 +123,7 @@ All shortcuts follow physical key positions, so they work identically across key
 
 | Shortcut | Action |
 | :---: | :--- |
-| `Cmd+K` / `Ctrl+K` | Open **One Universal Search** (Tasks / Docs / Code / Commands + Live Preview) |
+| `⌃⌥Space` / `⌥⌘K` | Open **Native macOS Spotlight** in `Vernier.app` (Tasks / Docs / Code / Commands + Live Preview) |
 | `M` / `S` | Open **Coordinator Chat** (conversation, session rail, live agents dock) |
 | `O` | Open **Exposé** |
 | `B` | Open **Knowledge** (OpenSpec, ADR, C4, Zones) |
@@ -149,7 +144,7 @@ All shortcuts follow physical key positions, so they work identically across key
 | `A` / `R` | Approve pending A2 request / open Return dialog with comment |
 
 > [!TIP]
-> While typing in a text field, single-key shortcuts pause automatically -- only `Cmd+K` / `Ctrl+K` remains active. While an overlay is open, background desk shortcuts are disabled.
+> While typing in a text field, single-key shortcuts pause automatically -- `Esc` exits focus (and on macOS, global Spotlight `⌃⌥Space` / `⌥⌘K` remains available over any window). While an overlay is open, background desk shortcuts are disabled.
 
 **Deep links** work directly from CLI output (`vrn agent brief`, `next`, `inbox`) and notes:
 

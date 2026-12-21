@@ -35,7 +35,7 @@
 | [`internal/i18n`](../internal/i18n) | Каталоги локализации на 9 языков для CLI и UI ([ADR-0028](adr/ADR-0028-i18n-and-multilingual-docs.md)). |
 | [`internal/jira`](../internal/jira) | Опциональная публикация одного согласованного комментария в Jira при приёмке результата. |
 | [`internal/ctx`](../internal/ctx) и [`internal/acceptance`](../internal/acceptance) | Чтение снимков классического CTX и чистая модель вычисления независимой приёмки без БД и сети. |
-| [`scripts/pagesgen`](../scripts/pagesgen) | Генератор документации (HTML и VitePress) с перезаписью ссылок и экранированием Vue-тегов. |
+| [`scripts/pagesgen`](../scripts/pagesgen) | Генератор документации VitePress с перезаписью ссылок и экранированием Vue-тегов. |
 
 ## Что происходит при нажатии «Утвердить»
 

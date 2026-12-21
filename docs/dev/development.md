@@ -54,7 +54,7 @@ pg_config --version   # PostgreSQL 17.x
 | `make test-t2` | Все пакеты Go, включая тесты с Git и PostgreSQL. |
 | `make test-t3` | Полный `make test` с vet, детектором гонок, Pages и веб-проверками. |
 | `make health BASE=main` | Строгая сверка архитектуры, сравнение эрозии с указанным коммитом и тесты T1. |
-| `make spec-validate` | Проверяет `openspec/`, ADR-медиацию (`22/22` компонентов) и ADR в `docs/adr/` через `go run ./cmd/vrn agent spec validate`. |
+| `make spec-validate` | Проверяет `openspec/`, ADR-медиацию (`24/24` компонентов) и ADR в `docs/adr/` через `go run ./cmd/vrn agent spec validate`. |
 | `make arch-check` | Проверяет манифест C4 и правила зависимостей через `go run ./cmd/vrn agent arch check`. |
 | `make pages` | Генерирует контент VitePress (`scripts/gen_pages.go -format vitepress`), собирает сайт (`docs-site/.vitepress/dist`) и создаёт `.nojekyll`. |
 | `make pdfs` / `make test-pdfs` | Сборка печатных PDF-руководств (`output/pdf/`) и проверка свежести `docs/diagrams/atlas.html` (`python3 docs/print/check_guides.py`). |

@@ -5,7 +5,7 @@ Even the most accurate project map loses its value if the interface forces you t
 Vernier organizes your workspace around a **Sliding Desk** ([ADR-0015](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md), [ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)): every related item opens **to the right** of the one you are reading, creating a calm, unbroken trail from left to right.
 
 > [!NOTE]
-> For keyboard shortcuts (layout-independent across keyboard layouts), numbered spines, Universal Search (`Cmd+K`), and daily workflows, see the [Sliding Desk Guide](../guide/sliding-desk.md).
+> For keyboard shortcuts (layout-independent across keyboard layouts), numbered spines, native macOS Spotlight (`⌃⌥Space` / `⌥⌘K`), Stream filter (`/`), and daily workflows, see the [Sliding Desk Guide](../guide/sliding-desk.md).
 
 ---
 
@@ -54,7 +54,7 @@ Every sheet and list follows **Quiet Precision** ([ADR-0025](../../adr/ADR-0025-
 
 ## Interactive Component Sheets and Calm Six-Layer Grammar
 
-Static architecture diagrams go stale because you cannot step from a box into real code and live work. On Vernier's 3-tier system map (`Client -> Core -> Storage`, covering all 19 ADR-governed components), every component is a first-class sheet on your desk:
+Static architecture diagrams go stale because you cannot step from a box into real code and live work. On Vernier's 3-tier system map (`Client -> Core -> Storage`, covering all 24 ADR-governed components), every component is a first-class sheet on your desk:
 
 - Hovering a component highlights its incoming and outgoing contracts plus active task count.
 - Clicking it slides open a full component sheet with a live connecting thread, listing owned code paths, clickable neighboring components, governing ADRs, specs, and active tasks.

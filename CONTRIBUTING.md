@@ -61,17 +61,17 @@ Do not develop multiple tasks inside the same worktree, and do not switch the ta
 Full lifecycle for a plan part `R1..Rk`:
 
 ```text
-brief -> proposal -> plan -> start -> check-write -> evaluate -> submit -evidence -> L2 review -> L4 merge
+brief -> proposal -> plan -> start -> check-write -> evaluate -> submit -evidence -> A2 review -> A4 merge
 ```
 
 1. **Orientation (`brief`, `next`, `context`):** inspect the task queue and current context with `--since` cursors.
 2. **Proposal (`proposal`):** submit new work for operator decision in Desk.
-3. **Plan (`plan`, L2 gate):** define parts `R1..Rk`, verifiable criteria, declared inputs (`-input`), required checks (`-check`), an optional OpenSpec change (`-change <slug>`), and the exact list of allowed write paths (`-path`).
+3. **Plan (`plan`, A2 gate):** define parts `R1..Rk`, verifiable criteria, declared inputs (`-input`), required checks (`-check`), an optional OpenSpec change (`-change <slug>`), and the exact list of allowed write paths (`-path`).
 4. **Start (`start`):** open an active `work_run` bound to a specific part, branch, and worktree.
 5. **Write control (`check-write`):** before writing any file, the tool or `pre_tool` hook calls `vrn agent check-write` -- the server verifies the path against the approved run scope and checks that the run is not tainted.
-6. **Independent evaluation (`evaluate`, L0 gate):** `vrn agent evaluate` executes verification commands inside a temporary read-only detached worktree pinned to exact `tree_sha` and computes `evidence_sha256`.
+6. **Independent evaluation (`evaluate`, A0 gate):** `vrn agent evaluate` executes verification commands inside a temporary read-only detached worktree pinned to exact `tree_sha` and computes `evidence_sha256`.
 7. **Submission (`submit -evidence`):** bind the result to an exact `HEAD` commit and scenario evidence. The server verifies the actual Git diff via `gitcheck.CheckDiff`.
-8. **Acceptance (L2) and local merge (L4):** the operator reviews and accepts parts in `vrn-desk` and confirms fast-forward or contactless 3-way merge into the target branch.
+8. **Acceptance (A2) and local merge (A4):** the operator reviews and accepts parts in `vrn-desk` and confirms fast-forward or contactless 3-way merge into the target branch.
 
 ### 3. Strict Write Scope and the Trailing `/` Rule
 
