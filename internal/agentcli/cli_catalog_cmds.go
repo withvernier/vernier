@@ -320,20 +320,28 @@ func (c *TestGuardCmd) Run(r *cliContext) error {
 	})
 }
 
+func init() {
+	legacyBoolFlags["mutate"] = true
+}
+
 type EvaluateCmd struct {
-	Ref         string        `name:"ref" default:"HEAD" help:"Git-ссылка или SHA проверяемого результата."`
-	Dir         string        `name:"dir" default:"." help:"Каталог репозитория."`
-	Timeout     time.Duration `name:"timeout" default:"2m" help:"Тайм-аут выполнения проверок."`
-	Base        string        `name:"base" help:"Базовая Git-ссылка или SHA."`
-	CompareBase bool          `name:"compare-base" help:"Сравнить код возврата -cmd с базовым коммитом."`
-	Runner      string        `name:"runner" help:"Раннер регрессии: go, bun или junit."`
-	Pkg         string        `name:"pkg" help:"Go-пакет или путь тестового файла для bun/junit."`
-	Test        string        `name:"test" help:"Точное имя теста для регрессионного режима."`
-	Scenario    string        `name:"scenario" help:"Имя сценария для блока scenario_evidence."`
-	Cmd         []string      `name:"cmd" sep:"none" help:"Команда проверки (повторяемая)."`
-	RunTrap     string        `name:"run" hidden:""`
-	ExtraArgs   []string      `arg:"" optional:"" hidden:""`
-	hasRunTrap  bool
+	Ref            string        `name:"ref" default:"HEAD" help:"Git-ссылка или SHA проверяемого результата."`
+	Dir            string        `name:"dir" default:"." help:"Каталог репозитория."`
+	Timeout        time.Duration `name:"timeout" default:"2m" help:"Тайм-аут выполнения проверок."`
+	Base           string        `name:"base" help:"Базовая Git-ссылка или SHA."`
+	CompareBase    bool          `name:"compare-base" help:"Сравнить код возврата -cmd с базовым коммитом."`
+	Mutate         bool          `name:"mutate" help:"Включить diff-scoped мутационное тестирование после зелёного прогона."`
+	MutateBase     string        `name:"mutate-base" default:"HEAD~1" help:"Базовый Git-ref для выделения изменённых строк при мутационном тестировании."`
+	MutateMax      int           `name:"mutate-max" default:"16" help:"Максимальное число мутантов."`
+	MutateMinScore float64       `name:"mutate-min-score" default:"0" help:"Минимальный порог mutation_score (0..1) для блокировки гейта."`
+	Runner         string        `name:"runner" help:"Раннер регрессии: go, bun или junit."`
+	Pkg            string        `name:"pkg" help:"Go-пакет или путь тестового файла для bun/junit."`
+	Test           string        `name:"test" help:"Точное имя теста для регрессионного режима."`
+	Scenario       string        `name:"scenario" help:"Имя сценария для блока scenario_evidence."`
+	Cmd            []string      `name:"cmd" sep:"none" help:"Команда проверки (повторяемая)."`
+	RunTrap        string        `name:"run" hidden:""`
+	ExtraArgs      []string      `arg:"" optional:"" hidden:""`
+	hasRunTrap     bool
 }
 
 func (c *EvaluateCmd) AfterApply(kctx *kong.Context) error {
@@ -343,18 +351,22 @@ func (c *EvaluateCmd) AfterApply(kctx *kong.Context) error {
 
 func (c *EvaluateCmd) toOpts() codecheck.EvaluateOptions {
 	return codecheck.EvaluateOptions{
-		Ref:         c.Ref,
-		Dir:         c.Dir,
-		Timeout:     c.Timeout,
-		Base:        c.Base,
-		CompareBase: c.CompareBase,
-		Runner:      c.Runner,
-		Pkg:         c.Pkg,
-		Test:        c.Test,
-		Scenario:    c.Scenario,
-		Cmds:        c.Cmd,
-		HasRunTrap:  c.hasRunTrap || c.RunTrap != "",
-		ExtraArgs:   c.ExtraArgs,
+		Ref:            c.Ref,
+		Dir:            c.Dir,
+		Timeout:        c.Timeout,
+		Base:           c.Base,
+		CompareBase:    c.CompareBase,
+		Mutate:         c.Mutate,
+		MutateBase:     c.MutateBase,
+		MutateMax:      c.MutateMax,
+		MutateMinScore: c.MutateMinScore,
+		Runner:         c.Runner,
+		Pkg:            c.Pkg,
+		Test:           c.Test,
+		Scenario:       c.Scenario,
+		Cmds:           c.Cmd,
+		HasRunTrap:     c.hasRunTrap || c.RunTrap != "",
+		ExtraArgs:      c.ExtraArgs,
 	}
 }
 
