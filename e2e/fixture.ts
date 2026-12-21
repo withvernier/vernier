@@ -206,10 +206,58 @@ const knowledge = {
   map: { components: [] },
 };
 
+const nowSec = Math.floor(Date.parse(now) / 1000);
+const activityTimeline = {
+  window: "12h",
+  from: nowSec - 12 * 3600,
+  to: nowSec,
+  now: nowSec,
+  runs: [
+    {
+      id: "run-11",
+      task: "VRN-280",
+      part: "R1",
+      holder: "agy-1",
+      status: "submitted",
+      start_ts: nowSec - 3600,
+      end_ts: nowSec - 1800,
+    },
+  ],
+  commits: [
+    {
+      sha: parts[0].sha,
+      short_sha: parts[0].sha.slice(0, 7),
+      ts: nowSec - 1700,
+      is_merge: false,
+      subject: "feat(reports): prepare CSV export",
+      task: "VRN-280",
+    },
+  ],
+  friction: {
+    returns: 0,
+    failed_runs: 0,
+    test_guard_fails: 0,
+    pending_reviews: 1,
+    waivers: 0,
+    total_events: 1,
+    items: [
+      {
+        kind: "pending_review",
+        task: "VRN-280",
+        part: "R2",
+        summary: "pending_review",
+        ts: nowSec - 600,
+      },
+    ],
+  },
+};
+
 const jsonFixtures: Record<string, unknown> = {
   "/api/state": state,
   "/api/knowledge": knowledge,
   "/api/revision": state.data.rev,
+  "/api/reports/activity-timeline": activityTimeline,
+  "/api/activity/timeline": activityTimeline,
   "/api/day": {
     rev: state.data.rev,
     date: now.slice(0, 10),

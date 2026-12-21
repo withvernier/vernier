@@ -19,8 +19,8 @@
   --border: oklch(0.888 0.005 85);
   --border-strong: oklch(0.805 0.008 85);
 
-  --primary: oklch(0.19 0.008 260);
-  --primary-hover: oklch(0.26 0.009 260);
+  --primary: oklch(0.36 0.010 260);
+  --primary-hover: oklch(0.43 0.012 260);
   --primary-foreground: oklch(0.985 0.002 85);
 
   --ring: oklch(0.46 0.115 248 / 26%);
@@ -555,7 +555,7 @@
   padding-inline: 6px;
 }
 
-.vrn-macos .vrn-macos-titlebar [role="tablist"] {
+.vrn-macos .vrn-macos-titlebar :is([role="tablist"], [role="toolbar"]) {
   border-radius: 9999px;
 }
 

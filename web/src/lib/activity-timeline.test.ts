@@ -184,6 +184,12 @@ describe("activity-timeline pure calculations", () => {
     expect(html).toContain('data-today-friction-card="true"');
     expect(html).toContain('data-today-window-preset="peak"');
     expect(html).toContain("VRN-775");
+    expect(html).toContain("var(--l4-bar)");
+    expect(html).toContain("var(--l3-bar)");
+    expect(html).not.toContain("#10b981");
+    expect(html).not.toContain("#d97706");
+    expect(html).not.toContain('id="todayAgentsFill"');
+    expect(html).not.toContain('id="todayCommitsFill"');
   });
 
   it("maps pointer clientX accurately with plot padding and SVG letterboxing", () => {

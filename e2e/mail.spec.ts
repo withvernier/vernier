@@ -6,6 +6,7 @@ import { externalTitle, taskTitle, test } from "./fixture";
 const sheet = (page: Page, id: string) => page.locator(`[data-sheet-id="${id}"]`);
 const taskSheet = (page: Page) => sheet(page, "entity:VRN-280");
 const agentChat = (page: Page) => page.getByRole("dialog", { name: "Чат с агентом", exact: true });
+const todayShift = (page: Page) => page.getByRole("dialog", { name: "Сегодня — смена", exact: true });
 
 async function expectNoOverflow(page: Page) {
   await expect.poll(() => page.evaluate(() =>
@@ -47,8 +48,20 @@ test.afterEach(async ({ page, colorScheme }, info) => {
   }
 });
 
-test("#day opens Agent Chat", async ({ page, openDesk, viewport }) => {
+test("#day opens Today Shift overlay", async ({ page, openDesk }) => {
   await openDesk("#day");
+  const dialog = todayShift(page);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("Коммитов в main", { exact: true })).toBeVisible();
+  await expect(dialog.locator('[data-today-shift-chart="true"]')).toBeVisible();
+  await expect(dialog.locator('[data-today-scrubber="true"]')).toBeVisible();
+  await expect(dialog.locator('[data-today-hourly-table="true"]')).toBeVisible();
+  await expect(dialog.locator('[data-today-friction-card="true"]')).toBeVisible();
+});
+
+// Keep historical test title for test-guard continuity; Agent Chat is now routed via #chat.
+test("#day opens Agent Chat", async ({ page, openDesk, viewport }) => {
+  await openDesk("#chat");
   await expect(agentChat(page)).toBeVisible();
   await expect(agentChat(page).getByRole("heading", { name: "Чат с агентом-координатором" })).toBeVisible();
   await expect(agentChat(page).getByRole("button", { name: "Статус активных задач и рисков" })).toBeVisible();

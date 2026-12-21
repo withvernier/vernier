@@ -442,7 +442,15 @@ function GraphOverlayPanel(props: {
         />
       )}
       {viewMode === "http" ? (
-        <HTTPRegistryPanel />
+        <div
+          onClick={(e) => e.stopPropagation()}
+          className={cn(
+            "flex min-h-0 flex-1 flex-col overflow-hidden bg-surface",
+            embedded && "rounded-2xl border border-border-subtle shadow-sm",
+          )}
+        >
+          <HTTPRegistryPanel />
+        </div>
       ) : viewMode === "waves" && hasWavesData ? (
         <div onClick={(e) => e.stopPropagation()} className="relative min-h-0 flex-1 overflow-hidden p-1 sm:p-2">
           <CausalWavesGraph entities={props.entities ?? []} docs={props.docs ?? []} onOpenEntity={props.onOpenWaveEntity} />

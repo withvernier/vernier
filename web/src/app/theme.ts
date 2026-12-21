@@ -45,7 +45,7 @@ export const THEME_PRESETS: readonly ThemePreset[] = [
     swatches: [
       "oklch(0.968 0.003 85)",
       "oklch(1 0 0)",
-      "oklch(0.20 0.008 260)",
+      "oklch(0.36 0.010 260)",
     ],
   },
   {

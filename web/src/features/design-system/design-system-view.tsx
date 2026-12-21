@@ -5,6 +5,13 @@ import {
 import { toast } from "sonner";
 import { useGetRevision } from "@/api/generated/desk";
 import {
+  DEFAULT_DARK_THEME,
+  DEFAULT_LIGHT_THEME,
+  isThemeId,
+  THEME_PRESET_BY_ID,
+  type ThemePreset,
+} from "@/app/theme";
+import {
   ActionBar, ActionBarGroup, ActionBarSelection, ActionBarSeparator,
 } from "@/components/dice/action-bar";
 import { SelectionToolbar } from "@/components/dice/selection-toolbar";
@@ -41,22 +48,47 @@ const ORVAL_HOOKS = [
   { name: "useGetRevision()", endpoint: "GET /api/revision", kind: "Query" },
   { name: "useGetKnowledge()", endpoint: "GET /api/knowledge", kind: "Query" },
   { name: "useGetPlanDiff(id)", endpoint: "GET /api/plan-diff/{id}", kind: "Query" },
-  { name: "useGetDaySummary()", endpoint: "GET /api/day-summary", kind: "Query" },
+  { name: "useGetDaySummary()", endpoint: "GET /api/day", kind: "Query" },
   { name: "usePostAction()", endpoint: "POST /api/action", kind: "Mutation" },
   { name: "usePostGitMerge()", endpoint: "POST /api/git/merge", kind: "Mutation" },
-  { name: "usePostSearch()", endpoint: "POST /api/search", kind: "Mutation" },
+  { name: "usePostSearchUniversal()", endpoint: "POST /api/search/universal", kind: "Mutation" },
 ];
 
-function TokensAndLevelsSection() {
+function readActiveThemePreset(explicit?: ThemePreset): ThemePreset {
+  if (explicit) return explicit;
+  if (typeof document !== "undefined") {
+    const raw = document.documentElement.dataset.theme;
+    if (raw && isThemeId(raw)) return THEME_PRESET_BY_ID[raw];
+    if (document.documentElement.classList.contains("dark")) {
+      return THEME_PRESET_BY_ID[DEFAULT_DARK_THEME];
+    }
+  }
+  return THEME_PRESET_BY_ID[DEFAULT_LIGHT_THEME];
+}
+
+function useActiveThemePreset(explicit?: ThemePreset): ThemePreset {
+  const [preset, setPreset] = React.useState<ThemePreset>(() => readActiveThemePreset(explicit));
+  React.useEffect(() => {
+    setPreset(readActiveThemePreset(explicit));
+    if (explicit || typeof document === "undefined") return;
+    const sync = () => setPreset(readActiveThemePreset());
+    const observer = new MutationObserver(sync);
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
+    return () => observer.disconnect();
+  }, [explicit]);
+  return preset;
+}
+
+function TokensAndLevelsSection({ activeTheme }: { activeTheme: ThemePreset }) {
   return (
     <>
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-[15px] font-semibold text-foreground">
             Семантический Color-Coding (A1–A4)
           </h2>
-          <Status variant="success" ping>
-            OKLCH · Alabaster & Smoked Graphite
+          <Status variant="success" ping data-design-system-active-theme={activeTheme.id}>
+            OKLCH · {activeTheme.label} ({activeTheme.id})
           </Status>
         </div>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -64,12 +96,12 @@ function TokensAndLevelsSection() {
             const lc = LEVEL_COLOR[lvl];
             const desc =
               lvl === "L1"
-                ? "Вопросы и уточнения с вариантами выбора"
+                ? "Вопросы и уточнения с вариантами выбора (план не меняется)"
                 : lvl === "L2"
-                  ? "Утверждение плана и OpenSpec до кода"
+                  ? "Утверждение плана (CP1) и приёмка частей (CP2)"
                   : lvl === "L3"
-                    ? "Ревью кода, диффов и Scenario Evidence"
-                    : "Верифицированное слияние в main";
+                    ? "Критический гейт, эскалация отклонений и test-guard waiver"
+                    : "Верифицированное слияние в целевую ветку";
             return (
               <div
                 key={lvl}
@@ -284,10 +316,10 @@ function InteractiveShowcaseSection({
         </CardHeader>
         <CardContent>
           <Timeline orientation="vertical">
-            <TimelineItem index={0} state="done" title="A1 · Постановка и уточнения" time="16:59" detail="Quiet Precision · coss ui + Dice UI + Orval" />
-            <TimelineItem index={1} state="done" title="A2 · OpenAPI 3.1 + Orval генерация" time="17:04" detail="Типизированные модели и TanStack Query хуки из Huma v2" />
-            <TimelineItem index={2} state="current" title="A3 · Ревью рабочей версии" time="сейчас" detail="Live-мутации, SelectionToolbar, color-coding A1–A4" />
-            <TimelineItem index={3} state="next" isLast title="A4 · Встраивание в internal/desk/ui" time="далее" />
+            <TimelineItem index={0} state="done" title="A1 · Постановка и уточнения" time="16:59" detail="Вопросы с вариантами выбора без изменения плана" />
+            <TimelineItem index={1} state="done" title="A2 · План и приёмка частей (CP1/CP2)" time="17:04" detail="Утверждение плана, OpenSpec и приёмка результатов частей" />
+            <TimelineItem index={2} state="current" title="A3 · Критический гейт" time="сейчас" detail="Эскалация критических отклонений и test-guard waiver" />
+            <TimelineItem index={3} state="next" isLast title="A4 · Верифицированное слияние" time="далее" />
           </Timeline>
         </CardContent>
       </Card>
@@ -296,12 +328,15 @@ function InteractiveShowcaseSection({
 }
 
 export function DesignSystemView({
+  activeThemePreset,
   onClose,
 }: {
+  activeThemePreset?: ThemePreset;
   onClose?: () => void;
 }) {
   const [seg, setSeg] = React.useState("overview");
   const demoSelectRef = React.useRef<HTMLDivElement>(null);
+  const activeTheme = useActiveThemePreset(activeThemePreset);
   const revisionQuery = useGetRevision({
     query: { enabled: false, retry: false },
   });
@@ -335,7 +370,7 @@ export function DesignSystemView({
         <OverlayHeader
           icon={<Palette className="size-4 text-foreground" />}
           title="Дизайн-система Vernier — Quiet Precision"
-          hint="Warm Alabaster Light · Smoked Graphite Dark · OKLCH"
+          hint={`Активная тема: ${activeTheme.label} · OKLCH`}
           onClose={onClose}
         />
 
@@ -346,7 +381,7 @@ export function DesignSystemView({
             типобезопасный клиент Orval поверх Huma v2 OpenAPI 3.1.
           </p>
 
-          <TokensAndLevelsSection />
+          <TokensAndLevelsSection activeTheme={activeTheme} />
           <ControlsShowcaseSection seg={seg} onSegChange={setSeg} />
           <InteractiveShowcaseSection demoSelectRef={demoSelectRef} />
 

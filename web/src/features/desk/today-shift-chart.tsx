@@ -156,6 +156,9 @@ function ShiftSvgPlot(props: {
 }) {
   const { model, sample, onScrubTs } = props;
   const tr = useT();
+  const gradientId = React.useId();
+  const agentsFillId = `${gradientId}-agents`;
+  const commitsFillId = `${gradientId}-commits`;
   const containerRef = React.useRef<HTMLDivElement | null>(null);
   const svgRef = React.useRef<SVGSVGElement | null>(null);
   const draggingRef = React.useRef(false);
@@ -208,13 +211,13 @@ function ShiftSvgPlot(props: {
         className="block h-[228px] w-full touch-none cursor-crosshair overflow-visible"
       >
         <defs>
-          <linearGradient id="todayAgentsFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#10b981" stopOpacity="0.28" />
-            <stop offset="100%" stopColor="#10b981" stopOpacity="0.02" />
+          <linearGradient id={agentsFillId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--l4-bar)" stopOpacity="0.28" />
+            <stop offset="100%" stopColor="var(--l4-bar)" stopOpacity="0.02" />
           </linearGradient>
-          <linearGradient id="todayCommitsFill" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#d97706" stopOpacity="0.22" />
-            <stop offset="100%" stopColor="#d97706" stopOpacity="0.02" />
+          <linearGradient id={commitsFillId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor="var(--l3-bar)" stopOpacity="0.22" />
+            <stop offset="100%" stopColor="var(--l3-bar)" stopOpacity="0.02" />
           </linearGradient>
         </defs>
         {GRID_LEVELS.map((ratio) => {
@@ -222,8 +225,8 @@ function ShiftSvgPlot(props: {
           return (
             <g key={ratio}>
               <line x1={PLOT_PAD_X} x2={svgW - PLOT_PAD_X} y1={y} y2={y} stroke="currentColor" strokeOpacity={ratio === 0 ? 0.18 : 0.08} strokeDasharray={ratio === 0 ? undefined : "3 4"} />
-              <text x={PLOT_PAD_X - 6} y={y + 3} textAnchor="end" className="fill-emerald-600 dark:fill-emerald-400 font-mono text-[10px]">{Math.round(agentScale * ratio)}</text>
-              <text x={svgW - PLOT_PAD_X + 6} y={y + 3} textAnchor="start" className="fill-amber-600 dark:fill-amber-400 font-mono text-[10px]">{Math.round(commitScale * ratio)}</text>
+              <text x={PLOT_PAD_X - 6} y={y + 3} textAnchor="end" className="fill-l4-fg font-mono text-[10px]">{Math.round(agentScale * ratio)}</text>
+              <text x={svgW - PLOT_PAD_X + 6} y={y + 3} textAnchor="start" className="fill-l3-fg font-mono text-[10px]">{Math.round(commitScale * ratio)}</text>
             </g>
           );
         })}
@@ -232,19 +235,19 @@ function ShiftSvgPlot(props: {
             {formatClockHM(tickTs)}
           </text>
         ))}
-        {paths.commits.areaPath && <path d={paths.commits.areaPath} fill="url(#todayCommitsFill)" />}
-        {paths.agents.areaPath && <path d={paths.agents.areaPath} fill="url(#todayAgentsFill)" />}
-        {paths.commits.linePath && <path d={paths.commits.linePath} fill="none" stroke="#d97706" strokeWidth="1.75" strokeLinejoin="round" />}
-        {paths.agents.linePath && <path d={paths.agents.linePath} fill="none" stroke="#10b981" strokeWidth="2.1" strokeLinejoin="round" />}
+        {paths.commits.areaPath && <path d={paths.commits.areaPath} fill={`url(#${commitsFillId})`} />}
+        {paths.agents.areaPath && <path d={paths.agents.areaPath} fill={`url(#${agentsFillId})`} />}
+        {paths.commits.linePath && <path d={paths.commits.linePath} fill="none" stroke="var(--l3-bar)" strokeWidth="1.75" strokeLinejoin="round" />}
+        {paths.agents.linePath && <path d={paths.agents.linePath} fill="none" stroke="var(--l4-bar)" strokeWidth="2.1" strokeLinejoin="round" />}
         {peakX !== null && peakY !== null && (
           <g>
-            <circle cx={peakX} cy={peakY} r="4.5" fill="#10b981" fillOpacity="0.22" />
-            <circle cx={peakX} cy={peakY} r="2.5" fill="#10b981" />
+            <circle cx={peakX} cy={peakY} r="4.5" fill="var(--l4-bar)" fillOpacity="0.22" />
+            <circle cx={peakX} cy={peakY} r="2.5" fill="var(--l4-bar)" />
           </g>
         )}
         <line x1={cursorX} x2={cursorX} y1={PAD_T} y2={PAD_T + PLOT_H} stroke="currentColor" strokeOpacity="0.45" strokeWidth="1.25" strokeDasharray="3 3" />
-        <circle cx={cursorX} cy={cursorCommitY} r="3.5" fill="#d97706" stroke="var(--color-surface, #fff)" strokeWidth="1.5" />
-        <circle cx={cursorX} cy={cursorAgentY} r="4" fill="#10b981" stroke="var(--color-surface, #fff)" strokeWidth="1.5" />
+        <circle cx={cursorX} cy={cursorCommitY} r="3.5" fill="var(--l3-bar)" stroke="var(--surface)" strokeWidth="1.5" />
+        <circle cx={cursorX} cy={cursorAgentY} r="4" fill="var(--l4-bar)" stroke="var(--surface)" strokeWidth="1.5" />
       </svg>
     </div>
   );
@@ -259,13 +262,22 @@ function ShiftScrubberCard(props: {
   const { sample, isLive, onJumpLive, onSelectTask } = props;
   const tr = useT();
   const [copiedSha, setCopiedSha] = React.useState<string | null>(null);
+  const copyTimerRef = React.useRef<number | null>(null);
+
+  React.useEffect(() => () => {
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+  }, []);
 
   const handleCopySha = (sha: string) => {
     if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
       void navigator.clipboard.writeText(sha);
     }
     setCopiedSha(sha);
-    window.setTimeout(() => setCopiedSha((cur) => (cur === sha ? null : cur)), 1400);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedSha((cur) => (cur === sha ? null : cur));
+    }, 1400);
   };
 
   return (
@@ -297,9 +309,9 @@ function ShiftScrubberCard(props: {
                   type="button"
                   data-today-run-task={run.task}
                   onClick={() => run.task && onSelectTask(run.task)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2 py-1 text-left text-[11.5px] transition-colors hover:bg-emerald-500/20 cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-l4-border bg-l4-bg px-2 py-1 text-left text-[11.5px] transition-colors hover:bg-l4-bg/80 cursor-pointer"
                 >
-                  <span className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
+                  <span className="font-mono font-semibold text-l4-fg">
                     {run.task}{run.part ? ` ${run.part}` : ""}
                   </span>
                   {run.holder && <span className="max-w-[110px] truncate text-[10.5px] text-muted-foreground">{run.holder}</span>}
@@ -317,7 +329,7 @@ function ShiftScrubberCard(props: {
               {sample.commits.slice(0, 5).map((commit) => (
                 <li key={commit.sha} className="flex items-center gap-1.5 text-[11.5px] min-w-0">
                   {commit.is_merge
-                    ? <GitMerge className="size-3 shrink-0 text-amber-600 dark:text-amber-400" />
+                    ? <GitMerge className="size-3 shrink-0 text-l3-fg" />
                     : <GitCommitHorizontal className="size-3 shrink-0 text-muted-foreground" />}
                   <button
                     type="button"
@@ -326,7 +338,7 @@ function ShiftScrubberCard(props: {
                     className="inline-flex shrink-0 items-center gap-1 rounded border border-border-subtle bg-surface px-1.5 py-0.5 font-mono text-[10.5px] text-foreground hover:bg-surface-hover cursor-pointer"
                   >
                     {commit.short_sha}
-                    {copiedSha === commit.sha ? <Check className="size-2.5 text-emerald-500" /> : <Copy className="size-2.5 text-muted-foreground" />}
+                    {copiedSha === commit.sha ? <Check className="size-2.5 text-l4-fg" /> : <Copy className="size-2.5 text-muted-foreground" />}
                   </button>
                   {commit.task && (
                     <button type="button" onClick={() => onSelectTask(commit.task!)} className="shrink-0 font-mono text-[10.5px] font-medium text-info-fg hover:underline cursor-pointer">
@@ -336,6 +348,13 @@ function ShiftScrubberCard(props: {
                   <span className="truncate text-muted-foreground" title={commit.subject}>{commit.subject}</span>
                 </li>
               ))}
+              {sample.commits.length > 5 && (
+                <li className="pt-0.5">
+                  <Badge variant="neutral" mono className="text-[10px]">
+                    +{sample.commits.length - 5}
+                  </Badge>
+                </li>
+              )}
             </ul>
           )}
         </div>
@@ -382,8 +401,8 @@ export function TodayShiftChart({
         <div className="flex flex-wrap items-center gap-3 min-w-0">
           <h3 className="text-[13.5px] font-semibold tracking-tight text-foreground">{tr("today.shift.chartTitle")}</h3>
           <div className="flex items-center gap-3 text-[11px] text-muted-foreground">
-            <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-emerald-500" />{tr("today.shift.legendAgents")}</span>
-            <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-amber-500" />{tr("today.shift.legendCommits")}</span>
+            <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-l4-bar" />{tr("today.shift.legendAgents")}</span>
+            <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-l3-bar" />{tr("today.shift.legendCommits")}</span>
           </div>
         </div>
         <div className="inline-flex items-center gap-0.5 rounded-lg border border-border-subtle bg-surface-subtle/80 p-0.5">
@@ -399,7 +418,7 @@ export function TodayShiftChart({
                 preset === item.id ? "bg-surface text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
               )}
             >
-              {item.id === "peak" && <Sparkles className="size-3 text-emerald-500" />}
+              {item.id === "peak" && <Sparkles className="size-3 text-l4-fg" />}
               {item.label}
             </button>
           ))}
@@ -418,7 +437,7 @@ export function TodayShiftChart({
           aria-label={tr("today.shift.scrubberAria")}
           data-today-scrubber="true"
           onChange={(e) => setCursorTs(Number(e.target.value))}
-          className="block h-1.5 w-full cursor-pointer accent-emerald-600 dark:accent-emerald-400"
+          className="block h-1.5 w-full cursor-pointer accent-[var(--l4-bar)]"
         />
       </div>
 

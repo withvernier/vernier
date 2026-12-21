@@ -172,7 +172,8 @@ export function HTTPRegistryPanel() {
     <section
       ref={scrollRef}
       aria-label="Реестр HTTP"
-      className="min-h-0 flex-1 overflow-y-auto px-3 pb-4 text-xs text-foreground sm:px-6"
+      onClick={(e) => e.stopPropagation()}
+      className="min-h-0 flex-1 overflow-y-auto bg-surface px-3 pb-4 text-xs text-foreground sm:px-6"
     >
       <div className="sticky top-0 z-10 flex items-center gap-2 bg-surface py-3">
         <Search className="size-4 shrink-0 text-muted-foreground" />

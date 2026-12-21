@@ -100,7 +100,7 @@ function DeskCommandsOverflowMenu({
           <Kbd>M</Kbd>
         </MenuItem>
         <MenuItem onClick={() => toggleOverlay({ kind: "today" })}>
-          <CalendarClock className="text-emerald-600 dark:text-emerald-400" />
+          <CalendarClock className="text-l4-fg" />
           <span className="flex-1">{t("nav.today")}</span>
           <Kbd>S</Kbd>
         </MenuItem>
@@ -254,7 +254,7 @@ function DeskCommandsNavButtons({
           onClick={() => toggleOverlay({ kind: "today" })}
           className="hidden md:inline-flex active:scale-[0.97]"
         >
-          <CalendarClock className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+          <CalendarClock className="size-3.5 text-l4-fg" />
           <span className="hidden xl:inline">{t("nav.today")}</span>
           <Kbd className="hidden xl:inline-flex ml-0.5">S</Kbd>
         </Button>
