@@ -1,6 +1,8 @@
 package merge
 
 import (
+	"slices"
+
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/gitcheck"
 )
@@ -50,4 +52,41 @@ func SelectBatchPlans(livePlans []gitcheck.Integration, input BatchInput, items 
 		selected = append(selected, *matched)
 	}
 	return selected, nil
+}
+
+// AssessBatchRisk computes the BLRD risk profile for a set of batch plans
+// using the default batch risk configuration.
+func AssessBatchRisk(plans []BatchPlan) BatchRiskProfile {
+	return EvaluateBatchRisk(plans, DefaultBatchRiskConfig())
+}
+
+// SelectSafeBatches validates and selects candidate plans via SelectBatchPlans,
+// attaches changed file paths from filesBySource (keyed by source branch or SHA),
+// and deterministically partitions the batch into BLRD-safe sub-batches.
+func SelectSafeBatches(
+	livePlans []gitcheck.Integration,
+	input BatchInput,
+	items []BatchItem,
+	filesBySource map[string][]string,
+	cfg BatchRiskConfig,
+) ([]SafeSubBatch, error) {
+	selected, err := SelectBatchPlans(livePlans, input, items)
+	if err != nil {
+		return nil, err
+	}
+	batchPlans := make([]BatchPlan, len(selected))
+	for i, plan := range selected {
+		var files []string
+		if filesBySource != nil {
+			files = filesBySource[plan.Source]
+			if len(files) == 0 && plan.SHA != "" {
+				files = filesBySource[plan.SHA]
+			}
+		}
+		batchPlans[i] = BatchPlan{
+			Plan:  plan,
+			Files: slices.Clone(files),
+		}
+	}
+	return PartitionSafeBatches(batchPlans, cfg), nil
 }
