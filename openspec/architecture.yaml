@@ -313,3 +313,8 @@ traces:
   - {component: desk, file: internal/desk/runtime/wave_convention.go, symbol: BuildSharedConventionBlock, test: internal/desk/runtime/wave_convention_test.go#TestBuildSharedConventionBlockDeterministicAndOrderIndependent}
   - {component: desk, file: internal/desk/runtime/wave_convention.go, symbol: DiagnoseWaveParallelism, test: internal/desk/runtime/wave_convention_test.go#TestDiagnoseWaveParallelismOverlaps}
   - {component: gitcheck, file: internal/gitcheck/testguard/prod_diff.go, symbol: AnalyzeProdDiff, test: internal/gitcheck/testguard/prod_diff_test.go#TestProdDiffExitCalls}
+  - {component: eval, file: internal/eval/mutation.go, symbol: runDiffScopedMutations, test: internal/eval/mutation_test.go#TestEvaluateMutateStrongTests}
+  - {component: spec-catalog, file: internal/openspec/erosion/dual_contour.go, symbol: buildDualContourSummary, test: internal/openspec/erosion/dual_contour_test.go#TestDualContourOverFragmentationAndNonBlocking}
+  - {component: merge, file: internal/desk/merge/bisect.go, symbol: BisectBatch, test: internal/desk/merge/bisect_test.go#TestBisectBatchSingleCulpritOfEight}
+  - {component: merge, file: internal/desk/merge/bisect.go, symbol: EvaluateBatchRisk, test: internal/desk/merge/bisect_test.go#TestEvaluateBatchRiskBLRD}
+  - {component: merge, file: internal/desk/merge/bisect.go, symbol: PartitionSafeBatches, test: internal/desk/merge/bisect_test.go#TestPartitionSafeBatches}
