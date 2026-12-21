@@ -6,6 +6,8 @@ export interface WorkingSetOptions {
   includeActiveWork?: boolean;
 }
 
+export type WorkingSetEmptyReason = "no_seeds" | null;
+
 export interface WorkingSetProjection {
   visibleNodeIds: Set<string>;
   hiddenNodeCount: number;
@@ -13,6 +15,7 @@ export interface WorkingSetProjection {
   seedCount: number;
   countsByKind: Record<string, number>;
   hasSeeds: boolean;
+  emptyReason: WorkingSetEmptyReason;
 }
 
 export interface WorkingSetLocaleStrings {
@@ -209,6 +212,7 @@ export function computeWorkingSetProjection(
       seedCount: 0,
       countsByKind: {},
       hasSeeds: false,
+      emptyReason: "no_seeds",
     };
   }
 
@@ -265,6 +269,7 @@ export function computeWorkingSetProjection(
     seedCount: seeds.length,
     countsByKind,
     hasSeeds: true,
+    emptyReason: null,
   };
 }
 
