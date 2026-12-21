@@ -258,6 +258,53 @@ const jsonFixtures: Record<string, unknown> = {
   "/api/revision": state.data.rev,
   "/api/reports/activity-timeline": activityTimeline,
   "/api/activity/timeline": activityTimeline,
+  "/api/metrics/optimization": {
+    window: "24h",
+    from: new Date(Date.parse(now) - 24 * 3600 * 1000).toISOString(),
+    to: now,
+    generated_at: now,
+    current_skill_sha: baseSha,
+    first_pass_yield: {
+      total_parts_decided: 1,
+      first_pass_approved: 1,
+      returned_first_pass: 0,
+      first_pass_yield_pct: 100,
+      dispatches_total: 1,
+      dispatches_completed: 1,
+      dispatches_failed: 0,
+      dispatches_active: 0,
+      dispatch_success_pct: 100,
+    },
+    cycle_time: {
+      queue: { samples: 0, avg_ms: 0, p50_ms: 0, p95_ms: 0 },
+      agent: { samples: 0, avg_ms: 0, p50_ms: 0, p95_ms: 0 },
+      eval: { samples: 0, avg_ms: 0, p50_ms: 0, p95_ms: 0 },
+      human: { samples: 0, avg_ms: 0, p50_ms: 0, p95_ms: 0 },
+      total_avg_ms: 0,
+    },
+    stage_latencies: {
+      created_to_approved: { samples: 0, p50_ms: 0, p90_ms: 0 },
+      approved_to_submitted: { samples: 0, p50_ms: 0, p90_ms: 0 },
+      submitted_to_decided: { samples: 0, p50_ms: 0, p90_ms: 0 },
+      decided_to_merged: { samples: 0, p50_ms: 0, p90_ms: 0 },
+    },
+    return_codes: {
+      total: 0,
+      review_return: 0,
+      l4_check_failed: 0,
+      l4_dirty_eval: 0,
+      l4_missing_cmd: 0,
+    },
+    friction_summary: {
+      total_events: 0,
+      first_error_events: 0,
+      context_bytes_total: 0,
+    },
+    top_friction: [],
+    top_path_contention: [],
+    runner_economics: [],
+    skill_versions: [],
+  },
   "/api/day": {
     rev: state.data.rev,
     date: now.slice(0, 10),
@@ -408,7 +455,7 @@ export const test = base.extend<{ openDesk: (entry: string) => Promise<void> }>(
             path: join(uiDist, path === "/" ? "index.html" : path),
           });
         }
-        if (path === "/api/review-artifacts" && parts.some(({ request }) => String(request) === url.searchParams.get("request_id"))) {
+        if (path === "/api/review-artifacts") {
           return route.fulfill({ json: { artifacts: [] } });
         }
         const json = path === "/api/git/diff"
@@ -417,6 +464,18 @@ export const test = base.extend<{ openDesk: (entry: string) => Promise<void> }>(
             ? knowledgeDoc(url)
             : resolveStateDetail(state, path) ?? jsonFixtures[path];
         if (json !== undefined) return route.fulfill({ json });
+      }
+      if (url.origin === origin && request.method() === "POST" && path === "/api/waves/plan") {
+        return route.fulfill({
+          json: {
+            convention_block: "",
+            overlaps: [],
+            package_coupling: 0,
+            recommend_sequential: false,
+            suggested_layers: [],
+            workers: [],
+          },
+        });
       }
       unexpected.push(`${request.method()} ${url.href}`);
       return route.abort();

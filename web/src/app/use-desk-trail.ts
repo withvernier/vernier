@@ -127,7 +127,10 @@ export function resolveInitialDeepLink(
 
   const hashTarget = typeof window !== "undefined" ? parseHashDeepLink(window.location.hash) : null;
   if (!hashTarget) return { markApplied: entities.length > 0 };
-  if (hashTarget.kind === "day" || hashTarget.kind === "chat") {
+  if (hashTarget.kind === "day") {
+    return { overlayOverride: { kind: "today" }, suppressSavedSpace: true, markApplied: true };
+  }
+  if (hashTarget.kind === "chat") {
     return { overlayOverride: { kind: "chat" }, suppressSavedSpace: true, markApplied: true };
   }
   if (hashTarget.kind === "coordinator") {
