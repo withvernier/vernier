@@ -25,6 +25,9 @@ import (
 //go:embed state.sql
 var stateQuery string
 
+//go:embed state_summary.sql
+var stateSummaryQuery string
+
 type problem = deskkit.Problem
 
 const stale = deskkit.Stale
@@ -108,6 +111,10 @@ func (mailAdapter) HasRequiredChecks(row Criteria) bool { return hasRequiredPlan
 
 func (m mailAdapter) ReadRawState(ctx context.Context) (json.RawMessage, error) {
 	return readState(m.app)(ctx)
+}
+
+func (m mailAdapter) ReadSummaryRawState(ctx context.Context, opts mail.StateOptions) (json.RawMessage, error) {
+	return readSummaryState(m.app)(ctx, opts.ClosedLimit, opts.IncludeSources)
 }
 
 func (mailAdapter) FilterAgent(raw json.RawMessage) (json.RawMessage, error) {
@@ -198,7 +205,7 @@ func registerMailAPI(a *App, api huma.API, host string) {
 	handlers := mail.API[commands.CommandRecord]{
 		AgentActions: agentAllowedActions,
 		Commands:     adapter,
-		State:        mail.State{Source: adapter, Enricher: adapter},
+		State:        mail.State{Source: adapter, Enricher: adapter, Cache: mail.NewStateCache()},
 		Detail:       adapter,
 	}
 	handlers.Register(api)

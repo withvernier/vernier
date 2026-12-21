@@ -1,17 +1,23 @@
 package desk
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
+	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/orchestration/mail"
 	"vernier/internal/desk/reviewpolicy"
+	"vernier/internal/gitcheck"
 )
 
 func getDeskJSON(t *testing.T, h http.Handler, path string, agent bool) *httptest.ResponseRecorder {
@@ -383,5 +389,129 @@ func TestComputeRisksSkipsClosedTasks(t *testing.T) {
 	)
 	if prof, ok := single["task:closed-1"]; !ok || prof.Tier != reviewpolicy.RiskHigh {
 		t.Fatalf("single task risk helper must still compute risk for closed task, got %+v", single)
+	}
+}
+
+type legacyFullOnlySource struct {
+	base mailAdapter
+}
+
+func (s legacyFullOnlySource) ReadRawState(ctx context.Context) (json.RawMessage, error) {
+	return s.base.ReadRawState(ctx)
+}
+func (s legacyFullOnlySource) Metadata(ctx context.Context) StateSnapshot {
+	return s.base.Metadata(ctx)
+}
+func (s legacyFullOnlySource) Integrations(ctx context.Context, raw json.RawMessage) []gitcheck.Integration {
+	return s.base.Integrations(ctx, raw)
+}
+func (s legacyFullOnlySource) RiskPolicy() reviewpolicy.RiskPolicy {
+	return s.base.RiskPolicy()
+}
+
+func canonicalizeJSONBytes(t *testing.T, raw json.RawMessage) string {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal(raw, &v); err != nil {
+		t.Fatalf("unmarshal json for canonical comparison: %v", err)
+	}
+	out, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal canonical json: %v", err)
+	}
+	return string(out)
+}
+
+func TestStateSummarySQLEquivalence(t *testing.T) {
+	f := newProjectFixture(t)
+	setupActiveTaskWithArtifacts(t, f)
+	repo := f.app.repos[f.app.project]
+
+	// Seed two closed tasks with bulky artifacts and approved plans so history/risk/unblocks are all exercised.
+	for _, title := range []string{"Closed older eq", "Closed newer eq"} {
+		tid := f.post(t, Command{Action: "create", Repo: repo.Key, Title: title}, 200)
+		planRes := acceptedAction(t, postFeature(f.handler, Command{
+			Rev: f.Rev, Action: "plan", Task: tid,
+			Rows: []Criteria{{Text: title, Paths: []string{"internal/desk/api.go"}}},
+		}))
+		f.read(t)
+		f.post(t, Command{Action: "approve", ID: planRes.Request}, 200)
+		if _, err := f.app.db.Exec(t.Context(), `INSERT INTO desk_spec(request_id, body) VALUES ($1, $2)`, planRes.Request, "bulky closed spec"); err != nil {
+			t.Fatalf("insert closed desk_spec: %v", err)
+		}
+		f.post(t, Command{Action: "close_task", Task: tid, Status: "cancelled", Reason: title}, 200)
+	}
+	f.post(t, Command{Action: "receive", Sender: "Оператор", Title: "Public eq", Body: "Visible"}, 200)
+	f.post(t, Command{Action: "receive", Sender: "Оператор", Title: "Private eq", Body: "Hidden", Private: true}, 200)
+
+	adapter := mailAdapter{app: f.app, host: testHost}
+	summaryState := mail.State{Source: adapter, Enricher: adapter, Cache: mail.NewStateCache()}
+	legacyState := mail.State{Source: legacyFullOnlySource{base: adapter}, Enricher: adapter}
+
+	for _, isOperator := range []bool{true, false} {
+		role := deskkit.RoleAgent
+		if isOperator {
+			role = deskkit.RoleOperator
+		}
+		ctx := deskkit.WithPrincipal(t.Context(), deskkit.Principal{Role: role})
+		for _, closedLimit := range []int{-1, 0, 1} {
+			for _, includeSources := range []bool{false, true} {
+				opts := mail.StateOptions{
+					Mode:           mail.StateModeSummary,
+					ClosedLimit:    closedLimit,
+					IncludeSources: includeSources,
+				}
+				got, err := summaryState.SnapshotWithOptions(ctx, opts)
+				if err != nil {
+					t.Fatalf("summary snapshot (op=%v closed=%d src=%v): %v", isOperator, closedLimit, includeSources, err)
+				}
+				want, err := legacyState.SnapshotWithOptions(ctx, opts)
+				if err != nil {
+					t.Fatalf("legacy snapshot (op=%v closed=%d src=%v): %v", isOperator, closedLimit, includeSources, err)
+				}
+				gotCanon := canonicalizeJSONBytes(t, got.Data)
+				wantCanon := canonicalizeJSONBytes(t, want.Data)
+				if gotCanon != wantCanon {
+					t.Fatalf("summary SQL mismatch (op=%v closed=%d src=%v):\ngot:  %s\nwant: %s", isOperator, closedLimit, includeSources, gotCanon, wantCanon)
+				}
+				if !reflect.DeepEqual(got.Risks, want.Risks) {
+					t.Fatalf("risks mismatch (op=%v closed=%d src=%v): got=%+v want=%+v", isOperator, closedLimit, includeSources, got.Risks, want.Risks)
+				}
+				if !reflect.DeepEqual(got.Unblocks, want.Unblocks) {
+					t.Fatalf("unblocks mismatch (op=%v closed=%d src=%v): got=%+v want=%+v", isOperator, closedLimit, includeSources, got.Unblocks, want.Unblocks)
+				}
+				if !reflect.DeepEqual(got.Merges, want.Merges) {
+					t.Fatalf("merges mismatch (op=%v closed=%d src=%v): got=%+v want=%+v", isOperator, closedLimit, includeSources, got.Merges, want.Merges)
+				}
+			}
+		}
+	}
+
+	// Verify concurrent HTTP summary requests coalesce cleanly and see updated rev after mutation.
+	const concurrent = 4
+	bodies := make([]string, concurrent)
+	var wg sync.WaitGroup
+	wg.Add(concurrent)
+	for i := range concurrent {
+		go func(idx int) {
+			defer wg.Done()
+			rec := getDeskJSON(t, f.handler, "/api/state?mode=summary&closed_limit=0&include_sources=false", false)
+			if rec.Code != http.StatusOK {
+				t.Errorf("concurrent summary[%d] = %d: %s", idx, rec.Code, rec.Body.String())
+				return
+			}
+			bodies[idx] = canonicalizeJSONBytes(t, rec.Body.Bytes())
+		}(i)
+	}
+	wg.Wait()
+	for i := 1; i < concurrent; i++ {
+		if bodies[i] != bodies[0] {
+			t.Fatalf("concurrent HTTP summary responses diverged")
+		}
+	}
+	f.post(t, Command{Action: "create", Repo: repo.Key, Title: "After rev bump"}, 200)
+	afterRec := getDeskJSON(t, f.handler, "/api/state?mode=summary&closed_limit=0&include_sources=false", false)
+	if afterRec.Code != http.StatusOK || !strings.Contains(afterRec.Body.String(), "After rev bump") {
+		t.Fatalf("summary cache did not invalidate on rev bump: code=%d body=%s", afterRec.Code, afterRec.Body.String())
 	}
 }
