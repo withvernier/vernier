@@ -20,7 +20,7 @@ jobs:
       VERSION: ${{ github.event.inputs.version || github.ref_name }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate version and extract release notes
         run: |
@@ -32,7 +32,7 @@ jobs:
           grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md"
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -46,7 +46,7 @@ jobs:
           bun-version-file: .bun-version
 
       - name: Cache Bun packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('.bun-version', 'web/bun.lock') }}
@@ -71,7 +71,7 @@ jobs:
           bash scripts/release-artifacts.sh verify-cli "dist/$VERSION"
 
       - name: Upload release binaries artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vernier-${{ env.VERSION }}
           path: dist/${{ env.VERSION }}/
@@ -86,14 +86,14 @@ jobs:
       VERSION: ${{ github.event.inputs.version || github.ref_name }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate version
         run: |
           [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]] || exit 1
 
       - name: Setup Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -104,7 +104,7 @@ jobs:
           bun-version-file: .bun-version
 
       - name: Cache Bun packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ hashFiles('.bun-version', 'web/bun.lock') }}
@@ -179,7 +179,7 @@ jobs:
           if [[ -e "$keychain" ]]; then security delete-keychain "$keychain"; fi
 
       - name: Upload verified macOS DMG
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: vernier-macos-dmg-${{ env.VERSION }}
           path: |
@@ -197,7 +197,7 @@ jobs:
       VERSION: ${{ github.ref_name }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Validate version and extract release notes
         run: |
@@ -214,13 +214,13 @@ jobs:
         run: bash scripts/release-artifacts.sh release-notes "$PROFILE" "$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/publish.md"
 
       - name: Download release binaries artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: vernier-${{ env.VERSION }}
           path: release-assets
 
       - name: Download macOS DMG artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: vernier-macos-dmg-${{ env.VERSION }}
           path: release-assets
