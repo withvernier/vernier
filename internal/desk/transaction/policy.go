@@ -2,10 +2,36 @@ package transaction
 
 import (
 	"fmt"
+	"slices"
 
 	"vernier/internal/desk/reviewpolicy"
 	"vernier/internal/gitcheck"
 )
+
+// MergePairDiffStatsPaths adds all per-commit touched paths from a pair range into stats.Paths
+// so protected zones and A3 rules evaluate every file touched anywhere in base..tip.
+func MergePairDiffStatsPaths(stats gitcheck.DiffStats, touched []string) gitcheck.DiffStats {
+	if len(touched) == 0 {
+		return stats
+	}
+	seen := make(map[string]bool, len(stats.Paths)+len(touched))
+	merged := make([]string, 0, len(stats.Paths)+len(touched))
+	for _, p := range stats.Paths {
+		if !seen[p] {
+			seen[p] = true
+			merged = append(merged, p)
+		}
+	}
+	for _, p := range touched {
+		if !seen[p] {
+			seen[p] = true
+			merged = append(merged, p)
+		}
+	}
+	slices.Sort(merged)
+	stats.Paths = merged
+	return stats
+}
 
 type PairEscalationResult struct {
 	Reasons       []string

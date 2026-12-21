@@ -12,6 +12,46 @@ import (
 	"vernier/internal/gitcheck"
 )
 
+type statePairRange struct {
+	BaseSHA string   `json:"base_sha"`
+	TipSHA  string   `json:"tip_sha"`
+	TreeSHA string   `json:"tree_sha"`
+	Commits []string `json:"commits"`
+}
+
+func (pr *statePairRange) toAcceptedPairRange() *gitcheck.AcceptedPairRange {
+	if pr == nil {
+		return nil
+	}
+	return &gitcheck.AcceptedPairRange{
+		BaseSHA: pr.BaseSHA,
+		TipSHA:  pr.TipSHA,
+		TreeSHA: pr.TreeSHA,
+		Commits: slices.Clone(pr.Commits),
+	}
+}
+
+func (pr *statePairRange) toCommitRange() gitcheck.PairCommitRange {
+	if pr == nil {
+		return gitcheck.PairCommitRange{}
+	}
+	return gitcheck.PairCommitRange{
+		BaseSHA: pr.BaseSHA,
+		TipSHA:  pr.TipSHA,
+		TreeSHA: pr.TreeSHA,
+		Commits: slices.Clone(pr.Commits),
+	}
+}
+
+type integrationHistoryEntry struct {
+	ID        int64
+	Key       string
+	Decision  string
+	Commits   map[string]string
+	Checkout  *struct{ Branch string }
+	PairRange *statePairRange `json:"pair_range"`
+}
+
 type integrationStateView struct {
 	Tasks []struct {
 		Number              int
@@ -21,11 +61,9 @@ type integrationStateView struct {
 			State, Key string
 			Commits    map[string]string
 			Due        []string
+			PairRange  *statePairRange `json:"pair_range"`
 		}
-		History []struct {
-			ID       int64
-			Checkout *struct{ Branch string }
-		}
+		History []integrationHistoryEntry
 	}
 }
 
@@ -101,12 +139,16 @@ func (a *Service) integrationsForBranch(ctx context.Context, repo gitcheck.Repos
 			if t.State != "merge_due" || p.State != "accepted" {
 				if t.State != "evidence_complete" {
 					why := "проверка задачи ещё не завершена"
+					override := false
 					if p.State == "returned" {
 						why = "результат вернули на доработку"
-					} else if blocked[sha] != "" {
-						continue
+						override = true
 					}
-					blocked[sha] = fmt.Sprintf("%s (%s), %s.", code, p.Key, why)
+					reason := fmt.Sprintf("%s (%s), %s.", code, p.Key, why)
+					if override || blocked[sha] == "" {
+						blocked[sha] = reason
+					}
+					blockPairRangeCommits(blocked, p.PairRange, reason, override)
 				}
 				continue
 			}
@@ -121,12 +163,16 @@ func (a *Service) integrationsForBranch(ctx context.Context, repo gitcheck.Repos
 			if !slices.Contains(c.Tasks, code) {
 				c.Tasks = append(c.Tasks, code)
 			}
+			if p.PairRange != nil && c.AcceptedRange == nil {
+				c.AcceptedRange = p.PairRange.toAcceptedPairRange()
+			}
 			for _, r := range t.History {
 				if r.ID == p.Request && r.Checkout != nil && !slices.Contains(c.Branches, r.Checkout.Branch) {
 					c.Branches = append(c.Branches, r.Checkout.Branch)
 				}
 			}
 		}
+		blockReturnedHistoryPairRanges(blocked, t.Repo, code, t.State, t.History)
 	}
 	if len(pending) == 0 {
 		return nil
@@ -167,4 +213,52 @@ func (a *Service) integrationsForBranch(ctx context.Context, repo gitcheck.Repos
 		repo.AnnotateBatchCompatibility(batchCtx, plans)
 	}
 	return plans
+}
+
+func blockPairRangeCommits(blocked map[string]string, pr *statePairRange, reason string, override bool) {
+	if pr == nil {
+		return
+	}
+	for _, commitSHA := range pr.Commits {
+		if commitSHA == "" {
+			continue
+		}
+		if override || blocked[commitSHA] == "" {
+			blocked[commitSHA] = reason
+		}
+	}
+}
+
+func blockReturnedHistoryPairRanges(blocked map[string]string, repoKey, code, taskState string, history []integrationHistoryEntry) {
+	if len(history) == 0 {
+		return
+	}
+	returnedTips := make(map[string]string)
+	for _, h := range history {
+		if h.Decision != "return" {
+			continue
+		}
+		partKey := firstNonEmptyTrimmed(h.Key, "R1")
+		if sha := h.Commits[repoKey]; sha != "" {
+			returnedTips[sha] = partKey
+		}
+		if h.PairRange != nil && h.PairRange.TipSHA != "" {
+			returnedTips[h.PairRange.TipSHA] = partKey
+		}
+	}
+	for _, h := range history {
+		if h.PairRange == nil {
+			continue
+		}
+		partKey := firstNonEmptyTrimmed(h.Key, "R1")
+		if h.Decision == "return" || returnedTips[h.PairRange.TipSHA] != "" {
+			reason := fmt.Sprintf("%s (%s), результат вернули на доработку.", code, partKey)
+			blockPairRangeCommits(blocked, h.PairRange, reason, true)
+			continue
+		}
+		if h.Decision == "" && taskState != "evidence_complete" {
+			reason := fmt.Sprintf("%s (%s), проверка задачи ещё не завершена.", code, partKey)
+			blockPairRangeCommits(blocked, h.PairRange, reason, false)
+		}
+	}
 }

@@ -136,10 +136,11 @@ func (a *Services) PairFinish(ctx context.Context, req PairFinishRequest) (PairF
 	}
 
 	var (
-		resp     PairFinishResponse
-		repo     gitcheck.Repository
-		branch   string
-		finalSHA string
+		resp      PairFinishResponse
+		repo      gitcheck.Repository
+		runRoot   string
+		branch    string
+		pairRange gitcheck.PairCommitRange
 	)
 
 	runSnap, err := dbgen.New(a.DB).RunGetActiveParentForWave(ctx, req.RunID)
@@ -165,7 +166,7 @@ func (a *Services) PairFinish(ctx context.Context, req PairFinishRequest) (PairF
 		if err != nil {
 			return err
 		}
-		repo, branch, finalSHA = checkout.repo, run.Branch, checkout.sha
+		repo, runRoot, branch, pairRange = checkout.repo, run.Root, run.Branch, checkout.pairRange
 
 		reqID, err := w.recordPairFinishResult(run, req, summary, checkout)
 		if err != nil {
@@ -221,17 +222,7 @@ func (a *Services) PairFinish(ctx context.Context, req PairFinishRequest) (PairF
 	a.PublishEvent(StreamEvent{Rev: resp.Rev, Kind: "pair_finish", Task: resp.TaskID, Request: resp.RequestID})
 
 	if resp.Status == "accepted" && req.AutoMerge {
-		merged, mergeErr := a.TryPairAutoMerge(ctx, repo, resp, branch, finalSHA)
-		if merged {
-			resp.Merged = true
-			resp.MergeKind = "pair"
-		} else if mergeErr != nil {
-			resp.ReadyToMerge = false
-			resp.MergeError = mergeErr.Error()
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
-				resp.MergeError = "Время автоматического слияния истекло. Сверьте Git и выполните слияние через Почту."
-			}
-		}
+		a.runPairAutoMerge(ctx, repo, &resp, runRoot, branch, pairRange)
 	}
 	return resp, nil
 }
@@ -239,6 +230,7 @@ func (a *Services) PairFinish(ctx context.Context, req PairFinishRequest) (PairF
 type pairFinishCheckout struct {
 	repo       gitcheck.Repository
 	sha        string
+	pairRange  gitcheck.PairCommitRange
 	testGuard  gitcheck.TestWeakeningReport
 	escalation PairEscalationResult
 }
@@ -259,26 +251,37 @@ func (w Work) checkPairFinishCheckout(run dbgen.PairLockActiveRunRow, req PairFi
 		return pairFinishCheckout{}, problem("Репозиторий рабочего проекта не подключен")
 	}
 
-	sha, tgReport, err := runtime.CheckPairCheckout(w.Context, repo, run.Root, run.Branch, run.BaseSha, req.SHA, run.Part, allowedPaths)
+	checked, err := runtime.CheckPairRangeCheckout(w.Context, repo, run.Root, run.Branch, run.BaseSha, req.SHA, run.Part, allowedPaths)
 	if err != nil {
 		return pairFinishCheckout{}, problem(err.Error())
 	}
-	diffStats, statsErr := repo.DiffStats(w.Context, run.BaseSha, sha)
+	if err := w.checkPairRangeProvenanceAndBlocked(repo, run, checked.Range); err != nil {
+		return pairFinishCheckout{}, err
+	}
+	diffStats, statsErr := repo.DiffStats(w.Context, run.BaseSha, checked.Range.TipSHA)
+	if statsErr == nil {
+		diffStats = MergePairDiffStatsPaths(diffStats, checked.Range.TouchedPaths)
+	}
 	policy := reviewpolicy.LoadRepoPolicy(repo.Path)
 	return pairFinishCheckout{
 		repo:       repo,
-		sha:        sha,
-		testGuard:  tgReport,
-		escalation: EvaluatePairEscalation(run.Part, tgReport, diffStats, statsErr, req, policy),
+		sha:        checked.Range.TipSHA,
+		pairRange:  checked.Range,
+		testGuard:  checked.TestGuard,
+		escalation: EvaluatePairEscalation(run.Part, checked.TestGuard, diffStats, statsErr, req, policy),
 	}, nil
 }
 
 func (w Work) recordPairFinishResult(run dbgen.PairLockActiveRunRow, req PairFinishRequest, summary string, checkout pairFinishCheckout) (int64, error) {
 	q := dbgen.New(w.Tx)
 	sha := checkout.sha
-	commitTree, err := checkout.repo.CommitTreeSHA(w.Context, sha)
-	if err != nil {
-		return 0, problem(err.Error())
+	commitTree := checkout.pairRange.TreeSHA
+	if commitTree == "" {
+		var err error
+		commitTree, err = checkout.repo.CommitTreeSHA(w.Context, sha)
+		if err != nil {
+			return 0, problem(err.Error())
+		}
 	}
 	exitCode := int32(0)
 	if !req.ChecksPassed {
@@ -307,6 +310,9 @@ func (w Work) recordPairFinishResult(run dbgen.PairLockActiveRunRow, req PairFin
 		Body: summary,
 	})
 	if err != nil {
+		return 0, err
+	}
+	if err := w.recordPairResultRange(reqID, run.Repo, checkout.pairRange); err != nil {
 		return 0, err
 	}
 	if err := w.recordPairTestGuard(run.TaskID, int(run.PlanRev), run.Part, req.RunID, reqID, sha, checkout.testGuard); err != nil {

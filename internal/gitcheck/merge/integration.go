@@ -24,6 +24,7 @@ const (
 // Candidate is one accepted SHA awaiting inclusion in the local target.
 type Candidate struct {
 	Branches, Tasks []string
+	AcceptedRange   *AcceptedPairRange
 }
 
 // Integration is a read-only suggestion. It never grants approval or records a proof.
@@ -146,9 +147,11 @@ func (r Engine) Integrations(ctx context.Context, pending map[string]*Candidate,
 		}
 		for _, id := range entry.Commits {
 			covered[id] = true
-			for _, task := range pending[id].Tasks {
-				if !slices.Contains(entry.Tasks, task) {
-					entry.Tasks = append(entry.Tasks, task)
+			if cand := pending[id]; cand != nil {
+				for _, task := range cand.Tasks {
+					if !slices.Contains(entry.Tasks, task) {
+						entry.Tasks = append(entry.Tasks, task)
+					}
 				}
 			}
 		}
@@ -183,15 +186,9 @@ func (r Engine) evaluateIntegrationCandidate(
 		warn("Коммит уже в целевой ветке. Ожидается запись подтверждения.")
 		return
 	}
-	for _, id := range commits {
-		if reason := blocked[id]; reason != "" {
-			warn(reason)
-			return
-		}
-		if pending[id] == nil {
-			warn("В ветке есть коммит без подтверждённой приёмки " + id[:7] + ".")
-			return
-		}
+	if checkErr := r.checkIncomingCommits(ctx, sha, commits, pending, blocked); checkErr != nil {
+		warn(checkErr.Error())
+		return
 	}
 	// All incoming commits are reviewed and unblocked; keep the full chain so diverged
 	// intermediate commits collapse into a single card.

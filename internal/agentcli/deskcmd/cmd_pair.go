@@ -16,7 +16,11 @@ import (
 	"unicode"
 	"vernier/internal/agentcli/codecheck"
 	"vernier/internal/agentcli/deskclient"
+	"vernier/internal/gitcheck"
 )
+
+// PairPreviewOut receives the pre-acceptance commit list and aggregate diff summary.
+var PairPreviewOut io.Writer = os.Stderr
 
 const pairHelpText = `Использование:
   vrn pair start --title "TITLE" --paths "a,b" [--branch NAME] [--holder NAME]
@@ -245,6 +249,8 @@ type pairBinding struct {
 	RunID        int64  `json:"run_id"`
 	SessionMode  string `json:"session_mode"`
 	WorktreePath string `json:"worktree_path"`
+	Branch       string `json:"branch"`
+	BaseSHA      string `json:"base_sha"`
 }
 
 func fetchPairBindings(c deskclient.Client, ctx context.Context, tok string, q url.Values) ([]pairBinding, error) {
@@ -308,19 +314,57 @@ func resolveActivePairBinding(c deskclient.Client, ctx context.Context, tok, cwd
 	return pairBinding{}, errors.New("активный pair-запуск для текущего каталога не найден; передайте --run ID")
 }
 
-func resolvePairWorktreeByRun(c deskclient.Client, ctx context.Context, tok string, runID int64) string {
+func resolvePairBindingByRun(c deskclient.Client, ctx context.Context, tok string, runID int64) (pairBinding, bool) {
 	q := url.Values{}
 	q.Set("run", strconv.FormatInt(runID, 10))
 	matched, err := fetchPairBindings(c, ctx, tok, q)
 	if err != nil {
-		return ""
+		return pairBinding{}, false
 	}
 	for _, b := range matched {
-		if b.RunID == runID && strings.TrimSpace(b.WorktreePath) != "" {
-			return strings.TrimSpace(b.WorktreePath)
+		if b.RunID == runID {
+			return b, true
 		}
 	}
-	return ""
+	return pairBinding{}, false
+}
+
+func hasGitDir(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
+	}
+	_, err := os.Stat(filepath.Join(path, ".git"))
+	return err == nil
+}
+
+func shortGitSHA(sha string) string {
+	if len(sha) > 7 {
+		return sha[:7]
+	}
+	return sha
+}
+
+func renderPairFinishPreview(ctx context.Context, w io.Writer, targetDir, baseSHA, headSHA string) {
+	if w == nil || !isExistingDir(targetDir) {
+		return
+	}
+	baseSHA = strings.TrimSpace(baseSHA)
+	headSHA = strings.TrimSpace(headSHA)
+	if baseSHA == "" || headSHA == "" {
+		return
+	}
+	prev, err := (gitcheck.Repository{Path: targetDir}).PairRangePreview(ctx, baseSHA, headSHA)
+	if err != nil {
+		_, _ = fmt.Fprintf(w, "Предпросмотр диапазона pair (%s..%s): %v\n", shortGitSHA(baseSHA), shortGitSHA(headSHA), err)
+		return
+	}
+	_, _ = fmt.Fprintf(w, "Предпросмотр результата pair (%s..%s, коммитов: %d):\n", shortGitSHA(baseSHA), shortGitSHA(headSHA), len(prev.Commits))
+	for i, c := range prev.Commits {
+		_, _ = fmt.Fprintf(w, "  %d. %s %s\n", i+1, shortGitSHA(c.SHA), c.Subject)
+	}
+	if strings.TrimSpace(prev.DiffStat) != "" {
+		_, _ = fmt.Fprintf(w, "Совокупный diff (%s..%s):\n%s\n", shortGitSHA(baseSHA), shortGitSHA(headSHA), prev.DiffStat)
+	}
 }
 
 func isExistingDir(path string) bool {
@@ -350,17 +394,22 @@ func PairFinishCmd(c deskclient.Client, ctx context.Context, tok string, args []
 		return nil, err
 	}
 	id := *runID
+	var binding pairBinding
 	worktreeDir := ""
 	headSHA := strings.TrimSpace(*sha)
 	if id <= 0 {
-		binding, err := resolveActivePairBinding(c, ctx, tok, cwd)
+		var err error
+		binding, err = resolveActivePairBinding(c, ctx, tok, cwd)
 		if err != nil {
 			return nil, err
 		}
 		id = binding.RunID
 		worktreeDir = strings.TrimSpace(binding.WorktreePath)
-	} else if headSHA == "" || isExistingDir(filepath.Join(cwd, "openspec")) {
-		worktreeDir = resolvePairWorktreeByRun(c, ctx, tok, id)
+	} else if headSHA == "" || isExistingDir(filepath.Join(cwd, "openspec")) || hasGitDir(cwd) {
+		if resolved, ok := resolvePairBindingByRun(c, ctx, tok, id); ok {
+			binding = resolved
+			worktreeDir = strings.TrimSpace(resolved.WorktreePath)
+		}
 	}
 	targetDir := cwd
 	if isExistingDir(worktreeDir) {
@@ -374,6 +423,7 @@ func PairFinishCmd(c deskclient.Client, ctx context.Context, tok string, args []
 			}
 		}
 	}
+	renderPairFinishPreview(ctx, PairPreviewOut, targetDir, binding.BaseSHA, headSHA)
 
 	payload := object{
 		"run_id":              id,

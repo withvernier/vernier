@@ -22,6 +22,9 @@ type Divergence = merge.Divergence
 // Candidate identifies one accepted branch commit eligible for integration.
 type Candidate = merge.Candidate
 
+// AcceptedPairRange pins the verified linear commit chain for one accepted pair candidate.
+type AcceptedPairRange = merge.AcceptedPairRange
+
 // Integration describes the computed merge plan for one source branch.
 type Integration = merge.Integration
 

@@ -18,19 +18,36 @@ func (a *Service) TryPairAutoMerge(ctx context.Context, repo gitcheck.Repository
 	if err != nil {
 		return false, err
 	}
-	var matched *gitcheck.Integration
+	var (
+		matched     *gitcheck.Integration
+		blockedPlan *gitcheck.Integration
+	)
 	for _, plan := range a.Integrations(ctx, data) {
-		if plan.Repo != repo.Key || plan.SHA != sha || plan.Source != branch || !plan.CanMerge || len(plan.Warnings) != 0 || plan.MergeBlocked != "" {
+		if plan.Repo != repo.Key || plan.SHA != sha {
 			continue
 		}
 		if repo.Branch != "" && plan.Target != "" && plan.Target != repo.Branch {
 			continue
 		}
-		p := plan
-		matched = &p
-		break
+		if plan.Source == branch && plan.CanMerge && len(plan.Warnings) == 0 && plan.MergeBlocked == "" {
+			p := plan
+			matched = &p
+			break
+		}
+		if blockedPlan == nil && (plan.Source == branch || plan.Source == "") {
+			p := plan
+			blockedPlan = &p
+		}
 	}
 	if matched == nil {
+		if blockedPlan != nil {
+			if len(blockedPlan.Warnings) > 0 {
+				return false, errors.New(blockedPlan.Warnings[0])
+			}
+			if blockedPlan.MergeBlocked != "" {
+				return false, errors.New(blockedPlan.MergeBlocked)
+			}
+		}
 		return false, errors.New("автоматическое fast-forward слияние недоступно; выполните слияние через Почту")
 	}
 	if matched.MergeMode == gitcheck.MergeModeThreeWay {

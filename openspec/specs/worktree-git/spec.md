@@ -442,3 +442,34 @@ Components `desk`, `gitcheck`, and `model` SHALL allow `A4` local Git integratio
 - Test: `web/src/api/desk/commands.test.ts#sends background: true, polls GET /api/commands/{id} from running to succeeded, and resolves`
 - Test: `web/src/api/desk/commands.test.ts#stops background command polling cleanly when AbortSignal fires`
 - Test: `web/src/api/desk/commands.test.ts#preserves backward compatibility for synchronous 200 merge response without command_id`
+
+### Requirement: Линейный многокоммитный диапазон Pair со скоупированным покрытием и повторной проверкой перед слиянием
+
+Компоненты `gitcheck`, `desk-transaction` и `desk-orchestration` SHALL принимать линейную цепочку из одного или нескольких коммитов Pair (`base_sha..tip_sha`) одним проверенным результатом с проверкой области путей и защищённых зон на каждом коммите до приёмки, сохранять неизменяемый снимок диапазона (`base_sha`, `tip_sha`, `tree_sha`, `commits`) в `pair_result_range`, покрывать промежуточные коммиты строго в пределах своего кандидата при автослиянии и слиянии из Почты (включая бесконтактное 3-way слияние при сдвиге целевой ветки), повторно проверять полноту истории, `tree_sha` и линейность цепочки перед слиянием, блокировать все коммиты возвращённого диапазона и сохранять строгий покоммитный режим для результатов без `pair_range`.
+
+#### Scenario: Проверка линейного диапазона Pair до приёмки и неизменяемое сохранение pair_result_range
+
+- **WHEN** разработчик завершает одиночный или многокоммитный Pair-запуск с линейными коммитами в разрешённых путях либо предъявляет ветку с выходом промежуточного коммита за область путей, защищённой зоной A3, merge-коммитом, чужим коммитом, подменённой историей или конфликтом с целевой веткой
+- **THEN** корректный диапазон сохраняется в append-only таблице `pair_result_range` и проецируется в `state.sql`/`state_summary.sql` только для Pair-результатов, а любое нарушение промежуточного коммита или истории останавливает приёмку или эскалирует A3 до слияния
+- Test: `internal/gitcheck/pair_range_test.go#TestInspectPairRangeSingleAndMultiCommitLinear`
+- Test: `internal/gitcheck/pair_range_test.go#TestInspectPairRangeRejectsIntermediateOutOfScopeAndRetainsTouchedPaths`
+- Test: `internal/gitcheck/pair_range_test.go#TestInspectPairRangeRejectsEmptyMergeRewriteAndShallow`
+- Test: `internal/desk/transaction/pair_range_test.go#TestPairSingleAndMultiCommitRangeProjectionAndImmutability`
+- Test: `internal/desk/transaction/pair_range_test.go#TestPairFinishRejectsTamperedHistoryMergeForeignAndIntermediateScope`
+- Test: `internal/desk/transaction/pair_range_test.go#TestPairFinishProtectedZoneIntermediateA3AndMainShift`
+
+#### Scenario: Автослияние, слияние из Почты и 3-way слияние многокоммитного Pair при сдвиге main
+
+- **WHEN** принятый одиночный или многокоммитный Pair (3-6 коммитов) сливается автоматически или через Почту, включая неконфликтный и конфликтный сдвиг целевой ветки `main`
+- **THEN** линейный диапазон проходит автослияние и слияние из Почты (fast-forward и 3-way при чистом сдвиге `main`) с подтверждением A0, а конфликт с `main` блокирует слияние без изменения целевой ветки
+- Test: `internal/gitcheck/pair_merge_range_test.go#TestIntegrationsPairRangeMainShiftThreeWayAndConflict`
+- Test: `internal/desk/orchestration/integration/pair_merge_range_test.go#TestPairMultiCommitAutoMergeAndMailMerge`
+- Test: `internal/desk/orchestration/integration/pair_merge_range_test.go#TestPairRangeMainShiftThreeWayMergeAndConflict`
+
+#### Scenario: Скоупированное покрытие промежуточных SHA, отказ при подмене или возврате и строгий режим без pair_range
+
+- **WHEN** другая задача ссылается на промежуточный SHA принятого Pair, либо перед слиянием подменены история, `tree_sha`, обнаружен merge-коммит, shallow-история или возвращён Pair-результат, либо сливается старый многокоммитный результат без `pair_range`
+- **THEN** промежуточный SHA не считается принятым для другой задачи, все коммиты возвращённого Pair остаются заблокированы, подмена или неполная история останавливают слияние с понятной причиной, а результат без `pair_range` по-прежнему требует подтверждённой приёмки каждого коммита
+- Test: `internal/gitcheck/pair_merge_range_test.go#TestIntegrationsPairRangeScopedCoverageAndLegacyStrictMode`
+- Test: `internal/gitcheck/pair_merge_range_test.go#TestIntegrationsPairRangeRejectsTamperedTreeHistoryMergeBlockedAndShallow`
+- Test: `internal/desk/orchestration/integration/pair_merge_range_test.go#TestPairRangeScopedIsolationBlockedAndLegacyStrict`
