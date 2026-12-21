@@ -61,10 +61,12 @@ export function CausalWavesGraph({
   entities,
   docs,
   onOpenEntity,
+  onOpenComponent,
 }: {
   entities: StreamEntity[];
   docs: KnowledgeDoc[];
   onOpenEntity: (code: string) => void;
+  onOpenComponent?: (nodeId: string) => void;
 }) {
   const [showPlanned, setShowPlanned] = React.useState(false);
   const [selectedCode, setSelectedCode] = React.useState<string | null>(null);
@@ -108,6 +110,26 @@ export function CausalWavesGraph({
 
   const plannedTotal = layout.edges.filter((e) => e.kind === "planned_overlap").length;
 
+  const handleOpenComponent = React.useCallback(
+    (nodeId: string) => {
+      if (onOpenComponent) {
+        onOpenComponent(nodeId);
+        return;
+      }
+      const peer = layout.nodes.find(
+        (node) => node.code !== activeSelected?.code && node.c4Ids.includes(nodeId),
+      );
+      if (peer) {
+        setSelectedCode(peer.code);
+        return;
+      }
+      if (activeSelected) {
+        onOpenEntity(activeSelected.code);
+      }
+    },
+    [onOpenComponent, layout.nodes, activeSelected, onOpenEntity],
+  );
+
   return (
     <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-border bg-surface/92 coss-panel">
       <CausalWavesLegend
@@ -137,6 +159,7 @@ export function CausalWavesGraph({
           nodeMap={nodeMap}
           onSelect={setSelectedCode}
           onOpenEntity={onOpenEntity}
+          onOpenComponent={handleOpenComponent}
         />
       </div>
     </div>

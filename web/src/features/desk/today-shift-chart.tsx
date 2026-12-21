@@ -2,6 +2,7 @@ import * as React from "react";
 import { Check, Copy, GitCommitHorizontal, GitMerge, Sparkles } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import {
   formatClockHM,
   formatClockHMS,
@@ -12,7 +13,6 @@ import {
   type TimelineBucket,
   type TimestampSample,
 } from "@/lib/activity-timeline";
-import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 
 const DEFAULT_SVG_W = 880;
@@ -405,24 +405,25 @@ export function TodayShiftChart({
             <span className="inline-flex items-center gap-1.5"><span className="size-2 rounded-full bg-l3-bar" />{tr("today.shift.legendCommits")}</span>
           </div>
         </div>
-        <div className="inline-flex items-center gap-0.5 rounded-lg border border-border-subtle bg-surface-subtle/80 p-0.5">
-          {presets.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              disabled={item.disabled}
-              data-today-window-preset={item.id}
-              onClick={() => onSelectPreset(item.id)}
-              className={cn(
-                "inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-default",
-                preset === item.id ? "bg-surface text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {item.id === "peak" && <Sparkles className="size-3 text-l4-fg" />}
-              {item.label}
-            </button>
-          ))}
-        </div>
+        <SegmentedTrack role="group" aria-label={tr("today.shift.chartTitle")}>
+          {presets.map((item) => {
+            const isActive = preset === item.id;
+            return (
+              <SegmentedItem
+                key={item.id}
+                active={isActive}
+                aria-pressed={isActive}
+                disabled={item.disabled}
+                data-today-window-preset={item.id}
+                onClick={() => onSelectPreset(item.id)}
+                className="gap-1 px-2 text-[11px]"
+              >
+                {item.id === "peak" && <Sparkles className="size-3 text-l4-fg" />}
+                {item.label}
+              </SegmentedItem>
+            );
+          })}
+        </SegmentedTrack>
       </div>
 
       <ShiftSvgPlot model={model} sample={sample} onScrubTs={setCursorTs} />

@@ -1,3 +1,4 @@
+import * as React from "react";
 import { ArrowLeft, ArrowRight, BookOpen, FileCode2, Layers, LayoutGrid, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
@@ -11,6 +12,7 @@ import {
 import { cn } from "@/lib/cn";
 import { LEVEL_COLOR } from "@/lib/color-coding";
 import { useT } from "@/lib/i18n";
+import { normalizeShortcutKey } from "@/lib/keyboard";
 import { EASE, SPRING, staggerDelay, TRANSITION } from "@/lib/motion";
 import type { RealityGraph } from "@/lib/reality-graph";
 import { entityStateMeta, parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
@@ -108,6 +110,29 @@ function ExposeSheetIcon({ kind }: { kind: DeskSheet["kind"] }) {
   return <Layers className="size-3 shrink-0" />;
 }
 
+function ExposeCardIndexBadge({ idx, isFocused }: { idx: number; isFocused: boolean }) {
+  if (idx < 9) {
+    return (
+      <kbd
+        data-expose-hotkey={idx + 1}
+        className={cn(
+          "flex size-5 items-center justify-center rounded-md border font-mono text-[10px] font-semibold leading-none shrink-0 select-none",
+          isFocused
+            ? "border-border-strong bg-surface-subtle text-foreground shadow-[0_1px_0_var(--border)]"
+            : "border-border bg-surface-subtle text-muted-foreground shadow-[0_1px_0_var(--border-subtle)]",
+        )}
+      >
+        {idx + 1}
+      </kbd>
+    );
+  }
+  return (
+    <span className="flex size-5 items-center justify-center rounded-md border border-border-subtle font-mono text-[10px] font-semibold shrink-0 text-muted-foreground">
+      {idx + 1}
+    </span>
+  );
+}
+
 function ExposeSheetCard(props: {
   sheet: DeskSheet;
   idx: number;
@@ -151,16 +176,7 @@ function ExposeSheetCard(props: {
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
-            <span
-              className={cn(
-                "flex size-5 items-center justify-center rounded-md border font-mono text-[10px] font-semibold shrink-0",
-                isFocused
-                  ? "border-border-strong bg-surface-subtle text-foreground"
-                  : "border-border-subtle text-muted-foreground",
-              )}
-            >
-              {idx + 1}
-            </span>
+            <ExposeCardIndexBadge idx={idx} isFocused={isFocused} />
             <span className={cn("size-1.5 rounded-full shrink-0", meta.dotClass)} />
             <span className="truncate font-mono text-[11.5px] font-semibold text-foreground">
               {meta.kindLabel}
@@ -249,6 +265,38 @@ export function ExposeOverlay(props: ExposeOverlayProps) {
     onReorderSheet,
     onClose,
   } = props;
+
+  React.useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+        if (document.querySelector('[data-slot="dialog-content"], [data-popup-open], [role="menu"]')) return;
+      }
+      const key = normalizeShortcutKey(event);
+      if (!/^[1-9]$/.test(key)) return;
+      const sheet = sheets[Number(key) - 1];
+      if (!sheet) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onFocusSheet(sheet.id);
+      onClose();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [sheets, onFocusSheet, onClose]);
+
   return (
     <div
       role="dialog"

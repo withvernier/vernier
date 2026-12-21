@@ -1,3 +1,4 @@
+import type * as React from "react";
 import {
   ArrowRight,
   BookOpen,
@@ -9,11 +10,13 @@ import {
   Network,
   Plus,
   Search,
+  X,
 } from "lucide-react";
 import { Status } from "@/components/dice/status";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
+import { Kbd } from "@/components/ui/kbd";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { cn } from "@/lib/cn";
@@ -152,11 +155,72 @@ function KnowledgeCatalogCard({
   );
 }
 
+function KnowledgeCatalogSearchBar({
+  filter,
+  isOverlay,
+  searchInputRef,
+  onFilterChange,
+}: {
+  filter: string;
+  isOverlay: boolean;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
+  onFilterChange: (next: string) => void;
+}) {
+  const tr = useT();
+  return (
+    <div
+      className={cn(
+        "shrink-0",
+        isOverlay ? "px-1 pb-3" : "border-b border-border-subtle px-4 py-2.5",
+      )}
+    >
+      <div className="relative">
+        <Search
+          className={cn(
+            "pointer-events-none absolute top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground",
+            isOverlay ? "left-3" : "left-2.5",
+          )}
+        />
+        <Input
+          ref={searchInputRef}
+          data-knowledge-catalog-search="true"
+          value={filter}
+          onChange={(e) => onFilterChange(e.target.value)}
+          placeholder={tr("knowledge.filterCatalogPlaceholder")}
+          className={cn(
+            isOverlay
+              ? "h-9 rounded-lg border-border bg-surface pl-9 pr-9 text-[13px] shadow-xs"
+              : "h-8 rounded-lg pl-8 pr-8 text-[12px] bg-surface-subtle/50 border-border-subtle",
+          )}
+        />
+        {filter ? (
+          <button
+            type="button"
+            aria-label={tr("stream.clearSearchAria")}
+            onClick={() => onFilterChange("")}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground cursor-pointer"
+          >
+            <X className="size-3.5" />
+          </button>
+        ) : (
+          <Kbd
+            aria-hidden="true"
+            className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2"
+          >
+            /
+          </Kbd>
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function KnowledgeCatalogTab({
   filteredDocs,
   openDocIds,
   filter,
   isOverlay,
+  searchInputRef,
   onFilterChange,
   onOpenDoc,
 }: {
@@ -164,37 +228,20 @@ export function KnowledgeCatalogTab({
   openDocIds: string[];
   filter: string;
   isOverlay: boolean;
+  searchInputRef?: React.RefObject<HTMLInputElement | null>;
   onFilterChange: (next: string) => void;
   onOpenDoc: (docQuery: string) => void;
 }) {
   const tr = useT();
+  const trimmedFilter = filter.trim();
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <div
-        className={cn(
-          "shrink-0",
-          isOverlay ? "px-1 pb-3" : "border-b border-border-subtle px-4 py-2.5",
-        )}
-      >
-        <div className="relative">
-          <Search
-            className={cn(
-              "pointer-events-none absolute top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground",
-              isOverlay ? "left-3" : "left-2.5",
-            )}
-          />
-          <Input
-            value={filter}
-            onChange={(e) => onFilterChange(e.target.value)}
-            placeholder={tr("knowledge.filterCatalogPlaceholder")}
-            className={cn(
-              isOverlay
-                ? "h-9 rounded-lg border-border bg-surface pl-9 text-[13px] shadow-xs"
-                : "h-8 rounded-lg pl-8 text-[12px] bg-surface-subtle/50 border-border-subtle",
-            )}
-          />
-        </div>
-      </div>
+      <KnowledgeCatalogSearchBar
+        filter={filter}
+        isOverlay={isOverlay}
+        searchInputRef={searchInputRef}
+        onFilterChange={onFilterChange}
+      />
 
       <ScrollFade
         fadeSize={24}
@@ -203,41 +250,60 @@ export function KnowledgeCatalogTab({
           isOverlay ? "px-1 py-1 pb-8" : "px-4 py-3 pb-5",
         )}
       >
-        {(["spec", "adr", "c4"] as const).map((cat) => {
-          const items = filteredDocs.filter((d) => d.category === cat);
-          if (items.length === 0) return null;
-          const meta = CAT_META[cat];
-          const Icon = meta.icon;
-          return (
-            <section key={cat} className="space-y-2">
-              <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
-                <span className="inline-flex items-center gap-1.5">
-                  <Icon className="size-3" />
-                  {meta.label}
-                </span>
-                <span className="font-mono">{items.length}</span>
-              </div>
-
-              <div
-                className={cn(
-                  isOverlay ? "grid grid-cols-1 gap-2 md:grid-cols-2" : "space-y-1.5",
-                )}
+        {trimmedFilter.length > 0 && filteredDocs.length === 0 ? (
+          <EmptyState
+            data-knowledge-catalog-empty="true"
+            icon={<Search className="size-5 opacity-60" />}
+            title={tr("stream.noMatches")}
+            description={trimmedFilter}
+            action={
+              <Button
+                variant="outline"
+                size="xs"
+                data-knowledge-catalog-reset="true"
+                onClick={() => onFilterChange("")}
               >
-                {items.map((doc) => (
-                  <KnowledgeCatalogCard
-                    key={doc.id}
-                    doc={doc}
-                    cat={cat}
-                    isOpen={openDocIds.some((id) =>
-                      id.toLowerCase().includes(doc.code.toLowerCase()),
-                    )}
-                    onOpenDoc={onOpenDoc}
-                  />
-                ))}
-              </div>
-            </section>
-          );
-        })}
+                {tr("common.reset")}
+              </Button>
+            }
+          />
+        ) : (
+          (["spec", "adr", "c4"] as const).map((cat) => {
+            const items = filteredDocs.filter((d) => d.category === cat);
+            if (items.length === 0) return null;
+            const meta = CAT_META[cat];
+            const Icon = meta.icon;
+            return (
+              <section key={cat} className="space-y-2">
+                <div className="flex items-center justify-between px-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Icon className="size-3" />
+                    {meta.label}
+                  </span>
+                  <span className="font-mono">{items.length}</span>
+                </div>
+
+                <div
+                  className={cn(
+                    isOverlay ? "grid grid-cols-1 gap-2 md:grid-cols-2" : "space-y-1.5",
+                  )}
+                >
+                  {items.map((doc) => (
+                    <KnowledgeCatalogCard
+                      key={doc.id}
+                      doc={doc}
+                      cat={cat}
+                      isOpen={openDocIds.some((id) =>
+                        id.toLowerCase().includes(doc.code.toLowerCase()),
+                      )}
+                      onOpenDoc={onOpenDoc}
+                    />
+                  ))}
+                </div>
+              </section>
+            );
+          })
+        )}
       </ScrollFade>
     </div>
   );

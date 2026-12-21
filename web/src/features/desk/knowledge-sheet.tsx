@@ -15,6 +15,7 @@ import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { KnowledgeAddZoneDialog } from "@/features/desk/knowledge-add-zone-dialog";
 import { KnowledgeRAGSection } from "@/features/desk/knowledge-rag-section";
 import { t, useT } from "@/lib/i18n";
+import { normalizeShortcutKey } from "@/lib/keyboard";
 import {
   KnowledgeCatalogTab,
   KnowledgeZonesTab,
@@ -229,6 +230,40 @@ function useKnowledgeZoneDraft(
   };
 }
 
+function useKnowledgeSearchFocusHotkey(
+  enabled: boolean,
+  searchInputRef: React.RefObject<HTMLInputElement | null>,
+) {
+  React.useEffect(() => {
+    if (!enabled || typeof window === "undefined") return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+        if (document.querySelector('[data-slot="dialog-content"], [data-popup-open], [role="menu"]')) return;
+      }
+      if (normalizeShortcutKey(event) !== "/") return;
+      const input = searchInputRef.current;
+      if (!input) return;
+      event.preventDefault();
+      event.stopPropagation();
+      input.focus();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [enabled, searchInputRef]);
+}
+
 export interface KnowledgeNavigatorSheetProps {
   docs: KnowledgeDoc[];
   isLive: boolean;
@@ -260,6 +295,7 @@ export function KnowledgeNavigatorSheet({
   const [indexOpen, setIndexOpen] = React.useState(initialMode === "rag");
   const [filter, setFilter] = React.useState("");
   const [zoneKind, setZoneKind] = React.useState<ZoneKind>("private");
+  const searchInputRef = React.useRef<HTMLInputElement>(null);
 
   React.useEffect(() => {
     setTab(normalizePrimaryTab(initialMode));
@@ -277,6 +313,7 @@ export function KnowledgeNavigatorSheet({
   );
   const upsertZone = usePostContextZone();
   const draft = useKnowledgeZoneDraft(isLive, zoneKind, upsertZone);
+  useKnowledgeSearchFocusHotkey(!draft.addZoneOpen && !indexOpen && tab === "catalog", searchInputRef);
 
   const filteredDocs = React.useMemo(() => {
     const q = filter.trim().toLowerCase();
@@ -306,6 +343,7 @@ export function KnowledgeNavigatorSheet({
           openDocIds={openDocIds}
           filter={filter}
           isOverlay={isOverlay}
+          searchInputRef={searchInputRef}
           onFilterChange={setFilter}
           onOpenDoc={onOpenDoc}
         />

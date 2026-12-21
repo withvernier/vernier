@@ -153,6 +153,7 @@ interface CausalWavesInspectorProps {
   nodeMap: Map<string, CausalWaveNode>;
   onSelect: (code: string) => void;
   onOpenEntity: (code: string) => void;
+  onOpenComponent?: (nodeId: string) => void;
 }
 
 export function CausalWavesInspector({
@@ -162,6 +163,7 @@ export function CausalWavesInspector({
   nodeMap,
   onSelect,
   onOpenEntity,
+  onOpenComponent,
 }: CausalWavesInspectorProps) {
   const asideRef = useScrollFadeCallback<HTMLElement>("y", { fadeSize: 24 });
   return (
@@ -203,9 +205,17 @@ export function CausalWavesInspector({
             {selectedBlast && selectedBlast.c4Nodes.length > 0 && (
               <div className="flex flex-wrap gap-1 pt-0.5">
                 {selectedBlast.c4Nodes.map((n) => (
-                  <span key={n.id} className="rounded border border-border-subtle bg-surface-subtle/60 px-1.5 py-0.5 font-mono text-[10px] text-c4-fg">
-                    {n.id}
-                  </span>
+                  <button
+                    key={n.id}
+                    type="button"
+                    data-causal-c4-badge={n.id}
+                    title={n.label ? `${n.label} (${n.id})` : n.id}
+                    onClick={() => onOpenComponent?.(n.id)}
+                    className="inline-flex items-center gap-1 rounded border border-c4-border/70 bg-c4-bg/70 px-1.5 py-0.5 font-mono text-[10px] text-c4-fg transition-colors hover:border-c4-border hover:bg-c4-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring)] cursor-pointer"
+                  >
+                    <span>{n.id}</span>
+                    <ArrowUpRight className="size-2.5 opacity-70" />
+                  </button>
                 ))}
               </div>
             )}

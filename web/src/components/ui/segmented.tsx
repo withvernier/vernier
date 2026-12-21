@@ -14,8 +14,9 @@ export function SegmentedTrack({
     <div
       data-slot="segmented-track"
       className={cn(
-        "inline-flex h-7 items-center gap-0.5 rounded-lg border border-border/70 bg-surface-subtle p-0.5 select-none",
-        "dark:bg-black/24 dark:border-white/[0.08]",
+        "inline-flex h-7 items-center gap-0.5 rounded-lg border p-0.5 select-none",
+        "border-[color-mix(in_oklch,var(--border)_75%,transparent)] bg-[color-mix(in_oklch,var(--surface-subtle)_88%,var(--canvas))]",
+        "dark:border-[color-mix(in_oklch,var(--border)_85%,transparent)] dark:bg-[color-mix(in_oklch,var(--canvas)_72%,var(--surface))]",
         className,
       )}
       {...props}
@@ -44,7 +45,11 @@ export function SegmentedItem({
         "focus-visible:ring-2 focus-visible:ring-[var(--ring)]",
         "disabled:pointer-events-none disabled:opacity-45",
         active
-          ? "bg-surface text-foreground shadow-xs ring-1 ring-border-subtle/70 dark:bg-white/[0.11] dark:ring-white/[0.08] dark:shadow-[0_1px_2px_oklch(0_0_0/35%)]"
+          ? [
+              "bg-surface text-foreground shadow-xs ring-1 ring-[color-mix(in_oklch,var(--border-subtle)_80%,var(--border))]",
+              "dark:bg-[color-mix(in_oklch,var(--surface-subtle)_92%,var(--foreground))] dark:ring-[color-mix(in_oklch,var(--border)_90%,transparent)]",
+              "dark:shadow-[0_1px_2px_color-mix(in_oklch,var(--canvas)_75%,transparent)]",
+            ]
           : "text-muted-foreground hover:text-foreground",
         className,
       )}
