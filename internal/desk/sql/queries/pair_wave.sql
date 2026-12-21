@@ -143,3 +143,14 @@ ORDER BY u.id ASC;
 SELECT session_mode, tainted, taint_source, tainted_at, taint_endorsed_at, taint_endorsed_by
 FROM work_run
 WHERE id = $1;
+
+-- name: PairInsertResultRange :exec
+INSERT INTO pair_result_range (request_id, repo, base_sha, tip_sha, tree_sha, commits)
+VALUES ($1, $2, $3, $4, $5, sqlc.arg(commits)::jsonb);
+
+-- name: PairFindBlockedCommit :one
+SELECT c.sha::text AS sha, i.number, COALESCE(r.part, '')::text AS part, COALESCE(d.verdict, 'review')::text AS status
+FROM review_request r JOIN item i ON i.task_id = r.task_id LEFT JOIN decision d ON d.request_id = r.id LEFT JOIN pair_result_range pr ON pr.request_id = r.id
+CROSS JOIN LATERAL (SELECT r.commits ->> sqlc.arg(repo)::text AS sha UNION SELECT jsonb_array_elements_text(COALESCE(pr.commits, '[]'::jsonb)) AS sha) c
+WHERE r.part IS NOT NULL AND (i.repo = sqlc.arg(repo)::text OR pr.repo = sqlc.arg(repo)::text) AND c.sha = ANY(sqlc.arg(commits)::text[]) AND (r.task_id <> sqlc.arg(task_id)::uuid OR d.verdict = 'return')
+ORDER BY r.id DESC LIMIT 1;

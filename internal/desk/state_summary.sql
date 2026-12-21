@@ -116,7 +116,11 @@ SELECT jsonb_build_object(
                  FROM (SELECT DISTINCT ON (check_key) id,run_id,check_key,source,code_sha,passed,exit_code,duration_ms,evidence_ref,observed_at
                        FROM run_check_outcome
                        WHERE task_id=pc.task_id AND plan_rev=pc.plan_rev AND part=pc.part
-                       ORDER BY check_key, id DESC) o)) ORDER BY substring(pc.part,2)::int)
+                       ORDER BY check_key, id DESC) o))
+                 || coalesce((select jsonb_build_object('pair_range', jsonb_build_object(
+                      'base_sha', prg.base_sha, 'tip_sha', prg.tip_sha, 'tree_sha', prg.tree_sha, 'commits', prg.commits))
+                    from pair_result_range prg where prg.request_id=a.request_id), '{}'::jsonb)
+                 ORDER BY substring(pc.part,2)::int)
            FROM part_criterion pc JOIN criterion c USING(task_id,code,revision)
            JOIN plan_part pp ON (pp.task_id,pp.plan_rev,pp.part)=(pc.task_id,pc.plan_rev,pc.part)
            LEFT JOIN submission plan_sub ON plan_sub.request_id=st.request_id
@@ -168,6 +172,9 @@ SELECT jsonb_build_object(
                  'created_at', dc.created_at
                ) ORDER BY dc.id))
                from review_diff_comment dc where dc.request_id=r.id having count(*) > 0),'{}'::jsonb)
+            || coalesce((select jsonb_build_object('pair_range', jsonb_build_object(
+                 'base_sha', prg.base_sha, 'tip_sha', prg.tip_sha, 'tree_sha', prg.tree_sha, 'commits', prg.commits))
+               from pair_result_range prg where prg.request_id=r.id),'{}'::jsonb)
             ORDER BY r.id DESC)
            FROM review_request r LEFT JOIN decision dd ON r.id=dd.request_id
            LEFT JOIN submission s ON s.request_id=r.id WHERE r.task_id=st.id) AS history

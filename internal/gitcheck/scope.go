@@ -237,15 +237,26 @@ func checkWorktreeFile(root, name string) error {
 
 // CheckDiff compares the two commit trees independently of the index and checkout.
 func (r Repository) CheckDiff(ctx context.Context, base, head string, scope []string) error {
+	_, err := r.CheckDiffPaths(ctx, base, head, scope)
+	return err
+}
+
+// CheckDiffPaths compares the two commit trees, validates allowed paths and file modes,
+// and returns the sorted list of changed paths.
+func (r Repository) CheckDiffPaths(ctx context.Context, base, head string, scope []string) ([]string, error) {
 	allowed, err := exactScope(scope)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, sha := range []string{base, head} {
 		if err := r.CheckCommit(ctx, sha); err != nil {
-			return err
+			return nil, err
 		}
 	}
+	return r.diffPathsAllowed(ctx, base, head, allowed)
+}
+
+func (r Repository) diffPathsAllowed(ctx context.Context, base, head string, allowed pathSet) ([]string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 	defer cancel()
 	cmd := r.gitCommand(ctx, "-c", "core.fsmonitor=false", "diff", "--raw", "--no-renames", "-z",
@@ -253,27 +264,34 @@ func (r Repository) CheckDiff(ctx context.Context, base, head string, scope []st
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
 	out, err := cmd.Output()
 	if err != nil {
-		return errors.New("не удалось сравнить деревья коммитов Git")
+		return nil, errors.New("не удалось сравнить деревья коммитов Git")
 	}
+	seen := map[string]bool{}
+	var paths []string
 	// Without rename detection each record has one header and one unquoted path.
 	for rest := string(out); rest != ""; {
 		header, tail, _ := strings.Cut(rest, "\x00")
 		name, next, ok := strings.Cut(tail, "\x00")
 		fields := strings.Fields(header)
 		if !ok || len(fields) != 5 || !strings.HasPrefix(header, ":") {
-			return errors.New("не удалось разобрать список изменений Git")
+			return nil, errors.New("не удалось разобрать список изменений Git")
 		}
 		if err := allowed.checkAllowed(name); err != nil {
-			return err
+			return nil, err
 		}
 		switch fields[1] {
 		case "000000", "100644", "100755":
 		case "120000":
-			return fmt.Errorf("изменение символической ссылки %q запрещено", name)
+			return nil, fmt.Errorf("изменение символической ссылки %q запрещено", name)
 		default:
-			return fmt.Errorf("неподдерживаемый тип файла %q", name)
+			return nil, fmt.Errorf("неподдерживаемый тип файла %q", name)
+		}
+		if !seen[name] {
+			seen[name] = true
+			paths = append(paths, name)
 		}
 		rest = next
 	}
-	return nil
+	slices.Sort(paths)
+	return paths, nil
 }

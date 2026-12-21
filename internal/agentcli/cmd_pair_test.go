@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -12,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"vernier/internal/agentcli/deskcmd"
 )
 
 func initPairTestRepoWithWorktree(t *testing.T) (mainDir, wtDir, mainSHA, wtSHA string) {
@@ -191,5 +194,73 @@ func TestPairFinishReportsMultipleActiveRunsWhenOmittedFromMainRepo(t *testing.T
 	_, err := c.pairFinishCmd(t.Context(), "", []string{"--checks-passed=true"})
 	if err == nil || !strings.Contains(err.Error(), "1011") || !strings.Contains(err.Error(), "1012") {
 		t.Fatalf("expected ambiguity error listing active run IDs, got %v", err)
+	}
+}
+
+func TestPairFinishShowsCommitListAndAggregateDiffBeforeRequest(t *testing.T) {
+	mainDir, wtDir, mainSHA, firstSHA := initPairTestRepoWithWorktree(t)
+	runGit := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", wtDir}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test", "GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test", "GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v (%s)", args, err, string(out))
+		}
+		return strings.TrimSpace(string(out))
+	}
+	if err := os.WriteFile(filepath.Join(wtDir, "b.txt"), []byte("step two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "b.txt")
+	runGit("commit", "-m", "second step")
+	secondSHA := runGit("rev-parse", "HEAD")
+
+	t.Chdir(mainDir)
+	var preview bytes.Buffer
+	prevOut := deskcmd.PairPreviewOut
+	deskcmd.PairPreviewOut = &preview
+	t.Cleanup(func() { deskcmd.PairPreviewOut = prevOut })
+
+	var previewBeforePost string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/api/hook/binding":
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"bindings": []map[string]any{
+					{
+						"run_id":        1083,
+						"session_mode":  "pair",
+						"worktree_path": wtDir,
+						"branch":        "pair/demo",
+						"base_sha":      mainSHA,
+					},
+				},
+			})
+		case r.Method == http.MethodPost && r.URL.Path == "/api/pair/finish":
+			previewBeforePost = preview.String()
+			_, _ = io.Copy(w, r.Body)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	c := client{origin: srv.URL, http: srv.Client()}
+
+	got, err := c.pairFinishCmd(t.Context(), "", []string{"--run", "1083", "--checks-passed=true"})
+	if err != nil {
+		t.Fatalf("pairFinishCmd failed: %v", err)
+	}
+	if got["sha"] != secondSHA {
+		t.Fatalf("sha = %v, want %s", got["sha"], secondSHA)
+	}
+	for _, want := range []string{firstSHA[:7], secondSHA[:7], "pair change", "second step", "a.txt", "b.txt", "коммитов: 2"} {
+		if !strings.Contains(previewBeforePost, want) {
+			t.Fatalf("expected pre-acceptance preview to contain %q, got:\n%s", want, previewBeforePost)
+		}
 	}
 }
