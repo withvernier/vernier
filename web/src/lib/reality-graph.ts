@@ -16,3 +16,20 @@ export { extractAffectedPlanContext } from "./reality-graph/affected-plan";
 export type {
   AffectedC4Item, AffectedSpecItem, AffectedAdrItem, AffectedPlanContext,
 } from "./reality-graph/affected-plan";
+export {
+  ALL_NODE_KINDS,
+  KIND_LENS_PRESETS,
+  buildC4RelationGraph,
+  buildRouteStepBadges,
+  collectRouteEdgeMatches,
+  computeReachability,
+  filterByKindLens,
+  findShortestRoute,
+} from "./reality-graph/query";
+export type {
+  KindLensPresetId,
+  KindLensResult,
+  ReachDirection,
+  ReachabilityResult,
+  RouteProbeResult,
+} from "./reality-graph/query";
