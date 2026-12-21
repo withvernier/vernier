@@ -2,7 +2,11 @@
 # Package the standalone PostgreSQL binaries from the pinned universal Postgres.app image.
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/app-destination.sh"
+
 TARGET_DIR="${1:?Usage: bundle-postgres.sh <target-postgres-dir>}"
+reject_unsafe_rm_target "$TARGET_DIR"
 CACHE_DIR="${VRN_PG_CACHE_DIR:-$HOME/.vernier/runtime}"
 DMG_NAME="Postgres-2.9.7-17.dmg"
 DMG_URL="https://github.com/PostgresApp/PostgresApp/releases/download/v2.9.7/$DMG_NAME"
@@ -36,7 +40,9 @@ cleanup() {
       hdiutil detach -force -quiet "$MOUNT_DIR" || return 1
     fi
   fi
-  rm -rf "$WORK_DIR"
+  if [[ -n "${WORK_DIR:-}" && -d "$WORK_DIR" ]]; then
+    reject_unsafe_rm_target "$WORK_DIR" && rm -rf -- "$WORK_DIR"
+  fi
 }
 trap cleanup EXIT
 mkdir "$MOUNT_DIR"
@@ -134,6 +140,7 @@ for tool in postgres initdb pg_ctl pg_dump psql; do
   fi
 done
 
-rm -rf "$TARGET_DIR"
+reject_unsafe_rm_target "$TARGET_DIR"
+rm -rf -- "$TARGET_DIR"
 mkdir -p "$(dirname "$TARGET_DIR")"
 mv "$STAGED" "$TARGET_DIR"

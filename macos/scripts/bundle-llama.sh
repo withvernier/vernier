@@ -7,11 +7,15 @@
 #   4. Offline fallback to local PATH / Homebrew llama-server with @loader_path relocation
 set -euo pipefail
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+source "$SCRIPT_DIR/app-destination.sh"
+
 DEST_DIR="${1:-}"
 if [[ -z "$DEST_DIR" ]]; then
   echo "Usage: $0 <dest-llama-dir>" >&2
   exit 2
 fi
+reject_unsafe_rm_target "$DEST_DIR"
 
 LLAMA_VERSION="b13050"
 ARCH="$(uname -m)"
@@ -38,7 +42,8 @@ bundle_from_binary() {
   src_bin_dir="$(dirname "$real_bin")"
   src_prefix_lib="$(cd "$src_bin_dir/.." 2>/dev/null && pwd)/lib"
 
-  rm -rf "$dest_dir"
+  reject_unsafe_rm_target "$dest_dir"
+  rm -rf -- "$dest_dir"
   mkdir -p "$dest_dir"
   cp -L "$real_bin" "$dest_dir/llama-server"
   chmod 755 "$dest_dir/llama-server"
@@ -212,7 +217,7 @@ fi
 if [[ "${VRN_LLAMA_NO_DOWNLOAD:-0}" != "1" ]]; then
   echo "  -> Downloading verified portable llama.cpp $LLAMA_VERSION (macos-$LLAMA_ARCH)..."
   TMP_DIR="$(mktemp -d)"
-  trap 'rm -rf "$TMP_DIR"' EXIT
+  trap 'if [[ -n "${TMP_DIR:-}" && -d "$TMP_DIR" ]]; then reject_unsafe_rm_target "$TMP_DIR" && rm -rf -- "$TMP_DIR"; fi' EXIT
   ARCHIVE_PATH="$TMP_DIR/$ASSET_NAME"
   if curl -fsSL --retry 2 --connect-timeout 15 "$ASSET_URL" -o "$ARCHIVE_PATH"; then
     ACTUAL_SHA="$(shasum -a 256 "$ARCHIVE_PATH" | awk '{print $1}')"
@@ -230,9 +235,11 @@ if [[ "${VRN_LLAMA_NO_DOWNLOAD:-0}" != "1" ]]; then
     chmod 755 "$EXTRACTED_BIN"
     mkdir -p "$CACHE_ROOT"
     STAGE_CACHE="$CACHE_ROOT/.llama-${LLAMA_VERSION}-macos-${LLAMA_ARCH}.tmp.$$"
-    rm -rf "$STAGE_CACHE"
+    reject_unsafe_rm_target "$STAGE_CACHE"
+    rm -rf -- "$STAGE_CACHE"
     bundle_from_binary "$EXTRACTED_BIN" "$STAGE_CACHE"
-    rm -rf "$CACHED_LLAMA"
+    reject_unsafe_rm_target "$CACHED_LLAMA"
+    rm -rf -- "$CACHED_LLAMA"
     mv "$STAGE_CACHE" "$CACHED_LLAMA"
     bundle_from_binary "$CACHED_LLAMA/llama-server" "$DEST_DIR"
     exit 0
