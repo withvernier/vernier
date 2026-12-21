@@ -30,7 +30,7 @@
 | :--- | :--- | :--- |
 | `react`, `react-dom` | `^19.0.0` | UI-компоненты Sliding Desk (`web/src/`). |
 | `vite`, `@vitejs/plugin-react` | `^6.2.0`, `^4.3.4` | Сборка продакшн-бандла в `internal/desk/ui/` и HMR-сервер (`bun run dev`) с автоматическим прокси `Authorization: Bearer` на `vrn-desk`. |
-| `tailwindcss`, `@tailwindcss/vite` | `^4.0.0` | Стилизация, палитра Quiet Luxury **OKLCH** (`src/styles/globals.css`), светлая и тёмная темы. |
+| `tailwindcss`, `@tailwindcss/vite` | `^4.0.0` | Стилизация, палитра **Quiet Precision** (12 адаптивных OKLCH-тем WCAG AA+, `src/styles/globals.css`, `themes.css`, `themes-extended.css`). |
 | `@base-ui/react`, `class-variance-authority`, `clsx`, `tailwind-merge` | `^1.0.0`, `^0.7.1`, `^2.1.1`, `^3.7.3` | Доступные базовые примитивы UI (диалоги, меню, вкладки, тултипы) в `web/src/components/ui/`. |
 | `motion` | `^15.0.2` | Физические пружины и переходы скользящих листов (`src/lib/motion.ts`), поддержка `prefers-reduced-motion`. |
 | `@tanstack/react-query`, `@tanstack/react-virtual`, `orval` | `^5.66.0`, `^3.15.3`, `^7.8.0` | Кеширование состояния `/api/*`, виртуализация длинных списков и кодогенерация типизированного TypeScript-клиента (`src/api/generated/`) из `web/openapi.json`. |

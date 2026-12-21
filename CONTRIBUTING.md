@@ -101,12 +101,17 @@ Before submitting a part (and before committing), all relevant checks must pass:
 | Check | Command | Pass Criteria / Budget |
 | :--- | :--- | :--- |
 | **Go unit & integration + race** | `go vet ./... && go test -race ./...` | 0 errors, 0 data races (`TestDeskPostgres` requires `pg_config`). |
+| **Critical Go lint** | `make lint-critical` | 0 issues across `bodyclose`, `errcheck`, and `ineffassign`. |
+| **Diff-scoped Go lint** | `make lint-diff` | 0 new `golangci-lint` issues introduced relative to `main` (`LINT_BASE`). |
 | **Pages generator** | `go vet -tags pagesgen ./scripts/... && go test -race -tags pagesgen ./scripts/...` | 100% PASS, 0 broken links, 0 stale references. |
-| **Web UI TypeScript, build & tests** | `cd web && ./node_modules/.bin/tsc --noEmit && bun run build && bun test` | 0 TypeScript errors, clean Vite 6 build into `internal/desk/ui/`, all unit tests (including `reality-graph.test.ts`) passing. |
+| **Web UI TypeScript, build & tests** | `cd web && ./node_modules/.bin/tsc --noEmit && bun run build && bun test` | 0 TypeScript errors, clean Vite 6 build into `internal/desk/ui/`, all unit tests passing (including `reality-graph.test.ts`). |
+| **12 OKLCH themes & 9-locale i18n parity** | `cd web && bun test test/theme-semantic-harmony.test.ts test/i18n.test.ts test/i18n-parity.test.ts` | WCAG AA+ semantic contrast across all 12 adaptive OKLCH themes and strict 9-locale i18n parity with zero hardcoded `locale === "ru"` branches. |
 | **OpenAPI / Orval sync** | `go run scripts/gen_openapi.go -out web/openapi.json && cd web && bun run generate:api` | Whenever Huma v2 routes or schemas change, `web/openapi.json` and `web/src/api/generated/` are regenerated. |
-| **C4 Architecture & OpenSpec** | `vrn agent arch check` | 0 C3 dependency violations; all traces and OpenSpec specs valid. |
-| **Code erosion budget** | `vrn agent arch check -erosion` | **<= 600 lines/file**, **<= 120 lines/function**, **<= 15% clone ratio** (6-line window) in production Go code. |
-| **AST test protection** | `vrn agent test-guard -base main -worktree` | `findings: []` -- deleting tests, adding `t.Skip*`/`.skip`, or cutting assertions in half is forbidden. |
+| **OpenSpec & 16 `INV-*` invariants** | `vrn agent spec validate` | `valid: true`, 0 warnings; validates all 8 OpenSpec specs, 45 ADRs, and all 16 `INV-001..INV-016` invariants with filesystem verification of `- Test:` / `- Property:` paths (`ADR-0044`). |
+| **C4 Architecture & Reflexion** | `vrn agent arch check -reflexion -strict` | 0 C3 dependency violations; all 119 traces, 24 components, and OpenSpec contracts valid. |
+| **Code erosion & dual-contour budget** | `vrn agent arch check -erosion` | **<= 600 lines/file**, **<= 120 lines/function**, **`max_nesting <= 7`** (actual `6`), **`max_cognitive_complexity <= 60`** (actual peak `58`), **<= 15% clone ratio** (6-line window), plus non-blocking dual-contour risk telemetry (`DualContourSummary`, `ADR-0037`). |
+| **Diff-scoped AST mutation gate** | `vrn agent evaluate -mutate -mutate-base <base-sha> ...` | Fail-closed Go AST mutation testing strictly on changed diff lines (`dirty_after_eval == false`), included in canonical `EvidenceSHA256` (`ADR-0036`). |
+| **AST test protection & escape hatch** | `vrn agent test-guard -base main -worktree` / `vrn agent ask -reason spec_test_conflict` | `findings: []` -- deleting tests, adding `t.Skip*`/`.skip`, or cutting assertions in half is forbidden. When a spec and a test genuinely contradict, use the blameless `vrn agent ask -reason spec_test_conflict` valve (`ADR-0033`). |
 | **Doc-gardening audit** | `vrn doctor -garden` | Read-only freshness audit of OpenSpec, ADRs, C4, and docs. |
 | **VitePress portal build** | `make pages` | 0 dead links (`ignoreDeadLinks: false`), 0 Vue compiler warnings, `.nojekyll` generated. |
 
@@ -115,7 +120,7 @@ Before submitting a part (and before committing), all relevant checks must pass:
 Any change to the **Web UI (`web/`)** or **documentation portal (`docs-site/`, `scripts/pagesgen/`, `docs/dev/`)** requires visual verification in headless Chrome via CDP:
 
 1. Build the artifact (`make web-build && make build` for UI, or `make pages` for the docs portal).
-2. Start a local server on a temporary port (for example, `127.0.0.1:18803`) and capture screenshots of key screens in **both dark and light themes** at desktop (`1440x900`) and mobile/narrow (`390x844` / `520x920`) viewports.
+2. Start a local server on a temporary port (for example, `127.0.0.1:18803`) and capture screenshots of key screens across **light and dark adaptive OKLCH themes** (12 themes total, WCAG AA+) at desktop (`1440x900`) and mobile/narrow (`390x844` / `520x920`) viewports.
 3. Inspect visually for zero horizontal overflow (`scrollWidth <= innerWidth`), clean SVG/Mermaid diagrams and `DeskFlowLines` curves, readable contrast, and zero console errors.
 4. Stop the temporary server and do not commit generated portal artifacts (`docs-site/content`, `docs-site/.vitepress/dist`, `docs-site/node_modules`).
 
