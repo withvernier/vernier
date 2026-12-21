@@ -114,9 +114,20 @@ func (m *workspacePreviews) monitor(key previewKey, p *previewProcess, port stri
 		if err == nil {
 			_ = conn.Close()
 		}
+		select {
+		case <-p.done:
+			return
+		default:
+		}
 		_, rootErr := os.Stat(p.root)
 		m.mu.Lock()
-		if m.items[key] != p {
+		select {
+		case <-p.done:
+			m.mu.Unlock()
+			return
+		default:
+		}
+		if m.items[key] != p || p.state.Status == "failed" || p.state.Port == 0 {
 			m.mu.Unlock()
 			return
 		}
