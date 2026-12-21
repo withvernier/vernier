@@ -195,6 +195,7 @@ func TestTokenizeShellRedirections(t *testing.T) {
 				{Op: "<<<", Raw: `"hello"`, Target: "hello", Writes: false},
 			},
 		},
+		{name: "closed quoted dash heredoc", input: "cat <<-'EOF'\n\thello\n\tEOF", wantArgs: []string{"cat"}, wantRedirs: []Redirection{{Op: "<<-", Raw: "'EOF'", Target: "EOF"}}},
 	}
 
 	for _, tc := range tests {
@@ -536,6 +537,7 @@ func TestTokenizeAndUnwrapFailClosedErrors(t *testing.T) {
 		{"unterminated param expansion", `echo ${FOO`},
 		{"unterminated subshell", `(git status`},
 		{"unterminated heredoc", "cat <<EOF\nhello\n"},
+		{"unterminated dash heredoc", "cat <<-EOF\n\thello\n"},
 		{"leading pipe", `| cat`},
 		{"trailing pipe", `git status |`},
 		{"trailing and", `git status &&`},
