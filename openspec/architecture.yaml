@@ -305,3 +305,5 @@ traces:
   - {component: desk-orchestration, file: internal/desk/orchestration/reports/activity_timeline.go, symbol: ReadActivityTimeline, test: internal/desk/orchestration/reports/activity_timeline_test.go#TestReadActivityTimelineEmptyAndSyntheticGitRepo}
   - {component: ui-api, file: web/src/lib/activity-timeline.ts, symbol: buildActivityTimeline, test: "web/src/lib/activity-timeline.test.ts#computes overlapping runs, active open runs (end_ts=null), peak concurrency, and effective parallelism"}
   - {component: ui-api, file: web/src/lib/reality-graph/query.ts, symbol: computeReachability, test: "web/src/lib/reality-graph/query.test.ts#traverses upstream, downstream, and both directions with exact hop distances and counts"}
+  - {component: agent, file: internal/agentcli/deskcmd/cmd_ask.go, symbol: NormalizeAskReason, test: internal/agentcli/cmd_ask_test.go#TestAskReasonSpecTestConflict}
+  - {component: agent, file: internal/agentcli/deskcmd/friction_cmd.go, symbol: buildFrictionSubmitPayload, test: internal/agentcli/cmd_ask_test.go#TestFrictionSpecTestConflictCategory}

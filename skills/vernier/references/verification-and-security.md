@@ -104,6 +104,17 @@ rm -f /tmp/ev1.json /tmp/ev2.json
   vrn agent arch check -reflexion -strict && vrn agent arch check -erosion -base <base> && vrn agent test-guard -worktree
   ```
 
+## Принцип `A0-as-Oracle` и протокол Escape Hatch (`ADR-0033`)
+
+- **A0-as-Oracle, LLM-as-Advisor**: детерминированные проверки A0 (`evaluate` по `tree_sha`, `test-guard`, `spec validate`, `arch check -reflexion -strict`, `arch check -erosion`) всегда остаются конечным арбитром. LLM-исполнитель, субагент и Координатор выступают советниками и никогда не подменяют, не переопределяют и не компенсируют провал A0 текстовым саморевью (даже при `control_level = a3 | a4`).
+- **Обязательный blameless Escape Hatch (`spec_test_conflict`)**: если спецификация OpenSpec, существующий тест и требование задачи противоречат друг другу:
+  1. Запрещено изменять, удалять или ослаблять тест ради «зелёного» прогона либо вставлять обходы под тестовые входы.
+  2. Немедленно останови правки и эскалируй конфликт с вариантами разрешения:
+     ```text
+     vrn agent ask VRN-N -rev N -reason spec_test_conflict -title "..." -body "..." -option "..." -option "..."
+     ```
+  3. При системном или повторяющемся противоречии дополнительно зафиксируй его без штрафа через `vrn agent friction VRN-N -category spec_test_conflict -summary "..."`.
+
 ## Защита тестов и локальный аудит
 
 - `test-guard [-base SHA] [-head SHA | -worktree] [-dir PATH]` — проверяет, что изменения не ослабляют тесты (удаление проверок, skip, ослабление assertions). Перед сдачей прогони `test-guard -base <branch-base> -head HEAD` (или `-worktree`); **если `main` ушёл вперёд с несвязанными тестами, передавай в `-base` именно базовый SHA ветки**, а не `main`.

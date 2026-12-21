@@ -12,16 +12,20 @@ import (
 	"vernier/internal/agentcli/deskclient"
 )
 
+// FrictionCategorySpecTestConflict marks a blameless conflict between OpenSpec, tests, and task requirements (ADR-0033).
+const FrictionCategorySpecTestConflict = "spec_test_conflict"
+
 var validCLIFricCategories = map[string]bool{
-	"skill_unclear":       true,
-	"cli_ergonomics":      true,
-	"hook_false_positive": true,
-	"path_conflict":       true,
-	"missing_context":     true,
-	"slow_tests":          true,
-	"env_tooling":         true,
-	"spec_ambiguity":      true,
-	"none":                true,
+	"skill_unclear":                  true,
+	"cli_ergonomics":                 true,
+	"hook_false_positive":            true,
+	"path_conflict":                  true,
+	"missing_context":                true,
+	"slow_tests":                     true,
+	"env_tooling":                    true,
+	"spec_ambiguity":                 true,
+	FrictionCategorySpecTestConflict: true,
+	"none":                           true,
 }
 
 var validCLIFricSeverities = map[string]bool{
@@ -37,6 +41,8 @@ type FrictionSubmitOptions struct {
 	RunID      int64
 	Profile    string
 	SkillSHA   string
+	// Category must be one of the supported blameless friction categories,
+	// including spec_test_conflict (ADR-0033) or none.
 	Category   string
 	Severity   string
 	Summary    string
@@ -123,7 +129,7 @@ func buildFrictionSubmitPayload(opts FrictionSubmitOptions) (frictionSubmitPaylo
 	}
 	cat := strings.ToLower(strings.TrimSpace(opts.Category))
 	if !validCLIFricCategories[cat] {
-		return frictionSubmitPayload{}, errors.New("укажите допустимую категорию -category (skill_unclear, cli_ergonomics, hook_false_positive, path_conflict, missing_context, slow_tests, env_tooling, spec_ambiguity, none)")
+		return frictionSubmitPayload{}, errors.New("укажите допустимую категорию -category (skill_unclear, cli_ergonomics, hook_false_positive, path_conflict, missing_context, slow_tests, env_tooling, spec_ambiguity, spec_test_conflict, none)")
 	}
 	sev := strings.ToLower(strings.TrimSpace(opts.Severity))
 	if sev == "" {

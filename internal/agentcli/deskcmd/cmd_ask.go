@@ -2,11 +2,18 @@ package deskcmd
 
 import (
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"unicode/utf8"
 	"vernier/internal/agentcli/deskclient"
 )
+
+const AskReasonSpecTestConflict = "spec_test_conflict"
+
+var validAskReasons = map[string]bool{
+	AskReasonSpecTestConflict: true,
+}
 
 type AskCmd struct {
 	Task            string   `arg:"" help:"Ключ задачи VRN-N."`
@@ -14,14 +21,46 @@ type AskCmd struct {
 	Part            string   `help:"Ключ части плана (например R1)."`
 	Title           string   `help:"Заголовок вопроса."`
 	Body            string   `help:"Текст вопроса или '-' для чтения из stdin."`
+	Reason          string   `name:"reason" help:"Причина эскалации (поддерживается: spec_test_conflict — конфликт между OpenSpec, тестом и задачей; ADR-0033)."`
 	Option          []string `name:"option" sep:"none" help:"Вариант ответа (повторяемый флаг)."`
 	Recommend       string   `name:"recommend" help:"Рекомендуемый вариант ответа (должен точно совпадать с одним из -option)."`
 	RecommendReason string   `name:"recommend-reason" help:"Причина рекомендации (одна строка до 240 символов)."`
 	Affects         []string `name:"affects" sep:"none" help:"Влияние на задачу (VRN-M[=OPTION][:REASON])."`
 }
 
+// NormalizeAskReason validates and normalizes the optional -reason flag for ask.
+func NormalizeAskReason(raw string) (string, error) {
+	reason := strings.ToLower(strings.TrimSpace(raw))
+	if reason == "" {
+		return "", nil
+	}
+	if !validAskReasons[reason] {
+		return "", fmt.Errorf("недопустимая причина -reason %q (поддерживается: %s)", strings.TrimSpace(raw), AskReasonSpecTestConflict)
+	}
+	return reason, nil
+}
+
+func formatAskBodyWithReason(body, reason string) string {
+	if reason == "" {
+		return body
+	}
+	tag := "[" + reason + "]"
+	trimmed := strings.TrimSpace(body)
+	if strings.HasPrefix(trimmed, tag) {
+		return trimmed
+	}
+	if trimmed == "" {
+		return tag
+	}
+	return tag + "\n\n" + trimmed
+}
+
 func (c *AskCmd) Run(r *Context) error {
 	if err := deskclient.ValidateTaskRevFlags("ask", c.Task, c.Rev); err != nil {
+		return err
+	}
+	reason, err := NormalizeAskReason(c.Reason)
+	if err != nil {
 		return err
 	}
 	options, affects, err := parseAskFlags(c.Option, c.Affects)
@@ -58,7 +97,7 @@ func (c *AskCmd) Run(r *Context) error {
 		"rev":     c.Rev,
 		"task":    t.ID,
 		"title":   title,
-		"body":    body,
+		"body":    formatAskBodyWithReason(body, reason),
 		"options": options,
 	}
 	if recommend != "" {
