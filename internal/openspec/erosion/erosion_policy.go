@@ -23,13 +23,24 @@ type PlanPreflightOptions struct {
 	ErosionLimitLines int
 }
 
+// AntiFragmentationPolicy configures optional non-blocking thresholds for
+// dual-contour over-fragmentation detection.
+type AntiFragmentationPolicy struct {
+	MicroFileLines    *int     `yaml:"micro_file_lines"`
+	MinDirFiles       *int     `yaml:"min_dir_files"`
+	DirMedianLines    *int     `yaml:"dir_median_lines"`
+	DirMicroShare     *float64 `yaml:"dir_micro_share"`
+	MicroFileMaxFuncs *int     `yaml:"micro_file_max_funcs"`
+}
+
 // ErosionPolicy can tighten the built-in budget, never relax it.
 type ErosionPolicy struct {
-	MaxFuncLines  *int     `yaml:"max_func_lines"`
-	MaxFileLines  *int     `yaml:"max_file_lines"`
-	MaxCloneRatio *float64 `yaml:"max_clone_ratio"`
-	WarnFileLines *int     `yaml:"warn_file_lines"`
-	MaxNesting    *int     `yaml:"max_nesting"`
+	MaxFuncLines      *int                     `yaml:"max_func_lines"`
+	MaxFileLines      *int                     `yaml:"max_file_lines"`
+	MaxCloneRatio     *float64                 `yaml:"max_clone_ratio"`
+	WarnFileLines     *int                     `yaml:"warn_file_lines"`
+	MaxNesting        *int                     `yaml:"max_nesting"`
+	AntiFragmentation *AntiFragmentationPolicy `yaml:"anti_fragmentation"`
 }
 
 func (p ErosionPolicy) Resolve() (ErosionBudget, PlanPreflightOptions, error) {
@@ -59,7 +70,49 @@ func (p ErosionPolicy) Resolve() (ErosionBudget, PlanPreflightOptions, error) {
 		warn < 1 || warn > min(DefaultPreflightErosionWarnLines, b.MaxFileLines) {
 		return ErosionBudget{}, PlanPreflightOptions{}, fmt.Errorf("erosion: требуются положительные лимиты, максимум %d строк функции, %d файла, доля повторов %g, предупреждение до %d строк и не выше лимита файла", DefaultMaxFuncLines, DefaultMaxFileLines, DefaultMaxCloneRatio, DefaultPreflightErosionWarnLines)
 	}
+	if p.AntiFragmentation != nil {
+		af, err := resolveAntiFragmentationPolicy(*p.AntiFragmentation, b.MaxFileLines)
+		if err != nil {
+			return ErosionBudget{}, PlanPreflightOptions{}, err
+		}
+		b.AntiFragmentation = af
+	}
 	return b, options, nil
+}
+
+func resolveAntiFragmentationPolicy(p AntiFragmentationPolicy, maxFileLines int) (AntiFragmentationBudget, error) {
+	var out AntiFragmentationBudget
+	if p.MicroFileLines != nil {
+		if *p.MicroFileLines < 1 || *p.MicroFileLines > maxFileLines {
+			return AntiFragmentationBudget{}, fmt.Errorf("erosion: anti_fragmentation.micro_file_lines должен быть в диапазоне [1, %d]", maxFileLines)
+		}
+		out.MicroFileLines = *p.MicroFileLines
+	}
+	if p.MinDirFiles != nil {
+		if *p.MinDirFiles < 2 {
+			return AntiFragmentationBudget{}, fmt.Errorf("erosion: anti_fragmentation.min_dir_files должен быть >= 2")
+		}
+		out.MinDirFiles = *p.MinDirFiles
+	}
+	if p.DirMedianLines != nil {
+		if *p.DirMedianLines < 1 || *p.DirMedianLines > maxFileLines {
+			return AntiFragmentationBudget{}, fmt.Errorf("erosion: anti_fragmentation.dir_median_lines должен быть в диапазоне [1, %d]", maxFileLines)
+		}
+		out.DirMedianLines = *p.DirMedianLines
+	}
+	if p.DirMicroShare != nil {
+		if math.IsNaN(*p.DirMicroShare) || *p.DirMicroShare <= 0 || *p.DirMicroShare > 1 {
+			return AntiFragmentationBudget{}, fmt.Errorf("erosion: anti_fragmentation.dir_micro_share должен быть в диапазоне (0, 1]")
+		}
+		out.DirMicroShare = *p.DirMicroShare
+	}
+	if p.MicroFileMaxFuncs != nil {
+		if *p.MicroFileMaxFuncs < 1 {
+			return AntiFragmentationBudget{}, fmt.Errorf("erosion: anti_fragmentation.micro_file_max_funcs должен быть >= 1")
+		}
+		out.MicroFileMaxFuncs = *p.MicroFileMaxFuncs
+	}
+	return out, nil
 }
 
 // ProjectErosionBudget reads only the erosion section of .vernier/policy.yaml.

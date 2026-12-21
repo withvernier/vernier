@@ -26,11 +26,12 @@ const (
 
 // ErosionBudget configures limits for erosion_fitness checks.
 type ErosionBudget struct {
-	MaxFuncLines  int     `json:"max_func_lines"`
-	MaxFileLines  int     `json:"max_file_lines"`
-	MaxCloneRatio float64 `json:"max_clone_ratio"`
-	CloneWindow   int     `json:"clone_window,omitempty"`
-	MaxNesting    int     `json:"max_nesting,omitempty"`
+	MaxFuncLines      int                     `json:"max_func_lines"`
+	MaxFileLines      int                     `json:"max_file_lines"`
+	MaxCloneRatio     float64                 `json:"max_clone_ratio"`
+	CloneWindow       int                     `json:"clone_window,omitempty"`
+	MaxNesting        int                     `json:"max_nesting,omitempty"`
+	AntiFragmentation AntiFragmentationBudget `json:"anti_fragmentation,omitzero"`
 }
 
 // DefaultErosionBudget returns the standard erosion limits.
@@ -98,6 +99,7 @@ type ErosionReport struct {
 	Metrics            ErosionMetrics        `json:"metrics"`
 	Breakdown          ErosionScopeBreakdown `json:"breakdown"`
 	Base               *ErosionBaseSummary   `json:"base,omitempty"`
+	DualContour        *DualContourSummary   `json:"dual_contour,omitempty"`
 	Violations         []ErosionViolation    `json:"violations,omitempty"`
 	BaselineViolations []ErosionViolation    `json:"baseline_violations,omitempty"`
 	Remediation        *core.Remediation     `json:"remediation,omitempty"`
@@ -129,6 +131,7 @@ func CheckErosionFS(fsys fs.FS, budget ErosionBudget) (ErosionReport, error) {
 	}
 	report := ErosionReport{Budget: budget}
 	var corpus []fileCodeLines
+	var observations []fileObservation
 	err = fs.WalkDir(fsys, ".", func(rel string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil || rel == "." {
 			return walkErr
@@ -148,16 +151,16 @@ func CheckErosionFS(fsys fs.FS, budget ErosionBudget) (ErosionReport, error) {
 			report.Metrics.FilesIgnored++
 			return nil
 		}
-		return checkErosionFileFS(fsys, rel, lang, budget, &report, &corpus)
+		return checkErosionFileFS(fsys, rel, lang, budget, &report, &corpus, &observations)
 	})
 	if err != nil {
 		return ErosionReport{}, err
 	}
-	finalizeErosionReport(&report, corpus, budget)
+	finalizeErosionReport(&report, corpus, observations, budget)
 	return report, nil
 }
 
-func checkErosionFileFS(fsys fs.FS, rel, lang string, budget ErosionBudget, report *ErosionReport, corpus *[]fileCodeLines) error {
+func checkErosionFileFS(fsys fs.FS, rel, lang string, budget ErosionBudget, report *ErosionReport, corpus *[]fileCodeLines, observations *[]fileObservation) error {
 	data, err := fs.ReadFile(fsys, rel)
 	if err != nil {
 		return err
@@ -182,14 +185,18 @@ func checkErosionFileFS(fsys fs.FS, rel, lang string, budget ErosionBudget, repo
 			Actual: float64(fileLines), Limit: float64(budget.MaxFileLines),
 		})
 	}
+	obs := fileObservation{rel: rel, scope: scope, lines: fileLines}
 	if len(bytes.TrimSpace(data)) == 0 {
+		*observations = append(*observations, obs)
 		return nil
 	}
 	if lang == "go" {
-		checkErosionGoFile(rel, lang, scope, data, budget, report, sm, corpus)
+		checkErosionGoFile(rel, lang, scope, data, budget, report, sm, corpus, &obs)
+		*observations = append(*observations, obs)
 		return nil
 	}
-	checkErosionTreeSitterFile(rel, lang, scope, data, budget, report, sm, corpus)
+	checkErosionTreeSitterFile(rel, lang, scope, data, budget, report, sm, corpus, &obs)
+	*observations = append(*observations, obs)
 	return nil
 }
 
@@ -211,7 +218,7 @@ func recordLanguageFileCount(lang string, m *ErosionMetrics, sm *ErosionScopeMet
 	sm.FilesByLanguage[lang]++
 }
 
-func checkErosionGoFile(rel, lang, scope string, data []byte, budget ErosionBudget, report *ErosionReport, sm *ErosionScopeMetrics, corpus *[]fileCodeLines) {
+func checkErosionGoFile(rel, lang, scope string, data []byte, budget ErosionBudget, report *ErosionReport, sm *ErosionScopeMetrics, corpus *[]fileCodeLines, obs *fileObservation) {
 	fset := token.NewFileSet()
 	parsed, parseErr := parser.ParseFile(fset, rel, data, parser.SkipObjectResolution)
 	if parseErr != nil {
@@ -224,7 +231,10 @@ func checkErosionGoFile(rel, lang, scope string, data []byte, budget ErosionBudg
 		if fn, ok := decl.(*ast.FuncDecl); ok {
 			startLine := fset.Position(fn.Pos()).Line
 			length := fset.Position(fn.End()).Line - startLine + 1
-			recordFuncMetric(rel, lang, scope, formatFuncSymbol(fn), startLine, length, goFuncNesting(fn), budget, report, sm)
+			nesting := goFuncNesting(fn)
+			obs.funcCount++
+			obs.maxNesting = max(obs.maxNesting, nesting)
+			recordFuncMetric(rel, lang, scope, formatFuncSymbol(fn), startLine, length, nesting, budget, report, sm)
 		}
 	}
 	if normLines := extractGoNormalizedCodeLines(rel, data, parsed, fset); len(normLines) > 0 {
@@ -254,7 +264,7 @@ func recordFuncMetric(rel, lang, scope, symbol string, startLine, length, nestin
 	}
 }
 
-func checkErosionTreeSitterFile(rel, lang, scope string, data []byte, budget ErosionBudget, report *ErosionReport, sm *ErosionScopeMetrics, corpus *[]fileCodeLines) {
+func checkErosionTreeSitterFile(rel, lang, scope string, data []byte, budget ErosionBudget, report *ErosionReport, sm *ErosionScopeMetrics, corpus *[]fileCodeLines, obs *fileObservation) {
 	tree, grammar, errDetail := parseErosionAST(lang, data)
 	if errDetail != "" {
 		report.Violations = append(report.Violations, ErosionViolation{
@@ -275,6 +285,8 @@ func checkErosionTreeSitterFile(rel, lang, scope string, data []byte, budget Ero
 		}
 		startLine := int(fnNode.StartPoint().Row) + 1
 		nesting := treeSitterFuncNesting(fnNode, grammar, lang)
+		obs.funcCount++
+		obs.maxNesting = max(obs.maxNesting, nesting)
 		recordFuncMetric(rel, lang, scope, symbol, startLine, astNodeLines(fnNode), nesting, budget, report, sm)
 	}
 
@@ -299,7 +311,7 @@ func checkErosionTreeSitterFile(rel, lang, scope string, data []byte, budget Ero
 	}
 }
 
-func finalizeErosionReport(report *ErosionReport, corpus []fileCodeLines, budget ErosionBudget) {
+func finalizeErosionReport(report *ErosionReport, corpus []fileCodeLines, observations []fileObservation, budget ErosionBudget) {
 	totalLines, clonedLines, topFile, topLang, involvedFiles := computeClones(corpus, budget.CloneWindow)
 	report.Metrics.TotalCodeLines = totalLines
 	report.Metrics.ClonedCodeLines = clonedLines
@@ -319,6 +331,7 @@ func finalizeErosionReport(report *ErosionReport, corpus []fileCodeLines, budget
 			Metric: "clone_ratio", Actual: report.Metrics.CloneRatio, Limit: budget.MaxCloneRatio, Detail: detail,
 		})
 	}
+	report.DualContour = buildDualContourSummary(observations, report.Metrics.CloneRatio, budget)
 	sortErosionViolations(report.Violations)
 	report.Breakdown.Main.Violations = 0
 	report.Breakdown.Test.Violations = 0

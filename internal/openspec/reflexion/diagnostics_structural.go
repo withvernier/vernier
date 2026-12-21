@@ -11,14 +11,20 @@ import (
 )
 
 const (
-	concentrationMinEdges    = 4
-	concentrationDegreeLimit = 6
-	concentrationShareMinDeg = 4
-	concentrationShareRatio  = 0.5
+	concentrationMinEdges         = 4
+	concentrationDegreeLimit      = 6
+	concentrationShareMinDeg      = 4
+	concentrationShareRatio       = 0.5
+	hubAutonomyMinFanIn           = 3
+	hubAutonomyMinFanOut          = 3
+	hubAutonomyMinDegree          = 7
+	overFragmentationMinCodePaths = 4
+	overFragmentationMaxDegree    = 1
 )
 
 // StructuralDiagnostic describes an informational architectural smell detected
-// on the observed component dependency graph (concentration, internal_leak).
+// on the observed component dependency graph (concentration, hub_autonomy_risk,
+// internal_leak, over_fragmentation).
 // Structural diagnostics are non-blocking and do not affect ReflexionReport.OK.
 type StructuralDiagnostic struct {
 	Kind      string   `json:"kind"`
@@ -172,7 +178,10 @@ func matchTSComponentEntry(prefixes []ComponentPrefix, resolved string) (Compone
 
 func (c *reflexionCollector) buildStructuralDiagnostics(report *ReflexionReport) {
 	var diags []StructuralDiagnostic
-	diags = append(diags, c.collectConcentrationDiagnostics()...)
+	fanIn, fanOut, neighbors := c.computeComponentDegrees()
+	diags = append(diags, c.collectConcentrationDiagnostics(fanIn, fanOut, neighbors)...)
+	diags = append(diags, c.collectHubAutonomyRiskDiagnostics(fanIn, fanOut, neighbors)...)
+	diags = append(diags, c.collectOverFragmentationDiagnostics(fanIn, fanOut)...)
 	diags = append(diags, c.collectInternalLeakDiagnostics()...)
 	if len(diags) == 0 {
 		return
@@ -181,11 +190,7 @@ func (c *reflexionCollector) buildStructuralDiagnostics(report *ReflexionReport)
 	report.StructuralDiagnostics = diags
 }
 
-func (c *reflexionCollector) collectConcentrationDiagnostics() []StructuralDiagnostic {
-	totalEdges := len(c.observed)
-	if totalEdges < concentrationMinEdges {
-		return nil
-	}
+func (c *reflexionCollector) computeComponentDegrees() (map[string]int, map[string]int, map[string]map[string]struct{}) {
 	fanIn := make(map[string]int)
 	fanOut := make(map[string]int)
 	neighbors := make(map[string]map[string]struct{})
@@ -201,7 +206,17 @@ func (c *reflexionCollector) collectConcentrationDiagnostics() []StructuralDiagn
 		addNeighbor(k.from, "-> "+k.to)
 		addNeighbor(k.to, "<- "+k.from)
 	}
+	return fanIn, fanOut, neighbors
+}
 
+func (c *reflexionCollector) collectConcentrationDiagnostics(
+	fanIn, fanOut map[string]int,
+	neighbors map[string]map[string]struct{},
+) []StructuralDiagnostic {
+	totalEdges := len(c.observed)
+	if totalEdges < concentrationMinEdges {
+		return nil
+	}
 	var out []StructuralDiagnostic
 	for _, comp := range slices.Sorted(maps.Keys(neighbors)) {
 		in := fanIn[comp]
@@ -220,6 +235,78 @@ func (c *reflexionCollector) collectConcentrationDiagnostics() []StructuralDiagn
 			Share:     share,
 			Detail:    fmt.Sprintf("component %q concentrates dependencies (fan_in=%d, fan_out=%d, share=%.2f of %d observed edges)", comp, in, outDeg, share, totalEdges),
 			Samples:   sortedSamples(neighbors[comp], maxReflexionSamples),
+		})
+	}
+	return out
+}
+
+func (c *reflexionCollector) collectHubAutonomyRiskDiagnostics(
+	fanIn, fanOut map[string]int,
+	neighbors map[string]map[string]struct{},
+) []StructuralDiagnostic {
+	totalEdges := len(c.observed)
+	if totalEdges < concentrationMinEdges {
+		return nil
+	}
+	var out []StructuralDiagnostic
+	for _, comp := range slices.Sorted(maps.Keys(neighbors)) {
+		in := fanIn[comp]
+		outDeg := fanOut[comp]
+		if in < hubAutonomyMinFanIn || outDeg < hubAutonomyMinFanOut {
+			continue
+		}
+		share := math.Round((float64(in+outDeg)/float64(totalEdges))*10000) / 10000
+		if in+outDeg < hubAutonomyMinDegree && share < concentrationShareRatio {
+			continue
+		}
+		out = append(out, StructuralDiagnostic{
+			Kind:      "hub_autonomy_risk",
+			Component: comp,
+			FanIn:     in,
+			FanOut:    outDeg,
+			Share:     share,
+			Detail:    fmt.Sprintf("component %q combines high fan-in and fan-out (fan_in=%d, fan_out=%d, share=%.2f of %d observed edges): autonomous edits carry elevated cascade risk", comp, in, outDeg, share, totalEdges),
+			Samples:   sortedSamples(neighbors[comp], maxReflexionSamples),
+		})
+	}
+	return out
+}
+
+func (c *reflexionCollector) collectOverFragmentationDiagnostics(fanIn, fanOut map[string]int) []StructuralDiagnostic {
+	totalPrefixes := len(c.prefixes)
+	if totalPrefixes < overFragmentationMinCodePaths {
+		return nil
+	}
+	pathsByComp := make(map[string]map[string]struct{})
+	for _, cp := range c.prefixes {
+		if cp.component == "" || cp.prefix == "" {
+			continue
+		}
+		if pathsByComp[cp.component] == nil {
+			pathsByComp[cp.component] = make(map[string]struct{})
+		}
+		pathsByComp[cp.component][cp.prefix] = struct{}{}
+	}
+	var out []StructuralDiagnostic
+	for _, comp := range slices.Sorted(maps.Keys(pathsByComp)) {
+		paths := pathsByComp[comp]
+		if len(paths) < overFragmentationMinCodePaths {
+			continue
+		}
+		in := fanIn[comp]
+		outDeg := fanOut[comp]
+		if in+outDeg > overFragmentationMaxDegree {
+			continue
+		}
+		share := math.Round((float64(len(paths))/float64(totalPrefixes))*10000) / 10000
+		out = append(out, StructuralDiagnostic{
+			Kind:      "over_fragmentation",
+			Component: comp,
+			FanIn:     in,
+			FanOut:    outDeg,
+			Share:     share,
+			Detail:    fmt.Sprintf("component %q is fragmented across %d code paths with low connectivity (fan_in=%d, fan_out=%d)", comp, len(paths), in, outDeg),
+			Samples:   sortedSamples(paths, maxReflexionSamples),
 		})
 	}
 	return out
