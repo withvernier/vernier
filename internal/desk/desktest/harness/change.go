@@ -145,92 +145,125 @@ func ResolvePreLockTaskIDs(
 	c transaction.Command,
 	returnMergeExtra func(ctx context.Context, q *dbgen.Queries, repo, sha string) []string,
 ) []string {
-	seen := make(map[string]struct{})
-	var ids []string
-	add := func(id string) {
-		id = strings.TrimSpace(id)
-		if !deskkit.IsUUID(id) {
-			return
-		}
-		if _, dup := seen[id]; !dup {
-			seen[id] = struct{}{}
-			ids = append(ids, id)
-		}
+	col := &preLockTaskCollector{
+		ctx:  ctx,
+		q:    dbgen.New(db),
+		seen: make(map[string]struct{}),
 	}
-	q := dbgen.New(db)
-	addRef := func(ref string) {
-		ref = strings.TrimSpace(ref)
-		if deskkit.IsUUID(ref) {
-			add(ref)
-			return
-		}
-		upper := strings.ToUpper(ref)
-		if planning.IsTask(upper) {
-			if num, err := strconv.Atoi(strings.TrimPrefix(upper, "VRN-")); err == nil && num > 0 {
-				n32 := int32(num)
-				if id, err := q.SubmitGetTaskIDByNumber(ctx, &n32); err == nil {
-					add(id)
-				}
-			}
-		}
-	}
-	addRef(c.Task)
+	col.addRef(c.Task)
 	switch c.Action {
 	case "approve", "return":
-		if c.ID > 0 {
-			if id, err := q.SubmitGetInboxTaskID(ctx, c.ID); err == nil {
-				add(id)
-			}
-		}
+		col.addByID(c.ID, col.q.SubmitGetInboxTaskID)
 	case "answer", "link", "dismiss":
-		if c.ID > 0 {
-			if id, err := q.GetMessageTaskID(ctx, c.ID); err == nil {
-				add(id)
-			}
-		}
+		col.addByID(c.ID, col.q.GetMessageTaskID)
 	case "close_task":
-		addRef(c.Task)
+		col.addRef(c.Task)
 	case "decide":
 		if txSvc != nil {
-			for _, id := range txSvc.ResolveBatchDecisionTaskIDs(ctx, c.Decisions) {
-				add(id)
-			}
+			col.addAll(txSvc.ResolveBatchDecisionTaskIDs(ctx, c.Decisions))
 		}
 	case "request_sync":
-		for _, ref := range c.Tasks {
-			addRef(ref)
-		}
-		for _, item := range c.SyncItems {
-			for _, ref := range item.Tasks {
-				addRef(ref)
-			}
-		}
+		col.collectRequestSync(c)
 	case "receive":
-		if c.ID > 0 {
-			if parent, err := q.SubmitGetReplyParent(ctx, c.ID); err == nil {
-				add(parent.TaskID)
-			}
-		} else if len(ids) == 0 && !transaction.DiscoveredFromLine.MatchString(c.Body) {
-			if id := LookupSingleTicketTaskID(ctx, q, c.Title, c.Body); id != "" {
-				add(id)
-			}
-		}
+		col.collectReceive(c)
 	case "return_merge":
-		if c.ID > 0 {
-			if rows, err := q.RecheckListApprovedReviewRequests(ctx, []int64{c.ID}); err == nil {
-				for _, row := range rows {
-					add(row.TaskID)
-				}
-			}
+		col.collectReturnMerge(c, returnMergeExtra)
+	}
+	slices.Sort(col.ids)
+	return col.ids
+}
+
+type preLockTaskCollector struct {
+	ctx  context.Context
+	q    *dbgen.Queries
+	seen map[string]struct{}
+	ids  []string
+}
+
+func (p *preLockTaskCollector) add(id string) {
+	id = strings.TrimSpace(id)
+	if !deskkit.IsUUID(id) {
+		return
+	}
+	if _, dup := p.seen[id]; dup {
+		return
+	}
+	p.seen[id] = struct{}{}
+	p.ids = append(p.ids, id)
+}
+
+func (p *preLockTaskCollector) addAll(ids []string) {
+	for _, id := range ids {
+		p.add(id)
+	}
+}
+
+func (p *preLockTaskCollector) addRef(ref string) {
+	ref = strings.TrimSpace(ref)
+	if deskkit.IsUUID(ref) {
+		p.add(ref)
+		return
+	}
+	upper := strings.ToUpper(ref)
+	if !planning.IsTask(upper) {
+		return
+	}
+	num, err := strconv.Atoi(strings.TrimPrefix(upper, "VRN-"))
+	if err != nil || num <= 0 {
+		return
+	}
+	n32 := int32(num)
+	if id, err := p.q.SubmitGetTaskIDByNumber(p.ctx, &n32); err == nil {
+		p.add(id)
+	}
+}
+
+func (p *preLockTaskCollector) addByID(id int64, lookup func(context.Context, int64) (string, error)) {
+	if id <= 0 {
+		return
+	}
+	if taskID, err := lookup(p.ctx, id); err == nil {
+		p.add(taskID)
+	}
+}
+
+func (p *preLockTaskCollector) collectRequestSync(c transaction.Command) {
+	for _, ref := range c.Tasks {
+		p.addRef(ref)
+	}
+	for _, item := range c.SyncItems {
+		for _, ref := range item.Tasks {
+			p.addRef(ref)
 		}
-		if len(ids) == 0 && returnMergeExtra != nil && strings.TrimSpace(c.SHA) != "" {
-			for _, id := range returnMergeExtra(ctx, q, c.Repo, c.SHA) {
-				add(id)
+	}
+}
+
+func (p *preLockTaskCollector) collectReceive(c transaction.Command) {
+	if c.ID > 0 {
+		if parent, err := p.q.SubmitGetReplyParent(p.ctx, c.ID); err == nil {
+			p.add(parent.TaskID)
+		}
+		return
+	}
+	if len(p.ids) == 0 && !transaction.DiscoveredFromLine.MatchString(c.Body) {
+		p.add(LookupSingleTicketTaskID(p.ctx, p.q, c.Title, c.Body))
+	}
+}
+
+func (p *preLockTaskCollector) collectReturnMerge(
+	c transaction.Command,
+	returnMergeExtra func(ctx context.Context, q *dbgen.Queries, repo, sha string) []string,
+) {
+	if c.ID > 0 {
+		if rows, err := p.q.RecheckListApprovedReviewRequests(p.ctx, []int64{c.ID}); err == nil {
+			for _, row := range rows {
+				p.add(row.TaskID)
 			}
 		}
 	}
-	slices.Sort(ids)
-	return ids
+	if len(p.ids) == 0 && returnMergeExtra != nil && strings.TrimSpace(c.SHA) != "" {
+		p.addAll(returnMergeExtra(p.ctx, p.q, c.Repo, c.SHA))
+	}
 }
 
 // LookupSingleTicketTaskID extracts a unique VRN-N task UUID referenced in title/body.
