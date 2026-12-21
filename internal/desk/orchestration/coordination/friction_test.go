@@ -437,3 +437,114 @@ func TestFrictionWorkerPromptBlamelessRule(t *testing.T) {
 		t.Fatalf("worker prompt missing blameless friction instruction:\n%s", prompt)
 	}
 }
+
+func TestFrictionSpecTestConflictMigrationAndCorroboration(t *testing.T) {
+	f := newChiefFixture(t)
+
+	// Migration 039 must be applied once and expose agent_friction_report_category_check with spec_test_conflict.
+	var applied bool
+	if err := f.app.db.QueryRow(t.Context(),
+		`SELECT EXISTS(SELECT 1 FROM ctx_next.desk_extra_migrations WHERE version_id = 39 AND is_applied = true)`).Scan(&applied); err != nil {
+		t.Fatalf("query desk_extra_migrations for version 39: %v", err)
+	}
+	if !applied {
+		t.Fatal("expected migration 039_friction_spec_test_conflict.sql to be applied")
+	}
+	var checkDef string
+	if err := f.app.db.QueryRow(t.Context(), `
+		SELECT pg_get_constraintdef(c.oid)
+		FROM pg_constraint c
+		JOIN pg_class r ON r.oid = c.conrelid
+		JOIN pg_namespace n ON n.oid = r.relnamespace
+		WHERE n.nspname = 'ctx_next'
+		  AND r.relname = 'agent_friction_report'
+		  AND c.conname = 'agent_friction_report_category_check'`).Scan(&checkDef); err != nil {
+		t.Fatalf("inspect agent_friction_report_category_check: %v", err)
+	}
+	if !strings.Contains(checkDef, "spec_test_conflict") {
+		t.Fatalf("agent_friction_report_category_check missing spec_test_conflict: %s", checkDef)
+	}
+	if _, trace, err := migrationsFor(f.app).migrateWithTrace(t.Context()); err != nil {
+		t.Fatalf("idempotent migrateWithTrace failed: %v", err)
+	} else {
+		for _, m := range trace {
+			if m == "039_friction_spec_test_conflict.sql" {
+				t.Fatalf("039_friction_spec_test_conflict.sql re-executed on idempotent migrate: %v", trace)
+			}
+		}
+	}
+
+	// Seed eval_fail telemetry for VRN-920; leave VRN-921 without harness_event rows.
+	mq := metricsdb.New(f.app.db)
+	if _, err := mq.MetricsInsertHarnessEvent(t.Context(), metricsdb.MetricsInsertHarnessEventParams{
+		OccurredAt: time.Now().UTC(), ProjectKey: f.app.project, TaskKey: "VRN-920", PartKey: "R1",
+		Kind: "eval_fail", Code: "test_fail", Target: "go test ./internal/desk/...", IsFirstError: true,
+		Column15: json.RawMessage(`{}`),
+	}); err != nil {
+		t.Fatalf("insert harness_event: %v", err)
+	}
+
+	for _, tc := range []struct {
+		task, summary string
+	}{
+		{"VRN-920", "OpenSpec contract contradicts existing unit test assertion"},
+		{"VRN-921", "Spec requirement conflicts with legacy fixture before running tests"},
+	} {
+		rec := doAgentJournalReq(t, f, http.MethodPost, "/api/agent/friction", map[string]any{
+			"task_key": tc.task,
+			"part_key": "R1",
+			"category": "spec_test_conflict",
+			"severity": "high",
+			"summary":  tc.summary,
+		})
+		if rec.Code != http.StatusOK {
+			t.Fatalf("POST /api/agent/friction (%s) = %d body=%s", tc.task, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "corroboration_") {
+			t.Fatalf("POST /api/agent/friction leaked corroboration field: %s", rec.Body.String())
+		}
+	}
+
+	// Invalid category error must mention spec_test_conflict.
+	badRec := doAgentJournalReq(t, f, http.MethodPost, "/api/agent/friction", map[string]any{
+		"task_key": "VRN-920", "category": "bogus_category", "summary": "x",
+	})
+	if badRec.Code != http.StatusBadRequest || !strings.Contains(badRec.Body.String(), "spec_test_conflict") {
+		t.Fatalf("expected 400 mentioning spec_test_conflict, got %d body=%s", badRec.Code, badRec.Body.String())
+	}
+
+	// Agent read filtered by category=spec_test_conflict works and hides corroboration.
+	agentList := doAgentJournalReq(t, f, http.MethodGet, "/api/agent/friction?category=spec_test_conflict&limit=10", nil)
+	if agentList.Code != http.StatusOK {
+		t.Fatalf("agent GET /api/agent/friction?category=spec_test_conflict = %d body=%s", agentList.Code, agentList.Body.String())
+	}
+	if strings.Contains(agentList.Body.String(), "corroboration_") {
+		t.Fatalf("agent GET /api/agent/friction leaked corroboration: %s", agentList.Body.String())
+	}
+
+	// Operator read verifies persisted category and corroboration statuses.
+	opList := f.doOperator(t, http.MethodGet, "/api/coordinator/friction?category=spec_test_conflict&limit=10", nil)
+	if opList.Code != http.StatusOK {
+		t.Fatalf("operator GET /api/coordinator/friction?category=spec_test_conflict = %d body=%s", opList.Code, opList.Body.String())
+	}
+	var parsed struct {
+		Reports []OperatorFrictionReportView `json:"reports"`
+		Count   int                          `json:"count"`
+	}
+	if err := json.Unmarshal(opList.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("decode operator friction list: %v", err)
+	}
+	if parsed.Count != 2 {
+		t.Fatalf("expected 2 spec_test_conflict reports, got %d", parsed.Count)
+	}
+	byTask := make(map[string]OperatorFrictionReportView, len(parsed.Reports))
+	for _, r := range parsed.Reports {
+		byTask[r.TaskKey] = r
+	}
+	if got := byTask["VRN-920"]; got.Category != "spec_test_conflict" || got.CorroborationStatus != FrictionCorroborated || len(got.CorroboratingEventIDs) == 0 {
+		t.Fatalf("VRN-920 report = %+v, want corroborated spec_test_conflict with event IDs", got)
+	}
+	if got := byTask["VRN-921"]; got.Category != "spec_test_conflict" || got.CorroborationStatus != FrictionUncorroborated {
+		t.Fatalf("VRN-921 report = %+v, want uncorroborated spec_test_conflict", got)
+	}
+}

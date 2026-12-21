@@ -3,7 +3,7 @@ package agentcli
 import "vernier/internal/agentcli/deskcmd"
 
 type FrictionCmd struct {
-	Submit FrictionSubmitCmd `cmd:"" default:"withargs" help:"Отправить отчёт о трении (-category skill_unclear|cli_ergonomics|hook_false_positive|path_conflict|missing_context|slow_tests|env_tooling|spec_ambiguity|none)."`
+	Submit FrictionSubmitCmd `cmd:"" default:"withargs" help:"Отправить отчёт о трении (-category skill_unclear|cli_ergonomics|hook_false_positive|path_conflict|missing_context|slow_tests|env_tooling|spec_ambiguity|spec_test_conflict|none)."`
 	List   FrictionListCmd   `cmd:"" help:"Просмотреть открытые отчёты о трении."`
 }
 

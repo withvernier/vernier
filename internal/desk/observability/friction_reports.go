@@ -38,6 +38,7 @@ var (
 		"slow_tests":          true,
 		"env_tooling":         true,
 		"spec_ambiguity":      true,
+		"spec_test_conflict":  true,
 		"none":                true,
 	}
 	validFrictionSeverities = map[string]bool{
@@ -187,7 +188,7 @@ func (a *FrictionHandler) submitFrictionReport(ctx context.Context, req Friction
 func (a *Metrics) normalizeFrictionSubmitRequest(req FrictionSubmitRequest) (FrictionSubmitRequest, error) {
 	cat := strings.ToLower(strings.TrimSpace(req.Category))
 	if !validFrictionCategories[cat] {
-		return FrictionSubmitRequest{}, deskkit.Problem("Недопустимая категория friction (укажите: skill_unclear, cli_ergonomics, hook_false_positive, path_conflict, missing_context, slow_tests, env_tooling, spec_ambiguity, none)")
+		return FrictionSubmitRequest{}, deskkit.Problem("Недопустимая категория friction (укажите: skill_unclear, cli_ergonomics, hook_false_positive, path_conflict, missing_context, slow_tests, env_tooling, spec_ambiguity, spec_test_conflict, none)")
 	}
 	sev := strings.ToLower(strings.TrimSpace(req.Severity))
 	if sev == "" {

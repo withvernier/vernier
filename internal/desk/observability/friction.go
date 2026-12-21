@@ -142,7 +142,7 @@ func harnessEventMatchesCategory(cat, cmdHint string, ev metricsdb.HarnessEvent)
 			(ev.DurationMs >= slowTestCorroborateMs || ev.IsFirstError || strings.Contains(code, "slow") || strings.Contains(code, "timeout"))
 	case "env_tooling":
 		return kind == "env_error" || kind == "tool_error" || kind == "cli_error" || kind == "eval_run" || ev.IsFirstError
-	case "skill_unclear", "spec_ambiguity":
+	case "skill_unclear", "spec_ambiguity", "spec_test_conflict":
 		return isHarnessErrorEvent(ev) || kind == "context_fetch"
 	default:
 		return false
