@@ -7,7 +7,6 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -54,11 +53,10 @@ var (
 
 // OutlineFile parses src for filePath and extracts package, imports, annotations, and symbol tree with line ranges.
 func OutlineFile(filePath string, src []byte) (FileOutline, error) {
-	norm := filepath.ToSlash(strings.TrimSpace(filePath))
-	lang := DetectByPath(norm)
-	if lang == LangUnknown {
-		return FileOutline{}, fmt.Errorf("неподдерживаемый исходный файл %q", filePath)
-	}
+	return OutlineFileWithCache(filePath, src, DefaultBlobCache())
+}
+
+func parseFileOutline(filePath, norm string, lang Language, src []byte) (FileOutline, error) {
 	lines := bytes.Count(src, []byte{'\n'})
 	if len(src) > 0 && src[len(src)-1] != '\n' {
 		lines++
