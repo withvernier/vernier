@@ -406,49 +406,31 @@ describe("PRPublishPanel graceful degradation and caliper wiring", () => {
 
   it("mounts PRPublishPanel in VernierCaliperBar only when merge source and target exist", () => {
     // Per-task PR delivery moved to top-bar BranchPRControl; caliper stays hidden on clean L4 merges
-    // and surfaces local merge controls only when drift/collisions/mergeError exist.
-    const cleanMerge = renderToStaticMarkup(
-      React.createElement(VernierCaliperBar, {
-        entity: makeMergeEntity("feat/vrn-441-r2-pr-publish-ui"),
-        calibration: sampleCalibration,
-        blastRadius: { c4Nodes: [], boundaries: [] },
-        hasSpecOrPlan: true,
-        diffOpen: false,
-        specOpen: false,
-        onOpenDiffSheet: () => {},
-        onOpenSpecSheet: () => {},
-        onOpenRelatedTask: () => {},
-      }),
-    );
-    expect(cleanMerge).toBe("");
+    // and excludes CaliperMergeBar from alert cards when drift/collisions exist.
+    const baseProps = {
+      entity: makeMergeEntity("feat/vrn-441-r2-pr-publish-ui"),
+      blastRadius: { c4Nodes: [], boundaries: [] },
+      hasSpecOrPlan: true, diffOpen: false, specOpen: false,
+      onOpenDiffSheet: () => {}, onOpenSpecSheet: () => {}, onOpenRelatedTask: () => {},
+    };
+    expect(renderToStaticMarkup(React.createElement(VernierCaliperBar, { ...baseProps, calibration: sampleCalibration }))).toBe("");
 
     const withDrift = renderToStaticMarkup(
-      React.createElement(VernierCaliperBar, {
-        entity: makeMergeEntity("feat/vrn-441-r2-pr-publish-ui"),
-        calibration: { ...sampleCalibration, status: "drift", driftCount: 1 },
-        blastRadius: { c4Nodes: [], boundaries: [] },
-        hasSpecOrPlan: true,
-        diffOpen: false,
-        specOpen: false,
-        onOpenDiffSheet: () => {},
-        onOpenSpecSheet: () => {},
-        onOpenRelatedTask: () => {},
-      }),
+      React.createElement(VernierCaliperBar, { ...baseProps, calibration: { ...sampleCalibration, status: "drift", driftCount: 1 } }),
     );
-    expect(withDrift).toContain('data-merge-cleanup-worktree="true"');
-    expect(withDrift).toContain("fast_forward");
+    expect(withDrift).toContain('data-caliper-card="alert"');
+    expect(withDrift).toContain("Детали");
+    expect(withDrift).not.toContain('data-merge-cleanup-worktree="true"');
+    expect(withDrift).not.toContain("fast_forward");
+    expect(withDrift).not.toContain("Удалить worktree и ветку после слияния");
     expect(withDrift).not.toContain("data-pr-publish-panel");
     expect(withDrift).not.toContain("Публикация в PR");
 
     const mergeBar = renderToStaticMarkup(
-      React.createElement(CaliperMergeBar, {
-        taskCode: "VRN-441",
-        source: "feat/vrn-441-r2-pr-publish-ui",
-        target: "main",
-        mergeMode: "fast_forward",
-      }),
+      React.createElement(CaliperMergeBar, { taskCode: "VRN-441", source: "feat/vrn-441-r2-pr-publish-ui", target: "main", mergeMode: "fast_forward" }),
     );
     expect(mergeBar).toContain('data-merge-cleanup-worktree="true"');
+    expect(mergeBar).toContain("fast_forward");
     expect(mergeBar).not.toContain("data-pr-publish-panel");
   });
 });
