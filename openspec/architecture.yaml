@@ -189,7 +189,7 @@ relations:
   - {from: agent, to: spec-catalog, label: Проверяет каталог через библиотеку Go}
   - {from: agent, to: skill-catalog, label: Читает и устанавливает встроенные файлы скилла skills/vernier}
   - {from: desk, to: spec-catalog, label: Проверяет материалы той же библиотекой Go}
-  - {from: desk, to: skill-catalog, label: Вычисляет детерминированный skill_sha для телеметрии оптимизации}
+  - {from: desk, to: skill-catalog, label: Устанавливает встроенные навыки и правила Codex в onboarding и загружает локали i18n}
   - {from: agent, to: security, label: "Проверяет секреты и файлы, использует общие ограничения времени запуска"}
   - {from: agent, to: eval, label: Запускает изолированный read-only прогон проверок по tree_sha}
   - {from: agent, to: gitcheck, label: "Читает tree_sha, диффы, worktree и запускает AST test-guard"}
@@ -223,7 +223,7 @@ relations:
   - {from: agent, to: repository, label: Читает ветку и SHA рабочей копии}
   - {from: desk, to: model, via: embed, label: Записывает решения и читает вычисленный статус}
   - {from: desk, to: eval, label: Проверяет итоговое дерево перед трёхсторонним слиянием}
-  - {from: desk, to: coordinator, label: "Вызывает раннер, Event Coalescer, карантинный intake и профили координатора"}
+  - {from: desk, to: coordinator, label: "Проверяет профили раннеров в onboarding/status.go и пути workspace/workspace.go"}
   - {from: coordinator, to: executor, label: "Запускает процессы Chief Coordinator и CLI-воркеров в изолированных process groups"}
   - {from: desk, to: gitcheck, label: Проверяет изменения и запрашивает слияние по решению разработчика}
   - {from: gitcheck, to: repository, label: Сверяет Git и выполняет локальный fast-forward}
@@ -297,3 +297,11 @@ traces:
   - {component: ui-desk, file: web/src/features/onboarding/onboarding-dialog.tsx, symbol: OnboardingView, test: "web/test/onboarding.test.tsx#renders all 9 locales, all 12 themes, A0/A1/A2 selector, locked A3 invariant, and zero L0-L4 gate terms"}
   - {component: macos-shell, file: macos/Sources/DeskProcessHelpers.swift, symbol: DeskProcessHelpers.validatedHTTPURL, test: macos/Tests/DeskProcessTests.swift#testURLHostAndPortHelpers}
   - {component: macos-shell, file: macos/Sources/VernierProjectWindow.swift, symbol: VernierProjectWindowController.windowWillClose, test: macos/Tests/WindowNotificationsTests.swift#testPeerWindowWebViewHandlersAndCleanup}
+  - {component: coordinator, file: internal/coordinator/acp/client.go, symbol: NewClient, test: internal/coordinator/acp/client_test.go#TestClientFullLifecycleUpdatesAndPermissions}
+  - {component: coordinator, file: internal/coordinator/acp/client.go, symbol: Spawn, test: internal/coordinator/acp/process_test.go#TestSpawnSubprocessLifecycleEnvAndStderrTail}
+  - {component: spec-catalog, file: internal/openspec/erosion/erosion_nesting.go, symbol: goFuncNesting, test: internal/openspec/erosion/nesting_test.go#TestMaxNestingGoAndTypeScript}
+  - {component: spec-catalog, file: internal/openspec/reflexion/diagnostics_structural.go, symbol: buildStructuralDiagnostics, test: internal/openspec/reflexion/diagnostics_archify_test.go#TestReflexionConcentrationStarFanOut}
+  - {component: merge, file: internal/desk/mergepolicy/parse.go, symbol: MatchesPaths, test: internal/desk/mergepolicy/parse_test.go#TestCheckMatchesPaths}
+  - {component: desk-orchestration, file: internal/desk/orchestration/reports/activity_timeline.go, symbol: ReadActivityTimeline, test: internal/desk/orchestration/reports/activity_timeline_test.go#TestReadActivityTimelineEmptyAndSyntheticGitRepo}
+  - {component: ui-api, file: web/src/lib/activity-timeline.ts, symbol: buildActivityTimeline, test: "web/src/lib/activity-timeline.test.ts#computes overlapping runs, active open runs (end_ts=null), peak concurrency, and effective parallelism"}
+  - {component: ui-api, file: web/src/lib/reality-graph/query.ts, symbol: computeReachability, test: "web/src/lib/reality-graph/query.test.ts#traverses upstream, downstream, and both directions with exact hop distances and counts"}

@@ -55,9 +55,9 @@ Desk SHALL привязывать запуск к части утверждён�
 
 Подключённый инструмент SHALL вызвать check-write перед каждой операцией со всеми её путями. Только успешный ответ для текущего запуска, части и ревизии разрешает эту операцию. Проверка не записывает файлы, не меняет ревизию и не блокирует сторонние процессы.
 
-#### Scenario: Независимость при остановке L3
+#### Scenario: Независимость при остановке A3
 
-- **WHEN** при действующих запусках для Excel и CSV открывается запрос L3 по Excel, а коллега отвечает на него текстом
+- **WHEN** при действующих запусках для Excel и CSV открывается запрос A3 по Excel, а коллега отвечает на него текстом
 - **THEN** запись Excel отклоняется без изменения байтов, CSV сохраняется, для Excel после решения владельца нужна новая проверка
 - Test: `internal/desk/transaction/writecheck_test.go#TestWriteCheckTwoWorktrees`
 
@@ -111,9 +111,9 @@ Desk SHALL сверять текущий HEAD рабочего дерева с �
 - **THEN** и во время проверки первого результата, и после его приёмки Desk отклоняет второй `submit` с HTTP 400, указывает общий путь и сохраняет ревизию проекта
 - Test: `internal/desk/transaction/candidate_test.go#TestCandidateSubmitUsesActualCommitDiff`
 
-### Requirement: Локальное слияние L4
+### Requirement: Локальное слияние A4
 
-Почта SHALL запрашивать отдельное подтверждение разработчика для локального слияния (fast-forward или бесконтактное 3-way слияние через `git merge-tree` под блокировкой `gofrs/flock` согласно [ADR-0007](../../../docs/adr/ADR-0007-contactless-merge-and-sync.md)). Desk SHALL сверить ревизию проекта, пару веток, обе вершины, рабочие копии и приёмку всей входящей цепочки. Если целевая ветка открыта в чистом рабочем дереве проекта без отслеживаемых правок и индекса, слияние SHALL обновлять открытую ветку (`updateCheckout`), блокируя грязное рабочее дерево, устаревшую вкладку и нерассмотренные коммиты. При конфликте расхождения ветка синхронизируется через `request_sync` и `merge-sync`. Приёмка кода сама по себе оставляет задачу в состоянии merge_due.
+Почта и Desk SHALL запрашивать отдельное подтверждение разработчика для локального слияния (fast-forward или бесконтактное 3-way слияние через `git merge-tree` под блокировкой `gofrs/flock` согласно [ADR-0007](../../../docs/adr/ADR-0007-contactless-merge-and-sync.md)), сверять ревизию проекта, пару веток, обе вершины, рабочие копии и приёмку всей входящей цепочки, а также обновлять открытую чистую целевую ветку (`updateCheckout`), блокируя грязное рабочее дерево, устаревшую вкладку и нерассмотренные коммиты; при конфликте расхождения ветка синхронизируется через `request_sync` и `merge-sync`, а сама приёмка оставляет задачу в состоянии `merge_due`.
 
 #### Scenario: Общее слияние двух задач
 
@@ -130,7 +130,7 @@ Desk SHALL сверять текущий HEAD рабочего дерева с �
 #### Scenario: Бесконтактное 3-way слияние разошедшихся веток
 
 - **WHEN** целевая ветка ушла вперёд без конфликтов с принятой веткой задачи и разработчик подтверждает слияние в Почте
-- **THEN** `gitcheck` строит двухродительский коммит через `git merge-tree`, обновляет ссылку и подтверждает L0 для обоих принятых SHA
+- **THEN** `gitcheck` строит двухродительский коммит через `git merge-tree`, обновляет ссылку и подтверждает A0 для обоих принятых SHA
 - Test: `internal/desk/orchestration/integration/merge_test.go#TestMergeThreeWayDivergedAndL0Proof`
 
 #### Scenario: Обновление открытой чистой целевой ветки и блокировка грязного дерева
@@ -148,7 +148,7 @@ Desk SHALL сверять текущий HEAD рабочего дерева с �
 - Test: `cmd/vrn-agent/merge_sync_test.go#TestMergeSyncConflictMarkersAndContinue`
 - Test: `internal/desk/orchestration/integration/checkout_merge_test.go#TestMergeOpenTargetAfterSync`
 
-### Requirement: Подтверждение факта слияния L0
+### Requirement: Подтверждение факта слияния A0
 
 Desk SHALL независимо проверить достижимость каждого принятого SHA из локальной целевой ветки и сохранить проверенную вершину для каждой актуальной подачи.
 
@@ -221,16 +221,18 @@ CTX SHALL проверять совместимость итогового де�
 - Test: `internal/hook/policy_test.go#TestPreToolHarnessPerimeterDenied`
 - Test: `internal/hook/secrets_test.go#TestCheckSensitivePath`
 
-### Requirement: Локальные Git-хуки (pre-commit, pre-push) и периметр .git/hooks
+### Requirement: Локальные Git-хуки (pre-commit, pre-push), 7 событий хуков и периметр .git/hooks
 
-Операторский `vrn init --git-hooks` SHALL идемпотентно устанавливать управляемые блоки `# BEGIN vernier managed hook` в `.git/hooks/pre-commit` и `.git/hooks/pre-push` с сохранением пользовательских хуков. Хук `vrn hook --harness git --event pre_commit` SHALL блокировать прямой коммит в `main`/`master` без операторского `VRN_ALLOW_DIRECT_MAIN=1` и сканировать staged diff на секреты; `pre_push` и `Stop-gate` (`DefaultArchCheck`) SHALL проверять `openspec.CheckReflexion` и блокировать прямой push в `main`/`master` согласно [ADR-0017](../../../docs/adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md).
+Операторский `vrn init --git-hooks` (`internal/agentcli/ops/init.go`) и обработчик `vrn hook` SHALL идемпотентно устанавливать управляемые блоки `# BEGIN vernier managed hook` с разрешением бинарника через `command -v vrn` (с фоллбеком на `./bin/vrn`) в `.git/hooks/pre-commit` и `.git/hooks/pre-push` поверх 7 событий хуков (`session_start`, `before_turn`, `pre_tool`, `post_tool`, `stop`, `pre_commit`, `pre_push`), блокировать в `pre_commit` прямой коммит в `main`/`master` без `VRN_ALLOW_DIRECT_MAIN=1` и утечку секретов в staged diff, а также проверять `openspec.CheckReflexion` в `pre_push` и `Stop-gate` (`DefaultArchCheck`), разрешая в `pre_push` публикацию тегов `refs/tags/v*`, не-main веток и безопасного интерактивного операторского fast-forward push в `main`/`master`, но блокируя агентский/CI/non-TTY push в `main`/`master`, force/non-FF push и удаление защищённой ветки (без `VRN_ALLOW_DIRECT_MAIN=1`) согласно [ADR-0017](../../../docs/adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md).
 
-#### Scenario: Идемпотентная установка Git-хуков и срабатывание pre-commit / pre-push / Stop-gate
+#### Scenario: Идемпотентная установка Git-хуков, pre_commit и политика pre_push (теги, операторский FF, блокировка агентов и non-FF)
 
-- **WHEN** оператор выполняет `vrn init --git-hooks` поверх существующих Git-хуков, а затем выполняются `pre_commit`, `pre_push` или `DefaultArchCheck`
-- **THEN** пользовательские команды в хуках сохраняются без дублирования управляемого блока, `pre_commit` блокирует прямой коммит в `main` и утечку секретов в staged diff, а `pre_push` и `DefaultArchCheck` запускают проверку `Reflexion`
+- **WHEN** оператор выполняет `vrn init --git-hooks` поверх существующих Git-хуков, а затем выполняются `pre_commit`, `pre_push` (для тегов `refs/tags/v*`, feature-веток, интерактивного операторского FF push, агентского/non-TTY push и force/delete push) или `DefaultArchCheck`
+- **THEN** пользовательские команды в хуках сохраняются без дублирования управляемого блока, `pre_commit` блокирует прямой коммит в `main` и утечку секретов, `pre_push` запускает `Reflexion`, разрешает теги и безопасный интерактивный операторский FF push в `main`, но блокирует агентский/CI/non-TTY/non-FF/delete push в `main`/`master`
 - Test: `internal/agentcli/init_test.go#TestInitGitHooksInstallerIdempotentAndPreservesExisting`
 - Test: `internal/agentcli/hook_test.go#TestHookGitPreCommitAndPrePush`
+- Test: `internal/agentcli/hook_worktree_test.go#TestHookGitPrePushPlainTextStdinAndRemoteMainGuard`
+- Test: `internal/agentcli/hook_worktree_test.go#TestHookGitPrePushTagsAndOperatorFFMainPolicy`
 - Test: `internal/hook/stopgate_test.go#TestDefaultArchCheckRunsReflexion`
 
 ### Requirement: Обход first-parent коммитов целевой ветки и журнал слияний harness_merge_log
@@ -344,7 +346,7 @@ Desk SHALL проверять актуальность одиночного и �
 #### Scenario: Защита Java JUnit 5 и ArchUnit тестов от ослабления в AST test-guard
 
 - **WHEN** коммит в ветке агента удаляет метод `@Test`/`@ArchTest`, добавляет `@Disabled`/`@Ignore` или сокращает количество проверок `assertThat`/`assertEquals`/`verify`/`.check` в Java-тесте
-- **THEN** `vrn agent test-guard` фиксирует нарушение (`test_deleted`, `test_skipped` или `assertions_reduced`) и требует явного L3-обоснования
+- **THEN** `vrn agent test-guard` фиксирует нарушение (`test_deleted`, `test_skipped` или `assertions_reduced`) и требует явного A3-обоснования
 - Test: `internal/gitcheck/testguard_java_test.go#TestAnalyzeTestPair_JavaJUnit5AndNested`
 - Test: `internal/gitcheck/testguard_java_test.go#TestAnalyzeTestPair_JavaArchUnit`
 - Test: `internal/gitcheck/testguard_java_test.go#TestRepositoryCheckTestWeakening_JavaAndSwift`
@@ -402,7 +404,7 @@ Components `desk`, `gitcheck`, and `model` SHALL allow `A4` local Git integratio
 
 ### Requirement: Бесшовность операторских cookie, изоляция localStorage по projectKey и восстановление macOS-оболочки
 
-Компонент `desk` SHALL вычислять `sessionSecret` детерминированно как `HMAC-SHA256(operatorToken, "vernier-session-secret-v1")`, компонент `mail-ui` SHALL изолировать рабочие ключи `localStorage` в пространстве `vrn-workspace-v2:<projectKey>:*`, а нативная оболочка macOS (`DeskLifecycleMonitor.swift`) SHALL отслеживать падение управляемого `vrn-desk` через `terminationHandler` с ограниченным exponential backoff, реагировать на `NSWorkspace.didWakeNotification` и поддерживать опциональный автозапуск через `SMAppService`.
+Компоненты `desk`, веб-интерфейс Sliding Desk (`ui-desk` и `ui-kit`) и нативная оболочка macOS (`macos/Sources/DeskProcessLifecycle.swift` с `DeskProcessManager`/`DeskLifecyclePolicy` и `macos/Sources/VernierApp.swift` с `SMAppService`) SHALL обеспечивать детерминированный `sessionSecret` как `HMAC-SHA256(operatorToken, "vernier-session-secret-v1")`, изоляцию рабочих ключей `localStorage` в пространстве `vrn-workspace-v2:<projectKey>:*`, отслеживание падения управляемого `vrn-desk` через `terminationHandler` с ограниченным exponential backoff, реакцию на `NSWorkspace.didWakeNotification` и опциональный автозапуск.
 
 #### Scenario: Сохранение валидности cookie оператора после рестарта vrn-desk и сброс при ротации токена
 
@@ -413,6 +415,30 @@ Components `desk`, `gitcheck`, and `model` SHALL allow `A4` local Git integratio
 #### Scenario: Изоляция состояния UI между двумя проектами и восстановление после сна macOS
 
 - **WHEN** пользователь переключается между двумя разными `projectKey` либо выводит macOS из сна при открытом `Vernier.app`
-- **THEN** `vrn-workspace-v2:<projectKey>:*` не смешивает черновики и скрытые утверждения разных проектов, а `DeskLifecycleMonitor` проверяет здоровье `vrn-desk` и переподключает WebView/SSE
+- **THEN** `vrn-workspace-v2:<projectKey>:*` не смешивает черновики и скрытые утверждения разных проектов, а `DeskProcessManager`/`DeskLifecyclePolicy` проверяет здоровье `vrn-desk` и переподключает WebView/SSE
 - Test: `web/test/workspace-storage.test.ts#preserves drafts and filters through quota errors and retries without crossing workspaces`
 - Test: `macos/Tests/DeskProcessTests.swift#testPostmasterAndSafetyHelpers`
+
+### Requirement: Фильтрация проверок слияния по путям (paths-scoped mergepolicy)
+
+Компоненты `merge` и `desk-orchestration` SHALL поддерживать `paths`-scoped правила в `mergepolicy`, запускать только релевантные изменённым файлам проверки A4 (fail-closed при пустом списке файлов) и изолировать кэш подтверждений между разными областями путей.
+
+#### Scenario: Выполнение paths-scoped проверок при локальном слиянии A4
+
+- **WHEN** слияние A4 выполняется для ветки с изменениями в одном подкаталоге при наличии нескольких `paths`-scoped правил в политике проекта
+- **THEN** выполняются только соответствующие затронутым файлам проверки и общие правила без `paths`, а проверки несвязанных подкаталогов пропускаются без ложного кэширования
+- Test: `internal/desk/mergepolicy/parse_test.go#TestParsePathsScopedChecks`
+- Test: `internal/desk/merge/suite_test.go#TestBuildIntegrationSuitePathsFiltering`
+- Test: `internal/desk/orchestration/integration/merge_checks_test.go#TestMergePathsScopedChecks`
+
+### Requirement: Клиентский опрос фонового слияния background: true через GET /api/commands/{id}
+
+Компонент `ui-api` SHALL передавать `background: true` при запуске A4-слияния и опрашивать `GET /api/commands/{id}` до завершения команды (`succeeded`, `failed`, `uncertain`), останавливая опрос при срабатывании `AbortSignal` и сохраняя обратную совместимость с синхронным ответом `200`.
+
+#### Scenario: Фоновый опрос команды слияния, отмена по AbortSignal и синхронная совместимость
+
+- **WHEN** клиент запускает фоновое слияние `background: true`, получает статус `running` до `succeeded`, отменяет опрос через `AbortSignal` либо получает синхронный ответ `200`
+- **THEN** опрос дожидается терминального результата команды, корректно прекращается при `AbortSignal` и не делает лишних запросов при синхронном ответе `200`
+- Test: `web/src/api/desk/commands.test.ts#sends background: true, polls GET /api/commands/{id} from running to succeeded, and resolves`
+- Test: `web/src/api/desk/commands.test.ts#stops background command polling cleanly when AbortSignal fires`
+- Test: `web/src/api/desk/commands.test.ts#preserves backward compatibility for synchronous 200 merge response without command_id`

@@ -66,7 +66,7 @@ Desk SHALL резервировать переданный command_id до из�
 - **THEN** Почта показывает завершение группы и сохраняет ссылку на исходное предложение
 - Test: `web/test/stream-contracts.test.ts#groups parent and child tasks and computes child completion progress accurately`
 
-### Requirement: Уточнение L1
+### Requirement: Уточнение A1
 
 Desk SHALL принимать один ответ из предложенных вариантов для актуального вопроса. Вопрос связан с редакцией плана на момент создания, в том числе с отсутствием плана.
 
@@ -82,7 +82,7 @@ Desk SHALL принимать один ответ из предложенных 
 - **THEN** Desk отклоняет ответ, сохраняет старый вопрос в истории и помечает его устаревшим
 - Test: `internal/desk/orchestration/delivery/features_test.go#TestQuestionRevision`
 
-### Requirement: Первый чекпоинт L2
+### Requirement: Первый чекпоинт A2
 
 Desk SHALL зафиксировать критерии, переданный текст спецификации и приложенные PDF на момент предъявления плана. Решение относится к конкретному запросу и версии. Подача результата требует действующего утверждённого плана.
 
@@ -104,7 +104,7 @@ Desk SHALL зафиксировать критерии, переданный т�
 - **THEN** Desk отклоняет подачу и оставляет план на рассмотрении
 - Test: `internal/desk/http_test.go#TestDeskPostgres`
 
-### Requirement: Выборочный пересмотр и приёмка L2
+### Requirement: Выборочный пересмотр и приёмка A2
 
 Desk SHALL сохранять приёмку независимой части, если её критерий, версия источника и пути прежние и изменение материалов её не затрагивает. При изменении текста спецификации или набора PDF без явного списка затронутых частей Desk SHALL пересмотреть все части.
 
@@ -138,9 +138,9 @@ Desk SHALL сохранять приёмку независимой части, 
 - **THEN** весь набор отклоняется без частичного изменения результатов
 - Test: `internal/desk/orchestration/integration/decisions_test.go#TestDecideParts`
 
-### Requirement: Критическое изменение L3
+### Requirement: Критическое изменение A3
 
-Desk SHALL отдельно запрашивать решение по указанной части утверждённой версии и проверять полномочия владельца, подтверждение последствий и отпечаток письма. Решение L3 разрешает только указанное изменение.
+Desk SHALL отдельно запрашивать решение по указанной части утверждённой версии и проверять полномочия владельца, подтверждение последствий и отпечаток письма. Решение A3 разрешает только указанное изменение.
 
 #### Scenario: Новое требование к формату Excel
 
@@ -151,13 +151,13 @@ Desk SHALL отдельно запрашивать решение по указ�
 #### Scenario: Подтверждение устаревшей страницы
 
 - **WHEN** клиент присылает другое значение SHA-256 письма или не подтверждает последствия
-- **THEN** Desk отклоняет решение L3 и не снимает ограничение
+- **THEN** Desk отклоняет решение A3 и не снимает ограничение
 - Test: `internal/desk/transaction/critical_test.go#TestCriticalPartDecisions`
 
 #### Scenario: Чужая роль
 
 - **WHEN** локальная роль не совпадает с владельцем или назначенным рецензентом
-- **THEN** Desk отклоняет попытку решения L3
+- **THEN** Desk отклоняет попытку решения A3
 - Test: `internal/desk/transaction/critical_test.go#TestCriticalLocalAuthority`
 
 ### Requirement: Закрытие и замена задачи
@@ -221,7 +221,7 @@ Desk SHALL отдельно запрашивать решение по указ�
 #### Scenario: Проекция result_risk и ограничение при провале test-guard
 
 - **WHEN** подача результата имеет вычисленный сервером `result_risk` или ослабление тестов по `test-guard`
-- **THEN** клиент отображает измеренный риск и метки L2/Evidence по ключу `risks['task:id']`, а ослабление тестов требует явного решения L3 и конструктивного подтверждения
+- **THEN** клиент отображает измеренный риск и метки A2/Evidence по ключу `risks['task:id']`, а ослабление тестов требует явного решения A3 и конструктивного подтверждения
 - Test: `internal/desk/transaction/result_risk_test.go#TestStateMeasuredResultRisk`
 - Test: `internal/desk/orchestration/integration/testguard_test.go#TestSubmitTestWeakeningGuardAndL3Waiver`
 - Test: `web/test/use-desk-data.test.ts#maps live provenance, quarantined, obsolete, superseded_by, result_risk, risks['task:id'], and ADR-0002 L2 labels`
@@ -247,20 +247,20 @@ Desk SHALL отдельно запрашивать решение по указ�
 
 ### Requirement: Диагностика команд перед слиянием
 
-Когда агент создаёт план или оператор открывает его для согласования, Desk SHALL проверять настройку L4 для каждого обязательного сценария и указывать часть, точное имя сценария и локальный путь настройки при отсутствии или недоступности разрешённого правила. Диагностика доступна в Desk, `vrn agent plan` и `vrn agent next`.
+Когда агент создаёт план или оператор открывает его для согласования, Desk SHALL проверять настройку A4 для каждого обязательного сценария и указывать часть, точное имя сценария и локальный путь настройки при отсутствии или недоступности разрешённого правила. Диагностика доступна в Desk, `vrn agent plan` и `vrn agent next`.
 
 #### Scenario: Обновляется локальная настройка
 
 - **GIVEN** план содержит два сценария, а локальная настройка содержит только точное имя первого и устаревшее имя второго
 - **WHEN** оператор открывает план, добавляет точное имя второго и обновляет данные Desk
-- **THEN** сначала видит предупреждение только для второго, затем предупреждение исчезает. При чтении и согласовании плана команды не запускаются. При слиянии оператор отдельно подтверждает действие, и Desk повторно проверяет правила L4 и требуемые доказательства.
+- **THEN** сначала видит предупреждение только для второго, затем предупреждение исчезает. При чтении и согласовании плана команды не запускаются. При слиянии оператор отдельно подтверждает действие, и Desk повторно проверяет правила A4 и требуемые доказательства.
 - Test: `internal/desk/plan_merge_diagnostics_test.go#TestPlanMergeDiagnosticsRefreshWithoutRunningChecks`
 - Test: `internal/agentcli/next_test.go#TestNextShowsLiveMergeCheckWarnings`
 
-#### Scenario: Правило L4 отсутствует при включённой автоприёмке L2
+#### Scenario: Правило A4 отсутствует при включённой автоприёмке A2
 
-- **WHEN** агент создаёт план, удовлетворяющий правилам автоматической приёмки L2, пока в настройке L4 отсутствует правило для обязательного сценария
-- **THEN** агент получает предупреждение, решение L2 определяется прежними правилами, а попытка слияния блокируется, пока не настроено подходящее правило L4
+- **WHEN** агент создаёт план, удовлетворяющий правилам автоматической приёмки A2, пока в настройке A4 отсутствует правило для обязательного сценария
+- **THEN** агент получает предупреждение, решение A2 определяется прежними правилами, а попытка слияния блокируется, пока не настроено подходящее правило A4
 - Test: `internal/desk/plan_merge_diagnostics_test.go#TestPlanMergeDiagnosticsKeepL2AndL4Separate`
 
 ### Requirement: Предупреждения по наблюдаемым признакам плана
@@ -341,11 +341,11 @@ Desk SHALL транслировать события активного хода
 
 ### Requirement: Структурированные Action Cards с Risk-Proportional Disclosure и дедупликацией
 
-Ход Chief Coordinator SHALL сохранять рекомендации в `coordinator_action_card` строго в пределах закрытого набора типов (`dispatch_batch`, `plan_proposal`, `triage_intake`, `unblock_conflict`, `recovery_action`, `escalation_l3`) с полями `priority`, `risk_level`, `dedupe_key`, `state_digest`, `rationale` и `proposed_action`. Сервер MUST отклонять карточки с сырыми процентами уверенности LLM, требовать непустой `foil` и проверяемые ссылки `rationale` для `risk_level = 'high'` и `escalation_l3`, а также поддерживать единственную `pending`-карточку на `dedupe_key`.
+Ход Chief Coordinator SHALL сохранять рекомендации в `coordinator_action_card` строго в пределах закрытого набора из 9 типов (`dispatch_batch`, `plan_proposal`, `triage_intake`, `unblock_conflict`, `recovery_action`, `escalation_a3`, legacy-алиас `escalation_l3`, `harness_improvement`, `gate_decision`) с полями `priority`, `risk_level`, `dedupe_key`, `state_digest`, `rationale` и `proposed_action`. Сервер MUST отклонять карточки с сырыми процентами уверенности LLM, требовать непустой `foil` и проверяемые ссылки `rationale` для `risk_level = 'high'` и `escalation_a3`/`escalation_l3`, а также поддерживать единственную `pending`-карточку на `dedupe_key`.
 
 #### Scenario: Валидация high-risk карточки и дедупликация по dedupe_key
 
-- **WHEN** Chief Coordinator возвращает карточку `escalation_l3` с `risk_level = 'high'` без поля `foil`, а затем исправленную карточку с тем же `dedupe_key` и обновлённым `state_digest`
+- **WHEN** Chief Coordinator возвращает карточку `escalation_a3` (или `escalation_l3`) с `risk_level = 'high'` без поля `foil`, а затем исправленную карточку с тем же `dedupe_key` и обновлённым `state_digest`
 - **THEN** карточка без `foil` отклоняется сервером, а при появлении валидного обновления по тому же `dedupe_key` предыдущая `pending`-карточка переводится в `superseded` с сохранением ровно одной активной записи
 - Test: `internal/coordinator/chief_schema_test.go#TestChiefTurnOutputSchemaInvalidActionCards`
 - Test: `internal/desk/orchestration/coordination/coordinator_chief_test.go#TestCoordinatorChiefCardDecideDigest409Contour3AndSSE`
@@ -422,30 +422,66 @@ Component `desk` SHALL persist every schema-valid `gate_decision` Action Card (`
 
 ### Requirement: Fail-Closed Fallback When Chief Coordinator Is Disabled
 
-WHEN `chief_enabled == false`, component `desk` SHALL keep all `A1` clarifications and proposals (`answer_question`, `accept_proposal`) strictly Operator-only, while permitting 100% green `A2` and `A4` items to follow deterministic `EvaluateControlGate` policy under `actor = "system:green_autopilot"` with full `autonomy_audit_log` visibility.
+WHEN `chief_enabled == false`, component `desk` SHALL keep all `A1` clarifications (`ask` / `answer_question`) fail-closed Operator-only while auto-accepting trusted local low-risk `A1` proposals at `control_level >= a1` (and auto-approving attached green draft plans at `control_level >= a2`), and SHALL execute 100% green `A2` and `A4` items via deterministic `EvaluateControlGate` policy under `actor = "system:green_autopilot"` with full `autonomy_audit_log` visibility.
 
-#### Scenario: A1 ask stays Operator-only when Chief Coordinator is disabled
-- **WHEN** `control_level` is `a2` or `a4`, `chief_enabled` is `false`, and a worker submits `vrn agent ask` with `-recommend`
-- **THEN** Desk does not auto-answer the question and leaves it pending for the human Operator
+#### Scenario: A1 ask stays Operator-only while trusted local A1 proposals auto-accept when Chief is disabled
+- **WHEN** `chief_enabled` is `false`, a worker submits `vrn agent ask` with `-recommend`, or a trusted local low-risk proposal arrives at `control_level == a1` or `a2`
+- **THEN** Desk leaves `ask` pending for the Operator, auto-accepts the trusted local `A1` proposal at `a1` (keeping its plan in review) and auto-approves its green draft plan at `a2`, while keeping untrusted or perimeter proposals pending
 - Test: `internal/desk/autonomy_test.go#TestAutonomyGateFilterAndSampling`
 - Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestControlLevelNormalizersAndGateMatrix`
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestProposalAutoAcceptA1AndA2Gates`
 
 #### Scenario: Green A2 submit executes deterministic fallback when Chief is disabled
 - **WHEN** `control_level` is `a2`, `chief_enabled` is `false`, and a `submit` passes all `A0` checks with `risk in {low, medium}`, `diff_loc <= 350`, zero taint, zero protected perimeter paths, and `audit_sampled == false`
 - **THEN** Desk executes `A2` acceptance with `actor = "system:green_autopilot"` and records the full `gate_snapshot` in `autonomy_audit_log`
 - Test: `internal/desk/autonomy_test.go#TestAutonomyStrictAndSemiAutoEndToEnd`
 
-### Requirement: Operator-Only Override of Delegated A1/A2 Decisions and Trust Calibration
+### Requirement: Operator-Only Override of Delegated A1/A2/A4 Decisions and Trust Calibration
 
-Component `desk` SHALL expose Operator-only `POST /api/coordinator/autonomy/override` (`403 Forbidden` for agents and connectors) to reverse delegated `A1` and `A2` decisions and record `overridden` status, and SHALL compute deterministic trust-calibration metrics (`agreement_rate`, `override_rate`, `delegated_count`, advisory `suggested_level`) in `GET /api/coordinator/autonomy` without automatic `control_level` escalation.
+Component `desk` SHALL expose Operator-only `POST /api/coordinator/autonomy/override` (`403 Forbidden` for agents and connectors) to reverse delegated `A1`, `A2`, or `A4` decisions (applying operator `answer` on `A1` overrides and marking both the audit entry and linked `gate_decision` card `overridden`), and SHALL compute deterministic `AutonomyCalibrationStats` (`delegated_count`, `override_count`, `override_rate`, `a1_followed_count`, `a1_total_count`, advisory `suggested_level` including step-up hints to `a3`/`a4`, `suggestion_reason`) in `GET /api/coordinator/autonomy` without automatic `control_level` escalation.
 
-#### Scenario: Operator overrides a Coordinator A1 or A2 decision
-- **WHEN** an operator posts a valid override request to `POST /api/coordinator/autonomy/override` for an `auto_executed` `A1` or `A2` decision
-- **THEN** Desk updates the underlying decision transactionally, marks the audit entry and linked `gate_decision` card `overridden`, records `override_reason`, and publishes an immediate SSE update
+#### Scenario: Operator overrides a delegated A1, A2, or A4 decision
+- **WHEN** an operator posts a valid override request to `POST /api/coordinator/autonomy/override` for an `auto_executed` `A1`, `A2`, or `A4` decision
+- **THEN** Desk updates the underlying decision transactionally (recording operator `answer` for `A1`), marks the audit entry and linked `gate_decision` card `overridden`, records `override_reason`, and publishes an immediate SSE update
 - Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestChiefGateDecisionA1AutoExecuteAndOperatorOverride`
 
-#### Scenario: Trust calibration surfaces suggested_level without auto-escalating control_level
-- **WHEN** `GET /api/coordinator/autonomy` returns calibration metrics showing a high `agreement_rate` and low `override_rate` across `delegated_count` decisions
-- **THEN** the response includes `agreement_rate`, `override_rate`, `delegated_count`, and an advisory `suggested_level` hint while `coordinator_settings.control_level` remains unchanged until an explicit Operator `PUT /api/coordinator/autonomy` call
+#### Scenario: Trust calibration surfaces suggested_level including A3/A4 hints without auto-escalating control_level
+- **WHEN** `GET /api/coordinator/autonomy` returns `AutonomyCalibrationStats` across `delegated_count` decisions with `override_count` and `override_rate`
+- **THEN** the response includes `delegated_count`, `override_count`, `override_rate`, `a1_followed_count`, `a1_total_count`, `suggested_level` (allowing advisory step-up hints including `a3` and `a4`), and `suggestion_reason` while `coordinator_settings.control_level` remains unchanged until an explicit Operator `PUT /api/coordinator/autonomy` call
 - Test: `web/test/control-level-and-gate-decisions.test.tsx#renders upgrade suggestion inside Coordinator chat, triggers control_level PUT on click, and rejects A3 suggestions`
 - Test: `internal/desk/autonomy_test.go#TestAutonomyMigrationConstraintsAndRBAC`
+
+### Requirement: Фоллбек eval-* свидетельств прогона в A0-гейте (internal/desk/transaction/autonomy.go)
+
+Компонент `desk-transaction` SHALL принимать подтверждённые записи `run_check_outcome` с префиксом `eval-` в `checkSubmitEvaluatorGate`, когда у подачи отсутствуют явные `required_checks` и записи `review_scenario_evidence`, проверяя точное совпадение `code_sha`, непустой `tree_sha` и статус `passed = true`.
+
+#### Scenario: Привязка eval-* check outcome к code_sha и tree_sha в A0-гейте
+
+- **WHEN** подача результата без явных `required_checks` имеет зарегистрированные записи `run_check_outcome` с `check_key = "eval-..."`, совпадающими `code_sha` и `tree_sha`
+- **THEN** A0-гейт проверяет целостность и привязку всех `eval-*` записей к коммиту и дереву, отклоняя подачу при расхождении SHA или провале любой записи
+- Test: `internal/desk/transaction/evidence_observations_test.go#TestSubmitObservedEvidence`
+- Test: `internal/desk/transaction/evidence_test.go#TestTreeSHAEvidenceAndCheckOutcomeBinding`
+
+### Requirement: Отбор A4-проверок слияния по paths-scoped mergepolicy и DiffStats
+
+Компоненты `merge` и `desk-orchestration` SHALL фильтровать `paths`-scoped правила `mergepolicy` по списку изменённых файлов из `DiffStats`, выполнять проверки fail-closed при пустом списке файлов и исключать ложные попадания кэша подтверждений между ветками с разными областями путей.
+
+#### Scenario: Фильтрация набора проверок слияния по DiffStats и изоляция кэша подтверждений
+
+- **WHEN** планировщик слияния строит интеграционный набор проверок для веток, меняющих разные подкаталоги при наличии `paths`-scoped правил `mergepolicy`
+- **THEN** запускаются только правила, совпадающие с изменёнными путями из `DiffStats` (плюс глобальные правила без `paths`), а кэш подтверждений не переиспользует доказательство для несовпадающей области путей
+- Test: `internal/desk/merge/suite_test.go#TestBuildIntegrationSuitePathsFiltering`
+- Test: `internal/desk/merge/suite_test.go#TestBuildIntegrationSuiteProofCacheNoFalseHitAcrossPaths`
+- Test: `internal/desk/orchestration/integration/merge_checks_test.go#TestMergePathsScopedChecks`
+
+### Requirement: Клиентское фоновое слияние background: true с опросом GET /api/commands/{id}
+
+Компонент `ui-api` SHALL отправлять запросы слияния A4 с параметром `background: true`, опрашивать `GET /api/commands/{id}` до терминального состояния (`succeeded`, `failed` или `uncertain`) с отслеживанием статуса по каждой задаче отдельно без блокировки остальных задач и с остановкой опроса по `AbortSignal`.
+
+#### Scenario: Фоновое слияние с опросом статуса, ошибками failed/uncertain и изоляцией задач
+
+- **WHEN** клиент отправляет слияние с `background: true`, получает `running`/`queued`, затем `succeeded`, `failed` или `uncertain`, либо параллельно запускает действие по другой задаче
+- **THEN** опрос завершается с фактическим исходом или честной ошибкой сервера, дублирующий клик по той же задаче блокируется, а действия по другим задачам выполняются без ожидания
+- Test: `web/src/api/desk/commands.test.ts#sends background: true, polls GET /api/commands/{id} from running to succeeded, and resolves`
+- Test: `web/src/api/desk/commands.test.ts#propagates honest server error when GET /api/commands/{id} reports failed or uncertain`
+- Test: `web/src/api/desk/commands.test.ts#tracks per-task merging state without blocking other tasks and prevents duplicate merges`

@@ -8,7 +8,7 @@
 
 ### Requirement: Сводка и уровень участия
 
-Команды brief и next SHALL показывать доступные действия и уровень участия (шкала гейтов A0–A4; шкала L0/L1/L2 используется только для глубины контекста `--tier`). A0 означает проверку Git, A1 уточнение, A2 решение по предложению, плану или результату, A3 отдельное согласование критического изменения (всегда человек), A4 слияние.
+Команды `brief` и `next` SHALL показывать доступные действия и уровень участия по 5-уровневой шкале контроля `a0`/`a1`/`a2`/`a3`/`a4` и гейтам `A0`–`A4` (шкала `L0`/`L1`/`L2` используется только для глубины контекста `--tier`): `A0` — обязательные детерминированные проверки Git и кода, `A1` — уточнение или предложение, `A2` — решение по плану или результату, `A3` — критическое изменение (остаётся за оператором на `a0`–`a2` и может делегироваться Координатору при выборе оператором `a3` или `a4`), `A4` — слияние.
 
 #### Scenario: Приёмка и слияние
 
@@ -19,8 +19,9 @@
 #### Scenario: Требуется критическое решение
 
 - **WHEN** у части утверждённого плана появился открытый запрос на критическое изменение
-- **THEN** клиент отражает ограничение A3 для этой части
+- **THEN** клиент отражает ограничение A3 для этой части, причём A3 остаётся операторским на `a0`–`a2` и становится делегируемым на `a3` и `a4` при сохранении обязательных проверок A0
 - Test: `cmd/vrn-agent/critical_test.go#TestCriticalActions`
+- Test: `internal/desk/orchestration/coordination/coordinator_chief_gate_test.go#TestChiefPendingControlLevels`
 
 #### Scenario: Агент пытается принять решение
 
@@ -110,9 +111,9 @@
 - **THEN** review сохраняет прежнее решение отдельно от статуса obsolete и не подставляет новую спецификацию
 - Test: `cmd/vrn-agent/inbox_test.go#TestReviewCarriedAcceptance`
 
-### Requirement: Разделение операторского ctx и агентского vrn agent
+### Requirement: Разделение операторского vrn и агентского vrn agent
 
-CLI SHALL разделять операторские команды верхнего уровня `vrn` (`setup`, `init`, `doctor`, `hook`, `worktree prune`, `desk`, `backup`, `open`, `status`) и непривилегированный интерфейс ИИ-агента `vrn agent` / `vrn-agent` согласно [ADR-0006](../../../docs/adr/ADR-0006-hooks-and-cli-split.md). Попытка вызвать операторскую команду через `vrn agent` или `vrn-agent` SHALL отклоняться до выполнения.
+CLI SHALL разделять операторские команды верхнего уровня `vrn` (`setup`, `init`, `doctor`, `hook`, `worktree prune`, `desk`, `backup`, `open`, `status`, `close`, `pair`, `version`, `completion`) и непривилегированный интерфейс ИИ-агента `vrn agent` / `vrn-agent` согласно [ADR-0006](../../../docs/adr/ADR-0006-hooks-and-cli-split.md). Попытка вызвать операторскую команду через `vrn agent` или `vrn-agent` SHALL отклоняться до выполнения.
 
 #### Scenario: Операторские команды запрещены в ветке агента
 
@@ -220,19 +221,28 @@ CLI SHALL разделять операторские команды верхн�
 - Test: `internal/desk/transaction/wave_test.go#TestWaveSpawnMonotonicNarrowingAndStatus`
 - Test: `internal/desk/transaction/taint_test.go#TestLineageScopedIFCTaintDoesNotFreezeUnrelatedTasks`
 
-### Requirement: Единый CLI Vernier (vrn и vrn agent), операторский close и модульные навыки
+### Requirement: Единый CLI Vernier (vrn и vrn agent) и операторский close
 
-Система SHALL использовать единый бренд Vernier без legacy-алиасов (`vrn`, `vrn agent`, `vrn-agent`, `X-VRN-Desk: 1`, `X-VRN-Actor`, `VRN_*`, `~/.vernier`, встроенный навык `skills/vernier/` с модульными справочниками `references/*.md`) согласно [ADR-0018](../../../docs/adr/ADR-0018-vernier-rebrand.md). Операторская команда `vrn close` SHALL поддерживаться только в операторском CLI, а `vrn setup` и `vrn doctor` SHALL синхронизировать модульные справочники, безопасно удалять устаревшие файлы и проверять паритет команд с CLI.
+Система SHALL использовать единый бренд Vernier без legacy-алиасов (`vrn`, `vrn agent`, `vrn-agent`, `X-VRN-Desk: 1`, `X-VRN-Actor`, `VRN_*`, `~/.vernier`) и допускать команду `vrn close` исключительно в операторском CLI согласно [ADR-0018](../../../docs/adr/ADR-0018-vernier-rebrand.md).
 
-#### Scenario: Граница операторского vrn close, протокол X-VRN-* и модульные справочники навыка
+#### Scenario: Граница операторского vrn close и протокола X-VRN-*
 
-- **WHEN** выполняется операторский `vrn close`, агент пытается вызвать операторские команды, либо `vrn setup`/`vrn doctor` сверяют установленный навык `vernier`
-- **THEN** Desk требует `X-VRN-Desk: 1` и отклоняет агентский актор на операторских операциях (`403`), `vrn close` работает одиночно и пакетно с валидацией только у оператора, а `setup`/`doctor` синхронизируют `skills/vernier/references/*.md`, безопасно удаляют устаревшие справочники и подтверждают паритет с CLI
+- **WHEN** выполняется операторский `vrn close` либо агент пытается вызвать операторские команды через `vrn agent` или HTTP API
+- **THEN** Desk требует `X-VRN-Desk: 1` и отклоняет агентский актор на операторских операциях (`403`), а `vrn close` работает одиночно и пакетно с валидацией только у оператора
 - Test: `internal/desk/http_test.go#TestLocalAPIHeaders`
 - Test: `internal/desk/orchestration/intake/actor_test.go#TestAgentActorForbiddenOnHumanDecisionsAndMerge`
 - Test: `cmd/vrn/main_test.go#TestCtxCloseOperatorCommandAndSetupDiff`
 - Test: `internal/agentcli/operator_test.go#TestRunOperatorCloseSingleAndBatch`
 - Test: `internal/agentcli/operator_test.go#TestRunOperatorCloseValidationErrors`
+
+### Requirement: Синхронизация и проверка паритета модульных справочников навыка
+
+Команды `vrn setup` и `vrn doctor` SHALL синхронизировать встроенный навык `skills/vernier/` и его модульные справочники `references/*.md`, удалять устаревшие файлы справочников без затирания локальных правок и проверять паритет описанных команд с актуальным CLI.
+
+#### Scenario: Синхронизация модульных справочников навыка и проверка паритета с CLI
+
+- **WHEN** `vrn setup` или `vrn doctor` сверяют установленный навык `vernier` и его справочники `references/*.md`
+- **THEN** актуальные справочники синхронизируются из `skills/vernier/references/*.md`, устаревшие справочники удаляются без потери локальных правок, а паритет с командами CLI подтверждается
 - Test: `internal/agentcli/setup_test.go#TestSetupPrunesStaleReferencesSafely`
 - Test: `internal/agentcli/skill_parity_test.go#TestSkillCommandParity`
 - Test: `internal/agentcli/skill_parity_test.go#TestSkillOperationalContracts`
@@ -379,8 +389,8 @@ CLI SHALL создавать и проверять локальный JSON-че�
 Components `coordinator` and `desk` SHALL include bounded `pending_decisions` and `safety.control_level` inside `CoordinatorTurnPacket` within the `<= 16 KiB` packet budget, and MUST structurally exclude all `confidentiality == "private"` records and raw `integrity == "untrusted"` bodies before serialization.
 
 #### Scenario: CoordinatorTurnPacket exposes eligible pending_decisions and current control_level
-- **WHEN** Desk builds a `CoordinatorTurnPacket` while open `A1`, `A2`, or `A4` decision items exist on a public trusted task
-- **THEN** `CoordinatorTurnPacket.safety.control_level` contains the canonical control level (`a0`, `a1`, `a2`, or `a4`), `pending_decisions` includes bounded descriptors with options and worker recommendations, and serialized packet size does not exceed `16384` bytes
+- **WHEN** Desk builds a `CoordinatorTurnPacket` while open `A1`, `A2`, `A3`, or `A4` decision items exist on a public trusted task
+- **THEN** `CoordinatorTurnPacket.safety.control_level` contains the canonical control level (`a0`, `a1`, `a2`, `a3`, or `a4`), `pending_decisions` marks `A3` items non-delegable on `a0`–`a2` and delegable on `a3`/`a4` while keeping `A0` checks mandatory, and serialized packet size does not exceed `16384` bytes
 - Test: `internal/coordinator/chief_gate_test.go#TestChiefTurnPacketPendingDecisionsIFCAndBudget`
 - Test: `internal/desk/orchestration/coordination/coordinator_chief_gate_test.go#TestChiefPendingControlLevels`
 
@@ -436,7 +446,7 @@ Component `desk` SHALL publish an immediate SSE event whenever Chief Coordinator
 
 ### Requirement: Двойная доказательная база (harness_event и blameless vrn agent friction) со скрытой сверкой и защитой Intervention Budget
 
-Компоненты `desk` и `agent` SHALL вести append-only журнал объективных событий `harness_event` (миграция 022, запись только сервером/хуками) и принимать добровольные blameless-отчёты `vrn agent friction` в таблицу `harness_friction` (миграция 023). Сервер MUST выполнять внутреннюю сверку отчёта со статусом `corroborated`, `uncorroborated` или `contradicted`, **никогда не возвращать статус сверки актору `agent`**, исключать холостые/отклонённые запуски из знаменателя `Intervention Budget` (`10–18%`) и выпускать предложения улучшений только через карточку `harness_improvement` → L1-предложение оператора.
+Компоненты `desk` и `agent` SHALL вести append-only журнал объективных событий `harness_event` (миграция 022, запись только сервером/хуками) и принимать добровольные blameless-отчёты `vrn agent friction` в таблицу `harness_friction` (миграция 023). Сервер MUST выполнять внутреннюю сверку отчёта со статусом `corroborated`, `uncorroborated` или `contradicted`, **никогда не возвращать статус сверки актору `agent`**, исключать холостые/отклонённые запуски из знаменателя `Intervention Budget` (`10–18%`) и выпускать предложения улучшений только через карточку `harness_improvement` → A1-предложение оператора.
 
 #### Scenario: Скрытие статуса corroboration_status от агента при подаче vrn agent friction
 
@@ -445,20 +455,40 @@ Component `desk` SHALL publish an immediate SSE event whenever Chief Coordinator
 - Test: `internal/desk/orchestration/coordination/friction_test.go#TestFrictionCorroborationHiddenFromAgentAndVisibleToOperator`
 - Test: `internal/agentcli/friction_cmd_test.go#TestFrictionCLISubmitAndList`
 
-#### Scenario: Защита знаменателя Intervention Budget и L1-граница для harness_improvement
+#### Scenario: Защита знаменателя Intervention Budget и A1-граница для harness_improvement
 
 - **WHEN** в проекте зафиксированы 10 холостых/отклонённых запусков и 2 содержательных завершённых цикла с 1 вмешательством оператора, а Шеф формирует карточку `harness_improvement`
-- **THEN** знаменатель `Intervention Budget` равен 2 (а не 12), а карточка `harness_improvement` при одобрении оператором создаёт только L1-предложение и не может напрямую изменять `skills/` или хуки
+- **THEN** знаменатель `Intervention Budget` равен 2 (а не 12), а карточка `harness_improvement` при одобрении оператором создаёт только A1-предложение и не может напрямую изменять `skills/` или хуки
 - Test: `internal/desk/orchestration/coordination/friction_test.go#TestFrictionCoalescerPriorityAndBudgetAntiInflation`
 - Test: `internal/desk/orchestration/coordination/friction_test.go#TestFrictionChiefPacketAndHarnessImprovementCardCreatesL1Proposal`
 
 ### Requirement: Низкокардинальный Prometheus GET /metrics, когортная аналитика PG17 и OTel GenAI JSONL
 
-Компонент `desk` SHALL экспортировать метрики на `GET /metrics` со строгим allowlist лейблов (`component`, `event_kind`, `status`, `profile_id`, `outcome`), запрещая высококардинальные лейблы (`task_id`, `run_id`, `worktree`, `path`, `branch`, `skill_sha`, `holder`), предоставлять когортную аналитику по `(skill_sha, profile_id)` в PostgreSQL 17 через `sqlc` и поддерживать опциональный локальный экспорт трасс в формате `OTel GenAI JSONL`.
+Компонент `desk` SHALL экспортировать метрики на `GET /metrics` со строгим allowlist низкокардинальных лейблов (`runner_profile` до 16 значений + `other`, `status`, `token_type`, `kind`, `code` до 16 значений + `other`, `phase`) и gauge `vernier_skill_info` с укороченным 12-символьным `skill_sha`, запрещая высококардинальные лейблы (`task_id`, `run_id`, `worktree`, `path`, `branch`, `holder`, `prompt`), а также предоставлять когортную аналитику по `(skill_sha, profile_id)` в PostgreSQL 17 через `sqlc` и локальный экспорт `OTel GenAI JSONL`.
 
 #### Scenario: Отклонение высококардинальных лейблов в GET /metrics
 
 - **WHEN** запрашивается `GET /metrics` после серии событий `harness_event` и запусков разных задач
-- **THEN** вывод Prometheus содержит исключительно разрешённые низкокардинальные лейблы, а детализация по `skill_sha` и `task_id` доступна только через SQL-когорты PG17 и локальный `OTel GenAI JSONL`
+- **THEN** вывод Prometheus содержит исключительно разрешённые низкокардинальные лейблы (`runner_profile`, `status`, `token_type`, `kind`, `code`, `phase`) и `vernier_skill_info{skill_sha="..."}` без `task_id`, `run_id` и `prompt`, а детальные срезы доступны через SQL-когорты PG17 и `OTel GenAI JSONL`
 - Test: `internal/desk/observability/prometheus_test.go#TestPrometheusLabelsAndUnavailableNumbers`
 - Test: `internal/desk/orchestration/coordination/metrics_optimization_test.go#TestOTelGenAIJSONLExportAndCLIMetrics`
+
+### Requirement: Листовой stdlib-клиент ACP (internal/coordinator/acp, ADR-0032)
+
+Компонент `coordinator` SHALL предоставлять листовой клиент Agent Client Protocol (`internal/coordinator/acp`) на стандартной библиотеке Go поверх NDJSON JSON-RPC 2.0 с лимитом фрейма `4 MiB`, fail-closed отказом `OnPermission` при отсутствии обработчика, изоляцией группы процессов (`Setpgid`) и санитизацией секретов окружения дочернего процесса согласно [ADR-0032](../../../docs/adr/ADR-0032-acp-transport-and-coordinator-client.md).
+
+#### Scenario: Жизненный цикл ACP-клиента, лимит фрейма 4 MiB и fail-closed OnPermission
+
+- **WHEN** ACP-клиент выполняет handshake `initialize`, создаёт сессию, получает уведомления `session/update`, входящий запрос `session/request_permission` без обработчика или кадр сверх лимита `4 MiB`
+- **THEN** корректные вызовы доставляют обновления по порядку, запрос разрешения без обработчика отклоняется fail-closed без автоодобрения, а превышение лимита фрейма прерывает чтение с ошибкой
+- Test: `internal/coordinator/acp/client_test.go#TestClientFullLifecycleUpdatesAndPermissions`
+- Test: `internal/coordinator/acp/client_test.go#TestClientPermissionFailClosedByDefault`
+- Test: `internal/coordinator/acp/client_test.go#TestClientOversizedFrameAndBrokenPipe`
+
+#### Scenario: Изоляция группы процессов Setpgid и санитизация секретов окружения в Spawn
+
+- **WHEN** `acp.Spawn` запускает дочерний агентский процесс и затем закрывает клиент или отменяет контекст
+- **THEN** секреты и запрещённые ключи окружения удалены до запуска, процесс выполняется в изолированной группе (`Setpgid`), а `Close` завершает всю группу без утечки процессов
+- Test: `internal/coordinator/acp/process_test.go#TestSanitizeEnvStripsSecretsAndForbiddenKeys`
+- Test: `internal/coordinator/acp/process_test.go#TestSpawnSubprocessLifecycleEnvAndStderrTail`
+- Test: `internal/coordinator/acp/process_test.go#TestSpawnCloseTerminatesStubbornProcessGroup`
