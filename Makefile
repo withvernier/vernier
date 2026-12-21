@@ -15,12 +15,12 @@ export VERNIER_APP_DST ?= /Applications/Vernier.app
 include mk/test.mk
 
 .DEFAULT_GOAL := build
-.PHONY: build dogfood sqlc generate-api web-deps web-build macos-app macos-dmg macos-install macos-sync test test-go test-pages test-web lint spec-validate arch-check pages pdfs test-pdfs release clean
+.PHONY: build dogfood sqlc generate-api web-deps web-build macos-app macos-dmg macos-install macos-sync macos-test test test-go test-pages test-web lint spec-validate arch-check pages pdfs test-pdfs release clean
 
 build: web-build
 	mkdir -p bin
 	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o bin/vrn ./cmd/vrn
-	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o bin/vrn-agent ./cmd/vrn-agent
+	$(GO) build -trimpath -o bin/vrn-agent ./cmd/vrn-agent
 	$(GO) build -trimpath -ldflags="$(LDFLAGS)" -o bin/vrn-desk ./cmd/vrn-desk
 
 dogfood: build
@@ -81,6 +81,9 @@ macos-install: macos-app
 macos-sync:
 	BUNDLE_LLAMA=$(BUNDLE_LLAMA) bash macos/sync-app.sh
 
+macos-test:
+	bash macos/scripts/run-tests.sh && bash macos/scripts/test-extensions.sh && bash macos/scripts/test-sync-extensions.sh
+
 test-go:
 	$(GO) vet ./...
 	GO="$(GO)" bash scripts/test-go.sh -race -timeout 25m ./...
@@ -114,7 +117,8 @@ spec-validate:
 	$(GO) run ./cmd/vrn agent spec validate
 
 arch-check:
-	$(GO) run ./cmd/vrn agent arch check
+	$(GO) run ./cmd/vrn agent arch check -reflexion -strict
+	$(GO) run ./cmd/vrn agent arch check -erosion
 
 pages:
 	$(GO) run -tags pagesgen ./scripts/gen_pages.go -format vitepress -out docs-site/content -sidebar docs-site/.vitepress/generated-sidebar.json

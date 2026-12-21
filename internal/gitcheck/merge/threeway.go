@@ -31,7 +31,7 @@ func (r Engine) Integrate(ctx context.Context, plan Integration) error {
 		return err
 	}
 	if r.Contains(ctx, plan.TargetHead, plan.sourceTip()) {
-		return r.updateTargetTo(ctx, plan, plan.sourceTip(), "CTX: fast-forward "+plan.Source)
+		return r.updateTargetTo(ctx, plan, plan.sourceTip(), "Vernier: fast-forward "+plan.Source)
 	}
 	if plan.MergeMode != MergeModeThreeWay {
 		return errors.New("история веток разошлась. Слияние fast-forward невозможно")
@@ -100,7 +100,7 @@ func (r Engine) applyThreeWayMerge(ctx context.Context, plan Integration) error 
 	if err != nil {
 		return err
 	}
-	return r.updateTargetTo(ctx, plan, mergeSHA, "CTX: 3-way merge "+plan.Source)
+	return r.updateTargetTo(ctx, plan, mergeSHA, "Vernier: 3-way merge "+plan.Source)
 }
 
 func (r Engine) writeMergeTree(ctx context.Context, targetSHA, sourceSHA string) (string, error) {

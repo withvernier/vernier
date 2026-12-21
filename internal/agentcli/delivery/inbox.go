@@ -39,7 +39,7 @@ func Scope(c deskclient.Client, s deskclient.State, consumer string) string {
 
 func ResolveSubscription(c deskclient.Client, s deskclient.State, sub Subscription) (string, *deskclient.Task, error) {
 	if sub.Project != "" && s.Project != sub.Project {
-		return "", nil, errors.New("проект подписки не совпадает с подключённым экземпляром CTX")
+		return "", nil, errors.New("проект подписки не совпадает с подключённым экземпляром Vernier")
 	}
 	project := ProjectID(c, s)
 	if !sub.Scoped() {
@@ -50,7 +50,7 @@ func ResolveSubscription(c deskclient.Client, s deskclient.State, sub Subscripti
 		return "", nil, err
 	}
 	if t.Repo != "" && s.Project != "" && t.Repo != s.Project {
-		return "", nil, errors.New("задача относится к другому проекту CTX")
+		return "", nil, errors.New("задача относится к другому проекту Vernier")
 	}
 	return WatchScope(project, sub.Consumer, t.ID, t.Key(), sub.Run), &t, nil
 }
@@ -286,7 +286,7 @@ func DeliverWithOptions(ctx context.Context, c *deskclient.Client, cmd string, o
 			return nil, err
 		}
 		if scope != "" && scope != nextScope {
-			return nil, errors.New("во время ожидания сменился проект CTX")
+			return nil, errors.New("во время ожидания сменился проект Vernier")
 		}
 		scope = nextScope
 		var hydratedClosed []string

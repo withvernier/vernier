@@ -170,7 +170,7 @@ func createDerivedMergeCommit(ctx context.Context, repo gitcheck.Repository, tre
 		"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "core.fsmonitor=false",
 		"-c", "user.name="+authorName, "-c", "user.email="+authorEmail,
 		"commit-tree", treeOID, "-p", plan.TargetHead, "-p", plan.SHA,
-		"-m", fmt.Sprintf("CTX: merge %s into %s", plan.Source, plan.Target),
+		"-m", fmt.Sprintf("Vernier: merge %s into %s", plan.Source, plan.Target),
 	)
 	cmd.Env = ScratchGitEnv("", "", "")
 	out, err := cmd.Output()

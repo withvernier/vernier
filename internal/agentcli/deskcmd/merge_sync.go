@@ -315,7 +315,7 @@ func isConflictMarkerLine(line string) bool {
 func identityFallbackArgs(ctx context.Context, dir string) []string {
 	var args []string
 	if name, err := mergeSyncGit(ctx, dir, "config", "--get", "user.name"); err != nil || name == "" {
-		args = append(args, "-c", "user.name=CTX Agent")
+		args = append(args, "-c", "user.name=Vernier Agent")
 	}
 	if email, err := mergeSyncGit(ctx, dir, "config", "--get", "user.email"); err != nil || email == "" {
 		args = append(args, "-c", "user.email=vrn-agent@local")

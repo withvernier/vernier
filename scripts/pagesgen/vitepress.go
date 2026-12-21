@@ -11,12 +11,11 @@ import (
 	"strings"
 )
 
-const defaultLogoSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="16" fill="#17181C"/>
-  <rect x="1" y="1" width="62" height="62" rx="15" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1.5"/>
-  <path d="M21 21.5C21 18.4624 23.4624 16 26.5 16H37.5C40.5376 16 43 18.4624 43 21.5V24.5H37.5V21.5H26.5V42.5H37.5V39.5H43V42.5C43 45.5376 40.5376 48 37.5 48H26.5C23.4624 48 21 45.5376 21 42.5V21.5Z" fill="#F6F5F2"/>
-  <rect x="46.5" y="19" width="3.5" height="26" rx="1.75" fill="#F6F5F2" fill-opacity="0.28"/>
-  <circle cx="40.5" cy="32" r="4.25" fill="#3B9A78"/>
+const defaultLogoSVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
+  <rect width="32" height="32" rx="8" fill="#18181b"/>
+  <path d="M6 12h20M9 8v4M14 9.5v2.5M19 8v4M24 9.5v2.5" stroke="#fafafa" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M6 20h20M11 20v4M16 20v2.5M19 20v4M23 20v2.5" stroke="#a1a1aa" stroke-width="1.8" stroke-linecap="round"/>
+  <path d="M19 8v16" stroke="#fafafa" stroke-width="2" stroke-linecap="round"/>
 </svg>
 `
 

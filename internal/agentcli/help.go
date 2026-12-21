@@ -11,7 +11,7 @@ import (
 )
 
 var operatorOnlyCommands = map[string]bool{
-	"setup": true, "init": true, "hook": true, "desk": true, "backup": true, "open": true, "status": true, "close": true, "pair": true,
+	"setup": true, "init": true, "hook": true, "desk": true, "demo": true, "backup": true, "open": true, "status": true, "close": true, "pair": true,
 }
 
 func firstCommandToken(args []string) string { cmd, _ := splitCommandAndArgs(args); return cmd }
@@ -76,11 +76,11 @@ func printPassthroughHelpLocalized(out io.Writer, cmd string, loc i18n.Locale) e
 
 var publicAgentCommands = []string{
 	"brief", "show", "next", "thread", "review", "search",
-	"proposal", "progress", "ask", "critical", "plan", "start", "stop", "submit",
-	"inbox", "watch", "ack", "doctor", "worktree", "spec", "adr", "arch", "code",
-	"context", "check", "check-write", "test-guard", "evaluate", "audit",
-	"consult", "handoff", "wait", "merge-sync", "rag", "research", "journal",
-	"artifact", "intake", "fleet", "friction", "merge-checks",
+	"proposal", "discover", "progress", "ask", "critical", "plan", "start", "stop", "submit",
+	"metrics", "inbox", "watch", "ack", "doctor", "worktree", "spec", "adr", "arch", "code",
+	"context", "check", "check-write", "test-guard", "evaluate", "artifact", "discovery", "audit",
+	"consult", "handoff", "wait", "wave", "journal", "rag", "research",
+	"friction", "merge-checks", "merge-sync", "intake", "fleet",
 }
 
 // SuggestCommand returns the closest candidate within Levenshtein distance <= 2, or "".

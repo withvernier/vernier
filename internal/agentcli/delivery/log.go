@@ -26,7 +26,7 @@ type Notice struct {
 	DecidedAt string
 }
 
-var errInboxOldRevision = errors.New("ревизия проекта старше позиции чтения, проверьте экземпляр CTX и потребителя")
+var errInboxOldRevision = errors.New("ревизия проекта старше позиции чтения, проверьте экземпляр Vernier и потребителя")
 
 func Acknowledge(scope, cursor string, out object) (object, error) {
 	var acked bool
