@@ -534,19 +534,24 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     const argsB = makeFooterArgs(mergeB, { isMutating: false, mergingTaskKeys: mergingSet, requestApprove: (e) => approved.push(e.code) });
     const htmlB = renderToStaticMarkup(React.createElement(DeskTaskFooter, argsB));
     expect(htmlB).toContain("Слить");
-    const splitPendingArgs = makeFooterArgs(mergeA, { isMutating: false, mergingTaskKeys: mergingSet });
-    splitPendingArgs.state.isCleanupWorktree = () => false;
-    splitPendingArgs.state.setCleanupWorktreeByCode = () => {};
-    const splitPendingHtml = renderToStaticMarkup(React.createElement(DeskTaskFooter, splitPendingArgs));
-    expect(splitPendingHtml).toContain("border-r-0");
-    expect(splitPendingHtml).toContain("border-l-border");
-    expect(splitPendingHtml).not.toContain("border-primary-foreground/20");
-    const splitActiveArgs = makeFooterArgs(mergeB, { isMutating: false, mergingTaskKeys: mergingSet });
-    splitActiveArgs.state.isCleanupWorktree = () => false;
-    splitActiveArgs.state.setCleanupWorktreeByCode = () => {};
-    const splitActiveHtml = renderToStaticMarkup(React.createElement(DeskTaskFooter, splitActiveArgs));
+    const renderSplit = (e: StreamEntity, o: Parameters<typeof makeFooterArgs>[1]) => {
+      const a = makeFooterArgs(e, o);
+      return renderToStaticMarkup(React.createElement(DeskTaskFooter, { ...a, state: { ...a.state, isCleanupWorktree: () => false, setCleanupWorktreeByCode: () => {} } }));
+    };
+    const splitPendingHtml = renderSplit(mergeA, { isMutating: false, mergingTaskKeys: mergingSet });
+    const [pendingLeft, pendingRight] = (splitPendingHtml.match(/<button[^>]+>/g) ?? []).slice(0, 2);
+    for (const c of ["border-primary", "bg-primary", "disabled:opacity-70", "active:scale-100"]) { expect(pendingLeft).toContain(c); expect(pendingRight).toContain(c); }
+    expect(pendingLeft).toContain("border-r-0");
+    expect(pendingRight).toContain("border-l-primary-foreground/20");
+    expect(splitPendingHtml).not.toContain("border-l-border");
+    const splitActiveHtml = renderSplit(mergeB, { isMutating: false, mergingTaskKeys: mergingSet });
     expect(splitActiveHtml).toContain("border-l-primary-foreground/20");
+    expect(splitActiveHtml).toContain("active:scale-100");
     expect(splitActiveHtml).not.toContain(" border-primary-foreground/20");
+    const splitDisabledHtml = renderSplit(mergeB, { isMutating: true, isTaskMerging: false });
+    expect(splitDisabledHtml).toContain("border-r-0");
+    expect(splitDisabledHtml).toContain("border-l-border");
+    expect(splitDisabledHtml).not.toContain("border-l-primary-foreground/20");
     expect(htmlB).not.toContain("Слияние…");
     expect(htmlB).not.toContain("animate-spin");
     expect(htmlB).not.toContain('aria-busy="true"');
