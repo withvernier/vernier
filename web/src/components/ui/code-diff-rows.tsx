@@ -3,7 +3,7 @@ import { Send, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
-import type { DiffLine, InlineComment } from "./code-diff";
+import type { DiffLine, DiffLineAnnotation, InlineComment } from "./code-diff";
 import { renderHighlightedCode, useHighlightLanguage, type SplitRow } from "./code-diff-helpers";
 
 /** Isolated comment input so typing never re-renders the diff table. */
@@ -193,6 +193,31 @@ function DiffCommentButton({
   );
 }
 
+function DiffLineAnnotationBadges({ annotations }: { annotations?: readonly DiffLineAnnotation[] }) {
+  if (!annotations || annotations.length === 0) return null;
+  return (
+    <span className="ml-2 inline-flex flex-wrap items-center gap-1 align-middle">
+      {annotations.map((ann) => (
+        <span
+          key={ann.id}
+          data-diff-line-annotation={ann.tone}
+          data-diff-annotation-status={ann.status}
+          title={ann.detail ? `${ann.label}: ${ann.detail}` : ann.label}
+          className={cn(
+            "inline-flex items-center gap-1 rounded border px-1.5 py-0 font-mono text-[10px] font-medium leading-[1.45] select-none",
+            ann.tone === "danger" && "border-[var(--danger-border)] bg-[var(--danger-bg)] text-[var(--danger-fg)]",
+            ann.tone === "warning" && "border-[var(--warning-border)] bg-[var(--warning-bg)] text-[var(--warning-fg)]",
+            ann.tone === "info" && "border-[var(--info-border)] bg-[var(--info-bg)] text-[var(--info-fg)]",
+          )}
+        >
+          <span>{ann.label}</span>
+          {ann.detail && <span className="opacity-85">{ann.detail}</span>}
+        </span>
+      ))}
+    </span>
+  );
+}
+
 export interface UnifiedDiffRowContentProps {
   filePath: string;
   line: DiffLine;
@@ -200,10 +225,11 @@ export interface UnifiedDiffRowContentProps {
   codeCellWrap: string;
   handlers: DiffCommentHandlers;
   activeLineNumber?: number | null;
+  lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }
 
 export function UnifiedDiffRowContent({
-  filePath, line, index, codeCellWrap, handlers, activeLineNumber,
+  filePath, line, index, codeCellWrap, handlers, activeLineNumber, lineAnnotations,
 }: UnifiedDiffRowContentProps) {
   useHighlightLanguage(filePath);
   const lineKey = `${filePath}:${index}`;
@@ -228,17 +254,22 @@ export function UnifiedDiffRowContent({
   const isAdd = line.type === "add";
   const isDel = line.type === "del";
   const isActive = activeLineNumber != null && lineNum === activeLineNumber;
+  const rowAnnotations = !isDel && line.newLine != null ? lineAnnotations?.get(line.newLine) : undefined;
+  const hasAnnotations = Boolean(rowAnnotations && rowAnnotations.length > 0);
+  const hasDangerAnnotation = rowAnnotations?.some((a) => a.tone === "danger") ?? false;
 
   return (
     <>
       <tr
         data-line-num={lineNum}
         data-active-line={isActive ? "true" : undefined}
+        data-has-line-annotation={hasAnnotations ? "true" : undefined}
         className={cn(
           "group/diff-comment scroll-mt-16 transition-colors duration-75",
           isAdd && "bg-[var(--diff-add-bg)]",
           isDel && "bg-[var(--diff-del-bg)]",
           !isAdd && !isDel && "hover:bg-surface-subtle/40",
+          hasAnnotations && !isActive && (hasDangerAnnotation ? "ring-1 ring-inset ring-[var(--danger-border)]/70" : "ring-1 ring-inset ring-[var(--warning-border)]/70"),
           isActive && "ring-1 ring-inset ring-info-border bg-info-bg/30",
         )}
       >
@@ -270,6 +301,7 @@ export function UnifiedDiffRowContent({
           <span className={cn(isAdd ? "text-foreground" : "text-foreground-secondary")}>
             {renderHighlightedCode(line.text, filePath)}
           </span>
+          <DiffLineAnnotationBadges annotations={rowAnnotations} />
         </td>
       </tr>
       <DiffCommentThreads lineKeys={[{ key: lineKey, lineNumber: lineNum }]} colSpan={3} handlers={handlers} />
@@ -278,29 +310,18 @@ export function UnifiedDiffRowContent({
 }
 
 export function UnifiedDiffRows({
-  filePath,
-  visibleLines,
-  codeCellWrap,
-  handlers,
-  activeLineNumber,
+  filePath, visibleLines, codeCellWrap, handlers, activeLineNumber, lineAnnotations,
 }: {
-  filePath: string;
-  visibleLines: DiffLine[];
-  codeCellWrap: string;
-  handlers: DiffCommentHandlers;
-  activeLineNumber?: number | null;
+  filePath: string; visibleLines: DiffLine[]; codeCellWrap: string;
+  handlers: DiffCommentHandlers; activeLineNumber?: number | null;
+  lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }) {
   return (
     <>
       {visibleLines.map((line, i) => (
         <UnifiedDiffRowContent
-          key={i}
-          filePath={filePath}
-          line={line}
-          index={i}
-          codeCellWrap={codeCellWrap}
-          handlers={handlers}
-          activeLineNumber={activeLineNumber}
+          key={i} filePath={filePath} line={line} index={i} codeCellWrap={codeCellWrap}
+          handlers={handlers} activeLineNumber={activeLineNumber} lineAnnotations={lineAnnotations}
         />
       ))}
     </>
@@ -308,37 +329,22 @@ export function UnifiedDiffRows({
 }
 
 interface SplitDiffPairRowProps {
-  filePath: string;
-  row: SplitRow;
-  rowIdx: number;
-  codeCellWrap: string;
-  handlers: DiffCommentHandlers;
-  activeLineNumber?: number | null;
+  filePath: string; row: SplitRow; rowIdx: number; codeCellWrap: string;
+  handlers: DiffCommentHandlers; activeLineNumber?: number | null;
+  lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }
 
 function collectSplitCommentKeys(
-  filePath: string,
-  left: SplitRow["left"],
-  right: SplitRow["right"],
+  filePath: string, left: SplitRow["left"], right: SplitRow["right"],
 ): { key: string; lineNumber: number }[] {
   const commentKeys: { key: string; lineNumber: number }[] = [];
-  if (left) {
-    commentKeys.push({
-      key: `${filePath}:${left.index}`,
-      lineNumber: left.line.oldLine ?? left.index,
-    });
-  }
-  if (right && right.index !== left?.index) {
-    commentKeys.push({
-      key: `${filePath}:${right.index}`,
-      lineNumber: right.line.newLine ?? right.index,
-    });
-  }
+  if (left) commentKeys.push({ key: `${filePath}:${left.index}`, lineNumber: left.line.oldLine ?? left.index });
+  if (right && right.index !== left?.index) commentKeys.push({ key: `${filePath}:${right.index}`, lineNumber: right.line.newLine ?? right.index });
   return commentKeys;
 }
 
 function SplitDiffPairRow({
-  filePath, row, rowIdx, codeCellWrap, handlers, activeLineNumber,
+  filePath, row, rowIdx, codeCellWrap, handlers, activeLineNumber, lineAnnotations,
 }: SplitDiffPairRowProps) {
   useHighlightLanguage(filePath);
   const { left, right } = row;
@@ -346,30 +352,32 @@ function SplitDiffPairRow({
   const isRightAdd = right?.line.type === "add";
 
   const primaryEntry = right ?? left;
-  const primaryLineKey = primaryEntry
-    ? `${filePath}:${primaryEntry.index}`
-    : `${filePath}:row-${rowIdx}`;
+  const primaryLineKey = primaryEntry ? `${filePath}:${primaryEntry.index}` : `${filePath}:row-${rowIdx}`;
   const commentKeys = collectSplitCommentKeys(filePath, left, right);
   const rowLineNum = right?.line.newLine ?? left?.line.oldLine;
   const isActive =
     activeLineNumber != null &&
     (right?.line.newLine === activeLineNumber || left?.line.oldLine === activeLineNumber);
+  const rightAnnotations = right?.line.newLine != null ? lineAnnotations?.get(right.line.newLine) : undefined;
+  const hasAnnotations = Boolean(rightAnnotations && rightAnnotations.length > 0);
+  const hasDangerAnnotation = rightAnnotations?.some((a) => a.tone === "danger") ?? false;
 
   return (
     <>
       <tr
         data-line-num={rowLineNum}
         data-active-line={isActive ? "true" : undefined}
-        className={cn("group/diff-comment", isActive && "ring-1 ring-inset ring-info-border")}
+        data-has-line-annotation={hasAnnotations ? "true" : undefined}
+        className={cn(
+          "group/diff-comment",
+          hasAnnotations && !isActive && (hasDangerAnnotation ? "ring-1 ring-inset ring-[var(--danger-border)]/70" : "ring-1 ring-inset ring-[var(--warning-border)]/70"),
+          isActive && "ring-1 ring-inset ring-info-border",
+        )}
       >
         <td
           className={cn(
             "select-none border-r border-border-subtle px-2 py-0.5 text-right align-top text-[11px] tabular-nums text-muted-foreground/70",
-            isLeftDel
-              ? "bg-[var(--diff-del-gutter)]"
-              : left
-                ? "bg-surface-subtle/20"
-                : "bg-surface-subtle/35",
+            isLeftDel ? "bg-[var(--diff-del-gutter)]" : left ? "bg-surface-subtle/20" : "bg-surface-subtle/35",
           )}
         >
           {left?.line.oldLine ?? ""}
@@ -378,42 +386,24 @@ function SplitDiffPairRow({
           className={cn(
             "border-r border-border px-3 py-0.5 align-top",
             codeCellWrap,
-            isLeftDel
-              ? "bg-[var(--diff-del-bg)] text-foreground-secondary"
-              : left
-                ? "bg-surface text-foreground-secondary"
-                : "bg-surface-subtle/35",
+            isLeftDel ? "bg-[var(--diff-del-bg)] text-foreground-secondary" : left ? "bg-surface text-foreground-secondary" : "bg-surface-subtle/35",
           )}
         >
           {left ? (
             <>
-              {isLeftDel && (
-                <span className="inline-block w-3.5 select-none font-semibold text-danger-fg">
-                  −
-                </span>
-              )}
+              {isLeftDel && <span className="inline-block w-3.5 select-none font-semibold text-danger-fg">−</span>}
               {renderHighlightedCode(left.line.text, filePath)}
             </>
-          ) : (
-            "\u00A0"
-          )}
+          ) : "\u00A0"}
         </td>
         <td
           className={cn(
             "select-none border-r border-border-subtle px-1.5 py-0.5 text-right align-top text-[11px] tabular-nums text-muted-foreground/70",
-            isRightAdd
-              ? "bg-[var(--diff-add-gutter)]"
-              : right
-                ? "bg-surface-subtle/20"
-                : "bg-surface-subtle/35",
+            isRightAdd ? "bg-[var(--diff-add-gutter)]" : right ? "bg-surface-subtle/20" : "bg-surface-subtle/35",
           )}
         >
           <div className="flex items-center justify-between gap-1">
-            <DiffCommentButton
-              lineKey={primaryLineKey}
-              tone={isRightAdd ? "add" : isLeftDel ? "del" : "ctx"}
-              handlers={handlers}
-            />
+            <DiffCommentButton lineKey={primaryLineKey} tone={isRightAdd ? "add" : isLeftDel ? "del" : "ctx"} handlers={handlers} />
             <span className="ml-auto">{right?.line.newLine ?? ""}</span>
           </div>
         </td>
@@ -421,25 +411,16 @@ function SplitDiffPairRow({
           className={cn(
             "px-3 py-0.5 align-top",
             codeCellWrap,
-            isRightAdd
-              ? "bg-[var(--diff-add-bg)] text-foreground"
-              : right
-                ? "bg-surface text-foreground-secondary"
-                : "bg-surface-subtle/35",
+            isRightAdd ? "bg-[var(--diff-add-bg)] text-foreground" : right ? "bg-surface text-foreground-secondary" : "bg-surface-subtle/35",
           )}
         >
           {right ? (
             <>
-              {isRightAdd && (
-                <span className="inline-block w-3.5 select-none font-semibold text-success-fg">
-                  +
-                </span>
-              )}
+              {isRightAdd && <span className="inline-block w-3.5 select-none font-semibold text-success-fg">+</span>}
               {renderHighlightedCode(right.line.text, filePath)}
+              <DiffLineAnnotationBadges annotations={rightAnnotations} />
             </>
-          ) : (
-            "\u00A0"
-          )}
+          ) : "\u00A0"}
         </td>
       </tr>
       <DiffCommentThreads lineKeys={commentKeys} colSpan={4} handlers={handlers} />
@@ -448,21 +429,13 @@ function SplitDiffPairRow({
 }
 
 export interface SplitDiffRowContentProps {
-  filePath: string;
-  row: SplitRow;
-  rowIdx: number;
-  codeCellWrap: string;
-  handlers: DiffCommentHandlers;
-  activeLineNumber?: number | null;
+  filePath: string; row: SplitRow; rowIdx: number; codeCellWrap: string;
+  handlers: DiffCommentHandlers; activeLineNumber?: number | null;
+  lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }
 
 export function SplitDiffRowContent({
-  filePath,
-  row,
-  rowIdx,
-  codeCellWrap,
-  handlers,
-  activeLineNumber,
+  filePath, row, rowIdx, codeCellWrap, handlers, activeLineNumber, lineAnnotations,
 }: SplitDiffRowContentProps) {
   if (row.kind === "hunk" && row.hunkLine) {
     return (
@@ -473,52 +446,34 @@ export function SplitDiffRowContent({
           rowIdx === 0 && "border-t-0",
         )}
       >
-        <td className="select-none border-r border-border-subtle px-2 py-1 text-right text-[10.5px]">
-          ···
-        </td>
-        <td colSpan={3} className="truncate px-3 py-1 text-[11px]">
-          {row.hunkLine.text}
-        </td>
+        <td className="select-none border-r border-border-subtle px-2 py-1 text-right text-[10.5px]">···</td>
+        <td colSpan={3} className="truncate px-3 py-1 text-[11px]">{row.hunkLine.text}</td>
       </tr>
     );
   }
 
   return (
     <SplitDiffPairRow
-      filePath={filePath}
-      row={row}
-      rowIdx={rowIdx}
-      codeCellWrap={codeCellWrap}
-      handlers={handlers}
-      activeLineNumber={activeLineNumber}
+      filePath={filePath} row={row} rowIdx={rowIdx} codeCellWrap={codeCellWrap}
+      handlers={handlers} activeLineNumber={activeLineNumber} lineAnnotations={lineAnnotations}
     />
   );
 }
 
 export function SplitDiffRows({
-  filePath,
-  splitRows,
-  codeCellWrap,
-  handlers,
-  activeLineNumber,
+  filePath, splitRows, codeCellWrap, handlers, activeLineNumber, lineAnnotations,
 }: {
-  filePath: string;
-  splitRows: SplitRow[];
-  codeCellWrap: string;
-  handlers: DiffCommentHandlers;
-  activeLineNumber?: number | null;
+  filePath: string; splitRows: SplitRow[]; codeCellWrap: string;
+  handlers: DiffCommentHandlers; activeLineNumber?: number | null;
+  lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }) {
   return (
     <>
       {splitRows.map((row, rowIdx) => (
         <SplitDiffRowContent
           key={row.kind === "hunk" ? `hunk-${row.hunkIdx ?? rowIdx}` : `pair-${rowIdx}`}
-          filePath={filePath}
-          row={row}
-          rowIdx={rowIdx}
-          codeCellWrap={codeCellWrap}
-          handlers={handlers}
-          activeLineNumber={activeLineNumber}
+          filePath={filePath} row={row} rowIdx={rowIdx} codeCellWrap={codeCellWrap}
+          handlers={handlers} activeLineNumber={activeLineNumber} lineAnnotations={lineAnnotations}
         />
       ))}
     </>
