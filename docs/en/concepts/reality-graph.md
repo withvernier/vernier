@@ -39,8 +39,9 @@ A C4 diagram tells you *what modules exist*. An OpenSpec specification tells you
 
 Without an ADR connecting components to specifications, diagrams quietly turn into decoration: future contributors forget why two modules were separated and pull shortcuts across boundaries. In Vernier, the bridge between C4 components and OpenSpec capabilities is **explicitly governed by accepted ADRs**:
 
-- **Complete component coverage.** Every managed component (all 24 components and 8 baseline specs in Vernier itself) is backed by at least one accepted ADR -- no orphan modules.
-- **Automated drift prevention.** Both `vrn agent spec validate` and `vrn doctor` verify full `component <-> ADR <-> spec` coverage. Built-in checks also prevent adding a brand-new component to `openspec/architecture.yaml` without linking a governing ADR, stopping undocumented modules from creeping in.
+- **Complete component coverage and live `INV-*` invariants.** Every managed component (all 24 components and 8 baseline specs in Vernier itself) is backed by 45 accepted ADRs with zero orphan modules, linked to **119 verifiable code-to-test traces**, and guarded by **16 declarative invariants `INV-001..INV-016`** ([ADR-0044](../../adr/ADR-0044-openspec-invariants-and-holdout-checks.md)).
+- **Automated drift prevention and `INV-*` validation.** Both `vrn agent spec validate` and `vrn doctor` verify full `component <-> ADR <-> spec` coverage, global uniqueness of `INV-001..INV-016`, and real file bindings for `- Test:` / `- Property:` references. Built-in checks also prevent adding a brand-new component to `openspec/architecture.yaml` without linking a governing ADR, stopping undocumented modules from creeping in.
+- **Live invariant cards in C4 and Knowledge.** Both the component sheet (`C4NodeSheet`) and the **Knowledge (`B`, `KnowledgeInvariantsSection`)** overlay read `INV-001..INV-016` directly from the OpenSpec catalog and link straight to the governing specs and verification tests.
 - **Live coverage badge in Graph (`G`).** The Graph header shows an architecture coverage indicator. Clicking it spotlights only real gaps: a component missing an ADR, a component-to-spec link without a shared ADR, or an active unfinished task touching a component without decision coverage (closed history stays quiet).
 
 ---
@@ -110,6 +111,18 @@ Once a repository accumulates hundreds of closed tasks, a naive graph becomes un
 
 ---
 
+## Working-Set Dual Projection: Active-Work Focus Without Mutating the Graph
+
+When a repository contains dozens of components, ADRs, and tasks, reviewers rarely need the entire graph at once -- they need the exact slice around active work. Rather than relying on a manual lens toggle or destructive graph filtering, Vernier projects a virtual **Working-Set Dual Projection** on top of the immutable `RealityGraph` ([ADR-0045](../../adr/ADR-0045-working-set-dual-projection-graph.md)):
+
+- **1-hop BFS + 2-hop ADR/OpenSpec expansion.** Starting from the seed nodes, the projection traverses 1 hop and automatically adds 2nd-hop governing ADRs and OpenSpec specs for every touched C4 component (while strictly honoring the `Graph Firewall` -- never bridging across quarantined signals or weak `?` mentions).
+- **Auto-seeding from active work.** When no manual pins are set, Working-Set automatically seeds from the open sheet, active unfinished tasks, and their diffs. Operators can also pin or unpin any node directly from the Node Inspector.
+- **Hidden-node counter.** Background nodes are never deleted from the underlying model; they fold into a compact hidden-count badge that switches back to the full graph in one click.
+- **Honest `no_seeds` empty state.** When there is no active work and nothing is pinned, Working-Set never fills the canvas with arbitrary components -- it displays an honest `no_seeds` empty state with a 1-click button to reveal the full graph (localized across all 9 UI locales).
+- **Automatic lens selection.** Both the Links rail and Graph Horizon derive focus automatically from the active node (`defaultLensForNode`: tasks, diffs, and signals focus on work; C4 components, ADRs, and OpenSpec specs focus on architecture).
+
+---
+
 ## Built-in HTTP Interface Map
 
 Open **Graph (`G`)** and switch to the **HTTP** tab to search endpoints by method, path fragment, or both (for example `GET /items`), and expand any row to inspect handlers, statically observed callers, tests, and owning C4 components. Click **Refresh** to re-scan the current workspace; the backing endpoint is strictly operator-only.
@@ -140,6 +153,6 @@ By default, both modes look for an optional `.vernier/http-routes.json` snapshot
 
 ## Related Reading
 
-- Architecture decisions: [ADR-0014 (Unified Reality Graph)](../../adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md), [ADR-0015 (Spatial Navigation)](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md), [ADR-0009 (Requirement Traceability)](../../adr/ADR-0009-spec-traceability-ambiguity-and-decay.md), [ADR-0025 (Calm Craft Philosophy)](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)
+- Architecture decisions: [ADR-0014 (Unified Reality Graph)](../../adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md), [ADR-0015 (Spatial Navigation)](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md), [ADR-0009 (Requirement Traceability)](../../adr/ADR-0009-spec-traceability-ambiguity-and-decay.md), [ADR-0025 (Calm Craft Philosophy)](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md), [ADR-0044 (`INV-*` Invariants and Holdout)](../../adr/ADR-0044-openspec-invariants-and-holdout-checks.md), [ADR-0045 (Working-Set Dual Projection)](../../adr/ADR-0045-working-set-dual-projection-graph.md)
 - Research: [Reality Graph and Architecture Checks](../../research/reality-graph-reflexion-and-provenance.md), [Graph Visualization](../../research/ego-centric-and-stratified-graph-viz.md)
 - Next: [Spatial Navigation and Sliding Desk](spatial-navigation.md)

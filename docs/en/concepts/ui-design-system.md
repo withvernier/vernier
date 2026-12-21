@@ -292,21 +292,23 @@ In the default light themes, Vernier moved away from flat near-black primary fil
 
 
 
-## 7. Five Overlays and the Native macOS Shell
+## 7. Five Overlays, Dialogs, and the Native macOS Shell
 
 
 
-1. **Coordinator Chat (`M`):** left session rail with uniform rows, main message stream with Action Cards, and an upward-expanding bottom live agents dock. Settings live in the top-bar `GlobalSettingsDialog`, not inside chat.
+1. **Coordinator Chat (`M`):** left session rail with uniform rows, main message stream with Action Cards, and an upward-expanding bottom live agents dock with **`WavePlanPreview`** (`POST /api/waves/plan`). Settings live in the top-bar `GlobalSettingsDialog`, and **`ControlLevelSwitcher`** (`A0 | A1 | A2 | A3 | A4`) stays uncluttered with no top-bar Hedwig badge.
 
-2. **Today (`S`, `TodayShiftOverlay`):** live shift summary -- 4 KPI cards, responsive 1:1 SVG chart of concurrent agents and commit pace (+-5 min window) with mouse/slider scrubbing, hourly delivery table, and friction card.
+2. **Today (`S`, `TodayShiftOverlay`):** live shift summary -- 4 KPI cards, responsive 1:1 SVG chart of concurrent agents and commit pace (+-5 min window) with mouse/slider scrubbing, hourly delivery table, cognitive oversight (`TodayShiftOversight`: **`Review Fatigue`** telemetry and **`Hedwig`** calibration per [ADR-0034](../../adr/ADR-0034-human-oversight-and-diff-flow.md) and [ADR-0043](../../adr/ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md)), and **`TodayShiftFriction`** hotspot cards grouped by C4 component with 1-click improvement task creation.
 
-3. **Knowledge (`B`, `KnowledgeSheet`):** unified catalog of OpenSpec specs, ADRs, C4 components, notes, and local hybrid search (PostgreSQL 17 BM25 + vector index).
+3. **Knowledge (`B`, `KnowledgeOverlay` / `KnowledgeSheet`) and `C4NodeSheet`:** unified catalog of OpenSpec specs, ADRs, C4 components, notes, local hybrid search (PostgreSQL 17 BM25 + vector index), and live cards for all **16 invariants `INV-001..INV-016`** (`KnowledgeInvariantsSection`, [ADR-0044](../../adr/ADR-0044-openspec-invariants-and-holdout-checks.md)) linking directly to specs and verification tests.
 
-4. **Reality Graph (`G`, `GraphOverlay`):** 4 modes (`Horizon`, `Waves`, `C4 Layers`, `HTTP`), Archify tools (`Upstream / Downstream / Both` BFS, `Route Probe A -> B`, `Kind Lens`, pinned code snippets).
+4. **Reality Graph (`G`, `GraphOverlay`):** 4 modes (`Horizon`, `Waves`, `C4 Layers`, `HTTP`), **`Working-Set`** Dual Projection ([ADR-0045](../../adr/ADR-0045-working-set-dual-projection-graph.md), hidden-node counter and honest `no_seeds` empty state), right-hand **`Node Inspector` (`340 px`, `GraphNodeInspector`)** with **`Code Pin` (`PinnedCodeExcerpt`)**, smooth **`zoom/pan`** with a floating HUD, and Archify tools (`Upstream / Downstream / Both` BFS, `Route Probe A -> B`, `Kind Lens`).
 
-5. **Exposé (`O`):** overview grid of all open sheets for instant switching.
+5. **Diff Sheet (`DiffSheet`) and Exposé (`O`):** `DiffSheet` structures review with `Architectural Flow Order`, the `Intent vs. Diff Drift` banner, **`DiffFilterBar`** quick filters, `[` / `]` keyboard stepping, and a surviving-mutant summary with inline line highlights ([ADR-0034](../../adr/ADR-0034-human-oversight-and-diff-flow.md), [ADR-0036](../../adr/ADR-0036-diff-scoped-mutation-gate.md)); Exposé (`O`) provides an overview grid of all open sheets for instant switching.
 
-6. **Native macOS Spotlight (`⌃⌥Space` / `⌥⌘K`):** dark non-activating panel above any window with WindowServer vibrancy blur, cleanly clipped 9-slice `maskImage` (`18pt` corner radius), filter tabs, and right-hand preview pane; the duplicate browser `Cmd+K` overlay has been removed.
+6. **Dialog keyboard discipline (`DialogContent initialFocus`):** confirmation dialogs **`DeskApproveDialog`** and **`BatchMergeDialog`** pass an explicit `initialFocus` ref to the primary confirm button so **`Enter` confirms and `Esc` cancels** cleanly without touching the mouse.
+
+7. **Native macOS Spotlight (`⌃⌥Space` / `⌥⌘K`):** dark non-activating panel above any window with a dark **`.hudWindow`** backdrop (`NSVisualEffectView`, `material = .hudWindow`, `blendingMode = .behindWindow`, `state = .active`), cleanly clipped 9-slice `maskImage` (`18pt` corner radius), filter tabs, and right-hand preview pane; the duplicate browser `Cmd+K` overlay has been removed.
 
 
 
@@ -329,3 +331,13 @@ In the default light themes, Vernier moved away from flat near-black primary fil
 - [ADR-0028: Localization and Multilingual Docs](../../adr/ADR-0028-i18n-and-multilingual-docs.md)
 
 - [ADR-0029: Control Level and A0-A4 Gates](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)
+
+- [ADR-0034: Review Fatigue and Diff Flow](../../adr/ADR-0034-human-oversight-and-diff-flow.md)
+
+- [ADR-0036: Diff-Scoped Mutation Gate](../../adr/ADR-0036-diff-scoped-mutation-gate.md)
+
+- [ADR-0043: Hedwig Calibration and Anti-Rubber-Stamp Guard](../../adr/ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md)
+
+- [ADR-0044: `INV-*` Invariants and Holdout Checks](../../adr/ADR-0044-openspec-invariants-and-holdout-checks.md)
+
+- [ADR-0045: Working-Set Dual Projection](../../adr/ADR-0045-working-set-dual-projection-graph.md)
