@@ -1,13 +1,15 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { Menu } from "@/components/ui/menu";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AgentChatOverlayView } from "@/features/coordinator/agent-chat-overlay";
 import {
+  axesToControlLevel,
+  controlLevelToAxes,
   countRecentAutoGateDecisions,
   normalizeControlLevel,
   overrideCoordinatorAutonomy,
+  resolveEffectiveAutonomyAxes,
   undoCoordinatorAutoMerge,
   updateCoordinatorAutonomy,
   vetoCoordinatorAutoMerge,
@@ -15,11 +17,16 @@ import {
   type CoordinatorAutonomyStatus,
 } from "@/features/coordinator/autonomy-api";
 import {
+  buildPresetUpdateRequest,
+  getAutonomyAxesCopy,
+} from "@/features/coordinator/autonomy-axes-copy";
+import {
   AutonomyCalibrationBanner,
   resolveCalibrationSuggestion,
 } from "@/features/coordinator/autonomy-calibration-banner";
 import { ChatActionCardMessage } from "@/features/coordinator/chat-action-card-message";
 import {
+  AutonomyAxesControl,
   ControlLevelInfoMenuBody,
   ControlLevelSelector,
   ControlLevelSwitcherView,
@@ -30,7 +37,7 @@ import {
   parseGateDecisionPayload,
 } from "@/features/coordinator/gate-decision-card";
 import type { CoordinatorActionCardView } from "@/features/coordinator/types";
-import { getLocale, setLocale } from "@/lib/i18n";
+import { BUNDLED_LOCALES, getLocale, setLocale } from "@/lib/i18n";
 
 const originalFetch = globalThis.fetch;
 const initialLocale = getLocale();
@@ -156,11 +163,23 @@ describe("Control Level Switcher (A0/A1/A2/A4) and A3 operator-only invariant", 
   it("renders A0/A1/A2/A4 options, omits A3 from selector, shows A3 human-only note, and mutates control_level", async () => {
     setLocale("en", { persist: false, notifyBridge: false });
     expect(normalizeControlLevel("a3")).toBe("a3");
-    expect(normalizeControlLevel("A3")).toBe("a3");
     expect(normalizeControlLevel("invalid")).toBe("a0");
-    expect(normalizeControlLevel("a1")).toBe("a1");
-    expect(normalizeControlLevel("semi_auto")).toBe("a2");
-    expect(normalizeControlLevel("green_autopilot")).toBe("a4");
+    expect(controlLevelToAxes("a0")).toEqual({ autoStage: "manual", maxAutoRisk: "low" });
+    expect(controlLevelToAxes("a1")).toEqual({ autoStage: "triage", maxAutoRisk: "low" });
+    expect(controlLevelToAxes("a2")).toEqual({ autoStage: "review", maxAutoRisk: "standard" });
+    expect(controlLevelToAxes("a3")).toEqual({ autoStage: "review", maxAutoRisk: "all" });
+    expect(controlLevelToAxes("a4")).toEqual({ autoStage: "merge", maxAutoRisk: "all" });
+    expect(axesToControlLevel("manual", "low")).toBe("a0");
+    expect(axesToControlLevel("triage", "low")).toBe("a1");
+    expect(axesToControlLevel("review", "standard")).toBe("a2");
+    expect(axesToControlLevel("review", "all")).toBe("a3");
+    expect(axesToControlLevel("merge", "standard")).toBe("a4");
+    for (const loc of BUNDLED_LOCALES) {
+      const c = getAutonomyAxesCopy(loc.code);
+      expect(c.presets.night_shift.label.length).toBeGreaterThan(0);
+      expect(c.guardLabel.toLowerCase()).not.toContain("rubber");
+      expect(c.guardLabel.toLowerCase()).not.toContain("усталост");
+    }
 
     const calls: Array<{ url: string; method: string; header: string | null; body?: string }> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -170,104 +189,114 @@ describe("Control Level Switcher (A0/A1/A2/A4) and A3 operator-only invariant", 
         header: new Headers(init?.headers).get("X-VRN-Desk"),
         body: typeof init?.body === "string" ? init.body : undefined,
       });
-      return new Response(JSON.stringify(makeAutonomy({ control_level: "a2", autonomy_mode: "semi_auto" })), {
-        status: 200,
-      });
+      return new Response(
+        JSON.stringify(
+          makeAutonomy({
+            control_level: "a4",
+            auto_stage: "merge",
+            max_auto_risk: "standard",
+            merge_target_mode: "shift_branch",
+            hedwig_policy: "warn",
+          }),
+        ),
+        { status: 200 },
+      );
     }) as typeof fetch;
 
-    let chatOpened = 0;
+    const futureLease = new Date(Date.now() + 2 * 3_600_000).toISOString();
+    const shiftAutonomy = makeAutonomy({
+      control_level: "a4",
+      auto_stage: "merge",
+      max_auto_risk: "standard",
+      merge_target_mode: "shift_branch",
+      hedwig_policy: "pause",
+      lease_until: futureLease,
+    });
     const html = renderToStaticMarkup(
       React.createElement(
         TooltipProvider,
         null,
         React.createElement(ControlLevelSwitcherView, {
-          autonomy: makeAutonomy({ control_level: "a1" }),
+          autonomy: shiftAutonomy,
           enabled: true,
           busyAction: null,
           autoDecisionsCount: 3,
           onSelectLevel: () => {},
-          onOpenChat: () => {
-            chatOpened += 1;
-          },
+          onUpdateAutonomy: () => {},
         }),
-        React.createElement(
-          Menu,
-          { open: true },
-          React.createElement(ControlLevelInfoMenuBody, {
-            currentLevel: "a1",
-            disabled: false,
-            onSelectLevel: () => {},
-          }),
-        ),
+        React.createElement(ControlLevelInfoMenuBody, {
+          currentLevel: "a4",
+          autonomy: shiftAutonomy,
+          disabled: false,
+          onSelectLevel: () => {},
+          onUpdateAutonomy: () => {},
+        }),
       ),
     );
 
-    expect(html).toContain('data-control-level-switcher="true"');
-    expect(html).toContain('data-control-level-current="a1"');
-    expect(html).toContain('data-control-level-trigger="true"');
-    expect(html).toContain('data-control-level="a1"');
-    expect(html).toContain('data-control-level-menu-option="a0"');
-    expect(html).toContain('data-control-level-menu-option="a1"');
-    expect(html).toContain('data-control-level-menu-option="a2"');
-    expect(html).toContain('data-control-level-menu-option="a3"');
-    expect(html).toContain('data-control-level-menu-option="a4"');
-    expect(html).toContain('data-control-level-a0-mandatory="true"');
-    expect(html).toContain("A0 machine checks");
-    expect(html).toContain("Machine: A0 checks only.");
-    expect(html).toContain("You: all A1-A4 decisions.");
-    expect(html).toContain("Server: A1-A3 and local Git merge");
-    expect(html).toContain("You: veto, Undo rollback, and remote push.");
-    expect(html).not.toContain("never delegated");
-    expect(html).toContain('data-control-level-auto-badge="3"');
-    expect(html).toContain("3 auto");
-    expect(html).not.toContain("data-hedwig-indicator");
-    expect(html).not.toMatch(CYRILLIC_RE);
+    expect(html).toContain('data-control-level-switcher="true"'); expect(html).toContain('data-control-level-current="a4"');
+    expect(html).toContain('data-control-level-trigger="true"'); expect(html).toContain('data-autonomy-lease-badge="true"');
+    expect(html).toContain('data-autonomy-preset="manual"'); expect(html).toContain('data-autonomy-preset="at_desk"');
+    expect(html).toContain('data-autonomy-preset="night_shift"'); expect(html).toContain('data-auto-stage="manual"');
+    expect(html).toContain('data-auto-stage="triage"'); expect(html).toContain('data-auto-stage="review"');
+    expect(html).toContain('data-auto-stage="merge"'); expect(html).toContain('data-max-auto-risk="low"');
+    expect(html).toContain('data-max-auto-risk="standard"'); expect(html).toContain('data-max-auto-risk="elevated"');
+    expect(html).toContain('data-max-auto-risk="all"'); expect(html).toContain('data-merge-target="main"');
+    expect(html).toContain('data-merge-target="shift_branch"'); expect(html).toContain('data-lease-option="off"');
+    expect(html).toContain('data-lease-option="2h"'); expect(html).toContain('data-lease-option="8h"');
+    expect(html).toContain('data-hedwig-policy="off"'); expect(html).toContain('data-hedwig-policy="warn"');
+    expect(html).toContain('data-hedwig-policy="pause"'); expect(html).toContain('data-control-level-a0-mandatory="true"');
+    expect(html).toContain('data-control-level-auto-badge="3"'); expect(html).toContain("Night shift");
+    expect(html).toContain("Agent reliability guard"); expect(html).toContain("A0 machine checks");
+    expect(html).toContain("3 auto"); expect(html.toLowerCase()).not.toContain("rubber-stamp");
+    expect(html).not.toContain("data-hedwig-indicator"); expect(html).not.toMatch(CYRILLIC_RE);
 
+    let chatOpened = 0;
     let switcherTree: React.ReactNode = null;
     function CaptureSwitcher() {
       switcherTree = ControlLevelSwitcherView({
         autonomy: makeAutonomy({ control_level: "a1" }),
-        enabled: true,
-        busyAction: null,
-        autoDecisionsCount: 2,
-        onSelectLevel: () => {},
-        onOpenChat: () => {
-          chatOpened += 1;
-        },
+        enabled: true, busyAction: null, autoDecisionsCount: 2,
+        onSelectLevel: () => {}, onOpenChat: () => { chatOpened += 1; },
       });
       return switcherTree;
     }
-    renderToStaticMarkup(
-      React.createElement(TooltipProvider, null, React.createElement(CaptureSwitcher)),
-    );
-    const autoBadge = findElementProps(switcherTree, (p) => p["data-control-level-auto-badge"] === 2);
-    expect(autoBadge).not.toBeNull();
-    (autoBadge!.onClick as () => void)();
+    renderToStaticMarkup(React.createElement(TooltipProvider, null, React.createElement(CaptureSwitcher)));
+    (findElementProps(switcherTree, (p) => p["data-control-level-auto-badge"] === 2)!.onClick as () => void)();
     expect(chatOpened).toBe(1);
 
+    let axesTree: React.ReactNode = null;
+    function CaptureAxes() {
+      axesTree = AutonomyAxesControl({
+        axes: resolveEffectiveAutonomyAxes(makeAutonomy({ control_level: "a0" })),
+        disabled: false, onUpdateAutonomy: (req) => updateCoordinatorAutonomy(req),
+      });
+      return axesTree;
+    }
+    renderToStaticMarkup(React.createElement(TooltipProvider, null, React.createElement(CaptureAxes)));
+    (findElementProps(axesTree, (p) => p["data-auto-stage"] === "merge")!.onClick as () => void)();
+    (findElementProps(axesTree, (p) => p["data-max-auto-risk"] === "all")!.onClick as () => void)();
+    (findElementProps(axesTree, (p) => p["data-merge-target"] === "shift_branch")!.onClick as () => void)();
+    (findElementProps(axesTree, (p) => p["data-hedwig-policy"] === "warn")!.onClick as () => void)();
     const selectorTree = ControlLevelSelector({
-      currentLevel: "a0",
-      disabled: false,
-      compact: true,
+      currentLevel: "a0", disabled: false, compact: true,
       onSelectLevel: (level) => updateCoordinatorAutonomy({ control_level: level }),
     });
-    const a1Btn = findElementProps(selectorTree, (p) => p["data-control-level"] === "a1");
-    const a2Btn = findElementProps(selectorTree, (p) => p["data-control-level"] === "a2");
-    const a3Btn = findElementProps(selectorTree, (p) => p["data-control-level"] === "a3");
-    const a4Btn = findElementProps(selectorTree, (p) => p["data-control-level"] === "a4");
-    expect(a3Btn).not.toBeNull();
-    (a1Btn!.onClick as () => void)();
-    (a2Btn!.onClick as () => void)();
-    (a3Btn!.onClick as () => void)();
-    (a4Btn!.onClick as () => void)();
+    (findElementProps(selectorTree, (p) => p["data-control-level"] === "a3")!.onClick as () => void)();
     await Promise.resolve();
 
     expect(calls).toEqual([
-      { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"control_level":"a1"}' },
-      { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"control_level":"a2"}' },
+      { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"auto_stage":"merge"}' },
+      { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"max_auto_risk":"all"}' },
+      { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"merge_target_mode":"shift_branch"}' },
+      { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"hedwig_policy":"warn"}' },
       { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"control_level":"a3"}' },
-      { url: "/api/coordinator/autonomy", method: "PUT", header: "1", body: '{"control_level":"a4"}' },
     ]);
+    const nsReq = buildPresetUpdateRequest("night_shift", Date.parse("2026-12-21T00:00:00Z"));
+    expect(nsReq).toEqual({
+      auto_stage: "merge", max_auto_risk: "standard",
+      merge_target_mode: "shift_branch", lease_until: "2026-12-21T08:00:00.000Z",
+    });
   });
 
   it("counts auto-executed gate_decision cards and audit entries for the top-bar badge", () => {

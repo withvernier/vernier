@@ -315,7 +315,7 @@ describe("Onboarding visibility gating and non-intrusive dismissal", () => {
 describe("OnboardingView preferences, ADR-0029 control level, and environment", () => {
   it("renders all 9 locales, all 12 themes, A0/A1/A2 selector, locked A3 invariant, and zero L0-L4 gate terms", () => {
     setLocale("en", { persist: false, notifyBridge: false });
-    const html = renderOnboarding({ controlLevel: "a1" });
+    const html = renderOnboarding({ controlLevel: "a2" });
 
     expect(html).toContain('data-onboarding-view="true"');
     for (const loc of BUNDLED_LOCALES) {
@@ -325,11 +325,18 @@ describe("OnboardingView preferences, ADR-0029 control level, and environment", 
     for (const preset of THEME_PRESETS) {
       expect(html).toContain(`data-onboarding-theme="${preset.id}"`);
     }
-    expect(html).toContain('data-onboarding-control-option="a0"');
-    expect(html).toContain('data-onboarding-control-option="a1"');
-    expect(html).toContain('data-onboarding-control-option="a2"');
-    expect(html).toContain('data-onboarding-control-option="a3"');
-    expect(html).toContain('data-onboarding-control-option="a4"');
+    expect(html).toContain('data-onboarding-preset="manual"');
+    expect(html).toContain('data-onboarding-preset="at_desk"');
+    expect(html).toContain('data-onboarding-preset-default="true"');
+    expect(html).toContain('data-onboarding-preset="night_shift"');
+    expect(html).toContain('data-onboarding-auto-stage="manual"');
+    expect(html).toContain('data-onboarding-auto-stage="triage"');
+    expect(html).toContain('data-onboarding-auto-stage="review"');
+    expect(html).toContain('data-onboarding-auto-stage="merge"');
+    expect(html).toContain('data-onboarding-max-risk="low"');
+    expect(html).toContain('data-onboarding-max-risk="standard"');
+    expect(html).toContain('data-onboarding-max-risk="elevated"');
+    expect(html).toContain('data-onboarding-max-risk="all"');
     expect(html).toContain('data-onboarding-a0-mandatory="true"');
     expect(html).toContain("A0 machine checks always stay enforced");
     expect(html).not.toMatch(/\bL[0-4]\b/);

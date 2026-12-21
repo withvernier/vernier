@@ -21,6 +21,25 @@ import type {
 } from "@/api/generated/model";
 import { DeskApiError } from "@/api/mutator";
 import { t } from "@/lib/i18n";
+import {
+  type AutonomyAxesState,
+  type AutonomyPresetId,
+  type AutoStage,
+  autoStageRank,
+  axesToControlLevel,
+  controlLevelToAxes,
+  getAutonomyAxesCopy,
+  type HedwigPolicy,
+  type LeaseDurationKey,
+  type MaxAutoRisk,
+  maxAutoRiskRank,
+  type MergeTargetMode,
+  normalizeAutoStage,
+  normalizeHedwigPolicy,
+  normalizeMaxAutoRisk,
+  normalizeMergeTargetMode,
+  parseLeaseTimestampMs,
+} from "./autonomy-axes-copy";
 import { subscribeSharedChiefSSE } from "./chief-sse";
 import type { CoordinatorActionCardView, DiceStatusVariant } from "./types";
 
@@ -30,19 +49,42 @@ export type AutonomyMode = "strict" | "semi_auto" | "green_autopilot";
 export const CONTROL_LEVEL_ORDER: readonly ControlLevel[] = ["a0", "a1", "a2", "a3", "a4"];
 
 export type {
+  AutonomyAxesState,
   AutonomyCalibrationStats,
+  AutonomyPresetId,
+  AutoStage,
   CoordinatorAutonomyOverrideRequest,
   CoordinatorAutonomyUpdateRequest,
+  HedwigPolicy,
+  LeaseDurationKey,
+  MaxAutoRisk,
+  MergeTargetMode,
 };
+export { axesToControlLevel, controlLevelToAxes };
 
 export type AutonomyAuditEntry = AutonomyAuditLog;
 
 export type CoordinatorAutonomyStatus = Omit<
   CoordinatorAutonomyStatusResponse,
-  "control_level" | "autonomy_mode" | "calibration" | "pending_merges" | "recent_merges" | "audit_log"
+  | "control_level"
+  | "autonomy_mode"
+  | "auto_stage"
+  | "max_auto_risk"
+  | "merge_target_mode"
+  | "hedwig_policy"
+  | "lease_until"
+  | "calibration"
+  | "pending_merges"
+  | "recent_merges"
+  | "audit_log"
 > & {
   control_level?: ControlLevel | string;
   autonomy_mode: AutonomyMode;
+  auto_stage?: AutoStage | string;
+  max_auto_risk?: MaxAutoRisk | string;
+  merge_target_mode?: MergeTargetMode | string;
+  hedwig_policy?: HedwigPolicy | string;
+  lease_until?: string;
   calibration?: AutonomyCalibrationStats;
   pending_merges: AutonomyAuditEntry[];
   recent_merges: AutonomyAuditEntry[];
@@ -152,10 +194,56 @@ export function normalizeAutonomyMode(raw?: string | null): AutonomyMode {
   return "strict";
 }
 
+export function resolveEffectiveAutonomyAxes(
+  status?: Partial<CoordinatorAutonomyStatus> | null,
+  nowMs: number = Date.now(),
+): AutonomyAxesState {
+  const baseLevel =
+    status?.control_level && status.control_level.trim()
+      ? normalizeControlLevel(status.control_level)
+      : normalizeControlLevel(status?.autonomy_mode);
+  const baseAxes = controlLevelToAxes(baseLevel);
+  let autoStage: AutoStage = normalizeAutoStage(status?.auto_stage) ?? baseAxes.autoStage;
+  let maxAutoRisk: MaxAutoRisk =
+    normalizeMaxAutoRisk(status?.max_auto_risk) ?? baseAxes.maxAutoRisk;
+  const mergeTargetMode: MergeTargetMode =
+    normalizeMergeTargetMode(status?.merge_target_mode) ?? "main";
+  const hedwigPolicy: HedwigPolicy =
+    normalizeHedwigPolicy(status?.hedwig_policy) ?? "pause";
+  const leaseUntil = status?.lease_until?.trim() || null;
+  const leaseEndMs = parseLeaseTimestampMs(leaseUntil);
+  let leaseExpired = false;
+
+  if (leaseEndMs !== null && nowMs > leaseEndMs) {
+    leaseExpired = true;
+    if (autoStageRank(autoStage) > autoStageRank("review")) {
+      autoStage = "review";
+    }
+    if (maxAutoRiskRank(maxAutoRisk) > maxAutoRiskRank("standard")) {
+      maxAutoRisk = "standard";
+    }
+  }
+
+  return {
+    autoStage,
+    maxAutoRisk,
+    mergeTargetMode,
+    hedwigPolicy,
+    leaseUntil,
+    leaseExpired,
+  };
+}
+
 export function resolveEffectiveControlLevel(
   status?: Partial<CoordinatorAutonomyStatus> | null,
 ): ControlLevel {
   if (!status) return "a0";
+  const rawStage = normalizeAutoStage(status.auto_stage);
+  const rawRisk = normalizeMaxAutoRisk(status.max_auto_risk);
+  if (rawStage || rawRisk) {
+    const axes = resolveEffectiveAutonomyAxes(status);
+    return axesToControlLevel(axes.autoStage, axes.maxAutoRisk);
+  }
   if (status.control_level && status.control_level.trim()) {
     return normalizeControlLevel(status.control_level);
   }
@@ -200,10 +288,18 @@ function normalizeAutonomyStatus(
   raw: CoordinatorAutonomyStatusResponse | Partial<CoordinatorAutonomyStatus> | null | undefined,
 ): CoordinatorAutonomyStatus | null {
   if (!raw || typeof raw !== "object") return null;
-  const controlLevel = resolveEffectiveControlLevel(raw as Partial<CoordinatorAutonomyStatus>);
+  const partial = raw as Partial<CoordinatorAutonomyStatus>;
+  const axes = resolveEffectiveAutonomyAxes(partial);
+  const controlLevel = resolveEffectiveControlLevel(partial);
   return {
     control_level: controlLevel,
     autonomy_mode: normalizeAutonomyMode(raw.autonomy_mode || controlLevelToLegacyMode(controlLevel)),
+    auto_stage: axes.autoStage,
+    max_auto_risk: axes.maxAutoRisk,
+    merge_target_mode: axes.mergeTargetMode,
+    hedwig_policy: axes.hedwigPolicy,
+    lease_until: axes.leaseUntil ?? undefined,
+    hedwig: raw.hedwig,
     audit_sample_pct: typeof raw.audit_sample_pct === "number" ? raw.audit_sample_pct : 10,
     merge_veto_seconds: typeof raw.merge_veto_seconds === "number" ? raw.merge_veto_seconds : 15,
     updated_at: raw.updated_at,
@@ -279,7 +375,17 @@ function useAutonomyMutations(
         const next = await updateCoordinatorAutonomy(req);
         queryClient.setQueryData(getGetCoordinatorAutonomyQueryKey(), next);
         invalidateAutonomyRelatedQueries(queryClient);
-        if (req.control_level) {
+        const hasAxesUpdate = Boolean(
+          req.auto_stage ||
+            req.max_auto_risk ||
+            req.merge_target_mode ||
+            req.hedwig_policy ||
+            req.lease_until ||
+            req.clear_lease,
+        );
+        if (hasAxesUpdate) {
+          toast.success(getAutonomyAxesCopy().updatedToast);
+        } else if (req.control_level) {
           const level = normalizeControlLevel(req.control_level);
           toast.success(
             t("coordinator.controlLevelUpdated", {

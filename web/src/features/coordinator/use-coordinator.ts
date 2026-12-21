@@ -55,7 +55,7 @@ const MAX_BUFFER_CHARS = 120_000;
 
 export const COORDINATOR_LIMITS_BOUNDS = {
   maxParallel: { min: 1, max: 32 },
-  waveBudget: { min: 1, max: 100 },
+  waveBudget: { min: 0, max: 500 },
 } as const;
 
 export interface CoordinatorLimitsValidation {

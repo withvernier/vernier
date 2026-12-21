@@ -1,21 +1,45 @@
-import { Bot, Check, ChevronDown, ShieldCheck } from "lucide-react";
+import { Bot, ChevronDown, Clock, ShieldCheck } from "lucide-react";
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { t, useT } from "@/lib/i18n";
+import { getLocale, t, useT } from "@/lib/i18n";
 import {
   CONTROL_LEVEL_ORDER,
   CONTROL_LEVELS,
   type ControlLevel,
   type CoordinatorAutonomyStatus,
+  type CoordinatorAutonomyUpdateRequest,
   countRecentAutoGateDecisions,
+  resolveEffectiveAutonomyAxes,
   resolveEffectiveControlLevel,
   useCoordinatorAutonomy,
 } from "./autonomy-api";
+import {
+  AUTO_STAGE_DOT_CLASS,
+  AUTO_STAGE_ORDER,
+  AUTONOMY_PRESETS,
+  type AutonomyAxesCopy,
+  type AutonomyAxesState,
+  type AutonomyPresetId,
+  axesToControlLevel,
+  buildLeaseUpdate,
+  buildPresetUpdateRequest,
+  controlLevelToAxes,
+  formatAutonomyCompactLabel,
+  formatRemainingLease,
+  getAutonomyAxesCopy,
+  HEDWIG_POLICY_ORDER,
+  LEASE_DURATION_ORDER,
+  MAX_AUTO_RISK_DOT_CLASS,
+  MAX_AUTO_RISK_ORDER,
+  MERGE_TARGET_ORDER,
+  matchAutonomyPreset,
+  resolveLeaseDurationKey,
+} from "./autonomy-axes-copy";
 import {
   getCoordinatorLiveMode,
   requestOpenAgentChat,
@@ -30,6 +54,9 @@ export interface ControlLevelSelectorProps {
   onSelectLevel: (level: ControlLevel) => Promise<unknown> | void;
 }
 
+/**
+ * Legacy 1D A0-A4 selector retained for compatibility with existing callers and tests.
+ */
 export function ControlLevelSelector({
   currentLevel,
   disabled = false,
@@ -37,7 +64,6 @@ export function ControlLevelSelector({
   onSelectLevel,
 }: ControlLevelSelectorProps) {
   const a0Note = t("coordinator.controlLevelA0MandatoryNote");
-
   return (
     <SegmentedTrack
       role="radiogroup"
@@ -76,13 +102,9 @@ export function ControlLevelSelector({
               data-control-level={lvl}
               disabled={disabled}
               onClick={() => {
-                if (!disabled && lvl !== currentLevel) {
-                  void onSelectLevel(lvl);
-                }
+                if (!disabled && lvl !== currentLevel) void onSelectLevel(lvl);
               }}
-              className={cn(
-                compact && "px-2 font-mono text-[11px] font-semibold",
-              )}
+              className={cn(compact && "px-2 font-mono text-[11px] font-semibold")}
             >
               <span className={cn("size-1.5 rounded-full shrink-0", meta.dotClass)} />
               <span>{compact ? meta.shortLabel : meta.label}</span>
@@ -94,6 +116,276 @@ export function ControlLevelSelector({
   );
 }
 
+export interface AutonomyAxesControlProps {
+  axes: AutonomyAxesState;
+  disabled?: boolean;
+  compact?: boolean;
+  onUpdateAutonomy: (req: CoordinatorAutonomyUpdateRequest) => Promise<unknown> | void;
+}
+
+function renderOptionRow<T extends string>(opts: {
+  label: React.ReactNode;
+  ariaLabel: string;
+  axisAttr: string;
+  itemAttr: string;
+  order: readonly T[];
+  activeValue: T;
+  labels: Record<T, string>;
+  disabled: boolean;
+  onSelect: (val: T) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2">
+      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-foreground-secondary">
+        {opts.label}
+      </span>
+      <SegmentedTrack
+        role="radiogroup"
+        aria-label={opts.ariaLabel}
+        data-autonomy-axis={opts.axisAttr}
+      >
+        {opts.order.map((val) => {
+          const active = opts.activeValue === val;
+          return (
+            <SegmentedItem
+              key={val}
+              active={active}
+              role="radio"
+              aria-checked={active}
+              {...{ [opts.itemAttr]: val }}
+              disabled={opts.disabled}
+              onClick={() => {
+                if (!opts.disabled && !active) opts.onSelect(val);
+              }}
+              className="px-2 text-[11px]"
+            >
+              {opts.labels[val]}
+            </SegmentedItem>
+          );
+        })}
+      </SegmentedTrack>
+    </div>
+  );
+}
+
+function renderAutonomyShiftOptions(
+  axes: AutonomyAxesState,
+  copy: AutonomyAxesCopy,
+  leaseRemaining: string | null,
+  disabled: boolean,
+  onUpdateAutonomy: (req: CoordinatorAutonomyUpdateRequest) => Promise<unknown> | void,
+) {
+  const leaseKey = resolveLeaseDurationKey(axes.leaseUntil);
+  return (
+    <div
+      data-autonomy-shift-options="true"
+      className="space-y-2 border-t border-border-subtle/75 pt-2.5"
+    >
+      {renderOptionRow({
+        label: copy.mergeTargetLabel,
+        ariaLabel: copy.mergeTargetLabel,
+        axisAttr: "merge_target",
+        itemAttr: "data-merge-target",
+        order: MERGE_TARGET_ORDER,
+        activeValue: axes.mergeTargetMode,
+        labels: copy.mergeTargets,
+        disabled,
+        onSelect: (mode) => void onUpdateAutonomy({ merge_target_mode: mode }),
+      })}
+      {renderOptionRow({
+        label: (
+          <>
+            <span>{copy.leaseLabel}</span>
+            {leaseRemaining && (
+              <span
+                data-autonomy-lease-active="true"
+                className="inline-flex items-center gap-0.5 rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+              >
+                <Clock className="size-2.5 shrink-0" />
+                {leaseRemaining}
+              </span>
+            )}
+          </>
+        ),
+        ariaLabel: copy.leaseLabel,
+        axisAttr: "lease",
+        itemAttr: "data-lease-option",
+        order: LEASE_DURATION_ORDER,
+        activeValue: leaseKey,
+        labels: copy.leaseOptions,
+        disabled,
+        onSelect: (dur) => void onUpdateAutonomy(buildLeaseUpdate(dur)),
+      })}
+      {renderOptionRow({
+        label: copy.guardLabel,
+        ariaLabel: copy.guardLabel,
+        axisAttr: "hedwig_policy",
+        itemAttr: "data-hedwig-policy",
+        order: HEDWIG_POLICY_ORDER,
+        activeValue: axes.hedwigPolicy,
+        labels: copy.guardOptions,
+        disabled,
+        onSelect: (pol) => void onUpdateAutonomy({ hedwig_policy: pol }),
+      })}
+    </div>
+  );
+}
+
+function renderPresetsGrid(
+  activePreset: AutonomyPresetId | null,
+  copy: AutonomyAxesCopy,
+  disabled: boolean,
+  onSelectPreset: (presetId: AutonomyPresetId) => void,
+) {
+  return (
+    <div className="space-y-1.5">
+      <div className="text-[10.5px] font-semibold uppercase tracking-[0.05em] text-muted-foreground">
+        {copy.presetsLabel}
+      </div>
+      <div data-autonomy-presets="true" className="grid grid-cols-3 gap-1.5">
+        {AUTONOMY_PRESETS.map((preset) => {
+          const active = activePreset === preset.id;
+          const text = copy.presets[preset.id];
+          return (
+            <Tooltip key={preset.id} content={text.summary}>
+              <button
+                type="button"
+                aria-pressed={active}
+                disabled={disabled}
+                data-autonomy-preset={preset.id}
+                onClick={() => onSelectPreset(preset.id)}
+                className={cn(
+                  "inline-flex h-7 min-w-0 items-center justify-center gap-1.5 rounded-lg border px-2 text-[11px] font-medium transition-colors cursor-pointer outline-none",
+                  "focus-visible:ring-2 focus-visible:ring-[var(--ring)] disabled:pointer-events-none disabled:opacity-45",
+                  active
+                    ? "border-border-strong bg-surface text-foreground shadow-2xs"
+                    : "border-border-subtle/80 bg-surface-subtle/45 text-foreground-secondary hover:border-border hover:bg-surface hover:text-foreground",
+                )}
+              >
+                <span className={cn("size-1.5 shrink-0 rounded-full", preset.dotClass)} />
+                <span className="truncate">{text.label}</span>
+              </button>
+            </Tooltip>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function renderAxisSection<T extends string>(opts: {
+  title: string;
+  desc: string;
+  axisAttr: string;
+  itemAttr: string;
+  order: readonly T[];
+  activeValue: T;
+  items: Record<T, { label: string; desc: string }>;
+  dots: Record<T, string>;
+  compact: boolean;
+  disabled: boolean;
+  onSelect: (val: T) => void;
+}) {
+  return (
+    <div className="space-y-1.5">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[11px] font-medium text-foreground-secondary">{opts.title}</span>
+        <span className="truncate text-[10.5px] text-muted-foreground">{opts.desc}</span>
+      </div>
+      <SegmentedTrack
+        role="radiogroup"
+        aria-label={opts.title}
+        data-autonomy-axis={opts.axisAttr}
+        className="grid w-full grid-cols-4"
+      >
+        {opts.order.map((val) => {
+          const active = opts.activeValue === val;
+          return (
+            <SegmentedItem
+              key={val}
+              active={active}
+              role="radio"
+              aria-checked={active}
+              title={opts.items[val].desc}
+              {...{ [opts.itemAttr]: val }}
+              disabled={opts.disabled}
+              onClick={() => {
+                if (!opts.disabled && !active) opts.onSelect(val);
+              }}
+              className={cn("min-w-0 px-1.5 text-[11px]", opts.compact && "px-1")}
+            >
+              <span className={cn("size-1.5 shrink-0 rounded-full", opts.dots[val])} />
+              <span className="truncate">{opts.items[val].label}</span>
+            </SegmentedItem>
+          );
+        })}
+      </SegmentedTrack>
+    </div>
+  );
+}
+
+export function AutonomyAxesControl({
+  axes,
+  disabled = false,
+  compact = false,
+  onUpdateAutonomy,
+}: AutonomyAxesControlProps) {
+  useT();
+  const locale = getLocale();
+  const copy = getAutonomyAxesCopy(locale);
+  const activePreset = matchAutonomyPreset(axes);
+  const leaseRemaining = formatRemainingLease(axes.leaseUntil, locale);
+
+  return (
+    <div
+      data-autonomy-axes-control="true"
+      data-auto-stage={axes.autoStage}
+      data-max-auto-risk={axes.maxAutoRisk}
+      data-merge-target-mode={axes.mergeTargetMode}
+      data-hedwig-policy-active={axes.hedwigPolicy}
+      className="space-y-3"
+    >
+      {renderPresetsGrid(activePreset, copy, disabled, (id) => {
+        if (!disabled) void onUpdateAutonomy(buildPresetUpdateRequest(id));
+      })}
+      {renderAxisSection({
+        title: copy.stageAxisLabel,
+        desc: copy.stages[axes.autoStage].desc,
+        axisAttr: "stage",
+        itemAttr: "data-auto-stage",
+        order: AUTO_STAGE_ORDER,
+        activeValue: axes.autoStage,
+        items: copy.stages,
+        dots: AUTO_STAGE_DOT_CLASS,
+        compact,
+        disabled,
+        onSelect: (stage) => void onUpdateAutonomy({ auto_stage: stage }),
+      })}
+      {renderAxisSection({
+        title: copy.riskAxisLabel,
+        desc: copy.risks[axes.maxAutoRisk].desc,
+        axisAttr: "risk",
+        itemAttr: "data-max-auto-risk",
+        order: MAX_AUTO_RISK_ORDER,
+        activeValue: axes.maxAutoRisk,
+        items: copy.risks,
+        dots: MAX_AUTO_RISK_DOT_CLASS,
+        compact,
+        disabled,
+        onSelect: (risk) => void onUpdateAutonomy({ max_auto_risk: risk }),
+      })}
+      {renderAutonomyShiftOptions(axes, copy, leaseRemaining, disabled, onUpdateAutonomy)}
+      <div
+        data-control-level-a0-mandatory="true"
+        className="flex items-start gap-1.5 rounded-lg bg-surface-subtle/60 px-2.5 py-1.5 text-[10.5px] leading-snug text-muted-foreground"
+      >
+        <ShieldCheck className="mt-0.5 size-3 shrink-0 text-success-fg" />
+        <span>{t("coordinator.controlLevelA0MandatoryNote")}</span>
+      </div>
+    </div>
+  );
+}
+
 export interface ControlLevelSwitcherViewProps {
   autonomy: CoordinatorAutonomyStatus | null;
   enabled: boolean;
@@ -101,60 +393,53 @@ export interface ControlLevelSwitcherViewProps {
   autoDecisionsCount?: number;
   infoMenuOpen?: boolean;
   onSelectLevel: (level: ControlLevel) => Promise<unknown> | void;
+  onUpdateAutonomy?: (req: CoordinatorAutonomyUpdateRequest) => Promise<unknown> | void;
   onOpenChat?: () => void;
 }
 
 export function ControlLevelInfoMenuBody({
   currentLevel,
+  autonomy,
   disabled,
   onSelectLevel,
+  onUpdateAutonomy,
 }: {
   currentLevel: ControlLevel;
+  autonomy?: CoordinatorAutonomyStatus | null;
   disabled: boolean;
   onSelectLevel: (level: ControlLevel) => Promise<unknown> | void;
+  onUpdateAutonomy?: (req: CoordinatorAutonomyUpdateRequest) => Promise<unknown> | void;
 }) {
+  const axes: AutonomyAxesState = autonomy
+    ? resolveEffectiveAutonomyAxes(autonomy)
+    : {
+        ...controlLevelToAxes(currentLevel),
+        mergeTargetMode: "main",
+        hedwigPolicy: "pause",
+        leaseUntil: null,
+        leaseExpired: false,
+      };
+
+  const handleUpdate = (req: CoordinatorAutonomyUpdateRequest) => {
+    if (onUpdateAutonomy) return onUpdateAutonomy(req);
+    const nextStage = (req.auto_stage as AutonomyAxesState["autoStage"]) ?? axes.autoStage;
+    const nextRisk = (req.max_auto_risk as AutonomyAxesState["maxAutoRisk"]) ?? axes.maxAutoRisk;
+    return onSelectLevel(axesToControlLevel(nextStage, nextRisk));
+  };
+
   return (
-    <>
-      <div className="flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-semibold text-foreground">
-        <ShieldCheck className="size-3.5 text-success-fg shrink-0" />
-        <span>{t("coordinator.controlLevelLabel")}</span>
+    <div data-autonomy-popover-body="true" className="space-y-2.5">
+      <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-foreground">
+        <ShieldCheck className="size-3.5 shrink-0 text-success-fg" />
+        <span>{getAutonomyAxesCopy().title}</span>
       </div>
-      {CONTROL_LEVEL_ORDER.map((lvl) => {
-        const meta = CONTROL_LEVELS[lvl];
-        const active = currentLevel === lvl;
-        return (
-          <MenuItem
-            key={lvl}
-            data-control-level-menu-option={lvl}
-            disabled={disabled}
-            onClick={() => {
-              if (!disabled && lvl !== currentLevel) void onSelectLevel(lvl);
-            }}
-            className="items-start py-1.5"
-          >
-            <span className={cn("mt-1.5 size-1.5 rounded-full shrink-0", meta.dotClass)} />
-            <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <span className="text-[11.5px] font-medium text-foreground">{meta.label}</span>
-              <span className="text-[10.5px] leading-snug text-foreground-secondary whitespace-normal">
-                {meta.autoLine}
-              </span>
-              <span className="text-[10.5px] leading-snug text-muted-foreground whitespace-normal">
-                {meta.humanLine}
-              </span>
-            </span>
-            {active && <Check className="mt-0.5 size-3.5 shrink-0 text-foreground" />}
-          </MenuItem>
-        );
-      })}
-      <MenuSeparator />
-      <div
-        data-control-level-a0-mandatory="true"
-        className="mx-1.5 my-1 flex items-start gap-1.5 rounded-lg bg-surface-subtle/60 px-2.5 py-2 text-[10.5px] leading-snug text-muted-foreground"
-      >
-        <ShieldCheck className="mt-0.5 size-3 shrink-0 text-success-fg" />
-        <span>{t("coordinator.controlLevelA0MandatoryNote")}</span>
-      </div>
-    </>
+      <AutonomyAxesControl
+        axes={axes}
+        disabled={disabled}
+        compact
+        onUpdateAutonomy={handleUpdate}
+      />
+    </div>
   );
 }
 
@@ -165,79 +450,97 @@ export function ControlLevelSwitcherView({
   autoDecisionsCount = 0,
   infoMenuOpen,
   onSelectLevel,
+  onUpdateAutonomy,
   onOpenChat,
 }: ControlLevelSwitcherViewProps) {
+  useT();
+  const locale = getLocale();
   const currentLevel = enabled ? resolveEffectiveControlLevel(autonomy) : "a0";
+  const axes = enabled
+    ? resolveEffectiveAutonomyAxes(autonomy)
+    : {
+        autoStage: "manual" as const,
+        maxAutoRisk: "low" as const,
+        mergeTargetMode: "main" as const,
+        hedwigPolicy: "pause" as const,
+        leaseUntil: null,
+        leaseExpired: false,
+      };
   const disabled = !enabled || Boolean(busyAction);
-  const currentMeta = CONTROL_LEVELS[currentLevel];
+  const compactMeta = formatAutonomyCompactLabel(axes, locale);
+  const leaseRemaining = enabled ? formatRemainingLease(axes.leaseUntil, locale) : null;
+  const copy = getAutonomyAxesCopy(locale);
   const [uncontrolledOpen, setUncontrolledOpen] = React.useState(false);
   const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const effectiveOpen = infoMenuOpen ?? uncontrolledOpen;
 
   const handleOpenChange = React.useCallback((next: boolean) => {
     setUncontrolledOpen(next);
-    if (!next) {
-      requestAnimationFrame(() => triggerRef.current?.blur());
-    }
+    if (!next) requestAnimationFrame(() => triggerRef.current?.blur());
   }, []);
+
+  const tooltipSummary = `${copy.stages[axes.autoStage].label} · ${copy.risks[axes.maxAutoRisk].label}`;
 
   return (
     <span
       data-control-level-switcher="true"
       data-control-level-current={currentLevel}
+      data-auto-stage={axes.autoStage}
+      data-max-auto-risk={axes.maxAutoRisk}
       className="hidden md:inline-flex shrink-0 items-center gap-1"
     >
-      <Menu open={effectiveOpen} onOpenChange={handleOpenChange}>
-        <Tooltip
-          content={`${currentMeta.label} — ${currentMeta.description}`}
-          disabled={effectiveOpen}
-        >
-          <MenuTrigger
+      <Popover open={effectiveOpen} onOpenChange={handleOpenChange}>
+        <Tooltip content={`${copy.title}: ${tooltipSummary}`} disabled={effectiveOpen}>
+          <PopoverTrigger
             render={
               <Button
                 ref={triggerRef}
                 variant="ghost"
                 size="xs"
-                aria-label={`${t("coordinator.controlLevelAria")}: ${currentMeta.label}`}
+                aria-label={`${copy.title}: ${compactMeta.label}`}
                 data-control-level-trigger="true"
                 data-control-level={currentLevel}
-                className="h-7 gap-1.5 rounded-lg px-2 font-mono text-[11px] font-semibold text-foreground-secondary hover:text-foreground"
+                className="h-7 gap-1.5 rounded-lg px-2 text-[11px] font-medium text-foreground-secondary hover:text-foreground"
               >
-                <span className={cn("size-1.5 rounded-full shrink-0", currentMeta.dotClass)} />
-                <span>{currentMeta.shortLabel}</span>
+                <span className={cn("size-1.5 rounded-full shrink-0", compactMeta.dotClass)} />
+                <span className="max-w-[148px] truncate">{compactMeta.label}</span>
+                {leaseRemaining && (
+                  <span
+                    data-autonomy-lease-badge="true"
+                    className="inline-flex items-center gap-0.5 rounded bg-surface-subtle px-1 py-0.5 font-mono text-[10px] text-muted-foreground"
+                  >
+                    <Clock className="size-2.5 shrink-0" />
+                    {leaseRemaining}
+                  </span>
+                )}
                 <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
               </Button>
             }
           />
         </Tooltip>
-        <MenuContent align="end" className="w-[310px]">
+        <PopoverContent align="end" className="w-[368px] p-3">
           <ControlLevelInfoMenuBody
             currentLevel={currentLevel}
+            autonomy={autonomy}
             disabled={disabled}
             onSelectLevel={onSelectLevel}
+            onUpdateAutonomy={onUpdateAutonomy}
           />
-        </MenuContent>
-      </Menu>
+        </PopoverContent>
+      </Popover>
       {enabled && autoDecisionsCount > 0 && (
         <Tooltip
-          content={t("coordinator.controlLevelAutoDecisionsTooltip", {
-            count: autoDecisionsCount,
-          })}
+          content={t("coordinator.controlLevelAutoDecisionsTooltip", { count: autoDecisionsCount })}
         >
           <button
             type="button"
             data-control-level-auto-badge={autoDecisionsCount}
-            onClick={() => {
-              if (onOpenChat) onOpenChat();
-              else requestOpenAgentChat();
-            }}
+            onClick={() => (onOpenChat ? onOpenChat() : requestOpenAgentChat())}
             className="inline-flex items-center cursor-pointer"
           >
             <Badge variant="info" mono className="h-5 gap-1 px-1.5 py-0 text-[10px] leading-none">
               <Bot className="size-2.5" />
-              {t("coordinator.controlLevelAutoDecisionsBadge", {
-                count: autoDecisionsCount,
-              })}
+              {t("coordinator.controlLevelAutoDecisionsBadge", { count: autoDecisionsCount })}
             </Badge>
           </button>
         </Tooltip>
@@ -274,6 +577,7 @@ export function ControlLevelSwitcher({
       busyAction={autonomyCtl.busyAction}
       autoDecisionsCount={autoCount}
       onSelectLevel={autonomyCtl.setControlLevel}
+      onUpdateAutonomy={autonomyCtl.updateAutonomy}
       onOpenChat={onOpenChat}
     />
   );

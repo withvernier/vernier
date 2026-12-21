@@ -1,14 +1,37 @@
 import { Check, Globe, Monitor, Palette, ShieldCheck } from "lucide-react";
+import * as React from "react";
 import {
   DARK_THEME_PRESETS,
   LIGHT_THEME_PRESETS,
   type ThemePreference,
   type ThemePreset,
 } from "@/app/theme";
-import { CONTROL_LEVELS } from "@/features/coordinator/autonomy-api";
+import { Badge } from "@/components/ui/badge";
+import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
+import {
+  type CoordinatorAutonomyStatus,
+  type CoordinatorAutonomyUpdateRequest,
+  resolveEffectiveAutonomyAxes,
+} from "@/features/coordinator/autonomy-api";
+import {
+  AUTO_STAGE_DOT_CLASS,
+  AUTO_STAGE_ORDER,
+  AUTONOMY_PRESETS,
+  type AutonomyPresetId,
+  type AutoStage,
+  axesToControlLevel,
+  buildPresetUpdateRequest,
+  controlLevelToAxes,
+  getAutonomyAxesCopy,
+  MAX_AUTO_RISK_DOT_CLASS,
+  MAX_AUTO_RISK_ORDER,
+  type MaxAutoRisk,
+  matchAutonomyPreset,
+} from "@/features/coordinator/autonomy-axes-copy";
 import { cn } from "@/lib/cn";
 import {
   BUNDLED_LOCALES,
+  getLocale,
   type Locale,
   type MessageKey,
   useLocale,
@@ -23,46 +46,10 @@ export interface OnboardingPreferencesSectionProps {
   controlLevel: OnboardingControlLevel;
   controlLevelDisabled?: boolean;
   onSelectControlLevel: (level: OnboardingControlLevel) => void;
+  autonomy?: CoordinatorAutonomyStatus | null;
+  onUpdateAutonomy?: (req: CoordinatorAutonomyUpdateRequest) => Promise<unknown> | void;
   defaultOpen?: boolean;
 }
-
-const ONBOARDING_CONTROL_OPTIONS: readonly {
-  level: OnboardingControlLevel;
-  code: "A0" | "A1" | "A2" | "A3" | "A4";
-  titleKey: MessageKey;
-  dotClass: string;
-}[] = [
-  {
-    level: "a0",
-    code: "A0",
-    titleKey: "onboarding.controlLevelA0Title",
-    dotClass: "bg-muted-foreground",
-  },
-  {
-    level: "a1",
-    code: "A1",
-    titleKey: "onboarding.controlLevelA1Title",
-    dotClass: "bg-l1-bar",
-  },
-  {
-    level: "a2",
-    code: "A2",
-    titleKey: "onboarding.controlLevelA2Title",
-    dotClass: "bg-l2-bar",
-  },
-  {
-    level: "a3",
-    code: "A3",
-    titleKey: "onboarding.controlLevelA3Title",
-    dotClass: "bg-l3-bar",
-  },
-  {
-    level: "a4",
-    code: "A4",
-    titleKey: "onboarding.controlLevelA4Title",
-    dotClass: "bg-l4-bar",
-  },
-];
 
 function LanguageBlock() {
   const t = useT();
@@ -208,18 +195,220 @@ function ThemeBlock({
   );
 }
 
-function ControlLevelBlock({
+function OnboardingPresetsList({
   controlLevel,
+  activePreset,
   disabled,
-  onSelectControlLevel,
+  onSelectPreset,
 }: {
   controlLevel: OnboardingControlLevel;
+  activePreset: AutonomyPresetId | null;
   disabled?: boolean;
-  onSelectControlLevel: (level: OnboardingControlLevel) => void;
+  onSelectPreset: (presetId: AutonomyPresetId) => void;
 }) {
   const t = useT();
+  const copy = getAutonomyAxesCopy(getLocale());
   return (
-    <section className="space-y-2">
+    <div
+      role="radiogroup"
+      aria-label={t("onboarding.controlLevelLabel")}
+      data-onboarding-control-level={controlLevel}
+      data-onboarding-autonomy-presets="true"
+      className="divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60 bg-surface-subtle/35"
+    >
+      {AUTONOMY_PRESETS.map((preset) => {
+        const active = activePreset === preset.id;
+        const text = copy.presets[preset.id];
+        const isDefault = preset.id === "at_desk";
+        return (
+          <button
+            key={preset.id}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            disabled={disabled}
+            data-onboarding-preset={preset.id}
+            data-onboarding-preset-default={isDefault ? "true" : undefined}
+            onClick={() => onSelectPreset(preset.id)}
+            className={cn(
+              "flex w-full items-start gap-3 px-3.5 py-2.5 text-left transition-colors cursor-pointer outline-none",
+              "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]",
+              "disabled:opacity-60 disabled:cursor-not-allowed",
+              active
+                ? "bg-surface text-foreground"
+                : "bg-transparent text-foreground-secondary hover:bg-surface/65",
+            )}
+          >
+            <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", preset.dotClass)} />
+            <span className="min-w-0 flex-1 space-y-0.5">
+              <span className="flex flex-wrap items-center gap-1.5">
+                <span className="text-[12px] font-medium leading-tight text-foreground">
+                  {text.label}
+                </span>
+                {isDefault && (
+                  <Badge variant="info" className="h-4 px-1.5 py-0 text-[10px]">
+                    {copy.defaultBadge}
+                  </Badge>
+                )}
+                <span className="font-mono text-[10.5px] text-muted-foreground">
+                  {copy.stages[preset.autoStage].label} · {copy.risks[preset.maxAutoRisk].label}
+                </span>
+              </span>
+              <span className="block text-[11px] leading-snug text-muted-foreground">
+                {text.summary}
+              </span>
+            </span>
+            <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
+              {active && <Check className="size-3.5 text-foreground" />}
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function OnboardingAxesPicker({
+  activeStage,
+  activeRisk,
+  disabled,
+  onSelectStage,
+  onSelectRisk,
+}: {
+  activeStage: AutoStage;
+  activeRisk: MaxAutoRisk;
+  disabled?: boolean;
+  onSelectStage: (stage: AutoStage) => void;
+  onSelectRisk: (risk: MaxAutoRisk) => void;
+}) {
+  const copy = getAutonomyAxesCopy(getLocale());
+  return (
+    <div
+      data-onboarding-autonomy-axes="true"
+      className="space-y-2 rounded-xl border border-border/60 bg-surface-subtle/25 p-3"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-foreground-secondary">
+          {copy.stageAxisLabel}
+        </span>
+        <SegmentedTrack
+          role="radiogroup"
+          aria-label={copy.stageAxisLabel}
+          data-onboarding-axis="stage"
+        >
+          {AUTO_STAGE_ORDER.map((stage) => {
+            const active = activeStage === stage;
+            return (
+              <SegmentedItem
+                key={stage}
+                active={active}
+                role="radio"
+                aria-checked={active}
+                disabled={disabled}
+                data-onboarding-auto-stage={stage}
+                onClick={() => onSelectStage(stage)}
+                className="px-2 text-[11px]"
+              >
+                <span className={cn("size-1.5 shrink-0 rounded-full", AUTO_STAGE_DOT_CLASS[stage])} />
+                <span>{copy.stages[stage].label}</span>
+              </SegmentedItem>
+            );
+          })}
+        </SegmentedTrack>
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-medium text-foreground-secondary">
+          {copy.riskAxisLabel}
+        </span>
+        <SegmentedTrack
+          role="radiogroup"
+          aria-label={copy.riskAxisLabel}
+          data-onboarding-axis="risk"
+        >
+          {MAX_AUTO_RISK_ORDER.map((risk) => {
+            const active = activeRisk === risk;
+            return (
+              <SegmentedItem
+                key={risk}
+                active={active}
+                role="radio"
+                aria-checked={active}
+                disabled={disabled}
+                data-onboarding-max-risk={risk}
+                onClick={() => onSelectRisk(risk)}
+                className="px-2 text-[11px]"
+              >
+                <span
+                  className={cn("size-1.5 shrink-0 rounded-full", MAX_AUTO_RISK_DOT_CLASS[risk])}
+                />
+                <span>{copy.risks[risk].label}</span>
+              </SegmentedItem>
+            );
+          })}
+        </SegmentedTrack>
+      </div>
+    </div>
+  );
+}
+
+function ControlLevelBlock({
+  controlLevel,
+  autonomy,
+  disabled,
+  onSelectControlLevel,
+  onUpdateAutonomy,
+}: {
+  controlLevel: OnboardingControlLevel;
+  autonomy?: CoordinatorAutonomyStatus | null;
+  disabled?: boolean;
+  onSelectControlLevel: (level: OnboardingControlLevel) => void;
+  onUpdateAutonomy?: (req: CoordinatorAutonomyUpdateRequest) => Promise<unknown> | void;
+}) {
+  const t = useT();
+  const derivedAxes = React.useMemo(() => {
+    if (autonomy) return resolveEffectiveAutonomyAxes(autonomy);
+    return {
+      ...controlLevelToAxes(controlLevel),
+      mergeTargetMode: "main" as const,
+      hedwigPolicy: "pause" as const,
+      leaseUntil: null,
+      leaseExpired: false,
+    };
+  }, [autonomy, controlLevel]);
+
+  const [localOverride, setLocalOverride] = React.useState<{
+    autoStage: AutoStage;
+    maxAutoRisk: MaxAutoRisk;
+    presetId: AutonomyPresetId | null;
+  } | null>(null);
+
+  const activeStage = autonomy ? derivedAxes.autoStage : (localOverride?.autoStage ?? derivedAxes.autoStage);
+  const activeRisk = autonomy ? derivedAxes.maxAutoRisk : (localOverride?.maxAutoRisk ?? derivedAxes.maxAutoRisk);
+  const activePreset = autonomy
+    ? matchAutonomyPreset(derivedAxes)
+    : (localOverride?.presetId ?? matchAutonomyPreset(derivedAxes));
+
+  const handleSelectPreset = (presetId: AutonomyPresetId) => {
+    const spec = AUTONOMY_PRESETS.find((p) => p.id === presetId) ?? AUTONOMY_PRESETS[1];
+    setLocalOverride({ autoStage: spec.autoStage, maxAutoRisk: spec.maxAutoRisk, presetId });
+    if (onUpdateAutonomy) void onUpdateAutonomy(buildPresetUpdateRequest(presetId));
+    else onSelectControlLevel(axesToControlLevel(spec.autoStage, spec.maxAutoRisk));
+  };
+
+  const handleSelectStage = (stage: AutoStage) => {
+    setLocalOverride({ autoStage: stage, maxAutoRisk: activeRisk, presetId: null });
+    if (onUpdateAutonomy) void onUpdateAutonomy({ auto_stage: stage });
+    else onSelectControlLevel(axesToControlLevel(stage, activeRisk));
+  };
+
+  const handleSelectRisk = (risk: MaxAutoRisk) => {
+    setLocalOverride({ autoStage: activeStage, maxAutoRisk: risk, presetId: null });
+    if (onUpdateAutonomy) void onUpdateAutonomy({ max_auto_risk: risk });
+    else onSelectControlLevel(axesToControlLevel(activeStage, risk));
+  };
+
+  return (
+    <section className="space-y-2.5">
       <div className="space-y-0.5">
         <div className="flex items-center gap-1.5 text-[12px] font-medium text-foreground">
           <ShieldCheck className="size-3.5 text-muted-foreground" />
@@ -229,61 +418,28 @@ function ControlLevelBlock({
           {t("onboarding.controlLevelHint")}
         </p>
       </div>
-
-      <div
-        role="radiogroup"
-        aria-label={t("onboarding.controlLevelLabel")}
-        data-onboarding-control-level={controlLevel}
-        className="divide-y divide-border/50 overflow-hidden rounded-xl border border-border/60 bg-surface-subtle/35"
-      >
-        {ONBOARDING_CONTROL_OPTIONS.map((opt) => {
-          const active = controlLevel === opt.level;
-          const meta = CONTROL_LEVELS[opt.level];
-          return (
-            <button
-              key={opt.level}
-              type="button"
-              role="radio"
-              aria-checked={active}
-              disabled={disabled}
-              data-onboarding-control-option={opt.level}
-              onClick={() => onSelectControlLevel(opt.level)}
-              className={cn(
-                "flex w-full items-start gap-3 px-3.5 py-2.5 text-left transition-colors cursor-pointer outline-none",
-                "focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)]",
-                "disabled:opacity-60 disabled:cursor-not-allowed",
-                active
-                  ? "bg-surface text-foreground"
-                  : "bg-transparent text-foreground-secondary hover:bg-surface/65",
-              )}
-            >
-              <span className={cn("mt-1.5 size-2 shrink-0 rounded-full", opt.dotClass)} />
-              <span className="min-w-0 flex-1 space-y-0.5">
-                <span className="block text-[12px] font-medium leading-tight text-foreground">
-                  {t(opt.titleKey)}
-                </span>
-                <span className="block text-[11.5px] leading-snug text-foreground-secondary">
-                  {meta.autoLine}
-                </span>
-                <span className="block text-[11px] leading-snug text-muted-foreground">
-                  {meta.humanLine}
-                </span>
-              </span>
-              <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">
-                {active && <Check className="size-3.5 text-foreground" />}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-
+      <OnboardingPresetsList
+        controlLevel={controlLevel}
+        activePreset={activePreset}
+        disabled={disabled}
+        onSelectPreset={handleSelectPreset}
+      />
+      <OnboardingAxesPicker
+        activeStage={activeStage}
+        activeRisk={activeRisk}
+        disabled={disabled}
+        onSelectStage={handleSelectStage}
+        onSelectRisk={handleSelectRisk}
+      />
       <div
         data-onboarding-a0-mandatory="true"
         className="flex items-start gap-2 rounded-xl border border-border/60 bg-surface-subtle/25 px-3.5 py-2.5 text-[11.5px] text-muted-foreground"
       >
         <ShieldCheck className="mt-0.5 size-3.5 shrink-0 text-success-fg" />
         <div className="space-y-0.5 leading-snug">
-          <div className="font-medium text-foreground">{t("onboarding.controlLevelA0MandatoryTitle")}</div>
+          <div className="font-medium text-foreground">
+            {t("onboarding.controlLevelA0MandatoryTitle")}
+          </div>
           <div>{t("onboarding.controlLevelA0MandatoryDesc")}</div>
         </div>
       </div>
@@ -297,6 +453,8 @@ export function OnboardingPreferencesSection({
   controlLevel,
   controlLevelDisabled,
   onSelectControlLevel,
+  autonomy,
+  onUpdateAutonomy,
 }: OnboardingPreferencesSectionProps) {
   return (
     <div data-testid="onboarding-preferences-section" className="space-y-4">
@@ -307,8 +465,10 @@ export function OnboardingPreferencesSection({
       />
       <ControlLevelBlock
         controlLevel={controlLevel}
+        autonomy={autonomy}
         disabled={controlLevelDisabled}
         onSelectControlLevel={onSelectControlLevel}
+        onUpdateAutonomy={onUpdateAutonomy}
       />
     </div>
   );

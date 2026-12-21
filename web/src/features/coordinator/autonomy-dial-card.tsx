@@ -1,21 +1,27 @@
-import { Minus, Plus, Save, ShieldCheck } from "lucide-react";
+import { Clock, Minus, Plus, Save, ShieldCheck } from "lucide-react";
 import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { DisclosureSection } from "@/components/ui/disclosure-section";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
-import { t, useT } from "@/lib/i18n";
+import { getLocale, t, useT } from "@/lib/i18n";
 import {
-  CONTROL_LEVELS,
   type AutonomyMode,
   type ControlLevel,
   type CoordinatorAutonomyStatus,
   type CoordinatorAutonomyUpdateRequest,
   normalizeAutonomyMode,
+  resolveEffectiveAutonomyAxes,
   resolveEffectiveControlLevel,
 } from "./autonomy-api";
+import {
+  formatAutonomyCompactLabel,
+  formatRemainingLease,
+  getAutonomyAxesCopy,
+} from "./autonomy-axes-copy";
 import { AutonomyCalibrationBanner } from "./autonomy-calibration-banner";
-import { ControlLevelSelector } from "./control-level-switcher";
+import { AutonomyAxesControl } from "./control-level-switcher";
 
 export const AUTONOMY_BOUNDS = {
   auditSamplePct: { min: 0, max: 50 },
@@ -167,114 +173,30 @@ function AutonomyStepField({
   );
 }
 
-function AutonomyParamsRow({
-  idPrefix,
-  auditText,
-  vetoText,
-  validation,
-  hasDraft,
-  hasPayload,
-  enabled,
-  isBusy,
-  busyAction,
-  onUpdateField,
-  onStepField,
-  onResetDraft,
-}: {
-  idPrefix: string;
-  auditText: string;
-  vetoText: string;
-  validation: AutonomyParamsValidation;
-  hasDraft: boolean;
-  hasPayload: boolean;
-  enabled: boolean;
-  isBusy: boolean;
-  busyAction: string | null;
-  onUpdateField: (key: "auditPct" | "vetoSec", val: string) => void;
-  onStepField: (key: "auditPct" | "vetoSec", delta: number, min: number, max: number) => void;
-  onResetDraft: () => void;
-}) {
-  const tr = useT();
-  const { auditSamplePct: ap, mergeVetoSeconds: vs } = AUTONOMY_BOUNDS;
-  return (
-    <div className="flex flex-wrap items-end justify-between gap-3 border-t border-border-subtle/70 pt-2.5">
-      <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
-        <AutonomyStepField
-          id={`${idPrefix}-audit`}
-          label={tr("coordinator.auditSampleLabel")}
-          rangeHint={`${ap.min}-${ap.max}%`}
-          fieldKey="audit_sample_pct"
-          value={auditText}
-          min={ap.min}
-          max={ap.max}
-          disabled={!enabled || isBusy}
-          error={validation.errors.auditSamplePct}
-          onChange={(v) => onUpdateField("auditPct", v)}
-          onStep={(d) => onStepField("auditPct", d, ap.min, ap.max)}
-        />
-        <AutonomyStepField
-          id={`${idPrefix}-veto`}
-          label={tr("coordinator.vetoWindowA4Label")}
-          rangeHint={`${vs.min}-${vs.max}s`}
-          fieldKey="merge_veto_seconds"
-          value={vetoText}
-          min={vs.min}
-          max={vs.max}
-          disabled={!enabled || isBusy}
-          error={validation.errors.mergeVetoSeconds}
-          onChange={(v) => onUpdateField("vetoSec", v)}
-          onStep={(d) => onStepField("vetoSec", d, vs.min, vs.max)}
-        />
-      </div>
-      <div className="flex items-center gap-1.5">
-        {hasDraft && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            disabled={isBusy}
-            onClick={onResetDraft}
-          >
-            {tr("coordinator.autonomyResetBtn")}
-          </Button>
-        )}
-        <Button
-          type="submit"
-          variant="success"
-          size="xs"
-          data-autonomy-save="true"
-          disabled={!enabled || isBusy || !hasPayload}
-        >
-          <Save className="size-3" />
-          {busyAction === "autonomy"
-            ? tr("coordinator.autonomySavingBtn")
-            : tr("coordinator.autonomySaveBtn")}
-        </Button>
-      </div>
-    </div>
-  );
-}
-
-export function CoordinatorAutonomyDial({
+export function AutonomyAdvancedParamsDisclosure({
   autonomy,
   enabled,
   busyAction,
-  compact = false,
+  defaultOpen = false,
   onUpdateAutonomy,
-}: CoordinatorAutonomyDialProps) {
+}: {
+  autonomy: CoordinatorAutonomyStatus;
+  enabled: boolean;
+  busyAction: string | null;
+  defaultOpen?: boolean;
+  onUpdateAutonomy: (req: CoordinatorAutonomyUpdateRequest) => Promise<unknown> | void;
+}) {
   const tr = useT();
+  const copy = getAutonomyAxesCopy();
   const [draft, setDraft] = React.useState<{ auditPct: string; vetoSec: string } | null>(null);
   const idPrefix = React.useId();
-  if (!autonomy) return null;
 
-  const currentLevel: ControlLevel = resolveEffectiveControlLevel(autonomy);
-  const levelMeta = CONTROL_LEVELS[currentLevel];
-  const currentMode: AutonomyMode = normalizeAutonomyMode(autonomy.autonomy_mode);
   const auditText = draft?.auditPct ?? String(autonomy.audit_sample_pct);
   const vetoText = draft?.vetoSec ?? String(autonomy.merge_veto_seconds);
   const validation = validateAutonomyDraft(auditText, vetoText);
   const payload = buildAutonomyParamsRequest(autonomy, auditText, vetoText);
   const isBusy = Boolean(busyAction);
+  const { auditSamplePct: ap, mergeVetoSeconds: vs } = AUTONOMY_BOUNDS;
 
   const updateField = (key: "auditPct" | "vetoSec", val: string) =>
     setDraft((prev) => ({
@@ -282,6 +204,7 @@ export function CoordinatorAutonomyDial({
       vetoSec: prev?.vetoSec ?? String(autonomy.merge_veto_seconds),
       [key]: val,
     }));
+
   const stepField = (key: "auditPct" | "vetoSec", delta: number, min: number, max: number) =>
     setDraft((prev) => {
       const curA = prev?.auditPct ?? String(autonomy.audit_sample_pct);
@@ -295,56 +218,144 @@ export function CoordinatorAutonomyDial({
       };
     });
 
-  const handleSelectLevel = (level: ControlLevel) => {
-    if (!enabled || isBusy || level === currentLevel) return;
-    void onUpdateAutonomy({ control_level: level });
-  };
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSave = async () => {
     if (!enabled || isBusy || !payload) return;
     if ((await onUpdateAutonomy(payload)) !== null) setDraft(null);
   };
 
   return (
-    <form
-      onSubmit={(e) => void handleSubmit(e)}
+    <DisclosureSection
+      title={copy.advancedLabel}
+      collapsedSummary={`${autonomy.audit_sample_pct}% · ${autonomy.merge_veto_seconds}s`}
+      defaultOpen={defaultOpen}
+      variant="hairline"
+      divided={false}
+      data-autonomy-advanced-disclosure="true"
+    >
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="flex flex-wrap items-start gap-x-4 gap-y-2">
+          <AutonomyStepField
+            id={`${idPrefix}-audit`}
+            label={tr("coordinator.auditSampleLabel")}
+            rangeHint={`${ap.min}-${ap.max}%`}
+            fieldKey="audit_sample_pct"
+            value={auditText}
+            min={ap.min}
+            max={ap.max}
+            disabled={!enabled || isBusy}
+            error={validation.errors.auditSamplePct}
+            onChange={(v) => updateField("auditPct", v)}
+            onStep={(d) => stepField("auditPct", d, ap.min, ap.max)}
+          />
+          <AutonomyStepField
+            id={`${idPrefix}-veto`}
+            label={tr("coordinator.vetoWindowA4Label")}
+            rangeHint={`${vs.min}-${vs.max}s`}
+            fieldKey="merge_veto_seconds"
+            value={vetoText}
+            min={vs.min}
+            max={vs.max}
+            disabled={!enabled || isBusy}
+            error={validation.errors.mergeVetoSeconds}
+            onChange={(v) => updateField("vetoSec", v)}
+            onStep={(d) => stepField("vetoSec", d, vs.min, vs.max)}
+          />
+        </div>
+        <div className="flex items-center gap-1.5">
+          {draft !== null && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              disabled={isBusy}
+              onClick={() => setDraft(null)}
+            >
+              {tr("coordinator.autonomyResetBtn")}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="success"
+            size="xs"
+            data-autonomy-save="true"
+            disabled={!enabled || isBusy || !payload}
+            onClick={() => void handleSave()}
+          >
+            <Save className="size-3" />
+            {busyAction === "autonomy"
+              ? tr("coordinator.autonomySavingBtn")
+              : tr("coordinator.autonomySaveBtn")}
+          </Button>
+        </div>
+      </div>
+    </DisclosureSection>
+  );
+}
+
+export function CoordinatorAutonomyDial({
+  autonomy,
+  enabled,
+  busyAction,
+  compact = false,
+  onUpdateAutonomy,
+}: CoordinatorAutonomyDialProps) {
+  useT();
+  if (!autonomy) return null;
+
+  const locale = getLocale();
+  const copy = getAutonomyAxesCopy(locale);
+  const currentLevel: ControlLevel = resolveEffectiveControlLevel(autonomy);
+  const axes = resolveEffectiveAutonomyAxes(autonomy);
+  const compactMeta = formatAutonomyCompactLabel(axes, locale);
+  const leaseRemaining = formatRemainingLease(axes.leaseUntil, locale);
+  const currentMode: AutonomyMode = normalizeAutonomyMode(autonomy.autonomy_mode);
+  const isBusy = Boolean(busyAction);
+
+  const handleSelectLevel = (level: ControlLevel) => {
+    if (!enabled || isBusy || level === currentLevel) return;
+    void onUpdateAutonomy({ control_level: level });
+  };
+
+  return (
+    <div
       data-autonomy-dial={compact ? "compact" : "full"}
       data-autonomy-active-mode={currentMode}
       data-autonomy-control-level={currentLevel}
+      data-auto-stage={axes.autoStage}
+      data-max-auto-risk={axes.maxAutoRisk}
       className={cn(
-        "space-y-2.5 rounded-xl border border-border-subtle bg-surface-subtle/40 px-3.5 py-2.5",
-        compact && "bg-surface/92 py-2",
+        "space-y-3 rounded-xl border border-border-subtle bg-surface-subtle/40 px-3.5 py-3",
+        compact && "bg-surface/92 py-2.5",
       )}
     >
-      <div className="flex flex-wrap items-center justify-between gap-2.5">
-        <div className="min-w-0 space-y-0.5">
-          <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-foreground">
-            <ShieldCheck className="size-3.5 text-success-fg shrink-0" />
-            <span>{tr("coordinator.controlLevelLabel")}</span>
-            <Badge variant={levelMeta.variant} className="h-4 px-1.5 py-0 text-[10px]">
-              {levelMeta.label}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-medium text-foreground">
+          <ShieldCheck className="size-3.5 shrink-0 text-success-fg" />
+          <span>{copy.title}</span>
+          <Badge variant="outline" className="h-5 gap-1 px-1.5 py-0 text-[10.5px]">
+            <span className={cn("size-1.5 rounded-full shrink-0", compactMeta.dotClass)} />
+            <span>{compactMeta.label}</span>
+          </Badge>
+          {leaseRemaining && (
+            <Badge
+              variant="info"
+              mono
+              data-autonomy-lease-badge="true"
+              className="h-5 gap-1 px-1.5 py-0 text-[10px]"
+            >
+              <Clock className="size-2.5 shrink-0" />
+              {leaseRemaining}
             </Badge>
-          </div>
-          <div className="space-y-0.5">
-            <p className="text-[11px] text-foreground-secondary">{levelMeta.autoLine}</p>
-            <p className="text-[10.5px] text-muted-foreground">{levelMeta.humanLine}</p>
-          </div>
+          )}
         </div>
-        <ControlLevelSelector
-          currentLevel={currentLevel}
-          disabled={!enabled || isBusy}
-          compact={compact}
-          onSelectLevel={handleSelectLevel}
-        />
       </div>
 
-      <div
-        data-control-level-a0-mandatory="true"
-        className="flex items-center gap-1.5 rounded-lg border border-border-subtle bg-surface-subtle/60 px-2.5 py-1 text-[11px] text-foreground-secondary"
-      >
-        <ShieldCheck className="size-3 shrink-0 text-success-fg" />
-        <span>{tr("coordinator.controlLevelA0MandatoryNote")}</span>
-      </div>
+      <AutonomyAxesControl
+        axes={axes}
+        disabled={!enabled || isBusy}
+        compact={compact}
+        onUpdateAutonomy={onUpdateAutonomy}
+      />
 
       <AutonomyCalibrationBanner
         autonomy={autonomy}
@@ -354,21 +365,13 @@ export function CoordinatorAutonomyDial({
       />
 
       {!compact && (
-        <AutonomyParamsRow
-          idPrefix={idPrefix}
-          auditText={auditText}
-          vetoText={vetoText}
-          validation={validation}
-          hasDraft={draft !== null}
-          hasPayload={Boolean(payload)}
+        <AutonomyAdvancedParamsDisclosure
+          autonomy={autonomy}
           enabled={enabled}
-          isBusy={isBusy}
           busyAction={busyAction}
-          onUpdateField={updateField}
-          onStepField={stepField}
-          onResetDraft={() => setDraft(null)}
+          onUpdateAutonomy={onUpdateAutonomy}
         />
       )}
-    </form>
+    </div>
   );
 }

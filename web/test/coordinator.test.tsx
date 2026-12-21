@@ -344,12 +344,12 @@ describe("Coordinator SSE and Web Notifications deduplication", () => {
 
 describe("Coordinator limits editing and validation", () => {
   it("validates max_parallel (1-32) and wave_budget (1-100) and builds mode payload", () => {
-    expect(validateCoordinatorLimits(1, 1).valid).toBe(true);
-    expect(validateCoordinatorLimits("32", "100")).toEqual({ valid: true, maxParallel: 32, waveBudget: 100, errors: {} });
+    expect(validateCoordinatorLimits(1, 0)).toEqual({ valid: true, maxParallel: 1, waveBudget: 0, errors: {} });
+    expect(validateCoordinatorLimits("32", "500")).toEqual({ valid: true, maxParallel: 32, waveBudget: 500, errors: {} });
     expect(validateCoordinatorLimits(0, 6).errors.maxParallel).toContain("1");
     expect(validateCoordinatorLimits("33", "6").errors.maxParallel).toContain("32");
-    expect(validateCoordinatorLimits("2", "0").errors.waveBudget).toContain("1");
-    expect(validateCoordinatorLimits("2", "101").errors.waveBudget).toContain("100");
+    expect(validateCoordinatorLimits("2", "-1").errors.waveBudget).toContain("0");
+    expect(validateCoordinatorLimits("2", "501").errors.waveBudget).toContain("500");
     expect(validateCoordinatorLimits("2.5", "abc").valid).toBe(false);
     const base = makeStatus({ max_parallel: 2, wave_budget: 6 });
     expect(buildCoordinatorLimitsRequest(base, "2", "6")).toBeNull();
@@ -523,10 +523,15 @@ describe("Autonomy Dial UI, probabilistic audit badge, and L4 veto/undo (VRN-403
       autonomy, enabled: true, busyAction: null, onUpdateAutonomy: () => {},
     })));
     for (const token of [
-      'data-autonomy-dial="full"', 'data-control-level="a0"', 'data-control-level="a1"', 'data-control-level="a2"', 'data-control-level="a3"', 'data-control-level="a4"',
-      'data-control-level-a0-mandatory="true"', "A0", "A1", "A2", "A3", "A4", 'data-autonomy-field="audit_sample_pct"', 'data-autonomy-field="merge_veto_seconds"',
+      'data-autonomy-dial="full"', 'data-autonomy-axes-control="true"',
+      'data-autonomy-preset="manual"', 'data-autonomy-preset="at_desk"', 'data-autonomy-preset="night_shift"',
+      'data-auto-stage="manual"', 'data-auto-stage="triage"', 'data-auto-stage="review"', 'data-auto-stage="merge"',
+      'data-max-auto-risk="low"', 'data-max-auto-risk="standard"', 'data-max-auto-risk="elevated"',
+      'data-merge-target="main"', 'data-merge-target="shift_branch"', 'data-hedwig-policy="pause"',
+      'data-control-level-a0-mandatory="true"', 'data-autonomy-advanced-disclosure="true"',
+      'data-autonomy-field="audit_sample_pct"', 'data-autonomy-field="merge_veto_seconds"',
     ]) expect(dialHtml).toContain(token);
-    expect(dialHtml).toContain('data-control-level="a3"');
+    expect(dialHtml).toContain('data-max-auto-risk="all"');
     expect(validateAutonomyDraft("15", "20")).toEqual({ valid: true, auditSamplePct: 15, mergeVetoSeconds: 20, errors: {} });
     expect(validateAutonomyDraft("51", "61").valid).toBe(false);
     const paramReq = buildAutonomyParamsRequest(autonomy, "15", "20");

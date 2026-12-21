@@ -1,19 +1,21 @@
-import { Settings, ShieldCheck } from "lucide-react";
-import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-} from "@/components/ui/dialog";
+import { Clock, Settings } from "lucide-react";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import { cn } from "@/lib/cn";
-import { t, useT } from "@/lib/i18n";
+import { getLocale, t, useT } from "@/lib/i18n";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import {
-  CONTROL_LEVELS,
-  type ControlLevel,
-  resolveEffectiveControlLevel,
+  type CoordinatorAutonomyUpdateRequest,
+  resolveEffectiveAutonomyAxes,
   useCoordinatorAutonomy,
 } from "./autonomy-api";
+import {
+  axesToControlLevel,
+  formatAutonomyCompactLabel,
+  formatRemainingLease,
+  getAutonomyAxesCopy,
+} from "./autonomy-axes-copy";
+import { AutonomyAdvancedParamsDisclosure } from "./autonomy-dial-card";
 import {
   type ChatSettingsDrawerProps,
   type ChatSettingsSection,
@@ -21,7 +23,7 @@ import {
   SettingsModeBlock,
   SettingsRunnersSection,
 } from "./chat-settings-drawer";
-import { ControlLevelSelector } from "./control-level-switcher";
+import { AutonomyAxesControl } from "./control-level-switcher";
 import { CoordinatorLimitsEditor } from "./coordinator-runners-panel";
 import { normalizeRunners } from "./types";
 import { useCoordinatorUIStore } from "./ui-store";
@@ -29,7 +31,7 @@ import { useChiefCoordinator } from "./use-chief-coordinator";
 import { useCoordinator } from "./use-coordinator";
 
 function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
-  const tr = useT();
+  useT();
   const {
     status,
     autonomy = null,
@@ -39,10 +41,27 @@ function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
     onUpdateAutonomy,
     onSetMode,
   } = props;
-  const currentLevel = enabled ? resolveEffectiveControlLevel(autonomy) : "a0";
-  const currentMeta = CONTROL_LEVELS[currentLevel];
-  const handleControlLevel = (lvl: ControlLevel) =>
-    onSetControlLevel ? onSetControlLevel(lvl) : onUpdateAutonomy?.({ control_level: lvl });
+  const locale = getLocale();
+  const copy = getAutonomyAxesCopy(locale);
+  const axes = enabled
+    ? resolveEffectiveAutonomyAxes(autonomy)
+    : {
+        autoStage: "manual" as const,
+        maxAutoRisk: "low" as const,
+        mergeTargetMode: "main" as const,
+        hedwigPolicy: "pause" as const,
+        leaseUntil: null,
+        leaseExpired: false,
+      };
+  const compactMeta = formatAutonomyCompactLabel(axes, locale);
+  const leaseRemaining = enabled ? formatRemainingLease(axes.leaseUntil, locale) : null;
+
+  const handleUpdateAutonomy = (req: CoordinatorAutonomyUpdateRequest) => {
+    if (onUpdateAutonomy) return onUpdateAutonomy(req);
+    const nextStage = (req.auto_stage as typeof axes.autoStage) ?? axes.autoStage;
+    const nextRisk = (req.max_auto_risk as typeof axes.maxAutoRisk) ?? axes.maxAutoRisk;
+    return onSetControlLevel?.(axesToControlLevel(nextStage, nextRisk));
+  };
 
   return (
     <div data-global-settings-panel="settings" className="divide-y divide-border-subtle">
@@ -62,31 +81,40 @@ function GlobalCoordinatorTab(props: ChatSettingsDrawerProps) {
         </div>
       )}
 
-      <div className="space-y-2 px-5 py-4">
-        <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="text-[11.5px] font-semibold text-foreground">
-              {tr("coordinator.controlLevelLabel")}
+      <div data-global-settings-autonomy="true" className="space-y-3 px-5 py-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            <span className="text-[11.5px] font-semibold text-foreground">{copy.title}</span>
+            <span className="inline-flex h-5 items-center gap-1 rounded-md bg-surface-subtle px-1.5 text-[10.5px] font-medium text-foreground-secondary">
+              <span className={cn("size-1.5 rounded-full shrink-0", compactMeta.dotClass)} />
+              <span>{compactMeta.label}</span>
             </span>
-            <span className="inline-flex h-5 items-center gap-1 rounded-md bg-surface-subtle px-1.5 font-mono text-[10.5px] font-medium text-foreground-secondary">
-              <span className={cn("size-1.5 rounded-full shrink-0", currentMeta.dotClass)} />
-              <span>{currentMeta.shortLabel}</span>
-            </span>
+            {leaseRemaining && (
+              <span
+                data-autonomy-lease-badge="true"
+                className="inline-flex h-5 items-center gap-1 rounded-md bg-surface-subtle px-1.5 font-mono text-[10px] text-muted-foreground"
+              >
+                <Clock className="size-2.5 shrink-0" />
+                <span>{leaseRemaining}</span>
+              </span>
+            )}
           </div>
-          <ControlLevelSelector
-            currentLevel={currentLevel}
-            disabled={!enabled || Boolean(busyAction)}
-            compact
-            onSelectLevel={handleControlLevel}
+        </div>
+
+        <AutonomyAxesControl
+          axes={axes}
+          disabled={!enabled || Boolean(busyAction)}
+          onUpdateAutonomy={handleUpdateAutonomy}
+        />
+
+        {autonomy && (
+          <AutonomyAdvancedParamsDisclosure
+            autonomy={autonomy}
+            enabled={enabled}
+            busyAction={busyAction}
+            onUpdateAutonomy={handleUpdateAutonomy}
           />
-        </div>
-        <div
-          data-control-level-a0-mandatory="true"
-          className="flex items-center gap-1.5 text-[11px] leading-snug text-muted-foreground"
-        >
-          <ShieldCheck className="size-3 shrink-0 text-success-fg" />
-          <span>{tr("coordinator.controlLevelA0MandatoryNote")}</span>
-        </div>
+        )}
       </div>
     </div>
   );
@@ -156,9 +184,7 @@ function GlobalSettingsDialogBody({
       <div className="shrink-0 space-y-3 border-b border-border-subtle px-5 pt-4 pb-3.5">
         <div className="flex items-center gap-2 pr-8">
           <Settings className="size-4 shrink-0 text-muted-foreground" />
-          <DialogTitle className="text-[14.5px]">
-            {tr("coordinator.chatSettingsTitle")}
-          </DialogTitle>
+          <DialogTitle className="text-[14.5px]">{tr("coordinator.chatSettingsTitle")}</DialogTitle>
         </div>
         <SegmentedTrack
           role="tablist"
