@@ -91,8 +91,6 @@ func mcpSearch(a *App, ctx context.Context, query string) SearchResponse {
 	return resp
 }
 
-const mailAccount = intake.MailAccount
-
 func intakeFor(a *App) *intake.Service {
 	return &intake.Service{DB: a.db, Publish: a.stream.Publish, NewWork: a.transactions().NewWork, MapError: mapAPIError}
 }

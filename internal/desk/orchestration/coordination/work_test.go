@@ -73,8 +73,6 @@ func TestWorkCreateDefaultsProjectRepo(t *testing.T) {
 	}
 }
 
-const workApplyInsertFailure = "forced late write failure"
-
 func TestWorkAutoAcceptPlanBlocksOnPreflightWarning(t *testing.T) {
 	f := newMergeFixture(t)
 	repo := f.app.repos[f.app.project]

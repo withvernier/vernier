@@ -108,10 +108,6 @@ func commitFileInWorktree(t *testing.T, dir, rel, content, msg string) string {
 	return desktest.WriteAndCommit(t, dir, rel, content, msg)
 }
 
-func attachOperatorSession(req *http.Request, h http.Handler, host string) {
-	harness.AttachOperatorSession(req, h, host)
-}
-
 func postFeature(h http.Handler, cmd Command) *httptest.ResponseRecorder {
 	return harness.PostFeature(h, cmd)
 }

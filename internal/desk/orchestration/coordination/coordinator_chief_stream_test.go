@@ -174,6 +174,7 @@ func TestCoordinatorChiefStreamLiveEndToEndSSE(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	resp, reader := openChiefSSE(t, ctx, srv.URL+"/api/coordinator/chief/stream", f.app.OperatorToken(), nil, nil)
+	defer func() { _ = resp.Body.Close() }()
 	defer reader.closeFn()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("SSE status = %d, want 200", resp.StatusCode)
@@ -254,6 +255,7 @@ func TestCoordinatorChiefStreamMidTurnReplayAndCoalescing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	resp, reader := openChiefSSE(t, ctx, srv.URL+"/api/coordinator/chief/stream", f.app.OperatorToken(), nil, nil)
+	defer func() { _ = resp.Body.Close() }()
 	defer reader.closeFn()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("replay SSE status = %d, want 200", resp.StatusCode)
@@ -303,6 +305,7 @@ func TestCoordinatorChiefStreamMidTurnReplayAndCoalescing(t *testing.T) {
 
 	// Connecting after turn completion with ?turn_id=<id> replays retained turn including turn_end.
 	resp2, reader2 := openChiefSSE(t, ctx, fmt.Sprintf("%s/api/coordinator/chief/stream?turn_id=%d", srv.URL, turnID), f.app.OperatorToken(), nil, nil)
+	defer func() { _ = resp2.Body.Close() }()
 	defer reader2.closeFn()
 	if resp2.StatusCode != http.StatusOK {
 		t.Fatalf("post-finish replay status = %d, want 200", resp2.StatusCode)
@@ -352,6 +355,7 @@ func TestCoordinatorChiefStreamAndCancelOperatorOnlyForbidden(t *testing.T) {
 	resp, reader := openChiefSSE(t, ctx, srv.URL+"/api/coordinator/chief/stream", "", []*http.Cookie{cookie}, map[string]string{
 		"Sec-Fetch-Site": "same-origin",
 	})
+	defer func() { _ = resp.Body.Close() }()
 	defer reader.closeFn()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("same-origin operator cookie SSE = %d, want 200", resp.StatusCode)
@@ -390,6 +394,7 @@ func TestCoordinatorChiefTurnCancelAbortsInFlightTurn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	resp, reader := openChiefSSE(t, ctx, srv.URL+"/api/coordinator/chief/stream", f.app.OperatorToken(), nil, nil)
+	defer func() { _ = resp.Body.Close() }()
 	defer reader.closeFn()
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("SSE status = %d, want 200", resp.StatusCode)

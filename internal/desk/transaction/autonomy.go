@@ -187,11 +187,6 @@ func LoadAutonomySettingsWithChief(ctx context.Context, q *dbgen.Queries) (coord
 	}, s.ChiefEnabled, true
 }
 
-func loadAutonomySettings(ctx context.Context, q *dbgen.Queries) (coord.AutonomySettings, bool) {
-	cfg, _, ok := LoadAutonomySettingsWithChief(ctx, q)
-	return cfg, ok
-}
-
 func evaluateAutonomyGateWithLiveHedwig(
 	ctx context.Context,
 	q *dbgen.Queries,

@@ -65,11 +65,13 @@ func openTrackedSSEClient(t *testing.T, tr *http.Transport, rawURL, lastEventID,
 		cancel()
 		t.Fatalf("GET %s: HTTP %d", rawURL, res.StatusCode)
 	}
+	t.Cleanup(func() { _ = res.Body.Close() })
 	events := make(chan sse.Event, 32)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		defer close(events)
+		defer func() { _ = res.Body.Close() }()
 		for ev, readErr := range sse.Read(res.Body, nil) {
 			if readErr != nil {
 				return

@@ -151,10 +151,6 @@ func (a *App) registerTestWorkAPI(api huma.API) {
 	a.mergeService().EnsureMergePrewarmListener()
 }
 
-func operatorCookieForHandler(h http.Handler, host string) *http.Cookie {
-	return harness.OperatorCookie(h, host)
-}
-
 func attachOperatorSession(req *http.Request, h http.Handler, host string) {
 	harness.AttachOperatorSession(req, h, host)
 }

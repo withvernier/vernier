@@ -99,7 +99,6 @@ func registerCoreFeatureRoutes(reg *RouteRegistry) {
 	reg.MustRegisterMux("review-artifacts", registerReviewArtifactsMux)
 }
 
-type hookBindingResponse = runtime.HookBindingResponse
 type AgentMergeChecksResponse = merge.AgentMergeChecksResponse
 
 func registerProjectRoutes(a *App, api huma.API, host string) {
@@ -168,10 +167,6 @@ func resolveReviewArtifactImgPrincipal(a *App, r *http.Request, host string, p P
 		return Principal{Role: RoleOperator, ID: "operator:session"}
 	}
 	return p
-}
-
-func writeArtifactJSON(w http.ResponseWriter, status int, payload any) {
-	deskkit.WriteJSON(w, status, payload)
 }
 
 func binaryFreshness(a *App, ctx context.Context) (bool, string) {

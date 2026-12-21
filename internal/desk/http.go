@@ -496,4 +496,3 @@ type StreamEvent = events.StreamEvent
 
 const sseTopicOperator = events.SseTopicOperator
 const sseTopicAgent = events.SseTopicAgent
-const defaultSSEHeartbeat = events.DefaultSSEHeartbeat
