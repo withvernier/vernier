@@ -59,7 +59,15 @@ func collectChangedPaths(ctx context.Context, repo gitcheck.Repository, plans []
 		if tip == "" {
 			tip = strings.TrimSpace(p.SHA)
 		}
-		stats, err := repo.DiffStats(ctx, p.TargetHead, tip)
+		base := strings.TrimSpace(p.TargetHead)
+		if validSHA(base) && validSHA(tip) {
+			if mbRaw, err := RunReadOnlyGit(ctx, repo.Path, "merge-base", base, tip); err == nil {
+				if mb := strings.TrimSpace(mbRaw); validSHA(mb) {
+					base = mb
+				}
+			}
+		}
+		stats, err := repo.DiffStats(ctx, base, tip)
 		if err != nil {
 			return nil, false
 		}

@@ -324,6 +324,14 @@ func (a *Service) applyPreparedBatchMerge(
 		if err := a.revalidatePreparedBatchMerge(applyCtx, repo, data, snap, input, prep); err != nil {
 			return nil, "", mapMergeTimeoutErr(applyCtx, err)
 		}
+	} else {
+		liveSuite, err := BatchIntegrationSuite(applyCtx, repo, input.TargetHead, prep.plans, data)
+		if err != nil {
+			return nil, "", mapMergeTimeoutErr(applyCtx, err)
+		}
+		if prep.Suite.ID == "" || liveSuite.ID != prep.Suite.ID {
+			return nil, "", stale
+		}
 	}
 
 	planReqs, allRequests, err := a.pendingBatchMergeRequests(applyCtx, repo, input.Rev, prep.plans, prep.expectedReqs)
@@ -421,6 +429,24 @@ func (a *Service) pendingBatchMergeRequests(
 	return result, allRequests, err
 }
 
+func batchEntryLogFields(entry batchPlanRequests) (string, *string, *int64) {
+	sourceSHA := strings.TrimSpace(entry.Plan.SHA)
+	if syncHead := strings.TrimSpace(entry.Plan.SyncHead); syncHead != "" {
+		sourceSHA = syncHead
+	}
+	var taskArg *string
+	if entry.primaryTaskID != "" {
+		t := entry.primaryTaskID
+		taskArg = &t
+	}
+	var reqArg *int64
+	if len(entry.requestIDs) > 0 {
+		id := entry.requestIDs[0]
+		reqArg = &id
+	}
+	return sourceSHA, taskArg, reqArg
+}
+
 func (a *Service) recordReviewedBatchMerge(
 	ctx context.Context,
 	repo gitcheck.Repository,
@@ -428,31 +454,44 @@ func (a *Service) recordReviewedBatchMerge(
 	appliedCommits []string,
 	planReqs []batchPlanRequests,
 ) {
+	logCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+
 	q := dbgen.New(a.DB)
-	recorded := make(map[string]bool, len(appliedCommits)+1)
+	headSHA := strings.TrimSpace(appliedHead)
+	entryBySHA := make(map[string]batchPlanRequests, len(appliedCommits)+1)
+	commitForPlan := make([]string, len(planReqs))
 	for i, entry := range planReqs {
-		commitSHA := appliedHead
+		commitSHA := headSHA
 		if i < len(appliedCommits) && strings.TrimSpace(appliedCommits[i]) != "" {
 			commitSHA = strings.TrimSpace(appliedCommits[i])
 		}
+		commitForPlan[i] = commitSHA
+		if commitSHA != "" {
+			if _, exists := entryBySHA[commitSHA]; !exists {
+				entryBySHA[commitSHA] = entry
+			}
+		}
+	}
+	var fallbackEntry batchPlanRequests
+	hasFallback := len(planReqs) > 0
+	if hasFallback {
+		fallbackEntry = planReqs[len(planReqs)-1]
+		if headSHA != "" {
+			if _, exists := entryBySHA[headSHA]; !exists {
+				entryBySHA[headSHA] = fallbackEntry
+			}
+		}
+	}
+
+	recorded := make(map[string]bool, len(appliedCommits)+1)
+	for i, entry := range planReqs {
+		commitSHA := commitForPlan[i]
 		if commitSHA == "" {
 			continue
 		}
-		sourceSHA := entry.Plan.SHA
-		if entry.Plan.SyncHead != "" {
-			sourceSHA = entry.Plan.SyncHead
-		}
-		var taskArg *string
-		if entry.primaryTaskID != "" {
-			t := entry.primaryTaskID
-			taskArg = &t
-		}
-		var reqArg *int64
-		if len(entry.requestIDs) > 0 {
-			id := entry.requestIDs[0]
-			reqArg = &id
-		}
-		if logErr := q.MergeInsertHarnessLog(ctx, dbgen.MergeInsertHarnessLogParams{
+		sourceSHA, taskArg, reqArg := batchEntryLogFields(entry)
+		if logErr := q.MergeInsertHarnessLog(logCtx, dbgen.MergeInsertHarnessLogParams{
 			Repo:       repo.Key,
 			Branch:     repo.Branch,
 			AppliedSha: commitSHA,
@@ -466,18 +505,30 @@ func (a *Service) recordReviewedBatchMerge(
 		}
 		recorded[commitSHA] = true
 	}
-	extraCommits := append(slices.Clone(appliedCommits), appliedHead)
+	extraCommits := append(slices.Clone(appliedCommits), headSHA)
 	for _, rawSHA := range extraCommits {
 		sha := strings.TrimSpace(rawSHA)
 		if sha == "" || recorded[sha] {
 			continue
 		}
-		if logErr := q.MergeInsertHarnessLog(ctx, dbgen.MergeInsertHarnessLogParams{
+		var (
+			sourceSHA string
+			taskArg   *string
+			reqArg    *int64
+		)
+		if entry, ok := entryBySHA[sha]; ok {
+			sourceSHA, taskArg, reqArg = batchEntryLogFields(entry)
+		} else if hasFallback {
+			sourceSHA, taskArg, reqArg = batchEntryLogFields(fallbackEntry)
+		}
+		if logErr := q.MergeInsertHarnessLog(logCtx, dbgen.MergeInsertHarnessLogParams{
 			Repo:       repo.Key,
 			Branch:     repo.Branch,
 			AppliedSha: sha,
-			SourceSha:  "",
+			SourceSha:  sourceSHA,
 			MergeKind:  "three_way",
+			TaskID:     taskArg,
+			RequestID:  reqArg,
 		}); logErr != nil {
 			log.Printf("Не удалось записать harness_merge_log для промежуточного коммита пачки: %v", logErr)
 			continue
