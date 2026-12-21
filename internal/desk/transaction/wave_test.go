@@ -223,3 +223,150 @@ func TestWaveSpawnConcurrentOverlapRejected(t *testing.T) {
 		t.Fatalf("concurrent overlapping wave spawns = %v, want [200 400]", codes)
 	}
 }
+
+func TestWaveConventionBlockIntegration(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+
+	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Wave convention block"}, 200)
+	f.post(t, Command{
+		Action: "plan",
+		Task:   task,
+		Rows:   []Criteria{{Text: "Parent scope", Paths: []string{"internal/a/", "internal/b/"}}},
+	}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+
+	parentHead := f.git("rev-parse", "HEAD")
+	parentRun := criticalAccept(t, &f.client, Command{
+		Action: "start", Task: task, Part: "R1",
+		Root: repo.Path, Branch: "feat/one", SHA: parentHead, Holder: "coordinator",
+	}).Run
+
+	wt1, h1 := addTestWorktree(t, repo.Path, "wave/conv1")
+	wt2, h2 := addTestWorktree(t, repo.Path, "wave/conv2")
+	svc := f.app.transactions()
+
+	reqA := transaction.WaveSpawnRequest{
+		ParentRunID: parentRun,
+		Workers: []transaction.WaveWorkerSpec{
+			{Holder: "w2", Root: wt2, Branch: "wave/conv2", BaseSHA: h2, AllowedPaths: []string{"internal/b/two.go"}},
+			{Holder: "w1", Root: wt1, Branch: "wave/conv1", BaseSHA: h1, AllowedPaths: []string{"internal/a/one.go"}},
+		},
+	}
+	reqB := transaction.WaveSpawnRequest{
+		ParentRunID: parentRun,
+		Workers:     []transaction.WaveWorkerSpec{reqA.Workers[1], reqA.Workers[0]},
+	}
+	convA, err := svc.WaveConventionBlock(t.Context(), reqA, "web/openapi.json (read-only)")
+	if err != nil {
+		t.Fatalf("WaveConventionBlock: %v", err)
+	}
+	convB, err := svc.WaveConventionBlock(t.Context(), reqB, "web/openapi.json (read-only)")
+	if err != nil {
+		t.Fatalf("WaveConventionBlock reordered: %v", err)
+	}
+	if convA != convB {
+		t.Fatalf("WaveConventionBlock not order-independent:\n%s\n---\n%s", convA, convB)
+	}
+	for _, want := range []string{
+		"## Wave Shared Convention Block",
+		"- Part: R1",
+		"| w1 | wave_worker | wave/conv1 |",
+		"| w2 | wave_worker | wave/conv2 |",
+		"web/openapi.json (read-only)",
+		"No cross-worker path intrusion",
+	} {
+		if !strings.Contains(convA, want) {
+			t.Errorf("convention block missing %q:\n%s", want, convA)
+		}
+	}
+}
+
+func TestWaveDiagnoseAndActiveConflictLayers(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+	agentAuth := func(r *http.Request) { r.Header.Set("X-VRN-Actor", "agent") }
+
+	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Wave diagnostics"}, 200)
+	f.post(t, Command{
+		Action: "plan",
+		Task:   task,
+		Rows:   []Criteria{{Text: "Parent scope", Paths: []string{"internal/a/", "internal/b/"}}},
+	}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+
+	parentHead := f.git("rev-parse", "HEAD")
+	parentRun := criticalAccept(t, &f.client, Command{
+		Action: "start", Task: task, Part: "R1",
+		Root: repo.Path, Branch: "feat/one", SHA: parentHead, Holder: "coordinator",
+	}).Run
+
+	wt1, h1 := addTestWorktree(t, repo.Path, "wave/diag1")
+	wt2, h2 := addTestWorktree(t, repo.Path, "wave/diag2")
+	wt3, h3 := addTestWorktree(t, repo.Path, "wave/diag3")
+	svc := f.app.transactions()
+
+	// 1. Disjoint packages -> parallel ready.
+	diagDisjoint, err := svc.DiagnoseWave(t.Context(), transaction.WaveSpawnRequest{
+		ParentRunID: parentRun,
+		Workers: []transaction.WaveWorkerSpec{
+			{Holder: "w1", Root: wt1, Branch: "wave/diag1", BaseSHA: h1, AllowedPaths: []string{"internal/a/one.go"}},
+			{Holder: "w2", Root: wt2, Branch: "wave/diag2", BaseSHA: h2, AllowedPaths: []string{"internal/b/two.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("DiagnoseWave disjoint: %v", err)
+	}
+	if len(diagDisjoint.Overlaps) != 0 || diagDisjoint.RecommendSequential || len(diagDisjoint.SuggestedLayers) != 1 {
+		t.Fatalf("unexpected disjoint diagnostic: %+v", diagDisjoint)
+	}
+
+	// 2. Tightly coupled small tasks in the same package -> RecommendSequential=true.
+	diagCoupled, err := svc.DiagnoseWave(t.Context(), transaction.WaveSpawnRequest{
+		ParentRunID: parentRun,
+		Workers: []transaction.WaveWorkerSpec{
+			{Holder: "w1", Root: wt1, Branch: "wave/diag1", BaseSHA: h1, AllowedPaths: []string{"internal/a/one.go"}},
+			{Holder: "w2", Root: wt2, Branch: "wave/diag2", BaseSHA: h2, AllowedPaths: []string{"internal/a/two.go"}},
+		},
+	})
+	if err != nil {
+		t.Fatalf("DiagnoseWave coupled: %v", err)
+	}
+	if len(diagCoupled.Overlaps) != 0 || !diagCoupled.RecommendSequential || diagCoupled.Reason == "" || len(diagCoupled.SuggestedLayers) != 2 {
+		t.Fatalf("expected sequential recommendation for small same-package tasks: %+v", diagCoupled)
+	}
+
+	// 3. Active worker overlap detected by both DiagnoseWave and WaveSpawn with DAG layers.
+	spawnRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", transaction.WaveSpawnRequest{
+		ParentRunID: parentRun,
+		Workers: []transaction.WaveWorkerSpec{
+			{Holder: "w1", Root: wt1, Branch: "wave/diag1", BaseSHA: h1, AllowedPaths: []string{"internal/a/one.go"}},
+		},
+	}, agentAuth)
+	if spawnRec.Code != http.StatusOK {
+		t.Fatalf("first wave spawn = HTTP %d: %s", spawnRec.Code, spawnRec.Body.String())
+	}
+
+	secondReq := transaction.WaveSpawnRequest{
+		ParentRunID: parentRun,
+		Workers: []transaction.WaveWorkerSpec{
+			{Holder: "w2", Root: wt2, Branch: "wave/diag2", BaseSHA: h2, AllowedPaths: []string{"internal/a/"}},
+			{Holder: "w3", Root: wt3, Branch: "wave/diag3", BaseSHA: h3, AllowedPaths: []string{"internal/b/three.go"}},
+		},
+	}
+	diagActive, err := svc.DiagnoseWave(t.Context(), secondReq)
+	if err != nil {
+		t.Fatalf("DiagnoseWave against active worker: %v", err)
+	}
+	if len(diagActive.Overlaps) != 1 || !diagActive.RecommendSequential || len(diagActive.SuggestedLayers) != 2 {
+		t.Fatalf("expected active-worker overlap and 2 DAG layers, got %+v", diagActive)
+	}
+
+	conflictRec := doDeskJSON(t, f.handler, http.MethodPost, "/api/waves/spawn", secondReq, agentAuth)
+	if conflictRec.Code != http.StatusBadRequest {
+		t.Fatalf("active overlap wave spawn = HTTP %d, want 400 (%s)", conflictRec.Code, conflictRec.Body.String())
+	}
+	if body := conflictRec.Body.String(); !strings.Contains(body, "L1:") || !strings.Contains(body, "L2:") {
+		t.Fatalf("expected DAG layer suggestion in 400 overlap response, got: %s", body)
+	}
+}
