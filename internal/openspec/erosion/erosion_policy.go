@@ -29,6 +29,7 @@ type ErosionPolicy struct {
 	MaxFileLines  *int     `yaml:"max_file_lines"`
 	MaxCloneRatio *float64 `yaml:"max_clone_ratio"`
 	WarnFileLines *int     `yaml:"warn_file_lines"`
+	MaxNesting    *int     `yaml:"max_nesting"`
 }
 
 func (p ErosionPolicy) Resolve() (ErosionBudget, PlanPreflightOptions, error) {
@@ -41,6 +42,12 @@ func (p ErosionPolicy) Resolve() (ErosionBudget, PlanPreflightOptions, error) {
 	}
 	if p.MaxCloneRatio != nil {
 		b.MaxCloneRatio = *p.MaxCloneRatio
+	}
+	if p.MaxNesting != nil {
+		if *p.MaxNesting < 1 {
+			return ErosionBudget{}, PlanPreflightOptions{}, fmt.Errorf("erosion: max_nesting должен быть положительным (>= 1)")
+		}
+		b.MaxNesting = *p.MaxNesting
 	}
 	warn := min(DefaultPreflightErosionWarnLines, b.MaxFileLines)
 	if p.WarnFileLines != nil {

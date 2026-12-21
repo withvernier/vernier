@@ -30,6 +30,18 @@ func RemediationForErosion(v ErosionViolation, budget ErosionBudget) *core.Remed
 			RemediationHint: fmt.Sprintf("Extract cohesive helper functions from %s so every function stays within %d lines.", target, budget.MaxFuncLines),
 			NextCmd:         "vrn agent arch check -erosion -base main",
 		}
+	case "func_nesting":
+		target := v.File
+		if v.Symbol != "" {
+			target = v.Symbol + " in " + v.File
+		}
+		return &core.Remediation{
+			Violation:       fmt.Sprintf("function %s has control-flow nesting depth %.0f (limit %d)%s", target, v.Actual, budget.MaxNesting, growthSuffix),
+			RuleID:          "arch.func-too-nested",
+			AllowedBoundary: fmt.Sprintf("max_nesting <= %d", budget.MaxNesting),
+			RemediationHint: fmt.Sprintf("Flatten nested branches in %s using early returns or helper functions so nesting stays within %d.", target, budget.MaxNesting),
+			NextCmd:         "vrn agent arch check -erosion -base main",
+		}
 	case "file_lines":
 		return &core.Remediation{
 			Violation:       fmt.Sprintf("file %s has %.0f lines (limit %d)%s", v.File, v.Actual, budget.MaxFileLines, growthSuffix),

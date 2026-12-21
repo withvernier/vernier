@@ -105,6 +105,7 @@ func buildReflexionReport(relations []core.Relation, componentIDs map[string]boo
 
 	c.annotateCoverage(&report)
 	c.tsGraph.annotate(report.Convergences, report.Divergences)
+	c.buildStructuralDiagnostics(&report)
 	sortReflexionEdges(report.Convergences)
 	sortReflexionEdges(report.Divergences)
 	sortReflexionEdges(report.Absences)

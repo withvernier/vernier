@@ -125,6 +125,9 @@ type reflexionCollector struct {
 	pyFiles                []pyFileRecord
 	rsCrates               map[string]string
 	rsFiles                []rsFileRecord
+	internalLeaks          map[edgeKey]map[string]struct{}
+	tsFacadeCache          map[string]bool
+	goFacadeCache          map[string]bool
 }
 
 func newReflexionCollector(fsys fs.FS, goModule string, prefixes []ComponentPrefix) *reflexionCollector {
@@ -147,6 +150,9 @@ func newReflexionCollector(fsys fs.FS, goModule string, prefixes []ComponentPref
 		swiftModules:           make(map[string]string),
 		pyModules:              make(map[string]string),
 		rsCrates:               make(map[string]string),
+		internalLeaks:          make(map[edgeKey]map[string]struct{}),
+		tsFacadeCache:          make(map[string]bool),
+		goFacadeCache:          make(map[string]bool),
 	}
 }
 

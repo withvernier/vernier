@@ -29,13 +29,13 @@ func parseErosionAST(lang string, data []byte) (*gotreesitter.Tree, *gotreesitte
 	return tree, grammar, ""
 }
 
-func collectTSFunctions(container *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
+func collectTSFunctions(container *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, *gotreesitter.Node)) {
 	for i := range container.NamedChildCount() {
 		collectTSStatement(container.NamedChild(i), lang, src, prefix, emit)
 	}
 }
 
-func collectTSStatement(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
+func collectTSStatement(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, *gotreesitter.Node)) {
 	if node == nil {
 		return
 	}
@@ -49,7 +49,7 @@ func collectTSStatement(node *gotreesitter.Node, lang *gotreesitter.Language, sr
 				if name == "" {
 					name = "default"
 				}
-				emit(qualifyErosionSymbol(prefix, name), astNodeLines(fn))
+				emit(qualifyErosionSymbol(prefix, name), fn)
 			} else if val.Type(lang) == "class" {
 				collectTSStatement(val, lang, src, prefix, emit)
 			}
@@ -61,7 +61,7 @@ func collectTSStatement(node *gotreesitter.Node, lang *gotreesitter.Language, sr
 		if name == "" {
 			name = "default"
 		}
-		emit(qualifyErosionSymbol(prefix, name), astNodeLines(node))
+		emit(qualifyErosionSymbol(prefix, name), node)
 	case "lexical_declaration", "variable_declaration":
 		for i := range node.NamedChildCount() {
 			decl := node.NamedChild(i)
@@ -71,7 +71,7 @@ func collectTSStatement(node *gotreesitter.Node, lang *gotreesitter.Language, sr
 			nameNode := decl.ChildByFieldName("name", lang)
 			if nameNode != nil && nameNode.Type(lang) == "identifier" {
 				if fn := unwrapTSFunctionNode(decl.ChildByFieldName("value", lang), lang, src); fn != nil {
-					emit(qualifyErosionSymbol(prefix, nameNode.Text(src)), astNodeLines(fn))
+					emit(qualifyErosionSymbol(prefix, nameNode.Text(src)), fn)
 				}
 			}
 		}
@@ -88,7 +88,7 @@ func collectTSStatement(node *gotreesitter.Node, lang *gotreesitter.Language, sr
 	}
 }
 
-func collectTSClassMembers(body *gotreesitter.Node, lang *gotreesitter.Language, src []byte, classPrefix string, emit func(string, int)) {
+func collectTSClassMembers(body *gotreesitter.Node, lang *gotreesitter.Language, src []byte, classPrefix string, emit func(string, *gotreesitter.Node)) {
 	if body == nil {
 		return
 	}
@@ -99,10 +99,10 @@ func collectTSClassMembers(body *gotreesitter.Node, lang *gotreesitter.Language,
 		}
 		switch m.Type(lang) {
 		case "method_definition":
-			emit(qualifyErosionSymbol(classPrefix, langast.FieldText(m, "name", lang, src)), astNodeLines(m))
+			emit(qualifyErosionSymbol(classPrefix, langast.FieldText(m, "name", lang, src)), m)
 		case "public_field_definition", "field_definition":
 			if fn := unwrapTSFunctionNode(m.ChildByFieldName("value", lang), lang, src); fn != nil {
-				emit(qualifyErosionSymbol(classPrefix, langast.FieldText(m, "name", lang, src)), astNodeLines(fn))
+				emit(qualifyErosionSymbol(classPrefix, langast.FieldText(m, "name", lang, src)), fn)
 			}
 		}
 	}
@@ -143,7 +143,7 @@ func unwrapTSFunctionNode(node *gotreesitter.Node, lang *gotreesitter.Language, 
 	return nil
 }
 
-func collectJavaFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
+func collectJavaFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, *gotreesitter.Node)) {
 	if node == nil {
 		return
 	}
@@ -156,7 +156,7 @@ func collectJavaFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, 
 		return
 	case "method_declaration":
 		if node.ChildByFieldName("body", lang) != nil {
-			emit(qualifyErosionSymbol(prefix, langast.FieldText(node, "name", lang, src)), astNodeLines(node))
+			emit(qualifyErosionSymbol(prefix, langast.FieldText(node, "name", lang, src)), node)
 		}
 		return
 	case "constructor_declaration", "compact_constructor_declaration":
@@ -164,7 +164,7 @@ func collectJavaFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, 
 		if name == "" {
 			name = langast.FirstChildTextByTypes(node, lang, src, "identifier")
 		}
-		emit(qualifyErosionSymbol(prefix, name), astNodeLines(node))
+		emit(qualifyErosionSymbol(prefix, name), node)
 		return
 	}
 	for i := range node.NamedChildCount() {
@@ -172,7 +172,7 @@ func collectJavaFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, 
 	}
 }
 
-func collectSwiftFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
+func collectSwiftFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, *gotreesitter.Node)) {
 	if node == nil {
 		return
 	}
@@ -193,16 +193,16 @@ func collectSwiftFunctions(node *gotreesitter.Node, lang *gotreesitter.Language,
 			if name == "" {
 				name = langast.FirstChildTextByTypes(node, lang, src, "simple_identifier")
 			}
-			emit(qualifyErosionSymbol(prefix, name), astNodeLines(node))
+			emit(qualifyErosionSymbol(prefix, name), node)
 		}
 		return
 	case "init_declaration":
 		if hasNamedChildType(node, lang, "function_body") {
-			emit(qualifyErosionSymbol(prefix, "init"), astNodeLines(node))
+			emit(qualifyErosionSymbol(prefix, "init"), node)
 		}
 		return
 	case "deinit_declaration":
-		emit(qualifyErosionSymbol(prefix, "deinit"), astNodeLines(node))
+		emit(qualifyErosionSymbol(prefix, "deinit"), node)
 		return
 	}
 	for i := range node.NamedChildCount() {
@@ -210,7 +210,7 @@ func collectSwiftFunctions(node *gotreesitter.Node, lang *gotreesitter.Language,
 	}
 }
 
-func collectKotlinFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
+func collectKotlinFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, *gotreesitter.Node)) {
 	if node == nil {
 		return
 	}
@@ -228,14 +228,14 @@ func collectKotlinFunctions(node *gotreesitter.Node, lang *gotreesitter.Language
 	case "function_declaration":
 		if hasNamedChildType(node, lang, "function_body") {
 			name := langast.FirstChildTextByTypes(node, lang, src, "simple_identifier", "identifier")
-			emit(qualifyErosionSymbol(prefix, name), astNodeLines(node))
+			emit(qualifyErosionSymbol(prefix, name), node)
 		}
 		return
 	case "secondary_constructor":
-		emit(qualifyErosionSymbol(prefix, "constructor"), astNodeLines(node))
+		emit(qualifyErosionSymbol(prefix, "constructor"), node)
 		return
 	case "anonymous_initializer":
-		emit(qualifyErosionSymbol(prefix, "init"), astNodeLines(node))
+		emit(qualifyErosionSymbol(prefix, "init"), node)
 		return
 	}
 	for i := range node.NamedChildCount() {
@@ -243,7 +243,7 @@ func collectKotlinFunctions(node *gotreesitter.Node, lang *gotreesitter.Language
 	}
 }
 
-func collectPythonFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
+func collectPythonFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, *gotreesitter.Node)) {
 	if node == nil {
 		return
 	}
@@ -255,7 +255,7 @@ func collectPythonFunctions(node *gotreesitter.Node, lang *gotreesitter.Language
 		}
 		return
 	case "function_definition":
-		emit(qualifyErosionSymbol(prefix, langast.FieldText(node, "name", lang, src)), astNodeLines(node))
+		emit(qualifyErosionSymbol(prefix, langast.FieldText(node, "name", lang, src)), node)
 		return
 	}
 	for i := range node.NamedChildCount() {
@@ -263,7 +263,7 @@ func collectPythonFunctions(node *gotreesitter.Node, lang *gotreesitter.Language
 	}
 }
 
-func collectRustFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, int)) {
+func collectRustFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte, prefix string, emit func(string, *gotreesitter.Node)) {
 	if node == nil {
 		return
 	}
@@ -285,7 +285,7 @@ func collectRustFunctions(node *gotreesitter.Node, lang *gotreesitter.Language, 
 		}
 		return
 	case "function_item":
-		emit(qualifyErosionSymbol(prefix, langast.FieldText(node, "name", lang, src)), astNodeLines(node))
+		emit(qualifyErosionSymbol(prefix, langast.FieldText(node, "name", lang, src)), node)
 		return
 	}
 	for i := range node.NamedChildCount() {
