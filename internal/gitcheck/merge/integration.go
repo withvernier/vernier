@@ -53,12 +53,29 @@ type Integration struct {
 	BatchSize       int        `json:"batchSize,omitempty"`
 }
 
+type integrationSnapshot struct {
+	head        string
+	headErr     error
+	shallow     string
+	dirty       bool
+	dirtyErr    error
+	dirtyBranch string
+	dirtyPaths  []string
+	tips        map[string]string
+}
+
 func (r Engine) Integrations(ctx context.Context, pending map[string]*Candidate, blocked map[string]string) []Integration {
-	out := []Integration{}
 	if len(pending) == 0 {
-		return out
+		return []Integration{}
 	}
-	head, err := r.Head(ctx, r.Branch)
+	snap := r.collectIntegrationSnapshot(ctx, pending)
+	shas := sortedPendingSHAs(pending)
+	out := r.buildIntegrationEntries(ctx, shas, pending, blocked, snap)
+	return r.finalizeIntegrationPlans(ctx, out, pending, snap)
+}
+
+func (r Engine) collectIntegrationSnapshot(ctx context.Context, pending map[string]*Candidate) integrationSnapshot {
+	head, headErr := r.Head(ctx, r.Branch)
 	shallow, _ := r.Run(ctx, "rev-parse", "--is-shallow-repository")
 	changes, dirtyErr := r.gitStatusPorcelain(ctx, "normal")
 	dirtyPaths, _ := parseDirtyPaths(changes, maxDirtyPaths)
@@ -66,6 +83,19 @@ func (r Engine) Integrations(ctx context.Context, pending map[string]*Candidate,
 	if changes != "" {
 		dirtyBranch, _ = r.Run(ctx, "branch", "--show-current")
 	}
+	return integrationSnapshot{
+		head:        head,
+		headErr:     headErr,
+		shallow:     shallow,
+		dirty:       changes != "",
+		dirtyErr:    dirtyErr,
+		dirtyBranch: dirtyBranch,
+		dirtyPaths:  dirtyPaths,
+		tips:        r.collectBranchTips(ctx, pending),
+	}
+}
+
+func (r Engine) collectBranchTips(ctx context.Context, pending map[string]*Candidate) map[string]string {
 	tips := map[string]string{}
 	for _, p := range pending {
 		for _, branch := range p.Branches {
@@ -74,12 +104,26 @@ func (r Engine) Integrations(ctx context.Context, pending map[string]*Candidate,
 			}
 		}
 	}
+	return tips
+}
+
+func sortedPendingSHAs(pending map[string]*Candidate) []string {
 	shas := make([]string, 0, len(pending))
 	for sha := range pending {
 		shas = append(shas, sha)
 	}
 	sort.Strings(shas)
-	out = make([]Integration, len(shas))
+	return shas
+}
+
+func (r Engine) buildIntegrationEntries(
+	ctx context.Context,
+	shas []string,
+	pending map[string]*Candidate,
+	blocked map[string]string,
+	snap integrationSnapshot,
+) []Integration {
+	out := make([]Integration, len(shas))
 	workers := min(len(shas), 4)
 	sem := make(chan struct{}, workers)
 	var wg sync.WaitGroup
@@ -90,48 +134,87 @@ func (r Engine) Integrations(ctx context.Context, pending map[string]*Candidate,
 		go func(i int, sha string, p *Candidate) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			entry := Integration{
-				Repo: r.Key, Target: r.Branch, TargetHead: head, SHA: sha,
-				Commits: []string{sha}, Tasks: slices.Clone(p.Tasks),
-				Dirty: changes != "", DirtyBranch: dirtyBranch, DirtyPaths: slices.Clone(dirtyPaths),
-			}
-			for _, branch := range p.Branches {
-				if branch != r.Branch && tips[branch] == sha {
-					entry.Source = branch
-					break
-				}
-			}
-			if entry.Source == "" && err == nil && shallow == "false" {
-				for _, branch := range p.Branches {
-					tip := tips[branch]
-					if branch != r.Branch && blocked[tip] == "" && pending[tip] == nil && r.sameReviewedTree(ctx, sha, head, tip) {
-						entry.Source = branch
-						entry.SyncHead = tip
-						break
-					}
-				}
-			}
-			warn := func(msg string) { entry.Warnings = append(entry.Warnings, msg) }
-			switch {
-			case err != nil || !gitcmd.SHAPattern.MatchString(sha) || shallow != "false":
-				warn("Не удалось проверить полную историю локальной ветки.")
-			case dirtyErr != nil:
-				warn("Не удалось проверить рабочую копию.")
-			case blocked[sha] != "":
-				warn(blocked[sha])
-			case entry.Source == "":
-				if len(p.Branches) > 0 && tips[p.Branches[0]] != "" {
-					warn("Ветка " + p.Branches[0] + " изменилась. Принят " + sha[:7] + ", сейчас " + tips[p.Branches[0]][:7] + ". Проверьте разницу.")
-				} else {
-					warn("Не найдена ветка с принятой версией " + sha[:7] + ". Проверьте исходную ветку.")
-				}
-			default:
-				r.evaluateIntegrationCandidate(ctx, head, sha, pending, blocked, &entry)
-			}
-			out[i] = entry
+			out[i] = r.buildIntegrationEntry(ctx, sha, p, pending, blocked, snap)
 		}(idx, sha, p)
 	}
 	wg.Wait()
+	return out
+}
+
+func (r Engine) buildIntegrationEntry(
+	ctx context.Context,
+	sha string,
+	p *Candidate,
+	pending map[string]*Candidate,
+	blocked map[string]string,
+	snap integrationSnapshot,
+) Integration {
+	entry := Integration{
+		Repo:        r.Key,
+		Target:      r.Branch,
+		TargetHead:  snap.head,
+		SHA:         sha,
+		Commits:     []string{sha},
+		Tasks:       slices.Clone(p.Tasks),
+		Dirty:       snap.dirty,
+		DirtyBranch: snap.dirtyBranch,
+		DirtyPaths:  slices.Clone(snap.dirtyPaths),
+	}
+	entry.Source, entry.SyncHead = r.resolveIntegrationSource(ctx, sha, p.Branches, pending, blocked, snap)
+	warn := func(msg string) { entry.Warnings = append(entry.Warnings, msg) }
+	switch {
+	case snap.headErr != nil || !gitcmd.SHAPattern.MatchString(sha) || snap.shallow != "false":
+		warn("Не удалось проверить полную историю локальной ветки.")
+	case snap.dirtyErr != nil:
+		warn("Не удалось проверить рабочую копию.")
+	case blocked[sha] != "":
+		warn(blocked[sha])
+	case entry.Source == "":
+		warn(missingSourceWarning(sha, p.Branches, snap.tips))
+	default:
+		r.evaluateIntegrationCandidate(ctx, snap.head, sha, pending, blocked, &entry)
+	}
+	return entry
+}
+
+func (r Engine) resolveIntegrationSource(
+	ctx context.Context,
+	sha string,
+	branches []string,
+	pending map[string]*Candidate,
+	blocked map[string]string,
+	snap integrationSnapshot,
+) (string, string) {
+	for _, branch := range branches {
+		if branch != r.Branch && snap.tips[branch] == sha {
+			return branch, ""
+		}
+	}
+	if snap.headErr != nil || snap.shallow != "false" {
+		return "", ""
+	}
+	for _, branch := range branches {
+		tip := snap.tips[branch]
+		if branch != r.Branch && blocked[tip] == "" && pending[tip] == nil && r.sameReviewedTree(ctx, sha, snap.head, tip) {
+			return branch, tip
+		}
+	}
+	return "", ""
+}
+
+func missingSourceWarning(sha string, branches []string, tips map[string]string) string {
+	if len(branches) > 0 && tips[branches[0]] != "" {
+		return "Ветка " + branches[0] + " изменилась. Принят " + sha[:7] + ", сейчас " + tips[branches[0]][:7] + ". Проверьте разницу."
+	}
+	return "Не найдена ветка с принятой версией " + sha[:7] + ". Проверьте исходную ветку."
+}
+
+func (r Engine) finalizeIntegrationPlans(
+	ctx context.Context,
+	out []Integration,
+	pending map[string]*Candidate,
+	snap integrationSnapshot,
+) []Integration {
 	// Prefer the longest fully checked chain. Sibling tips remain distinct.
 	sort.Slice(out, func(i, j int) bool {
 		if len(out[i].Commits) == len(out[j].Commits) {
@@ -145,26 +228,37 @@ func (r Engine) Integrations(ctx context.Context, pending map[string]*Candidate,
 		if covered[entry.SHA] {
 			continue
 		}
-		for _, id := range entry.Commits {
-			covered[id] = true
-			if cand := pending[id]; cand != nil {
-				for _, task := range cand.Tasks {
-					if !slices.Contains(entry.Tasks, task) {
-						entry.Tasks = append(entry.Tasks, task)
-					}
-				}
-			}
-		}
-		slices.Sort(entry.Tasks)
-		needsPatchHint := len(entry.Warnings) > 0 || len(entry.Conflicts) > 0 || entry.MergeMode == ""
-		if needsPatchHint && err == nil && shallow == "false" && head != "" && gitcmd.SHAPattern.MatchString(entry.SHA) {
-			patchCtx, patchCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
-			entry.PatchMatch = r.FindPatchMatch(patchCtx, entry.SHA, head, defaultPatchMatchScan)
-			patchCancel()
-		}
+		collectCoveredTasks(&entry, covered, pending)
+		r.maybeAttachPatchMatch(ctx, &entry, snap)
 		plans = append(plans, entry)
 	}
 	return plans
+}
+
+func collectCoveredTasks(entry *Integration, covered map[string]bool, pending map[string]*Candidate) {
+	for _, id := range entry.Commits {
+		covered[id] = true
+		cand := pending[id]
+		if cand == nil {
+			continue
+		}
+		for _, task := range cand.Tasks {
+			if !slices.Contains(entry.Tasks, task) {
+				entry.Tasks = append(entry.Tasks, task)
+			}
+		}
+	}
+	slices.Sort(entry.Tasks)
+}
+
+func (r Engine) maybeAttachPatchMatch(ctx context.Context, entry *Integration, snap integrationSnapshot) {
+	needsPatchHint := len(entry.Warnings) > 0 || len(entry.Conflicts) > 0 || entry.MergeMode == ""
+	if !needsPatchHint || snap.headErr != nil || snap.shallow != "false" || snap.head == "" || !gitcmd.SHAPattern.MatchString(entry.SHA) {
+		return
+	}
+	patchCtx, patchCancel := context.WithTimeout(ctx, 1500*time.Millisecond)
+	entry.PatchMatch = r.FindPatchMatch(patchCtx, entry.SHA, snap.head, defaultPatchMatchScan)
+	patchCancel()
 }
 
 func (r Engine) evaluateIntegrationCandidate(
