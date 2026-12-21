@@ -70,12 +70,9 @@ function linearToSrgbByte(c: number): number {
   return Math.round(Math.max(0, Math.min(1, srgb)) * 255);
 }
 
-function cssColorToMermaidRgb(raw: string, fallbackOklch: string): string {
-  const trimmed = raw.trim();
-  if (/^rgba?\(/i.test(trimmed) || /^hsla?\(/i.test(trimmed)) return trimmed;
-  const source = trimmed.startsWith("oklch(") ? trimmed : fallbackOklch;
-  const match = /oklch\(\s*([\d.]+%?)\s+([\d.]+)\s+([\d.]+)/i.exec(source);
-  if (!match) return "rgb(128, 128, 128)";
+function parseOklchToRgb(source: string): { r: number; g: number; b: number; alpha: number } | null {
+  const match = /oklch\(\s*([\d.]+%?)\s+([\d.]+)\s+([\d.]+)(?:\s*\/\s*([\d.]+%?))?\s*\)/i.exec(source);
+  if (!match) return null;
   const l = match[1].endsWith("%") ? Number.parseFloat(match[1]) / 100 : Number.parseFloat(match[1]);
   const c = Number.parseFloat(match[2]);
   const hRad = (Number.parseFloat(match[3]) * Math.PI) / 180;
@@ -84,10 +81,32 @@ function cssColorToMermaidRgb(raw: string, fallbackOklch: string): string {
   const l_ = (l + 0.3963377774 * a + 0.2158037573 * b) ** 3;
   const m_ = (l - 0.1055613458 * a - 0.0638541728 * b) ** 3;
   const s_ = (l - 0.0894841775 * a - 1.291485548 * b) ** 3;
-  const r = linearToSrgbByte(+4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_);
-  const g = linearToSrgbByte(-1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_);
-  const bl = linearToSrgbByte(-0.0041960863 * l_ - 0.7034186147 * m_ + 1.707614701 * s_);
-  return `rgb(${r}, ${g}, ${bl})`;
+  const alphaRaw = match[4];
+  const alpha = alphaRaw
+    ? Math.max(0, Math.min(1, alphaRaw.endsWith("%") ? Number.parseFloat(alphaRaw) / 100 : Number.parseFloat(alphaRaw)))
+    : 1;
+  return {
+    r: linearToSrgbByte(+4.0767416621 * l_ - 3.3077115913 * m_ + 0.2309699292 * s_),
+    g: linearToSrgbByte(-1.2684380046 * l_ + 2.6097574011 * m_ - 0.3413193965 * s_),
+    b: linearToSrgbByte(-0.0041960863 * l_ - 0.7034186147 * m_ + 1.707614701 * s_),
+    alpha,
+  };
+}
+
+function cssColorToMermaidRgb(
+  raw: string,
+  fallbackOklch: string,
+  surfaceRgb?: { r: number; g: number; b: number },
+): string {
+  const trimmed = raw.trim();
+  if (/^rgba?\(/i.test(trimmed) || /^hsla?\(/i.test(trimmed)) return trimmed;
+  const parsed = parseOklchToRgb(trimmed.startsWith("oklch(") ? trimmed : fallbackOklch) ?? parseOklchToRgb(fallbackOklch);
+  if (!parsed) return "rgb(128, 128, 128)";
+  if (parsed.alpha < 1 && surfaceRgb) {
+    const a = parsed.alpha;
+    return `rgb(${Math.round(parsed.r * a + surfaceRgb.r * (1 - a))}, ${Math.round(parsed.g * a + surfaceRgb.g * (1 - a))}, ${Math.round(parsed.b * a + surfaceRgb.b * (1 - a))})`;
+  }
+  return `rgb(${parsed.r}, ${parsed.g}, ${parsed.b})`;
 }
 
 function resolveMermaidPalette(theme: MermaidTheme): Record<MermaidPaletteKey, string> {
@@ -98,11 +117,12 @@ function resolveMermaidPalette(theme: MermaidTheme): Record<MermaidPaletteKey, s
       : null;
   const isDomMatchingTheme =
     computed !== null && document.documentElement.classList.contains("dark") === (theme === "dark");
+  const rawBg = isDomMatchingTheme ? computed.getPropertyValue(TOKEN_VAR_MAP.bg).trim() : "";
+  const surfaceRgb = parseOklchToRgb(rawBg.startsWith("oklch(") ? rawBg : fallbacks.bg) ?? undefined;
   const out = {} as Record<MermaidPaletteKey, string>;
   for (const key of Object.keys(TOKEN_VAR_MAP) as MermaidPaletteKey[]) {
     const raw = isDomMatchingTheme ? computed.getPropertyValue(TOKEN_VAR_MAP[key]) : "";
-    const usable = raw.includes("/") ? "" : raw;
-    out[key] = cssColorToMermaidRgb(usable, fallbacks[key]);
+    out[key] = cssColorToMermaidRgb(raw, fallbacks[key], surfaceRgb);
   }
   return out;
 }
@@ -254,11 +274,15 @@ export async function renderMermaidToSafeSvg(
   code: string,
   theme: MermaidTheme,
   loader: MermaidLoader = defaultMermaidLoader,
+  themeKey?: string,
 ): Promise<string> {
   const trimmed = code.trim();
   if (!trimmed) throw new Error("Пустой блок Mermaid");
 
-  const cacheKey = `${theme}\0${trimmed}`;
+  const resolvedKey = themeKey ?? (typeof document !== "undefined"
+    ? `${theme}:${document.documentElement.getAttribute("data-theme") ?? ""}`
+    : theme);
+  const cacheKey = `${resolvedKey}\0${trimmed}`;
   const cached = loader === defaultMermaidLoader ? renderedSvgCache.get(cacheKey) : undefined;
   if (cached) return cached;
 
@@ -285,29 +309,30 @@ function formatMermaidError(err: unknown): string {
   return msg.trim().split("\n")[0] || "Синтаксическая ошибка Mermaid";
 }
 
-function useDocumentTheme(forcedTheme?: MermaidTheme): MermaidTheme {
-  const [theme, setTheme] = React.useState<MermaidTheme>(() => {
-    if (forcedTheme) return forcedTheme;
-    if (typeof document === "undefined") return "light";
-    return document.documentElement.classList.contains("dark") ? "dark" : "light";
-  });
+function readDocumentThemeState(forcedTheme?: MermaidTheme): { mode: MermaidTheme; key: string } {
+  if (forcedTheme) return { mode: forcedTheme, key: forcedTheme };
+  if (typeof document === "undefined") return { mode: "light", key: "light" };
+  const mode: MermaidTheme = document.documentElement.classList.contains("dark") ? "dark" : "light";
+  const themeId = document.documentElement.getAttribute("data-theme") || mode;
+  return { mode, key: `${mode}:${themeId}` };
+}
+
+function useDocumentTheme(forcedTheme?: MermaidTheme): { mode: MermaidTheme; key: string } {
+  const [state, setState] = React.useState(() => readDocumentThemeState(forcedTheme));
 
   React.useEffect(() => {
-    if (forcedTheme) {
-      setTheme(forcedTheme);
-      return;
-    }
-    if (typeof document === "undefined") return;
     const sync = () => {
-      setTheme(document.documentElement.classList.contains("dark") ? "dark" : "light");
+      const next = readDocumentThemeState(forcedTheme);
+      setState((prev) => (prev.mode === next.mode && prev.key === next.key ? prev : next));
     };
     sync();
+    if (forcedTheme || typeof document === "undefined") return;
     const observer = new MutationObserver(sync);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class"] });
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["class", "data-theme"] });
     return () => observer.disconnect();
   }, [forcedTheme]);
 
-  return theme;
+  return state;
 }
 
 function MermaidSvgCanvas({ svg, onMountError }: { svg: string; onMountError: (message: string) => void }) {
@@ -467,7 +492,7 @@ export const MermaidBlock = React.memo(function MermaidBlock({
   loader = defaultMermaidLoader,
 }: MermaidBlockProps) {
   const normalizedCode = React.useMemo(() => code.replace(/\n$/, ""), [code]);
-  const theme = useDocumentTheme(forcedTheme);
+  const { mode: theme, key: themeKey } = useDocumentTheme(forcedTheme);
   const { copied, copy } = useClipboard(normalizedCode);
 
   const [view, setView] = React.useState<MermaidViewMode>(initialView);
@@ -496,7 +521,7 @@ export const MermaidBlock = React.memo(function MermaidBlock({
     setStatus("loading");
     setError(null);
 
-    renderMermaidToSafeSvg(trimmed, theme, loader)
+    renderMermaidToSafeSvg(trimmed, theme, loader, themeKey)
       .then((rendered) => {
         if (cancelled) return;
         setSvg(rendered);
@@ -512,7 +537,7 @@ export const MermaidBlock = React.memo(function MermaidBlock({
     return () => {
       cancelled = true;
     };
-  }, [normalizedCode, theme, loader, initialSvg, forcedTheme]);
+  }, [normalizedCode, theme, themeKey, loader, initialSvg, forcedTheme]);
 
   const handleMountError = React.useCallback((message: string) => {
     setSvg(null);

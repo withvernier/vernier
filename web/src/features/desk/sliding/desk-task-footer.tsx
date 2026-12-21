@@ -151,6 +151,7 @@ function MergeCleanupSplitMenu({
       />
       <MenuContent align="start" className="w-[270px]">
         <MenuItem
+          role="menuitemcheckbox"
           data-merge-cleanup-worktree="true"
           aria-checked={cleanupChecked}
           closeOnClick={false}
@@ -336,8 +337,8 @@ function TaskPrimaryButtons(ctx: TaskActionProps) {
 
 function TaskDecisionActions(ctx: TaskActionProps) {
   return (
-    <div className="flex w-full items-center justify-between gap-2">
-      <div className="flex items-center gap-1.5 min-w-0">
+    <div className="flex w-full flex-wrap items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center gap-1.5 min-w-0">
         <TaskPrimaryButtons {...ctx} />
       </div>
       <div className="flex items-center gap-1 shrink-0">

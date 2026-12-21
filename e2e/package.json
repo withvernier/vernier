@@ -1,5 +1,5 @@
 {
-  "name": "vrn-mail-e2e",
+  "name": "vernier-e2e",
   "private": true,
   "scripts": {
     "test": "playwright test"

@@ -131,7 +131,7 @@ function HourlyDeliveryCard(props: { rows: readonly HourlyDeliveryRow[]; onSelec
                   <td className="py-2 pr-3 font-mono text-[11.5px] text-foreground whitespace-nowrap">{row.label}</td>
                   <td className="py-2 px-2 text-right font-mono font-semibold text-foreground">{row.total}</td>
                   <td className="py-2 px-2 text-right font-mono text-muted-foreground">{row.nonMerge}</td>
-                  <td className="py-2 px-2 text-right font-mono text-amber-600 dark:text-amber-400">{row.merge}</td>
+                  <td className="py-2 px-2 text-right font-mono text-l3-fg">{row.merge}</td>
                   <td className="py-2 pl-3">
                     {row.tasks.length > 0 && (
                       <div className="mb-1 flex flex-wrap gap-1">
@@ -230,6 +230,13 @@ function ShiftFrictionCard(props: { friction: ActivityFrictionInput; onSelectTas
               <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">{formatClockHM(item.ts)}</span>
             </li>
           ))}
+          {friction.items.length > 8 && (
+            <li className="pt-0.5">
+              <Badge variant="neutral" mono className="text-[10px]">
+                +{friction.items.length - 8}
+              </Badge>
+            </li>
+          )}
         </ul>
       )}
     </section>
@@ -289,7 +296,7 @@ export function TodayShiftOverlay({ isLive, onClose, onOpenEntity }: TodayShiftO
       className="flex h-full w-full max-w-[1600px] flex-col overflow-hidden"
     >
       <OverlayHeader
-        icon={<CalendarClock className="size-4 text-emerald-600 dark:text-emerald-400" />}
+        icon={<CalendarClock className="size-4 text-l4-fg" />}
         title={tr("today.shift.title")}
         meta={!isLive
           ? <Badge variant="neutral" className="text-[10.5px]">{tr("today.shift.demoNotice")}</Badge>
