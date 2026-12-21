@@ -5,6 +5,20 @@ import type { DeskInboxItem, RawDeskData } from "./types";
 
 type Decision = Parameters<typeof executeDecideItemsBatch>[0];
 
+function normalizeContextValue(value: unknown): unknown {
+  if (value === null || value === undefined) return null;
+  if (Array.isArray(value)) return value.map(normalizeContextValue);
+  if (typeof value !== "object") return value;
+  const out: Record<string, unknown> = {};
+  for (const key of Object.keys(value).sort()) {
+    const entry = (value as Record<string, unknown>)[key];
+    if (entry !== null && entry !== undefined) {
+      out[key] = normalizeContextValue(entry);
+    }
+  }
+  return out;
+}
+
 // Compare the reviewed input, never just the label, part number or abbreviated SHA.
 // Including the entire task also preserves the server's updated_rev check for
 // new context on that task. Taking a proposal links the entire thread.
@@ -27,8 +41,8 @@ function decisionContext(snapshot: StateSnapshot, item: DeskInboxItem): string |
       ? task.parts?.find(p => p.key === review.key)?.request
       : task.request;
     if (active !== review.id) return;
-    return JSON.stringify([scope, task, data.letters?.filter(l => l.task === task.id),
-      snapshot.risks?.[task.id], snapshot.risks?.[`task:${task.id}`]]);
+    return JSON.stringify(normalizeContextValue([scope, task, data.letters?.filter(l => l.task === task.id),
+      snapshot.risks?.[task.id], snapshot.risks?.[`task:${task.id}`]]));
   }
   if (item.level !== "L1" || !ref.letterId || ref.taskId || ref.requestId || ref.options?.length) return;
   const letter = data.letters?.find(l => l.id === ref.letterId);
@@ -36,7 +50,7 @@ function decisionContext(snapshot: StateSnapshot, item: DeskInboxItem): string |
       letter.critical || letter.options?.length || !letter.thread?.trim()) return;
   const thread = data.letters?.filter(l => l.thread?.trim() === letter.thread?.trim());
   if (data.oob_commits?.some(c => thread?.some(l => l.id === c.letter_id))) return;
-  return JSON.stringify([scope, thread]);
+  return JSON.stringify(normalizeContextValue([scope, thread]));
 }
 
 export async function executeDeskDecision(input: Decision, snapshot?: StateSnapshot) {

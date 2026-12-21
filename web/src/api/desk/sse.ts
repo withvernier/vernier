@@ -78,7 +78,7 @@ const NON_CLAIMS_SSE_EVENT_KINDS = new Set([
   "progress",
   "mail",
 ]);
-const IGNORED_SSE_EVENT_KINDS = new Set(["connected", "ping", "heartbeat"]);
+const IGNORED_SSE_EVENT_KINDS = new Set(["ping", "heartbeat"]);
 
 export function shouldInvalidateStateForSSEKind(kind: string | undefined): boolean {
   const normalized = kind?.trim().toLowerCase() ?? "";
@@ -395,14 +395,15 @@ export function attachDeskSSE(
     const { kind } = parsed.data;
     if (IGNORED_SSE_EVENT_KINDS.has(kind)) return;
 
-    const hitState = shouldInvalidateStateForSSEKind(kind);
+    const evRev = normalizeMinRev(parsed.data.rev);
+    const hitConnectedRev = kind === "connected" && evRev !== undefined;
+    const hitState = hitConnectedRev || shouldInvalidateStateForSSEKind(kind);
     const hitKnowledge = shouldInvalidateKnowledgeForSSEKind(kind);
     const hitClaims = shouldInvalidateClaimsForSSEKind(kind);
     if (!hitState && !hitKnowledge && !hitClaims) return;
 
     if (hitState) {
       pendingState = true;
-      const evRev = normalizeMinRev(parsed.data.rev);
       if (evRev !== undefined) {
         pendingStateMinRev =
           pendingStateMinRev === undefined ? evRev : Math.max(pendingStateMinRev, evRev);
@@ -457,10 +458,14 @@ function normalizeMinRev(minRev: unknown): number | undefined {
     : undefined;
 }
 
+function readQueryRev(data: unknown): number | null {
+  if (!data || typeof data !== "object") return null;
+  const raw = data as { rev?: unknown; data?: { rev?: unknown } };
+  return normalizeMinRev(raw.rev ?? raw.data?.rev) ?? null;
+}
+
 function readLoadedStateRev(client: QueryClient): number | null {
-  const snap = client.getQueryData<StateSnapshot>(getGetStateQueryKey());
-  const raw = snap?.data as { rev?: unknown } | undefined;
-  return normalizeMinRev(raw?.rev) ?? null;
+  return readQueryRev(client.getQueryData<StateSnapshot>(getGetStateQueryKey()));
 }
 
 // An update during a GET may be newer than that GET's snapshot. Join the
@@ -525,13 +530,18 @@ function getSharedStateRefresh(client: QueryClient): (minRev?: number) => Promis
 
 export function invalidateDeskState(client: QueryClient, minRev?: number): Promise<void> {
   const targetRev = normalizeMinRev(minRev);
-  if (targetRev !== undefined) {
-    const loadedRev = readLoadedStateRev(client);
-    if (loadedRev !== null && loadedRev >= targetRev) return Promise.resolve();
+  const dayKey = getGetDaySummaryQueryKey();
+  const dayRev = readQueryRev(client.getQueryData(dayKey));
+  if (targetRev === undefined || dayRev === null || dayRev < targetRev) {
+    void client.invalidateQueries({ queryKey: dayKey });
   }
-  void client.invalidateQueries({ queryKey: getGetDaySummaryQueryKey() });
   void client.invalidateQueries({
-    predicate: (query) => isDeskDetailQueryKey(query.queryKey),
+    predicate: (query) => {
+      if (!isDeskDetailQueryKey(query.queryKey)) return false;
+      if (targetRev === undefined) return true;
+      const rev = readQueryRev(query.state.data);
+      return rev === null || rev < targetRev;
+    },
     refetchType: "active",
   });
   return getSharedStateRefresh(client)(targetRev);

@@ -226,13 +226,15 @@ describe("shared SSE transport hub and over-invalidation guard", () => {
 
     const source = new MockSharedEventSource("/api/events");
     let stateHits = 0;
+    const stateRevs: Array<number | undefined> = [];
     let knowledgeHits = 0;
     let claimsHits = 0;
     const detach = attachDeskSSE(
       source,
       {
-        invalidateState: () => {
+        invalidateState: (minRev) => {
           stateHits += 1;
+          stateRevs.push(minRev);
         },
         invalidateKnowledge: () => {
           knowledgeHits += 1;
@@ -247,16 +249,24 @@ describe("shared SSE transport hub and over-invalidation guard", () => {
     try {
       source.open();
       for (const kind of nonStateKinds) {
-        source.emit("update", { rev: 50, kind });
+        source.emit("update", kind === "connected" ? { kind } : { rev: 50, kind });
       }
       await new Promise((r) => setTimeout(r, 40));
       expect(stateHits).toBe(0);
       expect(knowledgeHits).toBe(0);
       expect(claimsHits).toBe(0);
 
-      source.emit("update", { rev: 51, kind: "decision" });
+      source.emit("update", { rev: 50, kind: "connected" });
       await new Promise((r) => setTimeout(r, 40));
       expect(stateHits).toBe(1);
+      expect(stateRevs).toEqual([50]);
+      expect(knowledgeHits).toBe(0);
+      expect(claimsHits).toBe(0);
+
+      source.emit("update", { rev: 51, kind: "decision" });
+      await new Promise((r) => setTimeout(r, 40));
+      expect(stateHits).toBe(2);
+      expect(stateRevs).toEqual([50, 51]);
       expect(claimsHits).toBe(1);
     } finally {
       detach();
