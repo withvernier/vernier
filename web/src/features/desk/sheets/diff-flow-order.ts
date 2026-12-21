@@ -46,13 +46,17 @@ const LAYER_RANK: Record<DiffLayer, number> = {
 const GENERATED_NOISE_RE =
   /(\.sql\.go$|(^|\/)api\/generated\/|(^|\/)(bun\.lockb?|go\.sum|package-lock\.json|yarn\.lock|pnpm-lock\.yaml)$|\.min\.[^/]+$)/i;
 const TEST_FILE_RE =
-  /(_test\.go$|\.test\.tsx?$|\.spec\.tsx?$|(^|\/)e2e\/|Tests\.swift$|(^|\/)web\/test\/)/i;
+  /(_test\.(go|py|rs)$|(^|\/)test_[^/]+\.py$|\.(test|spec)\.[^/]+$|(^|\/)(tests|__tests__|e2e|web\/test|src\/test)\/)/i;
+const TEST_SUFFIX_CASE_RE = /(Tests?\.(java|kt)|Tests\.swift)$/;
 const CONTRACT_FILE_RE =
-  /((^|\/)openspec\/|(^|\/)docs\/adr\/|(^|\/)openapi\.json$|\.sql$|(^|\/)api\/generated\/model\/|(^|\/)contracts\/|(^|\/)types\/)/i;
+  /((^|\/)openspec\/|(^|\/)docs\/adr\/|(^|\/)openapi\.(json|ya?ml)$|\.(sql|proto|graphql|gql|avsc)$|(^|\/)schema\.prisma$|(^|\/)(api\/generated\/model|api\/v\d[^/]*|schemas|contracts|types|dto|model)\/)/i;
 const DOMAIN_FILE_RE =
-  /((^|\/)internal\/desk\/(orchestration|transaction|runtime)\/|(^|\/)internal\/(eval|spec|arch|gitcheck)\/|(^|\/)web\/src\/lib\/)/i;
+  /((^|\/)internal\/desk\/(orchestration|transaction|runtime)\/|(^|\/)internal\/(eval|spec|arch|gitcheck)\/|(^|\/)(domain|core|services?|usecases?|pkg)\/|(^|\/)src\/lib\/)/gi;
 const ADAPTER_FILE_RE =
-  /((^|\/)cmd\/|(^|\/)internal\/agentcli\/|(^|\/)internal\/desk\/api([/_.-]|$)|(^|\/)web\/src\/(features|components|styles)\/|(^|\/)macos\/|(^|\/)skills\/)/i;
+  /((^|\/)(cmd|handlers?|controllers?|adapters?|repositor(?:y|ies)|infra|cli|routes|components|pages|views|ui|macos|skills)\/|(^|\/)internal\/agentcli\/|(^|\/)internal\/desk\/api([/_.-]|$)|(^|\/)web\/src\/(features|styles)\/)/gi;
+const SUBSYSTEM_CONTAINER_ROOTS = new Set([
+  "src", "packages", "services", "apps", "crates", "cmd", "pkg", "libs", "modules",
+]);
 const HIGH_RISK_PREFIX_RE =
   /(^|\/)(openspec|docs\/adr|sql|migrations|\.github\/workflows)(\/|$)/i;
 const HIGH_RISK_SEGMENT_RE =
@@ -84,43 +88,55 @@ export function isHighRiskPath(filePath: string): boolean {
   );
 }
 
+function lastMatchIndex(re: RegExp, value: string): number {
+  let last = -1;
+  for (const match of value.matchAll(re)) {
+    if (match.index !== undefined) last = match.index;
+  }
+  return last;
+}
+
 export function classifyDiffLayer(filePath: string): DiffLayer {
   const path = normalizeDiffPath(filePath);
-  if (TEST_FILE_RE.test(path)) return "tests";
+  if (TEST_FILE_RE.test(path) || TEST_SUFFIX_CASE_RE.test(path)) return "tests";
   if (CONTRACT_FILE_RE.test(path)) return "contracts";
   if (GENERATED_NOISE_RE.test(path)) return "other";
-  if (DOMAIN_FILE_RE.test(path)) return "domain";
-  if (ADAPTER_FILE_RE.test(path)) return "adapters";
+  const domainIdx = lastMatchIndex(DOMAIN_FILE_RE, path);
+  const adapterIdx = lastMatchIndex(ADAPTER_FILE_RE, path);
+  if (domainIdx >= 0 || adapterIdx >= 0) {
+    return adapterIdx > domainIdx ? "adapters" : "domain";
+  }
   return "other";
+}
+
+function detectInternalGroup(parts: readonly string[]): string {
+  const [, second, third] = parts;
+  if (second === "desk") {
+    if (third?.startsWith("api")) return "desk/api";
+    return parts.length >= 4 && third ? `desk/${third}` : "desk";
+  }
+  return parts.length >= 3 && second ? second : "internal";
+}
+
+function detectWebGroup(parts: readonly string[]): string {
+  const [, second, third, fourth] = parts;
+  if (second === "src" && third === "features" && fourth) return `web/${fourth}`;
+  if (second === "src" && third) return `web/${third}`;
+  return second === "test" ? "web/test" : "web";
 }
 
 export function detectSubsystemGroup(filePath: string): string {
   const path = normalizeDiffPath(filePath);
   if (!path) return "root";
-
   const parts = path.split("/");
   if (parts.length === 1) return "root";
 
-  const [first, second, third, fourth] = parts;
-  if (first === "openspec") return "openspec";
+  const [first, second] = parts;
   if (first === "docs") return second === "adr" ? "docs/adr" : "docs";
-  if (first === "internal") {
-    if (second === "desk") {
-      if (third?.startsWith("api")) return "desk/api";
-      if (parts.length >= 4 && third) return `desk/${third}`;
-      return "desk";
-    }
-    return second || "internal";
-  }
-  if (first === "cmd") return parts.length >= 3 && second ? `cmd/${second}` : "cmd";
-  if (first === "web") {
-    if (second === "src" && third === "features" && fourth) return `web/${fourth}`;
-    if (second === "src" && third) return `web/${third}`;
-    if (second === "test") return "web/test";
-    return "web";
-  }
-  if (first === "macos" || first === "skills" || first === "e2e" || first === "sql") {
-    return first;
+  if (first === "internal") return detectInternalGroup(parts);
+  if (first === "web") return detectWebGroup(parts);
+  if (SUBSYSTEM_CONTAINER_ROOTS.has(first) && parts.length >= 3 && second) {
+    return `${first}/${second}`;
   }
   return first;
 }

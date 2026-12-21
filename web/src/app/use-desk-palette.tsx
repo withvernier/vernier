@@ -53,16 +53,20 @@ function isTaskClosed(ent: StreamEntity): boolean {
   );
 }
 
+const STALE_DOC_STATUSES = new Set([
+  "superseded",
+  "deprecated",
+  "rejected",
+  "archived",
+  "obsolete",
+]);
+
 function isDocStaleStatus(status?: string): boolean {
-  const low = (status ?? "").toLowerCase();
-  return (
-    low.includes("supersed") ||
-    low.includes("deprecat") ||
-    low.includes("reject") ||
-    low.includes("archiv") ||
-    low.includes("устаре") ||
-    low.includes("замен")
-  );
+  const normalized = (status ?? "").trim().toLowerCase();
+  if (!normalized) return false;
+  if (STALE_DOC_STATUSES.has(normalized)) return true;
+  const firstToken = normalized.split(/[\s·:/(-]+/, 1)[0];
+  return STALE_DOC_STATUSES.has(firstToken);
 }
 
 function seedCoordinatorChatInput(query: string): void {

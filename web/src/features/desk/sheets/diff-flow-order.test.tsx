@@ -136,6 +136,53 @@ describe("diff-flow-order classification and ordering", () => {
     const sections = groupOrderedDiffFiles(flow);
     expect(sections.map((s) => s.layer)).toEqual([...DIFF_LAYER_ORDER]);
   });
+
+  it("classifies and groups external polyglot repositories (Java/Spring, Python, Rust, TypeScript monorepo)", () => {
+    // Java / Spring Boot
+    expect(classifyDiffLayer("src/main/resources/api/v1/orders.yaml")).toBe("contracts");
+    expect(classifyDiffLayer("src/main/java/com/acme/orders/dto/OrderDto.java")).toBe("contracts");
+    expect(classifyDiffLayer("src/main/java/com/acme/orders/model/Order.java")).toBe("contracts");
+    expect(classifyDiffLayer("src/main/java/com/acme/orders/service/OrderService.java")).toBe("domain");
+    expect(classifyDiffLayer("src/main/java/com/acme/orders/controller/OrderController.java")).toBe("adapters");
+    expect(classifyDiffLayer("src/main/java/com/acme/orders/repository/OrderRepository.java")).toBe("adapters");
+    expect(classifyDiffLayer("src/test/java/com/acme/orders/OrderServiceTest.java")).toBe("tests");
+    expect(classifyDiffLayer("src/main/java/com/acme/orders/OrderServiceTest.kt")).toBe("tests");
+    expect(classifyDiffLayer("src/main/java/com/acme/orders/Contest.java")).toBe("other");
+    expect(detectSubsystemGroup("src/main/java/com/acme/orders/service/OrderService.java")).toBe("src/main");
+
+    // Python
+    expect(classifyDiffLayer("schemas/billing.avsc")).toBe("contracts");
+    expect(classifyDiffLayer("app/services/billing.py")).toBe("domain");
+    expect(classifyDiffLayer("app/usecases/charge.py")).toBe("domain");
+    expect(classifyDiffLayer("app/routes/billing.py")).toBe("adapters");
+    expect(classifyDiffLayer("services/payments/handlers/webhook.py")).toBe("adapters");
+    expect(classifyDiffLayer("tests/test_billing.py")).toBe("tests");
+    expect(classifyDiffLayer("app/services/billing_test.py")).toBe("tests");
+    expect(detectSubsystemGroup("services/payments/handlers/webhook.py")).toBe("services/payments");
+    expect(detectSubsystemGroup("src/billing/services/invoice.py")).toBe("src/billing");
+
+    // Rust workspace
+    expect(classifyDiffLayer("proto/engine/v1/engine.proto")).toBe("contracts");
+    expect(classifyDiffLayer("crates/engine/src/core/planner.rs")).toBe("domain");
+    expect(classifyDiffLayer("crates/cli/src/main.rs")).toBe("adapters");
+    expect(classifyDiffLayer("crates/engine/src/planner_test.rs")).toBe("tests");
+    expect(classifyDiffLayer("crates/engine/tests/integration.rs")).toBe("tests");
+    expect(detectSubsystemGroup("crates/engine/src/core/planner.rs")).toBe("crates/engine");
+    expect(detectSubsystemGroup("src/main.rs")).toBe("src");
+
+    // TypeScript monorepo
+    expect(classifyDiffLayer("packages/db/prisma/schema.prisma")).toBe("contracts");
+    expect(classifyDiffLayer("packages/api/schema.graphql")).toBe("contracts");
+    expect(classifyDiffLayer("packages/api/queries/user.gql")).toBe("contracts");
+    expect(classifyDiffLayer("packages/billing/src/domain/invoice.ts")).toBe("domain");
+    expect(classifyDiffLayer("packages/shared/src/lib/money.ts")).toBe("domain");
+    expect(classifyDiffLayer("packages/ui/src/components/Button.tsx")).toBe("adapters");
+    expect(classifyDiffLayer("apps/web/src/pages/Home.tsx")).toBe("adapters");
+    expect(classifyDiffLayer("packages/billing/__tests__/invoice.ts")).toBe("tests");
+    expect(detectSubsystemGroup("packages/billing/src/domain/invoice.ts")).toBe("packages/billing");
+    expect(detectSubsystemGroup("apps/web/src/pages/Home.tsx")).toBe("apps/web");
+    expect(detectSubsystemGroup("proto/engine/v1/engine.proto")).toBe("proto");
+  });
 });
 
 describe("analyzeIntentDrift", () => {

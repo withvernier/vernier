@@ -17,7 +17,14 @@ import { useChiefCoordinator } from "@/features/coordinator/use-chief-coordinato
 import { useCoordinator } from "@/features/coordinator/use-coordinator";
 import type { DeskOverlayMode } from "@/features/desk/desk-overlay-stage";
 import { openOnboardingModal } from "@/features/onboarding/onboarding-store";
-import { getLocaleMetadata, type MessageKey, useLocale, useT } from "@/lib/i18n";
+import {
+  getLocaleMetadata,
+  type Locale,
+  type MessageKey,
+  SUPPORTED_LOCALES,
+  useLocale,
+  useT,
+} from "@/lib/i18n";
 import { LocaleMenu } from "./locale-menu";
 import { resolveTheme, type ThemePreference, type ThemePreset } from "./theme";
 import { ThemeMenu } from "./theme-menu";
@@ -38,6 +45,12 @@ interface DeskCommandsProps {
   toggleNotifications: () => Promise<void>;
   setNewTaskOpen?: (open: boolean) => void;
   setShortcutsOpen: (open: boolean) => void;
+}
+
+export function getNextSupportedLocale(current: Locale): Locale {
+  const idx = SUPPORTED_LOCALES.findIndex((item) => item.code === current);
+  const nextIdx = idx >= 0 ? (idx + 1) % SUPPORTED_LOCALES.length : 0;
+  return SUPPORTED_LOCALES[nextIdx].code;
 }
 
 function DeskCommandsOverflowMenu({
@@ -64,7 +77,7 @@ function DeskCommandsOverflowMenu({
   const t = useT();
   const [locale, setLocale] = useLocale();
   const localeMeta = getLocaleMetadata(locale);
-  const nextLocale = locale === "en" ? "ru" : "en";
+  const nextLocale = getNextSupportedLocale(locale);
   return (
     <Menu>
       <MenuTrigger

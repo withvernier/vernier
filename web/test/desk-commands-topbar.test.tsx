@@ -2,9 +2,9 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DeskCommands } from "@/app/desk-commands";
+import { DeskCommands, getNextSupportedLocale } from "@/app/desk-commands";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { getLocale, setLocale, t } from "@/lib/i18n";
+import { getLocale, setLocale, SUPPORTED_LOCALES, t } from "@/lib/i18n";
 
 const INITIAL_LOCALE = getLocale();
 
@@ -43,5 +43,17 @@ describe("DeskCommands topbar hygiene", () => {
       expect(html).toContain('data-desk-chat-trigger="true"');
       expect(html).toContain('data-onboarding-trigger="true"');
     }
+  });
+
+  it("cycles through all supported locales in order and wraps back to the first", () => {
+    expect(SUPPORTED_LOCALES.length).toBeGreaterThan(2);
+    const visited = [];
+    let current = SUPPORTED_LOCALES[0].code;
+    for (let i = 0; i < SUPPORTED_LOCALES.length; i++) {
+      visited.push(current);
+      current = getNextSupportedLocale(current);
+    }
+    expect(visited).toEqual(SUPPORTED_LOCALES.map((item) => item.code));
+    expect(current).toBe(SUPPORTED_LOCALES[0].code);
   });
 });

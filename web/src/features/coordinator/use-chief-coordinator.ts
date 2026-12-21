@@ -1,6 +1,7 @@
 import * as React from "react";
 import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { DeskApiError } from "@/api/mutator";
 import {
   getGetCoordinatorCardsQueryKey,
   getGetCoordinatorChiefStatusQueryKey,
@@ -79,15 +80,15 @@ function writeStoredProfile(key: string, value: string): void {
 }
 
 export function isConflict409Error(err: unknown): boolean {
+  if (err instanceof DeskApiError && err.status === 409) return true;
   if (!err || typeof err !== "object") return false;
   const record = err as { status?: unknown; code?: unknown; message?: unknown };
   if (record.status === 409 || record.code === 409) return true;
+  if (typeof record.code === "string" && record.code.toLowerCase() === "conflict") return true;
   const msg = typeof record.message === "string" ? record.message.toLowerCase() : "";
   return (
     msg.includes("409") ||
     msg.includes("conflict") ||
-    msg.includes("конфликт") ||
-    msg.includes("устарел") ||
     msg.includes("expired") ||
     msg.includes("state_digest")
   );
