@@ -168,6 +168,7 @@ interface StreamDiffToolbarProps {
   planCheckOutside?: string[] | null;
   planOutsideCount: number;
   hasPlanCheck: boolean;
+  hideSummary?: boolean;
   allCollapsed: boolean;
   viewMode: "unified" | "split";
   wrapLines: boolean;
@@ -193,6 +194,7 @@ export function StreamDiffToolbar({
   planCheckOutside,
   planOutsideCount,
   hasPlanCheck,
+  hideSummary = false,
   allCollapsed,
   viewMode,
   wrapLines,
@@ -233,14 +235,14 @@ export function StreamDiffToolbar({
         />
       )}
 
-      {diffFilesCount > 0 && subTab === "files" && (
+      {!hideSummary && diffFilesCount > 0 && subTab === "files" && (
         <span className="inline-flex items-center gap-1 font-mono text-[11px] tabular-nums shrink-0">
           <span className="text-success-fg">+{totalAdd}</span>
           <span className="text-danger-fg">−{totalDel}</span>
         </span>
       )}
 
-      {hasPlanCheck && subTab === "files" && (
+      {!hideSummary && hasPlanCheck && subTab === "files" && (
         <Tooltip
           content={
             planOutsideCount > 0

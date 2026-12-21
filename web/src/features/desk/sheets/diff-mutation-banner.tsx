@@ -490,7 +490,7 @@ export function DiffMutationBanner({
   onSelectFinding,
   activeFilePath,
   activeLineNum,
-  defaultExpanded = true,
+  defaultExpanded = false,
   locale: localeProp,
   className,
 }: DiffMutationBannerProps) {

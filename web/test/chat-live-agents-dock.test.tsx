@@ -289,6 +289,8 @@ describe("VRN-574 R2: ChatLiveAgentsDock, manual_runs, and inline logs", () => {
     expect(idleHtml).toContain("codex");
     expect(idleHtml).toContain('data-chat-dock-open-settings="true"');
     expect(idleHtml).not.toContain('data-chat-dock-scroll="true"');
+    expect(idleHtml).not.toContain('data-chat-dock-wave-plan-toggle="true"');
+    expect(idleHtml).not.toContain('data-wave-plan-preview="true"');
 
     // Wave budget exhausted in armed mode -> honest warning status, not fake green
     const waveLimitStatus = makeStatus({
@@ -390,6 +392,8 @@ describe("VRN-574 R2: Global settings sections (control, runners, journal)", () 
     );
     expect(runnersHtml).toContain('data-chat-settings-panel="runners"');
     expect(runnersHtml).toContain('data-chat-settings-wave-preview="true"');
+    expect(runnersHtml).not.toContain('data-autonomy-dial');
+    expect(runnersHtml).not.toContain('data-coordinator-limits-editor');
     expect(runnersHtml).toContain("VRN-575");
     expect(runnersHtml).toContain("codex");
     expect(runnersHtml).toContain("claude");

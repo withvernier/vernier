@@ -448,8 +448,9 @@ describe("ChatLiveAgentsDock Wave Plan Preview integration", () => {
     );
     expect(ssrIdle).toContain('data-chat-live-dock="true"');
     expect(ssrIdle).toContain("Агенты не запущены");
-    expect(ssrIdle).toContain('data-chat-dock-wave-plan-toggle="true"');
+    expect(ssrIdle).not.toContain('data-chat-dock-wave-plan-toggle="true"');
     expect(ssrIdle).not.toContain('data-chat-dock-wave-plan-panel="true"');
+    expect(ssrIdle).not.toContain('data-wave-plan-preview="true"');
 
     const env = createDomEnv();
     try {
@@ -469,17 +470,15 @@ describe("ChatLiveAgentsDock Wave Plan Preview integration", () => {
         }),
       );
 
-      const toggle = env.container.querySelector<HTMLButtonElement>('[data-chat-dock-wave-plan-toggle="true"]');
-      expect(toggle).not.toBeNull();
+      expect(env.container.querySelector('[data-chat-live-dock="true"]')).not.toBeNull();
+      expect(
+        env.container
+          .querySelector('[data-chat-live-dock="true"]')
+          ?.getAttribute("data-chat-dock-active-count"),
+      ).toBe("1");
+      expect(env.container.querySelector('[data-chat-dock-wave-plan-toggle="true"]')).toBeNull();
       expect(env.container.querySelector('[data-chat-dock-wave-plan-panel="true"]')).toBeNull();
-
-      await React.act(async () => {
-        toggle?.click();
-      });
-
-      expect(env.container.querySelector('[data-chat-dock-wave-plan-panel="true"]')).not.toBeNull();
-      expect(env.container.querySelector('[data-wave-plan-preview="true"]')).not.toBeNull();
-      expect(env.container.querySelector('[data-wave-seed-active="true"]')).not.toBeNull();
+      expect(env.container.querySelector('[data-wave-plan-preview="true"]')).toBeNull();
     } finally {
       await env.cleanup();
     }

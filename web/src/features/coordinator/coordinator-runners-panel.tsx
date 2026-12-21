@@ -9,11 +9,6 @@ import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { SmoothCollapse } from "@/components/ui/smooth-collapse";
 import { cn } from "@/lib/cn";
-import { CoordinatorAutonomyDial } from "./autonomy-dial-card";
-import type {
-  CoordinatorAutonomyStatus,
-  CoordinatorAutonomyUpdateRequest,
-} from "./autonomy-api";
 import {
   getHookStatusMeta, type CoordinatorStatusResponse, type DetectedRunner,
   type DryRunResult, type ModeRequest, type RunnerProfile, type RunnersConfig,
@@ -60,14 +55,11 @@ export function buildLimitsModeRequest(
 
 export interface CoordinatorRunnersPanelProps {
   runners: DetectedRunner[]; defaultProfile: string; chiefProfile?: string; intakeProfile?: string;
-  enabled: boolean; busyAction: string | null; status?: CoordinatorStatusResponse | null;
-  autonomy?: CoordinatorAutonomyStatus | null; initialDryRuns?: Record<string, DryRunResult>;
+  enabled: boolean; busyAction: string | null; initialDryRuns?: Record<string, DryRunResult>;
   onSaveRunners: (cfg: RunnersConfig) => Promise<unknown> | void;
   onChangeChiefProfile?: (profileId: string) => void;
   onChangeIntakeProfile?: (profileId: string) => void;
   onDryRun: (id: string) => Promise<DryRunResult | null>;
-  onUpdateLimits?: (req: ModeRequest) => Promise<unknown> | void;
-  onUpdateAutonomy?: (req: CoordinatorAutonomyUpdateRequest) => Promise<unknown> | void;
 }
 
 export interface CoordinatorLimitsEditorProps {
@@ -465,8 +457,8 @@ function RunnersPanelToolbar({
 }
 
 export function CoordinatorRunnersPanel({
-  runners, defaultProfile, chiefProfile = "", intakeProfile = "", enabled, busyAction, status = null, autonomy = null, initialDryRuns,
-  onSaveRunners, onChangeChiefProfile, onChangeIntakeProfile, onDryRun, onUpdateLimits, onUpdateAutonomy,
+  runners, defaultProfile, chiefProfile = "", intakeProfile = "", enabled, busyAction, initialDryRuns,
+  onSaveRunners, onChangeChiefProfile, onChangeIntakeProfile, onDryRun,
 }: CoordinatorRunnersPanelProps) {
   const [editingId, setEditingId] = React.useState<string | null>(null);
   const [draft, setDraft] = React.useState<RunnerDraft | null>(null);
@@ -487,12 +479,6 @@ export function CoordinatorRunnersPanel({
 
   return (
     <div data-coordinator-runners-panel="true" className="space-y-3">
-      {autonomy && onUpdateAutonomy && (
-        <CoordinatorAutonomyDial autonomy={autonomy} enabled={enabled} busyAction={busyAction} onUpdateAutonomy={onUpdateAutonomy} />
-      )}
-      {status && onUpdateLimits && (
-        <CoordinatorLimitsEditor status={status} enabled={enabled} busyAction={busyAction} variant="card" onSaveLimits={onUpdateLimits} />
-      )}
       <RunnersPanelToolbar
         runners={runners} defaultProfile={defaultProfile} chiefProfile={chiefProfile} intakeProfile={intakeProfile} disabled={!enabled || isBusy}
         onDefaultChange={(nextDefault) => void onSaveRunners(buildRunnersConfigForSave(runners, nextDefault))}

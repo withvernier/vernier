@@ -5,12 +5,7 @@ import { Badge } from "@/components/ui/badge";
 import { CodeDiffAnnotationsProvider } from "@/components/ui/code-diff";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import type { KnowledgeDoc, MockDiffFile } from "@/data/mock-desk-types";
-import {
-  buildRawDiffFiles,
-  resolveActiveDiffPart,
-  resolveActivePartNumber,
-  resolveEntityPlannedPaths,
-} from "@/features/stream/stream-diff-data";
+import { resolveEntityPlannedPaths } from "@/features/stream/stream-diff-data";
 import {
   collectEntityDiffTargets,
   type DiffFocusTarget,
@@ -18,7 +13,7 @@ import {
   matchFocusTarget,
   StreamDiffPane,
   type UnifiedRemark,
-  useEntityDiffQueries,
+  useResolvedEntityDiffData,
 } from "@/features/stream/stream-diff-pane";
 import { useLocale, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
@@ -168,43 +163,27 @@ function useDiffSheetData(
   entity: StreamEntity,
   activeTarget: EntityDiffTarget | null,
   isLive: boolean,
+  docs?: KnowledgeDoc[],
   plannedPathsOverride?: readonly string[],
 ) {
-  const activePart = React.useMemo(
-    () => resolveActiveDiffPart(entity, activeTarget),
-    [entity, activeTarget],
-  );
-  const activePartNumber = React.useMemo(() => resolveActivePartNumber(activePart), [activePart]);
-  const { gitDiffQuery, planDiffQuery, planCheckQuery } = useEntityDiffQueries(
+  const preloadedData = useResolvedEntityDiffData(
     entity,
     activeTarget,
     activeTarget?.id ?? null,
-    activePartNumber,
     isLive,
+    docs,
   );
-
-  const diffFiles = React.useMemo(
-    () =>
-      buildRawDiffFiles({
-        gitDiff: gitDiffQuery.data,
-        planDiff: planDiffQuery.data,
-        openspecFiles: entity.openspecFiles,
-        entityCode: entity.code,
-        isLive,
-        demoDiffFixtures: null,
-      }),
-    [gitDiffQuery.data, planDiffQuery.data, entity.openspecFiles, entity.code, isLive],
-  );
+  const diffFiles = preloadedData.rawDiffFiles;
   const plannedPaths = React.useMemo(
     () => resolveEntityPlannedPaths(entity, activeTarget, plannedPathsOverride),
     [entity, activeTarget, plannedPathsOverride],
   );
   const serverOutside = React.useMemo(
     () =>
-      plannedPathsOverride || !planCheckQuery.data
+      plannedPathsOverride || !preloadedData.serverPlanCheck
         ? undefined
-        : (planCheckQuery.data.outside ?? []),
-    [plannedPathsOverride, planCheckQuery.data],
+        : (preloadedData.serverPlanCheck.outside ?? []),
+    [plannedPathsOverride, preloadedData.serverPlanCheck],
   );
   const totalAdd = React.useMemo(
     () => diffFiles.reduce((sum, f) => sum + f.additions, 0),
@@ -215,7 +194,15 @@ function useDiffSheetData(
     [diffFiles],
   );
 
-  return { diffFiles, diffFilesCount: diffFiles.length, plannedPaths, serverOutside, totalAdd, totalDel };
+  return {
+    preloadedData,
+    diffFiles,
+    diffFilesCount: diffFiles.length,
+    plannedPaths,
+    serverOutside,
+    totalAdd,
+    totalDel,
+  };
 }
 
 function useDiffSheetFlowState(
@@ -391,6 +378,7 @@ function DiffSheetReviewBanners({
         outOfPlanSet={flow.outOfPlanSet}
         highRiskSet={flow.highRiskSet}
         activeFilePath={activeFocus?.filePath}
+        defaultExpanded={false}
         onSelectFile={onSelectFile}
         locale={locale}
       />
@@ -437,8 +425,9 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
   const sheetRef = React.useRef<HTMLDivElement | null>(null);
   const entity = useHydratedSheetEntity(rawEntity, { enabled: isLive });
   const nav = useDiffSheetTargetAndFocus(entity, focusTarget);
-  const { diffFiles, diffFilesCount, plannedPaths, serverOutside, totalAdd, totalDel } =
-    useDiffSheetData(entity, nav.activeTarget, isLive, plannedPathsProp);
+  const {
+    preloadedData, diffFiles, diffFilesCount, plannedPaths, serverOutside, totalAdd, totalDel,
+  } = useDiffSheetData(entity, nav.activeTarget, isLive, docs, plannedPathsProp);
   const flow = useDiffSheetFlowState(
     diffFiles, plannedPaths, serverOutside, defaultOrderMode, defaultHideGenerated,
   );
@@ -514,6 +503,8 @@ export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
           focusTarget={nav.effectiveFocusTarget}
           selectedTargetId={nav.activeTarget?.id ?? null}
           visibleOrderedPaths={diffFilesCount > 0 ? quickFilter.visibleNavPaths : undefined}
+          preloadedData={preloadedData}
+          hideToolbarSummary
           onSelectTarget={nav.handleSelectTarget}
           onAddCodeRemark={onAddCodeRemark}
           onDeleteRemark={onDeleteRemark}

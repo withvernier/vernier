@@ -9,7 +9,7 @@ import { ScrollFade } from "@/lib/use-scroll-fade";
 import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import type { classifyAndSortDiffFiles } from "@/lib/vernier-insights";
 import type { DiffFocusTarget } from "./stream-diff-comments";
-import { DiffFileCardBadge, StreamDiffFileRibbon } from "./stream-diff-file-ribbon";
+import { DiffFileCardBadge } from "./stream-diff-file-ribbon";
 import type { DiffSubTab } from "./stream-diff-toolbar";
 
 export type AnnotatedDiffFile = ReturnType<typeof classifyAndSortDiffFiles>[number];
@@ -22,7 +22,6 @@ export function useDiffFileListState(
 ) {
   const [viewedFiles, setViewedFiles] = React.useState<Set<string>>(() => new Set());
   const [collapsedFiles, setCollapsedFiles] = React.useState<Set<string>>(() => new Set());
-  const [showAllFileChips, setShowAllFileChips] = React.useState(false);
 
   const fileCardRefs = React.useRef<Map<string, HTMLDivElement>>(new Map());
   const activeFileIndexRef = React.useRef<number>(-1);
@@ -43,7 +42,6 @@ export function useDiffFileListState(
       }
     });
     setCollapsedFiles(auto);
-    setShowAllFileChips(false);
   }, [autoCollapseKey, annotatedFiles]);
 
   const toggleViewed = React.useCallback(
@@ -105,8 +103,6 @@ export function useDiffFileListState(
     viewedFiles,
     collapsedFiles,
     setCollapsedFiles,
-    showAllFileChips,
-    setShowAllFileChips,
     fileCardRefs,
     activeFileIndexRef,
     toggleViewed,
@@ -114,7 +110,6 @@ export function useDiffFileListState(
     allCollapsed,
     toggleCollapseAll,
     scrollToFile,
-    viewedCount: diffFiles.filter((f) => viewedFiles.has(f.filePath)).length,
     totalAdd: diffFiles.reduce((s, f) => s + f.additions, 0),
     totalDel: diffFiles.reduce((s, f) => s + f.deletions, 0),
   };
@@ -245,9 +240,7 @@ export interface StreamDiffFileListProps {
   activePart: StreamEntity["parts"][number] | null;
   annotatedFiles: AnnotatedDiffFile[];
   viewedFiles: Set<string>;
-  viewedCount: number;
   collapsedFiles: Set<string>;
-  showAllFileChips: boolean;
   codeCommentsByFile: Record<string, InlineComment[]>;
   fileCardRefs: React.MutableRefObject<Map<string, HTMLDivElement>>;
   viewMode: "unified" | "split";
@@ -256,8 +249,6 @@ export interface StreamDiffFileListProps {
   isPlanDiffFetching: boolean;
   entityPaths: string[];
   activeTargetHead?: string;
-  onToggleShowAll: () => void;
-  onScrollToFile: (path: string) => void;
   onToggleViewed: (path: string, meta?: { hasDraft?: boolean }) => void;
   onToggleCollapsed: (path: string) => void;
   onAddCodeRemark: (filePath: string, lineKey: string, lineNum: number, note: string, commitSha?: string) => void;
@@ -271,9 +262,7 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
     activePart,
     annotatedFiles,
     viewedFiles,
-    viewedCount,
     collapsedFiles,
-    showAllFileChips,
     codeCommentsByFile,
     fileCardRefs,
     viewMode,
@@ -282,8 +271,6 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
     isPlanDiffFetching,
     entityPaths,
     activeTargetHead,
-    onToggleShowAll,
-    onScrollToFile,
     onToggleViewed,
     onToggleCollapsed,
     onAddCodeRemark,
@@ -315,16 +302,6 @@ export function StreamDiffFileList(props: StreamDiffFileListProps) {
             </span>
           </div>
         )}
-
-        <StreamDiffFileRibbon
-          annotatedFiles={annotatedFiles}
-          viewedFiles={viewedFiles}
-          viewedCount={viewedCount}
-          showAllFileChips={showAllFileChips}
-          codeCommentsByFile={codeCommentsByFile}
-          onToggleShowAll={onToggleShowAll}
-          onScrollToFile={onScrollToFile}
-        />
 
         {isGitDiffLoading && annotatedFiles.length === 0 ? (
           <EmptyState size="lg" className="flex items-center justify-center gap-2 space-y-0">

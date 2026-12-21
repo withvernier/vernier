@@ -14,7 +14,11 @@ import {
   fetchCoordinatorAutonomy, undoCoordinatorAutoMerge, updateCoordinatorAutonomy, vetoCoordinatorAutoMerge,
   type AutonomyAuditEntry, type CoordinatorAutonomyStatus,
 } from "@/features/coordinator/autonomy-api";
-import { buildAutonomyParamsRequest, validateAutonomyDraft } from "@/features/coordinator/autonomy-dial-card";
+import {
+  buildAutonomyParamsRequest,
+  CoordinatorAutonomyDial,
+  validateAutonomyDraft,
+} from "@/features/coordinator/autonomy-dial-card";
 import { ChatActionCardList } from "@/features/coordinator/chat-action-card-message";
 import { ChatLiveAgentsDock } from "@/features/coordinator/chat-live-agents-dock";
 import { SettingsModeBlock } from "@/features/coordinator/chat-settings-drawer";
@@ -390,9 +394,13 @@ describe("Coordinator limits editing and validation", () => {
     expect(overlayHtml).toContain('max="500"');
     const runnersHtml = renderToStaticMarkup(React.createElement(CoordinatorRunnersPanel, {
       runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null,
-      status: makeStatus({ max_parallel: 4, wave_budget: 12 }), onSaveRunners: noop, onDryRun: async () => null, onUpdateLimits: noop,
+      onSaveRunners: noop, onDryRun: async () => null,
     }));
-    expect(runnersHtml).toContain('data-coordinator-limits-editor="card"');
+    expect(runnersHtml).not.toContain('data-coordinator-limits-editor');
+    const cardLimitsHtml = renderToStaticMarkup(React.createElement(CoordinatorLimitsEditor, {
+      status: makeStatus({ max_parallel: 4, wave_budget: 12 }), enabled: true, busyAction: null, variant: "card", onSaveLimits: noop,
+    }));
+    expect(cardLimitsHtml).toContain('data-coordinator-limits-editor="card"');
     const errHtml = renderToStaticMarkup(React.createElement(CoordinatorLimitsEditor, {
       status: makeStatus(), enabled: true, busyAction: null, initialDraft: { maxParallel: "33", waveBudget: "501" }, onSaveLimits: noop,
     }));
@@ -508,13 +516,17 @@ describe("Autonomy Dial UI, probabilistic audit badge, and L4 veto/undo (VRN-403
     const autonomy = makeAutonomyStatus({ autonomy_mode: "strict", audit_sample_pct: 10, merge_veto_seconds: 15 });
     const runnersHtml = renderToStaticMarkup(React.createElement(TooltipProvider, null, React.createElement(CoordinatorRunnersPanel, {
       runners: makeRunners(), defaultProfile: "codex", enabled: true, busyAction: null,
-      status: makeStatus(), autonomy, onSaveRunners: () => {}, onDryRun: async () => null, onUpdateAutonomy: () => {},
+      onSaveRunners: () => {}, onDryRun: async () => null,
+    })));
+    expect(runnersHtml).not.toContain("data-autonomy-dial");
+    const dialHtml = renderToStaticMarkup(React.createElement(TooltipProvider, null, React.createElement(CoordinatorAutonomyDial, {
+      autonomy, enabled: true, busyAction: null, onUpdateAutonomy: () => {},
     })));
     for (const token of [
       'data-autonomy-dial="full"', 'data-control-level="a0"', 'data-control-level="a1"', 'data-control-level="a2"', 'data-control-level="a3"', 'data-control-level="a4"',
       'data-control-level-a0-mandatory="true"', "A0", "A1", "A2", "A3", "A4", 'data-autonomy-field="audit_sample_pct"', 'data-autonomy-field="merge_veto_seconds"',
-    ]) expect(runnersHtml).toContain(token);
-    expect(runnersHtml).toContain('data-control-level="a3"');
+    ]) expect(dialHtml).toContain(token);
+    expect(dialHtml).toContain('data-control-level="a3"');
     expect(validateAutonomyDraft("15", "20")).toEqual({ valid: true, auditSamplePct: 15, mergeVetoSeconds: 20, errors: {} });
     expect(validateAutonomyDraft("51", "61").valid).toBe(false);
     const paramReq = buildAutonomyParamsRequest(autonomy, "15", "20");
