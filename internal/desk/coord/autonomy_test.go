@@ -178,9 +178,9 @@ func TestEvaluateAutonomyGateWithHedwig(t *testing.T) {
 	a3Cfg := AutonomySettings{ControlLevel: ControlLevelA3}
 	a4Cfg := AutonomySettings{ControlLevel: ControlLevelA4}
 
-	lowSig := HedwigSignals{CurrentLevel: ControlLevelA3, RubberStampRisk: HedwigRubberStampLow}
-	highSig := HedwigSignals{CurrentLevel: ControlLevelA3, RubberStampRisk: HedwigRubberStampHigh}
-	cooldownSig := HedwigSignals{CurrentLevel: ControlLevelA4, RubberStampRisk: HedwigRubberStampLow, CooldownRecommended: true}
+	cleanSig := HedwigSignals{CurrentLevel: ControlLevelA3, RecentDecisions: 8, CleanStreak: 8}
+	evalFailSig := HedwigSignals{CurrentLevel: ControlLevelA3, EvalFailures: 1}
+	tgFailSig := HedwigSignals{CurrentLevel: ControlLevelA4, TestGuardFindings: 1}
 
 	greenA3Submit := AutonomyGateInput{
 		Stage: "A3", ItemKind: "submit", TaskID: "vrn-819-a3", PlanVersion: 1,
@@ -193,90 +193,90 @@ func TestEvaluateAutonomyGateWithHedwig(t *testing.T) {
 		TestGuardPassed: &yes, ReflexionPassed: &yes, ErosionPassed: &yes,
 	}
 
-	t.Run("low_rubber_stamp_allows_normal_delegation", func(t *testing.T) {
-		dec, chk := EvaluateAutonomyGateWithHedwig(a3Cfg, greenA3Submit, lowSig, []string{"internal/security/taint.go"})
+	t.Run("clean_signals_allow_normal_delegation", func(t *testing.T) {
+		dec, chk := EvaluateAutonomyGateWithHedwig(a3Cfg, greenA3Submit, cleanSig, []string{"internal/security/taint.go"})
 		if !dec.Allowed {
-			t.Fatalf("expected allowed under low rubber-stamp risk: %+v", dec)
+			t.Fatalf("expected allowed under clean agent signals: %+v", dec)
 		}
-		if chk.BlockAutoDelegation || chk.RequireDeliberateConfirm {
-			t.Fatalf("unexpected anti-rubber-stamp trigger: %+v", chk)
+		if chk.BlockAutoDelegation {
+			t.Fatalf("unexpected agent reliability guard trigger: %+v", chk)
 		}
 	})
 
-	t.Run("high_rubber_stamp_allows_low_risk_non_critical_a2", func(t *testing.T) {
-		dec, chk := EvaluateAutonomyGateWithHedwig(a2Cfg, greenA2Submit, highSig, []string{"docs/guide.md"})
+	t.Run("agent_failure_allows_low_risk_non_critical_a2", func(t *testing.T) {
+		dec, chk := EvaluateAutonomyGateWithHedwig(a2Cfg, greenA2Submit, evalFailSig, []string{"docs/guide.md"})
 		if !dec.Allowed {
 			t.Fatalf("low-risk non-critical A2 should stay allowed: %+v", dec)
 		}
-		if chk.BlockAutoDelegation || chk.RequireDeliberateConfirm {
+		if chk.BlockAutoDelegation {
 			t.Fatalf("low-risk non-critical A2 should not trigger check: %+v", chk)
 		}
 	})
 
-	t.Run("high_rubber_stamp_blocks_critical_path_fail_closed", func(t *testing.T) {
-		dec, chk := EvaluateAutonomyGateWithHedwig(a2Cfg, greenA2Submit, highSig, []string{"openspec/specs/work-review/spec.md"})
+	t.Run("agent_failure_blocks_critical_path_fail_closed", func(t *testing.T) {
+		dec, chk := EvaluateAutonomyGateWithHedwig(a2Cfg, greenA2Submit, evalFailSig, []string{"openspec/specs/work-review/spec.md"})
 		if dec.Allowed {
-			t.Fatalf("critical path under high rubber-stamp must be fail-closed blocked: %+v", dec)
+			t.Fatalf("critical path under active eval failures must be fail-closed blocked: %+v", dec)
 		}
-		if !chk.BlockAutoDelegation || !chk.RequireDeliberateConfirm {
-			t.Fatalf("expected anti-rubber-stamp block check: %+v", chk)
+		if !chk.BlockAutoDelegation {
+			t.Fatalf("expected agent reliability guard block check: %+v", chk)
 		}
-		if !strings.Contains(dec.Reason, AntiRubberStampGuardReasonCode) {
-			t.Fatalf("reason %q must contain %q", dec.Reason, AntiRubberStampGuardReasonCode)
+		if !strings.Contains(dec.Reason, AgentReliabilityGuardReasonCode) {
+			t.Fatalf("reason %q must contain %q", dec.Reason, AgentReliabilityGuardReasonCode)
 		}
 		if len(dec.Blockers) == 0 || len(dec.GateSnapshot.Blockers) == 0 {
-			t.Fatalf("expected anti_rubber_stamp_guard blocker recorded in decision and snapshot: %+v", dec)
+			t.Fatalf("expected agent_reliability_guard blocker recorded in decision and snapshot: %+v", dec)
 		}
 	})
 
-	t.Run("cooldown_blocks_a4_merge_touching_migration_via_input_paths", func(t *testing.T) {
+	t.Run("test_guard_finding_blocks_a4_merge_touching_migration_via_input_paths", func(t *testing.T) {
 		mergeIn := AutonomyGateInput{
 			Stage: "A4", ItemKind: "merge", TaskID: "vrn-819-merge", PlanVersion: 1,
 			Risk: RiskLow, Paths: []string{"internal/desk/sql/migrations/0042_hedwig.sql"},
 			EvaluatorPassed: &yes, TreeSHAMatched: &yes, TestGuardPassed: &yes,
 			ReflexionPassed: &yes, ErosionPassed: &yes, MergeChecksPassed: &yes,
 		}
-		dec, chk := EvaluateAutonomyGateWithHedwig(a4Cfg, mergeIn, cooldownSig, nil)
+		dec, chk := EvaluateAutonomyGateWithHedwig(a4Cfg, mergeIn, tgFailSig, nil)
 		if dec.Allowed {
-			t.Fatalf("A4 merge touching sql/migrations during cooldown must be blocked: %+v", dec)
+			t.Fatalf("A4 merge touching sql/migrations under test-guard finding must be blocked: %+v", dec)
 		}
-		if !chk.BlockAutoDelegation || !strings.Contains(dec.Reason, AntiRubberStampGuardReasonCode) {
-			t.Fatalf("expected anti_rubber_stamp_guard reason: dec=%+v chk=%+v", dec, chk)
+		if !chk.BlockAutoDelegation || !strings.Contains(dec.Reason, AgentReliabilityGuardReasonCode) {
+			t.Fatalf("expected agent_reliability_guard reason: dec=%+v chk=%+v", dec, chk)
 		}
 	})
 
 	t.Run("already_blocked_decision_stays_blocked_with_check_populated", func(t *testing.T) {
-		dec, chk := EvaluateAutonomyGateWithHedwig(a2Cfg, greenA3Submit, highSig, []string{"internal/eval/runner.go"})
+		dec, chk := EvaluateAutonomyGateWithHedwig(a2Cfg, greenA3Submit, evalFailSig, []string{"internal/eval/runner.go"})
 		if dec.Allowed {
 			t.Fatalf("expected a2 to keep blocking A3 submit: %+v", dec)
 		}
-		if !chk.RequireDeliberateConfirm || !chk.BlockAutoDelegation {
-			t.Fatalf("expected check to report deliberate confirm needed: %+v", chk)
+		if !chk.BlockAutoDelegation {
+			t.Fatalf("expected check to report agent reliability block: %+v", chk)
 		}
 	})
 
 	t.Run("hedwig_policy_off_warn_pause", func(t *testing.T) {
 		critPath := []string{"openspec/specs/work-review/spec.md"}
 		offCfg := AutonomySettings{ControlLevel: ControlLevelA2, HedwigPolicy: HedwigPolicyOff}
-		decOff, chkOff := EvaluateAutonomyGateWithHedwig(offCfg, greenA2Submit, highSig, critPath)
+		decOff, chkOff := EvaluateAutonomyGateWithHedwig(offCfg, greenA2Submit, evalFailSig, critPath)
 		if !decOff.Allowed || !chkOff.BlockAutoDelegation {
 			t.Fatalf("hedwig_policy=off must allow while returning check: dec=%+v chk=%+v", decOff, chkOff)
 		}
-		if strings.Contains(decOff.Reason, AntiRubberStampGuardReasonCode) {
+		if strings.Contains(decOff.Reason, AgentReliabilityGuardReasonCode) {
 			t.Fatalf("hedwig_policy=off must not inject warning/blocker into reason: %q", decOff.Reason)
 		}
 
 		warnCfg := AutonomySettings{ControlLevel: ControlLevelA2, HedwigPolicy: HedwigPolicyWarn}
-		decWarn, chkWarn := EvaluateAutonomyGateWithHedwig(warnCfg, greenA2Submit, highSig, critPath)
+		decWarn, chkWarn := EvaluateAutonomyGateWithHedwig(warnCfg, greenA2Submit, evalFailSig, critPath)
 		if !decWarn.Allowed || !chkWarn.BlockAutoDelegation {
 			t.Fatalf("hedwig_policy=warn must allow while returning check: dec=%+v chk=%+v", decWarn, chkWarn)
 		}
-		if !strings.Contains(decWarn.Reason, AntiRubberStampGuardReasonCode) {
+		if !strings.Contains(decWarn.Reason, AgentReliabilityGuardReasonCode) {
 			t.Fatalf("hedwig_policy=warn must include warning in reason: %q", decWarn.Reason)
 		}
 
 		pauseCfg := AutonomySettings{ControlLevel: ControlLevelA2, HedwigPolicy: HedwigPolicyPause}
-		decPause, chkPause := EvaluateAutonomyGateWithHedwig(pauseCfg, greenA2Submit, highSig, critPath)
+		decPause, chkPause := EvaluateAutonomyGateWithHedwig(pauseCfg, greenA2Submit, evalFailSig, critPath)
 		if decPause.Allowed || !chkPause.BlockAutoDelegation {
 			t.Fatalf("hedwig_policy=pause must block: dec=%+v chk=%+v", decPause, chkPause)
 		}

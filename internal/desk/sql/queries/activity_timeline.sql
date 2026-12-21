@@ -86,34 +86,3 @@ JOIN review_request rr ON rr.id = r.id
 JOIN item i ON i.task_id = r.task_id
 ORDER BY rr.requested_at DESC, r.id DESC
 LIMIT 50;
-
--- name: ActivityListOperatorDecisions :many
-SELECT src.created_at::timestamptz AS created_at,
-       src.decided_at::timestamptz AS decided_at,
-       src.verdict::text AS verdict
-FROM (
-    SELECT r.requested_at AS created_at,
-           d.decided_at AS decided_at,
-           d.verdict AS verdict
-    FROM decision d
-    JOIN review_request r ON r.id = d.request_id
-    WHERE d.decided_at >= sqlc.arg(since_ts)::timestamptz
-      AND d.decided_at <= sqlc.arg(until_ts)::timestamptz
-      AND d.actor_id NOT IN ('system:green_autopilot', 'coordinator:chief')
-    UNION ALL
-    SELECT c.created_at AS created_at,
-           c.decided_at AS decided_at,
-           c.status AS verdict
-    FROM coordinator_action_card c
-    WHERE c.decided_at IS NOT NULL
-      AND c.decided_at >= sqlc.arg(since_ts)::timestamptz
-      AND c.decided_at <= sqlc.arg(until_ts)::timestamptz
-      AND c.status IN ('accepted', 'rejected', 'edited', 'overridden')
-      AND c.decided_by NOT IN ('system:green_autopilot', 'coordinator:chief')
-      AND NOT (
-          c.kind = 'gate_decision'
-          AND c.status = 'accepted'
-          AND COALESCE(c.proposed_action->>'action', '') IN ('approve_plan', 'approve_submit')
-      )
-) src
-ORDER BY src.decided_at ASC, src.created_at ASC;

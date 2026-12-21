@@ -171,52 +171,6 @@
         ],
         "type": "object"
       },
-      "ActivityTimelineOversight": {
-        "additionalProperties": false,
-        "properties": {
-          "approved_count": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "cooldown_recommended": {
-            "type": "boolean"
-          },
-          "decisions_total": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "fast_streak_max": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "intervention_rate": {
-            "format": "double",
-            "type": "number"
-          },
-          "interventions_count": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "median_review_sec": {
-            "format": "double",
-            "type": "number"
-          },
-          "rubber_stamp_risk": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "decisions_total",
-          "approved_count",
-          "interventions_count",
-          "intervention_rate",
-          "median_review_sec",
-          "fast_streak_max",
-          "rubber_stamp_risk",
-          "cooldown_recommended"
-        ],
-        "type": "object"
-      },
       "ActivityTimelineResponse": {
         "additionalProperties": false,
         "properties": {
@@ -239,9 +193,6 @@
           "now": {
             "format": "int64",
             "type": "integer"
-          },
-          "oversight": {
-            "$ref": "#/components/schemas/ActivityTimelineOversight"
           },
           "runs": {
             "items": {
@@ -4412,8 +4363,9 @@
             "format": "double",
             "type": "number"
           },
-          "cooldown_recommended": {
-            "type": "boolean"
+          "clean_streak": {
+            "format": "int64",
+            "type": "integer"
           },
           "decision_count": {
             "format": "int64",
@@ -4425,11 +4377,11 @@
           "direction": {
             "type": "string"
           },
-          "false_positive_rate": {
-            "format": "double",
-            "type": "number"
+          "eval_failures": {
+            "format": "int64",
+            "type": "integer"
           },
-          "median_review_sec": {
+          "false_positive_rate": {
             "format": "double",
             "type": "number"
           },
@@ -4442,30 +4394,34 @@
               "null"
             ]
           },
-          "return_count": {
+          "recent_returns": {
             "format": "int64",
             "type": "integer"
           },
-          "rubber_stamp_rate": {
-            "format": "double",
-            "type": "number"
-          },
-          "rubber_stamp_risk": {
+          "recommendation": {
             "type": "string"
+          },
+          "spec_test_conflicts": {
+            "format": "int64",
+            "type": "integer"
           },
           "suggested_level": {
             "type": "string"
+          },
+          "test_guard_findings": {
+            "format": "int64",
+            "type": "integer"
           }
         },
         "required": [
           "decision_count",
-          "return_count",
+          "recent_returns",
+          "eval_failures",
+          "test_guard_findings",
+          "spec_test_conflicts",
+          "clean_streak",
           "agreement_rate",
           "false_positive_rate",
-          "rubber_stamp_rate",
-          "rubber_stamp_risk",
-          "median_review_sec",
-          "cooldown_recommended",
           "degraded"
         ],
         "type": "object"

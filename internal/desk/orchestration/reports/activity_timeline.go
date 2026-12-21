@@ -67,14 +67,13 @@ type ActivityTimelineFriction struct {
 
 // ActivityTimelineResponse is the payload of GET /api/reports/activity-timeline.
 type ActivityTimelineResponse struct {
-	Window    string                     `json:"window"`
-	From      int64                      `json:"from"`
-	To        int64                      `json:"to"`
-	Now       int64                      `json:"now"`
-	Runs      []ActivityTimelineRun      `json:"runs"`
-	Commits   []ActivityTimelineCommit   `json:"commits"`
-	Friction  ActivityTimelineFriction   `json:"friction"`
-	Oversight *ActivityTimelineOversight `json:"oversight,omitempty"`
+	Window   string                   `json:"window"`
+	From     int64                    `json:"from"`
+	To       int64                    `json:"to"`
+	Now      int64                    `json:"now"`
+	Runs     []ActivityTimelineRun    `json:"runs"`
+	Commits  []ActivityTimelineCommit `json:"commits"`
+	Friction ActivityTimelineFriction `json:"friction"`
 }
 
 // ParseActivityWindow validates and maps a window query parameter to a duration.
@@ -213,8 +212,6 @@ func readActivityTimelineAt(ctx context.Context, db *pgxpool.Pool, repoPath, win
 		},
 	}
 	if db == nil {
-		emptyOversight := ComputeActivityOversight(nil, to)
-		resp.Oversight = &emptyOversight
 		return resp, nil
 	}
 
@@ -230,12 +227,6 @@ func readActivityTimelineAt(ctx context.Context, db *pgxpool.Pool, repoPath, win
 		return ActivityTimelineResponse{}, err
 	}
 	resp.Friction = friction
-
-	oversight, err := collectActivityOversight(ctx, q, from, to)
-	if err != nil {
-		return ActivityTimelineResponse{}, err
-	}
-	resp.Oversight = &oversight
 	return resp, nil
 }
 

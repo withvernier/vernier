@@ -1,10 +1,12 @@
 ---
-status: accepted
+status: superseded
 affects_c4: [coord, desk-transaction, desk-orchestration, ui-hq]
 capabilities: [coordinator-waves, work-review]
 ---
 
 # ADR-0043: Динамическая калибровка `A0–A4` (*Hedwig*) и адаптивный Anti-Rubber-Stamp Guard
+
+> **Superseded by [ADR-0048](ADR-0048-agent-first-observability-and-no-human-surveillance.md).** Принцип *No Human Surveillance / Agent-First Deterministic Observability* полностью исключает отслеживание темпа кликов, усталости и «риска штамповки» человека. Калибровка Hedwig и `hedwig_policy` переориентированы на объективную надёжность агентов и проверок кода (`EvaluateAgentReliabilityGuard`).
 
 ## Контекст
 

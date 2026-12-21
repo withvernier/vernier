@@ -22,35 +22,20 @@ import (
 	"vernier/internal/openspec"
 )
 
-func makeDecisionRow(base time.Time, offsetSec, durSec int, verdict string) dbgen.ActivityListOperatorDecisionsRow {
-	decided := base.Add(time.Duration(offsetSec) * time.Second)
-	created := decided.Add(-time.Duration(durSec) * time.Second)
-	return dbgen.ActivityListOperatorDecisionsRow{
-		CreatedAt: created,
-		DecidedAt: decided,
-		Verdict:   verdict,
-	}
-}
-
 func TestComputeHedwigLiveSummaryEmptyNeverDegraded(t *testing.T) {
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
 	summary := coordination.ComputeHedwigLiveSummary(
 		coordination.ControlLevelA2,
-		nil,
+		coord.HedwigSignals{},
 		coordination.AutonomyCalibrationStats{DelegatedCount: 5, OverrideCount: 3, OverrideRate: 0.6},
-		now,
 	)
-	if summary.DecisionCount != 0 || summary.ReturnCount != 0 {
+	if summary.DecisionCount != 0 || summary.RecentReturns != 0 || summary.EvalFailures != 0 || summary.TestGuardFindings != 0 {
 		t.Fatalf("expected zero counts for empty history, got %+v", summary)
 	}
 	if summary.Degraded || len(summary.Reasons) != 0 {
 		t.Fatalf("empty history must never report degraded, got %+v", summary)
 	}
-	if summary.AgreementRate != 0 || summary.FalsePositiveRate != 0 || summary.RubberStampRate != 0 {
+	if summary.AgreementRate != 0 || summary.FalsePositiveRate != 0 {
 		t.Fatalf("expected zero rates for empty history, got %+v", summary)
-	}
-	if summary.RubberStampRisk != coord.HedwigRubberStampLow {
-		t.Fatalf("expected low rubber-stamp risk, got %q", summary.RubberStampRisk)
 	}
 	if summary.Direction != coord.HedwigDirectionHold || summary.SuggestedLevel != coordination.ControlLevelA2 {
 		t.Fatalf("expected hold at a2, got direction=%q suggested=%q", summary.Direction, summary.SuggestedLevel)
@@ -58,23 +43,15 @@ func TestComputeHedwigLiveSummaryEmptyNeverDegraded(t *testing.T) {
 }
 
 func TestComputeHedwigLiveSummaryHealthyAndPromote(t *testing.T) {
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	base := now.Add(-2 * time.Hour)
-	rows := make([]dbgen.ActivityListOperatorDecisionsRow, 0, 8)
-	for i := range 8 {
-		rows = append(rows, makeDecisionRow(base, i*180, 45, "approve"))
-	}
-
 	summary := coordination.ComputeHedwigLiveSummary(
 		coordination.ControlLevelA1,
-		rows,
+		coord.HedwigSignals{RecentDecisions: 8, CleanStreak: 8},
 		coordination.AutonomyCalibrationStats{},
-		now,
 	)
-	if summary.DecisionCount != 8 || summary.ReturnCount != 0 {
+	if summary.DecisionCount != 8 || summary.RecentReturns != 0 || summary.CleanStreak != 8 {
 		t.Fatalf("unexpected counts: %+v", summary)
 	}
-	if summary.AgreementRate != 1 || summary.FalsePositiveRate != 0 || summary.RubberStampRate != 0 {
+	if summary.AgreementRate != 1 || summary.FalsePositiveRate != 0 {
 		t.Fatalf("unexpected rates: %+v", summary)
 	}
 	if summary.Degraded || len(summary.Reasons) != 0 {
@@ -85,44 +62,34 @@ func TestComputeHedwigLiveSummaryHealthyAndPromote(t *testing.T) {
 	}
 }
 
-func TestComputeHedwigLiveSummaryDegradedRubberStampAndReturns(t *testing.T) {
-	now := time.Date(2026, 12, 21, 12, 0, 0, 0, time.UTC)
-	base := now.Add(-30 * time.Minute)
-
-	// 5 rapid approvals (<15s) trigger high rubber-stamp risk + cooldown + degraded.
-	fastRows := make([]dbgen.ActivityListOperatorDecisionsRow, 0, 5)
-	for i := range 5 {
-		fastRows = append(fastRows, makeDecisionRow(base, i*30, 5, "approve"))
-	}
-	fastSummary := coordination.ComputeHedwigLiveSummary(
+func TestComputeHedwigLiveSummaryDegradedAgentReliabilityAndReturns(t *testing.T) {
+	// Active eval/test-guard findings trigger degraded demote.
+	incidentSummary := coordination.ComputeHedwigLiveSummary(
 		coordination.ControlLevelA3,
-		fastRows,
+		coord.HedwigSignals{
+			RecentDecisions:   5,
+			EvalFailures:      1,
+			TestGuardFindings: 2,
+			SpecTestConflicts: 1,
+		},
 		coordination.AutonomyCalibrationStats{},
-		now,
 	)
-	if !fastSummary.Degraded || !fastSummary.CooldownRecommended {
-		t.Fatalf("expected degraded + cooldown on fast streak, got %+v", fastSummary)
+	if !incidentSummary.Degraded || incidentSummary.Direction != coord.HedwigDirectionDemote ||
+		incidentSummary.SuggestedLevel != coordination.ControlLevelA2 {
+		t.Fatalf("expected degraded demote to a2 on eval/test-guard incidents, got %+v", incidentSummary)
 	}
-	if fastSummary.RubberStampRate != 1 || fastSummary.RubberStampRisk != coord.HedwigRubberStampHigh {
-		t.Fatalf("unexpected rubber-stamp metrics: %+v", fastSummary)
-	}
-	if !slices.Contains(fastSummary.Reasons, coordination.HedwigReasonCodeRubberStampHigh) ||
-		!slices.Contains(fastSummary.Reasons, coordination.HedwigReasonCodeCooldownRecommended) {
-		t.Fatalf("expected rubber_stamp_high and cooldown_recommended reasons, got %+v", fastSummary.Reasons)
+	if !slices.Contains(incidentSummary.Reasons, "eval_failures") ||
+		!slices.Contains(incidentSummary.Reasons, "test_guard_findings") ||
+		!slices.Contains(incidentSummary.Reasons, "spec_test_conflicts") ||
+		!slices.Contains(incidentSummary.Reasons, coord.HedwigReasonEvalOrGuard) {
+		t.Fatalf("unexpected incident reasons: %+v", incidentSummary.Reasons)
 	}
 
-	// 2 returns out of 4 deliberate decisions (50% >= 35%) + high override rate trigger degraded demote.
-	returnRows := []dbgen.ActivityListOperatorDecisionsRow{
-		makeDecisionRow(base, 60, 40, "approve"),
-		makeDecisionRow(base, 180, 40, "return"),
-		makeDecisionRow(base, 300, 40, "approve"),
-		makeDecisionRow(base, 420, 40, "changes_requested"),
-	}
+	// 2 returns out of 4 decisions (50% >= 35%) + high override rate trigger degraded demote.
 	retSummary := coordination.ComputeHedwigLiveSummary(
 		coordination.ControlLevelA2,
-		returnRows,
+		coord.HedwigSignals{RecentDecisions: 4, RecentReturns: 2},
 		coordination.AutonomyCalibrationStats{DelegatedCount: 4, OverrideCount: 2, OverrideRate: 0.5},
-		now,
 	)
 	if !retSummary.Degraded {
 		t.Fatalf("expected degraded summary on high return/override rates, got %+v", retSummary)
@@ -145,41 +112,27 @@ func TestAutonomyStatusEndpointIncludesHedwigSummary(t *testing.T) {
 	if st.Hedwig == nil {
 		t.Fatalf("expected non-nil hedwig summary in GET /api/coordinator/autonomy response: %+v", st)
 	}
-	if st.Hedwig.DecisionCount != 0 || st.Hedwig.Degraded {
+	if st.Hedwig.DecisionCount != 0 || st.Hedwig.Degraded || st.Hedwig.EvalFailures != 0 || st.Hedwig.TestGuardFindings != 0 {
 		t.Fatalf("expected neutral non-degraded hedwig summary on fresh fixture, got %+v", st.Hedwig)
-	}
-	if st.Hedwig.RubberStampRisk != coord.HedwigRubberStampLow {
-		t.Fatalf("expected low rubber_stamp_risk, got %+v", st.Hedwig)
 	}
 }
 
-func seedFastOperatorApprovalsCoord(t *testing.T, f *mergeFixture, count int) {
+func seedTestGuardFailureCoord(t *testing.T, f *mergeFixture) {
 	t.Helper()
 	ctx := t.Context()
-	now := time.Now().UTC().Add(-2 * time.Minute)
-	for i := range count {
-		taskID := uuid.NewString()
-		bodyRef := fmt.Sprintf("sha256:coord-hedwig-%d-%s", i, taskID[:8])
-		mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.task (id, kind, title, owner_id) VALUES ($1::uuid, 'work', $2, 'operator')`, taskID, fmt.Sprintf("Fast review %d", i))
-		mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.criterion (task_id, code, revision, meaning) VALUES ($1::uuid, 'R1', 1, 'C')`, taskID)
-		mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.plan (task_id, rev, body_ref) VALUES ($1::uuid, 1, $2)`, taskID, bodyRef)
-		mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.plan_part (task_id, plan_rev, part) VALUES ($1::uuid, 1, 'R1')`, taskID)
-		mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.part_criterion (task_id, plan_rev, part, code, revision) VALUES ($1::uuid, 1, 'R1', 'R1', 1)`, taskID)
-		reqAt := now.Add(time.Duration(i*15) * time.Second)
-		decAt := reqAt.Add(5 * time.Second)
-		var reqID int64
-		if err := f.app.db.QueryRow(ctx,
-			`INSERT INTO ctx_next.review_request (task_id, plan_rev, reviewer, requested_by, artifact_ref, requested_at)
-			 VALUES ($1::uuid, 1, 'operator', 'agent', $2, $3) RETURNING id`,
-			taskID, bodyRef, reqAt,
-		).Scan(&reqID); err != nil {
-			t.Fatalf("insert review_request: %v", err)
-		}
-		mustExec(t, ctx, f.app.db,
-			`INSERT INTO ctx_next.decision (request_id, actor_id, verdict, decided_at) VALUES ($1, 'operator', 'approve', $2)`,
-			reqID, decAt,
-		)
-	}
+	taskID := uuid.NewString()
+	bodyRef := fmt.Sprintf("sha256:coord-tg-%s", taskID[:8])
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.task (id, kind, title, owner_id) VALUES ($1::uuid, 'work', 'TestGuard incident', 'operator')`, taskID)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.item (task_id, repo, branch) VALUES ($1::uuid, 'demo', 'main')`, taskID)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.criterion (task_id, code, revision, meaning) VALUES ($1::uuid, 'R1', 1, 'C')`, taskID)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.plan (task_id, rev, body_ref) VALUES ($1::uuid, 1, $2)`, taskID, bodyRef)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.plan_part (task_id, plan_rev, part) VALUES ($1::uuid, 1, 'R1')`, taskID)
+	mustExec(t, ctx, f.app.db, `INSERT INTO ctx_next.part_criterion (task_id, plan_rev, part, code, revision) VALUES ($1::uuid, 1, 'R1', 'R1', 1)`, taskID)
+	mustExec(t, ctx, f.app.db,
+		`INSERT INTO ctx_next.test_guard_outcome (task_id, plan_rev, part, base_sha, head_sha, passed, findings_digest, findings, observed_at)
+		 VALUES ($1::uuid, 1, 'R1', 'base', 'head', false, 'digest-coord-1', '[]'::jsonb, now())`,
+		taskID,
+	)
 }
 
 func validEvalScenarioReportCoord(sha, tree string) string {
@@ -291,26 +244,26 @@ func TestChiefAndA4WireLiveHedwigPolicies(t *testing.T) {
 		Action: "critical", Task: taskID, Plan: 1, Part: "R1", Change: "A3 Hedwig check", Body: "Critical change",
 	})
 
-	// Seed 5 rapid operator approvals to activate live Hedwig high rubber-stamp risk.
-	seedFastOperatorApprovalsCoord(t, f, 5)
+	// Seed an unwaived test-guard failure to activate live objective agent reliability guard.
+	seedTestGuardFailureCoord(t, f)
 
 	// 1. Under a3 + hedwig_policy=pause, Chief gate execution MUST block perimeter plan & A3 critical!
 	putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
 		ControlLevel: strPtr(coordination.ControlLevelA3), HedwigPolicy: strPtr(coord.HedwigPolicyPause), AuditSamplePct: intPtr(0),
 	})
-	f.app.coordination().SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Try perimeter under fatigue", "gate:hedwig:perim-pause", taskKey, "Approve perimeter",
+	f.app.coordination().SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Try perimeter under incident", "gate:hedwig:perim-pause", taskKey, "Approve perimeter",
 		coordinator.GateDecisionPayload{Gate: "A2", Action: coordinator.GateActionApprovePlan, RequestID: perimPlan.Request}, nil))
 	wakePerim, err := f.app.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: "approve perimeter"})
 	if err != nil || len(wakePerim.Cards) != 1 || wakePerim.Cards[0].Status != coordinator.CardStatusPending ||
-		!strings.Contains(wakePerim.Cards[0].DecisionNote, coord.AntiRubberStampGuardReasonCode) {
+		!strings.Contains(wakePerim.Cards[0].DecisionNote, coord.AgentReliabilityGuardReasonCode) {
 		t.Fatalf("Chief perimeter plan must be blocked by live Hedwig pause: err=%v cards=%+v", err, wakePerim.Cards)
 	}
 
-	f.app.coordination().SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Try critical under fatigue", "gate:hedwig:crit-pause", taskKey, "Approve critical",
+	f.app.coordination().SetCoordinatorChiefExecutor(fakeGateDecisionExecutor(t, "Try critical under incident", "gate:hedwig:crit-pause", taskKey, "Approve critical",
 		coordinator.GateDecisionPayload{Gate: "A3", Action: coordinator.GateActionApproveCritical, LetterID: critRes.Letter, TaskKey: taskKey}, nil))
 	wakeCrit, err := f.app.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: "approve critical"})
 	if err != nil || len(wakeCrit.Cards) != 1 || wakeCrit.Cards[0].Status != coordinator.CardStatusPending ||
-		!strings.Contains(wakeCrit.Cards[0].DecisionNote, coord.AntiRubberStampGuardReasonCode) {
+		!strings.Contains(wakeCrit.Cards[0].DecisionNote, coord.AgentReliabilityGuardReasonCode) {
 		t.Fatalf("Chief A3 critical must be blocked by live Hedwig pause: err=%v cards=%+v", err, wakeCrit.Cards)
 	}
 
@@ -322,7 +275,7 @@ func TestChiefAndA4WireLiveHedwigPolicies(t *testing.T) {
 		coordinator.GateDecisionPayload{Gate: "A3", Action: coordinator.GateActionApproveCritical, LetterID: critRes.Letter, TaskKey: taskKey}, nil))
 	wakeWarn, err := f.app.coordination().ChiefEngine().Wake(ctx, coordination.CoordinatorChiefWakeRequest{Instruction: "approve critical warn"})
 	if err != nil || len(wakeWarn.Cards) != 1 || wakeWarn.Cards[0].Status != coordinator.CardStatusAutoExecuted ||
-		!strings.Contains(wakeWarn.Cards[0].DecisionNote, coord.AntiRubberStampGuardReasonCode) {
+		!strings.Contains(wakeWarn.Cards[0].DecisionNote, coord.AgentReliabilityGuardReasonCode) {
 		t.Fatalf("Chief A3 critical under hedwig_policy=warn must auto-execute with warning: err=%v cards=%+v", err, wakeWarn.Cards)
 	}
 
@@ -332,7 +285,6 @@ func TestChiefAndA4WireLiveHedwigPolicies(t *testing.T) {
 		ControlLevel: strPtr(coordination.ControlLevelA4), HedwigPolicy: strPtr(coord.HedwigPolicyPause),
 		AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
 	})
-	// Disable Chief so submit flows straight into system A2/A4 path too; approve plan with off then re-enable pause for A4.
 	q := dbgen.New(f.app.db)
 	_, _ = q.CoordinatorChiefUpdateSettings(ctx, dbgen.CoordinatorChiefUpdateSettingsParams{
 		ChiefEnabled: false, ChiefProfile: "claude", IntakeProfile: "claude",
@@ -353,12 +305,9 @@ func TestChiefAndA4WireLiveHedwigPolicies(t *testing.T) {
 		ControlLevel: strPtr(coordination.ControlLevelA4), HedwigPolicy: strPtr(coord.HedwigPolicyPause),
 		AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(0),
 	})
-	// Submit touches internal/security/ -> live Hedwig pause blocks A4 auto-merge!
 	subReq, sha := submitGreenPartCoord(t, f, tA4, "feat/hedwig-a4", "main", "internal/security/hedwig_test.go", "package security\n")
-	// Even if operator approves A2 submit manually, SchedulePostCommitA4 triggers A4 check which MUST be blocked by live Hedwig pause!
 	postActionRes(t, f, Command{Action: "approve", ID: subReq, Body: "ok"})
 	f.app.coordination().AutonomyEngine().SchedulePostCommitA4(
-		// Exercise live A4 gate directly through queueA4AutoMerge path.
 		makeA4SecurityCandidate(tA4, subReq, sha),
 	)
 	deadline := time.Now().Add(5 * time.Second)
@@ -366,7 +315,7 @@ func TestChiefAndA4WireLiveHedwigPolicies(t *testing.T) {
 	for time.Now().Before(deadline) {
 		st := getAutonomyStatus(t, f)
 		for _, entry := range st.AuditLog {
-			if entry.Stage == "A4" && entry.RequestID == subReq && strings.Contains(entry.Reason, coord.AntiRubberStampGuardReasonCode) {
+			if entry.Stage == "A4" && entry.RequestID == subReq && strings.Contains(entry.Reason, coord.AgentReliabilityGuardReasonCode) {
 				foundBlocked = true
 				break
 			}

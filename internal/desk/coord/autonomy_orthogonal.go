@@ -358,7 +358,7 @@ func collectAutonomyBlockersByAxes(autoStage, maxRisk string, in AutonomyGateInp
 	return b
 }
 
-func applyHedwigPolicy(dec AutonomyDecision, check AntiRubberStampCheck, policy string) AutonomyDecision {
+func applyHedwigPolicy(dec AutonomyDecision, check AgentReliabilityCheck, policy string) AutonomyDecision {
 	if !dec.Allowed || !check.BlockAutoDelegation {
 		return dec
 	}
@@ -366,16 +366,16 @@ func applyHedwigPolicy(dec AutonomyDecision, check AntiRubberStampCheck, policy 
 	case HedwigPolicyOff:
 		return dec
 	case HedwigPolicyWarn:
-		warn := AntiRubberStampGuardReasonCode
-		if check.PromptReason != "" {
-			warn = fmt.Sprintf("%s: %s", AntiRubberStampGuardReasonCode, check.PromptReason)
+		warn := AgentReliabilityGuardReasonCode
+		if check.Reason != "" {
+			warn = fmt.Sprintf("%s: %s", AgentReliabilityGuardReasonCode, check.Reason)
 		}
 		dec.Reason = fmt.Sprintf("%s (предупреждение Hedwig: %s)", dec.Reason, warn)
 		return dec
 	default:
-		blocker := AntiRubberStampGuardReasonCode
-		if check.PromptReason != "" {
-			blocker = fmt.Sprintf("%s: %s", AntiRubberStampGuardReasonCode, check.PromptReason)
+		blocker := AgentReliabilityGuardReasonCode
+		if check.Reason != "" {
+			blocker = fmt.Sprintf("%s: %s", AgentReliabilityGuardReasonCode, check.Reason)
 		}
 		dec.Allowed = false
 		dec.Reason = blocker

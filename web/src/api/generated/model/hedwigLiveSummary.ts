@@ -7,16 +7,17 @@
 
 export interface HedwigLiveSummary {
   agreement_rate: number;
-  cooldown_recommended: boolean;
+  clean_streak: number;
   decision_count: number;
   degraded: boolean;
   direction?: string;
+  eval_failures: number;
   false_positive_rate: number;
-  median_review_sec: number;
   /** @nullable */
   reasons?: string[] | null;
-  return_count: number;
-  rubber_stamp_rate: number;
-  rubber_stamp_risk: string;
+  recent_returns: number;
+  recommendation?: string;
+  spec_test_conflicts: number;
   suggested_level?: string;
+  test_guard_findings: number;
 }
