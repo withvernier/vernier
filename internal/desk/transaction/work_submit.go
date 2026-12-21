@@ -286,7 +286,7 @@ func (w Work) maybeAutoAcceptSubmit(taskID string, c Command, out *Result) {
 		return
 	}
 	in, sha := w.BuildSubmitAutonomyInput(taskID, c, sub)
-	dec := coord.EvaluateAutonomyGate(cfg, in)
+	dec, _ := evaluateAutonomyGateWithLiveHedwig(w.Context, q, cfg, in, in.Paths)
 	RecordAutonomyDecisionLog(w.Context, q, taskID, in.TaskKey, sub.Part, int(sub.PlanRev), out.Request, "A2", sha, "", sub.Branch, cfg.AutonomyMode, in.Risk, dec)
 	if !dec.Allowed {
 		return
