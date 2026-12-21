@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 	"vernier/internal/desk/coord"
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/deskkit"
@@ -189,6 +190,21 @@ func LoadAutonomySettingsWithChief(ctx context.Context, q *dbgen.Queries) (coord
 func loadAutonomySettings(ctx context.Context, q *dbgen.Queries) (coord.AutonomySettings, bool) {
 	cfg, _, ok := LoadAutonomySettingsWithChief(ctx, q)
 	return cfg, ok
+}
+
+func evaluateAutonomyGateWithLiveHedwig(
+	ctx context.Context,
+	q *dbgen.Queries,
+	cfg coord.AutonomySettings,
+	in coord.AutonomyGateInput,
+	touchedPaths []string,
+) (coord.AutonomyDecision, coord.AntiRubberStampCheck) {
+	level := cfg.ControlLevel
+	if strings.TrimSpace(level) == "" {
+		level = cfg.AutonomyMode
+	}
+	sig := loadLiveHedwigSignals(ctx, q, level, time.Now().UTC())
+	return coord.EvaluateAutonomyGateWithHedwig(cfg, in, sig, touchedPaths)
 }
 
 func RecordAutonomyDecisionLog(ctx context.Context, q *dbgen.Queries, taskID, taskKey, partKey string, planRev int, reqID int64, stage, sha, srcBranch, tgtBranch, mode string, risk reviewpolicy.RiskTier, dec coord.AutonomyDecision) {

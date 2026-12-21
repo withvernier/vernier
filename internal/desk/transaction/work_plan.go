@@ -288,12 +288,12 @@ func (w Work) maybeAutoAcceptPlan(taskID string, c Command, out *Result) {
 	hasA1, _ := q.AutonomyHasOpenA1Blocker(w.Context, taskID)
 	tainted, _ := q.AutonomyHasTaskTaint(w.Context, dbgen.AutonomyHasTaskTaintParams{TaskID: taskID, RunID: c.Run})
 	taskKey := fmt.Sprintf("VRN-%d", planCtx.Number)
-	dec := coord.EvaluateAutonomyGate(cfg, coord.AutonomyGateInput{
+	dec, _ := evaluateAutonomyGateWithLiveHedwig(w.Context, q, cfg, coord.AutonomyGateInput{
 		Stage: "A2", ItemKind: "plan", TaskID: taskID, TaskKey: taskKey,
 		PlanVersion: int(planCtx.PlanRev), RequestID: out.Request,
 		Risk: risk.Tier, Paths: allPaths, Tainted: tainted, HasOpenA1: hasA1, HasOpenL1: hasA1,
 		PreflightWarnings: planning.CountBlockingWarnings(out.Warnings),
-	})
+	}, allPaths)
 	RecordAutonomyDecisionLog(w.Context, q, taskID, taskKey, "", int(planCtx.PlanRev), out.Request, "A2", "", "", planCtx.Branch, cfg.AutonomyMode, risk.Tier, dec)
 	if !dec.Allowed {
 		return
