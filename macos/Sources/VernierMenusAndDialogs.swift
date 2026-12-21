@@ -12,30 +12,18 @@ extension VernierAppDelegate {
     ) {
         let hostWindow = targetWindow ?? activeController?.window
         if let hostWindow, hostWindow.isVisible {
-            if let completion {
-                alert.beginSheetModal(for: hostWindow, completionHandler: completion)
-            } else {
-                alert.beginSheetModal(for: hostWindow)
-            }
+            if let completion { alert.beginSheetModal(for: hostWindow, completionHandler: completion) }
+            else { alert.beginSheetModal(for: hostWindow) }
         } else {
-            let response = alert.runModal()
-            completion?(response)
+            completion?(alert.runModal())
         }
     }
 
     // MARK: - Native Menu Actions
 
-    @objc func menuReload() {
-        activeController?.reload()
-    }
-
-    @objc func menuRestartServer() {
-        activeController?.bootDesk(forceRestart: true)
-    }
-
-    @objc func menuRebuildAndRelaunch() {
-        requestRebuildAndRelaunch()
-    }
+    @objc func menuReload() { activeController?.reload() }
+    @objc func menuRestartServer() { activeController?.bootDesk(forceRestart: true) }
+    @objc func menuRebuildAndRelaunch() { requestRebuildAndRelaunch() }
 
     func requestRebuildAndRelaunch(from targetController: VernierProjectWindowController? = nil) {
         guard !isRebuilding else { return }
@@ -44,8 +32,7 @@ extension VernierAppDelegate {
         NSApp.activate(ignoringOtherApps: true)
 
         let manager = target?.deskManager ?? DeskProcessManager()
-        let openCandidates = windowRegistry.openRepoPaths
-        guard let sourceRepo = manager.canRebuildFromRepo(extraCandidates: openCandidates) else {
+        guard let sourceRepo = manager.canRebuildFromRepo(extraCandidates: windowRegistry.openRepoPaths) else {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = VernierL10n.t("alert.rebuild.repoNotFound.title")
@@ -63,29 +50,17 @@ extension VernierAppDelegate {
                 self.executeRebuildAndRelaunch(target: target, sourceRepo: sourceRepo)
                 return
             }
-            self.presentActiveRunsRebuildAlert(
-                activeRunsCount: activeRunsCount,
-                sourceRepo: sourceRepo,
-                target: target
-            )
+            self.presentActiveRunsRebuildAlert(activeRunsCount: activeRunsCount, sourceRepo: sourceRepo, target: target)
         }
     }
 
     private func presentActiveRunsRebuildAlert(
-        activeRunsCount: Int,
-        sourceRepo: String,
-        target: VernierProjectWindowController?
+        activeRunsCount: Int, sourceRepo: String, target: VernierProjectWindowController?
     ) {
         let confirm = NSAlert()
         confirm.alertStyle = .warning
-        confirm.messageText = VernierL10n.t(
-            "alert.rebuild.activeRuns.title",
-            args: ["runs": formatActiveRunsCount(activeRunsCount)]
-        )
-        confirm.informativeText = makeActiveRunsRebuildWarningText(
-            activeRunsCount: activeRunsCount,
-            sourceRepo: sourceRepo
-        )
+        confirm.messageText = VernierL10n.t("alert.rebuild.activeRuns.title", args: ["runs": formatActiveRunsCount(activeRunsCount)])
+        confirm.informativeText = makeActiveRunsRebuildWarningText(activeRunsCount: activeRunsCount, sourceRepo: sourceRepo)
         let cancelButton = confirm.addButton(withTitle: VernierL10n.t("common.cancel"))
         cancelButton.keyEquivalent = "\u{1b}"
         let rebuildButton = confirm.addButton(withTitle: VernierL10n.t("alert.rebuild.activeRuns.confirm"))
@@ -103,9 +78,7 @@ extension VernierAppDelegate {
 
     private func makeActiveRunsRebuildWarningText(activeRunsCount: Int, sourceRepo: String) -> String {
         let allRuns = windowRegistry.orderedControllers.flatMap(\.menuActiveRunItems)
-        let labels = allRuns.prefix(4).map { item -> String in
-            item.subtitle.isEmpty ? item.code : "\(item.code) \(item.subtitle)"
-        }
+        let labels = allRuns.prefix(4).map { $0.subtitle.isEmpty ? $0.code : "\($0.code) \($0.subtitle)" }
         let activeTasksLine: String
         if !labels.isEmpty {
             let extra = allRuns.count - labels.count
@@ -123,10 +96,7 @@ extension VernierAppDelegate {
         )
     }
 
-    private func executeRebuildAndRelaunch(
-        target: VernierProjectWindowController?,
-        sourceRepo: String
-    ) {
+    private func executeRebuildAndRelaunch(target: VernierProjectWindowController?, sourceRepo: String) {
         if let target {
             target.activeDeskURL = nil
             target.renderBootScreen(
@@ -139,8 +109,7 @@ extension VernierAppDelegate {
         let extraCandidates = [sourceRepo] + windowRegistry.openRepoPaths
         Task { @MainActor [weak self, weak target] in
             guard let self else { return }
-            let res = await manager.rebuildAndRelaunchFromRepo(extraCandidates: extraCandidates)
-            switch res {
+            switch await manager.rebuildAndRelaunchFromRepo(extraCandidates: extraCandidates) {
             case .success:
                 self.windowRegistry.stopAllForTermination()
                 NSApp.terminate(nil)
@@ -156,24 +125,16 @@ extension VernierAppDelegate {
     }
 
     @objc func menuChooseRepository() {
-        presentRepositoryChooser(
-            title: VernierL10n.t("dialog.chooseRepo.title"),
-            closeDemoIfPresent: true
-        )
+        presentRepositoryChooser(title: VernierL10n.t("dialog.chooseRepo.title"), closeDemoIfPresent: true)
     }
 
     @objc func openRepositoryInNewWindow(_ sender: Any?) {
-        presentRepositoryChooser(
-            title: VernierL10n.t("dialog.openRepoNewWindow.title"),
-            closeDemoIfPresent: false
-        )
+        presentRepositoryChooser(title: VernierL10n.t("dialog.openRepoNewWindow.title"), closeDemoIfPresent: false)
     }
 
     private func presentRepositoryChooser(title: String, closeDemoIfPresent: Bool) {
         let hostWindow = activeController?.window
-        if let hostWindow, hostWindow.isVisible {
-            hostWindow.makeKeyAndOrderFront(nil)
-        }
+        if let hostWindow, hostWindow.isVisible { hostWindow.makeKeyAndOrderFront(nil) }
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.title = title
@@ -189,11 +150,8 @@ extension VernierAppDelegate {
             guard let self, resp == .OK, let url = panel.url else { return }
             self.windowRegistry.openOrFocus(repoPath: url.path, closeDemoIfPresent: closeDemoIfPresent)
         }
-        if let hostWindow, hostWindow.isVisible {
-            panel.beginSheetModal(for: hostWindow, completionHandler: handleSelection)
-        } else {
-            panel.begin(completionHandler: handleSelection)
-        }
+        if let hostWindow, hostWindow.isVisible { panel.beginSheetModal(for: hostWindow, completionHandler: handleSelection) }
+        else { panel.begin(completionHandler: handleSelection) }
     }
 
     @objc func menuOpenRecentRepo(_ sender: NSMenuItem) {
@@ -201,9 +159,7 @@ extension VernierAppDelegate {
         windowRegistry.openOrFocus(repoPath: path, closeDemoIfPresent: true)
     }
 
-    @objc func menuOpenDemoMode() {
-        windowRegistry.openOrFocusDemo()
-    }
+    @objc func menuOpenDemoMode() { windowRegistry.openOrFocusDemo() }
 
     @objc func menuInstallCLI() {
         let hostWindow = activeController?.window
@@ -284,90 +240,77 @@ extension VernierAppDelegate {
         let alert = NSAlert()
         alert.messageText = VernierL10n.t("settings.title")
         alert.informativeText = VernierL10n.t("settings.info")
-        alert.addButton(withTitle: VernierL10n.t("settings.saveApply"))
+        let saveButton = alert.addButton(withTitle: VernierL10n.t("settings.saveApply"))
         alert.addButton(withTitle: VernierL10n.t("common.cancel"))
 
-        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 380, height: 172))
+        let initial = SettingsSnapshot(
+            mode: manager.serverMode,
+            port: manager.port,
+            url: manager.externalURL.absoluteString,
+            repo: targetController?.repoPath ?? manager.repoPath,
+            liveUI: manager.devLiveUIDir,
+            launchAtLogin: isLaunchAtLoginEnabled
+        )
+        let modePicker = NSSegmentedControl(
+            labels: [VernierL10n.t("settings.mode.embedded"), VernierL10n.t("settings.mode.external")],
+            trackingMode: .selectOne, target: nil, action: nil
+        )
+        modePicker.selectedSegment = initial.mode == .managed ? 0 : 1
+        let (portGroup, portField) = makeSettingsField("settings.port.placeholder", value: "\(initial.port)")
+        let (urlGroup, urlField) = makeSettingsField("settings.url.placeholder", value: initial.url)
+        let (repoGroup, repoField) = makeSettingsField("settings.repo.placeholder", value: initial.repo)
+        let liveUICheck = NSButton(checkboxWithTitle: VernierL10n.t("settings.devLiveUI"), target: nil, action: nil)
+        liveUICheck.state = initial.liveUI ? .on : .off
+        let launchAtLoginCheck = NSButton(checkboxWithTitle: VernierL10n.t("settings.launchAtLogin"), target: nil, action: nil)
+        launchAtLoginCheck.state = initial.launchAtLogin ? .on : .off
+        launchAtLoginCheck.toolTip = launchAtLoginStatusDescription()
+
+        let stack = NSStackView(frame: NSRect(x: 0, y: 0, width: 380, height: 232))
         stack.orientation = .vertical
         stack.spacing = 8
         stack.alignment = .leading
-
-        let modePicker = NSSegmentedControl(
-            labels: [VernierL10n.t("settings.mode.embedded"), VernierL10n.t("settings.mode.external")],
-            trackingMode: .selectOne,
-            target: nil,
-            action: nil
-        )
-        let initialMode = manager.serverMode
-        modePicker.selectedSegment = initialMode == .managed ? 0 : 1
-
-        let portField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
-        portField.placeholderString = VernierL10n.t("settings.port.placeholder")
-        let initialPort = manager.port
-        portField.stringValue = "\(initialPort)"
-
-        let urlField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
-        urlField.placeholderString = VernierL10n.t("settings.url.placeholder")
-        let initialURL = manager.externalURL.absoluteString
-        urlField.stringValue = initialURL
-
-        let repoField = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
-        repoField.placeholderString = VernierL10n.t("settings.repo.placeholder")
-        let initialRepo = targetController?.repoPath ?? manager.repoPath
-        repoField.stringValue = initialRepo
-
-        let liveUICheck = NSButton(
-            checkboxWithTitle: VernierL10n.t("settings.devLiveUI"),
-            target: nil,
-            action: nil
-        )
-        let initialLiveUI = manager.devLiveUIDir
-        liveUICheck.state = initialLiveUI ? .on : .off
-
-        let launchAtLoginCheck = NSButton(
-            checkboxWithTitle: VernierL10n.t("settings.launchAtLogin"),
-            target: nil,
-            action: nil
-        )
-        let initialLaunchAtLogin = isLaunchAtLoginEnabled
-        launchAtLoginCheck.state = initialLaunchAtLogin ? .on : .off
-        launchAtLoginCheck.toolTip = launchAtLoginStatusDescription()
-
-        for view in [modePicker, portField, urlField, repoField, liveUICheck, launchAtLoginCheck] as [NSView] {
+        for view in [modePicker, portGroup, urlGroup, repoGroup, liveUICheck, launchAtLoginCheck] as [NSView] {
             stack.addArrangedSubview(view)
         }
         alert.accessoryView = stack
 
+        let validator = SettingsDialogValidator(
+            modePicker: modePicker, portField: portField, urlField: urlField,
+            repoField: repoField, liveUICheck: liveUICheck, saveButton: saveButton
+        )
         presentAlert(alert, over: targetController?.window) { [weak self, weak targetController] resp in
+            _ = validator
             guard let self, resp == .alertFirstButtonReturn else { return }
             self.applySettingsFromDialog(
-                target: targetController,
-                manager: manager,
-                initialMode: initialMode,
-                initialPort: initialPort,
-                initialURL: initialURL,
-                initialRepo: initialRepo,
-                initialLiveUI: initialLiveUI,
-                initialLaunchAtLogin: initialLaunchAtLogin,
+                target: targetController, manager: manager, initial: initial,
                 nextMode: modePicker.selectedSegment == 0 ? .managed : .external,
-                rawPort: portField.stringValue,
-                rawURL: urlField.stringValue,
-                rawRepo: repoField.stringValue,
-                nextLiveUI: liveUICheck.state == .on,
-                nextLaunchAtLogin: launchAtLoginCheck.state == .on
+                rawPort: portField.stringValue, rawURL: urlField.stringValue, rawRepo: repoField.stringValue,
+                nextLiveUI: liveUICheck.state == .on, nextLaunchAtLogin: launchAtLoginCheck.state == .on
             )
         }
+    }
+
+    private func makeSettingsField(_ labelKey: String, value: String) -> (NSStackView, NSTextField) {
+        let text = VernierL10n.t(labelKey)
+        let caption = NSTextField(labelWithString: text)
+        caption.font = .systemFont(ofSize: 11, weight: .medium)
+        caption.textColor = .secondaryLabelColor
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 380, height: 24))
+        field.placeholderString = text
+        field.stringValue = value
+        field.setAccessibilityLabel(text)
+        field.widthAnchor.constraint(equalToConstant: 380).isActive = true
+        let group = NSStackView(views: [caption, field])
+        group.orientation = .vertical
+        group.alignment = .leading
+        group.spacing = 2
+        return (group, field)
     }
 
     private func applySettingsFromDialog(
         target: VernierProjectWindowController?,
         manager: DeskProcessManager,
-        initialMode: DeskLaunchMode,
-        initialPort: Int,
-        initialURL: String,
-        initialRepo: String,
-        initialLiveUI: Bool,
-        initialLaunchAtLogin: Bool,
+        initial: SettingsSnapshot,
         nextMode: DeskLaunchMode,
         rawPort: String,
         rawURL: String,
@@ -375,65 +318,44 @@ extension VernierAppDelegate {
         nextLiveUI: Bool,
         nextLaunchAtLogin: Bool
     ) {
-        let parsedPort: Int?
-        if let parsed = Int(rawPort.trimmingCharacters(in: .whitespacesAndNewlines)),
-           DeskProcessHelpers.validPortRange.contains(parsed) {
-            parsedPort = parsed
-        } else {
-            parsedPort = nil
-        }
-        let nextPort = parsedPort ?? initialPort
-        let trimmedURL = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let validURL = DeskProcessManager.validatedHTTPURL(trimmedURL)
-        let nextURL = validURL?.absoluteString ?? initialURL
+        let parsedPort = Int(rawPort.trimmingCharacters(in: .whitespacesAndNewlines))
+            .flatMap { DeskProcessHelpers.validPortRange.contains($0) ? $0 : nil }
+        let nextPort = parsedPort ?? initial.port
+        let validURL = DeskProcessManager.validatedHTTPURL(rawURL.trimmingCharacters(in: .whitespacesAndNewlines))
+        let nextURL = validURL?.absoluteString ?? initial.url
         let resolvedExternalURL = validURL ?? manager.externalURL
         let nextRepo = rawRepo.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        let launchChanged = nextLaunchAtLogin != initialLaunchAtLogin
+        let launchChanged = nextLaunchAtLogin != initial.launchAtLogin
         var loginResult: LaunchAtLoginResult?
         if launchChanged {
             loginResult = applyLaunchAtLogin(nextLaunchAtLogin)
             syncLaunchAtLoginMenuItem()
         }
 
-        let serverSettingsChanged =
-            nextMode != initialMode
-            || nextPort != initialPort
-            || nextURL != initialURL
-            || nextRepo != initialRepo
-            || nextLiveUI != initialLiveUI
-
+        let serverSettingsChanged = nextMode != initial.mode || nextPort != initial.port
+            || nextURL != initial.url || nextRepo != initial.repo || nextLiveUI != initial.liveUI
         if serverSettingsChanged || !launchChanged {
-            let opensOtherWindow =
-                nextMode == .external
-                || target == nil
-                || target?.isExternal == true
-                || nextRepo != initialRepo
+            let opensOtherWindow = nextMode == .external || target == nil
+                || target?.isExternal == true || nextRepo != initial.repo
             let settingsTarget = opensOtherWindow ? DeskProcessManager() : manager
             settingsTarget.serverMode = nextMode
-            if let parsedPort, !opensOtherWindow || parsedPort != initialPort || target == nil {
+            if let parsedPort, !opensOtherWindow || parsedPort != initial.port || target == nil {
                 settingsTarget.port = parsedPort
             }
-            if let validURL {
-                settingsTarget.externalURL = validURL
-            }
+            if let validURL { settingsTarget.externalURL = validURL }
             settingsTarget.devLiveUIDir = nextLiveUI
 
             if nextMode == .external {
                 windowRegistry.openOrFocusExternal(url: resolvedExternalURL)
             } else if opensOtherWindow {
-                if nextRepo.isEmpty {
-                    windowRegistry.openOrFocusDemo()
-                } else {
-                    windowRegistry.openOrFocus(repoPath: nextRepo, closeDemoIfPresent: target?.isDemo == true)
-                }
+                if nextRepo.isEmpty { windowRegistry.openOrFocusDemo() }
+                else { windowRegistry.openOrFocus(repoPath: nextRepo, closeDemoIfPresent: target?.isDemo == true) }
             } else {
                 target?.bootDesk(forceRestart: true)
             }
         }
-        if let loginResult {
-            presentLaunchAtLoginNoticeIfNeeded(loginResult, over: activeController?.window)
-        }
+        if let loginResult { presentLaunchAtLoginNoticeIfNeeded(loginResult, over: activeController?.window) }
     }
 
     func rebuildRecentReposMenu(locale: String? = nil) {
@@ -564,7 +486,7 @@ extension VernierAppDelegate {
         viewMenu.addCommand(t("menu.view.reload"), symbol: "arrow.clockwise", action: #selector(menuReload), key: "r")
         viewMenu.addItem(.separator())
         viewMenu.addCommand(t("menu.view.actualSize"), symbol: "1.magnifyingglass", action: #selector(menuZoomReset), key: "0")
-        viewMenu.addCommand(t("menu.view.zoomIn"), symbol: "plus.magnifyingglass", action: #selector(menuZoomIn), key: "+")
+        viewMenu.addCommand(t("menu.view.zoomIn"), symbol: "plus.magnifyingglass", action: #selector(menuZoomIn), key: "=")
         viewMenu.addCommand(t("menu.view.zoomOut"), symbol: "minus.magnifyingglass", action: #selector(menuZoomOut), key: "-")
         viewMenu.addItem(.separator())
         let themeItem = viewMenu.addCommand(t("menu.view.toggleTheme"), symbol: "circle.lefthalf.filled", action: #selector(menuToggleTheme), key: "T")
@@ -584,5 +506,56 @@ extension VernierAppDelegate {
         winMenu.addCommand(t("menu.window.close"), symbol: "xmark.circle", action: #selector(NSWindow.performClose(_:)), key: "w")
         winItem.submenu = winMenu
         return (winItem, winMenu)
+    }
+}
+
+private struct SettingsSnapshot {
+    let mode: DeskLaunchMode
+    let port: Int
+    let url: String
+    let repo: String
+    let liveUI: Bool
+    let launchAtLogin: Bool
+}
+
+@MainActor
+private final class SettingsDialogValidator: NSObject, NSTextFieldDelegate {
+    private let modePicker: NSSegmentedControl
+    private let portField: NSTextField
+    private let urlField: NSTextField
+    private let repoField: NSTextField
+    private let liveUICheck: NSButton
+    private let saveButton: NSButton
+
+    init(
+        modePicker: NSSegmentedControl, portField: NSTextField, urlField: NSTextField,
+        repoField: NSTextField, liveUICheck: NSButton, saveButton: NSButton
+    ) {
+        self.modePicker = modePicker
+        self.portField = portField
+        self.urlField = urlField
+        self.repoField = repoField
+        self.liveUICheck = liveUICheck
+        self.saveButton = saveButton
+        super.init()
+        modePicker.target = self
+        modePicker.action = #selector(refresh)
+        portField.delegate = self
+        urlField.delegate = self
+        refresh()
+    }
+
+    func controlTextDidChange(_ obj: Notification) { refresh() }
+
+    @objc private func refresh() {
+        let embedded = modePicker.selectedSegment == 0
+        portField.isEnabled = embedded
+        repoField.isEnabled = embedded
+        liveUICheck.isEnabled = embedded
+        urlField.isEnabled = !embedded
+        let raw = (embedded ? portField : urlField).stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        saveButton.isEnabled = embedded
+            ? Int(raw).map { DeskProcessHelpers.validPortRange.contains($0) } ?? false
+            : DeskProcessManager.validatedHTTPURL(raw) != nil
     }
 }

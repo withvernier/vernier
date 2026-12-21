@@ -1,6 +1,4 @@
 import AppKit
-import AudioToolbox
-import CoreAudio
 @preconcurrency import AVFoundation
 import UniformTypeIdentifiers
 import WebKit
@@ -171,7 +169,15 @@ final class VernierMeetingRecorder: NSWindowController, NSWindowDelegate, WKNavi
     }
 
     private func beginLineRecording() {
-        guard #available(macOS 14.2, *) else { return }
+        guard #available(macOS 14.2, *) else {
+            showWindow(nil)
+            status.stringValue = Self.localized(
+                "Для записи системного аудио нужна macOS 14.2 или новее.",
+                "Line recording requires macOS 14.2 or later."
+            )
+            updateControls()
+            return
+        }
         do {
             let directory = try makeSession()
             let url = directory.appendingPathComponent("Источник.caf")
@@ -180,6 +186,7 @@ final class VernierMeetingRecorder: NSWindowController, NSWindowDelegate, WKNavi
             recorderURL = url
             session = directory
             input = nil
+            status.stringValue = Self.localized("Идёт запись системного аудио.", "Recording system audio.")
         } catch {
             showWindow(nil)
             status.stringValue = error.localizedDescription
@@ -195,10 +202,10 @@ final class VernierMeetingRecorder: NSWindowController, NSWindowDelegate, WKNavi
         stopLine = nil
         recorderURL = nil
         microphone?.stop()
-        input = url
         showWindow(nil)
         do {
             try line?()
+            input = url
             runAnalysis(audio: url, in: session)
         } catch {
             status.stringValue = error.localizedDescription
@@ -383,214 +390,4 @@ final class VernierMeetingRecorder: NSWindowController, NSWindowDelegate, WKNavi
         let url = navigationAction.request.url
         decisionHandler(url != nil && url == reportURL ? .allow : .cancel)
     }
-}
-
-@available(macOS 14.2, *)
-final class MeetingLineCapture {
-    private var tap = AudioObjectID(kAudioObjectUnknown)
-    private var device = AudioObjectID(kAudioObjectUnknown)
-    private var callback: AudioDeviceIOProcID?
-    private var file: ExtAudioFileRef?
-    private var writingError: OSStatus = noErr
-    private var receivedSignal = false
-    private var bytesPerFrame: UInt32 = 0
-    private var running = false
-
-    init(fileURL: URL) throws {
-        let description = CATapDescription(monoGlobalTapButExcludeProcesses: [])
-        description.name = "Vernier Line"
-        description.isPrivate = true
-        description.muteBehavior = .unmuted
-
-        do {
-            try Self.check(AudioHardwareCreateProcessTap(description, &tap))
-            var address = AudioObjectPropertyAddress(
-                mSelector: kAudioTapPropertyFormat, mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            var stream = AudioStreamBasicDescription()
-            var size = UInt32(MemoryLayout.size(ofValue: stream))
-            try Self.check(AudioObjectGetPropertyData(tap, &address, 0, nil, &size, &stream))
-            guard stream.mSampleRate > 0, stream.mChannelsPerFrame == 1, stream.mBytesPerFrame > 0 else {
-                throw MeetingRecorderError.lineFormat
-            }
-            bytesPerFrame = stream.mBytesPerFrame
-            try openFile(fileURL, stream: stream)
-
-            let subTap: [String: Any] = [kAudioSubTapUIDKey: description.uuid.uuidString, kAudioSubTapDriftCompensationKey: true]
-            let properties: [String: Any] = [
-                kAudioAggregateDeviceNameKey: "Vernier Line", kAudioAggregateDeviceUIDKey: UUID().uuidString,
-                kAudioAggregateDeviceIsPrivateKey: true,
-                kAudioAggregateDeviceTapListKey: [subTap],
-            ]
-            try Self.check(AudioHardwareCreateAggregateDevice(properties as CFDictionary, &device))
-            try Self.check(AudioDeviceCreateIOProcID(device, { _, _, input, _, _, _, data in
-                guard let data else { return noErr }
-                return Unmanaged<MeetingLineCapture>.fromOpaque(data).takeUnretainedValue().write(input)
-            }, Unmanaged.passUnretained(self).toOpaque(), &callback))
-            try Self.check(AudioDeviceStart(device, callback))
-            running = true
-        } catch {
-            _ = close()
-            throw error
-        }
-    }
-
-    deinit { _ = close() }
-
-    private func openFile(_ url: URL, stream: AudioStreamBasicDescription) throws {
-        var pcm = AudioStreamBasicDescription(
-            mSampleRate: stream.mSampleRate, mFormatID: kAudioFormatLinearPCM,
-            mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked,
-            mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
-            mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0
-        )
-        try Self.check(ExtAudioFileCreateWithURL(url as CFURL, kAudioFileCAFType, &pcm, nil, 0, &file))
-        guard let file else { throw MeetingRecorderError.lineFormat }
-        var input = stream
-        try Self.check(ExtAudioFileSetProperty(file, kExtAudioFileProperty_ClientDataFormat,
-                                             UInt32(MemoryLayout.size(ofValue: input)), &input))
-        try Self.check(ExtAudioFileWriteAsync(file, 0, nil))
-    }
-
-    // Only the Core Audio callback touches these counters until AudioDeviceStop returns.
-    private func write(_ input: UnsafePointer<AudioBufferList>) -> OSStatus {
-        guard writingError == noErr, let file, input.pointee.mNumberBuffers == 1,
-              let data = input.pointee.mBuffers.mData else { return noErr }
-        let frames = input.pointee.mBuffers.mDataByteSize / bytesPerFrame
-        guard frames > 0 else { return noErr }
-        writingError = ExtAudioFileWriteAsync(file, frames, input)
-        if !receivedSignal {
-            receivedSignal = UnsafeRawBufferPointer(start: data, count: Int(input.pointee.mBuffers.mDataByteSize))
-                .contains { $0 != 0 }
-        }
-        return noErr
-    }
-
-    func stop() throws {
-        try Self.check(close())
-        guard receivedSignal else { throw MeetingRecorderError.emptyLine }
-    }
-
-    private func close() -> OSStatus {
-        if let callback {
-            if running { AudioDeviceStop(device, callback) }
-            AudioDeviceDestroyIOProcID(device, callback)
-            self.callback = nil
-        }
-        running = false
-        if device != kAudioObjectUnknown {
-            AudioHardwareDestroyAggregateDevice(device)
-            device = AudioObjectID(kAudioObjectUnknown)
-        }
-        if tap != kAudioObjectUnknown {
-            AudioHardwareDestroyProcessTap(tap)
-            tap = AudioObjectID(kAudioObjectUnknown)
-        }
-        if let file {
-            let result = ExtAudioFileDispose(file)
-            if writingError == noErr { writingError = result }
-            self.file = nil
-        }
-        return writingError
-    }
-
-    private static func check(_ code: OSStatus) throws {
-        if code != noErr { throw NSError(domain: NSOSStatusErrorDomain, code: Int(code)) }
-    }
-}
-
-fileprivate enum MeetingCaptureSource { case microphone, line }
-
-final class MeetingRecorderWindow: NSPanel {
-    var dismiss: (() -> Void)?
-    override var canBecomeKey: Bool { true }
-    override var canBecomeMain: Bool { false }
-    override func cancelOperation(_ sender: Any?) { dismiss?() }
-}
-
-@MainActor
-final class VernierFloatingRecorder: NSObject {
-    let panel = MeetingRecorderWindow(contentRect: NSRect(x: 0, y: 0, width: 254, height: 58),
-                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
-    private let changeRecording: (MeetingCaptureSource) -> Void
-    private var mode: MeetingCaptureSource = .microphone
-    private var recording = false
-    private var busy = false
-    let record = NSButton()
-    let source = NSButton()
-
-    fileprivate init(changeRecording: @escaping (MeetingCaptureSource) -> Void) {
-        self.changeRecording = changeRecording
-        super.init()
-        panel.isReleasedWhenClosed = false
-        panel.isOpaque = false
-        panel.backgroundColor = .clear
-        panel.level = .floating
-        panel.isFloatingPanel = true
-        panel.hasShadow = true
-        panel.hidesOnDeactivate = false
-        panel.isMovableByWindowBackground = true
-        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
-        panel.title = VernierMeetingRecorder.title()
-        let backdrop = SearchBackdrop()
-        panel.contentView = backdrop
-        for button in [record, source] {
-            button.target = self
-            button.bezelStyle = .rounded
-            button.imagePosition = .imageLeading
-            button.font = .systemFont(ofSize: 13, weight: .medium)
-            button.controlSize = .large
-        }
-        record.action = #selector(toggleRecording)
-        source.action = #selector(toggleSource)
-        let controls = NSStackView(views: [record, source])
-        controls.distribution = .fillEqually
-        controls.spacing = 8
-        controls.translatesAutoresizingMaskIntoConstraints = false
-        backdrop.addSubview(controls)
-        NSLayoutConstraint.activate([
-            controls.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor, constant: 12),
-            controls.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor, constant: -12),
-            controls.centerYAnchor.constraint(equalTo: backdrop.centerYAnchor),
-        ])
-        panel.dismiss = { [weak self] in
-            guard let self, !self.recording else { return }
-            self.panel.orderOut(nil)
-        }
-        panel.initialFirstResponder = record
-        panel.center()
-        refresh(recording: false, busy: false)
-    }
-
-    func present() { panel.makeKeyAndOrderFront(nil) }
-
-    func refresh(recording: Bool, busy: Bool) {
-        self.recording = recording
-        self.busy = busy
-        record.title = recording ? VernierMeetingRecorder.localized("Стоп", "Stop")
-                                 : VernierMeetingRecorder.localized("Запись", "Record")
-        record.image = NSImage(systemSymbolName: recording ? "stop.fill" : "record.circle", accessibilityDescription: nil)
-        record.contentTintColor = recording ? .systemRed : .labelColor
-        record.isEnabled = recording || !busy
-        let microphone = mode == .microphone
-        source.title = microphone ? VernierMeetingRecorder.localized("Микрофон", "Microphone")
-                                  : VernierMeetingRecorder.localized("Линия", "Line")
-        source.image = NSImage(systemSymbolName: microphone ? "mic" : "speaker.wave.2", accessibilityDescription: nil)
-        source.toolTip = microphone ? VernierMeetingRecorder.localized("Переключить на звук Mac", "Switch to Mac audio")
-                                    : VernierMeetingRecorder.localized("Переключить на микрофон", "Switch to microphone")
-        if #available(macOS 14.2, *) { source.isEnabled = !recording && !busy }
-        else {
-            source.isEnabled = false
-            source.toolTip = VernierMeetingRecorder.localized("Для линии нужна macOS 14.2 или новее", "Line recording requires macOS 14.2 or later")
-        }
-    }
-
-    @objc private func toggleSource() {
-        guard source.isEnabled else { return }
-        mode = mode == .microphone ? .line : .microphone
-        refresh(recording: recording, busy: busy)
-    }
-
-    @objc private func toggleRecording() { changeRecording(mode) }
 }
