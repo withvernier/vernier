@@ -89,14 +89,16 @@ describe("use-desk-data SSE controller, batch rev progression, and knowledge map
   it("handles named event: update frames, ignores kind=connected, debounces bursts, and scopes /api/knowledge", async () => {
     const source = new FakeEventSource();
     let stateInvalidations = 0;
+    const stateRevs: Array<number | undefined> = [];
     let knowledgeInvalidations = 0;
     const connectionStates: boolean[] = [];
 
     const detach = attachDeskSSE(
       source,
       {
-        invalidateState: () => {
+        invalidateState: (minRev) => {
           stateInvalidations += 1;
+          stateRevs.push(minRev);
         },
         invalidateKnowledge: () => {
           knowledgeInvalidations += 1;
@@ -111,10 +113,16 @@ describe("use-desk-data SSE controller, batch rev progression, and knowledge map
     source.onopen?.(new Event("open"));
     expect(connectionStates).toEqual([true]);
 
-    // 1. Handshake event: update with kind: "connected" MUST NOT trigger invalidations
-    source.emitNamed("update", { rev: 100, kind: "connected" });
+    // 1. Handshake without rev MUST NOT trigger invalidations; handshake with rev forwards minRev to state only
+    source.emitNamed("update", { kind: "connected" });
     await wait(50);
     expect(stateInvalidations).toBe(0);
+    expect(knowledgeInvalidations).toBe(0);
+
+    source.emitNamed("update", { rev: 100, kind: "connected" });
+    await wait(50);
+    expect(stateInvalidations).toBe(1);
+    expect(stateRevs).toEqual([100]);
     expect(knowledgeInvalidations).toBe(0);
 
     // 2. Burst of non-git state events collapses into ONE state invalidation and ZERO knowledge invalidations
@@ -122,22 +130,25 @@ describe("use-desk-data SSE controller, batch rev progression, and knowledge map
     source.emitDefaultMessage({ rev: 101, kind: "mail" });
     source.emitNamed("update", { rev: 102, kind: "decision" });
     source.emitNamed("update", { rev: 103, kind: "state" });
-    expect(stateInvalidations).toBe(0);
-    await wait(50);
     expect(stateInvalidations).toBe(1);
+    await wait(50);
+    expect(stateInvalidations).toBe(2);
+    expect(stateRevs).toEqual([100, 103]);
     expect(knowledgeInvalidations).toBe(0);
 
     // 3. Burst containing a git/catalog event invalidates both state AND knowledge once
     source.emitNamed("update", { rev: 104, kind: "git" });
     source.emitNamed("update", { rev: 105, kind: "mail" });
     await wait(50);
-    expect(stateInvalidations).toBe(2);
+    expect(stateInvalidations).toBe(3);
+    expect(stateRevs).toEqual([100, 103, 105]);
     expect(knowledgeInvalidations).toBe(1);
 
     // 4. Fallback unnamed message still works
     source.emitDefaultMessage({ rev: 106, kind: "catalog" });
     await wait(50);
-    expect(stateInvalidations).toBe(3);
+    expect(stateInvalidations).toBe(4);
+    expect(stateRevs).toEqual([100, 103, 105, 106]);
     expect(knowledgeInvalidations).toBe(2);
 
     // 5. Cleanup cancels pending timer, removes update listener, and closes EventSource
@@ -147,7 +158,7 @@ describe("use-desk-data SSE controller, batch rev progression, and knowledge map
     expect(source.listeners.get("update")?.size ?? 0).toBe(0);
     expect(connectionStates[connectionStates.length - 1]).toBe(false);
     await wait(50);
-    expect(stateInvalidations).toBe(3);
+    expect(stateInvalidations).toBe(4);
     expect(knowledgeInvalidations).toBe(2);
 
     expect(shouldInvalidateKnowledgeForSSEKind("git")).toBe(true);
