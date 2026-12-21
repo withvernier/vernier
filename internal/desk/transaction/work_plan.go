@@ -58,6 +58,9 @@ func (w Work) planWithWarnings(c Command) (int64, []openspec.PlanPreflightWarnin
 	if err = w.normalizePlanCriteria(task, repo, number, rows); err != nil {
 		return 0, nil, err
 	}
+	if err = validatePlanOpenSpecDependencies(c.OpenSpec, rows); err != nil {
+		return 0, nil, err
+	}
 	warnings, err := w.evaluatePlanPreflightForTask(repo, branch, task, rows)
 	if err != nil {
 		return 0, warnings, err
@@ -134,6 +137,69 @@ func (w Work) normalizePlanCriteria(task, repo string, number int, rows []Criter
 		return err
 	}
 	return planning.NormalizeDepends(rows, number)
+}
+
+func validatePlanOpenSpecDependencies(bundle *openspec.Bundle, rows []Criteria) error {
+	if bundle == nil || len(bundle.Files) == 0 || len(rows) < 2 {
+		return nil
+	}
+	edges := make([]map[int]bool, len(rows))
+	for i, row := range rows {
+		edges[i] = make(map[int]bool)
+		for _, dep := range row.Depends {
+			if planning.IsPart(dep) {
+				if target, err := strconv.Atoi(dep[1:]); err == nil && target >= 1 && target <= len(rows) {
+					edges[i][target-1] = true
+				}
+			}
+		}
+	}
+	for _, f := range bundle.Files {
+		var owners []int
+		for i, row := range rows {
+			if scopeCoversPath(row.Paths, f.Path) {
+				owners = append(owners, i)
+			}
+		}
+		if len(owners) == 0 {
+			continue
+		}
+		for i, row := range rows {
+			if scopeCoversPath(row.Paths, f.Path) {
+				continue
+			}
+			for _, owner := range owners {
+				edges[i][owner] = true
+			}
+		}
+	}
+	color := make([]int, len(rows))
+	var visit func(int) bool
+	visit = func(u int) bool {
+		color[u] = 1
+		for v := range edges[u] {
+			if color[v] == 1 || (color[v] == 0 && visit(v)) {
+				return true
+			}
+		}
+		color[u] = 2
+		return false
+	}
+	for i := range rows {
+		if color[i] == 0 && visit(i) {
+			return problem("Обнаружена циклическая зависимость между частями плана с учётом файлов OpenSpec: объедините владение закреплёнными файлами OpenSpec в одной части или уберите встречную зависимость")
+		}
+	}
+	return nil
+}
+
+func scopeCoversPath(scope []string, target string) bool {
+	for _, entry := range scope {
+		if entry == target || (strings.HasSuffix(entry, "/") && strings.HasPrefix(target, entry)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (w Work) savePlanParts(task string, rev int, repo, branch string, rows []Criteria, impact map[string]bool) error {

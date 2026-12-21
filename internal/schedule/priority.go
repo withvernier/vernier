@@ -2,9 +2,12 @@ package schedule
 
 import (
 	"cmp"
+	"fmt"
 	"math/bits"
 	"slices"
 	"strings"
+
+	"vernier/internal/openspec"
 )
 
 const mwisExactLimit = 24
@@ -177,6 +180,7 @@ func selectParts(s Snapshot, report *Report, byKey map[string]Task, derived []st
 			Part:        p.Part,
 			Plan:        p.Plan,
 			Repo:        p.Repo,
+			Branch:      p.Branch,
 			State:       p.State,
 			Paths:       p.Paths,
 			Depends:     p.Depends,
@@ -395,4 +399,150 @@ func mwisGreedy(comp []int, weights []int, adj [][]int) []bool {
 		}
 	}
 	return picked
+}
+
+func candidateConflicts(p Part, compatible []Part, derived []string) []Reason {
+	var reasons []Reason
+	if p.Repo != "" && len(p.Paths) > 0 {
+		for _, sel := range compatible {
+			if sel.Repo != p.Repo || len(sel.Paths) == 0 {
+				continue
+			}
+			if overlap := NonDerivedOverlappingPaths(p.Paths, sel.Paths, derived); len(overlap) > 0 {
+				reasons = append(reasons, Reason{
+					Code:    "path_conflict",
+					Message: fmt.Sprintf("общий путь %s с предложенной частью %s %s (ещё не запущена)", strings.Join(overlap, ", "), sel.Task, sel.Part),
+					Paths:   overlap,
+					Owner: &Owner{
+						Kind: "compatible_part",
+						Task: sel.Task,
+						Part: sel.Part,
+					},
+				})
+			}
+		}
+	}
+	return reasons
+}
+
+func unacceptedOpenSpecFiles(t Task, bundle *openspec.Bundle) []openspec.File {
+	out := make([]openspec.File, 0, len(bundle.Files))
+	for _, f := range bundle.Files {
+		accepted := false
+		for _, part := range t.Parts {
+			if part.State == "accepted" && ScopeCoversPath(part.Paths, f.Path) {
+				accepted = true
+				break
+			}
+		}
+		if !accepted {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// openSpecPartTier orders OpenSpec-owning parts deterministically: proposal (0) -> specs (1) -> other (2) -> non-owner (3).
+func openSpecPartTier(p PartSpec, bundle *openspec.Bundle) int {
+	tier := 3
+	for _, f := range bundle.Files {
+		if !ScopeCoversPath(p.Paths, f.Path) {
+			continue
+		}
+		if strings.HasSuffix(f.Path, "/proposal.md") {
+			return 0
+		}
+		if strings.Contains(f.Path, "/specs/") {
+			tier = 1
+		} else if tier > 2 {
+			tier = 2
+		}
+	}
+	return tier
+}
+
+func openSpecAllowedProviders(t Task, unaccepted []openspec.File, bundle *openspec.Bundle) map[string]map[string]bool {
+	parts := slices.Clone(t.Parts)
+	slices.SortFunc(parts, func(a, b PartSpec) int {
+		if d := PartOrder(a.Key) - PartOrder(b.Key); d != 0 {
+			return d
+		}
+		return strings.Compare(a.Key, b.Key)
+	})
+	tiers := make(map[string]int, len(parts))
+	accepted := make(map[string]bool, len(parts))
+	adj := make(map[string]map[string]bool, len(parts))
+	for _, p := range parts {
+		tiers[p.Key] = openSpecPartTier(p, bundle)
+		accepted[p.Key] = p.State == "accepted"
+		adj[p.Key] = make(map[string]bool)
+	}
+	taskKey := t.Key()
+	for _, p := range parts {
+		for _, raw := range p.Depends {
+			dep := strings.ToUpper(strings.TrimSpace(raw))
+			if taskPartKeyPattern.MatchString(dep) {
+				tk, pk, _ := strings.Cut(dep, ":")
+				if tk != taskKey {
+					continue
+				}
+				dep = pk
+			}
+			if partKeyPattern.MatchString(dep) && !accepted[dep] {
+				adj[p.Key][dep] = true
+			}
+		}
+	}
+	allowed := make(map[string]map[string]bool, len(parts))
+	for _, u := range parts {
+		for _, v := range parts {
+			if u.Key == v.Key || accepted[v.Key] || !openSpecPrecedes(v, u, tiers) {
+				continue
+			}
+			if !partNeedsOpenSpecFrom(u, v, unaccepted) || partReachable(adj, v.Key, u.Key) {
+				continue
+			}
+			adj[u.Key][v.Key] = true
+			if allowed[u.Key] == nil {
+				allowed[u.Key] = make(map[string]bool)
+			}
+			allowed[u.Key][v.Key] = true
+		}
+	}
+	return allowed
+}
+
+func openSpecPrecedes(a, b PartSpec, tiers map[string]int) bool {
+	if tiers[a.Key] != tiers[b.Key] {
+		return tiers[a.Key] < tiers[b.Key]
+	}
+	if pa, pb := PartOrder(a.Key), PartOrder(b.Key); pa != pb {
+		return pa < pb
+	}
+	return a.Key < b.Key
+}
+
+func partNeedsOpenSpecFrom(u, v PartSpec, files []openspec.File) bool {
+	for _, f := range files {
+		if !ScopeCoversPath(u.Paths, f.Path) && ScopeCoversPath(v.Paths, f.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+func partReachable(adj map[string]map[string]bool, start, target string) bool {
+	visited := map[string]bool{start: true}
+	for queue := []string{start}; len(queue) > 0; queue = queue[1:] {
+		for next := range adj[queue[0]] {
+			if next == target {
+				return true
+			}
+			if !visited[next] {
+				visited[next] = true
+				queue = append(queue, next)
+			}
+		}
+	}
+	return false
 }

@@ -337,30 +337,6 @@ func requestedHolderReason(holderRuns map[string]Active, requestedHolder string)
 	}
 }
 
-func candidateConflicts(p Part, compatible []Part, derived []string) []Reason {
-	var reasons []Reason
-	if p.Repo != "" && len(p.Paths) > 0 {
-		for _, sel := range compatible {
-			if sel.Repo != p.Repo || len(sel.Paths) == 0 {
-				continue
-			}
-			if overlap := NonDerivedOverlappingPaths(p.Paths, sel.Paths, derived); len(overlap) > 0 {
-				reasons = append(reasons, Reason{
-					Code:    "path_conflict",
-					Message: fmt.Sprintf("общий путь %s с предложенной частью %s %s (ещё не запущена)", strings.Join(overlap, ", "), sel.Task, sel.Part),
-					Paths:   overlap,
-					Owner: &Owner{
-						Kind: "compatible_part",
-						Task: sel.Task,
-						Part: sel.Part,
-					},
-				})
-			}
-		}
-	}
-	return reasons
-}
-
 // PartOrder returns the numeric order of a part key such as R1, R2, etc.
 func PartOrder(key string) int {
 	n, err := strconv.Atoi(strings.TrimPrefix(key, "R"))
@@ -409,27 +385,27 @@ func OpenSpecReadinessBlocker(t Task, p PartSpec, bundle *openspec.Bundle) *Reas
 	if bundle == nil || len(bundle.Files) == 0 || t.Repo == "" {
 		return nil
 	}
+	unaccepted := unacceptedOpenSpecFiles(t, bundle)
+	if len(unaccepted) == 0 {
+		return nil
+	}
+	allowed := openSpecAllowedProviders(t, unaccepted, bundle)[p.Key]
+	if len(allowed) == 0 {
+		return nil
+	}
 	var blockedFiles []string
 	providerSet := map[string]bool{}
-	for _, f := range bundle.Files {
+	for _, f := range unaccepted {
 		if ScopeCoversPath(p.Paths, f.Path) {
 			continue
 		}
 		var providers []string
-		accepted := false
 		for _, other := range t.Parts {
-			if other.Key == p.Key {
-				continue
-			}
-			if ScopeCoversPath(other.Paths, f.Path) {
-				if other.State == "accepted" {
-					accepted = true
-					break
-				}
+			if other.Key != p.Key && allowed[other.Key] && ScopeCoversPath(other.Paths, f.Path) {
 				providers = append(providers, other.Key)
 			}
 		}
-		if accepted || len(providers) == 0 {
+		if len(providers) == 0 {
 			continue
 		}
 		blockedFiles = append(blockedFiles, f.Path)
