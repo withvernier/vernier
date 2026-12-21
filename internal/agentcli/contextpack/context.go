@@ -130,15 +130,30 @@ func RunTaskContext(ctx context.Context, c deskclient.Client, deps ContextDeps, 
 		Tier: tier,
 	})
 	scope := delivery.Scope(c, s, "context-v1/"+t.Key()+"/"+t.ID)
-	ContextChanges(step, scope, opts.Since, s.Data.Rev, work, letters, git, snap, materials)
-	if compactL0 && !opts.WithCursor && opts.Since == "" {
-		delete(step, "cursor")
-	}
+	applyContextPacket(step, scope, opts, s.Data.Rev, compactL0, work, letters, git, snap, materials)
 
 	if opts.Search != "" {
 		step["search"] = contextSearchResult(c, ctx, opts.Search)
 	}
 	return step, nil
+}
+
+func applyContextPacket(step object, scope string, opts ContextOptions, rev int64, compactL0 bool, work object, letters []object, git object, snap FileSnapshot, materials object) {
+	OrderContextMaterials(materials)
+	packet := ContextPacket{
+		Work:      work,
+		Letters:   letters,
+		Git:       git,
+		Materials: materials,
+	}
+	packet.PromptCache = ComputePromptPrefixMeta(packet)
+	ContextChanges(step, scope, opts.Since, rev, packet.Work, packet.Letters, packet.Git, snap, packet.Materials)
+	if compactL0 && !opts.WithCursor && opts.Since == "" {
+		delete(step, "cursor")
+	}
+	if packet.PromptCache != nil {
+		step["prompt_cache"] = packet.PromptCache
+	}
 }
 
 // ContextChanges augments the CLI action with the sections updated since the supplied cursor.
