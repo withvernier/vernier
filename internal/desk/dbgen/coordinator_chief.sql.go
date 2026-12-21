@@ -1155,6 +1155,110 @@ func (q *Queries) CoordinatorChiefListTurnsBySession(ctx context.Context, arg Co
 	return items, nil
 }
 
+const coordinatorChiefListTurnsBySessionAfter = `-- name: CoordinatorChiefListTurnsBySessionAfter :many
+SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
+	input_digest, packet_bytes, status, turn_summary,
+	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+FROM coordinator_turn
+WHERE session_id = $1
+	AND id > $2
+ORDER BY id ASC
+LIMIT $3
+`
+
+type CoordinatorChiefListTurnsBySessionAfterParams struct {
+	SessionID int64 `json:"session_id"`
+	ID        int64 `json:"id"`
+	Limit     int32 `json:"limit"`
+}
+
+func (q *Queries) CoordinatorChiefListTurnsBySessionAfter(ctx context.Context, arg CoordinatorChiefListTurnsBySessionAfterParams) ([]CoordinatorTurn, error) {
+	rows, err := q.db.Query(ctx, coordinatorChiefListTurnsBySessionAfter, arg.SessionID, arg.ID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CoordinatorTurn{}
+	for rows.Next() {
+		var i CoordinatorTurn
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.TriggerBatchID,
+			&i.TriggerKinds,
+			&i.TriggerRev,
+			&i.InputDigest,
+			&i.PacketBytes,
+			&i.Status,
+			&i.TurnSummary,
+			&i.RawOutputBlobSha256,
+			&i.ErrorMessage,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.OperatorInstruction,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const coordinatorChiefListTurnsBySessionBefore = `-- name: CoordinatorChiefListTurnsBySessionBefore :many
+SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
+	input_digest, packet_bytes, status, turn_summary,
+	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+FROM coordinator_turn
+WHERE session_id = $1
+	AND id < $2
+ORDER BY id DESC
+LIMIT $3
+`
+
+type CoordinatorChiefListTurnsBySessionBeforeParams struct {
+	SessionID int64 `json:"session_id"`
+	ID        int64 `json:"id"`
+	Limit     int32 `json:"limit"`
+}
+
+func (q *Queries) CoordinatorChiefListTurnsBySessionBefore(ctx context.Context, arg CoordinatorChiefListTurnsBySessionBeforeParams) ([]CoordinatorTurn, error) {
+	rows, err := q.db.Query(ctx, coordinatorChiefListTurnsBySessionBefore, arg.SessionID, arg.ID, arg.Limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []CoordinatorTurn{}
+	for rows.Next() {
+		var i CoordinatorTurn
+		if err := rows.Scan(
+			&i.ID,
+			&i.SessionID,
+			&i.TriggerBatchID,
+			&i.TriggerKinds,
+			&i.TriggerRev,
+			&i.InputDigest,
+			&i.PacketBytes,
+			&i.Status,
+			&i.TurnSummary,
+			&i.RawOutputBlobSha256,
+			&i.ErrorMessage,
+			&i.StartedAt,
+			&i.EndedAt,
+			&i.OperatorInstruction,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const coordinatorChiefRecordSessionTurn = `-- name: CoordinatorChiefRecordSessionTurn :one
 UPDATE coordinator_session
 SET cli_session_id = CASE WHEN $1::text <> '' THEN $1::text ELSE cli_session_id END,

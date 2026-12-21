@@ -217,6 +217,8 @@ type CoordinatorChiefSessionsResponse = coord.CoordinatorChiefSessionsResponse
 type chiefTurnsInput struct {
 	SessionID int64 `query:"session_id" required:"false"`
 	Limit     int   `query:"limit" required:"false"`
+	BeforeID  int64 `query:"before_id" required:"false"`
+	AfterID   int64 `query:"after_id" required:"false"`
 }
 
 type chiefTurnsOutput struct{ Body CoordinatorChiefTurnsResponse }
@@ -261,7 +263,7 @@ func (a *Services) registerCoordinatorChiefHistoryAPI(api huma.API, eng *ChiefEn
 		Summary:     "List Chief Coordinator turn history and linked Action Cards for a session in chronological order (operator-only)",
 		Errors:      errs,
 	}, func(ctx context.Context, in *chiefTurnsInput) (*chiefTurnsOutput, error) {
-		res, err := eng.listTurns(ctx, in.SessionID, in.Limit)
+		res, err := eng.listTurns(ctx, in.SessionID, in.Limit, in.BeforeID, in.AfterID)
 		return &chiefTurnsOutput{Body: res}, mapChiefErr(err)
 	})
 	huma.Register(api, huma.Operation{
@@ -276,16 +278,24 @@ func (a *Services) registerCoordinatorChiefHistoryAPI(api huma.API, eng *ChiefEn
 	})
 }
 
-func (e *ChiefEngine) listTurns(ctx context.Context, sessionID int64, limit int) (CoordinatorChiefTurnsResponse, error) {
+func (e *ChiefEngine) listTurns(ctx context.Context, sessionID int64, limit int, beforeID int64, afterID int64) (CoordinatorChiefTurnsResponse, error) {
 	if e.app == nil || e.app.DB == nil {
 		return CoordinatorChiefTurnsResponse{}, errors.New("база данных не инициализирована")
 	}
 	q := dbgen.New(e.app.DB)
-	snap, err := e.BuildStateSnapshot(ctx, q)
-	if err != nil {
-		return CoordinatorChiefTurnsResponse{}, err
+	rev, _ := q.GetDeskRev(ctx)
+	var cachedDigest string
+	if e.coalescer != nil {
+		cachedDigest = e.coalescer.Stats().LastDigest
 	}
-	return coord.ListChiefTurns(ctx, q, e.ProjectKey(), sessionID, limit, snap.StateDigest, snap.Rev, chiefCardExecutable)
+	return coord.ListChiefTurns(ctx, q, e.ProjectKey(), coord.ChiefTurnsQuery{
+		SessionID:   sessionID,
+		Limit:       limit,
+		BeforeID:    beforeID,
+		AfterID:     afterID,
+		StateDigest: cachedDigest,
+		Rev:         rev,
+	}, chiefCardExecutable)
 }
 
 func (e *ChiefEngine) listSessions(ctx context.Context, limit int) (CoordinatorChiefSessionsResponse, error) {

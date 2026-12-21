@@ -12,10 +12,15 @@ export interface CoordinatorAutonomyStatusResponse {
   /** @nullable */
   audit_log: AutonomyAuditLog[] | null;
   audit_sample_pct: number;
+  auto_stage?: string;
   autonomy_mode: string;
   calibration: AutonomyCalibrationStats;
   control_level: string;
   hedwig?: HedwigLiveSummary;
+  hedwig_policy?: string;
+  lease_until?: string;
+  max_auto_risk?: string;
+  merge_target_mode?: string;
   merge_veto_seconds: number;
   /** @nullable */
   pending_merges: AutonomyAuditLog[] | null;

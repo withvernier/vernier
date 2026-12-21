@@ -126,6 +126,26 @@ WHERE session_id = $1
 ORDER BY id DESC
 LIMIT $2;
 
+-- name: CoordinatorChiefListTurnsBySessionBefore :many
+SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
+	input_digest, packet_bytes, status, turn_summary,
+	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+FROM coordinator_turn
+WHERE session_id = $1
+	AND id < $2
+ORDER BY id DESC
+LIMIT $3;
+
+-- name: CoordinatorChiefListTurnsBySessionAfter :many
+SELECT id, session_id, trigger_batch_id, trigger_kinds, trigger_rev,
+	input_digest, packet_bytes, status, turn_summary,
+	raw_output_blob_sha256, error_message, started_at, ended_at, operator_instruction
+FROM coordinator_turn
+WHERE session_id = $1
+	AND id > $2
+ORDER BY id ASC
+LIMIT $3;
+
 -- name: CoordinatorCardSupersedePendingByDedupeKey :exec
 UPDATE coordinator_action_card
 SET status = 'superseded',

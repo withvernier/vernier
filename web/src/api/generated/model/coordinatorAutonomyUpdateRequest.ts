@@ -7,7 +7,13 @@
 
 export interface CoordinatorAutonomyUpdateRequest {
   audit_sample_pct?: number;
+  auto_stage?: string;
   autonomy_mode?: string;
+  clear_lease?: boolean;
   control_level?: string;
+  hedwig_policy?: string;
+  lease_until?: string;
+  max_auto_risk?: string;
+  merge_target_mode?: string;
   merge_veto_seconds?: number;
 }

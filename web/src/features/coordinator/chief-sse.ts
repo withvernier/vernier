@@ -45,9 +45,12 @@ export function attachChiefCoordinatorSSE(
   source: DeskEventSourceLike,
   onEvent: (ev: ChiefSSEEvent) => void,
   debounceMs = 150,
+  onReconnect?: () => void,
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
+  let hasOpened = false;
+  let needsResync = false;
   const pendingByKind = new Map<ChiefSSEEvent["kind"], ChiefSSEEvent>();
 
   const flush = () => {
@@ -61,9 +64,28 @@ export function attachChiefCoordinatorSSE(
     }
   };
 
+  const triggerReconnect = () => {
+    if (closed) return;
+    needsResync = false;
+    onReconnect?.();
+  };
+
   const handleMessage = (ev: Event) => {
     if (closed) return;
-    const parsed = parseChiefSSEPayload((ev as MessageEvent).data);
+    const rawData = (ev as MessageEvent).data;
+    if (typeof rawData === "string" && needsResync && rawData.includes('"connected"')) {
+      try {
+        const raw = JSON.parse(rawData) as { kind?: unknown };
+        if (typeof raw.kind === "string" && raw.kind.trim().toLowerCase() === "connected") {
+          hasOpened = true;
+          triggerReconnect();
+          return;
+        }
+      } catch {
+        // Ignore malformed connected payload
+      }
+    }
+    const parsed = parseChiefSSEPayload(rawData);
     if (!parsed) return;
     pendingByKind.set(parsed.kind, parsed);
     if (timer !== null) clearTimeout(timer);
@@ -71,6 +93,15 @@ export function attachChiefCoordinatorSSE(
     else timer = setTimeout(flush, debounceMs);
   };
 
+  source.onopen = () => {
+    const isReconnect = hasOpened || needsResync;
+    hasOpened = true;
+    needsResync = false;
+    if (isReconnect) triggerReconnect();
+  };
+  source.onerror = () => {
+    needsResync = true;
+  };
   source.addEventListener("update", handleMessage);
   source.addEventListener("coordinator_turn", handleMessage);
   source.addEventListener("coordinator_card", handleMessage);
@@ -91,6 +122,8 @@ export function attachChiefCoordinatorSSE(
     source.removeEventListener("coordinator_intake", handleMessage);
     source.removeEventListener("autonomy", handleMessage);
     source.onmessage = null;
+    source.onopen = null;
+    source.onerror = null;
     source.close();
   };
 }
@@ -114,12 +147,44 @@ export function subscribeChiefUnread(listener: () => void): () => void {
   );
 }
 
-export const subscribeSharedChiefSSE = createSharedSSEFanout<(ev: ChiefSSEEvent) => void>(
+const reconnectListeners = new Map<() => void, number>();
+
+const subscribeChiefEventFanout = createSharedSSEFanout<(ev: ChiefSSEEvent) => void>(
   (forEachListener) =>
-    attachChiefCoordinatorSSE(acquireSharedDeskEventSource(), (ev) => {
-      if (ev.kind === "coordinator_card" || ev.kind === "coordinator_turn") {
-        incrementChiefUnread(1);
-      }
-      forEachListener((fn) => fn(ev));
-    }),
+    attachChiefCoordinatorSSE(
+      acquireSharedDeskEventSource(),
+      (ev) => {
+        if (ev.kind === "coordinator_card" || ev.kind === "coordinator_turn") {
+          incrementChiefUnread(1);
+        }
+        forEachListener((fn) => fn(ev));
+      },
+      150,
+      () => {
+        for (const fn of Array.from(reconnectListeners.keys())) {
+          if (reconnectListeners.has(fn)) fn();
+        }
+      },
+    ),
 );
+
+export function subscribeSharedChiefSSE(
+  onEvent: (ev: ChiefSSEEvent) => void,
+  onReconnect?: () => void,
+): () => void {
+  if (onReconnect) {
+    reconnectListeners.set(onReconnect, (reconnectListeners.get(onReconnect) ?? 0) + 1);
+  }
+  const unsub = subscribeChiefEventFanout(onEvent);
+  let active = true;
+  return () => {
+    if (!active) return;
+    active = false;
+    if (onReconnect) {
+      const next = (reconnectListeners.get(onReconnect) ?? 1) - 1;
+      if (next <= 0) reconnectListeners.delete(onReconnect);
+      else reconnectListeners.set(onReconnect, next);
+    }
+    unsub();
+  };
+}

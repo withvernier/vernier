@@ -12,6 +12,7 @@ import type {
   CoordinatorTurnWithInstruction,
 } from "@/features/coordinator/types";
 import {
+  clearChiefChatHistoryCache,
   useChiefChatHistory,
   type UseChiefChatHistoryResult,
 } from "@/features/coordinator/use-chief-chat-history";
@@ -178,6 +179,7 @@ const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
   FakeStreamEventSource.instances = [];
+  clearChiefChatHistoryCache();
 });
 
 describe("Chief history race guards, archived card isolation, and cancel retry", () => {
@@ -287,7 +289,8 @@ describe("Chief history race guards, archived card isolation, and cancel retry",
       expect(latest!.historyEntries.map((e) => e.text)).toEqual(["Ask B", "Answer B"]);
       expect(latest!.historyCards.map((c) => c.id)).toEqual([202]);
 
-      // Now test stale A settling WHILE B2 is still pending -> must NOT flip historyLoading to false
+      // Now test stale A settling WHILE uncached B2 is still pending -> must NOT flip historyLoading to false
+      clearChiefChatHistoryCache();
       const turnsA2 = createDeferred<Response>();
       const turnsB2 = createDeferred<Response>();
       globalThis.fetch = (async (input: RequestInfo | URL) => {

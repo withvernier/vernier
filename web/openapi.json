@@ -2224,6 +2224,9 @@
             "format": "int64",
             "type": "integer"
           },
+          "auto_stage": {
+            "type": "string"
+          },
           "autonomy_mode": {
             "type": "string"
           },
@@ -2235,6 +2238,19 @@
           },
           "hedwig": {
             "$ref": "#/components/schemas/HedwigLiveSummary"
+          },
+          "hedwig_policy": {
+            "type": "string"
+          },
+          "lease_until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "max_auto_risk": {
+            "type": "string"
+          },
+          "merge_target_mode": {
+            "type": "string"
           },
           "merge_veto_seconds": {
             "format": "int64",
@@ -2287,10 +2303,29 @@
             "format": "int64",
             "type": "integer"
           },
+          "auto_stage": {
+            "type": "string"
+          },
           "autonomy_mode": {
             "type": "string"
           },
+          "clear_lease": {
+            "type": "boolean"
+          },
           "control_level": {
+            "type": "string"
+          },
+          "hedwig_policy": {
+            "type": "string"
+          },
+          "lease_until": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "max_auto_risk": {
+            "type": "string"
+          },
+          "merge_target_mode": {
             "type": "string"
           },
           "merge_veto_seconds": {
@@ -2517,6 +2552,13 @@
               "null"
             ]
           },
+          "has_more": {
+            "type": "boolean"
+          },
+          "next_before_id": {
+            "format": "int64",
+            "type": "integer"
+          },
           "rev": {
             "format": "int64",
             "type": "integer"
@@ -2540,6 +2582,7 @@
         "required": [
           "turns",
           "cards",
+          "has_more",
           "state_digest",
           "rev"
         ],
@@ -12620,6 +12663,24 @@
             "explode": false,
             "in": "query",
             "name": "limit",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "before_id",
+            "schema": {
+              "format": "int64",
+              "type": "integer"
+            }
+          },
+          {
+            "explode": false,
+            "in": "query",
+            "name": "after_id",
             "schema": {
               "format": "int64",
               "type": "integer"

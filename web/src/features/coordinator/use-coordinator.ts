@@ -457,15 +457,19 @@ function useCoordinatorActions(queryClient: QueryClient) {
   };
 }
 
-export function useCoordinator(enabled: boolean) {
+export function useCoordinator(
+  enabled: boolean,
+  options?: { loadRunners?: boolean },
+) {
   const queryClient = useQueryClient();
+  const loadRunners = enabled && (options?.loadRunners ?? true);
 
   const statusQuery = useGetCoordinatorStatus({
     query: { enabled, retry: false, staleTime: 10_000 },
   });
 
   const runnersQuery = useGetCoordinatorRunners({
-    query: { enabled, retry: false, staleTime: 20_000 },
+    query: { enabled: loadRunners, retry: false, staleTime: 20_000 },
   });
 
   React.useEffect(() => {

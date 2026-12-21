@@ -182,7 +182,7 @@ function SessionRailHeader({
   );
 }
 
-function SessionRailItem({
+const SessionRailItem = React.memo(function SessionRailItem({
   session,
   title,
   timeLabel,
@@ -244,7 +244,7 @@ function SessionRailItem({
       </div>
     </button>
   );
-}
+});
 
 export function ChatSessionsRail({
   sessions,

@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf8"
 
 	"vernier/internal/coordinator"
@@ -269,5 +271,213 @@ func TestCoordinatorChiefWakeIncludeIntakeFalseAndLongInstruction(t *testing.T) 
 	}
 	if len(exec.snapshotReqs()) != 3 {
 		t.Fatalf("expected 3 total executor calls (1 main + 1 main + 1 ephemeral), got %d", len(exec.snapshotReqs()))
+	}
+}
+
+func TestCoordinatorChiefHistoryPerfBaseline(t *testing.T) {
+	f := newChiefFixture(t)
+	q := dbgen.New(f.app.db)
+	ctx := t.Context()
+	_ = q.CoordinatorEnsureSettings(ctx)
+	sess, err := q.CoordinatorChiefCreateSession(ctx, dbgen.CoordinatorChiefCreateSessionParams{
+		ProjectKey: f.app.coordination().ChiefEngine().ProjectKey(),
+		ProfileID:  "claude",
+	})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	const totalTurns = 220
+	for i := 1; i <= totalTurns; i++ {
+		turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
+			SessionID:           sess.ID,
+			TriggerBatchID:      fmt.Sprintf("perf-batch-%d", i),
+			TriggerKinds:        []byte(`["operator_message"]`),
+			TriggerRev:          int64(i),
+			InputDigest:         fmt.Sprintf("digest-%d", i),
+			PacketBytes:         2048,
+			OperatorInstruction: fmt.Sprintf("Проверь состояние ветки и задачи VRN-%d, оцени риски и предложи план", 100+i),
+		})
+		if err != nil {
+			t.Fatalf("insert turn %d: %v", i, err)
+		}
+		if _, err := q.CoordinatorChiefFinishTurn(ctx, dbgen.CoordinatorChiefFinishTurnParams{
+			ID:                  turn.ID,
+			Status:              "completed",
+			TurnSummary:         fmt.Sprintf("Ход #%d завершён: проверено состояние репозитория, конфликтов не обнаружено, все проверки зелёные.", i),
+			RawOutputBlobSha256: fmt.Sprintf("%064x", i),
+		}); err != nil {
+			t.Fatalf("finish turn %d: %v", i, err)
+		}
+		if i%5 == 0 {
+			if _, err := q.CoordinatorCardInsert(ctx, dbgen.CoordinatorCardInsertParams{
+				TurnID:          turn.ID,
+				Kind:            coordinator.CardKindPlanProposal,
+				Priority:        1,
+				RiskLevel:       coordinator.RiskLow,
+				Confidentiality: "public",
+				DedupeKey:       fmt.Sprintf("perf:card:%d", i),
+				StateDigest:     "perf-digest",
+				TaskKey:         fmt.Sprintf("VRN-%d", 100+i),
+				Title:           fmt.Sprintf("Карточка решения #%d", i),
+				Summary:         "Краткое описание предложения",
+				Rationale:       []byte(`["Обоснование 1","Обоснование 2"]`),
+				ProposedAction:  []byte(`{"action":"draft"}`),
+			}); err != nil {
+				t.Fatalf("insert card %d: %v", i, err)
+			}
+		}
+	}
+
+	// Warmup 1 call
+	_ = f.doOperator(t, http.MethodGet, "/api/coordinator/chief/turns", nil)
+
+	const runs = 10
+	turnsDur := make([]time.Duration, 0, runs)
+	var payloadBytes, turnsCount, cardsCount int
+	for range runs {
+		start := time.Now()
+		rec := f.doOperator(t, http.MethodGet, "/api/coordinator/chief/turns", nil)
+		turnsDur = append(turnsDur, time.Since(start))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET turns = %d %s", rec.Code, rec.Body.String())
+		}
+		payloadBytes = rec.Body.Len()
+		var resp coordination.CoordinatorChiefTurnsResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		turnsCount = len(resp.Turns)
+		cardsCount = len(resp.Cards)
+	}
+	slices.Sort(turnsDur)
+	var total time.Duration
+	for _, d := range turnsDur {
+		total += d
+	}
+	avgTurns := total / runs
+
+	sessDur := make([]time.Duration, 0, runs)
+	var sessBytes int
+	for range runs {
+		start := time.Now()
+		rec := f.doOperator(t, http.MethodGet, "/api/coordinator/chief/sessions", nil)
+		sessDur = append(sessDur, time.Since(start))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET sessions = %d %s", rec.Code, rec.Body.String())
+		}
+		sessBytes = rec.Body.Len()
+	}
+	slices.Sort(sessDur)
+	var totalSess time.Duration
+	for _, d := range sessDur {
+		totalSess += d
+	}
+	avgSess := totalSess / runs
+
+	t.Logf("[PERF] listTurns(220 total): turns=%d cards=%d payload=%dB avg=%.2fms p50=%.2fms p95=%.2fms | listSessions: payload=%dB avg=%.2fms p50=%.2fms",
+		turnsCount, cardsCount, payloadBytes,
+		float64(avgTurns.Microseconds())/1000.0,
+		float64(turnsDur[runs/2].Microseconds())/1000.0,
+		float64(turnsDur[runs-1].Microseconds())/1000.0,
+		sessBytes,
+		float64(avgSess.Microseconds())/1000.0,
+		float64(sessDur[runs/2].Microseconds())/1000.0,
+	)
+
+	if turnsCount != 30 {
+		t.Fatalf("default limit should return 30 turns, got %d", turnsCount)
+	}
+	if payloadBytes >= 45_000 {
+		t.Fatalf("expected compact 30-turn payload < 45KB, got %dB", payloadBytes)
+	}
+}
+
+func TestCoordinatorChiefHistoryCursorPaginationNoDuplicates(t *testing.T) {
+	f := newChiefFixture(t)
+	q := dbgen.New(f.app.db)
+	ctx := t.Context()
+	_ = q.CoordinatorEnsureSettings(ctx)
+	sess, err := q.CoordinatorChiefCreateSession(ctx, dbgen.CoordinatorChiefCreateSessionParams{
+		ProjectKey: f.app.coordination().ChiefEngine().ProjectKey(),
+		ProfileID:  "claude",
+	})
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	const total = 75
+	turnIDs := make([]int64, 0, total)
+	for i := 1; i <= total; i++ {
+		turn, err := q.CoordinatorChiefInsertTurn(ctx, dbgen.CoordinatorChiefInsertTurnParams{
+			SessionID:           sess.ID,
+			TriggerBatchID:      fmt.Sprintf("page-batch-%d", i),
+			TriggerKinds:        []byte(`["operator_message"]`),
+			TriggerRev:          int64(i),
+			InputDigest:         fmt.Sprintf("sha256:page-%d", i),
+			PacketBytes:         128,
+			OperatorInstruction: fmt.Sprintf("Запрос #%d", i),
+		})
+		if err != nil {
+			t.Fatalf("insert turn %d: %v", i, err)
+		}
+		if _, err := q.CoordinatorChiefFinishTurn(ctx, dbgen.CoordinatorChiefFinishTurnParams{
+			ID:          turn.ID,
+			Status:      "completed",
+			TurnSummary: fmt.Sprintf("Ответ #%d", i),
+		}); err != nil {
+			t.Fatalf("finish turn %d: %v", i, err)
+		}
+		turnIDs = append(turnIDs, turn.ID)
+	}
+
+	page1 := mustGetChiefTurns(t, f, fmt.Sprintf("/api/coordinator/chief/turns?session_id=%d", sess.ID))
+	if len(page1.Turns) != 30 || !page1.HasMore || page1.NextBeforeID != page1.Turns[0].ID {
+		t.Fatalf("unexpected page1: len=%d has_more=%v next_before_id=%d first_id=%d", len(page1.Turns), page1.HasMore, page1.NextBeforeID, page1.Turns[0].ID)
+	}
+	if page1.StateDigest == "" {
+		t.Fatalf("expected non-empty fallback state_digest from latest turn")
+	}
+
+	page2 := mustGetChiefTurns(t, f, fmt.Sprintf("/api/coordinator/chief/turns?session_id=%d&before_id=%d&limit=30", sess.ID, page1.NextBeforeID))
+	if len(page2.Turns) != 30 || !page2.HasMore || page2.NextBeforeID != page2.Turns[0].ID {
+		t.Fatalf("unexpected page2: len=%d has_more=%v next_before_id=%d", len(page2.Turns), page2.HasMore, page2.NextBeforeID)
+	}
+
+	page3 := mustGetChiefTurns(t, f, fmt.Sprintf("/api/coordinator/chief/turns?session_id=%d&before_id=%d&limit=30", sess.ID, page2.NextBeforeID))
+	if len(page3.Turns) != 15 || page3.HasMore || page3.NextBeforeID != 0 {
+		t.Fatalf("unexpected page3: len=%d has_more=%v next_before_id=%d", len(page3.Turns), page3.HasMore, page3.NextBeforeID)
+	}
+
+	seen := make(map[int64]bool, total)
+	combined := append(append(slices.Clone(page3.Turns), page2.Turns...), page1.Turns...)
+	for i, turn := range combined {
+		if seen[turn.ID] {
+			t.Fatalf("duplicate turn id=%d across paginated pages", turn.ID)
+		}
+		seen[turn.ID] = true
+		if turn.ID != turnIDs[i] {
+			t.Fatalf("chronological mismatch at index %d: got %d want %d", i, turn.ID, turnIDs[i])
+		}
+	}
+	if len(seen) != total {
+		t.Fatalf("paginated total = %d, want %d", len(seen), total)
+	}
+
+	// Incremental sync via after_id
+	afterCursor := turnIDs[total-6]
+	inc := mustGetChiefTurns(t, f, fmt.Sprintf("/api/coordinator/chief/turns?session_id=%d&after_id=%d&limit=30", sess.ID, afterCursor))
+	if len(inc.Turns) != 5 || inc.HasMore {
+		t.Fatalf("unexpected after_id response: len=%d has_more=%v", len(inc.Turns), inc.HasMore)
+	}
+	if inc.Turns[0].ID != turnIDs[total-5] || inc.Turns[4].ID != turnIDs[total-1] {
+		t.Fatalf("unexpected after_id bounds: first=%d last=%d", inc.Turns[0].ID, inc.Turns[4].ID)
+	}
+
+	// Limit clamping (max=100) and invalid cursor rejection
+	capped := mustGetChiefTurns(t, f, fmt.Sprintf("/api/coordinator/chief/turns?session_id=%d&limit=500", sess.ID))
+	if len(capped.Turns) != total || capped.HasMore {
+		t.Fatalf("expected all %d turns under max cap 100, got len=%d has_more=%v", total, len(capped.Turns), capped.HasMore)
+	}
+	if badRec := f.doOperator(t, http.MethodGet, fmt.Sprintf("/api/coordinator/chief/turns?session_id=%d&before_id=10&after_id=5", sess.ID), nil); badRec.Code != http.StatusBadRequest {
+		t.Fatalf("both cursors status = %d, want 400 (body=%s)", badRec.Code, badRec.Body.String())
 	}
 }
