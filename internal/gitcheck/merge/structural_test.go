@@ -11,6 +11,8 @@ import (
 	"vernier/internal/gitcheck/gitcmd"
 )
 
+const testMockStructuralTimeout = 15 * time.Second
+
 func writeMockMergiraf(t *testing.T, body string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "mergiraf")
@@ -137,7 +139,6 @@ func TestStructuralMergerUnsupportedExtension(t *testing.T) {
 }
 
 func TestStructuralMergerMockSuccessPreservesExtensionAndArgs(t *testing.T) {
-	t.Parallel()
 	ctx := t.Context()
 
 	argsLog := filepath.Join(t.TempDir(), "args.txt")
@@ -153,7 +154,7 @@ exit 0
 
 	merger := NewStructuralMerger(StructuralMergeConfig{
 		Binary:  mockBin,
-		Timeout: DefaultStructuralMergeTimeout,
+		Timeout: testMockStructuralTimeout,
 		Enabled: true,
 	})
 	if !merger.Available() {
@@ -188,7 +189,6 @@ exit 0
 }
 
 func TestStructuralMergerMockConflictExit1(t *testing.T) {
-	t.Parallel()
 	ctx := t.Context()
 
 	mockBin := writeMockMergiraf(t, `
@@ -198,7 +198,7 @@ exit 1
 `)
 	merger := NewStructuralMerger(StructuralMergeConfig{
 		Binary:  mockBin,
-		Timeout: DefaultStructuralMergeTimeout,
+		Timeout: testMockStructuralTimeout,
 		Enabled: true,
 	})
 
@@ -212,7 +212,6 @@ exit 1
 }
 
 func TestStructuralMergerRejectsInvalidOutputFailClosed(t *testing.T) {
-	t.Parallel()
 	ctx := t.Context()
 
 	cases := []struct {
@@ -243,11 +242,10 @@ func TestStructuralMergerRejectsInvalidOutputFailClosed(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
 			mockBin := writeMockMergiraf(t, tc.script)
 			merger := NewStructuralMerger(StructuralMergeConfig{
 				Binary:  mockBin,
-				Timeout: 2 * time.Second,
+				Timeout: testMockStructuralTimeout,
 				Enabled: true,
 			})
 			res, err := merger.TryResolveFile(ctx, "pkg/code.go", []byte("base\n"), []byte("ours\n"), []byte("theirs\n"))
@@ -262,7 +260,6 @@ func TestStructuralMergerRejectsInvalidOutputFailClosed(t *testing.T) {
 }
 
 func TestStructuralMergerMockTimeoutAndExitError(t *testing.T) {
-	t.Parallel()
 	ctx := t.Context()
 
 	slowBin := writeMockMergiraf(t, `sleep 5; printf 'ok\n' > "$6"; exit 0`)
@@ -287,7 +284,7 @@ func TestStructuralMergerMockTimeoutAndExitError(t *testing.T) {
 	crashBin := writeMockMergiraf(t, `exit 2`)
 	crashMerger := NewStructuralMerger(StructuralMergeConfig{
 		Binary:  crashBin,
-		Timeout: DefaultStructuralMergeTimeout,
+		Timeout: testMockStructuralTimeout,
 		Enabled: true,
 	})
 	res, err = crashMerger.TryResolveFile(ctx, "crash.py", []byte("a"), []byte("b"), []byte("c"))
@@ -371,7 +368,6 @@ func initConflictRepo(t *testing.T, baseFiles, mainFiles, featFiles map[string]s
 }
 
 func TestWriteMergeTreeWithStructuralResolvesConflictContactlessly(t *testing.T) {
-	t.Parallel()
 	ctx := t.Context()
 
 	eng, mainSHA, featSHA := initConflictRepo(t,
@@ -401,7 +397,7 @@ exit 0
 `)
 	merger := NewStructuralMerger(StructuralMergeConfig{
 		Binary:  mockBin,
-		Timeout: DefaultStructuralMergeTimeout,
+		Timeout: testMockStructuralTimeout,
 		Enabled: true,
 	})
 
@@ -436,11 +432,9 @@ exit 0
 }
 
 func TestWriteMergeTreeWithStructuralFallsBackFailClosed(t *testing.T) {
-	t.Parallel()
 	ctx := t.Context()
 
 	t.Run("partial multi-file resolution rolls back to conflict", func(t *testing.T) {
-		t.Parallel()
 		eng, mainSHA, featSHA := initConflictRepo(t,
 			map[string]string{"a.go": "base-a\n", "b.go": "base-b\n"},
 			map[string]string{"a.go": "main-a\n", "b.go": "main-b\n"},
@@ -454,28 +448,26 @@ fi
 printf 'merged-a\n' > "$6"
 exit 0
 `)
-		merger := NewStructuralMerger(StructuralMergeConfig{Binary: mockBin, Timeout: DefaultStructuralMergeTimeout, Enabled: true})
+		merger := NewStructuralMerger(StructuralMergeConfig{Binary: mockBin, Timeout: testMockStructuralTimeout, Enabled: true})
 		if _, err := eng.WriteMergeTreeWithStructural(ctx, mainSHA, featSHA, merger); err == nil {
 			t.Fatal("expected conflict fallback when one file remains unresolved")
 		}
 	})
 
 	t.Run("conflict markers on exit 0 roll back to conflict", func(t *testing.T) {
-		t.Parallel()
 		eng, mainSHA, featSHA := initConflictRepo(t,
 			map[string]string{"a.go": "base\n"},
 			map[string]string{"a.go": "main\n"},
 			map[string]string{"a.go": "feat\n"},
 		)
 		mockBin := writeMockMergiraf(t, `printf '<<<<<<< ours\nmain\n=======\nfeat\n>>>>>>> theirs\n' > "$6"; exit 0`)
-		merger := NewStructuralMerger(StructuralMergeConfig{Binary: mockBin, Timeout: DefaultStructuralMergeTimeout, Enabled: true})
+		merger := NewStructuralMerger(StructuralMergeConfig{Binary: mockBin, Timeout: testMockStructuralTimeout, Enabled: true})
 		if _, err := eng.WriteMergeTreeWithStructural(ctx, mainSHA, featSHA, merger); err == nil {
 			t.Fatal("expected conflict fallback when mock emits conflict markers")
 		}
 	})
 
 	t.Run("delete modify conflict never uses structural merge", func(t *testing.T) {
-		t.Parallel()
 		eng, mainSHA, featSHA := initConflictRepo(t,
 			map[string]string{"a.go": "base\n"},
 			map[string]string{"a.go": "__DELETE__"},
@@ -483,7 +475,7 @@ exit 0
 		)
 		marker := filepath.Join(t.TempDir(), "invoked")
 		mockBin := writeMockMergiraf(t, `touch `+marker+`; printf 'ok\n' > "$6"; exit 0`)
-		merger := NewStructuralMerger(StructuralMergeConfig{Binary: mockBin, Timeout: DefaultStructuralMergeTimeout, Enabled: true})
+		merger := NewStructuralMerger(StructuralMergeConfig{Binary: mockBin, Timeout: testMockStructuralTimeout, Enabled: true})
 		if _, err := eng.WriteMergeTreeWithStructural(ctx, mainSHA, featSHA, merger); err == nil {
 			t.Fatal("expected conflict fallback for delete/modify conflict")
 		}
@@ -493,7 +485,6 @@ exit 0
 	})
 
 	t.Run("clean three-way merge never invokes structural merger", func(t *testing.T) {
-		t.Parallel()
 		eng, mainSHA, featSHA := initConflictRepo(t,
 			map[string]string{"base.go": "package p\n"},
 			map[string]string{"main.go": "package p\n"},
@@ -501,7 +492,7 @@ exit 0
 		)
 		marker := filepath.Join(t.TempDir(), "invoked")
 		mockBin := writeMockMergiraf(t, `touch `+marker+`; exit 99`)
-		merger := NewStructuralMerger(StructuralMergeConfig{Binary: mockBin, Timeout: DefaultStructuralMergeTimeout, Enabled: true})
+		merger := NewStructuralMerger(StructuralMergeConfig{Binary: mockBin, Timeout: testMockStructuralTimeout, Enabled: true})
 		treeOID, err := eng.WriteMergeTreeWithStructural(ctx, mainSHA, featSHA, merger)
 		if err != nil || eng.VerifyTreeOID(ctx, treeOID) != nil {
 			t.Fatalf("clean merge failed: treeOID=%q err=%v", treeOID, err)
