@@ -191,7 +191,11 @@ func makeEventCheckpoint(scope string, current Checkpoint, events []inboxEvent) 
 }
 
 func DeliverInboxEvents(scope string, rev int64, items []Notice) ([]object, string, error) {
-	events, cursor, err := materializePendingEvents(scope, rev, items)
+	return deliverInboxEvents(scope, rev, items, nil)
+}
+
+func deliverInboxEvents(scope string, rev int64, items []Notice, failed []string) ([]object, string, error) {
+	events, cursor, err := materializePendingEvents(scope, rev, items, failed)
 	if err != nil {
 		return nil, "", err
 	}
@@ -203,6 +207,10 @@ func DeliverInboxEvents(scope string, rev int64, items []Notice) ([]object, stri
 }
 
 func ReadInboxPageWithLog(scope string, rev int64, items []Notice, sub PageRequest, out object) (object, bool, error) {
+	return readInboxPageWithLog(scope, rev, items, sub, out, nil)
+}
+
+func readInboxPageWithLog(scope string, rev int64, items []Notice, sub PageRequest, out object, failed []string) (object, bool, error) {
 	var useLegacy bool
 	current, changes := makeInboxCheckpoint(scope, rev, items), []object{}
 	err := UpdatePosition(scope, func(p *Position) (bool, error) {
@@ -216,6 +224,7 @@ func ReadInboxPageWithLog(scope string, rev int64, items []Notice, sub PageReque
 		}
 		if sub.Token == "" {
 			dirty = appendNewEvents(&log, p.Acked.Items, current.Rev, items) || dirty
+			retainFailedTrackedTasks(&current, p, log.Events, failed)
 		}
 		keys, byKey := make([]string, len(log.Events)), make(map[string]object, len(log.Events))
 		for i, ev := range log.Events {
@@ -224,8 +233,15 @@ func ReadInboxPageWithLog(scope string, rev int64, items []Notice, sub PageReque
 		}
 		pg, offset := log.Page, 0
 		if sub.Token == "" {
-			if pg == nil || pg.Size != sub.Size || pg.Snapshot.Rev < p.Pending.Rev || !slices.Equal(pg.Keys, keys) {
-				pg = &inboxPage{Snapshot: makeEventCheckpoint(scope, current, log.Events), Keys: keys, Size: sub.Size}
+			closed := closedTaskKeys(items, log.Events)
+			if pg == nil || pg.Size != sub.Size || pg.Snapshot.Rev < p.Pending.Rev ||
+				!slices.Equal(pg.Keys, keys) || !slices.Equal(pg.ClosedTasks, closed) {
+				pg = &inboxPage{
+					Snapshot:    makeEventCheckpoint(scope, current, log.Events),
+					Keys:        keys,
+					Size:        sub.Size,
+					ClosedTasks: closed,
+				}
 				log.Page, dirty = pg, true
 			}
 		} else if pg == nil || pg.Snapshot.Rev < p.Pending.Rev {
@@ -256,15 +272,16 @@ func ReadInboxPageWithLog(scope string, rev int64, items []Notice, sub PageReque
 		if err = saveEventLog(scope, log); err != nil {
 			return false, err
 		}
-		changed := posChanged || p.Pending.Cursor != pg.Snapshot.Cursor
-		p.Pending = pg.Snapshot
+		pendingClosed := slices.Clone(pg.ClosedTasks)
+		changed := posChanged || p.Pending.Cursor != pg.Snapshot.Cursor || !slices.Equal(p.PendingClosed, pendingClosed)
+		p.Pending, p.PendingClosed = pg.Snapshot, pendingClosed
 		return changed, nil
 	})
 	if err != nil {
 		return nil, false, err
 	}
 	if useLegacy {
-		return readInboxPage(scope, rev, items, sub, out)
+		return readInboxPage(scope, rev, items, sub, out, failed)
 	}
 	out["changes"] = changes
 	return out, len(changes) > 0, nil
