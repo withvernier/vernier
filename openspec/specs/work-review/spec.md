@@ -346,8 +346,8 @@ Evaluator SHALL сравнивать один тест из HEAD на BASE и HE
 
 ## Invariants
 
-### Invariant: INV-013 Запрет автоделегирования A3 и high-risk в Hedwig и Anti-Rubber-Stamp Guard
-- Property: Калибровка Hedwig никогда не меняет `control_level` автоматически и шагает не более чем на `+/-1` уровень, а Anti-Rubber-Stamp Guard fail-closed блокирует автоделегирование решений `A3`, high-risk и критичных путей при признаках усталости ревью.
+### Invariant: INV-013 Дефолтная защита критических изменений, суверенный opt-in и Anti-Rubber-Stamp Guard
+- Property: Калибровка Hedwig никогда не повышает автономность автоматически и шагает не более чем на `+/-1` ступень; по умолчанию (`max_auto_risk < all`) критические изменения, high-risk и защищённый контур остаются за оператором, а явный операторский opt-in `max_auto_risk = all` (соответствующий `a3`/`a4` в переходном маппинге ADR-0046) сохраняет обязательный оракул `A0`, настраиваемую политику `hedwig_policy` (включая fail-closed Anti-Rubber-Stamp Guard при признаках усталости ревью) и обратимый атомарный Undo.
 - Test: `internal/desk/coord/autonomy_test.go#TestEvaluateAutonomyGateWithHedwig`
 - Test: `internal/desk/coord/hedwig_test.go#TestEvaluateAntiRubberStamp`
 

@@ -17,6 +17,8 @@ const (
 	InvariantIssueMissingVerification = "missing_invariant_verification"
 	// InvariantIssueVerificationMissingPath reports an invariant verification target referencing an invalid or missing repository path.
 	InvariantIssueVerificationMissingPath = "invariant_verification_missing_path"
+	// InvariantIssueVerificationMissingSymbol reports an invariant verification target whose #symbol cannot be found in the referenced file.
+	InvariantIssueVerificationMissingSymbol = "invariant_verification_missing_symbol"
 )
 
 var (
@@ -202,20 +204,47 @@ func ValidateInvariants(specs map[string]string) ([]SpecInvariant, []InvariantVa
 	return all, issues
 }
 
+type verificationTarget struct {
+	Path   string
+	Symbol string
+}
+
 // ExtractVerificationPaths extracts explicit repository-relative file or directory paths
 // referenced in an invariant's verification text while ignoring CLI flags, test names,
 // URLs, and bare ./... package wildcards.
 func ExtractVerificationPaths(verification string) []string {
+	targets := extractVerificationTargets(verification, false)
+	if len(targets) == 0 {
+		return nil
+	}
+	var paths []string
+	seen := make(map[string]bool, len(targets))
+	for _, t := range targets {
+		if seen[t.Path] {
+			continue
+		}
+		seen[t.Path] = true
+		paths = append(paths, t.Path)
+	}
+	return paths
+}
+
+func extractVerificationTargets(verification string, allowWholeRef bool) []verificationTarget {
 	if strings.TrimSpace(verification) == "" {
 		return nil
+	}
+	if allowWholeRef {
+		if target, ok := parseWholeTestRefTarget(verification); ok {
+			return []verificationTarget{target}
+		}
 	}
 	expanded := verificationMarkdownRef.ReplaceAllString(verification, " $1 ")
 	tokens := strings.FieldsFunc(expanded, func(r rune) bool {
 		return unicode.IsSpace(r) || r == ',' || r == ';'
 	})
 
-	var paths []string
-	seen := make(map[string]bool)
+	var targets []verificationTarget
+	seen := make(map[verificationTarget]bool)
 	skipNext := false
 	for _, raw := range tokens {
 		tok := trimVerificationToken(raw)
@@ -230,26 +259,46 @@ func ExtractVerificationPaths(verification string) []string {
 			skipNext = true
 			continue
 		}
-		candidate, ok := normalizeVerificationPathToken(tok)
+		candidate, ok := normalizeVerificationTarget(tok)
 		if !ok || seen[candidate] {
 			continue
 		}
 		seen[candidate] = true
-		paths = append(paths, candidate)
+		targets = append(targets, candidate)
 	}
-	return paths
+	return targets
+}
+
+func parseWholeTestRefTarget(raw string) (verificationTarget, bool) {
+	s := normalizeInvariantTestRef(raw)
+	if strings.Count(s, "#") != 1 || strings.Contains(s, "`") {
+		return verificationTarget{}, false
+	}
+	before, after, _ := strings.Cut(s, "#")
+	if strings.ContainsAny(before, " \t\n\r,;") {
+		return verificationTarget{}, false
+	}
+	sym := strings.TrimSpace(after)
+	if sym == "" {
+		return verificationTarget{}, false
+	}
+	p, ok := normalizeVerificationPath(trimVerificationToken(before), true)
+	if !ok || strings.EqualFold(path.Ext(p), ".go") {
+		return verificationTarget{}, false
+	}
+	return verificationTarget{Path: p, Symbol: sym}, true
 }
 
 // ValidateInvariantsInFS parses and validates all declarative invariants across specs,
-// and when repoFS is non-nil verifies that all extracted verification paths exist inside repoFS.
+// and when repoFS is non-nil verifies that all extracted verification paths and #symbols exist inside repoFS.
 func ValidateInvariantsInFS(specs map[string]string, repoFS fs.FS) ([]SpecInvariant, []InvariantValidationIssue) {
 	invs, issues := ValidateInvariants(specs)
 	if repoFS == nil || len(invs) == 0 {
 		return invs, issues
 	}
 	for _, inv := range invs {
-		for _, rawPath := range collectInvariantVerificationPaths(inv) {
-			if issue, ok := validateInvariantPathInFS(inv, rawPath, repoFS); !ok {
+		for _, target := range collectInvariantVerificationTargets(inv) {
+			if issue, ok := validateInvariantTargetInFS(inv, target, repoFS); !ok {
 				issues = append(issues, issue)
 			}
 		}
@@ -257,26 +306,27 @@ func ValidateInvariantsInFS(specs map[string]string, repoFS fs.FS) ([]SpecInvari
 	return invs, issues
 }
 
-func collectInvariantVerificationPaths(inv SpecInvariant) []string {
-	var all []string
-	seen := make(map[string]bool)
-	addFrom := func(items []string) {
+func collectInvariantVerificationTargets(inv SpecInvariant) []verificationTarget {
+	var all []verificationTarget
+	seen := make(map[verificationTarget]bool)
+	addFrom := func(items []string, allowWholeRef bool) {
 		for _, item := range items {
-			for _, p := range ExtractVerificationPaths(item) {
-				if !seen[p] {
-					seen[p] = true
-					all = append(all, p)
+			for _, t := range extractVerificationTargets(item, allowWholeRef) {
+				if !seen[t] {
+					seen[t] = true
+					all = append(all, t)
 				}
 			}
 		}
 	}
-	addFrom(inv.Verifications)
-	addFrom(inv.Tests)
-	addFrom(inv.Properties)
+	addFrom(inv.Verifications, false)
+	addFrom(inv.Tests, true)
+	addFrom(inv.Properties, false)
 	return all
 }
 
-func validateInvariantPathInFS(inv SpecInvariant, rawPath string, repoFS fs.FS) (InvariantValidationIssue, bool) {
+func validateInvariantTargetInFS(inv SpecInvariant, target verificationTarget, repoFS fs.FS) (InvariantValidationIssue, bool) {
+	rawPath := target.Path
 	if isUnsafeInvariantPath(rawPath) {
 		return InvariantValidationIssue{
 			ID:      inv.ID,
@@ -296,7 +346,8 @@ func validateInvariantPathInFS(inv SpecInvariant, rawPath string, repoFS fs.FS) 
 			Message: fmt.Sprintf("инвариант %s (%q) ссылается на недопустимый путь верификации %q (разрешены только относительные пути внутри репозитория)", inv.ID, inv.Title, rawPath),
 		}, false
 	}
-	if _, err := fs.Stat(repoFS, cleanPath); err != nil {
+	info, err := fs.Stat(repoFS, cleanPath)
+	if err != nil {
 		return InvariantValidationIssue{
 			ID:      inv.ID,
 			Spec:    inv.Spec,
@@ -305,7 +356,35 @@ func validateInvariantPathInFS(inv SpecInvariant, rawPath string, repoFS fs.FS) 
 			Message: fmt.Sprintf("инвариант %s (%q) ссылается на несуществующий путь верификации %q", inv.ID, inv.Title, cleanPath),
 		}, false
 	}
+	if target.Symbol == "" {
+		return InvariantValidationIssue{}, true
+	}
+	if info.IsDir() {
+		return missingSymbolIssue(inv, cleanPath, target.Symbol), false
+	}
+	content, err := fs.ReadFile(repoFS, cleanPath)
+	if err != nil || !hasVerificationSymbol(cleanPath, string(content), target.Symbol) {
+		return missingSymbolIssue(inv, cleanPath, target.Symbol), false
+	}
 	return InvariantValidationIssue{}, true
+}
+
+func missingSymbolIssue(inv SpecInvariant, cleanPath, symbol string) InvariantValidationIssue {
+	return InvariantValidationIssue{
+		ID:      inv.ID,
+		Spec:    inv.Spec,
+		Line:    inv.Line,
+		Code:    InvariantIssueVerificationMissingSymbol,
+		Message: fmt.Sprintf("инвариант %s (%q) ссылается на отсутствующий символ #%s в файле %q", inv.ID, inv.Title, symbol, cleanPath),
+	}
+}
+
+func hasVerificationSymbol(relPath, content, symbol string) bool {
+	if strings.EqualFold(path.Ext(relPath), ".go") {
+		pat := regexp.MustCompile(`(?m)^\s*func\s+(?:\([^)]*\)\s+)?` + regexp.QuoteMeta(symbol) + `(?:\[[^\]]*\])?\s*\(`)
+		return pat.MatchString(content)
+	}
+	return strings.Contains(content, symbol)
 }
 
 func isUnsafeInvariantPath(rawPath string) bool {
@@ -335,11 +414,23 @@ func trimVerificationToken(tok string) string {
 	}
 }
 
-func normalizeVerificationPathToken(tok string) (string, bool) {
+func normalizeVerificationTarget(tok string) (verificationTarget, bool) {
+	if tok == "" || strings.HasPrefix(tok, "-") || isVerificationURL(tok) {
+		return verificationTarget{}, false
+	}
+	pathPart, sym, _ := strings.Cut(tok, "#")
+	sym = strings.TrimSpace(sym)
+	normPath, ok := normalizeVerificationPath(pathPart, sym != "")
+	if !ok {
+		return verificationTarget{}, false
+	}
+	return verificationTarget{Path: normPath, Symbol: sym}, true
+}
+
+func normalizeVerificationPath(tok string, hasSymbol bool) (string, bool) {
 	if tok == "" || strings.HasPrefix(tok, "-") || isVerificationURL(tok) {
 		return "", false
 	}
-	tok, _, _ = strings.Cut(tok, "#")
 	tok, ok := stripLineColSuffix(tok)
 	if !ok || tok == "" || tok == "." || tok == "./" || tok == "./..." || tok == "..." {
 		return "", false
@@ -382,7 +473,7 @@ func normalizeVerificationPathToken(tok string) (string, bool) {
 	if hasVerificationRepoPrefix(tok) || ((hadDotSlash || isGoPkg) && verificationRepoRoots[tok]) {
 		return tok, true
 	}
-	if (strings.Contains(tok, "/") || hadDotSlash) && hasVerificationFileExt(tok) {
+	if (strings.Contains(tok, "/") || hadDotSlash || hasSymbol) && hasVerificationFileExt(tok) {
 		return tok, true
 	}
 	return "", false

@@ -168,6 +168,7 @@ jobs:
           (
             cd web
             bun install --frozen-lockfile
+            ./node_modules/.bin/tsc --noEmit
             bun test
             bun run build
           )
