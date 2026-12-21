@@ -1,8 +1,9 @@
-import * as React from "react";
 import { GitBranch, Layers, Loader2 } from "lucide-react";
+import * as React from "react";
 import { CodeDiffCard, type InlineComment } from "@/components/ui/code-diff";
 import { EmptyState } from "@/components/ui/empty-state";
 import type { MockDiffFile } from "@/data/mock-desk-types";
+import { normalizeDiffPath } from "@/features/desk/sheets/diff-flow-order";
 import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
@@ -171,6 +172,21 @@ export function useDiffFileKeyNav(
   }, [paneRef, subTab, diffFiles, viewedFiles, activeFileIndexRef, scrollToFile]);
 }
 
+export function findFocusedDiffFile(
+  diffFiles: readonly MockDiffFile[],
+  targetPath: string,
+): MockDiffFile | undefined {
+  const clean = normalizeDiffPath(targetPath).replace(/\/+$/, "");
+  if (!clean) return undefined;
+  return (
+    diffFiles.find((f) => normalizeDiffPath(f.filePath) === clean) ??
+    diffFiles.find((f) => {
+      const normalized = normalizeDiffPath(f.filePath);
+      return normalized.startsWith(`${clean}/`) || normalized.endsWith(`/${clean}`);
+    })
+  );
+}
+
 export function useDiffFocusScroll(
   focusTarget: DiffFocusTarget | undefined,
   diffFiles: MockDiffFile[],
@@ -185,15 +201,7 @@ export function useDiffFocusScroll(
     if (lastScrolledFileSeqRef.current === focusTarget?.seq && focusTarget?.seq !== undefined) {
       return;
     }
-    const clean = targetPath.replace(/\/+$/, "").replace(/^\.?\//, "");
-    const match =
-      diffFiles.find((f) => f.filePath === clean) ??
-      diffFiles.find(
-        (f) =>
-          f.filePath.startsWith(`${clean}/`) ||
-          f.filePath.endsWith(`/${clean}`) ||
-          f.filePath.includes(clean),
-      );
+    const match = findFocusedDiffFile(diffFiles, targetPath);
     if (match) {
       lastScrolledFileSeqRef.current = focusTarget?.seq;
       setSubTab("files");

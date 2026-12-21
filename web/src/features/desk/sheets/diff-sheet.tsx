@@ -1,93 +1,169 @@
-import {
-  ArrowDownAZ,
-  ChevronDown,
-  ChevronRight,
-  FileCode2,
-  Layers,
-  ShieldAlert,
-} from "lucide-react";
+import { ArrowDownAZ, FileCode2, Layers } from "lucide-react";
 import * as React from "react";
 import { useHydratedSheetEntity } from "@/api/desk/detail";
-import { useGetGitDiff, useGetPlanDiff } from "@/api/generated/desk";
 import { Badge } from "@/components/ui/badge";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import type { KnowledgeDoc, MockDiffFile } from "@/data/mock-desk-types";
-import { buildRawDiffFiles } from "@/features/stream/stream-diff-data";
+import {
+  buildRawDiffFiles,
+  resolveActiveDiffPart,
+  resolveActivePartNumber,
+  resolveEntityPlannedPaths,
+} from "@/features/stream/stream-diff-data";
 import {
   collectEntityDiffTargets,
   type DiffFocusTarget,
+  type EntityDiffTarget,
+  matchFocusTarget,
   StreamDiffPane,
   type UnifiedRemark,
+  useEntityDiffQueries,
 } from "@/features/stream/stream-diff-pane";
-import { cn } from "@/lib/cn";
-import { type Locale, useLocale, useT } from "@/lib/i18n";
+import { useLocale, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { DiffDriftBanner } from "./diff-drift-banner";
 import {
   analyzeIntentDrift,
   type DiffFlowLabels,
-  type DiffLayer,
-  type DiffLayerSection,
   type DiffOrderMode,
   getDiffFlowLabels,
-  groupOrderedDiffFiles,
-  type OrderedDiffFile,
+  normalizeDiffPath,
   orderDiffFiles,
 } from "./diff-flow-order";
+import { DiffFlowOutline } from "./diff-flow-outline";
 import { SheetActions } from "./sheet-actions";
 import { RiskEvidenceChip } from "./sheet-labels";
 
-function resolveEntityPlannedPaths(
+export { DiffFlowOutline };
+
+function externalFocusSignature(focus?: DiffFocusTarget): string {
+  if (!focus) return "";
+  return JSON.stringify([
+    focus.seq ?? null,
+    focus.requestId ?? null,
+    focus.commitSha ?? null,
+    focus.partKey ?? null,
+    focus.filePath ?? null,
+    focus.lineNum ?? null,
+    focus.section ?? null,
+  ]);
+}
+
+function useDiffSheetTargetAndFocus(
   entity: StreamEntity,
-  primaryTarget: ReturnType<typeof collectEntityDiffTargets>[number] | null,
-  plannedPathsOverride?: readonly string[],
-): string[] {
-  if (plannedPathsOverride) return [...plannedPathsOverride];
-  if (primaryTarget?.kind === "merge") {
-    const merged = new Set<string>();
-    for (const part of entity.parts) {
-      for (const p of part.paths ?? []) merged.add(p);
+  focusTarget: DiffFocusTarget | undefined,
+) {
+  const diffTargets = React.useMemo(() => collectEntityDiffTargets(entity), [entity]);
+  const externalSig = externalFocusSignature(focusTarget);
+
+  const [selectedTargetId, setSelectedTargetId] = React.useState<string | null>(
+    () => matchFocusTarget(diffTargets, focusTarget)?.id ?? diffTargets[0]?.id ?? null,
+  );
+  const [localFocusTarget, setLocalFocusTarget] = React.useState<DiffFocusTarget | undefined>(
+    undefined,
+  );
+  const [externalFocusSuppressed, setExternalFocusSuppressed] = React.useState(false);
+
+  const seqCounterRef = React.useRef(focusTarget ? 1 : 0);
+  const [externalDispatchSeq, setExternalDispatchSeq] = React.useState<number | undefined>(() =>
+    focusTarget ? 1 : undefined,
+  );
+
+  const prevEntityCodeRef = React.useRef(entity.code);
+  const prevExternalSigRef = React.useRef(externalSig);
+  const userPickedTargetRef = React.useRef(false);
+
+  React.useEffect(() => {
+    const entityChanged = prevEntityCodeRef.current !== entity.code;
+    const externalChanged = prevExternalSigRef.current !== externalSig;
+
+    if (entityChanged || externalChanged) {
+      prevEntityCodeRef.current = entity.code;
+      prevExternalSigRef.current = externalSig;
+      userPickedTargetRef.current = false;
+      setLocalFocusTarget(undefined);
+      setExternalFocusSuppressed(false);
+      const matched = matchFocusTarget(diffTargets, focusTarget);
+      if (entityChanged) setSelectedTargetId(matched?.id ?? diffTargets[0]?.id ?? null);
+      else if (matched) setSelectedTargetId(matched.id);
+      if (focusTarget) {
+        seqCounterRef.current += 1;
+        setExternalDispatchSeq(seqCounterRef.current);
+      } else {
+        setExternalDispatchSeq(undefined);
+      }
+      return;
     }
-    for (const p of entity.paths) merged.add(p);
-    return [...merged];
-  }
-  const partKey = (primaryTarget?.partKey ?? entity.part ?? "").trim().toUpperCase();
-  const activePart = partKey
-    ? (entity.parts.find((p) => p.key.toUpperCase() === partKey) ?? entity.parts[0])
-    : entity.parts[0];
-  return activePart?.paths?.length ? activePart.paths : entity.paths;
+
+    if (!userPickedTargetRef.current && focusTarget) {
+      const matched = matchFocusTarget(diffTargets, focusTarget);
+      if (matched && matched.id !== selectedTargetId) {
+        setSelectedTargetId(matched.id);
+      }
+    }
+  }, [entity.code, externalSig, focusTarget, diffTargets, selectedTargetId]);
+
+  const activeTarget = React.useMemo(
+    () =>
+      (selectedTargetId ? diffTargets.find((t) => t.id === selectedTargetId) : undefined) ??
+      diffTargets[0] ??
+      null,
+    [diffTargets, selectedTargetId],
+  );
+
+  const handleSelectTarget = React.useCallback((targetId: string) => {
+    userPickedTargetRef.current = true;
+    setSelectedTargetId(targetId);
+    setLocalFocusTarget(undefined);
+    setExternalFocusSuppressed(true);
+  }, []);
+
+  const handleSelectFile = React.useCallback(
+    (filePath: string) => {
+      const cleanPath = normalizeDiffPath(filePath);
+      if (!cleanPath) return;
+      seqCounterRef.current += 1;
+      setLocalFocusTarget({
+        partKey: activeTarget?.partKey,
+        commitSha: activeTarget?.head,
+        requestId: activeTarget?.requestId,
+        filePath: cleanPath,
+        section: "diff",
+        seq: seqCounterRef.current,
+      });
+    },
+    [activeTarget],
+  );
+
+  const effectiveFocusTarget = React.useMemo<DiffFocusTarget | undefined>(() => {
+    if (localFocusTarget) return localFocusTarget;
+    if (externalFocusSuppressed || !focusTarget) return undefined;
+    return externalDispatchSeq !== undefined
+      ? { ...focusTarget, seq: externalDispatchSeq }
+      : focusTarget;
+  }, [localFocusTarget, externalFocusSuppressed, focusTarget, externalDispatchSeq]);
+
+  return { activeTarget, effectiveFocusTarget, handleSelectTarget, handleSelectFile };
 }
 
 function useDiffSheetData(
   entity: StreamEntity,
+  activeTarget: EntityDiffTarget | null,
   isLive: boolean,
   plannedPathsOverride?: readonly string[],
 ) {
-  // Share the exact same React Query cache key as StreamDiffPane for zero duplicate fetches.
-  const diffTargets = React.useMemo(() => collectEntityDiffTargets(entity), [entity]);
-  const primaryTarget = diffTargets[0] ?? null;
-  const fallbackRequestId =
-    primaryTarget?.requestId ??
-    entity.reviewItem?.requestId ??
-    entity.liveRef?.requestId ??
-    entity.history[0]?.id ??
-    0;
-
-  const gitDiffQuery = useGetGitDiff(
-    {
-      repo: primaryTarget?.repo,
-      base: primaryTarget?.base,
-      head: primaryTarget?.head ?? "",
-    },
-    { query: { enabled: isLive && Boolean(primaryTarget?.head), retry: false, staleTime: 60_000 } },
+  const activePart = React.useMemo(
+    () => resolveActiveDiffPart(entity, activeTarget),
+    [entity, activeTarget],
   );
-  const planDiffQuery = useGetPlanDiff(String(fallbackRequestId), {
-    query: {
-      enabled: isLive && fallbackRequestId > 0 && !primaryTarget?.head,
-      retry: false,
-      staleTime: 60_000,
-    },
-  });
+  const activePartNumber = React.useMemo(() => resolveActivePartNumber(activePart), [activePart]);
+  const { gitDiffQuery, planDiffQuery, planCheckQuery } = useEntityDiffQueries(
+    entity,
+    activeTarget,
+    activeTarget?.id ?? null,
+    activePartNumber,
+    isLive,
+  );
 
   const diffFiles = React.useMemo(
     () =>
@@ -102,75 +178,51 @@ function useDiffSheetData(
     [gitDiffQuery.data, planDiffQuery.data, entity.openspecFiles, entity.code, isLive],
   );
   const plannedPaths = React.useMemo(
-    () => resolveEntityPlannedPaths(entity, primaryTarget, plannedPathsOverride),
-    [entity, primaryTarget, plannedPathsOverride],
+    () => resolveEntityPlannedPaths(entity, activeTarget, plannedPathsOverride),
+    [entity, activeTarget, plannedPathsOverride],
   );
-  const { totalAdd, totalDel } = React.useMemo(() => {
-    let add = 0;
-    let del = 0;
-    for (const f of diffFiles) {
-      add += f.additions;
-      del += f.deletions;
-    }
-    return { totalAdd: add, totalDel: del };
-  }, [diffFiles]);
+  const serverOutside = React.useMemo(
+    () =>
+      plannedPathsOverride || !planCheckQuery.data
+        ? undefined
+        : (planCheckQuery.data.outside ?? []),
+    [plannedPathsOverride, planCheckQuery.data],
+  );
+  const totalAdd = React.useMemo(
+    () => diffFiles.reduce((sum, f) => sum + f.additions, 0),
+    [diffFiles],
+  );
+  const totalDel = React.useMemo(
+    () => diffFiles.reduce((sum, f) => sum + f.deletions, 0),
+    [diffFiles],
+  );
 
-  return { diffFiles, diffFilesCount: diffFiles.length, plannedPaths, totalAdd, totalDel };
+  return { diffFiles, diffFilesCount: diffFiles.length, plannedPaths, serverOutside, totalAdd, totalDel };
 }
 
 function useDiffSheetFlowState(
   diffFiles: readonly MockDiffFile[],
   plannedPaths: readonly string[],
-  focusTarget: DiffFocusTarget | undefined,
+  serverOutside: readonly string[] | undefined,
   defaultOrderMode: DiffOrderMode,
   defaultHideGenerated: boolean,
 ) {
   const [orderMode, setOrderMode] = React.useState<DiffOrderMode>(defaultOrderMode);
   const [hideGenerated, setHideGenerated] = React.useState(defaultHideGenerated);
-  const [localFocusTarget, setLocalFocusTarget] = React.useState<DiffFocusTarget | undefined>(
-    undefined,
-  );
-  const focusSeqRef = React.useRef(1000);
-
   const orderedFiles = React.useMemo(
     () => orderDiffFiles(diffFiles, orderMode),
     [diffFiles, orderMode],
   );
   const diffPaths = React.useMemo(() => diffFiles.map((file) => file.filePath), [diffFiles]);
   const driftReport = React.useMemo(
-    () => analyzeIntentDrift(diffPaths, plannedPaths),
-    [diffPaths, plannedPaths],
+    () => analyzeIntentDrift(diffPaths, plannedPaths, serverOutside),
+    [diffPaths, plannedPaths, serverOutside],
   );
   const outOfPlanSet = React.useMemo(() => new Set(driftReport.outOfPlan), [driftReport.outOfPlan]);
   const highRiskSet = React.useMemo(
     () => new Set(driftReport.highRiskOutOfPlan),
     [driftReport.highRiskOutOfPlan],
   );
-
-  const handleSelectFile = React.useCallback(
-    (filePath: string) => {
-      focusSeqRef.current += 1;
-      setLocalFocusTarget({
-        ...focusTarget,
-        filePath,
-        section: "diff",
-        seq: focusSeqRef.current,
-      });
-    },
-    [focusTarget],
-  );
-
-  const effectiveFocusTarget = React.useMemo(() => {
-    if (!localFocusTarget) return focusTarget;
-    if (
-      focusTarget?.seq !== undefined &&
-      localFocusTarget.seq !== undefined &&
-      focusTarget.seq > localFocusTarget.seq
-    ) {
-      return focusTarget;
-    }
-    return localFocusTarget;
-  }, [focusTarget, localFocusTarget]);
 
   return {
     orderMode,
@@ -182,219 +234,7 @@ function useDiffSheetFlowState(
     driftReport,
     outOfPlanSet,
     highRiskSet,
-    handleSelectFile,
-    effectiveFocusTarget,
   };
-}
-
-function fileBasename(path: string): string {
-  const idx = path.lastIndexOf("/");
-  return idx === -1 ? path : path.slice(idx + 1);
-}
-
-const LAYER_HEADER_TONE: Record<DiffLayer, string> = {
-  contracts: "border-l1-border bg-l1-bg text-l1-fg",
-  domain: "border-l2-border bg-l2-bg text-l2-fg",
-  adapters: "border-c4-border bg-c4-bg text-c4-fg",
-  tests: "border-success-border bg-success-bg text-success-fg",
-  other: "border-border-subtle bg-surface-subtle text-muted-foreground",
-};
-
-function FlowFileButton({
-  item,
-  isOutOfPlan,
-  isHighRisk,
-  isActive,
-  onSelectFile,
-}: {
-  item: OrderedDiffFile<MockDiffFile>;
-  isOutOfPlan: boolean;
-  isHighRisk: boolean;
-  isActive: boolean;
-  onSelectFile: (filePath: string) => void;
-}) {
-  return (
-    <button
-      type="button"
-      data-flow-file={item.path}
-      title={item.path}
-      onClick={() => onSelectFile(item.file.filePath)}
-      className={cn(
-        "inline-flex max-w-full items-center gap-1.5 rounded-md border px-2 py-0.5 font-mono text-[11px] transition-colors cursor-pointer",
-        isHighRisk
-          ? "border-danger-border bg-danger-bg/60 text-danger-fg hover:bg-danger-bg"
-          : isOutOfPlan
-            ? "border-warning-border bg-warning-bg/60 text-warning-fg hover:bg-warning-bg"
-            : isActive
-              ? "border-border-strong bg-surface text-foreground"
-              : item.isGenerated
-                ? "border-border-subtle bg-surface-subtle/35 text-muted-foreground hover:text-foreground"
-                : "border-border-subtle bg-surface text-foreground-secondary hover:border-border hover:bg-surface-hover hover:text-foreground",
-      )}
-    >
-      {isHighRisk && <ShieldAlert className="size-3 shrink-0" aria-hidden="true" />}
-      <span className="max-w-[190px] truncate">{fileBasename(item.path)}</span>
-      <span className="text-[10px] tabular-nums text-success-fg">+{item.file.additions}</span>
-      {item.file.deletions > 0 && (
-        <span className="text-[10px] tabular-nums text-danger-fg">-{item.file.deletions}</span>
-      )}
-    </button>
-  );
-}
-
-function FlowLayerSections({
-  sections,
-  labels,
-  outOfPlanSet,
-  highRiskSet,
-  activeFilePath,
-  onSelectFile,
-}: {
-  sections: readonly DiffLayerSection<MockDiffFile>[];
-  labels: DiffFlowLabels;
-  outOfPlanSet: ReadonlySet<string>;
-  highRiskSet: ReadonlySet<string>;
-  activeFilePath?: string;
-  onSelectFile: (filePath: string) => void;
-}) {
-  return (
-    <>
-      {sections.map((section) => (
-        <div key={section.layer} data-diff-layer={section.layer} className="space-y-1">
-          <div className="flex items-center gap-1.5">
-            <span
-              className={cn(
-                "inline-flex h-4 items-center rounded border px-1.5 text-[10px] font-semibold tracking-tight",
-                LAYER_HEADER_TONE[section.layer],
-              )}
-            >
-              {labels.layers[section.layer]}
-            </span>
-            <span className="font-mono text-[10px] tabular-nums text-muted-foreground">
-              {section.totalFiles}
-            </span>
-          </div>
-          <div className="space-y-1 pl-2">
-            {section.groups.map((grp) => (
-              <div
-                key={`${section.layer}:${grp.group}`}
-                data-diff-group={grp.group}
-                className="flex flex-wrap items-center gap-1.5"
-              >
-                <span className="font-mono text-[10px] text-muted-foreground">{grp.group}</span>
-                {grp.items.map((item) => (
-                  <FlowFileButton
-                    key={item.path}
-                    item={item}
-                    isOutOfPlan={outOfPlanSet.has(item.path)}
-                    isHighRisk={highRiskSet.has(item.path)}
-                    isActive={activeFilePath === item.file.filePath}
-                    onSelectFile={onSelectFile}
-                  />
-                ))}
-              </div>
-            ))}
-          </div>
-        </div>
-      ))}
-    </>
-  );
-}
-
-export function DiffFlowOutline({
-  orderedFiles,
-  orderMode,
-  hideGenerated,
-  outOfPlanSet,
-  highRiskSet,
-  activeFilePath,
-  onSelectFile,
-  locale: localeProp,
-}: {
-  orderedFiles: readonly OrderedDiffFile<MockDiffFile>[];
-  orderMode: DiffOrderMode;
-  hideGenerated: boolean;
-  outOfPlanSet: ReadonlySet<string>;
-  highRiskSet: ReadonlySet<string>;
-  activeFilePath?: string;
-  onSelectFile: (filePath: string) => void;
-  locale?: Locale;
-}) {
-  const [activeLocale] = useLocale();
-  const labels = getDiffFlowLabels(localeProp ?? activeLocale);
-  const [expanded, setExpanded] = React.useState(true);
-
-  const visibleItems = React.useMemo(
-    () => (hideGenerated ? orderedFiles.filter((item) => !item.isGenerated) : [...orderedFiles]),
-    [orderedFiles, hideGenerated],
-  );
-  const hiddenCount = orderedFiles.length - visibleItems.length;
-  const sections = React.useMemo(
-    () => (orderMode === "flow" ? groupOrderedDiffFiles(visibleItems) : []),
-    [orderMode, visibleItems],
-  );
-
-  if (orderedFiles.length === 0) return null;
-
-  return (
-    <div
-      data-diff-flow-outline={orderMode}
-      className="shrink-0 border-b border-border-subtle bg-surface/85 px-3 sm:px-5 py-1.5"
-    >
-      <div className="flex items-center justify-between gap-2 text-[11px]">
-        <button
-          type="button"
-          aria-expanded={expanded}
-          onClick={() => setExpanded((v) => !v)}
-          className="inline-flex items-center gap-1.5 font-medium text-foreground-secondary hover:text-foreground transition-colors cursor-pointer"
-        >
-          {expanded ? (
-            <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
-          ) : (
-            <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
-          )}
-          <span>{labels.flowMapTitle}</span>
-          <span className="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-muted-foreground">
-            {visibleItems.length}
-          </span>
-        </button>
-
-        {hiddenCount > 0 && (
-          <span className="font-mono text-[10.5px] tabular-nums text-muted-foreground">
-            {hiddenCount} {labels.generatedHiddenNote}
-          </span>
-        )}
-      </div>
-
-      {expanded && visibleItems.length > 0 && (
-        <div className="mt-2 max-h-40 space-y-2 overflow-y-auto pr-1 pb-0.5">
-          {orderMode === "flow" ? (
-            <FlowLayerSections
-              sections={sections}
-              labels={labels}
-              outOfPlanSet={outOfPlanSet}
-              highRiskSet={highRiskSet}
-              activeFilePath={activeFilePath}
-              onSelectFile={onSelectFile}
-            />
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {visibleItems.map((item) => (
-                <FlowFileButton
-                  key={item.path}
-                  item={item}
-                  isOutOfPlan={outOfPlanSet.has(item.path)}
-                  isHighRisk={highRiskSet.has(item.path)}
-                  isActive={activeFilePath === item.file.filePath}
-                  onSelectFile={onSelectFile}
-                />
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
 }
 
 function DiffSheetHeader({
@@ -528,15 +368,13 @@ export const DiffSheet = React.memo(function DiffSheet({
   const [locale] = useLocale();
   const labels = getDiffFlowLabels(locale);
   const entity = useHydratedSheetEntity(rawEntity, { enabled: isLive });
-  const { diffFiles, diffFilesCount, plannedPaths, totalAdd, totalDel } = useDiffSheetData(
-    entity,
-    isLive,
-    plannedPathsProp,
-  );
+  const nav = useDiffSheetTargetAndFocus(entity, focusTarget);
+  const { diffFiles, diffFilesCount, plannedPaths, serverOutside, totalAdd, totalDel } =
+    useDiffSheetData(entity, nav.activeTarget, isLive, plannedPathsProp);
   const flow = useDiffSheetFlowState(
     diffFiles,
     plannedPaths,
-    focusTarget,
+    serverOutside,
     defaultOrderMode,
     defaultHideGenerated,
   );
@@ -564,10 +402,11 @@ export const DiffSheet = React.memo(function DiffSheet({
           <DiffDriftBanner
             diffPaths={flow.diffPaths}
             plannedPaths={plannedPaths}
+            serverOutside={serverOutside}
             driftReport={flow.driftReport}
             hideGenerated={flow.hideGenerated}
             onToggleHideGenerated={flow.toggleHideGenerated}
-            onSelectFile={flow.handleSelectFile}
+            onSelectFile={nav.handleSelectFile}
             locale={locale}
           />
           <DiffFlowOutline
@@ -576,8 +415,8 @@ export const DiffSheet = React.memo(function DiffSheet({
             hideGenerated={flow.hideGenerated}
             outOfPlanSet={flow.outOfPlanSet}
             highRiskSet={flow.highRiskSet}
-            activeFilePath={flow.effectiveFocusTarget?.filePath}
-            onSelectFile={flow.handleSelectFile}
+            activeFilePath={nav.effectiveFocusTarget?.filePath}
+            onSelectFile={nav.handleSelectFile}
             locale={locale}
           />
         </>
@@ -588,7 +427,9 @@ export const DiffSheet = React.memo(function DiffSheet({
         docs={docs}
         isLive={isLive}
         remarks={remarks}
-        focusTarget={flow.effectiveFocusTarget}
+        focusTarget={nav.effectiveFocusTarget}
+        selectedTargetId={nav.activeTarget?.id ?? null}
+        onSelectTarget={nav.handleSelectTarget}
         onAddCodeRemark={onAddCodeRemark}
         onDeleteRemark={onDeleteRemark}
         onOpenC4Node={onOpenC4Node}

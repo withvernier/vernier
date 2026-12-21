@@ -19,12 +19,14 @@ import {
   type DiffLayer,
   getDiffFlowLabels,
   type IntentDriftReport,
+  normalizeDiffPath,
   orderDiffFiles,
 } from "./diff-flow-order";
 
 export interface DiffDriftBannerProps {
   diffPaths: readonly string[];
   plannedPaths?: readonly string[];
+  serverOutside?: readonly string[];
   driftReport?: IntentDriftReport;
   hideGenerated?: boolean;
   defaultExpanded?: boolean;
@@ -224,7 +226,7 @@ function DriftExpandedDetails({
                       data-drift-file={filePath}
                       data-drift-high-risk={isHighRisk ? "true" : "false"}
                       title={labels.jumpToFile}
-                      onClick={() => onSelectFile(filePath)}
+                      onClick={() => onSelectFile(normalizeDiffPath(filePath))}
                       className={chipClass}
                     >
                       {inner}
@@ -273,6 +275,7 @@ const CONTAINER_TONE_CLASS: Record<BannerTone, string> = {
 export function DiffDriftBanner({
   diffPaths,
   plannedPaths = [],
+  serverOutside,
   driftReport,
   hideGenerated = false,
   defaultExpanded = false,
@@ -286,8 +289,8 @@ export function DiffDriftBanner({
   const [expanded, setExpanded] = React.useState(defaultExpanded);
 
   const report = React.useMemo(
-    () => driftReport ?? analyzeIntentDrift(diffPaths, plannedPaths),
-    [driftReport, diffPaths, plannedPaths],
+    () => driftReport ?? analyzeIntentDrift(diffPaths, plannedPaths, serverOutside),
+    [driftReport, diffPaths, plannedPaths, serverOutside],
   );
   const layerSummary = React.useMemo(() => countByLayer(diffPaths), [diffPaths]);
   const highRiskSet = React.useMemo(

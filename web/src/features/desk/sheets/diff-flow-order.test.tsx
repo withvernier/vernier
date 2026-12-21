@@ -12,9 +12,11 @@ import {
   getDiffFlowLabels,
   groupOrderedDiffFiles,
   isGeneratedNoise,
+  matchesPlannedPath,
   orderDiffFiles,
 } from "./diff-flow-order";
 import { DiffFlowOutline } from "./diff-sheet";
+import { computeEffectivePlanCheck } from "@/features/stream/stream-diff-data";
 
 function makeMockFile(filePath: string, additions = 10, deletions = 2): MockDiffFile {
   return {
@@ -328,5 +330,93 @@ describe("DiffDriftBanner and DiffFlowOutline rendering", () => {
     expect(html).toContain('data-diff-group="web/desk"');
     expect(html).not.toContain('data-flow-file="web/bun.lock"');
     expect(html).toContain("1 generated hidden");
+  });
+});
+
+describe("matchesPlannedPath strictness and serverOutside precedence", () => {
+  it("rejects empty and invalid rules and enforces exact vs trailing-slash directory semantics", () => {
+    expect(matchesPlannedPath("internal/desk/a.go", "")).toBe(false);
+    expect(matchesPlannedPath("internal/desk/a.go", "   ")).toBe(false);
+    expect(matchesPlannedPath("internal/desk/a.go", "/")).toBe(false);
+    expect(matchesPlannedPath("internal/desk/a.go", "./")).toBe(false);
+    expect(matchesPlannedPath("internal/desk/a.go", ".")).toBe(false);
+    expect(matchesPlannedPath("internal/desk/a.go", "..")).toBe(false);
+    expect(matchesPlannedPath("internal/desk/a.go", "internal/../desk/a.go")).toBe(false);
+    expect(matchesPlannedPath(".git/config", ".git/config")).toBe(false);
+
+    // Without trailing slash or glob, matching is strictly exact (aligned with gitcheck).
+    expect(matchesPlannedPath("internal/desk/a.go", "internal/desk/a.go")).toBe(true);
+    expect(matchesPlannedPath("./internal/desk/a.go", "internal/desk/a.go")).toBe(true);
+    expect(matchesPlannedPath("internal/desk/a.go", "internal/desk")).toBe(false);
+    expect(matchesPlannedPath("internal/desk/a.go/extra.go", "internal/desk/a.go")).toBe(false);
+    expect(matchesPlannedPath("internal/desk/a.go", "internal/desk/")).toBe(true);
+    expect(matchesPlannedPath("internal/desk_extra/a.go", "internal/desk/")).toBe(false);
+
+    // Legacy globs: "*" must not collapse to "" or allow nested subdirectories.
+    expect(matchesPlannedPath("README.md", "*")).toBe(true);
+    expect(matchesPlannedPath("internal/security/taint.go", "*")).toBe(false);
+    expect(matchesPlannedPath("web/src/a.ts", "web/src/?.ts")).toBe(true);
+    expect(matchesPlannedPath("web/src/ab.ts", "web/src/?.ts")).toBe(false);
+    expect(matchesPlannedPath("web/src/deep/file.ts", "web/src/**/*.ts")).toBe(true);
+  });
+
+  it("keeps analyzeIntentDrift and computeEffectivePlanCheck aligned on identical rules", () => {
+    const files = [
+      makeMockFile("README.md"),
+      makeMockFile("internal/desk/a.go"),
+      makeMockFile("internal/desk/b.go"),
+      makeMockFile("internal/security/taint.go"),
+    ];
+    const rules = ["*", "internal/desk/a.go", "internal/desk", ""];
+
+    const drift = analyzeIntentDrift(
+      files.map((f) => f.filePath),
+      rules,
+    );
+    const planCheck = computeEffectivePlanCheck({
+      activeTarget: { id: "hist:1:R1", label: "R1", kind: "history", head: "aaaaaaa" },
+      activePartPaths: rules,
+      entityPaths: [],
+      rawDiffFiles: files,
+    });
+
+    expect(drift.outOfPlan).toEqual([
+      "internal/desk/b.go",
+      "internal/security/taint.go",
+    ]);
+    expect(planCheck?.outside).toEqual(drift.outOfPlan);
+  });
+
+  it("gives serverOutside priority over client-side plannedPaths in analyzeIntentDrift and DiffDriftBanner", () => {
+    const overriddenOut = analyzeIntentDrift(
+      ["internal/desk/a.go", "internal/desk/b.go"],
+      ["internal/desk/a.go", "internal/desk/b.go"],
+      ["internal/desk/b.go"],
+    );
+    expect(overriddenOut.hasPlan).toBe(true);
+    expect(overriddenOut.inPlan).toEqual(["internal/desk/a.go"]);
+    expect(overriddenOut.outOfPlan).toEqual(["internal/desk/b.go"]);
+
+    const overriddenClean = analyzeIntentDrift(
+      ["internal/desk/a.go"],
+      [],
+      [],
+    );
+    expect(overriddenClean.hasPlan).toBe(true);
+    expect(overriddenClean.inPlan).toEqual(["internal/desk/a.go"]);
+    expect(overriddenClean.outOfPlan).toEqual([]);
+
+    const bannerHtml = renderToStaticMarkup(
+      <DiffDriftBanner
+        diffPaths={["internal/desk/a.go", "internal/desk/b.go"]}
+        plannedPaths={["internal/desk/a.go", "internal/desk/b.go"]}
+        serverOutside={["internal/desk/b.go"]}
+        defaultExpanded
+        locale="en"
+      />,
+    );
+    expect(bannerHtml).toContain('data-diff-drift-banner="warning"');
+    expect(bannerHtml).toContain('data-drift-file="internal/desk/b.go"');
+    expect(bannerHtml).toContain("1 out of plan");
   });
 });
