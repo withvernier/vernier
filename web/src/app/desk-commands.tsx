@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Bell, BellOff, BookOpen, Compass, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Search, Settings, Sun } from "lucide-react";
+import { Bell, BellOff, BookOpen, CalendarClock, Compass, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Search, Settings, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -98,6 +98,11 @@ function DeskCommandsOverflowMenu({
             <span className="size-1.5 rounded-full bg-success-fg" />
           )}
           <Kbd>M</Kbd>
+        </MenuItem>
+        <MenuItem onClick={() => toggleOverlay({ kind: "today" })}>
+          <CalendarClock className="text-emerald-600 dark:text-emerald-400" />
+          <span className="flex-1">{t("nav.today")}</span>
+          <Kbd>S</Kbd>
         </MenuItem>
         <MenuItem
           onClick={() => toggleOverlay({ kind: "knowledge", tab: "catalog" })}
@@ -235,8 +240,26 @@ function DeskCommandsNavButtons({
   toggleOverlay: (target: Exclude<DeskOverlayMode, null>) => void;
 }) {
   const t = useT();
+  const isTodayActive = activeOverlay?.kind === "today";
   return (
     <>
+      <Tooltip content={t("nav.todayTooltip")}>
+        <Button
+          variant={isTodayActive ? "secondary" : "ghost"}
+          size="xs"
+          aria-label={t("nav.today")}
+          aria-pressed={isTodayActive}
+          data-desk-today-trigger="true"
+          data-desk-today-active={isTodayActive ? "true" : "false"}
+          onClick={() => toggleOverlay({ kind: "today" })}
+          className="hidden md:inline-flex active:scale-[0.97]"
+        >
+          <CalendarClock className="size-3.5 text-emerald-600 dark:text-emerald-400" />
+          <span className="hidden xl:inline">{t("nav.today")}</span>
+          <Kbd className="hidden xl:inline-flex ml-0.5">S</Kbd>
+        </Button>
+      </Tooltip>
+
       <Tooltip content={t("nav.knowledgeTooltip")}>
         <Button
           variant={activeOverlay?.kind === "knowledge" ? "secondary" : "ghost"}
@@ -359,8 +382,7 @@ export function DeskCommands({
   const t = useT();
   const isChatActive =
     activeOverlay?.kind === "chat" ||
-    activeOverlay?.kind === "coordinator" ||
-    activeOverlay?.kind === "today";
+    activeOverlay?.kind === "coordinator";
   const chiefUnreadCount = useCoordinatorUIStore((s) => s.chiefUnreadCount);
   const globalSettingsOpen = useCoordinatorUIStore((s) => s.settingsOpen);
   const liveFromStore = React.useSyncExternalStore(
@@ -391,7 +413,7 @@ export function DeskCommands({
     setDark?.((v) => !v);
   });
   const handleToggleChat = () => {
-    if (activeOverlay?.kind === "coordinator" || activeOverlay?.kind === "today") {
+    if (activeOverlay?.kind === "coordinator") {
       toggleOverlay(activeOverlay);
       return;
     }

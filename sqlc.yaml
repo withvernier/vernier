@@ -2,6 +2,7 @@ version: "2"
 sql:
   - engine: "postgresql"
     queries:
+      - "internal/desk/sql/queries/activity_timeline.sql"
       - "internal/desk/sql/queries/autonomy.sql"
       - "internal/desk/sql/queries/claims.sql"
       - "internal/desk/sql/queries/coordinator.sql"

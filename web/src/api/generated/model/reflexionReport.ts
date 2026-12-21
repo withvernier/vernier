@@ -8,6 +8,7 @@ import type { ReflexionReportAbsences } from './reflexionReportAbsences';
 import type { ReflexionReportConvergences } from './reflexionReportConvergences';
 import type { ReflexionReportDiagnostics } from './reflexionReportDiagnostics';
 import type { ReflexionReportDivergences } from './reflexionReportDivergences';
+import type { ReflexionReportStructuralDiagnostics } from './reflexionReportStructuralDiagnostics';
 import type { ReflexionReportUninstrumented } from './reflexionReportUninstrumented';
 
 export interface ReflexionReport {
@@ -18,5 +19,6 @@ export interface ReflexionReport {
   observed_edges: number;
   ok: boolean;
   skipped_non_component?: number;
+  structural_diagnostics?: ReflexionReportStructuralDiagnostics;
   uninstrumented: ReflexionReportUninstrumented;
 }

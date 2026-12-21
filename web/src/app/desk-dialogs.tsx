@@ -116,7 +116,8 @@ export function ShortcutsDialog({
       title: t("dialog.groupNav"),
       items: [
         { keys: ["O"], label: t("dialog.shortcut.expose") },
-        { keys: ["M", "S"], label: t("dialog.shortcut.chat") },
+        { keys: ["M"], label: t("dialog.shortcut.chat") },
+        { keys: ["S"], label: t("dialog.shortcut.today") },
         { keys: ["B"], label: t("dialog.shortcut.knowledge") },
         { keys: ["G"], label: t("dialog.shortcut.graph") },
         { keys: ["⌘", "K"], label: t("dialog.shortcut.search") },

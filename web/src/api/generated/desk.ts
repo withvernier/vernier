@@ -25,6 +25,7 @@ import type {
 
 import type {
   ActionResult,
+  ActivityTimelineResponse,
   AgentFleetLogsResponse,
   AgentFleetStatusResponse,
   AgentMergeChecksResponse,
@@ -78,6 +79,7 @@ import type {
   DispatchesResponse,
   DryRunResult,
   ErrorModel,
+  GetActivityTimelineParams,
   GetAgentCoordinatorFleetLogsParams,
   GetAgentCoordinatorIntakeParams,
   GetAgentCoordinatorJournalParams,
@@ -7352,6 +7354,114 @@ export const usePostProjectBranch = <TError = ErrorModel,
       return useMutation(mutationOptions, queryClient);
     }
     
+/**
+ * @summary Read Today shift activity timeline (concurrent agent runs, main branch commits, and shift friction)
+ */
+export const getGetActivityTimelineUrl = (params?: GetActivityTimelineParams,) => {
+  const normalizedParams = new URLSearchParams();
+
+  Object.entries(params || {}).forEach(([key, value]) => {
+    
+    if (value !== undefined) {
+      normalizedParams.append(key, value === null ? 'null' : value.toString())
+    }
+  });
+
+  const stringifiedParams = normalizedParams.toString();
+
+  return stringifiedParams.length > 0 ? `/api/reports/activity-timeline?${stringifiedParams}` : `/api/reports/activity-timeline`
+}
+
+export const getActivityTimeline = async (params?: GetActivityTimelineParams, options?: RequestInit): Promise<ActivityTimelineResponse> => {
+  
+  return deskFetch<ActivityTimelineResponse>(getGetActivityTimelineUrl(params),
+  {      
+    ...options,
+    method: 'GET'
+    
+    
+  }
+);}
+
+
+
+
+
+export const getGetActivityTimelineQueryKey = (params?: GetActivityTimelineParams,) => {
+    return [
+    `/api/reports/activity-timeline`, ...(params ? [params]: [])
+    ] as const;
+    }
+
+    
+export const getGetActivityTimelineQueryOptions = <TData = Awaited<ReturnType<typeof getActivityTimeline>>, TError = ErrorModel>(params?: GetActivityTimelineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getActivityTimeline>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+) => {
+
+const {query: queryOptions, request: requestOptions} = options ?? {};
+
+  const queryKey =  queryOptions?.queryKey ?? getGetActivityTimelineQueryKey(params);
+
+  
+
+    const queryFn: QueryFunction<Awaited<ReturnType<typeof getActivityTimeline>>> = ({ signal }) => getActivityTimeline(params, { signal, ...requestOptions });
+
+      
+
+      
+
+   return  { queryKey, queryFn, ...queryOptions} as UseQueryOptions<Awaited<ReturnType<typeof getActivityTimeline>>, TError, TData> & { queryKey: DataTag<QueryKey, TData, TError> }
+}
+
+export type GetActivityTimelineQueryResult = NonNullable<Awaited<ReturnType<typeof getActivityTimeline>>>
+export type GetActivityTimelineQueryError = ErrorModel
+
+
+export function useGetActivityTimeline<TData = Awaited<ReturnType<typeof getActivityTimeline>>, TError = ErrorModel>(
+ params: undefined |  GetActivityTimelineParams, options: { query:Partial<UseQueryOptions<Awaited<ReturnType<typeof getActivityTimeline>>, TError, TData>> & Pick<
+        DefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getActivityTimeline>>,
+          TError,
+          Awaited<ReturnType<typeof getActivityTimeline>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  DefinedUseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetActivityTimeline<TData = Awaited<ReturnType<typeof getActivityTimeline>>, TError = ErrorModel>(
+ params?: GetActivityTimelineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getActivityTimeline>>, TError, TData>> & Pick<
+        UndefinedInitialDataOptions<
+          Awaited<ReturnType<typeof getActivityTimeline>>,
+          TError,
+          Awaited<ReturnType<typeof getActivityTimeline>>
+        > , 'initialData'
+      >, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+export function useGetActivityTimeline<TData = Awaited<ReturnType<typeof getActivityTimeline>>, TError = ErrorModel>(
+ params?: GetActivityTimelineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getActivityTimeline>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient
+  ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> }
+/**
+ * @summary Read Today shift activity timeline (concurrent agent runs, main branch commits, and shift friction)
+ */
+
+export function useGetActivityTimeline<TData = Awaited<ReturnType<typeof getActivityTimeline>>, TError = ErrorModel>(
+ params?: GetActivityTimelineParams, options?: { query?:Partial<UseQueryOptions<Awaited<ReturnType<typeof getActivityTimeline>>, TError, TData>>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient 
+ ):  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> } {
+
+  const queryOptions = getGetActivityTimelineQueryOptions(params,options)
+
+  const query = useQuery(queryOptions, queryClient) as  UseQueryResult<TData, TError> & { queryKey: DataTag<QueryKey, TData, TError> };
+
+  query.queryKey = queryOptions.queryKey ;
+
+  return query;
+}
+
+
+
+
+
 /**
  * @summary Read single review request detail with openspec, evidence reports, and diff comments
  */

@@ -520,7 +520,7 @@ describe("VRN-574 R2: Topbar HQ removal, Chat live indicator, and overlay redire
       );
 
     expect(renderStage({ kind: "coordinator" })).toContain('data-agent-chat-overlay="true"');
-    expect(renderStage({ kind: "today" })).toContain('data-agent-chat-overlay="true"');
+    expect(renderStage({ kind: "today" })).toContain('data-today-shift-overlay="true"');
     const runnersRedirect = renderStage({ kind: "coordinator", tab: "runners" });
     expect(runnersRedirect).toContain('data-agent-chat-overlay="true"');
     expect(runnersRedirect).toContain('data-chat-dock-open-settings="true"');

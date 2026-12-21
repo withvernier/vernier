@@ -41,7 +41,7 @@ export function useDeskShortcuts({
     event.preventDefault();
     switch (key) {
       case "o": return toggleOverlay({ kind: "expose" });
-      case "s": return toggleOverlay({ kind: "coordinator" });
+      case "s": return toggleOverlay({ kind: "today" });
       case "m": return toggleOverlay({ kind: "chat" });
       case "b": return toggleOverlay({ kind: "knowledge", tab: "catalog" });
       case "g": return toggleOverlay({ kind: "graph" });
