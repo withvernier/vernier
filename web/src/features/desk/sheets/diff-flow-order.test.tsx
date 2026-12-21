@@ -1,0 +1,332 @@
+import { describe, expect, it } from "bun:test";
+import { renderToStaticMarkup } from "react-dom/server";
+import type { MockDiffFile } from "@/data/mock-desk-types";
+import { SUPPORTED_LOCALES } from "@/lib/i18n/types";
+import { DiffDriftBanner } from "./diff-drift-banner";
+import {
+  analyzeIntentDrift,
+  classifyDiffLayer,
+  DIFF_FLOW_LABELS,
+  DIFF_LAYER_ORDER,
+  detectSubsystemGroup,
+  getDiffFlowLabels,
+  groupOrderedDiffFiles,
+  isGeneratedNoise,
+  orderDiffFiles,
+} from "./diff-flow-order";
+import { DiffFlowOutline } from "./diff-sheet";
+
+function makeMockFile(filePath: string, additions = 10, deletions = 2): MockDiffFile {
+  return {
+    filePath,
+    additions,
+    deletions,
+    tag: "modified",
+    lines: [{ type: "hunk", text: "@@ -1,1 +1,1 @@" }],
+  };
+}
+
+describe("diff-flow-order classification and ordering", () => {
+  it("classifies files across contracts, domain, adapters, tests, and other layers", () => {
+    expect(classifyDiffLayer("openspec/changes/vrn-805/spec.md")).toBe("contracts");
+    expect(classifyDiffLayer("docs/adr/ADR-0014.md")).toBe("contracts");
+    expect(classifyDiffLayer("openapi.json")).toBe("contracts");
+    expect(classifyDiffLayer("internal/db/migrations/0012.sql")).toBe("contracts");
+    expect(classifyDiffLayer("web/src/api/generated/model/taskItem.ts")).toBe("contracts");
+    expect(classifyDiffLayer("contracts/events.json")).toBe("contracts");
+    expect(classifyDiffLayer("web/src/types/desk.ts")).toBe("contracts");
+
+    expect(classifyDiffLayer("internal/desk/orchestration/engine.go")).toBe("domain");
+    expect(classifyDiffLayer("internal/desk/transaction/tx.go")).toBe("domain");
+    expect(classifyDiffLayer("internal/desk/runtime/loop.go")).toBe("domain");
+    expect(classifyDiffLayer("internal/eval/runner.go")).toBe("domain");
+    expect(classifyDiffLayer("internal/spec/validate.go")).toBe("domain");
+    expect(classifyDiffLayer("internal/arch/reflexion.go")).toBe("domain");
+    expect(classifyDiffLayer("internal/gitcheck/scope.go")).toBe("domain");
+    expect(classifyDiffLayer("web/src/lib/stream-items.ts")).toBe("domain");
+
+    expect(classifyDiffLayer("cmd/vrn/main.go")).toBe("adapters");
+    expect(classifyDiffLayer("internal/agentcli/submit.go")).toBe("adapters");
+    expect(classifyDiffLayer("internal/desk/api_tasks.go")).toBe("adapters");
+    expect(classifyDiffLayer("internal/desk/api/routes.go")).toBe("adapters");
+    expect(classifyDiffLayer("web/src/features/desk/sheets/diff-sheet.tsx")).toBe("adapters");
+    expect(classifyDiffLayer("web/src/components/ui/badge.tsx")).toBe("adapters");
+    expect(classifyDiffLayer("macos/Vernier/App.swift")).toBe("adapters");
+    expect(classifyDiffLayer("skills/vernier/SKILL.md")).toBe("adapters");
+
+    expect(classifyDiffLayer("internal/desk/orchestration/engine_test.go")).toBe("tests");
+    expect(classifyDiffLayer("web/src/features/desk/sheets/diff-flow-order.test.tsx")).toBe("tests");
+    expect(classifyDiffLayer("web/src/lib/helper.test.ts")).toBe("tests");
+    expect(classifyDiffLayer("e2e/review.spec.ts")).toBe("tests");
+    expect(classifyDiffLayer("macos/VernierTests/DeskTests.swift")).toBe("tests");
+
+    expect(classifyDiffLayer("README.md")).toBe("other");
+    expect(classifyDiffLayer("web/bun.lock")).toBe("other");
+    expect(classifyDiffLayer("go.sum")).toBe("other");
+    expect(classifyDiffLayer("internal/db/queries.sql.go")).toBe("other");
+  });
+
+  it("detects C4 subsystem groups and mechanical noise markers", () => {
+    expect(detectSubsystemGroup("openspec/specs/desk/spec.md")).toBe("openspec");
+    expect(detectSubsystemGroup("internal/desk/orchestration/engine.go")).toBe("desk/orchestration");
+    expect(detectSubsystemGroup("internal/desk/runtime/loop.go")).toBe("desk/runtime");
+    expect(detectSubsystemGroup("internal/agentcli/submit.go")).toBe("agentcli");
+    expect(detectSubsystemGroup("internal/eval/runner.go")).toBe("eval");
+    expect(detectSubsystemGroup("web/src/features/desk/sheets/diff-sheet.tsx")).toBe("web/desk");
+    expect(detectSubsystemGroup("macos/Vernier/App.swift")).toBe("macos");
+    expect(detectSubsystemGroup("docs/guide.md")).toBe("docs");
+
+    expect(isGeneratedNoise("internal/db/queries.sql.go")).toBe(true);
+    expect(isGeneratedNoise("web/src/api/generated/desk.ts")).toBe(true);
+    expect(isGeneratedNoise("web/bun.lock")).toBe(true);
+    expect(isGeneratedNoise("go.sum")).toBe(true);
+    expect(isGeneratedNoise("package-lock.json")).toBe(true);
+    expect(isGeneratedNoise("web/public/bundle.min.js")).toBe(true);
+    expect(isGeneratedNoise("web/src/features/desk/sheets/diff-sheet.tsx")).toBe(false);
+  });
+
+  it("orders files by contracts -> domain -> adapters -> tests -> other in flow mode and alphabetically in alpha mode", () => {
+    const input = [
+      makeMockFile("web/bun.lock"),
+      makeMockFile("web/src/features/desk/sheets/diff-sheet.tsx"),
+      makeMockFile("internal/desk/orchestration/engine_test.go"),
+      makeMockFile("internal/desk/runtime/loop.go"),
+      makeMockFile("openspec/specs/desk/spec.md"),
+      makeMockFile("internal/desk/orchestration/engine.go"),
+      makeMockFile("docs/adr/ADR-0001.md"),
+      makeMockFile("cmd/vrn/main.go"),
+    ];
+
+    const flow = orderDiffFiles(input, "flow");
+    expect(flow.map((item) => item.layer)).toEqual([
+      "contracts",
+      "contracts",
+      "domain",
+      "domain",
+      "adapters",
+      "adapters",
+      "tests",
+      "other",
+    ]);
+    expect(flow.map((item) => item.path)).toEqual([
+      "docs/adr/ADR-0001.md",
+      "openspec/specs/desk/spec.md",
+      "internal/desk/orchestration/engine.go",
+      "internal/desk/runtime/loop.go",
+      "cmd/vrn/main.go",
+      "web/src/features/desk/sheets/diff-sheet.tsx",
+      "internal/desk/orchestration/engine_test.go",
+      "web/bun.lock",
+    ]);
+
+    const alpha = orderDiffFiles(input, "alpha");
+    expect(alpha.map((item) => item.path)).toEqual([
+      "cmd/vrn/main.go",
+      "docs/adr/ADR-0001.md",
+      "internal/desk/orchestration/engine.go",
+      "internal/desk/orchestration/engine_test.go",
+      "internal/desk/runtime/loop.go",
+      "openspec/specs/desk/spec.md",
+      "web/bun.lock",
+      "web/src/features/desk/sheets/diff-sheet.tsx",
+    ]);
+
+    const sections = groupOrderedDiffFiles(flow);
+    expect(sections.map((s) => s.layer)).toEqual([...DIFF_LAYER_ORDER]);
+  });
+});
+
+describe("analyzeIntentDrift", () => {
+  it("supports exact paths, directory prefixes, globs, high-risk zones, and missing planned files", () => {
+    const report = analyzeIntentDrift(
+      [
+        "web/src/features/desk/sheets/diff-sheet.tsx",
+        "web/src/features/desk/sheets/diff-flow-order.ts",
+        "internal/desk/runtime/loop.go",
+        "internal/security/taint.go",
+        ".github/workflows/ci.yml",
+        "internal/desk/author.go",
+        "web/bun.lock",
+      ],
+      [
+        "web/src/features/desk/sheets/diff-sheet.tsx",
+        "web/src/features/desk/sheets/*.ts",
+        "internal/desk/runtime/",
+        "web/src/features/desk/sheets/missing-file.tsx",
+      ],
+    );
+
+    expect(report.hasPlan).toBe(true);
+    expect(report.inPlan).toEqual([
+      "web/src/features/desk/sheets/diff-sheet.tsx",
+      "web/src/features/desk/sheets/diff-flow-order.ts",
+      "internal/desk/runtime/loop.go",
+    ]);
+    expect(report.outOfPlan).toEqual([
+      "internal/security/taint.go",
+      ".github/workflows/ci.yml",
+      "internal/desk/author.go",
+      "web/bun.lock",
+    ]);
+    expect(report.highRiskOutOfPlan).toEqual([
+      "internal/security/taint.go",
+      ".github/workflows/ci.yml",
+    ]);
+    expect(report.missingFromDiff).toEqual([
+      "web/src/features/desk/sheets/missing-file.tsx",
+    ]);
+    expect(report.generatedNoiseCount).toBe(1);
+  });
+
+  it("handles empty plannedPaths without false drift alarms", () => {
+    const report = analyzeIntentDrift(
+      ["web/src/features/desk/sheets/diff-sheet.tsx", "go.sum", "internal/db/queries.sql.go"],
+      [],
+    );
+    expect(report.hasPlan).toBe(false);
+    expect(report.inPlan).toEqual([]);
+    expect(report.outOfPlan).toEqual([]);
+    expect(report.highRiskOutOfPlan).toEqual([]);
+    expect(report.missingFromDiff).toEqual([]);
+    expect(report.generatedNoiseCount).toBe(2);
+  });
+
+  it("flags all documented sensitive zones in highRiskOutOfPlan", () => {
+    const sensitive = [
+      "openspec/specs/a/spec.md",
+      "docs/adr/ADR-0009.md",
+      "sql/schema.sql",
+      "migrations/0003.sql",
+      "internal/security/policy.go",
+      "internal/auth/session.go",
+      "internal/testguard/guard.go",
+      "internal/eval/runner.go",
+      "internal/desk/transaction/tx.go",
+      ".github/workflows/release.yml",
+    ];
+    const report = analyzeIntentDrift(sensitive, ["web/src/features/desk/sheets/diff-sheet.tsx"]);
+    expect(report.highRiskOutOfPlan).toEqual(sensitive);
+  });
+});
+
+describe("9-locale dictionary completeness", () => {
+  it("provides complete non-empty labels for all 9 supported locales", () => {
+    expect(Object.keys(DIFF_FLOW_LABELS).sort()).toEqual(
+      SUPPORTED_LOCALES.map((l) => l.code).sort(),
+    );
+
+    for (const meta of SUPPORTED_LOCALES) {
+      const labels = getDiffFlowLabels(meta.code);
+      expect(labels.orderFlow.trim().length).toBeGreaterThan(0);
+      expect(labels.orderAlpha.trim().length).toBeGreaterThan(0);
+      expect(labels.driftTitle.trim().length).toBeGreaterThan(0);
+      expect(labels.driftAligned.trim().length).toBeGreaterThan(0);
+      expect(labels.driftDetected.trim().length).toBeGreaterThan(0);
+      expect(labels.driftHighRisk.trim().length).toBeGreaterThan(0);
+      expect(labels.driftNoPlan.trim().length).toBeGreaterThan(0);
+      expect(labels.hideGenerated.trim().length).toBeGreaterThan(0);
+      expect(labels.showGenerated.trim().length).toBeGreaterThan(0);
+      expect(labels.showOutOfPlan.trim().length).toBeGreaterThan(0);
+      expect(labels.hideOutOfPlan.trim().length).toBeGreaterThan(0);
+      for (const layer of DIFF_LAYER_ORDER) {
+        expect(labels.layers[layer].trim().length).toBeGreaterThan(0);
+      }
+    }
+  });
+});
+
+describe("DiffDriftBanner and DiffFlowOutline rendering", () => {
+  it("renders aligned state cleanly when all diff files are within plan", () => {
+    const html = renderToStaticMarkup(
+      <DiffDriftBanner
+        diffPaths={["web/src/features/desk/sheets/diff-sheet.tsx"]}
+        plannedPaths={["web/src/features/desk/sheets/diff-sheet.tsx"]}
+        locale="en"
+      />,
+    );
+    expect(html).toContain('data-diff-drift-banner="success"');
+    expect(html).toContain("Aligned with plan");
+    expect(html).toContain("1 in plan");
+    expect(html).not.toContain("out of plan");
+  });
+
+  it("renders high-risk drift state with expandable out-of-plan paths and missing planned paths", () => {
+    const html = renderToStaticMarkup(
+      <DiffDriftBanner
+        diffPaths={[
+          "web/src/features/desk/sheets/diff-sheet.tsx",
+          "internal/security/taint.go",
+          "web/bun.lock",
+        ]}
+        plannedPaths={[
+          "web/src/features/desk/sheets/diff-sheet.tsx",
+          "web/src/features/desk/sheets/diff-flow-order.ts",
+        ]}
+        defaultExpanded
+        onSelectFile={() => {}}
+        onToggleHideGenerated={() => {}}
+        locale="en"
+      />,
+    );
+    expect(html).toContain('data-diff-drift-banner="danger"');
+    expect(html).toContain("High-risk drift");
+    expect(html).toContain("1 in plan");
+    expect(html).toContain("2 out of plan");
+    expect(html).toContain("1 high-risk");
+    expect(html).toContain("1 untouched");
+    expect(html).toContain('data-drift-file="internal/security/taint.go"');
+    expect(html).toContain('data-drift-high-risk="true"');
+    expect(html).toContain("web/src/features/desk/sheets/diff-flow-order.ts");
+    expect(html).toContain("Hide noise (1)");
+  });
+
+  it("renders calm layer overview without false drift alarms when plan is empty", () => {
+    const html = renderToStaticMarkup(
+      <DiffDriftBanner
+        diffPaths={[
+          "openspec/specs/desk/spec.md",
+          "web/src/features/desk/sheets/diff-sheet.tsx",
+          "web/bun.lock",
+        ]}
+        plannedPaths={[]}
+        onToggleHideGenerated={() => {}}
+        locale="ru"
+      />,
+    );
+    expect(html).toContain('data-diff-drift-banner="neutral"');
+    expect(html).toContain("Сводка по слоям");
+    expect(html).toContain("Контракты 1");
+    expect(html).toContain("Адаптеры 1");
+    expect(html).toContain("Скрыть шум (1)");
+    expect(html).not.toContain("Отклонение от плана");
+  });
+
+  it("renders DiffFlowOutline with layer headers in flow mode and hides generated noise when enabled", () => {
+    const ordered = orderDiffFiles(
+      [
+        makeMockFile("openspec/specs/desk/spec.md", 12, 0),
+        makeMockFile("web/src/features/desk/sheets/diff-sheet.tsx", 30, 5),
+        makeMockFile("web/bun.lock", 100, 40),
+      ],
+      "flow",
+    );
+    const html = renderToStaticMarkup(
+      <DiffFlowOutline
+        orderedFiles={ordered}
+        orderMode="flow"
+        hideGenerated
+        outOfPlanSet={new Set()}
+        highRiskSet={new Set()}
+        onSelectFile={() => {}}
+        locale="en"
+      />,
+    );
+    expect(html).toContain('data-diff-flow-outline="flow"');
+    expect(html).toContain('data-diff-layer="contracts"');
+    expect(html).toContain('data-diff-layer="adapters"');
+    expect(html).toContain('data-diff-group="openspec"');
+    expect(html).toContain('data-diff-group="web/desk"');
+    expect(html).not.toContain('data-flow-file="web/bun.lock"');
+    expect(html).toContain("1 generated hidden");
+  });
+});
