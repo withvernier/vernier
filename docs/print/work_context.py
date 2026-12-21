@@ -105,7 +105,7 @@ def page(n, topic, title, lead, sources, accent=P.INK):
     doc.setFillColor(HexColor(P.OBSIDIAN))
     doc.roundRect(30, H - 18 - 9, 9, 9, 2, fill=1, stroke=0)
     text(44, 17, "Vernier", 12, P.INK, "bold")
-    text(108, 18, f"v0.6.0 · {HEAD_SHA}", 10.0, P.MUTED, "normal")
+    text(108, 18, f"v0.7.0 · {HEAD_SHA}", 10.0, P.MUTED, "normal")
     text(812, 17, topic, 10.5, P.MUTED, "bold", align="right")
     line(30, 39, 812, 39, P.RULE_STRONG, 1.1)
     text(30, 49, title, 24.5, P.INK, "bold")
@@ -433,7 +433,7 @@ def reality_graph_and_dual_lens():
     text(30, 118, "5 СЛОЁВ КОНТЕКСТА И 4 ЭПИСТЕМИЧЕСКИХ УРОВНЯ", 10.5, P.MUTED, "bold")
     layers = [
         ("Boundary (C4)", "Компоненты C4,|контракты и код", P.C4, P.C4_BG, P.C4_BORDER),
-        ("Intent", "ADR и|6 OpenSpec", P.L2, P.L2_BG, P.L2_BORDER),
+        ("Intent", "45 ADR и|8 OpenSpec", P.L2, P.L2_BG, P.L2_BORDER),
         ("Work", "Задачи VRN-N|и планы CP1", P.L1, P.L1_BG, P.L1_BORDER),
         ("Proof", "Диффы, eval,|git_proof", P.L4, P.L4_BG, P.L4_BORDER),
         ("Signal", "Карантин .eml|и Claims", P.L3, P.L3_BG, P.L3_BORDER),
@@ -460,7 +460,7 @@ def reality_graph_and_dual_lens():
     rows(
         44,
         353,
-        "• Привязан к активному листу|  (selectForwardHorizon).|• Тумблер Работа | Архитектура.|• 2-hop мосты через trusted C4|  (Дифф → C4 → ADR).|• Graph Firewall: 0% мостов|  через untrusted / inferred.|• Анти-хаб демпфирование и|  свёрнутый Архив (N задач).|• Честное пустое состояние|  без фейковых подстановок.",
+        "• Привязан к активному листу|  (selectForwardHorizon).|• Автолинза (defaultLensForNode),|  Kind Lens и Working Set.|• 2-hop мосты через trusted C4|  (Дифф → C4 → ADR).|• Graph Firewall: 0% мостов|  через untrusted / inferred.|• Анти-хаб демпфирование и|  свёрнутый Архив (N задач).|• Честное пустое состояние|  без фейковых подстановок.",
         222,
         11,
         P.BODY,

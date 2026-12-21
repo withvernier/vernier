@@ -44,7 +44,7 @@ def slide_shell(num: int, eyebrow: str, title: str, subtitle: str, body: str, *,
     <div class="brand">
       <span class="brand-dot"></span>
       <span class="brand-name">Vernier</span>
-      <span class="brand-meta">v0.6.0 · {escape(HEAD_SHA)}</span>
+      <span class="brand-meta">v0.7.0 · {escape(HEAD_SHA)}</span>
     </div>
     <div class="eyebrow">{escape(eyebrow)}</div>
   </header>
@@ -78,7 +78,7 @@ def build_html() -> str:
     <div class="brand">
       <span class="brand-dot"></span>
       <span class="brand-name">Vernier</span>
-      <span class="brand-meta">v0.6.0 · {escape(HEAD_SHA)} · {escape(HEAD_DATE)}</span>
+      <span class="brand-meta">v0.7.0 · {escape(HEAD_SHA)} · {escape(HEAD_DATE)}</span>
     </div>
     <div class="eyebrow">ПРОДУКТОВАЯ И АРХИТЕКТУРНАЯ ПРЕЗЕНТАЦИЯ</div>
   </header>
@@ -97,8 +97,8 @@ def build_html() -> str:
       </p>
       <div class="kpi-strip">
         <div class="kpi"><div class="kpi-val">4 · 24</div><div class="kpi-lbl">C4-конт. · комп.</div></div>
-        <div class="kpi"><div class="kpi-val">6 · 300</div><div class="kpi-lbl">OpenSpec · сценариев</div></div>
-        <div class="kpi"><div class="kpi-val">32</div><div class="kpi-lbl">ADR (2024–2026)</div></div>
+        <div class="kpi"><div class="kpi-val">8 · 330</div><div class="kpi-lbl">OpenSpec · сценариев</div></div>
+        <div class="kpi"><div class="kpi-val">45</div><div class="kpi-lbl">ADR (2024–2026)</div></div>
         <div class="kpi"><div class="kpi-val">0</div><div class="kpi-lbl">внешних облаков</div></div>
       </div>
     </div>
@@ -277,7 +277,7 @@ def build_html() -> str:
         """
 <div class="layers-bar">
   <div class="layer-box lb-c4"><strong>1. Boundary</strong><span>24 C4-компонента и контракты</span></div>
-  <div class="layer-box lb-l2"><strong>2. Intent</strong><span>32 ADR · 6 OpenSpec (159 треб.)</span></div>
+  <div class="layer-box lb-l2"><strong>2. Intent</strong><span>45 ADR · 8 OpenSpec (173 треб.)</span></div>
   <div class="layer-box lb-l1"><strong>3. Work</strong><span>Активные задачи VRN-N и планы</span></div>
   <div class="layer-box lb-l4"><strong>4. Proof</strong><span>Диффы, eval и git_proof</span></div>
   <div class="layer-box lb-l3"><strong>5. Signal</strong><span>Внешние сигналы и Claims</span></div>
@@ -478,8 +478,8 @@ make web-build && make build
   <div class="card">
     <div class="card-tag tag-l2">КОМПЛЕКТ ДОКУМЕНТАЦИИ И PDF</div>
     <table class="mini-table">
-      <tr><td><strong>Портал VitePress</strong></td><td>113 страниц · 24 C4 · 32 ADR · 6 OpenSpec (<code>make pages</code>)</td></tr>
-      <tr><td><strong>vernier-presentation.pdf</strong></td><td>Эта 16:9 презентация v0.6.0 (12 слайдов)</td></tr>
+      <tr><td><strong>Портал VitePress</strong></td><td>24 C4 · 45 ADR · 8 OpenSpec · 114 трасс (<code>make pages</code>)</td></tr>
+      <tr><td><strong>vernier-presentation.pdf</strong></td><td>Эта 16:9 презентация v0.7.0 (12 слайдов)</td></tr>
       <tr><td><strong>vernier-work-context.pdf</strong></td><td>6 ландшафтных схем: C4, A0–A4, Claims, RealityGraph</td></tr>
       <tr><td><strong>vernier-atlas.pdf</strong></td><td>31 страница подробного практического руководства</td></tr>
       <tr><td><strong>vernier-data-model.pdf</strong></td><td>17 страниц: PostgreSQL 17, ядро <code>schema.sql</code> (16 таблиц, 8 views) и граф</td></tr>
@@ -494,7 +494,7 @@ make web-build && make build
 <html lang="ru">
 <head>
 <meta charset="utf-8" />
-<title>Vernier v0.6.0 — Презентация</title>
+<title>Vernier v0.7.0 — Презентация</title>
 <style>
   @page {{
     size: 13.333333in 7.5in;
