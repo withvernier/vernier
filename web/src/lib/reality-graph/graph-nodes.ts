@@ -121,6 +121,90 @@ function registerC4Nodes(
   return { c4Doc, c4Nodes, c4NodeById };
 }
 
+function indexEntityLetters(
+  ent: StreamEntity,
+  entityByMessageId: Map<number, StreamEntity>,
+): void {
+  if (typeof ent.liveRef?.letterId === "number" && ent.liveRef.letterId > 0) {
+    entityByMessageId.set(ent.liveRef.letterId, ent);
+  }
+  const letterGroups = [ent.letters, ent.taskItem?.letters];
+  for (const letters of letterGroups) {
+    for (const letter of letters ?? []) {
+      if (typeof letter.id === "number" && letter.id > 0) {
+        entityByMessageId.set(letter.id, ent);
+      }
+    }
+  }
+}
+
+function registerEntityTaskNode(
+  ent: StreamEntity,
+  code: string,
+  archived: boolean,
+  isExternal: boolean,
+  addNode: GraphWriter["addNode"],
+): void {
+  const humanTitle = parsePriorityPrefix(
+    ent.taskItem?.title || ent.title,
+  ).cleanTitle;
+  addNode({
+    id: `task:${code}`,
+    kind: isExternal ? "signal" : "task",
+    layer: isExternal ? "signal" : "work",
+    badge: code,
+    title: humanTitle,
+    subtitle: entityStateMeta(ent).label,
+    tone: ent.discrepancy ? "danger" : ent.isPending ? "l1" : "neutral",
+    sheetId: `entity:${code}`,
+    sheetTarget: { kind: "entity", code },
+    status: ent.closedStatus || ent.state,
+    isPending: ent.isPending,
+    isArchived: archived,
+    isMaintenanceHub: Boolean(ent.isKnowledgeMaintenance),
+    level: ent.level,
+    risk: ent.risk,
+    lastActivityAt: ent.lastActivityAt,
+    integrity: isExternal ? "untrusted" : "trusted",
+    confidentiality: "public",
+    meta: { entity: ent },
+  });
+}
+
+function registerEntityDiffNode(
+  ent: StreamEntity,
+  code: string,
+  archived: boolean,
+  addNode: GraphWriter["addNode"],
+): void {
+  const hasDirScope = ent.paths.some((p) => p.trim().endsWith("/"));
+  const scopeSubtitle =
+    ent.paths.length > 0
+      ? `${ent.paths.length} ${hasDirScope ? "путей" : "файлов"} · ${ent.branch || "main"}`
+      : ent.branch || "main";
+  addNode({
+    id: `diff:${code}`,
+    kind: "diff",
+    layer: "proof",
+    badge: t("nav.diffShort", { code }),
+    title: `Изменения кода ${code}`,
+    subtitle: scopeSubtitle,
+    tone: "l1",
+    sheetId: `diff:${code}`,
+    sheetTarget: { kind: "diff", code },
+    status: ent.state,
+    isPending: ent.isPending,
+    isArchived: archived,
+    isMaintenanceHub: Boolean(ent.isKnowledgeMaintenance),
+    level: ent.level,
+    risk: ent.risk,
+    lastActivityAt: ent.lastActivityAt,
+    integrity: "trusted",
+    confidentiality: "public",
+    meta: { entity: ent },
+  });
+}
+
 function registerEntities(
   entities: StreamEntity[],
   addNode: GraphWriter["addNode"],
@@ -131,79 +215,18 @@ function registerEntities(
   for (const ent of entities) {
     const code = ent.code.toUpperCase();
     const archived = isEntityArchived(ent);
-    const taskNodeId = `task:${code}`;
     entityById.set(code, ent);
     if (ent.taskItem?.id) {
       entityByTaskUuid.set(ent.taskItem.id, ent);
     }
-    if (typeof ent.liveRef?.letterId === "number" && ent.liveRef.letterId > 0) {
-      entityByMessageId.set(ent.liveRef.letterId, ent);
-    }
-    for (const letter of ent.letters ?? []) {
-      if (typeof letter.id === "number" && letter.id > 0) {
-        entityByMessageId.set(letter.id, ent);
-      }
-    }
-    for (const letter of ent.taskItem?.letters ?? []) {
-      if (typeof letter.id === "number" && letter.id > 0) {
-        entityByMessageId.set(letter.id, ent);
-      }
-    }
+    indexEntityLetters(ent, entityByMessageId);
 
     const isExternal =
       ent.origin === "external_human" || ent.origin === "external_ai";
-    const humanTitle = parsePriorityPrefix(
-      ent.taskItem?.title || ent.title,
-    ).cleanTitle;
-    addNode({
-      id: taskNodeId,
-      kind: isExternal ? "signal" : "task",
-      layer: isExternal ? "signal" : "work",
-      badge: code,
-      title: humanTitle,
-      subtitle: entityStateMeta(ent).label,
-      tone: ent.discrepancy ? "danger" : ent.isPending ? "l1" : "neutral",
-      sheetId: `entity:${code}`,
-      sheetTarget: { kind: "entity", code },
-      status: ent.closedStatus || ent.state,
-      isPending: ent.isPending,
-      isArchived: archived,
-      isMaintenanceHub: Boolean(ent.isKnowledgeMaintenance),
-      level: ent.level,
-      risk: ent.risk,
-      lastActivityAt: ent.lastActivityAt,
-      integrity: isExternal ? "untrusted" : "trusted",
-      confidentiality: "public",
-      meta: { entity: ent },
-    });
+    registerEntityTaskNode(ent, code, archived, isExternal, addNode);
 
     if (ent.hasDiff && !isExternal) {
-      const hasDirScope = ent.paths.some((p) => p.trim().endsWith("/"));
-      const scopeSubtitle =
-        ent.paths.length > 0
-          ? `${ent.paths.length} ${hasDirScope ? "путей" : "файлов"} · ${ent.branch || "main"}`
-          : ent.branch || "main";
-      addNode({
-        id: `diff:${code}`,
-        kind: "diff",
-        layer: "proof",
-        badge: t("nav.diffShort", { code }),
-        title: `Изменения кода ${code}`,
-        subtitle: scopeSubtitle,
-        tone: "l1",
-        sheetId: `diff:${code}`,
-        sheetTarget: { kind: "diff", code },
-        status: ent.state,
-        isPending: ent.isPending,
-        isArchived: archived,
-        isMaintenanceHub: Boolean(ent.isKnowledgeMaintenance),
-        level: ent.level,
-        risk: ent.risk,
-        lastActivityAt: ent.lastActivityAt,
-        integrity: "trusted",
-        confidentiality: "public",
-        meta: { entity: ent },
-      });
+      registerEntityDiffNode(ent, code, archived, addNode);
     }
   }
   return { entityById, entityByTaskUuid, entityByMessageId };
@@ -211,9 +234,93 @@ function registerEntities(
 
 type EntityIndex = ReturnType<typeof registerEntities>;
 
+function pushUnique(arr: string[], val: string | null | undefined): void {
+  if (val && !arr.includes(val)) arr.push(val);
+}
+
+function collectScopeValues(
+  rawList: unknown,
+  resolveValue: (raw: string, trimmed: string) => string | null | undefined,
+): string[] {
+  if (!Array.isArray(rawList)) return [];
+  const result: string[] = [];
+  for (const item of rawList) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    pushUnique(result, resolveValue(item, trimmed));
+  }
+  return result;
+}
+
+function resolveScopedTaskId(
+  raw: string,
+  trimmed: string,
+  entityById: EntityIndex["entityById"],
+  entityByTaskUuid: EntityIndex["entityByTaskUuid"],
+): string | null {
+  const byUuid = entityByTaskUuid.get(raw)?.code?.toUpperCase();
+  if (byUuid !== undefined) return byUuid;
+  const byCode = entityById.get(trimmed.toUpperCase())?.code?.toUpperCase();
+  if (byCode !== undefined) return byCode;
+  return /^VRN-\d+$/i.test(trimmed) ? trimmed.toUpperCase() : null;
+}
+
+function applyFallbackTopicTargets(
+  rawTopic: string,
+  targets: ResolvedClaimTargets,
+  entityById: EntityIndex["entityById"],
+  c4NodeById: ReadonlyMap<string, C4Node>,
+  nodesById: ReadonlyMap<string, GraphNode>,
+): void {
+  const taskMatch = rawTopic.match(/\b(VRN-\d+)\b/i);
+  if (taskMatch) {
+    pushUnique(targets.taskCodes, taskMatch[1].toUpperCase());
+  } else {
+    const directEnt = entityById.get(rawTopic.toUpperCase());
+    if (directEnt) pushUnique(targets.taskCodes, directEnt.code.toUpperCase());
+  }
+  const adrMatch = rawTopic.match(/\b(ADR-\d{3,4})\b/i);
+  if (adrMatch) {
+    pushUnique(targets.adrCodes, adrMatch[1].toUpperCase());
+  }
+  const c4Candidate = rawTopic.toLowerCase().replace(/^c4:/, "");
+  if (c4NodeById.has(c4Candidate)) {
+    pushUnique(targets.c4Ids, c4Candidate);
+  }
+  const specCandidate = normalizeSpecSlug(rawTopic);
+  if (nodesById.has(`spec:${specCandidate}`)) {
+    pushUnique(targets.capSlugs, specCandidate);
+  }
+}
+
+function applyFallbackClaimTargets(
+  cl: ClaimView,
+  targets: ResolvedClaimTargets,
+  entities: EntityIndex,
+  c4NodeById: ReadonlyMap<string, C4Node>,
+  nodesById: ReadonlyMap<string, GraphNode>,
+): void {
+  if (typeof cl.origin_message_id === "number" && cl.origin_message_id > 0) {
+    const originEnt = entities.entityByMessageId.get(cl.origin_message_id);
+    if (originEnt) {
+      pushUnique(targets.taskCodes, originEnt.code.toUpperCase());
+    }
+  }
+  if (typeof cl.topic_key === "string" && cl.topic_key.trim()) {
+    applyFallbackTopicTargets(
+      cl.topic_key.trim(),
+      targets,
+      entities.entityById,
+      c4NodeById,
+      nodesById,
+    );
+  }
+}
+
 function resolveClaimScope(
   cl: ClaimView,
-  { entityById, entityByTaskUuid, entityByMessageId }: EntityIndex,
+  entities: EntityIndex,
   c4NodeById: ReadonlyMap<string, C4Node>,
   nodesById: ReadonlyMap<string, GraphNode>,
 ): ResolvedClaimTargets {
@@ -221,85 +328,35 @@ function resolveClaimScope(
     cl.scope && typeof cl.scope === "object" ? cl.scope : {}
   ) as Record<string, unknown>;
 
-  const taskCodes: string[] = [];
-  const c4Ids: string[] = [];
-  const adrCodes: string[] = [];
-  const capSlugs: string[] = [];
-
-  const pushUnique = (arr: string[], val: string | null | undefined) => {
-    if (val && !arr.includes(val)) arr.push(val);
+  const targets: ResolvedClaimTargets = {
+    taskCodes: collectScopeValues(scope.task_ids, (raw, trimmed) =>
+      resolveScopedTaskId(
+        raw,
+        trimmed,
+        entities.entityById,
+        entities.entityByTaskUuid,
+      ),
+    ),
+    c4Ids: collectScopeValues(scope.c4_components, (_, trimmed) => trimmed),
+    adrCodes: collectScopeValues(scope.adrs, (_, trimmed) =>
+      trimmed.toUpperCase(),
+    ),
+    capSlugs: collectScopeValues(scope.capabilities, (raw) =>
+      normalizeSpecSlug(raw),
+    ),
   };
-
-  if (Array.isArray(scope.task_ids)) {
-    for (const tid of scope.task_ids) {
-      if (typeof tid !== "string" || !tid.trim()) continue;
-      const resolved =
-        entityByTaskUuid.get(tid)?.code?.toUpperCase() ??
-        entityById.get(tid.trim().toUpperCase())?.code?.toUpperCase() ??
-        (/^VRN-\d+$/i.test(tid.trim()) ? tid.trim().toUpperCase() : null);
-      pushUnique(taskCodes, resolved);
-    }
-  }
-  if (Array.isArray(scope.c4_components)) {
-    for (const comp of scope.c4_components) {
-      if (typeof comp === "string" && comp.trim()) {
-        pushUnique(c4Ids, comp.trim());
-      }
-    }
-  }
-  if (Array.isArray(scope.adrs)) {
-    for (const adr of scope.adrs) {
-      if (typeof adr === "string" && adr.trim()) {
-        pushUnique(adrCodes, adr.trim().toUpperCase());
-      }
-    }
-  }
-  if (Array.isArray(scope.capabilities)) {
-    for (const cap of scope.capabilities) {
-      if (typeof cap === "string" && cap.trim()) {
-        pushUnique(capSlugs, normalizeSpecSlug(cap));
-      }
-    }
-  }
 
   // Fallback linking via origin_message_id / topic_key when scope is empty so newly created claims stay connected
   const hasScopeTargets =
-    taskCodes.length > 0 ||
-    c4Ids.length > 0 ||
-    adrCodes.length > 0 ||
-    capSlugs.length > 0;
+    targets.taskCodes.length > 0 ||
+    targets.c4Ids.length > 0 ||
+    targets.adrCodes.length > 0 ||
+    targets.capSlugs.length > 0;
   if (!hasScopeTargets) {
-    if (typeof cl.origin_message_id === "number" && cl.origin_message_id > 0) {
-      const originEnt = entityByMessageId.get(cl.origin_message_id);
-      if (originEnt) {
-        pushUnique(taskCodes, originEnt.code.toUpperCase());
-      }
-    }
-    if (typeof cl.topic_key === "string" && cl.topic_key.trim()) {
-      const rawTopic = cl.topic_key.trim();
-      const taskMatch = rawTopic.match(/\b(VRN-\d+)\b/i);
-      if (taskMatch) {
-        pushUnique(taskCodes, taskMatch[1].toUpperCase());
-      } else {
-        const directEnt = entityById.get(rawTopic.toUpperCase());
-        if (directEnt) pushUnique(taskCodes, directEnt.code.toUpperCase());
-      }
-      const adrMatch = rawTopic.match(/\b(ADR-\d{3,4})\b/i);
-      if (adrMatch) {
-        pushUnique(adrCodes, adrMatch[1].toUpperCase());
-      }
-      const c4Candidate = rawTopic.toLowerCase().replace(/^c4:/, "");
-      if (c4NodeById.has(c4Candidate)) {
-        pushUnique(c4Ids, c4Candidate);
-      }
-      const specCandidate = normalizeSpecSlug(rawTopic);
-      if (nodesById.has(`spec:${specCandidate}`)) {
-        pushUnique(capSlugs, specCandidate);
-      }
-    }
+    applyFallbackClaimTargets(cl, targets, entities, c4NodeById, nodesById);
   }
 
-  return { taskCodes, c4Ids, adrCodes, capSlugs };
+  return targets;
 }
 
 function registerClaims(

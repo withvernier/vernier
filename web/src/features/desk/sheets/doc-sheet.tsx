@@ -6,7 +6,11 @@ import { Button } from "@/components/ui/button";
 import { Tooltip } from "@/components/ui/tooltip";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { InteractiveC4Map } from "@/features/desk/c4-node-sheet";
-import { type RealityGraph } from "@/lib/reality-graph";
+import type {
+  EdgeKind,
+  GraphNode,
+  RealityGraph,
+} from "@/lib/reality-graph";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
 import { usePreserveSheetScroll } from "@/lib/use-sheet-scroll";
 import { normalizeSpecSlug, useDeskNav } from "@/lib/nav-graph";
@@ -134,20 +138,107 @@ export type DocSheetProps = {
   onDisputeQuote?: (quote: string, reason: string) => void | Promise<void>;
 };
 
+function resolveDocNodeId(
+  activeDoc: KnowledgeDoc,
+  isIndexedFallback: boolean,
+): string | null {
+  if (isIndexedFallback) return null;
+  if (activeDoc.category === "adr") {
+    return `adr:${activeDoc.code.toUpperCase()}`;
+  }
+  if (activeDoc.category === "spec") {
+    return `spec:${normalizeSpecSlug(activeDoc.code)}`;
+  }
+  return null;
+}
+
+function collectAdrPeerIntoPassport(
+  graph: RealityGraph,
+  peer: GraphNode,
+  edgeKind: EdgeKind,
+  specSlug: string,
+  c4Set: Set<string>,
+  activeTasks: Set<string>,
+): void {
+  if (peer.kind === "c4_component" && edgeKind === "governs_component") {
+    const caps = (peer.meta?.c4Node?.capabilities ?? []).map(normalizeSpecSlug);
+    if (caps.length === 0 || caps.includes(specSlug)) {
+      c4Set.add(peer.id.replace(/^c4:/, ""));
+    }
+    return;
+  }
+  if (peer.isArchived || edgeKind === "mentions") return;
+  if (peer.kind === "task") {
+    activeTasks.add(peer.id);
+    return;
+  }
+  if (peer.kind === "plan" || peer.kind === "diff") {
+    const taskId = `task:${peer.id.slice(5)}`;
+    if (!graph.nodesById.get(taskId)?.isArchived) {
+      activeTasks.add(taskId);
+    }
+  }
+}
+
+function collectFromGoverningAdr(
+  graph: RealityGraph,
+  adrNodeId: string,
+  specSlug: string,
+  c4Set: Set<string>,
+  activeTasks: Set<string>,
+): void {
+  for (const adrEdge of graph.adjByNodeId.get(adrNodeId) ?? []) {
+    const peerId = adrEdge.from === adrNodeId ? adrEdge.to : adrEdge.from;
+    const peer = graph.nodesById.get(peerId);
+    if (!peer) continue;
+    collectAdrPeerIntoPassport(
+      graph,
+      peer,
+      adrEdge.kind,
+      specSlug,
+      c4Set,
+      activeTasks,
+    );
+  }
+}
+
+function collectDocGraphScope(
+  activeDoc: KnowledgeDoc,
+  docNodeId: string,
+  graph: RealityGraph,
+  c4Set: Set<string>,
+  capSet: Set<string>,
+  activeTasks: Set<string>,
+): void {
+  const specSlug =
+    activeDoc.category === "spec" ? normalizeSpecSlug(activeDoc.code) : "";
+  for (const e of graph.adjByNodeId.get(docNodeId) ?? []) {
+    const otherId = e.from === docNodeId ? e.to : e.from;
+    const other = graph.nodesById.get(otherId);
+    if (!other) continue;
+    if (other.kind === "c4_component") {
+      c4Set.add(other.id.replace(/^c4:/, ""));
+    } else if (other.kind === "openspec" && activeDoc.category === "adr") {
+      capSet.add(other.id.replace(/^spec:/, ""));
+    } else if (other.kind === "task" && !other.isArchived) {
+      activeTasks.add(other.id);
+    } else if (
+      other.kind === "adr" &&
+      activeDoc.category === "spec" &&
+      e.kind === "governs_capability"
+    ) {
+      collectFromGoverningAdr(graph, other.id, specSlug, c4Set, activeTasks);
+    }
+  }
+}
+
 function buildDocPassport(
   activeDoc: KnowledgeDoc | undefined,
   graph: RealityGraph | undefined,
   isIndexedFallback: boolean,
 ) {
   if (!activeDoc) return null;
-  const docNodeId = isIndexedFallback
-    ? null
-    : activeDoc.category === "adr"
-      ? `adr:${activeDoc.code.toUpperCase()}`
-      : activeDoc.category === "spec"
-        ? `spec:${normalizeSpecSlug(activeDoc.code)}`
-        : null;
-
+  const docNodeId = resolveDocNodeId(activeDoc, isIndexedFallback);
   const c4Set = new Set<string>(activeDoc.affectsC4 ?? []);
   const capSet = new Set<string>(
     (activeDoc.capabilities ?? []).map(normalizeSpecSlug).filter(Boolean),
@@ -155,58 +246,14 @@ function buildDocPassport(
   const activeTasks = new Set<string>();
 
   if (graph && docNodeId) {
-    const specSlug =
-      activeDoc.category === "spec" ? normalizeSpecSlug(activeDoc.code) : "";
-    const edges = graph.adjByNodeId.get(docNodeId) ?? [];
-    for (const e of edges) {
-      const otherId = e.from === docNodeId ? e.to : e.from;
-      const other = graph.nodesById.get(otherId);
-      if (!other) continue;
-      if (other.kind === "c4_component") {
-        c4Set.add(other.id.replace(/^c4:/, ""));
-      } else if (other.kind === "openspec" && activeDoc.category === "adr") {
-        capSet.add(other.id.replace(/^spec:/, ""));
-      } else if (other.kind === "task" && !other.isArchived) {
-        activeTasks.add(other.id);
-      } else if (
-        other.kind === "adr" &&
-        activeDoc.category === "spec" &&
-        e.kind === "governs_capability"
-      ) {
-        for (const adrEdge of graph.adjByNodeId.get(other.id) ?? []) {
-          const peerId =
-            adrEdge.from === other.id ? adrEdge.to : adrEdge.from;
-          const peer = graph.nodesById.get(peerId);
-          if (!peer) continue;
-          if (
-            peer.kind === "c4_component" &&
-            adrEdge.kind === "governs_component"
-          ) {
-            const caps = (peer.meta?.c4Node?.capabilities ?? []).map(
-              normalizeSpecSlug,
-            );
-            if (caps.length === 0 || caps.includes(specSlug)) {
-              c4Set.add(peer.id.replace(/^c4:/, ""));
-            }
-          } else if (
-            peer.kind === "task" &&
-            !peer.isArchived &&
-            adrEdge.kind !== "mentions"
-          ) {
-            activeTasks.add(peer.id);
-          } else if (
-            (peer.kind === "plan" || peer.kind === "diff") &&
-            !peer.isArchived &&
-            adrEdge.kind !== "mentions"
-          ) {
-            const taskId = `task:${peer.id.slice(5)}`;
-            if (!graph.nodesById.get(taskId)?.isArchived) {
-              activeTasks.add(taskId);
-            }
-          }
-        }
-      }
-    }
+    collectDocGraphScope(
+      activeDoc,
+      docNodeId,
+      graph,
+      c4Set,
+      capSet,
+      activeTasks,
+    );
   }
 
   return {
