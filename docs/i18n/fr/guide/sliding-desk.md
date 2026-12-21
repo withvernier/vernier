@@ -1,46 +1,51 @@
-# Sliding Desk et les quatre espaces
+# Sliding Desk et les espaces de travail
 
-**Sliding Desk** (`http://127.0.0.1:8791/`) est le poste local de décision de Vernier, conçu sans barres latérales permanentes ni accumulation d'onglets. Tâches, diffs, plans, ADR et composants C4 s'ouvrent horizontalement de gauche à droite en feuilles coulissantes, tandis que des tranches verticales numérotées conservent votre fil d'analyse.
+**Sliding Desk** (`http://127.0.0.1:8791/`) est le poste local de décision de Vernier, conçu sans barres latérales permanentes ni accumulation d'onglets. Tâches, diffs, plans, ADR et composants C4 s'ouvrent horizontalement de gauche à droite en feuilles coulissantes, tandis que des tranches verticales numérotées conservent votre fil d'analyse. L'interface propose **12 thèmes OKLCH adaptatifs** (5 clairs + 7 sombres, WCAG AA+) et **9 langues**.
 
-Le contexte architectural est détaillé dans [Vue d'ensemble des concepts (EN)](/concepts/overview), [ADR-0014](/adr/ADR-0014), [ADR-0015](/adr/ADR-0015), [ADR-0025](/adr/ADR-0025) et [ADR-0029](/adr/ADR-0029).
+Le contexte architectural est détaillé dans [Vue d'ensemble des concepts (EN)](/concepts/overview), [ADR-0014](/adr/ADR-0014), [ADR-0015](/adr/ADR-0015), [ADR-0025](/adr/ADR-0025), [ADR-0029](/adr/ADR-0029) et [ADR-0045](/adr/ADR-0045).
 
-## Les quatre espaces et la recherche native
+## Espaces, « Aujourd'hui — session » et recherche native
 
-Passez librement entre les quatre espaces, Spotlight natif macOS et le filtre du Stream sans perdre la chaîne de feuilles ouvertes :
+Passez librement entre les espaces, le panneau de session **Aujourd'hui (`S`)**, Spotlight natif macOS et le filtre du Stream sans perdre votre chaîne de feuilles :
 
-| Espace | Rôle | Accès |
+| Espace / panneau | Rôle | Accès |
 | :--- | :--- | :--- |
 | **Desk (Sliding Desk)** | Chaîne horizontale de feuilles coulissantes (Stream, Tâche, Diff, Plan, ADR, C4) avec Ancre fixe et rail droit **Links** | Espace par défaut (`H` focalise Stream, `O` ouvre Exposé) |
-| **Chat Coordinateur** | Dialogue en direct avec le Chief Coordinator, dock inférieur des agents actifs, rail de sessions et paramètres globaux ([guide](/fr/guide/coordinator)) | `M` ou `S` |
-| **Knowledge (Connaissances)** | Catalogue versionné OpenSpec, registre ADR, carte C4 interactive et zones de contexte | `B` |
-| **Graph (RealityGraph)** | Graphe bidirectionnel en direct à deux lentilles (`V` pour basculer) sur les 5 couches de contexte | `G` |
+| **Chat Coordinateur** *(`AgentChatOverlay`)* | Dialogue en direct avec le Chief Coordinator, dock inférieur (`ChatLiveAgentsDock`) avec `Wave Plan Preview`, rail de sessions et paramètres globaux ([guide](/fr/guide/coordinator)) | `M` |
+| **Aujourd'hui — session** *(`TodayShiftOverlay`)* | Graphique de parallélisme et commits, carte `Review Fatigue` (`TodayShiftOversight`), calibration `Hedwig` et **Sources de friction de la session** (`TodayShiftFriction`) avec création de tâche en 1 clic | `S` |
+| **Knowledge** *(`KnowledgeOverlay`)* | Catalogue OpenSpec, cartes vivantes des **16 invariants système `INV-001..INV-016`** ([ADR-0044](/adr/ADR-0044)), registre ADR, carte C4 interactive et zones de contexte | `B` |
+| **Graph** *(`GraphOverlay` / RealityGraph)* | Graphe en direct avec `Working-Set Dual Projection` ([ADR-0045](/adr/ADR-0045)), `Node Inspector` droit (`340 px`) avec `Code Pin`, HUD flottant et `Kind Lens` | `G` |
 | **Recherche (Spotlight / Stream / CLI)** | Spotlight natif macOS au-dessus de toute fenêtre (tâches, documents, code, commandes), filtre du Stream `/` et `vrn agent search` | `⌃⌥Space` / `⌥⌘K` (macOS), `/` (filtre Stream) |
 
-## Spotlight natif macOS, filtre du Stream et paramètres globaux
+## Spotlight natif, thèmes OKLCH et paramètres globaux
 
-- **Spotlight natif macOS, filtre du Stream et CLI :** L'ancienne fenêtre web `Cmd+K` a été retirée pour éviter tout doublon. Sur macOS, `⌃⌥Space` / `⌥⌘K` ouvre le panneau Spotlight natif de `Vernier.app` adossé à la recherche locale PostgreSQL 17 ([ADR-0026](/adr/ADR-0026)) avec les préfixes `#` (Tâches), `@` (Documents : ADR, OpenSpec, C4), `/` (Code) et `>` (Commandes) ; dans le navigateur, `/` filtre le Stream et `vrn agent search` interroge le même index en CLI.
-- **Bouton global Paramètres dans la barre supérieure :** À côté du sélecteur de niveau de contrôle (`A0 | A1 | A2 | A3 | A4`), le bouton global **Paramètres** dans la barre supérieure ouvre la fenêtre de réglages regroupant les onglets **Contrôle**, **Runners** et **Journal**.
+- **Spotlight natif macOS, filtre du Stream et CLI :** Sur macOS, `⌃⌥Space` / `⌥⌘K` ouvre le panneau Spotlight natif de `Vernier.app` adossé à PostgreSQL 17 ([ADR-0026](/adr/ADR-0026)) avec les préfixes `#` (Tâches), `@` (Documents), `/` (Code) et `>` (Commandes) ; dans le navigateur, `/` filtre le Stream et `vrn agent search` interroge le même index en CLI.
+- **Paramètres globaux, 12 thèmes et focus des dialogues :** La barre supérieure regroupe le sélecteur de niveau de contrôle (`A0 | A1 | A2 | A3 | A4`), **Paramètres** (**Contrôle**, **Runners**, **Journal**) et **12 thèmes OKLCH adaptatifs** (5 clairs + 7 sombres, WCAG AA+). Dans `DeskApproveDialog` et `BatchMergeDialog`, le focus initial se place sur le bouton de confirmation (`Enter` confirme, `Esc` annule).
 
-## Fiche de tâche, feuille Diff et liens de flux nets
+## Fiche de tâche, `DiffSheet` et liens de flux nets
 
-- **Fiche de tâche structurée :** Sous l'énoncé de la tâche, cinq cartes neutres repliables organisent l'avancement sans surcharge visuelle : **Plan**, **Résultat**, **Contrôles et journaux**, **Fichiers modifiés** et **Historique**.
-- **Feuille Diff épurée :** La feuille **Diff** présente distinctement les fichiers modifiés et les preuves déterministes **A0** sans cadres imbriqués superflus.
-- **Liens de flux vivants sans arcs croisés :** Entre les feuilles ouvertes, des liaisons propres et sans croisements matérialisent les dépendances actives et se réajustent fluidement lorsque vous réordonnez les feuilles via leurs tranches (`1`-`6`) ou par glisser-déposer.
+- **Fiche de tâche structurée :** Sous l'énoncé, cinq cartes neutres repliables organisent l'avancement : **Plan**, **Résultat**, **Contrôles et journaux**, **Fichiers modifiés** et **Historique**.
+- **`DiffSheet` structuré ([ADR-0034](/adr/ADR-0034), [ADR-0036](/adr/ADR-0036)) :**
+  - **Architectural Flow Order :** Trie les fichiers dans l'ordre logique de lecture (`contracts -> domain -> adapters -> tests -> other`) et masque automatiquement le bruit généré.
+  - **Bannière `Intent vs. Diff Drift` et filtres instantanés :** Compare le plan approuvé au diff réel et propose des filtres en 1 clic (**`Tous`**, **`Hors plan`**, **`Haut risque`**, **`Code seul`**, **`Mutants survivants`**).
+  - **Navigation clavier et mutants survivants :** Les touches **`[`** et **`]`** parcourent les fichiers visibles ; lors d'un `l4_mutation_failed`, `DiffSheet` résume le score de mutation et surligne chaque mutant survivant ligne par ligne dans le diff.
+- **Liens de flux sans arcs croisés :** Entre les feuilles ouvertes, les liaisons s'ajustent fluidement au réordonnancement via tranches (`1`-`6`) ou glisser-déposer.
 
-## Stream, Ancre fixe et Collision Radar
+## Aujourd'hui — session (`S`, `TodayShiftOverlay`)
 
-- **Trois voies distinctes :** La feuille **Stream** à gauche sépare **Awaiting Decision** (uniquement les décisions A1–A4 attendant votre arbitrage), **External Signals** (e-mails `.eml`, Jira, notes externes en quarantaine et commits directs `Git · main`) et **Recently in main** (commits validés par `git_proof`).
-- **Ancre fixe :** La feuille `#1` n'est jamais évincée au-delà de 6 feuilles ouvertes ; les feuilles intermédiaires plus anciennes se replient dans un jeton compact. Utilisez `1`–`6` ou cliquez sur une tranche pour la focaliser.
-- **Rail Links et Collision Radar :** À droite de la feuille active s'affichent les liens prioritaires avec `!= Divergences` épinglé en tête (y compris les conflits `concurrent_touch` lorsque deux tâches ou `Git · main` modifient les mêmes fichiers, [ADR-0016](/adr/ADR-0016)).
+Appuyez sur **`S`** pour ouvrir **`TodayShiftOverlay`**, distinct du Chat Coordinateur (`M`) :
 
-## RealityGraph à double lentille (`G`)
+- **Graphique de parallélisme et commits :** Affiche l'activité parallèle des workers et les commits validés dans `main`.
+- **`Review Fatigue` (`TodayShiftOversight`) et calibration `Hedwig` ([ADR-0043](/adr/ADR-0043)) :** Suit la fatigue de revue et affiche la calibration dynamique 12 heures `A0–A4` directement dans `TodayShiftOverlay` (sans encombrer la barre supérieure).
+- **Sources de friction (`TodayShiftFriction`) :** Regroupe retours, échecs `A0` et collisions par catégorie et composant C4, avec création d'une tâche en 1 clic.
 
-Appuyez sur `G` pour ouvrir **RealityGraph**, puis sur `V` pour basculer entre les deux vues déterministes (sans détourner la touche `Tab`) :
+## Stream, `KnowledgeOverlay` (`B`), `C4NodeSheet` et `GraphOverlay` (`G`)
 
-1. **Desk Horizon (par défaut) :** Met en lumière votre parcours de feuilles ouvertes avec les voisins à 1 saut et un horizon atténué à 2 sauts (`<= 20` nœuds, `<= 35` arêtes).
-2. **Layer Map (`V`) :** Aligne les nœuds en 5 colonnes déterministes : `C4 Components -> ADR -> OpenSpec -> Active Tasks -> Diff / !=`.
-
-Un clic attache la feuille à droite du bureau et revient au canevas ; `Shift + clic` l'ajoute à votre piste sans quitter le graphe.
+- **Stream, Ancre fixe et Collision Radar :** **Stream** sépare **Awaiting Decision**, **External Signals** (y compris `Git · main`) et **Recently in main** ; la feuille `#1` reste ancrée et le rail **Links** épingle `!= Divergences` ([ADR-0016](/adr/ADR-0016)) avec sélection automatique de lentille (`defaultLensForNode`).
+- **Cartes vivantes des 16 invariants (`INV-001..INV-016`, [ADR-0044](/adr/ADR-0044)) :** `KnowledgeOverlay` (`B`) et `C4NodeSheet` affichent des cartes vivantes avec statut et lien cliquable vers le fichier de test vérificateur et la spécification OpenSpec.
+- **`GraphOverlay` (`G`, [ADR-0045](/adr/ADR-0045)) :**
+  - **`Working-Set Dual Projection` :** Se concentre par défaut sur le travail actif, affiche le compteur de nœuds masqués et un état vide honnête permettant de basculer en 1 clic vers le graphe complet.
+  - **`Node Inspector` droit (`340 px`) et HUD flottant :** Un clic ouvre l'inspecteur avec **`Code Pin` (`PinnedCodeExcerpt`)** intégré ; prise en charge de `drag-to-pan`, zoom `Cmd/Ctrl+wheel`, HUD flottant (`Zoom/Fit/Legend`), `defaultLensForNode` + **`Kind Lens`** et `V` pour **Desk Horizon** / **Layer Map**.
 
 ## Échelle cumulative de niveau de contrôle (`Control Level A0..A4`)
 
@@ -51,10 +56,10 @@ Le sélecteur dans la barre supérieure et les paramètres suit une échelle cum
 | **A0** *(par défaut)* | Seules les vérifications machine déterministes tournent automatiquement ; toutes les décisions **A1–A4** restent sous contrôle de l'opérateur. |
 | **A1** | Délègue les clarifications (`vrn agent ask`) et entrées internes à faible risque au Chief Coordinator avec validation serveur et Override en 1 clic. **A2–A4** restent à l'opérateur. |
 | **A2** | Ajoute à **A1** la validation de plans et l'acceptation de livrables propres (`<= 350 LOC`, 100 % des contrôles **A0** verts). **A3** et **A4** restent strictement réservés à l'opérateur. |
-| **A3** | Sur choix explicite de l'opérateur, délègue aussi les jalons **A3** (décisions critiques, diffs à haut risque, périmètre de sécurité protégé, `> 350 LOC`, taint IFC, quarantaine), tout en conservant les contrôles **A0** obligatoires et l'Override en 1 clic. La fusion **A4** reste à l'opérateur. |
-| **A4** | Ajoute à **A3** la fusion Git locale dans `main` (fast-forward ou `git merge-tree` sans contact), protégée par les contrôles **A0** obligatoires, une branche cible propre, une fenêtre de veto configurable et un retour arrière (Undo) en 1 clic. |
+| **A3** | Sur choix explicite de l'opérateur, délègue aussi les jalons **A3** (décisions critiques, diffs à haut risque, périmètre protégé, `> 350 LOC`, taint IFC, quarantaine), tout en conservant **A0** obligatoire et Override en 1 clic. La fusion **A4** reste à l'opérateur. |
+| **A4** | Ajoute à **A3** la fusion Git locale dans `main`, protégée par **A0** obligatoire, branche cible propre, fenêtre de veto et Undo en 1 clic. |
 
-Raccourcis clés : `⌃⌥Space` / `⌥⌘K` (Spotlight natif macOS), `/` (filtre Stream), `M` / `S` (Chat Coordinateur / Aujourd'hui), `P` (Plan), `D` (Diff), `A` (Approuver), `R` (Renvoyer), `T` (Thème clair/sombre), `Esc` (fermer le panneau actif).
+Raccourcis clés : `⌃⌥Space` / `⌥⌘K` (Spotlight), `/` (filtre Stream), `M` (Chat Coordinateur), `S` (Aujourd'hui — session), `B` (Knowledge), `G` (Graph), `[` / `]` (feuilles ou fichiers dans `DiffSheet`), `P` (Plan), `D` (Diff), `A` (Approuver), `R` (Renvoyer), `T` (Thème), `Esc` (fermer le panneau actif).
 
 ## Pour aller plus loin
 

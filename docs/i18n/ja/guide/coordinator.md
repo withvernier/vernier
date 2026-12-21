@@ -1,59 +1,47 @@
 # コーディネーターチャットとエージェント管理
 
-**コーディネーターチャット（`M` / `S`）** は、複数の AI コーディングエージェントを安全に並列オーケストレーションするための Vernier の制御面です（[ADR-0025](/adr/ADR-0025)）。端末タブの手動管理や `git worktree` のパス競合を避けながら、Chief コーディネーターとの対話、入力欄上の**ライブエージェントドック**での監視、およびグローバル**設定**ウィンドウでのポリシー調整を一元化しつつ、すべての **A0–A4** ゲート、`PreToolUse` フック、`test-guard` 不変条件を維持します。
+**コーディネーターチャット（`M`、`AgentChatOverlay`）** は、複数の AI コーディングエージェントを安全に並列オーケストレーションするための制御面です（[ADR-0025](/adr/ADR-0025)）。シフト分析・`Review Fatigue`・`Hedwig` キャリブレーションは別の **今日のシフト（`S`、`TodayShiftOverlay`）** オーバーレイに分離されています。Chief コーディネーターとの対話、`Wave Plan Preview` を備えた**ライブエージェントドック（`ChatLiveAgentsDock`）**での監視、グローバル**設定**でのルール調整を一元化しつつ、すべての **A0–A4** ゲート、`PreToolUse`、`test-guard`、`ACP · Gatekeeper` を維持します。
 
-詳細なアーキテクチャは [ADR-0021](/adr/ADR-0021)、[ADR-0029](/adr/ADR-0029)、および [コンセプト概要（EN）](/concepts/overview) を参照してください。
+詳細なアーキテクチャは [ADR-0021](/adr/ADR-0021)、[ADR-0029](/adr/ADR-0029)、[ADR-0035](/adr/ADR-0035)、[ADR-0038](/adr/ADR-0038)、[ADR-0041](/adr/ADR-0041)、[ADR-0042](/adr/ADR-0042)、[ADR-0043](/adr/ADR-0043)、および [コンセプト概要（EN）](/concepts/overview) を参照してください。
 
-## コーディネーターチャット（`M` / `S`）の構成
+## コーディネーターチャット（`M`）と今日のシフト（`S`）
 
-Sliding Desk のどこからでも `M` または `S` を押すと、**コーディネーターチャット**が開きます：
+Sliding Desk のどこからでも **`M`** で**コーディネーターチャット（`AgentChatOverlay`）**、**`S`** で **`TodayShiftOverlay`**（[詳細](/ja/guide/sliding-desk)）を開けます：
 
-- **ライブストリームと即時 Stop ボタン：** 応答はリアルタイムでストリーミングされ、再読み込みや一時的な切断後も途切れず復帰します。**Stop** ボタンを押すと実行中プロセスを即座に終了し、生成済みの途中回答をチャット履歴に保持します。
-- **入力欄上の折りたたみ式ライブエージェントドック：** コーディネーターが起動したワーカーと端末から手動起動した実行（`vrn agent start`）を一覧表示し、インラインのライブログ、個別停止、1 クリックのウェーブ起動を提供します。稼働中ワーカーも待機ウェーブもないときは非表示になります。
-- **日付グループ化と検索付きセッションレール：** 左側のレールで過去の会話を日別に整理し、キーワード検索で必要なセッションへ素早く戻れます。
-- **グローバル設定ウィンドウ（上部バーの設定ボタン）：** **制御**（制御レベル `A0..A4`、ディスパッチモード、並列数上限、ウェーブ予算、拒否権ウィンドウ、**Stop All** 緊急停止）、**ランナー**（`codex`・`claude`・`agy` の自動検出、Dry-Run 検証、フック状態）、**ジャーナル**（対話履歴、委任判断、安全一時停止の記録）の 3 タブに集約されています。
+- **ライブストリームと即時 Stop：** 応答はリアルタイムでストリーミングされ再読み込み後も継続。**Stop** で即座に停止し、生成済みの途中回答を履歴に残します。
+- **下部ライブエージェントドック（`ChatLiveAgentsDock`）と `Wave Plan Preview`（[ADR-0035](/adr/ADR-0035)）：** コーディネーター起動と端末手動起動（`vrn agent start`）の実行を一元表示し、インラインログと 1 クリック起動を提供します。`POST /api/waves/plan` に基づく対話型 **`Wave Plan Preview`** は、起動前に決定論的 **DAG レイヤー**（`Layer 1 -> Layer 2`）、パス競合（`exact` / `nested` / `glob`）、結合度が高い場合の順次実行推奨、および折りたたみ可能な **`Shared Convention Block`** プレビューを表示します。
+- **セッションレールとグローバル設定：** 日付別検索付きセッションレールに加え、上部バーのグローバル**設定**に **制御**・**ランナー**（`acp` / **`ACP · Gatekeeper`** 対応）・**ジャーナル**を集約しています。
 
-## 決定論的 MWIS ウェーブスケジューラ
+## MWIS スケジューラ・`BatchMergeDialog`・`BisectBatch`・`mergiraf`
 
-コーディネーターの中核には、重要なリビジョン更新ごとに再計算される決定論的 **MWIS**（最大重み独立集合、`internal/schedule`）スケジューラがあります：
+- **MWIS ウェーブスケジューラと DAG レイヤー（[ADR-0035](/adr/ADR-0035)）：** 実行可能パート（`schedule.compatible`）、正確な待機理由（`schedule.waiting`）、競合を解消する DAG レイヤーを算出し、PostgreSQL 17 の部分ユニークインデックス（`coordinator_dispatch_active_uniq`）で重複起動を防ぎます。
+- **BLRD プレビュー付き `BatchMergeDialog`・`BisectBatch`・`mergiraf`（[ADR-0038](/adr/ADR-0038)、[ADR-0041](/adr/ADR-0041)、[ADR-0043](/adr/ADR-0043)）：**
+  - **BLRD 計画（`POST /api/git/merge-batch/plan`）：** バッチ単位のリスクを評価し、安全なサブバッチへ自動分割します（初期フォーカスは確定ボタン：`Enter` 確定、`Esc` キャンセル）。
+  - **`O(log N)` 原因二分探索（`BisectBatch`）：** バッチ検証が失敗した場合、厳格な不変条件 **`probe(Passed) == true`** を保ったまま `O(log N)` で原因ブランチを特定し、安全なブランチのみを統合します。
+  - **構造的 3-way マージ（`mergiraf`、オプトイン）：** `VRN_STRUCTURAL_MERGE=1` を有効にすると、構文的に独立した変更を AST レベルで統合し、必須の `A0` 検証を行います。
 
-1. **実行可能パート（`schedule.compatible`）：** **A2** 計画承認済みで、`allowed_paths` が互いに重複せず、実行中のどのランとも干渉しないパート群。
-2. **待機パート（`schedule.waiting`）：** 開始できないパートとその正確な理由（書き込みパス重複、`R1 -> R2` 依存未完了、未解決の **A3** エスカレーション、計画未承認など）。
-3. **DB レベルの排他保証：** PostgreSQL 17 の部分ユニークインデックス（`coordinator_dispatch_active_uniq`）により、同一 `(task_key, part_key)` の重複起動を物理的に防止します。
-
-## ディスパッチモードと累積的制御レベル（`Control Level A0..A4`）
-
-**ディスパッチモード**はワーカーの起動方式を制御し、累積的な**制御レベル（`A0..A4`）**（[ADR-0029](/adr/ADR-0029)）はどの承認ゲートをサーバー検証付きで委任するかを定義します：
+## ディスパッチモード・制御レベル `A0..A4`・`Hedwig` キャリブレーション
 
 | モード | 挙動 | 推奨用途 |
 | :--- | :--- | :--- |
-| **`suggest`** *（既定）* | 最適な MWIS ウェーブを算出し、ライブエージェントドックに 1 クリック起動ボタンを提示します。オペレーターがクリックするまでワーカーは起動しません。 | 全ウェーブを手動承認する通常のワークフロー。 |
-| **`armed`** | `max_parallel` と `wave_budget` の範囲内で準備済みの互換パートを自動起動します。予算消化や `FailFastBreaker` 作動時は理由を明示して一時停止します。どの承認ゲートを自動委任するかは、オペレーターが選んだ**制御レベル（`A0..A4`）**に従います。 | 準備済みの独立タスク群をバッチ処理する場合。 |
-| **`paused`** | 新規ディスパッチを停止します。サーキットブレーカー作動時はグローバル設定に停止理由とリセット操作を明示します。 | 手動一時停止、**Stop All** 緊急停止、障害調査。 |
+| **`suggest`** *（既定）* | 最適なウェーブと `Wave Plan Preview` を算出し、オペレーターのクリックまで起動を待機します。 | 全ウェーブを手動承認する通常のワークフロー。 |
+| **`armed`** | `max_parallel` と `wave_budget` の範囲内で互換パートを自動起動し、予算消化や `FailFastBreaker` 作動時は理由を明示して一時停止します。 | 準備済みの独立タスク群のバッチ処理。 |
+| **`paused`** | 新規ディスパッチを停止し、サーキットブレーカー作動時は原因とリセット操作を表示します。 | 手動一時停止、**Stop All** 緊急停止、障害調査。 |
 
-累積スケール **`Control Level A0..A4`** の原則：
+**`Control Level A0..A4`**（[ADR-0029](/adr/ADR-0029)）と **`Hedwig`**（[ADR-0043](/adr/ADR-0043)）の原則：
 
-- **`A0`（既定）：** 決定論的な機械チェックのみ自動実行され、**A1–A4** のすべてのゲートはオペレーターが判断します。
-- **`A1..A4`（オペレーターの明示的選択による累積委任）：** 段階を上げるごとにサーバー検証付きの委任範囲が広がります（`A1` 確認事項と低リスク取り込み、`A2` 計画と全緑レビュー、`A3` 明示的に `A3`/`A4` を選んだ場合の重要・高リスク・境界・テイント・隔離ゲート、`A4` 拒否権ウィンドウ付きローカル Git マージ）。
-- **常に維持される安全保証：** 決定論的な **A0** 機械チェック（`Evaluator`、`test-guard`、`reflexion`、`erosion`）と 1 クリックの **Override / Veto / Undo** は、どのレベルでも必ず維持されます。
+- **`A0`〜`A4`：** 決定論的 **A0** 機械チェック（`Evaluator`、`test-guard`、`reflexion`、`erosion`）と 1 クリックの **Override / Veto / Undo** は全レベルで必須です。
+- **12 時間動的キャリブレーション `Hedwig` と Anti-Rubber-Stamp Guard：** `TodayShiftOverlay`（`S`）に表示され、12 時間窓で `A0–A4` を校正します。**`A3`・高リスク変更・`Review Fatigue` 検知時の自動委任は厳格に禁止**されます。
 
-## 3 ループ Chief コーディネーターとインテーク隔離
+## 3 ループ設計・ライブ ACP ランナーと `Gatekeeper`
 
-[ADR-0021](/adr/ADR-0021) に基づき、信頼できない外部入力と特権的な実行制御を 3 つのループで厳格に分離しています：
-
-1. **Loop 1 — Quarantined Intake Spoke（ツール権限 0）：** 未検証の `.eml`・Jira・MCP・外部メモをツール一切なしで要約・無害化し、構造化 `IntakeBrief` に変換することで間接プロンプト注入を遮断します。
-2. **Loop 2 — Event Coalescer と Chief コーディネーター：** SSE イベントを優先度 `P0..P3` で集約し、`10–18%` の人間介入予算内で必要に応じて起動。検証可能な根拠と代替案を備えた編集可能な **Action Cards**（`dispatch_batch`、`plan_proposal`、`triage_intake`、`unblock_conflict`、`recovery_action`、`escalation_a3`、`gate_decision`）を提示します。
-3. **Loop 3 — 決定論的実行プレーン：** Action Card 承認時に `expected_state_digest` を検証（古い状態は `409 Conflict`）し、サーバー側の `EvaluateControlGate` で全不変条件を確認したうえで、独立した `.worktrees/` と `-pgid` プロセスグループ上で実行します。
-
-## CLI ランナープロファイルとセキュリティ境界
-
-- **標準プリセット：** `codex`、`claude`、`agy` に対応。グローバル設定の**ランナー**タブでの自動検出・Dry-Run 検証と、コーディネーターチャットのライブエージェントドックでのストリームログ閲覧が一貫して行えます。
-- **オペレーター専用 API：** `/api/coordinator/*` と `/api/runners/*` は `agent`・`connector` からのアクセスに対して `403 Forbidden` を返します。エージェントが制御レベルを引き上げたり `armed` へ切り替えたりすることはできません。
-- **環境変数サニタイズと障害保護：** 子ワーカーには許可リストの環境変数のみを渡し、`VRN_OPERATOR_TOKEN` やフック回避用変数は物理的に除去します。ウォッチドッグと `FailFastBreaker` が停滞・連鎖失敗を検知して停止します。
+- **3 ループ分離（[ADR-0021](/adr/ADR-0021)）：** **Loop 1**（ツール権限 0 の隔離インテーク）が外部入力を無害化し、**Loop 2** が編集可能な **Action Cards** を作成、**Loop 3** が `expected_state_digest` と `EvaluateControlGate` をサーバー検証したうえで `.worktrees/` にて実行します。
+- **ライブ ACP ランナーと `Gatekeeper`（[ADR-0042](/adr/ADR-0042)）：** `codex`・`claude`・`agy` に加え、**設定 -> ランナー**で **`acp`** プロファイル（**`ACP · Gatekeeper`** バッジ表示）を選択可能です。実行時に **`AllowedPaths` の書き込み時強制**、**読み取り専用 MCP**、停滞ループを止める **`LoopDetector`** が機能します。
+- **厳格なセキュリティ境界：** `/api/coordinator/*` と `/api/runners/*` はエージェントに対し `403 Forbidden` を返し、ワーカー環境からオペレータートークンやフック回避変数を除去します。
 
 ## 関連ドキュメント
 
 - [クイックスタート](/ja/guide/getting-started)
-- [Sliding Desk と 4 つの空間](/ja/guide/sliding-desk)
+- [Sliding Desk と作業空間](/ja/guide/sliding-desk)
 - [外部シグナルと隔離（EN）](/guide/external-signals) · [ダウンロード（EN）](/guide/downloads)
-- [C4 アーキテクチャ](/architecture/) · [OpenSpec](/specs/) · [ADR-0021](/adr/ADR-0021) · [ADR-0029](/adr/ADR-0029) · [GitHub](https://github.com/withvernier/vernier)
+- [C4 アーキテクチャ](/architecture/) · [OpenSpec](/specs/) · [ADR-0035](/adr/ADR-0035) · [ADR-0042](/adr/ADR-0042) · [ADR-0043](/adr/ADR-0043) · [GitHub](https://github.com/withvernier/vernier)

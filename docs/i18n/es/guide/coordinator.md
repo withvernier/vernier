@@ -1,59 +1,47 @@
 # Chat con el Coordinador y gestión de agentes
 
-El **Chat con el Coordinador (`M` / `S`)** es el plano de orquestación de Vernier para dirigir agentes de programación IA en paralelo ([ADR-0025](/adr/ADR-0025)). En lugar de alternar entre pestañas de terminal o vigilar colisiones entre `git worktree`, conversas directamente con el Chief Coordinator, supervisas cada ejecución en el **dock inferior de agentes activos** sobre el campo de entrada y ajustas las políticas en la ventana global de **Ajustes**, manteniendo intactos todos los portones **A0–A4**, hooks `PreToolUse` y `test-guard`.
+El **Chat con el Coordinador (`M`, `AgentChatOverlay`)** es el plano de orquestación de Vernier para dirigir agentes de programación IA en paralelo ([ADR-0025](/adr/ADR-0025)), mientras que la analítica del turno, `Review Fatigue` y la calibración `Hedwig` residen en **Hoy — turno (`S`, `TodayShiftOverlay`)**. En lugar de alternar pestañas de terminal o vigilar colisiones de `git worktree`, conversas con el Chief Coordinator, revisas las oleadas en el **dock inferior (`ChatLiveAgentsDock`)** con `Wave Plan Preview` y ajustas las políticas en **Ajustes**, manteniendo todos los portones **A0–A4**, `PreToolUse`, `test-guard` y `ACP · Gatekeeper`.
 
-Consulta la especificación completa en [ADR-0021](/adr/ADR-0021), [ADR-0029](/adr/ADR-0029) y [Resumen de conceptos (EN)](/concepts/overview).
+Consulta los detalles en [ADR-0021](/adr/ADR-0021), [ADR-0029](/adr/ADR-0029), [ADR-0035](/adr/ADR-0035), [ADR-0038](/adr/ADR-0038), [ADR-0041](/adr/ADR-0041), [ADR-0042](/adr/ADR-0042), [ADR-0043](/adr/ADR-0043) y [Resumen de conceptos (EN)](/concepts/overview).
 
-## Cómo funciona el Chat con el Coordinador (`M` / `S`)
+## Interfaz del Chat con el Coordinador (`M`) y turno (`S`)
 
-Pulsa `M` o `S` en cualquier lugar de Sliding Desk para abrir el **Chat con el Coordinador**:
+Pulsa **`M`** en cualquier punto de Sliding Desk para abrir el **Chat con el Coordinador (`AgentChatOverlay`)**; pulsa **`S`** para abrir **`TodayShiftOverlay`** ([detalles](/es/guide/sliding-desk)):
 
-- **Respuesta en streaming en vivo con botón Stop:** Las respuestas se transmiten en tiempo real y sobreviven a recargas o reconexiones breves. El botón **Stop** detiene de inmediato el proceso activo y conserva en el historial la parte ya generada.
-- **Dock inferior plegable de agentes activos:** Justo encima del campo de mensaje muestra tanto los workers lanzados por el Coordinador como las ejecuciones manuales desde terminal (`vrn agent start`), con registros en vivo integrados, detención individual y lanzamiento de oleada en 1 clic. Cuando no hay actividad ni oleadas pendientes, permanece oculto.
-- **Riel de sesiones con agrupación por días y búsqueda:** En el lateral izquierdo agrupa todas las conversaciones por fecha y ofrece búsqueda rápida para retomar cualquier sesión anterior.
-- **Ventana global de Ajustes (botón en la barra superior):** Centraliza la configuración en tres pestañas: **Control** (nivel de control `A0..A4`, modo de despacho, límite de paralelismo, presupuesto de oleada, ventana de veto y parada de emergencia **Stop All**), **Runners** (detección automática de `codex`, `claude`, `agy`, prueba **Dry-Run** y estado de hooks) y **Diario** (cronología de turnos, decisiones delegadas y pausas de seguridad).
+- **Respuesta en streaming con botón Stop:** Las respuestas se transmiten en tiempo real y sobreviven a recargas; **Stop** detiene el proceso al instante y conserva la parte ya generada en el historial.
+- **Dock inferior (`ChatLiveAgentsDock`) y `Wave Plan Preview` ([ADR-0035](/adr/ADR-0035)):** Reúne workers del Coordinador y ejecuciones manuales (`vrn agent start`) con registros en vivo y lanzamiento en 1 clic. El panel interactivo **`Wave Plan Preview`** sobre `POST /api/waves/plan` previsualiza **capas DAG** deterministas (`Layer 1 -> Layer 2`), colisiones de rutas (`exact` / `nested` / `glob`), recomendación de ejecución secuencial cuando hay alta acoplamiento y una vista plegable del **`Shared Convention Block`**.
+- **Riel de sesiones y Ajustes globales:** Agrupa conversaciones por día con búsqueda; la ventana global de **Ajustes** centraliza **Control**, **Runners** (incluido `acp` / **`ACP · Gatekeeper`**) y **Diario**.
 
-## Planificador determinista MWIS
+## Planificador MWIS, `BatchMergeDialog`, `BisectBatch` y `mergiraf`
 
-El núcleo del Coordinador utiliza un planificador determinista **MWIS** (*Maximum Weight Independent Set*, `internal/schedule`) que recalcula el trabajo elegible tras cada cambio relevante de revisión:
+- **Planificador MWIS y capas DAG ([ADR-0035](/adr/ADR-0035)):** Calcula partes compatibles (`schedule.compatible`), motivos exactos de espera (`schedule.waiting`) y capas DAG sin conflictos; un índice único parcial (`coordinator_dispatch_active_uniq`) impide ejecuciones duplicadas del mismo `(task_key, part_key)`.
+- **`BatchMergeDialog` con vista BLRD, `BisectBatch` y `mergiraf` ([ADR-0038](/adr/ADR-0038), [ADR-0041](/adr/ADR-0041), [ADR-0043](/adr/ADR-0043)):**
+  - **Previsualización BLRD (`POST /api/git/merge-batch/plan`):** Evalúa el riesgo del lote y lo divide en sublotes seguros antes de fusionar (foco inicial en confirmar: `Enter` confirma, `Esc` cancela).
+  - **Bisección `BisectBatch` en `O(log N)`:** Si falla la prueba conjunta del lote, `BisectBatch` aísla el culpable en `O(log N)` pasos garantizando el invariante estricto **`probe(Passed) == true`** para cada rama aceptada.
+  - **Fusión estructural 3-way (`mergiraf`, opt-in):** Con `VRN_STRUCTURAL_MERGE=1`, resuelve conflictos sintácticamente independientes a nivel de AST antes de validar de nuevo los controles `A0`.
 
-1. **Partes compatibles (`schedule.compatible`):** Partes con plan **A2** aprobado cuyas `allowed_paths` son disjuntas entre sí y respecto a cualquier ejecución activa.
-2. **Partes en espera (`schedule.waiting`):** Partes bloqueadas junto con el motivo exacto (solapamiento de rutas, dependencia `R1 -> R2` pendiente, escalado **A3** abierto o plan sin aprobar).
-3. **Unicidad garantizada en base de datos:** Un índice único parcial (`coordinator_dispatch_active_uniq`) en PostgreSQL 17 impide dos despachos activos simultáneos para el mismo `(task_key, part_key)`.
-
-## Modos de despacho y nivel de control acumulativo (`Control Level A0..A4`)
-
-El **modo de despacho** decide quién inicia los workers, mientras que el **nivel de control (`A0..A4`)** ([ADR-0029](/adr/ADR-0029)) define de forma acumulativa qué decisiones de aprobación puede ejecutar el Coordinador bajo verificación de servidor:
+## Modos de despacho, nivel de control `A0..A4` y calibración `Hedwig`
 
 | Modo | Comportamiento | Cuándo usarlo |
 | :--- | :--- | :--- |
-| **`suggest`** *(por defecto)* | Calcula la oleada MWIS óptima y ofrece un botón de lanzamiento en 1 clic en el dock de agentes activos. Ningún worker arranca sin tu confirmación. | Flujo diario con control manual total sobre cada oleada. |
-| **`armed`** | Lanza automáticamente partes compatibles preparadas dentro de `max_parallel` y `wave_budget`. Se pausa con explicación clara al agotar el presupuesto o activarse `FailFastBreaker`. La delegación de portones sigue estrictamente el **nivel de control (`A0..A4`)** elegido por el operador. | Ejecución por lotes de tareas independientes ya preparadas. |
-| **`paused`** | Detiene todos los nuevos despachos. Si lo activó el circuit breaker, los ajustes globales muestran el motivo exacto y el botón de reinicio. | Pausa manual, parada de emergencia **Stop All** o diagnóstico de incidentes. |
+| **`suggest`** *(por defecto)* | Calcula la oleada óptima con `Wave Plan Preview` y espera tu clic en el dock para iniciar. | Flujo diario con control manual total sobre cada oleada. |
+| **`armed`** | Lanza automáticamente partes compatibles dentro de `max_parallel` y `wave_budget`; pausa claramente al agotar presupuesto o activarse `FailFastBreaker`. | Ejecución por lotes de tareas independientes preparadas. |
+| **`paused`** | Detiene nuevos despachos y muestra el motivo exacto y botón de reinicio si actuó el circuit breaker. | Pausa manual, **Stop All** o diagnóstico de incidentes. |
 
-Reglas de la escala acumulativa **`Control Level A0..A4`**:
+Reglas de **`Control Level A0..A4`** ([ADR-0029](/adr/ADR-0029)) y **`Hedwig`** ([ADR-0043](/adr/ADR-0043)):
 
-- **`A0` (por defecto):** Solo se ejecutan automáticamente las comprobaciones deterministas de máquina; el operador decide todos los portones **A1–A4**.
-- **`A1..A4` (acumulativo por elección explícita del operador):** Cada nivel amplía la delegación verificada en servidor al siguiente escalón (`A1` aclaraciones y propuestas locales de bajo riesgo, `A2` planes y entregas verdes, `A3` decisiones críticas/alto riesgo/perímetro/taint/cuarentena solo al elegir `A3`/`A4`, `A4` fusión local en Git con ventana de veto).
-- **Garantías permanentes:** Las verificaciones deterministas **A0** (`Evaluator`, `test-guard`, `reflexion`, `erosion`) y los controles de **Override / Veto / Undo** en 1 clic permanecen siempre activos en cualquier nivel.
+- **`A0` a `A4`:** Las verificaciones deterministas **A0** (`Evaluator`, `test-guard`, `reflexion`, `erosion`) y **Override / Veto / Undo** en 1 clic son obligatorias en cualquier nivel.
+- **Calibración dinámica `Hedwig` (12 h) y Anti-Rubber-Stamp Guard:** Vive en `TodayShiftOverlay` (`S`), calibra la confianza `A0–A4` en ventanas de 12 horas y **prohíbe estrictamente autodelegar `A3`, cambios de alto riesgo o decisiones bajo `Review Fatigue`**.
 
-## Coordinador Chief de tres bucles y cuarentena de entrada
+## Coordinador de tres bucles, runner ACP en vivo y `Gatekeeper`
 
-Según [ADR-0021](/adr/ADR-0021), Vernier separa los datos externos no confiables de la orquestación privilegiada mediante tres bucles estrictos:
-
-1. **Bucle 1 — Quarantined Intake Spoke (0 herramientas):** Procesa correos `.eml`, Jira, MCP y notas externas sin acceso a ninguna herramienta, produciendo resúmenes estructurados `IntakeBrief` para bloquear inyecciones indirectas de prompts.
-2. **Bucle 2 — Event Coalescer y Chief Coordinator:** Agrupa ráfagas de eventos SSE por niveles `P0..P3` dentro de un presupuesto de intervención humana del `10–18%` y redacta **Action Cards** editables (`dispatch_batch`, `plan_proposal`, `triage_intake`, `unblock_conflict`, `recovery_action`, `escalation_a3`, `gate_decision`) con fundamento verificable y alternativa contrastiva.
-3. **Bucle 3 — Plano de ejecución determinista:** Al aprobar una Action Card verifica `expected_state_digest` (`409 Conflict` si el estado quedó obsoleto), valida las reglas en servidor mediante `EvaluateControlGate` y lanza cada worker en su propio `.worktrees/` y grupo de procesos `-pgid`.
-
-## Runners CLI y fronteras de seguridad
-
-- **Perfiles incluidos:** Soporte nativo para `codex`, `claude` y `agy`, con detección automática de binarios, prueba **Dry-Run** en la pestaña **Runners** de los ajustes globales y visor de registros en vivo dentro del dock de agentes del Chat con el Coordinador.
-- **Exclusivo del operador:** Todos los endpoints `/api/coordinator/*` y `/api/runners/*` responden `403 Forbidden` ante credenciales de `agent` o `connector`. Ningún agente puede elevar el nivel de control ni activar `armed`.
-- **Entorno saneado y protección ante fallos:** Los procesos hijos reciben solo una lista blanca de variables de entorno, eliminando `VRN_OPERATOR_TOKEN`, `VRN_CONNECTOR_TOKEN` y variables de omisión de hooks; el watchdog y `FailFastBreaker` frenan fallos en cascada.
+- **Tres bucles ([ADR-0021](/adr/ADR-0021)):** **Bucle 1** (Quarantined Intake Spoke, 0 herramientas) aísla señales externas; **Bucle 2** (Event Coalescer y Chief Coordinator) genera **Action Cards** editables; **Bucle 3** valida `expected_state_digest` y `EvaluateControlGate` en servidor antes de lanzar workers en `.worktrees/`.
+- **Runner ACP en vivo y `Gatekeeper` ([ADR-0042](/adr/ADR-0042)):** Además de `codex`, `claude` y `agy`, **Ajustes -> Runners** soporta el perfil **`acp`** (etiqueta **`ACP · Gatekeeper`**), que impone control en tiempo de escritura de **`AllowedPaths`**, **MCP de solo lectura** y **`LoopDetector`** contra ciclos bloqueados.
+- **Fronteras estrictas:** `/api/coordinator/*` y `/api/runners/*` devuelven `403 Forbidden` a agentes; los workers reciben un entorno limpio sin tokens de operador ni variables de omisión de hooks.
 
 ## Lecturas relacionadas
 
 - [Primeros pasos](/es/guide/getting-started)
-- [Sliding Desk y los cuatro espacios](/es/guide/sliding-desk)
+- [Sliding Desk y los espacios de trabajo](/es/guide/sliding-desk)
 - [Señales externas y cuarentena (EN)](/guide/external-signals) · [Descargas (EN)](/guide/downloads)
-- [Arquitectura C4](/architecture/) · [OpenSpec](/specs/) · [ADR-0021](/adr/ADR-0021) · [ADR-0029](/adr/ADR-0029) · [GitHub](https://github.com/withvernier/vernier)
+- [Arquitectura C4](/architecture/) · [OpenSpec](/specs/) · [ADR-0035](/adr/ADR-0035) · [ADR-0042](/adr/ADR-0042) · [ADR-0043](/adr/ADR-0043) · [GitHub](https://github.com/withvernier/vernier)
