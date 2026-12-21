@@ -15,26 +15,52 @@ import {
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 
-const SVG_W = 880;
+const DEFAULT_SVG_W = 880;
 const SVG_H = 228;
 const PAD_L = 40;
 const PAD_R = 40;
 const PAD_T = 18;
 const PAD_B = 30;
-const PLOT_W = SVG_W - PAD_L - PAD_R;
 const PLOT_H = SVG_H - PAD_T - PAD_B;
 const GRID_LEVELS = [0, 0.25, 0.5, 0.75, 1];
+
+export function mapPointerToTimelineTs(params: {
+  clientX: number;
+  rect: { left: number; width: number; height: number };
+  svgWidth: number;
+  svgHeight?: number;
+  padLeft?: number;
+  padRight?: number;
+  from: number;
+  to: number;
+}): number {
+  const { clientX, rect, svgWidth, from, to } = params;
+  const svgHeight = params.svgHeight ?? SVG_H;
+  const padLeft = params.padLeft ?? PAD_L;
+  const padRight = params.padRight ?? PAD_R;
+  const plotWidth = Math.max(1, svgWidth - padLeft - padRight);
+  const span = Math.max(1, to - from);
+  if (rect.width <= 0) return from;
+  // Account for SVG xMidYMid meet letterboxing when container aspect differs from viewBox.
+  const scale = rect.height > 0 ? Math.min(rect.width / svgWidth, rect.height / svgHeight) : rect.width / svgWidth;
+  const renderedWidth = svgWidth * scale;
+  const offsetX = (rect.width - renderedWidth) / 2;
+  const svgX = scale > 0 ? (clientX - rect.left - offsetX) / scale : 0;
+  const ratio = Math.max(0, Math.min(1, (svgX - padLeft) / plotWidth));
+  return Math.round(from + ratio * span);
+}
 
 function buildStepPaths(
   buckets: readonly TimelineBucket[],
   from: number,
   span: number,
   maxVal: number,
+  plotWidth: number,
   getValue: (b: TimelineBucket) => number,
 ): { linePath: string; areaPath: string } {
   if (buckets.length === 0) return { linePath: "", areaPath: "" };
   const safeMax = Math.max(1, maxVal);
-  const toX = (ts: number) => PAD_L + ((ts - from) / span) * PLOT_W;
+  const toX = (ts: number) => PAD_L + ((ts - from) / span) * plotWidth;
   const toY = (v: number) => PAD_T + PLOT_H - (Math.min(v, safeMax) / safeMax) * PLOT_H;
   const baseY = PAD_T + PLOT_H;
 
@@ -62,6 +88,54 @@ function buildAxisTicks(from: number, to: number, count = 6): number[] {
   return Array.from({ length: count }, (_, i) => Math.round(from + (span * i) / (count - 1)));
 }
 
+function useContainerWidth(ref: React.RefObject<HTMLDivElement | null>, fallback: number): number {
+  const [width, setWidth] = React.useState(fallback);
+  React.useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const sync = () => {
+      const next = Math.round(el.getBoundingClientRect().width);
+      if (next >= 240) setWidth((cur) => (cur === next ? cur : next));
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const obs = new ResizeObserver(sync);
+    obs.observe(el);
+    return () => obs.disconnect();
+  }, [ref]);
+  return width;
+}
+
+function resolveSvgClientX(
+  svg: SVGSVGElement,
+  clientX: number,
+  svgW: number,
+  plotW: number,
+  from: number,
+  to: number,
+): number {
+  const span = Math.max(1, to - from);
+  const ctm = svg.getScreenCTM?.();
+  if (ctm && typeof svg.createSVGPoint === "function") {
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = 0;
+    const svgX = pt.matrixTransform(ctm.inverse()).x;
+    const ratio = Math.max(0, Math.min(1, (svgX - PAD_L) / plotW));
+    return Math.round(from + ratio * span);
+  }
+  return mapPointerToTimelineTs({
+    clientX,
+    rect: svg.getBoundingClientRect(),
+    svgWidth: svgW,
+    svgHeight: SVG_H,
+    padLeft: PAD_L,
+    padRight: PAD_R,
+    from,
+    to,
+  });
+}
+
 function ShiftSvgPlot(props: {
   model: ActivityTimelineModel;
   sample: TimestampSample;
@@ -69,28 +143,31 @@ function ShiftSvgPlot(props: {
 }) {
   const { model, sample, onScrubTs } = props;
   const tr = useT();
+  const containerRef = React.useRef<HTMLDivElement | null>(null);
   const svgRef = React.useRef<SVGSVGElement | null>(null);
   const draggingRef = React.useRef(false);
+  const svgW = useContainerWidth(containerRef, DEFAULT_SVG_W);
 
+  const plotW = Math.max(1, svgW - PAD_L - PAD_R);
   const span = Math.max(1, model.to - model.from);
   const agentScale = Math.max(1, model.maxAgents);
   const commitScale = Math.max(1, model.maxCommits10m);
 
   const paths = React.useMemo(
     () => ({
-      agents: buildStepPaths(model.buckets, model.from, span, agentScale, (b) => b.concurrentAgents),
-      commits: buildStepPaths(model.buckets, model.from, span, commitScale, (b) => b.commitsWindow10m),
+      agents: buildStepPaths(model.buckets, model.from, span, agentScale, plotW, (b) => b.concurrentAgents),
+      commits: buildStepPaths(model.buckets, model.from, span, commitScale, plotW, (b) => b.commitsWindow10m),
       xTicks: buildAxisTicks(model.from, model.to, 6),
     }),
-    [model.buckets, model.from, model.to, span, agentScale, commitScale],
+    [model.buckets, model.from, model.to, span, agentScale, commitScale, plotW],
   );
 
-  const cursorX = PAD_L + ((sample.ts - model.from) / span) * PLOT_W;
+  const cursorX = PAD_L + ((sample.ts - model.from) / span) * plotW;
   const cursorAgentY = PAD_T + PLOT_H - (Math.min(sample.concurrentAgents, agentScale) / agentScale) * PLOT_H;
   const cursorCommitY = PAD_T + PLOT_H - (Math.min(sample.commitsWindow10m, commitScale) / commitScale) * PLOT_H;
   const peakX =
     model.kpi.peakTs !== null && model.kpi.peakTs >= model.from && model.kpi.peakTs <= model.to
-      ? PAD_L + ((model.kpi.peakTs - model.from) / span) * PLOT_W
+      ? PAD_L + ((model.kpi.peakTs - model.from) / span) * plotW
       : null;
   const peakY =
     model.kpi.peakConcurrency > 0
@@ -100,24 +177,21 @@ function ShiftSvgPlot(props: {
   const scrubClientX = (clientX: number) => {
     const svg = svgRef.current;
     if (!svg) return;
-    const rect = svg.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = Math.max(0, Math.min(1, (((clientX - rect.left) / rect.width) * SVG_W - PAD_L) / PLOT_W));
-    onScrubTs(Math.round(model.from + ratio * span));
+    onScrubTs(resolveSvgClientX(svg, clientX, svgW, plotW, model.from, model.to));
   };
 
   return (
-    <div className="relative w-full select-none">
+    <div ref={containerRef} className="relative w-full select-none">
       <svg
         ref={svgRef}
-        viewBox={`0 0 ${SVG_W} ${SVG_H}`}
+        viewBox={`0 0 ${svgW} ${SVG_H}`}
         role="img"
         aria-label={tr("today.shift.chartTitle")}
         onPointerDown={(e) => { draggingRef.current = true; e.currentTarget.setPointerCapture?.(e.pointerId); scrubClientX(e.clientX); }}
         onPointerMove={(e) => { if (draggingRef.current) scrubClientX(e.clientX); }}
         onPointerUp={(e) => { draggingRef.current = false; e.currentTarget.releasePointerCapture?.(e.pointerId); }}
         onPointerCancel={(e) => { draggingRef.current = false; e.currentTarget.releasePointerCapture?.(e.pointerId); }}
-        className="h-[210px] sm:h-[232px] w-full touch-none cursor-crosshair overflow-visible"
+        className="block h-[228px] w-full touch-none cursor-crosshair overflow-visible"
       >
         <defs>
           <linearGradient id="todayAgentsFill" x1="0" y1="0" x2="0" y2="1">
@@ -133,14 +207,14 @@ function ShiftSvgPlot(props: {
           const y = PAD_T + PLOT_H * (1 - ratio);
           return (
             <g key={ratio}>
-              <line x1={PAD_L} x2={SVG_W - PAD_R} y1={y} y2={y} stroke="currentColor" strokeOpacity={ratio === 0 ? 0.18 : 0.08} strokeDasharray={ratio === 0 ? undefined : "3 4"} />
+              <line x1={PAD_L} x2={svgW - PAD_R} y1={y} y2={y} stroke="currentColor" strokeOpacity={ratio === 0 ? 0.18 : 0.08} strokeDasharray={ratio === 0 ? undefined : "3 4"} />
               <text x={PAD_L - 8} y={y + 3} textAnchor="end" className="fill-emerald-600 dark:fill-emerald-400 font-mono text-[10px]">{Math.round(agentScale * ratio)}</text>
-              <text x={SVG_W - PAD_R + 8} y={y + 3} textAnchor="start" className="fill-amber-600 dark:fill-amber-400 font-mono text-[10px]">{Math.round(commitScale * ratio)}</text>
+              <text x={svgW - PAD_R + 8} y={y + 3} textAnchor="start" className="fill-amber-600 dark:fill-amber-400 font-mono text-[10px]">{Math.round(commitScale * ratio)}</text>
             </g>
           );
         })}
         {paths.xTicks.map((tickTs, idx) => (
-          <text key={`${tickTs}-${idx}`} x={PAD_L + ((tickTs - model.from) / span) * PLOT_W} y={SVG_H - 8} textAnchor={idx === 0 ? "start" : idx === paths.xTicks.length - 1 ? "end" : "middle"} className="fill-muted-foreground font-mono text-[10px]">
+          <text key={`${tickTs}-${idx}`} x={PAD_L + ((tickTs - model.from) / span) * plotW} y={SVG_H - 8} textAnchor={idx === 0 ? "start" : idx === paths.xTicks.length - 1 ? "end" : "middle"} className="fill-muted-foreground font-mono text-[10px]">
             {formatClockHM(tickTs)}
           </text>
         ))}
@@ -164,9 +238,11 @@ function ShiftSvgPlot(props: {
 
 function ShiftScrubberCard(props: {
   sample: TimestampSample;
+  isLive: boolean;
+  onJumpLive: () => void;
   onSelectTask: (taskKey: string) => void;
 }) {
-  const { sample, onSelectTask } = props;
+  const { sample, isLive, onJumpLive, onSelectTask } = props;
   const tr = useT();
   const [copiedSha, setCopiedSha] = React.useState<string | null>(null);
 
@@ -181,7 +257,14 @@ function ShiftScrubberCard(props: {
   return (
     <div data-today-scrubber-card="true" className="mt-3 rounded-xl border border-border-subtle bg-surface-subtle/60 p-3">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle pb-2">
-        <span className="font-mono text-[13px] font-semibold text-foreground">{formatClockHMS(sample.ts)}</span>
+        <div className="flex items-center gap-2">
+          <span className="font-mono text-[13px] font-semibold text-foreground">{formatClockHMS(sample.ts)}</span>
+          {!isLive && (
+            <Button variant="ghost" size="xs" onClick={onJumpLive} className="h-6 px-2 text-[11px]">
+              {tr("today.shift.scrubberLive")}
+            </Button>
+          )}
+        </div>
         <div className="flex flex-wrap items-center gap-1.5">
           <Badge variant="success" mono className="text-[11px]">{tr("today.shift.scrubberAgents", { count: sample.concurrentAgents })}</Badge>
           <Badge variant="warning" mono className="text-[11px]">{tr("today.shift.scrubberCommits", { count: sample.commitsWindow10m })}</Badge>
@@ -311,8 +394,7 @@ export function TodayShiftChart({
 
       <ShiftSvgPlot model={model} sample={sample} onScrubTs={setCursorTs} />
 
-      <div className="mt-2 flex items-center gap-3">
-        <span className="font-mono text-[11px] text-muted-foreground shrink-0">{formatClockHM(model.from)}</span>
+      <div className="mt-1.5 px-[40px]">
         <input
           type="range"
           min={model.from}
@@ -322,15 +404,11 @@ export function TodayShiftChart({
           aria-label={tr("today.shift.scrubberAria")}
           data-today-scrubber="true"
           onChange={(e) => setCursorTs(Number(e.target.value))}
-          className="h-1.5 flex-1 cursor-pointer accent-emerald-600 dark:accent-emerald-400"
+          className="block h-1.5 w-full cursor-pointer accent-emerald-600 dark:accent-emerald-400"
         />
-        <span className="font-mono text-[11px] text-muted-foreground shrink-0">{formatClockHM(model.to)}</span>
-        <Button variant="ghost" size="xs" onClick={() => setCursorTs(model.to)} disabled={sample.ts >= model.to} className="shrink-0 text-[11px]">
-          {tr("today.shift.scrubberLive")}
-        </Button>
       </div>
 
-      <ShiftScrubberCard sample={sample} onSelectTask={onSelectTask} />
+      <ShiftScrubberCard sample={sample} isLive={sample.ts >= model.to} onJumpLive={() => setCursorTs(model.to)} onSelectTask={onSelectTask} />
     </section>
   );
 }

@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { TodayShiftOverlay } from "@/features/desk/today-shift-overlay";
+import { mapPointerToTimelineTs } from "@/features/desk/today-shift-chart";
 import {
   buildActivityTimeline,
   formatClockHM,
@@ -183,5 +184,42 @@ describe("activity-timeline pure calculations", () => {
     expect(html).toContain('data-today-friction-card="true"');
     expect(html).toContain('data-today-window-preset="peak"');
     expect(html).toContain("VRN-775");
+  });
+
+  it("maps pointer clientX accurately with plot padding and SVG letterboxing", () => {
+    // 1:1 container matching viewBox (1080x228, PAD_L=40, PAD_R=40 => plot width 1000)
+    expect(mapPointerToTimelineTs({
+      clientX: 140,
+      rect: { left: 100, width: 1080, height: 228 },
+      svgWidth: 1080,
+      svgHeight: 228,
+      from: 1000,
+      to: 2000,
+    })).toBe(1000);
+    expect(mapPointerToTimelineTs({
+      clientX: 640,
+      rect: { left: 100, width: 1080, height: 228 },
+      svgWidth: 1080,
+      svgHeight: 228,
+      from: 1000,
+      to: 2000,
+    })).toBe(1500);
+    // Wide container letterboxing (rect 1200x228, viewBox 880x228 => 160px margin each side + 40px padLeft = 200px)
+    expect(mapPointerToTimelineTs({
+      clientX: 200,
+      rect: { left: 0, width: 1200, height: 228 },
+      svgWidth: 880,
+      svgHeight: 228,
+      from: 1000,
+      to: 1800,
+    })).toBe(1000);
+    expect(mapPointerToTimelineTs({
+      clientX: 600,
+      rect: { left: 0, width: 1200, height: 228 },
+      svgWidth: 880,
+      svgHeight: 228,
+      from: 1000,
+      to: 1800,
+    })).toBe(1400);
   });
 });
