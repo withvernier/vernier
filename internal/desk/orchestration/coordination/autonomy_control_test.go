@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"vernier/internal/coordinator"
 	"vernier/internal/desk/dbgen"
@@ -547,4 +548,42 @@ func TestProposalAutoAcceptA1AndA2Gates(t *testing.T) {
 		t.Fatalf("with chief_enabled=true receive must defer proposal to Chief: %+v", resChief)
 	}
 	assertLetterStatus(t, f, resChief.Letter, "pending")
+}
+
+func TestA4VetoCommitSetDriftAndRestartReconcile(t *testing.T) {
+	t.Run("commit_set_drift_during_veto_cancels_and_reschedules", func(t *testing.T) {
+		f := newMergeFixture(t)
+		putAutonomySettings(t, f, coordination.CoordinatorAutonomyUpdateRequest{
+			ControlLevel: strPtr(coordination.ControlLevelA4), AuditSamplePct: intPtr(0), MergeVetoSeconds: intPtr(2),
+		})
+		mainBefore := f.git("rev-parse", "main")
+		subReqA, shaA := setupA4DriftTask(t, f, "Veto drift A", "feat/drift", "main", "docs/drift-a.md", "# A\n")
+		firstID := waitForPendingVetoID(t, f, subReqA)
+		setupA4DriftTask(t, f, "Veto drift B", "feat/drift", shaA, "docs/drift-b.md", "# B\n")
+		if !waitForDriftedVeto(t, f, firstID) {
+			t.Fatalf("expected original veto_pending #%d to be cancelled on commit drift", firstID)
+		}
+		if head := f.git("rev-parse", "main"); head != mainBefore {
+			t.Fatalf("drifted commit set must not be silently merged: got %s want %s", head, mainBefore)
+		}
+	})
+	t.Run("restart_reconciles_orphaned_veto_pending_to_operator", func(t *testing.T) {
+		f := newMergeFixture(t)
+		ctx, q, past := t.Context(), dbgen.New(f.app.db), time.Now().UTC().Add(-time.Minute)
+		row, err := q.AutonomyInsertAuditLog(ctx, dbgen.AutonomyInsertAuditLogParams{
+			Stage: "A4", Action: "veto_queued", ActorID: coordination.AutonomyActorSystem,
+			AutonomyMode: coordination.AutonomyModeGreenAutopilot, RiskTier: "low",
+			CommitSha: "deadbeef", SourceBranch: "feat/orphan", TargetBranch: "main",
+			Status: "veto_pending", VetoUntil: &past, Reason: "Окно вето перед рестартом", GateSnapshot: []byte(`{}`),
+		})
+		if err != nil {
+			t.Fatalf("seed orphaned veto_pending: %v", err)
+		}
+		if n, err := f.app.coordination().AutonomyEngine().ReconcilePendingAutoMergeVetoes(ctx); err != nil || n != 1 {
+			t.Fatalf("ReconcilePendingAutoMergeVetoes = (%d, %v), want (1, nil)", n, err)
+		}
+		if got, err := q.AutonomyGetAuditByID(ctx, row.ID); err != nil || got.Status != "vetoed" || !strings.Contains(got.Reason, "Перезапуск Desk прервал окно вето") {
+			t.Fatalf("orphaned veto_pending must move to operator review, got %+v err=%v", got, err)
+		}
+	})
 }

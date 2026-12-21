@@ -1,12 +1,14 @@
 package coordination
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"os/exec"
+	"path"
 	"slices"
 	"strings"
 
@@ -203,6 +205,11 @@ func RevertAutoMergeGit(ctx context.Context, repo gitcheck.Repository, head, pre
 		cmd.Env = merge.ScratchGitEnv("", "", "")
 		return cmd.CombinedOutput()
 	}
+	if checkout {
+		if err := checkUntrackedRevertCollisions(runGit, head, preMergeSHA, mergedSHA); err != nil {
+			return "", err
+		}
+	}
 	if head == mergedSHA {
 		args := []string{"update-ref", "refs/heads/" + repo.Branch, preMergeSHA, mergedSHA}
 		if checkout {
@@ -216,19 +223,232 @@ func RevertAutoMergeGit(ctx context.Context, repo gitcheck.Repository, head, pre
 	if !checkout {
 		return "", errors.New("целевая ветка не активна для revert")
 	}
+	if err := revertAutoMergeRange(runGit, preMergeSHA, mergedSHA); err != nil {
+		return "", err
+	}
+	return repo.Head(ctx, repo.Branch)
+}
+
+func checkUntrackedRevertCollisions(
+	runGit func(...string) ([]byte, error),
+	head, preMergeSHA, mergedSHA string,
+) error {
+	statusOut, err := runGit("-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all")
+	if err != nil {
+		return fmt.Errorf("откат отменён: не удалось проверить untracked-файлы: %s", strings.TrimSpace(string(statusOut)))
+	}
+	untracked := parsePorcelainUntracked(statusOut)
+	if len(untracked) == 0 {
+		return nil
+	}
+	affected, err := collectRevertAffectedPaths(runGit, head, preMergeSHA, mergedSHA)
+	if err != nil {
+		return err
+	}
+	for _, uPath := range untracked {
+		for _, aPath := range affected {
+			if pathsConflictBySegment(uPath, aPath) {
+				return fmt.Errorf("откат отменён: локальный неотслеживаемый файл конфликтует с восстанавливаемым путём %q (локальный файл %q)", aPath, uPath)
+			}
+		}
+	}
+	return nil
+}
+
+func collectRevertAffectedPaths(
+	runGit func(...string) ([]byte, error),
+	head, preMergeSHA, mergedSHA string,
+) ([]string, error) {
+	seen := make(map[string]struct{})
+	addDiff := func(from, to string) error {
+		out, err := runGit("diff", "--name-only", "-z", from, to)
+		if err != nil {
+			return fmt.Errorf("откат отменён: не удалось вычислить затрагиваемые пути %s..%s: %s", shortSHA(from), shortSHA(to), strings.TrimSpace(string(out)))
+		}
+		for _, p := range parseNulPaths(out) {
+			seen[p] = struct{}{}
+		}
+		return nil
+	}
+	if err := addDiff(preMergeSHA, mergedSHA); err != nil {
+		return nil, err
+	}
+	if head == mergedSHA {
+		if err := addDiff("HEAD", preMergeSHA); err != nil {
+			return nil, err
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for p := range seen {
+		out = append(out, p)
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+func revertAutoMergeRange(runGit func(...string) ([]byte, error), preMergeSHA, mergedSHA string) error {
+	if out, err := runGit("merge-base", "--is-ancestor", preMergeSHA, mergedSHA); err != nil {
+		return fmt.Errorf("откат отменён: %s не является предком %s (%s)", shortSHA(preMergeSHA), shortSHA(mergedSHA), strings.TrimSpace(string(out)))
+	}
+	revOut, err := runGit("rev-list", "--first-parent", preMergeSHA+".."+mergedSHA)
+	if err != nil {
+		return fmt.Errorf("откат отменён: не удалось получить список коммитов %s..%s: %s", shortSHA(preMergeSHA), shortSHA(mergedSHA), strings.TrimSpace(string(revOut)))
+	}
+	commits := strings.Fields(string(revOut))
+	if len(commits) == 0 {
+		return errors.New("откат отменён: диапазон коммитов для отката пуст")
+	}
+	baseArgs := []string{
+		"-c", "core.hooksPath=/dev/null",
+		"-c", "core.fsmonitor=false",
+		"-c", "commit.gpgSign=false",
+		"-c", "user.name=Vernier Desk",
+		"-c", "user.email=vrn-desk@local",
+	}
+	if len(commits) == 1 {
+		return revertSingleCommit(runGit, baseArgs, preMergeSHA, mergedSHA)
+	}
+	mergesOut, err := runGit("rev-list", "--merges", preMergeSHA+".."+mergedSHA)
+	if err != nil {
+		return fmt.Errorf("откат отменён: не удалось проверить merge-коммиты в диапазоне: %s", strings.TrimSpace(string(mergesOut)))
+	}
+	if len(strings.Fields(string(mergesOut))) > 0 {
+		return errors.New("откат отменён: нелинейная цепочка коммитов с merge-коммитами требует ручного отката")
+	}
+	rangeSpec := preMergeSHA + ".." + mergedSHA
+	if out, err := runGit(append(slices.Clone(baseArgs), "revert", "--no-commit", rangeSpec)...); err != nil {
+		_, _ = runGit("revert", "--abort")
+		return fmt.Errorf("git revert диапазона %s..%s не выполнен: %s", shortSHA(preMergeSHA), shortSHA(mergedSHA), strings.TrimSpace(string(out)))
+	}
+	msg := fmt.Sprintf("Revert auto-merge %s..%s", shortSHA(preMergeSHA), shortSHA(mergedSHA))
+	if out, err := runGit(append(slices.Clone(baseArgs), "commit", "--no-edit", "-m", msg)...); err != nil {
+		_, _ = runGit("revert", "--abort")
+		return fmt.Errorf("не удалось зафиксировать откат %s..%s: %s", shortSHA(preMergeSHA), shortSHA(mergedSHA), strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func revertSingleCommit(runGit func(...string) ([]byte, error), baseArgs []string, preMergeSHA, mergedSHA string) error {
 	pOut, err := runGit("rev-list", "--parents", "-n", "1", mergedSHA)
 	if err != nil {
-		return "", errors.New("не удалось прочитать родителей коммита для revert")
+		return errors.New("не удалось прочитать родителей коммита для revert")
 	}
-	args := []string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false", "-c", "user.name=Vernier Desk", "-c", "user.email=vrn-desk@local", "revert", "--no-edit"}
-	if len(strings.Fields(string(pOut))) > 2 {
+	parents := strings.Fields(string(pOut))
+	args := append(slices.Clone(baseArgs), "revert", "--no-edit")
+	if len(parents) > 2 {
+		if parents[1] != preMergeSHA {
+			return fmt.Errorf("откат отменён: первый родитель merge-коммита %s не совпадает с %s", shortSHA(mergedSHA), shortSHA(preMergeSHA))
+		}
 		args = append(args, "-m", "1")
 	}
 	if out, err := runGit(append(args, mergedSHA)...); err != nil {
 		_, _ = runGit("revert", "--abort")
-		return "", fmt.Errorf("git revert не выполнен: %s", strings.TrimSpace(string(out)))
+		return fmt.Errorf("git revert не выполнен: %s", strings.TrimSpace(string(out)))
 	}
-	return repo.Head(ctx, repo.Branch)
+	return nil
+}
+
+func parsePorcelainUntracked(raw []byte) []string {
+	parts := bytes.Split(raw, []byte{0})
+	var untracked []string
+	for i := 0; i < len(parts); i++ {
+		entry := string(parts[i])
+		if len(entry) < 4 {
+			continue
+		}
+		if strings.HasPrefix(entry, "?? ") {
+			if p := cleanGitRelPath(entry[3:]); p != "" {
+				untracked = append(untracked, p)
+			}
+			continue
+		}
+		x, y := entry[0], entry[1]
+		if x == 'R' || x == 'C' || y == 'R' || y == 'C' {
+			i++
+		}
+	}
+	return untracked
+}
+
+func parseNulPaths(raw []byte) []string {
+	parts := bytes.Split(raw, []byte{0})
+	out := make([]string, 0, len(parts))
+	for _, b := range parts {
+		if p := cleanGitRelPath(string(b)); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+func cleanGitRelPath(raw string) string {
+	p := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
+	p = strings.TrimPrefix(p, "./")
+	p = strings.TrimSuffix(p, "/")
+	if p == "" || p == "." {
+		return ""
+	}
+	return path.Clean(p)
+}
+
+func pathsConflictBySegment(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+func shortSHA(sha string) string {
+	s := strings.TrimSpace(sha)
+	if len(s) > 8 {
+		return s[:8]
+	}
+	return s
+}
+
+func canonicalPlanCommits(plan gitcheck.Integration, fallbackSHA string) []string {
+	var out []string
+	for _, c := range plan.Commits {
+		if s := strings.TrimSpace(c); s != "" {
+			out = append(out, s)
+		}
+	}
+	if len(out) == 0 {
+		if s := strings.TrimSpace(plan.SHA); s != "" {
+			out = append(out, s)
+		} else if s := strings.TrimSpace(fallbackSHA); s != "" {
+			out = append(out, s)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+func resolvePlannedVetoScope(tracked pendingAutoMergeVeto, hasTracked bool, row AutonomyAuditEntry) (commits []string, headSHA, targetHead string) {
+	if hasTracked {
+		return tracked.Commits, tracked.PlanSHA, tracked.TargetHead
+	}
+	var snap AutonomyGateSnapshot
+	if len(row.GateSnapshot) > 0 && json.Unmarshal(row.GateSnapshot, &snap) == nil {
+		commits = slices.Clone(snap.PlannedCommits)
+		slices.Sort(commits)
+		commits = slices.Compact(commits)
+		return commits, strings.TrimSpace(snap.PlannedHeadSHA), strings.TrimSpace(snap.PlannedTargetHead)
+	}
+	return nil, strings.TrimSpace(row.CommitSha), strings.TrimSpace(row.PreMergeSha)
+}
+
+func vetoPlanDrifted(plannedCommits []string, plannedSHA, plannedTargetHead string, currentCommits []string, plan gitcheck.Integration) bool {
+	if len(plannedCommits) > 0 && !slices.Equal(plannedCommits, currentCommits) {
+		return true
+	}
+	if plannedSHA != "" && strings.TrimSpace(plan.SHA) != "" && strings.TrimSpace(plan.SHA) != plannedSHA {
+		return true
+	}
+	if plannedTargetHead != "" && strings.TrimSpace(plan.TargetHead) != "" && strings.TrimSpace(plan.TargetHead) != plannedTargetHead {
+		return true
+	}
+	return false
 }
 
 func loadAutonomySettings(ctx context.Context, q *dbgen.Queries) (AutonomySettings, bool) {

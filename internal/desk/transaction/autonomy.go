@@ -167,6 +167,10 @@ func LoadAutonomySettingsWithChief(ctx context.Context, q *dbgen.Queries) (coord
 		return coord.AutonomySettings{
 			ControlLevel:     coord.ControlLevelA0,
 			AutonomyMode:     coord.AutonomyModeStrict,
+			AutoStage:        coord.AutoStageManual,
+			MaxAutoRisk:      coord.AutoRiskLow,
+			MergeTargetMode:  coord.MergeTargetMain,
+			HedwigPolicy:     coord.HedwigPolicyPause,
 			AuditSamplePct:   AutonomyAuditSampleDefault,
 			MergeVetoSeconds: AutonomyVetoSecondsDefault,
 		}, false, false
@@ -178,16 +182,37 @@ func LoadAutonomySettingsWithChief(ctx context.Context, q *dbgen.Queries) (coord
 	if ctrlLevel == "" {
 		ctrlLevel = coord.ControlLevelA0
 	}
+	stage, risk, _ := coord.ControlLevelToAxes(ctrlLevel)
+	if norm, valid := coord.NormalizeAutoStage(s.AutoStage); valid {
+		stage = norm
+	}
+	if norm, valid := coord.NormalizeAutoRisk(s.MaxAutoRisk); valid {
+		risk = norm
+	}
+	targetMode := coord.MergeTargetMain
+	if norm, valid := coord.NormalizeMergeTargetMode(s.MergeTargetMode); valid {
+		targetMode = norm
+	}
+	hedwigPolicy := coord.HedwigPolicyPause
+	if norm, valid := coord.NormalizeHedwigPolicy(s.HedwigPolicy); valid {
+		hedwigPolicy = norm
+	}
 	return coord.AutonomySettings{
 		ControlLevel:     ctrlLevel,
 		AutonomyMode:     coord.ControlLevelToLegacyMode(ctrlLevel),
+		AutoStage:        stage,
+		MaxAutoRisk:      risk,
+		MergeTargetMode:  targetMode,
+		HedwigPolicy:     hedwigPolicy,
+		LeaseUntil:       s.LeaseUntil,
 		AuditSamplePct:   int(s.AuditSamplePct),
 		MergeVetoSeconds: int(s.MergeVetoSeconds),
 		UpdatedAt:        s.UpdatedAt,
 	}, s.ChiefEnabled, true
 }
 
-func evaluateAutonomyGateWithLiveHedwig(
+// EvaluateAutonomyGateWithLiveHedwig evaluates the autonomy gate using live shift Hedwig signals.
+func EvaluateAutonomyGateWithLiveHedwig(
 	ctx context.Context,
 	q *dbgen.Queries,
 	cfg coord.AutonomySettings,
@@ -200,6 +225,16 @@ func evaluateAutonomyGateWithLiveHedwig(
 	}
 	sig := loadLiveHedwigSignals(ctx, q, level, time.Now().UTC())
 	return coord.EvaluateAutonomyGateWithHedwig(cfg, in, sig, touchedPaths)
+}
+
+func evaluateAutonomyGateWithLiveHedwig(
+	ctx context.Context,
+	q *dbgen.Queries,
+	cfg coord.AutonomySettings,
+	in coord.AutonomyGateInput,
+	touchedPaths []string,
+) (coord.AutonomyDecision, coord.AntiRubberStampCheck) {
+	return EvaluateAutonomyGateWithLiveHedwig(ctx, q, cfg, in, touchedPaths)
 }
 
 func RecordAutonomyDecisionLog(ctx context.Context, q *dbgen.Queries, taskID, taskKey, partKey string, planRev int, reqID int64, stage, sha, srcBranch, tgtBranch, mode string, risk reviewpolicy.RiskTier, dec coord.AutonomyDecision) {
