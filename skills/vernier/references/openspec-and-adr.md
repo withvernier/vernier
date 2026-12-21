@@ -40,10 +40,12 @@
 ## Трассировка C4 и бюджет эрозии кода
 
 - **Сохранение трассировки C4 при рефакторинге**: перед переносом функций и типов запускай `arch trace`; оставляй трассируемые символы (`traces:` в `openspec/architecture.yaml`) в их трассируемых файлах, если обновление `openspec/architecture.yaml` не включено в `-path` текущей задачи.
-- **Целевые лимиты эрозии (`vrn agent arch check -erosion`)**:
-  - продакшен файл кода: `<= 600` строк;
-  - функция: `<= 120` строк;
-  - доля клонов кода: `<= 15%`.
+- **Целевые лимиты эрозии (`vrn agent arch check -erosion`, задаются в `.vernier/policy.yaml`):**
+  - продакшен файл кода: `<= 600` строк (`max_file_lines`);
+  - функция: `<= 120` строк (`max_func_lines`);
+  - глубина вложенности: `max_nesting <= 7` (фактический ориентир `<= 6`);
+  - когнитивная сложность функции: `max_cognitive_complexity <= 60`;
+  - доля клонов кода: `<= 15%` (`max_clone_ratio`).
 - **Встроенный гибридный RAG (`internal/rag`, `ADR-0026`)**: индексация и семантический поиск знаний работают на встроенном PostgreSQL 17 (`internal/rag` + FTS/векторный поиск), полностью заменив устаревшие внешние демоны знаний.
 - **SQL-контракт `sqlc` (репозиторий Vernier)**: весь SQL в `internal/desk` ведётся строго через `sqlc` (`internal/desk/sql/{migrations,queries}/*.sql` -> `sqlc.yaml` -> `make sqlc` -> `internal/desk/dbgen/`). **Никогда не добавляй сырой inline SQL в `internal/desk/*.go`**: AST-тест `TestNoInlineSQLInDeskGoFiles` (`internal/desk/orchestration/coordination/sql_hygiene_test.go`) провалит сборку. После правок в `internal/desk/sql/queries/*.sql` запускай `make sqlc` и `go test ./internal/desk/orchestration/coordination -run TestNoInlineSQLInDeskGoFiles`.
 
