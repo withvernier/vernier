@@ -84,16 +84,33 @@ func DetectGitCoupling(ctx context.Context, repoPath string, plannedPaths []stri
 	return out, nil
 }
 
+type plannedScope struct {
+	files []string
+	set   map[string]bool
+	dirs  []string
+}
+
 // AnalyzeCommitCoupling computes Evolutionary Coupling from parsed per-commit file lists.
 func AnalyzeCommitCoupling(commits [][]string, plannedPaths []string, opts CouplingOptions) []CoupledPath {
 	if len(commits) == 0 || len(plannedPaths) == 0 {
 		return nil
 	}
 	opts = normalizeCouplingOptions(opts)
+	scope := parsePlannedScope(plannedPaths)
+	if len(scope.files) == 0 {
+		return nil
+	}
+	sourceCount, coCount := countCommitCoChanges(commits, scope.set, opts.MaxFilesPerCommit)
+	out := collectCoupledPaths(scope, sourceCount, coCount, opts)
+	slices.SortFunc(out, compareCoupledPaths)
+	return out
+}
 
-	plannedFiles := make([]string, 0, len(plannedPaths))
-	plannedSet := make(map[string]bool, len(plannedPaths))
-	var plannedDirs []string
+func parsePlannedScope(plannedPaths []string) plannedScope {
+	scope := plannedScope{
+		files: make([]string, 0, len(plannedPaths)),
+		set:   make(map[string]bool, len(plannedPaths)),
+	}
 	for _, raw := range plannedPaths {
 		trimmed := strings.TrimSpace(strings.ReplaceAll(raw, "\\", "/"))
 		isDir := strings.HasSuffix(trimmed, "/")
@@ -102,100 +119,127 @@ func AnalyzeCommitCoupling(commits [][]string, plannedPaths []string, opts Coupl
 			continue
 		}
 		if isDir {
-			plannedDirs = append(plannedDirs, clean)
+			scope.dirs = append(scope.dirs, clean)
 			continue
 		}
-		if !plannedSet[clean] {
-			plannedSet[clean] = true
-			plannedFiles = append(plannedFiles, clean)
+		if !scope.set[clean] {
+			scope.set[clean] = true
+			scope.files = append(scope.files, clean)
 		}
 	}
-	if len(plannedFiles) == 0 {
-		return nil
-	}
+	return scope
+}
 
-	sourceCount := make(map[string]int, len(plannedFiles))
-	coCount := make(map[string]map[string]int, len(plannedFiles))
-
+func countCommitCoChanges(commits [][]string, plannedSet map[string]bool, maxFilesPerCommit int) (map[string]int, map[string]map[string]int) {
+	sourceCount := make(map[string]int, len(plannedSet))
+	coCount := make(map[string]map[string]int, len(plannedSet))
 	for _, files := range commits {
-		if len(files) < 2 || len(files) > opts.MaxFilesPerCommit {
+		if len(files) < 2 || len(files) > maxFilesPerCommit {
 			continue
 		}
-		// Deduplicate files within one commit and check which planned files appear.
-		uniq := make([]string, 0, len(files))
-		seen := make(map[string]bool, len(files))
-		var touchedSources []string
-		for _, f := range files {
-			clean := strings.TrimPrefix(path.Clean(strings.ReplaceAll(strings.TrimSpace(f), "\\", "/")), "./")
-			if clean == "" || clean == "." || seen[clean] {
-				continue
-			}
-			seen[clean] = true
-			uniq = append(uniq, clean)
-			if plannedSet[clean] {
-				touchedSources = append(touchedSources, clean)
-			}
-		}
+		uniq, touchedSources := normalizeCommitFiles(files, plannedSet)
 		if len(touchedSources) == 0 {
 			continue
 		}
-		for _, src := range touchedSources {
-			sourceCount[src]++
-			if coCount[src] == nil {
-				coCount[src] = make(map[string]int)
-			}
-			for _, other := range uniq {
-				if other == src {
-					continue
-				}
-				coCount[src][other]++
-			}
+		recordCommitCoChanges(uniq, touchedSources, sourceCount, coCount)
+	}
+	return sourceCount, coCount
+}
+
+func normalizeCommitFiles(files []string, plannedSet map[string]bool) ([]string, []string) {
+	uniq := make([]string, 0, len(files))
+	seen := make(map[string]bool, len(files))
+	var touchedSources []string
+	for _, f := range files {
+		clean := strings.TrimPrefix(path.Clean(strings.ReplaceAll(strings.TrimSpace(f), "\\", "/")), "./")
+		if clean == "" || clean == "." || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		uniq = append(uniq, clean)
+		if plannedSet[clean] {
+			touchedSources = append(touchedSources, clean)
 		}
 	}
+	return uniq, touchedSources
+}
 
+func recordCommitCoChanges(uniq, touchedSources []string, sourceCount map[string]int, coCount map[string]map[string]int) {
+	for _, src := range touchedSources {
+		sourceCount[src]++
+		if coCount[src] == nil {
+			coCount[src] = make(map[string]int)
+		}
+		for _, other := range uniq {
+			if other == src {
+				continue
+			}
+			coCount[src][other]++
+		}
+	}
+}
+
+func collectCoupledPaths(
+	scope plannedScope,
+	sourceCount map[string]int,
+	coCount map[string]map[string]int,
+	opts CouplingOptions,
+) []CoupledPath {
 	var out []CoupledPath
-	for _, src := range plannedFiles {
+	for _, src := range scope.files {
 		total := sourceCount[src]
 		if total < opts.MinSupport {
 			continue
 		}
-		for target, count := range coCount[src] {
-			if count < opts.MinSupport {
-				continue
-			}
-			if isPathCoveredByPlan(target, plannedSet, plannedDirs) {
-				continue
-			}
-			conf := float64(count) / float64(total)
-			if conf+1e-9 < opts.MinConfidence {
-				continue
-			}
-			out = append(out, CoupledPath{
-				Source:        src,
-				Target:        target,
-				CoCommits:     count,
-				SourceCommits: total,
-				Confidence:    conf,
-			})
-		}
+		out = appendSourceCouplings(out, src, total, coCount[src], scope, opts)
 	}
-
-	slices.SortFunc(out, func(a, b CoupledPath) int {
-		if a.Source != b.Source {
-			return strings.Compare(a.Source, b.Source)
-		}
-		if a.Confidence != b.Confidence {
-			if a.Confidence > b.Confidence {
-				return -1
-			}
-			return 1
-		}
-		if a.CoCommits != b.CoCommits {
-			return b.CoCommits - a.CoCommits
-		}
-		return strings.Compare(a.Target, b.Target)
-	})
 	return out
+}
+
+func appendSourceCouplings(
+	out []CoupledPath,
+	src string,
+	total int,
+	targets map[string]int,
+	scope plannedScope,
+	opts CouplingOptions,
+) []CoupledPath {
+	for target, count := range targets {
+		if count < opts.MinSupport {
+			continue
+		}
+		if isPathCoveredByPlan(target, scope.set, scope.dirs) {
+			continue
+		}
+		conf := float64(count) / float64(total)
+		if conf+1e-9 < opts.MinConfidence {
+			continue
+		}
+		out = append(out, CoupledPath{
+			Source:        src,
+			Target:        target,
+			CoCommits:     count,
+			SourceCommits: total,
+			Confidence:    conf,
+		})
+	}
+	return out
+}
+
+func compareCoupledPaths(a, b CoupledPath) int {
+	if a.Source != b.Source {
+		return strings.Compare(a.Source, b.Source)
+	}
+	if a.Confidence != b.Confidence {
+		if a.Confidence > b.Confidence {
+			return -1
+		}
+		return 1
+	}
+	if a.CoCommits != b.CoCommits {
+		return b.CoCommits - a.CoCommits
+	}
+	return strings.Compare(a.Target, b.Target)
 }
 
 func isPathCoveredByPlan(candidate string, plannedFiles map[string]bool, plannedDirs []string) bool {
