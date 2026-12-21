@@ -130,3 +130,116 @@ func TestDryRunProfile(t *testing.T) {
 		t.Fatalf("expected successful dry-run, got %+v", resOK)
 	}
 }
+
+func TestIsACPProfile(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		prof RunnerProfile
+		want bool
+	}{
+		{name: "parser acp", prof: RunnerProfile{Parser: ParserACP}, want: true},
+		{name: "prompt mode acp", prof: RunnerProfile{PromptMode: PromptModeACP}, want: true},
+		{name: "case and whitespace insensitive", prof: RunnerProfile{Parser: " ACP "}, want: true},
+		{name: "both acp", prof: RunnerProfile{Parser: ParserACP, PromptMode: PromptModeACP}, want: true},
+		{name: "codex jsonl", prof: RunnerProfile{Parser: ParserCodexJSONL, PromptMode: PromptModeStdin}, want: false},
+		{name: "claude jsonl", prof: RunnerProfile{Parser: ParserClaudeJSONL, PromptMode: PromptModeStdin}, want: false},
+		{name: "empty", prof: RunnerProfile{}, want: false},
+	}
+	for _, tc := range cases {
+		if got := IsACPProfile(tc.prof); got != tc.want {
+			t.Fatalf("%s: IsACPProfile(%+v) = %v, want %v", tc.name, tc.prof, got, tc.want)
+		}
+	}
+}
+
+func TestMergeProfilesAutoPairsACPFields(t *testing.T) {
+	t.Parallel()
+	cfg := RunnersConfig{
+		Profiles: map[string]RunnerProfile{
+			"acp-from-parser": {Binary: "acp-cli", Parser: ParserACP},
+			"acp-from-prompt": {Binary: "acp-cli", PromptMode: PromptModeACP},
+			"plain-custom":    {Binary: "plain-cli"},
+			"codex":           {Parser: ParserACP},
+			"claude":          {PromptMode: PromptModeACP},
+		},
+	}
+
+	merged := MergeProfiles(cfg)
+	if got := merged["acp-from-parser"]; got.Parser != ParserACP || got.PromptMode != PromptModeACP {
+		t.Fatalf("acp-from-parser expected paired acp, got parser=%q prompt_mode=%q", got.Parser, got.PromptMode)
+	}
+	if got := merged["acp-from-prompt"]; got.Parser != ParserACP || got.PromptMode != PromptModeACP {
+		t.Fatalf("acp-from-prompt expected paired acp, got parser=%q prompt_mode=%q", got.Parser, got.PromptMode)
+	}
+	if got := merged["plain-custom"]; got.Parser != ParserText || got.PromptMode != PromptModeStdin {
+		t.Fatalf("plain-custom expected text/stdin defaults, got parser=%q prompt_mode=%q", got.Parser, got.PromptMode)
+	}
+	if got := merged["codex"]; got.Parser != ParserACP || got.PromptMode != PromptModeACP {
+		t.Fatalf("codex override expected paired acp, got parser=%q prompt_mode=%q", got.Parser, got.PromptMode)
+	}
+	if got := merged["claude"]; got.Parser != ParserACP || got.PromptMode != PromptModeACP {
+		t.Fatalf("claude override expected paired acp, got parser=%q prompt_mode=%q", got.Parser, got.PromptMode)
+	}
+}
+
+func TestDetectRunnersMarksACPProfileHooksReadyWithoutDiskHooks(t *testing.T) {
+	t.Parallel()
+	emptyProjectDir := t.TempDir()
+	cfg := RunnersConfig{
+		Profiles: map[string]RunnerProfile{
+			"acp-agent": {
+				Label:  "ACP Agent",
+				Binary: "acp-agent",
+				Parser: ParserACP,
+			},
+			"custom-text": {
+				Label:      "Custom Text",
+				Binary:     "custom-text",
+				Parser:     ParserText,
+				PromptMode: PromptModeStdin,
+			},
+		},
+	}
+
+	look := func(name string) (string, error) {
+		return "/usr/local/bin/" + name, nil
+	}
+
+	detected := DetectRunners(cfg, look, emptyProjectDir)
+	byID := make(map[string]DetectedRunner, len(detected))
+	for _, r := range detected {
+		byID[r.ID] = r
+	}
+
+	acpRunner, ok := byID["acp-agent"]
+	if !ok {
+		t.Fatalf("missing acp-agent in detected runners: %+v", detected)
+	}
+	if !acpRunner.HookSupported || acpRunner.HookStatus != HookStatusReady {
+		t.Fatalf("expected acp-agent HookSupported=true and HookStatus=ready, got supported=%v status=%q", acpRunner.HookSupported, acpRunner.HookStatus)
+	}
+	if acpRunner.Profile.Parser != ParserACP || acpRunner.Profile.PromptMode != PromptModeACP {
+		t.Fatalf("expected acp-agent profile paired with acp, got %+v", acpRunner.Profile)
+	}
+
+	// Builtins without disk hook files must remain not_configured; custom text remains unsupported.
+	for _, builtinID := range []string{"codex", "claude", "agy"} {
+		got := byID[builtinID]
+		if !got.HookSupported || got.HookStatus != HookStatusNotConfigured {
+			t.Fatalf("%s: expected HookSupported=true, HookStatus=not_configured, got supported=%v status=%q", builtinID, got.HookSupported, got.HookStatus)
+		}
+	}
+	custom := byID["custom-text"]
+	if custom.HookSupported || custom.HookStatus != HookStatusUnsupported {
+		t.Fatalf("custom-text: expected HookSupported=false, HookStatus=unsupported, got supported=%v status=%q", custom.HookSupported, custom.HookStatus)
+	}
+
+	// ACP profile must still report HookStatusReady even when projectDir is empty.
+	detectedNoDir := DetectRunners(cfg, look, "")
+	for _, r := range detectedNoDir {
+		if r.ID == "acp-agent" && (!r.HookSupported || r.HookStatus != HookStatusReady) {
+			t.Fatalf("acp-agent with empty projectDir: got supported=%v status=%q", r.HookSupported, r.HookStatus)
+		}
+	}
+}

@@ -50,6 +50,12 @@ func BuiltinPresets() map[string]RunnerProfile {
 	}
 }
 
+// IsACPProfile reports whether a runner profile uses the ACP JSON-RPC transport.
+func IsACPProfile(prof RunnerProfile) bool {
+	return strings.EqualFold(strings.TrimSpace(prof.Parser), ParserACP) ||
+		strings.EqualFold(strings.TrimSpace(prof.PromptMode), PromptModeACP)
+}
+
 // MergeProfiles merges built-in presets with user-configured profiles while preserving exact key casing.
 func MergeProfiles(cfg RunnersConfig) map[string]RunnerProfile {
 	merged := BuiltinPresets()
@@ -57,22 +63,36 @@ func MergeProfiles(cfg RunnersConfig) map[string]RunnerProfile {
 		if base, exists := merged[id]; exists {
 			merged[id] = mergeProfileOverride(base, custom)
 		} else {
-			if len(custom.EnvAllow) == 0 {
-				custom.EnvAllow = DefaultEnvAllow()
-			}
-			if custom.Parser == "" {
-				custom.Parser = ParserText
-			}
-			if custom.PromptMode == "" {
-				custom.PromptMode = PromptModeStdin
-			}
-			if custom.Label == "" {
-				custom.Label = id
-			}
-			merged[id] = custom
+			merged[id] = fillCustomProfileDefaults(id, custom)
 		}
 	}
 	return merged
+}
+
+func fillCustomProfileDefaults(id string, custom RunnerProfile) RunnerProfile {
+	if len(custom.EnvAllow) == 0 {
+		custom.EnvAllow = DefaultEnvAllow()
+	}
+	parserEmpty := strings.TrimSpace(custom.Parser) == ""
+	promptEmpty := strings.TrimSpace(custom.PromptMode) == ""
+	if parserEmpty {
+		if strings.EqualFold(strings.TrimSpace(custom.PromptMode), PromptModeACP) {
+			custom.Parser = ParserACP
+		} else {
+			custom.Parser = ParserText
+		}
+	}
+	if promptEmpty {
+		if strings.EqualFold(strings.TrimSpace(custom.Parser), ParserACP) {
+			custom.PromptMode = PromptModeACP
+		} else {
+			custom.PromptMode = PromptModeStdin
+		}
+	}
+	if custom.Label == "" {
+		custom.Label = id
+	}
+	return custom
 }
 
 func mergeProfileOverride(base, ov RunnerProfile) RunnerProfile {
@@ -86,11 +106,17 @@ func mergeProfileOverride(base, ov RunnerProfile) RunnerProfile {
 	if ov.Args != nil {
 		out.Args = slices.Clone(ov.Args)
 	}
-	if ov.Parser != "" {
+	if strings.TrimSpace(ov.Parser) != "" {
 		out.Parser = ov.Parser
+		if strings.TrimSpace(ov.PromptMode) == "" && strings.EqualFold(strings.TrimSpace(ov.Parser), ParserACP) {
+			out.PromptMode = PromptModeACP
+		}
 	}
-	if ov.PromptMode != "" {
+	if strings.TrimSpace(ov.PromptMode) != "" {
 		out.PromptMode = ov.PromptMode
+		if strings.TrimSpace(ov.Parser) == "" && strings.EqualFold(strings.TrimSpace(ov.PromptMode), PromptModeACP) {
+			out.Parser = ParserACP
+		}
 	}
 	if len(ov.EnvAllow) > 0 {
 		out.EnvAllow = slices.Clone(ov.EnvAllow)
@@ -176,7 +202,7 @@ func DetectRunners(cfg RunnersConfig, lookPath func(string) (string, error), pro
 	for _, id := range order {
 		prof := merged[id]
 		resolved, err := lookPath(prof.Binary)
-		hookSupported, hookStatus := detectHookStatus(id, prof.Binary, projectDir)
+		hookSupported, hookStatus := detectHookStatus(id, prof, projectDir)
 		label := prof.Label
 		if label == "" {
 			label = id
@@ -198,9 +224,12 @@ func DetectRunners(cfg RunnersConfig, lookPath func(string) (string, error), pro
 	return out
 }
 
-func detectHookStatus(profileID, binary, projectDir string) (bool, string) {
+func detectHookStatus(profileID string, prof RunnerProfile, projectDir string) (bool, string) {
+	if IsACPProfile(prof) {
+		return true, HookStatusReady
+	}
 	key := strings.ToLower(strings.TrimSpace(profileID))
-	bin := strings.ToLower(filepath.Base(strings.TrimSpace(binary)))
+	bin := strings.ToLower(filepath.Base(strings.TrimSpace(prof.Binary)))
 	var relPath string
 	switch {
 	case key == "agy" || bin == "agy":
