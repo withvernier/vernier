@@ -13,6 +13,8 @@ import (
 	"syscall"
 	"time"
 	"unicode"
+
+	"vernier/internal/coordinator/acp"
 )
 
 const (
@@ -229,6 +231,8 @@ type StartProcessOptions struct {
 	WorkDir         string
 	Prompt          string
 	ResumeSessionID string
+	AllowedPaths    []string
+	MCPServers      []acp.MCPServerConfig
 	ExtraEnv        map[string]string
 	LookupEnv       func(string) (string, bool)
 	MaxLineBytes    int
@@ -243,7 +247,9 @@ type RunResult struct {
 	Err       error
 	StartedAt time.Time
 	EndedAt   time.Time
+	Duration  time.Duration
 	Stopped   bool
+	TimedOut  bool
 }
 
 // ManagedProcess supervises a child CLI agent running in its own process group.
@@ -256,8 +262,14 @@ type ManagedProcess struct {
 	startedAt        time.Time
 	grace            time.Duration
 
+	acpClient     *acp.Client
+	acpGatekeeper *acp.Gatekeeper
+
 	mu            sync.Mutex
 	stopRequested bool
+	stopGrace     time.Duration
+	acpSessionID  string
+	acpClosing    bool
 
 	done   chan struct{}
 	result RunResult
@@ -265,6 +277,9 @@ type ManagedProcess struct {
 
 // StartProcess launches the configured CLI agent with Setpgid=true, stripped env, stdin prompt, and streaming parsers.
 func StartProcess(parentCtx context.Context, opts StartProcessOptions) (*ManagedProcess, error) {
+	if isACPProfile(opts.Profile) {
+		return startACPProcess(parentCtx, opts)
+	}
 	binary := strings.TrimSpace(opts.Binary)
 	if binary == "" {
 		binary = strings.TrimSpace(opts.Profile.Binary)
@@ -397,7 +412,9 @@ func (p *ManagedProcess) await(readWG *sync.WaitGroup) {
 		Err:       waitErr,
 		StartedAt: p.startedAt,
 		EndedAt:   endedAt,
+		Duration:  endedAt.Sub(p.startedAt),
 		Stopped:   stopped,
+		TimedOut:  errors.Is(waitErr, context.DeadlineExceeded),
 	}
 	p.mu.Unlock()
 	close(p.done)
@@ -408,6 +425,22 @@ func (p *ManagedProcess) PID() int { return p.pid }
 
 // PGID returns the isolated child process group ID.
 func (p *ManagedProcess) PGID() int { return p.pgid }
+
+// Gatekeeper returns the write-time ACP Gatekeeper attached to this process, or nil for CLI processes.
+func (p *ManagedProcess) Gatekeeper() *acp.Gatekeeper {
+	if p == nil {
+		return nil
+	}
+	return p.acpGatekeeper
+}
+
+// AuditLog returns a snapshot of recorded ACP permission decisions, or nil for CLI processes.
+func (p *ManagedProcess) AuditLog() []acp.AuditEntry {
+	if p == nil || p.acpGatekeeper == nil {
+		return nil
+	}
+	return p.acpGatekeeper.AuditLog()
+}
 
 // Done returns a channel closed when output draining and process exit complete.
 func (p *ManagedProcess) Done() <-chan struct{} { return p.done }
@@ -430,6 +463,9 @@ func (p *ManagedProcess) Stop(ctx context.Context, grace time.Duration) error {
 	}
 	if grace <= 0 {
 		grace = p.grace
+	}
+	if p.acpClient != nil {
+		return p.stopACP(ctx, grace)
 	}
 
 	p.mu.Lock()
