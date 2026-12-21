@@ -19,6 +19,10 @@ type Supervisor interface {
 	ReadLogTail(dispatchID int64, maxLines int) (string, error)
 }
 
+type preLaunchTelemetryRecorder interface {
+	RecordPreLaunchFailure(ctx context.Context, d coordinator.Dispatch, profile coordinator.RunnerProfile, errMsg string)
+}
+
 // DispatchRuntime supplies runner lookup, retry cap, auto-resume policy and error reporting to Dispatcher.
 type DispatchRuntime interface {
 	LookPath(binary string) (string, error)
@@ -29,9 +33,10 @@ type DispatchRuntime interface {
 
 // Dispatcher schedules compatible parts using one runner configuration snapshot.
 type Dispatcher struct {
-	Runners    coordinator.RunnersConfig
-	Supervisor Supervisor
-	Runtime    DispatchRuntime
+	Runners            coordinator.RunnersConfig
+	Supervisor         Supervisor
+	Runtime            DispatchRuntime
+	OnPreLaunchFailure func(ctx context.Context, row dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, errMsg string)
 }
 
 func (c Dispatcher) lookPathFn() func(string) (string, error) {
@@ -155,9 +160,43 @@ func (c Dispatcher) StartViaSupervisor(ctx context.Context, q *dbgen.Queries, su
 	if errMsg != "" {
 		_, finishErr := q.CoordinatorFinishDispatch(ctx, dbgen.CoordinatorFinishDispatchParams{ID: row.ID, Status: coordinator.DispatchFailed, ErrorMessage: errMsg})
 		c.reportErr(fmt.Sprintf("coordinator.finish_dispatch(id=%d)", row.ID), finishErr)
+		c.recordPreLaunchFailure(ctx, q, sup, row, profile, errMsg)
 		return false
 	}
 	return true
+}
+
+func (c Dispatcher) recordPreLaunchFailure(
+	ctx context.Context, q *dbgen.Queries, sup Supervisor,
+	row dbgen.CoordinatorDispatch, profile coordinator.RunnerProfile, errMsg string,
+) {
+	if c.OnPreLaunchFailure != nil {
+		c.OnPreLaunchFailure(ctx, row, profile, errMsg)
+		return
+	}
+	if rec, ok := sup.(preLaunchTelemetryRecorder); ok && rec != nil {
+		rec.RecordPreLaunchFailure(ctx, MapDispatchRow(row, c.reportErr), profile, errMsg)
+		return
+	}
+	if q == nil || row.ID <= 0 {
+		return
+	}
+	model := strings.TrimSpace(row.ProfileID)
+	if model == "" {
+		model = strings.TrimSpace(profile.Binary)
+	}
+	_, _ = q.ZoneInsertTelemetry(ctx, dbgen.ZoneInsertTelemetryParams{
+		RunID:           max(row.WorkRunID, 0),
+		TaskID:          strings.TrimSpace(row.TaskKey),
+		Part:            strings.TrimSpace(row.PartKey),
+		Model:           model,
+		DispatchID:      row.ID,
+		RunnerProfile:   strings.TrimSpace(row.ProfileID),
+		Status:          coordinator.DispatchFailed,
+		ActorKind:       "worker",
+		TelemetryStatus: "pre_launch_failed",
+		Ledger:          json.RawMessage(`{}`),
+	})
 }
 
 func Holder(profileID, taskKey, partKey string) string {

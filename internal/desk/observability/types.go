@@ -30,19 +30,35 @@ type CycleTimeBreakdown struct {
 	TotalAvgMS int64               `json:"total_avg_ms"`
 }
 
-// RunnerEconomicsRow captures cost, token, cache, and completion metrics per runner_profile.
+// RunnerEconomicsRow captures cost, token, cache, coverage, ledger, and completion metrics per runner_profile.
 type RunnerEconomicsRow struct {
-	RunnerProfile       string  `json:"runner_profile"`
-	Runs                int64   `json:"runs"`
-	Completed           int64   `json:"completed"`
-	Failed              int64   `json:"failed"`
-	TokensIn            int64   `json:"tokens_in"`
-	TokensOut           int64   `json:"tokens_out"`
-	CachedTokens        int64   `json:"cached_tokens"`
-	CacheHitRatioPct    float64 `json:"cache_hit_ratio_pct"`
-	CostUSD             float64 `json:"cost_usd"`
-	AvgDurationMS       int64   `json:"avg_duration_ms"`
-	CostPerCompletedUSD float64 `json:"cost_per_completed_usd"`
+	RunnerProfile        string  `json:"runner_profile"`
+	Runs                 int64   `json:"runs"`
+	DispatchesTotal      int64   `json:"dispatches_total"`
+	DispatchesStarted    int64   `json:"dispatches_started"`
+	Completed            int64   `json:"completed"`
+	Failed               int64   `json:"failed"`
+	Stopped              int64   `json:"stopped"`
+	Interrupted          int64   `json:"interrupted"`
+	Active               int64   `json:"active"`
+	TelemetryRuns        int64   `json:"telemetry_runs"`
+	TelemetryWithTokens  int64   `json:"telemetry_with_tokens"`
+	TelemetryCoveragePct float64 `json:"telemetry_coverage_pct"`
+	TokensIn             int64   `json:"tokens_in"`
+	TokensOut            int64   `json:"tokens_out"`
+	CachedTokens         int64   `json:"cached_tokens"`
+	ThinkingTokens       int64   `json:"thinking_tokens"`
+	CacheHitRatioPct     float64 `json:"cache_hit_ratio_pct"`
+	CostUSD              float64 `json:"cost_usd"`
+	AvgDurationMS        int64   `json:"avg_duration_ms"`
+	CostPerCompletedUSD  float64 `json:"cost_per_completed_usd"`
+	BlindEdits           int64   `json:"blind_edits"`
+	DeniedActions        int64   `json:"denied_actions"`
+	TestRuns             int64   `json:"test_runs"`
+	EditFailLoops        int64   `json:"edit_fail_loops"`
+	UntestedRuns         int64   `json:"untested_runs"`
+	AutoCompactions      int64   `json:"auto_compactions"`
+	RotAborts            int64   `json:"rot_aborts"`
 }
 
 // FrictionRow represents one top CLI or hook friction bucket.
@@ -117,18 +133,20 @@ type StageLatencyBreakdown struct {
 
 // OptimizationMetricsResponse is the typed payload of GET /api/metrics/optimization.
 type OptimizationMetricsResponse struct {
-	Window            string                `json:"window"`
-	From              string                `json:"from"`
-	To                string                `json:"to"`
-	CurrentSkillSHA   string                `json:"current_skill_sha"`
-	GeneratedAt       string                `json:"generated_at"`
-	FirstPassYield    FirstPassYieldStats   `json:"first_pass_yield"`
-	CycleTime         CycleTimeBreakdown    `json:"cycle_time"`
-	RunnerEconomics   []RunnerEconomicsRow  `json:"runner_economics"`
-	FrictionSummary   FrictionSummary       `json:"friction_summary"`
-	TopFriction       []FrictionRow         `json:"top_friction"`
-	TopPathContention []PathContentionRow   `json:"top_path_contention"`
-	SkillVersions     []SkillVersionRow     `json:"skill_versions"`
-	ReturnCodes       ReturnCodeBreakdown   `json:"return_codes"`
-	StageLatencies    StageLatencyBreakdown `json:"stage_latencies"`
+	Window               string                `json:"window"`
+	From                 string                `json:"from"`
+	To                   string                `json:"to"`
+	CurrentSkillSHA      string                `json:"current_skill_sha"`
+	GeneratedAt          string                `json:"generated_at"`
+	TelemetryCoverage    string                `json:"telemetry_coverage"`
+	TelemetryCoveragePct float64               `json:"telemetry_coverage_pct"`
+	FirstPassYield       FirstPassYieldStats   `json:"first_pass_yield"`
+	CycleTime            CycleTimeBreakdown    `json:"cycle_time"`
+	RunnerEconomics      []RunnerEconomicsRow  `json:"runner_economics"`
+	FrictionSummary      FrictionSummary       `json:"friction_summary"`
+	TopFriction          []FrictionRow         `json:"top_friction"`
+	TopPathContention    []PathContentionRow   `json:"top_path_contention"`
+	SkillVersions        []SkillVersionRow     `json:"skill_versions"`
+	ReturnCodes          ReturnCodeBreakdown   `json:"return_codes"`
+	StageLatencies       StageLatencyBreakdown `json:"stage_latencies"`
 }

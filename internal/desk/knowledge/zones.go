@@ -1,6 +1,7 @@
 package knowledge
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -27,7 +28,10 @@ type Zones struct {
 	CheckSecrets SecretCheck
 }
 
-const MaxBlobBytes = 100 << 10
+const (
+	MaxBlobBytes      = 100 << 10
+	MaxTelemetryBytes = 4096
+)
 
 var validBlobSHA256 = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
@@ -81,27 +85,47 @@ type ContextZonesListResponse struct {
 }
 
 type TelemetryCreateRequest struct {
-	RunID      int64   `json:"run_id,omitempty"`
-	TaskID     string  `json:"task_id,omitempty"`
-	Part       string  `json:"part,omitempty"`
-	Model      string  `json:"model,omitempty"`
-	TokensIn   int64   `json:"tokens_in,omitempty"`
-	TokensOut  int64   `json:"tokens_out,omitempty"`
-	DurationMS int64   `json:"duration_ms,omitempty"`
-	CostUSD    float64 `json:"cost_usd,omitempty"`
+	RunID               int64           `json:"run_id,omitempty"`
+	DispatchID          int64           `json:"dispatch_id,omitempty"`
+	TaskID              string          `json:"task_id,omitempty"`
+	Part                string          `json:"part,omitempty"`
+	Model               string          `json:"model,omitempty"`
+	RunnerProfile       string          `json:"runner_profile,omitempty"`
+	SkillSHA            string          `json:"skill_sha,omitempty"`
+	Status              string          `json:"status,omitempty"`
+	ActorKind           string          `json:"actor_kind,omitempty"`
+	TokensIn            int64           `json:"tokens_in,omitempty"`
+	TokensOut           int64           `json:"tokens_out,omitempty"`
+	CachedTokens        int64           `json:"cached_tokens,omitempty"`
+	CacheCreationTokens int64           `json:"cache_creation_tokens,omitempty"`
+	ThinkingTokens      int64           `json:"thinking_tokens,omitempty"`
+	DurationMS          int64           `json:"duration_ms,omitempty"`
+	CostUSD             float64         `json:"cost_usd,omitempty"`
+	TelemetryStatus     string          `json:"telemetry_status,omitempty"`
+	Ledger              json.RawMessage `json:"ledger,omitempty"`
 }
 
 type TelemetryRecord struct {
-	ID         int64   `json:"id"`
-	RunID      int64   `json:"run_id"`
-	TaskID     string  `json:"task_id"`
-	Part       string  `json:"part,omitempty"`
-	Model      string  `json:"model,omitempty"`
-	TokensIn   int64   `json:"tokens_in"`
-	TokensOut  int64   `json:"tokens_out"`
-	DurationMS int64   `json:"duration_ms"`
-	CostUSD    float64 `json:"cost_usd"`
-	CreatedAt  string  `json:"created_at"`
+	ID                  int64           `json:"id"`
+	RunID               int64           `json:"run_id"`
+	DispatchID          int64           `json:"dispatch_id,omitempty"`
+	TaskID              string          `json:"task_id"`
+	Part                string          `json:"part,omitempty"`
+	Model               string          `json:"model,omitempty"`
+	RunnerProfile       string          `json:"runner_profile,omitempty"`
+	SkillSHA            string          `json:"skill_sha,omitempty"`
+	Status              string          `json:"status,omitempty"`
+	ActorKind           string          `json:"actor_kind"`
+	TokensIn            int64           `json:"tokens_in"`
+	TokensOut           int64           `json:"tokens_out"`
+	CachedTokens        int64           `json:"cached_tokens,omitempty"`
+	CacheCreationTokens int64           `json:"cache_creation_tokens,omitempty"`
+	ThinkingTokens      int64           `json:"thinking_tokens"`
+	DurationMS          int64           `json:"duration_ms"`
+	CostUSD             float64         `json:"cost_usd"`
+	TelemetryStatus     string          `json:"telemetry_status"`
+	Ledger              json.RawMessage `json:"ledger"`
+	CreatedAt           string          `json:"created_at"`
 }
 
 type TelemetryTotals = deskkit.TelemetryTotals
@@ -375,15 +399,32 @@ func (a *Zones) ListContextZones(ctx context.Context, zoneFilter string, exclude
 
 func (a *Zones) RecordTelemetry(ctx context.Context, req TelemetryCreateRequest) (TelemetryRecord, error) {
 	taskID, part, model := strings.TrimSpace(req.TaskID), strings.TrimSpace(req.Part), strings.TrimSpace(req.Model)
-	if req.RunID <= 0 && taskID == "" {
-		return TelemetryRecord{}, deskkit.Problem("Укажите run_id или task_id для записи телеметрии")
+	if req.RunID <= 0 && req.DispatchID <= 0 && taskID == "" {
+		return TelemetryRecord{}, deskkit.Problem("Укажите run_id, dispatch_id или task_id для записи телеметрии")
 	}
-	if req.RunID < 0 || req.TokensIn < 0 || req.TokensOut < 0 || req.DurationMS < 0 || req.CostUSD < 0 || math.IsNaN(req.CostUSD) || math.IsInf(req.CostUSD, 0) {
+	if req.RunID < 0 || req.DispatchID < 0 || req.TokensIn < 0 || req.TokensOut < 0 || req.CachedTokens < 0 || req.CacheCreationTokens < 0 || req.ThinkingTokens < 0 || req.DurationMS < 0 || req.CostUSD < 0 || math.IsNaN(req.CostUSD) || math.IsInf(req.CostUSD, 0) {
 		return TelemetryRecord{}, deskkit.Problem("Метрики телеметрии не могут быть отрицательными")
+	}
+	actorKind, err := normalizeTelemetryActorKind(req.ActorKind, req.DispatchID)
+	if err != nil {
+		return TelemetryRecord{}, err
+	}
+	telemetryStatus, err := normalizeTelemetryStatus(req.TelemetryStatus)
+	if err != nil {
+		return TelemetryRecord{}, err
+	}
+	ledger, err := normalizeTelemetryLedger(req.Ledger)
+	if err != nil {
+		return TelemetryRecord{}, err
 	}
 	row, err := a.Queries.ZoneInsertTelemetry(ctx, dbgen.ZoneInsertTelemetryParams{
 		RunID: req.RunID, TaskID: taskID, Part: part, Model: model,
 		TokensIn: req.TokensIn, TokensOut: req.TokensOut, DurationMs: req.DurationMS, CostUsd: req.CostUSD,
+		CachedTokens: req.CachedTokens, CacheCreationTokens: req.CacheCreationTokens,
+		DispatchID: req.DispatchID, RunnerProfile: strings.TrimSpace(req.RunnerProfile),
+		SkillSha: strings.TrimSpace(req.SkillSHA), Status: strings.TrimSpace(req.Status),
+		ActorKind: actorKind, ThinkingTokens: req.ThinkingTokens,
+		TelemetryStatus: telemetryStatus, Ledger: ledger,
 	})
 	if err != nil {
 		return TelemetryRecord{}, err
@@ -391,10 +432,62 @@ func (a *Zones) RecordTelemetry(ctx context.Context, req TelemetryCreateRequest)
 	return toTelemetryRecord(row), nil
 }
 
+func normalizeTelemetryActorKind(raw string, dispatchID int64) (string, error) {
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	if kind == "" {
+		if dispatchID > 0 {
+			return "worker", nil
+		}
+		return "manual", nil
+	}
+	switch kind {
+	case "worker", "chief", "intake", "manual":
+		return kind, nil
+	default:
+		return "", deskkit.Problem("Недопустимый actor_kind: допустимы worker, chief, intake или manual")
+	}
+}
+
+func normalizeTelemetryStatus(raw string) (string, error) {
+	st := strings.ToLower(strings.TrimSpace(raw))
+	if st == "" {
+		return "unknown", nil
+	}
+	switch st {
+	case "complete", "partial", "unreported", "pre_launch_failed", "interrupted", "unknown":
+		return st, nil
+	default:
+		return "", deskkit.Problem("Недопустимый telemetry_status")
+	}
+}
+
+func normalizeTelemetryLedger(raw json.RawMessage) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 {
+		return json.RawMessage(`{}`), nil
+	}
+	if len(trimmed) > MaxTelemetryBytes {
+		return nil, deskkit.Problem("Размер поля ledger превышает допустимый предел 4 KiB")
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(trimmed, &obj); err != nil || obj == nil {
+		return nil, deskkit.Problem("Поле ledger должно содержать валидный JSON-объект")
+	}
+	return json.RawMessage(trimmed), nil
+}
+
 func toTelemetryRecord(r dbgen.RunTelemetry) TelemetryRecord {
+	ledger := r.Ledger
+	if len(bytes.TrimSpace(ledger)) == 0 {
+		ledger = json.RawMessage(`{}`)
+	}
 	return TelemetryRecord{
-		ID: r.ID, RunID: r.RunID, TaskID: r.TaskID, Part: r.Part, Model: r.Model,
-		TokensIn: r.TokensIn, TokensOut: r.TokensOut, DurationMS: r.DurationMs, CostUSD: r.CostUsd,
+		ID: r.ID, RunID: r.RunID, DispatchID: r.DispatchID, TaskID: r.TaskID, Part: r.Part, Model: r.Model,
+		RunnerProfile: r.RunnerProfile, SkillSHA: r.SkillSha, Status: r.Status,
+		ActorKind: r.ActorKind, TokensIn: r.TokensIn, TokensOut: r.TokensOut,
+		CachedTokens: r.CachedTokens, CacheCreationTokens: r.CacheCreationTokens,
+		ThinkingTokens: r.ThinkingTokens, DurationMS: r.DurationMs, CostUSD: r.CostUsd,
+		TelemetryStatus: r.TelemetryStatus, Ledger: ledger,
 		CreatedAt: r.CreatedAt.UTC().Format(time.RFC3339),
 	}
 }

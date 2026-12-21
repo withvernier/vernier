@@ -32,8 +32,27 @@ type ActiveDispatch struct {
 	done                       chan struct{}
 	resumed                    bool
 	resumeMeta                 *resumeFallbackMeta
+	launchMeta                 *dispatchCompactionMeta
 	telemetry                  *dispatchTelemetry
+	ledger                     *coordinator.RunLedgerAccumulator
 	stopRequested, maxTimedOut atomic.Bool
+	rotMu                      sync.Mutex
+	compactions                int
+	compactPending             bool
+	compactDecision            coordinator.RotDecision
+	compactSnapshot            coordinator.RunLedgerSnapshot
+	rotAborted                 bool
+	rotAbortDecision           coordinator.RotDecision
+	rotActionInFlight          bool
+}
+
+type dispatchCompactionMeta struct {
+	isolation    *coordinator.Isolation
+	dispatch     CoordinatorDispatch
+	profile      coordinator.RunnerProfile
+	binPath      string
+	allowedPaths []string
+	baseRef      string
 }
 
 type managedDispatchSpec struct {
@@ -48,6 +67,7 @@ type managedDispatchSpec struct {
 	wtPath          string
 	branch          string
 	baseSHA         string
+	baseRef         string
 	allowedPaths    []string
 	prompt          string
 	resumeSessionID string
@@ -55,13 +75,55 @@ type managedDispatchSpec struct {
 	logStream       *coord.DispatchLogStream
 }
 
+func (ad *ActiveDispatch) currentLedger() *coordinator.RunLedgerAccumulator {
+	if ad == nil {
+		return nil
+	}
+	ad.rotMu.Lock()
+	defer ad.rotMu.Unlock()
+	return ad.ledger
+}
+
+func (ad *ActiveDispatch) isRotAborted() bool {
+	if ad == nil {
+		return false
+	}
+	ad.rotMu.Lock()
+	defer ad.rotMu.Unlock()
+	return ad.rotAborted
+}
+
+func (ad *ActiveDispatch) rotAbortState() (bool, coordinator.RotDecision) {
+	if ad == nil {
+		return false, coordinator.RotDecision{}
+	}
+	ad.rotMu.Lock()
+	defer ad.rotMu.Unlock()
+	return ad.rotAborted, ad.rotAbortDecision
+}
+
 func (s *DeskCoordinatorSupervisor) launchManagedDispatch(spec managedDispatchSpec) (*ActiveDispatch, error) {
 	d := spec.dispatch
+	d.WorktreePath = spec.wtPath
 	ad := s.TrackDispatch(d, spec.profile, spec.workRunID)
 	ad.taskID, ad.planVersion, ad.holder = spec.taskID, d.PlanVersion, spec.holder
 	ad.repoPath, ad.worktreePath = spec.repoPath, spec.wtPath
 	ad.branch, ad.baseSHA = spec.branch, spec.baseSHA
 	ad.logStream, ad.done, ad.resumed = spec.logStream, make(chan struct{}), spec.resumed
+	ad.launchMeta = &dispatchCompactionMeta{
+		isolation: spec.isolation, dispatch: d, profile: spec.profile, binPath: spec.binPath,
+		allowedPaths: slices.Clone(spec.allowedPaths), baseRef: spec.baseRef,
+	}
+	proc, wd, err := s.startDispatchProcess(ad, spec)
+	if err != nil {
+		return nil, err
+	}
+	ad.proc, ad.watchdog = proc, wd
+	return ad, nil
+}
+
+func (s *DeskCoordinatorSupervisor) startDispatchProcess(ad *ActiveDispatch, spec managedDispatchSpec) (*coordinator.ManagedProcess, *coordinator.RunWatchdog, error) {
+	d := spec.dispatch
 	idleTimeout, maxDuration := s.resolveWatchdogTimeouts(spec.profile)
 	var lastTouchUnix atomic.Int64
 	touchActivity := func(force bool) {
@@ -86,7 +148,6 @@ func (s *DeskCoordinatorSupervisor) launchManagedDispatch(spec managedDispatchSp
 			}
 		},
 	})
-	ad.watchdog = wd
 	extraEnv := map[string]string{
 		"VRN_AGENT_MODE": "1", "VRN_TASK": d.TaskKey, "VRN_PART": d.PartKey,
 		"VRN_RUN": strconv.FormatInt(spec.workRunID, 10), "VRN_HOLDER": spec.holder,
@@ -111,10 +172,9 @@ func (s *DeskCoordinatorSupervisor) launchManagedDispatch(spec managedDispatchSp
 		},
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	ad.proc = proc
-	return ad, nil
+	return proc, wd, nil
 }
 
 func (s *DeskCoordinatorSupervisor) activateDispatch(ctx context.Context, q *dbgen.Queries, ad *ActiveDispatch, logPath string) error {
@@ -148,7 +208,16 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 		if wd := ad.currentWatchdog(); wd != nil {
 			wd.Stop()
 		}
-		if ad.stopRequested.Load() || ad.maxTimedOut.Load() || !s.tryFallbackResumeWorktreeOnly(ad, res) {
+		if ad.stopRequested.Load() || ad.maxTimedOut.Load() {
+			break
+		}
+		if s.tryAutoCompactDispatch(ad) {
+			continue
+		}
+		if ad.isRotAborted() {
+			break
+		}
+		if !s.tryFallbackResumeWorktreeOnly(ad, res) {
 			break
 		}
 	}
@@ -162,8 +231,13 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 
 	wasStopped := ad.stopRequested.Load()
 	maxTimedOut := ad.maxTimedOut.Load()
+	rotAborted, rotDec := ad.rotAbortState()
 	exitCode32 := int32(res.ExitCode)
 	status, errMsg := classifyDispatchOutcome(res, wasStopped, maxTimedOut)
+	if !wasStopped && rotAborted {
+		status = coordinator.DispatchFailed
+		errMsg = formatThrashingAbortMessage(rotDec)
+	}
 	if !wasStopped {
 		if status == coordinator.DispatchCompleted {
 			status, errMsg = s.verifyExitZeroOutcome(ad)
@@ -182,6 +256,88 @@ func (s *DeskCoordinatorSupervisor) waitDispatch(ad *ActiveDispatch) {
 	}
 	s.FinalizeDispatchTelemetry(ad, res, status, errMsg)
 	s.publishCoordinatorEvent("coordinator", ad.id)
+}
+
+func (s *DeskCoordinatorSupervisor) tryAutoCompactDispatch(ad *ActiveDispatch) bool {
+	if s == nil || ad == nil || ad.launchMeta == nil || s.app == nil || s.app.DB == nil {
+		return false
+	}
+	ad.rotMu.Lock()
+	if !ad.compactPending {
+		ad.rotMu.Unlock()
+		return false
+	}
+	dec := ad.compactDecision
+	snap := ad.compactSnapshot
+	ad.compactPending = false
+	ad.compactions++
+	compactionIndex := ad.compactions
+	ad.rotMu.Unlock()
+
+	clearInFlight := func() {
+		ad.rotMu.Lock()
+		ad.rotActionInFlight = false
+		ad.rotMu.Unlock()
+	}
+
+	if ad.telemetry != nil {
+		ad.telemetry.acc.CommitSegment()
+		ad.telemetry.recordCompactedSnapshot(snap)
+	}
+	s.recordContextCompactionEvent(ad, dec, snap, compactionIndex)
+
+	ctx, cancel := context.WithTimeout(context.Background(), coord.CleanupGitTimeout)
+	defer cancel()
+	gitStatus, _ := CoordinatorWorktrees().GitOutput(ctx, ad.worktreePath, "status", "--short")
+	diffStat, _ := CoordinatorWorktrees().GitOutput(ctx, ad.worktreePath, "diff", "--stat")
+	brief := coordinator.BuildCompactionBrief(firstNonEmptyString(dec.Advice, dec.Code), diffStat, snap)
+
+	meta := ad.launchMeta
+	d := meta.dispatch
+	d.ProviderSessionID = ""
+	baseRef := meta.baseRef
+	if baseRef == "" {
+		if repo, err := s.ResolveDispatchRepo(d.Repo); err == nil {
+			baseRef = coord.ResolveDispatchBaseRef(d, repo.Branch)
+		}
+	}
+	q := dbgen.New(s.app.DB)
+	prev := d
+	prev.Status = coordinator.DispatchStopped
+	prev.ErrorMessage = fmt.Sprintf("auto-compaction %d/%d (%s)", compactionIndex, s.maxAutoCompactionLimit(), firstNonEmptyString(dec.Code, "context_rot"))
+	prompt, err := s.BuildResumePrompt(ctx, q, d, prev, ad.taskID, ad.workRunID, ad.holder, ad.worktreePath, ad.branch, baseRef, gitStatus, brief, false)
+	if err != nil {
+		clearInFlight()
+		return false
+	}
+	var profileID string
+	if ad.telemetry != nil {
+		profileID = ad.telemetry.profileID
+	}
+	freshLedger := s.newDispatchLedger(meta.profile, profileID, ad.worktreePath)
+	ad.rotMu.Lock()
+	ad.ledger = freshLedger
+	ad.rotActionInFlight = false
+	ad.rotMu.Unlock()
+	ad.resumeMeta = nil
+
+	proc, wd, err := s.startDispatchProcess(ad, managedDispatchSpec{
+		isolation: meta.isolation, dispatch: d, profile: meta.profile, binPath: meta.binPath,
+		taskID: ad.taskID, workRunID: ad.workRunID, holder: ad.holder, repoPath: ad.repoPath,
+		wtPath: ad.worktreePath, branch: ad.branch, baseSHA: ad.baseSHA, baseRef: baseRef,
+		allowedPaths: slices.Clone(meta.allowedPaths), prompt: prompt,
+		resumeSessionID: "", resumed: true, logStream: ad.logStream,
+	})
+	if err != nil {
+		return false
+	}
+	ad.swapRuntime(proc, wd)
+	_ = crashdb.New(s.app.DB).CrashUpdateDispatchRunningProcess(ctx, crashdb.CrashUpdateDispatchRunningProcessParams{
+		ID: ad.id, Pid: int32(proc.PID()), Pgid: int32(proc.PGID()),
+	})
+	wd.Start(context.Background())
+	s.publishCoordinatorEvent("coordinator", ad.id)
+	return true
 }
 
 func classifyDispatchOutcome(res coordinator.RunResult, wasStopped, maxTimedOut bool) (status, errMsg string) {
@@ -400,7 +556,10 @@ func (s *DeskCoordinatorSupervisor) tryFallbackResumeWorktreeOnly(ad *ActiveDisp
 	if err != nil {
 		return false
 	}
-	fallbackAD, err := s.launchManagedDispatch(managedDispatchSpec{
+	if ad.telemetry != nil {
+		ad.telemetry.acc.CommitSegment()
+	}
+	proc, wd, err := s.startDispatchProcess(ad, managedDispatchSpec{
 		dispatch: d, profile: meta.profile, binPath: meta.binPath, taskID: ad.taskID, workRunID: ad.workRunID,
 		holder: ad.holder, repoPath: ad.repoPath, wtPath: ad.worktreePath, branch: ad.branch, baseSHA: ad.baseSHA,
 		allowedPaths: resolveDispatchAllowedPaths(ctx, q, d, ad.taskID, ad.workRunID),
@@ -409,11 +568,11 @@ func (s *DeskCoordinatorSupervisor) tryFallbackResumeWorktreeOnly(ad *ActiveDisp
 	if err != nil {
 		return false
 	}
-	ad.swapRuntime(fallbackAD.proc, fallbackAD.watchdog)
+	ad.swapRuntime(proc, wd)
 	_ = crashdb.New(s.app.DB).CrashUpdateDispatchRunningProcess(ctx, crashdb.CrashUpdateDispatchRunningProcessParams{
-		ID: ad.id, Pid: int32(fallbackAD.proc.PID()), Pgid: int32(fallbackAD.proc.PGID()),
+		ID: ad.id, Pid: int32(proc.PID()), Pgid: int32(proc.PGID()),
 	})
-	fallbackAD.watchdog.Start(context.Background())
+	wd.Start(context.Background())
 	s.publishCoordinatorEvent("coordinator", ad.id)
 	return true
 }

@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"encoding/json"
 	"slices"
 	"strings"
 	"time"
@@ -106,10 +107,16 @@ func runTelemetryToOTelRecord(r metricsdb.MetricsListRunTelemetryWindowRow, proj
 		"vernier.dispatch.id":                  r.DispatchID,
 		"vernier.skill.sha256":                 skillSHA,
 		"vernier.run.status":                   firstAttribute(r.Status, "completed"),
+		"vernier.actor.kind":                   firstAttribute(r.ActorKind, "worker"),
+		"vernier.telemetry.status":             firstAttribute(r.TelemetryStatus, "unknown"),
 	}
 	if r.CacheCreationTokens > 0 {
 		attrs["gen_ai.usage.cache_creation.input_tokens"] = r.CacheCreationTokens
 	}
+	if r.ThinkingTokens > 0 {
+		attrs["gen_ai.usage.thinking_tokens"] = r.ThinkingTokens
+	}
+	appendLedgerOTelAttributes(attrs, r.Ledger)
 	return OTelGenAIRecord{
 		SchemaURL:  otelGenAISchemaURL,
 		RecordType: "span",
@@ -188,4 +195,80 @@ func firstAttribute(values ...string) string {
 		}
 	}
 	return ""
+}
+
+type otelLedgerPayload struct {
+	SchemaVersion      int    `json:"schema_version"`
+	Coverage           string `json:"coverage"`
+	ToolCallsTotal     int    `json:"tool_calls_total"`
+	ToolErrorsTotal    int    `json:"tool_errors_total"`
+	FilesRead          int    `json:"files_read"`
+	FilesWritten       int    `json:"files_written"`
+	WriteOps           int    `json:"write_ops"`
+	BlindEdits         *int   `json:"blind_edits"`
+	DeniedActions      int    `json:"denied_actions"`
+	TestRuns           int    `json:"test_runs"`
+	TestRunsPassed     int    `json:"test_runs_passed"`
+	TestRunsFailed     int    `json:"test_runs_failed"`
+	EditFailLoops      int    `json:"edit_fail_loops"`
+	EditsAfterLastTest int    `json:"edits_after_last_test"`
+	MaxSameFileEdits   int    `json:"max_same_file_edits"`
+	AutoCompactions    int    `json:"auto_compactions"`
+	RotAborted         bool   `json:"rot_aborted"`
+	Rot                struct {
+		Level            string `json:"level"`
+		Code             string `json:"code"`
+		IdenticalLoops   int    `json:"identical_loops"`
+		StepInputTokens  int64  `json:"step_input_tokens"`
+		ContextWindowPct int    `json:"context_window_pct"`
+	} `json:"rot"`
+}
+
+func appendLedgerOTelAttributes(attrs map[string]any, raw json.RawMessage) {
+	if len(raw) == 0 {
+		return
+	}
+	var ledger otelLedgerPayload
+	if err := json.Unmarshal(raw, &ledger); err != nil {
+		return
+	}
+	if ledger.SchemaVersion == 0 && ledger.Coverage == "" && ledger.ToolCallsTotal == 0 &&
+		ledger.AutoCompactions == 0 && !ledger.RotAborted && ledger.Rot.Level == "" {
+		return
+	}
+	attrs["vernier.ledger.coverage"] = firstAttribute(ledger.Coverage, "none")
+	attrs["vernier.ledger.tool_calls_total"] = ledger.ToolCallsTotal
+	attrs["vernier.ledger.tool_errors_total"] = ledger.ToolErrorsTotal
+	attrs["vernier.ledger.files_read"] = ledger.FilesRead
+	attrs["vernier.ledger.files_written"] = ledger.FilesWritten
+	attrs["vernier.ledger.write_ops"] = ledger.WriteOps
+	if ledger.BlindEdits != nil {
+		attrs["vernier.ledger.blind_edits"] = *ledger.BlindEdits
+	}
+	attrs["vernier.ledger.denied_actions"] = ledger.DeniedActions
+	attrs["vernier.ledger.test_runs"] = ledger.TestRuns
+	attrs["vernier.ledger.test_runs_passed"] = ledger.TestRunsPassed
+	attrs["vernier.ledger.test_runs_failed"] = ledger.TestRunsFailed
+	attrs["vernier.ledger.edit_fail_loops"] = ledger.EditFailLoops
+	attrs["vernier.ledger.edits_after_last_test"] = ledger.EditsAfterLastTest
+	attrs["vernier.ledger.max_same_file_edits"] = ledger.MaxSameFileEdits
+	if ledger.AutoCompactions > 0 {
+		attrs["vernier.ledger.auto_compactions"] = ledger.AutoCompactions
+	}
+	attrs["vernier.rot.level"] = firstAttribute(ledger.Rot.Level, "none")
+	if code := strings.TrimSpace(ledger.Rot.Code); code != "" {
+		attrs["vernier.rot.code"] = code
+	}
+	if ledger.Rot.IdenticalLoops > 0 {
+		attrs["vernier.rot.identical_loops"] = ledger.Rot.IdenticalLoops
+	}
+	if ledger.Rot.StepInputTokens > 0 {
+		attrs["vernier.rot.step_input_tokens"] = ledger.Rot.StepInputTokens
+	}
+	if ledger.Rot.ContextWindowPct > 0 {
+		attrs["vernier.rot.context_window_pct"] = ledger.Rot.ContextWindowPct
+	}
+	if ledger.RotAborted {
+		attrs["vernier.rot.aborted"] = true
+	}
 }

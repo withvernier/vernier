@@ -27,6 +27,8 @@ export interface OptimizationMetricsResponse {
   /** @nullable */
   skill_versions: SkillVersionRow[] | null;
   stage_latencies: StageLatencyBreakdown;
+  telemetry_coverage: string;
+  telemetry_coverage_pct: number;
   to: string;
   /** @nullable */
   top_friction: FrictionRow[] | null;

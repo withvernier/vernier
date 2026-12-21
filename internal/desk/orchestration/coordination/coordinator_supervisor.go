@@ -25,6 +25,7 @@ import (
 const (
 	coordActivityTouchThrottle = 2 * time.Second
 	coordDBOpTimeout           = 5 * time.Second
+	defaultMaxAutoCompactions  = 1
 )
 
 // CoordinatorSupervisorOption configures DeskCoordinatorSupervisor behavior.
@@ -70,6 +71,19 @@ func WithSupervisorBreaker(limit int, window time.Duration) CoordinatorSuperviso
 	}
 }
 
+// WithSupervisorMaxAutoCompactions overrides the per-dispatch auto-compaction budget.
+func WithSupervisorMaxAutoCompactions(limit int) CoordinatorSupervisorOption {
+	return func(s *DeskCoordinatorSupervisor) {
+		s.maxAutoCompactions = max(limit, 0)
+		s.maxAutoCompactionsSet = true
+	}
+}
+
+// WithSupervisorRotConfig overrides deterministic Context Rot thresholds for supervised workers.
+func WithSupervisorRotConfig(cfg coordinator.RotConfig) CoordinatorSupervisorOption {
+	return func(s *DeskCoordinatorSupervisor) { s.rotConfig = cfg }
+}
+
 // DeskCoordinatorSupervisor manages real CLI agent processes, worktrees, logs, watchdogs, and circuit breaker.
 type DeskCoordinatorSupervisor struct {
 	app                                  *Services
@@ -78,6 +92,9 @@ type DeskCoordinatorSupervisor struct {
 	fastFailWindow                       time.Duration
 	breakerLimit                         int
 	breakerWindow                        time.Duration
+	maxAutoCompactions                   int
+	maxAutoCompactionsSet                bool
+	rotConfig                            coordinator.RotConfig
 	mu                                   sync.Mutex
 	active                               map[int64]*ActiveDispatch
 	logs                                 *coord.LogStore
@@ -104,7 +121,7 @@ func NewDeskCoordinatorSupervisor(app *Services, opts ...CoordinatorSupervisorOp
 }
 
 func newDeskCoordinatorSupervisor(app *Services, coordCfg coordinator.CoordinatorConfig, opts ...CoordinatorSupervisorOption) *DeskCoordinatorSupervisor {
-	s := &DeskCoordinatorSupervisor{app: app, port: "8791", stopGrace: coordinator.DefaultStopGrace, active: make(map[int64]*ActiveDispatch)}
+	s := &DeskCoordinatorSupervisor{app: app, port: "8791", stopGrace: coordinator.DefaultStopGrace, maxAutoCompactions: defaultMaxAutoCompactions, active: make(map[int64]*ActiveDispatch)}
 	if app.AuthRoot != "" {
 		s.logDir = filepath.Join(app.AuthRoot, "coordinator-logs")
 	}
@@ -187,6 +204,7 @@ func (s *DeskCoordinatorSupervisor) StartDispatch(ctx context.Context, d Coordin
 		deskruntime.ProvisionWorktreeNodeModules(ctx, launch.repo.Path, wtPath)
 	}
 	launch.SetWorktree(wtPath, branch, baseSHA, false)
+	launch.spec.baseRef = baseRef
 	return s.RegisterAndLaunchDispatch(ctx, launch, nil, func(workRunID int64, holder string) (string, error) {
 		return s.BuildPrompt(ctx, launch.q, d, launch.spec.taskID, workRunID, holder, wtPath, branch, baseRef)
 	})
@@ -201,6 +219,16 @@ func WithSupervisorFastFailWindow(window time.Duration) CoordinatorSupervisorOpt
 			s.fastFailWindow = window
 		}
 	}
+}
+
+func (s *DeskCoordinatorSupervisor) maxAutoCompactionLimit() int {
+	if s == nil {
+		return defaultMaxAutoCompactions
+	}
+	if !s.maxAutoCompactionsSet && s.maxAutoCompactions <= 0 {
+		return defaultMaxAutoCompactions
+	}
+	return max(s.maxAutoCompactions, 0)
 }
 
 func (s *DeskCoordinatorSupervisor) fastFailCleanupWindow() time.Duration {
@@ -230,6 +258,7 @@ func (s *DeskCoordinatorSupervisor) ResumeDispatch(
 	}
 	hasNativeSession := sessionID != "" && coordinator.SupportsNativeResume(profile)
 	launch.SetWorktree(wtPath, d.Branch, headSHA, true)
+	launch.spec.baseRef = baseRef
 	launch.spec.resumeSessionID = sessionID
 	var resumeMeta *resumeFallbackMeta
 	if sessionID != "" {
@@ -465,4 +494,53 @@ func resolveDispatchAllowedPaths(ctx context.Context, q *dbgen.Queries, d Coordi
 		return nil
 	}
 	return paths
+}
+
+func formatThrashingAbortMessage(dec coordinator.RotDecision) string {
+	code := firstNonEmptyString(dec.Code, "context_rot")
+	if adv := strings.TrimSpace(dec.Advice); adv != "" {
+		return fmt.Sprintf("thrashing_abort:%s (%s)", code, adv)
+	}
+	return "thrashing_abort:" + code
+}
+
+func (s *DeskCoordinatorSupervisor) handleDispatchRotDecision(ad *ActiveDispatch, ledger *coordinator.RunLedgerAccumulator, dec coordinator.RotDecision) {
+	if s == nil || ad == nil {
+		return
+	}
+	ad.rotMu.Lock()
+	if ad.stopRequested.Load() || ad.maxTimedOut.Load() || ad.rotActionInFlight || ad.rotAborted || ad.compactPending || ad.ledger != ledger {
+		ad.rotMu.Unlock()
+		return
+	}
+	ad.rotActionInFlight = true
+	limit := s.maxAutoCompactionLimit()
+	if dec.Level == coordinator.RotLevelCompact && ad.compactions < limit && ad.launchMeta != nil {
+		ad.compactPending = true
+		ad.compactDecision = dec
+		ad.compactSnapshot = ledger.Snapshot()
+		proc := ad.currentProc()
+		ad.rotMu.Unlock()
+		if ad.logStream != nil {
+			ad.logStream.Append(coordinator.StreamStderr, fmt.Sprintf("context rot detected (%s); triggering auto-compaction (%d/%d)", firstNonEmptyString(dec.Code, "context_rot"), ad.compactions+1, limit))
+		}
+		if proc != nil {
+			go func() { _ = proc.Stop(context.Background(), s.stopGrace) }()
+		}
+		return
+	}
+	ad.rotAborted = true
+	ad.rotAbortDecision = dec
+	if ad.telemetry != nil {
+		ad.telemetry.rotAborted.Store(true)
+		ad.telemetry.rotAbortCode.Store(firstNonEmptyString(dec.Code, "context_rot"))
+	}
+	proc := ad.currentProc()
+	ad.rotMu.Unlock()
+	if ad.logStream != nil {
+		ad.logStream.Append(coordinator.StreamStderr, fmt.Sprintf("thrashing abort (%s); stopping process group", firstNonEmptyString(dec.Code, "context_rot")))
+	}
+	if proc != nil {
+		go func() { _ = proc.Stop(context.Background(), s.stopGrace) }()
+	}
 }

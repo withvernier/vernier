@@ -10,9 +10,40 @@ WHERE id = $1 AND btrim($2) <> '';
 INSERT INTO run_telemetry (
 	run_id, task_id, part, model,
 	tokens_in, tokens_out, cached_tokens, cache_creation_tokens,
-	duration_ms, cost_usd, dispatch_id, runner_profile, skill_sha, status
+	duration_ms, cost_usd, dispatch_id, runner_profile, skill_sha, status,
+	actor_kind, thinking_tokens, telemetry_status, ledger
 )
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+VALUES (
+	$1, $2, $3, $4,
+	$5, $6, $7, $8,
+	$9, $10, $11, $12, $13, $14,
+	COALESCE(NULLIF(btrim(sqlc.arg(actor_kind)::text), ''), 'worker'),
+	GREATEST(sqlc.arg(thinking_tokens)::bigint, 0),
+	COALESCE(NULLIF(btrim(sqlc.arg(telemetry_status)::text), ''), 'unknown'),
+	COALESCE(NULLIF(sqlc.arg(ledger)::jsonb, 'null'::jsonb), '{}'::jsonb)
+)
+ON CONFLICT (dispatch_id) WHERE dispatch_id > 0 DO UPDATE SET
+	run_id = CASE WHEN EXCLUDED.run_id > 0 THEN EXCLUDED.run_id ELSE run_telemetry.run_id END,
+	task_id = CASE WHEN EXCLUDED.task_id <> '' THEN EXCLUDED.task_id ELSE run_telemetry.task_id END,
+	part = CASE WHEN EXCLUDED.part <> '' THEN EXCLUDED.part ELSE run_telemetry.part END,
+	model = CASE WHEN EXCLUDED.model <> '' THEN EXCLUDED.model ELSE run_telemetry.model END,
+	tokens_in = GREATEST(run_telemetry.tokens_in, EXCLUDED.tokens_in),
+	tokens_out = GREATEST(run_telemetry.tokens_out, EXCLUDED.tokens_out),
+	cached_tokens = GREATEST(run_telemetry.cached_tokens, EXCLUDED.cached_tokens),
+	cache_creation_tokens = GREATEST(run_telemetry.cache_creation_tokens, EXCLUDED.cache_creation_tokens),
+	thinking_tokens = GREATEST(run_telemetry.thinking_tokens, EXCLUDED.thinking_tokens),
+	duration_ms = GREATEST(run_telemetry.duration_ms, EXCLUDED.duration_ms),
+	cost_usd = GREATEST(run_telemetry.cost_usd, EXCLUDED.cost_usd),
+	runner_profile = CASE WHEN EXCLUDED.runner_profile <> '' THEN EXCLUDED.runner_profile ELSE run_telemetry.runner_profile END,
+	skill_sha = CASE WHEN EXCLUDED.skill_sha <> '' THEN EXCLUDED.skill_sha ELSE run_telemetry.skill_sha END,
+	status = CASE WHEN EXCLUDED.status <> '' THEN EXCLUDED.status ELSE run_telemetry.status END,
+	actor_kind = CASE WHEN EXCLUDED.actor_kind <> '' THEN EXCLUDED.actor_kind ELSE run_telemetry.actor_kind END,
+	telemetry_status = CASE
+		WHEN run_telemetry.telemetry_status IN ('complete', 'partial') AND EXCLUDED.telemetry_status IN ('interrupted', 'pre_launch_failed', 'unknown') THEN run_telemetry.telemetry_status
+		WHEN EXCLUDED.telemetry_status <> 'unknown' THEN EXCLUDED.telemetry_status
+		ELSE run_telemetry.telemetry_status
+	END,
+	ledger = CASE WHEN EXCLUDED.ledger <> '{}'::jsonb THEN EXCLUDED.ledger ELSE run_telemetry.ledger END
 RETURNING id, created_at;
 
 -- name: MetricsInsertHarnessEvent :one
@@ -121,23 +152,49 @@ WHERE r.part IS NOT NULL
 -- name: MetricsTelemetryByProfileWindow :many
 SELECT
 	COALESCE(NULLIF(btrim(runner_profile), ''), NULLIF(btrim(model), ''), 'unknown')::text AS runner_profile,
-	COUNT(*)::bigint AS runs,
+	COUNT(*)::bigint AS telemetry_runs,
+	COALESCE(SUM(CASE WHEN tokens_in > 0 OR tokens_out > 0 OR cached_tokens > 0 OR thinking_tokens > 0 OR cost_usd > 0 THEN 1 ELSE 0 END), 0)::bigint AS telemetry_with_tokens,
 	COALESCE(SUM(tokens_in), 0)::bigint AS tokens_in,
 	COALESCE(SUM(tokens_out), 0)::bigint AS tokens_out,
 	COALESCE(SUM(cached_tokens), 0)::bigint AS cached_tokens,
+	COALESCE(SUM(thinking_tokens), 0)::bigint AS thinking_tokens,
 	COALESCE(SUM(cost_usd), 0)::double precision AS cost_usd,
-	COALESCE(ROUND(AVG(duration_ms::double precision)), 0)::bigint AS avg_duration_ms
+	COALESCE(ROUND(AVG(duration_ms::double precision)), 0)::bigint AS avg_duration_ms,
+	COALESCE(SUM(CASE WHEN (ledger->>'blind_edits') ~ '^[0-9]+$' THEN (ledger->>'blind_edits')::bigint ELSE 0 END), 0)::bigint AS blind_edits,
+	COALESCE(SUM(CASE WHEN (ledger->>'denied_actions') ~ '^[0-9]+$' THEN (ledger->>'denied_actions')::bigint ELSE 0 END), 0)::bigint AS denied_actions,
+	COALESCE(SUM(CASE WHEN (ledger->>'test_runs') ~ '^[0-9]+$' THEN (ledger->>'test_runs')::bigint ELSE 0 END), 0)::bigint AS test_runs,
+	COALESCE(SUM(CASE WHEN (ledger->>'edit_fail_loops') ~ '^[0-9]+$' THEN (ledger->>'edit_fail_loops')::bigint ELSE 0 END), 0)::bigint AS edit_fail_loops,
+	COALESCE(SUM(CASE
+		WHEN (ledger->>'write_ops') ~ '^[0-9]+$' AND (ledger->>'write_ops')::bigint > 0
+			AND (
+				NOT ((ledger->>'test_runs') ~ '^[0-9]+$')
+				OR (ledger->>'test_runs')::bigint = 0
+				OR ((ledger->>'edits_after_last_test') ~ '^[0-9]+$' AND (ledger->>'edits_after_last_test')::bigint > 0)
+			)
+		THEN 1 ELSE 0
+	END), 0)::bigint AS untested_runs,
+	COALESCE(SUM(CASE WHEN (ledger->>'auto_compactions') ~ '^[0-9]+$' THEN (ledger->>'auto_compactions')::bigint ELSE 0 END), 0)::bigint AS auto_compactions,
+	COALESCE(SUM(CASE
+		WHEN (ledger->>'rot_aborts') ~ '^[0-9]+$' AND (ledger->>'rot_aborts')::bigint > 0 THEN (ledger->>'rot_aborts')::bigint
+		WHEN (ledger->>'rot_aborted') = 'true' OR (ledger->'rot'->>'level') = 'abort' THEN 1
+		ELSE 0
+	END), 0)::bigint AS rot_aborts
 FROM run_telemetry
 WHERE created_at >= sqlc.arg(since)::timestamptz
 GROUP BY 1
-ORDER BY cost_usd DESC, runs DESC, runner_profile ASC;
+ORDER BY cost_usd DESC, telemetry_runs DESC, runner_profile ASC;
 
 -- name: MetricsDispatchesByProfileWindow :many
 SELECT
 	COALESCE(NULLIF(btrim(profile_id), ''), 'unknown')::text AS runner_profile,
 	COUNT(*)::bigint AS total,
+	COALESCE(SUM(CASE WHEN started_at IS NOT NULL THEN 1 ELSE 0 END), 0)::bigint AS started,
 	COALESCE(SUM(CASE WHEN status = 'completed' THEN 1 ELSE 0 END), 0)::bigint AS completed,
-	COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)::bigint AS failed
+	COALESCE(SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END), 0)::bigint AS failed,
+	COALESCE(SUM(CASE WHEN status = 'stopped' THEN 1 ELSE 0 END), 0)::bigint AS stopped,
+	COALESCE(SUM(CASE WHEN status = 'skipped' THEN 1 ELSE 0 END), 0)::bigint AS skipped,
+	COALESCE(SUM(CASE WHEN status IN ('pending_confirm', 'queued', 'running', 'stalled') THEN 1 ELSE 0 END), 0)::bigint AS active,
+	COALESCE(SUM(CASE WHEN interrupted_by_restart THEN 1 ELSE 0 END), 0)::bigint AS interrupted_by_restart
 FROM coordinator_dispatch
 WHERE created_at >= sqlc.arg(since)::timestamptz
 GROUP BY 1
@@ -261,7 +318,9 @@ ORDER BY total DESC, kind ASC, code ASC;
 SELECT
 	id, run_id, task_id, part, model,
 	tokens_in, tokens_out, cached_tokens, cache_creation_tokens,
-	duration_ms, cost_usd, dispatch_id, runner_profile, skill_sha, status, created_at
+	thinking_tokens, duration_ms, cost_usd, dispatch_id,
+	runner_profile, skill_sha, status,
+	actor_kind, telemetry_status, ledger, created_at
 FROM run_telemetry
 WHERE created_at >= sqlc.arg(since)::timestamptz
 ORDER BY created_at ASC, id ASC
