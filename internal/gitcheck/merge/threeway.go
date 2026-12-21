@@ -104,18 +104,27 @@ func (r Engine) applyThreeWayMerge(ctx context.Context, plan Integration) error 
 }
 
 func (r Engine) writeMergeTree(ctx context.Context, targetSHA, sourceSHA string) (string, error) {
-	args := []string{
-		"-c", "core.hooksPath=/dev/null",
-		"-c", "core.fsmonitor=false",
-	}
-	// Disable any local executable merge drivers or content filters.
-	if keys, err := r.Run(ctx, "config", "--name-only", "--null", "--list"); err == nil {
-		for key := range strings.SplitSeq(keys, "\x00") {
-			if isExecutableGitConfig(key) {
-				args = append(args, "-c", key+"=")
-			}
-		}
-	}
+	return r.writeMergeTreeWithStructural(ctx, targetSHA, sourceSHA, NewStructuralMerger(DefaultStructuralMergeConfig()))
+}
+
+// WriteMergeTreeWithStructural computes a contactless 3-way merge tree and, on merge-tree
+// conflicts, optionally attempts fail-safe structural file resolution using merger.
+// If merger is nil, disabled, unavailable, or fails to resolve any conflicting file,
+// it falls back to the original conflict error without mutating refs, index, or checkout.
+func (r Engine) WriteMergeTreeWithStructural(
+	ctx context.Context,
+	targetSHA, sourceSHA string,
+	merger *StructuralMerger,
+) (string, error) {
+	return r.writeMergeTreeWithStructural(ctx, targetSHA, sourceSHA, merger)
+}
+
+func (r Engine) writeMergeTreeWithStructural(
+	ctx context.Context,
+	targetSHA, sourceSHA string,
+	merger *StructuralMerger,
+) (string, error) {
+	args := r.isolatedMergeConfigArgs(ctx)
 	args = append(args, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", targetSHA, sourceSHA)
 
 	cmd := r.Command(ctx, args...)
@@ -128,6 +137,11 @@ func (r Engine) writeMergeTree(ctx context.Context, targetSHA, sourceSHA string)
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+			if conflictTreeOID, conflictPaths, ok := parseMergeTreeConflictOutput(out); ok {
+				if resolvedOID, resolved := r.tryStructuralResolveTree(ctx, targetSHA, sourceSHA, conflictTreeOID, conflictPaths, merger); resolved {
+					return resolvedOID, nil
+				}
+			}
 			return "", errors.New("обнаружен конфликт при 3-way слиянии; выполните vrn-agent merge-sync")
 		}
 		return "", errors.New("не удалось вычислить дерево 3-way слияния")
@@ -137,6 +151,209 @@ func (r Engine) writeMergeTree(ctx context.Context, targetSHA, sourceSHA string)
 		return "", errors.New("Git вернул некорректный идентификатор дерева слияния")
 	}
 	return string(treeOID), nil
+}
+
+type resolvedTreeBlob struct {
+	path    string
+	mode    string
+	content []byte
+}
+
+func (r Engine) tryStructuralResolveTree(
+	ctx context.Context,
+	targetSHA, sourceSHA, conflictTreeOID string,
+	conflictPaths []string,
+	merger *StructuralMerger,
+) (string, bool) {
+	if merger == nil || !merger.Available() || len(conflictPaths) == 0 {
+		return "", false
+	}
+	for _, relPath := range conflictPaths {
+		if !safeStructuralRelPath(relPath) || !merger.SupportsPath(relPath) {
+			return "", false
+		}
+	}
+	baseSHA, ok := r.uniqueMergeBase(ctx, targetSHA, sourceSHA)
+	if !ok {
+		return "", false
+	}
+
+	resolved := make([]resolvedTreeBlob, 0, len(conflictPaths))
+	for _, relPath := range conflictPaths {
+		item, ok := r.resolveOneConflictBlob(ctx, baseSHA, targetSHA, sourceSHA, relPath, merger)
+		if !ok {
+			return "", false
+		}
+		resolved = append(resolved, item)
+	}
+	return r.writeResolvedMergeTree(ctx, conflictTreeOID, resolved)
+}
+
+func (r Engine) resolveOneConflictBlob(
+	ctx context.Context,
+	baseSHA, targetSHA, sourceSHA, relPath string,
+	merger *StructuralMerger,
+) (resolvedTreeBlob, bool) {
+	oursMode, oursOID, oursFound, oursOK := r.readTreeBlobEntry(ctx, targetSHA, relPath)
+	theirsMode, theirsOID, theirsFound, theirsOK := r.readTreeBlobEntry(ctx, sourceSHA, relPath)
+	if !oursOK || !theirsOK || !oursFound || !theirsFound || oursMode != theirsMode {
+		return resolvedTreeBlob{}, false
+	}
+	_, baseOID, baseFound, baseOK := r.readTreeBlobEntry(ctx, baseSHA, relPath)
+	if !baseOK {
+		return resolvedTreeBlob{}, false
+	}
+
+	var baseBytes []byte
+	if baseFound {
+		var err error
+		baseBytes, err = r.Raw(ctx, "cat-file", "blob", baseOID)
+		if err != nil {
+			return resolvedTreeBlob{}, false
+		}
+	}
+	oursBytes, err := r.Raw(ctx, "cat-file", "blob", oursOID)
+	if err != nil {
+		return resolvedTreeBlob{}, false
+	}
+	theirsBytes, err := r.Raw(ctx, "cat-file", "blob", theirsOID)
+	if err != nil {
+		return resolvedTreeBlob{}, false
+	}
+
+	res, err := merger.TryResolveFile(ctx, relPath, baseBytes, oursBytes, theirsBytes)
+	if err != nil || !res.Resolved {
+		return resolvedTreeBlob{}, false
+	}
+	return resolvedTreeBlob{path: relPath, mode: oursMode, content: res.Content}, true
+}
+
+func (r Engine) uniqueMergeBase(ctx context.Context, targetSHA, sourceSHA string) (string, bool) {
+	out, err := r.Run(ctx, "merge-base", "--all", targetSHA, sourceSHA)
+	if err != nil {
+		return "", false
+	}
+	bases := strings.Fields(out)
+	if len(bases) != 1 || !gitcmd.SHAPattern.MatchString(bases[0]) {
+		return "", false
+	}
+	return bases[0], true
+}
+
+func (r Engine) readTreeBlobEntry(ctx context.Context, rev, relPath string) (mode, oid string, found, ok bool) {
+	out, err := r.Raw(ctx, "--literal-pathspecs", "ls-tree", "-z", rev, "--", relPath)
+	if err != nil {
+		return "", "", false, false
+	}
+	if len(out) == 0 {
+		return "", "", false, true
+	}
+	trimmed := bytes.TrimSuffix(out, []byte{0})
+	if bytes.ContainsRune(trimmed, 0) {
+		return "", "", false, false
+	}
+	meta, path, splitOK := strings.Cut(string(trimmed), "\t")
+	if !splitOK || path != relPath {
+		return "", "", false, false
+	}
+	fields := strings.Fields(meta)
+	if len(fields) != 3 {
+		return "", "", false, false
+	}
+	mode, objType, oid := fields[0], fields[1], fields[2]
+	if objType != "blob" || (mode != "100644" && mode != "100755") || !gitcmd.SHAPattern.MatchString(oid) {
+		return "", "", false, false
+	}
+	return mode, oid, true, true
+}
+
+func (r Engine) writeResolvedMergeTree(
+	ctx context.Context,
+	conflictTreeOID string,
+	resolved []resolvedTreeBlob,
+) (string, bool) {
+	commonDir, err := r.CommonDir(ctx)
+	if err != nil {
+		return "", false
+	}
+	idxDir, err := os.MkdirTemp("", "vrn-structural-idx-*")
+	if err != nil {
+		return "", false
+	}
+	defer os.RemoveAll(idxDir)
+	if err := os.Chmod(idxDir, 0700); err != nil {
+		return "", false
+	}
+
+	runGit := r.isolatedIndexRunner(ctx, commonDir, "", filepath.Join(idxDir, "index"))
+	if _, err := runGit(nil, "read-tree", conflictTreeOID); err != nil {
+		return "", false
+	}
+	for _, item := range resolved {
+		blobOID, err := runGit(item.content, "hash-object", "-w", "--stdin")
+		if err != nil || !gitcmd.SHAPattern.MatchString(blobOID) {
+			return "", false
+		}
+		if _, err := runGit(nil, "update-index", "--cacheinfo", item.mode, blobOID, item.path); err != nil {
+			return "", false
+		}
+	}
+	treeOID, err := runGit(nil, "write-tree")
+	if err != nil || r.VerifyTreeOID(ctx, treeOID) != nil {
+		return "", false
+	}
+	return treeOID, true
+}
+
+func (r Engine) isolatedMergeConfigArgs(ctx context.Context) []string {
+	args := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}
+	// Disable any local executable merge drivers or content filters.
+	if keys, err := r.Run(ctx, "config", "--name-only", "--null", "--list"); err == nil {
+		for key := range strings.SplitSeq(keys, "\x00") {
+			if isExecutableGitConfig(key) {
+				args = append(args, "-c", key+"=")
+			}
+		}
+	}
+	return args
+}
+
+func (r Engine) isolatedIndexRunner(
+	ctx context.Context,
+	commonDir, workDir, indexFile string,
+) func(stdin []byte, args ...string) (string, error) {
+	baseArgs := r.isolatedMergeConfigArgs(ctx)
+	return func(stdin []byte, args ...string) (string, error) {
+		full := append(slices.Clone(baseArgs), args...)
+		cmd := exec.CommandContext(ctx, "git", full...)
+		if workDir != "" {
+			cmd.Dir = workDir
+		} else {
+			cmd.Dir = r.Path
+		}
+		cmd.Env = []string{
+			"PATH=" + os.Getenv("PATH"),
+			"HOME=" + os.Getenv("HOME"),
+			"LC_ALL=C",
+			"GIT_TERMINAL_PROMPT=0",
+			"GIT_CONFIG_GLOBAL=/dev/null",
+			"GIT_CONFIG_NOSYSTEM=1",
+			"GIT_ALLOW_PROTOCOL=",
+			"GIT_NO_LAZY_FETCH=1",
+			"GIT_NO_REPLACE_OBJECTS=1",
+			"GIT_OPTIONAL_LOCKS=0",
+			"GIT_DIR=" + commonDir,
+			"GIT_INDEX_FILE=" + indexFile,
+		}
+		if workDir != "" {
+			cmd.Env = append(cmd.Env, "GIT_WORK_TREE="+workDir)
+		}
+		if stdin != nil {
+			cmd.Stdin = bytes.NewReader(stdin)
+		}
+		out, err := gitcmd.CommandOutput(ctx, cmd)
+		return strings.TrimSpace(string(out)), err
+	}
 }
 
 func (r Engine) createMergeCommit(ctx context.Context, treeOID string, plan Integration) (string, error) {
@@ -323,39 +540,7 @@ func (r Engine) PublishVerifiedTree(ctx context.Context, baseTreeOID, expectedTr
 	}
 	indexFile := filepath.Join(idxDir, "index")
 
-	baseArgs := []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}
-	if keys, cfgErr := r.Run(ctx, "config", "--name-only", "--null", "--list"); cfgErr == nil {
-		for key := range strings.SplitSeq(keys, "\x00") {
-			if isExecutableGitConfig(key) {
-				baseArgs = append(baseArgs, "-c", key+"=")
-			}
-		}
-	}
-	runGit := func(stdin []byte, args ...string) (string, error) {
-		full := append(slices.Clone(baseArgs), args...)
-		cmd := exec.CommandContext(ctx, "git", full...)
-		cmd.Dir = workDir
-		cmd.Env = []string{
-			"PATH=" + os.Getenv("PATH"),
-			"HOME=" + os.Getenv("HOME"),
-			"LC_ALL=C",
-			"GIT_TERMINAL_PROMPT=0",
-			"GIT_CONFIG_GLOBAL=/dev/null",
-			"GIT_CONFIG_NOSYSTEM=1",
-			"GIT_ALLOW_PROTOCOL=",
-			"GIT_NO_LAZY_FETCH=1",
-			"GIT_NO_REPLACE_OBJECTS=1",
-			"GIT_OPTIONAL_LOCKS=0",
-			"GIT_DIR=" + commonDir,
-			"GIT_WORK_TREE=" + workDir,
-			"GIT_INDEX_FILE=" + indexFile,
-		}
-		if stdin != nil {
-			cmd.Stdin = bytes.NewReader(stdin)
-		}
-		out, err := gitcmd.CommandOutput(ctx, cmd)
-		return strings.TrimSpace(string(out)), err
-	}
+	runGit := r.isolatedIndexRunner(ctx, commonDir, workDir, indexFile)
 
 	if _, err := runGit(nil, "read-tree", baseTreeOID); err != nil {
 		return errors.New("не удалось загрузить базовое дерево во временный индекс")
