@@ -1,8 +1,5 @@
 #!/bin/sh
 # Run only in a trusted checkout. Validate OpenAPI, Orval, and clean web/ build without writing to it.
-# Note (VRN-381): Built UI assets (previously tracked as internal/desk/ui/app.js and
-# internal/desk/ui/style.css with "Сборка отличается" comparisons) now live in gitignored
-# internal/desk/ui/dist/; --ui verifies clean Vite compilation into a temporary --outDir.
 # Usage: scripts/check-ui-build.sh [--ui] [--openapi] [--orval] [--all] [--source-only]
 set -eu
 

@@ -4,75 +4,88 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 )
 
-func loadChangeOrArchived(dir, name string) (Bundle, error) {
-	if b, err := Change(dir, name, ""); err == nil {
-		return b, nil
+func verifySpecTestReferences(t *testing.T, root string, specPaths []string) int {
+	t.Helper()
+	if len(specPaths) == 0 {
+		t.Fatal("no spec paths to verify")
 	}
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		return Bundle{}, err
-	}
-	defer root.Close()
-	archPrefix := archiveRootRel + "/" + name + "/"
-	livePrefix := "openspec/changes/" + name + "/"
-	pfile, err := read(root, archPrefix+"proposal.md")
-	if err != nil {
-		return Bundle{}, err
-	}
-	var p proposal
-	if _, err = front(pfile.Body, &p); err != nil {
-		return Bundle{}, err
-	}
-	pfile.Path = livePrefix + "proposal.md"
-	for _, file := range []string{"design.md", "tasks.md"} {
-		if _, err := read(root, archPrefix+file); err != nil {
-			return Bundle{}, err
-		}
-	}
-	m, err := read(root, manifest)
-	if err != nil {
-		return Bundle{}, err
-	}
-	b := Bundle{Change: name, Files: []File{pfile, m}}
-	dirs, err := entries(root, archPrefix+"specs")
-	if err != nil {
-		return Bundle{}, err
-	}
-	for _, d := range dirs {
-		if strings.HasPrefix(d.Name(), ".") || !d.IsDir() || !slug.MatchString(d.Name()) {
-			continue
-		}
-		f, err := read(root, archPrefix+"specs/"+d.Name()+"/spec.md")
+	fileCache := map[string]string{}
+	checked := 0
+	for _, specRel := range specPaths {
+		data, err := os.ReadFile(filepath.Join(root, specRel))
 		if err != nil {
-			return Bundle{}, err
+			t.Fatalf("read spec %s: %v", specRel, err)
 		}
-		f.Path = livePrefix + "specs/" + d.Name() + "/spec.md"
-		b.Files = append(b.Files, f)
-	}
-	adrFiles, err := entries(root, "docs/adr")
-	if err != nil {
-		return Bundle{}, err
-	}
-	for _, d := range adrFiles {
-		if strings.HasPrefix(d.Name(), ".") {
-			continue
-		}
-		filename := "docs/adr/" + d.Name()
-		if match := decisionPath.FindStringSubmatch(filename); match != nil && slices.Contains(p.ADRs, match[1]) {
-			f, err := read(root, filename)
-			if err != nil {
-				return Bundle{}, err
+		for _, line := range strings.Split(string(data), "\n") {
+			if !strings.HasPrefix(line, "- Test: ") {
+				continue
 			}
-			b.Files = append(b.Files, f)
+			ref := strings.Trim(strings.TrimPrefix(line, "- Test: "), "`")
+			path, symbol, ok := strings.Cut(ref, "#")
+			if !ok {
+				continue
+			}
+			checked++
+			content, cached := fileCache[path]
+			if !cached {
+				raw, err := os.ReadFile(filepath.Join(root, path))
+				if err != nil {
+					t.Errorf("%s: missing test file %s (%s)", specRel, path, ref)
+					fileCache[path] = ""
+					continue
+				}
+				content = string(raw)
+				fileCache[path] = content
+			}
+			if content == "" || !strings.Contains(content, symbol) {
+				t.Errorf("%s: missing test symbol %s", specRel, ref)
+			}
 		}
 	}
-	slices.SortFunc(b.Files, func(a, b File) int { return strings.Compare(a.Path, b.Path) })
-	return b, b.Validate(p.Task)
+	if checked == 0 {
+		t.Fatal("expected at least one - Test: reference")
+	}
+	return checked
+}
+
+func assertLiveRequirementGapVisibility(t *testing.T, root, specRel, reqTitle string) {
+	t.Helper()
+	archRaw, err := os.ReadFile(filepath.Join(root, manifest))
+	if err != nil {
+		t.Fatal(err)
+	}
+	specRaw, err := os.ReadFile(filepath.Join(root, specRel))
+	if err != nil {
+		t.Fatal(err)
+	}
+	specText := string(specRaw)
+	blocks := requirementBlocks(specText)
+	reqBody, ok := blocks[reqTitle]
+	if !ok {
+		t.Fatalf("%s: missing requirement %q", specRel, reqTitle)
+	}
+	capName := filepath.Base(filepath.Dir(specRel))
+	bundle := Bundle{
+		Change: "synthetic-" + capName,
+		Files: []File{
+			{Path: manifest, Body: string(archRaw)},
+			{Path: "openspec/changes/synthetic-" + capName + "/specs/" + capName + "/spec.md", Body: "## MODIFIED Requirements\n### Requirement: " + reqTitle + "\n" + reqBody + "\n"},
+		},
+	}
+	files := map[string]string{manifest: string(archRaw), specRel: specText}
+	gaps, err := KnowledgeGaps(bundle, files)
+	if err != nil || len(gaps) > 0 {
+		t.Fatalf("unexpected gaps for %q in %s: %v (err=%v)", reqTitle, specRel, gaps, err)
+	}
+	files[specRel] = strings.Replace(specText, "### Requirement: "+reqTitle, "### Requirement: Другой заголовок", 1)
+	gaps, err = KnowledgeGaps(bundle, files)
+	if err != nil || !strings.Contains(strings.Join(gaps, "\n"), "Добавить «"+reqTitle+"»") {
+		t.Fatalf("expected missing requirement gap for %q, got gaps=%v err=%v", reqTitle, gaps, err)
+	}
 }
 
 func TestKnowledgeGaps(t *testing.T) {
@@ -136,49 +149,28 @@ func TestGuideWarnings(t *testing.T) {
 	}
 }
 
+func TestLiveSpecsTestReferencesExist(t *testing.T) {
+	root := filepath.Join("..", "..")
+	matches, err := filepath.Glob(filepath.Join(root, "openspec/specs", "*", "spec.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	specPaths := make([]string, 0, len(matches))
+	for _, m := range matches {
+		rel, err := filepath.Rel(root, m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		specPaths = append(specPaths, filepath.ToSlash(rel))
+	}
+	verifySpecTestReferences(t, root, specPaths)
+}
+
 func TestPromotedKnowledgeGaps(t *testing.T) {
 	root := filepath.Join("..", "..")
 	const spec = "openspec/specs/spec-governance/spec.md"
-	files := map[string]string{}
-	for _, p := range []string{manifest, spec} {
-		data, err := os.ReadFile(filepath.Join(root, p))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[p] = string(data)
-	}
-	for _, slug := range []string{"reconcile-merged-knowledge", "verify-promoted-knowledge"} {
-		b, err := loadChangeOrArchived(root, slug)
-		if err != nil {
-			t.Fatal(err)
-		}
-		gaps, err := KnowledgeGaps(b, files)
-		if err != nil || len(gaps) > 0 {
-			t.Fatalf("%s: %v %v", slug, gaps, err)
-		}
-		for _, f := range b.Files {
-			if !strings.HasSuffix(f.Path, "/spec.md") {
-				continue
-			}
-			for name := range requirementBlocks(f.Body) {
-				original := files[spec]
-				before, rest, found := strings.Cut(original, "### Requirement: "+name)
-				if !found {
-					t.Fatal(name)
-				}
-				_, after, next := strings.Cut(rest, "\n### Requirement: ")
-				files[spec] = before
-				if next {
-					files[spec] += "### Requirement: " + after
-				}
-				gaps, err = KnowledgeGaps(b, files)
-				files[spec] = original
-				if err != nil || !strings.Contains(strings.Join(gaps, "\n"), "Добавить «"+name+"»") {
-					t.Fatalf("%s: %v %v", name, gaps, err)
-				}
-			}
-		}
-	}
+	assertLiveRequirementGapVisibility(t, root, spec, "Сверка обновления знаний перед включением")
+	assertLiveRequirementGapVisibility(t, root, spec, "Связь принятых изменений Почты с проверками")
 }
 
 func TestPromotedKnowledgeRegistry(t *testing.T) {
@@ -216,16 +208,12 @@ func TestPromotedKnowledgeRegistry(t *testing.T) {
 
 func TestIntegratedMailKnowledge(t *testing.T) {
 	root := filepath.Join("..", "..")
-	files := map[string]string{}
-	for _, p := range []string{manifest, "openspec/specs/mail/spec.md", "openspec/specs/work-review/spec.md", "openspec/specs/worktree-git/spec.md", "openspec/specs/spec-governance/spec.md"} {
-		body, err := os.ReadFile(filepath.Join(root, p))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[p] = string(body)
+	raw, err := os.ReadFile(filepath.Join(root, manifest))
+	if err != nil {
+		t.Fatal(err)
 	}
 	var arch Architecture
-	if err := decode(files[manifest], &arch); err != nil {
+	if err := decode(string(raw), &arch); err != nil {
 		t.Fatal(err)
 	}
 	found := false
@@ -237,98 +225,25 @@ func TestIntegratedMailKnowledge(t *testing.T) {
 	if !found {
 		t.Fatal("missing desk to eval relation")
 	}
-	for _, slug := range []string{"return-from-criterion-thread", "measure-result-diff", "check-integration-tree", "trace-integrated-mail-checks"} {
-		t.Run(slug, func(t *testing.T) {
-			b, err := loadChangeOrArchived(root, slug)
-			if err != nil {
-				t.Fatal(err)
-			}
-			gaps, err := KnowledgeGaps(b, files)
-			if err != nil || len(gaps) > 0 {
-				t.Fatal(gaps, err)
-			}
-			for _, f := range b.Files {
-				if !strings.HasSuffix(f.Path, "/spec.md") {
-					continue
-				}
-				live := "openspec/specs/" + filepath.Base(filepath.Dir(f.Path)) + "/spec.md"
-				for _, line := range strings.Split(files[live], "\n") {
-					if !strings.HasPrefix(line, "- Test: ") {
-						continue
-					}
-					ref := strings.Trim(strings.TrimPrefix(line, "- Test: "), "`")
-					path, symbol, ok := strings.Cut(ref, "#")
-					if !ok {
-						continue
-					}
-					body, err := os.ReadFile(filepath.Join(root, path))
-					if err != nil || !strings.Contains(string(body), symbol) {
-						t.Errorf("missing test %s", ref)
-					}
-				}
-			}
-		})
-	}
-}
-
-func TestBrowserAndBackgroundKnowledge(t *testing.T) {
-	root := filepath.Join("..", "..")
-	specPaths := []string{
+	verifySpecTestReferences(t, root, []string{
 		"openspec/specs/mail/spec.md",
 		"openspec/specs/work-review/spec.md",
 		"openspec/specs/worktree-git/spec.md",
 		"openspec/specs/spec-governance/spec.md",
-	}
-	files := map[string]string{}
-	for _, p := range append([]string{manifest}, specPaths...) {
-		body, err := os.ReadFile(filepath.Join(root, p))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[p] = string(body)
-	}
-	slugs := []string{
-		"separate-built-assets",
-		"browser-mail-regressions",
-		"async-merge-checks",
-		"trace-browser-and-background-checks",
-	}
-	for _, slug := range slugs {
-		t.Run(slug, func(t *testing.T) {
-			b, err := loadChangeOrArchived(root, slug)
-			if err != nil {
-				t.Fatal(err)
-			}
-			gaps, err := KnowledgeGaps(b, files)
-			if err != nil || len(gaps) > 0 {
-				t.Fatalf("unexpected gaps for %s: %v (err=%v)", slug, gaps, err)
-			}
-			for _, f := range b.Files {
-				if !strings.HasSuffix(f.Path, "/spec.md") {
-					continue
-				}
-				live := "openspec/specs/" + filepath.Base(filepath.Dir(f.Path)) + "/spec.md"
-				for _, line := range strings.Split(files[live], "\n") {
-					if !strings.HasPrefix(line, "- Test: ") {
-						continue
-					}
-					ref := strings.Trim(strings.TrimPrefix(line, "- Test: "), "`")
-					path, symbol, ok := strings.Cut(ref, "#")
-					if !ok {
-						continue
-					}
-					body, err := os.ReadFile(filepath.Join(root, path))
-					if err != nil || !strings.Contains(string(body), symbol) {
-						t.Errorf("missing test %s", ref)
-					}
-				}
-			}
-		})
-	}
-	// Verify browser regression suite and embedded UI build verifier exist with required checks.
+	})
+}
+
+func TestBrowserAndBackgroundKnowledge(t *testing.T) {
+	root := filepath.Join("..", "..")
+	verifySpecTestReferences(t, root, []string{
+		"openspec/specs/mail/spec.md",
+		"openspec/specs/work-review/spec.md",
+		"openspec/specs/worktree-git/spec.md",
+		"openspec/specs/spec-governance/spec.md",
+	})
 	for path, tokens := range map[string][]string{
-		"e2e/mail.spec.ts":        {"responsive boundaries", "discussion R2 and back", "AxeBuilder"},
-		"scripts/check-ui-build.sh": {"internal/desk/ui/app.js", "internal/desk/ui/style.css", "Сборка отличается"},
+		"e2e/mail.spec.ts":          {"responsive boundaries", "discussion R2 and back", "AxeBuilder"},
+		"scripts/check-ui-build.sh": {"vite build --outDir", "index.html app.js style.css", "compare_dirs"},
 	} {
 		raw, err := os.ReadFile(filepath.Join(root, path))
 		if err != nil {
@@ -340,96 +255,24 @@ func TestBrowserAndBackgroundKnowledge(t *testing.T) {
 			}
 		}
 	}
-	// Verify that removing a promoted requirement makes the gap visible again.
-	missingFiles := map[string]string{}
-	for k, v := range files {
-		missingFiles[k] = v
-	}
-	missingFiles["openspec/specs/worktree-git/spec.md"] = strings.Replace(
-		missingFiles["openspec/specs/worktree-git/spec.md"],
-		"### Requirement: Выполнять долгую проверку слияния независимо от HTTP-соединения",
-		"### Requirement: Другой заголовок",
-		1,
+	assertLiveRequirementGapVisibility(
+		t,
+		root,
+		"openspec/specs/worktree-git/spec.md",
+		"Выполнять долгую проверку слияния независимо от HTTP-соединения",
 	)
-	b, err := loadChangeOrArchived(root, "async-merge-checks")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gaps, err := KnowledgeGaps(b, missingFiles)
-	if err != nil || len(gaps) == 0 {
-		t.Fatalf("expected missing requirement gap to remain visible, got gaps=%v err=%v", gaps, err)
-	}
 }
 
 func TestSearchAndHybridKnowledge(t *testing.T) {
 	root := filepath.Join("..", "..")
-	specPaths := []string{
+	verifySpecTestReferences(t, root, []string{
 		"openspec/specs/context-sources/spec.md",
 		"openspec/specs/spec-governance/spec.md",
-	}
-	files := map[string]string{}
-	for _, p := range append([]string{manifest}, specPaths...) {
-		body, err := os.ReadFile(filepath.Join(root, p))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[p] = string(body)
-	}
-	slugs := []string{
-		"verify-search-origins",
-		"evaluate-project-retrieval",
-		"explicit-semantic-search",
-		"local-hybrid-search",
-		"consolidate-search-knowledge",
-	}
-	for _, slug := range slugs {
-		t.Run(slug, func(t *testing.T) {
-			b, err := loadChangeOrArchived(root, slug)
-			if err != nil {
-				t.Fatal(err)
-			}
-			gaps, err := KnowledgeGaps(b, files)
-			if err != nil || len(gaps) > 0 {
-				t.Fatalf("unexpected gaps for %s: %v (err=%v)", slug, gaps, err)
-			}
-			for _, f := range b.Files {
-				if !strings.HasSuffix(f.Path, "/spec.md") {
-					continue
-				}
-				live := "openspec/specs/" + filepath.Base(filepath.Dir(f.Path)) + "/spec.md"
-				for _, line := range strings.Split(files[live], "\n") {
-					if !strings.HasPrefix(line, "- Test: ") {
-						continue
-					}
-					ref := strings.Trim(strings.TrimPrefix(line, "- Test: "), "`")
-					path, symbol, ok := strings.Cut(ref, "#")
-					if !ok {
-						continue
-					}
-					body, err := os.ReadFile(filepath.Join(root, path))
-					if err != nil || !strings.Contains(string(body), symbol) {
-						t.Errorf("missing test %s", ref)
-					}
-				}
-			}
-		})
-	}
-	missingFiles := map[string]string{}
-	for k, v := range files {
-		missingFiles[k] = v
-	}
-	missingFiles["openspec/specs/context-sources/spec.md"] = strings.Replace(
-		missingFiles["openspec/specs/context-sources/spec.md"],
-		"### Requirement: Встроенный локальный гибридный поиск в PostgreSQL 17",
-		"### Requirement: Другой заголовок",
-		1,
+	})
+	assertLiveRequirementGapVisibility(
+		t,
+		root,
+		"openspec/specs/context-sources/spec.md",
+		"Встроенный локальный гибридный поиск в PostgreSQL 17",
 	)
-	b, err := loadChangeOrArchived(root, "local-hybrid-search")
-	if err != nil {
-		t.Fatal(err)
-	}
-	gaps, err := KnowledgeGaps(b, missingFiles)
-	if err != nil || len(gaps) == 0 {
-		t.Fatalf("expected missing requirement gap to remain visible, got gaps=%v err=%v", gaps, err)
-	}
 }

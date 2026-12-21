@@ -33,6 +33,14 @@ jobs:
         with:
           bun-version-file: .bun-version
 
+      - name: Cache Bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-docs-${{ runner.os }}-${{ hashFiles('.bun-version', 'docs-site/bun.lock') }}
+          restore-keys: |
+            bun-docs-${{ runner.os }}-
+
       - name: Build and verify the portal
         run: |
           make pages

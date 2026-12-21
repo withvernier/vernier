@@ -232,13 +232,12 @@ jobs:
         run: npm test
 
       - name: Upload screenshots, axe reports, and failure traces
-        if: ${{ !cancelled() }}
+        if: ${{ failure() }}
         uses: actions/upload-artifact@v4
         with:
           name: desk-browser-report
-          path: |
-            e2e/playwright-report/
-            e2e/test-results/
+          path: e2e/playwright-report/
+          retention-days: 3
 
   macos-changes:
     runs-on: ubuntu-latest
