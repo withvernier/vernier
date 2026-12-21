@@ -267,7 +267,7 @@ func (a *Service) prewarmReadyBatches(ctx context.Context, repo gitcheck.Reposit
 		if ctx.Err() != nil {
 			return
 		}
-		sameTarget := groups[key]
+		sameTarget := deduplicateBatchPrewarmCandidates(groups[key])
 		if len(sameTarget) < 2 {
 			continue
 		}
@@ -276,7 +276,8 @@ func (a *Service) prewarmReadyBatches(ctx context.Context, repo gitcheck.Reposit
 		if !ok {
 			continue
 		}
-		compat := targetRepo.CheckBatchCompatibility(ctx, targetHead, sameTarget)
+		// Reuse the dry-run compatibility result already populated during Integrations -> AnnotateBatchCompatibility.
+		compat := targetRepo.CheckBatchCompatibilityDryRun(ctx, targetHead, sameTarget)
 		if len(compat.Compatible) < 2 || ctx.Err() != nil {
 			continue
 		}
@@ -286,9 +287,31 @@ func (a *Service) prewarmReadyBatches(ctx context.Context, repo gitcheck.Reposit
 			continue
 		}
 		transform := merge.DerivedTreeTransform(targetRepo, rules, a.Worker.commandTimeout())
-		_, _, batchErr := targetRepo.CheckBatchIntegrationWithTransform(ctx, targetHead, compat.Compatible, batchSuite.ID, transform, batchSuite.RunCancelable(targetRepo))
+		_, _, batchErr := checkBatchIntegrationWithCompat(
+			ctx, targetRepo, targetHead, compat.Compatible, batchSuite.ID, transform, batchSuite.RunCancelable(targetRepo), &compat,
+		)
 		pgops.LogNonFatalErr("merge_prewarm.check_batch_integration", batchErr, context.Canceled)
 	}
+}
+
+func deduplicateBatchPrewarmCandidates(plans []gitcheck.Integration) []gitcheck.Integration {
+	const maxPrewarmBatchPlans = 24
+	out := make([]gitcheck.Integration, 0, min(len(plans), maxPrewarmBatchPlans))
+	seen := make(map[string]struct{}, len(plans))
+	for _, p := range plans {
+		if strings.TrimSpace(p.Source) == "" {
+			continue
+		}
+		if _, dup := seen[p.Source]; dup {
+			continue
+		}
+		seen[p.Source] = struct{}{}
+		out = append(out, p)
+		if len(out) >= maxPrewarmBatchPlans {
+			break
+		}
+	}
+	return out
 }
 
 func snapshotTaskInMergeDue(data json.RawMessage, taskID string) bool {

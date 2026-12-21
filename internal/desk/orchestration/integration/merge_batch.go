@@ -16,6 +16,8 @@ import (
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/merge"
 	"vernier/internal/gitcheck"
+	"vernier/internal/gitcheck/gitcmd"
+	gitmerge "vernier/internal/gitcheck/merge"
 )
 
 type mergeBatchItem struct {
@@ -253,7 +255,9 @@ func (a *Service) prepareBatchMerge(
 		return empty, err
 	}
 	transform := merge.DerivedTreeTransform(repo, rules, a.Worker.commandTimeout())
-	verified, verifiedCompat, err := repo.CheckBatchIntegrationWithTransform(ctx, input.TargetHead, selected, suite.ID, transform, suite.Run(repo))
+	verified, verifiedCompat, err := checkBatchIntegrationWithCompat(
+		ctx, repo, input.TargetHead, selected, suite.ID, transform, suite.Run(repo), &compat,
+	)
 	if err != nil {
 		diag := diagnoseBatchIntegrationFailure(ctx, repo, input.TargetHead, selected, data, transform)
 		return empty, formatBatchFailureWithDiagnostic(err.Error(), diag)
@@ -271,6 +275,27 @@ func (a *Service) prepareBatchMerge(
 		verified:     verified,
 		compat:       verifiedCompat,
 	}, nil
+}
+
+func checkBatchIntegrationWithCompat(
+	ctx context.Context,
+	repo gitcheck.Repository,
+	targetHead string,
+	plans []gitcheck.Integration,
+	checks string,
+	transform gitcheck.TreeTransform,
+	run gitcheck.IntegrationCheck,
+	precomputed *gitcheck.BatchCompatibility,
+) (gitcheck.VerifiedBatchIntegration, gitcheck.BatchCompatibility, error) {
+	engine := gitmerge.Engine{
+		Repo: gitcmd.Repo{
+			Key:     repo.Key,
+			Path:    repo.Path,
+			Branch:  repo.Branch,
+			Timeout: gitcmd.DefaultTimeout,
+		},
+	}
+	return engine.CheckBatchIntegrationWithCompat(ctx, targetHead, plans, checks, transform, run, precomputed)
 }
 
 func selectBatchPlans(livePlans []gitcheck.Integration, input MergeBatchRequest, items []mergeBatchItem) ([]gitcheck.Integration, error) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"math"
 	"slices"
-	"strings"
 	"time"
 
 	"vernier/internal/desk/coord"
@@ -13,18 +12,6 @@ import (
 )
 
 const (
-	hedwigLiveShiftWindow        = 12 * time.Hour
-	hedwigLiveMaxReviewSec       = 3600.0
-	hedwigLiveFastApprovalSec    = 15.0
-	hedwigLiveHighStreakMin      = 5
-	hedwigLiveElevatedStreakMin  = 3
-	hedwigLiveHighVolumeMin      = 8
-	hedwigLiveHighMedianSec      = 20.0
-	hedwigLiveElevatedVolumeMin  = 4
-	hedwigLiveElevatedMedianSec  = 25.0
-	hedwigLiveCooldownWindow     = 60 * time.Minute
-	hedwigLiveCooldownGap        = 5 * time.Minute
-	hedwigLiveCooldownMinRun     = 12
 	hedwigLiveOverrideDegradeMin = 4
 	hedwigLiveOverrideDegradePct = 0.35
 
@@ -49,12 +36,6 @@ type HedwigLiveSummary struct {
 	Reasons             []string `json:"reasons,omitempty"`
 }
 
-type hedwigShiftEvent struct {
-	createdAt time.Time
-	decidedAt time.Time
-	approved  bool
-}
-
 // loadHedwigLiveSummary queries shift operator decisions on a best-effort basis and computes live Hedwig telemetry.
 func loadHedwigLiveSummary(
 	ctx context.Context,
@@ -72,7 +53,7 @@ func loadHedwigLiveSummary(
 		return ComputeHedwigLiveSummary(currentLevel, nil, cal, now)
 	}
 	rows, err := q.ActivityListOperatorDecisions(ctx, dbgen.ActivityListOperatorDecisionsParams{
-		SinceTs: now.Add(-hedwigLiveShiftWindow),
+		SinceTs: now.Add(-coord.OversightShiftWindow),
 		UntilTs: now,
 	})
 	if err != nil {
@@ -92,8 +73,16 @@ func ComputeHedwigLiveSummary(
 	if !ok {
 		level = ControlLevelA0
 	}
-	events := normalizeHedwigShiftEvents(rows)
-	if len(events) == 0 {
+	decisions := make([]coord.OversightDecision, 0, len(rows))
+	for _, r := range rows {
+		decisions = append(decisions, coord.OversightDecision{
+			CreatedAt: r.CreatedAt,
+			DecidedAt: r.DecidedAt,
+			Verdict:   r.Verdict,
+		})
+	}
+	metrics := coord.ComputeOperatorOversight(decisions, now)
+	if metrics.DecisionsTotal == 0 {
 		advice := coord.EvaluateHedwigCalibration(coord.HedwigSignals{
 			CurrentLevel:    level,
 			RubberStampRisk: coord.HedwigRubberStampLow,
@@ -105,214 +94,39 @@ func ComputeHedwigLiveSummary(
 		}
 	}
 
-	metrics := aggregateHedwigShiftMetrics(events, now.UTC())
 	sig := coord.HedwigSignals{
 		CurrentLevel:        level,
-		RecentDecisions:     metrics.total,
-		RecentReturns:       metrics.returns,
-		CleanStreak:         metrics.cleanStreak,
-		RubberStampRisk:     metrics.rubberStampRisk,
-		CooldownRecommended: metrics.cooldown,
-		MedianReviewSec:     metrics.medianSec,
+		RecentDecisions:     metrics.DecisionsTotal,
+		RecentReturns:       metrics.InterventionsCount,
+		CleanStreak:         metrics.CleanStreak,
+		RubberStampRisk:     metrics.RubberStampRisk,
+		CooldownRecommended: metrics.CooldownRecommended,
+		MedianReviewSec:     metrics.MedianReviewSec,
 	}
 	advice := coord.EvaluateHedwigCalibration(sig)
 
-	approvedCount := metrics.total - metrics.returns
-	agreementRate := roundRate4(float64(approvedCount) / float64(metrics.total))
-	falsePositiveRate := roundRate4(float64(metrics.returns) / float64(metrics.total))
+	agreementRate := roundRate4(float64(metrics.ApprovedCount) / float64(metrics.DecisionsTotal))
+	falsePositiveRate := roundRate4(float64(metrics.InterventionsCount) / float64(metrics.DecisionsTotal))
 	if cal.DelegatedCount > 0 {
 		falsePositiveRate = roundRate4(cal.OverrideRate)
 	}
-	rubberStampRate := roundRate4(float64(metrics.fastApprovals) / float64(metrics.total))
+	rubberStampRate := roundRate4(float64(metrics.FastApprovalsCount) / float64(metrics.DecisionsTotal))
 
 	reasons := collectHedwigDegradationReasons(sig, advice, cal)
 	return HedwigLiveSummary{
-		DecisionCount:       metrics.total,
-		ReturnCount:         metrics.returns,
+		DecisionCount:       metrics.DecisionsTotal,
+		ReturnCount:         metrics.InterventionsCount,
 		AgreementRate:       agreementRate,
 		FalsePositiveRate:   falsePositiveRate,
 		RubberStampRate:     rubberStampRate,
-		RubberStampRisk:     metrics.rubberStampRisk,
-		MedianReviewSec:     metrics.medianSec,
-		CooldownRecommended: metrics.cooldown,
+		RubberStampRisk:     metrics.RubberStampRisk,
+		MedianReviewSec:     metrics.MedianReviewSec,
+		CooldownRecommended: metrics.CooldownRecommended,
 		SuggestedLevel:      advice.SuggestedLevel,
 		Direction:           advice.Direction,
 		Degraded:            len(reasons) > 0,
 		Reasons:             reasons,
 	}
-}
-
-type hedwigShiftMetrics struct {
-	total           int
-	returns         int
-	cleanStreak     int
-	fastApprovals   int
-	medianSec       float64
-	rubberStampRisk string
-	cooldown        bool
-}
-
-func normalizeHedwigShiftEvents(rows []dbgen.ActivityListOperatorDecisionsRow) []hedwigShiftEvent {
-	out := make([]hedwigShiftEvent, 0, len(rows))
-	for _, r := range rows {
-		if r.DecidedAt.IsZero() {
-			continue
-		}
-		approved, valid := parseHedwigShiftVerdict(r.Verdict)
-		if !valid {
-			continue
-		}
-		ev := hedwigShiftEvent{
-			decidedAt: r.DecidedAt.UTC(),
-			approved:  approved,
-		}
-		if !r.CreatedAt.IsZero() {
-			ev.createdAt = r.CreatedAt.UTC()
-		}
-		out = append(out, ev)
-	}
-	slices.SortFunc(out, func(a, b hedwigShiftEvent) int {
-		if cmp := a.decidedAt.Compare(b.decidedAt); cmp != 0 {
-			return cmp
-		}
-		if !a.createdAt.IsZero() && !b.createdAt.IsZero() {
-			if cmp := a.createdAt.Compare(b.createdAt); cmp != 0 {
-				return cmp
-			}
-		}
-		if a.approved == b.approved {
-			return 0
-		}
-		if a.approved {
-			return -1
-		}
-		return 1
-	})
-	return out
-}
-
-func parseHedwigShiftVerdict(raw string) (approved bool, valid bool) {
-	v := strings.ToLower(strings.TrimSpace(raw))
-	if v == "" {
-		return false, false
-	}
-	if strings.HasPrefix(v, "approve") || strings.HasPrefix(v, "accept") || strings.HasPrefix(v, "merge") {
-		return true, true
-	}
-	return false, true
-}
-
-func aggregateHedwigShiftMetrics(events []hedwigShiftEvent, windowEnd time.Time) hedwigShiftMetrics {
-	durations := make([]float64, 0, len(events))
-	var m hedwigShiftMetrics
-	curFast, maxFast := 0, 0
-	prevUnmeasuredApprove := false
-
-	for i, ev := range events {
-		m.total++
-		dur, ok := shiftReviewDurationSec(events, i)
-		if ok && dur >= 0 && dur <= hedwigLiveMaxReviewSec {
-			durations = append(durations, dur)
-		}
-		if !ev.approved {
-			m.returns++
-			m.cleanStreak = 0
-			curFast = 0
-			prevUnmeasuredApprove = false
-			continue
-		}
-		m.cleanStreak++
-		if !ok {
-			curFast = 0
-			prevUnmeasuredApprove = true
-			continue
-		}
-		if dur < hedwigLiveFastApprovalSec {
-			m.fastApprovals++
-			if curFast == 0 && prevUnmeasuredApprove {
-				curFast = 2
-			} else {
-				curFast++
-			}
-			if curFast > maxFast {
-				maxFast = curFast
-			}
-		} else {
-			curFast = 0
-		}
-		prevUnmeasuredApprove = false
-	}
-
-	hasDur := len(durations) > 0
-	if hasDur {
-		slices.Sort(durations)
-		mid := len(durations) / 2
-		med := durations[mid]
-		if len(durations)%2 == 0 {
-			med = (durations[mid-1] + durations[mid]) / 2
-		}
-		m.medianSec = math.Round(med*10) / 10
-	}
-	m.rubberStampRisk = scoreShiftRubberStampRisk(m.total, m.returns, maxFast, m.medianSec, hasDur)
-	m.cooldown = m.rubberStampRisk == coord.HedwigRubberStampHigh || hasShiftFatigueRun(events, windowEnd)
-	return m
-}
-
-func shiftReviewDurationSec(events []hedwigShiftEvent, idx int) (float64, bool) {
-	ev := events[idx]
-	if !ev.createdAt.IsZero() && !ev.decidedAt.Before(ev.createdAt) {
-		start := ev.createdAt
-		if idx > 0 {
-			prev := events[idx-1].decidedAt
-			if prev.After(start) && !ev.decidedAt.Before(prev) {
-				start = prev
-			}
-		}
-		return ev.decidedAt.Sub(start).Seconds(), true
-	}
-	if idx > 0 && !ev.decidedAt.Before(events[idx-1].decidedAt) {
-		return ev.decidedAt.Sub(events[idx-1].decidedAt).Seconds(), true
-	}
-	return 0, false
-}
-
-func scoreShiftRubberStampRisk(total, returns, maxFast int, medianSec float64, hasDur bool) string {
-	if maxFast >= hedwigLiveHighStreakMin ||
-		(total >= hedwigLiveHighVolumeMin && returns == 0 && hasDur && medianSec < hedwigLiveHighMedianSec) {
-		return coord.HedwigRubberStampHigh
-	}
-	if maxFast >= hedwigLiveElevatedStreakMin ||
-		(total >= hedwigLiveElevatedVolumeMin && hasDur && medianSec < hedwigLiveElevatedMedianSec) {
-		return coord.HedwigRubberStampElevated
-	}
-	return coord.HedwigRubberStampLow
-}
-
-func hasShiftFatigueRun(events []hedwigShiftEvent, windowEnd time.Time) bool {
-	if len(events) < hedwigLiveCooldownMinRun {
-		return false
-	}
-	if windowEnd.IsZero() {
-		windowEnd = events[len(events)-1].decidedAt
-	}
-	cutoff := windowEnd.Add(-hedwigLiveCooldownWindow)
-	run := 0
-	var prev time.Time
-	for _, ev := range events {
-		if ev.decidedAt.Before(cutoff) || ev.decidedAt.After(windowEnd) {
-			continue
-		}
-		if run == 0 || ev.decidedAt.Sub(prev) < hedwigLiveCooldownGap {
-			run++
-		} else {
-			run = 1
-		}
-		prev = ev.decidedAt
-		if run >= hedwigLiveCooldownMinRun {
-			return true
-		}
-	}
-	return false
 }
 
 func collectHedwigDegradationReasons(
