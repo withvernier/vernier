@@ -449,3 +449,132 @@ func TestRepositoryCheckTestWeakening_JavaAndSwift(t *testing.T) {
 		t.Fatalf("unexpected worktree report: %+v", wtRep)
 	}
 }
+
+func TestAnalyzeTestPair_SwiftPreconditionGenericsTryAndHelpers(t *testing.T) {
+	after := []byte(`import XCTest
+
+func topLevelCheck(_ ok: Bool) {
+    Swift.precondition(ok, "must hold")
+}
+
+final class RuntimeBridgeTests: XCTestCase {
+    func assertPair(_ a: Int, _ b: Int) {
+        XCTAssertEqual<Int>(a, b)
+        assert(a >= 0)
+    }
+
+    func skipHelper() throws {
+        throw XCTSkip("not ready")
+    }
+
+    func testPreconditionAndTry() throws {
+        precondition(true)
+        try XCTAssertTrue(true)
+        let v = try XCTUnwrap(Optional(1))
+        XCTest.XCTAssertTrue(v == 1)
+    }
+
+    func testFailureCalls() {
+        if false { preconditionFailure("no") }
+        if false { assertionFailure("no") }
+        if false { fatalError("no") }
+    }
+
+    func testCallsLocalHelpers() {
+        topLevelCheck(true)
+        self.assertPair(2, 2)
+    }
+
+    func testCallsSkipHelper() throws {
+        try skipHelper()
+        precondition(true)
+    }
+}
+`)
+	findings, err := AnalyzeTestPair("macos/Tests/RuntimeBridgeTests.swift", nil, after)
+	if err != nil {
+		t.Fatalf("AnalyzeTestPair(swift helpers): %v", err)
+	}
+	if len(findings) != 1 || findings[0].Kind != TestSkipped || findings[0].Function != "RuntimeBridgeTests.testCallsSkipHelper" {
+		t.Fatalf("expected only skipHelper finding (all other tests have assertions), got %+v", findings)
+	}
+
+	weakened := strings.Replace(string(after), "self.assertPair(2, 2)", "_ = 2", 1)
+	weakFindings, err := AnalyzeTestPair("macos/Tests/RuntimeBridgeTests.swift", after, []byte(weakened))
+	if err != nil {
+		t.Fatalf("AnalyzeTestPair(swift weakened helper): %v", err)
+	}
+	if len(weakFindings) != 1 || weakFindings[0].Kind != AssertionsReduced || weakFindings[0].Function != "RuntimeBridgeTests.testCallsLocalHelpers" {
+		t.Fatalf("expected AssertionsReduced when dropping local helper call, got %+v", weakFindings)
+	}
+}
+
+func TestRepositoryCheckTestWeakening_PackageRemovalFailClosed(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", append([]string{
+			"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+			"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgSign=false",
+		}, args...)...)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1"}
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	git("init", "-b", "main", "--template=")
+	write("pkg/dead/dead.go", "package dead\nfunc F() int { return 1 }\n")
+	write("pkg/dead/dead_test.go", "package dead\nimport \"testing\"\nfunc TestF(t *testing.T) { if F() != 1 { t.Fatal(\"bad\") } }\n")
+	write("pkg/partial/a.go", "package partial\nfunc A() int { return 1 }\n")
+	write("pkg/partial/b.go", "package partial\nfunc B() int { return 2 }\n")
+	write("pkg/partial/a_test.go", "package partial\nimport \"testing\"\nfunc TestA(t *testing.T) { if A() != 1 { t.Fatal(\"bad\") } }\n")
+	write("pkg/inttest/suite_test.go", "package inttest\nimport \"testing\"\nfunc TestSuite(t *testing.T) { t.Fatal(\"keep\") }\n")
+	git("add", "-A")
+	git("commit", "-m", "init")
+	baseSHA := git("rev-parse", "HEAD")
+
+	// 1. Removing whole package (prod + test) passes in worktree and commit modes.
+	_ = os.Remove(filepath.Join(dir, "pkg/dead/dead.go"))
+	_ = os.Remove(filepath.Join(dir, "pkg/dead/dead_test.go"))
+	repo, err := Open(t.Context(), dir, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if wtRep, err := repo.CheckWorktreeTestWeakening(t.Context(), baseSHA, repo.Path); err != nil || !wtRep.Passed {
+		t.Fatalf("worktree full package removal should pass: err=%v rep=%+v", err, wtRep)
+	}
+	git("add", "-A")
+	git("commit", "-m", "remove dead package")
+	deadSHA := git("rev-parse", "HEAD")
+	if rep, err := repo.CheckTestWeakening(t.Context(), baseSHA, deadSHA); err != nil || !rep.Passed {
+		t.Fatalf("commit full package removal should pass: err=%v rep=%+v", err, rep)
+	}
+
+	// 2. Partial prod removal (b.go remains) and test-only package removal MUST still fail closed.
+	_ = os.Remove(filepath.Join(dir, "pkg/partial/a.go"))
+	_ = os.Remove(filepath.Join(dir, "pkg/partial/a_test.go"))
+	_ = os.Remove(filepath.Join(dir, "pkg/inttest/suite_test.go"))
+	if wtRep, err := repo.CheckWorktreeTestWeakening(t.Context(), deadSHA, repo.Path); err != nil || wtRep.Passed || len(wtRep.Findings) != 2 {
+		t.Fatalf("worktree partial/test-only removal must fail closed with 2 findings: err=%v rep=%+v", err, wtRep)
+	}
+	git("add", "-A")
+	git("commit", "-m", "partial and test-only removal")
+	badSHA := git("rev-parse", "HEAD")
+	if rep, err := repo.CheckTestWeakening(t.Context(), deadSHA, badSHA); err != nil || rep.Passed || len(rep.Findings) != 2 {
+		t.Fatalf("commit partial/test-only removal must fail closed with 2 findings: err=%v rep=%+v", err, rep)
+	}
+}

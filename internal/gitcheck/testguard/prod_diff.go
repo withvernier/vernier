@@ -21,6 +21,7 @@ const (
 	prodLangJS
 	prodLangPython
 	prodLangJava
+	prodLangSwift
 )
 
 // ProdFileChange holds before/after contents of one modified or added production source file.
@@ -74,9 +75,21 @@ func classifyProdFile(filePath string) prodLang {
 		return prodLangPython
 	case ".java", ".kt", ".scala":
 		return prodLangJava
+	case ".swift":
+		return prodLangSwift
 	default:
 		return prodLangNone
 	}
+}
+
+// ComputeAddedLines returns 1-based line numbers added in afterSrc compared to beforeSrc.
+func ComputeAddedLines(beforeSrc, afterSrc []byte) map[int]bool {
+	return computeAddedLines(beforeSrc, afterSrc)
+}
+
+// StripSourceComments removes comments from src and returns line slices with and without string contents.
+func StripSourceComments(src []byte, hashComments bool) (codeLines, noStrLines []string) {
+	return stripSourceComments(src, hashComments)
 }
 
 // AnalyzeProdDiff inspects added lines in production files for exit calls,

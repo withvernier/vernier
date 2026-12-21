@@ -12,10 +12,11 @@ import (
 )
 
 type analyzedTestFile struct {
-	path        string
-	lang        testLang
-	beforeTests map[string]testFuncSummary
-	afterTests  map[string]testFuncSummary
+	path           string
+	lang           testLang
+	beforeTests    map[string]testFuncSummary
+	afterTests     map[string]testFuncSummary
+	packageRemoved bool
 }
 
 type fileFuncKey struct {
@@ -201,6 +202,9 @@ func matchCrossFileRenames(files []analyzedTestFile, beforeMatched, afterMatched
 func collectUnmatchedFindings(files []analyzedTestFile, beforeMatched, afterMatched map[fileFuncKey]bool) []TestWeakeningFinding {
 	findings := make([]TestWeakeningFinding, 0)
 	for _, f := range files {
+		if f.packageRemoved {
+			continue
+		}
 		for name, beforeFn := range f.beforeTests {
 			if beforeMatched[fileFuncKey{file: f.path, name: name}] {
 				continue

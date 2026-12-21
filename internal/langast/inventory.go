@@ -176,10 +176,20 @@ func isTSDeclaration(rel string) bool {
 	return hasAnySuffix(strings.ToLower(rel), ".d.ts", ".d.mts", ".d.cts")
 }
 
+// IsGeneratedPath reports whether rel matches a known generated-code path or filename suffix.
+func IsGeneratedPath(rel string) bool {
+	return isGeneratedPath(rel)
+}
+
 func isGeneratedPath(rel string) bool {
 	return strings.HasPrefix(rel, "web/src/api/generated/") || strings.HasPrefix(rel, "internal/desk/dbgen/") ||
 		strings.HasPrefix(rel, "docs-site/content/") ||
 		hasAnySuffix(strings.ToLower(rel), ".gen.go", "_generated.go", ".pb.go", ".gen.ts", ".generated.ts", ".generated.tsx", ".min.js")
+}
+
+// HasGeneratedHeader reports whether the leading comments of src contain a generated-file marker.
+func HasGeneratedHeader(src []byte) bool {
+	return hasGeneratedHeader(src)
 }
 
 func hasGeneratedHeader(src []byte) bool {
