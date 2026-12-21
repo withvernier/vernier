@@ -61,6 +61,8 @@ func ClassifyMaterialSection(item object) (string, int, bool) {
 		return "code_outline", 3, true
 	case "criterion", "task_state", "plan", "plan_snapshot", "task_part":
 		return "task_state", 4, true
+	case "chronicle_l0", "chronicle_note":
+		return "dynamic_tail", 5, false
 	default:
 		return "dynamic_tail", 5, false
 	}
@@ -134,6 +136,9 @@ func ComputePromptPrefixMeta(packet ContextPacket) *PromptPrefixCacheMeta {
 		}
 		for _, ev := range extractObjects(packet.Materials["evidence"]) {
 			addDyn(ev)
+		}
+		for _, ch := range extractAnySlice(packet.Materials["chronicle_l0"]) {
+			addDyn(ch)
 		}
 	}
 	workStable, workDynCount, workDynBytes := extractWorkPrefixAndDynamic(packet.Work)

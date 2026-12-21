@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/danielgtaylor/huma/v2"
@@ -21,15 +22,36 @@ type CoordinatorJournalListResponse = coord.CoordinatorJournalListResponse
 type CoordinatorJournalNoteRequest = coord.CoordinatorJournalNoteRequest
 type CoordinatorJournalPinRequest = coord.CoordinatorJournalPinRequest
 type CoordinatorJournalDigestRequest = coord.CoordinatorJournalDigestRequest
+type ChronicleWriteRequest = coord.ChronicleWriteRequest
+type ChronicleEntryView = coord.ChronicleEntryView
 
 type coordinatorJournalListInput struct {
 	Pinned bool   `query:"pinned" required:"false" doc:"Return only pinned lessons"`
-	Kind   string `query:"kind" required:"false" doc:"Filter by kind: note, wave_summary, daily_digest, operator_note"`
+	Kind   string `query:"kind" required:"false" doc:"Filter by kind: note, wave_summary, daily_digest, operator_note, chronicle_note"`
 	Q      string `query:"q" required:"false" doc:"Full-text search query"`
 	Date   string `query:"date" required:"false" doc:"Filter by exact YYYY-MM-DD entry_date"`
 	From   string `query:"from" required:"false" doc:"Filter entries from YYYY-MM-DD (inclusive)"`
 	To     string `query:"to" required:"false" doc:"Filter entries to YYYY-MM-DD (inclusive)"`
+	Task   string `query:"task" required:"false" doc:"Filter chronicle entries by task key (e.g. VRN-916)"`
+	Paths  string `query:"paths" required:"false" doc:"Comma-separated relative paths to filter chronicle entries"`
 	Limit  int    `query:"limit" required:"false" doc:"Maximum number of entries to return"`
+}
+
+type coordinatorChronicleWriteInput struct {
+	Body ChronicleWriteRequest
+}
+
+type coordinatorChronicleEntryOutput struct {
+	Body ChronicleEntryView
+}
+
+type coordinatorRunExitInterviewInput struct {
+	ID   int64 `path:"id" doc:"Work run identifier"`
+	Body ExitInterviewRequest
+}
+
+type coordinatorRunExitInterviewOutput struct {
+	Body ExitInterviewResponse
 }
 
 type coordinatorJournalIDInput struct {
@@ -67,7 +89,8 @@ func (a *Services) RegisterCoordinatorJournalAPI(api huma.API) {
 	}, func(ctx context.Context, in *coordinatorJournalListInput) (*coordinatorJournalListOutput, error) {
 		res, err := eng.Journal().List(ctx, coord.JournalListFilter{
 			Kind: in.Kind, PinnedOnly: in.Pinned, EntryDate: in.Date,
-			DateFrom: in.From, DateTo: in.To, Query: in.Q, Limit: in.Limit,
+			DateFrom: in.From, DateTo: in.To, Query: in.Q,
+			Task: in.Task, Paths: splitCommaPaths(in.Paths), Limit: in.Limit,
 		})
 		return &coordinatorJournalListOutput{Body: res}, mapJournalErr(err)
 	})
@@ -113,9 +136,39 @@ func (a *Services) RegisterCoordinatorJournalAPI(api huma.API) {
 	}, func(ctx context.Context, in *coordinatorJournalListInput) (*coordinatorJournalListOutput, error) {
 		res, err := eng.Journal().List(ctx, coord.JournalListFilter{
 			Kind: in.Kind, PinnedOnly: in.Pinned, EntryDate: in.Date,
-			DateFrom: in.From, DateTo: in.To, Query: in.Q, Limit: in.Limit,
+			DateFrom: in.From, DateTo: in.To, Query: in.Q,
+			Task: in.Task, Paths: splitCommaPaths(in.Paths), Limit: in.Limit,
 		})
 		return &coordinatorJournalListOutput{Body: res}, mapJournalErr(err)
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "post-agent-coordinator-journal", Method: http.MethodPost, Path: "/api/agent/coordinator/journal",
+		Summary:          "Record a bounded worker chronicle_note with IFC taint gate and normative firewall",
+		MaxBodyBytes:     deskkit.MaxAPIBodyBytes,
+		SkipValidateBody: true,
+		Errors:           []int{http.StatusBadRequest, http.StatusForbidden, http.StatusUnprocessableEntity, http.StatusInternalServerError},
+	}, func(ctx context.Context, in *coordinatorChronicleWriteInput) (*coordinatorChronicleEntryOutput, error) {
+		q := dbgen.New(a.DB)
+		if err := checkChronicleTaintFailClosed(ctx, a, q, in.Body.RunID, in.Body.TaskKey); err != nil {
+			return nil, mapJournalErr(err)
+		}
+		req := in.Body
+		req.AuthorRole = coord.AuthorRoleWorker
+		req.Pinned = false
+		res, err := eng.Journal().CreateChronicleNote(ctx, req)
+		return &coordinatorChronicleEntryOutput{Body: res}, mapJournalErr(err)
+	})
+
+	huma.Register(api, huma.Operation{
+		OperationID: "post-coordinator-run-exit-interview", Method: http.MethodPost, Path: "/api/coordinator/runs/{id}/exit-interview",
+		Summary:          "Evaluate and prepare or execute a read-only Guided Exit Interview for a worker run (operator-only)",
+		MaxBodyBytes:     deskkit.MaxAPIBodyBytes,
+		SkipValidateBody: true,
+		Errors:           []int{http.StatusBadRequest, http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity, http.StatusInternalServerError},
+	}, func(ctx context.Context, in *coordinatorRunExitInterviewInput) (*coordinatorRunExitInterviewOutput, error) {
+		res, err := a.RunExitInterview(ctx, in.ID, in.Body)
+		return &coordinatorRunExitInterviewOutput{Body: res}, mapJournalErr(err)
 	})
 
 	huma.Register(api, huma.Operation{
@@ -127,9 +180,26 @@ func (a *Services) RegisterCoordinatorJournalAPI(api huma.API) {
 	})
 }
 
+func splitCommaPaths(raw string) []string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil
+	}
+	var out []string
+	for part := range strings.SplitSeq(trimmed, ",") {
+		if s := strings.TrimSpace(part); s != "" {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 func mapJournalErr(err error) error {
 	if errors.Is(err, coord.ErrJournalEntryNotFound) {
 		return huma.Error404NotFound(err.Error())
+	}
+	if errors.Is(err, coord.ErrChronicleNormativeViolation) || errors.Is(err, coord.ErrChronicleEpistemicViolation) {
+		return huma.Error422UnprocessableEntity(err.Error())
 	}
 	return deskkit.MapAPIError(err)
 }

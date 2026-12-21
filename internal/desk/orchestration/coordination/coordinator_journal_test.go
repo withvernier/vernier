@@ -161,12 +161,39 @@ func TestCoordinatorJournalCRUDMirrorPinAndAuthBoundaries(t *testing.T) {
 		{http.MethodPost, "/api/coordinator/journal", map[string]any{"body_markdown": "forbidden"}},
 		{http.MethodPost, fmt.Sprintf("/api/coordinator/journal/%d/pin", created.ID), map[string]any{"pinned": false}},
 		{http.MethodPost, "/api/coordinator/journal/digest", map[string]any{}},
-		{http.MethodPost, "/api/agent/coordinator/journal", map[string]any{"body_markdown": "forbidden"}},
+		{http.MethodPost, "/api/coordinator/runs/1/exit-interview", map[string]any{}},
 	} {
 		rec := doAgentJournalReq(t, f, forbidden.method, forbidden.path, forbidden.body)
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("agent %s %s = %d, want 403 (body=%s)", forbidden.method, forbidden.path, rec.Code, rec.Body.String())
 		}
+	}
+
+	// Agent POST /api/agent/coordinator/journal writes bounded chronicle_note as agent_hypothesis,
+	// while imperative directives without ADR/INV are rejected with 422.
+	chronicleRec := doAgentJournalReq(t, f, http.MethodPost, "/api/agent/coordinator/journal", map[string]any{
+		"task_key":      taskKey,
+		"part_key":      "R1",
+		"title":         "Наблюдение по кэшу тестов",
+		"body_markdown": fmt.Sprintf("В ходе %s заметили, что фикстура требует отдельный VRN_JOURNAL_DIR.", taskKey),
+		"paths":         []string{"pkg/a.go"},
+	})
+	if chronicleRec.Code != http.StatusOK {
+		t.Fatalf("agent POST /api/agent/coordinator/journal = %d body=%s", chronicleRec.Code, chronicleRec.Body.String())
+	}
+	var chron coordination.ChronicleEntryView
+	if err := json.Unmarshal(chronicleRec.Body.Bytes(), &chron); err != nil {
+		t.Fatalf("decode chronicle entry: %v", err)
+	}
+	if chron.Kind != coord.JournalKindChronicleNote || chron.AuthorRole != coord.AuthorRoleWorker || chron.EpistemicClass != coord.EpistemicAgentHypothesis || chron.Pinned {
+		t.Fatalf("unexpected agent chronicle entry: %+v", chron)
+	}
+	impRec := doAgentJournalReq(t, f, http.MethodPost, "/api/agent/coordinator/journal", map[string]any{
+		"task_key":      taskKey,
+		"body_markdown": "Никогда не вызывай этот обработчик без флага.",
+	})
+	if impRec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("imperative agent chronicle = %d, want 422 (body=%s)", impRec.Code, impRec.Body.String())
 	}
 }
 

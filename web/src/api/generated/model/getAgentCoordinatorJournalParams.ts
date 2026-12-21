@@ -8,7 +8,7 @@
 export type GetAgentCoordinatorJournalParams = {
   /** Return only pinned lessons */
   pinned?: boolean;
-  /** Filter by kind: note, wave_summary, daily_digest, operator_note */
+  /** Filter by kind: note, wave_summary, daily_digest, operator_note, chronicle_note */
   kind?: string;
   /** Full-text search query */
   q?: string;
@@ -18,6 +18,10 @@ export type GetAgentCoordinatorJournalParams = {
   from?: string;
   /** Filter entries to YYYY-MM-DD (inclusive) */
   to?: string;
+  /** Filter chronicle entries by task key (e.g. VRN-916) */
+  task?: string;
+  /** Comma-separated relative paths to filter chronicle entries */
+  paths?: string;
   /** Maximum number of entries to return */
   limit?: number;
 };

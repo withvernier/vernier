@@ -94,6 +94,7 @@ SELECT id,
 	skill_sha, turn_id, confidentiality, pinned, created_at, updated_at
 FROM coordinator_journal
 WHERE confidentiality = 'public'
+	AND (author_role <> 'worker' OR pinned = true)
 ORDER BY entry_date DESC, created_at DESC, id DESC
 LIMIT $1;
 
@@ -184,3 +185,119 @@ SELECT EXISTS (
 		AND entity_type = 'friction'
 		AND entity_key = $1
 );
+
+-- name: CoordinatorJournalInsertChronicle :one
+INSERT INTO coordinator_journal (
+	entry_date, kind, title, body_markdown, facts_json, refs_json,
+	skill_sha, turn_id, confidentiality, pinned,
+	task_key, part_key, run_id, author_role, paths_json,
+	commit_sha, source_inputs_digest, blob_sha256, epistemic_class
+)
+VALUES (
+	sqlc.arg(entry_date)::text::date,
+	'chronicle_note',
+	sqlc.arg(title)::text,
+	sqlc.arg(body_markdown)::text,
+	sqlc.arg(facts_json)::jsonb,
+	sqlc.arg(refs_json)::jsonb,
+	sqlc.arg(skill_sha)::text,
+	sqlc.narg(turn_id)::bigint,
+	'public',
+	sqlc.arg(pinned)::boolean,
+	sqlc.arg(task_key)::text,
+	sqlc.arg(part_key)::text,
+	sqlc.arg(run_id)::bigint,
+	sqlc.arg(author_role)::text,
+	sqlc.arg(paths_json)::jsonb,
+	sqlc.arg(commit_sha)::text,
+	sqlc.arg(source_inputs_digest)::text,
+	sqlc.arg(blob_sha256)::text,
+	sqlc.arg(epistemic_class)::text
+)
+RETURNING id,
+	to_char(entry_date, 'YYYY-MM-DD')::text AS entry_date,
+	kind, title, body_markdown, facts_json, refs_json,
+	skill_sha, turn_id, confidentiality, pinned,
+	task_key, part_key, run_id, author_role, paths_json,
+	commit_sha, source_inputs_digest, blob_sha256, epistemic_class,
+	created_at, updated_at;
+
+-- name: CoordinatorJournalListChronicleForContext :many
+SELECT id,
+	to_char(entry_date, 'YYYY-MM-DD')::text AS entry_date,
+	kind, title, body_markdown, facts_json, refs_json,
+	skill_sha, turn_id, confidentiality, pinned,
+	task_key, part_key, run_id, author_role, paths_json,
+	commit_sha, source_inputs_digest, blob_sha256, epistemic_class,
+	created_at, updated_at
+FROM coordinator_journal
+WHERE kind = 'chronicle_note'
+	AND confidentiality = 'public'
+	AND (sqlc.arg(task_key)::text = '' OR task_key = sqlc.arg(task_key)::text)
+	AND (NOT sqlc.arg(pinned_only)::boolean OR pinned = true)
+	AND (
+		sqlc.arg(search_query)::text = ''
+		OR search_tsv @@ websearch_to_tsquery('russian', sqlc.arg(search_query)::text)
+		OR search_tsv @@ websearch_to_tsquery('simple', sqlc.arg(search_query)::text)
+		OR title ILIKE '%' || sqlc.arg(search_query)::text || '%'
+		OR body_markdown ILIKE '%' || sqlc.arg(search_query)::text || '%'
+		OR refs_json::text ILIKE '%' || sqlc.arg(search_query)::text || '%'
+	)
+ORDER BY pinned DESC, created_at DESC, id DESC
+LIMIT sqlc.arg(row_limit)::integer;
+
+-- name: CoordinatorJournalGetChronicleMeta :one
+SELECT id,
+	task_key, part_key, run_id, author_role, paths_json,
+	commit_sha, source_inputs_digest, blob_sha256, epistemic_class,
+	pinned, created_at
+FROM coordinator_journal
+WHERE id = $1
+	AND confidentiality = 'public';
+
+-- name: CoordinatorJournalGetWorkRunTaint :one
+SELECT tainted, taint_source, tainted_at, taint_endorsed_at, taint_endorsed_by
+FROM work_run
+WHERE id = $1;
+
+-- name: CoordinatorJournalGetWorkRunExitMeta :one
+SELECT wr.id AS run_id,
+	wr.task_id,
+	('VRN-' || i.number::text)::text AS task_key,
+	wr.part AS part_key,
+	wr.root AS worktree_path,
+	wr.base_sha,
+	wr.tainted,
+	wr.taint_source,
+	wr.tainted_at,
+	wr.taint_endorsed_at,
+	wr.taint_endorsed_by,
+	COALESCE(cd.id, 0)::bigint AS dispatch_id,
+	COALESCE(cd.profile_id, '')::text AS profile_id,
+	COALESCE(cd.provider_session_id, '')::text AS cli_session_id,
+	COALESCE(rt.ledger, '{}'::jsonb)::jsonb AS ledger_json,
+	EXISTS (
+		SELECT 1
+		FROM review_request rr
+		JOIN decision d ON d.request_id = rr.id
+		WHERE rr.task_id = wr.task_id
+			AND rr.part = wr.part
+			AND d.verdict = 'return'
+	)::boolean AS review_returned
+FROM work_run wr
+JOIN item i ON i.task_id = wr.task_id
+LEFT JOIN LATERAL (
+	SELECT id, profile_id, provider_session_id
+	FROM coordinator_dispatch
+	WHERE work_run_id = wr.id
+	ORDER BY id DESC
+	LIMIT 1
+) cd ON true
+LEFT JOIN LATERAL (
+	SELECT ledger
+	FROM run_telemetry
+	WHERE run_id = wr.id
+	ORDER BY id DESC
+	LIMIT 1
+) rt ON true
+WHERE wr.id = $1;
