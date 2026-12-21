@@ -255,3 +255,121 @@ func TestReflexionStructuralDiagnosticsDeterministicOrdering(t *testing.T) {
 		}
 	}
 }
+
+func TestReflexionHubAutonomyRiskNonBlocking(t *testing.T) {
+	fsys := fstest.MapFS{
+		"go.mod": {Data: []byte("module example.com/app\n\ngo 1.24\n")},
+		"pkg/core/core.go": {Data: []byte(`package core
+import (
+	_ "example.com/app/pkg/d1"
+	_ "example.com/app/pkg/d2"
+	_ "example.com/app/pkg/d3"
+	_ "example.com/app/pkg/d4"
+)
+`)},
+		"pkg/c1/c1.go": {Data: []byte("package c1\nimport _ \"example.com/app/pkg/core\"\n")},
+		"pkg/c2/c2.go": {Data: []byte("package c2\nimport _ \"example.com/app/pkg/core\"\n")},
+		"pkg/c3/c3.go": {Data: []byte("package c3\nimport _ \"example.com/app/pkg/core\"\n")},
+		"pkg/d1/d1.go": {Data: []byte("package d1\n")},
+		"pkg/d2/d2.go": {Data: []byte("package d2\n")},
+		"pkg/d3/d3.go": {Data: []byte("package d3\n")},
+		"pkg/d4/d4.go": {Data: []byte("package d4\n")},
+	}
+	arch := core.Architecture{
+		Components: []core.Component{
+			{ID: "core", Code: []string{"pkg/core"}},
+			{ID: "c1", Code: []string{"pkg/c1"}},
+			{ID: "c2", Code: []string{"pkg/c2"}},
+			{ID: "c3", Code: []string{"pkg/c3"}},
+			{ID: "d1", Code: []string{"pkg/d1"}},
+			{ID: "d2", Code: []string{"pkg/d2"}},
+			{ID: "d3", Code: []string{"pkg/d3"}},
+			{ID: "d4", Code: []string{"pkg/d4"}},
+		},
+		Relations: []core.Relation{
+			{From: "c1", To: "core", Via: "import"},
+			{From: "c2", To: "core", Via: "import"},
+			{From: "c3", To: "core", Via: "import"},
+			{From: "core", To: "d1", Via: "import"},
+			{From: "core", To: "d2", Via: "import"},
+			{From: "core", To: "d3", Via: "import"},
+			{From: "core", To: "d4", Via: "import"},
+		},
+	}
+
+	rep, err := CheckReflexionFS(fsys, arch)
+	if err != nil {
+		t.Fatalf("CheckReflexionFS: %v", err)
+	}
+	if !rep.OK || len(rep.Divergences) != 0 || len(rep.Absences) != 0 {
+		t.Fatalf("hub_autonomy_risk must remain non-blocking: ok=%v div=%+v abs=%+v", rep.OK, rep.Divergences, rep.Absences)
+	}
+
+	var hubs []StructuralDiagnostic
+	for _, d := range rep.StructuralDiagnostics {
+		if d.Kind == "hub_autonomy_risk" {
+			hubs = append(hubs, d)
+		}
+	}
+	if len(hubs) != 1 {
+		t.Fatalf("expected 1 hub_autonomy_risk diagnostic, got %+v", rep.StructuralDiagnostics)
+	}
+	h := hubs[0]
+	if h.Component != "core" || h.FanIn != 3 || h.FanOut != 4 || h.Share != 1 {
+		t.Fatalf("unexpected hub_autonomy_risk diagnostic: %+v", h)
+	}
+	if len(h.Samples) != maxReflexionSamples {
+		t.Fatalf("expected %d samples, got %+v", maxReflexionSamples, h.Samples)
+	}
+}
+
+func TestReflexionOverFragmentationDiagnostic(t *testing.T) {
+	fsys := fstest.MapFS{
+		"go.mod":          {Data: []byte("module example.com/app\n\ngo 1.24\n")},
+		"pkg/f1/f1.go":    {Data: []byte("package f1\n")},
+		"pkg/f2/f2.go":    {Data: []byte("package f2\n")},
+		"pkg/f3/f3.go":    {Data: []byte("package f3\n")},
+		"pkg/f4/f4.go":    {Data: []byte("package f4\n")},
+		"pkg/w1/w1.go":    {Data: []byte("package w1\nimport _ \"example.com/app/pkg/dep1\"\n")},
+		"pkg/w2/w2.go":    {Data: []byte("package w2\nimport _ \"example.com/app/pkg/dep2\"\n")},
+		"pkg/w3/w3.go":    {Data: []byte("package w3\n")},
+		"pkg/w4/w4.go":    {Data: []byte("package w4\n")},
+		"pkg/dep1/d1.go":  {Data: []byte("package dep1\n")},
+		"pkg/dep2/d2.go":  {Data: []byte("package dep2\n")},
+	}
+	arch := core.Architecture{
+		Components: []core.Component{
+			{ID: "frag", Code: []string{"pkg/f1", "pkg/f2", "pkg/f3", "pkg/f4"}},
+			{ID: "wellconn", Code: []string{"pkg/w1", "pkg/w2", "pkg/w3", "pkg/w4"}},
+			{ID: "dep1", Code: []string{"pkg/dep1"}},
+			{ID: "dep2", Code: []string{"pkg/dep2"}},
+		},
+		Relations: []core.Relation{
+			{From: "wellconn", To: "dep1", Via: "import"},
+			{From: "wellconn", To: "dep2", Via: "import"},
+		},
+	}
+
+	rep, err := CheckReflexionFS(fsys, arch)
+	if err != nil {
+		t.Fatalf("CheckReflexionFS: %v", err)
+	}
+	if !rep.OK || len(rep.Divergences) != 0 || len(rep.Absences) != 0 {
+		t.Fatalf("over_fragmentation must remain non-blocking: ok=%v div=%+v abs=%+v", rep.OK, rep.Divergences, rep.Absences)
+	}
+
+	var frags []StructuralDiagnostic
+	for _, d := range rep.StructuralDiagnostics {
+		if d.Kind == "over_fragmentation" {
+			frags = append(frags, d)
+		}
+	}
+	if len(frags) != 1 {
+		t.Fatalf("expected 1 over_fragmentation diagnostic (frag only), got %+v", rep.StructuralDiagnostics)
+	}
+	f := frags[0]
+	wantSamples := []string{"pkg/f1", "pkg/f2", "pkg/f3", "pkg/f4"}
+	if f.Component != "frag" || f.FanIn != 0 || f.FanOut != 0 || !slices.Equal(f.Samples, wantSamples) {
+		t.Fatalf("unexpected over_fragmentation diagnostic: %+v", f)
+	}
+}
