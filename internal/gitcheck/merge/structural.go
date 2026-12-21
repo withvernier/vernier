@@ -65,7 +65,8 @@ type StructuralMergeResult struct {
 // StructuralMerger runs an optional external structural 3-way merge tool (mergiraf)
 // in an isolated temporary directory and always falls back fail-closed on any failure.
 type StructuralMerger struct {
-	cfg StructuralMergeConfig
+	cfg      StructuralMergeConfig
+	lookPath func(string) (string, error)
 }
 
 // DefaultStructuralMergeConfig returns the default mergiraf configuration.
@@ -249,7 +250,11 @@ func (m *StructuralMerger) resolveBinary() (string, bool) {
 	if bin == "" {
 		bin = StructuralToolMergiraf
 	}
-	path, err := exec.LookPath(bin)
+	lookup := m.lookPath
+	if lookup == nil {
+		lookup = exec.LookPath
+	}
+	path, err := lookup(bin)
 	if err != nil || path == "" {
 		return "", false
 	}

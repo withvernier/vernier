@@ -104,7 +104,13 @@ func (r Engine) applyThreeWayMerge(ctx context.Context, plan Integration) error 
 }
 
 func (r Engine) writeMergeTree(ctx context.Context, targetSHA, sourceSHA string) (string, error) {
-	return r.writeMergeTreeWithStructural(ctx, targetSHA, sourceSHA, NewStructuralMerger(DefaultStructuralMergeConfig()))
+	return r.writeMergeTreeWithResolver(
+		ctx,
+		targetSHA,
+		sourceSHA,
+		r.effectiveStructuralMerger(ctx),
+		effectiveStructuralMergeMetrics(ctx),
+	)
 }
 
 // WriteMergeTreeWithStructural computes a contactless 3-way merge tree and, on merge-tree
@@ -116,13 +122,18 @@ func (r Engine) WriteMergeTreeWithStructural(
 	targetSHA, sourceSHA string,
 	merger *StructuralMerger,
 ) (string, error) {
-	return r.writeMergeTreeWithStructural(ctx, targetSHA, sourceSHA, merger)
+	var resolver StructuralResolver
+	if merger != nil {
+		resolver = merger
+	}
+	return r.writeMergeTreeWithResolver(ctx, targetSHA, sourceSHA, resolver, effectiveStructuralMergeMetrics(ctx))
 }
 
-func (r Engine) writeMergeTreeWithStructural(
+func (r Engine) writeMergeTreeWithResolver(
 	ctx context.Context,
 	targetSHA, sourceSHA string,
-	merger *StructuralMerger,
+	resolver StructuralResolver,
+	metrics *StructuralMergeMetrics,
 ) (string, error) {
 	args := r.isolatedMergeConfigArgs(ctx)
 	args = append(args, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", targetSHA, sourceSHA)
@@ -137,10 +148,8 @@ func (r Engine) writeMergeTreeWithStructural(
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
-			if conflictTreeOID, conflictPaths, ok := parseMergeTreeConflictOutput(out); ok {
-				if resolvedOID, resolved := r.tryStructuralResolveTree(ctx, targetSHA, sourceSHA, conflictTreeOID, conflictPaths, merger); resolved {
-					return resolvedOID, nil
-				}
+			if resolvedOID, resolved := r.attemptStructuralResolve(ctx, targetSHA, sourceSHA, out, resolver, metrics); resolved {
+				return resolvedOID, nil
 			}
 			return "", errors.New("обнаружен конфликт при 3-way слиянии; выполните vrn-agent merge-sync")
 		}
@@ -157,75 +166,6 @@ type resolvedTreeBlob struct {
 	path    string
 	mode    string
 	content []byte
-}
-
-func (r Engine) tryStructuralResolveTree(
-	ctx context.Context,
-	targetSHA, sourceSHA, conflictTreeOID string,
-	conflictPaths []string,
-	merger *StructuralMerger,
-) (string, bool) {
-	if merger == nil || !merger.Available() || len(conflictPaths) == 0 {
-		return "", false
-	}
-	for _, relPath := range conflictPaths {
-		if !safeStructuralRelPath(relPath) || !merger.SupportsPath(relPath) {
-			return "", false
-		}
-	}
-	baseSHA, ok := r.uniqueMergeBase(ctx, targetSHA, sourceSHA)
-	if !ok {
-		return "", false
-	}
-
-	resolved := make([]resolvedTreeBlob, 0, len(conflictPaths))
-	for _, relPath := range conflictPaths {
-		item, ok := r.resolveOneConflictBlob(ctx, baseSHA, targetSHA, sourceSHA, relPath, merger)
-		if !ok {
-			return "", false
-		}
-		resolved = append(resolved, item)
-	}
-	return r.writeResolvedMergeTree(ctx, conflictTreeOID, resolved)
-}
-
-func (r Engine) resolveOneConflictBlob(
-	ctx context.Context,
-	baseSHA, targetSHA, sourceSHA, relPath string,
-	merger *StructuralMerger,
-) (resolvedTreeBlob, bool) {
-	oursMode, oursOID, oursFound, oursOK := r.readTreeBlobEntry(ctx, targetSHA, relPath)
-	theirsMode, theirsOID, theirsFound, theirsOK := r.readTreeBlobEntry(ctx, sourceSHA, relPath)
-	if !oursOK || !theirsOK || !oursFound || !theirsFound || oursMode != theirsMode {
-		return resolvedTreeBlob{}, false
-	}
-	_, baseOID, baseFound, baseOK := r.readTreeBlobEntry(ctx, baseSHA, relPath)
-	if !baseOK {
-		return resolvedTreeBlob{}, false
-	}
-
-	var baseBytes []byte
-	if baseFound {
-		var err error
-		baseBytes, err = r.Raw(ctx, "cat-file", "blob", baseOID)
-		if err != nil {
-			return resolvedTreeBlob{}, false
-		}
-	}
-	oursBytes, err := r.Raw(ctx, "cat-file", "blob", oursOID)
-	if err != nil {
-		return resolvedTreeBlob{}, false
-	}
-	theirsBytes, err := r.Raw(ctx, "cat-file", "blob", theirsOID)
-	if err != nil {
-		return resolvedTreeBlob{}, false
-	}
-
-	res, err := merger.TryResolveFile(ctx, relPath, baseBytes, oursBytes, theirsBytes)
-	if err != nil || !res.Resolved {
-		return resolvedTreeBlob{}, false
-	}
-	return resolvedTreeBlob{path: relPath, mode: oursMode, content: res.Content}, true
 }
 
 func (r Engine) uniqueMergeBase(ctx context.Context, targetSHA, sourceSHA string) (string, bool) {
