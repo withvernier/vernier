@@ -63,6 +63,20 @@ func (input MergeBatchRequest) normalizedItems() ([]mergeBatchItem, error) {
 		strings.TrimSpace(input.Target) == "" || !isValidHexSHA40(strings.TrimSpace(input.TargetHead)) {
 		return nil, deskkit.BadRequest("Подтвердите целевую ветку, версию и список веток для пакетного слияния.")
 	}
+	return input.normalizeItemsList()
+}
+
+func (input MergeBatchRequest) normalizedPlanItems() ([]mergeBatchItem, error) {
+	if strings.TrimSpace(input.Repo) == "" || strings.TrimSpace(input.Target) == "" {
+		return nil, deskkit.BadRequest("Укажите проект и целевую ветку для планирования пачки.")
+	}
+	if head := strings.TrimSpace(input.TargetHead); head != "" && !isValidHexSHA40(head) {
+		return nil, deskkit.BadRequest("Некорректный SHA целевой ветки для планирования пачки.")
+	}
+	return input.normalizeItemsList()
+}
+
+func (input MergeBatchRequest) normalizeItemsList() ([]mergeBatchItem, error) {
 	if len(input.Items) > 0 && len(input.Sources) > 0 {
 		return nil, deskkit.BadRequest("Укажите либо items, либо sources для пакетного слияния.")
 	}
@@ -231,7 +245,8 @@ func (a *Service) prepareBatchMerge(
 	}
 	compat := repo.CheckBatchCompatibility(ctx, input.TargetHead, selected)
 	if len(compat.Conflicts) > 0 || len(compat.Compatible) != len(selected) {
-		return empty, formatBatchConflictError(compat)
+		diag := diagnoseBatchCompatFailure(ctx, repo, input.TargetHead, selected)
+		return empty, formatBatchConflictErrorWithDiagnostic(compat, diag)
 	}
 	suite, err := BatchIntegrationSuite(ctx, repo, input.TargetHead, compat.Compatible, data)
 	if err != nil {
@@ -240,10 +255,12 @@ func (a *Service) prepareBatchMerge(
 	transform := merge.DerivedTreeTransform(repo, rules, a.Worker.commandTimeout())
 	verified, verifiedCompat, err := repo.CheckBatchIntegrationWithTransform(ctx, input.TargetHead, selected, suite.ID, transform, suite.Run(repo))
 	if err != nil {
-		return empty, problem(err.Error())
+		diag := diagnoseBatchIntegrationFailure(ctx, repo, input.TargetHead, selected, data, transform)
+		return empty, formatBatchFailureWithDiagnostic(err.Error(), diag)
 	}
 	if len(verifiedCompat.Conflicts) > 0 || len(verifiedCompat.Compatible) != len(selected) {
-		return empty, formatBatchConflictError(verifiedCompat)
+		diag := diagnoseBatchCompatFailure(ctx, repo, input.TargetHead, selected)
+		return empty, formatBatchConflictErrorWithDiagnostic(verifiedCompat, diag)
 	}
 	return preparedBatchMerge{
 		rev:          snap.Rev,
@@ -257,11 +274,7 @@ func (a *Service) prepareBatchMerge(
 }
 
 func selectBatchPlans(livePlans []gitcheck.Integration, input MergeBatchRequest, items []mergeBatchItem) ([]gitcheck.Integration, error) {
-	selected := make([]merge.BatchItem, len(items))
-	for i, item := range items {
-		selected[i] = merge.BatchItem{Source: item.Source, SHA: item.SHA, SyncHead: item.SyncHead}
-	}
-	return merge.SelectBatchPlans(livePlans, merge.BatchInput{Target: input.Target, TargetHead: input.TargetHead, UpdateCheckout: input.UpdateCheckout}, selected)
+	return merge.SelectBatchPlans(livePlans, merge.BatchInput{Target: input.Target, TargetHead: input.TargetHead, UpdateCheckout: input.UpdateCheckout}, toMergeBatchItems(items))
 }
 
 func formatBatchConflictError(compat gitcheck.BatchCompatibility) error {
