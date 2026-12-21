@@ -22,9 +22,53 @@ func TestNormalize(t *testing.T) {
 
 func TestLowRisk(t *testing.T) {
 	for path, want := range map[string]bool{
+		// Docs and OpenSpec changes
 		"DOCS/a.txt": true, "docs-prod/main.go": false, "README.MD": true,
-		"api_test.go": true, "api_test.go.bak": false, "web/test/a.ts": true,
-		"web/testing/app.ts": false, "openspec/changes/a": true, "openspec/specs/a": false,
+		"openspec/changes/a": true, "openspec/specs/a": false,
+
+		// Go
+		"api_test.go": true, "pkg/foo_test.go": true, "api_test.go.bak": false, "_test.go": false,
+
+		// TypeScript / JavaScript
+		"web/src/App.test.ts": true, "web/src/App.test.tsx": true,
+		"src/util.test.js": true, "src/Btn.test.jsx": true,
+		"web/src/App.spec.ts": true, "web/src/App.spec.tsx": true,
+		"src/util.spec.js": true, "src/Btn.spec.jsx": true,
+		"web/src/App.ts": false, "src/util.js": false,
+
+		// Java / Kotlin
+		"src/main/java/OrderTest.java": true, "src/main/java/OrderTests.java": true,
+		"src/main/kotlin/OrderTest.kt": true,
+		"src/main/java/Contest.java":   false, "src/main/java/Latest.java": false,
+		"src/main/kotlin/Latest.kt": false, "src/main/java/Order.java": false,
+
+		// Python
+		"app/test_billing.py": true, "app/billing_test.py": true,
+		"app/billing.py": false, "app/testing.py": false, "app/test_.py": false,
+
+		// Rust / Swift / Ruby
+		"crates/core/src/parser_test.rs": true, "crates/core/src/parser.rs": false,
+		"Sources/AppTests.swift": true, "Sources/App.swift": false,
+		"spec/models/user_spec.rb": true, "app/models/user.rb": false,
+
+		// Standard test directories
+		"web/test/a.ts": true, "web/testing/app.ts": false,
+		"test/helper.go": true, "tests/conftest.py": true,
+		"__tests__/App.js": true, "src/test/resources/fixture.json": true,
+		"pkg/tests/util.rs": true, "web/src/__tests__/setup.ts": true,
+		"test/": true, "tests/": true, "__tests__/": true, "src/test/": true,
+		"src/test.go": false, "src/tests.py": false,
+
+		// Protected perimeter always overrides LowRisk
+		"internal/security/auth_test.go":       false,
+		"internal/hook/guard_test.go":          false,
+		"docs/adr/ADR-0001.md":                 false,
+		"skills/foo/test_bar.py":               false,
+		".agents/tests/a.ts":                   false,
+		".codex/test/a.js":                     false,
+		".git/hooks/pre-commit":                false,
+		"openspec/architecture.yaml":           false,
+		"./web/../internal/security/a_test.go": false,
 	} {
 		if got := LowRisk(path); got != want {
 			t.Errorf("LowRisk(%q) = %t, want %t", path, got, want)

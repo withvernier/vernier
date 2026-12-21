@@ -45,9 +45,13 @@ func parseDerivedPathsConfig(raw []rawDerivedPathConfig) ([]DerivedPathRule, err
 				paths = append(paths, norm)
 			}
 		}
+		regen, err := schedule.ValidateDerivedRegenCommand(r.Regen)
+		if err != nil {
+			return nil, fmt.Errorf("правило derived_paths[%d]: %w", i, err)
+		}
 		rules = append(rules, DerivedPathRule{
 			Paths: paths,
-			Regen: strings.TrimSpace(r.Regen),
+			Regen: regen,
 		})
 	}
 	return rules, nil
@@ -61,11 +65,14 @@ func normalizeDerivedPath(raw string) (string, error) {
 	if strings.HasPrefix(s, "/") {
 		return "", fmt.Errorf("абсолютный путь %q запрещён в derived_paths", raw)
 	}
+	if strings.ContainsAny(s, "*?[]{}") {
+		return "", fmt.Errorf("glob-шаблон %q запрещён в derived_paths", raw)
+	}
 	for seg := range strings.SplitSeq(s, "/") {
 		if seg == ".." {
 			return "", fmt.Errorf("переход '..' запрещён в derived_paths: %q", raw)
 		}
-		if strings.EqualFold(seg, ".git") {
+		if strings.EqualFold(strings.TrimRight(seg, " ."), ".git") {
 			return "", fmt.Errorf("путь %q затрагивает .git и запрещён в derived_paths", raw)
 		}
 	}
@@ -81,7 +88,7 @@ func normalizeDerivedPath(raw string) (string, error) {
 	return cleaned, nil
 }
 
-// ValidateDerivedPaths validates all configured derived_paths rules, rejecting empty paths and traversal.
+// ValidateDerivedPaths validates all configured derived_paths rules, rejecting empty paths, traversal, and unsafe regen commands.
 func (p RiskPolicy) ValidateDerivedPaths() error {
 	for i, rule := range p.DerivedPathRules {
 		if len(rule.Paths) == 0 {
@@ -91,6 +98,9 @@ func (p RiskPolicy) ValidateDerivedPaths() error {
 			if _, err := normalizeDerivedPath(rawPath); err != nil {
 				return fmt.Errorf("правило derived_paths[%d]: %w", i, err)
 			}
+		}
+		if _, err := schedule.ValidateDerivedRegenCommand(rule.Regen); err != nil {
+			return fmt.Errorf("правило derived_paths[%d]: %w", i, err)
 		}
 	}
 	return nil
@@ -152,30 +162,6 @@ func derivedEntryMatches(pattern, target string) bool {
 	}
 	return target == pattern
 }
-func validateDerivedRegenCommand(raw string) (string, error) {
-	cmd := strings.TrimSpace(raw)
-	if cmd == "" || strings.ContainsAny(cmd, "\x00\r\n") {
-		return "", errors.New("некорректная команда regen в derived_paths")
-	}
-	lower := strings.ToLower(cmd)
-	for _, bad := range []string{"sudo ", "sudo\t", "mkfs", "dd if=", ":(){"} {
-		if strings.Contains(lower, bad) {
-			return "", errors.New("небезопасная команда regen в derived_paths")
-		}
-	}
-	for rest := lower; ; {
-		idx := strings.Index(rest, "rm -rf /")
-		if idx < 0 {
-			return cmd, nil
-		}
-		after := rest[idx+len("rm -rf /"):]
-		if after == "" || strings.ContainsAny(after[:1], " \t;|&*") {
-			return "", errors.New("небезопасная команда regen в derived_paths")
-		}
-		rest = after
-	}
-}
-
 func ParseLegacyDerivedMergeRules(raw []byte) ([]schedule.DerivedRule, error) {
 	var doc struct {
 		DerivedPaths []schedule.DerivedRule `yaml:"derived_paths"`
@@ -184,7 +170,7 @@ func ParseLegacyDerivedMergeRules(raw []byte) ([]schedule.DerivedRule, error) {
 		return nil, fmt.Errorf("некорректная секция derived_paths в %s: %w", RepoPolicyRelPath, err)
 	}
 	for i, rule := range doc.DerivedPaths {
-		cmd, err := validateDerivedRegenCommand(rule.Regen)
+		cmd, err := schedule.ValidateDerivedRegenCommand(rule.Regen)
 		if err != nil {
 			return nil, err
 		}

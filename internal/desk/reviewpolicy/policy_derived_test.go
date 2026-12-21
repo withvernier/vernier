@@ -118,6 +118,30 @@ func TestPolicyDerivedPathsValidationErrors(t *testing.T) {
 			name: "git metadata path",
 			yaml: "version: 1\nderived_paths:\n  - paths:\n      - \".git/config\"\n    regen: make sqlc\n",
 		},
+		{
+			name: "glob pattern path",
+			yaml: "version: 1\nderived_paths:\n  - paths:\n      - \"gen/*.pb.go\"\n    regen: buf generate\n",
+		},
+		{
+			name: "empty regen command",
+			yaml: "version: 1\nderived_paths:\n  - paths:\n      - \"gen/proto/\"\n    regen: \"   \"\n",
+		},
+		{
+			name: "sudo regen command",
+			yaml: "version: 1\nderived_paths:\n  - paths:\n      - \"gen/proto/\"\n    regen: \"sudo buf generate\"\n",
+		},
+		{
+			name: "rm rf root regen command",
+			yaml: "version: 1\nderived_paths:\n  - paths:\n      - \"gen/proto/\"\n    regen: \"prisma generate && rm -rf /\"\n",
+		},
+		{
+			name: "command substitution in regen",
+			yaml: "version: 1\nderived_paths:\n  - paths:\n      - \"gen/proto/\"\n    regen: \"buf generate $(whoami)\"\n",
+		},
+		{
+			name: "backtick injection in regen",
+			yaml: "version: 1\nderived_paths:\n  - paths:\n      - \"gen/proto/\"\n    regen: \"buf generate `id`\"\n",
+		},
 	}
 
 	for _, tc := range cases {
@@ -145,5 +169,61 @@ func TestPolicyDerivedPathsValidationErrors(t *testing.T) {
 	}
 	if err := emptyRulePol.ValidateDerivedPaths(); err == nil {
 		t.Fatal("ValidateDerivedPaths() expected empty paths error, got nil")
+	}
+
+	unsafeRegenPol := RiskPolicy{
+		DerivedPathRules: []DerivedPathRule{
+			{Paths: []string{"gen/proto/"}, Regen: "sudo buf generate"},
+		},
+	}
+	if err := unsafeRegenPol.ValidateDerivedPaths(); err == nil {
+		t.Fatal("ValidateDerivedPaths() expected unsafe regen error, got nil")
+	}
+}
+
+func TestPolicyDerivedPathsThirdPartyGenerators(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`
+version: 1
+profile: standard
+derived_paths:
+  - paths:
+      - "gen/proto/"
+    regen: "buf generate"
+  - paths:
+      - "src/generated/"
+      - "prisma/client.ts"
+    regen: "prisma generate"
+`)
+	pol, err := ParsePolicyYAML(raw)
+	if err != nil {
+		t.Fatalf("ParsePolicyYAML: %v", err)
+	}
+	if err := pol.ValidateDerivedPaths(); err != nil {
+		t.Fatalf("ValidateDerivedPaths: %v", err)
+	}
+	wantFlat := []string{"gen/proto/", "src/generated/", "prisma/client.ts"}
+	if got := pol.DerivedPaths(); !slices.Equal(got, wantFlat) {
+		t.Fatalf("DerivedPaths() = %v, want %v", got, wantFlat)
+	}
+	rule, ok := pol.MatchDerivedRule("gen/proto/orders/v1/orders.pb.go")
+	if !ok || rule.Regen != "buf generate" {
+		t.Fatalf("MatchDerivedRule(proto) = (%+v, %v), want buf generate", rule, ok)
+	}
+	rule, ok = pol.MatchDerivedRule("src/generated/index.ts")
+	if !ok || rule.Regen != "prisma generate" {
+		t.Fatalf("MatchDerivedRule(prisma dir) = (%+v, %v), want prisma generate", rule, ok)
+	}
+	rule, ok = pol.MatchDerivedRule("prisma/client.ts")
+	if !ok || rule.Regen != "prisma generate" {
+		t.Fatalf("MatchDerivedRule(prisma file) = (%+v, %v), want prisma generate", rule, ok)
+	}
+	if pol.IsDerivedPath("proto/orders/v1/orders.proto") {
+		t.Fatal("source proto file must not match derived_paths")
+	}
+	mergeRules, err := ParseLegacyDerivedMergeRules(raw)
+	if err != nil || len(mergeRules) != 2 {
+		t.Fatalf("ParseLegacyDerivedMergeRules = (%+v, %v), want 2 rules", mergeRules, err)
 	}
 }

@@ -110,3 +110,30 @@ func TestBootstrapFailures(t *testing.T) {
 		t.Fatal("copy left behind", err)
 	}
 }
+
+func TestPortableCPLookupAndFlags(t *testing.T) {
+	if got := cpCopyFlags("darwin"); got != "-cRP" {
+		t.Fatalf("cpCopyFlags(darwin) = %q, want -cRP", got)
+	}
+	if got := cpCopyFlags("linux"); got != "-a" {
+		t.Fatalf("cpCopyFlags(linux) = %q, want -a", got)
+	}
+	if got := cpCopyFlags("freebsd"); got != "-RP" {
+		t.Fatalf("cpCopyFlags(freebsd) = %q, want -RP", got)
+	}
+
+	fakeBin := t.TempDir()
+	fakeCP := filepath.Join(fakeBin, "cp")
+	if err := os.WriteFile(fakeCP, []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", fakeBin)
+	if got := lookupCP(); got != fakeCP {
+		t.Fatalf("lookupCP() with custom PATH = %q, want %q", got, fakeCP)
+	}
+
+	t.Setenv("PATH", "")
+	if got := lookupCP(); got != "/bin/cp" {
+		t.Fatalf("lookupCP() with empty PATH = %q, want /bin/cp", got)
+	}
+}
