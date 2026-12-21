@@ -49,7 +49,35 @@ type waveStatusOutput struct {
 	Body WaveStatusResponse
 }
 
+type wavePlanInput struct {
+	Body WavePlanRequest
+}
+
+type wavePlanOutput struct {
+	Body WavePlanResponse
+}
+
 func RegisterWaveAPI(api huma.API, service WaveService) {
+	huma.Register(api, huma.Operation{
+		OperationID:      "post-wave-plan",
+		Method:           http.MethodPost,
+		Path:             "/api/waves/plan",
+		Summary:          "Preview wave DAG layers, path overlaps, and Shared Convention Block without mutating state",
+		MaxBodyBytes:     deskkit.MaxAPIBodyBytes,
+		SkipValidateBody: true,
+		Errors: []int{
+			http.StatusBadRequest,
+			http.StatusForbidden,
+			http.StatusInternalServerError,
+		},
+	}, func(_ context.Context, in *wavePlanInput) (*wavePlanOutput, error) {
+		resp, err := PlanWave(in.Body)
+		if err != nil {
+			return nil, deskkit.MapAPIError(err)
+		}
+		return &wavePlanOutput{Body: resp}, nil
+	})
+
 	huma.Register(api, huma.Operation{
 		OperationID:      "post-wave-spawn",
 		Method:           http.MethodPost,

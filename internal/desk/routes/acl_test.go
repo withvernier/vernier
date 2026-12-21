@@ -50,3 +50,23 @@ func TestMergeBatchPlanACLOperatorOnly(t *testing.T) {
 		t.Fatal("expected reserved boundary error when granting agent access to /api/git/merge-batch/plan")
 	}
 }
+
+func TestWavePlanACLOperatorAndAgent(t *testing.T) {
+	reg := DefaultACLRegistry()
+	for _, role := range []deskkit.PrincipalRole{
+		deskkit.RoleOperator,
+		deskkit.RoleAgent,
+		deskkit.RoleConnector,
+		deskkit.RoleUnknown,
+	} {
+		allowed, matched := reg.Authorize(role, http.MethodPost, "/api/waves/plan")
+		wantAllowed := role == deskkit.RoleOperator || role == deskkit.RoleAgent
+		if !matched || allowed != wantAllowed {
+			t.Fatalf("POST /api/waves/plan role=%s: matched=%v allowed=%v, want matched=true allowed=%v",
+				role, matched, allowed, wantAllowed)
+		}
+		if reg.CanAccess(role, http.MethodPut, "/api/waves/plan") || reg.CanAccess(role, http.MethodDelete, "/api/waves/plan") {
+			t.Fatalf("PUT/DELETE /api/waves/plan must be denied for role=%s", role)
+		}
+	}
+}
