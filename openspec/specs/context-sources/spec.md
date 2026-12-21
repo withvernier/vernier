@@ -24,11 +24,11 @@ Desk SHALL сохранять связь критерия с выбранной 
 
 ### Requirement: Поиск в пределах выбранной области
 
-Для явного запроса поиска Desk SHALL ограничивать выдачу подтверждёнными документами локального репозитория проекта (встроенный PG17 гибридный RAG или локальный Okapi BM25 fallback) без обращения к внешним демонам OpenViking и CTX Hub. Валидация URI `viking://resources/` SHALL блокировать path traversal и выход за пределы области, а ответ поиска не меняет решение по плану.
+Для явного запроса поиска Desk SHALL ограничивать выдачу подтверждёнными документами локального репозитория проекта (встроенный PG17 гибридный RAG или локальный Okapi BM25 fallback) без обращения к внешним демонам OpenViking и CTX Hub. Валидация канонического URI `vernier://resources/` (с обратной совместимостью чтения `viking://resources/`) SHALL блокировать path traversal и выход за пределы области, а ответ поиска не меняет решение по плану.
 
 #### Scenario: Валидация локального запроса и границ URI
 
-- **WHEN** клиент передаёт поисковый запрос или URI ресурса `viking://resources/` с попыткой выхода за область или некорректным форматом
+- **WHEN** клиент передаёт поисковый запрос или URI ресурса `vernier://resources/` (либо устаревший `viking://resources/`) с попыткой выхода за область или некорректным форматом
 - **THEN** валидация отклоняет небезопасные URI и некорректные запросы без чтения файлов вне границ проекта
 - Test: `internal/rag/search_types_test.go#TestValidateResourceURIPathTraversal`
 
@@ -201,7 +201,7 @@ Desk SHALL поддерживать встроенный автономный г
 
 ### Requirement: Вывод внешнего OpenViking SDK и CTX Hub из контура поиска (ADR-0026)
 
-Desk и `agentcli` SHALL выполнять поиск и локальную навигацию `viking://resources/git/local-.../` исключительно по встроенному гибридному RAG в PostgreSQL 17 (`internal/rag` + `searchHybridLocal`) и локальному Okapi BM25 fallback без внешней зависимости `github.com/volcengine/OpenViking/sdk/go` и без вызовов подпроцесса CTX Hub (`ctx search`).
+Desk и `agentcli` SHALL выполнять поиск и локальную навигацию по каноническому URI `vernier://resources/` (с обратной совместимостью чтения `viking://resources/`) исключительно через встроенный гибридный RAG в PostgreSQL 17 (`internal/rag` + `searchHybridLocal`) и локальный Okapi BM25 fallback без внешней зависимости `github.com/volcengine/OpenViking/sdk/go`, без приоритета удалённого `VRN_OV_URL` и без вызовов подпроцесса CTX Hub (`ctx search`), замещая исторические положения о Hub и OpenViking согласно [ADR-0026](../../../docs/adr/ADR-0026-embedded-pg17-rag-replaces-openviking.md).
 
 #### Scenario: Локальный поиск и отказ от удалённых ресурсов OpenViking
 
@@ -243,7 +243,7 @@ Desk и `gitcheck` SHALL индексировать документы целе�
 
 ### Requirement: Эпистемические утверждения (claims), пакетное чтение Git и защита зон/blobs
 
-Desk (`claims_state.go`, `claims_store.go`, `claims_http.go`, `zones.go`, `api_zones.go`) SHALL оценивать актуальность утверждений пакетным снимком Git, переводить утверждение в `stale_input` при удалении исходного файла, требовать доверенного свидетельства (`ev.Integrity == "trusted"`) для статуса `verified`, не считать `draft_link` подтверждением и жёстко изолировать `private`-зону, `/api/blobs` и источник `receiveID` от агента.
+Desk (`internal/desk/knowledge/`, включая `claims_state.go`, `claims_store.go`, `api_claims.go`, а также `zones.go` и `api_zones.go`) SHALL оценивать актуальность утверждений пакетным снимком Git, переводить утверждение в `stale_input` при удалении исходного файла, требовать доверенного свидетельства (`ev.Integrity == "trusted"`) для статуса `verified`, не считать `draft_link` подтверждением и жёстко изолировать `private`-зону, `/api/blobs` и источник `receiveID` от агента.
 
 #### Scenario: Инвалидация при удалении файла, пакетный снимок Git и запрет верификации через draft_link или untrusted
 
@@ -321,12 +321,12 @@ Desk SHALL хранить операторскую политику обязат
 
 ### Requirement: Встроенный конвейер гибридного RAG (internal/rag, ADR-0026)
 
-Пакет `internal/rag` SHALL выполнять безопасное сканирование каталогов репозитория, структурированный чанкинг с оглавлением и чтением разделов, слияние лексического и векторного поиска через RRF и деградировать к безопасному fallback при сбое или таймауте локального реранкера или llama-рантайма.
+Пакет `internal/rag` SHALL пропускать символические ссылки, скрытые каталоги, бинарные и превышающие лимит размера файлы при сканировании репозитория, выполнять структурированный чанкинг с оглавлением и чтением разделов, объединять лексический и векторный поиск через RRF и при сбое или таймауте локального реранкера или llama-рантайма возвращать исходную лексическую/RRF выдачу без отказа запроса.
 
-#### Scenario: Безопасное сканирование, чанкинг, RRF и деградация реранкера и llama-рантайма
+#### Scenario: Фильтрация путей при сканировании, чанкинг, RRF и возврат лексической выдачи при сбое реранкера или llama-рантайма
 
 - **WHEN** `internal/rag` сканирует дерево файлов, строит оглавление и чанки, объединяет ранги через RRF либо сталкивается со сбоем или таймаутом реранкера или llama-процесса
-- **THEN** исключаются небезопасные пути, разделы читаются точно по оглавлению, RRF объединяет выдачу, а сбой реранкера или llama деградирует к безопасному fallback без потери поиска
+- **THEN** символические ссылки, скрытые каталоги и бинарные файлы исключаются, разделы читаются точно по оглавлению, RRF объединяет выдачу, а сбой реранкера или llama возвращает исходный ранжированный список без ошибки поиска
 - Test: `internal/rag/rag_test.go#TestScanDirSafetyAndExclusions`
 - Test: `internal/rag/rag_test.go#TestChunkerTOCAndReadSection`
 - Test: `internal/rag/rag_test.go#TestMemoryVectorIndexAndFuseRRF`
@@ -383,7 +383,7 @@ Desk SHALL хранить операторскую политику обязат
 
 ### Requirement: Карантинный канал научного знания к arXiv и OpenAlex с защитой от SSRF, DNS-rebinding, редиректов, XXE и DoS
 
-На этапе реализации C3 система SHALL изолировать исходящие запросы к научным API в C4-компоненте `research` (`desk -> research -> security`, `research -> scholarly-apis`), разрешая исключительно `https://export.arxiv.org` и `https://api.openalex.org` на порту `443`, проверяя целевой IP в `net.Dialer.Control` против loopback/RFC1918/link-local/ULA/multicast, запрещая HTTP-редиректы, разбирая arXiv Atom XML со `Strict = true` и пустой таблицей `Entity`, ограничивая размер ответа `<= 2 MiB` и применяя token-bucket rate limiter и `per-page <= 25` для OpenAlex.
+На этапе реализации C3 система SHALL изолировать исходящие запросы к научным API в C4-компоненте `research` (`desk -> research -> security`, `research -> arxiv`, `research -> openalex`), разрешая исключительно `https://export.arxiv.org` и `https://api.openalex.org` на порту `443`, проверяя целевой IP в `net.Dialer.Control` против loopback/RFC1918/link-local/ULA/multicast, запрещая HTTP-редиректы, разбирая arXiv Atom XML со `Strict = true` и пустой таблицей `Entity`, ограничивая размер ответа `<= 2 MiB` и применяя token-bucket rate limiter и `per-page <= 25` для OpenAlex.
 
 #### Scenario: Блокировка SSRF, DNS-rebinding и HTTP-редиректа вне allowlist
 
@@ -413,3 +413,40 @@ Desk SHALL хранить операторскую политику обязат
 - **WHEN** результат эфемерного хода Шефа или карточка ссылается на `arxiv_id` или `doi`, отсутствующие в таблице `research_paper`
 - **THEN** Citation Grounding Gate отклоняет неподтверждённую цитату и не допускает её публикацию как верифицированного основания
 - Test: `internal/research/client_test.go#TestCitationGroundingGate`
+
+### Requirement: Универсальный операторский поиск POST /api/search/universal и мост macOS Spotlight
+
+Desk SHALL предоставлять операторский маршрут `POST /api/search/universal` (используемый в том числе нативным macOS Spotlight bridge `window.__vernierSpotlight`), объединяющий выдачу репозитория, задач, писем, недавних файлов кода и локального RAG с дедупликацией и ранжированием по авторитетности источника, отклоняя вызовы не-операторов с HTTP 403 и исключая приватные источники из MCP.
+
+#### Scenario: Единая выдача, операторская граница и защита приватных источников в POST /api/search/universal
+
+- **WHEN** оператор выполняет запрос к `POST /api/search/universal`, агент пытается вызвать этот маршрут, либо MCP запрашивает поиск при наличии приватных записей
+- **THEN** оператор получает дедуплицированную выдачу из всех источников с приоритетом авторитетных документов, запрос агента отклоняется с HTTP 403, а приватные источники не попадают в MCP
+- Test: `internal/desk/orchestration/intake/universal_search_test.go#TestUniversalSearchOperatorOnly`
+- Test: `internal/desk/orchestration/intake/universal_search_test.go#TestUniversalSearchUnifiedSourcesAndDedupe`
+- Test: `internal/desk/orchestration/intake/universal_search_test.go#TestUniversalSearchAuthorityRankingAndNoiseFilter`
+- Test: `internal/desk/orchestration/intake/universal_search_test.go#TestUniversalSearchPrivateSourcesStayOutOfMCP`
+
+### Requirement: HTTP API локального RAG (/api/rag/sources, /api/rag/reindex, /api/rag/search, /api/rag/read)
+
+Desk SHALL предоставлять HTTP-маршруты управления и чтения встроенного локального RAG (`/api/rag/sources`, `/api/rag/reindex`, `/api/rag/search`, `/api/rag/read`), ограничивая изменение источников и переиндексацию ролью `operator` (HTTP 403 для `agent`), валидируя параметры запроса и URI до обращения к рантайму и соблюдая изоляцию taint.
+
+#### Scenario: Ролевые границы ACL, валидация параметров и сквозная индексация/поиск/чтение в /api/rag/*
+
+- **WHEN** агент пытается вызвать `POST/DELETE /api/rag/sources` или `POST /api/rag/reindex`, клиент передаёт некорректные параметры `limit`/`max_bytes`, либо оператор регистрирует источник, запускает переиндексацию и выполняет поиск и чтение
+- **THEN** мутирующие маршруты отклоняют агента с HTTP 403, некорректные параметры отклоняются до обращения к рантайму, а оператор и агент читают проиндексированные фрагменты по `GET /api/rag/search` и `GET /api/rag/read` с соблюдением taint
+- Test: `internal/desk/orchestration/search/rag_test.go#TestRAGRoleACLBoundaries`
+- Test: `internal/desk/orchestration/search/rag_test.go#TestRAGEndToEndIndexSearchHybridBackfillReadAndTaint`
+- Test: `internal/desk/knowledge/rag_http_test.go#TestRAGRejectsInvalidRequestsBeforeRuntimeAccess`
+
+### Requirement: Правила mergepolicy с фильтрацией по путям (paths-scoped)
+
+Пакет `internal/desk/mergepolicy` SHALL разбирать необязательный список glob-шаблонов `paths` в правилах проверок слияния, отклоняя пустые, абсолютные, некорректные и содержащие `..` шаблоны, и применять `MatchesPaths` fail-closed при пустом или неизвестном списке изменённых файлов.
+
+#### Scenario: Разбор paths-scoped правил, отклонение небезопасных шаблонов и сопоставление MatchesPaths
+
+- **WHEN** `mergepolicy.Parse` загружает политику с допустимыми и некорректными шаблонами `paths`, а `Check.MatchesPaths` проверяет изменённые файлы коммита
+- **THEN** корректные glob-шаблоны нормализуются и сопоставляют только затронутые файлы, небезопасные шаблоны отклоняют политику целиком, а пустой список файлов активирует проверку fail-closed
+- Test: `internal/desk/mergepolicy/parse_test.go#TestParsePathsScopedChecks`
+- Test: `internal/desk/mergepolicy/parse_test.go#TestParseRejectsInvalidPaths`
+- Test: `internal/desk/mergepolicy/parse_test.go#TestCheckMatchesPaths`

@@ -46,7 +46,7 @@ Desk SHALL привязывать новое письмо без явной св
 
 #### Scenario: Повтор одного номера
 
-- **WHEN** тема и тело письма содержат один и тот же известный номер CTX
+- **WHEN** тема и тело письма содержат один и тот же известный номер VRN-N
 - **THEN** письмо связано с этой задачей, его исходная отметка приватности сохранена
 - Test: `internal/desk/http_test.go#TestDeskPostgres`
 
@@ -142,14 +142,14 @@ Desk SHALL импортировать поддерживаемые файлы EM
 - Test: `web/test/use-desk-data.test.ts#handles named event: update frames, ignores kind=connected, debounces bursts, and scopes /api/knowledge`
 - Test: `web/test/use-desk-data.test.ts#advances rev sequentially across batch decideItems (server rev + increment fallback)`
 
-### Requirement: Sliding Desk, пять бесрамочных оверлеев, единый композер и тема Quiet Luxury
+### Requirement: Sliding Desk, пять бесрамочных оверлеев, единый композер, 12 OKLCH-тем и 9 локалей
 
-Веб-интерфейс Почты SHALL работать в архитектуре Sliding Desk с пятью бесрамочными размытыми оверлеями (`Обзор O`, `Сегодня S`, `Знания B`, `Граф G`, `Поиск ⌘K`), единым нижним композером с сохранением черновика по проекту, единой поддержкой горячих клавиш в английской и русской раскладках и светлой/тёмной темой OKLCH Quiet Luxury.
+Веб-интерфейс Почты SHALL работать в архитектуре Sliding Desk с пятью бесрамочными оверлеями `DeskOverlayStage` (`Обзор O`, `Чат с агентом M`, `Сегодня S` на базе `TodayShiftOverlay`, `Знания B`, `Граф G`; веб-оверлей «Поиск ⌘K» удалён в `535f44d`, а глобальный поиск обслуживается нативным macOS Spotlight через `window.__vernierSpotlight`), единым нижним композером с сохранением черновика по проекту, нормализацией горячих клавиш EN/RU, 12 OKLCH-темами (5 светлых + 7 тёмных) и 9 локалями.
 
 #### Scenario: Пять бесрамочных размытых оверлеев и раскладки EN/RU
 
-- **WHEN** разработчик открывает оверлеи `Обзор (O)`, `Сегодня (S)`, `Знания (B)`, `Граф (G)` или `Поиск (⌘K)` с клавиатуры в английской или русской раскладке
-- **THEN** все пять бесрамочных размытых панелей `DeskOverlayStage` рендерятся корректно поверх стола, а сочетания клавиш нормализуются одинаково для EN и RU раскладок
+- **WHEN** разработчик открывает оверлеи `DeskOverlayStage` (`Обзор O`, `Чат с агентом M`, `Сегодня S`, `Знания B`, `Граф G`) с клавиатуры в английской или русской раскладке
+- **THEN** все пять бесрамочных размытых панелей `DeskOverlayStage` рендерятся поверх стола, а сочетания клавиш нормализуются одинаково для EN и RU раскладок
 - Test: `web/test/ui-smoke.test.tsx#renders all 5 blurred DeskOverlayStage panels (expose, today, knowledge, graph, search)`
 - Test: `web/test/ergonomics-and-theme.test.ts#normalizes keyboard shortcuts identically across English and Russian layouts`
 
@@ -159,12 +159,13 @@ Desk SHALL импортировать поддерживаемые файлы EM
 - **THEN** черновик ответа сохраняется в пределах проекта и очищается после опустошения или отправки
 - Test: `web/test/thread.test.ts#persists reply drafts per project across simulated reload and clears empty drafts`
 
-#### Scenario: Светлая и тёмная тема Quiet Luxury OKLCH и метки L1–L4
+#### Scenario: 12 OKLCH-тем (5 светлых + 7 тёмных), 9 локалей и метки A0–A4
 
-- **WHEN** пользователь переключает светлую/тёмную тему или просматривает приоритеты L1–L4 и возраст ожидания
-- **THEN** поверхность и токены C4/L1–L4/риска заданы в перцептивной шкале OKLCH в обеих темах с достаточным контрастом
+- **WHEN** пользователь выбирает одну из 12 OKLCH-тем (5 светлых и 7 тёмных) или 9 локалей, либо просматривает приоритеты гейтов A0–A4 и возраст ожидания
+- **THEN** поверхность и токены C4/гейтов/риска заданы в перцептивной шкале OKLCH во всех светлых и тёмных темах, а 9 локалей и 12 тем доступны без устаревших терминов L0–L4
 - Test: `web/test/ergonomics-and-theme.test.ts#defines OKLCH perceptual surface ladder and C4 tokens in both light and dark modes`
 - Test: `web/test/ergonomics-and-theme.test.ts#formats wait age urgency and exposes semantic L1-L4 and risk tokens`
+- Test: `web/test/onboarding.test.tsx#renders all 9 locales, all 12 themes, A0/A1/A2 selector, locked A3 invariant, and zero L0-L4 gate terms`
 
 ### Requirement: Глубокие ссылки, канонические листы и нити DeskFlowLines
 
@@ -289,9 +290,9 @@ Desk SHALL импортировать поддерживаемые файлы EM
 - Test: `web/test/ergonomics-and-theme.test.ts#defines OKLCH perceptual surface ladder and C4 tokens in both light and dark modes`
 - Test: `internal/openspec/refresh_test.go#TestBrowserAndBackgroundKnowledge`
 
-### Requirement: Внеполосные сигналы Git · main (OOB Git Watcher), проверка дрейфа, «Сегодня» и Collision Radar
+### Requirement: Внеполосные сигналы Git · main (OOB Git Watcher), проверка дрейфа и Collision Radar
 
-Сервер `vrn-desk` SHALL отслеживать прямые коммиты в целевую ветку, выполненные в обход `ctx merge`, инициализируя курсор при первом запуске без исторического спама, фиксировать затронутые C4/OpenSpec/ADR и пересечения с активными задачами, предоставлять маршрут `POST /api/oob/{id}/check-drift` и передавать сигналы `channel="git"` в Почту Sliding Desk (`Git · main`, Task Picker, блок OOB в оверлее «Сегодня», структурные рёбра `git_oob_watcher` и `concurrent_touch` в `RealityGraph` и Collision Radar) согласно [ADR-0017](../../../docs/adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md).
+Сервер `vrn-desk` SHALL отслеживать прямые коммиты в целевую ветку, выполненные в обход локального слияния A4 `vrn`, инициализируя курсор при первом запуске без исторического спама, фиксировать затронутые C4/OpenSpec/ADR и пересечения с активными задачами, предоставлять маршрут `POST /api/oob/{id}/check-drift` и передавать сигналы `channel="git"` в Почту Sliding Desk (`Git · main`, Task Picker, Поток, структурные рёбра `git_oob_watcher` и `concurrent_touch` в `RealityGraph` и Collision Radar) согласно [ADR-0017](../../../docs/adr/ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md).
 
 #### Scenario: Первичная инициализация курсора, фиксация прямого коммита и POST /api/oob/{id}/check-drift
 
@@ -300,10 +301,10 @@ Desk SHALL импортировать поддерживаемые файлы EM
 - Test: `internal/desk/orchestration/integration/oob_git_test.go#TestOOBFirstRunCursorNoHistoricalSpam`
 - Test: `internal/desk/orchestration/integration/oob_git_test.go#TestOOBDirectCommitImpactDriftAndResolution`
 
-#### Scenario: Проекция Git · main в Почте, блоке «Сегодня» и рёбра OOB / Collision Radar в RealityGraph
+#### Scenario: Проекция Git · main в Почте и рёбра OOB / Collision Radar в RealityGraph
 
 - **WHEN** клиент Sliding Desk получает внеполосный сигнал `channel="git"` и записи `oob_commits` с путями и расхождениями
-- **THEN** адаптер `use-desk-data` отображает метку `Git · main`, проецирует `oob_commits` и `session_mode` активного запуска для Потока и «Сегодня», а `RealityGraph` выпускает структурные рёбра `git_oob_watcher` к затронутым C4/OpenSpec/ADR и рёбра `concurrent_touch` в Collision Radar против пересекающихся активных задач
+- **THEN** адаптер `use-desk-data` отображает метку `Git · main`, проецирует `oob_commits` и `session_mode` активного запуска для Потока, а `RealityGraph` выпускает структурные рёбра `git_oob_watcher` к затронутым C4/OpenSpec/ADR и рёбра `concurrent_touch` в Collision Radar против пересекающихся активных задач
 - Test: `web/test/use-desk-data.test.ts#maps channel='git' to 'Git · main' / branch, projects oob_commits (paths, discrepancy), and propagates active run session_mode`
 - Test: `web/test/reality-graph.test.ts#emits structural git_oob_watcher signal->C4/OpenSpec/ADR edges and concurrent_touch Collision Radar edges against overlapping active tasks`
 
@@ -320,14 +321,14 @@ Desk SHALL принимать внешние обращения через `POST
 - Test: `internal/desk/orchestration/intake/import_test.go#TestSanitizeImportedEMLQuarantinesDangerousMail`
 - Test: `internal/desk/transaction/criterion_test.go#TestLetterCriterionPrivacyEMLAndNoAutoApprove`
 
-### Requirement: Брендинг Vernier Sliding Desk, ключи задач VRN-N и разделение L4-слияния и карантина
+### Requirement: Брендинг Vernier Sliding Desk, ключи задач VRN-N и разделение A4-слияния и карантина
 
-Веб-интерфейс и сервер SHALL использовать бренд **Vernier Sliding Desk**, идентификаторы задач `VRN-N` (с идемпотентной SQL-миграцией `015_rebrand_vrn_task_keys.sql`), передавать флаг `cleanup_worktree` и обнаруживать `409`-конфликты при пакетном L4-слиянии, не помечать существующие рабочие задачи как карантинные из-за прикреплённых внешних писем и поддерживать снятие оспоренного утверждения с заменой активного `contradicts`-свидетельства.
+Веб-интерфейс и сервер SHALL использовать бренд **Vernier Sliding Desk**, идентификаторы задач `VRN-N` (с идемпотентной SQL-миграцией `015_rebrand_vrn_task_keys.sql`), передавать флаг `cleanup_worktree` и обнаруживать `409`-конфликты при пакетном A4-слиянии, не помечать существующие рабочие задачи как карантинные из-за прикреплённых внешних писем и поддерживать снятие оспоренного утверждения с заменой активного `contradicts`-свидетельства.
 
-#### Scenario: Ключи VRN-N, разделение карантина и L4-слияния, снятие противоречия утверждения
+#### Scenario: Ключи VRN-N, разделение карантина и A4-слияния, снятие противоречия утверждения
 
-- **WHEN** Desk мигрирует проект, клиент выполняет L4-слияние с `cleanup_worktree`, открывает задачу с прикреплённым внешним письмом или снимает оспоренное утверждение
-- **THEN** задачи используют ключи `VRN-N`, существующая задача не блокируется карантином внешнего письма, L4-слияние передаёт `cleanup_worktree` и обрабатывает `409`, а снятие противоречия замещает активное `contradicts`-свидетельство перед добавлением `supports`
+- **WHEN** Desk мигрирует проект, клиент выполняет A4-слияние с `cleanup_worktree`, открывает задачу с прикреплённым внешним письмом или снимает оспоренное утверждение
+- **THEN** задачи используют ключи `VRN-N`, существующая задача не блокируется карантином внешнего письма, A4-слияние передаёт `cleanup_worktree` и обрабатывает `409`, а снятие противоречия замещает активное `contradicts`-свидетельство перед добавлением `supports`
 - Test: `internal/desk/http_test.go#TestDeskPostgres`
 - Test: `web/test/use-desk-data.test.ts#forwards cleanup_worktree in executeDecideItemsBatch L4 merge payloads and detects 409 conflicts`
 - Test: `web/test/use-desk-data.test.ts#supersedes active contradicts evidence before posting supports when clearing a contradicted claim`
@@ -348,20 +349,20 @@ Desk SHALL хранить раздельные постоянные иденти
 
 ### Requirement: Устойчивый расчёт разблокировки по вариантам ответа
 
-Desk SHALL рассчитывать разблокируемые задачи и причины отдельно по каждому варианту ответа L1 с сохранением порядка, вычислять итоговое число разблокировок по лучшему варианту и исключать задачи, удерживаемые другими активными блокерами.
+Desk SHALL рассчитывать разблокируемые задачи и причины отдельно по каждому варианту ответа A1 с сохранением порядка, вычислять итоговое число разблокировок по лучшему варианту и исключать задачи, удерживаемые другими активными блокерами.
 
 #### Scenario: Разблокировка по вариантам ответа и исключение задач с другими блокерами
 
-- **WHEN** вопрос L1 имеет несколько вариантов с разными списками зависимых задач и часть задач имеет дополнительные блокеры
+- **WHEN** вопрос A1 имеет несколько вариантов с разными списками зависимых задач и часть задач имеет дополнительные блокеры
 - **THEN** для каждого варианта сохраняются точные причины и порядок, сводный счётчик отражает максимальный вариант, а задачи с прочими блокерами не засчитываются как разблокированные
 - Test: `internal/desk/orchestration/mail/unblocks_options_test.go#TestUnblocksOptionReasons`
 - Test: `internal/desk/orchestration/mail/unblocks_options_test.go#TestUnblocksOptionUnion`
 - Test: `internal/desk/orchestration/mail/unblocks_test.go#TestUnblocksScenarioAndBlockers`
 - Test: `internal/desk/orchestration/mail/unblocks_test.go#TestUnblocksOptionDependentAndMultiPartResult`
 
-### Requirement: Явное утверждение плана при принятии предложения
+### Requirement: Явное утверждение плана при принятии предложения и автоприём доверенных A1-предложений
 
-Desk SHALL утверждать план в команде take только при явном approve_plan=true. Доверие к источнику само по себе не выражает согласия с планом.
+Desk SHALL утверждать план в команде `take` только при явном `approve_plan=true`, а при `chief_enabled == false` и `control_level >= a1` SHALL автоматически принимать доверенные локальные низкорисковые A1-предложения (и автоутверждать приложенный зелёный черновик плана при `control_level >= a2`), сохраняя вопросы `ask` и недоверенные/периметровые предложения fail-closed.
 
 #### Scenario: Раздельное принятие и утверждение плана, доверие к письму, явные строки, группы и предпросмотр Desk
 
@@ -371,6 +372,12 @@ Desk SHALL утверждать план в команде take только п�
 - **AND** группа, приватное письмо или недоверенный источник не дают утверждать встроенный черновик даже при true
 - Test: `internal/desk/orchestration/intake/proposal_plan_test.go#TestProposalPlanOneClickTake`
 - Test: `internal/desk/orchestration/intake/proposal_plan_test.go#TestProposalPlanUntrustedTakeDoesNotAutoApprove`
+
+#### Scenario: Автоприём доверенных локальных A1-предложений при chief_enabled=false и гейтах a1/a2
+
+- **WHEN** `chief_enabled == false` и поступает доверенное локальное низкорисковое A1-предложение на `control_level == a1` либо `a2`, а также недоверенное/периметровое предложение или вопрос `ask`
+- **THEN** на `a1` доверенное предложение принимается автоматически с черновиком плана в ревью, на `a2` приложенный зелёный черновик плана автоутверждается, а недоверенные/периметровые предложения и вопросы `ask` остаются в ожидании
+- Test: `internal/desk/orchestration/coordination/autonomy_control_test.go#TestProposalAutoAcceptA1AndA2Gates`
 
 ### Requirement: Structured Worker Recommendations on vrn agent ask
 
@@ -390,7 +397,7 @@ Components `agent`, `desk`, and `model` SHALL support optional `-recommend` and 
 
 ### Requirement: Full Visibility and 1-Click Reversibility Across Control Bar, Chat, Stream, and EntitySheet
 
-Components `ui-desk`, `ui-hq`, `ui-api`, `ui-kit`, and `macos-shell` SHALL render the Operator-only top-bar Control Level switcher (`A0 | A1 | A2 | A4` with `A3` locked), inline `gate_decision` cards in Chief Coordinator chat, and Coordinator attribution badges with 1-click Override, Veto, and Undo controls on Task Stream and EntitySheet items.
+Components `ui-desk`, `ui-hq`, `ui-api`, `ui-kit`, and `macos-shell` SHALL render the Operator-only top-bar Control Level switcher exposing all 5 levels (`A0 | A1 | A2 | A3 | A4`) with the mandatory `A0` machine-checks invariant, inline `gate_decision` cards in Chief Coordinator chat, and Coordinator attribution badges with 1-click Override, Veto, and Undo controls on Task Stream and EntitySheet items.
 
 #### Scenario: Delegated decision renders attribution badge and 1-click Override control
 - **WHEN** Chief Coordinator executes an `A1` or `A2` `gate_decision` card (`status == "auto_executed"`)
@@ -398,7 +405,46 @@ Components `ui-desk`, `ui-hq`, `ui-api`, `ui-kit`, and `macos-shell` SHALL rende
 - Test: `web/test/control-level-and-gate-decisions.test.tsx#renders auto_executed gate_decision cards in Chat and HQ Cards with gate badge, rationale, and 1-click Override`
 - Test: `web/test/control-level-and-gate-decisions.test.tsx#wires Veto for veto_pending A4 cards, Undo for merged A4 cards, and hides buttons once overridden`
 
-#### Scenario: Top-bar Control Level switcher omits A3 and updates server setting
-- **WHEN** the Operator views the Sliding Desk top bar and selects `A1` in the `A0 | A1 | A2 | A4` switcher
-- **THEN** the switcher exposes only `A0`, `A1`, `A2`, and `A4` (showing `A3` as locked Operator-only in detail text) and sends `PUT /api/coordinator/autonomy` with `control_level = "a1"`
+#### Scenario: Top-bar Control Level switcher exposes all 5 levels A0-A4 and mandatory A0 invariant
+- **WHEN** the Operator views the Sliding Desk top bar and selects any level in the `A0 | A1 | A2 | A3 | A4` switcher
+- **THEN** the switcher exposes all 5 levels `A0`, `A1`, `A2`, `A3`, and `A4` alongside the mandatory `A0` machine-checks note and sends `PUT /api/coordinator/autonomy` with the chosen canonical `control_level`
 - Test: `web/test/control-level-and-gate-decisions.test.tsx#renders A0/A1/A2/A4 options, omits A3 from selector, shows A3 human-only note, and mutates control_level`
+
+### Requirement: Оверлей «Сегодня» (TodayShiftOverlay) и временная шкала активности GET /api/reports/activity-timeline
+
+Компоненты `desk-orchestration`, `ui-api` и `ui-desk` SHALL предоставлять маршрут `GET /api/reports/activity-timeline` (окна `1h`, `6h`, `12h`, `24h`) и оверлей «Сегодня» (`TodayShiftOverlay`), отображающий ступенчатый SVG-график параллелизма агентов и плотности коммитов с 60 FPS скраббером, почасовую таблицу поставки и карточку трений смены.
+
+#### Scenario: Сборка данных activity-timeline и рендеринг TodayShiftOverlay со скраббером и трениями
+
+- **WHEN** сервер обрабатывает `GET /api/reports/activity-timeline`, а `TodayShiftOverlay` и `buildActivityTimeline` вычисляют пересекающиеся и открытые запуски, плотность коммитов и трения смены
+- **THEN** API возвращает согласованные интервалы запусков, коммиты и события трений, а `TodayShiftOverlay` рендерит ступенчатый график, скраббер, почасовую таблицу и карточку трений с точным расчётом пикового и эффективного параллелизма
+- Test: `internal/desk/orchestration/reports/activity_timeline_test.go#TestParseActivityWindow`
+- Test: `internal/desk/orchestration/reports/activity_timeline_test.go#TestReadActivityTimelineEmptyAndSyntheticGitRepo`
+- Test: `web/src/lib/activity-timeline.test.ts#computes overlapping runs, active open runs (end_ts=null), peak concurrency, and effective parallelism`
+- Test: `web/src/lib/activity-timeline.test.ts#renders TodayShiftOverlay with chart, scrubber, hourly delivery table, and shift friction card`
+
+### Requirement: Четыре режима GraphOverlay и инструменты обзора архитектуры Archify
+
+Компоненты `ui-api` и `ui-desk` SHALL предоставлять 4 режима `GraphOverlay` (`horizon | waves | layers | http`), инструменты обзора архитектуры Archify (Upstream/Downstream BFS `computeReachability`, Route Probe `A -> B` через `findShortestRoute`, пресеты `Kind Lens`, отображение всех 24 компонентов C4 без обрезки на 12) и просмотр закреплённых фрагментов кода через `GET /api/git/file`.
+
+#### Scenario: Reachability BFS, Route Probe, Kind Lens и полная раскладка 24 компонентов C4
+
+- **WHEN** пользователь запускает Upstream/Downstream BFS, поиск кратчайшего маршрута `A -> B`, фильтр `Kind Lens` или стратифицированную раскладку для 24 C4-компонентов
+- **THEN** алгоритмы графа возвращают точные расстояния и рёбра без зацикливания, `Kind Lens` сохраняет только рёбра между видимыми узлами, а раскладка рендерит все 24 компонента C4 без усечения
+- Test: `web/src/lib/reality-graph/query.test.ts#traverses upstream, downstream, and both directions with exact hop distances and counts`
+- Test: `web/src/lib/reality-graph/query.test.ts#finds shortest directed route, falls back to undirected when needed, and reports missing routes`
+- Test: `web/src/lib/reality-graph/query.test.ts#filters nodes and keeps only edges with both endpoints visible across presets`
+- Test: `web/src/lib/reality-graph/query.test.ts#renders all 24 C4 components in selectStratifiedGraph without truncating at 12`
+
+### Requirement: Компактная проекция state_summary.sql и rev-кэш singleflight для GET /api/state?mode=summary
+
+Компоненты `model`, `desk` и `desk-orchestration` SHALL обслуживать `GET /api/state?mode=summary` через компактный SQL-запрос `state_summary.sql` с rev-keyed `singleflight` кэшем, ограниченным вытеснением и изоляцией отмены запросов, сохраняя смысловую эквивалентность полной проекции и паритет безопасности для актора `agent`.
+
+#### Scenario: Эквивалентность state_summary.sql, singleflight-кэш по rev и изоляция отмены
+
+- **WHEN** несколько клиентов одновременно запрашивают `GET /api/state?mode=summary` на одной ревизии, один из клиентов отменяет запрос либо ревизия проекта увеличивается
+- **THEN** `state_summary.sql` совпадает по сводным полям с полной проекцией, `singleflight` объединяет запросы одной ревизии без срыва соседей при отмене, а изменение `rev` инвалидирует кэш
+- Test: `internal/desk/orchestration/mail/state_test.go#TestStateCacheSingleflightAndRevInvalidation`
+- Test: `internal/desk/orchestration/mail/state_test.go#TestStateCacheBoundedEvictionAndCancelIsolation`
+- Test: `internal/desk/api_state_slim_test.go#TestStateSlimSummaryAndBackwardCompat`
+- Test: `internal/desk/api_state_slim_test.go#TestStateSummarySQLEquivalence`

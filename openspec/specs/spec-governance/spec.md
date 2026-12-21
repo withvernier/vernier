@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Владелец проверяет требования и решения, которые действовали при утверждении плана. Номер изменения связывает заявку CTX, проектные ADR и компоненты C4. Связанные решения описаны в [ADR-0005](../../../docs/adr/ADR-0005-versioned-contracts.md).
+Владелец проверяет требования и решения, которые действовали при утверждении плана. Номер изменения связывает заявку Vernier (`VRN-N`), проектные ADR и компоненты C4. Связанные решения описаны в [ADR-0005](../../../docs/adr/ADR-0005-versioned-contracts.md).
 
 ## Requirements
 
@@ -182,21 +182,21 @@ Desk SHALL присоединять очередное обновление к �
 
 ### Requirement: Типобезопасный SQL-слой sqlc и AST-страж запрета inline SQL в internal/desk
 
-Все SQL-запросы и миграции пакета `internal/desk` SHALL храниться в декларативных файлах `internal/desk/sql/{migrations,queries}/*.sql` и проверяться на этапе компиляции через кодогенерацию `sqlc` (`sqlc.yaml` → `make sqlc` → `internal/desk/dbgen/`). Автоматический AST-тест `TestNoInlineSQLInDeskGoFiles` SHALL запрещать добавление сырых строковых SQL-запросов и DDL в продакшен-файлы `internal/desk/*.go`.
+Все SQL-запросы и миграции пакета `internal/desk/...` SHALL храниться в декларативных файлах `internal/desk/sql/migrations/*.sql`, `internal/desk/sql/migrations/extra/*.sql` (`016`–`037`) и `internal/desk/sql/queries/*.sql` и проверяться на этапе компиляции через кодогенерацию `sqlc` (`sqlc.yaml` → `make sqlc` → `internal/desk/dbgen/`). Автоматический AST-тест `TestNoInlineSQLInDeskGoFiles` SHALL запрещать добавление сырых строковых SQL-запросов и DDL во всех продакшен Go-файлах дерева `internal/desk/...`.
 
-#### Scenario: AST-проверка отсутствия inline SQL в internal/desk/*.go
+#### Scenario: AST-проверка отсутствия inline SQL во всём дереве internal/desk/...
 
-- **WHEN** выполняется тест `TestNoInlineSQLInDeskGoFiles` поверх всех продакшен Go-файлов пакета `internal/desk`
-- **THEN** AST-парсер подтверждает отсутствие строковых литералов SQL/DDL в `internal/desk/*.go`, гарантируя единый типобезопасный слой запросов `sqlc` (`internal/desk/dbgen/`)
+- **WHEN** выполняется тест `TestNoInlineSQLInDeskGoFiles` поверх всех продакшен Go-файлов дерева `internal/desk/...`
+- **THEN** AST-парсер подтверждает отсутствие строковых литералов SQL/DDL в `internal/desk/...`, гарантируя единый типобезопасный слой запросов `sqlc` (`internal/desk/dbgen/`)
 - Test: `internal/desk/orchestration/coordination/sql_hygiene_test.go#TestNoInlineSQLInDeskGoFiles`
 
 ### Requirement: Портал документации VitePress из OpenSpec и ADR
 
-Генератор портала документации (`scripts/gen_pages.go`, `make pages`, `make test-pages`) SHALL детерминированно собирать страницы портала VitePress и GitHub Pages напрямую из базовых спецификаций OpenSpec, ADR, манифеста C4 (`openspec/architecture.yaml`) и раздела документации разработчика без битых ссылок и устаревших брендовых остатков.
+Генератор портала документации (`scripts/gen_pages.go`, `make pages`, `make test-pages`) SHALL детерминированно собирать страницы портала VitePress напрямую из базовых спецификаций OpenSpec, ADR, манифеста C4 (`openspec/architecture.yaml`) и раздела документации разработчика без битых ссылок и устаревших брендовых остатков.
 
-#### Scenario: Сборка страниц VitePress и GitHub Pages из каталога OpenSpec, ADR и dev-docs
+#### Scenario: Сборка страниц VitePress из каталога OpenSpec, ADR и dev-docs
 
-- **WHEN** выполняется генерация портала документации из каталога OpenSpec, ADR и документации разработчика
+- **WHEN** выполняется генерация портала VitePress из каталога OpenSpec, ADR и документации разработчика
 - **THEN** формируются актуальные страницы возможностей OpenSpec, ADR, диаграммы C4 и раздела `dev` без пропусков и битых ссылок
 - Test: `scripts/gen_pages_test.go#TestGenerateVitePressDocsFromOpenSpecAndADRs`
 - Test: `scripts/gen_pages_test.go#TestGenerateVitePressDevDocsSection`
@@ -267,8 +267,8 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 Генератор документации SHALL экспортировать актуальные файлы `openspec/architecture.yaml`, `openspec/specs/*/spec.md` и `docs/adr/*.md` в формат Markdown и структуру навигации VitePress без искажения inline-кода и с автоматической C4-диаграммой Mermaid.
 
 #### Scenario: Экспорт репозитория в VitePress содержит все C4-компоненты, спецификации и ADR
-- **WHEN** выполняется `go run -tags pagesgen ./scripts/gen_pages.go -format vitepress -out <dir>`
-- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 11 компонентов C4, 6 спецификаций OpenSpec, 12 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
+- **WHEN** выполняется генерация портала VitePress через `scripts/gen_pages.go` (`make pages` / `make test-pages`)
+- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 24 компонента C4, 6 спецификаций OpenSpec, 32 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
 - **Test**: `scripts/gen_pages_test.go#TestGenerateVitePressDocsFromOpenSpecAndADRs`
 - Test: `scripts/pagesgen/pagesgen_test.go#TestGenerateVitePressDiataxisSectionsAndGettingStartedFallback`
 - Test: `scripts/pagesgen/vitepress_i18n_test.go#TestGenerateVitePressMultilingualLocalesFromRepo`
@@ -294,9 +294,9 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - Test: `internal/openspec/erosion_test.go#TestCheckErosionJava21SwiftAndPolyglot`
 - Test: `internal/openspec/erosion_test.go#TestCheckErosionPolyglotClonesExcludeImportsAndReportLanguage`
 
-### Requirement: Полиглотный глубокий анализ кода vrn agent code map|outline|refs|impact в spec-catalog без новых C4-рёбер
+### Requirement: Полиглотный глубокий анализ кода vrn agent code map|outline|refs|http|impact в spec-catalog без новых C4-рёбер
 
-Компоненты `spec-catalog` (`internal/langast`) и `agent` (`cmd/vrn-agent/code.go`) SHALL предоставлять read-only подкоманды `vrn agent code map`, `vrn agent code outline <file>`, `vrn agent code refs <symbol>` и `vrn agent code impact [paths|ref]` для всех поддерживаемых языков `internal/langast` (Go, TS/TSX/JS/JSX, Java 21, Kotlin, Swift, Python, Rust) поверх существующего C4-ребра `agent -> spec-catalog` без добавления новых рёбер в `openspec/architecture.yaml`.
+Компоненты `spec-catalog` (`internal/langast`) и `agent` (`internal/agentcli/code_cmd.go`) SHALL предоставлять read-only подкоманды `vrn agent code map`, `vrn agent code outline <file>`, `vrn agent code refs <symbol>`, `vrn agent code http` и `vrn agent code impact [paths|ref]` для всех поддерживаемых языков `internal/langast` (Go, TS/TSX/JS/JSX, Java 21, Kotlin, Swift, Python, Rust) поверх существующего C4-ребра `agent -> spec-catalog` без добавления новых рёбер в `openspec/architecture.yaml`.
 
 #### Scenario: Полиглотный outline и refs по AST без ложных совпадений в комментариях
 
@@ -314,14 +314,50 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - Test: `internal/agentcli/code_impact_test.go#TestCodeImpactRiskpathAndForwardHorizon`
 - Test: `internal/agentcli/code_cmd_test.go#TestCodeCLIMapOutlineRefsAndImpactPolyglot`
 
-### Requirement: Декларативные миграции 021–024 через sqlc и анти-эрозийное разбиение sibling-файлов
+### Requirement: Декларативные миграции 016–037 через sqlc и анти-эрозийное разбиение sibling-файлов
 
-Все изменения схемы БД (миграции `021`–`024`) MUST размещаться в `internal/desk/sql/migrations/` с декларативными запросами в `internal/desk/sql/queries/` и кодогенерацией `make sqlc` в `internal/desk/dbgen/` без inline SQL в `internal/desk/*.go` (`TestNoInlineSQLInDeskGoFiles`). Все новые модули реализации MUST распределяться по sibling-файлам в пределах бюджета `arch check -erosion` (`<= 600` строк на продакшен-файл и `<= 120` строк на функцию).
+Все дополнительные изменения схемы БД (миграции `016`–`037`) MUST размещаться в `internal/desk/sql/migrations/extra/` с декларативными запросами в `internal/desk/sql/queries/` и кодогенерацией `make sqlc` в `internal/desk/dbgen/` без inline SQL во всём дереве `internal/desk/...` (`TestNoInlineSQLInDeskGoFiles`). Все новые модули реализации MUST распределяться по sibling-файлам в пределах бюджета `arch check -erosion` (`<= 600` строк на продакшен-файл и `<= 120` строк на функцию).
 
-#### Scenario: Проверка sqlc-гигиены и бюджета эрозии при добавлении миграций 021–024 и sibling-файлов
+#### Scenario: Проверка sqlc-гигиены и бюджета эрозии для миграций 016–037 и sibling-файлов
 
-- **WHEN** выполняются `vrn agent spec validate crash-only-self-improving-harness`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`
+- **WHEN** выполняются `vrn agent spec validate`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`
 - **THEN** каталог OpenSpec валиден без ошибок, C4-граф не содержит несогласованных рёбер, а каждый продакшен-файл укладывается в лимиты эрозии
 - Test: `internal/desk/orchestration/coordination/sql_hygiene_test.go#TestNoInlineSQLInDeskGoFiles`
 - Test: `internal/desk/orchestration/coordination/metrics_optimization_test.go#TestMigration021OptimizationMetricsUpgradeAndIdempotency`
 - Test: `internal/desk/orchestration/coordination/friction_test.go#TestFrictionMigration023IdempotentAndConstraints`
+
+### Requirement: Контроль глубины вложенности max_nesting в проверке эрозии (erosion)
+
+Компонент `spec-catalog` (`internal/openspec/erosion`) SHALL вычислять максимальную глубину вложенности управляющих конструкций в функциях Go и полиглотных языков tree-sitter без завышения на цепочках `else if` и проверять соблюдение порога `max_nesting` политики эрозии.
+
+#### Scenario: Расчёт глубины вложенности Go и tree-sitter и соблюдение политики max_nesting
+
+- **WHEN** `CheckErosionFS` анализирует функции Go, TypeScript и других поддерживаемых языков с цепочками `else if` и глубокой вложенностью сверх `max_nesting`
+- **THEN** цепочки `else if` не увеличивают глубину вложенности сверх внешнего `if`, а превышение `max_nesting` фиксируется в отчёте эрозии
+- Test: `internal/openspec/erosion/nesting_test.go#TestMaxNestingGoAndTypeScript`
+- Test: `internal/openspec/erosion/nesting_test.go#TestMaxNestingElseIfNotCountedAsNested`
+- Test: `internal/openspec/erosion/nesting_test.go#TestMaxNestingPolyglotControlFlow`
+- Test: `internal/openspec/erosion/nesting_test.go#TestErosionPolicyMaxNesting`
+
+### Requirement: Неблокирующие структурные диагностики Reflexion (concentration и internal_leak)
+
+Компонент `spec-catalog` (`internal/openspec/reflexion`) SHALL формировать детерминированные неблокирующие структурные диагностики `concentration` (звездообразная концентрация fan-in/fan-out) и `internal_leak` (импорт внутренних модулей компонента в обход фасада) в `ReflexionReport.StructuralDiagnostics`, не переводя `ReflexionReport.OK` в `false`.
+
+#### Scenario: Выявление concentration и internal_leak с детерминированной сортировкой без блокировки OK
+
+- **WHEN** граф наблюдаемых зависимостей содержит hub-компонент со star fan-in/fan-out либо кросс-компонентный импорт внутреннего подпакета Go/TypeScript
+- **THEN** `CheckReflexionFS` записывает отсортированные диагностики `concentration` и `internal_leak` с примерами рёбер, сохраняя `ReflexionReport.OK == true` и не срабатывая ложно на линейной цепочке
+- Test: `internal/openspec/reflexion/diagnostics_archify_test.go#TestReflexionConcentrationStarFanOut`
+- Test: `internal/openspec/reflexion/diagnostics_archify_test.go#TestReflexionConcentrationStarFanInAndNoFalsePositiveOnChain`
+- Test: `internal/openspec/reflexion/diagnostics_archify_test.go#TestReflexionInternalLeakTSAndGo`
+- Test: `internal/openspec/reflexion/diagnostics_archify_test.go#TestReflexionStructuralDiagnosticsDeterministicOrdering`
+
+### Requirement: Архитектурные границы владения корневого пакета Desk (ADR-0031)
+
+Тесты архитектуры Desk (`internal/desk/archtest`) SHALL проверять соблюдение границ [ADR-0031](../../../docs/adr/ADR-0031-desk-package-boundaries.md): отсутствие глобальных `map[*App]` и `sync.Map`, удерживающих закрытые проекты, и соблюдение бюджетов корневого пакета (`<= 15` продакшен Go-файлов и `<= 30` методов на `App`).
+
+#### Scenario: Проверка бюджетов корневого пакета internal/desk и отсутствия глобальных реестров App
+
+- **WHEN** выполняется архитектурный тест `TestDeskRootOwnership` поверх корневого каталога `internal/desk/`
+- **THEN** тест подтверждает отсутствие глобальных `map[*App]` и `sync.Map`, а число продакшен-файлов и методов `App` не превышает установленные бюджеты
+- Test: `internal/desk/archtest/ownership_test.go#TestDeskRootOwnership`
