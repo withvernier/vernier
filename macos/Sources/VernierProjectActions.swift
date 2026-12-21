@@ -43,6 +43,21 @@ extension VernierAppDelegate: NSMenuItemValidation {
         case #selector(menuOpenAgentWorkspace):
             guard let projectWindow, projectWindow.projectDirectory != nil else { return false }
             return projectWindow.isDeskReadyForNativeCommands
+        case #selector(copyTaskLink):
+            return projectWindow?.projectDirectory != nil && projectWindow?.automationOrigin != nil
+        case #selector(menuRestartServer),
+             #selector(menuOpenStream),
+             #selector(menuOpenChat),
+             #selector(menuOpenKnowledge),
+             #selector(menuOpenGraph),
+             #selector(menuOpenExpose),
+             #selector(menuNewTask),
+             #selector(menuReload),
+             #selector(menuZoomIn),
+             #selector(menuZoomOut),
+             #selector(menuZoomReset),
+             #selector(menuToggleTheme):
+            return activeController != nil
         default:
             return true
         }

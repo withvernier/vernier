@@ -455,23 +455,26 @@ final class DeskProcessManager {
             let pipe = Pipe()
             proc.standardOutput = pipe
             proc.standardError = pipe
+            defer { try? pipe.fileHandleForReading.close() }
             do {
                 try proc.run()
-                let data = pipe.fileHandleForReading.readDataToEndOfFile()
-                proc.waitUntilExit()
-                let out = String(data: data, encoding: .utf8) ?? ""
-                if proc.terminationStatus == 0 {
-                    return .success(out)
-                }
-                let tail = DeskProcessHelpers.tailLines(out)
-                return .failure(NSError(domain: "VernierRebuild", code: Int(proc.terminationStatus), userInfo: [
-                    NSLocalizedDescriptionKey: tail.isEmpty
-                        ? VernierL10n.t("rebuild.error.exitCode", args: ["code": "\(proc.terminationStatus)"])
-                        : tail
-                ]))
             } catch {
+                try? pipe.fileHandleForWriting.close()
                 return .failure(error)
             }
+            try? pipe.fileHandleForWriting.close()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
+            let out = String(data: data, encoding: .utf8) ?? ""
+            if proc.terminationStatus == 0 {
+                return .success(out)
+            }
+            let tail = DeskProcessHelpers.tailLines(out)
+            return .failure(NSError(domain: "VernierRebuild", code: Int(proc.terminationStatus), userInfo: [
+                NSLocalizedDescriptionKey: tail.isEmpty
+                    ? VernierL10n.t("rebuild.error.exitCode", args: ["code": "\(proc.terminationStatus)"])
+                    : tail
+            ]))
         }.value
     }
 

@@ -100,6 +100,7 @@ struct SpotlightTests {
         try testMotion()
         try await testSearchDeparture()
         try await testSearchAlignment()
+        try await testRedoAppearanceAndCleanup()
         try testNativeMenu()
     }
 
@@ -313,6 +314,27 @@ struct SpotlightTests {
         }
         try XCTAssertTrue(command?.keyEquivalent == "k" && command?.keyEquivalentModifierMask == .command)
         try XCTAssertTrue(delegate.activeController == nil)
+        let allItems = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items) ?? []
+        let windowActions: [Selector] = [
+            #selector(VernierAppDelegate.menuRestartServer), #selector(VernierAppDelegate.menuOpenStream),
+            #selector(VernierAppDelegate.menuOpenChat), #selector(VernierAppDelegate.menuNewTask),
+            #selector(VernierAppDelegate.menuReload), #selector(VernierAppDelegate.menuZoomIn),
+            #selector(VernierAppDelegate.menuToggleTheme), #selector(VernierAppDelegate.copyTaskLink),
+        ]
+        let globalActions: [Selector] = [
+            #selector(VernierAppDelegate.menuOpenSearch), #selector(VernierAppDelegate.menuOpenSettings),
+            #selector(VernierAppDelegate.menuChooseRepository), #selector(VernierAppDelegate.openRepositoryInNewWindow(_:)),
+        ]
+        for action in windowActions {
+            let item = try XCTUnwrap(allItems.first { $0.action == action })
+            try XCTAssertFalse(delegate.validateMenuItem(item))
+        }
+        for action in globalActions {
+            let item = try XCTUnwrap(allItems.first { $0.action == action })
+            try XCTAssertTrue(delegate.validateMenuItem(item))
+        }
+        try XCTAssertTrue(VernierBootScreenRenderer.renderHTML(title: "Boot", subtitle: "Wait", errorLogs: nil)
+            .contains("@media (prefers-reduced-motion: reduce)"))
         guard NSScreen.main != nil, let command, let action = command.action else { return }
         let panel = delegate.spotlight.panel
         try XCTAssertTrue(NSApp.sendAction(action, to: delegate, from: command))
@@ -522,5 +544,48 @@ struct SpotlightTests {
         let cancelled = try await view.evaluateJavaScript("window.cancelled")
         try XCTAssertTrue(cancelled as? String == "abc")
         print("PASS Spotlight WebKit structured text, response validation, wrong origin, selection and cancel")
+    }
+
+    @MainActor
+    private static func testRedoAppearanceAndCleanup() async throws {
+        weak var releasedBackdrop: SearchBackdrop?
+        autoreleasepool {
+            let transient = SearchBackdrop()
+            releasedBackdrop = transient
+            transient.setContrast(opaque: true, highContrast: false)
+        }
+        try XCTAssertNil(releasedBackdrop)
+        NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
+
+        let ui = VernierSpotlight()
+        defer { ui.dismiss() }
+        ui.panel.appearance = NSAppearance(named: .aqua)
+        ui.prepare(source: Fixture(), screen: NSRect(x: 0, y: 0, width: 1200, height: 800))
+        try await waitFor { ui.rows.count == 2 }
+        let lightColor = try XCTUnwrap(ui.motion.highlightColor)
+        VernierProjectWindowController.syncAuxiliaryPanelsAppearance(NSAppearance(named: .darkAqua), in: [ui.panel])
+        try XCTAssertTrue(ui.panel.appearance?.name == .darkAqua)
+        try XCTAssertTrue(lightColor != (try XCTUnwrap(ui.motion.highlightColor)))
+
+        ui.panel.makeFirstResponder(ui.input)
+        let editor = try XCTUnwrap(ui.panel.firstResponder as? NSTextView)
+        let undo = try XCTUnwrap(editor.undoManager)
+        var history: [String] = []
+        final class UndoBox: NSObject { var run: () -> Void = {} }
+        let box = UndoBox()
+        box.run = {
+            history.append("undo")
+            undo.registerUndo(withTarget: box) { _ in history.append("redo") }
+        }
+        undo.registerUndo(withTarget: box) { $0.run() }
+        func keyEvent(_ chars: String, _ flags: NSEvent.ModifierFlags) throws -> NSEvent {
+            try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                                           windowNumber: ui.panel.windowNumber, context: nil, characters: chars,
+                                           charactersIgnoringModifiers: chars, isARepeat: false, keyCode: 6))
+        }
+        try XCTAssertTrue(ui.panel.performKeyEquivalent(with: try keyEvent("z", .command)))
+        try XCTAssertTrue(ui.panel.performKeyEquivalent(with: try keyEvent("Z", [.command, .shift])))
+        try XCTAssertEqual(history, ["undo", "redo"])
+        print("PASS Spotlight Cmd+Shift+Z redo, SearchBackdrop deinit, and dynamic highlight appearance")
     }
 }
