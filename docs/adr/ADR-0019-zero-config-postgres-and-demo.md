@@ -69,7 +69,7 @@ flowchart LR
 ### 3. Операторская команда `vrn demo`
 
 - Команда верхнего уровня `vrn demo` добавлена в `cmd/vrn` (`--port` по умолчанию `8792`, `--data` по умолчанию `~/.vernier-demo`, `--pg-mode auto|system|managed`, `--ui-dir`, `--open`, `--reset`).
-- Граница ролей ([ADR-0006](ADR-0006-hooks-and-cli-split.md)) сохранена строго: `demo` зарегистрирована в `operatorOnlyCommands` (`internal/agentcli/cmd_demo.go`) и отклоняется в `vrn agent demo` / `vrn-agent demo`.
+- Граница ролей ([ADR-0006](ADR-0006-hooks-and-cli-split.md)) сохранена строго: `demo` зарегистрирована в `operatorOnlyCommands` (`internal/agentcli/help.go`) и отклоняется в `vrn agent demo` / `vrn-agent demo`.
 - Флаг `--reset` отказывается очищать любой каталог без маркера `desk.v1` и при занятом порте, предотвращая случайное удаление посторонних файлов.
 
 ## Последствия
