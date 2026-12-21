@@ -24,7 +24,7 @@ const (
 
 var (
 	treeSHARe = regexp.MustCompile(`^[0-9a-f]{40}$`)
-	taskKeyRe = regexp.MustCompile(`^VRN-[0-9]+$`)
+	taskKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
 	partKeyRe = regexp.MustCompile(`^R[0-9]+$`)
 )
 

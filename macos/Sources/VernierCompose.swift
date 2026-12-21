@@ -86,7 +86,24 @@ extension VernierProjectWindowController {
     return "accepted";
     """
 
+    static func openTaskCommand(_ id: Int, prefix: String? = nil) -> String {
+        "open:\(VernierRoute.formatTaskKey(id, prefix: prefix))"
+    }
+
+    func resolvedTaskPrefix() -> String {
+        for item in menuPendingItems + menuActiveRunItems {
+            if let prefix = VernierRoute.extractTaskPrefix(item.code) {
+                return prefix
+            }
+        }
+        return VernierRoute.defaultTaskPrefix
+    }
+
     func deliver(_ action: VernierRoute.Action) async throws -> Bool {
+        try await deliver(action, taskPrefix: nil)
+    }
+
+    func deliver(_ action: VernierRoute.Action, taskPrefix: String?) async throws -> Bool {
         let script: String
         var arguments: [String: Any]
         switch action {
@@ -94,7 +111,7 @@ extension VernierProjectWindowController {
         case .search, .task:
             script = Self.commandScript
             if case .task(let id) = action {
-                arguments = ["command": "open:VRN-\(id)"]
+                arguments = ["command": Self.openTaskCommand(id, prefix: taskPrefix ?? resolvedTaskPrefix())]
             } else {
                 arguments = ["command": "search"]
             }

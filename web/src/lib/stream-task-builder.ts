@@ -12,6 +12,7 @@ import {
   isKnowledgeMaintenanceTitle,
 } from "./stream-entity-labels";
 import type { StreamEntity } from "./stream-items";
+import { formatTaskKey } from "./task-prefix";
 
 function mergeTaskLetters(task: DeskTaskItem, matchedInbox: DeskInboxItem[]) {
   const letterMap = new Map<number, DeskThreadLetter>();
@@ -95,7 +96,7 @@ function resolveTaskProvenance(
       ...letters.flatMap((l) => l.auditFindings ?? []),
     ]),
   );
-  // Existing tasks (VRN-N) must never display the unlinked incoming-message quarantine banner.
+  // Existing tasks (<PREFIX>-N) must never display the unlinked incoming-message quarantine banner.
   const entityQuarantined = false;
   const entityResultRisk =
     primaryInbox?.resultRisk ?? matchedReview?.resultRisk ?? task.resultRisk;
@@ -200,6 +201,7 @@ function buildTaskDetails(
     allPaths,
     openspecFiles,
   }: ReturnType<typeof resolveTaskContent>,
+  taskPrefix?: string,
 ): Pick<
   StreamEntity,
   | "time"
@@ -238,10 +240,10 @@ function buildTaskDetails(
     supersededBy: task.supersededBy ?? primaryInbox?.supersededBy ?? null,
     lastActivityAt: task.lastActivityAt,
     paths: allPaths,
-    unblocks: dedupeUnblocks([
-      ...(primaryInbox?.unblocks ?? []),
-      ...(task.unblocks ?? []),
-    ]),
+    unblocks: dedupeUnblocks(
+      [...(primaryInbox?.unblocks ?? []), ...(task.unblocks ?? [])],
+      taskPrefix,
+    ),
     openspecChange:
       task.openspecChange ?? matchedReview?.openspec?.change ?? null,
     openspecFiles,
@@ -279,9 +281,11 @@ export function buildTaskEntity(
   task: DeskTaskItem,
   matchedInbox: DeskInboxItem[],
   matchedReview?: DeskReviewItem,
+  taskPrefix?: string,
 ): StreamEntity {
   const primaryInbox =
     matchedInbox.find((i) => i.status === "pending") ?? matchedInbox[0];
+  const taskCode = task.code || formatTaskKey(task.number, taskPrefix);
 
   const letters = mergeTaskLetters(task, matchedInbox);
   const {
@@ -311,8 +315,8 @@ export function buildTaskEntity(
   );
   const { isPending, level, allPaths, hasDiff, liveDiscrepancy } = content;
   return {
-    id: task.code,
-    code: task.code,
+    id: taskCode,
+    code: taskCode,
     number: task.number,
     title: primaryInbox?.title || task.title,
     kind:
@@ -360,7 +364,14 @@ export function buildTaskEntity(
     closedReason: task.closedReason,
     verdict: task.verdict,
     unread: Boolean(primaryInbox?.unread),
-    ...buildTaskDetails(task, primaryInbox, matchedReview, letters, content),
+    ...buildTaskDetails(
+      task,
+      primaryInbox,
+      matchedReview,
+      letters,
+      content,
+      taskPrefix,
+    ),
     liveRef: primaryInbox?.liveRef,
     inboxItem: primaryInbox,
     taskItem: task,

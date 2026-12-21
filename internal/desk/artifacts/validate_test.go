@@ -43,3 +43,35 @@ func TestUploadRejectsMixedOrInvalidContent(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestUploadTaskKeyPrefixes(t *testing.T) {
+	base := createRequest{
+		PartKey:     "R1",
+		TreeSHA:     strings.Repeat("b", 40),
+		Kind:        "command_log",
+		MediaType:   "text/plain",
+		ContentText: "ok",
+	}
+	for raw, want := range map[string]string{
+		"VRN-12":    "VRN-12",
+		"RINT-42":   "RINT-42",
+		" proj2-7 ": "PROJ2-7",
+	} {
+		req := base
+		req.TaskKey = raw
+		in, err := validatePayload(req)
+		if err != nil {
+			t.Fatalf("validatePayload(%q): %v", raw, err)
+		}
+		if in.TaskKey != want {
+			t.Fatalf("validatePayload(%q).TaskKey = %q, want %q", raw, in.TaskKey, want)
+		}
+	}
+	for _, bad := range []string{"A-1", "1ABC-2", "ABCDEFGHIJK-1", "VRN-0", "VRN-01", "RINT-0", "BAD_KEY-1"} {
+		req := base
+		req.TaskKey = bad
+		if _, err := validatePayload(req); err == nil {
+			t.Errorf("validatePayload(%q) accepted invalid task_key", bad)
+		}
+	}
+}

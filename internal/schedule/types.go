@@ -12,11 +12,23 @@ import (
 	"vernier/internal/openspec"
 )
 
+const DefaultTaskPrefix = "VRN"
+
 var (
 	partKeyPattern     = regexp.MustCompile(`^R[1-9][0-9]?$`)
-	taskKeyPattern     = regexp.MustCompile(`^VRN-[1-9][0-9]*$`)
-	taskPartKeyPattern = regexp.MustCompile(`^VRN-[1-9][0-9]*:R[1-9][0-9]?$`)
+	taskPrefixPattern  = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+	taskKeyPattern     = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
+	taskPartKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*:R[1-9][0-9]?$`)
 )
+
+// NormalizeTaskPrefix trims and uppercases raw, falling back to DefaultTaskPrefix when invalid.
+func NormalizeTaskPrefix(raw string) string {
+	norm := strings.ToUpper(strings.TrimSpace(raw))
+	if taskPrefixPattern.MatchString(norm) {
+		return norm
+	}
+	return DefaultTaskPrefix
+}
 
 // Repo identifies a local Git repository path and target branch.
 type Repo struct {
@@ -28,6 +40,7 @@ type Repo struct {
 type Snapshot struct {
 	Rev             int64               `json:"rev"`
 	ActiveBranch    string              `json:"active_branch,omitempty"`
+	TaskPrefix      string              `json:"task_prefix,omitempty"`
 	Repos           map[string]Repo     `json:"repos,omitempty"`
 	Tasks           []Task              `json:"tasks"`
 	DerivedByRepo   map[string][]string `json:"-"`
@@ -39,6 +52,14 @@ func DecodeSnapshot(rawStateJSON []byte, repos map[string]Repo) (Snapshot, error
 	var snap Snapshot
 	if err := json.Unmarshal(rawStateJSON, &snap); err != nil {
 		return Snapshot{}, fmt.Errorf("decode desk state for scheduler: %w", err)
+	}
+	snap.TaskPrefix = NormalizeTaskPrefix(snap.TaskPrefix)
+	for i := range snap.Tasks {
+		if strings.TrimSpace(snap.Tasks[i].TaskPrefix) == "" {
+			snap.Tasks[i].TaskPrefix = snap.TaskPrefix
+		} else {
+			snap.Tasks[i].TaskPrefix = NormalizeTaskPrefix(snap.Tasks[i].TaskPrefix)
+		}
 	}
 	if snap.Repos == nil {
 		snap.Repos = make(map[string]Repo, len(repos))
@@ -142,12 +163,13 @@ type Task struct {
 	Request  int64      `json:"request"`
 	Runs     []Run      `json:"runs"`
 	Parts    []PartSpec `json:"parts"`
-	History  []Review   `json:"history"`
-	Priority string     `json:"priority,omitempty"`
+	History    []Review   `json:"history"`
+	Priority   string     `json:"priority,omitempty"`
+	TaskPrefix string     `json:"task_prefix,omitempty"`
 }
 
-// Key returns the human-readable VRN-N key for the task.
-func (t Task) Key() string { return fmt.Sprintf("VRN-%d", t.Number) }
+// Key returns the human-readable <PREFIX>-<N> key for the task.
+func (t Task) Key() string { return fmt.Sprintf("%s-%d", NormalizeTaskPrefix(t.TaskPrefix), t.Number) }
 
 // Report describes an assessment and its selected batch when all checks completed.
 type Report struct {

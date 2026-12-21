@@ -10,16 +10,23 @@ import (
 
 	"vernier/internal/desk/core/action"
 	"vernier/internal/desk/deskkit"
+	"vernier/internal/desk/riskpath"
 )
 
 var (
 	depPartPattern     = regexp.MustCompile(`^R[1-9][0-9]?$`)
-	depTaskPattern     = regexp.MustCompile(`^VRN-[1-9][0-9]*$`)
-	depTaskPartPattern = regexp.MustCompile(`^VRN-[1-9][0-9]*:R[1-9][0-9]?$`)
+	depTaskPattern     = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*$`)
+	depTaskPartPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]*:R[1-9][0-9]?$`)
 )
 
 func NormalizeDepends(rows []action.Criteria, taskNumber int) error {
-	selfTask := fmt.Sprintf("VRN-%d", taskNumber)
+	return NormalizeDependsWithPrefix(rows, taskNumber, riskpath.DefaultTaskPrefix)
+}
+
+func NormalizeDependsWithPrefix(rows []action.Criteria, taskNumber int, taskPrefix string) error {
+	prefix := riskpath.NormalizeTaskPrefix(taskPrefix)
+	selfTask := riskpath.FormatTaskKey(prefix, int64(taskNumber))
+	exampleTask := riskpath.FormatTaskKey(prefix, 101)
 	edges := make(map[int][]int, len(rows))
 	for i := range rows {
 		if len(rows[i].Depends) == 0 {
@@ -57,7 +64,7 @@ func NormalizeDepends(rows []action.Criteria, taskNumber int) error {
 			case depTaskPartPattern.MatchString(dep):
 				// Valid cross-task part dependency.
 			default:
-				return deskkit.Problem(fmt.Sprintf("%s: недопустимая зависимость %q. Укажите R1, VRN-101 или VRN-101:R1", selfPart, raw))
+				return deskkit.Problem(fmt.Sprintf("%s: недопустимая зависимость %q. Укажите R1, %s или %s:R1", selfPart, raw, exampleTask, exampleTask))
 			}
 			if !seen[dep] {
 				seen[dep] = true

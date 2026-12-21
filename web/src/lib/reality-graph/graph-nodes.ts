@@ -8,6 +8,7 @@ import {
   parsePriorityPrefix,
   type StreamEntity,
 } from "@/lib/stream-items";
+import { isTaskKey, taskKeyRegex } from "@/lib/task-prefix";
 import { type GraphNode, type SheetTarget } from "./types";
 import { isEntityArchived, isStaleClaimState } from "./rules";
 import type { GraphBuildInputs, GraphWriter } from "./graph-writer";
@@ -258,12 +259,16 @@ function resolveScopedTaskId(
   trimmed: string,
   entityById: EntityIndex["entityById"],
   entityByTaskUuid: EntityIndex["entityByTaskUuid"],
+  taskPrefix?: string,
 ): string | null {
   const byUuid = entityByTaskUuid.get(raw)?.code?.toUpperCase();
   if (byUuid !== undefined) return byUuid;
   const byCode = entityById.get(trimmed.toUpperCase())?.code?.toUpperCase();
   if (byCode !== undefined) return byCode;
-  return /^VRN-\d+$/i.test(trimmed) ? trimmed.toUpperCase() : null;
+  if (!isTaskKey(trimmed, taskPrefix)) return null;
+  const upper = trimmed.toUpperCase();
+  if (!taskPrefix?.trim() && upper.startsWith("MAIL-")) return null;
+  return upper;
 }
 
 function applyFallbackTopicTargets(
@@ -272,10 +277,17 @@ function applyFallbackTopicTargets(
   entityById: EntityIndex["entityById"],
   c4NodeById: ReadonlyMap<string, C4Node>,
   nodesById: ReadonlyMap<string, GraphNode>,
+  taskPrefix?: string,
 ): void {
-  const taskMatch = rawTopic.match(/\b(VRN-\d+)\b/i);
-  if (taskMatch) {
-    pushUnique(targets.taskCodes, taskMatch[1].toUpperCase());
+  const trimmedPrefix = taskPrefix?.trim();
+  const taskMatch = rawTopic.match(taskKeyRegex(trimmedPrefix));
+  const matchedTask = taskMatch?.find((token) => {
+    if (trimmedPrefix) return true;
+    const prefix = token.toUpperCase().split("-")[0];
+    return prefix !== "ADR" && prefix !== "MAIL";
+  });
+  if (matchedTask) {
+    pushUnique(targets.taskCodes, matchedTask.toUpperCase());
   } else {
     const directEnt = entityById.get(rawTopic.toUpperCase());
     if (directEnt) pushUnique(targets.taskCodes, directEnt.code.toUpperCase());
@@ -300,6 +312,7 @@ function applyFallbackClaimTargets(
   entities: EntityIndex,
   c4NodeById: ReadonlyMap<string, C4Node>,
   nodesById: ReadonlyMap<string, GraphNode>,
+  taskPrefix?: string,
 ): void {
   if (typeof cl.origin_message_id === "number" && cl.origin_message_id > 0) {
     const originEnt = entities.entityByMessageId.get(cl.origin_message_id);
@@ -314,6 +327,7 @@ function applyFallbackClaimTargets(
       entities.entityById,
       c4NodeById,
       nodesById,
+      taskPrefix,
     );
   }
 }
@@ -323,6 +337,7 @@ function resolveClaimScope(
   entities: EntityIndex,
   c4NodeById: ReadonlyMap<string, C4Node>,
   nodesById: ReadonlyMap<string, GraphNode>,
+  taskPrefix?: string,
 ): ResolvedClaimTargets {
   const scope = (
     cl.scope && typeof cl.scope === "object" ? cl.scope : {}
@@ -335,6 +350,7 @@ function resolveClaimScope(
         trimmed,
         entities.entityById,
         entities.entityByTaskUuid,
+        taskPrefix,
       ),
     ),
     c4Ids: collectScopeValues(scope.c4_components, (_, trimmed) => trimmed),
@@ -353,7 +369,14 @@ function resolveClaimScope(
     targets.adrCodes.length > 0 ||
     targets.capSlugs.length > 0;
   if (!hasScopeTargets) {
-    applyFallbackClaimTargets(cl, targets, entities, c4NodeById, nodesById);
+    applyFallbackClaimTargets(
+      cl,
+      targets,
+      entities,
+      c4NodeById,
+      nodesById,
+      taskPrefix,
+    );
   }
 
   return targets;
@@ -414,14 +437,17 @@ export function registerGraphNodes({
   claims,
   nodesById,
   addNode,
+  taskPrefix,
 }: Pick<GraphBuildInputs, "entities" | "docs" | "claims"> &
-  Pick<GraphWriter, "nodesById" | "addNode">) {
+  Pick<GraphWriter, "nodesById" | "addNode"> & {
+    taskPrefix?: string;
+  }) {
   const { c4Doc, c4Nodes, c4NodeById } = registerC4Nodes(docs, addNode);
   registerDocNodes(docs, addNode);
   const entitiesByKey = registerEntities(entities, addNode);
   const { entityById, entityByTaskUuid } = entitiesByKey;
   const resolveClaimTargets = (claim: ClaimView) =>
-    resolveClaimScope(claim, entitiesByKey, c4NodeById, nodesById);
+    resolveClaimScope(claim, entitiesByKey, c4NodeById, nodesById, taskPrefix);
   const resolvedClaimTargetsById = registerClaims(
     claims,
     nodesById,

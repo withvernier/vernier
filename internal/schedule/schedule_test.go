@@ -489,3 +489,42 @@ func TestSelectPartsPreservesWaitingBranch(t *testing.T) {
 		t.Fatalf("expected waiting branch to be preserved as %q, got %+v", "release", r.Waiting)
 	}
 }
+
+func TestCustomTaskPrefixDecodeAndSchedule(t *testing.T) {
+	t.Parallel()
+
+	raw := []byte(`{"rev":55,"task_prefix":" rint ","tasks":[` +
+		`{"id":"t1","number":42,"title":"P1 · custom dep","kind":"work","repo":"r","branch":"main","state":"results_due","verdict":"approve","plan":1,` +
+		`"parts":[{"key":"R1","state":"missing","paths":["a.go"],"depends":["RINT-43:R1","PROJ2-7"]}]},` +
+		`{"id":"t2","number":43,"title":"P1 · provider","kind":"work","repo":"r","branch":"main","state":"results_due","verdict":"approve","plan":1,` +
+		`"parts":[{"key":"R1","state":"missing","paths":["b.go"]}]},` +
+		`{"id":"t3","number":7,"task_prefix":"proj2","title":"P1 · done","kind":"work","repo":"r","branch":"main","state":"evidence_complete","verdict":"approve","plan":1}` +
+		`]}`)
+	snap, err := DecodeSnapshot(raw, nil)
+	if err != nil {
+		t.Fatalf("DecodeSnapshot: %v", err)
+	}
+	if snap.TaskPrefix != "RINT" {
+		t.Fatalf("snap.TaskPrefix = %q, want RINT", snap.TaskPrefix)
+	}
+	if snap.Tasks[0].Key() != "RINT-42" || snap.Tasks[1].Key() != "RINT-43" || snap.Tasks[2].Key() != "PROJ2-7" {
+		t.Fatalf("unexpected task keys: %s, %s, %s", snap.Tasks[0].Key(), snap.Tasks[1].Key(), snap.Tasks[2].Key())
+	}
+	if got := (Task{Number: 12}).Key(); got != "VRN-12" {
+		t.Fatalf("default Task.Key() = %q, want VRN-12", got)
+	}
+	if got := NormalizeTaskPrefix("bad-prefix"); got != DefaultTaskPrefix {
+		t.Fatalf("NormalizeTaskPrefix(invalid) = %q, want %q", got, DefaultTaskPrefix)
+	}
+
+	report := Build(t.Context(), snap, "", Options{})
+	if len(report.Compatible) != 1 || report.Compatible[0].Task != "RINT-43" || report.Compatible[0].Part != "R1" {
+		t.Fatalf("expected RINT-43:R1 compatible, got %+v", report.Compatible)
+	}
+	if len(report.Waiting) != 1 || report.Waiting[0].Task != "RINT-42" {
+		t.Fatalf("expected RINT-42 waiting, got %+v", report.Waiting)
+	}
+	if len(report.Waiting[0].Reasons) != 1 || !slices.Equal(report.Waiting[0].Reasons[0].Depends, []string{"RINT-43:R1"}) {
+		t.Fatalf("expected unmet dep only on RINT-43:R1 (PROJ2-7 is complete), got %+v", report.Waiting[0].Reasons)
+	}
+}
