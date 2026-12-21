@@ -193,7 +193,6 @@ export function groupOrderedDiffFiles<T extends DiffFileLike>(
 }
 
 function globToRegExp(pattern: string): RegExp {
-  const hasSlash = pattern.includes("/");
   let regex = "";
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i];
@@ -209,20 +208,45 @@ function globToRegExp(pattern: string): RegExp {
       } else {
         regex += "[^/]*";
       }
+    } else if (ch === "?") {
+      regex += "[^/]";
     } else {
-      regex += ch.replace(/[.+?^${}()|[\]\\]/g, "\\$&");
+      regex += ch.replace(/[.+^${}()|[\]\\]/g, "\\$&");
     }
   }
-  return new RegExp(hasSlash ? `^${regex}$` : `(?:^|/)${regex}$`);
+  return new RegExp(`^${regex}$`);
 }
 
-export function matchesPlannedPath(filePath: string, plannedPattern: string): boolean {
+function isGitSegment(segment: string): boolean {
+  return segment.replace(/[ .]+$/, "").toLowerCase() === ".git";
+}
+
+function hasControlChars(value: string): boolean {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function isValidPlannedRule(pattern: string): boolean {
+  if (!pattern || pattern === "." || hasControlChars(pattern)) return false;
+  const trimmed = pattern.endsWith("/") ? pattern.slice(0, -1) : pattern;
+  if (!trimmed) return false;
+  const segments = trimmed.split("/");
+  return segments.every(
+    (seg) => seg.trim() !== "" && seg !== "." && seg !== ".." && !isGitSegment(seg),
+  );
+}
+
+export function matchesPlannedPath(filePath: string, rule: string): boolean {
   const fp = normalizeDiffPath(filePath);
-  const pattern = normalizeDiffPath(plannedPattern);
-  if (!fp || !pattern) return false;
-  if (pattern.includes("*")) return globToRegExp(pattern).test(fp);
+  const pattern = normalizeDiffPath(rule);
+  if (!fp || !pattern || !isValidPlannedRule(pattern)) return false;
+  if (hasControlChars(fp) || fp.split("/").some((seg) => seg === "..")) return false;
+  if (pattern.includes("*") || pattern.includes("?")) return globToRegExp(pattern).test(fp);
   if (pattern.endsWith("/")) return fp.startsWith(pattern);
-  return fp === pattern || fp.startsWith(`${pattern}/`);
+  return fp === pattern;
 }
 
 function dedupeNormalized(paths: readonly string[]): string[] {
@@ -240,10 +264,29 @@ function dedupeNormalized(paths: readonly string[]): string[] {
 export function analyzeIntentDrift(
   diffPaths: readonly string[],
   plannedPaths: readonly string[],
+  serverOutside?: readonly string[],
 ): IntentDriftReport {
   const normalizedDiff = dedupeNormalized(diffPaths);
   const normalizedPlan = dedupeNormalized(plannedPaths);
   const generatedNoiseCount = normalizedDiff.filter(isGeneratedNoise).length;
+
+  if (serverOutside !== undefined) {
+    const outOfPlan = dedupeNormalized(serverOutside);
+    const outOfPlanSet = new Set(outOfPlan);
+    const inPlan = normalizedDiff.filter((fp) => !outOfPlanSet.has(fp));
+    const missingFromDiff = normalizedPlan.filter(
+      (pattern) => !normalizedDiff.some((fp) => matchesPlannedPath(fp, pattern)),
+    );
+    const highRiskOutOfPlan = outOfPlan.filter(isHighRiskPath);
+    return {
+      hasPlan: true,
+      inPlan,
+      outOfPlan,
+      missingFromDiff,
+      highRiskOutOfPlan,
+      generatedNoiseCount,
+    };
+  }
 
   if (normalizedPlan.length === 0) {
     return {

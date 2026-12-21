@@ -21,7 +21,12 @@ import {
   type PendingPlanCheckParams,
   type UnifiedRemark,
 } from "./stream-diff-comments";
-import { buildRawDiffFiles, computeEffectivePlanCheck } from "./stream-diff-data";
+import {
+  buildRawDiffFiles,
+  computeEffectivePlanCheck,
+  resolveActiveDiffPart,
+  resolveActivePartNumber,
+} from "./stream-diff-data";
 import {
   StreamDiffFileList,
   useDiffFileKeyNav,
@@ -35,6 +40,7 @@ import { StreamDiffToolbar, type DiffSubTab } from "./stream-diff-toolbar";
 export {
   buildDiffCommentsByFile,
   collectEntityDiffTargets,
+  matchFocusTarget,
   resolveEntityGitDiffTarget,
   resolvePendingPlanCheckParams,
   type DiffFocusTarget,
@@ -95,7 +101,7 @@ function buildDiffScenarios(
   return [];
 }
 
-function useDiffQueries(
+export function useEntityDiffQueries(
   entity: StreamEntity,
   activeTarget: EntityDiffTarget | null,
   selectedTargetId: string | null,
@@ -170,21 +176,13 @@ function useDiffPaneData(
   isLive: boolean,
   docs?: KnowledgeDoc[],
 ) {
-  const activePart = React.useMemo(() => {
-    const key = (activeTarget?.partKey ?? entity.part ?? "").trim().toUpperCase();
-    if (key) {
-      const exact = entity.parts.find((p) => p.key.toUpperCase() === key);
-      if (exact) return exact;
-    }
-    return entity.parts[0] ?? null;
-  }, [activeTarget?.partKey, entity.part, entity.parts]);
+  const activePart = React.useMemo(
+    () => resolveActiveDiffPart(entity, activeTarget),
+    [entity, activeTarget],
+  );
+  const activePartNumber = React.useMemo(() => resolveActivePartNumber(activePart), [activePart]);
 
-  const activePartNumber = React.useMemo(() => {
-    const m = (activePart?.key ?? "").match(/(\d+)/);
-    return m ? Number(m[1]) : 1;
-  }, [activePart?.key]);
-
-  const { gitDiffQuery, planDiffQuery, planCheckQuery } = useDiffQueries(
+  const { gitDiffQuery, planDiffQuery, planCheckQuery } = useEntityDiffQueries(
     entity,
     activeTarget,
     selectedTargetId,
@@ -246,9 +244,74 @@ export interface StreamDiffPaneProps {
   isLive: boolean;
   remarks: UnifiedRemark[];
   focusTarget?: DiffFocusTarget;
+  selectedTargetId?: string | null;
+  onSelectTarget?: (targetId: string) => void;
   onAddCodeRemark: (filePath: string, lineKey: string, lineNum: number, note: string, commitSha?: string) => void;
   onDeleteRemark: (id: string) => void;
   onOpenC4Node?: (nodeId: string) => void;
+}
+
+function useDiffPaneTargetSelection(
+  entity: StreamEntity,
+  focusTarget: DiffFocusTarget | undefined,
+  controlledTargetId: string | null | undefined,
+  onSelectTarget: ((targetId: string) => void) | undefined,
+  setSubTab: (tab: DiffSubTab) => void,
+) {
+  const diffTargets = React.useMemo(() => collectEntityDiffTargets(entity), [entity]);
+  const isControlledTarget = controlledTargetId !== undefined;
+  const [uncontrolledTargetId, setUncontrolledTargetId] = React.useState<string | null>(
+    () => matchFocusTarget(diffTargets, focusTarget)?.id ?? diffTargets[0]?.id ?? null,
+  );
+  const prevEntityCodeRef = React.useRef(entity.code);
+  React.useEffect(() => {
+    if (isControlledTarget || prevEntityCodeRef.current === entity.code) return;
+    prevEntityCodeRef.current = entity.code;
+    setUncontrolledTargetId(
+      matchFocusTarget(diffTargets, focusTarget)?.id ?? diffTargets[0]?.id ?? null,
+    );
+  }, [entity.code, diffTargets, focusTarget, isControlledTarget]);
+
+  const selectedTargetId = isControlledTarget ? (controlledTargetId ?? null) : uncontrolledTargetId;
+  const {
+    seq: focusSeq,
+    requestId: focusRequestId,
+    commitSha: focusCommitSha,
+    partKey: focusPartKey,
+  } = focusTarget ?? {};
+  React.useEffect(() => {
+    if (focusSeq === undefined && focusRequestId === undefined && !focusCommitSha && !focusPartKey) {
+      return;
+    }
+    const matched = matchFocusTarget(diffTargets, {
+      seq: focusSeq,
+      requestId: focusRequestId,
+      commitSha: focusCommitSha,
+      partKey: focusPartKey,
+    });
+    if (matched) {
+      if (!isControlledTarget) setUncontrolledTargetId(matched.id);
+      setSubTab("files");
+    }
+  }, [focusSeq, focusRequestId, focusCommitSha, focusPartKey, diffTargets, isControlledTarget, setSubTab]);
+
+  const activeTarget = React.useMemo(
+    () =>
+      (selectedTargetId ? diffTargets.find((t) => t.id === selectedTargetId) : undefined) ??
+      diffTargets[0] ??
+      null,
+    [diffTargets, selectedTargetId],
+  );
+
+  const selectTarget = React.useCallback(
+    (targetId: string) => {
+      if (!isControlledTarget) setUncontrolledTargetId(targetId);
+      onSelectTarget?.(targetId);
+    },
+    [isControlledTarget, onSelectTarget],
+  );
+
+  return { diffTargets, selectedTargetId, activeTarget, selectTarget };
 }
 
 /**
@@ -262,25 +325,12 @@ export function StreamDiffPane(props: StreamDiffPaneProps) {
   const [wrapLines, setWrapLines] = React.useState(true);
   const paneRef = React.useRef<HTMLDivElement | null>(null);
 
-  const diffTargets = React.useMemo(() => collectEntityDiffTargets(entity), [entity]);
-  const [selectedTargetId, setSelectedTargetId] = React.useState<string | null>(
-    () => matchFocusTarget(diffTargets, focusTarget)?.id ?? diffTargets[0]?.id ?? null,
-  );
-  const { seq: focusSeq, requestId: focusRequestId, commitSha: focusCommitSha, partKey: focusPartKey } = focusTarget ?? {};
-  React.useEffect(() => {
-    if (focusSeq === undefined && focusRequestId === undefined && !focusCommitSha && !focusPartKey) return;
-    const matched = matchFocusTarget(diffTargets, {
-      seq: focusSeq, requestId: focusRequestId, commitSha: focusCommitSha, partKey: focusPartKey,
-    });
-    if (matched) { setSelectedTargetId(matched.id); setSubTab("files"); }
-  }, [focusSeq, focusRequestId, focusCommitSha, focusPartKey, diffTargets]);
-
-  const activeTarget = React.useMemo(
-    () =>
-      (selectedTargetId ? diffTargets.find((t) => t.id === selectedTargetId) : undefined) ??
-      diffTargets[0] ??
-      null,
-    [diffTargets, selectedTargetId],
+  const { diffTargets, selectedTargetId, activeTarget, selectTarget } = useDiffPaneTargetSelection(
+    entity,
+    focusTarget,
+    props.selectedTargetId,
+    props.onSelectTarget,
+    setSubTab,
   );
 
   const data = useDiffPaneData(entity, activeTarget, selectedTargetId, isLive, docs);
@@ -324,7 +374,7 @@ export function StreamDiffPane(props: StreamDiffPaneProps) {
         diffTargets={diffTargets}
         activeTarget={activeTarget}
         onSelectTarget={(targetId) => {
-          setSelectedTargetId(targetId);
+          selectTarget(targetId);
           fileList.setCollapsedFiles(new Set());
         }}
         totalAdd={fileList.totalAdd}

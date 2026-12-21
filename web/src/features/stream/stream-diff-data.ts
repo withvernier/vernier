@@ -1,8 +1,45 @@
 import type { GitDiffResponse, PlanCheck, PlanDiffResponse } from "@/api/generated/model";
 import type { DiffLine } from "@/components/ui/code-diff";
 import type { MockDiffFile } from "@/data/mock-desk-types";
+import { matchesPlannedPath, normalizeDiffPath } from "@/features/desk/sheets/diff-flow-order";
 import type { StreamEntity } from "@/lib/stream-items";
 import type { EntityDiffTarget } from "./stream-diff-pane";
+
+export function resolveActiveDiffPart(
+  entity: StreamEntity,
+  activeTarget: EntityDiffTarget | null,
+): StreamEntity["parts"][number] | null {
+  const key = (activeTarget?.partKey ?? entity.part ?? "").trim().toUpperCase();
+  if (key) {
+    const exact = entity.parts.find((p) => p.key.toUpperCase() === key);
+    if (exact) return exact;
+  }
+  return entity.parts[0] ?? null;
+}
+
+export function resolveActivePartNumber(
+  activePart: StreamEntity["parts"][number] | null,
+): number {
+  const m = (activePart?.key ?? "").match(/(\d+)/);
+  return m ? Number(m[1]) : 1;
+}
+
+export function resolveEntityPlannedPaths(
+  entity: StreamEntity,
+  activeTarget: EntityDiffTarget | null,
+  plannedPathsOverride?: readonly string[],
+): string[] {
+  if (plannedPathsOverride) return [...plannedPathsOverride];
+  if (activeTarget?.kind === "merge") {
+    const merged = new Set<string>(entity.paths);
+    for (const part of entity.parts) {
+      for (const p of part.paths ?? []) merged.add(p);
+    }
+    return [...merged];
+  }
+  const activePart = resolveActiveDiffPart(entity, activeTarget);
+  return activePart?.paths?.length ? activePart.paths : entity.paths;
+}
 
 export function humanDiffFileTag(tag?: string): string {
   const s = (tag || "").trim().toLowerCase();
@@ -157,18 +194,12 @@ export function computeEffectivePlanCheck({
   if (serverPlanCheck) return serverPlanCheck;
   if (activeTarget?.kind === "merge") return null;
   const allowed = (activePartPaths?.length ? activePartPaths : entityPaths)
-    .map((p) => p.trim().replace(/^\.?\//, ""))
+    .map((p) => normalizeDiffPath(p))
     .filter(Boolean);
   if (allowed.length === 0 || rawDiffFiles.length === 0) return null;
   const outside: string[] = [];
   for (const f of rawDiffFiles) {
-    const fp = f.filePath.replace(/^\.?\//, "");
-    const ok = allowed.some((rawRule) => {
-      const rule = rawRule.replace(/\/\*\*?$/, "/").replace(/\*+$/, "");
-      if (!rule) return true;
-      if (rule.endsWith("/")) return fp.startsWith(rule);
-      return fp === rule || fp.startsWith(`${rule}/`);
-    });
+    const ok = allowed.some((rule) => matchesPlannedPath(f.filePath, rule));
     if (!ok) outside.push(f.filePath);
   }
   return {
