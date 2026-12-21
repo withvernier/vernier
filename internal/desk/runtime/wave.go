@@ -20,8 +20,80 @@ type WaveWorkerSpec struct {
 	Role         string   `json:"role,omitempty"`
 }
 
-// PreparedWorker is a normalized worker with its worktree and scope checked.
-type PreparedWorker WaveWorkerSpec
+// PreparedWorker is a normalized worker with its worktree, scope, and shared convention checked.
+type PreparedWorker struct {
+	Holder          string
+	Root            string
+	Branch          string
+	BaseSHA         string
+	AllowedPaths    []string
+	Role            string
+	ConventionBlock string
+}
+
+// DiagnoseParallelism evaluates path overlaps, package coupling, and suggested DAG layers for the wave.
+func (r WaveSpawnRequest) DiagnoseParallelism() WaveDiagnostic {
+	return DiagnoseWaveParallelism(r.Workers)
+}
+
+// SharedConventionBlock renders the canonical Shared Convention Block for the wave request.
+func (r WaveSpawnRequest) SharedConventionBlock(task, part string, parentScope, sharedBoundaries []string) string {
+	return BuildSharedConventionBlock(WaveConventionSpec{
+		Task:             task,
+		Part:             part,
+		ParentScope:      parentScope,
+		SharedBoundaries: sharedBoundaries,
+		Workers:          r.Workers,
+	})
+}
+
+// FormatWorkerContext prepends the wave's cache-friendly Shared Convention Block before
+// the worker's assigned scope summary and task instruction.
+func (pw PreparedWorker) FormatWorkerContext(instruction string) string {
+	var b strings.Builder
+	if conv := strings.TrimSpace(pw.ConventionBlock); conv != "" {
+		b.WriteString(conv)
+		b.WriteString("\n\n")
+	}
+	b.WriteString("### Assigned Worker Scope\n")
+	fmt.Fprintf(&b, "- Worker: %s\n", nonEmptyOrDash(strings.TrimSpace(pw.Holder)))
+	fmt.Fprintf(&b, "- Role: %s\n", nonEmptyOrDash(strings.TrimSpace(pw.Role)))
+	fmt.Fprintf(&b, "- Branch: %s\n", nonEmptyOrDash(strings.TrimSpace(pw.Branch)))
+	fmt.Fprintf(&b, "- Worktree: %s\n", nonEmptyOrDash(strings.TrimSpace(pw.Root)))
+	if pw.Role == "quarantine_spoke" || len(pw.AllowedPaths) == 0 {
+		b.WriteString("- Allowed Paths: (read-only)\n")
+	} else {
+		fmt.Fprintf(&b, "- Allowed Paths: %s\n", strings.Join(pw.AllowedPaths, ", "))
+	}
+	if instr := strings.TrimSpace(instruction); instr != "" {
+		b.WriteString("\n")
+		b.WriteString(instr)
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
+// WaveConventionForParent builds the canonical Shared Convention Block using a parent run snapshot.
+func WaveConventionForParent(snap dbgen.RunGetActiveParentForWaveRow, specs []WaveWorkerSpec, sharedBoundaries ...string) (string, error) {
+	parentNorm, err := waveParentScope(snap.AllowedPaths)
+	if err != nil {
+		return "", err
+	}
+	return BuildSharedConventionBlock(WaveConventionSpec{
+		Task:             waveTaskLabel(snap),
+		Part:             snap.Part,
+		ParentScope:      parentNorm,
+		SharedBoundaries: sharedBoundaries,
+		Workers:          specs,
+	}), nil
+}
+
+func waveTaskLabel(snap dbgen.RunGetActiveParentForWaveRow) string {
+	if num := deskkit.RunTaskNumber(snap.Number); num > 0 {
+		return fmt.Sprintf("VRN-%d", num)
+	}
+	return strings.TrimSpace(snap.TaskID)
+}
 
 // isPathWithinScope verifies strict Progent monotonic narrowing (ADR-0011):
 // a worker path (exact file or directory ending with "/") is covered iff it matches
@@ -83,7 +155,7 @@ func VerifyWaveParent(locked dbgen.PairLockActiveRunRow, snap dbgen.RunGetActive
 	return nil
 }
 
-// PrepareWave checks paths and worktrees before Desk acquires any transaction locks.
+// PrepareWave checks paths, worktrees, and overlap diagnostics before Desk acquires any transaction locks.
 func PrepareWave(ctx context.Context, snap dbgen.RunGetActiveParentForWaveRow, specs []WaveWorkerSpec,
 	repoForBranch func(string, string) (gitcheck.Repository, bool),
 ) ([]PreparedWorker, error) {
@@ -95,101 +167,135 @@ func PrepareWave(ctx context.Context, snap dbgen.RunGetActiveParentForWaveRow, s
 	seenRoots := make(map[string]bool, len(specs))
 	seenBranches := make(map[string]bool, len(specs))
 	prepared := make([]PreparedWorker, 0, len(specs))
+	normalizedSpecs := make([]WaveWorkerSpec, 0, len(specs))
 
 	for idx, spec := range specs {
-		role := strings.TrimSpace(spec.Role)
-		if role == "" {
-			role = "wave_worker"
-		}
-		if role != "wave_worker" && role != "quarantine_spoke" {
-			return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: недопустимая роль %q (ожидается wave_worker или quarantine_spoke)", idx+1, role))
-		}
-		holder, err := deskkit.ParseHolder(spec.Holder, false)
+		pw, err := prepareSingleWorker(ctx, idx, snap, spec, parentNorm, repo, hasRepo, seenRoots, seenBranches)
 		if err != nil {
-			return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: %s", idx+1, err.Error()))
+			return nil, err
 		}
-		root := strings.TrimSpace(spec.Root)
-		branch := strings.TrimSpace(spec.Branch)
-		baseSHA := strings.TrimSpace(spec.BaseSHA)
-		if root == "" || branch == "" {
-			return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: укажите root и branch", idx+1))
-		}
-		if seenRoots[root] {
-			return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: дублируется рабочий каталог %q внутри волны", idx+1, root))
-		}
-		if seenBranches[branch] {
-			return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: дублируется ветка %q внутри волны", idx+1, branch))
-		}
-		seenRoots[root] = true
-		seenBranches[branch] = true
-
-		var normPaths []string
-		if role == "quarantine_spoke" {
-			if len(spec.AllowedPaths) > 0 {
-				return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: quarantine_spoke должен иметь пустой список allowed_paths (ADR-0011)", idx+1))
-			}
-			normPaths = []string{}
-			if hasRepo && snap.Repo != "" {
-				if baseSHA == "" {
-					head, err := repo.WorktreeHead(ctx, root, branch)
-					if err != nil {
-						return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: %s", idx+1, err.Error()))
-					}
-					baseSHA = head
-				} else if err := repo.CheckCommit(ctx, baseSHA); err != nil {
-					return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: %s", idx+1, err.Error()))
-				}
-			}
-		} else {
-			if snap.SessionMode == "quarantine_spoke" || len(parentNorm) == 0 {
-				return nil, deskkit.Problem("родительский запуск не обладает правами записи (allowed_paths пуст)")
-			}
-			if len(spec.AllowedPaths) == 0 {
-				return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: укажите непустой allowed_paths для wave_worker", idx+1))
-			}
-			normPaths, err = gitcheck.NormalizeScope(spec.AllowedPaths)
-			if err != nil {
-				return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: %s", idx+1, err.Error()))
-			}
-			if err := checkWorkerPaths(idx, normPaths, parentNorm); err != nil {
-				return nil, err
-			}
-			if hasRepo && snap.Repo != "" {
-				head, err := repo.WorktreeHead(ctx, root, branch)
-				if err != nil {
-					return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: %s", idx+1, err.Error()))
-				}
-				if baseSHA != "" && baseSHA != head {
-					return nil, deskkit.Problem(fmt.Sprintf("воркер #%d: base_sha не совпадает с HEAD рабочего дерева", idx+1))
-				}
-				baseSHA = head
-			}
-		}
-
-		prepared = append(prepared, PreparedWorker{
-			Holder:       holder,
-			Root:         root,
-			Branch:       branch,
-			BaseSHA:      baseSHA,
-			Role:         role,
-			AllowedPaths: normPaths,
+		prepared = append(prepared, pw)
+		normalizedSpecs = append(normalizedSpecs, WaveWorkerSpec{
+			Holder:       pw.Holder,
+			Root:         pw.Root,
+			Branch:       pw.Branch,
+			BaseSHA:      pw.BaseSHA,
+			AllowedPaths: pw.AllowedPaths,
+			Role:         pw.Role,
 		})
 	}
 
-	// Enforce pairwise disjoint allowed_paths among all write workers in the wave.
-	for i := 0; i < len(prepared); i++ {
-		if len(prepared[i].AllowedPaths) == 0 {
-			continue
-		}
-		for j := i + 1; j < len(prepared); j++ {
-			if len(prepared[j].AllowedPaths) == 0 {
-				continue
-			}
-			if overlap := gitcheck.OverlappingPaths(prepared[i].AllowedPaths, prepared[j].AllowedPaths); len(overlap) > 0 {
-				return nil, deskkit.Problem(fmt.Sprintf("пересечение allowed_paths между воркерами %s и %s: %s",
-					prepared[i].Holder, prepared[j].Holder, deskkit.FormatOverlapPaths(overlap)))
-			}
-		}
+	diag := DiagnoseWaveParallelism(normalizedSpecs)
+	if len(diag.Overlaps) > 0 {
+		return nil, deskkit.Problem(FormatWaveOverlapProblem(diag))
+	}
+
+	convention := BuildSharedConventionBlock(WaveConventionSpec{
+		Task:        waveTaskLabel(snap),
+		Part:        snap.Part,
+		ParentScope: parentNorm,
+		Workers:     normalizedSpecs,
+	})
+	for i := range prepared {
+		prepared[i].ConventionBlock = convention
 	}
 	return prepared, nil
+}
+
+func prepareSingleWorker(
+	ctx context.Context,
+	idx int,
+	snap dbgen.RunGetActiveParentForWaveRow,
+	spec WaveWorkerSpec,
+	parentNorm []string,
+	repo gitcheck.Repository,
+	hasRepo bool,
+	seenRoots, seenBranches map[string]bool,
+) (PreparedWorker, error) {
+	role := strings.TrimSpace(spec.Role)
+	if role == "" {
+		role = "wave_worker"
+	}
+	if role != "wave_worker" && role != "quarantine_spoke" {
+		return PreparedWorker{}, deskkit.Problem(fmt.Sprintf("воркер #%d: недопустимая роль %q (ожидается wave_worker или quarantine_spoke)", idx+1, role))
+	}
+	holder, err := deskkit.ParseHolder(spec.Holder, false)
+	if err != nil {
+		return PreparedWorker{}, deskkit.Problem(fmt.Sprintf("воркер #%d: %s", idx+1, err.Error()))
+	}
+	root := strings.TrimSpace(spec.Root)
+	branch := strings.TrimSpace(spec.Branch)
+	baseSHA := strings.TrimSpace(spec.BaseSHA)
+	if root == "" || branch == "" {
+		return PreparedWorker{}, deskkit.Problem(fmt.Sprintf("воркер #%d: укажите root и branch", idx+1))
+	}
+	if seenRoots[root] {
+		return PreparedWorker{}, deskkit.Problem(fmt.Sprintf("воркер #%d: дублируется рабочий каталог %q внутри волны", idx+1, root))
+	}
+	if seenBranches[branch] {
+		return PreparedWorker{}, deskkit.Problem(fmt.Sprintf("воркер #%d: дублируется ветка %q внутри волны", idx+1, branch))
+	}
+	seenRoots[root] = true
+	seenBranches[branch] = true
+
+	var normPaths []string
+	if role == "quarantine_spoke" {
+		if len(spec.AllowedPaths) > 0 {
+			return PreparedWorker{}, deskkit.Problem(fmt.Sprintf("воркер #%d: quarantine_spoke должен иметь пустой список allowed_paths (ADR-0011)", idx+1))
+		}
+		normPaths = []string{}
+		if hasRepo && snap.Repo != "" {
+			baseSHA, err = resolveSpokeBaseSHA(ctx, idx, repo, root, branch, baseSHA)
+			if err != nil {
+				return PreparedWorker{}, err
+			}
+		}
+	} else {
+		if snap.SessionMode == "quarantine_spoke" || len(parentNorm) == 0 {
+			return PreparedWorker{}, deskkit.Problem("родительский запуск не обладает правами записи (allowed_paths пуст)")
+		}
+		if len(spec.AllowedPaths) == 0 {
+			return PreparedWorker{}, deskkit.Problem(fmt.Sprintf("воркер #%d: укажите непустой allowed_paths для wave_worker", idx+1))
+		}
+		normPaths, err = gitcheck.NormalizeScope(spec.AllowedPaths)
+		if err != nil {
+			return PreparedWorker{}, deskkit.Problem(fmt.Sprintf("воркер #%d: %s", idx+1, err.Error()))
+		}
+		if err := checkWorkerPaths(idx, normPaths, parentNorm); err != nil {
+			return PreparedWorker{}, err
+		}
+		if hasRepo && snap.Repo != "" {
+			head, err := repo.WorktreeHead(ctx, root, branch)
+			if err != nil {
+				return PreparedWorker{}, deskkit.Problem(fmt.Sprintf("воркер #%d: %s", idx+1, err.Error()))
+			}
+			if baseSHA != "" && baseSHA != head {
+				return PreparedWorker{}, deskkit.Problem(fmt.Sprintf("воркер #%d: base_sha не совпадает с HEAD рабочего дерева", idx+1))
+			}
+			baseSHA = head
+		}
+	}
+
+	return PreparedWorker{
+		Holder:       holder,
+		Root:         root,
+		Branch:       branch,
+		BaseSHA:      baseSHA,
+		Role:         role,
+		AllowedPaths: normPaths,
+	}, nil
+}
+
+func resolveSpokeBaseSHA(ctx context.Context, idx int, repo gitcheck.Repository, root, branch, baseSHA string) (string, error) {
+	if baseSHA == "" {
+		head, err := repo.WorktreeHead(ctx, root, branch)
+		if err != nil {
+			return "", deskkit.Problem(fmt.Sprintf("воркер #%d: %s", idx+1, err.Error()))
+		}
+		return head, nil
+	}
+	if err := repo.CheckCommit(ctx, baseSHA); err != nil {
+		return "", deskkit.Problem(fmt.Sprintf("воркер #%d: %s", idx+1, err.Error()))
+	}
+	return baseSHA, nil
 }
