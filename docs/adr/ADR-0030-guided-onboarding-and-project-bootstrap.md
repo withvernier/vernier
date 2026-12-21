@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [agent, desk, spec-catalog, skill-catalog, ui-api, ui-desk, ui-hq, macos-shell]
+affects_c4: [agent, desk, desk-orchestration, spec-catalog, skill-catalog, ui-api, ui-desk, ui-hq, macos-shell]
 capabilities: [work-review, worktree-git, spec-governance]
 ---
 

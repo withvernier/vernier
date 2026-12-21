@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [desk, rag, agent]
+affects_c4: [desk, desk-orchestration, knowledge, rag, agent]
 capabilities: [context-sources]
 ---
 

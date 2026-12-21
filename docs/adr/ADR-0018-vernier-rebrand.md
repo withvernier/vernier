@@ -6,6 +6,8 @@ capabilities: [agent-inbox, context-sources, mail, spec-governance, work-review,
 
 # ADR-0018: Полный жёсткий ребрендинг системы в Vernier (`vrn`) без legacy-алиасов
 
+> **Уточнение (ADR-0029):** упомянутая в описании Decision Cockpit шкала гейтов согласования `L0–L4` заменена на `A0–A4` в [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) (`L0–L2` зарезервированы за `--tier` раскрытия контекста).
+
 ## В трёх правилах (объяснение за 60 секунд)
 
 1. **Единый продуктовый бренд — Vernier (`vrn`).** Система переименовывается из рабочего имени `CTX Next` (`sdd-harness-next`) в **Vernier** — от шкалы нониуса, которая скользит вдоль основной шкалы и без иллюзий сверяет замысел (`OpenSpec` / `ADR` / `C4`) с реальностью кода (`Git` / `AST Reflexion`). Подсистемы сохраняют свои имена: рабочий стол **Sliding Desk**, контур решений **Decision Cockpit (L0–L4)** и движок связей **RealityGraph**.

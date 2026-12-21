@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [ui-kit, ui-api, ui-desk, desk, spec-catalog]
+affects_c4: [ui-kit, ui-api, ui-desk, desk, desk-orchestration, desk-transaction, spec-catalog]
 capabilities: [mail, work-review, spec-governance]
 ---
 
@@ -30,7 +30,7 @@ capabilities: [mail, work-review, spec-governance]
 
 [Поток и риск](../../web/test/stream-contracts.test.ts), [проекция Desk](../../web/test/use-desk-data.test.ts), [эргономика/тема](../../web/test/ergonomics-and-theme.test.ts), [ветки](../../web/test/thread.test.ts), [result_risk](../../internal/desk/transaction/result_risk_test.go) и [test-guard](../../internal/desk/orchestration/integration/testguard_test.go) проверяют статусы, риск L1–L4 и черновики.
 
-**Прогресс:** внедрены `result_risk` + чип `Risk & Evidence` в шапке решения, конструктивное трение подтверждения при `high`-риске и провале `test-guard`, а также промоушен замечания в черновик критерия OpenSpec (`draft_link`). Далее: Spotlight-сортировка ханков и Intervention Budget.
+**Прогресс:** внедрены `result_risk` + чип `Risk & Evidence` в шапке решения, конструктивное трение подтверждения при `high`-риске и провале `test-guard`, промоушен замечания в черновик критерия OpenSpec (`draft_link`), Spotlight-сортировка рискованных ханков и Intervention Budget (исторические `inbox.tsx` и `StreamToday` удалены и заменены компонентами Sliding Desk).
 
 ## Исследовательские основания
 

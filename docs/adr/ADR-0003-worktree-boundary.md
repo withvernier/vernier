@@ -1,9 +1,11 @@
 ---
 status: accepted
-affects_c4: [agent, desk, gitcheck]
+affects_c4: [agent, desk, desk-transaction, gitcheck]
 capabilities: [worktree-git, work-review]
 ---
 # ADR-0003: Граница записи в рабочую копию Git
+
+> **Уточнение (ADR-0017, ADR-0018 и ADR-0029):** цикл хуков расширен до 7 событий (`+pre_commit`, `+pre_push` в [ADR-0017](ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md)); названия `CTX` / `Next` заменены на `Vernier` ([ADR-0018](ADR-0018-vernier-rebrand.md)); критический гейт `L3` переименован в `A3` ([ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md)).
 
 ## Контекст
 

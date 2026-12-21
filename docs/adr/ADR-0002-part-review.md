@@ -1,11 +1,11 @@
 ---
 status: accepted
-affects_c4: [ui-api, ui-desk, desk, model, agent]
+affects_c4: [ui-api, ui-desk, desk, desk-orchestration, desk-transaction, model, agent]
 capabilities: [mail, work-review, agent-inbox]
 ---
 # ADR-0002: Решение относится к конкретной версии и части задачи
 
-> **Уточнение:** шкала гейтов согласования `L0–L4` из исходного текста заменена на `A0–A4` в [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) (`L0–L2` зарезервированы за `--tier` раскрытия контекста).
+> **Уточнение (ADR-0018 и ADR-0029):** названия `CTX` / `CTX Next` заменены на `Vernier` в [ADR-0018](ADR-0018-vernier-rebrand.md); шкала гейтов согласования `L0–L4` из исходного текста заменена на `A0–A4` в [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) (`L0–L2` зарезервированы за `--tier` раскрытия контекста), там же зафиксировано явное операторское opt-in делегирование `A3`/`A4` при обязательных проверках `A0`.
 
 ## Контекст
 

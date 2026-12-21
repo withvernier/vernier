@@ -1,10 +1,12 @@
 ---
 status: accepted
-affects_c4: [agent, desk, gitcheck, ui-api, ui-desk, security]
+affects_c4: [agent, desk, desk-orchestration, desk-transaction, desk-shared, gitcheck, ui-api, ui-desk, security]
 capabilities: [agent-inbox, worktree-git, work-review, mail, spec-governance]
 ---
 
 # ADR-0017: Настоящий догфудинг (Antigravity `agy` protojson и Git-хуки), операторский `ctx pair` и внеполосный наблюдатель `main`
+
+> **Уточнение (ADR-0018 и ADR-0029):** после ребрендинга [ADR-0018](ADR-0018-vernier-rebrand.md) действуют `vrn` (вместо `ctx`), `VRN_*` (вместо `CTX_*`), `.vrn/` (вместо `.ctx/`) и корневой ключ `"vernier"` в `.agents/hooks.json` (вместо `"ctx-next"`); шкала гейтов `L1–L4` переведена в `A1–A4` ([ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md)); обработчик `hook_events.go` перенесён в подпакет `internal/agentcli/hooks/`.
 
 ## В трёх правилах (объяснение за 60 секунд)
 

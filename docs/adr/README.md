@@ -1,6 +1,6 @@
 # Архитектурные решения Vernier
 
-Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. В реестре 32 решения: все 32 в статусе `accepted`, 0 в статусе `proposed` (ADR-0012 и ADR-0024 дополнены решениями ADR-0029 и ADR-0025). Приёмка реализации задачи сама по себе не меняет статус ADR.
+Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. В реестре 32 решения: все 32 в статусе `accepted`, 0 в статусе `proposed` (ADR-0012, ADR-0017, ADR-0021 и ADR-0024 дополнены решениями ADR-0018, ADR-0025, ADR-0029, ADR-0031 и ADR-0032). Приёмка реализации задачи сама по себе не меняет статус ADR.
 
 | Решение | Статус | Какой вопрос закрывает |
 |---|---|---|
@@ -22,7 +22,7 @@
 | [ADR-0016](ADR-0016-temporal-reality-drift-and-collision-radar.md) | `accepted` | Временная модель графа: событийный дрейф, эволюция имён, охлаждение `≠`, compaction и радар коллизий |
 | [ADR-0017](ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md) | `accepted` | Настоящий догфудинг (`agy` protojson и Git-хуки), операторский `vrn pair` и внеполосный наблюдатель `main` |
 | [ADR-0018](ADR-0018-vernier-rebrand.md) | `accepted` | Полный жёсткий ребрендинг системы в Vernier (`vrn`, `vrn-desk`, `VRN-N`, `X-VRN-*`, `~/.vernier`) без legacy-алиасов |
-| [ADR-0019](ADR-0019-zero-config-postgres-and-demo.md) | `accepted` | Zero-config запуск `vrn demo` / `vrn-desk` с 4-уровневым резолвером и верифицированным кэшем PostgreSQL 17 |
+| [ADR-0019](ADR-0019-zero-config-postgres-and-demo.md) | `accepted` | Zero-config запуск `vrn demo` / `vrn-desk` с 5-уровневым резолвером и верифицированным кэшем PostgreSQL 17 |
 | [ADR-0020](ADR-0020-macos-desktop-app-and-dmg.md) | `accepted` | Единое нативное приложение macOS (`Vernier.app`), упаковка в `.dmg` с переносимым PG17 и быстрый контур `macos-sync` |
 | [ADR-0021](ADR-0021-chief-coordinator-and-quarantined-intake.md) | `accepted` | Трёхконтурная архитектура Агента-Координатора (Chief of Staff), Quarantined Intake Spoke (0 тулов), Event Coalescer и Action Cards |
 | [ADR-0022](ADR-0022-polyglot-treesitter-analysis-and-ui-c4.md) | `accepted` | Полиглотный AST-движок на `gotreesitter` (Java 21 / Spring, Swift, TS/JS, Kotlin, Python, Rust) и 5-компонентная C4-декомпозиция UI |
@@ -32,7 +32,7 @@
 | [ADR-0026](ADR-0026-embedded-pg17-rag-replaces-openviking.md) | `accepted` | Встроенный гибридный RAG в PostgreSQL 17 заменяет внешний OpenViking SDK и CTX Hub (двухэтапное удаление) |
 | [ADR-0027](ADR-0027-open-world-verification-observability-and-discovery.md) | `accepted` | Открытый мир верификации: честная наблюдаемость (`observed/not_observed/unknown`), применимость доказательств и разделение Discovery и Delivery |
 | [ADR-0028](ADR-0028-i18n-and-multilingual-docs.md) | `accepted` | Двухуровневая матрица локализации (EN/RU + Tier 2), стабильность машинных полей API и мультиязычный портал VitePress |
-| [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) | `accepted` | Разделение шкал L0-L2 и A0-A4, единый Control Level (A0/A1/A2/A4), инвариант A3 и делегирование решений Chief Coordinator с override и калибровкой доверия |
+| [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) | `accepted` | Разделение шкал L0-L2 и A0-A4, единый Control Level (A0/A1/A2/A3/A4), opt-in делегирование A3/A4 при обязательных проверках A0 и делегирование решений Chief Coordinator с override и калибровкой доверия |
 | [ADR-0030](ADR-0030-guided-onboarding-and-project-bootstrap.md) | `accepted` | Как проверить окружение при открытии проекта и отдельно подтвердить настройку репозитория |
 | [ADR-0031](ADR-0031-desk-package-boundaries.md) | `accepted` | Как выделять пакеты Desk, сохраняя общую транзакцию и изоляцию тестовых баз |
 | [ADR-0032](ADR-0032-acp-transport-and-coordinator-client.md) | `accepted` | Поэтапное внедрение транспорта Agent Client Protocol (ACP) и листового stdlib-клиента Координатора |
@@ -53,7 +53,7 @@
 |---|---|---|
 | [ADR-0032](ADR-0032-acp-transport-and-coordinator-client.md) | [Листовой ACP-клиент](../../internal/coordinator/acp/client.go) изолирован от Координатора и отклоняет запросы разрешений по умолчанию (fail-closed). | [Тесты клиента и подпроцесса](../../internal/coordinator/acp/client_test.go) проверяют отказ без обработчика, очистку секретов, завершение `-pgid` и отсутствие утечек горутин. |
 | [ADR-0030](ADR-0030-guided-onboarding-and-project-bootstrap.md) | [Диагностика проекта](../../internal/desk/orchestration/coordination/onboarding.go) отделена от его настройки. | [Запрос статуса](../../internal/desk/orchestration/coordination/onboarding_test.go) оставляет рабочее дерево чистым и домашний каталог теста пустым. |
-| [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) | [Desk проверяет полномочия координатора](../../internal/desk/coord/autonomy.go) для каждого решения. | [Даже при уровне A4](../../internal/desk/orchestration/coordination/autonomy_control_test.go) критический вопрос A3 остаётся за оператором. |
+| [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) | [Desk проверяет полномочия координатора](../../internal/desk/coord/autonomy.go) для каждого решения. | [На уровнях A0–A2](../../internal/desk/orchestration/coordination/autonomy_control_test.go) критический вопрос A3 остаётся строго за оператором; при явном выборе оператором A3 или A4 критические гейты A3 могут делегироваться Координатору, тогда как детерминированные проверки A0 остаются обязательными. |
 | [ADR-0003](ADR-0003-worktree-boundary.md) | [Разрешение на запись](../../internal/desk/transaction/writecheck.go) привязано к активному запуску и рабочей копии. | [После передачи работы](../../internal/desk/transaction/writecheck_test.go) прежний запуск теряет право записи. |
 | [ADR-0005](ADR-0005-versioned-contracts.md) | [Vernier сверяет документы плана](../../internal/gitcheck/pinned.go) по дереву предъявленного коммита. | [Восстановление файлов в рабочей копии](../../internal/desk/transaction/openspec_test.go) не скрывает подмену в коммите. |
 | [ADR-0008](ADR-0008-isolated-eval-pbt-and-retrace.md) | [Evaluator](../../internal/eval/evaluator.go) проверяет состояние изолированной копии после команды. | [Новый неотслеживаемый файл](../../internal/eval/evaluator_test.go) делает проверку неуспешной даже при нулевом коде выхода. |

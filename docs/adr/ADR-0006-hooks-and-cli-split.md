@@ -1,11 +1,11 @@
 ---
 status: accepted
-affects_c4: [agent, desk, gitcheck, security]
+affects_c4: [agent, desk, desk-transaction, gitcheck, security]
 capabilities: [worktree-git, agent-inbox, work-review]
 ---
 # ADR-0006: Контур хуков безопасности, AST-guard и разделение операторского ctx и агентского ctx agent
 
-Названия `ctx` и `ctx agent` ниже относятся к исходному решению. После [переименования](ADR-0018-vernier-rebrand.md) действуют `vrn` и `vrn agent`.
+> **Уточнение (ADR-0017, ADR-0018, ADR-0022 и ADR-0029):** названия `ctx` и `ctx agent` заменены на `vrn` и `vrn agent`, а `ctx-agent` удалён в пользу `vrn-agent` ([ADR-0018](ADR-0018-vernier-rebrand.md)); цикл хуков расширен до 7 событий (`+pre_commit`, `+pre_push` в [ADR-0017](ADR-0017-real-dogfooding-pair-fast-track-and-oob-git.md)); AST-guard (`internal/gitcheck/testguard/`) расширен до 5 языков (`+Java`, `+Swift` в [ADR-0022](ADR-0022-polyglot-treesitter-analysis-and-ui-c4.md)); гейт `L3` переименован в `A3` ([ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md)).
 
 ## Контекст
 

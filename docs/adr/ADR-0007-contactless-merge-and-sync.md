@@ -1,9 +1,11 @@
 ---
 status: accepted
-affects_c4: [ui-api, ui-desk, desk, gitcheck, agent]
+affects_c4: [ui-api, ui-desk, desk, desk-orchestration, desk-transaction, merge, gitcheck, agent]
 capabilities: [worktree-git, mail, work-review]
 ---
 # ADR-0007: Бесконтактное 3-way слияние, merge-sync и обновление открытой целевой ветки
+
+> **Уточнение (ADR-0018 и ADR-0029):** имена веток и задач `ctx -> vrn` обновлены в [ADR-0018](ADR-0018-vernier-rebrand.md); гейт слияния `L4` переименован в `A4` в [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md), где предусмотрено явное операторское opt-in делегирование `A3`/`A4` (при обязательных проверках `A0`, `merge_checks`, чистой целевой ветке, окне вето и 1-click Undo).
 
 ## Контекст
 

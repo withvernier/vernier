@@ -1,10 +1,12 @@
 ---
 status: accepted
-affects_c4: [desk, model, security, agent, ui-api, ui-desk]
+affects_c4: [desk, desk-orchestration, desk-transaction, knowledge, model, security, agent, ui-api, ui-desk]
 capabilities: [mail, context-sources, agent-inbox, work-review]
 ---
 
 # ADR-0013: Граница доверия внешних входящих, происхождение сообщений и жизненный цикл утверждений
+
+> **Уточнение (v0.5.x):** фактический номер миграции — `006_provenance_and_claims.sql` (не №3); HTTP-обработчики утверждений вынесены в `internal/desk/knowledge/api_claims.go`, а проверка ролей и ACL — в `internal/desk/auth/principal.go` и `internal/desk/routes/acl_rules.go` ([ADR-0031](ADR-0031-desk-package-boundaries.md)). Этап 3 (карантинный AI-парсер без инструментов `IntakeSpoke`) реализован в [ADR-0021](ADR-0021-chief-coordinator-and-quarantined-intake.md); префикс `CTX-N -> VRN-N` и гейты `L2/L4 -> A2/A4` обновлены в [ADR-0018](ADR-0018-vernier-rebrand.md) и [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md).
 
 ## В трёх правилах (объяснение за 60 секунд)
 
@@ -49,10 +51,10 @@ capabilities: [mail, context-sources, agent-inbox, work-review]
 
 Чтобы каждый этап приносил пользу сам по себе и проверялся независимо, реализация разделена на три этапа:
 - **Этап 1 — Граница доверия и карантин** *(реализовано)*: роли, `/api/state`, `/api/blobs`, очистка `Zero-Width`, `message_provenance`, импорт/MCP, живая проекция `provenance` + баннер карантина в `EntitySheet` и гигиена «Зоны» (`private` по умолчанию).
-- **Этап 2 — Утверждения и перепроверка** *(реализовано)*: `claim`/`claim_evidence`, сплит `claims.go` (`claims_state.go`/`claims_store.go`/`claims_http.go`), `stale_input` при удалении файла, запрет верификации по `draft_link`, проверка `ev.Integrity == "trusted"` и пакетное чтение Git.
-- **Этап 3 — Изолированное AI-извлечение** *(следующая волна)*: парсер без инструментов, read-only проверяльщик и узкий `endorse_run` по `content_hash`.
+- **Этап 2 — Утверждения и перепроверка** *(реализовано)*: `claim`/`claim_evidence` (миграция `006_provenance_and_claims.sql`), модули `internal/desk/knowledge/{claims_state,claims_store,api_claims}.go`, `stale_input` при удалении файла, запрет верификации по `draft_link`, проверка `ev.Integrity == "trusted"` и пакетное чтение Git.
+- **Этап 3 — Изолированное AI-извлечение** *(реализовано в [ADR-0021](ADR-0021-chief-coordinator-and-quarantined-intake.md), за исключением узкого `endorse_run` по `content_hash`)*: парсер без инструментов (`IntakeSpoke`) и серверная валидация `IntakeBrief`.
 
-Детальные SQL-схемы, закрытая матрица прав, миграция №3 и канонический формат `input_digest` зафиксированы в [design.md](../../openspec/changes/archive/external-provenance-and-claims/design.md).
+Детальные SQL-схемы, закрытая матрица прав (в коде — `internal/desk/auth/principal.go` и `internal/desk/routes/acl_rules.go`), миграция `006_provenance_and_claims.sql` (в историческом дизайне — №3) и канонический формат `input_digest` зафиксированы в [design.md](../../openspec/changes/archive/external-provenance-and-claims/design.md).
 
 ## Альтернативы и последствия
 

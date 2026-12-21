@@ -1,10 +1,16 @@
 ---
 status: accepted
-affects_c4: [coordinator, desk, model, agent, ui-hq, ui-api, ui-desk, security, gitcheck, spec-catalog]
+affects_c4: [coordinator, coord, desk, desk-orchestration, desk-shared, model, agent, ui-hq, ui-api, ui-desk, security, gitcheck, spec-catalog]
 capabilities: [agent-inbox, mail, work-review, worktree-git, context-sources, spec-governance]
 ---
 
 # ADR-0021: Трёхконтурная архитектура Агента-Координатора (Chief of Staff), Quarantined Intake Spoke и Action Cards
+
+> **Уточнение (дополнено ADR-0029, ADR-0031 и ADR-0032):**
+> - Закрытый список типов Action Cards расширен до 9 значений (добавлены `gate_decision`, `escalation_a3` и `harness_improvement`).
+> - При выборе оператором `control_level` в диапазоне `a1..a4` ([ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md)) Chief Coordinator исполняет делегированные гейты через серверно проверяемый `EvaluateControlGate` (включая A3/high-risk при явном выборе `a3` или `a4`, при сохранении обязательных проверок A0).
+> - `turn_timeout` разделён на `90s` для фоновых батчей SSE и `5m` для интерактивных ходов и глубокого анализа (`internal/coordinator/chief.go`).
+> - Опциональный двунаправленный ACP-транспорт зафиксирован в [ADR-0032](ADR-0032-acp-transport-and-coordinator-client.md), а HTTP-маршруты и сервисы Chief/Intake вынесены в `internal/desk/orchestration/coordination/` ([ADR-0031](ADR-0031-desk-package-boundaries.md)).
 
 ## В трёх правилах (объяснение за 60 секунд)
 
