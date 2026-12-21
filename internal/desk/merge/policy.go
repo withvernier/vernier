@@ -1,11 +1,13 @@
 package merge
 
 import (
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"vernier/internal/desk/deskkit"
 	"vernier/internal/desk/mergepolicy"
@@ -58,11 +60,37 @@ func HasPathScopedChecks(checks map[string]mergepolicy.Check, candidates []strin
 	return false
 }
 
+// AlwaysRunCheckNames returns sorted names of holdout and canary checks that must always run.
+func AlwaysRunCheckNames(checks map[string]mergepolicy.Check) []string {
+	var names []string
+	for name, check := range checks {
+		if mergepolicy.IsAlwaysRunCheck(check) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	return names
+}
+
+// HasProtectedHoldoutChecks reports whether any holdout or canary check declares protected paths.
+func HasProtectedHoldoutChecks(checks map[string]mergepolicy.Check) bool {
+	for _, check := range checks {
+		if mergepolicy.IsAlwaysRunCheck(check) && len(check.ProtectedPaths) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
 // FilterChecksByPaths splits candidate checks into checks that must run and
 // checks skipped because changedFiles did not match their paths rules.
+// Holdout and canary checks are always included in selected and never skipped.
 // Unconditional checks (empty Paths) and unknown/empty changedFiles fail closed and run.
 func FilterChecksByPaths(checks map[string]mergepolicy.Check, candidates, changedFiles []string) (selected, skipped []string) {
-	sorted := slices.Clone(candidates)
+	alwaysRun := AlwaysRunCheckNames(checks)
+	sorted := make([]string, 0, len(candidates)+len(alwaysRun))
+	sorted = append(sorted, candidates...)
+	sorted = append(sorted, alwaysRun...)
 	slices.Sort(sorted)
 	sorted = slices.Compact(sorted)
 	for _, name := range sorted {
@@ -70,13 +98,27 @@ func FilterChecksByPaths(checks map[string]mergepolicy.Check, candidates, change
 		if !ok {
 			continue
 		}
-		if check.MatchesPaths(changedFiles) {
+		if mergepolicy.IsAlwaysRunCheck(check) || check.MatchesPaths(changedFiles) {
 			selected = append(selected, name)
 		} else {
 			skipped = append(skipped, name)
 		}
 	}
 	return selected, skipped
+}
+
+// CheckHoldoutIntegrity fails closed when changedFiles intersect ProtectedPaths
+// of any holdout or canary check.
+func CheckHoldoutIntegrity(checks map[string]mergepolicy.Check, changedFiles []string) error {
+	violations := mergepolicy.ValidateNamedHoldoutIntegrity(checks, changedFiles)
+	if len(violations) == 0 {
+		return nil
+	}
+	details := make([]string, 0, len(violations))
+	for _, v := range violations {
+		details = append(details, fmt.Sprintf("%s (проверка %q, правило %q)", v.ViolatedPath, v.CheckName, v.Pattern))
+	}
+	return deskkit.Problem("Изменение защищённых файлов holdout/canary проверок запрещено: " + strings.Join(details, "; ") + ".")
 }
 
 func ApprovedChecks(repo gitcheck.Repository) (map[string]mergepolicy.Check, error) {
