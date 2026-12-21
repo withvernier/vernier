@@ -509,3 +509,28 @@ Desk SHALL проверять актуальность одиночного и �
 - Test: `internal/desk/merge/bisect_test.go#TestPartitionSafeBatches`
 - Test: `internal/desk/merge/batch_test.go#TestAssessBatchRisk`
 - Test: `internal/desk/merge/batch_test.go#TestSelectSafeBatches`
+
+### Requirement: Опциональный адаптер структурного 3-way слияния mergiraf с fail-safe откатом (ADR-0041)
+
+Компонент `gitcheck` (`internal/gitcheck/merge/structural.go`, `internal/gitcheck/merge/threeway.go`) SHALL предоставлять опциональный адаптер `StructuralMerger` (`mergiraf`) с обнаружением `DetectMergiraf`, фильтром 12 поддерживаемых расширений, таймаутом `DefaultStructuralMergeTimeout` (`5s`), проверкой отсутствия маркеров конфликта (`<<<<<<<`, `=======`, `>>>>>>>`) и непустого вывода, и прозрачным fail-safe откатом на стандартный конфликт `git merge-tree` без изменения ссылок, индекса и рабочего дерева согласно [ADR-0041](../../../docs/adr/ADR-0041-structural-threeway-merge-mergiraf.md).
+
+#### Scenario: Обнаружение mergiraf, фильтрация расширений, таймаут и fail-closed отклонение маркеров конфликта
+
+- **WHEN** `StructuralMerger.TryResolveFile` вызывается для поддерживаемого или неподдерживаемого расширения, отключённого или отсутствующего бинарника, конфликта (`exit 1`), таймаута, кода ошибки (`exit 2`) либо вывода с маркерами конфликта или пустого файла при `exit 0`
+- **THEN** успешный прогон сохраняет расширение файла и возвращает `Resolved == true`, а любой отказ возвращает `Resolved == false` и `err == nil` с явной причиной `FallbackReason` (`disabled`, `unavailable`, `unsupported_ext`, `conflict`, `timeout`, `invalid_output`, `error`)
+- Test: `internal/gitcheck/merge/structural_test.go#TestSupportsStructuralMerge`
+- Test: `internal/gitcheck/merge/structural_test.go#TestStructuralMergerDisabledAndNil`
+- Test: `internal/gitcheck/merge/structural_test.go#TestStructuralMergerUnavailableBinary`
+- Test: `internal/gitcheck/merge/structural_test.go#TestStructuralMergerUnsupportedExtension`
+- Test: `internal/gitcheck/merge/structural_test.go#TestStructuralMergerMockSuccessPreservesExtensionAndArgs`
+- Test: `internal/gitcheck/merge/structural_test.go#TestStructuralMergerMockConflictExit1`
+- Test: `internal/gitcheck/merge/structural_test.go#TestStructuralMergerRejectsInvalidOutputFailClosed`
+- Test: `internal/gitcheck/merge/structural_test.go#TestStructuralMergerMockTimeoutAndExitError`
+- Test: `internal/gitcheck/merge/structural_test.go#TestDetectMergiraf`
+
+#### Scenario: Бесконтактное разрешение конфликта и атомарный откат в WriteMergeTreeWithStructural
+
+- **WHEN** `WriteMergeTreeWithStructural` сталкивается с конфликтом `git merge-tree` на всех поддерживаемых файлах, частичным разрешением одного из двух файлов, маркерами конфликта на `exit 0`, delete/modify конфликтом либо чистым 3-way слиянием
+- **THEN** полное разрешение формирует валидный `treeOID` во временном индексе без изменения веток и checkout, частичное разрешение, маркеры и delete/modify откатываются к ошибке конфликта `git merge-tree`, а чистое слияние не запускает `mergiraf`
+- Test: `internal/gitcheck/merge/structural_test.go#TestWriteMergeTreeWithStructuralResolvesConflictContactlessly`
+- Test: `internal/gitcheck/merge/structural_test.go#TestWriteMergeTreeWithStructuralFallsBackFailClosed`

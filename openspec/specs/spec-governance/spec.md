@@ -268,7 +268,7 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 
 #### Scenario: Экспорт репозитория в VitePress содержит все C4-компоненты, спецификации и ADR
 - **WHEN** выполняется генерация портала VitePress через `scripts/gen_pages.go` (`make pages` / `make test-pages`)
-- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 24 компонента C4, 8 спецификаций OpenSpec, 38 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
+- **THEN** генерируются главная страница, разделы `architecture/`, `specs/`, `adr/`, `guide/` и `generated-sidebar.json`, включающие все 24 компонента C4, 8 спецификаций OpenSpec, 41 ADR и блок Mermaid-диаграммы, без битых ссылок на отсутствующие релизные бинарники.
 - **Test**: `scripts/gen_pages_test.go#TestGenerateVitePressDocsFromOpenSpecAndADRs`
 - Test: `scripts/pagesgen/pagesgen_test.go#TestGenerateVitePressDiataxisSectionsAndGettingStartedFallback`
 - Test: `scripts/pagesgen/vitepress_i18n_test.go#TestGenerateVitePressMultilingualLocalesFromRepo`
@@ -382,3 +382,24 @@ Reflexion SHALL различать observed, not_observed и unknown. Сбой �
 - **THEN** в `ReflexionReport.StructuralDiagnostics` добавляются детерминированно отсортированные записи `hub_autonomy_risk` и `over_fragmentation` в действующей схеме `StructuralDiagnostic` при сохранении `ReflexionReport.OK == true`
 - Test: `internal/openspec/reflexion/diagnostics_archify_test.go#TestReflexionHubAutonomyRiskNonBlocking`
 - Test: `internal/openspec/reflexion/diagnostics_archify_test.go#TestReflexionOverFragmentationDiagnostic`
+
+### Requirement: Content-addressed Blob-OID LRU-кэш AST-анализа в internal/langast (ADR-0040)
+
+Компонент `spec-catalog` (`internal/langast/blob_cache.go`, `internal/langast/outline.go`, `internal/langast/codemap.go`) SHALL предоставлять потокобезопасный ограниченный LRU-кэш `BlobOutlineCache` (ёмкость по умолчанию `4096`) с content-addressed ключом `BlobCacheKey` на базе Git SHA-256 blob OID (`GitBlobOID`), глубоким клонированием `FileOutline` и токенов идентификаторов при чтении и записи и прозрачным переиспользованием через `DefaultBlobCache` в `OutlineFile`, `BuildRepoMap` и `FindRefs` с байтово-идентичным выводом относительно холодного разбора согласно [ADR-0040](../../../docs/adr/ADR-0040-blob-oid-ast-cache.md).
+
+#### Scenario: Совпадение формата GitBlobOID, переиспользование кэша в OutlineFile/BuildRepoMap/FindRefs и инвалидация на 1 байт
+
+- **WHEN** `GitBlobOID`, `OutlineFileWithCache`, `BuildRepoMap` и `FindRefs` разбирают полиглотные исходники дважды подряд, а затем в одном файле изменяется 1 байт либо передаётся неподдерживаемый или синтаксически некорректный Go-файл
+- **THEN** `GitBlobOID` совпадает с SHA-256 от `"blob <len>\x00" + content`, повторный прогон даёт попадания кэша с байтово-идентичным JSON и текстом, правка 1 байта вызывает ровно `1` промах и `N - 1` попаданий, а ошибки разбора не попадают в кэш
+- Test: `internal/langast/blob_cache_test.go#TestGitBlobOIDMatchesGitFormat`
+- Test: `internal/langast/blob_cache_test.go#TestBlobCacheOutlineHitMissAndByteIdenticalOutput`
+- Test: `internal/langast/blob_cache_test.go#TestBlobCacheBuildRepoMapAndFindRefsReuse`
+- Test: `internal/langast/blob_cache_test.go#TestBlobCacheOneByteChangeInvalidatesEntry`
+
+#### Scenario: Глубокое клонирование против мутаций, вытеснение LRU и потокобезопасность под -race
+
+- **WHEN** вызывающий код изменяет возвращённые или переданные срезы `Imports`/`Annotations`/`Symbols`/`Children`, число записей превышает `MaxEntries`, вызывается `Reset` либо `16` горутин конкурентно обращаются к `OutlineFileWithCache` и `Stats`
+- **THEN** кэшированные записи остаются неизменными, при переполнении вытесняется наименее недавно использованный ключ с увеличением `Evictions`, `Reset` обнуляет счётчики, а конкурентная работа проходит без гонок данных и превышения `MaxEntries`
+- Test: `internal/langast/blob_cache_test.go#TestBlobCacheMutationIsolation`
+- Test: `internal/langast/blob_cache_test.go#TestBlobCacheLRUEvictionAndReset`
+- Test: `internal/langast/blob_cache_test.go#TestBlobCacheConcurrentRaceSafety`

@@ -377,3 +377,22 @@ CLI SHALL создавать и проверять локальный JSON-че�
 - **THEN** вывод Prometheus содержит исключительно разрешённые низкокардинальные лейблы (`runner_profile`, `status`, `token_type`, `kind`, `code`, `phase`) и `vernier_skill_info{skill_sha="..."}` без `task_id`, `run_id` и `prompt`, а детальные срезы доступны через SQL-когорты PG17 и `OTel GenAI JSONL`
 - Test: `internal/desk/observability/prometheus_test.go#TestPrometheusLabelsAndUnavailableNumbers`
 - Test: `internal/desk/orchestration/coordination/metrics_optimization_test.go#TestOTelGenAIJSONLExportAndCLIMetrics`
+
+### Requirement: Cache-aware стабильный префикс контекста и PromptPrefixCacheMeta (ADR-0039)
+
+Компонент `agent` (`internal/agentcli/contextpack/prefix_cache.go`, `internal/agentcli/contextpack/context.go`) SHALL детерминированно упорядочивать материалы контекста в канонической последовательности 6 секций (`architecture`, `adrs`, `specs`, `code_outline`, `task_state`, `dynamic_tail`) так, чтобы каждый стабильный артефакт строго предшествовал любому динамическому элементу, и SHALL вычислять метаданные `PromptPrefixCacheMeta` (`stable_prefix_sha`, `stable_items_count`, `dynamic_items_count`, `stable_bytes`, `dynamic_bytes`, `stable_prefix_ratio`, `section_order`), инвариантные к изменениям динамического хвоста и волатильных метаданных (`rev`, `updated_at`, `freshness`, `diff_comments`, `drift`, `letters`, `git`), согласно [ADR-0039](../../../docs/adr/ADR-0039-cache-aware-context-prefix.md).
+
+#### Scenario: Детерминированный порядок стабильного префикса строго перед динамическим хвостом
+
+- **WHEN** `PartitionAndOrderMaterials` получает смешанный набор стабильных артефактов (`architecture`, `adr`, `spec`, `symbol`, `criterion`) и динамических элементов (`diff`, `drift`, `comment`, `mail`, `recent`, `change`) в произвольной перестановке
+- **THEN** результат не зависит от входного порядка, все стабильные артефакты упорядочены по каноническим рангам секций `0..4`, и ни один динамический элемент не появляется раньше стабильного
+- Test: `internal/agentcli/contextpack/prefix_cache_test.go#TestPartitionAndOrderMaterialsStrictPrefixBeforeDynamic`
+
+#### Scenario: Инвариантность stable_prefix_sha к динамическому хвосту и реакция на изменение ADR или OpenSpec
+
+- **WHEN** между ходами `RunTaskContext` или `ComputePromptPrefixMeta` изменяются только `rev`, `updated_at`, `freshness`, `diff_comments`, `drift`, `letters` и `git`, либо изменяется содержимое стабильного ADR или OpenSpec, либо проверяются граничные случаи пустого, полностью стабильного и полностью динамического пакета
+- **THEN** 64-символьный `stable_prefix_sha` остаётся идентичным при изменении только динамического хвоста, меняется при правке ADR или спецификации, `stable_prefix_ratio` совпадает с `stable_bytes / (stable_bytes + dynamic_bytes)`, а `nil` `PromptCache` опускается в JSON
+- Test: `internal/agentcli/contextpack/prefix_cache_test.go#TestComputePromptPrefixMetaInvariantToDynamicTailAndVolatileFields`
+- Test: `internal/agentcli/contextpack/prefix_cache_test.go#TestComputePromptPrefixMetaChangesWhenStableADRorSpecChanges`
+- Test: `internal/agentcli/contextpack/prefix_cache_test.go#TestComputePromptPrefixMetaCountsBytesAndRatioEdgeCases`
+- Test: `internal/agentcli/contextpack/prefix_cache_test.go#TestContextPacketPromptCacheOmitEmptyAndRunTaskContextIntegration`

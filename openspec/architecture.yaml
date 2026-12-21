@@ -318,3 +318,9 @@ traces:
   - {component: merge, file: internal/desk/merge/bisect.go, symbol: BisectBatch, test: internal/desk/merge/bisect_test.go#TestBisectBatchSingleCulpritOfEight}
   - {component: merge, file: internal/desk/merge/bisect.go, symbol: EvaluateBatchRisk, test: internal/desk/merge/bisect_test.go#TestEvaluateBatchRiskBLRD}
   - {component: merge, file: internal/desk/merge/bisect.go, symbol: PartitionSafeBatches, test: internal/desk/merge/bisect_test.go#TestPartitionSafeBatches}
+  - {component: agent, file: internal/agentcli/contextpack/prefix_cache.go, symbol: PartitionAndOrderMaterials, test: internal/agentcli/contextpack/prefix_cache_test.go#TestPartitionAndOrderMaterialsStrictPrefixBeforeDynamic}
+  - {component: agent, file: internal/agentcli/contextpack/prefix_cache.go, symbol: ComputePromptPrefixMeta, test: internal/agentcli/contextpack/prefix_cache_test.go#TestComputePromptPrefixMetaInvariantToDynamicTailAndVolatileFields}
+  - {component: spec-catalog, file: internal/langast/blob_cache.go, symbol: OutlineFileWithCache, test: internal/langast/blob_cache_test.go#TestBlobCacheOutlineHitMissAndByteIdenticalOutput}
+  - {component: spec-catalog, file: internal/langast/blob_cache.go, symbol: GitBlobOID, test: internal/langast/blob_cache_test.go#TestGitBlobOIDMatchesGitFormat}
+  - {component: gitcheck, file: internal/gitcheck/merge/structural.go, symbol: TryResolveFile, test: internal/gitcheck/merge/structural_test.go#TestStructuralMergerMockSuccessPreservesExtensionAndArgs}
+  - {component: gitcheck, file: internal/gitcheck/merge/structural.go, symbol: DetectMergiraf, test: internal/gitcheck/merge/structural_test.go#TestDetectMergiraf}
