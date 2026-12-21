@@ -60,6 +60,9 @@ func tokenizeShell(raw string, depth int) ([]ShellCommand, error) {
 	if file == nil || len(file.Stmts) == 0 {
 		return nil, errors.New("empty shell command")
 	}
+	if err := checkUnterminatedHeredocs(file, raw); err != nil {
+		return nil, err
+	}
 	cmds, err := (&shConv{src: raw}).stmts(file.Stmts, depth)
 	if err != nil {
 		return nil, err
@@ -154,4 +157,66 @@ func (p *shConv) slice(n syntax.Node) string {
 
 func depthErr() error {
 	return fmt.Errorf("shell recursion depth exceeded (%d)", maxShellDepth)
+}
+
+func checkUnterminatedHeredocs(file *syntax.File, raw string) error {
+	var err error
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if err != nil {
+			return false
+		}
+		redir, ok := node.(*syntax.Redirect)
+		if !ok || (redir.Op != syntax.Hdoc && redir.Op != syntax.DashHdoc) {
+			return true
+		}
+		if !isClosedHeredoc(redir, raw) {
+			err = errors.New("unterminated heredoc")
+			return false
+		}
+		return true
+	})
+	return err
+}
+
+// isClosedHeredoc reports whether a heredoc redirection has an explicit closing
+// delimiter line in raw (with optional leading tabs for <<-) followed by '\n' or EOF.
+func isClosedHeredoc(redir *syntax.Redirect, raw string) bool {
+	if !redir.ClosePos.IsValid() || redir.Word == nil {
+		return false
+	}
+	off := int(redir.ClosePos.Offset())
+	delim := heredocDelimiter(redir.Word)
+	end := off + len(delim)
+	if off <= 0 || end > len(raw) || raw[off:end] != delim {
+		return false
+	}
+	if end < len(raw) && raw[end] != '\n' {
+		return false
+	}
+	i := off - 1
+	if redir.Op == syntax.DashHdoc {
+		for i >= 0 && raw[i] == '\t' {
+			i--
+		}
+	}
+	return i >= 0 && raw[i] == '\n'
+}
+
+func heredocDelimiter(word *syntax.Word) string {
+	var b strings.Builder
+	appendHeredocDelimParts(&b, word.Parts, false)
+	return b.String()
+}
+
+func appendHeredocDelimParts(b *strings.Builder, parts []syntax.WordPart, inDouble bool) {
+	for _, part := range parts {
+		switch p := part.(type) {
+		case *syntax.Lit:
+			b.WriteString(unescapeLiteral(p.Value, inDouble))
+		case *syntax.SglQuoted:
+			b.WriteString(p.Value)
+		case *syntax.DblQuoted:
+			appendHeredocDelimParts(b, p.Parts, true)
+		}
+	}
 }
