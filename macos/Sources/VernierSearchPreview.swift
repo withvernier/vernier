@@ -17,7 +17,7 @@ final class SearchBackdrop: NSVisualEffectView {
     init() {
         super.init(frame: .zero)
         blendingMode = .behindWindow
-        material = .popover
+        material = .hudWindow
         state = .active
         maskImage = Self.roundedMask(radius: Self.cornerRadius)
         wantsLayer = true
@@ -65,13 +65,14 @@ final class SearchBackdrop: NSVisualEffectView {
 
     func setContrast(opaque: Bool, highContrast: Bool) {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            tint.borderColor = NSColor.separatorColor.withAlphaComponent(0.35)
+            let isDark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            tint.borderColor = NSColor.separatorColor.withAlphaComponent(isDark ? 0.45 : 0.35)
             if opaque {
                 tint.fillColor = .windowBackgroundColor
             } else if highContrast {
-                tint.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(0.55)
+                tint.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(isDark ? 0.82 : 0.65)
             } else {
-                tint.fillColor = .clear
+                tint.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(isDark ? 0.58 : 0.22)
             }
         }
     }
