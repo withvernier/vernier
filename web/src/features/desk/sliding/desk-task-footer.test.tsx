@@ -49,6 +49,8 @@ function makeFooterArgs(
   overrides: {
     isFocused?: boolean;
     isMutating?: boolean;
+    isTaskMerging?: boolean;
+    mergingTaskKeys?: ReadonlySet<string>;
     requestApprove?: (e: StreamEntity) => void;
     onDecideCritical?: (item: DeskInboxItem, verdict: "approve" | "return") => void;
   } = {},
@@ -56,6 +58,8 @@ function makeFooterArgs(
   const noop = () => {};
   const props = {
     isMutating: overrides.isMutating ?? false,
+    isTaskMerging: overrides.isTaskMerging,
+    mergingTaskKeys: overrides.mergingTaskKeys,
     onRefresh: noop, onFocusSheet: noop, onDecideCritical: overrides.onDecideCritical,
   } as unknown as SlidingDeskProps;
 
@@ -67,7 +71,7 @@ function makeFooterArgs(
   } as unknown as SlidingDeskState;
 
   const pane = {
-    sheet: { id: "sheet-vrn-545", kind: "entity", code: entity.code },
+    sheet: { id: `sheet-${entity.code.toLowerCase()}`, kind: "entity", code: entity.code },
     idx: 1, isFocused: overrides.isFocused ?? true, matchedDoc: undefined,
     sheetEntity: entity, sheetNav: {} as DeskPaneProps["sheetNav"],
   } as DeskPaneProps;
@@ -81,76 +85,49 @@ function makeFooterArgs(
 }
 
 function renderHeader(e: StreamEntity): string {
-  return renderToStaticMarkup(
-    React.createElement(EntitySheetHeader, {
-      entity: e,
-      allEntities: [e],
-      diffOpen: false,
-      specOpen: false,
-      canClose: true,
-      onOpenDiffSheet: () => {},
-      onOpenSpecSheet: () => {},
-      onOpenRelatedTask: () => {},
-      onCloseSheet: () => {},
-      onOpenCloseDialog: () => {},
-      lc: LEVEL_COLOR[e.level],
-      meta: entityStateMeta(e),
-      hasSpecOrPlan: false,
-    }),
-  );
+  const noop = () => {};
+  return renderToStaticMarkup(React.createElement(EntitySheetHeader, {
+    entity: e, allEntities: [e], diffOpen: false, specOpen: false, canClose: true,
+    onOpenDiffSheet: noop, onOpenSpecSheet: noop, onOpenRelatedTask: noop,
+    onCloseSheet: noop, onOpenCloseDialog: noop, lc: LEVEL_COLOR[e.level],
+    meta: entityStateMeta(e), hasSpecOrPlan: false,
+  }));
 }
 
 function renderCaliper(e: StreamEntity, c4Nodes: C4Node[] = [], calibrated = false): string {
   const baseCal = computeEntityCalibration({ entity: e, allEntities: [e] });
-  return renderToStaticMarkup(
-    React.createElement(VernierCaliperBar, {
-      entity: e,
-      calibration: calibrated ? { ...baseCal, status: "calibrated" } : baseCal,
-      blastRadius: { c4Nodes, boundaries: [] },
-      hasSpecOrPlan: false, diffOpen: false, specOpen: false,
-      onOpenDiffSheet: () => {}, onOpenSpecSheet: () => {}, onOpenRelatedTask: () => {},
-    }),
-  );
+  const noop = () => {};
+  return renderToStaticMarkup(React.createElement(VernierCaliperBar, {
+    entity: e, calibration: calibrated ? { ...baseCal, status: "calibrated" } : baseCal,
+    blastRadius: { c4Nodes, boundaries: [] }, hasSpecOrPlan: false, diffOpen: false, specOpen: false,
+    onOpenDiffSheet: noop, onOpenSpecSheet: noop, onOpenRelatedTask: noop,
+  }));
 }
 
 function renderConversation(entity: StreamEntity): string {
   const noop = () => {};
-  return renderToStaticMarkup(
-    React.createElement(EntityConversation, {
-      entity, isMutating: false, remarks: [], replyTargetId: null,
-      onOpenRelatedTask: noop, onSelectReplyTarget: noop, onQuoteToReply: noop,
-      onUpdateRemark: noop, onDeleteRemark: noop, onOpenDiscrepancy: noop,
-      onAnswerQuestion: noop, onDecideCritical: noop, onOpenReturnDialog: noop,
-      progress: null, handleVerifyMessage: noop, handleUseMessageInPlan: noop,
-      handleDisputeMessage: noop, parentEntity: undefined, childEntities: [],
-    }),
-  );
+  return renderToStaticMarkup(React.createElement(EntityConversation, {
+    entity, isMutating: false, remarks: [], replyTargetId: null,
+    onOpenRelatedTask: noop, onSelectReplyTarget: noop, onQuoteToReply: noop,
+    onUpdateRemark: noop, onDeleteRemark: noop, onOpenDiscrepancy: noop,
+    onAnswerQuestion: noop, onDecideCritical: noop, onOpenReturnDialog: noop,
+    progress: null, handleVerifyMessage: noop, handleUseMessageInPlan: noop,
+    handleDisputeMessage: noop, parentEntity: undefined, childEntities: [],
+  }));
 }
 
 function collectElements(node: React.ReactNode): React.ReactElement[] {
   const found: React.ReactElement[] = [];
   const visit = (cur: React.ReactNode): void => {
-    if (
-      cur == null ||
-      typeof cur === "boolean" ||
-      typeof cur === "string" ||
-      typeof cur === "number"
-    ) {
-      return;
-    }
-    if (Array.isArray(cur)) {
-      for (const item of cur) visit(item);
-      return;
-    }
+    if (cur == null || typeof cur === "boolean" || typeof cur === "string" || typeof cur === "number") return;
+    if (Array.isArray(cur)) { for (const item of cur) visit(item); return; }
     if (!React.isValidElement(cur)) return;
     found.push(cur);
     if (typeof cur.type === "function") {
-      const rendered = (cur.type as (p: unknown) => React.ReactNode)(cur.props);
-      visit(rendered);
+      visit((cur.type as (p: unknown) => React.ReactNode)(cur.props));
       return;
     }
-    const props = cur.props as { children?: React.ReactNode };
-    visit(props.children);
+    visit((cur.props as { children?: React.ReactNode }).children);
   };
   visit(node);
   return found;
@@ -195,32 +172,20 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
 
     const scrollCalls: Array<ScrollIntoViewOptions | boolean | undefined> = [];
     const focusCalls: Array<FocusOptions | undefined> = [];
-    const firstOptionBtn = {
-      focus: (opts?: FocusOptions) => {
-        focusCalls.push(opts);
-      },
-    } as unknown as HTMLButtonElement;
+    const firstOptionBtn = { focus: (opts?: FocusOptions) => { focusCalls.push(opts); } } as unknown as HTMLButtonElement;
     const optionsContainer = {
-      scrollIntoView: (opts?: ScrollIntoViewOptions | boolean) => {
-        scrollCalls.push(opts);
-      },
-      querySelector: (selector: string) =>
-        selector.includes("button") ? firstOptionBtn : null,
+      scrollIntoView: (opts?: ScrollIntoViewOptions | boolean) => { scrollCalls.push(opts); },
+      querySelector: (selector: string) => (selector.includes("button") ? firstOptionBtn : null),
     } as unknown as HTMLElement;
     const sheetContainer = {
-      querySelector: (selector: string) =>
-        selector === '[data-slot="question-options"]' ? optionsContainer : null,
+      querySelector: (selector: string) => (selector === '[data-slot="question-options"]' ? optionsContainer : null),
     } as unknown as HTMLElement;
     const mockButton = {
-      closest: (selector: string) =>
-        selector === "[data-sheet-id]" ? sheetContainer : null,
+      closest: (selector: string) => (selector === "[data-sheet-id]" ? sheetContainer : null),
       parentElement: null,
     } as unknown as HTMLElement;
 
-    const onClick = (
-      jumpBtn!.props as { onClick: (e: { currentTarget: HTMLElement }) => void }
-    ).onClick;
-    onClick({ currentTarget: mockButton });
+    (jumpBtn!.props as { onClick: (e: { currentTarget: HTMLElement }) => void }).onClick({ currentTarget: mockButton });
 
     expect(scrollCalls).toEqual([{ behavior: "smooth", block: "center" }]);
     expect(focusCalls).toEqual([{ preventScroll: true }]);
@@ -230,30 +195,17 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
   it("falls back to nearest ancestor containing [data-slot='question-options'] when [data-sheet-id] is absent", () => {
     const scrollCalls: Array<ScrollIntoViewOptions | boolean | undefined> = [];
     let focused = false;
-    const optionBtn = {
-      focus: () => {
-        focused = true;
-      },
-    } as unknown as HTMLButtonElement;
+    const optionBtn = { focus: () => { focused = true; } } as unknown as HTMLButtonElement;
     const optionsEl = {
-      scrollIntoView: (opts?: ScrollIntoViewOptions | boolean) => {
-        scrollCalls.push(opts);
-      },
+      scrollIntoView: (opts?: ScrollIntoViewOptions | boolean) => { scrollCalls.push(opts); },
       querySelector: () => optionBtn,
     } as unknown as HTMLElement;
     const ancestor = {
-      querySelector: (selector: string) =>
-        selector === '[data-slot="question-options"]' ? optionsEl : null,
+      querySelector: (selector: string) => (selector === '[data-slot="question-options"]' ? optionsEl : null),
       parentElement: null,
     } as unknown as HTMLElement;
-    const immediateParent = {
-      querySelector: () => null,
-      parentElement: ancestor,
-    } as unknown as HTMLElement;
-    const trigger = {
-      closest: () => null,
-      parentElement: immediateParent,
-    } as unknown as HTMLElement;
+    const immediateParent = { querySelector: () => null, parentElement: ancestor } as unknown as HTMLElement;
+    const trigger = { closest: () => null, parentElement: immediateParent } as unknown as HTMLElement;
 
     expect(scrollToQuestionOptions(trigger)).toBe(true);
     expect(scrollCalls).toEqual([{ behavior: "smooth", block: "center" }]);
@@ -263,35 +215,20 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
 
   it("renders data-slot='question-options' in EntityConversation for L1 options", () => {
     const entity = makeEntity({
-      kind: "question",
-      level: "L1",
-      inboxItem: makeInboxItem({ kind: "question" }),
-      liveRef: {
-        taskId: "task-545",
-        letterId: 651,
-        options: ["Оставить как есть", "Добавить кнопку"],
-      },
+      kind: "question", level: "L1", inboxItem: makeInboxItem({ kind: "question" }),
+      liveRef: { taskId: "task-545", letterId: 651, options: ["Оставить как есть", "Добавить кнопку"] },
     });
     const html = renderConversation(entity);
-
     expect(html).toContain('data-slot="question-options"');
     expect(html).toContain("Оставить как есть");
     expect(html).toContain("Добавить кнопку");
   });
 
   it("renders active Approve button for regular review without options", () => {
-    const entity = makeEntity({
-      kind: "review",
-      liveRef: { taskId: "task-545", requestId: 1088, partKey: "R1" },
-    });
+    const entity = makeEntity({ kind: "review", liveRef: { taskId: "task-545", requestId: 1088, partKey: "R1" } });
     const approved: string[] = [];
-    const args = makeFooterArgs(entity, {
-      requestApprove: (e) => approved.push(e.code),
-    });
-
-    const html = renderToStaticMarkup(
-      React.createElement(DeskTaskFooter, args),
-    );
+    const args = makeFooterArgs(entity, { requestApprove: (e) => approved.push(e.code) });
+    const html = renderToStaticMarkup(React.createElement(DeskTaskFooter, args));
     expect(html).toContain("Принять R1");
     expect(html).toContain("На доработку");
     expect(html).not.toContain('data-question-options-jump="true"');
@@ -299,9 +236,7 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
 
     const elements = collectElements(DeskTaskFooter(args));
     const approveBtn = elements.find(
-      (el) =>
-        (el.props as Record<string, unknown>).variant === "primary" &&
-        typeof (el.props as Record<string, unknown>).onClick === "function",
+      (el) => (el.props as Record<string, unknown>).variant === "primary" && typeof (el.props as Record<string, unknown>).onClick === "function",
     );
     expect(approveBtn).toBeDefined();
     expect((approveBtn!.props as { disabled?: boolean }).disabled).toBe(false);
@@ -311,18 +246,10 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
 
   it("renders Accept proposal button for internal proposal", () => {
     const entity = makeEntity({
-      id: "MAIL-651",
-      code: "MAIL-651",
-      kind: "work",
-      origin: "internal",
-      inboxItem: makeInboxItem({ kind: "decision" }),
-      liveRef: { letterId: 651 },
+      id: "MAIL-651", code: "MAIL-651", kind: "work", origin: "internal",
+      inboxItem: makeInboxItem({ kind: "decision" }), liveRef: { letterId: 651 },
     });
-    const args = makeFooterArgs(entity);
-
-    const html = renderToStaticMarkup(
-      React.createElement(DeskTaskFooter, args),
-    );
+    const html = renderToStaticMarkup(React.createElement(DeskTaskFooter, makeFooterArgs(entity)));
     expect(html).toContain("Принять предложение");
     expect(html).toContain("Отклонить");
     expect(html).not.toContain('disabled=""');
@@ -330,65 +257,39 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
 
   it("provides clear titles for disabled approve states such as critical, quarantine, and blocked merge", () => {
     const criticalEntity = makeEntity({
-      level: "L3",
-      liveRef: {
-        taskId: "task-545",
-        critical: { part: "R1", before: "", change: "—", verdict: null },
-      },
+      level: "L3", liveRef: { taskId: "task-545", critical: { part: "R1", before: "", change: "—", verdict: null } },
     });
     expect(disabledApproveTitle(criticalEntity)).toBe(
       "Критичное отклонение A3: примите решение в карточке выше",
     );
 
     const verdicts: string[] = [];
-    const directArgs = makeFooterArgs(criticalEntity, {
-      onDecideCritical: (_item, verdict) => verdicts.push(verdict),
-    });
+    const directArgs = makeFooterArgs(criticalEntity, { onDecideCritical: (_item, verdict) => verdicts.push(verdict) });
     const returnTargets: string[] = [];
     directArgs.state.setReturnTargetCode = (code) => { if (code) returnTargets.push(code); };
-    const directHtml = renderToStaticMarkup(
-      React.createElement(DeskTaskFooter, directArgs),
-    );
+    const directHtml = renderToStaticMarkup(React.createElement(DeskTaskFooter, directArgs));
     expect(directHtml).toContain("Разрешить A3");
     expect(directHtml).toContain("Запретить");
     expect(directHtml).not.toContain("Утвердить");
     expect(directHtml).not.toContain('disabled=""');
 
     const directEls = collectElements(DeskTaskFooter(directArgs));
-    const approveL3 = directEls.find(
-      (el) =>
-        (el.props as Record<string, unknown>)["data-critical-approve"] ===
-        "true",
-    );
-    const rejectL3 = directEls.find(
-      (el) =>
-        (el.props as Record<string, unknown>)["data-critical-reject"] ===
-        "true",
-    );
+    const approveL3 = directEls.find((el) => (el.props as Record<string, unknown>)["data-critical-approve"] === "true");
+    const rejectL3 = directEls.find((el) => (el.props as Record<string, unknown>)["data-critical-reject"] === "true");
     (approveL3!.props as { onClick: () => void }).onClick();
     (rejectL3!.props as { onClick: () => void }).onClick();
     expect(verdicts).toEqual(["approve"]);
     expect(returnTargets).toEqual([criticalEntity.code]);
 
-    const jumpHtml = renderToStaticMarkup(
-      React.createElement(DeskTaskFooter, makeFooterArgs(criticalEntity)),
-    );
+    const jumpHtml = renderToStaticMarkup(React.createElement(DeskTaskFooter, makeFooterArgs(criticalEntity)));
     expect(jumpHtml).toContain('data-critical-gate-jump="true"');
     expect(jumpHtml).toContain("К решению A3");
     expect(jumpHtml).not.toContain('disabled=""');
 
     let scrolled = false;
-    const gateEl = {
-      scrollIntoView: () => {
-        scrolled = true;
-      },
-      querySelector: () => null,
-    } as unknown as HTMLElement;
+    const gateEl = { scrollIntoView: () => { scrolled = true; }, querySelector: () => null } as unknown as HTMLElement;
     const trigger = {
-      closest: () => ({
-        querySelector: (s: string) =>
-          s === '[data-slot="critical-gate"]' ? gateEl : null,
-      }),
+      closest: () => ({ querySelector: (s: string) => (s === '[data-slot="critical-gate"]' ? gateEl : null) }),
       parentElement: null,
     } as unknown as HTMLElement;
     expect(scrollToCriticalGate(trigger)).toBe(true);
@@ -596,5 +497,72 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
     const opened: string[] = [];
     (PrimaryCollisionStrip({ primaryCollision: collision, primaryPeer: "VRN-670", activeCollisionCount: 1, onOpenRelatedTask: (c) => opened.push(c) }).props as { onClick: () => void }).onClick();
     expect(opened).toEqual(["VRN-670"]);
+  });
+
+  it("shows per-task background merge progress and blocks duplicate click without locking other cards", () => {
+    const mergeA = makeEntity({
+      id: "task-771", code: "VRN-771", kind: "merge", level: "L4",
+      inboxItem: makeInboxItem({ kind: "merge" }),
+      liveRef: { taskId: "task-771", merge: { repo: "vernier", target: "main", sha: "d".repeat(40), mergeMode: "fast_forward", commits: ["d".repeat(40)], tasks: ["VRN-771"], canMerge: true } },
+    });
+    const mergeB = makeEntity({
+      id: "task-772", code: "VRN-772", kind: "merge", level: "L4",
+      inboxItem: makeInboxItem({ kind: "merge" }),
+      liveRef: { taskId: "task-772", merge: { repo: "vernier", target: "main", sha: "e".repeat(40), mergeMode: "fast_forward", commits: ["e".repeat(40)], tasks: ["VRN-772"], canMerge: true } },
+    });
+    const reviewC = makeEntity({
+      id: "task-773", code: "VRN-773", kind: "review", level: "L2",
+      liveRef: { taskId: "task-773", requestId: 773, partKey: "R1" },
+    });
+    const mergingSet = new Set(["VRN-771"]);
+    const approved: string[] = [];
+
+    const argsA = makeFooterArgs(mergeA, { isMutating: false, mergingTaskKeys: mergingSet, requestApprove: (e) => approved.push(e.code) });
+    const htmlA = renderToStaticMarkup(React.createElement(DeskTaskFooter, argsA));
+    expect(htmlA).toContain("Слияние…");
+    expect(htmlA).toContain("animate-spin");
+    expect(htmlA).toContain('aria-busy="true"');
+    expect(htmlA).toContain('data-merge-pending="true"');
+    expect(htmlA).toContain('disabled=""');
+    expect(htmlA).not.toContain(">A</kbd>");
+    const btnA = collectElements(DeskTaskFooter(argsA)).find((el) => (el.props as Record<string, unknown>)["data-merge-pending"] === "true");
+    expect(btnA).toBeDefined();
+    expect((btnA!.props as { disabled?: boolean }).disabled).toBe(true);
+    (btnA!.props as { onClick: () => void }).onClick();
+    expect(approved).toEqual([]);
+
+    const argsB = makeFooterArgs(mergeB, { isMutating: false, mergingTaskKeys: mergingSet, requestApprove: (e) => approved.push(e.code) });
+    const htmlB = renderToStaticMarkup(React.createElement(DeskTaskFooter, argsB));
+    expect(htmlB).toContain("Слить");
+    expect(htmlB).not.toContain("Слияние…");
+    expect(htmlB).not.toContain("animate-spin");
+    expect(htmlB).not.toContain('aria-busy="true"');
+    const btnB = collectElements(DeskTaskFooter(argsB)).find(
+      (el) => (el.props as Record<string, unknown>).variant === "primary" && typeof (el.props as Record<string, unknown>).onClick === "function",
+    );
+    expect(btnB).toBeDefined();
+    expect((btnB!.props as { disabled?: boolean }).disabled).toBe(false);
+    (btnB!.props as { onClick: () => void }).onClick();
+
+    const argsC = makeFooterArgs(reviewC, { isMutating: false, mergingTaskKeys: mergingSet, requestApprove: (e) => approved.push(e.code) });
+    const btnC = collectElements(DeskTaskFooter(argsC)).find(
+      (el) => (el.props as Record<string, unknown>).variant === "primary" && typeof (el.props as Record<string, unknown>).onClick === "function",
+    );
+    expect(btnC).toBeDefined();
+    expect((btnC!.props as { disabled?: boolean }).disabled).toBe(false);
+    (btnC!.props as { onClick: () => void }).onClick();
+    expect(approved).toEqual(["VRN-772", "VRN-773"]);
+
+    const directFlagArgs = makeFooterArgs(mergeB, { isMutating: false, isTaskMerging: true, requestApprove: (e) => approved.push(e.code) });
+    const directFlagHtml = renderToStaticMarkup(React.createElement(DeskTaskFooter, directFlagArgs));
+    expect(directFlagHtml).toContain("Слияние…");
+    expect(directFlagHtml).toContain('data-merge-pending="true"');
+    expect(directFlagHtml).toContain('disabled=""');
+    const explicitFalseHtml = renderToStaticMarkup(
+      React.createElement(DeskTaskFooter, makeFooterArgs(mergeB, { isMutating: true, isTaskMerging: false })),
+    );
+    expect(explicitFalseHtml).toContain("Слить");
+    expect(explicitFalseHtml).not.toContain("Слияние…");
+    expect(explicitFalseHtml).not.toContain("animate-spin");
   });
 });

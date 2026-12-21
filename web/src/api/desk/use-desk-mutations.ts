@@ -2,9 +2,16 @@ import { useQueryClient } from "@tanstack/react-query";
 import { submitTaskDraft, type DraftSubmission } from "./task-files";
 import * as React from "react";
 import { toast } from "sonner";
-import type { Command, DiffCommentInput, MergeRequest, StateSnapshot } from "@/api/generated/model";
-import { usePostAction, usePostGitMerge } from "@/api/generated/desk";
-import { isConflictError, makeCommand, type DeskMergeRequest } from "./commands";
+import type { Command, CommandRecord, DiffCommentInput, MergeRequest, StateSnapshot } from "@/api/generated/model";
+import { postGitMerge, usePostAction } from "@/api/generated/desk";
+import {
+  isAbortError,
+  isConflictError,
+  makeCommand,
+  resolveMergeTaskKeys,
+  type DeskMergeRequest,
+} from "./commands";
+export { resolveMergeTaskKeys } from "./commands";
 import { executeDeskDecision } from "./decision-refresh";
 import { invalidateDeskState } from "./sse";
 import type { DataMode, DeskInboxItem, DeskTaskItem } from "./types";
@@ -63,6 +70,11 @@ export interface RunDecideItemsDeps {
   setMergeErrorsByCode: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   postAction: (data: Command) => Promise<unknown>;
   postMerge: (data: DeskMergeRequest) => Promise<unknown>;
+  getCommandStatus?: (commandId: string, signal?: AbortSignal) => Promise<CommandRecord>;
+  pollIntervalMs?: number;
+  pollTimeoutMs?: number;
+  signal?: AbortSignal;
+  backgroundMerge?: boolean;
   notify?: DeskToastNotifier;
 }
 
@@ -138,8 +150,13 @@ export async function runDecideItems(
       defaultRepo: deps.defaultRepo,
       cleanupWorktree: options?.cleanupWorktree,
       diffComments: options?.diffComments,
+      backgroundMerge: deps.backgroundMerge,
       postAction: deps.postAction,
       postMerge: deps.postMerge,
+      getCommandStatus: deps.getCommandStatus,
+      pollIntervalMs: deps.pollIntervalMs,
+      pollTimeoutMs: deps.pollTimeoutMs,
+      signal: deps.signal,
     }, deps.snapshot);
     clearMergeErrorsForCodes(deps.setMergeErrorsByCode, targetCodes);
     const hasMerge = targets.some((t) => Boolean(t.liveRef?.merge));
@@ -149,6 +166,7 @@ export async function runDecideItems(
     );
     return true;
   } catch (err) {
+    if (isAbortError(err) || deps.signal?.aborted) return false;
     const msg = formatMutationError(err);
     await deps.invalidateAll();
     if (isConflictError(err)) {
@@ -213,8 +231,7 @@ export async function runCloseTask(
     notify.success(doneLabel);
   } catch (err) {
     reportActionError(
-      err,
-      deps.invalidateAll,
+      err, deps.invalidateAll,
       isProposalLetter ? "Состояние предложения обновилось" : "Состояние задачи обновилось",
       "Данные синхронизированы — повторите действие при необходимости.",
       isProposalLetter ? "Не удалось отклонить предложение" : "Не удалось закрыть задачу",
@@ -228,260 +245,206 @@ type ActionContext = DeskMutationOptions & {
   postActionMutation: ReturnType<typeof usePostAction>;
 };
 
-function useQuestionAnswer({
-  liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems,
-}: ActionContext) {
-  const answerQuestion = React.useCallback(
-    async (item: DeskInboxItem, answer: string) => {
-      if (!liveReady || !item.liveRef?.letterId) {
-        setDemoItems((prev) =>
-          prev.map((x) =>
-            x.id === item.id
-              ? {
-                  ...x,
-                  status: "approved",
-                  unread: false,
-                  messages: [
-                    ...x.messages,
-                    {
-                      id: `ans-${Date.now()}`,
-                      author: "Вы",
-                      role: "human",
-                      time: "только что",
-                      tag: "A1 ответ",
-                      text: answer,
-                    },
-                  ],
-                }
-              : x,
-          ),
-        );
-        toast.success(`Ответ выбран: ${answer}`);
-        return;
-      }
-
-      try {
-        const res = await postActionMutation.mutateAsync({
-          data: makeCommand({ Action: "answer", ID: item.liveRef.letterId, Answer: answer, Rev: rev }),
-        });
-        invalidateState(responseRev(res));
-        toast.success(`Ответ A1 записан: ${answer}`);
-      } catch (err) {
-        reportActionError(
-          err,
-          invalidateAll,
-          "Состояние вопроса обновилось",
-          "Карточка синхронизирована с сервером — повторите ответ при необходимости.",
-          "Ошибка ответа A1",
-        );
-      }
-    },
-    [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems],
-  );
-  return answerQuestion;
+function useQuestionAnswer({ liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems }: ActionContext) {
+  return React.useCallback(async (item: DeskInboxItem, answer: string) => {
+    if (!liveReady || !item.liveRef?.letterId) {
+      setDemoItems((prev) =>
+        prev.map((x) => x.id === item.id ? {
+          ...x, status: "approved", unread: false,
+          messages: [...x.messages, { id: `ans-${Date.now()}`, author: "Вы", role: "human", time: "только что", tag: "A1 ответ", text: answer }],
+        } : x),
+      );
+      toast.success(`Ответ выбран: ${answer}`);
+      return;
+    }
+    try {
+      const res = await postActionMutation.mutateAsync({
+        data: makeCommand({ Action: "answer", ID: item.liveRef.letterId, Answer: answer, Rev: rev }),
+      });
+      invalidateState(responseRev(res));
+      toast.success(`Ответ A1 записан: ${answer}`);
+    } catch (err) {
+      reportActionError(err, invalidateAll, "Состояние вопроса обновилось",
+        "Карточка синхронизирована с сервером — повторите ответ при необходимости.", "Ошибка ответа A1");
+    }
+  }, [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
 }
 
-function useThreadReplies({
-  liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems,
-}: ActionContext) {
-  const sendReply = React.useCallback(
-    async (item: DeskInboxItem, text: string, targetLetterId?: number) => {
-      if (!liveReady) {
-        setDemoItems((prev) =>
-          appendDemoThreadReply(prev, (x) => x.id === item.id, item.title, text, targetLetterId),
-        );
-        toast.success(`Ответ добавлен в тред ${item.task}`);
-        return;
-      }
+function useThreadReplies({ liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems }: ActionContext) {
+  const sendReply = React.useCallback(async (item: DeskInboxItem, text: string, targetLetterId?: number) => {
+    if (!liveReady) {
+      setDemoItems((prev) => appendDemoThreadReply(prev, (x) => x.id === item.id, item.title, text, targetLetterId));
+      toast.success(`Ответ добавлен в тред ${item.task}`);
+      return;
+    }
+    try {
+      const res = await postActionMutation.mutateAsync({
+        data: makeCommand({
+          Action: "receive", ID: targetLetterId ?? item.liveRef?.letterId ?? 0,
+          Task: item.liveRef?.taskId ?? "", Title: item.title.slice(0, 155), Body: text, Sender: "Вы", Rev: rev,
+        }),
+      });
+      invalidateState(responseRev(res));
+      toast.success(`Ответ сохранён в треде ${item.task}`);
+    } catch (err) {
+      reportActionError(err, invalidateAll, "Тред обновился на сервере",
+        "Данные синхронизированы — отправьте ответ ещё раз.", "Не удалось отправить ответ в тред");
+    }
+  }, [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
 
-      try {
-        const res = await postActionMutation.mutateAsync({
-          data: makeCommand({
-            Action: "receive",
-            ID: targetLetterId ?? item.liveRef?.letterId ?? 0,
-            Task: item.liveRef?.taskId ?? "",
-            Title: item.title.slice(0, 155),
-            Body: text,
-            Sender: "Вы",
-            Rev: rev,
-          }),
-        });
-        invalidateState(responseRev(res));
-        toast.success(`Ответ сохранён в треде ${item.task}`);
-      } catch (err) {
-        reportActionError(
-          err,
-          invalidateAll,
-          "Тред обновился на сервере",
-          "Данные синхронизированы — отправьте ответ ещё раз.",
-          "Не удалось отправить ответ в тред",
-        );
-      }
-    },
-    [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems],
-  );
-
-  const sendTaskReply = React.useCallback(
-    async (task: DeskTaskItem, text: string, targetLetterId?: number) => {
-      if (!liveReady) {
-        setDemoItems((prev) =>
-          appendDemoThreadReply(prev, (x) => x.task === task.code, task.title, text, targetLetterId),
-        );
-        toast.success(`Ответ добавлен в задачу ${task.code}`);
-        return;
-      }
-
-      try {
-        const res = await postActionMutation.mutateAsync({
-          data: makeCommand({
-            Action: "receive",
-            ID: targetLetterId ?? task.letters[task.letters.length - 1]?.id ?? 0,
-            Task: task.id,
-            Title: task.title.slice(0, 155),
-            Body: text,
-            Sender: "Вы",
-            Rev: rev,
-          }),
-        });
-        invalidateState(responseRev(res));
-        toast.success(`Ответ сохранён в задаче ${task.code}`);
-      } catch (err) {
-        reportActionError(
-          err,
-          invalidateAll,
-          "Задача обновилась на сервере",
-          "Данные синхронизированы — отправьте ответ ещё раз.",
-          "Не удалось отправить ответ",
-        );
-      }
-    },
-    [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems],
-  );
+  const sendTaskReply = React.useCallback(async (task: DeskTaskItem, text: string, targetLetterId?: number) => {
+    if (!liveReady) {
+      setDemoItems((prev) => appendDemoThreadReply(prev, (x) => x.task === task.code, task.title, text, targetLetterId));
+      toast.success(`Ответ добавлен в задачу ${task.code}`);
+      return;
+    }
+    try {
+      const res = await postActionMutation.mutateAsync({
+        data: makeCommand({
+          Action: "receive", ID: targetLetterId ?? task.letters[task.letters.length - 1]?.id ?? 0,
+          Task: task.id, Title: task.title.slice(0, 155), Body: text, Sender: "Вы", Rev: rev,
+        }),
+      });
+      invalidateState(responseRev(res));
+      toast.success(`Ответ сохранён в задаче ${task.code}`);
+    } catch (err) {
+      reportActionError(err, invalidateAll, "Задача обновилась на сервере",
+        "Данные синхронизированы — отправьте ответ ещё раз.", "Не удалось отправить ответ");
+    }
+  }, [liveReady, rev, postActionMutation, invalidateAll, invalidateState, setDemoItems]);
   return { sendReply, sendTaskReply };
 }
 
 function useTaskLifecycle({
   mode, liveReady, rev, defaultRepo, demoItems, postActionMutation, invalidateAll, setDemoItems,
 }: ActionContext) {
-  const createTask = React.useCallback(
-    async (title: string, body?: string, repo?: string, draft?: DraftSubmission): Promise<boolean> => {
-      if (mode === "demo") {
-        if (draft?.files.length) {
-          toast.error("Сохранение файлов доступно при подключении к Desk");
-          return false;
-        }
-        const { created, nextNum } = buildDemoCreatedTask(title, body, demoItems.length);
-        setDemoItems((prev) => [created, ...prev]);
-        toast.success(`Создана задача VRN-${nextNum}`);
+  const createTask = React.useCallback(async (title: string, body?: string, repo?: string, draft?: DraftSubmission): Promise<boolean> => {
+    if (mode === "demo") {
+      if (draft?.files.length) { toast.error("Сохранение файлов доступно при подключении к Desk"); return false; }
+      const { created, nextNum } = buildDemoCreatedTask(title, body, demoItems.length);
+      setDemoItems((prev) => [created, ...prev]);
+      toast.success(`Создана задача VRN-${nextNum}`);
+      return true;
+    }
+    if (!liveReady) return false;
+    try {
+      if (draft) {
+        const task = await submitTaskDraft(draft, title, body ?? "", repo ?? defaultRepo, rev,
+          (data) => postActionMutation.mutateAsync({ data }));
+        invalidateAll();
+        toast.success(`Задача создана в vrn-desk (${task.slice(0, 8)})`);
         return true;
       }
-      if (!liveReady) return false;
-
-      try {
-        if (draft) {
-          const task = await submitTaskDraft(draft, title, body ?? "", repo ?? defaultRepo, rev,
-            data => postActionMutation.mutateAsync({ data }));
-          invalidateAll();
-          toast.success(`Задача создана в vrn-desk (${task.slice(0, 8)})`);
-          return true;
-        }
-        const res = await postActionMutation.mutateAsync({
-          data: makeCommand({
-            Action: "create",
-            Title: title,
-            Body: body ?? "",
-            Repo: repo ?? defaultRepo,
-            Rev: rev,
-          }),
-        });
-        invalidateAll(responseRev(res));
-        if (!res?.task?.trim()) throw new Error("Desk не вернул идентификатор задачи");
-        toast.success(`Задача создана в vrn-desk (${res.task.slice(0, 8)})`);
-        return true;
-      } catch (err) {
-        if (draft) invalidateAll();
-        reportActionError(err, invalidateAll, "Состояние изменилось",
-          "Проверьте обновлённые данные и повторите сохранение.", "Не удалось сохранить черновик");
-        return false;
-      }
-    },
-    [mode, liveReady, rev, defaultRepo, demoItems.length, postActionMutation, invalidateAll, setDemoItems],
-  );
+      const res = await postActionMutation.mutateAsync({
+        data: makeCommand({ Action: "create", Title: title, Body: body ?? "", Repo: repo ?? defaultRepo, Rev: rev }),
+      });
+      invalidateAll(responseRev(res));
+      if (!res?.task?.trim()) throw new Error("Desk не вернул идентификатор задачи");
+      toast.success(`Задача создана в vrn-desk (${res.task.slice(0, 8)})`);
+      return true;
+    } catch (err) {
+      if (draft) invalidateAll();
+      reportActionError(err, invalidateAll, "Состояние изменилось",
+        "Проверьте обновлённые данные и повторите сохранение.", "Не удалось сохранить черновик");
+      return false;
+    }
+  }, [mode, liveReady, rev, defaultRepo, demoItems.length, postActionMutation, invalidateAll, setDemoItems]);
 
   const closeTask = React.useCallback(
-    (item: DeskInboxItem, reason: string) =>
-      runCloseTask(
-        { liveReady, rev, invalidateAll, setDemoItems, postAction: (data) => postActionMutation.mutateAsync({ data }) },
-        item,
-        reason,
-      ),
+    (item: DeskInboxItem, reason: string) => runCloseTask(
+      { liveReady, rev, invalidateAll, setDemoItems, postAction: (data) => postActionMutation.mutateAsync({ data }) },
+      item, reason,
+    ),
     [liveReady, rev, postActionMutation, invalidateAll, setDemoItems],
   );
   return { createTask, closeTask };
 }
 
-function useBulkCloseTasks({
-  liveReady, rev, postActionMutation, invalidateAll, setDemoItems,
-}: ActionContext) {
-  const bulkCloseTasks = React.useCallback(
-    async (taskRefs: string[], reason: string) => {
-      if (!liveReady) {
-        setDemoItems((prev) => prev.filter((x) => !taskRefs.includes(x.id) && !taskRefs.includes(x.task)));
-        toast.success(`Закрыто задач: ${taskRefs.length}`);
-        return;
-      }
-      try {
-        let curRev = rev;
-        for (const ref of taskRefs) {
-          await postActionMutation.mutateAsync({
-            data: makeCommand({
-              Action: "close_task",
-              Task: ref,
-              reason: reason || "Закрыто массово из каталога задач",
-              status: "cancelled",
-              Rev: curRev++,
-            }),
-          });
-        }
-        invalidateAll();
-        toast.success(`Закрыто задач: ${taskRefs.length}`);
-      } catch (err) {
-        toast.error("Не удалось закрыть часть задач", {
-          description: err instanceof Error ? err.message : String(err),
+function useBulkCloseTasks({ liveReady, rev, postActionMutation, invalidateAll, setDemoItems }: ActionContext) {
+  return React.useCallback(async (taskRefs: string[], reason: string) => {
+    if (!liveReady) {
+      setDemoItems((prev) => prev.filter((x) => !taskRefs.includes(x.id) && !taskRefs.includes(x.task)));
+      toast.success(`Закрыто задач: ${taskRefs.length}`);
+      return;
+    }
+    try {
+      let curRev = rev;
+      for (const ref of taskRefs) {
+        await postActionMutation.mutateAsync({
+          data: makeCommand({
+            Action: "close_task", Task: ref, reason: reason || "Закрыто массово из каталога задач",
+            status: "cancelled", Rev: curRev++,
+          }),
         });
-        invalidateAll();
       }
-    },
-    [liveReady, rev, postActionMutation, invalidateAll, setDemoItems],
-  );
-
-  return bulkCloseTasks;
+      invalidateAll();
+      toast.success(`Закрыто задач: ${taskRefs.length}`);
+    } catch (err) {
+      toast.error("Не удалось закрыть часть задач", { description: err instanceof Error ? err.message : String(err) });
+      invalidateAll();
+    }
+  }, [liveReady, rev, postActionMutation, invalidateAll, setDemoItems]);
 }
 
-function useCreateNote({
-  liveReady, rev, postActionMutation, invalidateAll,
-}: ActionContext) {
-  const createNote = React.useCallback(
-    async (title: string, body: string) => {
-      if (!liveReady) {
-        toast.success(`Заметка «${title}» сохранена (Demo)`);
-        return;
+function useCreateNote({ liveReady, rev, postActionMutation, invalidateAll }: ActionContext) {
+  return React.useCallback(async (title: string, body: string) => {
+    if (!liveReady) { toast.success(`Заметка «${title}» сохранена (Demo)`); return; }
+    try {
+      const res = await postActionMutation.mutateAsync({
+        data: makeCommand({ Action: "note", Title: title, Body: body, Rev: rev }),
+      });
+      invalidateAll(responseRev(res));
+      toast.success(`Заметка «${title}» сохранена в vrn-desk`);
+    } catch (err) {
+      toast.error("Не удалось сохранить заметку", { description: err instanceof Error ? err.message : String(err) });
+    }
+  }, [liveReady, rev, postActionMutation, invalidateAll]);
+}
+
+function useBackgroundMergeTracker() {
+  const mergingRef = React.useRef<Set<string>>(new Set());
+  const [mergingTaskKeys, setMergingTaskKeys] = React.useState<ReadonlySet<string>>(() => new Set());
+  const controllersRef = React.useRef<Set<AbortController>>(new Set());
+
+  React.useEffect(() => () => {
+    for (const ctrl of controllersRef.current) ctrl.abort();
+    controllersRef.current.clear();
+  }, []);
+
+  const setKeysActive = React.useCallback((keys: string[], active: boolean) => {
+    let changed = false;
+    for (const key of keys) {
+      if (active ? !mergingRef.current.has(key) : mergingRef.current.has(key)) {
+        if (active) mergingRef.current.add(key);
+        else mergingRef.current.delete(key);
+        changed = true;
       }
+    }
+    if (changed) setMergingTaskKeys(new Set(mergingRef.current));
+  }, []);
+
+  const isTaskMerging = React.useCallback(
+    (taskKey: string) => Boolean(taskKey) && mergingTaskKeys.has(taskKey),
+    [mergingTaskKeys],
+  );
+
+  const runPerTaskMerge = React.useCallback(
+    async (keys: string[], runner: (signal: AbortSignal) => Promise<boolean>): Promise<boolean> => {
+      if (keys.some((key) => mergingRef.current.has(key))) return false;
+      setKeysActive(keys, true);
+      const controller = new AbortController();
+      controllersRef.current.add(controller);
       try {
-        const res = await postActionMutation.mutateAsync({
-          data: makeCommand({ Action: "note", Title: title, Body: body, Rev: rev }),
-        });
-        invalidateAll(responseRev(res));
-        toast.success(`Заметка «${title}» сохранена в vrn-desk`);
-      } catch (err) {
-        toast.error("Не удалось сохранить заметку", {
-          description: err instanceof Error ? err.message : String(err),
-        });
+        return await runner(controller.signal);
+      } finally {
+        controllersRef.current.delete(controller);
+        setKeysActive(keys, false);
       }
     },
-    [liveReady, rev, postActionMutation, invalidateAll],
+    [setKeysActive],
   );
-  return createNote;
+
+  return { mergingTaskKeys, isTaskMerging, runPerTaskMerge };
 }
 
 export function useDeskMutations(options: DeskMutationOptions) {
@@ -495,8 +458,8 @@ export function useDeskMutations(options: DeskMutationOptions) {
   const deciding = React.useRef(false);
   const [isDeciding, setIsDeciding] = React.useState(false);
   const postActionMutation = usePostAction();
-  const postMergeMutation = usePostGitMerge();
   const [mergeErrorsByCode, setMergeErrorsByCode] = React.useState<Record<string, string>>({});
+  const { mergingTaskKeys, isTaskMerging, runPerTaskMerge } = useBackgroundMergeTracker();
 
   const clearMergeError = React.useCallback((code: string) => {
     clearMergeErrorsForCodes(setMergeErrorsByCode, [code]);
@@ -507,41 +470,53 @@ export function useDeskMutations(options: DeskMutationOptions) {
       targets: DeskInboxItem[],
       verdict: "approved" | "returned",
       reason?: string,
-      options?: { cleanupWorktree?: boolean; diffComments?: DiffCommentInput[] },
+      opts?: { cleanupWorktree?: boolean; diffComments?: DiffCommentInput[] },
     ): Promise<boolean> => {
       if (mode === "live" && (!liveReady || !Number.isSafeInteger(rev) || rev <= 0)) {
         invalidateAll();
         toast.warning("Дождитесь загрузки актуальной версии карточки.");
         return false;
       }
+      const baseDeps = {
+        liveReady, rev, snapshot, defaultRepo, invalidateAll, invalidateState, setDemoItems, setMergeErrorsByCode,
+        postAction: (data: Command) => postActionMutation.mutateAsync({ data }),
+      };
+      const isBackgroundMerge =
+        verdict === "approved" && targets.length > 0 && targets.every((t) => Boolean(t.liveRef?.merge));
+      if (isBackgroundMerge) {
+        const mergeKeys = resolveMergeTaskKeys(targets);
+        return runPerTaskMerge(mergeKeys, (signal) =>
+          runDecideItems(
+            {
+              ...baseDeps,
+              backgroundMerge: true,
+              signal,
+              postMerge: (data) => postGitMerge(data as MergeRequest, { signal }),
+            },
+            targets,
+            verdict,
+            reason,
+            opts,
+          ),
+        );
+      }
       if (deciding.current) return false;
       deciding.current = true;
       setIsDeciding(true);
       try {
         return await runDecideItems(
-          {
-            liveReady,
-            rev,
-            snapshot,
-            defaultRepo,
-            invalidateAll,
-            invalidateState,
-            setDemoItems,
-            setMergeErrorsByCode,
-            postAction: (data) => postActionMutation.mutateAsync({ data }),
-            postMerge: (data) => postMergeMutation.mutateAsync({ data: data as MergeRequest }),
-          },
+          { ...baseDeps, postMerge: (data) => postGitMerge(data as MergeRequest) },
           targets,
           verdict,
           reason,
-          options,
+          opts,
         );
       } finally {
         deciding.current = false;
         setIsDeciding(false);
       }
     },
-    [mode, liveReady, rev, snapshot, defaultRepo, postActionMutation, postMergeMutation, invalidateAll, invalidateState, setDemoItems],
+    [mode, liveReady, rev, snapshot, defaultRepo, postActionMutation, runPerTaskMerge, invalidateAll, invalidateState, setDemoItems],
   );
 
   const context = { ...options, invalidateState, postActionMutation };
@@ -561,7 +536,9 @@ export function useDeskMutations(options: DeskMutationOptions) {
   const createNote = useCreateNote(context);
 
   return {
-    isMutating: isDeciding || postActionMutation.isPending || postMergeMutation.isPending,
+    isMutating: isDeciding || postActionMutation.isPending,
+    mergingTaskKeys,
+    isTaskMerging,
     mergeErrorsByCode,
     clearMergeError,
     decideItems,
