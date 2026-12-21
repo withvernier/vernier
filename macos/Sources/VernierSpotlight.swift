@@ -63,8 +63,16 @@ final class SpotlightWindow: NSPanel {
     // Route editing shortcuts to this field, not to the underlying project.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        if modifiers == .command, let editor = firstResponder as? NSTextView {
-            switch event.charactersIgnoringModifiers?.lowercased() {
+        guard let editor = firstResponder as? NSTextView else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let key = event.charactersIgnoringModifiers?.lowercased()
+        if modifiers == [.command, .shift], key == "z" {
+            editor.undoManager?.redo()
+            return true
+        }
+        if modifiers == .command {
+            switch key {
             case "v": editor.pasteAsPlainText(nil)
             case "a": editor.selectAll(nil)
             case "x": editor.cut(nil)
@@ -75,6 +83,35 @@ final class SpotlightWindow: NSPanel {
             return true
         }
         return super.performKeyEquivalent(with: event)
+    }
+}
+
+private final class SpotlightGroupHeader: NSTableCellView {
+    static let reuseIdentifier = NSUserInterfaceItemIdentifier("group")
+    private let heading = NSTextField(labelWithString: "")
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        identifier = Self.reuseIdentifier
+        heading.font = .systemFont(ofSize: 10, weight: .semibold)
+        heading.textColor = .secondaryLabelColor
+        heading.lineBreakMode = .byTruncatingTail
+        heading.maximumNumberOfLines = 1
+        textField = heading
+        addSubview(heading)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func configure(_ text: String) {
+        heading.stringValue = text.uppercased()
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        let height = ceil(heading.intrinsicContentSize.height)
+        heading.frame = NSRect(x: 11, y: 6, width: max(0, bounds.width - 22), height: height)
     }
 }
 
@@ -131,6 +168,9 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         panel.hidesOnDeactivate = false
         panel.becomesKeyOnlyIfNeeded = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        if let dark = VernierSettingsStore.shared.lastThemeDark {
+            panel.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+        }
         panel.contentView = glass
         table.wantsLayer = true
         lens.image = makeMenuSymbol("magnifyingglass", pointSize: 16, weight: .regular)
@@ -167,6 +207,10 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
             guard let self, self.entries.indices.contains(row), case .item(let index) = self.entries[row],
                   index != self.currentIndex else { return }
             self.select(index, reveal: false)
+        }
+        table.appearanceDidChange = { [weak self] in
+            guard let self else { return }
+            self.motion.refreshAppearance(for: self.table)
         }
         tabs.target = self
         tabs.action = #selector(changeTab)
@@ -501,12 +545,9 @@ final class VernierSpotlight: NSObject, NSTextFieldDelegate, NSWindowDelegate, N
         guard entries.indices.contains(index), let column else { return nil }
         switch entries[index] {
         case .group(let text):
-            let field = NSTextField(labelWithString: text.uppercased())
-            field.font = .systemFont(ofSize: 10, weight: .semibold)
-            field.textColor = .secondaryLabelColor
-            field.frame.origin = NSPoint(x: 11, y: 6)
-            let header = NSView()
-            header.addSubview(field)
+            let header = tableView.makeView(withIdentifier: SpotlightGroupHeader.reuseIdentifier, owner: self) as? SpotlightGroupHeader
+                ?? SpotlightGroupHeader(frame: .zero)
+            header.configure(text)
             return header
         case .item(let result):
             let cell = tableView.makeView(withIdentifier: column.identifier, owner: self) as? SpotlightCell

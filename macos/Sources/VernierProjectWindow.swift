@@ -270,8 +270,24 @@ final class VernierProjectWindowController: NSObject, NSWindowDelegate {
         }
     }
 
+    static func syncAuxiliaryPanelsAppearance(
+        _ appearance: NSAppearance?,
+        in windows: [NSWindow]? = nil
+    ) {
+        let candidates = windows ?? NSApp?.windows ?? []
+        for candidate in candidates {
+            guard let panel = candidate as? NSPanel,
+                  panel is SpotlightWindow
+                      || panel is MeetingRecorderWindow
+                      || panel.frameAutosaveName == "VernierAgentPanel"
+            else { continue }
+            panel.appearance = appearance
+        }
+    }
+
     func applyWindowTheme(dark: Bool, backgroundHex: String? = nil) {
         Self.applyTheme(to: window, dark: dark, backgroundHex: backgroundHex)
+        Self.syncAuxiliaryPanelsAppearance(window.appearance)
         let settings = VernierSettingsStore.shared
         settings.lastThemeDark = dark
         if let hex = backgroundHex?.trimmingCharacters(in: .whitespacesAndNewlines), Self.colorFromHex(hex) != nil {

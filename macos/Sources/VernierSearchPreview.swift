@@ -40,6 +40,10 @@ final class SearchBackdrop: NSVisualEffectView {
         refreshContrast()
     }
 
+    deinit {
+        NSWorkspace.shared.notificationCenter.removeObserver(self)
+    }
+
     private static func roundedMask(radius: CGFloat) -> NSImage {
         let side = radius * 2 + 1
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
@@ -197,8 +201,14 @@ final class SearchPreview: NSView {
 
 final class SearchTable: NSTableView {
     var hover: ((Int) -> Void)?
+    var appearanceDidChange: (() -> Void)?
     private var tracking: NSTrackingArea?
     override var acceptsFirstResponder: Bool { false }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        appearanceDidChange?()
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

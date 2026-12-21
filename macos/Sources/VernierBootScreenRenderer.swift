@@ -45,6 +45,7 @@ enum VernierBootScreenRenderer {
           p { margin:0; font-size:13px; line-height:1.5; color:var(--muted); word-break:break-word; }
           .spinner { margin-top:20px; width:20px; height:20px; border-radius:999px; border:2px solid var(--border); border-top-color:var(--accent); animation:spin 0.8s linear infinite; }
           @keyframes spin { to { transform:rotate(360deg); } }
+          @media (prefers-reduced-motion: reduce) { .spinner { animation:none; } }
           .logs { margin:16px 0 0; max-height:180px; overflow:auto; padding:10px 12px; border-radius:10px; border:1px solid var(--border); background:var(--sub); font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11px; line-height:1.45; white-space:pre-wrap; word-break:break-word; -webkit-user-select:text; }
           .actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:18px; }
           button { height:32px; padding:0 13px; border-radius:10px; border:1px solid var(--border); background:var(--sub); color:var(--fg); font-size:12.5px; font-weight:500; cursor:pointer; }

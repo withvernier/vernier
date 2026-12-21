@@ -18,6 +18,7 @@ final class VernierSearchMotion {
     }
 
     var selectionFrame: CGRect { indicator.frame }
+    var highlightColor: CGColor? { indicator.backgroundColor }
     var isMoving: Bool { indicator.animation(forKey: Self.travel) != nil }
 
     private static let departure = "search.departure"
@@ -150,6 +151,13 @@ final class VernierSearchMotion {
         layer.add(fade, forKey: Self.detail)
     }
 
+    func refreshAppearance(for table: NSTableView) {
+        guard indicator.superlayer === table.layer else { return }
+        table.effectiveAppearance.performAsCurrentDrawingAppearance {
+            indicator.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
+        }
+    }
+
     func highlight(_ rect: CGRect, in table: NSTableView) {
         guard let layer = table.layer else { return }
         let target = rect.insetBy(dx: 1, dy: 1)
@@ -160,9 +168,7 @@ final class VernierSearchMotion {
             && table.visibleRect.intersects(previous) && !reduceMotion()
         indicator.removeAnimation(forKey: Self.travel)
         if !attached { layer.insertSublayer(indicator, at: 0) }
-        table.effectiveAppearance.performAsCurrentDrawingAppearance {
-            indicator.backgroundColor = NSColor.labelColor.withAlphaComponent(0.08).cgColor
-        }
+        refreshAppearance(for: table)
         indicator.frame = target
         guard slide else { return }
         // Retarget from the current presentation when the user holds an arrow key.
