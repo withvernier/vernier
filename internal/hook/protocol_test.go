@@ -537,3 +537,36 @@ func TestClaudeHookProtocolParseAndFormat(t *testing.T) {
 		t.Fatalf("unexpected claude stop block: %+v err=%v", stopOut, err)
 	}
 }
+
+func TestFormatOutputAgyPreToolDiagnosticsAndBeforeTurnRotWarning(t *testing.T) {
+	diagMsg := FormatDiagnostics([]TrajectoryDiagnostic{{Code: DiagnosticDeniedLoop, Count: 3, Advice: "остановитесь"}})
+	denyOut, err := FormatOutput(HarnessAgy, EventPreTool, LifecycleResult{
+		Allowed:       false,
+		Reason:        "путь вне области плана",
+		InjectContext: []string{"non-diagnostic ignored", diagMsg},
+	})
+	if err != nil || denyOut.ExitCode != 0 {
+		t.Fatalf("agy pre_tool deny err=%v out=%+v", err, denyOut)
+	}
+	var denyBody map[string]any
+	if err := json.Unmarshal(denyOut.Stdout, &denyBody); err != nil {
+		t.Fatal(err)
+	}
+	reason, _ := denyBody["reason"].(string)
+	if !strings.Contains(reason, "путь вне области плана") || !strings.Contains(reason, DiagnosticDeniedLoop) || strings.Contains(reason, "non-diagnostic ignored") {
+		t.Fatalf("unexpected agy deny reason: %q", reason)
+	}
+
+	rotWarn := FormatDiagnostics([]TrajectoryDiagnostic{{Code: DiagnosticEditFailLoop, Count: 2, Advice: "цикл провалов"}})
+	turnOut, err := FormatOutput(HarnessAgy, EventBeforeTurn, LifecycleResult{
+		Allowed:       true,
+		InvocationNum: 2,
+		InjectContext: []string{"regular signal suppressed", rotWarn},
+	})
+	if err != nil || turnOut.ExitCode != 0 {
+		t.Fatalf("agy before_turn rot err=%v out=%+v", err, turnOut)
+	}
+	if !strings.Contains(string(turnOut.Stdout), DiagnosticEditFailLoop) || strings.Contains(string(turnOut.Stdout), "regular signal suppressed") {
+		t.Fatalf("unexpected agy before_turn invocationNum>0 rot output: %s", turnOut.Stdout)
+	}
+}

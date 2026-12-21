@@ -3,6 +3,8 @@ package eval
 import (
 	"bytes"
 	"encoding/json"
+	"maps"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -72,15 +74,29 @@ const goTestBoundary = "== vernier go test =="
 
 // TestRunFacts records test execution counters and runner completion state for facts_v1.
 type TestRunFacts struct {
-	TestsRun        int  `json:"tests_run"`
-	TestsPassed     int  `json:"tests_passed"`
-	TestsFailed     int  `json:"tests_failed"`
-	TestsSkipped    int  `json:"tests_skipped"`
-	RunnerCompleted bool `json:"runner_completed"`
+	TestsRun        int      `json:"tests_run"`
+	TestsPassed     int      `json:"tests_passed"`
+	TestsFailed     int      `json:"tests_failed"`
+	TestsSkipped    int      `json:"tests_skipped"`
+	RunnerCompleted bool     `json:"runner_completed"`
+	Packages        []string `json:"packages,omitempty"`
+}
+
+// Clone returns a deep copy of TestRunFacts without aliasing Packages.
+func (f *TestRunFacts) Clone() *TestRunFacts {
+	if f == nil {
+		return nil
+	}
+	cp := *f
+	if len(f.Packages) > 0 {
+		cp.Packages = slices.Clone(f.Packages)
+	}
+	return &cp
 }
 
 func aggregateTestRunFacts(checks []CheckResult) *TestRunFacts {
 	var total *TestRunFacts
+	var pkgSet map[string]struct{}
 	for _, c := range checks {
 		if c.FactsV1 == nil {
 			continue
@@ -93,6 +109,18 @@ func aggregateTestRunFacts(checks []CheckResult) *TestRunFacts {
 		total.TestsFailed += c.FactsV1.TestsFailed
 		total.TestsSkipped += c.FactsV1.TestsSkipped
 		total.RunnerCompleted = total.RunnerCompleted && c.FactsV1.RunnerCompleted
+		for _, pkg := range c.FactsV1.Packages {
+			if pkg == "" {
+				continue
+			}
+			if pkgSet == nil {
+				pkgSet = make(map[string]struct{})
+			}
+			pkgSet[pkg] = struct{}{}
+		}
+	}
+	if total != nil && len(pkgSet) > 0 {
+		total.Packages = slices.Sorted(maps.Keys(pkgSet))
 	}
 	return total
 }
@@ -112,6 +140,7 @@ type goTestEvents struct {
 	pkgPassed       map[string]int
 	pkgFailed       map[string]int
 	pkgSkipped      map[string]int
+	passedPkgs      map[string]bool
 	testsPassed     int
 	testsFailed     int
 	testsSkipped    int
@@ -132,6 +161,7 @@ func newGoTestEvents(remaining int) *goTestEvents {
 		pkgPassed:  make(map[string]int),
 		pkgFailed:  make(map[string]int),
 		pkgSkipped: make(map[string]int),
+		passedPkgs: make(map[string]bool),
 	}
 }
 
@@ -183,12 +213,17 @@ func (s *goTestEvents) Finish() {
 // Facts returns observed test counters and whether every started package finished cleanly.
 func (s *goTestEvents) Facts() TestRunFacts {
 	completed := s.completedPkgs > 0 && s.curCompleted && !s.truncated && len(s.activePkgs) == 0 && len(s.running) == 0
+	var pkgs []string
+	if len(s.passedPkgs) > 0 {
+		pkgs = slices.Sorted(maps.Keys(s.passedPkgs))
+	}
 	return TestRunFacts{
 		TestsRun:        s.testsPassed + s.testsFailed,
 		TestsPassed:     s.testsPassed,
 		TestsFailed:     s.testsFailed,
 		TestsSkipped:    s.testsSkipped,
 		RunnerCompleted: completed,
+		Packages:        pkgs,
 	}
 }
 
@@ -286,6 +321,9 @@ func (s *goTestEvents) finishPackage(pkg string, pkgPassed bool) {
 	if !s.noTestsPkg[pkg] {
 		if pkgPassed {
 			s.passed = s.passed || s.leaf[pkg]
+		}
+		if s.pkgPassed[pkg] > 0 {
+			s.passedPkgs[pkg] = true
 		}
 		s.testsPassed += s.pkgPassed[pkg]
 	}

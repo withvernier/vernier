@@ -1,11 +1,18 @@
 package hooks
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"vernier/internal/agentcli/deskclient"
 	"vernier/internal/agentcli/workflow"
@@ -14,6 +21,8 @@ import (
 	"vernier/internal/openspec"
 	"vernier/internal/security"
 )
+
+const hookTelemetryTimeout = 400 * time.Millisecond
 
 func PreToolCheck(ctx context.Context, c deskclient.Client, workDir, taskFlag, partFlag, holderFlag string, runFlag int64, ev hook.HookEvent) (hook.LifecycleResult, error) {
 	if ev.Event == hook.EventGitPreCommit || ev.Event == hook.EventGitPrePush {
@@ -270,4 +279,208 @@ func enrichHookWriteDenialReason(reason, boundRoot, workDir string, paths []stri
 		out += " Для находки вне write-scope используйте vrn agent discover."
 	}
 	return out
+}
+
+// ReportHookBlockTelemetry sends a best-effort hook_block event to POST /api/telemetry/event
+// with a short timeout (<= 500ms) and fail-open error handling so PreToolUse never stalls or fails.
+func ReportHookBlockTelemetry(
+	ctx context.Context,
+	c deskclient.Client,
+	harness hook.Harness,
+	binding *RunBinding,
+	taskFlag, partFlag string,
+	runFlag int64,
+	workDir string,
+	ev hook.HookEvent,
+	res hook.LifecycleResult,
+) {
+	if c.Origin == "" || c.HTTP == nil {
+		return
+	}
+	payload := deskclient.Object{
+		"kind":           "hook_block",
+		"code":           hook.ClassifyDenyCode(res.Reason),
+		"target":         hookBlockTelemetryTarget(ev, workDir),
+		"runner_profile": string(harness),
+	}
+	taskKey := strings.TrimSpace(taskFlag)
+	partKey := strings.TrimSpace(partFlag)
+	runID := runFlag
+	if binding != nil {
+		if binding.TaskKey != "" {
+			taskKey = binding.TaskKey
+		} else if taskKey == "" && binding.TaskID != "" {
+			taskKey = binding.TaskID
+		}
+		if binding.Part != "" {
+			partKey = binding.Part
+		}
+		if binding.RunID > 0 {
+			runID = binding.RunID
+		}
+		if binding.Repo != "" {
+			payload["project_key"] = binding.Repo
+		}
+	}
+	if taskKey != "" {
+		payload["task_key"] = taskKey
+	}
+	if partKey != "" {
+		payload["part_key"] = partKey
+	}
+	if runID > 0 {
+		payload["run_id"] = runID
+	}
+	if dispatchID, ok := parsePositiveDispatchID(os.Getenv("VRN_DISPATCH_ID")); ok {
+		payload["dispatch_id"] = dispatchID
+	}
+	postTelemetryBestEffort(ctx, c, "/api/telemetry/event", payload)
+}
+
+// ReportManualStopTelemetry sends the session ledger snapshot to POST /api/telemetry/event on Stop
+// for interactive/manual runs (when VRN_DISPATCH_ID is unset), strictly best-effort and fail-open.
+func ReportManualStopTelemetry(
+	ctx context.Context,
+	c deskclient.Client,
+	harness hook.Harness,
+	binding *RunBinding,
+	taskFlag, partFlag string,
+	runFlag int64,
+	tracker *hook.TrajectoryTracker,
+) {
+	if c.Origin == "" || c.HTTP == nil || tracker == nil {
+		return
+	}
+	if strings.TrimSpace(os.Getenv("VRN_DISPATCH_ID")) != "" {
+		return
+	}
+	taskKey := strings.TrimSpace(taskFlag)
+	partKey := strings.TrimSpace(partFlag)
+	runID := runFlag
+	var projectKey string
+	if binding != nil {
+		if binding.TaskKey != "" {
+			taskKey = binding.TaskKey
+		} else if taskKey == "" && binding.TaskID != "" {
+			taskKey = binding.TaskID
+		}
+		if binding.Part != "" {
+			partKey = binding.Part
+		}
+		if binding.RunID > 0 {
+			runID = binding.RunID
+		}
+		projectKey = binding.Repo
+	}
+	if runID <= 0 && taskKey == "" {
+		return
+	}
+	snap := tracker.Snapshot()
+	meta := compactManualLedgerMeta(snap)
+	payload := deskclient.Object{
+		"kind":           "manual_session_ledger",
+		"code":           snap.Coverage,
+		"target":         "stop",
+		"runner_profile": string(harness),
+		"meta":           meta,
+	}
+	if projectKey != "" {
+		payload["project_key"] = projectKey
+	}
+	if taskKey != "" {
+		payload["task_key"] = taskKey
+	}
+	if partKey != "" {
+		payload["part_key"] = partKey
+	}
+	if runID > 0 {
+		payload["run_id"] = runID
+	}
+	postTelemetryBestEffort(ctx, c, "/api/telemetry/event", payload)
+}
+
+func compactManualLedgerMeta(snap hook.SessionLedgerSnapshot) deskclient.Object {
+	meta := deskclient.Object{
+		"actor_kind": "manual",
+		"ledger":     snap,
+	}
+	if raw, err := json.Marshal(meta); err == nil && len(raw) <= hook.MaxSessionLedgerBytes {
+		return meta
+	}
+	snap.DenyReasons = nil
+	snap.Rot.Advice = ""
+	return deskclient.Object{
+		"actor_kind": "manual",
+		"ledger":     snap,
+	}
+}
+
+func postTelemetryBestEffort(ctx context.Context, c deskclient.Client, path string, payload any) {
+	raw, err := json.Marshal(payload)
+	if err != nil || len(raw) == 0 {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	tCtx, cancel := context.WithTimeout(ctx, hookTelemetryTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(tCtx, http.MethodPost, c.Origin+path, bytes.NewReader(raw))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	c.ApplyHeaders(req)
+
+	res, err := c.HTTP.Do(req)
+	if err != nil {
+		return
+	}
+	defer func() {
+		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+		_ = res.Body.Close()
+	}()
+}
+
+func hookBlockTelemetryTarget(ev hook.HookEvent, workDir string) string {
+	for _, raw := range ev.FilePaths {
+		p := strings.TrimSpace(raw)
+		if p == "" {
+			continue
+		}
+		if workDir != "" && filepath.IsAbs(p) {
+			if rel, err := filepath.Rel(workDir, p); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+				p = rel
+			}
+		}
+		p = filepath.ToSlash(filepath.Clean(p))
+		p = strings.TrimPrefix(p, "./")
+		if p != "" && p != "." {
+			return clampTelemetryTarget(p)
+		}
+	}
+	if name := strings.TrimSpace(ev.ToolName); name != "" {
+		return clampTelemetryTarget(name)
+	}
+	if fields := strings.Fields(strings.TrimSpace(ev.Command)); len(fields) > 0 {
+		return clampTelemetryTarget(filepath.Base(fields[0]))
+	}
+	return "unknown"
+}
+
+func clampTelemetryTarget(s string) string {
+	if len(s) <= 256 {
+		return s
+	}
+	return s[:256]
+}
+
+func parsePositiveDispatchID(raw string) (int64, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(trimmed, 10, 64)
+	return id, err == nil && id > 0
 }

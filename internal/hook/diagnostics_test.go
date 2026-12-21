@@ -1,7 +1,9 @@
 package hook
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -121,5 +123,147 @@ func TestTrajectoryTrackerSlidingWindowAndBestEffort(t *testing.T) {
 	badTracker := NewTrajectoryTracker(filepath.Join(fileAsDir, "sub", "trajectory.json"))
 	if diags := badTracker.Record(TrajectoryEvent{Kind: TrajectoryKindDeny}); len(diags) != 0 {
 		t.Fatalf("unwritable tracker should fail silently, got %+v", diags)
+	}
+}
+
+func TestSessionLedgerCountersCoverageAndSnapshotLimit(t *testing.T) {
+	stateFile := filepath.Join(t.TempDir(), "ledger.json")
+	tracker := NewTrajectoryTracker(stateFile)
+
+	// Before any read observation, coverage is partial_no_reads and BlindEdits is nil.
+	tracker.Record(TrajectoryEvent{Kind: TrajectoryKindEdit, Target: "existing.go", FileExisted: true})
+	partial := tracker.Snapshot()
+	if partial.Coverage != LedgerCoveragePartialNoReads || partial.BlindEdits != nil || partial.WriteOps != 1 || partial.FilesWritten != 1 || partial.EditsAfterLastTest != 1 {
+		t.Fatalf("unexpected partial snapshot: %+v", partial)
+	}
+
+	// Reading files switches coverage to full and exposes BlindEdits honestly.
+	tracker.ObserveReadPaths([]string{"read_first.go"})
+	tracker.Record(TrajectoryEvent{Kind: TrajectoryKindEdit, Target: "read_first.go", FileExisted: true})
+	tracker.ObserveNewPaths([]string{"created.go"})
+	tracker.Record(TrajectoryEvent{Kind: TrajectoryKindEdit, Target: "created.go", FileExisted: false})
+	tracker.Record(TrajectoryEvent{Kind: TrajectoryKindEdit, Target: "unread2.go", FileExisted: true})
+	// Second edit to unread2.go must not double-count BlindEdits.
+	tracker.Record(TrajectoryEvent{Kind: TrajectoryKindEdit, Target: "unread2.go", FileExisted: true})
+
+	// Failed test increments TestRunsFailed and EditFailLoops; second cycle triggers edit-fail-loop RotWarning.
+	fail := false
+	pass := true
+	if diags := tracker.Record(TrajectoryEvent{Kind: TrajectoryKindTest, Target: "go", Succeeded: &fail}); len(diags) != 0 {
+		t.Fatalf("first edit-fail cycle should not yet trigger diagnostic: %+v", diags)
+	}
+	tracker.Record(TrajectoryEvent{Kind: TrajectoryKindEdit, Target: "unread2.go", FileExisted: true})
+	diags := tracker.Record(TrajectoryEvent{Kind: TrajectoryKindTest, Target: "go", Succeeded: &fail})
+	if len(diags) != 1 || diags[0].Code != DiagnosticEditFailLoop || diags[0].Count != 2 {
+		t.Fatalf("expected edit-fail-loop diagnostic, got %+v", diags)
+	}
+	if warn := tracker.RotWarning(); !IsDiagnosticContextMessage(warn) || !strings.Contains(warn, DiagnosticEditFailLoop) {
+		t.Fatalf("expected active RotWarning, got %q", warn)
+	}
+
+	// Passing test clears consecutive loop warning and resets EditsAfterLastTest.
+	tracker.Record(TrajectoryEvent{Kind: TrajectoryKindTest, Target: "go", Succeeded: &pass})
+	if warn := tracker.RotWarning(); warn != "" {
+		t.Fatalf("expected RotWarning cleared after passing test, got %q", warn)
+	}
+
+	// Denials increment DeniedActions and DenyReasons.
+	tracker.Record(TrajectoryEvent{Kind: TrajectoryKindDeny, Target: "cmd", ReasonCode: RuleWriteScopeDenied})
+	tracker.Record(TrajectoryEvent{Kind: TrajectoryKindDeny, Target: "cmd", ReasonCode: RuleWriteScopeDenied})
+	tracker.Record(TrajectoryEvent{Kind: TrajectoryKindDeny, Target: ".env", ReasonCode: RuleSecretReadDenied})
+
+	snap := tracker.Snapshot()
+	if snap.Coverage != LedgerCoverageFull || snap.BlindEdits == nil || *snap.BlindEdits != 2 {
+		t.Fatalf("expected full coverage with blind_edits=2, got %+v", snap)
+	}
+	if snap.WriteOps != 6 || snap.FilesWritten != 4 || snap.FilesRead != 1 || snap.MaxSameFileEdits != 3 {
+		t.Fatalf("unexpected write/read counts: %+v", snap)
+	}
+	if snap.TestRuns != 3 || snap.TestRunsPassed != 1 || snap.TestRunsFailed != 2 || snap.EditFailLoops != 2 || snap.EditsAfterLastTest != 0 {
+		t.Fatalf("unexpected test counts: %+v", snap)
+	}
+	if snap.DeniedActions != 3 || snap.DenyReasons[RuleWriteScopeDenied] != 2 || snap.DenyReasons[RuleSecretReadDenied] != 1 {
+		t.Fatalf("unexpected deny counts: %+v", snap)
+	}
+	raw, err := snap.MarshalCompactJSON()
+	if err != nil || len(raw) > MaxSessionLedgerBytes {
+		t.Fatalf("snapshot json len=%d err=%v", len(raw), err)
+	}
+	if strings.Contains(string(raw), "unread2.go") || strings.Contains(string(raw), "read_first.go") {
+		t.Fatalf("snapshot must be PII/path-free, got %s", raw)
+	}
+
+	// ReadPaths is bounded at 256 unique entries.
+	many := make([]string, 0, 300)
+	for i := 0; i < 300; i++ {
+		many = append(many, fmt.Sprintf("dir/file_%03d.go", i))
+	}
+	tracker.ObserveReadPaths(many)
+	if bounded := tracker.Snapshot(); bounded.FilesRead != maxLedgerPaths {
+		t.Fatalf("FilesRead = %d, want cap %d", bounded.FilesRead, maxLedgerPaths)
+	}
+}
+
+func TestLifecyclePostToolFailedTestsAndShellReadsInLedger(t *testing.T) {
+	workDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workDir, "alpha.go"), []byte("package a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workDir, "beta.go"), []byte("package a\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tracker := NewTrajectoryTracker(filepath.Join(t.TempDir(), "traj.json"))
+	cfg := LifecycleConfig{WorkDir: workDir, Phase: PhaseImplement, Trajectory: tracker}
+
+	// 1. Shell read via PreToolUse/PostToolUse records alpha.go in ReadPaths.
+	if _, err := HandleEvent(context.Background(), cfg, HookEvent{
+		Harness: HarnessAgy, Event: EventPreTool, ToolName: "run_command", Command: "cat alpha.go",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := HandleEvent(context.Background(), cfg, HookEvent{
+		Harness: HarnessAgy, Event: EventPostTool, ToolName: "run_command", Command: "cat alpha.go", ToolSucceeded: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Edit alpha.go (read -> not blind) and beta.go (existing unread -> blind).
+	for _, f := range []string{"alpha.go", "beta.go"} {
+		if _, err := HandleEvent(context.Background(), cfg, HookEvent{
+			Harness: HarnessAgy, Event: EventPostTool, ToolName: "edit_file", FilePaths: []string{f}, ToolSucceeded: true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 3. Failed PostToolUse test run MUST NOT be skipped by TrajectoryTracker.
+	for i := 0; i < 2; i++ {
+		if i > 0 {
+			if _, err := HandleEvent(context.Background(), cfg, HookEvent{
+				Harness: HarnessAgy, Event: EventPostTool, ToolName: "edit_file", FilePaths: []string{"beta.go"}, ToolSucceeded: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		res, err := HandleEvent(context.Background(), cfg, HookEvent{
+			Harness: HarnessAgy, Event: EventPostTool, ToolName: "run_command", Command: "go test ./...", ToolSucceeded: false,
+		})
+		if err != nil || !res.Allowed {
+			t.Fatalf("failed post_tool test #%d unexpected err=%v res=%+v", i+1, err, res)
+		}
+	}
+
+	snap := tracker.Snapshot()
+	if snap.Coverage != LedgerCoverageFull || snap.FilesRead != 1 || snap.BlindEdits == nil || *snap.BlindEdits != 1 {
+		t.Fatalf("expected full coverage with 1 read and 1 blind edit, got %+v", snap)
+	}
+	if snap.TestRuns != 2 || snap.TestRunsFailed != 2 || snap.EditFailLoops != 2 {
+		t.Fatalf("expected failed post_tool tests counted in ledger, got %+v", snap)
+	}
+
+	// 4. BeforeTurn with InvocationNum > 0 for agy still injects active RotWarning!
+	turnRes, err := HandleEvent(context.Background(), cfg, HookEvent{
+		Harness: HarnessAgy, Event: EventBeforeTurn, InvocationNum: 3,
+	})
+	if err != nil || len(turnRes.InjectContext) != 1 || !strings.Contains(turnRes.InjectContext[0], DiagnosticEditFailLoop) {
+		t.Fatalf("expected RotWarning injected on agy before_turn invocationNum>0, got res=%+v err=%v", turnRes, err)
 	}
 }

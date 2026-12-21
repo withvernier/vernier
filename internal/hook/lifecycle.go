@@ -3,6 +3,7 @@ package hook
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 )
@@ -105,6 +106,11 @@ func handleSessionStart(ctx context.Context, cfg LifecycleConfig, workDir string
 func handleBeforeTurn(ctx context.Context, cfg LifecycleConfig, ev HookEvent, workDir string) LifecycleResult {
 	res := LifecycleResult{Allowed: true, InvocationNum: ev.InvocationNum}
 	if ev.Harness == HarnessAgy && ev.InvocationNum > 0 {
+		if cfg.Trajectory != nil {
+			if warn := cfg.Trajectory.RotWarning(); warn != "" {
+				res.InjectContext = append(res.InjectContext, warn)
+			}
+		}
 		return res
 	}
 	if cfg.InboxSignalFunc != nil {
@@ -116,6 +122,11 @@ func handleBeforeTurn(ctx context.Context, cfg LifecycleConfig, ev HookEvent, wo
 		if conflicts, err := cfg.CoEdit.DetectConflicts(workDir); err == nil && len(conflicts) > 0 {
 			res.CoEdits = conflicts
 			res.InjectContext = append(res.InjectContext, FormatConflicts(conflicts))
+		}
+	}
+	if cfg.Trajectory != nil {
+		if warn := cfg.Trajectory.RotWarning(); warn != "" {
+			res.InjectContext = append(res.InjectContext, warn)
 		}
 	}
 	return res
@@ -137,17 +148,58 @@ func handleGitHook(ctx context.Context, cfg LifecycleConfig, ev HookEvent, workD
 
 func handlePreTool(ctx context.Context, cfg LifecycleConfig, ev HookEvent, workDir string) LifecycleResult {
 	res := evalPreTool(ctx, cfg, ev, workDir)
-	if cfg.Trajectory != nil && !res.Allowed && !res.Ask {
+	if cfg.Trajectory == nil {
+		return res
+	}
+	if !res.Allowed && !res.Ask {
 		if diags := cfg.Trajectory.Record(TrajectoryEvent{
-			Kind:   TrajectoryKindDeny,
-			Target: trajectoryTargetFromEvent(ev, workDir),
+			Kind:       TrajectoryKindDeny,
+			Target:     trajectoryTargetFromEvent(ev, workDir),
+			ReasonCode: ClassifyDenyCode(res.Reason),
 		}); len(diags) > 0 {
 			if msg := FormatDiagnostics(diags); msg != "" {
 				res.InjectContext = append(res.InjectContext, msg)
 			}
 		}
+		return res
+	}
+	if res.Allowed {
+		observePreToolTrajectory(cfg.Trajectory, ev, workDir)
 	}
 	return res
+}
+
+func observePreToolTrajectory(tracker *TrajectoryTracker, ev HookEvent, workDir string) {
+	if len(ev.FilePaths) > 0 && isExplicitReadTool(ev.ToolName) {
+		tracker.ObserveReadPaths(normalizeLifecycleTargets(ev.FilePaths, workDir))
+	} else if strings.TrimSpace(ev.Command) != "" {
+		if reads := ShellCommandReadTargets(ev.Command, workDir); len(reads) > 0 {
+			tracker.ObserveReadPaths(reads)
+		}
+	}
+	if workDir == "" {
+		return
+	}
+	var writeCandidates []string
+	if len(ev.FilePaths) > 0 && isWriteTool(ev.ToolName) {
+		writeCandidates = append(writeCandidates, ev.FilePaths...)
+	}
+	if strings.TrimSpace(ev.Command) != "" {
+		if targets, _ := shellCommandMutationTargets(ev.Command, workDir); len(targets) > 0 {
+			writeCandidates = append(writeCandidates, targets...)
+		}
+	}
+	var newPaths []string
+	for _, p := range writeCandidates {
+		if !fileExistsOnDisk(workDir, p) {
+			if norm := normalizeLifecycleTarget(p, workDir); norm != "" {
+				newPaths = append(newPaths, norm)
+			}
+		}
+	}
+	if len(newPaths) > 0 {
+		tracker.ObserveNewPaths(newPaths)
+	}
 }
 
 func evalPreTool(ctx context.Context, cfg LifecycleConfig, ev HookEvent, workDir string) LifecycleResult {
@@ -262,31 +314,123 @@ func handlePostTool(cfg LifecycleConfig, ev HookEvent, workDir string) (Lifecycl
 			}
 		}
 	}
-	if cfg.Trajectory != nil && ev.ToolSucceeded {
-		var diags []TrajectoryDiagnostic
-		if len(ev.FilePaths) > 0 && isWriteTool(ev.ToolName) {
-			seen := make(map[string]struct{}, len(ev.FilePaths))
-			for _, p := range ev.FilePaths {
-				target := normalizeLifecycleTarget(p, workDir)
-				if target == "" {
-					continue
-				}
-				if _, dup := seen[target]; dup {
-					continue
-				}
-				seen[target] = struct{}{}
-				diags = append(diags, cfg.Trajectory.Record(TrajectoryEvent{Kind: TrajectoryKindEdit, Target: target})...)
-			}
-		} else if target := trajectoryTargetFromEvent(ev, workDir); target != "" || strings.TrimSpace(ev.ToolName) != "" {
-			diags = append(diags, cfg.Trajectory.Record(TrajectoryEvent{Kind: TrajectoryKindTool, Target: target})...)
-		}
-		if len(diags) > 0 {
+	if cfg.Trajectory != nil {
+		if diags := recordPostToolTrajectory(cfg.Trajectory, ev, workDir); len(diags) > 0 {
 			if msg := FormatDiagnostics(diags); msg != "" {
 				res.InjectContext = append(res.InjectContext, msg)
 			}
 		}
 	}
 	return res, nil
+}
+
+func recordPostToolTrajectory(tracker *TrajectoryTracker, ev HookEvent, workDir string) []TrajectoryDiagnostic {
+	succeeded := ev.ToolSucceeded
+	if len(ev.FilePaths) > 0 && isExplicitReadTool(ev.ToolName) {
+		targets := normalizeLifecycleTargets(ev.FilePaths, workDir)
+		var diags []TrajectoryDiagnostic
+		for _, target := range targets {
+			diags = append(diags, tracker.Record(TrajectoryEvent{
+				Kind:      TrajectoryKindRead,
+				Target:    target,
+				Succeeded: &succeeded,
+			})...)
+		}
+		if len(targets) == 0 {
+			diags = append(diags, tracker.Record(TrajectoryEvent{Kind: TrajectoryKindRead, Succeeded: &succeeded})...)
+		}
+		return diags
+	}
+	if len(ev.FilePaths) > 0 && isWriteTool(ev.ToolName) {
+		return recordPostToolWriteTargets(tracker, ev.FilePaths, workDir, succeeded)
+	}
+	if strings.TrimSpace(ev.Command) != "" {
+		return recordPostToolShellCommand(tracker, ev, workDir, succeeded)
+	}
+	if target := trajectoryTargetFromEvent(ev, workDir); target != "" || strings.TrimSpace(ev.ToolName) != "" {
+		return tracker.Record(TrajectoryEvent{
+			Kind:      TrajectoryKindTool,
+			Target:    target,
+			Succeeded: &succeeded,
+		})
+	}
+	return nil
+}
+
+func recordPostToolWriteTargets(tracker *TrajectoryTracker, rawPaths []string, workDir string, succeeded bool) []TrajectoryDiagnostic {
+	var diags []TrajectoryDiagnostic
+	seen := make(map[string]struct{}, len(rawPaths))
+	for _, p := range rawPaths {
+		target := normalizeLifecycleTarget(p, workDir)
+		if target == "" {
+			continue
+		}
+		if _, dup := seen[target]; dup {
+			continue
+		}
+		seen[target] = struct{}{}
+		diags = append(diags, tracker.Record(TrajectoryEvent{
+			Kind:        TrajectoryKindEdit,
+			Target:      target,
+			Succeeded:   &succeeded,
+			FileExisted: fileExistsOnDisk(workDir, p),
+		})...)
+	}
+	return diags
+}
+
+func recordPostToolShellCommand(tracker *TrajectoryTracker, ev HookEvent, workDir string, succeeded bool) []TrajectoryDiagnostic {
+	if succeeded {
+		if reads := ShellCommandReadTargets(ev.Command, workDir); len(reads) > 0 {
+			tracker.ObserveReadPaths(reads)
+		}
+	}
+	if IsTestShellCommand(ev.Command) {
+		return tracker.Record(TrajectoryEvent{
+			Kind:      TrajectoryKindTest,
+			Target:    trajectoryTargetFromEvent(ev, workDir),
+			Succeeded: &succeeded,
+		})
+	}
+	if succeeded {
+		if targets, _ := shellCommandMutationTargets(ev.Command, workDir); len(targets) > 0 {
+			return recordPostToolWriteTargets(tracker, targets, workDir, true)
+		}
+	}
+	return tracker.Record(TrajectoryEvent{
+		Kind:      TrajectoryKindTool,
+		Target:    trajectoryTargetFromEvent(ev, workDir),
+		Succeeded: &succeeded,
+	})
+}
+
+func normalizeLifecycleTargets(rawPaths []string, workDir string) []string {
+	seen := make(map[string]struct{}, len(rawPaths))
+	out := make([]string, 0, len(rawPaths))
+	for _, p := range rawPaths {
+		target := normalizeLifecycleTarget(p, workDir)
+		if target == "" {
+			continue
+		}
+		if _, dup := seen[target]; dup {
+			continue
+		}
+		seen[target] = struct{}{}
+		out = append(out, target)
+	}
+	return out
+}
+
+func fileExistsOnDisk(workDir, raw string) bool {
+	p := strings.TrimSpace(raw)
+	if p == "" {
+		return false
+	}
+	if !filepath.IsAbs(p) && workDir != "" {
+		p = filepath.Join(workDir, filepath.FromSlash(p))
+	}
+	info, err := os.Stat(p)
+	return err == nil && !info.IsDir()
 }
 
 func normalizeLifecycleTarget(raw, workDir string) string {
@@ -378,5 +522,42 @@ func isWriteTool(toolName string) bool {
 		// (e.g. apply_diff, append_file, update_file, insert_lines, put_file, unknown tools)
 		// is classified as a write/mutating tool.
 		return true
+	}
+}
+
+// ClassifyDenyCode maps a hook denial reason to a bounded, stable machine-readable rule code.
+func ClassifyDenyCode(reason string) string {
+	lower := strings.ToLower(strings.TrimSpace(reason))
+	switch {
+	case lower == "":
+		return "hook_denied"
+	case strings.Contains(lower, "vrn_coordinator_role=chief") || strings.Contains(lower, "chief"):
+		return RuleChiefReadOnly
+	case strings.Contains(lower, "operator.token") || strings.Contains(lower, "connector.token") || strings.Contains(lower, ".env"):
+		return RuleSecretReadDenied
+	case strings.Contains(lower, "секрет") || strings.Contains(lower, "secret"):
+		return RuleSecretContentDenied
+	case strings.Contains(lower, "hooks.json") || strings.Contains(lower, "vrn.rules") || strings.Contains(lower, "периметр") || strings.Contains(lower, "operator-only") || strings.Contains(lower, "vrn setup") || strings.Contains(lower, "vrn init"):
+		return RuleHarnessPerimeterDenied
+	case strings.Contains(lower, "запись файлов запрещена в фазе") || strings.Contains(lower, "read-only"):
+		return RulePhaseReadOnly
+	case strings.Contains(lower, "совместного редактирования") || strings.Contains(lower, "изменён на диске") || strings.Contains(lower, "co-edit"):
+		return "coedit_conflict"
+	case strings.Contains(lower, "taint") || strings.Contains(lower, "зараж"):
+		return "taint_blocked"
+	case strings.Contains(lower, "вне области") || strings.Contains(lower, "write-scope") || strings.Contains(lower, "path_hints") || strings.Contains(lower, "check-write") || strings.Contains(lower, "allowed_paths") || strings.Contains(lower, "outside allowed"):
+		return RuleWriteScopeDenied
+	case strings.Contains(lower, "protected contract") || strings.Contains(lower, "protected path"):
+		return RuleProtectedContractPath
+	case strings.Contains(lower, "dynamic") || strings.Contains(lower, "bypass builtin"):
+		return RuleDynamicCommand
+	case strings.Contains(lower, "empty shell command") || strings.Contains(lower, "unterminated") || strings.Contains(lower, "invalid"):
+		return RuleInvalidCommand
+	case strings.Contains(lower, "main") && strings.Contains(lower, "worktree"):
+		return "unbound_main"
+	case strings.Contains(lower, "fail-closed"):
+		return "fail_closed"
+	default:
+		return "hook_denied"
 	}
 }
