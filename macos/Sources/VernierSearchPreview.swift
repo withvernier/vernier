@@ -17,19 +17,13 @@ final class SearchBackdrop: NSVisualEffectView {
     init() {
         super.init(frame: .zero)
         blendingMode = .behindWindow
-        material = .sidebar
+        material = .popover
         state = .active
         maskImage = Self.roundedMask(radius: Self.cornerRadius)
         wantsLayer = true
-        layer?.cornerRadius = Self.cornerRadius
-        layer?.cornerCurve = .continuous
-        layer?.masksToBounds = true
         tint.boxType = .custom
-        tint.borderWidth = 0
-        tint.wantsLayer = true
-        tint.layer?.cornerRadius = Self.cornerRadius
-        tint.layer?.cornerCurve = .continuous
-        tint.layer?.masksToBounds = true
+        tint.borderWidth = 1
+        tint.cornerRadius = Self.cornerRadius
         tint.frame = bounds
         tint.autoresizingMask = [.width, .height]
         addSubview(tint)
@@ -45,7 +39,7 @@ final class SearchBackdrop: NSVisualEffectView {
     }
 
     private static func roundedMask(radius: CGFloat) -> NSImage {
-        let side = radius * 2 + 1
+        let side = radius * 2 + 2
         let image = NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
             NSColor.black.setFill()
             NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
@@ -58,6 +52,11 @@ final class SearchBackdrop: NSVisualEffectView {
 
     required init?(coder: NSCoder) { nil }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        refreshContrast()
+    }
+
     @objc private func refreshContrast() {
         let workspace = NSWorkspace.shared
         setContrast(opaque: workspace.accessibilityDisplayShouldReduceTransparency,
@@ -65,8 +64,16 @@ final class SearchBackdrop: NSVisualEffectView {
     }
 
     func setContrast(opaque: Bool, highContrast: Bool) {
-        let opacity: CGFloat = opaque ? 1 : (highContrast ? 0.65 : 0.12)
-        tint.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(opacity)
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            tint.borderColor = NSColor.separatorColor.withAlphaComponent(0.35)
+            if opaque {
+                tint.fillColor = .windowBackgroundColor
+            } else if highContrast {
+                tint.fillColor = NSColor.windowBackgroundColor.withAlphaComponent(0.55)
+            } else {
+                tint.fillColor = .clear
+            }
+        }
     }
 }
 
