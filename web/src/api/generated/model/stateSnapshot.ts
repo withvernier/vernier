@@ -31,5 +31,6 @@ export interface StateSnapshot {
   repositoryId?: string;
   risks?: StateSnapshotRisks;
   scope: string;
+  task_prefix?: string;
   unblocks: StateSnapshotUnblocks;
 }

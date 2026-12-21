@@ -1,6 +1,7 @@
 package deskclient
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -135,12 +136,14 @@ type Part struct {
 	Inputs         []InputVersion    `json:"inputs,omitempty"`
 	InputCheck     *InputCheck       `json:"input_check,omitempty"`
 	DiffComments   []DiffComment     `json:"diff_comments,omitempty"`
+	FactSheet      json.RawMessage   `json:"fact_sheet,omitempty"`
 }
 
 type Review struct {
 	OpenSpec     *openspec.Bundle            `json:"openspec,omitempty"`
 	Evidence     []openspec.ScenarioEvidence `json:"evidence,omitempty"`
 	DiffComments []DiffComment               `json:"diff_comments,omitempty"`
+	FactSheet    json.RawMessage             `json:"fact_sheet,omitempty"`
 	Body         string                      `json:"body,omitempty"`
 	Commits      map[string]string           `json:"commits,omitempty"`
 	At           string                      `json:"at,omitempty"`

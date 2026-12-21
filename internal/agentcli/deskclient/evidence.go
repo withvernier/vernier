@@ -1,6 +1,7 @@
 package deskclient
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -86,6 +87,14 @@ func ReadEvidence(source string, in io.Reader) ([]openspec.ScenarioEvidence, err
 	return items, nil
 }
 
+func nonEmptyRawJSON(raw json.RawMessage) json.RawMessage {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	return trimmed
+}
+
 func AttachReviewEvidence(out Object, r Review, planRows []Row) {
 	if r.Key != "" && strings.HasPrefix(r.Key, "R") {
 		if n, err := strconv.Atoi(r.Key[1:]); err == nil && n >= 1 && n <= len(planRows) {
@@ -93,6 +102,9 @@ func AttachReviewEvidence(out Object, r Review, planRows []Row) {
 				out["required_checks"] = checks
 			}
 		}
+	}
+	if sheet := nonEmptyRawJSON(r.FactSheet); sheet != nil {
+		out["fact_sheet"] = sheet
 	}
 	if len(r.Evidence) == 0 {
 		return

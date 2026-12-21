@@ -42,6 +42,7 @@ type StateSnapshot struct {
 	Unblocks          map[string]DecisionUnblocks         `json:"unblocks"`
 	Risks             map[string]reviewpolicy.RiskProfile `json:"risks,omitempty"`
 	Project           string                              `json:"project"`
+	TaskPrefix        string                              `json:"task_prefix,omitempty"`
 	Data              json.RawMessage                     `json:"data"`
 	Repos             map[string]gitcheck.Repository      `json:"repos"`
 	Scope             string                              `json:"scope"`
@@ -269,9 +270,11 @@ func (s State) SnapshotWithOptions(ctx context.Context, opts StateOptions) (Stat
 	if err != nil {
 		return StateSnapshot{}, err
 	}
+	policy := s.Source.RiskPolicy()
+	snapshot.TaskPrefix = policy.EffectiveTaskPrefix()
 	snapshot.Merges = s.Source.Integrations(ctx, raw)
 	snapshot.Unblocks = loaded.unblocks
-	snapshot.Risks = reviewpolicy.ComputeRisksWithPolicy(raw, s.Source.RiskPolicy())
+	snapshot.Risks = reviewpolicy.ComputeRisksWithPolicy(raw, policy)
 	if loaded.fromSummarySQL {
 		snapshot.Data = raw
 	} else {

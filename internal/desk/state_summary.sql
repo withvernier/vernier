@@ -120,6 +120,7 @@ SELECT jsonb_build_object(
                  || coalesce((select jsonb_build_object('pair_range', jsonb_build_object(
                       'base_sha', prg.base_sha, 'tip_sha', prg.tip_sha, 'tree_sha', prg.tree_sha, 'commits', prg.commits))
                     from pair_result_range prg where prg.request_id=a.request_id), '{}'::jsonb)
+                 || coalesce((select jsonb_build_object('fact_sheet', fs.sheet) from desk_commit_fact_sheet fs where fs.request_id=a.request_id), '{}'::jsonb)
                  ORDER BY substring(pc.part,2)::int)
            FROM part_criterion pc JOIN criterion c USING(task_id,code,revision)
            JOIN plan_part pp ON (pp.task_id,pp.plan_rev,pp.part)=(pc.task_id,pc.plan_rev,pc.part)
@@ -175,6 +176,7 @@ SELECT jsonb_build_object(
             || coalesce((select jsonb_build_object('pair_range', jsonb_build_object(
                  'base_sha', prg.base_sha, 'tip_sha', prg.tip_sha, 'tree_sha', prg.tree_sha, 'commits', prg.commits))
                from pair_result_range prg where prg.request_id=r.id),'{}'::jsonb)
+            || coalesce((select jsonb_build_object('fact_sheet', fs.sheet) from desk_commit_fact_sheet fs where fs.request_id=r.id),'{}'::jsonb)
             ORDER BY r.id DESC)
            FROM review_request r LEFT JOIN decision dd ON r.id=dd.request_id
            LEFT JOIN submission s ON s.request_id=r.id WHERE r.task_id=st.id) AS history

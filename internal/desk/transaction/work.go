@@ -190,7 +190,11 @@ func (w Work) presentResult(c Command) (int64, error) {
 		})
 	}
 	if e == nil && repo != "" {
-		e = w.saveResultRisk(c, id, w.Services.Repos[repo])
+		r := w.Services.Repos[repo]
+		e = w.saveResultRisk(c, id, r)
+		if e == nil {
+			e = w.saveCommitFactSheet(c, id, r)
+		}
 	}
 	if e == nil && len(evidence) > 0 {
 		e = w.saveScenarioEvidence(id, evidence)

@@ -1,7 +1,9 @@
 package transaction
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -17,18 +19,26 @@ import (
 	"vernier/internal/desk/deskkit"
 )
 
+const (
+	maxCheckCommandBytes = 1024
+	maxCheckFactsBytes   = 8192
+)
+
 var (
 	checkSourcePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
 	GitSHAPattern      = regexp.MustCompile(`^[0-9a-f]{40}([0-9a-f]{24})?$`)
 )
 
 type CheckOutcomeItem struct {
-	CheckKey      string `json:"check_key" required:"false"`
-	Passed        bool   `json:"passed" required:"false"`
-	ExitCode      int    `json:"exit_code" required:"false"`
-	DurationMS    int64  `json:"duration_ms" required:"false"`
-	EvidenceRef   string `json:"evidence_ref" required:"false"`
-	OutputExcerpt string `json:"output_excerpt,omitempty"`
+	CheckKey      string          `json:"check_key" required:"false"`
+	Passed        bool            `json:"passed" required:"false"`
+	ExitCode      int             `json:"exit_code" required:"false"`
+	DurationMS    int64           `json:"duration_ms" required:"false"`
+	EvidenceRef   string          `json:"evidence_ref" required:"false"`
+	OutputExcerpt string          `json:"output_excerpt,omitempty"`
+	Command       string          `json:"command,omitempty"`
+	Facts         json.RawMessage `json:"facts,omitempty"`
+	FactsJSON     json.RawMessage `json:"facts_json,omitempty"`
 }
 
 type CheckOutcomeRequest struct {
@@ -123,8 +133,51 @@ func validateCheckOutcomeRequest(in *CheckOutcomeRequest, project string) (strin
 			return "", problem(fmt.Sprintf("Проверка %q помечена passed с ненулевым кодом возврата %d.", item.CheckKey, item.ExitCode))
 		}
 		item.OutputExcerpt = sanitizeCheckText(item.OutputExcerpt, 4096)
+		item.Command = sanitizeCheckText(strings.TrimSpace(item.Command), maxCheckCommandBytes)
+		factsRaw, err := normalizeCheckFactsJSON(item.Facts, item.FactsJSON, item.CheckKey)
+		if err != nil {
+			return "", err
+		}
+		item.FactsJSON = factsRaw
 	}
 	return source, nil
+}
+
+func validateCheckFactsObject(raw json.RawMessage, checkKey string) (json.RawMessage, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, nil
+	}
+	if len(trimmed) > maxCheckFactsBytes {
+		return nil, problem(fmt.Sprintf("Слишком большой facts_json для проверки %q (максимум %d байт).", checkKey, maxCheckFactsBytes))
+	}
+	if !utf8.Valid(trimmed) || bytes.IndexByte(trimmed, 0) >= 0 {
+		return nil, problem(fmt.Sprintf("Некорректная кодировка facts_json для проверки %q.", checkKey))
+	}
+	var obj map[string]json.RawMessage
+	if trimmed[0] != '{' || json.Unmarshal(trimmed, &obj) != nil || obj == nil {
+		return nil, problem(fmt.Sprintf("Поле facts_json для проверки %q должно быть валидным JSON-объектом.", checkKey))
+	}
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, trimmed); err != nil {
+		return nil, problem(fmt.Sprintf("Некорректный JSON в facts_json для проверки %q.", checkKey))
+	}
+	return json.RawMessage(compact.Bytes()), nil
+}
+
+func normalizeCheckFactsJSON(facts, factsJSON json.RawMessage, checkKey string) (json.RawMessage, error) {
+	primary, err := validateCheckFactsObject(facts, checkKey)
+	if err != nil {
+		return nil, err
+	}
+	fallback, err := validateCheckFactsObject(factsJSON, checkKey)
+	if err != nil {
+		return nil, err
+	}
+	if len(primary) > 0 {
+		return primary, nil
+	}
+	return fallback, nil
 }
 
 func (a *Services) validateOutcomeBinding(b runScope, c Command, plan int) error {
@@ -327,6 +380,8 @@ func recordRunCheckOutcomes(ctx context.Context, q *dbgen.Queries, in CheckOutco
 			DurationMs:    int32(item.DurationMS),
 			EvidenceRef:   item.EvidenceRef,
 			OutputExcerpt: item.OutputExcerpt,
+			Command:       item.Command,
+			FactsJson:     item.FactsJSON,
 		})
 		if err != nil {
 			return nil, false, err

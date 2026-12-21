@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/transaction"
 	"vernier/internal/gitcheck"
 )
@@ -298,5 +299,119 @@ func assertCheckOutcomesAreAppendOnly(t *testing.T, f *projectFixture, runID int
 		if _, err := f.app.db.Exec(t.Context(), stmt); err == nil || !strings.Contains(err.Error(), "append only") {
 			t.Fatalf("%s: expected append-only rejection, got %v", stmt, err)
 		}
+	}
+}
+
+func TestHookChecksCommandAndFactsPersistence(t *testing.T) {
+	f := newProjectFixture(t)
+	repo := f.app.repos[f.app.project]
+	task := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Check outcome command and facts"}, 200)
+	f.post(t, Command{Action: "plan", Task: task, Rows: []Criteria{
+		{Text: "Verify check facts", Paths: []string{"internal/hook/"}},
+	}}, 200)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[0].Request}, 200)
+
+	head := f.git("rev-parse", "HEAD")
+	headTree := f.git("rev-parse", "--verify", head+"^{tree}")
+	runID := criticalAccept(t, &f.client, Command{
+		Action: "start", Task: task, Part: "R1", Root: repo.Path, Branch: "feat/one", SHA: head, Holder: "agent",
+	}).Run
+
+	longCmd := "go test ./internal/desk/... " + strings.Repeat("x", 1200)
+	req := transaction.CheckOutcomeRequest{
+		Rev:     f.Rev,
+		Run:     runID,
+		Plan:    1,
+		Task:    task,
+		Part:    "R1",
+		Repo:    repo.Key,
+		Root:    repo.Path,
+		Branch:  "feat/one",
+		SHA:     head,
+		TreeSHA: headTree,
+		Holder:  "agent",
+		Source:  "evaluate",
+		Checks: []transaction.CheckOutcomeItem{
+			{
+				CheckKey:    "eval-primary",
+				Passed:      true,
+				ExitCode:    0,
+				DurationMS:  120,
+				EvidenceRef: "sha256:4444444444444444444444444444444444444444444444444444444444444444",
+				Command:     longCmd,
+				Facts:       json.RawMessage(`{"tests_run":5,"tests_passed":5,"tests_failed":0,"tests_skipped":0,"runner_completed":true}`),
+				FactsJSON:   json.RawMessage(`{"tests_run":1}`),
+			},
+			{
+				CheckKey:    "eval-fallback",
+				Passed:      true,
+				ExitCode:    0,
+				DurationMS:  80,
+				EvidenceRef: "sha256:5555555555555555555555555555555555555555555555555555555555555555",
+				Command:     "go test ./internal/agentcli/...",
+				FactsJSON:   json.RawMessage(`{"tests_run":2,"tests_passed":2}`),
+			},
+			{
+				CheckKey:    "eval-empty",
+				Passed:      true,
+				ExitCode:    0,
+				DurationMS:  15,
+				EvidenceRef: "sha256:6666666666666666666666666666666666666666666666666666666666666666",
+			},
+		},
+	}
+	f.postCheckOutcome(t, req, 200)
+
+	rows, err := dbgen.New(f.app.db).EvalListRunOutcomesByTree(t.Context(), dbgen.EvalListRunOutcomesByTreeParams{
+		RunID:   runID,
+		TreeSha: headTree,
+	})
+	if err != nil {
+		t.Fatalf("EvalListRunOutcomesByTree: %v", err)
+	}
+	if len(rows) != 3 {
+		t.Fatalf("expected 3 outcomes, got %d", len(rows))
+	}
+	if len(rows[0].Command) != 1024 || !strings.HasPrefix(rows[0].Command, "go test ./internal/desk/... ") {
+		t.Fatalf("expected command truncated to 1024 bytes, got len=%d", len(rows[0].Command))
+	}
+	var primaryFacts map[string]any
+	if err := json.Unmarshal(rows[0].FactsJson, &primaryFacts); err != nil || primaryFacts["tests_run"] != float64(5) {
+		t.Fatalf("expected primary facts to win over facts_json, got %s (err=%v)", rows[0].FactsJson, err)
+	}
+	if rows[1].Command != "go test ./internal/agentcli/..." {
+		t.Fatalf("unexpected fallback command: %q", rows[1].Command)
+	}
+	var fallbackFacts map[string]any
+	if err := json.Unmarshal(rows[1].FactsJson, &fallbackFacts); err != nil || fallbackFacts["tests_run"] != float64(2) {
+		t.Fatalf("expected fallback facts_json persisted, got %s (err=%v)", rows[1].FactsJson, err)
+	}
+	if rows[2].Command != "" || len(rows[2].FactsJson) != 0 {
+		t.Fatalf("expected empty command and null facts_json, got cmd=%q facts=%q", rows[2].Command, string(rows[2].FactsJson))
+	}
+
+	// Invalid facts payloads (non-object JSON or > 8192 bytes) must be rejected with 400.
+	oversized := `{"pad":"` + strings.Repeat("a", 8200) + `"}`
+	for _, tc := range []struct {
+		name      string
+		facts     json.RawMessage
+		factsJSON json.RawMessage
+	}{
+		{name: "array facts", facts: json.RawMessage(`[1,2,3]`)},
+		{name: "string facts_json", factsJSON: json.RawMessage(`"hello"`)},
+		{name: "oversized facts", facts: json.RawMessage(oversized)},
+	} {
+		bad := req
+		bad.Rev = f.Rev
+		bad.Checks = []transaction.CheckOutcomeItem{{
+			CheckKey:    "bad-facts",
+			Passed:      true,
+			ExitCode:    0,
+			DurationMS:  10,
+			EvidenceRef: "sha256:7777777777777777777777777777777777777777777777777777777777777777",
+			Facts:       tc.facts,
+			FactsJSON:   tc.factsJSON,
+		}}
+		f.postCheckOutcome(t, bad, 400)
 	}
 }

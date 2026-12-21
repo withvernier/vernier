@@ -1092,6 +1092,9 @@
           "check_key": {
             "type": "string"
           },
+          "command": {
+            "type": "string"
+          },
           "duration_ms": {
             "format": "int64",
             "type": "integer"
@@ -1103,6 +1106,8 @@
             "format": "int64",
             "type": "integer"
           },
+          "facts": {},
+          "facts_json": {},
           "output_excerpt": {
             "type": "string"
           },
@@ -9125,6 +9130,9 @@
             "type": "object"
           },
           "scope": {
+            "type": "string"
+          },
+          "task_prefix": {
             "type": "string"
           },
           "unblocks": {

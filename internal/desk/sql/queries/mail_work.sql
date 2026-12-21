@@ -233,8 +233,9 @@ FROM (
                 ORDER BY o.check_key)
                 FROM (SELECT DISTINCT ON (check_key) * FROM run_check_outcome
                       WHERE task_id = pc.task_id AND plan_rev = pc.plan_rev AND part = pc.part
-                      ORDER BY check_key, id DESC) o)
-        ) ORDER BY substring(pc.part, 2)::int)
+                      ORDER BY check_key, id DESC) o))
+            || COALESCE((SELECT jsonb_build_object('fact_sheet', fs.sheet) FROM desk_commit_fact_sheet fs WHERE fs.request_id = a.request_id), '{}'::jsonb)
+         ORDER BY substring(pc.part, 2)::int)
          FROM part_criterion pc JOIN criterion c USING (task_id, code, revision)
          JOIN plan_part pp ON (pp.task_id, pp.plan_rev, pp.part) = (pc.task_id, pc.plan_rev, pc.part)
          LEFT JOIN submission plan_sub ON plan_sub.request_id = p.request_id
@@ -278,6 +279,7 @@ FROM (
                  'author', dc.author, 'created_at', dc.created_at
                ) ORDER BY dc.id))
                FROM review_diff_comment dc WHERE dc.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
+            || COALESCE((SELECT jsonb_build_object('fact_sheet', fs.sheet) FROM desk_commit_fact_sheet fs WHERE fs.request_id = r.id), '{}'::jsonb)
             ORDER BY r.id DESC)
          FROM review_request r LEFT JOIN decision dd ON r.id = dd.request_id
          LEFT JOIN submission s ON s.request_id = r.id WHERE r.task_id = t.id) AS history
@@ -382,6 +384,7 @@ SELECT
              'author', dc.author, 'created_at', dc.created_at
            ) ORDER BY dc.id))
            FROM review_diff_comment dc WHERE dc.request_id = r.id HAVING count(*) > 0), '{}'::jsonb)
+        || COALESCE((SELECT jsonb_build_object('fact_sheet', fs.sheet) FROM desk_commit_fact_sheet fs WHERE fs.request_id = r.id), '{}'::jsonb)
     )::jsonb AS review
 FROM review_request r
 JOIN item i ON i.task_id = r.task_id

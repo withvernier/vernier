@@ -7,9 +7,12 @@
 
 export interface CheckOutcomeItem {
   check_key?: string;
+  command?: string;
   duration_ms?: number;
   evidence_ref?: string;
   exit_code?: number;
+  facts?: unknown;
+  facts_json?: unknown;
   output_excerpt?: string;
   passed?: boolean;
 }

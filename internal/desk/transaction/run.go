@@ -43,6 +43,7 @@ type ActionPreflight struct {
 	candDigest  string
 	candDiv     gitcheck.Divergence
 	candErr     error
+	factSheet   json.RawMessage
 }
 
 func WithActionPreflight(ctx context.Context, pf *ActionPreflight) context.Context {
@@ -199,6 +200,7 @@ func (a *Services) PreflightSubmit(ctx context.Context, q *dbgen.Queries, c Comm
 			if pf.diffErr == nil {
 				pf.candDiv, pf.candDigest, pf.candErr = preflightCandidate(ctx, q, c, r, paths, true)
 				pf.candChecked = true
+				pf.factSheet = preflightCommitFactSheet(ctx, q, c, r, row.BaseSha)
 			}
 		}
 	}

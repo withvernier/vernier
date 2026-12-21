@@ -299,3 +299,54 @@ func TestStateCacheBoundedEvictionAndCancelIsolation(t *testing.T) {
 		t.Fatalf("expected evicted key opts0 to reload from DB")
 	}
 }
+
+type taskPrefixStateSource struct {
+	policy reviewpolicy.RiskPolicy
+}
+
+func (taskPrefixStateSource) ReadRawState(context.Context) (json.RawMessage, error) {
+	return json.RawMessage(`{"rev":1,"tasks":[],"letters":[],"sources":[]}`), nil
+}
+func (taskPrefixStateSource) Metadata(context.Context) StateSnapshot { return StateSnapshot{} }
+func (taskPrefixStateSource) Integrations(context.Context, json.RawMessage) []gitcheck.Integration {
+	return nil
+}
+func (s taskPrefixStateSource) RiskPolicy() reviewpolicy.RiskPolicy { return s.policy }
+
+func TestSnapshotIncludesEffectiveTaskPrefix(t *testing.T) {
+	opCtx := deskkit.WithPrincipal(t.Context(), deskkit.Principal{Role: deskkit.RoleOperator})
+
+	defaultSnap, err := (State{
+		Source:   taskPrefixStateSource{},
+		Enricher: &passThroughEnricher{},
+	}).Snapshot(opCtx)
+	if err != nil {
+		t.Fatalf("default snapshot: %v", err)
+	}
+	if defaultSnap.TaskPrefix != "VRN" {
+		t.Fatalf("expected default effective task_prefix VRN, got %q", defaultSnap.TaskPrefix)
+	}
+
+	customSnap, err := (State{
+		Source: taskPrefixStateSource{
+			policy: reviewpolicy.RiskPolicy{
+				Project: reviewpolicy.ProjectConfig{TaskPrefix: " acme "},
+			},
+		},
+		Enricher: &passThroughEnricher{},
+	}).Snapshot(opCtx)
+	if err != nil {
+		t.Fatalf("custom snapshot: %v", err)
+	}
+	if customSnap.TaskPrefix != "ACME" {
+		t.Fatalf("expected normalized effective task_prefix ACME, got %q", customSnap.TaskPrefix)
+	}
+	encoded, err := json.Marshal(customSnap)
+	if err != nil {
+		t.Fatalf("marshal snapshot: %v", err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(encoded, &raw); err != nil || raw["task_prefix"] != "ACME" {
+		t.Fatalf("expected JSON task_prefix=ACME, got %v (err=%v)", raw["task_prefix"], err)
+	}
+}
