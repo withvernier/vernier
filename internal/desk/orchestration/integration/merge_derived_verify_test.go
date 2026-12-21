@@ -9,6 +9,16 @@ import (
 	"vernier/internal/desk/merge"
 )
 
+func newIsolatedMergeFixture(t *testing.T) (*mergeFixture, string) {
+	t.Helper()
+	f := newMergeFixture(t)
+	dir := isolateMergeHome(t)
+	// Register Close after isolateMergeHome so LIFO t.Cleanup stops background
+	// merge_prewarm before t.TempDir removes the isolated HOME cache directory.
+	t.Cleanup(f.app.Close)
+	return f, dir
+}
+
 func TestMergeVerifyOnly(t *testing.T) {
 	for _, tc := range []struct{ name, command, path string }{
 		{"matches", "cat src/app.txt main.txt >dist/old.txt", ""},
@@ -35,8 +45,7 @@ func TestMergeBatchVerifyOnly(t *testing.T) {
 		{"created", "cat src/a.txt dist/b.txt >dist/new.txt", "dist/new.txt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			f := newMergeFixture(t)
-			dir := isolateMergeHome(t)
+			f, dir := newIsolatedMergeFixture(t)
 			target := f.git("rev-parse", "main")
 			_, a, _ := f.acceptOnWorktree(t, "source", "feat/src", "src/a.txt", "same\n", target)
 			_, b, _ := f.acceptOnWorktree(t, "output", "feat/out", "dist/b.txt", "same\n", target)
