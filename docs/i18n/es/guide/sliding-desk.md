@@ -4,9 +4,9 @@
 
 Para el trasfondo arquitectónico, consulta [Resumen de conceptos (EN)](/concepts/overview), [ADR-0014](/adr/ADR-0014), [ADR-0015](/adr/ADR-0015), [ADR-0025](/adr/ADR-0025) y [ADR-0029](/adr/ADR-0029).
 
-## Los cuatro espacios y la búsqueda unificada (`Cmd+K`)
+## Los cuatro espacios y la búsqueda nativa
 
-Cambia entre los cuatro espacios de ingeniería y la búsqueda universal sin perder la cadena de hojas abiertas:
+Cambia entre los cuatro espacios de ingeniería, macOS Spotlight nativo y el filtro del Stream sin perder la cadena de hojas abiertas:
 
 | Espacio | Función | Cómo abrirlo |
 | :--- | :--- | :--- |
@@ -14,11 +14,11 @@ Cambia entre los cuatro espacios de ingeniería y la búsqueda universal sin per
 | **Chat con el Coordinador** | Conversación en vivo con el Chief Coordinator, barra inferior de agentes activos, riel de sesiones y ajustes globales ([guía](/es/guide/coordinator)) | `M` o `S` |
 | **Knowledge (Conocimiento)** | Catálogo versionado de OpenSpec, registro ADR, mapa C4 interactivo y zonas de contexto | `B` |
 | **Graph (RealityGraph)** | Grafo bidireccional en vivo con dos lentes (`V` alterna vista) sobre las 5 capas de contexto | `G` |
-| **Búsqueda unificada** | Búsqueda instantánea en caché sobre tareas, documentos, código y comandos con prefijos `# / @ / / / >` | `Cmd+K` / `Ctrl+K` |
+| **Búsqueda (Spotlight / Stream / CLI)** | Spotlight nativo de macOS sobre cualquier ventana (tareas, documentos, código, comandos), filtro del Stream `/` y `vrn agent search` | `⌃⌥Space` / `⌥⌘K` (macOS), `/` (filtro Stream) |
 
-## Búsqueda unificada (`Cmd+K`) y ajustes globales
+## Spotlight nativo de macOS, filtro del Stream y ajustes globales
 
-- **Búsqueda instantánea con prefijos:** `Cmd+K` / `Ctrl+K` combina filtrado instantáneo en caché sobre tareas abiertas, documentos y comandos con la búsqueda local integrada en PostgreSQL 17 ([ADR-0026](/adr/ADR-0026)). Usa los prefijos `#` (Tareas), `@` (Documentos: ADR, OpenSpec, C4), `/` (Código) y `>` (Comandos) para acotar resultados al instante.
+- **Spotlight nativo de macOS, filtro del Stream y CLI:** La antigua capa web `Cmd+K` se eliminó por redundante. En macOS, `⌃⌥Space` / `⌥⌘K` abre el panel nativo Spotlight de `Vernier.app` sobre la búsqueda local integrada en PostgreSQL 17 ([ADR-0026](/adr/ADR-0026)) con prefijos `#` (Tareas), `@` (Documentos: ADR, OpenSpec, C4), `/` (Código) y `>` (Comandos); en el navegador `/` filtra el Stream y `vrn agent search` consulta el mismo índice desde CLI.
 - **Botón global de Ajustes en la barra superior:** Junto al selector de nivel de control (`A0 | A1 | A2 | A3 | A4`), el botón global de **Ajustes** en la barra superior abre la ventana central de configuración con las pestañas **Control**, **Runners** y **Diario**.
 
 ## Tarjeta de tarea, hoja Diff y conexiones de flujo limpias
@@ -54,7 +54,7 @@ El selector de la barra superior y de los ajustes sigue una escala acumulativa u
 | **A3** | Si el operador selecciona explícitamente **A3**, también se delegan los portones **A3** (bloqueos críticos, diffs de alto riesgo, perímetro de seguridad protegido, `> 350 LOC`, taint IFC y cuarentena), manteniendo obligatorias las comprobaciones **A0** y el Override en 1 clic. La fusión **A4** sigue siendo del operador. |
 | **A4** | Suma a **A3** la fusión local en `main` (fast-forward o `git merge-tree` sin contacto), siempre protegida por verificaciones **A0** obligatorias, rama destino limpia, ventana de veto configurable y deshacer en 1 clic (Undo). |
 
-Atajos clave: `Cmd+K` / `Ctrl+K` (Búsqueda unificada), `M` / `S` (Chat con el Coordinador), `P` (Plan), `D` (Diff), `A` (Aprobar), `R` (Devolver), `T` (Tema claro/oscuro), `Esc` (cerrar capa superior).
+Atajos clave: `⌃⌥Space` / `⌥⌘K` (Spotlight nativo de macOS), `/` (filtro Stream), `M` / `S` (Chat con el Coordinador / Hoy), `P` (Plan), `D` (Diff), `A` (Aprobar), `R` (Devolver), `T` (Tema claro/oscuro), `Esc` (cerrar capa superior).
 
 ## Lecturas relacionadas
 

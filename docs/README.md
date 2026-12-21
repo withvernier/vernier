@@ -19,8 +19,8 @@ Choose your role to jump straight to the right reading path:
 | Role | Start Here | Daily Reference |
 | :--- | :--- | :--- |
 | **Developer** | [Getting Started](en/guide/getting-started.md) | [Sliding Desk Guide](en/guide/sliding-desk.md), [`vrn agent` CLI Reference](agent.md), [External Signals](en/guide/external-signals.md), [Workflow Scenarios](scenarios.md) |
-| **Architect** | [Overview & 5 Context Layers](en/concepts/overview.md) | [C4 Architecture](architecture/c4.md), [RealityGraph](concepts/reality-graph.md), [Spatial Navigation](concepts/spatial-navigation.md), [ADR Registry (0001-0031)](adr/README.md), [C4 Manifest](../openspec/architecture.yaml), [OpenSpec](../openspec/README.md) |
-| **Reviewer** | [Sliding Desk Guide](en/guide/sliding-desk.md) | [External Signals & `!=`](en/guide/external-signals.md), [Trust & Claims](concepts/trust-and-claims.md), [Control Level A0-A4 (ADR-0029)](adr/ADR-0029-control-level-and-a0-a4-gates.md), [Merge Checks](dev/merge-checks.md) |
+| **Architect** | [Overview & 5 Context Layers](en/concepts/overview.md) | [C4 Architecture](architecture/c4.md), [RealityGraph](en/concepts/reality-graph.md), [Spatial Navigation](en/concepts/spatial-navigation.md), [UI Design System](en/concepts/ui-design-system.md), [ADR Registry (0001-0032)](adr/README.md), [C4 Manifest](../openspec/architecture.yaml), [OpenSpec](../openspec/README.md) |
+| **Reviewer** | [Sliding Desk Guide](en/guide/sliding-desk.md) | [External Signals & `!=`](en/guide/external-signals.md), [Trust & Claims](en/concepts/trust-and-claims.md), [Control Level A0-A4 (ADR-0029)](adr/ADR-0029-control-level-and-a0-a4-gates.md), [Merge Checks](dev/merge-checks.md) |
 | **Agent Integrator** | [`vrn agent` CLI Reference](agent.md) | [HTTP API, Live Streams & MCP](dev/api-and-mcp.md), [Security & Lifecycle Hooks](dev/security-and-hooks.md), [External Signals](en/guide/external-signals.md), [`.eml` Mail Import](maildrop.md), [Jira Integration](jira.md), [Vernier Skill (`SKILL.md`)](../skills/vernier/SKILL.md) |
 | **Contributor** | [Engineering Portal](dev/index.md) | [Codebase Map](dev/codebase.md), [Local Development](dev/development.md), [Sliding Desk Web UI](dev/web-ui.md), [PG17 Data Model](data-model.md), [Contributing](../CONTRIBUTING.md), [Security Policy](../SECURITY.md) |
 
@@ -35,7 +35,7 @@ Step-by-step instructions and practical workflows (English guides under `en/guid
 | Document | Diataxis Type | Summary |
 | :--- | :---: | :--- |
 | **[Getting Started](en/guide/getting-started.md)** ([RU](guide/getting-started.md)) | Tutorial | Installing via `.dmg`, CLI installer, or source, read-only first run, `vrn demo --open`, and your first end-to-end review cycle. |
-| **[Working in Sliding Desk](en/guide/sliding-desk.md)** ([RU](guide/sliding-desk.md)) | How-to | Stream lanes, 5 collapsible task cards, clean Diff sheet, live flow connectors, persistent task trails, interactive C4 map (22 components), live Graph (`G`), 9 UI languages (`ADR-0028`), fast `Cmd+K` search, and deep links. |
+| **[Working in Sliding Desk](en/guide/sliding-desk.md)** ([RU](guide/sliding-desk.md)) | How-to | Stream lanes, 5 collapsible task cards, clean Diff sheet, live flow connectors, persistent task trails, interactive C4 map (24 components), live Graph (`G`), 9 UI languages (`ADR-0028`), native macOS Spotlight (`⌃⌥Space` / `⌥⌘K`) + Stream filter (`/`), and deep links. |
 | **[Chief Coordinator](en/guide/coordinator.md)** ([RU](guide/coordinator.md)) | How-to | Running non-overlapping work in parallel, day-grouped session rail, bottom live agents dock, global Settings dialog, live streaming chat and cancellation, cumulative Control Level `A0-A4`, and decision cards (`ADR-0029`). |
 | **[macOS Desktop App (`Vernier.app`)](en/guide/macos-app.md)** ([RU](guide/macos-app.md)) | How-to | Standalone `.dmg` with portable PostgreSQL 17, 4-tab guided onboarding, `make macos-install`, 5-second `make macos-sync`, plus [macOS Search, Deep Links & Shortcuts](macos-automation.md) and [Widget & Share Extension](macos-extensions.md). |
 | **[External Signals & Quarantine](en/guide/external-signals.md)** ([RU](guide/external-signals.md)) | How-to | Importing `.eml` mail and external webhooks safely into quarantine, spotting contradictions (`!=`), and triaging claims in three actions (**Verify / Use / Dispute**). |
@@ -49,11 +49,12 @@ Design rationale explaining *why* Vernier works the way it does, architectural t
 
 | Document | ADR Scope | Summary |
 | :--- | :---: | :--- |
-| **[Vernier Overview & Philosophy](en/concepts/overview.md)** ([RU](concepts/overview.md)) | ADR-0001..0031 | Why structured specs matter for AI agents, cumulative **A0-A4** Control Level (`A3` operator-only by default at `A0-A2`, opt-in at `A3`/`A4`, mandatory `A0` machine checks, separate from `--tier l0/l1/l2`), Intervention Budget, and the 5 context layers. |
-| **[Trust, Provenance & Claims](concepts/trust-and-claims.md)** | ADR-0011, ADR-0013 | Untrusted data protection, source provenance for external claims, change-aware verification, and incremental formalization. |
-| **[Unified RealityGraph](concepts/reality-graph.md)** | ADR-0014 | 8 node types across 5 layers, 4 evidence levels, ADR-linked architecture drift checks, Graph Firewall, and anti-hub pruning. |
-| **[Spatial Navigation & Dual-Lens Graph](concepts/spatial-navigation.md)** | ADR-0015 | Starting from any node (Architect / Developer / Reviewer), pinned Anchor sheet, component cards, and dual-lens Graph (`G` + `V`). |
-| **[Coordinator Agent Architecture](concepts/coordinator-agent.md)** | ADR-0021, ADR-0029 | Three-loop Chief of Staff design, zero-tool quarantined intake, live streaming and cancellation, event coalescing, and inline decision cards. |
+| **[Vernier Overview & Philosophy](en/concepts/overview.md)** ([RU](concepts/overview.md)) | ADR-0001..0032 | Why structured specs matter for AI agents, cumulative **A0-A4** Control Level (`A3` operator-only by default at `A0-A2`, opt-in at `A3`/`A4`, mandatory `A0` machine checks, separate from `--tier l0/l1/l2`), Intervention Budget, and the 5 context layers. |
+| **[Trust, Provenance & Claims](en/concepts/trust-and-claims.md)** ([RU](concepts/trust-and-claims.md)) | ADR-0011, ADR-0013 | Untrusted data protection, source provenance for external claims, change-aware verification, and incremental formalization. |
+| **[Unified RealityGraph](en/concepts/reality-graph.md)** ([RU](concepts/reality-graph.md)) | ADR-0014 | 8 node types across 5 layers, 4 evidence levels, ADR-linked architecture drift checks, Graph Firewall, and anti-hub pruning. |
+| **[Spatial Navigation & Dual-Lens Graph](en/concepts/spatial-navigation.md)** ([RU](concepts/spatial-navigation.md)) | ADR-0015 | Starting from any node (Architect / Developer / Reviewer), pinned Anchor sheet, component cards, and dual-lens Graph (`G` + `V`). |
+| **[UI Concepts & Design System](en/concepts/ui-design-system.md)** ([RU](concepts/ui-design-system.md)) | ADR-0025, ADR-0028, ADR-0029 | Quiet Precision OKLCH surface depth, 12 theme-adaptive palettes, Warm Graphite `--primary`, semantic `A1-A4`/`C4` coding, 5 overlays, and native macOS Spotlight. |
+| **[Coordinator Agent Architecture](en/concepts/coordinator-agent.md)** ([RU](concepts/coordinator-agent.md)) | ADR-0021, ADR-0029, ADR-0032 | Three-loop Chief of Staff design, zero-tool quarantined intake, ACP runner transport, live streaming and cancellation, event coalescing, and inline decision cards. |
 | [Post-Merge Knowledge Reconciliation](knowledge-reconciliation.md), [Comparison with Classic CTX](comparison.md), [Simplification Notes](simplification.md) | -- | Keeping OpenSpec, ADRs, and C4 fresh after merges, how Vernier differs from its predecessor, and design simplification notes. |
 
 ### 3. Engineering Reference (`dev/`)
@@ -84,12 +85,12 @@ Technical specifications of the codebase, protocols, HTTP API, hooks, and verifi
 Normative architectural artifacts validated automatically by `make spec-validate` and `make arch-check`:
 
 - **[C4 Architecture (`architecture/c4.md`)](architecture/c4.md)** -- C1-C4 overview, container and component diagrams, and merge sequence. Also see [C4 method notes](c4.md), [interactive map](c4.html), [diagram atlas](diagrams/README.md), [16:9 presentation (PDF)](../output/pdf/vernier-presentation.pdf), and [source specs](specs/README.md).
-- **[ADR Registry (`adr/README.md`)](adr/README.md)** -- all 31 architectural decision records (`ADR-0001..ADR-0031`): 30 accepted (`ADR-0001..ADR-0024`, `ADR-0026..ADR-0031`, including guided onboarding `ADR-0030` and package boundaries `ADR-0031`) and 1 proposed (`ADR-0025`).
-- **[OpenSpec Catalog (`../openspec/README.md`)](../openspec/README.md)** -- 6 core capability specs and the [`openspec/architecture.yaml`](../openspec/architecture.yaml) manifest (4 containers, 22 components -- `22/22` backed by ADRs -- and 60 code-to-test traces).
+- **[ADR Registry (`adr/README.md`)](adr/README.md)** -- all 32 accepted architectural decision records (`ADR-0001..ADR-0032`, including calm craft `ADR-0025`, guided onboarding `ADR-0030`, package boundaries `ADR-0031`, and ACP transport `ADR-0032`).
+- **[OpenSpec Catalog (`../openspec/README.md`)](../openspec/README.md)** -- 6 core capability specs (159 requirements, 300 scenarios) and the [`openspec/architecture.yaml`](../openspec/architecture.yaml) manifest (4 containers, 24 components -- `24/24` backed by ADRs -- and 68 code-to-test traces).
 
 ### 5. Research Library (`research/`)
 
-Peer-reviewed literature, W3C standards, and empirical benchmarks underlying `ADR-0008..ADR-0031`:
+Peer-reviewed literature, W3C standards, and empirical benchmarks underlying `ADR-0008..ADR-0032`:
 
 - **[Research Library Index (`research/README.md`)](research/README.md)** -- dossier map and evidence grading scale.
 - **[Modularity, Context Rot & Agent Codebases](research/modularity-context-rot-and-agent-codebases.md)** -- package decomposition, context rot, and boundaries for humans and AI coding agents (`ADR-0025`, `ADR-0031`).

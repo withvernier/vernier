@@ -44,9 +44,8 @@
   - продакшен файл кода: `<= 600` строк;
   - функция: `<= 120` строк;
   - доля клонов кода: `<= 15%`.
-- **Тестовые фикстуры OpenSpec**: никогда не архивируй и не удаляй тестовую фикстуру `openspec/changes/stage-aware-context-materials`.
 - **Встроенный гибридный RAG (`internal/rag`, `ADR-0026`)**: индексация и семантический поиск знаний работают на встроенном PostgreSQL 17 (`internal/rag` + FTS/векторный поиск), полностью заменив устаревшие внешние демоны знаний.
-- **SQL-контракт `sqlc` (репозиторий Vernier)**: весь SQL в `internal/desk` ведётся строго через `sqlc` (`internal/desk/sql/{migrations,queries}/*.sql` -> `sqlc.yaml` -> `make sqlc` -> `internal/desk/dbgen/`). **Никогда не добавляй сырой inline SQL в `internal/desk/*.go`**: AST-тест `TestNoInlineSQLInDeskGoFiles` (`internal/desk/sql_hygiene_test.go`) провалит сборку. После правок в `internal/desk/sql/queries/*.sql` запускай `make sqlc` и `go test ./internal/desk -run TestNoInlineSQLInDeskGoFiles`.
+- **SQL-контракт `sqlc` (репозиторий Vernier)**: весь SQL в `internal/desk` ведётся строго через `sqlc` (`internal/desk/sql/{migrations,queries}/*.sql` -> `sqlc.yaml` -> `make sqlc` -> `internal/desk/dbgen/`). **Никогда не добавляй сырой inline SQL в `internal/desk/*.go`**: AST-тест `TestNoInlineSQLInDeskGoFiles` (`internal/desk/orchestration/coordination/sql_hygiene_test.go`) провалит сборку. После правок в `internal/desk/sql/queries/*.sql` запускай `make sqlc` и `go test ./internal/desk/orchestration/coordination -run TestNoInlineSQLInDeskGoFiles`.
 
 ## Дисциплина требований и сценариев
 
@@ -62,4 +61,4 @@
 - **Цикл консолидации `merge → promote → vrn agent spec archive`**:
   1. После A4-слияния задачи с `-change SLUG` фоновая проверка `refreshKnowledge` сверяет `openspec/specs/` и проверяет наличие `openspec/changes/<slug>/` в `HEAD`: если требования ещё не перенесены, письмо обновления знаний перечисляет пробелы (`KnowledgeGaps`) и напоминает после переноса выполнить `vrn agent spec archive <slug>`; если требования уже перенесены, но каталог ещё не в `openspec/changes/archive/`, письмо формирует секцию «Готово к архивации» с командами `vrn agent spec archive <slug> --dry-run` и `vrn agent spec archive <slug>`.
   2. Обновление базовых спецификаций `openspec/specs/` (`promote`) и перенос каталога в `openspec/changes/archive/` планируй согласованным изменением после слияния в целевую ветку: сначала проверь готовность через `vrn agent spec archive <slug> --dry-run`, затем выполни `vrn agent spec archive <slug>` и прогони `vrn agent spec validate`.
-  3. Для периодической санитарной проверки («gardener») запускай `vrn agent doctor -garden` и закрывай `archive_candidate` через `vrn agent spec archive <slug>`, никогда не трогая тестовую фикстуру `openspec/changes/stage-aware-context-materials`.
+  3. Для периодической санитарной проверки («gardener») запускай `vrn agent doctor -garden` и закрывай `archive_candidate` через `vrn agent spec archive <slug>`.

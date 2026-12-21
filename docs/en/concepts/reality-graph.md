@@ -39,7 +39,7 @@ A C4 diagram tells you *what modules exist*. An OpenSpec specification tells you
 
 Without an ADR connecting components to specifications, diagrams quietly turn into decoration: future contributors forget why two modules were separated and pull shortcuts across boundaries. In Vernier, the bridge between C4 components and OpenSpec capabilities is **explicitly governed by accepted ADRs**:
 
-- **Complete component coverage.** Every managed component (all 19 components and 6 baseline specs in Vernier itself) is backed by at least one accepted ADR -- no orphan modules.
+- **Complete component coverage.** Every managed component (all 24 components and 6 baseline specs in Vernier itself) is backed by at least one accepted ADR -- no orphan modules.
 - **Automated drift prevention.** Both `vrn agent spec validate` and `vrn doctor` verify full `component <-> ADR <-> spec` coverage. Built-in checks also prevent adding a brand-new component to `openspec/architecture.yaml` without linking a governing ADR, stopping undocumented modules from creeping in.
 - **Live coverage badge in Graph (`G`).** The Graph header shows an architecture coverage indicator. Clicking it spotlights only real gaps: a component missing an ADR, a component-to-spec link without a shared ADR, or an active unfinished task touching a component without decision coverage (closed history stays quiet).
 

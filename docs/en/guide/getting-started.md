@@ -88,7 +88,7 @@ On Windows, verify that both `.exe` binaries for your architecture are included 
 
 Opening any repository in Vernier is **strictly read-only**: neither `Vernier.app` nor `vrn-desk` creates hidden files, modifies `.gitignore`, or installs hooks without your explicit confirmation ([ADR-0025](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md), [ADR-0030](../../adr/ADR-0030-guided-onboarding-and-project-bootstrap.md)).
 
-The UI walks you through a **4-tab onboarding wizard** (always reopenable from the top bar or `Cmd+K`):
+The UI walks you through a **4-tab onboarding wizard** (always reopenable from the top bar or global Settings):
 
 1. **Appearance:** choose the interface language, light/dark theme, and starting cumulative Control Level **`A0 | A1 | A2 | A3 | A4`** (`A0` by default; deterministic `A0` machine checks stay enforced at every level).
 2. **Environment:** inspect `vrn` / `vrn-agent` CLI status, sync agent skills in one click, and view detected CLI runners (`codex`, `claude`, `agy`). You can test any runner at any time with **Dry-run** in top-bar **Settings -> Runners** (or from your terminal with `vrn setup` and `vrn doctor`).

@@ -50,7 +50,7 @@ sequenceDiagram
 ## Быстрая навигация по документации и стандартам проекта
 
 - **Карта документации (Diataxis):** [`docs/README.md`](../README.md) · **[Руководства](../guide/)** · **[Концепции](../concepts/)** · **[Исследования](../research/)**.
-- **Архитектура C4 и трассы:** [`openspec/architecture.yaml`](../../openspec/architecture.yaml) (22 компонента -- 22/22 ADR-медиированы, 4 контейнера, 60 проверяемых трасс код -> тест) и [`docs/architecture/c4.md`](../architecture/c4.md).
-- **Базовые спецификации OpenSpec:** [`openspec/README.md`](../../openspec/README.md) (6 спецификаций возможностей, 143 требования, 282 сценария).
-- **Реестр архитектурных решений:** [`docs/adr/README.md`](../../docs/adr/README.md) (**31 ADR**: 30 принятых `ADR-0001..ADR-0024`, `ADR-0026..ADR-0031` и 1 предлагаемый `ADR-0025`).
+- **Архитектура C4 и трассы:** [`openspec/architecture.yaml`](../../openspec/architecture.yaml) (24 компонента -- 24/24 ADR-медиированы, 4 контейнера, 68 проверяемых трасс код -> тест) и [`docs/architecture/c4.md`](../architecture/c4.md).
+- **Базовые спецификации OpenSpec:** [`openspec/README.md`](../../openspec/README.md) (6 спецификаций возможностей, 159 требований, 300 сценариев).
+- **Реестр архитектурных решений:** [`docs/adr/README.md`](../../docs/adr/README.md) (**32 ADR**: все 32 приняты, `ADR-0001..ADR-0032`).
 - **Справочник CLI:** [`docs/agent.md`](../agent.md) -- подробные флаги, серверная проекция, `?open=...` deep links и примеры команд `vrn` и `vrn agent`.

@@ -46,14 +46,14 @@ flowchart TB
     APP -->|"Direct local connection"| DESK["Local vrn-desk Server (127.0.0.1)"]
     CLI["~/.local/bin/vrn & vrn-agent"] -->|"Agent CLI commands"| DESK
     DESK -->|"Unix socket"| PG["Bundled or System PostgreSQL 17"]
-    DESK --> UI["Sliding Desk (Desk, Coordinator Chat, Knowledge, Graph, Cmd+K)"]
+    DESK --> UI["Sliding Desk (Desk, Coordinator Chat, Today, Knowledge, Graph)"]
 ```
 
 ---
 
 ## Desktop Features
 
-- **Unified titlebar:** Sliding Desk's top glass bar -- including the cumulative **`A0 | A1 | A2 | A3 | A4`** Control Level switcher, global **Settings** button (Coordinator / Runners / Journal), `Cmd+K` search, and Coordinator Chat (`M`) -- aligns naturally with macOS window controls and adapts cleanly in full-screen mode.
+- **Unified titlebar:** Sliding Desk's top glass bar -- including the cumulative **`A0 | A1 | A2 | A3 | A4`** Control Level switcher, global **Settings** button (Coordinator / Runners / Journal), Coordinator Chat (`M`), and native macOS Spotlight (`⌃⌥Space` / `⌥⌘K`) -- aligns naturally with macOS window controls and adapts cleanly in full-screen mode.
 - **macOS automation and extensions:** See [macOS Search, Deep Links & Shortcuts](../../macos-automation.md) for global `Option+Space` search and Shortcuts actions, and [macOS Widget & Share Extension](../../macos-extensions.md) for the desktop widget and Share menu drafts.
 - **Live Menu Bar indicator:** Shows the current count of items waiting for your decision (**A1-A4**), active agent runs (including runs started manually in a terminal), and one-click jumps to any open window or task.
 - **Native macOS notifications:** Alerts you when a new approval request arrives, an agent finishes work, or the safety pause triggers after repeated failures; clicking a notification takes you straight to the task.
