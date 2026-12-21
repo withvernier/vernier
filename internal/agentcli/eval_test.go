@@ -577,3 +577,22 @@ func TestAgentCLIEvaluateCompareBase(t *testing.T) {
 		t.Fatalf("expected conflict error without stdout, got err=%v out=%q", badErr, badOut.String())
 	}
 }
+
+func TestAgentCLIEvaluateMutate(t *testing.T) {
+	repoDir, baseSHA, _ := initCLIGoRegressionRepo(t)
+	run := func(extra ...string) (bytes.Buffer, error) {
+		var out bytes.Buffer
+		args := append([]string{"agent", "evaluate", "-dir", repoDir, "-timeout", "30s", "-mutate", "-mutate-base", baseSHA, "-mutate-max", "4"}, extra...)
+		return out, RunAgent(t.Context(), "vrn", args, strings.NewReader(""), &out)
+	}
+	out1, err1 := run("-mutate-min-score", "0", "-cmd", "go test ./...")
+	var rep1 evalCLIReport
+	if err1 != nil || json.Unmarshal(out1.Bytes(), &rep1) != nil || !rep1.Passed || rep1.DirtyAfterEval || rep1.Mutation == nil || !rep1.Mutation.Enabled || rep1.Mutation.MutantsTotal != 1 || rep1.Mutation.BaseRef != baseSHA {
+		t.Fatalf("unexpected info mutate report: err=%v rep=%+v raw=%s", err1, rep1, out1.String())
+	}
+	out2, err2 := run("-mutate-min-score", "0.8", "-cmd", "go test ./...")
+	var rep2 evalCLIReport
+	if err2 == nil || json.Unmarshal(out2.Bytes(), &rep2) != nil || rep2.Passed || rep2.DirtyAfterEval || rep2.Mutation == nil || rep2.Mutation.MutantsSurvived != 1 {
+		t.Fatalf("expected threshold mutate failure: err=%v rep=%+v raw=%s", err2, rep2, out2.String())
+	}
+}

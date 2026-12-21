@@ -30,13 +30,17 @@ const (
 
 // Request configures one isolated read-only evaluation run.
 type Request struct {
-	PolicyCommit string        `json:"-"`
-	RepoDir      string        `json:"repo_dir,omitempty"`
-	Ref          string        `json:"ref,omitempty"`
-	BaseRef      string        `json:"base_ref,omitempty"`
-	CompareBase  bool          `json:"compare_base,omitempty"`
-	Commands     []string      `json:"commands"`
-	Timeout      time.Duration `json:"timeout,omitempty"`
+	PolicyCommit     string        `json:"-"`
+	RepoDir          string        `json:"repo_dir,omitempty"`
+	Ref              string        `json:"ref,omitempty"`
+	BaseRef          string        `json:"base_ref,omitempty"`
+	CompareBase      bool          `json:"compare_base,omitempty"`
+	Mutate           bool          `json:"mutate,omitempty"`
+	MutateBaseRef    string        `json:"mutate_base_ref,omitempty"`
+	MaxMutants       int           `json:"max_mutants,omitempty"`
+	MinMutationScore float64       `json:"min_mutation_score,omitempty"`
+	Commands         []string      `json:"commands"`
+	Timeout          time.Duration `json:"timeout,omitempty"`
 }
 
 // FailureKind describes how a command check failed.
@@ -76,6 +80,7 @@ type Report struct {
 	BaseExitCode           *int                   `json:"base_exit_code,omitempty"`
 	HeadExitCode           *int                   `json:"head_exit_code,omitempty"`
 	PreexistingBaseFailure *bool                  `json:"preexisting_base_failure,omitempty"`
+	Mutation               *MutationSummary       `json:"mutation,omitempty"`
 	EvidenceSHA256         string                 `json:"evidence_sha256"`
 }
 
@@ -139,6 +144,9 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 	if err != nil {
 		return Report{}, err
 	}
+	if err := validateMutationRequest(req); err != nil {
+		return Report{}, err
+	}
 
 	repoRoot, err := resolveTopLevel(ctx, absDir)
 	if err != nil {
@@ -199,12 +207,27 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 	dirtyAfterEval, dirtyFiles := verifyReadOnlyInvariant(slot.Dir, treeSHA)
 	evalDirty = dirtyAfterEval
 
+	var mutationSummary *MutationSummary
+	if req.Mutate && allChecksPassed && !dirtyAfterEval {
+		mutationSummary, err = runDiffScopedMutations(evalCtx, repoRoot, slot.Dir, ref, commitSHA, plan, req, commands, cmdEnv, timeout)
+		if err != nil {
+			return Report{}, err
+		}
+		dirtyAfterEval, dirtyFiles = verifyReadOnlyInvariant(slot.Dir, treeSHA)
+		evalDirty = dirtyAfterEval
+	}
+
 	var baselineSummary *BaselineCompareResult
 	if req.CompareBase {
 		baselineSummary, err = runBaselineCompare(ctx, repoRoot, baseSHA, timeout, cmdEnv, checks, baseCache)
 		if err != nil {
 			return Report{}, err
 		}
+	}
+
+	passed := allChecksPassed && !dirtyAfterEval
+	if mutationSummary != nil && req.MinMutationScore > 0 && mutationSummary.MutationScore < req.MinMutationScore {
+		passed = false
 	}
 
 	report := Report{
@@ -214,10 +237,11 @@ func evaluateWithOptions(ctx context.Context, req Request, pool *slotPool, baseC
 		Ref:            ref,
 		CommitSHA:      commitSHA,
 		TreeSHA:        treeSHA,
-		Passed:         allChecksPassed && !dirtyAfterEval,
+		Passed:         passed,
 		DirtyAfterEval: dirtyAfterEval,
 		DirtyFiles:     dirtyFiles,
 		Checks:         checks,
+		Mutation:       mutationSummary,
 	}
 	report.attachBaselineCompare(baselineSummary)
 	report.EvidenceSHA256 = ComputeEvidenceSHA256(report)
