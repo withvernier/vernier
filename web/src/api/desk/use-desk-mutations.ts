@@ -130,7 +130,7 @@ export async function runDecideItems(
       verdict === "approved"
         ? ids.length > 1
           ? `Утверждено писем: ${ids.length}`
-          : `${targets[0]?.task} утверждён`
+          : `Решение по ${targets[0]?.task} утверждено`
         : returnSuccess(ids.length),
     );
     return true;

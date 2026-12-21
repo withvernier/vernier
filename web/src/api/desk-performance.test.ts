@@ -19,8 +19,8 @@ describe("Desk snapshot timestamps", () => {
     const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
     const narrow = (value: number, unit: "minute" | "hour") =>
       new Intl.NumberFormat("ru", { style: "unit", unit, unitDisplay: "narrow" }).format(value);
-    expect(formatShortTime()).toBe("В эфире");
-    expect(formatShortTime("invalid")).toBe("В эфире");
+    expect(formatShortTime()).toBe("В реальном времени");
+    expect(formatShortTime("invalid")).toBe("В реальном времени");
     expect(formatShortTime("not-a-dateT11:25")).toBe("11:25");
     expect(formatShortTime(ago(0))).toBe("сейчас");
     expect(formatShortTime(ago(12))).toBe(narrow(12, "minute"));

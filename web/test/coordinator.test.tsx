@@ -499,7 +499,7 @@ describe("Unified App Shell (4 spaces) and HQ overlay (#day + #coordinator)", ()
 });
 
 describe("Autonomy Dial UI, probabilistic audit badge, and L4 veto/undo (VRN-403 R2)", () => {
-  it("renders Строгий / Полу-автопилот / Зелёный автопилот and calls PUT /api/coordinator/autonomy on mode switch and param save", async () => {
+  it("renders Строгий / Полуавтопилот / Зелёный автопилот and calls PUT /api/coordinator/autonomy on mode switch and param save", async () => {
     const calls: Array<{ url: string; method: string; header: string | null; body?: string }> = [];
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       calls.push({ url: String(input), method: init?.method || "GET", header: new Headers(init?.headers).get("X-VRN-Desk"), body: typeof init?.body === "string" ? init.body : undefined });

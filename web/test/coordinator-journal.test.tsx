@@ -186,7 +186,7 @@ describe("Coordinator Journal helpers and panel UI", () => {
     expect(emptyPinnedHtml).toContain("Закреплённых уроков пока нет");
   });
 
-  it("integrates the Дневник tab into GlobalSettings journal section", () => {
+  it("integrates the Журнал tab into GlobalSettings journal section", () => {
     const html = renderToStaticMarkup(
       React.createElement(SettingsJournalSection, {
         section: "journal",

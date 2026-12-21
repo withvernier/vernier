@@ -194,6 +194,6 @@ it("retains plan source, input action, checks and selected draft errors", () => 
     />,
   );
   expect(error).toContain('data-slot="vrn-plan-draft-error"');
-  expect(error).toContain("сервер отклонит принятие письма");
+  expect(error).toContain("сервер не примет письмо");
   expect(error).toContain("<code>{</code>");
 });

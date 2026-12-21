@@ -348,7 +348,7 @@ describe("Unified Live Turn Bubble, Cancelled Rendering, and Smart Scroll", () =
     expect(expandedHtml).toContain('data-chief-live-step="tool-3"');
     expect(expandedHtml).toContain('data-chief-live-step-status="error"');
     expect(expandedHtml).toContain("vrn_brief");
-    expect(expandedHtml).toContain("Готовлю карточки действий...");
+    expect(expandedHtml).toContain("Подготовка карточек действий…");
 
     const preTextCancellingHtml = renderToStaticMarkup(
       React.createElement(ChiefLiveTurnBubble, {
@@ -362,8 +362,8 @@ describe("Unified Live Turn Bubble, Cancelled Rendering, and Smart Scroll", () =
       }),
     );
     expect(preTextCancellingHtml).toContain('data-chief-live-status="true"');
-    expect(preTextCancellingHtml).toContain("Останавливаю ход агента...");
-    expect(preTextCancellingHtml).toContain("Останавливаю...");
+    expect(preTextCancellingHtml).toContain("Остановка хода агента…");
+    expect(preTextCancellingHtml).toContain("Остановка…");
     expect(preTextCancellingHtml).toContain("disabled");
   });
 

@@ -283,7 +283,7 @@ describe("KnowledgeRAGSection rendering", () => {
     const installedInfo = describeRAGRuntime(LLAMA_EMBEDDER, LLAMA_RUNTIME_INSTALLED);
     expect(installedInfo.engine).toBe("llama-server (Metal)");
     expect(installedInfo.canPullEmbed).toBe(false);
-    expect(installedInfo.idleLabel).toBe("авто-выгрузка 5 мин");
+    expect(installedInfo.idleLabel).toBe("автовыгрузка 5 мин");
 
     const installedHtml = renderToStaticMarkup(
       React.createElement(KnowledgeRAGSection, {
@@ -300,7 +300,7 @@ describe("KnowledgeRAGSection rendering", () => {
     expect(installedHtml).toContain("llama-server (Metal)");
     expect(installedHtml).toContain("qwen3-embedding-0.6b · готова");
     expect(installedHtml).toContain("bge-reranker-v2-m3 · нет (610 MB)");
-    expect(installedHtml).toContain("авто-выгрузка 5 мин");
+    expect(installedHtml).toContain("автовыгрузка 5 мин");
     expect(installedHtml).not.toContain("Скачать модель");
 
     const missingModelHtml = renderToStaticMarkup(

@@ -15,14 +15,14 @@ function render(job: CoordinatorIntakeJobView) {
 
 describe("meeting summary handoff", () => {
   it("offers a review action on a completed private brief with no automatic submission", () => {
-    expect(render(makeIntakeJob())).toMatch(/Chief Coordinator|Шеф-Координатор/);
+    expect(render(makeIntakeJob())).toMatch(/Chief Coordinator|Шеф-координатор/);
   });
 
   it("omits the handoff for public, pending and unprocessed items", () => {
     for (const change of [
       { confidentiality: "public" }, { status: "queued" }, { intake_brief: undefined },
     ]) {
-      expect(render({ ...makeIntakeJob(), ...change })).not.toMatch(/Chief Coordinator|Шеф-Координатор/);
+      expect(render({ ...makeIntakeJob(), ...change })).not.toMatch(/Chief Coordinator|Шеф-координатор/);
     }
   });
 

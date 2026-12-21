@@ -70,7 +70,7 @@ export function ProposalBody({
       : "Утвердится сервером при принятии";
   } else if (firstBlock) {
     planBadge = blockedContext
-      ? `Блок 1 из ${totalServerBlocks} · без авто-утверждения`
+      ? `Блок 1 из ${totalServerBlocks} · без автоутверждения`
       : `Примет сервер${firstBlock}`;
   }
 

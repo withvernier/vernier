@@ -220,7 +220,7 @@ describe("VRN-593: multi-part expectedTreeShaByPart avoids false stale tree warn
       }),
     );
 
-    expect(cleanHtml).not.toContain("tree устарело");
+    expect(cleanHtml).not.toContain("дерево устарело");
     expect(cleanHtml).not.toContain("data-artifact-stale");
     expect(cleanHtml).not.toContain("data-artifacts-stale-summary");
     expect(cleanHtml).toContain("tree:233968b5, 10b81d86");
@@ -246,7 +246,7 @@ describe("VRN-593: multi-part expectedTreeShaByPart avoids false stale tree warn
     );
 
     expect(withStaleR2Html).toContain('data-artifacts-stale-summary="true"');
-    expect(withStaleR2Html).toContain("tree устарело");
+    expect(withStaleR2Html).toContain("дерево устарело");
     expect(withStaleR2Html).toContain('data-artifact-stale="true"');
     expect(withStaleR2Html).toContain("(tree:deadbeef)");
   });
@@ -271,7 +271,7 @@ describe("VRN-593: multi-part expectedTreeShaByPart avoids false stale tree warn
       }),
     );
 
-    expect(html).not.toContain("tree устарело");
+    expect(html).not.toContain("дерево устарело");
     expect(html).not.toContain("data-artifact-stale");
     expect(html).not.toContain("data-artifacts-stale-summary");
   });

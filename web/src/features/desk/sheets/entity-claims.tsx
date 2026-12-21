@@ -130,8 +130,8 @@ function ClaimRow({
             disabled={busy || cl.claim_state === "verified"}
             title={
               cl.claim_state === "contradicted"
-                ? "Снять противоречие и перевести утверждение в подтверждённое"
-                : "Подтвердить утверждение"
+                ? "Снять противоречие и подтвердить тезис"
+                : "Подтвердить тезис"
             }
             onClick={() => handleClaimAttest(cl.id, "supports")}
             className="h-6 px-2 text-[11px]"
@@ -158,7 +158,7 @@ function ClaimRow({
               title={
                 hasActiveAttestation
                   ? "Отозвать подтверждение (supersede) и скрыть из карточки"
-                  : "Скрыть неактуальное утверждение из карточки"
+                  : "Скрыть неактуальный тезис из карточки"
               }
               onClick={() => handleClaimAttest(cl.id, "dismiss")}
               className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"

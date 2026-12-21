@@ -93,7 +93,7 @@ function PRRemoteStatusBar({ remote }: { remote: PRRemoteStatusResponse | null }
     <div data-pr-remote-status="true" className="flex flex-wrap items-center justify-between gap-1.5 rounded-lg border border-border-subtle/70 bg-surface/70 px-2.5 py-1.5 text-[11px]">
       <span className="flex flex-wrap items-center gap-1.5">
         {ci && <Badge variant={ci.variant} mono data-pr-ci-status={ci.code}>{ci.label}</Badge>}
-        {showApprovals && <Badge variant="outline" mono data-pr-approvals={remote.approvals}>Аппрувы: {remote.approvals}</Badge>}
+        {showApprovals && <Badge variant="outline" mono data-pr-approvals={remote.approvals}>Одобрения: {remote.approvals}</Badge>}
         {remote.number > 0 && <span className="font-mono text-[10.5px] text-muted-foreground">#{remote.number}</span>}
       </span>
       {safeWebUrl && (
@@ -266,7 +266,7 @@ function usePRPublishController(props: PRPublishPanelProps) {
   const applyLoaded = React.useCallback((result: PRPreviewResult) => {
     setLoading(false);
     if (result.unavailable) { setUnavailable(true); setPreview(null); onPreviewChange?.(null); return; }
-    if (result.error || !result.preview) { setError(result.error ?? "Не удалось загрузить превью PR"); return; }
+    if (result.error || !result.preview) { setError(result.error ?? "Не удалось загрузить предпросмотр PR"); return; }
     setPreview(result.preview); setTitle(result.preview.title); setDescription(result.preview.description);
     onPreviewChange?.(result.preview);
     if (result.preview.delivery) setExpanded(true);
@@ -350,7 +350,7 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
   const hasRemotePR = Boolean(remote.remoteStatus && (remote.remoteStatus.number > 0 || isSafeExternalPRUrl(remote.remoteStatus.web_url)));
   const canImportComments = tokenConfigured && (hasRemotePR || remote.resolvedPRNumber > 0);
   const showSquashFallback = ctrl.syncCheckedUnmerged && status === "published";
-  const publishLabel = ctrl.publishing ? "Отправка..." : status === "published" ? "Обновить ветку PR" : "Отправить ветку и открыть PR";
+  const publishLabel = ctrl.publishing ? "Отправка…" : status === "published" ? "Обновить ветку PR" : "Отправить ветку и открыть PR";
 
   return (
     <>
@@ -379,7 +379,7 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
           <span className="text-[10.5px] font-medium text-muted-foreground">Описание PR (Markdown)</span>
           <button type="button" data-pr-mode-toggle="true" onClick={() => ctrl.setShowMarkdown((v) => !v)} className="inline-flex items-center gap-1 text-[10.5px] font-medium text-muted-foreground hover:text-foreground cursor-pointer">
             {ctrl.showMarkdown ? <Pencil className="size-3" /> : <Eye className="size-3" />}
-            {ctrl.showMarkdown ? "Редактор" : "Превью"}
+            {ctrl.showMarkdown ? "Редактор" : "Предпросмотр"}
           </button>
         </div>
         {ctrl.showMarkdown ? (
@@ -398,7 +398,7 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
         </Button>
         {tokenConfigured && !hasRemotePR && (
           <Button variant="outline" size="xs" data-pr-remote-create="true" disabled={busy} onClick={() => void remote.handleRemoteCreate()}>
-            <GitPullRequest className="size-3" />{remote.creatingRemote ? "Создание PR..." : "Создать PR через API"}
+            <GitPullRequest className="size-3" />{remote.creatingRemote ? "Создание PR…" : "Создать PR через API"}
           </Button>
         )}
         <Button variant="outline" size="xs" data-pr-copy="true" disabled={busy} onClick={ctrl.handleCopy}>
@@ -415,12 +415,12 @@ function PRPreviewBody({ ctrl, preview, disabled, createPrUrl, showInlineBadges,
         )}
         {canImportComments && (
           <Button variant="outline" size="xs" data-pr-import-comments="true" disabled={busy} onClick={() => void remote.handleImportComments()}>
-            <MessageSquare className="size-3" />{remote.importingComments ? "Загрузка замечаний..." : "Загрузить замечания из PR"}
+            <MessageSquare className="size-3" />{remote.importingComments ? "Загрузка замечаний…" : "Загрузить замечания из PR"}
           </Button>
         )}
         {status === "merged" && onSwitchToBaseBranch && (
           <Button variant="outline" size="xs" data-pr-switch-base="true" disabled={busy} onClick={onSwitchToBaseBranch}>
-            <GitBranch className="size-3" />{switchingToBaseBranch ? "Переключение..." : `Переключиться на ${preview.target}`}
+            <GitBranch className="size-3" />{switchingToBaseBranch ? "Переключение…" : `Переключиться на ${preview.target}`}
           </Button>
         )}
         {safeUrl && (
@@ -475,7 +475,7 @@ export function PRPublishPanel(props: PRPublishPanelProps) {
 
   const body = (
     <div className={cn("space-y-2.5", hideHeader ? "px-5 pb-4 pt-1" : "border-t border-border-subtle/70 bg-surface-subtle/20 px-3 py-2.5")}>
-      {ctrl.loading && !ctrl.preview && <p className="font-mono text-[11px] text-muted-foreground">Загрузка превью PR...</p>}
+      {ctrl.loading && !ctrl.preview && <p className="font-mono text-[11px] text-muted-foreground">Загрузка предпросмотра PR…</p>}
       {ctrl.error && (
         <div role="alert" data-pr-error="true" className="flex items-start justify-between gap-2 rounded-lg border border-danger-border/60 bg-danger-bg/40 px-2.5 py-1.5 text-[11.5px] text-danger-fg">
           <span className="flex items-start gap-1.5"><AlertTriangle className="mt-0.5 size-3.5 shrink-0" /><span>{ctrl.error}</span></span>

@@ -55,7 +55,7 @@ function useQuoteVerificationAndDraft({
         });
         await invalidateClaimsCache();
       } catch (err) {
-        toast.error("Не удалось зафиксировать утверждение для проверки", {
+        toast.error("Не удалось зафиксировать тезис для проверки", {
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -98,7 +98,7 @@ function useQuoteVerificationAndDraft({
         }
         await invalidateClaimsCache();
       } catch (err) {
-        toast.error("Не удалось сохранить черновик утверждения", {
+        toast.error("Не удалось сохранить черновик тезиса", {
           description: err instanceof Error ? err.message : String(err),
         });
       }
@@ -158,10 +158,10 @@ function useClaimDisputeAndAttestation({
       if (!isLive) {
         toast.success(
           relation === "supports"
-            ? "Утверждение подтверждено (демо)"
+            ? "Тезис подтверждён (демо)"
             : relation === "contradicts"
-              ? "Утверждение оспорено (демо)"
-              : "Утверждение скрыто (демо)",
+              ? "Тезис оспорен (демо)"
+              : "Тезис скрыт (демо)",
         );
         return;
       }
@@ -169,7 +169,7 @@ function useClaimDisputeAndAttestation({
       const claim = realityGraph.nodesById.get(`claim:${claimId}`)?.meta?.claim;
       const payloads = buildClaimAttestPayloads(claim, relation, cmdId);
       if (relation === "dismiss" && payloads.length === 0) {
-        toast.info("Утверждение скрыто из карточки");
+        toast.info("Тезис скрыт из карточки");
         return;
       }
       try {
@@ -180,20 +180,20 @@ function useClaimDisputeAndAttestation({
         toast.success(
           relation === "supports"
             ? claim?.claim_state === "contradicted"
-              ? "Противоречие снято, утверждение подтверждено"
-              : "Утверждение подтверждено"
+              ? "Противоречие снято, тезис подтверждён"
+              : "Тезис подтверждён"
             : relation === "contradicts"
               ? "Зафиксировано противоречие"
-              : "Утверждение отозвано и скрыто",
+              : "Тезис отозван и скрыт",
         );
       } catch (err) {
         if (isConflictError(err)) {
           onRefresh();
-          toast.warning("Состояние утверждения обновилось", {
+          toast.warning("Состояние тезиса обновилось", {
             description: "Данные синхронизированы с сервером — повторите действие при необходимости.",
           });
         } else {
-          toast.error("Не удалось обновить статус утверждения", {
+          toast.error("Не удалось обновить статус тезиса", {
             description: err instanceof Error ? err.message : String(err),
           });
         }

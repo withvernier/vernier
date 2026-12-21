@@ -154,7 +154,7 @@ function ControlsShowcaseSection({
         <CardHeader>
           <div>
             <CardTitle>Тактильные кнопки (coss keycaps)</CardTitle>
-            <CardDescription>Тонкий верхний блик, микро-нажатие и чёткий фокус.</CardDescription>
+            <CardDescription>Тонкий верхний блик, микронажатие и чёткий фокус.</CardDescription>
           </div>
         </CardHeader>
         <CardContent className="space-y-3">

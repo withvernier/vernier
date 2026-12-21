@@ -424,7 +424,7 @@ export function StreamBatchApproveBar({
               ) : (
                 <CheckCheck className="size-3" />
               )}
-              <span>{submitting ? "Утверждаю…" : "Утвердить выбранные"}</span>
+              <span>{submitting ? "Утверждение…" : "Утвердить выбранные"}</span>
             </Button>
             <ActionBarClose
               onClick={batchState.clearSelection}

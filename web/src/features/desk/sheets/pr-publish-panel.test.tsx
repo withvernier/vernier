@@ -469,7 +469,7 @@ describe("PRPublishPanel Stage 2 remote API and IFC review sync", () => {
     expect(html).toContain('data-pr-ci-status="ok"');
     expect(html).toContain("CI: ok");
     expect(html).toContain('data-pr-approvals="2"');
-    expect(html).toContain("Аппрувы: 2");
+    expect(html).toContain("Одобрения: 2");
     expect(html).toContain('data-pr-remote-url="true"');
     expect(html).toContain('href="https://gitlab.example.com/team/repo/-/merge_requests/42"');
     expect(html).toContain('data-pr-import-comments="true"');

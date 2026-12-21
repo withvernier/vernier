@@ -1,6 +1,15 @@
 import type { KnowledgeResponse } from "@/api/generated/model";
 import type { C4Node, KnowledgeDoc } from "@/data/mock-desk-types";
 
+function pluralRu(n: number, one: string, few: string, many: string): string {
+  const abs = Math.abs(n) % 100;
+  const mod10 = abs % 10;
+  if (abs >= 11 && abs <= 19) return many;
+  if (mod10 === 1) return one;
+  if (mod10 >= 2 && mod10 <= 4) return few;
+  return many;
+}
+
 export function extractCleanMarkdownLead(md: string, maxLen = 220): string {
   const withoutFrontmatter = md.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n*/, "");
   const lines = withoutFrontmatter
@@ -129,7 +138,7 @@ export function mapKnowledgeToDocs(k: KnowledgeResponse): KnowledgeDoc[] {
       title: k.architecture?.system?.name || "Архитектура системы",
       status: "Live · " + k.branch,
       updated: k.sha.slice(0, 7),
-      summary: `Документ из базы знаний · ${c4Nodes.length} компонентов C4 · ${relations.length} контрактов · ${traces.length} трасс кода.`,
+      summary: `Документ из базы знаний · ${c4Nodes.length} ${pluralRu(c4Nodes.length, "компонент", "компонента", "компонентов")} C4 · ${relations.length} ${pluralRu(relations.length, "контракт", "контракта", "контрактов")} · ${traces.length} ${pluralRu(traces.length, "трасса", "трассы", "трасс")} кода.`,
       c4Nodes,
       relations: relations.map((r) => ({ from: r.from, to: r.to, label: r.label })),
     });

@@ -238,7 +238,7 @@ test("renders honest empty, error, filtered, and quiet-day stream states with re
     entities: completedEntities,
     targetBranch: "dev",
   });
-  expect(quietHtml).toContain("Всё чисто · 0 ждут решения");
+  expect(quietHtml).toContain("Всё чисто · очередь решений пуста");
   expect(quietHtml).toContain("Недавно в dev");
   expect(quietHtml).not.toContain("Недавно в main");
 

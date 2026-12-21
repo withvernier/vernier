@@ -93,11 +93,11 @@ describe("ReviewArtifactsPanel provenance and freshness badges", () => {
     );
 
     expect(html).toContain("Доказательства приёмки");
-    expect(html).toContain("1 харнес · 1 агент · tree:aaaa1111");
+    expect(html).toContain("harness: 1 · агент: 1 · tree:aaaa1111");
     expect(html).toContain('data-artifacts-stale-summary="true"');
-    expect(html).toContain("≠ tree устарело");
+    expect(html).toContain("≠ дерево устарело");
     expect(html).toContain('data-artifact-provenance="harness_captured"');
-    expect(html).toContain("снято харнесом");
+    expect(html).toContain("снято harness");
     expect(html).toContain('data-artifact-provenance="agent_uploaded"');
     expect(html).toContain("загружено агентом");
     expect(html.match(/tree:aaaa1111/g)?.length).toBe(1);
@@ -132,7 +132,7 @@ describe("ReviewArtifactsPanel provenance and freshness badges", () => {
     );
 
     expect(html).toContain("Доказательства приёмки");
-    expect(html).toContain("2 харнес · tree:aaaa1111");
+    expect(html).toContain("harness: 2 · tree:aaaa1111");
     expect(html.match(/tree:aaaa1111/g)?.length).toBe(1);
     expect(html).not.toContain("data-artifact-stale");
     expect(html).not.toContain("data-artifacts-stale-summary");
@@ -535,7 +535,7 @@ describe("EntityProvenanceFooter integration with ReviewArtifactsPanel", () => {
     }));
     expect(html).toContain('data-review-artifacts="842"');
     expect(html).toContain("Доказательства приёмки");
-    expect(html).toContain("снято харнесом");
+    expect(html).toContain("снято harness");
 
     const noReviewEntity = makeReviewEntity({ liveRef: undefined, reviewItem: undefined, parts: [], history: [] });
     expect(renderToStaticMarkup(React.createElement(EntityProvenanceFooter, { entity: noReviewEntity }))).toBe("");
@@ -582,7 +582,7 @@ describe("EntityProvenanceFooter integration with ReviewArtifactsPanel", () => {
     expect(html).toContain('data-review-artifacts="902,904"');
     expect(html.indexOf('data-review-artifacts="902,904"')).toBeLessThan(html.indexOf(">История<"));
     expect(html).not.toContain("data-artifact-stale");
-    expect(html).toContain("2 харнес · tree:aaaa1111, bbbb2222");
+    expect(html).toContain("harness: 2 · tree:aaaa1111, bbbb2222");
     expect(html).toContain('data-provenance-review="902" data-artifacts-shown-top-level="true"');
     expect(html).toContain('data-provenance-review="904" data-artifacts-shown-top-level="true"');
     expect(html).toContain('data-provenance-review="901" class=');

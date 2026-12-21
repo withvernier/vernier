@@ -163,7 +163,7 @@ describe("Sliding Desk approval confirmation", () => {
     expect(proposalCopy.description).not.toContain("повторной сдачей");
 
     const proposalWithRemarks = getReturnDialogCopy(mailProposal, 2);
-    expect(proposalWithRemarks.description).toContain("отклонению");
+    expect(proposalWithRemarks.description).toContain("вместе с отказом");
 
     const taskCopy = getReturnDialogCopy(makeEntity({ code: "VRN-7", liveRef: { taskId: "t-7", requestId: 9 } }), 0);
     expect(taskCopy.title).toBe("Вернуть VRN-7 на доработку");

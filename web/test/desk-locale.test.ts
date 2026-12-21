@@ -28,7 +28,7 @@ it("formats snapshot timestamps in the active locale", () => {
   expect(formatShortTime(old)).toBe(date("en"));
 
   setLocale("ru", { persist: false, notifyBridge: false });
-  expect(formatShortTime()).toBe("В эфире");
+  expect(formatShortTime()).toBe("В реальном времени");
   expect(formatShortTime(recent)).toBe(minutes("ru"));
   expect(formatShortTime(old)).toBe(date("ru"));
 });

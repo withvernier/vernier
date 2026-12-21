@@ -16,6 +16,15 @@ import type { DeskInboxItem, RawLetter } from "./types";
 
 const MAX_CLOSED_ARCHIVE_THREADS = 40;
 
+function pluralRu(n: number, one: string, few: string, many: string): string {
+  const abs = Math.abs(n) % 100;
+  const mod10 = abs % 10;
+  if (abs >= 11 && abs <= 19) return many;
+  if (mod10 === 1) return one;
+  if (mod10 >= 2 && mod10 <= 4) return few;
+  return many;
+}
+
 function isObsoleteLetter(l: RawLetter): boolean {
   return Boolean(l.obsolete) || (l.status || "").toLowerCase() === "obsolete";
 }
@@ -101,7 +110,7 @@ function mapThreadItem(
       : threadOob
         ? oobDiscrepancy
           ? oobDiscrepancy.summary
-          : `Прямой коммит в ${threadOob.branch} (${threadOob.files.length} файлов)`
+          : `Прямой коммит в ${threadOob.branch} (${threadOob.files.length} ${pluralRu(threadOob.files.length, "файл", "файла", "файлов")})`
         : `Тред из ${group.length} сообщ. (${humanStateLabel(task?.closed_status || task?.state || latest.status, "Открыта")})`,
     origin: primaryProj.origin,
     channelLabel: primaryProj.channelLabel,
