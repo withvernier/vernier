@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"regexp"
@@ -245,10 +246,24 @@ func isADRPathPattern(s string) bool {
 	return strings.ContainsAny(s, " \t*?{}<>[]()|\"'$,;:") || strings.Contains(s, "...")
 }
 
+// BundleValidationReport summarizes the validated contract elements of one change bundle.
+type BundleValidationReport struct {
+	Specs      int `json:"specs"`
+	Invariants int `json:"invariants"`
+	ADRs       int `json:"adrs"`
+}
+
 // Validate accepts only the contract zone of one change, referenced ADRs and the C4 manifest.
 func (b *Bundle) Validate(task string) error {
+	_, err := b.ValidateFS(task, nil)
+	return err
+}
+
+// ValidateFS validates the contract zone of one change, referenced ADRs and the C4 manifest,
+// and when fsys is non-nil verifies INV-* verification paths against fsys.
+func (b *Bundle) ValidateFS(task string, fsys fs.FS) (BundleValidationReport, error) {
 	if b == nil || !slug.MatchString(b.Change) || b.Change == "archive" || !ticket.MatchString(task) {
-		return fmt.Errorf("проверьте имя изменения и номер задачи")
+		return BundleValidationReport{}, fmt.Errorf("проверьте имя изменения и номер задачи")
 	}
 	prefix := "openspec/changes/" + b.Change + "/"
 	var p proposal
@@ -260,48 +275,62 @@ func (b *Bundle) Validate(task string) error {
 	last := ""
 	for _, f := range b.Files {
 		if f.Path <= last || !utf8.ValidString(f.Body) || strings.ContainsRune(f.Body, 0) || strings.TrimSpace(f.Body) == "" {
-			return fmt.Errorf("проверьте порядок, уникальность и текст файлов OpenSpec: %q", f.Path)
+			return BundleValidationReport{}, fmt.Errorf("проверьте порядок, уникальность и текст файлов OpenSpec: %q", f.Path)
 		}
 		last = f.Path
 		switch {
 		case f.Path == manifest:
 			if err := decode(f.Body, &arch); err != nil {
-				return fmt.Errorf("%s: %w", manifest, err)
+				return BundleValidationReport{}, fmt.Errorf("%s: %w", manifest, err)
 			}
 			hasManifest = true
 		case f.Path == prefix+"proposal.md":
 			if _, err := front(f.Body, &p); err != nil {
-				return fmt.Errorf("%s: %w", f.Path, err)
+				return BundleValidationReport{}, fmt.Errorf("%s: %w", f.Path, err)
 			}
 			hasProposal = true
 		case decisionPath.MatchString(f.Path):
 			a, err := parseADR(f)
 			if err != nil {
-				return err
+				return BundleValidationReport{}, err
 			}
 			if _, dup := decisions[a.ID]; dup {
-				return fmt.Errorf("повтор %s", a.ID)
+				return BundleValidationReport{}, fmt.Errorf("повтор %s", a.ID)
 			}
 			decisions[a.ID] = a
 		default:
 			cap := path.Base(path.Dir(f.Path))
 			if !slug.MatchString(cap) || f.Path != prefix+"specs/"+cap+"/spec.md" {
-				return fmt.Errorf("посторонний файл %q", f.Path)
+				return BundleValidationReport{}, fmt.Errorf("посторонний файл %q", f.Path)
 			}
 			if _, err := requirements(f, true, nil); err != nil {
-				return err
+				return BundleValidationReport{}, err
 			}
 			deltas = append(deltas, cap)
 			specBodies[f.Path] = f.Body
 		}
 	}
-	if _, issues := ValidateInvariants(specBodies); len(issues) > 0 {
-		issue := issues[0]
-		return fmt.Errorf("%s:%d: invariant %s [%s]: %s", issue.Spec, issue.Line, issue.ID, issue.Code, issue.Message)
+	invs, issues := ValidateInvariantsInFS(specBodies, fsys)
+	if len(issues) > 0 {
+		return BundleValidationReport{}, formatInvariantIssueError(issues[0])
 	}
 	if !hasManifest || !hasProposal || p.Task != task || len(deltas) == 0 || len(decisions) != len(p.ADRs) {
-		return fmt.Errorf("ожидались %s, предложение для %s, требования и все указанные ADR", manifest, task)
+		return BundleValidationReport{}, fmt.Errorf("ожидались %s, предложение для %s, требования и все указанные ADR", manifest, task)
 	}
+	if err := validateBundleC4AndADRs(arch, deltas, p.ADRs, decisions); err != nil {
+		return BundleValidationReport{}, err
+	}
+	if len(b.Markdown()) > 96<<10 {
+		return BundleValidationReport{}, fmt.Errorf("материалы OpenSpec превышают 96 КиБ")
+	}
+	return BundleValidationReport{
+		Specs:      len(deltas),
+		Invariants: len(invs),
+		ADRs:       len(p.ADRs),
+	}, nil
+}
+
+func validateBundleC4AndADRs(arch Architecture, deltas, proposalADRs []string, decisions map[string]ADR) error {
 	components, caps := map[string]bool{}, map[string]bool{}
 	for _, c := range arch.Components {
 		if components[c.ID] || c.ID == "" {
@@ -317,7 +346,7 @@ func (b *Bundle) Validate(task string) error {
 			return fmt.Errorf("нет компонента C4 для %s", cap)
 		}
 	}
-	for _, id := range p.ADRs {
+	for _, id := range proposalADRs {
 		a, ok := decisions[id]
 		if !ok {
 			return fmt.Errorf("нет ADR или повтор %s", id)
@@ -327,10 +356,48 @@ func (b *Bundle) Validate(task string) error {
 		}
 		delete(decisions, id)
 	}
-	if len(b.Markdown()) > 96<<10 {
-		return fmt.Errorf("материалы OpenSpec превышают 96 КиБ")
-	}
 	return nil
+}
+
+// ValidateCatalogInvariants validates INV-* declarations across baseline specs and active change bundles
+// against the repository filesystem rooted at dir, returning validated baseline invariants.
+func ValidateCatalogInvariants(dir string, catalog Catalog, bundles []Bundle) ([]SpecInvariant, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	repoFS := root.FS()
+
+	baselineSpecs := make(map[string]string, len(catalog.Specs))
+	for _, s := range catalog.Specs {
+		f, err := read(root, s.Path)
+		if err != nil {
+			return nil, err
+		}
+		baselineSpecs[f.Path] = f.Body
+	}
+	invs, issues := ValidateInvariantsInFS(baselineSpecs, repoFS)
+	if len(issues) > 0 {
+		return nil, formatInvariantIssueError(issues[0])
+	}
+	for _, b := range bundles {
+		prefix := "openspec/changes/" + b.Change + "/specs/"
+		bundleSpecs := make(map[string]string)
+		for _, f := range b.Files {
+			if strings.HasPrefix(f.Path, prefix) && strings.HasSuffix(f.Path, "/spec.md") {
+				bundleSpecs[f.Path] = f.Body
+			}
+		}
+		if _, bundleIssues := ValidateInvariantsInFS(bundleSpecs, repoFS); len(bundleIssues) > 0 {
+			return nil, fmt.Errorf("%s: %w", b.Change, formatInvariantIssueError(bundleIssues[0]))
+		}
+	}
+	return invs, nil
+}
+
+func formatInvariantIssueError(issue InvariantValidationIssue) error {
+	return fmt.Errorf("%s:%d: invariant %s [%s]: %s", issue.Spec, issue.Line, issue.ID, issue.Code, issue.Message)
 }
 
 func (b *Bundle) Markdown() string {

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 )
 
 const proposalBody = "---\ntask: VRN-101\nadrs: [ADR-0001]\n---\n# Export\n"
@@ -235,5 +236,123 @@ func TestValidateBundleTests(t *testing.T) {
 	}
 	if err := ValidateBundleTests(dir, b); err == nil {
 		t.Fatal("delta with missing - Test: must fail")
+	}
+}
+
+func TestBundleValidateFSInvariants(t *testing.T) {
+	makeBundle := func(specBody string) Bundle {
+		return Bundle{
+			Change: "add-export",
+			Files: []File{
+				{
+					Path: "docs/adr/ADR-0001-export.md",
+					Body: "---\nstatus: proposed\naffects_c4: [desk]\ncapabilities: [mail]\n---\n# ADR-0001: Export\n",
+				},
+				{
+					Path: manifest,
+					Body: "components:\n  - {id: desk, capabilities: [mail]}\n",
+				},
+				{
+					Path: "openspec/changes/add-export/proposal.md",
+					Body: proposalBody,
+				},
+				{
+					Path: "openspec/changes/add-export/specs/mail/spec.md",
+					Body: specBody,
+				},
+			},
+		}
+	}
+
+	repoFS := fstest.MapFS{
+		"internal/export/export_test.go": &fstest.MapFile{Data: []byte("package export\n")},
+	}
+
+	validSpec := deltaBody + strings.Join([]string{
+		"",
+		"## Invariants",
+		"",
+		"### Invariant: INV-001 Export file verification",
+		"System ALWAYS verifies export bytes.",
+		"- Verification: `internal/export/export_test.go` and `go test ./internal/export/...`",
+		"",
+		"### Invariant: INV-002 Export property",
+		"System ALWAYS remains deterministic.",
+		"- Property: export(x) == export(x)",
+	}, "\n")
+
+	validBundle := makeBundle(validSpec)
+	report, err := validBundle.ValidateFS("VRN-101", repoFS)
+	if err != nil {
+		t.Fatalf("ValidateFS rejected valid invariant paths: %v", err)
+	}
+	if report.Invariants != 2 || report.Specs != 1 || report.ADRs != 1 {
+		t.Fatalf("unexpected ValidateFS report: %+v", report)
+	}
+
+	brokenSpec := deltaBody + strings.Join([]string{
+		"",
+		"## Invariants",
+		"",
+		"### Invariant: INV-003 Missing verification path",
+		"System MUST reference an existing file.",
+		"- Verification: `internal/export/missing_test.go`",
+	}, "\n")
+
+	brokenBundle := makeBundle(brokenSpec)
+	if _, err := brokenBundle.ValidateFS("VRN-101", repoFS); err == nil || !strings.Contains(err.Error(), InvariantIssueVerificationMissingPath) {
+		t.Fatalf("expected %s error from ValidateFS, got %v", InvariantIssueVerificationMissingPath, err)
+	}
+}
+
+func TestValidateCatalogInvariants(t *testing.T) {
+	dir := t.TempDir()
+	write := func(rel, body string) {
+		t.Helper()
+		full := filepath.Join(dir, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(manifest, `system: {id: vernier, name: Vernier}
+people: [{id: dev, name: Dev}]
+external: [{id: ext, name: Ext}]
+containers: [{id: cli, name: CLI}]
+components:
+  - {id: desk, name: Desk, container: cli, capabilities: [mail], code: [internal/export]}
+relations:
+  - {from: dev, to: cli, label: Uses}
+traces:
+  - {component: desk, file: internal/export/export.go, symbol: Run, test: internal/export/export_test.go#TestExportWorks}
+`)
+	write("docs/adr/ADR-0001-export.md", "---\nstatus: accepted\naffects_c4: [desk]\ncapabilities: [mail]\n---\n# ADR-0001: Export\n")
+	write("internal/export/export.go", "package export\n\nfunc Run() {}\n")
+	write("internal/export/export_test.go", "package export\n\nimport \"testing\"\n\nfunc TestExportWorks(t *testing.T) {}\n")
+
+	baseSpec := "## Requirements\n\n### Requirement: Export\nSystem SHALL export data.\n#### Scenario: Example\n- **WHEN** asked\n- **THEN** export\n- Test: `internal/export/export_test.go#TestExportWorks`\n"
+	write("openspec/specs/mail/spec.md", baseSpec+"\n## Invariants\n\n### Invariant: INV-001 Valid baseline invariant\nSystem ALWAYS exports.\n- Verification: `internal/export/export_test.go` and `go test ./internal/export/...`\n")
+
+	catalog, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	invs, err := ValidateCatalogInvariants(dir, catalog, nil)
+	if err != nil {
+		t.Fatalf("ValidateCatalogInvariants failed on valid baseline: %v", err)
+	}
+	if len(invs) != 1 || invs[0].ID != "INV-001" {
+		t.Fatalf("unexpected validated invariants: %+v", invs)
+	}
+
+	write("openspec/specs/mail/spec.md", baseSpec+"\n## Invariants\n\n### Invariant: INV-001 Broken baseline invariant\nSystem ALWAYS exports.\n- Verification: `internal/export/missing_test.go`\n")
+	catalog, err = Load(dir)
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if _, err := ValidateCatalogInvariants(dir, catalog, nil); err == nil || !strings.Contains(err.Error(), InvariantIssueVerificationMissingPath) {
+		t.Fatalf("expected %s error, got %v", InvariantIssueVerificationMissingPath, err)
 	}
 }
