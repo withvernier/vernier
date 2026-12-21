@@ -103,7 +103,18 @@ func TestRecoveryAndNewDispatchShareAdmissionMatrix(t *testing.T) {
 func TestRecoveryResumesInterruptedP2BeforeNewP0WithExhaustedWave(t *testing.T) {
 	f, _, _ := newSupervisorFixture(t)
 	ctx := t.Context()
+	// Keep background coordinator refreshes from racing with task and dispatch seeding.
+	f.app.coordination().StopCoordinator()
 	q := dbgen.New(f.app.db)
+	interrupted := f.createApprovedTask(t, "P2 · interrupted", []string{"pkg/a.go"})
+	interruptedKey := lookupRecoveryTaskKey(t, ctx, f.app, interrupted)
+	newTask := f.createApprovedTask(t, "P0 · new", []string{"pkg/a.go"})
+	newKey := lookupRecoveryTaskKey(t, ctx, f.app, newTask)
+	worktree, branch, _ := mustCreateTestWorktree(t, f.app, interruptedKey)
+	prior := seedInterruptedDispatch(t, ctx, q, interrupted, interruptedKey, "P2 · interrupted", 2, worktree, branch, "existing-session", false, 0)
+	if err := q.CoordinatorEnsureSettings(ctx); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := q.CoordinatorUpdateSettings(ctx, dbgen.CoordinatorUpdateSettingsParams{
 		Mode: coordinator.ModeArmed, MaxParallel: 1, WaveBudget: 1, DefaultProfile: "agy",
 	}); err != nil {
@@ -112,13 +123,8 @@ func TestRecoveryResumesInterruptedP2BeforeNewP0WithExhaustedWave(t *testing.T) 
 	if _, err := q.CoordinatorIncrementWaveUsed(ctx); err != nil {
 		t.Fatal(err)
 	}
-	interrupted := f.createApprovedTask(t, "P2 · interrupted", []string{"pkg/a.go"})
-	interruptedKey := lookupRecoveryTaskKey(t, ctx, f.app, interrupted)
-	newTask := f.createApprovedTask(t, "P0 · new", []string{"pkg/a.go"})
-	newKey := lookupRecoveryTaskKey(t, ctx, f.app, newTask)
-	worktree, branch, _ := mustCreateTestWorktree(t, f.app, interruptedKey)
-	prior := seedInterruptedDispatch(t, ctx, q, interrupted, interruptedKey, "P2 · interrupted", 2, worktree, branch, "existing-session", false, 0)
 	sup := &recordingResumeSupervisor{}
+	f.app.coordination().SetCoordinatorConfigDir(f.cfgDir)
 	f.app.coordination().SetCoordinatorSupervisor(sup)
 	allowRecoveryProfiles(f.app, "agy")
 	engine := f.app.coordination().CoordinatorEngine()

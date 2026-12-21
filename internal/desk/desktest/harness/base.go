@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -76,10 +77,45 @@ func (b *Base) snapshot() baseSnapshot {
 	}
 }
 
+func (b *Base) db() *pgxpool.Pool { return b.snapshot().db }
+
+func sameRepoMap(a, b map[string]gitcheck.Repository) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return reflect.ValueOf(a).Pointer() == reflect.ValueOf(b).Pointer()
+}
+
+func (b *Base) unchanged(db *pgxpool.Pool, proj string, repos map[string]gitcheck.Repository, authRoot, stateQuery string, jiraClient *jira.Client, stream *events.Hub) bool {
+	if b.DB != db || b.Project != proj || b.AuthRoot != authRoot || !sameRepoMap(b.Repos, repos) {
+		return false
+	}
+	if stateQuery != "" && b.StateQuery != stateQuery {
+		return false
+	}
+	if jiraClient != nil && b.Jira != jiraClient {
+		return false
+	}
+	if stream != nil && b.Stream != stream {
+		return false
+	}
+	return true
+}
+
 // Sync copies adapter fields into Base so tests constructing &App{...} literals work.
 func (b *Base) Sync(db *pgxpool.Pool, proj string, repos map[string]gitcheck.Repository, authRoot, stateQuery string, jiraClient *jira.Client, stream *events.Hub) {
+	b.mu.RLock()
+	same := b.unchanged(db, proj, repos, authRoot, stateQuery, jiraClient, stream)
+	b.mu.RUnlock()
+	if same {
+		return
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.unchanged(db, proj, repos, authRoot, stateQuery, jiraClient, stream) {
+		return
+	}
 	b.DB = db
 	b.Project = proj
 	b.Repos = repos
@@ -200,7 +236,7 @@ func (b *Base) ReadRawState(ctx context.Context) (json.RawMessage, error) {
 	return raw, err
 }
 
-func (b *Base) Commands() *commands.Store { return &commands.Store{DB: b.snapshot().db} }
+func (b *Base) Commands() *commands.Store { return &commands.Store{DB: b.db()} }
 
 // ExecuteIdempotentAction runs a Desk action command with idempotency tracking.
 func (b *Base) ExecuteIdempotentAction(ctx context.Context, actor, id string, payload any, apply func() (transaction.Result, bool, error)) (transaction.Result, error) {
@@ -208,7 +244,7 @@ func (b *Base) ExecuteIdempotentAction(ctx context.Context, actor, id string, pa
 }
 
 func (b *Base) ReconcileReservedCommands(ctx context.Context) error {
-	db := b.snapshot().db
+	db := b.db()
 	if db == nil {
 		return nil
 	}
