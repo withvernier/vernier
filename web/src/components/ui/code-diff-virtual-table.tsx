@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { cn } from "@/lib/cn";
-import type { DiffLine } from "./code-diff";
+import type { DiffLine, DiffLineAnnotation } from "./code-diff";
 import type { SplitRow } from "./code-diff-helpers";
 import {
   buildVirtualDiffSlice, DIFF_ROW_ESTIMATE_PX, SplitDiffRowContent,
@@ -93,12 +93,13 @@ export interface VirtualizedDiffTableProps {
   scrollContainerRef?: React.RefObject<HTMLElement | null>;
   maxHeightClassName?: string;
   scrollToIndexRef: React.MutableRefObject<((index: number, align?: "start" | "center") => void) | null>;
+  lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }
 
 export function VirtualizedDiffTable({
   filePath, activeMode, activeWrap, codeCellWrap, visibleLines, splitRows,
   handlers, commentsCount, activeLineNumber, initialTargetIndex,
-  scrollContainerRef, maxHeightClassName, scrollToIndexRef,
+  scrollContainerRef, maxHeightClassName, scrollToIndexRef, lineAnnotations,
 }: VirtualizedDiffTableProps) {
   const internalScrollRef = React.useRef<HTMLDivElement | null>(null);
   const listContainerRef = React.useRef<HTMLDivElement | null>(null);
@@ -173,11 +174,13 @@ export function VirtualizedDiffTable({
               <UnifiedDiffRowContent
                 filePath={filePath} line={visibleLines[item.index]} index={item.index}
                 codeCellWrap={codeCellWrap} handlers={handlers} activeLineNumber={activeLineNumber}
+                lineAnnotations={lineAnnotations}
               />
             ) : (
               <SplitDiffRowContent
                 filePath={filePath} row={splitRows[item.index]} rowIdx={item.index}
                 codeCellWrap={codeCellWrap} handlers={handlers} activeLineNumber={activeLineNumber}
+                lineAnnotations={lineAnnotations}
               />
             )}
           </tbody>

@@ -23,6 +23,48 @@ export interface DiffLine {
   text: string;
 }
 
+export type DiffLineAnnotationTone = "danger" | "warning" | "info";
+
+export interface DiffLineAnnotation {
+  id: string;
+  label: string;
+  detail?: string;
+  tone: DiffLineAnnotationTone;
+  status?: string;
+  kind?: string;
+  original?: string;
+  mutated?: string;
+}
+
+export type DiffLineAnnotationsByFile = ReadonlyMap<
+  string,
+  ReadonlyMap<number, readonly DiffLineAnnotation[]>
+>;
+
+const CodeDiffAnnotationsContext = React.createContext<DiffLineAnnotationsByFile | null>(null);
+
+export function CodeDiffAnnotationsProvider({
+  value,
+  children,
+}: {
+  value: DiffLineAnnotationsByFile | null;
+  children: React.ReactNode;
+}) {
+  return (
+    <CodeDiffAnnotationsContext.Provider value={value}>
+      {children}
+    </CodeDiffAnnotationsContext.Provider>
+  );
+}
+
+function normalizeAnnotationPath(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\\/g, "/")
+    .replace(/^(\.\/)+/, "")
+    .replace(/^\/+/, "");
+}
+
 export interface InlineComment {
   id: string;
   filePath: string;
@@ -128,6 +170,7 @@ export interface CodeDiffCardProps {
   maxHeightClassName?: string;
   activeLineNumber?: number | null;
   focusLineSeq?: number;
+  lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>;
 }
 
 function groupCommentsByLine(comments: InlineComment[]): Map<string, InlineComment[]> {
@@ -149,13 +192,25 @@ function useCopyPath(filePath: string) {
   return { copied, onCopy };
 }
 
+function useResolvedLineAnnotations(
+  filePath: string,
+  lineAnnotations?: ReadonlyMap<number, readonly DiffLineAnnotation[]>,
+) {
+  const contextAnnotationsByFile = React.useContext(CodeDiffAnnotationsContext);
+  return React.useMemo(
+    () => lineAnnotations ?? contextAnnotationsByFile?.get(normalizeAnnotationPath(filePath)),
+    [lineAnnotations, contextAnnotationsByFile, filePath],
+  );
+}
+
 export const CodeDiffCard = React.memo(function CodeDiffCard({
   filePath, additions, deletions, lines, isGenerated = false, badge, preview,
   mode = "unified", wrap = true, viewed = false, onToggleViewed,
   collapsed: controlledCollapsed, onToggleCollapsed, comments = [],
   onAddComment, onDeleteComment, onModeChange, onWrapChange, showControls = false,
-  scrollContainerRef, maxHeightClassName, activeLineNumber, focusLineSeq,
+  scrollContainerRef, maxHeightClassName, activeLineNumber, focusLineSeq, lineAnnotations,
 }: CodeDiffCardProps) {
+  const resolvedLineAnnotations = useResolvedLineAnnotations(filePath, lineAnnotations);
   const [looking, setLooking] = React.useState(false);
   const { onKeyDown, ...hover } = useQuickLookTrigger(() => setLooking(true));
   const cardRef = React.useRef<HTMLDivElement | null>(null);
@@ -221,7 +276,8 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
     <div ref={cardRef} {...(preview ? {} : hover)} data-slot="code-diff-card" data-viewed={viewed ? "true" : undefined} className={cn("rounded-xl border bg-surface coss-panel transition-[border-color,opacity] duration-150", viewed ? "border-border-subtle opacity-80 hover:opacity-100" : "border-border")}>
       {looking && <QuickLookDialog title={filePath} onClose={() => setLooking(false)}>
         <CodeDiffCard preview filePath={filePath} additions={additions} deletions={deletions}
-          lines={lines} mode={activeMode} wrap={activeWrap} showControls maxHeightClassName="max-h-[65dvh]" />
+          lines={lines} mode={activeMode} wrap={activeWrap} showControls maxHeightClassName="max-h-[65dvh]"
+          lineAnnotations={resolvedLineAnnotations} />
       </QuickLookDialog>}
       <CodeDiffHeader onPreview={preview ? undefined : onKeyDown}
         filePath={filePath} additions={additions} deletions={deletions} badge={badge}
@@ -242,7 +298,7 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
               handlers={commentHandlers} commentsCount={comments.length}
               activeLineNumber={activeLineNumber} initialTargetIndex={targetLineRowIdx}
               scrollContainerRef={scrollContainerRef} maxHeightClassName={maxHeightClassName}
-              scrollToIndexRef={scrollToIndexRef}
+              scrollToIndexRef={scrollToIndexRef} lineAnnotations={resolvedLineAnnotations}
             />
           ) : (
             <div data-diff-virtualized="false" data-diff-total-rows={totalRows} className="w-full overflow-x-auto font-mono text-[12px] leading-[1.65]">
@@ -250,9 +306,9 @@ export const CodeDiffCard = React.memo(function CodeDiffCard({
                 <DiffColumns mode={activeMode} wrap={activeWrap} />
                 <tbody>
                   {activeMode === "unified" ? (
-                    <UnifiedDiffRows filePath={filePath} visibleLines={visibleLines} codeCellWrap={codeCellWrap} handlers={commentHandlers} activeLineNumber={activeLineNumber} />
+                    <UnifiedDiffRows filePath={filePath} visibleLines={visibleLines} codeCellWrap={codeCellWrap} handlers={commentHandlers} activeLineNumber={activeLineNumber} lineAnnotations={resolvedLineAnnotations} />
                   ) : (
-                    <SplitDiffRows filePath={filePath} splitRows={splitRows} codeCellWrap={codeCellWrap} handlers={commentHandlers} activeLineNumber={activeLineNumber} />
+                    <SplitDiffRows filePath={filePath} splitRows={splitRows} codeCellWrap={codeCellWrap} handlers={commentHandlers} activeLineNumber={activeLineNumber} lineAnnotations={resolvedLineAnnotations} />
                   )}
                 </tbody>
               </table>

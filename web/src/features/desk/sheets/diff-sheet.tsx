@@ -2,6 +2,7 @@ import { ArrowDownAZ, FileCode2, Layers } from "lucide-react";
 import * as React from "react";
 import { useHydratedSheetEntity } from "@/api/desk/detail";
 import { Badge } from "@/components/ui/badge";
+import { CodeDiffAnnotationsProvider } from "@/components/ui/code-diff";
 import { SegmentedItem, SegmentedTrack } from "@/components/ui/segmented";
 import type { KnowledgeDoc, MockDiffFile } from "@/data/mock-desk-types";
 import {
@@ -23,6 +24,12 @@ import { useLocale, useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { DiffDriftBanner } from "./diff-drift-banner";
 import {
+  DiffFilterBar,
+  type DiffQuickFilter,
+  useDiffBracketFileNav,
+  useDiffSheetQuickFilter,
+} from "./diff-filter-bar";
+import {
   analyzeIntentDrift,
   type DiffFlowLabels,
   type DiffOrderMode,
@@ -31,6 +38,16 @@ import {
   orderDiffFiles,
 } from "./diff-flow-order";
 import { DiffFlowOutline } from "./diff-flow-outline";
+import {
+  DiffMutationBanner,
+  getDiffMutationLabels,
+  useDiffMutationSummary,
+} from "./diff-mutation-banner";
+import {
+  buildMutationLineAnnotations,
+  type DiffMutationSummary,
+  getMutationFileSet,
+} from "./diff-mutation-summary";
 import { SheetActions } from "./sheet-actions";
 import { RiskEvidenceChip } from "./sheet-labels";
 
@@ -119,7 +136,7 @@ function useDiffSheetTargetAndFocus(
   }, []);
 
   const handleSelectFile = React.useCallback(
-    (filePath: string) => {
+    (filePath: string, lineNum?: number) => {
       const cleanPath = normalizeDiffPath(filePath);
       if (!cleanPath) return;
       seqCounterRef.current += 1;
@@ -128,6 +145,7 @@ function useDiffSheetTargetAndFocus(
         commitSha: activeTarget?.head,
         requestId: activeTarget?.requestId,
         filePath: cleanPath,
+        lineNum: typeof lineNum === "number" && lineNum > 0 ? lineNum : undefined,
         section: "diff",
         seq: seqCounterRef.current,
       });
@@ -327,6 +345,57 @@ function DiffSheetHeader({
   );
 }
 
+function DiffSheetReviewBanners({
+  flow, plannedPaths, serverOutside, mutationSummary, quickFilter, activeFocus, onSelectFile, locale,
+}: {
+  flow: ReturnType<typeof useDiffSheetFlowState>;
+  plannedPaths: readonly string[];
+  serverOutside: readonly string[] | undefined;
+  mutationSummary: DiffMutationSummary | null;
+  quickFilter: ReturnType<typeof useDiffSheetQuickFilter<MockDiffFile>>;
+  activeFocus?: DiffFocusTarget;
+  onSelectFile: (filePath: string, lineNum?: number) => void;
+  locale: ReturnType<typeof useLocale>[0];
+}) {
+  return (
+    <>
+      <DiffDriftBanner
+        diffPaths={flow.diffPaths}
+        plannedPaths={plannedPaths}
+        serverOutside={serverOutside}
+        driftReport={flow.driftReport}
+        hideGenerated={flow.hideGenerated}
+        onToggleHideGenerated={flow.toggleHideGenerated}
+        onSelectFile={onSelectFile}
+        locale={locale}
+      />
+      <DiffMutationBanner
+        summary={mutationSummary}
+        activeFilePath={activeFocus?.filePath}
+        activeLineNum={activeFocus?.lineNum}
+        onSelectFinding={onSelectFile}
+        locale={locale}
+      />
+      <DiffFilterBar
+        activeFilter={quickFilter.effectiveFilter}
+        counts={quickFilter.filterCounts}
+        onChangeFilter={quickFilter.setActiveFilter}
+        locale={locale}
+      />
+      <DiffFlowOutline
+        orderedFiles={quickFilter.filteredOrderedFiles}
+        orderMode={flow.orderMode}
+        hideGenerated={flow.hideGenerated}
+        outOfPlanSet={flow.outOfPlanSet}
+        highRiskSet={flow.highRiskSet}
+        activeFilePath={activeFocus?.filePath}
+        onSelectFile={onSelectFile}
+        locale={locale}
+      />
+    </>
+  );
+}
+
 export interface DiffSheetProps {
   entity: StreamEntity;
   docs?: KnowledgeDoc[];
@@ -336,6 +405,9 @@ export interface DiffSheetProps {
   plannedPaths?: string[];
   defaultOrderMode?: DiffOrderMode;
   defaultHideGenerated?: boolean;
+  defaultQuickFilter?: DiffQuickFilter;
+  mutationOutput?: string | null;
+  mutationSummary?: DiffMutationSummary | null;
   onAddCodeRemark: (
     filePath: string,
     lineKey: string,
@@ -359,6 +431,9 @@ export const DiffSheet = React.memo(function DiffSheet({
   plannedPaths: plannedPathsProp,
   defaultOrderMode = "flow",
   defaultHideGenerated = false,
+  defaultQuickFilter = "all",
+  mutationOutput,
+  mutationSummary: mutationSummaryProp,
   onAddCodeRemark,
   onDeleteRemark,
   onOpenC4Node,
@@ -367,6 +442,8 @@ export const DiffSheet = React.memo(function DiffSheet({
 }: DiffSheetProps) {
   const [locale] = useLocale();
   const labels = getDiffFlowLabels(locale);
+  const mutationLabels = getDiffMutationLabels(locale);
+  const sheetRef = React.useRef<HTMLDivElement | null>(null);
   const entity = useHydratedSheetEntity(rawEntity, { enabled: isLive });
   const nav = useDiffSheetTargetAndFocus(entity, focusTarget);
   const { diffFiles, diffFilesCount, plannedPaths, serverOutside, totalAdd, totalDel } =
@@ -378,12 +455,47 @@ export const DiffSheet = React.memo(function DiffSheet({
     defaultOrderMode,
     defaultHideGenerated,
   );
+  const mutationSummary = useDiffMutationSummary({
+    entity,
+    activeTarget: nav.activeTarget,
+    isLive,
+    overrideSummary: mutationSummaryProp,
+    overrideOutput: mutationOutput,
+  });
+  const mutantFileSet = React.useMemo(() => getMutationFileSet(mutationSummary), [mutationSummary]);
+  const mutationAnnotationsByFile = React.useMemo(
+    () =>
+      buildMutationLineAnnotations(mutationSummary, {
+        survived: mutationLabels.badgeSurvived,
+        timeout: mutationLabels.badgeTimeout,
+        error: mutationLabels.badgeError,
+      }),
+    [mutationSummary, mutationLabels],
+  );
+  const quickFilter = useDiffSheetQuickFilter(
+    flow.orderedFiles,
+    flow.outOfPlanSet,
+    flow.highRiskSet,
+    mutantFileSet,
+    flow.hideGenerated,
+    defaultQuickFilter,
+  );
+  useDiffBracketFileNav({
+    sheetRef,
+    visiblePaths: quickFilter.visibleNavPaths,
+    activeFilePath: nav.effectiveFocusTarget?.filePath,
+    onSelectFile: nav.handleSelectFile,
+  });
 
   const persistedCount = entity.history.reduce((sum, h) => sum + (h.diffComments?.length ?? 0), 0);
   const codeRemarksCount = remarks.filter((r) => r.source === "code").length + persistedCount;
 
   return (
-    <div data-diff-sheet={entity.code} className="flex h-full min-h-0 flex-col overflow-hidden">
+    <div
+      ref={sheetRef}
+      data-diff-sheet={entity.code}
+      className="flex h-full min-h-0 flex-col overflow-hidden"
+    >
       <DiffSheetHeader
         entity={entity}
         diffFilesCount={diffFilesCount}
@@ -398,42 +510,34 @@ export const DiffSheet = React.memo(function DiffSheet({
       />
 
       {diffFilesCount > 0 && (
-        <>
-          <DiffDriftBanner
-            diffPaths={flow.diffPaths}
-            plannedPaths={plannedPaths}
-            serverOutside={serverOutside}
-            driftReport={flow.driftReport}
-            hideGenerated={flow.hideGenerated}
-            onToggleHideGenerated={flow.toggleHideGenerated}
-            onSelectFile={nav.handleSelectFile}
-            locale={locale}
-          />
-          <DiffFlowOutline
-            orderedFiles={flow.orderedFiles}
-            orderMode={flow.orderMode}
-            hideGenerated={flow.hideGenerated}
-            outOfPlanSet={flow.outOfPlanSet}
-            highRiskSet={flow.highRiskSet}
-            activeFilePath={nav.effectiveFocusTarget?.filePath}
-            onSelectFile={nav.handleSelectFile}
-            locale={locale}
-          />
-        </>
+        <DiffSheetReviewBanners
+          flow={flow}
+          plannedPaths={plannedPaths}
+          serverOutside={serverOutside}
+          mutationSummary={mutationSummary}
+          quickFilter={quickFilter}
+          activeFocus={nav.effectiveFocusTarget}
+          onSelectFile={nav.handleSelectFile}
+          locale={locale}
+        />
       )}
 
-      <StreamDiffPane
-        entity={entity}
-        docs={docs}
-        isLive={isLive}
-        remarks={remarks}
-        focusTarget={nav.effectiveFocusTarget}
-        selectedTargetId={nav.activeTarget?.id ?? null}
-        onSelectTarget={nav.handleSelectTarget}
-        onAddCodeRemark={onAddCodeRemark}
-        onDeleteRemark={onDeleteRemark}
-        onOpenC4Node={onOpenC4Node}
-      />
+      <CodeDiffAnnotationsProvider
+        value={mutationAnnotationsByFile.size > 0 ? mutationAnnotationsByFile : null}
+      >
+        <StreamDiffPane
+          entity={entity}
+          docs={docs}
+          isLive={isLive}
+          remarks={remarks}
+          focusTarget={nav.effectiveFocusTarget}
+          selectedTargetId={nav.activeTarget?.id ?? null}
+          onSelectTarget={nav.handleSelectTarget}
+          onAddCodeRemark={onAddCodeRemark}
+          onDeleteRemark={onDeleteRemark}
+          onOpenC4Node={onOpenC4Node}
+        />
+      </CodeDiffAnnotationsProvider>
     </div>
   );
 });

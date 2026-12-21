@@ -1,6 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CodeDiffCard, DIFF_VIRTUAL_THRESHOLD } from "./code-diff";
+import {
+  CodeDiffAnnotationsProvider,
+  CodeDiffCard,
+  DIFF_VIRTUAL_THRESHOLD,
+  type DiffLineAnnotation,
+} from "./code-diff";
 
 describe("diff column layout", () => {
   for (const virtual of [false, true]) {
@@ -48,4 +53,102 @@ describe("diff comment controls", () => {
       expect(html).toContain("[@media(hover:none)]:group-active/diff-comment:opacity-100");
     });
   }
+});
+
+describe("diff lineAnnotations", () => {
+  const annotations = new Map<number, DiffLineAnnotation[]>([
+    [
+      2,
+      [
+        {
+          id: "mut-survived-1",
+          label: "mutant survived",
+          detail: "< -> <=",
+          tone: "danger",
+          status: "survived",
+          kind: "rel_op",
+          original: "<",
+          mutated: "<=",
+        },
+      ],
+    ],
+    [
+      3,
+      [
+        {
+          id: "mut-timeout-1",
+          label: "mutant timeout",
+          detail: "true -> false",
+          tone: "warning",
+          status: "timeout",
+          kind: "bool_lit",
+          original: "true",
+          mutated: "false",
+        },
+      ],
+    ],
+  ]);
+
+  for (const virtual of [false, true]) {
+    const padding = virtual
+      ? Array.from({ length: DIFF_VIRTUAL_THRESHOLD }, (_, idx) => ({
+          type: "ctx" as const,
+          oldLine: idx + 10,
+          newLine: idx + 10,
+          text: `const pad${idx} = ${idx};`,
+        }))
+      : [];
+    const lines = [
+      { type: "hunk" as const, text: "@@ -1,3 +1,3 @@" },
+      { type: "del" as const, oldLine: 2, text: "if (a < b) {" },
+      { type: "add" as const, newLine: 2, text: "if (a < limit) {" },
+      { type: "add" as const, newLine: 3, text: "  return true;" },
+      ...padding,
+    ];
+
+    for (const mode of ["unified", "split"] as const) {
+      it(`renders adaptive OKLCH badges for matching new lines in ${mode} mode (virtual=${virtual})`, () => {
+        const html = renderToStaticMarkup(
+          <CodeDiffCard
+            filePath="gate/gate.go"
+            lines={lines}
+            additions={2}
+            deletions={1}
+            mode={mode}
+            lineAnnotations={annotations}
+          />,
+        );
+
+        expect(html).toContain('data-has-line-annotation="true"');
+        expect(html).toContain('data-diff-line-annotation="danger"');
+        expect(html).toContain('data-diff-line-annotation="warning"');
+        expect(html).toContain("var(--danger-border)");
+        expect(html).toContain("var(--warning-border)");
+        expect(html).toContain("mutant survived");
+        expect(html).toContain("&lt; -&gt; &lt;=");
+        expect(html).toContain("mutant timeout");
+        expect(html).toContain("true -&gt; false");
+        // Deleted line 2 has no newLine so survived badge renders exactly once.
+        expect(html.match(/data-diff-annotation-status="survived"/g)?.length).toBe(1);
+      });
+    }
+  }
+
+  it("reads file annotations from CodeDiffAnnotationsProvider when lineAnnotations prop is omitted", () => {
+    const byFile = new Map<string, ReadonlyMap<number, readonly DiffLineAnnotation[]>>([
+      ["gate/gate.go", annotations],
+    ]);
+    const html = renderToStaticMarkup(
+      <CodeDiffAnnotationsProvider value={byFile}>
+        <CodeDiffCard
+          filePath="./gate/gate.go"
+          lines={[{ type: "add", newLine: 2, text: "if (a < limit) {" }]}
+          additions={1}
+          deletions={0}
+        />
+      </CodeDiffAnnotationsProvider>,
+    );
+    expect(html).toContain('data-diff-line-annotation="danger"');
+    expect(html).toContain("mutant survived");
+  });
 });
