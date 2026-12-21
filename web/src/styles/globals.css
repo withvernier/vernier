@@ -26,54 +26,54 @@
   --ring: oklch(0.46 0.115 248 / 26%);
 
   /* Refined high-contrast semantic tones */
-  --success-bg: oklch(0.958 0.026 155);
-  --success-border: oklch(0.862 0.058 155);
-  --success-fg: oklch(0.375 0.10 155);
+  --success-bg: color-mix(in oklch, var(--surface) 16%, oklch(0.950 0.030 155) 84%);
+  --success-border: color-mix(in oklch, var(--surface) 14%, oklch(0.844 0.066 155) 86%);
+  --success-fg: oklch(0.375 0.100 155);
 
-  --warning-bg: oklch(0.966 0.034 82);
-  --warning-border: oklch(0.868 0.074 78);
-  --warning-fg: oklch(0.45 0.11 68);
+  --warning-bg: color-mix(in oklch, var(--surface) 16%, oklch(0.958 0.038 78) 84%);
+  --warning-border: color-mix(in oklch, var(--surface) 14%, oklch(0.850 0.082 78) 86%);
+  --warning-fg: oklch(0.445 0.112 76);
 
-  --danger-bg: oklch(0.962 0.026 22);
-  --danger-border: oklch(0.872 0.066 22);
-  --danger-fg: oklch(0.455 0.15 22);
+  --danger-bg: color-mix(in oklch, var(--surface) 16%, oklch(0.954 0.030 22) 84%);
+  --danger-border: color-mix(in oklch, var(--surface) 14%, oklch(0.854 0.074 22) 86%);
+  --danger-fg: oklch(0.450 0.150 22);
 
-  --info-bg: oklch(0.960 0.022 252);
-  --info-border: oklch(0.866 0.052 252);
+  --info-bg: color-mix(in oklch, var(--surface) 16%, oklch(0.952 0.026 252) 84%);
+  --info-border: color-mix(in oklch, var(--surface) 14%, oklch(0.848 0.060 252) 86%);
   --info-fg: oklch(0.415 0.118 252);
 
   /* Semantic Decision Level Color-Coding (L1-L4) */
-  --l1-bg: oklch(0.960 0.026 244);
-  --l1-border: oklch(0.858 0.062 244);
-  --l1-fg: oklch(0.405 0.122 245);
-  --l1-bar: oklch(0.555 0.152 245);
+  --l1-bg: color-mix(in oklch, var(--surface) 16%, oklch(0.952 0.030 248) 84%);
+  --l1-border: color-mix(in oklch, var(--surface) 14%, oklch(0.844 0.068 248) 86%);
+  --l1-fg: oklch(0.405 0.122 248);
+  --l1-bar: oklch(0.555 0.152 248);
 
-  --l2-bg: oklch(0.958 0.028 292);
-  --l2-border: oklch(0.858 0.066 292);
+  --l2-bg: color-mix(in oklch, var(--surface) 16%, oklch(0.950 0.032 292) 84%);
+  --l2-border: color-mix(in oklch, var(--surface) 14%, oklch(0.844 0.074 292) 86%);
   --l2-fg: oklch(0.415 0.135 292);
   --l2-bar: oklch(0.555 0.165 292);
 
-  --l3-bg: oklch(0.966 0.036 80);
-  --l3-border: oklch(0.862 0.078 76);
-  --l3-fg: oklch(0.445 0.114 66);
-  --l3-bar: oklch(0.65 0.15 72);
+  --l3-bg: color-mix(in oklch, var(--surface) 16%, oklch(0.958 0.040 76) 84%);
+  --l3-border: color-mix(in oklch, var(--surface) 14%, oklch(0.846 0.086 76) 86%);
+  --l3-fg: oklch(0.445 0.114 74);
+  --l3-bar: oklch(0.645 0.150 76);
 
-  --l4-bg: oklch(0.958 0.028 156);
-  --l4-border: oklch(0.858 0.062 156);
+  --l4-bg: color-mix(in oklch, var(--surface) 16%, oklch(0.950 0.032 156) 84%);
+  --l4-border: color-mix(in oklch, var(--surface) 14%, oklch(0.844 0.070 156) 86%);
   --l4-fg: oklch(0.375 0.105 156);
-  --l4-bar: oklch(0.55 0.14 156);
+  --l4-bar: oklch(0.550 0.140 156);
 
   /* Architectural C4 Component Layer (drafting slate-teal) */
-  --c4-bg: oklch(0.958 0.016 215);
-  --c4-border: oklch(0.858 0.036 215);
-  --c4-fg: oklch(0.395 0.068 215);
-  --c4-bar: oklch(0.515 0.074 215);
+  --c4-bg: color-mix(in oklch, var(--surface) 16%, oklch(0.950 0.018 214) 84%);
+  --c4-border: color-mix(in oklch, var(--surface) 14%, oklch(0.844 0.042 214) 86%);
+  --c4-fg: oklch(0.395 0.068 214);
+  --c4-bar: oklch(0.515 0.074 214);
 
   /* Diff tones */
-  --diff-add-bg: oklch(0.962 0.030 152);
-  --diff-add-gutter: oklch(0.930 0.046 152);
-  --diff-del-bg: oklch(0.964 0.026 22);
-  --diff-del-gutter: oklch(0.932 0.044 22);
+  --diff-add-bg: color-mix(in oklch, var(--surface) 18%, oklch(0.954 0.032 155) 82%);
+  --diff-add-gutter: color-mix(in oklch, var(--surface) 14%, oklch(0.920 0.050 155) 86%);
+  --diff-del-bg: color-mix(in oklch, var(--surface) 18%, oklch(0.956 0.030 22) 82%);
+  --diff-del-gutter: color-mix(in oklch, var(--surface) 14%, oklch(0.922 0.048 22) 86%);
 
   /* Quiet Luxury Motion Curves */
   --ease-silk: cubic-bezier(0.22, 1, 0.36, 1);
@@ -101,54 +101,54 @@
   --ring: oklch(0.76 0.125 248 / 38%);
 
   /* Clean luminous semantic tones */
-  --success-bg: oklch(0.66 0.155 156 / 14%);
-  --success-border: oklch(0.74 0.145 156 / 32%);
-  --success-fg: oklch(0.835 0.13 156);
+  --success-bg: color-mix(in oklch, var(--surface) 10%, oklch(0.256 0.048 144) 90%);
+  --success-border: color-mix(in oklch, var(--surface) 10%, oklch(0.455 0.088 144) 90%);
+  --success-fg: oklch(0.835 0.130 156);
 
-  --warning-bg: oklch(0.75 0.145 78 / 14%);
-  --warning-border: oklch(0.80 0.135 76 / 34%);
+  --warning-bg: color-mix(in oklch, var(--surface) 6%, oklch(0.262 0.048 78) 94%);
+  --warning-border: color-mix(in oklch, var(--surface) 6%, oklch(0.468 0.086 78) 94%);
   --warning-fg: oklch(0.865 0.125 80);
 
-  --danger-bg: oklch(0.65 0.175 24 / 15%);
-  --danger-border: oklch(0.72 0.165 24 / 34%);
-  --danger-fg: oklch(0.825 0.15 24);
+  --danger-bg: color-mix(in oklch, var(--surface) 10%, oklch(0.258 0.056 38) 90%);
+  --danger-border: color-mix(in oklch, var(--surface) 10%, oklch(0.455 0.102 38) 90%);
+  --danger-fg: oklch(0.825 0.150 24);
 
-  --info-bg: oklch(0.67 0.15 248 / 15%);
-  --info-border: oklch(0.74 0.14 248 / 34%);
-  --info-fg: oklch(0.84 0.12 246);
+  --info-bg: color-mix(in oklch, var(--surface) 10%, oklch(0.258 0.048 247) 90%);
+  --info-border: color-mix(in oklch, var(--surface) 10%, oklch(0.455 0.088 247) 90%);
+  --info-fg: oklch(0.840 0.120 248);
 
   /* Semantic Decision Level Color-Coding (L1-L4 Dark) */
-  --l1-bg: oklch(0.67 0.15 246 / 15%);
-  --l1-border: oklch(0.74 0.14 246 / 34%);
-  --l1-fg: oklch(0.84 0.12 246);
-  --l1-bar: oklch(0.73 0.15 246);
+  --l1-bg: color-mix(in oklch, var(--surface) 10%, oklch(0.258 0.048 247) 90%);
+  --l1-border: color-mix(in oklch, var(--surface) 10%, oklch(0.455 0.088 247) 90%);
+  --l1-fg: oklch(0.840 0.120 248);
+  --l1-bar: oklch(0.730 0.150 248);
 
-  --l2-bg: oklch(0.67 0.155 292 / 15%);
-  --l2-border: oklch(0.74 0.145 292 / 34%);
+  --l2-bg: color-mix(in oklch, var(--surface) 10%, oklch(0.258 0.050 296) 90%);
+  --l2-border: color-mix(in oklch, var(--surface) 10%, oklch(0.455 0.092 296) 90%);
   --l2-fg: oklch(0.845 0.125 292);
-  --l2-bar: oklch(0.73 0.155 292);
+  --l2-bar: oklch(0.730 0.155 292);
 
-  --l3-bg: oklch(0.75 0.145 76 / 14%);
-  --l3-border: oklch(0.80 0.135 74 / 34%);
-  --l3-fg: oklch(0.865 0.125 78);
-  --l3-bar: oklch(0.785 0.145 76);
+  --l3-bg: color-mix(in oklch, var(--surface) 6%, oklch(0.262 0.048 78) 94%);
+  --l3-border: color-mix(in oklch, var(--surface) 6%, oklch(0.468 0.086 78) 94%);
+  --l3-fg: oklch(0.865 0.125 80);
+  --l3-bar: oklch(0.785 0.145 78);
 
-  --l4-bg: oklch(0.66 0.155 156 / 14%);
-  --l4-border: oklch(0.74 0.145 156 / 32%);
-  --l4-fg: oklch(0.835 0.13 156);
-  --l4-bar: oklch(0.73 0.15 156);
+  --l4-bg: color-mix(in oklch, var(--surface) 10%, oklch(0.256 0.048 144) 90%);
+  --l4-border: color-mix(in oklch, var(--surface) 10%, oklch(0.455 0.088 144) 90%);
+  --l4-fg: oklch(0.835 0.130 156);
+  --l4-bar: oklch(0.730 0.150 156);
 
   /* Architectural C4 Component Layer (Drafting Teal) */
-  --c4-bg: oklch(0.68 0.095 210 / 14%);
-  --c4-border: oklch(0.75 0.09 210 / 32%);
-  --c4-fg: oklch(0.835 0.085 210);
-  --c4-bar: oklch(0.72 0.098 210);
+  --c4-bg: color-mix(in oklch, var(--surface) 10%, oklch(0.256 0.036 207) 90%);
+  --c4-border: color-mix(in oklch, var(--surface) 10%, oklch(0.455 0.064 207) 90%);
+  --c4-fg: oklch(0.835 0.085 212);
+  --c4-bar: oklch(0.720 0.098 212);
 
-  /* Airy translucent diff washes */
-  --diff-add-bg: oklch(0.66 0.15 154 / 11%);
-  --diff-add-gutter: oklch(0.66 0.15 154 / 20%);
-  --diff-del-bg: oklch(0.65 0.165 24 / 11%);
-  --diff-del-gutter: oklch(0.65 0.165 24 / 20%);
+  /* Airy surface-infused diff washes */
+  --diff-add-bg: color-mix(in oklch, var(--surface) 12%, oklch(0.238 0.038 142) 88%);
+  --diff-add-gutter: color-mix(in oklch, var(--surface) 10%, oklch(0.278 0.056 144) 90%);
+  --diff-del-bg: color-mix(in oklch, var(--surface) 12%, oklch(0.238 0.044 40) 88%);
+  --diff-del-gutter: color-mix(in oklch, var(--surface) 10%, oklch(0.278 0.064 38) 90%);
 }
 
 @theme inline {
