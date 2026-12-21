@@ -60,7 +60,7 @@ func collectChangedPaths(ctx context.Context, repo gitcheck.Repository, plans []
 			tip = strings.TrimSpace(p.SHA)
 		}
 		stats, err := repo.DiffStats(ctx, p.TargetHead, tip)
-		if err != nil || len(stats.Paths) == 0 {
+		if err != nil {
 			return nil, false
 		}
 		for _, changed := range stats.Paths {
@@ -126,6 +126,48 @@ func buildSuiteID(
 		policy = fmt.Appendf(policy, "/timeout=%d", timeout)
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(policy))
+}
+
+type resolvedSuiteChecks struct {
+	names          []string
+	skippedByPaths []string
+	changedPaths   []string
+	changedKnown   bool
+	hasPathScoped  bool
+}
+
+func resolveSuiteChecks(
+	ctx context.Context,
+	repo gitcheck.Repository,
+	plans []gitcheck.Integration,
+	approved map[string]mergepolicy.Check,
+	candidates []string,
+) (resolvedSuiteChecks, error) {
+	res := resolvedSuiteChecks{
+		names:         candidates,
+		hasPathScoped: HasPathScopedChecks(approved, candidates),
+	}
+	hasProtectedHoldout := HasProtectedHoldoutChecks(approved)
+	if !res.hasPathScoped && !hasProtectedHoldout {
+		return res, nil
+	}
+	res.changedPaths, res.changedKnown = collectChangedPaths(ctx, repo, plans)
+	if hasProtectedHoldout {
+		if !res.changedKnown {
+			return resolvedSuiteChecks{}, deskkit.Problem("Не удалось определить изменённые файлы для проверки целостности защищённых путей holdout/canary.")
+		}
+		if err := CheckHoldoutIntegrity(approved, res.changedPaths); err != nil {
+			return resolvedSuiteChecks{}, err
+		}
+	}
+	if res.hasPathScoped {
+		res.names, res.skippedByPaths = FilterChecksByPaths(approved, candidates, res.changedPaths)
+		if len(res.skippedByPaths) > 0 {
+			slog.DebugContext(ctx, "skipped merge checks by paths",
+				"repo", repo.Key, "skipped_by_paths", res.skippedByPaths, "changed_files", len(res.changedPaths))
+		}
+	}
+	return res, nil
 }
 
 func BuildIntegrationSuite[P any, R any](
@@ -199,39 +241,37 @@ func BuildIntegrationSuite[P any, R any](
 		names = append(names, "*")
 	}
 	names = append(names, PathScopedCheckNames(approved)...)
+	names = append(names, AlwaysRunCheckNames(approved)...)
 	slices.Sort(names)
 	names = slices.Compact(names)
 	candidates := slices.Clone(names)
 
-	var skippedByPaths, changedPaths []string
-	var changedKnown bool
-	hasPathScoped := HasPathScopedChecks(approved, candidates)
-	if hasPathScoped {
-		changedPaths, changedKnown = collectChangedPaths(ctx, repo, plans)
-		names, skippedByPaths = FilterChecksByPaths(approved, candidates, changedPaths)
-		if len(skippedByPaths) > 0 {
-			slog.DebugContext(ctx, "skipped merge checks by paths",
-				"repo", repo.Key, "skipped_by_paths", skippedByPaths, "changed_files", len(changedPaths))
-		}
+	resolved, err := resolveSuiteChecks(ctx, repo, plans, approved, candidates)
+	if err != nil {
+		return Suite{}, err
 	}
-	if len(names) == 0 && len(skippedByPaths) == 0 {
+	if len(resolved.names) == 0 && len(resolved.skippedByPaths) == 0 {
 		if err := verifyDocsOnlyDiff(ctx, repo, plans, missing); err != nil {
 			return Suite{}, err
 		}
 	}
 	commands := []string{diffCmd}
 	scenarios := []string{"git diff --check"}
-	for _, name := range names {
+	for _, name := range resolved.names {
 		commands = append(commands, approved[name].Command)
 		scenarios = append(scenarios, name)
 	}
-	id := buildSuiteID(approved, candidates, names, skippedByPaths, commands, shas, verified, changedPaths, changedKnown, hasPathScoped, targetHead, plans, isBatch, settings.ChecksTimeout)
+	id := buildSuiteID(
+		approved, candidates, resolved.names, resolved.skippedByPaths,
+		commands, shas, verified, resolved.changedPaths, resolved.changedKnown,
+		resolved.hasPathScoped, targetHead, plans, isBatch, settings.ChecksTimeout,
+	)
 	return Suite{
 		Timeout:        settings.ChecksTimeout.Duration(),
 		ID:             id,
 		Commands:       commands,
 		Scenarios:      scenarios,
-		SkippedByPaths: skippedByPaths,
+		SkippedByPaths: resolved.skippedByPaths,
 	}, nil
 }
 
