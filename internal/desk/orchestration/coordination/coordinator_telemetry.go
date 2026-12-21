@@ -22,9 +22,12 @@ type dispatchTelemetry struct {
 	partKey         string
 	profileID       string
 	defaultModel    string
+	worktreePath    string
 	skillSHA        string
 	startedAt       time.Time
 	acc             *coordinator.UsageAccumulator
+	episode         *coordinator.EpisodeRecorder
+	finalEpisode    *coordinator.EpisodeTrace
 	mu              sync.Mutex
 	priorSnapshots  []coordinator.RunLedgerSnapshot
 	autoCompactions atomic.Int32
@@ -77,9 +80,11 @@ func (s *DeskCoordinatorSupervisor) attachDispatchTelemetry(d CoordinatorDispatc
 		partKey:      strings.TrimSpace(d.PartKey),
 		profileID:    strings.TrimSpace(profileID),
 		defaultModel: firstNonEmptyString(d.ProfileID, profile.Binary),
+		worktreePath: strings.TrimSpace(d.WorktreePath),
 		skillSHA:     CurrentSkillSHA(),
 		startedAt:    time.Now().UTC(),
 		acc:          coordinator.NewUsageAccumulator(profile.Parser),
+		episode:      newDispatchEpisodeRecorder(profile, d.WorktreePath),
 	}
 	reg.entries[d.ID] = dt
 	return dt
@@ -159,6 +164,7 @@ func (s *DeskCoordinatorSupervisor) HandleDispatchEvent(
 	if ad != nil {
 		if ad.telemetry != nil {
 			ad.telemetry.acc.Observe(ev)
+			ad.observeEpisodeEvent(ev)
 		}
 		if ledger := ad.currentLedger(); ledger != nil {
 			ledger.Observe(ev)
@@ -167,6 +173,7 @@ func (s *DeskCoordinatorSupervisor) HandleDispatchEvent(
 				profileID, model = ad.telemetry.profileID, ad.telemetry.defaultModel
 			}
 			dec := ledger.EvaluateRot(s.rotConfigForProfile(profileID, model))
+			ad.observeEpisodeRot(dec)
 			if dec.Level == coordinator.RotLevelCompact || dec.Level == coordinator.RotLevelAbort {
 				s.handleDispatchRotDecision(ad, ledger, dec)
 			}
@@ -192,6 +199,9 @@ func (s *DeskCoordinatorSupervisor) recordDispatchSkillSHA(ctx context.Context, 
 }
 
 func (s *DeskCoordinatorSupervisor) FinalizeDispatchTelemetry(ad *ActiveDispatch, res coordinator.RunResult, status, errMsg string) {
+	if ad != nil {
+		ad.finalizeEpisodeBestEffort(context.Background())
+	}
 	if s == nil || s.app == nil || s.app.DB == nil || ad == nil {
 		return
 	}

@@ -56,14 +56,15 @@ type TokenUsage struct {
 
 // ToolEvent carries normalized structured metadata for a tool invocation or result.
 type ToolEvent struct {
-	CallID   string   `json:"call_id,omitempty"`
-	Action   string   `json:"action,omitempty"` // "read" | "write" | "exec" | "search" | "other"
-	ToolName string   `json:"tool_name,omitempty"`
-	Paths    []string `json:"paths,omitempty"`
-	Command  string   `json:"command,omitempty"`
-	ExitCode *int     `json:"exit_code,omitempty"`
-	Denied   bool     `json:"denied,omitempty"`
-	DenyCode string   `json:"deny_code,omitempty"`
+	CallID        string             `json:"call_id,omitempty"`
+	Action        string             `json:"action,omitempty"` // "read" | "write" | "exec" | "search" | "other"
+	ToolName      string             `json:"tool_name,omitempty"`
+	Paths         []string           `json:"paths,omitempty"`
+	Command       string             `json:"command,omitempty"`
+	ExitCode      *int               `json:"exit_code,omitempty"`
+	Denied        bool               `json:"denied,omitempty"`
+	DenyCode      string             `json:"deny_code,omitempty"`
+	FailureDigest *TestFailureDigest `json:"failure_digest,omitempty"`
 }
 
 // ParsedEvent is a normalized event extracted from a single stdout/stderr line.
@@ -91,13 +92,31 @@ type LineParser interface {
 	ParseLine(stream StreamKind, line string) ParsedEvent
 }
 
+type multiEventLineParser interface {
+	ParseLineMulti(stream StreamKind, line string) []ParsedEvent
+}
+
+// ParseLineEvents parses one line into one or more normalized events,
+// preserving parallel tool_use and tool_result blocks when supported by parser.
+func ParseLineEvents(parser LineParser, stream StreamKind, line string) []ParsedEvent {
+	if parser == nil {
+		parser = textLineParser{}
+	}
+	if mp, ok := parser.(multiEventLineParser); ok {
+		if evs := mp.ParseLineMulti(stream, line); len(evs) > 0 {
+			return evs
+		}
+	}
+	return []ParsedEvent{parser.ParseLine(stream, line)}
+}
+
 // NewLineParser returns the parser matching a RunnerProfile.Parser or profile ID.
 func NewLineParser(name string) LineParser {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case ParserCodexJSONL, "codex":
 		return codexJSONLParser{}
 	case ParserClaudeJSONL, "claude", "agy":
-		return claudeJSONLParser{}
+		return claudeJSONLParser{state: newClaudeParserState()}
 	default:
 		return textLineParser{}
 	}
@@ -119,14 +138,15 @@ func ScanStream(r io.Reader, stream StreamKind, parser LineParser, maxLineBytes 
 		line, overflow, err := readBoundedLine(br, maxLineBytes)
 		if len(line) > 0 || overflow != nil {
 			cleaned := strings.TrimRight(line, "\r\n")
-			var ev ParsedEvent
 			if overflow != nil {
-				ev = overflow.event(parser, stream, cleaned+" [truncated]")
-			} else {
-				ev = parser.ParseLine(stream, cleaned)
-			}
-			if onEvent != nil {
-				onEvent(ev)
+				ev := overflow.event(parser, stream, cleaned+" [truncated]")
+				if onEvent != nil {
+					onEvent(ev)
+				}
+			} else if onEvent != nil {
+				for _, ev := range ParseLineEvents(parser, stream, cleaned) {
+					onEvent(ev)
+				}
 			}
 		}
 		if err != nil {
@@ -288,18 +308,28 @@ func parseCodexItemEvent(ev *ParsedEvent, evType string, obj map[string]any) {
 	}
 }
 
-type claudeJSONLParser struct{}
+type claudeJSONLParser struct {
+	state *claudeParserState
+}
 
-func (claudeJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent {
+func (p claudeJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent {
+	evs := p.ParseLineMulti(stream, line)
+	if len(evs) == 0 {
+		return textLineParser{}.ParseLine(stream, line)
+	}
+	return evs[0]
+}
+
+func (p claudeJSONLParser) ParseLineMulti(stream StreamKind, line string) []ParsedEvent {
 	trimmed := strings.TrimSpace(line)
 	if !strings.HasPrefix(trimmed, "{") {
-		return textLineParser{}.ParseLine(stream, line)
+		return []ParsedEvent{textLineParser{}.ParseLine(stream, line)}
 	}
 	var obj map[string]any
 	if err := json.Unmarshal([]byte(trimmed), &obj); err != nil || obj == nil {
 		ev := textLineParser{}.ParseLine(stream, line)
 		ev.responseErr = errResponseMalformed
-		return ev
+		return []ParsedEvent{ev}
 	}
 	evType := strings.ToLower(stringField(obj, "type"))
 	if evType == "" {
@@ -311,7 +341,7 @@ func (claudeJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent {
 		case mapField(obj, "result") != nil:
 			evType = "result"
 		default:
-			return textLineParser{}.ParseLine(stream, line)
+			return []ParsedEvent{textLineParser{}.ParseLine(stream, line)}
 		}
 	}
 	ev := ParsedEvent{
@@ -332,13 +362,13 @@ func (claudeJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent {
 		ev.Model = model
 		ev.Summary = truncateSummary(strings.TrimSpace(fmt.Sprintf("init %s", model)))
 	case "step_update":
-		parseAgyStepUpdate(&ev, obj)
+		parseAgyStepUpdate(&ev, obj, p.state)
 	case "stream_event":
 		parseClaudeStreamEvent(&ev, obj)
 	case "assistant":
-		parseClaudeAssistantEvent(&ev, obj)
+		return parseClaudeAssistantEvents(ev, obj, p.state)
 	case "user":
-		parseClaudeUserEvent(&ev, obj)
+		return parseClaudeUserEvents(ev, obj, p.state)
 	case "result":
 		resObj := mapField(obj, "result")
 		ev.Done = true
@@ -368,7 +398,7 @@ func (claudeJSONLParser) ParseLine(stream StreamKind, line string) ParsedEvent {
 	default:
 		ev.Summary = truncateSummary(firstNonEmpty(stringField(obj, "message"), evType))
 	}
-	return ev
+	return []ParsedEvent{ev}
 }
 
 func extractSessionID(obj map[string]any) string {

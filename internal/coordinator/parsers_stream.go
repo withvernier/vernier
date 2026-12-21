@@ -52,76 +52,7 @@ func parseClaudeStreamEvent(ev *ParsedEvent, obj map[string]any) {
 	ev.Summary = truncateSummary(firstNonEmpty(innerType, "stream_event"))
 }
 
-func parseClaudeAssistantEvent(ev *ParsedEvent, obj map[string]any) {
-	msg := mapField(obj, "message")
-	ev.Model = firstNonEmpty(stringField(msg, "model"), stringField(obj, "model"))
-	ev.Usage = extractTokenUsage(msg)
-	if ev.Usage != nil {
-		ev.Usage.MessageID = stringField(msg, "id")
-		ev.Usage.Cumulative = false
-		ev.Usage.Model = firstNonEmpty(ev.Usage.Model, ev.Model)
-	}
-	blocks := sliceField(msg, "content")
-	var texts, rawTexts []string
-	for _, b := range blocks {
-		bm, ok := b.(map[string]any)
-		if !ok {
-			continue
-		}
-		switch strings.ToLower(stringField(bm, "type")) {
-		case "tool_use":
-			ev.Kind = EventToolStart
-			ev.ToolName = stringField(bm, "name")
-			input := mapField(bm, "input")
-			ev.Tool = &ToolEvent{
-				CallID:   stringField(bm, "id"),
-				Action:   normalizeToolAction(ev.ToolName),
-				ToolName: ev.ToolName,
-				Paths:    extractToolPathsFromMap(input),
-				Command:  extractToolCommandFromMap(input),
-			}
-			ev.Summary = truncateSummary("tool: " + firstNonEmpty(ev.ToolName, "unknown"))
-			return
-		case "text":
-			if t := rawStringField(bm, "text"); t != "" {
-				rawTexts = append(rawTexts, t)
-				if trimmed := strings.TrimSpace(t); trimmed != "" {
-					texts = append(texts, trimmed)
-				}
-			}
-		}
-	}
-	ev.Kind = EventText
-	ev.Delta = strings.Join(rawTexts, "")
-	ev.Summary = truncateSummary(firstNonEmpty(strings.Join(texts, " "), "assistant"))
-}
-
-func parseClaudeUserEvent(ev *ParsedEvent, obj map[string]any) {
-	msg := mapField(obj, "message")
-	for _, b := range sliceField(msg, "content") {
-		bm, ok := b.(map[string]any)
-		if !ok {
-			continue
-		}
-		if strings.EqualFold(stringField(bm, "type"), "tool_result") {
-			ev.Kind = EventToolEnd
-			ev.IsError = boolField(bm, "is_error")
-			contentText := extractToolResultText(bm)
-			denied, denyCode := detectToolDeny(ev.IsError, contentText)
-			ev.Tool = &ToolEvent{
-				CallID:   stringField(bm, "tool_use_id"),
-				Denied:   denied,
-				DenyCode: denyCode,
-			}
-			ev.Summary = truncateSummary(firstNonEmpty(contentText, "tool_result"))
-			return
-		}
-	}
-	ev.Kind = EventProgress
-	ev.Summary = "user"
-}
-
-func parseAgyStepUpdate(ev *ParsedEvent, obj map[string]any) {
+func parseAgyStepUpdate(ev *ParsedEvent, obj map[string]any, state *claudeParserState) {
 	nested := mapField(obj, "step_update")
 	su := nested
 	if su == nil {
@@ -147,14 +78,14 @@ func parseAgyStepUpdate(ev *ParsedEvent, obj map[string]any) {
 	}
 	stepType := strings.ToLower(firstNonEmpty(stringField(su, "step_type"), stringField(su, "stepType")))
 	if stepType == "tool" {
-		parseAgyToolStep(ev, su, stepIdx, hasStepIdx)
+		parseAgyToolStep(ev, su, stepIdx, hasStepIdx, state)
 		return
 	}
 	step := firstNonEmpty(stringField(obj, "status"), stringField(obj, "step"), stringField(su, "status"), stringField(su, "step"), stringField(su, "state"), stepType)
 	ev.Summary = truncateSummary(strings.TrimSpace(fmt.Sprintf("step_update %s", step)))
 }
 
-func parseAgyToolStep(ev *ParsedEvent, su map[string]any, stepIdx int64, hasStepIdx bool) {
+func parseAgyToolStep(ev *ParsedEvent, su map[string]any, stepIdx int64, hasStepIdx bool, state *claudeParserState) {
 	toolInfo := firstMapField(su, "tool_info", "toolInfo")
 	toolName := firstNonEmpty(stringField(su, "tool_name"), stringField(su, "toolName"), stringField(toolInfo, "tool_name"), stringField(toolInfo, "name"))
 	callID := firstNonEmpty(stringField(su, "tool_call_id"), stringField(su, "call_id"), stringField(toolInfo, "call_id"), stringField(toolInfo, "id"))
@@ -165,7 +96,7 @@ func parseAgyToolStep(ev *ParsedEvent, su map[string]any, stepIdx int64, hasStep
 	if params == nil {
 		params = firstMapField(su, "parameters", "args", "input")
 	}
-	state := strings.ToUpper(firstNonEmpty(stringField(su, "state"), stringField(su, "status")))
+	stateStr := strings.ToUpper(firstNonEmpty(stringField(su, "state"), stringField(su, "status")))
 	te := &ToolEvent{
 		CallID: callID, Action: normalizeToolAction(toolName), ToolName: toolName,
 		Paths: extractToolPathsFromMap(params), Command: extractToolCommandFromMap(params),
@@ -174,9 +105,10 @@ func parseAgyToolStep(ev *ParsedEvent, su map[string]any, stepIdx int64, hasStep
 		c := int(code)
 		te.ExitCode = &c
 	}
-	switch state {
+	switch stateStr {
 	case "ACTIVE", "RUNNING", "PENDING", "STARTED":
 		ev.Kind = EventToolStart
+		state.rememberCommand(callID, te.Command)
 	case "DONE", "COMPLETED", "SUCCESS":
 		ev.Kind = EventToolEnd
 	case "ERROR", "FAILED", "CANCELLED", "DENIED", "REJECTED":
@@ -187,14 +119,21 @@ func parseAgyToolStep(ev *ParsedEvent, su map[string]any, stepIdx int64, hasStep
 	if te.ExitCode != nil && *te.ExitCode != 0 {
 		ev.IsError = true
 	}
+	rawOutput := firstNonEmptyRaw(rawStringField(toolInfo, "output"), rawStringField(toolInfo, "error"), rawStringField(su, "error"))
 	errText := firstNonEmpty(stringField(su, "error"), stringField(toolInfo, "error"), stringField(toolInfo, "output"))
-	if state == "DENIED" || state == "REJECTED" {
-		te.Denied, te.DenyCode = true, strings.ToLower(state)
+	if stateStr == "DENIED" || stateStr == "REJECTED" {
+		te.Denied, te.DenyCode = true, strings.ToLower(stateStr)
 	} else if denied, denyCode := detectToolDeny(ev.IsError, errText); denied {
 		te.Denied, te.DenyCode = true, denyCode
 	}
+	if ev.Kind == EventToolEnd {
+		cmd := firstNonEmpty(te.Command, state.popCommand(callID))
+		if ev.IsError && !te.Denied && IsTestCommand(cmd) {
+			te.FailureDigest = ExtractTestFailureDigest(rawOutput, te.ExitCode)
+		}
+	}
 	ev.ToolName, ev.Tool = toolName, te
-	ev.Summary = truncateSummary(strings.TrimSpace("tool: " + firstNonEmpty(toolName, state, "tool")))
+	ev.Summary = truncateSummary(strings.TrimSpace("tool: " + firstNonEmpty(toolName, stateStr, "tool")))
 }
 
 func extractAgyExitCode(su, toolInfo map[string]any) (int64, bool) {
@@ -238,6 +177,7 @@ func parseCodexToolItem(ev *ParsedEvent, evType, itemType string, item map[strin
 	switch evType {
 	case "item.completed":
 		ev.Kind = EventToolEnd
+		rawOut := firstNonEmptyRaw(rawStringField(item, "aggregated_output"), rawStringField(item, "error"))
 		if code, ok := intField(item, "exit_code"); ok {
 			c := int(code)
 			te.ExitCode = &c
@@ -247,6 +187,8 @@ func parseCodexToolItem(ev *ParsedEvent, evType, itemType string, item map[strin
 				if denied, denyCode := detectToolDeny(true, firstNonEmpty(stringField(item, "aggregated_output"), stringField(item, "error"))); denied {
 					te.Denied = true
 					te.DenyCode = denyCode
+				} else if IsTestCommand(te.Command) {
+					te.FailureDigest = ExtractTestFailureDigest(rawOut, te.ExitCode)
 				}
 				return
 			}
@@ -256,6 +198,8 @@ func parseCodexToolItem(ev *ParsedEvent, evType, itemType string, item map[strin
 			if denied, denyCode := detectToolDeny(true, firstNonEmpty(stringField(item, "aggregated_output"), stringField(item, "error"))); denied {
 				te.Denied = true
 				te.DenyCode = denyCode
+			} else if IsTestCommand(te.Command) {
+				te.FailureDigest = ExtractTestFailureDigest(rawOut, te.ExitCode)
 			}
 		}
 	case "item.updated":

@@ -371,3 +371,115 @@ func TestStructuredToolEventsAcrossAgyClaudeAndCodex(t *testing.T) {
 		t.Fatalf("unexpected codex command_execution tool event: %+v tool=%+v", evCmd, evCmd.Tool)
 	}
 }
+
+func TestClaudeParallelToolUseAndToolResultPreservedInScanStream(t *testing.T) {
+	t.Parallel()
+	stream := strings.Join([]string{
+		`{"type":"assistant","message":{"id":"m-par-1","model":"claude-sonnet-4","usage":{"input_tokens":500,"output_tokens":90},"content":[{"type":"text","text":"reading two files"},{"type":"tool_use","id":"tu_a","name":"Read","input":{"file_path":"internal/a.go"}},{"type":"tool_use","id":"tu_b","name":"Bash","input":{"command":"go test ./internal/coordinator/..."}}]}}`,
+		`{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"tu_a","is_error":false,"content":"package coordinator"},{"type":"tool_result","tool_use_id":"tu_b","is_error":true,"content":"--- FAIL: TestAlpha (0.01s)\n    alpha_test.go:19: want 2 got 1\nFAIL\tvernier/internal/coordinator\t0.04s\nexit status 1"}]}}`,
+	}, "\n")
+
+	var events []ParsedEvent
+	err := ScanStream(strings.NewReader(stream), StreamStdout, NewLineParser(ParserClaudeJSONL), DefaultMaxLineBytes, func(ev ParsedEvent) {
+		events = append(events, ev)
+	})
+	if err != nil {
+		t.Fatalf("ScanStream: %v", err)
+	}
+	if len(events) != 4 {
+		t.Fatalf("expected 4 events from 2 parallel assistant/user lines, got %d: %+v", len(events), events)
+	}
+	if events[0].Kind != EventToolStart || events[0].Tool == nil || events[0].Tool.CallID != "tu_a" || events[0].Usage == nil || events[0].Usage.InputTokens != 500 {
+		t.Fatalf("unexpected first tool_use event: %+v", events[0])
+	}
+	if events[1].Kind != EventToolStart || events[1].Tool == nil || events[1].Tool.CallID != "tu_b" || events[1].Usage != nil {
+		t.Fatalf("second parallel tool_use must preserve CallID without duplicating usage: %+v", events[1])
+	}
+	if events[2].Kind != EventToolEnd || events[2].IsError || events[2].Tool == nil || events[2].Tool.CallID != "tu_a" || events[2].Tool.FailureDigest != nil {
+		t.Fatalf("unexpected first tool_result: %+v", events[2])
+	}
+	d := events[3].Tool.FailureDigest
+	if events[3].Kind != EventToolEnd || !events[3].IsError || events[3].Tool.CallID != "tu_b" || d == nil {
+		t.Fatalf("expected failure digest on failed test tool_result, got %+v tool=%+v", events[3], events[3].Tool)
+	}
+	if d.FailureKind != FailureKindAssertion || len(d.FailedTests) != 1 || d.FailedTests[0] != "TestAlpha" || len(d.Packages) != 1 || d.Packages[0] != "vernier/internal/coordinator" || d.ExitCode == nil || *d.ExitCode != 1 {
+		t.Fatalf("unexpected failure digest: %+v", d)
+	}
+}
+
+func TestFailureDigestAcrossProvidersAndTailExtraction(t *testing.T) {
+	t.Parallel()
+	// Codex failed test command extracts digest from aggregated_output tail.
+	xp := NewLineParser(ParserCodexJSONL)
+	bigPrefix := strings.Repeat("ok noise line\n", 2000)
+	codexLine := `{"type":"item.completed","item":{"id":"cmd_t1","type":"command_execution","command":"go test ./internal/foo","exit_code":2,"aggregated_output":"` + strings.ReplaceAll(bigPrefix, "\n", `\n`) + `panic: runtime error: invalid memory address or nil pointer dereference\nFAIL\tvernier/internal/foo\t0.02s"}}`
+	evCodex := xp.ParseLine(StreamStdout, codexLine)
+	if evCodex.Tool == nil || evCodex.Tool.FailureDigest == nil {
+		t.Fatalf("expected codex failure digest, got %+v", evCodex.Tool)
+	}
+	if evCodex.Tool.FailureDigest.FailureKind != FailureKindPanic || evCodex.Tool.FailureDigest.ExitCode == nil || *evCodex.Tool.FailureDigest.ExitCode != 2 {
+		t.Fatalf("unexpected codex panic digest: %+v", evCodex.Tool.FailureDigest)
+	}
+	if len(evCodex.Tool.FailureDigest.ErrorAnchor) > maxFailureAnchorBytes {
+		t.Fatalf("error anchor exceeds 160 bytes: %d", len(evCodex.Tool.FailureDigest.ErrorAnchor))
+	}
+
+	// Non-test command must NOT produce FailureDigest.
+	evNonTest := xp.ParseLine(StreamStdout, `{"type":"item.completed","item":{"id":"cmd_nt","type":"command_execution","command":"git status","exit_code":1,"aggregated_output":"fatal: not a git repo"}}`)
+	if evNonTest.Tool == nil || evNonTest.Tool.FailureDigest != nil {
+		t.Fatalf("non-test command must not produce FailureDigest: %+v", evNonTest.Tool)
+	}
+
+	// Agy step_update failed test command extracts build_error digest from toolInfo.output.
+	cp := NewLineParser("agy")
+	cp.ParseLine(StreamStdout, `{"step_update":{"step_index":10,"step_type":"tool","state":"ACTIVE","tool_name":"run_command","tool_info":{"parameters":{"CommandLine":"go test ./internal/bar"}}}}`)
+	evAgy := cp.ParseLine(StreamStdout, `{"step_update":{"step_index":10,"step_type":"tool","state":"ERROR","tool_name":"run_command","tool_info":{"exit_code":1,"output":"# vernier/internal/bar\ninternal/bar/x.go:12:4: undefined: missingSym\nFAIL\tvernier/internal/bar [build failed]"}}}`)
+	if evAgy.Tool == nil || evAgy.Tool.FailureDigest == nil {
+		t.Fatalf("expected agy failure digest, got %+v", evAgy.Tool)
+	}
+	if evAgy.Tool.FailureDigest.FailureKind != FailureKindBuildError || len(evAgy.Tool.FailureDigest.Packages) != 1 || evAgy.Tool.FailureDigest.Packages[0] != "vernier/internal/bar" {
+		t.Fatalf("unexpected agy build_error digest: %+v", evAgy.Tool.FailureDigest)
+	}
+
+	// Direct ExtractTestFailureDigest checks timeout + cap of 5 failed test names + 160B anchor.
+	var manyTests strings.Builder
+	for i := 1; i <= 8; i++ {
+		manyTests.WriteString("--- FAIL: TestCase")
+		manyTests.WriteByte(byte('0' + i))
+		manyTests.WriteString(" (0.00s)\n")
+	}
+	manyTests.WriteString("    case_test.go:10: " + strings.Repeat("long-detail-", 30) + "\n")
+	dMany := ExtractTestFailureDigest(manyTests.String(), nil)
+	if dMany.FailureKind != FailureKindAssertion || len(dMany.FailedTests) != 5 || len(dMany.ErrorAnchor) > maxFailureAnchorBytes {
+		t.Fatalf("unexpected bounded assertion digest: %+v", dMany)
+	}
+	dTimeout := ExtractTestFailureDigest("panic: test timed out after 30s\nFAIL\tpkg/x", nil)
+	if dTimeout.FailureKind != FailureKindTimeout {
+		t.Fatalf("expected timeout failure kind, got %+v", dTimeout)
+	}
+}
+
+func TestExtractGitRevertTargets(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		cmd  string
+		want []string
+	}{
+		{"git restore internal/a.go internal/b.go", []string{"internal/a.go", "internal/b.go"}},
+		{"git restore --source=HEAD -- internal/c.go", []string{"internal/c.go"}},
+		{"git restore --staged internal/a.go", nil},
+		{"git restore --staged --worktree internal/a.go", []string{"internal/a.go"}},
+		{"git checkout -- internal/x.go internal/y.go", []string{"internal/x.go", "internal/y.go"}},
+		{"git checkout HEAD -- internal/z.go", []string{"internal/z.go"}},
+		{"git checkout -b feat/new", nil},
+		{"git -C /repo reset --hard HEAD~1", []string{"."}},
+		{"git reset --soft HEAD~1", nil},
+		{"go test ./... && git restore a.go", []string{"a.go"}},
+	}
+	for _, tc := range cases {
+		got := ExtractGitRevertTargets(tc.cmd)
+		if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+			t.Errorf("ExtractGitRevertTargets(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
