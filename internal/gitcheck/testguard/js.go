@@ -19,6 +19,13 @@ func isIgnoredJSLiteralOrComment(nodeType string) bool {
 	}
 }
 
+type jsTestAnalyzer struct {
+	lang       *gotreesitter.Language
+	src        []byte
+	result     map[string]testFuncSummary
+	nameCounts map[string]int
+}
+
 func analyzeJSTestSource(kind testLang, filename string, src []byte) (map[string]testFuncSummary, error) {
 	result := map[string]testFuncSummary{}
 	if len(strings.TrimSpace(string(src))) == 0 {
@@ -30,74 +37,101 @@ func analyzeJSTestSource(kind testLang, filename string, src []byte) (map[string
 	}
 	defer tree.Release()
 
-	nameCounts := map[string]int{}
-
-	var walkTop func(node *gotreesitter.Node, suites []string, inheritedSkipLine int)
-	walkTop = func(node *gotreesitter.Node, suites []string, inheritedSkipLine int) {
-		if node == nil {
-			return
-		}
-		nt := node.Type(lang)
-		if isIgnoredJSLiteralOrComment(nt) {
-			return
-		}
-		if nt == "call_expression" {
-			fnNode := node.ChildByFieldName("function", lang)
-			argsNode := node.ChildByFieldName("arguments", lang)
-			parts, _ := extractJSCallChain(fnNode, lang, src)
-			if len(parts) > 0 {
-				if isJSDescribeCall(parts) {
-					suiteName, bodyNode := extractJSSuiteArgs(argsNode, lang, src)
-					if bodyNode != nil {
-						nextSuites := suites
-						if suiteName != "" {
-							nextSuites = append(append([]string(nil), suites...), suiteName)
-						}
-						skipLine := inheritedSkipLine
-						if isJSSkippedSuite(parts) && skipLine == 0 {
-							skipLine = nodeLine(node)
-						}
-						walkTop(bodyNode, nextSuites, skipLine)
-						return
-					}
-				}
-				if isJSTestCall(parts) {
-					testName, bodyNode, hasName := extractJSTestArgs(argsNode, lang, src)
-					isTodo := slices.Contains(parts[1:], "todo")
-					if hasName && (bodyNode != nil || isTodo || isJSSkippedTest(parts)) {
-						fullName := testName
-						if len(suites) > 0 {
-							fullName = strings.Join(suites, " > ") + " > " + testName
-						}
-						var skipLines []int
-						if inheritedSkipLine > 0 {
-							skipLines = append(skipLines, inheritedSkipLine)
-						}
-						if isJSSkippedTest(parts) {
-							skipLines = append(skipLines, nodeLine(node))
-						}
-						assertions := 0
-						bodyHash := ""
-						if bodyNode != nil {
-							bodyAssertions, bodySkips := inspectJSTestBody(bodyNode, lang, src)
-							assertions = bodyAssertions
-							skipLines = append(skipLines, bodySkips...)
-							bodyHash = hashTreeSitterBody(bodyNode, lang, src)
-						}
-						registerTestSummary(result, nameCounts, fullName, nodeLine(node), assertions, skipLines, bodyHash)
-						return
-					}
-				}
-			}
-		}
-
-		for i := range node.NamedChildCount() {
-			walkTop(node.NamedChild(i), suites, inheritedSkipLine)
-		}
+	analyzer := &jsTestAnalyzer{
+		lang:       lang,
+		src:        src,
+		result:     result,
+		nameCounts: map[string]int{},
 	}
-
-	walkTop(tree.RootNode(), nil, 0)
+	analyzer.walk(tree.RootNode(), nil, 0)
 	return result, nil
+}
+
+func (a *jsTestAnalyzer) walk(node *gotreesitter.Node, suites []string, inheritedSkipLine int) {
+	if node == nil {
+		return
+	}
+	nt := node.Type(a.lang)
+	if isIgnoredJSLiteralOrComment(nt) {
+		return
+	}
+	if nt == "call_expression" && a.handleCall(node, suites, inheritedSkipLine) {
+		return
+	}
+	for i := range node.NamedChildCount() {
+		a.walk(node.NamedChild(i), suites, inheritedSkipLine)
+	}
+}
+
+func (a *jsTestAnalyzer) handleCall(node *gotreesitter.Node, suites []string, inheritedSkipLine int) bool {
+	fnNode := node.ChildByFieldName("function", a.lang)
+	argsNode := node.ChildByFieldName("arguments", a.lang)
+	parts, _ := extractJSCallChain(fnNode, a.lang, a.src)
+	if len(parts) == 0 {
+		return false
+	}
+	if isJSDescribeCall(parts) {
+		return a.handleDescribeCall(node, argsNode, parts, suites, inheritedSkipLine)
+	}
+	if isJSTestCall(parts) {
+		return a.handleTestCall(node, argsNode, parts, suites, inheritedSkipLine)
+	}
+	return false
+}
+
+func (a *jsTestAnalyzer) handleDescribeCall(
+	node, argsNode *gotreesitter.Node,
+	parts, suites []string,
+	inheritedSkipLine int,
+) bool {
+	suiteName, bodyNode := extractJSSuiteArgs(argsNode, a.lang, a.src)
+	if bodyNode == nil {
+		return false
+	}
+	nextSuites := suites
+	if suiteName != "" {
+		nextSuites = append(append([]string(nil), suites...), suiteName)
+	}
+	skipLine := inheritedSkipLine
+	if isJSSkippedSuite(parts) && skipLine == 0 {
+		skipLine = nodeLine(node)
+	}
+	a.walk(bodyNode, nextSuites, skipLine)
+	return true
+}
+
+func (a *jsTestAnalyzer) handleTestCall(
+	node, argsNode *gotreesitter.Node,
+	parts, suites []string,
+	inheritedSkipLine int,
+) bool {
+	testName, bodyNode, hasName := extractJSTestArgs(argsNode, a.lang, a.src)
+	isTodo := slices.Contains(parts[1:], "todo")
+	skipped := isJSSkippedTest(parts)
+	if !hasName || (bodyNode == nil && !isTodo && !skipped) {
+		return false
+	}
+	fullName := testName
+	if len(suites) > 0 {
+		fullName = strings.Join(suites, " > ") + " > " + testName
+	}
+	var skipLines []int
+	if inheritedSkipLine > 0 {
+		skipLines = append(skipLines, inheritedSkipLine)
+	}
+	if skipped {
+		skipLines = append(skipLines, nodeLine(node))
+	}
+	assertions := 0
+	bodyHash := ""
+	if bodyNode != nil {
+		bodyAssertions, bodySkips := inspectJSTestBody(bodyNode, a.lang, a.src)
+		assertions = bodyAssertions
+		skipLines = append(skipLines, bodySkips...)
+		bodyHash = hashTreeSitterBody(bodyNode, a.lang, a.src)
+	}
+	registerTestSummary(a.result, a.nameCounts, fullName, nodeLine(node), assertions, skipLines, bodyHash)
+	return true
 }
 
 func extractJSCallChain(node *gotreesitter.Node, lang *gotreesitter.Language, src []byte) ([]string, bool) {

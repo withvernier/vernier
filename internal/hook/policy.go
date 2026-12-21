@@ -1,7 +1,6 @@
 package hook
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"path"
@@ -151,101 +150,124 @@ var (
 // EvaluatePreToolPolicy evaluates a shell command against phase-aware PreToolUse
 // security invariants using a strict fail-closed model.
 func EvaluatePreToolPolicy(in PolicyInput) PolicyDecision {
-	switch in.Phase {
+	if dec, denied := validatePolicyPhase(in.Phase); denied {
+		return dec
+	}
+	unwrapped, dec, denied := parseAndUnwrapCommand(in.Command)
+	if denied {
+		return dec
+	}
+	// Invariant 1: Reject dynamic command names and shell bypass builtins fail-closed.
+	if dec, denied := checkDynamicCommands(unwrapped); denied {
+		return dec
+	}
+	// Invariant 2: Unconditionally deny sensitive file access and embedded secrets in ALL phases.
+	if dec, denied := checkUnwrappedSecrets(in.Command, unwrapped); denied {
+		return dec
+	}
+	// Invariant 2b: Unconditionally protect harness perimeter (operator ctx commands,
+	// bypass env vars, and harness config/rules/skills/.git/hooks files) in ALL phases.
+	if dec, denied := checkUnwrappedHarnessPerimeter(in.Command, unwrapped); denied {
+		return dec
+	}
+	// Invariant 2c: Chief Coordinator role (VRN_COORDINATOR_ROLE=chief) is strictly read-only fail-closed in all phases.
+	if isChiefCoordinatorRole(in.CoordinatorRole) {
+		return evaluateChiefPolicy(unwrapped)
+	}
+	// Invariant 3: Phases spec and review allow strictly read-only commands and vrn-agent.
+	if in.Phase == PhaseSpec || in.Phase == PhaseReview {
+		return evaluateReadOnlyPhasePolicy(in.Phase, unwrapped)
+	}
+	// Invariant 4: Phase implement protects contract paths and enforces AllowedPaths write scope.
+	return evaluateImplementPhasePolicy(unwrapped, in.WorkDir, in.AllowedPaths)
+}
+
+func validatePolicyPhase(phase Phase) (PolicyDecision, bool) {
+	switch phase {
 	case PhaseSpec, PhaseReview, PhaseImplement:
+		return PolicyDecision{}, false
 	default:
-		return deny(RuleInvalidPhase, fmt.Sprintf("unknown phase %q", in.Phase))
+		return deny(RuleInvalidPhase, fmt.Sprintf("unknown phase %q", phase)), true
 	}
+}
 
-	if strings.TrimSpace(in.Command) == "" {
-		return deny(RuleInvalidCommand, "empty shell command")
+func parseAndUnwrapCommand(rawCmd string) ([]ShellCommand, PolicyDecision, bool) {
+	if strings.TrimSpace(rawCmd) == "" {
+		return nil, deny(RuleInvalidCommand, "empty shell command"), true
 	}
-
-	parsed, err := TokenizeShell(in.Command)
+	parsed, err := TokenizeShell(rawCmd)
 	if err != nil {
-		return deny(RuleInvalidCommand, err.Error())
+		return nil, deny(RuleInvalidCommand, err.Error()), true
 	}
 	if len(parsed) == 0 {
-		return deny(RuleInvalidCommand, "no command parsed")
+		return nil, deny(RuleInvalidCommand, "no command parsed"), true
 	}
-
 	unwrapped := make([]ShellCommand, 0, len(parsed))
 	for _, cmd := range parsed {
 		expanded, err := UnwrapCommand(cmd)
 		if err != nil {
-			return deny(RuleInvalidCommand, err.Error())
+			return nil, deny(RuleInvalidCommand, err.Error()), true
 		}
 		unwrapped = append(unwrapped, expanded...)
 	}
 	if len(unwrapped) == 0 {
-		return deny(RuleInvalidCommand, "no command after unwrapping")
+		return nil, deny(RuleInvalidCommand, "no command after unwrapping"), true
 	}
+	return unwrapped, PolicyDecision{}, false
+}
 
-	// Invariant 1: Reject dynamic command names and shell bypass builtins fail-closed.
+func checkDynamicCommands(unwrapped []ShellCommand) (PolicyDecision, bool) {
 	for _, cmd := range unwrapped {
 		if len(cmd.Args) == 0 {
 			continue
 		}
 		prog := cmd.Args[0]
 		if strings.ContainsAny(prog, "$`") {
-			return deny(RuleDynamicCommand, fmt.Sprintf("dynamic command name %q is not allowed", prog))
+			return deny(RuleDynamicCommand, fmt.Sprintf("dynamic command name %q is not allowed", prog)), true
 		}
 		if shellBypassBuiltins[prog] {
-			return deny(RuleDynamicCommand, fmt.Sprintf("shell bypass builtin %q is not allowed", prog))
+			return deny(RuleDynamicCommand, fmt.Sprintf("shell bypass builtin %q is not allowed", prog)), true
 		}
 	}
+	return PolicyDecision{}, false
+}
 
-	// Invariant 2: Unconditionally deny sensitive file access and embedded secrets in ALL phases.
-	for _, cmd := range unwrapped {
-		if m, blocked := checkCommandSecrets(cmd); blocked {
-			return deny(RuleSecretReadDenied, m.Reason)
-		}
-	}
-	if m, matched, err := CheckContentSecrets(context.Background(), in.Command); err != nil {
-		return deny(RuleSecretContentDenied, "secret detector unavailable; command denied fail-closed")
-	} else if matched {
-		return deny(RuleSecretContentDenied, m.Reason)
-	}
-
-	// Invariant 2b: Unconditionally protect harness perimeter (operator ctx commands,
-	// bypass env vars, and harness config/rules/skills/.git/hooks files) in ALL phases.
-	if reason, blocked := checkHarnessBypassEnv(in.Command, unwrapped); blocked {
-		return deny(RuleHarnessPerimeterDenied, reason)
+func checkUnwrappedHarnessPerimeter(rawCmd string, unwrapped []ShellCommand) (PolicyDecision, bool) {
+	if reason, blocked := checkHarnessBypassEnv(rawCmd, unwrapped); blocked {
+		return deny(RuleHarnessPerimeterDenied, reason), true
 	}
 	for _, cmd := range unwrapped {
 		if reason, blocked := checkCommandHarnessPerimeter(cmd); blocked {
-			return deny(RuleHarnessPerimeterDenied, reason)
+			return deny(RuleHarnessPerimeterDenied, reason), true
 		}
 	}
+	return PolicyDecision{}, false
+}
 
-	// Invariant 2c: Chief Coordinator role (VRN_COORDINATOR_ROLE=chief) is strictly read-only fail-closed in all phases.
-	if isChiefCoordinatorRole(in.CoordinatorRole) {
-		for _, cmd := range unwrapped {
-			if ok, reason := isChiefReadOnlyCommand(cmd); !ok {
-				return deny(RuleChiefReadOnly, "VRN_COORDINATOR_ROLE=chief: "+reason)
-			}
-		}
-		return allow("read-only command allowed for chief coordinator")
-	}
-
-	// Invariant 3: Phases spec and review allow strictly read-only commands and vrn-agent.
-	if in.Phase == PhaseSpec || in.Phase == PhaseReview {
-		for _, cmd := range unwrapped {
-			ok, reason := isReadOnlyCommand(cmd)
-			if !ok {
-				return deny(RulePhaseReadOnly, reason)
-			}
-		}
-		return allow("read-only command allowed in " + string(in.Phase) + " phase")
-	}
-
-	// Invariant 4: Phase implement protects contract paths and enforces AllowedPaths write scope.
+func evaluateChiefPolicy(unwrapped []ShellCommand) PolicyDecision {
 	for _, cmd := range unwrapped {
-		if dec, denied := checkImplementWrites(cmd, in.WorkDir, in.AllowedPaths); denied {
+		if ok, reason := isChiefReadOnlyCommand(cmd); !ok {
+			return deny(RuleChiefReadOnly, "VRN_COORDINATOR_ROLE=chief: "+reason)
+		}
+	}
+	return allow("read-only command allowed for chief coordinator")
+}
+
+func evaluateReadOnlyPhasePolicy(phase Phase, unwrapped []ShellCommand) PolicyDecision {
+	for _, cmd := range unwrapped {
+		if ok, reason := isReadOnlyCommand(cmd); !ok {
+			return deny(RulePhaseReadOnly, reason)
+		}
+	}
+	return allow("read-only command allowed in " + string(phase) + " phase")
+}
+
+func evaluateImplementPhasePolicy(unwrapped []ShellCommand, workDir string, allowedPaths []string) PolicyDecision {
+	for _, cmd := range unwrapped {
+		if dec, denied := checkImplementWrites(cmd, workDir, allowedPaths); denied {
 			return dec
 		}
 	}
-
 	return allow("command allowed in implement phase")
 }
 
@@ -263,86 +285,6 @@ func deny(rule, reason string) PolicyDecision {
 		Rule:    rule,
 		Reason:  reason,
 	}
-}
-
-func checkCommandSecrets(cmd ShellCommand) (SecretMatch, bool) {
-	for _, assign := range cmd.EnvAssigns {
-		if _, val, ok := strings.Cut(assign, "="); ok {
-			if m, matched := CheckSensitivePath(val); matched {
-				return m, true
-			}
-		}
-	}
-
-	for _, arg := range cmd.Args {
-		if m, matched := CheckSensitivePath(arg); matched {
-			return m, true
-		}
-	}
-
-	for _, redir := range cmd.Redirections {
-		if redir.Op == "<<" || redir.Op == "<<-" || redir.Op == "<<<" {
-			continue
-		}
-		if m, matched := CheckSensitivePath(redir.Target); matched {
-			return m, true
-		}
-		if redir.Raw != redir.Target {
-			if m, matched := CheckSensitivePath(redir.Raw); matched {
-				return m, true
-			}
-		}
-	}
-
-	// Also scan inline interpreter script bodies (e.g. python3 -c "open('.env').read()")
-	// and sed scripts (e.g. sed '1r .env' main.go, sed 's/a/b/w .env' main.go).
-	if len(cmd.Args) > 1 {
-		base := path.Base(cmd.Args[0])
-		if interpreterCommands[base] {
-			for _, arg := range cmd.Args[1:] {
-				for _, frag := range splitInlineScriptTokens(arg) {
-					if m, matched := CheckSensitivePath(strings.TrimLeft(frag, "><=@")); matched {
-						return m, true
-					}
-				}
-			}
-		} else if base == "sed" {
-			parsed := parseSedArgs(cmd.Args[1:])
-			for _, f := range parsed.scriptFiles {
-				if m, matched := CheckSensitivePath(f); matched {
-					return m, true
-				}
-			}
-			for _, sc := range parsed.scripts {
-				info := inspectSedScript(sc)
-				for _, t := range append(append([]string(nil), info.readTargets...), info.writeTargets...) {
-					if m, matched := CheckSensitivePath(t); matched {
-						return m, true
-					}
-				}
-				for _, body := range info.execBodies {
-					for _, frag := range splitInlineScriptTokens(body) {
-						if m, matched := CheckSensitivePath(strings.TrimLeft(frag, "><=@")); matched {
-							return m, true
-						}
-					}
-				}
-			}
-		}
-	}
-
-	return SecretMatch{}, false
-}
-
-func splitInlineScriptTokens(script string) []string {
-	return strings.FieldsFunc(script, func(r rune) bool {
-		switch r {
-		case ' ', '\t', '\n', '\r', '\'', '"', '(', ')', '[', ']', '{', '}', ',', ';', '`':
-			return true
-		default:
-			return false
-		}
-	})
 }
 
 func isCtxAgentCommand(args []string) bool {
