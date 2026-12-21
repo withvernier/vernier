@@ -134,7 +134,7 @@ components:
   - id: model
     name: Данные задач и представления состояния
     container: postgres
-    code: [internal/desk/state.sql, internal/desk/sql]
+    code: [internal/desk/state.sql, internal/desk/state_summary.sql, internal/desk/sql]
     capabilities: [mail, work-review, worktree-git, context-sources, spec-governance]
 relations:
   - {from: desk, to: desk-orchestration, label: Подключает прикладные сценарии и HTTP-маршруты}
@@ -205,7 +205,6 @@ relations:
   - {from: mailbox, to: server, label: Запрашивает состояние и отправляет решения по HTTP}
   - {from: cli, to: server, label: Читает состояние и предъявляет работу по HTTP}
   - {from: server, to: postgres, label: Читает и меняет данные через Unix-сокет}
-  - {from: ui-kit, to: ui-desk, via: import, label: "Палитра команд подключает единый поиск, список результатов и предпросмотр"}
   - {from: agent, to: merge, via: http, label: Читает проверки слияния}
   - {from: ui-api, to: merge, via: http, label: Читает проверки слияния}
   - {from: ui-api, to: knowledge, via: http, label: Читает снимок и сохраняет черновики claims}
@@ -286,13 +285,13 @@ traces:
   - {component: skill-catalog, file: skills/embed.go, symbol: SkillSHA256, test: skills/embed_test.go#TestSkillSHA256Deterministic}
   - {component: skill-catalog, file: internal/i18n/i18n.go, symbol: T, test: internal/i18n/i18n_test.go#TestCatalogCompleteness}
   - {component: ui-kit, file: web/src/components/ui/markdown.tsx, symbol: MarkdownProse, test: "web/test/markdown-mermaid.test.tsx#renders fenced language-mermaid blocks with MermaidBlock controls while leaving other code blocks intact"}
-  - {component: ui-kit, file: web/src/components/ui/command-palette.tsx, symbol: CommandPalettePanel, test: "web/test/universal-search.test.tsx#renders human filter pills, 2-column preview, Ask Chief Coordinator fallback, and zero RAG/BM25 jargon"}
   - {component: ui-kit, file: web/src/lib/i18n/index.ts, symbol: ensureLocaleLoaded, test: "web/test/i18n-parity.test.ts#preloads only en synchronously and lazy-loads other locales with in-flight deduplication"}
   - {component: ui-kit, file: web/src/lib/use-sheet-scroll.ts, symbol: usePreserveSheetScroll, test: "web/test/sheet-scroll-preservation.test.tsx#persists scrollTop across unmount/remount (fold/unfold) and cleans up listeners"}
   - {component: ui-api, file: web/src/lib/runtime-schemas.ts, symbol: parseDeskSSEEvent, test: "web/test/runtime-schemas.test.ts#rejects malformed JSON, wrong types, missing required fields, and non-objects"}
   - {component: ui-api, file: web/src/lib/stream-entities.ts, symbol: buildStreamEntities, test: "web/test/stream-contracts.test.ts#groups parent and child tasks and computes child completion progress accurately"}
   - {component: ui-api, file: web/src/api/desk/commands.ts, symbol: executeDecideItemsBatch, test: "web/src/api/desk/commands.test.ts#attaches diff_comments to return action and omits them on approve"}
   - {component: ui-hq, file: web/src/features/coordinator/agent-chat-overlay.tsx, symbol: AgentChatOverlayView, test: "web/test/coordinator-chief-ui.test.tsx#renders Chief chat session status, reset button, inline Action Cards with foil, and zero LLM percentages"}
+  - {component: ui-desk, file: web/src/features/search/command-palette.tsx, symbol: CommandPalettePanel, test: "web/test/universal-search.test.tsx#renders human filter pills, 2-column preview, Ask Chief Coordinator fallback, and zero RAG/BM25 jargon"}
   - {component: ui-desk, file: web/src/features/search/universal-search-merge.ts, symbol: mergeUniversalResults, test: "web/test/universal-search.test.tsx#deduplicates overlapping client and server entities, enriches metadata, and demotes stale items"}
   - {component: ui-desk, file: web/src/features/desk/desk-overlay-stage.tsx, symbol: DeskOverlayStage, test: "web/test/ui-smoke.test.tsx#renders all 5 blurred DeskOverlayStage panels (expose, today, knowledge, graph, search)"}
   - {component: ui-desk, file: web/src/app/use-macos-bridge.ts, symbol: createMacosNotificationTracker, test: "web/test/browser-notifications.test.ts#posts vernierNotifyDismiss when pending entities resolve, on scope change, and on reset"}

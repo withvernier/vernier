@@ -11,7 +11,7 @@ import {
   selectionToolbarPosition,
 } from "@/components/dice/selection-toolbar-state";
 import { Timeline, TimelineItem } from "@/components/dice/timeline";
-import { CommandPalettePanel } from "@/components/ui/command-palette";
+import { CommandPalettePanel } from "@/features/search/command-palette";
 import { PlanDraftBlock } from "@/components/ui/plan-draft-block";
 import { parseProposalPlanDraftPayload } from "@/lib/proposal-plan-draft";
 

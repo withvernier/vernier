@@ -9,7 +9,7 @@ import type { UniversalSearchHit } from "@/api/generated/model";
 import {
   CommandPalettePanel,
   type CommandAction,
-} from "@/components/ui/command-palette";
+} from "@/features/search/command-palette";
 import { MOCK_KNOWLEDGE_DOCS } from "@/data/mock-desk";
 import { KnowledgeNavigatorSheet } from "@/features/desk/knowledge-sheet";
 import type { UniversalSearchBridge } from "@/features/search/types";
