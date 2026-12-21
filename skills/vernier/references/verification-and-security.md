@@ -5,7 +5,7 @@
 Команда `evaluate` выполняет read-only проверки коммита в чистом detached Git worktree, гарантируя воспроизводимость:
 
 ```text
-vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-scenario "<EXACT_CHECK>"] -cmd "<cmd>" [-cmd ...]
+vrn agent evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] [-scenario "<EXACT_CHECK>"] -cmd "<cmd>" [-cmd ...]
 vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -test TEST [-runner go|bun|junit] [-cmd "<cmd>"] [-scenario "<EXACT_CHECK>"]
 ```
 
@@ -17,6 +17,7 @@ vrn agent evaluate -base BASE [-ref HEAD] [-dir DIR] [-timeout 2m] -pkg PKG -tes
 - `bootstrap` - применённый профиль подготовки зависимостей из `.vernier/policy.yaml` (`copy-node-modules`, `copy-web-node-modules`, `none`);
 - `facts` - безопасные наблюдения о запуске (`commands` из allowlist инструментов и `environment` только из имён известных переменных, без значений и сырых аргументов);
 - `baseline_compare` (при `-compare-base`) - сравнение кода возврата команды на `BASE` и `HEAD` (`base_sha`, `base_exit_code`, `head_exit_code`, `preexisting_base_failure`, `cached`); провал на `BASE` не отменяет провал `HEAD`;
+- `mutation` (при `-mutate`, `ADR-0036`) - diff-scoped AST-мутационный гейт по изменённым строкам Go-файлов относительно `-mutate-base` (по умолчанию `HEAD~1`, до `-mutate-max 16` мутантов классов `rel_op`, `bool_op`, `bool_lit`, `boundary`): `mutants_generated`, `mutants_killed`, `mutants_survived`, `mutation_score`, `incomplete`, `findings`; работает **fail-closed** — при `incomplete: true` (таймаут/пропуск/ошибки сборки) или `mutation_score < -mutate-min-score` выставляет `passed: false`;
 - `evidence_sha256` - криптографический дайджест отчёта `evaluate` (связанный с `bootstrap` и `facts_v1`);
 - `outcome_recorded` - `true`, если `vrn-desk` зафиксировал прогон для текущего `run` и `tree_sha`;
 - `scenario_evidence` - готовый объект `openspec.ScenarioEvidence` (при переданном `-scenario`), содержащий точный `sha`, `tree_sha` и верифицированный формат `report`:
@@ -115,9 +116,11 @@ rm -f /tmp/ev1.json /tmp/ev2.json
      ```
   3. При системном или повторяющемся противоречии дополнительно зафиксируй его без штрафа через `vrn agent friction VRN-N -category spec_test_conflict -summary "..."`.
 
-## Защита тестов и локальный аудит
+## Защита тестов, инварианты `INV-*`, `holdout` и локальный аудит
 
-- `test-guard [-base SHA] [-head SHA | -worktree] [-dir PATH]` — проверяет, что изменения не ослабляют тесты (удаление проверок, skip, ослабление assertions). Перед сдачей прогони `test-guard -base <branch-base> -head HEAD` (или `-worktree`); **если `main` ушёл вперёд с несвязанными тестами, передавай в `-base` именно базовый SHA ветки**, а не `main`.
+- `test-guard [-base SHA] [-head SHA | -worktree] [-dir PATH]` — проверяет, что изменения не ослабляют тесты (`test_deleted`, `test_skipped`, `assertions_reduced`) и не содержат античитинг-обходов в продакшен-диффах (`AnalyzeProdDiff` по `ADR-0033`: `prod_exit_call`, `prod_test_env_check`, `prod_literal_overlap`). Перед сдачей прогони `test-guard -base <branch-base> -head HEAD` (или `-worktree`); **если `main` ушёл вперёд с несвязанными тестами, передавай в `-base` именно базовый SHA ветки**, а не `main`.
+- **Инварианты OpenSpec (`INV-*`, `ADR-0044`)**: `vrn agent spec validate` проверяет блоки `### Invariant: INV-NNN <title>` (`ValidateCatalogInvariants`: уникальность ID, наличие `- Test:` / `- Property:` / `- Verification:` и существование путей, в каталоге Vernier — `invariants: 16`, `INV-001..INV-016`).
+- **Замороженные проверки `holdout`/`canary` и `ProtectedPaths` (`ADR-0044`)**: в политике слияния `SelectChecksWithHoldouts` всегда включает проверки с `holdout: true` или `canary: true`, а `ValidateHoldoutIntegrity` / `ValidateNamedHoldoutIntegrity` fail-closed блокируют A4-слияние при модификации путей из `protected_paths`.
 - `audit [-dir DIR] [-warn-only] [path...]` — локальный сканер скрытого Unicode (bidi/zero-width), паттернов prompt-injection и утечек секретов/токенов. При `HighCount > 0` возвращает ошибку (без `-warn-only`).
 
 ## Контракт `remediation`

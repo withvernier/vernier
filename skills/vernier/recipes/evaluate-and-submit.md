@@ -1,13 +1,13 @@
 # Рецепт: Evaluate и Submit
 
-Предсдаточная проверка и подача `submit -evidence -` (гейт `A2`; `A3` операторский при `a0–a2`, делегируется Координатору при `control_level = a3 | a4` и 100% зелёных `A0`, смена `control_level` — `403` для агентов; `A4` слияние).
+Предсдаточная проверка и подача `submit -evidence -` (`A2`; `A3` делегируется при `control_level = a3|a4` и зелёных `A0`, смена `control_level` — `403` для агентов; `A4` слияние).
 
-## 1. Старт, обновление базы, коммит и стражи
+## 1. Старт, база, коммит и стражи
 
-- **Всегда** вызывай `vrn agent start` **до** коммитов и `cherry-pick` на ветке (иначе `start` отклонит непринятые коммиты).
-- Если в `main` по ходу запуска пришёл prerequisite-фикс, **не** делай сырой `git rebase main` под текущим запуском (`submit` проверяет `CheckDiff(run.BaseSha, HEAD)`): сделай `vrn agent stop` -> `git reset --hard main` -> `vrn agent start` -> перенеси коммит/stash.
+- **Всегда** вызывай `vrn agent start` **до** коммитов и `cherry-pick` (иначе `start` отклонит непринятые коммиты).
+- При новом prerequisite в `main` **не** делай сырой `git rebase main` под активным запуском (`submit` проверяет `CheckDiff(run.BaseSha, HEAD)`): `stop` -> `git reset --hard main` -> `start` -> перенос коммита/stash.
 - `git status --short` чист; `git diff --name-only <base>..HEAD` внутри `-path`.
-- Запусти стражи одной цепочкой (при правках `docs/adr/` или `openspec/` добавь `vrn agent spec validate` для `adr_mediation` и пустых `warnings`):
+- Стражи одной цепочкой (при правках `docs/adr/` или `openspec/` добавь `vrn agent spec validate` для `adr_mediation` и пустых `warnings`):
 
 ```sh
 vrn agent test-guard -worktree \
@@ -19,7 +19,7 @@ vrn agent test-guard -worktree \
 
 ## 2. Изолированный `evaluate`
 
-Запускай на `HEAD` с **точным** текстом сценария из `show VRN-N` (`required_checks`):
+Запускай на `HEAD` с **точным** сценарием из `show VRN-N` (`required_checks`); для diff-scoped мутационного гейта (`ADR-0036`, fail-closed) добавь `-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]`:
 
 ```sh
 vrn agent evaluate -ref HEAD \
