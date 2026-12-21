@@ -122,7 +122,6 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
   const {
     kitOpen,
     setKitOpen,
-    toggleOverlay,
     dataMode,
     setDataMode,
     themePreference,
@@ -143,7 +142,6 @@ export function AppDeskView({ workspace, controls }: WorkspaceViewProps) {
           }
         >
           <LazyDesignSystemView
-            onOpenPalette={() => toggleOverlay({ kind: "search" })}
             onClose={() => setKitOpen(false)}
           />
         </React.Suspense>
@@ -273,7 +271,7 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
     setGraphLens,
     navigation,
   } = workspace;
-  const { handleScopeChange, paletteActions } = controls;
+  const { handleScopeChange } = controls;
   const {
     sheets,
     focusedSheetId,
@@ -299,7 +297,6 @@ function AppDeskOverlay({ workspace, controls }: WorkspaceViewProps) {
       realityGraph={realityGraph}
       graphLens={graphLens}
       onGraphLensChange={setGraphLens}
-      paletteActions={paletteActions}
       onFocusSheet={focusAndUnfold}
       onCloseSheet={closeSheet}
       onReorderSheet={reorderSheet}

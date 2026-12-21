@@ -239,6 +239,7 @@ describe("Desk UI sheet rendering smoke tests", () => {
     expect(mapHtml.match(/≠ 1/g)?.length).toBe(2);
   });
 
+  // Keep the historical scenario name referenced by openspec/specs/mail/spec.md.
   it("renders all 5 blurred DeskOverlayStage panels (expose, today, knowledge, graph, search)", async () => {
     const qc = new QueryClient();
     const renderMode = (mode: DeskOverlayMode) =>
@@ -257,15 +258,6 @@ describe("Desk UI sheet rendering smoke tests", () => {
             isLive: false,
             isInboxZero: true,
             realityGraph: graph,
-            paletteActions: [
-              {
-                id: "a-graph",
-                group: "Панели",
-                label: "Живой граф реальности",
-                shortcut: "G",
-                onSelect: () => {},
-              },
-            ],
             onFocusSheet: () => {},
             onCloseSheet: () => {},
             onReorderSheet: () => {},
@@ -293,14 +285,6 @@ describe("Desk UI sheet rendering smoke tests", () => {
     expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain("Документы");
     expect(renderMode({ kind: "graph" })).toContain('data-desk-overlay="graph"');
     expect(renderMode({ kind: "graph" })).toContain("Граф реальности");
-    const search = renderMode({ kind: "search" });
-    expect(search).toContain('data-desk-overlay="search"');
-    expect(search).toContain('role="combobox"');
-    expect(search).toContain("max-w-[900px]");
-    expect(search).toContain("backdrop-blur-[4px]");
-    expect(search).toContain("bg-canvas/55");
     expect(renderMode({ kind: "knowledge", tab: "catalog" })).toContain("backdrop-blur-[6px]");
-    expect(search).toContain("Живой граф реальности");
-    expect(search).toContain('role="listbox"');
   });
 });

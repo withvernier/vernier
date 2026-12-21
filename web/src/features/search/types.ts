@@ -47,6 +47,8 @@ export interface UniversalSearchActionInput {
   searchText?: string;
 }
 
+export type CommandAction = UniversalSearchActionInput;
+
 export interface UniversalSearchItem {
   id: string;
   canonicalKey: string;

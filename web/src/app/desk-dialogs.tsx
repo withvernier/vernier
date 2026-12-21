@@ -120,7 +120,6 @@ export function ShortcutsDialog({
         { keys: ["S"], label: t("dialog.shortcut.today") },
         { keys: ["B"], label: t("dialog.shortcut.knowledge") },
         { keys: ["G"], label: t("dialog.shortcut.graph") },
-        { keys: ["⌘", "K"], label: t("dialog.shortcut.search") },
         { keys: ["H"], label: t("dialog.shortcut.restoreStream") },
         { keys: ["Esc"], label: t("dialog.shortcut.escape") },
       ],

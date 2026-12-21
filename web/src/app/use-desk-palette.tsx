@@ -3,7 +3,7 @@ import { BookOpen, Compass, Cpu, Layers, LayoutGrid, MessageSquare, Monitor, Moo
 import { copyWithFeedback } from "@/components/ui/use-clipboard";
 import type { UniversalSearchHit } from "@/api/generated/model";
 import type { DataMode } from "@/api/use-desk-data";
-import type { CommandAction } from "@/features/search/command-palette";
+import type { CommandAction } from "@/features/search/types";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { requestOpenCoordinatorSettings } from "@/features/coordinator/coordinator-events";
 import {

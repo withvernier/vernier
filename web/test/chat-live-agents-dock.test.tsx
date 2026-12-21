@@ -506,7 +506,6 @@ describe("VRN-574 R2: Topbar HQ removal, Chat live indicator, and overlay redire
             isLive: false,
             isInboxZero: true,
             realityGraph: graph,
-            paletteActions: [],
             onFocusSheet: () => {},
             onCloseSheet: () => {},
             onReorderSheet: () => {},

@@ -464,7 +464,7 @@ function useWorkspaceControls(workspace: AppWorkspace) {
     toggleTheme,
   });
 
-  const paletteActions = useDeskPalette({
+  useDeskPalette({
     openFile: navigation.navigator.openFile,
     entities,
     c4Nodes: realityGraph.c4Nodes,
@@ -504,7 +504,6 @@ function useWorkspaceControls(workspace: AppWorkspace) {
     effectiveNotifyEnabled,
     toggleNotifications,
     handleScopeChange,
-    paletteActions,
     liveConnection,
     statusDotClass,
   };

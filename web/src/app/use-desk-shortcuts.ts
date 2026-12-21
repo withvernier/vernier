@@ -24,14 +24,6 @@ export function useDeskShortcuts({
   const available = !newTaskOpen && !shortcutsOpen && !settingsOpen;
   const onDesk = available && activeOverlay === null;
 
-  // Cmd/Ctrl+K and Escape remain available in the overlay's input.
-  function search(event: KeyboardEvent) {
-    event.preventDefault();
-    toggleOverlay({ kind: "search" });
-  }
-  useDeskHotkeys("k", search, { enabled: available, mode: "search" });
-  useDeskHotkeys("k", search, { enabled: available, mode: "search", useKey: true });
-
   useDeskHotkeys("escape", (event) => {
     event.preventDefault();
     closeOverlay();

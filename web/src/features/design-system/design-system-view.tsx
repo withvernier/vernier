@@ -1,6 +1,6 @@
 import * as React from "react";
 import {
-  Check, ChevronDown, Command, Layers, Palette, RefreshCw, Sparkles, Terminal, Zap,
+  Check, ChevronDown, Layers, Palette, RefreshCw, Sparkles, Terminal, Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useGetRevision } from "@/api/generated/desk";
@@ -19,7 +19,6 @@ import {
   Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle, DialogTrigger,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
-import { Kbd } from "@/components/ui/kbd";
 import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@/components/ui/menu";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { Tabs, TabsList, TabsTab } from "@/components/ui/tabs";
@@ -297,10 +296,8 @@ function InteractiveShowcaseSection({
 }
 
 export function DesignSystemView({
-  onOpenPalette,
   onClose,
 }: {
-  onOpenPalette: () => void;
   onClose?: () => void;
 }) {
   const [seg, setSeg] = React.useState("overview");
@@ -339,13 +336,6 @@ export function DesignSystemView({
           icon={<Palette className="size-4 text-foreground" />}
           title="Дизайн-система Vernier — Quiet Precision"
           hint="Warm Alabaster Light · Smoked Graphite Dark · OKLCH"
-          actions={
-            <Button variant="primary" size="xs" onClick={onOpenPalette}>
-              <Command className="size-3" />
-              Палитра
-              <Kbd className="ml-1">⌘K</Kbd>
-            </Button>
-          }
           onClose={onClose}
         />
 

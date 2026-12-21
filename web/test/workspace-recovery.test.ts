@@ -293,8 +293,7 @@ describe("VRN-390 R2: workspace recovery persistence & reload hydration", () => 
     });
   });
 
-  it("ignores transient overlays (search, expose) and sanitizes invalid space/filter inputs", () => {
-    expect(overlayToPersistedSpace({ kind: "search" })).toBeNull();
+  it("ignores transient overlays (expose) and sanitizes legacy/invalid space and filter inputs", () => {
     expect(overlayToPersistedSpace({ kind: "expose" })).toBeNull();
     expect(overlayToPersistedSpace({ kind: "coordinator" }, "runners")).toEqual({
       kind: "coordinator",

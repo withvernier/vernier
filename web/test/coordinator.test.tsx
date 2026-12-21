@@ -436,7 +436,7 @@ describe("Coordinator limits editing and validation", () => {
 });
 
 describe("Unified App Shell (4 spaces) and HQ overlay (#day + #coordinator)", () => {
-  it("renders 4 spaces in DeskCommands (Штаб, Знания, Граф, Поиск) without Обзор or Сегодня duplicates", () => {
+  it("renders navigation controls in DeskCommands (Чат, Сегодня, Знания, Граф) without Обзор or web Поиск button", () => {
     const qc = new QueryClient();
     const html = renderToStaticMarkup(
       React.createElement(QueryClientProvider, { client: qc }, React.createElement(TooltipProvider, null, React.createElement(DeskCommands, {
@@ -457,7 +457,7 @@ describe("Unified App Shell (4 spaces) and HQ overlay (#day + #coordinator)", ()
     expect(html).toContain("Сегодня");
     expect(html).toContain("Знания");
     expect(html).toContain("Граф");
-    expect(html).toContain("Поиск");
+    expect(html).not.toContain("⌘K");
     expect(html).not.toContain("Обзор всех открытых листов");
   });
 
@@ -468,7 +468,7 @@ describe("Unified App Shell (4 spaces) and HQ overlay (#day + #coordinator)", ()
       React.createElement(QueryClientProvider, { client: qc }, React.createElement(DeskOverlayStage, {
         mode, onClose: () => {}, onSwitchMode: () => {}, sheets: [{ id: "stream:root", kind: "stream" }],
         focusedSheetId: "stream:root", entities: [], docs: [], isLive: false, isInboxZero: true,
-        realityGraph: graph, paletteActions: [], onFocusSheet: () => {}, onCloseSheet: () => {},
+        realityGraph: graph, onFocusSheet: () => {}, onCloseSheet: () => {},
         onReorderSheet: () => {}, onSelectGraphNode: () => {}, onOpenEntityFromOverlay: () => {},
         onOpenDocFromOverlay: () => {}, onSwitchToThreads: () => {}, onRefresh: () => {},
       })),

@@ -1,7 +1,6 @@
 import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowLeft, ArrowRight, BookOpen, FileCode2, Layers, LayoutGrid, X } from "lucide-react";
-import { CommandPalettePanel, type CommandAction } from "@/features/search/command-palette";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import type { ChatSettingsSection } from "@/features/coordinator/chat-settings-drawer";
@@ -59,8 +58,7 @@ export type DeskOverlayMode =
   | { kind: "coordinator"; tab?: "dispatches" | "runners" }
   | { kind: "chat"; settingsOpen?: boolean; settingsSection?: ChatSettingsSection }
   | { kind: "knowledge"; tab: "catalog" | "search" | "zones" | "rag" }
-  | { kind: "graph" }
-  | { kind: "search" };
+  | { kind: "graph" };
 
 const FOCUSABLE_SELECTOR = [
   "a[href]", "button:not([disabled])", 'input:not([disabled]):not([type="hidden"])',
@@ -297,7 +295,6 @@ function useOverlayFocusTrap(stageRef: React.RefObject<HTMLDivElement | null>, m
     if (!modeKind) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;
-      if (modeKind === "search" && e.target instanceof HTMLInputElement && stageRef.current?.contains(e.target)) return;
       const stage = stageRef.current;
       if (!stage) return;
       const active = document.activeElement as HTMLElement | null;
@@ -323,7 +320,7 @@ export interface DeskOverlayStageProps {
   mode: DeskOverlayMode; onClose: () => void; onSwitchMode: (next: DeskOverlayMode) => void;
   sheets: DeskSheet[]; focusedSheetId: string; entities: StreamEntity[]; docs: KnowledgeDoc[];
   isLive: boolean; isInboxZero: boolean; realityGraph: RealityGraph;
-  graphLens?: GraphLens; onGraphLensChange?: (next: GraphLens) => void; paletteActions: CommandAction[];
+  graphLens?: GraphLens; onGraphLensChange?: (next: GraphLens) => void;
   onFocusSheet: (sheetId: string) => void; onCloseSheet: (sheetId: string) => void;
   onReorderSheet: (fromIdx: number, toIdx: number) => void;
   onSelectGraphNode: (node: GraphNode, opts: { shiftKey: boolean }) => void;
@@ -335,8 +332,8 @@ export interface DeskOverlayStageProps {
 function DeskOverlayPanel(props: DeskOverlayStageProps & { mode: Exclude<DeskOverlayMode, null>; openDocIds: string[] }) {
   const tr = useT();
   const {
-    mode, onClose, onSwitchMode, sheets, focusedSheetId, entities, docs, openDocIds,
-    isLive, realityGraph, graphLens, onGraphLensChange, paletteActions,
+    mode, onClose, sheets, focusedSheetId, entities, docs, openDocIds,
+    isLive, realityGraph, graphLens, onGraphLensChange,
     onFocusSheet, onCloseSheet, onReorderSheet, onSelectGraphNode,
     onOpenEntityFromOverlay, onOpenDocFromOverlay, chiefChatDraft, onChiefChatDraftChange,
   } = props;
@@ -386,24 +383,6 @@ function DeskOverlayPanel(props: DeskOverlayStageProps & { mode: Exclude<DeskOve
           <LazyKnowledgeNavigatorSheet
             layout="overlay" docs={docs} isLive={isLive} initialMode={mode.tab} openDocIds={openDocIds}
             onOpenDoc={(docQuery) => { onClose(); onOpenDocFromOverlay(docQuery); }} onCloseSheet={onClose}
-            onOpenSearch={() => onSwitchMode?.({ kind: "search" })}
-          />
-        </React.Suspense>
-      </motion.div>
-    );
-  }
-  if (mode.kind === "graph") {
-    return (
-      <motion.div
-        key="overlay-graph" variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
-        className="flex h-full w-full items-center justify-center overflow-hidden"
-      >
-        <React.Suspense fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">{tr("overlay.loadingGraph")}</div>}>
-          <LazyGraphOverlay
-            embedded open graph={realityGraph} sheets={sheets} focusedSheetId={focusedSheetId}
-            entities={entities} docs={docs} lens={graphLens} onLensChange={onGraphLensChange}
-            onClose={onClose} onSelectNode={onSelectGraphNode}
-            onOpenEntity={(code) => { onClose(); onOpenEntityFromOverlay(code); }}
           />
         </React.Suspense>
       </motion.div>
@@ -411,11 +390,17 @@ function DeskOverlayPanel(props: DeskOverlayStageProps & { mode: Exclude<DeskOve
   }
   return (
     <motion.div
-      key="overlay-search" role="dialog" aria-modal="true" aria-label={tr("nav.searchTitle")}
-      variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
-      onClick={(e) => e.stopPropagation()} className="w-full max-w-[900px]"
+      key="overlay-graph" variants={OVERLAY_PANEL_VARIANTS} initial="hidden" animate="visible" exit="exit"
+      className="flex h-full w-full items-center justify-center overflow-hidden"
     >
-      <CommandPalettePanel frameless actions={paletteActions} onClose={onClose} />
+      <React.Suspense fallback={<div className="flex h-full w-full items-center justify-center text-[12px] text-muted-foreground">{tr("overlay.loadingGraph")}</div>}>
+        <LazyGraphOverlay
+          embedded open graph={realityGraph} sheets={sheets} focusedSheetId={focusedSheetId}
+          entities={entities} docs={docs} lens={graphLens} onLensChange={onGraphLensChange}
+          onClose={onClose} onSelectNode={onSelectGraphNode}
+          onOpenEntity={(code) => { onClose(); onOpenEntityFromOverlay(code); }}
+        />
+      </React.Suspense>
     </motion.div>
   );
 }
@@ -438,9 +423,7 @@ export function DeskOverlayStage(props: DeskOverlayStageProps) {
           onClick={onClose}
           className={cn(
             "inset-0 flex flex-col items-center p-4 sm:p-8 outline-none",
-            mode.kind === "search"
-              ? "fixed z-50 justify-start pt-[9dvh] sm:pt-[9dvh] bg-canvas/55 dark:bg-canvas/70 backdrop-blur-[4px]"
-              : "absolute z-40 justify-center bg-canvas/20 dark:bg-canvas/55 backdrop-blur-[6px]",
+            "absolute z-40 justify-center bg-canvas/20 dark:bg-canvas/55 backdrop-blur-[6px]",
           )}
         >
           <AnimatePresence mode="wait">

@@ -63,14 +63,12 @@ it("dispatches Desk commands once with live scope, input, layout and Escape prec
     press("Escape", "Escape", {}, true);
     expect(calls.splice(0)).toEqual(["expose"]);
 
-    window.dispatchEvent(Object.assign(new Event("keydown"), { key: "k", code: "", metaKey: true }));
-    expect(calls.splice(0)).toEqual(["search"]);
     doc.tagName = "INPUT";
     press("п", "KeyG");
     press("л", "KeyK", { metaKey: true });
     press("k", "KeyK", { ctrlKey: true });
     press("Escape", "Escape");
-    expect(calls.splice(0)).toEqual(["search", "search", "close"]);
+    expect(calls.splice(0)).toEqual(["close"]);
     doc.tagName = "BODY";
     doc.isContentEditable = true;
     press("g", "KeyG");

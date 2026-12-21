@@ -397,7 +397,7 @@ export function dispatchNativeCommand(
       opts.toggleOverlay({ kind: "expose" });
       return true;
     case "search":
-      opts.toggleOverlay({ kind: "search" });
+      opts.setActiveOverlay(null);
       return true;
     case "agent-workspace":
       if (!toggleVisibleWorkspace()) toast.info(workspaceLabels[getLocale()].pickTask);

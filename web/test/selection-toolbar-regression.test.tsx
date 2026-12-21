@@ -11,7 +11,6 @@ import {
   selectionToolbarPosition,
 } from "@/components/dice/selection-toolbar-state";
 import { Timeline, TimelineItem } from "@/components/dice/timeline";
-import { CommandPalettePanel } from "@/features/search/command-palette";
 import { PlanDraftBlock } from "@/components/ui/plan-draft-block";
 import { parseProposalPlanDraftPayload } from "@/lib/proposal-plan-draft";
 
@@ -138,7 +137,7 @@ describe("selection toolbar boundaries and actions", () => {
   });
 });
 
-it("retains accessible preview, step states and palette shortcuts", () => {
+it("retains accessible editable control and timeline step states", () => {
   const editable = renderToStaticMarkup(
     <Editable value="" onSave={noAction} placeholder="Новый заголовок" />,
   );
@@ -164,14 +163,6 @@ it("retains accessible preview, step states and palette shortcuts", () => {
     expect(timeline.match(/data-slot="timeline-connector"/g)).toHaveLength(1);
     expect(timeline).toContain("10:30");
   }
-  const palette = renderToStaticMarkup(
-    <CommandPalettePanel actions={[]} onClose={noAction} />,
-  );
-  expect(palette).toContain('role="combobox"');
-  expect(palette).toContain('aria-expanded="true"');
-  expect(palette).toContain('data-search-preview="true"');
-  expect(palette).toContain("навигация");
-  expect(palette).toContain("Esc");
 });
 
 it("retains plan source, input action, checks and selected draft errors", () => {

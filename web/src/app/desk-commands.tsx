@@ -1,5 +1,5 @@
 import * as React from "react";
-import { Bell, BellOff, BookOpen, CalendarClock, Compass, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Search, Settings, Sun } from "lucide-react";
+import { Bell, BellOff, BookOpen, CalendarClock, Compass, Globe, Keyboard, MessageSquare, Moon, MoreHorizontal, Network, Settings, Sun } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Kbd } from "@/components/ui/kbd";
@@ -285,20 +285,6 @@ function DeskCommandsNavButtons({
           <Network className="size-3.5 text-l2-fg" />
           <span className="hidden xl:inline">{t("nav.graph")}</span>
           <Kbd className="hidden xl:inline-flex ml-0.5">G</Kbd>
-        </Button>
-      </Tooltip>
-
-      <Tooltip content={t("nav.searchTooltip")}>
-        <Button
-          variant={activeOverlay?.kind === "search" ? "secondary" : "ghost"}
-          size="xs"
-          aria-label={t("nav.searchTitle")}
-          onClick={() => toggleOverlay({ kind: "search" })}
-          className="active:scale-[0.97]"
-        >
-          <Search className="size-3.5" />
-          <span className="hidden xl:inline">{t("nav.search")}</span>
-          <Kbd className="hidden xl:inline-flex ml-0.5">⌘K</Kbd>
         </Button>
       </Tooltip>
     </>

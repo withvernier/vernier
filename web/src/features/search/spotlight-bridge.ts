@@ -1,14 +1,16 @@
 import * as React from "react";
-import { projectSearch } from "./use-universal-search";
 import type { UniversalSearchHit } from "@/api/generated/model";
 import { type MessageKey, t } from "@/lib/i18n";
-import { buildDisplaySections } from "./universal-search-list";
-import { searchKindLabelKey } from "./universal-search-preview";
 import type {
   UniversalSearchActionInput,
   UniversalSearchItem,
 } from "./types";
-import { getUniversalSearchBridge } from "./universal-search-bridge";
+import {
+  buildDisplaySections,
+  getUniversalSearchBridge,
+  projectSearch,
+  searchKindLabelKey,
+} from "./universal-search-bridge";
 import {
   initialSearchOptions,
   mergeUniversalResults,
