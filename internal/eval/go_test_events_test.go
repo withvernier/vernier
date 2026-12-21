@@ -1,6 +1,9 @@
 package eval
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestEvaluateGoLeafResults(t *testing.T) {
 	repo := newGoFixtureRepo(t)
@@ -218,5 +221,53 @@ func TestSkipMe(t *testing.T) {
 	forged.EvidenceSHA256 = ComputeEvidenceSHA256(forged)
 	if err := ValidateReportEvidence(forged); err == nil {
 		t.Fatal("expected ValidateReportEvidence to reject passed report with tests_run=0")
+	}
+}
+
+func TestGoTestEventsPackagesSortedUniqueAcrossPassedSkippedAndFailed(t *testing.T) {
+	ev := newGoTestEvents(1)
+	stream := `{"Action":"start","Package":"example.com/zeta"}
+{"Action":"run","Package":"example.com/zeta","Test":"TestZ1"}
+{"Action":"pass","Package":"example.com/zeta","Test":"TestZ1"}
+{"Action":"pass","Package":"example.com/zeta"}
+{"Action":"start","Package":"example.com/skipped"}
+{"Action":"run","Package":"example.com/skipped","Test":"TestS1"}
+{"Action":"skip","Package":"example.com/skipped","Test":"TestS1"}
+{"Action":"pass","Package":"example.com/skipped"}
+{"Action":"start","Package":"example.com/empty"}
+{"Action":"output","Package":"example.com/empty","Output":"?   \texample.com/empty\t[no test files]\n"}
+{"Action":"skip","Package":"example.com/empty"}
+{"Action":"start","Package":"example.com/failed_only"}
+{"Action":"run","Package":"example.com/failed_only","Test":"TestBad"}
+{"Action":"fail","Package":"example.com/failed_only","Test":"TestBad"}
+{"Action":"fail","Package":"example.com/failed_only"}
+{"Action":"start","Package":"example.com/alpha"}
+{"Action":"run","Package":"example.com/alpha","Test":"TestA1"}
+{"Action":"pass","Package":"example.com/alpha","Test":"TestA1"}
+{"Action":"run","Package":"example.com/alpha","Test":"TestA2"}
+{"Action":"fail","Package":"example.com/alpha","Test":"TestA2"}
+{"Action":"fail","Package":"example.com/alpha"}
+{"Action":"start","Package":"example.com/zeta"}
+{"Action":"run","Package":"example.com/zeta","Test":"TestZ2"}
+{"Action":"pass","Package":"example.com/zeta","Test":"TestZ2"}
+{"Action":"pass","Package":"example.com/zeta"}
+`
+	_, _ = ev.Write([]byte(stream))
+	ev.Finish()
+	facts := ev.Facts()
+	wantPkgs := []string{"example.com/alpha", "example.com/zeta"}
+	if !slices.Equal(facts.Packages, wantPkgs) {
+		t.Fatalf("Packages = %v, want %v (facts=%+v)", facts.Packages, wantPkgs, facts)
+	}
+	if facts.TestsPassed != 3 || facts.TestsFailed != 2 || facts.TestsSkipped != 1 {
+		t.Fatalf("unexpected counters: %+v", facts)
+	}
+
+	agg := aggregateTestRunFacts([]CheckResult{
+		{Command: "go test ./b", FactsV1: &TestRunFacts{TestsRun: 1, TestsPassed: 1, RunnerCompleted: true, Packages: []string{"example.com/b", "example.com/a"}}},
+		{Command: "go test ./c", FactsV1: &TestRunFacts{TestsRun: 2, TestsPassed: 2, RunnerCompleted: true, Packages: []string{"example.com/c", "example.com/a"}}},
+	})
+	if agg == nil || !slices.Equal(agg.Packages, []string{"example.com/a", "example.com/b", "example.com/c"}) {
+		t.Fatalf("unexpected aggregated packages: %+v", agg)
 	}
 }

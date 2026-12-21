@@ -3,6 +3,8 @@ package hook
 import (
 	"encoding/json"
 	"errors"
+	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -117,10 +119,14 @@ func formatAgyOutput(event EventKind, res LifecycleResult, reason string, steps 
 			raw, err = json.Marshal(agyInjectOutput{InjectSteps: buildAgyInjectSteps(steps)})
 		}
 	case EventBeforeTurn:
-		if res.InvocationNum > 0 || len(steps) == 0 {
+		turnSteps := steps
+		if res.InvocationNum > 0 {
+			turnSteps = filterDiagnosticSteps(steps)
+		}
+		if len(turnSteps) == 0 {
 			raw = []byte("{}")
 		} else {
-			raw, err = json.Marshal(agyInjectOutput{InjectSteps: buildAgyInjectSteps(steps)})
+			raw, err = json.Marshal(agyInjectOutput{InjectSteps: buildAgyInjectSteps(turnSteps)})
 		}
 	case EventPreTool:
 		out := agyDecisionOutput{Decision: "allow"}
@@ -134,6 +140,11 @@ func formatAgyOutput(event EventKind, res LifecycleResult, reason string, steps 
 			out.Decision = "deny"
 			if reason == "" {
 				reason = "операция отклонена политикой хука"
+			}
+			for _, diag := range filterDiagnosticSteps(steps) {
+				if !strings.Contains(reason, diag) {
+					reason = reason + "\n" + diag
+				}
 			}
 			out.Reason = reason
 		}
@@ -352,6 +363,166 @@ func cleanLines(in []string) []string {
 	for _, s := range in {
 		if trimmed := strings.TrimSpace(s); trimmed != "" {
 			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+func filterDiagnosticSteps(steps []string) []string {
+	var out []string
+	for _, s := range steps {
+		if IsDiagnosticContextMessage(s) {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+// IsTestShellCommand reports whether a shell command executes a test suite.
+func IsTestShellCommand(command string) bool {
+	parsed, err := TokenizeShell(command)
+	if err != nil {
+		return false
+	}
+	for _, cmd := range parsed {
+		expanded, err := UnwrapCommand(cmd)
+		if err != nil {
+			continue
+		}
+		for _, sub := range expanded {
+			if len(sub.Args) > 0 && isTestCommandArgs(sub.Args) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isTestCommandArgs(args []string) bool {
+	bin, rest := strings.ToLower(filepath.Base(args[0])), args[1:]
+	switch bin {
+	case "go":
+		if len(rest) >= 2 && rest[0] == "-C" {
+			rest = rest[2:]
+		} else if len(rest) >= 1 && strings.HasPrefix(rest[0], "-C=") {
+			rest = rest[1:]
+		}
+		return len(rest) > 0 && rest[0] == "test"
+	case "bun", "cargo":
+		return len(rest) > 0 && rest[0] == "test"
+	case "npm", "pnpm", "yarn":
+		return (len(rest) > 0 && slices.Contains([]string{"test", "t", "vitest", "jest"}, rest[0])) ||
+			(len(rest) > 1 && rest[0] == "run" && (rest[1] == "test" || strings.HasPrefix(rest[1], "test:")))
+	case "npx", "bunx":
+		return len(rest) > 0 && (rest[0] == "vitest" || rest[0] == "jest")
+	case "vitest", "jest", "pytest":
+		return true
+	case "python", "python3":
+		return len(rest) >= 2 && rest[0] == "-m" && rest[1] == "pytest"
+	case "uv":
+		return len(rest) >= 2 && rest[0] == "run" && rest[1] == "pytest"
+	case "gradle", "gradlew":
+		return slices.ContainsFunc(rest, func(a string) bool {
+			return !strings.HasPrefix(a, "-") && slices.Contains([]string{"test", "check", "integrationtest"}, strings.ToLower(a[strings.LastIndex(a, ":")+1:]))
+		})
+	case "mvn", "mvnw":
+		return slices.ContainsFunc(rest, func(a string) bool { return a == "test" || a == "verify" })
+	case "make":
+		return slices.ContainsFunc(rest, func(a string) bool { return a == "test" || strings.HasPrefix(a, "test-") })
+	case "vrn":
+		return len(rest) >= 2 && rest[0] == "agent" && (rest[1] == "eval" || rest[1] == "evaluate")
+	default:
+		return false
+	}
+}
+
+// ShellCommandReadTargets extracts normalized file read targets from a shell command.
+func ShellCommandReadTargets(command, workDir string) []string {
+	parsed, err := TokenizeShell(command)
+	if err != nil {
+		return nil
+	}
+	var out []string
+	effectiveDir := workDir
+	for _, cmd := range parsed {
+		expanded, err := UnwrapCommand(cmd)
+		if err != nil {
+			continue
+		}
+		for _, sub := range expanded {
+			if len(sub.Args) >= 2 && sub.Args[0] == "cd" && !strings.HasPrefix(sub.Args[1], "-") {
+				nextDir := sub.Args[1]
+				if !filepath.IsAbs(nextDir) && effectiveDir != "" {
+					nextDir = filepath.Join(effectiveDir, nextDir)
+				}
+				effectiveDir = filepath.Clean(nextDir)
+				continue
+			}
+			for _, t := range extractReadTargetsFromShell(sub) {
+				if effectiveDir != "" && effectiveDir != workDir && !filepath.IsAbs(t) && !strings.HasPrefix(t, "~/") {
+					t = filepath.Join(effectiveDir, t)
+				}
+				if norm := normalizeLifecycleTarget(t, workDir); norm != "" && !slices.Contains(out, norm) {
+					out = append(out, norm)
+				}
+			}
+		}
+	}
+	return out
+}
+
+func extractReadTargetsFromShell(sub ShellCommand) []string {
+	var out []string
+	for _, r := range sub.Redirections {
+		if !r.Writes && r.Target != "" && r.Target != "/dev/null" && !strings.HasPrefix(r.Target, "&") {
+			out = append(out, r.Target)
+		}
+	}
+	if len(sub.Args) < 2 {
+		return out
+	}
+	bin, args := strings.ToLower(filepath.Base(sub.Args[0])), sub.Args[1:]
+	switch bin {
+	case "cat", "head", "tail", "less", "more", "nl", "bat":
+		out = append(out, collectShellPositionalFiles(args, bin)...)
+	case "sed":
+		if slices.ContainsFunc(args, func(a string) bool { return a == "-i" || strings.HasPrefix(a, "-i") }) {
+			return out
+		}
+		hasExprFlag := slices.ContainsFunc(args, func(a string) bool { return a == "-e" || a == "-f" })
+		pos := collectShellPositionalFiles(args, bin)
+		if !hasExprFlag && len(pos) > 1 {
+			pos = pos[1:]
+		} else if !hasExprFlag {
+			pos = nil
+		}
+		out = append(out, pos...)
+	}
+	return out
+}
+
+func collectShellPositionalFiles(args []string, bin string) []string {
+	var out []string
+	skipNext, endOpts := false, false
+	for _, a := range args {
+		if skipNext {
+			skipNext = false
+			continue
+		}
+		if !endOpts && a == "--" {
+			endOpts = true
+			continue
+		}
+		if !endOpts && strings.HasPrefix(a, "-") && a != "-" {
+			if (bin == "head" || bin == "tail") && (a == "-n" || a == "-c") {
+				skipNext = true
+			} else if bin == "sed" && (a == "-e" || a == "-f") {
+				skipNext = true
+			}
+			continue
+		}
+		if a != "-" && a != "/dev/null" && !strings.ContainsAny(a, "$`") {
+			out = append(out, a)
 		}
 	}
 	return out

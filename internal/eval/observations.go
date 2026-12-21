@@ -15,6 +15,32 @@ type RunFacts struct {
 	Environment []string `json:"environment,omitempty"`
 }
 
+// CheckObservation preserves one check's exact command and structured TestRunFacts (including Packages).
+type CheckObservation struct {
+	Command string        `json:"command,omitempty"`
+	FactsV1 *TestRunFacts `json:"facts_v1,omitempty"`
+}
+
+// ObserveCheck returns a lossless copy of a CheckResult's command and FactsV1.
+func ObserveCheck(c CheckResult) CheckObservation {
+	return CheckObservation{
+		Command: strings.TrimSpace(c.Command),
+		FactsV1: c.FactsV1.Clone(),
+	}
+}
+
+// ObserveReportChecks extracts ordered CheckObservation entries for all checks in a Report.
+func ObserveReportChecks(r Report) []CheckObservation {
+	if len(r.Checks) == 0 {
+		return nil
+	}
+	out := make([]CheckObservation, 0, len(r.Checks))
+	for _, c := range r.Checks {
+		out = append(out, ObserveCheck(c))
+	}
+	return out
+}
+
 var knownSettings = []string{"DATABASE_URL", "PGHOST", "PGPORT", "PGDATABASE", "REDIS_URL", "DOCKER_HOST", "MOCK_SERVER_URL", "MOCK_MODE"}
 var knownCommands = []string{"go", "bun", "node", "npm", "pnpm", "yarn", "deno", "java", "gradle", "gradlew", "mvn", "mvnw", "python", "python3", "pytest", "cargo", "make", "sh", "bash"}
 

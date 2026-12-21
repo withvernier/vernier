@@ -213,6 +213,41 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 	}
 	tracker, trajectoryTracker := initHookTrackers(opts.harness, workDir, sessionKey, opts.coeditState, opts.trajectoryState)
 
+	cfg := buildHookLifecycleConfig(c, opts, workDir, sessionKey, tracker, trajectoryTracker, explicitBinding, initialBinding, initialState, initialStateErr)
+
+	res, err := hook.HandleEvent(ctx, cfg, ev)
+	if err != nil {
+		return err
+	}
+	emitHookTelemetry(ctx, c, opts, initialBinding, workDir, ev, res, trajectoryTracker)
+
+	formatted, err := hook.FormatOutput(opts.harness, opts.eventKind, res)
+	if err != nil {
+		return err
+	}
+
+	if len(formatted.Stdout) > 0 {
+		if _, err := out.Write(append(formatted.Stdout, '\n')); err != nil {
+			return err
+		}
+	}
+	if formatted.ExitCode != 0 {
+		return &ExitError{Code: formatted.ExitCode, Stderr: formatted.Stderr}
+	}
+	return nil
+}
+
+func buildHookLifecycleConfig(
+	c deskclient.Client,
+	opts hookCmdArgs,
+	workDir, sessionKey string,
+	tracker *hook.CoEditTracker,
+	trajectoryTracker *hook.TrajectoryTracker,
+	explicitBinding bool,
+	initialBinding *RunBinding,
+	initialState deskclient.State,
+	initialStateErr error,
+) hook.LifecycleConfig {
 	cfg := hook.LifecycleConfig{
 		WorkDir:    workDir,
 		CoEdit:     tracker,
@@ -256,24 +291,23 @@ func Cmd(ctx context.Context, c deskclient.Client, args []string, in io.Reader, 
 		cfg.HeadSHA = initialBinding.HeadSHA
 		cfg.Phase, cfg.AllowedPaths = ResolveRunPhaseAndPaths(initialState, initialBinding)
 	}
+	return cfg
+}
 
-	res, err := hook.HandleEvent(ctx, cfg, ev)
-	if err != nil {
-		return err
+func emitHookTelemetry(
+	ctx context.Context,
+	c deskclient.Client,
+	opts hookCmdArgs,
+	binding *RunBinding,
+	workDir string,
+	ev hook.HookEvent,
+	res hook.LifecycleResult,
+	tracker *hook.TrajectoryTracker,
+) {
+	if opts.eventKind == hook.EventPreTool && !res.Allowed && !res.Ask {
+		ReportHookBlockTelemetry(ctx, c, opts.harness, binding, opts.task, opts.part, opts.run, workDir, ev, res)
 	}
-
-	formatted, err := hook.FormatOutput(opts.harness, opts.eventKind, res)
-	if err != nil {
-		return err
+	if opts.eventKind == hook.EventStop {
+		ReportManualStopTelemetry(ctx, c, opts.harness, binding, opts.task, opts.part, opts.run, tracker)
 	}
-
-	if len(formatted.Stdout) > 0 {
-		if _, err := out.Write(append(formatted.Stdout, '\n')); err != nil {
-			return err
-		}
-	}
-	if formatted.ExitCode != 0 {
-		return &ExitError{Code: formatted.ExitCode, Stderr: formatted.Stderr}
-	}
-	return nil
 }

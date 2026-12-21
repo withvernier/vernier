@@ -118,6 +118,37 @@ func TestHookRejectsUnsupportedHarness(t *testing.T) {
 	}
 }
 
+type hookRecordedOutcome struct {
+	Rev    int64  `json:"rev"`
+	Run    int64  `json:"run"`
+	Plan   int    `json:"plan"`
+	Task   string `json:"task"`
+	Part   string `json:"part"`
+	Repo   string `json:"repo"`
+	Root   string `json:"root"`
+	Branch string `json:"branch"`
+	SHA    string `json:"sha"`
+	Source string `json:"source"`
+	Checks []struct {
+		CheckKey      string `json:"check_key"`
+		Passed        bool   `json:"passed"`
+		ExitCode      int    `json:"exit_code"`
+		EvidenceRef   string `json:"evidence_ref"`
+		OutputExcerpt string `json:"output_excerpt"`
+	} `json:"checks"`
+}
+
+type hookRecordedTelemetryEvent struct {
+	Kind          string         `json:"kind"`
+	Code          string         `json:"code"`
+	Target        string         `json:"target"`
+	RunnerProfile string         `json:"runner_profile"`
+	TaskKey       string         `json:"task_key"`
+	PartKey       string         `json:"part_key"`
+	RunID         int64          `json:"run_id"`
+	Meta          map[string]any `json:"meta"`
+}
+
 func TestHookEndToEndAgyAndCodexLifecycle(t *testing.T) {
 	root, head := setupHookRepo(t)
 	stateDir := t.TempDir()
@@ -126,28 +157,9 @@ func TestHookEndToEndAgyAndCodexLifecycle(t *testing.T) {
 
 	s := hookLifecycleState(root, head)
 
-	type recordedOutcome struct {
-		Rev    int64  `json:"rev"`
-		Run    int64  `json:"run"`
-		Plan   int    `json:"plan"`
-		Task   string `json:"task"`
-		Part   string `json:"part"`
-		Repo   string `json:"repo"`
-		Root   string `json:"root"`
-		Branch string `json:"branch"`
-		SHA    string `json:"sha"`
-		Source string `json:"source"`
-		Checks []struct {
-			CheckKey      string `json:"check_key"`
-			Passed        bool   `json:"passed"`
-			ExitCode      int    `json:"exit_code"`
-			EvidenceRef   string `json:"evidence_ref"`
-			OutputExcerpt string `json:"output_excerpt"`
-		} `json:"checks"`
-	}
-
 	var mu sync.Mutex
-	var outcomes []recordedOutcome
+	var outcomes []hookRecordedOutcome
+	var telemetryEvents []hookRecordedTelemetryEvent
 	allowWrite := true
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -165,7 +177,7 @@ func TestHookEndToEndAgyAndCodexLifecycle(t *testing.T) {
 			}
 			json.NewEncoder(w).Encode(map[string]any{"allowed": true, "rev": s.Data.Rev, "run": 7, "part": "R1"})
 		case r.Method == "POST" && r.URL.Path == "/api/check-outcome":
-			var req recordedOutcome
+			var req hookRecordedOutcome
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				http.Error(w, err.Error(), 400)
 				return
@@ -188,6 +200,17 @@ func TestHookEndToEndAgyAndCodexLifecycle(t *testing.T) {
 				"run":      req.Run,
 				"part":     req.Part,
 			})
+		case r.Method == "POST" && r.URL.Path == "/api/telemetry/event":
+			var ev hookRecordedTelemetryEvent
+			if err := json.NewDecoder(r.Body).Decode(&ev); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			mu.Lock()
+			telemetryEvents = append(telemetryEvents, ev)
+			mu.Unlock()
+			w.WriteHeader(http.StatusAccepted)
+			json.NewEncoder(w).Encode(map[string]any{"accepted": true, "queued": true})
 		default:
 			t.Errorf("unexpected Desk request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(404)
@@ -236,6 +259,31 @@ func TestHookEndToEndAgyAndCodexLifecycle(t *testing.T) {
 	}
 	if !outcomes[3].Checks[0].Passed || !outcomes[3].Checks[1].Passed {
 		t.Fatalf("expected fourth outcome all passed: %+v", outcomes[3])
+	}
+	assertHookTelemetryEvents(t, telemetryEvents)
+}
+
+func assertHookTelemetryEvents(t *testing.T, events []hookRecordedTelemetryEvent) {
+	t.Helper()
+	var hookBlocks, manualLedgers int
+	for _, ev := range events {
+		switch ev.Kind {
+		case "hook_block":
+			hookBlocks++
+			if ev.Code != "coedit_conflict" || ev.Target != "pkg/demo.go" || ev.RunID != 7 {
+				t.Fatalf("unexpected hook_block telemetry event: %+v", ev)
+			}
+		case "manual_session_ledger":
+			manualLedgers++
+			if ev.Target != "stop" || ev.RunID != 7 || ev.Meta["actor_kind"] != "manual" || ev.Meta["ledger"] == nil {
+				t.Fatalf("unexpected manual_session_ledger telemetry event: %+v", ev)
+			}
+		default:
+			t.Fatalf("unexpected telemetry event kind %q: %+v", ev.Kind, ev)
+		}
+	}
+	if hookBlocks != 1 || manualLedgers != 4 {
+		t.Fatalf("expected 1 hook_block and 4 manual_session_ledger telemetry events, got hook_block=%d manual_session_ledger=%d", hookBlocks, manualLedgers)
 	}
 }
 

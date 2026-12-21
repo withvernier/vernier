@@ -21,12 +21,14 @@ const (
 )
 
 type evalOutcomeWireCheck struct {
-	CheckKey      string `json:"check_key"`
-	Passed        bool   `json:"passed"`
-	ExitCode      int    `json:"exit_code"`
-	DurationMS    int64  `json:"duration_ms"`
-	EvidenceRef   string `json:"evidence_ref"`
-	OutputExcerpt string `json:"output_excerpt,omitempty"`
+	CheckKey      string             `json:"check_key"`
+	Passed        bool               `json:"passed"`
+	ExitCode      int                `json:"exit_code"`
+	DurationMS    int64              `json:"duration_ms"`
+	EvidenceRef   string             `json:"evidence_ref"`
+	OutputExcerpt string             `json:"output_excerpt,omitempty"`
+	Command       string             `json:"command,omitempty"`
+	Facts         *eval.TestRunFacts `json:"facts,omitempty"`
 }
 
 // recordEvalReportOutcome persists a verified isolated evaluation outcome to vrn-desk
@@ -41,6 +43,7 @@ func RecordEvalReportOutcome(c deskclient.Client, ctx context.Context, dir strin
 	}
 	checks := make([]evalOutcomeWireCheck, 0, len(report.Checks))
 	for i, item := range report.Checks {
+		obs := eval.ObserveCheck(item)
 		checks = append(checks, evalOutcomeWireCheck{
 			CheckKey:      fmt.Sprintf("eval-%d", i+1),
 			Passed:        item.Passed,
@@ -48,6 +51,8 @@ func RecordEvalReportOutcome(c deskclient.Client, ctx context.Context, dir strin
 			DurationMS:    max(item.DurationMS, 0),
 			EvidenceRef:   evidenceRef,
 			OutputExcerpt: trimEvalExcerpt(item.Output, evalOutcomeMaxExcerpt),
+			Command:       obs.Command,
+			Facts:         obs.FactsV1,
 		})
 	}
 	return postEvalOutcomeForActiveRun(c, ctx, dir, report.CommitSHA, report.TreeSHA, checks)
@@ -70,6 +75,7 @@ func RecordRegressionReportOutcome(c deskclient.Client, ctx context.Context, dir
 		DurationMS:    max(report.HeadRun.DurationMS, 0),
 		EvidenceRef:   evidenceRef,
 		OutputExcerpt: trimEvalExcerpt(report.HeadRun.Output, evalOutcomeMaxExcerpt),
+		Command:       strings.TrimSpace(report.HeadRun.Command),
 	}}
 	return postEvalOutcomeForActiveRun(c, ctx, dir, report.Head.CommitSHA, report.Head.TreeSHA, checks)
 }
@@ -144,9 +150,58 @@ func tryPostEvalOutcomeOnce(
 		if strings.Contains(err.Error(), "снимок устарел") {
 			return false, true
 		}
+		if hasExtendedOutcomeFields(checks) && isUnsupportedOutcomeFieldError(err) {
+			return retryPostLegacyEvalOutcome(ctx, c, payload, bound.Part, checks)
+		}
 		return false, false
 	}
 	return reply.Recorded == len(checks) && reply.Run == bound.RunID && reply.Part == bound.Part, false
+}
+
+func hasExtendedOutcomeFields(checks []evalOutcomeWireCheck) bool {
+	for _, ch := range checks {
+		if ch.Command != "" || ch.Facts != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func isUnsupportedOutcomeFieldError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "unexpected property") ||
+		strings.Contains(msg, "unknown field") ||
+		strings.Contains(msg, "http 422") ||
+		strings.Contains(msg, "validation failed")
+}
+
+func retryPostLegacyEvalOutcome(ctx context.Context, c deskclient.Client, payload object, part string, checks []evalOutcomeWireCheck) (bool, bool) {
+	legacy := make([]evalOutcomeWireCheck, len(checks))
+	for i, ch := range checks {
+		ch.Command = ""
+		ch.Facts = nil
+		legacy[i] = ch
+	}
+	payload["checks"] = legacy
+	raw, err := json.Marshal(payload)
+	if err != nil || len(raw) > evalOutcomeMaxPayload {
+		return false, false
+	}
+	var reply struct {
+		Recorded int    `json:"recorded"`
+		Run      int64  `json:"run"`
+		Part     string `json:"part"`
+	}
+	if err := c.RequestForPart(ctx, "POST", "/api/check-outcome", raw, &reply, part); err != nil {
+		if strings.Contains(err.Error(), "снимок устарел") {
+			return false, true
+		}
+		return false, false
+	}
+	return reply.Recorded == len(legacy) && reply.Part == part, false
 }
 
 func ResolveEvalWorkDir(dir string) string {
