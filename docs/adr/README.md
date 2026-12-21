@@ -1,6 +1,6 @@
 # Архитектурные решения Vernier
 
-Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. В реестре 31 решение: все 31 в статусе `accepted`, 0 в статусе `proposed` (ADR-0012 и ADR-0024 дополнены решениями ADR-0029 и ADR-0025). Приёмка реализации задачи сама по себе не меняет статус ADR.
+Номера действуют в пределах репозитория. Совпадение номера с другой системой не означает преемственности решения. В реестре 32 решения: все 32 в статусе `accepted`, 0 в статусе `proposed` (ADR-0012 и ADR-0024 дополнены решениями ADR-0029 и ADR-0025). Приёмка реализации задачи сама по себе не меняет статус ADR.
 
 | Решение | Статус | Какой вопрос закрывает |
 |---|---|---|
@@ -35,6 +35,7 @@
 | [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) | `accepted` | Разделение шкал L0-L2 и A0-A4, единый Control Level (A0/A1/A2/A4), инвариант A3 и делегирование решений Chief Coordinator с override и калибровкой доверия |
 | [ADR-0030](ADR-0030-guided-onboarding-and-project-bootstrap.md) | `accepted` | Как проверить окружение при открытии проекта и отдельно подтвердить настройку репозитория |
 | [ADR-0031](ADR-0031-desk-package-boundaries.md) | `accepted` | Как выделять пакеты Desk, сохраняя общую транзакцию и изоляцию тестовых баз |
+| [ADR-0032](ADR-0032-acp-transport-and-coordinator-client.md) | `accepted` | Поэтапное внедрение транспорта Agent Client Protocol (ACP) и листового stdlib-клиента Координатора |
 
 ## Когда создавать запись
 
@@ -50,6 +51,7 @@
 
 | Решение | Где проходит граница | Проверка |
 |---|---|---|
+| [ADR-0032](ADR-0032-acp-transport-and-coordinator-client.md) | [Листовой ACP-клиент](../../internal/coordinator/acp/client.go) изолирован от Координатора и отклоняет запросы разрешений по умолчанию (fail-closed). | [Тесты клиента и подпроцесса](../../internal/coordinator/acp/client_test.go) проверяют отказ без обработчика, очистку секретов, завершение `-pgid` и отсутствие утечек горутин. |
 | [ADR-0030](ADR-0030-guided-onboarding-and-project-bootstrap.md) | [Диагностика проекта](../../internal/desk/orchestration/coordination/onboarding.go) отделена от его настройки. | [Запрос статуса](../../internal/desk/orchestration/coordination/onboarding_test.go) оставляет рабочее дерево чистым и домашний каталог теста пустым. |
 | [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) | [Desk проверяет полномочия координатора](../../internal/desk/coord/autonomy.go) для каждого решения. | [Даже при уровне A4](../../internal/desk/orchestration/coordination/autonomy_control_test.go) критический вопрос A3 остаётся за оператором. |
 | [ADR-0003](ADR-0003-worktree-boundary.md) | [Разрешение на запись](../../internal/desk/transaction/writecheck.go) привязано к активному запуску и рабочей копии. | [После передачи работы](../../internal/desk/transaction/writecheck_test.go) прежний запуск теряет право записи. |
