@@ -137,3 +137,46 @@ func TestUsageAccumulatorCommitSegmentAndConcurrency(t *testing.T) {
 		t.Fatalf("concurrent aggregation mismatch: %+v", final)
 	}
 }
+
+func TestUsageAccumulatorAgyCacheReadThinkingAndStepInputTokens(t *testing.T) {
+	t.Parallel()
+	p := NewLineParser("agy")
+	acc := NewUsageAccumulator("agy")
+
+	lines := []string{
+		`{"type":"step_update","step_update":{"step_index":1,"step_type":"tool","state":"ACTIVE","tool_name":"read_file","usage":{"input_tokens":40000,"cache_read_tokens":30000,"output_tokens":500,"thinking_tokens":250}}}`,
+		// Duplicate step:1 update with higher output/thinking must deduplicate via step:1.
+		`{"type":"step_update","step_update":{"step_index":1,"step_type":"tool","state":"DONE","tool_name":"read_file","usage":{"input_tokens":40000,"cache_read_tokens":30000,"output_tokens":600,"thinking_tokens":300}}}`,
+		`{"type":"step_update","step_update":{"step_index":2,"step_type":"tool","state":"DONE","tool_name":"edit_file","usage":{"input_tokens":65000,"cache_read_tokens":55000,"output_tokens":400,"thinking_tokens":150}}}`,
+	}
+	for _, line := range lines {
+		acc.Observe(p.ParseLine(StreamStdout, line))
+	}
+
+	// Verify mid-run telemetry before final result arrives (safe on interruption).
+	mid := acc.Snapshot()
+	if mid.InputTokens != 105000 || mid.CachedTokens != 85000 || mid.OutputTokens != 1000 || mid.ThinkingTokens != 450 {
+		t.Fatalf("agy mid-run usage wrong: %+v", mid)
+	}
+	if mid.StepInputTokens != 65000 {
+		t.Fatalf("mid StepInputTokens = %d, want 65000", mid.StepInputTokens)
+	}
+
+	// Cumulative final result updates totals but preserves last step input context size.
+	acc.Observe(p.ParseLine(StreamStdout, `{"event":"result","result":{"status":"OK","response":"done","usage":{"input_tokens":105000,"cache_read_tokens":85000,"output_tokens":1000,"thinking_tokens":450}}}`))
+	got := acc.Snapshot()
+	if got.InputTokens != 105000 || got.CachedTokens != 85000 || got.ThinkingTokens != 450 || got.StepInputTokens != 65000 {
+		t.Fatalf("agy final snapshot wrong: %+v", got)
+	}
+	if tu := acc.TokenUsage(); tu.ThinkingTokens != 450 || tu.StepInputTokens != 65000 {
+		t.Fatalf("TokenUsage missing thinking/step fields: %+v", tu)
+	}
+
+	// Anthropic cache_read_input_tokens + cache_creation_input_tokens contribute to StepInputTokens.
+	cp := NewLineParser(ParserClaudeJSONL)
+	cacc := NewUsageAccumulator(ParserClaudeJSONL)
+	cacc.Observe(cp.ParseLine(StreamStdout, `{"type":"assistant","message":{"id":"m1","content":[{"type":"text","text":"a"}],"usage":{"input_tokens":400,"cache_read_input_tokens":15000,"cache_creation_input_tokens":600,"output_tokens":50}}}`))
+	if cs := cacc.Snapshot(); cs.StepInputTokens != 16000 {
+		t.Fatalf("claude StepInputTokens = %d, want 16000", cs.StepInputTokens)
+	}
+}

@@ -216,12 +216,29 @@ type SessionUpdate struct {
 
 // SessionUpdateDetail contains commonly used fields decoded from SessionUpdate.Update.
 type SessionUpdateDetail struct {
-	SessionUpdate string        `json:"sessionUpdate"`
-	Content       *ContentBlock `json:"content,omitempty"`
-	ToolCallID    string        `json:"toolCallId,omitempty"`
-	Title         string        `json:"title,omitempty"`
-	Kind          string        `json:"kind,omitempty"`
-	Status        string        `json:"status,omitempty"`
+	SessionUpdate string             `json:"sessionUpdate"`
+	Content       *ContentBlock      `json:"content,omitempty"`
+	ToolCallID    string             `json:"toolCallId,omitempty"`
+	Title         string             `json:"title,omitempty"`
+	Kind          string             `json:"kind,omitempty"`
+	Status        string             `json:"status,omitempty"`
+	Locations     []ToolCallLocation `json:"locations,omitempty"`
+	RawInput      json.RawMessage    `json:"rawInput,omitempty"`
+}
+
+// ExtractPaths returns deduplicated file paths referenced by Locations or RawInput.
+func (d SessionUpdateDetail) ExtractPaths() []string {
+	return extractToolCallPaths(d.Locations, d.RawInput, false)
+}
+
+// ExtractCommand returns the shell command from RawInput, optionally falling back to Title.
+func (d SessionUpdateDetail) ExtractCommand(fallbackTitle bool) string {
+	title := ""
+	if fallbackTitle {
+		title = d.Title
+	}
+	cmd, _ := extractToolCallCommand(title, d.RawInput)
+	return cmd
 }
 
 // DecodeDetail parses common structured fields from the raw Update payload.
@@ -395,6 +412,10 @@ func findDisallowedMCPScope(scopes []string) string {
 }
 
 func (tc *PermissionToolCall) extractPaths(ignoreHTTPURLs bool) []string {
+	return extractToolCallPaths(tc.Locations, tc.RawInput, ignoreHTTPURLs)
+}
+
+func extractToolCallPaths(locations []ToolCallLocation, rawInput json.RawMessage, ignoreHTTPURLs bool) []string {
 	seen := map[string]bool{}
 	var out []string
 	add := func(raw string) {
@@ -404,11 +425,11 @@ func (tc *PermissionToolCall) extractPaths(ignoreHTTPURLs bool) []string {
 			out = append(out, p)
 		}
 	}
-	for _, loc := range tc.Locations {
+	for _, loc := range locations {
 		add(loc.Path)
 	}
 	var obj map[string]any
-	if len(tc.RawInput) == 0 || json.Unmarshal(tc.RawInput, &obj) != nil {
+	if len(rawInput) == 0 || json.Unmarshal(rawInput, &obj) != nil {
 		return out
 	}
 	keys := []string{
@@ -432,9 +453,13 @@ func (tc *PermissionToolCall) extractPaths(ignoreHTTPURLs bool) []string {
 }
 
 func (tc *PermissionToolCall) extractCommand() (string, string) {
+	return extractToolCallCommand(tc.Title, tc.RawInput)
+}
+
+func extractToolCallCommand(title string, rawInput json.RawMessage) (string, string) {
 	var obj map[string]any
-	if len(tc.RawInput) == 0 || json.Unmarshal(tc.RawInput, &obj) != nil {
-		return strings.TrimSpace(tc.Title), ""
+	if len(rawInput) == 0 || json.Unmarshal(rawInput, &obj) != nil {
+		return strings.TrimSpace(title), ""
 	}
 	var cmd, cwd string
 	for _, k := range []string{"cwd", "workdir", "dir"} {
@@ -460,7 +485,7 @@ func (tc *PermissionToolCall) extractCommand() (string, string) {
 		}
 	}
 	if cmd == "" {
-		cmd = strings.TrimSpace(tc.Title)
+		cmd = strings.TrimSpace(title)
 	}
 	return cmd, cwd
 }

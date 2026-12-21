@@ -151,8 +151,20 @@ type ChiefExecRequest struct {
 type ChiefExecResult struct {
 	Output, RawOutput, SessionID string
 	Usage                        TokenUsage
+	Ledger                       RunLedgerSnapshot
 	ExitCode                     int
 	TimedOut, ResumeFailed       bool
+}
+
+// ChiefRotState captures Chief-specific session health and Context Rot indicators.
+type ChiefRotState struct {
+	ConsecutiveParseErrors int
+	RejectedCards          int
+	TotalCards             int
+	DeniedActions          int
+	IdenticalToolLoops     int
+	StepInputTokens        int64
+	ContextWindowTokens    int64
 }
 type ChiefExecutor interface {
 	ExecuteTurn(ctx context.Context, req ChiefExecRequest) (ChiefExecResult, error)
@@ -253,6 +265,29 @@ func ShouldCompactSession(turnCount, maxTurns int, tokensIn, tokensOut, maxToken
 	return false, ""
 }
 
+// ShouldCompactSessionWithRot combines turn/token budgets with deterministic Chief Context Rot checks.
+func ShouldCompactSessionWithRot(turnCount, maxTurns, tokensUsed, maxTokens int, rot ChiefRotState) (compact bool, reason string) {
+	if ok, r := ShouldCompactSession(turnCount, maxTurns, int64(tokensUsed), 0, int64(maxTokens)); ok {
+		return true, r
+	}
+	if rot.ConsecutiveParseErrors >= 2 {
+		return true, fmt.Sprintf("последовательные ошибки разбора ответа Chief (%d)", rot.ConsecutiveParseErrors)
+	}
+	if rot.TotalCards >= 3 && rot.RejectedCards*2 >= rot.TotalCards {
+		return true, fmt.Sprintf("высокая доля отклонённых карточек Chief (%d/%d)", rot.RejectedCards, rot.TotalCards)
+	}
+	if rot.DeniedActions >= 5 {
+		return true, fmt.Sprintf("повторяющиеся отказы политики инструментов (%d)", rot.DeniedActions)
+	}
+	if rot.IdenticalToolLoops >= 5 {
+		return true, fmt.Sprintf("цикл повторяющихся вызовов инструмента (%d)", rot.IdenticalToolLoops)
+	}
+	if pct := contextPct(rot.StepInputTokens, rot.ContextWindowTokens); pct >= 80 {
+		return true, fmt.Sprintf("давление контекстного окна Chief (%d%%)", pct)
+	}
+	return false, ""
+}
+
 // PrepareChiefProfile adjusts a RunnerProfile for Chief turns, enabling partial streaming on claude
 // and disabling session persistence for ephemeral one-shot synthesis turns.
 func PrepareChiefProfile(profile RunnerProfile, ephemeral bool) RunnerProfile {
@@ -310,6 +345,7 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 	response := newResponseAccumulator(profile.Parser, true)
 	var capturedSession string
 	usageAcc := NewUsageAccumulator(profile.Parser)
+	ledgerAcc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: profile.Parser, WorktreeDir: req.WorkDir})
 	mp, err := StartProcess(runCtx, StartProcessOptions{
 		Profile: profile, WorkDir: req.WorkDir, Prompt: req.Prompt, ResumeSessionID: resumeID,
 		ExtraEnv: extraEnv, LookupEnv: req.LookupEnv, StopGrace: e.StopGrace,
@@ -319,6 +355,7 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 				capturedSession = sid
 			}
 			usageAcc.Observe(ev)
+			ledgerAcc.Observe(ev)
 			response.observe(ev)
 			mu.Unlock()
 			if req.OnEvent != nil {
@@ -334,7 +371,7 @@ func (e ChiefCLIExecutor) ExecuteTurn(ctx context.Context, req ChiefExecRequest)
 	cancelled := errors.Is(ctx.Err(), context.Canceled)
 	mu.Lock()
 	outText, responseErr := response.result()
-	out := ChiefExecResult{Output: outText, RawOutput: response.raw(), SessionID: capturedSession, Usage: usageAcc.TokenUsage(), ExitCode: res.ExitCode, TimedOut: timedOut, ResumeFailed: resumeID != "" && !timedOut && !cancelled && (res.Err != nil || res.ExitCode != 0)}
+	out := ChiefExecResult{Output: outText, RawOutput: response.raw(), SessionID: capturedSession, Usage: usageAcc.TokenUsage(), Ledger: ledgerAcc.Snapshot(), ExitCode: res.ExitCode, TimedOut: timedOut, ResumeFailed: resumeID != "" && !timedOut && !cancelled && (res.Err != nil || res.ExitCode != 0)}
 	mu.Unlock()
 	if timedOut {
 		return out, fmt.Errorf("chief turn timed out after %s", timeout)

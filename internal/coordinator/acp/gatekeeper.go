@@ -61,6 +61,7 @@ type AuditEntry struct {
 	Title        string    `json:"title,omitempty"`
 	Paths        []string  `json:"paths,omitempty"`
 	Command      string    `json:"command,omitempty"`
+	Allowed      bool      `json:"allowed"`
 	Decision     string    `json:"decision"`
 	Reason       string    `json:"reason"`
 	LoopDetected bool      `json:"loopDetected,omitempty"`
@@ -227,8 +228,8 @@ func (g *Gatekeeper) finalizeDecision(req PermissionRequest, dec PermissionDecis
 	}
 	entry := AuditEntry{
 		Timestamp: time.Now().UTC(), SessionID: req.SessionID, ToolKind: dec.ToolKind,
-		Paths: slices.Clone(dec.Paths), Command: dec.Command, Decision: dec.Kind,
-		Reason: dec.Reason, LoopDetected: dec.LoopDetected,
+		Paths: slices.Clone(dec.Paths), Command: dec.Command, Allowed: dec.Allowed,
+		Decision: dec.Kind, Reason: dec.Reason, LoopDetected: dec.LoopDetected,
 	}
 	if req.ToolCall != nil {
 		entry.ToolCallID, entry.Title = req.ToolCall.ToolCallID, req.ToolCall.Title

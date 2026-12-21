@@ -1,0 +1,280 @@
+package coordinator
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func TestRunLedgerAccumulatorFullCoverageAndBlindEdits(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	existingRead := filepath.Join(dir, "read.go")
+	existingUnread := filepath.Join(dir, "unread.go")
+	if err := os.WriteFile(existingRead, []byte("package p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existingUnread, []byte("package p\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	acc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: ParserClaudeJSONL, WorktreeDir: dir})
+	// Read read.go, then edit it -> not blind.
+	acc.Observe(ParsedEvent{Kind: EventToolStart, ToolName: "Read", Tool: &ToolEvent{CallID: "c1", Action: "read", ToolName: "Read", Paths: []string{existingRead}}})
+	acc.Observe(ParsedEvent{Kind: EventToolStart, ToolName: "Edit", Tool: &ToolEvent{CallID: "c2", Action: "write", ToolName: "Edit", Paths: []string{"read.go"}}})
+	// Edit existing unread.go -> blind edit #1.
+	acc.Observe(ParsedEvent{Kind: EventToolStart, ToolName: "Edit", Tool: &ToolEvent{CallID: "c3", Action: "write", ToolName: "Edit", Paths: []string{"unread.go"}}})
+	// Create brand-new file new.go and edit it again -> neither is blind.
+	acc.Observe(ParsedEvent{Kind: EventToolStart, ToolName: "Write", Tool: &ToolEvent{CallID: "c4", Action: "write", ToolName: "Write", Paths: []string{"new.go"}}})
+	acc.Observe(ParsedEvent{Kind: EventToolStart, ToolName: "Edit", Tool: &ToolEvent{CallID: "c5", Action: "write", ToolName: "Edit", Paths: []string{"new.go"}}})
+
+	snap := acc.Snapshot()
+	if snap.SchemaVersion != RunLedgerSchemaVersion || snap.Coverage != LedgerCoverageFull {
+		t.Fatalf("unexpected header: %+v", snap)
+	}
+	if snap.ToolCallsTotal != 5 || snap.FilesRead != 1 || snap.FilesWritten != 3 || snap.WriteOps != 4 || snap.MaxSameFileEdits != 2 {
+		t.Fatalf("unexpected counters: %+v", snap)
+	}
+	if snap.BlindEdits == nil || *snap.BlindEdits != 1 {
+		t.Fatalf("expected BlindEdits=1, got %v", snap.BlindEdits)
+	}
+}
+
+func TestRunLedgerAccumulatorPartialNoReadsAndTextCoverage(t *testing.T) {
+	t.Parallel()
+	codexAcc := NewRunLedgerAccumulator(RunLedgerOptions{
+		Parser:   ParserCodexJSONL,
+		ExistsFn: func(string) bool { return true },
+	})
+	codexAcc.Observe(ParsedEvent{Kind: EventToolEnd, ToolName: "file_change", Tool: &ToolEvent{CallID: "fc1", Action: "write", ToolName: "file_change", Paths: []string{"a.go"}}})
+	cs := codexAcc.Snapshot()
+	if cs.Coverage != LedgerCoveragePartialNoReads || cs.BlindEdits != nil || cs.FilesWritten != 1 || cs.WriteOps != 1 {
+		t.Fatalf("unexpected codex snapshot: %+v", cs)
+	}
+
+	textAcc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: ParserText})
+	ts := textAcc.Snapshot()
+	if ts.Coverage != LedgerCoverageNone || ts.BlindEdits != nil {
+		t.Fatalf("unexpected text snapshot: %+v", ts)
+	}
+}
+
+func TestRunLedgerAccumulatorDeniedWriteRevertsAndTracksReasons(t *testing.T) {
+	t.Parallel()
+	acc := NewRunLedgerAccumulator(RunLedgerOptions{
+		Parser:   ParserClaudeJSONL,
+		ExistsFn: func(string) bool { return true },
+	})
+	// Claude emits content_block_start, then assistant tool_use, then user tool_result with deny.
+	acc.Observe(ParsedEvent{Kind: EventToolStart, ToolName: "Edit", Tool: &ToolEvent{CallID: "tu_1", Action: "write", ToolName: "Edit"}})
+	acc.Observe(ParsedEvent{Kind: EventToolStart, ToolName: "Edit", Tool: &ToolEvent{CallID: "tu_1", Action: "write", ToolName: "Edit", Paths: []string{"secret.go"}}})
+	acc.Observe(ParsedEvent{Kind: EventToolEnd, IsError: true, Tool: &ToolEvent{CallID: "tu_1", Denied: true, DenyCode: "write_scope_denied"}})
+
+	snap := acc.Snapshot()
+	if snap.ToolCallsTotal != 1 || snap.ToolErrorsTotal != 1 || snap.DeniedActions != 1 || snap.DenyReasons["write_scope_denied"] != 1 {
+		t.Fatalf("unexpected deny counters: %+v", snap)
+	}
+	if snap.WriteOps != 0 || snap.FilesWritten != 0 || snap.BlindEdits == nil || *snap.BlindEdits != 0 {
+		t.Fatalf("denied write must revert write/blind counts: %+v", snap)
+	}
+}
+
+func TestRunLedgerAccumulatorTestRunsAndEditFailLoops(t *testing.T) {
+	t.Parallel()
+	acc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: ParserClaudeJSONL, ExistsFn: func(string) bool { return false }})
+	failCode, okCode := 1, 0
+
+	editAndTest := func(i int, failed bool) {
+		acc.Observe(ParsedEvent{Kind: EventToolStart, Tool: &ToolEvent{CallID: fmt.Sprintf("w%d", i), Action: "write", ToolName: "Edit", Paths: []string{fmt.Sprintf("f%d.go", i)}}})
+		code := &okCode
+		if failed {
+			code = &failCode
+		}
+		acc.Observe(ParsedEvent{Kind: EventToolStart, Tool: &ToolEvent{CallID: fmt.Sprintf("t%d", i), Action: "exec", ToolName: "Bash", Command: "go test ./internal/coordinator/..."}})
+		acc.Observe(ParsedEvent{Kind: EventToolEnd, IsError: failed, Tool: &ToolEvent{CallID: fmt.Sprintf("t%d", i), ExitCode: code}})
+	}
+
+	editAndTest(1, true)
+	if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelNone {
+		t.Fatalf("1 edit-fail cycle should not warn, got %+v", dec)
+	}
+	editAndTest(2, true)
+	if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelWarn || dec.Code != RotCodeEditFailLoop {
+		t.Fatalf("2 edit-fail cycles want warn/edit_fail_loop, got %+v", dec)
+	}
+	editAndTest(3, true)
+	if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelCompact || dec.Code != RotCodeEditFailLoop {
+		t.Fatalf("3 edit-fail cycles want compact/edit_fail_loop, got %+v", dec)
+	}
+	// Passing test resets consecutive edit-fail streak.
+	editAndTest(4, false)
+	snap := acc.Snapshot()
+	if snap.TestRuns != 4 || snap.TestRunsFailed != 3 || snap.TestRunsPassed != 1 || snap.EditFailLoops != 3 || snap.EditsAfterLastTest != 0 {
+		t.Fatalf("unexpected test counters: %+v", snap)
+	}
+	if dec := acc.EvaluateRot(DefaultRotConfig()); dec.Level != RotLevelNone {
+		t.Fatalf("passing test should clear edit_fail_loop streak, got %+v", dec)
+	}
+}
+
+func TestRotDetectorAllRulesAndThresholds(t *testing.T) {
+	t.Parallel()
+	cfg := DefaultRotConfig()
+	cfg.ContextWindowTokens = 100000
+	det := RotDetector{Config: cfg}
+	intPtr := func(v int) *int { return &v }
+
+	cases := []struct {
+		name      string
+		snap      RunLedgerSnapshot
+		wantLevel string
+		wantCode  string
+	}{
+		{"clean", RunLedgerSnapshot{BlindEdits: intPtr(0)}, RotLevelNone, ""},
+		{"edit_thrash_warn", RunLedgerSnapshot{MaxSameFileEdits: 4}, RotLevelWarn, RotCodeEditThrashing},
+		{"edit_thrash_compact", RunLedgerSnapshot{MaxSameFileEdits: 6}, RotLevelCompact, RotCodeEditThrashing},
+		{"edit_fail_warn", RunLedgerSnapshot{EditFailLoops: 2}, RotLevelWarn, RotCodeEditFailLoop},
+		{"edit_fail_compact", RunLedgerSnapshot{EditFailLoops: 3}, RotLevelCompact, RotCodeEditFailLoop},
+		{"denied_warn", RunLedgerSnapshot{DeniedActions: 3}, RotLevelWarn, RotCodeDeniedLoop},
+		{"denied_compact", RunLedgerSnapshot{DeniedActions: 5}, RotLevelCompact, RotCodeDeniedLoop},
+		{"denied_abort", RunLedgerSnapshot{DeniedActions: 7}, RotLevelAbort, RotCodeDeniedLoop},
+		{"identical_warn", RunLedgerSnapshot{Rot: RotState{IdenticalLoops: 3}}, RotLevelWarn, RotCodeIdenticalLoop},
+		{"identical_compact", RunLedgerSnapshot{Rot: RotState{IdenticalLoops: 5}}, RotLevelCompact, RotCodeIdenticalLoop},
+		{"blind_edit_warn", RunLedgerSnapshot{BlindEdits: intPtr(2)}, RotLevelWarn, RotCodeBlindEditBurst},
+		{"blind_edit_nil_ignored", RunLedgerSnapshot{BlindEdits: nil}, RotLevelNone, ""},
+		{"context_warn_65", RunLedgerSnapshot{Rot: RotState{StepInputTokens: 65000}}, RotLevelWarn, RotCodeContextPressure},
+		{"context_compact_80", RunLedgerSnapshot{Rot: RotState{StepInputTokens: 80000}}, RotLevelCompact, RotCodeContextPressure},
+		{"context_abort_95_no_progress", RunLedgerSnapshot{Rot: RotState{StepInputTokens: 95000}}, RotLevelAbort, RotCodeContextPressure},
+		{"context_compact_95_with_progress", RunLedgerSnapshot{WriteOps: 1, Rot: RotState{StepInputTokens: 95000}}, RotLevelCompact, RotCodeContextPressure},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := det.Evaluate(tc.snap)
+			if got.Level != tc.wantLevel || got.Code != tc.wantCode {
+				t.Fatalf("%s: got (%s, %s), want (%s, %s)", tc.name, got.Level, got.Code, tc.wantLevel, tc.wantCode)
+			}
+			if tc.wantLevel != RotLevelNone && got.Advice == "" {
+				t.Fatalf("%s: expected non-empty advice", tc.name)
+			}
+		})
+	}
+}
+
+func TestIsTestCommandAndClassifyShellCommand(t *testing.T) {
+	t.Parallel()
+	testCmds := []string{
+		"go test -race ./internal/coordinator/...",
+		"cd web && bun test",
+		"npm test",
+		"pnpm run test:unit",
+		"yarn test",
+		"npx vitest run",
+		"jest --watchAll=false",
+		"pytest -q",
+		"python3 -m pytest tests/",
+		"cargo test --workspace",
+		"./gradlew :service:test",
+		"gradle check",
+		"mvn test",
+		"/Users/me/.local/bin/vrn agent eval VRN-907",
+	}
+	for _, cmd := range testCmds {
+		if !IsTestCommand(cmd) {
+			t.Errorf("IsTestCommand(%q) = false, want true", cmd)
+		}
+	}
+	for _, cmd := range []string{"go build ./...", "git status", "echo pytest", "ls -la"} {
+		if IsTestCommand(cmd) {
+			t.Errorf("IsTestCommand(%q) = true, want false", cmd)
+		}
+	}
+
+	reads, writes := ClassifyShellCommand("cat a.go && head -n 10 b.go && echo hi > out.txt && sed -i 's/a/b/' c.go && cp x.go dst.go && echo x > /dev/null")
+	for _, wantR := range []string{"a.go", "b.go"} {
+		if !slices.Contains(reads, wantR) {
+			t.Errorf("expected %q in reads %v", wantR, reads)
+		}
+	}
+	for _, wantW := range []string{"out.txt", "c.go", "dst.go"} {
+		if !slices.Contains(writes, wantW) {
+			t.Errorf("expected %q in writes %v", wantW, writes)
+		}
+	}
+	if slices.Contains(writes, "/dev/null") {
+		t.Errorf("/dev/null must not be recorded as a write: %v", writes)
+	}
+}
+
+func TestRunLedgerCompactJSONBriefBoundsAndConcurrency(t *testing.T) {
+	t.Parallel()
+	reasons := make(map[string]int, 150)
+	for i := 0; i < 150; i++ {
+		reasons[fmt.Sprintf("policy_reason_number_%03d_with_long_suffix", i)] = i + 1
+	}
+	blind := 2
+	snap := RunLedgerSnapshot{
+		SchemaVersion:    RunLedgerSchemaVersion,
+		Coverage:         LedgerCoverageFull,
+		ToolCallsTotal:   42,
+		ToolErrorsTotal:  5,
+		FilesRead:        8,
+		FilesWritten:     3,
+		WriteOps:         9,
+		BlindEdits:       &blind,
+		DeniedActions:    12,
+		DenyReasons:      reasons,
+		TestRuns:         4,
+		TestRunsPassed:   1,
+		TestRunsFailed:   3,
+		EditFailLoops:    3,
+		MaxSameFileEdits: 6,
+		Rot: RotState{
+			Level:  RotLevelCompact,
+			Code:   RotCodeEditFailLoop,
+			Advice: strings.Repeat("advice ", 100),
+		},
+	}
+	raw, err := snap.MarshalCompactJSON()
+	if err != nil {
+		t.Fatalf("MarshalCompactJSON: %v", err)
+	}
+	if len(raw) > MaxRunLedgerBytes {
+		t.Fatalf("compact JSON bytes=%d > %d", len(raw), MaxRunLedgerBytes)
+	}
+
+	brief := BuildCompactionBrief("context_pressure: 85%", strings.Repeat(" internal/coordinator/ledger.go | 10 +++\n", 120), snap)
+	if len(brief) > MaxCompactionBriefBytes {
+		t.Fatalf("compaction brief bytes=%d > %d", len(brief), MaxCompactionBriefBytes)
+	}
+	if !strings.Contains(brief, "## Compaction Brief") || !strings.Contains(brief, "edit_fail_loop") || !strings.Contains(brief, "DiffStat:") {
+		t.Fatalf("compaction brief missing required sections: %q", brief)
+	}
+
+	// Race test under concurrent observers and readers.
+	acc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: ParserClaudeJSONL, ContextWindowTokens: 100000, ExistsFn: func(string) bool { return false }})
+	var wg sync.WaitGroup
+	for g := 0; g < 6; g++ {
+		wg.Add(1)
+		go func(gid int) {
+			defer wg.Done()
+			for j := 0; j < 20; j++ {
+				acc.Observe(ParsedEvent{
+					Kind:  EventToolStart,
+					Usage: &TokenUsage{MessageID: fmt.Sprintf("m-%d-%d", gid, j), InputTokens: 1000},
+					Tool:  &ToolEvent{CallID: fmt.Sprintf("c-%d-%d", gid, j), Action: "read", ToolName: "Read", Paths: []string{fmt.Sprintf("f%d.go", j)}},
+				})
+				_ = acc.Snapshot()
+				_ = acc.EvaluateRot(DefaultRotConfig())
+			}
+		}(g)
+	}
+	wg.Wait()
+	if got := acc.Snapshot(); got.ToolCallsTotal != 120 || got.FilesRead != 20 {
+		t.Fatalf("concurrent ledger mismatch: %+v", got)
+	}
+}

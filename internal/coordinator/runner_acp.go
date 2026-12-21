@@ -53,6 +53,9 @@ func startACPProcess(parentCtx context.Context, opts StartProcessOptions) (*Mana
 		if opts.OnRawLine != nil {
 			opts.OnRawLine(StreamStderr, formatACPGatekeeperDecision(entry))
 		}
+		if opts.OnEvent != nil {
+			opts.OnEvent(gatekeeperDecisionEvent(entry))
+		}
 	}
 	gk := acp.NewGatekeeper(policy)
 	runCtx, cancel := context.WithCancel(parentCtx)
@@ -354,6 +357,7 @@ func handleACPUpdate(upd acp.SessionUpdate, onRawLine func(StreamKind, string), 
 		ev.Kind, ev.Delta, ev.Summary = EventThinking, text, truncateSummary(strings.TrimSpace(text))
 	case "tool_call":
 		ev.Kind, ev.ToolName = EventToolStart, firstNonEmpty(detail.Kind, detail.Title, "tool")
+		ev.Tool = buildACPToolEvent(detail, "")
 		ev.Summary = truncateSummary(firstNonEmpty(detail.Title, detail.Kind, detail.ToolCallID, "tool_call"))
 	case "tool_call_update":
 		ev.ToolName = firstNonEmpty(detail.Kind, detail.Title, "tool")
@@ -363,11 +367,61 @@ func handleACPUpdate(upd acp.SessionUpdate, onRawLine func(StreamKind, string), 
 		} else if slices.Contains([]string{"failed", "error", "cancelled", "rejected"}, status) {
 			ev.Kind, ev.IsError = EventToolEnd, true
 		}
+		ev.Tool = buildACPToolEvent(detail, status)
 		ev.Summary = truncateSummary(firstNonEmpty(detail.Title, status, detail.Kind, detail.ToolCallID, "tool_call_update"))
 	default:
 		ev.Summary = truncateSummary(firstNonEmpty(detail.Title, detail.Status, detail.SessionUpdate, "session_update"))
 	}
 	onEvent(ev)
+}
+
+func gatekeeperDecisionEvent(entry acp.AuditEntry) ParsedEvent {
+	ts := entry.Timestamp
+	if ts.IsZero() {
+		ts = time.Now().UTC()
+	}
+	toolName := firstNonEmpty(entry.ToolKind, entry.Title, "tool")
+	kind := EventProgress
+	denyCode := ""
+	if !entry.Allowed {
+		kind = EventToolEnd
+		denyCode = entry.Reason
+	}
+	return ParsedEvent{
+		Timestamp: ts,
+		Stream:    StreamStderr,
+		Kind:      kind,
+		SessionID: strings.TrimSpace(entry.SessionID),
+		ToolName:  toolName,
+		Summary:   formatACPGatekeeperDecision(entry),
+		IsError:   !entry.Allowed,
+		Tool: &ToolEvent{
+			CallID:   entry.ToolCallID,
+			Action:   normalizeToolAction(entry.ToolKind),
+			ToolName: toolName,
+			Paths:    slices.Clone(entry.Paths),
+			Command:  entry.Command,
+			Denied:   !entry.Allowed,
+			DenyCode: denyCode,
+		},
+	}
+}
+
+func buildACPToolEvent(detail acp.SessionUpdateDetail, status string) *ToolEvent {
+	toolName := firstNonEmpty(detail.Kind, detail.Title, "tool")
+	action := normalizeToolAction(firstNonEmpty(detail.Kind, detail.Title))
+	te := &ToolEvent{
+		CallID:   detail.ToolCallID,
+		Action:   action,
+		ToolName: toolName,
+		Paths:    detail.ExtractPaths(),
+		Command:  detail.ExtractCommand(action == "exec"),
+	}
+	if status == "rejected" {
+		te.Denied = true
+		te.DenyCode = "rejected"
+	}
+	return te
 }
 
 func formatACPGatekeeperDecision(entry acp.AuditEntry) string {
