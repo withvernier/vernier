@@ -31,6 +31,7 @@ import type {
   AgentMergeChecksResponse,
   ApproveRequest,
   AutonomyAuditLog,
+  BatchRiskPlan,
   BlobCreateRequest,
   BlobCreateResponse,
   BlobGetResponse,
@@ -5147,6 +5148,78 @@ export const usePostGitMergeBatch = <TError = ErrorModel,
         TContext
       > => {
       return useMutation(getPostGitMergeBatchMutationOptions(options), queryClient);
+    }
+
+export const getPostGitMergeBatchPlanUrl = () => {
+
+
+
+
+  return `/api/git/merge-batch/plan`
+}
+
+/**
+ * @summary Compute read-only BLRD risk profile and safe sub-batch split for merge candidates
+ */
+export const postGitMergeBatchPlan = async (mergeBatchRequest: MergeBatchRequest, options?: Parameters<typeof deskFetch>[1]): Promise<BatchRiskPlan> => {
+
+  return deskFetch<BatchRiskPlan>(getPostGitMergeBatchPlanUrl(),
+  {
+    ...options,
+    method: 'POST',
+    headers: getHeaders({ 'Content-Type': 'application/json' }, options?.headers),
+    body: JSON.stringify(mergeBatchRequest)
+  }
+);}
+
+
+
+
+
+export const getPostGitMergeBatchPlanMutationKey = () => ['postGitMergeBatchPlan'] as const;
+
+export const getPostGitMergeBatchPlanMutationOptions = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postGitMergeBatchPlan>>, TError,PostGitMergeBatchPlanMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+): UseMutationOptions<Awaited<ReturnType<typeof postGitMergeBatchPlan>>, TError,PostGitMergeBatchPlanMutationVariables, TContext> => {
+
+const mutationKey = getPostGitMergeBatchPlanMutationKey();
+const {mutation: mutationOptions, request: requestOptions} = options ?
+      options.mutation && 'mutationKey' in options.mutation && options.mutation.mutationKey ?
+      options
+      : {...options, mutation: {...options.mutation, mutationKey}}
+      : {mutation: { mutationKey, }, request: undefined};
+
+
+
+
+      const mutationFn: MutationFunction<Awaited<ReturnType<typeof postGitMergeBatchPlan>>, PostGitMergeBatchPlanMutationVariables> = (props) => {
+          const {data} = props ?? {};
+
+          return  postGitMergeBatchPlan(data,requestOptions)
+        }
+
+
+
+
+
+
+  return  { mutationFn, ...mutationOptions }}
+
+    export type PostGitMergeBatchPlanMutationResult = NonNullable<Awaited<ReturnType<typeof postGitMergeBatchPlan>>>
+    export type PostGitMergeBatchPlanMutationBody = MergeBatchRequest
+    export type PostGitMergeBatchPlanMutationError = ErrorModel
+    export type PostGitMergeBatchPlanMutationVariables = {data: MergeBatchRequest}
+
+    /** @summary Compute read-only BLRD risk profile and safe sub-batch split for merge candidates */
+export const usePostGitMergeBatchPlan = <TError = ErrorModel,
+    TContext = unknown>(options?: { mutation?:UseMutationOptions<Awaited<ReturnType<typeof postGitMergeBatchPlan>>, TError,PostGitMergeBatchPlanMutationVariables, TContext>, request?: SecondParameter<typeof deskFetch>}
+ , queryClient?: QueryClient): UseMutationResult<
+        Awaited<ReturnType<typeof postGitMergeBatchPlan>>,
+        TError,
+        PostGitMergeBatchPlanMutationVariables,
+        TContext
+      > => {
+      return useMutation(getPostGitMergeBatchPlanMutationOptions(options), queryClient);
     }
 
 export const getGetGitStatusUrl = (sha: string,) => {

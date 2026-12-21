@@ -6,6 +6,7 @@
  */
 import type { AutonomyAuditLog } from './autonomyAuditLog.ts';
 import type { AutonomyCalibrationStats } from './autonomyCalibrationStats.ts';
+import type { HedwigLiveSummary } from './hedwigLiveSummary.ts';
 
 export interface CoordinatorAutonomyStatusResponse {
   /** @nullable */
@@ -14,6 +15,7 @@ export interface CoordinatorAutonomyStatusResponse {
   autonomy_mode: string;
   calibration: AutonomyCalibrationStats;
   control_level: string;
+  hedwig?: HedwigLiveSummary;
   merge_veto_seconds: number;
   /** @nullable */
   pending_merges: AutonomyAuditLog[] | null;

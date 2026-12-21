@@ -186,7 +186,7 @@ func isValidPathParam(seg string) bool {
 }
 
 func checkReservedBoundary(rule compiledACLRule) error {
-	operatorOnlyExact := []string{"/api/coordinator", "/api/git/merge", "/api/git/merge-batch", "/api/decisions/batch", "/api/runners", "/api/pair", "/api/sync/snapshot"}
+	operatorOnlyExact := []string{"/api/coordinator", "/api/git/merge", "/api/git/merge-batch", "/api/git/merge-batch/plan", "/api/decisions/batch", "/api/runners", "/api/pair", "/api/sync/snapshot"}
 	operatorOnlyPrefixes := []string{"/api/coordinator/", "/api/runners/", "/api/pair/"}
 
 	hasNonOperator := rule.roleSet[deskkit.RoleAgent] || rule.roleSet[deskkit.RoleConnector]
