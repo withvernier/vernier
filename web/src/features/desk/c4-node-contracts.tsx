@@ -2,7 +2,7 @@ import * as React from "react";
 import { ArrowUpRight, ChevronDown, ChevronUp, Pin, PinOff } from "lucide-react";
 import { loadRepositoryFile } from "@/api/desk/repository-file";
 import { cn } from "@/lib/cn";
-import { useLocale, useT } from "@/lib/i18n";
+import { t as translate, useT } from "@/lib/i18n";
 import {
   normalizeSpecSlug, type C4ContractStatus, type GraphEdge, type GraphNode, type RealityGraph,
 } from "@/lib/reality-graph";
@@ -38,10 +38,10 @@ const FILE_REF_RE = /^([A-Za-z0-9_./-]+\.[A-Za-z0-9_-]+)(?::(\d+))?/;
 const EXCERPT_MAX_LINES = 35;
 const GIT_SHA_RE = /^[0-9a-f]{7,40}$/i;
 
-interface ContractFileRef { path: string; line?: number }
+export interface ContractFileRef { path: string; line?: number }
 interface WorkItemEntry { node: GraphNode; label: string; isDiff: boolean; hasConflict: boolean }
 
-function parseRepoFileRef(raw?: string): ContractFileRef | null {
+export function parseRepoFileRef(raw?: string): ContractFileRef | null {
   if (!raw) return null;
   const trimmed = raw.trim().split(/\s+/)[0] ?? "";
   if (!trimmed || trimmed.includes("..")) return null;
@@ -66,21 +66,23 @@ function extractContractFileRef(item: C4ContractEntry): ContractFileRef | null {
   return null;
 }
 
-function c4StatusChip(status: C4ContractStatus, signals?: string[]) {
+function c4StatusChip(status: C4ContractStatus, t: ReturnType<typeof useT>, signals?: string[]) {
   if (status === "verified") {
     const hasHttpSse = Boolean(signals?.some((s) => /\b(http|sse)\b/i.test(s) || s === "http" || s === "sse"));
     const hasEmbed = Boolean(signals?.some((s) => s === "go_embed" || /embed/i.test(s)));
-    const text = hasHttpSse ? "HTTP+SSE" : hasEmbed ? "embed" : "код";
+    const text = hasHttpSse ? "HTTP+SSE" : hasEmbed ? "embed" : t("c4.statusCode");
     return { icon: "✓", text, label: `✓ ${text}`, className: "border-border-subtle bg-surface-subtle/80 text-muted-foreground", iconClassName: "text-success-fg" };
   }
   if (status === "runtime") {
     return { icon: "◇", text: "HTTP/SQL", label: "◇ HTTP/SQL", className: "border-border-subtle bg-surface-subtle/60 text-muted-foreground", iconClassName: "text-muted-foreground" };
   }
   if (status === "missing") {
-    return { icon: "?", text: "не найдено", label: "? не найдено", className: "border-warning-border/80 bg-warning-bg text-warning-fg", iconClassName: "text-warning-fg" };
+    const text = t("c4.statusMissing");
+    return { icon: "?", text, label: `? ${text}`, className: "border-warning-border/80 bg-warning-bg text-warning-fg", iconClassName: "text-warning-fg" };
   }
   if (status === "divergence") {
-    return { icon: "≠", text: "расхождение", label: "≠ расхождение", className: "border-danger-border/80 bg-danger-bg text-danger-fg", iconClassName: "text-danger-fg" };
+    const text = t("c4.statusDivergence");
+    return { icon: "≠", text, label: `≠ ${text}`, className: "border-danger-border/80 bg-danger-bg text-danger-fg", iconClassName: "text-danger-fg" };
   }
   return { icon: "◇", text: "C4", label: "◇ C4", className: "border-border-subtle bg-surface-subtle/60 text-muted-foreground", iconClassName: "text-muted-foreground" };
 }
@@ -172,7 +174,7 @@ function collectAdrMediatedSpecs(
       const slug = specNode.id.replace(/^spec:/, "");
       if (declaredCaps.size > 0 && !declaredCaps.has(slug)) continue;
       seenSpec.add(specNode.id);
-      specs.push({ node: specNode, label: `через ${adrNode.badge}` });
+      specs.push({ node: specNode, label: translate("c4.viaAdr", { badge: adrNode.badge }) });
     }
   }
 }
@@ -180,14 +182,17 @@ function collectAdrMediatedSpecs(
 export function computeC4NodeRelations(graph: RealityGraph, nodeId: string): C4NodeRelations {
   const gid = `c4:${nodeId}`;
   const contractsByPeer = new Map<string, C4ContractEntry>();
-  let declaredInCount = 0, declaredOutCount = 0;
+  let declaredInCount = 0;
+  let declaredOutCount = 0;
   const adrs: Array<{ node: GraphNode; label: string }> = [];
   const specs: Array<{ node: GraphNode; label: string }> = [];
   const activeTasks: Array<{ node: GraphNode; label: string; isDiff: boolean }> = [];
   const archivedTasks: Array<{ node: GraphNode; label: string }> = [];
   const conflicts: Array<{ node: GraphNode; label: string; locator?: string }> = [];
   const missingContracts: Array<{ node: GraphNode; label: string; direction: "in" | "out" }> = [];
-  const seenAdr = new Set<string>(), seenSpec = new Set<string>(), seenMissing = new Set<string>();
+  const seenAdr = new Set<string>();
+  const seenSpec = new Set<string>();
+  const seenMissing = new Set<string>();
   const workItemsByKey = new Map<string, WorkItemEntry>();
 
   for (const e of graph.adjByNodeId.get(gid) ?? []) {
@@ -228,9 +233,8 @@ export function computeC4NodeRelations(graph: RealityGraph, nodeId: string): C4N
   return { contracts, declaredInCount, declaredOutCount, adrs, specs, activeTasks, archivedTasks, conflicts, missingContracts };
 }
 
-function PinnedCodeExcerpt({ fileRef, onUnpin }: { fileRef: ContractFileRef; onUnpin: () => void }) {
-  const [locale] = useLocale();
-  const ru = locale === "ru";
+export function PinnedCodeExcerpt({ fileRef, onUnpin }: { fileRef: ContractFileRef; onUnpin: () => void }) {
+  const t = useT();
   const [collapsed, setCollapsed] = React.useState(false);
   const [state, setState] = React.useState<
     | { status: "loading" }
@@ -260,15 +264,15 @@ function PinnedCodeExcerpt({ fileRef, onUnpin }: { fileRef: ContractFileRef; onU
         <span className="truncate text-foreground-secondary">{fileRef.path}{fileRef.line ? `:${fileRef.line}` : ""}</span>
         <div className="flex items-center gap-1 shrink-0">
           <button
-            type="button" aria-label={collapsed ? (ru ? "Развернуть код" : "Expand code") : (ru ? "Свернуть код" : "Collapse code")}
+            type="button" aria-label={collapsed ? t("c4.codeExpand") : t("c4.codeCollapse")}
             onClick={() => setCollapsed((v) => !v)}
             className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-muted-foreground hover:bg-surface hover:text-foreground cursor-pointer"
           >
             {collapsed ? <ChevronDown className="size-3" /> : <ChevronUp className="size-3" />}
-            <span>{collapsed ? (ru ? "Показать" : "Show") : (ru ? "Свернуть" : "Hide")}</span>
+            <span>{collapsed ? t("c4.codeShow") : t("c4.codeHide")}</span>
           </button>
           <button
-            type="button" aria-label={ru ? "Открепить код" : "Unpin code"} onClick={onUnpin}
+            type="button" aria-label={t("c4.codeUnpin")} onClick={onUnpin}
             className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-muted-foreground hover:bg-surface hover:text-foreground cursor-pointer"
           >
             <PinOff className="size-3" />
@@ -278,11 +282,11 @@ function PinnedCodeExcerpt({ fileRef, onUnpin }: { fileRef: ContractFileRef; onU
       {!collapsed && (
         <div className="max-h-[240px] overflow-auto px-2 py-1.5 font-mono text-[10.5px] leading-[1.45]">
           {state.status === "loading" ? (
-            <div className="px-1 py-1 text-muted-foreground">{ru ? "Загрузка фрагмента…" : "Loading excerpt…"}</div>
+            <div className="px-1 py-1 text-muted-foreground">{t("c4.codeLoading")}</div>
           ) : state.status === "error" ? (
-            <div className="px-1 py-1 text-warning-fg">{ru ? "Файл недоступен" : "File unavailable"}: {state.message}</div>
+            <div className="px-1 py-1 text-warning-fg">{t("c4.codeUnavailable")}: {state.message}</div>
           ) : state.lines.length === 0 || (state.lines.length === 1 && state.lines[0] === "") ? (
-            <div className="px-1 py-1 text-muted-foreground">{ru ? "Файл пуст" : "File is empty"}</div>
+            <div className="px-1 py-1 text-muted-foreground">{t("c4.codeEmpty")}</div>
           ) : (
             <pre className="m-0">
               {state.lines.map((lineText, idx) => {
@@ -303,22 +307,24 @@ function PinnedCodeExcerpt({ fileRef, onUnpin }: { fileRef: ContractFileRef; onU
 }
 
 function C4ContractImportsList({ item }: { item: C4ContractEntry }) {
+  const t = useT();
   return (
     <>
       {(["out", "in"] as const).map((dir) => {
         const ev = item.imports?.[dir];
         if (!ev) return null;
+        const dirLabel = dir === "out" ? t("c4.importsOutgoing") : t("c4.importsIncoming");
         return (
           <span key={dir} className="flex flex-col gap-0.5 text-[11px] leading-relaxed text-foreground-secondary [overflow-wrap:anywhere]">
             <span>
-              {dir === "out" ? "Исходящие" : "Входящие"} · обычные {ev.values} · только типы {ev.types}
-              {ev.partial && " · неполное покрытие"}
-              {!ev.checked && item.direction === "both" && " · цикл не проверялся"}
+              {dirLabel} · {t("c4.importsValues")} {ev.values} · {t("c4.importsTypes")} {ev.types}
+              {ev.partial && ` · ${t("c4.importsPartial")}`}
+              {!ev.checked && item.direction === "both" && ` · ${t("c4.importsCycleUnchecked")}`}
             </span>
             {ev.cycle?.length ? (
-              <span className="font-mono text-warning-fg">Цикл файлов · {ev.cycle.join(" → ")}</span>
+              <span className="font-mono text-warning-fg">{t("c4.importsCycleFound")} · {ev.cycle.join(" → ")}</span>
             ) : ev.checked && !ev.partial ? (
-              <span>Цикл статических импортов не найден</span>
+              <span>{t("c4.importsNoCycle")}</span>
             ) : null}
             {ev.samples?.length ? (
               <span className="font-mono text-[10px] text-muted-foreground" title={ev.samples.join("\n")}>{ev.samples[0]}</span>
@@ -338,9 +344,8 @@ function C4ContractCard({
 }: {
   item: C4ContractEntry; pinned: boolean; onTogglePin: () => void; onOpenNode: (node: GraphNode) => void;
 }) {
-  const [locale] = useLocale();
-  const ru = locale === "ru";
-  const chip = c4StatusChip(item.status, item.signals);
+  const t = useT();
+  const chip = c4StatusChip(item.status, t, item.signals);
   const peerName = cleanC4PeerName(item.node.badge);
   const dirSymbol = item.direction === "in" ? "←" : item.direction === "out" ? "→" : "⇄";
   const desc = cleanContractDescription(item.label);
@@ -380,7 +385,7 @@ function C4ContractCard({
           {fileRef && (
             <button
               type="button" data-c4-pin-code={fileRef.path} aria-pressed={pinned}
-              title={pinned ? (ru ? "Открепить код" : "Unpin code") : (ru ? "Закрепить код" : "Pin code")}
+              title={pinned ? t("c4.codeUnpin") : t("c4.codePin")}
               onClick={onTogglePin}
               className={cn(
                 "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-medium leading-none transition-colors cursor-pointer",
@@ -388,7 +393,7 @@ function C4ContractCard({
               )}
             >
               {pinned ? <PinOff className="size-2.5" /> : <Pin className="size-2.5" />}
-              <span>{pinned ? (ru ? "Открепить" : "Unpin") : (ru ? "Закрепить код" : "Pin code")}</span>
+              <span>{pinned ? t("c4.codeUnpinShort") : t("c4.codePin")}</span>
             </button>
           )}
           <span className={cn("inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[9.5px] font-medium leading-none", chip.className)}>
@@ -418,9 +423,9 @@ export function C4ContractsSection({
   const [pinnedPeers, setPinnedPeers] = React.useState<Set<string>>(() => new Set());
   if (contracts.length === 0) return null;
   const groups = [
-    { key: "both", title: "⇄ Двунаправленные", items: contracts.filter((c) => c.direction === "both") },
-    { key: "in", title: "← Входящие", items: contracts.filter((c) => c.direction === "in") },
-    { key: "out", title: "→ Исходящие", items: contracts.filter((c) => c.direction === "out") },
+    { key: "both", title: t("c4.dirBidirectional"), items: contracts.filter((c) => c.direction === "both") },
+    { key: "in", title: t("c4.dirIncoming"), items: contracts.filter((c) => c.direction === "in") },
+    { key: "out", title: t("c4.dirOutgoing"), items: contracts.filter((c) => c.direction === "out") },
   ].filter((g) => g.items.length > 0);
   const togglePin = (peerId: string) => {
     setPinnedPeers((prev) => {

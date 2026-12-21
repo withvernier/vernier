@@ -38,6 +38,9 @@ function createDomEnv() {
   const caf = (id: number) => clearTimeout(id);
   dom.window.requestAnimationFrame = raf;
   dom.window.cancelAnimationFrame = caf;
+  const htmlProto = dom.window.HTMLElement.prototype as unknown as Record<string, unknown>;
+  if (typeof htmlProto.attachEvent !== "function") htmlProto.attachEvent = () => {};
+  if (typeof htmlProto.detachEvent !== "function") htmlProto.detachEvent = () => {};
   const restore = overrideGlobals({
     window: dom.window,
     document: dom.window.document,
@@ -82,8 +85,24 @@ function buildArchOnlyDocs(): KnowledgeDoc[] {
       updated: "2026-12-21",
       summary: "Architecture components",
       c4Nodes: [
-        { id: "ui", label: "Desk UI", tech: "React", layer: "client", container: "web", capabilities: ["mail"] },
-        { id: "api", label: "Desk API", tech: "Go", layer: "core", container: "server", capabilities: [] },
+        {
+          id: "ui",
+          label: "Desk UI",
+          tech: "React",
+          layer: "client",
+          container: "web",
+          codePaths: ["web/src/app.tsx"],
+          capabilities: ["mail"],
+        },
+        {
+          id: "api",
+          label: "Desk API",
+          tech: "Go",
+          layer: "core",
+          container: "server",
+          codePaths: ["internal/desk/server.go"],
+          capabilities: [],
+        },
       ],
       relations: [{ from: "ui", to: "api", label: "HTTP" }],
     },
@@ -95,6 +114,7 @@ function buildArchOnlyDocs(): KnowledgeDoc[] {
       status: "accepted",
       updated: "2026-12-21",
       summary: "Governs UI",
+      filePath: "docs/adr/ADR-0001.md",
       affectsC4: ["ui"],
       capabilities: ["mail"],
     },
@@ -243,6 +263,12 @@ describe("GraphOverlay interactions, honest states, legend sync, and staged Esca
         );
       });
 
+      const kindTrigger = env.container.querySelector('[data-kind-lens-trigger="true"]') as HTMLButtonElement | null;
+      expect(kindTrigger).not.toBeNull();
+      await React.act(async () => {
+        kindTrigger!.click();
+      });
+
       const deliveryPreset = env.container.querySelector('[data-kind-preset="delivery"]') as HTMLButtonElement | null;
       expect(deliveryPreset).not.toBeNull();
       await React.act(async () => {
@@ -342,5 +368,181 @@ describe("GraphOverlay interactions, honest states, legend sync, and staged Esca
     expect(html).toContain("bg-l2-bar");
     expect(html).toContain("bg-l3-bar");
     expect(html).toContain("bg-l4-bar");
+  });
+
+  it("provides Kind Lens popover with hidden count, / search hotkey with Esc clear, floating HUD, and SVG arrow markers", async () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const graph = buildRealityGraph({ entities: [], docs: buildArchOnlyDocs() });
+    const env = createDomEnv();
+    let root: ReturnType<typeof createRoot> | null = null;
+    let closeCount = 0;
+
+    try {
+      root = createRoot(env.container);
+      await React.act(async () => {
+        root!.render(
+          <GraphOverlay
+            open
+            embedded
+            graph={graph}
+            sheets={[]}
+            focusedSheetId=""
+            onClose={() => { closeCount += 1; }}
+            onSelectNode={() => {}}
+          />,
+        );
+      });
+
+      // SVG directional markers present in canvas defs and referenced by edge paths
+      const markers = env.container.querySelectorAll("svg defs marker");
+      expect(markers.length).toBeGreaterThanOrEqual(8);
+      const arrowPaths = env.container.querySelectorAll('svg path[marker-end^="url(#graph-arrow-"]');
+      expect(arrowPaths.length).toBeGreaterThan(0);
+
+      // Floating HUD with Zoom + Fit + Collapsible Legend inside canvas
+      const hud = env.container.querySelector('[data-graph-floating-hud="true"]');
+      expect(hud).not.toBeNull();
+      const zoomInBtn = env.container.querySelector('[data-graph-zoom-in="true"]') as HTMLButtonElement;
+      const zoomResetBtn = env.container.querySelector('[data-graph-zoom-reset="true"]') as HTMLButtonElement;
+      expect(zoomResetBtn.textContent).toBe("100%");
+      await React.act(async () => { zoomInBtn.click(); });
+      expect(zoomResetBtn.textContent).toBe("115%");
+      await React.act(async () => { zoomResetBtn.click(); });
+      expect(zoomResetBtn.textContent).toBe("100%");
+
+      // Legend toggle expands and collapses floating legend card
+      const legendToggle = env.container.querySelector('[data-graph-legend-toggle="true"]') as HTMLButtonElement;
+      expect(env.container.querySelector('[data-graph-legend-panel="true"]')).toBeNull();
+      await React.act(async () => { legendToggle.click(); });
+      expect(env.container.querySelector('[data-graph-legend-panel="true"]')).not.toBeNull();
+      await React.act(async () => { legendToggle.click(); });
+      expect(env.container.querySelector('[data-graph-legend-panel="true"]')).toBeNull();
+
+      // Kind Lens popover opens, hides a kind, updates hidden count badge, and Esc closes popover first
+      const kindTrigger = env.container.querySelector('[data-kind-lens-trigger="true"]') as HTMLButtonElement;
+      await React.act(async () => { kindTrigger.click(); });
+      expect(env.container.querySelector('[data-kind-lens-popover="true"]')).not.toBeNull();
+      const adrChip = env.container.querySelector('[data-kind-chip="adr"]') as HTMLButtonElement;
+      await React.act(async () => { adrChip.click(); });
+      const hiddenBadge = env.container.querySelector('[data-kind-lens-hidden-count="1"]');
+      expect(hiddenBadge).not.toBeNull();
+
+      await React.act(async () => {
+        env.dom.window.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      expect(closeCount).toBe(0);
+      expect(env.container.querySelector('[data-kind-lens-popover="true"]')).toBeNull();
+
+      // "/" hotkey focuses search input, highlights matches, and Esc clears search without closing overlay
+      const searchInput = env.container.querySelector('[data-graph-search-input="true"]') as HTMLInputElement;
+      expect(searchInput).not.toBeNull();
+      await React.act(async () => {
+        env.dom.window.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+      });
+      expect(env.dom.window.document.activeElement).toBe(searchInput);
+
+      const nativeSetter = Object.getOwnPropertyDescriptor(env.dom.window.HTMLInputElement.prototype, "value")?.set;
+      await React.act(async () => {
+        nativeSetter?.call(searchInput, "Desk API");
+        searchInput.dispatchEvent(new env.dom.window.Event("input", { bubbles: true }));
+      });
+      expect(env.container.querySelectorAll('[data-search-match="true"]').length).toBeGreaterThanOrEqual(1);
+      expect(env.container.querySelector('[data-graph-search-count="true"]')).not.toBeNull();
+
+      await React.act(async () => {
+        env.dom.window.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      expect(closeCount).toBe(0);
+      expect(searchInput.value).toBe("");
+
+      // Ctrl+wheel zooms smoothly inside 0.35..1.8 range
+      const scrollEl = env.container.querySelector('[data-graph-canvas-scroll="true"]') as HTMLElement;
+      expect(scrollEl).not.toBeNull();
+      await React.act(async () => {
+        scrollEl.dispatchEvent(
+          new env.dom.window.WheelEvent("wheel", { deltaY: -120, ctrlKey: true, bubbles: true, cancelable: true }),
+        );
+      });
+      const zoomedPct = Number.parseInt(zoomResetBtn.textContent ?? "100", 10);
+      expect(zoomedPct).toBeGreaterThan(100);
+      expect(zoomedPct).toBeLessThanOrEqual(180);
+    } finally {
+      if (root) await React.act(async () => { root!.unmount(); });
+      env.cleanup();
+    }
+  });
+
+  it("opens right GraphNodeInspector on single click with BFS, Working Set pin, code excerpt, open sheet, and Esc dismiss", async () => {
+    setLocale("en", { persist: false, notifyBridge: false });
+    const graph = buildRealityGraph({ entities: [], docs: buildArchOnlyDocs() });
+    const env = createDomEnv();
+    let root: ReturnType<typeof createRoot> | null = null;
+    let closeCount = 0;
+    const openedNodes: string[] = [];
+
+    try {
+      root = createRoot(env.container);
+      await React.act(async () => {
+        root!.render(
+          <GraphOverlay
+            open
+            embedded
+            graph={graph}
+            sheets={[]}
+            focusedSheetId=""
+            onClose={() => { closeCount += 1; }}
+            onSelectNode={(node) => { openedNodes.push(node.id); }}
+          />,
+        );
+      });
+
+      const uiNodeBtn = env.container.querySelector('[data-graph-node="c4:ui"]') as HTMLButtonElement;
+      expect(uiNodeBtn).not.toBeNull();
+
+      // Single click selects node in right inspector without closing graph
+      await React.act(async () => { uiNodeBtn.click(); });
+      expect(closeCount).toBe(0);
+      expect(openedNodes).toEqual([]);
+      const inspector = env.container.querySelector('[data-graph-node-inspector="true"]');
+      expect(inspector).not.toBeNull();
+      expect(inspector!.getAttribute("data-inspected-node")).toBe("c4:ui");
+
+      // Set BFS center activates reachability bar and active BFS pill
+      const bfsBtn = env.container.querySelector('[data-inspector-bfs-center="true"]') as HTMLButtonElement;
+      await React.act(async () => { bfsBtn.click(); });
+      expect(env.container.querySelector('[data-bfs-reach="true"]')).not.toBeNull();
+      expect(env.container.querySelector('[data-bfs-active-pill="true"]')).not.toBeNull();
+
+      // Pin to Working Set activates Working Set without closing overlay
+      const pinWsBtn = env.container.querySelector('[data-inspector-pin-working-set="true"]') as HTMLButtonElement;
+      await React.act(async () => { pinWsBtn.click(); });
+      expect(closeCount).toBe(0);
+      expect(pinWsBtn.getAttribute("aria-pressed")).toBe("true");
+      const wsToggle = env.container.querySelector('[data-working-set-toggle="true"]');
+      expect(wsToggle?.getAttribute("aria-pressed")).toBe("true");
+
+      // Pin code excerpt inside inspector
+      const pinCodeBtn = env.container.querySelector('[data-inspector-pin-code="web/src/app.tsx"]') as HTMLButtonElement;
+      expect(pinCodeBtn).not.toBeNull();
+      await React.act(async () => { pinCodeBtn.click(); });
+      expect(env.container.querySelector('[data-c4-pinned-code="web/src/app.tsx"]')).not.toBeNull();
+
+      // First Esc closes inspector before closing graph overlay
+      await React.act(async () => {
+        env.dom.window.dispatchEvent(new env.dom.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+      });
+      expect(closeCount).toBe(0);
+      expect(env.container.querySelector('[data-graph-node-inspector="true"]')).toBeNull();
+
+      // Re-open inspector and click "Open sheet" -> calls onSelectNode and closes overlay
+      await React.act(async () => { uiNodeBtn.click(); });
+      const openSheetBtn = env.container.querySelector('[data-inspector-open-sheet="true"]') as HTMLButtonElement;
+      await React.act(async () => { openSheetBtn.click(); });
+      expect(openedNodes).toEqual(["c4:ui"]);
+      expect(closeCount).toBe(1);
+    } finally {
+      if (root) await React.act(async () => { root!.unmount(); });
+      env.cleanup();
+    }
   });
 });

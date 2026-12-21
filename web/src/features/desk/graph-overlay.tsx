@@ -8,12 +8,13 @@ import {
   shortNodeLabel,
   useAdrCoverageSpotlight,
 } from "@/features/desk/graph-adr-coverage";
+import { GraphFloatingHud } from "@/features/desk/graph-floating-hud";
+import { GraphNodeInspector } from "@/features/desk/graph-node-inspector";
 import { GraphOverlayCanvas } from "@/features/desk/graph-overlay-canvas";
 import {
   GraphAdrCoverageStrip,
   GraphArchifyToolbar,
   GraphOverlayHeader,
-  GraphOverlayLegendFooter,
 } from "@/features/desk/graph-overlay-controls";
 import { HTTPRegistryPanel } from "@/features/desk/http-registry";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
@@ -39,15 +40,49 @@ export {
 } from "@/features/desk/graph-adr-coverage";
 export { buildGraphBezier } from "@/features/desk/graph-geometry";
 
-const ZOOM_MIN = 0.5;
-const ZOOM_MAX = 1.25;
-const ZOOM_STEP = 0.1;
+const ZOOM_MIN = 0.35;
+const ZOOM_MAX = 1.8;
+const ZOOM_STEP = 0.15;
 const clampZoom = (v: number) => Math.max(ZOOM_MIN, Math.min(ZOOM_MAX, Math.round(v * 100) / 100));
+
+function useGraphZoom(
+  canvasScrollRef: React.RefObject<HTMLDivElement | null>,
+  viewMode: GraphViewMode,
+  sceneWidth: number,
+  sceneHeight: number,
+) {
+  const [zoom, setZoom] = React.useState<number>(1);
+
+  const computeFitZoom = React.useCallback((w: number, h: number): number => {
+    const el = canvasScrollRef.current;
+    if (!el || w <= 0 || h <= 0 || el.clientWidth <= 0 || el.clientHeight <= 0) return 1;
+    return clampZoom(Math.min(Math.max(320, el.clientWidth - 32) / w, Math.max(240, el.clientHeight - 32) / h, 1));
+  }, [canvasScrollRef]);
+
+  React.useEffect(() => {
+    setZoom(viewMode === "layers" ? computeFitZoom(sceneWidth, sceneHeight) : 1);
+  }, [viewMode, computeFitZoom, sceneWidth, sceneHeight]);
+
+  const handleZoomChange = React.useCallback((action: "in" | "out" | "resetOrFit" | "fit") => {
+    if (action === "in") return setZoom((z) => clampZoom(z + ZOOM_STEP));
+    if (action === "out") return setZoom((z) => clampZoom(z - ZOOM_STEP));
+    if (action === "resetOrFit" && zoom !== 1) return setZoom(1);
+    setZoom(computeFitZoom(sceneWidth, sceneHeight));
+  }, [zoom, computeFitZoom, sceneWidth, sceneHeight]);
+
+  const handleWheelZoom = React.useCallback((deltaY: number) => {
+    setZoom((z) => clampZoom(z * Math.exp(-deltaY * 0.002)));
+  }, []);
+
+  return { zoom, handleZoomChange, handleWheelZoom };
+}
 
 function useGraphOverlayShortcuts(
   open: boolean,
   embedded: boolean,
   hasWavesData: boolean,
+  viewMode: GraphViewMode,
+  searchInputRef: React.RefObject<HTMLInputElement | null>,
   onDismissInternal: () => boolean,
   onClose: () => void,
   setViewMode: React.Dispatch<React.SetStateAction<GraphViewMode>>,
@@ -57,15 +92,9 @@ function useGraphOverlayShortcuts(
     (event) => {
       event.preventDefault();
       setViewMode((m) =>
-        m === "horizon"
-          ? hasWavesData
-            ? "waves"
-            : "layers"
-          : m === "waves"
-            ? "layers"
-            : m === "layers"
-              ? "http"
-              : "horizon",
+        m === "horizon" ? (hasWavesData ? "waves" : "layers")
+          : m === "waves" ? "layers"
+            : m === "layers" ? "http" : "horizon",
       );
     },
     { enabled: open },
@@ -73,28 +102,35 @@ function useGraphOverlayShortcuts(
 
   useDeskHotkeys(
     "g",
-    (event) => {
-      event.preventDefault();
-      onClose();
-    },
+    (event) => { event.preventDefault(); onClose(); },
     { enabled: open && !embedded },
   );
 
   React.useEffect(() => {
     if (!open || typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat) return;
-      if (typeof document !== "undefined" && typeof document.querySelector === "function") {
-        if (document.querySelector('[data-slot="dialog-content"], [data-popup-open], [role="menu"]')) return;
+      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (event.key === "Escape") {
+        if (typeof document !== "undefined" && typeof document.querySelector === "function") {
+          if (document.querySelector('[data-slot="dialog-content"], [data-popup-open], [role="menu"]')) return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        if (onDismissInternal()) return;
+        onClose();
+        return;
       }
-      event.preventDefault();
-      event.stopPropagation();
-      if (onDismissInternal()) return;
-      onClose();
+      if ((event.key === "/" || event.code === "Slash") && !event.metaKey && !event.ctrlKey && !event.altKey) {
+        if (viewMode === "http" || viewMode === "waves") return;
+        const target = event.target as HTMLElement | null;
+        if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)) return;
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      }
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, onDismissInternal, onClose]);
+  }, [open, viewMode, searchInputRef, onDismissInternal, onClose]);
 }
 
 export interface GraphOverlayProps {
@@ -116,26 +152,38 @@ interface GraphOverlayPanelProps {
   embedded: boolean;
   hasWavesData: boolean;
   hasSourceNodes: boolean;
+  graph: RealityGraph;
   viewMode: GraphViewMode;
   zoom: number;
+  selectedNode: GraphNode | null;
+  searchQuery: string;
+  kindLensOpen: boolean;
   sceneState: GraphSceneState;
   adrSpotlight: AdrSpotlightState;
   archify: GraphArchifyState;
   entities?: StreamEntity[];
   docs?: KnowledgeDoc[];
   canvasScrollRef: React.RefObject<HTMLDivElement | null>;
+  searchInputRef: React.RefObject<HTMLInputElement | null>;
   onViewModeChange: (next: GraphViewMode) => void;
   onLensChange?: (next: GraphLens) => void;
   onZoomChange: (next: "in" | "out" | "resetOrFit" | "fit") => void;
+  onWheelZoom: (deltaY: number) => void;
+  onSearchQueryChange: (next: string) => void;
+  onSubmitSearch: () => void;
+  onKindLensOpenChange: (next: boolean) => void;
   onHoverNode: React.Dispatch<React.SetStateAction<string | null>>;
   onHoverEdge: React.Dispatch<React.SetStateAction<string | null>>;
   onSelectNode: (node: GraphNode, opts: { shiftKey: boolean }) => void;
+  onInspectNode: (node: GraphNode, opts: { shiftKey: boolean }) => void;
+  onOpenNodeSheet: (node: GraphNode) => void;
+  onSelectInspectorNodeId: (nodeId: string | null) => void;
   onOpenWaveEntity: (code: string) => void;
   onClose: () => void;
 }
 
 function GraphOverlayBody(props: GraphOverlayPanelProps) {
-  const { embedded, hasWavesData, hasSourceNodes, viewMode, sceneState, archify, onClose } = props;
+  const { embedded, hasWavesData, hasSourceNodes, viewMode, sceneState, archify, selectedNode, onClose } = props;
   if (viewMode === "http") {
     return (
       <div
@@ -156,21 +204,47 @@ function GraphOverlayBody(props: GraphOverlayPanelProps) {
       </div>
     );
   }
-  return (
-    <GraphOverlayCanvas
-      scene={sceneState.scene} nodeMap={sceneState.nodeMap} zoom={props.zoom} embedded={embedded}
-      canvasScrollRef={props.canvasScrollRef} hoveredNodeId={sceneState.effectiveHoveredNodeId}
-      hoveredEdgeId={sceneState.effectiveHoveredEdgeId} hoveredEdge={sceneState.hoveredEdge}
-      connectedSet={sceneState.connectedSet} reachDistances={sceneState.reachDistances}
-      highlightedEdgeIds={sceneState.highlightedEdgeIds} routeBadgeByNodeId={sceneState.routeBadgeByNodeId}
-      routeMode={archify.routeActive} workingSetNoSeeds={archify.workingSetNoSeeds}
-      hasSourceNodes={hasSourceNodes} onDisableWorkingSet={archify.disableWorkingSet}
-      onResetFilters={archify.resetFilters} onHoverNode={props.onHoverNode}
-      onLeaveNode={(id) => props.onHoverNode((cur) => (cur === id ? null : cur))}
-      onHoverEdge={props.onHoverEdge}
-      onLeaveEdge={(id) => props.onHoverEdge((cur) => (cur === id ? null : cur))}
-      onSelectNode={props.onSelectNode} onClose={onClose}
+  const floatingHud = (
+    <GraphFloatingHud
+      viewMode={viewMode} zoom={props.zoom} zoomMin={ZOOM_MIN} zoomMax={ZOOM_MAX}
+      onZoomOut={() => props.onZoomChange("out")} onZoomIn={() => props.onZoomChange("in")}
+      onResetOrFit={() => props.onZoomChange("resetOrFit")} onFit={() => props.onZoomChange("fit")}
     />
+  );
+
+  return (
+    <div className={cn("flex min-h-0 flex-1 gap-2", embedded ? "mx-1 my-1" : "mx-3 my-2")}>
+      <GraphOverlayCanvas
+        scene={sceneState.scene} nodeMap={sceneState.nodeMap} zoom={props.zoom} embedded={embedded}
+        canvasScrollRef={props.canvasScrollRef} hoveredNodeId={sceneState.effectiveHoveredNodeId}
+        hoveredEdgeId={sceneState.effectiveHoveredEdgeId} hoveredEdge={sceneState.hoveredEdge}
+        selectedNodeId={selectedNode?.id ?? null} connectedSet={sceneState.connectedSet}
+        searchMatchedNodeIds={sceneState.searchMatchedNodeIds} reachDistances={sceneState.reachDistances}
+        highlightedEdgeIds={sceneState.highlightedEdgeIds} routeBadgeByNodeId={sceneState.routeBadgeByNodeId}
+        routeMode={archify.routeActive} workingSetNoSeeds={archify.workingSetNoSeeds}
+        hasSourceNodes={hasSourceNodes} floatingHud={floatingHud} onWheelZoom={props.onWheelZoom}
+        onDisableWorkingSet={archify.disableWorkingSet} onResetFilters={archify.resetFilters}
+        onHoverNode={props.onHoverNode} onLeaveNode={(id) => props.onHoverNode((cur) => (cur === id ? null : cur))}
+        onHoverEdge={props.onHoverEdge} onLeaveEdge={(id) => props.onHoverEdge((cur) => (cur === id ? null : cur))}
+        onSelectNode={props.onSelectNode} onInspectNode={props.onInspectNode}
+        onOpenNode={props.onOpenNodeSheet} onClose={onClose}
+      />
+      {selectedNode && (
+        <GraphNodeInspector
+          node={selectedNode}
+          graph={archify.filteredGraph.nodesById.has(selectedNode.id) ? archify.filteredGraph : props.graph}
+          isBfsCenter={archify.inspectedNodeId === selectedNode.id && archify.reachMode !== "all"}
+          reachMode={archify.reachMode}
+          upstreamCount={archify.reachResult?.upstreamCount ?? 0}
+          downstreamCount={archify.reachResult?.downstreamCount ?? 0}
+          isPinnedWorkingSet={archify.pinnedWorkingSetIds.has(selectedNode.id)}
+          onClose={() => props.onSelectInspectorNodeId(null)} onOpenSheet={props.onOpenNodeSheet}
+          onSetBfsCenter={archify.focusBfsCenter} onReachModeChange={archify.setReachMode}
+          onToggleWorkingSetPin={archify.toggleWorkingSetSeed} onStartRouteFrom={archify.startRouteFrom}
+          onSelectNeighbor={(id) => props.onSelectInspectorNodeId(id)}
+        />
+      )}
+    </div>
   );
 }
 
@@ -184,12 +258,8 @@ function GraphOverlayPanel(props: GraphOverlayPanelProps) {
       <GraphOverlayHeader
         embedded={embedded} nodeCount={scene.nodes.length} edgeCount={scene.edges.length}
         hiddenArchiveCount={scene.hiddenArchiveCount} viewMode={viewMode} hasWavesData={hasWavesData}
-        effectiveLens={sceneState.effectiveLens} zoom={props.zoom} zoomMin={ZOOM_MIN} zoomMax={ZOOM_MAX}
-        adrCoverage={adrSpotlight.coverage} adrSpotlightOpen={adrSpotlight.open}
-        onToggleAdrSpotlight={adrSpotlight.toggle} onViewModeChange={props.onViewModeChange}
-        onLensChange={props.onLensChange} onZoomOut={() => props.onZoomChange("out")}
-        onZoomIn={() => props.onZoomChange("in")} onResetOrFit={() => props.onZoomChange("resetOrFit")}
-        onFit={() => props.onZoomChange("fit")} onClose={onClose}
+        effectiveLens={sceneState.effectiveLens} onViewModeChange={props.onViewModeChange}
+        onLensChange={props.onLensChange} onClose={onClose}
       />
       {viewMode !== "http" && viewMode !== "waves" && (
         <GraphArchifyToolbar
@@ -197,10 +267,9 @@ function GraphOverlayPanel(props: GraphOverlayPanelProps) {
           allowedKinds={archify.allowedKinds} onSelectKindPreset={archify.selectKindPreset}
           onToggleKind={archify.toggleKind}
           reachRootLabel={archify.reachRootId ? shortNodeLabel(activeGraph, archify.reachRootId) : null}
-          reachMode={archify.reachMode}
-          upstreamCount={archify.reachResult?.upstreamCount ?? 0}
-          downstreamCount={archify.reachResult?.downstreamCount ?? 0}
-          onReachModeChange={archify.setReachMode} routeActive={archify.routeActive}
+          reachMode={archify.reachMode} upstreamCount={archify.reachResult?.upstreamCount ?? 0}
+          downstreamCount={archify.reachResult?.downstreamCount ?? 0} onReachModeChange={archify.setReachMode}
+          routeActive={archify.routeActive}
           routeSourceLabel={archify.effectiveRouteSourceId ? shortNodeLabel(activeGraph, archify.effectiveRouteSourceId) : null}
           routeTargetLabel={archify.routeTargetId ? shortNodeLabel(activeGraph, archify.routeTargetId) : null}
           routeResult={archify.routeResult}
@@ -208,6 +277,12 @@ function GraphOverlayPanel(props: GraphOverlayPanelProps) {
           onToggleRouteProbe={archify.toggleRouteProbe} onClearRouteProbe={archify.clearRouteProbe}
           workingSetOnly={archify.workingSetOnly} workingSetHasSeeds={archify.workingSetHasSeeds}
           workingSetHiddenCount={archify.workingSetHiddenCount} onToggleWorkingSet={archify.toggleWorkingSet}
+          searchQuery={props.searchQuery} searchMatchCount={sceneState.searchMatchedNodeIds?.size}
+          searchTotalCount={scene.nodes.length} searchInputRef={props.searchInputRef}
+          onSearchQueryChange={props.onSearchQueryChange} onSubmitSearch={props.onSubmitSearch}
+          kindLensOpen={props.kindLensOpen} onKindLensOpenChange={props.onKindLensOpenChange}
+          adrCoverage={adrSpotlight.coverage} adrSpotlightOpen={adrSpotlight.open}
+          onToggleAdrSpotlight={adrSpotlight.toggle}
         />
       )}
       {adrSpotlight.open && viewMode !== "http" && (
@@ -218,9 +293,6 @@ function GraphOverlayPanel(props: GraphOverlayPanelProps) {
         />
       )}
       <GraphOverlayBody {...props} />
-      {viewMode !== "waves" && viewMode !== "http" && (
-        <GraphOverlayLegendFooter embedded={embedded} viewMode={viewMode} />
-      )}
     </>
   );
 
@@ -255,46 +327,52 @@ export function GraphOverlay({
   const [viewMode, setViewMode] = React.useState<GraphViewMode>("horizon");
   const [hoveredNodeId, setHoveredNodeId] = React.useState<string | null>(null);
   const [hoveredEdgeId, setHoveredEdgeId] = React.useState<string | null>(null);
-  const [zoom, setZoom] = React.useState<number>(1);
+  const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = React.useState<string>("");
+  const [kindLensOpen, setKindLensOpen] = React.useState<boolean>(false);
   const canvasScrollRef = React.useRef<HTMLDivElement | null>(null);
-
-  React.useEffect(() => { setZoom(1); }, [viewMode]);
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null);
 
   const focusedSheet = sheets.find((s) => s.id === focusedSheetId) ?? sheets[sheets.length - 1];
   const baseAnchorId = React.useMemo(() => sheetToGraphNodeId(focusedSheet, graph), [focusedSheet, graph]);
   const adrSpotlight = useAdrCoverageSpotlight(graph, viewMode, setViewMode);
   const archify = useGraphArchifyTools(graph, baseAnchorId);
   const sceneState = useGraphOverlayScene(
-    archify, sheets, focusedSheetId, lens, viewMode, hoveredNodeId, hoveredEdgeId, adrSpotlight,
+    archify, sheets, focusedSheetId, lens, viewMode, hoveredNodeId, hoveredEdgeId, adrSpotlight, searchQuery,
+  );
+  const { zoom, handleZoomChange, handleWheelZoom } = useGraphZoom(
+    canvasScrollRef, viewMode, sceneState.scene.width, sceneState.scene.height,
   );
 
   const dismissInternalMode = React.useCallback((): boolean => {
+    if (kindLensOpen) { setKindLensOpen(false); return true; }
+    if (searchQuery.trim().length > 0) { setSearchQuery(""); searchInputRef.current?.blur(); return true; }
     if (archify.routeActive) { archify.clearRouteProbe(); return true; }
     if (adrSpotlight.open) { adrSpotlight.dismiss(); return true; }
-    if (archify.reachMode !== "all" || archify.inspectedNodeId !== null) {
-      archify.clearInspection();
-      return true;
-    }
+    if (selectedNodeId !== null) { setSelectedNodeId(null); return true; }
+    if (archify.reachMode !== "all" || archify.inspectedNodeId !== null) { archify.clearInspection(); return true; }
     return false;
-  }, [archify, adrSpotlight]);
+  }, [kindLensOpen, searchQuery, archify, adrSpotlight, selectedNodeId]);
 
-  useGraphOverlayShortcuts(open, embedded, hasWavesData, dismissInternalMode, onClose, setViewMode);
+  useGraphOverlayShortcuts(
+    open, embedded, hasWavesData, viewMode, searchInputRef, dismissInternalMode, onClose, setViewMode,
+  );
 
-  const handleZoomChange = React.useCallback((action: "in" | "out" | "resetOrFit" | "fit") => {
-    if (action === "in") return setZoom((z) => clampZoom(z + ZOOM_STEP));
-    if (action === "out") return setZoom((z) => clampZoom(z - ZOOM_STEP));
-    if (action === "resetOrFit" && zoom !== 1) return setZoom(1);
-    const el = canvasScrollRef.current;
-    const { width, height } = sceneState.scene;
-    if (!el || width <= 0 || height <= 0) return setZoom(1);
-    setZoom(clampZoom(Math.min(Math.max(320, el.clientWidth - 32) / width, Math.max(240, el.clientHeight - 32) / height, 1)));
-  }, [zoom, sceneState.scene]);
-
-  const handleSelectNode = React.useCallback((node: GraphNode, opts: { shiftKey: boolean }) => {
+  const handleInspectNode = React.useCallback((node: GraphNode, opts: { shiftKey: boolean }) => {
     if (archify.routeActive) { archify.pickRouteNode(node.id); return; }
-    if (opts.shiftKey) archify.setInspectedNodeId(node.id);
-    onSelectNode(node, opts);
+    setSelectedNodeId(node.id);
+    if (opts.shiftKey) { archify.setInspectedNodeId(node.id); onSelectNode(node, opts); }
   }, [archify, onSelectNode]);
+
+  const handleOpenNodeSheet = React.useCallback((node: GraphNode) => {
+    onSelectNode(node, { shiftKey: false });
+    onClose();
+  }, [onSelectNode, onClose]);
+
+  const handleSubmitSearch = React.useCallback(() => {
+    const firstId = sceneState.searchMatchedNodeIds?.values().next().value;
+    if (firstId) setSelectedNodeId(firstId);
+  }, [sceneState.searchMatchedNodeIds]);
 
   const handleOpenWaveEntity = (code: string) => {
     if (onOpenEntity) { onOpenEntity(code); onClose(); return; }
@@ -302,14 +380,24 @@ export function GraphOverlay({
     if (node) { onSelectNode(node, { shiftKey: false }); onClose(); }
   };
 
+  const selectedNode = selectedNodeId
+    ? (archify.filteredGraph.nodesById.get(selectedNodeId) ?? graph.nodesById.get(selectedNodeId) ?? null)
+    : null;
+
   const panelContent = (
     <GraphOverlayPanel
       embedded={embedded} hasWavesData={hasWavesData} hasSourceNodes={graph.nodesById.size > 0}
-      viewMode={viewMode} zoom={zoom} sceneState={sceneState} adrSpotlight={adrSpotlight}
-      archify={archify} entities={entities} docs={docs} canvasScrollRef={canvasScrollRef}
-      onViewModeChange={setViewMode} onLensChange={onLensChange} onZoomChange={handleZoomChange}
-      onHoverNode={setHoveredNodeId} onHoverEdge={setHoveredEdgeId}
-      onSelectNode={handleSelectNode} onOpenWaveEntity={handleOpenWaveEntity} onClose={onClose}
+      graph={graph} viewMode={viewMode} zoom={zoom} selectedNode={selectedNode}
+      searchQuery={searchQuery} kindLensOpen={kindLensOpen} sceneState={sceneState}
+      adrSpotlight={adrSpotlight} archify={archify} entities={entities} docs={docs}
+      canvasScrollRef={canvasScrollRef} searchInputRef={searchInputRef}
+      onViewModeChange={setViewMode} onLensChange={onLensChange}
+      onZoomChange={handleZoomChange} onWheelZoom={handleWheelZoom}
+      onSearchQueryChange={setSearchQuery} onSubmitSearch={handleSubmitSearch}
+      onKindLensOpenChange={setKindLensOpen} onHoverNode={setHoveredNodeId}
+      onHoverEdge={setHoveredEdgeId} onSelectNode={onSelectNode} onInspectNode={handleInspectNode}
+      onOpenNodeSheet={handleOpenNodeSheet} onSelectInspectorNodeId={setSelectedNodeId}
+      onOpenWaveEntity={handleOpenWaveEntity} onClose={onClose}
     />
   );
 

@@ -8,10 +8,29 @@ import {
   defaultLensForNode,
   type GraphLens,
   type LayoutEdge,
+  type LayoutNode,
   selectEgoGraph,
   selectStratifiedGraph,
   sheetToGraphNodeId,
 } from "@/lib/reality-graph";
+
+function computeSearchMatches(nodes: readonly LayoutNode[], rawQuery: string): Set<string> | null {
+  const q = rawQuery.trim().toLowerCase();
+  if (!q) return null;
+  const matched = new Set<string>();
+  for (const ln of nodes) {
+    const n = ln.node;
+    if (
+      n.badge.toLowerCase().includes(q) ||
+      n.title.toLowerCase().includes(q) ||
+      n.subtitle.toLowerCase().includes(q) ||
+      n.id.toLowerCase().includes(q)
+    ) {
+      matched.add(n.id);
+    }
+  }
+  return matched;
+}
 
 function computeHighlightedEdgeIds(
   archify: GraphArchifyState,
@@ -38,6 +57,7 @@ function computeConnectedSet(
   edges: LayoutEdge[],
   archify: GraphArchifyState,
   spotlight: AdrSpotlightState,
+  searchMatchedNodeIds: Set<string> | null,
 ): Set<string> | null {
   if (hoveredEdge) return new Set<string>([hoveredEdge.from, hoveredEdge.to]);
   if (hoveredNodeId) {
@@ -48,6 +68,7 @@ function computeConnectedSet(
     }
     return set;
   }
+  if (searchMatchedNodeIds !== null) return searchMatchedNodeIds;
   if (archify.routeActive && archify.routeResult?.found) {
     return new Set<string>(archify.routeResult.nodePath);
   }
@@ -67,6 +88,7 @@ export function useGraphOverlayScene(
   hoveredNodeId: string | null,
   hoveredEdgeId: string | null,
   spotlight: AdrSpotlightState,
+  searchQuery = "",
 ) {
   const graph = archify.filteredGraph;
   const focusedSheet = sheets.find((s) => s.id === focusedSheetId) ?? sheets[sheets.length - 1];
@@ -115,6 +137,11 @@ export function useGraphOverlayScene(
   const effectiveHoveredEdgeId =
     hoveredEdgeId ?? (hoveredNodeId ? null : spotlight.open ? spotlight.focusedEdgeId : null);
 
+  const searchMatchedNodeIds = React.useMemo(
+    () => computeSearchMatches(scene.nodes, searchQuery),
+    [scene.nodes, searchQuery],
+  );
+
   const routeBadgeByNodeId = React.useMemo(() => {
     const map = buildRouteStepBadges(
       archify.routeActive,
@@ -129,15 +156,32 @@ export function useGraphOverlayScene(
     [archify, scene.edges],
   );
   const connectedSet = React.useMemo(
-    () => computeConnectedSet(hoveredNodeId, hoveredEdge, scene.edges, archify, spotlight),
-    [hoveredNodeId, hoveredEdge, scene.edges, archify, spotlight],
+    () =>
+      computeConnectedSet(
+        hoveredNodeId,
+        hoveredEdge,
+        scene.edges,
+        archify,
+        spotlight,
+        searchMatchedNodeIds,
+      ),
+    [hoveredNodeId, hoveredEdge, scene.edges, archify, spotlight, searchMatchedNodeIds],
   );
   const reachDistances =
     archify.reachMode !== "all" && archify.reachResult ? archify.reachResult.distances : null;
 
   return {
-    effectiveLens, scene, nodeMap, hoveredEdge, effectiveHoveredNodeId,
-    effectiveHoveredEdgeId, connectedSet, reachDistances, highlightedEdgeIds, routeBadgeByNodeId,
+    effectiveLens,
+    scene,
+    nodeMap,
+    hoveredEdge,
+    effectiveHoveredNodeId,
+    effectiveHoveredEdgeId,
+    connectedSet,
+    searchMatchedNodeIds,
+    reachDistances,
+    highlightedEdgeIds,
+    routeBadgeByNodeId,
   };
 }
 

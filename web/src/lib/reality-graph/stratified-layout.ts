@@ -212,6 +212,7 @@ function orderColumns(
 
 const MAX_ROWS_PER_SUBCOL = 12;
 const SUBCOL_OFFSET_X = 102;
+export const STRATIFIED_ROW_STEP = 76;
 
 function computeColumnGeometry(
   rawCols: GraphColumn[],
@@ -230,7 +231,7 @@ function computeColumnGeometry(
     (m, c, idx) => Math.max(m, Math.ceil(c.items.length / subColCounts[idx])),
     1,
   );
-  const dynamicH = Math.max(H, 130 + maxRowsInCol * 64);
+  const dynamicH = Math.max(H, 130 + Math.max(0, maxRowsInCol - 1) * STRATIFIED_ROW_STEP);
 
   const padX = colCount === 2 && subColCounts.some((sc) => sc > 1) ? 260 : 128;
   const colStep = colCount > 1 ? (W - padX * 2) / (colCount - 1) : 0;

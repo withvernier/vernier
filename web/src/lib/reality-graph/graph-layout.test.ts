@@ -8,6 +8,8 @@ import {
   selectForwardHorizon,
   selectStratifiedGraph,
 } from "@/lib/reality-graph";
+import { STRATIFIED_ROW_STEP } from "@/lib/reality-graph/stratified-layout";
+import { buildGraphBezier, computeParallelEdgeOffsets } from "@/features/desk/graph-geometry";
 import { BASE_DOCS, makeEntity } from "../../../test/helpers/graph-test-fixtures";
 
 describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
@@ -372,5 +374,68 @@ describe("RealityGraph (ADR-0014 & ADR-0015)", () => {
         kind: "spec_orphan",
       },
     ]);
+  });
+
+  it("enforces 76px vertical row step in dense stratified columns and separates parallel edges cleanly", () => {
+    expect(STRATIFIED_ROW_STEP).toBe(76);
+    const denseADRs: KnowledgeDoc[] = Array.from({ length: 16 }, (_, idx) => {
+      const code = `ADR-${String(idx + 1).padStart(4, "0")}`;
+      return {
+        id: code,
+        category: "adr",
+        code,
+        title: `Decision ${code}`,
+        status: "accepted",
+        updated: "2026-12-21",
+        summary: `Summary for ${code}`,
+        affectsC4: ["mail-ui"],
+        capabilities: ["mail"],
+      };
+    });
+    const graph = buildRealityGraph({
+      entities: [],
+      docs: [BASE_DOCS[0], ...denseADRs, BASE_DOCS[2]],
+    });
+    const scene = selectStratifiedGraph(graph, {
+      anchorNodeId: null,
+      openTrailNodeIds: [],
+      height: 620,
+    });
+    expect(scene.height).toBe(130 + 15 * 76);
+
+    const adrYs = scene.nodes
+      .filter((n) => n.node.kind === "adr")
+      .map((n) => n.y)
+      .sort((a, b) => a - b);
+    expect(adrYs).toHaveLength(16);
+    for (let i = 1; i < adrYs.length; i++) {
+      expect(adrYs[i] - adrYs[i - 1]).toBeGreaterThanOrEqual(76);
+    }
+
+    const offsets = computeParallelEdgeOffsets([
+      {
+        id: "e1",
+        from: "a",
+        to: "b",
+        forwardLabel: "calls",
+        reverseLabel: "called by",
+        tier: "declared",
+      },
+      {
+        id: "e2",
+        from: "b",
+        to: "a",
+        forwardLabel: "replies",
+        reverseLabel: "replied by",
+        tier: "verified",
+      },
+    ]);
+    expect(offsets.get("e1")).not.toBe(0);
+    expect(offsets.get("e2")).not.toBe(0);
+    expect(offsets.get("e1")).toBe(-(offsets.get("e2") ?? 0));
+
+    const bez1 = buildGraphBezier(128, 200, 394, 200, { curveOffset: offsets.get("e1") });
+    const bez2 = buildGraphBezier(394, 200, 128, 200, { curveOffset: offsets.get("e2") });
+    expect(bez1.midY).not.toBe(bez2.midY);
   });
 });
