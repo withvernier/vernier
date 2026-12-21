@@ -52,6 +52,17 @@ Every sheet and list follows **Quiet Precision** ([ADR-0025](../../adr/ADR-0025-
 
 ---
 
+## Diff Sheet (`DiffSheet`): Reading Order, Plan Drift, and Surviving Mutants
+
+To keep reviewers focused on architectural meaning instead of an alphabetical wall of files, **`DiffSheet`** builds in four cognitive-ergonomics tools ([ADR-0034](../../adr/ADR-0034-human-oversight-and-diff-flow.md), [ADR-0036](../../adr/ADR-0036-diff-scoped-mutation-gate.md)):
+
+- **`Architectural Flow Order`.** By default, changed files are ordered along architectural layers -- specs and contracts first, then domain core, adapters, UI, and tests -- paired with a toggle to hide generated files (`hideGenerated`).
+- **`Intent vs. Diff Drift` banner.** The sheet compares actual touched paths against the approved plan boundaries, surfacing out-of-plan edits (`outOfPlan`) and high-risk unplanned paths (`highRiskOutOfPlan`).
+- **Quick filters (`DiffFilterBar`) and `[` / `]` navigation.** Filter pills narrow the diff by risk, plan drift, surviving mutants, or path search, while **`[`** and **`]`** jump cleanly between files from the keyboard.
+- **Surviving-mutant summary and inline highlights.** When the isolated `Evaluator` ran with `-mutate` ([ADR-0036](../../adr/ADR-0036-diff-scoped-mutation-gate.md)), the header renders `MutationSummary` (killed/survived/threshold) and highlights each surviving mutant directly on its diff line alongside `l4_mutation_failed` diagnostics.
+
+---
+
 ## Interactive Component Sheets and Calm Six-Layer Grammar
 
 Static architecture diagrams go stale because you cannot step from a box into real code and live work. On Vernier's 3-tier system map (`Client -> Core -> Storage`, covering all 24 ADR-governed components), every component is a first-class sheet on your desk:
@@ -72,18 +83,22 @@ To keep all six entity types easy to tell apart without rainbow clutter, **90% o
 
 ---
 
-## Dual-Lens Graph (`G`): One Desk, Two Zoom Levels
+## Reality Graph (`G`, `GraphOverlay`): One Desk, Working-Set, and Node Inspector
 
-Pressing **`G`** does not throw you into a disconnected popup -- it smoothly **pulls the camera back over the same desk**, preserving your left-to-right mental map. Press **`V`** to morph smoothly between two deterministic lenses (`Tab` stays reserved for standard keyboard focus):
+Pressing **`G`** does not throw you into a disconnected popup -- it smoothly **pulls the camera back over the same desk**, preserving your left-to-right mental map. Auto-lens selection (`defaultLensForNode`) adapts focus to the active node, while `GraphOverlay` brings together four views (`Horizon`, `Waves`, `C4 Layers`, `HTTP`; switch views with **`V`**, keeping **`Tab`** reserved for standard keyboard focus):
 
-1. **Lens 1 -- Desk Horizon (default, up to 20 nodes):**
+1. **Horizon view (default) + `Working-Set` Dual Projection ([ADR-0045](../../adr/ADR-0045-working-set-dual-projection-graph.md)):**
    - Left: your open sheet chain `[1] [2] [3]` highlighted by a continuous lit spine;
    - Center: your active sheet;
-   - Right: direct neighbors (matching the Links rail 1-to-1, capped at 7 items for calm working memory) plus a dimmed second-hop horizon.
-2. **Lens 2 -- Layer Map:**
-   - Five clean vertical columns from left to right: `C4 Components -> ADRs -> OpenSpec -> Active Tasks -> Diff / !=`;
+   - Right: direct neighbors (matching the Links rail 1-to-1, capped at 7 items for calm working memory) plus 2nd-hop governing ADRs and OpenSpec specs on touched C4 components;
+   - Background nodes fold into a hidden-count badge; when no active work or pinned seeds exist, the canvas renders an honest `no_seeds` empty state with a 1-click switch to the full graph.
+2. **C4 Layers, Waves, and HTTP views:**
+   - Five clean vertical columns from left to right (`C4 Components -> ADRs -> OpenSpec -> Active Tasks -> Diff / !=`), plus causal wave traces and the HTTP route map;
    - Closed tasks collapse into quiet archive counters while your open trail stays illuminated across the full architecture;
    - The header includes the live ADR coverage badge to highlight genuine governance gaps without noise from closed history.
+3. **Right-hand `Node Inspector` (`340 px`) with `PinnedCodeExcerpt`, `pan/zoom`, and `floating HUD`:**
+   - Selecting any node opens **`GraphNodeInspector`** (`340 px` wide) on the right with entity details, a Working-Set pin toggle, linked contracts, and **`PinnedCodeExcerpt`** (pinned real source code right inside the inspector);
+   - The canvas supports smooth **`pan/zoom`** (drag panning, wheel/button zoom, reset to 100%) and a compact **`floating HUD`** showing zoom level and Working-Set controls.
 
 ```mermaid
 flowchart LR
@@ -96,13 +111,14 @@ flowchart LR
     subgraph Desk["Sliding Desk (left-to-right axis)"]
         S1["Sheet #1: Anchor (never evicted)"]
         SM["Folded spines (... +N)"]
-        SF["Active sheet (760px / 860px)"]
-        SR["Links rail (auto-lens + Working Set)"]
+        SF["Active sheet (760px / 860px, DiffSheet)"]
+        SR["Links rail (auto-lens defaultLensForNode)"]
     end
 
-    subgraph Graph["Dual-Lens Graph (key G)"]
-        L1["Desk Horizon (your trail + 1st & 2nd hop)"]
-        L2["Layer Map (C4 -> ADR -> OpenSpec -> Tasks -> Diff)"]
+    subgraph Graph["GraphOverlay (key G · pan/zoom + floating HUD)"]
+        L1["Working-Set + Horizon (BFS 1-hop + 2-hop ADR/Spec)"]
+        L2["C4 Layers / Waves / HTTP"]
+        NI["Node Inspector (340 px + PinnedCodeExcerpt)"]
     end
 
     E1 --> S1
@@ -110,7 +126,8 @@ flowchart LR
     E3 --> S1
     S1 --> SM --> SF --> SR
     SF -.->|"Camera pull-back (G)"| L1
-    L1 <-->|"V (switch lenses)"| L2
+    L1 <-->|"V (switch view)"| L2
+    L1 --- NI
     L1 -.->|"Click (attach right) / Shift+Click"| SF
 ```
 
@@ -126,5 +143,5 @@ flowchart LR
 
 - Guide: [Working in Sliding Desk](../guide/sliding-desk.md)
 - Concepts: [Unified Reality Graph and Decision Coverage](reality-graph.md), [How Vernier Works](overview.md)
-- Architecture decisions: [ADR-0015 (Sliding Desk and Dual-Lens Graph)](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md), [ADR-0014 (Reality Graph)](../../adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md), [ADR-0012 (Decision Cockpit)](../../adr/ADR-0012-risk-proportional-decision-cockpit.md), [ADR-0025 (Calm Craft Philosophy)](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md)
+- Architecture decisions: [ADR-0015 (Sliding Desk and Dual-Lens Graph)](../../adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md), [ADR-0014 (Reality Graph)](../../adr/ADR-0014-bidirectional-reality-graph-and-epistemic-edges.md), [ADR-0012 (Decision Cockpit)](../../adr/ADR-0012-risk-proportional-decision-cockpit.md), [ADR-0025 (Calm Craft Philosophy)](../../adr/ADR-0025-craft-philosophy-no-illusions-and-honest-form.md), [ADR-0034 (Diff Flow and Intent vs. Diff Drift)](../../adr/ADR-0034-human-oversight-and-diff-flow.md), [ADR-0036 (Diff-Scoped Mutation Gate)](../../adr/ADR-0036-diff-scoped-mutation-gate.md), [ADR-0045 (Working-Set Dual Projection)](../../adr/ADR-0045-working-set-dual-projection-graph.md)
 - Research: [Spatial Hypertext and Trails](../../research/spatial-hypertext-trails-and-sensemaking.md), [Graph Visualization](../../research/ego-centric-and-stratified-graph-viz.md)

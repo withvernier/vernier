@@ -292,21 +292,23 @@ Color-coding не должен жить «поверх» темы чужерод
 
 
 
-## 7. Пять оверлеев и нативная оболочка macOS
+## 7. Пять оверлеев, диалоги и нативная оболочка macOS
 
 
 
-1. **Чат с агентом (`M`):** левая рельса сессий с ровными строками, основной поток сообщений с Action Cards и выезжающий вверх нижний док живых агентов. Настройки вынесены в глобальный диалог в шапке (`GlobalSettingsDialog`), а не в чат.
+1. **Чат с агентом (`M`):** левая рельса сессий с ровными строками, основной поток сообщений с Action Cards и выезжающий вверх нижний док живых агентов с панелью **`WavePlanPreview`** (`POST /api/waves/plan`). Настройки вынесены в глобальный диалог в шапке (`GlobalSettingsDialog`), а верхний **`ControlLevelSwitcher`** (`A0 | A1 | A2 | A3 | A4`) остаётся компактным без верхнего Hedwig-бейджа.
 
-2. **Сегодня (`S`, `TodayShiftOverlay`):** оперативная сводка смены -- 4 KPI-карточки, адаптивный 1:1 SVG-график одновременных агентов и темпа коммитов (окно +-5 мин) с точным скраббером по мыши и ползунку, почасовая таблица поставок и карточка трения.
+2. **Сегодня (`S`, `TodayShiftOverlay`):** оперативная сводка смены -- 4 KPI-карточки, адаптивный 1:1 SVG-график одновременных агентов и темпа коммитов (окно +-5 мин) с точным скраббером по мыши и ползунку, почасовая таблица поставок, блок когнитивной эргономики (`TodayShiftOversight`: телеметрия **`Review Fatigue`** и калибровка **`Hedwig`** по [ADR-0034](../adr/ADR-0034-human-oversight-and-diff-flow.md) и [ADR-0043](../adr/ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md)) и панель трений **`TodayShiftFriction`** с группировкой по C4-компонентам и созданием задачи улучшения в 1 клик.
 
-3. **Знания (`B`, `KnowledgeSheet`):** единый каталог OpenSpec, ADR, C4-компонентов, заметок и локального гибридного поиска (PostgreSQL 17 BM25 + векторный индекс).
+3. **Знания (`B`, `KnowledgeOverlay` / `KnowledgeSheet`) и `C4NodeSheet`:** единый каталог OpenSpec, ADR, C4-компонентов, заметок, локального гибридного поиска (PostgreSQL 17 BM25 + векторный индекс) и живых карточек **16 инвариантов `INV-001..INV-016`** (`KnowledgeInvariantsSection`, [ADR-0044](../adr/ADR-0044-openspec-invariants-and-holdout-checks.md)) с переходом к спецификациям и тестам.
 
-4. **Граф реальности (`G`, `GraphOverlay`):** 4 режима (`Горизонт`, `Волны`, `Слои C4`, `HTTP`), инструменты Archify (`Upstream / Downstream / Both` BFS, `Route Probe A -> B`, `Kind Lens`, прикреплённые фрагменты кода).
+4. **Граф реальности (`G`, `GraphOverlay`):** 4 режима (`Горизонт`, `Волны`, `Слои C4`, `HTTP`), виртуальная проекция **`Working-Set`** ([ADR-0045](../adr/ADR-0045-working-set-dual-projection-graph.md), счётчик скрытых узлов и честный `no_seeds` empty-state), правый **`Node Inspector` (`340 px`, `GraphNodeInspector`)** с функцией **`Code Pin` (`PinnedCodeExcerpt`)**, плавный **`zoom/pan`** с floating HUD и инструменты Archify (`Upstream / Downstream / Both` BFS, `Route Probe A -> B`, `Kind Lens`).
 
-5. **Exposé (`O`):** сетка всех открытых листов для мгновенного переключения.
+5. **Лист диффа (`DiffSheet`) и Exposé (`O`):** `DiffSheet` организует ревью через `Architectural Flow Order`, баннер `Intent vs. Diff Drift`, панель быстрых фильтров **`DiffFilterBar`**, навигацию `[` / `]` и сводку с построчной подсветкой выживших мутантов ([ADR-0034](../adr/ADR-0034-human-oversight-and-diff-flow.md), [ADR-0036](../adr/ADR-0036-diff-scoped-mutation-gate.md)); Exposé (`O`) показывает сетку всех открытых листов для мгновенного переключения.
 
-6. **Нативный macOS Spotlight (`⌃⌥Пробел` / `⌥⌘K`):** тёмная неактивирующая панель поверх любого окна с WindowServer-размытием, строго обрезанным 9-slice `maskImage` радиусом `18pt`, вкладками фильтра и предпросмотром справа; браузерный оверлей `Cmd+K` удалён как дубль.
+6. **Клавиатурная дисциплина диалогов (`DialogContent initialFocus`):** подтверждающие диалоги **`DeskApproveDialog`** и **`BatchMergeDialog`** передают явный `initialFocus` на кнопку подтверждения, чтобы **`Enter` подтверждал действие, а `Esc` отменял** его без лишнего клика мышью.
+
+7. **Нативный macOS Spotlight (`⌃⌥Пробел` / `⌥⌘K`):** тёмная неактивирующая панель поверх любого окна с тёмным **`.hudWindow`** backdrop (`NSVisualEffectView`, `material = .hudWindow`, `blendingMode = .behindWindow`, `state = .active`), строго обрезанным 9-slice `maskImage` радиусом `18pt`, вкладками фильтра и предпросмотром справа; браузерный оверлей `Cmd+K` удалён как дубль.
 
 
 
@@ -329,3 +331,13 @@ Color-coding не должен жить «поверх» темы чужерод
 - [ADR-0028: Локализация и мультиязычная документация](../adr/ADR-0028-i18n-and-multilingual-docs.md)
 
 - [ADR-0029: Уровни контроля A0-A4](../adr/ADR-0029-control-level-and-a0-a4-gates.md)
+
+- [ADR-0034: Review Fatigue и Diff Flow](../adr/ADR-0034-human-oversight-and-diff-flow.md)
+
+- [ADR-0036: Diff-scoped мутационный гейт](../adr/ADR-0036-diff-scoped-mutation-gate.md)
+
+- [ADR-0043: Калибровка Hedwig и Anti-Rubber-Stamp Guard](../adr/ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md)
+
+- [ADR-0044: Инварианты `INV-*` и holdout-проверки](../adr/ADR-0044-openspec-invariants-and-holdout-checks.md)
+
+- [ADR-0045: Working-Set Dual Projection](../adr/ADR-0045-working-set-dual-projection-graph.md)

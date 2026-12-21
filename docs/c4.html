@@ -25,10 +25,10 @@ section{padding:24px 26px;background:#e4eeec;border-radius:14px}select{max-width
 @media(max-width:850px){main{padding:22px 15px}.levels{grid-template-columns:1fr 1fr}.line,.flow{align-items:stretch;flex-direction:column}.edge{width:auto;padding:6px 0}.edge i{display:none}.edge:before{content:"↓ ";font-weight:bold}.notes{grid-template-columns:1fr;gap:12px}article,section{padding:16px}nav button{flex:1}.levels button{padding:10px 7px;font-size:14px;gap:7px}.node{padding:12px}.flow{padding:12px}header{font-size:10px}}
 </style></head>
 <body><main>
-<header><span>Vernier / Архитектура</span><span>v0.6.1 · 24 компонента C4</span></header>
+<header><span>Vernier / Архитектура</span><span>v0.6.1 · 24 компонента C4 · 119 трасс · 16 INV-*</span></header>
 <h1>Что затронет изменение?</h1>
 <p>Выберите задачу и уровень C4. Схемы показывают одну цепочку связей внутри выбранной системы.</p>
-<nav id="cases" aria-label="Пример"><button>Vernier · Вернуться к задаче</button><button>OrderGateway · Ответ в XML</button><button>Vernier · Встроенный PG17 RAG</button></nav>
+<nav id="cases" aria-label="Пример"><button>Vernier · Вернуться к задаче</button><button>Vernier · Волна и A4-слияние</button><button>Vernier · Встроенный PG17 RAG</button></nav>
 <article>
 <div class="line"><h2 id="title"></h2><span class="muted" id="ref"></span></div>
 <div class="levels" aria-label="Уровень архитектуры" role="group"><button><b>C1</b>Контекст</button><button><b>C2</b>Контейнеры</button><button><b>C3</b>Компоненты</button><button><b>C4</b>Код</button></div>
@@ -39,7 +39,7 @@ section{padding:24px 26px;background:#e4eeec;border-radius:14px}select{max-width
 <section>
 <div class="line"><div><div class="eyebrow">Модель Vernier v0.6.1 / пример реакции</div><h2>Что должен увидеть человек</h2></div>
 <select id="change" aria-label="Условие пересмотра">
-<option>Появилась новая редакция ADR 040</option><option>Найдена копия действующего входа</option><option>Изменен согласованный контракт</option><option>Обновлены только внутренние детали</option><option>Проверка не запустилась</option></select></div>
+<option>Изменён инвариант INV-* или ProtectedPaths</option><option>Найдена копия действующего входа</option><option>Изменен согласованный контракт</option><option>Обновлены только внутренние детали</option><option>Проверка не запустилась</option></select></div>
 <p id="impact" aria-live="polite"></p>
 </section>
 <div class="links"><a href="architecture/c4.md">Слияние в Vernier</a><a href="c4.md">Источники</a><a href="diagrams/atlas.html">Все процессы</a></div>
@@ -49,21 +49,21 @@ const models=[
 [['Участник','Разработчик','Продолжает задачу'],'Запрашивает состояние',['Система','Vernier','Собирает решения и версии'],'Проверяет историю',['Внешняя система','Git','Хранит целевую ветку'],
 'Разработчик может принять результат до слияния. Git подтверждает доставку версии.','Откройте задачу и сверьте следующий шаг. Гейт слияния A4 остаётся за разработчиком (или с окном вето при control_level = a4).'],
 [['Сервис','Desk','Huma v2 + Chi, SSE /api/events и MCP /mcp'],'Состояние и события',['Клиент','vrn / vrn agent','Единый Kong CLI: context, watch, handoff, merge-sync'],'Читает локально',['Хранилище','Git','Целевая ветка и рабочие копии'],
-'Внешний harness вызывает CLI и хуки (PreToolUse, Stop-gate, AST-guard). Почта и watch получают обновления через SSE /api/events.','Сверьте git.changed_files и расхождение ветки. Файлы активного запуска могли измениться при той же ревизии Почты.'],
+'Внешний harness вызывает CLI и хуки (PreToolUse, Stop-gate, AST-guard). Sliding Desk и watch получают обновления через SSE /api/events.','Сверьте git.changed_files и расхождение ветки. Файлы активного запуска могли измениться при той же ревизии Desk.'],
 [['Компонент','agent','Берёт принятые SHA и входы'],'Вызывает библиотеку',['Компонент','gitcheck','Сверяет ветки, 3-way merge-tree и AST-guard'],'Читает историю',['Хранилище','Репозиторий','Одна вершина и flock-блокировка'],
 'Связь agent с gitcheck видна в context_git.go; gitcheck также выполняет бесконтактный 3-way merge, аудит worktree и AST-проверку тестов (gotreesitter).','Отдельно contextDrift сравнивает снимок с рабочей копией и связывает изменения с частями через C4, пути и объявленные входы.'],
 [['Функция','taskContext','Находит задачу'],'Передаёт снимок',['Функция','contextGit','Определяет Head'],'Проверяет SHA',['Метод','Repository.Contains','Сверяет предка и вершину'],
 'Контекст различает git.head целевой ветки и git.checkout.head рабочей копии. Проверка покрыта TestContextWorktreeAndTarget.','При unverified проверьте историю. Повторный вызов context не изменит решение о приёмке.']
 ]},
-{title:'Вернуть клиенту единый XML-документ',ref:'OrderGateway / a1b2c3d4 · сверено вручную',levels:[
-[['Система','Клиент заказов','Запрашивает экспорт'],'Запрос и формат ответа',['Система','OrderGateway','Обрабатывает запрос'],'Получение данных при необходимости',['Внешняя система','Catalog API','Источник данных'],
-'Постановка веб-профиля и REST-контракт задают ожидания клиента. Источник данных показан для контекста.','Если меняется только оболочка ответа, сначала проверить потребителей REST. Связь с Catalog API сама по себе не требует изменения коннектора.'],
-[['Внешняя система','Клиент','Передает JSON'],'POST /api/v1/export',['Сервис','Java / Spring Boot','Принимает запрос и возвращает ответ'],'Внутренняя команда',['Инфраструктура','Kafka','Обмен с обработчиком'],
-'Сервис использует внутренний обмен. На схеме показан путь команды. Общая библиотека DTO не запускается отдельным процессом.','Отделить изменение HTTP-представления от изменения контракта команды. Для последнего понадобится оценка других потребителей.'],
-[['Компонент','api','Выбирает представление'],'Вызывает порт',['Компонент','core','ExportCommandExchange'],'Реализация порта',['Компонент','integration','ExportBridge'],
-'Стрелка справа показывает переход к реализации во время исполнения. В исходниках integration реализует интерфейс из core. Прямой импорт integration в api не разрешен манифестом.','Изменение только XML проверяем в API. При изменении порта проверяем также реализацию и подключение.'],
-[['Метод','ExportRepresentation','Формирует XML'],'Один профиль',['Метод','ExportXml.answer','Собирает ответ'],'Использует константу',['Поле','ANSWER_ROOT','ORDER_RESPONSE'],
-'Показан фрагмент для одного профиля. При составном ответе у ExportXml другой путь через document.','Проверить единый корень, согласование text/xml и отказ до отправки. Тесты найдены в исходниках. Запуск Gradle заблокирован отсутствующим плагином.']
+{title:'Спланировать волну и безопасно выполнить A4-слияние',ref:'Vernier v0.6.1 · ADR-0035, ADR-0038, ADR-0041, ADR-0044',levels:[
+[['Участник','Оператор','Запускает волну и подтверждает A4'],'План волны и слияние',['Система','Vernier','WavePlanPreview, BisectBatch и holdout'],'Проверяет и сливает',['Внешняя система','Git','Целевая ветка и worktree'],
+'Перед запуском волны проверяются перекрытия и DAG-слои; при слиянии A4 безусловно запускаются holdout-проверки и защита ProtectedPaths (INV-016).','Оператор подтверждает план волны в WavePlanPreview и пакетное слияние в BatchMergeDialog (Enter/Esc), а git push остаётся ручным.'],
+[['Клиент','Sliding Desk UI','WavePlanPreview и BatchMergeDialog'],'POST /api/waves/plan и /api/git/merge',['Сервис','vrn-desk','Оркестрация волн, BLRD и BisectBatch'],'Запись и проверка',['Хранилище','PostgreSQL 17 + Git','work_run.convention_block и harness_merge_log'],
+'POST /api/waves/plan рассчитывает слои без участия LLM и сохраняет неизменяемый Shared Convention Block (миграция 040) для единого stable_prefix_sha.','Если в пачке падает интеграционная проверка, сервер изолирует виновный коммит вместо слепого отката всей волны.'],
+[['Компонент UI','ui-hq / ui-desk','WavePlanPreview и BatchMergeDialog'],'HTTP API (operator)',['Компонент','merge','BLRD, BisectBatch и mergepolicy/holdout'],'3-way и eval',['Компонент','gitcheck + eval','git merge-tree / mergiraf и -mutate'],
+'Связь merge -> gitcheck и merge -> eval закреплена в openspec/architecture.yaml; опциональный mergiraf при конфликте откатывается fail-safe на git merge-tree.','Замороженные holdout/canary-проверки и ProtectedPaths нельзя ослабить локальной политикой; выжившие мутанты поднимают l4_mutation_failed.'],
+[['Функция','PlanWave','internal/desk/runtime/api_wave.go'],'Раскладка и слияние',['Функция','BisectBatch','internal/desk/merge/bisect.go'],'Защита границ',['Функция','ValidateHoldoutIntegrity','internal/desk/mergepolicy/holdout.go'],
+'BisectBatch изолирует виновника или InteractionConflict за O(log N) с инвариантом probe(Passed) == true (INV-015); ValidateHoldoutIntegrity защищает INV-016.','Проверенные коммиты попадают в harness_merge_log, а observeGit фиксирует git_proof по целевой ветке Git.']
 ]},
 {title:'Найти спецификацию через встроенный PG17 RAG',ref:'Vernier / ADR-0026 · встроенный поиск',levels:[
 [['Участник','Разработчик / Агент','Вводит запрос (Spotlight / CLI)'],'Поиск контекста',['Система','Vernier','Локальный PG17 RAG и BM25'],'Проверка версий',['Внешняя система','Git','Подтверждённые файлы ветки'],
@@ -76,7 +76,7 @@ const models=[
 'Гибридное ранжирование объединяет полнотекстовый tsvector (RU/EN), pg_trgm и опциональные эмбеддинги с инкрементальным кэшем по content_sha256.','Каждое совпадение проверяется по commit SHA и SHA-256 байтов файла в целевой ветке.']
 ]}]
 const impacts=[
-'Один пункт по ADR 040. Ветка architecture содержит 0.0.3, копия в product-specs соответствует 0.0.2, ревью относится к 0.0.1. Предложить сравнить вариант 2 для партнёрского профиля. У показанного пути нет установленной обязательной зависимости от этого варианта.',
+'Затронут инвариант INV-* или ProtectedPaths (ADR-0044). ValidateHoldoutIntegrity fail-closed блокирует автоделегирование и требует прогона замороженных holdout/canary-проверок и операторского гейта A3.',
 'Сохранить обе ссылки и их права. Повторно предъявлять тот же материал человеку не требуется. Совпадение текста не переносит согласование между проектами.',
 'Показать разницу по зависимому критерию. Запросить новую редакцию плана для затронутой работы. Проверить потребителей. Прежние независимые решения сохранить.',
 'Сверить фактический diff с границами плана. Проверить новую версию результата и повторить ее приемку. Не возвращать на план всю группу автоматически.',

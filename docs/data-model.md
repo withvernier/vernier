@@ -2,11 +2,11 @@
 
 [Атлас](diagrams/atlas.html#s8) | [Модель в PDF](../output/pdf/vernier-data-model.pdf) | [Команды агента](agent.md)
 
-## Что хранит рабочая Почта (PostgreSQL 17 + Goose)
+## Что хранит локальная БД Vernier (PostgreSQL 17 + Goose)
 
-Локальный сервер `vrn-desk` работает поверх единой схемы `ctx_next` в PostgreSQL 17. Схема собирается и управляется **38 версионированными миграциями `goose/v3`** (`internal/desk/sql/migrations/000_create_schema.sql` .. `015_rebrand_vrn_task_keys.sql` + `internal/desk/sql/migrations/extra/016_item_task_rev.sql` .. `037_control_level_a3.sql`, включая `034_control_level_and_a_gates.sql`, `035_input_verification.sql`, `036_part_revisions.sql` и `037_control_level_a3.sql`; мигратор и управление PG17 находятся в [`internal/desk/pgops/`](../internal/desk/pgops/) и [`internal/desk/migrations.go`](../internal/desk/migrations.go), журнал — в `ctx_next.goose_db_version`):
+Локальный сервер `vrn-desk` работает поверх единой схемы `ctx_next` в PostgreSQL 17. Схема собирается и управляется **41 версионированной миграцией `goose/v3`** (`internal/desk/sql/migrations/000_create_schema.sql` .. `015_rebrand_vrn_task_keys.sql` + `internal/desk/sql/migrations/extra/016_item_task_rev.sql` .. `040_wave_convention_block.sql`, включая ключевые миграции `v0.6.1`: `034_control_level_and_a_gates.sql`, `035_input_verification.sql`, `036_part_revisions.sql`, `037_control_level_a3.sql`, `038_pair_result_range.sql`, `039_friction_spec_test_conflict.sql` и `040_wave_convention_block.sql`; мигратор и управление PG17 находятся в [`internal/desk/pgops/`](../internal/desk/pgops/) и [`internal/desk/migrations.go`](../internal/desk/migrations.go), журнал — в `ctx_next.goose_db_version`):
 
-1. **Миграция #1 — Ядро и таблицы Почты:** [базовая модель (`internal/desk/sql/schema/schema.sql`)](../internal/desk/sql/schema/schema.sql) (16 неизменяемых таблиц и 8 вычисляемых представлений) + [таблицы Почты (`internal/desk/sql/schema/tables.sql`)](../internal/desk/sql/schema/tables.sql): `desk_meta` (`schema_version`, монотонная ревизия `rev`), `item` (номер `VRN-101+`), `letter`, `note`, `submission`.
+1. **Миграция `000` — Ядро и таблицы Sliding Desk:** [базовая модель (`internal/desk/sql/schema/schema.sql`)](../internal/desk/sql/schema/schema.sql) (16 неизменяемых таблиц и 8 вычисляемых представлений) + [таблицы Desk (`internal/desk/sql/schema/tables.sql`)](../internal/desk/sql/schema/tables.sql): `desk_meta` (`schema_version`, монотонная ревизия `rev`), `item` (номер `VRN-101+`), `letter`, `note`, `submission`.
 2. **Миграция #2 — Расширения рабочего процесса, идемпотентность, зоны и телеметрия:** `reply`, [расширения (`internal/desk/sql/schema/extensions.sql`)](../internal/desk/sql/schema/extensions.sql) (`question`, `question_impact`, `jira_comment`, `desk_spec`, `desk_openspec`, `desk_pdf`, `work_run`, `run_handoff`, `critical_request`, `critical_decision`, `letter_criterion`, `knowledge_reviewed`, `plan_input`, `input_check`, `input_check_outcome`, `review_scenario_evidence`, `test_guard_outcome`, `run_check_outcome` и 5 представлений: `critical_history`, `critical_gate`, `desk_scope`, `accepted_input_version`, `input_check_view`), а также операционные таблицы и колонки:
    - **`desk_commands`** — журнал идемпотентности `command_id` (`actor`, `operation`, `request_sha256`, `status` в `reserved`/`succeeded`/`failed`/`uncertain`, `result_json`, `error_text`);
    - **`desk_blobs`** — content-addressed хранилище дедуплицированных бинарных/текстовых объектов по ключу `sha256` (`media_type`, `size_bytes`, `data`);
@@ -17,7 +17,15 @@
    - **`message_provenance`** — неизменяемый паспорт письма (`message_id -> letter`, `channel` в `local|system|eml|jira|messenger|mcp`, `sender_kind` в `human|agent|external_ai|unknown`, `ingress_principal_id`, `author_principal_id`, `integrity` в `trusted|untrusted`, `confidentiality` в `public|private`, `sanitized_blob_sha256 -> desk_blobs`, `original_sha256`, `audit_findings`, `suggested_task_id -> task`); исторические письма без известного происхождения при миграции получают `integrity = 'untrusted'`.
    - **`claim`** — структурированное утверждение (`id`, `statement`, `origin_message_id -> message_provenance`, `source_locator`, `scope`, `topic_key` без `UNIQUE` — конкурирующие формулировки сосуществуют, `integrity`, `confidentiality`, `created_at`).
    - **`claim_evidence`** — журнал оснований по утверждению (`id`, `claim_id -> claim`, `kind` в `observation|attestation|decision`, `relation` в `supports|contradicts|supersedes`, `source_ref`, `actor_id`, `integrity`, `confidentiality`, `input_digest`, би-темпоральные `valid_from`/`valid_until` и `recorded_at`, `supersedes_id -> claim_evidence`). Состояние `claim_state` (`verified`, `stale_input`, `contradicted`, `unverified`) не хранится колонкой, а **вычисляется сервером отдельно для каждого субъекта** после фильтрации приватных оснований.
-4. **Индексы и аналитика при старте `App.migrate`:** `desk_result_risk` (`request_id`, JSON `profile` от `AssessRisk`), таблицы локального гибридного поиска `search_chunks` (FTS `tsv_ru`/`tsv_en` + `pg_trgm`) и `search_chunk_embeddings`.
+4. **Индексы, аналитика, аудит автономии, слияния и миграции `038..040` (`v0.6.1`):**
+   - **`desk_result_risk`** (`007`), таблицы гибридного поиска **`search_chunks`** (FTS `tsv_ru`/`tsv_en` + `pg_trgm`) и **`rag_sources` / `rag_documents` / `rag_chunks`** (`008`, `011`, `012`, `030`).
+   - **`harness_merge_log`** (`010`) — журнал бесконтактных слияний (`ff`, `three_way`, `pair`) с полями `repo`, `branch`, `source_sha`, `applied_sha`, `task_id` и `request_id`; используется внеполосным наблюдателем Git (`git_oob_commit`), `BisectBatch` ([ADR-0038](adr/ADR-0038-speculative-batch-bisection-and-blrd.md)) и опциональным структурным 3-way адаптером `mergiraf` ([ADR-0041](adr/ADR-0041-structural-threeway-merge-mergiraf.md)).
+   - **`autonomy_audit_log`** (`027`, `034`) — журнал решений Координатора, калибровки **`Hedwig`** (`+/-1`), окна вето и срабатываний `Anti-Rubber-Stamp Guard` (`action`, `reason`, `gate_snapshot`, `veto_until`, [ADR-0029](adr/ADR-0029-control-level-and-a0-a4-gates.md), [ADR-0043](adr/ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md)).
+   - **`review_artifacts`** (`028`) — доказательства приёмки (`tree_sha`, `provenance`, `blob_sha256 -> desk_blobs`), дополняемые диагностическим кодом **`l4_mutation_failed`** (`internal/desk/mergediag/diagnostic.go`, [ADR-0036](adr/ADR-0036-diff-scoped-mutation-gate.md)) при выживших мутантах `Evaluator -mutate`.
+   - **`038_pair_result_range.sql`** — неизменяемая (триггер `immutable`) таблица **`pair_result_range`** (`request_id -> review_request`, `repo`, `base_sha`, `tip_sha`, `tree_sha`, непустой JSON-массив `commits`) для точного диапазона коммитов `vrn pair` и парных проверок.
+   - **`039_friction_spec_test_conflict.sql`** — расширяет `CHECK`-ограничение **`agent_friction_report.category`** blameless-категорией **`spec_test_conflict`** ([ADR-0033](adr/ADR-0033-a0-oracle-and-escape-hatch.md), `A0-as-Oracle` Escape Hatch) с проверкой достоверности по журналу `harness_event`.
+   - **`040_wave_convention_block.sql`** — добавляет в **`work_run`** колонку **`convention_block text NOT NULL DEFAULT ''`** ([ADR-0035](adr/ADR-0035-wave-conventions-and-dag-scheduling.md), [ADR-0039](adr/ADR-0039-cache-aware-context-prefix.md)) для фиксации неизменяемого `Shared Convention Block` и единого `stable_prefix_sha` параллельной волны.
+   - **Связь с 16 инвариантами `INV-001..INV-016` ([ADR-0044](adr/ADR-0044-openspec-invariants-and-holdout-checks.md)):** сами инварианты хранятся как файловый SSOT в `openspec/specs/*/spec.md`, валидируются `Bundle.Validate` (`internal/openspec/invariants.go`), а результаты замороженных `holdout`/`canary`-проверок и защиты `ProtectedPaths` фиксируются через `run_check_outcome`, `review_artifacts` и `harness_merge_log`.
 
 ```mermaid
 erDiagram
@@ -79,7 +87,8 @@ erDiagram
 | Что утвердили | `plan`, `plan_part`, `review_request`, `decision` | История решения сохраняется при смене версии. Текущую применимость определяет основа части (`part_basis`, `current_part`). |
 | Какой текст и вложения читали | `desk_spec`, `desk_openspec`, `desk_pdf`, `desk_blobs` | Снимок относится к плану; секреты во внешних входящих редактируются до записи в `desk_blobs`. |
 | Кто может писать и какие зоны доступны | `work_run`, `critical_request`, `critical_decision`, `context_zones` | Сверяйте запуск, флаг `tainted` и границы части; зона `private` недоступна агенту, запись в `confirmed` доступна только оператору. |
-| Какая версия доставлена и что учтено по ресурсам | `submission`, `git_proof`, `run_check_outcome`, `run_telemetry`, `desk_commands` | Решение о приёмке сохраняется независимо от включения SHA; `desk_commands` исключает повторное выполнение по `command_id`. |
+| Какая версия доставлена и что учтено по ресурсам | `submission`, `pair_result_range`, `harness_merge_log`, `git_proof`, `run_check_outcome`, `review_artifacts`, `run_telemetry`, `desk_commands` | Решение о приёмке сохраняется независимо от включения SHA; `pair_result_range` хранит точный диапазон коммитов, `review_artifacts` и `l4_mutation_failed` фиксируют доказательства `A0`/`-mutate`, а `desk_commands` исключает повторное выполнение по `command_id`. |
+| Как калибруется автономия и фиксируются трения | `coordinator_settings`, `autonomy_audit_log`, `agent_friction_report`, `work_run.convention_block` | `autonomy_audit_log` хранит аудит `Hedwig` и `Anti-Rubber-Stamp Guard`; `agent_friction_report` поддерживает `spec_test_conflict` с проверкой по `harness_event`; `work_run.convention_block` закрепляет `Shared Convention Block` волны. |
 | Что ушло в Jira | `jira_comment` | `unknown` означает неопределённый исход публикации. Не повторяйте отправку автоматически. |
 
 ### Два курсора и ревизия
@@ -88,9 +97,9 @@ erDiagram
 
 Например, при принятом CSV v1 и новом Excel v2 запрос `review` по CSV должен показывать прежнее решение и его основу. Проверка сочетания этих версий требует отдельного критерия. После личного слияния разработчиком Vernier сверяет каждый принятый SHA с целевой веткой.
 
-## Исходная модель ядра
+## Базовая модель ядра (PostgreSQL 17)
 
-Далее приведён разбор на 12 декабря 2026 года. В основе лежат исходный CTX на `653af718`, сценарии OrderGateway и изолированный прототип PostgreSQL 17.
+Ниже разобрано ядро из 16 неизменяемых таблиц и 8 представлений SQL в [`internal/desk/sql/schema/schema.sql`](../internal/desk/sql/schema/schema.sql), поверх которого надстроены 41 миграция `goose/v3` (`000`..`040`), `RealityGraph` и проверки `v0.6.1`.
 
 ## Что определяет состояние задачи
 
@@ -300,32 +309,32 @@ flowchart TD
 
 > Тест использует две роли PostgreSQL, закрытые исходные таблицы и представление с security_barrier. Он не проверяет задержку синхронизации прав внешнего сервиса, поисковый индекс или безопасность всех запросов Hub.
 
-## Знания и архитектура C4
+## Знания, инварианты `INV-*` и архитектура C4
 
-Вход задачи закрепляется по версии источника и фрагменту. Архитектурная связь хранит два узла, отношение, тип основания, версию источника и место в нем. Обратный поиск находит кандидатов на пересмотр.
+Вход задачи закрепляется по версии источника и фрагменту. Архитектурная связь хранит два узла, отношение, тип основания, версию источника и место в нем. Обратный поиск находит кандидатов на пересмотр, а 16 декларативных инвариантов `INV-001..INV-016` ([ADR-0044](adr/ADR-0044-openspec-invariants-and-holdout-checks.md)) и замороженные `holdout`-проверки связывают спецификации OpenSpec с реальными тестами и `ProtectedPaths`.
 
-### Три редакции ADR 040
+### Версионирование ADR и спецификаций OpenSpec
 
 | Где найден материал | Установленный факт | Решение Vernier |
 |---|---|---|
-| product-specs, ORD-169 | Ревью относится к 0.0.1 | Не переносить вердикт |
-| product-specs, e5f6a7b8 | 17 общих файлов идентичны версии 0.0.2 в architecture, d3e4f5a6 | Сгруппировать копии с сохранением разных прав |
-| architecture, c9d0e1f2 | В 0.0.3 изменились текст и четыре пары схем. Статус согласования сохранен | Предложить сравнить вариант 2 |
+| `openspec/specs/*/spec.md` | 8 базовых спецификаций, 173 требования, 330 сценариев, 16 инвариантов `INV-001..INV-016` | `Bundle.Validate` проверяет уникальность ID и привязки `- Test:` / `- Property:` |
+| `docs/adr/ADR-0001..0045` | 45 принятых ADR покрывают все 24 компонента C4 и 83 пары связей | `vrn agent spec validate` блокирует добавление компонента без ADR |
+| Рабочая ветка / `ProtectedPaths` | Изменён файл внутри защищённого периметра или инварианта | `ValidateHoldoutIntegrity` безусловно запускает `holdout`/`canary` и эскалирует в `A3` |
 
 Одно изменение дает один повод для обзора. Пока новая редакция не выбрана, она остается кандидатом. Подтвержденное изменение обязательного критерия запускает пересмотр зависимых частей.
 
 ### От архитектуры к проверке
 
-| Уровень | Что включить в карточку при изменении REST-ответа |
+| Уровень | Что включить в карточку при изменении волны и слияния (`A4`) |
 |---|---|
-| C1. Система | Кто потребляет документ и какой результат ожидает |
-| C2. Контейнер | Через какой сервис проходит запрос |
-| C3. Компонент | Как API вызывает порт core, где подключена реализация |
-| C4. Код | Какие методы выбирают XML и какие тесты проверяют ORDER_RESPONSE |
+| C1. Система | Оператор подтверждает план волны и локальное слияние в Git; `git push` остаётся ручным |
+| C2. Контейнер | Запрос проходит из Sliding Desk (`mailbox`) в `vrn-desk` (`server`), PostgreSQL 17 (`postgres`) и Git |
+| C3. Компонент | `desk` -> `merge` (`BLRD`, `BisectBatch`, `holdout`) -> `gitcheck` (`git merge-tree` / `mergiraf`) и `eval` (`-mutate`) |
+| C4. Код | `PlanWave`, `BisectBatch` (`INV-015`), `ValidateHoldoutIntegrity` (`INV-016`) и `l4_mutation_failed` |
 
-В architecture_link различаются объявление, разрешенный импорт, символ кода и подключение реализации. Вызов в коде не доказывает успешный запрос к работающей системе. Разрешенный импорт не доказывает вызов.
+В `architecture_link` и `RealityGraph` различаются объявление, разрешенный импорт (`Reflexion`), символ кода и трасса к тесту. Вызов в коде не доказывает успешный запрос к работающей системе. Разрешенный импорт не доказывает прохождение тестов.
 
-> Трассировка Vernier по исходникам поддерживает Go. Путь Java сверен вручную. В SQL есть структура связей, автоматическое извлечение и вычисление влияния в эксперимент не входят.
+> Полиглотная трассировка Vernier (`gotreesitter`, `internal/openspec/reflexion/`) поддерживает Go, TypeScript/JavaScript, Java, Swift, Kotlin, Python и Rust; статус «Проверено» присваивается только после прогона `Evaluator` на точном `tree_sha`.
 
 ## Исполнение и внешние действия
 
@@ -392,7 +401,7 @@ flowchart TD
 go test -count=1 ./internal/desk/transaction/...
 ```
 
-[Схема](../internal/desk/sql/schema/schema.sql) содержит 16 базовых таблиц и 8 представлений, дополняемых [таблицами Почты](../internal/desk/sql/schema/tables.sql), [расширениями](../internal/desk/sql/schema/extensions.sql) и миграциями `internal/desk/sql/migrations/`.
+[Схема](../internal/desk/sql/schema/schema.sql) содержит 16 базовых таблиц и 8 представлений, дополняемых [таблицами Desk](../internal/desk/sql/schema/tables.sql), [расширениями](../internal/desk/sql/schema/extensions.sql) и 41 миграцией `internal/desk/sql/migrations/` (`000`..`015` + `extra/016`..`040`).
 
 ### Что нельзя заключить из прогона
 

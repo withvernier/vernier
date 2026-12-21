@@ -2,7 +2,7 @@
 
 The **Coordinator Agent** helps you steer active development in Vernier: it triages incoming signals, batches routine project events, drafts structured **Action Cards**, and helps launch parallel waves of workers -- without mixing untrusted external text into privileged controls or letting a language model eyeball file conflicts ([ADR-0021](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md), [ADR-0029](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)).
 
-In the app, you work with it in **Coordinator Chat** (`M` / `S`), where responses stream live, all running agents stay visible, and you control how much autonomy to grant.
+In the app, you talk to it in **Coordinator Chat (`M`)**, where responses stream live, all running agents stay visible, and `Wave Plan Preview` prepares parallel launches. Shift telemetry, `Review Fatigue`, `Hedwig` calibration, and `TodayShiftFriction` live separately in the **Today (`S`, `TodayShiftOverlay`)** overlay.
 
 ---
 
@@ -112,15 +112,33 @@ Your cumulative Control Level (**`A0 | A1 | A2 | A3 | A4`**, see the canonical m
 - **`A3` (Explicit Operator Opt-In -- `A1 + A2 + A3`):** Lifts the operator hold on `A3` gates (critical blockers, high-risk diffs, protected perimeter, `diff > 350 LOC`, IFC taint, quarantined intake) while keeping `A4` local merges operator-only. The server still computes risk from DB and Git truth (never trusting LLM self-reports) and enforces 100% passing `A0` checks.
 - **`A4` (Cumulative `A1 + A2 + A3 + A4`):** Adds local Git merging for verified branches into a clean target branch after a brief veto window -- with atomic 1-click Undo. Changing `control_level` (`PUT /api/coordinator/autonomy`), `override`, `veto`, `undo`, and `git push` remain strictly operator-only at every level.
 
+### Dynamic `Hedwig` Calibration and `Anti-Rubber-Stamp Guard` ([ADR-0043](../../adr/ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md))
+
+On top of the static `A0..A4` selector, Vernier runs the **Hedwig** calibrator (`internal/desk/coord/hedwig.go`, `EvaluateAutonomyGateWithHedwig`):
+
+- **Bounded `+/-1` step size.** Using observed outcomes in `autonomy_audit_log` (override/veto rates, escalation history, and check stability), Hedwig recommends raising or lowering the control level by at most one step per cycle. Recommendations and audit context appear in `TodayShiftOverlay` (`S`) and `GlobalSettingsDialog`, keeping the top-bar `ControlLevelSwitcher` uncluttered.
+- **Fail-closed `Anti-Rubber-Stamp Guard`.** Whenever shift telemetry detects stamping risk (`rubber_stamp_risk`), a diff is high-risk, touches protected paths, or hits an `A3` gate, the guard unconditionally blocks auto-delegation and routes the decision back to the operator (`anti_rubber_stamp_guard`).
+
 ---
 
-## Layer 3: Deterministic Execution -- Safe Parallelism and Automatic Brakes
+## Live ACP Transport and Write-Time `Gatekeeper` ([ADR-0032](../../adr/ADR-0032-acp-transport-and-coordinator-client.md), [ADR-0042](../../adr/ADR-0042-acp-wave2-client-gatekeeper.md))
 
-The third layer is plain deterministic server code with no language model involved. **Only this layer** may create Git worktrees, start CLI workers, or apply approved outcomes.
+The Coordinator and workers support live **Agent Client Protocol (ACP)** transport in the leaf stdlib package `internal/coordinator/acp/` with zero external dependencies:
 
-- **Non-overlapping parallel waves.** The scheduler mathematically selects the largest set of waiting parts whose allowed file paths do not overlap (a classic maximum-independent-set problem solved deterministically) so parallel agents never collide on the same files.
+- **Fail-closed write-time `Gatekeeper`.** Every tool permission request is validated at write time: `AllowedPaths` for the active run are enforced, writes to `.git` and `openspec/specs` are blocked, and shell commands pass through a read-only filter. Without an attached permission handler, the client denies requests by default.
+- **Sliding-window `LoopDetector`.** Detects repetitive no-progress tool loops and halts stalled workers before budgets burn out.
+- **Loopback read-only MCP validation (`ValidateReadOnlyMCPServers`).** Permits only local loopback read-only MCP servers; secrets are scrubbed from the child environment, and cancellation terminates the entire process group (`-pgid`).
+
+---
+
+## Layer 3: Deterministic Execution -- Waves, `Wave Plan Preview`, and Safe Merging
+
+The third layer is plain deterministic server code with no language model involved. **Only this layer** may create Git worktrees, start CLI workers, schedule waves, or apply approved outcomes.
+
+- **`Wave Plan Preview`, `Shared Convention Block`, and DAG layers ([ADR-0035](../../adr/ADR-0035-wave-conventions-and-dag-scheduling.md), [ADR-0039](../../adr/ADR-0039-cache-aware-context-prefix.md)).** Before dispatching a wave, `POST /api/waves/plan` (rendered by **`WavePlanPreview`** in the live agents dock) produces deterministic overlap diagnostics (`exact`, `nested`, `glob`), schedules conflicting parts into sequential **DAG layers (`SuggestedLayers`)**, and freezes an immutable **`Shared Convention Block`** (`work_run.convention_block`) so every worker in the wave shares the same `stable_prefix_sha` for prompt KV-cache hits.
+- **Safe batch merging: `BLRD`, `BisectBatch`, and `mergiraf` ([ADR-0038](../../adr/ADR-0038-speculative-batch-bisection-and-blrd.md), [ADR-0041](../../adr/ADR-0041-structural-threeway-merge-mergiraf.md)).** Before batch integration, **`BLRD`** (`EvaluateBatchRisk`, `PartitionSafeBatches` / `SelectSafeBatches`) deterministically partitions risky batches into safe sub-batches. If a combined check fails, speculative binary bisection **`BisectBatch`** isolates the culprit or `InteractionConflict` in `O(log N)` probes while enforcing `probe(Passed) == true` (`INV-015`). For 3-way merge conflicts, the optional **`mergiraf`** adapter (`VRN_STRUCTURAL_MERGE=1`) performs structural merging with a strict timeout and conflict-marker verification, falling back fail-safely to contactless `git merge-tree`.
 - **Automatic brakes on repeated failures.** The server enforces concurrency caps, per-wave budgets, and stall watchdogs. If consecutive worker runs fail, a circuit breaker automatically pauses new dispatches until you inspect what went wrong.
-- **Non-negotiable `A0` fail-closed floor.** No Action Card or Control Level can bypass file-boundary isolation, deterministic `A0` machine checks (`Evaluator`, `test-guard`, `spec validate`, `reflexion -strict`, `erosion`, `merge_checks`), clean target branch enforcement, operator-only level mutation (`403 Forbidden` for agents), or the operator-only `A3` gate below level `A3`.
+- **Non-negotiable `A0` fail-closed floor.** No Action Card or Control Level can bypass file-boundary isolation, deterministic `A0` machine checks (`Evaluator`, `-mutate`, `test-guard`, `spec validate`, `reflexion -strict`, `erosion`, `holdout`/`ProtectedPaths`, `merge_checks`), clean target branch enforcement, operator-only level mutation (`403 Forbidden` for agents), or the operator-only `A3` gate below level `A3`.
 
 ---
 
@@ -128,6 +146,6 @@ The third layer is plain deterministic server code with no language model involv
 
 - Guide: [Coordinator Chat and Agent Management](../guide/coordinator.md)
 - Concepts: [Trust, Quarantine, and Claims](trust-and-claims.md), [How Vernier Works](overview.md)
-- Architecture decisions: [ADR-0021 (Three-Layer Coordinator Agent)](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md), [ADR-0029 (A0-A4 Gates and Control Level)](../../adr/ADR-0029-control-level-and-a0-a4-gates.md)
+- Architecture decisions: [ADR-0021 (Three-Layer Coordinator Agent)](../../adr/ADR-0021-chief-coordinator-and-quarantined-intake.md), [ADR-0029 (A0-A4 Gates and Control Level)](../../adr/ADR-0029-control-level-and-a0-a4-gates.md), [ADR-0032 (ACP Transport)](../../adr/ADR-0032-acp-transport-and-coordinator-client.md), [ADR-0035 (Shared Convention Block & DAG Waves)](../../adr/ADR-0035-wave-conventions-and-dag-scheduling.md), [ADR-0038 (`BisectBatch` & BLRD)](../../adr/ADR-0038-speculative-batch-bisection-and-blrd.md), [ADR-0041 (`mergiraf` 3-Way Merge)](../../adr/ADR-0041-structural-threeway-merge-mergiraf.md), [ADR-0042 (ACP Gatekeeper)](../../adr/ADR-0042-acp-wave2-client-gatekeeper.md), [ADR-0043 (Hedwig & Anti-Rubber-Stamp)](../../adr/ADR-0043-hedwig-calibration-and-anti-rubber-stamp.md)
 - Research: [Coordinator Security and Proactive Agents](../../research/coordinator-security-and-proactive-agents.md)
 - Protocol details: [HTTP API `/api/coordinator/*` and Security Policy](../../dev/api-and-mcp.md)
