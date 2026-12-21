@@ -99,7 +99,7 @@ def page_start(section, title, lead):
     pdf.setFillColor(HexColor(P.OBSIDIAN))
     pdf.roundRect(m, height - 34 - 9, 9, 9, 2, stroke=0, fill=1)
     text(m + 14, 33, "Vernier", 11.5, "B", ink)
-    text(m + 72, 34, f"v0.5.2 · {HEAD_SHA}", 9.5, "R", soft)
+    text(m + 72, 34, f"v0.6.0 · {HEAD_SHA}", 9.5, "R", soft)
     text(m + w, 34, section.upper(), 10, "B", soft, "right")
     line(m, 54, m + w, 54, P.RULE_STRONG, 1.0)
     y = paragraph(74, title, size=26, leading=31, face="B", hue=ink)

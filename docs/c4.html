@@ -25,7 +25,7 @@ section{padding:24px 26px;background:#e4eeec;border-radius:14px}select{max-width
 @media(max-width:850px){main{padding:22px 15px}.levels{grid-template-columns:1fr 1fr}.line,.flow{align-items:stretch;flex-direction:column}.edge{width:auto;padding:6px 0}.edge i{display:none}.edge:before{content:"↓ ";font-weight:bold}.notes{grid-template-columns:1fr;gap:12px}article,section{padding:16px}nav button{flex:1}.levels button{padding:10px 7px;font-size:14px;gap:7px}.node{padding:12px}.flow{padding:12px}header{font-size:10px}}
 </style></head>
 <body><main>
-<header><span>Vernier / Архитектура</span><span>v0.5.2 · 24 компонента C4</span></header>
+<header><span>Vernier / Архитектура</span><span>v0.6.0 · 24 компонента C4</span></header>
 <h1>Что затронет изменение?</h1>
 <p>Выберите задачу и уровень C4. Схемы показывают одну цепочку связей внутри выбранной системы.</p>
 <nav id="cases" aria-label="Пример"><button>Vernier · Вернуться к задаче</button><button>OrderGateway · Ответ в XML</button><button>Vernier · Встроенный PG17 RAG</button></nav>
@@ -37,7 +37,7 @@ section{padding:24px 26px;background:#e4eeec;border-radius:14px}select{max-width
 <div class="notes"><div><small>Что установлено</small><p id="proof"></p></div><div><small>Значение для задачи</small><p id="decision"></p></div></div>
 </div></article>
 <section>
-<div class="line"><div><div class="eyebrow">Модель Vernier v0.5.2 / пример реакции</div><h2>Что должен увидеть человек</h2></div>
+<div class="line"><div><div class="eyebrow">Модель Vernier v0.6.0 / пример реакции</div><h2>Что должен увидеть человек</h2></div>
 <select id="change" aria-label="Условие пересмотра">
 <option>Появилась новая редакция ADR 040</option><option>Найдена копия действующего входа</option><option>Изменен согласованный контракт</option><option>Обновлены только внутренние детали</option><option>Проверка не запустилась</option></select></div>
 <p id="impact" aria-live="polite"></p>
@@ -45,7 +45,7 @@ section{padding:24px 26px;background:#e4eeec;border-radius:14px}select{max-width
 <div class="links"><a href="architecture/c4.md">Слияние в Vernier</a><a href="c4.md">Источники</a><a href="diagrams/atlas.html">Все процессы</a></div>
 </main><script>
 const models=[
-{title:'Что изменилось с прошлого запуска?',ref:'Vernier v0.5.2 · 4 контейнера / 24 компонента C4',levels:[
+{title:'Что изменилось с прошлого запуска?',ref:'Vernier v0.6.0 · 4 контейнера / 24 компонента C4',levels:[
 [['Участник','Разработчик','Продолжает задачу'],'Запрашивает состояние',['Система','Vernier','Собирает решения и версии'],'Проверяет историю',['Внешняя система','Git','Хранит целевую ветку'],
 'Разработчик может принять результат до слияния. Git подтверждает доставку версии.','Откройте задачу и сверьте следующий шаг. Гейт слияния A4 остаётся за разработчиком (или с окном вето при control_level = a4).'],
 [['Сервис','Desk','Huma v2 + Chi, SSE /api/events и MCP /mcp'],'Состояние и события',['Клиент','vrn / vrn agent','Единый Kong CLI: context, watch, handoff, merge-sync'],'Читает локально',['Хранилище','Git','Целевая ветка и рабочие копии'],
