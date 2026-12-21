@@ -181,6 +181,7 @@ function HourlyDeliveryCard(props: { rows: readonly HourlyDeliveryRow[]; onSelec
 
 function TodayShiftBody(props: {
   isLive: boolean;
+  windowKey: ActivityWindowKey;
   isLoading: boolean;
   isError: boolean;
   onRetry: () => void;
@@ -195,7 +196,7 @@ function TodayShiftBody(props: {
   onCreateFrictionTask?: (draft: FrictionTaskDraft) => void;
 }) {
   const {
-    isLive, isLoading, isError, onRetry, normalizedData, displayModel,
+    isLive, windowKey, isLoading, isError, onRetry, normalizedData, displayModel,
     oversight, preset, onSelectPreset, onSelectTask, entities, realityGraph, onCreateFrictionTask,
   } = props;
   const tr = useT();
@@ -239,6 +240,7 @@ function TodayShiftBody(props: {
         <TodayShiftFriction
           friction={normalizedData.friction}
           isLive={isLive}
+          windowKey={windowKey}
           entities={entities}
           realityGraph={realityGraph}
           onSelectTask={onSelectTask}
@@ -343,6 +345,7 @@ export function TodayShiftOverlay({
       <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar px-1 py-1 pb-8">
         <TodayShiftBody
           isLive={isLive}
+          windowKey={windowKey}
           isLoading={query.isLoading}
           isError={query.isError}
           onRetry={() => void query.refetch()}

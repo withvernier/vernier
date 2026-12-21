@@ -1,5 +1,5 @@
 import * as React from "react";
-import { ArrowLeft, ArrowRight, BookOpen, FileCode2, Layers, LayoutGrid, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, FileCode2, FileText, Layers, LayoutGrid, X } from "lucide-react";
 import { AnimatePresence, motion } from "motion/react";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
@@ -124,6 +124,33 @@ function describeDocSheet(
   };
 }
 
+function describeFileSheet(
+  sheet: Extract<DeskSheet, { kind: "file" }>,
+): OverlaySheetMeta {
+  const { source } = sheet;
+  const label = sheetShortLabel(sheet);
+  const parts = label.split("/");
+  const baseName = parts[parts.length - 1] || label;
+  if (source.kind === "repository") {
+    const lineSuffix = source.line ? ` · L${source.line}` : "";
+    const refMeta = source.head ? source.head.slice(0, 7) : source.repo || "git";
+    return {
+      kindLabel: baseName,
+      title: source.path,
+      summary: `${source.path}${lineSuffix}`,
+      footerMeta: `${refMeta}${lineSuffix}`,
+      dotClass: "bg-l1-bar",
+    };
+  }
+  return {
+    kindLabel: baseName,
+    title: label,
+    summary: source.id,
+    footerMeta: source.kind,
+    dotClass: "bg-l1-bar",
+  };
+}
+
 function describeOverlaySheet(
   sheet: DeskSheet,
   entities: StreamEntity[],
@@ -144,6 +171,8 @@ function describeOverlaySheet(
     }
     case "diff":
       return describeDiffSheet(sheet.code, entities, tr);
+    case "file":
+      return describeFileSheet(sheet);
     case "spec":
       return describeSpecSheet(sheet.code, entities, tr);
     case "entity":
@@ -165,6 +194,7 @@ function describeOverlaySheet(
 
 function ExposeSheetIcon({ kind }: { kind: DeskSheet["kind"] }) {
   if (kind === "diff") return <FileCode2 className="size-3 shrink-0 text-l1-fg" />;
+  if (kind === "file") return <FileText className="size-3 shrink-0 text-muted-foreground" />;
   if (kind === "doc" || kind === "knowledge") return <BookOpen className="size-3 shrink-0 text-l2-fg" />;
   return <Layers className="size-3 shrink-0" />;
 }

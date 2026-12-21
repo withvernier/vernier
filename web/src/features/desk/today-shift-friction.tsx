@@ -5,17 +5,26 @@ import type { FrictionRow } from "@/api/generated/model/frictionRow";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { C4Node } from "@/data/mock-desk-types";
-import { type ActivityFrictionInput, formatClockHM } from "@/lib/activity-timeline";
+import {
+  type ActivityFrictionInput,
+  type ActivityWindowKey,
+  formatClockHM,
+} from "@/lib/activity-timeline";
 import { getLocale, type Locale, useLocale } from "@/lib/i18n";
 import { extractAffectedPlanContext, type RealityGraph } from "@/lib/reality-graph";
 import type { StreamEntity } from "@/lib/stream-items";
+import {
+  FRICTION_COPY,
+  type FrictionCopy,
+  type ShiftFrictionCategory,
+} from "./today-shift-friction-copy";
 
-export type ShiftFrictionCategory =
-  | "return" | "failed_run" | "test_guard" | "spec_test_conflict" | "waiver" | "pending_review" | "other";
+export { FRICTION_COPY, type FrictionCopy, type ShiftFrictionCategory };
 
 export interface CoordinatorFrictionReport {
   id?: number; task_key?: string; part_key?: string; category: string;
   severity?: string; summary: string; suggestion?: string; created_at?: string; status?: string;
+  count?: number; source?: "optimization" | "report";
 }
 
 export interface FrictionC4Ref { id: string; label: string; }
@@ -29,170 +38,6 @@ export interface ShiftFrictionCategoryStat { category: ShiftFrictionCategory; co
 export interface ShiftFrictionSummary { totalEvents: number; categories: ShiftFrictionCategoryStat[]; hotspots: ShiftFrictionHotspot[]; }
 export interface FrictionTaskDraft { title: string; body: string; category: ShiftFrictionCategory; c4ComponentId?: string; tasks: string[]; }
 export type ShiftFrictionC4Source = readonly C4Node[] | RealityGraph;
-
-export interface FrictionCopy {
-  title: string; emptyTitle: string; emptyDesc: string; createTask: string; topHotspots: string; unknownComponent: string;
-  categories: Record<ShiftFrictionCategory, string>;
-  recommendations: Record<ShiftFrictionCategory, string>;
-  draftTitlePrefix: string; draftInComponent: string; draftCategory: string;
-  draftComponent: string; draftTasks: string; draftSignals: string; draftRecommendation: string;
-}
-
-export const FRICTION_COPY: Record<Locale, FrictionCopy> = {
-  en: {
-    title: "Top shift friction sources", emptyTitle: "Clean shift",
-    emptyDesc: "No returns, failed runs, or policy blocks recorded in this window.",
-    createTask: "Create task", topHotspots: "Hotspots", unknownComponent: "Unmapped component",
-    categories: { return: "Returns", failed_run: "Failed runs", test_guard: "Test-guard fails", spec_test_conflict: "Spec/test conflict", waiver: "Waivers", pending_review: "Pending reviews", other: "Agent friction" },
-    recommendations: {
-      return: "Clarify acceptance criteria and add pre-submit checks for recurring return reasons.",
-      failed_run: "Inspect runner errors, stabilize failing commands, and reduce setup flakiness.",
-      test_guard: "Fix failing or weakened assertions so test-guard passes without workarounds.",
-      spec_test_conflict: "Reconcile OpenSpec requirements with automated tests before further edits.",
-      waiver: "Replace temporary policy waivers with deterministic tests or updated rules.",
-      pending_review: "Triage stale reviews and split oversized diffs into smaller reviewable parts.",
-      other: "Remove the recurring workflow blocker reported by agents during the shift.",
-    },
-    draftTitlePrefix: "Reduce shift friction", draftInComponent: "in", draftCategory: "Category",
-    draftComponent: "C4 component", draftTasks: "Affected tasks", draftSignals: "Observed signals", draftRecommendation: "Suggested fix",
-  },
-  ru: {
-    title: "Топ источников трения смены", emptyTitle: "Спокойная смена",
-    emptyDesc: "В этом окне нет возвратов, сбоев прогонов и блокировок проверок.",
-    createTask: "Создать задачу", topHotspots: "Горячие точки", unknownComponent: "Без C4-компонента",
-    categories: { return: "Возвраты", failed_run: "Сбои прогонов", test_guard: "Отказы test-guard", spec_test_conflict: "Конфликт спеки и тестов", waiver: "Исключения", pending_review: "Зависшие ревью", other: "Трение агентов" },
-    recommendations: {
-      return: "Уточните критерии приёмки и добавьте локальные проверки по частым причинам возвратов.",
-      failed_run: "Разберите ошибки раннера, стабилизируйте падающие команды и подготовку окружения.",
-      test_guard: "Устраните падения и ослабление проверок, чтобы test-guard проходил без обходов.",
-      spec_test_conflict: "Синхронизируйте требования OpenSpec и автотесты до следующих изменений.",
-      waiver: "Замените временные исключения устойчивыми тестами или обновлённым контрактом.",
-      pending_review: "Разберите зависшие ревью и декомпозируйте крупные диффы на меньшие части.",
-      other: "Устраните повторяющийся блокер процесса, о котором сообщили агенты.",
-    },
-    draftTitlePrefix: "Устранить трение смены", draftInComponent: "в", draftCategory: "Категория",
-    draftComponent: "C4-компонент", draftTasks: "Затронутые задачи", draftSignals: "Наблюдаемые сигналы", draftRecommendation: "Рекомендация",
-  },
-  de: {
-    title: "Top-Reibungspunkte der Schicht", emptyTitle: "Ruhige Schicht",
-    emptyDesc: "Keine Rückgaben, fehlgeschlagenen Läufe oder Sperren in diesem Zeitfenster.",
-    createTask: "Aufgabe erstellen", topHotspots: "Schwerpunkte", unknownComponent: "Ohne C4-Komponente",
-    categories: { return: "Rückgaben", failed_run: "Fehlgeschlagene Läufe", test_guard: "Test-Guard-Fehler", spec_test_conflict: "Spec/Test-Konflikt", waiver: "Ausnahmen", pending_review: "Offene Reviews", other: "Agenten-Reibung" },
-    recommendations: {
-      return: "Akzeptanzkriterien präzisieren und Vorprüfungen für häufige Rückgaben ergänzen.",
-      failed_run: "Runner-Fehler analysieren und instabile Kommandos stabilisieren.",
-      test_guard: "Fehlschlagende Prüfungen beheben, damit test-guard sauber durchläuft.",
-      spec_test_conflict: "OpenSpec-Anforderungen und automatisierte Tests wieder abgleichen.",
-      waiver: "Temporäre Ausnahmen durch deterministische Tests oder aktualisierte Regeln ersetzen.",
-      pending_review: "Offene Reviews priorisieren und große Diffs kleiner aufteilen.",
-      other: "Wiederkehrende Workflow-Blocker aus Agentenberichten beseitigen.",
-    },
-    draftTitlePrefix: "Schichtreibung reduzieren", draftInComponent: "in", draftCategory: "Kategorie",
-    draftComponent: "C4-Komponente", draftTasks: "Betroffene Aufgaben", draftSignals: "Beobachtete Signale", draftRecommendation: "Empfohlene Maßnahme",
-  },
-  es: {
-    title: "Principales fuentes de fricción del turno", emptyTitle: "Turno limpio",
-    emptyDesc: "No hay devoluciones, ejecuciones fallidas ni bloqueos en esta ventana.",
-    createTask: "Crear tarea", topHotspots: "Puntos críticos", unknownComponent: "Sin componente C4",
-    categories: { return: "Devoluciones", failed_run: "Ejecuciones fallidas", test_guard: "Fallos de test-guard", spec_test_conflict: "Conflicto spec/tests", waiver: "Excepciones", pending_review: "Revisiones pendientes", other: "Fricción de agentes" },
-    recommendations: {
-      return: "Aclara los criterios de aceptación y añade comprobaciones previas al envío.",
-      failed_run: "Revisa los errores del runner y estabiliza los comandos que fallan.",
-      test_guard: "Corrige las pruebas fallidas para que test-guard pase sin atajos.",
-      spec_test_conflict: "Alinea los requisitos de OpenSpec con las pruebas automatizadas.",
-      waiver: "Sustituye las excepciones temporales por pruebas deterministas.",
-      pending_review: "Desbloquea revisiones estancadas y divide cambios grandes en partes menores.",
-      other: "Elimina el bloqueo recurrente reportado por los agentes en el turno.",
-    },
-    draftTitlePrefix: "Reducir fricción del turno", draftInComponent: "en", draftCategory: "Categoría",
-    draftComponent: "Componente C4", draftTasks: "Tareas afectadas", draftSignals: "Señales observadas", draftRecommendation: "Acción recomendada",
-  },
-  fr: {
-    title: "Principales sources de friction du poste", emptyTitle: "Poste fluide",
-    emptyDesc: "Aucun retour, échec d'exécution ni blocage sur cette période.",
-    createTask: "Créer une tâche", topHotspots: "Points chauds", unknownComponent: "Sans composant C4",
-    categories: { return: "Retours", failed_run: "Exécutions en échec", test_guard: "Échecs test-guard", spec_test_conflict: "Conflit spec/tests", waiver: "Dérogations", pending_review: "Revues en attente", other: "Friction agents" },
-    recommendations: {
-      return: "Clarifiez les critères d'acceptation et ajoutez des contrôles avant soumission.",
-      failed_run: "Analysez les erreurs du runner et stabilisez les commandes instables.",
-      test_guard: "Corrigez les assertions en échec pour que test-guard passe sans contournement.",
-      spec_test_conflict: "Réconciliez les exigences OpenSpec avec les tests automatisés.",
-      waiver: "Remplacez les dérogations temporaires par des tests déterministes.",
-      pending_review: "Traitez les revues bloquées et découpez les diffs volumineux.",
-      other: "Supprimez le blocage récurrent signalé par les agents.",
-    },
-    draftTitlePrefix: "Réduire la friction", draftInComponent: "dans", draftCategory: "Catégorie",
-    draftComponent: "Composant C4", draftTasks: "Tâches concernées", draftSignals: "Signaux observés", draftRecommendation: "Correctif suggéré",
-  },
-  ja: {
-    title: "シフトの主な摩擦要因", emptyTitle: "安定したシフト",
-    emptyDesc: "この期間に差し戻し、実行失敗、検証ブロックはありません。",
-    createTask: "タスクを作成", topHotspots: "ホットスポット", unknownComponent: "C4未紐付け",
-    categories: { return: "差し戻し", failed_run: "実行失敗", test_guard: "test-guard失敗", spec_test_conflict: "仕様とテストの不整合", waiver: "例外承認", pending_review: "滞留レビュー", other: "エージェント摩擦" },
-    recommendations: {
-      return: "受け入れ基準を明確化し、頻発する差し戻し向けの事前チェックを追加します。",
-      failed_run: "ランナーエラーを確認し、失敗するコマンドや環境構築を安定化します。",
-      test_guard: "失敗・弱体化した検証を修正し、回避策なしで test-guard を通します。",
-      spec_test_conflict: "OpenSpec 要件と自動テストの食い違いを先に解消します。",
-      waiver: "一時的な例外承認を再現性のあるテストやルール更新に置き換えます。",
-      pending_review: "滞留レビューを整理し、大きな差分をレビューしやすい単位に分割します。",
-      other: "エージェントから報告された反復的なブロッカーを取り除きます。",
-    },
-    draftTitlePrefix: "シフト摩擦の解消", draftInComponent: "対象", draftCategory: "カテゴリ",
-    draftComponent: "C4コンポーネント", draftTasks: "影響タスク", draftSignals: "観測シグナル", draftRecommendation: "推奨アクション",
-  },
-  ko: {
-    title: "교대 주요 마찰 요인", emptyTitle: "안정적인 교대",
-    emptyDesc: "이 구간에서 반려, 실행 실패 또는 정책 차단이 기록되지 않았습니다.",
-    createTask: "작업 만들기", topHotspots: "핫스팟", unknownComponent: "C4 미연결",
-    categories: { return: "반려", failed_run: "실행 실패", test_guard: "test-guard 실패", spec_test_conflict: "명세/테스트 충돌", waiver: "예외 승인", pending_review: "지연된 리뷰", other: "에이전트 마찰" },
-    recommendations: {
-      return: "인수 기준을 명확히 하고 반복 반려 원인에 대한 사전 검사를 추가하세요.",
-      failed_run: "러너 오류를 점검하고 실패하는 명령과 실행 환경을 안정화하세요.",
-      test_guard: "우회 없이 test-guard를 통과하도록 실패한 검증을 수정하세요.",
-      spec_test_conflict: "추가 변경 전에 OpenSpec 요구사항과 자동화 테스트를 일치시키세요.",
-      waiver: "임시 예외를 결정적 테스트나 갱신된 규칙으로 대체하세요.",
-      pending_review: "지연된 리뷰를 정리하고 큰 변경을 작은 단위로 분할하세요.",
-      other: "에이전트가 보고한 반복 워크플로 장애 요인을 제거하세요.",
-    },
-    draftTitlePrefix: "교대 마찰 해소", draftInComponent: "대상", draftCategory: "카테고리",
-    draftComponent: "C4 컴포넌트", draftTasks: "영향 작업", draftSignals: "관측 신호", draftRecommendation: "권장 조치",
-  },
-  "pt-BR": {
-    title: "Principais fontes de atrito do turno", emptyTitle: "Turno limpo",
-    emptyDesc: "Sem devoluções, execuções com falha ou bloqueios nesta janela.",
-    createTask: "Criar tarefa", topHotspots: "Pontos críticos", unknownComponent: "Sem componente C4",
-    categories: { return: "Devoluções", failed_run: "Execuções com falha", test_guard: "Falhas de test-guard", spec_test_conflict: "Conflito spec/testes", waiver: "Exceções", pending_review: "Revisões pendentes", other: "Atrito de agentes" },
-    recommendations: {
-      return: "Esclareça os critérios de aceite e adicione checagens antes do envio.",
-      failed_run: "Investigue erros do runner e estabilize comandos com falha.",
-      test_guard: "Corrija as verificações quebradas para o test-guard passar sem desvios.",
-      spec_test_conflict: "Alinhe os requisitos do OpenSpec com os testes automatizados.",
-      waiver: "Substitua exceções temporárias por testes determinísticos.",
-      pending_review: "Desbloqueie revisões paradas e divida diffs grandes em partes menores.",
-      other: "Remova o bloqueio recorrente relatado pelos agentes no turno.",
-    },
-    draftTitlePrefix: "Reduzir atrito do turno", draftInComponent: "em", draftCategory: "Categoria",
-    draftComponent: "Componente C4", draftTasks: "Tarefas afetadas", draftSignals: "Sinais observados", draftRecommendation: "Ação recomendada",
-  },
-  "zh-CN": {
-    title: "班次主要摩擦来源", emptyTitle: "班次顺畅",
-    emptyDesc: "该时间窗口内没有退回、运行失败或策略拦截记录。",
-    createTask: "创建任务", topHotspots: "热点问题", unknownComponent: "未关联 C4 组件",
-    categories: { return: "退回", failed_run: "运行失败", test_guard: "test-guard 失败", spec_test_conflict: "规范与测试冲突", waiver: "豁免", pending_review: "滞留评审", other: "代理摩擦" },
-    recommendations: {
-      return: "明确验收标准，并针对高频退回原因补充提交前检查。",
-      failed_run: "排查执行器错误，稳定失败命令与运行环境。",
-      test_guard: "修复失败或被削弱的断言，让 test-guard 无需绕过即可通过。",
-      spec_test_conflict: "在继续修改前对齐 OpenSpec 需求与自动化测试。",
-      waiver: "用确定性测试或更新后的规则替代临时豁免。",
-      pending_review: "清理滞留评审，并将过大的变更拆分为更小的评审单元。",
-      other: "消除代理在班次中反复反馈的流程阻塞。",
-    },
-    draftTitlePrefix: "消除班次摩擦", draftInComponent: "涉及", draftCategory: "分类",
-    draftComponent: "C4 组件", draftTasks: "涉及任务", draftSignals: "观察到的信号", draftRecommendation: "建议处理",
-  },
-};
 
 const CATEGORY_PRIORITY: Record<ShiftFrictionCategory, number> = {
   failed_run: 0, test_guard: 1, spec_test_conflict: 2, return: 3, waiver: 4, pending_review: 5, other: 6,
@@ -287,12 +132,27 @@ function resolveC4ForTask(
 }
 
 interface NormalizedFrictionEvent {
-  category: ShiftFrictionCategory; rawKind: string; task: string; summary: string; suggestion: string; ts: number;
+  category: ShiftFrictionCategory; rawKind: string; task: string; summary: string; suggestion: string; ts: number; count: number;
 }
 
 function parseIsoTs(raw?: string): number {
   const ms = raw ? Date.parse(raw) : Number.NaN;
   return Number.isFinite(ms) ? Math.floor(ms / 1000) : 0;
+}
+
+function collectTimelineCategories(friction: ActivityFrictionInput | null | undefined): Set<ShiftFrictionCategory> {
+  const categories = new Set<ShiftFrictionCategory>();
+  if (!friction) return categories;
+  for (const item of friction.items ?? []) {
+    const cat = normalizeFrictionCategory(item.kind);
+    if (cat) categories.add(cat);
+  }
+  if (friction.returns > 0) categories.add("return");
+  if (friction.failed_runs > 0) categories.add("failed_run");
+  if (friction.test_guard_fails > 0) categories.add("test_guard");
+  if (friction.waivers > 0) categories.add("waiver");
+  if (friction.pending_reviews > 0) categories.add("pending_review");
+  return categories;
 }
 
 function collectEvents(
@@ -301,25 +161,28 @@ function collectEvents(
 ): NormalizedFrictionEvent[] {
   const events: NormalizedFrictionEvent[] = [];
   const seen = new Set<string>();
+  const timelineCategories = collectTimelineCategories(friction);
   for (const item of friction?.items ?? []) {
     const category = normalizeFrictionCategory(item.kind);
     if (!category) continue;
     const task = (item.task ?? "").trim().toUpperCase();
     const summary = (item.summary ?? "").trim();
-    events.push({ category, rawKind: item.kind.trim(), task, summary, suggestion: "", ts: item.ts || 0 });
+    events.push({ category, rawKind: item.kind.trim(), task, summary, suggestion: "", ts: item.ts || 0, count: 1 });
     seen.add(`${category}|${task}|${summary.toLowerCase()}`);
   }
   for (const report of reports ?? []) {
     const category = normalizeFrictionCategory(report.category);
     if (!category) continue;
+    if (report.source === "optimization" && timelineCategories.has(category)) continue;
     const task = (report.task_key ?? "").trim().toUpperCase();
     const summary = (report.summary ?? "").trim();
     const dedupeKey = `${category}|${task}|${summary.toLowerCase()}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
+    const weight = Math.max(1, Math.floor(report.count ?? 1));
     events.push({
       category, rawKind: report.category.trim(), task, summary,
-      suggestion: (report.suggestion ?? "").trim(), ts: parseIsoTs(report.created_at),
+      suggestion: (report.suggestion ?? "").trim(), ts: parseIsoTs(report.created_at), count: weight,
     });
   }
   return events;
@@ -366,7 +229,7 @@ export function aggregateShiftFriction(
   const groups = new Map<string, ShiftFrictionHotspot>();
   const categoryTotals = new Map<ShiftFrictionCategory, number>();
   for (const ev of collectEvents(friction, reports)) {
-    categoryTotals.set(ev.category, (categoryTotals.get(ev.category) ?? 0) + 1);
+    categoryTotals.set(ev.category, (categoryTotals.get(ev.category) ?? 0) + ev.count);
     const c4 = resolveC4ForTask(ev.task, entityByCode, c4Nodes);
     const key = `${ev.category}::${c4?.id ?? ""}`;
     let group = groups.get(key);
@@ -374,7 +237,7 @@ export function aggregateShiftFriction(
       group = { id: key, category: ev.category, c4Component: c4, count: 0, tasks: [], summaries: [], suggestions: [], latestTs: 0 };
       groups.set(key, group);
     }
-    group.count += 1;
+    group.count += ev.count;
     if (ev.ts > group.latestTs) group.latestTs = ev.ts;
     if (ev.task && !group.tasks.includes(ev.task)) group.tasks.push(ev.task);
     if (isInformativeSummary(ev.summary, ev.rawKind, ev.category) && !group.summaries.includes(ev.summary)) group.summaries.push(ev.summary);
@@ -424,18 +287,25 @@ function categoryBarColorVar(category: ShiftFrictionCategory): string {
   return category === "pending_review" ? "var(--info-fg)" : "var(--muted-foreground)";
 }
 
-function mapOptimizationRows(rows: readonly FrictionRow[] | null | undefined): CoordinatorFrictionReport[] {
+export function mapOptimizationRows(
+  rows: readonly FrictionRow[] | null | undefined,
+): CoordinatorFrictionReport[] {
   const out: CoordinatorFrictionReport[] = [];
   for (const row of rows ?? []) {
     const rawCat = row.code?.trim() || row.kind?.trim() || "";
     if (!rawCat || row.events <= 0) continue;
     const summary = [row.target, row.code].map((s) => (s ?? "").trim()).filter(Boolean).join(" · ") || rawCat;
-    out.push({ category: rawCat, summary });
+    out.push({
+      category: rawCat,
+      summary,
+      count: Math.max(1, Math.floor(row.events)),
+      source: "optimization",
+    });
   }
   return out;
 }
 
-function useLiveFrictionReports(isLive: boolean): CoordinatorFrictionReport[] {
+function useLiveFrictionReports(isLive: boolean, windowKey: ActivityWindowKey): CoordinatorFrictionReport[] {
   const [reports, setReports] = React.useState<CoordinatorFrictionReport[]>([]);
   React.useEffect(() => {
     if (!isLive) {
@@ -444,11 +314,11 @@ function useLiveFrictionReports(isLive: boolean): CoordinatorFrictionReport[] {
     }
     const controller = new AbortController();
     let active = true;
-    getOptimizationMetrics({ window: "24h" }, { signal: controller.signal })
+    getOptimizationMetrics({ window: windowKey }, { signal: controller.signal })
       .then((res) => { if (active) setReports(mapOptimizationRows(res?.top_friction)); })
       .catch(() => { /* Fail-safe: silently fall back to timeline.friction. */ });
     return () => { active = false; controller.abort(); };
-  }, [isLive]);
+  }, [isLive, windowKey]);
   return reports;
 }
 
@@ -509,6 +379,7 @@ function FrictionHotspotRow(props: {
 export interface TodayShiftFrictionProps {
   friction: ActivityFrictionInput;
   isLive?: boolean;
+  windowKey?: ActivityWindowKey;
   entities?: readonly StreamEntity[];
   realityGraph?: RealityGraph;
   c4Nodes?: readonly C4Node[];
@@ -518,11 +389,11 @@ export interface TodayShiftFrictionProps {
 }
 
 export function TodayShiftFriction({
-  friction, isLive = false, entities, realityGraph, c4Nodes, reports, onSelectTask, onCreateFrictionTask,
+  friction, isLive = false, windowKey = "24h", entities, realityGraph, c4Nodes, reports, onSelectTask, onCreateFrictionTask,
 }: TodayShiftFrictionProps) {
   const [locale] = useLocale();
   const copy = FRICTION_COPY[locale] ?? FRICTION_COPY.en;
-  const liveReports = useLiveFrictionReports(isLive);
+  const liveReports = useLiveFrictionReports(isLive, windowKey);
   const mergedReports = React.useMemo(
     () => (reports && reports.length > 0 ? [...reports, ...liveReports] : liveReports),
     [reports, liveReports],

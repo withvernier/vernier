@@ -1,4 +1,5 @@
 import { keepPreviousData } from "@tanstack/react-query";
+import { Filter } from "lucide-react";
 import * as React from "react";
 import {
   useCheckPreparedCommit,
@@ -6,7 +7,10 @@ import {
   useGetPlanDiff,
   useGetState,
 } from "@/api/generated/desk";
+import { EmptyState } from "@/components/ui/empty-state";
 import type { KnowledgeDoc, MockDiffFile, ScenarioCheck } from "@/data/mock-desk-types";
+import { normalizeDiffPath } from "@/features/desk/sheets/diff-flow-order";
+import { useT } from "@/lib/i18n";
 import type { StreamEntity } from "@/lib/stream-items";
 import { classifyAndSortDiffFiles } from "@/lib/vernier-insights";
 import {
@@ -245,10 +249,33 @@ export interface StreamDiffPaneProps {
   remarks: UnifiedRemark[];
   focusTarget?: DiffFocusTarget;
   selectedTargetId?: string | null;
+  visibleOrderedPaths?: readonly string[];
   onSelectTarget?: (targetId: string) => void;
   onAddCodeRemark: (filePath: string, lineKey: string, lineNum: number, note: string, commitSha?: string) => void;
   onDeleteRemark: (id: string) => void;
   onOpenC4Node?: (nodeId: string) => void;
+}
+
+function applyVisibleOrderedPaths<T extends { file: MockDiffFile }>(
+  annotatedFiles: readonly T[],
+  visibleOrderedPaths: readonly string[] | undefined,
+): T[] {
+  if (visibleOrderedPaths === undefined) return [...annotatedFiles];
+  const byNormalized = new Map<string, T>();
+  for (const item of annotatedFiles) {
+    byNormalized.set(normalizeDiffPath(item.file.filePath), item);
+  }
+  const ordered: T[] = [];
+  const seen = new Set<string>();
+  for (const rawPath of visibleOrderedPaths) {
+    const clean = normalizeDiffPath(rawPath);
+    if (!clean || seen.has(clean)) continue;
+    const match = byNormalized.get(clean);
+    if (!match) continue;
+    seen.add(clean);
+    ordered.push(match);
+  }
+  return ordered;
 }
 
 function useDiffPaneTargetSelection(
@@ -314,47 +341,54 @@ function useDiffPaneTargetSelection(
   return { diffTargets, selectedTargetId, activeTarget, selectTarget };
 }
 
+function DiffFilterEmptyState() {
+  const tr = useT();
+  return (
+    <div data-diff-filter-empty="true" className="min-h-0 flex-1 overflow-y-auto px-3 sm:px-5 pt-6">
+      <EmptyState size="md" icon={<Filter className="size-5" />} title={tr("stream.noMatches")} className="mx-auto max-w-[540px]" />
+    </div>
+  );
+}
+
 /**
  * Single-column stacked diff view for Sliding Panes with target switcher,
  * Risk-Spotlight file ordering, Unified/Split mode, and inline comments.
  */
 export function StreamDiffPane(props: StreamDiffPaneProps) {
-  const { entity, docs, isLive, remarks, focusTarget } = props;
+  const { entity, docs, isLive, remarks, focusTarget, visibleOrderedPaths } = props;
   const [subTab, setSubTab] = React.useState<DiffSubTab>("files");
   const [viewMode, setViewMode] = React.useState<"unified" | "split">("unified");
   const [wrapLines, setWrapLines] = React.useState(true);
   const paneRef = React.useRef<HTMLDivElement | null>(null);
 
   const { diffTargets, selectedTargetId, activeTarget, selectTarget } = useDiffPaneTargetSelection(
-    entity,
-    focusTarget,
-    props.selectedTargetId,
-    props.onSelectTarget,
-    setSubTab,
+    entity, focusTarget, props.selectedTargetId, props.onSelectTarget, setSubTab,
   );
 
   const data = useDiffPaneData(entity, activeTarget, selectedTargetId, isLive, docs);
+  const visibleAnnotatedFiles = React.useMemo(
+    () => applyVisibleOrderedPaths(data.annotatedFiles, visibleOrderedPaths),
+    [data.annotatedFiles, visibleOrderedPaths],
+  );
+  const visibleDiffFiles = React.useMemo(
+    () => visibleAnnotatedFiles.map((item) => item.file),
+    [visibleAnnotatedFiles],
+  );
+  const isFilteredEmpty =
+    visibleOrderedPaths !== undefined && data.annotatedFiles.length > 0 && visibleAnnotatedFiles.length === 0;
   const codeCommentsByFile = React.useMemo(
-    () => buildDiffCommentsByFile(remarks, entity, activeTarget, data.diffFiles),
-    [remarks, entity, activeTarget, data.diffFiles],
+    () => buildDiffCommentsByFile(remarks, entity, activeTarget, visibleDiffFiles),
+    [remarks, entity, activeTarget, visibleDiffFiles],
   );
   const fileList = useDiffFileListState(
-    entity.code,
-    activeTarget?.id,
-    data.annotatedFiles,
-    data.diffFiles,
+    entity.code, activeTarget?.id, visibleAnnotatedFiles, visibleDiffFiles,
   );
 
   useDiffFileKeyNav(
-    paneRef,
-    subTab,
-    data.diffFiles,
-    fileList.viewedFiles,
-    fileList.activeFileIndexRef,
-    fileList.scrollToFile,
+    paneRef, subTab, visibleDiffFiles, fileList.viewedFiles, fileList.activeFileIndexRef, fileList.scrollToFile,
   );
-  useDiffFocusScroll(focusTarget, data.diffFiles, fileList.fileCardRefs, setSubTab, fileList.scrollToFile);
-  useViewedCheckboxLabels(fileList.fileCardRefs, data.annotatedFiles, fileList.viewedFiles, subTab);
+  useDiffFocusScroll(focusTarget, visibleDiffFiles, fileList.fileCardRefs, setSubTab, fileList.scrollToFile);
+  useViewedCheckboxLabels(fileList.fileCardRefs, visibleAnnotatedFiles, fileList.viewedFiles, subTab);
 
   return (
     <div
@@ -367,16 +401,13 @@ export function StreamDiffPane(props: StreamDiffPaneProps) {
         subTab={subTab}
         onSubTabChange={setSubTab}
         hasMultipleSubTabs={data.scenarios.length > 0 || entity.openspecFiles.length > 0}
-        diffFilesCount={data.diffFiles.length}
+        diffFilesCount={visibleDiffFiles.length}
         scenariosPassedCount={data.scenarios.filter((s) => s.passed).length}
         scenariosTotalCount={data.scenarios.length}
         openspecFilesCount={entity.openspecFiles.length}
         diffTargets={diffTargets}
         activeTarget={activeTarget}
-        onSelectTarget={(targetId) => {
-          selectTarget(targetId);
-          fileList.setCollapsedFiles(new Set());
-        }}
+        onSelectTarget={(targetId) => { selectTarget(targetId); fileList.setCollapsedFiles(new Set()); }}
         totalAdd={fileList.totalAdd}
         totalDel={fileList.totalDel}
         planCheckChanged={data.effectivePlanCheck?.changed}
@@ -392,30 +423,34 @@ export function StreamDiffPane(props: StreamDiffPaneProps) {
       />
 
       {subTab === "files" && (
-        <StreamDiffFileList
-          scrollKey={`diff:${entity.code}`}
-          activePart={data.activePart}
-          annotatedFiles={data.annotatedFiles}
-          viewedFiles={fileList.viewedFiles}
-          viewedCount={fileList.viewedCount}
-          collapsedFiles={fileList.collapsedFiles}
-          showAllFileChips={fileList.showAllFileChips}
-          codeCommentsByFile={codeCommentsByFile}
-          fileCardRefs={fileList.fileCardRefs}
-          viewMode={viewMode}
-          wrapLines={wrapLines}
-          isGitDiffLoading={data.isGitDiffLoading}
-          isPlanDiffFetching={data.isPlanDiffFetching}
-          entityPaths={entity.paths}
-          activeTargetHead={activeTarget?.head}
-          onToggleShowAll={() => fileList.setShowAllFileChips((v) => !v)}
-          onScrollToFile={fileList.scrollToFile}
-          onToggleViewed={fileList.toggleViewed}
-          onToggleCollapsed={fileList.toggleCollapsed}
-          onAddCodeRemark={props.onAddCodeRemark}
-          onDeleteRemark={props.onDeleteRemark}
-          onOpenC4Node={props.onOpenC4Node}
-        />
+        isFilteredEmpty ? (
+          <DiffFilterEmptyState />
+        ) : (
+          <StreamDiffFileList
+            scrollKey={`diff:${entity.code}`}
+            activePart={data.activePart}
+            annotatedFiles={visibleAnnotatedFiles}
+            viewedFiles={fileList.viewedFiles}
+            viewedCount={fileList.viewedCount}
+            collapsedFiles={fileList.collapsedFiles}
+            showAllFileChips={fileList.showAllFileChips}
+            codeCommentsByFile={codeCommentsByFile}
+            fileCardRefs={fileList.fileCardRefs}
+            viewMode={viewMode}
+            wrapLines={wrapLines}
+            isGitDiffLoading={data.isGitDiffLoading}
+            isPlanDiffFetching={data.isPlanDiffFetching}
+            entityPaths={entity.paths}
+            activeTargetHead={activeTarget?.head}
+            onToggleShowAll={() => fileList.setShowAllFileChips((v) => !v)}
+            onScrollToFile={fileList.scrollToFile}
+            onToggleViewed={fileList.toggleViewed}
+            onToggleCollapsed={fileList.toggleCollapsed}
+            onAddCodeRemark={props.onAddCodeRemark}
+            onDeleteRemark={props.onDeleteRemark}
+            onOpenC4Node={props.onOpenC4Node}
+          />
+        )
       )}
 
       {subTab === "scenarios" && <DiffScenariosTab scenarios={data.scenarios} />}

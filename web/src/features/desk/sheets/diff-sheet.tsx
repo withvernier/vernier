@@ -424,24 +424,13 @@ export interface DiffSheetProps {
   onCloseSheet: () => void;
 }
 
-export const DiffSheet = React.memo(function DiffSheet({
-  entity: rawEntity,
-  docs,
-  isLive,
-  remarks,
-  focusTarget,
-  plannedPaths: plannedPathsProp,
-  defaultOrderMode = "flow",
-  defaultHideGenerated = false,
-  defaultQuickFilter = "all",
-  mutationOutput,
-  mutationSummary: mutationSummaryProp,
-  onAddCodeRemark,
-  onDeleteRemark,
-  onOpenC4Node,
-  onFoldSheet,
-  onCloseSheet,
-}: DiffSheetProps) {
+export const DiffSheet = React.memo(function DiffSheet(props: DiffSheetProps) {
+  const {
+    entity: rawEntity, docs, isLive, remarks, focusTarget, plannedPaths: plannedPathsProp,
+    defaultOrderMode = "flow", defaultHideGenerated = false, defaultQuickFilter = "all",
+    mutationOutput, mutationSummary: mutationSummaryProp,
+    onAddCodeRemark, onDeleteRemark, onOpenC4Node, onFoldSheet, onCloseSheet,
+  } = props;
   const [locale] = useLocale();
   const labels = getDiffFlowLabels(locale);
   const mutationLabels = getDiffMutationLabels(locale);
@@ -451,15 +440,12 @@ export const DiffSheet = React.memo(function DiffSheet({
   const { diffFiles, diffFilesCount, plannedPaths, serverOutside, totalAdd, totalDel } =
     useDiffSheetData(entity, nav.activeTarget, isLive, plannedPathsProp);
   const flow = useDiffSheetFlowState(
-    diffFiles,
-    plannedPaths,
-    serverOutside,
-    defaultOrderMode,
-    defaultHideGenerated,
+    diffFiles, plannedPaths, serverOutside, defaultOrderMode, defaultHideGenerated,
   );
   const mutationSummary = useDiffMutationSummary({
     entity,
     activeTarget: nav.activeTarget,
+    activeRequestId: nav.activeTarget?.requestId ?? null,
     isLive,
     overrideSummary: mutationSummaryProp,
     overrideOutput: mutationOutput,
@@ -475,18 +461,11 @@ export const DiffSheet = React.memo(function DiffSheet({
     [mutationSummary, mutationLabels],
   );
   const quickFilter = useDiffSheetQuickFilter(
-    flow.orderedFiles,
-    flow.outOfPlanSet,
-    flow.highRiskSet,
-    mutantFileSet,
-    flow.hideGenerated,
-    defaultQuickFilter,
+    flow.orderedFiles, flow.outOfPlanSet, flow.highRiskSet, mutantFileSet, flow.hideGenerated, defaultQuickFilter,
   );
   useDiffBracketFileNav({
-    sheetRef,
-    visiblePaths: quickFilter.visibleNavPaths,
-    activeFilePath: nav.effectiveFocusTarget?.filePath,
-    onSelectFile: nav.handleSelectFile,
+    sheetRef, visiblePaths: quickFilter.visibleNavPaths,
+    activeFilePath: nav.effectiveFocusTarget?.filePath, onSelectFile: nav.handleSelectFile,
   });
 
   const persistedCount = entity.history.reduce((sum, h) => sum + (h.diffComments?.length ?? 0), 0);
@@ -534,6 +513,7 @@ export const DiffSheet = React.memo(function DiffSheet({
           remarks={remarks}
           focusTarget={nav.effectiveFocusTarget}
           selectedTargetId={nav.activeTarget?.id ?? null}
+          visibleOrderedPaths={diffFilesCount > 0 ? quickFilter.visibleNavPaths : undefined}
           onSelectTarget={nav.handleSelectTarget}
           onAddCodeRemark={onAddCodeRemark}
           onDeleteRemark={onDeleteRemark}

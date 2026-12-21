@@ -204,7 +204,12 @@ function fileBasename(path: string): string {
 async function loadMutationSummaryFromArtifacts(
   requestIds: readonly number[],
 ): Promise<DiffMutationSummary | null> {
-  const artifacts = await fetchReviewArtifactsBatch(requestIds);
+  let artifacts: Awaited<ReturnType<typeof fetchReviewArtifactsBatch>>;
+  try {
+    artifacts = await fetchReviewArtifactsBatch(requestIds);
+  } catch {
+    return null;
+  }
   const candidates = artifacts.filter(isMutationArtifact);
   if (candidates.length === 0) return null;
   const latest = candidates[candidates.length - 1];
@@ -216,29 +221,48 @@ async function loadMutationSummaryFromArtifacts(
   }
 }
 
+function resolveMutationRequestIds(
+  entity: StreamEntity,
+  explicitRequestId: number | null,
+): number[] {
+  if (
+    typeof explicitRequestId === "number" &&
+    Number.isFinite(explicitRequestId) &&
+    explicitRequestId > 0
+  ) {
+    return [explicitRequestId];
+  }
+  const latestHistoryId = (() => {
+    for (let i = entity.history.length - 1; i >= 0; i -= 1) {
+      if (entity.history[i].id > 0) return entity.history[i].id;
+    }
+    return undefined;
+  })();
+  const fallbackId =
+    entity.reviewItem?.requestId ?? entity.liveRef?.requestId ?? latestHistoryId;
+  return normalizeRequestIds(fallbackId);
+}
+
 export function useDiffMutationSummary({
   entity,
   activeTarget,
+  activeRequestId,
   isLive,
   overrideSummary,
   overrideOutput,
 }: {
   entity: StreamEntity;
-  activeTarget: EntityDiffTarget | null;
+  activeTarget?: EntityDiffTarget | null;
+  activeRequestId?: number | null;
   isLive: boolean;
   overrideSummary?: DiffMutationSummary | null;
   overrideOutput?: string | null;
 }): DiffMutationSummary | null {
-  const requestIds = React.useMemo(() => {
-    const rawIds: number[] = [];
-    if (activeTarget?.requestId) rawIds.push(activeTarget.requestId);
-    if (entity.reviewItem?.requestId) rawIds.push(entity.reviewItem.requestId);
-    if (entity.liveRef?.requestId) rawIds.push(entity.liveRef.requestId);
-    for (const h of entity.history) {
-      if (h.id > 0) rawIds.push(h.id);
-    }
-    return normalizeRequestIds(undefined, rawIds);
-  }, [activeTarget?.requestId, entity.reviewItem?.requestId, entity.liveRef?.requestId, entity.history]);
+  const explicitRequestId = activeRequestId ?? activeTarget?.requestId ?? null;
+  const requestIds = React.useMemo(
+    () => resolveMutationRequestIds(entity, explicitRequestId),
+    [entity, explicitRequestId],
+  );
 
   const requestIdsKey = requestIds.join(",");
   const shouldFetch =
@@ -247,18 +271,21 @@ export function useDiffMutationSummary({
     overrideSummary === undefined &&
     overrideOutput === undefined;
 
-  const [fetchedSummary, setFetchedSummary] = React.useState<DiffMutationSummary | null>(null);
+  const [fetchedState, setFetchedState] = React.useState<{
+    key: string;
+    summary: DiffMutationSummary | null;
+  }>({ key: "", summary: null });
 
   React.useEffect(() => {
     if (!shouldFetch || typeof window === "undefined") {
-      setFetchedSummary(null);
+      setFetchedState({ key: "", summary: null });
       return;
     }
     let cancelled = false;
     const ids = requestIdsKey.split(",").map(Number);
     void loadMutationSummaryFromArtifacts(ids).then((parsed) => {
       if (!cancelled && typeof window !== "undefined") {
-        setFetchedSummary(parsed);
+        setFetchedState({ key: requestIdsKey, summary: parsed });
       }
     });
     return () => {
@@ -271,13 +298,21 @@ export function useDiffMutationSummary({
     if (overrideOutput !== undefined) {
       return overrideOutput ? parseMutationSummary(overrideOutput) : null;
     }
-    const inlineText = extractInlineMutationText(entity);
+    const matchingHistory =
+      explicitRequestId && entity.history.some((h) => h.id === explicitRequestId)
+        ? entity.history.filter((h) => h.id === explicitRequestId)
+        : null;
+    const inlineSource = matchingHistory
+      ? { history: matchingHistory, letters: [], markdownBody: "" }
+      : entity;
+    const inlineText = extractInlineMutationText(inlineSource);
     return inlineText ? parseMutationSummary(inlineText) : null;
-  }, [overrideSummary, overrideOutput, entity]);
+  }, [overrideSummary, overrideOutput, entity, explicitRequestId]);
 
   if (overrideSummary !== undefined) return overrideSummary;
   if (overrideOutput !== undefined) return inlineSummary;
-  return fetchedSummary ?? inlineSummary;
+  const activeFetched = fetchedState.key === requestIdsKey ? fetchedState.summary : null;
+  return activeFetched ?? inlineSummary;
 }
 
 type BannerTone = "danger" | "warning" | "info";
@@ -415,6 +450,14 @@ function MutationBannerMetrics({
       >
         {summary.timedOut} {labels.timedOut}
       </span>
+      {summary.errored > 0 && (
+        <span
+          data-mutation-errored={summary.errored}
+          className="inline-flex items-center rounded-md border border-[var(--danger-border)] bg-[var(--danger-bg)] px-1.5 py-0.5 tabular-nums font-semibold text-[var(--danger-fg)]"
+        >
+          {summary.errored} {labels.errored}
+        </span>
+      )}
       {summary.skipped > 0 && (
         <span className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--surface)] px-1.5 py-0.5 tabular-nums text-[var(--muted-foreground)]">
           {summary.skipped} {labels.skipped}

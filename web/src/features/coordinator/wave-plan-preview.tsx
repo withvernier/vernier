@@ -3,7 +3,11 @@ import {
   Layers, Play, Plus, ShieldCheck, Sparkles, Trash2,
 } from "lucide-react";
 import * as React from "react";
-import * as generatedDesk from "@/api/generated/desk";
+import { postWavePlan } from "@/api/generated/desk";
+import type {
+  WavePlanRequest as ApiWavePlanRequest,
+  WavePlanResponse as ApiWavePlanResponse,
+} from "@/api/generated/model";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -51,73 +55,73 @@ export interface WavePlanCopy {
   triggerLabel: string; title: string; addWorker: string; fillFromActive: string;
   computePlan: string; computing: string; pathsPlaceholder: string; removeWorkerAria: string;
   layerPrefix: string; overlapsHeading: string; recommendSequential: string; safeParallel: string;
-  conventionHeading: string; copyConvention: string; copied: string; readOnly: string; emptyError: string;
+  packageCoupling: string; conventionHeading: string; copyConvention: string; copied: string; readOnly: string; emptyError: string;
 }
 
 const COPY_TUPLE = (
   triggerLabel: string, title: string, addWorker: string, fillFromActive: string,
   computePlan: string, computing: string, pathsPlaceholder: string, removeWorkerAria: string,
   layerPrefix: string, overlapsHeading: string, recommendSequential: string, safeParallel: string,
-  copyConvention: string, copied: string, readOnly: string, emptyError: string,
+  packageCoupling: string, copyConvention: string, copied: string, readOnly: string, emptyError: string,
 ): WavePlanCopy => ({
   triggerLabel, title, addWorker, fillFromActive, computePlan, computing, pathsPlaceholder,
   removeWorkerAria, layerPrefix, overlapsHeading, recommendSequential, safeParallel,
-  conventionHeading: "Shared Convention Block", copyConvention, copied, readOnly, emptyError,
+  packageCoupling, conventionHeading: "Shared Convention Block", copyConvention, copied, readOnly, emptyError,
 });
 
 export const WAVE_PLAN_COPY: Record<Locale, WavePlanCopy> = {
   en: COPY_TUPLE(
     "Wave plan", "Wave Plan Preview", "Add worker", "Fill from active", "Calculate wave plan", "Calculating...",
     "paths (comma or newline separated)", "Remove worker", "Layer", "Path overlaps",
-    "Sequential execution recommended", "Safe parallel launch", "Copy", "Copied", "read-only",
+    "Sequential execution recommended", "Safe parallel launch", "Package coupling", "Copy", "Copied", "read-only",
     "Add at least one worker to calculate a wave plan.",
   ),
   ru: COPY_TUPLE(
     "План волны", "Предпросмотр плана волны", "Добавить воркера", "Заполнить из активных", "Рассчитать план волны", "Расчёт...",
     "пути через запятую или перенос строки", "Удалить воркера", "Слой", "Пересечения путей",
-    "Рекомендуется последовательный запуск", "Безопасный параллельный запуск", "Копировать", "Скопировано", "только чтение",
+    "Рекомендуется последовательный запуск", "Безопасный параллельный запуск", "Связность пакетов", "Копировать", "Скопировано", "только чтение",
     "Добавьте хотя бы одного воркера для расчёта плана волны.",
   ),
   de: COPY_TUPLE(
     "Wellenplan", "Wellenplan-Vorschau", "Worker hinzufügen", "Aus aktiven füllen", "Wellenplan berechnen", "Berechne...",
     "Pfade (Komma oder Zeilenumbruch)", "Worker entfernen", "Ebene", "Pfadüberschneidungen",
-    "Sequentielle Ausführung empfohlen", "Sicherer Parallelstart", "Kopieren", "Kopiert", "schreibgeschützt",
+    "Sequentielle Ausführung empfohlen", "Sicherer Parallelstart", "Paketkopplung", "Kopieren", "Kopiert", "schreibgeschützt",
     "Fügen Sie mindestens einen Worker hinzu.",
   ),
   es: COPY_TUPLE(
     "Plan de ola", "Vista previa del plan de ola", "Añadir worker", "Rellenar desde activos", "Calcular plan de ola", "Calculando...",
     "rutas (coma o salto de línea)", "Eliminar worker", "Capa", "Solapamientos de rutas",
-    "Ejecución secuencial recomendada", "Inicio paralelo seguro", "Copiar", "Copiado", "solo lectura",
+    "Ejecución secuencial recomendada", "Inicio paralelo seguro", "Acoplamiento de paquetes", "Copiar", "Copiado", "solo lectura",
     "Añade al menos un worker para calcular el plan.",
   ),
   fr: COPY_TUPLE(
     "Plan de vague", "Aperçu du plan de vague", "Ajouter un worker", "Remplir depuis actifs", "Calculer le plan", "Calcul...",
     "chemins (virgule ou retour à la ligne)", "Supprimer le worker", "Couche", "Chevauchements de chemins",
-    "Exécution séquentielle recommandée", "Lancement parallèle sûr", "Copier", "Copié", "lecture seule",
+    "Exécution séquentielle recommandée", "Lancement parallèle sûr", "Couplage de paquets", "Copier", "Copié", "lecture seule",
     "Ajoutez au moins un worker pour calculer le plan.",
   ),
   ja: COPY_TUPLE(
     "ウェーブ計画", "ウェーブ計画プレビュー", "ワーカーを追加", "実行中から入力", "ウェーブ計画を計算", "計算中...",
     "パス（カンマまたは改行区切り）", "ワーカーを削除", "レイヤー", "パスの競合",
-    "順次実行を推奨", "安全な並列起動", "コピー", "コピー済み", "読み取り専用",
+    "順次実行を推奨", "安全な並列起動", "パッケージ結合度", "コピー", "コピー済み", "読み取り専用",
     "ワーカーを1つ以上追加してください。",
   ),
   ko: COPY_TUPLE(
     "웨이브 계획", "웨이브 계획 미리보기", "워커 추가", "활성 작업에서 채우기", "웨이브 계획 계산", "계산 중...",
     "경로 (쉼표 또는 줄바꿈 구분)", "워커 제거", "레이어", "경로 충돌",
-    "순차 실행 권장", "안전한 병렬 실행", "복사", "복사됨", "읽기 전용",
+    "순차 실행 권장", "안전한 병렬 실행", "패키지 결합도", "복사", "복사됨", "읽기 전용",
     "워커를 하나 이상 추가하세요.",
   ),
   "pt-BR": COPY_TUPLE(
     "Plano de onda", "Prévia do plano de onda", "Adicionar worker", "Preencher dos ativos", "Calcular plano de onda", "Calculando...",
     "caminhos (vírgula ou nova linha)", "Remover worker", "Camada", "Sobreposições de caminhos",
-    "Execução sequencial recomendada", "Execução paralela segura", "Copiar", "Copiado", "somente leitura",
+    "Execução sequencial recomendada", "Execução paralela segura", "Acoplamento de pacotes", "Copiar", "Copiado", "somente leitura",
     "Adicione pelo menos um worker para calcular o plano.",
   ),
   "zh-CN": COPY_TUPLE(
     "波次计划", "波次计划预览", "添加工作单元", "从活动任务填充", "计算波次计划", "计算中...",
     "路径（逗号或换行分隔）", "移除工作单元", "层级", "路径冲突",
-    "建议顺序执行", "可安全并行启动", "复制", "已复制", "只读",
+    "建议顺序执行", "可安全并行启动", "包耦合度", "复制", "已复制", "只读",
     "请至少添加一个工作单元以计算波次计划。",
   ),
 };
@@ -150,10 +154,21 @@ function matchGlobSegment(pattern: string, value: string): boolean {
     else if (ch === "?") regex += "[^/]";
     else if (ch === "[") {
       const end = pattern.indexOf("]", i + 1);
-      if (end > i + 1) { regex += pattern.slice(i, end + 1); i = end; } else regex += "\\[";
+      if (end > i + 1) {
+        const cls = pattern.slice(i, end + 1);
+        if (cls === "[^]" || cls === "[!]") return false;
+        regex += cls;
+        i = end;
+      } else {
+        regex += "\\[";
+      }
     } else regex += ch.replace(/[.+^${}()|\\]/g, "\\$&");
   }
-  return new RegExp(`${regex}$`).test(value);
+  try {
+    return new RegExp(`${regex}$`).test(value);
+  } catch {
+    return false;
+  }
 }
 
 function globSegmentsOverlap(a: string, b: string): boolean {
@@ -165,12 +180,17 @@ function globSegmentsOverlap(a: string, b: string): boolean {
   const edge = (seg: string): [string, string] => {
     const first = seg.search(GLOB_META_RE);
     let last = first;
-    for (let i = seg.length - 1; i >= first; i -= 1) { if ("*?[]".includes(seg[i])) { last = i; break; } }
+    for (let i = seg.length - 1; i >= first; i -= 1) {
+      if ("*?]".includes(seg[i])) {
+        last = i;
+        break;
+      }
+    }
     return [seg.slice(0, first), seg.slice(last + 1)];
   };
   const [preA, sufA] = edge(a);
   const [preB, sufB] = edge(b);
-  return (preA.startsWith(preB) || preB.startsWith(preA)) && (sufA.startsWith(sufB) || sufB.startsWith(sufA));
+  return (preA.startsWith(preB) || preB.startsWith(preA)) && (sufA.endsWith(sufB) || sufB.endsWith(sufA));
 }
 
 function globsOverlap(a: string, b: string): boolean {
@@ -326,11 +346,36 @@ export function computeLocalWavePlan(req: WavePlanRequest): WavePlanResponse {
   };
 }
 
-function unwrapWavePlanResponse(raw: unknown): WavePlanResponse | null {
-  if (!raw || typeof raw !== "object") return null;
-  const wrapped = "data" in raw ? (raw as { data?: unknown }).data : undefined;
-  const candidate = wrapped && typeof wrapped === "object" ? wrapped : raw;
-  return Array.isArray((candidate as WavePlanResponse).suggested_layers) ? (candidate as WavePlanResponse) : null;
+function toApiWavePlanRequest(req: WavePlanRequest): ApiWavePlanRequest {
+  return {
+    ...(req.task_key ? { task_key: req.task_key } : {}),
+    ...(req.part ? { part: req.part } : {}),
+    ...(req.parent_scope ? { parent_scope: req.parent_scope } : {}),
+    ...(req.shared_boundaries ? { shared_boundaries: req.shared_boundaries } : {}),
+    workers: req.workers.map((w) => ({
+      holder: (w.holder || w.label || "").trim(), role: w.role ?? "wave_worker",
+      branch: (w.branch ?? "").trim(), root: (w.root ?? "").trim(),
+      base_sha: "", allowed_paths: w.allowed_paths,
+    })),
+  };
+}
+
+function normalizeApiWavePlanResponse(res: ApiWavePlanResponse): WavePlanResponse {
+  return {
+    task_key: res.task_key, part: res.part,
+    workers: (res.workers ?? []).map((w) => ({
+      label: w.label, holder: w.holder, role: w.role,
+      branch: w.branch, root: w.root, allowed_paths: w.allowed_paths ?? [],
+    })),
+    overlaps: (res.overlaps ?? []).map((ov) => ({
+      left_worker: ov.left_worker, right_worker: ov.right_worker,
+      left_path: ov.left_path, right_path: ov.right_path, conflict: ov.conflict,
+      kind: ov.kind === "exact" || ov.kind === "nested" ? ov.kind : "glob",
+    })),
+    suggested_layers: (res.suggested_layers ?? []).map((layer) => layer ?? []),
+    recommend_sequential: res.recommend_sequential,
+    reason: res.reason, package_coupling: res.package_coupling, convention_block: res.convention_block,
+  };
 }
 
 async function resolveWavePlan(
@@ -338,15 +383,7 @@ async function resolveWavePlan(
   planWaveFn?: (req: WavePlanRequest) => Promise<WavePlanResponse>,
 ): Promise<WavePlanResponse> {
   if (planWaveFn) return planWaveFn(req);
-  const liveFn = (generatedDesk as Record<string, unknown>).postWavePlan;
-  if (enabled && typeof liveFn === "function") {
-    try {
-      const unwrapped = unwrapWavePlanResponse(await (liveFn as (body: WavePlanRequest) => Promise<unknown>)(req));
-      if (unwrapped) return unwrapped;
-    } catch {
-      return computeLocalWavePlan(req);
-    }
-  }
+  if (enabled) return normalizeApiWavePlanResponse(await postWavePlan(toApiWavePlanRequest(req)));
   return computeLocalWavePlan(req);
 }
 
@@ -492,7 +529,7 @@ export function WavePlanPreview({
       })),
     };
     try { setPlan(await resolveWavePlan(req, enabled, planWaveFn)); }
-    catch (err) { setError(err instanceof Error ? err.message : String(err)); }
+    catch (err) { setPlan(null); setError(err instanceof Error ? err.message : String(err)); }
     finally { setBusy(false); }
   };
 
@@ -538,7 +575,17 @@ export function WavePlanPreview({
                 <ShieldCheck className="size-3" /><span>{copy.safeParallel}</span>
               </Badge>
             )}
+            {typeof plan.package_coupling === "number" && plan.package_coupling > 0 && (
+              <Badge variant="outline" mono data-wave-package-coupling={plan.package_coupling} className="h-5 px-2 text-[10.5px]">
+                {copy.packageCoupling}: {Math.round(plan.package_coupling * 100)}%
+              </Badge>
+            )}
           </div>
+          {plan.reason && (
+            <p data-wave-plan-reason="true" className="text-[11px] text-muted-foreground">
+              {plan.reason}
+            </p>
+          )}
           <WaveDagLayers plan={plan} copy={copy} />
           <WaveOverlapsList overlaps={plan.overlaps} copy={copy} />
           <WaveConventionSection conventionBlock={plan.convention_block} copy={copy} />
