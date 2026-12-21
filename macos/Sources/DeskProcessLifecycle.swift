@@ -69,10 +69,16 @@ enum DeskProcessShutdown {
             return !tasks.isEmpty
         }
 
-        func insert(_ id: UUID, task: Task<Void, Never>) {
+        func schedule(_ body: @escaping @Sendable () async -> Void) -> Task<Void, Never> {
+            let id = UUID()
             lock.lock()
+            defer { lock.unlock() }
+            let task = Task.detached(priority: .userInitiated) { [weak self] in
+                await body()
+                self?.remove(id)
+            }
             tasks[id] = task
-            lock.unlock()
+            return task
         }
 
         func remove(_ id: UUID) {
@@ -102,18 +108,14 @@ enum DeskProcessShutdown {
         for handle in handles where handle.process.isRunning {
             handle.process.terminate()
         }
-        let id = UUID()
-        let task = Task.detached(priority: .userInitiated) {
+        return state.schedule {
             await terminateInParallel(
                 handles,
                 graceSeconds: graceSeconds,
                 pollNanoseconds: pollNanoseconds,
                 alreadySentTerminate: true
             )
-            state.remove(id)
         }
-        state.insert(id, task: task)
-        return task
     }
 
     nonisolated static func waitForPending() async {
@@ -376,14 +378,9 @@ extension DeskProcessManager {
 
     func stopIfOwnedAsync(graceSeconds: TimeInterval = DeskLifecyclePolicy.stopGraceSeconds) async {
         guard let handle = detachOwnedProcessForShutdown() else { return }
-        if handle.process.isRunning {
-            handle.process.terminate()
+        if let task = DeskProcessShutdown.schedule([handle], graceSeconds: graceSeconds) {
+            await task.value
         }
-        await DeskProcessShutdown.terminateInParallel(
-            [handle],
-            graceSeconds: graceSeconds,
-            alreadySentTerminate: true
-        )
     }
 }
 

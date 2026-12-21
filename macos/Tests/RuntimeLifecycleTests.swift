@@ -158,6 +158,106 @@ private func testTerminationReplyCompletesWhileMainQueueBlockedInNestedRunLoop()
     print("PASS termination reply delivers via CFRunLoop without MainActor deadlock")
 }
 
+private func waitForPendingWithin(seconds: TimeInterval) async -> Bool {
+    final class Gate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var resumed = false
+
+        func claim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            if resumed { return false }
+            resumed = true
+            return true
+        }
+    }
+
+    let gate = Gate()
+    return await withCheckedContinuation { continuation in
+        let timeoutTask = Task.detached {
+            try? await Task.sleep(nanoseconds: UInt64(max(0, seconds) * 1_000_000_000))
+            if gate.claim() {
+                continuation.resume(returning: false)
+            }
+        }
+        Task.detached {
+            await DeskProcessShutdown.waitForPending()
+            timeoutTask.cancel()
+            if gate.claim() {
+                continuation.resume(returning: true)
+            }
+        }
+    }
+}
+
+@MainActor
+private func testShutdownScheduleRegistrationStress() async throws {
+    let exited = Process()
+    exited.executableURL = URL(fileURLWithPath: "/usr/bin/true")
+    try exited.run()
+    exited.waitUntilExit()
+    try XCTAssertFalse(exited.isRunning, "instant helper process exited before stress loop")
+
+    let handle = OwnedDeskShutdownHandle(process: exited, readHandle: nil, legacyImport: nil)
+    for _ in 0..<200 {
+        let task = DeskProcessShutdown.schedule([handle], graceSeconds: 0.05)
+        try XCTAssertTrue(task != nil, "schedule returns a tracking task for non-empty handles")
+    }
+
+    let drained = await waitForPendingWithin(seconds: 3.0)
+    try XCTAssertTrue(drained, "waitForPending must drain without hanging on fast-completing shutdown tasks")
+    try XCTAssertFalse(DeskProcessShutdown.hasPendingTasks, "pending shutdown tasks empty after stress run")
+    print("PASS DeskProcessShutdown registration stress test (200 iterations)")
+}
+
+@MainActor
+private func testStopIfOwnedAsyncTrackedAcrossCallerCancellation() async throws {
+    let (defaults, suite) = makeIsolatedDefaults(prefix: "com.vernier.tests.restart-stop")
+    defer { defaults.removePersistentDomain(forName: suite) }
+
+    let manager = DeskProcessManager(
+        repoPath: "/demo/restart-stop",
+        settings: VernierSettingsStore(defaults: defaults)
+    )
+
+    let readyPipe = Pipe()
+    let proc = Process()
+    proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+    proc.arguments = ["-c", "trap '' TERM; echo ready; exec sleep 5"]
+    proc.standardOutput = readyPipe
+    try proc.run()
+    let readyData = try readyPipe.fileHandleForReading.read(upToCount: 6)
+    try? readyPipe.fileHandleForReading.close()
+    try XCTAssertEqual(String(data: readyData ?? Data(), encoding: .utf8), "ready\n", "child installed SIGTERM trap")
+
+    manager.childProcess = proc
+    manager.ownsServer = true
+
+    let stopTask = Task { @MainActor in
+        await manager.stopIfOwnedAsync(graceSeconds: 0.4)
+    }
+
+    let detachDeadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+    while manager.ownsServer, ContinuousClock.now < detachDeadline {
+        try? await Task.sleep(nanoseconds: 5_000_000)
+    }
+    stopTask.cancel()
+
+    try XCTAssertFalse(manager.ownsServer, "stopIfOwnedAsync detached owned child")
+    try XCTAssertTrue(
+        DeskProcessShutdown.hasPendingTasks,
+        "restart stop remains tracked in DeskProcessShutdown after caller task cancellation"
+    )
+
+    let drained = await waitForPendingWithin(seconds: 3.0)
+    try XCTAssertTrue(drained, "waitForPending finishes restart stop task")
+    await stopTask.value
+
+    try XCTAssertFalse(proc.isRunning, "stubborn child process killed by tracked shutdown task")
+    try XCTAssertFalse(DeskProcessShutdown.hasPendingTasks, "pending shutdown tasks drained after restart stop")
+    print("PASS stopIfOwnedAsync tracks shutdown in DeskProcessShutdown across caller cancellation")
+}
+
 @main
 struct RuntimeLifecycleTests {
     @MainActor
@@ -167,5 +267,7 @@ struct RuntimeLifecycleTests {
         try testSettingsStoreAndIsolatedRegistry()
         try await testParallelNonBlockingProcessShutdown()
         try testTerminationReplyCompletesWhileMainQueueBlockedInNestedRunLoop()
+        try await testShutdownScheduleRegistrationStress()
+        try await testStopIfOwnedAsyncTrackedAcrossCallerCancellation()
     }
 }
