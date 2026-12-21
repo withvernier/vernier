@@ -356,7 +356,7 @@ func (e *ChiefEngine) approveRequestAsCoordinator(ctx context.Context, reqID int
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	qTx := dbgen.New(tx)
 	if err := qTx.AutonomyInsertDecision(ctx, dbgen.AutonomyInsertDecisionParams{
 		RequestID: reqID, ActorID: AutonomyActorCoordinator, Verdict: "approve", Reason: &reason,
@@ -383,7 +383,7 @@ func (e *ChiefEngine) buildSubmitInputInTx(ctx context.Context, sub dbgen.Autono
 	if err != nil {
 		return AutonomyGateInput{}, "", err
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	w := e.app.NewWork(ctx, tx)
 	in, sha := w.BuildSubmitAutonomyInput(sub.TaskID, Command{}, sub)
 	return in, sha, nil

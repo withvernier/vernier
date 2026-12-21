@@ -3,6 +3,7 @@ BUN ?= bun
 SQLC_VERSION ?= v1.29.0
 SQLC_FORCE ?= 0
 SQLC_STAMP := .vrn/sqlc.sha256
+LINT_BASE ?= main
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
 BUILD_TIME ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -15,7 +16,7 @@ export VERNIER_APP_DST ?= /Applications/Vernier.app
 include mk/test.mk
 
 .DEFAULT_GOAL := build
-.PHONY: build dogfood sqlc generate-api web-deps web-build macos-app macos-dmg macos-install macos-sync macos-test test test-go test-pages test-web lint spec-validate arch-check pages pdfs test-pdfs release clean
+.PHONY: build dogfood sqlc generate-api web-deps web-build macos-app macos-dmg macos-install macos-sync macos-test test test-go test-pages test-web lint lint-diff lint-critical spec-validate arch-check pages pdfs test-pdfs release clean
 
 build: web-build
 	mkdir -p bin
@@ -97,8 +98,7 @@ test-web: web-deps
 
 test: test-go test-pages test-web
 
-lint:
-	@set -eu; \
+LINT_EXEC = set -eu; \
 	lint_bin=""; \
 	for cand in "$$(command -v golangci-lint 2>/dev/null || true)" "$$($(GO) env GOPATH)/bin/golangci-lint"; do \
 		if [ -n "$$cand" ] && [ -x "$$cand" ]; then \
@@ -106,12 +106,20 @@ lint:
 			break; \
 		fi; \
 	done; \
-	if [ -n "$$lint_bin" ]; then \
-		"$$lint_bin" run ./...; \
-	else \
+	if [ -z "$$lint_bin" ]; then \
 		echo "golangci-lint not found on PATH (install: brew install golangci-lint)" >&2; \
 		exit 1; \
-	fi
+	fi; \
+	"$$lint_bin"
+
+lint:
+	@$(LINT_EXEC) run ./...
+
+lint-diff:
+	@$(LINT_EXEC) run --new-from-rev="$(LINT_BASE)" ./...
+
+lint-critical:
+	@$(LINT_EXEC) run --enable-only=bodyclose,errcheck,ineffassign ./...
 
 spec-validate:
 	$(GO) run ./cmd/vrn agent spec validate
