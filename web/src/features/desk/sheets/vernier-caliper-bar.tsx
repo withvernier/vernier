@@ -17,7 +17,6 @@ import {
   CaliperAxesList,
   CaliperCollisionsList,
   CaliperHeaderButton,
-  CaliperMergeBar,
   PrimaryCollisionStrip,
 } from "./vernier-caliper-sections";
 
@@ -158,7 +157,6 @@ function resolveCaliperMode(
   entity: StreamEntity,
   calibration: EntityCalibration,
   mergeError: string | undefined,
-  showMergeControls: boolean,
 ): "hidden" | "completed" | "full" {
   const hasCollisionsOrDiscrepancy =
     calibration.activeCollisions.length > 0 ||
@@ -189,12 +187,7 @@ function resolveCaliperMode(
   const isPreCodeStage =
     isProposal(entity) ||
     (entity.state === "needs_plan" && entity.parts.length === 0);
-  if (
-    isPreCodeStage &&
-    !hasCollisionsOrDiscrepancy &&
-    !mergeError &&
-    !showMergeControls
-  ) {
+  if (isPreCodeStage && !hasCollisionsOrDiscrepancy && !mergeError) {
     return "hidden";
   }
   // When WorkResultSummaryCard hero is rendered (including merge_due / completed),
@@ -207,7 +200,6 @@ function resolveCaliperMode(
   if (
     !hasCollisionsOrDiscrepancy &&
     !mergeError &&
-    !showMergeControls &&
     calibration.status !== "calibrated"
   ) {
     return "hidden";
@@ -234,22 +226,20 @@ function resolveCaliperMode(
 function CaliperExpandedBody({
   props,
   expanded,
-  showMergeControls,
-  showArtifactRow,
+  hasAlert,
 }: {
   props: VernierCaliperBarProps;
   expanded: boolean;
-  showMergeControls: boolean;
-  showArtifactRow: boolean;
+  hasAlert: boolean;
 }) {
-  const { entity, calibration, blastRadius, hasSpecOrPlan } = props;
+  const { entity, calibration, blastRadius } = props;
   return (
     <>
       <SmoothCollapse
         open={expanded}
         className={!expanded ? "!border-t-0" : undefined}
       >
-        <div>
+        <div className={hasAlert ? "bg-surface/90" : undefined}>
           <CaliperAxesList
             axes={calibration.axes}
             blastRadius={blastRadius}
@@ -277,39 +267,52 @@ function CaliperExpandedBody({
           onDismissMergeError={props.onDismissMergeError}
         />
       )}
-
-      {showMergeControls && entity.liveRef?.merge && (
-        <CaliperMergeBar
-          mergeMode={entity.liveRef.merge.mergeMode}
-          cleanupWorktree={props.cleanupWorktree}
-          isMutating={props.isMutating}
-          onCleanupWorktreeChange={props.onCleanupWorktreeChange}
-        />
-      )}
-
-      {showArtifactRow && (
-        <CaliperArtifactDock
-          entity={entity}
-          blastRadius={blastRadius}
-          progress={props.progress}
-          hasSpecOrPlan={hasSpecOrPlan}
-          diffOpen={props.diffOpen}
-          specOpen={props.specOpen}
-          onOpenDiffSheet={props.onOpenDiffSheet}
-          onOpenSpecSheet={props.onOpenSpecSheet}
-          onOpenC4Node={props.onOpenC4Node}
-          onHoverLinkSheet={props.onHoverLinkSheet}
-        />
-      )}
     </>
   );
 }
 
+function CaliperActiveCollisions({
+  props,
+}: {
+  props: VernierCaliperBarProps;
+}) {
+  const { entity, calibration } = props;
+  const activeCollisions = calibration.activeCollisions;
+  if (activeCollisions.length === 0) return null;
+  return (
+    <div
+      data-caliper-collisions="true"
+      className="divide-y divide-danger-border/25"
+    >
+      {activeCollisions.slice(0, 4).map((collision, idx) => {
+        const peer =
+          collision.aCode === entity.code ? collision.bCode : collision.aCode;
+        const remaining =
+          idx === 3 && activeCollisions.length > 4
+            ? activeCollisions.length - 3
+            : 1;
+        return (
+          <PrimaryCollisionStrip
+            key={collision.id}
+            primaryCollision={collision}
+            primaryPeer={peer}
+            activeCollisionCount={remaining}
+            hasDiff={entity.hasDiff}
+            onOpenDiffSheet={props.onOpenDiffSheet}
+            onOpenRelatedTask={props.onOpenRelatedTask}
+            onOpenPeerDiff={props.onOpenPeerDiff}
+            onHoverLinkSheet={props.onHoverLinkSheet}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 /**
- * Unified Swiss-precision Task Passport Card.
- * Consolidates Vernier calibration, active collisions, L4 merge options,
- * Plan/Diff sheet launchers, and C4 blast-radius links into ONE calm card
- * with hairline dividers — zero stacked mini-boxes, zero clipping at 360px.
+ * Task calibration stack.
+ * Separates alert/calibration cards (collisions, drift, merge errors)
+ * from neutral C4 boundary chips and artifact launchers in a clean vertical stack.
  */
 export function VernierCaliperBar(props: VernierCaliperBarProps) {
   const tr = useT();
@@ -324,17 +327,12 @@ export function VernierCaliperBar(props: VernierCaliperBarProps) {
     () => summarizeCalibration(calibration),
     [calibration, tr],
   );
-  const showMergeControls = Boolean(
-    entity.isPending && !entity.closedStatus && entity.liveRef?.merge,
-  );
-  const mode = resolveCaliperMode(
-    entity,
-    calibration,
-    props.mergeError,
-    showMergeControls,
-  );
+  const mode = resolveCaliperMode(entity, calibration, props.mergeError);
   if (mode === "hidden") return null;
   if (mode === "completed") {
+    if (hasWorkResultContent(entity) && blastRadius.c4Nodes.length === 0) {
+      return null;
+    }
     const completedRow = (
       <CaliperCompletedRow
         entity={entity}
@@ -345,8 +343,21 @@ export function VernierCaliperBar(props: VernierCaliperBarProps) {
         onHoverLinkSheet={props.onHoverLinkSheet}
       />
     );
-    if (hasWorkResultContent(entity) && blastRadius.c4Nodes.length === 0) {
-      return null;
+    if (hasWorkResultContent(entity)) {
+      return (
+        <div
+          data-task-passport={entity.code}
+          data-calibration-status="calibrated"
+          className="flex flex-col gap-2"
+        >
+          <div
+            data-caliper-boundaries="true"
+            className="text-xs text-muted-foreground"
+          >
+            {completedRow}
+          </div>
+        </div>
+      );
     }
     return (
       <section
@@ -359,12 +370,6 @@ export function VernierCaliperBar(props: VernierCaliperBarProps) {
     );
   }
 
-  const primaryCollision = calibration.activeCollisions[0];
-  const primaryPeer = primaryCollision
-    ? primaryCollision.aCode === entity.code
-      ? primaryCollision.bCode
-      : primaryCollision.aCode
-    : null;
   const showArtifactRow =
     blastRadius.c4Nodes.length > 0 ||
     (entity.hasDiff && !hasWorkResultContent(entity));
@@ -372,45 +377,57 @@ export function VernierCaliperBar(props: VernierCaliperBarProps) {
     calibration.status === "drift" ||
     calibration.activeCollisions.length > 0 ||
     Boolean(props.mergeError);
-  const cardBorderClass = hasAlert
-    ? "border-danger-border/75"
-    : "border-border-subtle";
 
   return (
-    <section
+    <div
       data-task-passport={entity.code}
       data-calibration-status={calibration.status}
-      className={cn(
-        "overflow-hidden rounded-xl border bg-surface divide-y divide-border-subtle/70",
-        cardBorderClass,
-      )}
+      className="flex flex-col gap-2"
     >
-      <CaliperHeaderButton
-        expanded={expanded}
-        onToggle={() => setExpanded((v) => !v)}
-        summaryPhrase={summaryPhrase}
-        calibration={calibration}
-      />
-
-      {!expanded && primaryCollision && primaryPeer && (
-        <PrimaryCollisionStrip
-          primaryCollision={primaryCollision}
-          primaryPeer={primaryPeer}
-          activeCollisionCount={calibration.activeCollisions.length}
-          hasDiff={entity.hasDiff}
-          onOpenDiffSheet={props.onOpenDiffSheet}
-          onOpenRelatedTask={props.onOpenRelatedTask}
-          onOpenPeerDiff={props.onOpenPeerDiff}
-          onHoverLinkSheet={props.onHoverLinkSheet}
+      <section
+        data-caliper-card={hasAlert ? "alert" : "neutral"}
+        className={cn(
+          "overflow-hidden rounded-xl border bg-surface divide-y divide-border-subtle/70",
+          hasAlert
+            ? "border-danger-border/75 bg-danger-bg/20 divide-danger-border/35"
+            : "border-border-subtle",
+        )}
+      >
+        <CaliperHeaderButton
+          expanded={expanded}
+          onToggle={() => setExpanded((v) => !v)}
+          summaryPhrase={summaryPhrase}
+          calibration={calibration}
         />
-      )}
 
-      <CaliperExpandedBody
-        props={props}
-        expanded={expanded}
-        showMergeControls={showMergeControls}
-        showArtifactRow={showArtifactRow}
-      />
-    </section>
+        {!expanded && <CaliperActiveCollisions props={props} />}
+
+        <CaliperExpandedBody
+          props={props}
+          expanded={expanded}
+          hasAlert={hasAlert}
+        />
+      </section>
+
+      {showArtifactRow && (
+        <div
+          data-caliper-boundaries="true"
+          className="text-xs text-muted-foreground"
+        >
+          <CaliperArtifactDock
+            entity={entity}
+            blastRadius={blastRadius}
+            progress={props.progress}
+            hasSpecOrPlan={hasSpecOrPlan}
+            diffOpen={props.diffOpen}
+            specOpen={props.specOpen}
+            onOpenDiffSheet={props.onOpenDiffSheet}
+            onOpenSpecSheet={props.onOpenSpecSheet}
+            onOpenC4Node={props.onOpenC4Node}
+            onHoverLinkSheet={props.onHoverLinkSheet}
+          />
+        </div>
+      )}
+    </div>
   );
 }

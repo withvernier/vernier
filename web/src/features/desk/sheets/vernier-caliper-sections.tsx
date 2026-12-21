@@ -49,13 +49,21 @@ export function CaliperHeaderButton({
   ) : (
     <Clock className="size-3.5 shrink-0 text-muted-foreground" />
   );
+  const toggleLabel = expanded
+    ? tr("common.hide")
+    : hasAlert
+      ? tr("coordinator.cardDetails")
+      : tr("sheet.caliperCheck");
 
   return (
     <button
       type="button"
       onClick={onToggle}
       aria-expanded={expanded}
-      className="flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors hover:bg-surface-subtle/45 cursor-pointer"
+      className={cn(
+        "group/caliper-hdr flex w-full items-center justify-between gap-2 px-3.5 py-2.5 text-left transition-colors cursor-pointer",
+        hasAlert ? "hover:bg-danger-bg/35" : "hover:bg-surface-subtle/45",
+      )}
     >
       <div className="flex min-w-0 items-center gap-2">
         {statusIcon}
@@ -83,13 +91,24 @@ export function CaliperHeaderButton({
               })}
             </span>
           )}
-        <span className="hidden @[360px]:inline text-[10.5px]">
-          {expanded ? tr("common.hide") : tr("sheet.caliperCheck")}
+        <span
+          className={cn(
+            "transition-colors",
+            hasAlert
+              ? "text-[11px] font-medium text-danger-fg/80 group-hover/caliper-hdr:text-danger-fg"
+              : "hidden @[360px]:inline text-[10.5px] group-hover/caliper-hdr:text-foreground",
+          )}
+        >
+          {toggleLabel}
         </span>
         {expanded ? (
-          <ChevronDown className="size-3.5" />
+          <ChevronDown
+            className={cn("size-3.5", hasAlert && "text-danger-fg/75")}
+          />
         ) : (
-          <ChevronRight className="size-3.5" />
+          <ChevronRight
+            className={cn("size-3.5", hasAlert && "text-danger-fg/75")}
+          />
         )}
       </span>
     </button>
@@ -100,8 +119,8 @@ interface PrimaryCollisionStripProps {
   primaryCollision: StreamCollision;
   primaryPeer: string;
   activeCollisionCount: number;
-  hasDiff: boolean;
-  onOpenDiffSheet: (focusTarget?: DiffFocusTarget) => void;
+  hasDiff?: boolean;
+  onOpenDiffSheet?: (focusTarget?: DiffFocusTarget) => void;
   onOpenRelatedTask: (code: string) => void;
   onOpenPeerDiff?: (peerCode: string, filePath: string) => void;
   onHoverLinkSheet?: (sheetId: string | null) => void;
@@ -111,71 +130,51 @@ export function PrimaryCollisionStrip({
   primaryCollision,
   primaryPeer,
   activeCollisionCount,
-  hasDiff,
-  onOpenDiffSheet,
   onOpenRelatedTask,
-  onOpenPeerDiff,
   onHoverLinkSheet,
 }: PrimaryCollisionStripProps) {
-  const tr = useT();
   const firstPath = primaryCollision.sharedPaths[0];
+  const fullPathsTitle = primaryCollision.sharedPaths.join(", ");
+  const extraPathsCount =
+    primaryCollision.sharedPaths.length > 1
+      ? ` (+${primaryCollision.sharedPaths.length - 1})`
+      : "";
   const extraCount =
     activeCollisionCount > 1 ? ` (+${activeCollisionCount - 1})` : "";
   return (
-    <div
+    <button
+      type="button"
       data-passport-link={`entity:${primaryPeer}`}
+      data-collision-row={primaryPeer}
+      onClick={() => onOpenRelatedTask(primaryPeer)}
       onMouseEnter={() => onHoverLinkSheet?.(`entity:${primaryPeer}`)}
       onMouseLeave={() => onHoverLinkSheet?.(null)}
-      className="flex items-center justify-between gap-2 bg-danger-bg/20 px-3.5 py-2 text-[11.5px] transition-colors"
+      title={fullPathsTitle || primaryPeer}
+      className="group/collision flex w-full items-center justify-between gap-2.5 bg-transparent px-3.5 py-2 text-left text-[11.5px] transition-colors hover:bg-danger-bg/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring)] cursor-pointer"
     >
-      <div className="flex min-w-0 items-center gap-1.5">
-        <span className="shrink-0 font-mono font-bold text-danger-fg">≠</span>
+      <span className="flex min-w-0 flex-1 items-center gap-2">
+        <span
+          aria-hidden="true"
+          className="shrink-0 font-mono text-[11px] font-bold text-danger-fg"
+        >
+          ≠
+        </span>
         <span className="shrink-0 font-mono font-semibold text-foreground">
           {primaryPeer}
         </span>
-        {firstPath &&
-          (hasDiff ? (
-            <button
-              type="button"
-              onClick={() => onOpenDiffSheet({ filePath: firstPath })}
-              title={tr("sheet.caliperOpenInDiff", { path: firstPath })}
-              className="min-w-0 truncate font-mono text-[10.5px] text-muted-foreground underline decoration-border-strong underline-offset-2 hover:text-foreground cursor-pointer"
-            >
-              · {shortFileName(firstPath)}
-              {extraCount}
-            </button>
-          ) : (
-            <span className="min-w-0 truncate font-mono text-[10.5px] text-muted-foreground">
-              · {shortFileName(firstPath)}
-              {extraCount}
-            </span>
-          ))}
-      </div>
-      <div className="flex shrink-0 items-center gap-1">
-        {onOpenPeerDiff && firstPath && (
-          <button
-            type="button"
-            onClick={() => onOpenPeerDiff(primaryPeer, firstPath)}
-            title={tr("sheet.caliperOpenConflictFileInPeerDiff", {
-              path: firstPath,
-              peer: primaryPeer,
-            })}
-            className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-danger-border/60 bg-surface/80 px-1.5 py-0.5 text-[10.5px] font-medium text-danger-fg transition-colors hover:bg-surface cursor-pointer"
+        {firstPath && (
+          <span
+            title={fullPathsTitle}
+            className="min-w-0 truncate font-mono text-[11px] text-muted-foreground transition-colors group-hover/collision:text-foreground-secondary"
           >
-            <FileCode2 className="size-2.5" />
-            {tr("sheet.caliperFile")}
-          </button>
+            {shortFileName(firstPath)}
+            {extraPathsCount}
+            {extraCount}
+          </span>
         )}
-        <button
-          type="button"
-          onClick={() => onOpenRelatedTask(primaryPeer)}
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-md px-1.5 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-surface-subtle cursor-pointer"
-        >
-          {tr("common.open")}
-          <ArrowUpRight className="size-3" />
-        </button>
-      </div>
-    </div>
+      </span>
+      <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground/70 transition-all group-hover/collision:translate-x-0.5 group-hover/collision:-translate-y-0.5 group-hover/collision:text-foreground" />
+    </button>
   );
 }
 
@@ -291,9 +290,12 @@ export function CaliperCollisionsList({
             key={c.id}
             onMouseEnter={() => onHoverLinkSheet?.(`entity:${other}`)}
             onMouseLeave={() => onHoverLinkSheet?.(null)}
-            className="flex items-center justify-between gap-2 py-0.5 text-[11px]"
+            className="flex items-center justify-between gap-2 rounded-md px-1.5 -mx-1.5 py-0.5 text-[11px] transition-colors hover:bg-surface-subtle/60"
           >
-            <span className="min-w-0 truncate text-muted-foreground">
+            <span
+              title={c.sharedPaths.join(", ")}
+              className="min-w-0 truncate text-muted-foreground"
+            >
               <span
                 className={cn(
                   "mr-1.5 font-mono",
@@ -404,7 +406,7 @@ export function CaliperArtifactDock({
   const showResultLauncher = entity.hasDiff && !hasWorkResultContent(entity);
   if (!showResultLauncher && blastRadius.c4Nodes.length === 0) return null;
   return (
-    <div className="flex flex-wrap items-center justify-between gap-2 bg-transparent px-3.5 py-2">
+    <div className="flex flex-wrap items-center justify-between gap-2 bg-transparent px-3.5 py-2 text-xs text-muted-foreground">
       <div className="flex flex-wrap items-center gap-1.5">
         {blastRadius.c4Nodes.length > 0 && (
           <>

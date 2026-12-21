@@ -6,6 +6,7 @@ import type { C4Node } from "@/data/mock-desk-types";
 import { EntityConversation } from "@/features/desk/sheets/entity-conversation";
 import { EntitySheetHeader } from "@/features/desk/sheets/entity-sheet-header";
 import { VernierCaliperBar } from "@/features/desk/sheets/vernier-caliper-bar";
+import { PrimaryCollisionStrip } from "@/features/desk/sheets/vernier-caliper-sections";
 import { LEVEL_COLOR } from "@/lib/color-coding";
 import { getLocale, setLocale } from "@/lib/i18n";
 import { entityStateMeta, type StreamEntity } from "@/lib/stream-items";
@@ -550,14 +551,50 @@ describe("DeskTaskFooter L1 question options and decision buttons", () => {
       setLocale(prevLocale, { persist: false, notifyBridge: false });
     }
 
-    const reviewMutatingHtml = renderToStaticMarkup(
-      React.createElement(
-        DeskTaskFooter,
-        makeFooterArgs(makeEntity({ liveRef: { taskId: "t", requestId: 9, partKey: "R1" } }), { isMutating: true }),
-      ),
-    );
+    const reviewMutatingHtml = renderToStaticMarkup(React.createElement(
+      DeskTaskFooter,
+      makeFooterArgs(makeEntity({ liveRef: { taskId: "t", requestId: 9, partKey: "R1" } }), { isMutating: true }),
+    ));
     expect(reviewMutatingHtml).toContain("Принять R1");
     expect(reviewMutatingHtml).not.toContain("animate-spin");
     expect(reviewMutatingHtml).not.toContain('aria-busy="true"');
+  });
+
+  it("separates red collision card from neutral boundaries, omits merge bar, and makes collision row single-click", () => {
+    const entity = makeEntity({
+      code: "VRN-768", kind: "merge", level: "L4", hasDiff: true,
+      liveRef: { taskId: "task-768", merge: { repo: "vernier", target: "main", sha: "c".repeat(40), mergeMode: "fast_forward", commits: ["c".repeat(40)], tasks: ["VRN-768"], canMerge: true } },
+    });
+    const collision = { id: "c-670", kind: "active_run" as const, aCode: "VRN-768", bCode: "VRN-670", sharedPaths: ["macos/Info.plist"] };
+    const html = renderToStaticMarkup(React.createElement(VernierCaliperBar, {
+      entity, calibration: { status: "drift", vernierOffset: 1, driftCount: 1, pendingCount: 0, axes: [], activeCollisions: [collision], plannedOverlaps: [] },
+      blastRadius: { c4Nodes: [{ id: "macos-shell", label: "macOS Shell", tech: "Swift", layer: "client" }], boundaries: [] },
+      hasSpecOrPlan: true, diffOpen: false, specOpen: false, cleanupWorktree: true,
+      onOpenDiffSheet: () => {}, onOpenSpecSheet: () => {}, onOpenRelatedTask: () => {}, onOpenPeerDiff: () => {},
+    }));
+    expect(html).toContain("flex flex-col gap-2");
+    expect(html).toContain('data-caliper-card="alert"');
+    expect(html).toContain("Коллизия путей");
+    expect(html).toContain("Детали");
+    expect(html).not.toContain("Сверка");
+    expect(html).not.toContain('data-merge-cleanup-worktree="true"');
+    expect(html).not.toContain("fast_forward");
+    expect(html).not.toContain("Удалить worktree и ветку после слияния");
+    const [alertSection, boundariesSection = ""] = html.split("</section>");
+    const [visibleAlertCard] = alertSection.split('<div aria-hidden="true"');
+    expect(visibleAlertCard).toContain('data-collision-row="VRN-670"');
+    expect(visibleAlertCard).toContain("macos/Info.plist");
+    expect(visibleAlertCard).toContain('title="macos/Info.plist"');
+    expect(visibleAlertCard).not.toContain("Файл");
+    expect(visibleAlertCard).not.toContain("Открыть");
+    expect(alertSection).not.toContain("macos-shell");
+    expect(boundariesSection).toContain('data-caliper-boundaries="true"');
+    expect(boundariesSection).toContain("Границы");
+    expect(boundariesSection).toContain('data-passport-link="c4:macos-shell"');
+    expect(boundariesSection).not.toContain("border-danger-border");
+    expect(boundariesSection).not.toContain("bg-danger-bg");
+    const opened: string[] = [];
+    (PrimaryCollisionStrip({ primaryCollision: collision, primaryPeer: "VRN-670", activeCollisionCount: 1, onOpenRelatedTask: (c) => opened.push(c) }).props as { onClick: () => void }).onClick();
+    expect(opened).toEqual(["VRN-670"]);
   });
 });
