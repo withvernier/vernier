@@ -1,8 +1,8 @@
 # Как работает vrn agent в Vernier
 
-Разработчик отвечает в почте. Агент получает JSON, читает текущую задачу и публикует запросы. Процесс агента можно остановить и продолжить из другой сессии. Письма и решения хранятся в PostgreSQL запущенного клиента.
+Оператор принимает решения в **Sliding Desk** (`vrn-desk`). Агент получает JSON, читает текущую задачу и публикует запросы. Процесс агента можно остановить и продолжить из другой сессии. Состояние задач, карточки и решения хранятся в PostgreSQL запущенного экземпляра `vrn-desk`.
 
-Ссылки относятся к экземпляру, из которого получены номера. В рабочей почте проекта на `http://127.0.0.1:8791/` поддерживаются хэш-якоря `#msg-N` (сообщение в треде), `#task-N` (карточка по номеру задачи), `#review-N` (конкретная версия плана или результата) и `#day` (сводка «Сегодня»), а также прямые deep-link адреса `?open=<node>` модели универсального входа Sliding Desk ([ADR-0015](adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md)) — например, `?open=c4:desk`, `?open=adr:ADR-0014`, `?open=spec:mail`, `?open=entity:VRN-259`, `?open=diff:VRN-280`, открывающие нужную вершину графа первым листом-якорем. Карточка появляется сразу после принятия предложения. Для решения A2 или A3 давайте точный адрес запроса из `next`. Переход между письмами, задачей и слиянием не меняет решений.
+Ссылки относятся к экземпляру, из которого получены номера. В рабочем интерфейсе Sliding Desk на `http://127.0.0.1:8791/` поддерживаются хэш-якоря `#msg-N` (сообщение в треде), `#task-N` (карточка по номеру задачи), `#review-N` (конкретная версия плана или результата) и `#day` (сводка «Сегодня»), а также прямые deep-link адреса `?open=<node>` модели универсального входа Sliding Desk ([ADR-0015](adr/ADR-0015-entry-agnostic-sliding-desk-and-dual-lens-graph.md)) — например, `?open=c4:desk`, `?open=adr:ADR-0014`, `?open=spec:mail`, `?open=entity:VRN-259`, `?open=diff:VRN-280`, открывающие нужную вершину графа первым листом-якорем. Карточка появляется сразу после принятия предложения. Для решения A2 или A3 давайте точный адрес запроса из `next`. Переход между тредом, задачей и слиянием не меняет решений.
 
 Используйте единый бинарник `vrn` (устанавливается в `~/.local/bin/vrn` через `./bin/vrn setup --install-bin`) или локальный `./bin/vrn` из корня Vernier. Сценарий `./start.command` собирает оба бинарника Vernier: корневой `go build -o bin/vrn ./cmd/vrn` (операторские команды `vrn` + скрытый `vrn hook` + поддерево `vrn agent`) и переходный алиас `go build -o bin/vrn-agent ./cmd/vrn-agent` (только непривилегированное поддерево `agent`).
 
@@ -47,6 +47,8 @@
 | Решение по версии 9 | `wait -request 9 -timeout 2m` | Решение по конкретному запросу плана или результата. |
 
 Ожидание ограничено по времени. При таймауте перечитайте состояние. Для следующего запуска сохраняйте имя потребителя. Команда `context` не запускает сеанс, не вызывает `ack` и показывает не более 12 доступных писем. Для поиска добавьте `--search "формат даты"`. Подсказки встроенного PG17 RAG не заменяют снимок в `review`.
+
+Для эффективного **prompt prefix caching** ([ADR-0039](adr/ADR-0039-cache-aware-context-prefix.md), `internal/agentcli/contextpack/prefix_cache.go`) `vrn agent context` упорядочивает материалы в канонической последовательности секций: `architecture -> adrs -> specs -> code_outline -> task_state -> dynamic_tail`, где стабильный кэшируемый префикс всегда предшествует динамическому хвосту и сопровождается метаданными `PromptPrefixCacheMeta` (`stable_prefix_sha`, `stable_prefix_ratio`, `section_order`).
 
 [Схема восстановления](../output/pdf/vernier-work-context.pdf) | [Пример изменения Excel](diagrams/atlas.html#s8)
 
@@ -338,13 +340,14 @@ vrn agent wait -request 10 -timeout 2m
 | `plan ... -path dir/ -input VRN-M:R1 -check SCENARIO` | Версия плана с путями (каталоги строго с завершающим `/`; широкие каталоги возвращают неблокирующее предупреждение `warnings`), версионными входами и обязательными проверками |
 | `check VRN-N -rev N -check ID (-pass \| -fail)` | Запись исхода обязательной проверки с опциональным `-digest` |
 | `submit ... -evidence FILE.json\|-` | Передача доказательств проверки сценариев вместе с результатом части |
-| `evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-scenario NAME] -cmd "<cmd>" [...]` / `evaluate -base BASE [-ref HEAD] -pkg PKG -test TEST [-runner go\|bun\|junit] [-cmd "<cmd>"] [-scenario NAME]` | Изолированный read-only прогон проверок во временном detached worktree по точному `tree_sha` (с опциональным `-compare-base`) или добровольное двухверсионное сравнение одного именованного теста (Go, Bun или JUnit XML) на BASE и HEAD |
+| `evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base BASE]] [-mutate [-mutate-base REF] [-mutate-max 16] [-mutate-min-score 0]] [-scenario NAME] -cmd "<cmd>" [...]` / `evaluate -base BASE [-ref HEAD] -pkg PKG -test TEST [-runner go\|bun\|junit] [-cmd "<cmd>"] [-scenario NAME]` | Изолированный read-only прогон проверок во временном detached worktree по точному `tree_sha` (с опциональным `-compare-base` и fail-closed diff-scoped мутационным гейтом `-mutate`, [ADR-0036](adr/ADR-0036-diff-scoped-mutation-gate.md)) или добровольное двухверсионное сравнение одного именованного теста (Go, Bun или JUnit XML) на BASE и HEAD |
+| `ask VRN-N -rev N -title TEXT -body TEXT -option A -option B [-reason spec_test_conflict]` / `friction VRN-N -category spec_test_conflict -summary TEXT` | Уточнение A1 и blameless Escape Hatch по [ADR-0033](adr/ADR-0033-a0-oracle-and-escape-hatch.md) при конфликте между спецификацией OpenSpec, автотестом и требованием задачи (`A0-as-Oracle`) |
 | `consult VRN-N` и `handoff offer\|accept\|decline\|cancel` | Read-only консультация без прав записи и атомарная передача активного запуска |
 | `wave spawn\|status` | Монотонное Progent-сужение `allowed_paths` родительского запуска в попарно непересекающиеся worktree-воркеры (`--parent-run ID --workers JSON\|--workers-file PATH`) и мониторинг волны (`wave status <wave_id>`) с lineage-scoped IFC taint |
 | `merge-sync` | Безопасная синхронизация worktree после `request_sync` при конфликте 3-way слияния |
 | `worktree audit` | Read-only аудит рабочих копий Git (очистка `-prune` доступна только оператору `vrn worktree`) |
 | `test-guard [-worktree \| -base SHA -head SHA]` | Многоязычный AST-guard ослабления тестов (`gotreesitter` + A3 waiver) с блоком `remediation` |
-| `arch check [-reflexion [-strict]] [-erosion]` и `spec validate [CHANGE]` | Проверка C4/OpenSpec/ADR, многосигнального `Reflexion` и эрозии архитектуры со структурированным блоком `remediation` |
+| `arch check [-reflexion [-strict]] [-erosion]` и `spec validate [CHANGE]` | Проверка C4/OpenSpec/ADR, многосигнального `Reflexion`, бюджета эрозии (`max_file_lines`, `max_func_lines`, `max_nesting`, `max_cognitive_complexity`, `DualContourSummary`, [ADR-0037](adr/ADR-0037-dual-contour-arch-antifragmentation.md)) и проверяемых инвариантов `INV-*` (`invariants: 16`, [ADR-0044](adr/ADR-0044-openspec-invariants-and-holdout-checks.md)) со структурированным блоком `remediation` |
 | `vrn hook -harness agy\|codex\|git -event ...` | 5-событийный контур политик IDE (строгий protojson `agy`, `codex`, fail-closed защита несвязанного `main`, периметр `.git/hooks/*`, `TrajectoryTracker`, `Stop-gate` с `Reflexion`) и локальные Git-хуки (`pre_commit`, `pre_push`) |
 
 ### Компактный режим `brief --ready`, подсказка `unblock_hint` и предупреждения `plan`
@@ -393,13 +396,18 @@ vrn agent evaluate -ref HEAD -timeout 2m \
 # Сравнение кода возврата команды между BASE и HEAD без ослабления вердикта HEAD:
 vrn agent evaluate -ref HEAD -compare-base -base main -timeout 2m \
   -cmd "bun test ./web/test/stream-contracts.test.ts"
+
+# Diff-scoped мутационный гейт (ADR-0036, fail-closed при incomplete или mutation_score < порога):
+vrn agent evaluate -ref HEAD -mutate -mutate-base main -mutate-max 16 -mutate-min-score 0.75 \
+  -cmd "go test ./internal/eval/..."
 ```
 
 1. Резолвит `-ref` в точные `commit_sha` и `tree_sha` и разворачивает изолированный detached worktree слот вне рабочего каталога.
 2. Последовательно выполняет все `-cmd` с ограничением `-timeout` и обрезкой вывода до последних 8 КиБ на команду.
 3. Проверяет инвариант неизменности дерева: если любая команда модифицировала или создала файлы в worktree, отчёт возвращает `passed: false`, `dirty_after_eval: true` и список `dirty_files`, а команда завершается ненулевым кодом.
 4. При `-compare-base` (опционально с `-base BASE`, несовместим с `-pkg`/`-test`/`-runner`) сравнивает код возврата команд между `BASE` и `HEAD` с TTL-кэшированием по `(repo, base_sha, cmd)` и заполняет `baseline_compare` (`base_sha`, `base_exit_code`, `head_exit_code`, `preexisting_base_failure`, `cached`). Провал на `BASE` не отменяет провал `HEAD`: при `passed: false` команда по-прежнему завершается ошибкой.
-5. Вычисляет детерминированную контрольную сумму доказательства `evidence_sha256` (связанную с `bootstrap` и `facts`), удаляет/освобождает временное дерево и при вызове из активного запуска с `passed: true`, `dirty_after_eval: false` регистрирует `check-outcome` (`outcome_recorded: true`).
+5. При `-mutate` (опционально `-mutate-base REF`, по умолчанию `HEAD~1`; `-mutate-max 16`; `-mutate-min-score 0`, диапазон `[0, 1]`; [ADR-0036](adr/ADR-0036-diff-scoped-mutation-gate.md)) применяет детерминированные AST-мутации (`rel_op`, `bool_op`, `bool_lit`, `boundary`) к изменённым строкам Go-файлов и заполняет `mutation` (`mutants_generated`, `mutants_killed`, `mutants_survived`, `mutation_score`, `incomplete`, `findings`). Гейт работает **fail-closed**: при таймауте/пропуске мутантов, ошибке сборки всех мутантов (`incomplete: true`) или `mutation_score < -mutate-min-score` возвращается `passed: false`.
+6. Вычисляет детерминированную контрольную сумму доказательства `evidence_sha256` (связанную с `bootstrap` и `facts`), удаляет/освобождает временное дерево и при вызове из активного запуска с `passed: true`, `dirty_after_eval: false` регистрирует `check-outcome` (`outcome_recorded: true`).
 
 #### Регрессионный режим сравнения одного теста на BASE и HEAD (Go, Bun, JUnit XML)
 
@@ -486,12 +494,15 @@ worktree:
 
 Агент опирается на `rule_id`, `allowed_boundary`, `remediation_hint` и `next_cmd`, чтобы устранить нарушение без догадок и повторно прогнать сенсор.
 
-### EARS-линтер проверяемости требований и локальные usage-спеки зависимостей
+### EARS-линтер, инварианты `INV-*`, `max_cognitive_complexity` и usage-спеки
 
-1. **EARS-линтер в `vrn agent spec validate`** (`internal/openspec/ears.go`): при проверке базовых спецификаций (`openspec/specs/*/spec.md`) и черновиков изменений (`openspec/changes/*/specs/*/spec.md`) валидатор дополнительно проверяет проверяемость требований и клауз `WHEN`/`THEN`:
+1. **EARS-линтер и инварианты `INV-*` в `vrn agent spec validate`** (`internal/openspec/ears.go`, `internal/openspec/invariants.go`, [ADR-0044](adr/ADR-0044-openspec-invariants-and-holdout-checks.md)): при проверке базовых спецификаций (`openspec/specs/*/spec.md`) и черновиков изменений (`openspec/changes/*/specs/*/spec.md`) валидатор:
    - Блокирует (`error`) непроверяемые расплывчатые формулировки и заглушки (`spec.ears-vague-term`: например, `TBD`, `и т.д.`, `как правило`, `при необходимости`, `user-friendly`, `работать быстро` без измеримого порога), пустые/тривиальные клаузы `WHEN`/`THEN` (`spec.ears-empty-clause`) и требования без конкретного наблюдаемого предиката (`spec.ears-trivial-requirement`), возвращая структурированный `remediation`.
    - Формулировки с конкретным измеримым порогом (например, `<= 200ms`, `99.9%`) и фрагменты в инлайн-коде (`` `...` ``) не вызывают ложных срабатываний; советы по дроблению составных требований (`spec.ears-compound-requirement`) и слабой модальности (`spec.ears-weak-modal`) имеют уровень `warning` и не ломают существующий каталог.
-2. **Локальные usage-спеки в `vrn agent context`** (`internal/openspec/usage.go`, `internal/agentcli/contextpack/context_materials.go`):
+   - Парсит и валидирует блоки `### Invariant: INV-NNN <title>` (`ValidateCatalogInvariants`): проверяет уникальность идентификаторов (`duplicate_invariant_id`), наличие привязки `- Test:` / `- Property:` / `- Verification:` (`missing_invariant_verification`) и существование указанных путей репозитория (`invariant_verification_missing_path`), выводя счётчик `invariants` (в каталоге Vernier — `invariants: 16`, `INV-001..INV-016`).
+2. **Когнитивная сложность и двухконтурная эрозия в `vrn agent arch check -erosion`** (`internal/openspec/erosion/dual_contour.go`, [ADR-0037](adr/ADR-0037-dual-contour-arch-antifragmentation.md)): помимо лимитов `max_file_lines`, `max_func_lines`, `max_nesting` и `max_clone_ratio`, сенсор контролирует порог `max_cognitive_complexity` из `.vernier/policy.yaml` (для Vernier — `60`, факт `58`) и возвращает неблокирующий отчёт `dual_contour` (`DualContourSummary`: `agent_risk` и `human_risk` против чрезмерной фрагментации микро-файлов).
+3. **Протокол `A0-as-Oracle` и Escape Hatch (`ADR-0033`)**: при конфликте между спецификацией OpenSpec, существующим тестом и требованием задачи запрещено ослаблять тесты или вставлять обходы в продакшен-код (`AnalyzeProdDiff` в `test-guard` блокирует `prod_exit_call`, `prod_test_env_check`, `prod_literal_overlap`). Остановите правки и эскалируйте конфликт через `vrn agent ask VRN-N -rev N -reason spec_test_conflict ...`, а при системном расхождении зафиксируйте его через `vrn agent friction VRN-N -category spec_test_conflict -summary "..."`.
+4. **Локальные usage-спеки в `vrn agent context`** (`internal/openspec/usage.go`, `internal/agentcli/contextpack/context_materials.go`):
    - Для выбранных C4-компонентов задачи (`materials.components`) в раздел `materials.usage_specs` автоматически подгружаются релевантные локальные usage-спеки ключевых зависимостей: встроенные `Huma v2` (`desk`), `sqlc` (`desk`, `model`), `React 19` (`ui-desk`) и `Tailwind v4` (`ui-desk`), а также проектные файлы `openspec/usage/<slug>.md` (с YAML frontmatter `dependency`, `version`, `components`, `summary`).
    - Проектные файлы `openspec/usage/<slug>.md` проверяются при `spec validate` на существование указанных C4-компонентов и при совпадении `id` перекрывают встроенные шаблоны (`source: "repo"` vs `source: "builtin"`).
 
