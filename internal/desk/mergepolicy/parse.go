@@ -18,12 +18,16 @@ type Check struct {
 	Command        string   `json:"command" yaml:"command"`
 	AcceptVerified bool     `json:"accept_verified_scenarios" yaml:"accept_verified_scenarios,omitempty"`
 	Paths          []string `json:"paths,omitempty" yaml:"paths,omitempty"`
+	Holdout        bool     `json:"holdout,omitempty" yaml:"holdout,omitempty"`
+	Canary         bool     `json:"canary,omitempty" yaml:"canary,omitempty"`
+	ProtectedPaths []string `json:"protected_paths,omitempty" yaml:"protected_paths,omitempty"`
 }
 
 // MatchesPaths reports whether the check applies to changedFiles.
+// Holdout and canary checks always apply regardless of Paths.
 // Rules without Paths always apply; empty or unknown changedFiles fail closed.
 func (c Check) MatchesPaths(changedFiles []string) bool {
-	if len(c.Paths) == 0 {
+	if c.Holdout || c.Canary || len(c.Paths) == 0 {
 		return true
 	}
 	files := normalizeChangedFiles(changedFiles)
@@ -122,38 +126,10 @@ func parseCheck(name string, value json.RawMessage) (Check, error) {
 	}
 	var check Check
 	if value[0] == '{' {
-		if name == "*" {
-			var raw struct {
-				Command        string          `json:"command"`
-				AcceptVerified bool            `json:"accept_verified_scenarios"`
-				Paths          json.RawMessage `json:"paths"`
-			}
-			if decodeStrict(value, &raw) != nil {
-				return Check{}, errInvalid
-			}
-			check.Command = raw.Command
-			check.AcceptVerified = raw.AcceptVerified
-			if len(raw.Paths) > 0 {
-				paths, err := parseCheckPaths(raw.Paths)
-				if err != nil {
-					return Check{}, err
-				}
-				check.Paths = paths
-			}
-		} else {
-			var raw struct {
-				Command string          `json:"command"`
-				Paths   json.RawMessage `json:"paths"`
-			}
-			if decodeStrict(value, &raw) != nil || len(raw.Paths) == 0 {
-				return Check{}, errInvalid
-			}
-			paths, err := parseCheckPaths(raw.Paths)
-			if err != nil {
-				return Check{}, err
-			}
-			check.Command = raw.Command
-			check.Paths = paths
+		var err error
+		check, err = parseObjectCheck(name, value)
+		if err != nil {
+			return Check{}, err
 		}
 	} else if json.Unmarshal(value, &check.Command) != nil {
 		return Check{}, errInvalid
@@ -161,6 +137,64 @@ func parseCheck(name string, value json.RawMessage) (Check, error) {
 	check.Command = strings.TrimSpace(check.Command)
 	if !validCommand(check.Command) {
 		return Check{}, errInvalid
+	}
+	return check, nil
+}
+
+func parseObjectCheck(name string, value json.RawMessage) (Check, error) {
+	var check Check
+	var rawPaths, rawProtected json.RawMessage
+	if name == "*" {
+		var raw struct {
+			Command        string          `json:"command"`
+			AcceptVerified bool            `json:"accept_verified_scenarios"`
+			Paths          json.RawMessage `json:"paths"`
+			Holdout        bool            `json:"holdout"`
+			Canary         bool            `json:"canary"`
+			ProtectedPaths json.RawMessage `json:"protected_paths"`
+		}
+		if decodeStrict(value, &raw) != nil {
+			return Check{}, errInvalid
+		}
+		check.Command = raw.Command
+		check.AcceptVerified = raw.AcceptVerified
+		check.Holdout = raw.Holdout
+		check.Canary = raw.Canary
+		rawPaths = raw.Paths
+		rawProtected = raw.ProtectedPaths
+	} else {
+		var raw struct {
+			Command        string          `json:"command"`
+			Paths          json.RawMessage `json:"paths"`
+			Holdout        bool            `json:"holdout"`
+			Canary         bool            `json:"canary"`
+			ProtectedPaths json.RawMessage `json:"protected_paths"`
+		}
+		if decodeStrict(value, &raw) != nil {
+			return Check{}, errInvalid
+		}
+		if len(raw.Paths) == 0 && !raw.Holdout && !raw.Canary && len(raw.ProtectedPaths) == 0 {
+			return Check{}, errInvalid
+		}
+		check.Command = raw.Command
+		check.Holdout = raw.Holdout
+		check.Canary = raw.Canary
+		rawPaths = raw.Paths
+		rawProtected = raw.ProtectedPaths
+	}
+	if len(rawPaths) > 0 {
+		paths, err := parseCheckPaths(rawPaths)
+		if err != nil {
+			return Check{}, err
+		}
+		check.Paths = paths
+	}
+	if len(rawProtected) > 0 {
+		protected, err := parseCheckPaths(rawProtected)
+		if err != nil {
+			return Check{}, err
+		}
+		check.ProtectedPaths = protected
 	}
 	return check, nil
 }

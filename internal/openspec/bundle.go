@@ -255,6 +255,7 @@ func (b *Bundle) Validate(task string) error {
 	var arch Architecture
 	var hasManifest, hasProposal bool
 	decisions := map[string]ADR{}
+	specBodies := map[string]string{}
 	var deltas []string
 	last := ""
 	for _, f := range b.Files {
@@ -291,7 +292,12 @@ func (b *Bundle) Validate(task string) error {
 				return err
 			}
 			deltas = append(deltas, cap)
+			specBodies[f.Path] = f.Body
 		}
+	}
+	if _, issues := ValidateInvariants(specBodies); len(issues) > 0 {
+		issue := issues[0]
+		return fmt.Errorf("%s:%d: invariant %s [%s]: %s", issue.Spec, issue.Line, issue.ID, issue.Code, issue.Message)
 	}
 	if !hasManifest || !hasProposal || p.Task != task || len(deltas) == 0 || len(decisions) != len(p.ADRs) {
 		return fmt.Errorf("ожидались %s, предложение для %s, требования и все указанные ADR", manifest, task)
