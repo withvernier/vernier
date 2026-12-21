@@ -7,7 +7,6 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import {
-  type ActivityFrictionInput,
   type ActivityRangePreset,
   type ActivityTimelineInput,
   type ActivityTimelineKPI,
@@ -19,14 +18,20 @@ import {
 } from "@/lib/activity-timeline";
 import { useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
+import type { RealityGraph } from "@/lib/reality-graph";
+import type { StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { TodayShiftChart } from "./today-shift-chart";
+import { type FrictionTaskDraft, TodayShiftFriction } from "./today-shift-friction";
 import { TodayShiftOversight } from "./today-shift-oversight";
 
 export interface TodayShiftOverlayProps {
   isLive: boolean;
   onClose: () => void;
   onOpenEntity: (code: string) => void;
+  entities?: readonly StreamEntity[];
+  realityGraph?: RealityGraph;
+  onCreateFrictionTask?: (draft: FrictionTaskDraft) => void;
 }
 
 const DEMO_ANCHOR_TS = 1_745_000_000;
@@ -174,89 +179,84 @@ function HourlyDeliveryCard(props: { rows: readonly HourlyDeliveryRow[]; onSelec
   );
 }
 
-function frictionBadgeVariant(kind: string): "danger" | "warning" | "info" | "neutral" {
-  if (kind === "failed_run" || kind === "test_guard") return "danger";
-  if (kind === "return" || kind === "waiver") return "warning";
-  if (kind === "pending_review") return "info";
-  return "neutral";
-}
-
-function ShiftFrictionCard(props: { friction: ActivityFrictionInput; onSelectTask: (code: string) => void }) {
-  const { friction, onSelectTask } = props;
+function TodayShiftBody(props: {
+  isLive: boolean;
+  isLoading: boolean;
+  isError: boolean;
+  onRetry: () => void;
+  normalizedData: ActivityTimelineInput | null;
+  displayModel: ReturnType<typeof buildActivityTimeline> | null;
+  oversight: ActivityTimelineOversight | undefined;
+  preset: ActivityRangePreset;
+  onSelectPreset: (next: ActivityRangePreset) => void;
+  onSelectTask: (taskKey: string) => void;
+  entities?: readonly StreamEntity[];
+  realityGraph?: RealityGraph;
+  onCreateFrictionTask?: (draft: FrictionTaskDraft) => void;
+}) {
+  const {
+    isLive, isLoading, isError, onRetry, normalizedData, displayModel,
+    oversight, preset, onSelectPreset, onSelectTask, entities, realityGraph, onCreateFrictionTask,
+  } = props;
   const tr = useT();
-  const labelFor = (kind: string) => {
-    switch (kind) {
-      case "return": return tr("today.shift.frictionReturns");
-      case "failed_run": return tr("today.shift.frictionFailedRuns");
-      case "test_guard": return tr("today.shift.frictionTestGuard");
-      case "waiver": return tr("today.shift.frictionWaivers");
-      case "pending_review": return tr("today.shift.frictionPendingReviews");
-      default: return kind;
-    }
-  };
-  const counters = [
-    { label: tr("today.shift.frictionReturns"), value: friction.returns },
-    { label: tr("today.shift.frictionFailedRuns"), value: friction.failed_runs },
-    { label: tr("today.shift.frictionTestGuard"), value: friction.test_guard_fails },
-    { label: tr("today.shift.frictionPendingReviews"), value: friction.pending_reviews },
-  ];
+  const isEmptyShift =
+    isLive && normalizedData !== null && normalizedData.runs.length === 0 && normalizedData.commits.length === 0;
+
+  if (isLive && isLoading && !normalizedData) {
+    return (
+      <div className="flex min-h-[260px] items-center justify-center rounded-2xl border border-border-subtle bg-surface/80 text-[12.5px] text-muted-foreground">
+        {tr("today.shift.loading")}
+      </div>
+    );
+  }
+  if (isLive && isError && !normalizedData) {
+    return (
+      <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-2xl border border-danger-border bg-surface/90 p-6 text-center">
+        <AlertTriangle className="size-5 text-danger-fg" />
+        <div className="text-[13.5px] font-medium text-foreground">{tr("today.shift.errorTitle")}</div>
+        <Button variant="outline" size="xs" onClick={onRetry}>{tr("today.shift.retry")}</Button>
+      </div>
+    );
+  }
+  if (!normalizedData || !displayModel) return null;
 
   return (
-    <section data-today-friction-card="true" className="rounded-2xl border border-border-subtle bg-surface/90 p-4">
-      <div className="mb-3 flex items-center justify-between gap-2">
-        <h3 className="text-[13.5px] font-semibold tracking-tight text-foreground">{tr("today.shift.frictionTitle")}</h3>
-        <Badge variant={friction.total_events > 0 ? "warning" : "success"} mono className="text-[11px]">{friction.total_events}</Badge>
-      </div>
-      <div className="grid grid-cols-2 gap-2 text-[11.5px]">
-        {counters.map((c) => (
-          <div key={c.label} className="flex items-center justify-between rounded-lg border border-border-subtle bg-surface-subtle/60 px-2.5 py-1.5">
-            <span className="text-muted-foreground">{c.label}</span>
-            <span className="font-mono font-semibold text-foreground">{c.value}</span>
-          </div>
-        ))}
-      </div>
-      {friction.waivers > 0 && (
-        <div className="mt-2 flex items-center justify-between rounded-lg border border-border-subtle bg-surface-subtle/60 px-2.5 py-1.5 text-[11.5px]">
-          <span className="text-muted-foreground">{tr("today.shift.frictionWaivers")}</span>
-          <span className="font-mono font-semibold text-foreground">{friction.waivers}</span>
+    <div className="space-y-4">
+      <ShiftKpiRow kpi={displayModel.kpi} />
+      <TodayShiftChart
+        data={normalizedData} model={displayModel} preset={preset}
+        onSelectPreset={onSelectPreset} onSelectTask={onSelectTask}
+      />
+      <TodayShiftOversight oversight={oversight} />
+      {isEmptyShift && (
+        <div className="rounded-2xl border border-border-subtle bg-surface/85 px-5 py-6 text-center">
+          <div className="text-[13.5px] font-semibold text-foreground">{tr("today.shift.emptyTitle")}</div>
+          <p className="mt-1 text-[12px] text-muted-foreground">{tr("today.shift.emptyDesc")}</p>
         </div>
       )}
-      {friction.items.length === 0 ? (
-        <p className="mt-3 text-[12px] text-muted-foreground">{tr("today.shift.frictionClean")}</p>
-      ) : (
-        <ul className="mt-3 space-y-1.5">
-          {friction.items.slice(0, 8).map((item, idx) => (
-            <li key={`${item.kind}-${item.task}-${item.ts}-${idx}`} className="flex items-start justify-between gap-2 rounded-lg border border-border-subtle/70 bg-surface-subtle/40 px-2.5 py-1.5 text-[11.5px]">
-              <div className="min-w-0 flex-1">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant={frictionBadgeVariant(item.kind)} className="text-[10px]">{labelFor(item.kind)}</Badge>
-                  {item.task && (
-                    <button type="button" onClick={() => onSelectTask(item.task)} className="font-mono text-[11px] font-semibold text-info-fg hover:underline cursor-pointer">
-                      {item.task}{item.part ? ` ${item.part}` : ""}
-                    </button>
-                  )}
-                </div>
-                {item.summary && item.summary !== item.kind && (
-                  <div className="mt-0.5 line-clamp-2 text-[11px] text-muted-foreground">{item.summary}</div>
-                )}
-              </div>
-              <span className="shrink-0 font-mono text-[10.5px] text-muted-foreground">{formatClockHM(item.ts)}</span>
-            </li>
-          ))}
-          {friction.items.length > 8 && (
-            <li className="pt-0.5">
-              <Badge variant="neutral" mono className="text-[10px]">
-                +{friction.items.length - 8}
-              </Badge>
-            </li>
-          )}
-        </ul>
-      )}
-    </section>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
+        <HourlyDeliveryCard rows={displayModel.hourlyRows} onSelectTask={onSelectTask} />
+        <TodayShiftFriction
+          friction={normalizedData.friction}
+          isLive={isLive}
+          entities={entities}
+          realityGraph={realityGraph}
+          onSelectTask={onSelectTask}
+          onCreateFrictionTask={onCreateFrictionTask}
+        />
+      </div>
+    </div>
   );
 }
 
-export function TodayShiftOverlay({ isLive, onClose, onOpenEntity }: TodayShiftOverlayProps) {
+export function TodayShiftOverlay({
+  isLive,
+  onClose,
+  onOpenEntity,
+  entities,
+  realityGraph,
+  onCreateFrictionTask,
+}: TodayShiftOverlayProps) {
   const tr = useT();
   const [windowKey, setWindowKey] = React.useState<ActivityWindowKey>("12h");
   const [preset, setPreset] = React.useState<ActivityRangePreset>("12h");
@@ -305,7 +305,16 @@ export function TodayShiftOverlay({ isLive, onClose, onOpenEntity }: TodayShiftO
     onOpenEntity(clean);
   }, [onClose, onOpenEntity]);
 
-  const isEmptyShift = isLive && normalizedData !== null && normalizedData.runs.length === 0 && normalizedData.commits.length === 0;
+  const handleCreateFrictionTask = React.useMemo(
+    () =>
+      onCreateFrictionTask
+        ? (draft: FrictionTaskDraft) => {
+            onClose();
+            onCreateFrictionTask(draft);
+          }
+        : undefined,
+    [onClose, onCreateFrictionTask],
+  );
 
   return (
     <motion.div
@@ -332,33 +341,21 @@ export function TodayShiftOverlay({ isLive, onClose, onOpenEntity }: TodayShiftO
       />
 
       <ScrollFade className="min-h-0 flex-1 overflow-y-auto no-scrollbar px-1 py-1 pb-8">
-        {isLive && query.isLoading && !normalizedData ? (
-          <div className="flex min-h-[260px] items-center justify-center rounded-2xl border border-border-subtle bg-surface/80 text-[12.5px] text-muted-foreground">
-            {tr("today.shift.loading")}
-          </div>
-        ) : isLive && query.isError && !normalizedData ? (
-          <div className="flex min-h-[220px] flex-col items-center justify-center gap-3 rounded-2xl border border-danger-border bg-surface/90 p-6 text-center">
-            <AlertTriangle className="size-5 text-danger-fg" />
-            <div className="text-[13.5px] font-medium text-foreground">{tr("today.shift.errorTitle")}</div>
-            <Button variant="outline" size="xs" onClick={() => void query.refetch()}>{tr("today.shift.retry")}</Button>
-          </div>
-        ) : normalizedData && displayModel ? (
-          <div className="space-y-4">
-            <ShiftKpiRow kpi={displayModel.kpi} />
-            <TodayShiftChart data={normalizedData} model={displayModel} preset={preset} onSelectPreset={handleSelectPreset} onSelectTask={handleSelectTask} />
-            <TodayShiftOversight oversight={oversight} />
-            {isEmptyShift && (
-              <div className="rounded-2xl border border-border-subtle bg-surface/85 px-5 py-6 text-center">
-                <div className="text-[13.5px] font-semibold text-foreground">{tr("today.shift.emptyTitle")}</div>
-                <p className="mt-1 text-[12px] text-muted-foreground">{tr("today.shift.emptyDesc")}</p>
-              </div>
-            )}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(0,1fr)]">
-              <HourlyDeliveryCard rows={displayModel.hourlyRows} onSelectTask={handleSelectTask} />
-              <ShiftFrictionCard friction={normalizedData.friction} onSelectTask={handleSelectTask} />
-            </div>
-          </div>
-        ) : null}
+        <TodayShiftBody
+          isLive={isLive}
+          isLoading={query.isLoading}
+          isError={query.isError}
+          onRetry={() => void query.refetch()}
+          normalizedData={normalizedData}
+          displayModel={displayModel}
+          oversight={oversight}
+          preset={preset}
+          onSelectPreset={handleSelectPreset}
+          onSelectTask={handleSelectTask}
+          entities={entities}
+          realityGraph={realityGraph}
+          onCreateFrictionTask={handleCreateFrictionTask}
+        />
       </ScrollFade>
     </motion.div>
   );

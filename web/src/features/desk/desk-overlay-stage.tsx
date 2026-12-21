@@ -4,6 +4,7 @@ import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import type { ChatSettingsSection } from "@/features/coordinator/chat-settings-drawer";
 import { ExposeOverlay } from "@/features/desk/expose-overlay";
 import type { DeskSheet } from "@/features/desk/sliding-desk";
+import type { FrictionTaskDraft } from "@/features/desk/today-shift-friction";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import { OVERLAY_BACKDROP_VARIANTS, OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
@@ -171,6 +172,7 @@ export interface DeskOverlayStageProps {
   onOpenDocFromOverlay: (docQuery: string) => void;
   onSwitchToThreads: () => void;
   onRefresh: () => void;
+  onCreateFrictionTask?: (draft: FrictionTaskDraft) => void;
   chiefChatDraft?: string;
   onChiefChatDraftChange?: (next: string) => void;
 }
@@ -200,7 +202,8 @@ function renderOverlayContent(
     mode, onClose, sheets, focusedSheetId, entities, docs, openDocIds,
     isLive, realityGraph,
     onFocusSheet, onCloseSheet, onReorderSheet, onSelectGraphNode,
-    onOpenEntityFromOverlay, onOpenDocFromOverlay, chiefChatDraft, onChiefChatDraftChange,
+    onOpenEntityFromOverlay, onOpenDocFromOverlay, onCreateFrictionTask,
+    chiefChatDraft, onChiefChatDraftChange,
   } = props;
 
   if (mode.kind === "expose") {
@@ -215,7 +218,14 @@ function renderOverlayContent(
   if (mode.kind === "today") {
     return (
       <React.Suspense fallback={<OverlayLoadingFallback label={tr("today.shift.loading")} />}>
-        <LazyTodayShiftOverlay isLive={isLive} onClose={onClose} onOpenEntity={onOpenEntityFromOverlay} />
+        <LazyTodayShiftOverlay
+          isLive={isLive}
+          onClose={onClose}
+          onOpenEntity={onOpenEntityFromOverlay}
+          entities={entities}
+          realityGraph={realityGraph}
+          onCreateFrictionTask={onCreateFrictionTask}
+        />
       </React.Suspense>
     );
   }
