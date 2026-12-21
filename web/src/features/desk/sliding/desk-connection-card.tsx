@@ -87,31 +87,124 @@ export function formatQuietRole(
   return cleaned;
 }
 
+const CARD_SURFACE_CLASS = {
+  danger:
+    "border-danger-border/75 bg-danger-bg/30 hover:border-danger-fg/60 hover:bg-danger-bg/50",
+  warning:
+    "border-warning-border/75 bg-warning-bg/25 hover:border-warning-fg/60 hover:bg-warning-bg/45",
+  c4: "border-c4-border/70 bg-surface/94 hover:border-c4-bar/70 hover:bg-surface",
+  success:
+    "border-success-border/70 bg-surface/94 hover:border-success-fg/55 hover:bg-surface",
+  default:
+    "border-border/85 bg-surface/94 hover:border-border-strong hover:bg-surface",
+} as const;
+
+const BADGE_TONE_CLASS = {
+  danger: "bg-danger-fg/12 text-danger-fg",
+  warning: "bg-warning-bg text-warning-fg",
+  c4: "bg-c4-bg text-c4-fg",
+  success: "bg-success-fg/10 text-success-fg",
+  l1: "bg-l1-bg text-l1-fg",
+  l2: "bg-l2-bg text-l2-fg",
+  default: "bg-surface-subtle text-foreground-secondary",
+} as const;
+
+const FALLBACK_BADGE_BY_TONE: Partial<Record<string, string>> = {
+  l1: BADGE_TONE_CLASS.l1,
+  l2: BADGE_TONE_CLASS.l2,
+};
+
+function resolveCardIcon(
+  card: ConnectionCardItem,
+  flags: {
+    isDanger: boolean;
+    isWarning: boolean;
+    isSuccess: boolean;
+    isC4: boolean;
+  },
+) {
+  if (flags.isDanger || flags.isWarning) return AlertTriangle;
+  if (flags.isSuccess) return Check;
+  if (flags.isC4) return Box;
+  if (card.nodeKind === "diff" || card.id.startsWith("ghost-diff-")) {
+    return FileCode2;
+  }
+  if (card.nodeKind === "plan" || card.id.startsWith("ghost-spec-")) {
+    return Layers;
+  }
+  if (
+    card.nodeKind === "adr" ||
+    card.nodeKind === "openspec" ||
+    card.id.startsWith("ghost-doc-")
+  ) {
+    return BookOpen;
+  }
+  return MessageSquare;
+}
+
+function resolveCardToneStyle(
+  tone: ConnectionCardItem["tone"],
+  isC4: boolean,
+) {
+  if (tone === "danger") {
+    return {
+      cardSurfaceClass: CARD_SURFACE_CLASS.danger,
+      badgeToneClass: BADGE_TONE_CLASS.danger,
+    };
+  }
+  if (tone === "warning") {
+    return {
+      cardSurfaceClass: CARD_SURFACE_CLASS.warning,
+      badgeToneClass: BADGE_TONE_CLASS.warning,
+    };
+  }
+  if (isC4) {
+    return {
+      cardSurfaceClass: CARD_SURFACE_CLASS.c4,
+      badgeToneClass: BADGE_TONE_CLASS.c4,
+    };
+  }
+  if (tone === "success") {
+    return {
+      cardSurfaceClass: CARD_SURFACE_CLASS.success,
+      badgeToneClass: BADGE_TONE_CLASS.success,
+    };
+  }
+  return {
+    cardSurfaceClass: CARD_SURFACE_CLASS.default,
+    badgeToneClass:
+      (tone ? FALLBACK_BADGE_BY_TONE[tone] : undefined) ??
+      BADGE_TONE_CLASS.default,
+  };
+}
+
+function filterPreviewTail(
+  previewTail: readonly string[] | undefined,
+  badge: string,
+): string[] {
+  const badgeLower = badge.toLowerCase();
+  const badgeTrimmedLower = badge.trim().toLowerCase();
+  return (previewTail ?? [])
+    .map((t) => stripInlineMarkdownTicks(t))
+    .filter((t) => {
+      if (!t) return false;
+      const lower = t.toLowerCase();
+      return lower !== badgeTrimmedLower && !badgeLower.includes(lower);
+    })
+    .slice(0, 3);
+}
+
 function resolveCardPresentation(card: ConnectionCardItem) {
   const isDanger = card.tone === "danger";
   const isWarning = card.tone === "warning";
   const isSuccess = card.tone === "success";
   const isC4 = card.tone === "c4" || card.nodeKind === "c4_component";
-  const isDiff = card.nodeKind === "diff" || card.id.startsWith("ghost-diff-");
-  const isSpec = card.nodeKind === "plan" || card.id.startsWith("ghost-spec-");
-  const isDoc =
-    card.nodeKind === "adr" ||
-    card.nodeKind === "openspec" ||
-    card.id.startsWith("ghost-doc-");
-  const CardIcon =
-    isDanger || isWarning
-      ? AlertTriangle
-      : isSuccess
-        ? Check
-        : isC4
-          ? Box
-          : isDiff
-            ? FileCode2
-            : isSpec
-              ? Layers
-              : isDoc
-                ? BookOpen
-                : MessageSquare;
+  const CardIcon = resolveCardIcon(card, {
+    isDanger,
+    isWarning,
+    isSuccess,
+    isC4,
+  });
 
   const { priority, cleanTitle } = parsePriorityPrefix(card.title);
   const sanitizedTitle = stripInlineMarkdownTicks(cleanTitle);
@@ -127,39 +220,11 @@ function resolveCardPresentation(card: ConnectionCardItem) {
     !isDanger && !isWarning
       ? formatQuietRole(card.relationLabel, card.badge)
       : null;
-  const filteredTail = (card.previewTail ?? [])
-    .map((t) => stripInlineMarkdownTicks(t))
-    .filter(
-      (t) =>
-        Boolean(t) &&
-        t.toLowerCase() !== card.badge.trim().toLowerCase() &&
-        !card.badge.toLowerCase().includes(t.toLowerCase()),
-    )
-    .slice(0, 3);
-
-  const cardSurfaceClass = isDanger
-    ? "border-danger-border/75 bg-danger-bg/30 hover:border-danger-fg/60 hover:bg-danger-bg/50"
-    : isWarning
-      ? "border-warning-border/75 bg-warning-bg/25 hover:border-warning-fg/60 hover:bg-warning-bg/45"
-      : isC4
-        ? "border-c4-border/70 bg-surface/94 hover:border-c4-bar/70 hover:bg-surface"
-        : isSuccess
-          ? "border-success-border/70 bg-surface/94 hover:border-success-fg/55 hover:bg-surface"
-          : "border-border/85 bg-surface/94 hover:border-border-strong hover:bg-surface";
-
-  const badgeToneClass = isDanger
-    ? "bg-danger-fg/12 text-danger-fg"
-    : isWarning
-      ? "bg-warning-bg text-warning-fg"
-      : isC4
-        ? "bg-c4-bg text-c4-fg"
-        : isSuccess
-          ? "bg-success-fg/10 text-success-fg"
-          : card.tone === "l1"
-            ? "bg-l1-bg text-l1-fg"
-            : card.tone === "l2"
-              ? "bg-l2-bg text-l2-fg"
-              : "bg-surface-subtle text-foreground-secondary";
+  const filteredTail = filterPreviewTail(card.previewTail, card.badge);
+  const { cardSurfaceClass, badgeToneClass } = resolveCardToneStyle(
+    card.tone,
+    isC4,
+  );
 
   return {
     isDanger,

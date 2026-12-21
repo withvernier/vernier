@@ -314,6 +314,97 @@ function localCodeItems(code: CodeSearch, query: string, verified?: readonly Uni
   return items;
 }
 
+function addClientSearchItems(
+  merged: Map<string, UniversalSearchItem>,
+  clientActions: readonly UniversalSearchActionInput[],
+  cleanQuery: string,
+  filter: SearchFilter,
+): void {
+  const hasQuery = cleanQuery.length > 0;
+  for (const rawAction of clientActions) {
+    const item = normalizeClientAction(rawAction);
+    if (filter !== "all" && item.category !== filter) continue;
+    const score = hasQuery ? scoreClientItem(item, cleanQuery) : 1;
+    if (hasQuery && score <= 0) continue;
+    if (!merged.has(item.canonicalKey)) {
+      merged.set(item.canonicalKey, { ...item, score });
+    }
+  }
+}
+
+function resolveServerHitItem(
+  hit: UniversalSearchHit,
+  options: {
+    cleanQuery: string;
+    filter: SearchFilter;
+    suggest: boolean;
+    code?: CodeSearch;
+    groupLabel: string;
+    onOpenHit: (hit: UniversalSearchHit) => void;
+  },
+): UniversalSearchItem | null {
+  const { cleanQuery, filter, suggest, code, groupLabel, onOpenHit } = options;
+  const srv = mapServerHitToItem(hit, onOpenHit, groupLabel);
+  if (filter !== "all" && srv.category !== filter) return null;
+  if (suggest && !srv.path?.toLowerCase().includes(cleanQuery.toLowerCase())) return null;
+  if (!code || srv.isPrivate) return srv;
+  if (srv.status === "active") srv.status = undefined;
+  const action = codeAction(code, srv.path, srv.line);
+  if (!action) return null;
+  return Object.assign(srv, action);
+}
+
+function mergeServerEntry(
+  existing: UniversalSearchItem | undefined,
+  srv: UniversalSearchItem,
+): UniversalSearchItem {
+  if (!existing) return srv;
+  return {
+    ...existing,
+    snippet: srv.snippet || existing.snippet,
+    path: srv.path || existing.path,
+    line: srv.line ?? existing.line,
+    status: srv.status || existing.status,
+    stale: existing.stale || srv.stale,
+    isPrivate: existing.isPrivate || srv.isPrivate,
+    score: Math.max(existing.score, srv.score),
+  };
+}
+
+function addServerSearchItems(
+  merged: Map<string, UniversalSearchItem>,
+  options: {
+    serverHits: readonly UniversalSearchHit[];
+    cleanQuery: string;
+    filter: SearchFilter;
+    suggest: boolean;
+    code?: CodeSearch;
+    serverGroupLabel: string;
+    onOpenHit: (hit: UniversalSearchHit) => void;
+  },
+): void {
+  const { serverHits, cleanQuery, filter, suggest, code, serverGroupLabel, onOpenHit } = options;
+  const groupLabel = suggest ? t("search.codeChanged") : serverGroupLabel;
+  for (const hit of serverHits) {
+    const srv = resolveServerHitItem(hit, {
+      cleanQuery,
+      filter,
+      suggest,
+      code,
+      groupLabel,
+      onOpenHit,
+    });
+    if (!srv) continue;
+    merged.set(srv.canonicalKey, mergeServerEntry(merged.get(srv.canonicalKey), srv));
+  }
+}
+
+function compareSearchItems(a: UniversalSearchItem, b: UniversalSearchItem): number {
+  if (Boolean(a.stale) !== Boolean(b.stale)) return a.stale ? 1 : -1;
+  if (b.score !== a.score) return b.score - a.score;
+  return a.label.localeCompare(b.label);
+}
+
 export function mergeUniversalResults(params: {
   code?: CodeSearch;
   verifiedOnly?: boolean;
@@ -332,51 +423,20 @@ export function mergeUniversalResults(params: {
     ? localCodeItems(code, cleanQuery, params.verifiedOnly ? serverHits : undefined)
     : new Map<string, UniversalSearchItem>();
 
-  for (const rawAction of clientActions) {
-    const item = normalizeClientAction(rawAction);
-    if (filter !== "all" && item.category !== filter) continue;
-    const score = hasQuery ? scoreClientItem(item, cleanQuery) : 1;
-    if (hasQuery && score <= 0) continue;
-    if (!merged.has(item.canonicalKey)) {
-      merged.set(item.canonicalKey, { ...item, score });
-    }
-  }
+  addClientSearchItems(merged, clientActions, cleanQuery, filter);
 
   if ((hasQuery || suggest) && filter !== "commands") {
-    for (const hit of serverHits) {
-      const srv = mapServerHitToItem(hit, onOpenHit, suggest ? t("search.codeChanged") : serverGroupLabel);
-      if (filter !== "all" && srv.category !== filter) continue;
-      if (suggest && !srv.path?.toLowerCase().includes(cleanQuery.toLowerCase())) continue;
-      if (code && !srv.isPrivate) {
-        if (srv.status === "active") srv.status = undefined;
-        const action = codeAction(code, srv.path, srv.line);
-        if (!action) continue;
-        Object.assign(srv, action);
-      }
-      const existing = merged.get(srv.canonicalKey);
-      if (!existing) {
-        merged.set(srv.canonicalKey, srv);
-      } else {
-        merged.set(srv.canonicalKey, {
-          ...existing,
-          snippet: srv.snippet || existing.snippet,
-          path: srv.path || existing.path,
-          line: srv.line ?? existing.line,
-          status: srv.status || existing.status,
-          stale: existing.stale || srv.stale,
-          isPrivate: existing.isPrivate || srv.isPrivate,
-          score: Math.max(existing.score, srv.score),
-        });
-      }
-    }
+    addServerSearchItems(merged, {
+      serverHits,
+      cleanQuery,
+      filter,
+      suggest,
+      code,
+      serverGroupLabel,
+      onOpenHit,
+    });
   }
 
   const list = Array.from(merged.values());
-  if (!hasQuery || suggest) return list;
-
-  return list.sort((a, b) => {
-    if (Boolean(a.stale) !== Boolean(b.stale)) return a.stale ? 1 : -1;
-    if (b.score !== a.score) return b.score - a.score;
-    return a.label.localeCompare(b.label);
-  });
+  return !hasQuery || suggest ? list : list.sort(compareSearchItems);
 }

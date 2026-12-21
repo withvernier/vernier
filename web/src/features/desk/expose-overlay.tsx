@@ -18,90 +18,149 @@ import type { RealityGraph } from "@/lib/reality-graph";
 import { entityStateMeta, parsePriorityPrefix, type StreamEntity } from "@/lib/stream-items";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 
+type TranslateFn = ReturnType<typeof useT>;
+
+interface OverlaySheetMeta {
+  kindLabel: string;
+  title: string;
+  summary: string;
+  footerMeta: string;
+  dotClass: string;
+}
+
+function findEntityAndTitle(entities: StreamEntity[], code: string) {
+  const ent = entities.find((e) => e.code === code);
+  const title = ent
+    ? parsePriorityPrefix(ent.taskItem?.title || ent.title).cleanTitle
+    : code;
+  return { ent, title };
+}
+
+function describeDiffSheet(
+  code: string,
+  entities: StreamEntity[],
+  tr: TranslateFn,
+): OverlaySheetMeta {
+  const { ent, title } = findEntityAndTitle(entities, code);
+  const fileCount = ent ? ent.paths.length || ent.openspecFiles.length : 0;
+  const prefix = fileCount > 0 ? tr("overlay.diffPathsPrefix", { count: fileCount }) : "";
+  return {
+    kindLabel: tr("nav.diffShort", { code }),
+    title,
+    summary: `${prefix}${ent?.branch || "main"}`,
+    footerMeta: ent?.branch || tr("overlay.codeChanges"),
+    dotClass: "bg-l1-bar",
+  };
+}
+
+function describeSpecSheet(
+  code: string,
+  entities: StreamEntity[],
+  tr: TranslateFn,
+): OverlaySheetMeta {
+  const { ent, title } = findEntityAndTitle(entities, code);
+  return {
+    kindLabel: tr("nav.planShort", { code }),
+    title,
+    summary: tr("overlay.specSummary", {
+      count: ent?.parts.length ?? 0,
+      change: ent?.openspecChange || "OpenSpec",
+    }),
+    footerMeta: ent?.openspecChange || tr("overlay.specFallback"),
+    dotClass: "bg-l2-bar",
+  };
+}
+
+function describeEntitySheet(
+  code: string,
+  entities: StreamEntity[],
+  tr: TranslateFn,
+): OverlaySheetMeta {
+  const { ent, title } = findEntityAndTitle(entities, code);
+  const stateLabel = ent ? entityStateMeta(ent).label : "";
+  const messagesSuffix = ent?.letters.length
+    ? tr("overlay.entityMessagesSuffix", { count: ent.letters.length })
+    : "";
+  const levelColor = ent?.isPending ? LEVEL_COLOR[ent.level] : undefined;
+  return {
+    kindLabel: code,
+    title,
+    summary: `${stateLabel}${messagesSuffix}`,
+    footerMeta: levelColor
+      ? `${levelColor.gateCode} · ${levelColor.short}`
+      : ent?.branch || tr("overlay.taskFallback"),
+    dotClass: levelColor ? levelColor.dot : "bg-muted-foreground/75",
+  };
+}
+
+function describeC4Sheet(
+  nodeId: string,
+  realityGraph: RealityGraph,
+  tr: TranslateFn,
+): OverlaySheetMeta {
+  const c4 = realityGraph.nodesById.get(`c4:${nodeId}`)?.meta?.c4Node;
+  return {
+    kindLabel: `C4 · ${nodeId}`,
+    title: c4?.label ?? nodeId,
+    summary: c4?.tech || tr("overlay.c4SummaryFallback"),
+    footerMeta: c4?.layer || tr("overlay.c4FooterFallback"),
+    dotClass: "bg-c4-bar",
+  };
+}
+
+function describeDocSheet(
+  sheet: Extract<DeskSheet, { kind: "doc" }>,
+  docs: KnowledgeDoc[],
+  tr: TranslateFn,
+): OverlaySheetMeta {
+  const doc = findKnowledgeDoc(docs, sheet.docQuery);
+  const normalized = normalizeKnowledgeDocQuery(sheet.docQuery) || sheet.docQuery;
+  return {
+    kindLabel: doc?.code ?? sheetShortLabel(sheet),
+    title: doc?.title ?? normalized,
+    summary: doc?.summary || tr("overlay.docSummaryFallback"),
+    footerMeta: doc?.category === "adr" ? doc.status || "ADR" : "OpenSpec",
+    dotClass: "bg-l2-bar",
+  };
+}
+
 function describeOverlaySheet(
   sheet: DeskSheet,
   entities: StreamEntity[],
   docs: KnowledgeDoc[],
   realityGraph: RealityGraph,
-  tr: ReturnType<typeof useT>,
-) {
-  if (sheet.kind === "stream") {
-    const pending = entities.filter((e) => e.isPending).length;
-    return {
-      kindLabel: tr("nav.stream"),
-      title: tr("overlay.streamTitle"),
-      summary: tr("overlay.streamSummary", { total: entities.length, pending }),
-      footerMeta: tr("overlay.streamFooter"),
-      dotClass: "bg-info-fg",
-    };
+  tr: TranslateFn,
+): OverlaySheetMeta {
+  switch (sheet.kind) {
+    case "stream": {
+      const pending = entities.filter((e) => e.isPending).length;
+      return {
+        kindLabel: tr("nav.stream"),
+        title: tr("overlay.streamTitle"),
+        summary: tr("overlay.streamSummary", { total: entities.length, pending }),
+        footerMeta: tr("overlay.streamFooter"),
+        dotClass: "bg-info-fg",
+      };
+    }
+    case "diff":
+      return describeDiffSheet(sheet.code, entities, tr);
+    case "spec":
+      return describeSpecSheet(sheet.code, entities, tr);
+    case "entity":
+      return describeEntitySheet(sheet.code, entities, tr);
+    case "c4":
+      return describeC4Sheet(sheet.nodeId, realityGraph, tr);
+    case "doc":
+      return describeDocSheet(sheet, docs, tr);
+    default:
+      return {
+        kindLabel: tr("nav.knowledge"),
+        title: tr("overlay.knowledgeTitle"),
+        summary: tr("overlay.knowledgeSummary", { count: docs.length }),
+        footerMeta: tr("nav.knowledgeBase"),
+        dotClass: "bg-l1-bar",
+      };
   }
-  if (sheet.kind === "entity" || sheet.kind === "diff" || sheet.kind === "spec") {
-    const ent = entities.find((e) => e.code === sheet.code);
-    const parsedTitle = ent
-      ? parsePriorityPrefix(ent.taskItem?.title || ent.title).cleanTitle
-      : sheet.code;
-    const kindLabel =
-      sheet.kind === "diff"
-        ? tr("nav.diffShort", { code: sheet.code })
-        : sheet.kind === "spec"
-          ? tr("nav.planShort", { code: sheet.code })
-          : sheet.code;
-    const fileCount = ent ? ent.paths.length || ent.openspecFiles.length : 0;
-    const summary =
-      sheet.kind === "diff"
-        ? `${fileCount > 0 ? tr("overlay.diffPathsPrefix", { count: fileCount }) : ""}${ent?.branch || "main"}`
-        : sheet.kind === "spec"
-          ? tr("overlay.specSummary", {
-              count: ent?.parts.length ?? 0,
-              change: ent?.openspecChange || "OpenSpec",
-            })
-          : `${ent ? entityStateMeta(ent).label : ""}${ent?.letters.length ? tr("overlay.entityMessagesSuffix", { count: ent.letters.length }) : ""}`;
-    const footerMeta =
-      sheet.kind === "diff"
-        ? ent?.branch || tr("overlay.codeChanges")
-        : sheet.kind === "spec"
-          ? ent?.openspecChange || tr("overlay.specFallback")
-          : ent?.isPending
-            ? `${LEVEL_COLOR[ent.level].gateCode} · ${LEVEL_COLOR[ent.level].short}`
-            : ent?.branch || tr("overlay.taskFallback");
-    const dotClass =
-      sheet.kind === "diff"
-        ? "bg-l1-bar"
-        : sheet.kind === "spec"
-          ? "bg-l2-bar"
-          : ent?.isPending
-            ? LEVEL_COLOR[ent.level].dot
-            : "bg-muted-foreground/75";
-    return { kindLabel, title: parsedTitle, summary, footerMeta, dotClass };
-  }
-  if (sheet.kind === "c4") {
-    const c4 = realityGraph.nodesById.get(`c4:${sheet.nodeId}`)?.meta?.c4Node;
-    return {
-      kindLabel: `C4 · ${sheet.nodeId}`,
-      title: c4?.label ?? sheet.nodeId,
-      summary: c4?.tech || tr("overlay.c4SummaryFallback"),
-      footerMeta: c4?.layer || tr("overlay.c4FooterFallback"),
-      dotClass: "bg-c4-bar",
-    };
-  }
-  if (sheet.kind === "doc") {
-    const doc = findKnowledgeDoc(docs, sheet.docQuery);
-    const normalized = normalizeKnowledgeDocQuery(sheet.docQuery) || sheet.docQuery;
-    return {
-      kindLabel: doc?.code ?? sheetShortLabel(sheet),
-      title: doc?.title ?? normalized,
-      summary: doc?.summary || tr("overlay.docSummaryFallback"),
-      footerMeta: doc?.category === "adr" ? doc.status || "ADR" : "OpenSpec",
-      dotClass: "bg-l2-bar",
-    };
-  }
-  return {
-    kindLabel: tr("nav.knowledge"),
-    title: tr("overlay.knowledgeTitle"),
-    summary: tr("overlay.knowledgeSummary", { count: docs.length }),
-    footerMeta: tr("nav.knowledgeBase"),
-    dotClass: "bg-l1-bar",
-  };
 }
 
 function ExposeSheetIcon({ kind }: { kind: DeskSheet["kind"] }) {
@@ -252,6 +311,32 @@ export interface ExposeOverlayProps {
   onClose: () => void;
 }
 
+const EDITABLE_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
+
+function isEditableEventTarget(target: EventTarget | null): boolean {
+  const element = target as HTMLElement | null;
+  if (!element) return false;
+  return EDITABLE_TAGS.has(element.tagName) || element.isContentEditable;
+}
+
+function hasBlockingOverlayOpen(): boolean {
+  if (typeof document === "undefined" || typeof document.querySelector !== "function") {
+    return false;
+  }
+  return Boolean(
+    document.querySelector('[data-slot="dialog-content"], [data-popup-open], [role="menu"]'),
+  );
+}
+
+function resolveExposeHotkeySheet(event: KeyboardEvent, sheets: DeskSheet[]): DeskSheet | null {
+  if (event.defaultPrevented || event.isComposing || event.repeat) return null;
+  if (event.metaKey || event.ctrlKey || event.altKey) return null;
+  if (isEditableEventTarget(event.target) || hasBlockingOverlayOpen()) return null;
+  const key = normalizeShortcutKey(event);
+  if (!/^[1-9]$/.test(key)) return null;
+  return sheets[Number(key) - 1] ?? null;
+}
+
 export function ExposeOverlay(props: ExposeOverlayProps) {
   const tr = useT();
   const {
@@ -269,24 +354,7 @@ export function ExposeOverlay(props: ExposeOverlayProps) {
   React.useEffect(() => {
     if (typeof window === "undefined") return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.repeat) return;
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      const target = event.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.tagName === "SELECT" ||
-          target.isContentEditable)
-      ) {
-        return;
-      }
-      if (typeof document !== "undefined" && typeof document.querySelector === "function") {
-        if (document.querySelector('[data-slot="dialog-content"], [data-popup-open], [role="menu"]')) return;
-      }
-      const key = normalizeShortcutKey(event);
-      if (!/^[1-9]$/.test(key)) return;
-      const sheet = sheets[Number(key) - 1];
+      const sheet = resolveExposeHotkeySheet(event, sheets);
       if (!sheet) return;
       event.preventDefault();
       event.stopPropagation();
