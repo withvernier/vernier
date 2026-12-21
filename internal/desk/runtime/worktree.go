@@ -68,29 +68,61 @@ func PathsTouchWebUI(paths []string) bool {
 	return false
 }
 
-// ProvisionWorktreeNodeModules clones (APFS CoW on macOS) or symlinks web/node_modules into a worktree.
+func lookupCP() string {
+	if p, err := exec.LookPath("cp"); err == nil && p != "" {
+		return p
+	}
+	return "/bin/cp"
+}
+
+// ProvisionWorktreeNodeModules clones (CoW when supported) or symlinks node_modules into a worktree.
 func ProvisionWorktreeNodeModules(ctx context.Context, repoPath, wtPath string) {
-	src := filepath.Join(repoPath, "web", "node_modules")
+	for _, relParent := range []string{"", "web"} {
+		provisionNodeModulesDir(ctx, repoPath, wtPath, relParent)
+	}
+}
+
+func provisionNodeModulesDir(ctx context.Context, repoPath, wtPath, relParent string) {
+	srcParent := repoPath
+	wtParent := wtPath
+	if relParent != "" {
+		srcParent = filepath.Join(repoPath, relParent)
+		wtParent = filepath.Join(wtPath, relParent)
+	}
+	src := filepath.Join(srcParent, "node_modules")
 	if info, err := os.Stat(src); err != nil || !info.IsDir() {
 		return
 	}
-	wtWeb := filepath.Join(wtPath, "web")
-	if info, err := os.Stat(wtWeb); err != nil || !info.IsDir() {
+	if info, err := os.Stat(wtParent); err != nil || !info.IsDir() {
 		return
 	}
-	dst := filepath.Join(wtWeb, "node_modules")
+	dst := filepath.Join(wtParent, "node_modules")
 	if _, err := os.Lstat(dst); err == nil {
 		return
 	}
-	if runtime.GOOS == "darwin" {
-		cloneCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		if exec.CommandContext(cloneCtx, "cp", "-cR", src, dst).Run() == nil {
-			return
-		}
-		_ = os.RemoveAll(dst)
+	if cloneNodeModules(ctx, src, dst) {
+		return
 	}
 	_ = os.Symlink(src, dst)
+}
+
+func cloneNodeModules(ctx context.Context, src, dst string) bool {
+	var args []string
+	switch runtime.GOOS {
+	case "darwin":
+		args = []string{"-cR", src, dst}
+	case "linux":
+		args = []string{"--reflink=always", "-a", src, dst}
+	default:
+		return false
+	}
+	cloneCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if exec.CommandContext(cloneCtx, lookupCP(), args...).Run() == nil {
+		return true
+	}
+	_ = os.RemoveAll(dst)
+	return false
 }
 
 func CleanupRunnerWorktree(repoPath, wtPath, branch string) {

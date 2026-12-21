@@ -146,6 +146,24 @@ func (plan bootstrapPlan) prepare(ctx context.Context, runner string, dirs ...st
 	return b, nil
 }
 
+func lookupCP() string {
+	if p, err := exec.LookPath("cp"); err == nil && p != "" {
+		return p
+	}
+	return "/bin/cp"
+}
+
+func cpCopyFlags(goos string) string {
+	switch goos {
+	case "darwin":
+		return "-cRP"
+	case "linux":
+		return "-a"
+	default:
+		return "-RP"
+	}
+}
+
 func copyDependencies(ctx context.Context, src, dst string) (*os.Root, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -165,11 +183,7 @@ func copyDependencies(ctx context.Context, src, dst string) (*os.Root, error) {
 		return nil, err
 	}
 	target := filepath.Join(dst, "node_modules")
-	flags := "-RP"
-	if runtime.GOOS == "darwin" {
-		flags = "-cRP"
-	}
-	cmd := exec.CommandContext(ctx, "/bin/cp", flags, deps+"/.", target)
+	cmd := exec.CommandContext(ctx, lookupCP(), cpCopyFlags(runtime.GOOS), deps+"/.", target)
 	err = cmd.Run()
 	if ctx.Err() != nil {
 		err = ctx.Err()

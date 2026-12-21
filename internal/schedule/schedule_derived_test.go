@@ -336,3 +336,152 @@ func TestRepoDerivedPolicyPinnedAndFailClosed(t *testing.T) {
 		t.Fatalf("incomplete target derived paths = %v", got)
 	}
 }
+
+func TestRepoDerivedPolicyThirdPartyGenerators(t *testing.T) {
+	root := initTestRepo(t)
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(t.Context(), "git", args...)
+		cmd.Dir = root
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, b)
+		}
+	}
+	write := func(name, text string) {
+		t.Helper()
+		p := filepath.Join(root, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(text), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	policy := strings.Join([]string{
+		"version: 1",
+		"derived_paths:",
+		"  - paths:",
+		"      - gen/proto/",
+		"    regen: buf generate",
+		"  - paths:",
+		"      - src/generated/",
+		"      - prisma/client.ts",
+		"    regen: prisma generate",
+		"",
+	}, "\n")
+	write(derivedPolicyPath, policy)
+	write("proto/orders.proto", "syntax = \"proto3\";\n")
+	run("add", "--", derivedPolicyPath, "proto/orders.proto")
+	run("-c", "user.name=Tester", "-c", "user.email=test@example.com", "commit", "-m", "configure third-party generators")
+
+	repo := Repo{Path: root, Branch: "main"}
+	rules, err := LoadDerivedRules(t.Context(), repo, "")
+	if err != nil {
+		t.Fatalf("LoadDerivedRules: %v", err)
+	}
+	if len(rules) != 2 {
+		t.Fatalf("expected 2 rules, got %+v", rules)
+	}
+	derived := RepoDerivedPaths(t.Context(), repo)
+	for _, want := range []string{"gen/proto/", "src/generated/", "prisma/client.ts"} {
+		if !slices.Contains(derived, want) {
+			t.Fatalf("RepoDerivedPaths() = %v, missing %q", derived, want)
+		}
+	}
+	if got := NonDerivedOverlappingPaths(
+		[]string{"proto/a.proto", "gen/proto/orders.pb.go", "prisma/client.ts"},
+		[]string{"proto/b.proto", "gen/proto/orders.pb.go", "prisma/client.ts"},
+		derived,
+	); len(got) != 0 {
+		t.Fatalf("third-party derived paths should not conflict, got %v", got)
+	}
+	if got := NonDerivedOverlappingPaths(
+		[]string{"proto/orders.proto", "gen/proto/orders.pb.go"},
+		[]string{"proto/orders.proto", "gen/proto/orders.pb.go"},
+		derived,
+	); !slices.Equal(got, []string{"proto/orders.proto"}) {
+		t.Fatalf("expected source conflict on proto/orders.proto, got %v", got)
+	}
+}
+
+func TestParseDerivedRulesSecurityRejections(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name string
+		yaml string
+	}{
+		{
+			name: "parent traversal",
+			yaml: "derived_paths:\n  - paths: [../escape/]\n    regen: buf generate\n",
+		},
+		{
+			name: "absolute path",
+			yaml: "derived_paths:\n  - paths: [/etc/passwd]\n    regen: buf generate\n",
+		},
+		{
+			name: "git metadata path",
+			yaml: "derived_paths:\n  - paths: [.git/hooks/]\n    regen: buf generate\n",
+		},
+		{
+			name: "glob pattern path",
+			yaml: "derived_paths:\n  - paths: [gen/*.pb.go]\n    regen: buf generate\n",
+		},
+		{
+			name: "empty paths",
+			yaml: "derived_paths:\n  - paths: []\n    regen: buf generate\n",
+		},
+		{
+			name: "empty regen",
+			yaml: "derived_paths:\n  - paths: [gen/proto/]\n    regen: \"   \"\n",
+		},
+		{
+			name: "missing regen field",
+			yaml: "derived_paths:\n  - paths: [gen/proto/]\n",
+		},
+		{
+			name: "unknown extra field",
+			yaml: "derived_paths:\n  - paths: [gen/proto/]\n    regen: buf generate\n    extra: true\n",
+		},
+		{
+			name: "sudo regen",
+			yaml: "derived_paths:\n  - paths: [gen/proto/]\n    regen: sudo buf generate\n",
+		},
+		{
+			name: "rm rf root regen",
+			yaml: "derived_paths:\n  - paths: [gen/proto/]\n    regen: buf generate && rm -rf /\n",
+		},
+		{
+			name: "command substitution dollar paren",
+			yaml: "derived_paths:\n  - paths: [gen/proto/]\n    regen: buf generate $(id)\n",
+		},
+		{
+			name: "command substitution backtick",
+			yaml: "derived_paths:\n  - paths: [gen/proto/]\n    regen: buf generate `id`\n",
+		},
+		{
+			name: "newline injection in regen",
+			yaml: "derived_paths:\n  - paths: [gen/proto/]\n    regen: \"buf generate\\nid\"\n",
+		},
+		{
+			name: "duplicate regen command",
+			yaml: "derived_paths:\n  - paths: [gen/a/]\n    regen: buf generate\n  - paths: [gen/b/]\n    regen: buf generate\n",
+		},
+		{
+			name: "builtin path bypass with custom regen",
+			yaml: "derived_paths:\n  - paths: [internal/desk/dbgen/]\n    regen: echo bypass\n",
+		},
+		{
+			name: "builtin regen with tampered paths",
+			yaml: "derived_paths:\n  - paths: [internal/desk/dbgen/, extra/]\n    regen: make sqlc\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if rules, err := parseDerivedRules([]byte(tc.yaml)); err == nil {
+				t.Fatalf("expected error for %s, got rules=%+v", tc.name, rules)
+			}
+		})
+	}
+}
