@@ -282,6 +282,42 @@ func exportedOrTopSymbols(syms []SymbolOutline) []string {
 }
 
 func scanIdentifiers(lang Language, src []byte, filter string) []identToken {
+	all, ok := scanIdentifiersCached(lang, src)
+	if !ok {
+		return nil
+	}
+	if filter == "" {
+		return all
+	}
+	var out []identToken
+	for _, tok := range all {
+		if tok.name == filter {
+			out = append(out, tok)
+		}
+	}
+	return out
+}
+
+func scanIdentifiersCached(lang Language, src []byte) ([]identToken, bool) {
+	cache := DefaultBlobCache()
+	var key BlobCacheKey
+	if cache != nil {
+		key = NewBlobCacheKey(lang, "idents", src)
+		if cached, hit := cache.getIdents(key); hit {
+			return cached, true
+		}
+	}
+	all, ok := scanAllIdentifiers(lang, src)
+	if !ok {
+		return nil, false
+	}
+	if cache != nil {
+		cache.putIdents(key, all)
+	}
+	return all, true
+}
+
+func scanAllIdentifiers(lang Language, src []byte) ([]identToken, bool) {
 	if lang == LangGo {
 		fset := token.NewFileSet()
 		var sc scanner.Scanner
@@ -290,9 +326,9 @@ func scanIdentifiers(lang Language, src []byte, filter string) []identToken {
 		for {
 			pos, tok, lit := sc.Scan()
 			if tok == token.EOF {
-				return out
+				return out, true
 			}
-			if tok == token.IDENT && (filter == "" || lit == filter) {
+			if tok == token.IDENT {
 				p := fset.Position(pos)
 				out = append(out, identToken{name: lit, line: p.Line, col: p.Column})
 			}
@@ -300,7 +336,7 @@ func scanIdentifiers(lang Language, src []byte, filter string) []identToken {
 	}
 	tree, grammar, err := parseTolerant(lang, src)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer tree.Release()
 
@@ -312,7 +348,7 @@ func scanIdentifiers(lang Language, src []byte, filter string) []identToken {
 		}
 		if n.NamedChildCount() == 0 {
 			if identNodeTypes[n.Type(grammar)] {
-				if txt := strings.TrimSpace(n.Text(src)); txt != "" && (filter == "" || txt == filter) {
+				if txt := strings.TrimSpace(n.Text(src)); txt != "" {
 					pt := n.StartPoint()
 					out = append(out, identToken{name: txt, line: int(pt.Row) + 1, col: int(pt.Column) + 1})
 				}
@@ -322,7 +358,7 @@ func scanIdentifiers(lang Language, src []byte, filter string) []identToken {
 		eachChild(n, walk)
 	}
 	walk(tree.RootNode())
-	return out
+	return out, true
 }
 
 func bareSymbolName(sym string) string {
