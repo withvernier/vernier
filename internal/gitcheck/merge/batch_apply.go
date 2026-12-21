@@ -221,7 +221,7 @@ func (r Engine) ApplyVerifiedBatch(ctx context.Context, v VerifiedBatchIntegrati
 	if err != nil || tree != v.tree {
 		return errors.New("проверенное дерево пакетного слияния недоступно")
 	}
-	return r.updateTargetBatchTo(ctx, v.plans, v.targetHead, v.commit, v.updateCheckout, "CTX: batch merge")
+	return r.updateTargetBatchTo(ctx, v.plans, v.targetHead, v.commit, v.updateCheckout, "Vernier: batch merge")
 }
 
 type batchSourceRef struct {

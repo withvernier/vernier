@@ -12,7 +12,7 @@ vrn-agent [-port 8791] COMMAND
   spec list [-full] | spec show NAME | spec validate [CHANGE] | spec archive SLUG [--dry-run] [--dir DIR] | spec (abstract|overview|read|ls|tree) VERNIER_URI
   adr list | adr show ADR-NNNN
   arch trace [-full] [CAPABILITY|COMPONENT|ADR-NNNN|FILE]
-  arch check [-erosion] [-max-func-lines N] [-max-file-lines N] [-max-clone-ratio F] [-dir DIR]
+  arch check [-reflexion] [-strict] [-erosion] [-base REF] [-max-func-lines N] [-max-file-lines N] [-max-clone-ratio F] [-dir DIR]
   arch bootstrap [-dir DIR] [--write] [--force]
   code (map [DIR] [-budget 8192] | outline PATH | refs SYMBOL [DIR] | impact PATH_OR_SYMBOL... | http [-snapshot FILE] [-base REF]) [-dir ROOT]
   context [VRN-N] [--part R<N>] [--tier auto|l0|l1|l2] [--since CURSOR] [--search QUERY]
@@ -21,6 +21,7 @@ vrn-agent [-port 8791] COMMAND
   thread LETTER
   search QUERY | search (-overview | -read) VERNIER_URI
   proposal -rev N -title TEXT -body TEXT [-row TEXT [-path PATH ...] [-check SCENARIO ...] ...]
+  discover [-rev N] -title TEXT -body TEXT [-task VRN-N] [-part R1] [-run ID] [-holder AGENT] [-path PATH ...]
   ask VRN-N -rev N [-part R1] -title TEXT -body TEXT -option A -option B [-affects VRN-M[=OPTION][:REASON] ...]
   critical VRN-N -rev N -part R2 -change TEXT -body CONSEQUENCES
   progress VRN-N -rev N -body TEXT [-part R1 | -reply LETTER]
@@ -32,6 +33,10 @@ vrn-agent [-port 8791] COMMAND
   evaluate [-ref HEAD] [-dir DIR] [-timeout 2m] [-compare-base [-base REF]] -cmd CMD [-cmd ...]
   stop VRN-N -rev N -run ID [-holder AGENT]
   submit VRN-N -rev N -part R1 -body TEXT [-run ID] [-sha SHA] [-holder AGENT] [-evidence FILE.json|-] [-issue KEY -jira-body TEXT]
+  metrics [-window 7d]
+  artifact attach -kind KIND -file PATH [-run ID | -request ID | -task VRN-N -part R1] [-caption TEXT] [-group KEY] [-variant VARIANT]
+  discovery (init | check FILE | promote FILE -id ID -rev N)
+  audit [-dir DIR] [-warn-only] [PATH ...]
   consult VRN-N [-part R1] [-to AGENT] [-rev N -body TEXT [-reply LETTER] [-holder AGENT]]
   handoff show VRN-N -run ID -part R1 -to AGENT [-holder AGENT]
   handoff offer VRN-N -rev N -run ID -part R1 -to AGENT [-holder AGENT] [-body TEXT]
@@ -39,8 +44,15 @@ vrn-agent [-port 8791] COMMAND
   handoff decline VRN-N -rev N -handoff ID -holder AGENT [-body TEXT]
   handoff cancel VRN-N -rev N -handoff ID -holder AGENT [-body TEXT]
   wait (-letter N | -request N | --reply-to N) [-timeout 2m]
+  wave (spawn -parent-run ID (-workers JSON | -workers-file PATH) | status -wave ID)
+  journal (list [-pinned] [-kind KIND] [-date YYYY-MM-DD] | show ID | search QUERY)
+  rag (sources | search QUERY | read [-toc] RAG_URI)
+  research (search [-sources arxiv,openalex] [-limit N] [-offline] QUERY | fetch ID)
+  friction (-category CAT [-severity low|med|high] [-summary TEXT] [-suggestion TEXT] | list)
   merge-checks list [-repo KEY]
   merge-sync [-branch main] [--continue | --abort]
+  intake (list [-status STATUS] [-limit N] | show ID)
+  fleet (status | logs ID)
 Use -body - to read stdin.`
 
 var passthroughCommandHelp = map[string]string{

@@ -157,7 +157,7 @@ func (r Engine) FastForward(ctx context.Context, plan Integration) error {
 }
 
 func (r Engine) updateTarget(ctx context.Context, plan Integration) error {
-	return r.updateTargetTo(ctx, plan, plan.SHA, "CTX: fast-forward "+plan.Source)
+	return r.updateTargetTo(ctx, plan, plan.SHA, "Vernier: fast-forward "+plan.Source)
 }
 
 func (r Engine) updateTargetTo(ctx context.Context, plan Integration, newHead, reflogMsg string) (result error) {

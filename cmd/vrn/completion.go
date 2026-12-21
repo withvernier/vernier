@@ -12,7 +12,8 @@ import (
 
 var publicRootCommands = []string{
 	"setup", "init", "doctor", "status", "open", "desk", "demo", "backup",
-	"worktree", "close", "version", "completion", "i18n", "agent",
+	"worktree", "pair", "close", "journal", "metrics", "rag",
+	"version", "completion", "i18n", "agent",
 }
 
 var operatorHelpTopics = map[string]string{
@@ -71,8 +72,8 @@ _vrn_completions() {
   prev="${COMP_WORDS[COMP_CWORD-1]}"
   cmd="${COMP_WORDS[1]}"
 
-  local root_cmds="setup init doctor status open desk demo backup worktree close version completion agent"
-  local agent_cmds="brief show next thread review search proposal progress ask critical plan start stop submit inbox watch ack doctor worktree spec adr arch context check check-write test-guard evaluate audit consult handoff wait merge-sync"
+  local root_cmds="setup init doctor status open desk demo backup worktree pair close journal metrics rag version completion i18n agent"
+  local agent_cmds="brief show next thread review search proposal discover progress ask critical plan start stop submit metrics inbox watch ack doctor worktree spec adr arch code context check check-write test-guard evaluate artifact discovery audit consult handoff wait wave journal rag research friction merge-checks merge-sync intake fleet"
 
   if [[ $COMP_CWORD -eq 1 ]]; then
     COMPREPLY=( $(compgen -W "$root_cmds --port --version --help" -- "$cur") )
@@ -100,10 +101,22 @@ _vrn_completions() {
     worktree)
       COMPREPLY=( $(compgen -W "audit prune" -- "$cur") )
       ;;
+    pair)
+      COMPREPLY=( $(compgen -W "start finish abort" -- "$cur") )
+      ;;
+    journal)
+      COMPREPLY=( $(compgen -W "export" -- "$cur") )
+      ;;
+    metrics)
+      COMPREPLY=( $(compgen -W "--window --export --out --help" -- "$cur") )
+      ;;
+    rag)
+      COMPREPLY=( $(compgen -W "mount unmount reindex status model" -- "$cur") )
+      ;;
     completion)
       COMPREPLY=( $(compgen -W "bash zsh fish" -- "$cur") )
       ;;
-    status|version)
+    status|version|i18n)
       COMPREPLY=( $(compgen -W "--json --help" -- "$cur") )
       ;;
   esac
@@ -125,15 +138,22 @@ _vrn() {
     'demo:Запустить zero-config учебный Sliding Desk на порту 8792'
     'backup:Резервное копирование PostgreSQL'
     'worktree:Аудит и безопасная очистка Git worktree'
+    'pair:Интерактивный операторский режим pair fast-track'
     'close:Закрыть одну или несколько задач'
+    'journal:Экспорт Дневника Координатора в Markdown/JSON'
+    'metrics:Метрики оптимизации харнеса и скилла (skill_sha), FPY и OTel'
+    'rag:Управление локальной базой знаний RAG'
     'version:Показать версию и метаданные сборки'
     'completion:Сгенерировать автодополнение для bash, zsh или fish'
+    'i18n:Показать активную локаль CLI и каталоги локализации'
     'agent:Непривилегированный интерфейс ИИ-агента'
   )
   agent_cmds=(
-    brief show next thread review search proposal progress ask critical
-    plan start stop submit inbox watch ack doctor worktree spec adr arch
-    context check check-write test-guard evaluate audit consult handoff wait merge-sync
+    brief show next thread review search proposal discover progress ask critical
+    plan start stop submit metrics inbox watch ack doctor worktree spec adr arch
+    code context check check-write test-guard evaluate artifact discovery audit
+    consult handoff wait wave journal rag research friction merge-checks
+    merge-sync intake fleet
   )
 
   if (( CURRENT == 2 )); then
@@ -162,10 +182,22 @@ _vrn() {
     worktree)
       compadd -- audit prune
       ;;
+    pair)
+      compadd -- start finish abort
+      ;;
+    journal)
+      compadd -- export
+      ;;
+    metrics)
+      compadd -- --window --export --out --help
+      ;;
+    rag)
+      compadd -- mount unmount reindex status model
+      ;;
     completion)
       compadd -- bash zsh fish
       ;;
-    status|version)
+    status|version|i18n)
       compadd -- --json --help
       ;;
   esac
@@ -184,14 +216,22 @@ complete -c vrn -n '__fish_use_subcommand' -a 'desk' -d 'Управление с
 complete -c vrn -n '__fish_use_subcommand' -a 'demo' -d 'Запустить zero-config учебный Sliding Desk'
 complete -c vrn -n '__fish_use_subcommand' -a 'backup' -d 'Резервное копирование PostgreSQL'
 complete -c vrn -n '__fish_use_subcommand' -a 'worktree' -d 'Аудит и очистка Git worktree'
+complete -c vrn -n '__fish_use_subcommand' -a 'pair' -d 'Операторский режим pair fast-track'
 complete -c vrn -n '__fish_use_subcommand' -a 'close' -d 'Закрыть задачи (cancelled/superseded)'
+complete -c vrn -n '__fish_use_subcommand' -a 'journal' -d 'Экспорт Дневника Координатора'
+complete -c vrn -n '__fish_use_subcommand' -a 'metrics' -d 'Метрики оптимизации, FPY и OTel'
+complete -c vrn -n '__fish_use_subcommand' -a 'rag' -d 'Управление базой знаний RAG'
 complete -c vrn -n '__fish_use_subcommand' -a 'version' -d 'Показать версию сборки'
 complete -c vrn -n '__fish_use_subcommand' -a 'completion' -d 'Сгенерировать автодополнение оболочки'
+complete -c vrn -n '__fish_use_subcommand' -a 'i18n' -d 'Показать локаль CLI и каталоги локализации'
 complete -c vrn -n '__fish_use_subcommand' -a 'agent' -d 'Интерфейс ИИ-агента'
 complete -c vrn -n '__fish_seen_subcommand_from open' -a 'inbox tasks proposals knowledge threads mail day activity'
 complete -c vrn -n '__fish_seen_subcommand_from desk' -a 'start stop restart status'
 complete -c vrn -n '__fish_seen_subcommand_from backup' -a 'create verify restore prune'
 complete -c vrn -n '__fish_seen_subcommand_from worktree' -a 'audit prune'
+complete -c vrn -n '__fish_seen_subcommand_from pair' -a 'start finish abort'
+complete -c vrn -n '__fish_seen_subcommand_from journal' -a 'export'
+complete -c vrn -n '__fish_seen_subcommand_from rag' -a 'mount unmount reindex status model'
 complete -c vrn -n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'
-complete -c vrn -n '__fish_seen_subcommand_from agent' -a 'brief show next thread review search proposal progress ask critical plan start stop submit inbox watch ack doctor worktree spec adr arch context check check-write test-guard evaluate audit consult handoff wait merge-sync'
+complete -c vrn -n '__fish_seen_subcommand_from agent' -a 'brief show next thread review search proposal discover progress ask critical plan start stop submit metrics inbox watch ack doctor worktree spec adr arch code context check check-write test-guard evaluate artifact discovery audit consult handoff wait wave journal rag research friction merge-checks merge-sync intake fleet'
 `

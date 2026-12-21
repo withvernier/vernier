@@ -48,5 +48,5 @@ func (r Engine) ApplyVerified(ctx context.Context, p Integration, checks string,
 	if err != nil || tree != v.tree {
 		return errors.New("проверенное дерево слияния недоступно")
 	}
-	return r.updateTargetTo(ctx, p, v.commit, "CTX: 3-way merge "+p.Source)
+	return r.updateTargetTo(ctx, p, v.commit, "Vernier: 3-way merge "+p.Source)
 }

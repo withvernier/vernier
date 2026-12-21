@@ -133,54 +133,82 @@ func (t *requestTracer) displayType(tk goTypeKey, fromPkg string) string {
 	return cmp.Or(t.pkgNames[tk.pkg], path.Base(tk.pkg)) + "." + tk.name
 }
 
-func (t *requestTracer) traceChangedFile(rel string, pf *parsedGoFile) {
-	seed := func(sc map[string]varBind, fl *ast.FieldList) {
-		if fl != nil {
-			for _, f := range fl.List {
-				if tk, ok := resolveTypeKey(f.Type, pf.pkgDir, pf.imports); ok {
-					for _, nm := range f.Names {
-						sc[nm.Name] = varBind{typ: tk}
-					}
-				}
-			}
+func seedScope(pf *parsedGoFile, scope map[string]varBind, fl *ast.FieldList) {
+	if fl == nil {
+		return
+	}
+	for _, f := range fl.List {
+		tk, ok := resolveTypeKey(f.Type, pf.pkgDir, pf.imports)
+		if !ok {
+			continue
+		}
+		for _, nm := range f.Names {
+			scope[nm.Name] = varBind{typ: tk}
 		}
 	}
+}
+
+func (t *requestTracer) traceChangedFile(rel string, pf *parsedGoFile) {
 	for _, decl := range pf.astFile.Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Body != nil {
-			scope := map[string]varBind{}
-			seed(scope, fn.Recv)
-			seed(scope, fn.Type.Params)
-			ast.Inspect(fn.Body, func(n ast.Node) bool {
-				eachVar(n, func(name string, typ, rhs ast.Expr) {
-					if tk, ok := resolveTypeKey(typ, pf.pkgDir, pf.imports); ok {
-						scope[name] = varBind{typ: tk}
-					} else if b, ok := t.resolveExpr(pf, rhs, scope); ok {
-						scope[name] = b
-					}
-				})
-				if fl, ok := n.(*ast.FuncLit); ok {
-					seed(scope, fl.Type.Params)
-				} else if call, ok := n.(*ast.CallExpr); ok {
-					if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
-						if b, ok := t.resolveExpr(pf, sel.X, scope); ok {
-							ik, okKey, field := b.typ, b.owner, b.field
-							for fname, ft := range t.fields[b.typ] {
-								if fname == ft.name && t.interfaces[ft][sel.Sel.Name] {
-									ik, okKey, field = ft, b.typ, fname
-								}
-							}
-							if t.interfaces[ik] != nil {
-								t.report.CodeSymbols = append(t.report.CodeSymbols, TraceCodeSymbol{Kind: TraceEvidenceCodeSymbol, File: rel, Line: pf.fset.Position(call.Pos()).Line, OwnerType: okKey.name, Field: field, Symbol: t.displayType(ik, pf.pkgDir) + "." + sel.Sel.Name, ownerPkg: okKey.pkg})
-								if okKey.name != "" {
-									t.neededOwners[okKey] = true
-								}
-							}
-						}
-					}
-				}
-				return true
-			})
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Body == nil {
+			continue
 		}
+		scope := map[string]varBind{}
+		seedScope(pf, scope, fn.Recv)
+		seedScope(pf, scope, fn.Type.Params)
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			t.bindScopeVars(pf, n, scope)
+			switch node := n.(type) {
+			case *ast.FuncLit:
+				seedScope(pf, scope, node.Type.Params)
+			case *ast.CallExpr:
+				t.recordCallSymbol(rel, pf, node, scope)
+			}
+			return true
+		})
+	}
+}
+
+func (t *requestTracer) bindScopeVars(pf *parsedGoFile, n ast.Node, scope map[string]varBind) {
+	eachVar(n, func(name string, typ, rhs ast.Expr) {
+		if tk, ok := resolveTypeKey(typ, pf.pkgDir, pf.imports); ok {
+			scope[name] = varBind{typ: tk}
+		} else if b, ok := t.resolveExpr(pf, rhs, scope); ok {
+			scope[name] = b
+		}
+	})
+}
+
+func (t *requestTracer) recordCallSymbol(rel string, pf *parsedGoFile, call *ast.CallExpr, scope map[string]varBind) {
+	sel, ok := call.Fun.(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	b, ok := t.resolveExpr(pf, sel.X, scope)
+	if !ok {
+		return
+	}
+	ik, okKey, field := b.typ, b.owner, b.field
+	for fname, ft := range t.fields[b.typ] {
+		if fname == ft.name && t.interfaces[ft][sel.Sel.Name] {
+			ik, okKey, field = ft, b.typ, fname
+		}
+	}
+	if t.interfaces[ik] == nil {
+		return
+	}
+	t.report.CodeSymbols = append(t.report.CodeSymbols, TraceCodeSymbol{
+		Kind:      TraceEvidenceCodeSymbol,
+		File:      rel,
+		Line:      pf.fset.Position(call.Pos()).Line,
+		OwnerType: okKey.name,
+		Field:     field,
+		Symbol:    t.displayType(ik, pf.pkgDir) + "." + sel.Sel.Name,
+		ownerPkg:  okKey.pkg,
+	})
+	if okKey.name != "" {
+		t.neededOwners[okKey] = true
 	}
 }
 
@@ -206,32 +234,58 @@ func (t *requestTracer) scanDIFile(rel string, pf *parsedGoFile, isChanged bool)
 	for _, decl := range pf.astFile.Decls {
 		locals := map[string]diValInfo{}
 		ast.Inspect(decl, func(n ast.Node) bool {
-			eachVar(n, func(name string, typ, rhs ast.Expr) {
-				if info, ok := t.classifyDIValue(pf, rhs, locals); ok {
-					locals[name] = info
-				} else {
-					if lit, ok := rhs.(*ast.CompositeLit); ok {
-						typ = lit.Type
-					}
-					if tk, ok := resolveTypeKey(typ, pf.pkgDir, pf.imports); ok && t.interfaces[tk] == nil {
-						locals["&"+name] = diValInfo{"concrete_pointer", "*" + t.displayType(tk, pf.pkgDir), tk.pkg}
-					}
-				}
-			})
+			t.recordDILocal(pf, n, locals)
 			if lit, ok := n.(*ast.CompositeLit); ok {
-				if tk, ok := resolveTypeKey(lit.Type, pf.pkgDir, pf.imports); ok && (isChanged || t.neededOwners[tk]) {
-					for _, elt := range lit.Elts {
-						if kv, ok := elt.(*ast.KeyValueExpr); ok {
-							if id, ok := kv.Key.(*ast.Ident); ok {
-								if info, ok := t.classifyDIValue(pf, kv.Value, locals); ok && (t.fields[tk] == nil || t.interfaces[t.fields[tk][id.Name]] != nil) {
-									t.report.DIWirings = append(t.report.DIWirings, TraceDIWiring{Kind: TraceEvidenceDIWiring, File: rel, Line: pf.fset.Position(elt.Pos()).Line, TargetType: tk.name, Field: id.Name, BindingKind: info.kind, Implementation: info.label, ImplComponent: MatchComponentPrefix(t.prefixes, info.pkg), targetPkg: tk.pkg})
-								}
-							}
-						}
-					}
-				}
+				t.recordDICompositeLit(rel, pf, lit, isChanged, locals)
 			}
 			return true
+		})
+	}
+}
+
+func (t *requestTracer) recordDILocal(pf *parsedGoFile, n ast.Node, locals map[string]diValInfo) {
+	eachVar(n, func(name string, typ, rhs ast.Expr) {
+		if info, ok := t.classifyDIValue(pf, rhs, locals); ok {
+			locals[name] = info
+			return
+		}
+		if lit, ok := rhs.(*ast.CompositeLit); ok {
+			typ = lit.Type
+		}
+		if tk, ok := resolveTypeKey(typ, pf.pkgDir, pf.imports); ok && t.interfaces[tk] == nil {
+			locals["&"+name] = diValInfo{"concrete_pointer", "*" + t.displayType(tk, pf.pkgDir), tk.pkg}
+		}
+	})
+}
+
+func (t *requestTracer) recordDICompositeLit(rel string, pf *parsedGoFile, lit *ast.CompositeLit, isChanged bool, locals map[string]diValInfo) {
+	tk, ok := resolveTypeKey(lit.Type, pf.pkgDir, pf.imports)
+	if !ok || (!isChanged && !t.neededOwners[tk]) {
+		return
+	}
+	for _, elt := range lit.Elts {
+		kv, ok := elt.(*ast.KeyValueExpr)
+		if !ok {
+			continue
+		}
+		id, ok := kv.Key.(*ast.Ident)
+		if !ok {
+			continue
+		}
+		info, ok := t.classifyDIValue(pf, kv.Value, locals)
+		if !ok || (t.fields[tk] != nil && t.interfaces[t.fields[tk][id.Name]] == nil) {
+			continue
+		}
+		t.report.DIWirings = append(t.report.DIWirings, TraceDIWiring{
+			Kind:           TraceEvidenceDIWiring,
+			File:           rel,
+			Line:           pf.fset.Position(elt.Pos()).Line,
+			TargetType:     tk.name,
+			Field:          id.Name,
+			BindingKind:    info.kind,
+			Implementation: info.label,
+			ImplComponent:  MatchComponentPrefix(t.prefixes, info.pkg),
+			targetPkg:      tk.pkg,
 		})
 	}
 }

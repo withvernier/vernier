@@ -117,7 +117,7 @@ func (r Repo) Run(ctx context.Context, args ...string) (string, error) {
 		"-c", "core.hooksPath=/dev/null",
 		"-c", "commit.gpgSign=false",
 		"-c", "core.fsmonitor=false",
-		"-c", "user.name=CTX Demo",
+		"-c", "user.name=Vernier Demo",
 		"-c", "user.email=demo@example.invalid",
 	}, args...)...)
 	cmd.Env = append(cmd.Env, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1")
