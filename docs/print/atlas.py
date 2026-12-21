@@ -111,7 +111,7 @@ def chapter(label, title, lead, kind=0):
     color = [green, blue, accent][kind]
     draw_brand_header(doc, H, L, 31, HEAD_SHA)
     text(L + 15, 31, "Vernier", 12, "bold", ink)
-    text(L + 74, 32, f"v0.5.1 · {HEAD_SHA}", 9.5, "normal", muted)
+    text(L + 74, 32, f"v0.5.2 · {HEAD_SHA}", 9.5, "normal", muted)
     text(R, 31, label, 10.5, "bold", color, "right")
     line(L, 54, R, 54, P.RULE_STRONG, 1.0)
     if number > 1:
@@ -258,7 +258,7 @@ doc.bookmarkPage("1")
 doc.addOutlineEntry("Содержание", "1")
 draw_brand_header(doc, H, L, 41, HEAD_SHA)
 text(L + 16, 37, "Vernier", 18, "bold", ink)
-text(R, 43, f"v0.5.1 · {HEAD_SHA}    /    {HEAD_DATE}", 11, "bold", muted, "right")
+text(R, 43, f"v0.5.2 · {HEAD_SHA}    /    {HEAD_DATE}", 11, "bold", muted, "right")
 line(L, 74, R, 74, P.RULE_STRONG, 1.2)
 text(L, 107, "От письма до слияния", 38, "bold")
 y = paragraph(162, "Утвердить план изменения ORDER_RESPONSE или вернуть на доработку?", size=20, lead=27, font="serif", color=ink)
@@ -621,7 +621,7 @@ y = steps(y, [
     ("3", "CLI vrn / vrn agent, eval и 5 хуков", "Разделены операторский vrn (setup, doctor, hook) и агентский vrn agent (brief, eval по tree_sha, test-guard, merge-sync). PreToolUse/Stop-gate защищают gitleaks/v8, 2D IFC и gotreesitter AST-guard."),
     ("4", "Что в развитии (ADR-0016 и командный контур)", "Многопользовательские права, постоянное подключение почтового ящика, внешняя отправка писем, событийный дрейф @sha и Collision Radar параллельных worktree."),
 ])
-close(note(y, "Где посмотреть подробнее", "Карта C4 находится в docs/c4.html, интерактивный атлас — в docs/diagrams/atlas.html (19 схем), а презентация v0.5.1 — в output/pdf/vernier-presentation.pdf."))
+close(note(y, "Где посмотреть подробнее", "Карта C4 находится в docs/c4.html, интерактивный атлас — в docs/diagrams/atlas.html (19 схем), а презентация v0.5.2 — в output/pdf/vernier-presentation.pdf."))
 sheet(
     f"Рабочая версия    /    {HEAD_SHA}",
     "Как найти ответ после перерыва",

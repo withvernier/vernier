@@ -29,7 +29,7 @@ Exécutez ce bloc dans un répertoire vide (exemple macOS Apple Silicon ; rempla
 (
   set -eu
   platform=darwin-arm64
-  gh release download v0.5.1 -R withvernier/vernier \
+  gh release download v0.5.2 -R withvernier/vernier \
     -p "vrn-$platform" -p "vrn-desk-$platform" -p checksums.txt
   for name in vrn vrn-desk; do
     awk -v file="$name-$platform" '$2 == file { print }' checksums.txt > "$name.sha256"

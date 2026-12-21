@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.5.2]
+
+Vernier v0.5.2 introduces the responsive "Today" shift activity timeline and Archify architecture inspection tools, accelerates state reads and `A4` merges with SQL summaries, `paths`-scoped merge policies, and non-blocking background merges, adds the ACP stdlib client foundation (`ADR-0032`), reconciles all 32 ADRs and 6 OpenSpec specifications with `v0.5.x`, and hardens macOS Spotlight, Sliding Desk UI, Git hooks, and CI/DMG release reliability.
+
+### Added
+
+- **"Today" Shift Activity Overlay (`S`):** Restored the Today toolbar button and added `TodayShiftOverlay` backed by `GET /api/reports/activity-timeline`, featuring a responsive 1:1 SVG concurrency and rolling commit-rate step-area chart, live mouse/slider scrubbing, hourly delivery breakdown, and shift friction summary across all 9 locales.
+- **Archify Graph Exploration & Structural Metrics:** Added BFS reachability (`Upstream` / `Downstream` / `Both`), `A -> B` Route Probe, Kind Lens, full 24-component C4 layout, and pinned code excerpts via `GET /api/git/file` in the Web Graph overlay, plus `max_nesting` checks in `erosion` and non-blocking `concentration` / `internal_leak` diagnostics in `reflexion`.
+- **ACP Wave 1 Foundation (`ADR-0032`):** Added `ADR-0032` and the zero-dependency leaf package `internal/coordinator/acp` implementing the JSON-RPC 2.0 ACP client protocol for future coordinator harness integration.
+
+### Changed
+
+- **Faster State Reads, `A4` Merge Policy & Background Merges:** Added SQL-level `state_summary.sql` and a `rev`-keyed `singleflight` cache for `GET /api/state`, introduced `paths`-scoped `.vernier/policy.yaml` rules that filter `A4` checks by `DiffStats` with isolated proof caching, and switched single-task Web UI merges to non-blocking `background: true` polling (`GET /api/commands/{id}`) with per-task progress tracking.
+- **Sliding Desk & Native Search Polish:** Redesigned the `AgentWorkspace` popover (split editor button, aligned tool grid, inline path copy) and `VernierCaliperBar` path-collision card (separated red collision card from neutral boundaries), removed the redundant in-app Web `Cmd+K` overlay while preserving the native macOS Spotlight bridge (`window.__vernierSpotlight`) and Stream filter, and restored the acyclic `0`-outdegree `ui-kit` DAG.
+- **Full ADR, OpenSpec & Legacy Hygiene:** Reconciled all 32 ADRs (`ADR-0001..ADR-0032`), all 6 OpenSpec specifications (`159` requirements, `300` scenarios, `68` traces), `openspec/README.md`, and `openspec/architecture.yaml` with `v0.5.x`, and removed legacy HTML `pagesgen`, `goldmark`, dead `experiments/`, unused SQL queries, dead Web UI components, and 75 obsolete i18n keys.
+
+### Fixed
+
+- **Single-Click Merge Feedback & Post-Merge Refresh:** Wired `mergingTaskKeys` into `SlidingDesk` and `useDeskThread`, guarded duplicate merge triggers across footer, hotkey `A`, Diff pane, and confirmation dialogs, and refreshed state unconditionally after background merges when the server response omits `rev`.
+- **UI & Native macOS Spotlight Visual Fixes:** Fixed split-button border color bleed on the "Merge" chevron, added a 9-slice `NSVisualEffectView.maskImage` on `VernierSpotlight` to eliminate square corner artifacts behind rounded corners, and aligned `TodayShiftChart` pointer scrubbing and width responsiveness across window resizes.
+- **Git `pre-push` Hook & CI/DMG Stability:** Updated `vrn hook` `pre_push` to allow `v*` tag pushes and safe interactive operator fast-forward pushes to `main` (fixing `command -v vrn` in `init`), serialized `TestMergeBatchVerifyOnly` cleanup before temp-dir removal, and added a retry loop around `hdiutil create` in `macos/build-dmg.sh` to handle transient `Resource busy` runner errors.
+
 ## [v0.5.1]
 
 Vernier v0.5.1 removes manual confirmation friction on `A1-A4`, accelerates `A2` approvals and `A4` merges, aligns the C4 architecture graph (`24/24`) and OpenSpec catalog with `ADR-0031`, synchronizes all user, localized (`i18n`), and engineering documentation, and prunes dead Go, Web UI, and macOS code.
