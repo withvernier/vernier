@@ -33,6 +33,10 @@ func TestGitInternalTimeoutPreserved(t *testing.T) {
 }
 
 func TestGitBranchFailuresRemainDistinct(t *testing.T) {
+	prevTimeout := gitCommandTimeout
+	gitCommandTimeout = 20 * time.Second
+	t.Cleanup(func() { gitCommandTimeout = prevTimeout })
+
 	repo, _, _ := newDivergenceFixture(t)
 	before := snapshotRepo(t, repo)
 	for _, test := range []struct {
@@ -99,6 +103,10 @@ func TestGitBranchFailuresRemainDistinct(t *testing.T) {
 }
 
 func TestCheckDivergenceReportsGitProcessFailure(t *testing.T) {
+	prevTimeout := gitCommandTimeout
+	gitCommandTimeout = 20 * time.Second
+	t.Cleanup(func() { gitCommandTimeout = prevTimeout })
+
 	repo, _, _ := newDivergenceFixture(t)
 	stubGit(t, "rev-parse", "echo 'private fixture detail' >&2; exit 128")
 	result := repo.CheckDivergence(t.Context(), "", repo.Branch, "")
