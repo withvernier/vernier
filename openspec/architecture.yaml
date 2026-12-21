@@ -349,3 +349,5 @@ traces:
   - {component: desk-orchestration, file: internal/desk/orchestration/coordination/autonomy_hedwig.go, symbol: ComputeHedwigLiveSummary, test: internal/desk/orchestration/coordination/autonomy_hedwig_test.go#TestComputeHedwigLiveSummaryDegradedRubberStampAndReturns}
   - {component: spec-catalog, file: internal/openspec/invariants.go, symbol: ValidateInvariantsInFS, test: internal/openspec/invariants_test.go#TestValidateInvariantsInFSExistingAndMissingPaths}
   - {component: spec-catalog, file: internal/openspec/bundle.go, symbol: ValidateCatalogInvariants, test: internal/openspec/bundle_test.go#TestValidateCatalogInvariants}
+  - {component: coordinator, file: internal/coordinator/runner_acp.go, symbol: startACPProcess, test: internal/coordinator/runner_acp_test.go#TestStartProcessACPFullLifecycleGatekeeperAndLoopDetector}
+  - {component: coordinator, file: internal/coordinator/runner_acp.go, symbol: stopACP, test: internal/coordinator/runner_acp_test.go#TestStartProcessACPStopHungProcessWithoutLeaksOrRaces}

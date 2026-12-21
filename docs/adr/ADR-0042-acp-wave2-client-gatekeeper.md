@@ -1,6 +1,6 @@
 ---
 status: accepted
-affects_c4: [coordinator]
+affects_c4: [coordinator, desk-orchestration]
 capabilities: [coordinator-waves]
 ---
 
@@ -47,6 +47,16 @@ capabilities: [coordinator-waves]
 - для HTTP/SSE MCP-серверов допускаются только схемы `http`/`https` без `userinfo`, строго на loopback (`localhost` или loopback IP `127.0.0.1`/`::1`) и без запрещённых заголовков (`IsForbiddenEnvKey`);
 - для `stdio` MCP-серверов обязательна непустая команда, запрещены `IsForbiddenEnvKey`, а секретные переменные (`IsSecretEnvKey`) допускаются только при явном перечислении в `AllowEnv`.
 
+### 4. Подключение живого ACP-раннера в жизненном цикле Координатора
+
+Для исполнения профилей агентов по протоколу ACP в живом контуре Координатора добавлен транспортный слой поверх `internal/coordinator/acp` без нарушения его листового статуса:
+
+- **Типы профилей и маршрутизация запуска:** в `internal/coordinator/types.go` введены константы `ParserACP = "acp"` и `PromptModeACP = "acp"` (валидируются в `ValidateRunnersConfig`). В `StartProcess` (`internal/coordinator/runner.go`) при совпадении `isACPProfile(opts.Profile)` запуск делегируется в `startACPProcess` (`internal/coordinator/runner_acp.go`).
+- **Очистка окружения и проброс `AllowedPaths`:** `prepareACPCommand` очищает окружение дочернего агента через `BuildAgentEnv` (и поддерживает контейнерную изоляцию `isolatedCommand`/`dockerClientEnv`), а `spawnACPSubprocess` запускает бинарный файл в отдельной группе процессов (`Setpgid: true`). В супервизоре Координатора (`internal/desk/orchestration/coordination/coordinator_supervisor.go`, `coordinator_supervisor_process.go`) функция `resolveDispatchAllowedPaths` извлекает разрешённые пути активной части плана из `d.Paths` или активной привязки `RunGetActiveBinding` и передаёт их через `StartProcessOptions.AllowedPaths` (включая ветку worktree-only fallback-возобновления).
+- **Протокольный цикл и write-time контроль:** `executeACPProtocol` выполняет последовательность `initialize -> session/new -> session/prompt` через `acp.Client` с подключённым `acp.DefaultGatekeeperPolicy(opts.WorkDir, opts.AllowedPaths...)` и `acp.WithGatekeeper(gk)`, автоматически применяя fail-closed валидацию `opts.MCPServers` в `Client.NewSession`. На `ManagedProcess` доступны методы `Gatekeeper()` и `AuditLog()`.
+- **Трансляция событий и аудит решений:** входящие уведомления `session/update` (`agent_message_chunk`, `agent_message`, `agent_thought_chunk`/`agent_thought`, `tool_call`, `tool_call_update`) преобразуются в `ParsedEvent` и сырые строки `OnRawLine(StreamStdout, ...)` (`handleACPUpdate`), а завершение `session/prompt` формирует итоговый `EventResult` с разбором `TokenUsage` (`parseACPUsage`). Решения `Gatekeeper` записываются в ограниченный журнал `AuditLog()` и одновременно логируются в структурированном виде (`[acp:gatekeeper] decision=... reason=... tool=...`) в `StreamStderr` через `policy.OnDecision` (`formatACPGatekeeperDecision`).
+- **Корректная остановка:** `stopACP` и `finishACPProcess` отправляют best-effort уведомление `session/cancel` (`cancelACPSessionBestEffort`, бюджет `acpCancelBudget = 200ms`), закрывают клиент и гарантированно завершают всю группу процессов `-pgid` сигналом `SIGTERM` с эскалацией в `SIGKILL` после окна `grace`.
+
 ## Рассмотренные альтернативы
 
 | Вариант | Причина отклонения | Выбранный подход |
@@ -57,11 +67,12 @@ capabilities: [coordinator-waves]
 
 ## Последствия и проверка
 
-- **Положительные:** `internal/coordinator/acp` остаётся нуль-зависимым листовым stdlib-пакетом в границах компонента `coordinator` без новых C4-рёбер и обеспечивает write-time контроль путей, защиту `.git`/`openspec/specs`, обнаружение циклов и read-only/loopback валидацию MCP.
+- **Положительные:** `internal/coordinator/acp` остаётся нуль-зависимым листовым stdlib-пакетом в границах компонента `coordinator` без новых C4-рёбер, а живой ACP-раннер (`internal/coordinator/runner_acp.go`) интегрирован в супервизор Координатора (`desk-orchestration`) с write-time контролем `AllowedPaths`, защитой `.git`/`openspec/specs`, обнаружением циклов, read-only/loopback валидацией MCP и детерминированной остановкой `-pgid`.
 - **Компромиссы:** read-only allowlist shell-команд намеренно консервативен; новые безопасные команды чтения должны добавляться явно через `isReadOnlyStage` с тестами.
 - **Способ проверки:**
   - `internal/coordinator/acp/gatekeeper_test.go` — тесты `TestGatekeeperWritePathPolicyAndProtectedPaths`, `TestGatekeeperReadOnlyAndUnknownTools`, `TestGatekeeperShellCommandPolicy`, `TestLoopDetectorConsecutiveWindowErrorsAndConcurrency`, `TestValidateReadOnlyMCPServers`, `TestClientIntegrationWithGatekeeperAndMCPValidation`, `TestWithGatekeeperOptionFailClosedWithoutRejectOption`;
-  - `go test -race -count=1 ./internal/coordinator/acp/...`, `vrn agent spec validate`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`.
+  - `internal/coordinator/runner_acp_test.go` — pure-Go subprocess тесты `TestStartProcessACPFullLifecycleGatekeeperAndLoopDetector`, `TestStartProcessACPRejectsMutatingMCPServerFailClosed`, `TestStartProcessACPStopHungProcessWithoutLeaksOrRaces`, `TestValidateRunnersConfigAcceptsACPProfile` (совместно с проверкой отсутствия утечек горутин `goleak.VerifyTestMain` в `internal/coordinator/runner_test.go`);
+  - `go test -race -count=1 ./internal/coordinator/...`, `vrn agent spec validate`, `vrn agent arch check -reflexion -strict` и `vrn agent arch check -erosion`.
 
 ## Исследовательские основания
 

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Live ACP Runner Transport in Coordinator (`ADR-0042`):** Wired the live ACP runner transport (`ParserACP = "acp"`, `PromptModeACP = "acp"` in `internal/coordinator/types.go`, delegated from `StartProcess` into `startACPProcess` in `internal/coordinator/runner_acp.go`) into `DeskCoordinatorSupervisor` (`internal/desk/orchestration/coordination/coordinator_supervisor.go`, `coordinator_supervisor_process.go`) with active plan `AllowedPaths` forwarding (`resolveDispatchAllowedPaths`), stripped environment via `BuildAgentEnv`, write-time `Gatekeeper` with structured stderr logging and `AuditLog()`, sliding-window `LoopDetector`, fail-closed read-only MCP enforcement, best-effort `session/cancel` plus `-pgid` (`SIGTERM`/`SIGKILL`) shutdown, and pure-Go subprocess tests (`internal/coordinator/runner_acp_test.go`).
+
+### Changed
+
+- **Completed Web UI i18n Hygiene:** Removed the last 5 hardcoded `locale === "ru"` branches across `web/src/` (`desk-dialogs.tsx`, `draft-files.tsx`, `file-preview.tsx`, `c4-map-view.tsx`, `file-markdown.tsx`), added 9 keys across all 9 locales, and added a regression guard in `web/test/i18n.test.ts`.
+- **Second Cognitive Complexity Decomposition Pass:** Decomposed four high-complexity Go functions to `<= 25` cognitive complexity (`integrationsForBranch` `74 -> 2` in `internal/desk/orchestration/integration/integrations.go`, `analyzeGo` `72 -> 9` in `internal/openspec/reflexion/request_trace_go.go`, `extractGoHTTPConsumers` `70 -> 3` in `internal/openspec/reflexion/reflexion_go_consumers.go`, and `SearchService.Finalize` `65 -> 2` in `internal/desk/knowledge/search.go`).
+
 ## [v0.6.1]
 
 Vernier v0.6.1 wires opt-in `mergiraf` structural 3-way conflict resolution with atomic metrics into contactless merges, exposes operator-only BLRD safe-batch planning and live Hedwig calibration telemetry in the Desk API and Web UI, validates `INV-*` verification paths against the repository filesystem in `vrn agent spec validate`, and decomposes the four highest-complexity Go functions to `<= 25` cognitive complexity.
