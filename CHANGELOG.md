@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.6.1]
+
+Vernier v0.6.1 wires opt-in `mergiraf` structural 3-way conflict resolution with atomic metrics into contactless merges, exposes operator-only BLRD safe-batch planning and live Hedwig calibration telemetry in the Desk API and Web UI, validates `INV-*` verification paths against the repository filesystem in `vrn agent spec validate`, and decomposes the four highest-complexity Go functions to `<= 25` cognitive complexity.
+
+### Added
+
+- **Opt-In `VRN_STRUCTURAL_MERGE=1` (`mergiraf`) with Atomic Metrics (`ADR-0041`):** Wired opt-in structural 3-way conflict resolution (`VRN_STRUCTURAL_MERGE=1`, optional `VRN_MERGIRAF_BIN` override) into contactless `writeMergeTree` (`internal/gitcheck/merge/structural_optin.go`, `threeway.go`) via the `StructuralResolver` interface, context overrides (`WithStructuralMerger`, `WithStructuralMergeMetrics`), thread-safe atomic `StructuralMergeMetrics` (`attempts`, `resolved`, `fallbacks`, `errors`), and fail-closed fallback to standard `git merge-tree` conflicts (`internal/gitcheck/merge/structural_optin_test.go`).
+- **Read-Only BLRD Merge-Batch Plan Preview & Live Hedwig Calibration (`ADR-0043`):** Added the operator-only read-only endpoint `POST /api/git/merge-batch/plan` (`internal/desk/api_work.go`) powering BLRD risk and safe sub-batch previews inside `BatchMergeDialog` (`web/src/features/desk/batch-merge-dialog.tsx`), and added the live 12-hour `hedwig` (`HedwigLiveSummary`) calibration summary (`internal/desk/orchestration/coordination/autonomy_hedwig.go`, safe non-degraded fallback at `0` decisions) to `GET /api/coordinator/autonomy` with the `HedwigCalibrationIndicator` badge in `ControlLevelSwitcher` (`web/src/features/coordinator/control-level-switcher.tsx`).
+- **Filesystem Verification of OpenSpec `INV-*` Paths (`ADR-0044`):** Added `ExtractVerificationPaths`, `ValidateInvariantsInFS` (`invariant_verification_missing_path` on missing, absolute, or `..` traversal paths), `Bundle.ValidateFS`, and `ValidateCatalogInvariants` (`internal/openspec/invariants.go`, `bundle.go`), and surfaced the validated `"invariants"` count in the `vrn agent spec validate` JSON summary (`internal/agentcli/codecheck/spec_validate.go`).
+
+### Changed
+
+- **Top-4 Cognitive Complexity Decomposition:** Decomposed the four highest-complexity Go functions (`parseJUnitRegression` `96 -> 9` in `internal/eval/regression_junit.go`, `requirements` `89 -> 7` in `internal/openspec/requirements.go`, `resolvePreLockTaskIDs` `83 -> 14` in `internal/desk/http.go`, and `checkGitHarnessPerimeter` `81 -> 4` in `internal/hook/policy_git.go`), bringing every function in all four files to `<= 25` cognitive complexity.
+
 ## [v0.6.0]
 
 Vernier v0.6.0 delivers three architecture and autonomy waves (Waves A, B1, B2, and C) spanning `ADR-0033` through `ADR-0045` (`45` accepted ADRs) and reorganizes the OpenSpec catalog into `8` balanced capability specifications. It formalizes A0-as-Oracle and the `spec_test_conflict` escape hatch, adds shift Review Fatigue oversight, Architectural Flow Order and Intent vs. Diff Drift, wave Shared Convention Blocks and DAG scheduling, prod-diff anti-cheating checks and `facts_v1`, a diff-scoped Go AST mutation gate, dual-contour erosion/reflexion risk telemetry with a SonarSource cognitive complexity ratchet and critical lint gates, speculative `O(log N)` batch bisection and BLRD, cache-aware prompt prefix ordering, a content-addressed Blob-OID LRU AST cache, optional fail-safe `mergiraf` structural 3-way merge, the ACP Wave 2 Client Gatekeeper, live Hedwig dynamic `A0-A4` calibration with Anti-Rubber-Stamp Guard, declarative `INV-*` OpenSpec invariants and enforced frozen holdout/canary checks, the Working-Set Dual Projection graph view with a redesigned `GraphOverlay` and overlay suite, a darker `.hudWindow` native macOS Spotlight backdrop, and comprehensive pre-release audit hardening.
