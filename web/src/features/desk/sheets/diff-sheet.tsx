@@ -255,7 +255,7 @@ function useDiffSheetFlowState(
   };
 }
 
-function DiffSheetHeader({
+export function DiffSheetHeader({
   entity,
   diffFilesCount,
   totalAdd,
@@ -319,6 +319,7 @@ function DiffSheetHeader({
           >
             <SegmentedItem
               active={orderMode === "flow"}
+              aria-label={labels.orderFlow}
               aria-pressed={orderMode === "flow"}
               data-diff-order-mode="flow"
               onClick={() => onOrderModeChange("flow")}
@@ -329,6 +330,7 @@ function DiffSheetHeader({
             </SegmentedItem>
             <SegmentedItem
               active={orderMode === "alpha"}
+              aria-label={labels.orderAlpha}
               aria-pressed={orderMode === "alpha"}
               data-diff-order-mode="alpha"
               onClick={() => onOrderModeChange("alpha")}
