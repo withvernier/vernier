@@ -374,4 +374,57 @@ describe("reality-graph/working-set: 9-locale copy dictionary and toolbar render
     expect(toolbarActiveHtml).toContain('data-working-set-hidden-badge="true"');
     expect(toolbarActiveHtml).toContain("Скрыто 6 фоновых узлов");
   });
+
+  it("reports emptyReason='no_seeds' when unseeded and renders honest no-seed badge instead of false all-nodes badge", () => {
+    const closedOnlyGraph = makeGraph(
+      [
+        { id: "c4:desk-ui", kind: "c4_component" },
+        { id: "adr:ADR-0010", kind: "adr" },
+        { id: "task:VRN-900", kind: "task", status: "closed" },
+      ],
+      [{ from: "adr:ADR-0010", to: "c4:desk-ui" }],
+    );
+
+    const unseeded = computeWorkingSetProjection(closedOnlyGraph, [], { includeActiveWork: true });
+    expect(unseeded.hasSeeds).toBe(false);
+    expect(unseeded.emptyReason).toBe("no_seeds");
+    expect(unseeded.visibleNodeIds.size).toBe(0);
+    expect(unseeded.hiddenNodeCount).toBe(3);
+
+    const seeded = computeWorkingSetProjection(buildScenarioGraph(), ["task:VRN-821"]);
+    expect(seeded.hasSeeds).toBe(true);
+    expect(seeded.emptyReason).toBeNull();
+
+    setLocale("ru", { persist: false, notifyBridge: false });
+    const noSeedsToolbarHtml = renderToStaticMarkup(
+      React.createElement(GraphArchifyToolbar, {
+        embedded: true,
+        availableKinds: [...ALL_NODE_KINDS],
+        kindPreset: "all",
+        allowedKinds: new Set(ALL_NODE_KINDS),
+        onSelectKindPreset: () => {},
+        onToggleKind: () => {},
+        reachRootLabel: null,
+        reachMode: "all",
+        upstreamCount: 0,
+        downstreamCount: 0,
+        onReachModeChange: () => {},
+        routeActive: false,
+        routeSourceLabel: null,
+        routeTargetLabel: null,
+        routeResult: null,
+        routePathLabels: [],
+        onToggleRouteProbe: () => {},
+        onClearRouteProbe: () => {},
+        workingSetOnly: true,
+        workingSetHasSeeds: false,
+        workingSetHiddenCount: 0,
+        onToggleWorkingSet: () => {},
+      }),
+    );
+    expect(noSeedsToolbarHtml).toContain('data-working-set-no-seeds-badge="true"');
+    expect(noSeedsToolbarHtml).toContain("Нет опорного узла");
+    expect(noSeedsToolbarHtml).not.toContain('data-working-set-hidden-badge="true"');
+    expect(noSeedsToolbarHtml).not.toContain("Все узлы в рабочем наборе");
+  });
 });
