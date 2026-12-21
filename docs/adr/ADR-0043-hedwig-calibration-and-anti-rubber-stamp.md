@@ -49,14 +49,14 @@ capabilities: [coordinator-waves, work-review]
 
 В транзакционном слое Desk (`internal/desk/transaction/hedwig_signals.go`, `autonomy.go`, `work_plan.go`, `work_submit.go`) функция `loadLiveHedwigSignals` собирает историю операторских решений за активное окно смены (best-effort, без блокировки при недоступности выборки), вычисляет длительность ревью, серию быстрых одобрений, `RubberStampRisk` и `CooldownRecommended` и передаёт живой `coord.HedwigSignals` в `evaluateAutonomyGateWithLiveHedwig` -> `coord.EvaluateAutonomyGateWithHedwig`. Таким образом, Anti-Rubber-Stamp Guard работает в боевых гейтах одобрения планов (A2) и критичных/высокорисковых результатов (A3), что подтверждено интеграционным тестом PG17 `TestHedwigEvaluateAutonomyGateWithLiveSignalsPG17` в `internal/desk/transaction/hedwig_signals_test.go`.
 
-### 4. Живая сводка калибровки в `GET /api/coordinator/autonomy` и индикатор в `ControlLevelSwitcher`
+### 4. Живая сводка калибровки в `GET /api/coordinator/autonomy` и размещение в UI
 
 В слое оркестрации Desk (`internal/desk/orchestration/coordination/autonomy_hedwig.go`, `internal/desk/orchestration/coordination/autonomy.go`) ответ `GET /api/coordinator/autonomy` расширен полем `hedwig` (`HedwigLiveSummary`):
 
 - **12-часовое окно смены:** `loadHedwigLiveSummary` в режиме best-effort запрашивает операторские решения через `ActivityListOperatorDecisions` за последние 12 часов (`hedwigLiveShiftWindow = 12 * time.Hour`) и передаёт выборку вместе с `AutonomyCalibrationStats` в `ComputeHedwigLiveSummary`.
 - **Метрики и коды деградации:** `HedwigLiveSummary` возвращает `decision_count`, `return_count`, `agreement_rate`, `false_positive_rate`, `rubber_stamp_rate`, `rubber_stamp_risk`, `median_review_sec`, `cooldown_recommended`, `suggested_level`, `direction`, флаг `degraded` и машинные коды `reasons` (`rubber_stamp_high`, `cooldown_recommended`, `high_return_rate`, `high_override_rate` и коды понижения из `coord.EvaluateHedwigCalibration`).
 - **Безопасный fallback при 0 решений:** при пустой истории решений за окно смены или ошибке чтения `ComputeHedwigLiveSummary` возвращает нейтральную сводку (`decision_count: 0`, `degraded: false`, `rubber_stamp_risk: "low"`, `direction: "hold"` и `suggested_level`, равный нормализованному текущему уровню), не создавая ложных тревог деградации.
-- **Индикатор в UI:** компонент `HedwigCalibrationIndicator` в `web/src/features/coordinator/control-level-switcher.tsx` (`ControlLevelSwitcher` / `ControlLevelSwitcherView`) отображает рядом с переключателем `A0-A4` компактный статус калибровки (`ok`, `elevated`, `degraded`, `insufficient`) и подсказку со счётчиком решений, долями согласия, быстрых одобрений, ложных срабатываний и локализованными причинами деградации.
+- **Чистая верхняя панель и диагностика во вкладке «Сегодня»:** верхняя панель `ControlLevelSwitcher` (`web/src/features/coordinator/control-level-switcher.tsx`) намеренно оставлена чистой — без отдельного бейджа *Hedwig* рядом с переключателем `A0-A4`, чтобы не создавать визуальный шум в шапке рабочего стола (рядом с переключателем отображается только компактный счётчик недавних авто-решений при их наличии). Диагностика усталости ревьюера (`Review Fatigue`) и калибровки ревью сосредоточена во вкладке «Сегодня» (`TodayShiftOverlay`), при этом живая сводка `hedwig` (`HedwigLiveSummary`) остаётся доступной через `GET /api/coordinator/autonomy`.
 
 ## Рассмотренные альтернативы
 
@@ -65,6 +65,7 @@ capabilities: [coordinator-waves, work-review]
 | Автоматически переключать `control_level` при рекомендации *Hedwig* | Нарушает операторский суверенитет из [ADR-0029](ADR-0029-control-level-and-a0-a4-gates.md) и создаёт непредсказуемые скачки политики. | Чистая рекомендательная функция `EvaluateHedwigCalibration` с шагом `+/-1` и отдельный fail-closed guard в точке принятия решения. |
 | Блокировать все делегированные решения (включая `risk=low`) при `CooldownRecommended` | Избыточная блокировка рутинных безопасных решений создаёт дополнительную усталость оператора. | Адресный `EvaluateAntiRubberStamp`, блокирующий авто-делегирование строго на `risk=high`, гейте `A3` и критичных путях. |
 | Разрешать скачок сразу с `a4` на `a0` или с `a0` на `a2` | Резкие переходы без пошаговой калибровки приводят к осцилляции уровня контроля. | Жёсткое ограничение шага `stepControlLevel(cur, +/-1)` в границах `a0..a4`. |
+| Выносить отдельный бейдж калибровки *Hedwig* в верхнюю панель `ControlLevelSwitcher` | Создаёт постоянный визуальный шум в шапке и дублирует телеметрию смены. | Оставить `ControlLevelSwitcher` чистым, отдавать `HedwigLiveSummary` в `GET /api/coordinator/autonomy`, а диагностику усталости и калибровки ревью сосредоточить в `TodayShiftOverlay`. |
 
 ## Последствия и проверка
 

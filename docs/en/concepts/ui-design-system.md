@@ -90,7 +90,7 @@ flowchart LR
 
 
 
-All 12 themes (5 light: `Alabaster`, `Vellum`, `North`, `Sage`, `Rose`; 7 dark: `Graphite`, `Midnight`, `Forest`, `Espresso`, `Velvet`, `Nord`, `Obsidian`) are authored in perceptually uniform **OKLCH** ([`globals.css`](../../../web/src/styles/globals.css), [`themes.css`](../../../web/src/styles/themes.css), [`themes-extended.css`](../../../web/src/styles/themes-extended.css)).
+All 12 themes (5 light: `Alabaster` (`alabaster`), `Paper` (`paper`), `Nordic Light` (`nordic-light`), `Sage Light` (`sage-light`), `Rose Light` (`rose-light`); 7 dark: `Graphite` (`graphite`), `Midnight` (`midnight`), `Forest` (`forest`), `Espresso` (`espresso`), `Velvet` (`velvet`), `Nord` (`nord`), `Obsidian` (`obsidian`)) are authored in perceptually uniform **OKLCH** ([`globals.css`](../../../web/src/styles/globals.css), [`themes.css`](../../../web/src/styles/themes.css), [`themes-extended.css`](../../../web/src/styles/themes-extended.css)). The `:root` and `.dark` blocks in [`globals.css`](../../../web/src/styles/globals.css) mirror the `alabaster` and `graphite` reference presets.
 
 
 
@@ -98,13 +98,13 @@ All 12 themes (5 light: `Alabaster`, `Vellum`, `North`, `Sage`, `Rose`; 7 dark: 
 
 | :--- | :--- | :--- | :--- |
 
-| **0. Desk** | `--canvas` | Warm/cool paper (`L ~ 0.95-0.97`) + subtle dot grid | Deep matte backdrop (`L ~ 0.14-0.16`) |
+| **0. Desk** | `--canvas` | Warm/cool paper (`L ~ 0.95-0.97`) + subtle dot grid | Deep matte backdrop (`L ~ 0.10-0.23`) |
 
-| **1. Sheet** | `--surface` | White/bright sheet (`L ~ 0.99-1.00`) with hairline `--border` | Elevated panel (`L ~ 0.19`) |
+| **1. Sheet** | `--surface` | White/bright sheet (`L ~ 0.985-1.00`) with hairline `--border` | Elevated panel (`L ~ 0.145-0.27`) |
 
-| **2. Group** | `--surface-subtle` | Nested neutral cards and inputs (`L ~ 0.93-0.95`) | Recessed inner layer (`L ~ 0.23`) |
+| **2. Group** | `--surface-subtle` | Nested neutral cards and inputs (`L ~ 0.93-0.95`) | Recessed inner layer (`L ~ 0.19-0.31`) |
 
-| **3. Feedback** | `--surface-hover` | Hover highlight on rows/controls (`L ~ 0.91-0.93`) | Hover highlight (`L ~ 0.27`) |
+| **3. Feedback** | `--surface-hover` | Hover highlight on rows/controls (`L ~ 0.91-0.93`) | Hover highlight (`L ~ 0.23-0.35`) |
 
 
 
@@ -116,45 +116,111 @@ Borders follow three steps (`--border-subtle`, `--border`, `--border-strong`), a
 
 
 
-## 4. Semantic Color Coding (`A1-A4`, `C4`, Statuses) and Theme Adaptation
+## 4. Semantic Color Coding (`A1-A4`, `C4`, Statuses) and Adaptive OKLCH Harmony
 
 
 
-### Invariant: Recognizable Semantics + Active Theme Harmony
+### Invariant: Recognizable Semantics + Surface Harmony Across All 12 Themes
 
 
 
-Color coding must never sit "on top of" a theme as clashing neon pills -- it adapts to the temperature, chroma (`C`), and lightness (`L`) of every one of the 12 themes while keeping each gate instantaneously recognizable:
+Color coding must never sit "on top of" a theme as clashing neon pills -- it adapts to the temperature, chroma (`C`), and lightness (`L`) of every one of the 12 themes (`5` light + `7` dark) while keeping each gate instantaneously recognizable:
 
 
 
-| Level / Layer | Tokens | Base Hue Family (OKLCH) | Meaning in UI |
+| Level / Layer | Tokens | OKLCH Hue Range (foreground `--*-fg`) | Meaning in UI |
 
 | :--- | :--- | :--- | :--- |
 
-| **A1 -- Clarification** | `--l1-{bg,border,fg,bar}` | Sky / Glacial (`192-246`) | Agent questions with options, scoping, and proposal intake |
+| **A1 -- Clarification** | `--l1-{bg,border,fg,bar}` | Sky / Petrol / Glacial (`194-264`) | Agent questions with options, scoping, and proposal intake |
 
-| **A2 -- Plan & Acceptance** | `--l2-{bg,border,fg,bar}` | Violet / Plum (`286-310`) | Plan approval (CP1) and part acceptance with diffs and evidence (CP2) |
+| **A2 -- Plan & Acceptance** | `--l2-{bg,border,fg,bar}` | Violet / Plum / Orchid (`276-330`) | Plan approval (CP1) and part acceptance with diffs and evidence (CP2) |
 
-| **A3 -- Critical Gate** | `--l3-{bg,border,fg,bar}` | Amber / Honey (`62-80`) | Irreversible actions, escalations, test-guard waivers, high risk |
+| **A3 -- Critical Gate** | `--l3-{bg,border,fg,bar}` | Amber / Ochre / Mustard (`64-91`) | Irreversible actions, escalations, test-guard waivers, high risk |
 
-| **A4 -- Integration** | `--l4-{bg,border,fg,bar}` | Emerald / Sage (`145-162`) | Verified merge into `main` (fast-forward / 3-way) |
+| **A4 -- Integration** | `--l4-{bg,border,fg,bar}` | Emerald / Olive / Mint (`126-176`) | Verified merge into `main` (fast-forward / 3-way) |
 
-| **C4 -- Architecture** | `--c4-{bg,border,fg,bar}` | Drafting Slate-Teal (`168-220`) | C4 component boundaries, traces, and architecture badges |
-
-
-
-### Adaptation Rules Across Four Theme Families
+| **C4 -- Architecture** | `--c4-{bg,border,fg,bar}` | Drafting Slate-Teal (`166-222`) | C4 component boundaries, traces, and architecture badges |
 
 
 
-1. **Light neutral and cool** (`Alabaster`, `North`, `Sage`): crisp mineral tints with low background chroma (`C ~ 0.016-0.028`) and legible foregrounds (`L ~ 0.37-0.44`).
+### Perceptual Surface Mixing (`color-mix` in OKLCH)
 
-2. **Light warm** (`Vellum`, `Rose`): hue shifted gently warmer with softened chroma so badges rest naturally on cream and blush paper without visual harshness.
 
-3. **Dark soft and atmospheric** (`Graphite`, `Forest`, `Espresso`, `Velvet`, `Nord`): translucent fills (`14-17%` alpha) with muted chroma tuned to each theme palette (arctic tones in `Nord`, warm caramel/olive in `Espresso`, soft plum in `Velvet`).
 
-4. **Dark high-contrast** (`Midnight`, `Obsidian`): brighter foreground text (`L ~ 0.83-0.87`) and firmer borders (`32-36%` alpha) against deep backgrounds.
+Across all 12 themes ([`themes.css`](../../../web/src/styles/themes.css), [`themes-extended.css`](../../../web/src/styles/themes-extended.css), and the `:root`/`.dark` defaults in [`globals.css`](../../../web/src/styles/globals.css)), all 22 background and border tokens -- semantic (`--success-{bg,border}`, `--warning-{bg,border}`, `--danger-{bg,border}`, `--info-{bg,border}`), decision levels (`--l1..l4-{bg,border}`), architecture (`--c4-{bg,border}`), and diff highlights (`--diff-add-{bg,gutter}`, `--diff-del-{bg,gutter}`) -- are mixed perceptually with the active sheet surface:
+
+
+
+```css
+
+--info-bg: color-mix(in oklch, var(--surface) 12%, oklch(0.948 0.019 233) 88%);
+
+--info-border: color-mix(in oklch, var(--surface) 12%, oklch(0.846 0.044 233) 88%);
+
+--diff-add-bg: color-mix(in oklch, var(--surface) 14%, oklch(0.948 0.028 142) 86%);
+
+```
+
+
+
+Infusing `6-18%` of `var(--surface)` binds every badge fill, hairline border, and diff wash to the active theme's paper or dark canvas instead of stacking raw alpha overlays.
+
+
+
+### Per-Theme Hue and Chroma Temperature Tuning
+
+
+
+No preset clones the reference `Alabaster` or `Graphite` semantic palette; every theme carries distinct hues (`H`) and chroma (`C`) tuned to its canvas temperature:
+
+
+
+1. **Light themes (`5` presets):**
+
+   - **`Alabaster` (`alabaster`):** neutral mineral reference (`--info-fg` `252`, `--warning-fg` `76`, `--success-fg` `155`, `--danger-fg` `22`).
+
+   - **`Paper` (`paper`):** warm tracing-paper palette -- warm ochre (`--warning-fg`/`--l3-fg` `64-65`), muted ink-petrol (`--info-fg`/`--l1-fg` `214-215`, `C ~ 0.082-0.086`), warm olive (`--success-fg`/`--l4-fg` `135-136`), terracotta danger (`--danger-fg` `34`), and warm plum (`--l2-fg` `322`).
+
+   - **`Nordic Light` (`nordic-light`):** cool glacial slate -- crisp glacial blue (`245-246`), cool mustard (`91-92`), pine/mint (`170`), and lingonberry danger (`14`).
+
+   - **`Sage Light` (`sage-light`):** botanical mint-grey -- deep teal-blue (`206-208`), honey-olive (`87-88`), conifer green (`148-150`), and clay red (`30`).
+
+   - **`Rose Light` (`rose-light`):** warm rose-quartz paper -- dusty cornflower (`264-265`), warm amber (`67-68`), sage-teal (`176`), carmine (`8`), and berry orchid (`326`).
+
+2. **Dark themes (`7` presets):**
+
+   - **`Graphite` (`graphite`):** balanced neutral dark reference (`L ~ 0.825-0.865`).
+
+   - **`Midnight` (`midnight`):** deep night blue-slate with crisp electric cyan-cobalt (`226`), cool indigo (`276`), and mint-emerald (`170`).
+
+   - **`Forest` (`forest`):** damp woodland palette -- woodland teal (`204`), moss/pine (`144`), and copper-terracotta (`34`).
+
+   - **`Espresso` (`espresso`):** warm coffee-amber without cold blue cast -- warm patina-petrol (`194`), warm olive (`126`), caramel-amber (`71-72`), and warm terracotta (`36`).
+
+   - **`Velvet` (`velvet`):** twilight indigo (`258`), plum-violet (`314`), jade (`168`), and ruby-rose (`6`).
+
+   - **`Nord` (`nord`):** signature muted arctic frost palette with foreground chroma kept strictly below `Graphite` across all semantic tokens.
+
+   - **`Obsidian` (`obsidian`):** high-contrast OLED black (`--canvas` `L=0.102`, `--surface` `L=0.145`) with luminous crystal semantics (`L ~ 0.865-0.905`, at least `+0.035` brighter than `Graphite`).
+
+
+
+### Automated Harmony and Contrast Contract Test
+
+
+
+All 12 themes are enforced by [`web/test/theme-semantic-harmony.test.ts`](../../../web/test/theme-semantic-harmony.test.ts):
+
+
+
+- asserts complete semantic, `L1-L4`, `C4`, and diff token coverage across all 12 presets, `:root`/`.dark` parity with `alabaster`/`graphite`, cascade specificity, and the `<= 600`-line cap per CSS file;
+
+- verifies that every `-bg`, `-border`, and `--diff-*` token uses `color-mix(in oklch, var(--surface) ..., oklch(...) ...)`;
+
+- enforces pairwise hue differentiation (`>= 45°` combined spread across five primary `--*-fg` tokens), per-theme temperature bounds, muted `nord` chroma, and elevated `obsidian` luminance;
+
+- resolves every `color-mix` background against `--surface` and verifies WCAG AA+ contrast (`>= 4.5:1` contract threshold; actual measured minimums `>= 6.8:1` for light themes and `>= 7.7:1` for dark themes).
 
 
 
@@ -166,7 +232,7 @@ No UI component (`TodayShiftChart`, `TodayShiftOverlay`, `DeskCommands`, `GraphO
 
 
 
-General statuses (`--success-*`, `--warning-*`, `--danger-*`, `--info-*`) and diff tints (`--diff-add-*`, `--diff-del-*`) remain separate from the `A1-A4` gate scale and follow the exact same theme-adaptation rules.
+General statuses (`--success-*`, `--warning-*`, `--danger-*`, `--info-*`) and diff tints (`--diff-add-*`, `--diff-del-*`) remain separate from the `A1-A4` gate scale and follow the exact same `color-mix` and theme-adaptation rules.
 
 
 
@@ -190,13 +256,13 @@ In the default light themes, Vernier moved away from flat near-black primary fil
 
   - `--primary-foreground: oklch(0.985 0.002 85)`
 
-- **Vellum (warm paper theme):**
+- **Paper (`paper`, warm paper theme):**
 
   - `--primary: oklch(0.36 0.028 58)`
 
   - `--primary-hover: oklch(0.43 0.030 58)`
 
-- **Other light themes (`North`, `Sage`, `Rose`):** maintain matching lightness (`L ~ 0.35-0.38`) within their own hue family so switching presets preserves consistent visual weight on primary actions.
+- **Other light themes (`Nordic Light`, `Sage Light`, `Rose Light`):** maintain matching lightness (`L ~ 0.35-0.38`) within their own hue family so switching presets preserves consistent visual weight on primary actions.
 
 
 
