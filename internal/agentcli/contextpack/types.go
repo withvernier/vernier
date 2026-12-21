@@ -18,4 +18,13 @@ type (
 	targetHeadCache = workflow.TargetHeadCache
 )
 
+// ContextPacket represents the assembled task context envelope with optional prompt cache metadata.
+type ContextPacket struct {
+	Work        object                 `json:"work,omitempty"`
+	Letters     []object               `json:"letters,omitempty"`
+	Git         object                 `json:"git,omitempty"`
+	Materials   object                 `json:"materials,omitempty"`
+	PromptCache *PromptPrefixCacheMeta `json:"prompt_cache,omitempty"`
+}
+
 func excerpt(text string, n int) string { return deskclient.Excerpt(text, n) }
