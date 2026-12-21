@@ -1,14 +1,17 @@
-import { parseRepositoryFileTarget } from "@/lib/nav-graph";
-import { isIndexedKnowledgeDocPath } from "@/features/desk/sliding/desk-sheets";
-import { TaskFileLink } from "@/app/draft-files";
 import * as React from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { MarkdownCodeBlock } from "@/components/ui/markdown-code-block";
 import { MermaidBlock } from "@/components/ui/mermaid-block";
 import { PlanDraftBlock, type PlanDraftBlockRole } from "@/components/ui/plan-draft-block";
+import { TaskFileLink } from "@/components/ui/task-file-link";
 import { cn } from "@/lib/cn";
-import { useDeskNav, type DeskNavigator } from "@/lib/nav-graph";
+import {
+  isIndexedKnowledgeDocPath,
+  parseRepositoryFileTarget,
+  useDeskNav,
+  type DeskNavigator,
+} from "@/lib/nav-graph";
 import {
   extractProposalPlanDraft,
   parseProposalPlanDraftPayload,

@@ -48,6 +48,7 @@ export interface DeskNavigator {
   openTask: (taskCode: string) => void;
   openTaskThread: (taskCode: string) => void;
   openFile?: (source: DeskFileTarget, afterSheetId?: string) => void;
+  loadTaskFile?: (id: string, signal: AbortSignal) => Promise<File>;
   openReview: (opts: { taskCode?: string; requestId?: number }) => void;
   openKnowledge: (opts: { docQuery?: string; mode?: "catalog" | "search" | "zones" }) => void;
 }
@@ -56,6 +57,32 @@ export const DeskNavContext = React.createContext<DeskNavigator | null>(null);
 
 export function useDeskNav(): DeskNavigator | null {
   return React.useContext(DeskNavContext);
+}
+
+const KNOWLEDGE_RESOURCE_PREFIX_RE = /^(?:vernier|viking):\/\/resources\/(?:git\/[^/\s]+|local)\/(.+)$/i;
+
+export function normalizeKnowledgeDocQuery(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const match = KNOWLEDGE_RESOURCE_PREFIX_RE.exec(trimmed);
+  if (match && match[1]) {
+    return match[1].replace(/^\/+/, "");
+  }
+  return trimmed;
+}
+
+export function isIndexedKnowledgeDocPath(raw: string): boolean {
+  const rel = normalizeKnowledgeDocQuery(raw);
+  if (!rel || rel.includes("://") || rel.startsWith("/") || rel.startsWith("~")) return false;
+  if (rel.includes("\\") || rel.includes("?") || rel.includes("#")) return false;
+  const segments = rel.split("/");
+  if (segments.some((s) => !s || s === "." || s === ".." || s.startsWith("."))) return false;
+  if (rel === "README.md" || rel === "openspec/architecture.yaml") return true;
+  if (rel.startsWith("docs/") || rel.startsWith("openspec/specs/")) return true;
+  if (rel.startsWith("openspec/changes/") && !rel.startsWith("openspec/changes/archive/")) {
+    return true;
+  }
+  return false;
 }
 
 export function normalizeSpecSlug(raw: string): string {

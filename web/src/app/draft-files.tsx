@@ -2,22 +2,12 @@ import * as React from "react";
 import { Paperclip, X } from "lucide-react";
 import { loadTaskFile, MAX_FILES, MAX_FILE_BYTES, validTaskFiles } from "@/api/desk/task-files";
 import { Button } from "@/components/ui/button";
-import { FilePreviewButton, fileSize, useQuickLookTrigger } from "@/components/ui/file-preview";
+import { FilePreviewButton, fileSize } from "@/components/ui/file-preview";
+import { TaskFileLink as BaseTaskFileLink } from "@/components/ui/task-file-link";
 import { useLocale, useT } from "@/lib/i18n";
-import { useDeskNav } from "@/lib/nav-graph";
 
 export function TaskFileLink({ id, children }: { id: string; children?: React.ReactNode }) {
-  const load = React.useCallback((signal: AbortSignal) => loadTaskFile(id, signal), [id]);
-  const openFile = useDeskNav()?.openFile;
-  const open = () => openFile?.({ kind: "attachment", id, label: typeof children === "string" ? children : undefined });
-  const trigger = useQuickLookTrigger(open);
-  if (!openFile) return <FilePreviewButton source={load}>{children}</FilePreviewButton>;
-  return <button type="button" {...trigger} data-task-attachment="true"
-    className="inline-flex max-w-full items-center gap-1.5 rounded-md bg-surface-subtle px-2 py-1 text-xs font-medium hover:bg-surface-hover focus-visible:ring-2 focus-visible:ring-ring"
-    onClick={event => { event.stopPropagation(); open(); }}>
-    <Paperclip aria-hidden className="size-3.5 shrink-0" />
-    <span className="truncate">{children}</span>
-  </button>;
+  return <BaseTaskFileLink id={id} loadFile={loadTaskFile}>{children}</BaseTaskFileLink>;
 }
 
 export interface TaskDraft {

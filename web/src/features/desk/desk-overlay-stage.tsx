@@ -1,7 +1,7 @@
 import * as React from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { ArrowLeft, ArrowRight, BookOpen, FileCode2, Layers, LayoutGrid, X } from "lucide-react";
-import { CommandPalettePanel, type CommandAction } from "@/components/ui/command-palette";
+import { CommandPalettePanel, type CommandAction } from "@/features/search/command-palette";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import type { ChatSettingsSection } from "@/features/coordinator/chat-settings-drawer";

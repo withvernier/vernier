@@ -1,6 +1,12 @@
-import { deskFileLabel, type DeskFileTarget } from "@/lib/nav-graph";
+import {
+  deskFileLabel,
+  normalizeKnowledgeDocQuery,
+  type DeskFileTarget,
+} from "@/lib/nav-graph";
 import type { KnowledgeDoc } from "@/data/mock-desk-types";
 import { t } from "@/lib/i18n";
+
+export { isIndexedKnowledgeDocPath, normalizeKnowledgeDocQuery } from "@/lib/nav-graph";
 
 export type DeskSheet = (
   | { id: string; kind: "stream" }
@@ -15,32 +21,6 @@ export type DeskSheet = (
   /** Sheet ID from which this sheet was opened (keeps spatial wires alive even from Connection Rail). */
   fromSheetId?: string;
 };
-
-const KNOWLEDGE_RESOURCE_PREFIX_RE = /^(?:vernier|viking):\/\/resources\/(?:git\/[^/\s]+|local)\/(.+)$/i;
-
-export function normalizeKnowledgeDocQuery(raw: string): string {
-  const trimmed = raw.trim();
-  if (!trimmed) return "";
-  const match = KNOWLEDGE_RESOURCE_PREFIX_RE.exec(trimmed);
-  if (match && match[1]) {
-    return match[1].replace(/^\/+/, "");
-  }
-  return trimmed;
-}
-
-export function isIndexedKnowledgeDocPath(raw: string): boolean {
-  const rel = normalizeKnowledgeDocQuery(raw);
-  if (!rel || rel.includes("://") || rel.startsWith("/") || rel.startsWith("~")) return false;
-  if (rel.includes("\\") || rel.includes("?") || rel.includes("#")) return false;
-  const segments = rel.split("/");
-  if (segments.some((s) => !s || s === "." || s === ".." || s.startsWith("."))) return false;
-  if (rel === "README.md" || rel === "openspec/architecture.yaml") return true;
-  if (rel.startsWith("docs/") || rel.startsWith("openspec/specs/")) return true;
-  if (rel.startsWith("openspec/changes/") && !rel.startsWith("openspec/changes/archive/")) {
-    return true;
-  }
-  return false;
-}
 
 export function findKnowledgeDoc(docs: KnowledgeDoc[], query: string): KnowledgeDoc | undefined {
   if (docs.length === 0) return undefined;
