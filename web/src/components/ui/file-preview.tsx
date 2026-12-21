@@ -2,7 +2,7 @@ import * as React from "react";
 import { Download, FileText, Paperclip } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./dialog";
 import { useScrollFadeCallback } from "@/lib/use-scroll-fade";
-import { useLocale, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 
 export function isPreviewSpace(event: KeyboardEvent) {
   const target = event.target as HTMLElement | null;
@@ -88,7 +88,6 @@ export function previewKind(file: File) {
 }
 
 export function FileContents({ file, renderText }: { file: File; renderText?: (text: string) => React.ReactNode }) {
-  const [locale] = useLocale();
   const t = useT();
   const [url, setUrl] = React.useState("");
   const [text, setText] = React.useState<string>();
@@ -114,7 +113,7 @@ export function FileContents({ file, renderText }: { file: File; renderText?: (t
       <div className="flex items-center justify-between gap-3 text-xs">
         <span className="truncate text-muted-foreground">{fileSize(file.size)} · {file.type || "application/octet-stream"}</span>
         {url && <a className="inline-flex items-center gap-1 font-medium hover:underline" href={url} download={file.name}>
-          <Download className="size-4" />{locale === "ru" ? "Скачать" : "Download"}
+          <Download className="size-4" />{t("common.download")}
         </a>}
       </div>
     </div>

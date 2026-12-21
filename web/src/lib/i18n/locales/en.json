@@ -1384,5 +1384,14 @@
   "coordinator.hedwigReasonRubberStampHigh": "High rubber-stamp risk detected",
   "coordinator.hedwigReasonCooldownRecommended": "Operator review cooldown recommended",
   "coordinator.hedwigReasonHighReturnRate": "Elevated return rate in recent reviews",
-  "coordinator.hedwigReasonHighOverrideRate": "High override rate on delegated decisions"
+  "coordinator.hedwigReasonHighOverrideRate": "High override rate on delegated decisions",
+  "common.download": "Download",
+  "dialog.draftFilesPrompt": "Choose or drop files",
+  "dialog.draftFilesInvalid": "Could not add files. Check names, file count and total size.",
+  "dialog.taskTitleTooLong": "Shorten the title to {max} characters.",
+  "dialog.taskCreatedRetryHint": "Task created. Retry saving the context and files.",
+  "file.markdownPreview": "Preview",
+  "file.markdownSource": "Source",
+  "c4.archifyClearSelection": "Clear selection",
+  "c4.archifySelectHint": "Select a component for Upstream/Downstream or route probe"
 }

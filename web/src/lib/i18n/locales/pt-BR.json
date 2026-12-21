@@ -1384,5 +1384,14 @@
   "coordinator.hedwigReasonRubberStampHigh": "Alto risco de aprovação automática sem revisão detectado",
   "coordinator.hedwigReasonCooldownRecommended": "Pausa de revisão recomendada para o operador",
   "coordinator.hedwigReasonHighReturnRate": "Taxa elevada de devoluções nas revisões recentes",
-  "coordinator.hedwigReasonHighOverrideRate": "Alta taxa de sobrescrição em decisões delegadas"
+  "coordinator.hedwigReasonHighOverrideRate": "Alta taxa de sobrescrição em decisões delegadas",
+  "common.download": "Baixar",
+  "dialog.draftFilesPrompt": "Escolha ou arraste arquivos",
+  "dialog.draftFilesInvalid": "Não foi possível adicionar os arquivos. Verifique os nomes, a quantidade e o tamanho total.",
+  "dialog.taskTitleTooLong": "Encurte o título para até {max} caracteres.",
+  "dialog.taskCreatedRetryHint": "Tarefa criada. Tente novamente salvar o contexto e os arquivos.",
+  "file.markdownPreview": "Prévia",
+  "file.markdownSource": "Código-fonte",
+  "c4.archifyClearSelection": "Limpar seleção",
+  "c4.archifySelectHint": "Selecione um componente para Upstream/Downstream ou busca de rota"
 }

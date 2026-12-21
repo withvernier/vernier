@@ -1384,5 +1384,14 @@
   "coordinator.hedwigReasonRubberStampHigh": "Hohes Risiko für Durchwinken erkannt",
   "coordinator.hedwigReasonCooldownRecommended": "Prüfpause für Operator empfohlen",
   "coordinator.hedwigReasonHighReturnRate": "Erhöhte Rückgaberate in letzten Reviews",
-  "coordinator.hedwigReasonHighOverrideRate": "Hohe Override-Rate bei delegierten Entscheidungen"
+  "coordinator.hedwigReasonHighOverrideRate": "Hohe Override-Rate bei delegierten Entscheidungen",
+  "common.download": "Herunterladen",
+  "dialog.draftFilesPrompt": "Dateien auswählen oder hierher ziehen",
+  "dialog.draftFilesInvalid": "Dateien konnten nicht hinzugefügt werden. Prüfe Namen, Anzahl und Gesamtgröße.",
+  "dialog.taskTitleTooLong": "Kürze den Titel auf {max} Zeichen.",
+  "dialog.taskCreatedRetryHint": "Aufgabe erstellt. Speichere Kontext und Dateien erneut.",
+  "file.markdownPreview": "Vorschau",
+  "file.markdownSource": "Quelltext",
+  "c4.archifyClearSelection": "Auswahl aufheben",
+  "c4.archifySelectHint": "Komponente für Upstream/Downstream oder Routensuche auswählen"
 }

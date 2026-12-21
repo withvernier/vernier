@@ -1384,5 +1384,14 @@
   "coordinator.hedwigReasonRubberStampHigh": "높은 형식적 승인 위험이 감지되었습니다",
   "coordinator.hedwigReasonCooldownRecommended": "운영자 검토 휴식이 권장됩니다",
   "coordinator.hedwigReasonHighReturnRate": "최근 검토에서 반려율이 높습니다",
-  "coordinator.hedwigReasonHighOverrideRate": "위임 결정의 재정의율이 높습니다"
+  "coordinator.hedwigReasonHighOverrideRate": "위임 결정의 재정의율이 높습니다",
+  "common.download": "다운로드",
+  "dialog.draftFilesPrompt": "파일 선택 또는 드래그",
+  "dialog.draftFilesInvalid": "파일을 추가할 수 없습니다. 이름, 개수 및 총 크기를 확인하세요.",
+  "dialog.taskTitleTooLong": "제목을 {max}자 이하로 줄여 주세요.",
+  "dialog.taskCreatedRetryHint": "작업이 생성되었습니다. 컨텍스트와 파일 저장을 다시 시도하세요.",
+  "file.markdownPreview": "미리보기",
+  "file.markdownSource": "원본",
+  "c4.archifyClearSelection": "선택 해제",
+  "c4.archifySelectHint": "Upstream/Downstream 또는 경로 탐색할 컴포넌트를 선택하세요"
 }

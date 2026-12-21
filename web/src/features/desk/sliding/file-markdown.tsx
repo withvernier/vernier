@@ -2,7 +2,7 @@ import * as React from "react";
 import { BookOpen, Code2 } from "lucide-react";
 import { MarkdownLink, MarkdownProse } from "@/components/ui/markdown";
 import { parseRepositoryFileTarget, type RepositoryFileTarget, useDeskNav } from "@/lib/nav-graph";
-import { useLocale } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import { FileCode, fileLanguage } from "./file-code";
 import { cn } from "@/lib/cn";
 
@@ -37,10 +37,9 @@ function FencedFileCode({ text, language }: { text: string; language?: string })
 }
 
 export function FileDocument({ name, text, source }: { name: string; text: string; source?: RepositoryFileTarget }) {
-  const [locale] = useLocale();
   const lang = fileLanguage(name);
   if (lang !== "markdown") return <FileCode text={text} language={lang} line={source?.line} />;
-  return <MarkdownFileDocument key={name} locale={locale} text={text} source={source} />;
+  return <MarkdownFileDocument key={name} text={text} source={source} />;
 }
 
 const MarkdownFileSourceContext = React.createContext<RepositoryFileTarget | undefined>(undefined);
@@ -68,9 +67,10 @@ function MarkdownFileLink({ href, children }: { href?: string; children?: React.
 
 const FILE_PREVIEW = { link: MarkdownFileLink, code: FencedFileCode };
 
-function MarkdownFileDocument({ text, source, locale }: { text: string; source?: RepositoryFileTarget; locale: string }) {
+function MarkdownFileDocument({ text, source }: { text: string; source?: RepositoryFileTarget }) {
+  const t = useT();
   const [raw, setRaw] = React.useState(Boolean(source?.line));
-  const labels = locale === "ru" ? ["Просмотр", "Исходник"] : ["Preview", "Source"];
+  const labels = [t("file.markdownPreview"), t("file.markdownSource")];
   return (
     <div data-file-markdown={raw ? "source" : "preview"}>
       <div role="group" aria-label="Markdown" className="flex items-center gap-1 border-b border-border-subtle px-3 py-1.5">

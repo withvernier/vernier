@@ -21,7 +21,6 @@ export function NewTaskDialog({
   open, onOpenChange, displayProject, createTask, isMutating, canCreate,
 }: NewTaskDialogProps) {
   const t = useT();
-  const [locale] = useLocale();
   const { draft, update, invalid, add, saving, submit } = useTaskDraft(onOpenChange);
   const disabled = isMutating || saving;
   const tooLong = taskTitleTooLong(draft.title);
@@ -63,8 +62,7 @@ export function NewTaskDialog({
               placeholder={t("dialog.taskTitlePlaceholder")}
             />
             {tooLong && <p role="alert" className="text-xs text-danger-fg">
-              {locale === "ru" ? `Сократите заголовок до ${MAX_TASK_TITLE} символов.` :
-                `Shorten the title to ${MAX_TASK_TITLE} characters.`}
+              {t("dialog.taskTitleTooLong", { max: MAX_TASK_TITLE })}
             </p>}
           </div>
           <div className="space-y-1.5">
@@ -81,8 +79,7 @@ export function NewTaskDialog({
           <DraftFiles files={draft.files} add={add} disabled={disabled} invalid={invalid}
             remove={index => update({ files: draft.files.filter((_, i) => i !== index) })} />
           {draft.taskId && !saving && <p role="alert" className="text-xs text-danger-fg">
-            {locale === "ru" ? "Задача создана. Повторите сохранение контекста и файлов." :
-              "Task created. Retry saving the context and files."}
+            {t("dialog.taskCreatedRetryHint")}
           </p>}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" size="sm" disabled={saving} onClick={() => onOpenChange(false)}>

@@ -1384,5 +1384,14 @@
   "coordinator.hedwigReasonRubberStampHigh": "高い形式承認リスクを検出しました",
   "coordinator.hedwigReasonCooldownRecommended": "オペレーターのレビュー休憩を推奨します",
   "coordinator.hedwigReasonHighReturnRate": "直近レビューで差戻し率が上昇しています",
-  "coordinator.hedwigReasonHighOverrideRate": "委任判断の上書き率が高くなっています"
+  "coordinator.hedwigReasonHighOverrideRate": "委任判断の上書き率が高くなっています",
+  "common.download": "ダウンロード",
+  "dialog.draftFilesPrompt": "ファイルを選択またはドロップ",
+  "dialog.draftFilesInvalid": "ファイルを追加できませんでした。名前、件数、合計サイズを確認してください。",
+  "dialog.taskTitleTooLong": "タイトルを {max} 文字以内にしてください。",
+  "dialog.taskCreatedRetryHint": "タスクを作成しました。コンテキストとファイルの保存を再試行してください。",
+  "file.markdownPreview": "プレビュー",
+  "file.markdownSource": "ソース",
+  "c4.archifyClearSelection": "選択を解除",
+  "c4.archifySelectHint": "Upstream/Downstream または経路探索の対象コンポーネントを選択"
 }

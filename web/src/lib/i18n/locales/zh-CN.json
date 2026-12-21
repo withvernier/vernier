@@ -1384,5 +1384,14 @@
   "coordinator.hedwigReasonRubberStampHigh": "检测到高草率批准风险",
   "coordinator.hedwigReasonCooldownRecommended": "建议操作员暂停评审以防疲劳",
   "coordinator.hedwigReasonHighReturnRate": "近期评审退回率偏高",
-  "coordinator.hedwigReasonHighOverrideRate": "委派决策的覆盖率偏高"
+  "coordinator.hedwigReasonHighOverrideRate": "委派决策的覆盖率偏高",
+  "common.download": "下载",
+  "dialog.draftFilesPrompt": "选择或拖放文件",
+  "dialog.draftFilesInvalid": "无法添加文件。请检查文件名、数量和总大小。",
+  "dialog.taskTitleTooLong": "请将标题缩短至 {max} 个字符以内。",
+  "dialog.taskCreatedRetryHint": "任务已创建。请重试保存上下文和文件。",
+  "file.markdownPreview": "预览",
+  "file.markdownSource": "源码",
+  "c4.archifyClearSelection": "清除选择",
+  "c4.archifySelectHint": "选择一个组件以查看上游/下游或探测路径"
 }

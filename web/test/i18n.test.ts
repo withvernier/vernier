@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import * as React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BinaryStaleToastCard } from "@/app/binary-stale-banner";
@@ -562,5 +565,19 @@ describe("R2 localized Sliding Desk surfaces (en without Cyrillic leakage + ru r
     expect(kgRu).toContain("Граф реальности");
     expect(kgRu).toContain("Горизонт");
     expect(kgRu).toContain("Архитектура");
+  });
+});
+
+describe('no hardcoded locale === "ru" branches in web/src', () => {
+  it("forbids locale === / !== 'ru' checks in production TypeScript files", () => {
+    const srcDir = fileURLToPath(new URL("../src", import.meta.url));
+    const forbidden = /\blocale\s*[!=]==?\s*["']ru["']/;
+    const offenders: string[] = [];
+    for (const rel of readdirSync(srcDir, { recursive: true })) {
+      const p = String(rel);
+      if (!/\.tsx?$/.test(p) || /\.test\.tsx?$/.test(p)) continue;
+      if (forbidden.test(readFileSync(join(srcDir, p), "utf8"))) offenders.push(p);
+    }
+    expect(offenders).toEqual([]);
   });
 });

@@ -1384,5 +1384,14 @@
   "coordinator.hedwigReasonRubberStampHigh": "Зафиксирован высокий риск штамповки одобрений",
   "coordinator.hedwigReasonCooldownRecommended": "Рекомендуется пауза в проверках оператора",
   "coordinator.hedwigReasonHighReturnRate": "Повышенная доля возвратов в недавних ревью",
-  "coordinator.hedwigReasonHighOverrideRate": "Высокая доля переопределений делегированных решений"
+  "coordinator.hedwigReasonHighOverrideRate": "Высокая доля переопределений делегированных решений",
+  "common.download": "Скачать",
+  "dialog.draftFilesPrompt": "Выберите или перетащите файлы",
+  "dialog.draftFilesInvalid": "Не удалось добавить файлы. Проверьте имена, количество и общий размер.",
+  "dialog.taskTitleTooLong": "Сократите заголовок до {max} символов.",
+  "dialog.taskCreatedRetryHint": "Задача создана. Повторите сохранение контекста и файлов.",
+  "file.markdownPreview": "Просмотр",
+  "file.markdownSource": "Исходник",
+  "c4.archifyClearSelection": "Сбросить выбор",
+  "c4.archifySelectHint": "Выберите компонент для Upstream/Downstream или маршрута"
 }

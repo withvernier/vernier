@@ -4,7 +4,7 @@ import { loadTaskFile, MAX_FILES, MAX_FILE_BYTES, validTaskFiles } from "@/api/d
 import { Button } from "@/components/ui/button";
 import { FilePreviewButton, fileSize } from "@/components/ui/file-preview";
 import { TaskFileLink as BaseTaskFileLink } from "@/components/ui/task-file-link";
-import { useLocale, useT } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 
 export function TaskFileLink({ id, children }: { id: string; children?: React.ReactNode }) {
   return <BaseTaskFileLink id={id} loadFile={loadTaskFile}>{children}</BaseTaskFileLink>;
@@ -104,8 +104,6 @@ export function DraftFiles({ files, disabled, invalid, add, remove }: {
 }) {
   const input = React.useRef<HTMLInputElement>(null);
   const t = useT();
-  const [locale] = useLocale();
-  const ru = locale === "ru";
   return (
     <div className="space-y-2">
       <input hidden ref={input} type="file" multiple disabled={disabled}
@@ -116,12 +114,11 @@ export function DraftFiles({ files, disabled, invalid, add, remove }: {
       <button type="button" className="flex w-full flex-wrap items-center justify-center gap-2 rounded-lg border border-dashed border-border-strong px-2 py-3 text-xs hover:bg-surface-subtle"
         disabled={disabled} onClick={() => input.current?.click()}>
         <Paperclip className="size-3.5" />
-        {ru ? "Выберите или перетащите файлы" : "Choose or drop files"}
+        {t("dialog.draftFilesPrompt")}
         <span className="text-muted-foreground">{files.length}/{MAX_FILES} · {fileSize(files.reduce((n, file) => n + file.size, 0))} / {fileSize(MAX_FILE_BYTES)}</span>
       </button>
       {invalid && <p role="alert" className="text-xs text-danger-fg">
-        {ru ? "Не удалось добавить файлы. Проверьте имена, количество и общий размер." :
-          "Could not add files. Check names, file count and total size."}
+        {t("dialog.draftFilesInvalid")}
       </p>}
       {files.map((file, i) => (
         <div className="flex items-center gap-2" key={i + "-" + file.name}>

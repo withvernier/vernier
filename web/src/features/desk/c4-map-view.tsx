@@ -2,7 +2,7 @@ import * as React from "react";
 import { ArrowRight, ArrowUpRight, Box, Database, Route, Server, X } from "lucide-react";
 import type { C4Node } from "@/data/mock-desk-types";
 import { cn } from "@/lib/cn";
-import { useLocale } from "@/lib/i18n";
+import { useT } from "@/lib/i18n";
 import {
   buildC4RelationGraph, buildRouteStepBadges, collectRouteEdgeMatches,
   computeReachability, findShortestRoute,
@@ -182,11 +182,12 @@ function C4MapNodeButton({
 }
 
 function C4RouteControls({
-  ru, routeActive, routeSourceId, routeTargetId, routeResult, onToggleRoute, onClearRoute,
+  routeActive, routeSourceId, routeTargetId, routeResult, onToggleRoute, onClearRoute,
 }: {
-  ru: boolean; routeActive: boolean; routeSourceId: string | null; routeTargetId: string | null;
+  routeActive: boolean; routeSourceId: string | null; routeTargetId: string | null;
   routeResult: RouteProbeResult | null; onToggleRoute: () => void; onClearRoute: () => void;
 }) {
+  const t = useT();
   return (
     <div className="flex flex-wrap items-center gap-1.5">
       <button
@@ -197,11 +198,11 @@ function C4RouteControls({
         )}
       >
         <Route className="size-3 shrink-0" />
-        <span>{ru ? "Маршрут A→B" : "Route A→B"}</span>
+        <span>{t("graph.routeButton")}</span>
       </button>
       {routeActive && !routeTargetId && (
         <span className="font-mono text-[10px] text-muted-foreground">
-          {routeSourceId ? (ru ? `От ${routeSourceId} → кликните B` : `From ${routeSourceId} → click B`) : (ru ? "Кликните A, затем B" : "Click A, then B")}
+          {routeSourceId ? t("graph.routePromptFrom", { source: routeSourceId }) : t("graph.routePromptPick")}
         </span>
       )}
       {routeActive && routeTargetId && routeResult && (
@@ -214,13 +215,12 @@ function C4RouteControls({
         >
           {routeResult.found ? (
             <span>
-              {routeResult.nodePath.map((id) => id.replace(/^c4:/, "")).join(" → ")} ({routeResult.hops}{" "}
-              {ru ? "хоп." : "hops"}{!routeResult.directed ? (ru ? " · ненаправл." : " · undirected") : ""})
+              {routeResult.nodePath.map((id) => id.replace(/^c4:/, "")).join(" → ")} ({t("graph.routeHops", { count: routeResult.hops })}{!routeResult.directed ? ` · ${t("graph.routeUndirected")}` : ""})
             </span>
           ) : (
-            <span>{ru ? "Нет пути" : "No route"}: {routeSourceId} → {routeTargetId}</span>
+            <span>{t("graph.routeNotFound")}: {routeSourceId} → {routeTargetId}</span>
           )}
-          <button type="button" aria-label={ru ? "Сбросить маршрут" : "Reset route"} onClick={onClearRoute} className="inline-flex size-3.5 items-center justify-center rounded hover:bg-surface cursor-pointer">
+          <button type="button" aria-label={t("graph.routeReset")} onClick={onClearRoute} className="inline-flex size-3.5 items-center justify-center rounded hover:bg-surface cursor-pointer">
             <X className="size-2.5" />
           </button>
         </span>
@@ -235,13 +235,12 @@ function C4MapArchifyBar(p: {
   onReachModeChange: (next: C4ReachMode) => void; onClearSelection: () => void;
   onToggleRoute: () => void; onClearRoute: () => void;
 }) {
-  const [locale] = useLocale();
-  const ru = locale === "ru";
+  const t = useT();
   const modes: Array<{ id: C4ReachMode; label: string }> = [
-    { id: "all", label: ru ? "Все" : "All" },
-    { id: "upstream", label: ru ? "↑ Выше" : "↑ Up" },
-    { id: "downstream", label: ru ? "↓ Ниже" : "↓ Down" },
-    { id: "both", label: ru ? "⇄ Связ." : "⇄ Both" },
+    { id: "all", label: t("graph.reachAll") },
+    { id: "upstream", label: t("graph.reachUpstream") },
+    { id: "downstream", label: t("graph.reachDownstream") },
+    { id: "both", label: t("graph.reachBoth") },
   ];
   return (
     <div data-c4-archify-bar="true" className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border-subtle/80 bg-surface-subtle/40 px-2.5 py-1.5 text-[11px]">
@@ -264,18 +263,18 @@ function C4MapArchifyBar(p: {
                 </button>
               ))}
             </div>
-            <button type="button" aria-label={ru ? "Сбросить выбор" : "Clear selection"} onClick={p.onClearSelection} className="inline-flex size-4.5 items-center justify-center rounded text-muted-foreground hover:bg-surface hover:text-foreground cursor-pointer">
+            <button type="button" aria-label={t("c4.archifyClearSelection")} onClick={p.onClearSelection} className="inline-flex size-4.5 items-center justify-center rounded text-muted-foreground hover:bg-surface hover:text-foreground cursor-pointer">
               <X className="size-3" />
             </button>
           </>
         ) : (
           <span className="text-[10.5px] text-muted-foreground">
-            {ru ? "Выберите компонент для Upstream/Downstream или маршрута" : "Select a component for Upstream/Downstream or route probe"}
+            {t("c4.archifySelectHint")}
           </span>
         )}
       </div>
       <C4RouteControls
-        ru={ru} routeActive={p.routeActive} routeSourceId={p.routeSourceId} routeTargetId={p.routeTargetId}
+        routeActive={p.routeActive} routeSourceId={p.routeSourceId} routeTargetId={p.routeTargetId}
         routeResult={p.routeResult} onToggleRoute={p.onToggleRoute} onClearRoute={p.onClearRoute}
       />
     </div>
