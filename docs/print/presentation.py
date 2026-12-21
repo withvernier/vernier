@@ -96,9 +96,9 @@ def build_html() -> str:
         привязанная приёмка по версиям кода.
       </p>
       <div class="kpi-strip">
-        <div class="kpi"><div class="kpi-val">4</div><div class="kpi-lbl">C4-контейнера</div></div>
-        <div class="kpi"><div class="kpi-val">6 · 211</div><div class="kpi-lbl">OpenSpec · сценариев</div></div>
-        <div class="kpi"><div class="kpi-val">29</div><div class="kpi-lbl">ADR (2024–2026)</div></div>
+        <div class="kpi"><div class="kpi-val">4 · 24</div><div class="kpi-lbl">C4-конт. · комп.</div></div>
+        <div class="kpi"><div class="kpi-val">6 · 300</div><div class="kpi-lbl">OpenSpec · сценариев</div></div>
+        <div class="kpi"><div class="kpi-val">32</div><div class="kpi-lbl">ADR (2024–2026)</div></div>
         <div class="kpi"><div class="kpi-val">0</div><div class="kpi-lbl">внешних облаков</div></div>
       </div>
     </div>
@@ -220,7 +220,7 @@ def build_html() -> str:
     </div>
     <div class="mini-card">
       <div class="mini-title"><span class="dot-sm bg-l2"></span>Полные RU/EN хоткеи по e.code</div>
-      <p><code>H</code> Поток, <code>O</code> Exposé, <code>G</code> Граф, <code>⌘K</code> Spotlight, <code>1..6</code> листы, <code>[ / ]</code> навигация, <code>T</code> тема.</p>
+      <p><code>H</code> Поток, <code>O</code> Exposé, <code>G</code> Граф, <code>1..6</code> листы, <code>[ / ]</code> навигация, <code>T</code> тема; поиск — нативный macOS Spotlight (<code>⌃⌥Пробел</code> / <code>⌥⌘K</code>).</p>
     </div>
     <div class="mini-card">
       <div class="mini-title"><span class="dot-sm bg-danger"></span>Единственный тревожный маркер ≠</div>
@@ -276,8 +276,8 @@ def build_html() -> str:
         "Чистый детерминированный граф в web/src/lib/reality-graph.ts объединяет C4, ADR, OpenSpec, задачи, диффы и Claims.",
         """
 <div class="layers-bar">
-  <div class="layer-box lb-c4"><strong>1. Boundary</strong><span>C4-компоненты и контракты</span></div>
-  <div class="layer-box lb-l2"><strong>2. Intent</strong><span>ADR и 6 спецификаций OpenSpec</span></div>
+  <div class="layer-box lb-c4"><strong>1. Boundary</strong><span>24 C4-компонента и контракты</span></div>
+  <div class="layer-box lb-l2"><strong>2. Intent</strong><span>32 ADR · 6 OpenSpec (159 треб.)</span></div>
   <div class="layer-box lb-l1"><strong>3. Work</strong><span>Активные задачи VRN-N и планы</span></div>
   <div class="layer-box lb-l4"><strong>4. Proof</strong><span>Диффы, eval и git_proof</span></div>
   <div class="layer-box lb-l3"><strong>5. Signal</strong><span>Внешние сигналы и Claims</span></div>
@@ -396,7 +396,7 @@ def build_html() -> str:
   </div>
   <div class="feature-stack">
     <div class="mini-card">
-      <div class="mini-title"><span class="dot-sm bg-c4"></span>4 контейнера · C4-компоненты</div>
+      <div class="mini-title"><span class="dot-sm bg-c4"></span>4 контейнера · 24 C4-компонента</div>
       <p><strong>mailbox</strong> (<code>web/</code>, <code>macos</code>), <strong>cli</strong> (<code>vrn</code>, <code>agent</code>, <code>spec-catalog</code>, <code>security</code>, <code>eval</code>), <strong>server</strong> (<code>desk</code>, <code>coordinator</code>, <code>gitcheck</code>, <code>rag</code>, <code>research</code>, <code>jira</code>), <strong>postgres</strong> (<code>model</code>).</p>
     </div>
     <div class="mini-card">
@@ -420,8 +420,8 @@ def build_html() -> str:
     slides.append(slide_shell(
         11,
         "ВРЕМЯ И НАУЧНЫЙ ФУНДАМЕНТ   /   ADR-0016 И DOCS/RESEARCH/",
-        "Временная реальность и 6 исследовательских досье",
-        "Каждое архитектурное решение ADR-0008..0016 опирается на рецензируемые публикации 1994–2026 годов и честный разбор рисков во времени.",
+        "Временная реальность и 8 исследовательских досье",
+        "Архитектурные решения ADR-0008..0032 опираются на рецензируемые публикации 1994–2026 годов и честный разбор рисков во времени.",
         """
 <div class="grid-2">
   <div class="card card-accent-l2">
@@ -437,13 +437,14 @@ def build_html() -> str:
   </div>
   <div class="card card-accent-c4">
     <div class="card-tag tag-c4">БИБЛИОТЕКА DOCS/RESEARCH/ (1994–2026)</div>
-    <h3>Шесть тематических досье</h3>
+    <h3>Восемь исследовательских досье</h3>
     <ul class="clean-list">
       <li><strong>RealityGraph &amp; Provenance:</strong> Murphy (Reflexion), Gotel, Buneman, W3C PROV-DM, in-toto.</li>
       <li><strong>Ego-Centric &amp; Stratified Viz:</strong> Sugiyama, Shneiderman, van Ham (Degree-of-Interest).</li>
       <li><strong>Spatial Hypertext &amp; Sensemaking:</strong> Vannevar Bush (Memex), Marshall, Pirolli &amp; Card, Matuschak.</li>
       <li><strong>Human+AI Verification:</strong> Buçinca (CSCW '21 / CHI '25), Shankar (EvalGen UIST '24), Bansal.</li>
-      <li><strong>Harness, Eval, Memory &amp; IFC:</strong> SWE-bench, Zep/Graphiti, CaMeL / FIDES 2D IFC, Zanzibar.</li>
+      <li><strong>Harness, Eval, IFC &amp; Coordinator:</strong> SWE-bench, Zep/Graphiti, CaMeL / FIDES 2D IFC, Progent, Magentic-UI.</li>
+      <li><strong>Modularity &amp; Benchmark:</strong> Context Rot (ADR-0031), неглубокие домены и парный пилот.</li>
     </ul>
   </div>
 </div>
@@ -477,11 +478,11 @@ make web-build && make build
   <div class="card">
     <div class="card-tag tag-l2">КОМПЛЕКТ ДОКУМЕНТАЦИИ И PDF</div>
     <table class="mini-table">
-      <tr><td><strong>Портал VitePress</strong></td><td>52 страницы · Diátaxis · Mermaid 11 (<code>make pages</code>)</td></tr>
+      <tr><td><strong>Портал VitePress</strong></td><td>113 страниц · 24 C4 · 32 ADR · 6 OpenSpec (<code>make pages</code>)</td></tr>
       <tr><td><strong>vernier-presentation.pdf</strong></td><td>Эта 16:9 презентация v0.5.2 (12 слайдов)</td></tr>
       <tr><td><strong>vernier-work-context.pdf</strong></td><td>6 ландшафтных схем: C4, A0–A4, Claims, RealityGraph</td></tr>
       <tr><td><strong>vernier-atlas.pdf</strong></td><td>31 страница подробного практического руководства</td></tr>
-      <tr><td><strong>vernier-data-model.pdf</strong></td><td>17 страниц: PostgreSQL 17, 16 таблиц, 8 views, граф</td></tr>
+      <tr><td><strong>vernier-data-model.pdf</strong></td><td>17 страниц: PostgreSQL 17, ядро <code>schema.sql</code> (16 таблиц, 8 views) и граф</td></tr>
       <tr><td><strong>docs/diagrams/atlas.html</strong></td><td>19 интерактивных схем рабочего цикла</td></tr>
     </table>
   </div>

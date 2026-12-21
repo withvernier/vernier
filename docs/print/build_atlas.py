@@ -865,7 +865,7 @@ def build(root: Path = ROOT) -> Path:
     <a href="../../output/pdf/vernier-work-context.pdf">Как работает агент (PDF)</a>
     <a href="../../output/pdf/vernier-data-model.pdf">Модель данных (PDF)</a>
     <a href="../c4.html">Интерактивная карта C4</a>
-    <a href="../architecture/c4.md">Архитектура Next</a>
+    <a href="../architecture/c4.md">Архитектура Vernier</a>
   </div>
 </section>
 <div class="empty-filter" id="empty-filter">
