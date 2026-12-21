@@ -1,25 +1,36 @@
+import {
+  ArrowRight,
+  ArrowUpRight,
+  Box,
+  Database,
+  Route,
+  Server,
+  X,
+} from "lucide-react";
 import * as React from "react";
-import { ArrowRight, ArrowUpRight, Box, Database, Route, Server, X } from "lucide-react";
 import type { C4Node } from "@/data/mock-desk-types";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import {
-  buildC4RelationGraph, buildRouteStepBadges, collectRouteEdgeMatches,
-  computeReachability, findShortestRoute,
-  type C4ContractStatus, type ReachDirection, type RealityGraph, type RouteProbeResult,
+  buildC4RelationGraph,
+  buildRouteStepBadges,
+  computeReachability,
+  findShortestRoute,
+  type RealityGraph,
+  type RouteProbeResult,
 } from "@/lib/reality-graph";
+import {
+  type C4MapLine,
+  type C4NodeBadgeStats,
+  type C4ReachMode,
+  computeC4BadgeStats,
+  measureC4MapLines,
+  resolveActiveC4NodeSet,
+  resolveC4LineVisualStyle,
+  resolveHighlightedC4LineKeys,
+} from "./c4-map-svg-helpers";
 
-export interface C4MapLine {
-  key: string;
-  from: string;
-  to: string;
-  label: string;
-  d: string;
-  status: C4ContractStatus;
-}
-
-type C4ReachMode = "all" | ReachDirection;
-interface C4NodeBadgeStats { activeTasks: number; conflicts: number; adrs: number }
+export type { C4MapLine };
 
 export function c4LayerIcon(layer: C4Node["layer"]) {
   return layer === "client" ? Box : layer === "storage" ? Database : Server;
@@ -27,76 +38,6 @@ export function c4LayerIcon(layer: C4Node["layer"]) {
 
 export function c4LayerLabel(layer: C4Node["layer"]): string {
   return layer === "client" ? "Client / UI" : layer === "storage" ? "Storage / Git" : "Core / Server";
-}
-
-function buildC4MapBezier(a: HTMLElement, b: HTMLElement, cr: DOMRect): string {
-  const ra = a.getBoundingClientRect();
-  const rb = b.getBoundingClientRect();
-  const ax = ra.left + ra.width / 2 - cr.left;
-  const ay = ra.top + ra.height / 2 - cr.top;
-  const bx = rb.left + rb.width / 2 - cr.left;
-  const by = rb.top + rb.height / 2 - cr.top;
-  if (Math.abs(by - ay) > 42) {
-    const y1 = by > ay ? ra.bottom - cr.top : ra.top - cr.top;
-    const y2 = by > ay ? rb.top - cr.top : rb.bottom - cr.top;
-    const cy = (y1 + y2) / 2;
-    return `M ${ax.toFixed(1)} ${y1.toFixed(1)} C ${ax.toFixed(1)} ${cy.toFixed(1)}, ${bx.toFixed(1)} ${cy.toFixed(1)}, ${bx.toFixed(1)} ${y2.toFixed(1)}`;
-  }
-  const x1 = bx > ax ? ra.right - cr.left : ra.left - cr.left;
-  const x2 = bx > ax ? rb.left - cr.left : rb.right - cr.left;
-  const cx = (x1 + x2) / 2;
-  return `M ${x1.toFixed(1)} ${ay.toFixed(1)} C ${cx.toFixed(1)} ${ay.toFixed(1)}, ${cx.toFixed(1)} ${by.toFixed(1)}, ${x2.toFixed(1)} ${by.toFixed(1)}`;
-}
-
-function computeC4BadgeStats(nodes: C4Node[], graph?: RealityGraph): Map<string, C4NodeBadgeStats> {
-  const out = new Map<string, C4NodeBadgeStats>();
-  if (!graph) return out;
-  for (const c of nodes) {
-    const gid = `c4:${c.id}`;
-    let activeTasks = 0, conflicts = 0, adrs = 0;
-    const seen = new Set<string>();
-    for (const e of graph.adjByNodeId.get(gid) ?? []) {
-      if (e.tier === "conflict") conflicts += 1;
-      const otherId = e.from === gid ? e.to : e.from;
-      if (seen.has(otherId)) continue;
-      seen.add(otherId);
-      const other = graph.nodesById.get(otherId);
-      if (other?.kind === "task" && !other.isArchived) activeTasks += 1;
-      if (other?.kind === "adr") adrs += 1;
-    }
-    out.set(c.id, { activeTasks, conflicts, adrs });
-  }
-  return out;
-}
-
-function measureC4MapLines(
-  relations: { from: string; to: string; label: string }[],
-  graph: RealityGraph | undefined,
-  nodeRefs: Map<string, HTMLButtonElement>,
-  cr: DOMRect,
-): C4MapLine[] {
-  const lines: C4MapLine[] = [];
-  const drawn = new Set<string>();
-  for (let i = 0; i < relations.length; i++) {
-    const rel = relations[i];
-    const a = nodeRefs.get(rel.from), b = nodeRefs.get(rel.to);
-    if (!a || !b) continue;
-    const depEdge = graph?.edgesById.get(`c4:${rel.from}--c4_depends_on-->c4:${rel.to}`);
-    const divEdge = graph?.edgesById.get(`c4:${rel.from}--c4_divergence-->c4:${rel.to}`);
-    const status: C4ContractStatus = divEdge ? "divergence" : (depEdge?.c4Status ?? (depEdge?.tier === "verified" ? "verified" : "declared"));
-    if (divEdge) drawn.add(`${rel.from}->${rel.to}`);
-    lines.push({ key: `${rel.from}-${rel.to}-${i}`, from: rel.from, to: rel.to, label: rel.label, d: buildC4MapBezier(a, b, cr), status });
-  }
-  for (const edge of graph?.edgesById.values() ?? []) {
-    if (edge.kind !== "c4_divergence") continue;
-    const from = edge.from.replace(/^c4:/, ""), to = edge.to.replace(/^c4:/, "");
-    if (drawn.has(`${from}->${to}`)) continue;
-    const a = nodeRefs.get(from), b = nodeRefs.get(to);
-    if (!a || !b) continue;
-    drawn.add(`${from}->${to}`);
-    lines.push({ key: `div-${from}-${to}`, from, to, label: edge.forwardLabel, d: buildC4MapBezier(a, b, cr), status: "divergence" });
-  }
-  return lines;
 }
 
 function C4MapSvgLayer({
@@ -109,17 +50,21 @@ function C4MapSvgLayer({
   return (
     <svg aria-hidden="true" viewBox={`0 0 ${w} ${h}`} className="pointer-events-none absolute inset-0 h-full w-full">
       {lines.map((line) => {
-        const isQuery = Boolean(highlightedLineKeys?.has(line.key));
-        const isInc = hoveredId ? line.from === hoveredId || line.to === hoveredId : isQuery;
-        const dimmed = Boolean((hoveredId || highlightedLineKeys) && !isInc);
-        const isDiv = line.status === "divergence", isMiss = line.status === "missing";
-        const stroke = isRouteHighlight && isQuery ? "var(--info-fg)" : isDiv ? "var(--danger-fg)" : isMiss ? "var(--warning-fg)" : isInc && hoveredId === line.from ? "var(--l2-bar)" : "var(--c4-bar)";
-        const strokeWidth = isQuery ? 2.4 : isInc ? (isDiv ? 2.2 : 2) : isDiv ? 1.6 : isMiss || line.status === "verified" ? 1.35 : 1.15;
-        const strokeOpacity = dimmed ? 0.08 : isInc ? (isDiv ? 0.92 : 0.88) : isDiv ? 0.72 : isMiss ? 0.55 : line.status === "verified" ? 0.42 : line.status === "runtime" ? 0.24 : 0.28;
+        const style = resolveC4LineVisualStyle(
+          line,
+          hoveredId,
+          highlightedLineKeys,
+          isRouteHighlight,
+        );
         return (
           <path
-            key={line.key} d={line.d} fill="none" stroke={stroke} strokeWidth={strokeWidth} strokeOpacity={strokeOpacity}
-            strokeDasharray={isDiv || isMiss ? "4 3" : line.status === "runtime" ? "5 4" : undefined}
+            key={line.key}
+            d={line.d}
+            fill="none"
+            stroke={style.stroke}
+            strokeWidth={style.strokeWidth}
+            strokeOpacity={style.strokeOpacity}
+            strokeDasharray={style.strokeDasharray}
             className="transition-[stroke-opacity,stroke-width] duration-150"
           />
         );
@@ -315,24 +260,6 @@ function C4MapContractsList({
   );
 }
 
-function computeConnectedC4Nodes(
-  hoveredId: string | null, relations: { from: string; to: string; label: string }[], graph?: RealityGraph,
-): Set<string> | null {
-  if (!hoveredId) return null;
-  const set = new Set<string>([hoveredId]);
-  for (const rel of relations) {
-    if (rel.from === hoveredId) set.add(rel.to);
-    if (rel.to === hoveredId) set.add(rel.from);
-  }
-  for (const edge of graph?.edgesById.values() ?? []) {
-    if (edge.kind !== "c4_divergence") continue;
-    const from = edge.from.replace(/^c4:/, ""), to = edge.to.replace(/^c4:/, "");
-    if (from === hoveredId) set.add(to);
-    if (to === hoveredId) set.add(from);
-  }
-  return set;
-}
-
 function useC4MapArchify(
   nodes: C4Node[], relations: { from: string; to: string; label: string }[],
   graph: RealityGraph | undefined, lines: C4MapLine[], hoveredId: string | null,
@@ -344,72 +271,69 @@ function useC4MapArchify(
   const [routeTargetId, setRouteTargetId] = React.useState<string | null>(null);
 
   const c4Graph = React.useMemo(() => buildC4RelationGraph(nodes, relations, graph), [nodes, relations, graph]);
+  const reachDirection = reachMode === "all" ? "both" : reachMode;
   const reachResult = React.useMemo(
-    () => (selectedId ? computeReachability(c4Graph, `c4:${selectedId}`, reachMode === "all" ? "both" : reachMode, 6) : null),
-    [c4Graph, selectedId, reachMode],
+    () => (selectedId ? computeReachability(c4Graph, `c4:${selectedId}`, reachDirection, 6) : null),
+    [c4Graph, selectedId, reachDirection],
   );
   const effectiveRouteSource = routeActive ? (routeSourceId ?? selectedId) : null;
   const routeResult = React.useMemo(
-    () => (routeActive && effectiveRouteSource && routeTargetId ? findShortestRoute(c4Graph, `c4:${effectiveRouteSource}`, `c4:${routeTargetId}`, 12) : null),
-    [c4Graph, routeActive, effectiveRouteSource, routeTargetId],
+    () => (effectiveRouteSource && routeTargetId ? findShortestRoute(c4Graph, `c4:${effectiveRouteSource}`, `c4:${routeTargetId}`, 12) : null),
+    [c4Graph, effectiveRouteSource, routeTargetId],
   );
   const routeBadgeById = React.useMemo(
     () => buildRouteStepBadges(routeActive, routeResult, effectiveRouteSource ? `c4:${effectiveRouteSource}` : null, true),
     [routeActive, routeResult, effectiveRouteSource],
   );
-  const activeNodeSet = React.useMemo(() => {
-    if (hoveredId) return computeConnectedC4Nodes(hoveredId, relations, graph);
-    if (routeActive && routeResult?.found) return new Set(routeResult.nodePath.map((gid) => gid.replace(/^c4:/, "")));
-    if (selectedId && reachMode !== "all" && reachResult) return new Set(Array.from(reachResult.nodeIds, (gid) => gid.replace(/^c4:/, "")));
-    return null;
-  }, [hoveredId, relations, graph, routeActive, routeResult, selectedId, reachMode, reachResult]);
+  const activeNodeSet = React.useMemo(
+    () => resolveActiveC4NodeSet({ hoveredId, relations, graph, routeActive, routeResult, selectedId, reachMode, reachResult }),
+    [hoveredId, relations, graph, routeActive, routeResult, selectedId, reachMode, reachResult],
+  );
+  const highlightedLineKeys = React.useMemo(
+    () => resolveHighlightedC4LineKeys({ routeActive, routeResult, selectedId, reachMode, reachResult, lines }),
+    [routeActive, routeResult, selectedId, reachMode, reachResult, lines],
+  );
 
-  const highlightedLineKeys = React.useMemo(() => {
-    if (routeActive && routeResult?.found) {
-      return collectRouteEdgeMatches(routeResult.nodePath, lines.map((l) => ({ id: l.key, from: l.from, to: l.to })), true);
+  const clearSelection = () => {
+    setSelectedId(null);
+    setReachMode("all");
+  };
+  const clearRoute = () => {
+    setRouteActive(false);
+    setRouteSourceId(null);
+    setRouteTargetId(null);
+  };
+  const toggleRoute = () => {
+    const next = !routeActive;
+    setRouteActive(next);
+    setRouteSourceId(next ? selectedId : null);
+    setRouteTargetId(null);
+  };
+  const pickRouteNode = (nodeId: string) => {
+    if (!effectiveRouteSource || routeTargetId) {
+      setRouteSourceId(nodeId);
+      setRouteTargetId(null);
+      return;
     }
-    if (selectedId && reachMode !== "all" && reachResult) {
-      const keys = new Set<string>();
-      for (const line of lines) {
-        if (reachResult.edgeIds.has(`c4:${line.from}--c4_depends_on-->c4:${line.to}`) || reachResult.edgeIds.has(`c4:${line.from}--c4_divergence-->c4:${line.to}`)) {
-          keys.add(line.key);
-        }
-      }
-      return keys;
-    }
-    return null;
-  }, [routeActive, routeResult, selectedId, reachMode, reachResult, lines]);
+    setRouteTargetId(nodeId);
+  };
 
   return {
     selectedId, setSelectedId, reachMode, setReachMode, reachResult,
-    routeActive, setRouteActive, effectiveRouteSource, setRouteSourceId, routeTargetId, setRouteTargetId,
+    routeActive, effectiveRouteSource, routeTargetId,
     routeResult, routeBadgeById, activeNodeSet, highlightedLineKeys,
+    clearSelection, clearRoute, toggleRoute, pickRouteNode,
   };
 }
 
-export interface InteractiveC4MapProps {
-  nodes: C4Node[];
-  relations: { from: string; to: string; label: string }[];
-  graph?: RealityGraph;
-  onOpenC4Node?: (nodeId: string) => void;
-}
-
-/**
- * Interactive 3-echelon C4 Architecture Map (Client -> Core -> Storage)
- * with live SVG Bezier contract highlighting, BFS reach, route probe, and click-to-open C4NodeSheet.
- */
-export function InteractiveC4Map({ nodes, relations, graph, onOpenC4Node }: InteractiveC4MapProps) {
-  const [hoveredId, setHoveredId] = React.useState<string | null>(null);
+function useC4MapMeasurements(
+  nodes: C4Node[],
+  relations: { from: string; to: string; label: string }[],
+  graph: RealityGraph | undefined,
+) {
   const gridRef = React.useRef<HTMLDivElement>(null);
   const nodeRefs = React.useRef<Map<string, HTMLButtonElement>>(new Map());
   const [svgState, setSvgState] = React.useState<{ w: number; h: number; lines: C4MapLine[] }>({ w: 0, h: 0, lines: [] });
-
-  const echelons = React.useMemo(() => {
-    const order: C4Node["layer"][] = ["client", "core", "storage"];
-    return order.map((layer) => ({ layer, label: c4LayerLabel(layer), items: nodes.filter((n) => n.layer === layer) })).filter((g) => g.items.length > 0);
-  }, [nodes]);
-  const badgeStatsById = React.useMemo(() => computeC4BadgeStats(nodes, graph), [nodes, graph]);
-  const archify = useC4MapArchify(nodes, relations, graph, svgState.lines, hoveredId);
 
   React.useLayoutEffect(() => {
     const measure = () => {
@@ -425,18 +349,86 @@ export function InteractiveC4Map({ nodes, relations, graph, onOpenC4Node }: Inte
     return () => { cancelAnimationFrame(raf); ro?.disconnect(); };
   }, [nodes, relations, graph]);
 
+  const registerNodeRef = (nodeId: string, el: HTMLButtonElement | null) => {
+    if (el) nodeRefs.current.set(nodeId, el);
+    else nodeRefs.current.delete(nodeId);
+  };
+
+  return { gridRef, svgState, registerNodeRef };
+}
+
+function C4MapEchelonSection({
+  echelon, badgeStatsById, hoveredId, selectedId, activeNodeSet, reachMode, reachDistances, routeBadgeById,
+  onRegisterRef, onHover, onLeave, onOpen,
+}: {
+  echelon: { layer: C4Node["layer"]; label: string; items: C4Node[] };
+  badgeStatsById: Map<string, C4NodeBadgeStats>;
+  hoveredId: string | null;
+  selectedId: string | null;
+  activeNodeSet: Set<string> | null;
+  reachMode: C4ReachMode;
+  reachDistances?: Map<string, number>;
+  routeBadgeById: Map<string, string>;
+  onRegisterRef: (nodeId: string, el: HTMLButtonElement | null) => void;
+  onHover: (nodeId: string) => void;
+  onLeave: (nodeId: string) => void;
+  onOpen: (nodeId: string) => void;
+}) {
+  return (
+    <div className="relative z-10 space-y-2">
+      <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-c4-fg/80">{echelon.label}</div>
+      <div className="grid gap-2 @[480px]:grid-cols-2 @[820px]:grid-cols-3">
+        {echelon.items.map((n) => (
+          <C4MapNodeButton
+            key={n.id} node={n} stats={badgeStatsById.get(n.id)}
+            isActive={hoveredId === n.id} isSelected={selectedId === n.id}
+            isDimmed={Boolean(activeNodeSet && !activeNodeSet.has(n.id))}
+            hopDistance={reachMode !== "all" ? reachDistances?.get(`c4:${n.id}`) : undefined}
+            routeBadge={routeBadgeById.get(n.id)}
+            registerRef={(el) => onRegisterRef(n.id, el)}
+            onHover={() => onHover(n.id)}
+            onLeave={() => onLeave(n.id)}
+            onOpen={() => onOpen(n.id)}
+          />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export interface InteractiveC4MapProps {
+  nodes: C4Node[];
+  relations: { from: string; to: string; label: string }[];
+  graph?: RealityGraph;
+  onOpenC4Node?: (nodeId: string) => void;
+}
+
+/**
+ * Interactive 3-echelon C4 Architecture Map (Client -> Core -> Storage)
+ * with live SVG Bezier contract highlighting, BFS reach, route probe, and click-to-open C4NodeSheet.
+ */
+export function InteractiveC4Map({ nodes, relations, graph, onOpenC4Node }: InteractiveC4MapProps) {
+  const [hoveredId, setHoveredId] = React.useState<string | null>(null);
+  const { gridRef, svgState, registerNodeRef } = useC4MapMeasurements(nodes, relations, graph);
+
+  const echelons = React.useMemo(() => {
+    const order: C4Node["layer"][] = ["client", "core", "storage"];
+    return order.map((layer) => ({ layer, label: c4LayerLabel(layer), items: nodes.filter((n) => n.layer === layer) })).filter((g) => g.items.length > 0);
+  }, [nodes]);
+  const badgeStatsById = React.useMemo(() => computeC4BadgeStats(nodes, graph), [nodes, graph]);
+  const archify = useC4MapArchify(nodes, relations, graph, svgState.lines, hoveredId);
+
   const handleNodeClick = (nodeId: string) => {
     if (archify.routeActive) {
-      if (!archify.effectiveRouteSource || archify.routeTargetId) {
-        archify.setRouteSourceId(nodeId);
-        archify.setRouteTargetId(null);
-      } else {
-        archify.setRouteTargetId(nodeId);
-      }
+      archify.pickRouteNode(nodeId);
       return;
     }
     archify.setSelectedId(nodeId);
     onOpenC4Node?.(nodeId);
+  };
+
+  const handleNodeLeave = (nodeId: string) => {
+    setHoveredId((cur) => (cur === nodeId ? null : cur));
   };
 
   return (
@@ -455,16 +447,9 @@ export function InteractiveC4Map({ nodes, relations, graph, onOpenC4Node }: Inte
           routeActive={archify.routeActive} routeSourceId={archify.effectiveRouteSource}
           routeTargetId={archify.routeTargetId} routeResult={archify.routeResult}
           onReachModeChange={archify.setReachMode}
-          onClearSelection={() => { archify.setSelectedId(null); archify.setReachMode("all"); }}
-          onToggleRoute={() => {
-            archify.setRouteActive((prev) => {
-              const next = !prev;
-              archify.setRouteSourceId(next ? archify.selectedId : null);
-              archify.setRouteTargetId(null);
-              return next;
-            });
-          }}
-          onClearRoute={() => { archify.setRouteActive(false); archify.setRouteSourceId(null); archify.setRouteTargetId(null); }}
+          onClearSelection={archify.clearSelection}
+          onToggleRoute={archify.toggleRoute}
+          onClearRoute={archify.clearRoute}
         />
 
         <div ref={gridRef} className="@container relative rounded-xl border border-border-subtle bg-dot-grid p-3.5 space-y-4 overflow-hidden">
@@ -474,24 +459,16 @@ export function InteractiveC4Map({ nodes, relations, graph, onOpenC4Node }: Inte
             isRouteHighlight={Boolean(archify.routeActive && archify.routeResult?.found)}
           />
           {echelons.map((ech) => (
-            <div key={ech.layer} className="relative z-10 space-y-2">
-              <div className="font-mono text-[10px] font-semibold uppercase tracking-wider text-c4-fg/80">{ech.label}</div>
-              <div className="grid gap-2 @[480px]:grid-cols-2 @[820px]:grid-cols-3">
-                {ech.items.map((n) => (
-                  <C4MapNodeButton
-                    key={n.id} node={n} stats={badgeStatsById.get(n.id)}
-                    isActive={hoveredId === n.id} isSelected={archify.selectedId === n.id}
-                    isDimmed={Boolean(archify.activeNodeSet && !archify.activeNodeSet.has(n.id))}
-                    hopDistance={archify.reachMode !== "all" ? archify.reachResult?.distances.get(`c4:${n.id}`) : undefined}
-                    routeBadge={archify.routeBadgeById.get(n.id)}
-                    registerRef={(el) => { if (el) nodeRefs.current.set(n.id, el); else nodeRefs.current.delete(n.id); }}
-                    onHover={() => setHoveredId(n.id)}
-                    onLeave={() => setHoveredId((cur) => (cur === n.id ? null : cur))}
-                    onOpen={() => handleNodeClick(n.id)}
-                  />
-                ))}
-              </div>
-            </div>
+            <C4MapEchelonSection
+              key={ech.layer} echelon={ech} badgeStatsById={badgeStatsById}
+              hoveredId={hoveredId} selectedId={archify.selectedId}
+              activeNodeSet={archify.activeNodeSet} reachMode={archify.reachMode}
+              reachDistances={archify.reachResult?.distances} routeBadgeById={archify.routeBadgeById}
+              onRegisterRef={registerNodeRef}
+              onHover={setHoveredId}
+              onLeave={handleNodeLeave}
+              onOpen={handleNodeClick}
+            />
           ))}
         </div>
       </div>
