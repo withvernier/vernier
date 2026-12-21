@@ -61,24 +61,131 @@ enum ShareReader {
     }
 }
 
+struct ShareStrings {
+    let prompt: String
+    let save: String
+    let cancel: String
+    let saveError: String
+
+    static func normalizeLocale(_ raw: String) -> String? {
+        let trimmed = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "_", with: "-")
+            .lowercased()
+        let parts = trimmed.split(separator: "-").map(String.init)
+        guard let lang = parts.first else { return nil }
+        switch lang {
+        case "en": return "en"
+        case "ru": return "ru"
+        case "zh":
+            if parts.contains("hant") || parts.contains("tw") || parts.contains("hk") || parts.contains("mo") {
+                return nil
+            }
+            return "zh-CN"
+        case "ja": return "ja"
+        case "de": return "de"
+        case "es": return "es"
+        case "fr": return "fr"
+        case "ko": return "ko"
+        case "pt": return "pt-BR"
+        default: return nil
+        }
+    }
+
+    static func current(preferredLanguages: [String] = Locale.preferredLanguages) -> Self {
+        for candidate in preferredLanguages {
+            if let resolved = normalizeLocale(candidate) {
+                return localized(for: resolved)
+            }
+        }
+        return localized(for: "en")
+    }
+
+    static func localized(for locale: String) -> Self {
+        switch locale {
+        case "ru":
+            return Self(
+                prompt: "Сохранить материалы в черновик? До 8 файлов общим размером до 10 МиБ.",
+                save: "Сохранить",
+                cancel: "Отмена",
+                saveError: "Не удалось сохранить. Проверьте тип, размер материалов и доступ к файлам."
+            )
+        case "zh-CN":
+            return Self(
+                prompt: "保存为草稿？最多 8 个文件，总计 10 MiB。",
+                save: "保存草稿",
+                cancel: "取消",
+                saveError: "无法保存。请检查文件类型、大小和访问权限。"
+            )
+        case "ja":
+            return Self(
+                prompt: "下書きに保存しますか？最大 8 件のファイル、合計 10 MiB まで。",
+                save: "下書きを保存",
+                cancel: "キャンセル",
+                saveError: "保存できませんでした。ファイルの種類、サイズ、アクセス権を確認してください。"
+            )
+        case "de":
+            return Self(
+                prompt: "Als Entwurf speichern? Bis zu 8 Dateien, insgesamt 10 MiB.",
+                save: "Entwurf speichern",
+                cancel: "Abbrechen",
+                saveError: "Speichern fehlgeschlagen. Prüfe Dateityp, Größe und Zugriffsrechte."
+            )
+        case "es":
+            return Self(
+                prompt: "¿Guardar en un borrador? Hasta 8 archivos, 10 MiB en total.",
+                save: "Guardar borrador",
+                cancel: "Cancelar",
+                saveError: "No se pudo guardar. Comprueba el tipo, el tamaño y los permisos de los archivos."
+            )
+        case "fr":
+            return Self(
+                prompt: "Enregistrer dans un brouillon ? Jusqu’à 8 fichiers, 10 Mio au total.",
+                save: "Enregistrer",
+                cancel: "Annuler",
+                saveError: "Impossible d’enregistrer. Vérifiez le type, la taille et les autorisations des fichiers."
+            )
+        case "ko":
+            return Self(
+                prompt: "초안으로 저장할까요? 최대 8개 파일, 총 10 MiB까지 가능합니다.",
+                save: "초안 저장",
+                cancel: "취소",
+                saveError: "저장하지 못했습니다. 파일 형식, 크기 및 접근 권한을 확인하세요."
+            )
+        case "pt-BR":
+            return Self(
+                prompt: "Salvar como rascunho? Até 8 arquivos, 10 MiB no total.",
+                save: "Salvar rascunho",
+                cancel: "Cancelar",
+                saveError: "Não foi possível salvar. Verifique o tipo, o tamanho e as permissões dos arquivos."
+            )
+        default:
+            return Self(
+                prompt: "Save to a draft? Up to 8 files, 10 MiB total.",
+                save: "Save draft",
+                cancel: "Cancel",
+                saveError: "Could not save. Check the type, size and file permissions."
+            )
+        }
+    }
+}
+
 @objc(VernierShareController)
 final class VernierShareController: NSViewController {
     private let message = NSTextField(wrappingLabelWithString: "")
     private let save = NSButton()
     private let cancel = NSButton()
-    private let ru = Locale.preferredLanguages.first?.hasPrefix("ru") == true
+    private let strings = ShareStrings.current()
 
     override func loadView() {
         let title = NSTextField(labelWithString: "Vernier")
         title.font = .preferredFont(forTextStyle: .headline)
-        message.stringValue = ru
-            ? "Сохранить материалы в черновик? До 8 файлов общим размером до 10 МиБ."
-            : "Save to a draft? Up to 8 files, 10 MiB total."
-        save.title = ru ? "Сохранить" : "Save draft"
+        message.stringValue = strings.prompt
+        save.title = strings.save
         save.target = self
         save.action = #selector(store)
         save.keyEquivalent = "\r"
-        cancel.title = ru ? "Отмена" : "Cancel"
+        cancel.title = strings.cancel
         cancel.target = self
         cancel.action = #selector(dismissShare)
         cancel.keyEquivalent = "\u{1b}"
@@ -108,9 +215,7 @@ final class VernierShareController: NSViewController {
                 try group.enqueue(material)
                 context.completeRequest(returningItems: nil)
             } catch {
-                message.stringValue = ru
-                    ? "Не удалось сохранить. Проверьте тип, размер материалов и доступ к файлам."
-                    : "Could not save. Check the type, size and file permissions."
+                message.stringValue = strings.saveError
                 save.isEnabled = true
                 cancel.isEnabled = true
                 preferredContentSize = view.fittingSize

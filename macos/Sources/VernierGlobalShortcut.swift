@@ -107,7 +107,7 @@ extension VernierAppDelegate {
     @objc func selectShortcut(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let choice = SearchShortcut(rawValue: raw) else { return }
         guard globalShortcut.select(choice) else {
-            automationWarning("This shortcut is unavailable. Try another one.", "Это сочетание недоступно. Выберите другое.")
+            automationWarning("automation.warning.shortcutUnavailable")
             return
         }
         VernierSettingsStore.shared.globalSearchShortcutRaw = raw
@@ -115,16 +115,9 @@ extension VernierAppDelegate {
     }
 
     private func automationMenuTitles(_ locale: String) -> (copy: String, search: String) {
-        switch locale {
-        case "ru": return ("Скопировать ссылку на задачу", "Глобальный поиск")
-        case "zh-CN": return ("复制任务链接", "全局搜索")
-        case "ja": return ("タスクのリンクをコピー", "グローバル検索")
-        case "de": return ("Aufgabenlink kopieren", "Globale Suche")
-        case "es": return ("Copiar enlace de tarea", "Búsqueda global")
-        case "fr": return ("Copier le lien de la tâche", "Recherche globale")
-        case "ko": return ("작업 링크 복사", "전역 검색")
-        case "pt-BR": return ("Copiar link da tarefa", "Pesquisa global")
-        default: return ("Copy Task Link", "Global Search")
-        }
+        (
+            copy: VernierL10n.t("menu.desk.copyTaskLink", locale: locale),
+            search: VernierL10n.t("menu.desk.globalSearch", locale: locale)
+        )
     }
 }
