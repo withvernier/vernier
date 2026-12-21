@@ -13,6 +13,8 @@ import (
 	"vernier/internal/langast"
 )
 
+const ClaimKindNonexistentPath = "nonexistent_path_claim"
+
 var (
 	backtickTokenRe = regexp.MustCompile("`([^`\r\n]{2,120})`")
 	pathClaimRe     = regexp.MustCompile(`(?:^|[\s(` + "`" + `"'])([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+\.(?:go|ts|tsx|js|jsx|mjs|cjs|py|java|kt|swift|rs|sql|json|yaml|yml|md|mod|toml))`)
@@ -118,7 +120,7 @@ func checkPathClaims(ctx context.Context, repo gitcmd.Repo, head, body string, s
 			continue
 		}
 		out = append(out, ClaimMismatch{
-			Kind:   "nonexistent_path_claim",
+			Kind:   ClaimKindNonexistentPath,
 			Claim:  p,
 			Detail: fmt.Sprintf("path %q does not exist in commit %s or its diff", p, shortSHA(head)),
 		})
@@ -318,6 +320,22 @@ func checkTestCountClaims(body string, outcomes []EvalOutcomeInput) []ClaimMisma
 		}}
 	}
 	return nil
+}
+
+// FilterNonexistentPathClaims separates nonexistent_path_claim entries that correspond
+// to confirmed deleted prototype files from remaining claim mismatches.
+func FilterNonexistentPathClaims(claims []ClaimMismatch, deletedNewPaths map[string]bool) (remaining, suppressed []ClaimMismatch) {
+	if len(claims) == 0 {
+		return nil, nil
+	}
+	for _, c := range claims {
+		if c.Kind == ClaimKindNonexistentPath && deletedNewPaths[strings.TrimPrefix(strings.TrimSpace(c.Claim), "./")] {
+			suppressed = append(suppressed, c)
+			continue
+		}
+		remaining = append(remaining, c)
+	}
+	return remaining, suppressed
 }
 
 func shortSHA(sha string) string {

@@ -83,6 +83,30 @@ func TestRunLedgerAccumulatorDeniedWriteRevertsAndTracksReasons(t *testing.T) {
 	}
 }
 
+func TestRunLedgerAccumulatorFailedEditRevertsWritesByFile(t *testing.T) {
+	t.Parallel()
+	acc := NewRunLedgerAccumulator(RunLedgerOptions{
+		Parser:   ParserClaudeJSONL,
+		ExistsFn: func(string) bool { return true },
+	})
+	// Failed Edit (not denied, e.g. old_string not found) must roll back writesByFile, writeOps, blindEdits, and editsAfterLastTest.
+	acc.Observe(ParsedEvent{Kind: EventToolStart, ToolName: "Edit", Tool: &ToolEvent{CallID: "ed_fail", Action: "write", ToolName: "Edit", Paths: []string{"internal/a.go"}}})
+	acc.Observe(ParsedEvent{Kind: EventToolEnd, IsError: true, Tool: &ToolEvent{CallID: "ed_fail"}})
+
+	// Subsequent successful Edit on internal/b.go after Read should remain counted.
+	acc.Observe(ParsedEvent{Kind: EventToolStart, ToolName: "Read", Tool: &ToolEvent{CallID: "rd_b", Action: "read", ToolName: "Read", Paths: []string{"internal/b.go"}}})
+	acc.Observe(ParsedEvent{Kind: EventToolStart, ToolName: "Edit", Tool: &ToolEvent{CallID: "ed_ok", Action: "write", ToolName: "Edit", Paths: []string{"internal/b.go"}}})
+	acc.Observe(ParsedEvent{Kind: EventToolEnd, IsError: false, Tool: &ToolEvent{CallID: "ed_ok"}})
+
+	snap := acc.Snapshot()
+	if snap.ToolErrorsTotal != 1 || snap.DeniedActions != 0 {
+		t.Fatalf("expected 1 tool error and 0 denials, got %+v", snap)
+	}
+	if snap.FilesWritten != 1 || snap.WriteOps != 1 || snap.EditsAfterLastTest != 1 || snap.BlindEdits == nil || *snap.BlindEdits != 0 {
+		t.Fatalf("failed edit must be reverted from write counters: %+v", snap)
+	}
+}
+
 func TestRunLedgerAccumulatorTestRunsAndEditFailLoops(t *testing.T) {
 	t.Parallel()
 	acc := NewRunLedgerAccumulator(RunLedgerOptions{Parser: ParserClaudeJSONL, ExistsFn: func(string) bool { return false }})

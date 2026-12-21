@@ -225,6 +225,9 @@ func (a *RunLedgerAccumulator) observeToolLocked(ev ParsedEvent) {
 		failed := ev.IsError || (te.ExitCode != nil && *te.ExitCode != 0)
 		if failed {
 			a.toolErrorsTotal++
+			if ev.IsError || call.action == "write" {
+				a.revertDeniedWriteLocked(call)
+			}
 		}
 		if !call.countedDeny && call.action == "exec" && IsTestCommand(call.command) {
 			a.recordTestRunLocked(failed)
