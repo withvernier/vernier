@@ -207,6 +207,7 @@ type ArchCheckCmd struct {
 	MaxFuncLines    int      `name:"max-func-lines" default:"120" help:"Лимит строк на функцию."`
 	MaxFileLines    int      `name:"max-file-lines" default:"600" help:"Лимит строк на файл."`
 	MaxCloneRatio   float64  `name:"max-clone-ratio" default:"0.15" help:"Допустимая доля дублирования кода."`
+	MaxNesting      int      `name:"max-nesting" default:"0" help:"Лимит глубины вложенности управляющих конструкций (0 — отключено)."`
 	RequestTrace    bool     `name:"request-trace" help:"Включить проверку request-trace."`
 	Materials       bool     `name:"materials" help:"Включить материалы трассировки."`
 	Paths           []string `name:"path" sep:"none" help:"Путь для request-trace (повторяемый)."`
@@ -216,12 +217,14 @@ type ArchCheckCmd struct {
 	hasMaxFunc      bool
 	hasMaxFile      bool
 	hasMaxClone     bool
+	hasMaxNesting   bool
 }
 
 func (c *ArchCheckCmd) AfterApply(kctx *kong.Context) error {
 	c.hasMaxFunc = isKongFlagExplicit(kctx, "max-func-lines")
 	c.hasMaxFile = isKongFlagExplicit(kctx, "max-file-lines")
 	c.hasMaxClone = isKongFlagExplicit(kctx, "max-clone-ratio")
+	c.hasMaxNesting = isKongFlagExplicit(kctx, "max-nesting")
 	return nil
 }
 
@@ -252,7 +255,7 @@ func (c *ArchCheckCmd) toOpts() codecheck.ArchCheckOptions {
 }
 
 func (c *ArchCheckCmd) Run(r *cliContext) error {
-	res, err := codecheck.RunArchCheck(c.toOpts())
+	res, err := codecheck.RunArchCheckWithMaxNesting(c.toOpts(), c.MaxNesting, c.hasMaxNesting)
 	return r.writeJSON(res, err)
 }
 

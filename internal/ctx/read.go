@@ -52,7 +52,7 @@ func Fetch(ctx context.Context, hub, id, token string) (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("нужен HTTPS или локальный IP-адрес")
 	}
 	if strings.TrimSpace(token) == "" || strings.ContainsAny(token, "\r\n") {
-		return Snapshot{}, fmt.Errorf("требуется CTX_NEXT_TOKEN")
+		return Snapshot{}, fmt.Errorf("требуется VRN_COMPARE_TOKEN")
 	}
 	client := &http.Client{Timeout: 10 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)

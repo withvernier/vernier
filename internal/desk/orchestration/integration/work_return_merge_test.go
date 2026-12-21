@@ -97,8 +97,7 @@ func acceptWithRequiredScenario(t *testing.T, f *mergeFixture, scenario string) 
 }
 
 func TestWorkReturnMergeIncludesL4CheckFailedDiagnosticAndArtifact(t *testing.T) {
-	f := newMergeFixture(t)
-	isolateMergeHome(t)
+	f, _ := newIsolatedMergeFixture(t)
 	const scenario = "unit-check"
 	taskID, origReq, sha, treeSHA := acceptWithRequiredScenario(t, f, scenario)
 
@@ -154,8 +153,7 @@ func TestWorkReturnMergeIncludesL4CheckFailedDiagnosticAndArtifact(t *testing.T)
 }
 
 func TestWorkReturnMergeIncludesL4DirtyEvalDiagnostic(t *testing.T) {
-	f := newMergeFixture(t)
-	isolateMergeHome(t)
+	f, _ := newIsolatedMergeFixture(t)
 	sha := f.accept(t, "Return merge dirty eval")
 	taskID, origReq := f.Tasks[0].ID, f.Tasks[0].Parts[0].Request
 	treeSHA := f.git("rev-parse", "--verify", sha+"^{tree}")
@@ -194,8 +192,7 @@ func TestWorkReturnMergeIncludesL4DirtyEvalDiagnostic(t *testing.T) {
 }
 
 func TestWorkReturnMergeMissingCmdDiagnostic(t *testing.T) {
-	f := newMergeFixture(t)
-	isolateMergeHome(t)
+	f, _ := newIsolatedMergeFixture(t)
 	const scenario = "missing-scenario"
 	taskID, origReq, sha, _ := acceptWithRequiredScenario(t, f, scenario)
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)

@@ -16,7 +16,10 @@ import (
 )
 
 func TestMCPProtocolAndReadOnlyTools(t *testing.T) {
-	repo, head := seedOpenSpecCatalogRepo(t)
+	repo, _ := seedOpenSpecCatalogRepo(t)
+	head := writeAndCommit(t, repo.Path, map[string]string{
+		"docs/adr/ADR-9999-proposed-fixture.md": "---\nstatus: proposed\naffects_c4: [desk]\ncapabilities: [context-sources]\n---\n# ADR-9999: Proposed Fixture\n\nSynthetic proposed ADR for status filter coverage.\n",
+	}, "test: add synthetic proposed ADR fixture")
 
 	app := &App{
 		project: repo.Key,
@@ -167,11 +170,11 @@ func assertMCPADRLookupAndListing(t *testing.T, h http.Handler, head string) {
 		"method":  "tools/call",
 		"params": map[string]any{
 			"name":      "sdd_get_adr",
-			"arguments": map[string]any{"id": "ADR-9999"},
+			"arguments": map[string]any{"id": "ADR-9998"},
 		},
 	})
 	if !strings.Contains(missingADR.Body.String(), `"isError":true`) || !strings.Contains(missingADR.Body.String(), `"not_found"`) {
-		t.Fatalf("expected not_found tool error for ADR-9999: %s", missingADR.Body.String())
+		t.Fatalf("expected not_found tool error for ADR-9998: %s", missingADR.Body.String())
 	}
 
 	// sdd_list_adrs (all and filtered by status)

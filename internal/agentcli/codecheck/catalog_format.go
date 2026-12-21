@@ -1,6 +1,10 @@
 package codecheck
 
 import (
+	"context"
+	"fmt"
+	"strings"
+
 	"vernier/internal/openspec"
 )
 
@@ -87,7 +91,7 @@ func CompactTraceADRs(adrs []openspec.ADR) []object {
 
 func FormatReflexionOutput(arch openspec.Architecture, report openspec.ReflexionReport, strict, full bool) object {
 	if strict && report.OK && !full {
-		return object{
+		out := object{
 			"ok":                 true,
 			"observed_edges":     report.ObservedEdges,
 			"convergences_count": len(report.Convergences),
@@ -96,6 +100,10 @@ func FormatReflexionOutput(arch openspec.Architecture, report openspec.Reflexion
 			"uninstrumented":     report.Uninstrumented,
 			"diagnostics":        report.Diagnostics,
 		}
+		if len(report.StructuralDiagnostics) > 0 {
+			out["structural_diagnostics_count"] = len(report.StructuralDiagnostics)
+		}
+		return out
 	}
 	out := object{
 		"ok":             report.OK,
@@ -105,6 +113,9 @@ func FormatReflexionOutput(arch openspec.Architecture, report openspec.Reflexion
 		"absences":       report.Absences,
 		"uninstrumented": report.Uninstrumented,
 		"diagnostics":    report.Diagnostics,
+	}
+	if len(report.StructuralDiagnostics) > 0 {
+		out["structural_diagnostics"] = report.StructuralDiagnostics
 	}
 	if violations := openspec.ViolationsFromReflexion(arch, report); len(violations) > 0 {
 		out["violations"], out["remediation"] = violations, violations[0].Remediation
@@ -133,6 +144,7 @@ func FormatErosionOutput(report openspec.ErosionReport, includeBaseline, full bo
 				"functions":       report.Metrics.Functions,
 				"max_func_lines":  report.Metrics.MaxFuncLines,
 				"max_file_lines":  report.Metrics.MaxFileLines,
+				"max_nesting":     report.Metrics.MaxNesting,
 				"clone_ratio":     report.Metrics.CloneRatio,
 			},
 		}
@@ -156,4 +168,68 @@ func FormatErosionOutput(report openspec.ErosionReport, includeBaseline, full bo
 		out["remediation"] = report.Remediation
 	}
 	return out
+}
+
+// RunArchCheckWithMaxNesting runs arch check while applying an explicit -max-nesting erosion limit.
+func RunArchCheckWithMaxNesting(opts ArchCheckOptions, maxNesting int, hasMaxNesting bool) (object, error) {
+	if !hasMaxNesting {
+		return RunArchCheck(opts)
+	}
+	if maxNesting < 0 {
+		return nil, fmt.Errorf("проверьте лимиты erosion: -max-nesting >= 0")
+	}
+	rt := archRequestTraceFlags{
+		enabled: opts.RequestTrace, materials: opts.Materials, paths: opts.Paths,
+		stack: opts.Stack, cmdPaths: opts.CmdPaths, exposedSlugs: opts.ExposedSlugs,
+	}
+	if rt.active() || !opts.Erosion || opts.Reflexion {
+		return RunArchCheck(opts)
+	}
+	if opts.Dir == "" {
+		opts.Dir = "."
+	}
+	if !opts.HasMaxFunc && opts.MaxFuncLines == 0 {
+		opts.MaxFuncLines = openspec.DefaultMaxFuncLines
+	}
+	if !opts.HasMaxFile && opts.MaxFileLines == 0 {
+		opts.MaxFileLines = openspec.DefaultMaxFileLines
+	}
+	if !opts.HasMaxClone && opts.MaxCloneRatio == 0 {
+		opts.MaxCloneRatio = openspec.DefaultMaxCloneRatio
+	}
+	if opts.Strict && opts.ReportOnly {
+		return nil, fmt.Errorf("флаги -strict и -report-only взаимоисключающие")
+	}
+	if opts.MaxFuncLines <= 0 || opts.MaxFileLines <= 0 || opts.MaxCloneRatio <= 0 || opts.MaxCloneRatio > 1 {
+		return nil, fmt.Errorf("проверьте лимиты erosion: -max-func-lines > 0, -max-file-lines > 0, 0 < -max-clone-ratio <= 1")
+	}
+	budget, err := openspec.ProjectErosionBudget(opts.Dir)
+	if err != nil {
+		return nil, err
+	}
+	if opts.HasMaxFunc {
+		budget.MaxFuncLines = opts.MaxFuncLines
+	}
+	if opts.HasMaxFile {
+		budget.MaxFileLines = opts.MaxFileLines
+	}
+	if opts.HasMaxClone {
+		budget.MaxCloneRatio = opts.MaxCloneRatio
+	}
+	budget.MaxNesting = maxNesting
+	ref := strings.TrimSpace(opts.BaseRef)
+	var report openspec.ErosionReport
+	if ref != "" {
+		report, err = checkErosionAgainstBase(context.Background(), opts.Dir, ref, budget)
+	} else {
+		report, err = openspec.CheckErosion(opts.Dir, budget)
+	}
+	if err != nil {
+		return nil, err
+	}
+	out := FormatErosionOutput(report, opts.IncludeBaseline, opts.Full || opts.Verbose)
+	if !report.OK {
+		return out, formatErosionError(report, ref != "")
+	}
+	return out, nil
 }

@@ -175,8 +175,7 @@ func TestOOBFirstRunCursorNoHistoricalSpam(t *testing.T) {
 }
 
 func TestOOBHarnessFFAndThreeWayMergeZeroFalsePositives(t *testing.T) {
-	f := newMergeFixture(t)
-	dir := isolateMergeHome(t)
+	f, dir := newIsolatedMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 
 	// Initialize cursor at baseline.

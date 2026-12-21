@@ -16,8 +16,7 @@ import (
 )
 
 func TestVerifiedProjectMerge(t *testing.T) {
-	f := newMergeFixture(t)
-	dir := isolateMergeHome(t)
+	f, dir := newIsolatedMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 	git := f.git
 	names := []string{"Обновление каталога", "Проверка отображения", "contract"}
