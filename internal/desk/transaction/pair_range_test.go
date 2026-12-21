@@ -21,21 +21,36 @@ type projectedPairRange struct {
 	Commits []string `json:"commits"`
 }
 
+type pairRangePartSnapshot struct {
+	Key       string              `json:"key"`
+	Request   int64               `json:"request"`
+	Commits   map[string]string   `json:"commits"`
+	PairRange *projectedPairRange `json:"pair_range"`
+}
+
+type pairRangeHistorySnapshot struct {
+	ID        int64               `json:"id"`
+	Commits   map[string]string   `json:"commits"`
+	PairRange *projectedPairRange `json:"pair_range"`
+}
+
+type pairRangeTaskSnapshot struct {
+	ID      string                     `json:"id"`
+	Parts   []pairRangePartSnapshot    `json:"parts"`
+	History []pairRangeHistorySnapshot `json:"history"`
+}
+
 type stateWithPairRange struct {
-	Tasks []struct {
-		ID    string `json:"id"`
-		Parts []struct {
-			Key       string              `json:"key"`
-			Request   int64               `json:"request"`
-			Commits   map[string]string   `json:"commits"`
-			PairRange *projectedPairRange `json:"pair_range"`
-		} `json:"parts"`
-		History []struct {
-			ID        int64               `json:"id"`
-			Commits   map[string]string   `json:"commits"`
-			PairRange *projectedPairRange `json:"pair_range"`
-		} `json:"history"`
-	} `json:"tasks"`
+	Tasks []pairRangeTaskSnapshot `json:"tasks"`
+}
+
+func findPairRangeTask(snap stateWithPairRange, taskID string) (pairRangeTaskSnapshot, bool) {
+	for _, task := range snap.Tasks {
+		if task.ID == taskID {
+			return task, true
+		}
+	}
+	return pairRangeTaskSnapshot{}, false
 }
 
 func readPairRangeState(t *testing.T, f *projectFixture, summary bool) stateWithPairRange {
@@ -80,19 +95,7 @@ func TestPairSingleAndMultiCommitRangeProjectionAndImmutability(t *testing.T) {
 	opAuth := func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+f.app.OperatorToken()) }
 
 	// 1. Legacy non-pair result must NOT emit pair_range in state.sql or state_summary.sql.
-	legacyTask := f.post(t, Command{Action: "create", Repo: repo.Key, Title: "Legacy single"}, http.StatusOK)
-	f.post(t, Command{Action: "plan", Task: legacyTask, Rows: []Criteria{{Text: "Legacy", Paths: []string{"legacy/"}}}}, http.StatusOK)
-	f.post(t, Command{Action: "approve", ID: f.Tasks[len(f.Tasks)-1].Request}, http.StatusOK)
-	wtLegacy, baseLegacy := addTestWorktree(t, repo.Path, "feat/legacy")
-	startRec := postFeature(f.handler, Command{Action: "start", Rev: f.Rev, Task: legacyTask, Part: "R1", Root: wtLegacy, Branch: "feat/legacy", SHA: baseLegacy, Holder: "agent-legacy"})
-	if startRec.Code != http.StatusOK {
-		t.Fatalf("legacy start = HTTP %d: %s", startRec.Code, startRec.Body.String())
-	}
-	var startRes transaction.Result
-	_ = json.Unmarshal(startRec.Body.Bytes(), &startRes)
-	f.read(t)
-	legacySHA := commitFileInWorktree(t, wtLegacy, "legacy/a.txt", "legacy\n", "legacy commit")
-	f.post(t, Command{Action: "submit", Task: legacyTask, Part: "R1", Run: startRes.Run, Root: wtLegacy, Branch: "feat/legacy", SHA: legacySHA, Body: "done", Holder: "agent-legacy"}, http.StatusOK)
+	legacyTask := submitLegacyNonPairTask(t, f, repo.Key, repo.Path)
 
 	// 2. Single-commit Pair session records pair_result_range with 1 commit.
 	wt1, base1 := addTestWorktree(t, repo.Path, "pair/single")
@@ -137,44 +140,9 @@ func TestPairSingleAndMultiCommitRangeProjectionAndImmutability(t *testing.T) {
 	// Verify both state.sql and state_summary.sql project pair_range ONLY for pair results.
 	for _, summary := range []bool{false, true} {
 		snap := readPairRangeState(t, f, summary)
-		for _, task := range snap.Tasks {
-			switch task.ID {
-			case legacyTask:
-				if task.Parts[0].PairRange != nil {
-					t.Fatalf("summary=%v: legacy part unexpectedly has pair_range: %+v", summary, task.Parts[0].PairRange)
-				}
-				for _, h := range task.History {
-					if h.PairRange != nil {
-						t.Fatalf("summary=%v: legacy history unexpectedly has pair_range: %+v", summary, h.PairRange)
-					}
-				}
-			case s1.TaskID:
-				got := task.Parts[0].PairRange
-				if got == nil || got.BaseSHA != base1 || got.TipSHA != sha1 || !slices.Equal(got.Commits, []string{sha1}) {
-					t.Fatalf("summary=%v: single part pair_range = %+v", summary, got)
-				}
-			case s6.TaskID:
-				got := task.Parts[0].PairRange
-				if got == nil || got.BaseSHA != base6 || got.TipSHA != tip6 || got.TreeSHA != wantTree6 || !slices.Equal(got.Commits, shas) {
-					t.Fatalf("summary=%v: multi part pair_range = %+v, want base=%s tip=%s tree=%s commits=%v", summary, got, base6, tip6, wantTree6, shas)
-				}
-				if task.Parts[0].Commits[repo.Key] != tip6 {
-					t.Fatalf("summary=%v: review_request.commits must keep tip sha %s, got %v", summary, tip6, task.Parts[0].Commits)
-				}
-				foundHist := false
-				for _, h := range task.History {
-					if h.ID == fin6.RequestID {
-						foundHist = true
-						if h.PairRange == nil || !slices.Equal(h.PairRange.Commits, shas) || h.PairRange.TreeSHA != wantTree6 {
-							t.Fatalf("summary=%v: history pair_range = %+v", summary, h.PairRange)
-						}
-					}
-				}
-				if !foundHist {
-					t.Fatalf("summary=%v: request %d missing from history", summary, fin6.RequestID)
-				}
-			}
-		}
+		assertLegacyPairRangeAbsent(t, summary, snap, legacyTask)
+		assertSinglePairRangeProjected(t, summary, snap, s1.TaskID, base1, sha1)
+		assertMultiPairRangeProjected(t, summary, snap, s6.TaskID, repo.Key, base6, tip6, wantTree6, shas, fin6.RequestID)
 	}
 
 	// Verify pair_result_range is strictly append-only (reject_edit trigger).
@@ -183,6 +151,80 @@ func TestPairSingleAndMultiCommitRangeProjectionAndImmutability(t *testing.T) {
 	}
 	if _, err := f.app.db.Exec(t.Context(), `DELETE FROM pair_result_range WHERE request_id = $1`, fin6.RequestID); err == nil {
 		t.Fatal("DELETE on pair_result_range must fail due to reject_edit() trigger")
+	}
+}
+
+func submitLegacyNonPairTask(t *testing.T, f *projectFixture, repoKey, repoPath string) string {
+	t.Helper()
+	legacyTask := f.post(t, Command{Action: "create", Repo: repoKey, Title: "Legacy single"}, http.StatusOK)
+	f.post(t, Command{Action: "plan", Task: legacyTask, Rows: []Criteria{{Text: "Legacy", Paths: []string{"legacy/"}}}}, http.StatusOK)
+	f.post(t, Command{Action: "approve", ID: f.Tasks[len(f.Tasks)-1].Request}, http.StatusOK)
+	wtLegacy, baseLegacy := addTestWorktree(t, repoPath, "feat/legacy")
+	startRec := postFeature(f.handler, Command{Action: "start", Rev: f.Rev, Task: legacyTask, Part: "R1", Root: wtLegacy, Branch: "feat/legacy", SHA: baseLegacy, Holder: "agent-legacy"})
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("legacy start = HTTP %d: %s", startRec.Code, startRec.Body.String())
+	}
+	var startRes transaction.Result
+	_ = json.Unmarshal(startRec.Body.Bytes(), &startRes)
+	f.read(t)
+	legacySHA := commitFileInWorktree(t, wtLegacy, "legacy/a.txt", "legacy\n", "legacy commit")
+	f.post(t, Command{Action: "submit", Task: legacyTask, Part: "R1", Run: startRes.Run, Root: wtLegacy, Branch: "feat/legacy", SHA: legacySHA, Body: "done", Holder: "agent-legacy"}, http.StatusOK)
+	return legacyTask
+}
+
+func assertLegacyPairRangeAbsent(t *testing.T, summary bool, snap stateWithPairRange, legacyTask string) {
+	t.Helper()
+	task, ok := findPairRangeTask(snap, legacyTask)
+	if !ok {
+		t.Fatalf("summary=%v: legacy task %s missing from state", summary, legacyTask)
+	}
+	if task.Parts[0].PairRange != nil {
+		t.Fatalf("summary=%v: legacy part unexpectedly has pair_range: %+v", summary, task.Parts[0].PairRange)
+	}
+	for _, h := range task.History {
+		if h.PairRange != nil {
+			t.Fatalf("summary=%v: legacy history unexpectedly has pair_range: %+v", summary, h.PairRange)
+		}
+	}
+}
+
+func assertSinglePairRangeProjected(t *testing.T, summary bool, snap stateWithPairRange, taskID, baseSHA, tipSHA string) {
+	t.Helper()
+	task, ok := findPairRangeTask(snap, taskID)
+	if !ok {
+		t.Fatalf("summary=%v: single pair task %s missing from state", summary, taskID)
+	}
+	got := task.Parts[0].PairRange
+	if got == nil || got.BaseSHA != baseSHA || got.TipSHA != tipSHA || !slices.Equal(got.Commits, []string{tipSHA}) {
+		t.Fatalf("summary=%v: single part pair_range = %+v", summary, got)
+	}
+}
+
+func assertMultiPairRangeProjected(t *testing.T, summary bool, snap stateWithPairRange, taskID, repoKey, baseSHA, tipSHA, wantTree string, shas []string, reqID int64) {
+	t.Helper()
+	task, ok := findPairRangeTask(snap, taskID)
+	if !ok {
+		t.Fatalf("summary=%v: multi pair task %s missing from state", summary, taskID)
+	}
+	got := task.Parts[0].PairRange
+	if got == nil || got.BaseSHA != baseSHA || got.TipSHA != tipSHA || got.TreeSHA != wantTree || !slices.Equal(got.Commits, shas) {
+		t.Fatalf("summary=%v: multi part pair_range = %+v, want base=%s tip=%s tree=%s commits=%v", summary, got, baseSHA, tipSHA, wantTree, shas)
+	}
+	if task.Parts[0].Commits[repoKey] != tipSHA {
+		t.Fatalf("summary=%v: review_request.commits must keep tip sha %s, got %v", summary, tipSHA, task.Parts[0].Commits)
+	}
+	foundHist := false
+	for _, h := range task.History {
+		if h.ID != reqID {
+			continue
+		}
+		foundHist = true
+		if h.PairRange == nil || !slices.Equal(h.PairRange.Commits, shas) || h.PairRange.TreeSHA != wantTree {
+			t.Fatalf("summary=%v: history pair_range = %+v", summary, h.PairRange)
+		}
+	}
+	if !foundHist {
+		t.Fatalf("summary=%v: request %d missing from history", summary, reqID)
 	}
 }
 

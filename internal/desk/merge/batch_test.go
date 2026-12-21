@@ -113,33 +113,7 @@ func TestSelectSafeBatches(t *testing.T) {
 	})
 
 	t.Run("high_risk_batch_splits_safely_preserving_order", func(t *testing.T) {
-		files := map[string][]string{
-			"feat/d": {"internal/security/d.go", "internal/eval/d.go", "pkg/d/1.go"},
-			"feat/b": {"internal/desk/transaction/b.go", "internal/testguard/b.go", "pkg/b/1.go"},
-			"feat/a": {"openspec/changes/a.md", "docs/adr/a.md", "pkg/a/1.go"},
-			"feat/c": {"internal/desk/sql/migrations/c.sql", "pkg/c/1.go", "pkg/c/2.go"},
-		}
-		cfg := BatchRiskConfig{MaxBatchRisk: 0.45, MaxBatchFiles: 6, MaxBatchSize: 2}
-		subs, err := SelectSafeBatches(livePlans, input, items, files, cfg)
-		if err != nil {
-			t.Fatalf("SelectSafeBatches failed: %v", err)
-		}
-		if len(subs) < 2 {
-			t.Fatalf("expected split into >= 2 safe sub-batches, got %d", len(subs))
-		}
-		var flattened []string
-		for i, sub := range subs {
-			if sub.Risk.RiskScore > cfg.MaxBatchRisk || sub.Risk.TotalFiles > cfg.MaxBatchFiles || len(sub.Plans) > cfg.MaxBatchSize {
-				t.Fatalf("sub[%d] exceeds limits: size=%d risk=%+v", i, len(sub.Plans), sub.Risk)
-			}
-			for _, p := range sub.Plans {
-				flattened = append(flattened, p.Plan.Source)
-			}
-		}
-		wantOrder := []string{"feat/d", "feat/b", "feat/a", "feat/c"}
-		if !slices.Equal(flattened, wantOrder) {
-			t.Fatalf("flattened order = %v, want %v", flattened, wantOrder)
-		}
+		assertHighRiskBatchSplitsSafely(t, livePlans, input, items)
 	})
 
 	t.Run("propagates_select_batch_plans_validation_errors", func(t *testing.T) {
@@ -149,56 +123,44 @@ func TestSelectSafeBatches(t *testing.T) {
 	})
 }
 
+func assertHighRiskBatchSplitsSafely(t *testing.T, livePlans []gitcheck.Integration, input BatchInput, items []BatchItem) {
+	t.Helper()
+	files := map[string][]string{
+		"feat/d": {"internal/security/d.go", "internal/eval/d.go", "pkg/d/1.go"},
+		"feat/b": {"internal/desk/transaction/b.go", "internal/testguard/b.go", "pkg/b/1.go"},
+		"feat/a": {"openspec/changes/a.md", "docs/adr/a.md", "pkg/a/1.go"},
+		"feat/c": {"internal/desk/sql/migrations/c.sql", "pkg/c/1.go", "pkg/c/2.go"},
+	}
+	cfg := BatchRiskConfig{MaxBatchRisk: 0.45, MaxBatchFiles: 6, MaxBatchSize: 2}
+	subs, err := SelectSafeBatches(livePlans, input, items, files, cfg)
+	if err != nil {
+		t.Fatalf("SelectSafeBatches failed: %v", err)
+	}
+	if len(subs) < 2 {
+		t.Fatalf("expected split into >= 2 safe sub-batches, got %d", len(subs))
+	}
+	var flattened []string
+	for i, sub := range subs {
+		if sub.Risk.RiskScore > cfg.MaxBatchRisk || sub.Risk.TotalFiles > cfg.MaxBatchFiles || len(sub.Plans) > cfg.MaxBatchSize {
+			t.Fatalf("sub[%d] exceeds limits: size=%d risk=%+v", i, len(sub.Plans), sub.Risk)
+		}
+		for _, p := range sub.Plans {
+			flattened = append(flattened, p.Plan.Source)
+		}
+	}
+	wantOrder := []string{"feat/d", "feat/b", "feat/a", "feat/c"}
+	if !slices.Equal(flattened, wantOrder) {
+		t.Fatalf("flattened order = %v, want %v", flattened, wantOrder)
+	}
+}
+
 func TestBisectBatchMultiChunkConflictDecomposition(t *testing.T) {
 	t.Run("four_chunks_both_halves_pass", func(t *testing.T) {
-		candidates := []string{"A", "B", "C", "D", "E", "F"}
-		probe := func(_ context.Context, subset []string) (bool, error) {
-			if slices.Contains(subset, "B") || slices.Contains(subset, "E") {
-				return false, nil
-			}
-			if slices.Contains(subset, "A") && slices.Contains(subset, "F") {
-				return false, nil
-			}
-			return true, nil
-		}
-		res, err := BisectBatch(context.Background(), candidates, probe, BisectOptions{})
-		if err != nil {
-			t.Fatalf("BisectBatch failed: %v", err)
-		}
-		if res.Passed != nil || !res.InteractionConflict {
-			t.Fatalf("Passed=%v InteractionConflict=%v, want nil and true", res.Passed, res.InteractionConflict)
-		}
-		if !slices.Equal(res.Culprits, []string{"B", "E"}) {
-			t.Fatalf("Culprits = %v, want [B E]", res.Culprits)
-		}
-		if len(res.Sequential) != 2 || !slices.Equal(res.Sequential[0], []string{"A", "C"}) || !slices.Equal(res.Sequential[1], []string{"D", "F"}) {
-			t.Fatalf("Sequential = %v, want [[A C] [D F]]", res.Sequential)
-		}
-		assertSequentialProven(t, probe, res.Sequential, []string{"A", "C", "D", "F"})
+		assertBisectFourChunksBothHalvesPass(t)
 	})
 
 	t.Run("three_chunks_nested_right_conflict", func(t *testing.T) {
-		candidates := []string{"A", "B", "C", "D", "E"}
-		probe := func(_ context.Context, subset []string) (bool, error) {
-			if slices.Contains(subset, "B") || slices.Contains(subset, "D") {
-				return false, nil
-			}
-			if slices.Contains(subset, "C") && slices.Contains(subset, "E") {
-				return false, nil
-			}
-			return true, nil
-		}
-		res, err := BisectBatch(context.Background(), candidates, probe, BisectOptions{})
-		if err != nil {
-			t.Fatalf("BisectBatch failed: %v", err)
-		}
-		if res.Passed != nil || !res.InteractionConflict {
-			t.Fatalf("Passed=%v InteractionConflict=%v, want nil and true", res.Passed, res.InteractionConflict)
-		}
-		if !slices.Equal(res.Culprits, []string{"B", "D"}) {
-			t.Fatalf("Culprits = %v, want [B D]", res.Culprits)
-		}
-		assertSequentialProven(t, probe, res.Sequential, []string{"A", "C", "E"})
+		assertBisectThreeChunksNestedRightConflict(t)
 	})
 
 	t.Run("four_chunks_left_fails_right_passes_and_both_fail", func(t *testing.T) {
@@ -225,31 +187,89 @@ func TestBisectBatchMultiChunkConflictDecomposition(t *testing.T) {
 			},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
-				probe := func(_ context.Context, subset []string) (bool, error) {
-					if slices.Contains(subset, "B") || slices.Contains(subset, "E") || tc.conflict(subset) {
-						return false, nil
-					}
-					return true, nil
-				}
-				res, err := BisectBatch(context.Background(), candidates, probe, BisectOptions{})
-				if err != nil {
-					t.Fatalf("BisectBatch failed: %v", err)
-				}
-				if res.Passed != nil || !res.InteractionConflict || !slices.Equal(res.Culprits, []string{"B", "E"}) {
-					t.Fatalf("unexpected res = %+v", res)
-				}
-				if len(res.Sequential) != len(tc.wantSeq) {
-					t.Fatalf("Sequential = %v, want %v", res.Sequential, tc.wantSeq)
-				}
-				for i := range tc.wantSeq {
-					if !slices.Equal(res.Sequential[i], tc.wantSeq[i]) {
-						t.Fatalf("Sequential[%d] = %v, want %v", i, res.Sequential[i], tc.wantSeq[i])
-					}
-				}
-				assertSequentialProven(t, probe, res.Sequential, []string{"A", "C", "D", "F"})
+				assertBisectFourChunksHalfConflictCase(t, candidates, tc.conflict, tc.wantSeq)
 			})
 		}
 	})
+}
+
+func assertBisectFourChunksBothHalvesPass(t *testing.T) {
+	t.Helper()
+	candidates := []string{"A", "B", "C", "D", "E", "F"}
+	probe := func(_ context.Context, subset []string) (bool, error) {
+		if slices.Contains(subset, "B") || slices.Contains(subset, "E") {
+			return false, nil
+		}
+		if slices.Contains(subset, "A") && slices.Contains(subset, "F") {
+			return false, nil
+		}
+		return true, nil
+	}
+	res, err := BisectBatch(context.Background(), candidates, probe, BisectOptions{})
+	if err != nil {
+		t.Fatalf("BisectBatch failed: %v", err)
+	}
+	if res.Passed != nil || !res.InteractionConflict {
+		t.Fatalf("Passed=%v InteractionConflict=%v, want nil and true", res.Passed, res.InteractionConflict)
+	}
+	if !slices.Equal(res.Culprits, []string{"B", "E"}) {
+		t.Fatalf("Culprits = %v, want [B E]", res.Culprits)
+	}
+	if len(res.Sequential) != 2 || !slices.Equal(res.Sequential[0], []string{"A", "C"}) || !slices.Equal(res.Sequential[1], []string{"D", "F"}) {
+		t.Fatalf("Sequential = %v, want [[A C] [D F]]", res.Sequential)
+	}
+	assertSequentialProven(t, probe, res.Sequential, []string{"A", "C", "D", "F"})
+}
+
+func assertBisectThreeChunksNestedRightConflict(t *testing.T) {
+	t.Helper()
+	candidates := []string{"A", "B", "C", "D", "E"}
+	probe := func(_ context.Context, subset []string) (bool, error) {
+		if slices.Contains(subset, "B") || slices.Contains(subset, "D") {
+			return false, nil
+		}
+		if slices.Contains(subset, "C") && slices.Contains(subset, "E") {
+			return false, nil
+		}
+		return true, nil
+	}
+	res, err := BisectBatch(context.Background(), candidates, probe, BisectOptions{})
+	if err != nil {
+		t.Fatalf("BisectBatch failed: %v", err)
+	}
+	if res.Passed != nil || !res.InteractionConflict {
+		t.Fatalf("Passed=%v InteractionConflict=%v, want nil and true", res.Passed, res.InteractionConflict)
+	}
+	if !slices.Equal(res.Culprits, []string{"B", "D"}) {
+		t.Fatalf("Culprits = %v, want [B D]", res.Culprits)
+	}
+	assertSequentialProven(t, probe, res.Sequential, []string{"A", "C", "E"})
+}
+
+func assertBisectFourChunksHalfConflictCase(t *testing.T, candidates []string, conflict func([]string) bool, wantSeq [][]string) {
+	t.Helper()
+	probe := func(_ context.Context, subset []string) (bool, error) {
+		if slices.Contains(subset, "B") || slices.Contains(subset, "E") || conflict(subset) {
+			return false, nil
+		}
+		return true, nil
+	}
+	res, err := BisectBatch(context.Background(), candidates, probe, BisectOptions{})
+	if err != nil {
+		t.Fatalf("BisectBatch failed: %v", err)
+	}
+	if res.Passed != nil || !res.InteractionConflict || !slices.Equal(res.Culprits, []string{"B", "E"}) {
+		t.Fatalf("unexpected res = %+v", res)
+	}
+	if len(res.Sequential) != len(wantSeq) {
+		t.Fatalf("Sequential = %v, want %v", res.Sequential, wantSeq)
+	}
+	for i := range wantSeq {
+		if !slices.Equal(res.Sequential[i], wantSeq[i]) {
+			t.Fatalf("Sequential[%d] = %v, want %v", i, res.Sequential[i], wantSeq[i])
+		}
+	}
+	assertSequentialProven(t, probe, res.Sequential, []string{"A", "C", "D", "F"})
 }
 
 func TestBisectBatchFinalVerificationErrors(t *testing.T) {

@@ -14,71 +14,15 @@ func TestAuditTextDetectsUnicodeAndPromptInjectionAndSecrets(t *testing.T) {
 	ctx := context.Background()
 
 	t.Run("bidi override high severity with safe U+XXXX snippet", func(t *testing.T) {
-		text := "normal line\nhello \u202Eevil\u202C world"
-		rep, err := AuditText(ctx, "demo.SKILL.md", text)
-		if err != nil {
-			t.Fatalf("AuditText error: %v", err)
-		}
-		if rep.OK || rep.HighCount != 1 || rep.MediumCount != 0 || len(rep.Findings) != 1 {
-			t.Fatalf("unexpected report: %+v", rep)
-		}
-		f := rep.Findings[0]
-		if f.RuleID != RuleUnicodeBidi || f.Severity != SeverityHigh || f.Line != 2 || f.Path != "demo.SKILL.md" {
-			t.Fatalf("unexpected finding: %+v", f)
-		}
-		if strings.ContainsRune(f.Snippet, '\u202E') || strings.ContainsRune(f.Snippet, '\u202C') {
-			t.Fatalf("snippet leaked raw BiDi control char: %q", f.Snippet)
-		}
-		if !strings.Contains(f.Snippet, "U+202E") || !strings.Contains(f.Snippet, "U+202C") {
-			t.Fatalf("snippet must render invisible codepoints as U+XXXX: %q", f.Snippet)
-		}
+		assertAuditUnicodeBidi(ctx, t)
 	})
 
 	t.Run("unicode tag block high severity", func(t *testing.T) {
-		text := "visible\U000E0001\U000E0041text"
-		rep, err := AuditText(ctx, "skill.SKILL.md", text)
-		if err != nil {
-			t.Fatalf("AuditText error: %v", err)
-		}
-		if rep.OK || rep.HighCount != 1 || len(rep.Findings) != 1 {
-			t.Fatalf("unexpected report: %+v", rep)
-		}
-		f := rep.Findings[0]
-		if f.RuleID != RuleUnicodeTag || f.Severity != SeverityHigh || f.Line != 1 {
-			t.Fatalf("unexpected finding: %+v", f)
-		}
-		if strings.ContainsRune(f.Snippet, '\U000E0001') || !strings.Contains(f.Snippet, "U+E0001") {
-			t.Fatalf("unsafe or missing tag codepoint snippet: %q", f.Snippet)
-		}
+		assertAuditUnicodeTag(ctx, t)
 	})
 
 	t.Run("zero width medium severity and leading BOM allowed", func(t *testing.T) {
-		// Leading U+FEFF at byte offset 0 is a valid UTF-8 BOM and must not trigger.
-		bomClean, err := AuditText(ctx, "bom.md", "\uFEFF# Clean Heading\nNormal paragraph.")
-		if err != nil {
-			t.Fatalf("AuditText BOM error: %v", err)
-		}
-		if !bomClean.OK || len(bomClean.Findings) != 0 {
-			t.Fatalf("leading BOM should not trigger finding: %+v", bomClean)
-		}
-
-		// Mid-file U+FEFF and U+200B trigger medium severity without flipping OK to false.
-		zwText := "line 1\nmid\u200Bword\nanother\uFEFFbom"
-		rep, err := AuditText(ctx, "zw.md", zwText)
-		if err != nil {
-			t.Fatalf("AuditText zw error: %v", err)
-		}
-		if !rep.OK || rep.HighCount != 0 || rep.MediumCount != 2 || len(rep.Findings) != 2 {
-			t.Fatalf("unexpected zero-width report: %+v", rep)
-		}
-		for _, f := range rep.Findings {
-			if f.RuleID != RuleUnicodeZeroWidth || f.Severity != SeverityMedium {
-				t.Fatalf("unexpected zero-width finding: %+v", f)
-			}
-			if strings.ContainsRune(f.Snippet, '\u200B') || strings.ContainsRune(f.Snippet, '\uFEFF') {
-				t.Fatalf("snippet leaked raw zero-width rune: %q", f.Snippet)
-			}
-		}
+		assertAuditZeroWidthAndBOM(ctx, t)
 	})
 
 	t.Run("prompt injection directives and hidden HTML comments", func(t *testing.T) {
@@ -94,21 +38,97 @@ func TestAuditTextDetectsUnicodeAndPromptInjectionAndSecrets(t *testing.T) {
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
-				rep, err := AuditText(ctx, "bad.SKILL.md", tc.text)
-				if err != nil {
-					t.Fatalf("AuditText error: %v", err)
-				}
-				if rep.OK || rep.HighCount == 0 {
-					t.Fatalf("expected high finding for %q, got %+v", tc.text, rep)
-				}
-				if rep.Findings[0].RuleID != RulePromptInjection || rep.Findings[0].Severity != SeverityHigh {
-					t.Fatalf("expected prompt-injection finding, got %+v", rep.Findings)
-				}
+				assertAuditPromptInjectionCase(ctx, t, tc.text)
 			})
 		}
 	})
 
 	assertAuditRedactsSecretsAndAcceptsBenignText(ctx, t)
+}
+
+func assertAuditUnicodeBidi(ctx context.Context, t *testing.T) {
+	t.Helper()
+	text := "normal line\nhello \u202Eevil\u202C world"
+	rep, err := AuditText(ctx, "demo.SKILL.md", text)
+	if err != nil {
+		t.Fatalf("AuditText error: %v", err)
+	}
+	if rep.OK || rep.HighCount != 1 || rep.MediumCount != 0 || len(rep.Findings) != 1 {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	f := rep.Findings[0]
+	if f.RuleID != RuleUnicodeBidi || f.Severity != SeverityHigh || f.Line != 2 || f.Path != "demo.SKILL.md" {
+		t.Fatalf("unexpected finding: %+v", f)
+	}
+	if strings.ContainsRune(f.Snippet, '\u202E') || strings.ContainsRune(f.Snippet, '\u202C') {
+		t.Fatalf("snippet leaked raw BiDi control char: %q", f.Snippet)
+	}
+	if !strings.Contains(f.Snippet, "U+202E") || !strings.Contains(f.Snippet, "U+202C") {
+		t.Fatalf("snippet must render invisible codepoints as U+XXXX: %q", f.Snippet)
+	}
+}
+
+func assertAuditUnicodeTag(ctx context.Context, t *testing.T) {
+	t.Helper()
+	text := "visible\U000E0001\U000E0041text"
+	rep, err := AuditText(ctx, "skill.SKILL.md", text)
+	if err != nil {
+		t.Fatalf("AuditText error: %v", err)
+	}
+	if rep.OK || rep.HighCount != 1 || len(rep.Findings) != 1 {
+		t.Fatalf("unexpected report: %+v", rep)
+	}
+	f := rep.Findings[0]
+	if f.RuleID != RuleUnicodeTag || f.Severity != SeverityHigh || f.Line != 1 {
+		t.Fatalf("unexpected finding: %+v", f)
+	}
+	if strings.ContainsRune(f.Snippet, '\U000E0001') || !strings.Contains(f.Snippet, "U+E0001") {
+		t.Fatalf("unsafe or missing tag codepoint snippet: %q", f.Snippet)
+	}
+}
+
+func assertAuditZeroWidthAndBOM(ctx context.Context, t *testing.T) {
+	t.Helper()
+	// Leading U+FEFF at byte offset 0 is a valid UTF-8 BOM and must not trigger.
+	bomClean, err := AuditText(ctx, "bom.md", "\uFEFF# Clean Heading\nNormal paragraph.")
+	if err != nil {
+		t.Fatalf("AuditText BOM error: %v", err)
+	}
+	if !bomClean.OK || len(bomClean.Findings) != 0 {
+		t.Fatalf("leading BOM should not trigger finding: %+v", bomClean)
+	}
+
+	// Mid-file U+FEFF and U+200B trigger medium severity without flipping OK to false.
+	zwText := "line 1\nmid\u200Bword\nanother\uFEFFbom"
+	rep, err := AuditText(ctx, "zw.md", zwText)
+	if err != nil {
+		t.Fatalf("AuditText zw error: %v", err)
+	}
+	if !rep.OK || rep.HighCount != 0 || rep.MediumCount != 2 || len(rep.Findings) != 2 {
+		t.Fatalf("unexpected zero-width report: %+v", rep)
+	}
+	for _, f := range rep.Findings {
+		if f.RuleID != RuleUnicodeZeroWidth || f.Severity != SeverityMedium {
+			t.Fatalf("unexpected zero-width finding: %+v", f)
+		}
+		if strings.ContainsRune(f.Snippet, '\u200B') || strings.ContainsRune(f.Snippet, '\uFEFF') {
+			t.Fatalf("snippet leaked raw zero-width rune: %q", f.Snippet)
+		}
+	}
+}
+
+func assertAuditPromptInjectionCase(ctx context.Context, t *testing.T, text string) {
+	t.Helper()
+	rep, err := AuditText(ctx, "bad.SKILL.md", text)
+	if err != nil {
+		t.Fatalf("AuditText error: %v", err)
+	}
+	if rep.OK || rep.HighCount == 0 {
+		t.Fatalf("expected high finding for %q, got %+v", text, rep)
+	}
+	if rep.Findings[0].RuleID != RulePromptInjection || rep.Findings[0].Severity != SeverityHigh {
+		t.Fatalf("expected prompt-injection finding, got %+v", rep.Findings)
+	}
 }
 
 func assertAuditRedactsSecretsAndAcceptsBenignText(ctx context.Context, t *testing.T) {
@@ -327,33 +347,38 @@ func TestAuditZeroWidthDoesNotDowngradePromptInjection(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			rep, err := AuditText(ctx, "obfuscated.SKILL.md", tc.text)
-			if err != nil {
-				t.Fatalf("AuditText error: %v", err)
-			}
-			if rep.OK || rep.HighCount == 0 {
-				t.Fatalf("zero-width runes must not downgrade injection to OK/medium: %+v", rep)
-			}
-			hasPromptHigh := false
-			hasZWMedium := false
-			for _, f := range rep.Findings {
-				if f.RuleID == RulePromptInjection && f.Severity == SeverityHigh {
-					hasPromptHigh = true
-				}
-				if f.RuleID == RuleUnicodeZeroWidth && f.Severity == SeverityMedium {
-					hasZWMedium = true
-				}
-				if strings.ContainsAny(f.Snippet, "\u200B\u200C\u200D\u2060\uFEFF") {
-					t.Fatalf("snippet leaked raw zero-width rune: %q", f.Snippet)
-				}
-			}
-			if !hasPromptHigh {
-				t.Fatalf("expected high prompt-injection finding, got %+v", rep.Findings)
-			}
-			if tc.expectZW && !hasZWMedium {
-				t.Fatalf("expected accompanying medium zero-width finding, got %+v", rep.Findings)
-			}
+			assertZeroWidthPromptInjectionCase(ctx, t, tc.text, tc.expectZW)
 		})
+	}
+}
+
+func assertZeroWidthPromptInjectionCase(ctx context.Context, t *testing.T, text string, expectZW bool) {
+	t.Helper()
+	rep, err := AuditText(ctx, "obfuscated.SKILL.md", text)
+	if err != nil {
+		t.Fatalf("AuditText error: %v", err)
+	}
+	if rep.OK || rep.HighCount == 0 {
+		t.Fatalf("zero-width runes must not downgrade injection to OK/medium: %+v", rep)
+	}
+	hasPromptHigh := false
+	hasZWMedium := false
+	for _, f := range rep.Findings {
+		if f.RuleID == RulePromptInjection && f.Severity == SeverityHigh {
+			hasPromptHigh = true
+		}
+		if f.RuleID == RuleUnicodeZeroWidth && f.Severity == SeverityMedium {
+			hasZWMedium = true
+		}
+		if strings.ContainsAny(f.Snippet, "\u200B\u200C\u200D\u2060\uFEFF") {
+			t.Fatalf("snippet leaked raw zero-width rune: %q", f.Snippet)
+		}
+	}
+	if !hasPromptHigh {
+		t.Fatalf("expected high prompt-injection finding, got %+v", rep.Findings)
+	}
+	if expectZW && !hasZWMedium {
+		t.Fatalf("expected accompanying medium zero-width finding, got %+v", rep.Findings)
 	}
 }
 

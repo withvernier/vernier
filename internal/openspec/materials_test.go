@@ -11,68 +11,7 @@ import (
 
 func materialsFixture(t *testing.T) Library {
 	t.Helper()
-	files := map[string]string{
-		manifest: `system: {id: exporter, name: Exporter}
-people: [{id: user, name: User}]
-external: [{id: fs, name: Storage}]
-containers: [{id: app, name: App}]
-components:
-  - id: csv-export
-    name: Экспорт CSV
-    container: app
-    code: [internal/csv]
-    capabilities: [csv-export]
-  - id: excel-export
-    name: Экспорт Excel
-    container: app
-    code: [internal/excel]
-    capabilities: [excel-export]
-relations:
-  - {from: user, to: app, label: Запрашивает отчёт}
-  - {from: csv-export, to: fs, label: Пишет CSV}
-  - {from: excel-export, to: fs, label: Пишет XLSX}
-traces:
-  - {component: csv-export, file: internal/csv/writer.go, symbol: WriteCSV, test: internal/csv/writer_test.go#TestWriteCSV}
-  - {component: csv-export, file: internal/csv/format.go, symbol: FormatRow, test: internal/csv/format_test.go#TestFormatRow}
-  - {component: excel-export, file: internal/excel/sheet.go, symbol: BuildSheet, test: internal/excel/sheet_test.go#TestBuildSheet}
-  - {component: excel-export, file: internal/excel/style.go, symbol: ApplyStyle, test: internal/excel/style_test.go#TestApplyStyle}
-`,
-		"openspec/specs/csv-export/spec.md": `# csv-export
-## Requirements
-### Requirement: Формат CSV
-Экспорт SHALL формировать корректный CSV.
-#### Scenario: Разделитель
-- **WHEN** выгружается таблица
-- **THEN** используется точка с запятой
-- Test: ` + "`internal/csv/writer_test.go#TestWriteCSV`" + `
-- Test: ` + "`internal/csv/extra_test.go#TestCSVDelimiter`" + `
-`,
-		"openspec/specs/excel-export/spec.md": `# excel-export
-## Requirements
-### Requirement: Лист Excel
-Экспорт SHALL формировать лист XLSX.
-#### Scenario: Форматирование чисел
-- **WHEN** выгружаются суммы
-- **THEN** сохраняются два знака после запятой
-- Test: ` + "`internal/excel/sheet_test.go#TestBuildSheet`" + `
-- Test: ` + "`internal/excel/numbers_test.go#TestExcelDecimals`" + `
-`,
-		"docs/adr/ADR-0001-csv-delimiter.md": `---
-status: accepted
-affects_c4: [csv-export]
-capabilities: [csv-export]
----
-# ADR-0001: Разделитель CSV
-`,
-		"docs/adr/ADR-0002-excel-engine.md": `---
-status: accepted
-affects_c4: [excel-export]
-capabilities: [excel-export]
----
-# ADR-0002: Библиотека XLSX
-`,
-	}
-	lib, err := ReadLibrary(files)
+	lib, err := ReadLibrary(materialsFixtureFiles())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,101 +23,15 @@ func TestSelectMaterialsStagesAndIsolation(t *testing.T) {
 	const ver = "git:0123456789ab"
 
 	t.Run("planning returns specs and ADRs for focused paths only", func(t *testing.T) {
-		sel := lib.SelectMaterials(MaterialQuery{
-			Stage:      NormalizeStage("plan"),
-			Paths:      []string{"internal/excel/"},
-			PartScoped: true,
-			Version:    ver,
-		})
-		if sel.Stage != StagePlanning || sel.Version != ver || len(sel.Items) != 2 || sel.Omitted != 0 {
-			t.Fatalf("unexpected planning selection: %+v", sel)
-		}
-		if sel.Items[0].Kind != "spec" || sel.Items[0].ID != "excel-export" || sel.Items[0].Open != "spec show excel-export" {
-			t.Fatalf("unexpected spec hint: %+v", sel.Items[0])
-		}
-		if sel.Items[1].Kind != "adr" || sel.Items[1].ID != "ADR-0002" || sel.Items[1].Open != "adr show ADR-0002" {
-			t.Fatalf("unexpected adr hint: %+v", sel.Items[1])
-		}
-		for _, item := range sel.Items {
-			if item.Reason == "" || item.Version != ver || item.Open == "" {
-				t.Fatalf("missing provenance on %+v", item)
-			}
-			if strings.Contains(item.ID+item.Path+item.Reason, "csv") || strings.Contains(item.ID, "ADR-0001") {
-				t.Fatalf("unrelated csv material leaked: %+v", item)
-			}
-		}
+		assertPlanningMaterialsSelection(t, lib, ver)
 	})
 
 	t.Run("implementation returns C4 components and symbols with direct file first", func(t *testing.T) {
-		sel := lib.SelectMaterials(MaterialQuery{
-			Stage:        NormalizeStage("implement"),
-			Paths:        []string{"internal/excel/style.go"},
-			Capabilities: []string{"csv-export", "excel-export"}, // must not leak csv-export!
-			PartScoped:   true,
-			Version:      ver,
-		})
-		if sel.Stage != StageImplementation || len(sel.Items) != 3 {
-			t.Fatalf("unexpected implementation selection: %+v", sel)
-		}
-		if sel.Items[0].Kind != "component" || sel.Items[0].ID != "excel-export" || sel.Items[0].Open != "arch trace excel-export" || len(sel.Items[0].Relations) == 0 {
-			t.Fatalf("unexpected component hint: %+v", sel.Items[0])
-		}
-		// Direct file match style.go must rank before sibling sheet.go.
-		if sel.Items[1].Kind != "symbol" || sel.Items[1].Symbol != "ApplyStyle" || sel.Items[1].Open != "internal/excel/style.go" {
-			t.Fatalf("expected direct file trace first, got %+v", sel.Items[1])
-		}
-		if sel.Items[2].Kind != "symbol" || sel.Items[2].Symbol != "BuildSheet" {
-			t.Fatalf("expected second trace BuildSheet, got %+v", sel.Items[2])
-		}
-		for _, item := range sel.Items {
-			if item.Reason == "" || item.Version != ver || item.Open == "" {
-				t.Fatalf("missing provenance on %+v", item)
-			}
-			if item.Component == "csv-export" || strings.Contains(item.Path, "csv") {
-				t.Fatalf("unrelated csv component/symbol leaked: %+v", item)
-			}
-		}
+		assertImplementationMaterialsSelection(t, lib, ver)
 	})
 
 	t.Run("review returns deduplicated test references marked unverified", func(t *testing.T) {
-		sel := lib.SelectMaterials(MaterialQuery{
-			Stage:        StageReview,
-			Paths:        []string{"internal/excel/"},
-			Capabilities: []string{"csv-export", "excel-export"},
-			PartScoped:   true,
-			Version:      ver,
-		})
-		if sel.Stage != StageReview || len(sel.Items) != 3 {
-			t.Fatalf("expected 3 unique excel test refs (2 traces + 1 extra scenario test), got %+v", sel)
-		}
-		gotIDs := make([]string, 0, len(sel.Items))
-		for _, item := range sel.Items {
-			gotIDs = append(gotIDs, item.ID)
-			if item.Kind != "test" {
-				t.Fatalf("expected test kind, got %+v", item)
-			}
-			if item.Verified == nil || *item.Verified {
-				t.Fatalf("test reference MUST be verified=false: %+v", item)
-			}
-			if !strings.Contains(item.Note, "не подтверждает") {
-				t.Fatalf("missing unverified note: %+v", item)
-			}
-			if item.Reason == "" || item.Version != ver || item.Open == "" {
-				t.Fatalf("missing provenance on %+v", item)
-			}
-			if strings.Contains(item.ID, "csv") {
-				t.Fatalf("unrelated csv test leaked: %+v", item)
-			}
-		}
-		for _, want := range []string{
-			"internal/excel/sheet_test.go#TestBuildSheet",
-			"internal/excel/style_test.go#TestApplyStyle",
-			"internal/excel/numbers_test.go#TestExcelDecimals",
-		} {
-			if !slices.Contains(gotIDs, want) {
-				t.Fatalf("missing %s in %v", want, gotIDs)
-			}
-		}
+		assertReviewMaterialsSelection(t, lib, ver)
 	})
 
 	t.Run("unknown path in scoped part does not leak other components", func(t *testing.T) {
@@ -192,6 +45,107 @@ func TestSelectMaterialsStagesAndIsolation(t *testing.T) {
 			t.Fatalf("expected empty items for unmatched path, got %+v", sel.Items)
 		}
 	})
+}
+
+func assertPlanningMaterialsSelection(t *testing.T, lib Library, ver string) {
+	t.Helper()
+	sel := lib.SelectMaterials(MaterialQuery{
+		Stage:      NormalizeStage("plan"),
+		Paths:      []string{"internal/excel/"},
+		PartScoped: true,
+		Version:    ver,
+	})
+	if sel.Stage != StagePlanning || sel.Version != ver || len(sel.Items) != 2 || sel.Omitted != 0 {
+		t.Fatalf("unexpected planning selection: %+v", sel)
+	}
+	if sel.Items[0].Kind != "spec" || sel.Items[0].ID != "excel-export" || sel.Items[0].Open != "spec show excel-export" {
+		t.Fatalf("unexpected spec hint: %+v", sel.Items[0])
+	}
+	if sel.Items[1].Kind != "adr" || sel.Items[1].ID != "ADR-0002" || sel.Items[1].Open != "adr show ADR-0002" {
+		t.Fatalf("unexpected adr hint: %+v", sel.Items[1])
+	}
+	for _, item := range sel.Items {
+		if item.Reason == "" || item.Version != ver || item.Open == "" {
+			t.Fatalf("missing provenance on %+v", item)
+		}
+		if strings.Contains(item.ID+item.Path+item.Reason, "csv") || strings.Contains(item.ID, "ADR-0001") {
+			t.Fatalf("unrelated csv material leaked: %+v", item)
+		}
+	}
+}
+
+func assertImplementationMaterialsSelection(t *testing.T, lib Library, ver string) {
+	t.Helper()
+	sel := lib.SelectMaterials(MaterialQuery{
+		Stage:        NormalizeStage("implement"),
+		Paths:        []string{"internal/excel/style.go"},
+		Capabilities: []string{"csv-export", "excel-export"}, // must not leak csv-export!
+		PartScoped:   true,
+		Version:      ver,
+	})
+	if sel.Stage != StageImplementation || len(sel.Items) != 3 {
+		t.Fatalf("unexpected implementation selection: %+v", sel)
+	}
+	if sel.Items[0].Kind != "component" || sel.Items[0].ID != "excel-export" || sel.Items[0].Open != "arch trace excel-export" || len(sel.Items[0].Relations) == 0 {
+		t.Fatalf("unexpected component hint: %+v", sel.Items[0])
+	}
+	// Direct file match style.go must rank before sibling sheet.go.
+	if sel.Items[1].Kind != "symbol" || sel.Items[1].Symbol != "ApplyStyle" || sel.Items[1].Open != "internal/excel/style.go" {
+		t.Fatalf("expected direct file trace first, got %+v", sel.Items[1])
+	}
+	if sel.Items[2].Kind != "symbol" || sel.Items[2].Symbol != "BuildSheet" {
+		t.Fatalf("expected second trace BuildSheet, got %+v", sel.Items[2])
+	}
+	for _, item := range sel.Items {
+		if item.Reason == "" || item.Version != ver || item.Open == "" {
+			t.Fatalf("missing provenance on %+v", item)
+		}
+		if item.Component == "csv-export" || strings.Contains(item.Path, "csv") {
+			t.Fatalf("unrelated csv component/symbol leaked: %+v", item)
+		}
+	}
+}
+
+func assertReviewMaterialsSelection(t *testing.T, lib Library, ver string) {
+	t.Helper()
+	sel := lib.SelectMaterials(MaterialQuery{
+		Stage:        StageReview,
+		Paths:        []string{"internal/excel/"},
+		Capabilities: []string{"csv-export", "excel-export"},
+		PartScoped:   true,
+		Version:      ver,
+	})
+	if sel.Stage != StageReview || len(sel.Items) != 3 {
+		t.Fatalf("expected 3 unique excel test refs (2 traces + 1 extra scenario test), got %+v", sel)
+	}
+	gotIDs := make([]string, 0, len(sel.Items))
+	for _, item := range sel.Items {
+		gotIDs = append(gotIDs, item.ID)
+		if item.Kind != "test" {
+			t.Fatalf("expected test kind, got %+v", item)
+		}
+		if item.Verified == nil || *item.Verified {
+			t.Fatalf("test reference MUST be verified=false: %+v", item)
+		}
+		if !strings.Contains(item.Note, "не подтверждает") {
+			t.Fatalf("missing unverified note: %+v", item)
+		}
+		if item.Reason == "" || item.Version != ver || item.Open == "" {
+			t.Fatalf("missing provenance on %+v", item)
+		}
+		if strings.Contains(item.ID, "csv") {
+			t.Fatalf("unrelated csv test leaked: %+v", item)
+		}
+	}
+	for _, want := range []string{
+		"internal/excel/sheet_test.go#TestBuildSheet",
+		"internal/excel/style_test.go#TestApplyStyle",
+		"internal/excel/numbers_test.go#TestExcelDecimals",
+	} {
+		if !slices.Contains(gotIDs, want) {
+			t.Fatalf("missing %s in %v", want, gotIDs)
+		}
+	}
 }
 
 func TestSelectMaterialsBudgetBalancing(t *testing.T) {
@@ -394,62 +348,16 @@ func TestSelectMaterialsEmbeddedDeskUIMapsToMailUINotDesk(t *testing.T) {
 
 	for _, tc := range uiPathCases {
 		t.Run("implementation "+tc.name, func(t *testing.T) {
-			sel := lib.SelectMaterials(MaterialQuery{
-				Stage:      StageImplementation,
-				Paths:      tc.paths,
-				PartScoped: true,
-				Version:    "git:repo",
-			})
-			if !slices.Equal(sel.Components, tc.wantComps) {
-				t.Fatalf("expected %v components, got %v", tc.wantComps, sel.Components)
-			}
-			for _, item := range sel.Items {
-				if item.Component == "desk" || item.ID == "desk" {
-					t.Fatalf("server desk material leaked into UI context: %+v", item)
-				}
-				if item.Kind == "symbol" && strings.HasPrefix(item.Path, "internal/desk/") {
-					t.Fatalf("Go desk symbol leaked into UI context: %+v", item)
-				}
-			}
+			assertEmbeddedUIImplementationMaterials(t, lib, tc.paths, tc.wantComps)
 		})
 	}
 
 	t.Run("review for UI paths excludes Go desk tests", func(t *testing.T) {
-		sel := lib.SelectMaterials(MaterialQuery{
-			Stage:      StageReview,
-			Paths:      []string{"web/src/app.tsx", "internal/desk/ui/"},
-			PartScoped: true,
-			Version:    "git:repo",
-		})
-		if !slices.Equal(sel.Components, []string{"ui-desk"}) {
-			t.Fatalf("expected only [ui-desk], got %v", sel.Components)
-		}
-		for _, item := range sel.Items {
-			if item.Component == "desk" || (strings.HasPrefix(item.Path, "internal/desk/") && !strings.HasPrefix(item.Path, "internal/desk/ui/")) {
-				t.Fatalf("unrelated Go desk test leaked into UI review: %+v", item)
-			}
-		}
+		assertEmbeddedUIReviewMaterials(t, lib)
 	})
 
 	t.Run("backend Go file still maps to desk and not ui-desk", func(t *testing.T) {
-		sel := lib.SelectMaterials(MaterialQuery{
-			Stage:      StageImplementation,
-			Paths:      []string{"internal/desk/work.go"},
-			PartScoped: true,
-			Version:    "git:repo",
-		})
-		if !slices.Equal(sel.Components, []string{"desk"}) {
-			t.Fatalf("expected only [desk], got %v", sel.Components)
-		}
-		hasAuthorize := false
-		for _, item := range sel.Items {
-			if item.Kind == "symbol" && item.Symbol == "Authorize" {
-				hasAuthorize = true
-			}
-		}
-		if !hasAuthorize {
-			t.Fatalf("expected desk symbol Authorize, got %+v", sel.Items)
-		}
+		assertBackendDeskImplementationMaterials(t, lib)
 	})
 
 	t.Run("full-stack task with both desk Go file and embedded UI maps to both", func(t *testing.T) {
@@ -475,6 +383,67 @@ func TestSelectMaterialsEmbeddedDeskUIMapsToMailUINotDesk(t *testing.T) {
 			t.Fatalf("expected only [model] via longest-prefix specificity, got %v", sel.Components)
 		}
 	})
+}
+
+func assertEmbeddedUIImplementationMaterials(t *testing.T, lib Library, paths, wantComps []string) {
+	t.Helper()
+	sel := lib.SelectMaterials(MaterialQuery{
+		Stage:      StageImplementation,
+		Paths:      paths,
+		PartScoped: true,
+		Version:    "git:repo",
+	})
+	if !slices.Equal(sel.Components, wantComps) {
+		t.Fatalf("expected %v components, got %v", wantComps, sel.Components)
+	}
+	for _, item := range sel.Items {
+		if item.Component == "desk" || item.ID == "desk" {
+			t.Fatalf("server desk material leaked into UI context: %+v", item)
+		}
+		if item.Kind == "symbol" && strings.HasPrefix(item.Path, "internal/desk/") {
+			t.Fatalf("Go desk symbol leaked into UI context: %+v", item)
+		}
+	}
+}
+
+func assertEmbeddedUIReviewMaterials(t *testing.T, lib Library) {
+	t.Helper()
+	sel := lib.SelectMaterials(MaterialQuery{
+		Stage:      StageReview,
+		Paths:      []string{"web/src/app.tsx", "internal/desk/ui/"},
+		PartScoped: true,
+		Version:    "git:repo",
+	})
+	if !slices.Equal(sel.Components, []string{"ui-desk"}) {
+		t.Fatalf("expected only [ui-desk], got %v", sel.Components)
+	}
+	for _, item := range sel.Items {
+		if item.Component == "desk" || (strings.HasPrefix(item.Path, "internal/desk/") && !strings.HasPrefix(item.Path, "internal/desk/ui/")) {
+			t.Fatalf("unrelated Go desk test leaked into UI review: %+v", item)
+		}
+	}
+}
+
+func assertBackendDeskImplementationMaterials(t *testing.T, lib Library) {
+	t.Helper()
+	sel := lib.SelectMaterials(MaterialQuery{
+		Stage:      StageImplementation,
+		Paths:      []string{"internal/desk/work.go"},
+		PartScoped: true,
+		Version:    "git:repo",
+	})
+	if !slices.Equal(sel.Components, []string{"desk"}) {
+		t.Fatalf("expected only [desk], got %v", sel.Components)
+	}
+	hasAuthorize := false
+	for _, item := range sel.Items {
+		if item.Kind == "symbol" && item.Symbol == "Authorize" {
+			hasAuthorize = true
+		}
+	}
+	if !hasAuthorize {
+		t.Fatalf("expected desk symbol Authorize, got %+v", sel.Items)
+	}
 }
 
 func TestSelectMaterialsTieredBudgetFreshnessAndUShaped(t *testing.T) {
