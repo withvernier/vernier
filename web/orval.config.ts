@@ -1,4 +1,22 @@
+import { readFileSync, writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { defineConfig } from "orval";
+
+const DESK_CLIENT_TARGET = "./src/api/generated/desk.ts";
+
+// Keep v7-compatible untagged queryKey return types on get*QueryKey helpers
+// while preserving DataTag typing on get*QueryOptions and use* hooks.
+function stripQueryKeyDataTag(): void {
+  const filePath = resolve(import.meta.dirname, DESK_CLIENT_TARGET);
+  const content = readFileSync(filePath, "utf8");
+  const updated = content.replace(
+    /^(\s*)return queryKey as DataTag<typeof queryKey, .*>;$/gm,
+    "$1return queryKey;",
+  );
+  if (updated !== content) {
+    writeFileSync(filePath, updated, "utf8");
+  }
+}
 
 export default defineConfig({
   desk: {
@@ -7,7 +25,7 @@ export default defineConfig({
     },
     output: {
       mode: "split",
-      target: "./src/api/generated/desk.ts",
+      target: DESK_CLIENT_TARGET,
       schemas: "./src/api/generated/model",
       client: "react-query",
       httpClient: "fetch",
@@ -21,11 +39,19 @@ export default defineConfig({
           includeHttpResponseReturnType: false,
         },
         query: {
-          useQuery: true,
-          useMutation: true,
           signal: true,
         },
+        operations: {
+          "post-search": {
+            contentType: {
+              include: ["application/json"],
+            },
+          },
+        },
       },
+    },
+    hooks: {
+      afterAllFilesWrite: stripQueryKeyDataTag,
     },
   },
 });
