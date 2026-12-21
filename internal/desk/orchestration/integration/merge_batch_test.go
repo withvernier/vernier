@@ -16,6 +16,7 @@ import (
 	"vernier/internal/desk/dbgen"
 	"vernier/internal/desk/merge"
 	"vernier/internal/desk/orchestration/integration"
+	"vernier/internal/gitcheck"
 )
 
 func mergeBatchHTTPRequest(t *testing.T, input map[string]any) *http.Request {
@@ -33,6 +34,24 @@ func mergeBatchHTTPRequest(t *testing.T, input map[string]any) *http.Request {
 	return req
 }
 
+func postMergeBatch(t *testing.T, f *mergeFixture, payload map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	req := mergeBatchHTTPRequest(t, payload)
+	if req == nil {
+		t.Fatal("nil merge-batch request")
+	}
+	attachOperatorSession(req, f.handler, testHost)
+	rec := httptest.NewRecorder()
+	f.handler.ServeHTTP(rec, req)
+	return rec
+}
+
+func batchPayload(rev int64, repo, targetHead string, items []map[string]any) map[string]any {
+	return map[string]any{
+		"rev": rev, "repo": repo, "target": "main", "targetHead": targetHead, "confirm_l4": true, "items": items,
+	}
+}
+
 func runGitAt(t *testing.T, dir string, args ...string) string {
 	t.Helper()
 	cmd := exec.CommandContext(t.Context(), "git", append([]string{"-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null"}, args...)...)
@@ -42,6 +61,20 @@ func runGitAt(t *testing.T, dir string, args ...string) string {
 		t.Fatalf("git -C %s %v: %v: %s", dir, args, err, raw)
 	}
 	return strings.TrimSpace(string(raw))
+}
+
+func writeWorktreeCommit(t *testing.T, wtPath, file, content, msg string) string {
+	t.Helper()
+	full := filepath.Join(wtPath, file)
+	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runGitAt(t, wtPath, "add", file)
+	runGitAt(t, wtPath, "commit", "-m", msg)
+	return runGitAt(t, wtPath, "rev-parse", "HEAD")
 }
 
 func (f *mergeFixture) acceptOnWorktree(t *testing.T, title, branch, file, content, baseRef string) (string, string, string) {
@@ -63,27 +96,8 @@ func (f *mergeFixture) acceptOnWorktree(t *testing.T, title, branch, file, conte
 	run := acceptedAction(t, postFeature(f.handler, start)).Run
 	f.read(t)
 
-	full := filepath.Join(wtPath, file)
-	if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(full, []byte(content), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	runGitAt(t, wtPath, "add", file)
-	runGitAt(t, wtPath, "commit", "-m", "feat: "+title)
-	sha := runGitAt(t, wtPath, "rev-parse", "HEAD")
-
-	f.post(t, Command{
-		Action: "submit",
-		Task:   id,
-		Part:   "R1",
-		Root:   wtPath,
-		Branch: branch,
-		Run:    run,
-		SHA:    sha,
-		Body:   "verified " + title,
-	}, 200)
+	sha := writeWorktreeCommit(t, wtPath, file, content, "feat: "+title)
+	f.post(t, Command{Action: "submit", Task: id, Part: "R1", Root: wtPath, Branch: branch, Run: run, SHA: sha, Body: "verified " + title}, 200)
 	f.post(t, Command{Action: "approve", ID: current().Parts[0].Request}, 200)
 	if current().State != "merge_due" {
 		t.Fatalf("expected %s to be merge_due, got %s", title, current().State)
@@ -115,25 +129,13 @@ func TestMergeBatchEndToEndSingleEvalAndIdempotent(t *testing.T) {
 	t.Setenv("VRN_TEST_BATCH_EVAL_LOG", evalLog)
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"test -f b1.go && test -f b2.go && test -f b3.go && test -f main_base.txt && echo eval >> \"$VRN_TEST_BATCH_EVAL_LOG\""}`)
 
-	payload := map[string]any{
-		"command_id":       "batch-e2e-1",
-		"rev":              f.Rev,
-		"repo":             f.app.project,
-		"target":           "main",
-		"targetHead":       targetHead,
-		"confirm_l4":       true,
-		"cleanup_worktree": true,
-		"items": []map[string]any{
-			{"source": "feat/b1", "sha": sha1},
-			{"source": "feat/b2", "sha": sha2},
-			{"source": "feat/b3", "sha": sha3},
-		},
-	}
+	payload := batchPayload(f.Rev, f.app.project, targetHead, []map[string]any{
+		{"source": "feat/b1", "sha": sha1}, {"source": "feat/b2", "sha": sha2}, {"source": "feat/b3", "sha": sha3},
+	})
+	payload["command_id"] = "batch-e2e-1"
+	payload["cleanup_worktree"] = true
 
-	req := mergeBatchHTTPRequest(t, payload)
-	attachOperatorSession(req, f.handler, testHost)
-	rec := httptest.NewRecorder()
-	f.handler.ServeHTTP(rec, req)
+	rec := postMergeBatch(t, f, payload)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/git/merge-batch HTTP %d: %s", rec.Code, rec.Body.String())
 	}
@@ -185,10 +187,7 @@ func TestMergeBatchEndToEndSingleEvalAndIdempotent(t *testing.T) {
 
 func assertMergeBatchIdempotency(t *testing.T, f *mergeFixture, payload map[string]any, targetHead, newMain, evalLog string) {
 	t.Helper()
-	replayReq := mergeBatchHTTPRequest(t, payload)
-	attachOperatorSession(replayReq, f.handler, testHost)
-	replayRec := httptest.NewRecorder()
-	f.handler.ServeHTTP(replayRec, replayReq)
+	replayRec := postMergeBatch(t, f, payload)
 	if replayRec.Code != http.StatusOK {
 		t.Fatalf("idempotent replay HTTP %d: %s", replayRec.Code, replayRec.Body.String())
 	}
@@ -200,18 +199,10 @@ func assertMergeBatchIdempotency(t *testing.T, f *mergeFixture, payload map[stri
 	}
 
 	conflictPayload := map[string]any{
-		"command_id": "batch-e2e-1",
-		"rev":        f.Rev,
-		"repo":       f.app.project,
-		"target":     "main",
-		"targetHead": targetHead,
-		"confirm_l4": true,
-		"sources":    []string{"feat/b1"},
+		"command_id": "batch-e2e-1", "rev": f.Rev, "repo": f.app.project,
+		"target": "main", "targetHead": targetHead, "confirm_l4": true, "sources": []string{"feat/b1"},
 	}
-	confReq := mergeBatchHTTPRequest(t, conflictPayload)
-	attachOperatorSession(confReq, f.handler, testHost)
-	confRec := httptest.NewRecorder()
-	f.handler.ServeHTTP(confRec, confReq)
+	confRec := postMergeBatch(t, f, conflictPayload)
 	if confRec.Code != http.StatusConflict {
 		t.Fatalf("reused command_id with changed payload = HTTP %d, want 409", confRec.Code)
 	}
@@ -243,42 +234,23 @@ func TestMergeBatchFailClosedOnConflictAndDiffCheck(t *testing.T) {
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)
 
 	// 1. Conflicting branches must fail closed and leave main untouched.
-	conflictReq := mergeBatchHTTPRequest(t, map[string]any{
-		"rev":        f.Rev,
-		"repo":       f.app.project,
-		"target":     "main",
-		"targetHead": targetHead,
-		"confirm_l4": true,
-		"items": []map[string]any{
-			{"source": "feat/c1", "sha": shaC1},
-			{"source": "feat/c2", "sha": shaC2},
-		},
-	})
-	attachOperatorSession(conflictReq, f.handler, testHost)
-	conflictRec := httptest.NewRecorder()
-	f.handler.ServeHTTP(conflictRec, conflictReq)
+	conflictRec := postMergeBatch(t, f, batchPayload(f.Rev, f.app.project, targetHead, []map[string]any{
+		{"source": "feat/c1", "sha": shaC1}, {"source": "feat/c2", "sha": shaC2},
+	}))
 	if conflictRec.Code != http.StatusBadRequest || !strings.Contains(conflictRec.Body.String(), "collision") {
 		t.Fatalf("expected 400 conflict on collision, got HTTP %d: %s", conflictRec.Code, conflictRec.Body.String())
+	}
+	if !strings.Contains(conflictRec.Body.String(), "конфликт взаимодействия") || !strings.Contains(conflictRec.Body.String(), "Целевая ветка не изменена") {
+		t.Fatalf("expected bisect interaction conflict diagnostic on collision, got: %s", conflictRec.Body.String())
 	}
 	if git("rev-parse", "main") != targetHead {
 		t.Fatal("main moved after conflicting batch merge")
 	}
 
 	// 2. Batch with trailing whitespace on one branch must fail `git diff --check <targetHead> HEAD --` and leave main untouched.
-	wsReq := mergeBatchHTTPRequest(t, map[string]any{
-		"rev":        f.Rev,
-		"repo":       f.app.project,
-		"target":     "main",
-		"targetHead": targetHead,
-		"confirm_l4": true,
-		"items": []map[string]any{
-			{"source": "feat/ws", "sha": shaDirty},
-			{"source": "feat/ok", "sha": shaClean},
-		},
-	})
-	attachOperatorSession(wsReq, f.handler, testHost)
-	wsRec := httptest.NewRecorder()
-	f.handler.ServeHTTP(wsRec, wsReq)
+	wsRec := postMergeBatch(t, f, batchPayload(f.Rev, f.app.project, targetHead, []map[string]any{
+		{"source": "feat/ws", "sha": shaDirty}, {"source": "feat/ok", "sha": shaClean},
+	}))
 	if wsRec.Code != http.StatusBadRequest || !strings.Contains(wsRec.Body.String(), "не прошла") {
 		t.Fatalf("expected 400 diff --check failure, got HTTP %d: %s", wsRec.Code, wsRec.Body.String())
 	}
@@ -311,20 +283,8 @@ func TestMergeBatchDerivedArtifactsMaterializeAndFailClosedOnMalformedPolicy(t *
 
 	// 1. Malformed derived_artifacts policy must fail closed before moving main.
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true","derived_artifacts":[{"triggers":[],"outputs":["dist/"],"command":"true"}]}`)
-	badReq := mergeBatchHTTPRequest(t, map[string]any{
-		"rev":        f.Rev,
-		"repo":       f.app.project,
-		"target":     "main",
-		"targetHead": targetHead,
-		"confirm_l4": true,
-		"items": []map[string]any{
-			{"source": "feat/db1", "sha": sha1},
-			{"source": "feat/db2", "sha": sha2},
-		},
-	})
-	attachOperatorSession(badReq, f.handler, testHost)
-	badRec := httptest.NewRecorder()
-	f.handler.ServeHTTP(badRec, badReq)
+	derivedItems := []map[string]any{{"source": "feat/db1", "sha": sha1}, {"source": "feat/db2", "sha": sha2}}
+	badRec := postMergeBatch(t, f, batchPayload(f.Rev, f.app.project, targetHead, derivedItems))
 	if badRec.Code == http.StatusOK || !strings.Contains(badRec.Body.String(), "VRN_MERGE_CHECKS") {
 		t.Fatalf("expected fail-closed 400 on malformed derived_artifacts, got HTTP %d: %s", badRec.Code, badRec.Body.String())
 	}
@@ -341,20 +301,7 @@ func TestMergeBatchDerivedArtifactsMaterializeAndFailClosedOnMalformedPolicy(t *
 		{Triggers: []string{"src/"}, Outputs: []string{"dist/"}, Command: buildCmd},
 	})
 
-	okReq := mergeBatchHTTPRequest(t, map[string]any{
-		"rev":        f.Rev,
-		"repo":       f.app.project,
-		"target":     "main",
-		"targetHead": targetHead,
-		"confirm_l4": true,
-		"items": []map[string]any{
-			{"source": "feat/db1", "sha": sha1},
-			{"source": "feat/db2", "sha": sha2},
-		},
-	})
-	attachOperatorSession(okReq, f.handler, testHost)
-	okRec := httptest.NewRecorder()
-	f.handler.ServeHTTP(okRec, okReq)
+	okRec := postMergeBatch(t, f, batchPayload(f.Rev, f.app.project, targetHead, derivedItems))
 	if okRec.Code != http.StatusOK {
 		t.Fatalf("expected 200 batch merge with derived_artifacts, got HTTP %d: %s", okRec.Code, okRec.Body.String())
 	}
@@ -388,21 +335,9 @@ func TestMergeBatchZeroOOBFalsePositives(t *testing.T) {
 	f.read(t)
 
 	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)
-	req := mergeBatchHTTPRequest(t, map[string]any{
-		"rev":        f.Rev,
-		"repo":       f.app.project,
-		"target":     "main",
-		"targetHead": targetHead,
-		"confirm_l4": true,
-		"items": []map[string]any{
-			{"source": "feat/oob1", "sha": sha1},
-			{"source": "feat/oob2", "sha": sha2},
-			{"source": "feat/oob3", "sha": sha3},
-		},
-	})
-	attachOperatorSession(req, f.handler, testHost)
-	rec := httptest.NewRecorder()
-	f.handler.ServeHTTP(rec, req)
+	rec := postMergeBatch(t, f, batchPayload(f.Rev, f.app.project, targetHead, []map[string]any{
+		{"source": "feat/oob1", "sha": sha1}, {"source": "feat/oob2", "sha": sha2}, {"source": "feat/oob3", "sha": sha3},
+	}))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("POST /api/git/merge-batch HTTP %d: %s", rec.Code, rec.Body.String())
 	}
@@ -491,24 +426,9 @@ func TestMergeBatchAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations(t *test
 	git("switch", "feat/one")
 	f.read(t)
 
-	postBatch := func(payload map[string]any) *httptest.ResponseRecorder {
-		t.Helper()
-		req := mergeBatchHTTPRequest(t, payload)
-		attachOperatorSession(req, f.handler, testHost)
-		rec := httptest.NewRecorder()
-		f.handler.ServeHTTP(rec, req)
-		return rec
-	}
-
+	postBatch := func(payload map[string]any) *httptest.ResponseRecorder { return postMergeBatch(t, f, payload) }
 	makePayload := func(rev int64, head string, items []map[string]any) map[string]any {
-		return map[string]any{
-			"rev":        rev,
-			"repo":       f.app.project,
-			"target":     "main",
-			"targetHead": head,
-			"confirm_l4": true,
-			"items":      items,
-		}
+		return batchPayload(rev, f.app.project, head, items)
 	}
 	items1 := []map[string]any{{"source": "feat/rb1", "sha": sha1}, {"source": "feat/rb2", "sha": sha2}}
 
@@ -571,5 +491,108 @@ func TestMergeBatchAllowsUnrelatedGlobalRevBumpAndRejectsTargetMutations(t *test
 	git("switch", "feat/one")
 	if movedRec := postBatch(makePayload(f.Rev, headBefore2, items2)); movedRec.Code == http.StatusOK || git("rev-parse", "main") != movedMain {
 		t.Fatalf("expected rejection when targetHead moved before batch 2, got HTTP %d: %s", movedRec.Code, movedRec.Body.String())
+	}
+}
+
+func TestPlanSafeBatchesBLRD(t *testing.T) {
+	f := newMergeFixture(t)
+	git := f.git
+	repo := f.app.repos[f.app.project]
+	baseMain := git("rev-parse", "main")
+
+	_, _, _ = f.acceptOnWorktree(t, "plan alpha", "feat/p1", "pkg/alpha/a.go", "package alpha\n", baseMain)
+	_, sha2, _ := f.acceptOnWorktree(t, "plan beta", "feat/p2", "pkg/beta/b.go", "package beta\n", baseMain)
+	_, _, _ = f.acceptOnWorktree(t, "plan sec", "feat/p3", "internal/security/rule.go", "package security\n", baseMain)
+
+	git("switch", "main")
+	git("commit", "--allow-empty", "-m", "main diverge for blrd plan")
+	targetHead := git("rev-parse", "main")
+	git("switch", "feat/one")
+	f.read(t)
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"true"}`)
+
+	svc := f.app.mergeService()
+	disjointPlan, err := svc.PlanSafeBatches(t.Context(), integration.MergeBatchRequest{
+		Rev: f.Rev, Repo: f.app.project, Target: "main", TargetHead: targetHead,
+		Sources: []string{"feat/p1", "feat/p2", "feat/p3"},
+	})
+	if err != nil {
+		t.Fatalf("PlanSafeBatches disjoint failed: %v", err)
+	}
+	if disjointPlan.Assessment.BatchSize != 3 || disjointPlan.Assessment.OverlapFiles != 0 || disjointPlan.Assessment.HighRiskFiles != 1 || disjointPlan.Assessment.DistinctPackages != 3 {
+		t.Fatalf("unexpected disjoint assessment: %+v", disjointPlan.Assessment)
+	}
+	if len(disjointPlan.SafeBatches) != 1 || len(disjointPlan.SafeBatches[0].Plans) != 3 {
+		t.Fatalf("expected non-overlapping branches combined into 1 safe sub-batch, got %+v", disjointPlan.SafeBatches)
+	}
+
+	commitOverlap := func(branch, body string) string {
+		wt := filepath.Join(filepath.Dir(repo.Path), "wt-"+strings.ReplaceAll(branch, "/", "-"))
+		git("worktree", "add", "-b", branch, wt, baseMain)
+		return writeWorktreeCommit(t, wt, "shared/core.txt", body, "feat: "+branch)
+	}
+	shaOv1, shaOv2 := commitOverlap("feat/ov1", "v1\n"), commitOverlap("feat/ov2", "v2\n")
+	ovPlan, err := integration.AssessBatchCandidates(t.Context(), repo, targetHead, []gitcheck.Integration{
+		{Source: "feat/ov1", SHA: shaOv1}, {Source: "feat/ov2", SHA: shaOv2}, {Source: "feat/p2", SHA: sha2},
+	}, merge.DefaultBatchRiskConfig())
+	if err != nil {
+		t.Fatalf("AssessBatchCandidates overlapping failed: %v", err)
+	}
+	if ovPlan.Assessment.OverlapFiles != 1 || ovPlan.Assessment.RiskScore <= 0 || len(ovPlan.SafeBatches) != 2 {
+		t.Fatalf("expected overlapping candidates split into 2 safe sub-batches with overlap risk, got %+v", ovPlan)
+	}
+	if len(ovPlan.SafeBatches[0].Plans) != 1 || ovPlan.SafeBatches[0].Plans[0].Plan.Source != "feat/ov1" ||
+		len(ovPlan.SafeBatches[1].Plans) != 2 || ovPlan.SafeBatches[1].Risk.OverlapFiles != 0 {
+		t.Fatalf("expected feat/ov1 isolated and feat/ov2+feat/p2 combined without overlap, got %+v", ovPlan.SafeBatches)
+	}
+	if git("rev-parse", "main") != targetHead {
+		t.Fatal("PlanSafeBatches/AssessBatchCandidates mutated main HEAD")
+	}
+}
+
+func TestMergeBatchBisectDiagnosticsFailClosed(t *testing.T) {
+	f := newMergeFixture(t)
+	git := f.git
+	baseMain := git("rev-parse", "main")
+
+	_, _, _ = f.acceptOnWorktree(t, "bisect clean A", "feat/ba", "ba.txt", "ok a\n", baseMain)
+	_, _, _ = f.acceptOnWorktree(t, "bisect clean B", "feat/bb", "bb.txt", "ok b\n", baseMain)
+	_, _, _ = f.acceptOnWorktree(t, "bisect culprit C", "feat/bc", "bc_bad.txt", "bad c\n", baseMain)
+	git("switch", "main")
+	git("commit", "--allow-empty", "-m", "main diverge for bisect")
+	targetHead := git("rev-parse", "main")
+	git("switch", "feat/one")
+	f.read(t)
+	codeA, codeB, codeC := fmt.Sprintf("VRN-%d", f.Tasks[0].Number), fmt.Sprintf("VRN-%d", f.Tasks[1].Number), fmt.Sprintf("VRN-%d", f.Tasks[2].Number)
+	svc := f.app.mergeService()
+
+	// 1. 3-branch batch [A, B, C] where C breaks integration check while A and B pass.
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"test ! -f bc_bad.txt"}`)
+	_, err := svc.MergeBatchFromMail(t.Context(), integration.MergeBatchRequest{
+		Rev: f.Rev, Repo: f.app.project, Target: "main", TargetHead: targetHead,
+		Sources: []string{"feat/ba", "feat/bb", "feat/bc"}, Confirm: true,
+	})
+	if err == nil || git("rev-parse", "main") != targetHead {
+		t.Fatalf("expected fail-closed error with unchanged main, err=%v head=%s", err, git("rev-parse", "main"))
+	}
+	for _, want := range []string{"Диагностика бисекции", "вероятная причина", codeC, "feat/bc", "совместимые отдельно", codeA, codeB, "Целевая ветка не изменена"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("culprit diagnostic missing %q in error: %s", want, err.Error())
+		}
+	}
+
+	// 2. Interaction conflict: A passes alone, B passes alone, A+B fails together.
+	t.Setenv("VRN_MERGE_CHECKS", `{"*":"sh -c 'if [ -f ba.txt ] && [ -f bb.txt ]; then exit 1; fi'"}`)
+	_, err = svc.MergeBatchFromMail(t.Context(), integration.MergeBatchRequest{
+		Rev: f.Rev, Repo: f.app.project, Target: "main", TargetHead: targetHead,
+		Sources: []string{"feat/ba", "feat/bb"}, Confirm: true,
+	})
+	if err == nil || git("rev-parse", "main") != targetHead {
+		t.Fatalf("expected fail-closed interaction conflict with unchanged main, err=%v head=%s", err, git("rev-parse", "main"))
+	}
+	for _, want := range []string{"Диагностика бисекции", "конфликт взаимодействия", codeA, "feat/ba", codeB, "feat/bb", "Целевая ветка не изменена"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Fatalf("interaction conflict diagnostic missing %q in error: %s", want, err.Error())
+		}
 	}
 }
