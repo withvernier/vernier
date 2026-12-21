@@ -27,7 +27,7 @@ func NoticesFor(c deskclient.Client, s deskclient.State, only *deskclient.Task) 
 		add(t.Key(), item, []any{t.ID, t.Title, t.Parent, t.State, t.Plan, t.Request, t.Verdict, t.Parts, t.Runs})
 		for _, r := range t.History {
 			item := c.ReviewSummary(t, r)
-			add(fmt.Sprint("review-", r.ID), item, []any{r, item["status"]})
+			add(fmt.Sprint("review-", r.ID), item, reviewNoticeHashSource(r, item["status"]))
 			items[len(items)-1].DecidedAt = r.When
 		}
 	}
@@ -68,4 +68,10 @@ func NoticesFor(c deskclient.Client, s deskclient.State, only *deskclient.Task) 
 		add(fmt.Sprint("letter-", l.ID), item, l)
 	}
 	return items
+}
+
+// reviewNoticeHashSource selects fields common to both summary and full detail
+// task projections so hydrating a closed task does not re-deliver an acked review.
+func reviewNoticeHashSource(r deskclient.Review, status any) []any {
+	return []any{r.ID, r.Plan, r.Key, r.Decision, r.Reason, r.When, r.At, r.Ref, r.Proof, r.Checkout, status}
 }

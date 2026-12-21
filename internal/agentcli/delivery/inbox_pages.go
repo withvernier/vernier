@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"vernier/internal/agentcli/deskclient"
 )
 
 const (
@@ -19,9 +21,10 @@ const (
 var ErrInboxPage = errors.New("токен страницы не соответствует доступному снимку, начните чтение с -page-size")
 
 type inboxPage struct {
-	Snapshot Checkpoint
-	Keys     []string
-	Size     int
+	Snapshot    Checkpoint
+	Keys        []string
+	Size        int
+	ClosedTasks []string `json:"closed_tasks,omitempty"`
 }
 
 type InboxDecision struct {
@@ -32,16 +35,86 @@ type InboxDecision struct {
 	when     time.Time
 }
 
+func checkpointCursor(scope string, cp Checkpoint) string {
+	cp.Cursor = ""
+	return Fingerprint([]any{scope, cp})
+}
+
 func makeInboxCheckpoint(scope string, rev int64, items []Notice) Checkpoint {
 	current := Checkpoint{Rev: rev, Items: make(map[string]string, len(items))}
 	for _, n := range items {
 		current.Items[n.Key] = n.Hash
 	}
-	current.Cursor = Fingerprint([]any{scope, current})
+	current.Cursor = checkpointCursor(scope, current)
 	return current
 }
 
-func materializePendingEvents(scope string, rev int64, items []Notice) ([]inboxEvent, string, error) {
+func isClosedTaskStatus(v any) bool {
+	s, _ := v.(string)
+	switch s {
+	case "cancelled", "superseded", "evidence_complete", "closed", "done", "merged":
+		return true
+	default:
+		return false
+	}
+}
+
+func closedTaskKeys(items []Notice, events []inboxEvent) []string {
+	state := make(map[string]bool)
+	for _, n := range items {
+		if n.Item["kind"] == "task" && deskclient.TaskKey.MatchString(n.Key) {
+			state[n.Key] = isClosedTaskStatus(n.Item["status"])
+		}
+	}
+	for _, ev := range events {
+		if ev.Item["kind"] == "task" && deskclient.TaskKey.MatchString(ev.Key) {
+			state[ev.Key] = isClosedTaskStatus(ev.Item["status"])
+		}
+	}
+	var closed []string
+	for k, isClosed := range state {
+		if isClosed {
+			closed = append(closed, k)
+		}
+	}
+	slices.Sort(closed)
+	return closed
+}
+
+// retainFailedTrackedTasks keeps previously tracked task hashes in the next checkpoint
+// when single-task hydration failed transiently, so ack does not drop retry eligibility.
+func retainFailedTrackedTasks(current *Checkpoint, p *Position, events []inboxEvent, failed []string) bool {
+	if len(failed) == 0 {
+		return false
+	}
+	var latestEventHash map[string]string
+	var changed bool
+	for _, k := range failed {
+		if _, ok := current.Items[k]; ok {
+			continue
+		}
+		if len(events) > 0 && latestEventHash == nil {
+			latestEventHash = make(map[string]string, len(events))
+			for _, ev := range events {
+				latestEventHash[ev.Key] = ev.Hash
+			}
+		}
+		if h, ok := latestEventHash[k]; ok {
+			current.Items[k], changed = h, true
+			continue
+		}
+		if h, ok := p.Acked.Items[k]; ok {
+			current.Items[k], changed = h, true
+			continue
+		}
+		if h, ok := p.Pending.Items[k]; ok {
+			current.Items[k], changed = h, true
+		}
+	}
+	return changed
+}
+
+func materializePendingEvents(scope string, rev int64, items []Notice, failed []string) ([]inboxEvent, string, error) {
 	current := makeInboxCheckpoint(scope, rev, items)
 	var events []inboxEvent
 	err := UpdatePosition(scope, func(p *Position) (bool, error) {
@@ -60,8 +133,8 @@ func materializePendingEvents(scope string, rev int64, items []Notice) ([]inboxE
 					return false, err
 				}
 			}
-			changed := p.Pending.Cursor != ""
-			p.Pending = Checkpoint{}
+			changed := p.Pending.Cursor != "" || len(p.PendingClosed) > 0
+			p.Pending, p.PendingClosed = Checkpoint{}, nil
 			return changed, nil
 		}
 		events = make([]inboxEvent, len(log.Events))
@@ -74,22 +147,29 @@ func materializePendingEvents(scope string, rev int64, items []Notice) ([]inboxE
 			current.Cursor = p.Pending.Cursor
 			return false, nil
 		}
+		retainFailedTrackedTasks(&current, p, log.Events, failed)
 		pending := makeEventCheckpoint(scope, current, log.Events)
+		pendingClosed := closedTaskKeys(items, log.Events)
 		current.Cursor, log.PendingCursor, log.PendingSeq = pending.Cursor, pending.Cursor, lastSeq
 		// Materialize event sequence before advancing the pending cursor in Position.
 		if err := saveEventLog(scope, log); err != nil {
 			return false, err
 		}
-		changed := pending.Cursor != p.Pending.Cursor || p.Pending.Rev != pending.Rev || !maps.Equal(p.Pending.Items, pending.Items)
-		p.Pending = pending
+		changed := pending.Cursor != p.Pending.Cursor || p.Pending.Rev != pending.Rev ||
+			!maps.Equal(p.Pending.Items, pending.Items) || !slices.Equal(p.PendingClosed, pendingClosed)
+		p.Pending, p.PendingClosed = pending, pendingClosed
 		return changed, nil
 	})
 	return events, current.Cursor, err
 }
 
 func SummarizeInboxWithLog(scope string, rev int64, items []Notice, out object) (object, bool, error) {
+	return summarizeInboxWithLog(scope, rev, items, out, nil)
+}
+
+func summarizeInboxWithLog(scope string, rev int64, items []Notice, out object, failed []string) (object, bool, error) {
 	out["kind"] = "inbox_summary"
-	events, cursor, err := materializePendingEvents(scope, rev, items)
+	events, cursor, err := materializePendingEvents(scope, rev, items, failed)
 	if err != nil {
 		return nil, false, err
 	}
@@ -141,7 +221,7 @@ func (p inboxPage) offset(scope, token string) (int, error) {
 	return offset, nil
 }
 
-func createInboxPage(p *Position, current Checkpoint, items []Notice, size int) *inboxPage {
+func createInboxPage(p *Position, current Checkpoint, items []Notice, size int, closed []string) *inboxPage {
 	keys := []string{}
 	for _, n := range items {
 		if p.Acked.Items[n.Key] != n.Hash {
@@ -152,13 +232,14 @@ func createInboxPage(p *Position, current Checkpoint, items []Notice, size int) 
 		return nil
 	}
 	if old := p.Page; old != nil && old.Size == size && old.Snapshot.Rev >= p.Pending.Rev &&
-		maps.Equal(old.Snapshot.Items, current.Items) && slices.Equal(old.Keys, keys) {
+		maps.Equal(old.Snapshot.Items, current.Items) && slices.Equal(old.Keys, keys) &&
+		slices.Equal(old.ClosedTasks, closed) {
 		return old
 	}
-	return &inboxPage{Snapshot: current, Keys: keys, Size: size}
+	return &inboxPage{Snapshot: current, Keys: keys, Size: size, ClosedTasks: closed}
 }
 
-func readInboxPage(scope string, rev int64, items []Notice, sub PageRequest, out object) (object, bool, error) {
+func readInboxPage(scope string, rev int64, items []Notice, sub PageRequest, out object, failed []string) (object, bool, error) {
 	out["kind"] = "inbox_page"
 	current := makeInboxCheckpoint(scope, rev, items)
 	byKey := make(map[string]object, len(items))
@@ -173,7 +254,10 @@ func readInboxPage(scope string, rev int64, items []Notice, sub PageRequest, out
 		page := p.Page
 		offset := 0
 		if sub.Token == "" {
-			page = createInboxPage(p, current, items, sub.Size)
+			if retainFailedTrackedTasks(&current, p, nil, failed) {
+				current.Cursor = checkpointCursor(scope, current)
+			}
+			page = createInboxPage(p, current, items, sub.Size, closedTaskKeys(items, nil))
 		} else {
 			if page == nil || page.Snapshot.Rev < p.Pending.Rev {
 				return false, ErrInboxPage
@@ -205,10 +289,11 @@ func readInboxPage(scope string, rev int64, items []Notice, sub PageRequest, out
 			return pageChanged, nil
 		}
 		out["cursor"] = page.Snapshot.Cursor
-		if p.Pending.Cursor == page.Snapshot.Cursor {
+		pendingClosed := slices.Clone(page.ClosedTasks)
+		if p.Pending.Cursor == page.Snapshot.Cursor && slices.Equal(p.PendingClosed, pendingClosed) {
 			return pageChanged, nil
 		}
-		p.Pending = page.Snapshot
+		p.Pending, p.PendingClosed = page.Snapshot, pendingClosed
 		return true, nil
 	})
 	if err != nil {

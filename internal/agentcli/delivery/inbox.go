@@ -114,6 +114,10 @@ func Inbox(c deskclient.Client, s deskclient.State, consumer string, briefFn fun
 }
 
 func InboxFor(c deskclient.Client, s deskclient.State, sub Subscription, scope string, target *deskclient.Task, briefFn func(deskclient.State) deskclient.Object) (deskclient.Object, bool, error) {
+	return inboxForWithFailed(c, s, sub, scope, target, briefFn, nil)
+}
+
+func inboxForWithFailed(c deskclient.Client, s deskclient.State, sub Subscription, scope string, target *deskclient.Task, briefFn func(deskclient.State) deskclient.Object, failed []string) (deskclient.Object, bool, error) {
 	var activeRun *deskclient.Binding
 	if target != nil && sub.Run > 0 {
 		status, u := RunState(*target, sub.Run)
@@ -143,12 +147,12 @@ func InboxFor(c deskclient.Client, s deskclient.State, sub Subscription, scope s
 		items = TaskNotices(c, s, *target)
 	}
 	if sub.Summary {
-		return SummarizeInboxWithLog(scope, s.Data.Rev, items, InboxEnvelope(c, s, sub, target, activeRun))
+		return summarizeInboxWithLog(scope, s.Data.Rev, items, InboxEnvelope(c, s, sub, target, activeRun), failed)
 	}
 	if sub.PageSize > 0 || sub.PageToken != "" {
-		return ReadInboxPageWithLog(scope, s.Data.Rev, items, PageRequest{Token: sub.PageToken, Size: sub.PageSize}, InboxEnvelope(c, s, sub, target, activeRun))
+		return readInboxPageWithLog(scope, s.Data.Rev, items, PageRequest{Token: sub.PageToken, Size: sub.PageSize}, InboxEnvelope(c, s, sub, target, activeRun), failed)
 	}
-	changes, cursor, err := DeliverInboxEvents(scope, s.Data.Rev, items)
+	changes, cursor, err := deliverInboxEvents(scope, s.Data.Rev, items, failed)
 	if err != nil {
 		return nil, false, err
 	}
@@ -289,19 +293,19 @@ func DeliverWithOptions(ctx context.Context, c *deskclient.Client, cmd string, o
 			return nil, errors.New("во время ожидания сменился проект Vernier")
 		}
 		scope = nextScope
-		var hydratedClosed []string
+		var failedTracked []string
 		if target == nil && s.DetailSupported {
-			hydratedClosed = hydrateClosedTrackedTasks(ctx, c, &s, scope)
+			failedTracked = hydrateClosedTrackedTasks(ctx, c, &s, scope)
 		}
-		out, ready, err := InboxFor(*c, s, opts.Sub, scope, target, briefFn)
-		if err == nil && len(hydratedClosed) > 0 {
-			markPendingClosedTasks(scope, hydratedClosed)
-		}
+		out, ready, err := inboxForWithFailed(*c, s, opts.Sub, scope, target, briefFn, failedTracked)
 		if !updates.Watch || ready || err != nil {
 			return out, err
 		}
 	}
 }
+
+// Keep cursor.go helper referenced while PendingClosed is updated atomically with Pending.
+var _ = markPendingClosedTasks
 
 func hydrateClosedTrackedTasks(ctx context.Context, c *deskclient.Client, s *deskclient.State, scope string) []string {
 	pos := readPositionSnapshot(scope)
@@ -323,22 +327,25 @@ func hydrateClosedTrackedTasks(ctx context.Context, c *deskclient.Client, s *des
 	if len(candidates) == 0 {
 		return nil
 	}
-	var closed []string
+	var failed []string
+	var hydratedAny bool
 	for key := range candidates {
 		detail, err := c.FetchTaskDetail(ctx, key)
 		if err != nil {
+			if !errors.Is(err, deskclient.ErrDetailNotFound) {
+				failed = append(failed, key)
+			}
 			continue
 		}
 		if detail.Rev > s.Data.Rev {
 			s.Data.Rev = detail.Rev
 		}
 		deskclient.ReplaceOrAppendTask(s, detail.Task)
-		if detail.Task.Closed() || detail.Task.State == "evidence_complete" {
-			closed = append(closed, key)
-		}
+		hydratedAny = true
 	}
-	if len(closed) > 0 {
+	if hydratedAny {
 		s.FilterCriticalLinks()
 	}
-	return closed
+	slices.Sort(failed)
+	return failed
 }
