@@ -5,9 +5,12 @@
  * OpenAPI spec version: 1.0.0
  */
 import type { Requirement } from './requirement.ts';
+import type { SpecInvariant } from './specInvariant.ts';
 
 export interface KnowledgeSpecDocument {
   body: string;
+  /** @nullable */
+  invariants?: SpecInvariant[] | null;
   name: string;
   path: string;
   /** @nullable */

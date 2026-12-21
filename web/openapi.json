@@ -5064,6 +5064,15 @@
           "body": {
             "type": "string"
           },
+          "invariants": {
+            "items": {
+              "$ref": "#/components/schemas/SpecInvariant"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "name": {
             "type": "string"
           },
@@ -8833,6 +8842,62 @@
         ],
         "type": "object"
       },
+      "SpecInvariant": {
+        "additionalProperties": false,
+        "properties": {
+          "has_property": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "string"
+          },
+          "line": {
+            "format": "int64",
+            "type": "integer"
+          },
+          "properties": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "spec": {
+            "type": "string"
+          },
+          "tests": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          },
+          "verifications": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "spec",
+          "line",
+          "has_property"
+        ],
+        "type": "object"
+      },
       "StackBase": {
         "additionalProperties": false,
         "properties": {
@@ -9634,6 +9699,181 @@
           "state",
           "reason",
           "reasons"
+        ],
+        "type": "object"
+      },
+      "WavePathOverlap": {
+        "additionalProperties": false,
+        "properties": {
+          "conflict": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "left_path": {
+            "type": "string"
+          },
+          "left_worker": {
+            "type": "string"
+          },
+          "right_path": {
+            "type": "string"
+          },
+          "right_worker": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "left_worker",
+          "right_worker",
+          "left_path",
+          "right_path",
+          "conflict",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "WavePlanRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "parent_scope": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "part": {
+            "type": "string"
+          },
+          "shared_boundaries": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "task_key": {
+            "type": "string"
+          },
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/WaveWorkerSpec"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "workers"
+        ],
+        "type": "object"
+      },
+      "WavePlanResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "convention_block": {
+            "type": "string"
+          },
+          "overlaps": {
+            "items": {
+              "$ref": "#/components/schemas/WavePathOverlap"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "package_coupling": {
+            "format": "double",
+            "type": "number"
+          },
+          "part": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "recommend_sequential": {
+            "type": "boolean"
+          },
+          "suggested_layers": {
+            "items": {
+              "items": {
+                "type": "string"
+              },
+              "type": [
+                "array",
+                "null"
+              ]
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "task_key": {
+            "type": "string"
+          },
+          "workers": {
+            "items": {
+              "$ref": "#/components/schemas/WavePlanWorkerSummary"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "workers",
+          "overlaps",
+          "suggested_layers",
+          "recommend_sequential",
+          "package_coupling",
+          "convention_block"
+        ],
+        "type": "object"
+      },
+      "WavePlanWorkerSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "allowed_paths": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "branch": {
+            "type": "string"
+          },
+          "holder": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "root": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "label",
+          "role",
+          "allowed_paths"
         ],
         "type": "object"
       },
@@ -18119,6 +18359,74 @@
           }
         },
         "summary": "Non-blocking ingest for CLI/hook friction, context volume, and harness telemetry events"
+      }
+    },
+    "/api/waves/plan": {
+      "post": {
+        "operationId": "post-wave-plan",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WavePlanRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WavePlanResponse"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorModel"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "summary": "Preview wave DAG layers, path overlaps, and Shared Convention Block without mutating state"
       }
     },
     "/api/waves/spawn": {
