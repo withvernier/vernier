@@ -190,7 +190,7 @@ function deepDataEqual(a: unknown, b: unknown): boolean {
   if (keysA.length !== keysB.length) return false;
   for (let i = 0; i < keysA.length; i += 1) {
     const key = keysA[i];
-    if (!Object.prototype.hasOwnProperty.call(objB, key)) return false;
+    if (!Object.hasOwn(objB, key)) return false;
     if (!deepDataEqual(objA[key], objB[key])) return false;
   }
   return true;

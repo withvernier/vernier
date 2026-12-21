@@ -1,5 +1,4 @@
 import { Ban, CheckCircle2, RotateCcw, Undo2 } from "lucide-react";
-import * as React from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/cn";

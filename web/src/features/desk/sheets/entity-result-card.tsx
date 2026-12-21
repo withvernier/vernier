@@ -242,19 +242,19 @@ export function WorkResultSummaryCard({
     checkData.hasExplicitFailure || meta.isMergeDue || meta.isInReview;
   const [checksOpen, setChecksOpen] = React.useState(defaultChecksOpen);
   const userToggledChecksRef = React.useRef(false);
+  const prevEntityCodeRef = React.useRef(entity.code);
 
   React.useEffect(() => {
-    userToggledChecksRef.current = false;
-    setChecksOpen(
-      meta.isMergeDue || meta.isInReview || checkData.hasExplicitFailure,
-    );
-  }, [entity.code]);
-
-  React.useEffect(() => {
+    if (prevEntityCodeRef.current !== entity.code) {
+      prevEntityCodeRef.current = entity.code;
+      userToggledChecksRef.current = false;
+      setChecksOpen(defaultChecksOpen);
+      return;
+    }
     if (!userToggledChecksRef.current && checkData.hasExplicitFailure) {
       setChecksOpen(true);
     }
-  }, [checkData.hasExplicitFailure]);
+  }, [entity.code, defaultChecksOpen, checkData.hasExplicitFailure]);
 
   if (!visible) return null;
 

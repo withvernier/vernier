@@ -26,7 +26,7 @@
     var normalized = raw ? raw.trim().toLowerCase() : "";
     if (normalized === "light") normalized = "alabaster";
     else if (normalized === "dark") normalized = "graphite";
-    var hasTheme = Object.prototype.hasOwnProperty.call(themes, normalized);
+    var hasTheme = Object.hasOwn(themes, normalized);
     var isDark = hasTheme
       ? themes[normalized]
       : Boolean(

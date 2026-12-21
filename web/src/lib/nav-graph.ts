@@ -10,6 +10,15 @@ export type RepositoryFileTarget = {
 
 export type DeskFileTarget = RepositoryFileTarget | { kind: "attachment"; id: string; label?: string };
 
+function hasInvalidRepositoryPathChars(path: string): boolean {
+  if (/[\\%:?#]/.test(path)) return true;
+  for (let i = 0; i < path.length; i += 1) {
+    const code = path.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
 export function parseRepositoryFileTarget(href: string): RepositoryFileTarget | undefined {
   const match = /^(?:\.\/)?([^#?]+)(?:#L([1-9]\d{0,7}))?$/.exec(href);
   if (!match) return;
@@ -19,7 +28,7 @@ export function parseRepositoryFileTarget(href: string): RepositoryFileTarget | 
   } catch {
     return;
   }
-  if (path.length > 1024 || /[\\%:?#\u0000-\u001f\u007f]/.test(path) ||
+  if (path.length > 1024 || hasInvalidRepositoryPathChars(path) ||
       path.split("/").some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) return;
   return { kind: "repository", path, ...(match[2] ? { line: Number(match[2]) } : {}) };
 }

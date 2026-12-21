@@ -197,8 +197,62 @@ export function findBeforeAfterPair(
   return before && after ? { groupKey, before, after } : null;
 }
 
-const ANSI_ESCAPE_RE =
-  /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-9;?]*[ -/]*[@-~]|[@-Z\\-_])/g;
+const ESC_CODE = 0x1b;
+const BEL_CODE = 0x07;
+const ESC_CHAR = String.fromCharCode(ESC_CODE);
+
+function matchAnsiEscapeEnd(raw: string, start: number): number {
+  const next = raw.charCodeAt(start + 1);
+  if (next === 0x5d) {
+    let i = start + 2;
+    while (i < raw.length) {
+      const code = raw.charCodeAt(i);
+      if (code === BEL_CODE) return i + 1;
+      if (code === ESC_CODE) {
+        return raw.charCodeAt(i + 1) === 0x5c ? i + 2 : start + 2;
+      }
+      i += 1;
+    }
+    return start + 2;
+  }
+  if (next === 0x5b) {
+    let i = start + 2;
+    while (i < raw.length) {
+      const code = raw.charCodeAt(i);
+      if ((code >= 0x30 && code <= 0x39) || code === 0x3b || code === 0x3f) i += 1;
+      else break;
+    }
+    while (i < raw.length) {
+      const code = raw.charCodeAt(i);
+      if (code >= 0x20 && code <= 0x2f) i += 1;
+      else break;
+    }
+    const finalCode = raw.charCodeAt(i);
+    return finalCode >= 0x40 && finalCode <= 0x7e ? i + 1 : -1;
+  }
+  if ((next >= 0x40 && next <= 0x5a) || (next >= 0x5c && next <= 0x5f)) {
+    return start + 2;
+  }
+  return -1;
+}
+
+function stripAnsiEscapes(raw: string): string {
+  let idx = raw.indexOf(ESC_CHAR);
+  if (idx === -1) return raw;
+  let out = "";
+  let last = 0;
+  while (idx !== -1) {
+    const end = matchAnsiEscapeEnd(raw, idx);
+    if (end !== -1) {
+      out += raw.slice(last, idx);
+      last = end;
+      idx = raw.indexOf(ESC_CHAR, end);
+    } else {
+      idx = raw.indexOf(ESC_CHAR, idx + 1);
+    }
+  }
+  return last === 0 ? raw : out + raw.slice(last);
+}
 
 /**
  * Normalize raw terminal/harness output lines:
@@ -208,7 +262,7 @@ const ANSI_ESCAPE_RE =
  */
 export function normalizeTerminalLogLines(raw: string): string[] {
   if (!raw) return [];
-  const cleaned = raw.replace(ANSI_ESCAPE_RE, "");
+  const cleaned = stripAnsiEscapes(raw);
   return cleaned.split("\n").map((line) => {
     if (!line.includes("\r")) return line;
     const segments = line.split("\r");

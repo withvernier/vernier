@@ -539,7 +539,6 @@ describe("Autonomy Dial UI, probabilistic audit badge, and L4 veto/undo (VRN-403
       calls.push({ url: String(input), method: init?.method || "GET", header: new Headers(init?.headers).get("X-VRN-Desk"), body: typeof init?.body === "string" ? init.body : undefined });
       return new Response(JSON.stringify(makeAutonomyEntry({ status: "vetoed" })), { status: 200 });
     }) as typeof fetch;
-    const nowMs = Date.parse("2026-12-17T10:00:03Z");
     const autonomy = makeAutonomyStatus({
       autonomy_mode: "green_autopilot",
       pending_merges: [makeAutonomyEntry({ id: 301, card_id: 701, task_key: "VRN-403", part_key: "R2", status: "veto_pending", veto_until: "2026-12-17T10:00:15Z" })],

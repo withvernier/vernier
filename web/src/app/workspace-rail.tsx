@@ -274,7 +274,6 @@ export function WorkspaceRail({
   setActiveOverlay,
   navigation,
 }: WorkspaceRailProps) {
-  const t = useT();
   const storeLinkedSheetId = useHoveredLinkSheet();
   const linkedSheetId = propLinkedSheetId ?? storeLinkedSheetId;
   useSyncLiveMode(dataMode);

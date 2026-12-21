@@ -43,17 +43,33 @@ export function FileDocument({ name, text, source }: { name: string; text: strin
   return <MarkdownFileDocument key={name} locale={locale} text={text} source={source} />;
 }
 
+const MarkdownFileSourceContext = React.createContext<RepositoryFileTarget | undefined>(undefined);
+
+function MarkdownFileLink({ href, children }: { href?: string; children?: React.ReactNode }) {
+  const source = React.useContext(MarkdownFileSourceContext);
+  const openFile = useDeskNav()?.openFile;
+  const target = source && href ? resolveMarkdownFileLink(source, href) : undefined;
+  if (target && openFile) {
+    return (
+      <button
+        type="button"
+        className="inline text-l2-fg underline underline-offset-2"
+        onClick={(event) => {
+          event.stopPropagation();
+          openFile(target);
+        }}
+      >
+        {children}
+      </button>
+    );
+  }
+  return /^https?:\/\//i.test(href ?? "") ? <MarkdownLink href={href}>{children}</MarkdownLink> : <span>{children}</span>;
+}
+
+const FILE_PREVIEW = { link: MarkdownFileLink, code: FencedFileCode };
+
 function MarkdownFileDocument({ text, source, locale }: { text: string; source?: RepositoryFileTarget; locale: string }) {
   const [raw, setRaw] = React.useState(Boolean(source?.line));
-  const openFile = useDeskNav()?.openFile;
-  const link = React.useCallback(function FileLink({ href, children }: { href?: string; children?: React.ReactNode }) {
-    const target = source && href ? resolveMarkdownFileLink(source, href) : undefined;
-    if (target && openFile) {
-      return <button type="button" className="inline text-l2-fg underline underline-offset-2"
-        onClick={event => { event.stopPropagation(); openFile(target); }}>{children}</button>;
-    }
-    return /^https?:\/\//i.test(href ?? "") ? <MarkdownLink href={href}>{children}</MarkdownLink> : <span>{children}</span>;
-  }, [source, openFile]);
   const labels = locale === "ru" ? ["Просмотр", "Исходник"] : ["Preview", "Source"];
   return (
     <div data-file-markdown={raw ? "source" : "preview"}>
@@ -66,9 +82,11 @@ function MarkdownFileDocument({ text, source, locale }: { text: string; source?:
             onClick={() => setRaw(mode)}><Icon aria-hidden className="size-3.5" />{labels[index]}</button>;
         })}
       </div>
-      {raw ? <FileCode text={text} language="markdown" line={source?.line} /> :
-        <MarkdownProse content={text} className="px-4 py-4"
-          filePreview={{ link, code: FencedFileCode }} />}
+      {raw ? <FileCode text={text} language="markdown" line={source?.line} /> : (
+        <MarkdownFileSourceContext.Provider value={source}>
+          <MarkdownProse content={text} className="px-4 py-4" filePreview={FILE_PREVIEW} />
+        </MarkdownFileSourceContext.Provider>
+      )}
     </div>
   );
 }

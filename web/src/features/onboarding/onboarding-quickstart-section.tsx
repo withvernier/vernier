@@ -1,5 +1,4 @@
 import { ArrowUpRight, ListChecks, PlayCircle } from "lucide-react";
-import * as React from "react";
 import type {
   OnboardingPrepareProjectResponse,
   OnboardingStatusResponse,
