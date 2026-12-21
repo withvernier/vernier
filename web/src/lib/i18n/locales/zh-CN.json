@@ -1249,5 +1249,22 @@
   "today.shift.frictionPendingReviews": "待审评审",
   "today.shift.frictionWaivers": "豁免",
   "today.shift.durationHm": "{hours}小时{minutes}分",
-  "today.shift.durationM": "{minutes}分钟"
+  "today.shift.durationM": "{minutes}分钟",
+  "today.shift.durationMs": "{minutes}分{seconds}秒",
+  "today.shift.durationS": "{seconds}秒",
+  "today.shift.oversightTitle": "评审监督",
+  "today.shift.oversightEmpty": "所选窗口内暂无操作员决策记录。",
+  "today.shift.oversightDecisionsSummary": "{total} 项决策 · {approved} 项批准 · {interventions} 项干预",
+  "today.shift.oversightPaceLabel": "评审中位耗时",
+  "today.shift.oversightPaceSub": "单次决策活跃耗时",
+  "today.shift.oversightInterventionLabel": "干预率",
+  "today.shift.oversightInterventionSub": "共 {total} 项中的 {interventions} 项",
+  "today.shift.oversightStreakLabel": "连续快速批准",
+  "today.shift.oversightStreakSub": "连续少于 15 秒批准",
+  "today.shift.oversightRiskLabel": "流于形式审批风险",
+  "today.shift.oversightRiskLow": "低",
+  "today.shift.oversightRiskElevated": "偏高",
+  "today.shift.oversightRiskHigh": "高",
+  "today.shift.oversightCooldownTitle": "建议评审休息",
+  "today.shift.oversightCooldownDesc": "检测到高频率连续批准或长时间持续评审。建议在下一批评审前暂停休息 5 分钟。"
 }

@@ -1249,5 +1249,22 @@
   "today.shift.frictionPendingReviews": "Open reviews",
   "today.shift.frictionWaivers": "Waivers",
   "today.shift.durationHm": "{hours}h {minutes}m",
-  "today.shift.durationM": "{minutes}m"
+  "today.shift.durationM": "{minutes}m",
+  "today.shift.durationMs": "{minutes}m {seconds}s",
+  "today.shift.durationS": "{seconds}s",
+  "today.shift.oversightTitle": "Review oversight",
+  "today.shift.oversightEmpty": "No operator decisions recorded in this window.",
+  "today.shift.oversightDecisionsSummary": "{total} decisions · {approved} approved · {interventions} interventions",
+  "today.shift.oversightPaceLabel": "Median review pace",
+  "today.shift.oversightPaceSub": "Active time per decision",
+  "today.shift.oversightInterventionLabel": "Intervention rate",
+  "today.shift.oversightInterventionSub": "{interventions} of {total} decisions",
+  "today.shift.oversightStreakLabel": "Fast approval streak",
+  "today.shift.oversightStreakSub": "Consecutive approvals < 15s",
+  "today.shift.oversightRiskLabel": "Rubber-stamp risk",
+  "today.shift.oversightRiskLow": "Low",
+  "today.shift.oversightRiskElevated": "Elevated",
+  "today.shift.oversightRiskHigh": "High",
+  "today.shift.oversightCooldownTitle": "Review Cooldown",
+  "today.shift.oversightCooldownDesc": "Sustained approval pace or long continuous session detected. Pause for 5 minutes before the next review batch."
 }

@@ -9,6 +9,7 @@ export * from './actionResult.ts';
 export * from './activityFrictionItem.ts';
 export * from './activityTimelineCommit.ts';
 export * from './activityTimelineFriction.ts';
+export * from './activityTimelineOversight.ts';
 export * from './activityTimelineResponse.ts';
 export * from './activityTimelineRun.ts';
 export * from './agentFleetDispatchView.ts';

@@ -6,6 +6,7 @@
  */
 import type { ActivityTimelineCommit } from './activityTimelineCommit.ts';
 import type { ActivityTimelineFriction } from './activityTimelineFriction.ts';
+import type { ActivityTimelineOversight } from './activityTimelineOversight.ts';
 import type { ActivityTimelineRun } from './activityTimelineRun.ts';
 
 export interface ActivityTimelineResponse {
@@ -14,6 +15,7 @@ export interface ActivityTimelineResponse {
   friction: ActivityTimelineFriction;
   from: number;
   now: number;
+  oversight?: ActivityTimelineOversight;
   /** @nullable */
   runs: ActivityTimelineRun[] | null;
   to: number;
