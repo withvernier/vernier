@@ -427,25 +427,31 @@ func downloadLlamaModel(ctx context.Context, spec LlamaModelSpec, modelsDir stri
 		return "", fmt.Errorf("rag: build download request: %w", err)
 	}
 	resp, err := client.Do(req)
-	if resp != nil {
-		defer resp.Body.Close()
-	}
 	if err != nil {
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
 		return "", fmt.Errorf("rag: download model failed: %w", err)
-	} else if resp.StatusCode/100 != 2 {
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode/100 != 2 {
 		return "", fmt.Errorf("rag: download model status %d", resp.StatusCode)
 	}
-	dest, tmp := filepath.Join(dir, name), fmt.Sprintf("%s.tmp-%d", filepath.Join(dir, name), os.Getpid())
-	_ = os.Remove(tmp)
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+	totalBytes := resp.ContentLength
+	dest := filepath.Join(dir, name)
+	f, err := os.CreateTemp(dir, "."+name+".tmp-*")
 	if err != nil {
 		return "", fmt.Errorf("rag: create temp model file: %w", err)
 	}
-	renamed, hasher, written, lastReport := false, sha256.New(), int64(0), int64(0)
+	tmpPath := f.Name()
+	_ = f.Chmod(0o644)
+	closed, renamed, hasher, written, lastReport := false, false, sha256.New(), int64(0), int64(0)
 	defer func() {
-		if !renamed {
+		if !closed {
 			_ = f.Close()
-			_ = os.Remove(tmp)
+		}
+		if !renamed {
+			_ = os.Remove(tmpPath)
 		}
 	}()
 	w := io.MultiWriter(f, hasher)
@@ -453,20 +459,30 @@ func downloadLlamaModel(ctx context.Context, spec LlamaModelSpec, modelsDir stri
 		w = io.MultiWriter(w, writerFunc(func(p []byte) (int, error) {
 			if written += int64(len(p)); written-lastReport >= 256*1024 {
 				lastReport = written
-				onProgress(LlamaDownloadProgress{DownloadedBytes: written, TotalBytes: resp.ContentLength})
+				onProgress(LlamaDownloadProgress{DownloadedBytes: written, TotalBytes: totalBytes})
 			}
 			return len(p), ctx.Err()
 		}))
 	}
 	n, copyErr := io.Copy(w, resp.Body)
-	if err := cmp.Or(copyErr, f.Close()); err != nil {
-		return "", fmt.Errorf("rag: write model file: %w", err)
-	} else if want, got := strings.ToLower(strings.TrimSpace(spec.SHA256)), hex.EncodeToString(hasher.Sum(nil)); want != "" && got != want {
+	if copyErr != nil {
+		return "", fmt.Errorf("rag: write model file: %w", copyErr)
+	}
+	if want, got := strings.ToLower(strings.TrimSpace(spec.SHA256)), hex.EncodeToString(hasher.Sum(nil)); want != "" && got != want {
 		return "", fmt.Errorf("%w: got %s, want %s", ErrLlamaChecksumMismatch, got, want)
-	} else if err := os.Rename(tmp, dest); err != nil {
+	}
+	syncErr := f.Sync()
+	closeErr := f.Close()
+	closed = true
+	if err := cmp.Or(syncErr, closeErr); err != nil {
+		return "", fmt.Errorf("rag: write model file: %w", err)
+	}
+	if err := os.Rename(tmpPath, dest); err != nil {
 		return "", fmt.Errorf("rag: finalize model file: %w", err)
-	} else if renamed = true; onProgress != nil {
-		onProgress(LlamaDownloadProgress{DownloadedBytes: n, TotalBytes: resp.ContentLength})
+	}
+	renamed = true
+	if onProgress != nil {
+		onProgress(LlamaDownloadProgress{DownloadedBytes: n, TotalBytes: totalBytes})
 	}
 	return dest, nil
 }
