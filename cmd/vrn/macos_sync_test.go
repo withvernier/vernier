@@ -47,6 +47,64 @@ func TestMacosSyncScriptNoShellInjectionAndSwiftSecurity(t *testing.T) {
 	if runtime.GOOS != "darwin" {
 		return
 	}
+	sandbox, fakeRepo, trueBin := setupMacosSyncSandbox(t, repoRoot)
+
+	evilDir := filepath.Join(sandbox, "evil")
+	validDir := filepath.Join(sandbox, "valid")
+	for _, dir := range []string{evilDir, validDir} {
+		if err := os.MkdirAll(dir, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Negative security check: unsafe destination name with shell metacharacters must be rejected without injection.
+	pwnFile := filepath.Join(sandbox, "pwned")
+	evilApp := filepath.Join(evilDir, `Test "$(touch `+pwnFile+`)" Vernier.app`)
+	evilStage := prepareSyncSwap(t, fakeRepo, evilApp, trueBin)
+
+	evilCmd := exec.CommandContext(t.Context(), "/bin/bash",
+		filepath.Join(fakeRepo, "macos", "sync-app.sh"),
+		"--apply-swap", evilStage, "--app-dst", evilApp, "--no-launch",
+	)
+	evilOut, evilErr := evilCmd.CombinedOutput()
+	if evilErr == nil {
+		t.Fatalf("expected sync-app.sh --apply-swap to reject unsafe app name %q, but it succeeded:\n%s", evilApp, evilOut)
+	}
+	if !strings.Contains(string(evilOut), "Invalid Vernier app destination") {
+		t.Fatalf("expected destination rejection error for %q, got: %v\n%s", evilApp, evilErr, evilOut)
+	}
+	if _, err := os.Stat(pwnFile); !os.IsNotExist(err) {
+		t.Fatalf("shell injection occurred: %s was created", pwnFile)
+	}
+
+	// 2. Positive swap and signature verification with a valid destination name.
+	validApp := filepath.Join(validDir, "Vernier.app")
+	validStage := prepareSyncSwap(t, fakeRepo, validApp, trueBin)
+
+	cmd := exec.CommandContext(t.Context(), "/bin/bash",
+		filepath.Join(fakeRepo, "macos", "sync-app.sh"),
+		"--apply-swap", validStage, "--app-dst", validApp, "--no-launch",
+	)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("sync-app.sh --apply-swap failed: %v\n%s", err, out)
+	}
+	llamaServer := filepath.Join(validApp, "Contents", "Helpers", "llama", "llama-server")
+	if info, err := os.Stat(llamaServer); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
+		t.Fatalf("expected bundled llama-server executable at %q: %v", llamaServer, err)
+	}
+	verify := exec.CommandContext(t.Context(), "codesign", "--verify", "--strict",
+		filepath.Join(validApp, "Contents", "Helpers", "vrn-desk"),
+		filepath.Join(validApp, "Contents", "MacOS", "Vernier"),
+		llamaServer,
+		validApp,
+	)
+	if out, err := verify.CombinedOutput(); err != nil {
+		t.Fatalf("codesign --verify --strict failed: %v\n%s", err, out)
+	}
+}
+
+func setupMacosSyncSandbox(t *testing.T, repoRoot string) (string, string, []byte) {
+	t.Helper()
 	// sync-app.sh resolves the target's parent before matching its sibling stage.
 	sandbox, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -98,34 +156,7 @@ install -m 755 /usr/bin/true "$1/llama-server"
 			t.Fatal(err)
 		}
 	}
-
-	pwnFile := filepath.Join(sandbox, "pwned")
-	evilApp := filepath.Join(sandbox, `Test "$(touch `+pwnFile+`)" Vernier.app`)
-	stage := prepareSyncSwap(t, fakeRepo, evilApp, trueBin)
-
-	cmd := exec.CommandContext(t.Context(), "/bin/bash",
-		filepath.Join(fakeRepo, "macos", "sync-app.sh"),
-		"--apply-swap", stage, "--app-dst", evilApp, "--no-launch",
-	)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("sync-app.sh --apply-swap failed: %v\n%s", err, out)
-	}
-	if _, err := os.Stat(pwnFile); !os.IsNotExist(err) {
-		t.Fatalf("shell injection occurred: %s was created", pwnFile)
-	}
-	llamaServer := filepath.Join(evilApp, "Contents", "Helpers", "llama", "llama-server")
-	if info, err := os.Stat(llamaServer); err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 {
-		t.Fatalf("expected bundled llama-server executable at %q: %v", llamaServer, err)
-	}
-	verify := exec.CommandContext(t.Context(), "codesign", "--verify", "--strict",
-		filepath.Join(evilApp, "Contents", "Helpers", "vrn-desk"),
-		filepath.Join(evilApp, "Contents", "MacOS", "Vernier"),
-		llamaServer,
-		evilApp,
-	)
-	if out, err := verify.CombinedOutput(); err != nil {
-		t.Fatalf("codesign --verify --strict failed: %v\n%s", err, out)
-	}
+	return sandbox, fakeRepo, trueBin
 }
 
 // Exercise both sync phases synchronously so the test observes worker failures.

@@ -380,3 +380,112 @@ func TestBuildReasonsHolderAndDeterminism(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenSpecSplitOwnershipAvoidsDeadlock(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	const prefix = "openspec/changes/add-export/"
+	const proposalBody = "---\ntask: VRN-101\nadrs: [ADR-0001]\n---\n# Export\n"
+	const deltaBody = "## ADDED Requirements\n\n### Requirement: Export\nSystem SHALL export data.\n#### Scenario: Example\n- **WHEN** asked\n- **THEN** export\n"
+	files := map[string]string{
+		"openspec/architecture.yaml":  "components:\n  - {id: desk, capabilities: [mail]}\n",
+		"docs/adr/ADR-0001-export.md": "---\nstatus: proposed\naffects_c4: [desk]\ncapabilities: [mail]\n---\n# ADR-0001: Export\n",
+		prefix + "proposal.md":        proposalBody,
+		prefix + "specs/mail/spec.md": deltaBody,
+		prefix + "design.md":          "# Design",
+		prefix + "tasks.md":           "- [ ] Export",
+	}
+	for path, body := range files {
+		name := filepath.Join(dir, path)
+		if err := os.MkdirAll(filepath.Dir(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(name, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := openspec.Change(dir, "add-export", "VRN-101")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = b.Validate("VRN-101"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Split ownership: R1 owns proposal.md, R2 owns specs/ -> R1 must be runnable and R2 waits on R1.
+	task := Task{
+		Number: 101, Repo: "r", Branch: "main", Plan: 1, Request: 1, State: "results_due", Verdict: "approve",
+		History: []Review{{ID: 1, Plan: 1, OpenSpec: &b}},
+		Parts: []PartSpec{
+			{Key: "R1", State: "missing", Paths: []string{prefix + "proposal.md"}},
+			{Key: "R2", State: "missing", Paths: []string{prefix + "specs/"}},
+		},
+	}
+	r := Build(t.Context(), Snapshot{Tasks: []Task{task}}, "", Options{})
+	if len(r.Compatible) != 1 || r.Compatible[0].Part != "R1" {
+		t.Fatalf("expected R1 compatible on split OpenSpec ownership, got %+v (waiting=%+v)", r.Compatible, r.Waiting)
+	}
+	if len(r.Waiting) != 1 || r.Waiting[0].Part != "R2" || len(r.Waiting[0].Reasons) != 1 ||
+		r.Waiting[0].Reasons[0].Code != "openspec_not_ready" || !slices.Equal(r.Waiting[0].Reasons[0].Providers, []string{"R1"}) {
+		t.Fatalf("expected R2 waiting on R1 openspec_not_ready, got %+v", r.Waiting)
+	}
+
+	// Reversed part keys: R1 owns specs/, R2 owns proposal.md -> proposal owner R2 runs first, R1 waits on R2.
+	reversed := task
+	reversed.Parts = []PartSpec{
+		{Key: "R1", State: "missing", Paths: []string{prefix + "specs/"}},
+		{Key: "R2", State: "missing", Paths: []string{prefix + "proposal.md"}},
+	}
+	rRev := Build(t.Context(), Snapshot{Tasks: []Task{reversed}}, "", Options{})
+	if len(rRev.Compatible) != 1 || rRev.Compatible[0].Part != "R2" {
+		t.Fatalf("expected proposal owner R2 compatible, got %+v (waiting=%+v)", rRev.Compatible, rRev.Waiting)
+	}
+	if len(rRev.Waiting) != 1 || rRev.Waiting[0].Part != "R1" || !slices.Equal(rRev.Waiting[0].Reasons[0].Providers, []string{"R2"}) {
+		t.Fatalf("expected R1 waiting on R2, got %+v", rRev.Waiting)
+	}
+
+	// Single owner vs code: R1 owns prefix, R2 owns src/ -> R1 runs first, R2 waits on R1.
+	single := task
+	single.Parts = []PartSpec{
+		{Key: "R1", State: "missing", Paths: []string{prefix}},
+		{Key: "R2", State: "missing", Paths: []string{"src/"}},
+	}
+	rSingle := Build(t.Context(), Snapshot{Tasks: []Task{single}}, "", Options{})
+	if len(rSingle.Compatible) != 1 || rSingle.Compatible[0].Part != "R1" {
+		t.Fatalf("expected R1 compatible for single owner, got %+v", rSingle.Compatible)
+	}
+	if len(rSingle.Waiting) != 1 || rSingle.Waiting[0].Part != "R2" || rSingle.Waiting[0].Reasons[0].Code != "openspec_not_ready" {
+		t.Fatalf("expected R2 waiting on R1, got %+v", rSingle.Waiting)
+	}
+
+	// Explicit reverse dependency (R1 owns prefix and explicitly Depends on R2): must not deadlock.
+	explicitRev := task
+	explicitRev.Parts = []PartSpec{
+		{Key: "R1", State: "missing", Paths: []string{prefix}, Depends: []string{"R2"}},
+		{Key: "R2", State: "missing", Paths: []string{"src/"}},
+	}
+	rExp := Build(t.Context(), Snapshot{Tasks: []Task{explicitRev}}, "", Options{})
+	if len(rExp.Compatible) != 1 || rExp.Compatible[0].Part != "R2" {
+		t.Fatalf("expected R2 compatible when R1 explicitly depends on R2, got %+v (waiting=%+v)", rExp.Compatible, rExp.Waiting)
+	}
+	if len(rExp.Waiting) != 1 || rExp.Waiting[0].Part != "R1" || rExp.Waiting[0].Reasons[0].Code != "dependency" {
+		t.Fatalf("expected R1 waiting on explicit dependency, got %+v", rExp.Waiting)
+	}
+}
+
+func TestSelectPartsPreservesWaitingBranch(t *testing.T) {
+	t.Parallel()
+
+	tasks := []Task{
+		{Number: 1, Repo: "r", Branch: "release", State: "results_due", Verdict: "approve", Parts: []PartSpec{{Key: "R1", State: "missing", Paths: []string{"x.go"}}}},
+		{Number: 2, Repo: "r", Branch: "release", State: "results_due", Verdict: "approve", Parts: []PartSpec{{Key: "R1", State: "missing", Paths: []string{"x.go"}}}},
+	}
+	r := Build(t.Context(), Snapshot{ActiveBranch: "release", Tasks: tasks}, "", Options{})
+	if len(r.Compatible) != 1 {
+		t.Fatalf("expected 1 compatible part, got %+v", r.Compatible)
+	}
+	if len(r.Waiting) != 1 || r.Waiting[0].Branch != "release" {
+		t.Fatalf("expected waiting branch to be preserved as %q, got %+v", "release", r.Waiting)
+	}
+}
