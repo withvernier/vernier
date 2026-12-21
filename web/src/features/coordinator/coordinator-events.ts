@@ -28,35 +28,6 @@ export function setPendingCoordinatorWorkspaceTab(
   }
 }
 
-export function requestOpenCoordinatorOverlay(tab?: CoordinatorOpenTab): void {
-  if (tab) {
-    coordinatorUIStore.getState().setPendingTab(tab);
-  }
-  if (typeof window === "undefined") return;
-  const targetHash = tab === "runners" ? "#coordinator/runners" : "#coordinator";
-  try {
-    if (window.location.hash !== targetHash) {
-      window.history.replaceState(
-        window.history.state,
-        "",
-        `${window.location.pathname}${window.location.search}${targetHash}`,
-      );
-    }
-  } catch {}
-  window.dispatchEvent(
-    new CustomEvent<CoordinatorOpenTab | undefined>(OPEN_COORDINATOR_EVENT, {
-      detail: tab,
-    }),
-  );
-  if (tab) {
-    window.dispatchEvent(
-      new CustomEvent<CoordinatorOpenTab>(OPEN_COORDINATOR_TAB_EVENT, {
-        detail: tab,
-      }),
-    );
-  }
-}
-
 export function requestOpenAgentChat(): void {
   if (typeof window === "undefined") return;
   try {

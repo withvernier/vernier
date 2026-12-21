@@ -27,10 +27,6 @@ const TONE_STYLES: Record<
   },
 };
 
-/** Shared flat-row styling for items inside a divided DisclosureSection (max 1 border level). */
-export const DISCLOSURE_ROW_CLASS =
-  "px-3.5 py-2.5 transition-colors hover:bg-surface-subtle/45";
-
 export interface DisclosureSectionProps
   extends Omit<React.HTMLAttributes<HTMLElement>, "title" | "children"> {
   title: React.ReactNode;

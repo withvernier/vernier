@@ -431,10 +431,6 @@ export function parseCoordinatorLogLines(raw: string): ParsedLogLine[] {
 
 export type { CoordinatorOpenTab, CoordinatorSettingsSection, CoordinatorWorkspaceTab };
 
-export function isCoordinatorWorkspaceTab(val: unknown): val is CoordinatorWorkspaceTab {
-  return val === "chief" || val === "dispatches" || val === "intake" || val === "runners";
-}
-
 const RESUMABLE_DISPATCH_STATUSES = new Set(["failed", "stopped", "stalled"]);
 
 export function canResumeDispatch(dispatch?: Dispatch | null): boolean {

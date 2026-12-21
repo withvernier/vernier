@@ -18,14 +18,6 @@ export type SearchItemKind =
   | "code"
   | "command";
 
-export const SEARCH_FILTERS: readonly SearchFilter[] = [
-  "all",
-  "tasks",
-  "docs",
-  "code",
-  "commands",
-];
-
 export interface UniversalSearchActionInput {
   id: string;
   group: string;

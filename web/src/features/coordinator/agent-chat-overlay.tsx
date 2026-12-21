@@ -10,7 +10,7 @@ import { CopyChip } from "@/components/ui/copy-chip";
 import { OverlayHeader } from "@/components/ui/overlay-shell";
 import { Tooltip } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
-import { type MessageKey, t, useT } from "@/lib/i18n";
+import { type MessageKey, useT } from "@/lib/i18n";
 import { OVERLAY_PANEL_VARIANTS } from "@/lib/motion";
 import { ScrollFade } from "@/lib/use-scroll-fade";
 import { AgentChatMessageItem, buildChatTimeline } from "./agent-chat-message";
@@ -113,6 +113,7 @@ export interface AgentChatOverlayViewProps {
 type ViewProps = AgentChatOverlayViewProps;
 
 function useAgentChatController(p: ViewProps) {
+  const tr = useT();
   const [localDraft, setLocalDraft] = React.useState(p.draft ?? "");
   const draft = p.draft !== undefined ? p.draft : localDraft;
   const setDraft = (next: string) => {
@@ -184,7 +185,7 @@ function useAgentChatController(p: ViewProps) {
   };
   const startNewSession = () => {
     p.onSelectSession(null);
-    void p.onResetSession(t("coordinator.chatNewSessionReason"));
+    void p.onResetSession(tr("coordinator.chatNewSessionReason"));
   };
   const handleCancel = p.onCancelTurn
     ? (turnId?: number) => p.onCancelTurn?.(turnId ?? live.runningTurnId)
@@ -202,22 +203,23 @@ function useAgentChatController(p: ViewProps) {
 type Ctl = ReturnType<typeof useAgentChatController>;
 
 function ChatEmptyState({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
+  const tr = useT();
   const starterCls =
     "rounded-xl border border-border bg-surface px-3 py-1.5 text-[12px] text-foreground-secondary coss-panel transition-colors hover:border-border-strong hover:text-foreground disabled:opacity-50 cursor-pointer";
   return (
     <div data-agent-chat-empty="true" className="flex min-h-[240px] flex-1 flex-col items-center justify-center gap-4 py-8 text-center">
       <div className="space-y-1.5 max-w-[440px]">
         <h3 className="text-[15px] font-semibold tracking-tight text-foreground">
-          {p.enabled ? t("coordinator.chatEmptyTitleLive") : t("coordinator.chatEmptyTitleDemo")}
+          {p.enabled ? tr("coordinator.chatEmptyTitleLive") : tr("coordinator.chatEmptyTitleDemo")}
         </h3>
         <p className="text-[12.5px] leading-relaxed text-muted-foreground">
-          {p.enabled ? t("coordinator.chatEmptyDescLive") : t("coordinator.chatEmptyDescDemo")}
+          {p.enabled ? tr("coordinator.chatEmptyDescLive") : tr("coordinator.chatEmptyDescDemo")}
         </p>
       </div>
       {p.enabled && (
         <div className="flex max-w-[620px] flex-wrap items-center justify-center gap-2">
           {STARTER_KEYS.map((key) => {
-            const prompt = t(key);
+            const prompt = tr(key);
             return (
               <button key={key} type="button" disabled={ctl.isBusy} data-agent-chat-starter="true" onClick={() => ctl.sendInstruction(prompt)} className={starterCls}>
                 {prompt}
@@ -231,29 +233,31 @@ function ChatEmptyState({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
 }
 
 function ChatComposerToolbar({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
+  const tr = useT();
   const dis = !p.enabled || ctl.isBusy;
   const selCls =
     "h-6 appearance-none rounded-md border border-border-subtle bg-surface-subtle/60 pl-2 pr-6 font-mono text-[11px] text-foreground outline-none hover:border-border focus:border-border-strong cursor-pointer disabled:opacity-50";
   return (
     <>
       <span className="relative inline-flex items-center">
-        <select aria-label={t("coordinator.chatProfileAria")} data-agent-chat-profile-select="true" value={p.chiefProfile} disabled={dis} onChange={(e) => p.onChangeChiefProfile(e.target.value)} className={selCls}>
-          <option value="">{t("coordinator.chatProfileAuto")}</option>
+        <select aria-label={tr("coordinator.chatProfileAria")} data-agent-chat-profile-select="true" value={p.chiefProfile} disabled={dis} onChange={(e) => p.onChangeChiefProfile(e.target.value)} className={selCls}>
+          <option value="">{tr("coordinator.chatProfileAuto")}</option>
           {ctl.runnerList.map((r) => (
-            <option key={r.id} value={r.id}>{r.id}{r.available ? "" : t("coordinator.chatProfileUnavailable")}</option>
+            <option key={r.id} value={r.id}>{r.id}{r.available ? "" : tr("coordinator.chatProfileUnavailable")}</option>
           ))}
         </select>
         <ChevronDown className="pointer-events-none absolute right-1.5 size-3 text-muted-foreground" />
       </span>
       <label className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground hover:text-foreground-secondary cursor-pointer select-none">
         <input type="checkbox" checked={ctl.includeIntake} disabled={dis} data-agent-chat-intake-toggle="true" onChange={(e) => ctl.setIncludeIntake(e.target.checked)} className="size-3 rounded border-border accent-foreground" />
-        <span>{t("coordinator.chatIncludeIntake")}</span>
+        <span>{tr("coordinator.chatIncludeIntake")}</span>
       </label>
     </>
   );
 }
 
 function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
+  const tr = useT();
   const sess = ctl.viewedSession;
   const maxTurns = p.chiefStatus?.settings?.max_turns_per_session ?? 0;
   const turnsLabel = sess
@@ -267,13 +271,13 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
         sess.tokens_in > 0 || sess.tokens_out > 0 ? fmtTok(sess.tokens_in, sess.tokens_out) : "",
       ].filter(Boolean).join(" · ")
     : "";
-  const stTxt = ctl.isViewingHistory ? t("coordinator.chatStatusArchive", { id: p.selectedSessionId! })
-    : ctl.isRunning ? t("coordinator.chatStatusThinking")
-    : sess?.status === "active" ? t("coordinator.chiefSessionActive") : null;
+  const stTxt = ctl.isViewingHistory ? tr("coordinator.chatStatusArchive", { id: p.selectedSessionId! })
+    : ctl.isRunning ? tr("coordinator.chatStatusThinking")
+    : sess?.status === "active" ? tr("coordinator.chiefSessionActive") : null;
   return (
     <OverlayHeader
       icon={<MessageSquare className="size-4 text-foreground" />}
-      title={t("nav.chatAgent")}
+      title={tr("nav.chatAgent")}
       meta={
         <>
           {stTxt && <Status variant={ctl.isRunning ? "info" : "neutral"} ping={ctl.isRunning}>{stTxt}</Status>}
@@ -289,21 +293,21 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
       }
       actions={
         <>
-          <Button variant={ctl.sessionsOpen ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.sessionsOpen} aria-label={t("coordinator.chatSessionsTitle")} data-agent-chat-toggle-sessions="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setSessionsOpen((v) => !v); }}>
+          <Button variant={ctl.sessionsOpen ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.sessionsOpen} aria-label={tr("coordinator.chatSessionsTitle")} data-agent-chat-toggle-sessions="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setSessionsOpen((v) => !v); }}>
             <History className="size-3" />
-            <span className="hidden sm:inline">{t("coordinator.chatSessionsTitle")}</span>
+            <span className="hidden sm:inline">{tr("coordinator.chatSessionsTitle")}</span>
             {p.sessions.length > 0 && <span className="font-mono text-[10px] text-muted-foreground">{p.sessions.length}</span>}
           </Button>
           {!ctl.sessionsOpen && (
-            <Tooltip content={t("coordinator.chatNewSession")}>
-              <Button variant="ghost" size="icon-sm" disabled={!p.enabled || ctl.isBusy} aria-label={t("coordinator.chatNewSession")} data-agent-chat-new-session="true" onClick={ctl.startNewSession} className="size-7 rounded-lg">
+            <Tooltip content={tr("coordinator.chatNewSession")}>
+              <Button variant="ghost" size="icon-sm" disabled={!p.enabled || ctl.isBusy} aria-label={tr("coordinator.chatNewSession")} data-agent-chat-new-session="true" onClick={ctl.startNewSession} className="size-7 rounded-lg">
                 <Plus className="size-3.5" />
               </Button>
             </Tooltip>
           )}
-          <Button variant={ctl.onlyCards ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.onlyCards} aria-label={ctl.onlyCards ? t("coordinator.chatOnlyDecisions") : t("coordinator.chatDecisions")} data-agent-chat-cards-filter="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setOnlyCards((v) => !v); }}>
+          <Button variant={ctl.onlyCards ? "secondary" : "ghost"} size="xs" aria-pressed={ctl.onlyCards} aria-label={ctl.onlyCards ? tr("coordinator.chatOnlyDecisions") : tr("coordinator.chatDecisions")} data-agent-chat-cards-filter="true" onClick={() => { ctl.setIntakeOpen(false); ctl.setOnlyCards((v) => !v); }}>
             <ListChecks className="size-3" />
-            <span className="hidden sm:inline">{ctl.onlyCards ? t("coordinator.chatOnlyDecisions") : t("coordinator.chatDecisions")}</span>
+            <span className="hidden sm:inline">{ctl.onlyCards ? tr("coordinator.chatOnlyDecisions") : tr("coordinator.chatDecisions")}</span>
             {ctl.pendingCardsCount > 0 && <span className="font-mono text-[10px] text-info-fg">{ctl.pendingCardsCount}</span>}
           </Button>
           {p.enabled && p.onEnqueueIntake && (
@@ -311,12 +315,12 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
               variant={ctl.showIntake ? "secondary" : "ghost"}
               size="xs"
               aria-pressed={ctl.showIntake}
-              aria-label={t("coordinator.tabIntake")}
+              aria-label={tr("coordinator.tabIntake")}
               data-agent-chat-toggle-intake="true"
               onClick={() => ctl.setIntakeOpen((open) => !open)}
             >
               <Inbox className="size-3" />
-              <span className="hidden sm:inline">{t("coordinator.tabIntake")}</span>
+              <span className="hidden sm:inline">{tr("coordinator.tabIntake")}</span>
             </Button>
           )}
         </>
@@ -327,12 +331,13 @@ function AgentChatHeader({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
 }
 
 function AgentChatTimelineFeed({ p, ctl }: { p: ViewProps; ctl: Ctl }) {
+  const tr = useT();
   if (ctl.timeline.length === 0 && !ctl.isRunning) return <ChatEmptyState p={p} ctl={ctl} />;
   if (ctl.onlyCards && ctl.visibleTimeline.length === 0) {
     return (
       <div data-agent-chat-cards-filter-empty="true" className="flex min-h-[200px] flex-col items-center justify-center gap-3 py-8 text-center text-[12.5px] text-muted-foreground">
-        <span>{t("coordinator.chatCardsFilterEmpty")}</span>
-        <Button variant="outline" size="xs" onClick={() => ctl.setOnlyCards(false)}>{t("coordinator.chatShowFullFeed")}</Button>
+        <span>{tr("coordinator.chatCardsFilterEmpty")}</span>
+        <Button variant="outline" size="xs" onClick={() => ctl.setOnlyCards(false)}>{tr("coordinator.chatShowFullFeed")}</Button>
       </div>
     );
   }

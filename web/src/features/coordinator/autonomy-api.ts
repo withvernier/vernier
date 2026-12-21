@@ -28,7 +28,6 @@ export type ControlLevel = "a0" | "a1" | "a2" | "a3" | "a4";
 export type AutonomyMode = "strict" | "semi_auto" | "green_autopilot";
 
 export const CONTROL_LEVEL_ORDER: readonly ControlLevel[] = ["a0", "a1", "a2", "a3", "a4"];
-export const AUTONOMY_MODE_ORDER: AutonomyMode[] = ["strict", "semi_auto", "green_autopilot"];
 
 export type {
   AutonomyCalibrationStats,
@@ -57,15 +56,6 @@ export interface ControlLevelMeta {
   shortLabel: string;
   autoLine: string;
   humanLine: string;
-  description: string;
-  variant: DiceStatusVariant;
-  dotClass: string;
-}
-
-export interface AutonomyModeMeta {
-  mode: AutonomyMode;
-  label: string;
-  shortLabel: string;
   description: string;
   variant: DiceStatusVariant;
   dotClass: string;
@@ -126,33 +116,6 @@ export const CONTROL_LEVELS: Record<ControlLevel, ControlLevelMeta> = {
     get description() { return `${this.autoLine} ${this.humanLine}`; },
     variant: "success",
     dotClass: "bg-l4-bar",
-  },
-};
-
-export const AUTONOMY_MODES: Record<AutonomyMode, AutonomyModeMeta> = {
-  strict: {
-    mode: "strict",
-    get label() { return t("coordinator.autonomyStrict"); },
-    get shortLabel() { return t("coordinator.autonomyStrict"); },
-    get description() { return t("coordinator.autonomyStrictDesc"); },
-    variant: "neutral",
-    dotClass: "bg-muted-foreground",
-  },
-  semi_auto: {
-    mode: "semi_auto",
-    get label() { return t("coordinator.autonomySemiAuto"); },
-    get shortLabel() { return t("coordinator.autonomySemiAutoShort"); },
-    get description() { return t("coordinator.autonomySemiAutoDesc"); },
-    variant: "info",
-    dotClass: "bg-info-fg",
-  },
-  green_autopilot: {
-    mode: "green_autopilot",
-    get label() { return t("coordinator.autonomyGreen"); },
-    get shortLabel() { return t("coordinator.autonomyGreenShort"); },
-    get description() { return t("coordinator.autonomyGreenDesc"); },
-    variant: "success",
-    dotClass: "bg-success-fg",
   },
 };
 
