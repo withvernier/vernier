@@ -570,3 +570,30 @@ exit 1
 		})
 	}
 }
+
+func TestArchCheckStructuralDiagnosticsAndMaxNesting(t *testing.T) {
+	dir := t.TempDir()
+	seedReflexionCatalog(t, dir)
+	if err := os.MkdirAll(filepath.Join(dir, "internal/b/sub"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "internal/b/sub/sub.go"), []byte("package sub\n\nfunc Val() int { return 1 }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "internal/a/a.go"), []byte("package a\n\nimport \"example.com/reflex/internal/b/sub\"\n\nfunc Run(x int) int {\n\tif x > 0 {\n\t\tif x > 1 { return sub.Val() }\n\t}\n\treturn 0\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var reflOut, fullOut, erosOut, failOut bytes.Buffer
+	if err := run(t.Context(), []string{"arch", "check", "-reflexion", "-strict", "-dir", dir}, nil, &reflOut); err != nil || !strings.Contains(reflOut.String(), `"structural_diagnostics_count":1`) {
+		t.Fatalf("expected structural_diagnostics_count in compact strict reflexion output: err=%v out=%s", err, reflOut.String())
+	}
+	if err := run(t.Context(), []string{"arch", "check", "-reflexion", "-strict", "--full", "-dir", dir}, nil, &fullOut); err != nil || !strings.Contains(fullOut.String(), `"structural_diagnostics"`) || !strings.Contains(fullOut.String(), `"internal_leak"`) {
+		t.Fatalf("expected structural_diagnostics in full reflexion output: err=%v out=%s", err, fullOut.String())
+	}
+	if err := run(t.Context(), []string{"arch", "check", "-erosion", "-dir", dir}, nil, &erosOut); err != nil || !strings.Contains(erosOut.String(), `"max_nesting":2`) {
+		t.Fatalf("expected max_nesting:2 in compact erosion metrics: err=%v out=%s", err, erosOut.String())
+	}
+	if err := run(t.Context(), []string{"arch", "check", "-erosion", "-max-nesting", "1", "-dir", dir}, nil, &failOut); err == nil || !strings.Contains(err.Error(), "func_nesting") {
+		t.Fatalf("expected func_nesting error with -max-nesting 1: err=%v out=%s", err, failOut.String())
+	}
+}

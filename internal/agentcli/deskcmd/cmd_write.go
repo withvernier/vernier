@@ -116,7 +116,7 @@ func (c *ProposalCmd) Run(r *Context) error {
 		return err
 	}
 	if proposalTaskRef.MatchString(title + " " + body) {
-		return errors.New("уберите номер CTX из новой просьбы, иначе сервер привяжет ее к задаче")
+		return errors.New("уберите номер VRN из новой просьбы, иначе сервер привяжет ее к задаче")
 	}
 	msg := object{
 		"action": "receive",

@@ -417,8 +417,7 @@ func TestMergeDoesNotBlockCheckWrite(t *testing.T) {
 }
 
 func TestMergeFastForwardRunsL4MergeChecksAndVerifiesTreeSHA(t *testing.T) {
-	f := newMergeFixture(t)
-	_ = isolateMergeHome(t)
+	f, _ := newIsolatedMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 	git := f.git
 

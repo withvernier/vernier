@@ -90,3 +90,13 @@ func TestRejectInvalidSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestRejectMissingTokenMentionsVRNCompareToken(t *testing.T) {
+	id := sample(t, "pending").TaskID
+	for _, token := range []string{"", "   ", "bad\ntoken"} {
+		_, err := Fetch(t.Context(), "https://host.test", id, token)
+		if err == nil || !strings.Contains(err.Error(), "VRN_COMPARE_TOKEN") {
+			t.Fatalf("token %q: got err=%v, want VRN_COMPARE_TOKEN", token, err)
+		}
+	}
+}

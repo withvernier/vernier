@@ -74,7 +74,7 @@ func resolveBuildInfo() buildInfo {
 }
 
 func formatVersionLine(info buildInfo) string {
-	return fmt.Sprintf("ctx %s (commit %s, built %s, %s %s/%s)",
+	return fmt.Sprintf("vrn %s (commit %s, built %s, %s %s/%s)",
 		info.Version, info.Commit, info.BuildTime, info.GoVersion, info.OS, info.Arch)
 }
 

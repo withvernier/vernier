@@ -24,9 +24,6 @@ const (
 	NotifyLevelA1 = "A1"
 	NotifyLevelA2 = "A2"
 	NotifyLevelA3 = "A3"
-	NotifyLevelL1 = NotifyLevelA1
-	NotifyLevelL2 = NotifyLevelA2
-	NotifyLevelL3 = NotifyLevelA3
 
 	defaultNotifyTimeout = 3 * time.Second
 	maxNotifyTitleRunes  = 120
@@ -250,7 +247,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction
 			body = taskTitle
 		}
 		return &NotifyEvent{
-			Level: NotifyLevelL1,
+			Level: NotifyLevelA1,
 			Key:   fmt.Sprintf("msg-%d", res.Letter),
 			Title: locale.NotifyTitle(loc, "ask", taskPrefix(num), ""),
 			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
@@ -268,7 +265,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction
 		}
 		title := locale.NotifyTitle(loc, "critical", taskPrefix(num), c.Part)
 		return &NotifyEvent{
-			Level: NotifyLevelL3,
+			Level: NotifyLevelA3,
 			Key:   fmt.Sprintf("msg-%d", res.Letter),
 			Title: title,
 			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
@@ -285,7 +282,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction
 			body = c.Rows[0].Text
 		}
 		return &NotifyEvent{
-			Level: NotifyLevelL2,
+			Level: NotifyLevelA2,
 			Key:   fmt.Sprintf("review-%d", res.Request),
 			Title: locale.NotifyTitle(loc, "plan", taskPrefix(num), ""),
 			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
@@ -303,7 +300,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction
 			body = c.Body
 		}
 		return &NotifyEvent{
-			Level: NotifyLevelL2,
+			Level: NotifyLevelA2,
 			Key:   fmt.Sprintf("review-%d", res.Request),
 			Title: title,
 			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),
@@ -333,7 +330,7 @@ func buildNotifyEvent(ctx context.Context, tx pgx.Tx, c Command, res transaction
 			body = c.Body
 		}
 		return &NotifyEvent{
-			Level: NotifyLevelL2,
+			Level: NotifyLevelA2,
 			Key:   fmt.Sprintf("msg-%d", res.Letter),
 			Title: locale.NotifyTitle(loc, "receive", "", ""),
 			Body:  sanitizeNotifyText(body, maxNotifyBodyRunes),

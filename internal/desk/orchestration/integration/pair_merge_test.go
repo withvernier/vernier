@@ -59,8 +59,7 @@ func TestPairAutoMergeVerifiesFinalTree(t *testing.T) {
 }
 
 func TestPairAutoMergeRequiresItsOwnAcceptedRequest(t *testing.T) {
-	f := newMergeFixture(t)
-	isolateMergeHome(t)
+	f, _ := newIsolatedMergeFixture(t)
 	sha := f.accept(t, "request binding")
 	repo := f.app.repos[f.app.project]
 	base := f.git("rev-parse", "main")

@@ -94,8 +94,8 @@ func TestOSNotifierDedupAsyncAndWarnOnce(t *testing.T) {
 		},
 	}
 
-	ev1 := NotifyEvent{Level: NotifyLevelL1, Key: "msg-10", Title: "VRN-1 · L1\nУточнение", Body: "Выбрать\tвариант", Rev: 5}
-	ev2 := NotifyEvent{Level: NotifyLevelL2, Key: "review-20", Title: "VRN-1 · L2 План", Body: "План v1", Rev: 6}
+	ev1 := NotifyEvent{Level: NotifyLevelA1, Key: "msg-10", Title: "VRN-1 · A1\nУточнение", Body: "Выбрать\tвариант", Rev: 5}
+	ev2 := NotifyEvent{Level: NotifyLevelA2, Key: "review-20", Title: "VRN-1 · A2 План", Body: "План v1", Rev: 6}
 
 	// Notify must not block while runner is waiting.
 	n.Notify(ev1)
@@ -212,7 +212,7 @@ func TestAppNotifyEventsAndPrivacy(t *testing.T) {
 	if len(events) != 4 {
 		t.Fatalf("got %d events (%+v), want 4 (L2 proposal, L2 plan, L1 ask, L3 critical)", len(events), events)
 	}
-	wantLevels := []string{NotifyLevelL2, NotifyLevelL2, NotifyLevelL1, NotifyLevelL3}
+	wantLevels := []string{NotifyLevelA2, NotifyLevelA2, NotifyLevelA1, NotifyLevelA3}
 	for i, want := range wantLevels {
 		if events[i].Level != want {
 			t.Errorf("event[%d] level = %q, want %q (%+v)", i, events[i].Level, want, events[i])

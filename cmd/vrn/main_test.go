@@ -451,10 +451,10 @@ func TestCtxErgonomicsOpenVersionCompletionAndEnvPort(t *testing.T) {
 	for _, args := range [][]string{{"--version"}, {"-V"}, {"version"}} {
 		var out, errOut bytes.Buffer
 		if err := runWithProgram(t.Context(), "vrn", args, strings.NewReader(""), &out, &errOut); err != nil {
-			t.Fatalf("ctx %v failed: %v", args, err)
+			t.Fatalf("vrn %v failed: %v", args, err)
 		}
-		if !strings.Contains(out.String(), "ctx ") || !strings.Contains(out.String(), "go") {
-			t.Fatalf("ctx %v unexpected output: %q", args, out.String())
+		if !strings.HasPrefix(out.String(), "vrn ") || !strings.Contains(out.String(), "go") {
+			t.Fatalf("vrn %v unexpected output: %q", args, out.String())
 		}
 	}
 	var verJSON, errOut bytes.Buffer

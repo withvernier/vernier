@@ -288,8 +288,7 @@ func TestMergeBatchFailClosedOnConflictAndDiffCheck(t *testing.T) {
 }
 
 func TestMergeBatchDerivedArtifactsMaterializeAndFailClosedOnMalformedPolicy(t *testing.T) {
-	f := newMergeFixture(t)
-	policyDir := isolateMergeHome(t)
+	f, policyDir := newIsolatedMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 	git := f.git
 	baseMain := git("rev-parse", "main")

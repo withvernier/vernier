@@ -19,8 +19,7 @@ import (
 )
 
 func TestMergeReturnExcludesGitWrite(t *testing.T) {
-	f := newMergeFixture(t)
-	isolateMergeHome(t)
+	f, _ := newIsolatedMergeFixture(t)
 	ctx := t.Context()
 	sha := f.accept(t, "review")
 	task := f.Tasks[0]
@@ -76,8 +75,7 @@ func TestMergeReturnExcludesGitWrite(t *testing.T) {
 }
 
 func TestMergeReturnWinsBeforeApply(t *testing.T) {
-	f := newMergeFixture(t)
-	isolateMergeHome(t)
+	f, _ := newIsolatedMergeFixture(t)
 	sha := f.accept(t, "first")
 	before := f.git("rev-parse", "main")
 	input := f.confirmation(sha)
@@ -121,8 +119,7 @@ func TestDerivedPendingStartMatchesSchedule(t *testing.T) {
 }
 
 func TestMergeCleanupPreservesUnrelatedWorktree(t *testing.T) {
-	f := newMergeFixture(t)
-	isolateMergeHome(t)
+	f, _ := newIsolatedMergeFixture(t)
 	repo := f.app.repos[f.app.project]
 	f.git("switch", "main")
 	if err := os.WriteFile(filepath.Join(repo.Path, ".gitignore"), []byte("notes.local\n"), 0600); err != nil {
@@ -196,8 +193,7 @@ func TestMergeCleanupRequiresOriginalPathAndSHA(t *testing.T) {
 }
 
 func TestMergeRejectsPolicyChangeWithoutDeskRevision(t *testing.T) {
-	f := newMergeFixture(t)
-	dir := isolateMergeHome(t)
+	f, dir := newIsolatedMergeFixture(t)
 	sha := f.accept(t, "policy changes during verification")
 	base := f.git("rev-parse", "main")
 	path := filepath.Join(dir, f.app.project+".json")
